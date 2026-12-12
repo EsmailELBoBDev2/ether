@@ -1025,6 +1025,11 @@ export interface TestResult {
   error?: string;
   durationMs: number;
 }
+export interface LogFacets {
+  categoryCounts?: Record<string, number>;
+  componentCounts?: Record<string, number>;
+}
+
 export interface LogEntry {
   category?: string;
   id: number;

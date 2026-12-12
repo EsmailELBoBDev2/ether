@@ -7651,7 +7651,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
         state.backups.unshift(snap);
         return json(snap);
       }
-      case "GET /logs": {
+      case "GET /logs":
+      case "GET /logs/stream": {
         const lvl = q.get("level") ?? "";
         const order = ["debug", "info", "warn", "error"];
         const needle = (q.get("q") ?? "").trim().toLowerCase();
@@ -7664,22 +7665,41 @@ export function createFakeServer(opts: FakeOptions = {}) {
           );
         const categories = values("category").map((value) => value.toLowerCase());
         const components = values("component");
-        const entries = state.logs.filter(
+        const matching = state.logs.filter(
           (e) =>
             (!lvl || order.indexOf(e.level.toLowerCase()) >= order.indexOf(lvl)) &&
-            (!categories.length || categories.includes(e.category ?? "")) &&
-            (!components.length || components.includes(e.attrs?.component ?? "")) &&
             (!needle ||
               e.message.toLowerCase().includes(needle) ||
               Object.entries(e.attrs ?? {}).some(([key, value]) =>
                 `${key}=${value}`.toLowerCase().includes(needle),
               )),
         );
-        return json({
-          entries: entries.slice(-Number(q.get("limit") ?? 500)),
+        const categoryCounts: Record<string, number> = {};
+        const componentCounts: Record<string, number> = {};
+        const entries = matching.filter((entry) => {
+          const category = entry.category ?? "";
+          const component = entry.attrs?.component ?? "";
+          const categoryMatches = !categories.length || categories.includes(category);
+          const componentMatches = !components.length || components.includes(component);
+          if (category && componentMatches)
+            categoryCounts[category] = (categoryCounts[category] ?? 0) + 1;
+          if (component && categoryMatches)
+            componentCounts[component] = (componentCounts[component] ?? 0) + 1;
+          return categoryMatches && componentMatches;
+        });
+        const result = {
+          entries: entries.slice(-Number(q.get("limit") ?? 1000)),
           total: state.logs.length,
           components: [...new Set(state.logs.flatMap((e) => e.attrs?.component || []))].sort(),
-        });
+          categoryCounts,
+          componentCounts,
+        };
+        if (url.pathname.endsWith("/stream")) {
+          return new Response(`event: snapshot\ndata: ${JSON.stringify(result)}\n\n`, {
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+        return json(result);
       }
       case "DELETE /logs":
         state.logs = [];

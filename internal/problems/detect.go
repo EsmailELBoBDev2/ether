@@ -371,7 +371,11 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 		scopes = addPlayAffected(r, Occurrence{Title: play.Title, Viewer: play.Viewer, Device: play.Device, Play: true}, scopes)
 	}
 	var logs []LogLine
-	for _, line := range o.logLines[:min(len(o.logLines), max(0, MaxLogLines-r.LogLines))] {
+	evidence := o.logLines
+	if !opened && o.Tally > 0 && len(evidence) > o.Tally {
+		evidence = evidence[len(evidence)-o.Tally:]
+	}
+	for _, line := range evidence[:min(len(evidence), max(0, MaxLogLines-r.LogLines))] {
 		logs = append(logs, scrubLine(line))
 	}
 	r.LogLines += len(logs)

@@ -3,13 +3,22 @@ import {
   Button,
   EmptyState,
   Input,
+  Popover,
   SearchSelect,
   Switch,
   confirmDialog,
   toast,
   cn,
 } from "@braedonsaunders/appkit-ui";
-import { Download, RefreshCw, ScrollText, Search, Settings, Trash2 } from "lucide-react";
+import {
+  ChevronDown,
+  Download,
+  RefreshCw,
+  ScrollText,
+  Search,
+  Settings,
+  Trash2,
+} from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -19,6 +28,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useSearchParams } from "react-router-dom";
 import { ActionMenu } from "../components/ActionMenu";
 import { ConfigSection } from "../components/ConfigSection";
 import { Drawer } from "../components/Drawer";
@@ -35,7 +45,7 @@ import {
   SESSION_HEADER,
 } from "../lib/api";
 import { useDebouncedValue } from "../lib/hooks";
-import type { LogEntry } from "../lib/types";
+import type { LogEntry, LogFacets } from "../lib/types";
 import { createStreamParser } from "../lib/stream";
 import { LOG_LEVEL, TELEMETRY } from "./settings/schema";
 
@@ -73,11 +83,22 @@ function levelVariant(l: string): "destructive" | "warning" | "info" | "secondar
 
 export default function Logs() {
   const [entries, setEntries] = useState<LogEntry[] | null>(null);
-  const [level, setLevel] = useState("");
-  const [selection, setSelection] = useState("all");
-  const category = selection.startsWith("category:") ? selection.slice("category:".length) : "";
-  const component = selection.startsWith("component:") ? selection.slice("component:".length) : "";
+  const [params, setParams] = useSearchParams();
+  const level = params.get("level") ?? "";
+  const categories = CATEGORIES.filter(({ value }) =>
+    (params.get("category") ?? "").split(",").includes(value),
+  ).map(({ value }) => value);
+  const category = categories.join(",");
+  const component = params.get("component") ?? "";
+  const setFilter = (key: string, value: string) => {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setParams(next, { replace: true });
+  };
+  const [categoriesOpen, setCategoriesOpen] = useState(false);
   const [components, setComponents] = useState<string[]>([]);
+  const [facets, setFacets] = useState<LogFacets>({});
   const [selectedEntry, setSelectedEntry] = useState<LogEntry | null>(null);
   const requestID = useRef(0);
   const [q, setQ] = useState("");
@@ -97,6 +118,7 @@ export default function Logs() {
         [...(r.entries ?? [])].reverse().sort((a, b) => Date.parse(b.time) - Date.parse(a.time)),
       );
       setComponents(r.components ?? []);
+      setFacets({ categoryCounts: r.categoryCounts, componentCounts: r.componentCounts });
       setError(null);
     } catch (e) {
       if (requestID.current === id) setError(e);
@@ -143,13 +165,19 @@ export default function Logs() {
           if (ctl.signal.aborted) return;
           if (event.type === "snapshot") {
             requestID.current++;
-            const snapshot = JSON.parse(event.data) as {
+            const snapshot = JSON.parse(event.data) as LogFacets & {
               entries: LogEntry[] | null;
               components?: string[];
             };
             lastID = Math.max(0, ...(snapshot.entries ?? []).map((e) => e.id));
             setEntries([...(snapshot.entries ?? [])].reverse());
             setComponents(snapshot.components ?? []);
+            setFacets({
+              categoryCounts: snapshot.categoryCounts,
+              componentCounts: snapshot.componentCounts,
+            });
+          } else if (event.type === "facets") {
+            setFacets(JSON.parse(event.data) as LogFacets);
           } else if (event.type === "entry") {
             const update = JSON.parse(event.data) as { entry: LogEntry };
             const entry = update.entry;
@@ -189,7 +217,7 @@ export default function Logs() {
     return (
       entries?.filter(
         (entry) =>
-          (!category || entry.category === category) &&
+          (!category || category.split(",").includes(entry.category ?? "")) &&
           (!component || entry.attrs?.component === component) &&
           (!level || (ranks[entry.level.toLowerCase()] ?? 1) >= (ranks[level] ?? 1)) &&
           (!needle ||
@@ -265,21 +293,76 @@ export default function Logs() {
           searchable={false}
           className="w-32"
           value={level || "all"}
-          onChange={(value) => setLevel(value === "all" ? "" : value)}
+          onChange={(value) => setFilter("level", value === "all" ? "" : value)}
           options={LEVELS}
         />
+        <Popover
+          open={categoriesOpen}
+          onOpenChange={setCategoriesOpen}
+          align="start"
+          className="w-72 max-w-[calc(100vw-1rem)] p-2"
+          trigger={
+            <Button
+              variant="outline"
+              aria-label={t("Category")}
+              aria-expanded={categoriesOpen}
+              onClick={() => setCategoriesOpen(!categoriesOpen)}
+            >
+              {categories.length === 1 ? categoryLabel(categories[0]) : t("Category")}
+              {categories.length > 1 && <Badge variant="secondary">{categories.length}</Badge>}
+              <ChevronDown size={14} aria-hidden />
+            </Button>
+          }
+        >
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("Category")}>
+            {[{ value: "", label: t("All categories") }, ...CATEGORIES].map(({ value, label }) => {
+              const count = value
+                ? (facets.categoryCounts?.[value] ?? 0)
+                : Object.values(facets.categoryCounts ?? {}).reduce((sum, n) => sum + n, 0);
+              const active = value ? categories.includes(value) : categories.length === 0;
+              return (
+                <Button
+                  key={value}
+                  size="sm"
+                  variant={active ? "default" : "outline"}
+                  className="rounded-full"
+                  aria-pressed={active}
+                  onClick={() =>
+                    setFilter(
+                      "category",
+                      value
+                        ? (active
+                            ? categories.filter((item) => item !== value)
+                            : [...categories, value]
+                          ).join(",")
+                        : "",
+                    )
+                  }
+                >
+                  {label} <span className="tabular-nums">{count}</span>
+                </Button>
+              );
+            })}
+          </div>
+        </Popover>
         <SearchSelect
-          ariaLabel={t("Category")}
+          ariaLabel={t("Component")}
           className="w-40"
-          value={selection}
-          onChange={setSelection}
+          value={component ? `component:${component}` : "all"}
+          onChange={(value) =>
+            setFilter("component", value === "all" ? "" : value.slice("component:".length))
+          }
           options={[
-            { value: "all", label: t("All categories") },
-            ...CATEGORIES.map(({ value, label }) => ({ value: `category:${value}`, label })),
-            ...[...new Set([...components, ...(component ? [component] : [])])].map((name) => ({
-              value: `component:${name}`,
-              label: name,
-            })),
+            { value: "all", label: t("All components") },
+            ...[
+              ...new Set([...components, ...Object.keys(facets.componentCounts ?? {}), component]),
+            ]
+              .filter(Boolean)
+              .sort()
+              .map((name) => ({
+                value: `component:${name}`,
+                label: `${name} (${facets.componentCounts?.[name] ?? 0})`,
+              })),
           ]}
         />
         <label className="flex items-center gap-2 text-sm text-fg-muted">

@@ -95,13 +95,7 @@ func (s *Service) scanServerErrors(ctx context.Context, since time.Time) time.Ti
 		if fresh == len(g.lines) {
 			continue
 		}
-		// When a group first crosses the threshold, save the earlier
-		// repeats as evidence too. Later scans save only new lines.
-		start := fresh
-		if fresh < ServerErrorRepeats {
-			start = 0
-		}
-		s.reportServerError(ctx, id, g.area, g.lines[max(start, len(g.lines)-MaxLogLinesPerStep):], len(g.lines), len(g.lines)-fresh)
+		s.reportServerError(ctx, id, g.area, g.lines[max(0, len(g.lines)-MaxLogLinesPerStep):], len(g.lines), len(g.lines)-fresh)
 	}
 	return newest
 }

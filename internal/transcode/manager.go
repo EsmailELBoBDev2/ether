@@ -2190,9 +2190,13 @@ func (m *Manager) ExtractSubtitle(ctx context.Context, inputURL string, streamIn
 		return ErrImageSubtitle
 	}
 	run := func(ctx context.Context, buf *bytes.Buffer) error {
-		if data, ok := m.indexedSubtitle(ctx, streamIndex, codec); ok {
+		data, indexErr := m.indexedSubtitle(ctx, streamIndex, codec)
+		if indexErr == nil {
 			buf.Write(data)
 			return nil
+		}
+		if core.IsSubtitleRead(ctx) && !errors.Is(indexErr, errNoSubtitleIndex) && !errors.Is(indexErr, ErrProbeIncomplete) {
+			return indexErr
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -2217,23 +2221,22 @@ func (m *Manager) ExtractSubtitle(ctx context.Context, inputURL string, streamIn
 
 // indexedSubtitle reads a text track through the source's Matroska index when
 // the caller attached the source (WithSubtitleReader): a few small reads per
-// subtitle line instead of FFmpeg reading the whole input. ok is false when
-// the source is not indexed that way; FFmpeg then reads it.
-func (m *Manager) indexedSubtitle(ctx context.Context, streamIndex int, codec string) ([]byte, bool) {
+// subtitle line instead of FFmpeg reading the whole input.
+func (m *Manager) indexedSubtitle(ctx context.Context, streamIndex int, codec string) ([]byte, error) {
 	open, _ := ctx.Value(subtitleReaderKey{}).(SubtitleReaderOpener)
 	if open == nil || !IsTextSubtitle(codec) {
-		return nil, false
+		return nil, errNoSubtitleIndex
 	}
 	var key string
 	if source, _ := ctx.Value(subtitleSourceKey{}).(string); source != "" {
 		key = subtitleCacheKey(source, codec, streamIndex)
 		if m.subtitles.indexUnavailable(key) {
-			return nil, false
+			return nil, errNoSubtitleIndex
 		}
 	}
 	src, size, release, ok := open()
 	if !ok {
-		return nil, false
+		return nil, errNoSubtitleIndex
 	}
 	defer release()
 	started := time.Now()
@@ -2243,14 +2246,14 @@ func (m *Manager) indexedSubtitle(ctx context.Context, streamIndex int, codec st
 			m.subtitles.rememberIndexMiss(key)
 		}
 		if m.log != nil && ctx.Err() == nil {
-			m.log.Debug("indexed subtitle read unavailable; extracting with ffmpeg", "stream", streamIndex, "err", err)
+			m.log.Debug("indexed subtitle read unavailable", "stream", streamIndex, "err", err)
 		}
-		return nil, false
+		return nil, err
 	}
 	if m.log != nil {
 		m.log.Debug("indexed subtitle read", "stream", streamIndex, "bytes", len(data), "took", time.Since(started).Round(time.Millisecond))
 	}
-	return data, true
+	return data, nil
 }
 
 // CachedSubtitle is the WebVTT of a track ExtractSubtitle already read
@@ -2276,9 +2279,9 @@ func (m *Manager) ExtractIndexedSubtitle(ctx context.Context, streamIndex int, c
 		return data, true
 	}
 	run := func(ctx context.Context, buf *bytes.Buffer) error {
-		data, ok := m.indexedSubtitle(ctx, streamIndex, codec)
-		if !ok {
-			return errNoSubtitleIndex
+		data, err := m.indexedSubtitle(ctx, streamIndex, codec)
+		if err != nil {
+			return err
 		}
 		buf.Write(data)
 		return nil
@@ -2290,7 +2293,8 @@ func (m *Manager) ExtractIndexedSubtitle(ctx context.Context, streamIndex int, c
 		}
 		return data, true
 	}
-	return m.indexedSubtitle(ctx, streamIndex, codec)
+	data, err := m.indexedSubtitle(ctx, streamIndex, codec)
+	return data, err == nil
 }
 
 // maxSubtitleStreams bounds the soft-subtitle readers running at once.
@@ -2365,7 +2369,11 @@ func (m *Manager) extractSubtitle(ctx context.Context, inputURL string, streamIn
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 	var stderr tailWriter
-	err := m.runner.Run(ctx, Command{Path: m.hardware().ffmpeg, Args: subtitleArgs(inputURL, streamIndex), Stdout: w, Stderr: &stderr})
+	args := subtitleArgs(inputURL, streamIndex)
+	if core.IsSubtitleRead(ctx) {
+		args = append([]string{"-xerror"}, args...)
+	}
+	err := m.runner.Run(ctx, Command{Path: m.hardware().ffmpeg, Args: args, Stdout: w, Stderr: &stderr})
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

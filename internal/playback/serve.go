@@ -903,7 +903,7 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	pool := &m.bufs
 	depth := m.opts.ReadAhead
 	indexedPreview, _ := ctx.Value(indexedPreviewReadKey{}).(bool)
-	if indexedPreview {
+	if indexedPreview || core.IsSubtitleRead(ctx) {
 		depth = 0
 	}
 	if analysis {
@@ -1144,6 +1144,9 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 	readCtx := context.WithValue(withViewPolicy(r.Context(), r), encoderRangeKey{}, true)
 	if r.URL.Query().Get("probe") == "1" {
 		readCtx = core.WithPlaybackProbe(readCtx)
+	}
+	if background && r.URL.Query().Get("subtitle") == "1" {
+		readCtx = core.WithSubtitleRead(readCtx)
 	}
 	if background && r.URL.Query().Get("probe") == "1" {
 		g.mu.Lock()

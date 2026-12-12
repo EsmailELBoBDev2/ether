@@ -1,6 +1,7 @@
 package debrid
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -170,4 +171,13 @@ func (e *Engine) recordMediaPause(provider, raw string, status int, after time.D
 		}
 	}
 	return e.pauseMedia(provider, raw, status, after)
+}
+
+// A subtitle scan respects shared cooldowns even on an established link.
+// Video reads may keep using that link unless it has its own media pause.
+func (f *remoteFile) checkRangePause(ctx context.Context, provider, raw string) error {
+	if core.IsSubtitleRead(ctx) {
+		return f.e.checkMediaPause(provider, raw)
+	}
+	return f.checkMediaPause(provider, raw)
 }

@@ -975,9 +975,6 @@ func (f *remoteFile) lockLink(ctx context.Context) error {
 	}
 }
 
-// link returns the file's current link as one snapshot (its URL, provider
-// account and replay marker travel together), refreshing when the current
-// one is stale or (force) failed at generation gen.
 // A soft refresh must not interrupt a working media URL while the account
 // API refuses new requests. Hard expiry and actual link failures still relink.
 func (f *remoteFile) usableMediaLink(p Payload) bool {
@@ -993,6 +990,9 @@ func (f *remoteFile) usableMediaLink(p Payload) bool {
 	return healthy && f.e.accountCooldown(p.Provider) != nil
 }
 
+// link returns the file's current link as one snapshot (its URL, provider
+// account and replay marker travel together), refreshing when the current
+// one is stale or (force) failed at generation gen.
 func (f *remoteFile) link(ctx context.Context, force bool, gen ...int) (Payload, int, error) {
 	p, g, expired := f.linkSnapshot()
 	if err := ctx.Err(); err != nil {
@@ -1000,6 +1000,12 @@ func (f *remoteFile) link(ctx context.Context, force bool, gen ...int) (Payload,
 	}
 	if !force && !expired && f.usableMediaLink(p) {
 		return p, g, nil
+	}
+	if core.IsSubtitleRead(ctx) {
+		if p.URL != "" && !force && !expired && !f.e.svc.expired(p) {
+			return p, g, nil
+		}
+		return p, g, core.ErrNotAvailable
 	}
 	if err := f.lockLink(ctx); err != nil {
 		return p, g, err
@@ -1664,7 +1670,7 @@ func (f *remoteFile) startRun(ctx context.Context, idx, n int64, mode fetchMode,
 	demand := new(atomic.Bool)
 	capWait := new(capWaitRecord)
 	var stopWarm context.CancelFunc
-	if mode == fetchPrefetch && core.HasWarmReadWindow(ctx) {
+	if mode == fetchPrefetch && (core.HasWarmReadWindow(ctx) || core.IsSubtitleRead(ctx)) {
 		ctx, stopWarm = context.WithCancel(ctx)
 	}
 	for i := idx; i < idx+max(n, 1) && i < f.nblocks; i++ {
@@ -1754,7 +1760,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	reqCtx, httpCtx := ctx, ctx
 	var remaining atomic.Int64
 	remaining.Store(-1)
-	if mode == fetchUrgent || ((mode == fetchReadAhead || mode == fetchPrefetch) && !core.HasWarmReadWindow(ctx) && !core.IsWarmExtras(ctx)) {
+	if mode == fetchUrgent || ((mode == fetchReadAhead || mode == fetchPrefetch) && !core.HasWarmReadWindow(ctx) && !core.IsWarmExtras(ctx) && !core.IsSubtitleRead(ctx)) {
 		var cancelHTTP context.CancelFunc
 		if mode != fetchUrgent {
 			var stop context.CancelFunc
@@ -1778,6 +1784,11 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	}
 	i := 0
 	fail := func(err error) {
+		if core.IsSubtitleRead(ctx) {
+			// A playhead may have joined this speculative flight. Let it
+			// run an independent request before treating this as a failure.
+			err = errors.Join(errRunCancelled, err)
+		}
 		if reqCtx.Err() != nil {
 			err = errRunCancelled // the run was abandoned; waiters fetch again
 		}
@@ -1949,7 +1960,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 				n, err = io.ReadFull(body, buf)
 			}
 			received = received || n > 0
-			if err == nil || reqCtx.Err() != nil || bodyRetries >= maxRangeAttempts-1 || errors.Is(err, errFirstByteStalled) {
+			if err == nil || reqCtx.Err() != nil || core.IsSubtitleRead(ctx) || bodyRetries >= maxRangeAttempts-1 || errors.Is(err, errFirstByteStalled) {
 				// A first byte that outlasted the plugin first-byte wait used the
 				// retry budget already; asking again would hold for it again.
 				break
@@ -2321,7 +2332,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			return nil, timing{}, servedBy{}, err
 		}
 		u := snap.URL
-		if attempt == 0 && f.e.backoff != nil && f.e.backoff.down(urlHost(u)) && f.reroute(ctx, u, gen, start) {
+		if !core.IsSubtitleRead(ctx) && attempt == 0 && f.e.backoff != nil && f.e.backoff.down(urlHost(u)) && f.reroute(ctx, u, gen, start) {
 			// The link points at a node other requests just found dead.
 			if snap, gen, err = f.link(ctx, false); err != nil {
 				return nil, timing{}, servedBy{}, err
@@ -2334,7 +2345,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				return nil, timing{}, servedBy{}, err
 			}
 		}
-		if err := f.checkMediaPause(payload.Provider, u); err != nil {
+		if err := f.checkRangePause(ctx, payload.Provider, u); err != nil {
 			return nil, timing{}, servedBy{}, err
 		}
 		if attempt > 0 && !rerouted {
@@ -2392,7 +2403,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			if expired {
 				return admittedRequest{}, errLinkExpired
 			}
-			if err := f.checkMediaPause(payload.Provider, u); err != nil {
+			if err := f.checkRangePause(ctx, payload.Provider, u); err != nil {
 				relinkFailed = true
 				return admittedRequest{}, err
 			}
@@ -2407,7 +2418,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				err = f.e.svc.checkAnalysisAccount(next.Provider)
 			}
 			if err == nil {
-				err = f.checkMediaPause(next.Provider, next.URL)
+				err = f.checkRangePause(ctx, next.Provider, next.URL)
 			}
 			if err != nil {
 				relinkFailed = true
@@ -2439,6 +2450,9 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			if ctx.Err() != nil {
 				return nil, tm, servedBy{}, ctx.Err()
 			}
+			if core.IsSubtitleRead(ctx) {
+				return nil, tm, servedBy{}, err
+			}
 			lastErr = err
 			if errors.Is(err, core.ErrStreamLimit) {
 				continue
@@ -2462,6 +2476,9 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 		case (f.hasMedia.Load() || resp.StatusCode/100 == 4 && payload.redirectedFromAddon()) &&
 			expiredRangeResponse(resp, wireStart, wireSize):
 			resp.Body.Close()
+			if core.IsSubtitleRead(ctx) {
+				return nil, tm, servedBy{}, core.ErrNotAvailable
+			}
 			f.markLinkExpired(gen)
 			lastErr = core.ErrSourceUnavailable
 			rerouted = true // refresh and retry the same range without the retry delay
@@ -2514,6 +2531,9 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			// A 200 that is not this file (hosters answer dead links with an
 			// HTML page) is a dead link too, not corrupt media.
 			drain(resp)
+			if core.IsSubtitleRead(ctx) {
+				return nil, tm, servedBy{}, core.ErrNotAvailable
+			}
 			// Count each link generation once: concurrent requests that
 			// failed on a link someone is already replacing just retry.
 			f.mu.Lock()
@@ -2543,6 +2563,9 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 		case resp.StatusCode == http.StatusNoContent && allDebridMedia():
 			resp.Body.Close()
 			after, _ := retryafter.Parse(resp.Header.Get("Retry-After"), f.e.now(), analysisPauseLimit)
+			if core.IsSubtitleRead(ctx) {
+				return nil, tm, servedBy{}, f.e.recordMediaPause(payload.Provider, u, resp.StatusCode, after)
+			}
 			return nil, tm, servedBy{}, f.pauseMedia(payload.Provider, u, resp.StatusCode, after)
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 			ra, _ := retryafter.Parse(resp.Header.Get("Retry-After"), f.e.now(), maxAccountPause)
@@ -2573,6 +2596,9 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				// retrying each block four times before Retry-After expires.
 				// Share its pause across this account's files, return promptly
 				// to source selection, and preserve transient classification.
+				if core.IsSubtitleRead(ctx) {
+					return nil, tm, servedBy{}, f.e.recordMediaPause(payload.Provider, u, resp.StatusCode, ra)
+				}
 				pauseErr := f.pauseMedia(payload.Provider, u, resp.StatusCode, ra)
 				if resp.Request != nil && urlHost(resp.Request.URL.String()) != urlHost(u) {
 					f.e.pauseMedia(payload.Provider, resp.Request.URL.String(), resp.StatusCode, ra)
@@ -3539,6 +3565,9 @@ func (s *httpSource) ReadAt(p []byte, off int64) (int, error) {
 }
 
 func (s *httpSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if core.IsSubtitleRead(ctx) {
+		return s.ReadAtPrefetchContext(ctx, p, off)
+	}
 	if core.IsPlaybackProbe(ctx) {
 		return s.ReadMetadataAtContext(ctx, p, off)
 	}
@@ -3562,7 +3591,7 @@ func (s *httpSource) ReadAtPrefetchContext(ctx context.Context, p []byte, off in
 // ReadMetadataAtContext serves container-index reads: urgent, but they jump
 // around the file, so they neither count as seeks nor trigger read-ahead.
 func (s *httpSource) ReadMetadataAtContext(ctx context.Context, p []byte, off int64) (int, error) {
-	if core.IsWarmExtras(ctx) {
+	if core.IsWarmExtras(ctx) || core.IsSubtitleRead(ctx) {
 		return s.ReadAtPrefetchContext(ctx, p, off)
 	}
 	if isAnalysisRead(ctx) {

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/subtext"
 	"github.com/braedonsaunders/ether/internal/subtitles"
 )
@@ -534,7 +535,11 @@ func (r *blockReader) readAll(lines []indexedLine, rawLimit, decodedLimit int64)
 		firstErr error
 		decoded  atomic.Int64
 	)
-	for range min(subtitleIndexReaders, len(lines)) {
+	readers := subtitleIndexReaders
+	if core.IsSubtitleRead(ctx) {
+		readers = 2
+	}
+	for range min(readers, len(lines)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

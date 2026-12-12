@@ -881,6 +881,11 @@ type SubtitleSidecarSource interface {
 	OpenFormat(string, string) (io.ReadCloser, string, error)
 }
 
+// CachedEpisodeSidecarBatch shares cached subtitle lookups across episode titles.
+type CachedEpisodeSidecarBatch interface {
+	WithCachedEpisodeSidecars(context.Context, []Title) context.Context
+}
+
 // SubtitleSidecarCatalog is optionally implemented by Host.Subtitles: the sidecars
 // already cached for a title and viewer, without network access, skipping
 // streams embedded already lists (by ExternalURL) or covers (by language).

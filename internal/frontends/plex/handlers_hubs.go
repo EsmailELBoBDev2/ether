@@ -3030,9 +3030,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		tops = append(tops, top)
 	}
 	// Read watch, artwork and playback facts once across the selected hubs.
-	if source, ok := s.svc().subtitles.(interface {
-		WithCachedEpisodeSidecars(context.Context, []frontend.Title) context.Context
-	}); ok {
+	if source, ok := s.svc().subtitles.(frontend.CachedEpisodeSidecarBatch); ok {
 		var titles []frontend.Title
 		for _, page := range titlePages {
 			titles = append(titles, page.titles...)

@@ -1425,11 +1425,18 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		if cfg.BudgetBytes > 0 {
 			prefetchBytes = min(prefetchBytes, cfg.BudgetBytes/10)
 		}
-		if e.openingAborted() {
+		prefetchCtx := ctx
+		if !usenetWarm(res) {
+			// These sources proved their opening during the probe. Warming
+			// a window and its tail can yield independently of Play.
+			prefetchCtx = fillCtx
+		}
+		if e.openingAborted() || prefetchCtx.Err() != nil {
 			return
 		}
-		if err := m.deps.Engine.Prefetch(core.WithWarmReadWindow(core.WithReadOrigin(core.WithWarmExtras(ctx), "playback.prewarm", string(reason)), generation.warmReads), res.Release.ID, res.NZB, warmOffset, prefetchBytes); err != nil {
-			if e.isAborted() {
+		prefetchCtx = core.WithWarmReadWindow(core.WithReadOrigin(core.WithWarmExtras(prefetchCtx), "playback.prewarm", string(reason)), generation.warmReads)
+		if err := m.deps.Engine.Prefetch(prefetchCtx, res.Release.ID, res.NZB, warmOffset, prefetchBytes); err != nil {
+			if e.isAborted() || prefetchCtx.Err() != nil {
 				return
 			}
 			if permanentSourceFailure(err) {

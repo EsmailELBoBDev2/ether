@@ -2413,7 +2413,11 @@ func (m *Manager) startIndexFill(parent context.Context, g *generation) {
 		g.markIndexReady()
 		if m.resume != nil {
 			m.resume.noteLiveIndex(s.ident.userID, s.ident.key, g.releaseID(), points, source)
-			ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+			saveParent := m.ctx
+			if core.IsWarmExtras(parent) {
+				saveParent = parent
+			}
+			ctx, cancel := context.WithTimeout(saveParent, 5*time.Second)
 			if err := m.resume.saveIndex(ctx, s.ident.userID, s.ident.key, g.releaseID(), keyframesOf(points), source); err != nil {
 				if store.IsUnavailable(err) {
 					// Only an optimisation for later resumes; the stream

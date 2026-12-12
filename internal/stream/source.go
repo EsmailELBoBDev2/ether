@@ -246,6 +246,9 @@ func (s *source) ReadAt(p []byte, off int64) (int, error) {
 
 // ReadAtContext lets HTTP readers cancel an in-flight segment read.
 func (s *source) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if core.IsWarmExtras(ctx) {
+		return s.ReadAtPrefetchContext(ctx, p, off)
+	}
 	return s.readAt(ctx, p, off, true)
 }
 

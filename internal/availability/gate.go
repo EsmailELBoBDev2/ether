@@ -62,7 +62,7 @@ const firstLookPriorityBoost = 1_000_000.0
 // read time so changing them never invalidates existing gate rows.
 func computeGatePolicy(policy string, usenet, torrent bool, feeds []core.ReleaseFeed) string {
 	h := sha256.New()
-	h.Write([]byte("gate-v1:"))
+	h.Write([]byte("gate-v2:"))
 	h.Write([]byte(policy))
 	if usenet {
 		h.Write([]byte(":u1"))

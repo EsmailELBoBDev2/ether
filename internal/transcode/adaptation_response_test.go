@@ -210,7 +210,7 @@ func TestAdaptiveDwellClassifiesMediaAndRecovery(t *testing.T) {
 				n     int
 				rapid bool
 			}{
-				{false, 2, true}, {true, 0, false}, {true, 1, false}, {true, 20, false}, {true, 2, true},
+				{false, 2, true}, {true, 0, false}, {true, 1, proto == core.ProtocolHLS}, {true, 20, false}, {true, 2, true},
 			} {
 				if got := s.rungDwellLocked(q.media, q.n) == 0; got != q.rapid {
 					t.Fatalf("request %+v rapid=%v", q, got)

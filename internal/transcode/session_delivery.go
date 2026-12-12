@@ -861,7 +861,14 @@ func (s *Session) rungDwellLocked(media bool, n int) time.Duration {
 		return 0
 	}
 	if s.deliveredTrack == r.track && s.deliveredCount > 0 {
-		if media && n > s.deliveredSeg && n <= s.deliveredSeg+s.aheadLimit() {
+		// HLS players can reject a downloaded chunk and request the same
+		// media sequence from a different variant. That replacement is as
+		// urgent as the next chunk. Older requests still count as probes.
+		first := s.deliveredSeg + 1
+		if !s.isDASH() {
+			first = s.deliveredSeg
+		}
+		if media && n >= first && n <= s.deliveredSeg+s.aheadLimit() {
 			return 0
 		}
 		// fMP4/DASH players load initialization before the next media GET.

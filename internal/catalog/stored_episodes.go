@@ -78,6 +78,17 @@ func storedShowScoped(f core.Filter) bool {
 		hasCollectionMembers(f) || hasRestrictedCatalogueSources(f.CatalogueSources)
 }
 
+// hasIndexedChildFilter reports whether f constrains episode rows on a
+// column with an episode index, where driving from all series via
+// catalog_titles_episode_counts would scan more than the child-first path.
+func hasIndexedChildFilter(f core.Filter) bool {
+	return f.UpdatedAfter != 0 || f.UpdatedBefore != 0 ||
+		f.AddedAfter != 0 || f.AddedBefore != 0 || len(f.ReleasedFilters) > 0 ||
+		f.YearFrom > 0 || f.YearTo > 0 || len(f.Years) > 0 ||
+		f.Query != "" || len(f.TitleFilters) > 0 ||
+		sortNameRangeOf(f).bounded
+}
+
 // emptyStoredChildPage preserves the offset-relative total for NoTotal reads.
 func emptyStoredChildPage(q core.BrowseQuery) core.Page {
 	page := core.Page{Items: []core.Title{}}
@@ -519,8 +530,9 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 	// When the rating histogram cannot answer a whole-library count,
 	// evaluate the parent filter once per series with stored episodes.
 	// Start at the partial index so an empty mirror skips all the shows.
+	// Keep child-first when an indexed episode filter can narrow the scan.
 	var seriesIndex, episodeIndex string
-	if !scoped && show.IncludeKeys == nil && show.Group == nil && !c.histogramVisible(show.ChildVisibility) {
+	if !scoped && show.IncludeKeys == nil && show.Group == nil && !c.histogramVisible(show.ChildVisibility) && !hasIndexedChildFilter(show) {
 		seriesIndex = c.indexedBy("catalog_titles_episode_counts")
 		episodeIndex = c.indexedBy("catalog_titles_show")
 	}

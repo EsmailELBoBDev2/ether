@@ -1062,7 +1062,7 @@ func (s *Service) logger() *slog.Logger {
 func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
 	ctx = catalog.WithEpisodeTitleReads(ctx)
 	if core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) {
-		ctx = context.WithValue(reqmemo.With(ctx), cacheAutoKey{}, true)
+		ctx = context.WithValue(reqmemo.With(ctx), cacheAutoKey{}, &autoCacheStates{})
 	}
 	if req.User != nil {
 		ctx = core.WithCatalogViewer(ctx, req.User)
@@ -2206,6 +2206,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	prioritizeOwnerTracksAt(cands, declaredHeight(req.Client))
 	if pin == nil && titleVC == nil && showVC == nil {
 		s.preferReadyVelaVideoCopy(ctx, req, cands, &trace)
+		s.preferCachedUsenetPeers(ctx, req, cands)
 	}
 	early.attach(cands)
 	// A viewer's pick of a listed release (Jellyfin and Emby open a picked
@@ -2429,6 +2430,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		favorRequestedCodec(batch)
 		batch = s.demoteBackingOffUsenet(batch, &trace)
 		prioritizeOwnerTracks(batch)
+		if pin == nil && titleVC == nil && showVC == nil {
+			s.preferCachedUsenetPeers(ctx, req, batch)
+		}
 		early.attach(batch)
 		at := time.Now()
 		batch = s.prepareSources(ctx, batch, req.Title, &trace, &checks)

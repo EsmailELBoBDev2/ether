@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -488,32 +489,38 @@ func (s *sharedCache) releaseBytes(id string) int64 {
 }
 
 func (s *sharedCache) releaseCacheStates(ctx context.Context, ids []string) map[string]core.ReleaseCacheState {
+	out := make(map[string]core.ReleaseCacheState, len(ids))
+	for batch := range slices.Chunk(ids, 500) {
+		if err := s.readReleaseCacheStates(ctx, batch, out); err != nil {
+			return nil
+		}
+	}
+	return out
+}
+
+func (s *sharedCache) readReleaseCacheStates(ctx context.Context, ids []string, out map[string]core.ReleaseCacheState) error {
 	args := make([]any, len(ids))
 	for i, id := range ids {
 		args[i] = id
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT release_id,bytes,size,played FROM segcache_releases WHERE release_id IN (`+strings.Repeat("?,", len(ids)-1)+"?)", args...)
 	if err != nil {
-		return nil
+		return err
 	}
 	defer rows.Close()
-	out := make(map[string]core.ReleaseCacheState, len(ids))
 	for rows.Next() {
 		var id string
 		var played int64
 		var state core.ReleaseCacheState
 		if err := rows.Scan(&id, &state.Bytes, &state.Size, &played); err != nil {
-			return nil
+			return err
 		}
 		if played > 0 {
 			state.LastPlayed = time.Unix(played, 0)
 		}
 		out[id] = state
 	}
-	if rows.Err() != nil {
-		return nil
-	}
-	return out
+	return rows.Err()
 }
 
 type sharedProvenance struct {

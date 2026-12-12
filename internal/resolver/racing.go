@@ -16,7 +16,7 @@ import (
 )
 
 type candidate struct {
-	cacheTier          int // indexed local Usenet segments, used only among equivalent Auto choices
+	cacheTier          int // local Usenet cache preference among eligible Auto choices
 	audioEvidence      core.AudioEvidence
 	media              core.MediaInfo
 	rangeFit           int

@@ -448,10 +448,10 @@ func weakerPlaybackPreference(played, lead candidate) bool {
 	if lead.preferredStereo && !played.preferredStereo {
 		return true
 	}
-	if played.trackPreference != lead.trackPreference {
-		return played.trackPreference < lead.trackPreference
+	if cachedUsenetPrecedes(lead, played) {
+		return true
 	}
-	return cachedUsenetPrecedes(lead, played)
+	return played.trackPreference < lead.trackPreference
 }
 
 func samePreferenceTier(a, b candidate) bool {

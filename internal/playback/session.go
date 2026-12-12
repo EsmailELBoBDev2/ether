@@ -74,6 +74,7 @@ type generation struct {
 	// the generation instead of holding its source open.
 	indexReady chan struct{}
 	indexOnce  sync.Once
+	fills      sync.WaitGroup
 	ctx        context.Context
 	cancel     context.CancelFunc
 
@@ -93,6 +94,7 @@ type generation struct {
 	needIndex      bool
 	needTrailer    bool
 	needTrackProbe bool
+	warmTrackProbe context.Context
 	refs           int
 	retired        bool
 	closed         bool
@@ -337,7 +339,8 @@ type session struct {
 
 	// claimed (guarded by Manager.mu): a caller took the session over
 	// after its flight completed (see abandonFlightLocked).
-	claimed bool
+	claimed        bool
+	warmForeground bool // Manager.mu
 
 	mu                 sync.Mutex
 	preparedOnly       bool

@@ -87,6 +87,9 @@ type session struct {
 	relayInfo           *core.MediaInfo
 	captionPlaylist     captionPlaylistKind // fixed when the HLS entrypoint is first served
 	steadyRefused       string              // why Steady refused this tune; Direct must not escalate back into it
+
+	broadcastOpeningUntil time.Time // bounded first-playlist wait for a newly launched rendition
+
 	// owned is the Ether-owned client timeline of a Direct (passthrough or
 	// relay) session; ServePlaylist and ServeRelaySegment read it.
 	owned *ownedLease

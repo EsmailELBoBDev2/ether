@@ -434,6 +434,7 @@ func (s *Service) startBroadcastWithRelaySeed(ctx context.Context, ss *session, 
 func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed *broadcast, relaySeed **steadyLink) (*broadcast, error) {
 	ss.mu.Lock()
 	c, user, caps, refused := ss.info.Channel, ss.user, ss.caps, ss.steadyRefused
+	initialTune := !ss.ready
 	ss.mu.Unlock()
 	if !s.o.OperatorPolicy.Allows(operatorpolicy.VideoEncode) {
 		if c.Kind == "iptv" {
@@ -557,11 +558,14 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 			s.broadcasts.discardCold(lease.broadcast)
 		}
 	}()
-	if err := s.awaitBroadcastStart(startCtx, ss, lease, c, caps); err != nil {
-		if lease.joined && !errors.Is(err, context.Canceled) {
-			return lease.broadcast, err
+	deferOpening := c.Kind == "virtual" && initialTune && caps.DeferLivePlaylist && !core.LiveHandover(ctx) && !lease.joined
+	if !deferOpening {
+		if err := s.awaitBroadcastStart(startCtx, ss, lease, c, caps); err != nil {
+			if lease.joined && !errors.Is(err, context.Canceled) {
+				return lease.broadcast, err
+			}
+			return nil, err
 		}
-		return nil, err
 	}
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
@@ -575,6 +579,10 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 		return nil, err
 	}
 	ss.broadcast = lease
+	ss.broadcastOpeningUntil = time.Time{}
+	if deferOpening {
+		ss.broadcastOpeningUntil = time.Now().Add(max(12*time.Second, 4*broadcastSegment(lease)))
+	}
 	ss.info.MediaInfo = &info
 	attached = true
 	return nil, nil
@@ -587,7 +595,7 @@ func (s *Service) awaitBroadcastStart(ctx context.Context, ss *session, lease *b
 		}
 	}
 	minSegments := 1
-	if c.Kind == "iptv" && browserRelayStartup(caps) {
+	if browserRelayStartup(caps) {
 		minSegments = browserOpeningSegments
 	}
 	cushionCtx := ctx
@@ -598,7 +606,7 @@ func (s *Service) awaitBroadcastStart(ctx context.Context, ss *session, lease *b
 		cushionCtx, cancel = context.WithTimeout(ctx, broadcastSegment(lease)+time.Second)
 		defer cancel()
 	}
-	if err := awaitBroadcastCushion(cushionCtx, lease, c.Kind == "iptv", minSegments); err != nil {
+	if err := awaitBroadcastCushion(cushionCtx, lease, c.Kind == "iptv" || core.LiveApp(ctx) != "", minSegments); err != nil {
 		return err
 	}
 	index, err := lease.renditionOutput(false)

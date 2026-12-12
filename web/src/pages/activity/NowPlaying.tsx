@@ -7,6 +7,7 @@ import {
   Globe,
   Home,
   LayoutGrid,
+  MessageSquare,
   PlayCircle,
   Radio,
   Rows3,
@@ -38,6 +39,7 @@ import { useLiveSessionProgress } from "../../lib/sessions";
 import { useTitle } from "../../lib/titles";
 import { decisionReasonLabel, networkReasonLabel } from "./types";
 import { BadRelease } from "./BadRelease";
+import { PlayerMessageDrawer, sendPlayerMessage } from "./PlayerMessage";
 import { LiveProvider } from "./LiveProvider";
 import { clockOf, Flow, PlayDrawer, progressLabel, usePlayParam } from "./PlayDrawer";
 
@@ -91,11 +93,13 @@ function StreamCard({
   stopping,
   onOpen,
   onStop,
+  onMessage,
 }: {
   s: Stream;
   stopping: boolean;
   onOpen: () => void;
   onStop: () => void;
+  onMessage: () => void;
 }) {
   const title = useTitle(s.ratingKey ? String(s.ratingKey) : s.key || undefined);
   const converting = isTranscoding(s);
@@ -203,6 +207,18 @@ function StreamCard({
               variant="outline"
               size="sm"
               className="shrink-0 border-white/25 bg-black/30 text-on-scrim hover:bg-black/50"
+              onClick={(e) => {
+                e.stopPropagation();
+                onMessage();
+              }}
+              aria-label={t("Send a message to {viewer}", { viewer: s.user })}
+            >
+              <MessageSquare size={13} /> {t("Message")}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="shrink-0 border-white/25 bg-black/30 text-on-scrim hover:bg-black/50"
               disabled={stopping}
               onClick={(e) => {
                 e.stopPropagation();
@@ -295,11 +311,13 @@ function StreamRow({
   stopping,
   onOpen,
   onStop,
+  onMessage,
 }: {
   s: Stream;
   stopping: boolean;
   onOpen: () => void;
   onStop: () => void;
+  onMessage: () => void;
 }) {
   const title = useTitle(s.ratingKey ? String(s.ratingKey) : s.key || undefined);
   const converting = isTranscoding(s);
@@ -467,6 +485,18 @@ function StreamRow({
           <Button
             variant="outline"
             size="sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              onMessage();
+            }}
+            aria-label={t("Send a message to {viewer}", { viewer: s.user })}
+            className="shrink-0"
+          >
+            <MessageSquare size={13} /> {t("Message")}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
             disabled={stopping}
             onClick={(e) => {
               e.stopPropagation();
@@ -572,6 +602,7 @@ export function NowPlaying({
   view?: NowView;
 }) {
   const [stopping, setStopping] = useState<string | null>(null);
+  const [messaging, setMessaging] = useState<Stream | null>(null);
   const [playId, openPlay] = usePlayParam();
   const streams = useLiveSessionProgress(state.data ?? []);
   const filtered = protocol ? streams.filter((stream) => stream.protocol === protocol) : streams;
@@ -597,6 +628,20 @@ export function NowPlaying({
       setStopping(null);
     }
   };
+
+  const messageDrawer = (
+    <PlayerMessageDrawer
+      open={messaging !== null}
+      viewer={messaging?.user ?? ""}
+      onClose={() => setMessaging(null)}
+      onSend={async (text, stopStream) => {
+        if (!messaging) return false;
+        const ok = await sendPlayerMessage(messaging.id, text, stopStream);
+        if (ok && stopStream) await state.reload();
+        return ok;
+      }}
+    />
+  );
 
   if (state.error && !state.data)
     return (
@@ -648,6 +693,7 @@ export function NowPlaying({
                 stopping={stopping === s.id}
                 onOpen={() => openPlay(streamIdOf(s))}
                 onStop={() => void stop(s.id)}
+                onMessage={() => setMessaging(s)}
               />
             ))}
           </ul>
@@ -660,6 +706,7 @@ export function NowPlaying({
                 stopping={stopping === s.id}
                 onOpen={() => openPlay(streamIdOf(s))}
                 onStop={() => void stop(s.id)}
+                onMessage={() => setMessaging(s)}
               />
             ))}
           </div>
@@ -670,6 +717,7 @@ export function NowPlaying({
         <EmptyState icon={<Radio />} title={t("Nothing is playing")} />
       )}
       {drawer}
+      {messageDrawer}
     </>
   );
 }

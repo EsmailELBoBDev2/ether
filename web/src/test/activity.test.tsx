@@ -42,7 +42,9 @@ function backend(
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       calls.push({ url, init });
-      let v: unknown = { ok: true };
+      let v: unknown = url.endsWith("/message")
+        ? { streams: 1, shown: 1, plex: 0, stopped: 0 }
+        : { ok: true };
       if (url.endsWith("/cluster/"))
         v = cluster
           ? {
@@ -386,6 +388,27 @@ describe("Activity", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "History" }));
     expect(await screen.findByText("No plays yet", {}, WAIT)).toBeInTheDocument();
+  });
+
+  it("sends a player message from a Now Playing card in a drawer", async () => {
+    const calls = backend();
+    renderAt("/activity");
+    expect(await screen.findByText("Example film", {}, WAIT)).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: "Send a message to Sam" })[0]!);
+    const drawer = await screen.findByRole("dialog", { name: "Send a message to Sam" });
+    const send = within(drawer).getByRole("button", { name: "Send" });
+    expect(send).toBeDisabled();
+    fireEvent.change(within(drawer).getByLabelText("Message"), {
+      target: { value: "  Dinner in 10 minutes " },
+    });
+    fireEvent.click(send);
+    await waitFor(() => {
+      const sent = calls.find(
+        (c) => c.url.endsWith("/stats/sessions/live/message") && c.init?.method === "POST",
+      );
+      expect(sent && body(sent)).toEqual({ message: "Dinner in 10 minutes", stop: false });
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("shows the serving Live TV login, local usage and previous provider in both layouts", async () => {

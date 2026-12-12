@@ -86,9 +86,9 @@ func (b *Broker) observeSubtitleSelection(ctx context.Context, s *brokerSession,
 	// Routine progress heartbeats echo the active track indices every few
 	// seconds. Skip the failover fence (and post-failover index checks on an
 	// earlier release's indices) when neither reported track changed.
-	changed := (t.AudioStreamIndex != nil && *t.AudioStreamIndex != s.opts.AudioStream) ||
-		(t.SubtitleStreamIndex != nil && *t.SubtitleStreamIndex != s.opts.SubtitleStream)
-	if !changed {
+	audioChanged := t.AudioStreamIndex != nil && *t.AudioStreamIndex != s.opts.AudioStream
+	subtitleChanged := t.SubtitleStreamIndex != nil && *t.SubtitleStreamIndex != s.opts.SubtitleStream
+	if !audioChanged && !subtitleChanged {
 		return nil
 	}
 	fence, ok := b.deps.Playback.(core.PlaybackSelectionFence)
@@ -101,16 +101,18 @@ func (b *Broker) observeSubtitleSelection(ctx context.Context, s *brokerSession,
 	}
 	revision := core.SourceRevision(ps)
 	return fence.WithSourceSelection(ctx, s.playID, revision, func(info core.MediaInfo) error {
-		// Some players echo an unset or previous source's track index.
-		// Apply valid observations independently and accept the heartbeat.
 		audioOK := t.AudioStreamIndex != nil && validObservedTrack(info, "audio", *t.AudioStreamIndex)
 		subtitleOK := t.SubtitleStreamIndex != nil && validObservedTrack(info, "subtitle", *t.SubtitleStreamIndex)
+		if !t.AllowStaleTrackIndices && ((audioChanged && !audioOK) || (subtitleChanged && !subtitleOK)) {
+			return core.ErrNotAvailable
+		}
+		// A heartbeat can carry an unset or previous source's track index.
 		if !audioOK && !subtitleOK {
 			return nil
 		}
 		// Explicit subtitle commands already record the
 		// durable veto. Their later telemetry must not repeatedly write it.
-		veto := subtitleOK && *t.SubtitleStreamIndex != s.opts.SubtitleStream && !s.manualSubtitle
+		veto := subtitleOK && subtitleChanged && !s.manualSubtitle
 		if veto {
 			if err := b.RecordAuthorizedSubtitleIntent(ctx, s.public.ViewerID, s.public.Item, true); err != nil {
 				return err

@@ -1515,6 +1515,7 @@ func (i *instance) playbackRoutes() error {
 type timelineRequest struct {
 	AudioStreamIndex, SubtitleStreamIndex              *int
 	PlaySessionId, LiveStreamId, ItemId, MediaSourceId string
+	EventName                                          string
 	PositionTicks, RunTimeTicks                        json.Number
 	IsPaused, Failed                                   bool
 }
@@ -1629,6 +1630,8 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 	if !started && !stopped {
 		report.AudioStreamIndex = body.AudioStreamIndex
 		report.SubtitleStreamIndex = body.SubtitleStreamIndex
+		report.AllowStaleTrackIndices = !strings.EqualFold(body.EventName, "AudioTrackChange") &&
+			!strings.EqualFold(body.EventName, "SubtitleTrackChange")
 	}
 	recorded := false
 	if body.PlaySessionId != "" {

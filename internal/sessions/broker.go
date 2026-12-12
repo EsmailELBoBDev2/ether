@@ -2292,7 +2292,7 @@ func (b *Broker) keepItemSessionActive(ctx context.Context, viewerID int64, id, 
 	// The report's audio and subtitle indices follow the rules of a
 	// session's own timeline: a changed subtitle vetoes automatic work.
 	if err := b.observeSubtitleSelection(ctx, s, t); err != nil {
-		if errors.Is(err, core.ErrSourceChanged) || errors.Is(err, core.ErrNotAvailable) {
+		if errors.Is(err, core.ErrSourceChanged) {
 			return nil
 		}
 		return err

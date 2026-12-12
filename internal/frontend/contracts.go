@@ -1646,6 +1646,9 @@ type Timeline struct {
 	// Observed track indices are presence-aware client telemetry, not proof of
 	// manual intent. In particular Jellyfin Web emits ordinary timeupdate events.
 	AudioStreamIndex, SubtitleStreamIndex *int
+	// AllowStaleTrackIndices marks routine telemetry whose indices may
+	// describe a previous source or an unset track.
+	AllowStaleTrackIndices bool `json:"allowStaleTrackIndices,omitempty"`
 
 	// PlaybackID may be empty for clients that do not send one. The broker
 	// preserves its no-ID supersession semantics.

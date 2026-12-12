@@ -135,6 +135,11 @@ func encodedRampOpening(span, steady time.Duration, a adaptiveSettings, encoders
 			return nil
 		}
 	}
+	return steadyEncodeOpeningCuts(span, steady, a)
+}
+
+// steadyEncodeOpeningCuts preserves short opening segments on one encoder run.
+func steadyEncodeOpeningCuts(span, steady time.Duration, a adaptiveSettings) []time.Duration {
 	if steady <= 0 {
 		steady = DefaultSegmentDuration
 	}

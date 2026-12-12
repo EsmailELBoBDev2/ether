@@ -8,3 +8,6 @@
 - Plugin app streams work behind a reverse proxy: stream links are served under the plugin's own path, and the hosting guide lists the media path among direct routes (Refs #1413).
 - Faster plugin search rebuilds, restricted episode counts, episode matching, NZB building and Continue Watching on SQLite (thanks natedoggio, Refs #1408, #1409, #1410, #1411, #1412).
 - Background database writes no longer queue far ahead of a foreground write (thanks machetie, Refs #1400).
+- When a title's search finishes, version entries it could not fill are removed from the menu on Plex, Jellyfin, Emby and Vela, and Plex pages refresh when that happens.
+- The H.264 fallback also steps down to 1080p, then 720p, for a device that can't show the picture, and Ether remembers the size that worked; Jellyfin only counts a Play as watched once the position actually moves.
+- Plex search reads local subtitle files for all shown versions in one query instead of one per episode.

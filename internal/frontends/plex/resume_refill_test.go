@@ -427,9 +427,14 @@ func TestResumedDetailRefillFailureKeepsMedia(t *testing.T) {
 			x.assertNoWarm(t)
 			waitResumeRefill(t, x.scheduledRefill(t))
 			media := x.detail(t, tc.name)
-			// Settings reserve Auto plus three stable placeholders from the
-			// first response, even when discovery/refill finds no releases.
-			if len(media) != 4 || media[0]["id"] != float64(x.title.Key) {
+			// A failed or budget-limited search keeps Auto plus the three
+			// placeholders. A search that completed and found nothing drops the
+			// placeholders it could not fill, leaving Auto.
+			want := 4
+			if tc.err == nil {
+				want = 1
+			}
+			if len(media) != want || media[0]["id"] != float64(x.title.Key) {
 				t.Fatal("unsuccessful search must retain the configured menu and Auto identity")
 			}
 			remembered, releaseID, ok := x.mgr.ResumedTracks(t.Context(), &ownerUser, x.title.Key, x.caps)

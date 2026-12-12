@@ -12,17 +12,15 @@ import (
 
 type cacheAutoKey struct{}
 
-const maxCachePeers = 16
-
 func (s *Service) SetLocalCacheStates(fn func(context.Context, []string) map[string]core.ReleaseCacheState) {
 	s.cfgMu.Lock()
 	s.localCacheStates = fn
 	s.cfgMu.Unlock()
 }
 
-// preferCachedUsenetPeers breaks a tie at the front of the Auto slate after
-// the profile and device have ordered it. It never promotes across another
-// protocol, a user preference, or a different quality.
+// preferCachedUsenetPeers ranks cached copies after the profile and device
+// gates. Only eligible Usenet slots are reordered, preserving the positions
+// reserved for local files, other sources and explicitly preferred editions.
 func (s *Service) preferCachedUsenetPeers(ctx context.Context, req core.ResolveRequest, cands []candidate) {
 	if ctx.Value(cacheAutoKey{}) == nil || !core.IsAutoVersionSelector(req.Prefer) || len(cands) == 0 {
 		return
@@ -34,11 +32,28 @@ func (s *Service) preferCachedUsenetPeers(ctx context.Context, req core.ResolveR
 	if !cacheUsenetEligible(lead) {
 		return
 	}
-	end := 1
-	for end < min(len(cands), maxCachePeers) && cacheUsenetPeer(lead, cands[end]) {
-		end++
+	tallest := lead.keys.height
+	for _, c := range cands {
+		if cacheProfileEligible(c) && c.keys.height > tallest {
+			tallest = c.keys.height
+		}
 	}
-	if end < 2 {
+	var slots []int
+	var copies []candidate
+	var ids []string
+	seen := make(map[string]bool)
+	for i, c := range cands {
+		if !cacheUsenetPeer(lead, c) {
+			continue
+		}
+		slots = append(slots, i)
+		copies = append(copies, c)
+		if c.keys.height == tallest && !seen[c.rel.ID] {
+			ids = append(ids, c.rel.ID)
+			seen[c.rel.ID] = true
+		}
+	}
+	if len(slots) < 2 || len(ids) == 0 {
 		return
 	}
 	s.cfgMu.RLock()
@@ -47,53 +62,58 @@ func (s *Service) preferCachedUsenetPeers(ctx context.Context, req core.ResolveR
 	if load == nil {
 		return
 	}
-	ids := make([]string, end)
-	for i, c := range cands[:end] {
-		ids[i] = c.rel.ID
-	}
-	// The shared index can sit on another node. Ranking can proceed without
-	// its answer, and never waits for the cache to index or open media.
 	slices.Sort(ids)
 	key, _ := json.Marshal(ids)
 	states, _ := reqmemo.Do(ctx, "resolver:disk-cache:"+string(key), func() (map[string]core.ReleaseCacheState, error) {
-		readCtx, cancel := context.WithTimeout(ctx, 15*time.Millisecond)
-		defer cancel()
-		return load(readCtx, ids), readCtx.Err()
+		return load(ctx, ids), ctx.Err()
 	})
 	newest, tied := -1, false
 	var lastPlayed time.Time
-	for i := range cands[:end] {
-		state := states[cands[i].rel.ID]
+	for i := range copies {
+		if copies[i].keys.height != tallest {
+			continue
+		}
+		state := states[copies[i].rel.ID]
 		switch {
 		case core.CacheComplete(state.Bytes, state.Size):
-			cands[i].cacheTier = 2
+			copies[i].cacheTier = 2
 		case state.Bytes <= 0 || state.LastPlayed.IsZero():
 		case state.LastPlayed.After(lastPlayed):
 			newest, lastPlayed, tied = i, state.LastPlayed, false
-		case state.LastPlayed.Equal(lastPlayed):
+		case state.LastPlayed.Equal(lastPlayed) && copies[i].rel.ID != copies[newest].rel.ID:
 			tied = true
 		}
 	}
 	if newest >= 0 && !tied {
-		cands[newest].cacheTier = 1
+		for i := range copies {
+			if copies[i].rel.ID == copies[newest].rel.ID {
+				copies[i].cacheTier = 1
+			}
+		}
 	}
-	slices.SortStableFunc(cands[:end], func(a, b candidate) int { return b.cacheTier - a.cacheTier })
+	slices.SortStableFunc(copies, func(a, b candidate) int { return b.cacheTier - a.cacheTier })
+	for i, slot := range slots {
+		cands[slot] = copies[i]
+	}
 }
 
 func cacheUsenetEligible(c candidate) bool {
-	return c.rel.ID != "" && c.rel.Protocol == core.ProtocolUsenet && !c.keys.pack &&
-		!c.rel.UsenetEpisodePack() && !c.rel.OpensOnDemand() && !c.identityWeak && !c.identityConflict &&
-		!c.localFirst && !c.audioUnverified && c.langOK && !c.belowScore && !c.fallback &&
-		c.policy.Fallback == 0 && c.keys.addonOrder == 0
+	return cacheProfileEligible(c) && c.rel.ID != "" && c.rel.Protocol == core.ProtocolUsenet &&
+		!c.keys.pack && !c.rel.UsenetEpisodePack() && !c.rel.OpensOnDemand() && !c.localFirst &&
+		c.keys.addonOrder == 0
+}
+
+func cacheProfileEligible(c candidate) bool {
+	return !c.identityWeak && !c.identityConflict && !c.audioUnverified && c.langOK &&
+		!c.belowScore && !c.fallback && c.policy.Fallback == 0
 }
 
 func cacheUsenetPeer(lead, c candidate) bool {
-	return cacheUsenetEligible(lead) && cacheUsenetEligible(c) && sameQuality(lead, c) &&
-		lead.keys.height == c.keys.height && lead.keys.revision == c.keys.revision &&
-		lead.keys.priority == c.keys.priority && lead.rel.Score == c.rel.Score && lead.cf == c.cf &&
-		lead.rel.Info.Edition == c.rel.Info.Edition && lead.rel.Info.VideoCodec == c.rel.Info.VideoCodec &&
-		lead.audio == c.audio && lead.videoProbed == c.videoProbed && lead.bandwidth == c.bandwidth &&
-		lead.delivery == c.delivery && lead.deliveryDemotion == c.deliveryDemotion &&
+	return cacheUsenetEligible(lead) && cacheUsenetEligible(c) &&
+		lead.audioEvidence == c.audioEvidence &&
+		(lead.trackPreference > 0) == (c.trackPreference > 0) &&
+		lead.rel.Info.Edition == c.rel.Info.Edition && lead.preferredStereo == c.preferredStereo &&
+		lead.videoPenalty == c.videoPenalty && lead.keys.sourceBand == c.keys.sourceBand &&
 		lead.hasViewerSubtitles == c.hasViewerSubtitles && lead.sourcePreferred == c.sourcePreferred
 }
 

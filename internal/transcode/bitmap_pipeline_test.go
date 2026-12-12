@@ -44,6 +44,7 @@ func TestBitmapHDRHardwareRoutes(t *testing.T) {
 			}
 			if tc.accel == AccelQSV {
 				s.Features.hwaccels["opencl"] = true
+				s.Features.openCL = &openCLProbe{check: func() bool { return true }}
 			}
 			if strings.Contains(tc.name, "-overlay") {
 				s.Features.filters[strings.Split(tc.overlay, "=")[0]] = true
@@ -112,6 +113,7 @@ func TestQSVBitmapHDRDownloadRoutes(t *testing.T) {
 		s := baseSpec(info, d)
 		s.Accel = core.HWAccel{Name: AccelQSV, Device: "/dev/dri/renderD129", Encoders: []string{"h264_qsv"}}
 		s.Features.hwaccels = map[string]bool{"qsv": true, "opencl": true}
+		s.Features.openCL = &openCLProbe{check: func() bool { return true }}
 		s.Features.filters = map[string]bool{"scale": true, "format": true, "overlay": true, "hwdownload": true, "hwupload": true, "tonemap_opencl": true}
 		args := buildArgs(s)
 		mustContain(t, args,
@@ -123,6 +125,7 @@ func TestQSVBitmapHDRDownloadRoutes(t *testing.T) {
 		s := baseSpec(info, d)
 		s.Accel = core.HWAccel{Name: AccelQSV, Encoders: []string{"h264_qsv"}}
 		s.Features.hwaccels = map[string]bool{"qsv": true, "opencl": true}
+		s.Features.openCL = &openCLProbe{check: func() bool { return true }}
 		s.Features.filters = map[string]bool{"scale": true, "format": true, "overlay": true, "hwdownload": true, "hwupload": true, "tonemap_opencl": true}
 		cache := &decodeProbeCache{
 			results: map[decodeKey]bool{sourceDecodeKey(s.Accel, info.Video()): true},
@@ -141,6 +144,7 @@ func TestQSVBitmapHDRDownloadRoutes(t *testing.T) {
 		s.SoftwareDecode = true
 		s.Accel = core.HWAccel{Name: AccelQSV, Encoders: []string{"h264_qsv"}}
 		s.Features.hwaccels = map[string]bool{"qsv": true, "opencl": true}
+		s.Features.openCL = &openCLProbe{check: func() bool { return true }}
 		s.Features.filters = map[string]bool{"scale": true, "format": true, "overlay": true, "hwdownload": true, "hwupload": true, "tonemap_opencl": true}
 		args := buildArgs(s)
 		mustContain(t, args,

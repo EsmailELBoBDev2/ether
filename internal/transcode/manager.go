@@ -293,6 +293,7 @@ type Manager struct {
 	replayOpenings replayOpenings
 	state          atomic.Pointer[hardwareState]
 	detecting      atomic.Bool
+	openCLProbes   sync.Map // FFmpeg path and version to *openCLProbe
 	hwDetect       *hwDetectWorker
 	retired        []*hardwareState
 	textCues       textCueStore

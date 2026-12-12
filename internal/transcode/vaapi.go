@@ -114,7 +114,8 @@ func vaapiDevice(hw core.HWAccel) string {
 func (s runSpec) vaapiToneMethod(v *core.StreamInfo, pic picturePlan) vaapiToneMethod {
 	if s.vaapiToneDecision != nil {
 		method := s.vaapiToneDecision.method
-		if method.usesVulkan() && s.Features.vaapiVulkan.unavailable() {
+		if (method.usesVulkan() && s.Features.vaapiVulkan.unavailable()) ||
+			(method == vaapiToneOpenCL && !s.Features.canOpenCLToneMap()) {
 			return ""
 		}
 		return method
@@ -199,9 +200,16 @@ func newVAAPIToneMapper(cache *decodeProbeCache, d hwDetector, f features, hw co
 						key := vaapiToneKey{source: source, encoder: encoder, tenBit: tenBit, full: full}
 						candidates := vaapiToneCandidates(f, hw, key)
 						if len(candidates) > 0 {
-							capKey := decodeKey{operation: "hdr-to-sdr", accel: AccelVAAPI, device: vaapiDevice(hw),
-								codec: encoder, profile: source, variant: fmt.Sprintf("%t:%t:%v", tenBit, full, candidates)}
 							probes[key] = func() vaapiToneMethod {
+								candidates := vaapiToneCandidates(f, hw, key)
+								if slices.Contains(candidates, vaapiToneOpenCL) && !f.canOpenCLToneMap() {
+									candidates = vaapiToneCandidates(f, hw, key)
+								}
+								if len(candidates) == 0 {
+									return ""
+								}
+								capKey := decodeKey{operation: "hdr-to-sdr", accel: AccelVAAPI, device: vaapiDevice(hw),
+									codec: encoder, profile: source, variant: fmt.Sprintf("%t:%t:%v", tenBit, full, candidates)}
 								ok, reason := cache.request(capKey, func() (bool, string) {
 									method := probeVAAPIToneMap(cache.ctx, d, hw, ffprobe, dir, key, candidates)
 									if method == "" {
@@ -239,7 +247,7 @@ func vaapiToneCandidates(f features, hw core.HWAccel, key vaapiToneKey) []vaapiT
 	if !key.full && key.source == rangeHDR10 && !hw.NoGPUScale && f.hasFilter("tonemap_vaapi") {
 		candidates = append(candidates, vaapiToneVPP)
 	}
-	if !key.full && !key.tenBit && !hw.NoGPUScale && f.hwaccels["opencl"] && f.hasFilter("hwmap") && f.hasFilter("tonemap_opencl") {
+	if !key.full && !key.tenBit && !hw.NoGPUScale && f.hasFilter("hwmap") && f.listsOpenCLToneMap() {
 		candidates = append(candidates, vaapiToneOpenCL)
 	}
 	if f.hwaccels["vulkan"] && f.hasFilter("libplacebo") && f.hasFilter("hwdownload") && f.hasFilter("hwupload") {

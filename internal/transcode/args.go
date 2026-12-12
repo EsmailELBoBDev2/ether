@@ -1574,7 +1574,7 @@ func cpuToneMap(f features) (string, bool) {
 	if f.hasFilter("tonemapx") {
 		return "tonemapx=tonemap=hable:desat=0:t=bt709:m=bt709:p=bt709:format=yuv420p", true
 	}
-	if f.hasFilter("tonemap_opencl") && !f.vaapiVulkan.unavailable() {
+	if f.canOpenCLToneMap() {
 		return "format=p010le,hwupload,tonemap_opencl=tonemap=hable:desat=0:format=nv12,hwdownload,format=nv12", true
 	}
 	return "", false
@@ -1939,6 +1939,13 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 				chain = append(chain, "format=yuv420p10le", "tonemapx=tonemap=hable:desat=0:t=bt709:m=bt709:p=bt709:format=yuv420p")
 			} else if !dv5 {
 				if filt, ok := cpuToneMap(s.Features); ok {
+					if strings.Contains(filt, "tonemap_opencl") {
+						if accel == AccelVAAPI {
+							filt = strings.Replace(filt, "hwupload,", "hwupload=derive_device=opencl,", 1)
+						} else {
+							inputArgs = append(inputArgs, "-init_hw_device", openCLDevice, "-filter_hw_device", "ocl")
+						}
+					}
 					if v.DolbyVision && v.DolbyVisionProfile == 7 && !burn && s.PictureCrop == nil && pic.scaling && v.Width > 0 && v.Height > 0 &&
 						pic.w <= v.Width && pic.h <= v.Height && s.Features.hasFilter("zscale") && s.Features.hasFilter("tonemap") {
 						chain = size(chain)

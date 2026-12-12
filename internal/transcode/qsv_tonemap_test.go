@@ -32,6 +32,7 @@ func (s staticQSVToneMapper) status(core.HWAccel, features) (bool, bool) {
 func qsvHDRTestFeatures(m qsvToneMapper) features {
 	f := testFeatures()
 	f.hwaccels = map[string]bool{"qsv": true, "vaapi": true, "opencl": true}
+	f.openCL = &openCLProbe{check: func() bool { return true }}
 	for _, name := range []string{"vpp_qsv", "hwmap", "tonemap_opencl", "zscale", "tonemap", "tonemapx", "scale", "format"} {
 		f.filters[name] = true
 	}

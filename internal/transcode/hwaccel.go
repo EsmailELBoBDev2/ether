@@ -32,6 +32,7 @@ const DefaultVAAPIDevice = "/dev/dri/renderD128"
 
 // features is what the ffmpeg build offers: encoders, hwaccels, filters.
 type features struct {
+	openCL        *openCLProbe
 	goos          string
 	decode        decodeCapabilities
 	qsvToneMap    qsvToneMapper

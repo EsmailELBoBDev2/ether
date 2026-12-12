@@ -93,10 +93,10 @@ func bitmapPipeline(s runSpec, v *core.StreamInfo, pic picturePlan, accel string
 	// QSV's VPP HDR mapper is intentionally not enabled by the non-burn
 	// pipeline: its driver support has not been validated. OpenCL can map
 	// downloaded decoder frames when that device and filter are available.
-	if !pic.tonemap || accel == AccelVAAPI || !f.hwaccels["opencl"] || !f.hasFilter("tonemap_opencl") || !f.hasFilter("hwupload") || !f.hasFilter("hwdownload") || !f.hasFilter("overlay") {
+	if !pic.tonemap || accel == AccelVAAPI || !f.hasFilter("hwupload") || !f.hasFilter("hwdownload") || !f.hasFilter("overlay") || !f.canOpenCLToneMap() {
 		return nil, nil, "", "", false
 	}
-	input = []string{"-init_hw_device", "opencl=ocl", "-filter_hw_device", "ocl"}
+	input = []string{"-init_hw_device", openCLDevice, "-filter_hw_device", "ocl"}
 	var download []string
 	switch accel {
 	case AccelVideoToolbox:

@@ -270,6 +270,8 @@ func TestBuildArgsToneMapWithoutZscale(t *testing.T) {
 	}
 	delete(s.Features.filters, "libplacebo")
 	s.Features.filters["tonemap_opencl"] = true
+	s.Features.hwaccels["opencl"] = true
+	s.Features.openCL = &openCLProbe{check: func() bool { return true }}
 	graph = argValue(buildArgs(s), "-filter_complex")
 	if strings.Contains(graph, "zscale") || !strings.Contains(graph, "tonemap_opencl=tonemap=hable") {
 		t.Fatalf("opencl graph %q", graph)

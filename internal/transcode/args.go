@@ -2001,9 +2001,13 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 		preset, bframes, pyramid, _ := x264FramePlan(s)
 		xPreset = preset
 		e = append(e, "-bf", strconv.Itoa(bframes))
-		if s.Decision.H264Level == 0 {
-			e = append(e, "-x264-params", "b-pyramid="+pyramid)
+		params := "b-pyramid=" + pyramid
+		// Ultrafast disables the High-only transform. Keep the advertised
+		// High profile in the opening, even without an explicit level.
+		if s.FastStart || s.Decision.H264Level > 0 {
+			params = "8x8dct=1:" + params
 		}
+		e = append(e, "-x264-params", params)
 		// Preserve fine detail at the bounded software thread budget. The
 		// natural-footage baseline validates CRF 18 at the same VBV cap;
 		// throughput improvements must not rely on lowering image quality.
@@ -2166,12 +2170,6 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 		}
 		if s.Decision.H264FrameRate > 0 {
 			e = append(e, "-r", strconv.FormatFloat(s.Decision.H264FrameRate, 'f', -1, 64))
-		}
-		if enc == "libx264" {
-			// ultrafast otherwise disables the High-only transform and can emit
-			// Constrained Baseline despite -profile:v high.
-			_, _, pyramid, _ := x264FramePlan(s)
-			e = append(e, "-x264-params", "8x8dct=1:b-pyramid="+pyramid)
 		}
 	}
 	if codec == "hevc" {

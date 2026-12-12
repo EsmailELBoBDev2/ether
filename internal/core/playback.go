@@ -97,6 +97,9 @@ type HLSRequest struct {
 	Diagnostics       bool
 	// Continuous disables ramps and governor changes that introduce discontinuities.
 	Continuous bool
+	// CopyOnlyOpening keeps the first segment in the source video format
+	// when a copy client has not negotiated a decoder format change.
+	CopyOnlyOpening bool `json:"-"`
 	// FirstSegmentAt is the title time a full-timeline (StartOffset zero)
 	// client seeks to first, such as a Jellyfin resume point. The encoder
 	// starts at that segment instead of at zero. Zero starts at the beginning.

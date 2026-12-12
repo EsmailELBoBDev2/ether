@@ -1509,6 +1509,12 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		if req.Continuous {
 			adapt.FastStart, adapt.Governor = false, false
 		}
+		if req.CopyOnlyOpening && d.VideoCopy && d.Container == ContainerMPEGTS {
+			// An encoded TS ramp changes dimensions or parameter sets before
+			// returning to the source. Keep the copy decoder initialized from
+			// the source from the first segment.
+			adapt.FastStart = false
+		}
 		// VOD playlists can be returned before these files exist. Keep the
 		// requested media-response lead, but shorten the published prefix
 		// when a copy timeline can cut on the source's indexed keyframes.

@@ -837,7 +837,13 @@ func (m *Manager) decideFor(st *hardwareState, info core.MediaInfo, caps core.Cl
 	d := Decide(info, caps, opts, pol)
 	capacityLimited := false
 	for range 3 {
-		capH := vaapiToneMapCapForState(st, info, d)
+		route := d
+		if caps.StartupAVC && d.VideoCodec == "h264" {
+			// The broker sets the negotiated level after choosing a height.
+			// Use the encoder that will actually run for the capacity check.
+			route.StartupAVC, route.H264Level = true, 1
+		}
+		capH := vaapiToneMapCapForState(st, info, route)
 		if capH <= 0 || (opts.ToneMapMaxHeight > 0 && opts.ToneMapMaxHeight <= capH) {
 			break
 		}

@@ -461,7 +461,12 @@ export interface SetupStep extends SetupStepSpec {
   detail?: string;
 }
 
-export interface PluginSetup {
+export interface SetupCopy {
+  intro?: string;
+  closing?: string;
+}
+
+export interface PluginSetup extends SetupCopy {
   pluginId: string;
   pluginName: string;
   steps: SetupStep[];

@@ -108,6 +108,9 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 
 	b := &builder{e: e, rel: rel, prio: healthPriority(ctx)}
 	cands := b.candidates(rel.files)
+	if gap := b.listedRARGap(cands); gap != nil {
+		return false, gap
+	}
 
 	needsIdentification := b.shouldProbe(cands)
 	if !needsIdentification && len(cands) > 0 {
@@ -669,6 +672,7 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 		dur      time.Duration
 	}
 	events := make(chan event, len(plan)+1)
+	bodySlots := make(chan struct{}, e.opts.HealthParallel)
 
 	var statIDs []string
 	statRefs := make(map[string]slotRef, len(plan))
@@ -685,6 +689,15 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 			wg.Add(1)
 			go func(ref slotRef, id string, full bool) {
 				defer wg.Done()
+				select {
+				case bodySlots <- struct{}{}:
+					defer func() { <-bodySlots }()
+				case <-ctx.Done():
+					return
+				}
+				if ctx.Err() != nil {
+					return
+				}
 				started := time.Now()
 				var err error
 				if full {
@@ -729,7 +742,7 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 					case <-ctx.Done():
 						return
 					case id, ok := <-jobs:
-						if !ok {
+						if !ok || ctx.Err() != nil {
 							return
 						}
 						present, err := e.fetcher.Stat(ctx, id)
@@ -778,12 +791,12 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 			// A repost of the part (Segment.Alternates) serves it before
 			// PAR2 repair is needed: the sample is present after all.
 			if ev.missing && ref.pf != nil && len(ref.pf.alternates(ref.slot)) > 0 {
-				if e.alternatePresent(ctx, ref, ev.body) {
+				present, err := e.alternatePresent(ctx, ref, ev.body)
+				if present {
 					continue
 				}
-				if parent.Err() != nil {
-					out.err = parent.Err()
-					return out
+				if err != nil {
+					ev.missing, ev.err = false, err
 				}
 			}
 			if (ev.missing || repairErasure(ev.err)) && len(repairs) > 0 && e.repairOptions().Enabled {
@@ -837,22 +850,32 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 // alternatePresent reports whether a repost of ref's part is available,
 // checked the same way the primary was: a BODY probe (whose yEnc header
 // must match the slot) or a STAT (upgraded to BODY when STAT is untrusted).
-func (e *Engine) alternatePresent(ctx context.Context, ref slotRef, body bool) bool {
+func (e *Engine) alternatePresent(ctx context.Context, ref slotRef, body bool) (bool, error) {
 	verifyBody := body || e.statUntrusted()
+	var undecided error
 	for _, alt := range ref.pf.alternates(ref.slot) {
+		var present bool
+		var err error
 		if verifyBody {
-			if e.probeBody(ctx, ref, alt) == nil {
-				return true
+			err = e.probeBody(ctx, ref, alt)
+			present = err == nil
+		} else {
+			present, err = e.fetcher.Stat(ctx, alt)
+			if err == nil && present {
+				e.noteStatPresent(alt)
 			}
-		} else if present, err := e.fetcher.Stat(ctx, alt); err == nil && present {
-			e.noteStatPresent(alt)
-			return true
+		}
+		if err == nil && present {
+			return true, nil
 		}
 		if ctx.Err() != nil {
-			return false
+			return false, ctx.Err()
+		}
+		if err != nil && !isMissing(err) {
+			undecided = err
 		}
 	}
-	return false
+	return false, undecided
 }
 
 // healthPriority leaves a pre-play check on the live lane and demotes a

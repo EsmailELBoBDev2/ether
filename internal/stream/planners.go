@@ -1931,6 +1931,8 @@ func (b *builder) unknownFilesExcept(skip map[*postedFile]bool, limit int) []*po
 // the index first so non-streamable or unrecognisable multi-part posts fail
 // fast without downloading every volume's first segment.
 func (b *builder) identifyObfuscated(ctx context.Context) error {
+	b.missingProbeHeads = make(map[*postedFile]error)
+	b.missingProbeTails = make(map[*postedFile]bool)
 	unknown := b.unknownFiles()
 	if len(unknown) == 0 {
 		return nil
@@ -1961,10 +1963,7 @@ func (b *builder) identifyObfuscated(ctx context.Context) error {
 		started := debuggate.Start(ctx, b.e.log)
 		setCh := make(chan *par2.Set, 1)
 		go func() { setCh <- b.rel.loadPar2(ctx, b.prio, b.fo, idx) }()
-		_ = b.parallel(ctx, len(wave), func(ctx context.Context, i int) error {
-			_, _ = b.e.segment(ctx, b.rel, wave[i], 0, b.prio, b.fo)
-			return nil
-		})
+		b.probeVolumeHeads(ctx, wave)
 		set = <-setCh
 		b.logBuildPhase("PAR2 and initial volume heads", started, ctx.Err())
 	}
@@ -1980,6 +1979,14 @@ func (b *builder) identifyObfuscated(ctx context.Context) error {
 			set = b.rel.par2Ready()
 		}
 		cands := b.candidates(b.rel.files)
+		_, episode := b.rel.doc.EpisodeHint()
+		_, movie := b.rel.doc.MovieHint()
+		_, nonVideo := b.rel.doc.NonVideoHint()
+		if !episode && !movie && !nonVideo && len(cands) == 1 && !cands[0].stereo {
+			if gap := b.listedRARGap(cands); gap != nil {
+				return gap
+			}
+		}
 		if len(cands) > 0 {
 			if err := b.checkCachedRAR(ctx, cands[0]); err != nil {
 				return err
@@ -2160,24 +2167,51 @@ func (b *builder) leadingSetShort(set *par2.Set) (candidate, bool) {
 	return lead, false
 }
 
+type volumeHeadProbe struct {
+	seg *segData
+	err error
+}
+
+func (b *builder) probeVolumeHeads(ctx context.Context, files []*postedFile) []volumeHeadProbe {
+	probes := make([]volumeHeadProbe, len(files))
+	started := debuggate.Start(ctx, b.e.log)
+	_ = b.parallel(ctx, len(files), func(ctx context.Context, i int) error {
+		pf := files[i]
+		if err := b.missingProbeHeads[pf]; err != nil {
+			if !b.fo.noRepair && b.e.repairOptions().Enabled {
+				seg, repairErr := b.e.repairFailedSegment(ctx, b.rel, pf, 0, b.prio, b.fo, err)
+				probes[i] = volumeHeadProbe{seg, repairErr}
+			} else {
+				probes[i].err = err
+			}
+			return nil
+		}
+		seg, err := b.e.segment(ctx, b.rel, pf, 0, b.prio, b.fo)
+		probes[i] = volumeHeadProbe{seg, err}
+		// Until we identify the file, a miss may belong to an extra.
+		return nil
+	})
+	if b.missingProbeHeads != nil && ctx.Err() == nil {
+		for i, pr := range probes {
+			pf := files[i]
+			if pr.err == nil {
+				delete(b.missingProbeHeads, pf)
+			} else if pf.msgID(0) != "" && isMissing(pr.err) && !errors.Is(pr.err, ErrCorrupt) {
+				b.missingProbeHeads[pf] = pr.err
+			}
+		}
+	}
+	b.logBuildPhase("article checks: volume heads", started, ctx.Err())
+	return probes
+}
+
 // probeObfuscated fetches the first article of the given unidentified files
 // and re-classifies them: from the PAR2 description their head matches
 // (set may be nil; a PAR2 index found among the heads is used too), else
 // from the yEnc name or the content's magic bytes. It returns the files
 // named from PAR2 and those whose head failed other than as missing.
 func (b *builder) probeObfuscated(ctx context.Context, unknown []*postedFile, set *par2.Set, missingHeads map[*postedFile]bool) (map[*postedFile]bool, map[*postedFile]bool, error) {
-	type probe struct {
-		seg *segData
-		err error
-	}
-	probes := make([]probe, len(unknown))
-	started := debuggate.Start(ctx, b.e.log)
-	_ = b.parallel(ctx, len(unknown), func(ctx context.Context, i int) error {
-		seg, err := b.e.segment(ctx, b.rel, unknown[i], 0, b.prio, b.fo)
-		probes[i] = probe{seg, err}
-		return nil // one dead file must not stop the others
-	})
-	b.logBuildPhase("article checks: volume heads", started, ctx.Err())
+	probes := b.probeVolumeHeads(ctx, unknown)
 	if ctx.Err() != nil {
 		return nil, nil, ctx.Err()
 	}
@@ -2220,7 +2254,7 @@ func (b *builder) probeObfuscated(ctx context.Context, unknown []*postedFile, se
 		number int // -1 unknown
 	}
 	var rars []rarVol
-	probeByPF := make(map[*postedFile]probe, len(unknown))
+	probeByPF := make(map[*postedFile]volumeHeadProbe, len(unknown))
 	for i, pf := range unknown {
 		pr := probes[i]
 		probeByPF[pf] = pr
@@ -2355,13 +2389,14 @@ func (b *builder) probeObfuscated(ctx context.Context, unknown []*postedFile, se
 							rars[i].number = n
 						}
 					}
-				} else if r.pf.numSlots() > 1 {
+				} else if r.pf.numSlots() > 1 && !b.missingProbeTails[r.pf] {
 					needTail = append(needTail, i)
 				}
 			}
 		}
 		if canProbeTails && !hasSubjectOrder && len(needTail) > 0 {
 			started := debuggate.Start(ctx, b.e.log)
+			missing := make([]bool, len(needTail))
 			_ = b.parallel(ctx, len(needTail), func(ctx context.Context, k int) error {
 				idx := needTail[k]
 				pf := rars[idx].pf
@@ -2371,6 +2406,7 @@ func (b *builder) probeObfuscated(ctx context.Context, unknown []*postedFile, se
 					return nil
 				}
 				data, _, err := b.e.bodyPart(ctx, pf, slot, msgID, b.prio, b.fo)
+				missing[k] = isMissing(err) && !errors.Is(err, ErrCorrupt)
 				if err == nil && len(data) > 0 {
 					if n := archive.ReadRAR4TailVolumeNumber(data); n >= 0 {
 						rars[idx].number = n
@@ -2378,6 +2414,13 @@ func (b *builder) probeObfuscated(ctx context.Context, unknown []*postedFile, se
 				}
 				return nil
 			})
+			if b.missingProbeTails != nil {
+				for k, idx := range needTail {
+					if missing[k] {
+						b.missingProbeTails[rars[idx].pf] = true
+					}
+				}
+			}
 			b.logBuildPhase("article checks: volume tails", started, ctx.Err())
 		}
 	}

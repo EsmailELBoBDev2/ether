@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/stream"
 )
 
 const (
@@ -247,6 +248,13 @@ func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolu
 	keys := []string{exactPlaybackHealthKey(id, res.NZB)}
 	ok, _, err := s.checkHealthCachedKeys(ctx, id, keys, res.NZB)
 	if err != nil {
+		if protocolOf(res.Release) == core.ProtocolUsenet && ctx.Err() == nil &&
+			!core.IsSpeculative(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) &&
+			!core.IsOwnerPinnedRelease(ctx, id) && ctx.Value(speculativeHealthKey{}) == nil &&
+			(errors.Is(err, stream.ErrIncomplete) || errors.Is(err, core.ErrArticleMissing)) {
+			s.recordUsenetVerdict(res.Release, res.NZB, false, err.Error())
+			s.recordFailedValidation(ctx, res.Release, validation{err: err, healthChecked: true})
+		}
 		return err
 	}
 	if !ok {

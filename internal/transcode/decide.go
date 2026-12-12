@@ -1369,7 +1369,9 @@ func segmentedAudioRefused(caps core.ClientCaps, codec string) bool {
 	if caps.SegmentedSurroundOff && core.IsSurroundAudioCodec(codec) && !caps.OwnerPlayback.SupportsAudio(codec) {
 		return true
 	}
-	return clientreg.SegmentedAudioRefused(clientreg.Identity{Product: caps.Product, Platform: caps.Platform, Device: caps.Device, Version: caps.Version}, codec)
+	return clientreg.SegmentedAudioRefused(clientreg.Identity{
+		Product: caps.Product, Platform: caps.Platform, Device: caps.Device, Model: caps.Model, Version: caps.Version,
+	}, codec)
 }
 
 // androidClient reports an Android player (Plex sends Platform "Android";

@@ -1728,6 +1728,18 @@
       }
     },
     {
+      "id": "plex-android-tv-exdroid-segmented-audio",
+      "role": "segmented-audio",
+      "notes": "Plex on exdroid stalled at the opening segment with copied E-AC-3 even while downloading later segments. Use the same AAC fallback as affected Plex Android phones for segmented playback.",
+      "audio": ["eac3", "ac3"],
+      "match": {
+        "all": [
+          {"field": "product", "op": "equals", "value": "Plex for Android (TV)"},
+          {"field": "model", "op": "equals", "value": "exdroid"}
+        ]
+      }
+    },
+    {
       "id": "google-tv-no-dts",
       "role": "segmented-audio",
       "notes": "Chromecast with Google TV and onn. Google TV devices are Dolby-licensed but have no DTS or TrueHD decoder or passthrough; DTS is converted to E-AC-3 surround for them.",

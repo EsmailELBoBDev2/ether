@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -75,6 +74,7 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 	dirIncomplete := false
 
 	currentFiles := 0
+	hasLinks := false
 	for _, de := range raw {
 		name := de.Name()
 		if isClutter(name) || isPartialName(name) {
@@ -85,9 +85,10 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 		childAbs := filepath.Join(abs, name)
 		isDir := de.IsDir()
 		var linkTarget string
-		if de.Type()&fs.ModeSymlink != 0 {
-			resolved, ok := run.resolveLink(childAbs)
-			if !ok {
+		if IsLink(de.Type()) {
+			hasLinks = true
+			resolved, err := run.links.Resolve(childAbs)
+			if err != nil {
 				run.sum.SkippedLinks = append(run.sum.SkippedLinks, childRel)
 				continue
 			}
@@ -143,6 +144,9 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 		kind := kindOf(name)
 		if kind == Other {
 			continue
+		}
+		if linkTarget != "" {
+			childAbs = linkTarget
 		}
 		e, serr := run.entryFor(childRel, childDiskRel, childAbs, kind)
 		if serr != nil {
@@ -222,6 +226,10 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 	// fingerprint so the next scan lists this directory again.
 	if run.pendingInDir == 0 && !dirIncomplete {
 		fp := DirFingerprint{ModTime: dirInfo.ModTime(), EntryCount: len(raw)}
+		// A link can change on its mount without touching this directory.
+		if hasLinks {
+			fp.ModTime = time.Time{}
+		}
 		if diskRel != rel {
 			fp.DiskRel = diskRel
 		}
@@ -325,39 +333,6 @@ func discModTime(abs string, base time.Time) time.Time {
 		}
 	}
 	return latest
-}
-
-// resolveLink follows a symlink only when the target stays inside one of
-// the registered roots.
-func (run *scanRun) resolveLink(abs string) (string, bool) {
-	target, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return "", false
-	}
-	target = filepath.Clean(target)
-	for _, r := range run.s.roots {
-		rootAbs, err := filepath.EvalSymlinks(r.Path)
-		if err != nil {
-			rootAbs = r.Path
-		}
-		if pathInside(filepath.Clean(rootAbs), target) {
-			return target, true
-		}
-	}
-	return "", false
-}
-
-func pathInside(root, target string) bool {
-	r := fold(root)
-	t := fold(target)
-	if r == t {
-		return true
-	}
-	rel, err := filepath.Rel(r, t)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func keyIn(k FileKey, list []FileKey) bool {

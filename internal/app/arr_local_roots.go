@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/localmedia"
+	"github.com/braedonsaunders/ether/internal/localmedia/scan"
 )
 
 // Arr root discovery (0.4, spec item 9): Ether reads each Arr's root
@@ -65,9 +66,6 @@ const maxArrDiscoveryChecks = 8
 // size, and at least half of the sampled files present.
 func DiscoverArrMappings(row config.ArrIntegration, arrRoots []string, known []collections.ArrKnownFile, localRoots []string, stat arrStatSize) ArrRootDiscovery {
 	out := ArrRootDiscovery{ConnectionID: row.ID}
-	if stat == nil {
-		stat = osArrStatSize
-	}
 	// Normalize and deduplicate Arr roots up front so Windows backslashes
 	// and trailing slashes match when grouping samples and mapping.
 	normRoots := make([]string, 0, len(arrRoots))
@@ -120,7 +118,11 @@ func DiscoverArrMappings(row config.ArrIntegration, arrRoots []string, known []c
 		}
 		found := ""
 		for _, candidate := range arrCandidateRoots(arrRoot, localRoots) {
-			if mappingChecksOut(arrRoot, candidate, files, stat) {
+			statCandidate := stat
+			if statCandidate == nil {
+				statCandidate = arrDiscoveryStat(row, ArrPathMapping{ArrRoot: arrRoot, EtherRoot: candidate})
+			}
+			if mappingChecksOut(arrRoot, candidate, files, statCandidate) {
 				found = candidate
 				break
 			}
@@ -211,6 +213,30 @@ func arrCandidateRoots(arrRoot string, localRoots []string) []string {
 		add(filepath.Dir(local))
 	}
 	return out
+}
+
+func arrDiscoveryStat(row config.ArrIntegration, library ArrPathMapping) arrStatSize {
+	if !filepath.IsAbs(row.EtherMountPath) {
+		return osArrStatSize
+	}
+	links := scan.NewLinkResolver([]string{library.EtherRoot}, scan.LinkPaths{
+		Mounts: []string{row.EtherMountPath},
+		Translate: func(link, target string) (string, bool) {
+			return translateMountLink(library, row.ArrMountPath, row.EtherMountPath, link, target)
+		},
+	})
+	return func(name string) (int64, bool) {
+		// Preserve discovery of a shared library by file size even before
+		// the owner has configured the mount that playback will use.
+		if size, ok := osArrStatSize(name); ok {
+			return size, true
+		}
+		resolved, err := links.Resolve(name)
+		if err != nil {
+			return 0, false
+		}
+		return osArrStatSize(resolved)
+	}
 }
 
 func mappingChecksOut(arrRoot, etherRoot string, files []collections.ArrKnownFile, stat arrStatSize) bool {

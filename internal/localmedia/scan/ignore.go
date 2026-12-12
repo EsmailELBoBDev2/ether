@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -28,11 +29,16 @@ type ignoreRule struct {
 // deeper ignore files (or .etherignore over .plexignore) can override them.
 type ignoreChain []*ignoreSet
 
-func loadIgnores(absDir, relDir string) *ignoreSet {
+func loadIgnores(absDir, relDir string, open func(string) (*os.File, error)) *ignoreSet {
 	var rules []ignoreRule
 	// Load .plexignore first, then .etherignore so .etherignore overrides.
 	for _, name := range []string{".plexignore", ".etherignore"} {
-		data, err := os.ReadFile(filepath.Join(absDir, name))
+		file, err := open(filepath.Join(absDir, name))
+		if err != nil {
+			continue
+		}
+		data, err := io.ReadAll(file)
+		_ = file.Close()
 		if err != nil {
 			continue
 		}
@@ -97,7 +103,7 @@ func (run *scanRun) ignoresFor(rel, diskRel string) ignoreChain {
 		}
 		run.ignoreStack = append(run.ignoreStack, cachedIgnore{
 			rel: st.rel,
-			set: loadIgnores(abs, st.rel),
+			set: loadIgnores(abs, st.rel, run.links.Open),
 		})
 	}
 	var chain ignoreChain

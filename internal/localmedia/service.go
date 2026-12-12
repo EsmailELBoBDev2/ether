@@ -15,6 +15,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/localmedia/scan"
 )
 
 // BatchSize bounds one write transaction in ApplyChanges/ApplyProposals, so
@@ -37,6 +38,8 @@ type Options struct {
 	// OnMembershipChanged fires after local-file catalogue membership or
 	// episode rows commit, so catalog browse/count caches invalidate.
 	OnMembershipChanged func(core.LibraryID)
+	// LinkPaths supplies the mount permissions for a local root.
+	LinkPaths func(context.Context, string) scan.LinkPaths
 }
 
 // Service is the local-files store. db must already be migrated.
@@ -48,6 +51,7 @@ type Service struct {
 	batch                  int
 	expandAllowedLibraries func(ctx context.Context, allowed []core.LibraryID, matchKind string) []core.LibraryID
 	onMembershipChanged    func(core.LibraryID)
+	linkPaths              func(context.Context, string) scan.LinkPaths
 
 	// countMu guards appliedSinceCount, the per-root count of bulk
 	// rows applied since the root's health counts were last recounted
@@ -91,6 +95,7 @@ func New(db *sql.DB, o Options) (*Service, error) {
 		batch:                  b,
 		expandAllowedLibraries: o.ExpandAllowedLibraries,
 		onMembershipChanged:    o.OnMembershipChanged,
+		linkPaths:              o.LinkPaths,
 		appliedSinceCount:      map[int64]int64{},
 	}, nil
 }

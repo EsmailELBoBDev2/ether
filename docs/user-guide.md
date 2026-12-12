@@ -514,7 +514,11 @@ request a refresh. To play files from either mode, enter the path to the
 shared folder as seen by the Arr and by Ether. For example, map `/movies` to
 `/mnt/media/movies`. Ether follows library symlinks, including links made by
 Decypharr or RDTClient that point into a debrid mount such as zurg with rclone.
-If their mount path and Ether's mount path differ, fill in both mount fields.
+In the connection settings, fill in both mount fields to allow links into the
+debrid mount. If the mount has the same path on both sides, enter it in both
+fields. For example, if a Decypharr link points under `T:\__all__` and Ether
+can read that same mount at `T:\`, enter `T:\` in both fields. After saving,
+rescan the Local folders library.
 Ether checks each file as it looks for playback sources. For `.strm`
 files from other tools it opens the HTTP or HTTPS link with byte ranges.
 Links Ether created point directly back to the grabbed release. The subtab shows how many recently checked files it could open and

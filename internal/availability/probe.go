@@ -36,9 +36,10 @@ func (s *Service) probeDue(ctx context.Context, seedDiscovery bool) error {
 	nowTS := now.Unix()
 	input := s.discoverySnapshot()
 	gp := input.gatePolicy
+	probeEpisodes := store.BoolInt(cfg.ModeFor(hiddenShows) == config.ModePlayable)
 	rows, err := s.db.QueryContext(ctx, `SELECT rating_key,kind,anchor_ts,window_end_ts,priority,state,next_check FROM availability_title_checks AS checks
- WHERE gate_policy=? AND next_check>0 AND next_check<=? AND state<>'found' AND (kind<>'episode' OR ?)
- AND NOT `+store.AvailabilityGateVisibleSQL("checks.rating_key")+` ORDER BY priority DESC,next_check ASC LIMIT ?`, gp, nowTS, cfg.ModeFor(hiddenShows) == config.ModePlayable, gp, probeBatch)
+ WHERE gate_policy=? AND next_check>0 AND next_check<=? AND state<>'found' AND (kind<>'episode' OR ?=1)
+ AND NOT `+store.AvailabilityGateVisibleSQL("checks.rating_key")+` ORDER BY priority DESC,next_check ASC LIMIT ?`, gp, nowTS, probeEpisodes, gp, probeBatch)
 	if err != nil {
 		return err
 	}

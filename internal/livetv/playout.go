@@ -468,7 +468,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	var tunedCh Channel
 	var tunedProg *Programme
 	var tunedSess *session
-	log := s.logger().With("session", attemptID, "channel", channelID, "client", caps.ClientID, "product", caps.Product)
+	log := s.logger().With("session", attemptID, "channel", channelID, "client", caps.ClientID, "product", caps.Product, "app", core.LiveApp(ctx))
 	log.Info("live tune started")
 	defer func() {
 		attrs := []any{"elapsed", time.Since(started)}

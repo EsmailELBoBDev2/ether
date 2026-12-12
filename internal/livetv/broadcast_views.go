@@ -224,6 +224,8 @@ func (s *Service) ensureBroadcastRejoin(ss *session, stale *broadcastLease) <-ch
 	return done
 }
 func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Request) (transcode.SegmentIndex, []transcode.Segment, error) {
+	ctx, unbind := ss.bindContext(ctx)
+	defer unbind()
 	index, err := s.broadcastSegments(ctx, ss)
 	if err != nil {
 		return nil, nil, err
@@ -288,7 +290,7 @@ func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Requ
 		return nil, nil, core.ErrNotAvailable
 	}
 	ss.mu.Lock()
-	if ss.broadcast == lease {
+	if ss.broadcast == lease && r.Method == http.MethodGet {
 		ss.broadcastOpeningUntil = time.Time{}
 	}
 	ss.mu.Unlock()

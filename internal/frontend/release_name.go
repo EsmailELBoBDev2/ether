@@ -77,7 +77,7 @@ func PlayingSourceDisplay(session *core.PlaySession) *core.PlaybackSourceDisplay
 	if session == nil || session.Resolution == nil || session.LiveChannel != nil {
 		return nil
 	}
-	return &core.PlaybackSourceDisplay{ReleaseName: PlayingReleaseName(session), SourceOrigin: PlayingSourceOrigin(session)}
+	return &core.PlaybackSourceDisplay{ReleaseID: session.SourceReleaseID(), ReleaseName: PlayingReleaseName(session), SourceOrigin: PlayingSourceOrigin(session)}
 }
 
 // PlayingReleaseName names the actual file for a pack, and the admitted

@@ -521,7 +521,7 @@ func (s *Service) dropResolvedBefore(ctx context.Context, cutoff int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, table := range []string{"problem_timeline", "problem_scopes"} {
+	for _, table := range []string{"problem_timeline", "problem_scopes", "problem_viewer_reports"} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE problem_id IN (SELECT id FROM problems WHERE status<>? AND last_seen<?)`, StatusOpen, cutoff); err != nil {
 			return err
 		}

@@ -158,6 +158,7 @@ type Deps struct {
 	Frontends          FrontendAdmin
 	FrontendAPIKeys    FrontendAPIKeys
 	FavoritesMirror    FavoritesMirror
+	ViewerReports      ViewerReports
 	NotInterested      NotInterestedPortal
 	ViewerAlerts       ViewerAlertPreferences
 	ActiveViewer       func(context.Context, int64) (*core.User, error)
@@ -618,6 +619,8 @@ func (h *Handler) routes() *route.Mux {
 	api("GET /api/season", h.handleSeason)
 	mux.HandleFunc("GET /api/me/favorite-episode-alert", h.portalFavoriteEpisodeAlert)
 	mux.HandleFunc("POST /api/me/favorite-episode-alert", h.portalFavoriteEpisodeAlert)
+	mux.HandleFunc("GET /api/me/reports", h.viewerReports)
+	mux.HandleFunc("POST /api/me/reports", h.viewerReports)
 	mux.HandleFunc("GET /api/me/favorites-mirror", h.portalFavoritesMirror)
 	mux.HandleFunc("POST /api/me/favorites-mirror", h.portalFavoritesMirror)
 	mux.HandleFunc("GET /api/me/apps", h.portalConnectApps)

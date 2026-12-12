@@ -197,7 +197,8 @@ type LogSource func(from, to time.Time, limit int, keep func(LogLine) bool) []Lo
 // Action runs one fix the owner pressed. It starts the work and returns;
 // the matching recovery event resolves the problem.
 type Action struct {
-	Run func(ctx context.Context, subjectID string) error
+	Run        func(ctx context.Context, subjectID string) error
+	RunProblem func(ctx context.Context, problemID string) error
 }
 
 // Options wires the service.

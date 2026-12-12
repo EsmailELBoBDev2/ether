@@ -33,20 +33,22 @@ import (
 func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 	startedAt := time.Now()
 	deps := builtin.Deps{
-		Status:       &appStatusService{a: a, startedAt: startedAt},
-		Playback:     a.state,
-		Resolver:     &appResolverService{a: a},
-		Logs:         &appLogService{a: a},
-		Catalog:      a.catalog,
-		Collections:  a.collections,
-		Sources:      &appSourceService{a: a},
-		Plugins:      &appPluginService{a: a},
-		Approvals:    &appApprovalReader{a: a},
-		Profiles:     &appProfileService{a: a},
-		QualityRules: &appQualityRulesService{a: a},
-		Frontends:    &appFrontendService{a: a},
-		Server:       &appServerService{a: a},
-		Flows:        &appFlowsService{a: a},
+		BlockBadRelease: a.blockBadRelease,
+		Problems:        a.problemsService(),
+		Status:          &appStatusService{a: a, startedAt: startedAt},
+		Playback:        a.state,
+		Resolver:        &appResolverService{a: a},
+		Logs:            &appLogService{a: a},
+		Catalog:         a.catalog,
+		Collections:     a.collections,
+		Sources:         &appSourceService{a: a},
+		Plugins:         &appPluginService{a: a},
+		Approvals:       &appApprovalReader{a: a},
+		Profiles:        &appProfileService{a: a},
+		QualityRules:    &appQualityRulesService{a: a},
+		Frontends:       &appFrontendService{a: a},
+		Server:          &appServerService{a: a},
+		Flows:           &appFlowsService{a: a},
 		OwnerUser: func(ctx context.Context) (*core.User, error) {
 			if a.users == nil {
 				return nil, errors.New("no owner")
@@ -147,6 +149,10 @@ func builtinToolLabel(name, fallback string) extend.Text {
 		return extend.T("Collection actions")
 	case "collection_create_from_prompt":
 		return extend.T("Create a collection")
+	case "viewer_reports":
+		return extend.T("Viewer reports")
+	case "viewer_report_review":
+		return extend.T("Review a viewer report")
 	case "release_blocklist":
 		return extend.T("Blocklist a release")
 	case "release_pin":

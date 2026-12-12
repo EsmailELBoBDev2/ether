@@ -278,6 +278,7 @@ type AudioFallbackTracks struct{ Audio, Subtitle int }
 // PlaybackSourceDisplay carries safe labels when the open source cannot travel
 // with a session snapshot, such as across cluster nodes.
 type PlaybackSourceDisplay struct {
+	ReleaseID    string `json:"releaseId,omitempty"`
 	ReleaseName  string `json:"releaseName,omitempty"`
 	SourceOrigin string `json:"sourceOrigin,omitempty"`
 }
@@ -414,10 +415,16 @@ type LiveProvider struct {
 
 // SourceReleaseID identifies the selected release when one is available.
 func (s *PlaySession) SourceReleaseID() string {
-	if s == nil || s.Resolution == nil {
+	if s == nil {
 		return ""
 	}
-	return s.Resolution.Release.ID
+	if s.Resolution != nil {
+		return s.Resolution.Release.ID
+	}
+	if s.PlaybackSource != nil {
+		return s.PlaybackSource.ReleaseID
+	}
+	return ""
 }
 
 // SourcePosition translates a client's episode-relative position into the

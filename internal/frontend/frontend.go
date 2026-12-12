@@ -485,7 +485,13 @@ type Subscriber interface {
 type Images interface {
 	ServeHTTP(http.ResponseWriter, *http.Request)
 }
+type ViewerReports interface {
+	ReportablePlays(context.Context, int64) ([]core.ReportablePlay, error)
+	ReportPlay(context.Context, *Viewer, string, string, string) error
+}
+
 type Host struct {
+	ViewerReports ViewerReports
 	// AwaitingDigitalRelease reads local evidence for release-date messaging.
 	AwaitingDigitalRelease func(context.Context, Title) bool
 	ClientLaunch           ClientLaunch

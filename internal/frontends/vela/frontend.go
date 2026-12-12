@@ -1222,6 +1222,10 @@ func (i *instance) routes() {
 	i.route("GET", "/playlists/import/{id}", i.playlistImport)
 	i.route("POST", "/playlists/import/{id}/save", i.savePlaylistImport)
 	i.route("GET", "/recent", i.recentPlayContexts)
+	if i.host.ViewerReports != nil {
+		i.route("GET", "/reports", i.releaseReports)
+		i.route("POST", "/reports", i.releaseReports)
+	}
 	i.route("POST", "/titles/{id}/watch", i.watch)
 	i.route("POST", "/titles/{id}/download", i.grantDownload)
 	i.route("GET", "/download/{ticket}", i.downloadFile)
@@ -1325,6 +1329,7 @@ func (i *instance) capabilitiesForLive(live bool) object {
 	caps["features"].(object)["watchOrderNextUp"] = f(watchOrder)
 	caps["features"].(object)["discMenus"] = discFeature
 	caps["features"].(object)["adaptiveHLS"] = object{"available": adaptive, "serverHandoff": adaptive}
+	caps["features"].(object)["releaseReports"] = f(i.host.ViewerReports != nil)
 	caps["features"].(object)["notInterested"] = object{"available": preferencesAvailable, "thumbsUp": preferencesAvailable}
 	if plexAvail {
 		caps["plexAccountSignIn"] = true

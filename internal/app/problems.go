@@ -205,6 +205,7 @@ func (a *App) problemsChanged() {
 // work in the background; the recovery event resolves the problem.
 func (a *App) problemActions() map[string]problems.Action {
 	out := map[string]problems.Action{}
+	out[problems.ActionBlockRelease] = problems.Action{RunProblem: a.blockReportedRelease}
 	out[problems.ActionBackupNow] = problems.Action{Run: func(context.Context, string) error {
 		if a.backups == nil {
 			return nil

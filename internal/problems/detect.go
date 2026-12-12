@@ -270,6 +270,14 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 		return false, false, nil, 0, err
 	}
 	defer tx.Rollback()
+	opened, reopened, r, seq, err = s.recordInTx(ctx, tx, o)
+	if err != nil || r == nil {
+		return opened, reopened, r, seq, err
+	}
+	return opened, reopened, r, seq, tx.Commit()
+}
+
+func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence) (opened, reopened bool, r *record, seq int64, err error) {
 	if claimed, err := claimAttempt(ctx, tx, o); err != nil || !claimed {
 		return false, false, nil, 0, err
 	}
@@ -386,7 +394,7 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 	if err != nil {
 		return false, false, nil, 0, err
 	}
-	return opened, reopened, r, seq, tx.Commit()
+	return opened, reopened, r, seq, nil
 }
 
 func claimAttempt(ctx context.Context, tx *sql.Tx, o Occurrence) (bool, error) {
@@ -556,7 +564,11 @@ func (s *Service) RunAction(ctx context.Context, id, action string) error {
 	if !ok || !named || specFor(r.Type).action != action {
 		return errUnknownAction
 	}
-	if err := a.Run(ctx, r.Subject.ID); err != nil {
+	run, target := a.Run, r.Subject.ID
+	if a.RunProblem != nil {
+		run, target = a.RunProblem, r.ID
+	}
+	if err := run(ctx, target); err != nil {
 		return err
 	}
 	if _, err := s.addStep(ctx, s.db, r.ID, TimelineEntry{At: s.now(), Kind: KindAction, Text: label.other + " (started from this page)"}); err != nil {

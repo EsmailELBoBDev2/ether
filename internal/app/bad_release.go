@@ -30,6 +30,11 @@ func (a *App) blockBadRelease(ctx context.Context, req resolver.BlockRequest, re
 			a.playback.InvalidateTitleEverywhere(entry.TitleKey)
 		}
 	}
+	if svc := a.problemsService(); svc != nil {
+		if err := svc.ResolveReleaseReport(ctx, req.ReleaseID); err != nil {
+			a.log.Warn("resolve viewer report", "release", req.ReleaseID, "err", err)
+		}
+	}
 	a.queueBadRelease(req.ReleaseID)
 	a.badReleaseBus.Notify(req.ReleaseID)
 	return entry, nil

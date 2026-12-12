@@ -51,11 +51,13 @@ const (
 	TypeHealth               = "system.health"
 	TypeServerError          = "server.error"
 	TypeProviderThrottled    = "provider.throttled"
+	TypeViewerRelease        = "viewer.release_report"
 	TypeReleasesRejected     = "playback.releases_rejected"
 )
 
 // Fix action names, run by POST /api/problems/{id}/actions/{action}.
 const (
+	ActionBlockRelease = "block-release"
 	ActionBackupNow    = "backup-now"
 	ActionRefreshGuide = "refresh-guide"
 )
@@ -106,11 +108,13 @@ var (
 
 // actionLabels name the fixes Ether can run itself.
 var actionLabels = map[string]template{
+	ActionBlockRelease: def("action.block_release", "Block release"),
 	ActionBackupNow:    def("action.backup_now", "Back up now"),
 	ActionRefreshGuide: def("action.refresh_guide", "Update the guide now"),
 }
 
 var (
+	viewerReleaseHeadline   = def("viewer.release_report.headline", "Viewer reported a bad copy of {name}")
 	neverStartedHeadline    = defN("playback.never_started.headline", "{name} couldn't start {count} title", "{name} couldn't start {count} titles")
 	neverStartedSummary     = def("playback.never_started.summary", "Someone pressed Play on {name} and it never began. The last reason was: {reason}.")
 	neverStartedSummaryBare = def("playback.never_started.summary_no_reason", "Someone pressed Play on {name} and it never began.")
@@ -550,6 +554,16 @@ var catalog = map[string]spec{
 		summary:     fixed(def("server.heartbeat.summary", "Ether pings your uptime monitor once a minute and the pings are failing. Your monitor may report Ether as down when it isn't.")),
 		alreadyDone: []template{def("server.heartbeat.done.retrying", "Kept trying every minute")},
 		fixes:       []fixSpec{link(def("server.heartbeat.fix.address", "Check the heartbeat address"), "/problems?checks=1")},
+	},
+	TypeViewerRelease: {
+		severity: Warning,
+		headline: func(r *record) text {
+			return viewerReleaseHeadline.with("name", r.Subject.Name)
+		},
+		summary: func(r *record) text {
+			return text{english: r.Facts["releaseName"]}
+		},
+		action: ActionBlockRelease,
 	},
 	TypeRecorded: {severity: Warning,
 		headline: func(r *record) text {

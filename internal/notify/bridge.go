@@ -39,6 +39,7 @@ var canonicalToLegacy = map[string]string{
 	"system.problem.opened":      "problem.opened",
 	"system.problem.resolved":    "problem.resolved",
 	"viewer.account.joined":      "user.joined",
+	"viewer.release.reported":    "viewer.reported",
 	"library.title.available":    "title.available",
 	"flows.digest.scheduled":     "newsletter.weekly",
 }
@@ -366,6 +367,9 @@ func formatLegacyEvent(eventType string, p map[string]any) (string, string) {
 
 	case "system.problem.resolved":
 		return "Fixed: " + firstNonEmpty(payloadStr(p, "headline"), "a problem cleared up"), "This problem cleared up."
+
+	case "viewer.release.reported":
+		return "Viewer reported a problem", fmt.Sprintf("%s reported a bad copy of %s.", payloadStr(p, "username"), payloadStr(p, "titleName"))
 
 	case "viewer.account.joined":
 		user := firstNonEmpty(payloadStr(p, "username"), payloadStr(p, "viewerId"), "A viewer")

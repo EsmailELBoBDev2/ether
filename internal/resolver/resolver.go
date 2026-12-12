@@ -170,15 +170,14 @@ type CandidateTrace struct {
 	CompatibilityReason string `json:"compatibilityReason,omitempty"`
 	// Route explains a move by source routing (routing.go), e.g. "faster
 	// source: cached on debrid".
-	DevicePreference string `json:"devicePreference,omitempty"`
-	Route            string `json:"route,omitempty"`
-	Rejected         bool   `json:"rejected"`
-	Reason           string `json:"reason,omitempty"`
-	Size             int64  `json:"size,omitempty"`
-	Height           int    `json:"height,omitempty"`    // parsed resolution, 0 unknown
-	Pinned           bool   `json:"pinned,omitempty"`    // the owner's pin for the title
-	Attempted        bool   `json:"attempted,omitempty"` // fetch or health validation actually ran
-	stagedHealth     *core.StagedHealth
+	DevicePreference string        `json:"devicePreference,omitempty"`
+	Route            string        `json:"route,omitempty"`
+	Rejected         bool          `json:"rejected"`
+	Reason           string        `json:"reason,omitempty"`
+	Size             int64         `json:"size,omitempty"`
+	Height           int           `json:"height,omitempty"`    // parsed resolution, 0 unknown
+	Pinned           bool          `json:"pinned,omitempty"`    // the owner's pin for the title
+	Attempted        bool          `json:"attempted,omitempty"` // fetch or health validation actually ran
 	HealthChecked    bool          `json:"healthChecked"`
 	Healthy          bool          `json:"healthy"`
 	AudioUnverified  bool          `json:"audioUnverified,omitempty"`
@@ -189,6 +188,7 @@ type CandidateTrace struct {
 	rangeFit       int
 	reusedVerified bool
 	localFile      bool
+	stagedHealth   *core.StagedHealth
 }
 
 // Trace is one recorded resolution attempt, for the admin UI.

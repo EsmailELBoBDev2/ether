@@ -911,10 +911,11 @@ func TestAdapterOriginHeaderAndAbsoluteStreamURL(t *testing.T) {
 	if got.Origin != "https://media.example.com/sub" {
 		t.Fatalf("trusted origin = %q, want https://media.example.com/sub", got.Origin)
 	}
-	if !strings.HasPrefix(got.Rel, frontendadapter.KindMediaPath) {
-		t.Fatalf("default streamURL = %q, want root-relative %s...", got.Rel, frontendadapter.KindMediaPath)
+	mediaPrefix := "/kodi" + frontendadapter.AdapterMediaPath
+	if !strings.HasPrefix(got.Rel, mediaPrefix) {
+		t.Fatalf("default streamURL = %q, want root-relative %s...", got.Rel, mediaPrefix)
 	}
-	wantTrustedPrefix := "https://media.example.com/sub" + frontendadapter.KindMediaPath
+	wantTrustedPrefix := "https://media.example.com/sub" + mediaPrefix
 	if !strings.HasPrefix(got.Abs, wantTrustedPrefix) {
 		t.Fatalf("trusted absolute streamURL = %q, want prefix %q", got.Abs, wantTrustedPrefix)
 	}
@@ -933,7 +934,7 @@ func TestAdapterOriginHeaderAndAbsoluteStreamURL(t *testing.T) {
 	if got.Origin != "http://192.168.1.20:32450" {
 		t.Fatalf("untrusted origin = %q, want http://192.168.1.20:32450", got.Origin)
 	}
-	if wantPrefix := "http://192.168.1.20:32450" + frontendadapter.KindMediaPath; !strings.HasPrefix(got.Abs, wantPrefix) {
+	if wantPrefix := "http://192.168.1.20:32450" + mediaPrefix; !strings.HasPrefix(got.Abs, wantPrefix) {
 		t.Fatalf("untrusted absolute streamURL = %q, want prefix %q", got.Abs, wantPrefix)
 	}
 
@@ -946,7 +947,7 @@ func TestAdapterOriginHeaderAndAbsoluteStreamURL(t *testing.T) {
 	if got.Origin != "" {
 		t.Fatalf("container bridge origin = %q, want empty", got.Origin)
 	}
-	if wantPrefix := "https://pub.example.com/ether" + frontendadapter.KindMediaPath; !strings.HasPrefix(got.Abs, wantPrefix) {
+	if wantPrefix := "https://pub.example.com/ether" + mediaPrefix; !strings.HasPrefix(got.Abs, wantPrefix) {
 		t.Fatalf("published fallback streamURL = %q, want prefix %q", got.Abs, wantPrefix)
 	}
 }

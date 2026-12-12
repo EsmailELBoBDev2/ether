@@ -21,9 +21,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins"
 )
 
-// KindMediaPath is the Ether-owned endpoint a plugin embeds in an adapter
-// response (spec §6.5). The path segment after it is the opaque ticket.
+// KindMediaPath is the server-wide media ticket endpoint.
 const KindMediaPath = "/ether/v1/kind-media/"
+
+// AdapterMediaPath is the reserved ticket path relative to an adapter mount.
+const AdapterMediaPath = "/.ether-media/"
 
 // MediaDeps are the seams the kind-media endpoint needs. The app fills them
 // from pluginitems + the kind resolver; the endpoint never touches tables.
@@ -73,12 +75,20 @@ func NewMediaHandler(deps MediaDeps) *MediaHandler {
 }
 
 func (h *MediaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	token := strings.TrimPrefix(r.URL.Path, KindMediaPath)
-	if token == "" || strings.Contains(token, "/") {
+	h.ServeTicket(w, r, KindMediaPath, "", "")
+}
+
+// ServeTicket validates a ticket and optionally restricts it to its issuing adapter.
+func (h *MediaHandler) ServeTicket(w http.ResponseWriter, r *http.Request, prefix, pluginID, adapterKey string) {
+	token, ok := strings.CutPrefix(r.URL.Path, prefix)
+	if !ok || token == "" || strings.Contains(token, "/") {
 		h.refuse(w, http.StatusNotFound, "ticket_invalid", "The media ticket is missing or malformed.", nil, "")
 		return
 	}
 	grant, err := h.deps.Tickets.Redeem(token)
+	if err == nil && pluginID != "" && (grant.Adapter != pluginID || grant.AdapterKey != adapterKey) {
+		err = ErrTicketInvalid
+	}
 	if err != nil {
 		h.refuse(w, http.StatusNotFound, "ticket_invalid", "The media ticket is unknown, expired or out of scope.", err, "")
 		return

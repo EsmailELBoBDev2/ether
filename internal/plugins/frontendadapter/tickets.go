@@ -10,8 +10,8 @@ import (
 )
 
 // Stream tickets (spec §6.5). A plugin's adapter response points media at
-// Ether, not at the plugin: the SDK helper builds
-// /ether/v1/kind-media/{ticket}, where the ticket is a short-lived grant
+// Ether, which serves /<mount>/.ether-media/{ticket} and the original
+// /ether/v1/kind-media/{ticket} route. The ticket is a short-lived grant
 // bound to (viewer, item, adapter) and an optional zero-based part index
 // and/or resolver source id. Ether mints and validates it; bytes then come
 // from KindMedia, off the plugin path even for remote plugins.
@@ -28,18 +28,18 @@ var ErrTicketInvalid = errors.New("frontendadapter: stream ticket invalid")
 
 // StreamGrant is the scope a stream ticket authorizes.
 type StreamGrant struct {
-	ViewerID  int64
-	ItemID    string
-	Adapter   string
-	PartIndex *int
-	Source    string
-	Fallback  bool
-	Wait      time.Duration
+	ViewerID   int64
+	ItemID     string
+	Adapter    string
+	AdapterKey string // Issuing adapter within the plugin named by Adapter.
+	PartIndex  *int
+	Source     string
+	Fallback   bool
+	Wait       time.Duration
 }
 
-// TicketIssuer mints and validates scoped, short-lived stream tickets for
-// one adapter. It is safe for concurrent use. App wiring mounts Validate at
-// the kind-media endpoint; the SDK helper builds the URL.
+// TicketIssuer mints and validates scoped, short-lived stream tickets.
+// It is safe for concurrent use.
 type TicketIssuer struct {
 	mu      sync.Mutex
 	tickets map[string]ticket
@@ -168,7 +168,7 @@ func (t *TicketIssuer) StreamURL(grant StreamGrant) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "/ether/v1/kind-media/" + token, nil
+	return KindMediaPath + token, nil
 }
 
 // Redeem returns the grant a live ticket authorizes, or ErrTicketInvalid if

@@ -1657,7 +1657,7 @@ export interface StreamUrlOptions {
   fallback?: boolean;
   partIndex?: number;
   source?: string;
-  /** Return an absolute URL (`<origin>/ether/v1/kind-media/<token>`) using the active request origin or the adapter's first published address; default stays root-relative. */
+  /** Use the request origin or the adapter's first published address for an absolute ticket URL. Adapter calls default to a root-relative URL under the adapter mount. */
   absolute?: boolean;
   /** Hold a download response during preparation. Omit for players. Ether caps this at 1800 seconds. */
   wait?: { maxSeconds: number };

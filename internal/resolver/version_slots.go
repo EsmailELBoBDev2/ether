@@ -99,10 +99,18 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		slots, err := s.versionSlots(ctx, req, limit, false)
 		for j := range slots {
 			for _, version := range cached {
-				if slots[j].ID == version.ID && version.Release.ID != version.ID && version.Info.HasPlayableMedia() {
-					slots[j].Info = version.Info
-					break
+				if slots[j].ID != version.ID || version.Release.ID == "" || version.Release.ID == version.ID {
+					continue
 				}
+				if req.Client.Protocol == "plex" && !slots[j].Auto {
+					// Preserve the ranked release's source in Plex's lightweight
+					// menu. The slot still owns selection and admission.
+					slots[j].Label = version.Label
+				}
+				if version.Info.HasPlayableMedia() {
+					slots[j].Info = version.Info
+				}
+				break
 			}
 		}
 		return slots, err

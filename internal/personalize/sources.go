@@ -211,7 +211,7 @@ func sourceForKind(k kindInfo) core.RowSourceInfo {
 	case KindContinue:
 		info.Needs = []string{core.CapProgress}
 	case KindRecentlyAdded:
-		info.Description = extend.T("The latest additions to your libraries, if there are any.").Source
+		info.Description = extend.T("For catalog titles, movies use their release date. Shows use the latest aired episode’s date, or the show’s first air date if no episode date is known.").Source
 		info.Needs = []string{core.CapAdded}
 	case KindAiringToday:
 		info.Description = extend.T("Shows with an episode airing today or this week.").Source

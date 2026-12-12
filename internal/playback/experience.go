@@ -30,6 +30,7 @@ const (
 type experienceState struct {
 	requestedAt time.Time // earliest play request; zero for a prepared-only source
 	reported    bool      // a client timeline arrived
+	clientStart time.Time // Jellyfin start can arrive before media delivery
 	pictureAt   time.Time
 	pausedAt    time.Time
 	startPaused time.Duration
@@ -110,6 +111,25 @@ func (e *experienceState) observe(now time.Time, explicit bool, pos time.Duratio
 	e.stalled = stall >= stallMinimum && dp < time.Second
 }
 
+// observeJellyfinStart accepts the player's start event once its source has
+// delivered media. Without a start event, even a final stop can confirm
+// that the position advanced from the preceding playing sample.
+func (e *experienceState) observeJellyfinStart(now time.Time, pos time.Duration, state string, started, delivered, wasPlaying bool) {
+	if !e.pictureAt.IsZero() {
+		return
+	}
+	if started && e.clientStart.IsZero() {
+		e.clientStart = now
+	}
+	if delivered && !e.clientStart.IsZero() {
+		e.pictureAt, e.failure = e.clientStart, ""
+		return
+	}
+	if state == "stopped" && wasPlaying && pos > 0 {
+		e.observeStart(now, false, pos, "playing")
+	}
+}
+
 // observeStart waits for the first picture. Plex reports "playing" once it
 // shows one; other clients report positions, so the first report whose
 // position advanced proves a picture and dates it back by the advance.
@@ -149,7 +169,7 @@ func (e *experienceState) observeStart(now time.Time, explicit bool, pos time.Du
 		return
 	}
 	at := now.Add(-min(elapsed, advance))
-	e.pictureAt = at
+	e.pictureAt, e.failure = at, ""
 	if state == "playing" {
 		e.lastAt, e.lastPos = now, pos
 	}

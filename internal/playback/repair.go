@@ -41,11 +41,11 @@ func (m *Manager) PlaybackProgress(userID int64, clientID string, key core.Ratin
 	m.mu.Unlock()
 	watching := viewingSession(sessions)
 	if state == "stopped" {
-		m.applyPlaybackProgress(sessions, watching, position, state)
+		m.applyPlaybackProgress(sessions, watching, position, state, false)
 	} else if watching != nil {
 		// An item report has no source identity. Give it to the current
 		// delivery only, so an older release or a plan cannot inherit its lease.
-		m.applyPlaybackProgress([]*session{watching}, watching, position, state)
+		m.applyPlaybackProgress([]*session{watching}, watching, position, state, false)
 	}
 }
 
@@ -53,11 +53,19 @@ func (m *Manager) PlaybackProgress(userID int64, clientID string, key core.Ratin
 // The item-level fallback is for clients without a session binding.
 func (m *Manager) PlaybackSessionProgress(id string, position time.Duration, state string) {
 	if s := m.lookup(id); s != nil {
-		m.applyPlaybackProgress([]*session{s}, s, position, state)
+		m.applyPlaybackProgress([]*session{s}, s, position, state, false)
 	}
 }
 
-func (m *Manager) applyPlaybackProgress(sessions []*session, watching *session, position time.Duration, state string) {
+// JellyfinSessionProgress preserves the player's explicit start report for
+// the bound source, including when its playhead is still at zero.
+func (m *Manager) JellyfinSessionProgress(id string, position time.Duration, state string, started bool) {
+	if s := m.lookup(id); s != nil {
+		m.applyPlaybackProgress([]*session{s}, s, position, state, started)
+	}
+}
+
+func (m *Manager) applyPlaybackProgress(sessions []*session, watching *session, position time.Duration, state string, started bool) {
 	now := m.now()
 	for _, s := range sessions {
 		s.mu.Lock()
@@ -71,7 +79,13 @@ func (m *Manager) applyPlaybackProgress(sessions []*session, watching *session, 
 		prevProgressAt := s.lastProgressAt
 		stateChanged := s.viewerAt.IsZero() || s.viewerState != state
 		newPos := max(0, position)
+		if s.caps.Protocol == "jellyfin" && state == "stopped" && position == 0 {
+			newPos = prevPos // a bare stop carries no playhead
+		}
 		if !s.caps.NoPlaybackTelemetry {
+			if s.caps.Protocol == "jellyfin" {
+				s.exp.observeJellyfinStart(now, newPos, state, started, s.mediaBytes.Load() > 0, prevState == "playing")
+			}
 			s.exp.observe(now, !s.caps.InferBuffering && s.caps.Protocol != "jellyfin", newPos, state)
 		}
 		s.observeViewing(now, newPos, state, s == watching)

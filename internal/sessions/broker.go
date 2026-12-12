@@ -2057,6 +2057,9 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		}
 		return b.stopLocked(ctx, s)
 	}
+	if t.State == "stopped" && (t.SourceError || t.DecoderError || mediaBrowserStopWithoutProgress(s.public.Protocol, t)) {
+		b.applyJellyfinTimeline(s, t)
+	}
 	if t.SourceError || t.DecoderError {
 		terminal := t.State == "stopped" || t.State == "ended"
 		if t.DecoderError || terminal {
@@ -2238,18 +2241,18 @@ func (b *Broker) recordItemTimeline(ctx context.Context, a frontend.SessionAcces
 // progress without a PlaySessionId, so its reports arrive here; without this
 // a player that buffered ahead (or paused) for longer than the idle timeout
 // had its stream closed as idle, and its next segment request got a 404.
-func (b *Broker) keepItemSessionsActive(ctx context.Context, viewerID int64, a frontend.SessionAccess, item core.RatingKey, t frontend.Timeline) error {
+func (b *Broker) keepItemSessionsActive(ctx context.Context, viewer *core.Viewer, a frontend.SessionAccess, item core.RatingKey, t frontend.Timeline) error {
 	type match struct{ id, clientID string }
 	b.mu.Lock()
 	var active []match
 	for id, s := range b.sessions {
-		if s.public.ViewerID == viewerID && s.public.Protocol == a.Protocol && s.public.Device.ID == a.Device.ID && s.public.Item == item {
+		if s.public.ViewerID == viewer.ID && s.public.Protocol == a.Protocol && s.public.Device.ID == a.Device.ID && s.public.Item == item {
 			active = append(active, match{id: id, clientID: s.clientID})
 		}
 	}
 	b.mu.Unlock()
 	for _, m := range active {
-		if err := b.keepItemSessionActive(ctx, viewerID, m.id, m.clientID, t); err != nil {
+		if err := b.keepItemSessionActive(ctx, viewer, m.id, m.clientID, t); err != nil {
 			return err
 		}
 	}
@@ -2259,15 +2262,15 @@ func (b *Broker) keepItemSessionsActive(ctx context.Context, viewerID int64, a f
 // keepItemSessionActive applies an item-only report to one session under the
 // owner gate Report holds, so its track observation and automatic subtitle
 // start see the session as it is now.
-func (b *Broker) keepItemSessionActive(ctx context.Context, viewerID int64, id, clientID string, t frontend.Timeline) error {
-	unlock, err := b.gates.Acquire(ctx, ownerGateKey(viewerID, clientID))
+func (b *Broker) keepItemSessionActive(ctx context.Context, viewer *core.Viewer, id, clientID string, t frontend.Timeline) error {
+	unlock, err := b.gates.Acquire(ctx, ownerGateKey(viewer.ID, clientID))
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	b.mu.Lock()
 	live := b.sessions[id]
-	if live == nil || live.public.ViewerID != viewerID {
+	if live == nil || live.public.ViewerID != viewer.ID {
 		b.mu.Unlock()
 		return nil
 	}
@@ -2289,6 +2292,9 @@ func (b *Broker) keepItemSessionActive(ctx context.Context, viewerID int64, id, 
 	if !s.matchesMediaSource(t.MediaSourceHandle, t.DefaultSource) {
 		return nil
 	}
+	if s.public.Protocol == "jellyfin" && b.currentMediaPolicy(ctx, viewer, s) {
+		b.applyJellyfinTimeline(s, t)
+	}
 	// The report's audio and subtitle indices follow the rules of a
 	// session's own timeline: a changed subtitle vetoes automatic work.
 	if err := b.observeSubtitleSelection(ctx, s, t); err != nil {
@@ -2302,7 +2308,7 @@ func (b *Broker) keepItemSessionActive(ctx context.Context, viewerID int64, id, 
 		if ps, ok := b.deps.Playback.Session(s.playID); ok && ps != nil {
 			if revision := core.SourceRevision(ps); revision != "" {
 				b.abandonEarlyStartup(s.public.ID)
-				b.startSubtitleWork(s, frontend.SessionAccess{Viewer: &core.Viewer{ID: viewerID}, Device: s.public.Device, Protocol: s.public.Protocol}, revision, nil, nil)
+				b.startSubtitleWork(s, frontend.SessionAccess{Viewer: &core.Viewer{ID: viewer.ID}, Device: s.public.Device, Protocol: s.public.Protocol}, revision, nil, nil)
 			}
 		}
 	}
@@ -2360,7 +2366,7 @@ func (b *Broker) ReportItemProgress(ctx context.Context, a frontend.SessionAcces
 		}
 	}
 	if t.State == "playing" || t.State == "paused" {
-		if err := b.keepItemSessionsActive(ctx, viewer.ID, a, item, t); err != nil {
+		if err := b.keepItemSessionsActive(ctx, viewer, a, item, t); err != nil {
 			return err
 		}
 	}
@@ -2380,6 +2386,11 @@ func (b *Broker) ReportItemProgress(ctx context.Context, a frontend.SessionAcces
 		}
 		b.mu.Unlock()
 		for _, s := range toStop {
+			if s.public.Protocol == "jellyfin" && b.isCurrentStartedSource(s) &&
+				(t.PlaybackID == "" || t.PlaybackID == s.public.ID || t.PlaybackID == s.playbackID) &&
+				s.matchesMediaSource(t.MediaSourceHandle, t.DefaultSource) && b.currentMediaPolicy(ctx, viewer, s) {
+				b.applyJellyfinTimeline(s, t)
+			}
 			if t.SourceError {
 				if (t.PlaybackID == "" || t.PlaybackID == s.public.ID || t.PlaybackID == s.playbackID) &&
 					s.matchesMediaSource(t.MediaSourceHandle, t.DefaultSource) {

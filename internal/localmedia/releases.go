@@ -317,10 +317,18 @@ func (s *Service) HasLocalFileForSearch(ctx context.Context, req core.SearchRequ
 	return ok && s.HasLocalFile(ctx, id, season, episode)
 }
 
-// AbsolutePath resolves a file id to the path Ether sees: the root path as
-// entered, joined with the stored relative path. It enforces viewer library
-// permissions, online root status, and lexical containment within the root.
+// AbsolutePath returns the resolved path for a permitted, available file.
 func (s *Service) AbsolutePath(ctx context.Context, fileID int64) (string, Root, File, error) {
+	full, root, f, err := s.libraryFilePath(ctx, fileID)
+	if err != nil {
+		return "", root, f, err
+	}
+	resolved, err := s.linkResolver(ctx, root).Resolve(full)
+	return resolved, root, f, err
+}
+
+// libraryFilePath validates access and returns the file's name in its library.
+func (s *Service) libraryFilePath(ctx context.Context, fileID int64) (string, Root, File, error) {
 	f, err := s.GetFile(ctx, fileID)
 	if err != nil {
 		return "", Root{}, File{}, err
@@ -352,8 +360,7 @@ func (s *Service) AbsolutePath(ctx context.Context, fileID int64) (string, Root,
 }
 
 // OpenFile opens a matched or personal local video/disc file by id for
-// playback. Opening goes through os.OpenRoot so symlinks escaping the root
-// cannot be followed. .strm files are refused here: use OpenSTRM at prepare
+// playback. Opening is confined to library folders and approved mounts. .strm files are refused here: use OpenSTRM at prepare
 // time so links are never opened as raw media.
 func (s *Service) OpenFile(ctx context.Context, fileID int64) (*os.File, error) {
 	return s.openRootRegularFile(ctx, fileID, func(k Kind) bool {
@@ -363,7 +370,7 @@ func (s *Service) OpenFile(ctx context.Context, fileID int64) (*os.File, error) 
 
 // OpenSTRM opens a matched or personal .strm link file by id for prepare-time
 // URL resolution, enforcing viewer permissions, online root status, and
-// symlink containment via os.OpenRoot.
+// symlink containment within library folders and approved mounts.
 func (s *Service) OpenSTRM(ctx context.Context, fileID int64) (*os.File, error) {
 	return s.openRootRegularFile(ctx, fileID, func(k Kind) bool {
 		return k == KindStrm
@@ -371,7 +378,7 @@ func (s *Service) OpenSTRM(ctx context.Context, fileID int64) (*os.File, error) 
 }
 
 func (s *Service) openRootRegularFile(ctx context.Context, fileID int64, allowKind func(Kind) bool) (*os.File, error) {
-	_, root, f, err := s.AbsolutePath(ctx, fileID)
+	full, root, f, err := s.libraryFilePath(ctx, fileID)
 	if err != nil {
 		return nil, err
 	}
@@ -379,20 +386,7 @@ func (s *Service) openRootRegularFile(ctx context.Context, fileID int64, allowKi
 		(f.MatchState != StateMatched && f.MatchState != StatePersonal) {
 		return nil, core.ErrNotAvailable
 	}
-	onDisk := f.DiskRelPath
-	if onDisk == "" {
-		onDisk = f.RelPath
-	}
-	onDisk, err = validateDiskRelPath(onDisk)
-	if err != nil {
-		return nil, core.ErrNotAvailable
-	}
-	rootFS, err := os.OpenRoot(root.Path)
-	if err != nil {
-		return nil, core.ErrNotAvailable
-	}
-	defer func() { _ = rootFS.Close() }()
-	of, err := rootFS.Open(filepath.FromSlash(onDisk))
+	of, err := s.fileOpener(ctx, root)(full)
 	if err != nil {
 		return nil, core.ErrNotAvailable
 	}

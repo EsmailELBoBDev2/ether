@@ -143,6 +143,9 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 	r.scanner = &scan.Scanner{
 		State: scanStateAdapter{r: r}, Sink: scanSinkAdapter{r: r},
 		Gate: opts.Gate, SettleAge: opts.SettleAge,
+		LinkPaths: func(ctx context.Context, root scan.Root) scan.LinkPaths {
+			return svc.mountLinkPaths(ctx, root.Path)
+		},
 	}
 	return r
 }
@@ -789,7 +792,7 @@ func (r *Runner) reviewShortMatch(ctx context.Context, root Root, f File, p *Pro
 			}
 			f = full
 		}
-		stored, err := r.probeOne(ctx, root, f)
+		stored, err := r.probeOne(ctx, root, f, links)
 		if err == nil && stored {
 			probe, ok, _ = r.svc.FileProbe(ctx, f.ID)
 		}
@@ -1007,6 +1010,7 @@ func (r *Runner) probeChanged(ctx context.Context, root Root) error {
 	if r.opts.ProbeFile == nil {
 		return nil
 	}
+	links := sync.OnceValue(func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) })
 	for {
 		files, err := r.svc.FilesNeedingProbe(ctx, root.ID, probeBatch)
 		if err != nil {
@@ -1082,17 +1086,17 @@ func (r *Runner) EnsureProbed(ctx context.Context, fileID int64) error {
 	if err != nil {
 		return err
 	}
-	_, err = r.probeOne(ctx, root, f)
+	_, err = r.probeOne(ctx, root, f, func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) })
 	return err
 }
 
-func (r *Runner) probeOne(ctx context.Context, root Root, f File) (bool, error) {
+func (r *Runner) probeOne(ctx context.Context, root Root, f File, links func() scan.LinkResolver) (bool, error) {
 	if !probeKindEligible(f.Kind) || !f.MissingSince.IsZero() || f.Unreadable {
 		return false, nil
 	}
 	// Disc folders probe at their main feature's first file; the
 	// stored size then describes the whole feature.
-	target, featureSize, ok := probeTarget(root, f)
+	target, featureSize, ok := probeTarget(root, f, links())
 	if !ok {
 		return false, nil
 	}
@@ -1136,7 +1140,7 @@ func (r *Runner) probeOne(ctx context.Context, root Root, f File) (bool, error) 
 
 // probeTarget resolves the path to hand the prober. For stacked
 // parts the file itself is probed (each part is its own row).
-func probeTarget(root Root, f File) (string, int64, bool) {
+func probeTarget(root Root, f File, links scan.LinkResolver) (string, int64, bool) {
 	onDisk := f.DiskRelPath
 	if onDisk == "" {
 		onDisk = f.RelPath
@@ -1147,20 +1151,22 @@ func probeTarget(root Root, f File) (string, int64, bool) {
 		// probes the feature at play time. Do not retry forever.
 		return "", 0, false
 	}
-	if f.Kind == KindDisc && IsDiscFolderPath(full) {
-		files, _, err := DiscFeatureFiles(full)
+	if f.Kind == KindDisc && isDiscFolderPath(full, links.Open) {
+		files, _, err := discFeatureFiles(full, links.Open)
 		if err != nil || len(files) == 0 {
 			return "", 0, false
 		}
 		var total int64
 		for _, p := range files {
-			if fi, err := os.Stat(p); err == nil {
+			if fi, err := discStat(p, links.Open); err == nil {
 				total += fi.Size()
 			}
 		}
-		return files[0], total, true
+		first, err := links.Resolve(files[0])
+		return first, total, err == nil
 	}
-	return full, 0, true
+	resolved, err := links.Resolve(full)
+	return resolved, 0, err == nil
 }
 
 // Propose is the Identifier the folder preview uses: a pure matching

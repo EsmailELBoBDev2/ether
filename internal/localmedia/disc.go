@@ -1,9 +1,11 @@
 package localmedia
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -35,9 +37,13 @@ func DiscRootOf(abs string) string {
 // IsDiscFolderPath reports whether abs is a disc root (or its
 // BDMV/VIDEO_TS child) rather than a file.
 func IsDiscFolderPath(abs string) bool {
+	return isDiscFolderPath(abs, os.Open)
+}
+
+func isDiscFolderPath(abs string, open func(string) (*os.File, error)) bool {
 	root := DiscRootOf(abs)
 	for _, sub := range []string{"BDMV", "VIDEO_TS"} {
-		if st, err := os.Stat(filepath.Join(root, sub)); err == nil && st.IsDir() {
+		if st, err := discStat(filepath.Join(root, sub), open); err == nil && st.IsDir() {
 			return true
 		}
 	}
@@ -47,29 +53,38 @@ func IsDiscFolderPath(abs string) bool {
 // DiscFeatureFiles returns the main feature's files of a disc folder
 // in play order, plus a display name carrying a stream extension.
 func DiscFeatureFiles(abs string) ([]string, string, error) {
+	return discFeatureFiles(abs, os.Open)
+}
+
+func discFeatureFiles(abs string, open func(string) (*os.File, error)) ([]string, string, error) {
 	root := DiscRootOf(abs)
-	if files, ok := blurayFeature(root); ok {
+	if files, ok := blurayFeature(root, open); ok {
 		return files, filepath.Base(root) + ".m2ts", nil
 	}
-	if files, ok := dvdFeature(root); ok {
+	if files, ok := dvdFeature(root, open); ok {
 		return files, filepath.Base(root) + ".vob", nil
 	}
 	return nil, "", core.ErrNotAvailable
 }
 
-func blurayFeature(root string) ([]string, bool) {
+func blurayFeature(root string, open func(string) (*os.File, error)) ([]string, bool) {
 	playlistDir := filepath.Join(root, "BDMV", "PLAYLIST")
 	streamDir := filepath.Join(root, "BDMV", "STREAM")
-	entries, err := os.ReadDir(playlistDir)
+	entries, err := discReadDir(playlistDir, open)
 	if err != nil {
-		return largestStream(streamDir, ".m2ts")
+		return largestStream(streamDir, ".m2ts", open)
 	}
 	var best *iso.MPLSPlayList
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".mpls") {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(playlistDir, e.Name())) //nolint:gosec // owner root
+		f, err := open(filepath.Join(playlistDir, e.Name()))
+		if err != nil {
+			continue
+		}
+		data, err := io.ReadAll(f)
+		_ = f.Close()
 		if err != nil {
 			continue
 		}
@@ -84,15 +99,15 @@ func blurayFeature(root string) ([]string, bool) {
 	if best == nil {
 		// No readable playlist: the largest stream is the usual
 		// single-file feature rip.
-		return largestStream(streamDir, ".m2ts")
+		return largestStream(streamDir, ".m2ts", open)
 	}
 	var files []string
 	for _, it := range best.PlayItems {
 		p := filepath.Join(streamDir, it.ClipName+".m2ts")
-		if _, err := os.Stat(p); err != nil {
+		if _, err := discStat(p, open); err != nil {
 			p = filepath.Join(streamDir, it.ClipName+".M2TS")
-			if _, err := os.Stat(p); err != nil {
-				return largestStream(streamDir, ".m2ts")
+			if _, err := discStat(p, open); err != nil {
+				return largestStream(streamDir, ".m2ts", open)
 			}
 		}
 		files = append(files, p)
@@ -100,8 +115,8 @@ func blurayFeature(root string) ([]string, bool) {
 	return files, len(files) > 0
 }
 
-func largestStream(dir, ext string) ([]string, bool) {
-	entries, err := os.ReadDir(dir)
+func largestStream(dir, ext string, open func(string) (*os.File, error)) ([]string, bool) {
+	entries, err := discReadDir(dir, open)
 	if err != nil {
 		return nil, false
 	}
@@ -124,9 +139,9 @@ func largestStream(dir, ext string) ([]string, bool) {
 
 var vobTitleRE = regexp.MustCompile(`(?i)^VTS_(\d\d)_(\d)\.VOB$`)
 
-func dvdFeature(root string) ([]string, bool) {
+func dvdFeature(root string, open func(string) (*os.File, error)) ([]string, bool) {
 	dir := filepath.Join(root, "VIDEO_TS")
-	entries, err := os.ReadDir(dir)
+	entries, err := discReadDir(dir, open)
 	if err != nil {
 		return nil, false
 	}
@@ -166,4 +181,26 @@ func dvdFeature(root string) ([]string, bool) {
 		files[i] = v.path
 	}
 	return files, true
+}
+
+func discStat(name string, open func(string) (*os.File, error)) (os.FileInfo, error) {
+	f, err := open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.Stat()
+}
+
+func discReadDir(name string, open func(string) (*os.File, error)) ([]os.DirEntry, error) {
+	f, err := open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(-1)
+	slices.SortFunc(entries, func(a, b os.DirEntry) int {
+		return strings.Compare(a.Name(), b.Name())
+	})
+	return entries, err
 }

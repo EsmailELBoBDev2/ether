@@ -27,10 +27,15 @@ type anthropicMessage struct {
 }
 
 type anthropicRequest struct {
-	Model     string             `json:"model"`
-	MaxTokens int                `json:"max_tokens"`
-	System    string             `json:"system,omitempty"`
-	Messages  []anthropicMessage `json:"messages"`
+	Model        string                 `json:"model"`
+	MaxTokens    int                    `json:"max_tokens"`
+	System       string                 `json:"system,omitempty"`
+	Messages     []anthropicMessage     `json:"messages"`
+	OutputConfig *anthropicOutputConfig `json:"output_config,omitempty"`
+}
+
+type anthropicOutputConfig struct {
+	Effort string `json:"effort"`
 }
 
 type anthropicResponse struct {
@@ -61,10 +66,17 @@ func (c *Client) anthropicChat(ctx context.Context, base string, cfg config.LLM,
 }
 
 func (c *Client) anthropicChatBudget(ctx context.Context, base string, cfg config.LLM, msgs []Message, budget int) (string, error) {
+	return c.anthropicComplete(ctx, base, cfg, msgs, budget, "")
+}
+
+func (c *Client) anthropicComplete(ctx context.Context, base string, cfg config.LLM, msgs []Message, budget int, effort string) (string, error) {
 	if budget <= 0 {
 		budget = anthropicMaxTokens
 	}
 	req := anthropicRequest{Model: cfg.Model, MaxTokens: budget}
+	if effort != "" {
+		req.OutputConfig = &anthropicOutputConfig{Effort: effort}
+	}
 	var system []string
 	for _, m := range msgs {
 		if m.Role == "system" {

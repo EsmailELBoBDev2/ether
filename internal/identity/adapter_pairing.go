@@ -14,6 +14,12 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+const (
+	MinAdapterCodeLength     = 6
+	MaxAdapterCodeLength     = 10
+	DefaultAdapterCodeLength = 10
+)
+
 type AdapterPairingCode struct {
 	Code      string    `json:"code"`
 	ExpiresAt time.Time `json:"expiresAt"`
@@ -73,8 +79,11 @@ func adapterCodeHash(surface, code string) string {
 	return "exchange:" + hex.EncodeToString(hash[:])
 }
 
-func (q *QuickConnect) CreateAdapterCode(ctx context.Context, surface string, viewer int64, client string) (AdapterPairingCode, error) {
-	if !strings.HasPrefix(surface, "plugin:") {
+func (q *QuickConnect) CreateAdapterCode(ctx context.Context, surface string, viewer int64, client string, length int) (AdapterPairingCode, error) {
+	if length == 0 {
+		length = DefaultAdapterCodeLength
+	}
+	if !strings.HasPrefix(surface, "plugin:") || length < MinAdapterCodeLength || length > MaxAdapterCodeLength {
 		return AdapterPairingCode{}, core.ErrUnauthorized
 	}
 	if q.beforeApprove != nil {
@@ -82,16 +91,16 @@ func (q *QuickConnect) CreateAdapterCode(ctx context.Context, surface string, vi
 			return AdapterPairingCode{}, err
 		}
 	}
-	var random [26]byte
+	var random [MaxAdapterCodeLength + 16]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return AdapterPairingCode{}, err
 	}
-	code := make([]byte, 10)
-	for index, value := range random[:10] {
+	code := make([]byte, length)
+	for index, value := range random[:length] {
 		code[index] = codeAlphabet[int(value)%len(codeAlphabet)]
 	}
 	hash := adapterCodeHash(surface, string(code))
-	device := surface + "-" + hex.EncodeToString(random[10:])
+	device := surface + "-" + hex.EncodeToString(random[MaxAdapterCodeLength:])
 	now := q.now()
 	expires := now.Add(min(q.ttl, 5*time.Minute))
 	tx, err := q.db.BeginTx(ctx, nil)
@@ -118,7 +127,9 @@ func (q *QuickConnect) CreateAdapterCode(ctx context.Context, surface string, vi
 
 func (q *QuickConnect) ExchangeAdapterCode(ctx context.Context, surface, code string) (string, error) {
 	code = normalizeQuickCode(code)
-	if !strings.HasPrefix(surface, "plugin:") || len(code) != 10 || strings.Trim(code, codeAlphabet) != "" {
+	// The stored hash matches the full code issued for this surface. Allow
+	// outstanding codes to expire normally when the manifest changes length.
+	if !strings.HasPrefix(surface, "plugin:") || len(code) < MinAdapterCodeLength || len(code) > MaxAdapterCodeLength || strings.Trim(code, codeAlphabet) != "" {
 		return "", core.ErrUnauthorized
 	}
 	codeHash := adapterCodeHash(surface, code)

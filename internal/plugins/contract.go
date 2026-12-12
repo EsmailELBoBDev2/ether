@@ -1315,6 +1315,8 @@ type FrontendAdapterMeta struct {
 	// or /search3, with optional .json/.xml/.view suffix) are recognized.
 	SearchPaths  []string `json:"searchPaths,omitempty"`
 	PairingPaths []string `json:"pairingPaths,omitempty"`
+	// PairingCodeLength sets the length of codes made in Connect apps.
+	PairingCodeLength *int `json:"pairingCodeLength,omitempty"`
 	// PublicPaths lists exact subpaths that accept GET without Authorization.
 	PublicPaths []string `json:"publicPaths,omitempty"`
 	// UploadPaths opt in to disk staging for selected adapter subpaths.

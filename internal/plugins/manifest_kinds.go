@@ -16,6 +16,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/builtinfrontends"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 )
 
@@ -918,6 +919,9 @@ func validateFrontendAdapters(m Manifest, add func(string, string), label func(s
 				}
 				seen[route] = true
 			}
+		}
+		if n := a.PairingCodeLength; n != nil && (!a.SupportsPairing() || *n < identity.MinAdapterCodeLength || *n > identity.MaxAdapterCodeLength) {
+			add(base+".pairingCodeLength", fmt.Sprintf("use a length from %d to %d with pairing paths", identity.MinAdapterCodeLength, identity.MaxAdapterCodeLength))
 		}
 		if len(a.UploadPaths) > maxAdapterUploadPaths {
 			add(base+".uploadPaths", fmt.Sprintf("must declare at most %d upload paths", maxAdapterUploadPaths))

@@ -1455,7 +1455,9 @@ pairing host call per request and no other host service:
   or `{status: "approved", token}`. Map these results to the client's protocol.
 - `frontend.exchangeCode(code)` accepts a one-time code created in Connect
   apps, returns `{token}`, and consumes the code. Codes expire in five minutes
-  or sooner and cannot be used for another adapter.
+  or sooner and cannot be used for another adapter. Set `pairingCodeLength`
+  to match a client's code field (6 to 10 characters, default 10). Existing
+  codes stay valid until used or expired if the length changes.
 
 Both flows return a normal revocable credential for the selected viewer and
 this adapter only. Use it as the bearer token on subsequent requests, or as

@@ -103,19 +103,24 @@ func (f *Frontend) Describe() frontend.Descriptor {
 	if auth == "" {
 		auth = AuthEtherToken
 	}
+	var codeLength int
+	if f.decl.Meta.PairingCodeLength != nil {
+		codeLength = *f.decl.Meta.PairingCodeLength
+	}
 	return frontend.Descriptor{
-		ID:             f.ID(),
-		Auth:           auth,
-		PathPrefix:     f.decl.Meta.PathPrefix,
-		Name:           name,
-		Logo:           f.decl.Icon,
-		ProtocolHint:   f.decl.Meta.ProtocolHint,
-		Pairing:        f.decl.Meta.SupportsPairing(),
-		Version:        f.decl.Version,
-		DocsURL:        f.decl.DocsURL,
-		DefaultPort:    port,
-		Clients:        append([]string(nil), f.decl.Meta.Clients...),
-		SettingsSchema: f.decl.SettingsSchema,
+		ID:                f.ID(),
+		Auth:              auth,
+		PathPrefix:        f.decl.Meta.PathPrefix,
+		Name:              name,
+		Logo:              f.decl.Icon,
+		ProtocolHint:      f.decl.Meta.ProtocolHint,
+		Pairing:           f.decl.Meta.SupportsPairing(),
+		PairingCodeLength: codeLength,
+		Version:           f.decl.Version,
+		DocsURL:           f.decl.DocsURL,
+		DefaultPort:       port,
+		Clients:           append([]string(nil), f.decl.Meta.Clients...),
+		SettingsSchema:    f.decl.SettingsSchema,
 	}
 }
 

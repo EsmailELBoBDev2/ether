@@ -674,9 +674,11 @@ type FrontendAdapterMeta struct {
 	// permissions.ai is "complete+search".
 	SearchPaths []string `json:"searchPaths,omitempty"`
 	// PublicPaths lists exact subpaths that accept GET without Authorization.
-	PublicPaths  []string             `json:"publicPaths,omitempty"`
-	PairingPaths []string             `json:"pairingPaths,omitempty"`
-	UploadPaths  []FrontendUploadPath `json:"uploadPaths,omitempty"`
+	PublicPaths  []string `json:"publicPaths,omitempty"`
+	PairingPaths []string `json:"pairingPaths,omitempty"`
+	// PairingCodeLength sets the one-time code length (6 to 10, default 10).
+	PairingCodeLength int                  `json:"pairingCodeLength,omitempty"`
+	UploadPaths       []FrontendUploadPath `json:"uploadPaths,omitempty"`
 	// Icon is the adapter's own mark on the Apps page: a path to an SVG or
 	// PNG inside the package. Without one the plugin's icon stands in.
 	Icon string `json:"icon,omitempty"`

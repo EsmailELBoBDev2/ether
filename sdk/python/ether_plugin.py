@@ -4799,6 +4799,7 @@ class FrontendAdapterMeta(TypedDict, total=False):
     libraries: List[str]
     searchPaths: List[str]
     pairingPaths: List[str]
+    pairingCodeLength: int
     publicPaths: List[str]
     uploadPaths: List[FrontendUploadPath]
     # Path to an SVG or PNG inside the package, shown as the adapter's mark

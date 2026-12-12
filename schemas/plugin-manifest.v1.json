@@ -469,6 +469,13 @@
                     },
                     "type": "array"
                   },
+                  "pairingCodeLength": {
+                    "default": 10,
+                    "description": "One-time code length in Connect apps when pairing paths are declared.",
+                    "maximum": 10,
+                    "minimum": 6,
+                    "type": "integer"
+                  },
                   "pairingPaths": {
                     "description": "Exact adapter subpaths accepting credential-less POSTs for pairing on token or Basic adapters.",
                     "items": {

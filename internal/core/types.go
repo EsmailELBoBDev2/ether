@@ -623,6 +623,20 @@ type User struct {
 
 // ClientCaps is what a Plex client can play, derived from X-Plex-* headers,
 // the client profile and its declared limits.
+// SupportsImageSubtitleWindow checks the Vela client's bitmap declaration.
+func (c ClientCaps) SupportsImageSubtitleWindow(track StreamInfo) bool {
+	format := ImageSubtitleWindowFormat(track.Codec)
+	if c.Protocol != "vela" || track.External || format == "" || c.Profiles == nil {
+		return false
+	}
+	for _, p := range c.Profiles.Subtitles {
+		if strings.EqualFold(p.Method, "external") && ImageSubtitleWindowFormat(p.Format) == format {
+			return true
+		}
+	}
+	return false
+}
+
 type ClientCaps struct {
 	// StaticRead scopes a MediaBrowser file fallback to its own playback slot.
 	StaticRead         bool `json:"-"`

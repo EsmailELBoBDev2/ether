@@ -1,0 +1,129 @@
+package transcode
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
+
+const ImageSubtitleWindowDuration = 30 * time.Second
+
+type ImageSubtitleArtifact struct {
+	Data            []byte
+	CompletePreroll bool
+}
+
+func imageSubtitleArtifact(data []byte) ImageSubtitleArtifact {
+	return ImageSubtitleArtifact{Data: data[1:], CompletePreroll: data[0] == 1}
+}
+
+var ErrImageSubtitlePending = errors.New("subtitle window is being prepared")
+
+// ImageSubtitleWindow caches bitmap windows alongside the existing text
+// artifacts. The first byte is an internal marker so empty windows occupy a
+// cache entry too. Only one request extracts a window.
+func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track core.StreamInfo, start, end, origin time.Duration, open func(context.Context) (string, func() bool, error)) (ImageSubtitleArtifact, error) {
+	key := subtitleCacheKey(source, fmt.Sprintf("bitmap:%s:%d:%d:%d", track.Codec, start, end, origin), track.Index)
+	if data, ok := m.subtitles.cached(key); ok {
+		return imageSubtitleArtifact(data), nil
+	}
+	select {
+	case m.subtitleSlots() <- struct{}{}:
+		defer func() { <-m.subtitleSlots() }()
+	default:
+		return ImageSubtitleArtifact{}, ErrImageSubtitlePending
+	}
+	data, err := m.subtitles.extractWindow(ctx, key, func(ctx context.Context, buf *bytes.Buffer) error {
+		if core.ImageSubtitleWindowFormat(track.Codec) == "pgs" {
+			if reader, ok := ctx.Value(subtitleReaderKey{}).(SubtitleReaderOpener); ok {
+				if src, size, release, ok := reader(); ok {
+					raw, err := indexedPGSWindow(ctx, src, size, track, start, end, origin)
+					release()
+					if err == nil {
+						buf.WriteByte(1)
+						buf.Write(raw)
+						return nil
+					}
+				}
+			}
+		}
+		input, closeInput, err := open(ctx)
+		if err != nil {
+			return err
+		}
+		muxer := "sup"
+		if core.ImageSubtitleWindowFormat(track.Codec) == "vobsub" {
+			// Matroska keeps the DVD palette and packets in one binary file.
+			muxer = "matroska"
+		}
+		// Include preroll so a display set spanning the window boundary can
+		// be reconstructed. The output clock remains the normalized source
+		// clock, with the input seek offset left in each packet timestamp.
+		seek := max(0, start-ImageSubtitleWindowDuration)
+		args := []string{"-nostdin", "-v", "error", "-xerror", "-copyts", "-start_at_zero"}
+		args = append(args, inputSafetyArgs(input, false)...)
+		args = append(args, "-ss", subtitleWindowSeconds(seek), "-t", subtitleWindowSeconds(end-seek), "-i", input,
+			"-map", "0:"+strconv.Itoa(track.Index), "-c:s", "copy", "-to", subtitleWindowSeconds(end),
+			"-avoid_negative_ts", "disabled", "-f", muxer, "pipe:1")
+		buf.WriteByte(0)
+		dst := &boundedImageSubtitle{buf: buf}
+		err = m.streamSubtitle(ctx, args, dst)
+		withinBudget := closeInput()
+		if err != nil {
+			return err
+		}
+		if !withinBudget {
+			return io.ErrUnexpectedEOF
+		}
+		if muxer == "matroska" && !imageSubtitleHasCluster(ctx, buf.Bytes()[1:]) {
+			buf.Truncate(1)
+		}
+		return nil
+	})
+	if err != nil {
+		return ImageSubtitleArtifact{}, err
+	}
+	return imageSubtitleArtifact(data), nil
+}
+
+func subtitleWindowSeconds(value time.Duration) string {
+	return strconv.FormatFloat(value.Seconds(), 'f', 6, 64)
+}
+
+type boundedImageSubtitle struct {
+	buf *bytes.Buffer
+}
+
+func (w *boundedImageSubtitle) Write(p []byte) (int, error) {
+	if len(p) > subtitleEntryMax-w.buf.Len() {
+		return 0, errors.New("subtitle window is too large")
+	}
+	return w.buf.Write(p)
+}
+
+// A VobSub Matroska file can contain headers and a palette with zero packets.
+func imageSubtitleHasCluster(ctx context.Context, data []byte) bool {
+	size := int64(len(data))
+	s := nativeSource{ctx: ctx, src: bytes.NewReader(data), size: size, head: data}
+	for off, end := int64(0), size; off < end; {
+		id, start, stop, err := s.header(off, end)
+		if err != nil || stop <= off {
+			return false
+		}
+		switch id {
+		case mkvCluster:
+			return true
+		case mkvSegment:
+			off, end = start, stop
+		default:
+			off = stop
+		}
+	}
+	return false
+}

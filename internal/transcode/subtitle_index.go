@@ -85,110 +85,13 @@ func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, stream
 	if size <= 0 || streamIndex < 0 || !IsTextSubtitle(codec) {
 		return nil, errNoSubtitleIndex
 	}
-	s := &nativeSource{ctx: ctx, src: src, size: size, left: nativeReadBudget + subtitleIndexMaxCues}
-	head, err := s.read(0, int(min(size, nativeHeadBytes)))
+	layout, err := readSubtitleIndex(ctx, src, size, subtitleIndexMaxCues)
 	if err != nil {
 		return nil, err
 	}
-	s.head = head
-	if len(head) < 4 || binary.BigEndian.Uint32(head) != mkvEBML {
-		return nil, errNoSubtitleIndex
-	}
-	id, _, end, err := s.header(0, size)
-	if err != nil {
-		return nil, err
-	}
-	if id != mkvEBML {
-		return nil, errNoSubtitleIndex
-	}
-	var segStart, segEnd int64
-	for off, n := end, 0; off < size && n < 16; n++ {
-		id, start, stop, err := s.header(off, size)
-		if err != nil {
-			return nil, err
-		}
-		if id == mkvSegment {
-			segStart, segEnd = start, stop
-			break
-		}
-		off = stop
-	}
-	if segStart == 0 {
-		return nil, errNoSubtitleIndex
-	}
-	var info, tracks, cues []byte
-	targets := map[uint64]int64{}
-	load := func(start, stop int64, limit int64) ([]byte, error) {
-		if stop-start > limit {
-			return nil, errNoSubtitleIndex
-		}
-		return s.read(start, int(stop-start))
-	}
-	for off, n := segStart, 0; off < segEnd && n < 64; n++ {
-		id, start, stop, err := s.header(off, segEnd)
-		if err != nil {
-			return nil, err
-		}
-		if id == mkvCluster {
-			break
-		}
-		switch id {
-		case mkvSeekHead:
-			b, err := load(start, stop, nativeElementLimit)
-			if err != nil {
-				return nil, err
-			}
-			seekTargets(b, segStart, segEnd, targets)
-		case mkvInfo:
-			if info, err = load(start, stop, nativeElementLimit); err != nil {
-				return nil, err
-			}
-		case mkvTracks:
-			if tracks, err = load(start, stop, nativeElementLimit); err != nil {
-				return nil, err
-			}
-		case mkvCues:
-			if cues, err = load(start, stop, subtitleIndexMaxCues); err != nil {
-				return nil, err
-			}
-		}
-		if stop <= off {
-			return nil, errNoSubtitleIndex
-		}
-		off = stop
-	}
-	for _, want := range []struct {
-		id    uint64
-		dst   *[]byte
-		limit int64
-	}{{mkvInfo, &info, nativeElementLimit}, {mkvTracks, &tracks, nativeElementLimit}, {mkvCues, &cues, subtitleIndexMaxCues}} {
-		if *want.dst != nil {
-			continue
-		}
-		off, ok := targets[want.id]
-		if !ok {
-			return nil, errNoSubtitleIndex
-		}
-		id, start, stop, err := s.header(off, segEnd)
-		if err != nil {
-			return nil, err
-		}
-		if id != want.id {
-			return nil, errNoSubtitleIndex
-		}
-		if *want.dst, err = load(start, stop, want.limit); err != nil {
-			return nil, err
-		}
-	}
-	scale := uint64(1000000)
-	if nodes, ok := mkvNodes(info); ok {
-		for _, c := range nodes {
-			if c.id == mkvTimecodeScl && mkvUint(c.body) > 0 {
-				scale = mkvUint(c.body)
-			}
-		}
-	}
-	track, frame, err := indexedTextTrack(tracks, streamIndex, codec)
+	s, segStart, segEnd := layout.source, layout.segmentStart, layout.segmentEnd
+	tracks, cues, targets, scale := layout.tracks, layout.cues, layout.targets, layout.scale
+	track, frame, err := indexedSubtitleTrack(tracks, streamIndex, codec)
 	if err != nil {
 		return nil, err
 	}
@@ -199,8 +102,8 @@ func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, stream
 	// mkvmerge records each track's block count in its statistics tags. An
 	// index that lists fewer blocks than the track holds would drop lines.
 	if off, ok := targets[mkvTags]; ok {
-		if id, start, stop, err := s.header(off, segEnd); err == nil && id == mkvTags {
-			if tags, err := load(start, stop, nativeElementLimit); err == nil {
+		if id, start, stop, err := s.header(off, segEnd); err == nil && id == mkvTags && stop-start <= nativeElementLimit {
+			if tags, err := s.read(start, int(stop-start)); err == nil {
 				if frames, ok := trackFrameCount(tags, track.uid); ok && frames != uint64(len(lines)) {
 					return nil, errNoSubtitleIndex
 				}
@@ -254,6 +157,121 @@ func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, stream
 	return []byte(vtt), nil
 }
 
+type subtitleIndexLayout struct {
+	source                   *nativeSource
+	segmentStart, segmentEnd int64
+	tracks, cues             []byte
+	targets                  map[uint64]int64
+	scale                    uint64
+}
+
+func readSubtitleIndex(ctx context.Context, src io.ReaderAt, size int64, cueLimit int) (subtitleIndexLayout, error) {
+	s := &nativeSource{ctx: ctx, src: src, size: size, left: nativeReadBudget + cueLimit}
+	head, err := s.read(0, int(min(size, nativeHeadBytes)))
+	if err != nil {
+		return subtitleIndexLayout{}, err
+	}
+	s.head = head
+	if len(head) < 4 || binary.BigEndian.Uint32(head) != mkvEBML {
+		return subtitleIndexLayout{}, errNoSubtitleIndex
+	}
+	id, _, end, err := s.header(0, size)
+	if err != nil {
+		return subtitleIndexLayout{}, err
+	}
+	if id != mkvEBML {
+		return subtitleIndexLayout{}, errNoSubtitleIndex
+	}
+	var segStart, segEnd int64
+	for off, n := end, 0; off < size && n < 16; n++ {
+		id, start, stop, err := s.header(off, size)
+		if err != nil {
+			return subtitleIndexLayout{}, err
+		}
+		if id == mkvSegment {
+			segStart, segEnd = start, stop
+			break
+		}
+		off = stop
+	}
+	if segStart == 0 {
+		return subtitleIndexLayout{}, errNoSubtitleIndex
+	}
+	var info, tracks, cues []byte
+	targets := map[uint64]int64{}
+	load := func(start, stop int64, limit int64) ([]byte, error) {
+		if stop-start > limit {
+			return nil, errNoSubtitleIndex
+		}
+		return s.read(start, int(stop-start))
+	}
+	for off, n := segStart, 0; off < segEnd && n < 64; n++ {
+		id, start, stop, err := s.header(off, segEnd)
+		if err != nil {
+			return subtitleIndexLayout{}, err
+		}
+		if id == mkvCluster {
+			break
+		}
+		switch id {
+		case mkvSeekHead:
+			b, err := load(start, stop, nativeElementLimit)
+			if err != nil {
+				return subtitleIndexLayout{}, err
+			}
+			seekTargets(b, segStart, segEnd, targets)
+		case mkvInfo:
+			if info, err = load(start, stop, nativeElementLimit); err != nil {
+				return subtitleIndexLayout{}, err
+			}
+		case mkvTracks:
+			if tracks, err = load(start, stop, nativeElementLimit); err != nil {
+				return subtitleIndexLayout{}, err
+			}
+		case mkvCues:
+			if cues, err = load(start, stop, int64(cueLimit)); err != nil {
+				return subtitleIndexLayout{}, err
+			}
+		}
+		if stop <= off {
+			return subtitleIndexLayout{}, errNoSubtitleIndex
+		}
+		off = stop
+	}
+	for _, want := range []struct {
+		id    uint64
+		dst   *[]byte
+		limit int64
+	}{{mkvInfo, &info, nativeElementLimit}, {mkvTracks, &tracks, nativeElementLimit}, {mkvCues, &cues, int64(cueLimit)}} {
+		if *want.dst != nil {
+			continue
+		}
+		off, ok := targets[want.id]
+		if !ok {
+			return subtitleIndexLayout{}, errNoSubtitleIndex
+		}
+		id, start, stop, err := s.header(off, segEnd)
+		if err != nil {
+			return subtitleIndexLayout{}, err
+		}
+		if id != want.id {
+			return subtitleIndexLayout{}, errNoSubtitleIndex
+		}
+		if *want.dst, err = load(start, stop, want.limit); err != nil {
+			return subtitleIndexLayout{}, err
+		}
+	}
+	scale := uint64(1000000)
+	if nodes, ok := mkvNodes(info); ok {
+		for _, c := range nodes {
+			if c.id == mkvTimecodeScl && mkvUint(c.body) > 0 {
+				scale = mkvUint(c.body)
+			}
+		}
+	}
+	return subtitleIndexLayout{source: s, segmentStart: segStart, segmentEnd: segEnd, tracks: tracks, cues: cues, targets: targets, scale: scale}, nil
+}
+
 // frameDecoding undoes a track's frame ContentEncoding: header stripping
 // (prefix) or zlib.
 type frameDecoding struct {
@@ -261,10 +279,10 @@ type frameDecoding struct {
 	zlib   bool
 }
 
-// indexedTextTrack finds the track FFmpeg numbers streamIndex. Stream
+// indexedSubtitleTrack finds the track FFmpeg numbers streamIndex. Stream
 // numbering follows the native probe, which mirrors FFmpeg's demuxer; the
 // probed codec must agree, so a numbering disagreement is never read.
-func indexedTextTrack(raw []byte, streamIndex int, codec string) (mkvTrack, frameDecoding, error) {
+func indexedSubtitleTrack(raw []byte, streamIndex int, codec string) (mkvTrack, frameDecoding, error) {
 	parsed, err := mkvTracksOf(raw)
 	if err != nil {
 		return mkvTrack{}, frameDecoding{}, errNoSubtitleIndex
@@ -282,7 +300,7 @@ func indexedTextTrack(raw []byte, streamIndex int, codec string) (mkvTrack, fram
 			return mkvTrack{}, frameDecoding{}, errNoSubtitleIndex
 		}
 		switch id := strings.ToUpper(t.codecID); id {
-		case "S_TEXT/UTF8", "S_TEXT/ASCII", "S_TEXT/ASS", "S_TEXT/SSA", "S_ASS", "S_SSA", "S_TEXT/WEBVTT":
+		case "S_TEXT/UTF8", "S_TEXT/ASCII", "S_TEXT/ASS", "S_TEXT/SSA", "S_ASS", "S_SSA", "S_TEXT/WEBVTT", "S_HDMV/PGS":
 		default:
 			return mkvTrack{}, frameDecoding{}, errNoSubtitleIndex
 		}

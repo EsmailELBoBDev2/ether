@@ -17,14 +17,16 @@ func (i *instance) playbackTracks(ctx context.Context, access frontend.SessionAc
 	var selectedSub any
 	var subReqs []frontend.SubtitleURLRequest
 	for _, track := range media.Streams {
-		if track.Type != "subtitle" || !frontend.IsTextSubtitle(track.Codec) {
+		if track.Type != "subtitle" {
 			continue
 		}
-		if track.External || !original || !supportsEmbeddedSubtitle(track.Codec, formats) {
+		if format := declaredImageSubtitle(track, formats); format != "" {
+			subReqs = append(subReqs, frontend.SubtitleURLRequest{Index: track.Index, Format: format})
+		} else if frontend.IsTextSubtitle(track.Codec) && (track.External || !original || !supportsEmbeddedSubtitle(track.Codec, formats)) {
 			subReqs = append(subReqs, frontend.SubtitleURLRequest{Index: track.Index, Format: "vtt"})
 		}
 	}
-	vttURLs := map[int]string{}
+	subtitleURLs := map[int]string{}
 	if len(subReqs) > 0 {
 		var urls []string
 		if batch, ok := i.host.Sessions.(frontend.SubtitleURLBatch); ok {
@@ -42,7 +44,7 @@ func (i *instance) playbackTracks(ctx context.Context, access frontend.SessionAc
 		}
 		for idx, req := range subReqs {
 			if urls[idx] != "" {
-				vttURLs[req.Index] = urls[idx]
+				subtitleURLs[req.Index] = urls[idx]
 			}
 		}
 	}
@@ -66,7 +68,20 @@ func (i *instance) playbackTracks(ctx context.Context, access frontend.SessionAc
 			audio = append(audio, t)
 			continue
 		}
+		imageFormat := declaredImageSubtitle(track, formats)
 		switch {
+		case !original && d.BurnSubtitles && d.SubtitleStream == track.Index && frontend.IsImageSubtitle(track.Codec):
+			delivery := object{"kind": "burn-in"}
+			if imageFormat != "" && subtitleURLs[track.Index] != "" {
+				delivery["canRenderExternally"] = true
+			}
+			t["delivery"] = delivery
+		case imageFormat != "" && subtitleURLs[track.Index] != "":
+			delivery := object{"kind": "external", "format": imageFormat, "url": subtitleURLs[track.Index]}
+			if canBurn {
+				delivery["canBurnIn"] = true
+			}
+			t["delivery"] = delivery
 		case original && !track.External && supportsEmbeddedSubtitle(track.Codec, formats):
 			t["delivery"] = object{"kind": "embedded"}
 		case frontend.IsImageSubtitle(track.Codec):
@@ -75,7 +90,7 @@ func (i *instance) playbackTracks(ctx context.Context, access frontend.SessionAc
 			}
 			t["delivery"] = object{"kind": "burn-in"}
 		case frontend.IsTextSubtitle(track.Codec):
-			url := vttURLs[track.Index]
+			url := subtitleURLs[track.Index]
 			if url == "" {
 				continue
 			}
@@ -119,15 +134,28 @@ func supportsEmbeddedSubtitle(codec string, formats []string) bool {
 	return false
 }
 
-func embeddedSubtitleTrack(plan object, id string) bool {
+func declaredImageSubtitle(track frontend.StreamInfo, formats []string) string {
+	format := frontend.ImageSubtitleWindowFormat(track.Codec)
+	if track.External || format == "" {
+		return ""
+	}
+	for _, declared := range formats {
+		if frontend.ImageSubtitleWindowFormat(declared) == format {
+			return format
+		}
+	}
+	return ""
+}
+
+func subtitleDelivery(plan object, id string) object {
 	tracks, _ := plan["subtitleTracks"].([]object)
 	for _, track := range tracks {
 		if track["id"] == id {
 			delivery, _ := track["delivery"].(object)
-			return delivery["kind"] == "embedded"
+			return delivery
 		}
 	}
-	return false
+	return nil
 }
 
 func sourceTrack(track frontend.StreamInfo) object {

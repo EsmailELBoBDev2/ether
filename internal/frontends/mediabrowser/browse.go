@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
@@ -1572,7 +1571,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 	if i.host.Experience != nil && slices.Contains(q.Types, frontend.TypeEpisode) && q.Filter.Query == "" {
 		// The listing and its parent/artwork decoration use stored metadata.
 		// Provider refreshes can populate a subsequent poll independently.
-		r = r.WithContext(core.WithPublishedAvailability(i.host.Experience.NoProviderWait(r.Context())))
+		r = r.WithContext(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(r.Context())))
 	}
 	if unscopedLibraryRequest(r) && q.Favorite == nil && !q.FilterByProviderIDs && i.writeLiveSearchItems(w, r, v) {
 		return

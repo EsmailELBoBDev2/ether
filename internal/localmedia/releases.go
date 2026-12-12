@@ -102,156 +102,126 @@ func (s *Service) appendAllowedLibrariesFilter(ctx context.Context, matchKind, q
 	return q + ` AND r.library_id IN (` + strings.Join(placeholders, ",") + `)`, args
 }
 
-type releaseLookup struct {
-	id              TitleIdentity
-	season, episode int
-}
-
-// LocalReleases offers the available, matched local files for one movie or
-// episode. Viewer library grants apply before any release is exposed.
+// LocalReleases offers the matched local files for one title as releases on
+// the catalogue title (spec item 2). One indexed query; season<0 asks for a
+// movie, otherwise the file must carry that season/episode. Files on an
+// offline root, or marked missing, are not offered, so playback falls back
+// to streaming without anyone noticing. Quality and HDR facts come from
+// the import probe when one is stored, else from the file name.
 func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, episode int) ([]core.Release, error) {
-	lookup := releaseLookup{id, season, episode}
-	releases, err := s.localReleaseBatch(ctx, []releaseLookup{lookup})
-	return releases[lookup], err
-}
-
-// localReleaseBatch shares one statement across a page of indexed lookups.
-// The same filters apply on detail and list reads.
-func (s *Service) localReleaseBatch(ctx context.Context, lookups []releaseLookup) (map[releaseLookup][]core.Release, error) {
-	out := make(map[releaseLookup][]core.Release, len(lookups))
-	for batch := range slices.Chunk(lookups, 80) {
-		if err := s.readLocalReleaseBatch(ctx, batch, out); err != nil {
-			return nil, err
-		}
+	cte, args, ok := identityMatchCTE(id)
+	if !ok {
+		return nil, nil
 	}
-	return out, nil
-}
-
-func (s *Service) readLocalReleaseBatch(ctx context.Context, batch []releaseLookup, out map[releaseLookup][]core.Release) error {
-	var queries []string
-	var args []any
-	movieLibraries, movieRestricted := s.effectiveAllowedLibraries(ctx, "movie")
-	episodeLibraries, episodeRestricted := s.effectiveAllowedLibraries(ctx, "episode")
-	for i, lookup := range batch {
-		out[lookup] = nil
-		cte, identityArgs, ok := identityMatchCTE(lookup.id)
-		if !ok {
-			continue
-		}
-		columns, episodeJoin := "-1 AS ep_season, 0 AS episode", ""
-		filter := "f.match_kind='movie'"
-		allowed, restricted := movieLibraries, movieRestricted
-		if lookup.season >= 0 {
-			columns = "COALESCE(ep.season, -1) AS ep_season, COALESCE(ep.episode, 0) AS episode"
-			episodeJoin = "LEFT JOIN local_file_episodes ep ON ep.file_id=f.id"
-			filter = `f.match_kind='episode' AND EXISTS (SELECT 1 FROM local_file_episodes e
-				WHERE e.file_id=f.id AND e.season=? AND e.episode=?)`
-			allowed, restricted = episodeLibraries, episodeRestricted
-		}
-		q := cte + `SELECT ` + strconv.Itoa(i) + ` AS request, f.id, f.root_id, f.relpath, f.size, f.mtime, f.match_kind,
-			f.season, f.edition, f.probe, f.kind, ` + columns + `
-			FROM matches m JOIN local_files f ON f.id=m.id
+	var q string
+	if season < 0 {
+		q = cte + `SELECT f.id, f.relpath, f.size, f.mtime, f.match_kind, f.season, f.edition, f.probe, f.kind, -1, 0
+			FROM matches m
+			JOIN local_files f ON f.id=m.id
 			JOIN local_roots r ON r.id=f.root_id
-			` + episodeJoin + `
 			WHERE r.online<>0 AND f.match_state='matched' AND f.missing_since=0 AND f.unreadable=0 AND (f.size>0 OR f.kind=?)
-			AND f.kind IN (?, ?, ?) AND ` + filter
-		args = append(args, identityArgs...)
+			AND f.kind IN (?, ?, ?) AND f.match_kind='movie'`
 		args = append(args, int(KindDisc), int(KindVideo), int(KindDisc), int(KindStrm))
-		if lookup.season >= 0 {
-			args = append(args, lookup.season, lookup.episode)
-		}
-		if restricted && len(allowed) == 0 {
-			continue
-		}
-		if restricted {
-			q += ` AND r.library_id IN (` + personalPlaceholders(len(allowed)) + `)`
-			for _, id := range allowed {
-				args = append(args, int64(id))
-			}
-		}
-		queries = append(queries, `SELECT * FROM (`+q+`) AS matched`)
+		q, args = s.appendAllowedLibrariesFilter(ctx, "movie", q, args)
+		q += ` ORDER BY f.size DESC, f.id`
+	} else {
+		q = cte + `SELECT f.id, f.relpath, f.size, f.mtime, f.match_kind, f.season, f.edition, f.probe, f.kind,
+			COALESCE(ep.season, -1), COALESCE(ep.episode, 0)
+			FROM matches m
+			JOIN local_files f ON f.id=m.id
+			JOIN local_roots r ON r.id=f.root_id
+			LEFT JOIN local_file_episodes ep ON ep.file_id=f.id
+			WHERE r.online<>0 AND f.match_state='matched' AND f.missing_since=0 AND f.unreadable=0 AND (f.size>0 OR f.kind=?)
+			AND f.kind IN (?, ?, ?) AND f.match_kind='episode'
+			AND EXISTS (SELECT 1 FROM local_file_episodes e WHERE e.file_id=f.id AND e.season=? AND e.episode=?)`
+		args = append(args, int(KindDisc), int(KindVideo), int(KindDisc), int(KindStrm), season, episode)
+		q, args = s.appendAllowedLibrariesFilter(ctx, "episode", q, args)
+		q += ` ORDER BY f.size DESC, f.id, ep.season, ep.episode`
 	}
-	if len(queries) == 0 {
-		return nil
-	}
-	// Stacked parts contribute their total only if every stored part remains
-	// present. Keep this in the page statement so matching files do not add
-	// lookups of their own.
-	q := `SELECT m.request,m.id,m.relpath,m.size,m.mtime,m.match_kind,m.season,m.edition,m.probe,m.kind,m.ep_season,m.episode,
-		(SELECT CASE WHEN COUNT(*)>1 AND COUNT(pf.id)=COUNT(*) THEN SUM(pf.size) ELSE 0 END
-		 FROM local_file_parts p LEFT JOIN local_files pf
-		   ON pf.root_id=m.root_id AND pf.relpath=p.relpath AND pf.missing_since=0
-		 WHERE p.file_id=m.id)
-		FROM (` + strings.Join(queries, " UNION ALL ") + `) AS m
-		ORDER BY m.request,m.size DESC,m.id,m.ep_season,m.episode`
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer rows.Close()
-	var (
-		lastRequest = -1
-		lastFile    int64
-		release     core.Release
-	)
-	flush := func() {
-		if lastRequest < 0 {
-			return
-		}
-		lookup := batch[lastRequest]
-		if release.Category == 5000 && len(release.Info.Episodes) == 0 && lookup.episode > 0 {
-			release.Info.Episodes = []int{lookup.episode}
-		}
-		out[lookup] = append(out[lookup], release)
+	defer func() { _ = rows.Close() }()
+	type hit struct {
+		fileID, size, mt   int64
+		rel, kind, edition string
+		season             int
+		episodes           []int
+		probe              string
+		strm               bool
 	}
+	var hits []hit
 	for rows.Next() {
-		var request, season, kind, epSeason, episode int
-		var fileID, size, mtime, partsSize int64
-		var rel, matchKind, edition string
+		var fileID, size, mt int64
+		var rel, kind, edition string
+		var fSeason, fileKind, epSeason, epNum int
 		var probe *string
-		if err := rows.Scan(&request, &fileID, &rel, &size, &mtime, &matchKind, &season, &edition, &probe, &kind,
-			&epSeason, &episode, &partsSize); err != nil {
-			return err
+		if err := rows.Scan(&fileID, &rel, &size, &mt, &kind, &fSeason, &edition, &probe, &fileKind, &epSeason, &epNum); err != nil {
+			return nil, err
 		}
-		if request != lastRequest || fileID != lastFile {
-			flush()
-			lastRequest, lastFile = request, fileID
-			lookup := batch[request]
-			name, guid := path.Base(rel), GUIDFor(fileID)
-			info := releaseparse.Parse(name)
-			if edition != "" {
-				info.Edition = edition
-			}
-			if Kind(kind) == KindStrm {
-				size = 0
-			}
+		if len(hits) == 0 || hits[len(hits)-1].fileID != fileID {
+			hits = append(hits, hit{
+				fileID: fileID, size: size, mt: mt,
+				rel: rel, kind: kind, edition: edition, season: fSeason,
+				strm: Kind(fileKind) == KindStrm,
+			})
 			if probe != nil {
-				if p, ok := ParseProbe(*probe); ok {
-					p.ApplyTo(&info)
-					if size <= 0 && p.Info.Size > 0 {
-						size = p.Info.Size
-					}
-				}
-			}
-			category := 2000
-			if matchKind == "episode" {
-				category = 5000
-				info.Seasons, info.Episodes = []int{season}, nil
-				info.FullSeason, info.AirDate = false, ""
-			}
-			release = core.Release{
-				ID: ReleaseIDFor(guid), GUID: guid, Name: name, Indexer: "Local files", Protocol: "direct",
-				Size: max(size, partsSize), Info: info, Category: category,
-				TitleIDs: core.IDs{TMDB: lookup.id.TMDB, IMDB: lookup.id.IMDB, TVDB: lookup.id.TVDB}, TitleIDsEchoed: true,
-				PubDate: nanoOrZero(mtime), Grabs: 1_000_000,
+				hits[len(hits)-1].probe = *probe
 			}
 		}
-		if matchKind == "episode" && epSeason == season && episode > 0 {
-			release.Info.Episodes = append(release.Info.Episodes, episode)
+		if kind == "episode" && epSeason == fSeason && epNum > 0 {
+			hits[len(hits)-1].episodes = append(hits[len(hits)-1].episodes, epNum)
 		}
 	}
-	flush()
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	_ = rows.Close()
+	var out []core.Release
+	for _, h := range hits {
+		name := path.Base(h.rel)
+		info := releaseparse.Parse(name)
+		if h.edition != "" {
+			info.Edition = h.edition
+		}
+		size := h.size
+		if h.strm {
+			// A .strm is a link: its byte size says nothing about the
+			// media, and a tiny size would read as a sample.
+			size = 0
+		}
+		if p, ok := ParseProbe(h.probe); ok {
+			p.ApplyTo(&info)
+			if size <= 0 && p.Info.Size > 0 {
+				size = p.Info.Size // disc folder: probed feature size
+			}
+		}
+		if parts, perr := s.PartsOf(ctx, h.fileID); perr == nil && len(parts) > 1 {
+			if total, terr := s.partsTotalSize(ctx, h.fileID, parts); terr == nil && total > size {
+				size = total
+			}
+		}
+		category := 2000
+		if h.kind == "episode" {
+			category = 5000
+			info.Seasons = []int{h.season}
+			info.Episodes = append([]int(nil), h.episodes...)
+			if len(info.Episodes) == 0 && episode > 0 {
+				info.Episodes = []int{episode}
+			}
+			info.FullSeason, info.AirDate = false, ""
+		}
+		guid := GUIDFor(h.fileID)
+		out = append(out, core.Release{
+			ID:   ReleaseIDFor(guid),
+			GUID: guid, Name: name, Indexer: "Local files", Protocol: "direct",
+			Size: size, Info: info, Category: category,
+			TitleIDs: core.IDs{TMDB: id.TMDB, IMDB: id.IMDB, TVDB: id.TVDB}, TitleIDsEchoed: true,
+			PubDate: nanoOrZero(h.mt), Grabs: 1_000_000,
+		})
+	}
+	return out, nil
 }
 
 // partsTotalSize sums the stored sizes of a file's stacked parts in
@@ -313,49 +283,6 @@ func identityForSearch(req core.SearchRequest) (TitleIdentity, int, int, bool) {
 	return TitleIdentity{}, 0, 0, false
 }
 
-type releasePageKey struct{}
-
-type releasePage struct {
-	service  *Service
-	allowed  []core.LibraryID
-	releases map[releaseLookup][]core.Release
-}
-
-// WithReleasePage preloads native local file matches for a rendered page.
-// A failed preload leaves the ordinary indexed reads available.
-func (s *Service) WithReleasePage(ctx context.Context, requests []core.SearchRequest) context.Context {
-	var lookups []releaseLookup
-	seen := make(map[releaseLookup]bool, len(requests))
-	for _, req := range requests {
-		id, season, episode, ok := identityForSearch(req)
-		key := releaseLookup{id, season, episode}
-		if ok && !req.ReleaseAliasesOnly && !seen[key] {
-			lookups = append(lookups, key)
-			seen[key] = true
-		}
-	}
-	if len(lookups) == 0 {
-		return ctx
-	}
-	releases, err := s.localReleaseBatch(ctx, lookups)
-	if err != nil {
-		s.log.DebugContext(ctx, "local release page lookup failed", "err", err)
-		return ctx
-	}
-	allowed, _ := core.CatalogViewerAllowedLibraries(ctx)
-	return context.WithValue(ctx, releasePageKey{}, releasePage{s, slices.Clone(allowed), releases})
-}
-
-func (s *Service) releasePageMatch(ctx context.Context, id TitleIdentity, season, episode int) ([]core.Release, bool) {
-	page, ok := ctx.Value(releasePageKey{}).(releasePage)
-	allowed, _ := core.CatalogViewerAllowedLibraries(ctx)
-	if !ok || page.service != s || !slices.Equal(page.allowed, allowed) {
-		return nil, false
-	}
-	releases, found := page.releases[releaseLookup{id, season, episode}]
-	return releases, found
-}
-
 // ReleasesForSearch adapts LocalReleases to a resolver SearchRequest, the
 // shape the Arr local-file lookup takes today (App.arrLocalReleases).
 // Errors are swallowed to "no local files" so playback falls back.
@@ -367,16 +294,10 @@ func (s *Service) ReleasesForSearch(ctx context.Context, req core.SearchRequest)
 	if !ok {
 		return nil
 	}
-	rels, loaded := s.releasePageMatch(ctx, id, season, episode)
-	if loaded {
-		rels = slices.Clone(rels)
-	} else {
-		var err error
-		rels, err = s.LocalReleases(ctx, id, season, episode)
-		if err != nil {
-			s.log.DebugContext(ctx, "local releases lookup failed", "err", err)
-			return nil
-		}
+	rels, err := s.LocalReleases(ctx, id, season, episode)
+	if err != nil {
+		s.log.DebugContext(ctx, "local releases lookup failed", "err", err)
+		return nil
 	}
 	// Arr local releases carry the catalogue title/year; do the same so the
 	// resolver's title checks see the title it asked for.
@@ -393,13 +314,7 @@ func (s *Service) HasLocalFileForSearch(ctx context.Context, req core.SearchRequ
 		return false
 	}
 	id, season, episode, ok := identityForSearch(req)
-	if !ok {
-		return false
-	}
-	if rels, loaded := s.releasePageMatch(ctx, id, season, episode); loaded {
-		return len(rels) > 0
-	}
-	return s.HasLocalFile(ctx, id, season, episode)
+	return ok && s.HasLocalFile(ctx, id, season, episode)
 }
 
 // AbsolutePath returns the resolved path for a permitted, available file.

@@ -130,6 +130,19 @@ func (a *App) expandLocalAllowedLibraries(ctx context.Context, allowed []core.Li
 	return extra
 }
 
+func episodeSidecarTarget(t *core.Title) localmedia.EpisodeSidecarTarget {
+	ids := t.ShowIDs
+	if ids.TMDB == 0 && ids.IMDB == "" && ids.TVDB == 0 {
+		ids.TMDB = t.ShowKey.TMDB()
+	}
+	return localmedia.EpisodeSidecarTarget{
+		Identity: localmedia.IdentityFromIDs(ids, "episode"),
+		Season:   t.Season, Episode: t.Episode,
+	}
+}
+
+type episodeSidecarPageKey struct{}
+
 // localSidecars lists a title's local-file sidecar subtitles for
 // every frontend's sidecar catalog, skipping languages the embedded
 // streams already cover (a forced local track stays: forced tracks
@@ -152,12 +165,13 @@ func (a *App) localSidecars(ctx context.Context, t *core.Title, embedded []core.
 		case core.TypeMovie:
 			id = localmedia.IdentityFromIDs(t.IDs, "movie")
 		case core.TypeEpisode:
-			ids := t.ShowIDs
-			if ids.TMDB == 0 && ids.IMDB == "" && ids.TVDB == 0 {
-				ids.TMDB = t.ShowKey.TMDB()
+			target := episodeSidecarTarget(t)
+			if page, ok := ctx.Value(episodeSidecarPageKey{}).(map[localmedia.EpisodeSidecarTarget][]core.StreamInfo); ok {
+				if cached, found := page[target]; found {
+					return filterCoveredLocalSidecars(cached, embedded)
+				}
 			}
-			id = localmedia.IdentityFromIDs(ids, "episode")
-			season, episode = t.Season, t.Episode
+			id, season, episode = target.Identity, target.Season, target.Episode
 		default:
 			return nil
 		}

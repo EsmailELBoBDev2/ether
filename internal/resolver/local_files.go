@@ -61,19 +61,6 @@ func (s *Service) mayHaveLocalFileFor(ctx context.Context, search core.SearchReq
 	return hasFolders || hasNativeFiles
 }
 
-// LocalReleasePageRequests uses the same title identity and episode numbering
-// that the version menu passes to the native local-file source.
-func (s *Service) LocalReleasePageRequests(titles []core.Title) []core.SearchRequest {
-	var requests []core.SearchRequest
-	for i := range titles {
-		t := &titles[i]
-		if t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindEpisode {
-			requests = append(requests, s.cachedSearchRequest(t))
-		}
-	}
-	return requests
-}
-
 // nativeLocalFilesFor reads viewer-scoped native local-file releases from the
 // database without running indexers or filesystem I/O, and records them in the
 // title release lookup table for subsequent explicit play/choice lookups.

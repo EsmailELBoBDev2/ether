@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex"
 	"github.com/braedonsaunders/ether/internal/langfeat"
+	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/markers"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/subtitles"
@@ -70,6 +71,37 @@ func (s subtitleSurface) OpenFormat(id, format string) (io.ReadCloser, string, e
 
 func (s subtitleSurface) OpenFormatFrom(id, format, source string) (io.ReadCloser, string, error) {
 	return s.app.subtitles.OpenFormatFrom(id, format, source)
+}
+
+// WithCachedEpisodeSidecars shares the stored local subtitles across the
+// episode versions rendered for this viewer.
+func (s subtitleSurface) WithCachedEpisodeSidecars(ctx context.Context, titles []core.Title) context.Context {
+	svc := s.app.localMediaService()
+	if svc == nil {
+		return ctx
+	}
+	seen := make(map[localmedia.EpisodeSidecarTarget]bool)
+	var targets []localmedia.EpisodeSidecarTarget
+	for i := range titles {
+		t := &titles[i]
+		_, personal := t.Key.LocalFileID()
+		if t.Type != core.TypeEpisode || t.Season < 0 || (personal && s.app.spikeLibrary == nil) {
+			continue
+		}
+		target := episodeSidecarTarget(t)
+		if !seen[target] {
+			targets = append(targets, target)
+			seen[target] = true
+		}
+	}
+	if len(targets) == 0 {
+		return ctx
+	}
+	page, err := svc.EpisodeSidecarPage(ctx, targets)
+	if err != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, episodeSidecarPageKey{}, page)
 }
 
 func (s subtitleSurface) CachedSidecars(ctx context.Context, t *core.Title, u *core.User, embedded []core.StreamInfo) []core.StreamInfo {

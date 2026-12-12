@@ -261,23 +261,29 @@ func (s *Service) SidecarStreams(ctx context.Context, fileID int64) ([]core.Stre
 	}
 	var out []core.StreamInfo
 	for _, sc := range sidecars {
-		codec, ok := textSidecarExts[strings.ToLower(path.Ext(sc.RelPath))]
-		if !ok {
-			continue
+		if stream, ok := textSidecarStream(fileID, len(out), sc); ok {
+			out = append(out, stream)
 		}
-		st := core.StreamInfo{
-			Type: "subtitle", Codec: codec, Language: sc.Language,
-			Title: path.Base(sc.RelPath), Forced: sc.Forced, Default: sc.Default,
-			External: true, ExternalURL: "ether-subtitle:" + SidecarRef(fileID, len(out)),
-			ProviderTitle: "Local files",
-		}
-		if sc.SDH {
-			hi := true
-			st.HearingImpaired = &hi
-		}
-		out = append(out, st)
 	}
 	return out, nil
+}
+
+func textSidecarStream(fileID int64, index int, sc Sidecar) (core.StreamInfo, bool) {
+	codec, ok := textSidecarExts[strings.ToLower(path.Ext(sc.RelPath))]
+	if !ok {
+		return core.StreamInfo{}, false
+	}
+	st := core.StreamInfo{
+		Type: "subtitle", Codec: codec, Language: sc.Language,
+		Title: path.Base(sc.RelPath), Forced: sc.Forced, Default: sc.Default,
+		External: true, ExternalURL: "ether-subtitle:" + SidecarRef(fileID, index),
+		ProviderTitle: "Local files",
+	}
+	if sc.SDH {
+		hi := true
+		st.HearingImpaired = &hi
+	}
+	return st, true
 }
 
 // OpenSidecar opens one offered sidecar's bytes by file id and

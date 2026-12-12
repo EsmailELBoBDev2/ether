@@ -316,8 +316,8 @@ func TestCancelledMeteredReadRefundsItsChunkDay(t *testing.T) {
 	}
 	const chunk = 256 << 10
 	got1, got2, got3 := dayUsed(t, x.s, day1, "bytes"), dayUsed(t, x.s, day2, "bytes"), dayUsed(t, x.s, day3, "bytes")
-	if net <= chunk || net >= 2*chunk {
-		t.Fatalf("net charge %d, want a settled second chunk between %d and %d", net, chunk, 2*chunk)
+	if net < chunk || net >= 2*chunk {
+		t.Fatalf("net charge %d, want a settled second chunk in [%d, %d)", net, chunk, 2*chunk)
 	}
 	if got1 != chunk || got2 != net-chunk || got3 != 0 {
 		t.Fatalf("%s=%d %s=%d %s=%d, want %d, %d, 0", day1, got1, day2, got2, day3, got3, chunk, net-chunk)

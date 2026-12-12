@@ -354,12 +354,13 @@ func (s *Service) refund(ctx context.Context, kind string, n int64) {
 	s.refundDay(ctx, s.now().UTC().Format("2006-01-02"), kind, n)
 }
 
-// refundDay returns n units to kind's row for day, never below zero.
+// refundDay returns n units to kind's row for day, never below zero. It runs
+// even after ctx is cancelled so rollback refunds are not dropped.
 func (s *Service) refundDay(ctx context.Context, day, kind string, n int64) {
-	if n <= 0 {
+	if day == "" || n <= 0 {
 		return
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE availability_budget SET used=CASE WHEN used>? THEN used-? ELSE 0 END WHERE day=? AND resource=?`, n, n, day, kind); err != nil {
+	if _, err := s.db.ExecContext(context.WithoutCancel(ctx), `UPDATE availability_budget SET used=CASE WHEN used>? THEN used-? ELSE 0 END WHERE day=? AND resource=?`, n, n, day, kind); err != nil {
 		s.log.Debug("availability: refund allowance", "resource", kind, "err", err)
 	}
 }

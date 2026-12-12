@@ -900,7 +900,7 @@ func (s *Server) prepareForRelease(ctx context.Context, user *frontend.User, key
 // variantWatchSchedule is when a detail page with an incomplete version menu
 // checks again: the release search the page view started usually
 // finishes within seconds, and Plex apps load a detail page only once.
-var variantWatchSchedule = []time.Duration{3 * time.Second, 3 * time.Second, 4 * time.Second, 5 * time.Second, 10 * time.Second, 15 * time.Second}
+var variantWatchSchedule = []time.Duration{3 * time.Second, 3 * time.Second, 4 * time.Second, 5 * time.Second, 10 * time.Second, 15 * time.Second, 10 * time.Second}
 
 // maxVariantWatches bounds the follow-ups running at once.
 const maxVariantWatches = 64
@@ -921,7 +921,12 @@ func placeholderSlot(v frontend.ReleaseVariant) bool {
 // slots. When the version menu changes,
 // a library timeline entry tells the open page to reload, as PMS does on a
 // metadata change, so Play Version is there without leaving the page.
-func (s *Server) watchVariants(pr *Request, t *frontend.Title, placeholders ...string) {
+func (s *Server) watchVariants(pr *Request, t *frontend.Title) {
+	s.watchVariantMenu(pr, frontend.ResolveRequest{Title: t})
+}
+
+func (s *Server) watchVariantMenu(pr *Request, req frontend.ResolveRequest, placeholders ...string) {
+	t := req.Title
 	if s.svc().variants == nil || pr == nil || pr.User == nil || t == nil || s.isExpKindKey(t.Key) {
 		return
 	}
@@ -944,11 +949,13 @@ func (s *Server) watchVariants(pr *Request, t *frontend.Title, placeholders ...s
 		caps = s.releaseChoiceCaps(pr, t.Key)
 	}
 	user, title := *pr.User, *t
+	req.Title, req.User, req.Client = &title, &user, caps
+	refill := pr.detailRefill
 	// Retry admission uses the original client identity and current settings.
-	client := Request{Product: pr.Product, Platform: pr.Platform, Device: pr.Device}
+	client := Request{Product: pr.Product, Platform: pr.Platform, Device: pr.Device, ClientID: pr.ClientID}
 	// If the two refill slots were occupied, retry admission while this
 	// page is being watched. Once admitted, never retry a failed search.
-	retryAdmission := pr.detailRefillRequested && pr.detailRefill == nil
+	retryAdmission := pr.detailRefillRequested && refill == nil
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -963,23 +970,36 @@ func (s *Server) watchVariants(pr *Request, t *frontend.Title, placeholders ...s
 			case <-s.ctx.Done():
 				timer.Stop()
 				return
+			case <-refill:
+				timer.Stop()
+				refill = nil
 			case <-timer.C:
 			}
 			if retryAdmission && s.detailSearchAllowed(&client) && s.svc().variants != nil {
-				retryAdmission = s.svc().variants.RefillSearchCache(&title) == nil
+				refill = s.svc().variants.RefillSearchCache(&title)
+				retryAdmission = refill == nil
 			}
 			vctx, cancel := context.WithTimeout(s.ctx, variantRenderBudget)
-			req := frontend.ResolveRequest{Title: &title, Client: caps, User: &user}
 			var updated bool
+			var filled, removed int
 			if len(placeholders) > 0 && slots != nil {
 				readCtx := frontend.WithColdDetail(frontend.WithLocalResponse(vctx), title.Key)
 				vs, err := slots.VersionSlots(readCtx, req, frontend.MaxVariants, true)
-				updated = err == nil && len(vs) > 0 && !placeholderSlot(vs[0]) &&
-					slices.ContainsFunc(placeholders, func(id string) bool {
-						return !slices.ContainsFunc(vs, func(v frontend.ReleaseVariant) bool {
-							return v.ID == id && placeholderSlot(v)
-						})
+				if err == nil && len(vs) > 0 {
+					placeholders = slices.DeleteFunc(placeholders, func(id string) bool {
+						idx := slices.IndexFunc(vs, func(v frontend.ReleaseVariant) bool { return v.ID == id })
+						if idx < 0 {
+							removed++
+							return true
+						}
+						if placeholderSlot(vs[idx]) {
+							return false
+						}
+						filled++
+						return true
 					})
+					updated = filled+removed > 0
+				}
 			} else if watchingChoices {
 				vs, err := choices.ReleaseChoices(frontend.WithLocalResponse(vctx), req, false)
 				updated = err == nil && slices.ContainsFunc(vs, func(v frontend.ReleaseVariant) bool {
@@ -991,8 +1011,14 @@ func (s *Server) watchVariants(pr *Request, t *frontend.Title, placeholders ...s
 			}
 			cancel()
 			if updated {
+				if s.log != nil {
+					s.log.Debug("Plex version menu changed", "key", title.Key, "client", client.ClientID,
+						"filled", filled, "removed", removed, "remaining_placeholders", len(placeholders))
+				}
 				s.notifyTimeline(title.Key, title.Type, "", user.ID)
-				return
+				if len(placeholders) == 0 {
+					return
+				}
 			}
 		}
 	}()

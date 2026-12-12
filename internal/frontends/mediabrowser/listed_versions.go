@@ -100,7 +100,7 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 		if offers, ok := i.host.VersionHandles.(frontend.VersionOfferRecorder); ok {
 			offers.RememberVersionOffer(scope, handle, v)
 		}
-		source := i.mediaSourceDTO(handle, v.Info)
+		source := i.versionMediaSourceDTO(handle, v)
 		source["Name"] = quality.DistinctVersionLabel(quality.VariantLabel(v), usedLabels)
 		i.mediaSourceDialect(source)
 		i.jellyfinMediaSourceDTO(source, v.Info, false)

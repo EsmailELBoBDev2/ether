@@ -999,7 +999,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 						}
 					}
 					if len(placeholders) > 0 {
-						s.watchVariants(pr, t, placeholders...)
+						s.watchVariantMenu(pr, req, placeholders...)
 					}
 				}
 				versions = s.appendReleaseChoices(ctx, pr, t, req, versions)

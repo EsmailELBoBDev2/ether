@@ -176,6 +176,15 @@ func (i *instance) releaseVariants(r *http.Request, scope frontend.VersionScope,
 	return variants
 }
 
+func (i *instance) versionMediaSourceDTO(handle string, v frontend.ReleaseVariant) map[string]any {
+	source := i.mediaSourceDTO(handle, v.Info)
+	if frontend.IsExplicitVersionSlotSelector(v.ID) &&
+		(v.Release.ID == "" || strings.HasPrefix(v.Release.ID, frontend.VersionSelectorPrefix)) {
+		delete(source, "Bitrate")
+	}
+	return source
+}
+
 // releaseVersionSource renders one non-Auto variant as a MediaSource whose Id
 // is the scoped handle that opens exactly that release. It reuses the same
 // handle machinery (and dialect shaping) the edition versions use. It returns
@@ -192,7 +201,7 @@ func (i *instance) releaseVersionSourceWithHandle(r *http.Request, scope fronten
 	if offers, ok := i.host.VersionHandles.(frontend.VersionOfferRecorder); ok {
 		offers.RememberVersionOffer(scope, handle, v)
 	}
-	source := i.mediaSourceDTO(handle, v.Info)
+	source := i.versionMediaSourceDTO(handle, v)
 	source["Name"] = mediaSourceName(v)
 	i.mediaSourceDialect(source)
 	if i.protocol == "emby" {

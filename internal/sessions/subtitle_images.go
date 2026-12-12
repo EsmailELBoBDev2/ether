@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -75,7 +76,11 @@ func (b *Broker) serveImageSubtitle(w http.ResponseWriter, r *http.Request, s *b
 		return
 	}
 	index, err := strconv.ParseInt(r.URL.Query().Get("window"), 10, 32)
-	if err != nil || index < 0 || index > int64((1<<63-1)/window)-1 {
+	firstIndex := -int64(ps.SegmentStart / window)
+	if ps.SegmentStart%window != 0 {
+		firstIndex--
+	}
+	if err != nil || index < firstIndex || index > int64((1<<63-1)/window)-1 {
 		imageSubtitleJSON(w, r, http.StatusBadRequest, map[string]any{"status": "error", "code": "invalid_subtitle_window", "message": "Invalid subtitle window."})
 		return
 	}
@@ -91,8 +96,8 @@ func (b *Broker) serveImageSubtitle(w http.ResponseWriter, r *http.Request, s *b
 	input := b.deps.Playback.InputURL(s.playID)
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	sourceStart := ps.SourcePosition(start)
-	sourceEnd := sourceStart + window
+	sourceStart := max(0, ps.SourcePosition(start))
+	sourceEnd := ps.SourcePosition(start) + window
 	if duration > 0 {
 		sourceEnd = min(sourceEnd, ps.SourcePosition(duration))
 	}
@@ -100,11 +105,23 @@ func (b *Broker) serveImageSubtitle(w http.ResponseWriter, r *http.Request, s *b
 	if ps.Info.FormatStartTime != nil {
 		origin = *ps.Info.FormatStartTime
 	}
-	ctx = b.subtitleContext(ctx, s.playID)
-	raw, err := b.deps.Transcoder.(imageSubtitleExtractor).ImageSubtitleWindow(ctx, revision, track, sourceStart, sourceEnd, origin,
-		func(ctx context.Context) (string, func() bool, error) {
-			return b.deps.Playback.(imageSubtitleInput).ImageSubtitleInput(ctx, input)
+	extractor := b.deps.Transcoder.(imageSubtitleExtractor)
+	open := func(ctx context.Context) (string, func() bool, error) {
+		return b.deps.Playback.(imageSubtitleInput).ImageSubtitleInput(ctx, input)
+	}
+	var raw []byte
+	if source, ok := b.deps.Playback.(core.PlaybackSourceResource); ok {
+		err = source.WithSourceResource(ctx, s.playID, revision, func(ctx context.Context, reader io.ReaderAt, size int64) error {
+			ctx = transcode.WithSubtitleReader(ctx, func() (io.ReaderAt, int64, func(), bool) {
+				return reader, size, func() {}, true
+			})
+			var extractErr error
+			raw, extractErr = extractor.ImageSubtitleWindow(ctx, revision, track, sourceStart, sourceEnd, origin, open)
+			return extractErr
 		})
+	} else {
+		raw, err = extractor.ImageSubtitleWindow(ctx, revision, track, sourceStart, sourceEnd, origin, open)
+	}
 	latest, ok := b.deps.Playback.Session(s.playID)
 	if !ok || core.SourceRevision(latest) != revision || b.deps.Playback.InputURL(s.playID) != input {
 		http.NotFound(w, r)
@@ -114,7 +131,7 @@ func (b *Broker) serveImageSubtitle(w http.ResponseWriter, r *http.Request, s *b
 		// Sparse PGS can leave a composition visible for longer than the
 		// preroll. Link back until the client reaches an epoch reset or the
 		// first window. Link forward to the window that can carry its clear.
-		if index > 0 && (format != "pgs" || !pgsWindowResets(raw, sourceStart)) {
+		if index > firstIndex && (format != "pgs" || !pgsWindowResets(raw, sourceStart)) {
 			w.Header().Add("Link", fmt.Sprintf("<%s&window=%d>; rel=prev", base, index-1))
 		}
 		if duration == 0 || start+window < duration {

@@ -102,8 +102,8 @@ func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, stream
 	// mkvmerge records each track's block count in its statistics tags. An
 	// index that lists fewer blocks than the track holds would drop lines.
 	if off, ok := targets[mkvTags]; ok {
-		if id, start, stop, err := s.header(off, segEnd); err == nil && id == mkvTags {
-			if tags, err := load(start, stop, nativeElementLimit); err == nil {
+		if id, start, stop, err := s.header(off, segEnd); err == nil && id == mkvTags && stop-start <= nativeElementLimit {
+			if tags, err := s.read(start, int(stop-start)); err == nil {
 				if frames, ok := trackFrameCount(tags, track.uid); ok && frames != uint64(len(lines)) {
 					return nil, errNoSubtitleIndex
 				}

@@ -25,7 +25,7 @@ func TestHistoryTimelineAggregation(t *testing.T) {
 	defer db.Close()
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	svc := New(db, Options{Now: func() time.Time { return now }})
-	p := &core.PlaySession{ID: "one", UserID: 7, Key: 99, Username: "Sam", TitleName: "<Movie>", StartedAt: now, BytesServed: 100 << 20, Client: core.ClientCaps{Platform: "iOS", DeviceName: "Phone"}}
+	p := &core.PlaySession{ID: "one", UserID: 7, Key: 99, Username: "Sam", TitleName: "<Movie>", StartedAt: now, Experience: &core.PlayExperience{Requested: true, Pictured: true, PicturedAt: now}, BytesServed: 100 << 20, Client: core.ClientCaps{Platform: "iOS", DeviceName: "Phone"}}
 	if err := svc.Record(ctx, p, false, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestHistoryTimelineAggregation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sum.Plays != 1 || sum.Bytes != 200<<20 || sum.WatchedMS != 0 || sum.Completed != 1 || len(sum.Platforms) != 1 {
+	if sum.Plays != 1 || sum.Bytes != 200<<20 || sum.WatchedMS != 30000 || sum.Completed != 1 || len(sum.Platforms) != 1 {
 		t.Fatalf("summary: %+v", sum)
 	}
 	h, err := svc.History(ctx, now.Add(-time.Hour), now.Add(time.Hour), 7, 10)
@@ -257,7 +257,7 @@ func TestHistoricalImportDoesNotChangeActivePlaybackStats(t *testing.T) {
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	svc := New(db, Options{Now: func() time.Time { return now }})
 	key := core.MovieKey(99)
-	if err := svc.Record(ctx, &core.PlaySession{ID: "active", UserID: 7, Key: key, StartedAt: now, BytesServed: 8 << 20}, false, ""); err != nil {
+	if err := svc.Record(ctx, &core.PlaySession{ID: "active", UserID: 7, Key: key, StartedAt: now, Experience: &core.PlayExperience{Requested: true, Pictured: true, PicturedAt: now}, BytesServed: 8 << 20}, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	svc.ObserveState(state.Event{Kind: state.EventProgress, UserID: 7, Key: key, At: now, State: "playing", Duration: time.Hour})
@@ -278,7 +278,7 @@ func TestHistoricalImportDoesNotChangeActivePlaybackStats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plays) != 1 || plays[0].Completed || plays[0].WatchedMS != 0 || plays[0].DurationMS != 3600000 {
+	if len(plays) != 1 || plays[0].Completed || plays[0].WatchedMS != 30000 || plays[0].DurationMS != 3600000 {
 		t.Fatalf("historical import changed active play: %+v", plays)
 	}
 }

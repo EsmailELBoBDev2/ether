@@ -44,8 +44,8 @@ func TestHistoryViewingTimeFromSessionReports(t *testing.T) {
 	now := time.Date(2026, 12, 1, 20, 0, 0, 0, time.UTC)
 	svc := viewingTimeService(t, &now)
 	info := core.MediaInfo{Duration: 44 * time.Minute}
-	tv := &core.PlaySession{ID: "tv", UserID: 7, ClientID: "tv", Key: 99, StartedAt: now, BytesServed: 900 << 20, Info: info}
-	phone := &core.PlaySession{ID: "phone", UserID: 7, ClientID: "phone", Key: 99, StartedAt: now, BytesServed: 40 << 20, Info: info}
+	tv := &core.PlaySession{ID: "tv", UserID: 7, ClientID: "tv", Key: 99, StartedAt: now, Experience: &core.PlayExperience{Requested: true, Pictured: true, PicturedAt: now}, BytesServed: 900 << 20, Info: info}
+	phone := &core.PlaySession{ID: "phone", UserID: 7, ClientID: "phone", Key: 99, StartedAt: now, Experience: &core.PlayExperience{Requested: true, Pictured: true, PicturedAt: now}, BytesServed: 40 << 20, Info: info}
 	for _, p := range []*core.PlaySession{tv, phone} {
 		if err := svc.Record(ctx, p, false, ""); err != nil {
 			t.Fatal(err)
@@ -73,13 +73,13 @@ func TestHistoryViewingTimeFromSessionReports(t *testing.T) {
 	}
 }
 
-// Viewing time comes from the session even when watch-state events
-// match exactly one active play.
+// The session reports and the watch-state timeline measure the same viewing.
+// History keeps the larger measure.
 func TestHistoryViewingTimeNotCountedTwice(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 1, 20, 0, 0, 0, time.UTC)
 	svc := viewingTimeService(t, &now)
-	p := &core.PlaySession{ID: "one", UserID: 7, ClientID: "tv", Key: 99, StartedAt: now, BytesServed: 100 << 20, Info: core.MediaInfo{Duration: time.Hour}}
+	p := &core.PlaySession{ID: "one", UserID: 7, ClientID: "tv", Key: 99, StartedAt: now, Experience: &core.PlayExperience{Requested: true, Pictured: true, PicturedAt: now}, BytesServed: 100 << 20, Info: core.MediaInfo{Duration: time.Hour}}
 	if err := svc.Record(ctx, p, false, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -94,8 +94,8 @@ func TestHistoryViewingTimeNotCountedTwice(t *testing.T) {
 	}
 	now = now.Add(10 * time.Second)
 	svc.ObserveState(state.Event{Kind: state.EventProgress, UserID: 7, Key: 99, At: now, State: "playing", Duration: time.Hour})
-	if got := historyRow(t, svc, now, "one"); got.WatchedMS != 30_000 {
-		t.Fatalf("watched %d ms, want 30000", got.WatchedMS)
+	if got := historyRow(t, svc, now, "one"); got.WatchedMS != 40_000 {
+		t.Fatalf("watched %d ms, want 40000", got.WatchedMS)
 	}
 	p.Watched = 45 * time.Second
 	if err := svc.Record(ctx, p, true, ""); err != nil {
@@ -116,7 +116,7 @@ func TestHistoryOmitsNonPlays(t *testing.T) {
 	if err := svc.Record(ctx, probe, true, ""); err != nil {
 		t.Fatal(err)
 	}
-	brief := &core.PlaySession{ID: "brief", UserID: 7, ClientID: "tv", Key: 100, StartedAt: now, ViewerState: "playing", Watched: 20 * time.Second}
+	brief := &core.PlaySession{ID: "brief", UserID: 7, ClientID: "tv", Key: 100, StartedAt: now, Experience: &core.PlayExperience{Requested: true, Pictured: true, PicturedAt: now}, ViewerState: "playing", Watched: 20 * time.Second}
 	if err := svc.Record(ctx, brief, true, ""); err != nil {
 		t.Fatal(err)
 	}

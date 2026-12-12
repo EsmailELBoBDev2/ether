@@ -41,7 +41,7 @@ func (s *State) explicitProgressAt(ctx context.Context, user int64, key core.Rat
 		}
 		cur.ws.UpdatedAt = now
 		cur.watchAt = now
-		ev := Event{Kind: EventProgress, UserID: user, Key: key, Offset: w.offset, Duration: cur.ws.Duration, Completed: complete, State: w.timelineState, At: now}
+		ev := Event{Kind: EventProgress, UserID: user, Key: key, Offset: w.offset, HasOffset: true, Duration: cur.ws.Duration, Completed: complete, State: w.timelineState, At: now}
 		if complete {
 			ev.Fraction = 1
 			completion := ev

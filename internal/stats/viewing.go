@@ -79,7 +79,7 @@ func liveWatchedMS(p core.PlaySession, end time.Time) int64 {
 // timeline reports (core.PlaySession.Watched); live air time is measured by
 // liveWatchedMS instead.
 func vodWatchedMS(p core.PlaySession) int64 {
-	if p.LiveChannel != nil {
+	if p.LiveChannel != nil || p.Experience == nil || !p.Experience.Pictured {
 		return 0
 	}
 	return p.Watched.Milliseconds()

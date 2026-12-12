@@ -1268,11 +1268,15 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 // discover candidates do not spend a candidate attempt.
 func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, tried *[]string, audioRejected []core.Release, alternates []core.Release, mode alternateSearch, budget *failoverBudget) (*core.Resolution, error) {
 	knownOnly := mode == searchKnownAlternates
-	ctx = core.WithPlaybackDelivery(core.WithPlaybackVersionOffer(ctx, s.prefer, s.offer))
+	prefer, offer, exact := s.prefer, s.offer, s.exact
+	if ownerReleaseSwitch(ctx) {
+		prefer, offer, exact = "", core.VersionOffer{}, false
+	}
+	ctx = core.WithPlaybackDelivery(core.WithPlaybackVersionOffer(ctx, prefer, offer))
 	ctx = releasehealth.WithLookupBudget(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback))
 	exclude := slices.Clone(*tried)
-	if s.offer.SameTier {
-		exclude = append(exclude, s.offer.Release.ID)
+	if offer.SameTier {
+		exclude = append(exclude, offer.Release.ID)
 	}
 	for _, id := range s.caps.BroadcastExclude {
 		if !m.ownerChoiceCovers(s, id) {
@@ -1280,15 +1284,18 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		}
 	}
 	pref, _ := m.preferredRelease(s)
+	if ownerReleaseSwitch(ctx) {
+		pref = ""
+	}
 	strictPin := !m.ownerPinAllows(s, "")
-	isSlot := core.IsExplicitVersionSlotSelector(s.prefer)
+	isSlot := core.IsExplicitVersionSlotSelector(prefer)
 	m.mu.Lock()
 	for id := range m.openFailures[s.ident.key] {
 		if id != pref && !slices.Contains(exclude, id) {
 			exclude = append(exclude, id)
 		}
 	}
-	if !s.exact {
+	if !exact {
 		for _, id := range m.staleReleasesLocked(s.ident.key, m.now()) {
 			if id != pref && !slices.Contains(exclude, id) {
 				exclude = append(exclude, id)
@@ -1322,11 +1329,11 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		// and cancelled its request, so the next eligible source may open.
 		var fetchErr error
 		fetched := 0
-		gate := m.preferenceGate(s, exclude)
+		gate := m.failoverPreferenceGate(ctx, s, exclude)
 		for i, alt := range alternates {
 			// Let the resolver exhaust Usenet before using other sources.
 			if usenetFirst && alt.Protocol != core.ProtocolUsenet &&
-				(cfg.SourceAlwaysFirst || !knownOnly && !s.exact && isAutoVersionSelector(s.prefer)) {
+				(cfg.SourceAlwaysFirst || !knownOnly && !exact && isAutoVersionSelector(prefer)) {
 				continue
 			}
 			if alt.ID == "" || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || slices.Contains(exclude, alt.ID) || audioExcluded(audioRejected, alt) || !m.releaseMatchesTitle(ctx, alt, s.title) {
@@ -1422,7 +1429,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 			return nil, core.ErrNotAvailable
 		}
 		req := core.ResolveRequest{Title: s.title, Client: s.caps, User: &u, Exclude: exclude, ExcludeReleases: slices.Clone(audioRejected), Prefer: s.caps.BroadcastReadyRelease}
-		if !s.exact && isAutoVersionSelector(s.prefer) {
+		if !exact && isAutoVersionSelector(prefer) {
 			req.Prefer = ""
 		}
 		// A freshly verified source may already have its exact payload on
@@ -1453,12 +1460,12 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		User:            &u,
 		Exclude:         slices.Clone(exclude),
 		ExcludeReleases: slices.Clone(audioRejected),
-		Prefer:          s.prefer,
+		Prefer:          prefer,
 		// Disc admission already selected a concrete authored-disc offer.
 		// Let the broker retry another disc when this one cannot be validated;
 		// accepting the resolver's ordinary-video fallback would only fail the
 		// exact-release fence as a misleading ErrSourceChanged.
-		PreferredOnly: s.exact,
+		PreferredOnly: exact,
 	}
 	if _, recovering := ctx.Value(unreadableInputRecoveryKey{}).(releasepolicy.VersionFallback); recovering {
 		req.PreferredOnly = false
@@ -1466,10 +1473,10 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 			req.Prefer = ""
 		}
 	}
-	if (mode == searchStallRecovery || mode == searchSlowStartup) && s.offer.Release.ID == "" {
+	if (mode == searchStallRecovery || mode == searchSlowStartup) && offer.Release.ID == "" {
 		req.Prefer, req.PreferredOnly = "", false
 	}
-	if mode == searchStallRecovery && s.offer.Release.ID == "" {
+	if mode == searchStallRecovery && offer.Release.ID == "" {
 		if g := s.current(); g != nil {
 			if video := g.infoSnapshot().Video(); video != nil {
 				switch {
@@ -2490,6 +2497,7 @@ func (m *Manager) FailoverInput(ctx context.Context, sessionID, inputURL string,
 // failoverOpts controls candidate selection and recovery behavior. Permanent
 // source failures are marked bad independently of these options.
 type failoverOpts struct {
+	ownerBlocked   bool
 	encoder        bool        // encoder shortage: only accept a video-copy candidate
 	stillNeeded    func() bool // speculative recovery rechecks before publishing a swap
 	quietFailure   bool
@@ -2583,8 +2591,14 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	// Initial segments can be produced without the viewer getting a
 	// picture. For clients without timeline telemetry, use server output
 	// as the available indication that playback has started.
+	if fo.ownerBlocked && !closed && cur == observed {
+		if s.sourcePins > 0 || s.originalRevision != "" || s.isKind() {
+			s.mu.Unlock()
+			return cur, nil
+		}
+	}
 	beforePicture := s.exp.pictureAt.IsZero() && (!s.caps.NoPlaybackTelemetry || !s.startupReady)
-	replaceable := s.replaceableLocked(unreadable || fo.repeatedStalls || fo.startup || (fo.sourceStarved && beforePicture))
+	replaceable := fo.ownerBlocked || s.replaceableLocked(unreadable || fo.repeatedStalls || fo.startup || (fo.sourceStarved && beforePicture))
 	picked := s.binding == core.SourceBindingExplicit
 	canSwapPick := picked && s.sourcePins == 0 && s.originalRevision == "" && !s.isKind()
 	direct := fo.strictDirect || (s.decision == core.DecisionDirectPlay && !spliceable(s.container, s.name))
@@ -2600,6 +2614,15 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	}
 	if fo.stillNeeded != nil && !fo.stillNeeded() {
 		return cur, nil
+	}
+	if fo.ownerBlocked {
+		if direct && !s.canRestartDirectPlay() {
+			if hls, ok := m.deps.HLSLookup(s.id); !ok || hls == nil {
+				return cur, nil
+			}
+			direct = false
+		}
+		ctx = context.WithValue(ctx, ownerReleaseSwitchKey{}, true)
 	}
 	if fo.down && !fo.startup && direct && !s.canRestartDirectPlay() {
 		m.noteFailedDownFailover(s, nil)
@@ -2680,7 +2703,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		return nil, fmt.Errorf("%w: selected release cannot be replaced", core.ErrNotAvailable)
 	}
-	if failovers >= m.opts.MaxFailovers {
+	if failovers >= m.opts.MaxFailovers && !fo.ownerBlocked {
 		if fo.stopOnFailure && !fo.startup && m.trySkipDamagedSegment(ctx, s, cur, at) {
 			return cur, nil
 		}
@@ -2690,7 +2713,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		fo.reason = "upstream rate limit: " + OwnerError(sourceErr)
 	}
 	log := m.log.With("session", s.id, "key", s.ident.key, "at", at)
-	if !fo.encoder {
+	if !fo.encoder && !fo.ownerBlocked {
 		log.Warn("failing over", "release", cur.res.Release.Name, "reason", fo.reason, "down", fo.down)
 		failMsg := "Failing over from " + releaseLabel(cur.res.Release)
 		if fo.down {
@@ -2706,7 +2729,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	}
 	// An unexplained encoder exit can be a truncated file. Only a known
 	// slowdown or provider outage gets the shorter slot cooldown.
-	if !fo.encoder && core.IsExplicitVersionSlotSelector(s.prefer) {
+	if !fo.encoder && !fo.ownerBlocked && core.IsExplicitVersionSlotSelector(s.prefer) {
 		ttl := stalePreferTTL
 		slow := fo.down || fo.stallRecovery
 		if fo.stopOnFailure {

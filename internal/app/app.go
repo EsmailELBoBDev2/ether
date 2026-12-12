@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/braedonsaunders/ether/internal/admin"
@@ -184,6 +185,8 @@ type Options struct {
 
 // App is a running Ether server.
 type App struct {
+	badReleaseJobs   sync.Map
+	badReleaseBus    *clusterbus.Invalidator
 	background       appWork
 	proxyAuth        *admin.ProxyAuth
 	adminRoutes      *admin.Handler

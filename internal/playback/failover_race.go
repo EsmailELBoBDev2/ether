@@ -94,7 +94,7 @@ func (m *Manager) raceAlternates(ctx context.Context, s *session, tried []string
 
 func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []string, alternates []core.Release, fallback func(int64) core.MediaInfo, width int, accept func(context.Context, *generation) error, prefer func(*generation) bool, swap bool, budget *failoverBudget) (*generation, []string, error) {
 	var cands []core.Release
-	gate := m.preferenceGate(s, tried)
+	gate := m.failoverPreferenceGate(ctx, s, tried)
 	if !swap {
 		// Copy substitution runs after startup has selected a playable
 		// primary. The gate's untried preference only orders source

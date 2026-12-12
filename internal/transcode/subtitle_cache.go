@@ -33,6 +33,7 @@ const (
 
 type subtitleEntry struct {
 	key  string
+	cost int
 	data []byte
 	done chan struct{}
 	err  error
@@ -49,8 +50,15 @@ type subtitleCache struct {
 	missLRU     list.List
 }
 
-// extract returns the track's WebVTT, extracting it once per key.
 func (c *subtitleCache) extract(ctx context.Context, key string, run func(context.Context, *bytes.Buffer) error) ([]byte, error) {
+	return c.extractArtifact(ctx, key, false, run)
+}
+
+func (c *subtitleCache) extractWindow(ctx context.Context, key string, run func(context.Context, *bytes.Buffer) error) ([]byte, error) {
+	return c.extractArtifact(ctx, key, true, run)
+}
+
+func (c *subtitleCache) extractArtifact(ctx context.Context, key string, pending bool, run func(context.Context, *bytes.Buffer) error) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -61,6 +69,9 @@ func (c *subtitleCache) extract(ctx context.Context, key string, run func(contex
 	if e, ok := c.m[key]; ok {
 		if e.elem != nil {
 			c.lru.MoveToFront(e.elem)
+		} else if pending {
+			c.mu.Unlock()
+			return nil, ErrImageSubtitlePending
 		}
 		c.mu.Unlock()
 		select {
@@ -91,11 +102,12 @@ func (c *subtitleCache) extract(ctx context.Context, key string, run func(contex
 	} else {
 		e.data = buf.Bytes()
 		e.elem = c.lru.PushFront(e)
-		c.bytes += len(e.data)
+		e.cost = len(e.data) + len(key) + 128
+		c.bytes += e.cost
 		for c.bytes > subtitleCacheBytes && c.lru.Len() > 1 {
 			old := c.lru.Remove(c.lru.Back()).(*subtitleEntry)
 			delete(c.m, old.key)
-			c.bytes -= len(old.data)
+			c.bytes -= old.cost
 		}
 	}
 	close(e.done)

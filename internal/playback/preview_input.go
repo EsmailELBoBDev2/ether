@@ -57,16 +57,34 @@ func (m *Manager) IndexedPreviewInput(ctx context.Context, input string, at time
 	return m.newPreviewInput(ctx, input, header, point.Offset)
 }
 
+// ImageSubtitleInput grants FFmpeg a bounded, low-priority read of the exact
+// source URL captured by the session. finish reports whether the budget ran out.
+func (m *Manager) ImageSubtitleInput(ctx context.Context, input string) (string, func() bool, error) {
+	url, job, release, err := m.scopedBackgroundInput(ctx, input, nil, 0, 256<<20)
+	if err != nil {
+		return "", nil, err
+	}
+	return url, func() bool {
+		release()
+		return job.remaining.Load() > 0
+	}, nil
+}
+
 func (m *Manager) newPreviewInput(ctx context.Context, input string, header []byte, cluster int64) (string, func(), error) {
+	url, _, release, err := m.scopedBackgroundInput(ctx, input, header, cluster, previewReadBudget)
+	return url, release, err
+}
+
+func (m *Manager) scopedBackgroundInput(ctx context.Context, input string, header []byte, cluster, budget int64) (string, *previewInput, func(), error) {
 	path, ok := strings.CutPrefix(input, m.baseURL)
 	if !ok || !strings.HasPrefix(path, "/src/") || strings.ContainsAny(path, "?#") {
-		return "", nil, core.ErrNotAvailable
+		return "", nil, nil, core.ErrNotAvailable
 	}
 	token := rand.Text()
 	job := &previewInput{ctx: ctx, path: path, header: header, cluster: cluster}
-	job.remaining.Store(previewReadBudget)
+	job.remaining.Store(budget)
 	m.previewInputs.Store(token, job)
-	return input + "?background=1&preview=" + token, func() {
+	return input + "?background=1&preview=" + token, job, func() {
 		m.previewInputs.Delete(token)
 	}, nil
 }

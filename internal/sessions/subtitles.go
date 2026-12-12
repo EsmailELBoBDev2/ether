@@ -67,7 +67,7 @@ func (b *Broker) subtitleSession(ctx context.Context, a frontend.SessionAccess, 
 
 func (b *Broker) subtitleURLForSession(s *brokerSession, ps *core.PlaySession, index int, format string) (string, error) {
 	format = strings.ToLower(format)
-	if index < 0 || (!subtitleFormat(format) && format != "hls") {
+	if index < 0 || (!subtitleFormat(format) && format != "hls" && core.ImageSubtitleWindowFormat(format) != format) {
 		return "", core.ErrNotAvailable
 	}
 	if format == "hls" {
@@ -78,6 +78,11 @@ func (b *Broker) subtitleURLForSession(s *brokerSession, ps *core.PlaySession, i
 		return "", core.ErrNotAvailable
 	}
 	st, ok := subtitleStream(ps.Info, index)
+	if ok && b.offersImageSubtitle(s, st, format) {
+		if url := imageSubtitleURL(s, ps, st, format); url != "" {
+			return url, nil
+		}
+	}
 	if !ok || transcode.IsImageSubtitle(st.Codec) {
 		return "", core.ErrNotAvailable
 	}
@@ -149,7 +154,7 @@ func subtitleStream(info core.MediaInfo, index int) (core.StreamInfo, bool) {
 }
 func (b *Broker) serveSubtitle(w http.ResponseWriter, r *http.Request, s *brokerSession, name string) {
 	number, format, ok := strings.Cut(name, ".")
-	if !ok || !subtitleFormat(format) {
+	if !ok || (!subtitleFormat(format) && core.ImageSubtitleWindowFormat(format) != format) {
 		http.NotFound(w, r)
 		return
 	}
@@ -164,6 +169,10 @@ func (b *Broker) serveSubtitle(w http.ResponseWriter, r *http.Request, s *broker
 		return
 	}
 	stream, ok := subtitleStream(ps.Info, index)
+	if ok && b.offersImageSubtitle(s, stream, format) {
+		b.serveImageSubtitle(w, r, s, ps, stream, format)
+		return
+	}
 	if !ok || transcode.IsImageSubtitle(stream.Codec) {
 		http.NotFound(w, r)
 		return

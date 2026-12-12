@@ -809,6 +809,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		MaxHeight                        *int
 		AtSeconds                        *float64
 		SubtitleTrackID                  json.RawMessage
+		BurnImageSubtitles               bool
 		PositionSeconds                  *float64
 		SourceGeneration, SeekGeneration *uint64
 	}
@@ -1085,6 +1086,8 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		}
 		var subID any = s.plan["selectedSubtitleTrackId"]
 		localSubtitle := false
+		externalImage := false
+		burnImage := true
 		if len(b.SubtitleTrackID) > 0 {
 			n := -1
 			if string(b.SubtitleTrackID) != "null" {
@@ -1100,19 +1103,33 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				subID = track
-				localSubtitle = embeddedSubtitleTrack(s.plan, track)
+				delivery := subtitleDelivery(s.plan, track)
+				localSubtitle = delivery["kind"] == "embedded"
+				externalImage = delivery["kind"] == "external" && (delivery["format"] == "pgs" || delivery["format"] == "vobsub")
+				if b.BurnImageSubtitles && (!s.canBurn || (!externalImage && delivery["kind"] != "burn-in" && !localSubtitle)) {
+					problem(w, 400, "request", "invalid_subtitle_track")
+					return
+				}
+				burnImage = b.BurnImageSubtitles || (!externalImage && delivery["kind"] == "burn-in" && delivery["canRenderExternally"] != true)
+				if b.BurnImageSubtitles {
+					localSubtitle, externalImage = false, false
+				}
 			} else {
 				subID = nil
 				localSubtitle = true
 			}
 			sub = &n
 		}
-		if audio == nil && sub == nil {
+		if (audio == nil && sub == nil) || (b.BurnImageSubtitles && (sub == nil || *sub < 0)) {
 			problem(w, 400, "request", "invalid_request")
 			return
 		}
 		currentPath := selectedPlaybackPath(s.plan, s.plan["paths"].([]object))
-		if audio == nil && localSubtitle && currentPath["original"] == true && currentPath["transport"] == "file" {
+		previousID, _ := s.plan["selectedSubtitleTrackId"].(string)
+		previousDelivery := subtitleDelivery(s.plan, previousID)
+		previousBitmap := previousDelivery["format"] == "pgs" || previousDelivery["format"] == "vobsub"
+		sidecarOnly := previousDelivery["kind"] != "burn-in" && (externalImage || (previousBitmap && sub != nil && *sub < 0))
+		if audio == nil && (sidecarOnly || (localSubtitle && currentPath["original"] == true && currentPath["transport"] == "file")) {
 			if s.plan["selectedSubtitleTrackId"] != subID {
 				s.plan["selectedSubtitleTrackId"] = subID
 				// Fence observations from before the track change without
@@ -1126,7 +1143,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		var err error
 		cap := s.restartAdaptiveCap(currentPath)
 		if !s.port(w, func() {
-			url, err = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: frontend.StreamHLS, Position: position, LazyStart: true, Continuous: true, AdaptiveHLS: s.client.Features.AdaptiveHLS && s.rungFor(currentPath) == "", AdaptiveMaxBitrate: cap, AudioStream: audio, SubtitleStream: sub, BurnImageSubtitles: true})
+			url, err = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: frontend.StreamHLS, Position: position, LazyStart: true, Continuous: true, AdaptiveHLS: s.client.Features.AdaptiveHLS && s.rungFor(currentPath) == "", AdaptiveMaxBitrate: cap, AudioStream: audio, SubtitleStream: sub, BurnImageSubtitles: burnImage})
 		}) {
 			return
 		}

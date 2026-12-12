@@ -82,7 +82,7 @@ func applyCardArtwork(r *http.Request, item map[string]any) {
 
 	// Automatic cards choose Primary; keep the source type on its grant so
 	// the image route can validate it without treating a backdrop as a poster.
-	primaryTag := aliasImageTag(kind, tag)
+	primaryTag := primaryCardImageTag(kind, tag)
 	primaryTags := make(map[string]string, len(tags)+1)
 	for key, value := range tags {
 		primaryTags[key] = value
@@ -111,10 +111,19 @@ func isSquareImage(img frontend.Image) bool {
 }
 
 func aliasImageTag(kind, tag string) string {
-	if kind == "Disc" {
-		return tag // The Disc tag already carries the original source type.
-	}
 	return kind + "." + tag
+}
+
+func primaryCardImageTag(kind, tag string) string {
+	if kind != "Disc" {
+		return aliasImageTag(kind, tag)
+	}
+	// A Disc tag already carries the source type. Primary grants can use
+	// their own route without the alias.
+	if grant, ok := strings.CutPrefix(tag, "Primary."); ok {
+		return grant
+	}
+	return tag
 }
 
 func imageAliasRequest(r *http.Request, tag string) (*http.Request, string) {
@@ -223,6 +232,12 @@ func filterDiscImageSources(r *http.Request, images map[frontend.RatingKey]map[s
 			delete(row, "BackdropImageTags")
 			delete(hashes, "Backdrop")
 		}
+		if len(tags) == 0 {
+			delete(row, "ImageTags")
+		}
+		if len(hashes) == 0 {
+			delete(row, "ImageBlurHashes")
+		}
 	}
 	return images
 }
@@ -268,8 +283,15 @@ func (i *instance) gridImagesWithParents(r *http.Request, titles []frontend.Titl
 }
 
 func listIncludesThumb(r *http.Request) bool {
-	kinds := listImageKinds(r)
-	return kinds == nil || slices.Contains(kinds, frontend.ImageThumb)
+	if v := route.Query(r.URL.Query(), "EnableImages"); len(v) == 1 && strings.EqualFold(v[0], "false") {
+		return false
+	}
+	types := route.Query(r.URL.Query(), "EnableImageTypes")
+	return len(types) == 0 || slices.ContainsFunc(types, func(value string) bool {
+		return slices.ContainsFunc(strings.Split(value, ","), func(kind string) bool {
+			return strings.EqualFold(strings.TrimSpace(kind), "thumb")
+		})
+	})
 }
 
 // listImageKinds maps EnableImages/EnableImageTypes to image kinds: nil is
@@ -538,19 +560,13 @@ func preferSquareDetailImage(item map[string]any) {
 	if square == "" || item["PrimaryImageAspectRatio"] == float64(1) {
 		return
 	}
-	source, grant, _ := strings.Cut(square, ".")
-	if source == "Primary" {
-		square = grant
-	}
-	tags["Primary"] = square
+	primary := primaryCardImageTag("Disc", square)
+	tags["Primary"] = primary
 	item["PrimaryImageAspectRatio"] = float64(1)
 	if hashes, _ := item["ImageBlurHashes"].(map[string]any); hashes != nil {
 		delete(hashes, "Primary")
-		if disc, _ := hashes["Disc"].(map[string]string); len(disc) != 0 {
-			for _, hash := range disc {
-				hashes["Primary"] = map[string]string{square: hash}
-				break
-			}
+		if disc, _ := hashes["Disc"].(map[string]string); disc[square] != "" {
+			hashes["Primary"] = map[string]string{primary: disc[square]}
 		}
 	}
 }
@@ -998,7 +1014,7 @@ func (i *instance) itemImages(w http.ResponseWriter, r *http.Request) {
 	detail.Title.Key = key
 	tags, backdrops, _ := i.imageTags(r, detail, token)
 	images := []map[string]any{}
-	for _, kind := range []string{"Primary", "Logo", "Thumb", "Banner"} {
+	for _, kind := range []string{"Primary", "Logo", "Thumb", "Banner", "Disc"} {
 		if tag, ok := tags[kind].(string); ok && tag != "" {
 			images = append(images, map[string]any{"ImageType": kind, "ImageIndex": 0, "ImageTag": tag, "Size": 0, "Width": 0, "Height": 0})
 		}

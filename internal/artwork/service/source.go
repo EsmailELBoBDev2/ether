@@ -395,7 +395,10 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 		if entry.immutable || artwork.ValidPath(entry.remotePath) {
 			ref = frontend.ImmutableArtworkPrefix + ref
 		}
-		entry.image = frontend.Image{Kind: kind, Path: ref, Tag: ref, Subject: entry.subject}
+		entry.image = frontend.Image{
+			Kind: kind, Path: ref, Tag: ref, Subject: entry.subject,
+			Width: entry.image.Width, Height: entry.image.Height,
+		}
 		entry.virtualSeason = virtualSeason
 		entries = append(entries, entry)
 	}
@@ -425,23 +428,31 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 					continue
 				}
 			}
-			path, _, _ := s.ArtPath(ctx, req, "art")
-			if validRemoteArtwork(path) && req.Item.Kind() != core.KindPlaylist {
-				add(item.kind, "landscape\x00"+path, frontendArtworkEntry{remotePath: path})
+			if req.Item.Kind() == core.KindPlaylist {
 				continue
 			}
-			if title != nil && variantsFor != nil {
-				if variants, ready := variantsFor(title, req.Device.Language); ready && variants != nil {
+			path, _, _ := s.ArtPath(ctx, req, "art")
+			var width, height int
+			if title != nil && a.CachedVariants != nil {
+				if variants, ready := a.CachedVariants(title, req.Device.Language); ready && variants != nil {
 					for _, file := range variants.Backdrops {
-						if validRemoteArtwork(file.FilePath) && file.Width > file.Height {
-							add(item.kind, "landscape\x00"+file.FilePath, frontendArtworkEntry{
-								remotePath: file.FilePath,
-								image:      frontend.Image{Width: file.Width, Height: file.Height},
-							})
+						if !validRemoteArtwork(file.FilePath) || file.Width <= file.Height {
+							continue
+						}
+						if !validRemoteArtwork(path) || file.FilePath == path || (file.ISO639 != "" && file.ISO639 == title.Language) {
+							path, width, height = file.FilePath, file.Width, file.Height
+						}
+						if file.ISO639 != "" && file.ISO639 == title.Language {
 							break
 						}
 					}
 				}
+			}
+			if validRemoteArtwork(path) {
+				add(item.kind, "landscape\x00"+path, frontendArtworkEntry{
+					remotePath: path,
+					image:      frontend.Image{Width: width, Height: height},
+				})
 			}
 			continue
 		}

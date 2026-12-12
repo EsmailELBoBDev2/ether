@@ -20,6 +20,7 @@ type viewingClock struct {
 	pos     time.Duration // its position
 	watched time.Duration
 	reached time.Duration // furthest position reported while playing
+	pending time.Duration // a small startup advance awaiting further motion
 }
 
 // observeViewing keeps a playhead baseline while a player is trying to
@@ -40,16 +41,31 @@ func (s *session) observeViewing(now time.Time, pos time.Duration, state string,
 func (v *viewingClock) observe(now time.Time, pos time.Duration, state string, credit bool) {
 	if credit && !v.from.IsZero() {
 		dt, dp := now.Sub(v.from), pos-v.pos
-		if dt > 0 && dt <= viewingMaxGap && dp > 0 && dp <= dt+viewingSeekSlack {
-			v.watched += min(dp, dt)
+		switch {
+		case dt <= 0 || dt > viewingMaxGap || dp < 0 || dp > dt+viewingSeekSlack:
+			v.pending = 0
+		case dp > 0:
+			if v.watched == 0 && v.pending == 0 && dp <= viewingSeekSlack {
+				// A player may report the first segment boundary just before
+				// giving up. Wait for another playing report with motion.
+				v.pending = min(dp, dt)
+			} else if v.pending == 0 || state == "playing" {
+				v.watched += v.pending + min(dp, dt)
+				v.pending = 0
+			}
 		}
+	}
+	if !credit || state != "playing" {
+		v.pending = 0
 	}
 	if state != "playing" {
 		v.from = time.Time{}
 		return
 	}
 	v.from, v.pos = now, pos
-	v.reached = max(v.reached, pos)
+	if v.pending == 0 {
+		v.reached = max(v.reached, pos)
+	}
 }
 
 // viewingSession picks the session a viewer report's interval is credited

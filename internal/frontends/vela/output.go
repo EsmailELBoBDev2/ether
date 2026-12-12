@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -154,22 +155,25 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 				setAdaptiveUnavailable(path, reason, s.accessDevice.Language)
 			}
 		}
+		adaptive := path["adaptive"] == true
+		delete(path, "initialRenditionId")
+		if adaptive {
+			if opening, ok := hs.(interface{ PrimedOpeningRenditionID() string }); ok {
+				id := opening.PrimedOpeningRenditionID()
+				if id != "" && slices.ContainsFunc(adaptiveRungs, func(r frontend.HLSRung) bool { return r.ID == id }) {
+					path["initialRenditionId"] = id
+				}
+			}
+		}
 		if ladder, ok := hs.(interface{ Rungs() []frontend.HLSRung }); ok {
 			qualities := []object{}
-			delete(path, "initialRenditionId")
 			base := hlsDirectory(masterURL)
 			rungs := adaptiveRungs
 			if rungs == nil {
 				rungs = ladder.Rungs()
 			}
-			adaptive := path["adaptive"] == true
 			initial := s.rungFor(path)
-			if adaptive {
-				initial = ""
-				if opening, ok := hs.(interface{ PrimedOpeningRenditionID() string }); ok {
-					initial = opening.PrimedOpeningRenditionID()
-				}
-			} else if initial == "" {
+			if !adaptive && initial == "" {
 				initial = "base"
 				if len(adaptiveRungs) == 1 {
 					initial = adaptiveRungs[0].ID
@@ -196,9 +200,9 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 						}
 					}
 				}
-				if r.ID == initial {
+				if !adaptive && r.ID == initial {
 					path["initialRenditionId"] = r.ID
-					if !adaptive && path["quality"] != nil {
+					if path["quality"] != nil {
 						target := qualityTarget(r)
 						target["videoCodec"], target["codecStatus"] = q["videoCodec"], q["codecStatus"]
 						path["quality"] = target

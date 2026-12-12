@@ -1203,6 +1203,7 @@ export interface NowPlaying {
   /** 0..1 when the server reports a playback position, else null. */
   progress: number | null;
   release: string;
+  releaseId?: string;
   /** Where the release streams from: "Usenet" or a debrid service such as "Real-Debrid". */
   origin: string;
   failovers: number;
@@ -1370,6 +1371,7 @@ export function normalizeSessions(v: unknown): NowPlaying[] {
       startedAt: parseTime(pick(s, "StartedAt", "startedAt")),
       durationMs,
       progress,
+      releaseId: str(source?.releaseId) || str(pick(release, "id", "ID")) || undefined,
       release: source
         ? str(source.releaseName)
         : str(pick(release, "name", "Name")) || str(pick(s, "release", "Release")),

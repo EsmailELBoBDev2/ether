@@ -1017,13 +1017,65 @@ const sourceCooldownFixture: Fixture = {
   timeline: [{ ago: MIN, kind: "occurrence", text: "TorBox asked Ether to slow down until 16:42" }],
 };
 
+const viewerReportFixture: Fixture = {
+  id: "prb_viewer_release",
+  type: "viewer.release_report",
+  severity: "warning",
+  status: "open",
+  headline: "Viewer reported a bad copy of Arrival",
+  headlineKey: "problems.viewer.release_report.headline",
+  headlineParams: { name: "Arrival" },
+  subject: { kind: "release", id: "arrival-web", name: "Arrival" },
+  occurrences: 1,
+  firstAgo: 2 * MIN,
+  lastAgo: 2 * MIN,
+  plays: 1,
+  summary: "Arrival.2016.1080p.WEB-DL",
+  alreadyDone: [],
+  fixes: [
+    {
+      label: "Block release",
+      labelKey: "problems.action.block_release",
+      kind: "action",
+      action: "block-release",
+      href: "/ether/api/problems/prb_viewer_release/actions/block-release",
+    },
+  ],
+  affectedDetail: {
+    viewers: [{ id: "1", name: "Sam Rivera" }],
+    titles: [{ key: "1000000000000329", title: "Arrival" }],
+    devices: [],
+  },
+  timeline: [
+    {
+      ago: 2 * MIN,
+      kind: "occurrence",
+      text: "Sound out of sync",
+      detail: {
+        viewer: "Sam Rivera",
+        reportReason: "out_of_sync",
+        note: "The sound is a couple of seconds behind the picture.",
+      },
+    },
+  ],
+};
+
 export function createProblemsMock(
-  opts: { empty?: boolean; consolidated?: boolean; sourceCooldown?: boolean } = {},
+  opts: {
+    empty?: boolean;
+    consolidated?: boolean;
+    sourceCooldown?: boolean;
+    viewerReports?: boolean;
+  } = {},
 ) {
   const now = Date.now();
   const problems = new Map<string, Problem>();
   // Short references number problems by when they first happened.
-  const fixtures = opts.sourceCooldown ? [...FIXTURES, sourceCooldownFixture] : FIXTURES;
+  const fixtures = [
+    ...FIXTURES,
+    ...(opts.sourceCooldown ? [sourceCooldownFixture] : []),
+    ...(opts.viewerReports ? [viewerReportFixture] : []),
+  ];
   const byAge = [...fixtures].sort((a, b) => b.firstAgo - a.firstAgo);
   if (!opts.empty)
     for (const f of fixtures)
@@ -1150,6 +1202,10 @@ export function createProblemsMock(
               error: { code: "not_found", message: "This fix isn't available for this problem." },
             },
           };
+        if (fix.action === "block-release") {
+          p.status = "resolved";
+          p.resolvedAt = stamp();
+        }
         note(p, "action", `${fix.label} (started from this page)`);
         return { status: 202, body: p };
       }

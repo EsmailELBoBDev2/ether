@@ -119,24 +119,25 @@ var ErrNotFound = errors.New("problem not found")
 
 // record is one stored problem.
 type record struct {
-	ID           string
-	Ref          int64
-	CameBack     int
-	Type         string
-	Subject      Subject
-	Severity     string
-	Status       string
-	storedStatus string
-	storedLast   int64
-	Headline     string
-	Occurrences  int
-	FirstSeen    time.Time
-	LastSeen     time.Time
-	ResolvedAt   time.Time
-	ResolvedBy   string
-	Affected     stored
-	Facts        map[string]string
-	LogLines     int
+	ID                string
+	Ref               int64
+	CameBack          int
+	Type              string
+	Subject           Subject
+	Severity          string
+	Status            string
+	storedStatus      string
+	storedLast        int64
+	storedOccurrences int
+	Headline          string
+	Occurrences       int
+	FirstSeen         time.Time
+	LastSeen          time.Time
+	ResolvedAt        time.Time
+	ResolvedBy        string
+	Affected          stored
+	Facts             map[string]string
+	LogLines          int
 }
 
 // stored is the affected column.
@@ -180,6 +181,7 @@ func scanRecord(row scanner) (*record, error) {
 	r.FirstSeen, r.LastSeen = time.UnixMilli(first).UTC(), time.UnixMilli(last).UTC()
 	r.storedStatus = r.Status
 	r.storedLast = last
+	r.storedOccurrences = r.Occurrences
 	if resolved > 0 {
 		r.ResolvedAt = time.UnixMilli(resolved).UTC()
 	}
@@ -241,9 +243,9 @@ func (s *Service) insert(ctx context.Context, tx *sql.Tx, r *record) error {
 func (s *Service) update(ctx context.Context, tx *sql.Tx, r *record) error {
 	affected, _ := json.Marshal(r.Affected)
 	facts, _ := json.Marshal(r.Facts)
-	result, err := tx.ExecContext(ctx, `UPDATE problems SET type=?,came_back=?,subject_name=?,severity=?,status=?,headline=?,occurrences=?,first_seen=?,last_seen=?,resolved_at=?,resolved_by=?,affected=?,facts=?,log_lines=? WHERE id=? AND status=? AND last_seen=?`,
+	result, err := tx.ExecContext(ctx, `UPDATE problems SET type=?,came_back=?,subject_name=?,severity=?,status=?,headline=?,occurrences=?,first_seen=?,last_seen=?,resolved_at=?,resolved_by=?,affected=?,facts=?,log_lines=? WHERE id=? AND status=? AND last_seen=? AND occurrences=?`,
 		r.Type, r.CameBack, r.Subject.Name, r.Severity, r.Status, r.Headline, r.Occurrences, r.FirstSeen.UnixMilli(), r.LastSeen.UnixMilli(), unixMilli(r.ResolvedAt), r.ResolvedBy,
-		string(affected), string(facts), r.LogLines, r.ID, r.storedStatus, r.storedLast)
+		string(affected), string(facts), r.LogLines, r.ID, r.storedStatus, r.storedLast, r.storedOccurrences)
 	if err != nil {
 		return err
 	}

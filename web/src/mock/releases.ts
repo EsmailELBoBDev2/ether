@@ -1064,6 +1064,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
           .sort((a, b2) => b2.updatedAt.localeCompare(a.updatedAt));
         return ok({ items, total: items.length });
       }
+      case "POST /bad-release":
       case "POST /blocklist":
         if (!b.releaseId) return fail(400, "invalid", "releaseId is required");
         return ok(block(b.releaseId, b.reason || "blocked by owner", true, b.key));

@@ -37,6 +37,7 @@ import { qualityFallback } from "../../lib/quality-fallback";
 import { useLiveSessionProgress } from "../../lib/sessions";
 import { useTitle } from "../../lib/titles";
 import { decisionReasonLabel, networkReasonLabel } from "./types";
+import { BadRelease } from "./BadRelease";
 import { LiveProvider } from "./LiveProvider";
 import { clockOf, Flow, PlayDrawer, progressLabel, usePlayParam } from "./PlayDrawer";
 
@@ -190,7 +191,14 @@ function StreamCard({
               <p className="text-xs text-on-scrim/75">{t("Waiting for playback position")}</p>
             )}
           </div>
-          <div className="col-span-full flex justify-end border-t border-white/15 pt-2.5 sm:col-span-1 sm:self-start sm:border-t-0 sm:pt-0">
+          <div className="col-span-full flex flex-wrap justify-end gap-2 border-t border-white/15 pt-2.5 sm:col-span-1 sm:self-start sm:border-t-0 sm:pt-0">
+            {!s.isLive && s.releaseId && s.ratingKey > 0 ? (
+              <BadRelease
+                titleKey={String(s.ratingKey)}
+                releaseId={s.releaseId}
+                releaseName={s.release}
+              />
+            ) : null}
             <Button
               variant="outline"
               size="sm"
@@ -448,7 +456,14 @@ function StreamRow({
             <p className="text-xs text-fg-muted">{t("Waiting for playback position")}</p>
           )}
         </div>
-        <div className="col-span-full flex justify-end border-t border-border/60 pt-3 sm:col-span-1 sm:col-start-3 sm:row-start-1 sm:border-t-0 sm:pt-0 lg:col-auto lg:row-auto">
+        <div className="col-span-full flex flex-wrap justify-end gap-2 border-t border-border/60 pt-3 sm:col-span-1 sm:col-start-3 sm:row-start-1 sm:border-t-0 sm:pt-0 lg:col-auto lg:row-auto">
+          {!s.isLive && s.releaseId && s.ratingKey > 0 ? (
+            <BadRelease
+              titleKey={String(s.ratingKey)}
+              releaseId={s.releaseId}
+              releaseName={s.release}
+            />
+          ) : null}
           <Button
             variant="outline"
             size="sm"

@@ -846,6 +846,19 @@
   },
   {
     "kind": "eventKind",
+    "id": "viewer.reported",
+    "owner": "builtin",
+    "label": {
+      "source": "Viewer reported a problem"
+    },
+    "hint": {},
+    "order": 164,
+    "meta": {
+      "automatic": true
+    }
+  },
+  {
+    "kind": "eventKind",
     "id": "problem.opened",
     "owner": "builtin",
     "label": {

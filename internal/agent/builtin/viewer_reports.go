@@ -26,7 +26,7 @@ func viewerReportTools(svc *problems.Service) []tools.Tool {
 					if err != nil || report.Type != problems.TypeViewerRelease {
 						return tools.Result{}, tools.Userf("Viewer report not found.")
 					}
-					return tools.Result{Data: report}, nil
+					return tools.Result{Data: map[string]any{"report": report}}, nil
 				}
 				cursor, err := optStr(in, "cursor", 160)
 				if err != nil {

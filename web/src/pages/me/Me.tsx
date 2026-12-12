@@ -10,6 +10,7 @@ import { ContactOwnerHint, ServerOwnerCard, useOwnerContact } from "../../compon
 import type { Bootstrap } from "../../lib/types";
 import { useVelaSkinTheme } from "../../lib/vela-skin-theme";
 import { ConnectApps } from "./ConnectApps";
+import { ReportProblem } from "./ReportProblem";
 import { PortalTrakt } from "./PortalTrakt";
 import { SeasonalThemes } from "./SeasonalThemes";
 import SignInMethods, { MIN_LOCAL_PASSWORD } from "./SignInMethods";
@@ -610,6 +611,7 @@ export default function Me() {
         {signedIn ? (
           <>
             <ServerOwnerCard contact={ownerContact} />
+            <ReportProblem token={token} />
             <ConnectApps base="/me" token={token} />
             <PortalTrakt token={token} />
             {viewer?.hasSeasons ? <SeasonalThemes token={token} /> : null}

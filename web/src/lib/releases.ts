@@ -485,6 +485,8 @@ export const releaseConsole = {
     indexer?: string;
   }) => post<BlockEntry>("/blocklist", body),
   unblock: (releaseId: string) => del(`/blocklist/${encodeURIComponent(releaseId)}`),
+  blockBadRelease: (body: { key: string; releaseId: string; name?: string }) =>
+    apiFetch<unknown>(`${base}/bad-release`, { method: "POST", body: JSON.stringify(body) }),
   setTitleBlock: (key: string, body: { releaseId: string; name?: string; blocked: boolean }) =>
     apiFetch<null>(`${base}/title-blocks/${encodeURIComponent(key)}`, {
       method: "PUT",

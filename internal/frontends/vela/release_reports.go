@@ -31,7 +31,7 @@ func (i *instance) releaseReports(w http.ResponseWriter, r *http.Request) {
 		Note   string `json:"note"`
 	}
 	if body(r, &in) != nil {
-		problem(w, 400, "request", "invalid_report")
+		problemMessage(w, 400, "request", "invalid_report", problems.ErrInvalidReport.Error())
 		return
 	}
 	err = i.host.ViewerReports.ReportPlay(r.Context(), viewer, in.PlayID, in.Reason, in.Note)
@@ -39,13 +39,13 @@ func (i *instance) releaseReports(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, problems.ErrInvalidReport):
-		problem(w, 400, "request", "invalid_report")
+		problemMessage(w, 400, "request", "invalid_report", problems.ErrInvalidReport.Error())
 	case errors.Is(err, core.ErrNotFound):
-		problem(w, 404, "request", "play_not_found")
+		problemMessage(w, 404, "request", "play_not_found", "That play isn’t in your recent history.")
 	case errors.Is(err, problems.ErrDuplicateReport):
-		problem(w, 409, "request", "already_reported")
+		problemMessage(w, 409, "request", "already_reported", problems.ErrDuplicateReport.Error())
 	case errors.Is(err, problems.ErrReportLimit):
-		problem(w, 429, "request", "report_limit")
+		problemMessage(w, 429, "request", "report_limit", problems.ErrReportLimit.Error())
 	default:
 		fail(w, err, r)
 	}

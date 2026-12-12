@@ -9,6 +9,7 @@ const count = (p: Params) => Number(p.count) || 0;
 
 export const PROBLEM_TEXT: Record<string, (p: Params) => string> = {
   "problems.action.backup_now": (p) => t("Back up now", p),
+  "problems.action.block_release": (p) => t("Block release", p),
   "problems.action.refresh_guide": (p) => t("Update the guide now", p),
   "problems.auth.sign_in_failures.done.slowed": (p) => t("Slowed down further sign-in attempts", p),
   "problems.auth.sign_in_failures.fix.security": (p) => t("Review sign-in security", p),
@@ -224,4 +225,5 @@ export const PROBLEM_TEXT: Record<string, (p: Params) => string> = {
   "problems.system.health.fix.dashboard": (p) => t("Open the dashboard", p),
   "problems.system.health.headline": (p) => t("{name} needs attention", p),
   "problems.system.health.summary": (p) => t("{name} reported a problem.", p),
+  "problems.viewer.release_report.headline": (p) => t("Viewer reported a bad copy of {name}", p),
 };

@@ -2591,11 +2591,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	// Initial segments can be produced without the viewer getting a
 	// picture. For clients without timeline telemetry, use server output
 	// as the available indication that playback has started.
-	if fo.ownerBlocked && !closed && cur == observed {
-		if s.sourcePins > 0 || s.originalRevision != "" || s.isKind() {
-			s.mu.Unlock()
-			return cur, nil
-		}
+	if fo.ownerBlocked && !closed && cur == observed && (s.sourcePins > 0 || s.originalRevision != "" || s.isKind()) {
+		s.mu.Unlock()
+		return cur, nil
 	}
 	beforePicture := s.exp.pictureAt.IsZero() && (!s.caps.NoPlaybackTelemetry || !s.startupReady)
 	replaceable := fo.ownerBlocked || s.replaceableLocked(unreadable || fo.repeatedStalls || fo.startup || (fo.sourceStarved && beforePicture))

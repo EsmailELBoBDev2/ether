@@ -141,6 +141,21 @@ export function ProblemDrawer({
     }
   };
 
+  const runFix = async (fix: ProblemFix) => {
+    if (
+      fix.action === "block-release" &&
+      !(await confirmDialog({
+        title: t("Block this release?"),
+        message: t(
+          "Ether will try to switch anyone watching this copy before clearing its saved video.",
+        ),
+        confirmLabel: t("Block release"),
+      }))
+    )
+      return;
+    await run(`fix:${fix.href}`, () => problemsApi.runFix(fix), t("Done"));
+  };
+
   const fixButton = (fix: ProblemFix, primary: boolean) =>
     fix.kind === "action" ? (
       canChange ? (
@@ -149,7 +164,7 @@ export function ProblemDrawer({
           size="sm"
           variant={primary ? "default" : "outline"}
           disabled={Boolean(busy)}
-          onClick={() => void run(`fix:${fix.href}`, () => problemsApi.runFix(fix), t("Done"))}
+          onClick={() => void runFix(fix)}
         >
           <Wrench size={14} /> {problemLine(fix)}
         </Button>
@@ -211,10 +226,17 @@ export function ProblemDrawer({
                     size="sm"
                     disabled={Boolean(busy)}
                     onClick={() =>
-                      void run("resolve", () => problemsApi.resolve(p.id), t("Marked as resolved"))
+                      void run(
+                        "resolve",
+                        () => problemsApi.resolve(p.id),
+                        p.type === "viewer.release_report"
+                          ? t("Report dismissed")
+                          : t("Marked as resolved"),
+                      )
                     }
                   >
-                    <CheckCircle2 size={14} /> {t("Resolve")}
+                    <CheckCircle2 size={14} />{" "}
+                    {p.type === "viewer.release_report" ? t("Dismiss report") : t("Resolve")}
                   </Button>
                 ) : (
                   <Button

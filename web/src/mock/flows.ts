@@ -482,6 +482,26 @@ export const FLOW_EVENTS: EventSchema[] = [
     { libraryName: "Movies", error: "TMDB timeout" },
   ),
   ev(
+    "viewer.release.reported",
+    "Viewer reported a problem",
+    "A viewer reported a bad version of something they played.",
+    [
+      f("viewerId", "int", "Viewer ID", { example: 1 }),
+      f("username", "string", "Viewer", { pii: true, example: "Sam Rivera" }),
+      f("titleName", "string", "Title", { example: "Arrival" }),
+      f("releaseId", "string", "Release ID", { example: "arrival-web" }),
+      f("reason", "string", "Reason", { example: "out_of_sync" }),
+      f("note", "string", "Note", { pii: true, example: "Sound is two seconds late" }),
+    ],
+    {
+      viewerId: 1,
+      username: "Sam Rivera",
+      titleName: "Arrival",
+      releaseId: "arrival-web",
+      reason: "out_of_sync",
+    },
+  ),
+  ev(
     "viewer.account.joined",
     "Viewer joined",
     "A new viewer account was created.",

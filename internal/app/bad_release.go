@@ -88,7 +88,11 @@ func (a *App) clearBlockedBytes(ctx context.Context, id string) bool {
 		}
 	}
 	// Cache eviction still honors all live playback and writer pins.
-	return a.cache.Unpin(id, "owner") == nil &&
-		a.cache.Unpin(id, playback.PinReasonInProgress) == nil &&
-		a.cache.ClearUnpinned(id) == nil
+	if a.cache.Unpin(id, "owner") != nil ||
+		a.cache.Unpin(id, playback.PinReasonInProgress) != nil ||
+		a.cache.ClearUnpinned(id) != nil {
+		return false
+	}
+	a.memoryCache.RemoveRelease(id)
+	return true
 }

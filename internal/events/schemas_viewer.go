@@ -100,7 +100,7 @@ type ViewerRatingSubmittedPayload struct {
 }
 
 // ViewerReleaseReportedPayload is a viewer's "Report a problem" about the
-// version one of their plays used. It only notifies the owner.
+// version one of their plays used. It records a report for the owner without changing playback.
 type ViewerReleaseReportedPayload struct {
 	ViewerID    int64  `json:"viewerId" event:"label=Viewer ID;desc=Viewer who sent the report;example=7"`
 	Username    string `json:"username" event:"label=Username;desc=Viewer display name or username;pii;example=alex"`
@@ -243,7 +243,7 @@ func RegisterViewerSchemas(r *Registry) {
 
 	mustRegisterBuiltin[ViewerReleaseReportedPayload](r, EventSchema{
 		Type:        EventViewerReleaseReported,
-		Label:       "Viewer Reported a Problem",
+		Label:       "Viewer reported a problem",
 		Description: "A viewer reported a bad version of something they played.",
 		LegacyNames: []string{"viewer.reported"},
 		Sample: ViewerReleaseReportedPayload{

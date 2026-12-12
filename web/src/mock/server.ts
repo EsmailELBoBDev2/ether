@@ -185,6 +185,7 @@ export interface FakeOptions {
   /** Starts with no problems (the "All healthy" state). */
   problemsEmpty?: boolean;
   sourceCooldown?: boolean;
+  viewerReports?: boolean;
   problemsConsolidated?: boolean;
 }
 
@@ -1153,10 +1154,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
   });
   const problemsMock = createProblemsMock({
     empty: opts.problemsEmpty,
+    viewerReports: opts.viewerReports,
     sourceCooldown: opts.sourceCooldown,
     consolidated: opts.problemsConsolidated,
   });
   const qualityMock = createQualityMock();
+  const reportedPlays = new Set<string>();
   const safetyPolicies = new Map<number, Record<string, unknown>>();
   const simklAccounts = new Map<number, { connected: boolean; lastSync?: string }>();
   const mdblistAccounts = new Map<number, { connected: boolean; lastSync?: string }>();
@@ -2281,6 +2284,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       viewOffset: 34 * 60 * 1000,
       playbackSource: {
         sourceOrigin: "Usenet",
+        releaseId: `mock-active-${remoteTitle.key}`,
         releaseName: `${remoteTitle.title.replace(/ /g, ".")}.${remoteTitle.year}.2160p.REMUX.HEVC.TrueHD`,
       },
       experience: {
@@ -2519,6 +2523,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
                 },
                 Resolution: {
                   release: {
+                    id: `mock-active-${session.key}`,
                     name: `${session.title.replace(/ /g, ".")}.${session.year}.1080p.WEB-DL.H264`,
                   },
                 },
@@ -5072,8 +5077,35 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       return err(401, "invite_unavailable", "invalid invite");
     }
-    if (opts.ownerContact && p === "/me" && method === "GET") {
+    if ((opts.ownerContact || opts.viewerReports) && p === "/me" && method === "GET") {
       return json({ id: 1, username: "sam", title: "Sam Rivera", needsSignInSetup: false });
+    }
+    if (opts.viewerReports && p === "/me/reports") {
+      if (method === "POST") {
+        const report = body as { playId: string };
+        if (reportedPlays.has(report.playId))
+          return err(409, "already_reported", "You already reported this copy.");
+        reportedPlays.add(report.playId);
+        return json(null, 204);
+      }
+      return json({
+        plays: [
+          {
+            playId: "mock-report-1",
+            title: "Arrival",
+            releaseName: "Arrival.2016.1080p.WEB-DL",
+            started: Math.floor(Date.now() / 1000) - 1800,
+            reported: reportedPlays.has("mock-report-1"),
+          },
+          {
+            playId: "mock-report-2",
+            title: "Dune",
+            releaseName: "Dune.2021.2160p.BluRay",
+            started: Math.floor(Date.now() / 1000) - 86400,
+            reported: reportedPlays.has("mock-report-2"),
+          },
+        ],
+      });
     }
     if (p === "/me/favorites-mirror") {
       if (method === "POST") state.favoritesMirror.set(1, (body as { enabled: boolean }).enabled);

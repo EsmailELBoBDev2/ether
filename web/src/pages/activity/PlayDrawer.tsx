@@ -411,6 +411,7 @@ export function PlayDrawer({
         ? live.key
         : undefined;
   const media = useTitle(id ? titleKey : undefined);
+  const releaseId = live?.releaseId || p?.releaseId;
 
   const displayTitle =
     (live ? media?.title : undefined) ||
@@ -507,12 +508,12 @@ export function PlayDrawer({
                 { key: "timeline", label: t("Timeline") },
               ]}
             />
-            {titleKey && p?.releaseId ? (
+            {titleKey && releaseId ? (
               <div className="mt-2">
                 <BadRelease
                   titleKey={titleKey}
-                  releaseId={p.releaseId}
-                  releaseName={p.releaseName}
+                  releaseId={releaseId}
+                  releaseName={live?.release || p?.releaseName}
                 />
               </div>
             ) : null}

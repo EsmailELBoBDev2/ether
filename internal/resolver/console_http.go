@@ -96,9 +96,9 @@ func (s *Service) ConsoleHandler(deps ConsoleDeps) http.Handler {
 	mux.HandleFunc("POST /pins/batch", h.pinBatch)
 	mux.HandleFunc("DELETE /pins/{key}", h.unpin)
 	mux.HandleFunc("GET /blocklist", h.blocklist)
-	mux.HandleFunc("POST /blocklist", h.block)
+	mux.HandleFunc("POST /blocklist", func(w http.ResponseWriter, r *http.Request) { h.block(w, r, false) })
 	if deps.BlockBadRelease != nil {
-		mux.HandleFunc("POST /bad-release", h.block)
+		mux.HandleFunc("POST /bad-release", func(w http.ResponseWriter, r *http.Request) { h.block(w, r, true) })
 	}
 	mux.HandleFunc("DELETE /blocklist/{id}", h.unblock)
 	mux.HandleFunc("PUT /title-blocks/{key}", h.titleBlock)
@@ -704,7 +704,7 @@ func (h *consoleAPI) blocklist(w http.ResponseWriter, r *http.Request) {
 	consoleJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
 }
 
-func (h *consoleAPI) block(w http.ResponseWriter, r *http.Request) {
+func (h *consoleAPI) block(w http.ResponseWriter, r *http.Request, live bool) {
 	var in struct {
 		ReleaseID string `json:"releaseId"`
 		Key       string `json:"key"`
@@ -737,7 +737,7 @@ func (h *consoleAPI) block(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	block := h.s.Block
-	if r.URL.Path == "/bad-release" {
+	if live {
 		block = h.deps.BlockBadRelease
 	}
 	e, err := block(r.Context(), req, in.Reason)
@@ -745,7 +745,9 @@ func (h *consoleAPI) block(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	h.invalidate(e.TitleKey)
+	if !live {
+		h.invalidate(e.TitleKey)
+	}
 	consoleJSON(w, http.StatusOK, e)
 }
 

@@ -31,6 +31,7 @@ CREATE UNIQUE INDEX problems_open_viewer_release ON problems(subject_id)
 }
 
 var (
+	ErrInvalidReport   = errors.New("Choose a recent play and a reason.")
 	ErrDuplicateReport = errors.New("You already reported this copy.")
 	ErrReportLimit     = errors.New("You've sent ten reports today. Try again tomorrow.")
 )
@@ -46,7 +47,7 @@ func (s *Service) ReportRelease(ctx context.Context, userID int64, viewer Ref, t
 		Type: TypeViewerRelease, Subject: Subject{Kind: "release", ID: releaseID, Name: clip(title.Title, 200)},
 		At: s.now(), Viewer: &viewer, Title: &title, Play: true,
 		Text:   ViewerReportReasons[reason],
-		Detail: map[string]string{"viewer": clip(Scrub(viewer.Name), 200), "note": clip(Scrub(note), 280), "releaseId": releaseID},
+		Detail: map[string]string{"viewer": clip(Scrub(viewer.Name), 200), "note": clip(Scrub(note), 1120), "releaseId": releaseID, "reportReason": reason},
 		Facts:  map[string]string{"releaseName": clip(Scrub(releaseName), 300), "titleKey": title.Key},
 	}
 	s.recordMu.Lock()
@@ -120,7 +121,7 @@ func (s *Service) ResolveReleaseReport(ctx context.Context, releaseID string) er
 	if err != nil {
 		return err
 	}
-	return s.Resolve(ctx, id)
+	return s.setStatus(ctx, id, StatusResolved, "owner", "Release blocked")
 }
 
 func (s *Service) ReportedRelease(ctx context.Context, problemID string) (string, string, TitleRef, error) {

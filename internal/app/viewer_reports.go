@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -10,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/problems"
 	"github.com/braedonsaunders/ether/internal/resolver"
 )
@@ -17,12 +19,17 @@ import (
 type viewerReports struct{ a *App }
 
 func (v viewerReports) ReportablePlays(ctx context.Context, viewerID int64) ([]core.ReportablePlay, error) {
-	plays, err := v.a.core.ReportablePlays(ctx, viewerID)
+	svc := v.a.problemsService()
+	if svc == nil || v.a.stats == nil {
+		return nil, errors.New("reports unavailable")
+	}
+	plays, err := v.a.stats.ReportablePlays(ctx, viewerID)
 	if err != nil {
 		return nil, err
 	}
 	for i := range plays {
-		plays[i].Reported, err = v.a.problemsService().ViewerReportedRelease(ctx, viewerID, plays[i].ReleaseID)
+		plays[i].ReleaseName = frontend.ReleaseDisplayName(core.Release{Name: plays[i].ReleaseName})
+		plays[i].Reported, err = svc.ViewerReportedRelease(ctx, viewerID, plays[i].ReleaseID)
 		if err != nil {
 			return nil, err
 		}
@@ -31,13 +38,22 @@ func (v viewerReports) ReportablePlays(ctx context.Context, viewerID int64) ([]c
 }
 
 func (v viewerReports) ReportPlay(ctx context.Context, viewer *core.Viewer, playID, reason, note string) error {
-	play, err := v.a.core.ReportablePlay(ctx, viewer.ID, playID)
+	if playID == "" || len(playID) > 200 || problems.ViewerReportReasons[reason] == "" || utf8.RuneCountInString(note) > 280 {
+		return problems.ErrInvalidReport
+	}
+	svc := v.a.problemsService()
+	if svc == nil || v.a.stats == nil {
+		return errors.New("reports unavailable")
+	}
+	note = strings.TrimSpace(note)
+	play, err := v.a.stats.ReportablePlay(ctx, viewer.ID, playID)
 	if err != nil {
 		return err
 	}
+	play.ReleaseName = frontend.ReleaseDisplayName(core.Release{Name: play.ReleaseName})
 	name := cmp.Or(viewer.Title, viewer.Username)
 	title := problems.TitleRef{Key: play.Key.String(), Title: play.Title}
-	id, err := v.a.problemsService().ReportRelease(ctx, viewer.ID, problems.Ref{ID: strconv.FormatInt(viewer.ID, 10), Name: name},
+	id, err := svc.ReportRelease(ctx, viewer.ID, problems.Ref{ID: strconv.FormatInt(viewer.ID, 10), Name: name},
 		title, play.ReleaseID, play.ReleaseName, reason, note)
 	if err != nil {
 		return err

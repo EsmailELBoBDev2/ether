@@ -1769,6 +1769,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		shortMedia:              req.ShortMedia,
 		activitySourceID:        req.ActivitySourceID,
 		shortMediaActivity:      req.ShortMediaActivity,
+		mediaOwnerAlive:         req.MediaOwnerAlive,
 		m:                       m,
 		dir:                     dir,
 		segDur:                  segDur,
@@ -2019,6 +2020,10 @@ func (m *Manager) reapIdle(now time.Time) {
 		// this a stopped session (and its suspended ffmpeg) never reaps
 		// (#410). Close kills the process through its guardian, stopped
 		// or not.
+		if !s.MediaOwnerAlive() {
+			_ = s.Close()
+			continue
+		}
 		if s.stoppedAt.Load() != 0 {
 			s.log.Info("closing stopped session")
 			_ = s.Close()
@@ -2038,6 +2043,10 @@ func (m *Manager) reapIdle(now time.Time) {
 	}
 	m.mu.Unlock()
 	for _, h := range httpIdle {
+		if !h.MediaOwnerAlive() {
+			_ = h.Close()
+			continue
+		}
 		if h.busy() {
 			continue
 		}

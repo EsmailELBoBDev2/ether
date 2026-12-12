@@ -710,6 +710,7 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 	}
 	hs, err := s.transcoder().StartHLS(context.WithoutCancel(ctx), frontend.HLSRequest{
 		SessionID: p.sessionID, InputURL: sess.resolved.Input(), ShortMedia: true, EncoderViewer: pr.User.Username,
+		MediaOwnerAlive: s.mediaOwnerCheck(p.sessionID, "extra:"+p.sessionID, pr.User.ID, e.Key),
 		ShortMediaActivity: &frontend.PlaySession{
 			Key: e.Key, TitleName: e.Title, UserID: pr.User.ID,
 			Username: cmp.Or(pr.User.Username, pr.User.Title),

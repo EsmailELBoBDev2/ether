@@ -32,6 +32,9 @@ func (s *Server) currentPlexEncoder() SegmentedEncoder {
 }
 func (s *Server) startPlexHLS(ctx context.Context, viewer *frontend.User, playID, id string, req frontend.HLSRequest) (frontend.HLSSession, error) {
 	req.ActivitySourceID = playID
+	if viewer != nil {
+		req.MediaOwnerAlive = s.mediaOwnerCheck(id, playID, viewer.ID, 0)
+	}
 	if len(req.TextSubtitleStreams) > 0 {
 		if keyer, ok := s.playback().(frontend.PlaybackSourceKeyer); ok {
 			req.TextSubtitleSource = keyer.SourceKey(playID)
@@ -65,6 +68,42 @@ func (s *Server) startPlexHLS(ctx context.Context, viewer *frontend.User, playID
 	}
 	return s.transcoder().StartHLS(ctx, req)
 }
+
+// A local encoder can outlive the request and its underlying play. It keeps
+// the identity it was started with even if a new decision reuses its public ID.
+func (s *Server) mediaOwnerCheck(id, playID string, viewerID int64, clip frontend.RatingKey) func() bool {
+	return func() bool {
+		binding, ok := s.transcodes.table.Get(id)
+		if !ok || binding.UserID != viewerID || binding.PlayID != playID {
+			return false
+		}
+		if clip != 0 {
+			return binding.Key == clip
+		}
+		if playback := s.playback(); playback != nil {
+			ps, ok := playback.Session(playID)
+			return ok && ps != nil && ps.UserID == viewerID && ps.Key == binding.Key
+		}
+		return false
+	}
+}
+
+func (s *Server) plexMediaSession(r *http.Request, id string) (frontend.HLSSession, bool) {
+	hs, ok := s.plexHLSSession(id)
+	if !ok || hs == nil {
+		return nil, false
+	}
+	pr := FromContext(r.Context())
+	entry, ok := s.transcodes.get(id)
+	if !ok || pr.User == nil || entry.userID != pr.User.ID || entry.playID == "" {
+		return nil, false
+	}
+	if local, ok := hs.(interface{ MediaOwnerAlive() bool }); ok && !local.MediaOwnerAlive() {
+		return nil, false
+	}
+	return hs, true
+}
+
 func (s *Server) plexHLSSession(id string) (frontend.HLSSession, bool) {
 	if encoder := s.currentPlexEncoder(); encoder != nil {
 		if session, owned := encoder.SegmentedHLSSession(id); owned {

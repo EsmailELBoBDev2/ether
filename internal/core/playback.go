@@ -52,6 +52,9 @@ type HLSRequest struct {
 	// ShortMediaActivity describes standalone clips without a playback source.
 	// The caller supplies an immutable snapshot from the authenticated start.
 	ShortMediaActivity *PlaySession `json:"-"`
+	// MediaOwnerAlive checks the local playback binding for this encoder.
+	// Distributed outputs use the cluster route and its retirement fence.
+	MediaOwnerAlive func() bool `json:"-"`
 
 	// PlaybackStartedAt is when the playback session behind this stream
 	// started, for local startup timing logs only.

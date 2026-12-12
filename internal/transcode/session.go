@@ -73,6 +73,7 @@ type Session struct {
 	shortMedia              bool
 	activitySourceID        string
 	shortMediaActivity      *core.PlaySession
+	mediaOwnerAlive         func() bool
 	androidMatroskaHLS      bool // immutable client HLS contract, retained across source swaps
 	healTimestamps          bool // positively sampled MPEG-TS clock discontinuity
 	qsvCodec                string

@@ -2821,8 +2821,8 @@ func (s *Server) handleTranscodeSession(w http.ResponseWriter, r *http.Request) 
 	if s.forwardPlexMedia(w, r, id) {
 		return
 	}
-	hs, ok := s.plexHLSSession(id)
-	if !ok || hs == nil {
+	hs, ok := s.plexMediaSession(r, id)
+	if !ok {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}

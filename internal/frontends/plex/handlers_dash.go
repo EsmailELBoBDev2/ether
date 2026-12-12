@@ -231,8 +231,12 @@ func (s *Server) dashSession(w http.ResponseWriter, r *http.Request) (frontend.D
 		return nil, 0, "", false
 	}
 	rep, err := strconv.Atoi(chi.URLParam(r, "stream"))
-	hs, ok := s.plexHLSSession(id)
-	if !idOK || err != nil || rep < 0 || !ok || hs == nil {
+	if !idOK || err != nil || rep < 0 {
+		writeHTTPError(w, http.StatusNotFound)
+		return nil, 0, "", false
+	}
+	hs, ok := s.plexMediaSession(r, id)
+	if !ok {
 		writeHTTPError(w, http.StatusNotFound)
 		return nil, 0, "", false
 	}

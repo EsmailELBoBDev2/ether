@@ -202,9 +202,9 @@ type builder struct {
 	// a separate provider miss for an opaque file. Its volume is unknown.
 	missingOpaqueHeadSet string
 	// Opaque files may be reconsidered after a PAR2 lookup or another probe
-	// wave. Remember confirmed misses within this build.
+	// wave. Keep confirmed head misses and tail numbering results for this build.
 	missingProbeHeads map[*postedFile]error
-	missingProbeTails map[*postedFile]bool
+	probedTailNumbers map[slotRef]int
 	// memberISOs are the other disc images of the archive planFor just planned,
 	// the further discs of a multi-disc release.
 	memberISOs        []*plan

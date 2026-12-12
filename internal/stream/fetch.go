@@ -924,6 +924,12 @@ func (e *Engine) bodyPart(ctx context.Context, pf *postedFile, i int, id string,
 	return data, part, err
 }
 
+// alternateUnavailable leaves the slot undecided but allows repair of its
+// confirmed missing primary.
+type alternateUnavailable struct{ error }
+
+func (e alternateUnavailable) Unwrap() error { return e.error }
+
 // loadAlternate fetches slot i from its repost message-IDs, in NZB order,
 // after the primary article is missing on every provider. A repost is used
 // only when its yEnc header places it exactly on the slot (fitsSlot). It
@@ -957,7 +963,10 @@ func (e *Engine) loadAlternate(ctx context.Context, pf *postedFile, i int, prio 
 		}
 		return seg, nil
 	}
-	return nil, undecided
+	if undecided != nil {
+		return nil, alternateUnavailable{undecided}
+	}
+	return nil, nil
 }
 
 // maxArticleBytes bounds plausible decoded article ranges.

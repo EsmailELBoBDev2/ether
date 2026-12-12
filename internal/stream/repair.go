@@ -68,7 +68,9 @@ func (e *Engine) repairFailedSegment(ctx context.Context, r *release, pf *posted
 	return nil, err
 }
 func repairErasure(err error) bool {
-	return errors.Is(err, core.ErrArticleMissing) || errors.Is(err, core.ErrArticleCorrupt) || errors.Is(err, ErrCorrupt)
+	var alternateErr alternateUnavailable
+	return errors.Is(err, core.ErrArticleMissing) || errors.Is(err, core.ErrArticleCorrupt) ||
+		errors.Is(err, ErrCorrupt) || errors.As(err, &alternateErr)
 }
 
 func (r *release) repairParity(pf *postedFile) bool {

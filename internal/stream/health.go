@@ -790,16 +790,21 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 			}
 			// A repost of the part (Segment.Alternates) serves it before
 			// PAR2 repair is needed: the sample is present after all.
-			if ev.missing && ref.pf != nil && len(ref.pf.alternates(ref.slot)) > 0 {
+			missingPrimary := ev.missing
+			if missingPrimary && ref.pf != nil && len(ref.pf.alternates(ref.slot)) > 0 {
 				present, err := e.alternatePresent(ctx, ref, ev.body)
 				if present {
 					continue
+				}
+				if parent.Err() != nil {
+					out.err = parent.Err()
+					return out
 				}
 				if err != nil {
 					ev.missing, ev.err = false, err
 				}
 			}
-			if (ev.missing || repairErasure(ev.err)) && len(repairs) > 0 && e.repairOptions().Enabled {
+			if (missingPrimary || repairErasure(ev.err)) && len(repairs) > 0 && e.repairOptions().Enabled {
 				if ref.pf != nil && repairs[0](ref) {
 					continue
 				}

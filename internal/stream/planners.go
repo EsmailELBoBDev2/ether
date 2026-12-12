@@ -1932,7 +1932,7 @@ func (b *builder) unknownFilesExcept(skip map[*postedFile]bool, limit int) []*po
 // fast without downloading every volume's first segment.
 func (b *builder) identifyObfuscated(ctx context.Context) error {
 	b.missingProbeHeads = make(map[*postedFile]error)
-	b.missingProbeTails = make(map[*postedFile]bool)
+	b.probedTailNumbers = make(map[slotRef]int)
 	unknown := b.unknownFiles()
 	if len(unknown) == 0 {
 		return nil
@@ -2377,7 +2377,11 @@ func (b *builder) probeObfuscated(ctx context.Context, unknown []*postedFile, se
 		// initial no-PAR2 wave has at most 3 files), probe the final segment
 		// of unnumbered RAR4 volumes to recover their exact volume numbers.
 		hasSubjectOrder := true
-		var needTail []int
+		type tailProbe struct {
+			index int
+			ref   slotRef
+		}
+		var needTail []tailProbe
 		for i, r := range rars {
 			if r.pf.file.SubjectIndex <= 0 {
 				hasSubjectOrder = false
@@ -2389,35 +2393,33 @@ func (b *builder) probeObfuscated(ctx context.Context, unknown []*postedFile, se
 							rars[i].number = n
 						}
 					}
-				} else if r.pf.numSlots() > 1 && !b.missingProbeTails[r.pf] {
-					needTail = append(needTail, i)
+				} else if slot := r.pf.numSlots() - 1; slot > 0 && r.pf.msgID(slot) != "" {
+					ref := slotRef{pf: r.pf, slot: slot}
+					if n, ok := b.probedTailNumbers[ref]; ok {
+						rars[i].number = n
+					} else {
+						needTail = append(needTail, tailProbe{index: i, ref: ref})
+					}
 				}
 			}
 		}
 		if canProbeTails && !hasSubjectOrder && len(needTail) > 0 {
 			started := debuggate.Start(ctx, b.e.log)
-			missing := make([]bool, len(needTail))
+			resolved := make([]bool, len(needTail))
 			_ = b.parallel(ctx, len(needTail), func(ctx context.Context, k int) error {
-				idx := needTail[k]
-				pf := rars[idx].pf
-				slot := pf.numSlots() - 1
-				msgID := pf.msgID(slot)
-				if msgID == "" {
-					return nil
+				tail := needTail[k]
+				pf, slot := tail.ref.pf, tail.ref.slot
+				data, _, err := b.e.bodyPart(ctx, pf, slot, pf.msgID(slot), b.prio, b.fo)
+				if err == nil {
+					rars[tail.index].number = archive.ReadRAR4TailVolumeNumber(data)
 				}
-				data, _, err := b.e.bodyPart(ctx, pf, slot, msgID, b.prio, b.fo)
-				missing[k] = isMissing(err) && !errors.Is(err, ErrCorrupt)
-				if err == nil && len(data) > 0 {
-					if n := archive.ReadRAR4TailVolumeNumber(data); n >= 0 {
-						rars[idx].number = n
-					}
-				}
+				resolved[k] = err == nil || (isMissing(err) && !errors.Is(err, ErrCorrupt))
 				return nil
 			})
-			if b.missingProbeTails != nil {
-				for k, idx := range needTail {
-					if missing[k] {
-						b.missingProbeTails[rars[idx].pf] = true
+			if b.probedTailNumbers != nil {
+				for k, tail := range needTail {
+					if resolved[k] {
+						b.probedTailNumbers[tail.ref] = rars[tail.index].number
 					}
 				}
 			}

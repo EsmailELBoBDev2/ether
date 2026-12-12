@@ -109,6 +109,12 @@ func (a *App) nodeDiagnostics() *cluster.Diagnostics {
 	return d
 }
 
+// fullServerClockSkewWarn matches SKEW_WARN_NS in the cluster console.
+// Full servers without a deployment file have no configured pairwise placement
+// clock bound (ClockBoundKnown is false, so ClockStatus.Ready is always false);
+// warn on measured skew beyond this threshold without relaxing placement fences.
+const fullServerClockSkewWarn = 2 * time.Second
+
 // fullServerDiagnostics is readiness for a cluster node started without a
 // deployment file: the Docker, desktop and binary installs that join with a
 // token. They have no private playback runtime, so readiness is the public
@@ -120,7 +126,21 @@ func (a *App) fullServerDiagnostics() *cluster.Diagnostics {
 	serving := a.serving.Load()
 	draining := a.nodeDraining()
 	d := &cluster.Diagnostics{SampledAt: time.Now().UTC(), ReadyExisting: serving, AcceptingNew: serving && !draining, Draining: draining}
-	a.addClockDiagnostics(d)
+	if clock, ok := a.cluster.(interface{ ClockStatus() cluster.ClockStatus }); ok {
+		sample := clock.ClockStatus()
+		if !sample.SampledAt.IsZero() {
+			d.Clock = &sample
+		}
+		if sample.Bound > 0 {
+			if !sample.Ready {
+				d.AcceptingNew = false
+				d.ReadinessReason = "clock_skew"
+			}
+		} else if !sample.SampledAt.IsZero() && (sample.ClockSkew > fullServerClockSkewWarn || sample.ClockSkew < -fullServerClockSkewWarn) {
+			d.AcceptingNew = false
+			d.ReadinessReason = "clock_skew"
+		}
+	}
 	return d
 }
 

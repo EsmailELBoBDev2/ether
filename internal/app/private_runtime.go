@@ -461,6 +461,12 @@ func (a *App) markPublicReady() {
 			a.setPrivateReady(true, &observation)
 			a.recordPrivateReadiness(observation)
 		}
+		return
+	}
+	if a.clustered() {
+		if beat, ok := a.cluster.(interface{ Beat() }); ok {
+			beat.Beat()
+		}
 	}
 }
 

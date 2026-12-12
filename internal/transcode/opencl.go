@@ -40,7 +40,11 @@ func (f features) canOpenCLToneMap() bool {
 		return false
 	}
 	p := f.openCL
-	p.once.Do(func() { p.unavailable.Store(!p.check()) })
+	p.once.Do(func() {
+		if !p.check() {
+			p.unavailable.Store(true)
+		}
+	})
 	return !p.unavailable.Load()
 }
 
@@ -67,8 +71,8 @@ func (c hardwareInitCheck) failed(stderr string) bool {
 	}
 	if c.device {
 		for _, marker := range []string{
-			"for option 'init_hw_device'", "device creation failed", "device setup failed",
-			"failed to set value for hardware device",
+			"for option 'init_hw_device'", "for option '-init_hw_device'",
+			"device creation failed", "device setup failed",
 		} {
 			if strings.Contains(lower, marker) {
 				return true

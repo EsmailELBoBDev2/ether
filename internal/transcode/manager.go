@@ -601,7 +601,7 @@ func (m *Manager) noteGraphError(err error) {
 
 const hardwareProbingSkipped = "Video encoding is disabled by operator policy. Hardware acceleration probing was skipped."
 
-func (m *Manager) limitationFor(st *hardwareState, vaapiHDR bool) string {
+func (m *Manager) limitationFor(st *hardwareState, toneMapAvailableOrPending bool) string {
 	if m == nil || st == nil {
 		return ""
 	}
@@ -619,7 +619,7 @@ func (m *Manager) limitationFor(st *hardwareState, vaapiHDR bool) string {
 		}
 		parts = append(parts, detail)
 	}
-	if !vaapiHDR && len(toneMapPaths(st.feat, st.hw)) == 0 && !qsvToneMapPendingCandidate(st.feat, st.hw) {
+	if !toneMapAvailableOrPending && len(toneMapPaths(st.feat, st.hw)) == 0 && !qsvToneMapPendingCandidate(st.feat, st.hw) {
 		parts = append(parts, toneMapUnavailableMessage())
 	}
 	if !st.feat.hasFilter("zscale") && !st.feat.hasFilter("colorspace") {

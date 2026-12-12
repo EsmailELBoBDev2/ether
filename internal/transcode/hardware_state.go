@@ -463,7 +463,9 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 	m.log.Info("ffmpeg features", "ffmpeg", ffmpeg, "version", version,
 		"filters", featureLine(st.feat), "encoders", encoderLine(st.feat),
 		"filtersProbed", st.feat.filtersProbed, "probe", probeState(st.feat))
-	if notice := m.limitationFor(st, st.feat.vaapiToneMap != nil); notice != "" {
+	// Treat listed device paths as pending in the startup log. Capability
+	// reporting and graph planning resolve them on demand.
+	if notice := m.limitationFor(st, st.feat.vaapiToneMap != nil || st.feat.listsOpenCLToneMap()); notice != "" {
 		m.log.Warn("transcoder limitation", "notice", notice)
 	}
 	m.log.Info("transcoder ready", "ffmpeg", ffmpeg, "ffprobe", ffprobe, "version", version,

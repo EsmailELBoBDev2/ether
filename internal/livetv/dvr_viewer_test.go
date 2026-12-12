@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -206,7 +207,7 @@ func TestDVRYieldProviderBusyYieldsOtherViewer(t *testing.T) {
 	alice := &core.User{ID: 2}
 	bob := &core.User{ID: 3}
 	s := testService(t, Options{
-		DVR:       func() DVRSettings { return DVRSettings{Dir: t.TempDir()} },
+		DVR:       func() DVRSettings { return DVRSettings{Dir: dvrScratchDir(t)} },
 		InputUser: func(context.Context) (*core.User, error) { return owner, nil },
 	})
 	ctx := t.Context()
@@ -245,4 +246,16 @@ func TestDVRYieldProviderBusyYieldsOtherViewer(t *testing.T) {
 	if stillOpen {
 		t.Fatal("yielded recording session was not stopped")
 	}
+}
+
+// dvrScratchDir is removed best-effort: on Windows a stopped recorder can
+// still hold a handle briefly, which made t.TempDir's cleanup fail the test.
+func dvrScratchDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "ether-dvr-yield-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }

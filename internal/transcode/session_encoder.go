@@ -405,7 +405,7 @@ func (s *Session) primeOpening(selected chan struct{}) {
 }
 
 func (s *Session) selectOpeningPrimeLocked() bool {
-	if s.closed || s.liveInput || s.cur != nil || s.runSeq != 0 || s.sdrFallback != "" {
+	if s.closed || s.liveInput || s.cur != nil || s.runSeq != 0 || (!s.adaptiveHLS && s.sdrFallback != "") {
 		return false
 	}
 	if !s.adaptiveHLS && len(s.rungs) > 1 && !s.decision.EncodesVideo(s.info) {
@@ -423,14 +423,12 @@ func (s *Session) selectOpeningPrimeLocked() bool {
 			return false
 		}
 		s.wantTrack = track
-		if s.rungs[track].decision.EncodesVideo(s.info) {
-			s.primedOpeningRendition = opening.ID
-		}
+		s.primedOpeningRendition = opening.ID
 	}
 	return true
 }
 
-// PrimedOpeningRenditionID reports the selected encode for the opening prime.
+// PrimedOpeningRenditionID reports the selected rendition for the opening prime.
 func (s *Session) PrimedOpeningRenditionID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

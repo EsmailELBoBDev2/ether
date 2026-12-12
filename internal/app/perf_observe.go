@@ -2,10 +2,9 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/braedonsaunders/ether/internal/diagnostics"
-	"github.com/braedonsaunders/ether/internal/textclip"
 	"log/slog"
 	"net/http"
 	"os"
@@ -23,10 +22,12 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/telemetry"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // PerfTraceEnv names a file that receives one JSON line per HTTP request
@@ -61,7 +62,8 @@ const (
 
 // perfObserver gives every request a store.QueryStats.
 type perfObserver struct {
-	log *slog.Logger
+	log                 *slog.Logger
+	db, catalogueReadDB *sql.DB
 
 	mu       sync.Mutex
 	lastWarn map[string]time.Time
@@ -120,6 +122,7 @@ type PerfTraceRecord struct {
 	Route       string                `json:"route,omitempty"`
 	RenditionID string                `json:"renditionId,omitempty"`
 	Status      int                   `json:"status"`
+	Reason      string                `json:"reason,omitempty"`
 	Bytes       int                   `json:"bytes"`
 	Start       time.Time             `json:"start"`
 	Duration    time.Duration         `json:"duration"`
@@ -128,6 +131,10 @@ type PerfTraceRecord struct {
 	Rows        int64                 `json:"rows"`
 	DBTime      time.Duration         `json:"dbTime"`
 	LockWait    time.Duration         `json:"lockWait"`
+	PoolAcquire time.Duration         `json:"poolAcquire,omitempty"`
+	WriterGate  time.Duration         `json:"writerGate,omitempty"`
+	Admission   time.Duration         `json:"admission,omitempty"`
+	Prepare     time.Duration         `json:"prepare,omitempty"`
 	AllocBytes  uint64                `json:"allocBytes,omitempty"`
 	Allocs      uint64                `json:"allocs,omitempty"`
 	Statements  []store.StatementStat `json:"statements,omitempty"`
@@ -208,8 +215,13 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 				}
 			}()
 		}
+		poolBefore := poolWaitTime(p.db)
+		readerBefore := poolWaitTime(p.catalogueReadDB)
 		next.ServeHTTP(w, r.WithContext(ctx))
 		elapsed := time.Since(start)
+		waits := stats.WaitTimes()
+		poolDelta := poolWaitTime(p.db) - poolBefore
+		readerDelta := poolWaitTime(p.catalogueReadDB) - readerBefore
 		status := responseStatus(recorder)
 		reason := outcome.reason
 		if status == http.StatusServiceUnavailable && reason == "" {
@@ -241,13 +253,14 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 				}
 				p.writeTrace(PerfTraceRecord{
 					Route: details.Route, RenditionID: details.RenditionID,
-					Tag: r.Header.Get(PerfTagHeader), Surface: surface, Method: r.Method, Path: path, Status: responseStatus(recorder), Bytes: recorder.BytesWritten(),
+					Tag: r.Header.Get(PerfTagHeader), Surface: surface, Method: r.Method, Path: path, Status: status, Reason: reason, Bytes: recorder.BytesWritten(),
 					Start: start, Duration: elapsed, Queries: stats.Queries(), Writes: stats.Writes(), Rows: stats.Rows(), MaxRows: stats.MaxRows(), DBTime: stats.DBTime(), LockWait: stats.LockWait(),
+					PoolAcquire: waits.PoolAcquire, WriterGate: waits.WriterGate, Admission: waits.BackgroundAdmission, Prepare: waits.StatementPrepare,
 					Statements: stats.Statements(),
 					AllocBytes: after.TotalAlloc - before.TotalAlloc, Allocs: after.Mallocs - before.Mallocs,
 				})
 			}
-			p.budget(surface, r, contentType, elapsed, stats, status, reason)
+			p.budget(surface, r, contentType, elapsed, stats, status, reason, waits, poolDelta, readerDelta)
 		}
 		if deferred {
 			// The sequential gate joins this trace before
@@ -394,8 +407,15 @@ func (p *perfObserver) writeTrace(rec PerfTraceRecord) {
 	}
 }
 
+func poolWaitTime(db *sql.DB) time.Duration {
+	if db == nil {
+		return 0
+	}
+	return db.Stats().WaitDuration
+}
+
 // budget logs every 503 and rate-limits ordinary budget warnings by route.
-func (p *perfObserver) budget(surface string, r *http.Request, contentType string, elapsed time.Duration, stats *store.QueryStats, status int, reason string) {
+func (p *perfObserver) budget(surface string, r *http.Request, contentType string, elapsed time.Duration, stats *store.QueryStats, status int, reason string, waits store.QueryWaitTimes, poolDelta, readerDelta time.Duration) {
 	streaming := streamingResponse(contentType, r)
 	dbBudgetWindows := 1.0
 	if streaming {
@@ -425,6 +445,15 @@ func (p *perfObserver) budget(surface string, r *http.Request, contentType strin
 	}
 	attrs := []any{"surface", surface, "method", r.Method, "route", routeShape(r.URL.Path), "duration", elapsed.Round(time.Millisecond),
 		"queries", stats.Queries(), "writes", stats.Writes(), "rows", stats.Rows(), "db_time", stats.DBTime().Round(time.Millisecond), "lock_wait", stats.LockWait().Round(time.Millisecond)}
+	// database/sql exposes wait totals pool-wide. Keep those separate from
+	// this request's measured checkout and from time executing statements.
+	attrs = append(attrs,
+		"pool_acquire", waits.PoolAcquire.Round(time.Millisecond),
+		"shared_pool_wait", poolDelta.Round(time.Millisecond),
+		"reader_pool_wait", readerDelta.Round(time.Millisecond),
+		"writer_gate_wait", waits.WriterGate.Round(time.Millisecond),
+		"admission_wait", waits.BackgroundAdmission.Round(time.Millisecond),
+		"db_prepare", waits.StatementPrepare.Round(time.Millisecond))
 	if failed {
 		attrs = append(attrs, "status", status, "reason", reason)
 	}

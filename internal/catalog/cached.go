@@ -491,7 +491,7 @@ func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reus
 			args[i] = int64(key)
 		}
 		ph, bound := c.hydrationKeys(args)
-		rows, err := c.metadataReader(ctx).QueryContext(ctx, `SELECT `+titleCols+`,detail_at FROM catalog_titles WHERE key IN (`+ph+`)`, bound...)
+		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT `+titleCols+`,detail_at FROM catalog_titles WHERE key IN (`+ph+`)`, bound...)
 		if err != nil {
 			return nil, err
 		}
@@ -580,7 +580,7 @@ func (c *Catalog) ResolveShowParents(ctx context.Context, keys []core.RatingKey)
 	}
 	for part := range store.Chunks(missing, 500) {
 		filter, args := c.keyMembership("key", false, part)
-		rows, err := c.metadataReader(ctx).QueryContext(ctx, `SELECT `+titleCols+`,detail_at FROM catalog_titles WHERE `+filter, args...)
+		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT `+titleCols+`,detail_at FROM catalog_titles WHERE `+filter, args...)
 		if err != nil {
 			fallback(part)
 			continue

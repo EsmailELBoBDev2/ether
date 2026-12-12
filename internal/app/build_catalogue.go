@@ -71,6 +71,9 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 		}
 		a.closers = append(a.closers, func() { _ = reader.Close() })
 		opts = append(opts, catalog.WithMetadataReader(reader))
+		if a.perf != nil {
+			a.perf.catalogueReadDB = reader
+		}
 	}
 	if len(parityTMDBOptions()) == 0 {
 		// The daily ID exports are the title list; fixture builds point

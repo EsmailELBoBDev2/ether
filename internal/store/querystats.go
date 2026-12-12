@@ -37,8 +37,10 @@ type QueryStats struct {
 	dbNanos      atomic.Int64
 	lockWait     atomic.Int64
 
-	mu    sync.Mutex
-	stmts map[string]*StatementStat
+	mu          sync.Mutex
+	stmts       map[string]*StatementStat
+	activeWaits map[*queryWait]struct{}
+	waitTotals  [queryWaitKinds]time.Duration
 }
 
 // StatementStat is one SQL text's share of a QueryStats.

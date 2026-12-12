@@ -117,6 +117,9 @@ func (c *stmtConn) prepare(ctx context.Context, query string) (driver.Stmt, erro
 	c.mu.Unlock()
 	// Prepare off the cache lock so one in-flight query cannot block another
 	// connection from taking a statement.
+	if finish := trackQueryWait(ctx, statementPrepare); finish != nil {
+		defer finish()
+	}
 	var prepared driver.Stmt
 	var err error
 	if p, ok := c.inner.(driver.ConnPrepareContext); ok {

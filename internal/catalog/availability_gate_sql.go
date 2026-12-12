@@ -320,7 +320,7 @@ func (c *Catalog) PublishedDiscoveryShows(ctx context.Context, keys []core.Ratin
 			member += " AND (" + gate + ")"
 			args = append(args, gateArgs...)
 		}
-		rows, err := c.metadataReader(ctx).QueryContext(ctx, "SELECT t.key FROM catalog_titles t WHERE "+member, args...)
+		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), "SELECT t.key FROM catalog_titles t WHERE "+member, args...)
 		if err != nil {
 			return nil, err
 		}

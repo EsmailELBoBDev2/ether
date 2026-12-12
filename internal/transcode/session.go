@@ -152,6 +152,9 @@ type sessionInput struct {
 	noVideoTranscode       bool
 	liveFromBacklog        bool
 	liveEndOnEOF           bool
+	ownedRelay             bool
+	relayOpeningError      error
+	relayArgumentFailure   bool
 	inputLease             core.EncoderInputLease
 	inputHeaders           map[string]string
 	input                  string

@@ -220,7 +220,9 @@ func (b *Broker) serveSubtitle(w http.ResponseWriter, r *http.Request, s *broker
 	// player-blocking request independently of offline extraction.
 	started := time.Now()
 	ctx := r.Context()
-	if r.URL.Query().Get("ether_full") != "1" || !mediaBrowserEmbeddedSubtitle(s, stream) {
+	startupVTT := format == "vtt" && s.public.Protocol == "jellyfin" &&
+		mediaBrowserEmbeddedSubtitle(s, stream) && r.URL.Query().Get("ether_startup") == "1"
+	if startupVTT || r.URL.Query().Get("ether_full") != "1" || !mediaBrowserEmbeddedSubtitle(s, stream) {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
@@ -298,6 +300,14 @@ func (b *Broker) serveSubtitle(w http.ResponseWriter, r *http.Request, s *broker
 			return
 		}
 		if err := b.deps.ExtractSubtitle(extractCtx, input, index, stream.Codec, &buf); err != nil {
+			if startupVTT && r.Context().Err() == nil {
+				// End the player's startup request with a valid, uncached
+				// track. Extraction still fills the shared cache, and a
+				// subsequent selection can retrieve the completed track.
+				w.Header().Set("Cache-Control", "no-store")
+				writeSubtitle(w, r, []byte("WEBVTT\n\n"), "text/vtt; charset=utf-8")
+				return
+			}
 			unavailable()
 			return
 		}

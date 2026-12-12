@@ -905,6 +905,12 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 						if !strings.HasPrefix(subtitleURL, "/sessions/media/") || strings.ContainsAny(subtitleURL, "\r\n") {
 							continue
 						}
+						if i.protocol == "jellyfin" && format == frontend.StreamHLS &&
+							strings.HasSuffix(subtitleURL, "?ether_full=1") {
+							// The player's startup request must be able to finish
+							// while the full embedded track is still being read.
+							subtitleURL += "&ether_startup=1"
+						}
 						dto["DeliveryUrl"] = subtitleURL
 						dto["DeliveryMethod"] = "External"
 						dto["IsTextSubtitleStream"] = true

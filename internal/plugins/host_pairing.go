@@ -21,6 +21,16 @@ const (
 type FrontendPairingCall func(context.Context, string, json.RawMessage) (any, error)
 
 type frontendPairingKey struct{}
+type frontendPublicKey struct{}
+
+func WithFrontendPublic(ctx context.Context) context.Context {
+	return context.WithValue(ctx, frontendPublicKey{}, true)
+}
+
+func isFrontendPublic(ctx context.Context) bool {
+	public, _ := ctx.Value(frontendPublicKey{}).(bool)
+	return public
+}
 
 func WithFrontendPairing(ctx context.Context, call FrontendPairingCall) context.Context {
 	var spent atomic.Bool

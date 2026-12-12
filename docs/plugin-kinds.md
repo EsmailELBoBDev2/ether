@@ -1420,6 +1420,17 @@ shape (Subsonic error 40) or serve a document the protocol defines as
 public (OpenSubsonic's `getOpenSubsonicExtensions`). Anything you do not
 handle there (404) falls back to 401.
 
+### Public adapter routes
+
+On a token or Basic adapter, declare up to 16 exact `publicPaths` for
+clients that check the server before signing in, such as `["/api/heartbeat"]`.
+Ether forwards a GET without an Authorization header under
+`/ether/v1/frontend/{key}/.public/<original path>`. SDK adapter handlers see
+the subpath starting with `/.public/`. These requests share the adapter's
+anonymous rate limit, carry no viewer and have no access to Ether host
+services. A missing plugin response (404) becomes a 401. Authenticated GETs
+reach the usual adapter path.
+
 ### Pairing sign-in
 
 Clients that cannot accept a pasted token can sign in through their own

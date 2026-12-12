@@ -1105,6 +1105,8 @@ export interface KindLyrics {
 export interface FrontendAdapterMeta {
   /** Exact credential-less POST subpaths for token or Basic sign-in. */
   pairingPaths?: string[];
+  /** Exact subpaths that accept GET without Authorization on token or Basic adapters. */
+  publicPaths?: string[];
   key: string;
   label: string;
   protocolHint: "opds" | "subsonic" | "custom";

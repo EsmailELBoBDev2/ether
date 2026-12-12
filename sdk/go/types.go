@@ -672,7 +672,9 @@ type FrontendAdapterMeta struct {
 	// SearchPaths optionally lists adapter subpaths (such as "/search",
 	// "/rest/search3", or "/graphql") allowed to call ai.complete when
 	// permissions.ai is "complete+search".
-	SearchPaths  []string             `json:"searchPaths,omitempty"`
+	SearchPaths []string `json:"searchPaths,omitempty"`
+	// PublicPaths lists exact subpaths that accept GET without Authorization.
+	PublicPaths  []string             `json:"publicPaths,omitempty"`
 	PairingPaths []string             `json:"pairingPaths,omitempty"`
 	UploadPaths  []FrontendUploadPath `json:"uploadPaths,omitempty"`
 	// Icon is the adapter's own mark on the Apps page: a path to an SVG or

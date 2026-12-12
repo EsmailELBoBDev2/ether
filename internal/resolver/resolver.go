@@ -2286,7 +2286,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	cands = groupRepostCandidates(cands, pinID, req.Prefer)
 	trace.SourcePreparationDuration = time.Since(prepareStart)
 	if rcfg.OptimisticStart && !preferTried && vault.KeyOf(cands[0].rel) == "" &&
-		!s.stagedHealthFor(ctx, cands[0].rel, cands[0].pinned) {
+		!s.stagedHealthFor(ctx, cands[0].rel, core.IsOwnerPinnedRelease(ctx, cands[0].rel.ID)) {
 		if cands[0].rel.OpensOnDemand() && !core.OnDemandAllowedAt(ctx, cands[0].rel, 0) {
 			// Nothing ranked below the add-on stream may stand in for it.
 			trace.Err = errOnDemandForeground.Error()

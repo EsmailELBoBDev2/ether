@@ -30,8 +30,6 @@ type StagedHealth struct {
 	started  atomic.Bool
 	finished chan struct{}
 	result   StagedHealthResult
-	finished chan struct{}
-	result   StagedHealthResult
 }
 
 // MarkStarted records that the checker answered after the first stage and
@@ -40,7 +38,6 @@ type StagedHealth struct {
 // untrusted), and then never marks it.
 func (s *StagedHealth) MarkStarted() {
 	if s != nil {
-		s.finished = make(chan struct{})
 		s.finished = make(chan struct{})
 		s.started.Store(true)
 	}

@@ -54,6 +54,18 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 			return a.users.Owner(ctx)
 		},
 		Routes: a.consoleRoutes,
+		UsenetStagedHealth: func() (bool, string) {
+			return a.cfg.Read().Usenet.StagedHealth, a.cfg.EnvironmentLock("usenet.stagedHealth")
+		},
+		SetUsenetStagedHealth: func(enabled bool) error {
+			if a.cfg.EnvironmentLock("usenet.stagedHealth") != "" {
+				return tools.Userf("This setting is managed by the environment")
+			}
+			return a.saveValidated(func(c *config.Config) error {
+				c.Usenet.StagedHealth = enabled
+				return nil
+			})
+		},
 	}
 	if a.registrar != nil && a.cfg.Read().Server.NodeRoles.Has(config.RoleServer) {
 		deps.CheckPlexRemote = func(ctx context.Context) (map[string]any, error) {
@@ -91,6 +103,8 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 // literal extend.T("...") calls so web/scripts/i18n.mjs extracts every title.
 func builtinToolLabel(name, fallback string) extend.Text {
 	switch name {
+	case "usenet_staged_health":
+		return extend.T("Start playback before the Usenet check finishes")
 	case "viewer_directory_find":
 		return extend.T("Find a directory account")
 	case "viewer_directory_link":

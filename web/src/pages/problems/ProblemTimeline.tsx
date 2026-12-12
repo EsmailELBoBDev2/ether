@@ -64,6 +64,12 @@ function TimelineStep({ entry, withDate }: { entry: TimelineEntry; withDate: boo
   // A step about one Play links to it in Activity › History.
   const playId = entry.detail?.playId || entry.detail?.sessionId;
   const reason = entry.detail?.reportReason;
+  let message = entry.text;
+  if (reason) message = reportReasonLabel(reason);
+  else if (entry.kind === "action" && entry.text === "Report dismissed")
+    message = t("Report dismissed");
+  else if (entry.kind === "action" && entry.text === "Release blocked")
+    message = t("Release blocked");
   const detail = Object.entries(entry.detail ?? {}).filter(([key, value]) =>
     reason
       ? Boolean(value) && (key === "viewer" || key === "note")
@@ -81,7 +87,7 @@ function TimelineStep({ entry, withDate }: { entry: TimelineEntry; withDate: boo
         <time className="block font-mono text-xs tabular-nums text-fg-subtle" dateTime={entry.at}>
           {when(entry.at, withDate)}
         </time>
-        <p className="text-pretty text-fg">{reason ? reportReasonLabel(reason) : entry.text}</p>
+        <p className="text-pretty text-fg">{message}</p>
         {playId ? (
           <Link
             to={`/activity/history?play=${encodeURIComponent(playId)}`}

@@ -473,6 +473,9 @@ func (s *Service) setStatusAt(ctx context.Context, id, status, by, kind, text st
 		return err
 	}
 	was := r.Status
+	if r.Type == TypeViewerRelease && status == StatusResolved && text == "Marked fixed" {
+		text = "Report dismissed"
+	}
 	if was == status {
 		return nil
 	}
@@ -564,11 +567,10 @@ func (s *Service) RunAction(ctx context.Context, id, action string) error {
 	if !ok || !named || specFor(r.Type).action != action {
 		return errUnknownAction
 	}
-	run, target := a.Run, r.Subject.ID
 	if a.RunProblem != nil {
-		run, target = a.RunProblem, r.ID
+		return a.RunProblem(ctx, r.ID)
 	}
-	if err := run(ctx, target); err != nil {
+	if err := a.Run(ctx, r.Subject.ID); err != nil {
 		return err
 	}
 	if _, err := s.addStep(ctx, s.db, r.ID, TimelineEntry{At: s.now(), Kind: KindAction, Text: label.other + " (started from this page)"}); err != nil {

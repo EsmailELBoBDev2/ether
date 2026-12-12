@@ -114,6 +114,8 @@ func (a *App) buildSourceRole(ctx context.Context, cfg config.Config) error {
 	manager := a.playback
 	a.closers[probeCloser] = func() { _ = a.sourceProber.Close(); _ = manager.Close() }
 	a.cache.Protect(a.protectedReleases)
+	a.cache.SetBlockCheck(a.resolver.LocalReleaseBlocked)
+	a.connectBadReleaseBus()
 	a.cfg.Subscribe(a.applySourceConfig)
 	// Stop shared settings callbacks before tearing down their source services.
 	a.closers = append(a.closers, a.cfg.Close)

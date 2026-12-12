@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"net/http"
 
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
@@ -79,11 +78,7 @@ func (a *App) connectClusterHooks() {
 	a.catalog.SetLibraryMembershipBus(bus)
 	a.catalog.SetIncludesBus(bus)
 	a.resolver.SetBus(bus)
-	a.badReleaseBus = clusterbus.NewInvalidator(bus, "bad-release", a.log, func(_ context.Context, ids []string, _ bool) {
-		for _, id := range ids {
-			a.queueBadRelease(id)
-		}
-	})
+	a.connectBadReleaseBus()
 	a.personalize.SetBus(bus)
 	a.collections.SetBus(bus)
 	a.episodeorder.SetBus(bus)
@@ -106,7 +101,6 @@ func (a *App) connectClusterHooks() {
 		a.catalog.SetViewerRulesBus(nil)
 		a.catalog.SetLibraryMembershipBus(nil)
 		a.catalog.SetIncludesBus(nil)
-		a.badReleaseBus.Close()
 		a.resolver.SetBus(nil)
 		a.personalize.SetBus(nil)
 		a.collections.SetBus(nil)

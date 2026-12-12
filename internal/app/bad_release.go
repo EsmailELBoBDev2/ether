@@ -4,10 +4,20 @@ import (
 	"context"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/resolver"
 )
+
+func (a *App) connectBadReleaseBus() {
+	a.badReleaseBus = clusterbus.NewInvalidator(a.clusterNode(), "bad-release", a.log, func(_ context.Context, ids []string, _ bool) {
+		for _, id := range ids {
+			a.queueBadRelease(id)
+		}
+	})
+	a.closers = append(a.closers, a.badReleaseBus.Close)
+}
 
 func (a *App) blockBadRelease(ctx context.Context, req resolver.BlockRequest, reason string) (resolver.BlockEntry, error) {
 	if reason == "" {
@@ -21,9 +31,11 @@ func (a *App) blockBadRelease(ctx context.Context, req resolver.BlockRequest, re
 		a.log.Warn("forget blocked release choices", "release", req.ReleaseID, "err", err)
 	}
 	if entry.TitleKey != 0 {
-		if title, err := a.catalog.Get(ctx, entry.TitleKey); err == nil && title != nil {
-			if err := a.resolver.Forget(ctx, title); err != nil {
-				a.log.Warn("forget blocked release search", "release", req.ReleaseID, "err", err)
+		if a.catalog != nil {
+			if title, err := a.catalog.Get(ctx, entry.TitleKey); err == nil && title != nil {
+				if err := a.resolver.Forget(ctx, title); err != nil {
+					a.log.Warn("forget blocked release search", "release", req.ReleaseID, "err", err)
+				}
 			}
 		}
 		if a.playback != nil {

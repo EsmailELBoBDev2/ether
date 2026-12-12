@@ -395,7 +395,10 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 		if entry.immutable || artwork.ValidPath(entry.remotePath) {
 			ref = frontend.ImmutableArtworkPrefix + ref
 		}
-		entry.image = frontend.Image{Kind: kind, Path: ref, Tag: ref, Subject: entry.subject}
+		entry.image = frontend.Image{
+			Kind: kind, Path: ref, Tag: ref, Subject: entry.subject,
+			Width: entry.image.Width, Height: entry.image.Height,
+		}
 		entry.virtualSeason = virtualSeason
 		entries = append(entries, entry)
 	}
@@ -406,6 +409,51 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 	for _, item := range []struct{ kind, element string }{{frontend.ImagePoster, "poster"}, {frontend.ImageThumb, "thumb"}, {frontend.ImageBackdrop, "art"}, {frontend.ImageLogo, "logo"}, {frontend.ImageBanner, "banner"}} {
 		if !frontend.ArtworkKindWanted(ctx, item.kind) {
 			// A page signer seals only its wanted kinds.
+			continue
+		}
+		if a.LandscapeThumb && item.kind == frontend.ImageThumb {
+			if title != nil {
+				if title.ManualArtwork&core.ManualStill != 0 {
+					if stamp := a.manualArtworkStamp(ctx, req.Item, frontend.ImageStill); stamp != "" {
+						add(item.kind, stamp, frontendArtworkEntry{ownerKind: frontend.ImageStill})
+						continue
+					}
+				}
+				if title.Type == core.TypeEpisode && validRemoteArtwork(title.StillPath) {
+					add(item.kind, "landscape\x00"+title.StillPath, frontendArtworkEntry{remotePath: title.StillPath})
+					continue
+				}
+				if title.LandscapeCard && validRemoteArtwork(title.ThumbPath) {
+					add(item.kind, "landscape\x00"+title.ThumbPath, frontendArtworkEntry{remotePath: title.ThumbPath})
+					continue
+				}
+			}
+			if req.Item.Kind() == core.KindPlaylist {
+				continue
+			}
+			path, _, _ := s.ArtPath(ctx, req, "art")
+			var width, height int
+			if title != nil && a.CachedVariants != nil {
+				if variants, ready := a.CachedVariants(title, req.Device.Language); ready && variants != nil {
+					for _, file := range variants.Backdrops {
+						if !validRemoteArtwork(file.FilePath) || file.Width <= file.Height {
+							continue
+						}
+						if !validRemoteArtwork(path) || file.FilePath == path || (file.ISO639 != "" && file.ISO639 == title.Language) {
+							path, width, height = file.FilePath, file.Width, file.Height
+						}
+						if file.ISO639 != "" && file.ISO639 == title.Language {
+							break
+						}
+					}
+				}
+			}
+			if validRemoteArtwork(path) {
+				add(item.kind, "landscape\x00"+path, frontendArtworkEntry{
+					remotePath: path,
+					image:      frontend.Image{Width: width, Height: height},
+				})
+			}
 			continue
 		}
 		ownerKind := item.kind
@@ -425,31 +473,7 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 			add(item.kind, stamp, frontendArtworkEntry{ownerKind: ownerKind})
 			continue
 		}
-		if a.LandscapeThumb && item.kind == frontend.ImageThumb {
-			if title != nil {
-				path := title.BackdropPath
-				if variantsFor != nil {
-					if variants, ready := variantsFor(title, req.Device.Language); ready && variants != nil {
-						for _, file := range variants.Backdrops {
-							if !validRemoteArtwork(file.FilePath) || file.Width <= file.Height {
-								continue
-							}
-							if path == "" {
-								path = file.FilePath
-							}
-							if file.ISO639 != "" && file.ISO639 == title.Language {
-								path = file.FilePath
-								break
-							}
-						}
-					}
-				}
-				if validRemoteArtwork(path) {
-					add(item.kind, "landscape\x00"+path, frontendArtworkEntry{remotePath: path})
-				}
-			}
-			continue
-		}
+
 		path, _, err := s.ArtPath(ctx, req, item.element)
 		generated := req.Item.Kind() == core.KindSmart && (item.element == "thumb" || item.element == "poster")
 		version, kind := "", ""
@@ -514,7 +538,7 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 						}
 						for _, file := range group.files {
 							if validRemoteArtwork(file.FilePath) {
-								add(group.kind, "variant\x00"+file.FilePath, frontendArtworkEntry{remotePath: file.FilePath})
+								add(group.kind, "variant\x00"+file.FilePath, frontendArtworkEntry{remotePath: file.FilePath, image: frontend.Image{Width: file.Width, Height: file.Height}})
 								if primaryOnly {
 									break
 								}
@@ -689,20 +713,15 @@ func (a Source) pluginEntries(ctx context.Context, req frontend.ArtworkRequest) 
 		if !frontend.ArtworkKindWanted(ctx, item.kind) {
 			continue
 		}
-		ownerKind := item.kind
-		if ownerKind == frontend.ImageThumb {
-			ownerKind = frontend.ImagePoster
-		}
-		if _, stamp := a.ownerImage(ctx, req.Item, ownerKind); stamp != "" {
-			add(item.kind, stamp, frontendArtworkEntry{ownerKind: ownerKind})
-			continue
-		}
 		if a.LandscapeThumb && item.kind == frontend.ImageThumb {
-			raw := byKind[frontend.ImageBackdrop]
-			path := firstNonEmptyPath(raw.Path, title.BackdropPath)
+			raw := byKind[frontend.ImageThumb]
+			if !title.LandscapeCard && !(raw.Height > 0 && raw.Width > raw.Height) {
+				raw = byKind[frontend.ImageStill]
+			}
+			path := raw.Path
 			if path == "" {
-				raw = byKind[frontend.ImageThumb]
-				path = raw.Path
+				raw = byKind[frontend.ImageBackdrop]
+				path = firstNonEmptyPath(raw.Path, title.BackdropPath)
 			}
 			if path != "" {
 				emittedPrimary[item.kind] = path
@@ -711,6 +730,14 @@ func (a Source) pluginEntries(ctx context.Context, req frontend.ArtworkRequest) 
 					remotePath: path,
 				})
 			}
+			continue
+		}
+		ownerKind := item.kind
+		if ownerKind == frontend.ImageThumb {
+			ownerKind = frontend.ImagePoster
+		}
+		if _, stamp := a.ownerImage(ctx, req.Item, ownerKind); stamp != "" {
+			add(item.kind, stamp, frontendArtworkEntry{ownerKind: ownerKind})
 			continue
 		}
 		var raw frontend.Image

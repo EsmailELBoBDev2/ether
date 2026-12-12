@@ -757,6 +757,7 @@ func (i *instance) browseRoutes() error {
 			if len(backdrops) > 0 {
 				dto["BackdropImageTags"] = backdrops
 			}
+			preferSquareDetailImage(dto)
 			i.replyItems(w, r, dto)
 			return
 		}
@@ -884,6 +885,7 @@ func (i *instance) browseRoutes() error {
 		if d.Title.Type == "movie" || d.Title.Type == "episode" {
 			i.subtitleLists.note(v, key, dto["MediaSources"], time.Now())
 		}
+		preferSquareDetailImage(dto)
 		i.replyItems(w, r, dto)
 	}
 	endpoints := []struct {

@@ -381,7 +381,7 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 		return
 	}
 	r = i.withLibraryCardArtwork(r, viewer, "")
-	images, paths := i.gridImagesFor(r, titles), i.virtualPaths(r, viewer, keys)
+	images, paths := i.gridListImages(r, titles), i.virtualPaths(r, viewer, keys)
 	if !latest {
 		i.prefetchParentArtwork(r, titles)
 	}

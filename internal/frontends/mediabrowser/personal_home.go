@@ -1111,7 +1111,7 @@ func (i *instance) writePersonalItems(w http.ResponseWriter, r *http.Request, v 
 		return
 	}
 	if personalCollectionCount(shelf.row) > 0 {
-		i.writePersonalCollections(w, r, shelf, q, false)
+		i.writePersonalCollections(w, r, v, shelf, q, false)
 		return
 	}
 	if personalPlaylistCount(shelf.row) > 0 {
@@ -1157,7 +1157,7 @@ func (i *instance) writePersonalActivity(w http.ResponseWriter, r *http.Request,
 	}
 	if personalCollectionCount(shelf.row) > 0 {
 		if latest {
-			i.writePersonalCollections(w, r, shelf, q, true)
+			i.writePersonalCollections(w, r, v, shelf, q, true)
 		} else {
 			i.replyItems(w, r, i.queryResult([]any{}, 0, offset))
 		}

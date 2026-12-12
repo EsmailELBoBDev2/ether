@@ -7,7 +7,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
-func (i *instance) writePersonalCollections(w http.ResponseWriter, r *http.Request, shelf personalShelf, q frontend.ItemQuery, latest bool) {
+func (i *instance) writePersonalCollections(w http.ResponseWriter, r *http.Request, viewer *frontend.Viewer, shelf personalShelf, q frontend.ItemQuery, latest bool) {
 	allowed := len(q.Types) == 0 && len(q.UnservedTypes) == 0
 	for _, typ := range q.UnservedTypes {
 		allowed = allowed || strings.EqualFold(typ, "boxset")
@@ -30,9 +30,9 @@ func (i *instance) writePersonalCollections(w http.ResponseWriter, r *http.Reque
 	for n, c := range page {
 		titles[n] = frontend.Title{Key: c.Key, Type: "boxset"}
 	}
-	artRequest := r.WithContext(frontend.WithCollectionCardArtwork(r.Context()))
+	cardRequest := i.withLibraryCardArtwork(withRowCardArtwork(r, shelf.row), viewer, shelf.viewID)
+	artRequest := cardRequest.WithContext(frontend.WithCollectionCardArtwork(cardRequest.Context()))
 	images := i.gridListImages(withJellyfinListFiles(withBrowseMemo(artRequest)), titles)
-	cardRequest := withRowCardArtwork(r, shelf.row)
 	items := make([]any, 0, len(page))
 	for _, c := range page {
 		dto := i.boxSetDTO(c)

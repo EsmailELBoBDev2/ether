@@ -926,6 +926,7 @@ type Extra struct {
 	Duration                                time.Duration
 	Height                                  int
 	ClientOnly                              bool // playback requires the viewer's device
+	ActivePicture                           *ActivePicture
 }
 type ItemDetail struct {
 	Collection *core.Collection

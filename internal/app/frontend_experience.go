@@ -603,7 +603,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 				return frontend.ItemDetail{}, err
 			}
 			for _, clip := range clips {
-				result.Extras = append(result.Extras, frontendExtra(clip))
+				extra := frontendExtra(clip)
+				extra.ActivePicture = a.extras.KnownTrailerPicture(clip)
+				result.Extras = append(result.Extras, extra)
 			}
 		}
 		return result, nil

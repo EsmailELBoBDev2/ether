@@ -22,6 +22,21 @@ type trailerPicture struct {
 	retryAt time.Time
 }
 
+// KnownTrailerPicture reads only in-memory metadata. Listing a trailer never
+// starts a download or measurement.
+func (s *Service) KnownTrailerPicture(e Extra) *frontend.ActivePicture {
+	if !e.IsTrailer() || e.Source == SourceClientYouTube || s.cfg().TrailerCacheMaxBytes < 0 {
+		return nil
+	}
+	path := filepath.Join(s.cacheDir, s.trailerGeneration(e)+".mp4")
+	s.cacheFlightsMu.Lock()
+	defer s.cacheFlightsMu.Unlock()
+	if p := s.trailerPictures[path]; p != nil {
+		return p.rect
+	}
+	return nil
+}
+
 // TrailerActivePicture returns any known crop and lazily queues a check on a
 // miss. The preview caller never reads metadata from disk or waits for FFmpeg.
 func (s *Service) TrailerActivePicture(c CachedTrailer, ffmpeg, ffprobe string) *frontend.ActivePicture {

@@ -37,6 +37,50 @@ func (x *fixture) cycleFor(t *testing.T, d time.Duration) {
 	}
 }
 
+func TestProbeDueFiltersEpisodesByShowMode(t *testing.T) {
+	for _, tc := range []struct {
+		mode         string
+		wantEpisodes int
+	}{
+		{mode: config.ModePlayable, wantEpisodes: 1},
+		{mode: config.ModeImmediate, wantEpisodes: 0},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			// setup uses store.OpenTest, which selects PostgreSQL when
+			// ETHER_TEST_POSTGRES is set.
+			x := setup(t)
+			x.c.Availability.ShowMode = tc.mode
+			movie := x.cat.titles[core.MovieKey(1)]
+			episode := core.Title{
+				Key: core.EpisodeKey(2, 1, 1), Type: core.TypeEpisode,
+				Title: "Episode", ShowTitle: "Series", Season: 1, Episode: 1,
+				Released: movie.Released,
+			}
+			x.cat.titles[episode.Key] = episode
+			searches := map[core.MediaType]int{}
+			x.s.d.Search = func(_ context.Context, req core.SearchRequest) ([]core.Release, error) {
+				searches[req.Type]++
+				return nil, nil
+			}
+			ctx := t.Context()
+			policy := x.s.discoverySnapshot().gatePolicy
+			for _, title := range []core.Title{movie, episode} {
+				_, err := x.s.db.ExecContext(ctx, `INSERT INTO availability_title_checks(rating_key,kind,next_check,anchor_ts,gate_policy) VALUES(?,?,?,?,?)`,
+					int64(title.Key), string(title.Type), x.now.Unix(), title.Released.Unix(), policy)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := x.s.probeDue(ctx, false); err != nil {
+				t.Fatal(err)
+			}
+			if movies, episodes := searches[core.TypeMovie], searches[core.TypeEpisode]; movies != 1 || episodes != tc.wantEpisodes {
+				t.Fatalf("searched for %d movies and %d episodes, want 1 movie and %d episodes", movies, episodes, tc.wantEpisodes)
+			}
+		})
+	}
+}
+
 func TestProbeCompletesOnceThenUsesFeed(t *testing.T) {
 	x, searches, _ := probeFixture(t, 0)
 	x.cycleFor(t, time.Minute)

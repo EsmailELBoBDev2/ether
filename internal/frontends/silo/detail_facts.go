@@ -8,21 +8,32 @@ import (
 )
 
 func (i *instance) applyDetailFacts(r *http.Request, viewer *frontend.Viewer, title frontend.Title, out map[string]any) {
-	source, ok := i.host.Experience.(frontend.DetailFactsSource)
-	if !ok || r == nil || viewer == nil {
+	if r == nil || viewer == nil {
 		return
 	}
-	facts := source.DetailFacts(r.Context(), viewer, title)
-	tagline, _ := out["tagline"].(string)
-	overview, _ := out["overview"].(string)
-	tagline, overview = frontend.ApplyDetailHeader(tagline, overview, facts.Header)
-	if tagline != "" {
-		out["tagline"] = tagline
+	if source, ok := i.host.Experience.(frontend.DetailFactsSource); ok {
+		facts := source.DetailFacts(r.Context(), viewer, title)
+		tagline, _ := out["tagline"].(string)
+		overview, _ := out["overview"].(string)
+		tagline, overview = frontend.ApplyDetailHeader(tagline, overview, facts.Header)
+		if tagline != "" {
+			out["tagline"] = tagline
+		}
+		if overview != "" {
+			out["overview"] = overview
+		}
+		applySiloRatings(out, title, facts)
 	}
-	if overview != "" {
-		out["overview"] = overview
+	if i.host.TitleDetails != nil {
+		if details := i.host.TitleDetails.TitleDetails(r.Context(), viewer, title); len(details) > 0 {
+			out["overview"] = frontend.AppendTitleDetailOverview(stringValue(out["overview"]), details)
+		}
 	}
-	applySiloRatings(out, title, facts)
+}
+
+func stringValue(value any) string {
+	text, _ := value.(string)
+	return text
 }
 
 func applySiloRatings(out map[string]any, title frontend.Title, facts frontend.DetailFacts) {

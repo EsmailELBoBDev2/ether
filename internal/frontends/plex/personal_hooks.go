@@ -69,6 +69,11 @@ func (s *Server) postPlayHub(ctx context.Context, pr *Request, key frontend.Rati
 // instead — the line living-room apps put directly under the title —
 // rather than appearing twice. Original text is kept intact.
 func (s *Server) decorateDetail(ctx context.Context, pr *Request, t *frontend.Title, md *model.Metadata) {
+	if host := s.getHost(); t != nil && md != nil && pr != nil && pr.User != nil && host.TitleDetails != nil {
+		if details := host.TitleDetails.TitleDetails(ctx, pr.User, *t); len(details) > 0 {
+			md.Summary = frontend.AppendTitleDetailOverview(md.Summary, details)
+		}
+	}
 	if s.recommender() == nil || pr.User == nil || t == nil || md == nil {
 		return
 	}

@@ -1402,7 +1402,8 @@ func checkRoutes(ctx context.Context, rep *Report, man plugins.Manifest, plug *w
 		})
 	}
 	for _, sl := range man.Ether.Contributes.Slots {
-		if strings.HasPrefix(sl.Slot, "actionMenu.") || sl.Slot == "command" {
+		// title.detail answers {"detail": ...} data for item pages, not a view.
+		if strings.HasPrefix(sl.Slot, "actionMenu.") || sl.Slot == "command" || sl.Slot == "title.detail" {
 			continue
 		}
 		route := sl.Route

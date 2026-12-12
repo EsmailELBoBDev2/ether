@@ -489,8 +489,10 @@ type Host struct {
 	AwaitingDigitalRelease func(context.Context, Title) bool
 	ClientLaunch           ClientLaunch
 	// Support is an owner-initiated, bounded capture; nil disables recording.
-	Support            *diagnostics.Recorder
-	Experience         Experience
+	Support    *diagnostics.Recorder
+	Experience Experience
+	// TitleDetails supplies optional plugin-owned detail sections on item pages.
+	TitleDetails       TitleDetailSource
 	ReleaseCalendar    ReleaseCalendar
 	EpisodeAlerts      EpisodeAlerts
 	ViewerCapabilities ViewerCapabilitiesFunc

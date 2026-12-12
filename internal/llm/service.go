@@ -440,7 +440,7 @@ func (s *Service) computeRows(ctx context.Context, user core.User, seeds, dislik
 	}
 	const maxTitlesPerRow = 14
 	ask := min(limit, maxTitlesPerRow-4) + 4
-	format := `Reply with JSON: {"rows":[{"title":"theme name","titles":[{"title":"...","year":2000,"type":"movie"}]}]}`
+	format := `Return only compact JSON, without explanations or Markdown: {"rows":[{"title":"theme name","titles":[["Title",2000,"movie"]]}]}. Each title is [name, original release year, "movie" or "show"].`
 	var prompt string
 	if len(seeds) == 0 {
 		prompt = fmt.Sprintf("Create up to 3 themed rows of widely acclaimed movies and TV shows for a new viewer, each with a short evocative theme name and %d titles. %s", ask, format)
@@ -463,7 +463,7 @@ func (s *Service) computeRows(ctx context.Context, user core.User, seeds, dislik
 	}
 	var hubs []core.Hub
 	ids := map[string]int{}
-	parsed := ParseRows(content)
+	parsed := parseRows(content, !errors.Is(err, errTruncated))
 	nrefs := 0
 	for _, row := range parsed {
 		nrefs += len(row.Titles)

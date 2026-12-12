@@ -503,7 +503,27 @@ func parseRefs(raw json.RawMessage) []TitleRef {
 		}
 		return out
 	}
-	return nil
+	// Themed rows use compact [title, year, type] tuples. Decode each
+	// independently so a bad entry cannot discard the rest of the row.
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil {
+		return nil
+	}
+	var out []TitleRef
+	for _, entry := range entries {
+		var fields []json.RawMessage
+		if json.Unmarshal(entry, &fields) != nil || len(fields) != 3 {
+			continue
+		}
+		f := flexRef{Year: fields[1]}
+		if json.Unmarshal(fields[0], &f.Title) != nil || json.Unmarshal(fields[2], &f.Type) != nil {
+			continue
+		}
+		if ref := f.ref(); ref.Title != "" && ref.Year > 0 && (ref.Type == "movie" || ref.Type == "show") {
+			out = append(out, ref)
+		}
+	}
+	return out
 }
 
 var lineRefRe = regexp.MustCompile(`^(?:\d+[.)]\s*|[-*]\s*)?(.+?)(?:\s*\((\d{4})\))?\s*$`)
@@ -677,10 +697,16 @@ func ParseTitles(content string) []TitleRef {
 
 // ParseRows extracts themed rows from model output.
 func ParseRows(content string) []ThemedRow {
+	return parseRows(content, true)
+}
+
+func parseRows(content string, allowPlainText bool) []ThemedRow {
 	js := extractJSON(content)
 	if js == "" {
-		if refs := ParseTitlesLinesOnly(content); len(refs) > 0 {
-			return []ThemedRow{{Title: "Picked for you", Titles: refs}}
+		if allowPlainText {
+			if refs := ParseTitlesLinesOnly(content); len(refs) > 0 {
+				return []ThemedRow{{Title: "Picked for you", Titles: refs}}
+			}
 		}
 		return nil
 	}

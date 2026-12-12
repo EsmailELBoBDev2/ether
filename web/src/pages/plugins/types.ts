@@ -223,7 +223,9 @@ export interface PluginManifest {
       mediaKinds?: { key: string; label: string; library: { name: string } }[];
       liveFeeds?: LiveFeedContribution[];
       screens?: ScreenContribution[];
-      setup?: { steps: import("../libraries/api").SetupStepSpec[] };
+      setup?: import("../libraries/api").SetupCopy & {
+        steps: import("../libraries/api").SetupStepSpec[];
+      };
       events?: { subscribe?: string[] };
       pages?: { key: string; label: string; route: string }[];
       slots?: { slot: string; key: string; label: string; route: string }[];

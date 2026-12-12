@@ -2095,8 +2095,11 @@ func (c *librariesConsole) setupFor(ctx context.Context, pluginID, locale string
 	}
 	steps := []setupStepDTO{}
 	blockers := []string{}
+	var intro, closing string
 	if e := rec.Manifest.EffectiveEther(); e != nil && e.Contributes.Setup != nil {
-		for _, s := range e.Contributes.Setup.Steps {
+		setup := e.Contributes.Setup
+		intro, closing = resolveText(setup.Intro), resolveText(setup.Closing)
+		for _, s := range setup.Steps {
 			st := byStep[s.Key]
 			status := st.Status
 			if status == "" {
@@ -2148,11 +2151,18 @@ func (c *librariesConsole) setupFor(ctx context.Context, pluginID, locale string
 			}
 		}
 	}
-	return map[string]any{
+	out := map[string]any{
 		"pluginId": pluginID, "pluginName": rec.Name, "steps": steps,
 		"blockers": blockers, "settings": settings, "schema": json.RawMessage(schema), "settingLocks": locks,
 		"kinds": kinds, "libraries": libraries,
-	}, nil
+	}
+	if intro != "" {
+		out["intro"] = intro
+	}
+	if closing != "" {
+		out["closing"] = closing
+	}
+	return out, nil
 }
 
 func (c *librariesConsole) writeSetup(w http.ResponseWriter, r *http.Request, lib core.Library) {

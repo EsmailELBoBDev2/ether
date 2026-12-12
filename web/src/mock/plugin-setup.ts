@@ -1,4 +1,11 @@
-import type { SetupStepSpec } from "../pages/libraries/api";
+import type { SetupCopy, SetupStepSpec } from "../pages/libraries/api";
+
+export const bookSetupCopy: SetupCopy = {
+  intro:
+    "Choose the folders where you keep your books. Then you can connect a reading app and open a book to check that it works.",
+  closing:
+    "You can change your book folders or connect another reading app later from the plugin’s settings.",
+};
 
 export const bookSetupSteps: SetupStepSpec[] = [
   {

@@ -665,6 +665,8 @@ func contributesUseT(c Contributes) bool {
 		check(lf.Title)
 	}
 	if c.Setup != nil {
+		check(c.Setup.Intro)
+		check(c.Setup.Closing)
 		for _, s := range c.Setup.Steps {
 			check(s.Label)
 			check(s.Hint)

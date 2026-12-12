@@ -1169,6 +1169,10 @@ export interface SetupStep {
 }
 
 export interface SetupMeta {
+  /** Markdown shown before the steps. Supports $t: strings. */
+  intro?: string;
+  /** Markdown shown after all steps pass or are skipped. Supports $t: strings. */
+  closing?: string;
   steps: SetupStep[];
 }
 

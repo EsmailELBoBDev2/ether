@@ -2129,6 +2129,27 @@
               },
               "type": "array"
             },
+            "setup": {
+              "properties": {
+                "closing": {
+                  "description": "Markdown shown after all steps pass or are skipped. Supports $t: strings.",
+                  "maxLength": 300,
+                  "type": "string"
+                },
+                "intro": {
+                  "description": "Markdown shown before the steps. Supports $t: strings.",
+                  "maxLength": 300,
+                  "type": "string"
+                },
+                "steps": {
+                  "items": { "type": "object" },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": ["steps"],
+              "type": "object"
+            },
             "slots": {
               "items": {
                 "allOf": [

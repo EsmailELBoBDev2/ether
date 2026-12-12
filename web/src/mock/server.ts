@@ -100,7 +100,7 @@ import { createCalendarMock } from "./calendar";
 import { createFlowsMock } from "./flows";
 import { createLiveTVMock } from "./livetv";
 import { createExtendMock } from "./extend";
-import { bookSetupSteps } from "./plugin-setup";
+import { bookSetupCopy, bookSetupSteps } from "./plugin-setup";
 import { createLocalFoldersMock } from "./localFolders";
 import { TEMPLATE_BUNDLES, TEMPLATES } from "./templates";
 import { NOT_RATED, RATING_LEVELS, canonicalRating } from "../lib/contentRatings";
@@ -3729,6 +3729,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return json({
           pluginId: seg[1],
           pluginName: "Demo books",
+          ...(seg[1] === "demo" ? bookSetupCopy : {}),
           steps,
           blockers: steps
             .filter((step) => step.required && step.status !== "ok" && step.status !== "skipped")

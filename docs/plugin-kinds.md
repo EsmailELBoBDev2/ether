@@ -1593,6 +1593,13 @@ steps in a drawer; a content plugin's libraries stay hidden and sync
 waits until required steps pass (the owner may skip, and sees a
 setup banner instead).
 
+Set optional `ether.contributes.setup.intro` and `ether.contributes.setup.closing`
+to show copy above the steps and after every step has passed or been skipped,
+respectively. Each accepts short Markdown paragraphs and links, with up to 300
+characters for inline copy. Separate paragraphs with a blank line. Use a
+`$t:setup_intro` or `$t:setup_closing` reference to resolve copy using the
+console's language and the plugin's English fallback.
+
 ## SDKs
 
 Same contract in all three, pinned by the shared fixtures in

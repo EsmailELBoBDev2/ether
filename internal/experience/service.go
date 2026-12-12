@@ -2146,22 +2146,20 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		// pageErr, not err: the branches below assign the outer err.
 		return page, pageErr
 	} else if q.Recursive && key.Kind() == core.KindShow {
-		if !q.RegularEpisodesOnly {
-			if page, ok, err := s.favoriteEpisodePage(ctx, v, &Library{Type: core.TypeShow}, key, q); err != nil {
-				return core.Page{}, err
-			} else if ok {
-				return page, nil
-			}
-			if page, ok, err := s.favoriteRecursivePage(ctx, v, &Library{Type: core.TypeShow}, key, q); err != nil {
-				return core.Page{}, err
-			} else if ok {
-				return page, nil
-			}
-			if page, ok, err := s.playedEpisodePage(ctx, v, &Library{Type: core.TypeShow}, key, q); err != nil {
-				return core.Page{}, err
-			} else if ok {
-				return page, nil
-			}
+		if page, ok, err := s.favoriteEpisodePage(ctx, v, &Library{Type: core.TypeShow}, key, q); err != nil {
+			return core.Page{}, err
+		} else if ok {
+			return page, nil
+		}
+		if page, ok, err := s.favoriteRecursivePage(ctx, v, &Library{Type: core.TypeShow}, key, q); err != nil {
+			return core.Page{}, err
+		} else if ok {
+			return page, nil
+		}
+		if page, ok, err := s.playedEpisodePage(ctx, v, &Library{Type: core.TypeShow}, key, q); err != nil {
+			return core.Page{}, err
+		} else if ok {
+			return page, nil
 		}
 		if s.d.Grandchildren == nil {
 			return core.Page{}, errors.New("experience: recursive children unavailable")

@@ -1098,7 +1098,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 			}
 			filtered := kids[:0]
 			for _, season := range kids {
-				if hasUnplayed[season.Season] {
+				if season.Season != 0 && hasUnplayed[season.Season] {
 					filtered = append(filtered, season)
 				}
 			}

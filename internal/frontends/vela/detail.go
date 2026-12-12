@@ -164,7 +164,10 @@ func (i *instance) detailChildren(r *http.Request, v *frontend.Viewer, token str
 	}
 	out["seasons"] = converted
 	for _, season := range items {
-		if season.Season == 0 || (season.Key.Kind() != frontend.KindSeason && season.Type != frontend.TypeSeason) {
+		if season.Key.Kind() != frontend.KindSeason && season.Type != frontend.TypeSeason {
+			continue
+		}
+		if season.Season == 0 && season.Key.Kind() == frontend.KindSeason {
 			continue
 		}
 		episodes, err := i.host.Experience.Children(r.Context(), v, requestDevice(r), season.Key, frontend.ItemQuery{Limit: 50, NoTotal: true})

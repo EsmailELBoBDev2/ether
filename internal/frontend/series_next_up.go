@@ -31,10 +31,10 @@ func SeriesNextUp(eps []Title, st map[RatingKey]WatchStatus, series RatingKey, r
 func SelectNextEpisode(eps []Title, st map[RatingKey]WatchStatus, resumable bool, unavailable func(*Title) bool) *Title {
 	lastWatched, resume := -1, -1
 	for i, e := range eps {
-		ws := st[e.Key]
 		if e.Season == 0 {
 			continue
 		}
+		ws := st[e.Key]
 		if ws.ContinueFinished() {
 			if lastWatched < 0 || !ws.LastViewedAt.Before(st[eps[lastWatched].Key].LastViewedAt) {
 				lastWatched = i

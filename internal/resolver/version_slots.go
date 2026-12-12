@@ -488,6 +488,9 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 			continue
 		}
 		height := slot.placeholderHeight(profile)
+		if placeholder && slot.Kind == "alternative" && auto.Info.Height > 0 {
+			height = auto.Info.Height
+		}
 		label := slotLabel(slot)
 		r := core.Release{ID: slot.id(), Name: label, Info: core.ReleaseInfo{Height: height}}
 		var info core.MediaInfo
@@ -730,8 +733,9 @@ func slotLabel(v versionSlot) string {
 		if v.Height == 2160 {
 			label = "4K"
 		}
-		if v.Source != "" {
-			label += " " + map[string]string{"remux": "Remux", "disc": "Blu-ray", "web": "WEB-DL"}[v.Source]
+		source := map[string]string{"remux": "Remux", "disc": "Blu-ray", "web": "WEB-DL"}[v.Source]
+		if source != "" {
+			label += " " + source
 		}
 		if v.Ordinal > 0 {
 			label += fmt.Sprintf(" · Alternative %d", v.Ordinal)

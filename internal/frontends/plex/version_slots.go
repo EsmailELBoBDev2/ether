@@ -248,6 +248,16 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		}
 		v.Info = variantInfoForClient(v.Info, caps)
 		m := buildMediaVariant(t, v, stamp, id)
+		if streams && !batchDetail && pr.versionItemKey == t.Key && !v.Auto && m.VideoResolution == "" {
+			// A named slot needs a resolution for the picker subtitle even
+			// when its dimensions and streams are withheld until admission.
+			if video := claimed.Video(); video != nil {
+				m.VideoResolution = videoResolution(video.Width, video.Height)
+			}
+			if m.VideoResolution == "" {
+				m.VideoResolution = videoResolution(0, v.Release.Info.Height)
+			}
+		}
 		if m.Bitrate <= 0 {
 			m.Bitrate = pickerBitrate
 		}

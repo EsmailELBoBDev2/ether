@@ -3,6 +3,7 @@ package transcode
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -546,7 +547,7 @@ func (s *Session) awaitLiveTarget(ctx context.Context, track int) error {
 		if s.closed {
 			return fmt.Errorf("transcode: session closed")
 		}
-		if s.failErr != nil && (!s.measuredArchive || s.inputFailed || s.sessionExhausted) {
+		if s.failErr != nil && (!s.measuredArchive || s.inputFailed || s.sessionExhausted || errors.Is(s.failErr, errHardwareDevice)) {
 			return s.failErr
 		}
 		// Live lazy/ladder sessions cannot wait for a segment GET: there is no

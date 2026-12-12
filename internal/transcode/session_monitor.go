@@ -713,8 +713,7 @@ func (s *Session) finish(r *run) {
 		r.spec.Features.rejectOpenCLIfNoPlatforms(r.stderr.String())
 		if s.measuredArchive && r.produced > 0 {
 			// A measured archive cannot reopen at a nominal segment boundary.
-			s.failErr = err
-			s.inputFailed = true
+			s.failErr = fmt.Errorf("%w: %w", errHardwareDevice, err)
 			return
 		}
 		s.softwareToneMapOnly = true
@@ -722,8 +721,7 @@ func (s *Session) finish(r *run) {
 		s.log.Warn("hardware device failed; retrying with software decoding, filters, and encoding", "run", r.seq, "stderr", tail(r.stderr.String(), 500))
 		s.emitTranscodeFallback(r.spec.Accel.Name, "libx264", "hardware device failed")
 		if retryErr := s.startRunForLocked(r.next(), r.spec.BigProbe, "hardware device fallback"); retryErr != nil {
-			s.failErr = retryErr
-			s.inputFailed = true
+			s.reportGraphLocked(retryErr)
 		}
 		return
 	}
@@ -1342,12 +1340,16 @@ func (s *Session) reportGraphLocked(err error) error {
 	if err == nil {
 		return nil
 	}
+	if s.softwareToneMapOnly || errors.Is(err, errHardwareDevice) {
+		if !errors.Is(err, errHardwareDevice) {
+			err = fmt.Errorf("%w: %w", errHardwareDevice, err)
+		}
+		s.failErr = err
+		return err
+	}
 	s.failErr = err
 	s.inputFailed = true
 	s.failures = 2
-	if s.softwareToneMapOnly {
-		return err
-	}
 	if s.m != nil {
 		s.m.noteGraphError(err)
 	}

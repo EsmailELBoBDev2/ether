@@ -488,6 +488,9 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		s.inputFailed = true
 		return errSessionExhausted
 	}
+	if errors.Is(s.failErr, errHardwareDevice) {
+		return s.failErr
+	}
 	if s.inputFailed {
 		return errInputExhausted
 	}

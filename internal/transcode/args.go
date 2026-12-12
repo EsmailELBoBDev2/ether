@@ -2316,6 +2316,11 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		chain = []string{vaapiScale(pic.w, pic.h, "nv12"), "hwdownload", "format=nv12"}
 	}
 	if pic.tonemap && !toneMapped(chain, hwFrames) {
+		if !(v.DolbyVision && v.DolbyVisionProfile == 5) && s.Features.hasFilter("tonemap_opencl") &&
+			s.Features.openCL != nil && s.Features.openCL.unavailable.Load() {
+			p.err = errHardwareDevice
+			return p
+		}
 		p.err = &GraphError{Message: toneMapUnavailableMessage()}
 		return p
 	}

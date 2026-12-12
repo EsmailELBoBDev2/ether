@@ -92,7 +92,7 @@ export function ViewerDashboard({
   return (
     <div aria-label={t("Viewer dashboard")} className="flex flex-col gap-4">
       {showContact && !viewer.isOwner ? (
-        <ViewerContactCard key={viewer.id} viewerId={viewer.id} />
+        <ViewerContactCard key={`contact-${viewer.id}`} viewerId={viewer.id} />
       ) : null}
       <KidSafetyChecklist key={viewer.id} viewer={viewer} />
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

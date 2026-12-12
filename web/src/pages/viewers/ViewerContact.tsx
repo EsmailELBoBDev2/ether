@@ -4,6 +4,7 @@ import { Contact } from "lucide-react";
 import { useState } from "react";
 import { ContactLinks } from "../../components/ContactLinks";
 import { ViewerContactForm, type ViewerContact } from "../../components/ViewerContactForm";
+import { Drawer } from "../../components/Drawer";
 import { LoadingRows } from "../../components/feedback";
 import { t } from "../../i18n";
 import { apiFetch } from "../../lib/api";
@@ -27,18 +28,6 @@ export function ViewerContactCard({ viewerId }: { viewerId: number }) {
             {t("Try again")}
           </Button>
         </div>
-      ) : editing ? (
-        <ViewerContactForm
-          initial={state.data}
-          save={(value) =>
-            apiFetch<ViewerContact>(path, { method: "PUT", body: JSON.stringify(value) })
-          }
-          onSaved={(value) => {
-            state.setData(value);
-            setEditing(false);
-          }}
-          onCancel={() => setEditing(false)}
-        />
       ) : (
         <div className="space-y-3">
           {hasContact(state.data) ? (
@@ -49,6 +38,21 @@ export function ViewerContactCard({ viewerId }: { viewerId: number }) {
           <Button variant="secondary" onClick={() => setEditing(true)}>
             {t("Edit")}
           </Button>
+          {editing ? (
+            <Drawer open onClose={() => setEditing(false)} title={t("Edit viewer contact info")}>
+              <ViewerContactForm
+                initial={state.data}
+                save={(value) =>
+                  apiFetch<ViewerContact>(path, { method: "PUT", body: JSON.stringify(value) })
+                }
+                onSaved={(value) => {
+                  state.setData(value);
+                  setEditing(false);
+                }}
+                onCancel={() => setEditing(false)}
+              />
+            </Drawer>
+          ) : null}
         </div>
       )}
     </DashboardPanel>

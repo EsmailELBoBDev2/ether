@@ -10,6 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/extras"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/plexguid"
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 // buildExtras wires the trailers/extras service. On by default whenever a
@@ -74,7 +75,9 @@ func (a *App) buildExtras() {
 			if a.transcoder != nil {
 				return a.transcoder.FFmpegPath(), a.transcoder.FFprobePath()
 			}
-			return "", ""
+			cfg := a.cfg.Read().Transcode
+			ffmpeg, ffprobe, _ := transcode.FindMediaTools(cfg.FFmpegPath, cfg.FFprobePath)
+			return ffmpeg, ffprobe
 		},
 		Videos:     a.tmdb,
 		Discover:   discover,

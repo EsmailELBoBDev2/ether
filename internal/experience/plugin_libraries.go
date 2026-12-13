@@ -1030,7 +1030,7 @@ func (s *Service) sanitizePluginLibraryQuery(ctx context.Context, lib core.Libra
 	if !ok {
 		return q
 	}
-	if q.Sort != "" && !q.Sort.IsLastViewed() && !slices.Contains(p.Sorts, string(q.Sort)) {
+	if q.Sort != "" && !q.Sort.IsLastViewed() && q.Sort != core.SortUpdated && !slices.Contains(p.Sorts, string(q.Sort)) {
 		q.Sort, q.Desc = "", false
 	}
 	declared := make(map[string]bool, len(p.Facets))
@@ -1203,7 +1203,7 @@ func (s *Service) readCommittedPluginPage(ctx context.Context, scope string, lib
 		prefix := ""
 		// Collection ranks already account for live watch state. A saved
 		// offset from an earlier watch state may identify a different row.
-		if revisionScope != "" && !(lib != nil && lib.Source == core.LibraryCollection && q.Watched != nil) {
+		if revisionScope != "" && !q.Sort.IsLastViewed() && !(lib != nil && lib.Source == core.LibraryCollection && q.Watched != nil) {
 			prefix = pluginCursorPrefix(revisionScope, q)
 		}
 		type checkpointEntry struct {
@@ -1659,7 +1659,6 @@ func SkipPluginPlaylistCounts(ctx context.Context) bool {
 }
 
 func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.RatingKey, q frontend.ItemQuery) (core.Page, error) {
-	ctx = core.WithCatalogViewer(ctx, v)
 	parentCtx := context.WithValue(core.WithNoContainerExpand(ctx), pluginPlaylistPageKey{}, true)
 	piv, err := s.pluginItem(parentCtx, v, parent)
 	if err != nil {
@@ -1845,7 +1844,7 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 					return core.Page{}, err
 				}
 				if page.NextCursor == "" || page.NextCursor == cursor {
-					return core.Page{Items: []core.Title{}, Total: page.Total}, nil
+					return core.Page{Items: []core.Title{}, Total: page.Total, TotalExact: page.TotalExact}, nil
 				}
 				curOffset += len(page.Items)
 				cursor = page.NextCursor
@@ -1859,7 +1858,8 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 			if page.Items == nil {
 				page.Items = []core.Title{}
 			}
-			return core.Page{Items: page.Items, Total: page.Total}, nil
+			return core.Page{Items: page.Items, Total: page.Total, TotalExact: page.TotalExact,
+				ScanTruncated: len(page.Items) < limit && page.NextCursor != ""}, nil
 		})
 	}
 
@@ -1901,7 +1901,9 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 		}
 		cursor = page.NextCursor
 	}
-	if timeSort {
+	if q.Sort.IsLastViewed() && !hasQueryChildren {
+		s.sortTitlesByLastViewed(ctx, v, all, q.Desc)
+	} else if timeSort {
 		SortBrowseTimes(all, q)
 	} else if q.Sort != "" {
 		if err := s.sortTitles(ctx, all, q); err != nil {

@@ -953,6 +953,9 @@ func (c *KindCatalog) projectIndexedPage(ctx context.Context, rec pluginitems.Ki
 		}
 		if view, ok := views[item.Key]; ok {
 			view.Title.LastViewedSortAt = item.LastViewedSortAt
+			if item.UpdatedAt != 0 {
+				view.Title.UpdatedAt = time.Unix(item.UpdatedAt, 0).UTC()
+			}
 			out = append(out, view.Title)
 		}
 	}
@@ -3532,6 +3535,9 @@ func pluginTitleHasTerms(title, query []string) bool {
 }
 
 func mapBrowseSort(sortBy core.SortOrder, desc bool) string {
+	if sortBy.IsLastViewed() {
+		sortBy = core.SortLastViewed
+	}
 	var col string
 	switch sortBy {
 	case "", core.SortTitle:
@@ -3550,7 +3556,7 @@ func mapBrowseSort(sortBy core.SortOrder, desc bool) string {
 		col = "rating"
 	case core.SortIndex:
 		col = "index"
-	case core.SortLastViewed, core.SortPlayed:
+	case core.SortLastViewed:
 		col = "last_viewed"
 	default:
 		col = "title"

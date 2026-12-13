@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -35,7 +34,7 @@ func artistReleaseOrder(dialect store.Dialect) string {
 		numberValue = func(key string) string {
 			return fmt.Sprintf("CASE WHEN jsonb_typeof(fields::jsonb -> '%s') = 'number' THEN CAST(fields::jsonb ->> '%s' AS DOUBLE PRECISION) END", key, key)
 		}
-		yearStart = "CAST(EXTRACT(EPOCH FROM make_date(year, 1, 1)) AS BIGINT)"
+		yearStart = "CAST(EXTRACT(EPOCH FROM make_date(CAST(year AS INTEGER), 1, 1)) AS BIGINT)"
 	}
 	var types, popularity []string
 	for _, key := range []string{"releaseType", "release_type", "albumType", "album_type", "type"} {

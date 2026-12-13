@@ -259,8 +259,17 @@ func (s *Service) etherRowSpecs(ctx context.Context) (map[string]*core.Collectio
 // It reads only these candidates, preserving episodes, source metadata and
 // source order. Each generated shelf is filtered and limited independently.
 func (s *Service) FilterEtherRow(ctx context.Context, sp core.CollectionSpec, viewer *core.User, now time.Time, titles []core.Title) ([]core.Title, error) {
+	seen := make(map[core.RatingKey]bool, len(titles))
+	unique := make([]core.Title, 0, len(titles))
+	for _, title := range titles {
+		if !seen[title.Key] {
+			seen[title.Key] = true
+			unique = append(unique, title)
+		}
+	}
+	titles = unique
 	if removed := excludedKeySet(sp.ExcludeKeys); len(removed) > 0 {
-		titles = slices.DeleteFunc(slices.Clone(titles), func(t core.Title) bool { return removed[t.Key] })
+		titles = slices.DeleteFunc(titles, func(t core.Title) bool { return removed[t.Key] })
 	}
 	if !sp.HasLibraryScope() && len(sp.Rules)+len(sp.Exclude) == 0 && sp.Sort == "source" && sp.Limit == 0 &&
 		sp.Rotate == nil && sp.MediaType == MediaMixed {

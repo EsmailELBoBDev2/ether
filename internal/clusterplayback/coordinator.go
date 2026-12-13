@@ -62,18 +62,54 @@ func supportedRequest(q core.HLSRequest, caps remotetranscode.Capabilities) bool
 // StartDistributedHLS starts from the exact source already prepared by the
 // authenticated broker. ErrUnsupported is returned exclusively before side effects.
 func (r *Runtime) StartDistributedHLS(ctx context.Context, viewer int64, playID, revision string, q core.HLSRequest) (core.HLSSession, error) {
+	prepared, err := r.distributedHLSSource(viewer, playID, revision)
+	if err != nil {
+		return nil, err
+	}
+	return r.StartPreparedHLS(ctx, viewer, prepared, q)
+}
+
+// CheckDistributedHLSSource checks the prepared source before the broker retires
+// its current encoder. StartDistributedHLS checks again before admission.
+func (r *Runtime) CheckDistributedHLSSource(viewer int64, playID, revision string, q core.HLSRequest) error {
+	prepared, err := r.distributedHLSSource(viewer, playID, revision)
+	if err != nil {
+		return err
+	}
+	if !matchesCopyTimeline(prepared, q) {
+		return core.ErrSourceChanged
+	}
+	return nil
+}
+
+func (r *Runtime) distributedHLSSource(viewer int64, playID, revision string) (PreparedSource, error) {
+	if playID == "" || revision == "" {
+		return PreparedSource{}, core.ErrSourceChanged
+	}
 	r.mu.Lock()
 	remote := r.remotePlayback
 	r.mu.Unlock()
 	if remote != nil {
 		if prepared, ok := remote.prepared(playID); ok {
 			if prepared.Revision != revision {
-				return nil, core.ErrSourceChanged
+				return PreparedSource{}, core.ErrSourceChanged
 			}
-			return r.StartPreparedHLS(ctx, viewer, prepared, q)
+			return prepared, nil
 		}
 	}
-	return r.StartPreparedHLS(ctx, viewer, PreparedSource{Owner: r.o.Self, PlayID: playID, Revision: revision}, q)
+	if r.o.Playback == nil {
+		return PreparedSource{}, core.ErrSourceChanged
+	}
+	ps, ok := r.o.Playback.Session(playID)
+	if !ok || ps == nil || ps.UserID != viewer || core.SourceRevision(ps) != revision {
+		return PreparedSource{}, core.ErrSourceChanged
+	}
+	return PreparedSource{Owner: r.o.Self, PlayID: ps.ID, Revision: revision, ReleaseID: ps.SourceReleaseID(), Info: core.CloneMediaInfo(ps.Info)}, nil
+}
+
+func matchesCopyTimeline(prepared PreparedSource, q core.HLSRequest) bool {
+	want, have := q.Info.CopyTimeline, prepared.Info.CopyTimeline
+	return !q.Decision.VideoCopy || want == nil || have != nil && *have == *want
 }
 
 // StartPreparedHLS composes a concrete remote source-owner preparation with the
@@ -87,7 +123,7 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 	if r.o.AuthorRamp != nil {
 		q = r.o.AuthorRamp(q)
 	}
-	if q.Decision.VideoCopy && q.Info.CopyTimeline != nil && (prepared.Info.CopyTimeline == nil || *prepared.Info.CopyTimeline != *q.Info.CopyTimeline) {
+	if !matchesCopyTimeline(prepared, q) {
 		return nil, ErrDenied
 	}
 	playID, revision := prepared.PlayID, prepared.Revision

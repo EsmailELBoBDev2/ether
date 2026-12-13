@@ -40,6 +40,12 @@ const broadcastStallReport = 250 * time.Millisecond
 const (
 	liveWaitLead = time.Second
 	liveWaitMax  = 40 * time.Millisecond
+
+	// Refill a small decoded cushion after repeated underruns. Immediately
+	// airing the next single frame can turn a jittery input into a chain of
+	// 40 ms audio cuts, even when the provider tap has media in reserve.
+	liveRefillBuffer = 200 * time.Millisecond
+	liveRefillMax    = 400 * time.Millisecond
 )
 
 // gcSummary is the Go runtime's recent collection cost, to tell a process
@@ -116,6 +122,8 @@ type broadcastInput struct {
 	overlays                *programmeOverlays
 	started                 time.Time
 	lastFrameAt             time.Time
+	lastLiveHold            time.Time
+	liveRefillUntil         time.Time
 	stalledNoted            bool
 	plan                    broadcastPlan
 	decoder                 transcode.Decoder
@@ -1028,6 +1036,19 @@ func (b *broadcast) acceptFrame(f *transcode.RawFrame, ok bool) bool {
 	return false
 }
 
+func (b *broadcast) nextLiveFrame(now time.Time, samples int, tempo float64, pull func() (transcode.RawFrame, bool)) (transcode.RawFrame, bool, bool) {
+	input := b.current
+	if !input.liveRefillUntil.IsZero() {
+		frame := b.format.FrameTime(1)
+		frames := min(cap(input.frames), int((liveRefillBuffer+frame-1)/frame))
+		if now.Before(input.liveRefillUntil) && len(input.frames) < frames && len(input.errs) == 0 {
+			return transcode.RawFrame{}, false, false
+		}
+		input.liveRefillUntil = time.Time{}
+	}
+	return b.pacer.next(input, samples, tempo, pull)
+}
+
 func (b *broadcast) step(now time.Time) bool {
 	b.waitingProgramme = false
 	var startupPictures map[*broadcastFrameQueue]int64
@@ -1421,7 +1442,7 @@ func (b *broadcast) step(now time.Time) bool {
 					return transcode.RawFrame{}, false
 				}
 			}
-			if f, pulledNew, got := b.pacer.next(b.current, samples, tempo, pullOne); got {
+			if f, pulledNew, got := b.nextLiveFrame(now, samples, tempo, pullOne); got {
 				b.burstReady = true
 				frame = f
 				pulledSourceFrame = pulledNew
@@ -1823,6 +1844,14 @@ func (b *broadcast) step(now time.Time) bool {
 	copy(pcm, frame.PCM)
 	frame.PCM = pcm
 	cut := mode != b.mode
+	liveHoldCut := b.burstNoWait && current.programme && current.mediaKey == 0 && b.current != nil &&
+		((b.mode == current.id && mode == "hold") || (b.mode == "hold" && mode == current.id))
+	if liveHoldCut && mode == "hold" {
+		if !b.current.lastLiveHold.IsZero() && now.Sub(b.current.lastLiveHold) < liveRefillMax {
+			b.current.liveRefillUntil = now.Add(liveRefillMax)
+		}
+		b.current.lastLiveHold = now
+	}
 	if cut {
 		element := current.element
 		if mode == "pod-extension" {
@@ -1851,6 +1880,11 @@ func (b *broadcast) step(now time.Time) bool {
 		b.logger.Debug("broadcast output switched", "element", element, "fallback", momentFallback, "transition", transition, "from", b.mode, "input", mode, "tick", b.tick, "scheduledAt", now, "clockLag", time.Since(now))
 		if b.introFade == nil {
 			b.fade.start(previousPCM, b.format)
+			if liveHoldCut {
+				// Smooth the edge without stretching one held sample over
+				// a full programme tick or suppressing its returning audio.
+				b.fade.total = b.format.SampleRate * 5 / 1000
+			}
 		}
 		b.mode = mode
 	}

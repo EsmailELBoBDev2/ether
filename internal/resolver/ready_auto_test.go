@@ -88,13 +88,16 @@ func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		mobile         bool
+		mode           string
+		wantCopy       bool
 		videoOff       bool
 		preferredAudio bool
 	}{
-		{name: "encoder available keeps higher-scoring UHD"},
-		{name: "iPhone starts the prepared release with a cold cache", mobile: true},
-		{name: "disabled encoder uses SDR copy", videoOff: true},
-		{name: "wrong audio waits for preferred language", preferredAudio: true},
+		{name: "only prefers SDR copy with the encoder available", mode: "only", wantCopy: true},
+		{name: "strong keeps higher-scoring UHD", mode: "strong"},
+		{name: "iPhone starts the prepared release with a cold cache", mode: "strong", mobile: true},
+		{name: "disabled encoder uses SDR copy", mode: "only", videoOff: true, wantCopy: true},
+		{name: "wrong audio waits for preferred language", mode: "only", preferredAudio: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -104,7 +107,7 @@ func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
 				clock := &fakeClock{t: time.Date(2026, 12, 4, 2, 52, 57, 0, time.UTC)}
 				title := &core.Title{Key: core.MovieKey(438631), IDs: core.IDs{TMDB: 438631}, Type: core.TypeMovie, Title: "Dune", Year: 2021, Language: "en", Released: time.Date(2021, 9, 15, 0, 0, 0, 0, time.UTC)}
 				cfg := testCfg()
-				cfg.Resolver.PreferDirectVersions = "only"
+				cfg.Resolver.PreferDirectVersions = tc.mode
 				cfg.Resolver.OptimisticStart = true
 				dv := withParsed(rel("stored", "Dune 2021 2160p BluRay REMUX DV HDR ENG LATINO CASTELLANO HINDI ITA FRE GER DDP5 1 H265 MP4 BEN THE MEN", 70000))
 				hd := vault.Entry{Key: "bt:ade449279c83427964987c34c28ee1256adf2e3c", Kind: vault.KindTorrent,
@@ -187,7 +190,7 @@ func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
 					return
 				}
 				wantID, wantPayload := dv.ID, "stored-payload"
-				if tc.videoOff {
+				if tc.wantCopy {
 					wantID, wantPayload = hdID, "nzb:"+hdID
 				}
 				if err != nil || got == nil || got.Release.ID != wantID || string(got.NZB) != wantPayload {

@@ -73,8 +73,9 @@ func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv boo
 	var raw string
 	var invalid error
 	err := c.db.QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, changesStateKey(tv)).Scan(&raw)
+	hadState := err == nil
 	switch {
-	case err == nil:
+	case hadState:
 		invalid = json.Unmarshal([]byte(raw), &state)
 		if invalid == nil && state == nil {
 			invalid = errors.New("missing changes state")
@@ -92,20 +93,21 @@ func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv boo
 	if invalid == nil && state.Next != nil && !state.Next.valid(since, today) {
 		invalid = errors.New("invalid changes continuation")
 	}
-	if invalid == nil && since.After(today) {
+	futureSince := since.After(today)
+	if invalid == nil && futureSince {
 		invalid = errors.New("changes checkpoint is ahead of today")
 	}
 	if invalid != nil {
 		if ctx.Value(manualSyncKey{}) != true {
 			return fmt.Errorf("catalog: read TMDB changes state: %w", invalid)
 		}
-		if raw != "" {
+		if hadState {
 			if err := c.setMeta(ctx, changesStateKey(tv)+"_rejected", raw); err != nil {
 				return fmt.Errorf("catalog: preserve TMDB changes state: %w", err)
 			}
 		}
 		state.Next = nil
-		if since.IsZero() || since.After(today) {
+		if since.IsZero() || futureSince {
 			// Without a usable committed day, recover one provider window.
 			since = today.AddDate(0, 0, 1-int(tmdb.ChangesMaxWindow/(24*time.Hour)))
 		}
@@ -153,11 +155,17 @@ func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv boo
 		return err
 	}
 	var saveErr error
-	if feedErr == nil && state.Next == nil {
+	if feedErr == nil && (state.Next == nil || futureSince) {
 		// Commit the day and outstanding work together. Read the start day
 		// again next time to pick up edits made later that day.
+		day := today
+		if state.Next != nil {
+			// Replace an impossible future baseline along with the first
+			// valid continuation so the next pass can use it.
+			day = since
+		}
 		_, saveErr = c.db.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES (?,?), (?,?)
-			ON CONFLICT(k) DO UPDATE SET v=excluded.v`, changesStateKey(tv), string(rawState), changesKey(tv), today.Format(time.DateOnly))
+			ON CONFLICT(k) DO UPDATE SET v=excluded.v`, changesStateKey(tv), string(rawState), changesKey(tv), day.Format(time.DateOnly))
 	} else {
 		saveErr = c.setMeta(ctx, changesStateKey(tv), string(rawState))
 	}
@@ -196,7 +204,8 @@ type changeCursor struct {
 
 func (cur changeCursor) valid(since, today time.Time) bool {
 	return !cur.Day.IsZero() && cur.Day.Equal(cur.Day.UTC().Truncate(24*time.Hour)) &&
-		!cur.Day.Before(since) && !cur.Day.After(today) && cur.Page > 1 && cur.Page <= cur.TotalPages
+		!cur.Day.Before(since) && !cur.Day.After(today) &&
+		cur.Page > 1 && cur.Page <= cur.TotalPages && (cur.Page-1)%changesMaxPages == 0
 }
 
 // changedIDs reads inclusive UTC windows. It returns a continuation only
@@ -259,9 +268,10 @@ func (c *Catalog) changedIDs(ctx context.Context, src changesSource, tv bool, si
 	}
 
 	if resume != nil {
+		day := resume.Day.UTC()
 		firstPage, total := resume.Page, resume.TotalPages
 		var replay *tmdb.Paged[tmdb.ChangedID]
-		if resume.Day.Before(today) {
+		if day.Before(today) {
 			if resume.Open {
 				// Late edits can shift page boundaries. Replay the day once
 				// it has closed before we move past it.
@@ -269,7 +279,7 @@ func (c *Catalog) changedIDs(ctx context.Context, src changesSource, tv bool, si
 			} else {
 				// Check page one before trusting a continuation for a closed
 				// day. An out-of-range page alone cannot confirm shrinkage.
-				first, err := readPage(resume.Day, resume.Day, 1)
+				first, err := readPage(day, day, 1)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -278,14 +288,14 @@ func (c *Catalog) changedIDs(ctx context.Context, src changesSource, tv bool, si
 				}
 			}
 		}
-		next, err := readWindow(resume.Day, resume.Day, firstPage, total, replay)
+		next, err := readWindow(day, day, firstPage, total, replay)
 		if err != nil {
 			return nil, nil, err
 		}
 		if next != nil {
 			return ids, next, nil
 		}
-		since = resume.Day.AddDate(0, 0, 1)
+		since = day.AddDate(0, 0, 1)
 	}
 	span := int(tmdb.ChangesMaxWindow/(24*time.Hour)) - 1
 	for start := since; !start.After(today); {

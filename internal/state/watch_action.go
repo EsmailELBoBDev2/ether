@@ -330,29 +330,74 @@ func watchWriteStale(ctx context.Context, at, stored time.Time) bool {
 	return at.Before(stored) || (replay && at.Equal(stored))
 }
 
-// applyWatchChain writes each retained action oldest first. Check the durable
-// watch timestamp inside the row update so retrying a partly applied chain, or
-// extending its head during a flush, cannot count the same action twice.
+// foldPendingWatchLocked commits only the requested items, before their next
+// synchronous action. Each predecessor keeps its own history, origin and
+// journal entries, including when the next action is rejected.
+func (s *State) foldPendingWatchLocked(ctx context.Context, user int64, keys []core.RatingKey) ([]Event, time.Time, error) {
+	if s.pending == nil {
+		return nil, time.Time{}, nil
+	}
+	snapshot := s.pending.snapshot(user, keys)
+	var events []Event
+	var through time.Time
+	for _, key := range keys {
+		w, ok := snapshot[key]
+		if !ok {
+			continue
+		}
+		delete(snapshot, key)
+		k := progressKey{user, key}
+		applied, err := s.applyWatchChainLocked(ctx, k, w.progress, true)
+		events = append(events, applied...)
+		if err != nil {
+			return events, through, err
+		}
+		s.pending.acknowledge(k, w)
+		if w.progress.at.After(through) {
+			through = w.progress.at
+		}
+	}
+	return events, through, nil
+}
+
 func (s *State) applyWatchChain(ctx context.Context, k progressKey, w progressWrite, pending bool) error {
+	if err := s.lockWrites(ctx); err != nil {
+		return err
+	}
+	events, err := s.applyWatchChainLocked(ctx, k, w, pending)
+	s.unlockWrites()
+	s.publishWatchEvents(ctx, events, false)
+	return err
+}
+
+// applyWatchChainLocked replays retained actions oldest first. The durable
+// watch clock makes a partly committed chain safe to retry.
+func (s *State) applyWatchChainLocked(ctx context.Context, k progressKey, w progressWrite, pending bool) ([]Event, error) {
+	// A receipt belongs only to the newly submitted timeline.
+	ctx = context.WithValue(ctx, progressReceiptKey{}, false)
 	actions := watchActions(&w, time.Time{})
+	var events []Event
 	for i := len(actions) - 1; i >= 0; i-- {
-		action := actions[i]
+		action := *actions[i]
 		actx := WithOrigin(ctx, action.origin)
 		if pending || action.explicit() {
 			actx = context.WithValue(actx, watchReplayKey{}, true)
 		}
-		var err error
+		var change rowChange
 		switch action.kind {
-		case watchScrobble:
-			err = s.scrobbleAt(actx, k.user, k.key, action.at)
-		case watchUnscrobble:
-			err = s.unscrobbleAt(actx, k.user, k.key, action.at)
+		case watchScrobble, watchUnscrobble:
+			actx = context.WithValue(actx, historyScrobbleKey{}, action.kind == watchScrobble)
+			change = s.markChange(actx, k.user, action)
 		default:
-			err = s.progressAt(actx, k.user, k.key, *action)
+			actx = context.WithValue(actx, historyScrobbleKey{}, false)
+			action.skipResume = action.skipResume || s.shouldSkipResume(actx, k.key)
+			change = s.progressChange(actx, k.user, k.key, action)
 		}
+		applied, err := s.writeRowsLocked(actx, k.user, []core.RatingKey{k.key}, action.at.UTC(), change)
 		if err != nil {
-			return err
+			return events, err
 		}
+		events = append(events, applied...)
 	}
-	return nil
+	return events, nil
 }

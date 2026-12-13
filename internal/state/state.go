@@ -967,7 +967,17 @@ func (s *State) update(ctx context.Context, userID int64, keys []core.RatingKey,
 
 // updateAt is update at a given time (zero: now); held progress replays
 // with the time it was reported.
-func (s *State) updateAt(ctx context.Context, userID int64, keys []core.RatingKey, at time.Time, fn func(cur *row, now time.Time) (logHistory, completed bool, evs []Event)) error {
+type rowChange func(cur *row, now time.Time) (logHistory, completed bool, evs []Event)
+
+func (s *State) updateAt(ctx context.Context, userID int64, keys []core.RatingKey, at time.Time, fn rowChange) error {
+	return s.updateRows(ctx, userID, keys, at, fn, false)
+}
+
+func (s *State) updateWatchAt(ctx context.Context, userID int64, keys []core.RatingKey, at time.Time, fn rowChange) error {
+	return s.updateRows(ctx, userID, keys, at, fn, true)
+}
+
+func (s *State) updateRows(ctx context.Context, userID int64, keys []core.RatingKey, at time.Time, fn rowChange, ordered bool) error {
 	if err := s.lockWrites(ctx); err != nil {
 		return err
 	}
@@ -975,6 +985,29 @@ func (s *State) updateAt(ctx context.Context, userID int64, keys []core.RatingKe
 	if at.IsZero() {
 		now = s.now().UTC()
 	}
+	var preceding, events []Event
+	var err error
+	if ordered && s.pending != nil {
+		var through time.Time
+		preceding, through, err = s.foldPendingWatchLocked(ctx, userID, keys)
+		if at.IsZero() && through.After(now) {
+			now = through
+		}
+	}
+	if err == nil {
+		events, err = s.writeRowsLocked(ctx, userID, keys, now, fn)
+	}
+	s.unlockWrites()
+	if err != nil {
+		// Predecessors have their own commits even when acceptance fails.
+		s.publishWatchEvents(ctx, preceding, false)
+		return err
+	}
+	s.publishWatchEvents(ctx, append(preceding, events...), true)
+	return nil
+}
+
+func (s *State) writeRowsLocked(ctx context.Context, userID int64, keys []core.RatingKey, now time.Time, fn rowChange) ([]Event, error) {
 	var events []Event
 	var err error
 	for attempt := 0; attempt < maxUpdateAttempts; attempt++ {
@@ -983,22 +1016,26 @@ func (s *State) updateAt(ctx context.Context, userID int64, keys []core.RatingKe
 			break
 		}
 	}
-	s.unlockWrites()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if events != nil {
 		s.gen.Add(1)
 	}
-	for _, ev := range events {
-		ev.Origin = originFrom(ctx)
-		if deferred, ok := ctx.Value(acceptedEventsKey{}).(*[]Event); ok {
-			*deferred = append(*deferred, ev)
-		} else {
-			s.emit(ev)
-		}
+	for i := range events {
+		events[i].Origin = originFrom(ctx)
 	}
-	return nil
+	return events, nil
+}
+
+func (s *State) publishWatchEvents(ctx context.Context, events []Event, deferAccepted bool) {
+	if deferred, ok := ctx.Value(acceptedEventsKey{}).(*[]Event); ok && deferAccepted {
+		*deferred = append(*deferred, events...)
+		return
+	}
+	for _, ev := range events {
+		s.emit(ev)
+	}
 }
 
 func retryWatchUpdate(err error) bool {
@@ -1137,7 +1174,6 @@ func (s *State) submitProgress(ctx context.Context, userID int64, key core.Ratin
 	w := progressWrite{offset: max(0, offset), duration: duration, state: state, origin: originFrom(ctx), skipResume: s.shouldSkipResume(ctx, key), discAuthored: core.DiscNavigation(ctx)}
 	w.timelineState = frontend.TimelineStatus(ctx)
 	if s.pending != nil {
-		w.at = s.now().UTC()
 		return s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchProgress, progress: w})
 	}
 	if s.progress == nil {
@@ -1160,15 +1196,19 @@ func (s *State) LegacyProgress(ctx context.Context, userID int64, key core.Ratin
 func (s *State) progressAt(ctx context.Context, userID int64, key core.RatingKey, w progressWrite) error {
 	ctx = WithOrigin(ctx, w.origin)
 	w.skipResume = w.skipResume || s.shouldSkipResume(ctx, key)
+	return s.updateWatchAt(ctx, userID, []core.RatingKey{key}, w.at, s.progressChange(ctx, userID, key, w))
+}
+
+func (s *State) progressChange(ctx context.Context, userID int64, key core.RatingKey, w progressWrite) rowChange {
 	if w.explicit() {
-		return s.explicitProgressAt(ctx, userID, key, w)
+		return s.explicitProgressChange(ctx, userID, key, w)
 	}
-	return s.updateAt(ctx, userID, []core.RatingKey{key}, w.at, func(cur *row, now time.Time) (bool, bool, []Event) {
+	return func(cur *row, now time.Time) (bool, bool, []Event) {
 		if w.offline != nil {
 			*w.offlineResult = frontend.TimelinePersistenceResult{
 				PlaybackState: "ignore", ViewOffset: cur.ws.ViewOffset, ViewCount: cur.ws.ViewCount,
 			}
-			if s.staleOfflineProgress(cur, now, userID, key) {
+			if staleOfflineProgress(cur, now) {
 				cur.skipSave = true
 				return false, false, nil
 			}
@@ -1214,20 +1254,16 @@ func (s *State) progressAt(ctx context.Context, userID int64, key core.RatingKey
 		// History: a completion logs a completed entry; the first
 		// meaningful progress of a viewing logs a "started" entry.
 		return completed || started, completed, evs
-	})
+	}
 }
 
 // Scrobble marks an item watched: view count increments, offset clears.
 func (s *State) Scrobble(ctx context.Context, userID int64, key core.RatingKey) error {
 	if s.pending != nil {
-		_, err := s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchScrobble, progress: progressWrite{at: s.now().UTC(), origin: originFrom(ctx)}})
+		_, err := s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchScrobble, progress: progressWrite{origin: originFrom(ctx)}})
 		return err
 	}
 	return s.ScrobbleMany(ctx, userID, []core.RatingKey{key})
-}
-
-func (s *State) scrobbleAt(ctx context.Context, userID int64, key core.RatingKey, at time.Time) error {
-	return s.scrobbleManyAt(ctx, userID, []core.RatingKey{key}, at)
 }
 
 // ScrobbleMany marks several items watched in one transaction — the Plex
@@ -1238,29 +1274,17 @@ func (s *State) ScrobbleMany(ctx context.Context, userID int64, keys []core.Rati
 }
 func (s *State) scrobbleManyAt(ctx context.Context, userID int64, keys []core.RatingKey, at time.Time) error {
 	ctx = context.WithValue(ctx, historyScrobbleKey{}, true)
-	return s.updateAt(ctx, userID, keys, at, func(cur *row, now time.Time) (bool, bool, []Event) {
-		if !at.IsZero() && watchWriteStale(ctx, now, cur.watchAt) {
-			cur.skipSave = true
-			return false, false, nil
-		}
-		reduceWatchAction(cur, progressWrite{kind: watchScrobble}, now, 0)
-		return true, true, []Event{{Kind: EventScrobble, UserID: userID, Key: cur.ws.Key, Duration: cur.ws.Duration,
-			Fraction: 1, Completed: true, At: now}}
-	})
+	return s.updateWatchAt(ctx, userID, keys, at, s.markChange(ctx, userID, progressWrite{kind: watchScrobble, at: at}))
 }
 
 // Unscrobble marks an item unwatched: view count and offset clear. The
 // user's rating and history log are kept (history is a log, not status).
 func (s *State) Unscrobble(ctx context.Context, userID int64, key core.RatingKey) error {
 	if s.pending != nil {
-		_, err := s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchUnscrobble, progress: progressWrite{at: s.now().UTC(), origin: originFrom(ctx)}})
+		_, err := s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchUnscrobble, progress: progressWrite{origin: originFrom(ctx)}})
 		return err
 	}
 	return s.UnscrobbleMany(ctx, userID, []core.RatingKey{key})
-}
-
-func (s *State) unscrobbleAt(ctx context.Context, userID int64, key core.RatingKey, at time.Time) error {
-	return s.unscrobbleManyAt(ctx, userID, []core.RatingKey{key}, at)
 }
 
 // UnscrobbleMany marks several items unwatched in one transaction (show or
@@ -1269,14 +1293,22 @@ func (s *State) UnscrobbleMany(ctx context.Context, userID int64, keys []core.Ra
 	return s.unscrobbleManyAt(ctx, userID, keys, time.Time{})
 }
 func (s *State) unscrobbleManyAt(ctx context.Context, userID int64, keys []core.RatingKey, at time.Time) error {
-	return s.updateAt(ctx, userID, keys, at, func(cur *row, now time.Time) (bool, bool, []Event) {
-		if !at.IsZero() && watchWriteStale(ctx, now, cur.watchAt) {
+	return s.updateWatchAt(ctx, userID, keys, at, s.markChange(ctx, userID, progressWrite{kind: watchUnscrobble, at: at}))
+}
+
+func (s *State) markChange(ctx context.Context, userID int64, w progressWrite) rowChange {
+	return func(cur *row, now time.Time) (bool, bool, []Event) {
+		if !w.at.IsZero() && watchWriteStale(ctx, now, cur.watchAt) {
 			cur.skipSave = true
 			return false, false, nil
 		}
-		reduceWatchAction(cur, progressWrite{kind: watchUnscrobble}, now, 0)
+		reduceWatchAction(cur, w, now, 0)
+		if w.kind == watchScrobble {
+			return true, true, []Event{{Kind: EventScrobble, UserID: userID, Key: cur.ws.Key, Duration: cur.ws.Duration,
+				Fraction: 1, Completed: true, At: now}}
+		}
 		return false, false, []Event{{Kind: EventUnscrobble, UserID: userID, Key: cur.ws.Key, At: now}}
-	})
+	}
 }
 
 // Rate sets the user's rating (0-10; 0 clears it).

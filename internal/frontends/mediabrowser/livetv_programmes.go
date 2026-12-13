@@ -19,6 +19,7 @@ import (
 const (
 	mediaBrowserGuideHorizon  = 14 * 24 * time.Hour
 	mediaBrowserGuideHistory  = 24 * time.Hour
+	mediaBrowserGuideSpan     = mediaBrowserGuideHistory + mediaBrowserGuideHorizon
 	mediaBrowserGuidePageSize = 1000
 )
 
@@ -202,7 +203,7 @@ func guideQuery(r *http.Request, query *programmeQuery, now time.Time) (frontend
 	}
 
 	from, until := guideScanRange(f, now)
-	if until.Sub(from) > mediaBrowserGuideHorizon+mediaBrowserGuideHistory+time.Millisecond {
+	if until.Sub(from) > mediaBrowserGuideSpan+time.Millisecond {
 		return frontend.LiveGuidePageQuery{}, frontend.ErrLiveGuideQuery
 	}
 	return frontend.LiveGuidePageQuery{
@@ -235,15 +236,19 @@ func guideScanRange(f frontend.LiveGuideFilter, now time.Time) (time.Time, time.
 	}
 	until = earlierBound(until, maxEnd)
 	if from.IsZero() {
-		from = now.Add(-time.Millisecond)
-		if !until.IsZero() && !until.After(now) {
-			from = minTime(history, until.Add(-mediaBrowserGuideHistory))
-		} else if f.IsAiring != nil && !*f.IsAiring {
+		switch {
+		case !until.IsZero() && until.Before(history):
+			from = until.Add(-mediaBrowserGuideHistory)
+		case !until.IsZero():
+			from, until = history, minTime(until, horizon)
+		case f.IsAiring != nil && !*f.IsAiring:
 			from = history
+		default:
+			from = now.Add(-time.Millisecond)
 		}
 	}
 	if until.IsZero() {
-		until = horizon
+		until = minTime(horizon, from.Add(mediaBrowserGuideSpan))
 		if !from.Before(until) {
 			// Explicit dates may target provider data beyond the default range.
 			until = from.Add(mediaBrowserGuideHistory)

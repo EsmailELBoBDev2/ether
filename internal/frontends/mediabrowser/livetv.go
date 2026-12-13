@@ -72,8 +72,8 @@ func (i *instance) liveTVGuideInfo(w http.ResponseWriter, r *http.Request) {
 	start := i.currentTime()
 	_, end := guideCoverage(start)
 	jsonReply(w, map[string]any{
-		"StartDate": start.Format("2006-01-02T15:04:05.0000000Z"),
-		"EndDate":   end.Format("2006-01-02T15:04:05.0000000Z"),
+		"StartDate": wireTime(start),
+		"EndDate":   wireTime(end),
 	})
 }
 

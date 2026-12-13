@@ -2667,7 +2667,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		return dec
 	})
 	if existing, ok := s.plexHLSSession(p.sessionID); ok && existing != nil {
-		if entry.started && !entry.requested.restartEncoder && entry.offset == p.offset {
+		if entry.started && !entry.requested.restartEncoder && entry.offset == p.offset && !frontend.OutputStopped(existing) {
 			dec = liveSessionDecision(existing, dec)
 			s.rebindSessionTranscode(entry)
 			s.notePlexEncoder(p.sessionID, frontend.StreamHLS, dec, p.offset)

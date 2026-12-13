@@ -522,6 +522,8 @@ func (a sessionActivitySnapshot) canExpire(now time.Time) bool {
 	return !a.busy && now.UnixNano() >= a.pauseDeadline
 }
 
+func (s *Session) PlaybackStopped() bool { return s.stoppedAt.Load() != 0 }
+
 var _ core.SessionActivity = (*Session)(nil)
 
 func (s *Session) PlaybackState(state string) {

@@ -98,13 +98,8 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 
 	var live []any
 	includeMedia := !hints || queryBool(r, "IncludeMedia", true)
-	if includeMedia && unscopedLibraryRequest(r) && (q.Favorite == nil || !*q.Favorite) {
-		var err error
-		parent := firstLibraryParent(r)
-		live, err = i.liveSearchItems(r, v, token, term, parent == "")
-		if err != nil {
-			return page, err
-		}
+	if includeMedia {
+		live = i.liveSearchItems(r, v, token, term, planLiveSearch(r, q))
 	}
 	if !includeMedia || liveSearchTypesOnly(r) {
 		page.live = paging.Slice(live, start, end-start)
@@ -114,8 +109,10 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 	}
 
 	q.Filter.Query = ""
+	box := searchesBoxSets(r, q)
+	titlesWithBoxSets := box && searchesTitlesWithBoxSets(r, q)
 	read := func(query frontend.ItemQuery, request *http.Request) (frontend.SearchPage, error) {
-		result, err := i.searchPage(request, v, term, query)
+		result, err := i.searchPage(request, v, term, query, box, titlesWithBoxSets)
 		if errors.Is(err, frontend.ErrNotFound) {
 			return frontend.SearchPage{}, nil
 		}
@@ -150,7 +147,11 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 	titleStart, titleEnd := titlePosition(start), titlePosition(end)
 	titleQuery := q
 	titleQuery.Offset, titleQuery.Limit = titleStart, titleEnd-titleStart
-	if titleQuery.Limit == 0 || titleQuery.Offset >= searchTitleWindow {
+	titleWindow := searchTitleWindow
+	if box && !titlesWithBoxSets {
+		titleWindow = maxPageOffset + maxPageSize
+	}
+	if titleQuery.Limit == 0 || titleQuery.Offset >= titleWindow {
 		// The service needs a positive limit to tell us the source count.
 		titleQuery.Offset, titleQuery.Limit = 0, 1
 	}
@@ -160,7 +161,7 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 	}
 	page.live = paging.Slice(live, start, end-start)
 	page.people = peopleInSearchRange(people, personStart, start, end)
-	if titleStart < searchTitleWindow {
+	if titleStart < titleWindow {
 		page.titles = result.Page.Items[:min(len(result.Page.Items), titleEnd-titleStart)]
 	}
 	page.exact = min(len(page.titles), max(0, exact-titleStart))

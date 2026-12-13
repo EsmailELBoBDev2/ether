@@ -87,8 +87,16 @@ func TestDVRRecorderWritesSessionSegments(t *testing.T) {
 		if u.ID != owner.ID || caps.Product != "Ether DVR" || !strings.HasPrefix(client, "ether-dvr-") {
 			t.Errorf("tune for %+v with %+v", u, caps)
 		}
-		ss := &session{info: SessionInfo{ID: "dvr-fixture", UserID: owner.ID, Channel: Channel{ID: channel}}, user: *owner, ready: true}
-		ownedRelayFixture(t, s, ss, &growingLiveRelay{}, core.Decision{Container: "mpegts"}, relaySegment)
+		ss := &session{info: SessionInfo{ID: "dvr-fixture", UserID: owner.ID, Channel: Channel{ID: channel}}, user: *owner, ready: true, ctx: t.Context()}
+		dec := core.Decision{Container: "mpegts"}
+		producer := s.newRelayProducer(ss, core.MediaInfo{}, core.ClientCaps{}, dec, relaySegment)
+		// The relay and the scheduled programme must use the same clock.
+		producer.tl.now = nowFn
+		if err := producer.adopt("relay-fixture", &growingLiveRelay{}, func() {}, core.MediaInfo{}, dec, relaySegment, true); err != nil {
+			t.Fatal(err)
+		}
+		ss.owned = s.runRelay(ss, producer)
+		t.Cleanup(ss.owned.close)
 		if err := s.awaitOwnedStart(ctx, ss); err != nil {
 			return SessionInfo{}, err
 		}

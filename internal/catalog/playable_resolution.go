@@ -49,7 +49,20 @@ func (c *Catalog) playableResolutionSQL(alias string, f core.Filter) (string, []
 }
 
 func (c *Catalog) playableResolutionKeys(tiers []int, f core.Filter) (string, []any) {
-	const evidence = "SELECT ev.rating_key FROM catalog_release_evidence ev WHERE ev.policy=? AND ev.height>0 AND ev.verified_until>?"
+	if libraryID, ok := parseLocalLibrarySource(localLibrarySource(f)); ok {
+		return localPlayableResolutionKeys(f.Type, tiers, libraryID)
+	}
+	from, key := " FROM catalog_release_evidence ev", "ev.rating_key"
+	switch f.Type {
+	case core.TypeShow:
+		key = "e.show_key"
+		from += " JOIN catalog_titles e ON e.key=ev.rating_key AND e.type='episode' AND e.adult=0"
+	case core.TypeSeason:
+		key = "s.key"
+		from += " JOIN catalog_titles e ON e.key=ev.rating_key AND e.type='episode' AND e.adult=0" +
+			" JOIN catalog_titles s ON s.show_key=e.show_key AND s.season=e.season AND s.type='season'"
+	}
+	evidence := "SELECT " + key + from + " WHERE ev.policy=? AND ev.height>0 AND ev.verified_until>?"
 	policy, now := c.evidencePolicy(), c.now().Unix()
 	if len(tiers) == 0 {
 		return evidence, []any{policy, now}
@@ -73,4 +86,35 @@ func (c *Catalog) playableResolutionKeys(tiers []int, f core.Filter) (string, []
 		return "SELECT NULL WHERE 1=0", nil
 	}
 	return strings.Join(queries, " UNION ALL "), args
+}
+
+// The local library already defines the access scope. Read only eligible files
+// with a recorded tier and map their stored episode coordinates to title keys.
+func localPlayableResolutionKeys(typ core.MediaType, tiers []int, libraryID int64) (string, []any) {
+	columns, join, matchKind := "lf.title_key", "", "movie"
+	switch typ {
+	case core.TypeEpisode, core.TypeSeason:
+		columns, matchKind = "child.key", "episode"
+		join = " JOIN local_file_episodes ep ON ep.file_id=lf.id" +
+			" JOIN catalog_titles child ON child.show_key=lf.title_key AND child.season=ep.season"
+		if typ == core.TypeEpisode {
+			join += " AND child.type='episode' AND child.episode=ep.episode"
+		} else {
+			join += " AND child.type='season'"
+		}
+	case core.TypeShow:
+		matchKind = "episode"
+	}
+	keys := "SELECT " + columns + " FROM local_files lf JOIN local_roots lr ON lr.id=lf.root_id" + join +
+		" WHERE lr.library_id=? AND lr.online<>0 AND lf.match_state='matched' AND lf.title_key<>0" +
+		" AND lf.video_resolution>0 AND lf.missing_since=0 AND lf.unreadable=0 AND lf.extra_type=''" +
+		" AND lf.match_kind=? AND (lf.size>0 OR lf.kind=5) AND lf.kind IN (1,5,6)"
+	args := []any{libraryID, matchKind}
+	if len(tiers) > 0 {
+		keys += " AND lf.video_resolution IN (" + placeholders(len(tiers)) + ")"
+		for _, tier := range tiers {
+			args = append(args, tier)
+		}
+	}
+	return keys, args
 }

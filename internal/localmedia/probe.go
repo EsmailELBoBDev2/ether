@@ -55,6 +55,26 @@ func NewProbe(info core.MediaInfo) Probe {
 	return p
 }
 
+// probeResolution records the first video stream's nominal tier.
+func probeResolution(raw string) int {
+	p, ok := ParseProbe(raw)
+	if !ok {
+		return 0
+	}
+	v := p.Info.Video()
+	if v == nil {
+		return 0
+	}
+	switch {
+	case v.Width >= 7680 || v.Height >= 4320:
+		return 4320
+	case v.Width == 2048 && v.Height == 858, v.Width == 2560 && v.Height == 1376:
+		return 1440
+	default:
+		return core.ResolutionTier(v.Width, v.Height)
+	}
+}
+
 // Marshal renders the probe for SetProbe.
 func (p Probe) Marshal() (json.RawMessage, error) { return json.Marshal(p) }
 
@@ -358,8 +378,8 @@ func (s *Service) persistProbe(ctx context.Context, f File, raw json.RawMessage)
 		}
 		set = "probe_failed=1"
 	} else {
-		set = "probe=?, probe_failed=0, personal_runtime=?"
-		args = append(args, string(raw), int64(probeDuration(string(raw))))
+		set = "probe=?, probe_failed=0, personal_runtime=?, video_resolution=?"
+		args = append(args, string(raw), int64(probeDuration(string(raw))), probeResolution(string(raw)))
 	}
 	args = append(args, s.now().Unix(), f.Probe, b2i(f.probeFailed))
 	args = append(args, probeVersionArgs(f)...)

@@ -661,7 +661,7 @@ func (s *Server) parseBrowse(ctx context.Context, sec Section, t frontend.MediaT
 	br := browseRequest{}
 	defaultScope := typeFromParam(q.Get("sourceType"))
 	var filters []browseFilter
-	var scoped = make(map[frontend.MediaType][]browseFilter)
+	scoped := make(map[frontend.MediaType][]browseFilter)
 	var scopeOrder []frontend.MediaType
 	var group *frontend.FilterGroup
 	if len(raw) > 0 && (q.Has("push") || q.Has("or") || q.Has("pop") || q.Has("and")) {
@@ -673,8 +673,12 @@ func (s *Server) parseBrowse(ctx context.Context, sec Section, t frontend.MediaT
 			}
 			if rule.Type == "composite" {
 				g := &frontend.FilterGroup{Operator: rule.Operator}
-				for i := range rule.Rule {
-					if child := convert(&rule.Rule[i]); child != nil {
+				children := rule.Rule
+				if rule.Operator == "and" {
+					children = mergeBrowseDecadeRules(children, defaultScope)
+				}
+				for i := range children {
+					if child := convert(&children[i]); child != nil {
 						g.Children = append(g.Children, *child)
 					}
 				}
@@ -761,6 +765,24 @@ func browseFieldScope(key string, fallback frontend.MediaType) (frontend.MediaTy
 	default:
 		return "", field
 	}
+}
+
+func mergeBrowseDecadeRules(rules []queryRule, defaultScope frontend.MediaType) []queryRule {
+	out := make([]queryRule, 0, len(rules))
+	decades := make(map[frontend.MediaType]int)
+	for _, rule := range rules {
+		scope, field := browseFieldScope(rule.Field, defaultScope)
+		if field == "decade" && rule.Value != nil && (rule.Operator == "=" || rule.Operator == "==") {
+			if i, ok := decades[scope]; ok {
+				value := *out[i].Value + "," + *rule.Value
+				out[i].Value = &value
+				continue
+			}
+			decades[scope] = len(out)
+		}
+		out = append(out, rule)
+	}
+	return out
 }
 
 func andBrowseGroup(a, b *frontend.FilterGroup) *frontend.FilterGroup {
@@ -1114,8 +1136,26 @@ func (s *Server) parseBrowseFilters(ctx context.Context, t frontend.MediaType, u
 		}
 	}
 	if len(decadeYears) > 0 {
-		decades := frontend.Filter{Type: t, Years: decadeYears}
-		f.Group = andBrowseGroup(f.Group, &frontend.FilterGroup{Filter: &decades})
+		if len(f.Years) == 0 {
+			f.Years = decadeYears
+		} else {
+			allowed := make(map[int]bool, len(decadeYears))
+			for _, year := range decadeYears {
+				allowed[year] = true
+			}
+			years := f.Years[:0]
+			for _, year := range f.Years {
+				if allowed[year] {
+					years = append(years, year)
+				}
+			}
+			f.Years = years
+			br.none = br.none || len(years) == 0
+		}
+	}
+	if len(f.Years) == 1 && f.YearFrom == 0 && f.YearTo == 0 {
+		f.YearFrom, f.YearTo = f.Years[0], f.Years[0]
+		f.Years = nil
 	}
 	return f
 }
@@ -1671,24 +1711,22 @@ func (s *Server) sectionBrowseRequest(ctx context.Context, sec Section, t fronte
 	var title string
 	switch sub {
 	case "unwatched":
-		br.q.Sort, br.q.Desc = frontend.SortTitle, false
-		br.q.SecondarySorts = nil
+		br.q = frontend.BrowseQuery{Filter: br.q.Filter, Sort: frontend.SortTitle, Desc: false}
 		br.sortLastViewed = false
 		want := true
 		br.unwatched = &want
 		title = "Unplayed"
 	case "newest":
-		br.q.Sort, br.q.Desc = frontend.SortReleased, true
-		br.q.SecondarySorts = nil
+		br.q = frontend.BrowseQuery{Filter: br.q.Filter, Sort: frontend.SortReleased, Desc: true}
 		br.sortLastViewed = false
 		title = "Recently Released"
 	case "recentlyViewedShows":
+		br.q = frontend.BrowseQuery{Filter: br.q.Filter}
 		br.sortLastViewed = true
 		br.lastViewedDesc = true
 		br.lastViewedAfter = 1
 	case "recentlyAdded":
-		br.q.Sort, br.q.Desc = frontend.SortAdded, true
-		br.q.SecondarySorts = nil
+		br.q = frontend.BrowseQuery{Filter: br.q.Filter, Sort: frontend.SortAdded, Desc: true}
 		br.sortLastViewed = false
 		br.q.Filter.KnownAddedDate = true
 		title = "Recently Added"
@@ -1715,7 +1753,34 @@ func (s *Server) sectionBrowseScope(ctx context.Context, sec Section, u *fronten
 	if err != nil {
 		return f, false
 	}
+	if len(out.CatalogueSources) == 1 && frontend.IsLocalCatalogueSource(out.CatalogueSources[0]) {
+		out.Group = scopeResolutionGroup(out.Group, out.CatalogueSources)
+	}
 	return out, scoped
+}
+
+// Group leaves carry the local source so the version predicate is evaluated
+// inside the same library even when it addresses another hierarchy level.
+func scopeResolutionGroup(group *frontend.FilterGroup, sources []string) *frontend.FilterGroup {
+	if group == nil {
+		return nil
+	}
+	g := *group
+	if g.Filter != nil {
+		f := *g.Filter
+		if len(f.PlayableResolutions) > 0 || len(f.ExcludePlayableResolutions) > 0 {
+			f.CatalogueSources = sources
+		}
+		f.Group = scopeResolutionGroup(f.Group, sources)
+		g.Filter = &f
+	}
+	if len(g.Children) > 0 {
+		g.Children = append([]frontend.FilterGroup(nil), g.Children...)
+		for i := range g.Children {
+			g.Children[i] = *scopeResolutionGroup(&g.Children[i], sources)
+		}
+	}
+	return &g
 }
 
 func (s *Server) sectionHasLibraryScope(ctx context.Context, sec Section, u *frontend.User) bool {

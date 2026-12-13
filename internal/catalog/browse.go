@@ -1068,7 +1068,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		args = append(args, a...)
 	}
 	switch {
-	case f.Type == core.TypeMovie || f.Type == core.TypeShow || (membershipOnly && owned && child):
+	case f.Type == core.TypeMovie || f.Type == core.TypeShow || (membershipOnly && child):
 		conds = append(conds, "t.type=?")
 		args = append(args, string(f.Type))
 	case f.Type == "":
@@ -1663,9 +1663,7 @@ func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) 
 	f = c.viewerPaging(ctx, f)
 	if facet == "firstCharacter" {
 		f.FirstCharacter = ""
-		if !core.TallyOnlyFacetReads(ctx) && (f.Type == core.TypeSeason || f.Type == core.TypeEpisode) {
-			return c.storedChildJump(ctx, f)
-		}
+
 	}
 	if core.TallyOnlyFacetReads(ctx) {
 		if facet != "firstCharacter" {
@@ -1746,11 +1744,12 @@ func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) 
 	return slices.Clone(vals), err
 }
 
-// storedChildJump uses the same child membership predicate as a stored
-// episode or season page, and returns only the fixed set of name buckets.
-func (c *Catalog) storedChildJump(ctx context.Context, f core.Filter) ([]core.FacetValue, error) {
+// storedChildJumpSQL uses the same SQL membership as stored child browse.
+func (c *Catalog) storedChildJumpSQL(f core.Filter) (string, []any, error) {
 	alias := "e"
-	where, args, err := "", []any(nil), error(nil)
+	var where string
+	var args []any
+	var err error
 	if f.Type == core.TypeSeason {
 		alias = "s"
 		where, args, err = c.storedSeasonsWhere(f, false)
@@ -1758,31 +1757,21 @@ func (c *Catalog) storedChildJump(ctx context.Context, f core.Filter) ([]core.Fa
 		where, args, err = c.storedEpisodesProbeWhere(f)
 	}
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	from := " FROM catalog_titles " + alias
 	if f.Type == core.TypeSeason {
 		from += " JOIN catalog_titles t ON t.key=s.show_key"
 	}
+	return "SELECT " + c.firstCharacterBucket(alias) + ",COUNT(*)" + from + " WHERE " + where + " GROUP BY 1 ORDER BY 1", args, nil
+}
+
+func (c *Catalog) firstCharacterBucket(alias string) string {
 	bucket := jumpBucketSQL(alias + ".")
 	if store.DialectOf(c.db) == store.Postgres {
 		bucket = "(" + bucket + `) COLLATE "C"`
 	}
-	rows, err := c.db.QueryContext(ctx, "SELECT "+bucket+",COUNT(*)"+from+" WHERE "+where+" GROUP BY 1 ORDER BY 1", args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var values []core.FacetValue
-	for rows.Next() {
-		var value core.FacetValue
-		if err := rows.Scan(&value.Key, &value.Count); err != nil {
-			return nil, err
-		}
-		value.Title = value.Key
-		values = append(values, value)
-	}
-	return values, rows.Err()
+	return bucket
 }
 
 func (c *Catalog) facetCacheKey(f core.Filter, facet string) string {
@@ -1834,11 +1823,7 @@ func (c *Catalog) facetCountSQL(facet, base string) (string, error) {
 		// Titles per contentrating.Level ("0" is unrated), mildest first.
 		q = `SELECT CAST(t.content_rating_rank AS TEXT), COUNT(*) FROM catalog_titles t WHERE ` + base + ` GROUP BY t.content_rating_rank ORDER BY t.content_rating_rank ASC`
 	case "firstCharacter":
-		bucket := `CASE WHEN t.sort_title < 'a' THEN '#' WHEN t.sort_title >= 'a' AND t.sort_title < '{' THEN UPPER(SUBSTR(t.sort_title, 1, 1)) ELSE '~' END`
-		if store.DialectOf(c.db) == store.Postgres {
-			bucket = "(" + bucket + `) COLLATE "C"`
-		}
-		q = `SELECT ` + bucket + `, COUNT(*) FROM catalog_titles t WHERE ` + base + ` GROUP BY 1 ORDER BY 1 ASC`
+		q = `SELECT ` + c.firstCharacterBucket("t") + `, COUNT(*) FROM catalog_titles t WHERE ` + base + ` GROUP BY 1 ORDER BY 1 ASC`
 	default:
 		return "", fmt.Errorf("catalog: unknown facet %q", facet)
 	}
@@ -1854,22 +1839,31 @@ func (c *Catalog) countFacet(ctx context.Context, f core.Filter, facet string) (
 	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()
 	fkey := c.facetCacheKey(f, facet)
-	base, args, err := c.browseWhere(f)
-	if err != nil {
-		return nil, err
-	}
-	// The jump bar and the filter lists from their tallies: a few rows per
-	// value, not every title.
-	tallied, ok, err := c.facetFromTally(ctx, f, facet, base, args)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		tallied = nil
-	}
-	q, err := c.facetCountSQL(facet, base)
-	if err != nil {
-		return nil, err
+	var q string
+	var args []any
+	var tallied []core.FacetValue
+	if facet == "firstCharacter" && (f.Type == core.TypeSeason || f.Type == core.TypeEpisode) {
+		var err error
+		q, args, err = c.storedChildJumpSQL(f)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		base, values, err := c.browseWhere(f)
+		if err != nil {
+			return nil, err
+		}
+		args = values
+		// Use maintained bucket counts when the selection is tallied.
+		if values, ok, err := c.facetFromTally(ctx, f, facet, base, args); err != nil {
+			return nil, err
+		} else if ok {
+			tallied = values
+		}
+		q, err = c.facetCountSQL(facet, base)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var out []core.FacetValue
 	next := func() (core.FacetValue, bool, error) {

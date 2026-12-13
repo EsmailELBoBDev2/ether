@@ -117,24 +117,27 @@ func (a *App) syncArrDownloadClient(ctx context.Context, row config.ArrIntegrati
 		return nil
 	}
 	enabled := row.HandlesDownloads() && !row.Disabled && !removing
-	var target, current, etherURL, folderPath, folderState string
+	var target, current, etherURL, folderPath, folderState, lastError string
 	var lastAttempt int64
 	var ids [2]int
-	err := a.db.QueryRowContext(ctx, `SELECT target,registration_fingerprint,registration_at,torrent_client,usenet_client,setup_address,setup_path,folder_state FROM arr_download_connections WHERE connection_id=?`, row.ID).Scan(&target, &current, &lastAttempt, &ids[0], &ids[1], &etherURL, &folderPath, &folderState)
+	err := a.db.QueryRowContext(ctx, `SELECT target,registration_fingerprint,registration_at,torrent_client,usenet_client,setup_address,setup_path,folder_state,registration_error FROM arr_download_connections WHERE connection_id=?`, row.ID).Scan(&target, &current, &lastAttempt, &ids[0], &ids[1], &etherURL, &folderPath, &folderState, &lastError)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if !enabled && target == "" {
+	if !enabled && errors.Is(err, sql.ErrNoRows) && (!removing || !row.HandlesDownloads()) {
 		return nil
+	}
+	addresses := a.arrDownloadAddresses(row)
+	fingerprint := arrRegistrationFingerprint(row, addresses, enabled, useUsenet)
+	if !removing && current == fingerprint && lastAttempt != 0 {
+		cleanedUp := !enabled && target == "" && ids == [2]int{} && lastError == ""
+		if cleanedUp || time.Since(time.Unix(lastAttempt, 0)) < 5*time.Minute {
+			return nil
+		}
 	}
 	secret, err := a.arrDownloads.Secret(ctx, row.ID)
 	if err != nil {
 		return err
-	}
-	addresses := a.arrDownloadAddresses(row)
-	fingerprint := arrRegistrationFingerprint(row, addresses, enabled, useUsenet)
-	if !removing && current == fingerprint && time.Since(time.Unix(lastAttempt, 0)) < 5*time.Minute {
-		return nil
 	}
 
 	if enabled {
@@ -152,14 +155,12 @@ func (a *App) syncArrDownloadClient(ctx context.Context, row config.ArrIntegrati
 			}
 			etherURL, err = verifyArrDownloadAddress(ctx, row, secret, addresses, useUsenet && folderState == "visible", ids[:]...)
 		}
-	} else {
-		// If a move failed before it reached the new Arr, remove clients from
-		// the last Arr we wrote to. Never send a new server's key to the old URL.
-		if target != "" && target != row.URL {
-			return errors.New("Use the previous Arr address and API key to remove its download clients")
-		}
 	}
 	if err == nil && (!enabled || folderState == "visible") {
+		retired, retiredErr := a.retiredArrDownloadClients(ctx, row)
+		if retiredErr != nil {
+			return retiredErr
+		}
 		row.DownloadClient.EtherURL = etherURL
 		// Record the destination before talking to the Arr. A lost create
 		// response can then be reconciled even when the switch was turned off.
@@ -167,7 +168,7 @@ func (a *App) syncArrDownloadClient(ctx context.Context, row config.ArrIntegrati
 		if _, writeErr := a.db.ExecContext(ctx, `UPDATE arr_download_connections SET target=? WHERE connection_id=?`, target, row.ID); writeErr != nil {
 			return writeErr
 		}
-		err = collections.SyncArrDownloadClients(ctx, row, arrDownloadDefinitions(row, secret), &ids, enabled, useUsenet)
+		err = collections.SyncArrDownloadClients(ctx, row, arrDownloadDefinitions(row, secret), &ids, enabled, useUsenet, retired)
 		if err == nil && !enabled {
 			target, etherURL, folderPath, folderState = "", "", "", ""
 		}
@@ -182,6 +183,40 @@ func (a *App) syncArrDownloadClient(ctx context.Context, row config.ArrIntegrati
 	_, writeErr := a.db.ExecContext(storeCtx, `UPDATE arr_download_connections SET target=?,registered=?,registration_error=?,registration_at=?,registration_fingerprint=?,torrent_client=?,usenet_client=?,setup_address=?,setup_path=?,folder_state=? WHERE connection_id=?`,
 		target, store.BoolInt(err == nil && enabled && folderState == "visible"), message, time.Now().Unix(), fingerprint, ids[0], ids[1], etherURL, folderPath, folderState, row.ID)
 	return errors.Join(err, writeErr)
+}
+
+// Keep the registration records after removal. They prove which older clients
+// belong to this Ether, even when the old registration never recorded an ID.
+func (a *App) retiredArrDownloadClients(ctx context.Context, row config.ArrIntegration) ([]collections.ArrDownloadClient, error) {
+	active := map[string]bool{row.ID: true}
+	if a.cfg != nil {
+		for _, connection := range a.cfg.Read().ArrIntegrations {
+			active[connection.ID] = true
+		}
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT connection_id,secret,target,torrent_client,usenet_client FROM arr_download_connections`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var retired []collections.ArrDownloadClient
+	for rows.Next() {
+		var id, secret, target string
+		var torrentID, usenetID int
+		if err := rows.Scan(&id, &secret, &target, &torrentID, &usenetID); err != nil {
+			return nil, err
+		}
+		if active[id] {
+			continue
+		}
+		old := config.ArrIntegration{ID: id, Kind: row.Kind}
+		clients := arrDownloadDefinitions(old, secret)
+		if target == row.URL {
+			clients[0].ID, clients[1].ID = torrentID, usenetID
+		}
+		retired = append(retired, clients...)
+	}
+	return retired, rows.Err()
 }
 
 func arrRegistrationFingerprint(row config.ArrIntegration, addresses []string, enabled, useUsenet bool) string {

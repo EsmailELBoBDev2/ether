@@ -31,41 +31,40 @@ type ArrDownloadClient struct {
 	Fields                   []ArrDownloadField `json:"fields"`
 }
 
-// SyncArrDownloadClients identifies clients by their per-installation name
-// and implementation. A similarly named owner-created client is untouched.
-func SyncArrDownloadClients(ctx context.Context, row config.ArrIntegration, managed []ArrDownloadClient, ids *[2]int, enabled bool, useUsenet bool) error {
+// SyncArrDownloadClients reconciles clients whose route and saved ID or
+// per-connection name identify them as belonging to this Ether.
+func SyncArrDownloadClients(ctx context.Context, row config.ArrIntegration, managed []ArrDownloadClient, ids *[2]int, enabled bool, useUsenet bool, retired []ArrDownloadClient) error {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	const maxResponse = arrDownloadResponseLimit
 	endpoint := row.URL + "/api/v3/downloadclient"
 	existing, err := listArrDownloadClients(ctx, row)
 	if err != nil {
 		return err
 	}
 	var errs []error
+	for _, want := range retired {
+		errs = append(errs, removeArrDownloadClients(ctx, row, existing, want, want.ID))
+	}
 	for i, want := range managed {
-		want.ID, err = arrDownloadClientID(existing, want, ids[i])
-		if err != nil {
-			return err
-		}
-		ids[i] = want.ID
-		foundURL := endpoint + "/" + strconv.Itoa(want.ID)
 		if !enabled || want.Implementation == "Sabnzbd" && !useUsenet {
-			if want.ID != 0 {
-				_, err := arrRequest(ctx, row, http.MethodDelete, foundURL, nil, maxResponse)
-				errs = append(errs, err)
-				if err == nil {
-					ids[i] = 0
-				}
+			err := removeArrDownloadClients(ctx, row, existing, want, ids[i])
+			errs = append(errs, err)
+			if err == nil {
+				ids[i] = 0
 			}
 			continue
 		}
 
+		want.ID, err = arrDownloadClientID(existing, want, ids[i])
+		if err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		ids[i] = want.ID
 		method, target := http.MethodPost, endpoint
 		if want.ID != 0 {
-			method, target = http.MethodPut, foundURL
+			method, target = http.MethodPut, endpoint+"/"+strconv.Itoa(want.ID)
 		}
-		data, err := arrRequest(ctx, row, method, target, want, maxResponse)
+		data, err := arrRequest(ctx, row, method, target, want, arrDownloadResponseLimit)
 		if err == nil && want.ID == 0 {
 			var created ArrDownloadClient
 			if json.Unmarshal(data, &created) != nil || created.ID <= 0 {
@@ -75,6 +74,20 @@ func SyncArrDownloadClients(ctx context.Context, row config.ArrIntegration, mana
 			}
 		}
 		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func removeArrDownloadClients(ctx context.Context, row config.ArrIntegration, existing []ArrDownloadClient, want ArrDownloadClient, trackedID int) error {
+	var errs []error
+	for _, found := range existing {
+		if found.ID <= 0 || !ownsArrDownloadClient(found, want, trackedID) {
+			continue
+		}
+		endpoint := row.URL + "/api/v3/downloadclient/" + strconv.Itoa(found.ID)
+		if _, err := arrRequest(ctx, row, http.MethodDelete, endpoint, nil, arrDownloadResponseLimit); !ArrNotFound(err) {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -132,14 +145,9 @@ func ownsArrDownloadClient(found, want ArrDownloadClient, id int) bool {
 	if found.Implementation != want.Implementation {
 		return false
 	}
-	if found.Name == want.Name {
-		return true
-	}
-	if id <= 0 || found.ID != id {
-		return false
-	}
 	foundRoute := arrDownloadRoute(found)
-	return foundRoute != "" && foundRoute == arrDownloadRoute(want)
+	return foundRoute != "" && foundRoute == arrDownloadRoute(want) &&
+		(found.Name == want.Name || id > 0 && found.ID == id)
 }
 
 // Match the connection and protocol across changes to a reverse proxy's path.
@@ -149,8 +157,8 @@ func arrDownloadRoute(client ArrDownloadClient) string {
 			continue
 		}
 		base, _ := field.Value.(string)
-		if _, route, ok := strings.Cut(base, arrdownload.Prefix); ok {
-			return strings.TrimSuffix(route, "/")
+		if i := strings.LastIndex(base, arrdownload.Prefix); strings.HasPrefix(base, "/") && i >= 0 {
+			return strings.TrimSuffix(base[i+len(arrdownload.Prefix):], "/")
 		}
 	}
 	return ""

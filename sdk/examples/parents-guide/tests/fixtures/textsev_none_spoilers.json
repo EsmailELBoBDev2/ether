@@ -1,0 +1,49 @@
+{
+ "title": "Gentle Film",
+ "categories": [
+  {
+   "id": "sex",
+   "name": "Sex & Nudity",
+   "severity": "None",
+   "items": []
+  },
+  {
+   "id": "violence",
+   "name": "Violence & Gore",
+   "severity": "Mild",
+   "items": [
+    {
+     "text": "A cartoonish slap.",
+     "spoiler": false
+    }
+   ]
+  },
+  {
+   "id": "profanity",
+   "name": "Profanity",
+   "severity": "None",
+   "items": []
+  },
+  {
+   "id": "alcohol",
+   "name": "Alcohol, Drugs & Smoking",
+   "severity": "None",
+   "items": []
+  },
+  {
+   "id": "frightening",
+   "name": "Frightening & Intense Scenes",
+   "severity": "Moderate",
+   "items": [
+    {
+     "text": "The mother dies at the end.",
+     "spoiler": true
+    },
+    {
+     "text": "A storm scene is loud.",
+     "spoiler": false
+    }
+   ]
+  }
+ ]
+}

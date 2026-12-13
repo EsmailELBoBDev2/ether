@@ -4507,6 +4507,7 @@
   "m_0bb959fdfebef2": "Open Sources",
   "m_0bba27bf146b6f": "Login name (optional)",
   "m_0bbab1ec20a955": "Cancel this recording?",
+  "m_0bbbedb52d17c2": "Checking file details…",
   "m_0bbca3548749ba": "Duplicate fetches for a stalled article",
   "m_0bbd001c916956": "Through a proxy",
   "m_0bbd772188a642": "Plays were refused because the server already had as many streams running as it allows.",
@@ -4812,6 +4813,7 @@
   "m_0c9d3208c636e2": "Converting {progress}%",
   "m_0c9d5f389d1727": "Live events are turned off for this plugin.",
   "m_0c9defe6619930": "{minutes} min {seconds} s ago",
+  "m_0ca0b0ef893052": "Matching titles…",
   "m_0ca2bc3328a69a": "Leave blank and Ether draws one from the name.",
   "m_0ca372277d4d11": "Server status",
   "m_0ca481a755284a": "Repair missing pieces",
@@ -5397,6 +5399,7 @@
   "m_0e2db851204948": "Open the app on your device.",
   "m_0e2e9f0f89961c": "{app} › {screen}",
   "m_0e3028426a4fa1": "Not connected to plex.tv",
+  "m_0e30d9fe9b3249": "Matching titles · {done} / {total} folders",
   "m_0e312847e021be": "Open {name}",
   "m_0e313ead3c26d3": "This server is part of a cluster",
   "m_0e315ebf127b18": "Review",
@@ -9063,6 +9066,7 @@
   "m_178d316181b924": "Restarting…",
   "m_178ddeecd1dbde": "Past retention",
   "m_178e122c5c2799": "Titles the viewer's Home leads with stay off this page, so switching tabs always shows something new.",
+  "m_178e1484343e67": "Checking file details · {done} / {total}",
   "m_178e5f518f2efb": {
     "one": "{count} format change",
     "other": "{count} format changes"
@@ -9717,6 +9721,7 @@
     "other": "Hours"
   },
   "m_192d845e9124cc": "Library deleted",
+  "m_192eab9d574ce4": "Looking for files…",
   "m_192f472e46b9a3": "Added",
   "m_192fc740976832": "{rate} Mbps",
   "m_1930a13dae4a76": "Player identity",

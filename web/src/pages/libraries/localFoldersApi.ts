@@ -13,6 +13,11 @@ export interface LocalFolderRoot {
   dirTimesUnreliable?: boolean;
   lastScanStarted?: string;
   lastScanFinished?: string;
+  progress?: {
+    phase: "walking" | "matching" | "probing";
+    done: number;
+    total: number;
+  } | null;
   fileCount: number;
   needsLookCount: number;
   unreadableCount: number;

@@ -63,7 +63,7 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 	}
 	onlyPeople, _ := personTypesOnly(q)
 	explicitPeople := personsEndpoint || slices.Contains(q.UnservedTypes, "person")
-	implicitPeople := len(q.Types) == 0 && len(q.UnservedTypes) == 0
+	implicitPeople := hints && len(q.Types) == 0 && len(q.UnservedTypes) == 0
 	wantPeople := (explicitPeople || implicitPeople) && !personExcluded(q) &&
 		(q.Favorite == nil || !*q.Favorite) && (!hints || queryBool(r, "IncludePeople", true))
 	var people []frontend.PersonDetail

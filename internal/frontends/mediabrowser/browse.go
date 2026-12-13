@@ -1581,9 +1581,39 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 	var page frontend.Page
 	if search := q.Filter.Query; search != "" && !q.FilterByProviderIDs && !hasEmptyArtistFilter(r) {
 		only, _ := personTypesOnly(q)
-		if only || facetView(r) != "invalid" {
+		view := facetView(r)
+		if only || view != "invalid" {
 			r = withBrowseMemo(r)
 			r = r.WithContext(frontend.WithSearchMemo(i.host.Experience.NoProviderWait(r.Context())))
+			if view != "" && q.Recursive && len(q.UnservedTypes) == 0 &&
+				(slices.Contains(q.Types, frontend.TypeEpisode) || slices.Contains(q.Types, frontend.TypeSeason)) {
+				// A recursive search explicitly asking for children lists the
+				// stored episodes and seasons in this view. The indexed browse
+				// applies view membership and availability before paging them.
+				indexed := q
+				indexed.IndexedOnly = true
+				indexed.NoTotal = q.Limit > 0 && !queryBool(r, "EnableTotalRecordCount", true)
+				if q.Limit == 0 {
+					indexed.Offset, indexed.Limit = 0, 1
+				}
+				page, err = i.host.Experience.LibraryItems(r.Context(), v, device(r), view, indexed)
+				switch {
+				case err == nil:
+					if q.Limit == 0 {
+						page.Items = nil
+					}
+					i.page(w, r, v, page, q.Offset)
+					return
+				case errors.Is(err, frontend.ErrNotAvailable):
+					// Unsupported indexed filters can still use ranked search.
+				case errors.Is(err, frontend.ErrNotFound):
+					i.replyItems(w, r, i.queryResult([]any{}, 0, q.Offset))
+					return
+				default:
+					http.Error(w, "Unavailable", 503)
+					return
+				}
+			}
 			i.writeSearchSequence(w, r, v, token, search, q, false, false)
 			return
 		}

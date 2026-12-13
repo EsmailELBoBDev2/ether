@@ -328,6 +328,9 @@ func (a scanSinkAdapter) RootStatus(st scan.RootStatus) error {
 	epoch, err := a.r.svc.applyRootStatus(rs.ctx, rs.binding, scanStatusToLocal(st), firstOnline, rs.epoch)
 	if err == nil && firstOnline {
 		rs.epoch = epoch
+		if rs.binding.nodeID == "" {
+			rs.binding.nodeID = a.r.svc.nodeID
+		}
 		observed := rs.binding
 		observed.Network = st.Network
 		a.r.ensureObserver(life, st.RootID, observed)

@@ -115,13 +115,13 @@ func (s *Service) eligibleReleaseIDs(ctx context.Context, id TitleIdentity, seas
 		SELECT f.id FROM matches m
 		JOIN local_files f ON f.id=m.id
 		JOIN local_roots r ON r.id=f.root_id
-		WHERE r.online<>0 AND f.match_state='matched' AND f.missing_since=0 AND f.unreadable=0 AND (f.size>0 OR f.kind=?)
+		WHERE r.online<>0 AND (r.node_id='' OR r.node_id=? OR ?='') AND f.match_state='matched' AND f.missing_since=0 AND f.unreadable=0 AND (f.size>0 OR f.kind=?)
 		AND f.kind IN (?, ?, ?) AND f.extra_type='' AND f.match_kind=?`
 	matchKind := "movie"
 	if season >= 0 {
 		matchKind = "episode"
 	}
-	args = append(args, int(KindDisc), int(KindVideo), int(KindDisc), int(KindStrm), matchKind)
+	args = append(args, s.nodeID, s.nodeID, int(KindDisc), int(KindVideo), int(KindDisc), int(KindStrm), matchKind)
 	if season >= 0 {
 		q += ` AND EXISTS (SELECT 1 FROM local_file_episodes e WHERE e.file_id=f.id AND e.season=? AND e.episode=?)`
 		args = append(args, season, episode)
@@ -137,8 +137,8 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 	if !ok {
 		return nil, nil
 	}
-	const fields = `SELECT f.id, f.relpath, f.size, f.mtime, f.match_kind, f.season, f.edition, f.probe, f.kind, `
-	const files = ` FROM eligible e JOIN local_files f ON f.id=e.id`
+	const fields = `SELECT f.id, f.relpath, f.size, f.mtime, f.match_kind, f.season, f.edition, f.probe, f.kind, r.library_id, r.path, r.device_id, f.disk_relpath, f.key_volume, f.key_index, `
+	const files = ` FROM eligible e JOIN local_files f ON f.id=e.id JOIN local_roots r ON r.id=f.root_id`
 	q := cte + fields + `-1, 0` + files + ` ORDER BY f.size DESC, f.id`
 	if season >= 0 {
 		q = cte + fields + `COALESCE(ep.season, -1), COALESCE(ep.episode, 0)` + files + `
@@ -150,7 +150,14 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
+	type physicalRelease struct {
+		library, volume, index, size, mtime int64
+		device, path, parts                 string
+		kind                                int
+	}
 	type hit struct {
+		physical           physicalRelease
+		rootPath           string
 		fileID, size, mt   int64
 		rel, kind, edition string
 		season             int
@@ -164,11 +171,22 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 		var rel, kind, edition string
 		var fSeason, fileKind, epSeason, epNum int
 		var probe *string
-		if err := rows.Scan(&fileID, &rel, &size, &mt, &kind, &fSeason, &edition, &probe, &fileKind, &epSeason, &epNum); err != nil {
+		var physical physicalRelease
+		var rootPath, diskRel string
+		if err := rows.Scan(&fileID, &rel, &size, &mt, &kind, &fSeason, &edition, &probe, &fileKind, &physical.library, &rootPath, &physical.device, &diskRel,
+			&physical.volume, &physical.index, &epSeason, &epNum); err != nil {
 			return nil, err
 		}
 		if len(hits) == 0 || hits[len(hits)-1].fileID != fileID {
+			physical.size, physical.mtime, physical.kind = size, mt, fileKind
+			if physical.index == 0 {
+				if diskRel == "" {
+					diskRel = rel
+				}
+				physical.path = filepath.Join(rootPath, filepath.FromSlash(diskRel))
+			}
 			hits = append(hits, hit{
+				physical: physical, rootPath: rootPath,
 				fileID: fileID, size: size, mt: mt,
 				rel: rel, kind: kind, edition: edition, season: fSeason,
 				strm: Kind(fileKind) == KindStrm,
@@ -186,6 +204,7 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 	}
 	_ = rows.Close()
 	var out []core.Release
+	seen := make(map[physicalRelease]bool, len(hits))
 	for _, h := range hits {
 		name := path.Base(h.rel)
 		info := releaseparse.Parse(name)
@@ -205,10 +224,21 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 			}
 		}
 		if parts, perr := s.PartsOf(ctx, h.fileID); perr == nil && len(parts) > 1 {
+			// Each stack can contain distinct copies even when its first part
+			// is a hard link. Compare the ordered paths of all its parts.
+			var paths []string
+			for _, part := range parts {
+				paths = append(paths, filepath.Join(h.rootPath, filepath.FromSlash(part)))
+			}
+			h.physical.parts = strings.Join(paths, "\x00")
 			if total, terr := s.partsTotalSize(ctx, h.fileID, parts); terr == nil && total > size {
 				size = total
 			}
 		}
+		if seen[h.physical] {
+			continue
+		}
+		seen[h.physical] = true
 		category := 2000
 		if h.kind == "episode" {
 			category = 5000

@@ -242,7 +242,9 @@ func (e *Engine) prepareRepair(ctx context.Context, r *release, prio core.Priori
 		// Small posted slices often fit multiple recovery packets per article.
 		// Prefer equations actually observed available, within a 4 MiB probe.
 		if layout.SliceSize <= 1<<20 {
-			packets := e.recoveryPackets(ctx, r, s, prio, fo, 4<<20, e.fetchedBytes.Load(), rows)
+			probe := fo
+			probe.allowance = newRepairAllowance(4 << 20)
+			packets := e.recoveryPackets(ctx, r, s, prio, probe, rows)
 			if len(packets) > 0 {
 				exps = nil
 				for _, p := range packets {
@@ -416,6 +418,11 @@ func (e *Engine) repairArticle(parent context.Context, r *release, pf *postedFil
 		}
 	}()
 	fo.noRepair = true
+	maxBytes := e.repairOptions().MaxDownloadBytes
+	if maxBytes <= 0 {
+		maxBytes = 512 << 20
+	}
+	fo.allowance = newRepairAllowance(maxBytes)
 	// Establish exact boundaries from real neighbours; guessed offsets never
 	// authorize publishing synthetic source bytes, even if slice hashes match.
 	var begin, end int64
@@ -474,18 +481,10 @@ func (e *Engine) repairArticle(parent context.Context, r *release, pf *postedFil
 		}
 	}
 	if len(fixed) != len(holes) {
-		maxBytes := e.repairOptions().MaxDownloadBytes
-		if maxBytes <= 0 {
-			maxBytes = 512 << 20
-		}
-		startBytes := e.fetchedBytes.Load()
 		bulk := &bulkReader{e: e, r: r, prio: prio, fo: fo}
 		read := func(ctx context.Context, index int, off int64, dst []byte) error {
 			if !e.repairOptions().Enabled || (fo.repairValid != nil && !fo.repairValid()) {
 				return context.Canceled
-			}
-			if e.fetchedBytes.Load()-startBytes >= maxBytes {
-				return errors.New("repair download budget exhausted")
 			}
 			if d := s.fixed[index]; d != nil {
 				copy(dst, d[off:off+int64(len(dst))])
@@ -519,7 +518,7 @@ func (e *Engine) repairArticle(parent context.Context, r *release, pf *postedFil
 		}
 		whole := e.repairOptions().WholeSlices || end-begin >= s.layout.SliceSize || pf.learnedPartSize() >= s.layout.SliceSize
 		planned(e.estimateRepair(r, s, holes, whole, wanted, fo))
-		parity := e.recoveryPackets(ctx, r, s, prio, fo, maxBytes, startBytes, wanted)
+		parity := e.recoveryPackets(ctx, r, s, prio, fo, wanted)
 		if len(parity) == 0 {
 			return nil, false
 		}
@@ -581,7 +580,7 @@ func (e *Engine) repairArticle(parent context.Context, r *release, pf *postedFil
 			limit := min(64, int((64<<20)/s.layout.SliceSize))
 			if len(parity) < limit {
 				previous := len(parity)
-				parity = e.recoveryPackets(ctx, r, s, prio, fo, maxBytes, startBytes, min(limit, max(previous+1, previous*2)))
+				parity = e.recoveryPackets(ctx, r, s, prio, fo, min(limit, max(previous+1, previous*2)))
 				if len(parity) <= previous {
 					break
 				}
@@ -704,7 +703,7 @@ func (e *Engine) persistRepair(cacheID string, pf *postedFile, first, last int, 
 	}()
 }
 
-func (e *Engine) recoveryPackets(ctx context.Context, r *release, s *repairSession, prio core.Priority, fo fetchOpts, maxBytes, start int64, limit int) []par2.Recovery {
+func (e *Engine) recoveryPackets(ctx context.Context, r *release, s *repairSession, prio core.Priority, fo fetchOpts, limit int) []par2.Recovery {
 	var files []*postedFile
 	for _, pf := range r.files {
 		if r.repairParity(pf) {
@@ -723,7 +722,7 @@ func (e *Engine) recoveryPackets(ctx context.Context, r *release, s *repairSessi
 		var nextOffset int64
 		stop := false
 		bulk.articles(ctx, pf, func(seg *segData, err error) bool {
-			if ctx.Err() != nil || !e.repairOptions().Enabled || (fo.repairValid != nil && !fo.repairValid()) || e.fetchedBytes.Load()-start >= maxBytes {
+			if ctx.Err() != nil || !e.repairOptions().Enabled || (fo.repairValid != nil && !fo.repairValid()) {
 				stop = true
 				return false
 			}

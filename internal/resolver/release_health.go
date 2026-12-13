@@ -40,12 +40,21 @@ func (s *Service) FetchPlaybackNZB(ctx context.Context, rel core.Release, fetch 
 			"outcome", logredact.ErrorKind(err))
 	}
 	if err == nil && enabled {
-		err = s.releaseHealth.CheckNZB(ctx, rel, data)
+		err = s.releaseHealth.CheckSelectedNZB(ctx, data)
 		if err != nil {
 			return nil, err
 		}
 	}
 	return data, err
+}
+
+// CheckSelectedPlaybackNZB applies content policy after a caller prepares
+// a selection from the original playback descriptor.
+func (s *Service) CheckSelectedPlaybackNZB(ctx context.Context, rel core.Release, data []byte) error {
+	if s.releaseHealth == nil || core.IsOwnerPinnedRelease(ctx, rel.ID) {
+		return nil
+	}
+	return s.releaseHealth.CheckSelectedNZB(ctx, data)
 }
 
 // OpenPlaybackNZB covers native Usenet opens outside the video playback

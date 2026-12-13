@@ -116,6 +116,7 @@ func (a *App) openVaultResolution(ctx context.Context, res *core.Resolution) (sr
 	}
 	backend := playbackEngine(a)
 	fallback := func() (core.MediaSource, error) {
+		observationData = res.NZB
 		src, err := backend.Open(ctx, res.Release.ID, res.NZB)
 		if err != nil {
 			return src, err
@@ -195,6 +196,9 @@ func (a *App) openVaultResolution(ctx context.Context, res *core.Resolution) (sr
 		}
 	} else if !bytes.Equal(res.NZB, rec.XML) {
 		target = res.NZB
+	}
+	if len(target) > 0 {
+		observationData = target
 	}
 	src, err = a.engine.OpenRecordAlias(ctx, r.ID, vaultStreamPrefix+string(key), &copyRec, target)
 	if errors.Is(err, stream.ErrInvalidNZB) && len(target) > 0 {

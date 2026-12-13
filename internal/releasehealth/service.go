@@ -145,7 +145,7 @@ func (s *Service) Observing() bool {
 }
 
 func (s *Service) KeysForObservation(r core.Release) []string {
-	if !s.Observing() {
+	if !s.Observing() || selectedUsenetData(r) {
 		return nil
 	}
 	return searchKeys(r, false)
@@ -224,20 +224,26 @@ func (s *Service) CheckSearch(ctx context.Context, rel core.Release) error {
 
 // CheckNZB applies content-key verdicts after the descriptor becomes available.
 func (s *Service) CheckNZB(ctx context.Context, rel core.Release, data []byte) error {
-	return s.checkNZB(ctx, rel, data, true)
+	return s.checkNZB(ctx, &rel, data, true)
 }
 
 func (s *Service) CheckBlocklist(rel core.Release, data []byte) error {
-	return s.checkNZB(context.Background(), rel, data, false)
+	return s.checkNZB(context.Background(), &rel, data, false)
 }
 
-func (s *Service) checkNZB(ctx context.Context, rel core.Release, data []byte, lookup bool) error {
+// CheckSelectedNZB applies content policy to the selected descriptor after
+// the original descriptor and its search metadata have already been checked.
+func (s *Service) CheckSelectedNZB(ctx context.Context, data []byte) error {
+	return s.checkNZB(ctx, nil, data, true)
+}
+
+func (s *Service) checkNZB(ctx context.Context, rel *core.Release, data []byte, lookup bool) error {
 	cfg, providers := s.config()
 	lookup = lookup && lookupEnabled(ctx, cfg)
 	if len(cfg.BlocklistURLs) == 0 && !lookup {
 		return nil
 	}
-	if len(cfg.BlocklistURLs) > 0 && s.listed(cfg, providers, searchKeys(rel, false)) {
+	if rel != nil && len(cfg.BlocklistURLs) > 0 && s.listed(cfg, providers, searchKeys(*rel, false)) {
 		return ErrBlocked
 	}
 	if len(data) == 0 || (!lookup && !(*s.lists.Load()).hasContentKeys(cfg)) {
@@ -499,15 +505,17 @@ func (s *Service) publish(ctx context.Context, job result) {
 	}
 	nh1 := contentKey(ids)
 	keys := []string{nh1}
-	if postDate(job.rel).IsZero() {
-		job.rel.UsenetDate = newest
-	}
-	keys = append(keys, searchKeys(job.rel, false)...)
-	// Preserve the search fingerprint when NZB metadata supplied a poster or
-	// date. Use the exact post day for the single name key.
-	for _, key := range job.keys {
-		if strings.HasPrefix(key, "wd1:") && releaseKey(key) && !slices.Contains(keys, key) {
-			keys = append(keys, key)
+	if !selectedUsenetData(job.rel) {
+		if postDate(job.rel).IsZero() {
+			job.rel.UsenetDate = newest
+		}
+		keys = append(keys, searchKeys(job.rel, false)...)
+		// Preserve the search fingerprint when NZB metadata supplied a poster or
+		// date. Use the exact post day for the single name key.
+		for _, key := range job.keys {
+			if strings.HasPrefix(key, "wd1:") && releaseKey(key) && !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
 		}
 	}
 	if emit {

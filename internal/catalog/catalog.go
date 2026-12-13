@@ -363,15 +363,16 @@ type Catalog struct {
 	// that read them (queryListRows), so the page's image signer, which
 	// reads the same titles right after, does not read them again; and the
 	// rows an image grant read (ArtworkRows), for the image reads after it.
-	exportCache  map[exportCacheKey]cachedStoredTitle
-	countCache   map[string]cachedCount
-	countReads   flight.Group[browseCountRead, int]
-	facetReads   flight.Group[browseCountRead, []core.FacetValue]
-	browseCache  map[string]cachedBrowse
-	episodeWalks *lru.Cache[episodeWalkKey, episodeWalkCursor] // guarded by cacheMu
-	grandCache   map[core.RatingKey]cachedBrowse
-	facetCache   map[string]cachedFacet
-	statsCache   cachedStats
+	exportCache    map[exportCacheKey]cachedStoredTitle
+	countCache     map[string]cachedCount
+	countReads     flight.Group[browseCountRead, int]
+	facetReads     flight.Group[browseCountRead, []core.FacetValue]
+	browseCache    map[string]cachedBrowse
+	browseShuffles map[string]browseShuffle
+	episodeWalks   *lru.Cache[episodeWalkKey, episodeWalkCursor] // guarded by cacheMu
+	grandCache     map[core.RatingKey]cachedBrowse
+	facetCache     map[string]cachedFacet
+	statsCache     cachedStats
 
 	personMu       sync.Mutex
 	personHydrated map[int64]time.Time

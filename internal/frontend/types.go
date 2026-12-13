@@ -160,6 +160,7 @@ type FilterGroup = core.FilterGroup
 type StringFilter = core.StringFilter
 type SortOrder = core.SortOrder
 type SortSpec = core.SortSpec
+type BrowseSortTerm = core.BrowseSortTerm
 type HistoryEntry = core.HistoryEntry
 type HistoryQuery = core.HistoryQuery
 type HistoryCursor = core.HistoryCursor
@@ -177,6 +178,7 @@ const (
 	SortReleased   = core.SortReleased
 	SortTitle      = core.SortTitle
 	SortIndex      = core.SortIndex
+	SortRandom     = core.SortRandom
 	SortUpdated    = core.SortUpdated
 	SortYear       = core.SortYear
 )

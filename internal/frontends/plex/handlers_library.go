@@ -1073,58 +1073,68 @@ func (s *Server) parseBrowseFilters(ctx context.Context, sec Section, t frontend
 	return br
 }
 
-func (br *browseRequest) applySortParam(raw string, t frontend.MediaType, childIndexes bool) {
-	if strings.TrimSpace(raw) == "" {
-		if t == frontend.TypeEpisode || t == frontend.TypeSeason {
-			br.q.Sort, br.q.Desc = "", false
-		} else {
-			br.q.Sort, br.q.Desc = frontend.SortTitle, false
-		}
-		return
+func (br *browseRequest) applySortParam(raw string, t frontend.MediaType, _ bool) {
+	br.q.SortTerms = nil
+	br.q.SecondarySorts = nil
+	br.sortLastViewed = false
+	child := t == frontend.TypeEpisode || t == frontend.TypeSeason
+	br.q.Sort, br.q.Desc = frontend.SortTitle, false
+	if child {
+		br.q.Sort = ""
 	}
-	terms := strings.Split(raw, ",")
-	for i, term := range terms {
-		term = strings.TrimSpace(term)
+	hasTitle := false
+	for _, rawTerm := range strings.Split(raw, ",") {
+		term := strings.TrimSpace(rawTerm)
 		if term == "" {
 			continue
 		}
+		rawKey, modifiers, _ := strings.Cut(term, ":")
 		key, dir := parseSortTerm(term)
-		so, desc, lastViewed, ok := sortSpecFor(key, dir)
-		if childIndexes && key == "index" && (t == frontend.TypeSeason || t == frontend.TypeEpisode) {
-			// Within a show/season, packed keys follow season/episode index.
-			so, desc, lastViewed, ok = frontend.SortOrder("key"), dir == "desc", false, true
+		scope := frontend.MediaType("")
+		if prefix, _, ok := strings.Cut(rawKey, "."); ok {
+			scope = typeFromParam(prefix)
+			if scope == t {
+				scope = ""
+			}
 		}
-		if !ok {
+		so, desc, lastViewed, valid := sortSpecFor(key, dir)
+		if key == "index" && child {
+			so, desc, valid = frontend.SortIndex, dir == "desc", true
+		}
+		if !valid {
 			br.invalidSort = true
 			return
 		}
-		if i == 0 {
-			if lastViewed {
-				br.sortLastViewed = true
-				br.lastViewedDesc = desc
-				if t == frontend.TypeEpisode || t == frontend.TypeSeason {
-					br.q.Sort, br.q.Desc = "", false
-				} else {
-					br.q.Sort, br.q.Desc = frontend.SortTitle, false
+		spec := frontend.BrowseSortTerm{Sort: so, Scope: scope, Desc: desc}
+		switch {
+		case lastViewed:
+			spec.Sort = frontend.SortLastViewed
+		case key == "random":
+			spec.Sort = frontend.SortRandom
+			for _, option := range strings.Split(modifiers, ":") {
+				if seed, err := strconv.ParseInt(option, 10, 64); err == nil {
+					spec.Seed, spec.Seeded = seed, true
 				}
+			}
+		}
+		spec.MissingLast = lastViewed || so == frontend.SortReleased
+		// Consumers of the legacy fields (including plugin listings) retain
+		// their existing primary-sort contract. Catalogue SQL uses SortTerms.
+		if len(br.q.SortTerms) == 0 {
+			if lastViewed {
+				br.sortLastViewed, br.lastViewedDesc = true, desc
 			} else {
 				br.q.Sort, br.q.Desc = so, desc
 			}
 		} else if !lastViewed {
 			br.q.SecondarySorts = append(br.q.SecondarySorts, frontend.SortSpec{Sort: so, Desc: desc})
 		}
+		br.q.SortTerms = append(br.q.SortTerms, spec)
+		hasTitle = hasTitle || spec.Sort == frontend.SortTitle && spec.Scope == ""
 	}
-	if len(br.q.SecondarySorts) > 0 && t != frontend.TypeEpisode && t != frontend.TypeSeason {
-		hasTitle := br.q.Sort == frontend.SortTitle
-		for _, s := range br.q.SecondarySorts {
-			if s.Sort == frontend.SortTitle {
-				hasTitle = true
-				break
-			}
-		}
-		if !hasTitle {
-			br.q.SecondarySorts = append(br.q.SecondarySorts, frontend.SortSpec{Sort: frontend.SortTitle, Desc: false})
-		}
+	if len(br.q.SortTerms) > 1 && !child && !hasTitle {
+		br.q.SortTerms = append(br.q.SortTerms, frontend.BrowseSortTerm{Sort: frontend.SortTitle})
+		br.q.SecondarySorts = append(br.q.SecondarySorts, frontend.SortSpec{Sort: frontend.SortTitle})
 	}
 }
 

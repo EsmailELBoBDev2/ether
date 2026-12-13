@@ -16,16 +16,17 @@ import (
 type SortOrder string
 
 const (
-	SortPopularity SortOrder = "popularity"
-	SortKey        SortOrder = "key"
-	SortTitle      SortOrder = "title"
-	SortReleased   SortOrder = "released"
-	SortYear       SortOrder = "year"
-	SortRating     SortOrder = "rating"
-	SortDuration   SortOrder = "duration"
-	SortIndex      SortOrder = "index"   // plugin item ordinal index
-	SortAdded      SortOrder = "added"   // movie/episode release or air date; series and seasons use the latest aired episode, then the premiere
-	SortUpdated    SortOrder = "updated" // actual catalogue metadata update time
+	SortPopularity      SortOrder = "popularity"
+	SortKey             SortOrder = "key"
+	SortTitle           SortOrder = "title"
+	SortReleased        SortOrder = "released"
+	SortYear            SortOrder = "year"
+	SortRating          SortOrder = "rating"
+	SortDuration        SortOrder = "duration"
+	SortIndex           SortOrder = "index"            // plugin item ordinal index
+	SortEpisodeSequence SortOrder = "episode_sequence" // presented season, episode and key
+	SortAdded           SortOrder = "added"            // movie/episode release or air date; series and seasons use the latest aired episode, then the premiere
+	SortUpdated         SortOrder = "updated"          // actual catalogue metadata update time
 	// SortPlayed orders a viewer's played titles by when they last played
 	// them (Jellyfin/Emby "DatePlayed"). It is served from the viewer's watch
 	// rows, never the catalogue's sort columns.

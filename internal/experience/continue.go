@@ -350,7 +350,7 @@ func (c Continue) read(ctx context.Context, viewer *core.User, kind core.MediaTy
 	if kind != core.TypeMovie {
 		resumes = c.appendNext(ctx, viewer, resumes, state)
 	}
-	if kind != core.TypeMovie || accepted == nil {
+	if kind != core.TypeMovie {
 		accepted = c.finishCandidates(ctx, viewer, kind, resumes, state, unrestricted, filtered)
 	}
 	more := overflow && len(accepted) > limit
@@ -518,7 +518,7 @@ func (c Continue) Shelf(ctx context.Context, viewer *core.User, kind core.MediaT
 }
 
 // WithoutFilter returns a copy with the personal filter disabled (the
-// unfiltered Continue Watching shelf path).
+// library-scoped shelf path). Persisted removals still apply.
 func (c Continue) WithoutFilter() frontend.Continue {
 	c.Filter = nil
 	return c

@@ -1378,7 +1378,7 @@ func (s *State) InProgress(ctx context.Context, userID int64, limit int) ([]core
 		FROM state_watch
 		WHERE user_id=? AND ((view_offset_ns>0 AND (`+resumable+` OR (reading_locator<>'' AND reading_fraction>0)))
 			OR (reading_locator<>'' AND reading_fraction>0 AND reading_fraction<0.98))
-		ORDER BY last_viewed_at DESC, updated_at DESC LIMIT ?`, args...)
+		ORDER BY last_viewed_at DESC, updated_at DESC, rating_key ASC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}

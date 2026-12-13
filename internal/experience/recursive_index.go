@@ -21,7 +21,7 @@ func indexedEpisodeQuery(q frontend.ItemQuery) bool {
 		}
 	}
 	switch q.Sort {
-	case "", core.SortPopularity, core.SortAdded, core.SortReleased, core.SortTitle, core.SortPlayed, core.SortLastViewed, core.SortUpdated:
+	case "", core.SortEpisodeSequence, core.SortPopularity, core.SortAdded, core.SortReleased, core.SortTitle, core.SortPlayed, core.SortLastViewed, core.SortUpdated:
 		return true
 	}
 	return false
@@ -213,6 +213,16 @@ func (s *Service) indexedParentEpisodes(ctx context.Context, v *core.User, paren
 	} else if q.Sort == "" && !played && !q.Resumable {
 		// An unsorted show listing uses the viewer's presentation order.
 		return core.Page{}, false, nil
+	}
+	if q.Sort == core.SortEpisodeSequence {
+		if s.d.StoredEpisodes.Customized == nil {
+			return core.Page{}, false, nil
+		}
+		if custom, err := s.d.StoredEpisodes.Customized(ctx, v); err != nil || custom {
+			return core.Page{}, false, err
+		}
+		// Next Up considers aired episodes; the scheduled tail is not a candidate.
+		return s.indexedChildPage(core.WithPublishedAvailability(ctx), v, &Library{Type: core.TypeShow}, parent.Key, q)
 	}
 	ctx = core.WithPublishedAvailability(ctx)
 	library := &Library{Type: core.TypeShow}

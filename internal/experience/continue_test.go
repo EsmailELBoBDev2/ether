@@ -255,13 +255,13 @@ func TestContinueShelfFiltersBeforeOverflow(t *testing.T) {
 		t.Fatalf("items=%v state=%v more=%v", items, state, more)
 	}
 	c.Filter = func(_ context.Context, got *core.User, items []core.Title) []core.Title {
-		if got != viewer || len(items) != 2 {
+		if got != viewer || len(items) != 3 {
 			t.Fatalf("wrong preference input: %v %v", got, items)
 		}
 		return items[1:]
 	}
 	items, _, more = c.Shelf(context.Background(), viewer, core.TypeMovie, 1)
-	if len(items) != 1 || items[0].Key != keys[1] || more {
+	if len(items) != 1 || items[0].Key != keys[1] || !more {
 		t.Fatalf("filtered items=%v more=%v", items, more)
 	}
 }

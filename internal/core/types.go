@@ -5,6 +5,7 @@
 package core
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -305,6 +306,17 @@ func (ws WatchStatus) MoreRecentResume(other WatchStatus) bool {
 // ContinueFinished also covers imported resume positions beyond the watched threshold.
 func (ws WatchStatus) ContinueFinished() bool {
 	return ws.ViewCount > 0 || ReachedWatchedThreshold(ws.ViewOffset, ws.Duration)
+}
+
+// CompareEpisodeSequence orders episodes by their presented coordinates.
+func CompareEpisodeSequence(a, b Title) int {
+	if order := cmp.Compare(a.Season, b.Season); order != 0 {
+		return order
+	}
+	if order := cmp.Compare(a.Episode, b.Episode); order != 0 {
+		return order
+	}
+	return cmp.Compare(a.Key, b.Key)
 }
 
 // EpisodeShowKey identifies the series of an episode, including episodes

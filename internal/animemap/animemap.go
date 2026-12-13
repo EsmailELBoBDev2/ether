@@ -191,11 +191,11 @@ type rawEntry struct {
 	TVDB    json.RawMessage `json:"tvdb_id"`
 	IMDB    json.RawMessage `json:"imdb_id"`
 	Season  struct {
-		TMDB *int            `json:"tmdb"`
+		TMDB json.RawMessage `json:"tmdb"`
 		TVDB json.RawMessage `json:"tvdb"`
 	} `json:"season"`
 	Offset struct {
-		TMDB *int            `json:"tmdb"`
+		TMDB json.RawMessage `json:"tmdb"`
 		TVDB json.RawMessage `json:"tvdb"`
 	} `json:"episode_offset"`
 }
@@ -255,12 +255,12 @@ func parseFribbRecords(r io.Reader) ([]*rawRecord, error) {
 		}
 		rec.tvdb = numbers(raw.TVDB)
 		rec.imdb = imdbList(raw.IMDB)
-		if raw.Season.TMDB != nil && *raw.Season.TMDB >= 0 {
-			rec.season = *raw.Season.TMDB
+		if v, ok := optionalNonNegInt(raw.Season.TMDB); ok {
+			rec.season = v
 			rec.hasSeason = true
 		}
-		if raw.Offset.TMDB != nil && *raw.Offset.TMDB > 0 {
-			rec.offset = *raw.Offset.TMDB
+		if v, ok := optionalNonNegInt(raw.Offset.TMDB); ok {
+			rec.offset = v
 			rec.hasOffset = true
 		}
 		if v, ok := optionalNonNegInt(raw.Season.TVDB); ok {
@@ -276,7 +276,20 @@ func parseFribbRecords(r io.Reader) ([]*rawRecord, error) {
 		}
 		out = append(out, rec)
 	}
+	if err := finishJSON(dec, ']'); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+func finishJSON(dec *json.Decoder, end json.Delim) error {
+	if tok, err := dec.Token(); err != nil || tok != end {
+		return errors.New("animemap: incomplete JSON dataset")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("animemap: trailing data after JSON dataset")
+	}
+	return nil
 }
 
 func isAbsoluteSeasonJSON(raw json.RawMessage) bool {
@@ -475,6 +488,9 @@ func parseOfflineDatabaseRecords(r io.Reader) ([]*rawRecord, error) {
 	}
 	if !sawData {
 		return nil, fmt.Errorf("animemap: offline database missing data array")
+	}
+	if err := finishJSON(dec, '}'); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

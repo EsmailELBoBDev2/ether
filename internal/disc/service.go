@@ -710,7 +710,17 @@ func (s *Service) keepFinal(owner Owner, value DiscSession) {
 	s.final[value.ID] = finalSession{owner: owner, value: value, expires: now.Add(s.opts.Idle)}
 }
 
-func (s *Service) lookup(owner Owner, id string) (*session, DiscSession) {
+func (s *Service) lookup(owner Owner, id string) (*session, error) {
+	s.mu.Lock()
+	ss := s.sessions[id]
+	s.mu.Unlock()
+	if ss == nil || ss.owner != owner || ss.ctx.Err() != nil {
+		return nil, ErrNotFound
+	}
+	return ss, nil
+}
+
+func (s *Service) lookupPoll(owner Owner, id string) (*session, DiscSession) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if ss := s.sessions[id]; ss != nil && ss.owner == owner {
@@ -727,7 +737,7 @@ func (s *Service) lookup(owner Owner, id string) (*session, DiscSession) {
 }
 
 func (s *Service) Title(owner Owner, id string) (string, error) {
-	ss, value := s.lookup(owner, id)
+	ss, value := s.lookupPoll(owner, id)
 	if ss != nil {
 		value, _ = ss.snapshot()
 	}
@@ -738,7 +748,7 @@ func (s *Service) Title(owner Owner, id string) (string, error) {
 }
 
 func (s *Service) Poll(ctx context.Context, owner Owner, id string, after *uint64) (DiscSession, error) {
-	ss, final := s.lookup(owner, id)
+	ss, final := s.lookupPoll(owner, id)
 	if ss == nil {
 		if final.ID == "" {
 			return DiscSession{}, ErrNotFound
@@ -787,9 +797,9 @@ func (s *Service) Poll(ctx context.Context, owner Owner, id string, after *uint6
 }
 
 func (s *Service) Input(ctx context.Context, owner Owner, id string, input DiscInput) (DiscSession, error) {
-	ss, _ := s.lookup(owner, id)
-	if ss == nil {
-		return DiscSession{}, ErrNotFound
+	ss, err := s.lookup(owner, id)
+	if err != nil {
+		return DiscSession{}, err
 	}
 	value, err := s.input(ctx, ss, input)
 	if value.State.Mode == Ended {

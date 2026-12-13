@@ -331,9 +331,11 @@ type Partial struct {
 	discarded bool
 	closed    bool
 
-	capChecked    bool
-	lastSharedCap int64
-	sinceCapCheck int64
+	capChecked     bool
+	lastSharedCap  int64
+	sinceCapCheck  int64
+	verifiedPut    bool
+	expectedDigest string
 }
 
 // OpenPartial acquires exclusive access to the resumable partial blob for key
@@ -650,7 +652,7 @@ func (p *Partial) Reserve(total int64) error {
 		p.n.mu.Unlock()
 		return fmt.Errorf("%w: partial exceeded %d bytes", ErrTooLarge, maxBytes)
 	}
-	if nsAccounted+delta > maxBytes {
+	if !p.verifiedPut && nsAccounted+delta > maxBytes {
 		p.n.mu.Unlock()
 		p.n.sweep(delta, "")
 		p.n.mu.Lock()
@@ -686,7 +688,7 @@ func (p *Partial) Reserve(total int64) error {
 		return quotaFullErrorf("partial exceeded cache cap %d bytes", sharedCap)
 	}
 	totalAccounted := p.n.cache.totalAccounted()
-	if totalAccounted > sharedCap {
+	if !p.verifiedPut && totalAccounted > sharedCap {
 		p.n.cache.enforceGlobalLimitLocked(0, nil, "")
 		sharedCap = p.n.cache.EffectiveSharedCap()
 		p.lastSharedCap = sharedCap
@@ -712,12 +714,69 @@ func (p *Partial) Reserve(total int64) error {
 	return nil
 }
 
+// admitVerifiedPut converts transient staging space into the net pool charge.
+// It runs under the allocation lock after all verification has succeeded.
+func (p *Partial) admitVerifiedPut(hash string, size int64) error {
+	n, c := p.n, p.n.cache
+	c.evictMu.Lock()
+	defer c.evictMu.Unlock()
+	n.mu.Lock()
+	promised := n.partialReservations[p.id]
+	var resident int64
+	if entry := n.partials[p.id]; entry != nil {
+		resident = entry.Size
+	}
+	credit := resident + promised
+	net := size
+	if existing := n.blobs[hash]; existing != nil {
+		net = max(0, size-existing.Size)
+	}
+	n.mu.Unlock()
+	fits := func() bool {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		return net <= n.quota.EffectiveMaxBytes()-(n.used+n.partialUsed+n.partialReserved-credit)
+	}
+	if !fits() {
+		n.sweepWithCredit(net, credit, hash)
+		if !fits() {
+			return ErrQuotaFull
+		}
+	}
+	if makeRoom := c.options.MakeFileRoom; makeRoom != nil {
+		accounted, unwritten := c.usage()
+		err := makeRoom(accounted-credit+net, unwritten-promised, 0, func() ([]segcache.FileCandidate, error) {
+			return c.fileCandidatesExcept(n, hash)
+		})
+		if errors.Is(err, segcache.ErrPoolFull) {
+			return ErrQuotaFull
+		}
+		return err
+	}
+	if net > c.EffectiveSharedCap()-(c.totalAccounted()-credit) {
+		c.enforceGlobalLimitWithCredit(net, credit, n, hash)
+		if net > c.EffectiveSharedCap()-(c.totalAccounted()-credit) {
+			return ErrQuotaFull
+		}
+	}
+	return nil
+}
+
 // admit runs under the allocation lock. The disk floor charges sparse
 // ranges for unwritten holes even after a high-offset write extends the file.
 func (p *Partial) admit(delta int64) error {
-	if makeRoom := p.n.cache.options.MakeFileRoom; makeRoom != nil {
-		accounted, unwritten := p.n.cache.usage()
-		err := makeRoom(accounted, unwritten, delta, p.n.cache.fileCandidates)
+	c := p.n.cache
+	makeRoom := c.options.MakeFileRoom
+	candidates := c.fileCandidates
+	if p.verifiedPut {
+		makeRoom = c.options.MakeStagingRoom
+		candidates = func() ([]segcache.FileCandidate, error) {
+			return c.fileCandidatesExcept(p.n, p.expectedDigest)
+		}
+	}
+	if makeRoom != nil {
+		accounted, unwritten := c.usage()
+		err := makeRoom(accounted, unwritten, delta, candidates)
 		if errors.Is(err, segcache.ErrPoolFull) {
 			return quotaFullErrorf("%v", err)
 		}
@@ -876,7 +935,7 @@ func (p *Partial) accountWrite(n int, end int64) {
 		p.n.mu.Lock()
 		p.n.updatePartialLocked(p.id, p.fileEnd, nowNs, p.fileEnd-p.size)
 		if p.reserved > 0 {
-			p.n.setPartialReservationLocked(p.id, max(p.reserved-p.fileEnd, 0))
+			p.n.setPartialReservationLocked(p.id, unwrittenBytes(p.reserved, p.fileEnd))
 		}
 		p.n.mu.Unlock()
 	}
@@ -1038,6 +1097,11 @@ func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, 
 		return CommitResult{}, err
 	}
 	defer unlock()
+	if p.verifiedPut {
+		if err := p.admitVerifiedPut(digest, hashed); err != nil {
+			return CommitResult{}, err
+		}
+	}
 	finalPath := p.n.blobPath(digest)
 	if err := os.MkdirAll(filepath.Dir(finalPath), 0o755); err != nil {
 		return CommitResult{}, fmt.Errorf("blobcache: mkdir shard: %w", err)
@@ -1091,11 +1155,11 @@ func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, 
 			e.Name = filepath.Base(key)
 		}
 	}
-	p.n.bindAliasLocked(key, e)
 	if mime != "" {
 		e.MIME = mime
 	}
 	e.Retained = e.Retained || retained
+	p.n.refreshAliasLocked(key, e)
 	p.n.dirty = true
 	overNamespace := p.n.used+p.n.partialUsed+p.n.partialReserved > p.n.quota.EffectiveMaxBytes()
 	p.n.mu.Unlock()

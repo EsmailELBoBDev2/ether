@@ -16,6 +16,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -123,12 +124,13 @@ type ByteSource interface {
 
 // Options configures a Cache.
 type Options struct {
-	Disabled     bool // keep the cache interface available without opening disk storage
-	CheckVolume  func() error
-	Unified      bool
-	Shared       bool
-	PoolCapacity func() int64
-	MakeFileRoom func(accounted, unwritten, additional int64, candidates segcache.FileCandidates) error
+	Disabled        bool // keep the cache interface available without opening disk storage
+	CheckVolume     func() error
+	Unified         bool
+	Shared          bool
+	PoolCapacity    func() int64
+	MakeFileRoom    func(accounted, unwritten, additional int64, candidates segcache.FileCandidates) error
+	MakeStagingRoom func(accounted, unwritten, additional int64, candidates segcache.FileCandidates) error
 
 	Logger              *slog.Logger
 	DiskUsage           segcache.DiskUsageFunc
@@ -492,6 +494,10 @@ func (c *Cache) enforceGlobalLimitProtected(need int64, protectNS *Namespace, pr
 }
 
 func (c *Cache) enforceGlobalLimitLocked(need int64, protectNS *Namespace, protectHash string) {
+	c.enforceGlobalLimitWithCredit(need, 0, protectNS, protectHash)
+}
+
+func (c *Cache) enforceGlobalLimitWithCredit(need, credit int64, protectNS *Namespace, protectHash string) {
 	if need < 0 {
 		need = 0
 	}
@@ -500,7 +506,7 @@ func (c *Cache) enforceGlobalLimitLocked(need int64, protectNS *Namespace, prote
 	if need <= limit {
 		target = limit - need
 	}
-	accounted := c.totalAccounted()
+	accounted := c.totalAccounted() - credit
 	if accounted <= target {
 		return
 	}
@@ -528,7 +534,7 @@ func (c *Cache) enforceGlobalLimitLocked(need int64, protectNS *Namespace, prote
 	for _, ns := range nss {
 		ns.mu.Lock()
 		for h, e := range ns.blobs {
-			if e.Retained || ns.isOpenLocked(h) || (ns == protectNS && h == protectHash) {
+			if (ns == protectNS && h == protectHash) || fileDisposition(e, ns.isOpenLocked(h)) != fileIdle {
 				continue
 			}
 			cands = append(cands, globalCandidate{
@@ -728,9 +734,10 @@ const (
 )
 
 type indexDoc struct {
-	Version int                   `json:"version"`
-	Blobs   map[string]*blobEntry `json:"blobs"`
-	Keys    map[string]string     `json:"keys"`
+	Version    int                   `json:"version"`
+	Blobs      map[string]*blobEntry `json:"blobs"`
+	Keys       map[string]string     `json:"keys"`
+	KeyCreated map[string]int64      `json:"keyCreated,omitempty"`
 }
 
 // rebuildAliases normalizes both index versions. Version 1 wrote the forward
@@ -743,16 +750,23 @@ func (d *indexDoc) rebuildAliases() {
 	if d.Keys == nil {
 		d.Keys = make(map[string]string)
 	}
+	if d.KeyCreated == nil {
+		d.KeyCreated = make(map[string]int64)
+	}
 	for key, hash := range d.Keys {
 		entry := d.Blobs[hash]
 		if key == "" || entry == nil {
 			delete(d.Keys, key)
+			delete(d.KeyCreated, key)
 			continue
 		}
 		if entry.aliases == nil {
 			entry.aliases = make(map[string]struct{})
 		}
 		entry.aliases[key] = struct{}{}
+		if _, ok := d.KeyCreated[key]; !ok && !entry.Retained {
+			d.KeyCreated[key] = entry.CreatedAt
+		}
 	}
 }
 
@@ -769,11 +783,28 @@ func (n *Namespace) bindAliasLocked(key string, entry *blobEntry) {
 		delete(previous.aliases, key)
 	}
 	n.keys[key] = entry.Hash
+	n.keyCreated[key] = entry.CreatedAt
+	if entry.Retained {
+		n.keyCreated[key] = 0
+	}
 	if entry.aliases == nil {
 		entry.aliases = make(map[string]struct{})
 	}
 	entry.aliases[key] = struct{}{}
 	n.dirty = true
+}
+
+// refreshAliasLocked renews only the key whose source was fetched.
+func (n *Namespace) refreshAliasLocked(key string, entry *blobEntry) {
+	if key == "" {
+		return
+	}
+	n.bindAliasLocked(key, entry)
+	if entry.Retained {
+		n.keyCreated[key] = 0
+	} else {
+		n.keyCreated[key] = entry.CreatedAt
+	}
 }
 
 type putFlight struct {
@@ -796,9 +827,10 @@ type Namespace struct {
 	indexInfo           os.FileInfo
 	quota               Quota
 	used                int64
-	blobs               map[string]*blobEntry    // sha256 hex -> entry
-	openCounts          map[string]int           // sha256 hex -> active Open handles
-	keys                map[string]string        // caller key -> sha256 hex
+	blobs               map[string]*blobEntry // sha256 hex -> entry
+	openCounts          map[string]int        // sha256 hex -> active Open handles
+	keys                map[string]string     // caller key -> sha256 hex
+	keyCreated          map[string]int64
 	flights             map[string]*putFlight    // single-flight per caller key
 	partials            map[string]*partialEntry // partial id -> tracked partial
 	partialUsed         int64                    // total bytes staged in partials
@@ -826,6 +858,7 @@ func newEmptyNamespace(c *Cache, key string, quota Quota) *Namespace {
 		blobs:               make(map[string]*blobEntry),
 		openCounts:          make(map[string]int),
 		keys:                make(map[string]string),
+		keyCreated:          make(map[string]int64),
 		flights:             make(map[string]*putFlight),
 		partials:            make(map[string]*partialEntry),
 		partialReservations: make(map[string]int64),
@@ -914,6 +947,7 @@ func (n *Namespace) loadIndex() {
 	doc.rebuildAliases()
 	n.blobs = doc.Blobs
 	n.keys = doc.Keys
+	n.keyCreated = doc.KeyCreated
 	n.rewriteIndex = doc.Version != compatibleIndexVersion
 }
 
@@ -947,13 +981,15 @@ func (n *Namespace) saveIndex() (err error) {
 		Keys []string `json:"keys,omitempty"`
 	}
 	doc := struct {
-		Version int                         `json:"version"`
-		Blobs   map[string]*compatibleEntry `json:"blobs"`
-		Keys    map[string]string           `json:"keys"`
+		Version    int                         `json:"version"`
+		Blobs      map[string]*compatibleEntry `json:"blobs"`
+		Keys       map[string]string           `json:"keys"`
+		KeyCreated map[string]int64            `json:"keyCreated,omitempty"`
 	}{
-		Version: compatibleIndexVersion,
-		Blobs:   make(map[string]*compatibleEntry, len(n.blobs)),
-		Keys:    make(map[string]string, len(n.keys)),
+		Version:    compatibleIndexVersion,
+		Blobs:      make(map[string]*compatibleEntry, len(n.blobs)),
+		Keys:       make(map[string]string, len(n.keys)),
+		KeyCreated: make(map[string]int64, len(n.keys)),
 	}
 	for h, e := range n.blobs {
 		cp := *e
@@ -963,6 +999,7 @@ func (n *Namespace) saveIndex() (err error) {
 	for k, h := range n.keys {
 		if entry := doc.Blobs[h]; entry != nil && k != "" {
 			doc.Keys[k] = h
+			doc.KeyCreated[k] = n.keyCreated[k]
 			entry.Keys = append(entry.Keys, k)
 		}
 	}
@@ -1062,10 +1099,11 @@ func (n *Namespace) LookupKey(key string) (Ref, bool) {
 	e := n.blobs[h]
 	if e == nil {
 		delete(n.keys, key)
+		delete(n.keyCreated, key)
 		n.mu.Unlock()
 		return "", false
 	}
-	if n.isExpiredLocked(e, now) {
+	if n.expiredAtLocked(n.keyCreated[key], now) {
 		n.mu.Unlock()
 		return "", false
 	}
@@ -1264,7 +1302,7 @@ func (n *Namespace) put(ctx context.Context, key string, r io.Reader, size int64
 			e.MIME = mimeType
 		}
 	}
-	n.bindAliasLocked(key, e)
+	n.refreshAliasLocked(key, e)
 	n.dirty = true
 	overNamespace := n.used+n.partialUsed+n.partialReserved > n.quota.EffectiveMaxBytes()
 	n.mu.Unlock()
@@ -1504,10 +1542,14 @@ func (n *Namespace) releaseOpen(hash string) {
 }
 
 func (n *Namespace) isExpiredLocked(e *blobEntry, now time.Time) bool {
-	if e.Retained || n.quota.TTL <= 0 || e.CreatedAt <= 0 {
+	return !e.Retained && n.expiredAtLocked(e.CreatedAt, now)
+}
+
+func (n *Namespace) expiredAtLocked(createdAt int64, now time.Time) bool {
+	if n.quota.TTL <= 0 || createdAt <= 0 {
 		return false
 	}
-	created := time.Unix(0, e.CreatedAt)
+	created := time.Unix(0, createdAt)
 	return !now.Before(created.Add(n.quota.TTL))
 }
 
@@ -1521,6 +1563,7 @@ func (n *Namespace) dropEntryLocked(hash string) int64 {
 	for k := range e.aliases {
 		if n.keys[k] == hash {
 			delete(n.keys, k)
+			delete(n.keyCreated, k)
 		}
 	}
 	return e.Size
@@ -1615,6 +1658,10 @@ func (n *Namespace) Sweep(need int64) {
 }
 
 func (n *Namespace) sweep(need int64, protectHash string) {
+	n.sweepWithCredit(need, 0, protectHash)
+}
+
+func (n *Namespace) sweepWithCredit(need, credit int64, protectHash string) {
 	if need < 0 {
 		need = 0
 	}
@@ -1624,7 +1671,7 @@ func (n *Namespace) sweep(need int64, protectHash string) {
 	var expired []string
 	var active []*blobEntry
 	for h, e := range n.blobs {
-		if e.Retained || n.isOpenLocked(h) || h == protectHash {
+		if h == protectHash || fileDisposition(e, n.isOpenLocked(h)) != fileIdle {
 			continue
 		}
 		if n.isExpiredLocked(e, now) {
@@ -1641,6 +1688,7 @@ func (n *Namespace) sweep(need int64, protectHash string) {
 	if need <= maxBytes {
 		target = maxBytes - need
 	}
+	target += min(credit, math.MaxInt64-target)
 	n.sweepPartialsLocked(now, target)
 	if n.used+n.partialUsed+n.partialReserved > target {
 		sort.Slice(active, func(i, j int) bool {
@@ -1687,6 +1735,7 @@ func (n *Namespace) Purge() {
 
 	n.blobs = make(map[string]*blobEntry)
 	n.keys = make(map[string]string)
+	n.keyCreated = make(map[string]int64)
 	n.partials = make(map[string]*partialEntry)
 	n.partialReservations = make(map[string]int64)
 	n.used = 0

@@ -79,7 +79,7 @@ func (c *Cache) trimPoolWatermarked(watermarked bool) bool {
 			}
 			return nil
 		}
-		return c.makeRoom(accounted, unwritten, 0, candidates, watermarked)
+		return c.makeRoom(accounted, unwritten, 0, candidates, watermarked, false)
 	})
 	if err != nil {
 		c.logger.Debug("media pool sweep", "err", err)
@@ -90,10 +90,16 @@ func (c *Cache) trimPoolWatermarked(watermarked bool) bool {
 // MakeFileRoom is called under the pool allocation lock. Playback and
 // plugin-file admissions use the same order when pressure requires eviction.
 func (c *Cache) MakeFileRoom(accounted, unwritten, additional int64, candidates FileCandidates) error {
-	return c.makeRoom(accounted, unwritten, additional, candidates, false)
+	return c.makeRoom(accounted, unwritten, additional, candidates, false, false)
 }
 
-func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates FileCandidates, watermarked bool) error {
+// MakeStagingRoom charges a temporary file only against physical headroom.
+// The verified file's final pool charge is decided separately at publication.
+func (c *Cache) MakeStagingRoom(accounted, unwritten, additional int64, candidates FileCandidates) error {
+	return c.makeRoom(accounted, unwritten, additional, candidates, false, true)
+}
+
+func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates FileCandidates, watermarked, staging bool) error {
 	if accounted < 0 || unwritten < 0 || additional < 0 || unwritten > accounted {
 		return errors.New("invalid media allocation")
 	}
@@ -112,7 +118,10 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 	if err != nil {
 		return err
 	}
-	shortage := max(total-cap, 0)
+	shortage := int64(0)
+	if !staging {
+		shortage = max(total-cap, 0)
+	}
 	if watermarked && cap > 0 && used >= highWatermark(cap) {
 		shortage = max(shortage, total-lowWatermark(cap))
 	}

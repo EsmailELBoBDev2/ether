@@ -240,7 +240,7 @@ func (s *Service) browseIndexedField(ctx context.Context, q BrowseQuery, plan br
 			if err != nil {
 				return BrowsePage{}, err
 			}
-			next.ItemRef = string(item.Ref)
+			next.ItemRef = memberCursorRef(item)
 			items = append(items, item)
 			cursors = append(cursors, next)
 		}
@@ -296,7 +296,7 @@ func (s *Service) browseIndexedField(ctx context.Context, q BrowseQuery, plan br
 			next = encodeBrowseCursor(browseCursor{Sort: field.name, Desc: desc, Phase: 1, StartPhase: true})
 		default:
 			last := items[limit-1]
-			next = encodeBrowseCursor(browseCursor{Sort: field.name, Desc: desc, Phase: 1, StrVal: last.SortTitle, ItemRef: string(last.Ref)})
+			next = encodeBrowseCursor(browseCursor{Sort: field.name, Desc: desc, Phase: 1, StrVal: last.SortTitle, ItemRef: memberCursorRef(last)})
 		}
 	}
 	if len(items) > 0 {

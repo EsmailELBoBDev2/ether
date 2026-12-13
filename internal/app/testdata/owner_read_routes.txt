@@ -229,6 +229,7 @@ app/frontend_adapter.go mountAdapterMedia pattern frontendadapter.KindMediaPath 
 app/libraries_console.go handler GET /catalogue-sources | derived
 app/libraries_console.go handler GET /child-setup | read
 app/libraries_console.go handler GET /{id}/cache | read
+app/libraries_console.go handler GET /{id}/chapter/{key} | read
 app/libraries_console.go handler GET /{id}/facets/{field...} | derived
 app/libraries_console.go handler GET /{id}/item/{ref} | read
 app/libraries_console.go handler GET /{id}/item/{ref}/match | read

@@ -390,7 +390,18 @@ export interface Library {
   pluginName?: string;
 }
 
+export type PluginDetailTarget = { ref: string } | { partKey: string };
+
+export interface PluginItemDetail {
+  item: KindItem;
+  kind?: MediaKind;
+  children?: KindItem[];
+  matches?: MatchRecord[];
+  resolution?: Record<string, unknown>;
+}
+
 export interface KindItem {
+  partKey?: number;
   unavailable?: { code: string; detail?: string };
   ref: string;
   key: number;
@@ -686,13 +697,12 @@ export const librariesApi = {
     }>(`/libraries/${id}/facets/${encodeURIComponent(field)}${qs ? `?${qs}` : ""}`, { signal });
   },
   item: (id: number, ref: string, signal?: AbortSignal) =>
-    apiFetch<{
-      item: KindItem;
-      children: KindItem[];
-      matches: MatchRecord[];
-      kind?: MediaKind;
-      resolution?: Record<string, unknown>;
-    }>(`/libraries/${id}/item/${encodeURIComponent(ref)}`, { signal }),
+    apiFetch<PluginItemDetail>(`/libraries/${id}/item/${encodeURIComponent(ref)}`, { signal }),
+  chapter: (id: number, partKey: string, signal?: AbortSignal) =>
+    apiFetch<Pick<PluginItemDetail, "item" | "kind">>(
+      `/libraries/${id}/chapter/${encodeURIComponent(partKey)}`,
+      { signal },
+    ),
   sync: (id: number, opts: boolean | LibrarySyncRequest = false) => {
     const body: LibrarySyncRequest = typeof opts === "boolean" ? { fullWalk: opts } : opts;
     return apiFetch<LibrarySyncResponse>(`/libraries/${id}/sync`, {

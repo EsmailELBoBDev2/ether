@@ -178,7 +178,7 @@ rolled AS (
 				Desc:    desc,
 				Phase:   0,
 				IntVal:  lastViewed,
-				ItemRef: string(last.Ref),
+				ItemRef: memberCursorRef(last),
 			})
 			if len(items) > 0 {
 				if err := s.hydrateArtSlice(ctx, items); err != nil {
@@ -306,7 +306,7 @@ LIMIT ?`
 				Desc:    desc,
 				Phase:   1,
 				StrVal:  last.SortTitle,
-				ItemRef: string(last.Ref),
+				ItemRef: memberCursorRef(last),
 			})
 		}
 	}

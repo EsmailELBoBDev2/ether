@@ -66,6 +66,7 @@ export function PluginBrowse({
   const parentTitle = params.get("parentTitle") ?? "";
   const sort = params.get("sort") || kind?.browse.sorts?.[0] || "title";
   const selected = params.get("item") ?? "";
+  const chapter = params.get("chapter") ?? "";
   const facetValues = useMemo(() => {
     const out: Record<string, string> = {};
     for (const f of kind?.browse.facets ?? []) out[f] = params.get(`facet.${f}`) ?? "";
@@ -118,15 +119,16 @@ export function PluginBrowse({
   const more = extraPages.key === requestKey ? extraPages : null;
   const shown = [...(currentPage?.items ?? []), ...(more?.items ?? [])];
   const nextCursor = more ? more.cursor : (currentPage?.nextCursor ?? "");
-  const byRef = new Map(shown.map((item) => [item.ref, item]));
+  const cardKey = (item: KindItem) => item.partKey?.toString() ?? item.ref;
+  const byKey = new Map(shown.map((item) => [cardKey(item), item]));
   const cards = shown.map((item) => {
     const level = kind?.levels.find((lv) => lv.key === item.level)?.label;
     return {
-      key: item.ref,
+      key: cardKey(item),
       title: item.title,
       poster: artUrl(item),
       caption: [
-        pluginKindLabel(item.level, level),
+        item.partKey && kind?.media === "book" ? t("Chapter") : pluginKindLabel(item.level, level),
         formatItemDate(item, dateDisplay),
         item.childCount ? tn(item.childCount, "{count} inside", "{count} inside") : null,
       ]
@@ -165,10 +167,12 @@ export function PluginBrowse({
   };
 
   const openItem = (item: KindItem) => {
-    if (!item.playable && (item.childCount ?? 0) > 0) {
-      update({ parent: item.ref, parentTitle: item.title, item: "" });
+    if (item.partKey) {
+      update({ chapter: String(item.partKey), item: "" });
+    } else if (!item.playable && (item.childCount ?? 0) > 0) {
+      update({ parent: item.ref, parentTitle: item.title, item: "", chapter: "" });
     } else {
-      update({ item: item.ref });
+      update({ item: item.ref, chapter: "" });
     }
   };
 
@@ -287,7 +291,7 @@ export function PluginBrowse({
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => update({ parent: "", parentTitle: "", item: "" })}
+                  onClick={() => update({ parent: "", parentTitle: "", item: "", chapter: "" })}
                 >
                   {library.name}
                 </Button>
@@ -363,8 +367,8 @@ export function PluginBrowse({
                 page={1}
                 hasMore={false}
                 loading={page.loading}
-                onInspect={(ref) => {
-                  const item = byRef.get(ref);
+                onInspect={(key) => {
+                  const item = byKey.get(key);
                   if (item) openItem(item);
                 }}
               />
@@ -378,12 +382,13 @@ export function PluginBrowse({
               </div>
             ) : null}
           </section>
-          {selected ? (
+          {chapter || selected ? (
             <PluginItemDrawer
+              key={chapter ? `chapter:${chapter}` : selected}
               library={library}
-              itemRef={selected}
-              onClose={() => update({ item: "" })}
-              onOpenItem={(ref) => update({ item: ref })}
+              target={chapter ? { partKey: chapter } : { ref: selected }}
+              onClose={() => update({ item: "", chapter: "" })}
+              onOpenItem={(ref) => update({ item: ref, chapter: "" })}
             />
           ) : null}
         </>

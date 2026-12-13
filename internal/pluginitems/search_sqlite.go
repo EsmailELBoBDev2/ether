@@ -157,6 +157,7 @@ func (s *Service) searchSQLite(ctx context.Context, q SearchQuery, tokens []stri
 		return BrowsePage{}, err
 	}
 	appendBrowseExcludeQuery(&where, &args, q.ExcludeQuery, false)
+	appendExcludedMemberKeys(&where, &args, q.ExcludeKeys, false)
 	viewerID := q.ViewerID
 	if viewerID <= 0 {
 		viewerID = core.CatalogViewerID(ctx)

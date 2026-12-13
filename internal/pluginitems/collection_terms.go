@@ -264,7 +264,7 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 	view := BrowseQuery{LibraryID: q.LibraryID, CollectionID: q.CollectionID, AnyLevel: true, Level: q.Level, Levels: q.Levels, ViewerID: q.ViewerID,
 		Policy: q.Policy, ScopePolicy: q.ScopePolicy, TabPolicy: q.TabPolicy, Hidden: q.Hidden, PersonID: q.PersonID,
 		Facets: q.Facets, AllFacets: q.AllFacets, ExcludeFacets: q.ExcludeFacets, AnyGroups: q.AnyGroups, Empty: q.Empty, ExcludeQuery: q.ExcludeQuery,
-		MaxContentRating: q.MaxContentRating, Watched: q.Watched, ExcludeKeys: q.ExcludeKeys, Sort: q.Sort, Cursor: q.Cursor, NoTotal: true}
+		MaxContentRating: q.MaxContentRating, Watched: q.Watched, ExcludeKeys: q.ExcludeKeys, Sort: q.Sort, Desc: q.Desc, Cursor: q.Cursor, NoTotal: true}
 	col, kind, desc, defaultDesc := parseBrowseSort(view)
 	plan, err := s.buildBrowsePlan(ctx, view, "", q.Level, col, kind, desc, defaultDesc, limit, browseTallyInfo{})
 	if err != nil || plan.empty {
@@ -367,7 +367,7 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 	if len(rows) > limit {
 		page.Items = rows[:limit]
 		last := page.Items[len(page.Items)-1]
-		page.NextCursor = encodeBrowseCursor(newBrowseCursor(col, desc, string(last.Ref), browseSortValue{Str: last.SortTitle, Int: browseIntSortValue(col, last), Float: last.Rating}))
+		page.NextCursor = encodeBrowseCursor(newBrowseCursor(col, desc, memberCursorRef(last), browseSortValue{Str: last.SortTitle, Int: browseIntSortValue(col, last), Float: last.Rating}))
 	}
 	return page, nil
 }

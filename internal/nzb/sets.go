@@ -52,7 +52,14 @@ const (
 	archiveWinZip
 )
 
+// setKey identifies the legacy naming groups used for segment-count repair.
 type setKey struct {
+	kind     Kind
+	name     string
+	newStyle bool
+}
+
+type archiveSetKey struct {
 	kind   Kind
 	name   string
 	family ArchiveFamily
@@ -69,11 +76,11 @@ func archiveFamily(f *File, winZip bool) ArchiveFamily {
 		if f.Info.NewStyle || (winZip && hasArchiveSuffix(f.Name, ".zip")) {
 			return archiveWinZip
 		}
-		if hasArchiveSuffix(f.Name, ".zip") || f.Info.Volume == 0 && f.Obfuscated {
+		if hasArchiveSuffix(f.Name, ".zip") {
 			return archiveStandalone
 		}
 	case KindSevenZip:
-		if hasArchiveSuffix(f.Name, ".7z") || f.Info.Volume == 0 && f.Obfuscated {
+		if hasArchiveSuffix(f.Name, ".7z") {
 			return archiveStandalone
 		}
 	}
@@ -98,13 +105,13 @@ func GroupSets(files []*File) []*Set {
 			winZip[f.Info.SetName] = true
 		}
 	}
-	groups := map[setKey][]*File{}
-	var order []setKey
+	groups := map[archiveSetKey][]*File{}
+	var order []archiveSetKey
 	for _, f := range files {
 		if !f.Info.Kind.IsArchive() || f.Info.Volume < -1 {
 			continue
 		}
-		k := setKey{f.Info.Kind, f.Info.SetName, archiveFamily(f, winZip[f.Info.SetName])}
+		k := archiveSetKey{f.Info.Kind, f.Info.SetName, archiveFamily(f, winZip[f.Info.SetName])}
 		if _, ok := groups[k]; !ok {
 			order = append(order, k)
 		}
@@ -130,7 +137,7 @@ func GroupSets(files []*File) []*Set {
 // A repeated leading volume with a different article layout starts another
 // candidate. Keep subsequent volumes with that posting. Equivalent leading
 // reposts can remain together and supply article alternates.
-func buildLayouts(k setKey, files []*File) []*Set {
+func buildLayouts(k archiveSetKey, files []*File) []*Set {
 	firstVol := 0
 	for _, f := range files {
 		firstVol = min(firstVol, f.Info.Volume)
@@ -162,7 +169,7 @@ func buildLayouts(k setKey, files []*File) []*Set {
 	return layouts
 }
 
-func buildSet(k setKey, files []*File) *Set {
+func buildSet(k archiveSetKey, files []*File) *Set {
 	s := &Set{Kind: k.kind, Name: k.name, Family: k.family, NewStyle: k.family == archivePartRAR || k.family == archiveWinZip, hasAllArticles: true}
 	// In a .z01/.z02/.../.zip set, the plain .zip file (Info.NewStyle == false)
 	// is the final volume after the highest .zNN volume.

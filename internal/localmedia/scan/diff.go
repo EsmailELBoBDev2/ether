@@ -254,7 +254,7 @@ func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[stri
 		}
 		return
 	}
-	if p.Size != e.Size || !p.ModTime.Equal(e.ModTime) {
+	if p.version().Changed(e.version()) {
 		*dirChanged = true
 		if run.settled(e) {
 			if run.emitErr == nil {
@@ -267,6 +267,10 @@ func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[stri
 	}
 }
 
+func (e Entry) version() FileVersion {
+	return FileVersion{Size: e.Size, ModTime: e.ModTime, Key: e.Key}
+}
+
 // settled reports whether a file stopped changing long enough ago and is no
 // longer growing since the previous observation.
 func (run *scanRun) settled(e Entry) bool {
@@ -275,7 +279,7 @@ func (run *scanRun) settled(e Entry) bool {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	prev, wasPending := s.pending[key]
-	changed := wasPending && (prev.size != e.Size || !prev.mod.Equal(e.ModTime))
+	changed := wasPending && prev.version.Changed(e.version())
 	observed := run.now
 	if wasPending && !changed {
 		observed = prev.observed
@@ -294,7 +298,7 @@ func (run *scanRun) settled(e Entry) bool {
 		if s.pending == nil {
 			s.pending = make(map[string]pendingSample)
 		}
-		s.pending[key] = pendingSample{size: e.Size, mod: e.ModTime, observed: observed}
+		s.pending[key] = pendingSample{version: e.version(), observed: observed}
 		run.sum.Recheck = append(run.sum.Recheck, e)
 	}
 	return false

@@ -48,6 +48,24 @@ type FileKey struct{ Volume, Index uint64 }
 // to size+mtime+name instead of colliding all entries onto one key.
 func (k FileKey) IsZero() bool { return k.Volume == 0 || k.Index == 0 }
 
+// ReplacedBy reports an identity change when both observations have a stable key.
+func (k FileKey) ReplacedBy(other FileKey) bool {
+	return !k.IsZero() && !other.IsZero() && k != other
+}
+
+// FileVersion describes the filesystem evidence for a file's contents.
+type FileVersion struct {
+	Size    int64
+	ModTime time.Time
+	Key     FileKey
+}
+
+// Changed reports whether the observations describe different versions.
+// An unknown identity falls back to size and modification time.
+func (v FileVersion) Changed(other FileVersion) bool {
+	return v.Size != other.Size || !v.ModTime.Equal(other.ModTime) || v.Key.ReplacedBy(other.Key)
+}
+
 // Kind classifies an entry by extension or disc-folder shape.
 type Kind uint8
 
@@ -189,8 +207,7 @@ type Summary struct {
 }
 
 type pendingSample struct {
-	size     int64
-	mod      time.Time
+	version  FileVersion
 	observed time.Time
 }
 

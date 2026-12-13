@@ -170,6 +170,10 @@ func (s *Service) ScanStateRootRecord(ctx context.Context, rootID int64) (RootRe
 // whole root; wave 2 calls it with a prefix after a targeted rescan of one
 // directory.
 func (s *Service) ConfirmMissing(ctx context.Context, rootID int64, dirPrefix string) (int, error) {
+	return s.confirmMissing(ctx, rootID, dirPrefix, nil)
+}
+
+func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix string, pending map[string]bool) (int, error) {
 	prefix, err := normalizeDirPrefix(dirPrefix)
 	if err != nil {
 		return 0, err
@@ -206,7 +210,9 @@ func (s *Service) ConfirmMissing(ctx context.Context, rootID int64, dirPrefix st
 			_ = rows.Close()
 			return 0, err
 		}
-		struck = append(struck, f)
+		if !pending[f.RelPath] {
+			struck = append(struck, f)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()

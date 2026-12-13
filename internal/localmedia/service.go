@@ -450,7 +450,11 @@ func (s *Service) MarkScanStarted(ctx context.Context, rootID int64) error {
 // then stamps the finish (if still online and uninterrupted) and refreshes
 // counts.
 func (s *Service) MarkScanFinished(ctx context.Context, rootID int64) error {
-	if _, err := s.ConfirmMissing(ctx, rootID, ""); err != nil {
+	return s.markScanFinished(ctx, rootID, nil)
+}
+
+func (s *Service) markScanFinished(ctx context.Context, rootID int64, pending map[string]bool) error {
+	if _, err := s.confirmMissing(ctx, rootID, "", pending); err != nil {
 		return err
 	}
 	now := s.now().Unix()

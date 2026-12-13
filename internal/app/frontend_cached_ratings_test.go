@@ -24,7 +24,7 @@ func TestCachedRatingProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	title := core.Title{Key: core.MovieKey(1), Type: core.TypeMovie}
-	raw := `[{"source":"imdb","value":8.2,"scale":10,"votes":123},{"source":"tomatoes","value":91,"scale":100,"votes":40,"state":"certified"},{"source":"popcorn","value":59,"scale":100,"votes":30},{"source":"metacritic","value":0,"scale":100,"votes":20},{"source":"letterboxd","value":4.1,"scale":5,"votes":10},{"source":"tmdb","value":83,"scale":100,"votes":70},{"source":"trakt","value":87,"scale":100,"votes":80}]`
+	raw := `{"source":{"imdb":"","tmdb":0,"type":"movie"},"badges":[{"source":"imdb","value":8.2,"scale":10,"votes":123},{"source":"tomatoes","value":91,"scale":100,"votes":40,"state":"certified"},{"source":"popcorn","value":59,"scale":100,"votes":30},{"source":"metacritic","value":0,"scale":100,"votes":20},{"source":"letterboxd","value":4.1,"scale":5,"votes":10},{"source":"tmdb","value":83,"scale":100,"votes":70},{"source":"trakt","value":87,"scale":100,"votes":80}]}`
 	if _, err := db.ExecContext(ctx, `INSERT INTO ratings_cache(item_key,provider,value,updated) VALUES(?,?,?,?)`, title.Key, "omdb", raw, now.Unix()); err != nil {
 		t.Fatal(err)
 	}

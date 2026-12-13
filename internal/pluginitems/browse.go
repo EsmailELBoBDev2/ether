@@ -1742,7 +1742,7 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 
 	if base, ok := libraryfilter.SplitDateDecadeFacet(fieldKey); ok {
 		if fd, exists := fieldsByKey[base]; exists && fd.typ == "date" {
-			return s.scanDateFieldDecadeBuckets(ctx, base, itemWhere, fieldDrivenWhere, itemArgs, smallLib)
+			return s.scanDateFieldBuckets(ctx, base, itemWhere, itemArgs, true)
 		}
 	}
 
@@ -1773,7 +1773,7 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 	args := append(append([]any(nil), itemArgs...), fieldKey)
 	switch fieldType {
 	case "date":
-		return s.scanDateFieldYearBuckets(ctx, fieldKey, itemWhere, fieldDrivenWhere, itemArgs, smallLib)
+		return s.scanDateFieldBuckets(ctx, fieldKey, itemWhere, itemArgs, false)
 	case "duration":
 		if smallLib {
 			vals, err := s.scanIntFacetCounts(ctx, `SELECT f.v_int, COUNT(*) FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref = f.item_ref WHERE `+itemWhere+` AND f.field = ? AND (f.v_text = '' OR f.v_int <> 0) AND f.v_int >= 0 GROUP BY f.v_int`, args)
@@ -1979,77 +1979,37 @@ type intSpanDef struct {
 	hi    int64
 }
 
-func (s *Service) scanEnvelopeReleasedBuckets(ctx context.Context, libraryID core.LibraryID, itemWhere string, itemArgs []any, smallLib bool) ([]FacetBucket, error) {
-	if smallLib {
-		vals, err := s.scanIntFacetCounts(ctx, `SELECT i.released, COUNT(*) FROM plugin_items i WHERE `+itemWhere+` AND i.released <> 0 GROUP BY i.released`, itemArgs)
-		if err != nil {
-			return nil, err
-		}
-		return bucketDateYears(vals), nil
+func (s *Service) scanEnvelopeReleasedBuckets(ctx context.Context, _ core.LibraryID, itemWhere string, itemArgs []any, _ bool) ([]FacetBucket, error) {
+	return s.scanDateBuckets(ctx, "i.released", "plugin_items i", itemWhere, itemArgs, false)
+}
+
+// Group in the database so both engines return one row per populated UTC year,
+// including dates before the Unix epoch.
+func (s *Service) scanDateBuckets(ctx context.Context, column, source, where string, args []any, decade bool) ([]FacetBucket, error) {
+	year := "CAST(strftime('%Y', " + column + ", 'unixepoch') AS INTEGER)"
+	if store.DialectOf(s.db) == store.Postgres {
+		year = "CAST(EXTRACT(YEAR FROM to_timestamp(" + column + ") AT TIME ZONE 'UTC') AS INTEGER)"
 	}
-	var minTS, maxTS sql.NullInt64
-	_ = s.db.QueryRowContext(ctx,
-		`SELECT
-			(SELECT i.released FROM plugin_items i WHERE i.library_id = ? AND i.released > 0 ORDER BY i.released ASC LIMIT 1),
-			(SELECT i.released FROM plugin_items i WHERE i.library_id = ? AND i.released > 0 ORDER BY i.released DESC LIMIT 1)`,
-		int64(libraryID), int64(libraryID)).Scan(&minTS, &maxTS)
-	if !minTS.Valid || !maxTS.Valid {
-		return []FacetBucket{}, nil
+	if decade {
+		year = "(" + year + " / 10) * 10"
 	}
-	minY := max(time.Unix(minTS.Int64, 0).UTC().Year(), 1900)
-	maxY := min(time.Unix(maxTS.Int64, 0).UTC().Year(), 2100)
-	if minY > maxY {
-		return []FacetBucket{}, nil
-	}
-	if maxY-minY > 200 {
-		minY = maxY - 200
-	}
-	arms := make([]string, 0, maxY-minY+1)
-	qArgs := make([]any, 0, 3*(maxY-minY+1)+len(itemArgs))
-	for y := maxY; y >= minY; y-- {
-		lo := time.Date(y, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
-		hi := time.Date(y+1, 1, 1, 0, 0, 0, 0, time.UTC).Unix() - 1
-		if len(arms) == 0 {
-			arms = append(arms, `SELECT CAST(? AS INTEGER) AS y, CAST(? AS BIGINT) AS lo, CAST(? AS BIGINT) AS hi`)
-		} else {
-			arms = append(arms, `SELECT ?, ?, ?`)
-		}
-		qArgs = append(qArgs, y, lo, hi)
-	}
-	qArgs = append(qArgs, itemArgs...)
-	rows, err := s.db.QueryContext(ctx, `
-WITH spans(y, lo, hi) AS (
-	`+strings.Join(arms, "\n\tUNION ALL\n\t")+`
-)
-SELECT y, (
-	SELECT COUNT(*) FROM (
-		SELECT 1 FROM plugin_items i
-		WHERE `+itemWhere+` AND i.released BETWEEN spans.lo AND spans.hi
-		LIMIT 25001
-	) s
-)
-FROM spans
-ORDER BY y DESC`, qArgs...)
+	lo, _, _ := libraryfilter.ParseDateYearBucket("1000")
+	_, hi, _ := libraryfilter.ParseDateYearBucket("9999")
+	dateWhere, dateArgs := libraryfilter.DateBucketSQL(column, lo, hi)
+	args = append(append([]any(nil), args...), dateArgs...)
+	pairs, err := s.scanIntFacetCounts(ctx, "SELECT "+year+" AS bucket_year, COUNT(*) FROM "+source+
+		" WHERE "+where+" AND "+dateWhere+" GROUP BY bucket_year ORDER BY bucket_year DESC", args)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []FacetBucket
-	for rows.Next() {
-		var y, cnt int
-		if err := rows.Scan(&y, &cnt); err != nil {
-			return nil, err
+	out := make([]FacetBucket, 0, len(pairs))
+	for _, pair := range pairs {
+		id := strconv.FormatInt(pair.val, 10)
+		label := id
+		if decade {
+			label += "s"
 		}
-		if cnt > 0 {
-			ys := strconv.Itoa(y)
-			out = append(out, FacetBucket{ID: ys, Label: ys, Count: cnt})
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if out == nil {
-		return []FacetBucket{}, nil
+		out = append(out, FacetBucket{ID: id, Label: label, Count: pair.count})
 	}
 	return out, nil
 }
@@ -2157,79 +2117,10 @@ ORDER BY idx ASC`, qArgs...)
 	return out, nil
 }
 
-func (s *Service) scanDateFieldYearBuckets(ctx context.Context, fieldKey, itemWhere, fieldDrivenWhere string, itemArgs []any, smallLib bool) ([]FacetBucket, error) {
-	if smallLib {
-		args := append(append([]any(nil), itemArgs...), fieldKey)
-		vals, err := s.scanIntFacetCounts(ctx, `SELECT f.v_int, COUNT(*) FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref = f.item_ref WHERE `+itemWhere+` AND f.field = ? AND f.v_int <> 0 GROUP BY f.v_int`, args)
-		if err != nil {
-			return nil, err
-		}
-		return bucketDateYears(vals), nil
-	}
-	minY, maxY, ok := s.dateFieldYearSpan(ctx, fieldKey)
-	if !ok {
-		return []FacetBucket{}, nil
-	}
-	defs := make([]intSpanDef, 0, maxY-minY+1)
-	for y := maxY; y >= minY; y-- {
-		ys := strconv.Itoa(y)
-		defs = append(defs, intSpanDef{
-			id:    ys,
-			label: ys,
-			lo:    time.Date(y, 1, 1, 0, 0, 0, 0, time.UTC).Unix(),
-			hi:    time.Date(y+1, 1, 1, 0, 0, 0, 0, time.UTC).Unix() - 1,
-		})
-	}
-	return s.scanFieldIntSpanBuckets(ctx, fieldKey, fieldDrivenWhere, itemArgs, defs, false)
-}
-
-func (s *Service) scanDateFieldDecadeBuckets(ctx context.Context, fieldKey, itemWhere, fieldDrivenWhere string, itemArgs []any, smallLib bool) ([]FacetBucket, error) {
-	if smallLib {
-		args := append(append([]any(nil), itemArgs...), fieldKey)
-		vals, err := s.scanIntFacetCounts(ctx, `SELECT f.v_int, COUNT(*) FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref = f.item_ref WHERE `+itemWhere+` AND f.field = ? AND f.v_int <> 0 GROUP BY f.v_int`, args)
-		if err != nil {
-			return nil, err
-		}
-		return bucketDateDecades(vals), nil
-	}
-	minY, maxY, ok := s.dateFieldYearSpan(ctx, fieldKey)
-	if !ok {
-		return []FacetBucket{}, nil
-	}
-	minD := (minY / 10) * 10
-	maxD := (maxY / 10) * 10
-	defs := make([]intSpanDef, 0, (maxD-minD)/10+1)
-	for d := maxD; d >= minD; d -= 10 {
-		ds := strconv.Itoa(d)
-		defs = append(defs, intSpanDef{
-			id:    ds,
-			label: ds + "s",
-			lo:    time.Date(d, 1, 1, 0, 0, 0, 0, time.UTC).Unix(),
-			hi:    time.Date(d+10, 1, 1, 0, 0, 0, 0, time.UTC).Unix() - 1,
-		})
-	}
-	return s.scanFieldIntSpanBuckets(ctx, fieldKey, fieldDrivenWhere, itemArgs, defs, false)
-}
-
-func (s *Service) dateFieldYearSpan(ctx context.Context, fieldKey string) (int, int, bool) {
-	var minTS, maxTS sql.NullInt64
-	_ = s.db.QueryRowContext(ctx,
-		`SELECT
-			(SELECT f.v_int FROM plugin_item_fields f WHERE f.field = ? AND f.v_int <> 0 ORDER BY f.v_int ASC LIMIT 1),
-			(SELECT f.v_int FROM plugin_item_fields f WHERE f.field = ? AND f.v_int <> 0 ORDER BY f.v_int DESC LIMIT 1)`,
-		fieldKey, fieldKey).Scan(&minTS, &maxTS)
-	if !minTS.Valid || !maxTS.Valid {
-		return 0, 0, false
-	}
-	minY := max(time.Unix(minTS.Int64, 0).UTC().Year(), 1900)
-	maxY := min(time.Unix(maxTS.Int64, 0).UTC().Year(), 2100)
-	if minY > maxY {
-		return 0, 0, false
-	}
-	if maxY-minY > 200 {
-		minY = maxY - 200
-	}
-	return minY, maxY, true
+func (s *Service) scanDateFieldBuckets(ctx context.Context, fieldKey, itemWhere string, itemArgs []any, decade bool) ([]FacetBucket, error) {
+	args := append(append([]any(nil), itemArgs...), fieldKey)
+	return s.scanDateBuckets(ctx, "f.v_int", "plugin_items i JOIN plugin_item_fields f ON f.item_ref = i.item_ref",
+		itemWhere+" AND f.field = ?", args, decade)
 }
 
 func (s *Service) scanDurationBucketsLarge(ctx context.Context, fieldKey, fieldDrivenWhere string, itemArgs []any) ([]FacetBucket, error) {
@@ -2490,55 +2381,6 @@ func (s *Service) scanFloatFacetCounts(ctx context.Context, query string, args [
 		}
 	}
 	return out, rows.Err()
-}
-
-func bucketDateYears(vals []intFacetPair) []FacetBucket {
-	if len(vals) == 0 {
-		return []FacetBucket{}
-	}
-	byYear := make(map[int]int)
-	for _, p := range vals {
-		y := time.Unix(p.val, 0).UTC().Year()
-		if y >= 1000 && y <= 9999 {
-			byYear[y] += p.count
-		}
-	}
-	years := make([]int, 0, len(byYear))
-	for y := range byYear {
-		years = append(years, y)
-	}
-	sort.Sort(sort.Reverse(sort.IntSlice(years)))
-	out := make([]FacetBucket, 0, len(years))
-	for _, y := range years {
-		s := strconv.Itoa(y)
-		out = append(out, FacetBucket{ID: s, Label: s, Count: byYear[y]})
-	}
-	return out
-}
-
-func bucketDateDecades(vals []intFacetPair) []FacetBucket {
-	if len(vals) == 0 {
-		return []FacetBucket{}
-	}
-	byDecade := make(map[int]int)
-	for _, p := range vals {
-		y := time.Unix(p.val, 0).UTC().Year()
-		if y >= 1000 && y <= 9999 {
-			d := (y / 10) * 10
-			byDecade[d] += p.count
-		}
-	}
-	decades := make([]int, 0, len(byDecade))
-	for d := range byDecade {
-		decades = append(decades, d)
-	}
-	sort.Sort(sort.Reverse(sort.IntSlice(decades)))
-	out := make([]FacetBucket, 0, len(decades))
-	for _, d := range decades {
-		ds := strconv.Itoa(d)
-		out = append(out, FacetBucket{ID: ds, Label: ds + "s", Count: byDecade[d]})
-	}
-	return out
 }
 
 func bucketYearDecades(vals []intFacetPair) []FacetBucket {
@@ -3561,10 +3403,11 @@ func buildDateDecadeDisjuncts(vals []string) []fieldDisjunct {
 	var disjuncts []fieldDisjunct
 	for _, v := range vals {
 		if lo, hi, ok := libraryfilter.ParseDateDecadeBucket(v); ok {
+			q, args := libraryfilter.DateBucketSQL("f.v_int", lo, hi)
 			disjuncts = append(disjuncts, fieldDisjunct{
-				sql:         `f.v_int BETWEEN ? AND ?`,
-				args:        []any{lo, hi},
-				partialPred: intRangePartialPred(lo, hi),
+				sql:         q,
+				args:        args,
+				partialPred: `f.v_int <> 0`,
 			})
 		}
 	}
@@ -3642,10 +3485,11 @@ func buildIntFieldDisjuncts(ftype string, vals []string) ([]fieldDisjunct, bool)
 		}
 		if ftype == "date" {
 			if lo, hi, ok := libraryfilter.ParseDateYearBucket(v); ok {
+				q, args := libraryfilter.DateBucketSQL("f.v_int", lo, hi)
 				disjuncts = append(disjuncts, fieldDisjunct{
-					sql:         `f.v_int BETWEEN ? AND ?`,
-					args:        []any{lo, hi},
-					partialPred: intRangePartialPred(lo, hi),
+					sql:         q,
+					args:        args,
+					partialPred: `f.v_int <> 0`,
 				})
 				hasRange = true
 				continue

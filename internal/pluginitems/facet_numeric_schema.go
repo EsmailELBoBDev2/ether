@@ -35,12 +35,12 @@ func facetKeyFloat(key int64) float64 {
 const numericFacetSchema = `
 CREATE TABLE plugin_facet_number_member (
 	library_id BIGINT NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL,
-	field TEXT NOT NULL, bucket BIGINT NOT NULL, item_ref TEXT NOT NULL,
+	field TEXT NOT NULL, shift INTEGER NOT NULL, bucket BIGINT NOT NULL, item_ref TEXT NOT NULL,
 	released BIGINT NOT NULL, added_at BIGINT NOT NULL, year BIGINT NOT NULL,
-	PRIMARY KEY (item_ref, kind, field, bucket)
+	PRIMARY KEY (item_ref, kind, field, shift, bucket)
 );
 CREATE INDEX plugin_facet_number_newest ON plugin_facet_number_member
-	(library_id, level, kind, field, bucket, released DESC, added_at DESC, year DESC, item_ref);
+	(library_id, level, kind, field, shift, bucket, released DESC, added_at DESC, year DESC, item_ref);
 CREATE TABLE plugin_facet_number_count (
 	library_id BIGINT NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL,
 	field TEXT NOT NULL, shift INTEGER NOT NULL, bucket BIGINT NOT NULL, cnt BIGINT NOT NULL,
@@ -56,9 +56,11 @@ INSERT INTO plugin_facet_number_shift VALUES
 `
 
 const numericFacetMemberInsert = `INSERT INTO plugin_facet_number_member
-	(library_id, level, kind, field, bucket, item_ref, released, added_at, year)
-	SELECT DISTINCT library_id, level, kind, field, bucket, item_ref, released, added_at, year
-	FROM plugin_facet_number_source`
+	(library_id, level, kind, field, shift, bucket, item_ref, released, added_at, year)
+	SELECT DISTINCT library_id, level, kind, field, shift, bucket >> shift, item_ref, released, added_at, year
+	FROM plugin_facet_number_source CROSS JOIN plugin_facet_number_shift`
+
+const numericFacetMemberShifts = "(shift=0 OR kind IN ('year','rating'))"
 
 const numericFacetCountInsert = `INSERT INTO plugin_facet_number_count
 	(library_id, level, kind, field, shift, bucket, cnt)`
@@ -96,13 +98,13 @@ func facetSourceView(pg bool) string {
 	}, "\nUNION ALL\n") + ";\n"
 }
 
-const numericFacetRangeKinds = "('int','float','year','rating')"
+const numericFacetRangeKinds = "('int','float')"
 
 func refillNumericFacets(ctx context.Context, tx *sql.Tx) error {
 	for _, stmt := range []string{
 		"DELETE FROM plugin_facet_number_member",
 		"DELETE FROM plugin_facet_number_count",
-		numericFacetMemberInsert,
+		numericFacetMemberInsert + " WHERE " + numericFacetMemberShifts,
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("rebuild numeric facets: %w", err)
@@ -114,15 +116,16 @@ func refillNumericFacets(ctx context.Context, tx *sql.Tx) error {
 func numericFacetDelta(ref string, delta int) string {
 	cols := ref + ".library_id, " + ref + ".level, " + ref + ".kind, " + ref + ".field"
 	stmt := numericFacetCountInsert + fmt.Sprintf(`
-SELECT %s, s.shift, %s.bucket >> s.shift, %d FROM plugin_facet_number_shift s
-WHERE s.shift=0 OR %s.kind IN %s
+SELECT %s, s.shift, %s.bucket >> CASE WHEN %s.kind IN %s THEN s.shift ELSE 0 END, %d FROM plugin_facet_number_shift s
+WHERE s.shift=%s.shift OR %s.kind IN %s
 ORDER BY s.shift
 ON CONFLICT(library_id,level,kind,field,shift,bucket) DO UPDATE
 SET cnt=plugin_facet_number_count.cnt+excluded.cnt;
-`, cols, ref, delta, ref, numericFacetRangeKinds)
+`, cols, ref, ref, numericFacetRangeKinds, delta, ref, ref, numericFacetRangeKinds)
 	if delta < 0 {
 		stmt += "DELETE FROM plugin_facet_number_count WHERE (library_id,level,kind,field)=(" + cols + ")" +
-			" AND cnt=0 AND bucket=(" + ref + ".bucket >> shift);"
+			" AND cnt=0 AND (shift=" + ref + ".shift OR " + ref + ".kind IN " + numericFacetRangeKinds + ")" +
+			" AND bucket=(" + ref + ".bucket >> CASE WHEN " + ref + ".kind IN " + numericFacetRangeKinds + " THEN shift ELSE 0 END);"
 	}
 	return stmt
 }
@@ -155,7 +158,7 @@ $$;
 	const item = "plugin_items"
 	const fields = "plugin_item_fields"
 	remove := "DELETE FROM plugin_facet_number_member WHERE item_ref=OLD.item_ref"
-	insert := numericFacetMemberInsert + " WHERE item_ref=NEW.item_ref"
+	insert := numericFacetMemberInsert + " WHERE " + numericFacetMemberShifts + " AND item_ref=NEW.item_ref"
 	add("plugin_facet_number_item_insert", item, "INSERT", "", insert+";")
 	add("plugin_facet_number_item_delete", item, "DELETE", "", remove+";")
 
@@ -196,8 +199,8 @@ func init() {
 				return nil, fmt.Errorf("unexpected facet number type %T", n)
 			}
 		})
-	store.Register("pluginitems", 56, numericFacetSchema+numericFacetTriggers(false)+numericFacetMemberInsert+";")
-	store.RegisterDialect("pluginitems", 56, store.Postgres, numericFacetSchema+numericFacetTriggers(true)+numericFacetMemberInsert+";")
+	store.Register("pluginitems", 56, numericFacetSchema+numericFacetTriggers(false)+numericFacetMemberInsert+" WHERE "+numericFacetMemberShifts+";")
+	store.RegisterDialect("pluginitems", 56, store.Postgres, numericFacetSchema+numericFacetTriggers(true)+numericFacetMemberInsert+" WHERE "+numericFacetMemberShifts+";")
 	store.RegisterLocalTable("plugin_facet_number_member")
 	store.RegisterLocalTable("plugin_facet_number_count")
 	store.RegisterLocalTable("plugin_facet_number_shift")

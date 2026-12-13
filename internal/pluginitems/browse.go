@@ -1696,11 +1696,29 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 		return nil, err
 	}
 
+	targetLevel := effectiveRootLevel(rec, level)
+
+	fieldsByKey := make(map[string]struct {
+		typ  string
+		enum []string
+	}, len(rec.Decl.Fields))
+	for _, fd := range rec.Decl.Fields {
+		fieldsByKey[fd.Key] = struct {
+			typ  string
+			enum []string
+		}{typ: fd.Type, enum: fd.Enum}
+	}
+
+	base, _ := libraryfilter.SplitDateDecadeFacet(fieldKey)
+	tally := numericTally(libraryID, targetLevel, fieldKey, fieldsByKey[fieldKey].typ, fieldsByKey[base].typ)
+	if policy.Passive() && targetLevel != "" && tally.kind != "" {
+		return s.numericTallyBuckets(ctx, tally)
+	}
+
 	itemWhere, fieldDrivenWhere, itemArgs, err := s.buildRootItemPredicates(ctx, rec, level, policy)
 	if err != nil {
 		return nil, err
 	}
-	targetLevel := effectiveRootLevel(rec, level)
 	var libTally libraryTallyState
 	if policy.Passive() {
 		libTally, err = s.libraryTally(ctx, libraryID)
@@ -1716,17 +1734,6 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 		if err != nil {
 			return nil, err
 		}
-	}
-
-	fieldsByKey := make(map[string]struct {
-		typ  string
-		enum []string
-	}, len(rec.Decl.Fields))
-	for _, fd := range rec.Decl.Fields {
-		fieldsByKey[fd.Key] = struct {
-			typ  string
-			enum []string
-		}{typ: fd.Type, enum: fd.Enum}
 	}
 
 	if fieldKey == "decade" {
@@ -3361,11 +3368,26 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 	offset := max(q.Offset, 0)
 	orderByName := strings.EqualFold(strings.TrimSpace(q.Order), "name")
 
+	targetLevel := effectiveRootLevel(rec, q.Level)
+
+	fieldTypes := make(map[string]string, len(rec.Decl.Fields))
+	var fieldType string
+	for _, fd := range rec.Decl.Fields {
+		fieldTypes[fd.Key] = fd.Type
+		if fd.Key == fieldKey {
+			fieldType = fd.Type
+		}
+	}
+	base, _ := libraryfilter.SplitDateDecadeFacet(fieldKey)
+	tally := numericTally(q.LibraryID, targetLevel, fieldKey, fieldType, fieldTypes[base])
+	if q.Policy.Passive() && targetLevel != "" && tally.kind != "" {
+		return s.numericTallyCollections(ctx, tally, orderByName, terms, offset, limit)
+	}
+
 	itemWhere, fieldDrivenWhere, itemArgs, err := s.buildRootItemPredicates(ctx, rec, q.Level, q.Policy)
 	if err != nil {
 		return FacetCollectionsPage{}, err
 	}
-	targetLevel := effectiveRootLevel(rec, q.Level)
 	var libTally libraryTallyState
 	if q.Policy.Passive() {
 		libTally, err = s.libraryTally(ctx, q.LibraryID)
@@ -3383,14 +3405,6 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 		}
 	}
 
-	fieldTypes := make(map[string]string, len(rec.Decl.Fields))
-	var fieldType string
-	for _, fd := range rec.Decl.Fields {
-		fieldTypes[fd.Key] = fd.Type
-		if fd.Key == fieldKey {
-			fieldType = fd.Type
-		}
-	}
 	isEnv := envelopeFacet(fieldKey) || (fieldKey == "decade" && fieldType == "")
 	isDateDecade := false
 	if base, ok := libraryfilter.SplitDateDecadeFacet(fieldKey); ok && fieldTypes[base] == "date" {

@@ -5,9 +5,11 @@
 - Auto now honours the "Only when possible" direct-version preference when video transcoding is turned on: it waits for a version that can play directly before settling for one that needs converting (thanks drondeseries, Refs #1444).
 - Plex on Android converts DTS audio unless the app has shown it can play DTS in an HLS stream, so DTS titles no longer play silently there. DTS is also handled correctly when picture subtitles are burned in.
 - Vela keeps picture subtitles burned in when it switches quality, instead of restarting the stream or losing them.
+- Published Vela apps play picture subtitles (PGS) the way they did before 0.4.1-beta.3: embedded on Direct Play where the app can show them, burned in otherwise. Beta.3 burned them in for every published app, which made Windows and Linux Vela transcode titles they play directly.
 - A direct-play stream that has to move to another copy restarts cleanly when the new copy can't continue at the same byte position, instead of stalling.
 - Seeking in a debrid or add-on title can no longer return bytes from the wrong place in the file: a reply that doesn't say which bytes it holds is refused and the next route is tried. Edge probing and playback now read byte ranges the same way.
 - After a seek restarts a transcode, copied Dolby (AC3 and E-AC3) audio no longer drops up to a quarter of a second at the restart point on encoders such as HEVC and Intel Quick Sync (thanks paustin316-cell for the report, Refs #1448).
+- Activity no longer blames "server encoder capacity" when an HDR-to-SDR tone-map starts on the CPU only because the faster GPU route has not been measured yet, and Intel GPU tone-map measurements are kept across restarts, so the first play after a restart can use the GPU (thanks natedoggio, Refs #1449).
 - Intel Quick Sync transcodes that use look-ahead keep enough decoder memory, so busy scenes no longer come out corrupted (thanks paustin316-cell, Refs #1448).
 - Clearing a release's cache, Clear all and blocking a release now also empty the decoded and in-memory copies, so a bad copy can't be replayed from memory. Usenet memory is cleared under the right identity.
 - A truncated cached file is refilled instead of failing to open, and a deleted cache entry no longer comes back after a restart.

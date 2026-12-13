@@ -33,6 +33,10 @@
 ## Plex
 
 - Plex Web keeps Home rows that mix libraries (Trending, Top 10, Up Next, collections across libraries) instead of dropping them a moment after Home loads (thanks machetie, Refs #1447).
+- Plex library filters work across levels (show year or title on an episode list, episodes in progress on a show list), several decades and resolutions filter correctly, a label that matches nothing no longer empties an OR into the whole library, and jump bars count the same titles the list shows, keep the filter, and work for seasons and episodes.
+- Plex sorting keeps a Specials season on date sorts, orders seasons by the dates it shows, honours a second "last viewed" or show-title sort, and "random" really shuffles.
+- Plex Home hubs honour the transient-only and card-count options without dropping any of your rows.
+- A custom collection order and Sort as names reach every Plex app's Collections tab, title filters there match accents and alternatives past 500 collections, and concerts from the Music plugin appear in Plex as concert extras on the artist page and in search (thanks buugaas, Refs #1304).
 - Plex watch-history import keeps the resume point of a title you're rewatching, and no longer skips an entry when Plex deletes one nearby. Plex history pages no longer repeat or lose entries.
 - Picking an exact release in Plex keeps the real reason in Activity › History when that source fails.
 
@@ -43,6 +47,8 @@
 - The version picker keeps the Auto or quality label on the default version (thanks paustin316-cell, Refs #1448).
 - The Live TV guide in Jellyfin for Android TV shows programs again: the app's first guide request (sent before it has loaded its channels) gets the first page of channels, a channel the server can't match is skipped instead of emptying the whole guide, and the "on now" row answers straight away on large lineups. Guide dates without a time zone are read as UTC, and the airing, aired and genre filters work.
 - The Live TV guide returns every program on large lineups, honours start and end date filters separately, honours StartIndex without a Limit, and serves the full 14-day range it advertises. "Not airing" now means shows that haven't started.
+- Jellyfin and Emby Live TV match real Jellyfin: the channel list returns every channel when no limit is given and shows what's on now, program filters (one-sided dates, airing, aired, genres, categories) and sorting apply before paging, POST requests use their body, and count-only requests return just the total.
+- Jellyfin and Emby collection lists answer count-only requests with just the total.
 - Playlist routes only accept playlist IDs.
 
 - Watched states stay right when you switch devices mid-title: a finish isn't lost or counted twice, a rewatch counts, a newer resume from another device is kept, and a Plex report without a duration no longer undoes a finish.
@@ -67,6 +73,9 @@
 - Vela filmography, release and season pages stay in release order across pages, with undated titles at the end.
 - Vela playlists keep every playlist past 500, and editing one while another device changes it no longer removes or moves the wrong entry.
 - Plugin libraries page through every stored part, every episode of very long seasons and every album of an artist, newest first. "Last viewed" and "Recently updated" sorts work, and hand-made lists honour the level you browse and page without gaps.
+- A smart collection with personal rules (such as "unwatched") keeps its card, date rules work for new list members straight away, and "Added to Ether" now means when a title entered Ether.
+- Save as collection keeps your title search and OR groups as they were, and says when a filter can't be saved instead of saving something different.
+- Home rows scoped to one library fill from the whole collection, a slow collection no longer keeps healthy rows from appearing, combined libraries keep the curator's order, a partly failed plugin list keeps its last full result, and Vela restarts collection paging after you reorder.
 - Collections open picked chapters in the item drawer.
 - A local file that comes back after briefly going missing keeps its manual match, a file replaced by another of the same size and date is noticed, and a rewritten file has its runtime checked again, including after a single-folder rescan or a first play.
 - A trailer in a folder you match by hand stays a trailer instead of becoming the movie, a file named for two episodes (S01E01-E02) plays as both, and an episode file's own name beats its folder's name. A manual episode match without a season and episode number is refused instead of removing the file from its show.

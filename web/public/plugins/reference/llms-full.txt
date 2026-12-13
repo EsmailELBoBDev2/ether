@@ -12927,7 +12927,9 @@ func (m *Manager) runOnce(ctx context.Context, lastHealth map[string]time.Time) 
 	for i, r := range recs {
 		if migrated, ok := m.retryPluginSettings(retryCtx, r.ID, true); ok {
 			r = migrated
-			m.syncDescriptors(ctx, r)
+			if err := m.reconcileInstalled(ctx, refreshInstalled(false, []string{r.ID})); err != nil {
+				m.log.Warn("plugins: refresh recovered plugin", "plugin", r.ID, "err", err)
+			}
 		}
 		recs[i] = m.effectiveRecord(r)
 	}
@@ -35022,7 +35024,7 @@ func (m *Manager) handleRuntimeLimits(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		m.broadcast(r.Context())
+		m.broadcast(r.Context(), plugin)
 	}
 	cfg := m.runtimeConfig()
 	out := struct {
@@ -35671,8 +35673,7 @@ func (m *Manager) recordSetupResult(ctx context.Context, record Record, stepKey,
 	if err := m.store.putSetupState(ctx, record.ID, stepKey, status, detail); err != nil {
 		return err
 	}
-	m.syncDescriptors(ctx, record)
-	m.broadcast(ctx)
+	m.broadcast(ctx, record.ID)
 	return nil
 }
 ``````
@@ -35787,8 +35788,7 @@ func (m *Manager) SkipSetupStep(ctx context.Context, pluginID, stepKey string) e
 	if err := m.store.putSetupState(ctx, pluginID, stepKey, SetupSkipped, ""); err != nil {
 		return err
 	}
-	m.syncDescriptors(ctx, r)
-	m.broadcast(ctx)
+	m.broadcast(ctx, pluginID)
 	return nil
 }
 ``````

@@ -589,7 +589,7 @@ func mergeConfigSection(prev config.Config, field string, body []byte) (config.C
 	if err := json.Unmarshal(prevRaw, &all); err != nil {
 		return config.Config{}, nil, err
 	}
-	merged, err := mergeSection(all[field], body)
+	merged, err := mergeSection(all[field], body, deepMergeMembers[field]...)
 	if err != nil {
 		return config.Config{}, nil, &configSectionInputError{err}
 	}
@@ -708,13 +708,39 @@ func isRedactedJSON(raw json.RawMessage) bool {
 	return json.Unmarshal(raw, &value) == nil && isRedacted(value)
 }
 
-// mergeSection merges object members recursively. Arrays, scalars and
-// explicit nulls replace the value at their path.
-func mergeSection(current, patch json.RawMessage) (json.RawMessage, error) {
+// mergeSection overlays patch onto current. Top-level members the patch
+// names replace their current value, so a form that clears a field by
+// leaving it out of a nested object (quality limits, for one) clears it.
+// Members listed in deep are merged recursively instead: their forms and
+// API callers send partial objects whose omitted values must survive.
+// Arrays, scalars and explicit nulls always replace.
+func mergeSection(current, patch json.RawMessage, deep ...string) (json.RawMessage, error) {
 	if !json.Valid(patch) {
 		return nil, errBadJSON
 	}
-	return mergeSectionValue(current, patch)
+	var curObj, patchObj map[string]json.RawMessage
+	if json.Unmarshal(patch, &patchObj) != nil || patchObj == nil ||
+		json.Unmarshal(current, &curObj) != nil || curObj == nil {
+		return patch, nil
+	}
+	for key, value := range patchObj {
+		if previous, ok := curObj[key]; ok && slices.Contains(deep, key) {
+			merged, err := mergeSectionValue(previous, value)
+			if err != nil {
+				return nil, err
+			}
+			value = merged
+		}
+		curObj[key] = value
+	}
+	return json.Marshal(curObj)
+}
+
+// deepMergeMembers names the section members merged recursively.
+var deepMergeMembers = map[string][]string{
+	"livetv":  {"dvr"},
+	"usenet":  {"releaseHealth"},
+	"quality": {"sync"},
 }
 
 func mergeSectionValue(current, patch json.RawMessage) (json.RawMessage, error) {

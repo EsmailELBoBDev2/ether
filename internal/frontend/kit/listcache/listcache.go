@@ -32,13 +32,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/frontend/kit/contentcoding"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rangefile"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/snapshotfile"
 )
 
 const (
@@ -123,9 +125,11 @@ type Entry struct {
 	refs     int
 	retired  bool
 	ready    bool
-	gz       bool
+	gzipSize int64
+	bodySize int64
+	bodyBad  bool
+	repair   bool
 	usage    int64
-	finished time.Time
 	lastUsed time.Time
 	renewed  map[string]time.Time
 }
@@ -234,14 +238,18 @@ func (s *Store) Serve(w http.ResponseWriter, r *http.Request, req Request) bool 
 	if s == nil {
 		return false
 	}
-	ready, follow, created, stale := s.acquire(req)
+	ready, follow, created, stale := s.acquire(req, nil)
 	if ready != nil {
 		defer s.release(ready)
-		if stale {
-			s.Prepare(req)
+		if s.serveFile(w, r, req, ready, stale) {
+			return true
 		}
-		s.renew(r.Context(), req, ready)
-		return s.serveFile(w, r, ready)
+		newer, next, start, refresh := s.acquire(req, ready)
+		if newer != nil {
+			defer s.release(newer)
+			return s.serveFile(w, r, req, newer, refresh)
+		}
+		follow, created = next, start
 	}
 	if follow == nil {
 		return false
@@ -285,7 +293,7 @@ func (s *Store) Prepare(req Request) {
 // write after a listing is due at once; a write stream coalesces.
 // s.mu is held.
 func (s *Store) rebuildDueLocked(e *Entry, now State) bool {
-	if now.At.Sub(e.state.At) >= Revalidate {
+	if e.repair || now.At.Sub(e.state.At) >= Revalidate {
 		return true
 	}
 	if e.state.Catalog == now.Catalog {
@@ -299,11 +307,11 @@ func (s *Store) rebuildDueLocked(e *Entry, now State) bool {
 // atomically under s.mu when none is in flight), each with a reference the
 // caller releases. created reports that the caller owns opening follow's
 // files; stale reports a ready listing to rebuild behind the response.
-func (s *Store) acquire(req Request) (ready, follow *Entry, created, stale bool) {
+func (s *Store) acquire(req Request, failed *Entry) (ready, follow *Entry, created, stale bool) {
 	now := req.State
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if e := s.ready[req.Slot]; e != nil && servable(e, now) {
+	if e := s.ready[req.Slot]; e != nil && e != failed && servable(e, now) {
 		e.refs++
 		e.lastUsed = now.At
 		s.servedLocked(req.Slot, now.At)
@@ -479,28 +487,41 @@ func (s *Store) run(e *Entry) {
 			err = &diskError{err}
 		}
 	}
-	e.closeFiles()
-	var size int64
-	if err == nil {
-		size = e.fileSize(".json") + e.fileSize(".img")
+	var bodySize, sideSize int64
+	if closeErr := e.closeFiles(); err == nil && closeErr != nil {
+		err = &diskError{closeErr}
 	}
+	if err == nil {
+		bodySize, err = e.fileSize(".json")
+		if err == nil && bodySize != e.written {
+			err = io.ErrUnexpectedEOF
+		}
+		if err == nil {
+			sideSize, err = e.fileSize(".img")
+		}
+		if err != nil {
+			err = &diskError{err}
+		}
+	}
+	size := bodySize + sideSize
+	s.mu.Lock()
 	e.mu.Lock()
 	e.done, e.err = true, err
 	close(e.wake)
 	e.mu.Unlock()
-	s.mu.Lock()
 	if s.building[e.slot] == e {
 		delete(s.building, e.slot)
 	}
 	e.usage = size
 	s.used += size
 	committed := false
-	if err == nil && !s.closed && size <= diskCap/2 {
+	if err == nil && !s.closed && !e.retired && size <= diskCap/2 {
 		if old := s.ready[e.slot]; old == nil || !old.state.At.After(e.state.At) {
 			if old != nil {
 				s.retireLocked(old)
 			}
-			e.ready, e.finished, e.lastUsed = true, s.now(), s.now()
+			e.ready, e.lastUsed = true, s.now()
+			e.bodySize = bodySize
 			// The build signed the artwork under its own credential.
 			e.renewed[e.owner] = e.state.At
 			s.ready[e.slot] = e
@@ -548,11 +569,11 @@ func (s *Store) compress(e *Entry) {
 		<-s.spec
 	case <-s.ctx.Done():
 	}
-	size := e.fileSize(".json.gz")
+	size, err := e.fileSize(".json.gz")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if ok && !e.retired {
-		e.gz = true
+	if ok && err == nil && !e.retired && !e.bodyBad {
+		e.gzipSize = size
 		e.usage += size
 		s.used += size
 		s.sweepLocked()
@@ -563,7 +584,7 @@ func (s *Store) compress(e *Entry) {
 }
 
 func (e *Entry) writeGzip(ctx context.Context) error {
-	in, err := os.Open(e.s.path(e.id, ".json"))
+	in, err := snapshotfile.Open(e.s.path(e.id, ".json"), e.bodySize)
 	if err != nil {
 		return err
 	}
@@ -574,11 +595,13 @@ func (e *Entry) writeGzip(ctx context.Context) error {
 	}
 	zw, _ := gzip.NewWriterLevel(out, gzip.BestSpeed)
 	buf := make([]byte, 256<<10)
+	var copied int64
 	for err == nil {
 		if err = ctx.Err(); err != nil {
 			break
 		}
 		n, rerr := in.Read(buf)
+		copied += int64(n)
 		if n > 0 {
 			if _, err = zw.Write(buf[:n]); err != nil {
 				break
@@ -586,6 +609,9 @@ func (e *Entry) writeGzip(ctx context.Context) error {
 		}
 		if rerr == io.EOF {
 			err = zw.Close()
+			if err == nil && copied != e.bodySize {
+				err = io.ErrUnexpectedEOF
+			}
 			break
 		}
 		err = rerr
@@ -596,21 +622,23 @@ func (e *Entry) writeGzip(ctx context.Context) error {
 	return err
 }
 
-func (e *Entry) fileSize(suffix string) int64 {
+func (e *Entry) fileSize(suffix string) (int64, error) {
 	fi, err := os.Stat(e.s.path(e.id, suffix))
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	return fi.Size()
+	return fi.Size(), nil
 }
 
-func (e *Entry) closeFiles() {
+func (e *Entry) closeFiles() error {
+	var err error
 	if e.body != nil {
-		e.body.Close()
+		err = e.body.Close()
 	}
 	if e.side != nil {
-		e.side.Close()
+		err = errors.Join(err, e.side.Close())
 	}
+	return err
 }
 
 func (e *Entry) removeFiles() {
@@ -753,25 +781,61 @@ func headers(w http.ResponseWriter, etag string) {
 
 // serveFile writes a finished listing, gzip-encoded when the client
 // accepts it, honouring conditional and range requests.
-func (s *Store) serveFile(w http.ResponseWriter, r *http.Request, e *Entry) bool {
+func (s *Store) serveFile(w http.ResponseWriter, r *http.Request, req Request, e *Entry, refresh bool) bool {
+	fields := r.Header.Values("Accept-Encoding")
+	for _, gzip := range []bool{true, false} {
+		s.mu.Lock()
+		size, available := e.bodySize, !e.bodyBad
+		if gzip {
+			size, available = e.gzipSize, e.gzipSize > 0
+		}
+		s.mu.Unlock()
+		if !available || (gzip && !acceptsGzip(fields...)) ||
+			(!gzip && contentcoding.Quality(fields, "identity") == 0) {
+			continue
+		}
+		suffix, etag := ".json", `"`+e.id+`"`
+		if gzip {
+			suffix, etag = ".json.gz", `"`+e.id+`-gz"`
+		}
+		f, err := snapshotfile.Open(s.path(e.id, suffix), size)
+		if err != nil {
+			s.invalidateVariant(e, gzip)
+			refresh = true
+			continue
+		}
+		defer f.Close()
+		if refresh {
+			s.Prepare(req)
+		}
+		s.renew(r.Context(), req, e)
+		headers(w, etag)
+		if gzip {
+			w.Header().Set("Content-Encoding", "gzip")
+		}
+		// Generated representations may change more than once per second.
+		rangefile.ServeChecked(w, r, "", "", size, time.Time{}, f, func(_ int64, _ error) {
+			s.invalidateVariant(e, gzip)
+			w.Header().Del("Content-Encoding")
+			s.Prepare(req)
+		})
+		return true
+	}
+	return false
+}
+
+func (s *Store) invalidateVariant(e *Entry, gzip bool) {
 	s.mu.Lock()
-	gz := e.gz && acceptsGzip(r.Header.Get("Accept-Encoding"))
-	s.mu.Unlock()
-	suffix, etag := ".json", `"`+e.id+`"`
-	if gz {
-		suffix, etag = ".json.gz", `"`+e.id+`-gz"`
+	defer s.mu.Unlock()
+	if gzip {
+		e.gzipSize = 0
+	} else {
+		e.bodyBad = true
 	}
-	f, err := os.Open(s.path(e.id, suffix))
-	if err != nil {
-		return false
+	e.repair = true
+	if e.bodyBad && e.gzipSize == 0 {
+		s.retireLocked(e)
 	}
-	defer f.Close()
-	headers(w, etag)
-	if gz {
-		w.Header().Set("Content-Encoding", "gzip")
-	}
-	http.ServeContent(w, r, "", e.finished, f)
-	return true
 }
 
 // follow streams b's body as its build writes it. A build that fails before
@@ -780,6 +844,7 @@ func (s *Store) serveFile(w http.ResponseWriter, r *http.Request, e *Entry) bool
 func (s *Store) follow(w http.ResponseWriter, r *http.Request, req Request, b *Entry) {
 	f, err := os.Open(s.path(b.id, ".json"))
 	if err != nil {
+		s.retireBroken(b)
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -787,6 +852,9 @@ func (s *Store) follow(w http.ResponseWriter, r *http.Request, req Request, b *E
 	buf := make([]byte, 256<<10)
 	var sent int64
 	for {
+		if r.Context().Err() != nil {
+			return
+		}
 		b.mu.Lock()
 		written, done, berr, wake := b.written, b.done, b.err, b.wake
 		b.mu.Unlock()
@@ -800,10 +868,15 @@ func (s *Store) follow(w http.ResponseWriter, r *http.Request, req Request, b *E
 					return
 				}
 				sent += int64(n)
-				continue
 			}
-			if rerr != nil && rerr != io.EOF {
+			if rerr != nil {
+				if rerr == io.EOF {
+					rerr = io.ErrUnexpectedEOF
+				}
+				s.retireBroken(b)
 				berr, done = rerr, true
+			} else if sent < written {
+				continue
 			}
 		}
 		if done {
@@ -813,9 +886,6 @@ func (s *Store) follow(w http.ResponseWriter, r *http.Request, req Request, b *E
 					return
 				}
 				panic(http.ErrAbortHandler)
-			}
-			if sent < written {
-				continue
 			}
 			if req.Owner != b.owner {
 				s.renew(r.Context(), req, b)
@@ -830,23 +900,15 @@ func (s *Store) follow(w http.ResponseWriter, r *http.Request, req Request, b *E
 	}
 }
 
-// acceptsGzip reports an Accept-Encoding that admits gzip.
-func acceptsGzip(header string) bool {
-	wildcard := false
-	for _, part := range strings.Split(header, ",") {
-		name, params, _ := strings.Cut(strings.TrimSpace(part), ";")
-		q := 1.0
-		if v, ok := strings.CutPrefix(strings.TrimSpace(params), "q="); ok {
-			if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
-				q = f
-			}
-		}
-		switch strings.ToLower(strings.TrimSpace(name)) {
-		case "gzip", "x-gzip":
-			return q > 0
-		case "*":
-			wildcard = q > 0
-		}
+func (s *Store) retireBroken(e *Entry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.building[e.slot] == e {
+		delete(s.building, e.slot)
 	}
-	return wildcard
+	s.retireLocked(e)
+}
+
+func acceptsGzip(fields ...string) bool {
+	return contentcoding.Quality(fields, "gzip", "x-gzip") > 0
 }

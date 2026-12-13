@@ -452,6 +452,9 @@ func (s *Service) applyChangeBatch(ctx context.Context, root Root, batch []Chang
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := s.fenceScan(ctx, tx, root.ID); err != nil {
+		return false, err
+	}
 	// Re-check online INSIDE the transaction: a root that drops mid-scan stops here.
 	var online int
 	if err := tx.QueryRowContext(ctx, `SELECT online FROM local_roots WHERE id=?`, root.ID).Scan(&online); err != nil {
@@ -717,6 +720,9 @@ func (s *Service) ApplyProposals(ctx context.Context, rootID int64, props []Prop
 			return err
 		}
 		defer func() { _ = tx.Rollback() }()
+		if err := s.fenceScan(ctx, tx, rootID); err != nil {
+			return err
+		}
 		ctx, ranks, err := startPersonalScanRankBatch(ctx, tx, store.DialectOf(s.db), props[lo:hi])
 		if err != nil {
 			return err

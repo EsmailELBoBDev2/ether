@@ -106,14 +106,11 @@ type Runner struct {
 	scanner *scan.Scanner
 
 	mu      sync.Mutex
-	roots   map[int64]RootRef
-	locks   map[int64]*sync.Mutex
-	runs    map[int64]*scanRunState
+	roots   map[int64]*rootLifecycle
 	probeMu sync.Mutex
 	probeCh map[string]chan struct{} // per-device probe bounds
 	baseCtx context.Context
 	cancel  context.CancelFunc
-	watcher *scan.Watcher
 	started bool
 	wg      sync.WaitGroup
 }
@@ -123,7 +120,16 @@ var (
 	_ Identifier = (*Runner)(nil)
 )
 
+type rootLifecycle struct {
+	mu       sync.Mutex // serializes scans and observer replacement
+	binding  Root
+	run      *scanRunState
+	observer *scan.Watcher
+}
+
 type scanRunState struct {
+	binding          Root
+	epoch            int64
 	ctx              context.Context
 	rootID           int64
 	dirs             []DirFingerprint
@@ -138,8 +144,7 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 	}
 	r := &Runner{
 		svc: svc, opts: opts, log: log.With("component", "localmedia-runner"),
-		roots: map[int64]RootRef{}, locks: map[int64]*sync.Mutex{},
-		runs: map[int64]*scanRunState{}, baseCtx: context.Background(),
+		roots: map[int64]*rootLifecycle{}, baseCtx: context.Background(),
 	}
 	r.scanner = &scan.Scanner{
 		State: scanStateAdapter{r: r}, Sink: scanSinkAdapter{r: r},
@@ -304,18 +309,30 @@ func (a scanSinkAdapter) DirSeen(rootID, rel string, fp scan.DirFingerprint) err
 	}
 	a.r.mu.Lock()
 	defer a.r.mu.Unlock()
-	if rs, ok := a.r.runs[id]; ok {
+	if rs := a.r.roots[id].run; rs != nil {
 		rs.dirs = append(rs.dirs, DirFingerprint{RelPath: rel, ModTime: fp.ModTime, EntryCount: int64(fp.EntryCount)})
 	}
 	return nil
 }
 
 func (a scanSinkAdapter) RootStatus(st scan.RootStatus) error {
-	ctx, _, err := a.r.runCtx(st.RootID)
+	id, err := parseRootID(st.RootID)
 	if err != nil {
 		return err
 	}
-	return a.r.svc.ApplyRootStatus(ctx, scanStatusToLocal(st))
+	a.r.mu.Lock()
+	life := a.r.roots[id]
+	a.r.mu.Unlock()
+	rs := life.run
+	firstOnline := st.Online && rs.epoch == 0
+	epoch, err := a.r.svc.applyRootStatus(rs.ctx, rs.binding, scanStatusToLocal(st), firstOnline, rs.epoch)
+	if err == nil && firstOnline {
+		rs.epoch = epoch
+		observed := rs.binding
+		observed.Network = st.Network
+		a.r.ensureObserver(life, st.RootID, observed)
+	}
+	return err
 }
 
 // --- run bookkeeping ---
@@ -327,8 +344,8 @@ func (r *Runner) runCtx(rootID string) (context.Context, int64, error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if rs, ok := r.runs[id]; ok {
-		return rs.ctx, id, nil
+	if life := r.roots[id]; life != nil && life.run != nil {
+		return life.run.ctx, id, nil
 	}
 	return r.baseCtx, id, nil
 }
@@ -339,8 +356,8 @@ func (r *Runner) noteChange(id int64, c scan.Change) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	rs, ok := r.runs[id]
-	if !ok || rs.changedDirs == nil {
+	rs := r.roots[id].run
+	if rs == nil || rs.changedDirs == nil {
 		return
 	}
 	rs.changedDirs[dirOf(c.Entry.RelPath)] = true
@@ -351,8 +368,8 @@ func (r *Runner) noteChange(id int64, c scan.Change) {
 
 func (r *Runner) flushDirs(ctx context.Context, id int64) error {
 	r.mu.Lock()
-	rs, ok := r.runs[id]
-	if !ok || len(rs.dirs) == 0 {
+	rs := r.roots[id].run
+	if rs == nil || len(rs.dirs) == 0 {
 		r.mu.Unlock()
 		return nil
 	}
@@ -362,57 +379,38 @@ func (r *Runner) flushDirs(ctx context.Context, id int64) error {
 	return r.svc.UpsertDirs(ctx, id, dirs)
 }
 
-func (r *Runner) rootLock(id int64) *sync.Mutex {
+func (r *Runner) lifecycle(id int64) *rootLifecycle {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	m, ok := r.locks[id]
-	if !ok {
-		m = &sync.Mutex{}
-		r.locks[id] = m
+	life := r.roots[id]
+	if life == nil {
+		life = &rootLifecycle{}
+		r.roots[id] = life
 	}
-	return m
+	return life
 }
 
-// register makes the scanner aware of a root, replacing a stale path.
-// It reports whether the watcher needs restarting to cover a change.
-func (r *Runner) register(ref RootRef) bool {
+// AddRoot registers a saved root's path for link resolution. The next
+// scan installs its observer after validating the current binding.
+func (r *Runner) AddRoot(ref RootRef) {
 	id, err := parseRootID(ref.ID)
 	if err != nil {
-		return false
+		return
 	}
-	r.mu.Lock()
-	prev, existed := r.roots[id]
-	changed := !existed || prev.Path != ref.Path
-	r.roots[id] = ref
-	r.mu.Unlock()
-	if changed {
-		r.scanner.SetRoot(scan.Root{ID: ref.ID, Path: ref.Path})
-	}
-	return changed
+	life := r.lifecycle(id)
+	life.mu.Lock()
+	defer life.mu.Unlock()
+	r.scanner.SetRoot(scan.Root{ID: ref.ID, Path: ref.Path})
 }
 
-func (r *Runner) ensureRegistered(ctx context.Context, rootID string) (Root, error) {
-	id, err := parseRootID(rootID)
-	if err != nil {
-		return Root{}, fmt.Errorf("%w: bad root id %q", ErrInvalid, rootID)
-	}
-	root, err := r.svc.GetRoot(ctx, id)
-	if err != nil {
-		return Root{}, err
-	}
-	if r.register(RootRef{ID: rootID, Path: root.Path}) {
-		r.restartWatcher()
-	}
-	return root, nil
-}
+type scanEpochKey struct{}
+type scanObserverKey struct{}
 
-// AddRoot registers a root with the scanner (Scanner interface). The
-// owner API calls it when a root is added; ScanRoot also registers
-// lazily from the store, so a missed call costs nothing.
-func (r *Runner) AddRoot(ref RootRef) {
-	if r.register(ref) {
-		r.restartWatcher()
+func scanEpoch(ctx context.Context) int64 {
+	if run, _ := ctx.Value(scanEpochKey{}).(*scanRunState); run != nil {
+		return run.epoch
 	}
+	return 0
 }
 
 // KickDir rescans one directory of a root in the background: the
@@ -481,33 +479,55 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	if err != nil {
 		return ScanSummary{}, err
 	}
-	root, err := r.ensureRegistered(ctx, rootID)
+	id, err := parseRootID(rootID)
 	if err != nil {
 		return ScanSummary{}, err
 	}
-	lock := r.rootLock(root.ID)
-	lock.Lock()
-	defer lock.Unlock()
-
-	if err := r.svc.MarkScanStarted(ctx, root.ID); err != nil {
+	life := r.lifecycle(id)
+	life.mu.Lock()
+	defer life.mu.Unlock()
+	if err := ctx.Err(); err != nil {
 		return ScanSummary{}, err
 	}
-	rs := &scanRunState{ctx: ctx, rootID: root.ID, changedDirs: map[string]bool{}}
+	observer, _ := ctx.Value(scanObserverKey{}).(*scan.Watcher)
+	if observer != nil && observer != life.observer {
+		return ScanSummary{}, nil
+	}
+	root, err := r.svc.GetRoot(ctx, id)
+	if err != nil {
+		return ScanSummary{}, err
+	}
+	if life.binding.generation != root.generation || life.binding.Path != root.Path {
+		if observer != nil {
+			return ScanSummary{}, nil
+		}
+		life.stopObserver()
+		life.binding = root
+	}
+	r.scanner.SetRoot(scan.Root{ID: rootID, Path: root.Path})
+
+	rs := &scanRunState{rootID: root.ID, binding: root, changedDirs: map[string]bool{}}
+	ctx = context.WithValue(ctx, scanEpochKey{}, rs)
+	rs.ctx = ctx
 	if retryFailed {
 		rs.newProbeFailures = make(map[int64]bool)
 	}
 	r.mu.Lock()
-	r.runs[root.ID] = rs
+	life.run = rs
 	r.mu.Unlock()
 	defer func() {
 		r.mu.Lock()
-		delete(r.runs, root.ID)
+		life.run = nil
 		r.mu.Unlock()
 	}()
 
+	recoverWatch := observer != nil && !observer.Status(rootID).Watching
+	if recoverWatch {
+		mode, dirRel = modeFull, ""
+	}
 	var sum scan.Summary
 	switch {
-	case retryFailed:
+	case retryFailed || recoverWatch:
 		sum, err = r.scanner.RescanTree(ctx, rootID, dirRel)
 	case mode == modeTargeted:
 		sum, err = r.scanner.Rescan(ctx, rootID, dirRel)
@@ -520,16 +540,16 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		r.log.WarnContext(ctx, "local folders scan skipped links", "root", rootID, "folder", root.Path, "count", count)
 	}
 	out := ScanSummary{Status: scanStatusToLocal(sum.Status), FilesSeen: sum.FilesSeen, Changes: sum.Changes}
-	if ferr := r.flushDirs(ctx, root.ID); ferr != nil && err == nil {
-		err = ferr
-	}
 	if err != nil {
 		return out, err
 	}
 	if !sum.Status.Online {
-		// Offline: the scanner emitted nothing and the store keeps
-		// everything. No finish, no confirmation, no matching.
+		life.stopObserver()
+		// A missing mount cannot commit pending fingerprints or strikes.
 		return out, nil
+	}
+	if err := r.flushDirs(ctx, root.ID); err != nil {
+		return out, err
 	}
 
 	r.mu.Lock()
@@ -1132,9 +1152,9 @@ func (r *Runner) EnsureProbed(ctx context.Context, fileID int64) error {
 	if _, ok := ParseProbe(f.Probe); ok || f.probeFailed {
 		return nil
 	}
-	lock := r.rootLock(f.RootID)
-	lock.Lock()
-	defer lock.Unlock()
+	life := r.lifecycle(f.RootID)
+	life.mu.Lock()
+	defer life.mu.Unlock()
 	f, err = r.svc.GetFile(ctx, fileID)
 	if err != nil {
 		return err
@@ -1193,7 +1213,7 @@ func (r *Runner) probeOne(ctx context.Context, root Root, f File, links func() s
 		out, saveErr := r.svc.persistProbe(ctx, f, nil)
 		if out.failureChanged {
 			r.mu.Lock()
-			if run := r.runs[root.ID]; run != nil && run.newProbeFailures != nil {
+			if run := r.roots[root.ID].run; run != nil && run.newProbeFailures != nil {
 				run.newProbeFailures[f.ID] = true
 			}
 			r.mu.Unlock()
@@ -1302,9 +1322,8 @@ func (r *Runner) Start(ctx context.Context) error {
 		return err
 	}
 	for _, root := range roots {
-		r.register(RootRef{ID: strconv.FormatInt(root.ID, 10), Path: root.Path})
+		r.AddRoot(RootRef{ID: strconv.FormatInt(root.ID, 10), Path: root.Path})
 	}
-	r.restartWatcher()
 
 	r.wg.Add(2)
 	go func() {
@@ -1330,57 +1349,68 @@ func (r *Runner) Start(ctx context.Context) error {
 // runner itself started. Safe without Start.
 func (r *Runner) Close() {
 	r.mu.Lock()
-	watcher, cancel := r.watcher, r.cancel
+	cancel := r.cancel
 	r.started = false
-	r.mu.Unlock()
-	if watcher != nil {
-		watcher.Close()
+	lives := make([]*rootLifecycle, 0, len(r.roots))
+	for _, life := range r.roots {
+		lives = append(lives, life)
 	}
+	r.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	for _, life := range lives {
+		life.mu.Lock()
+		life.stopObserver()
+		life.mu.Unlock()
 	}
 	r.wg.Wait()
 }
 
-// restartWatcher (re)builds the filesystem watcher over the current
-// root set. The watcher has no add-root call, so a root added, moved
-// or removed means a fresh watcher; offline and network roots report
-// Polling and the poll loop drives them.
-func (r *Runner) restartWatcher() {
+func (life *rootLifecycle) stopObserver() {
+	if life.observer != nil {
+		life.observer.Close()
+		life.observer = nil
+	}
+}
+
+// ensureObserver runs under the binding lock, after a successful scan.
+// Polling remains active until StartRoot has installed the entire tree.
+func (r *Runner) ensureObserver(life *rootLifecycle, id string, root Root) {
+	if root.Network {
+		life.stopObserver()
+		return
+	}
+	if life.observer != nil && life.observer.Status(id).Watching {
+		return
+	}
 	r.mu.Lock()
-	if !r.started {
-		r.mu.Unlock()
-		return
-	}
-	old, ctx := r.watcher, r.baseCtx
-	r.watcher = nil
+	base, started := r.baseCtx, r.started
 	r.mu.Unlock()
-	if old != nil {
-		old.Close()
-	}
-	if ctx.Err() != nil {
+	if !started || base.Err() != nil {
 		return
 	}
-	w := r.scanner.NewWatcher(scan.WatchOptions{
+	life.stopObserver()
+	var w *scan.Watcher
+	w = r.scanner.NewWatcher(scan.WatchOptions{
 		Rescan: func(ctx context.Context, rootID, dirRel string) error {
+			runCtx := context.WithValue(base, scanObserverKey{}, w)
+			mode := modeTargeted
+			if !w.Status(rootID).Watching {
+				mode = modeFull
+			}
 			r.wg.Add(1)
 			go func() {
 				defer r.wg.Done()
-				if _, err := r.run(ctx, rootID, dirRel, modeTargeted, false); err != nil && ctx.Err() == nil {
+				if _, err := r.run(runCtx, rootID, dirRel, mode, false); err != nil && runCtx.Err() == nil {
 					r.log.Debug("watch rescan failed", "root", rootID, "dir", dirRel, "err", err)
 				}
 			}()
 			return nil
 		},
 	})
-	if err := w.Start(ctx); err != nil {
-		r.log.Warn("local folders watching could not start; folders will be checked on the poll timer", "err", err)
-		w.Close()
-		return
-	}
-	r.mu.Lock()
-	r.watcher = w
-	r.mu.Unlock()
+	w.StartRoot(base, scan.Root{ID: id, Path: root.Path})
+	life.observer = w
 }
 
 // pollLoop drives every root the watcher is not watching: network
@@ -1413,24 +1443,36 @@ func (r *Runner) pollOnceAll(ctx context.Context) {
 		}
 		return
 	}
-	changed := false
+	all := make(map[int64]bool, len(roots))
 	for _, root := range roots {
-		if r.register(RootRef{ID: strconv.FormatInt(root.ID, 10), Path: root.Path}) {
-			changed = true
-		}
-	}
-	if changed {
-		r.restartWatcher()
+		all[root.ID] = true
 	}
 	r.mu.Lock()
-	watcher := r.watcher
+	var removed []int64
+	for id := range r.roots {
+		if !all[id] {
+			removed = append(removed, id)
+		}
+	}
 	r.mu.Unlock()
+	for _, id := range removed {
+		life := r.lifecycle(id)
+		life.mu.Lock()
+		life.stopObserver()
+		r.scanner.RemoveRoot(strconv.FormatInt(id, 10))
+		life.mu.Unlock()
+	}
 	for _, root := range roots {
 		if ctx.Err() != nil {
 			return
 		}
 		id := strconv.FormatInt(root.ID, 10)
-		if watcher != nil && watcher.Status(id).Watching {
+		life := r.lifecycle(root.ID)
+		life.mu.Lock()
+		watching := root.Online && life.binding.generation == root.generation &&
+			life.observer != nil && life.observer.Status(id).Watching
+		life.mu.Unlock()
+		if watching {
 			continue
 		}
 		if _, err := r.PollOnce(ctx, id); err != nil && ctx.Err() == nil {

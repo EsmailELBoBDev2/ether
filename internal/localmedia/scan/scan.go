@@ -295,6 +295,18 @@ func (s *Scanner) SetRoot(r Root) {
 	s.roots = append(s.roots, r)
 }
 
+// RemoveRoot forgets a deleted binding.
+func (s *Scanner) RemoveRoot(id string) {
+	s.rootsMu.Lock()
+	defer s.rootsMu.Unlock()
+	for i, root := range s.roots {
+		if root.ID == id {
+			s.roots = append(s.roots[:i], s.roots[i+1:]...)
+			return
+		}
+	}
+}
+
 func (s *Scanner) root(id string) (Root, bool) {
 	s.rootsMu.RLock()
 	defer s.rootsMu.RUnlock()

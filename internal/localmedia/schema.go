@@ -141,6 +141,13 @@ CREATE INDEX local_files_probe_failed_recent ON local_files(updated_at DESC, id)
 			return nil
 		}, nil
 	})
+	const rootBindingSchema = `
+ALTER TABLE local_roots ADD COLUMN node_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE local_roots ADD COLUMN binding_generation INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE local_roots ADD COLUMN scan_epoch INTEGER NOT NULL DEFAULT 0;
+`
+	store.Register("localmedia", 17, rootBindingSchema)
+	store.RegisterDialect("localmedia", 17, store.Postgres, rootBindingSchema)
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

@@ -181,7 +181,8 @@ func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix st
 	var online, interrupted int
 	var started, libID int64
 	err = s.db.QueryRowContext(ctx, `SELECT online, scan_interrupted, last_scan_started, library_id
-		FROM local_roots WHERE id=?`, rootID).Scan(&online, &interrupted, &started, &libID)
+		FROM local_roots WHERE id=? AND (?=0 OR scan_epoch=?) AND `+rootNodeFilter,
+		rootID, scanEpoch(ctx), scanEpoch(ctx), s.nodeID, s.nodeID).Scan(&online, &interrupted, &started, &libID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -233,6 +234,9 @@ func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix st
 			return err
 		}
 		defer func() { _ = tx.Rollback() }()
+		if err := s.fenceScan(ctx, tx, rootID); err != nil {
+			return err
+		}
 		var txOnline, txInterrupted int
 		var txStarted int64
 		if err := tx.QueryRowContext(ctx, `SELECT online, scan_interrupted, last_scan_started

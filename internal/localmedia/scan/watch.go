@@ -45,11 +45,12 @@ type Watcher struct {
 	// so debounce can be tested under testing/synctest without real I/O.
 	stat func(string) (os.FileInfo, error)
 
-	mu      sync.Mutex
-	sources map[string]eventSource // rootID
-	status  map[string]RootStatus
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
+	mu           sync.Mutex
+	sources      map[string]eventSource // rootID
+	status       map[string]RootStatus
+	cancel       context.CancelFunc
+	observerOnly bool
+	wg           sync.WaitGroup
 }
 
 // WatchOptions tunes a Watcher.
@@ -105,6 +106,7 @@ func (w *Watcher) Start(ctx context.Context) error {
 // StartRoot installs an observer for one binding. The caller owns its lifetime.
 func (w *Watcher) StartRoot(ctx context.Context, root Root) {
 	ctx, w.cancel = context.WithCancel(ctx)
+	w.observerOnly = true
 	w.startRoot(ctx, root)
 }
 
@@ -161,7 +163,7 @@ func (w *Watcher) setStatus(st RootStatus) {
 	w.mu.Lock()
 	w.status[st.RootID] = st
 	w.mu.Unlock()
-	if w.scanner.Sink != nil {
+	if !w.observerOnly && w.scanner.Sink != nil {
 		_ = w.scanner.Sink.RootStatus(st)
 	}
 }

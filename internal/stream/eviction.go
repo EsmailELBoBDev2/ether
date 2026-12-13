@@ -29,7 +29,7 @@ func (e *Engine) putHot(rel *release, key segKey, seg *segData) {
 // HoldIdleDisk reserves one disk namespace until clear finishes. Existing
 // readers and publishers hold refs, while new opens of that namespace wait
 // without holding the engine lock.
-func (e *Engine) HoldIdleDisk(id string) (release func(), ok bool) {
+func (e *Engine) HoldIdleDisk(id string) (unhold func(), ok bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.cacheWriters[id] > 0 || e.clearingDisk[id] != nil {

@@ -232,10 +232,12 @@ func (s Writer) StoreTimeline(ctx context.Context, user int64, key frontend.Rati
 			// A rejected report must not arm a later completion. On write
 			// failure retain the preceding sample so a completion can retry.
 			s.Store.mu.Lock()
-			if hadPrior {
-				s.Store.plays[id] = prior
-			} else {
-				delete(s.Store.plays, id)
+			if current, ok := s.Store.plays[id]; ok && current.at.Equal(now) {
+				if hadPrior {
+					s.Store.plays[id] = prior
+				} else {
+					delete(s.Store.plays, id)
+				}
 			}
 			s.Store.mu.Unlock()
 			if err != nil {

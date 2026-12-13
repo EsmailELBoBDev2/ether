@@ -33,9 +33,11 @@ type buildResult struct {
 	total      int              // matches (may exceed len(keys) when capped)
 	warnings   []string
 	incomplete bool
-	snap       *snapshot
-	personal   []*rule // per-user rules, applied when serving
-	personalX  []*rule // per-user exclusions, applied when serving
+	// A failed rule lookup leaves membership unknown, even on a first build.
+	rulesIncomplete bool
+	snap            *snapshot
+	personal        []*rule // per-user rules, applied when serving
+	personalX       []*rule // per-user exclusions, applied when serving
 	// unshared (only for match "any" with per-user rules) lists members that
 	// met none of the shared rules; they need a per-user rule to hold.
 	unshared map[core.RatingKey]bool
@@ -87,12 +89,17 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 	}
 	res := &buildResult{spec: sp, builtAt: s.now()}
 	warn := func(format string, args ...any) { res.warnings = append(res.warnings, fmt.Sprintf(format, args...)) }
+	lookupFailed := func(format string, args ...any) {
+		res.incomplete = true
+		res.rulesIncomplete = true
+		warn(format, args...)
+	}
 
 	// Resolve names <-> ids in rules (keyword names for local matching,
 	// ids for TMDB pushdown).
 	if !sp.LocalOnly {
-		s.resolveRuleRefs(ctx, rules, warn)
-		s.resolveRuleRefs(ctx, excludes, warn)
+		s.resolveRuleRefs(ctx, rules, lookupFailed)
+		s.resolveRuleRefs(ctx, excludes, lookupFailed)
 	}
 	// Per-user rules (watched, in progress) are applied when serving each
 	// viewer; the build works on everything else.
@@ -159,7 +166,7 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 	assured := map[core.RatingKey]map[*rule]bool{}
 	var pushed []core.Title
 	if hasCatalog && s.api.configured() && !sp.LocalOnly {
-		pushed, assured = s.pushdown(ctx, &sp, rules, warn)
+		pushed, assured = s.pushdown(ctx, &sp, rules, lookupFailed)
 	} else if hasCatalog && !sp.LocalOnly {
 		for _, r := range rules {
 			if r.detailOnly() && r.field != "watchProvider" {
@@ -203,7 +210,11 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 			return nil, err
 		}
 		if r.field == "watchProvider" {
-			set, titles := s.providerSet(ctx, &sp, r, includeProvider[r], rules, warn)
+			set, titles, complete := s.providerSet(ctx, &sp, r, includeProvider[r], rules, warn)
+			if !complete {
+				res.incomplete = true
+				res.rulesIncomplete = true
+			}
 			ec.providers[r] = set
 			providerTitles = append(providerTitles, titles...)
 			snap, err = s.join(ctx, snap, titles, opt.persist, res.builtAt)
@@ -800,7 +811,7 @@ func (s *Service) join(ctx context.Context, snap *snapshot, titles []core.Title,
 
 // resolveRuleRefs completes rule refs: names for local matching, ids for
 // pushdown.
-func (s *Service) resolveRuleRefs(ctx context.Context, rules []*rule, warn func(string, ...any)) {
+func (s *Service) resolveRuleRefs(ctx context.Context, rules []*rule, lookupFailed func(string, ...any)) {
 	for _, r := range rules {
 		if r.class != classRefs {
 			continue
@@ -818,13 +829,17 @@ func (s *Service) resolveRuleRefs(ctx context.Context, rules []*rule, warn func(
 				needs := (r.field == "person" || r.field == "collection" || r.field == "watchProvider") && rf.ID <= 0
 				needs = needs || ((r.field == "keyword" || r.field == "studio" || r.field == "network") && rf.Name == "")
 				if needs {
-					warn("%s %q can't be looked up without TMDB", r.field, firstNonEmpty(rf.Name, strconv.FormatInt(rf.ID, 10)))
+					lookupFailed("%s %q can't be looked up without TMDB", r.field, firstNonEmpty(rf.Name, strconv.FormatInt(rf.ID, 10)))
 				}
 				continue
 			}
 			got, err := s.names.resolve(ctx, kind, ref{ID: rf.ID, Name: rf.Name}, region)
 			if err != nil {
-				warn("couldn't find the %s %q on TMDB", r.field, firstNonEmpty(rf.Name, strconv.FormatInt(rf.ID, 10)))
+				// These rules already have the ID they use for membership.
+				// The failed lookup was only for a display name.
+				if rf.ID <= 0 || r.field == "keyword" || r.field == "studio" || r.field == "network" {
+					lookupFailed("couldn't find the %s %q on TMDB: %v", r.field, firstNonEmpty(rf.Name, strconv.FormatInt(rf.ID, 10)), err)
+				}
 				continue
 			}
 			got.Role = rf.Role
@@ -846,7 +861,7 @@ func needsPersonCredits(r *rule) bool {
 	})
 }
 
-func (s *Service) personRuleTitles(ctx context.Context, r *rule, warn func(string, ...any)) []core.Title {
+func (s *Service) personRuleTitles(ctx context.Context, r *rule, lookupFailed func(string, ...any)) []core.Title {
 	credits := make([]map[core.RatingKey]bool, len(r.refs))
 	titles := map[core.RatingKey]core.Title{}
 	for i, person := range r.refs {
@@ -859,7 +874,7 @@ func (s *Service) personRuleTitles(ctx context.Context, r *rule, warn func(strin
 		}
 		items, _, err := s.api.personCredits(ctx, person.ID, role)
 		if err != nil {
-			warn("TMDB credits for %s: %v", firstNonEmpty(person.Name, strconv.FormatInt(person.ID, 10)), err)
+			lookupFailed("TMDB credits for %s: %v", firstNonEmpty(person.Name, strconv.FormatInt(person.ID, 10)), err)
 			continue
 		}
 		credits[i] = make(map[core.RatingKey]bool, len(items))
@@ -881,7 +896,7 @@ func (s *Service) personRuleTitles(ctx context.Context, r *rule, warn func(strin
 // pushdown queries TMDB discover for the rules the mirror only partly
 // knows. It returns the titles found and, per title, the exact rules the query
 // guarantees.
-func (s *Service) pushdown(ctx context.Context, sp *core.CollectionSpec, rules []*rule, warn func(string, ...any)) ([]core.Title, map[core.RatingKey]map[*rule]bool) {
+func (s *Service) pushdown(ctx context.Context, sp *core.CollectionSpec, rules []*rule, lookupFailed func(string, ...any)) ([]core.Title, map[core.RatingKey]map[*rule]bool) {
 	var detail []*rule
 	for _, r := range rules {
 		if r.detailOnly() && !r.personal() {
@@ -898,7 +913,7 @@ func (s *Service) pushdown(ctx context.Context, sp *core.CollectionSpec, rules [
 		if !needsPersonCredits(r) {
 			continue
 		}
-		for _, title := range s.personRuleTitles(ctx, r, warn) {
+		for _, title := range s.personRuleTitles(ctx, r, lookupFailed) {
 			if sp.MediaType != MediaMixed && sp.MediaType != string(title.Type) {
 				continue
 			}
@@ -915,7 +930,7 @@ func (s *Service) pushdown(ctx context.Context, sp *core.CollectionSpec, rules [
 		}
 		items, _, err := s.api.discover(ctx, kind, q, want, pagesFor(want))
 		if err != nil {
-			warn("TMDB discover: %v", err)
+			lookupFailed("TMDB discover: %v", err)
 			var partial *partialListError
 			if !errors.As(err, &partial) {
 				return
@@ -1284,16 +1299,18 @@ func countryCode(c string) string {
 
 // providerSet lists what a watch-provider rule's services stream, from
 // TMDB discover (the most popular titles first).
-func (s *Service) providerSet(ctx context.Context, sp *core.CollectionSpec, r *rule, include bool, rules []*rule, warn func(string, ...any)) (map[core.RatingKey]bool, []core.Title) {
+func (s *Service) providerSet(ctx context.Context, sp *core.CollectionSpec, r *rule, include bool, rules []*rule, warn func(string, ...any)) (map[core.RatingKey]bool, []core.Title, bool) {
 	set := map[core.RatingKey]bool{}
 	if !s.api.configured() {
 		warn("watch-provider rules need TMDB, which is not configured")
-		return set, nil
+		return set, nil, false
 	}
 	var all []core.Title
+	complete := true
 	for _, kind := range kindsFor(sp.MediaType) {
 		q := url.Values{}
 		if !s.translate(ctx, &rule{field: "watchProvider", op: "in", refs: r.refs, region: r.region}, kind, q) {
+			complete = false
 			continue
 		}
 		if include && (r.op == "is" || r.op == "in") && sp.Match == MatchAll {
@@ -1309,6 +1326,7 @@ func (s *Service) providerSet(ctx context.Context, sp *core.CollectionSpec, r *r
 		q.Set("sort_by", "popularity.desc")
 		items, _, err := s.api.discover(ctx, kind, q, 400, 20)
 		if err != nil {
+			complete = false
 			warn("TMDB watch providers: %v", err)
 			var partial *partialListError
 			if !errors.As(err, &partial) {
@@ -1320,7 +1338,7 @@ func (s *Service) providerSet(ctx context.Context, sp *core.CollectionSpec, r *r
 		}
 		all = append(all, items...)
 	}
-	return set, all
+	return set, all, complete
 }
 
 // personalRules are the per-user parts of a built collection.

@@ -9404,6 +9404,7 @@
   "m_17e51fdd80bcb0": "Calendário da casa",
   "m_17e5259095c084": "No ar",
   "m_17e5caac8c4297": "Permitir downloads",
+  "m_17e5e00c900e2a": "Apenas o áudio foi convertido",
   "m_17e5ebd91b9a4f": "Copiar",
   "m_17e696320c2338": "Digite um endereço da web que comece com http:// ou https://.",
   "m_17e804ef18a11f": "O Prowlarr está inacessível",
@@ -11304,6 +11305,7 @@
     "other": "{count} episódios fixados"
   },
   "m_1cdc1c0cf82e91": "Paleta de etapas",
+  "m_1cdc3bd4ba94c8": "O vídeo foi convertido",
   "m_1cdcd924949546": "Tudo certo. Este flow está pronto para executar.",
   "m_1cdda5bceb0f2d": "Os segmentos mais antigos são removidos automaticamente quando o orçamento é atingido.",
   "m_1cde57ea0328d3": "A versão escolhida não está disponível",

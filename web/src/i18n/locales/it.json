@@ -9404,6 +9404,7 @@
   "m_17e51fdd80bcb0": "Calendario della famiglia",
   "m_17e5259095c084": "In onda",
   "m_17e5caac8c4297": "Consenti i download",
+  "m_17e5e00c900e2a": "È stato convertito solo l’audio",
   "m_17e5ebd91b9a4f": "Copia",
   "m_17e696320c2338": "Inserisci un indirizzo web che inizi con http:// o https://.",
   "m_17e804ef18a11f": "Prowlarr non è raggiungibile",
@@ -11304,6 +11305,7 @@
     "other": "{count} episodi fissati"
   },
   "m_1cdc1c0cf82e91": "Elenco passi",
+  "m_1cdc3bd4ba94c8": "Il video è stato convertito",
   "m_1cdcd924949546": "Tutto a posto. Questo flow è pronto all'esecuzione.",
   "m_1cdda5bceb0f2d": "I segmenti più vecchi vengono rimossi automaticamente quando si raggiunge il budget.",
   "m_1cde57ea0328d3": "La versione scelta non è disponibile",

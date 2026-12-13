@@ -43,8 +43,8 @@ func (s *Service) activitySummary(ctx context.Context, out *Summary, where strin
 	}
 
 	rows, err = s.db.QueryContext(ctx, `SELECT `+day+`,
- CAST(SUM(CASE WHEN decision='directplay' OR (decision='copy' AND COALESCE(audio_copy,1)=1) THEN 1 ELSE 0 END) AS BIGINT),
- CAST(SUM(CASE WHEN decision='transcode' OR (decision='copy' AND audio_copy=0) THEN 1 ELSE 0 END) AS BIGINT),
+ CAST(SUM(CASE WHEN `+deliveryKind+` IN ('direct-play','direct-stream') THEN 1 ELSE 0 END) AS BIGINT),
+ CAST(SUM(CASE WHEN `+deliveryKind+` IN ('transcode','audio-transcode') THEN 1 ELSE 0 END) AS BIGINT),
  CAST(SUM(bytes) AS BIGINT)`+where+` GROUP BY 1 ORDER BY 1`, args...)
 	if err != nil {
 		return err
@@ -98,7 +98,7 @@ func (s *Service) catalogSummary(ctx context.Context, out *Summary, args []any) 
 		// index is still an episode scan for every selected play.
 		period += `NOT INDEXED `
 	}
-	const filter = ` WHERE t.key=p.rating_key AND p.channel_id='' AND p.started>=? AND p.started<? AND (?=0 OR p.user_id=?) AND (p.bytes>0 OR p.watched_ms>0) `
+	const filter = ` WHERE t.key=p.rating_key AND p.channel_id='' AND p.started>=? AND p.started<? AND (?=0 OR p.user_id=?) AND ` + summaryPlayFilter
 	queries := []struct {
 		query string
 		dst   *[]Bucket

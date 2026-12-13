@@ -304,7 +304,14 @@ type PlaybackSourceDisplay struct {
 	SourceOrigin string `json:"sourceOrigin,omitempty"`
 }
 
+type PlaybackArchive struct {
+	ChannelID, ProgrammeID string
+	Start, End             time.Time
+}
+
 type PlaySession struct {
+	// Archive identifies a finite Live TV airing or an explicit archive range.
+	Archive *PlaybackArchive `json:"-"`
 	// ActivitySourceID tells the owner projection which play owns encoder demand.
 	ActivitySourceID string `json:"-"`
 

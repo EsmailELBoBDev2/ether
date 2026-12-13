@@ -327,6 +327,7 @@ func (s *Service) ensureDASH(ctx context.Context, ss *session, id string) (core.
 		ss.publishOwnedLocked(nil)
 	}
 	ss.dash = ds
+	applyPlayoutDecision(&ss.view, dec)
 	started = true
 	ss.mu.Unlock()
 	replacedOwned.close()

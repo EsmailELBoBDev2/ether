@@ -9189,6 +9189,7 @@
   "m_17e51fdd80bcb0": "Household calendar",
   "m_17e5259095c084": "On air",
   "m_17e5caac8c4297": "Allow downloads",
+  "m_17e5e00c900e2a": "Only audio converted",
   "m_17e5ebd91b9a4f": "Copy",
   "m_17e696320c2338": "Enter a web address that starts with http:// or https://.",
   "m_17e804ef18a11f": "Prowlarr is unreachable",
@@ -11055,6 +11056,7 @@
     "other": "Pinned {count} episodes"
   },
   "m_1cdc1c0cf82e91": "Step palette",
+  "m_1cdc3bd4ba94c8": "Video converted",
   "m_1cdcd924949546": "Everything checks out. This flow is ready to run.",
   "m_1cdda5bceb0f2d": "Older segments are evicted automatically when the budget is reached.",
   "m_1cde57ea0328d3": "The picked version isn't available",

@@ -55,6 +55,7 @@ export type Play = {
   device: string;
   platform: string;
   decision: string;
+  deliveryKind?: string;
   started: number;
   ended: number;
   bytes: number;

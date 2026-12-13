@@ -29,6 +29,18 @@ type CatchUpInfo struct {
 	Decision                          Decision
 }
 
+type catchUpProgressSessionKey struct{}
+
+// WithCatchUpProgressSession binds a timeline report to the archive serving it.
+func WithCatchUpProgressSession(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, catchUpProgressSessionKey{}, id)
+}
+
+func CatchUpProgressSession(ctx context.Context) string {
+	id, _ := ctx.Value(catchUpProgressSessionKey{}).(string)
+	return id
+}
+
 var ErrInvalidCatchUpRange = errors.New("invalid catch-up range")
 
 type CatchUpError struct {

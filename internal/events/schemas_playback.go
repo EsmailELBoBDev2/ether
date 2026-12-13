@@ -302,12 +302,13 @@ type PlaybackAdmissionDeniedPayload struct {
 	Reason    string `json:"reason" event:"label=Denial reason;example=bedtime quiet hours active"`
 }
 
-// PlaybackTranscodeFallbackPayload is emitted when hardware transcoding falls back to software.
+// PlaybackTranscodeFallbackPayload is emitted when hardware transcoding changes devices or falls back to software.
 type PlaybackTranscodeFallbackPayload struct {
 	SessionID        string `json:"sessionId" event:"label=Session ID;example=sess_01"`
 	PlayID           string `json:"playId,omitempty" event:"label=Play ID;example=play_01"`
 	FromHWAccel      string `json:"fromHWAccel" event:"label=Previous hardware accelerator;example=videotoolbox"`
 	ToEncoder        string `json:"toEncoder" event:"label=Fallback encoder;example=libx264"`
+	ToHWAccel        string `json:"toHWAccel,omitempty" event:"label=Replacement hardware accelerator;example=NVIDIA NVENC"`
 	Reason           string `json:"reason" event:"label=Fallback reason;example=hardware encoder session init failed"`
 	ActiveTranscodes int    `json:"activeTranscodes,omitempty" event:"label=Active transcodes;example=2"`
 }
@@ -461,7 +462,7 @@ func RegisterPlaybackSchemas(r *Registry) {
 		Version:     1,
 		Domain:      "playback",
 		Label:       "Transcode hardware fallback",
-		Description: "Emitted when hardware-accelerated transcoding falls back to software encoding or decoding.",
+		Description: "Emitted when hardware-accelerated transcoding switches graphics devices or falls back to software encoding or decoding.",
 		Owner:       OwnerBuiltin,
 	})
 }

@@ -245,8 +245,12 @@ func (m *Manager) useSDRHEVCLadderFor(st *hardwareState, req core.HLSRequest, pr
 		!slices.Contains(req.LadderVideoCodecs, "hevc") {
 		return false
 	}
-	_, hardware := (runSpec{Info: req.Info, Decision: d, Accel: st.hw, Features: st.feat}).videoEncoder()
-	return hardware
+	for _, device := range st.devices() {
+		if (runSpec{Info: req.Info, Decision: d, Accel: device.hw, Features: device.feat}).usesHW() {
+			return true
+		}
+	}
+	return false
 }
 
 // rungMaxHeightPercent bounds a rung's class height against the

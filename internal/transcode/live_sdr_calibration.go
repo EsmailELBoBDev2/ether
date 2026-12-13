@@ -35,7 +35,9 @@ func (m *Manager) PrepareLiveSDR(ctx context.Context) {
 	m.mu.Lock()
 	m.liveSDRCtx = ctx
 	m.mu.Unlock()
-	m.prepareLiveSDR(m.hardware(), ctx)
+	for _, device := range m.hardware().devices() {
+		m.prepareLiveSDR(device, ctx)
+	}
 }
 
 func (m *Manager) prepareLiveSDR(st *hardwareState, ctx context.Context) {

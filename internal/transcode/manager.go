@@ -323,7 +323,6 @@ type Manager struct {
 	runner Runner
 	// Avoid immediately reusing a failed progressive hardware encoder on a
 	// client retry, including a retry that creates a new session.
-	httpHWFailedUntil atomic.Int64
 	// Sticky for the lifetime of this manager, keyed by release ID.
 	softwareDecodeReleases sync.Map
 	activeTranscodes       atomic.Int32
@@ -675,7 +674,10 @@ func (m *Manager) ToneMapsDolbyVisionProfile5() bool {
 
 // HWAccel implements core.Transcoder.
 func (m *Manager) HWAccel() core.HWAccel {
-	src := m.hardware().hw
+	return cloneHWAccel(m.hardware().hw)
+}
+
+func cloneHWAccel(src core.HWAccel) core.HWAccel {
 	hw := src
 	hw.Encoders = append([]string(nil), src.Encoders...)
 	if len(src.VAAPIQualityRC) > 0 {
@@ -703,6 +705,17 @@ func (m *Manager) HWAccel() core.HWAccel {
 		}
 	}
 	return hw
+}
+
+// HardwareDevices returns the probed encoder inventory in preference order.
+func (m *Manager) HardwareDevices() []core.HWAccel {
+	var devices []core.HWAccel
+	for _, st := range m.hardware().devices() {
+		if st.hw.Name != "" && st.hw.Name != AccelNone {
+			devices = append(devices, cloneHWAccel(st.hw))
+		}
+	}
+	return devices
 }
 
 // UpdateConfig applies changed limits (MaxTranscodes, RemoteMaxBitrateKbps),
@@ -769,9 +782,11 @@ func (m *Manager) policyFor(st *hardwareState) Policy {
 	m.mu.Unlock()
 	hevcHW := false
 	if st != nil {
-		for _, e := range st.hw.Encoders {
-			if strings.HasPrefix(e, "hevc_") {
-				hevcHW = true
+		for _, device := range st.devices() {
+			for _, e := range device.hw.Encoders {
+				if strings.HasPrefix(e, "hevc_") {
+					hevcHW = true
+				}
 			}
 		}
 	}
@@ -843,7 +858,7 @@ func (m *Manager) decideFor(st *hardwareState, info core.MediaInfo, caps core.Cl
 			// Use the encoder that will actually run for the capacity check.
 			route.StartupAVC, route.H264Level = true, 1
 		}
-		capH := vaapiToneMapCapForState(st, info, route)
+		capH := toneMapHeightCap(st, info, route)
 		if capH <= 0 || (opts.ToneMapMaxHeight > 0 && opts.ToneMapMaxHeight <= capH) {
 			break
 		}

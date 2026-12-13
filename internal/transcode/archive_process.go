@@ -44,7 +44,7 @@ func (m *Manager) startArchiveRunFor(ctx context.Context, ffmpeg string, spec ru
 			"-bsf:v", "h264_mp4toannexb", "-streamid", fmt.Sprintf("0:%d", archiveVideoPID),
 			"-muxdelay", "0", "-f", "mpegts", "pipe:1")
 		proc, err := startHardwareCommand(ctx, m.runner, Command{Path: ffmpeg, Args: args, Dir: dir, Stdout: filter,
-			hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device,
+			hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device, hardwareTry: true,
 			Stderr: &lineWriter{fn: stderr.fn}, Background: true})
 		return proc, args, err
 	}

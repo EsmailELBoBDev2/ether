@@ -22,10 +22,12 @@ type Command struct {
 	// Background runs the process below live outputs' scheduling priority
 	// (copy-only playback and background jobs): a real-time Live TV encoder
 	// must not miss its segment deadline because the host is busy.
-	Background      bool
-	PreviewPriority bool
-	hardwareLoad    hardwareLoad
-	hardwareDevice  string
+	Background         bool
+	PreviewPriority    bool
+	hardwareLoad       hardwareLoad
+	hardwareDevice     string
+	hardwareTry        bool
+	hardwareDecodeOnly bool
 	// Capability probes deliberately try unsupported profiles and options.
 	hardwareProbe              bool
 	hardwareBackend            string

@@ -146,10 +146,17 @@ func qsvParameterError(stderr string) bool {
 	return false
 }
 
+type qsvRetry struct {
+	codec   string
+	quality bool
+	mode    string
+}
+
 // Called under the session lock, before both live and VOD hardware fallback.
-// One retry per session bounds startup time, including later seeks/restarts.
+// One retry per device bounds startup time, including later seeks and restarts.
 func (s *Session) retryQSVLocked(r *run) bool {
-	if s.qsvRetried || s.forceCPU || r.stalled || r.produced != 0 || !r.hw || r.spec.Accel.Name != AccelQSV || !qsvParameterError(r.stderr.String()) {
+	key := routeFor(r.spec.Accel)
+	if _, retried := s.qsvRetries[key]; retried || s.forceCPU || r.stalled || r.produced != 0 || !r.hw || r.spec.Accel.Name != AccelQSV || !qsvParameterError(r.stderr.String()) {
 		return false
 	}
 	enc, _ := videoEncoder(r.spec.Decision.VideoCodec, r.spec.Accel, r.spec.Features)
@@ -176,10 +183,10 @@ func (s *Session) retryQSVLocked(r *run) bool {
 	if next == "" {
 		return false
 	}
-	s.qsvRetried = true
-	s.qsvMode = next
-	s.qsvCodec = r.spec.Decision.VideoCodec
-	s.qsvQuality = r.spec.Rate.Quality
+	if s.qsvRetries == nil {
+		s.qsvRetries = make(map[hardwareRoute]qsvRetry)
+	}
+	s.qsvRetries[key] = qsvRetry{codec: r.spec.Decision.VideoCodec, quality: r.spec.Rate.Quality, mode: next}
 	s.log.Warn("QSV parameter failure; retrying rate control", "encoder", enc, "from", current, "mode", next)
 	if err := s.startRunForLocked(r.startSeg, r.spec.BigProbe, "QSV rate control retry"); err != nil {
 		s.failErr = err

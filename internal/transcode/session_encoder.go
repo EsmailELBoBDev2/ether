@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -465,6 +466,10 @@ func (s *Session) startRunLocked(seg int, bigProbe bool) error {
 }
 
 func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProbe, demand bool) error {
+	return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, nil)
+}
+
+func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, demand bool, busy map[hardwareRoute]bool) error {
 	runRequested := time.Now()
 	s.liveRecovering = false
 	cause := s.traceCause
@@ -508,7 +513,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	s.stopHandoffLocked()
 	hw := s.hardware()
 	next := s.runPlanLocked(seg).decision
-	mayUseHardware := !s.forceCPU && (runSpec{Decision: next, Info: s.info, Accel: hw.hw, Features: hw.feat}).usesHW()
+	mayUseHardware := !s.forceCPU && next.EncodesVideo(s.info) && (hw.hw.Name != AccelNone && hw.hw.Name != "")
 	overlap := !s.serialRungs && !mayUseHardware && s.cur != nil && !s.cur.hw && !s.cur.rtx &&
 		!s.cur.finished && !s.cur.stopped && s.cur.track != s.wantTrack && len(s.rungs) > 1 && !s.liveInput
 	if overlap {
@@ -655,9 +660,6 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		spec.AdaptiveHEVCLevel = rung.hevcLevel
 		spec.LowLatencyHEVC = s.coldSourceOpening && rung.height > 0 && rung.height <= 480
 	}
-	if spec.Decision.VideoCodec == s.qsvCodec && spec.Rate.Quality == s.qsvQuality {
-		spec.QSVMode = s.qsvMode
-	}
 	// Live reconnects continue under the init produced by the first run.
 	if !s.liveInput {
 		s.normalizeNegativeDTS = false
@@ -686,13 +688,6 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		// Its new transport clock is signalled by an HLS discontinuity.
 		spec.Start = 0
 	}
-	// This short encode only primes a copy session. Keep its UHD Main10
-	// input off Radeon VCN even if it arrives before any competing run.
-	if rp.mode == ModeFastStart && s.decision.VideoCopy && !spec.Decision.VideoCopy &&
-		amdVAAPIUHDHEVC(spec.Accel, spec.Info.Video()) {
-		spec.SoftwareDecode = true
-	}
-	s.m.guardDecode(&spec, s.releaseID)
 	if s.container == ContainerFMP4 && !s.isDASH() {
 		scope, retained := s.clockLocked(seg, s.wantTrack)
 		if video := retained["vide"]; video.scale <= math.MaxInt32 &&
@@ -719,6 +714,36 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 			spec.Target = s.sourceLimitPicture
 		}
 		spec.PictureCrop = s.inputCrop
+	}
+	preferredHW := hw
+	if !s.forceCPU && !enhancementSelected(spec.Decision) {
+		failed := maps.Clone(s.gpuFailover.failed)
+		if len(busy) > 0 {
+			if failed == nil {
+				failed = make(map[hardwareRoute]bool)
+			}
+			maps.Copy(failed, busy)
+		}
+		hw, spec = s.m.selectRunHardware(hw, spec, failed, s.id, func(spec *runSpec, st *hardwareState) {
+			spec.Features = s.featuresForLocked(st)
+			if retry := s.qsvRetries[routeFor(st.hw)]; spec.Decision.VideoCodec == retry.codec && spec.Rate.Quality == retry.quality {
+				spec.QSVMode = retry.mode
+			}
+			// This short encode only primes a copy session. Keep its UHD Main10
+			// input off Radeon VCN even if it arrives before any competing run.
+			if rp.mode == ModeFastStart && s.decision.VideoCopy && !spec.Decision.VideoCopy &&
+				amdVAAPIUHDHEVC(spec.Accel, spec.Info.Video()) {
+				spec.SoftwareDecode = true
+			}
+			s.m.guardDecode(spec, s.releaseID)
+		})
+		if spec.Accel.Name == AccelNone && s.gpuFailover.softwareToneOnly {
+			spec.Features.softwareToneMapOnly = true
+		}
+	}
+	if spec.Decision.EncodesVideo(s.info) && s.container == ContainerFMP4 &&
+		(len(s.gpuFailover.failed) != 0 || routeFor(spec.Accel) != routeFor(preferredHW.hw)) {
+		spec.InBandHeaders = true
 	}
 	var dr *dashRun
 	if s.isDASH() {
@@ -1047,6 +1072,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		hintWork.finish()
 	}
 	launchStarted := time.Now()
+	launchAttempted := false
 	var hardwareWait time.Duration
 	if err == nil && enhancementSelected(spec.Decision) {
 		proc, args, err = s.m.startRTXRun(spec, rtxConfig, runDir, stdout, stderr)
@@ -1066,6 +1092,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	}
 	if err == nil && proc == nil && spec.MeasuredArchive {
 		ctx, cancel := stopContext(stopping)
+		launchAttempted = true
 		proc, args, err = s.m.startArchiveRunFor(ctx, runHW.ffmpeg, spec, runDir, stdout, stderr)
 		cancel()
 	} else if err == nil && proc == nil {
@@ -1081,10 +1108,11 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		}()
 		start := func() (Process, error) {
 			return startHardwareCommand(launchCtx, s.m.runner, Command{Path: runHW.ffmpeg, Args: args, Dir: runDir, Stdout: stdout,
-				hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device, hardwareWait: &hardwareWait,
+				hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device, hardwareTry: true, hardwareWait: &hardwareWait,
 				hardwareRejectedParameters: func() bool { return safeHardwareParameterRetry(spec, r.stderr.String()) },
 				Stderr:                     spec.Features.vaapiVulkan.watch(args, stderr), Background: !s.liveInput && !spec.Decision.EncodesVideo(s.info)})
 		}
+		launchAttempted = true
 		proc, err = start()
 		if errors.Is(err, errVAAPIUHDDecodeBusy) {
 			if r.previewTap != nil {
@@ -1099,6 +1127,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	}
 	launchTime := time.Since(launchStarted)
 	r.hardwareInit = hardwareInitCheckFor(args)
+	r.hardwareInit.device = r.hardwareInit.device || spec.usesHW() && !r.rtx
 	if hasHardwareDecode(args) {
 		r.decodeCorruption = corruption
 		r.decodeInput = trackDecodeInput(spec.Input, inputLease)
@@ -1134,6 +1163,22 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		if ownershipErr != nil {
 			return ownershipErr
 		}
+		if err != nil && spec.usesHW() && ctx.Err() == nil {
+			switch {
+			case errors.Is(err, errHardwareCapacity), errors.Is(err, ErrVAAPIToneCapacity):
+				if busy == nil {
+					busy = make(map[hardwareRoute]bool)
+				}
+				busy[routeFor(spec.Accel)] = true
+			case launchAttempted:
+				s.gpuFailover.reject(spec.Accel, "graphics processor could not start")
+			default:
+				s.noteEncoder(false, args)
+				return fmt.Errorf("transcode: start ffmpeg: %w", err)
+			}
+			s.traceCause = "hardware startup fallback"
+			return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, busy)
+		}
 		if err != nil {
 			s.noteEncoder(false, args)
 			return fmt.Errorf("transcode: start ffmpeg: %w", err)
@@ -1144,6 +1189,10 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		s.decision.Enhancement = spec.Decision.Enhancement
 		s.decision.Enhancement.State = "starting"
 		s.decision.Enhancement.Reason = "waiting for enhanced segments from NVEncC/NGX"
+	}
+	if spec.Decision.EncodesVideo(s.info) && !r.rtx {
+		encoder, _ := spec.videoEncoder()
+		s.gpuFailover.emit(s.m, s.id, preferredHW.hw, spec.Accel, encoder)
 	}
 	s.m.recordVAAPIToneFor(runHW, spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)
 	if s.adaptiveHLS {

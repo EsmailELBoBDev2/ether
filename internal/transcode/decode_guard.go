@@ -133,8 +133,11 @@ func (s *Session) fallbackDecodeLocked(r *run, reason, line string) bool {
 	if s.closed || r.finished || r.stopped || r.decodeFallback != "" || (s.cur != r && s.handoff != r) {
 		return false
 	}
-	s.softwareDecode = true
 	r.decodeFallback = reason
+	if !s.measuredArchive && s.m.tryAlternateDecode(s.hardware(), &s.gpuFailover, r.spec, s.id) {
+		return true
+	}
+	s.softwareDecode = true
 	s.m.recordDecodeFallback(s.log, r.spec, s.id, r.releaseID, reason, line)
 	return true
 }

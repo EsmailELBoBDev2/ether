@@ -586,6 +586,28 @@ func vaapiToneMapCapForState(st *hardwareState, info core.MediaInfo, d core.Deci
 	return targetH
 }
 
+func toneMapHeightCap(st *hardwareState, info core.MediaInfo, d core.Decision) int {
+	capH := vaapiToneMapCapForState(st, info, d)
+	if capH == 0 {
+		return 0
+	}
+	for _, other := range st.alternatives {
+		spec := runSpec{Info: info, Decision: d, Accel: other.hw, Features: other.feat}
+		if !spec.usesHW() {
+			continue
+		}
+		plan := planVideo(spec, info.Video())
+		if plan.err == nil && hardwareToneGraph(plan) {
+			if limit := vaapiToneMapCapForState(other, info, d); limit == 0 {
+				return 0
+			} else {
+				capH = max(capH, limit)
+			}
+		}
+	}
+	return capH
+}
+
 func (r vaapiSpeedResult) realTime(vulkanOff bool) bool {
 	return r.cpu >= vaapiMinimumFactor || r.gpu >= vaapiMinimumFactor && (!vulkanOff || !r.method.usesVulkan())
 }
@@ -673,15 +695,25 @@ func (m *Manager) admitReplacementDecisionFor(st *hardwareState, info core.Media
 		return &GraphError{Message: toneMapUnavailableMessage()}
 	}
 	spec := runSpec{Info: info, Decision: d, Accel: st.hw, Features: st.feat}
-	if err := graphFailure(spec); err != nil {
-		return err
+	err := graphFailure(spec)
+	if err == nil {
+		if vaapiToneMapCapForState(st, info, d) > 0 {
+			err = &GraphError{Message: slowVAAPIToneMapMessage(), Code: ReasonEncoderToneMapCapacity}
+		} else {
+			err = m.checkVAAPIToneFor(st, spec, sessionID)
+		}
 	}
-	// Reject explicit tone-map rungs above the proven VAAPI/QSV real-time
-	// capacity ceiling so manual quality menus match Auto admission.
-	if vaapiToneMapCapForState(st, info, d) > 0 {
-		return &GraphError{Message: slowVAAPIToneMapMessage(), Code: ReasonEncoderToneMapCapacity}
+	if err == nil {
+		return nil
 	}
-	return m.checkVAAPIToneFor(st, spec, sessionID)
+	for _, other := range st.alternatives {
+		alternate := runSpec{Info: info, Decision: d, Accel: other.hw, Features: other.feat, waitDecode: d.ToneMap}
+		if alternate.usesHW() && graphFailure(alternate) == nil && vaapiToneMapCapForState(other, info, d) == 0 &&
+			m.checkVAAPIToneFor(other, alternate, sessionID) == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 type vaapiToneOwner struct {

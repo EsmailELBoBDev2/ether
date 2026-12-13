@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -76,7 +77,16 @@ func probeCUDAP010(ctx context.Context, d hwDetector, hw core.HWAccel, f feature
 	if hw.Name != AccelNVENC || !f.hwaccels["cuda"] || !f.hasFilter("tonemap_cuda") || !f.hasFilter("hwupload_cuda") || !f.hasFilter("scale_cuda") {
 		return false
 	}
-	return d.testRun(ctx, cudaP010ProbeArgs()) == nil
+	args := cudaP010ProbeArgs()
+	if hw.Device != "" {
+		for i, arg := range args {
+			if arg == "-vf" {
+				args[i+1] = strings.Replace(args[i+1], "hwupload_cuda,", "hwupload_cuda=device="+hw.Device+",", 1)
+				break
+			}
+		}
+	}
+	return d.testRun(ctx, args) == nil
 }
 
 func (f features) hasEncoder(n string) bool { return f.encoders[n] }
@@ -257,6 +267,16 @@ var accelCandidates = []accelCandidate{
 	{name: AccelAMF, h264: "h264_amf", hevc: "hevc_amf", av1: "av1_amf", platform: []string{"windows"}},
 }
 
+func nvencDevice(hw core.HWAccel) string {
+	if hw.Name != AccelNVENC {
+		return ""
+	}
+	if hw.Device == "" || strings.IndexFunc(hw.Device, func(r rune) bool { return r < '0' || r > '9' }) != -1 {
+		return ""
+	}
+	return hw.Device
+}
+
 func accelDisplayName(mode string) string {
 	switch mode {
 	case AccelVideoToolbox:
@@ -290,6 +310,31 @@ func testEncodeArgs(accel, encoder string) []string {
 		args = append(args, "-vf", vf)
 	}
 	return append(args, "-c:v", encoder, "-f", "null", "-")
+}
+
+var nvencGPUIndex = regexp.MustCompile(`GPU #([0-9]+) -`)
+
+// FFmpeg enumerates CUDA ordinals as seen by the encoder, including any
+// visibility restrictions in this process. Test each listed GPU separately.
+func (d hwDetector) nvencDevices(ctx context.Context, encoder string) []string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	args := testEncodeArgs(AccelNVENC, encoder)
+	args = slices.Insert(args, len(args)-3, "-gpu", "list")
+	args[3] = "verbose"
+	var stderr bytes.Buffer
+	// The encoder lists devices and then exits without producing a frame.
+	_ = d.runner.Run(ctx, Command{Path: d.ffmpeg, Args: args, Stderr: &stderr, hardwareProbe: true})
+	var devices []string
+	for _, match := range nvencGPUIndex.FindAllStringSubmatch(stderr.String(), -1) {
+		if !contains(devices, match[1]) {
+			devices = append(devices, match[1])
+		}
+	}
+	if len(devices) == 0 {
+		return []string{""}
+	}
+	return devices
 }
 
 // vaapiRCProbeArgs is a short lavfi encode that probes a specific VAAPI
@@ -335,10 +380,6 @@ type hwDetector struct {
 	statDevice    func(string) bool
 	renderDevices func() []string
 	vendor        func(string) string
-}
-
-func (d hwDetector) testEncode(ctx context.Context, accel, encoder string) error {
-	return d.testRun(ctx, testEncodeArgs(accel, encoder))
 }
 
 func (d hwDetector) testRun(ctx context.Context, args []string) error {
@@ -394,6 +435,10 @@ func (d hwDetector) detect(ctx context.Context, mode, vaapiDevice string, f feat
 }
 
 func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice string, f features) (core.HWAccel, string) {
+	return d.detectDevices(ctx, mode, vaapiDevice, f, nil)
+}
+
+func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string, f features, inventory *[]core.HWAccel) (core.HWAccel, string) {
 	cpu := core.HWAccel{Name: AccelNone}
 	for _, e := range []string{"libx264", "libx265"} {
 		if f.hasEncoder(e) {
@@ -408,14 +453,20 @@ func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice stri
 		d.log.Info("hardware acceleration disabled by config")
 		return cpu, "Hardware acceleration is turned off in settings."
 	}
-	devices := []string{vaapiDevice}
-	if vaapiDevice == "" {
-		devices = nil
-		if d.goos == "linux" {
-			if d.renderDevices != nil {
-				devices = d.renderDevices()
-			} else {
-				devices, _ = filepath.Glob("/dev/dri/renderD*")
+	var devices []string
+	if vaapiDevice != "" {
+		devices = append(devices, vaapiDevice)
+	}
+	if (vaapiDevice == "" || inventory != nil) && d.goos == "linux" {
+		var nodes []string
+		if d.renderDevices != nil {
+			nodes = d.renderDevices()
+		} else {
+			nodes, _ = filepath.Glob("/dev/dri/renderD*")
+		}
+		for _, node := range nodes {
+			if !contains(devices, node) {
+				devices = append(devices, node)
 			}
 		}
 	}
@@ -431,30 +482,51 @@ func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice stri
 		missingEncoder       string
 		missingDevice        string
 		missingIntelDevice   bool
-		probedCandidate      string
+		probedPreferred      bool
 		matchedCandidate     bool
 	)
-	for _, c := range accelCandidates {
-		if mode == "auto" && !contains(c.platform, d.goos) {
+	candidates := accelCandidates
+	if inventory != nil && mode != "auto" {
+		candidates = slices.Clone(candidates)
+		for i, c := range candidates {
+			if c.name == mode {
+				copy(candidates[1:i+1], candidates[:i])
+				candidates[0] = c
+				break
+			}
+		}
+	}
+	record := func(hw core.HWAccel) bool {
+		if inventory == nil {
+			return true
+		}
+		*inventory = append(*inventory, hw)
+		return false
+	}
+	for _, c := range candidates {
+		if ctx.Err() != nil {
+			break
+		}
+		if c.name != mode && ((mode != "auto" && inventory == nil) || !contains(c.platform, d.goos)) {
 			continue
 		}
-		if mode != "auto" && mode != c.name {
-			continue
-		}
-		matchedCandidate = true
+		matchedCandidate = matchedCandidate || mode == c.name
 		if !f.hasEncoder(c.h264) {
-			if mode != "auto" {
-				d.log.Warn("configured hardware encoder not in this ffmpeg build; using CPU", "hwaccel", c.name, "encoder", c.h264)
+			if mode == c.name {
+				d.log.Warn("configured hardware encoder not in this ffmpeg build", "hwaccel", c.name, "encoder", c.h264)
 				missingEncoder = c.name
 			}
 			continue
 		}
 		if c.name == AccelQSV {
 			if d.goos != "linux" {
-				probedCandidate = c.name
+				probedPreferred = probedPreferred || mode == c.name
 				hw, unsupportedErr := d.detectQSVDevice(ctx, "", f)
 				if len(hw.Encoders) > 0 {
-					return hw, ""
+					if record(hw) {
+						return hw, ""
+					}
+					continue
 				}
 				if unsupportedErr != nil && qsvUnsupportedErr == nil {
 					qsvUnsupportedErr = unsupportedErr
@@ -481,10 +553,13 @@ func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice stri
 					continue
 				}
 				sawIntel = true
-				probedCandidate = c.name
+				probedPreferred = probedPreferred || mode == c.name
 				hw, unsupportedErr := d.detectQSVDevice(ctx, node, f)
 				if len(hw.Encoders) > 0 {
-					return hw, ""
+					if record(hw) {
+						return hw, ""
+					}
+					continue
 				}
 				if exists {
 					sawExisting = true
@@ -533,14 +608,17 @@ func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice stri
 					continue
 				}
 				sawExisting = true
-				probedCandidate = c.name
+				probedPreferred = probedPreferred || mode == c.name
 				vaapiProbed = true
 				if hw := d.detectVAAPI(ctx, node, c, f); len(hw.Encoders) > 0 {
-					if qsvUnsupportedErr != nil {
-						d.log.Warn(qsvSessionUnsupportedReason, "device", qsvUnsupportedDevice, "err", qsvUnsupportedErr)
-					}
 					d.log.Info("hardware encoder detected", "hwaccel", hw.Name, "encoders", hw.Encoders, "device", hw.Device, "gpuScale", !hw.NoGPUScale)
-					return hw, ""
+					if record(hw) {
+						if qsvUnsupportedErr != nil {
+							d.log.Warn(qsvSessionUnsupportedReason, "device", qsvUnsupportedDevice, "err", qsvUnsupportedErr)
+						}
+						return hw, ""
+					}
+					continue
 				}
 			}
 			if mode == AccelVAAPI && !sawExisting && missingDevice == "" {
@@ -549,38 +627,55 @@ func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice stri
 			continue
 		}
 		if c.name == AccelAMF {
-			probedCandidate = c.name
+			probedPreferred = probedPreferred || mode == c.name
 			if hw := d.detectAMF(ctx, c, f); len(hw.Encoders) > 0 {
 				d.log.Info("hardware encoder detected", "hwaccel", hw.Name, "encoders", hw.Encoders,
 					"gpuScale", hw.AMFScale != "", "gpuDeinterlace", hw.AMFDeinterlace != "",
 					"gpuToneMap", hw.AMFToneMap != "", "gpuOverlay", hw.AMFOverlay != "")
+				if record(hw) {
+					return hw, ""
+				}
+			}
+			continue
+		}
+		probedPreferred = probedPreferred || mode == c.name
+		adapters := []string{""}
+		if inventory != nil && c.name == AccelNVENC {
+			adapters = d.nvencDevices(ctx, c.h264)
+		}
+		for _, adapter := range adapters {
+			hw := core.HWAccel{Name: c.name, Device: adapter}
+			for _, encoder := range []string{c.h264, c.hevc, c.av1} {
+				if encoder == "" || !f.hasEncoder(encoder) {
+					continue
+				}
+				args := testEncodeArgs(c.name, encoder)
+				if adapter != "" {
+					args = slices.Insert(args, len(args)-3, "-gpu", adapter)
+				}
+				if err := d.testRun(ctx, args); err != nil {
+					d.log.Info("hardware encoder test failed", "hwaccel", c.name, "device", adapter, "encoder", encoder, "err", err)
+					if encoder == c.h264 {
+						break
+					}
+					continue
+				}
+				hw.Encoders = append(hw.Encoders, encoder)
+			}
+			if len(hw.Encoders) == 0 {
+				continue
+			}
+			d.log.Info("hardware encoder detected", "hwaccel", hw.Name, "encoders", hw.Encoders, "device", hw.Device, "gpuScale", !hw.NoGPUScale)
+			if record(hw) {
 				return hw, ""
 			}
-			continue
 		}
-		probedCandidate = c.name
-		if err := d.testEncode(ctx, c.name, c.h264); err != nil {
-			d.log.Info("hardware encoder test failed", "hwaccel", c.name, "encoder", c.h264, "err", err)
-			continue
-		}
-		hw := core.HWAccel{Name: c.name, Encoders: []string{c.h264}}
-		if f.hasEncoder(c.hevc) {
-			if err := d.testEncode(ctx, c.name, c.hevc); err == nil {
-				hw.Encoders = append(hw.Encoders, c.hevc)
-			} else {
-				d.log.Info("hardware HEVC encoder test failed", "hwaccel", c.name, "encoder", c.hevc, "err", err)
-			}
-		}
-		if c.av1 != "" && f.hasEncoder(c.av1) {
-			if err := d.testEncode(ctx, c.name, c.av1); err == nil {
-				hw.Encoders = append(hw.Encoders, c.av1)
-			}
-		}
-		d.log.Info("hardware encoder detected", "hwaccel", hw.Name, "encoders", hw.Encoders, "device", hw.Device, "gpuScale", !hw.NoGPUScale)
-		return hw, ""
 	}
 	if qsvUnsupportedErr != nil {
 		d.log.Warn(qsvSessionUnsupportedReason, "device", qsvUnsupportedDevice, "err", qsvUnsupportedErr)
+	}
+	if inventory != nil && len(*inventory) > 0 {
+		return (*inventory)[0], ""
 	}
 	if mode != "auto" {
 		d.log.Warn("configured hardware acceleration unavailable; using CPU", "hwaccel", mode)
@@ -591,7 +686,7 @@ func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice stri
 	switch {
 	case qsvUnsupportedErr != nil && mode == "auto" && vaapiProbed:
 		reason = qsvSessionUnsupportedAutoReason
-	case qsvUnsupportedErr != nil:
+	case qsvUnsupportedErr != nil && (mode == "auto" || mode == AccelQSV):
 		reason = qsvSessionUnsupportedReason
 	case mode != "auto" && !matchedCandidate:
 		reason = fmt.Sprintf("Unknown hardware acceleration setting %q; video conversion uses the CPU.", mode)
@@ -603,8 +698,8 @@ func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice stri
 		reason = fmt.Sprintf("Graphics device %s was not found, so video conversion uses the CPU.", missingDevice)
 	case missingIntelDevice:
 		reason = "No Intel graphics device was found for Quick Sync, so video conversion uses the CPU."
-	case mode != "auto" && probedCandidate != "":
-		reason = fmt.Sprintf("%s could not start on this machine, so video conversion uses the CPU.", accelDisplayName(probedCandidate))
+	case probedPreferred:
+		reason = fmt.Sprintf("%s could not start on this machine, so video conversion uses the CPU.", accelDisplayName(mode))
 	case mode != "auto":
 		reason = fmt.Sprintf("%s is unavailable on this machine, so video conversion uses the CPU.", accelDisplayName(mode))
 	default:

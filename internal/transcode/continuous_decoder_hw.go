@@ -21,6 +21,8 @@ const liveCPUDeinterlace = "bwdif=mode=send_field:deint=interlaced"
 // graph that just failed. A different source gets its own state.
 type LiveDecodeState struct {
 	fallback atomic.Pointer[string]
+	mu       sync.Mutex
+	failover hardwareFailover
 }
 
 // FallbackReason is empty until hardware ingest has to switch to the CPU.
@@ -105,6 +107,9 @@ func liveHardwareGraph(hw core.HWAccel, feat features, r DecoderRequest, route s
 		}
 		pad = "pad_vaapi"
 	case "cuda":
+		if gpu := nvencDevice(hw); gpu != "" {
+			graph.input = append(graph.input, "-hwaccel_device", gpu)
+		}
 		if feat.hasFilter("scale_cuda") {
 			scaler = "scale_cuda=w=" + w + ":h=" + h + ":format=" + download + ":passthrough=0"
 		}
@@ -197,33 +202,64 @@ func (m *Manager) startLiveDecoder(ctx context.Context, r DecoderRequest, u *url
 	if r.LiveDecode == nil {
 		r.LiveDecode = &LiveDecodeState{}
 	}
-	if r.LiveDecode.FallbackReason() != "" {
-		return m.startRawDecoderFor(st, ctx, r, u, liveDecodeGraph{})
-	}
-	route, reason := m.liveDecodeRouteFor(st, r.InputVideo)
-	graph := liveHardwareGraph(st.hw, st.feat, r, route)
-	if len(graph.input) == 0 {
-		if reason == "" {
-			reason = "This FFmpeg build does not support the graphics hardware for live video input"
-		}
-		m.liveDecodeFallback(r, reason)
-		return m.startRawDecoderFor(st, ctx, r, u, liveDecodeGraph{})
-	}
-	d, err := m.startRawDecoderFor(st, ctx, r, u, graph)
+	dec, accel, err := m.openLiveDecoder(st, ctx, r, u)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, err
-		}
-		if errors.Is(err, errVAAPIUHDDecodeBusy) {
-			m.log.Info("Using software decode while the UHD decoder is busy")
-			return m.startRawDecoderFor(st, ctx, r, u, liveDecodeGraph{})
-		}
-		m.liveDecodeFallback(r, "The graphics hardware video reader could not start")
-		return m.startRawDecoderFor(st, ctx, r, u, liveDecodeGraph{})
+		return nil, err
 	}
-	retry := &liveHardwareDecoder{manager: m, hw: st, life: ctx, request: r, input: u}
-	retry.current.Store(d)
+	if accel.Name == AccelNone {
+		return dec, nil
+	}
+	retry := &liveHardwareDecoder{manager: m, hw: st, accel: accel, life: ctx, request: r, input: u}
+	retry.current.Store(dec)
 	return retry, nil
+}
+
+func (m *Manager) openLiveDecoder(st *hardwareState, ctx context.Context, r DecoderRequest, u *url.URL) (*continuousDecoder, core.HWAccel, error) {
+	state := r.LiveDecode
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	cpu := core.HWAccel{Name: AccelNone}
+	reason := "This FFmpeg build does not support the graphics hardware for live video input"
+	busy := false
+	if state.FallbackReason() == "" {
+		for _, candidate := range st.devices() {
+			if state.failover.failed[routeFor(candidate.hw)] {
+				continue
+			}
+			route, unsupported := m.liveDecodeRouteFor(candidate, r.InputVideo)
+			if unsupported != "" {
+				reason = unsupported
+				continue
+			}
+			graph := liveHardwareGraph(candidate.hw, candidate.feat, r, route)
+			if len(graph.input) == 0 {
+				continue
+			}
+			dec, err := m.startRawDecoderFor(candidate, ctx, r, u, graph)
+			if err == nil {
+				state.failover.emit(m, r.SessionID, st.hw, candidate.hw, "")
+				return dec, candidate.hw, nil
+			}
+			if ctx.Err() != nil {
+				return nil, cpu, err
+			}
+			if errors.Is(err, errHardwareCapacity) || errors.Is(err, errVAAPIUHDDecodeBusy) {
+				busy = true
+			} else {
+				reason = "The graphics hardware video reader could not start"
+				state.failover.reject(candidate.hw, reason)
+			}
+		}
+		if state.failover.reason != "" {
+			reason = state.failover.reason
+		}
+		if !busy {
+			m.liveDecodeFallback(r, reason)
+		}
+		state.failover.emit(m, r.SessionID, st.hw, cpu, "software_decode")
+	}
+	dec, err := m.startRawDecoderFor(st, ctx, r, u, liveDecodeGraph{})
+	return dec, cpu, err
 }
 
 var errLiveHardware = errors.New("transcode: live hardware decoder or video filter failed")
@@ -254,63 +290,69 @@ func liveHardwareFault(line string) string {
 type liveHardwareDecoder struct {
 	manager   *Manager
 	hw        *hardwareState
+	accel     core.HWAccel
 	life      context.Context
 	request   DecoderRequest
 	input     *url.URL
 	current   atomic.Pointer[continuousDecoder]
-	mu        sync.Mutex // serializes CPU startup with Close
+	mu        sync.Mutex // serializes replacement startup with Close
 	closed    bool
 	delivered bool // single Next caller
 }
 
 func (d *liveHardwareDecoder) Next(ctx context.Context) (RawFrame, error) {
-	dec := d.current.Load()
-	frame, err := dec.Next(ctx)
-	if err == nil {
-		d.delivered = true
-		return frame, nil
+	for {
+		dec := d.current.Load()
+		frame, err := dec.Next(ctx)
+		if err == nil {
+			d.delivered = true
+			return frame, nil
+		}
+		if dec.hardwareFault == nil || ctx.Err() != nil || d.life.Err() != nil {
+			return frame, err
+		}
+		var reason string
+		switch {
+		case errors.Is(err, errLiveHardware):
+			reason = dec.faultReason
+		case errors.Is(err, ErrInputChanged) && dec.videoStarved.Load():
+			reason = "The graphics hardware stopped delivering pictures after the video changed"
+		case dec.processExited() && !errors.Is(err, io.EOF):
+			reason = "The graphics hardware stopped processing the video"
+		default:
+			return frame, err
+		}
+		state := d.request.LiveDecode
+		state.mu.Lock()
+		state.failover.reject(d.accel, reason)
+		state.mu.Unlock()
+		coolDownHardwareProcess(dec.proc)
+		if d.delivered {
+			dec.cancel()
+			return frame, ErrInputChanged
+		}
+		if err := d.replaceDecoder(dec); err != nil {
+			return frame, err
+		}
 	}
-	if dec.hardwareFault == nil || ctx.Err() != nil || d.life.Err() != nil {
-		return frame, err
-	}
-	var reason string
-	switch {
-	case errors.Is(err, errLiveHardware):
-		reason = dec.faultReason
-	case errors.Is(err, ErrInputChanged) && dec.videoStarved.Load():
-		reason = "The graphics hardware stopped delivering pictures after the video changed"
-	case dec.processExited() && !errors.Is(err, io.EOF):
-		reason = "The graphics hardware stopped processing the video"
-	default:
-		return frame, err
-	}
-	d.manager.liveDecodeFallback(d.request, reason)
-	if d.delivered {
-		dec.cancel()
-		return frame, ErrInputChanged
-	}
-	cpu, err := d.startCPUDecoder(dec)
-	if err != nil {
-		return frame, err
-	}
-	return cpu.Next(ctx)
 }
 
-func (d *liveHardwareDecoder) startCPUDecoder(old *continuousDecoder) (*continuousDecoder, error) {
+func (d *liveHardwareDecoder) replaceDecoder(old *continuousDecoder) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
-		return nil, context.Canceled
+		return context.Canceled
 	}
 	if err := old.Close(); err != nil {
-		return nil, err
+		return err
 	}
-	cpu, err := d.manager.startRawDecoderFor(d.hw, d.life, d.request, d.input, liveDecodeGraph{})
+	dec, accel, err := d.manager.openLiveDecoder(d.hw, d.life, d.request, d.input)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	d.current.Store(cpu)
-	return cpu, nil
+	d.accel = accel
+	d.current.Store(dec)
+	return nil
 }
 
 func (d *liveHardwareDecoder) Close() error {

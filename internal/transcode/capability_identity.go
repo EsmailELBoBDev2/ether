@@ -21,7 +21,7 @@ func capabilityDeviceIdentity(ctx context.Context, r Runner, ffmpeg string, hw c
 		if hw.Name == AccelNVENC {
 			out, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=uuid,pci.device_id,driver_version", "--format=csv,noheader").Output()
 			if err == nil {
-				return strings.TrimSpace(string(out))
+				return hw.Name + ":" + hw.Device + ":" + strings.TrimSpace(string(out))
 			}
 			return ""
 		}
@@ -37,7 +37,7 @@ func capabilityDeviceIdentity(ctx context.Context, r Runner, ffmpeg string, hw c
 		out, err := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
 			"Get-CimInstance Win32_VideoController | Sort-Object PNPDeviceID | ForEach-Object { $_.PNPDeviceID + ':' + $_.DriverVersion }").Output()
 		if err == nil {
-			return strings.TrimSpace(string(out))
+			return hw.Name + ":" + hw.Device + ":" + strings.TrimSpace(string(out))
 		}
 	case "darwin":
 		out, err := exec.CommandContext(ctx, "/usr/sbin/sysctl", "-n", "hw.model", "kern.osversion").Output()

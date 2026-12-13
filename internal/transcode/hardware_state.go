@@ -26,6 +26,7 @@ type hardwareState struct {
 	feat                    features
 	vaapiSpeed              *vaapiSpeedCache
 	videoEncoderUnavailable bool
+	alternatives            []*hardwareState
 }
 
 var emptyHardwareState = &hardwareState{
@@ -42,6 +43,10 @@ func (m *Manager) hardware() *hardwareState {
 	return emptyHardwareState
 }
 
+func (st *hardwareState) devices() []*hardwareState {
+	return append([]*hardwareState{st}, st.alternatives...)
+}
+
 func (st *hardwareState) close() {
 	st.closeExcept()
 }
@@ -53,9 +58,18 @@ func (st *hardwareState) closeExcept(keep ...*hardwareState) {
 	if st == nil {
 		return
 	}
+	for _, other := range st.alternatives {
+		other.closeExcept(keep...)
+	}
+	var retained []*hardwareState
+	for _, k := range keep {
+		if k != nil {
+			retained = append(retained, k.devices()...)
+		}
+	}
 	closeSpeed := st.vaapiSpeed != nil
 	decodeCache, closeDecode := st.feat.decode.(*decodeProbeCache)
-	for _, k := range keep {
+	for _, k := range retained {
 		if k == nil {
 			continue
 		}
@@ -237,7 +251,9 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			old.closeExcept(next)
 		}
 		m.primeHardwareDecode(next, prev, cfg, forceDecode)
-		m.prepareLiveSDR(next, liveSDRCtx)
+		for _, device := range next.devices() {
+			m.prepareLiveSDR(device, liveSDRCtx)
+		}
 		if m.opts.onChange != nil {
 			m.opts.onChange()
 		}
@@ -267,6 +283,21 @@ func (m *Manager) primeHardwareDecode(st, prev *hardwareState, cfg config.Transc
 	if st == nil || cfg.VideoEncodeBlocked() {
 		return
 	}
+	for _, device := range st.devices() {
+		var previous *hardwareState
+		if prev != nil {
+			for _, candidate := range prev.devices() {
+				if candidate.hw.Name == device.hw.Name && candidate.hw.Device == device.hw.Device {
+					previous = candidate
+					break
+				}
+			}
+		}
+		m.primeDeviceDecode(device, previous, forceDecode)
+	}
+}
+
+func (m *Manager) primeDeviceDecode(st, prev *hardwareState, forceDecode bool) {
 	decode, ok := st.feat.decode.(*decodeProbeCache)
 	if !ok {
 		return
@@ -362,9 +393,10 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 		feat.openCL = probe.(*openCLProbe)
 	}
 	hw := core.HWAccel{Name: AccelNone}
+	var inventory []core.HWAccel
 	reason := ""
 	if !cfg.VideoEncodeBlocked() {
-		hw, reason = detector.detectWithReason(ctx, mode, cfg.VAAPIDevice, feat)
+		hw, reason = detector.detectDevices(ctx, mode, cfg.VAAPIDevice, feat, &inventory)
 	} else {
 		reason = hardwareProbingSkipped
 		if initial {
@@ -394,14 +426,6 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 		}
 	}
 
-	if hw.Name == AccelNVENC {
-		feat.cudaP010ToneMap = probeCUDAP010(ctx, detector, hw, feat)
-		m.log.Info("CUDA P010 tone-map probe", "available", feat.cudaP010ToneMap)
-	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-
 	if m.opts.runtimeDir == "" && !cfg.VideoEncodeBlocked() {
 		m.detectRTX(ctx, f.goos, cfg.RTXVideo.ExecutablePath)
 	}
@@ -412,7 +436,44 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 		return m.failedLiveDetectionState(prev, err), nil
 	}
 
-	useDecodeCache := initial
+	if len(inventory) == 0 {
+		inventory = []core.HWAccel{hw}
+	}
+	var states []*hardwareState
+	for _, device := range inventory {
+		var previous *hardwareState
+		if prev != nil {
+			for _, candidate := range prev.devices() {
+				if candidate.hw.Name == device.Name && candidate.hw.Device == device.Device {
+					previous = candidate
+					break
+				}
+			}
+		}
+		states = append(states, m.makeHardwareState(ctx, detector, ffprobe, version, feat, device, previous, initial, forceDecode))
+		if ctx.Err() != nil {
+			for _, state := range states {
+				state.close()
+			}
+			return nil, ctx.Err()
+		}
+	}
+	st := states[0]
+	st.reason = reason
+	st.videoEncoderUnavailable = videoEncoderUnavailable
+	st.alternatives = states[1:]
+	m.log.Info("transcoder ready", "ffmpeg", ffmpeg, "ffprobe", ffprobe, "version", version,
+		"hwaccel", hw.Name, "encoders", hw.Encoders, "devices", len(states), "tempDir", m.tempDir)
+	return st, nil
+}
+
+func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ffprobe, version string, feat features, hw core.HWAccel, prev *hardwareState, initial, forceDecode bool) *hardwareState {
+	ffmpeg := detector.ffmpeg
+	if hw.Name == AccelNVENC {
+		feat.cudaP010ToneMap = probeCUDAP010(ctx, detector, hw, feat)
+		m.log.Info("CUDA P010 tone-map probe", "available", feat.cudaP010ToneMap)
+	}
+	useDecodeCache := initial || prev == nil
 	if !initial && prev != nil {
 		_, useDecodeCache = prev.feat.decode.(*decodeProbeCache)
 	}
@@ -420,7 +481,7 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 	if useDecodeCache {
 		decode = newDecodeProbeCache(m.runner, ffmpeg, ffprobe, m.tempDir, feat.encoders)
 		decode.db, decode.log = m.opts.decodeDB, m.log
-		decode.now, decode.goos = m.opts.now, f.goos
+		decode.now, decode.goos = m.opts.now, detector.goos
 		decode.onChange = m.opts.onChange
 		decode.node, decode.etherVersion = m.opts.capabilityNode, m.opts.capabilityVersion
 		hwSnap := hw
@@ -447,13 +508,11 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 	}
 
 	st := &hardwareState{
-		ffmpeg:                  ffmpeg,
-		ffprobe:                 ffprobe,
-		version:                 version,
-		hw:                      hw,
-		reason:                  reason,
-		feat:                    feat,
-		videoEncoderUnavailable: videoEncoderUnavailable,
+		ffmpeg:  ffmpeg,
+		ffprobe: ffprobe,
+		version: version,
+		hw:      hw,
+		feat:    feat,
 	}
 	if (hw.Name == AccelQSV && feat.hasEncoder("libx265")) || feat.vaapiToneMap != nil {
 		st.feat.vaapiMeasured = hw.Name == AccelVAAPI
@@ -468,8 +527,5 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 	if notice := m.limitationFor(st, st.feat.vaapiToneMap != nil || st.feat.listsOpenCLToneMap()); notice != "" {
 		m.log.Warn("transcoder limitation", "notice", notice)
 	}
-	m.log.Info("transcoder ready", "ffmpeg", ffmpeg, "ffprobe", ffprobe, "version", version,
-		"hwaccel", hw.Name, "encoders", hw.Encoders, "tempDir", m.tempDir)
-
-	return st, nil
+	return st
 }

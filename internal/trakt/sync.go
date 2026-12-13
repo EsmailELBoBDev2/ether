@@ -1163,7 +1163,7 @@ func (c *Client) WatchlistSnapshot(ctx context.Context, userID int64) (core.Watc
 
 func (c *Client) watchlistPage(ctx context.Context, userID int64, path string) ([]watchlistItem, http.Header, error) {
 	var headers http.Header
-	status, b, err := c.authedRequest(ctx, userID, http.MethodGet, path, nil, &headers)
+	status, b, err := c.authedRequest(ctx, userID, nil, http.MethodGet, path, nil, &headers)
 	if err != nil {
 		return nil, nil, err
 	}

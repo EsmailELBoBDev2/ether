@@ -226,7 +226,7 @@ func (s *Service) process(ctx context.Context, j job) {
 		return
 	}
 	if err != nil || cur.Video.State != StateProcessing || cur.generation != j.generation || cur.sourcePath != j.input {
-		if j.upload && cur.sourcePath != j.input {
+		if cur.sourcePath != j.input && s.ownsUpload(j) {
 			_ = os.Remove(j.input)
 		}
 		return
@@ -254,6 +254,10 @@ func (s *Service) process(ctx context.Context, j job) {
 	if err := s.publish(ctx, j, v, part, thumb); err != nil {
 		s.log.Warn("save pre-roll video", "preroll", cur.ID, "err", err)
 	}
+}
+
+func (s *Service) ownsUpload(j job) bool {
+	return j.upload && filepath.Dir(j.input) == filepath.Clean(s.dir)
 }
 
 // publish reserves the generation in the database before renaming any files.
@@ -292,7 +296,7 @@ func (s *Service) publish(ctx context.Context, j job, v videoUpdate, part, thumb
 	}
 	if n == 0 {
 		// This upload has its own filename, so it cannot belong to the newer job.
-		if j.upload {
+		if s.ownsUpload(j) {
 			_ = os.Remove(j.input)
 		}
 		return nil
@@ -338,7 +342,7 @@ func (s *Service) publish(ctx context.Context, j job, v videoUpdate, part, thumb
 		return err
 	}
 	s.invalidate()
-	if j.upload {
+	if s.ownsUpload(j) {
 		_ = os.Remove(j.input)
 	}
 	return nil

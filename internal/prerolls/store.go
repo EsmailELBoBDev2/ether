@@ -89,6 +89,7 @@ CREATE INDEX prerolls_plays_preroll ON prerolls_plays(preroll_seq, at);
 CREATE INDEX prerolls_plays_at ON prerolls_plays(at);
 CREATE TABLE prerolls_settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `)
+	store.RegisterAfter("prerolls_storage", "prerolls")
 	store.Register("prerolls_storage", 1, `
 CREATE TABLE prerolls_cleanup (
   id TEXT PRIMARY KEY,

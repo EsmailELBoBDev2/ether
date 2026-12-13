@@ -673,9 +673,6 @@ func (s *Service) buildNow(ctx context.Context, row *specRow) (*memberSet, error
 			prevKeys = loaded
 		}
 	}
-	if len(prevKeys) > 0 && res.incomplete && len(res.keys) == 0 && !freshLists(ctx) && row.spec.ReleaseMode != "upcoming" {
-		return nil, fmt.Errorf("collections: incomplete refresh of %s returned no items", row.publicID())
-	}
 	addedCount, removedCount := diffCollectionKeys(prevKeys, res.keys)
 	sourceKind := ""
 	if len(row.spec.Sources) > 0 {
@@ -683,8 +680,11 @@ func (s *Service) buildNow(ctx context.Context, row *specRow) (*memberSet, error
 	}
 
 	at := s.now().UTC().Truncate(time.Second)
-	changedAt, itemRefs, err := s.saveBuildWithRefs(ctx, row.id, row.rawSpec, resolved, res.keys, res.unshared, res.itemCount(), res.warnings, res.hash, at)
+	changedAt, itemRefs, err := s.saveBuildWithRefs(ctx, row.id, row.rawSpec, resolved, res.keys, res.unshared, res.itemCount(), res.warnings, res.hash, at, res.incomplete)
 	if err != nil {
+		if errors.Is(err, errIncompleteBuild) {
+			s.log.Warn("collections: kept the saved build", "id", row.publicID(), "warnings", res.warnings)
+		}
 		return nil, err
 	}
 	s.promoteMembers(ctx, res.keys)

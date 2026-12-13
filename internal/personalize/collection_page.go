@@ -121,6 +121,7 @@ func (e *Engine) CollectionRows(ctx context.Context, page *core.CollectionPageLa
 
 func (e *Engine) buildCollectionRows(ctx context.Context, page *core.CollectionPageLayout, now time.Time, members []core.Title, added map[core.RatingKey]time.Time, preview bool) []core.HomeRow {
 	rows := make([]core.HomeRow, 0, len(page.Rows))
+	var libraries []core.PageLibrary
 	for _, spec := range page.Rows {
 		info, ok := collectionSource(spec.Source.Kind)
 		if !ok {
@@ -129,7 +130,13 @@ func (e *Engine) buildCollectionRows(ctx context.Context, page *core.CollectionP
 		candidates := members
 		media := spec.Source.Param("media", "all")
 		if library, ok := core.ParseCollectionLibraryScope(media); ok {
-			candidates = e.collectionRowLibraryMembers(ctx, library, members)
+			if libraries == nil {
+				libraries = e.pageLibraries(ctx)
+			}
+			candidates = nil
+			if i := slices.IndexFunc(libraries, func(lib core.PageLibrary) bool { return lib.ID == library }); i >= 0 {
+				candidates = e.collectionRowLibraryMembers(ctx, libraries[i], members)
+			}
 			media = "all"
 		}
 		items := collectionRowItems(spec.Source, now, candidates, added, core.MediaType(media))
@@ -192,23 +199,24 @@ func (e *Engine) previewCollectionPage(ctx context.Context, viewer *core.User, r
 	return &core.CollectionPagePreview{Name: card.Title, Rows: e.buildCollectionRows(ctx, req.Row.CollectionPage, hc.Now, titles, added, true)}, nil
 }
 
-func (e *Engine) collectionRowLibraryMembers(ctx context.Context, library core.LibraryID, members []core.Title) []core.Title {
-	if e.opts.LibraryMembers == nil {
+func (e *Engine) collectionRowLibraryMembers(ctx context.Context, lib core.PageLibrary, members []core.Title) []core.Title {
+	if lib.Plugin != "" {
 		return nil
 	}
-	keys := make([]core.RatingKey, len(members))
-	for i, member := range members {
-		keys[i] = member.Key
-	}
-	found, _, scoped, err := e.opts.LibraryMembers(ctx, library, keys)
-	if err != nil || !scoped {
-		return nil
-	}
-	result := make([]core.Title, 0, len(found))
+	keys := make([]core.RatingKey, 0, len(members))
+	byKey := make(map[core.RatingKey]core.Title, len(members))
 	for _, member := range members {
-		if found[member.Key] {
-			result = append(result, member)
-		}
+		keys = append(keys, member.Key)
+		byKey[member.Key] = member
+	}
+	scope := e.rowLibraryScope(lib, 0, func(key core.RatingKey) core.MediaType { return byKey[key].Type })
+	selected, err := core.WalkRowKeys(ctx, keys, []core.RowKeyScope{scope})
+	if err != nil {
+		return nil
+	}
+	result := make([]core.Title, 0, len(selected.Keys))
+	for _, key := range selected.Keys {
+		result = append(result, byKey[key])
 	}
 	return result
 }

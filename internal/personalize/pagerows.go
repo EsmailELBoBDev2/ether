@@ -132,6 +132,15 @@ func (e *Engine) pageRows(ctx context.Context, pl *pagePlan, m *userModel, owner
 				}
 			}
 		}
+		if base.source == core.RowSourceOwner && base.keepOrder {
+			items = items[:0]
+			for _, item := range base.items {
+				if seen[item.t.Key] {
+					delete(seen, item.t.Key)
+					items = append(items, item)
+				}
+			}
+		}
 		if len(items) > 0 {
 			out = append(out, pageCandRow(r, base, items, "", row.ID, e.sourceTitle(row.Source.Kind)))
 		}
@@ -308,25 +317,20 @@ func (e *Engine) libraryItems(ctx context.Context, base *pageRowBase, lib core.P
 	} else {
 		pool = base.items
 	}
-	if len(pool) == 0 || e.opts.LibraryMembers == nil {
-		return pool
+	keys := make([]core.RatingKey, 0, len(pool))
+	byKey := make(map[core.RatingKey]candItem, len(pool))
+	for _, item := range pool {
+		keys = append(keys, item.t.Key)
+		byKey[item.t.Key] = item
 	}
-	keys := make([]core.RatingKey, len(pool))
-	for i, it := range pool {
-		keys[i] = it.t.Key
-	}
-	members, _, scoped, err := e.opts.LibraryMembers(ctx, lib.ID, keys)
+	scope := e.rowLibraryScope(lib, 0, func(key core.RatingKey) core.MediaType { return baseType(byKey[key].t.Type) })
+	selected, err := core.WalkRowKeys(ctx, keys, []core.RowKeyScope{scope})
 	if err != nil {
 		return nil
 	}
-	if !scoped {
-		return pool
-	}
-	out := make([]candItem, 0, len(pool))
-	for _, it := range pool {
-		if members[it.t.Key] {
-			out = append(out, it)
-		}
+	out := make([]candItem, 0, len(selected.Keys))
+	for _, key := range selected.Keys {
+		out = append(out, byKey[key])
 	}
 	return out
 }

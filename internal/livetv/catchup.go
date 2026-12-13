@@ -26,6 +26,13 @@ var ErrInvalidCatchUpRange = frontend.ErrInvalidCatchUpRange
 
 func archiveUnavailable() error { return &CatchUpError{Code: "catchup_unavailable"} }
 
+func archiveIdentity(info CatchUpInfo) *core.PlaybackArchive {
+	return &core.PlaybackArchive{
+		ChannelID: info.ChannelID, ProgrammeID: info.ProgrammeID,
+		Start: info.Start.UTC(), End: info.End.UTC(),
+	}
+}
+
 type catchUpSession struct {
 	provider     *providerChange
 	previous     []*catchUpSession
@@ -189,7 +196,7 @@ func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpReq
 	info.ID = liveSessionID()
 	view = core.PlaySession{
 		ID: info.ID, PlaybackGroup: info.ID, UserID: u.ID, Username: u.Username,
-		ClientID: caps.ClientID, Client: caps, TitleName: info.Title, StartedAt: now, Origin: "Catch-up",
+		ClientID: caps.ClientID, Client: caps, TitleName: info.Title, StartedAt: now, Origin: "Catch-up", Archive: archiveIdentity(info),
 	}
 	if caps.Remote && s.o.RemoteUploadCap != nil {
 		if limit, fromBudget := s.o.RemoteUploadCap(ctx, info.ID, caps, true, caps.MaxBitrateKbps, 0); fromBudget && limit > 0 && (caps.MaxBitrateKbps == 0 || limit < caps.MaxBitrateKbps) {

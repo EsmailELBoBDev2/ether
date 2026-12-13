@@ -37,6 +37,7 @@ type viewingKey struct {
 	protocol core.Protocol
 	key      core.RatingKey
 	channel  string
+	archive  core.PlaybackArchive
 	mvGroup  string
 	mvTile   int
 }
@@ -55,6 +56,12 @@ func makeViewingKey(p core.PlaySession) viewingKey {
 	if p.LiveChannel != nil {
 		k.key = 0
 		k.channel = cmp.Or(p.LiveChannel.ID, p.LiveChannel.Name, p.TitleName)
+	} else if p.Archive != nil {
+		k.archive = *p.Archive
+		// A start-over window grows while the programme is still airing.
+		if k.archive.ProgrammeID != "" {
+			k.archive.Start, k.archive.End = time.Time{}, time.Time{}
+		}
 	} else if k.key == 0 {
 		k.channel = p.TitleName
 	}

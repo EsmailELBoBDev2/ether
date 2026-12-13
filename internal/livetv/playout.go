@@ -56,6 +56,7 @@ type DirectStream struct {
 }
 
 type session struct {
+	archiveProgress     archiveProgress
 	sweepEvidence       *sweepProbeEvidence
 	archiveInput        bool // staged relay grants have a finite upstream
 	catchUp             *catchUpSession
@@ -302,10 +303,16 @@ func (s *Service) sessionSnapshotLockedWithUsage(ss *session, now time.Time, usa
 		}
 	}
 	if archive := ss.catchUp; archive != nil {
-		p.Decision = archive.info.Decision.Kind
-		p.DecisionVideoCopy = archive.info.Decision.VideoCopy
-		p.DecisionAudioCopy = archive.info.Decision.AudioCopy
+		applyPlayoutDecision(&p, archive.info.Decision)
+		p.Archive = archiveIdentity(archive.info)
 		p.Info.Duration = archive.info.End.Sub(archive.info.Start)
+		p.Watched, p.PlayedTo = ss.archiveProgress.watched, ss.archiveProgress.reached
+	} else if ss.dash == nil && ss.owned != nil && ss.owned.relay != nil {
+		relay := ss.owned.relay
+		relay.mu.Lock()
+		decision := relay.dec
+		relay.mu.Unlock()
+		applyPlayoutDecision(&p, decision)
 	}
 	if p.LiveChannel != nil {
 		ch := *p.LiveChannel
@@ -350,6 +357,14 @@ func (s *Service) sessionSnapshotLockedWithUsage(ss *session, now time.Time, usa
 		}
 	}
 	return p
+}
+
+func applyPlayoutDecision(p *core.PlaySession, decision core.Decision) {
+	if decision.Kind != "" {
+		p.Decision = decision.Kind
+		p.DecisionVideoCopy = decision.VideoCopy
+		p.DecisionAudioCopy = decision.AudioCopy
+	}
 }
 
 func (ss *session) close(s *Service)        { ss.closeWithReason(s, false) }

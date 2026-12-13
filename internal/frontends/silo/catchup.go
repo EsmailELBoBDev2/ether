@@ -155,7 +155,7 @@ func (i *instance) catchUpProgress(r *http.Request, v *frontend.Viewer, info fro
 	case paused != nil && *paused:
 		state = "paused"
 	}
-	err := watch.CatchUpProgress(r.Context(), v, frontend.CatchUpEpisodeID(info.ProgrammeID), time.Duration(*position*float64(time.Second)), 0, state)
+	err := watch.CatchUpProgress(frontend.WithCatchUpProgressSession(r.Context(), info.ID), v, frontend.CatchUpEpisodeID(info.ProgrammeID), time.Duration(*position*float64(time.Second)), 0, state)
 	if err != nil && !errors.Is(err, frontend.ErrNotFound) && i.host.Log != nil {
 		i.host.Log.Warn("catch-up progress not saved", "frontend", "silo", "err", err)
 	}

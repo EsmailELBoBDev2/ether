@@ -3370,7 +3370,6 @@ func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveReques
 // the hosted ranking session, resolver settings and audio languages. The
 // feed evidence pass prepares it once and reuses it for every release.
 type rankEnv struct {
-	animeIdentity         *animeReleaseIdentity
 	animeIDOnly           *bool // records admission without title evidence for this ranking pass
 	policy                *releasepolicy.Policy
 	hot                   RankingSession
@@ -3515,7 +3514,6 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		copyOptions = &opts
 	}
-	upscales := presumedUpscales(results, t.IsAnime())
 	ids := make([]string, len(results))
 	targeted := make([]core.Release, len(results))
 	for i, r := range results {
@@ -3545,63 +3543,104 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	s.cfgMu.RLock()
 	directAccounts := s.directSourceAccounts
 	s.cfgMu.RUnlock()
-	addon := core.SingleOnDemandAddon(results)
-	inferAddonOrder := addon != "" && !directAccounts
-	if inferAddonOrder {
-		rc.addonOrder = map[string]bool{addon: true}
-	}
 	original := titleOriginalLanguage(t)
 	preferOriginal := original != "" && releasepolicy.PrefersOriginalAudio(profile, req.User)
 	var cands []candidate
 	prepared, _ := ctx.Value(preparedVideoKey{}).(preparedVideo)
 	clientRejected := false
-	// For a known catalogue namesake, a corroborated result makes name-only
-	// results ambiguous. Other series keep their ordinary quality fallbacks.
-	// Check the whole result set before profile/exclusion gates: a failed or
-	// lower-quality correct release must not cause failover to a namesake.
-	corroborated := false
 	identity := s.localEpisodeIdentity(ctx, t, sreq, results)
 	namesake := sreq.Type == core.TypeEpisode && (identity.shared(sreq) || s.hasSeriesNamesake(ctx, t, sreq))
-	if namesake {
-		for _, rel := range results {
-			rel = s.applyVerifiedTitleIDs(rel, t, sreq)
-			candReq, _, _ := identity.seasonRequest(rel, t, sreq)
-			if identity.evidence(rel, t, candReq) != "" && rejectIdentityYears(rel, t, candReq, env.lang, func(y int) bool { return s.seriesYearAccepted(t.ShowKey, y) }) == "" {
-				corroborated = true
-				break
-			}
-		}
-	}
-	// Unknown height is not evidence that a source fits an explicit client
-	// ceiling excluding every measured release. Owner profiles still permit
-	// conservative SD fallbacks when their preferred quality is unavailable.
-	aboveCeiling, withinCeiling := false, false
-	if req.Client.Download && req.Client.ExplicitMaxHeight && req.Client.MaxHeight > 0 && profile.MaxHeight == req.Client.MaxHeight {
-		for _, rel := range results {
-			if rel.Info.Height > profile.MaxHeight {
-				aboveCeiling = true
-			} else if rel.Info.Height > 0 {
-				withinCeiling = true
-			}
-		}
-	}
-	langActive := viewerLanguageActiveFor(wanted, profile, t)
-	prefLang := profilePreferredLanguage(profile)
-	anyProbedAudio := slices.ContainsFunc(results, func(r core.Release) bool {
-		if env.skipPreference != "" && r.ID == env.skipPreference {
-			return false
-		}
-		p, ok := s.probedMediaFor(r)
-		if prepared.releaseID != "" && r.ID == prepared.releaseID {
-			p, ok = prepared.info, true
-		}
-		return ok && slices.ContainsFunc(p.Streams, func(stream core.StreamInfo) bool { return stream.Type == "audio" })
-	})
 	var movieLangs []string
 	var movieOrig string
 	if sreq.Type == core.TypeMovie {
 		movieLangs, movieOrig = movieTargetLanguages(profile, wanted, t)
 	}
+
+	type rankInput struct {
+		rel            core.Release
+		request        core.SearchRequest
+		seasonEvidence bool
+		identityReason string
+		identityEv     string
+		metadata       releaseIdentityCheck
+	}
+	inputs := make([]rankInput, len(results))
+	corroborated := false
+	for i, rel := range results {
+		rel = s.applyVerifiedTitleIDs(rel, t, sreq)
+		candReq, seasonEvidence, seasonTitle := identity.seasonRequest(rel, t, sreq)
+		var anime *animeReleaseIdentity
+		if candReq.AnimeNames() != nil {
+			identified := identifyAnimeRelease(ctx, rel, candReq)
+			rel.Info = identified.info
+			rel = identified.targetRelease(rel, candReq)
+			anime = &identified
+		} else {
+			rel = withTarget(rel, candReq)
+		}
+		rel = withSeasonShowTitle(rel, candReq, seasonTitle)
+		if sreq.Type == core.TypeMovie && rel.Target != nil {
+			rel.Target.WantedLanguages = movieLangs
+			rel.Target.OriginalLanguage = movieOrig
+		}
+		in := rankInput{rel: rel, request: candReq, seasonEvidence: seasonEvidence}
+		if nonVideoRelease(rel, t, sreq) {
+			in.identityReason = ReasonNotAVideoFile
+		} else {
+			in.identityReason = identity.reject(rel, t, candReq)
+			in.identityEv = identity.evidenceAfterCheck(rel, t, candReq, in.identityReason)
+			if in.identityReason == "" {
+				in.metadata = s.checkReleaseIdentity(rel, t, candReq, env.animeIDOnly != nil, anime)
+				// A corroborated match keeps a known namesake ambiguous even
+				// when the matching copy fails a playback or profile gate.
+				corroborated = corroborated || namesake && in.identityEv != "" && in.metadata.reason == "" && !in.metadata.idOnly
+			}
+		}
+		inputs[i] = in
+	}
+	var matched []core.Release
+	anyProbedAudio := false
+	for i := range inputs {
+		in := &inputs[i]
+		rel := in.rel
+		if in.identityReason == "" {
+			switch {
+			case namesake && in.identityEv == "" && episodeNamesakeConflict(rel, t, sreq):
+				in.identityReason = identityAmbiguousReason("conflicting namesake audio/region", sreq, identity.animeIdentifiesTarget(t, sreq), true)
+			case corroborated && releaseparse.EpisodeSeriesYear(rel.Name, rel.Info.Year) == 0 && in.identityEv == "":
+				in.identityReason = identityAmbiguousReason("shared series title (name only)", sreq, identity.animeIdentifiesTarget(t, sreq), true)
+			}
+		}
+		if in.identityReason != "" || in.metadata.reason != "" || in.metadata.idOnly {
+			continue
+		}
+		matched = append(matched, rel)
+		raw := results[i]
+		if !anyProbedAudio && (env.skipPreference == "" || raw.ID != env.skipPreference) {
+			probe, ok := s.probedMediaFor(raw)
+			if prepared.releaseID != "" && raw.ID == prepared.releaseID {
+				probe, ok = prepared.info, true
+			}
+			anyProbedAudio = ok && slices.ContainsFunc(probe.Streams, func(stream core.StreamInfo) bool { return stream.Type == "audio" })
+		}
+	}
+	upscales := discEvidence(matched)
+	isAnime := t.IsAnime()
+	addon := core.SingleOnDemandAddon(matched)
+	inferAddonOrder := addon != "" && !directAccounts
+	if inferAddonOrder {
+		rc.addonOrder = map[string]bool{addon: true}
+	}
+	// Owner profiles can still use SD fallbacks. This guard applies only
+	// when the download's explicit device limit is the active ceiling.
+	explicitDownloadCeiling := req.Client.Download && req.Client.ExplicitMaxHeight &&
+		req.Client.MaxHeight > 0 && profile.MaxHeight == req.Client.MaxHeight
+	aboveCeiling := explicitDownloadCeiling && slices.ContainsFunc(matched, func(rel core.Release) bool {
+		return rel.Info.Height > profile.MaxHeight
+	})
+	namedUnknownHeight := false
+	langActive := viewerLanguageActiveFor(wanted, profile, t)
+	prefLang := profilePreferredLanguage(profile)
 	for ri, rel := range results {
 		if env.skipPreference != "" && rel.ID == env.skipPreference {
 			// The preference attempt already traced this release.
@@ -3617,22 +3656,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			cands = append(cands, candidate{rel: rel, media: probe, videoProbed: probed && probe.Video() != nil, trace: tr, verified: verifiedIDs[rel.ID], langOK: true})
 			continue
 		}
-		rel = s.applyVerifiedTitleIDs(rel, t, sreq)
-		candidateReq, seasonEvidence, seasonTitle := identity.seasonRequest(rel, t, sreq)
-		env.animeIdentity = nil
-		if candidateReq.AnimeNames() != nil {
-			anime := identifyAnimeRelease(ctx, rel, candidateReq)
-			rel.Info = anime.info
-			rel = anime.targetRelease(rel, candidateReq)
-			env.animeIdentity = &anime
-		} else {
-			rel = withTarget(rel, candidateReq)
-		}
-		rel = withSeasonShowTitle(rel, candidateReq, seasonTitle)
-		if sreq.Type == core.TypeMovie && rel.Target != nil {
-			rel.Target.WantedLanguages = movieLangs
-			rel.Target.OriginalLanguage = movieOrig
-		}
+		in := &inputs[ri]
+		rel, candidateReq, seasonEvidence := in.rel, in.request, in.seasonEvidence
+		identityEv := in.identityEv
 		ct := CandidateTrace{IndexerID: rel.IndexerID, ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, Size: rel.Size, Height: rel.Info.Height, localFile: rel.GrantedLocalFile()}
 		if rel.Target != nil {
 			ct.PackID = rel.Target.PackID
@@ -3690,8 +3716,6 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			*env.animeIDOnly = false
 		}
 		var reason string
-		identityReason := identity.reject(rel, t, candidateReq)
-		identityEv := identity.evidenceAfterCheck(rel, t, candidateReq, identityReason)
 		if effectiveThreeD == core.ThreeDRequire && !isStereo && !menu && !explicitVersion {
 			reason = "profile requires 3D"
 		} else if excludedByRelease(env.excludeReleases, rel) || core.PlaybackAudioSearch(ctx).KnownWrong(rel) {
@@ -3700,21 +3724,12 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			reason = "blocked hardcoded subtitles"
 		} else if s.rankRejected(env, t.Key, rel) {
 			reason = "release rejected for this title"
-		} else if nonVideoRelease(rel, t, sreq) {
-			reason = ReasonNotAVideoFile
-		} else if identityReason != "" {
-			reason = identityReason
-		} else if namesake && identityEv == "" && episodeNamesakeConflict(rel, t, sreq) {
-			reason = identityAmbiguousReason("conflicting namesake audio/region", sreq, identity.animeIdentifiesTarget(t, sreq), true)
-		} else if corroborated && releaseparse.EpisodeSeriesYear(rel.Name, rel.Info.Year) == 0 && identityEv == "" {
-			reason = identityAmbiguousReason("shared series title (name only)", sreq, identity.animeIdentifiesTarget(t, sreq), true)
-		} else if rel.Info.Height <= 0 && aboveCeiling && !withinCeiling {
-			clientRejected = true
-			reason = "unknown source resolution under a resolution limit"
+		} else if in.identityReason != "" {
+			reason = in.identityReason
 		} else if policyResult.Rejected {
 			reason = audioAbsentPolicyReason(policy, policyContext, langRel, policyResult)
 		} else {
-			reason = s.rejectReasonFor(rel, t, candidateReq, profile, rcfg, req.Client, exclude, preferred, req.User, probedLangs, env)
+			reason = s.rejectReasonFor(rel, t, candidateReq, profile, rcfg, req.Client, exclude, preferred, req.User, probedLangs, env, &in.metadata)
 			if strings.HasPrefix(reason, "audio is not in the profile's language (") {
 				clientRejected = true
 				reason = "audio language absent: " + reason
@@ -3808,7 +3823,8 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			audioKnownWrong = !langMatch.Matched && len(langRel.Info.Languages) > 0
 		}
 		lowBitrate := bitrateScore(sizedForEpisode(rel), t) < 0
-		starved := lowBitrate || upscales[ri]
+		upscaled := upscales.isUpscale(rel, isAnime)
+		starved := lowBitrate || upscaled
 		yearGuessed := seriesYearGuessed(rel, sreq)
 		facts := formatFacts{starved: starved, lowBitrate: lowBitrate, viewerLanguage: langMatch, originalLanguage: titleOriginalLanguage(t), viewerSubs: hasSubs, yearDiffers: yearGuessed, pastRetention: s.pastRetention(rel, now)}
 		sc, err := s.scoreRelease(rel, profile, req.Client, t, policyResult, facts)
@@ -3910,7 +3926,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			}
 			if !addonOrdered {
 				switch {
-				case upscales[ri]:
+				case upscaled:
 					note("presumed upscale: ranked one resolution lower")
 				case lowBitrate:
 					note("too little bitrate for its resolution: ranked one resolution lower")
@@ -3965,7 +3981,10 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		if env.animeIDOnly != nil && !*env.animeIDOnly {
 			// A named candidate still qualifies after the confirmed failures were excluded.
-			return nil, clientRejected, titleRej, nil
+			if !aboveCeiling || rel.Info.Height > 0 {
+				return nil, clientRejected, titleRej, nil
+			}
+			namedUnknownHeight = true
 		}
 		fit := autoVideoUnranked
 		if copyFirst && !inferAddonOrder {
@@ -3979,6 +3998,33 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			}
 		}
 		cands = append(cands, candidate{autoVideo: fit, nativePlayback: native, audioEvidence: core.PlaybackAudioSearch(ctx).Evidence(rel, probe), media: probe, rangeFit: ct.rangeFit, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, hasViewerSubtitles: hasSubs, trackPreference: trackPreference, audioKnownWrong: audioKnownWrong, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
+	}
+	// An unknown height cannot bypass a ceiling that excludes every
+	// measured option. Only matching candidates that survived the gates
+	// can establish an available option within the ceiling.
+	if aboveCeiling {
+		withinCeiling := slices.ContainsFunc(cands, func(c candidate) bool {
+			height := c.rel.Info.Height
+			return (pinID == "" || c.rel.ID != pinID) && height > 0 && height <= profile.MaxHeight
+		})
+		if withinCeiling && namedUnknownHeight {
+			return nil, clientRejected, titleRej, nil
+		}
+		if !withinCeiling {
+			cands = slices.DeleteFunc(cands, func(c candidate) bool {
+				if (pinID != "" && c.rel.ID == pinID) || c.rel.Info.Height > 0 {
+					return false
+				}
+				clientRejected = true
+				if trace != nil {
+					ct := &trace.Candidates[c.trace]
+					ct.Rejected, ct.Reason = true, "unknown source resolution under a resolution limit"
+					ct.Score, ct.CustomFormats, ct.MinimumFormatScore = 0, nil, nil
+					ct.CompatibilityReason, ct.Route = "", ""
+				}
+				return true
+			})
+		}
 	}
 	if env.seaDex != nil && len(cands) > 0 {
 		s.addSeaDexScores(env.seaDex, cands, trace)
@@ -4267,11 +4313,11 @@ func (s *Service) scoreRelease(rel core.Release, profile core.QualityProfile, ca
 // Hard client gates and the identity/absolute-size checks always apply.
 func (s *Service) rejectReason(rel core.Release, t *core.Title, sreq core.SearchRequest,
 	profile core.QualityProfile, rcfg config.Resolver, caps core.ClientCaps, exclude map[string]bool, preferred bool) string {
-	return s.rejectReasonFor(rel, t, sreq, profile, rcfg, caps, exclude, preferred, nil, s.probedAudioLanguagesFor(rel), rankEnv{})
+	return s.rejectReasonFor(rel, t, sreq, profile, rcfg, caps, exclude, preferred, nil, s.probedAudioLanguagesFor(rel), rankEnv{}, nil)
 }
 
 func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.SearchRequest,
-	profile core.QualityProfile, rcfg config.Resolver, caps core.ClientCaps, exclude map[string]bool, preferred bool, user *core.User, probedLangs []string, env rankEnv) string {
+	profile core.QualityProfile, rcfg config.Resolver, caps core.ClientCaps, exclude map[string]bool, preferred bool, user *core.User, probedLangs []string, env rankEnv, identity *releaseIdentityCheck) string {
 	// Usenet passwords are supplied by NZB metadata and validated by the engine.
 	if rel.Password && rel.Protocol == core.ProtocolTorrent {
 		return "passworded"
@@ -4326,11 +4372,33 @@ func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.Sea
 			return "sample"
 		}
 	}
-	acceptYear := func(y int) bool { return t != nil && s.seriesYearAccepted(t.ShowKey, y) }
-	if reason := checkIdentityMetadata(rel, t, sreq, s.catalogLanguage(), acceptYear, s.metadataTitleMatches(rel, sreq), env.animeIDOnly, env.animeIdentity); reason != "" {
-		return reason
+	if identity == nil {
+		check := s.checkReleaseIdentity(rel, t, sreq, env.animeIDOnly != nil, nil)
+		identity = &check
+	}
+	if env.animeIDOnly != nil {
+		*env.animeIDOnly = identity.idOnly
+	}
+	if identity.reason != "" {
+		return identity.reason
 	}
 	return rejectPolicy(rel, t, profile, caps, preferred || rel.GrantedLocalFile(), preferred && rcfg.OfferHigherVersions)
+}
+
+type releaseIdentityCheck struct {
+	reason string
+	idOnly bool
+}
+
+func (s *Service) checkReleaseIdentity(rel core.Release, t *core.Title, sreq core.SearchRequest, allowIDOnly bool, anime *animeReleaseIdentity) releaseIdentityCheck {
+	var check releaseIdentityCheck
+	var idOnly *bool
+	if allowIDOnly {
+		idOnly = &check.idOnly
+	}
+	acceptYear := func(y int) bool { return t != nil && s.seriesYearAccepted(t.ShowKey, y) }
+	check.reason = checkIdentityMetadata(rel, t, sreq, s.catalogLanguage(), acceptYear, s.metadataTitleMatches(rel, sreq), idOnly, anime)
+	return check
 }
 
 // rejectIdentity checks the result's reported identity without client policy.

@@ -188,7 +188,8 @@ type resumeStore struct {
 	// liveGen invalidates a save's late publish. Expiry can delete the row
 	// after it commits and before the in-memory copy is stored; publishing
 	// that copy would resurrect a resume the reconciler already dropped.
-	liveGen map[resumeKey]uint64
+	liveGen      map[resumeKey]uint64
+	liveSequence uint64
 	// beforeLiveNote, when set, runs after the row commits and before the
 	// in-memory copy is published. Tests use it to expire the row in that window.
 	beforeLiveNote func()
@@ -202,6 +203,7 @@ type resumeStore struct {
 }
 
 type resumeLive struct {
+	gen              uint64
 	profile          string
 	originalLanguage string
 	versionSelector  string
@@ -504,8 +506,9 @@ func (s *resumeStore) bumpLiveGenLocked(k resumeKey) uint64 {
 	if s.liveGen == nil {
 		s.liveGen = map[resumeKey]uint64{}
 	}
-	s.liveGen[k]++
-	return s.liveGen[k]
+	s.liveSequence++
+	s.liveGen[k] = s.liveSequence
+	return s.liveSequence
 }
 
 func (s *resumeStore) storeLiveLocked(rec resumeRecord, nzb []byte, probe ...*probeCache) {
@@ -536,6 +539,7 @@ func (s *resumeStore) storeLiveLocked(rec resumeRecord, nzb []byte, probe ...*pr
 		pc = prev.probe
 	}
 	s.live[k] = resumeLive{
+		gen:     s.liveGen[k],
 		profile: rec.profile, originalLanguage: rec.originalLanguage, versionSelector: rec.versionSelector, releaseID: rec.release.ID,
 		size: rec.size, duration: rec.duration, res: res, probe: pc,
 	}
@@ -555,7 +559,7 @@ func (s *resumeStore) refreshLiveTarget(gen uint64, rec resumeRecord, nzb []byte
 	s.freshMu.Lock()
 	defer s.freshMu.Unlock()
 	k := resumeKey{rec.userID, rec.key}
-	if s.liveGen[k] != gen {
+	if gen == 0 || s.liveGen[k] != gen {
 		return false
 	}
 	probe := cloneProbeCache(s.live[k].probe)
@@ -618,11 +622,26 @@ func (s *resumeStore) claimLive(user int64, key core.RatingKey) uint64 {
 	return s.bumpLiveGenLocked(resumeKey{user, key})
 }
 
+// releaseLiveClaim removes an unpublished claim or restores the token of
+// the live target it had provisionally superseded.
+func (s *resumeStore) releaseLiveClaim(gen uint64, k resumeKey) {
+	s.freshMu.Lock()
+	defer s.freshMu.Unlock()
+	if s.liveGen[k] != gen {
+		return
+	}
+	if live, ok := s.live[k]; ok {
+		s.liveGen[k] = live.gen
+	} else {
+		delete(s.liveGen, k)
+	}
+}
+
 func (s *resumeStore) publishLive(gen uint64, rec resumeRecord, nzb []byte) {
 	s.freshMu.Lock()
 	defer s.freshMu.Unlock()
 	k := resumeKey{rec.userID, rec.key}
-	if s.liveGen[k] != gen {
+	if gen == 0 || s.liveGen[k] != gen {
 		return
 	}
 	s.storeLiveLocked(rec, nzb)
@@ -682,7 +701,7 @@ func (s *resumeStore) forgetFresh(user int64, key core.RatingKey) {
 }
 
 func (s *resumeStore) forgetFreshLocked(k resumeKey) {
-	s.bumpLiveGenLocked(k)
+	delete(s.liveGen, k)
 	delete(s.fresh, k)
 	delete(s.live, k)
 }
@@ -695,15 +714,13 @@ func (s *resumeStore) forgetFreshKey(key core.RatingKey) {
 			drop[id] = struct{}{}
 		}
 	}
-	for id := range s.live {
+	for id := range s.liveGen {
 		if id.key == key {
 			drop[id] = struct{}{}
 		}
 	}
 	for id := range drop {
-		s.bumpLiveGenLocked(id)
-		delete(s.fresh, id)
-		delete(s.live, id)
+		s.forgetFreshLocked(id)
 	}
 	s.freshMu.Unlock()
 }
@@ -804,8 +821,9 @@ func (s *resumeStore) save(ctx context.Context, rec resumeRecord, nzb []byte) er
 		return errors.New("playback: empty nzb")
 	}
 	// Claim before the row is visible. Expiry that wins after the commit
-	// bumps the generation and the publish below does not restore the copy.
+	// removes the claim and the publish below does not restore the copy.
 	gen := s.claimLive(rec.userID, rec.key)
+	defer s.releaseLiveClaim(gen, resumeKey{rec.userID, rec.key})
 	lease, err := s.acquireNZB(ctx, rec, nzb)
 	if err != nil {
 		return err

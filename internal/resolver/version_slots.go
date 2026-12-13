@@ -497,10 +497,9 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 	slots, picks := s.menuSlotPicks(profile, req, limit, langVersions, candidates, auto, titleVC)
 	out := make([]core.ReleaseVariant, 0, len(slots))
 	wanted := wantedAudio(profile, req.User, s.catalogLanguage())
-	hasPick := slices.ContainsFunc(picks, func(r core.Release) bool { return r.ID != "" })
 	for i, slot := range slots {
 		placeholder := i >= len(picks) || picks[i].ID == ""
-		if i != 0 && placeholder && searchWarm && hasPick {
+		if i != 0 && placeholder && searchWarm {
 			continue
 		}
 		height := slot.placeholderHeight(profile)

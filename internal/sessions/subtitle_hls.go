@@ -149,6 +149,9 @@ func hlsTextCodec(codec string) bool {
 // profile that prefers an External file can still receive WebVTT in the HLS
 // master; the profile's preferences for original-file playback stay intact.
 func hlsStreamTextTracks(protocol string, caps core.ClientCaps, info core.MediaInfo) []int {
+	if caps.ExternalTextOnHLS {
+		return nil
+	}
 	if protocol != "jellyfin" && protocol != "emby" {
 		return hlsTextTracks(protocol, caps, info)
 	}

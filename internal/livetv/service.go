@@ -2159,6 +2159,7 @@ func (s *Service) guide(ctx context.Context, u *core.User, from, until time.Time
 		for _, id := range ids {
 			if c, ok := full[id]; ok {
 				cs = append(cs, c)
+				delete(full, id)
 			}
 		}
 	} else {

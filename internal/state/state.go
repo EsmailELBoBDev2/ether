@@ -412,58 +412,6 @@ type progressKey struct {
 	key  core.RatingKey
 }
 
-// progressWrite is one held timeline update. before carries an earlier
-// held update that crossed the watched threshold when a later one (a
-// rewind, a restart from the top) replaced it, so the completion is not
-// lost by keeping only the newest position.
-type progressWrite struct {
-	kind             watchActionKind
-	offset, duration time.Duration
-	state            string
-	timelineState    string
-	at               time.Time
-	before           *progressWrite
-	origin           Origin
-	skipResume       bool
-	discAuthored     bool
-	offline          *frontend.OfflineProgress
-	offlineResult    *frontend.TimelinePersistenceResult
-}
-
-func (w progressWrite) keepsEarlyResume(offset, duration, resumeAfter time.Duration) bool {
-	return w.discAuthored && (offset == 0 || notStartedWith(offset, duration, resumeAfter))
-}
-
-func (w progressWrite) completes() bool {
-	if strings.HasPrefix(w.state, "explicit-") {
-		return w.state == "explicit-complete"
-	}
-	return w.state != "progress" && ReachedWatchedThreshold(w.offset, w.duration)
-}
-
-func mergeProgress(old, w progressWrite) progressWrite {
-	if strings.HasPrefix(w.state, "explicit-") && strings.HasPrefix(old.state, "explicit-") {
-		carry := old.before
-		if old.completes() {
-			copy := old
-			carry = &copy
-		}
-		w.before = carry
-		return w
-	}
-	carry := old.before
-	if old.completes() {
-		c := old
-		c.before = nil
-		carry = &c
-	}
-	if w.completes() {
-		carry = nil // the newer update completes the viewing itself
-	}
-	w.before = carry
-	return w
-}
-
 const (
 	// subscriberProgressLimit caps noisy mid-playback progress heartbeats per
 	// subscriber so timeline floods never crowd out stops or completions.
@@ -805,6 +753,10 @@ func (s *State) GetMany(ctx context.Context, userID int64, keys []core.RatingKey
 	if s != nil && s.pending != nil {
 		pending = s.pending.snapshot(userID, keys)
 	}
+	return s.getMany(ctx, userID, keys, pending)
+}
+
+func (s *State) getMany(ctx context.Context, userID int64, keys []core.RatingKey, pending map[core.RatingKey]pendingWrite) (map[core.RatingKey]core.WatchStatus, error) {
 	out := make(map[core.RatingKey]core.WatchStatus, len(keys))
 	counted := make(map[core.RatingKey]bool)
 	watchAt := make(map[core.RatingKey]time.Time)
@@ -1202,14 +1154,11 @@ func (s *State) LegacyProgress(ctx context.Context, userID int64, key core.Ratin
 // progressAt applies one timeline update (at zero: now).
 func (s *State) progressAt(ctx context.Context, userID int64, key core.RatingKey, w progressWrite) error {
 	ctx = WithOrigin(ctx, w.origin)
-	skipResume := w.skipResume || s.shouldSkipResume(ctx, key)
-	if strings.HasPrefix(w.state, "explicit-") {
-		w.skipResume = skipResume
+	w.skipResume = w.skipResume || s.shouldSkipResume(ctx, key)
+	if w.explicit() {
 		return s.explicitProgressAt(ctx, userID, key, w)
 	}
-	reported, duration, state := w.offset, w.duration, w.state
 	return s.updateAt(ctx, userID, []core.RatingKey{key}, w.at, func(cur *row, now time.Time) (bool, bool, []Event) {
-		offset := reported // fn may be re-run after a conflict
 		if w.offline != nil {
 			*w.offlineResult = frontend.TimelinePersistenceResult{
 				PlaybackState: "ignore", ViewOffset: cur.ws.ViewOffset, ViewCount: cur.ws.ViewCount,
@@ -1223,69 +1172,17 @@ func (s *State) progressAt(ctx context.Context, userID int64, key core.RatingKey
 			return false, false, nil
 		}
 		before := cur.ws.ViewOffset
-		if state == "progress" {
-			resumeAfter := s.ResumeAfter()
-			if !core.ResumeEligible(offset, 0, resumeAfter, true) {
-				return false, false, nil
-			}
-			if skipResume {
-				cur.ws.ViewOffset = 0
-			} else {
-				cur.ws.ViewOffset = offset
-			}
-			cur.ws.LastViewedAt = now
-			cur.ws.UpdatedAt = now
-			cur.watchAt = now
+		effect := reduceWatchAction(cur, w, now, s.ResumeAfter())
+		if !effect.applied {
+			return false, false, nil
+		}
+		offset, frac := effect.offset, effect.fraction
+		completed, started := effect.completed, effect.started
+		if w.state == "progress" {
 			return false, false, []Event{{Kind: EventProgress, UserID: userID, Key: cur.ws.Key,
-				Offset: offset, HasOffset: !w.origin.TimelinePositionOmitted, Duration: cur.ws.Duration, State: state, At: now,
-				ResumeSet: !skipResume && cur.ws.ViewOffset != before, Resume: cur.ws.ViewOffset}}
+				Offset: offset, HasOffset: !w.origin.TimelinePositionOmitted, Duration: cur.ws.Duration, State: w.state, At: now,
+				ResumeSet: !w.skipResume && cur.ws.ViewOffset != before, Resume: cur.ws.ViewOffset}}
 		}
-		if duration > 0 {
-			cur.ws.Duration = duration
-		}
-		if cur.ws.Duration > 0 && offset > cur.ws.Duration {
-			offset = cur.ws.Duration
-		}
-		frac := 0.0
-		if cur.ws.Duration > 0 {
-			frac = float64(offset) / float64(cur.ws.Duration)
-		}
-		completed, started := false, false
-		switch {
-		case (w.offline != nil && w.offline.Played) || ReachedWatchedThreshold(offset, cur.ws.Duration):
-			if (w.offline != nil && cur.ws.ViewCount == 0) || (w.offline == nil && !cur.counted) {
-				cur.ws.ViewCount++
-				completed = true
-			}
-			cur.counted = true
-			cur.ws.ViewOffset = 0
-		case w.offline != nil && cur.ws.ViewCount > 0:
-			// A delayed partial viewing cannot undo a completed viewing.
-		case !skipResume && w.keepsEarlyResume(offset, cur.ws.Duration, s.ResumeAfter()):
-			// Disc navigation can move the playhead into an early chapter
-			// without the viewer choosing to restart their library playback.
-		case s.notStarted(offset, cur.ws.Duration):
-			// Not really started (or rewound to the beginning): no resume
-			// point. `counted` is left alone so scrubbing back and forth
-			// over the end of one viewing cannot inflate the view count.
-			cur.ws.ViewOffset = 0
-		default:
-			if skipResume {
-				// Record playback recency (and allow completion at >=90%) but
-				// never save a resume offset for non-resumable media (e.g. music tracks).
-				cur.counted = false
-				cur.ws.ViewOffset = 0
-			} else {
-				started = cur.ws.ViewOffset == 0 && !cur.counted && state != "stopped"
-				cur.counted = false // a (re)viewing in progress
-				cur.ws.ViewOffset = offset
-			}
-		}
-		cur.ws.LastViewedAt = now
-		if w.offline == nil || now.After(cur.ws.UpdatedAt) {
-			cur.ws.UpdatedAt = now
-		}
-		cur.watchAt = now
 
 		if w.offline != nil {
 			mode := "progress"
@@ -1302,7 +1199,7 @@ func (s *State) progressAt(ctx context.Context, userID int64, key core.RatingKey
 			evFrac = 1
 		}
 		ev := Event{Kind: EventProgress, UserID: userID, Key: cur.ws.Key, Offset: offset, HasOffset: !w.origin.TimelinePositionOmitted, Duration: cur.ws.Duration,
-			Fraction: evFrac, State: state, Completed: completed, At: now, Offline: w.offline != nil}
+			Fraction: evFrac, State: w.state, Completed: completed, At: now, Offline: w.offline != nil}
 		ev.ResumeSet, ev.Resume = !completed && cur.ws.ViewOffset != before, cur.ws.ViewOffset
 		evs := []Event{ev}
 		if completed {
@@ -1340,12 +1237,7 @@ func (s *State) scrobbleManyAt(ctx context.Context, userID int64, keys []core.Ra
 			cur.skipSave = true
 			return false, false, nil
 		}
-		cur.ws.ViewCount++
-		cur.ws.ViewOffset = 0
-		cur.counted = true
-		cur.ws.LastViewedAt = now
-		cur.ws.UpdatedAt = now
-		cur.watchAt = now
+		reduceWatchAction(cur, progressWrite{kind: watchScrobble}, now, 0)
 		return true, true, []Event{{Kind: EventScrobble, UserID: userID, Key: cur.ws.Key, Duration: cur.ws.Duration,
 			Fraction: 1, Completed: true, At: now}}
 	})
@@ -1375,12 +1267,7 @@ func (s *State) unscrobbleManyAt(ctx context.Context, userID int64, keys []core.
 			cur.skipSave = true
 			return false, false, nil
 		}
-		cur.ws.ViewCount = 0
-		cur.ws.ViewOffset = 0
-		cur.ws.Reading = nil
-		cur.counted = false
-		cur.ws.UpdatedAt = now
-		cur.watchAt = now
+		reduceWatchAction(cur, progressWrite{kind: watchUnscrobble}, now, 0)
 		return false, false, []Event{{Kind: EventUnscrobble, UserID: userID, Key: cur.ws.Key, At: now}}
 	})
 }
@@ -1526,7 +1413,7 @@ func (s *State) InProgress(ctx context.Context, userID int64, limit int) ([]core
 		return out, nil
 	}
 	rows.Close()
-	current, err := s.GetMany(ctx, userID, pendingKeys)
+	current, err := s.getMany(ctx, userID, pendingKeys, pending)
 	if err != nil {
 		return nil, err
 	}
@@ -1534,8 +1421,8 @@ func (s *State) InProgress(ctx context.Context, userID int64, limit int) ([]core
 	for _, ws := range out {
 		byKey[ws.Key] = ws
 	}
-	for k, w := range pending {
-		ws := overlayPending(current[k], w, false, current[k].UpdatedAt, s.ResumeAfter())
+	for k := range pending {
+		ws := current[k]
 		if resumableStatus(ws, s.ResumeAfter()) {
 			byKey[k] = ws
 		} else {

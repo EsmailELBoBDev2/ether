@@ -202,16 +202,23 @@ func parseJSONStream(r io.Reader, indexer string, emit func([]core.Release)) ([]
 		var ignored json.RawMessage
 		return dec.Decode(&ignored)
 	}
-	// The boolean records whether this value explicitly represents an empty
-	// feed in its position. Skipped metadata never counts as a feed.
-	var walk func(position, int, bool) (bool, error)
-	walk = func(pos position, depth int, early bool) (bool, error) {
+	// An envelope object takes precedence over sibling result lists when
+	// deciding whether the response explicitly represents an empty feed.
+	type shape uint8
+	const (
+		other shape = iota
+		object
+		emptyFeed
+		emptyObject
+	)
+	var walk func(position, int, bool) (shape, error)
+	walk = func(pos position, depth int, early bool) (shape, error) {
 		if depth > 64 {
-			return false, fmt.Errorf("JSON nesting exceeds limit")
+			return other, fmt.Errorf("JSON nesting exceeds limit")
 		}
 		tok, err := dec.Token()
 		if err != nil {
-			return false, err
+			return other, err
 		}
 		switch tok {
 		case json.Delim('['):
@@ -223,29 +230,32 @@ func parseJSONStream(r io.Reader, indexer string, emit func([]core.Release)) ([]
 			for dec.More() {
 				if pos == rss || pos == channel {
 					if err := skipValue(); err != nil {
-						return false, err
+						return other, err
 					}
 					continue
 				}
-				childEmpty, err := walk(child, depth+1, early || pos == root)
+				childShape, err := walk(child, depth+1, early || pos == root)
 				if err != nil {
-					return false, err
+					return other, err
 				}
-				empty = empty && (pos == root || pos == arrayEntry) && childEmpty
+				empty = empty && (pos == root || pos == arrayEntry) && (childShape == emptyFeed || childShape == emptyObject)
 			}
 			_, err := dec.Token()
-			return empty && (pos == root || pos == arrayEntry || pos == items || pos == list), err
+			if empty && (pos == root || pos == arrayEntry || pos == items || pos == list) {
+				return emptyFeed, err
+			}
+			return other, err
 		case json.Delim('{'):
 			var fields map[string]any
 			if pos == items || pos == item || pos == arrayEntry {
 				fields = make(map[string]any)
 			}
-			var hasKeys, hasItems, hasChannel, hasRSS bool
-			var emptyItems, emptyChannel, emptyRSS, emptyList bool
+			var hasKeys, hasItems, emptyList bool
+			var itemShape, channelShape, rssShape shape
 			for dec.More() {
 				k, err := dec.Token()
 				if err != nil {
-					return false, err
+					return other, err
 				}
 				hasKeys = true
 				key := k.(string)
@@ -254,32 +264,30 @@ func parseJSONStream(r io.Reader, indexer string, emit func([]core.Release)) ([]
 					case "error":
 						var value any
 						if err := dec.Decode(&value); err != nil {
-							return false, err
+							return other, err
 						}
-						return false, jsonFeedError(value)
+						return other, jsonFeedError(value)
 					case "rss":
 						if pos == root || pos == arrayEntry {
-							hasRSS = true
-							emptyRSS, err = walk(rss, depth+1, true)
+							rssShape, err = walk(rss, depth+1, true)
 							if err != nil {
-								return false, err
+								return other, err
 							}
 							continue
 						}
 					case "channel":
 						if pos == root || pos == rss || pos == arrayEntry || pos == wrapper || pos == list {
-							hasChannel = true
-							emptyChannel, err = walk(channel, depth+1, early)
+							channelShape, err = walk(channel, depth+1, early)
 							if err != nil {
-								return false, err
+								return other, err
 							}
 							continue
 						}
 					case "item":
 						hasItems = true
-						emptyItems, err = walk(items, depth+1, early)
+						itemShape, err = walk(items, depth+1, early)
 						if err != nil {
-							return false, err
+							return other, err
 						}
 						continue
 					case "items", "releases", "results", "data":
@@ -288,57 +296,70 @@ func parseJSONStream(r io.Reader, indexer string, emit func([]core.Release)) ([]
 							if key == "data" {
 								child = wrapper
 							}
-							childEmpty, err := walk(child, depth+1, early)
+							childShape, err := walk(child, depth+1, early)
 							if err != nil {
-								return false, err
+								return other, err
 							}
-							emptyList = emptyList || childEmpty
+							emptyList = emptyList || childShape == emptyFeed
 							continue
 						}
 					}
 				}
 				if fields == nil {
 					if err := skipValue(); err != nil {
-						return false, err
+						return other, err
 					}
 					continue
 				}
 				var value any
 				if err := dec.Decode(&value); err != nil {
-					return false, err
+					return other, err
 				}
 				fields[key] = value
 			}
 			if _, err := dec.Token(); err != nil {
-				return false, err
+				return other, err
 			}
 			if _, hasTitle := fields["title"]; pos == items || hasTitle {
 				out = append(out, decodeJSONItem(fields, indexer))
 				if early {
 					publish()
 				}
-				return false, nil
+				return object, nil
 			}
 			switch {
-			case hasItems && pos != wrapper && pos != list:
-				return emptyItems, nil
+			case hasItems:
+				if pos != wrapper && pos != list && itemShape == emptyFeed {
+					return emptyObject, nil
+				}
 			case pos == channel:
 				// XML-to-JSON converters may omit item on an empty channel.
-				return true, nil
+				return emptyObject, nil
 			case pos == rss && !hasKeys:
-				return true, nil
+				return emptyObject, nil
 			case pos == root || pos == rss || pos == arrayEntry:
-				return (hasChannel && emptyChannel) || (hasRSS && emptyRSS) || emptyList, nil
+				if channelShape != other {
+					return channelShape, nil
+				}
+				if rssShape != other {
+					return rssShape, nil
+				}
+				if emptyList {
+					return emptyObject, nil
+				}
 			}
+			return object, nil
 		case nil:
-			return pos == items, nil
+			if pos == items {
+				return emptyFeed, nil
+			}
 		}
-		return false, nil
+		return other, nil
 	}
 
 	// Flat JSON objects can mix item arrays and a top-level error. Hold their
 	// callbacks until that object is complete.
-	explicitEmpty, err := walk(root, 0, false)
+	rootShape, err := walk(root, 0, false)
 	if err != nil {
 		if apiErr, ok := err.(*APIError); ok {
 			return nil, apiErr
@@ -348,7 +369,7 @@ func parseJSONStream(r io.Reader, indexer string, emit func([]core.Release)) ([]
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, fmt.Errorf("newznab: unexpected data after JSON response")
 	}
-	if len(out) == 0 && !explicitEmpty {
+	if len(out) == 0 && rootShape != emptyFeed && rootShape != emptyObject {
 		return nil, fmt.Errorf("newznab: invalid search response")
 	}
 	publish()

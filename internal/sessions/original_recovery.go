@@ -8,6 +8,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/trackmatch"
 )
 
 func (b *Broker) recoverOriginal(ctx context.Context, observed *brokerSession, viewer *core.Viewer, explicit bool) {
@@ -151,25 +152,27 @@ func matchRecoveryTrack(old, next core.MediaInfo, kind string, index int) (int, 
 	}
 	best, bestScore := -1, -1
 	var fit float64
-	role := func(value *bool) bool { return value != nil && *value }
 	for _, track := range next.Streams {
 		if track.Type != kind {
 			continue
 		}
-		sameLanguage := frontend.LanguageMatchTier(track.Language, want.Language) > 0 ||
-			(track.Language == "" && want.Language == "")
-		sameRole := track.Forced == want.Forced && role(track.Commentary) == role(want.Commentary) &&
-			role(track.VisualImpaired) == role(want.VisualImpaired) && role(track.Dub) == role(want.Dub) &&
-			role(track.HearingImpaired) == role(want.HearingImpaired)
-		if kind == "subtitle" && !sameLanguage {
+		confidence, incompatible := trackmatch.Compatibility(*want, track)
+		if incompatible || (kind == "subtitle" && confidence == 0) {
 			continue
 		}
-		score := 0
-		if sameLanguage {
-			score += 8
+		// Keep reported dub and hearing-impaired differences as preferences.
+		// A missing disposition cannot establish a difference.
+		sameDispositions := !dispositionConflict(track.Dub, want.Dub) &&
+			!dispositionConflict(track.HearingImpaired, want.HearingImpaired) &&
+			(kind != "audio" || !dispositionConflict(track.ForcedDisposition, want.ForcedDisposition))
+		score := confidence * 8
+		fitPoints := 0
+		if confidence > 0 {
+			fitPoints += 8
 		}
-		if sameRole {
+		if sameDispositions {
 			score += 4
+			fitPoints += 4
 		}
 		if track.Codec == want.Codec {
 			score += 2
@@ -179,10 +182,14 @@ func matchRecoveryTrack(old, next core.MediaInfo, kind string, index int) (int, 
 		}
 		if score > bestScore {
 			best, bestScore = track.Index, score
-			fit = float64(score&12) / 12
+			fit = float64(fitPoints) / 12
 		}
 	}
 	return best, fit
+}
+
+func dispositionConflict(a, b *bool) bool {
+	return a != nil && b != nil && *a != *b
 }
 
 func (b *Broker) OriginalPlaybackState(ctx context.Context, a frontend.SessionAccess, id string) (frontend.OriginalPlaybackState, error) {

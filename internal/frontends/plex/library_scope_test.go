@@ -31,8 +31,12 @@ func TestSectionCollectionsUseLibraryMembership(t *testing.T) {
 			if q.ViewID != "1001" || !q.IndexedOnly {
 				t.Fatalf("collection query = %+v", q)
 			}
+			const title = "Family Collection"
+			if q.MatchTitle != nil && !q.MatchTitle(title) {
+				return frontend.CollectionPage{}
+			}
 			return frontend.CollectionPage{Items: []core.Collection{{
-				Key: core.SmartKey(11), Kind: "smart", Type: core.TypeMovie, Title: "Family Collection", ChildCount: 1,
+				Key: core.SmartKey(11), Kind: "smart", Type: core.TypeMovie, Title: title, ChildCount: 1,
 			}}, Total: 1}
 		},
 	}})
@@ -70,6 +74,6 @@ func TestSectionCollectionsUseLibraryMembership(t *testing.T) {
 		}
 	}
 	if calls != 4 {
-		t.Fatalf("scoped collection reads = %d, want 3", calls)
+		t.Fatalf("scoped collection reads = %d, want 4", calls)
 	}
 }

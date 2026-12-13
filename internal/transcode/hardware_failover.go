@@ -97,7 +97,7 @@ func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, faile
 		}
 		encoder, _ := spec.videoEncoder()
 		load := spec.hardwareLoad()
-		cmd := Command{Args: []string{"-c:v", encoder}, hardwareDevice: spec.Accel.Device, hardwareLoad: load}
+		cmd := Command{Args: []string{"-c:v", encoder}, hardwareDevice: spec.Accel.Device, hardwareLoad: load, hardwareReservation: spec.hardwareReservation}
 		// Check encode capacity before queuing source-specific decode probes.
 		if !m.hardwareAvailable(cmd) {
 			continue

@@ -171,6 +171,8 @@ type hardwareReservation struct {
 	weight    int
 	uhdDecode bool
 	log       *slog.Logger
+	borrowed  bool // a session's current process is using the charge
+	released  bool // the session gave up its claim
 }
 
 func (g *hardwareCapacity) available(c Command) bool {
@@ -181,6 +183,9 @@ func (g *hardwareCapacity) available(c Command) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	st := g.devices[device]
+	if held := c.hardwareReservation; held != nil && held.gate == g && held.fitsLocked(c, device, weight) {
+		return true
+	}
 	return weight <= budget && (st == nil || (!time.Now().Before(st.until) && st.used+weight <= budget &&
 		!(st.uhdDecode && c.hardwareLoad.amdUHDDecode && hasHardwareDecode(c.Args))))
 }
@@ -230,7 +235,7 @@ func (g *hardwareCapacity) acquire(ctx context.Context, c Command, log *slog.Log
 			state.used += weight
 			state.uhdDecode = state.uhdDecode || uhdDecode
 			g.mu.Unlock()
-			return &hardwareReservation{g, state, device, weight, uhdDecode, log}, nil
+			return &hardwareReservation{gate: g, state: state, device: device, weight: weight, uhdDecode: uhdDecode, log: log}, nil
 		}
 		if c.hardwareTry {
 			g.mu.Unlock()
@@ -280,6 +285,42 @@ func (r *hardwareReservation) release() {
 	g := r.gate
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if r.released {
+		return
+	}
+	r.released = true
+	if !r.borrowed {
+		r.unchargeLocked()
+	}
+}
+
+func (r *hardwareReservation) fitsLocked(c Command, device string, weight int) bool {
+	return r.device == device && !r.released && !r.borrowed && !time.Now().Before(r.state.until) &&
+		weight <= r.weight && (!c.hardwareLoad.amdUHDDecode || !hasHardwareDecode(c.Args) || r.uhdDecode)
+}
+
+func (r *hardwareReservation) borrow(c Command) bool {
+	device, _, weight := hardwareCommand(c)
+	r.gate.mu.Lock()
+	defer r.gate.mu.Unlock()
+	if !r.fitsLocked(c, device, weight) {
+		return false
+	}
+	r.borrowed = true
+	return true
+}
+
+func (r *hardwareReservation) returnBorrowed() {
+	r.gate.mu.Lock()
+	defer r.gate.mu.Unlock()
+	r.borrowed = false
+	if r.released {
+		r.unchargeLocked()
+	}
+}
+
+func (r *hardwareReservation) unchargeLocked() {
+	g := r.gate
 	r.state.used -= r.weight
 	if r.uhdDecode {
 		r.state.uhdDecode = false
@@ -314,7 +355,24 @@ func (r hardwareRunner) StartRTX(c Command) (Process, error) {
 
 func (r hardwareRunner) startUsing(ctx context.Context, c Command, start func(Command) (Process, error)) (Process, error) {
 	started := time.Now()
-	res, err := r.gate.acquire(ctx, c, r.log)
+	var res *hardwareReservation
+	var release func()
+	var err error
+	if held := c.hardwareReservation; held != nil {
+		switch {
+		case ctx.Err() != nil:
+			err = ctx.Err()
+		case held.gate != r.gate || !held.borrow(c):
+			err = errHardwareCapacity
+		default:
+			res, release = held, held.returnBorrowed
+		}
+	} else {
+		res, err = r.gate.acquire(ctx, c, r.log)
+		if res != nil {
+			release = res.release
+		}
+	}
 	if c.hardwareWait != nil {
 		*c.hardwareWait = time.Since(started)
 	}
@@ -329,7 +387,7 @@ func (r hardwareRunner) startUsing(ctx context.Context, c Command, start func(Co
 		res.coolDown()
 	}
 	if p == nil {
-		res.release()
+		release()
 		return nil, err
 	}
 	wrapped := &hardwareProcess{Process: p, reservation: res, done: make(chan struct{})}
@@ -338,7 +396,7 @@ func (r hardwareRunner) startUsing(ctx context.Context, c Command, start func(Co
 		if !wrapped.stopping.Load() && p.Err() != nil && (c.hardwareRejectedParameters == nil || !c.hardwareRejectedParameters()) {
 			res.coolDown()
 		}
-		res.release()
+		release()
 		close(wrapped.done)
 	}()
 	return wrapped, err

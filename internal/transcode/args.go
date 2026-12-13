@@ -17,15 +17,16 @@ import (
 
 // runSpec is everything needed to build one ffmpeg HLS run.
 type runSpec struct {
-	vaapiToneDecision *VAAPIToneDecision
-	ArchiveInput      bool
-	ArchiveTrim       time.Duration
-	ArchiveRetuned    bool
-	MeasuredArchive   bool
-	waitDecode        bool // encoder startup may spend the bounded admission budget
-	SoftwareDecode    bool // keep hardware encode after a decoder init failure
-	HealTimestamps    bool
-	CopyOrigin        bool // retain audio from the measured video presentation origin
+	hardwareReservation *hardwareReservation
+	vaapiToneDecision   *VAAPIToneDecision
+	ArchiveInput        bool
+	ArchiveTrim         time.Duration
+	ArchiveRetuned      bool
+	MeasuredArchive     bool
+	waitDecode          bool // encoder startup may spend the bounded admission budget
+	SoftwareDecode      bool // keep hardware encode after a decoder init failure
+	HealTimestamps      bool
+	CopyOrigin          bool // retain audio from the measured video presentation origin
 	// CopyOriginLead is how long before its presentation the measured origin
 	// keyframe is decoded (PTS minus DTS).
 	CopyOriginLead time.Duration

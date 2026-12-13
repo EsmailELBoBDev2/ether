@@ -1409,6 +1409,29 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		}
 	}
 
+	continuationSpec := runSpec{Info: req.Info, Decision: d, Start: offset}
+	managedContinuation := !req.LiveInput && d.EncodesVideo(req.Info) && m.managesContinuation(hw, continuationSpec)
+	var continuation *hardwareReservation
+	if managedContinuation {
+		selected, picked, err := m.reserveContinuation(ctx, hw, continuationSpec, nil, id, true, func(spec *runSpec, _ *hardwareState) {
+			m.guardDecode(spec, req.ReleaseID)
+		})
+		if err != nil {
+			return nil, err
+		}
+		continuation = picked.hardwareReservation
+		defer func() { continuation.release() }()
+		if picked.Decision.Reason == lowerQualityForCapacity {
+			d = picked.Decision
+			rungs[0] = buildRungs(req.Info, d, adaptiveSettings{})[0]
+			if req.AdaptiveHLS {
+				encoder, _ := picked.videoEncoder()
+				setAdaptiveRungCodecs(req.Info, &rungs[0], v, encoder)
+			}
+			m.log.Info(lowerQualityForCapacity, "session", id, "height", d.MaxHeight, "device", selected.hw.Name)
+		}
+	}
+
 	// HLS playlists start at the offset; a DASH MPD always spans the whole
 	// title and the first run starts at the offset's segment.
 	base, startSeg, total := offset, 0, 0
@@ -1873,9 +1896,15 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if softSubtitleStream != nil {
 		s.softSubtitleInputIndex = *softSubtitleStream
 	}
+	s.mu.Lock()
+	s.managedContinuation = managedContinuation
+	s.continuation = continuation
 	if !life.attach(s) {
+		s.mu.Unlock()
 		return nil, errors.New("transcode: session closed")
 	}
+	continuation = nil
+	s.mu.Unlock()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("transcode: session dir: %w", err)
 	}

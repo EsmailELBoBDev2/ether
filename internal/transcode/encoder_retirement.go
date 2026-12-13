@@ -190,6 +190,7 @@ func (l *encoderLifetime) advance() {
 				s.resumeWarm.encoder.seal()
 			}
 			s.stopRunForLocked("session close")
+			s.releaseContinuationLocked()
 			s.broadcastLocked()
 			s.mu.Unlock()
 		}

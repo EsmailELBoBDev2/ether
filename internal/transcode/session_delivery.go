@@ -255,7 +255,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			return
 		}
 
-		if errors.Is(s.failErr, errHardwareDevice) {
+		if errors.Is(s.failErr, errHardwareDevice) || errors.Is(s.failErr, errNoContinuation) {
 			err := s.failErr
 			s.mu.Unlock()
 			s.writeMediaStartError(w, "segment", t, n, err)
@@ -1005,7 +1005,7 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			http.Error(w, "init segment missing", http.StatusInternalServerError)
 			return
 		}
-		if errors.Is(s.failErr, errHardwareDevice) {
+		if errors.Is(s.failErr, errHardwareDevice) || errors.Is(s.failErr, errNoContinuation) {
 			err := s.failErr
 			s.mu.Unlock()
 			s.writeMediaStartError(w, "init", t, InitSegment, err)

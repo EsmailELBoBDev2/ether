@@ -1365,6 +1365,10 @@ func (s *Session) reportGraphLocked(err error) error {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, errNoContinuation) {
+		s.failErr = err
+		return err
+	}
 	if s.softwareToneMapOnly || errors.Is(err, errHardwareDevice) {
 		if !errors.Is(err, errHardwareDevice) {
 			err = fmt.Errorf("%w: %w", errHardwareDevice, err)

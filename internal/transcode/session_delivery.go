@@ -1200,20 +1200,22 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 		http.ServeContent(w, r, name, mod, content)
 		return
 	}
-	// Range requests can prove playback, including when If-Range falls back
-	// to a full body. Keep them out of sequential bitrate sampling.
+	// A range can prove playback. Only a full segment (including bytes=0-)
+	// is a sample of the stream rate, and it does not feed the ABR estimates.
 	if r.Header.Get("Range") != "" {
 		cw := &countingWriter{ResponseWriter: w}
 		http.ServeContent(cw, r, name, mod, content)
 		if cw.err == nil && r.Context().Err() == nil && core.PlaybackMediaDelivered(r.Method, true, cw.status, cw.bytes) {
-			if cw.status == http.StatusOK {
-				size, err := content.Seek(0, io.SeekEnd)
-				if err != nil || cw.bytes != size {
-					return
-				}
+			size, err := content.Seek(0, io.SeekEnd)
+			full := err == nil && cw.bytes == size
+			if cw.status == http.StatusOK && !full {
+				return
 			}
 			s.mu.Lock()
 			s.playbackDelivered = true
+			if req, ok := r.Context().Value(pullRequestKey{}).(pullRequest); ok && full {
+				s.recordClientPullLocked(req, time.Now(), t, n, cw.bytes)
+			}
 			s.mu.Unlock()
 		}
 		return

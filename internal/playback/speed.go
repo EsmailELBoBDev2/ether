@@ -467,9 +467,6 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	}
 	m.noteTimelineStall(s, now)
 	m.observeTimelineStall(s, now)
-	if hasHLS && m.checkEncoderSpeed(s, g, hls, time.Now()) {
-		return // encoder-bound output is not evidence against the provider
-	}
 	// Timeline stalls are independent evidence. Pulled segments can have a
 	// fast cache-hit read rate and still arrive too late to play.
 	s.mu.Lock()
@@ -486,6 +483,9 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		s.slowChecks = 0
 		s.speedMu.Unlock()
 		return
+	}
+	if hasHLS && m.checkEncoderSpeed(s, g, hls, time.Now()) {
+		return // encoder-bound output is not evidence against the provider
 	}
 	if repeated && (hasHLS || (decision == core.DecisionDirectPlay && s.canRestartDirectPlay())) {
 		stillNeeded := func() bool {

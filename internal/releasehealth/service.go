@@ -63,6 +63,8 @@ func PlaybackContext(ctx context.Context) bool {
 }
 
 const maxPendingNZBBytes = 64 << 20
+const maxCheckedProviders = 128
+const checkedProviderTTL = 5 * time.Minute
 
 type checkedProvider struct {
 	hosts []string
@@ -374,27 +376,58 @@ type result struct {
 	at      time.Time
 	hub     string
 	emit    bool
+	reused  bool
+}
+
+func checkedProviderKey(rel core.Release) string {
+	if rel.SourceHash == "" {
+		return ""
+	}
+	return rel.ScopedContentID(rel.ID + "\x00" + rel.SourceHash)
+}
+
+func (s *Service) retireCheckedProvider(rel core.Release) {
+	key := checkedProviderKey(rel)
+	if key != "" {
+		s.checkedMu.Lock()
+		delete(s.checked, key)
+		s.checkedMu.Unlock()
+	}
 }
 
 func (s *Service) checkedHosts(rel core.Release, hosts, keys []string, opened bool) ([]string, []string) {
-	if rel.SourceHash == "" {
+	key := checkedProviderKey(rel)
+	if key == "" || (opened && len(hosts) > 0) || (!opened && len(hosts) == 0) {
 		return hosts, keys
 	}
-	key := rel.ID + "\x00" + rel.SourceHash
 	s.checkedMu.Lock()
 	defer s.checkedMu.Unlock()
+	now := time.Now()
+	cutoff := now.Add(-checkedProviderTTL)
 	if opened {
-		if checked := s.checked[key]; len(hosts) == 0 && time.Since(checked.at) < 5*time.Minute {
-			return checked.hosts, append(keys, checked.keys...)
+		if checked, found := s.checked[key]; found {
+			if checked.at.After(cutoff) {
+				return checked.hosts, append(keys, checked.keys...)
+			}
+			delete(s.checked, key)
 		}
 		return hosts, keys
 	}
-	if len(hosts) > 0 {
-		if len(s.checked) >= 128 {
-			clear(s.checked)
+	if _, found := s.checked[key]; !found && len(s.checked) >= maxCheckedProviders {
+		var oldestKey string
+		var oldest time.Time
+		for cachedKey, checked := range s.checked {
+			if !checked.at.After(cutoff) {
+				delete(s.checked, cachedKey)
+			} else if oldestKey == "" || checked.at.Before(oldest) {
+				oldestKey, oldest = cachedKey, checked.at
+			}
 		}
-		s.checked[key] = checkedProvider{hosts, keys, time.Now()}
+		if len(s.checked) >= maxCheckedProviders {
+			delete(s.checked, oldestKey)
+		}
 	}
+	s.checked[key] = checkedProvider{hosts, slices.Clone(keys), now}
 	return hosts, keys
 }
 
@@ -416,13 +449,13 @@ func (s *Service) Observe(ctx context.Context, rel core.Release, keys []string, 
 	missing = configuredEvidence(missing, configured)
 	var outcome, reason string
 	var hosts []string
+	var reused bool
 	switch {
 	case healthy && err == nil:
-		outcome, hosts = "ok", success
-		if cfg.PlayEvents {
-			hosts, keys = s.checkedHosts(rel, hosts, keys, opened)
-			hosts = configuredEvidence(hosts, configured)
-		}
+		outcome = "ok"
+		hosts, keys = s.checkedHosts(rel, success, keys, opened)
+		hosts = configuredEvidence(hosts, configured)
+		reused = opened && len(success) == 0 && len(hosts) > 0
 	case !rel.Info.FullSeason && !rel.HasFileOrEpisodeScope() &&
 		(errors.Is(err, stream.ErrEncrypted) || errors.Is(err, stream.ErrNoPlayableFile)):
 		outcome, hosts = "defect", success
@@ -434,6 +467,7 @@ func (s *Service) Observe(ctx context.Context, rel core.Release, keys []string, 
 		if errors.Is(err, stream.ErrIncomplete) || len(missing) == 0 || !slices.Equal(missing, configured) {
 			return
 		}
+		s.retireCheckedProvider(rel)
 		outcome, hosts = "missing", missing
 	case err != nil:
 		return
@@ -445,8 +479,6 @@ func (s *Service) Observe(ctx context.Context, rel core.Release, keys []string, 
 		return
 	}
 	var hub string
-	// A checked release can be reported before opening. A successful
-	// foreground open is reported only when validation did not already do so.
 	if reporting && cfg.Report && config.ReleaseHealthURL(cfg.HubURL) {
 		hub = cfg.HubURL
 	}
@@ -459,7 +491,7 @@ func (s *Service) Observe(ctx context.Context, rel core.Release, keys []string, 
 		s.pending.Add(-size)
 		return
 	}
-	job := result{rel: rel, keys: keys, data: data, hosts: hosts, outcome: outcome, reason: reason, at: time.Now(), hub: hub, emit: emit}
+	job := result{rel: rel, keys: keys, data: data, hosts: hosts, outcome: outcome, reason: reason, at: time.Now(), hub: hub, emit: emit, reused: reused}
 	select {
 	case s.queue <- job:
 	default:
@@ -518,11 +550,17 @@ func (s *Service) publish(ctx context.Context, job result) {
 			}, events.WithOccurredAt(job.at))
 		}
 	}
-	if report && (job.outcome != "" || len(keys) > 1) {
+	outcome, hosts := job.outcome, job.hosts
+	if job.reused {
+		// An open can emit a play event using its recent check. The hub
+		// receives the release keys without counting that evidence again.
+		outcome, hosts = "", nil
+	}
+	if report && (outcome != "" || len(keys) > 1) {
 		// Send one observation per request.
 		input := struct {
 			Observations []observation `json:"observations"`
-		}{[]observation{{Keys: keys, Outcome: job.outcome, Reason: job.reason, Hosts: job.hosts, At: job.at.Unix()}}}
+		}{[]observation{{Keys: keys, Outcome: outcome, Reason: job.reason, Hosts: hosts, At: job.at.Unix()}}}
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		s.post(ctx, job.hub, "/api/v1/health/observations", input, nil)

@@ -67,9 +67,9 @@ func mergeProgress(old, w progressWrite, resumeAfter time.Duration) progressWrit
 		old.resumes(resumeAfter) && !w.resumes(resumeAfter) {
 		w.before = &old
 	}
-	if !w.at.After(old.at) {
-		// Distinguish actions received in the same clock tick for replay.
-		w.at = old.at.Add(time.Nanosecond)
+	if w.before != nil && !w.at.After(w.before.at) {
+		// Retained actions need distinct timestamps for replay.
+		w.at = w.before.at.Add(time.Nanosecond)
 	}
 	return w
 }
@@ -119,9 +119,6 @@ func terminalOrigin(w progressWrite) Origin {
 }
 
 func mergePendingWatch(old, w progressWrite, resumeAfter time.Duration) (progressWrite, bool) {
-	if w.at.Before(old.at) {
-		return old, false
-	}
 	if !w.manual() && w.state != "progress" && w.duration <= 0 {
 		w.duration = old.duration
 	}
@@ -154,6 +151,11 @@ func mergePendingWatch(old, w progressWrite, resumeAfter time.Duration) (progres
 		}
 	}
 	merged := mergeProgress(old, w, resumeAfter)
+	// The previous pending head may already be flushing, even if it was
+	// coalesced away. Give the new head a distinct replay timestamp.
+	if !merged.at.After(old.at) {
+		merged.at = old.at.Add(time.Nanosecond)
+	}
 	if old.terminal() && !w.manual() && differentViewing(terminalOrigin(old), w.origin) {
 		merged.before = &old
 	}

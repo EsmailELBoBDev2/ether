@@ -2256,6 +2256,20 @@ func (m *Manager) SessionForSurfaceClient(surface string, userID int64, clientID
 	return best, best != nil
 }
 
+// HasLiveSessionWithClientPrefix checks the lifetime of a group of prepared
+// client variants using the existing playback session registry.
+func (m *Manager) HasLiveSessionWithClientPrefix(prefix string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	for _, s := range m.sessions {
+		if strings.HasPrefix(s.ident.clientID, prefix) && !m.sessionLiveness(s, now).Expired {
+			return true
+		}
+	}
+	return false
+}
+
 // MarkSurfaceOpened changes Activity visibility only after broker admission.
 func (m *Manager) MarkSurfaceOpened(id string) bool {
 	return m.setSurfacePrepared(id, false)

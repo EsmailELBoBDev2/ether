@@ -92,7 +92,7 @@ func TestAdapterTicketRangeFailover(t *testing.T) {
 				Open: func(context.Context, *core.Viewer, string, []string) (*frontend.KindMedia, error) {
 					return nil, core.ErrNotAvailable
 				},
-				PrepareTicket: func(ctx context.Context, v *core.Viewer, grant frontendadapter.StreamGrant, token string, accept []string) (http.Handler, error) {
+				PrepareTicket: func(ctx context.Context, v *core.Viewer, grant frontendadapter.StreamGrant, token string, accept []string) (*frontendadapter.PreparedTicket, error) {
 					return a.prepareAdapterTicketRange(ctx, v, grant.Adapter, token, -1, accept, in)
 				},
 			})

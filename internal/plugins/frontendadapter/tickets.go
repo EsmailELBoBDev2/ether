@@ -2,6 +2,7 @@ package frontendadapter
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"strings"
@@ -20,7 +21,7 @@ import (
 // and/or source of that item) is rejected for any other viewer, item, part,
 // source or adapter, and it expires.
 
-// DefaultStreamTicketTTL is the lifetime of a minted stream ticket.
+// DefaultStreamTicketTTL is the lifetime of a ticket before playback.
 const DefaultStreamTicketTTL = 2 * time.Minute
 
 // ErrTicketInvalid means the ticket is unknown, expired or out of scope.
@@ -109,6 +110,19 @@ func ValidateSource(source string) error {
 	return nil
 }
 
+const ticketClientPrefix = "adapter-ticket/"
+
+// TicketPlaybackClientPrefix groups a ticket's play variants without putting
+// the bearer credential in playback IDs.
+func TicketPlaybackClientPrefix(token string) string {
+	return ticketClientPrefix + ticketKey(token) + "/"
+}
+
+func ticketKey(token string) string {
+	digest := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(digest[:])
+}
+
 // Issue mints a ticket for the given grant and returns its opaque token.
 func (t *TicketIssuer) Issue(grant StreamGrant) (string, error) {
 	if grant.ViewerID == 0 || grant.ItemID == "" || grant.Adapter == "" {
@@ -134,7 +148,7 @@ func (t *TicketIssuer) Issue(grant StreamGrant) (string, error) {
 		t.sweepLocked(now)
 	}
 	expires := now.Add(t.ttl)
-	t.tickets[token] = ticket{grant: cloneGrant(grant), issuedExpires: expires, expires: expires}
+	t.tickets[ticketKey(token)] = ticket{grant: cloneGrant(grant), issuedExpires: expires, expires: expires}
 	t.mu.Unlock()
 	return token, nil
 }
@@ -158,7 +172,7 @@ func (t *TicketIssuer) ValidatePart(token string, viewerID int64, itemID, adapte
 func (t *TicketIssuer) ValidateScope(token string, viewerID int64, itemID, adapter string, partIndex *int, source string) (StreamGrant, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	tk, ok := t.liveTicketLocked(token, t.now())
+	tk, ok := t.liveTicketLocked(ticketKey(token), t.now())
 	if !ok {
 		return StreamGrant{}, ErrTicketInvalid
 	}
@@ -188,7 +202,7 @@ func (t *TicketIssuer) StreamURL(grant StreamGrant) (string, error) {
 func (t *TicketIssuer) Redeem(token string) (StreamGrant, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	tk, ok := t.liveTicketLocked(token, t.now())
+	tk, ok := t.liveTicketLocked(ticketKey(token), t.now())
 	if !ok {
 		return StreamGrant{}, ErrTicketInvalid
 	}
@@ -199,17 +213,18 @@ func (t *TicketIssuer) Redeem(token string) (StreamGrant, error) {
 func (t *TicketIssuer) renew(token string, playLive func() bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	tk, ok := t.tickets[token]
-	if !ok {
+	key := ticketKey(token)
+	tk, ok := t.tickets[key]
+	if !ok || playLive == nil || !playLive() {
 		return
 	}
 	tk.expires = t.now().Add(t.ttl)
 	tk.playLive = playLive
-	t.tickets[token] = tk
+	t.tickets[key] = tk
 }
 
-func (t *TicketIssuer) liveTicketLocked(token string, now time.Time) (ticket, bool) {
-	tk, ok := t.tickets[token]
+func (t *TicketIssuer) liveTicketLocked(key string, now time.Time) (ticket, bool) {
+	tk, ok := t.tickets[key]
 	if !ok {
 		return ticket{}, false
 	}
@@ -221,8 +236,22 @@ func (t *TicketIssuer) liveTicketLocked(token string, now time.Time) (ticket, bo
 		// while the previous range is still streaming.
 		return tk, true
 	}
-	delete(t.tickets, token)
+	delete(t.tickets, key)
 	return ticket{}, false
+}
+
+// PlaybackStopped drops an extension when its final play variant ends.
+func (t *TicketIssuer) PlaybackStopped(clientID string) {
+	suffix, ok := strings.CutPrefix(clientID, ticketClientPrefix)
+	if !ok {
+		return
+	}
+	key, _, _ := strings.Cut(suffix, "/")
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if tk, ok := t.tickets[key]; ok {
+		t.pruneLocked(key, tk, t.now())
+	}
 }
 
 // Sweep drops expired tickets and clears extensions from ended plays.
@@ -234,14 +263,22 @@ func (t *TicketIssuer) Sweep() {
 
 func (t *TicketIssuer) sweepLocked(now time.Time) {
 	t.nextSweep = now.Add(DefaultStreamTicketTTL)
-	for token, tk := range t.tickets {
-		if tk.playLive != nil && !tk.playLive() {
-			tk.playLive = nil
-			tk.expires = tk.issuedExpires
-			t.tickets[token] = tk
-		}
-		if tk.playLive == nil && !now.Before(tk.expires) {
-			delete(t.tickets, token)
-		}
+	for key, tk := range t.tickets {
+		t.pruneLocked(key, tk, now)
 	}
+}
+
+func (t *TicketIssuer) pruneLocked(key string, tk ticket, now time.Time) {
+	if tk.playLive != nil {
+		if tk.playLive() {
+			return
+		}
+		tk.playLive = nil
+		tk.expires = tk.issuedExpires
+	}
+	if !now.Before(tk.expires) {
+		delete(t.tickets, key)
+		return
+	}
+	t.tickets[key] = tk
 }

@@ -48,13 +48,20 @@ type MediaDeps struct {
 	OpenSource func(ctx context.Context, viewer *core.Viewer, itemRef string, partIndex *int, source string, fallback bool, accept []string) (*frontend.KindMedia, error)
 	// PrepareTicket prepares shared range playback for a redeemed ticket.
 	// A nil handler and nil error leave the ticket on the raw byte path.
-	PrepareTicket func(ctx context.Context, viewer *core.Viewer, grant StreamGrant, token string, accept []string) (http.Handler, error)
+	PrepareTicket func(ctx context.Context, viewer *core.Viewer, grant StreamGrant, token string, accept []string) (*PreparedTicket, error)
 	// TrackWait adds an active preparation wait to plugin diagnostics.
 	TrackWait func(pluginID string, budget time.Duration, cancel context.CancelFunc) func()
 	// ReportOpenFailure records terminal raw playback failures outside shared sessions.
 	ReportOpenFailure func(context.Context, *core.Viewer, StreamGrant, error)
 	// Log records refusals and stream read failures (optional).
 	Log *slog.Logger
+}
+
+// PreparedTicket serves a prepared play. Live reports whether the ticket
+// still has a live play, including any part and Accept variants.
+type PreparedTicket struct {
+	http.Handler
+	Live func() bool
 }
 
 // MediaHandler serves /ether/v1/kind-media/{ticket}: it redeems the ticket,
@@ -150,7 +157,10 @@ func (h *MediaHandler) serveGrant(w http.ResponseWriter, r *http.Request, grant 
 			policy := core.RangeResponse{FilterContentType: func(ct string) string {
 				return safeMediaType(w.Header(), ct)
 			}}
-			play.ServeHTTP(w, r.WithContext(core.WithRangeResponse(r.Context(), policy)))
+			response := &ticketResponse{ResponseWriter: w, served: func() {
+				h.deps.Tickets.renew(token, play.Live)
+			}}
+			play.ServeHTTP(response, r.WithContext(core.WithRangeResponse(r.Context(), policy)))
 			return
 		}
 	}
@@ -208,6 +218,32 @@ func (h *MediaHandler) serveGrant(w http.ResponseWriter, r *http.Request, grant 
 	defer media.Closer.Close()
 	h.serve(w, r, media, grant.ItemID)
 }
+
+// Refresh when successful headers are committed so a concurrent seek can
+// redeem the ticket while the response body is still streaming.
+type ticketResponse struct {
+	http.ResponseWriter
+	served func()
+}
+
+func (w *ticketResponse) WriteHeader(status int) {
+	if status >= 200 && w.served != nil {
+		if status < 300 {
+			w.served()
+		}
+		w.served = nil
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *ticketResponse) Write(p []byte) (int, error) {
+	if w.served != nil {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *ticketResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (h *MediaHandler) refuseOpen(w http.ResponseWriter, r *http.Request, err error, item string) {
 	if frontend.WritePlaybackPending(w, err, r.Header.Get("Accept-Language")) {

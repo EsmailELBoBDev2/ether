@@ -1446,6 +1446,7 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 		// the owner gate before releasing a potentially shared source.
 		b.mu.Lock()
 		if current, exists := b.plans[req.PlanID]; exists && current.opening {
+			current.uploadReservation.Release()
 			current.opening = false
 			current.created = b.deps.Now().Add(-planLifetime - time.Nanosecond)
 			b.plans[req.PlanID] = current

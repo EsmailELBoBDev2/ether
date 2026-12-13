@@ -48,6 +48,7 @@ type Options struct {
 // AdaptiveTarget describes the live encoder at reconciliation time.
 type AdaptiveTarget struct {
 	ID            string
+	Encoder       core.HLSSession
 	RungsKbps     []int
 	CurrentCap    int
 	ClampFloorGap bool
@@ -408,6 +409,9 @@ func (m *Manager) ReconcileOnce(ctx context.Context) []Adjustment {
 		active[i].MinKbps = streamFloor(active[i].Client, usableKbps, allowDownshift)
 	}
 	adjustments := m.hysteresis.Reconcile(now, usableKbps, externalKbps, active, allowDownshift)
+	if len(adjustments) == 0 || (m.opts.AdaptiveTarget == nil && m.opts.ApplySessionCap == nil) {
+		return adjustments
+	}
 	targets := make(map[string]ActiveStream, len(active))
 	for _, stream := range active {
 		targets[stream.ID] = stream
@@ -495,11 +499,11 @@ func (m *Manager) Status() StatusSnapshot {
 }
 
 func (m *Manager) reconcileLifecycle(sessions []*core.PlaySession, now time.Time) {
-	live := make(map[string]bool, len(sessions))
+	live := make(map[string]*core.PlaySession, len(sessions))
 	for _, ps := range sessions {
 		switch core.PlaySessionLiveness(ps) {
 		case core.SessionLivenessPlaying, core.SessionLivenessPaused, core.SessionLivenessStarting:
-			live[ps.ID] = core.SessionActiveStream(ps)
+			live[ps.ID] = ps
 		}
 	}
 	m.mu.Lock()
@@ -510,9 +514,14 @@ func (m *Manager) reconcileLifecycle(sessions []*core.PlaySession, now time.Time
 			delete(m.capped, id)
 		}
 	}
+	for id, ps := range live {
+		if core.SessionPaused(ps) && ps.Experience != nil && !ps.Client.NoPlaybackTelemetry {
+			m.lastBufEvents[id] = max(m.lastBufEvents[id], ps.Experience.BufferEvents)
+		}
+	}
 	for id := range m.lastBufEvents {
-		playing, exists := live[id]
-		if !playing {
+		ps, exists := live[id]
+		if !core.SessionActiveStream(ps) {
 			delete(m.lastStallAt, id)
 		}
 		if !exists {

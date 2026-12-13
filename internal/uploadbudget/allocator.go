@@ -187,7 +187,7 @@ type HysteresisController struct {
 }
 
 type hysteresisEntry struct {
-	targetID        string
+	encoder         core.HLSSession
 	retryAt         time.Time
 	lastChangeAt    time.Time // most recent adjustment in either direction
 	upEligibleSince time.Time // when headroom for the proposed rate first appeared
@@ -255,8 +255,8 @@ func (h *HysteresisController) Reconcile(now time.Time, usableKbps, externalKbps
 	for _, ed := range elastics {
 		s := adaptiveByID[ed.id]
 		st := h.sessions[s.ID]
-		if st == nil || st.targetID != s.target.ID {
-			st = &hysteresisEntry{targetID: s.target.ID}
+		if st == nil || st.encoder != s.target.Encoder {
+			st = &hysteresisEntry{encoder: s.target.Encoder}
 			h.sessions[s.ID] = st
 		}
 		if now.Before(st.retryAt) {
@@ -323,7 +323,7 @@ func (h *HysteresisController) Reconcile(now time.Time, usableKbps, externalKbps
 					}
 					break
 				}
-				if desiredCap >= currentRung {
+				if desiredCap >= currentRung && !s.ClampFloorGap {
 					continue
 				}
 			}
@@ -339,7 +339,7 @@ func (h *HysteresisController) Reconcile(now time.Time, usableKbps, externalKbps
 				st.upEligibleSince = time.Time{}
 				continue
 			}
-			if st.upEligibleSince.IsZero() || st.upRate != rate {
+			if st.upEligibleSince.IsZero() || rate < st.upRate || st.upRate <= currentCap {
 				st.upRate = rate
 				st.upEligibleSince = now
 			}
@@ -347,6 +347,7 @@ func (h *HysteresisController) Reconcile(now time.Time, usableKbps, externalKbps
 				(!st.lastChangeAt.IsZero() && now.Sub(st.lastChangeAt) < StepUpCooldown) {
 				continue
 			}
+			rate = st.upRate
 			// Leave room for any other upgrade proposed in this pass.
 			totalCurrentKbps += (rate*StepUpMarginPct+99)/100 - current
 			cap := rate

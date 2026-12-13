@@ -81,21 +81,28 @@ func (a *App) buildUploadBudget() {
 			}
 			return kept
 		},
-		AdaptiveInfo: func(sessionID string) ([]int, int, bool) {
-			if txID := a.transcodeSessionIDForPlay(sessionID); txID != "" && a.transcoder != nil {
-				return a.transcoder.AdaptiveBudgetInfo(txID)
+		AdaptiveTarget: func(sessionID string) uploadbudget.AdaptiveTarget {
+			encoder, ok := a.transcodeSessionForPlay(sessionID).(*transcode.Session)
+			if !ok {
+				return uploadbudget.AdaptiveTarget{}
 			}
-			return nil, 0, false
-		},
-		ApplySessionCap: func(sessionID string, capKbps int) (bool, string) {
-			if txID := a.transcodeSessionIDForPlay(sessionID); txID != "" && a.transcoder != nil {
-				applied, rungID := a.transcoder.SetSessionBudgetCap(txID, capKbps)
-				if applied {
-					a.notifySessionsChanged()
-				}
-				return applied, rungID
+			rungs, cap, clamp, adaptive := encoder.BudgetRateOptions()
+			if !adaptive {
+				return uploadbudget.AdaptiveTarget{ID: encoder.ID()}
 			}
-			return false, ""
+			return uploadbudget.AdaptiveTarget{
+				ID: encoder.ID(), Encoder: encoder, RungsKbps: rungs, CurrentCap: cap, ClampFloorGap: clamp,
+				Apply: func(cap, floor int) (bool, string) {
+					if a.transcodeSessionForPlay(sessionID) != encoder {
+						return false, ""
+					}
+					applied, rungID := encoder.SetBudgetCapWithFloor(cap, floor)
+					if applied {
+						a.notifySessionsChanged()
+					}
+					return applied, rungID
+				},
+			}
 		},
 		Poller: poller,
 	})
@@ -109,20 +116,27 @@ func (a *App) buildUploadBudget() {
 }
 
 func (a *App) transcodeSessionIDForPlay(playID string) string {
+	if encoder := a.transcodeSessionForPlay(playID); encoder != nil {
+		return encoder.ID()
+	}
+	return ""
+}
+
+func (a *App) transcodeSessionForPlay(playID string) core.HLSSession {
 	if a == nil || playID == "" {
-		return ""
+		return nil
 	}
 	if a.frontends != nil && a.frontends.broker != nil {
 		if hs, ok := a.frontends.broker.TranscodeFor(context.Background(), playID); ok && hs != nil && hs.ID() != "" {
-			return hs.ID()
+			return hs
 		}
 	}
 	if a.transcoder != nil {
-		if _, ok := a.transcoder.Session(playID); ok {
-			return playID
+		if hs, ok := a.transcoder.Session(playID); ok {
+			return hs
 		}
 	}
-	return ""
+	return nil
 }
 
 func (a *App) observeTranscodeRemoteDelivery(ev transcode.RemoteDeliveryEvent) {
@@ -148,7 +162,7 @@ func (a *App) observeTranscodeRemoteDelivery(ev transcode.RemoteDeliveryEvent) {
 			return // LAN stream: never feed WAN upload capacity estimator.
 		}
 		sessionID = matched.ID
-		if !matched.Client.NoPlaybackTelemetry && matched.Experience != nil && matched.Experience.BufferEvents > 0 {
+		if core.SessionActiveStream(matched) && !matched.Client.NoPlaybackTelemetry && matched.Experience != nil && matched.Experience.BufferEvents > 0 {
 			starved = a.uploadBudget.NoteBufferEvents(sessionID, matched.Experience.BufferEvents)
 		}
 	} else {

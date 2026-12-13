@@ -136,6 +136,8 @@ describe("Cache management", () => {
     expect(await screen.findByText("Archive-one.iso", {}, WAIT)).toBeInTheDocument();
     expect(screen.getByText("Arrival")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Clear Archive-two.iso" })).toBeDisabled();
+    expect(screen.getByText(/Kept for the library/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Clear Library-backup.iso" })).toBeDisabled();
     await pickToolbarOption("Filter cached media", "Library files");
     expect(screen.queryByText("Arrival")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Search cached media"), {
@@ -144,6 +146,7 @@ describe("Cache management", () => {
     expect(screen.getByText("Archive-one.iso")).toBeInTheDocument();
     await pickToolbarOption("Filter cached media", "Reclaimable");
     expect(screen.queryByText("Archive-two.iso")).not.toBeInTheDocument();
+    expect(screen.queryByText("Library-backup.iso")).not.toBeInTheDocument();
     vi.spyOn(window, "confirm").mockReturnValue(true);
     fireEvent.click(screen.getByRole("button", { name: "Clear Archive-one.iso" }));
     await waitFor(() => expect(screen.queryByText("Archive-one.iso")).not.toBeInTheDocument());

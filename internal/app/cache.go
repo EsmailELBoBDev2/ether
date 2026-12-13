@@ -242,7 +242,7 @@ func (a *App) cacheHandler() http.Handler {
 				if name == "." || name == "/" || name == "" {
 					name = string(f.Ref)
 				}
-				files = append(files, map[string]any{"libraryKey": f.LibraryKey, "library": library, "ref": f.Ref, "name": name, "size": f.Size, "lastOpen": f.LastOpen, "inUse": f.InUse})
+				files = append(files, map[string]any{"libraryKey": f.LibraryKey, "library": library, "ref": f.Ref, "name": name, "size": f.Size, "lastOpen": f.LastOpen, "inUse": f.InUse, "retained": f.Retained})
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")

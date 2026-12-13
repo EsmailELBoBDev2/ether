@@ -1,6 +1,7 @@
 package dvr
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -90,11 +91,23 @@ func (p Plan) Empty() bool { return len(p.Insert) == 0 && len(p.Update) == 0 }
 //     time is skipped; a guide with no data for the slot changes nothing.
 //   - One-offs follow drift but are never skipped by the guide.
 func Expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, jobs []Job, recorded map[string]bool) Plan {
-	return expand(now, loc, rules, guide, jobs, func(key string) bool { return recorded[key] })
+	return expand(now, loc, rules, guide, jobs, nil, func(key string) bool { return recorded[key] })
 }
 
-func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, jobs []Job, recorded func(string) bool) Plan {
+func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, jobs []Job, leased map[string]bool, recorded func(string) bool) Plan {
 	var plan Plan
+	jobs = slices.Clone(jobs)
+	rules = slices.Clone(rules)
+	sort.SliceStable(rules, func(i, j int) bool {
+		a, b := rules[i], rules[j]
+		if a.Priority != b.Priority {
+			return a.Priority > b.Priority
+		}
+		if a.Created.UnixMilli() != b.Created.UnixMilli() {
+			return a.Created.Before(b.Created)
+		}
+		return a.ID < b.ID
+	})
 	horizon := now.Add(Horizon)
 	byChannel := map[string][]Programme{}
 	for _, p := range guide {
@@ -116,23 +129,28 @@ func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 		return false
 	}
 	byRule := map[string][]int{}
-	activeAirings := map[string]bool{}
 	for i, j := range jobs {
 		if j.RuleID != "" {
 			byRule[j.RuleID] = append(byRule[j.RuleID], i)
-		}
-		if j.Status.Pending() || j.Status == JobRecording {
-			activeAirings[AiringKey(j.Programme)] = true
 		}
 	}
 	changed := map[int]bool{}
 	update := func(i int) { changed[i] = true }
 
+	// Rules propose assignments in precedence order. Occupancy is decided
+	// after all rules have released jobs that will move or be skipped.
+	type assignment struct {
+		at  int // -1 for a new job
+		job Job
+	}
+	var assignments []assignment
+	proposed := map[int]bool{}
+
 	for _, rule := range rules {
 		own := byRule[rule.ID]
 		if !rule.Enabled {
 			for _, i := range own {
-				if jobs[i].Status.Pending() && jobs[i].Programme.Start.After(now) {
+				if !leased[jobs[i].ID] && jobs[i].Status.Pending() && jobs[i].Programme.Start.After(now) {
 					jobs[i].Status, jobs[i].Reason = JobSkipped, ReasonRuleDisabled
 					update(i)
 				}
@@ -164,7 +182,7 @@ func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 		for _, i := range own {
 			j := &jobs[i]
 			byKey[j.MatchKey] = append(byKey[j.MatchKey], i)
-			if j.Status.Pending() && (j.PrePad != rule.PrePad || j.PostPad != rule.PostPad || j.Priority != rule.Priority) {
+			if !leased[j.ID] && j.Status.Pending() && (j.PrePad != rule.PrePad || j.PostPad != rule.PostPad || j.Priority != rule.Priority) {
 				j.PrePad, j.PostPad, j.Priority = rule.PrePad, rule.PostPad, rule.Priority
 				update(i)
 			}
@@ -173,72 +191,75 @@ func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 		alreadyRecorded := func(key string) bool {
 			return !rule.RecordAgain && !isAiringKey(key) && recorded(key)
 		}
+		exact := map[string]int{}
 		for _, key := range keys {
 			p := chosen[key]
-			at := -1
 			for _, i := range byKey[key] {
 				j := jobs[i]
-				if claimed[i] {
-					continue
-				}
-				if p.Start.Equal(j.Programme.Start) {
-					// The store allows only one job for this rule, key and start.
-					at = i
+				if j.Programme.Start.Equal(p.Start) && j.Programme.ChannelID == p.ChannelID {
+					exact[key], claimed[i] = i, true
 					break
 				}
-				// These jobs describe an earlier attempt, so they cannot
-				// claim the new airing.
-				if p.Start.After(j.Programme.Start) && (j.Status == JobFailed || j.Status == JobPartial ||
-					rule.RecordAgain && j.Status == JobCompleted ||
-					revivable(j) && !j.Programme.Start.After(now)) {
-					continue
-				}
-				if at < 0 || jobs[at].Status.Final() && !j.Status.Final() {
-					at = i
-				}
 			}
-			if at < 0 && isAiringKey(key) {
-				at = driftMatch(jobs, own, claimed, p, now)
+		}
+		for _, key := range keys {
+			p := chosen[key]
+			at, matched := exact[key]
+			if !matched {
+				at = -1
+				for _, i := range byKey[key] {
+					j := jobs[i]
+					if claimed[i] {
+						continue
+					}
+					// Earlier failed attempts and expired planner skips do
+					// not claim a later repeat.
+					if p.Start.After(j.Programme.Start) && (j.Status == JobFailed || j.Status == JobPartial ||
+						rule.RecordAgain && j.Status == JobCompleted ||
+						revivable(j) && !j.Programme.Start.After(now)) {
+						continue
+					}
+					if p.Start.Equal(j.Programme.Start) {
+						at = i // The store's rule/key/start must remain unique.
+						break
+					}
+					if at < 0 || jobs[at].Status.Final() && !j.Status.Final() {
+						at = i
+					}
+				}
+				if at < 0 && isAiringKey(key) {
+					at = driftMatch(jobs, own, claimed, p, now)
+				}
 			}
 			if at >= 0 {
 				claimed[at] = true
-				j := &jobs[at]
+				j := jobs[at]
+				if leased[j.ID] {
+					continue
+				}
 				switch {
-				case revivable(*j) && j.Programme.Start.After(now):
+				case revivable(j) && j.Programme.Start.After(now):
 					if alreadyRecorded(key) {
 						continue
 					}
-					if activeAirings[AiringKey(p)] {
-						continue
-					}
-					activeAirings[AiringKey(p)] = true
 					j.Status, j.Reason = JobScheduled, ""
 					j.PrePad, j.PostPad, j.Priority = rule.PrePad, rule.PostPad, rule.Priority
-					follow(j, key, p)
-					update(at)
-					continue
 				case j.Status.Pending():
-					if follow(j, key, p) {
-						update(at)
-					}
-					continue
 				default:
 					continue
 				}
-			}
-			if alreadyRecorded(key) {
+				follow(&j, key, p)
+				proposed[at] = true
+				assignments = append(assignments, assignment{at, j})
 				continue
 			}
-			airingKey := AiringKey(p)
-			if activeAirings[airingKey] {
-				continue
+			if !alreadyRecorded(key) {
+				assignments = append(assignments, assignment{-1, Job{UserID: rule.UserID, RuleID: rule.ID, MatchKey: key, Programme: p, PrePad: rule.PrePad, PostPad: rule.PostPad, Priority: rule.Priority, Status: JobScheduled}})
 			}
-			activeAirings[airingKey] = true
-			plan.Insert = append(plan.Insert, Job{UserID: rule.UserID, RuleID: rule.ID, MatchKey: key, Programme: p, PrePad: rule.PrePad, PostPad: rule.PostPad, Priority: rule.Priority, Status: JobScheduled})
 		}
 		for _, i := range own {
 			j := &jobs[i]
-			if claimed[i] || !j.Status.Pending() || !j.Programme.Start.After(now) || j.Programme.Start.After(horizon) {
+			if claimed[i] || leased[j.ID] || !j.Status.Pending() || !j.Programme.Start.After(now) || j.Programme.Start.After(horizon) {
 				continue
 			}
 			airing := j.Programme
@@ -256,20 +277,51 @@ func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 		}
 	}
 
+	activeAirings := map[string]int{}
+	for i, j := range jobs {
+		if !proposed[i] && (j.Status.Pending() || j.Status == JobRecording) {
+			activeAirings[AiringKey(j.Programme)]++
+		}
+	}
 	for i := range jobs {
 		j := &jobs[i]
-		if j.RuleID != "" || !j.Status.Pending() || !j.Programme.Start.After(now) {
+		if j.RuleID != "" || leased[j.ID] || !j.Status.Pending() || !j.Programme.Start.After(now) {
 			continue
 		}
 		p, ok := nearbyAiring(byChannel[j.Programme.ChannelID], *j, true)
 		if !ok {
 			continue
 		}
+		from, to := AiringKey(j.Programme), AiringKey(p)
+		if from != to && activeAirings[to] != 0 {
+			continue
+		}
 		key := j.MatchKey
 		if isAiringKey(key) {
-			key = AiringKey(p)
+			key = to
 		}
 		if follow(j, key, p) {
+			activeAirings[from]--
+			activeAirings[to]++
+			update(i)
+		}
+	}
+
+	for _, candidate := range assignments {
+		i, j := candidate.at, candidate.job
+		airing := AiringKey(j.Programme)
+		if activeAirings[airing] != 0 {
+			if i >= 0 && jobs[i].Status.Pending() {
+				jobs[i].Status, jobs[i].Reason = JobSkipped, ReasonRuleChanged
+				update(i)
+			}
+			continue
+		}
+		activeAirings[airing]++
+		if i < 0 {
+			plan.Insert = append(plan.Insert, j)
+		} else if jobs[i].Status != j.Status || follow(&jobs[i], j.MatchKey, j.Programme) {
+			jobs[i] = j
 			update(i)
 		}
 	}

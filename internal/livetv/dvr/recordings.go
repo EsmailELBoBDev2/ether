@@ -262,8 +262,14 @@ func (s *Store) ProtectRecording(ctx context.Context, id string, protect bool) (
 }
 
 func (s *Store) HasRecording(ctx context.Context, userID int64, key string) (bool, error) {
+	return hasRecording(ctx, s.db, userID, key)
+}
+
+func hasRecording(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, userID int64, key string) (bool, error) {
 	var found int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM livetv_dvr_recordings WHERE user_id=? AND match_key=? AND status='completed' LIMIT 1`, userID, key).Scan(&found)
+	err := db.QueryRowContext(ctx, `SELECT 1 FROM livetv_dvr_recordings WHERE user_id=? AND match_key=? AND status='completed' LIMIT 1`, userID, key).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

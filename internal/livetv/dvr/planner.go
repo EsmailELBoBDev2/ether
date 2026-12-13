@@ -3,12 +3,12 @@ package dvr
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
-
-	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // Guide supplies the airings one user may record: the channels they can
@@ -77,34 +77,83 @@ func (p *Planner) Run(ctx context.Context) (Plan, error) {
 
 func (p *Planner) runUser(ctx context.Context, now time.Time, userID int64, rules []Rule) (Plan, error) {
 	from, until := now.Add(-12*time.Hour), now.Add(Horizon)
-	jobs, err := p.Store.Jobs(ctx, JobQuery{UserID: userID, From: now.Add(-lookback), Until: until})
-	if err != nil {
-		return Plan{}, err
-	}
-	var guide []Programme
-	if scoped, ok := p.Guide.(interface {
-		DVRGuideForChannels(context.Context, int64, time.Time, time.Time, []string) ([]Programme, error)
-	}); ok {
-		ids := planChannels(rules, jobs)
-		if ids == nil || len(ids) > 0 {
-			guide, err = scoped.DVRGuideForChannels(ctx, userID, from, until, ids)
+	query := JobQuery{UserID: userID, From: now.Add(-lookback), Until: until}
+	for attempt := 0; attempt < 2; attempt++ {
+		var guide []Programme
+		var ids []string
+		var err error
+		if scoped, ok := p.Guide.(interface {
+			DVRGuideForChannels(context.Context, int64, time.Time, time.Time, []string) ([]Programme, error)
+		}); ok {
+			jobs, jobsErr := p.Store.Jobs(ctx, query)
+			if jobsErr != nil {
+				return Plan{}, jobsErr
+			}
+			ids = planChannels(rules, jobs)
+			if ids == nil || len(ids) > 0 {
+				guide, err = scoped.DVRGuideForChannels(ctx, userID, from, until, ids)
+				if err != nil {
+					return Plan{}, err
+				}
+			}
+		} else {
+			guide, err = p.Guide.DVRGuide(ctx, userID, from, until)
+			if err != nil {
+				return Plan{}, err
+			}
 		}
-	} else {
-		guide, err = p.Guide.DVRGuide(ctx, userID, from, until)
+		plan, err := p.reconcile(ctx, now, query, guide, ids)
+		if !errors.Is(err, errGuideScopeChanged) {
+			return plan, err
+		}
+		rules, err = p.Store.Rules(ctx, userID)
+		if err != nil {
+			return Plan{}, err
+		}
 	}
+	return Plan{}, errGuideScopeChanged
+}
+
+var errGuideScopeChanged = errors.New("recording channels changed while loading the guide")
+
+// Reconcile fresh jobs and rules under the same lock used by recording
+// requests. A guide fetch runs outside the transaction.
+func (p *Planner) reconcile(ctx context.Context, now time.Time, query JobQuery, guide []Programme, channels []string) (Plan, error) {
+	s := p.Store
+	tx, err := s.lockViewerRequests(ctx, query.UserID)
 	if err != nil {
 		return Plan{}, err
 	}
+	defer tx.Rollback()
+	rules, err := queryRules(ctx, tx, query.UserID)
+	if err != nil {
+		return Plan{}, err
+	}
+	jobs, err := queryJobs(ctx, tx, query)
+	if err != nil {
+		return Plan{}, err
+	}
+	if channels != nil {
+		needed := planChannels(rules, jobs)
+		if needed == nil || !slices.Equal(needed, channels) {
+			return Plan{}, errGuideScopeChanged
+		}
+	}
+	leased, statuses, err := s.lockPlanJobs(ctx, tx, now, jobs)
+	if err != nil {
+		return Plan{}, err
+	}
+
 	recorded := make(map[string]bool)
 	var lookupErr error
-	plan := expand(now, p.Location, rules, guide, jobs, func(key string) bool {
+	plan := expand(now, p.Location, rules, guide, jobs, leased, func(key string) bool {
 		if found, checked := recorded[key]; checked {
 			return found
 		}
 		if lookupErr != nil {
 			return false
 		}
-		found, err := p.Store.HasRecording(ctx, userID, key)
+		found, err := hasRecording(ctx, tx, query.UserID, key)
 		lookupErr = err
 		recorded[key] = found
 		return found
@@ -115,62 +164,51 @@ func (p *Planner) runUser(ctx context.Context, now time.Time, userID int64, rule
 	if plan.Empty() {
 		return plan, nil
 	}
-	return plan, p.Store.apply(ctx, userID, now, &plan)
-}
 
-// apply writes one plan in a transaction serialized with that viewer's live
-// recording requests. Updates only touch jobs that are still pending (or
-// skipped by the planner), so a job the recorder started meanwhile is left alone.
-func (s *Store) apply(ctx context.Context, userID int64, now time.Time, plan *Plan) error {
-	tx, err := s.lockViewerRequests(ctx, userID)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	inserted := plan.Insert[:0]
-	for i := range plan.Insert {
-		j := &plan.Insert[i]
-		var exists int
-		err := tx.QueryRowContext(ctx, `SELECT 1 FROM livetv_dvr_jobs WHERE user_id=? AND channel_id=? AND start_ms=?
-AND status IN ('scheduled','conflict','recording') LIMIT 1`, j.UserID, j.Programme.ChannelID, j.Programme.Start.UnixMilli()).Scan(&exists)
-		if err == nil {
-			continue
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if err := insertJob(ctx, tx, now, j, true); err != nil {
-			return err
-		}
-		inserted = append(inserted, *j)
-	}
-	plan.Insert = inserted
-	kept := plan.Update[:0]
 	for i := range plan.Update {
 		j := &plan.Update[i]
-		if err := s.lockJobLease(ctx, tx, j.ID); err != nil {
-			return err
+		if err := updateJob(ctx, tx, s.now(), j, true, statuses[j.ID]); err != nil {
+			return Plan{}, err
 		}
-		var status string
-		if err := tx.QueryRowContext(ctx, `SELECT status FROM livetv_dvr_jobs WHERE id=?`, j.ID).Scan(&status); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
-			return err
+	}
+	for i := range plan.Insert {
+		if err := insertJob(ctx, tx, now, &plan.Insert[i]); err != nil {
+			return Plan{}, err
 		}
-		if st := JobStatus(status); !st.Pending() && st != JobSkipped {
+	}
+	if err := tx.Commit(); err != nil {
+		return Plan{}, err
+	}
+	return plan, nil
+}
+
+// The recorder and manual job edits also take the job lease lock. Re-read
+// each editable job after acquiring it in case capture or cancellation won.
+func (s *Store) lockPlanJobs(ctx context.Context, tx *sql.Tx, now time.Time, jobs []Job) (map[string]bool, map[string]JobStatus, error) {
+	leased := make(map[string]bool)
+	statuses := make(map[string]JobStatus)
+	for i, j := range jobs {
+		if !j.Status.Pending() && !(revivable(j) && j.Programme.Start.After(now)) {
 			continue
 		}
-		if err := updateJob(ctx, tx, s.now(), j, true, JobStatus(status)); err != nil {
-			if errors.Is(err, core.ErrNotFound) {
-				continue
-			}
-			return err
+		if err := s.lockJobLease(ctx, tx, j.ID); err != nil {
+			return nil, nil, err
 		}
-		kept = append(kept, *j)
+		var data string
+		var active bool
+		err := tx.QueryRowContext(ctx, `SELECT data, EXISTS (SELECT 1 FROM livetv_dvr_leases WHERE job_id=? AND until_ms>?)
+FROM livetv_dvr_jobs WHERE id=?`, j.ID, s.now().UnixMilli(), j.ID).Scan(&data, &active)
+		if err != nil {
+			return nil, nil, err
+		}
+		var current Job
+		if err := json.Unmarshal([]byte(data), &current); err != nil {
+			return nil, nil, err
+		}
+		jobs[i] = current
+		leased[j.ID], statuses[j.ID] = active, current.Status
 	}
-	plan.Update = kept
-	return tx.Commit()
+	return leased, statuses, nil
 }
 
 func (s *Store) pendingOneOffUsers(ctx context.Context, now time.Time) ([]int64, error) {

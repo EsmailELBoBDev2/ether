@@ -2210,9 +2210,6 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		s.preferReadyVelaVideoCopy(ctx, req, cands, &trace)
 		s.preferCachedUsenetPeers(ctx, req, cands)
 	}
-	if core.IsAutoVersionSelector(req.Prefer) {
-		rankAutoVideoCopy(cands)
-	}
 	early.attach(cands)
 	// A viewer's pick of a listed release (Jellyfin and Emby open a picked
 	// version as the exact release the menu showed) reuses a check run
@@ -3480,9 +3477,10 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			return rankDevicePlayback(ranked, env.rcfg.PreferDirectVersions, pinID, true, nil, mobileAuto(req.Client)), false, titleRej, nil
 		}
 	}
-	captureRanking := reuseRanking && !menu && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil &&
-		!core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio()
 	policy, hot, exclude, rcfg, wanted, accepted := env.policy, env.hot, env.exclude, env.rcfg, env.wanted, env.accepted
+	copyFirst := !videoOff && !menu && pinID == "" && foregroundVideoCopy(ctx, req, rcfg.PreferDirectVersions)
+	captureRanking := reuseRanking && !menu && !copyFirst && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil &&
+		!core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio()
 	deviceCaps, deviceRemoteCap := devicePlaybackCaps(req.Client, remoteCap, videoOff)
 	if !req.Client.Download && core.IsAutoVersionSelector(req.Prefer) && req.Client.PreferredSourceHeight >= 720 {
 		// Judge Auto copy at the requested output limits. Keep decoder-only
@@ -3492,7 +3490,6 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			deviceCaps.MaxHeight = req.Client.PreferredSourceHeight
 		}
 	}
-	copyFirst := !videoOff && !menu && pinID == "" && foregroundVideoCopy(ctx, req, rcfg.PreferDirectVersions)
 	sourceDecision, hasSourceDecision := core.PlaybackSourceDecision(ctx)
 	var copyOptions *core.DecideOptions
 	if copyFirst {

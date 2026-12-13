@@ -155,6 +155,9 @@ func releaseDevicePenalties(rel core.Release, title *core.Title, caps core.Clien
 	}
 	d := transcode.Decide(info, caps, opts, transcode.Policy{RemoteMaxBitrateKbps: remoteCap})
 	if d.Kind == "" {
+		if playback != nil && checkVideo && info.Video() != nil {
+			videoPenalty = 2 + oversizedVideo(info.Video().Height, caps.MaxHeight, info.BitrateKbps, caps.MaxBitrateKbps)
+		}
 		return videoPenalty, audio, false
 	}
 	if audioKnown {

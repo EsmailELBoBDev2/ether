@@ -298,13 +298,6 @@ type initialRaceOutcome struct {
 	remaining      []core.Release
 }
 
-// raceInitialAlternates opens untried, non-on-demand alternates concurrently
-// after the primary candidate fails during initial Play. Keeping failoverRaceWidth
-// opens in flight avoids serialising slow indexer fetches and broken archives
-// across a large candidate pool, while leaving the happy path (attempt 0)
-// untouched. Any alternates ineligible for racing (on-demand add-on links or
-// releases needing unknown-audio probe accounting) are returned in remaining
-// for the sequential loop.
 type initialVideoCopyKey struct{}
 
 func initialAlternateOrder(s *session, videoCopy map[string]bool, a, b core.Release) int {
@@ -317,6 +310,13 @@ func initialAlternateOrder(s *session, videoCopy map[string]bool, a, b core.Rele
 	return s.compareFallbackQuality(a, b)
 }
 
+// raceInitialAlternates opens untried, non-on-demand alternates concurrently
+// after the primary candidate fails during initial Play. Keeping failoverRaceWidth
+// opens in flight avoids serialising slow indexer fetches and broken archives
+// across a large candidate pool, while leaving the happy path (attempt 0)
+// untouched. Any alternates ineligible for racing (on-demand add-on links or
+// releases needing unknown-audio probe accounting) are returned in remaining
+// for the sequential loop.
 func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, profile core.QualityProfile, tried []string, audioRejected []core.Release, alternates []core.Release, fallback func(int64) core.MediaInfo, width, maxBudget int) (out initialRaceOutcome) {
 	videoCopy, _ := openCtx.Value(initialVideoCopyKey{}).(map[string]bool)
 	canRace := func(cands []core.Release, next, running int) bool {

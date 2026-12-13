@@ -127,9 +127,10 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 		if streamScoped && !isPrepared {
 			continue
 		}
-		// On mobile with a cold search cache, only the remembered prepared
-		// release may fast-start; other vault/feed entries wait for discovery.
-		if mobile && !hasSearch && !isPrepared && !(c.autoVideo == autoVideoCopy && baseline.autoVideo == autoVideoEncode) {
+		// On mobile a cold cache normally requires discovery before trying
+		// another file. A known copy can replace an incompatible prepared source.
+		replacesEncode := c.autoVideo == autoVideoCopy && baseline.autoVideo == autoVideoEncode
+		if mobile && !hasSearch && !isPrepared && !replacesEncode {
 			continue
 		}
 		if attempt.Err() != nil {

@@ -520,6 +520,11 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 			if f.result.err != nil || !f.result.healthy {
 				continue
 			}
+			if c.autoVideo > autoVideoCopy {
+				// Keep discovery within its existing budget when the slate
+				// has yet to produce a known video-copy candidate.
+				continue
+			}
 			if c.policy.Fallback > 0 && time.Since(p.first) < criticalPathDeadline {
 				if lead < 0 {
 					lead = i
@@ -689,7 +694,7 @@ func (p *searchPreparation) foregroundLeadReady(c candidate, audio *core.AudioSe
 }
 
 func (p *searchPreparation) foregroundLeadEligible(c candidate, audio *core.AudioSearch) bool {
-	if c.policy.Fallback > 0 || c.fallback || c.belowScore || c.identityConflict || !c.langOK ||
+	if c.autoVideo > autoVideoCopy || c.policy.Fallback > 0 || c.fallback || c.belowScore || c.identityConflict || !c.langOK ||
 		audio.Exhausted() || audio.PrefersVerifiedAudio() && c.audioEvidence < core.AudioNamed {
 		return false
 	}

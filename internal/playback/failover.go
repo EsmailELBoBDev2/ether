@@ -630,7 +630,10 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			localAlternate := auto && slices.ContainsFunc(alternates, func(r core.Release) bool {
 				return r.GrantedLocalFile() && !slices.Contains(tried, r.ID)
 			})
-			if !recheckLocalFallback && !localAlternate {
+			copyAlternate := slices.ContainsFunc(alternates, func(r core.Release) bool {
+				return videoCopyAlternates[r.ID] && !slices.Contains(tried, r.ID)
+			})
+			if !recheckLocalFallback && !localAlternate && !copyAlternate {
 				res, cached, fromResume = preparedFallback, preparedFacts, preparedResume
 				preparedFallback = nil
 			}

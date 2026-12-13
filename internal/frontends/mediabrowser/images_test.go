@@ -73,6 +73,57 @@ func (*imageGrantsFake) Serve(w http.ResponseWriter, _ *http.Request, token stri
 	}
 	_, _ = w.Write([]byte("image"))
 }
+
+func TestItemDetailsKeepPosterWithLandscapeCards(t *testing.T) {
+	ident := frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) {
+		return &frontend.Viewer{ID: 1}, nil
+	}}
+	exp := frontendtest.Experience{
+		ViewsFunc: func(context.Context, *frontend.Viewer) ([]frontend.View, error) {
+			return []frontend.View{{ID: "1", Card: "landscape"}}, nil
+		},
+		ItemFunc: func(_ context.Context, r frontend.ItemRequest) (frontend.ItemDetail, error) {
+			return frontend.ItemDetail{
+				Title:               frontend.Title{Key: r.Key, Type: "movie", Title: "Movie", LibraryID: 1},
+				ImagesAuthoritative: true,
+				Images: []frontend.Image{
+					{Kind: "poster", Path: "/poster", Width: 400, Height: 600, BlurHash: "poster-hash"},
+					{Kind: "thumb", Path: "/thumb", Width: 1600, Height: 900},
+					{Kind: "backdrop", Path: "/square", Width: 900, Height: 900},
+				},
+			}, nil
+		},
+	}
+	inst, err := (Jellyfin{MachineID: "test"}).Mount(context.Background(), frontend.Host{
+		Identity: ident, Experience: exp, ImageGrants: &imageGrantsFake{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	userID, _ := ids.GUID(ids.User, 1)
+	viewID, _ := ids.GUID(ids.View, 1)
+	r := httptest.NewRequest("GET", "/Users/"+userID+"/Items/"+ids.RatingKeyGUID(5)+"?ParentId="+viewID, nil)
+	r.Header.Set("Authorization", `MediaBrowser Client="Infuse-Direct", Token="grant"`)
+	w := httptest.NewRecorder()
+	inst.Handler().ServeHTTP(w, r)
+	var dto struct {
+		ImageTags               map[string]string
+		PrimaryImageAspectRatio float64
+		ImageBlurHashes         map[string]map[string]string
+	}
+	if w.Code != http.StatusOK {
+		t.Fatalf("detail status %d: %s", w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &dto); err != nil {
+		t.Fatal(err)
+	}
+	const poster = "scoped-image/poster"
+	if dto.ImageTags["Primary"] != poster || dto.PrimaryImageAspectRatio != float64(2)/3 ||
+		dto.ImageBlurHashes["Primary"][poster] != "poster-hash" || dto.ImageTags["Disc"] != "Backdrop.scoped-image/square" {
+		t.Fatalf("detail artwork: %+v", dto)
+	}
+}
+
 func TestImagesRequireScopedGrant(t *testing.T) {
 	grants := &imageGrantsFake{}
 	ident := frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return &frontend.Viewer{ID: 1}, nil }}

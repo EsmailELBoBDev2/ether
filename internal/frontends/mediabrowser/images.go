@@ -31,6 +31,9 @@ func withRowCardArtwork(r *http.Request, row frontend.Row) *http.Request {
 }
 
 func (i *instance) withLibraryCardArtwork(r *http.Request, viewer *frontend.Viewer, viewID string) *http.Request {
+	if !supportsCardArtwork(r) {
+		return r
+	}
 	card, _ := r.Context().Value(cardArtworkKey{}).(cardArtwork)
 	if card.shape != "" {
 		return r
@@ -57,6 +60,9 @@ func (i *instance) withLibraryCardArtwork(r *http.Request, viewer *frontend.View
 func applyCardArtwork(r *http.Request, item map[string]any) {
 	card, _ := r.Context().Value(cardArtworkKey{}).(cardArtwork)
 	if !card.preview && card.shape != "landscape" && card.shape != "square" {
+		return
+	}
+	if !supportsCardArtwork(r) {
 		return
 	}
 	tags, _ := item["ImageTags"].(map[string]string)
@@ -103,6 +109,15 @@ func applyCardArtwork(r *http.Request, item map[string]any) {
 		}
 		item["ImageBlurHashes"] = hashes
 	}
+}
+
+// Native clients can reuse list artwork on details. Only clients that render
+// the Jellyfin Web interface (in a browser, the desktop shells or the Android
+// app's web view) treat the substituted Primary as card artwork.
+func supportsCardArtwork(r *http.Request) bool {
+	product := device(r).Product
+	return strings.EqualFold(product, "Jellyfin Web") || strings.EqualFold(product, "Jellyfin Android") ||
+		isDesktopMediaBrowserClient(product)
 }
 
 // Square is a frame in Jellyfin Web. Its explicit square artwork preference
@@ -550,25 +565,6 @@ func detailPrimaryAspectRatio(metadata, tags map[string]any, key frontend.Rating
 		setMissing(metadata, "PrimaryImageAspectRatio", float64(2)/3)
 	case frontend.KindEpisode:
 		setMissing(metadata, "PrimaryImageAspectRatio", float64(16)/9)
-	}
-}
-
-// Detail cards select Primary even when a Disc is advertised. Promote existing
-// square art after the detail builders have captured the original chapter tag.
-func preferSquareDetailImage(item map[string]any) {
-	tags, _ := item["ImageTags"].(map[string]any)
-	square, _ := tags["Disc"].(string)
-	if square == "" || item["PrimaryImageAspectRatio"] == float64(1) {
-		return
-	}
-	primary := primaryCardImageTag("Disc", square)
-	tags["Primary"] = primary
-	item["PrimaryImageAspectRatio"] = float64(1)
-	if hashes, _ := item["ImageBlurHashes"].(map[string]any); hashes != nil {
-		delete(hashes, "Primary")
-		if disc, _ := hashes["Disc"].(map[string]string); disc[square] != "" {
-			hashes["Primary"] = map[string]string{primary: disc[square]}
-		}
 	}
 }
 

@@ -799,6 +799,7 @@ type Bucket struct {
 	Bytes     int64  `json:"bytes"`
 }
 type Summary struct {
+	ViewingReport
 	Heatmap        []HeatCell      `json:"heatmap"`
 	DailyKinds     []DailyKind     `json:"dailyKinds"`
 	DailyDelivery  []DailyDelivery `json:"dailyDelivery"`
@@ -811,17 +812,14 @@ type Summary struct {
 	Shows          []Bucket        `json:"shows"`
 	Genres         []Bucket        `json:"genres"`
 	Kinds          []Bucket        `json:"kinds"`
-	Plays          int64           `json:"plays"`
-	WatchedMS      int64           `json:"watchedMs"`
-	Bytes          int64           `json:"bytes"`
-	Completed      int64           `json:"completed"`
-	Daily          []Bucket        `json:"daily"`
-	Hourly         []Bucket        `json:"hourly"`
-	Platforms      []Bucket        `json:"platforms"`
-	Titles         []Bucket        `json:"titles"`
-	Users          []Bucket        `json:"users"`
-	Since          time.Time       `json:"since"`
-	Until          time.Time       `json:"until"`
+
+	Daily     []Bucket `json:"daily"`
+	Hourly    []Bucket `json:"hourly"`
+	Platforms []Bucket `json:"platforms"`
+
+	Users []Bucket `json:"users"`
+
+	Until time.Time `json:"until"`
 }
 
 // friendlyPlatform normalises raw client platform slugs case-insensitively to
@@ -940,7 +938,9 @@ func mergePlatformBuckets(raw []Bucket) []Bucket {
 // A play delivered media. A failed attempt stays in History, marked
 // with its error, but is not a play, and neither is a zero-byte row an
 // earlier version recorded for a probe or a duplicate open.
-const summaryPlayFilter = `(bytes>0 OR watched_ms>0)`
+func successfulPlayFilter(prefix string) string {
+	return `(` + prefix + `bytes>0 OR ` + prefix + `watched_ms>0)`
+}
 
 func (s *Service) daysWindow(days int) (since, until time.Time) {
 	if days <= 0 {
@@ -970,7 +970,7 @@ func (s *Service) Activity(ctx context.Context, days int, tzMinutes ...int) ([]c
 	since, until := s.daysWindow(days)
 	shift := tzShift(tzMinutes...)
 	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(
-		`SELECT (started+%d)/86400,COUNT(*),CAST(COALESCE(SUM(watched_ms),0) AS BIGINT),COUNT(DISTINCT user_id) FROM stats_plays WHERE started>=? AND started<? AND `+summaryPlayFilter+` GROUP BY 1 ORDER BY 1`,
+		`SELECT (started+%d)/86400,COUNT(*),CAST(COALESCE(SUM(watched_ms),0) AS BIGINT),COUNT(DISTINCT user_id) FROM stats_plays WHERE started>=? AND started<? AND `+successfulPlayFilter("")+` GROUP BY 1 ORDER BY 1`,
 		shift,
 	), since.Unix(), until.Unix())
 	if err != nil {
@@ -1013,13 +1013,12 @@ func (s *Service) Activity(ctx context.Context, days int, tzMinutes ...int) ([]c
 }
 
 func (s *Service) Summary(ctx context.Context, since, until time.Time, user int64, tzMinutes ...int) (Summary, error) {
-	out := Summary{Since: since, Until: until}
-	where := ` FROM stats_plays WHERE started>=? AND started<? AND (?=0 OR user_id=?) AND ` + summaryPlayFilter
-	args := []any{since.Unix(), until.Unix(), user, user}
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*),CAST(COALESCE(SUM(watched_ms),0) AS BIGINT),CAST(COALESCE(SUM(bytes),0) AS BIGINT),CAST(COALESCE(SUM(completed),0) AS BIGINT)`+where, args...).Scan(&out.Plays, &out.WatchedMS, &out.Bytes, &out.Completed)
+	report, err := s.Report(ctx, since, until, user)
+	out := Summary{ViewingReport: report}
 	if err != nil {
 		return out, err
 	}
+	where, args := reportPeriod(since, until, user)
 	var bitrateBytes, bitrateTime int64
 	err = s.db.QueryRowContext(ctx, `SELECT CAST(COALESCE(SUM(CASE WHEN watched_ms>0 THEN bytes ELSE 0 END),0) AS BIGINT),CAST(COALESCE(SUM(CASE WHEN watched_ms>0 THEN watched_ms ELSE 0 END),0) AS BIGINT)`+where, args...).Scan(&bitrateBytes, &bitrateTime)
 	if err != nil {
@@ -1038,7 +1037,7 @@ func (s *Service) Summary(ctx context.Context, since, until time.Time, user int6
 		dst   *[]Bucket
 		order string
 		label func(int64) string // set when expr is numeric
-	}{{fmt.Sprintf(`(started+%d)/86400`, shift), &out.Daily, "1", day}, {fmt.Sprintf(`((started+%d)/3600)%%24`, shift), &out.Hourly, "1", hour}, {`CASE WHEN decision='directplay' THEN 'direct-play' WHEN decision='copy' AND (audio_copy=1 OR audio_copy IS NULL) THEN 'direct-stream' WHEN decision='copy' AND audio_copy=0 THEN 'audio-transcode' WHEN decision='transcode' THEN 'transcode' ELSE 'unknown' END`, &out.Decisions, "2 DESC", nil}, {`CASE WHEN origin='' THEN 'Other' ELSE origin END`, &out.Origins, "2 DESC", nil}, {`CASE WHEN uhd<>0 AND hdr<>0 THEN '4K HDR' WHEN uhd<>0 THEN '4K' WHEN hdr<>0 THEN 'HDR' ELSE 'HD/SD' END`, &out.Qualities, "2 DESC", nil}, {`CASE WHEN remote<>0 THEN 'away' ELSE 'home' END`, &out.Places, "2 DESC", nil}, {`CASE WHEN channel_id<>'' THEN 'live' WHEN rating_key/1000000000000000=1 THEN 'movie' WHEN rating_key/1000000000000000=4 THEN 'episode' ELSE 'unknown' END`, &out.Kinds, "2 DESC", nil}, {`platform`, &out.Platforms, "2 DESC", nil}, {`username || ' (' || user_id || ')'`, &out.Users, "2 DESC", nil}}
+	}{{fmt.Sprintf(`(started+%d)/86400`, shift), &out.Daily, "1", day}, {fmt.Sprintf(`((started+%d)/3600)%%24`, shift), &out.Hourly, "1", hour}, {`CASE WHEN decision='directplay' THEN 'direct-play' WHEN decision='copy' AND (audio_copy=1 OR audio_copy IS NULL) THEN 'direct-stream' WHEN decision='copy' AND audio_copy=0 THEN 'audio-transcode' WHEN decision='transcode' THEN 'transcode' ELSE 'unknown' END`, &out.Decisions, "2 DESC, 1", nil}, {`CASE WHEN origin='' THEN 'Other' ELSE origin END`, &out.Origins, "2 DESC, 1", nil}, {`CASE WHEN uhd<>0 AND hdr<>0 THEN '4K HDR' WHEN uhd<>0 THEN '4K' WHEN hdr<>0 THEN 'HDR' ELSE 'HD/SD' END`, &out.Qualities, "2 DESC, 1", nil}, {`CASE WHEN remote<>0 THEN 'away' ELSE 'home' END`, &out.Places, "2 DESC, 1", nil}, {`CASE WHEN channel_id<>'' THEN 'live' WHEN rating_key/1000000000000000=1 THEN 'movie' WHEN rating_key/1000000000000000=4 THEN 'episode' ELSE 'unknown' END`, &out.Kinds, "2 DESC, 1", nil}, {`platform`, &out.Platforms, "2 DESC, 1", nil}}
 	for _, g := range groups {
 		*g.dst = []Bucket{}
 		limit := " LIMIT 366"
@@ -1075,13 +1074,14 @@ func (s *Service) Summary(ctx context.Context, since, until time.Time, user int6
 		}
 	}
 	out.Platforms = mergePlatformBuckets(out.Platforms)
-	if err := s.keyBuckets(ctx, &out, where, args); err != nil {
+	out.Users, err = s.viewerBuckets(ctx, where, args)
+	if err != nil {
 		return out, err
 	}
 	if err := s.dailyKinds(ctx, &out, where, args, shift, day); err != nil {
 		return out, err
 	}
-	if err := s.catalogSummary(ctx, &out, args); err != nil {
+	if err := s.catalogSummary(ctx, &out, []any{since.Unix(), until.Unix(), user, user}); err != nil {
 		return out, err
 	}
 	if err := s.activitySummary(ctx, &out, where, args, shift); err != nil {
@@ -1122,48 +1122,6 @@ type DailyKind struct {
 	MovieMS   int64  `json:"movieMs"`
 	EpisodeMS int64  `json:"episodeMs"`
 	LiveMS    int64  `json:"liveMs"`
-}
-
-// keyBuckets populates Top titles (grouping Live TV rows by channel with their
-// channel id, and VOD rows by title with their rating key) and splits viewer
-// buckets into plain name and user id.
-func (s *Service) keyBuckets(ctx context.Context, out *Summary, where string, args []any) error {
-	out.Titles = []Bucket{}
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT CASE WHEN channel_id<>'' THEN COALESCE(NULLIF(channel_name,''),title) ELSE title END,`+
-			`channel_id,CAST(MAX(CASE WHEN channel_id='' THEN rating_key ELSE 0 END) AS BIGINT),`+
-			`COUNT(*),CAST(COALESCE(SUM(watched_ms),0) AS BIGINT),CAST(COALESCE(SUM(bytes),0) AS BIGINT)`+
-			where+` GROUP BY channel_id,CASE WHEN channel_id<>'' THEN COALESCE(NULLIF(channel_name,''),title) ELSE title END ORDER BY 4 DESC,5 DESC,1 ASC LIMIT 366`, args...)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var b Bucket
-		var key int64
-		if err = rows.Scan(&b.Label, &b.ChannelID, &key, &b.Plays, &b.WatchedMS, &b.Bytes); err != nil {
-			rows.Close()
-			return err
-		}
-		if b.ChannelID == "" && key > 0 {
-			b.Key = strconv.FormatInt(key, 10)
-		}
-		out.Titles = append(out.Titles, b)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	// Viewer buckets are labelled "name (id)" so that two viewers sharing a
-	// name stay apart; split that into the name and the id.
-	for i := range out.Users {
-		l := out.Users[i].Label
-		if open := strings.LastIndex(l, " ("); open >= 0 && strings.HasSuffix(l, ")") {
-			out.Users[i].Key = l[open+2 : len(l)-1]
-			out.Users[i].Label = l[:open]
-		}
-	}
-	return nil
 }
 
 // dailyKinds splits each day's watch time into movies, episodes and Live TV, on

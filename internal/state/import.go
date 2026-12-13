@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/store"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -60,12 +59,8 @@ func (s *State) ImportTransaction(ctx context.Context, prepare func(*sql.Tx) (Im
 }
 
 func (s *State) importTx(ctx context.Context, tx *sql.Tx, b ImportBatch) ([]Event, error) {
-	now := s.now().UnixNano()
+	now := s.now().UTC()
 	var events []Event
-	// Track source timestamps within the batch, not the wall-clock
-	// updated_at written by this import. Older rows still add history, but
-	// must not replace the progress or rating from a newer imported row.
-	latest := map[[2]int64]int64{}
 	addHistory := func(r ImportRecord) error {
 		at := int64(0)
 		if !r.ViewedAt.IsZero() {
@@ -88,51 +83,66 @@ func (s *State) importTx(ctx context.Context, tx *sql.Tx, b ImportBatch) ([]Even
 		if !r.Key.Valid() || r.UserID <= 0 || r.Views < 0 || r.Offset < 0 || r.Duration < 0 || r.Rating < 0 || r.Rating > 10 {
 			return nil, errors.New("invalid imported watch state")
 		}
-		var oldRating float64
-		if err := tx.QueryRowContext(ctx, `SELECT user_rating FROM state_watch WHERE user_id=? AND rating_key=?`, r.UserID, r.Key).Scan(&oldRating); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if !r.RatingsOnly && r.Views > 0 {
+			if err := addHistory(r); err != nil {
+				return nil, err
+			}
+		}
+		cur, err := loadTx(ctx, tx, r.UserID, r.Key)
+		if err != nil {
 			return nil, err
 		}
-		if r.RatingsOnly {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,user_rating,updated_at,rating_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id,rating_key) DO UPDATE SET user_rating=excluded.user_rating,updated_at=excluded.updated_at,rating_at=CASE WHEN excluded.rating_at>state_watch.rating_at THEN excluded.rating_at ELSE state_watch.rating_at END,version=state_watch.version+1`, r.UserID, r.Key, r.Rating, now, now); err != nil {
-				return nil, err
+		before := cur
+		watchChanged := false
+		if !r.RatingsOnly {
+			// Imports without a source time can still restore state. A dated
+			// snapshot can enrich a row with an equal source time.
+			watchAt := cur.watchAt
+			if watchAt.IsZero() {
+				watchAt = cur.ws.LastViewedAt // includes rows restored from history alone
 			}
-		} else {
-			if r.Views > 0 {
-				if err := addHistory(r); err != nil {
-					return nil, err
-				}
-			}
-			ident := [2]int64{r.UserID, int64(r.Key)}
-			old, seen := latest[ident]
-			if !seen {
-				if err := tx.QueryRowContext(ctx, `SELECT updated_at FROM state_watch WHERE user_id=? AND rating_key=?`, r.UserID, r.Key).Scan(&old); err != nil && !errors.Is(err, sql.ErrNoRows) {
-					return nil, err
-				}
-				latest[ident] = old
-			}
-			viewed := int64(0)
-			if !r.ViewedAt.IsZero() {
-				viewed = r.ViewedAt.UnixNano()
-			}
-			if old > viewed && old > 0 && viewed > 0 {
+			local := s.remoteWatchClock(r.UserID, r.Key, watchAt)
+			if !r.ViewedAt.IsZero() && !local.Equal(r.ViewedAt) && remoteOlder(local, r.ViewedAt) {
 				continue
 			}
-			watchAt := viewed
-			if watchAt == 0 {
-				watchAt = now
+			cur.ws.ViewOffset = r.Offset
+			cur.mergeDuration(r.Duration)
+			cur.ws.ViewCount = max(cur.ws.ViewCount, r.Views)
+			cur.counted = r.Views > 0 && r.Offset == 0
+			if r.ViewedAt.After(cur.ws.LastViewedAt) && r.ViewedAt.UnixNano() > 0 {
+				cur.ws.LastViewedAt = r.ViewedAt.UTC()
 			}
-			ratingAt := int64(0)
-			if r.Rating > 0 {
-				ratingAt = now
+			at := r.ViewedAt.UTC()
+			if at.IsZero() {
+				at = now
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_offset_ns,duration_ns,view_count,counted,last_viewed_at,user_rating,updated_at,watch_at,rating_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,rating_key) DO UPDATE SET view_offset_ns=excluded.view_offset_ns,duration_ns=excluded.duration_ns,counted=excluded.counted,view_count=CASE WHEN excluded.view_count>state_watch.view_count THEN excluded.view_count ELSE state_watch.view_count END,last_viewed_at=CASE WHEN excluded.last_viewed_at>state_watch.last_viewed_at THEN excluded.last_viewed_at ELSE state_watch.last_viewed_at END,user_rating=CASE WHEN excluded.user_rating>0 THEN excluded.user_rating ELSE state_watch.user_rating END,updated_at=excluded.updated_at,watch_at=CASE WHEN excluded.watch_at>state_watch.watch_at THEN excluded.watch_at ELSE state_watch.watch_at END,rating_at=CASE WHEN excluded.rating_at>state_watch.rating_at THEN excluded.rating_at ELSE state_watch.rating_at END,version=state_watch.version+1`, r.UserID, r.Key, int64(r.Offset), int64(r.Duration), r.Views, store.BoolInt(r.Views > 0 && r.Offset == 0), viewed, r.Rating, now, watchAt, ratingAt); err != nil {
-				return nil, err
+			if at.After(cur.watchAt) {
+				cur.watchAt = at
 			}
-			latest[ident] = max(old, viewed)
-			events = append(events, Event{Kind: EventProgress, UserID: r.UserID, Key: r.Key, Offset: r.Offset, Duration: r.Duration, State: "stopped", At: s.now()})
+			watchChanged = cur.ws.ViewOffset != before.ws.ViewOffset ||
+				cur.ws.Duration != before.ws.Duration || cur.ws.ViewCount != before.ws.ViewCount ||
+				cur.counted != before.counted || !cur.ws.LastViewedAt.Equal(before.ws.LastViewedAt) ||
+				!cur.watchAt.Equal(before.watchAt)
 		}
-		if r.Rating != oldRating && (r.RatingsOnly || r.Rating > 0) {
-			events = append(events, Event{Kind: EventRated, UserID: r.UserID, Key: r.Key, Rating: r.Rating, At: s.now()})
+		ratingChanged := (r.RatingsOnly || r.Rating > 0) && r.Rating != before.ws.UserRating
+		if ratingChanged || r.RatingsOnly {
+			cur.ws.UserRating = r.Rating
+			if now.After(cur.ratingAt) {
+				cur.ratingAt = now
+			}
+		}
+		if !watchChanged && !ratingChanged && !r.RatingsOnly {
+			continue
+		}
+		cur.ws.UpdatedAt = now
+		if err := saveTx(ctx, tx, r.UserID, cur); err != nil {
+			return nil, err
+		}
+		if watchChanged {
+			events = append(events, Event{Kind: EventProgress, UserID: r.UserID, Key: r.Key, Offset: cur.ws.ViewOffset, Duration: cur.ws.Duration, State: "stopped", At: now})
+		}
+		if ratingChanged {
+			events = append(events, Event{Kind: EventRated, UserID: r.UserID, Key: r.Key, Rating: r.Rating, At: now})
 		}
 	}
 	type histAgg struct {
@@ -164,7 +174,7 @@ func (s *State) importTx(ctx context.Context, tx *sql.Tx, b ImportBatch) ([]Even
 	}
 	for _, ident := range histOrder {
 		agg := histByIdent[ident]
-		if _, err := tx.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_offset_ns,duration_ns,view_count,counted,last_viewed_at,user_rating,updated_at) VALUES(?,?,0,0,?,1,?,0,?) ON CONFLICT(user_id,rating_key) DO UPDATE SET counted=CASE WHEN state_watch.view_offset_ns=0 THEN 1 ELSE state_watch.counted END,view_count=CASE WHEN excluded.view_count>state_watch.view_count THEN excluded.view_count ELSE state_watch.view_count END,last_viewed_at=CASE WHEN excluded.last_viewed_at>state_watch.last_viewed_at THEN excluded.last_viewed_at ELSE state_watch.last_viewed_at END,updated_at=excluded.updated_at,version=state_watch.version+1`, agg.userID, agg.key, agg.views, agg.latest, now); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_offset_ns,duration_ns,view_count,counted,last_viewed_at,user_rating,updated_at) VALUES(?,?,0,0,?,1,?,0,?) ON CONFLICT(user_id,rating_key) DO UPDATE SET counted=CASE WHEN state_watch.view_offset_ns=0 THEN 1 ELSE state_watch.counted END,view_count=CASE WHEN excluded.view_count>state_watch.view_count THEN excluded.view_count ELSE state_watch.view_count END,last_viewed_at=CASE WHEN excluded.last_viewed_at>state_watch.last_viewed_at THEN excluded.last_viewed_at ELSE state_watch.last_viewed_at END,updated_at=excluded.updated_at,version=state_watch.version+1`, agg.userID, agg.key, agg.views, agg.latest, now.UnixNano()); err != nil {
 			return nil, err
 		}
 	}

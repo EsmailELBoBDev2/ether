@@ -266,6 +266,41 @@ func playbackInfoIntent(r *http.Request, body playbackRequest) (bool, bool, bool
 	return playback, explicitPlayback, true
 }
 
+type playbackDelivery struct {
+	position    time.Duration
+	options     frontend.DecideOptions
+	transcoding bool
+}
+
+func readPlaybackDelivery(r *http.Request, body playbackRequest) (playbackDelivery, bool) {
+	ticks := body.StartTimeTicks
+	value, present, valid := route.SingleQuery(r.URL.Query(), "StartTimeTicks")
+	if !valid {
+		return playbackDelivery{}, false
+	}
+	if present {
+		var err error
+		ticks, err = strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return playbackDelivery{}, false
+		}
+	}
+	const tick = 100 * time.Nanosecond
+	if ticks < 0 || ticks > (1<<63-1)/int64(tick) {
+		return playbackDelivery{}, false
+	}
+	return playbackDelivery{
+		position: time.Duration(ticks) * tick,
+		options: frontend.DecideOptions{
+			DirectPlay:     queryBool(r, "EnableDirectPlay", boolValue(body.EnableDirectPlay, true)),
+			DirectStream:   queryBool(r, "EnableDirectStream", boolValue(body.EnableDirectStream, true)),
+			AudioStream:    -1,
+			SubtitleStream: -1,
+		},
+		transcoding: queryBool(r, "EnableTranscoding", boolValue(body.EnableTranscoding, true)),
+	}, true
+}
+
 func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	requested := time.Now()
 	v, credential, err := i.viewer(r)
@@ -294,6 +329,12 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	r = tracePlaybackInfoBody(r, body)
+	playback, explicitPlayback, ok := playbackInfoIntent(r, body)
+	delivery, valid := readPlaybackDelivery(r, body)
+	if !ok || !valid {
+		http.Error(w, "Bad Request", http.StatusBadRequest)
+		return
+	}
 	dev := device(r)
 	if values := route.Query(r.URL.Query(), "MaxStreamingBitrate"); len(values) == 1 {
 		n, e := strconv.Atoi(values[0])
@@ -314,7 +355,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if frontend.IsCatchUpGUID(wireID) {
-		i.catchUpPlaybackInfo(w, r, v, credential, wireID, body, capability.Client)
+		i.catchUpPlaybackInfo(w, r, v, credential, wireID, body.PlaySessionId, capability.Client, delivery, playback)
 		return
 	}
 	adaptiveHLS := queryBool(r, "EnableAdaptiveBitrateStreaming", false)
@@ -397,11 +438,6 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	playback, explicitPlayback, ok := playbackInfoIntent(r, body)
-	if !ok {
-		http.Error(w, "Bad Request", http.StatusBadRequest)
-		return
-	}
 	if channel != "" && queryBool(r, "AutoOpenLiveStream", boolValue(body.AutoOpenLiveStream, false)) {
 		playback = true
 	}
@@ -416,7 +452,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		// Background writes (a viewer's saved library list) wait for this.
 		defer i.plays.begin()()
 	}
-	opts := frontend.DecideOptions{DirectPlay: queryBool(r, "EnableDirectPlay", boolValue(body.EnableDirectPlay, true)), DirectStream: queryBool(r, "EnableDirectStream", boolValue(body.EnableDirectStream, true)), AudioStream: -1, SubtitleStream: -1}
+	opts := delivery.options
 	if body.AudioStreamIndex != nil && *body.AudioStreamIndex >= 0 {
 		opts.AudioStream = *body.AudioStreamIndex
 	}
@@ -450,23 +486,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if values := route.Query(r.URL.Query(), "StartTimeTicks"); len(values) > 1 {
-		http.Error(w, "Bad Request", 400)
-		return
-	} else if len(values) == 1 {
-		n, e := strconv.ParseInt(values[0], 10, 64)
-		if e != nil {
-			http.Error(w, "Bad Request", 400)
-			return
-		}
-		body.StartTimeTicks = n
-	}
-	if body.StartTimeTicks < 0 || body.StartTimeTicks > (1<<63-1)/100 {
-		http.Error(w, "Bad Request", 400)
-		return
-	}
-	allowed := queryBool(r, "EnableTranscoding", boolValue(body.EnableTranscoding, true))
-	intent := frontend.PlayIntent{Estimate: !playback, Options: opts, Position: time.Duration(body.StartTimeTicks) * 100 * time.Nanosecond, AllowTranscoding: &allowed, AudioSet: audioSet, SubtitleSet: subtitleSet}
+	intent := frontend.PlayIntent{Estimate: !playback, Options: opts, Position: delivery.position, AllowTranscoding: &delivery.transcoding, AudioSet: audioSet, SubtitleSet: subtitleSet}
 	product := strings.TrimSpace(dev.Client)
 	intent.PlaybackInfoPlay = playback && explicitPlayback && channel == "" && i.protocol == "jellyfin" &&
 		frontend.InfuseJellyfin(product) && !strings.EqualFold(product, "Infuse-Download")
@@ -640,7 +660,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		i.playbackInfoFailure(w, r, v, "plan", frontend.ErrNotAvailable)
 		return
 	}
-	if !allowed && plan.Decision.Kind == "transcode" {
+	if !delivery.transcoding && plan.Decision.Kind == "transcode" {
 		i.playbackInfoFailure(w, r, v, "transcoding disabled", frontend.ErrNotAvailable)
 		return
 	}
@@ -936,7 +956,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 						// Jellyfin opens TranscodingUrl only when SupportsTranscoding
 						// is true. Video conversion can be off while this stream copies
 						// the original video into a supported container.
-						if allowed && plan.VideoTranscodingOff && plan.Decision.VideoCopy {
+						if delivery.transcoding && plan.VideoTranscodingOff && plan.Decision.VideoCopy {
 							source["SupportsTranscoding"] = true
 						}
 						if !findroidVideo || format != frontend.StreamHTTP {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
@@ -425,11 +426,17 @@ func (s *Server) handleCatchUpPlayback(w http.ResponseWriter, r *http.Request) b
 			Extra: []model.Attr{model.A("generalDecisionCode", 1001), model.A("transcodeDecisionCode", 1001)}})
 		return true
 	}
-	off, err := strconv.ParseFloat(r.URL.Query().Get("offset"), 64)
-	duration := item.Programme.End.Sub(item.Programme.Start)
-	if r.URL.Query().Has("offset") && (err != nil || !(off >= 0 && off < duration.Seconds())) {
-		writeHTTPError(w, 400)
+	var off float64
+	if value, present, valid := route.SingleQuery(r.URL.Query(), "offset"); !valid {
+		writeHTTPError(w, http.StatusBadRequest)
 		return true
+	} else if present {
+		off, err = strconv.ParseFloat(value, 64)
+		duration := item.Programme.End.Sub(item.Programme.Start)
+		if err != nil || !(off >= 0 && off < duration.Seconds()) {
+			writeHTTPError(w, http.StatusBadRequest)
+			return true
+		}
 	}
 	session := r.URL.Query().Get("session")
 	if session == "" {

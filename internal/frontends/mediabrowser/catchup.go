@@ -10,7 +10,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
 
 const catchUpViewNumber = liveTVViewNumber + 2
@@ -160,7 +159,7 @@ func (i *instance) catchUpWatchState() (frontend.CatchUpWatchState, bool) {
 	return w, ok
 }
 
-func (i *instance) catchUpPlaybackInfo(w http.ResponseWriter, r *http.Request, viewer *frontend.Viewer, token, wireID string, body playbackRequest, caps frontend.ClientCaps) {
+func (i *instance) catchUpPlaybackInfo(w http.ResponseWriter, r *http.Request, viewer *frontend.Viewer, token, wireID, session string, caps frontend.ClientCaps, delivery playbackDelivery, playback bool) {
 	live := i.host.LiveTV
 	lib, ok := live.(frontend.CatchUpLibrary)
 	archive, playable := live.(frontend.LiveCatchUp)
@@ -183,29 +182,26 @@ func (i *instance) catchUpPlaybackInfo(w http.ResponseWriter, r *http.Request, v
 		return
 	}
 	p := item.Programme
-	startTicks := body.StartTimeTicks
-	if values := route.Query(r.URL.Query(), "StartTimeTicks"); len(values) == 1 {
-		startTicks, err = strconv.ParseInt(values[0], 10, 64)
-	}
-	if err != nil || startTicks < 0 || startTicks >= p.End.Sub(p.Start).Nanoseconds()/100 {
-		http.Error(w, "Bad Request", 400)
-		return
-	}
-	caps.Protocol = i.protocol
-	playback, _, valid := playbackInfoIntent(r, body)
-	if !valid {
+	if delivery.position >= p.End.Sub(p.Start) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
+	if !delivery.options.DirectPlay && !delivery.options.DirectStream && !delivery.transcoding {
+		err := &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{
+			{Path: "hls", Reasons: []string{"all delivery modes disabled by client"}},
+		}}
+		i.playbackInfoFailure(w, r, viewer, "plan", err)
+		return
+	}
+	caps.Protocol = i.protocol
 	if !playback {
 		jsonReply(w, map[string]any{"MediaSources": []any{catchUpMediaSource(wireID, p)}, "PlaySessionId": ""})
 		return
 	}
-	session := body.PlaySessionId
 	if session == "" {
 		session = caps.ClientID + ":" + wireID
 	}
-	info, err := frontend.OpenLibraryCatchUp(r.Context(), live, archive, viewer, req, caps, session, time.Duration(startTicks)*100)
+	info, err := frontend.OpenLibraryCatchUp(r.Context(), live, archive, viewer, req, caps, session, delivery.position)
 	if err != nil {
 		i.liveTuneError(w, r, err)
 		return

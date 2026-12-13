@@ -114,27 +114,26 @@ type ItemUnavailable struct {
 
 // KindItem is the standardised plugin item envelope (spec §3.2).
 type KindItem struct {
-	Unavailable      *ItemUnavailable           `json:"unavailable,omitempty"`
-	Ref              ItemRef                    `json:"-" ` // assigned by Ether, never sent to the plugin
-	Key              RatingKey                  `json:"-" ` // allocated PluginKey(seq), populated on store reads
-	LastViewedSortAt int64                      `json:"-"`  // viewer-specific browse sort key in Unix nanoseconds
-	AddedAt          int64                      `json:"-"`  // store insertion unix seconds, populated on store reads
-	ID               string                     `json:"id"` // externalID
-	Level            string                     `json:"level"`
-	ParentID         string                     `json:"parentId,omitempty"`
-	Index            int                        `json:"index,omitempty"` // position within parent / container leaf index
-	Title            string                     `json:"title"`
-	SortTitle        string                     `json:"sortTitle,omitempty"` // Ether derives it when empty
-	Summary          string                     `json:"summary,omitempty"`
-	Year             int                        `json:"year,omitempty"`
-	Released         int64                      `json:"released,omitempty"` // unix seconds
-	Rating           float64                    `json:"rating,omitempty"`
-	Playable         bool                       `json:"playable,omitempty"`
-	ChildCount       int                        `json:"childCount,omitempty"`
-	LeafCount        int                        `json:"leafCount,omitempty"`
-	Art              []KindArtRef               `json:"art,omitempty"`
-	Fields           map[string]json.RawMessage `json:"fields,omitempty"` // validated against the kind declaration
-	Hints            json.RawMessage            `json:"hints,omitempty"`  // opaque; stored and echoed to the resolver verbatim
+	Unavailable *ItemUnavailable           `json:"unavailable,omitempty"`
+	Ref         ItemRef                    `json:"-" ` // assigned by Ether, never sent to the plugin
+	Key         RatingKey                  `json:"-" ` // allocated PluginKey(seq), populated on store reads
+	AddedAt     int64                      `json:"-"`  // store insertion unix seconds, populated on store reads
+	ID          string                     `json:"id"` // externalID
+	Level       string                     `json:"level"`
+	ParentID    string                     `json:"parentId,omitempty"`
+	Index       int                        `json:"index,omitempty"` // position within parent / container leaf index
+	Title       string                     `json:"title"`
+	SortTitle   string                     `json:"sortTitle,omitempty"` // Ether derives it when empty
+	Summary     string                     `json:"summary,omitempty"`
+	Year        int                        `json:"year,omitempty"`
+	Released    int64                      `json:"released,omitempty"` // unix seconds
+	Rating      float64                    `json:"rating,omitempty"`
+	Playable    bool                       `json:"playable,omitempty"`
+	ChildCount  int                        `json:"childCount,omitempty"`
+	LeafCount   int                        `json:"leafCount,omitempty"`
+	Art         []KindArtRef               `json:"art,omitempty"`
+	Fields      map[string]json.RawMessage `json:"fields,omitempty"` // validated against the kind declaration
+	Hints       json.RawMessage            `json:"hints,omitempty"`  // opaque; stored and echoed to the resolver verbatim
 	// Recording identifies the work an item is a copy of, shared by every
 	// release that carries it (for music, "isrc:<ISRC>"). Apps group the same
 	// recording across albums and compilations by it; empty when unknown.
@@ -143,6 +142,9 @@ type KindItem struct {
 	// the kind), its children. Only on a level declared members: true.
 	Members []string `json:"members,omitempty"`
 	ETag    string   `json:"etag,omitempty"`
+
+	// LastViewedSortAt is the viewer-specific browse sort key in Unix nanoseconds.
+	LastViewedSortAt int64 `json:"-"`
 }
 
 // KindItemPart describes one declared or resolved file/part of a multi-file

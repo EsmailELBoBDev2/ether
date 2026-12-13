@@ -784,14 +784,19 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		if q.SortLastViewed {
 			order = "w.last_viewed_at DESC, e.key ASC"
 			if !q.Desc {
-				order = "w.last_viewed_at ASC, e.key ASC"
+				order = "CASE WHEN w.last_viewed_at>0 THEN 0 ELSE 1 END, w.last_viewed_at ASC, e.key ASC"
 			}
 		}
 		args = append(append([]any{resumeViewer}, args...), limit, offset)
+		cols := prefixedCols("e")
 		if q.SortLastViewed {
-			items, err = c.queryHistoryTitles(ctx, true, `SELECT `+prefixedCols("e")+`, w.last_viewed_at`+resumableEpisodesFrom+where+` ORDER BY `+order+` LIMIT ? OFFSET ?`, args...)
+			cols += ", w.last_viewed_at"
+		}
+		query := `SELECT ` + cols + resumableEpisodesFrom + where + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
+		if q.SortLastViewed {
+			items, err = c.queryHistoryTitles(ctx, true, query, args...)
 		} else {
-			items, err = c.queryPagedTitles(ctx, `SELECT `+prefixedCols("e")+resumableEpisodesFrom+where+` ORDER BY `+order+` LIMIT ? OFFSET ?`, args...)
+			items, err = c.queryPagedTitles(ctx, query, args...)
 		}
 	case q.Filter.Group != nil && watchedOnly(*q.Filter.Group):
 		plain := q.Filter

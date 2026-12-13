@@ -14,10 +14,11 @@ import (
 func browseTimeCompare(a, b core.Title, q frontend.ItemQuery) int {
 	var order int
 	if q.Sort.IsLastViewed() {
-		if (a.LastViewedSortAt > 0) != (b.LastViewedSortAt > 0) {
-			return cmp.Compare(b.LastViewedSortAt, a.LastViewedSortAt)
+		aTime, bTime := max(a.LastViewedSortAt, 0), max(b.LastViewedSortAt, 0)
+		if (aTime == 0) != (bTime == 0) {
+			return cmp.Compare(bTime, aTime)
 		}
-		order = cmp.Compare(a.LastViewedSortAt, b.LastViewedSortAt)
+		order = cmp.Compare(aTime, bTime)
 	} else {
 		order = a.UpdatedAt.Compare(b.UpdatedAt)
 	}
@@ -43,6 +44,7 @@ func (h browseTimeHeap) Less(i, j int) bool {
 	if order := browseTimeCompare(a.items[0], b.items[0], h.query); order != 0 {
 		return order < 0
 	}
+	// Break equal timestamps by library ID, then preserve that library’s row order.
 	return a.source < b.source
 }
 func (h browseTimeHeap) Swap(i, j int) { h.prefixes[i], h.prefixes[j] = h.prefixes[j], h.prefixes[i] }

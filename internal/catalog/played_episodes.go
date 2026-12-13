@@ -23,13 +23,13 @@ func (c *Catalog) PlayedEpisodesByLastViewed(ctx context.Context, show core.Filt
 	if err != nil {
 		return nil, err
 	}
-	dir := "ASC"
+	order := "CASE WHEN w.last_viewed_at>0 THEN 0 ELSE 1 END, w.last_viewed_at ASC"
 	if desc {
-		dir = "DESC"
+		order = "w.last_viewed_at DESC"
 	}
 	q := `SELECT ` + prefixedCols("e") + `, w.last_viewed_at FROM state_watch w CROSS JOIN catalog_titles e JOIN catalog_titles t ON t.key=e.show_key
 		WHERE w.user_id=? AND w.view_count>0 AND e.key=w.rating_key AND ` + where + `
-		ORDER BY w.last_viewed_at ` + dir + `, e.key ASC LIMIT ? OFFSET ?`
+		ORDER BY ` + order + `, e.key ASC LIMIT ? OFFSET ?`
 	a := append([]any{userID}, args...)
 	a = append(a, limit, max(offset, 0))
 	return c.queryHistoryTitles(ctx, true, q, a...)

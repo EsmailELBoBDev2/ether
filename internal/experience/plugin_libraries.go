@@ -1384,7 +1384,7 @@ func (s *Service) pluginLibraryItems(ctx context.Context, v *core.User, lib core
 }
 
 func (s *Service) sortTitlesByLastViewed(ctx context.Context, v *core.User, items []core.Title, desc bool) {
-	if len(items) < 2 || v == nil || s.d.State == nil {
+	if len(items) == 0 || v == nil || s.d.State == nil {
 		return
 	}
 	keys := make([]core.RatingKey, len(items))
@@ -1395,20 +1395,12 @@ func (s *Service) sortTitlesByLastViewed(ctx context.Context, v *core.User, item
 	if err != nil {
 		return
 	}
-	sort.SliceStable(items, func(i, j int) bool {
-		ti := states[items[i].Key].LastViewedAt
-		tj := states[items[j].Key].LastViewedAt
-		if ti.IsZero() != tj.IsZero() {
-			return !ti.IsZero()
+	for i := range items {
+		if t := states[items[i].Key].LastViewedAt; !t.IsZero() {
+			items[i].LastViewedSortAt = t.UnixNano()
 		}
-		if !ti.IsZero() && !ti.Equal(tj) {
-			if desc {
-				return ti.After(tj)
-			}
-			return ti.Before(tj)
-		}
-		return false
-	})
+	}
+	sortBrowseTimes(items, frontend.ItemQuery{Sort: core.SortLastViewed, Desc: desc})
 }
 
 // pluginSearchWindow is how many ranked search hits a library search pages

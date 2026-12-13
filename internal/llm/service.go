@@ -53,14 +53,14 @@ type cacheEntry struct {
 	hubs     []core.Hub
 	titles   []core.Title
 	sig      string    // input signature the value was computed from
-	at       time.Time // last successful compute; zero = never
+	at       time.Time // last complete compute; zero = never
 	failedAt time.Time
 	retryAt  time.Time
 	failures int
 	err      error
 }
 
-func (e *cacheEntry) has() bool { return !e.at.IsZero() }
+func (e *cacheEntry) has() bool { return !e.at.IsZero() || len(e.hubs) > 0 || len(e.titles) > 0 }
 
 func (e *cacheEntry) touched() time.Time {
 	if e.failedAt.After(e.at) {
@@ -218,12 +218,16 @@ func matchRef(ref TitleRef, results []core.Title) int {
 
 // resolve turns model refs into catalogue titles via Search. Duplicates,
 // excluded keys and unresolvable refs drop out.
-func (s *Service) resolve(ctx context.Context, refs []TitleRef, exclude map[core.RatingKey]bool, limit int) []core.Title {
+func (s *Service) resolve(ctx context.Context, refs []TitleRef, exclude map[core.RatingKey]bool, limit int) ([]core.Title, bool) {
+	complete := true
 	var out []core.Title
 	seen := map[core.RatingKey]bool{}
 	for _, ref := range refs {
-		if len(out) >= limit || ctx.Err() != nil {
+		if len(out) >= limit {
 			break
+		}
+		if ctx.Err() != nil {
+			return out, false
 		}
 		var types []core.MediaType
 		switch strings.ToLower(strings.TrimSpace(ref.Type)) {
@@ -233,7 +237,8 @@ func (s *Service) resolve(ctx context.Context, refs []TitleRef, exclude map[core
 			types = []core.MediaType{core.TypeShow}
 		}
 		results, err := s.catalog.Search(ctx, ref.Title, types, 5)
-		if err != nil || len(results) == 0 {
+		if err != nil {
+			complete = false
 			continue
 		}
 		i := matchRef(ref, results)
@@ -247,8 +252,10 @@ func (s *Service) resolve(ctx context.Context, refs []TitleRef, exclude map[core
 		seen[t.Key] = true
 		out = append(out, t)
 	}
-	return out
+	return out, complete
 }
+
+var errCatalogueLookup = errors.New("Could not look up recommendations.")
 
 // needsRefresh reports whether e (may be nil) should be recomputed for sig.
 func (s *Service) needsRefresh(e *cacheEntry, sig string, now time.Time) bool {
@@ -259,7 +266,7 @@ func (s *Service) needsRefresh(e *cacheEntry, sig string, now time.Time) bool {
 		return false
 	}
 	switch {
-	case !e.has():
+	case e.at.IsZero():
 		return true
 	case now.Sub(e.at) >= s.ttl:
 		return true
@@ -294,6 +301,10 @@ func (s *Service) refreshLocked(key, sig string, compute func(context.Context) (
 			e = &cacheEntry{}
 		}
 		if err != nil {
+			// Partial results can fill a cold cache and use failure backoff.
+			if e.at.IsZero() && (len(hubs) > 0 || len(titles) > 0) {
+				e.hubs, e.titles = hubs, titles
+			}
 			e.failures++
 			delay := 45 * time.Second << min(e.failures-1, 3)
 			e.failedAt, e.err, e.retryAt = now, err, now.Add(min(delay, s.backoff))
@@ -375,7 +386,10 @@ func (s *Service) MoreLikeThis(ctx context.Context, title *core.Title, limit int
 			exclude[t.ShowKey] = true
 		}
 		refs := ParseTitles(content)
-		titles := s.resolve(ctx, refs, exclude, ask)
+		titles, complete := s.resolve(ctx, refs, exclude, ask)
+		if !complete {
+			return nil, titles, errCatalogueLookup
+		}
 		if len(titles) == 0 {
 			return nil, nil, s.noResolvedTitles("more like this", content, err, len(ParseRows(content)), len(refs))
 		}
@@ -490,7 +504,7 @@ func (s *Service) computeRows(ctx context.Context, user core.User, seeds, dislik
 		return nil, err
 	}
 	parsed := parseRows(content, err == nil)
-	hubs := s.resolveThemedRows(ctx, parsed, exclude, limit)
+	hubs, complete := s.resolveThemedRows(ctx, parsed, exclude, limit)
 	if len(hubs) == 0 && errors.Is(err, errTruncated) && replyCtx.Err() == nil {
 		// A second attempt shares the original deadline. The prompt and parser
 		// still expect JSON, even without a provider-enforced format.
@@ -499,8 +513,12 @@ func (s *Service) computeRows(ctx context.Context, user core.User, seeds, dislik
 		if retryErr == nil || errors.Is(retryErr, errTruncated) {
 			content, err, budget = retryContent, retryErr, retryBudget
 			parsed = parseRows(content, err == nil)
-			hubs = s.resolveThemedRows(ctx, parsed, exclude, limit)
+			hubs, complete = s.resolveThemedRows(ctx, parsed, exclude, limit)
 		}
+	}
+	if !complete {
+		s.client.health.finish(generation, err)
+		return hubs, errCatalogueLookup
 	}
 	if len(hubs) > 0 {
 		s.client.health.finish(generation, nil)
@@ -519,11 +537,13 @@ func (s *Service) computeRows(ctx context.Context, user core.User, seeds, dislik
 	return nil, s.noResolvedTitles("themed rows", content, nil, len(parsed), nrefs)
 }
 
-func (s *Service) resolveThemedRows(ctx context.Context, rows []ThemedRow, exclude map[core.RatingKey]bool, limit int) []core.Hub {
+func (s *Service) resolveThemedRows(ctx context.Context, rows []ThemedRow, exclude map[core.RatingKey]bool, limit int) ([]core.Hub, bool) {
 	var hubs []core.Hub
+	complete := true
 	ids := map[string]int{}
 	for _, row := range rows {
-		items := s.resolve(ctx, row.Titles, exclude, limit)
+		items, rowComplete := s.resolve(ctx, row.Titles, exclude, limit)
+		complete = complete && rowComplete
 		if len(items) == 0 {
 			continue
 		}
@@ -540,7 +560,7 @@ func (s *Service) resolveThemedRows(ctx context.Context, rows []ThemedRow, exclu
 			ID: id, Title: title, Context: "hub.home.llm", Style: "shelf", Promoted: true, Items: items,
 		})
 	}
-	return hubs
+	return hubs, complete
 }
 
 func (s *Service) noResolvedTitles(feature, content string, replyErr error, rows, refs int) error {

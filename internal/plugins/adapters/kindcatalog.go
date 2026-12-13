@@ -4216,7 +4216,11 @@ func (c *KindCatalog) BrowseMusicArtists(ctx context.Context, lib core.Library, 
 }
 
 func (c *KindCatalog) MusicParentItems(ctx context.Context, lib core.Library, groups []frontend.MusicParentGroup, q frontend.ItemQuery) (core.Page, bool, error) {
-	rec, bq, matched, err := c.browseQuery(ctx, lib, q, "", max(q.Limit, 1))
+	// The scopes own the traversal depth. Library browse would otherwise
+	// reject a track level on a direct album-child request.
+	shape := q
+	shape.Recursive = true
+	rec, bq, matched, err := c.browseQuery(ctx, lib, shape, "", max(q.Limit, 1))
 	if err != nil {
 		return core.Page{}, true, err
 	}
@@ -4227,7 +4231,14 @@ func (c *KindCatalog) MusicParentItems(ctx context.Context, lib core.Library, gr
 		return core.Page{TotalExact: true}, true, nil
 	}
 	if q.Level == "" && len(q.Types)+len(q.UnservedTypes) == 0 {
-		bq.Level, bq.Levels, bq.AnyLevel = "", nil, true
+		levels, ok := searchLevelsForQuery(rec.Decl, lib.Present, shape)
+		if !ok {
+			return core.Page{TotalExact: true}, true, nil
+		}
+		bq.Level, bq.Levels, bq.AnyLevel = "", levels, len(levels) == 0
+	}
+	if q.Limit < 0 {
+		bq.Limit = int(^uint(0) >> 1)
 	}
 	scopes := make([]pluginitems.MusicParentScope, 0, len(groups))
 	for _, group := range groups {

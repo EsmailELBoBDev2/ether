@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
 
@@ -71,11 +72,10 @@ func (i *instance) musicParentPage(r *http.Request, v *frontend.Viewer, q fronte
 		}
 		groups = append(groups, group)
 	}
-	if q.Sort == "" {
-		q.Sort = frontend.SortTitle
-	}
-	if sets[0].albums && (q.Sort == frontend.SortTitle && !q.Desc) {
+	if sets[0].albums && (q.Sort == "" || q.Sort == frontend.SortTitle && !q.Desc) {
 		q.Sort = frontend.SortIndex
+	} else if q.Sort == "" {
+		q.Sort = frontend.SortTitle
 	}
 	if reader, ok := i.host.Experience.(frontend.MusicParentReader); ok && len(route.Query(r.URL.Query(), "Ids")) == 0 {
 		indexedGroups := groups
@@ -206,9 +206,7 @@ func (i *instance) musicParentPage(r *http.Request, v *frontend.Viewer, q fronte
 		}
 		return frontend.Page{Items: items[max(anchor-1, 0):min(anchor+2, total)], Total: total, TotalExact: true}, nil
 	}
-	start := min(max(q.Offset, 0), total)
-	end := start + min(max(q.Limit, 0), total-start)
-	return frontend.Page{Items: items[start:end], Total: total, TotalExact: true}, nil
+	return frontend.Page{Items: paging.Slice(items, q.Offset, q.Limit), Total: total, TotalExact: true}, nil
 }
 
 func (i *instance) musicPersonID(r *http.Request, v *frontend.Viewer, view, id string) (int64, error) {

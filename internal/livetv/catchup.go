@@ -762,52 +762,112 @@ func (s *Service) ServeCatchUpTS(w http.ResponseWriter, r *http.Request, id stri
 		writeStreamError(w, core.ErrNotAvailable)
 		return
 	}
-	w.Header().Set("Content-Type", "video/mp2t")
 	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "video/mp2t")
 		return
 	}
+
+	ss.activeReads.Add(1)
+	defer ss.activeReads.Add(-1)
+	ss.mu.Lock()
+	ss.consumed = true
+	ss.last = s.clockNow()
+	ss.mu.Unlock()
+
 	playlist := httptest.NewRecorder()
 	archive.hls.ServePlaylist(playlist, r)
-	if playlist.Code != http.StatusOK {
+	body := strings.TrimSpace(playlist.Body.String())
+	if playlist.Code != http.StatusOK || !strings.HasSuffix(body, "\n#EXT-X-ENDLIST") {
 		writeStreamError(w, core.ErrNotAvailable)
 		return
 	}
-	for _, line := range strings.Split(playlist.Body.String(), "\n") {
-		if r.Context().Err() != nil {
-			return
+
+	observed := s.observeContinuousMedia(w, ss)
+	defer observed.done()
+	fail := func() {
+		if observed.status != 0 {
+			// Reset the stream so a partial body cannot look complete.
+			panic(http.ErrAbortHandler)
+		}
+		writeStreamError(w, core.ErrNotAvailable)
+	}
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
 		}
 		n, ok := transcode.ParseSegmentName(line)
-		if !ok || n < 0 {
-			continue
+		if !ok || n < 0 || r.Context().Err() != nil {
+			fail()
+			return
 		}
 		part := r.Clone(r.Context())
 		part.URL.Path = "/" + line
 		part.Header.Del("Range")
-		writer := &archiveTSWriter{ResponseWriter: w, header: make(http.Header)}
-		s.serveCatchUp(writer, part, ss, archive, &n)
-		if writer.failed || writer.err != nil {
+		output := http.ResponseWriter(observed)
+		var first *httptest.ResponseRecorder
+		if observed.status == 0 {
+			// Validate the opening segment before committing the response.
+			first = httptest.NewRecorder()
+			output = first
+		}
+		writer := &archiveTSWriter{output: output, header: make(http.Header)}
+		archive.hls.ServeSegment(writer, part, n)
+		if !writer.complete() || r.Context().Err() != nil {
+			fail()
 			return
 		}
-		_ = http.NewResponseController(w).Flush()
+		if first != nil {
+			w.Header().Set("Content-Type", "video/mp2t")
+			if n, err := observed.Write(first.Body.Bytes()); err != nil || n != first.Body.Len() {
+				fail()
+				return
+			}
+		}
+		if err := http.NewResponseController(w).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			fail()
+			return
+		}
+	}
+	if observed.bytes == 0 {
+		fail()
 	}
 }
 
 // Each segment supplies its own HTTP headers. Only the bytes belong in the
 // continuous response.
 type archiveTSWriter struct {
-	http.ResponseWriter
+	output http.ResponseWriter
 	header http.Header
+	status int
+	bytes  int64
 	failed bool
-	err    error
 }
 
-func (w *archiveTSWriter) Header() http.Header    { return w.header }
-func (w *archiveTSWriter) WriteHeader(status int) { w.failed = status >= 400 }
+func (w *archiveTSWriter) Header() http.Header { return w.header }
+func (w *archiveTSWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+}
 func (w *archiveTSWriter) Write(p []byte) (int, error) {
-	if w.failed {
+	w.WriteHeader(http.StatusOK)
+	if w.status != http.StatusOK || len(p) == 0 {
 		return len(p), nil
 	}
-	n, err := w.ResponseWriter.Write(p)
-	w.err = err
+	n, err := w.output.Write(p)
+	w.bytes += int64(n)
+	w.failed = w.failed || err != nil || n != len(p)
 	return n, err
+}
+
+func (w *archiveTSWriter) complete() bool {
+	if w.status != http.StatusOK || w.failed || w.bytes == 0 {
+		return false
+	}
+	if size := w.header.Get("Content-Length"); size != "" {
+		expected, err := strconv.ParseInt(size, 10, 64)
+		return err == nil && w.bytes == expected
+	}
+	return true
 }

@@ -255,6 +255,9 @@ export function decisionReasonLabel(reason: string): string {
         "The original file stopped working. Direct Stream lets playback continue with another copy.",
       );
     default:
-      return reason;
+      return reason.replace(
+        "tone-map speed at higher quality has not been confirmed yet",
+        t("tone-map speed at higher quality has not been confirmed yet"),
+      );
   }
 }

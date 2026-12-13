@@ -27,7 +27,7 @@ type capabilityRetry struct {
 	attempts int
 }
 
-// Hash on first demand. Build bytes distinguish differently patched FFmpeg
+// Build bytes distinguish differently patched FFmpeg
 // binaries with the same version.
 func (c *decodeProbeCache) identifyBuild() {
 	if c.db == nil {

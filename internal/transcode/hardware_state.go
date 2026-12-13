@@ -517,6 +517,7 @@ func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ff
 	if (hw.Name == AccelQSV && feat.hasEncoder("libx265")) || feat.vaapiToneMap != nil {
 		st.feat.vaapiMeasured = hw.Name == AccelVAAPI
 		st.vaapiSpeed = newVAAPISpeedCacheFor(m, st)
+		st.vaapiSpeed.loadStored(ctx, decode)
 	}
 
 	m.log.Info("ffmpeg features", "ffmpeg", ffmpeg, "version", version,

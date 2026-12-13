@@ -730,6 +730,7 @@
   "m_01fab52c7cd965": "Last sync {when}",
   "m_01fb1fa0afb11e": "Keep this token secret",
   "m_01fc1a0db354dc": "{label} value",
+  "m_01fc35f356894b": "This backup was made without On Air media files.",
   "m_01fd39694aac22": "Ether could not read this notification.",
   "m_01fd5b63526986": "This controls metadata lookups, not downloaded media files. Adding another source enables its lookups.",
   "m_01fd896f496dd9": "Instance URL",
@@ -2975,6 +2976,7 @@
   "m_07b70b357141bf": "The highest-rated action films with a broad audience.",
   "m_07b797dd55f81a": "Matched",
   "m_07b7ec72959f6b": "On your device, reproduce the problem now. Keep recording until it happens.",
+  "m_07b7fa255fb2fe": "On Air media files missing from this backup ({count}).",
   "m_07b80d86ed6696": {
     "one": "{count} release on the NAS",
     "other": "{count} releases on the NAS"

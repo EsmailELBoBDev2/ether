@@ -744,6 +744,7 @@
   "m_01fab52c7cd965": "Última sincronización {when}",
   "m_01fb1fa0afb11e": "Mantén este token en secreto",
   "m_01fc1a0db354dc": "Valor de {label}",
+  "m_01fc35f356894b": "Esta copia se creó sin archivos multimedia de On Air.",
   "m_01fd39694aac22": "Ether no pudo leer esta notificación.",
   "m_01fd5b63526986": "Esto controla las búsquedas de metadatos, no los archivos multimedia descargados. Añadir otra fuente activa sus búsquedas.",
   "m_01fd896f496dd9": "URL de la instancia",
@@ -3040,6 +3041,7 @@
   "m_07b70b357141bf": "Las películas de acción mejor valoradas y con una amplia audiencia.",
   "m_07b797dd55f81a": "Asociado",
   "m_07b7ec72959f6b": "Reproduce el problema ahora en tu dispositivo. Sigue grabando hasta que ocurra.",
+  "m_07b7fa255fb2fe": "Archivos multimedia de On Air que faltan en esta copia ({count}).",
   "m_07b80d86ed6696": {
     "many": "{count} lanzamientos en el NAS",
     "one": "{count} lanzamiento en el NAS",

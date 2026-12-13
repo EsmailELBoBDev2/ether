@@ -730,6 +730,7 @@
   "m_01fab52c7cd965": "Seneste synkronisering {when}",
   "m_01fb1fa0afb11e": "Hold dette token hemmeligt",
   "m_01fc1a0db354dc": "Værdi: {label}",
+  "m_01fc35f356894b": "Denne sikkerhedskopi blev lavet uden On Air-mediefiler.",
   "m_01fd39694aac22": "Ether kunne ikke læse denne notifikation.",
   "m_01fd5b63526986": "Dette styrer metadataopslag, ikke downloadede mediefiler. Når du tilføjer en ekstra kilde, aktiveres dens opslag.",
   "m_01fd896f496dd9": "Instans-URL",
@@ -2972,6 +2973,7 @@
   "m_07b70b357141bf": "De højest vurderede actionfilm med et bredt publikum.",
   "m_07b797dd55f81a": "Matchet",
   "m_07b7ec72959f6b": "Genskab problemet på din enhed nu. Fortsæt optagelsen, indtil det sker.",
+  "m_07b7fa255fb2fe": "On Air-mediefiler, der mangler i denne sikkerhedskopi ({count}).",
   "m_07b80d86ed6696": {
     "one": "{count} udgivelse på NAS’en",
     "other": "{count} udgivelser på NAS’en"

@@ -728,7 +728,8 @@ func (s *Service) onairMedia(ctx context.Context, dbPath, dialect string, withMe
 		}
 		if e != nil {
 			closeMedia(out)
-			return nil, fmt.Errorf("read On Air media: %w", e)
+			slog.Warn("backup: could not read On Air media", "error", e)
+			return nil, errors.New("could not read an On Air media file")
 		}
 		out = append(out, mediaFile{digest: d, f: f, size: st.Size()})
 		m.OnAirAssets = append(m.OnAirAssets, d)
@@ -755,7 +756,8 @@ func writeMedia(tw *tar.Writer, media []mediaFile, created time.Time) error {
 		}
 		h := sha256.New()
 		if _, e := io.CopyN(io.MultiWriter(tw, h), m.f, m.size); e != nil {
-			return fmt.Errorf("read On Air media: %w", e)
+			slog.Warn("backup: could not copy On Air media", "error", e)
+			return errors.New("could not copy an On Air media file")
 		}
 		if hex.EncodeToString(h.Sum(nil)) != m.digest {
 			return errors.New("an On Air media file is damaged")

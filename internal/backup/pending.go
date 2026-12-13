@@ -74,6 +74,8 @@ type Pending struct {
 	// Source names what is restored: a bundle or file name.
 	Source        string    `json:"source"`
 	BackupCreated time.Time `json:"backupCreated,omitzero"`
+	OnAirSkipped  bool      `json:"onairSkipped,omitempty"`
+	OnAirMissing  int       `json:"onairMissing,omitempty"`
 	Requested     time.Time `json:"requested"`
 	// Rollback is set once the swap has started: the folder (under
 	// rollbacks/) the current files move to.
@@ -107,6 +109,8 @@ type Report struct {
 	Kind          string    `json:"kind"`
 	Source        string    `json:"source"`
 	BackupCreated time.Time `json:"backupCreated,omitzero"`
+	OnAirSkipped  bool      `json:"onairSkipped,omitempty"`
+	OnAirMissing  int       `json:"onairMissing,omitempty"`
 	RestoredAt    time.Time `json:"restoredAt"`
 	// RolledBack is set when the backup was in place but the server could
 	// not start on it, so the original data was put back automatically.
@@ -234,7 +238,10 @@ func applyPending(dataDir string, now func() time.Time, ops fsOps) (*Report, err
 		return nil, nil
 	}
 	j := journal{dataDir: dataDir, p: p, ops: ops}
-	rep := &Report{Kind: p.Kind, Source: p.Source, BackupCreated: p.BackupCreated, RestoredAt: now().UTC()}
+	rep := &Report{
+		Kind: p.Kind, Source: p.Source, BackupCreated: p.BackupCreated, RestoredAt: now().UTC(),
+		OnAirSkipped: p.OnAirSkipped, OnAirMissing: p.OnAirMissing,
+	}
 	if p.Rollback != "" {
 		// A previous start stopped part way through the swap, or never
 		// got the restored server ready: put the originals back.
@@ -372,7 +379,7 @@ func rollbackApplied(dataDir string, now func() time.Time, reason string, ops fs
 		return nil, err
 	}
 	rep := &Report{Kind: p.Kind, Source: p.Source, BackupCreated: p.BackupCreated, RestoredAt: now().UTC(),
-		Status: "failed", RolledBack: true, Error: p.Failure}
+		Status: "failed", RolledBack: true, Error: p.Failure, OnAirSkipped: p.OnAirSkipped, OnAirMissing: p.OnAirMissing}
 	if err := j.undo(); err != nil {
 		return rep, fmt.Errorf("the restored backup could not start and the original files could not be put back; they are in %s: %w", j.rollback(), err)
 	}

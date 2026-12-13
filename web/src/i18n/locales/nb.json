@@ -730,6 +730,7 @@
   "m_01fab52c7cd965": "Sist synkronisert {when}",
   "m_01fb1fa0afb11e": "Hold dette tokenet hemmelig",
   "m_01fc1a0db354dc": "Verdi for {label}",
+  "m_01fc35f356894b": "Denne sikkerhetskopien ble laget uten On Air-mediefiler.",
   "m_01fd39694aac22": "Ether kunne ikke lese dette varselet.",
   "m_01fd5b63526986": "Dette styrer metadataoppslag, ikke nedlastede mediefiler. Når du legger til en ny kilde, aktiveres oppslagene fra den.",
   "m_01fd896f496dd9": "Forekomst-URL",
@@ -2972,6 +2973,7 @@
   "m_07b70b357141bf": "De høyest rangerte actionfilmene med et bredt publikum.",
   "m_07b797dd55f81a": "Koblet",
   "m_07b7ec72959f6b": "Gjenskap problemet på enheten din nå. Fortsett opptaket til det skjer.",
+  "m_07b7fa255fb2fe": "On Air-mediefiler som mangler i denne sikkerhetskopien ({count}).",
   "m_07b80d86ed6696": {
     "one": "{count} utgivelse på NASet",
     "other": "{count} utgivelser på NASet"

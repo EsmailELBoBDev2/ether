@@ -76,7 +76,11 @@ func TestUnprovenVAAPI4KToneMapStartsAt720p(t *testing.T) {
 			if !d.ToneMap || d.MaxHeight != tc.want {
 				t.Fatalf("got tone-map=%v at %dp, want tone-map at %dp (%s)", d.ToneMap, d.MaxHeight, tc.want, d.Reason)
 			}
-			if tc.want == 720 && (d.ReasonCode != "encoder_tonemap_capacity" || !strings.Contains(d.Reason, "server encoder capacity")) {
+			wantCode, wantReason := "encoder_tonemap_calibration_pending", "tone-map speed at higher quality has not been confirmed yet"
+			if tc.result != nil && (tc.result.cpu > 0 || tc.result.gpu > 0) {
+				wantCode, wantReason = ReasonEncoderToneMapCapacity, "server encoder capacity"
+			}
+			if tc.want == 720 && (d.ReasonCode != wantCode || !strings.Contains(d.Reason, wantReason)) {
 				t.Fatalf("server-limited tone map lacked its delivery reason: %+v", d)
 			}
 			if tc.want == 1080 && d.ReasonCode != "" {
@@ -294,7 +298,7 @@ func TestFixedVAAPIToneMapHonorsAutoCapacity(t *testing.T) {
 
 			auto := m.Decide(info, caps, core.DecideOptions{AudioStream: -1, SubtitleStream: -1})
 			outW, outH := displayOutputSize(info.Video(), auto.MaxHeight)
-			if !auto.ToneMap || auto.ReasonCode != ReasonEncoderToneMapCapacity || vaapiResolutionClass(outW, outH) != 720 {
+			if !auto.ToneMap || auto.ReasonCode != "encoder_tonemap_calibration_pending" || vaapiResolutionClass(outW, outH) != 720 {
 				t.Fatalf("unexpected Auto decision on %s: %+v", accel, auto)
 			}
 			variants, _ := VelaQualityVariants(info, auto, caps, 0, 0, 0, QualitySupport{HEVC: true, ToneMap: true})

@@ -850,7 +850,7 @@ func (m *Manager) decideFor(st *hardwareState, info core.MediaInfo, caps core.Cl
 	}
 	pol := m.policyFor(st)
 	d := Decide(info, caps, opts, pol)
-	capacityLimited := false
+	capacityLimited, calibrationPending := false, false
 	for range 3 {
 		route := d
 		if caps.StartupAVC && d.VideoCodec == "h264" {
@@ -858,17 +858,22 @@ func (m *Manager) decideFor(st *hardwareState, info core.MediaInfo, caps core.Cl
 			// Use the encoder that will actually run for the capacity check.
 			route.StartupAVC, route.H264Level = true, 1
 		}
-		capH := toneMapHeightCap(st, info, route)
+		capH, pending := toneMapHeightCap(st, info, route)
 		if capH <= 0 || (opts.ToneMapMaxHeight > 0 && opts.ToneMapMaxHeight <= capH) {
 			break
 		}
 		opts.ToneMapMaxHeight = capH
 		d = Decide(info, caps, opts, pol)
-		capacityLimited = true
+		capacityLimited = capacityLimited || !pending
+		calibrationPending = calibrationPending || pending
 	}
-	if capacityLimited && d.ToneMap {
+	switch {
+	case d.ToneMap && capacityLimited:
 		d.ReasonCode = ReasonEncoderToneMapCapacity
 		d.Reason = strings.Replace(d.Reason, clientToneMapLimitReason, "tone-map output limited by server encoder capacity", 1)
+	case d.ToneMap && calibrationPending:
+		d.ReasonCode = "encoder_tonemap_calibration_pending"
+		d.Reason = strings.Replace(d.Reason, clientToneMapLimitReason, "tone-map speed at higher quality has not been confirmed yet", 1)
 	}
 	return m.enhanceDecision(info, caps, opts, d, pol)
 }

@@ -548,25 +548,25 @@ func vaapiToneKeyForState(st *hardwareState, s runSpec) (vaapiSpeedKey, bool) {
 // below real-time admission even when idle, so Manager.Decide steps down
 // instead of returning a decision that admitVAAPITone will reject at encoder
 // start. Use the same step down for unproven 4K and 1080p outputs from 4K.
-func vaapiToneMapCapForState(st *hardwareState, info core.MediaInfo, d core.Decision) int {
+func vaapiToneMapCapForState(st *hardwareState, info core.MediaInfo, d core.Decision) (height int, pending bool) {
 	s := runSpec{Info: info, Decision: d, Accel: st.hw, Features: st.feat}
 	key, ok := vaapiToneKeyForState(st, s)
 	if !ok {
-		return 0
+		return 0, false
 	}
 	vulkanOff := st.feat.vaapiVulkan.unavailable()
 	result, measured := st.vaapiSpeed.measured(key)
 	if measured && result.realTime(vulkanOff) {
-		return 0
+		return 0, false
 	}
 	_, unavailable := st.vaapiSpeed.measuredLowerUnavailable(key, vulkanOff)
 	if !unavailable && key.encoder != "libx264" && key.input == 2160 && key.output >= 1080 {
 		// An uncalibrated VAAPI tone-map starts on the CPU. Use the
 		// cheaper rung until this output has a proven real-time route.
-		unavailable = true
+		pending = true
 	}
-	if !unavailable {
-		return 0
+	if !unavailable && !pending {
+		return 0, false
 	}
 	var targetW, targetH int
 	switch key.output {
@@ -577,19 +577,19 @@ func vaapiToneMapCapForState(st *hardwareState, info core.MediaInfo, d core.Deci
 	case 720:
 		targetW, targetH = 854, vaapiMinimumHeight
 	default:
-		return 0
+		return 0, false
 	}
 	dw, dh := displaySize(info.Video())
 	if dw > targetW && dh > 0 {
-		return min(targetH, even(dh*targetW/dw))
+		return min(targetH, even(dh*targetW/dw)), pending
 	}
-	return targetH
+	return targetH, pending
 }
 
-func toneMapHeightCap(st *hardwareState, info core.MediaInfo, d core.Decision) int {
-	capH := vaapiToneMapCapForState(st, info, d)
+func toneMapHeightCap(st *hardwareState, info core.MediaInfo, d core.Decision) (height int, pending bool) {
+	capH, pending := vaapiToneMapCapForState(st, info, d)
 	if capH == 0 {
-		return 0
+		return 0, false
 	}
 	for _, other := range st.alternatives {
 		spec := runSpec{Info: info, Decision: d, Accel: other.hw, Features: other.feat}
@@ -598,14 +598,16 @@ func toneMapHeightCap(st *hardwareState, info core.MediaInfo, d core.Decision) i
 		}
 		plan := planVideo(spec, info.Video())
 		if plan.err == nil && hardwareToneGraph(plan) {
-			if limit := vaapiToneMapCapForState(other, info, d); limit == 0 {
-				return 0
-			} else {
-				capH = max(capH, limit)
+			limit, otherPending := vaapiToneMapCapForState(other, info, d)
+			if limit == 0 {
+				return 0, false
+			}
+			if limit > capH || limit == capH && otherPending {
+				capH, pending = limit, otherPending
 			}
 		}
 	}
-	return capH
+	return capH, pending
 }
 
 func (r vaapiSpeedResult) realTime(vulkanOff bool) bool {
@@ -697,7 +699,7 @@ func (m *Manager) admitReplacementDecisionFor(st *hardwareState, info core.Media
 	spec := runSpec{Info: info, Decision: d, Accel: st.hw, Features: st.feat}
 	err := graphFailure(spec)
 	if err == nil {
-		if vaapiToneMapCapForState(st, info, d) > 0 {
+		if height, _ := vaapiToneMapCapForState(st, info, d); height > 0 {
 			err = &GraphError{Message: slowVAAPIToneMapMessage(), Code: ReasonEncoderToneMapCapacity}
 		} else {
 			err = m.checkVAAPIToneFor(st, spec, sessionID)
@@ -708,7 +710,7 @@ func (m *Manager) admitReplacementDecisionFor(st *hardwareState, info core.Media
 	}
 	for _, other := range st.alternatives {
 		alternate := runSpec{Info: info, Decision: d, Accel: other.hw, Features: other.feat, waitDecode: d.ToneMap}
-		if alternate.usesHW() && graphFailure(alternate) == nil && vaapiToneMapCapForState(other, info, d) == 0 &&
+		if height, _ := vaapiToneMapCapForState(other, info, d); height == 0 && alternate.usesHW() && graphFailure(alternate) == nil &&
 			m.checkVAAPIToneFor(other, alternate, sessionID) == nil {
 			return nil
 		}

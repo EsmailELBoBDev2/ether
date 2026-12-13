@@ -587,6 +587,10 @@ func (p *Partial) reset(meta PartialMeta, keepReservation bool) error {
 	return p.n.writePartialMeta(p.id, p.meta)
 }
 
+func unwrittenBytes(admitted, resident int64) int64 {
+	return max(0, admitted-resident)
+}
+
 // Reserve makes room for and reserves space up to total bytes for this partial
 // (including any holes in the file) against the namespace quota, shared cache
 // cap, and disk free-space floor. If the file or reservation already covers
@@ -616,10 +620,10 @@ func (p *Partial) Reserve(total int64) error {
 	}
 	defer unlock()
 	prevReserved := p.reserved
-	prevRem := max(prevReserved-p.fileEnd, 0)
+	prevRem := unwrittenBytes(prevReserved, p.fileEnd)
 	curFootprint := max(p.fileEnd, prevReserved)
 	delta := max(0, total-curFootprint)
-	newRem := max(0, total-p.fileEnd)
+	newRem := unwrittenBytes(total, p.fileEnd)
 
 	p.n.cache.evictMu.Lock()
 	defer p.n.cache.evictMu.Unlock()
@@ -1047,6 +1051,7 @@ func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, 
 			return CommitResult{}, err
 		}
 	}
+	stagedInfo, _ := os.Stat(dataPath)
 	p.n.mu.Lock()
 	err = p.n.publishBlobLocked(dataPath, digest, hashed)
 	p.n.mu.Unlock()
@@ -1110,7 +1115,9 @@ func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, 
 		_ = os.Remove(filepath.Join(p.n.partialsDir(), p.id+".claim"))
 	}
 	p.committed = true
-	rememberStat(stat)
+	if published, _ := os.Stat(finalPath); sameFileGeneration(stagedInfo, published) {
+		rememberStat(stat, published)
+	}
 	return CommitResult{
 		Ref:   Ref("blob:" + digest),
 		Size:  hashed,

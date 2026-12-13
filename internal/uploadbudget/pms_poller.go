@@ -263,11 +263,24 @@ func (f *pmsFlexInt) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-type pmsFlexBool bool
+type pmsFlexBool uint8
+
+const (
+	pmsBoolUnknown pmsFlexBool = iota
+	pmsBoolFalse
+	pmsBoolTrue
+)
 
 func (b *pmsFlexBool) UnmarshalJSON(raw []byte) error {
 	s := strings.ToLower(strings.Trim(strings.TrimSpace(string(raw)), `"`))
-	*b = s == "true" || s == "1"
+	switch s {
+	case "true", "1":
+		*b = pmsBoolTrue
+	case "false", "0":
+		*b = pmsBoolFalse
+	default:
+		*b = pmsBoolUnknown
+	}
 	return nil
 }
 
@@ -307,12 +320,14 @@ func decodeFirstObject[T any](raw json.RawMessage) (T, bool) {
 // from a real Plex Media Server /status/sessions JSON payload.
 func parsePMSSessionsJSON(body []byte) (remoteStreams, bandwidthKbps int, err error) {
 	var env struct {
-		MediaContainer struct {
-			Metadata []struct {
+		MediaContainer *struct {
+			Size     json.RawMessage `json:"size"`
+			Metadata []*struct {
 				Session json.RawMessage `json:"Session"`
 				Player  json.RawMessage `json:"Player"`
 				Media   []struct {
-					Bitrate pmsFlexInt `json:"bitrate"`
+					Bitrate  pmsFlexInt  `json:"bitrate"`
+					Selected pmsFlexBool `json:"selected"`
 				} `json:"Media"`
 			} `json:"Metadata"`
 		} `json:"MediaContainer"`
@@ -320,10 +335,26 @@ func parsePMSSessionsJSON(body []byte) (remoteStreams, bandwidthKbps int, err er
 	if err := json.Unmarshal(body, &env); err != nil {
 		return 0, 0, err
 	}
-	for _, md := range env.MediaContainer.Metadata {
+	container := env.MediaContainer
+	if container == nil {
+		return 0, 0, fmt.Errorf("pms status/sessions: missing session container")
+	}
+	if len(container.Size) > 0 {
+		size, err := strconv.Atoi(strings.Trim(string(container.Size), `"`))
+		if err != nil || size != len(container.Metadata) {
+			return 0, 0, fmt.Errorf("pms status/sessions: invalid session count")
+		}
+	} else if container.Metadata == nil {
+		return 0, 0, fmt.Errorf("pms status/sessions: missing session list")
+	}
+	for _, md := range container.Metadata {
+		if md == nil {
+			return 0, 0, fmt.Errorf("pms status/sessions: missing session entry")
+		}
 		sess, hasSess := decodeFirstObject[pmsSessionObj](md.Session)
 		player, hasPlayer := decodeFirstObject[pmsPlayerObj](md.Player)
-		if hasPlayer && strings.EqualFold(strings.TrimSpace(player.State), "stopped") {
+		switch strings.ToLower(strings.TrimSpace(player.State)) {
+		case "stopped", "paused":
 			continue
 		}
 		loc := strings.ToLower(strings.TrimSpace(sess.Location))
@@ -335,7 +366,7 @@ func parsePMSSessionsJSON(body []byte) (remoteStreams, bandwidthKbps int, err er
 			isRemote = false
 		default:
 			if hasPlayer {
-				isRemote = !bool(player.Local)
+				isRemote = player.Local == pmsBoolFalse
 			}
 		}
 		if !isRemote {
@@ -345,8 +376,15 @@ func parsePMSSessionsJSON(body []byte) (remoteStreams, bandwidthKbps int, err er
 		if hasSess && int(sess.Bandwidth) > 0 {
 			bw = int(sess.Bandwidth)
 		}
-		if bw == 0 && len(md.Media) > 0 && int(md.Media[0].Bitrate) > 0 {
-			bw = int(md.Media[0].Bitrate)
+		if bw == 0 && len(md.Media) > 0 {
+			// Keep the first version as a fallback when PMS omits selection.
+			bw = max(0, int(md.Media[0].Bitrate))
+			for _, media := range md.Media {
+				if media.Selected == pmsBoolTrue {
+					bw = max(0, int(media.Bitrate))
+					break
+				}
+			}
 		}
 		remoteStreams++
 		bandwidthKbps += bw

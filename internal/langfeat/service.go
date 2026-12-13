@@ -257,7 +257,7 @@ func (s *Service) transcribeTrack(ctx context.Context, user *core.User, title *c
 			return core.StreamInfo{}, errors.New("play the title, then ask for subtitles")
 		}
 		if request.Revision != "" && request.Revision != revision {
-			return core.StreamInfo{}, errors.New("the audio changed, search for subtitles again")
+			return core.StreamInfo{}, core.ErrNotAvailable
 		}
 		request.Revision, extract = revision, read
 	} else if s.o.Audio != nil {

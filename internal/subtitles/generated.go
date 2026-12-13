@@ -190,10 +190,6 @@ func (s *Service) EffectiveSourceText(url, source string) string {
 	if !ok || len(id) != 20 || strings.Trim(id, "0123456789abcdef") != "" {
 		return ""
 	}
-	return s.readEffectiveSourceText(id, source)
-}
-
-func (s *Service) readEffectiveSourceText(id, source string) string {
 	const max = 2 << 20
 	path := filepath.Join(s.dir, id+".srt")
 	st, err := os.Stat(path)

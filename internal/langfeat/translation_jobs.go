@@ -17,7 +17,7 @@ import (
 )
 
 // TranslatedSubtitleLabel identifies tracks produced by the configured model.
-const TranslatedSubtitleLabel = "Translated (AI)"
+const TranslatedSubtitleLabel = subtitles.TranslatedSubtitleLabel
 const maxTranslationJobs = 16
 
 type translationJobs struct {
@@ -177,7 +177,7 @@ func (s *Service) bindTranslation(ctx context.Context, user *core.User, title *c
 	}
 	origin := release
 	if in.Binding != nil {
-		origin = fmt.Sprintf("%s/%s/%x", in.Binding.Index, in.Binding.ID, in.Binding.Digest)
+		origin = fmt.Sprintf("%s/%s/%s/%x", release, in.Binding.Index, in.Binding.ID, in.Binding.Digest)
 	}
 	var err error
 	in.Request, err = in.Request.withTextRevision(origin, in.Source, in.Text)

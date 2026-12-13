@@ -66,7 +66,12 @@ func (a *App) languageAudioSource(user *core.User, title *core.Title, clientID s
 	if input == "" {
 		return "", nil
 	}
-	revision := core.SourceRevision(sess)
+	sourceRevision := core.SourceRevision(sess)
+	current, ok := a.playback.Session(sess.ID)
+	if !ok || core.SourceRevision(current) != sourceRevision || a.playback.InputURL(sess.ID) != input {
+		return "", nil
+	}
+	revision := sourceRevision
 	if revision == "" {
 		// The input URL identifies the playback generation even when the
 		// upstream source does not expose a stable revision.
@@ -74,19 +79,23 @@ func (a *App) languageAudioSource(user *core.User, title *core.Title, clientID s
 	}
 	return revision, func(ctx context.Context) (string, func(), error) {
 		current, ok := a.playback.Session(sess.ID)
-		if !ok || core.SourceRevision(current) != core.SourceRevision(sess) || a.playback.InputURL(sess.ID) != input {
-			return "", nil, errors.New("the audio changed, search for subtitles again")
+		if !ok || core.SourceRevision(current) != sourceRevision || a.playback.InputURL(sess.ID) != input {
+			return "", nil, core.ErrNotAvailable
 		}
 		path, cleanup, err := speech.ExtractWAV(ctx, a.transcoder.FFmpegPath(), input)
 		if err != nil {
-			return "", nil, errors.New("could not read the audio")
+			return "", nil, core.ErrNotAvailable
 		}
 		return path, cleanup, nil
 	}
 }
 
 func (a *App) languageSourceRelease(user *core.User, title *core.Title, clientID string) string {
-	return a.playSession(user, title, clientID).SourceReleaseID()
+	sess := a.playSession(user, title, clientID)
+	if sess != nil && sess.Source != nil {
+		return sess.Source.ReleaseID()
+	}
+	return sess.SourceReleaseID()
 }
 
 func (a *App) languageSourceText(ctx context.Context, user *core.User, title *core.Title, except, clientID string) (string, string, error) {

@@ -49,6 +49,9 @@ func FromLink(page core.KindImportResponse) Source {
 	}
 	s.Total = max(s.Total, page.Total)
 	s.Truncated = s.Truncated || page.Truncated || s.Total > len(s.Tracks)
+	if page.Truncated && page.Total <= 0 && s.Total == len(s.Tracks) {
+		s.Total = 0
+	}
 	return s
 }
 
@@ -134,11 +137,10 @@ func splitExtinf(info string) (string, string) {
 
 // splitArtistTitle reads "Artist - Title".
 func splitArtistTitle(s string) core.ImportTrack {
-	s = strings.TrimSpace(s)
 	if artist, title, ok := strings.Cut(s, " - "); ok && strings.TrimSpace(artist) != "" {
 		return core.ImportTrack{Artist: strings.TrimSpace(artist), Title: strings.TrimSpace(title)}
 	}
-	return core.ImportTrack{Title: s}
+	return core.ImportTrack{Title: strings.TrimSpace(s)}
 }
 
 // trackNumber is a leading "03 - " or "03. " on a file name.

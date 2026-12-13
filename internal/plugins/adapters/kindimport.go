@@ -98,6 +98,10 @@ func (c *KindCatalog) IdentifyTracks(ctx context.Context, lib core.Library, trac
 				im.Candidates = append(im.Candidates, k)
 			}
 		}
+		// An unresolved item reference is different from an explicit miss.
+		if im.Key == 0 && len(im.Candidates) == 0 && (m.ID != "" || len(m.Candidates) > 0) {
+			continue
+		}
 		if len(im.Candidates) > 8 {
 			im.Candidates = im.Candidates[:8]
 		}

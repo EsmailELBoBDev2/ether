@@ -1,1 +1,10 @@
 # Unreleased
+
+- Jellyfin and Emby episode lists no longer slow down with the size of the library: listing, sorting and filtering episodes runs as one database query, so large libraries answer in milliseconds instead of timing out (thanks lordbeavis, Refs #1426, #1427).
+- Pressing Play on a show starts at season 1 instead of the Specials, and a Play that finds no copy says "No copy was found" instead of blaming quality rules.
+- Plex episodes play on older Android TV boxes that need the audio converted (the TX1 class), and HLS switching on those boxes no longer restarts the stream.
+- 4K HDR movies with subtitles start promptly in Jellyfin and Emby apps: subtitles arrive alongside the video instead of the app waiting for the whole track. Auto also prefers a version that avoids 4K tone mapping when the server would have to do it in software.
+- HDR titles in Vela open on an HDR quality level instead of starting in SDR.
+- Vela subtitles from large Blu-ray (M2TS) files keep working far into the file.
+- Vela apps can say which picture-based subtitle formats they can show as separate windows.
+- Direct play sends its first bytes straight away instead of holding them until the next read (thanks natedoggio, Refs #1428). Indexer pacing checks now compare the same lane the pacer uses (thanks natedoggio, Refs #1429), and the shared audio-language check is used everywhere (thanks natedoggio, Refs #1415).

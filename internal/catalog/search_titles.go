@@ -561,6 +561,13 @@ func isSequelWord(w string) bool {
 		(len(w) <= 4 && strings.IndexFunc(w, func(r rune) bool { return r != 'i' && r != 'v' && r != 'x' }) < 0)
 }
 
+// sequelPrefix permits 191 to find 1917 and Rocky V to find Rocky VI,
+// without interpreting the start of an ordinary word as a Roman numeral.
+func sequelPrefix(query, word string) bool {
+	first, _ := utf8.DecodeRuneInString(query)
+	return strings.HasPrefix(word, query) && (unicode.IsDigit(first) || isSequelWord(word))
+}
+
 // searchRelaxedMax caps a relaxed match below searchConfident: it never
 // answers a search alone, so TMDB's live search is still waited for.
 const searchRelaxedMax = searchConfident - 0.02
@@ -1110,18 +1117,18 @@ func scoreName(q searchQuery, words []string, scratch *[]int) float64 {
 	case noArticle != "" && strings.HasPrefix(noArticle, q.join):
 		best = prefixScore(words[1:], len(q.join)-len(last), last, 0.84, len(q.runes))
 	}
-	// A sequel number can be typed as a numeric prefix, but spelling
-	// correction must never change or drop it. Roman numerals are literal.
+	// A sequel number can be typed as a literal prefix, but spelling
+	// correction must never change or drop it.
 	for i, word := range q.words {
 		if !isSequelWord(word) {
 			continue
 		}
-		numeric := strings.IndexFunc(word, func(r rune) bool { return !unicode.IsDigit(r) }) < 0
-		if !numeric && len(q.words) == 1 {
+		first, _ := utf8.DecodeRuneInString(word)
+		if len(q.words) == 1 && !unicode.IsDigit(first) {
 			continue
 		}
 		if !slices.ContainsFunc(words, func(nameWord string) bool {
-			return word == nameWord || (numeric && i == len(q.words)-1 && strings.HasPrefix(nameWord, word))
+			return word == nameWord || (i == len(q.words)-1 && sequelPrefix(word, nameWord))
 		}) {
 			return 0
 		}
@@ -1223,7 +1230,7 @@ func scoreWords(q searchQuery, words []string, scratch *[]int) float64 {
 			switch {
 			case x == w:
 				c = 0
-			case strings.HasPrefix(x, w) && (!isSequelWord(w) || len(qw) == 1 || (last && unicode.IsDigit(wr[0]))):
+			case strings.HasPrefix(x, w) && (!isSequelWord(w) || len(qw) == 1 || (last && sequelPrefix(w, x))):
 				c = 0.03
 				if last {
 					c = 0

@@ -123,16 +123,18 @@ func (p *PlexDiscover) List(ctx context.Context, parent *core.Title) ([]Extra, e
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Extra, 0, len(items))
-	for _, item := range items {
-		extraID := discoverExtraID(item)
-		if extraID == "" {
+	groups := discoverMediaByID(items)
+	out := make([]Extra, 0, len(groups))
+	// Walk the original order so unrelated extras keep their provider order.
+	for _, row := range items {
+		extraID := discoverExtraID(row)
+		ranked := groups[extraID]
+		delete(groups, extraID)
+		if len(ranked) == 0 {
 			continue
 		}
-		media, ok := pickDiscoverMedia(item.Media)
-		if !ok {
-			continue
-		}
+		media := ranked[0]
+		item := items[media.row]
 		sub, extraType := mapDiscoverSubtype(item.Subtype, int(item.ExtraType))
 		title := strings.TrimSpace(item.Title)
 		if title == "" {
@@ -212,43 +214,38 @@ func (p *PlexDiscover) resolveVariants(ctx context.Context, e Extra) ([]discover
 	if err != nil {
 		return nil, err
 	}
-	for _, item := range items {
-		if discoverExtraID(item) != extraID {
-			continue
-		}
-		ranked := rankDiscoverMedia(item.Media)
-		if len(ranked) == 0 {
-			return nil, errors.New("extras: plex discover media unavailable")
-		}
-		// Discover often copies the highest-bitrate Media.url onto every Media
-		// variant while differentiating them via Part.key. Detect shared URLs
-		// so each variant resolves its own stream.
-		urlCounts := make(map[string]int, len(ranked))
-		for _, c := range ranked {
-			if c.directURL != "" {
-				urlCounts[c.directURL]++
-			}
-		}
-		variants := make([]discoverVariant, 0, len(ranked))
-		for _, c := range ranked {
-			cand := c
-			sharedURL := cand.directURL != "" && urlCounts[cand.directURL] > 1
-			container := cand.container
-			if container == "" {
-				container = "mp4"
-			}
-			variants = append(variants, discoverVariant{
-				container: container,
-				height:    cand.height,
-				bitrate:   cand.bitrate,
-				resolve: func(rctx context.Context) (Resolved, error) {
-					return p.resolveCandidate(rctx, cand, sharedURL)
-				},
-			})
-		}
-		return variants, nil
+	ranked, found := discoverMediaByID(items)[extraID]
+	if !found {
+		return nil, errors.New("extras: plex discover item not found")
 	}
-	return nil, errors.New("extras: plex discover item not found")
+	if len(ranked) == 0 {
+		return nil, errors.New("extras: plex discover media unavailable")
+	}
+	// Discover sometimes copies the highest-bitrate Media.url onto other
+	// variants. When available, use their individual Part keys instead.
+	urlCounts := make(map[string]int, len(ranked))
+	for _, c := range ranked {
+		if c.directURL != "" {
+			urlCounts[c.directURL]++
+		}
+	}
+	variants := make([]discoverVariant, 0, len(ranked))
+	for _, cand := range ranked {
+		sharedURL := cand.directURL != "" && urlCounts[cand.directURL] > 1
+		container := cand.container
+		if container == "" {
+			container = "mp4"
+		}
+		variants = append(variants, discoverVariant{
+			container: container,
+			height:    cand.height,
+			bitrate:   cand.bitrate,
+			resolve: func(rctx context.Context) (Resolved, error) {
+				return p.resolveCandidate(rctx, cand, sharedURL)
+			},
+		})
+	}
+	return variants, nil
 }
 
 func (p *PlexDiscover) resolveCandidate(ctx context.Context, cand discoverCandidate, sharedURL bool) (Resolved, error) {
@@ -409,6 +406,7 @@ type discoverStream struct {
 }
 
 type discoverCandidate struct {
+	row        int
 	directURL  string
 	partKey    string
 	container  string
@@ -420,10 +418,26 @@ type discoverCandidate struct {
 	language   string
 }
 
-func rankDiscoverMedia(media []discoverMedia) []discoverCandidate {
-	out := make([]discoverCandidate, 0, len(media))
+// discoverMediaByID combines duplicate rows before picking a playable variant.
+func discoverMediaByID(items []discoverExtraItem) map[string][]discoverCandidate {
+	groups := make(map[string][]discoverCandidate)
+	for i, item := range items {
+		if id := discoverExtraID(item); id != "" {
+			groups[id] = appendDiscoverMedia(groups[id], item.Media, i)
+		}
+	}
+	for _, candidates := range groups {
+		sort.SliceStable(candidates, func(i, j int) bool {
+			return betterDiscoverMedia(candidates[i], candidates[j])
+		})
+	}
+	return groups
+}
+
+func appendDiscoverMedia(out []discoverCandidate, media []discoverMedia, row int) []discoverCandidate {
 	for _, m := range media {
 		cand := discoverCandidate{
+			row:        row,
 			container:  strings.ToLower(strings.TrimSpace(m.Container)),
 			videoCodec: strings.ToLower(strings.TrimSpace(m.VideoCodec)),
 			audioCodec: strings.ToLower(strings.TrimSpace(m.AudioCodec)),
@@ -471,18 +485,7 @@ func rankDiscoverMedia(media []discoverMedia) []discoverCandidate {
 		}
 		out = append(out, cand)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return betterDiscoverMedia(out[i], out[j])
-	})
 	return out
-}
-
-func pickDiscoverMedia(media []discoverMedia) (discoverCandidate, bool) {
-	ranked := rankDiscoverMedia(media)
-	if len(ranked) == 0 {
-		return discoverCandidate{}, false
-	}
-	return ranked[0], true
 }
 
 func betterDiscoverMedia(a, b discoverCandidate) bool {

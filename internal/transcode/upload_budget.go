@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"os"
+	"reflect"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -108,7 +109,8 @@ func (s *Session) AdaptiveBudgetInfo() (rungsKbps []int, currentCapKbps int, ada
 			rungs = append(rungs, r.avgKbps)
 		}
 	}
-	return rungs, s.budgetCapKbps, true
+	plan := s.trackRatePlanLocked(s.wantTrack, s.decision, s.budgetCapKbps, s.budgetRung)
+	return rungs, plan.capKbps, true
 }
 
 // BudgetStatus reports the session's active shared upload budget cap.
@@ -121,10 +123,11 @@ func (s *Session) BudgetStatus() (capKbps int, active bool, rungID string) {
 	if s.budgetCapKbps <= 0 {
 		return 0, false, ""
 	}
-	if s.budgetRung > 0 && s.budgetRung < len(s.rungs) {
-		rungID = s.rungs[s.budgetRung].id
+	plan := s.trackRatePlanLocked(s.wantTrack, s.decision, s.budgetCapKbps, s.budgetRung)
+	if plan.track > 0 {
+		rungID = s.budgetTrackIDLocked(plan.track)
 	}
-	return s.budgetCapKbps, true, rungID
+	return plan.capKbps, true, rungID
 }
 
 func (s *Session) supportsBudgetSteppingLocked() bool {
@@ -160,7 +163,9 @@ func (s *Session) SetBudgetCapKbps(capKbps int) (applied bool, rungID string) {
 	if s == nil {
 		return false, ""
 	}
-	if capKbps < 0 {
+	if capKbps > 0 {
+		capKbps = max(capKbps, core.MinUploadBudgetKbps)
+	} else {
 		capKbps = 0
 	}
 	s.mu.Lock()
@@ -190,58 +195,46 @@ func (s *Session) SetBudgetCapKbps(capKbps int) (applied bool, rungID string) {
 		return false, ""
 	}
 
-	s.budgetCapKbps = newCap
-	s.budgetRung = targetRung
-	if targetRung > 0 && targetRung < len(s.rungs) {
-		rungID = s.rungs[targetRung].id
-	} else if len(s.rungs) > 0 {
-		rungID = s.rungs[0].id
-	}
+	oldCap, oldRung := s.budgetCapKbps, s.budgetRung
+	s.budgetCapKbps, s.budgetRung = newCap, targetRung
+	next := s.trackRatePlanLocked(s.wantTrack, s.decision, newCap, targetRung)
+	rungID = s.budgetTrackIDLocked(next.track)
 
-	// Discard not-yet-served ahead segments so the updated bitrate/rung takes
-	// effect on the very next segment fetched by the player.
-	cutAfter := s.lastReq
-	if cutAfter < 0 {
-		cutAfter = 0
+	changed := func(t int) bool {
+		before := s.trackRatePlanLocked(t, s.decision, oldCap, oldRung)
+		after := s.trackRatePlanLocked(t, s.decision, newCap, targetRung)
+		// The reason describes the allowance, and can change without changing
+		// the encoder arguments or the rendition.
+		before.decision.Reason, after.decision.Reason = "", ""
+		return before.track != after.track || before.rate != after.rate ||
+			!reflect.DeepEqual(before.decision, after.decision)
 	}
-	for t := range s.done {
-		if t != 0 && t != s.wantTrack {
+	applied = changed(s.wantTrack)
+
+	cutAfter := max(0, s.lastReq)
+	for t, done := range s.done {
+		if !changed(t) {
 			continue
 		}
-		for produced := range s.done[t] {
+		applied = true
+		for produced := range done {
 			if produced > cutAfter {
-				delete(s.done[t], produced)
+				delete(done, produced)
 				_ = os.Remove(s.trackSegPath(t, produced))
 			}
 		}
 	}
-	if s.cur != nil && !s.cur.finished && !s.cur.stopped {
+	if s.cur != nil && !s.cur.finished && !s.cur.stopped && changed(s.cur.track) {
 		s.stopRunForLocked("upload budget")
 		s.resumeAt = cutAfter + 1
+		applied = true
 	}
-	return true, rungID
+	return applied, rungID
 }
 
-// applyBudgetDecisionLocked overlays the active shared upload budget cap onto
-// track t's decision while preserving container decoder invariants.
-func (s *Session) applyBudgetDecisionLocked(t int, d core.Decision) core.Decision {
-	if s.budgetCapKbps <= 0 || s.isDASH() {
-		return d
+func (s *Session) budgetTrackIDLocked(track int) string {
+	if track >= 0 && track < len(s.rungs) {
+		return s.rungs[track].id
 	}
-	stepped := s.container == ContainerMPEGTS && s.budgetRung > t && s.budgetRung < len(s.rungs)
-	if stepped {
-		d = s.rungs[s.budgetRung].decision
-	}
-	if d.EncodesVideo(s.info) && (d.BitrateKbps == 0 || s.budgetCapKbps < d.BitrateKbps) {
-		capVal := s.budgetCapKbps
-		if capVal < 300 {
-			capVal = 300
-		}
-		d.BitrateKbps = capVal
-		stepped = true
-	}
-	if stepped {
-		d.Reason = core.UploadBudgetReason(s.budgetCapKbps)
-	}
-	return d
+	return ""
 }

@@ -598,14 +598,10 @@ func (s *Session) EncoderStatus() *core.EncoderStatus {
 	if b.ReadyUntil > 0 {
 		minOffset = b.Position
 	}
-	rung, i := "", r.track
-	if s.isDASH() {
-		i = rungForDashTrack(i) // DASH track 1 is audio: rung 0
-	}
-	if i > 0 && i < len(s.rungs) {
-		rung = s.rungs[i].id
-	} else if s.budgetCapKbps > 0 && s.budgetRung > 0 && s.budgetRung < len(s.rungs) {
-		rung = s.rungs[s.budgetRung].id
+	track := s.trackRatePlanLocked(r.track, s.decision, s.budgetCapKbps, s.budgetRung).track
+	rung := ""
+	if track > 0 {
+		rung = s.budgetTrackIDLocked(track)
 	}
 	return &core.EncoderStatus{
 		Decision:           r.spec.Decision,

@@ -307,7 +307,8 @@ type runPlan struct {
 // decision, fast-start or clamp variant, or the wanted rung's), segment
 // length for ffmpeg's muxer and the segment where the mode changes.
 func (s *Session) runPlanLocked(seg int) runPlan {
-	rp := runPlan{decision: s.trackDecisionLocked(s.wantTrack), hlsDur: s.segDur, planEnd: -1, rate: s.vbvRateLocked(s.wantTrack)}
+	plan := s.trackRatePlanLocked(s.wantTrack, s.decision, s.budgetCapKbps, s.budgetRung)
+	rp := runPlan{decision: plan.decision, hlsDur: s.segDur, planEnd: -1, rate: plan.rate}
 	if s.sourceLimitKbps > 0 && s.info.Video() != nil {
 		rp.decision = sourceLimitedDecision(rp.decision, s.info, s.sourceLimitPicture)
 		rp.mode = ModeTranscode
@@ -388,65 +389,81 @@ func (s *Session) fastStartChangesLocked(d core.Decision) bool {
 	return fastStartChangesEncoder(encoder)
 }
 
-// trackDecisionLocked is the steady decision of track t: an HLS rung's
-// own decision, or for DASH the decision of the rung behind video
-// track t.
+// trackRatePlan is the steady encode for a requested track. capKbps is
+// the total allowance after accounting for the encoder's minimum.
+type trackRatePlan struct {
+	track    int
+	capKbps  int
+	decision core.Decision
+	rate     rateControl
+}
+
 func (s *Session) trackDecisionLocked(t int) core.Decision {
-	if s.isDASH() {
-		if r := rungForDashTrack(t); r >= 0 && r < len(s.rungs) {
-			return s.rungs[r].decision
-		}
-		return s.decision
-	}
-	if t >= 0 && t < len(s.rungs) {
-		return s.applyBudgetDecisionLocked(t, s.rungs[t].decision)
-	}
 	return s.applyBudgetDecisionLocked(t, s.decision)
 }
 
-// vbvRateLocked is track t's VBV rate plan for a new run. A DASH track is
-// not a rung index (track 1 is audio); map it like trackDecisionLocked.
+func (s *Session) applyBudgetDecisionLocked(t int, fallback core.Decision) core.Decision {
+	return s.trackRatePlanLocked(t, fallback, s.budgetCapKbps, s.budgetRung).decision
+}
+
 func (s *Session) vbvRateLocked(t int) rateControl {
+	return s.trackRatePlanLocked(t, s.decision, s.budgetCapKbps, s.budgetRung).rate
+}
+
+func (s *Session) trackRatePlanLocked(t int, fallback core.Decision, capKbps, budgetRung int) trackRatePlan {
+	track := t
 	if s.isDASH() {
-		t = rungForDashTrack(t)
+		track, capKbps = rungForDashTrack(t), 0
+	} else if capKbps > 0 && s.container == ContainerMPEGTS && budgetRung > t && budgetRung < len(s.rungs) {
+		track = budgetRung
 	}
-	if !s.adapt.VBV || t < 0 || t >= len(s.rungs) {
-		return rateControl{}
+
+	plan := trackRatePlan{track: track, capKbps: capKbps, decision: fallback}
+	var target, peak int
+	if track >= 0 && track < len(s.rungs) {
+		r := s.rungs[track]
+		plan.decision, target, peak = r.decision, r.avgKbps, r.peakKbps
 	}
-	r := s.rungs[t]
-	if !s.isDASH() && s.budgetCapKbps > 0 && s.container == ContainerMPEGTS && s.budgetRung > t && s.budgetRung < len(s.rungs) {
-		r = s.rungs[s.budgetRung]
-	}
-	if r.decision.VideoCopy || r.peakKbps <= 0 {
-		return rateControl{}
-	}
-	maxrate := r.peakKbps
-	target := r.avgKbps
-	if !s.isDASH() && s.budgetCapKbps > 0 {
-		if target == 0 || s.budgetCapKbps < target {
-			target = s.budgetCapKbps
+	if capKbps > 0 {
+		d := &plan.decision
+		limited := track != t
+		if d.EncodesVideo(s.info) {
+			audio := decisionAudioKbps(s.info, *d)
+			plan.capKbps = max(capKbps, minRungVideoKbps+audio)
+			if d.BitrateKbps == 0 || plan.capKbps < d.BitrateKbps {
+				d.BitrateKbps = plan.capKbps
+				limited = true
+			}
+			target = videoBitrate(s.info, *d)
+			if peak > 0 {
+				peak = min(peak, peakKbps(plan.capKbps)) - audio
+			}
 		}
-		if budgetPeak := peakKbps(s.budgetCapKbps); budgetPeak > 0 && budgetPeak < maxrate {
-			maxrate = budgetPeak
+		if limited {
+			d.Reason = core.UploadBudgetReason(plan.capKbps)
 		}
+	}
+	if !s.adapt.VBV || plan.decision.VideoCopy || peak <= 0 {
+		return plan
 	}
 	if gp := s.goodput.Kbps(); gp > 0 {
 		// Leave a modest delivery margin while allowing the reservoir to
 		// spend bits on complex scenes.
-		cap := gp * 9 / 10
-		if cap > 0 && cap < maxrate {
-			maxrate = cap
+		if limit := gp * 9 / 10; limit > 0 {
+			peak = min(peak, limit)
 		}
 	}
-	if maxrate < 300 {
-		maxrate = 300
-	}
+	peak = max(peak, core.MinUploadBudgetKbps)
 	seconds := s.adapt.VBVBufSeconds
 	if seconds <= 0 {
 		seconds = 8
 	}
-	return rateControl{Quality: true, MaxrateKbps: maxrate,
-		BufsizeKbps: maxrate * seconds, TargetKbps: target}
+	if capKbps > 0 {
+		target = min(target, peak)
+	}
+	plan.rate = rateControl{Quality: true, MaxrateKbps: peak,
+		BufsizeKbps: peak * seconds, TargetKbps: target}
+	return plan
 }
 
 // maybeGovernLocked re-plans upcoming copy segments as clamped transcodes

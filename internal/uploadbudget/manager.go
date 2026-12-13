@@ -471,9 +471,6 @@ func (m *Manager) snapshotActiveStreams() []ActiveStream {
 				admittedCap = ps.Client.UploadBudgetCapKbps
 			}
 		}
-		if adaptive && currentCap > 0 && curKbps > currentCap {
-			curKbps = currentCap
-		}
 		bufferEvents := 0
 		if ps.Experience != nil && !ps.Client.NoPlaybackTelemetry {
 			bufferEvents = ps.Experience.BufferEvents
@@ -511,7 +508,8 @@ func sessionBitrates(ps *core.PlaySession) (currentKbps, baseKbps int) {
 		d = &ps.Encoder.Decision
 	}
 	currentKbps = src
-	if ps.Decision == core.DecisionTranscode || (ps.Decision == core.DecisionRemux && d != nil && !d.AudioCopy) {
+	videoEncoded := ps.Encoder != nil && d.EncodesVideo(ps.Info)
+	if videoEncoded || ps.Decision == core.DecisionTranscode || (ps.Decision == core.DecisionRemux && d != nil && !d.AudioCopy) {
 		if d != nil && d.BitrateKbps > 0 {
 			currentKbps = d.BitrateKbps
 		}

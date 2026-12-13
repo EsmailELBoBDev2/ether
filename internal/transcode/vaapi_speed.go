@@ -361,11 +361,23 @@ func (c *vaapiSpeedCache) benchmark(ctx context.Context, key vaapiSpeedKey, meth
 }
 
 func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey, method vaapiToneMethod, revision uint64, liveCalibration bool) (result vaapiSpeedResult, err error) {
+	m := c.m
+	st := c.state()
+	w, h := (key.output*16+8)/9, key.output
+	// Both routes encode on the device. Charge the output being measured.
+	commands := &calibrationCommands{
+		load: hardwareLoad{width: w, height: h, tenBit: key.tenBit}, device: st.hw.Device,
+	}
 	var timeout error
-	var commands *calibrationCommands
 	defer func() {
-		if commands != nil && commands.deferred {
-			result, err = vaapiSpeedResult{}, errCalibrationDeferred
+		if commands.deferred {
+			// A timed-out subprocess may have put the device in cooldown.
+			// Preserve that measurement failure if a later route was refused.
+			if timeout != nil {
+				result, err = vaapiSpeedResult{revision: revision, incomplete: true}, timeout
+			} else {
+				result, err = vaapiSpeedResult{}, errCalibrationDeferred
+			}
 			return
 		}
 		result.incomplete = timeout != nil || errors.Is(err, context.DeadlineExceeded)
@@ -373,9 +385,7 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 			err = errors.Join(err, timeout)
 		}
 	}()
-	m := c.m
-	st := c.state()
-	d := hwDetector{runner: m.runner, ffmpeg: st.ffmpeg, log: m.log, background: !liveCalibration, vaapiVulkan: st.feat.vaapiVulkan}
+	d := hwDetector{runner: m.runner, ffmpeg: st.ffmpeg, log: m.log, background: !liveCalibration, vaapiVulkan: st.feat.vaapiVulkan, calibration: commands}
 	if err := ctx.Err(); err != nil {
 		return vaapiSpeedResult{}, err
 	}
@@ -398,12 +408,6 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 		return vaapiSpeedResult{revision: revision}, fmt.Errorf("generate HDR sample: %w", errors.Join(err, ctx.Err()))
 	}
 
-	w, h := (key.output*16+8)/9, key.output
-	// Both routes encode on the device. Charge the output being measured.
-	commands = &calibrationCommands{
-		load: hardwareLoad{width: w, height: h, tenBit: key.tenBit}, device: st.hw.Device,
-	}
-	d.calibration = commands
 	pic := picturePlan{w: w, h: h, tenBit: key.tenBit}
 	spec := runSpec{Accel: st.hw, Rate: rateControl{TargetKbps: 5000}}
 	codec := strings.TrimSuffix(key.encoder, "_"+st.hw.Name)

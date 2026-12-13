@@ -737,7 +737,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 		spec.PictureCrop = s.inputCrop
 	}
-	// Yield background analysis before checking capacity. The encoder's
+	// Preempt background analysis before checking capacity. The encoder's
 	// lifetime ticket keeps it preempted after this start returns.
 	finishAdmission := vaapiCalibration.beginEncode()
 	defer finishAdmission()

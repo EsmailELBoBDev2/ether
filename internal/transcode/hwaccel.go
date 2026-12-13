@@ -385,11 +385,7 @@ type hwDetector struct {
 }
 
 func (d hwDetector) testRun(ctx context.Context, args []string) error {
-	return d.testRunWithOutput(ctx, args, nil)
-}
-
-func (d hwDetector) testRunWithOutput(ctx context.Context, args []string, stdout io.Writer) error {
-	_, err := d.testRunTimed(ctx, args, stdout, 20*time.Second)
+	_, err := d.testRunTimed(ctx, args, nil, 20*time.Second)
 	return err
 }
 

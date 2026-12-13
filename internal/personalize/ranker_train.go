@@ -676,18 +676,19 @@ func (e *Engine) trainRanker(ctx context.Context, manual bool) error {
 	rs.trainMu.Lock()
 	defer rs.trainMu.Unlock()
 	now := e.now()
-	if manual {
-		rs.writer.flush(ctx)
-		if _, err := finalizeNegatives(ctx, rs.db, now); err != nil {
+	if !manual {
+		outcomes, err := readRankOutcomes(ctx, rs.db)
+		if err != nil || !rs.shouldTrain(outcomes, now) {
 			return err
 		}
+	}
+	rs.writer.flush(ctx)
+	if _, err := finalizeNegatives(ctx, rs.db, now); err != nil {
+		return err
 	}
 	outcomes, err := readRankOutcomes(ctx, rs.db)
 	if err != nil {
 		return err
-	}
-	if !manual && !rs.shouldTrain(outcomes, now) {
-		return nil
 	}
 	// Read the revision first. Changes committed during the read or fit
 	// will remain eligible for the next run even if some are fitted here.

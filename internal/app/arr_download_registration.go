@@ -141,8 +141,6 @@ func (a *App) syncArrDownloadClient(ctx context.Context, row config.ArrIntegrati
 	}
 
 	if enabled {
-		// Status describes this attempt, even if it cannot verify a new address.
-		etherURL = ""
 		folderPath, err = probeArrDownloadFolder(ctx, row, folderPath)
 		folderState = "visible"
 		if err != nil || folderPath == "" {
@@ -153,7 +151,11 @@ func (a *App) syncArrDownloadClient(ctx context.Context, row config.ArrIntegrati
 			if _, writeErr := a.db.ExecContext(ctx, `UPDATE arr_download_connections SET setup_path=?,folder_state=? WHERE connection_id=?`, folderPath, folderState, row.ID); writeErr != nil {
 				return writeErr
 			}
-			etherURL, err = verifyArrDownloadAddress(ctx, row, secret, addresses, useUsenet && folderState == "visible", ids[:]...)
+			var verified string
+			verified, err = verifyArrDownloadAddress(ctx, row, secret, addresses, useUsenet && folderState == "visible", ids[:]...)
+			if err == nil {
+				etherURL = verified
+			}
 		}
 	}
 	if err == nil && (!enabled || folderState == "visible") {
@@ -170,7 +172,7 @@ func (a *App) syncArrDownloadClient(ctx context.Context, row config.ArrIntegrati
 		}
 		err = collections.SyncArrDownloadClients(ctx, row, arrDownloadDefinitions(row, secret), &ids, enabled, useUsenet, retired)
 		if err == nil && !enabled {
-			target, etherURL, folderPath, folderState = "", "", "", ""
+			target, folderState = "", ""
 		}
 	}
 

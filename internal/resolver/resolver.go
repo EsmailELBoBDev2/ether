@@ -2963,6 +2963,12 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	ctx, private := core.WithPrivateHashes(ctx)
 	key := searchCacheKey(req)
 	ls, _ := ctx.Value(liveSearchContextKey{}).(*liveSearch)
+	refillOwnsLive := ctx.Value(refillSearchContextKey{}) != nil
+	finishLive := func(results []core.Release) {
+		if !refillOwnsLive {
+			s.finishLiveSearch(ls, results)
+		}
+	}
 	speculative := core.SpeculativeIndexerWork(ctx)
 	early, _ := ctx.Value(searchPreparationKey{}).(*searchPreparation)
 	readCache := func() (searchCacheEntry, bool) {
@@ -2983,9 +2989,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		} else if !entry.gapUntil.IsZero() {
 			core.NoteSearchGap(ctx, entry.gapUntil)
 		}
-		if ls != nil {
-			s.finishLiveSearch(ls, cached)
-		}
+		finishLive(cached)
 		return cached
 	}
 	usableCache := func(entry searchCacheEntry, ok bool) bool {
@@ -3033,7 +3037,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	var mark refillMark
 	// A detail search starts before playback preparation. Join it rather
 	// than spending a second set of indexer requests for the same title.
-	if !fresh && ctx.Value(refillSearchContextKey{}) == nil {
+	if !fresh && !refillOwnsLive {
 		s.bgMu.Lock()
 		refill := s.refills[key]
 		mark = s.refillRetryAfter[key]
@@ -3078,15 +3082,13 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		return nil, false, errRecentEmptyRefill
 	}
 	if s.speculativeBudgetPaused(ctx) {
-		if ls != nil {
-			s.finishLiveSearch(ls, nil)
-		}
+		finishLive(nil)
 		return nil, false, errSpeculativePaused
 	}
 	// A fresh Play never waits on a detail page's search, but its early
 	// checks take that search's rows as they arrive, while Play's own
 	// requests share the same sources' requests (newznab searchFlights).
-	if fresh && early != nil && !early.refreshingProfile && playbackSearch(ctx) && ctx.Value(refillSearchContextKey{}) == nil && !core.OwnSourceRequests(ctx) {
+	if fresh && early != nil && !early.refreshingProfile && playbackSearch(ctx) && !refillOwnsLive && !core.OwnSourceRequests(ctx) {
 		s.bgMu.Lock()
 		refill := s.refills[key]
 		s.bgMu.Unlock()
@@ -3132,7 +3134,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	liveOwnedByBg := false
 	defer func() {
 		if !liveOwnedByBg {
-			s.finishLiveSearch(ls, nil)
+			finishLive(nil)
 		}
 	}()
 	if s.indexer == nil {
@@ -3197,7 +3199,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 			req: req, results: results, private: private.Hashes(),
 			incomplete: partial || incomplete || ctx.Err() != nil, gapUntil: gapUntil,
 		})
-		s.finishLiveSearch(ls, results)
+		finishLive(results)
 	}
 	return results, false, nil
 }

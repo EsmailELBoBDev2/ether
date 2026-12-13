@@ -127,26 +127,38 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 			return versions, err
 		}
 		versions = s.filterCachedLocalVariants(ctx, req, versions)
-		if (len(versions) == 0 || versions[0].Release.ID == versions[0].ID) && req.Title != nil && core.ColdDetail(ctx, req.Title.Key) {
+		if req.Title != nil && core.ColdDetail(ctx, req.Title.Key) {
 			// The already-cached search or a native local file can supply tracks
 			// before a background version snapshot exists. Plugin ranking remains
 			// off the read path.
-			var results []core.Release
-			searchWarm := false
-			if entry, ok := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title))); ok {
-				results = slices.Clone(entry.results)
-				searchWarm = !entry.incomplete
-			}
-			for _, r := range s.nativeLocalFilesFor(ctx, req) {
-				results = withRelease(results, r)
-			}
-			if searchWarm || len(results) > 0 {
-				dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
-				if !usesPluginRanking(dec.profile) {
-					if cached, err := s.versionSlotsWithResults(ctx, req, limit, true, results, searchWarm); err == nil && len(cached) > 0 {
-						versions = cached
+			entry, found := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title)))
+			searchWarm := found && !entry.incomplete
+			if len(versions) == 0 || versions[0].Release.ID == versions[0].ID {
+				results := slices.Clone(entry.results)
+				for _, r := range s.nativeLocalFilesFor(ctx, req) {
+					results = withRelease(results, r)
+				}
+				if searchWarm || len(results) > 0 {
+					dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
+					if !usesPluginRanking(dec.profile) {
+						if cached, err := s.versionSlotsWithResults(ctx, req, limit, true, results, searchWarm); err == nil && len(cached) > 0 {
+							versions = cached
+						}
 					}
 				}
+			}
+			if searchWarm && len(entry.results) == 0 {
+				// A completed empty search is authoritative for unfilled slots,
+				// even if a concurrent menu snapshot already has a concrete Auto.
+				if len(versions) == 0 {
+					versions, err = s.versionSlotsWithResults(ctx, req, limit, false, nil, true)
+					if err != nil {
+						return versions, err
+					}
+				}
+				versions = slices.DeleteFunc(versions, func(v core.ReleaseVariant) bool {
+					return !v.Auto && core.IsExplicitVersionSlotSelector(v.ID) && v.Release.ID == v.ID
+				})
 			}
 		}
 		// Establish the configured selectors even when discovery has published
@@ -374,6 +386,14 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 		}
 		key := searchCacheKey(search)
 		entry, ok := s.searchEntry(key)
+		var live []core.Release
+		if (!ok || entry.incomplete) && allowLive {
+			live = s.peekLiveSearch(key)
+			// The search publishes its cache entry before retiring the live
+			// search. Recheck after sampling live so that a refill finishing
+			// between the two reads cannot look like a cold search.
+			entry, ok = s.searchEntry(key)
+		}
 		if ok {
 			results = slices.Clone(entry.results)
 			searchWarm = !entry.incomplete
@@ -381,11 +401,9 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 				partialLive = true
 			}
 		}
-		if (!ok || entry.incomplete) && allowLive {
-			if live := s.peekLiveSearch(key); len(live) > 0 {
-				results = append(live, novelReleases(live, results)...)
-				partialLive = true
-			}
+		if !searchWarm && len(live) > 0 {
+			results = append(live, novelReleases(live, results)...)
+			partialLive = true
 		}
 		if req.Client.Protocol == "vela" && !req.Client.Download {
 			// A local playback hit can leave indexer discovery cold or partial.

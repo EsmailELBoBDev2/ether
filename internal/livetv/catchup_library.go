@@ -472,7 +472,9 @@ func (s *Service) catchUpTitleFacts(ctx context.Context, programmes []Programme)
 }
 
 func (h liveTVHost) FindCatchUp(ctx context.Context, viewer *frontend.Viewer, req CatchUpRequest, caps frontend.ClientCaps, clientSession string) (CatchUpInfo, bool) {
-	if viewer == nil || clientSession == "" {
+	// Explicit ranges can be clamped against the current archive window.
+	// StartCatchUp resolves that range and checks access to its programmes.
+	if viewer == nil || clientSession == "" || req.ProgrammeID == "" || req.StartOver {
 		return CatchUpInfo{}, false
 	}
 	h.s.mu.Lock()

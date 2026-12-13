@@ -1146,8 +1146,7 @@ func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, 
 		p.n.used += hashed
 	} else {
 		if e.Size != hashed {
-			p.n.used += hashed - e.Size
-			e.Size = hashed
+			p.n.resizeEntryLocked(e, hashed)
 		}
 		e.CreatedAt = nowNs
 		e.LastOpen = nowNs
@@ -1158,7 +1157,10 @@ func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, 
 	if mime != "" {
 		e.MIME = mime
 	}
-	e.Retained = e.Retained || retained
+	if retained && !e.Retained {
+		e.Retained = true
+		p.n.retainedBytes += e.Size
+	}
 	p.n.refreshAliasLocked(key, e)
 	p.n.dirty = true
 	overNamespace := p.n.used+p.n.partialUsed+p.n.partialReserved > p.n.quota.EffectiveMaxBytes()

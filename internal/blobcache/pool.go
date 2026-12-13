@@ -212,16 +212,20 @@ func (n *Namespace) reloadIndex(keepDirty bool) error {
 			return fmt.Errorf("unrecognized media cache index version %d", d.Version)
 		}
 	}
-	var used int64
+	var used, retained int64
 	for h, e := range d.Blobs {
 		if digest, err := ParseRef("blob:" + h); err != nil || digest != h || e == nil || e.Size < 0 {
 			return errors.New("invalid media cache index")
 		}
 		e.Hash = h
 		used += e.Size
+		if e.Retained {
+			retained += e.Size
+		}
 	}
 	d.rebuildAliases()
 	n.used = used
+	n.retainedBytes = retained
 	n.blobs = d.Blobs
 	n.keys = d.Keys
 	n.keyCreated = d.KeyCreated
@@ -467,9 +471,9 @@ func (c *Cache) ProtectedBytes() int64 {
 	var bytes int64
 	for _, n := range c.listNamespaces() {
 		n.mu.Lock()
-		busy := n.busyReadersLocked()
-		for h, e := range n.blobs {
-			if fileDisposition(e, busy[h]) != fileIdle {
+		bytes += n.retainedBytes
+		for h := range n.busyReadersLocked() {
+			if e := n.blobs[h]; e != nil && fileDisposition(e, true) == fileReading {
 				bytes += e.Size
 			}
 		}

@@ -827,6 +827,7 @@ type Namespace struct {
 	indexInfo           os.FileInfo
 	quota               Quota
 	used                int64
+	retainedBytes       int64
 	blobs               map[string]*blobEntry // sha256 hex -> entry
 	openCounts          map[string]int        // sha256 hex -> active Open handles
 	keys                map[string]string     // caller key -> sha256 hex
@@ -943,6 +944,9 @@ func (n *Namespace) loadIndex() {
 		}
 		e.Hash = h
 		n.used += e.Size
+		if e.Retained {
+			n.retainedBytes += e.Size
+		}
 	}
 	doc.rebuildAliases()
 	n.blobs = doc.Blobs
@@ -1290,8 +1294,7 @@ func (n *Namespace) put(ctx context.Context, key string, r io.Reader, size int64
 		n.used += written
 	} else {
 		if e.Size != written {
-			n.used += written - e.Size
-			e.Size = written
+			n.resizeEntryLocked(e, written)
 		}
 		e.CreatedAt = nowNs
 		e.LastOpen = nowNs
@@ -1553,6 +1556,15 @@ func (n *Namespace) expiredAtLocked(createdAt int64, now time.Time) bool {
 	return !now.Before(created.Add(n.quota.TTL))
 }
 
+func (n *Namespace) resizeEntryLocked(e *blobEntry, size int64) {
+	delta := size - e.Size
+	n.used += delta
+	if e.Retained {
+		n.retainedBytes += delta
+	}
+	e.Size = size
+}
+
 func (n *Namespace) dropEntryLocked(hash string) int64 {
 	e, ok := n.blobs[hash]
 	if !ok {
@@ -1560,6 +1572,9 @@ func (n *Namespace) dropEntryLocked(hash string) int64 {
 	}
 	delete(n.blobs, hash)
 	n.used = max(n.used-e.Size, 0)
+	if e.Retained {
+		n.retainedBytes -= e.Size
+	}
 	for k := range e.aliases {
 		if n.keys[k] == hash {
 			delete(n.keys, k)
@@ -1739,6 +1754,7 @@ func (n *Namespace) Purge() {
 	n.partials = make(map[string]*partialEntry)
 	n.partialReservations = make(map[string]int64)
 	n.used = 0
+	n.retainedBytes = 0
 	n.partialUsed = 0
 	n.partialReserved = 0
 	n.dirty = false

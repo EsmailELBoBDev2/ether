@@ -154,7 +154,7 @@ type SourceInfo struct {
 	Class   string
 	Enabled bool
 	Host    string
-	Health  string // ok, attention, error or a short usage note
+	Health  string // runtime availability, e.g. ok, disabled, paused, backoff or auth_failed
 	Detail  string
 }
 

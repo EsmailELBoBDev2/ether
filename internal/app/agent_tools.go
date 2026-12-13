@@ -545,6 +545,24 @@ type appSourceService struct {
 
 func (s *appSourceService) Sources(ctx context.Context) ([]builtin.SourceInfo, error) {
 	cfg := s.a.cfg.Get()
+	indexerHealth := map[string]string{}
+	if s.a.indexers != nil {
+		for _, client := range s.a.indexers.Clients() {
+			indexerHealth[client.Config().ID] = client.Health(ctx)
+		}
+	}
+	providerHealth := map[string]string{}
+	if s.a.stats != nil {
+		for _, p := range s.a.stats.ProviderSnapshot(ctx) {
+			providerHealth[firstNonEmptyStr(p.ID, p.Host)] = p.State
+		}
+	}
+	debridHealth := map[string]string{}
+	if s.a.debrid != nil {
+		for _, p := range s.a.debrid.Stats() {
+			debridHealth[p.ID] = p.State
+		}
+	}
 	var out []builtin.SourceInfo
 	for _, ix := range cfg.Indexers {
 		kind := ix.Kind
@@ -561,7 +579,7 @@ func (s *appSourceService) Sources(ctx context.Context) ([]builtin.SourceInfo, e
 			Class:   class,
 			Enabled: ix.Enabled,
 			Host:    bareHost(ix.URL),
-			Health:  enabledHealth(ix.Enabled),
+			Health:  configuredSourceHealth(ix.Enabled, indexerHealth[ix.ID]),
 		})
 	}
 	for _, p := range cfg.Usenet.Providers {
@@ -571,7 +589,7 @@ func (s *appSourceService) Sources(ctx context.Context) ([]builtin.SourceInfo, e
 			Class:   "usenet",
 			Enabled: p.Enabled,
 			Host:    p.Host,
-			Health:  enabledHealth(p.Enabled),
+			Health:  configuredSourceHealth(p.Enabled, providerHealth[firstNonEmptyStr(p.ID, p.Host)]),
 		})
 	}
 	for _, p := range cfg.Debrid.Providers {
@@ -580,7 +598,7 @@ func (s *appSourceService) Sources(ctx context.Context) ([]builtin.SourceInfo, e
 			Kind:    firstNonEmptyStr(p.Kind, "debrid"),
 			Class:   "debrid",
 			Enabled: p.Enabled,
-			Health:  enabledHealth(p.Enabled),
+			Health:  configuredSourceHealth(p.Enabled, debridHealth[p.ID]),
 		})
 	}
 	return out, nil
@@ -627,11 +645,11 @@ func bareHost(raw string) string {
 	return u.Host
 }
 
-func enabledHealth(enabled bool) string {
-	if enabled {
-		return "unknown"
+func configuredSourceHealth(enabled bool, state string) string {
+	if !enabled {
+		return "disabled"
 	}
-	return "disabled"
+	return firstNonEmptyStr(state, "idle")
 }
 
 type appPluginService struct {

@@ -85,6 +85,29 @@ type Remaining struct {
 	Torrent bool `json:"torrent"` // Torznab, a Stremio addon or a torrent built-in site
 }
 
+// indexerHealth is the current availability shown in source diagnostics.
+func indexerHealth(enabled, missingDefinition bool, pausedUntil, retryAt, now int64) string {
+	switch {
+	case !enabled:
+		return "disabled"
+	case missingDefinition:
+		return "missing_definition"
+	case pausedUntil > now:
+		return "paused"
+	case retryAt > now:
+		return "rate_limited"
+	default:
+		return "ok"
+	}
+}
+
+// Health reports the same availability as the Usage report, without querying usage history.
+func (c *Client) Health(ctx context.Context) string {
+	now := c.now()
+	retryAt, _ := c.rateLimitUntil(ctx)
+	return indexerHealth(c.Config().Enabled, c.missingDefinition(), c.br.pausedUntil(now), retryAt.Unix(), now.Unix())
+}
+
 func (c *Client) missingDefinition() bool {
 	cfg := c.Config()
 	if !cfg.IsBuiltin() {

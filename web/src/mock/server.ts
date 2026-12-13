@@ -353,7 +353,7 @@ function defaultConfig(remoteBudgetDemo = false): EtherConfig {
       {
         id: "i4",
         name: "Stream Addon",
-        url: "https://addon.example/manifest.json",
+        url: "https://addon.example (saved)",
         apiKey: "",
         dailyLimit: 0,
         dailyGrabs: 0,

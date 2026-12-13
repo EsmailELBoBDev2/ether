@@ -126,9 +126,6 @@ func (s *Service) ViewerWindow(ctx context.Context, q frontend.ReleaseCalendarQu
 					continue
 				}
 			}
-			// Date-only episode metadata is stored at UTC midnight. A precise
-			// timestamp in the mirror carries an instant, with UTC as its
-			// source zone when the provider supplied no separate zone.
 			air := t.Released.UTC()
 			if t.Type == core.TypeMovie && !t.HomeReleased.IsZero() {
 				air = t.HomeReleased.UTC()
@@ -136,7 +133,7 @@ func (s *Service) ViewerWindow(ctx context.Context, q frontend.ReleaseCalendarQu
 			date, localDate := air.Format(time.DateOnly), air.Format(time.DateOnly)
 			event := frontend.ReleaseEvent{Key: t.Key, Type: string(t.Type), Title: t.Title, Date: date,
 				Poster: t.PosterPath, Watched: watch[t.Key].ViewCount > 0, Badges: []string{}}
-			if (t.Type == core.TypeEpisode || q.Personal) && !air.Equal(air.Truncate(24*time.Hour)) {
+			if t.Type == core.TypeEpisode && episodeHasAirTime(e) || t.Type != core.TypeEpisode && q.Personal && !air.Equal(air.Truncate(24*time.Hour)) {
 				event.AirAt, event.AirTime, event.AirTimezone = air, air.Format("15:04"), "UTC"
 				localDate = air.In(location).Format(time.DateOnly)
 			}

@@ -54,6 +54,12 @@ interface CalendarData {
   shows: number;
   truncated?: boolean;
   warming?: boolean;
+  mirror?: {
+    generation: string;
+    lastAttempt: string;
+    lastSuccess?: string;
+    outcome: "ok" | "partial" | "failed";
+  };
   generatedAt: string;
 }
 

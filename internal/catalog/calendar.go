@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +20,8 @@ type ScheduleEntry struct {
 	// episode's season (TMDB lists a season's future episodes too), so
 	// callers can mark a season finale.
 	SeasonEpisodes int
+	// PreciseAirTime distinguishes an instant from a floating calendar day.
+	PreciseAirTime bool
 	// ShowPoster is an episode's or season's series poster path.
 	ShowPoster  string
 	Playable    bool
@@ -354,6 +357,9 @@ func (c *Catalog) hydrateScheduleEntries(ctx context.Context, items []core.Title
 			continue
 		}
 		e := ScheduleEntry{Title: t, Playable: c.visibleTitle(&t)}
+		if schedule != nil {
+			e.PreciseAirTime = schedule[i].precise != 0
+		}
 		if t.Type == core.TypeEpisode && !t.EpisodeAirDate.IsZero() {
 			e.Title.Released = t.EpisodeAirDate
 		}
@@ -370,6 +376,13 @@ func (c *Catalog) hydrateScheduleEntries(ctx context.Context, items []core.Title
 // cancelled show stops being refreshed for the calendar.
 const scheduleQuietAfter = 60 * 24 * time.Hour
 
+type scheduleRefreshKey struct{}
+
+func scheduleRefresh(ctx context.Context) bool {
+	strict, _ := ctx.Value(scheduleRefreshKey{}).(bool)
+	return strict
+}
+
 // RefreshSchedule mirrors a followed show's current and announced seasons,
 // so the calendar can list their episodes without contacting TMDB on its
 // request path. Fresh shows and seasons cost no request (Get's TTLs apply:
@@ -379,6 +392,7 @@ func (c *Catalog) RefreshSchedule(ctx context.Context, show core.RatingKey) erro
 	if show.Kind() != core.KindShow {
 		return nil
 	}
+	ctx = context.WithValue(ctx, scheduleRefreshKey{}, true)
 	parent, err := c.storedTitle(ctx, show)
 	if err == nil {
 		effective, err := c.effectiveEpisodeOrder(ctx, parent)
@@ -434,13 +448,17 @@ func (c *Catalog) RefreshSchedule(ctx context.Context, show core.RatingKey) erro
 	if len(seasons) > 1 && (seasons[0].released == 0 || seasons[0].released > c.now().Unix()) {
 		want = append(want, seasons[1].n)
 	}
+	var refreshErr error
 	for _, n := range want {
 		if !episodeKeyFits(n, 0) {
 			continue
 		}
-		if _, err := c.fetchSeason(ctx, show.TMDB(), n); err != nil && ctx.Err() != nil {
-			return ctx.Err()
+		if _, err := c.fetchSeason(ctx, show.TMDB(), n); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			refreshErr = errors.Join(refreshErr, err)
 		}
 	}
-	return nil
+	return refreshErr
 }

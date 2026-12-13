@@ -438,8 +438,9 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		}
 		return &st.t, nil
 	}
+	strict := scheduleRefresh(ctx)
 	if c.refreshMissed(showRefreshKey(id)) {
-		if err == nil {
+		if err == nil && !strict {
 			return &st.t, nil
 		}
 		return nil, core.ErrNotFound
@@ -459,8 +460,12 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		}
 		return c.storeShowDetails(ctx, t, d, crowd)
 	}
-	if ferr := c.hydrate(ctx, showRefreshKey(id), c.listReadWait(err == nil && st.detail, fromList), fetch); ferr != nil {
-		if err == nil {
+	wait := c.listReadWait(err == nil && st.detail, fromList)
+	if strict {
+		wait = hydrateWait
+	}
+	if ferr := c.hydrate(ctx, showRefreshKey(id), wait, fetch); ferr != nil {
+		if err == nil && !strict {
 			return &st.t, nil
 		}
 		return nil, ferr
@@ -541,8 +546,9 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 		}
 		return &stored.t, nil
 	}
+	strict := scheduleRefresh(ctx)
 	if c.refreshMissed(seasonRefreshKey(showID, season)) {
-		if lerr != nil {
+		if lerr != nil || strict {
 			return nil, core.ErrNotFound
 		}
 		return &stored.t, nil
@@ -557,6 +563,9 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 	// A forced refresh is synchronous; a mirrored season is served while it
 	// refreshes; a season with no episodes stored waits briefly.
 	wait := c.readWait(lerr == nil && stored.detail && mirrored)
+	if strict {
+		wait = hydrateWait
+	}
 	if deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool); deferred {
 		wait = hydrateBudget
 	}
@@ -564,7 +573,7 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 		wait = hydrateBudget
 	}
 	if err := c.hydrate(ctx, seasonRefreshKey(showID, season), wait, fetch); err != nil {
-		if lerr == nil {
+		if lerr == nil && !strict {
 			return &stored.t, nil
 		}
 		return nil, err

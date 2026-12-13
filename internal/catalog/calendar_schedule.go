@@ -16,6 +16,7 @@ type scheduledTitle struct {
 	air             int64
 	season, episode int
 	parent          core.RatingKey
+	precise         int
 }
 
 func compareScheduledTitles(a, b scheduledTitle) int {
@@ -37,19 +38,18 @@ func (c *Catalog) calendarEpisodeScope(ctx context.Context, shows []core.RatingK
 	if err != nil {
 		return "", nil, err
 	}
+	timestamp, precise := c.episodeDateSQL("o.provider", "e.air_date", "o.uses_layout=0")
 	return scope + `, calendar_episodes AS (
-		SELECT e.key,e.show_key,e.season,e.episode,e.season_key,
-		CASE WHEN e.uses_layout=1 THEN ` + c.scheduleDateSQL("e.air_date") + `
-		ELSE COALESCE(NULLIF(p.air_ts,0),NULLIF(e.air_ts,0)) END AS air_ts
+		SELECT e.key,e.show_key,e.season,e.episode,e.season_key,` + timestamp + ` AS air_ts,` + precise + ` AS precise
 		FROM scoped_episodes e
 		JOIN chosen_orders o ON o.show_key=e.show_key
-		LEFT JOIN catalog_title_overrides d ON d.key=e.key AND d.field='releaseDate'
-		LEFT JOIN catalog_episode_provider_air p ON p.key=e.key AND o.uses_layout=0 AND d.key IS NULL
+		JOIN catalog_titles t ON t.key=e.key` + episodeDateLockJoin + `
+		LEFT JOIN catalog_episode_provider_air p ON p.key=e.key AND o.uses_layout=0
 		WHERE e.season>0
 	) `, args, nil
 }
 
-var scheduledEpisodesSQL = `SELECT ` + prefixedCols("t") + `,e.air_ts,e.season,e.episode,e.season_key
+var scheduledEpisodesSQL = `SELECT ` + prefixedCols("t") + `,e.air_ts,e.season,e.episode,e.season_key,e.precise
 	FROM calendar_episodes e CROSS JOIN catalog_titles t
 	WHERE t.key=e.key AND t.adult=0`
 
@@ -57,7 +57,7 @@ func (c *Catalog) scheduledPremieresSQL(candidates string) string {
 	// A season placeholder is needed only when the selected order has no
 	// dated first episode. A dated provider season takes precedence over the
 	// canonical announcement for the same season.
-	return `SELECT ` + prefixedCols("t") + `,air.air_ts,air.season,0,air.show_key
+	return `SELECT ` + prefixedCols("t") + `,air.air_ts,air.season,0,air.show_key,0
 	FROM (
 		SELECT s.key,s.show_key,s.season,COALESCE(` + c.scheduleDateSQL("m.air_date") + `,CASE WHEN s.release_known=1 THEN s.released_ts END) AS air_ts
 		FROM chosen_orders o CROSS JOIN catalog_titles s
@@ -87,7 +87,7 @@ func (c *Catalog) effectiveScheduleRows(ctx context.Context, query string, args 
 	var out []scheduledTitle
 	for rows.Next() {
 		var row scheduledTitle
-		title, err := scanTitle(rows, &row.air, &row.season, &row.episode, &row.parent)
+		title, err := scanTitle(rows, &row.air, &row.season, &row.episode, &row.parent, &row.precise)
 		if err != nil {
 			return nil, err
 		}

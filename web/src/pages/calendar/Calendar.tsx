@@ -155,15 +155,18 @@ export default function Calendar() {
   const data = state.error ? undefined : state.data;
   const nextData = upNext.error ? undefined : upNext.data;
   const warming = data?.warming || nextData?.warming;
+  const mirrorIssue = [data?.mirror, nextData?.mirror].some(
+    (mirror) => mirror?.outcome === "failed" || mirror?.outcome === "partial",
+  );
 
   // Give the mirror time to finish between requests. Pause until both loads
   // settle, and leave a failed window for the owner to retry.
   useInterval(
     () => {
-      if (!state.error) void state.reload();
-      if (!upNext.error) void upNext.reload();
+      if (!state.error) state.reloadIfIdle();
+      if (!upNext.error) upNext.reloadIfIdle();
     },
-    warming && !state.loading && !upNext.loading ? 30_000 : null,
+    (warming || mirrorIssue) && !state.loading && !upNext.loading ? 30_000 : null,
   );
 
   // The roster is independent of the date and filters.
@@ -415,7 +418,14 @@ export default function Calendar() {
               />
             ) : null}
           </div>
-          {warming ? (
+          {mirrorIssue ? (
+            <p
+              className="shrink-0 border-b border-border bg-warning/10 px-3 py-2 text-xs text-warning sm:px-5"
+              role="status"
+            >
+              {t("Some episode dates could not be updated. Ether will try again.")}
+            </p>
+          ) : warming ? (
             <p
               className="shrink-0 border-b border-border bg-info/10 px-3 py-2 text-xs text-info sm:px-5"
               role="status"

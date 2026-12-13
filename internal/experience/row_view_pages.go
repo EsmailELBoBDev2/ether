@@ -166,7 +166,11 @@ func (s *RowViewService) resolveRowViews(ctx context.Context, reqs []frontend.Ro
 		}
 		start := min(q.Offset, len(entries))
 		end := min(start+q.Limit, len(entries))
-		page := frontend.RowViewPage{ExpiresAt: time.UnixMilli(rec.expires), RankedTop10: snap.Row.RankedTop10 || snap.Row.Layout.RankedTop10, Total: len(entries), TotalExact: !snap.Truncated, Truncated: snap.Truncated, More: end < len(entries), Entries: entries[start:end]}
+		description := &frontend.RowViewDescription{
+			RowView:    frontend.RowView{ID: q.ID, Key: snap.Row.ID, Title: snap.Row.Title, Kind: snap.Row.Kind, Purpose: snap.Row.Purpose, Layout: snap.Row.Layout, Rank: snap.Row.Rank, ExpiresAt: time.UnixMilli(rec.expires)},
+			Collection: snap.Row.Collection, Placement: snap.Placement, ViewID: snap.ViewID, Tab: snap.Tab, Item: snap.Item,
+		}
+		page := frontend.RowViewPage{Description: description, ExpiresAt: time.UnixMilli(rec.expires), RankedTop10: snap.Row.RankedTop10 || snap.Row.Layout.RankedTop10, Total: len(entries), TotalExact: !snap.Truncated, Truncated: snap.Truncated, More: end < len(entries), Entries: entries[start:end]}
 		pages[n] = page
 		offsets[n] = len(subjects)
 		if len(page.Entries) == 0 {

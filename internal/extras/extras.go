@@ -340,21 +340,28 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 	}
 	iso := ISO639(lang)
 	discoverOn := s.DiscoverAvailable()
-	videosOn := trailerTMDBID(parent) > 0 && s.videoSourceAvailable()
+	tmdbID := trailerTMDBID(parent)
+	videosOn := tmdbID > 0 && s.videoSourceAvailable()
 	cmdOn := videosOn && s.CommandAvailable()
 	includeClientYouTube := slices.Contains(opts, IncludeClientYouTube)
 	clientOnly := videosOn && !cmdOn && includeClientYouTube
 	if !discoverOn && !cmdOn && !clientOnly {
 		return nil, nil
 	}
-	cacheKey := fmt.Sprintf("%s|%s|%t|%t", parent.Key.String(), iso, discoverOn, cmdOn)
+	cacheKey := fmt.Sprintf("v2|%s|%s|%t|%t|%s|%d|%d|%d",
+		parent.Key.String(), iso, discoverOn, cmdOn, parent.Type, tmdbID, parent.Season, parent.Episode)
+	if discoverOn {
+		// Discover resolves the parent rating key against these catalogue IDs.
+		ids, _ := json.Marshal([]core.IDs{parent.IDs, parent.ShowIDs})
+		cacheKey += "|" + string(ids)
+	}
 	if includeClientYouTube {
 		cacheKey += fmt.Sprintf("|client-youtube=%t", clientOnly)
 	}
 
 	s.mu.Lock()
 	if e, ok := s.lists[cacheKey]; ok && s.now().Before(e.expires) {
-		out := s.cloneAndRegisterLocked(e.extras)
+		out := s.cloneAndRegisterLocked(e.extras, parent.Title)
 		s.mu.Unlock()
 		return out, nil
 	}
@@ -363,7 +370,7 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 	if items, expires, ok := s.loadListDB(ctx, cacheKey); ok {
 		s.mu.Lock()
 		s.pruneLocked()
-		out := s.cloneAndRegisterLocked(items)
+		out := s.cloneAndRegisterLocked(items, parent.Title)
 		s.putListLocked(cacheKey, out, expires)
 		s.mu.Unlock()
 		return out, nil
@@ -377,7 +384,7 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 		}
 		s.mu.Lock()
 		if e, ok := s.lists[cacheKey]; ok && s.now().Before(e.expires) {
-			out := s.cloneAndRegisterLocked(e.extras)
+			out := s.cloneAndRegisterLocked(e.extras, parent.Title)
 			s.mu.Unlock()
 			return out, nil
 		}
@@ -416,7 +423,7 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 		select {
 		case <-flight.done:
 			s.mu.Lock()
-			out := s.cloneAndRegisterLocked(flight.extras)
+			out := s.cloneAndRegisterLocked(flight.extras, parent.Title)
 			s.mu.Unlock()
 			return out, nil
 		case <-timer.C:
@@ -490,9 +497,10 @@ func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lan
 	return out
 }
 
-func (s *Service) cloneAndRegisterLocked(in []Extra) []Extra {
+func (s *Service) cloneAndRegisterLocked(in []Extra, parentTitle string) []Extra {
 	out := append([]Extra(nil), in...)
 	for i := range out {
+		out[i].ParentTitle = parentTitle
 		out[i] = s.registerLocked(out[i])
 	}
 	return out

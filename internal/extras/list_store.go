@@ -35,28 +35,30 @@ CREATE INDEX extras_items_expires ON extras_items(expires_at);
 // storedExtra is the durable JSON representation of an Extra list entry.
 // It carries clip metadata only — never video bytes or resolved signed URLs.
 type storedExtra struct {
-	Key         core.RatingKey `json:"k,omitempty"`
-	ParentKey   core.RatingKey `json:"pk"`
-	ParentTitle string         `json:"pt,omitempty"`
-	Title       string         `json:"t"`
-	Subtype     string         `json:"st"`
-	ExtraType   int            `json:"et"`
-	Site        string         `json:"s,omitempty"`
-	SiteKey     string         `json:"sk,omitempty"`
-	DiscoverKey string         `json:"dk,omitempty"`
-	Language    string         `json:"l,omitempty"`
-	Official    bool           `json:"o,omitempty"`
-	PublishedAt int64          `json:"pa,omitempty"`
-	Size        int            `json:"sz,omitempty"`
-	DurationMs  int64          `json:"dm,omitempty"`
-	Source      string         `json:"src"`
-	Identity    string         `json:"id"`
+	Key               core.RatingKey `json:"k,omitempty"`
+	ParentKey         core.RatingKey `json:"pk"`
+	ParentTitle       string         `json:"pt,omitempty"`
+	Title             string         `json:"t"`
+	Subtype           string         `json:"st"`
+	ExtraType         int            `json:"et"`
+	Site              string         `json:"s,omitempty"`
+	SiteKey           string         `json:"sk,omitempty"`
+	DiscoverKey       string         `json:"dk,omitempty"`
+	Language          string         `json:"l,omitempty"`
+	Official          bool           `json:"o,omitempty"`
+	LegacyPublishedAt int64          `json:"pa,omitempty"`
+	PublishedAt       *time.Time     `json:"publishedAt,omitempty"`
+	Size              int            `json:"sz,omitempty"`
+	DurationMs        int64          `json:"dm,omitempty"`
+	Source            string         `json:"src"`
+	Identity          string         `json:"id"`
 }
 
 func toStoredExtra(e Extra) storedExtra {
-	var pub int64
+	var pub *time.Time
 	if !e.PublishedAt.IsZero() {
-		pub = e.PublishedAt.Unix()
+		utc := e.PublishedAt.UTC()
+		pub = &utc
 	}
 	return storedExtra{
 		Key:         e.Key,
@@ -80,8 +82,10 @@ func toStoredExtra(e Extra) storedExtra {
 
 func (se storedExtra) toExtra() Extra {
 	var pub time.Time
-	if se.PublishedAt > 0 {
-		pub = time.Unix(se.PublishedAt, 0).UTC()
+	if se.PublishedAt != nil {
+		pub = se.PublishedAt.UTC()
+	} else if se.LegacyPublishedAt != 0 {
+		pub = time.Unix(se.LegacyPublishedAt, 0).UTC()
 	}
 	id := se.Identity
 	if id == "" {

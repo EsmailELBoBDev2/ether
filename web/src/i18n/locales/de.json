@@ -7763,6 +7763,7 @@
   "m_1438e945baf94e": "Für das lokale Regal ausgewählt",
   "m_1439c81a7276c7": "Befehl kopieren",
   "m_143b6b6831a54a": "Füge mindestens einen Indexer hinzu.",
+  "m_143cf9bd6bbc9c": "Kapitel",
   "m_143df1590001ae": "Anheftungen durchsuchen",
   "m_143e42d7030e08": {
     "one": "{count} Konto gesund",
@@ -12242,6 +12243,5 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} Vorlage",
     "other": "{count} Vorlagen"
-  },
-  "m_143cf9bd6bbc9c": "Kapitel"
+  }
 }

@@ -8149,6 +8149,7 @@
   "m_1438e945baf94e": "Wybrano do lokalnej półki",
   "m_1439c81a7276c7": "Kopiuj polecenie",
   "m_143b6b6831a54a": "Dodaj co najmniej jeden indeksator.",
+  "m_143cf9bd6bbc9c": "Rozdział",
   "m_143df1590001ae": "Szukaj przypięć",
   "m_143e42d7030e08": {
     "few": "{count} konta sprawne",
@@ -12842,6 +12843,5 @@
     "many": "{count} szablonów",
     "one": "{count} szablon",
     "other": "{count} szablonów"
-  },
-  "m_143cf9bd6bbc9c": "Rozdział"
+  }
 }

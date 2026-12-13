@@ -62,14 +62,14 @@ func (r *Runtime) CurrentCoordinator(ctx context.Context, id string) (Coordinato
 
 const coordinationLease = 2 * time.Second
 
-func (r *Runtime) initializeCoordinator(ctx context.Context, route Route) error {
+func (r *Runtime) initializeCoordinator(ctx context.Context, tx *sql.Tx, route Route) error {
 	if !r.clockReady() {
 		return ErrDenied
 	}
 	if route.Fence.Generation <= 0 {
 		return nil
 	}
-	_, err := r.o.DB.ExecContext(ctx, `INSERT INTO clusterplayback_coordinators(session,generation,node,boot,epoch,deadline) VALUES(?,?,?,?,1,?) ON CONFLICT(session) DO UPDATE SET generation=excluded.generation,node=excluded.node,boot=excluded.boot,epoch=clusterplayback_coordinators.epoch+1,deadline=excluded.deadline WHERE clusterplayback_coordinators.generation<excluded.generation`, route.Fence.Session, route.Fence.Generation, route.Fence.Controller.ID, route.Fence.Controller.Boot, time.Now().Add(coordinationLease+2*r.o.ClockSkew).UnixMilli())
+	_, err := tx.ExecContext(ctx, `INSERT INTO clusterplayback_coordinators(session,generation,node,boot,epoch,deadline) VALUES(?,?,?,?,1,?) ON CONFLICT(session) DO UPDATE SET generation=excluded.generation,node=excluded.node,boot=excluded.boot,epoch=clusterplayback_coordinators.epoch+1,deadline=excluded.deadline WHERE clusterplayback_coordinators.generation<excluded.generation`, route.Fence.Session, route.Fence.Generation, route.Fence.Controller.ID, route.Fence.Controller.Boot, time.Now().Add(coordinationLease+2*r.o.ClockSkew).UnixMilli())
 	return err
 }
 

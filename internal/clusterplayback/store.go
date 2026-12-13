@@ -3,13 +3,13 @@ package clusterplayback
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
+
 	"github.com/braedonsaunders/ether/internal/nodewire"
 	"github.com/braedonsaunders/ether/internal/placement"
 	"github.com/braedonsaunders/ether/internal/store"
-	"time"
 )
 
 var ErrDenied = errors.New("clusterplayback: denied")
@@ -43,9 +43,13 @@ type Route struct {
 }
 
 func (r *Runtime) route(ctx context.Context, id string) (Route, error) {
+	return readRoute(ctx, r.o.DB, id)
+}
+
+func readRoute(ctx context.Context, q store.Querier, id string) (Route, error) {
 	var raw string
 	var out Route
-	err := r.o.DB.QueryRowContext(ctx, `SELECT route FROM clusterplayback_routes WHERE session=?`, id).Scan(&raw)
+	err := q.QueryRowContext(ctx, `SELECT route FROM clusterplayback_routes WHERE session=?`, id).Scan(&raw)
 	if err != nil {
 		return out, err
 	}
@@ -59,18 +63,29 @@ func (r *Runtime) putRoute(ctx context.Context, route Route) error {
 	if e != nil {
 		return e
 	}
-	result, e := r.o.DB.ExecContext(ctx, `INSERT INTO clusterplayback_routes(session,generation,route,touched_at) VALUES(?,?,?,?) ON CONFLICT(session) DO UPDATE SET generation=excluded.generation,route=excluded.route,touched_at=excluded.touched_at WHERE clusterplayback_routes.generation<excluded.generation`, route.Fence.Session, route.Fence.Generation, string(b), time.Now().UnixMilli())
+	tx, e := r.o.DB.BeginTx(ctx, nil)
 	if e != nil {
 		return e
 	}
-	got, e := r.route(ctx, route.Fence.Session)
+	defer tx.Rollback()
+	result, e := tx.ExecContext(ctx, `INSERT INTO clusterplayback_routes(session,generation,route,touched_at) VALUES(?,?,?,?) ON CONFLICT(session) DO UPDATE SET generation=excluded.generation,route=excluded.route,touched_at=excluded.touched_at WHERE clusterplayback_routes.generation<excluded.generation`, route.Fence.Session, route.Fence.Generation, string(b), time.Now().UnixMilli())
+	if e != nil {
+		return e
+	}
+	got, e := readRoute(ctx, tx, route.Fence.Session)
 	if e != nil || (got != route && (got.Fence != route.Fence || got.SourceGeneration <= route.SourceGeneration)) {
 		return ErrDenied
+	}
+	if e = r.initializeCoordinator(ctx, tx, route); e != nil {
+		return e
+	}
+	if e = tx.Commit(); e != nil {
+		return e
 	}
 	if changed, err := result.RowsAffected(); err == nil && changed > 0 {
 		r.routeChanged(ctx, route.Fence.Session)
 	}
-	return r.initializeCoordinator(ctx, route)
+	return nil
 }
 
 // Verifier is constructed before placement.New and bound once after NewRuntime.
@@ -93,4 +108,3 @@ func (v *Verifier) VerifyRetired(ctx context.Context, f placement.Fence, _ strin
 }
 
 var _ placement.RetirementVerifier = (*Verifier)(nil)
-var _ = sql.ErrNoRows

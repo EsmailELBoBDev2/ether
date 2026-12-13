@@ -84,6 +84,43 @@ INSERT INTO livetv_dvr_projection(id,data,deleted)
 SELECT id,data,0 FROM livetv_dvr_recordings WHERE status IN ('completed','partial')
 ON CONFLICT(id) DO NOTHING;
 `)
+
+	// Keep retention tied to finishing a recording. Corrections to an already
+	// finished row only refresh its library projection.
+	const finishedUpdate = `OLD.status=NEW.status AND NEW.status IN ('completed','partial')`
+	const hintsChanged = `OLD.path<>NEW.path OR OLD.duration_ms<>NEW.duration_ms OR OLD.size_bytes<>NEW.size_bytes`
+	const recordingMatch = `
+DROP INDEX livetv_dvr_recordings_match;
+CREATE INDEX livetv_dvr_recordings_match ON livetv_dvr_recordings(user_id,match_key) WHERE status='completed' AND size_bytes>0;
+`
+	// Requeue affected older imports through the existing bounded projection
+	// queue so they get the same playback flags and season as new recordings.
+	requeue := func(episode, season, mediaType string) string {
+		return `
+INSERT INTO livetv_dvr_projection(id,data,deleted)
+SELECT id,data,0 FROM livetv_dvr_recordings
+WHERE status IN ('completed','partial') AND (
+  size_bytes<=0 OR duration_ms<=0 OR
+  (COALESCE(` + episode + `,0)>0 AND COALESCE(` + season + `,0)<=0 AND COALESCE(` + mediaType + `,'')<>'movie')
+)
+ON CONFLICT(id) DO NOTHING;
+`
+	}
+	store.Register(component, 9, recordingMatch+
+		`CREATE TRIGGER livetv_dvr_recording_correct AFTER UPDATE ON livetv_dvr_recordings
+WHEN `+finishedUpdate+` AND (`+hintsChanged+` OR json_extract(OLD.data,'$.programme') IS NOT json_extract(NEW.data,'$.programme'))
+BEGIN `+project+` END;`+
+		requeue("json_extract(data,'$.programme.episode')", "json_extract(data,'$.programme.season')", "json_extract(data,'$.programme.mediaType')"))
+	store.RegisterDialect(component, 9, store.Postgres, recordingMatch+
+		`CREATE FUNCTION livetv_dvr_recording_correct() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  `+project+`
+  RETURN NEW;
+END; $$;
+CREATE TRIGGER livetv_dvr_recording_correct AFTER UPDATE ON livetv_dvr_recordings FOR EACH ROW
+WHEN (`+finishedUpdate+` AND (`+hintsChanged+` OR (OLD.data::jsonb->'programme') IS DISTINCT FROM (NEW.data::jsonb->'programme')))
+EXECUTE FUNCTION livetv_dvr_recording_correct();`+
+		requeue("(data::jsonb->'programme'->>'episode')::bigint", "(data::jsonb->'programme'->>'season')::bigint", "data::jsonb->'programme'->>'mediaType'"))
 }
 
 // ProjectionBatchSize is the maximum number of queued library changes read at once.

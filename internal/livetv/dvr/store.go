@@ -132,10 +132,18 @@ func (s *Store) SaveRule(ctx context.Context, r *Rule) error {
 	}
 	now := s.now().UTC()
 	r.Updated = now
-	if r.ID == "" {
-		return insertRule(ctx, s.db, r, now)
+	tx, err := s.lockViewerRequests(ctx, r.UserID)
+	if err != nil {
+		return err
 	}
-	old, err := s.Rule(ctx, r.ID)
+	defer tx.Rollback()
+	if r.ID == "" {
+		if err := insertRule(ctx, tx, r, now); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	old, err := readRule(ctx, tx, r.ID)
 	if err != nil {
 		return err
 	}
@@ -147,8 +155,10 @@ func (s *Store) SaveRule(ctx context.Context, r *Rule) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE livetv_dvr_rules SET enabled=?,priority=?,data=?,updated_ms=? WHERE id=?`, boolInt(r.Enabled), r.Priority, string(data), now.UnixMilli(), r.ID)
-	return err
+	if _, err := tx.ExecContext(ctx, `UPDATE livetv_dvr_rules SET enabled=?,priority=?,data=?,updated_ms=? WHERE id=?`, boolInt(r.Enabled), r.Priority, string(data), now.UnixMilli(), r.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func insertRule(ctx context.Context, db execer, r *Rule, now time.Time) error {
@@ -199,8 +209,14 @@ func (s *Store) FindOrCreateRule(ctx context.Context, r Rule, matches func(Rule)
 }
 
 func (s *Store) Rule(ctx context.Context, id string) (Rule, error) {
+	return readRule(ctx, s.db, id)
+}
+
+func readRule(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, id string) (Rule, error) {
 	var data string
-	err := s.db.QueryRowContext(ctx, `SELECT data FROM livetv_dvr_rules WHERE id=?`, id).Scan(&data)
+	err := db.QueryRowContext(ctx, `SELECT data FROM livetv_dvr_rules WHERE id=?`, id).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Rule{}, core.ErrNotFound
 	}
@@ -253,7 +269,11 @@ func queryRules(ctx context.Context, db interface {
 // DeleteRule removes a rule and cancels its jobs that have not started.
 // Jobs already recording finish; finished jobs and recordings stay.
 func (s *Store) DeleteRule(ctx context.Context, id string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	rule, err := s.Rule(ctx, id)
+	if err != nil {
+		return err
+	}
+	tx, err := s.lockViewerRequests(ctx, rule.UserID)
 	if err != nil {
 		return err
 	}
@@ -285,6 +305,12 @@ type JobQuery struct {
 }
 
 func (s *Store) Jobs(ctx context.Context, q JobQuery) ([]Job, error) {
+	return queryJobs(ctx, s.db, q)
+}
+
+func queryJobs(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, q JobQuery) ([]Job, error) {
 	var where []string
 	var args []any
 	if q.UserID != 0 {
@@ -322,7 +348,7 @@ func (s *Store) Jobs(ctx context.Context, q JobQuery) ([]Job, error) {
 	if q.Limit > 0 {
 		query += fmt.Sprintf(` LIMIT %d`, q.Limit)
 	}
-	return queryJobs(ctx, s.db, query, args...)
+	return queryJobRows(ctx, db, query, args...)
 }
 
 // DueJobs selects eligible starts before applying the dispatch limit. Active
@@ -331,7 +357,7 @@ func (s *Store) DueJobs(ctx context.Context, cutoff time.Time, limit int) ([]Job
 	dialect := store.DialectOf(s.db)
 	prePad := store.JSONInt(dialect, "data", "prePad")
 	priority := store.JSONInt(dialect, "data", "priority")
-	return queryJobs(ctx, s.db, `SELECT data FROM livetv_dvr_jobs
+	return queryJobRows(ctx, s.db, `SELECT data FROM livetv_dvr_jobs
 WHERE status IN ('scheduled','conflict','recording') AND start_ms<=?
 AND start_ms-COALESCE(`+prePad+`,0)/1000000<=?
 AND NOT EXISTS (SELECT 1 FROM livetv_dvr_leases WHERE job_id=livetv_dvr_jobs.id AND until_ms>?)
@@ -339,7 +365,7 @@ ORDER BY COALESCE(`+priority+`,0) DESC, start_ms, id LIMIT ?`,
 		cutoff.Add(maxPad).UnixMilli(), cutoff.UnixMilli(), s.now().UnixMilli(), limit)
 }
 
-func queryJobs(ctx context.Context, db interface {
+func queryJobRows(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, query string, args ...any) ([]Job, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
@@ -386,17 +412,16 @@ func readJob(ctx context.Context, db interface {
 
 // InsertJob stores a new job. ID and times are filled in.
 func (s *Store) InsertJob(ctx context.Context, j *Job) error {
-	_, err := insertJob(ctx, s.db, s.now(), j, false)
-	return err
+	return insertJob(ctx, s.db, s.now(), j)
 }
 
 type execer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
-func insertJob(ctx context.Context, db execer, now time.Time, j *Job, planned bool) (bool, error) {
+func insertJob(ctx context.Context, db execer, now time.Time, j *Job) error {
 	if j.UserID == 0 || j.Programme.ChannelID == "" || !j.Programme.End.After(j.Programme.Start) {
-		return false, fmt.Errorf("a job needs an owner, a channel and an airing")
+		return fmt.Errorf("a job needs an owner, a channel and an airing")
 	}
 	if j.ID == "" {
 		j.ID = newID()
@@ -411,19 +436,12 @@ func insertJob(ctx context.Context, db execer, now time.Time, j *Job, planned bo
 	j.Created, j.Updated = now, now
 	data, err := json.Marshal(j)
 	if err != nil {
-		return false, err
+		return err
 	}
 	q := `INSERT INTO livetv_dvr_jobs(id,user_id,rule_id,match_key,channel_id,start_ms,end_ms,status,data,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?)`
-	if planned {
-		q += ` ON CONFLICT DO NOTHING`
-	}
-	res, err := db.ExecContext(ctx, q,
+	_, err = db.ExecContext(ctx, q,
 		j.ID, j.UserID, j.RuleID, j.MatchKey, j.Programme.ChannelID, j.Programme.Start.UnixMilli(), j.Programme.End.UnixMilli(), string(j.Status), string(data), now.UnixMilli(), now.UnixMilli())
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n != 0, err
+	return err
 }
 
 // UpdateJob replaces a stored job.
@@ -507,7 +525,7 @@ func (s *Store) ScheduleOnceResult(ctx context.Context, userID int64, p Programm
 		return jobs[0], false, nil
 	}
 	j := Job{UserID: userID, Programme: p, MatchKey: EpisodeKey(p), PrePad: prePad, PostPad: postPad, Priority: priority}
-	if _, err := insertJob(ctx, tx, s.now(), &j, false); err != nil {
+	if err := insertJob(ctx, tx, s.now(), &j); err != nil {
 		return Job{}, false, err
 	}
 	return j, true, tx.Commit()

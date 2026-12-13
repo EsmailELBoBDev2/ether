@@ -23,7 +23,7 @@ CREATE INDEX catalog_season_air_cursor ON catalog_titles(released_ts,key DESC) W
 // status, as in seasonAddedDateSQL.
 func seasonSortValues(asOf string) string {
 	return "season_added_ts=" + seasonAddedDateSQL("catalog_titles", asOf) + "," +
-		"season_premiere_ts=COALESCE(NULLIF(catalog_titles.released_ts,0)," +
+		"season_premiere_ts=COALESCE(CASE WHEN catalog_titles.release_known=1 THEN catalog_titles.released_ts END," +
 		"(SELECT air_ep.released_ts" + seasonEpisodes("catalog_titles") +
 		" AND air_ep.adult=0 AND air_ep.release_known=1 AND air_ep.released_ts<=" + asOf +
 		" ORDER BY air_ep.released_ts LIMIT 1),0)"
@@ -60,15 +60,15 @@ func init() {
 		sqliteRefresh("OLD")+" END;"+
 		"CREATE TRIGGER catalog_season_sort_update AFTER UPDATE OF "+cols+" ON catalog_titles WHEN "+
 		"OLD.type IS NOT NEW.type OR OLD.show_key IS NOT NEW.show_key OR OLD.season IS NOT NEW.season OR "+
-		"OLD.released_ts IS NOT NEW.released_ts OR OLD.adult IS NOT NEW.adult BEGIN "+
+		"OLD.released_ts IS NOT NEW.released_ts OR OLD.release_known IS NOT NEW.release_known OR OLD.adult IS NOT NEW.adult BEGIN "+
 		sqliteRefresh("NEW")+strings.TrimSuffix(sqliteRefresh("OLD"), ";")+
 		" AND (OLD.show_key IS NOT NEW.show_key OR OLD.season IS NOT NEW.season OR NEW.type NOT IN ('season','episode')); END;")
 	store.RegisterDialect(component, 1, store.Postgres, seasonSortBackfill("BIGINT", pgNow)+`
 CREATE FUNCTION catalog_season_sort_change() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE old_show BIGINT; old_season INTEGER; new_show BIGINT; new_season INTEGER; season_key BIGINT;
 BEGIN
- IF TG_OP='UPDATE' AND (OLD.type,OLD.show_key,OLD.season,OLD.released_ts,OLD.adult)
-     IS NOT DISTINCT FROM (NEW.type,NEW.show_key,NEW.season,NEW.released_ts,NEW.adult) THEN RETURN NULL; END IF;
+ IF TG_OP='UPDATE' AND (OLD.type,OLD.show_key,OLD.season,OLD.released_ts,OLD.release_known,OLD.adult)
+     IS NOT DISTINCT FROM (NEW.type,NEW.show_key,NEW.season,NEW.released_ts,NEW.release_known,NEW.adult) THEN RETURN NULL; END IF;
  IF TG_OP<>'INSERT' AND OLD.type IN ('season','episode') THEN old_show := OLD.show_key; old_season := OLD.season; END IF;
  IF TG_OP<>'DELETE' AND NEW.type IN ('season','episode') THEN new_show := NEW.show_key; new_season := NEW.season; END IF;
  FOR season_key IN SELECT key FROM catalog_titles WHERE type='season' AND
@@ -100,7 +100,7 @@ func seasonSortRebuild(asOf string) string {
  GROUP BY show_key,season
 ), dates AS (
  SELECT s.key, COALESCE(a.latest,CASE WHEN s.released_ts<=` + asOf + ` THEN s.released_ts END,0) AS added,
-        COALESCE(NULLIF(s.released_ts,0),a.earliest,0) AS premiere
+        COALESCE(CASE WHEN s.release_known=1 THEN s.released_ts END,a.earliest,0) AS premiere
  FROM catalog_titles s LEFT JOIN aired a ON a.show_key=s.show_key AND a.season=s.season WHERE s.type='season'
 )
 UPDATE catalog_titles SET season_added_ts=dates.added,season_premiere_ts=dates.premiere

@@ -59,7 +59,7 @@ func (c *Catalog) scheduledPremieresSQL(candidates string) string {
 	// canonical announcement for the same season.
 	return `SELECT ` + prefixedCols("t") + `,air.air_ts,air.season,0,air.show_key
 	FROM (
-		SELECT s.key,s.show_key,s.season,COALESCE(` + c.scheduleDateSQL("m.air_date") + `,NULLIF(s.released_ts,0)) AS air_ts
+		SELECT s.key,s.show_key,s.season,COALESCE(` + c.scheduleDateSQL("m.air_date") + `,CASE WHEN s.release_known=1 THEN s.released_ts END) AS air_ts
 		FROM chosen_orders o CROSS JOIN catalog_titles s
 		LEFT JOIN catalog_order_seasons m
 		  ON o.uses_layout=1 AND m.show_key=o.show_key AND m.provider=o.provider

@@ -69,6 +69,7 @@ type changesState struct {
 type manualSyncKey struct{}
 
 func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv bool, today time.Time) error {
+	c.setProgress(func(p *SyncProgress) { p.Phase = "changes" })
 	var state *changesState
 	var raw string
 	var invalid error
@@ -116,7 +117,6 @@ func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv boo
 		// IDs that could not be decoded remain only in the archived value.
 		// Replaying the feed recovers IDs still present in the window.
 	}
-	c.setProgress(func(p *SyncProgress) { p.Phase = "changes" })
 	var ids []int64
 	var feedErr error
 	var next *changeCursor
@@ -247,6 +247,7 @@ func (c *Catalog) changedIDs(ctx context.Context, src changesSource, tv bool, si
 				}
 				return readWindow(mid.AddDate(0, 0, 1), end, 1, 0, nil)
 			}
+			c.setProgress(func(p *SyncProgress) { p.LastProgressAt = c.now() })
 			for _, ch := range res.Results {
 				if ch.ID > 0 && !seen[ch.ID] {
 					seen[ch.ID] = true

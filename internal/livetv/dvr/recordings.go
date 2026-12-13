@@ -17,17 +17,18 @@ import (
 // Recording is a file a job produced. Status is JobRecording while the job
 // runs, then JobCompleted or JobPartial.
 type Recording struct {
-	ID         string    `json:"id"`
-	UserID     int64     `json:"userId"`
-	JobID      string    `json:"jobId"`
-	RuleID     string    `json:"ruleId,omitempty"`
-	MatchKey   string    `json:"matchKey"`
-	Path       string    `json:"path"`
-	Status     JobStatus `json:"status"`
-	SizeBytes  int64     `json:"sizeBytes"`
-	DurationMS int64     `json:"durationMs"`
-	Protect    bool      `json:"protect,omitempty"`
-	Programme  Programme `json:"programme"`
+	ID         string           `json:"id"`
+	UserID     int64            `json:"userId"`
+	JobID      string           `json:"jobId"`
+	RuleID     string           `json:"ruleId,omitempty"`
+	MatchKey   string           `json:"matchKey"`
+	Path       string           `json:"path"`
+	Status     JobStatus        `json:"status"`
+	SizeBytes  int64            `json:"sizeBytes"`
+	DurationMS int64            `json:"durationMs"`
+	Protect    bool             `json:"protect,omitempty"`
+	Programme  Programme        `json:"programme"`
+	Capture    *CaptureProgress `json:"capture,omitempty"`
 	// Gaps counts interruptions during capture.
 	Gaps int `json:"gaps,omitempty"`
 	// MediaPrefix identifies the first bytes committed to this file across
@@ -40,6 +41,14 @@ type Recording struct {
 type MediaPrefix struct {
 	Size int    `json:"size"`
 	Hash string `json:"hash"`
+}
+
+// CaptureProgress is the source clock and programme coverage at SizeBytes
+// for a recording in progress.
+type CaptureProgress struct {
+	End      time.Time     `json:"end"`
+	Coverage time.Duration `json:"coverage"`
+	Target   time.Duration `json:"target"`
 }
 
 // SaveRecording inserts or replaces a recording.
@@ -296,8 +305,14 @@ func (s *Store) HasProgrammeRecording(ctx context.Context, userID int64, p Progr
 }
 
 func (s *Store) HasRecording(ctx context.Context, userID int64, key string) (bool, error) {
+	return hasRecording(ctx, s.db, userID, key)
+}
+
+func hasRecording(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, userID int64, key string) (bool, error) {
 	var found int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM livetv_dvr_recordings WHERE user_id=? AND match_key=? AND status='completed' LIMIT 1`, userID, key).Scan(&found)
+	err := db.QueryRowContext(ctx, `SELECT 1 FROM livetv_dvr_recordings WHERE user_id=? AND match_key=? AND status='completed' AND size_bytes>0 LIMIT 1`, userID, key).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

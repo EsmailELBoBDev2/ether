@@ -30,12 +30,12 @@ func (c *Client) Images(ctx context.Context, ref core.ProviderRef) (core.Artwork
 
 func (c *Client) images(ctx context.Context, typ core.MediaType, r record, lang string) (core.Artwork, error) {
 	var out core.Artwork
+	var previews []core.ArtworkImageFile
+	var dictionaryErr error
 	items := slices.Concat(r.Artworks, r.Artwork)
 	if len(items) > 0 {
 		types, _, err := get[[]artworkType](ctx, c, "/artwork/types", cachePolicy{fresh: 7 * 24 * time.Hour})
-		if err != nil {
-			return out, err
-		}
+		dictionaryErr = err
 		kinds := make(map[int64]string, len(types))
 		for _, t := range types {
 			kind := artworkKind(t.Slug)
@@ -72,7 +72,7 @@ func (c *Client) images(ctx context.Context, typ core.MediaType, r record, lang 
 			case "backdrop":
 				out.Backdrops = append(out.Backdrops, im)
 				if thumb := imageURL(item.Thumbnail); thumb != "" {
-					out.Still = append(out.Still, core.ArtworkImageFile{FilePath: thumb, ISO639: im.ISO639, VoteAvg: im.VoteAvg})
+					previews = append(previews, core.ArtworkImageFile{FilePath: thumb, ISO639: im.ISO639, VoteAvg: im.VoteAvg})
 				}
 			case "logo":
 				out.Logos = append(out.Logos, im)
@@ -90,7 +90,8 @@ func (c *Client) images(ctx context.Context, typ core.MediaType, r record, lang 
 			*group = append(*group, core.ArtworkImageFile{FilePath: path})
 		}
 	}
-	return out, nil
+	out.Still = append(out.Still, previews...)
+	return out, dictionaryErr
 }
 
 func artworkLanguage(value string) string {

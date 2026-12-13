@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -27,9 +28,6 @@ const (
 	dvrPartialSuffix = ".partial"
 	// dvrStall re-tunes a session that has produced no new segment.
 	dvrStall = time.Minute
-	// dvrLateBy marks a recording partial when its first media arrived
-	// this long after the programme started.
-	dvrLateBy = 2 * time.Minute
 )
 
 const dvrMediaPrefixSize = 4096
@@ -53,8 +51,7 @@ var dvrCaps = core.ClientCaps{
 // dvrRecorder records one job. It is an in-process client of an ordinary
 // live session: the session does source selection, failover and provider
 // connection limits exactly as for a viewer, and the recorder appends the
-// session's segments to the file. Segment numbers are the session's own,
-// so a segment is never written twice within one session.
+// session's segments to the file within the job's capture window.
 type dvrRecorder struct {
 	d       *dvrRuntime
 	job     dvr.Job
@@ -86,12 +83,11 @@ func (r *dvrRecorder) stopRequested() bool {
 }
 
 type dvrProgress struct {
-	bytes     int64
-	duration  time.Duration
-	target    time.Duration
-	gaps      int
-	firstData time.Time
-	lastErr   string
+	bytes    int64
+	duration time.Duration
+	capture  dvr.CaptureProgress
+	gaps     int
+	lastErr  string
 }
 
 func (r *dvrRecorder) run(parent context.Context) {
@@ -182,8 +178,14 @@ func (r *dvrRecorder) run(parent context.Context) {
 	}
 	log.Debug("dvr recording file ready", "path", rec.Path)
 	prog := dvrProgress{bytes: rec.SizeBytes, duration: time.Duration(rec.DurationMS) * time.Millisecond, gaps: rec.Gaps}
-	if prog.bytes > 0 {
-		prog.firstData = rec.Created
+	if rec.Capture != nil {
+		prog.capture = *rec.Capture
+	} else if prog.bytes > 0 {
+		// Older partials have no source clock. Keep their bytes and resume
+		// from this attempt rather than copying rewind history into them.
+		prog.capture.End = s.o.Now()
+	}
+	if prog.bytes > 0 && rec.Capture == nil {
 		prog.gaps++
 	}
 	writeErr := r.pull(ctx, user, f, &rec, &prog, log)
@@ -241,9 +243,14 @@ func (r *dvrRecorder) waitForMedia(ctx context.Context, rec dvr.Recording) {
 
 func (r *dvrRecorder) checkpoint(ctx context.Context, rec *dvr.Recording, prog dvrProgress) error {
 	return r.d.store.WithLease(ctx, r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
-		rec.SizeBytes, rec.DurationMS, rec.Gaps = prog.bytes, prog.duration.Milliseconds(), prog.gaps
-		return tx.SaveRecording(rec)
+		return saveDVRProgress(tx, rec, prog)
 	})
+}
+
+func saveDVRProgress(tx dvr.LeaseTx, rec *dvr.Recording, prog dvrProgress) error {
+	rec.SizeBytes, rec.DurationMS, rec.Gaps = prog.bytes, prog.duration.Milliseconds(), prog.gaps
+	rec.Capture = &prog.capture
+	return tx.SaveRecording(rec)
 }
 
 // cancelBeforeStart marks a job cancelled/skipped when a stop arrived before
@@ -288,7 +295,7 @@ func (r *dvrRecorder) open(ctx context.Context) (dvr.Recording, *os.File, error)
 		id := randomID()
 		// Persist the reservation before creating anything on disk. The
 		// unique name lets recovery distinguish this job's file from others.
-		name = strings.TrimSuffix(name, ext) + " (" + id[:12] + ")" + ext
+		name = strings.TrimSuffix(name, ext) + " (" + id[:dvrFileIDLength] + ")" + ext
 		rec = dvr.Recording{ID: id, UserID: r.job.UserID, JobID: r.job.ID, RuleID: r.job.RuleID, MatchKey: r.job.MatchKey, Path: filepath.Join(dir, name), Programme: r.job.Programme, Status: dvr.JobRecording}
 	}
 	if !dvrInside(dir, rec.Path) {
@@ -357,8 +364,8 @@ func openDVRFile(dir string, rec *dvr.Recording) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	final, err := checkedDVRFileSize(root, rel, *rec)
-	if err != nil || final >= 0 {
+	final, err := checkedDVRFinalSize(root, rel, *rec)
+	if err != nil || final > 0 {
 		// The former process may have renamed the file before committing.
 		return nil, err
 	}
@@ -390,8 +397,26 @@ func openDVRFile(dir string, rec *dvr.Recording) (*os.File, error) {
 		_ = f.Close()
 		return nil, errDVRMediaUnavailable
 	}
-	rec.SizeBytes = info.Size()
+	if rec.Capture != nil && info.Size() > rec.SizeBytes {
+		// Replay bytes written before the source checkpoint committed.
+		if err := f.Truncate(rec.SizeBytes); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+	} else {
+		rec.SizeBytes = info.Size()
+	}
 	return f, nil
+}
+
+// A final file with data must match the checkpoint. An empty final
+// does not establish ownership and may be replaced by a verified partial.
+func checkedDVRFinalSize(root *os.Root, path string, rec dvr.Recording) (int64, error) {
+	size, err := recordingFileSize(root, path)
+	if err != nil || size <= 0 {
+		return size, err
+	}
+	return validateDVRFileSize(root, path, size, rec)
 }
 
 // checkedDVRFileSize checks the checkpoint before any append or rename.
@@ -401,6 +426,10 @@ func checkedDVRFileSize(root *os.Root, path string, rec dvr.Recording) (int64, e
 	if err != nil || size < 0 {
 		return size, err
 	}
+	return validateDVRFileSize(root, path, size, rec)
+}
+
+func validateDVRFileSize(root *os.Root, path string, size int64, rec dvr.Recording) (int64, error) {
 	if size < rec.SizeBytes || (size == 0 && rec.DurationMS > 0) {
 		return 0, errDVRMediaUnavailable
 	}
@@ -434,28 +463,11 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 	s := r.d.s
 	bg := context.WithoutCancel(ctx)
 	end := r.end
-	appendMedia := func(data []byte) error {
-		if prog.bytes == 0 && len(data) > 0 {
-			// Record which media belongs here before the first write, so
-			// even a stop before the first checkpoint cannot hide its loss.
-			n := min(len(data), dvrMediaPrefixSize)
-			sum := sha256.Sum256(data[:n])
-			rec.MediaPrefix = &dvr.MediaPrefix{Size: n, Hash: hex.EncodeToString(sum[:])}
-			if err := r.d.store.WithLease(bg, r.lease, 0, func(tx dvr.LeaseTx) error {
-				return tx.SaveRecording(rec)
-			}); err != nil {
-				return err
-			}
-		}
-		// The fetch may have outlasted the lease. Fence the write after
-		// fetching the bytes, including the init segment.
-		return r.d.store.WithLease(bg, r.lease, 0, func(dvr.LeaseTx) error {
-			_, err := f.Write(data)
-			return err
-		})
-	}
-	sessionID, variant := "", ""
-	last := int64(-1)
+	windowStart, _ := r.job.Window()
+	sessionID, variant, lastMap := "", "", ""
+	var lastSeq, lastSpan int64
+	haveLast := false
+	const clockPrecision = time.Millisecond
 	lastNew := s.o.Now()
 	failures := 0
 	leaseAt := s.o.Now()
@@ -498,13 +510,6 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 					return err
 				}
 			}
-			if r.d.viewerTunes.Load() > 0 {
-				if err := r.waitForTuner(bg); err != nil {
-					return err
-				}
-				r.wait(ctx, time.Second, end)
-				continue
-			}
 			caps := dvrCaps
 			caps.ClientID = "ether-dvr-" + r.job.ID + "-" + r.lease.Generation
 			info, err := r.d.tune(context.WithValue(ctx, dvrTuneKey{}, true), user, r.job.Programme.ChannelID, caps, caps.ClientID)
@@ -522,7 +527,8 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 				r.wait(ctx, 10*time.Second, end)
 				continue
 			}
-			sessionID, variant, last, lastNew, failures = info.ID, "", -1, now, 0
+			sessionID, variant, lastMap, lastNew, failures = info.ID, "", "", now, 0
+			haveLast = false
 			id := info.ID
 			r.session.Store(&id)
 			r.job.Status, r.job.Reason = dvr.JobRecording, ""
@@ -546,44 +552,93 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			r.wait(ctx, 2*time.Second, end)
 			continue
 		}
-		if pl.init != "" && prog.bytes == 0 {
-			data, err := r.resource(ctx, user, sessionID, pl.init)
-			if err != nil {
-				r.wait(ctx, time.Second, end)
-				continue
-			}
-			if ctx.Err() != nil {
-				return nil
-			}
-			if err := appendMedia(data); err != nil {
-				return err
-			}
-			prog.bytes += int64(len(data))
-		}
 		for _, seg := range pl.segments {
-			if seg.n <= last {
+			if seg.duration <= 0 || seg.start.IsZero() || (haveLast && seg.n <= lastSeq) {
 				continue
 			}
-			if last >= 0 && seg.n > last+1 {
-				prog.gaps++
+			segEnd := seg.start.Add(seg.duration)
+			if !segEnd.After(windowStart) || !seg.start.Before(end) {
+				continue
 			}
-			data, err := r.segment(ctx, user, sessionID, seg.n)
-			if err != nil {
+			watermark := prog.capture.End
+			sameSpan := haveLast && seg.span == lastSpan
+			// Sequence and discontinuity numbers are local to the tune.
+			// Across tunes or spans, skip whole fragments that would
+			// replay captured time. Inside a span, allow HLS rounding.
+			head := watermark
+			if sameSpan && seg.n == lastSeq+1 {
+				head = head.Add(-clockPrecision)
+			}
+			if !segEnd.After(watermark) || seg.start.Before(head) {
+				continue
+			}
+			data, err := r.segment(ctx, user, sessionID, seg)
+			if err != nil || len(data) == 0 {
 				break
 			}
+			var init []byte
+			if seg.init != "" && (!sameSpan || seg.init != lastMap) {
+				init, err = r.resource(ctx, user, sessionID, seg.init)
+				if err != nil || len(init) == 0 {
+					break
+				}
+			}
 			if ctx.Err() != nil {
 				return nil
 			}
-			if err := appendMedia(data); err != nil {
+			next := *prog
+			next.bytes += int64(len(init)) + int64(len(data))
+			next.duration += seg.duration
+			next.capture.End = segEnd
+			next.capture.Target = max(next.capture.Target, pl.target, seg.duration)
+			from := latestDVRTime(latestDVRTime(seg.start, watermark), r.job.Programme.Start)
+			to := segEnd
+			if r.job.Programme.End.Before(to) {
+				to = r.job.Programme.End
+			}
+			next.capture.Coverage += max(0, to.Sub(from))
+			if (sameSpan && seg.n > lastSeq+1) || (!watermark.IsZero() && seg.start.Sub(watermark) > clockPrecision) {
+				next.gaps++
+			}
+			// Fetch both objects before taking the lease. Checkpoint the
+			// source boundary in the same fence as the file append.
+			if prog.bytes == 0 {
+				// Persist the identity before writing the first fragment so
+				// another node can verify media left by an interrupted write.
+				first := data
+				if len(init) > 0 {
+					first = init
+				}
+				n := min(len(first), dvrMediaPrefixSize)
+				sum := sha256.Sum256(first[:n])
+				rec.MediaPrefix = &dvr.MediaPrefix{Size: n, Hash: hex.EncodeToString(sum[:])}
+				if err := r.d.store.WithLease(bg, r.lease, 0, func(tx dvr.LeaseTx) error {
+					return tx.SaveRecording(rec)
+				}); err != nil {
+					return err
+				}
+			}
+
+			saved := *rec
+			err = r.d.store.WithLease(bg, r.lease, 0, func(tx dvr.LeaseTx) error {
+				for _, part := range [][]byte{init, data} {
+					if len(part) != 0 {
+						if _, err := f.Write(part); err != nil {
+							return errors.Join(err, f.Truncate(prog.bytes))
+						}
+					}
+				}
+				if err := saveDVRProgress(tx, &saved, next); err != nil {
+					return errors.Join(err, f.Truncate(prog.bytes))
+				}
+				return nil
+			})
+			if err != nil {
 				return err
 			}
-			if prog.firstData.IsZero() {
-				prog.firstData = s.o.Now()
-			}
-			prog.bytes += int64(len(data))
-			prog.duration += seg.duration
-			prog.target = max(prog.target, pl.target, seg.duration)
-			last, lastNew, failures = seg.n, s.o.Now(), 0
+			*rec, *prog = saved, next
+			lastSeq, lastSpan, lastMap, haveLast = seg.n, seg.span, seg.init, true
+			lastNew, failures = s.o.Now(), 0
 		}
 		if s.o.Now().Sub(lastNew) > dvrStall {
 			prog.lastErr = "the stream stalled"
@@ -616,6 +671,13 @@ func (r *dvrRecorder) waitForTuner(ctx context.Context) error {
 		return dvr.ErrLeaseLost
 	}
 	return nil
+}
+
+func latestDVRTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 func (r *dvrRecorder) wait(ctx context.Context, d time.Duration, end time.Time) {
@@ -667,12 +729,13 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 	expected.SizeBytes = max(rec.SizeBytes, prog.bytes)
 	err = r.d.store.WithLease(context.WithoutCancel(ctx), r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
 		// If a prior attempt renamed the file but could not commit, use
-		// that file. Never replace it with a leftover partial.
-		final, err := checkedDVRFileSize(root, rel, expected)
+		// that file if it contains data. An empty final can be replaced
+		// by a recoverable partial.
+		final, err := checkedDVRFinalSize(root, rel, expected)
 		if err != nil {
 			return err
 		}
-		if final >= 0 {
+		if final > 0 {
 			prog.bytes = final
 		} else {
 			partial := rel + dvrPartialSuffix
@@ -694,7 +757,12 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 				}
 			}
 		}
-		if prog.bytes == 0 && final < 0 {
+		if prog.bytes == 0 {
+			if final == 0 {
+				if err := root.Remove(rel); err != nil {
+					return err
+				}
+			}
 			if err := tx.DeleteRecording(rec.ID); err != nil {
 				return err
 			}
@@ -714,15 +782,14 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 			status, reason = dvr.JobPartial, "the stream dropped and was tuned again"
 		case r.stopRequested() && now.Before(r.job.Programme.End.Add(-time.Minute)):
 			status, reason = dvr.JobPartial, "stopped early"
-		case !prog.firstData.IsZero() && prog.firstData.After(r.job.Programme.Start.Add(dvrLateBy)):
-			status, reason = dvr.JobPartial, "started late"
-		case prog.duration == 0 || prog.duration+prog.target < r.job.Programme.End.Sub(r.job.Programme.Start):
+		case prog.capture.Coverage == 0 || prog.capture.Coverage+prog.capture.Target < r.job.Programme.End.Sub(r.job.Programme.Start):
 			status, reason = dvr.JobPartial, "some of the programme was missed"
 			if prog.lastErr != "" {
 				reason = prog.lastErr
 			}
 		}
 		rec.Status, rec.SizeBytes, rec.DurationMS, rec.Gaps = status, prog.bytes, prog.duration.Milliseconds(), prog.gaps
+		rec.Capture = nil
 		if err := tx.SaveRecording(&rec); err != nil {
 			return err
 		}
@@ -753,10 +820,11 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 	}
 }
 
-// recordingFileSize returns -1 for a missing file.
+// recordingFileSize returns -1 for a missing file, including paths reserved
+// by older versions whose names the filesystem could never create.
 func recordingFileSize(root *os.Root, path string) (int64, error) {
 	info, err := root.Lstat(path)
-	if os.IsNotExist(err) {
+	if os.IsNotExist(err) || errors.Is(err, syscall.ENAMETOOLONG) {
 		return -1, nil
 	}
 	if err != nil {
@@ -869,63 +937,49 @@ func (r *dvrRecorder) resource(ctx context.Context, user *core.User, id, name st
 	return r.call(ctx, "/livetv/sessions/"+id+"/0/resource/"+name, func(w http.ResponseWriter, req *http.Request) { s.ServeResource(w, req, id, name, user) })
 }
 
-func (r *dvrRecorder) segment(ctx context.Context, user *core.User, id string, n int64) ([]byte, error) {
+func (r *dvrRecorder) segment(ctx context.Context, user *core.User, id string, seg dvrSegment) ([]byte, error) {
 	s := r.d.s
-	return r.call(ctx, "/livetv/sessions/"+id+"/0/relay/"+strconv.FormatInt(n, 10)+".ts", func(w http.ResponseWriter, req *http.Request) { s.ServeRelaySegment(w, req, id, int(n), user) })
+	return r.call(ctx, "/livetv/sessions/"+id+"/0/relay/"+strconv.FormatInt(seg.n, 10)+seg.ext, func(w http.ResponseWriter, req *http.Request) { s.ServeRelaySegment(w, req, id, int(seg.n), user) })
 }
 
 type dvrSegment struct {
 	n        int64
+	start    time.Time
 	duration time.Duration
+	span     int64
+	init     string
+	ext      string
 }
 
 type dvrPlaylist struct {
 	target   time.Duration
-	variant  string // first variant of a master playlist (a resource name)
-	init     string // EXT-X-MAP resource name
+	variant  string
 	segments []dvrSegment
 }
 
-// parseDVRPlaylist reads the playlists a live session serves: media
-// playlists of relay segments, or a master playlist whose variants are
-// session resources.
+// parseDVRPlaylist uses the same timing, map and discontinuity metadata as
+// the relay. Resolve media objects through the session's own routes only.
 func parseDVRPlaylist(body string) dvrPlaylist {
-	var pl dvrPlaylist
-	var dur time.Duration
-	variantNext := false
-	for _, line := range strings.Split(body, "\n") {
-		line = strings.TrimSpace(line)
-		switch {
-		case line == "":
-		case strings.HasPrefix(line, "#EXT-X-TARGETDURATION:"):
-			if v, err := strconv.ParseFloat(strings.TrimPrefix(line, "#EXT-X-TARGETDURATION:"), 64); err == nil && v > 0 {
-				pl.target = time.Duration(v * float64(time.Second))
+	media := parseHLSMedia([]byte(body), nil)
+	pl := dvrPlaylist{target: media.target}
+	if media.master {
+		for _, seg := range media.segs {
+			if pl.variant = dvrResourceName(seg.url); pl.variant != "" {
+				break
 			}
-		case strings.HasPrefix(line, "#EXTINF:"):
-			v, _, _ := strings.Cut(strings.TrimPrefix(line, "#EXTINF:"), ",")
-			if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
-				dur = time.Duration(f * float64(time.Second))
-			}
-		case strings.HasPrefix(line, "#EXT-X-STREAM-INF"):
-			variantNext = true
-		case strings.HasPrefix(line, "#EXT-X-MAP:"):
-			if _, rest, ok := strings.Cut(line, `URI="`); ok {
-				uri, _, _ := strings.Cut(rest, `"`)
-				pl.init = dvrResourceName(uri)
-			}
-		case strings.HasPrefix(line, "#"):
-		default:
-			if variantNext {
-				variantNext = false
-				if pl.variant == "" {
-					pl.variant = dvrResourceName(line)
-				}
-				continue
-			}
-			if n, ok := dvrSegmentNumber(line); ok {
-				pl.segments = append(pl.segments, dvrSegment{n: n, duration: dur})
-			}
-			dur = 0
+		}
+		return pl
+	}
+	span := media.disc
+	for _, seg := range media.segs {
+		if seg.disc {
+			span++
+		}
+		if n, ok := dvrSegmentNumber(seg.url); ok {
+			pl.segments = append(pl.segments, dvrSegment{
+				n: n, start: seg.pdt, duration: seg.dur, span: span,
+				init: dvrResourceName(seg.mapURI), ext: filepath.Ext(dvrStripQuery(seg.url)),
+			})
 		}
 	}
 	return pl

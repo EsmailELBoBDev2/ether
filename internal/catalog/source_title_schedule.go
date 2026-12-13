@@ -18,7 +18,7 @@ func (c *Catalog) sourceScheduleRows(ctx context.Context, show core.RatingKey, o
 	if store.DialectOf(c.db) == store.Postgres {
 		dateSQL = "to_char(to_timestamp(t.released_ts) AT TIME ZONE 'UTC','YYYY-MM-DD')"
 	}
-	tail = strings.ReplaceAll(tail, "e.air_date", "(CASE WHEN d.key IS NULL THEN e.air_date WHEN t.released_ts=0 OR t.released_ts=-62135596800 THEN '' ELSE "+dateSQL+" END)")
+	tail = strings.ReplaceAll(tail, "e.air_date", "(CASE WHEN d.key IS NULL THEN e.air_date WHEN t.release_known=0 OR t.released_ts=-62135596800 THEN '' ELSE "+dateSQL+" END)")
 	rows, err := c.db.QueryContext(ctx, `SELECT e.episode_key,e.season,e.episode,
  CASE WHEN n.key IS NOT NULL THEN t.title ELSE e.title END,
  CASE WHEN s.key IS NOT NULL THEN t.summary ELSE e.summary END,
@@ -70,7 +70,7 @@ func (c *Catalog) providerTitleSchedule(ctx context.Context, show *core.Title, o
 	rows, err := c.db.QueryContext(ctx, `SELECT e.season,COUNT(*) FROM catalog_order_episodes e JOIN catalog_titles t ON t.key=e.episode_key
  LEFT JOIN catalog_title_overrides d ON d.key=t.key AND d.field='releaseDate'
  WHERE e.show_key=? AND e.provider=? AND e.order_kind=? AND t.adult=0
- AND ((e.provider<>'manual' AND d.key IS NULL AND e.air_date<>'' AND e.air_date<=?) OR ((e.provider='manual' OR d.key IS NOT NULL) AND t.released_ts<>0 AND t.released_ts<=?)) GROUP BY e.season`,
+ AND ((e.provider<>'manual' AND d.key IS NULL AND e.air_date<>'' AND e.air_date<=?) OR ((e.provider='manual' OR d.key IS NOT NULL) AND t.release_known=1 AND t.released_ts<=?)) GROUP BY e.season`,
 		show.Key, order.Source, order.Kind, day, c.now().Unix())
 	if err != nil {
 		return nil, err

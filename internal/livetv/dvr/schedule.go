@@ -3,6 +3,7 @@ package dvr
 import (
 	"context"
 	"database/sql"
+	"sort"
 )
 
 type scheduleSlot struct {
@@ -21,7 +22,7 @@ func occupiesSlot(j Job) bool {
 // activeSlotJobs is also used by explicit recording requests, which take the
 // same viewer lock as reconciliation before looking up a reservation.
 func activeSlotJobs(ctx context.Context, tx *sql.Tx, userID int64, slot scheduleSlot) ([]Job, error) {
-	return queryJobs(ctx, tx, `SELECT data FROM livetv_dvr_jobs
+	return queryJobRows(ctx, tx, `SELECT data FROM livetv_dvr_jobs
 WHERE user_id=? AND channel_id=? AND start_ms=? AND status IN ('scheduled','conflict','recording')
 ORDER BY CASE WHEN status='recording' THEN 0 WHEN rule_id='' THEN 1 ELSE 2 END, id`,
 		userID, slot.channel, slot.startMS)
@@ -33,7 +34,7 @@ func reconcileSchedule(intents *scheduleIntents, occupants []Job) (insert, updat
 	released := map[string]bool{}
 	for i, next := range intents.update {
 		prev := intents.sources[i]
-		if occupiesSlot(prev) && (!occupiesSlot(next) || slotOf(prev) != slotOf(next)) {
+		if occupiesSlot(prev) && (intents.assignments[i] || !occupiesSlot(next) || slotOf(prev) != slotOf(next)) {
 			released[prev.ID] = true
 		}
 	}
@@ -84,38 +85,62 @@ func reconcileSchedule(intents *scheduleIntents, occupants []Job) (insert, updat
 		occupied[slot] = intents.update[i]
 	}
 
+	type candidate struct {
+		job         Job
+		updateIndex int // -1 for a new job
+	}
+	candidates := make([]candidate, 0, len(intents.update)+len(intents.insert))
+	reconciled := make(map[int]Job, len(intents.update))
 	for i, next := range intents.update {
-		prev := intents.sources[i]
-		if next.RuleID == "" {
-			if !blocked[i] {
-				update = append(update, next)
+		if intents.assignments[i] {
+			candidates = append(candidates, candidate{next, i})
+		} else if !blocked[i] {
+			reconciled[i] = next
+		}
+	}
+	for _, job := range intents.insert {
+		candidates = append(candidates, candidate{job, -1})
+	}
+	rank := make(map[string]int, len(intents.rules))
+	for i, rule := range intents.rules {
+		rank[rule.ID] = i
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return rank[candidates[i].job.RuleID] < rank[candidates[j].job.RuleID]
+	})
+	for _, candidate := range candidates {
+		next, i := candidate.job, candidate.updateIndex
+		slot := slotOf(next)
+		owner, taken := occupied[slot]
+		if i < 0 {
+			if !taken {
+				occupied[slot] = next
+				insert = append(insert, next)
 			}
 			continue
 		}
-		slot := slotOf(next)
-		if !occupiesSlot(next) || (occupiesSlot(prev) && slotOf(prev) == slot) {
-			update = append(update, next)
-			continue
-		}
-		if owner, taken := occupied[slot]; taken {
+		prev := intents.sources[i]
+		if taken {
 			if occupiesSlot(prev) {
-				// Keep the rule's history at the old slot and point to the
-				// job that will record this airing. A later plan can revive
-				// the rule job if that coverage goes away.
+				// Keep the rule's history at the original slot and retain
+				// the reference to the recording that covers its airing.
 				prev.Status, prev.Reason = JobSkipped, ReasonNotInGuide
 				prev.CoveredByJobID = owner.ID
-				update = append(update, prev)
+				reconciled[i] = prev
 			}
 			continue
 		}
 		occupied[slot] = next
-		update = append(update, next)
+		if !sameScheduleRevision(prev, next) {
+			reconciled[i] = next
+		}
 	}
-	for _, job := range intents.insert {
-		slot := slotOf(job)
-		if _, taken := occupied[slot]; !taken {
-			occupied[slot] = job
-			insert = append(insert, job)
+
+	// Report and persist changes in source order. Rule precedence only
+	// decides who owns a destination.
+	for i := range intents.update {
+		if job, ok := reconciled[i]; ok {
+			update = append(update, job)
 		}
 	}
 	return insert, update

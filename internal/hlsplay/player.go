@@ -87,7 +87,8 @@ type Continuity struct {
 	Report   splicecheck.Report
 }
 type Report struct {
-	Barrier                                      *SegmentBarrier `json:",omitempty"`
+	ProducerEvidence                             *ProducerSnapshot `json:",omitempty"`
+	Barrier                                      *SegmentBarrier   `json:",omitempty"`
 	PlaybackStarted                              bool
 	ReencodedAudio                               bool
 	ControlOriginsPinned                         bool
@@ -330,31 +331,25 @@ func Run(ctx context.Context, c Config) (r Report, err error) {
 				r.Retries++
 			}
 		}
+		barrierOK := c.SegmentBarrierDir == ""
+		if r.Barrier != nil && !r.Barrier.ReleasedAt.IsZero() {
+			for _, segment := range r.Segments {
+				barrierOK = barrierOK || segment.Index == r.Barrier.Index
+			}
+		}
+		if !barrierOK && err == nil {
+			err = fmt.Errorf("requested segment pause did not complete")
+		}
+		evidenceOK := true
+		if c.ProducerEvidence != "" {
+			r.ProducerEvidence = p.captureProducerEvidence(&r)
+			evidenceOK = r.ProducerEvidence.Error == ""
+			if !evidenceOK && err == nil {
+				err = fmt.Errorf("%s", r.ProducerEvidence.Error)
+			}
+		}
 		if err != nil {
 			r.Error = err.Error()
-		}
-		if c.ProducerEvidence != "" {
-			rowsData, readErr := os.ReadFile(c.ProducerEvidence)
-			var rows []struct {
-				Session    string `json:"session"`
-				Generation uint64 `json:"generation"`
-				Index      int    `json:"segmentIndex"`
-			}
-			if readErr == nil {
-				readErr = json.Unmarshal(rowsData, &rows)
-			}
-			if readErr != nil {
-				r.Error = "producer evidence unavailable"
-				r.IndicesExact = false
-			} else {
-				for i := range r.Segments {
-					for _, row := range rows {
-						if row.Session == r.Session && row.Index == r.Segments[i].Index {
-							r.Segments[i].Generation = row.Generation
-						}
-					}
-				}
-			}
 		}
 		segs := make([]splicecheck.Segment, 0, len(r.Segments))
 		for _, s := range r.Segments {
@@ -366,18 +361,23 @@ func Run(ctx context.Context, c Config) (r Report, err error) {
 			expectedTimeline := p.expectedTimeline(&r)
 			cr, ce := splicecheck.Check(checkCtx, segs, splicecheck.Options{ReencodedAudio: c.ReencodedAudio, Timeline: expectedTimeline, SegmentDuration: c.SegmentDuration, Reference: matchingReference(c.Reference, segs), FFprobe: c.FFprobe, FFmpeg: c.FFmpeg})
 			r.Continuity.Report = cr
+			r.Continuity.Verified = cr.ReferenceComparison.Pass && cr.Operational.Pass && evidenceOK
 			if ce != nil {
 				r.Continuity.Error = ce.Error()
-			} else {
-				audioVerified := cr.AudioAUExact.Pass
-				if c.ReencodedAudio {
-					audioVerified = cr.PCMContinuous.Pass
+			}
+			if r.Continuity.Verified && c.ReencodedAudio && c.SegmentBarrierDir != "" {
+				measured := false
+				for _, boundary := range cr.PCMBoundaries {
+					measured = measured || boundary.Index == c.PauseBeforeIndex
 				}
-				r.Continuity.Verified = cr.FrameCountVsReference.Pass && cr.IDRStart.Pass && cr.ClosedGOP.Pass && cr.PTSContinuity.Pass && cr.CleanDecode.Pass && audioVerified && cr.AudioContinuity.Pass && cr.GridDurations.Pass
+				if !measured {
+					r.Continuity.Verified = false
+					r.Continuity.Error = "audio handoff was not measured at the requested segment"
+				}
 			}
 		}
 		r.PlaybackStarted = b.Started
-		r.PlaybackPassed = b.Started && r.WindowComplete && r.IndicesExact && len(r.Stalls) == 0 && len(r.Segments) > 0
+		r.PlaybackPassed = b.Started && r.WindowComplete && r.IndicesExact && barrierOK && evidenceOK && len(r.Stalls) == 0 && len(r.Segments) > 0
 		if c.SkipDecision && r.PlaybackPassed {
 			r.Outcome = "diagnostic-only"
 		} else if r.PlaybackPassed && r.Continuity.Verified {
@@ -632,6 +632,9 @@ func LoadReference(path string) ([]splicecheck.Segment, []time.Duration, error) 
 	if !r.PlaybackPassed {
 		return nil, nil, fmt.Errorf("reference capture did not pass playback")
 	}
+	if !r.Continuity.Report.IndependentValidation.Pass || !r.Continuity.Report.Operational.Pass {
+		return nil, nil, fmt.Errorf("reference capture did not pass independent media checks")
+	}
 	var out []splicecheck.Segment
 	for _, s := range r.Segments {
 		out = append(out, splicecheck.Segment{Index: s.Index, Path: filepath.Join(filepath.Dir(path), s.Path), Generation: s.Generation})
@@ -661,6 +664,11 @@ func matchingReference(ref, segs []splicecheck.Segment) []splicecheck.Segment {
 // Freeze expected boundaries before any loss. A later replacement playlist
 // cannot redefine the initial plan and conceal a changed FastStart ramp.
 func (p *player) captureInitial(r *Report, pl playlist, data []byte) error {
+	index := p.c.PauseBeforeIndex
+	if p.c.SegmentBarrierDir != "" && pl.end &&
+		(len(pl.entries) == 0 || index > pl.entries[len(pl.entries)-1].index) {
+		return fmt.Errorf("requested segment pause is outside the playlist")
+	}
 	if r.InitialPlaylistSHA256 != "" || len(pl.entries) == 0 {
 		return nil
 	}

@@ -406,6 +406,7 @@ type Catalog struct {
 
 // SyncEvent describes a catalogue sync lifecycle transition.
 type SyncEvent struct {
+	Attempt    SyncProgress
 	Phase      string // "started", "completed", "failed"
 	Trigger    string // "scheduled", "manual", "startup"
 	Added      int

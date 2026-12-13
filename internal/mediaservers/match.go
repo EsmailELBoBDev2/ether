@@ -3,23 +3,27 @@ package mediaservers
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type matched struct {
-	Input    remoteItem
-	Detail   providerIDs      `json:",omitempty"`
-	DetailAt int64            `json:",omitempty"`
-	Show     core.RatingKey   `json:",omitempty"`
-	Keys     []core.RatingKey `json:",omitempty"`
-	RetryAt  int64
+	Input         remoteItem
+	Detail        providerIDs      `json:",omitempty"`
+	DetailAt      int64            `json:",omitempty"`
+	Show          core.RatingKey   `json:",omitempty"`
+	Keys          []core.RatingKey `json:",omitempty"`
+	LayoutVersion uint64           `json:",omitempty"`
+	RetryAt       int64
 }
 
-func (s *Service) scan(ctx context.Context, v Server, access serverAccess, previous map[string]matched) (map[string]matched, error) {
+func (s *Service) scan(ctx context.Context, v Server, access serverAccess, previous map[string]matched, forceRematch bool) (map[string]matched, error) {
 	items := make(map[string]remoteItem, len(previous))
 	kinds := []string{""}
 	if v.Protocol == "silo" {
@@ -66,6 +70,16 @@ func (s *Service) scan(ctx context.Context, v Server, access serverAccess, previ
 		}
 		next[id] = m
 	}
+	shows := make(map[core.RatingKey]struct{})
+	for _, item := range items {
+		if show := next[item.Series].Show; item.Kind == "episode" && show != 0 {
+			shows[show] = struct{}{}
+		}
+	}
+	versions, err := s.cat.StepAsideEpisodeVersions(ctx, slices.Collect(maps.Keys(shows)))
+	if err != nil {
+		return nil, err
+	}
 	layouts := make(map[core.RatingKey]map[[2]int]core.RatingKey)
 	for id, item := range items {
 		if item.Kind != "episode" {
@@ -73,7 +87,10 @@ func (s *Service) scan(ctx context.Context, v Server, access serverAccess, previ
 		}
 		show := next[item.Series].Show
 		old := previous[id]
-		if old.Input == item && old.Show == show && old.RetryAt > now.Unix() {
+		// Provider IDs can change in the catalogue independently of this
+		// show, so only reuse coordinate-only matches.
+		if !forceRematch && show != 0 && item.IDs == (providerIDs{}) &&
+			old.Input == item && old.Show == show && old.LayoutVersion == versions[show]+1 && old.RetryAt > now.Unix() {
 			next[id] = old
 			continue
 		}
@@ -90,6 +107,8 @@ func (s *Service) scan(ctx context.Context, v Server, access serverAccess, previ
 		if err != nil {
 			return nil, err
 		}
+		// Zero marks a snapshot written before layout validation was required.
+		m.LayoutVersion = versions[show] + 1
 		next[id] = m
 	}
 	return next, nil
@@ -98,9 +117,6 @@ func (s *Service) scan(ctx context.Context, v Server, access serverAccess, previ
 func (s *Service) matchItem(ctx context.Context, v Server, access serverAccess, item remoteItem, show core.RatingKey, old matched, now time.Time, layout map[[2]int]core.RatingKey) (matched, error) {
 	if err := ctx.Err(); err != nil {
 		return matched{}, err
-	}
-	if old.Input == item && (item.Kind != "episode" || old.Show == show) && old.RetryAt > now.Unix() {
-		return old, nil
 	}
 	m := matched{Input: item, Show: show}
 	ids := item.IDs
@@ -129,30 +145,52 @@ func (s *Service) matchItem(ctx context.Context, v Server, access serverAccess, 
 	case "series":
 		m.Show, err = s.matchIDs(ctx, ids, core.TypeShow)
 	case "episode":
-		if show != 0 && item.Season >= 0 && item.Episode > 0 && item.Episode <= 9999 {
-			end := max(item.Episode, min(item.End, item.Episode+99, 9999))
-			for episode := item.Episode; episode <= end; episode++ {
-				if key := layout[[2]int{item.Season, episode}]; key.Kind() == core.KindEpisode {
-					m.Keys = append(m.Keys, key)
-				}
-			}
-		}
-		if len(m.Keys) == 0 {
-			var key core.RatingKey
-			key, err = s.matchIDs(ctx, ids, core.TypeEpisode)
-			if key != 0 && (show == 0 || key.Parent().Parent() == show) {
-				m.Keys = []core.RatingKey{key}
+		return s.matchEpisode(ctx, m, now, layout)
+	}
+	return m, err
+}
+
+func (s *Service) matchEpisode(ctx context.Context, m matched, now time.Time, layout map[[2]int]core.RatingKey) (matched, error) {
+	item := m.Input
+	m.RetryAt = now.Add(time.Hour).Unix()
+	end := max(item.Episode, min(item.End, item.Episode+99, 9999))
+	if m.Show != 0 && item.Season >= 0 && item.Episode > 0 && item.Episode <= 9999 {
+		for episode := item.Episode; episode <= end; episode++ {
+			if key := layout[[2]int{item.Season, episode}]; key.Kind() == core.KindEpisode {
+				m.Keys = append(m.Keys, key)
 			}
 		}
 	}
+	key, outcome, err := s.providerMatch(ctx, item.IDs, core.TypeEpisode)
 	if err != nil {
 		return matched{}, err
 	}
-	retry := time.Hour
-	if len(m.Keys) > 0 || (item.Kind == "series" && m.Show != 0) {
-		retry = 24 * time.Hour
+	switch outcome {
+	case core.CandidatesMissing:
+		// With no local identifier evidence, the selected layout is authoritative.
+	case core.CandidatesUnique:
+		if key.Kind() != core.KindEpisode {
+			m.Keys = nil
+			break
+		}
+		show, _, _, _, err := store.ChildCoordinates(ctx, s.db, key)
+		if err != nil {
+			return matched{}, err
+		}
+		switch {
+		case show == 0 || m.Show != 0 && m.Show != show:
+			m.Keys = nil
+		case len(m.Keys) == 0:
+			m.Show, m.Keys = show, []core.RatingKey{key}
+		case !slices.Contains(m.Keys, key):
+			m.Keys = nil
+		}
+	default:
+		m.Keys = nil
 	}
-	m.RetryAt = now.Add(retry).Unix()
+	if len(m.Keys) > 0 && len(m.Keys) == end-item.Episode+1 {
+		m.RetryAt = now.Add(24 * time.Hour).Unix()
+	}
 	return m, nil
 }
 

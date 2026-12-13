@@ -44,6 +44,7 @@ CREATE TABLE media_server_hidden(protocol TEXT NOT NULL, key INTEGER NOT NULL, P
 CREATE TABLE media_server_index (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
 INSERT INTO media_server_index(id,revision) VALUES(1,0);`)
 	store.Register("media_servers", 2, `DELETE FROM media_server_hidden; UPDATE media_server_index SET revision=0; CREATE INDEX media_server_hidden_key ON media_server_hidden(key);`)
+	store.Register("media_servers", 3, `ALTER TABLE media_servers ADD COLUMN force_rematch INTEGER NOT NULL DEFAULT 0;`)
 }
 
 var (
@@ -253,7 +254,7 @@ func (s *Service) SetStepAside(ctx context.Context, id int64, next bool) (Server
 
 func (s *Service) Refresh(ctx context.Context, id int64) (Server, error) {
 	// A revision change ensures a refresh during a scan queues another pass.
-	if err := s.mutate(ctx, "UPDATE media_servers SET next_run=0,settings_rev=settings_rev+1 WHERE id=?", id); err != nil {
+	if err := s.mutate(ctx, "UPDATE media_servers SET next_run=0,settings_rev=settings_rev+1,force_rematch=1 WHERE id=?", id); err != nil {
 		return Server{}, err
 	}
 	s.signal()
@@ -422,7 +423,8 @@ func (s *Service) runDue(ctx context.Context) error {
 func (s *Service) sync(ctx context.Context, id int64) error {
 	var secret, raw string
 	var rev int64
-	v, err := scanServer(s.db.QueryRowContext(ctx, "SELECT "+columns+", secret, snapshot, settings_rev FROM media_servers WHERE id=?", id), &secret, &raw, &rev)
+	var forceRematch int
+	v, err := scanServer(s.db.QueryRowContext(ctx, "SELECT "+columns+", secret, snapshot, settings_rev, force_rematch FROM media_servers WHERE id=?", id), &secret, &raw, &rev, &forceRematch)
 	if errors.Is(err, core.ErrNotFound) {
 		return nil
 	}
@@ -439,7 +441,7 @@ func (s *Service) sync(ctx context.Context, id int64) error {
 		run, cancel := context.WithTimeout(ctx, 30*time.Minute)
 		err = s.withCredential(run, v.Protocol, v.URL, token, func(access serverAccess) error {
 			var scanErr error
-			next, scanErr = s.scan(run, v, access, previous)
+			next, scanErr = s.scan(run, v, access, previous, forceRematch != 0)
 			return scanErr
 		})
 		cancel()
@@ -454,10 +456,10 @@ func (s *Service) sync(ctx context.Context, id int64) error {
 		return err
 	}
 	if string(encoded) == raw {
-		_, err = s.db.ExecContext(ctx, "UPDATE media_servers SET checked_at=?,problem='',next_run=? WHERE id=? AND settings_rev=?", now.Unix(), now.Add(30*time.Minute).Unix(), id, rev)
+		_, err = s.db.ExecContext(ctx, "UPDATE media_servers SET checked_at=?,problem='',next_run=?,force_rematch=0 WHERE id=? AND settings_rev=?", now.Unix(), now.Add(30*time.Minute).Unix(), id, rev)
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, "UPDATE media_servers SET snapshot=?,snapshot_rev=snapshot_rev+1,checked_at=?,problem='',next_run=? WHERE id=? AND settings_rev=?", string(encoded), now.Unix(), now.Add(30*time.Minute).Unix(), id, rev)
+	_, err = s.db.ExecContext(ctx, "UPDATE media_servers SET snapshot=?,snapshot_rev=snapshot_rev+1,checked_at=?,problem='',next_run=?,force_rematch=0 WHERE id=? AND settings_rev=?", string(encoded), now.Unix(), now.Add(30*time.Minute).Unix(), id, rev)
 	if err != nil {
 		return err
 	}

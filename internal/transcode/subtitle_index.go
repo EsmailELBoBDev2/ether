@@ -145,8 +145,10 @@ func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, stream
 		body := strings.ReplaceAll(string(text), "\r\n", "\n")
 		if ass {
 			body = assDialogueText(body)
+		} else {
+			body = subtitles.CleanCueText(body)
 		}
-		body = strings.TrimSpace(subtitles.CleanCueText(body))
+		body = strings.TrimSpace(body)
 		if body == "" {
 			continue
 		}
@@ -757,12 +759,7 @@ func assDialogueText(event string) string {
 	if len(fields) < 9 {
 		return ""
 	}
-	text := fields[8]
-	if strings.Contains(text, `\p1`) || strings.Contains(text, `\p2`) || strings.Contains(text, `\p4`) {
-		return ""
-	}
-	return strings.NewReplacer(`\N`, "\n", `\n`, "\n", `\h`, " ",
-		`{\i1}`, "<i>", `{\i0}`, "</i>", `{\b1}`, "<b>", `{\b0}`, "</b>", `{\u1}`, "<u>", `{\u0}`, "</u>").Replace(text)
+	return subtitles.ASSDialogueText(fields[8], true)
 }
 
 // trackFrameCount is the NUMBER_OF_FRAMES statistics tag of the track with

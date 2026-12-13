@@ -295,14 +295,10 @@ func (p hubAlertPoller) FetchSchedule(ctx context.Context, pluginID, feedID stri
 	if p.hub == nil {
 		return liveevents.FeedPollResult{}, nil
 	}
-	resp, err := p.hub.FetchEvents(ctx, pluginID, feedID, liveevents.EventQuery{
+	return p.hub.FetchEventsForPoll(ctx, pluginID, feedID, liveevents.EventQuery{
 		From: from.UTC().Format(time.RFC3339),
 		To:   to.UTC().Format(time.RFC3339),
 	})
-	if err != nil {
-		return liveevents.FeedPollResult{}, err
-	}
-	return liveevents.FeedPollResult{Events: resp.Events, NextPollSec: resp.NextPollSec}, nil
 }
 
 func (p hubAlertPoller) PollEvents(ctx context.Context, pluginID, feedID string, eventIDs []string) (liveevents.FeedPollResult, error) {
@@ -317,11 +313,7 @@ func (p hubAlertPoller) PollEvents(ctx context.Context, pluginID, feedID string,
 			localIDs = append(localIDs, raw)
 		}
 	}
-	resp, err := p.hub.FetchEvents(ctx, pluginID, feedID, liveevents.EventQuery{IDs: localIDs})
-	if err != nil {
-		return liveevents.FeedPollResult{}, err
-	}
-	return liveevents.FeedPollResult{Events: resp.Events, NextPollSec: resp.NextPollSec}, nil
+	return p.hub.FetchEventsForPoll(ctx, pluginID, feedID, liveevents.EventQuery{IDs: localIDs})
 }
 
 type surfaceLiveEventLink struct {

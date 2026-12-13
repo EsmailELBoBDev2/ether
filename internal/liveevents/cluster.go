@@ -103,7 +103,7 @@ func (h *Hub) onClusterUpdate(raw []byte) {
 	if len(msg.SourceTimes) != len(msg.Events) {
 		msg.SourceTimes = nil
 	}
-	h.mergeEvents(msg.PluginID, msg.FeedID, msg.Events, msg.SourceTimes, false)
+	h.commitEvents(msg.PluginID, msg.FeedID, msg.Events, msg.SourceTimes, false, 0, nil)
 }
 
 func (h *Hub) onClusterInterest(raw []byte) {

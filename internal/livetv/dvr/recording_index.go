@@ -106,12 +106,12 @@ WHERE status IN ('completed','partial') AND (
 ON CONFLICT(id) DO NOTHING;
 `
 	}
-	store.Register(component, 7, recordingMatch+
+	store.Register(component, 9, recordingMatch+
 		`CREATE TRIGGER livetv_dvr_recording_correct AFTER UPDATE ON livetv_dvr_recordings
 WHEN `+finishedUpdate+` AND (`+hintsChanged+` OR json_extract(OLD.data,'$.programme') IS NOT json_extract(NEW.data,'$.programme'))
 BEGIN `+project+` END;`+
 		requeue("json_extract(data,'$.programme.episode')", "json_extract(data,'$.programme.season')", "json_extract(data,'$.programme.mediaType')"))
-	store.RegisterDialect(component, 7, store.Postgres, recordingMatch+
+	store.RegisterDialect(component, 9, store.Postgres, recordingMatch+
 		`CREATE FUNCTION livetv_dvr_recording_correct() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   `+project+`

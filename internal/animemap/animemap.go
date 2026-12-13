@@ -156,25 +156,56 @@ type persistedIndex struct {
 	IMDBMovies map[string][]entry `json:"imdbMovies,omitempty"`
 }
 
+// providerCoordinates keeps optional coordinates attached to their series IDs.
+type providerCoordinates struct {
+	seriesIDs []int64
+	season    int // -1 represents explicit absolute numbering when hasSeason is set
+	hasSeason bool
+	offset    int
+	hasOffset bool
+}
+
+func (c providerCoordinates) indexedSeason() int {
+	if !c.hasSeason {
+		return -1
+	}
+	return c.season
+}
+
+func (c *providerCoordinates) fillMissing(other providerCoordinates) {
+	if len(other.seriesIDs) == 0 {
+		return
+	}
+	for _, id := range c.seriesIDs {
+		if !slices.Contains(other.seriesIDs, id) {
+			return
+		}
+	}
+	if len(c.seriesIDs) == 0 {
+		c.seriesIDs = other.seriesIDs
+	}
+	if other.hasSeason {
+		if c.hasSeason && c.season != other.season {
+			return
+		}
+		c.season, c.hasSeason = other.season, true
+	}
+	if !c.hasOffset && other.hasOffset {
+		c.offset, c.hasOffset = other.offset, true
+	}
+}
+
 // rawRecord is an intermediate dataset entry prior to multi-source merging.
 type rawRecord struct {
-	names         []string
-	episodes      int
-	ids           map[string]int64
-	kind          string
-	tmdbTV        []int64
-	tmdbMovies    []int64
-	tvdb          []int64
-	imdb          []string
-	season        int
-	hasSeason     bool
-	offset        int
-	hasOffset     bool
-	tvdbSeason    int
-	hasTVDBSeason bool
-	tvdbOffset    int
-	hasTVDBOffset bool
-	fribb         bool
+	names      []string
+	episodes   int
+	ids        map[string]int64
+	kind       string
+	tmdb       providerCoordinates
+	tmdbMovies []int64
+	tvdb       providerCoordinates
+	imdb       []string
+	fribb      bool
 }
 
 // rawEntry is the part of a Fribb dataset entry Ether reads. Numbers may come
@@ -237,11 +268,9 @@ func parseFribbRecords(r io.Reader) ([]*rawRecord, error) {
 			continue
 		}
 		rec := &rawRecord{
-			ids:        ids,
-			kind:       strings.ToUpper(strings.TrimSpace(raw.Type)),
-			season:     -1,
-			tvdbSeason: -1,
-			fribb:      true,
+			ids:   ids,
+			kind:  strings.ToUpper(strings.TrimSpace(raw.Type)),
+			fribb: true,
 		}
 		if len(raw.TMDB) > 0 {
 			var tmdb struct {
@@ -249,30 +278,30 @@ func parseFribbRecords(r io.Reader) ([]*rawRecord, error) {
 				Movie json.RawMessage `json:"movie"`
 			}
 			if json.Unmarshal(raw.TMDB, &tmdb) == nil {
-				rec.tmdbTV = numbers(tmdb.TV)
+				rec.tmdb.seriesIDs = numbers(tmdb.TV)
 				rec.tmdbMovies = numbers(tmdb.Movie)
 			}
 		}
-		rec.tvdb = numbers(raw.TVDB)
+		rec.tvdb.seriesIDs = numbers(raw.TVDB)
 		rec.imdb = imdbList(raw.IMDB)
 		if raw.Season.TMDB != nil && *raw.Season.TMDB >= 0 {
-			rec.season = *raw.Season.TMDB
-			rec.hasSeason = true
+			rec.tmdb.season = *raw.Season.TMDB
+			rec.tmdb.hasSeason = true
 		}
-		if raw.Offset.TMDB != nil && *raw.Offset.TMDB > 0 {
-			rec.offset = *raw.Offset.TMDB
-			rec.hasOffset = true
+		if raw.Offset.TMDB != nil && *raw.Offset.TMDB >= 0 {
+			rec.tmdb.offset = *raw.Offset.TMDB
+			rec.tmdb.hasOffset = true
 		}
 		if v, ok := optionalNonNegInt(raw.Season.TVDB); ok {
-			rec.tvdbSeason = v
-			rec.hasTVDBSeason = true
+			rec.tvdb.season = v
+			rec.tvdb.hasSeason = true
 		} else if isAbsoluteSeasonJSON(raw.Season.TVDB) {
-			rec.tvdbSeason = -1
-			rec.hasTVDBSeason = true
+			rec.tvdb.season = -1
+			rec.tvdb.hasSeason = true
 		}
-		if v, ok := optionalNonNegInt(raw.Offset.TVDB); ok && v > 0 {
-			rec.tvdbOffset = v
-			rec.hasTVDBOffset = true
+		if v, ok := optionalNonNegInt(raw.Offset.TVDB); ok {
+			rec.tvdb.offset = v
+			rec.tvdb.hasOffset = true
 		}
 		out = append(out, rec)
 	}
@@ -351,20 +380,18 @@ func parseAnimeListsRecords(r io.Reader) ([]*rawRecord, error) {
 			continue
 		}
 		rec := &rawRecord{
-			ids:        map[string]int64{AniDB: anidb},
-			season:     -1,
-			tvdbSeason: -1,
+			ids: map[string]int64{AniDB: anidb},
 		}
 		rec.names = entryNames(nil, body.Name)
-		rec.tmdbTV = csvPositiveInts(tmdbTVStr)
+		rec.tmdb.seriesIDs = csvPositiveInts(tmdbTVStr)
 		for _, m := range csvPositiveInts(tmdbMovieStr) {
-			if len(rec.tmdbTV) == 0 || !slices.Contains(rec.tmdbTV, m) {
+			if len(rec.tmdb.seriesIDs) == 0 || !slices.Contains(rec.tmdb.seriesIDs, m) {
 				rec.tmdbMovies = append(rec.tmdbMovies, m)
 			}
 		}
 		tvdbTrim := strings.TrimSpace(tvdbStr)
 		if v, err := strconv.ParseInt(tvdbTrim, 10, 64); err == nil && v > 0 {
-			rec.tvdb = []int64{v}
+			rec.tvdb.seriesIDs = []int64{v}
 		} else {
 			switch strings.ToLower(tvdbTrim) {
 			case "movie":
@@ -379,22 +406,22 @@ func parseAnimeListsRecords(r io.Reader) ([]*rawRecord, error) {
 		}
 		rec.imdb = csvIMDB(imdbStr)
 		if s, ok := parseXMLSeason(tmdbSeasonStr); ok {
-			rec.season = s
-			rec.hasSeason = true
+			rec.tmdb.season = s
+			rec.tmdb.hasSeason = true
 		}
-		if off, err := strconv.Atoi(strings.TrimSpace(tmdbOffsetStr)); err == nil && off > 0 {
-			rec.offset = off
-			rec.hasOffset = true
+		if off, err := strconv.Atoi(strings.TrimSpace(tmdbOffsetStr)); err == nil && off >= 0 {
+			rec.tmdb.offset = off
+			rec.tmdb.hasOffset = true
 		}
 		if s, ok := parseXMLSeason(tvdbSeasonStr); ok {
-			rec.tvdbSeason = s
-			rec.hasTVDBSeason = true
+			rec.tvdb.season = s
+			rec.tvdb.hasSeason = true
 		}
-		if off, err := strconv.Atoi(strings.TrimSpace(tvdbOffsetStr)); err == nil && off > 0 {
-			rec.tvdbOffset = off
-			rec.hasTVDBOffset = true
+		if off, err := strconv.Atoi(strings.TrimSpace(tvdbOffsetStr)); err == nil && off >= 0 {
+			rec.tvdb.offset = off
+			rec.tvdb.hasOffset = true
 		}
-		if len(rec.tmdbTV) == 0 && len(rec.tmdbMovies) == 0 && len(rec.tvdb) == 0 && len(rec.imdb) == 0 {
+		if len(rec.tmdb.seriesIDs) == 0 && len(rec.tmdbMovies) == 0 && len(rec.tvdb.seriesIDs) == 0 && len(rec.imdb) == 0 {
 			continue
 		}
 		out = append(out, rec)
@@ -675,33 +702,21 @@ func buildIndex(fribb, xmlList, aodb []*rawRecord) *index {
 			if xs := xmlByAniDB[anidb]; len(xs) == 1 {
 				x := xs[0]
 				f.names = entryNames(x.names, f.names...)
-				if len(f.tmdbTV) == 0 && len(f.tmdbMovies) == 0 {
-					f.tmdbTV = x.tmdbTV
-					f.tmdbMovies = x.tmdbMovies
-					if !f.hasSeason && x.hasSeason {
-						f.season, f.hasSeason = x.season, true
+				if len(f.tmdbMovies) == 0 || len(f.tmdb.seriesIDs) > 0 {
+					if len(f.tmdb.seriesIDs) == 0 {
+						f.tmdbMovies = x.tmdbMovies
 					}
-					if !f.hasOffset && x.hasOffset {
-						f.offset, f.hasOffset = x.offset, true
-					}
+					f.tmdb.fillMissing(x.tmdb)
 				}
-				if len(f.tvdb) == 0 {
-					f.tvdb = x.tvdb
-				}
-				if !f.hasTVDBSeason && x.hasTVDBSeason {
-					f.tvdbSeason, f.hasTVDBSeason = x.tvdbSeason, true
-				}
-				if !f.hasTVDBOffset && x.hasTVDBOffset {
-					f.tvdbOffset, f.hasTVDBOffset = x.tvdbOffset, true
-				}
+				f.tvdb.fillMissing(x.tvdb)
 				if len(f.imdb) == 0 {
 					f.imdb = x.imdb
 				}
 			}
-			if len(f.tmdbTV) > 0 || len(f.tmdbMovies) > 0 {
+			if len(f.tmdb.seriesIDs) > 0 || len(f.tmdbMovies) > 0 {
 				fribbAniDBTMDB[anidb] = true
 			}
-			if len(f.tvdb) > 0 {
+			if len(f.tvdb.seriesIDs) > 0 {
 				fribbAniDBTVDB[anidb] = true
 			}
 			if len(f.imdb) > 0 {
@@ -724,16 +739,16 @@ func buildIndex(fribb, xmlList, aodb []*rawRecord) *index {
 		e := entry{
 			IDs:        rec.ids,
 			Kind:       rec.kind,
-			Season:     rec.season,
-			Offset:     rec.offset,
-			TVDBSeason: rec.tvdbSeason,
-			TVDBOffset: rec.tvdbOffset,
+			Season:     rec.tmdb.indexedSeason(),
+			Offset:     rec.tmdb.offset,
+			TVDBSeason: rec.tvdb.indexedSeason(),
+			TVDBOffset: rec.tvdb.offset,
 			Fribb:      rec.fribb,
 		}
 		show := e
 		show.Names, show.EpisodeCount = rec.names, rec.episodes
 		if allowTMDB {
-			for _, tv := range rec.tmdbTV {
+			for _, tv := range rec.tmdb.seriesIDs {
 				idx.shows[tv] = append(idx.shows[tv], show)
 			}
 			for _, m := range rec.tmdbMovies {
@@ -742,13 +757,13 @@ func buildIndex(fribb, xmlList, aodb []*rawRecord) *index {
 		}
 		if allowTVDB {
 			tvdbEntry := show
-			tvdbEntry.Season = rec.tvdbSeason
-			tvdbEntry.Offset = rec.tvdbOffset
-			for _, tvdb := range rec.tvdb {
+			tvdbEntry.Season = rec.tvdb.indexedSeason()
+			tvdbEntry.Offset = rec.tvdb.offset
+			for _, tvdb := range rec.tvdb.seriesIDs {
 				idx.tvdbShows[tvdb] = append(idx.tvdbShows[tvdb], tvdbEntry)
 			}
 		}
-		if allowIMDB && (rec.kind == "MOVIE" || (len(rec.tmdbMovies) > 0 && len(rec.tmdbTV) == 0)) {
+		if allowIMDB && (rec.kind == "MOVIE" || (len(rec.tmdbMovies) > 0 && len(rec.tmdb.seriesIDs) == 0)) {
 			for _, tt := range rec.imdb {
 				idx.imdbMovies[tt] = append(idx.imdbMovies[tt], e)
 			}
@@ -762,11 +777,11 @@ func buildIndex(fribb, xmlList, aodb []*rawRecord) *index {
 		enrichFromAODB(x)
 		if x.kind == "" || x.kind == "UNKNOWN" {
 			switch {
-			case len(x.tmdbMovies) > 0 && len(x.tmdbTV) == 0 && len(x.tvdb) == 0:
+			case len(x.tmdbMovies) > 0 && len(x.tmdb.seriesIDs) == 0 && len(x.tvdb.seriesIDs) == 0:
 				x.kind = "MOVIE"
-			case x.hasTVDBSeason && x.tvdbSeason == 0 && (!x.hasSeason || x.season == 0):
+			case x.tvdb.hasSeason && x.tvdb.season == 0 && (!x.tmdb.hasSeason || x.tmdb.season == 0):
 				x.kind = "SPECIAL"
-			case len(x.tmdbTV) > 0 || len(x.tvdb) > 0:
+			case len(x.tmdb.seriesIDs) > 0 || len(x.tvdb.seriesIDs) > 0:
 				x.kind = "TV"
 			case len(x.imdb) > 0:
 				x.kind = "MOVIE"

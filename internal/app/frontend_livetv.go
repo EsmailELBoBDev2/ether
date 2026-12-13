@@ -580,6 +580,47 @@ func normalizeLiveGUID(raw string, kind ids.Kind) (string, error) {
 	return ids.GUID(kind, n)
 }
 
+func (s surfaceLiveTV) ResolveGuideChannelGUIDs(ctx context.Context, v *core.Viewer, guids []string) ([]string, error) {
+	ctx = s.withApp(ctx)
+	if _, err := s.viewer(ctx, v); err != nil {
+		return nil, err
+	}
+	// Resolve identities in one lineup pass. GuidePage checks viewer access
+	// for the guide window. Tune authorization checks the current airing,
+	// which can lack cached title facts even when the guide has allowed rows.
+	channels, err := s.app.livetv.Channels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byGUID := make(map[string]string, len(channels))
+	for _, ch := range channels {
+		if !ch.Enabled {
+			continue
+		}
+		guid, err := ids.StringGUID(ids.Channel, ch.ID)
+		if err != nil {
+			continue
+		}
+		if _, exists := byGUID[guid]; exists {
+			byGUID[guid] = "" // An ambiguous GUID cannot select a channel.
+		} else {
+			byGUID[guid] = ch.ID
+		}
+	}
+	var resolved []string
+	for _, guid := range guids {
+		normalized, err := normalizeLiveGUID(guid, ids.Channel)
+		if err != nil {
+			continue
+		}
+		if id := byGUID[normalized]; id != "" {
+			resolved = append(resolved, id)
+			delete(byGUID, normalized)
+		}
+	}
+	return resolved, nil
+}
+
 func (s surfaceLiveTV) ResolveChannelGUID(ctx context.Context, v *core.Viewer, guid string) (frontend.LiveChannel, error) {
 	ctx = s.withApp(ctx)
 	normalized, err := normalizeLiveGUID(guid, ids.Channel)
@@ -851,11 +892,12 @@ func (s surfaceLiveTV) LogoKey() []byte {
 }
 
 var (
-	_ frontend.LiveTV                = surfaceLiveTV{}
-	_ frontend.LiveTVGroups          = surfaceLiveTV{}
-	_ frontend.LiveTVSearch          = surfaceLiveTV{}
-	_ frontend.LiveGuidePager        = surfaceLiveTV{}
-	_ frontend.LiveGuideWindowReader = surfaceLiveTV{}
+	_ frontend.LiveTV                   = surfaceLiveTV{}
+	_ frontend.LiveTVGroups             = surfaceLiveTV{}
+	_ frontend.LiveTVSearch             = surfaceLiveTV{}
+	_ frontend.LiveGuidePager           = surfaceLiveTV{}
+	_ frontend.LiveGuideChannelResolver = surfaceLiveTV{}
+	_ frontend.LiveGuideWindowReader    = surfaceLiveTV{}
 )
 
 func (s surfaceLiveTV) FilterDiscovery(ctx context.Context, u *frontend.User, ps []frontend.LiveTVProgramme) ([]frontend.LiveTVProgramme, []frontend.LiveTVChannel, error) {

@@ -93,7 +93,7 @@ func (f themeTransport) RoundTrip(r *http.Request) (*http.Response, error) { ret
 // Plex has no theme, and a bot check pauses YouTube for every show instead of
 // being retried per show. A cached YouTube guess is upgraded to the Plex theme.
 func TestThemeSourceSelection(t *testing.T) {
-	mp3 := "ID3\x04\x00\x00\x00\x00\x00\x00theme"
+	mp3 := "ID3\x04\x00\x00\x00\x00\x00\x00\xff\xfb\x90\x00" + strings.Repeat("\x00", 413)
 	var mu sync.Mutex
 	hits := map[string]int{}
 	client := &http.Client{Transport: themeTransport(func(r *http.Request) (*http.Response, error) {

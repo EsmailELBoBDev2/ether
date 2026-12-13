@@ -19,15 +19,12 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/atomicfile"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/httpclient"
@@ -50,12 +47,10 @@ const (
 )
 
 const (
-	defaultMaxBytes  = 96 << 20 // anime-offline-database-minified.json is ~60 MiB
-	defaultTimeout   = 90 * time.Second
-	defaultTTL       = 24 * time.Hour
-	failureBackoff   = time.Hour
-	cacheFileVersion = 1
-	cacheFileName    = "animemap-v1.json"
+	defaultMaxBytes = 96 << 20 // anime-offline-database-minified.json is ~60 MiB
+	defaultTimeout  = 90 * time.Second
+	defaultTTL      = 24 * time.Hour
+	failureBackoff  = time.Hour
 )
 
 var allDatabases = []string{Kitsu, MAL, AniList, AniDB}
@@ -85,8 +80,8 @@ type Service struct {
 
 	mu          sync.Mutex
 	idx         *index
-	loadedAt    time.Time
-	failedAt    time.Time
+	feeds       [feedCount]feedState
+	legacy      bool
 	diskChecked bool
 	loading     chan struct{}
 }
@@ -145,15 +140,6 @@ type index struct {
 	movies     map[int64][]entry  // TMDB movie id
 	tvdbShows  map[int64][]entry  // TVDB show id (Season/Offset hold TVDB numbering)
 	imdbMovies map[string][]entry // lower-case tt... IMDb id for films
-}
-
-type persistedIndex struct {
-	Version    int                `json:"version"`
-	SavedAt    int64              `json:"savedAt"`
-	Shows      map[int64][]entry  `json:"shows,omitempty"`
-	Movies     map[int64][]entry  `json:"movies,omitempty"`
-	TVDBShows  map[int64][]entry  `json:"tvdbShows,omitempty"`
-	IMDBMovies map[string][]entry `json:"imdbMovies,omitempty"`
 }
 
 // providerCoordinates keeps optional coordinates attached to their series IDs.
@@ -222,28 +208,36 @@ type rawEntry struct {
 	TVDB    json.RawMessage `json:"tvdb_id"`
 	IMDB    json.RawMessage `json:"imdb_id"`
 	Season  struct {
-		TMDB *int            `json:"tmdb"`
+		TMDB json.RawMessage `json:"tmdb"`
 		TVDB json.RawMessage `json:"tvdb"`
 	} `json:"season"`
 	Offset struct {
-		TMDB *int            `json:"tmdb"`
+		TMDB json.RawMessage `json:"tmdb"`
 		TVDB json.RawMessage `json:"tvdb"`
 	} `json:"episode_offset"`
 }
 
-func optionalNonNegInt(raw json.RawMessage) (int, bool) {
-	if len(raw) == 0 {
-		return 0, false
+// setNumbers decodes optional season and offset values from either feed format.
+func (c *providerCoordinates) setNumbers(season, offset string, allowAbsolute bool) {
+	if v, err := strconv.Atoi(strings.TrimSpace(season)); err == nil && v >= 0 {
+		c.season, c.hasSeason = v, true
+	} else if allowAbsolute && strings.EqualFold(strings.TrimSpace(season), "a") {
+		c.season, c.hasSeason = -1, true
 	}
-	var n json.Number
-	if json.Unmarshal(raw, &n) != nil {
-		return 0, false
+	if v, err := strconv.Atoi(strings.TrimSpace(offset)); err == nil && v >= 0 {
+		c.offset, c.hasOffset = v, true
 	}
-	v, err := strconv.Atoi(n.String())
-	if err != nil || v < 0 {
-		return 0, false
+}
+
+// coordinateText unwraps quoted JSON values before applying the coordinate rules.
+func coordinateText(raw json.RawMessage) string {
+	if len(raw) > 0 && raw[0] == '"' {
+		var value string
+		if json.Unmarshal(raw, &value) == nil {
+			return value
+		}
 	}
-	return v, true
+	return string(raw)
 }
 
 func parseFribbRecords(r io.Reader) ([]*rawRecord, error) {
@@ -284,42 +278,30 @@ func parseFribbRecords(r io.Reader) ([]*rawRecord, error) {
 		}
 		rec.tvdb.seriesIDs = numbers(raw.TVDB)
 		rec.imdb = imdbList(raw.IMDB)
-		if raw.Season.TMDB != nil && *raw.Season.TMDB >= 0 {
-			rec.tmdb.season = *raw.Season.TMDB
-			rec.tmdb.hasSeason = true
-		}
-		if raw.Offset.TMDB != nil && *raw.Offset.TMDB >= 0 {
-			rec.tmdb.offset = *raw.Offset.TMDB
-			rec.tmdb.hasOffset = true
-		}
-		if v, ok := optionalNonNegInt(raw.Season.TVDB); ok {
-			rec.tvdb.season = v
-			rec.tvdb.hasSeason = true
-		} else if isAbsoluteSeasonJSON(raw.Season.TVDB) {
-			rec.tvdb.season = -1
-			rec.tvdb.hasSeason = true
-		}
-		if v, ok := optionalNonNegInt(raw.Offset.TVDB); ok {
-			rec.tvdb.offset = v
-			rec.tvdb.hasOffset = true
-		}
+		rec.tmdb.setNumbers(coordinateText(raw.Season.TMDB), coordinateText(raw.Offset.TMDB), false)
+		rec.tvdb.setNumbers(coordinateText(raw.Season.TVDB), coordinateText(raw.Offset.TVDB), true)
 		out = append(out, rec)
+	}
+	if err := finishJSON(dec, ']'); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
 
-func isAbsoluteSeasonJSON(raw json.RawMessage) bool {
-	if len(raw) == 0 {
-		return false
+func finishJSON(dec *json.Decoder, end json.Delim) error {
+	if tok, err := dec.Token(); err != nil || tok != end {
+		return errors.New("animemap: incomplete JSON dataset")
 	}
-	var s string
-	return json.Unmarshal(raw, &s) == nil && strings.EqualFold(strings.TrimSpace(s), "a")
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("animemap: trailing data after JSON dataset")
+	}
+	return nil
 }
 
 // parseAnimeListsRecords streams Anime-Lists/anime-lists XML (<anime-list><anime .../>).
 func parseAnimeListsRecords(r io.Reader) ([]*rawRecord, error) {
 	dec := xml.NewDecoder(r)
-	sawRoot := false
+	sawRoot, closedRoot := false, false
 	var out []*rawRecord
 	for {
 		tok, err := dec.Token()
@@ -329,9 +311,20 @@ func parseAnimeListsRecords(r io.Reader) ([]*rawRecord, error) {
 		if err != nil {
 			return nil, fmt.Errorf("animemap: bad anime-lists XML: %w", err)
 		}
+		switch token := tok.(type) {
+		case xml.EndElement:
+			closedRoot = true
+		case xml.CharData:
+			if (!sawRoot || closedRoot) && strings.TrimSpace(string(token)) != "" {
+				return nil, errors.New("animemap: text outside anime-lists XML root")
+			}
+		}
 		se, ok := tok.(xml.StartElement)
 		if !ok {
 			continue
+		}
+		if closedRoot {
+			return nil, errors.New("animemap: extra anime-lists XML root")
 		}
 		if !sawRoot {
 			if se.Name.Local != "anime-list" {
@@ -405,46 +398,17 @@ func parseAnimeListsRecords(r io.Reader) ([]*rawRecord, error) {
 			}
 		}
 		rec.imdb = csvIMDB(imdbStr)
-		if s, ok := parseXMLSeason(tmdbSeasonStr); ok {
-			rec.tmdb.season = s
-			rec.tmdb.hasSeason = true
-		}
-		if off, err := strconv.Atoi(strings.TrimSpace(tmdbOffsetStr)); err == nil && off >= 0 {
-			rec.tmdb.offset = off
-			rec.tmdb.hasOffset = true
-		}
-		if s, ok := parseXMLSeason(tvdbSeasonStr); ok {
-			rec.tvdb.season = s
-			rec.tvdb.hasSeason = true
-		}
-		if off, err := strconv.Atoi(strings.TrimSpace(tvdbOffsetStr)); err == nil && off >= 0 {
-			rec.tvdb.offset = off
-			rec.tvdb.hasOffset = true
-		}
+		rec.tmdb.setNumbers(tmdbSeasonStr, tmdbOffsetStr, true)
+		rec.tvdb.setNumbers(tvdbSeasonStr, tvdbOffsetStr, true)
 		if len(rec.tmdb.seriesIDs) == 0 && len(rec.tmdbMovies) == 0 && len(rec.tvdb.seriesIDs) == 0 && len(rec.imdb) == 0 {
 			continue
 		}
 		out = append(out, rec)
 	}
-	if !sawRoot {
-		return nil, fmt.Errorf("animemap: empty anime-lists XML")
+	if !closedRoot {
+		return nil, fmt.Errorf("animemap: incomplete anime-lists XML")
 	}
 	return out, nil
-}
-
-func parseXMLSeason(s string) (int, bool) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return -1, false
-	}
-	if strings.EqualFold(s, "a") {
-		return -1, true
-	}
-	v, err := strconv.Atoi(s)
-	if err != nil || v < 0 {
-		return -1, false
-	}
-	return v, true
 }
 
 // parseOfflineDatabaseRecords streams anime-offline-database JSON ({"data":[...]}).
@@ -502,6 +466,9 @@ func parseOfflineDatabaseRecords(r io.Reader) ([]*rawRecord, error) {
 	}
 	if !sawData {
 		return nil, fmt.Errorf("animemap: offline database missing data array")
+	}
+	if err := finishJSON(dec, '}'); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -915,14 +882,7 @@ func (s *Service) EntriesCached(req core.SearchRequest) ([]Entry, uint64) {
 
 func (s *Service) cachedIndex() *index {
 	s.mu.Lock()
-	if s.idx == nil && s.opts.CacheDir != "" && !s.diskChecked {
-		s.diskChecked = true
-		if idx, savedAt, err := s.readDiskCache(); err == nil {
-			idx.generation = 1
-			s.idx = idx
-			s.loadedAt = savedAt
-		}
-	}
+	s.loadDiskLocked()
 	idx := s.idx
 	s.mu.Unlock()
 	return idx
@@ -1075,130 +1035,6 @@ func singleTier(entries []entry, db string, fribb bool) (int64, bool, bool) {
 	return id, id != 0, covered
 }
 
-// load returns the index, fetching it when missing or stale. Concurrent
-// callers share one fetch; a failed fetch is not retried for an hour (a
-// stale index keeps answering meanwhile).
-func (s *Service) load(ctx context.Context) (*index, error) {
-	for {
-		s.mu.Lock()
-		now := s.opts.Now()
-		if s.idx == nil && s.opts.CacheDir != "" && !s.diskChecked {
-			s.diskChecked = true
-			if diskIdx, savedAt, err := s.readDiskCache(); err == nil {
-				diskIdx.generation = 1
-				s.idx = diskIdx
-				s.loadedAt = savedAt
-			}
-		}
-		if s.idx != nil && now.Sub(s.loadedAt) < s.opts.TTL {
-			idx := s.idx
-			s.mu.Unlock()
-			return idx, nil
-		}
-		if !s.failedAt.IsZero() && now.Sub(s.failedAt) < failureBackoff {
-			idx := s.idx
-			s.mu.Unlock()
-			if idx != nil {
-				return idx, nil
-			}
-			return nil, ErrUnavailable
-		}
-		if wait := s.loading; wait != nil {
-			s.mu.Unlock()
-			select {
-			case <-wait:
-				continue
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		}
-		done := make(chan struct{})
-		s.loading = done
-		s.mu.Unlock()
-
-		idx, err := s.fetch()
-		savedAt := s.opts.Now()
-		if err == nil && s.opts.CacheDir != "" {
-			if werr := s.writeDiskCache(idx, savedAt); werr != nil {
-				s.opts.Logger.Warn("anime id mapping cache write failed", "err", werr)
-			}
-		}
-
-		s.mu.Lock()
-		s.loading = nil
-		close(done)
-		if err != nil {
-			s.failedAt = savedAt
-			stale := s.idx
-			s.mu.Unlock()
-			s.opts.Logger.Warn("anime id mapping unavailable", "err", err)
-			if stale != nil {
-				return stale, nil
-			}
-			return nil, ErrUnavailable
-		}
-		idx.generation = 1
-		if s.idx != nil {
-			idx.generation = s.idx.generation + 1
-		}
-		s.idx, s.loadedAt, s.failedAt = idx, savedAt, time.Time{}
-		s.mu.Unlock()
-		return idx, nil
-	}
-}
-
-// fetch downloads and parses the configured datasets concurrently. It runs on
-// its own deadline, not the first caller's, so a cancelled search does not
-// waste the download others are waiting for. Fribb (opts.URL) is required; if
-// a secondary gap-filling source fails, its warning is logged and Fribb still
-// answers.
-func (s *Service) fetch() (*index, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), s.opts.Timeout)
-	defer cancel()
-
-	var (
-		wg       sync.WaitGroup
-		fribb    []*rawRecord
-		fribbErr error
-		xmlList  []*rawRecord
-		xmlErr   error
-		aodb     []*rawRecord
-		aodbErr  error
-	)
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		fribb, fribbErr = fetchAndParse(ctx, s.opts.Client, s.opts.URL, s.opts.MaxBytes, parseFribbRecords)
-	}()
-	if s.opts.AnimeListsURL != "" {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			xmlList, xmlErr = fetchAndParse(ctx, s.opts.Client, s.opts.AnimeListsURL, s.opts.MaxBytes, parseAnimeListsRecords)
-		}()
-	}
-	if s.opts.OfflineDatabaseURL != "" {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			aodb, aodbErr = fetchAndParse(ctx, s.opts.Client, s.opts.OfflineDatabaseURL, s.opts.MaxBytes, parseOfflineDatabaseRecords)
-		}()
-	}
-	wg.Wait()
-
-	if fribbErr != nil {
-		return nil, fribbErr
-	}
-	if xmlErr != nil {
-		s.opts.Logger.Warn("secondary anime-lists XML mapping unavailable; continuing with remaining datasets", "err", xmlErr)
-	}
-	if aodbErr != nil {
-		s.opts.Logger.Warn("secondary anime-offline-database mapping unavailable; continuing with remaining datasets", "err", aodbErr)
-	}
-	return buildIndex(fribb, xmlList, aodb), nil
-}
-
 func fetchAndParse[T any](ctx context.Context, client *http.Client, rawURL string, maxBytes int64, decode func(io.Reader) (T, error)) (T, error) {
 	var zero T
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -1226,64 +1062,4 @@ func fetchAndParse[T any](ctx context.Context, client *http.Client, rawURL strin
 		return zero, err
 	}
 	return out, nil
-}
-
-func (s *Service) cacheFilePath() string {
-	return filepath.Join(s.opts.CacheDir, cacheFileName)
-}
-
-func (s *Service) readDiskCache() (*index, time.Time, error) {
-	f, err := os.Open(s.cacheFilePath())
-	if err != nil {
-		return nil, time.Time{}, err
-	}
-	defer f.Close()
-	lr := &io.LimitedReader{R: f, N: s.opts.MaxBytes + 1}
-	var snap persistedIndex
-	if err := json.NewDecoder(lr).Decode(&snap); err != nil {
-		return nil, time.Time{}, err
-	}
-	if lr.N <= 0 || snap.Version != cacheFileVersion || snap.SavedAt <= 0 {
-		return nil, time.Time{}, errors.New("animemap: invalid cached index")
-	}
-	if snap.Shows == nil {
-		snap.Shows = map[int64][]entry{}
-	}
-	if snap.Movies == nil {
-		snap.Movies = map[int64][]entry{}
-	}
-	if snap.TVDBShows == nil {
-		snap.TVDBShows = map[int64][]entry{}
-	}
-	if snap.IMDBMovies == nil {
-		snap.IMDBMovies = map[string][]entry{}
-	}
-	return &index{
-		shows:      snap.Shows,
-		movies:     snap.Movies,
-		tvdbShows:  snap.TVDBShows,
-		imdbMovies: snap.IMDBMovies,
-	}, time.Unix(snap.SavedAt, 0), nil
-}
-
-func (s *Service) writeDiskCache(idx *index, savedAt time.Time) error {
-	if err := os.MkdirAll(s.opts.CacheDir, 0o755); err != nil {
-		return err
-	}
-	snap := persistedIndex{
-		Version:    cacheFileVersion,
-		SavedAt:    savedAt.Unix(),
-		Shows:      idx.shows,
-		Movies:     idx.movies,
-		TVDBShows:  idx.tvdbShows,
-		IMDBMovies: idx.imdbMovies,
-	}
-	data, err := json.Marshal(snap)
-	if err != nil {
-		return err
-	}
-	if int64(len(data)) > s.opts.MaxBytes {
-		return fmt.Errorf("animemap: snapshot exceeds %d bytes", s.opts.MaxBytes)
-	}
-	return atomicfile.Write(s.cacheFilePath(), data, 0o644)
 }

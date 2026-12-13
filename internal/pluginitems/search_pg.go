@@ -40,6 +40,7 @@ func (s *Service) searchPostgres(ctx context.Context, q SearchQuery, tokens []st
 		return BrowsePage{}, err
 	}
 	appendBrowseExcludeQuery(&where, &args, q.ExcludeQuery, true)
+	appendExcludedMemberKeys(&where, &args, q.ExcludeKeys, false)
 	viewerID := q.ViewerID
 	if viewerID <= 0 {
 		viewerID = core.CatalogViewerID(ctx)

@@ -231,7 +231,7 @@ ORDER BY shelf_idx ASC, pos ASC`
 						cur := browseCursor{
 							Sort:    e.col,
 							Desc:    e.desc,
-							ItemRef: string(last.Ref),
+							ItemRef: memberCursorRef(last),
 						}
 						switch e.col {
 						case "sort_title":

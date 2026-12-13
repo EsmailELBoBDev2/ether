@@ -125,14 +125,20 @@ func decodeLibBody(w http.ResponseWriter, r *http.Request, v any) bool {
 // both from plugins (json:"-"), but the owner console needs them.
 type kindItemDTO struct {
 	core.KindItem
-	Ref string `json:"ref"`
-	Key int64  `json:"key"`
+	Ref     string         `json:"ref"`
+	Key     int64          `json:"key"`
+	PartKey core.RatingKey `json:"partKey,omitempty"`
+}
+
+func consoleKindItem(item core.KindItem) kindItemDTO {
+	id := item.Identity()
+	return kindItemDTO{KindItem: item, Ref: string(id.SourceRef), Key: int64(id.MemberKey), PartKey: id.PartKey}
 }
 
 func kindDTOs(items []core.KindItem) []kindItemDTO {
 	out := make([]kindItemDTO, len(items))
 	for i, it := range items {
-		out[i] = kindItemDTO{KindItem: it, Ref: string(it.Ref), Key: int64(it.Key)}
+		out[i] = consoleKindItem(it)
 	}
 	return out
 }
@@ -1177,6 +1183,7 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 			}
 			page, err := items.Search(r.Context(), pluginitems.SearchQuery{
 				Policy: policy, Hidden: hidden, LibraryID: source.ID, CollectionID: collectionID, ScopePolicy: scopePolicy, Query: q, Level: p.Get("level"), Facets: facets, Limit: limit,
+				Sort: p.Get("sort"), Desc: p.Get("desc") == "1", Cursor: p.Get("cursor"),
 			})
 			if err != nil {
 				libError(w, http.StatusInternalServerError, "Search failed")
@@ -1484,7 +1491,7 @@ func (c *librariesConsole) handleItem(w http.ResponseWriter, r *http.Request) {
 		matches = []pluginitems.MatchRecord{}
 	}
 	out := map[string]any{
-		"item":     kindItemDTO{KindItem: item, Ref: string(item.Ref), Key: int64(item.Key)},
+		"item":     consoleKindItem(item),
 		"children": kindDTOs(children.Items),
 		"matches":  matches,
 	}

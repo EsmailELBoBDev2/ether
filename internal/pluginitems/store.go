@@ -109,7 +109,9 @@ func scanItemRowExtra(sc rowScanner, extra ...any) (core.KindItem, core.LibraryI
 	}
 	it.Ref = core.ItemRef(refStr)
 	if seq < 0 {
-		it.Key = core.RatingKey(-seq)
+		it.PartKey = core.RatingKey(-seq)
+		it.Key = it.PartKey
+		childCount, leafCount = 0, 0
 	} else {
 		it.Key = core.PluginKey(seq)
 	}

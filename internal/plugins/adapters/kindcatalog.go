@@ -920,10 +920,10 @@ func (c *KindCatalog) projectIndexedPage(ctx context.Context, rec pluginitems.Ki
 	var ordinary []core.KindItem
 	var parts []core.RatingKey
 	for _, item := range items {
-		if item.Ref.Valid() {
+		if item.Identity().PartKey == 0 {
 			ordinary = append(ordinary, item)
 		} else {
-			parts = append(parts, item.Key)
+			parts = append(parts, item.Identity().PartKey)
 		}
 	}
 	titles := c.projectItems(ctx, rec, lib, ordinary)
@@ -946,7 +946,7 @@ func (c *KindCatalog) projectIndexedPage(ctx context.Context, rec pluginitems.Ki
 	out := make([]core.Title, 0, len(items))
 	at := 0
 	for _, item := range items {
-		if item.Ref.Valid() {
+		if item.Identity().PartKey == 0 {
 			out = append(out, titles[at])
 			at++
 			continue

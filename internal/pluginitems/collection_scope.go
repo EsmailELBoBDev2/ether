@@ -216,8 +216,28 @@ func collectionEntryJoin(isPG bool, from string) string {
 	return from + " CROSS JOIN plugin_items i INDEXED BY sqlite_autoindex_plugin_items_1 ON i.item_ref=r.source_ref"
 }
 
+const collectionPartKeySQL = "r.part_key"
+
+func memberKeySQL(collection bool) string {
+	key := fmt.Sprintf("%d + i.seq", core.PluginKeyOffset)
+	if collection {
+		return "CASE WHEN " + collectionPartKeySQL + ">0 THEN " + collectionPartKeySQL + " ELSE " + key + " END"
+	}
+	return key
+}
+
+// memberCursorRef matches the collection index tie-breaker. It is only
+// used in cursors, so a numeric member token never becomes an action ref.
+func memberCursorRef(item core.KindItem) string {
+	id := item.Identity()
+	if id.PartKey != 0 {
+		return id.PartKey.String()
+	}
+	return string(id.SourceRef)
+}
+
 func collectionProjectedCols(cols string) string {
-	return strings.NewReplacer("i.item_ref", "r.item_ref", "i.seq", "CASE WHEN r.part_key=0 THEN i.seq ELSE -r.part_key END",
+	return strings.NewReplacer("i.seq", "CASE WHEN "+collectionPartKeySQL+"=0 THEN i.seq ELSE -"+collectionPartKeySQL+" END",
 		"i.title", "CASE WHEN r.part_key=0 THEN i.title ELSE r.part_title END", "i.sort_title", "r.sort_title", "i.idx", "r.idx").Replace(cols)
 }
 
@@ -319,4 +339,32 @@ func (s *Service) CollectionKindLibraries(ctx context.Context, ids []int64) (map
 		}
 	}
 	return out, nil
+}
+
+// appendExcludedMemberKeys uses the same member identity as watch state,
+// comparing ordinary keys as sequences so the item column stays unwrapped.
+func appendExcludedMemberKeys(where *strings.Builder, args *[]any, keys []core.RatingKey, collection bool) {
+	var seqs, parts []string
+	var partArgs []any
+	for _, key := range keys {
+		if seq := key.PluginSeq(); seq > 0 {
+			seqs = append(seqs, "?")
+			*args = append(*args, seq)
+		}
+		if collection && key.IsPluginKey() {
+			parts = append(parts, "?")
+			partArgs = append(partArgs, int64(key))
+		}
+	}
+	if len(seqs) > 0 {
+		if collection {
+			where.WriteString(" AND (" + collectionPartKeySQL + ">0 OR i.seq NOT IN (" + strings.Join(seqs, ",") + "))")
+		} else {
+			where.WriteString(" AND i.seq NOT IN (" + strings.Join(seqs, ",") + ")")
+		}
+	}
+	if len(parts) > 0 {
+		where.WriteString(" AND " + collectionPartKeySQL + " NOT IN (" + strings.Join(parts, ",") + ")")
+		*args = append(*args, partArgs...)
+	}
 }

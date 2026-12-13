@@ -64,7 +64,8 @@ type BrowseQuery struct {
 	// level in SQL (persisted rating_level). Unrated items never pass a
 	// cap, matching contentrating.EnforceExceeds. Empty is uncapped.
 	MaxContentRating string
-	// ExcludeKeys drops these plugin items by RatingKey. Callers bound
+	// ExcludeKeys drops these members by RatingKey. Excluding a source item
+	// does not exclude its separately picked parts. Callers bound
 	// the list; non-plugin keys are ignored.
 	ExcludeKeys []core.RatingKey
 	// ReleaseFrom filters known release dates by an inclusive Unix timestamp.
@@ -617,25 +618,9 @@ func (s *Service) buildBrowsePlan(
 			baseArgs = append(baseArgs, int(lvl))
 		}
 	}
-	if len(q.ExcludeKeys) > 0 {
-		var placeholders []string
-		for _, k := range q.ExcludeKeys {
-			seq := k.PluginSeq()
-			if seq <= 0 {
-				continue
-			}
-			placeholders = append(placeholders, "?")
-			baseArgs = append(baseArgs, seq)
-		}
-		if len(placeholders) > 0 {
-			bw.WriteString(` AND i.seq NOT IN (` + strings.Join(placeholders, ",") + `)`)
-		}
-	}
+	appendExcludedMemberKeys(&bw, &baseArgs, q.ExcludeKeys, q.CollectionID > 0)
 	if q.Watched != nil {
-		key := fmt.Sprintf("%d + i.seq", core.PluginKeyOffset)
-		if q.CollectionID > 0 {
-			key = "CASE WHEN r.part_key>0 THEN r.part_key ELSE " + key + " END"
-		}
+		key := memberKeySQL(q.CollectionID > 0)
 		switch {
 		case viewerID <= 0 && *q.Watched:
 			bw.WriteString(` AND 0=1`)
@@ -801,7 +786,7 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	if len(items) > limit {
 		last := items[limit-1]
 		items = items[:limit]
-		cur := newBrowseCursor(col, desc, string(last.Ref), browseSortValue{
+		cur := newBrowseCursor(col, desc, memberCursorRef(last), browseSortValue{
 			Str:   last.SortTitle,
 			Int:   browseIntSortValue(col, last),
 			Float: last.Rating,

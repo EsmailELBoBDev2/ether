@@ -812,14 +812,10 @@ type Summary struct {
 	Shows          []Bucket        `json:"shows"`
 	Genres         []Bucket        `json:"genres"`
 	Kinds          []Bucket        `json:"kinds"`
-
-	Daily     []Bucket `json:"daily"`
-	Hourly    []Bucket `json:"hourly"`
-	Platforms []Bucket `json:"platforms"`
-
-	Users []Bucket `json:"users"`
-
-	Until time.Time `json:"until"`
+	Daily          []Bucket        `json:"daily"`
+	Hourly         []Bucket        `json:"hourly"`
+	Platforms      []Bucket        `json:"platforms"`
+	Users          []Bucket        `json:"users"`
 }
 
 // friendlyPlatform normalises raw client platform slugs case-insensitively to

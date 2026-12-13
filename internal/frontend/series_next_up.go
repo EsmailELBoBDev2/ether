@@ -35,30 +35,42 @@ func IsTVEpisode(t *Title) bool {
 // the most recently viewed unfinished episode, or starts after the most
 // recently completed one.
 func SelectNextEpisode(eps []Title, st map[RatingKey]WatchStatus, resumable bool, unavailable func(*Title) bool) *Title {
-	lastWatched, resume := -1, -1
-	for i, e := range eps {
-		if e.Season == 0 && IsTVEpisode(&e) {
-			continue
-		}
-		ws := st[e.Key]
-		if ws.ContinueFinished() {
-			if lastWatched < 0 || !ws.LastViewedAt.Before(st[eps[lastWatched].Key].LastViewedAt) {
-				lastWatched = i
-			}
-		} else if resumable && ws.ViewOffset > 0 && (resume < 0 || ws.LastViewedAt.After(st[eps[resume].Key].LastViewedAt)) {
-			resume = i
-		}
+	var selection nextEpisodeSelection
+	for i := range eps {
+		selection.add(&eps[i], st[eps[i].Key], resumable, unavailable)
 	}
-	if resume >= 0 {
-		return &eps[resume]
+	return selection.next()
+}
+
+// nextEpisodeSelection consumes episodes in presentation order, retaining the
+// latest completion, its first eligible successor, and the best resume.
+type nextEpisodeSelection struct {
+	completed, resume, successor *Title
+	completedState, resumeState  WatchStatus
+}
+
+func (s *nextEpisodeSelection) add(ep *Title, ws WatchStatus, resumable bool, unavailable func(*Title) bool) {
+	if ep.Season == 0 && IsTVEpisode(ep) {
+		return
 	}
-	for i := lastWatched + 1; i < len(eps); i++ {
-		ep := &eps[i]
-		if ep.Season > 0 && ep.Episode > 0 && !st[ep.Key].ContinueFinished() && (unavailable == nil || !unavailable(ep)) {
-			return ep
+	ws.Key = ep.Key
+	if resumable && ws.MoreRecentResume(s.resumeState) {
+		s.resume, s.resumeState = ep, ws
+	}
+	if ws.ContinueFinished() {
+		if s.completed == nil || !ws.LastViewedAt.Before(s.completedState.LastViewedAt) {
+			s.completed, s.completedState, s.successor = ep, ws, nil
 		}
+	} else if s.successor == nil && ep.Season > 0 && ep.Episode > 0 && (unavailable == nil || !unavailable(ep)) {
+		s.successor = ep
 	}
-	return nil
+}
+
+func (s *nextEpisodeSelection) next() *Title {
+	if s.resume != nil {
+		return s.resume
+	}
+	return s.successor
 }
 
 // LoadSeriesNextUp loads one series' episodes through exp.Children and selects

@@ -37,6 +37,6 @@ func seasonDates(alias string, now int64) seasonProjection {
 		eligible: "CASE WHEN " + noMirror + " THEN CASE WHEN " + premiered + " THEN " + alias + ".child_count ELSE 0 END" +
 			" WHEN " + alias + ".released_ts=0 OR (" + premiered + ") THEN (SELECT COUNT(*)" + aired + ") ELSE 0 END",
 		listable: "((" + premiered + ") AND (" + hasAired + " OR " + fallback + " OR " + alias + ".manual_type='season'))" +
-			" OR (" + alias + ".season=0 AND " + alias + ".released_ts=0 AND " + hasAired + ")",
+			" OR (" + alias + ".season=0 AND " + alias + ".released_ts=0 AND (" + hasAired + " OR " + alias + ".manual_type='season'))",
 	}
 }

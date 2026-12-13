@@ -999,9 +999,8 @@ func storedChildOrder(alias string, q core.BrowseQuery) string {
 }
 
 // storedSeasonsWhere selects stored, non-adult seasons (s) whose series (t)
-// passes the browse filter f. Regular seasons require a known past air date
-// and positive stored child count; Specials (season 0) may derive their
-// premiere from aired special episodes during hydration.
+// passes the browse filter f. The public catalogue uses the shared season
+// projection for listability. Owned libraries use their source membership.
 func (c *Catalog) storedSeasonsWhere(f core.Filter, _ bool) (string, []any, error) {
 	show, childExclude := splitStoredFilter(f, core.KindSeason)
 	where, args, err := c.browseWhere(show)
@@ -1042,6 +1041,9 @@ func (c *Catalog) storedSeasonsWhere(f core.Filter, _ bool) (string, []any, erro
 func (c *Catalog) StoredSeasonsByKey(ctx context.Context, show core.Filter, after core.RatingKey, limit int) ([]core.Title, error) {
 	if show.IncludeKeys != nil && len(show.IncludeKeys) == 0 {
 		return nil, nil
+	}
+	if limit <= 0 {
+		return []core.Title{}, nil
 	}
 	if err := c.ensureCatalogueSources(ctx, show); err != nil {
 		return nil, err

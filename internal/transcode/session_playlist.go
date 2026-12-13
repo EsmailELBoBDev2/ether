@@ -350,9 +350,13 @@ func (s *Session) segmentRunPlanLocked(seg int) runPlan {
 	case ModeFastStart:
 		rp.fastStart = true
 		rp.hlsDur = s.plan.Dur(seg)
-		if rp.decision.VideoCopy && s.rampTranscodesLocked() {
-			rp.decision = fastStartDecision(rp.decision, s.info, s.adapt)
-			rp.rate = rateControl{}
+		if s.rampTranscodesLocked() {
+			if rp.decision.VideoCopy {
+				rp.decision = fastStartDecision(rp.decision, s.info, s.adapt)
+				rp.rate = rateControl{}
+			} else {
+				rp.decision.MaxHeight = minPositive(rp.decision.MaxHeight, s.adapt.FastStartMaxHeight)
+			}
 		}
 	case ModeClamp:
 		kbps := s.plan.ClampKbps(seg)

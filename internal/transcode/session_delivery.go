@@ -236,9 +236,13 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			}
 			// The segment is already on disk. A throttle stop still resumes
 			// here so the encoder continues ahead of this playhead.
-			s.throttleLocked()
-			s.pruneLocked()
 			generation := s.budgetGeneration
+			s.throttleLocked()
+			if generation != s.budgetGeneration {
+				s.mu.Unlock()
+				continue
+			}
+			s.pruneLocked()
 			s.mu.Unlock()
 			if s.serveFiles(w, r, paths, t, n) {
 				pw.delivered(paths)

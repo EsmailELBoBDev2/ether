@@ -19,6 +19,11 @@ func (s *Session) boundHLSRateLocked(rp *runPlan) {
 	peak := s.rungPeakKbpsLocked(s.wantTrack)
 	if s.budgetCapKbps > 0 {
 		peak = minPositive(peak, max(300, s.budgetCapKbps))
+		// A retained VBV plan must also use the final video target if the
+		// peak-window calculation cannot fit the existing audio.
+		video := videoBitrate(s.info, rp.decision)
+		rp.rate.TargetKbps = video
+		rp.rate.MaxrateKbps = minPositive(rp.rate.MaxrateKbps, video)
 	}
 	rp.rate = boundedHLSRate(s.info, rp.decision, rp.rate, peak, s.hlsPeakWindowLocked())
 }

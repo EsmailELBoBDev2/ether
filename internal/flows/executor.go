@@ -236,6 +236,10 @@ func (e *Engine) executeRun(
 		return e.failRun(ctx, run, flow, st, nil, nil, "", err.Error(), mode, persist)
 	}
 
+	if mode == modeDurable && flow.Version != run.FlowVersion {
+		return e.failRun(ctx, run, Flow{}, st, nil, nil, "", "This flow changed before the run could finish.", mode, persist)
+	}
+
 	nodesByID, edgesBySource := indexGraph(flow.Graph)
 	limits := flow.Limits.Effective()
 
@@ -1130,7 +1134,7 @@ func (e *Engine) failRun(
 			_ = e.store.UpdateRun(ctx, run)
 		}
 		e.emitRunUpdated(run)
-		if mode == modeDurable {
+		if mode == modeDurable && flow.ID != "" {
 			e.recordFlowOutcome(ctx, flow, run, failedNodeID)
 		}
 		steps, err := e.store.ListRunSteps(ctx, run.ID)

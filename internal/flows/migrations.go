@@ -5,6 +5,7 @@ import "github.com/braedonsaunders/ether/internal/store"
 func init() {
 	store.Register("flows", 1, flowsMigration1)
 	store.Register("flows", 2, `CREATE INDEX flows_waiters_run_status ON flows_waiters(run_id,status,timeout_at_ms);`)
+	store.Register("flows", 3, `ALTER TABLE flows_runs ADD COLUMN execution_json TEXT NOT NULL DEFAULT '';`)
 }
 
 const flowsMigration1 = `

@@ -604,29 +604,65 @@ func (s *SQLStore) prepareRunForInsert(run Run) Run {
 }
 
 func insertRunSQL(ignoreConflict bool) string {
-	q := `INSERT INTO flows_runs(id, flow_id, flow_version, trigger_kind, event_id, event_type, correlation_key, status, attempt, dry_run, trigger_json, context_json, error, step_count, flow_depth, started_at_ms, updated_at_ms, finished_at_ms, wake_at_ms, lease_owner, lease_until_ms)
-	VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	q := `INSERT INTO flows_runs(id, flow_id, flow_version, trigger_kind, event_id, event_type, correlation_key, status, attempt, dry_run, trigger_json, context_json, error, step_count, flow_depth, started_at_ms, updated_at_ms, finished_at_ms, wake_at_ms, lease_owner, lease_until_ms, execution_json)
+	VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	if ignoreConflict {
 		q += ` ON CONFLICT(id) DO NOTHING`
 	}
 	return q
 }
 
-func runInsertArgs(run Run) []any {
-	return []any{
+type runInserter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func insertRun(ctx context.Context, db runInserter, run Run, ignoreConflict bool) (sql.Result, error) {
+	var executionJSON string
+	if run.execution != nil {
+		raw, err := json.Marshal(run.execution)
+		if err != nil {
+			return nil, fmt.Errorf("flows: encode run graph and limits: %w", err)
+		}
+		executionJSON = string(raw)
+	}
+	return db.ExecContext(ctx, insertRunSQL(ignoreConflict),
 		run.ID, run.FlowID, run.FlowVersion, string(run.TriggerKind),
 		run.EventID, run.EventType, run.CorrelationKey, string(run.Status),
 		run.Attempt, store.BoolInt(run.DryRun),
 		defaultJSON(run.Trigger, "{}"), defaultJSON(run.Context, "{}"),
 		run.Error, run.StepCount, run.FlowDepth,
 		timeToMS(run.StartedAt), timeToMS(run.UpdatedAt), timeToMS(run.FinishedAt),
-		timeToMS(run.WakeAt), run.LeaseOwner, timeToMS(run.LeaseUntil),
+		timeToMS(run.WakeAt), run.LeaseOwner, timeToMS(run.LeaseUntil), executionJSON,
+	)
+}
+
+// loadRunFlow reads the snapshot separately so graph secrets never appear in
+// run history or updates. Legacy runs can only use a matching saved version.
+func (s *SQLStore) loadRunFlow(ctx context.Context, run Run) (*Flow, error) {
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT execution_json FROM flows_runs WHERE id=?`, run.ID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
 	}
+	if err != nil {
+		return nil, err
+	}
+	if raw == "" {
+		return s.GetFlow(ctx, run.FlowID)
+	}
+	var execution flowExecution
+	if err := json.Unmarshal([]byte(raw), &execution); err != nil {
+		return nil, fmt.Errorf("flows: decode run graph and limits: %w", err)
+	}
+	return &Flow{
+		ID: run.FlowID, Name: run.FlowName, Version: run.FlowVersion,
+		Graph: execution.Graph, Limits: execution.Limits,
+	}, nil
 }
 
 func (s *SQLStore) CreateRun(ctx context.Context, run Run) error {
 	run = s.prepareRunForInsert(run)
-	_, err := s.db.ExecContext(ctx, insertRunSQL(false), runInsertArgs(run)...)
+	_, err := insertRun(ctx, s.db, run, false)
 	return err
 }
 
@@ -634,7 +670,7 @@ func (s *SQLStore) CreateRun(ctx context.Context, run Run) error {
 // Duplicate run IDs (e.g. replayed events) return (false, nil).
 func (s *SQLStore) CreateRunIfAbsent(ctx context.Context, run Run) (bool, error) {
 	run = s.prepareRunForInsert(run)
-	res, err := s.db.ExecContext(ctx, insertRunSQL(true), runInsertArgs(run)...)
+	res, err := insertRun(ctx, s.db, run, true)
 	if err != nil {
 		return false, err
 	}
@@ -1566,7 +1602,7 @@ func (s *SQLStore) CommitOutboxEvent(ctx context.Context, outboxID int64, ackedA
 
 	for _, run := range runs {
 		run = s.prepareRunForInsert(run)
-		res, err := tx.ExecContext(ctx, insertRunSQL(true), runInsertArgs(run)...)
+		res, err := insertRun(ctx, tx, run, true)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -1946,7 +1982,7 @@ func (s *SQLStore) AdvanceScheduleAndCreateRun(ctx context.Context, flowID, node
 	created := false
 	if run != nil {
 		r := s.prepareRunForInsert(*run)
-		rRes, err := tx.ExecContext(ctx, insertRunSQL(true), runInsertArgs(r)...)
+		rRes, err := insertRun(ctx, tx, r, true)
 		if err != nil {
 			return false, err
 		}

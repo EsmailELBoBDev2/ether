@@ -488,6 +488,7 @@ func validateSettings(raw json.RawMessage, add func(string, string)) {
 		return
 	}
 	lintSettingsNode(doc, "ether.settings", add)
+	lintSettingsVisibility(doc, "ether.settings", "fields", add)
 }
 
 var settingKinds = map[string]bool{
@@ -561,11 +562,90 @@ func lintSettingsNode(node any, path string, add func(string, string)) {
 			}
 		}
 		for key, v := range n {
+			if key == "visibleWhen" && !strings.HasSuffix(path, ".properties") {
+				continue
+			}
 			lintSettingsNode(v, path+"."+key, add)
 		}
 	case []any:
 		for i, v := range n {
 			lintSettingsNode(v, fmt.Sprintf("%s[%d]", path, i), add)
+		}
+	}
+}
+
+type settingsFieldLocation struct {
+	key, path string
+	field     map[string]any
+}
+
+// Top-level sections share one set of values. Nested groups and individual
+// rows have their own values, so their conditions refer to siblings.
+func lintSettingsVisibility(doc map[string]any, path, fieldList string, add func(string, string)) {
+	var fields []settingsFieldLocation
+	appendFields := func(raw any, path string) {
+		list, _ := raw.([]any)
+		for i, entry := range list {
+			if field, ok := entry.(map[string]any); ok {
+				key, _ := firstString(field, "key", "name", "id", "field")
+				fields = append(fields, settingsFieldLocation{key, fmt.Sprintf("%s[%d]", path, i), field})
+			}
+		}
+	}
+	appendFields(doc[fieldList], path+"."+fieldList)
+	groups, _ := doc["groups"].([]any)
+	for i, entry := range groups {
+		if group, ok := entry.(map[string]any); ok {
+			appendFields(group["fields"], fmt.Sprintf("%s.groups[%d].fields", path, i))
+		}
+	}
+	properties, _ := doc["properties"].(map[string]any)
+	for key, entry := range properties {
+		if field, ok := entry.(map[string]any); ok {
+			fields = append(fields, settingsFieldLocation{key, path + ".properties." + key, field})
+		}
+	}
+
+	keys := make(map[string]bool, len(fields))
+	for _, field := range fields {
+		keys[field.key] = true
+	}
+	for _, location := range fields {
+		field := location.field
+		if condition, exists := field["visibleWhen"]; exists {
+			lintFieldVisibility(condition, location.path+".visibleWhen", location.key, keys, add)
+		}
+		switch field["kind"] {
+		case "group":
+			lintSettingsVisibility(field, location.path, "fields", add)
+		case "rows":
+			lintSettingsVisibility(field, location.path, "columns", add)
+		}
+	}
+}
+
+func lintFieldVisibility(raw any, path, fieldKey string, keys map[string]bool, add func(string, string)) {
+	condition, ok := raw.(map[string]any)
+	if !ok {
+		add(path, "must be an object")
+		return
+	}
+	key, _ := condition["key"].(string)
+	switch {
+	case key == "":
+		add(path+".key", "must name a setting field")
+	case key == fieldKey:
+		add(path+".key", "a setting field cannot depend on itself")
+	case !keys[key]:
+		add(path+".key", "unknown setting field "+strconv.Quote(key))
+	}
+	_, hasEquals := condition["equals"]
+	in, hasIn := condition["in"]
+	if hasEquals == hasIn {
+		add(path, "must specify exactly one of equals or in")
+	} else if hasIn {
+		if _, ok := in.([]any); !ok {
+			add(path+".in", "must be an array of values")
 		}
 	}
 }

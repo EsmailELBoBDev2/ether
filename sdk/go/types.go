@@ -207,17 +207,18 @@ type SettingsGroup struct {
 
 // SettingField describes one leaf or group setting field.
 type SettingField struct {
-	Key         string         `json:"key"`
-	Kind        string         `json:"kind"`
-	Label       string         `json:"label,omitempty"`
-	Hint        string         `json:"hint,omitempty"`
-	Required    bool           `json:"required,omitempty"`
-	Default     any            `json:"default,omitempty"`
-	Options     []FieldOption  `json:"options,omitempty"`
-	Fields      []SettingField `json:"fields,omitempty"`
-	Min         *float64       `json:"min,omitempty"`
-	Max         *float64       `json:"max,omitempty"`
-	Placeholder string         `json:"placeholder,omitempty"`
+	Key         string             `json:"key"`
+	Kind        string             `json:"kind"`
+	Label       string             `json:"label,omitempty"`
+	Hint        string             `json:"hint,omitempty"`
+	Required    bool               `json:"required,omitempty"`
+	Default     any                `json:"default,omitempty"`
+	Options     []FieldOption      `json:"options,omitempty"`
+	Fields      []SettingField     `json:"fields,omitempty"`
+	Min         *float64           `json:"min,omitempty"`
+	Max         *float64           `json:"max,omitempty"`
+	Placeholder string             `json:"placeholder,omitempty"`
+	VisibleWhen *SettingVisibility `json:"visibleWhen,omitempty"`
 	// Lines is a textarea's visible height; Code makes it monospaced.
 	Lines int  `json:"lines,omitempty"`
 	Code  bool `json:"code,omitempty"`
@@ -225,6 +226,15 @@ type SettingField struct {
 	// a list of objects keyed by column.
 	Columns  []SettingField `json:"columns,omitempty"`
 	AddLabel string         `json:"addLabel,omitempty"`
+}
+
+// SettingVisibility shows a field when another setting matches Equals or an
+// entry in In. Set exactly one comparator. Use json.RawMessage("null") to
+// compare against an explicit JSON null.
+type SettingVisibility struct {
+	Key    string `json:"key"`
+	Equals any    `json:"equals,omitempty"`
+	In     *[]any `json:"in,omitempty"`
 }
 
 // FieldOption is one selectable option for a select or multiSelect field.

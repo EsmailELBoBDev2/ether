@@ -2592,7 +2592,7 @@
           "type": "object"
         },
         "settings": {
-          "description": "Settings schema, {} or {\"$ref\":\"file\"}."
+          "description": "Settings schema, {} or {\"$ref\":\"file\"}. A field can declare visibleWhen with key naming another field in the same form and either equals (a JSON value) or in (an array of JSON values). The console hides the field when the value does not match and keeps its saved value."
         },
         "strings": {
           "description": "Locale to file path or inline key map. en is required when $t: keys are used.",

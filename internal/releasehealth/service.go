@@ -403,9 +403,33 @@ func (s *Service) checkedHosts(rel core.Release, hosts, keys []string, opened bo
 	return hosts, keys
 }
 
+// ObserveOpen joins a successful open to its staged check when one owns
+// this payload. Failures and independent opens use their own evidence.
+func (s *Service) ObserveOpen(ctx context.Context, rel core.Release, data []byte, evidence *core.ReleaseEvidence, err error, opened, verified bool, staged *core.StagedHealth) {
+	if eligibleObservation(ctx) && err == nil && opened && staged.Started() && staged.Opened != nil &&
+		staged.Opened(ctx, rel, data, evidence) {
+		return
+	}
+	s.Observe(ctx, rel, nil, data, evidence, err, opened, true, !verified || err != nil)
+}
+
+// ObserveStaged uses the evidence belonging to this particular attempt.
+func (s *Service) ObserveStaged(ctx context.Context, rel core.Release, keys []string, data []byte, evidence *core.ReleaseEvidence, err error, healthy, opened, reporting bool) {
+	s.observe(ctx, rel, keys, data, evidence, err, healthy, opened, reporting, true)
+}
+
+func eligibleObservation(ctx context.Context) bool {
+	return ctx.Err() == nil && !core.IsSpeculative(ctx) && !core.SpeculativeIndexerWork(ctx) &&
+		!core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
+}
+
 // Observe records a fresh health check or foreground source open.
 func (s *Service) Observe(ctx context.Context, rel core.Release, keys []string, data []byte, evidence *core.ReleaseEvidence, err error, healthy, opened, reporting bool) {
-	if evidence == nil || ctx.Err() != nil || core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || core.IsBackgroundAnalysis(ctx) {
+	s.observe(ctx, rel, keys, data, evidence, err, healthy, opened, reporting, false)
+}
+
+func (s *Service) observe(ctx context.Context, rel core.Release, keys []string, data []byte, evidence *core.ReleaseEvidence, err error, healthy, opened, reporting, staged bool) {
+	if evidence == nil || !eligibleObservation(ctx) {
 		return
 	}
 	if transientResult(err) {
@@ -424,7 +448,7 @@ func (s *Service) Observe(ctx context.Context, rel core.Release, keys []string, 
 	switch {
 	case healthy && err == nil:
 		outcome, hosts = "ok", success
-		if cfg.PlayEvents {
+		if cfg.PlayEvents && !staged {
 			hosts, keys = s.checkedHosts(rel, hosts, keys, opened)
 			hosts = configuredEvidence(hosts, configured)
 		}

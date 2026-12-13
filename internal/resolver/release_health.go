@@ -58,13 +58,13 @@ func (s *Service) CheckSelectedPlaybackNZB(ctx context.Context, rel core.Release
 }
 
 // OpenPlaybackNZB covers native Usenet opens outside the video playback
-// manager. The caller supplies both the original NZB and its open operation.
+// manager. The caller supplies the descriptor being opened.
 func (s *Service) OpenPlaybackNZB(ctx context.Context, rel core.Release, data []byte, open func(context.Context) (core.MediaSource, error)) (core.MediaSource, error) {
 	if s.releaseHealth == nil || !s.releaseHealth.Observing() {
 		return open(ctx)
 	}
 	ctx, evidence := core.WithReleaseEvidence(ctx)
 	src, err := open(ctx)
-	s.releaseHealth.Observe(ctx, rel, nil, data, evidence, err, src != nil, true, true)
+	s.releaseHealth.ObserveOpen(ctx, rel, data, evidence, err, src != nil, false, core.StagedHealthFrom(ctx))
 	return src, err
 }

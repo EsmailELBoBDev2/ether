@@ -110,7 +110,7 @@ func (a *App) openVaultResolution(ctx context.Context, res *core.Resolution) (sr
 			var evidence *core.ReleaseEvidence
 			ctx, evidence = core.WithReleaseEvidence(ctx)
 			defer func() {
-				a.releaseHealth.Observe(ctx, r, nil, observationData, evidence, resultErr, src != nil, true, !res.HealthVerified || resultErr != nil)
+				a.releaseHealth.ObserveOpen(ctx, r, observationData, evidence, resultErr, src != nil, res.HealthVerified, res.StagedHealth)
 			}()
 		}
 	}

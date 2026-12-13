@@ -1190,37 +1190,15 @@ func (e *Engine) cachedOwnerCollection(user *core.User, hc core.HubContext, pl *
 	if user == nil || collID == "" || e.opts.Collections == nil {
 		return core.CollectionRow{}, false
 	}
-	prefix, scope := e.ownerScopeKey(user, pl)
-	_, viewerScope := e.ownerViewerScope(user, pl)
-	requests, scopeKey := e.ownerRowScopes(pl, user)
-	scope += scopeKey
+	prefix, viewerScope := e.ownerViewerScope(user, pl)
+	requests, _ := e.ownerRowScopes(pl, user)
 	day := hc.Now.Format("2006-01-02")
 	prevDay := hc.Now.AddDate(0, 0, -1).Format("2006-01-02")
-	key := prefix + day + scope
 	e.mu.Lock()
-	ent := e.owner[key]
-	if ent == nil || ent.at.IsZero() {
-		if prev := e.owner[prefix+prevDay+scope]; prev != nil && !prev.at.IsZero() {
-			ent = prev
-		}
-	}
-	var rows []core.CollectionRow
-	if ent != nil && !ent.at.IsZero() && !ent.loading {
-		for _, row := range ent.rows {
-			if row.CollectionID == collID {
-				rows = []core.CollectionRow{row}
-				break
-			}
-		}
-	}
-	if len(rows) == 0 {
-		rows, _ = e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, []string{collID}, requests)
-	}
+	rows, _ := e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, []string{collID}, requests)
 	e.mu.Unlock()
-	for _, cr := range rows {
-		if cr.CollectionID == collID {
-			return cr, true
-		}
+	if len(rows) > 0 {
+		return rows[0], true
 	}
 	return core.CollectionRow{}, false
 }
@@ -1322,26 +1300,17 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		t.Stop()
 	}
 	e.mu.Lock()
-	rows := ent.rows
-	if ent.at.IsZero() || ent.loading {
-		rows, _ = e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, placed, requests)
-	}
+	rows, _ := e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, placed, requests)
 	version := int64(e.ownerVer)
 	e.mu.Unlock()
 	var taste *Taste
 	if model != nil {
 		taste = model.taste
 	}
-	byID := make(map[string]core.CollectionRow, len(rows))
+	out := make([]*candRow, 0, len(rows))
 	for _, cr := range rows {
-		byID[cr.CollectionID] = cr
-	}
-	var out []*candRow
-	for _, id := range placed {
-		if cr, ok := byID[id]; ok {
-			if c := e.ownerCandidate(cr, section, taste); c != nil {
-				out = append(out, c)
-			}
+		if c := e.ownerCandidate(cr, section, taste); c != nil {
+			out = append(out, c)
 		}
 	}
 	return out, version
@@ -1376,6 +1345,10 @@ func (e *Engine) readOwnerRow(user *core.User, hc core.HubContext, id string, sc
 	}()
 	ctx, cancel := context.WithTimeout(core.WithCatalogViewer(e.ctx, user), e.opts.SourceTimeout)
 	defer cancel()
+	if err := ctx.Err(); err != nil {
+		res.err = err
+		return res
+	}
 	if scopes.Select != nil {
 		ctx = core.WithCollectionRowScopes(ctx, scopes)
 	}

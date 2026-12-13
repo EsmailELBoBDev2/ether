@@ -565,7 +565,7 @@ func (e *Engine) homeShelfRows(ctx context.Context, pl *pagePlan, r *rule, user 
 			for i, t := range cand.Items {
 				items = append(items, candItem{t: t, base: 1 - float64(i)/float64(len(cand.Items)+1)})
 			}
-			base := &pageRowBase{kind: SourceShelf, reason: cand.Title, keepOrder: true, source: core.RowSourceOwner, scoped: c.scoped}
+			base := &pageRowBase{kind: SourceShelf, reason: cand.Title, keepOrder: true, source: core.RowSourceOwner}
 			if r.row.Scope.PerLibrary {
 				out = append(out, pageCandRow(r, base, items, lib.Name, r.RowID+"@"+strconv.FormatInt(int64(lib.ID), 10), cand.Title))
 				continue
@@ -582,7 +582,7 @@ func (e *Engine) homeShelfRows(ctx context.Context, pl *pagePlan, r *rule, user 
 		}
 	}
 	if len(merged) > 0 {
-		out = append(out, pageCandRow(r, &pageRowBase{kind: SourceShelf, keepOrder: true, source: core.RowSourceOwner, scoped: c.scoped}, merged, "", r.RowID, title))
+		out = append(out, pageCandRow(r, &pageRowBase{kind: SourceShelf, keepOrder: true, source: core.RowSourceOwner}, merged, "", r.RowID, title))
 	}
 	return out
 }

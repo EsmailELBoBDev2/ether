@@ -209,7 +209,7 @@ func (e *Engine) collectionRowLibraryMembers(ctx context.Context, lib core.PageL
 		keys = append(keys, member.Key)
 		byKey[member.Key] = member
 	}
-	scope := e.rowLibraryScope(lib, 0, func(key core.RatingKey) core.MediaType { return byKey[key].Type })
+	scope := e.rowLibraryScope(lib, 0, func(key core.RatingKey) core.MediaType { return baseType(byKey[key].Type) })
 	selected, err := core.WalkRowKeys(ctx, keys, []core.RowKeyScope{scope})
 	if err != nil {
 		return nil

@@ -83,7 +83,7 @@ func (c *Client) cooldownAccount() cooldownAccount {
 	cfg := c.Config()
 	id := cfg.ID
 	if id == "" {
-		id = cfg.Name
+		id = indexerName(cfg)
 	}
 	return cooldownAccount{id: id, endpoint: capsEndpointFor(cfg)}
 }

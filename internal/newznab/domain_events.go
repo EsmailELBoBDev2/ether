@@ -60,7 +60,7 @@ func (c *Client) emitRequestFailed(kind string, err error, latency time.Duration
 	})
 }
 
-func (c *Client) emitBudgetWarning(day, kind string, used, limit int) {
+func (c *Client) emitBudgetWarning(day, metric string, used, limit int) {
 	if c == nil || c.events == nil || limit <= 0 || used <= 0 {
 		return
 	}
@@ -68,7 +68,6 @@ func (c *Client) emitBudgetWarning(day, kind string, used, limit int) {
 	if pct < indexerBudgetWarnPercent {
 		return
 	}
-	metric := budgetMetricName(kind)
 	c.budgetEventMu.Lock()
 	if c.budgetWarnDay == nil {
 		c.budgetWarnDay = map[string]string{}
@@ -90,11 +89,10 @@ func (c *Client) emitBudgetWarning(day, kind string, used, limit int) {
 	})
 }
 
-func (c *Client) emitBudgetExhausted(day, kind string, used, limit int) {
+func (c *Client) emitBudgetExhausted(day, metric string, used, limit int) {
 	if c == nil || c.events == nil || limit <= 0 {
 		return
 	}
-	metric := budgetMetricName(kind)
 	c.budgetEventMu.Lock()
 	if c.budgetExhaustDay == nil {
 		c.budgetExhaustDay = map[string]string{}
@@ -140,13 +138,6 @@ func (c *Client) emitRateLimited(until time.Time, cause error) {
 		StatusCode:   statusCode,
 		DocumentCode: documentCode,
 	})
-}
-
-func budgetMetricName(kind string) string {
-	if kind == "grab" {
-		return "grabs"
-	}
-	return "hits"
 }
 
 var _ = core.ErrBudgetExhausted

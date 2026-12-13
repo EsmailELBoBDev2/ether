@@ -116,23 +116,81 @@ type memBudget struct {
 
 // counts returns today's (hits, grabs).
 func (c *Client) counts(ctx context.Context) (int, int, error) {
-	day := c.today()
+	counts, err := c.budgetCounts(ctx, c.indexerID(), c.today())
+	return counts.hits, counts.grabs, err
+}
+
+func (c *Client) budgetCounts(ctx context.Context, id, day string) (memBudget, error) {
 	if c.db == nil {
 		c.budgetMu.Lock()
 		defer c.budgetMu.Unlock()
 		if c.mem.day != day {
-			return 0, 0, nil
+			return memBudget{}, nil
 		}
-		return c.mem.hits, c.mem.grabs, nil
+		return c.mem, nil
 	}
-	var hits, grabs int
+	var counts memBudget
 	err := c.db.QueryRowContext(ctx,
-		`SELECT hits, grabs FROM newznab_budget WHERE indexer_id=? AND day=?`, c.indexerID(), day).
-		Scan(&hits, &grabs)
+		`SELECT hits, grabs, feed_hits FROM newznab_budget WHERE indexer_id=? AND day=?`, id, day).
+		Scan(&counts.hits, &counts.grabs, &counts.feedHits)
 	if err == sql.ErrNoRows {
-		return 0, 0, nil
+		return memBudget{}, nil
 	}
-	return hits, grabs, err
+	return counts, err
+}
+
+type budgetCeiling struct {
+	metric, column string
+	limit          int
+}
+
+type budgetCeilings [3]budgetCeiling
+
+func requestCeilings(kind string, limit, totalLimit, feedLimit int) budgetCeilings {
+	column := "hits"
+	if kind == "grab" {
+		column = "grabs"
+	}
+	return budgetCeilings{
+		{column, column, limit},
+		{"combined", "hits+grabs", totalLimit},
+		{"feed", "feed_hits", feedLimit},
+	}
+}
+
+func (b budgetCeiling) used(counts memBudget) int {
+	switch b.metric {
+	case "hits":
+		return counts.hits
+	case "grabs":
+		return counts.grabs
+	case "feed":
+		return counts.feedHits
+	default:
+		return counts.hits + counts.grabs
+	}
+}
+
+func (bs budgetCeilings) exhausted(counts memBudget) (budgetCeiling, bool) {
+	for _, b := range bs {
+		if b.limit > 0 && b.used(counts) >= b.limit {
+			return b, true
+		}
+	}
+	return budgetCeiling{}, false
+}
+
+func (bs budgetCeilings) remaining(counts memBudget) int {
+	left := -1
+	for _, b := range bs {
+		if b.limit > 0 {
+			next := max(0, b.limit-b.used(counts))
+			if left < 0 || next < left {
+				left = next
+			}
+		}
+	}
+	return left
 }
 
 // budgetLimits returns the per-kind and total daily limits a request under
@@ -207,11 +265,7 @@ func (c *Client) backgroundBudgetRefusal(ctx context.Context, kind string) error
 	if err != nil {
 		return nil // reserve decides
 	}
-	used := hits
-	if kind == "grab" {
-		used = grabs
-	}
-	if (limit > 0 && used >= limit) || (totalLimit > 0 && hits+grabs >= totalLimit) {
+	if _, exhausted := requestCeilings(kind, limit, totalLimit, 0).exhausted(memBudget{hits: hits, grabs: grabs}); exhausted {
 		return fmt.Errorf("indexer %q %s budget: %w: %w: %w", c.Name(), kind, errLocalBudget, errSpeculativeShare, core.ErrBudgetExhausted)
 	}
 	return nil
@@ -252,92 +306,78 @@ func (c *Client) reserve(ctx context.Context, kind string) error {
 		}
 		return fmt.Errorf("indexer %q %s budget: %w: %w", c.Name(), kind, errLocalBudget, core.ErrBudgetExhausted)
 	}
-	day := c.today()
+	feedLimit := 0
+	if feed && !cfg.UnlimitedDailyLimit {
+		feedLimit = maxDailyFeedHits
+	}
+	ceilings := requestCeilings(kind, limit, totalLimit, feedLimit)
+	day, id := c.today(), c.indexerID()
+	var counts memBudget
 	if c.db == nil {
 		c.budgetMu.Lock()
 		if c.mem.day != day {
 			c.mem = memBudget{day: day}
 		}
-		used := c.mem.hits
-		if kind == "grab" {
-			used = c.mem.grabs
-		}
-		if (limit > 0 && used >= limit) || (totalLimit > 0 && c.mem.hits+c.mem.grabs >= totalLimit) ||
-			(feed && !cfg.UnlimitedDailyLimit && c.mem.feedHits >= maxDailyFeedHits) {
+		if bound, exhausted := ceilings.exhausted(c.mem); exhausted {
+			used := bound.used(c.mem)
 			c.budgetMu.Unlock()
 			if !background {
-				effective := lowerLimit(limit, totalLimit)
-				c.emitBudgetExhausted(day, kind, effective, effective)
+				c.emitBudgetExhausted(day, bound.metric, used, bound.limit)
 			}
 			return budgetError()
 		}
-		if kind == "hit" {
-			c.mem.hits++
-			used = c.mem.hits
-		} else {
+		if kind == "grab" {
 			c.mem.grabs++
-			used = c.mem.grabs
+		} else {
+			c.mem.hits++
 		}
 		if feed {
 			c.mem.feedHits++
 		}
-		total := c.mem.hits + c.mem.grabs
+		counts = c.mem
 		c.budgetMu.Unlock()
-		reserved = true
-		c.recordUsage(ctx, kind)
-		if !background {
-			c.emitBudgetWarning(day, kind, used, limit)
-			c.emitBudgetWarning(day, "hit", total, totalLimit)
+	} else {
+		if _, err := c.db.ExecContext(ctx,
+			`INSERT INTO newznab_budget(indexer_id, day) VALUES (?,?) ON CONFLICT(indexer_id, day) DO NOTHING`,
+			id, day); err != nil {
+			return err
 		}
-		return nil
-	}
-	col := "hits"
-	if kind == "grab" {
-		col = "grabs"
-	}
-	if _, err := c.db.ExecContext(ctx,
-		`INSERT INTO newznab_budget(indexer_id, day) VALUES (?,?) ON CONFLICT(indexer_id, day) DO NOTHING`,
-		c.indexerID(), day); err != nil {
-		return err
-	}
-	// One conditional increment checks and reserves atomically, so nodes
-	// sharing the database can never overspend the budget together.
-	q := `UPDATE newznab_budget SET ` + col + `=` + col + `+1`
-	if feed {
-		q += `, feed_hits=feed_hits+1`
-	}
-	q += ` WHERE indexer_id=? AND day=?`
-	args := []any{c.indexerID(), day}
-	if limit > 0 {
-		q += ` AND ` + col + `<?`
-		args = append(args, limit)
-	}
-	if totalLimit > 0 {
-		q += ` AND hits+grabs<?`
-		args = append(args, totalLimit)
-	}
-	if feed && !cfg.UnlimitedDailyLimit {
-		q += ` AND feed_hits<?`
-		args = append(args, maxDailyFeedHits)
-	}
-	// RETURNING uses the same atomic reservation's counters for warnings,
-	// avoiding a separate read per outgoing search or grab.
-	var used, total int
-	err = c.db.QueryRowContext(ctx, q+" RETURNING "+col+", hits+grabs", args...).Scan(&used, &total)
-	if errors.Is(err, sql.ErrNoRows) {
-		if !background {
-			c.emitBudgetExhausted(day, kind, lowerLimit(limit, totalLimit), lowerLimit(limit, totalLimit))
+		// One conditional increment checks and reserves atomically, so nodes
+		// sharing the database can never overspend the budget together.
+		col := ceilings[0].column
+		q := `UPDATE newznab_budget SET ` + col + `=` + col + `+1`
+		if feed {
+			q += `, feed_hits=feed_hits+1`
 		}
-		return budgetError()
+		q += ` WHERE indexer_id=? AND day=?`
+		args := []any{id, day}
+		for _, bound := range ceilings {
+			if bound.limit > 0 {
+				q += ` AND ` + bound.column + `<?`
+				args = append(args, bound.limit)
+			}
+		}
+		err := c.db.QueryRowContext(ctx, q+" RETURNING hits, grabs, feed_hits", args...).
+			Scan(&counts.hits, &counts.grabs, &counts.feedHits)
+		if errors.Is(err, sql.ErrNoRows) {
+			if !background && c.events != nil {
+				if snapshot, err := c.budgetCounts(ctx, id, day); err == nil {
+					if bound, exhausted := ceilings.exhausted(snapshot); exhausted {
+						c.emitBudgetExhausted(day, bound.metric, bound.used(snapshot), bound.limit)
+					}
+				}
+			}
+			return budgetError()
+		}
+		if err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return err
-	}
-	reserved = true
 	c.recordUsage(ctx, kind)
-	if !background && (limit > 0 || totalLimit > 0) && c.events != nil {
-		c.emitBudgetWarning(day, kind, used, limit)
-		c.emitBudgetWarning(day, "hit", total, totalLimit)
+	if !background && c.events != nil {
+		for _, bound := range ceilings {
+			c.emitBudgetWarning(day, bound.metric, bound.used(counts), bound.limit)
+		}
 	}
 	return nil
 }
@@ -356,23 +396,13 @@ func (c *Client) Remaining(ctx context.Context) (Remaining, error) {
 		MissingDefinition: c.missingDefinition(),
 		Enabled:           cfg.Enabled, Torrent: cfg.IsTorrent(),
 	}
+	var hitLimit, combinedLimit int
 	if !cfg.UnlimitedDailyLimit {
-		if limit := c.reportedLimit("hit"); limit > 0 {
-			r.HitsRemaining = max(0, limit-hits)
-		}
+		hitLimit, combinedLimit = c.reportedLimit("hit"), cfg.DailyLimit
 	}
-	if r.GrabsLimit > 0 {
-		r.GrabsRemaining = max(0, r.GrabsLimit-grabs)
-	}
-	if !cfg.UnlimitedDailyLimit && cfg.DailyLimit > 0 {
-		left := max(0, cfg.DailyLimit-hits-grabs)
-		if r.HitsRemaining < 0 || r.HitsRemaining > left {
-			r.HitsRemaining = left
-		}
-		if r.GrabsRemaining < 0 || r.GrabsRemaining > left {
-			r.GrabsRemaining = left
-		}
-	}
+	counts := memBudget{hits: hits, grabs: grabs}
+	r.HitsRemaining = requestCeilings("hit", hitLimit, combinedLimit, 0).remaining(counts)
+	r.GrabsRemaining = requestCeilings("grab", r.GrabsLimit, combinedLimit, 0).remaining(counts)
 	if until, rateErr := c.rateLimitUntil(ctx); rateErr != nil && err == nil {
 		err = rateErr
 	} else if now.Before(until) {

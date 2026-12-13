@@ -336,41 +336,55 @@ func (s *Service) UpdateRootPath(ctx context.Context, id int64, rootPath string)
 	if err != nil {
 		return err
 	}
-	lock := s.rootLock(id)
-	lock.Lock()
-	defer lock.Unlock()
+	var libraryID core.LibraryID
+	err = s.db.QueryRowContext(ctx, `UPDATE local_roots SET path=?, device_id='',
+		dir_times_unreliable=0, online=0, offline_reason='', binding_pending=1,
+		scan_interrupted=1, updated_at=?
+		WHERE id=? AND path<>? RETURNING library_id`, clean, s.now().Unix(), id, clean).Scan(&libraryID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = s.db.QueryRowContext(ctx, `SELECT id FROM local_roots WHERE id=?`, id).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	s.notifyMembershipChanged(libraryID)
+	return nil
+}
+
+// prepareRootBinding runs only as part of a scan. It makes old rows and
+// fingerprints ineligible before the scanner can bring the new folder online.
+func (s *Service) prepareRootBinding(ctx context.Context, root Root) error {
+	var pending int
+	if err := s.db.QueryRowContext(ctx, `SELECT binding_pending FROM local_roots WHERE id=?`, root.ID).Scan(&pending); err != nil || pending == 0 {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 	now := s.now().Unix()
-	var libraryID core.LibraryID
-	err = tx.QueryRowContext(ctx, `UPDATE local_roots SET path=?, device_id='',
-		dir_times_unreliable=0, scan_interrupted=1, updated_at=?
-		WHERE id=? AND path<>? RETURNING library_id`, clean, now, id, clean).Scan(&libraryID)
-	if errors.Is(err, sql.ErrNoRows) {
-		if err := tx.QueryRowContext(ctx, `SELECT id FROM local_roots WHERE id=?`, id).Scan(&id); errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		} else {
-			return err
-		}
-	}
+	res, err := tx.ExecContext(ctx, `UPDATE local_roots SET binding_pending=0,
+		last_scan_started=?, scan_interrupted=0 WHERE id=? AND path=? AND binding_pending=1`,
+		now, root.ID, root.Path)
 	if err != nil {
 		return err
 	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE local_files SET missing_since=?, strikes=1
-		WHERE root_id=? AND missing_since=0`, now, id); err != nil {
+		WHERE root_id=? AND missing_since=0`, now, root.ID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM local_dirs WHERE root_id=?`, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM local_dirs WHERE root_id=?`, root.ID); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.notifyMembershipChanged(libraryID)
-	return nil
+	return tx.Commit()
 }
 
 // RemoveRoot deletes Ether's rows for a root. It never touches files on
@@ -439,7 +453,7 @@ func (s *Service) ApplyRootStatus(ctx context.Context, st RootStatus) error {
 	if !st.Online {
 		res, err = s.db.ExecContext(ctx, `UPDATE local_roots
 			SET online=0, offline_reason=?, scan_interrupted=1, updated_at=?
-			WHERE id=?`,
+			WHERE id=? AND binding_pending=0`,
 			st.Reason, now, id)
 	} else {
 		res, err = s.db.ExecContext(ctx, `UPDATE local_roots
@@ -448,14 +462,19 @@ func (s *Service) ApplyRootStatus(ctx context.Context, st RootStatus) error {
 				network=?,
 				dir_times_unreliable=CASE WHEN ?<>0 THEN 1 ELSE dir_times_unreliable END,
 				updated_at=?
-			WHERE id=?`,
+			WHERE id=? AND binding_pending=0`,
 			st.Device, st.Device, b2i(st.Network), b2i(st.DirTimesUnreliable), now, id)
 	}
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+		var exists int64
+		err := s.db.QueryRowContext(ctx, `SELECT id FROM local_roots WHERE id=?`, id).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
 	}
 	return nil
 }

@@ -137,8 +137,8 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 	}
 	r := &Runner{
 		svc: svc, opts: opts, log: log.With("component", "localmedia-runner"),
-		roots: map[int64]RootRef{}, locks: map[int64]*sync.Mutex{},
-		runs: map[int64]*scanRunState{}, baseCtx: context.Background(),
+		roots: map[int64]RootRef{},
+		runs:  map[int64]*scanRunState{}, baseCtx: context.Background(),
 	}
 	r.scanner = &scan.Scanner{
 		State: scanStateAdapter{r: r}, Sink: scanSinkAdapter{r: r},
@@ -500,6 +500,10 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	defer lock.Unlock()
 	root, err := r.ensureRegistered(ctx, rootID)
 	if err != nil {
+		return ScanSummary{}, err
+	}
+
+	if err := r.svc.prepareRootBinding(ctx, root); err != nil {
 		return ScanSummary{}, err
 	}
 

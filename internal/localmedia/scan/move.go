@@ -343,7 +343,7 @@ func (run *scanRun) reconcileDirectory(ctx context.Context, changed, missing []E
 	}
 	// Keep a permutation together even when it crosses a scanner batch boundary.
 	run.batch = append(run.batch, moves...)
-	run.sum.Changes += len(moves)
+	run.sum.Changes += int64(len(moves))
 	if len(moves) > 0 && len(run.batch) >= run.s.batchSize() {
 		if err := run.flush(ctx); err != nil {
 			return err

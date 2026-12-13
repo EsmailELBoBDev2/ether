@@ -8,16 +8,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/atomicfile"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/atomicfile"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
@@ -146,20 +147,23 @@ func selectionKeySuffix(s string) bool {
 }
 
 type resumeRecord struct {
-	userID           int64
-	key              core.RatingKey
-	releaseID        string
-	release          core.Release
-	nzbHash          string
-	previousHash     string // set only when updating the target of a playing add-on
-	profile          string
-	originalLanguage string
-	versionSelector  string
-	size             int64
-	duration         time.Duration
-	healthVerified   bool
-	updatedAt        time.Time
-	selectionVersion int64
+	userID       int64
+	key          core.RatingKey
+	releaseID    string
+	release      core.Release
+	nzbHash      string
+	previousHash string // set only when updating the target of a playing add-on
+	// A queued renewal can absorb an earlier write while it is being
+	// replayed. These hashes are predecessors from that same selection.
+	mergedPredecessors []string
+	profile            string
+	originalLanguage   string
+	versionSelector    string
+	size               int64
+	duration           time.Duration
+	healthVerified     bool
+	updatedAt          time.Time
+	selectionVersion   int64
 }
 
 // order describes the selection currently associated with a payload.
@@ -183,11 +187,14 @@ func (rec resumeRecord) order(hash string) resumeOrder {
 // sources. Legacy rows start at the beginning of their recorded millisecond.
 func (rec resumeRecord) supersedes(hash string, current resumeOrder) bool {
 	next := rec.order(hash)
-	if rec.previousHash != "" {
-		return next.version >= current.version && current.hash == rec.previousHash && current.release == next.release
+	if next.version == current.version && next.release == current.release &&
+		(next.hash == current.hash || slices.Contains(rec.mergedPredecessors, current.hash)) {
+		return true
 	}
-	return current.hash == "" || next.version > current.version ||
-		next.version == current.version && next.hash == current.hash && next.release == current.release
+	if rec.previousHash != "" {
+		return next.version == current.version && current.hash == rec.previousHash && next.release == current.release
+	}
+	return current.hash == "" || next.version > current.version
 }
 
 // Allocate before dispatching async work. A process-wide sequence needs no
@@ -310,7 +317,8 @@ func (s *resumeStore) hold(avail *store.Availability, log *slog.Logger) {
 				s.payload.queueRelease(new.lease.owner)
 				return old
 			}
-			if new.rec.previousHash != "" {
+			if new.rec.previousHash != "" && new.rec.previousHash == old.lease.hash {
+				new.rec.mergedPredecessors = append(slices.Clone(old.rec.mergedPredecessors), old.lease.hash)
 				new.rec.previousHash = old.rec.previousHash
 			}
 			s.payload.queueRelease(old.lease.owner)
@@ -647,8 +655,12 @@ func (s *resumeStore) discardLive(rec resumeRecord, hash string) {
 	s.freshMu.Lock()
 	defer s.freshMu.Unlock()
 	k := resumeKey{rec.userID, rec.key}
-	if live, ok := s.live[k]; ok && live.order == rec.order(hash) && s.liveGen[k] == live.gen {
-		s.forgetFreshLocked(k)
+	if live, ok := s.live[k]; ok && live.order == rec.order(hash) {
+		delete(s.live, k)
+		delete(s.fresh, k)
+		if s.liveGen[k] == live.gen {
+			delete(s.liveGen, k)
+		}
 	}
 }
 

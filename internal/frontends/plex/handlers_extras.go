@@ -686,7 +686,7 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 				if hs, ok := existing.(frontend.HTTPSession); ok {
 					unlockEncoder()
 					unlockOwner()
-					hs.ServeHTTP(w, r)
+					hs.ServeHTTP(s.prerollEncodedBytes(w, r, e.Key), r)
 					return
 				}
 			} else {
@@ -740,7 +740,6 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 	if s.extraPlay != nil {
 		s.extraPlay.put(sess)
 	}
-	s.prerollStarted(ctx, pr, e)
 	if entry != nil {
 		s.bindTranscodeStarted(entry, dec, p.offset)
 	}
@@ -765,7 +764,7 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 		}
 		unlockEncoder()
 		unlockOwner()
-		stream.ServeHTTP(w, r)
+		stream.ServeHTTP(s.prerollEncodedBytes(w, r, e.Key), r)
 		return
 	}
 	body := s.masterPlaylist(r, entry, hs, sess.info, dec)

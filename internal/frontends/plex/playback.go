@@ -2965,7 +2965,7 @@ func (s *Server) handleTranscodeSession(w http.ResponseWriter, r *http.Request) 
 				w, finish := frontend.TrackEncodedResponse(w, r, s.playback(), entry.playID)
 				defer finish()
 				cw := s.newCountWriter(w, r)
-				ls.ServeRungSegment(cw, r, rungID, n)
+				ls.ServeRungSegment(s.prerollEncodedBytes(cw, r, entry.key), r, rungID, n)
 				cw.finish()
 				return
 			}
@@ -2983,7 +2983,11 @@ func (s *Server) handleTranscodeSession(w http.ResponseWriter, r *http.Request) 
 	w, finish := frontend.TrackEncodedResponse(w, r, s.playback(), entry.playID)
 	defer finish()
 	cw := s.newCountWriter(w, r)
-	hs.ServeSegment(cw, r, n)
+	if n != frontend.InitSegment {
+		hs.ServeSegment(s.prerollEncodedBytes(cw, r, entry.key), r, n)
+	} else {
+		hs.ServeSegment(cw, r, n)
+	}
 	cw.finish()
 }
 

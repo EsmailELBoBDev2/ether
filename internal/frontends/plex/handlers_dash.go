@@ -222,38 +222,38 @@ func (s *Server) handleStartDASH(w http.ResponseWriter, r *http.Request) {
 }
 
 // dashSession resolves the session and representation of a segment URL.
-func (s *Server) dashSession(w http.ResponseWriter, r *http.Request) (frontend.DASHSession, int, string, bool) {
+func (s *Server) dashSession(w http.ResponseWriter, r *http.Request) (frontend.DASHSession, int, *transcodeEntry, bool) {
 	if s.transcoder() == nil {
 		writeHTTPError(w, http.StatusNotFound)
-		return nil, 0, "", false
+		return nil, 0, nil, false
 	}
 	id, idOK := routeSessionID(r)
 	if idOK && s.forwardPlexMedia(w, r, id) {
-		return nil, 0, "", false
+		return nil, 0, nil, false
 	}
 	rep, err := strconv.Atoi(chi.URLParam(r, "stream"))
 	if !idOK || err != nil || rep < 0 {
 		writeHTTPError(w, http.StatusNotFound)
-		return nil, 0, "", false
+		return nil, 0, nil, false
 	}
 	hs, entry := s.plexMediaSession(r, id)
 	if hs == nil {
 		writeHTTPError(w, http.StatusNotFound)
-		return nil, 0, "", false
+		return nil, 0, nil, false
 	}
 	ds, ok := hs.(frontend.DASHSession)
 	if !ok {
 		writeHTTPError(w, http.StatusNotFound)
-		return nil, 0, "", false
+		return nil, 0, nil, false
 	}
 	s.transcodes.touch(id, s.now())
-	return ds, rep, entry.playID, true
+	return ds, rep, entry, true
 }
 
 // handleDASHInit is session/{session}/{stream}/header.
 func (s *Server) handleDASHInit(w http.ResponseWriter, r *http.Request) {
-	if ds, rep, playID, ok := s.dashSession(w, r); ok {
-		w, finish := frontend.TrackEncodedResponse(w, r, s.playback(), playID)
+	if ds, rep, entry, ok := s.dashSession(w, r); ok {
+		w, finish := frontend.TrackEncodedResponse(w, r, s.playback(), entry.playID)
 		defer finish()
 		ds.ServeInit(w, r, rep)
 	}
@@ -267,11 +267,11 @@ func (s *Server) handleDASHSegment(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
-	if ds, rep, playID, ok := s.dashSession(w, r); ok {
-		w, finish := frontend.TrackEncodedResponse(w, r, s.playback(), playID)
+	if ds, rep, entry, ok := s.dashSession(w, r); ok {
+		w, finish := frontend.TrackEncodedResponse(w, r, s.playback(), entry.playID)
 		defer finish()
 		cw := s.newCountWriter(w, r)
-		ds.ServeMedia(cw, r, rep, n)
+		ds.ServeMedia(s.prerollEncodedBytes(cw, r, entry.key), r, rep, n)
 		cw.finish()
 	}
 }

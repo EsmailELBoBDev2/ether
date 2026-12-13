@@ -9,14 +9,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// startedTTL deduplicates the many requests one pre-roll play makes
-// (decision, ranges, restarts) into one play-log row.
-const (
-	startedTTL  = 30 * time.Minute
-	pendingTTL  = 30 * time.Minute
-	maxInMemory = 8192
-)
-
 // Active implements core.Prerolls: whether any pre-roll is enabled and
 // ready, read from the cached list.
 func (s *Service) Active(ctx context.Context) bool {
@@ -61,10 +53,12 @@ func (s *Service) Pick(ctx context.Context, req core.PrerollRequest) (core.Prero
 	}
 	clip := s.clipOf(*dec.winner)
 	if req.Viewer != nil {
-		s.mu.Lock()
-		s.prune(req.At)
-		s.pending[pendingKey(req.Viewer.ID, dec.winner.seq)] = pendingPlay{feature: req.Feature.Key, title: featureTitle(req.Feature), at: req.At}
-		s.mu.Unlock()
+		key, err := s.newAttempt(ctx, req, dec.winner.seq)
+		if err != nil {
+			s.log.Warn("save pre-roll selection", "err", err)
+			return core.PrerollClip{}, false
+		}
+		clip.AttemptKey = key
 	}
 	return clip, true
 }
@@ -107,62 +101,25 @@ func (s *Service) readyBySeq(ctx context.Context, seq int64) (Preroll, bool) {
 // Clip implements core.Prerolls. A disabled pre-roll already queued for a
 // play still plays; a deleted or reconverting one does not.
 func (s *Service) Clip(ctx context.Context, key core.RatingKey) (core.PrerollClip, bool) {
-	p, ok := s.readyBySeq(ctx, key.PrerollID())
+	p, ok := s.readyBySeq(ctx, s.clipSeq(ctx, key))
 	if !ok {
 		return core.PrerollClip{}, false
 	}
-	return s.clipOf(p), true
+	clip := s.clipOf(p)
+	if key.PrerollAttemptID() != 0 {
+		clip.AttemptKey = key
+	}
+	return clip, true
 }
 
 // Thumb implements core.Prerolls.
 func (s *Service) Thumb(ctx context.Context, key core.RatingKey) (string, bool) {
-	seq := key.PrerollID()
+	seq := s.clipSeq(ctx, key)
 	if seq <= 0 {
 		return "", false
 	}
 	path := s.path(seq, ".jpg")
 	return path, fileExists(path)
-}
-
-// Started implements core.Prerolls: it records one play per viewer,
-// pre-roll and feature, however many requests the client makes.
-func (s *Service) Started(ctx context.Context, play core.PrerollPlay) {
-	seq := play.Key.PrerollID()
-	if seq <= 0 || play.Viewer == nil {
-		return
-	}
-	now := s.now()
-	s.mu.Lock()
-	s.prune(now)
-	pk := pendingKey(play.Viewer.ID, seq)
-	if pend, ok := s.pending[pk]; ok {
-		if play.Feature == 0 || play.Feature == pend.feature {
-			play.Feature = pend.feature
-			if play.FeatureTitle == "" {
-				play.FeatureTitle = pend.title
-			}
-		}
-	}
-	sk := pk + "|" + play.Feature.String()
-	if _, dup := s.started[sk]; dup {
-		s.mu.Unlock()
-		return
-	}
-	s.started[sk] = now
-	s.mu.Unlock()
-	name := play.Viewer.Title
-	if name == "" {
-		name = play.Viewer.Username
-	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO prerolls_plays(preroll_seq,viewer_id,viewer_name,rating_key,title,client,at) VALUES(?,?,?,?,?,?,?)`,
-		seq, play.Viewer.ID, clip(name, 120), int64(play.Feature), clip(play.FeatureTitle, 300), clip(play.Client, 120), now.UnixNano()); err != nil {
-		s.log.Warn("record pre-roll play", "preroll", seq, "err", err)
-		s.mu.Lock()
-		delete(s.started, sk)
-		s.mu.Unlock()
-		return
-	}
-
 }
 
 func clip(s string, n int) string {
@@ -171,36 +128,6 @@ func clip(s string, n int) string {
 		return string(r[:n])
 	}
 	return s
-}
-
-func pendingKey(viewer, seq int64) string {
-	return strconv.FormatInt(viewer, 10) + "|" + strconv.FormatInt(seq, 10)
-}
-
-// prune bounds the in-memory maps; s.mu is held.
-func (s *Service) prune(now time.Time) {
-	for k, at := range s.started {
-		if now.Sub(at) > startedTTL {
-			delete(s.started, k)
-		}
-	}
-	for k, p := range s.pending {
-		if now.Sub(p.at) > pendingTTL {
-			delete(s.pending, k)
-		}
-	}
-	for k := range s.started {
-		if len(s.started) <= maxInMemory {
-			break
-		}
-		delete(s.started, k)
-	}
-	for k := range s.pending {
-		if len(s.pending) <= maxInMemory {
-			break
-		}
-		delete(s.pending, k)
-	}
 }
 
 // SimulateInput is the simulator request.

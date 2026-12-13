@@ -850,8 +850,7 @@ func PrerollMediaInfo(clip PrerollClip) MediaInfo {
 // the front end already authorized (with its placement,
 // PrerollBeforeTrailers or PrerollAfterTrailers), or false. Lookup and
 // Open serve a ready pre-roll; it has no parent, and any signed-in viewer
-// may play it. Started records a play once per viewer, pre-roll and
-// feature.
+// may play it. Started records a play once per selected attempt.
 type Prerolls interface {
 	Intro(ctx context.Context, viewer *Viewer, device Device, item ItemDetail, away bool) (Extra, string, bool, error)
 	Lookup(ctx context.Context, key RatingKey) (Extra, bool)

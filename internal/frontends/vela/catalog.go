@@ -601,23 +601,14 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 	}
 	var matched *frontend.View
 	if placement == frontend.PlacementLibrary && libraryID != "" {
-		visibleViews, err := i.host.Experience.Views(r.Context(), v)
+		var err error
+		matched, err = i.rowLibraryView(r, v, libraryID, tab)
 		if err != nil {
 			return nil, false, err
 		}
-		for idx := range visibleViews {
-			if visibleViews[idx].ID == libraryID {
-				view := visibleViews[idx]
-				activeTab, err := libraryRowsTab(view, tab)
-				if err != nil {
-					return nil, false, err
-				}
-				if activeTab != nil {
-					tab = activeTab.ID
-				}
-				view = rowsTabView(view, activeTab)
-				matched = &view
-				break
+		if matched != nil {
+			if activeTab, _ := libraryRowsTab(*matched, tab); activeTab != nil {
+				tab = activeTab.ID
 			}
 		}
 		if r.PathValue("id") == "" {
@@ -639,11 +630,12 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 	}
 	rows := []frontend.Row{}
 	if placement == frontend.PlacementHome && r.PathValue("id") == clientResumeRow {
-		if row, ok := i.resumeRow(r, v); ok {
-			out, err := i.rowsToWire(r, v, token, []frontend.Row{row}, nil, nil, false, rowItemLimit(r))
-			return out, false, err
+		r, row, err := i.clientResumePage(r, v)
+		if err != nil {
+			return nil, false, err
 		}
-		return nil, false, frontend.ErrNotFound
+		out, err := i.rowsToWire(r, v, token, []frontend.Row{row}, nil, nil, true, rowItemLimit(r))
+		return out, false, err
 	}
 	type rowLease struct {
 		id      string
@@ -666,45 +658,73 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 	}
 	views, hasViews := i.host.Experience.(frontend.RowViews)
 	useRowViews := hasViews && !(placement == frontend.PlacementDetail && (item.IsPluginKey() || item.IsLocalPersonalKey()))
+	viewRequest := frontend.RowViewRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", Placement: placement, ViewID: libraryID, Tab: tab, Item: item, Refresh: refresh}
 	if id := r.PathValue("id"); id != "" && useRowViews {
-		offset := 0
+		cursor := rowCursor{Row: id}
 		if token := r.URL.Query().Get("cursor"); token != "" {
-			c, e := i.readRowToken(r, v, token)
-			if e != nil || c.Row != id {
+			c, err := i.readRowToken(r, v, token)
+			if err != nil || c.Row != id {
 				return nil, false, frontend.ErrRowViewStale
 			}
-			offset = c.Offset
-			excludedHeroes = c.Exclude
+			cursor = c
 		}
-		i.rowMu.Lock()
-		meta, found := i.rowMeta[id]
-		i.rowMu.Unlock()
-		if !found {
-			return nil, false, frontend.ErrRowViewStale
+		excludedHeroes = cursor.Exclude
+		page, err := i.resolveRowPage(r, frontend.RowViewPageRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", ID: id, Offset: cursor.Offset, Limit: rowItemLimit(r)})
+		if errors.Is(err, frontend.ErrNotFound) {
+			err = frontend.ErrRowViewStale
 		}
-		if hideRow(meta.Kind, meta.Purpose) {
+		if err != nil {
+			return nil, false, err
+		}
+		if description := page.Description; description != nil {
+			viewRequest.Placement, viewRequest.ViewID, viewRequest.Tab, viewRequest.Item = description.Placement, description.ViewID, description.Tab, description.Item
+			if viewRequest.Placement != frontend.PlacementLibrary {
+				matched = nil
+			}
+			if viewRequest.Placement == frontend.PlacementLibrary && viewRequest.ViewID != "" && (matched == nil || libraryID != viewRequest.ViewID || tab != viewRequest.Tab) {
+				matched, err = i.rowLibraryView(r, v, viewRequest.ViewID, viewRequest.Tab)
+				if err != nil {
+					return nil, false, err
+				}
+			}
+		}
+		row := rowFromPage(frontend.RowView{ID: id}, page)
+		if page.Description == nil || cursor.Key == "" && row.Layout.Present.RowID != "" {
+			// Resolve legacy metadata or the assigned key for a cursorless
+			// request from the same visit and the same offered row order.
+			listed, err := views.ListRowViews(r.Context(), viewRequest)
+			if err != nil {
+				return nil, false, err
+			}
+			var offered []frontend.Row
+			for _, view := range listed {
+				if view.ID == id && hideRow(view.Kind, view.Purpose) {
+					return []object{}, false, nil
+				}
+				if !hideRow(view.Kind, view.Purpose) {
+					offered = append(offered, rowFromPage(view, frontend.RowViewPage{}))
+				}
+			}
+			assignRowKeys(offered)
+			for _, candidate := range offered {
+				if candidate.ID == id {
+					if page.Description == nil {
+						row = rowFromPage(frontend.RowView{ID: id, Title: candidate.Title, Kind: candidate.Kind, Purpose: candidate.Purpose, Layout: candidate.Layout}, page)
+					}
+					row.Key = candidate.Key
+					break
+				}
+			}
+		}
+		if cursor.Key != "" {
+			row.Key = cursor.Key
+		}
+		if hideRow(row.Kind, row.Purpose) {
 			return []object{}, false, nil
 		}
-		row, e := i.rowPage(r, v, id, offset, rowItemLimit(r))
-		if errors.Is(e, frontend.ErrNotFound) {
-			// A newer visit replaced or dropped this snapshot: the same
-			// answer as any superseded id, so the client re-reads bootstrap.
-			e = frontend.ErrRowViewStale
-		}
-		if e != nil {
-			return nil, false, e
-		}
-		row.Key = meta.Key
-		row.Title = meta.Title
-		row.Purpose = meta.Purpose
-		row.Kind = meta.Kind
-		row.Layout = meta.Layout
-		row.Style = meta.Layout.Style
-		row.PreviewOnFocus = meta.Layout.PreviewOnFocus
-		row.RankedTop10 = row.RankedTop10 || meta.Layout.RankedTop10
 		rows = append(rows, row)
 	} else if useRowViews {
-		vv, e := views.ListRowViews(r.Context(), frontend.RowViewRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", Placement: placement, ViewID: libraryID, Tab: tab, Item: item, Refresh: refresh})
+		vv, e := views.ListRowViews(r.Context(), viewRequest)
 		if e != nil {
 			return nil, false, e
 		}
@@ -742,17 +762,12 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 		}
 		rowLeases = make(map[string]rowLease, len(vv))
 		for n, view := range vv {
-			expiry := view.ExpiresAt
-			var row frontend.Row
+			var page frontend.RowViewPage
 			var e error
 			if pages != nil {
-				row = rowFromPage(view.ID, pages[n])
-				expiry = earlierRowExpiry(expiry, pages[n].ExpiresAt)
+				page = pages[n]
 			} else {
-				page, err := views.ResolveRowView(r.Context(), frontend.RowViewPageRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", ID: view.ID, Limit: rowItemLimit(r)})
-				e = err
-				row = rowFromPage(view.ID, page)
-				expiry = earlierRowExpiry(expiry, page.ExpiresAt)
+				page, e = i.resolveRowPage(r, frontend.RowViewPageRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", ID: view.ID, Limit: rowItemLimit(r)})
 			}
 			if e != nil {
 				if r.Context().Err() != nil {
@@ -764,20 +779,8 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 				logDroppedHomeRow(r, cmp.Or(view.Layout.Present.RowID, view.Key, view.ID), "resolve", e)
 				continue
 			}
-			i.rowMu.Lock()
-			if len(i.rowMeta) >= 2000 {
-				i.rowMeta = map[string]frontend.RowView{}
-			}
-			i.rowMeta[view.ID] = view
-			i.rowMu.Unlock()
-			row.Key = view.Key
-			row.Title = view.Title
-			row.Purpose = view.Purpose
-			row.Kind = view.Kind
-			row.Layout = view.Layout
-			row.Style = view.Layout.Style
-			row.PreviewOnFocus = view.Layout.PreviewOnFocus
-			row.RankedTop10 = row.RankedTop10 || view.Layout.RankedTop10
+			row := rowFromPage(view, page)
+			expiry := earlierRowExpiry(view.ExpiresAt, page.ExpiresAt)
 			wireID := row.ID
 			if row.Layout.Present.Surface != nil {
 				wireID = surfaceRowWire(row)["id"].(string)
@@ -799,7 +802,10 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 	}
 	designerHome := i.host.ProfileRowPages != nil && i.host.ProfileRowPages.ViewerHomeLayoutStamp() != ""
 	if placement == frontend.PlacementHome && r.PathValue("id") == "" && !designerHome {
-		if row, ok := i.resumeRow(r, v); ok {
+		var row frontend.Row
+		var err error
+		r, row, err = i.clientResumePage(r, v)
+		if err == nil {
 			insert := 0
 			for index := range rows {
 				if rows[index].Purpose == frontend.RowContinue {
@@ -816,17 +822,6 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 	}
 	if r.PathValue("id") == "" || !useRowViews {
 		assignRowKeys(rows)
-		if useRowViews {
-			// /rows/{id} answers with the key this listing gave the row.
-			i.rowMu.Lock()
-			for _, row := range rows {
-				if meta, ok := i.rowMeta[row.ID]; ok {
-					meta.Key = row.Key
-					i.rowMeta[row.ID] = meta
-				}
-			}
-			i.rowMu.Unlock()
-		}
 	}
 	if matched != nil {
 		markLandscapeRows(rows, *matched)
@@ -844,6 +839,24 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 		}
 	}
 	return out, outerMore, nil
+}
+
+func (i *instance) rowLibraryView(r *http.Request, v *frontend.Viewer, id, tab string) (*frontend.View, error) {
+	views, err := i.host.Experience.Views(r.Context(), v)
+	if err != nil {
+		return nil, err
+	}
+	for _, view := range views {
+		if view.ID == id {
+			activeTab, err := libraryRowsTab(view, tab)
+			if err != nil {
+				return nil, err
+			}
+			effective := rowsTabView(view, activeTab)
+			return &effective, nil
+		}
+	}
+	return nil, nil
 }
 
 func earlierRowExpiry(a, b time.Time) time.Time {
@@ -1105,7 +1118,7 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 		entries = filtered
 	}
 	continuation := "exhausted"
-	if row.More || row.Kind == "truncated" {
+	if row.More || row.ScanTruncated {
 		continuation = "unknown"
 	}
 	wire := object{"id": row.ID, "name": row.Title, "purpose": row.Purpose, "receiptToken": row.Handle, "items": entries, "continuation": continuation}
@@ -1119,12 +1132,17 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 	if row.PreviewOnFocus {
 		wire["previewOnFocus"] = true
 	}
-	if row.More && hasViews {
-		offset := sourceOffset + sourceEntries
-		wire["nextCursor"] = i.rowToken(r, v, row.ID, offset, excludedHeroes)
-		wire["continuation"] = "more"
-	} else if row.ScanTruncated {
-		wire["continuation"] = "unknown"
+	if row.More && (hasViews || row.ID == clientResumeRow) {
+		cursor := rowCursor{Row: row.ID, Scope: i.cursorScope(r, v), Key: row.Key, Offset: sourceOffset + sourceEntries, Exclude: excludedHeroes, Expires: cursorExpiry(time.Now())}
+		if row.ID == clientResumeRow {
+			snapshot, _ := r.Context().Value(resumeSnapshotKey{}).(*resumeSnapshot)
+			cursor.Offset += len(row.Items)
+			cursor.Resume = snapshot.identity
+		}
+		if sourceEntries > 0 || row.ID == clientResumeRow && len(row.Items) > 0 {
+			wire["nextCursor"] = i.sealRowCursor(cursor)
+			wire["continuation"] = "more"
+		}
 	}
 	return wire, nil
 }

@@ -36,34 +36,53 @@ func rowItemLimit(r *http.Request) int {
 }
 
 type rowCursor struct {
-	Row, Scope string
-	Exclude    []string
-	Offset     int
-	Expires    int64
+	Row, Scope  string
+	Key, Resume string
+	Exclude     []string
+	Offset      int
+	Expires     int64
 }
 
 func (i *instance) cursorScope(r *http.Request, v *frontend.Viewer) string {
 	return hashJSON([]any{v, requestDevice(r).ID})
 }
-func (i *instance) rowPage(r *http.Request, v *frontend.Viewer, id string, offset, n int) (frontend.Row, error) {
-	views, ok := i.host.Experience.(frontend.RowViews)
-	if !ok {
-		return frontend.Row{}, frontend.ErrNotAvailable
+func (i *instance) resolveRowPage(r *http.Request, q frontend.RowViewPageRequest) (frontend.RowViewPage, error) {
+	if batch, ok := i.host.Experience.(frontend.RowViewPages); ok {
+		pages, err := batch.ResolveRowViews(r.Context(), []frontend.RowViewPageRequest{q})
+		if err != nil {
+			return frontend.RowViewPage{}, err
+		}
+		if len(pages) != 1 {
+			return frontend.RowViewPage{}, frontend.ErrRowViewStale
+		}
+		return pages[0], nil
 	}
-	page, e := views.ResolveRowView(r.Context(), frontend.RowViewPageRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", ID: id, Offset: offset, Limit: n})
-	if e != nil {
-		return frontend.Row{}, e
+	if source, ok := i.host.Experience.(frontend.RowViews); ok {
+		return source.ResolveRowView(r.Context(), q)
 	}
-	noteBootstrapDeadline(r, page.ExpiresAt)
-	return rowFromPage(id, page), nil
+	return frontend.RowViewPage{}, frontend.ErrNotAvailable
 }
 
-func rowFromPage(id string, page frontend.RowViewPage) frontend.Row {
-	kind := ""
-	if page.Truncated {
-		kind = "truncated"
+func (i *instance) rowPage(r *http.Request, v *frontend.Viewer, id string, offset, n int) (frontend.Row, error) {
+	page, err := i.resolveRowPage(r, frontend.RowViewPageRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", ID: id, Offset: offset, Limit: n})
+	if err != nil {
+		return frontend.Row{}, err
 	}
-	return frontend.Row{RankedTop10: page.RankedTop10, Kind: kind, ID: id, Entries: page.Entries, Handle: page.ImpressionHandle, More: page.More}
+	noteBootstrapDeadline(r, page.ExpiresAt)
+	return rowFromPage(frontend.RowView{ID: id}, page), nil
+}
+
+func rowFromPage(view frontend.RowView, page frontend.RowViewPage) frontend.Row {
+	var collection frontend.RatingKey
+	if description := page.Description; description != nil {
+		view, collection = description.RowView, description.Collection
+	}
+	return frontend.Row{
+		ID: view.ID, Key: view.Key, Title: view.Title, Kind: view.Kind, Purpose: view.Purpose,
+		Layout: view.Layout, Style: view.Layout.Style, PreviewOnFocus: view.Layout.PreviewOnFocus,
+		RankedTop10: page.RankedTop10 || view.Layout.RankedTop10, Collection: collection,
+		Entries: page.Entries, Handle: page.ImpressionHandle, More: page.More, ScanTruncated: page.Truncated,
+	}
 }
 func (i *instance) rowToken(r *http.Request, v *frontend.Viewer, id string, offset int, exclude []string) string {
 	return i.sealRowCursor(rowCursor{Row: id, Scope: i.cursorScope(r, v), Offset: offset, Exclude: exclude, Expires: cursorExpiry(time.Now())})
@@ -105,6 +124,7 @@ func (i *instance) backfillShelves(r *http.Request, v *frontend.Viewer, token st
 	errs := make([]error, len(shelves))
 	done := make([]bool, len(shelves))
 	for attempt := 0; attempt < 6; attempt++ {
+		resumeAdvanced := false
 		var indexes []int
 		var cursors []rowCursor
 		var reqs []frontend.RowViewPageRequest
@@ -129,7 +149,14 @@ func (i *instance) backfillShelves(r *http.Request, v *frontend.Viewer, token st
 				errs[n] = err
 				continue
 			}
-			if len(cursor.Exclude) == 0 {
+			if cursor.Row == clientResumeRow {
+				page, err := i.renderResumePage(r, v, token, cursor, missing)
+				if err != nil {
+					errs[n] = err
+					continue
+				}
+				appendRowPage(shelf, page)
+				resumeAdvanced = true
 				continue
 			}
 			indexes = append(indexes, n)
@@ -137,6 +164,9 @@ func (i *instance) backfillShelves(r *http.Request, v *frontend.Viewer, token st
 			reqs = append(reqs, frontend.RowViewPageRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", ID: cursor.Row, Offset: cursor.Offset, Limit: missing})
 		}
 		if len(reqs) == 0 {
+			if resumeAdvanced {
+				continue
+			}
 			break
 		}
 		var pages []frontend.RowViewPage
@@ -159,7 +189,7 @@ func (i *instance) backfillShelves(r *http.Request, v *frontend.Viewer, token st
 			var row frontend.Row
 			if pages != nil {
 				noteBootstrapDeadline(r, pages[k].ExpiresAt)
-				row = rowFromPage(q.ID, pages[k])
+				row = rowFromPage(frontend.RowView{ID: q.ID}, pages[k])
 			} else {
 				var err error
 				row, err = i.rowPage(r, v, q.ID, q.Offset, q.Limit)
@@ -168,19 +198,24 @@ func (i *instance) backfillShelves(r *http.Request, v *frontend.Viewer, token st
 					continue
 				}
 			}
+			row.Key = cursor.Key
 			page, err := i.rowWire(r, v, token, row, cursor.Offset, cursor.Exclude, true)
 			if err != nil {
 				errs[n] = err
 				continue
 			}
-			shelf["items"] = append(shelf["items"].([]object), page["items"].([]object)...)
-			shelf["continuation"] = page["continuation"]
-			delete(shelf, "nextCursor")
-			if next, ok := page["nextCursor"]; ok {
-				shelf["nextCursor"] = next
-			}
+			appendRowPage(shelf, page)
 			done[n] = len(row.Entries) == 0
 		}
 	}
 	return errs
+}
+
+func appendRowPage(shelf, page object) {
+	shelf["items"] = append(shelf["items"].([]object), page["items"].([]object)...)
+	shelf["continuation"] = page["continuation"]
+	delete(shelf, "nextCursor")
+	if next, ok := page["nextCursor"]; ok {
+		shelf["nextCursor"] = next
+	}
 }

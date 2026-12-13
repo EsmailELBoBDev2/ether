@@ -77,7 +77,7 @@ func TestVelaRowSizeAndContinuation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := &instance{seal: seal, host: frontend.Host{Experience: source, ImageGrants: images}, rowMeta: map[string]frontend.RowView{}}
+	i := &instance{seal: seal, host: frontend.Host{Experience: source, ImageGrants: images}}
 	viewer := &frontend.Viewer{ID: 1}
 	request := func(path string) *http.Request {
 		r := httptest.NewRequest(http.MethodGet, path, nil)
@@ -197,7 +197,7 @@ func TestVelaRowFeaturedBackfill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := &instance{seal: seal, host: frontend.Host{Experience: source}, rowMeta: map[string]frontend.RowView{"0": {ID: "0", Title: "Shelf"}}}
+	i := &instance{seal: seal, host: frontend.Host{Experience: source}}
 	viewer := &frontend.Viewer{ID: 1}
 	r := httptest.NewRequest(http.MethodGet, "/vela/v0/bootstrap", nil)
 	r.Header.Set("X-Vela-Device-Id", "device")
@@ -304,7 +304,7 @@ func TestVelaRowKeyStableAcrossRemint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := &instance{seal: seal, host: frontend.Host{Experience: source}, rowMeta: map[string]frontend.RowView{}}
+	i := &instance{seal: seal, host: frontend.Host{Experience: source}}
 	viewer := &frontend.Viewer{ID: 1}
 	list := func() []object {
 		r := httptest.NewRequest(http.MethodGet, "/vela/v0/rows", nil)
@@ -386,6 +386,7 @@ func TestVelaFeaturedBackfillBatchesShelves(t *testing.T) {
 		}
 		shelves = append(shelves, shelf)
 	}
+	source.batches = nil
 	for _, err := range i.backfillShelves(r, viewer, "token", shelves, DefaultRowItemLimit) {
 		if err != nil {
 			t.Fatal(err)

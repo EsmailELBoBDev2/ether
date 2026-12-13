@@ -62,6 +62,7 @@ export function createStreamParser(onEvent: (e: ParsedEvent) => void): {
   push: (chunk: string) => void;
 } {
   let buf = "";
+  let skipLF = false;
   let id = "";
   let type = "";
   let data: string[] = [];
@@ -73,7 +74,10 @@ export function createStreamParser(onEvent: (e: ParsedEvent) => void): {
   };
   return {
     push(chunk: string) {
-      buf += chunk.replace(/\r\n/g, "\n");
+      if (!chunk) return;
+      const start = skipLF && chunk.startsWith("\n") ? 1 : 0;
+      skipLF = chunk.endsWith("\r");
+      buf += chunk.slice(start).replace(/\r\n?/g, "\n");
       let end: number;
       while ((end = buf.indexOf("\n\n")) >= 0) {
         const block = buf.slice(0, end);

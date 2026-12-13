@@ -69,8 +69,7 @@ import type {
   IndexerPreviewRequest,
   LLMModel,
   LLMProvider,
-  LogEntry,
-  LogFacets,
+  LogSnapshot,
   AuditLogPage,
   QualityAnswer,
   QualityDevices,
@@ -694,11 +693,8 @@ export const api = {
     q?: string;
     category?: string;
     component?: string;
-  }) =>
-    apiFetch<LogFacets & { entries: LogEntry[]; total: number; components?: string[] }>(
-      `/logs${qs(params)}`,
-    ),
-  clearLogs: () => apiFetch<{ ok: boolean }>("/logs", { method: "DELETE" }),
+  }) => apiFetch<LogSnapshot>(`/logs${qs(params)}`),
+  clearLogs: () => apiFetch<{ ok: boolean; oldestId?: number }>("/logs", { method: "DELETE" }),
   admins: () => apiFetch<AdminsState>("/admins"),
   saveAdminsRole: (role: Partial<AdminsRole>) =>
     role.id

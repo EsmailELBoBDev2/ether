@@ -19,15 +19,7 @@ import {
   Settings,
   Trash2,
 } from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ActionMenu } from "../components/ActionMenu";
 import { ConfigSection } from "../components/ConfigSection";
@@ -45,7 +37,7 @@ import {
   SESSION_HEADER,
 } from "../lib/api";
 import { useDebouncedValue } from "../lib/hooks";
-import type { LogEntry, LogFacets } from "../lib/types";
+import type { LogEntry, LogFacets, LogSnapshot, LogSummary } from "../lib/types";
 import { createStreamParser } from "../lib/stream";
 import { LOG_LEVEL, TELEMETRY } from "./settings/schema";
 
@@ -70,19 +62,88 @@ const CATEGORIES = localized(() => [
   { value: "other", label: t("Other") },
 ]);
 
-function levelVariant(l: string): "destructive" | "warning" | "info" | "secondary" {
-  const v = l.toLowerCase();
-  return v.startsWith("err")
+function levelVariant(entry: LogEntry): "destructive" | "warning" | "info" | "secondary" {
+  const legacy: Record<string, number> = { DEBUG: -4, INFO: 0, WARN: 4, ERROR: 8 };
+  const [name = "", offset = "0"] = entry.level.toUpperCase().split("+");
+  const severity = entry.severity ?? (legacy[name] ?? 0) + Number(offset);
+  return severity >= 8
     ? "destructive"
-    : v.startsWith("warn")
+    : severity >= 4
       ? "warning"
-      : v === "info"
+      : severity >= 0
         ? "info"
         : "secondary";
 }
 
+const LOG_LIMIT = 1000;
+
+type LogUpdate =
+  | { type: "snapshot"; snapshot: LogSnapshot }
+  | { type: "facets"; summary: LogSummary }
+  | { type: "entry"; entry: LogEntry }
+  | { type: "clear"; oldestId?: number };
+
+interface LogList {
+  entries: LogEntry[] | null;
+  components: string[];
+  facets: LogFacets;
+  oldestId: number;
+  newestId: number;
+}
+
+const EMPTY_LOG_LIST: LogList = {
+  entries: null,
+  components: [],
+  facets: {},
+  oldestId: 0,
+  newestId: 0,
+};
+
+function compareLogEntries(a: LogEntry, b: LogEntry): number {
+  return Date.parse(b.time) - Date.parse(a.time) || b.id - a.id;
+}
+
+function updateLogList(list: LogList, update: LogUpdate): LogList {
+  if (update.type === "entry") {
+    const { entry } = update;
+    if (entry.id <= list.newestId || entry.id < list.oldestId) return list;
+    let entries = [...(list.entries ?? []), entry];
+    if (entries.length > LOG_LIMIT) {
+      // The server's limit selects the most recently captured rows by ID.
+      const oldest = entries.reduce((first, row) => Math.min(first, row.id), entry.id);
+      entries = entries.filter((row) => row.id !== oldest);
+    }
+    return { ...list, newestId: entry.id, entries: entries.sort(compareLogEntries) };
+  }
+  if (update.type === "clear") {
+    const oldestId = Math.max(list.oldestId, update.oldestId ?? list.newestId + 1);
+    return { ...list, oldestId, entries: list.entries?.filter((row) => row.id >= oldestId) ?? [] };
+  }
+  const summary = update.type === "snapshot" ? update.snapshot : update.summary;
+  const { components, categoryCounts, componentCounts } = summary;
+  const facets = { categoryCounts, componentCounts };
+  if (update.type === "snapshot") {
+    const entries = [...(update.snapshot.entries ?? [])].sort(compareLogEntries);
+    const newestId = summary.newestId ?? entries.reduce((last, row) => Math.max(last, row.id), 0);
+    return {
+      entries,
+      newestId,
+      oldestId: summary.oldestId ?? 0,
+      components: components ?? [],
+      facets,
+    };
+  }
+  const oldestId = Math.max(list.oldestId, summary.oldestId ?? 0);
+  const entries =
+    oldestId === list.oldestId
+      ? list.entries
+      : (list.entries?.filter((row) => row.id >= oldestId) ?? null);
+  return { ...list, entries, oldestId, components: components ?? list.components, facets };
+}
+
 export default function Logs() {
-  const [entries, setEntries] = useState<LogEntry[] | null>(null);
+  const [list, setList] = useState(EMPTY_LOG_LIST);
+  const { entries, components, facets } = list;
   const [params, setParams] = useSearchParams();
   const level = params.get("level") ?? "";
   const categories = CATEGORIES.filter(({ value }) =>
@@ -97,8 +158,6 @@ export default function Logs() {
     setParams(next, { replace: true });
   };
   const [categoriesOpen, setCategoriesOpen] = useState(false);
-  const [components, setComponents] = useState<string[]>([]);
-  const [facets, setFacets] = useState<LogFacets>({});
   const [selectedEntry, setSelectedEntry] = useState<LogEntry | null>(null);
   const requestID = useRef(0);
   const [q, setQ] = useState("");
@@ -109,29 +168,34 @@ export default function Logs() {
   const [settingsFooter, setSettingsFooter] = useState<HTMLDivElement | null>(null);
   const closeSettings = () => setSettingsOpen(false);
 
+  const applyUpdate = useCallback((update: LogUpdate) => {
+    requestID.current++;
+    setList((current) => updateLogList(current, update));
+    setError(null);
+  }, []);
+
   const load = useCallback(async () => {
     const id = ++requestID.current;
     try {
-      const r = await api.logs({ limit: 1000, level, q: query, category, component });
-      if (requestID.current !== id) return;
-      setEntries(
-        [...(r.entries ?? [])].reverse().sort((a, b) => Date.parse(b.time) - Date.parse(a.time)),
-      );
-      setComponents(r.components ?? []);
-      setFacets({ categoryCounts: r.categoryCounts, componentCounts: r.componentCounts });
-      setError(null);
+      const snapshot = await api.logs({ limit: LOG_LIMIT, level, q: query, category, component });
+      if (requestID.current === id) applyUpdate({ type: "snapshot", snapshot });
     } catch (e) {
       if (requestID.current === id) setError(e);
     }
-  }, [level, query, category, component]);
+  }, [applyUpdate, level, query, category, component]);
 
-  useEffect(() => {
+  const currentLoad = useRef(load);
+  useLayoutEffect(() => {
+    currentLoad.current = load;
+    setList(EMPTY_LOG_LIST);
+    setSelectedEntry(null);
+    setError(null);
     void load();
     return () => {
       requestID.current++;
     };
   }, [load]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!follow) return;
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -160,35 +224,16 @@ export default function Logs() {
         if (!response.ok || !response.body) throw new Error(response.statusText);
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
-        let lastID = 0;
         const parser = createStreamParser((event) => {
           if (ctl.signal.aborted) return;
           if (event.type === "snapshot") {
-            requestID.current++;
-            const snapshot = JSON.parse(event.data) as LogFacets & {
-              entries: LogEntry[] | null;
-              components?: string[];
-            };
-            lastID = Math.max(0, ...(snapshot.entries ?? []).map((e) => e.id));
-            setEntries([...(snapshot.entries ?? [])].reverse());
-            setComponents(snapshot.components ?? []);
-            setFacets({
-              categoryCounts: snapshot.categoryCounts,
-              componentCounts: snapshot.componentCounts,
-            });
+            applyUpdate({ type: "snapshot", snapshot: JSON.parse(event.data) as LogSnapshot });
           } else if (event.type === "facets") {
-            setFacets(JSON.parse(event.data) as LogFacets);
+            applyUpdate({ type: "facets", summary: JSON.parse(event.data) as LogSummary });
           } else if (event.type === "entry") {
-            const update = JSON.parse(event.data) as { entry: LogEntry };
-            const entry = update.entry;
-            if (entry.id <= lastID) return;
-            lastID = entry.id;
-            setEntries((old) => {
-              if (old?.some((e) => e.id === entry.id)) return old;
-              return [entry, ...(old ?? [])].slice(0, 1000);
-            });
+            const { entry } = JSON.parse(event.data) as { entry: LogEntry };
+            applyUpdate({ type: "entry", entry });
           }
-          setError(null);
         });
         try {
           while (!ctl.signal.aborted) {
@@ -209,25 +254,7 @@ export default function Logs() {
       ctl.abort();
       clearTimeout(timer);
     };
-  }, [follow, level, query, category, component]);
-
-  const visible = useMemo(() => {
-    const ranks: Record<string, number> = { debug: 0, info: 1, warn: 2, error: 3 };
-    const needle = query.trim().toLowerCase();
-    return (
-      entries?.filter(
-        (entry) =>
-          (!category || category.split(",").includes(entry.category ?? "")) &&
-          (!component || entry.attrs?.component === component) &&
-          (!level || (ranks[entry.level.toLowerCase()] ?? 1) >= (ranks[level] ?? 1)) &&
-          (!needle ||
-            entry.message.toLowerCase().includes(needle) ||
-            Object.entries(entry.attrs ?? {}).some(([k, v]) =>
-              (k + "=" + v).toLowerCase().includes(needle),
-            )),
-      ) ?? []
-    );
-  }, [entries, level, query, category, component]);
+  }, [applyUpdate, follow, level, query, category, component]);
 
   const categoryLabel = (value?: string) =>
     CATEGORIES.find((item) => item.value === value)?.label ?? value;
@@ -243,8 +270,10 @@ export default function Logs() {
     )
       return;
     try {
-      await api.clearLogs();
-      await load();
+      const { oldestId } = await api.clearLogs();
+      applyUpdate({ type: "clear", oldestId });
+      setSelectedEntry(null);
+      await currentLoad.current();
       toast.success(t("Logs cleared"));
     } catch (e) {
       toast.error(t("Couldn't clear logs"), { description: errorMessage(e) });
@@ -422,7 +451,7 @@ export default function Logs() {
         <ErrorPanel error={error} onRetry={() => void load()} />
       ) : !entries ? (
         <LoadingRows rows={6} />
-      ) : visible.length === 0 ? (
+      ) : entries.length === 0 ? (
         <EmptyState icon={<ScrollText />} title={t("No log entries match")} />
       ) : (
         <div
@@ -430,7 +459,7 @@ export default function Logs() {
           role="log"
           aria-label={t("Server logs")}
         >
-          <VirtualLogs entries={visible}>
+          <VirtualLogs entries={entries}>
             {(e) => (
               <button
                 type="button"
@@ -454,7 +483,7 @@ export default function Logs() {
                     {new Date(e.time).toLocaleTimeString(getLocale())}
                   </time>
                   <Badge
-                    variant={levelVariant(e.level)}
+                    variant={levelVariant(e)}
                     className="w-14 justify-center font-mono text-[10px] uppercase"
                   >
                     {e.level}
@@ -487,7 +516,7 @@ export default function Logs() {
         {selectedEntry && (
           <div className="space-y-3 wrap-anywhere">
             <div className="flex flex-wrap items-center gap-2">
-              <Badge variant={levelVariant(selectedEntry.level)}>{selectedEntry.level}</Badge>
+              <Badge variant={levelVariant(selectedEntry)}>{selectedEntry.level}</Badge>
               {selectedEntry.category && (
                 <Badge variant="secondary">{categoryLabel(selectedEntry.category)}</Badge>
               )}

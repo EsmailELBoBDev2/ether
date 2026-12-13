@@ -1697,7 +1697,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
     });
   }
 
-  const levels = ["debug", "info", "info", "info", "warn", "error"];
+  const logSeverity: Record<string, number> = { DEBUG: -4, INFO: 0, WARN: 4, ERROR: 8 };
+  const levels = ["DEBUG", "INFO", "INFO", "INFO", "WARN", "ERROR"];
   const logExamples = [
     { category: "server", component: "ether", message: "server status checked" },
     { category: "apps", component: "plex", message: "served hubs" },
@@ -1706,12 +1707,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
     { category: "sources", component: "resolver", message: "indexer budget low" },
     { category: "playback", component: "stream", message: "segment fetch failed" },
   ];
+  let lastLogId = 0;
   for (let i = 0; i < 80; i++) {
     const example = logExamples[i % logExamples.length]!;
     state.logs.push({
-      id: i + 1,
+      id: ++lastLogId,
       time: new Date(Date.now() - (80 - i) * 45000).toISOString(),
-      level: levels[i % levels.length]!.toUpperCase(),
+      level: levels[i % levels.length]!,
+      severity: logSeverity[levels[i % levels.length]!],
       category: example.category,
       message: example.message,
       attrs: { component: example.component, user: "owner" },
@@ -7747,8 +7750,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       case "GET /logs":
       case "GET /logs/stream": {
-        const lvl = q.get("level") ?? "";
-        const order = ["debug", "info", "warn", "error"];
+        const lvl = q.get("level")?.toUpperCase();
         const needle = (q.get("q") ?? "").trim().toLowerCase();
         const values = (key: string) =>
           q.getAll(key).flatMap((value) =>
@@ -7761,7 +7763,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         const components = values("component");
         const matching = state.logs.filter(
           (e) =>
-            (!lvl || order.indexOf(e.level.toLowerCase()) >= order.indexOf(lvl)) &&
+            (!lvl || (e.severity ?? 0) >= (logSeverity[lvl] ?? 0)) &&
             (!needle ||
               e.message.toLowerCase().includes(needle) ||
               Object.entries(e.attrs ?? {}).some(([key, value]) =>
@@ -7784,6 +7786,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
         const result = {
           entries: entries.slice(-Number(q.get("limit") ?? 1000)),
           total: state.logs.length,
+          oldestId: state.logs[0]?.id ?? lastLogId + 1,
+          newestId: lastLogId,
           components: [...new Set(state.logs.flatMap((e) => e.attrs?.component || []))].sort(),
           categoryCounts,
           componentCounts,
@@ -7797,7 +7801,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       case "DELETE /logs":
         state.logs = [];
-        return json({ ok: true });
+        return json({ ok: true, oldestId: lastLogId + 1 });
       case "GET /admins":
         return json({
           roles: administratorRoles.map((role) => ({

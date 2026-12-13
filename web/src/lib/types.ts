@@ -1032,11 +1032,23 @@ export interface LogFacets {
   componentCounts?: Record<string, number>;
 }
 
+export interface LogSummary extends LogFacets {
+  total: number;
+  components?: string[];
+  oldestId?: number;
+  newestId?: number;
+}
+
+export interface LogSnapshot extends LogSummary {
+  entries: LogEntry[] | null;
+}
+
 export interface LogEntry {
   category?: string;
   id: number;
   time: string;
   level: string;
+  severity?: number;
   message: string;
   attrs?: Record<string, string>;
 }

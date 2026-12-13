@@ -117,29 +117,39 @@ func (p *RemotePlayback) PrepareSurfaceSource(c context.Context, v *core.User, k
 	if v == nil || v.ID <= 0 || caps.ClientID == "" {
 		return nil, nil, core.ErrUnauthorized
 	}
-	if prior, ok := p.SessionForSurface(string(caps.Protocol), v.ID, caps.ClientID, k, release, exact); ok {
-		life, _ := p.lifetime(prior.ID).(remoteLifetime)
-		if _, err := p.CurrentSource(c, prior.ID); err == nil {
-			p.Touch(prior.ID)
-			return prior, life, nil
-		} else if life.e != nil {
-			// A failed status call alone leaves ownership uncertain.
-			if p.r.retiredSourceBoot(c, life.e.owner) == nil {
-				p.finishRetirement(life.e)
+	selection := remoteReuseSelection(string(caps.Protocol), v.ID, caps.ClientID, k, release, exact)
+	for c.Err() == nil {
+		p.mu.Lock()
+		entry, joining := p.selectPreparationLocked(selection)
+		prior := p.entrySnapshotLocked(entry, p.o.Now())
+		p.mu.Unlock()
+		if entry == nil && joining == nil {
+			break
+		}
+		if entry != nil {
+			life := remoteLifetime{p: p, e: entry}
+			if _, err := p.CurrentSource(c, prior.ID); err == nil {
+				p.Touch(prior.ID)
+				return prior, life, nil
+			} else {
+				// A failed status call alone leaves ownership uncertain.
+				if p.r.retiredSourceBoot(c, entry.owner) == nil {
+					p.finishRetirement(entry)
+				}
+				p.mu.Lock()
+				proven := entry.retirementProven
+				p.mu.Unlock()
+				if !proven {
+					return nil, life, err
+				}
 			}
-			p.mu.Lock()
-			proven := life.e.retirementProven
-			p.mu.Unlock()
-			if !proven {
-				return nil, life, err
-			}
-			select {
-			case <-life.Done():
-			case <-c.Done():
-				return nil, life, c.Err()
-			}
-		} else {
-			return nil, nil, err
+			joining = entry
+		}
+		life := remoteLifetime{p: p, e: joining}
+		select {
+		case <-life.Done():
+		case <-c.Done():
+			return nil, life, c.Err()
 		}
 	}
 	if err := c.Err(); err != nil {
@@ -183,7 +193,7 @@ func (p *RemotePlayback) PrepareSurfaceSource(c context.Context, v *core.User, k
 			err = ErrDenied
 		}
 	}
-	snapshot := copyPlaySession(entry.snapshot)
+	snapshot := p.entrySnapshotLocked(entry, p.o.Now())
 	p.mu.Unlock()
 	return snapshot, life, err
 }
@@ -215,13 +225,13 @@ func (p *RemotePlayback) Session(id string) (*core.PlaySession, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	e := p.entries[id]
-	if e == nil || e.retired || e.retiring || e.snapshot == nil {
-		if o := p.observed[id]; o != nil {
-			return copyPlaySession(o.snapshot), true
-		}
-		return nil, false
+	if snapshot := p.entrySnapshotLocked(e, p.o.Now()); snapshot != nil {
+		return snapshot, true
 	}
-	return copyPlaySession(e.snapshot), true
+	if o := p.observed[id]; o != nil {
+		return copyPlaySession(o.snapshot), true
+	}
+	return nil, false
 }
 
 // WebDAVFileMetadata reads the source owner's pinned preparation metadata
@@ -243,16 +253,42 @@ func (p *RemotePlayback) SessionFor(viewer int64, client string, k core.RatingKe
 func (p *RemotePlayback) SessionForSurface(surface string, viewer int64, client string, k core.RatingKey, release string, exact bool) (*core.PlaySession, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, e := range p.entries {
-		if e.retiring || e.retired || e.snapshot == nil {
+	entry, _ := p.selectPreparationLocked(remoteReuseSelection(surface, viewer, client, k, release, exact))
+	snapshot := p.entrySnapshotLocked(entry, p.o.Now())
+	return snapshot, snapshot != nil
+}
+
+func remoteReuseSelection(surface string, viewer int64, client string, title core.RatingKey, release string, exact bool) core.SessionSelection {
+	return core.SessionSelection{
+		Purpose: core.ReuseSession, Release: release, Exact: exact,
+		Scope: &core.SessionScope{Surface: surface, AnySurface: surface == "", Viewer: viewer, ClientID: client, Title: title},
+	}
+}
+
+func (e *remotePreparation) candidate() core.SessionCandidate {
+	s := e.snapshot
+	return core.SessionCandidate{
+		ID: s.ID, Surface: string(s.Client.Protocol), Viewer: s.UserID, ClientID: s.ClientID,
+		Title: s.Key, Release: e.prepared.ReleaseID, Opened: !s.PreparedOnly, StartedAt: s.StartedAt,
+	}
+}
+
+func (p *RemotePlayback) selectPreparationLocked(selection core.SessionSelection) (live, joining *remotePreparation) {
+	var best, bestJoining *core.SessionCandidate
+	for _, entry := range p.entries {
+		if entry.retired || entry.snapshot == nil {
 			continue
 		}
-		s := e.snapshot
-		if s.UserID == viewer && s.ClientID == client && s.Key == k && (surface == "" || string(s.Client.Protocol) == surface) && (!exact || e.prepared.ReleaseID == release) {
-			return copyPlaySession(s), true
+		candidate := entry.candidate()
+		if entry.retiring {
+			if entry.retirementProven && selection.Prefers(candidate, bestJoining) {
+				joining, bestJoining = entry, &candidate
+			}
+		} else if selection.Prefers(candidate, best) {
+			live, best = entry, &candidate
 		}
 	}
-	return nil, false
+	return live, joining
 }
 
 // SetPauseRetention updates how long an explicitly paused session is kept
@@ -293,18 +329,26 @@ func (p *RemotePlayback) entryLivenessLocked(e *remotePreparation, now time.Time
 	return core.EvaluateSessionLiveness(in, now)
 }
 
+// entrySnapshotLocked projects the preparation's current activity onto its session.
+func (p *RemotePlayback) entrySnapshotLocked(e *remotePreparation, now time.Time) *core.PlaySession {
+	if e == nil || e.retiring || e.retired || e.snapshot == nil {
+		return nil
+	}
+	snapshot := copyPlaySession(e.snapshot)
+	snapshot.ViewerState = e.state
+	snapshot.LastActive = e.activity
+	snapshot.Liveness = p.entryLivenessLocked(e, now).State
+	return snapshot
+}
+
 func (p *RemotePlayback) Sessions() []*core.PlaySession {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.o.Now()
 	var list []*core.PlaySession
 	for _, e := range p.entries {
-		if !e.retiring && !e.retired && e.snapshot != nil {
-			cp := copyPlaySession(e.snapshot)
-			cp.ViewerState = e.state
-			cp.LastActive = e.activity
-			cp.Liveness = p.entryLivenessLocked(e, now).State
-			list = append(list, cp)
+		if snapshot := p.entrySnapshotLocked(e, now); snapshot != nil {
+			list = append(list, snapshot)
 		}
 	}
 	return list

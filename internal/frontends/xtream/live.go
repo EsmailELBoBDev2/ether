@@ -3,6 +3,7 @@ package xtream
 import (
 	"bufio"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -217,14 +218,14 @@ func (i *instance) live(w http.ResponseWriter, r *http.Request, l login, action 
 	_, _ = w.Write([]byte("]"))
 }
 
-func (i *instance) findChannel(r *http.Request, l login, id string) (frontend.LiveChannel, bool) {
+func (i *instance) findChannel(r *http.Request, l login, id string) (frontend.LiveChannel, error) {
 	n, err := parseCompactID(id)
 	if err != nil {
-		return frontend.LiveChannel{}, false
+		return frontend.LiveChannel{}, frontend.ErrNotFound
 	}
 	ref, err := i.host.IDs.Resolve(r.Context(), "xtream", "channel", n)
 	if err != nil {
-		return frontend.LiveChannel{}, false
+		return frontend.LiveChannel{}, err
 	}
 	var channels []frontend.LiveChannel
 	if selectChannels, ok := i.host.LiveTV.(frontend.LiveChannelSelection); ok {
@@ -233,14 +234,22 @@ func (i *instance) findChannel(r *http.Request, l login, id string) (frontend.Li
 		channels, err = i.host.LiveTV.Channels(r.Context(), l.viewer)
 	}
 	if err != nil {
-		return frontend.LiveChannel{}, false
+		return frontend.LiveChannel{}, err
 	}
 	for _, c := range channels {
 		if c.ID == ref {
-			return c, true
+			return c, nil
 		}
 	}
-	return frontend.LiveChannel{}, false
+	return frontend.LiveChannel{}, frontend.ErrNotFound
+}
+
+func writeChannelLookupError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, frontend.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 }
 
 func (i *instance) liveNow() time.Time {
@@ -260,9 +269,9 @@ func (i *instance) programmeIcon(r *http.Request, l login, p frontend.LiveProgra
 
 func (i *instance) epg(w http.ResponseWriter, r *http.Request, l login, action string) {
 	streamID := r.URL.Query().Get("stream_id")
-	c, ok := i.findChannel(r, l, streamID)
-	if !ok {
-		http.NotFound(w, r)
+	c, err := i.findChannel(r, l, streamID)
+	if err != nil {
+		writeChannelLookupError(w, r, err)
 		return
 	}
 	now := i.liveNow()

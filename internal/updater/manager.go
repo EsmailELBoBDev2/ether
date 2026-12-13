@@ -949,25 +949,6 @@ func RolloutBucket(id string) float64 {
 	return float64(binary.BigEndian.Uint64(sum[:8])>>11) / (1 << 53)
 }
 
-// windowEndsBetween counts maintenance-window ends in (from, to].
-func windowEndsBetween(from, to time.Time, cfg config.Updates, loc *time.Location) int {
-	s, e := windowBounds(cfg)
-	start, _ := parseClock(s)
-	end, _ := parseClock(e)
-	if start == end || from.IsZero() || !to.After(from) {
-		return 0 // an always-open window cannot be missed
-	}
-	from, to = from.In(loc), to.In(loc)
-	n := 0
-	for d := time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, loc); !d.After(to) && n < 100; d = d.AddDate(0, 0, 1) {
-		t := time.Date(d.Year(), d.Month(), d.Day(), end/60, end%60, 0, 0, loc)
-		if t.After(from) && !t.After(to) {
-			n++
-		}
-	}
-	return n
-}
-
 func (m *Manager) apply(ctx context.Context, upd *Update, staged string) {
 	fail := func(msg string, err error, redownload bool) {
 		m.log.Error("updater: "+msg, "version", upd.Version(), "err", err)
@@ -1458,22 +1439,6 @@ func inWindow(t time.Time, cfg config.Updates) bool {
 	return InMaintenanceWindow(t, cfg)
 }
 
-// InMaintenanceWindow reports whether the shared maintenance window is open.
-func InMaintenanceWindow(t time.Time, cfg config.Updates) bool {
-	s, e := windowBounds(cfg)
-	start, _ := parseClock(s)
-	end, _ := parseClock(e)
-	now := t.Hour()*60 + t.Minute()
-	switch {
-	case start == end:
-		return true
-	case start < end:
-		return now >= start && now < end
-	default:
-		return now >= start || now < end
-	}
-}
-
 // Environment describes the install for SelfApplyCapability.
 type Environment struct {
 	GOOS        string
@@ -1570,9 +1535,4 @@ func DirWritable(dir string) bool {
 	f.Close()
 	_ = os.Remove(name)
 	return true
-}
-
-// MaintenanceWindowEnds counts closed windows since a task became due.
-func MaintenanceWindowEnds(from, now time.Time, cfg config.Updates) int {
-	return windowEndsBetween(from, now, cfg, now.Location())
 }

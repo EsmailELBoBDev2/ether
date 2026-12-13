@@ -155,17 +155,8 @@ func (a *App) maintainDatabase(ctx context.Context) error {
 	return err
 }
 
-// nextMaintenanceOpening uses local wall time and the same membership rule
-// as the updater, including overnight windows and clock changes.
 func nextMaintenanceOpening(now time.Time, cfg config.Updates) time.Time {
-	if updater.InMaintenanceWindow(now, cfg) {
-		return now
-	}
-	for t := now.Truncate(time.Minute).Add(time.Minute); ; t = t.Add(time.Minute) {
-		if updater.InMaintenanceWindow(t, cfg) {
-			return t
-		}
-	}
+	return updater.NextMaintenanceOpening(now, cfg)
 }
 
 func maintenanceDue(now, due time.Time, cfg config.Updates, active, quietest int, allowBusy bool) bool {
@@ -180,8 +171,9 @@ func maintenanceDue(now, due time.Time, cfg config.Updates, active, quietest int
 	}
 	// Prefer the lowest stream count observed this window. Near closing,
 	// accept the current load so a brief earlier lull cannot starve retention.
-	return (active <= quietest && !updater.InMaintenanceWindow(now.Add(15*time.Minute), cfg)) ||
-		!updater.InMaintenanceWindow(now.Add(time.Minute), cfg)
+	close := updater.MaintenanceWindowClose(now, cfg)
+	return !close.IsZero() && (close.Sub(now) <= time.Minute ||
+		(active <= quietest && close.Sub(now) <= 15*time.Minute))
 }
 
 func (a *App) maintenanceStreams(ctx context.Context) int {
@@ -490,12 +482,8 @@ func (a *App) performMaintenance(ctx context.Context, now time.Time, task mainte
 	if task.interval == 24*time.Hour && task.id != "backup" && req == nil {
 		// Anchor daily tasks to the next window, even if playback
 		// delayed this run until late in the current one.
-		cfg := a.cfg.Read().Updates
-		for t := now.Truncate(time.Minute).Add(time.Minute); t.Before(next); t = t.Add(time.Minute) {
-			if !updater.InMaintenanceWindow(t, cfg) {
-				next = t
-				break
-			}
+		if close := updater.MaintenanceWindowClose(now, a.cfg.Read().Updates); !close.IsZero() && close.Before(next) {
+			next = close
 		}
 	}
 	failure := ""

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -550,9 +551,17 @@ func exercise(parent context.Context, ff, fp, root string, good []byte, sc scena
 				}
 				init, lastMap = rec.Body.Bytes(), mapURL
 			}
-			s.ServeSegment(w, httptest.NewRequestWithContext(ctx, "GET", entry.URI, nil), n)
+			r := httptest.NewRequestWithContext(ctx, "GET", entry.URI, nil)
+			if sc.Name == "source-503" || sc.Name == "truncated" {
+				// A full byte range leaves the status uncommitted while the
+				// encoder retries, so the fault cases can verify its final 502.
+				r.Header.Set("Range", "bytes=0-")
+			}
+			if err := serveChaosSegment(s, w, r, n); err != nil {
+				return err.Error()
+			}
 		}
-		if w.Code != 200 {
+		if w.Code != http.StatusOK && w.Code != http.StatusPartialContent {
 			return fmt.Sprintf("segment %d HTTP %d after %s", n, w.Code, time.Since(start).Round(time.Millisecond))
 		}
 		if w.Body.Len() == 0 {
@@ -616,6 +625,21 @@ func exercise(parent context.Context, ff, fp, root string, good []byte, sc scena
 		return "session survived stop"
 	}
 	return ""
+}
+
+// The in-process recorder bypasses net/http's handling of an aborted
+// streaming response. Treat that response as a failed segment fetch.
+func serveChaosSegment(s core.HLSSession, w http.ResponseWriter, r *http.Request, n int) (err error) {
+	defer func() {
+		if cause := recover(); cause != nil {
+			if cause != http.ErrAbortHandler {
+				panic(cause)
+			}
+			err = fmt.Errorf("segment %d download interrupted", n)
+		}
+	}()
+	s.ServeSegment(w, r, n)
+	return nil
 }
 
 // nextChaosMedia waits for a requested segment or the next available entry in

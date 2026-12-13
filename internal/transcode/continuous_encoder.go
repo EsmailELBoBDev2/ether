@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -178,11 +179,17 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 		r.SessionID = randomHex(12)
 	}
 	encCtx, encCancel := context.WithCancel(ctx)
+	depth, releaseLookahead := ReserveRawLookahead(r.Source, 1, 8)
+	defer func() {
+		if !ok {
+			releaseLookahead()
+		}
+	}()
 	enc := &continuousEncoder{
 		continuousProcess: &continuousProcess{ctx: encCtx, cancel: encCancel, done: make(chan struct{}), stderr: newTailBuffer(24)},
 		req:               r,
 		dir:               dir,
-		frames:            make(chan RawFrame, 8),
+		frames:            make(chan RawFrame, depth),
 		writeMu:           make(chan struct{}, 1),
 		stream:            newContinuousFanout(),
 		m:                 m,
@@ -224,6 +231,7 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 	enc.workers.Add(1)
 	go func() {
 		defer enc.workers.Done()
+		defer releaseLookahead()
 		defer cleanup()
 		defer func() {
 			encCancel()
@@ -507,17 +515,17 @@ func (m *Manager) continuousEncodeArgsAtFor(st *hardwareState, r EncoderRequest,
 }
 
 func (e *continuousEncoder) Write(ctx context.Context, f RawFrame) error {
-	video := append([]byte(nil), f.Video...)
-	f.videoBuffer = nil // Write borrows f, then owns only its copy.
-	f.Video = video
-	f.PCM = append([]byte(nil), f.PCM...)
-	return e.WriteShared(ctx, f)
+	return e.write(ctx, f, true)
 }
 
 // WriteShared queues immutable buffers and retains its own picture reference.
 // The caller still owns its reference and can release it after this returns.
 // A scheduling dip blocks this consumer, never the independent output clock.
 func (e *continuousEncoder) WriteShared(ctx context.Context, f RawFrame) error {
+	return e.write(ctx, f, false)
+}
+
+func (e *continuousEncoder) write(ctx context.Context, f RawFrame, copyFrame bool) error {
 	select {
 	case e.writeMu <- struct{}{}:
 	case <-ctx.Done():
@@ -532,8 +540,14 @@ func (e *continuousEncoder) WriteShared(ctx context.Context, f RawFrame) error {
 	if e.ctx.Err() != nil {
 		return e.writeError()
 	}
+	if copyFrame {
+		f.videoBuffer = nil
+		f.Video = bytes.Clone(f.Video)
+		f.PCM = bytes.Clone(f.PCM)
+	} else {
+		f = f.RetainVideo()
+	}
 	e.index.recordPolicy(e.tick, f.PolicyTags)
-	f = f.RetainVideo()
 	select {
 	case <-ctx.Done():
 		f.ReleaseVideo()

@@ -27,9 +27,23 @@ func ReserveRawLookahead(format RawFormat, minimum, preferred int) (int, func())
 		extra := min(int64(preferred-minimum), available/size)
 		reserved := extra * size
 		if rawLookaheadBytes.CompareAndSwap(used, used+reserved) {
-			return minimum + int(extra), sync.OnceFunc(func() { rawLookaheadBytes.Add(-reserved) })
+			return minimum + int(extra), sync.OnceFunc(func() { ReleaseRawLookahead(reserved) })
 		}
 	}
+}
+
+// TryRawLookahead accounts for an optional picture in a nonblocking queue.
+// ReleaseRawLookahead returns the same charge when it leaves that queue.
+func TryRawLookahead(size int64) bool {
+	if rawLookaheadBytes.Add(size) <= rawLookaheadLimit() {
+		return true
+	}
+	ReleaseRawLookahead(size)
+	return false
+}
+
+func ReleaseRawLookahead(size int64) {
+	rawLookaheadBytes.Add(-size)
 }
 
 func rawLookaheadLimit() int64 {
@@ -41,7 +55,7 @@ var rawIdleBytes atomic.Int64
 type rawVideoPool struct {
 	size   int
 	mu     sync.Mutex
-	idle   [2]*rawVideoBuffer
+	idle   [4]*rawVideoBuffer
 	count  int
 	closed bool
 }
@@ -76,7 +90,7 @@ func (p *rawVideoPool) put(b *rawVideoBuffer) {
 		return
 	}
 	size := int64(p.size)
-	if rawIdleBytes.Add(size) > min(32<<20, rawLookaheadLimit()/4) {
+	if rawIdleBytes.Add(size) > min(192<<20, hoststat.OptionalMemoryLimit()/32) {
 		rawIdleBytes.Add(-size)
 		return
 	}

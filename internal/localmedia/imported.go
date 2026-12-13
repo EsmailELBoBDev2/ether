@@ -3,9 +3,7 @@ package localmedia
 import (
 	"context"
 	"fmt"
-	"regexp"
-	"strconv"
-	"strings"
+	"github.com/braedonsaunders/ether/internal/localmedia/identify"
 )
 
 // Imported matches are folder-level overrides carried over from the
@@ -69,8 +67,6 @@ func (s *Service) MarkImportDone(ctx context.Context, name string) error {
 		name, s.now().Unix())
 	return err
 }
-
-var importedEpisodeTag = regexp.MustCompile(`(?i)s(\d{1,2})e(\d{1,3})`)
 
 // ApplyImportedMatches turns a root's folder-level overrides into
 // manual matches on the files under each folder. It runs after a
@@ -139,15 +135,18 @@ func (s *Service) applyImportedMatch(ctx context.Context, m ImportedMatch, fileI
 	if err != nil {
 		return MatchedTitle{}, false, err
 	}
-	if f.Manual || f.MatchKind == "extra" || f.ExtraType != "" {
+	if f.Manual || f.MatchKind == "extra" || f.ExtraType != "" || f.MatchState == StateIgnored {
 		return MatchedTitle{}, false, nil
 	}
 	cand := Candidate{TMDB: m.TMDB, Kind: m.Kind}
 	manual := ManualMatch{Candidate: &cand, Kind: m.Kind, Season: -1}
 	if m.Kind == "episode" {
-		season, episodes := importedEpisodes(f)
+		season, episodes, err := s.importedEpisodes(ctx, f)
+		if err != nil {
+			return MatchedTitle{}, false, err
+		}
 		if len(episodes) == 0 {
-			return MatchedTitle{}, false, nil
+			return MatchedTitle{}, false, s.reviewImportedEpisode(ctx, f)
 		}
 		manual.Season, manual.Episodes = season, episodes
 	}
@@ -157,35 +156,63 @@ func (s *Service) applyImportedMatch(ctx context.Context, m ImportedMatch, fileI
 	return MatchedTitle{TMDB: m.TMDB, Kind: m.Kind, Season: manual.Season}, true, nil
 }
 
-// importedEpisodes reads a file's season and episodes from what the
-// identifier already stored, falling back to the SxxEyy tag in the
-// name (the same fallback the retired plugin used).
-func importedEpisodes(f File) (int, []int) {
+// importedEpisodes prefers existing coordinates from the identifier (including
+// NFO and catalogue mappings) before parsing a filename for older review rows.
+func (s *Service) importedEpisodes(ctx context.Context, f File) (int, []int, error) {
 	if len(f.Episodes) > 0 {
 		season := f.Episodes[0].Season
-		var eps []int
+		episodes := make([]int, 0, len(f.Episodes))
 		for _, e := range f.Episodes {
-			if e.Season == season && e.Episode > 0 {
-				eps = append(eps, e.Episode)
+			if e.Season != season {
+				return -1, nil, nil
 			}
+			episodes = append(episodes, e.Episode)
 		}
-		if len(eps) > 0 {
-			return season, eps
-		}
-	}
-	tag := importedEpisodeTag.FindStringSubmatch(f.RelPath)
-	if tag == nil {
-		if slash := strings.LastIndex(f.RelPath, "/"); slash >= 0 {
-			tag = importedEpisodeTag.FindStringSubmatch(f.RelPath[slash+1:])
+		if validEpisodeMapping(season, episodes) {
+			return season, episodes, nil
 		}
 	}
-	if tag == nil {
-		return -1, nil
+	parts, err := s.PartsOf(ctx, f.ID)
+	if err != nil {
+		return -1, nil, err
 	}
-	season, _ := strconv.Atoi(tag[1])
-	episode, _ := strconv.Atoi(tag[2])
-	if episode <= 0 {
-		return -1, nil
+	season, episodes, _ := identify.ParseEpisodeCoordinates(f.RelPath, f.Kind == KindDisc, len(parts) > 0)
+	return season, episodes, nil
+}
+
+func (s *Service) reviewImportedEpisode(ctx context.Context, f File) error {
+	if f.MatchState == StateNeedsLook || f.MatchSource == "arr" {
+		return nil
 	}
-	return season, []int{episode}
+	root, err := s.GetRoot(ctx, f.RootID)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	current, found, err := s.getFileByIDTx(ctx, tx, f.ID)
+	if err != nil || !found {
+		return err
+	}
+	if current.Manual || current.MatchSource == "arr" || current.MatchState == StateNeedsLook ||
+		current.MatchState == StateIgnored || current.MatchKind == "extra" || current.ExtraType != "" ||
+		!current.MissingSince.IsZero() || current.RelPath != f.RelPath {
+		return nil
+	}
+	if err := s.clearMatchTx(ctx, tx, current, root.LibraryID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='needs_look', match_kind='episode' WHERE id=?`, f.ID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if current.TitleKey != 0 {
+		s.notifyMembershipChanged(root.LibraryID)
+	}
+	return s.refreshCounts(ctx, f.RootID)
 }

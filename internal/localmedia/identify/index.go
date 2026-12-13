@@ -2,6 +2,7 @@ package identify
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -311,14 +312,26 @@ func (ix *index) hasTVShowNFO(dir string) bool {
 	return false
 }
 
-// identifyItem produces the Proposal for one item.
-func (ix *index) identifyItem(ctx context.Context, it item) (Proposal, error) {
-	rel := it.rel
-	fc := contextFor(rel, it.disc)
-	p := Proposal{RelPath: rel, Season: -1, Source: "none", Parts: it.parts}
+// ParseEpisodeCoordinates reads numbered episodes using the same path rules
+// as Identify. Dates and absolute numbers need a catalogue mapping first.
+func ParseEpisodeCoordinates(rel string, disc, stacked bool) (season int, episodes []int, recognized bool) {
+	parsed, _, _ := parseItemName(normalizePath(rel), disc, stacked, nil)
+	if parsed.Season < 0 || len(parsed.Episodes) == 0 {
+		return -1, nil, false
+	}
+	for _, episode := range parsed.Episodes {
+		if episode <= 0 {
+			return -1, nil, false
+		}
+	}
+	return parsed.Season, parsed.Episodes, true
+}
+
+func parseItemName(rel string, disc, stacked bool, hasTVShowNFO func(string) bool) (parsedName, folderContext, string) {
+	fc := contextFor(rel, disc)
 
 	nameForParse := stemOf(baseOf(rel))
-	if it.disc {
+	if disc {
 		nameForParse = baseOf(rel)
 		if up := strings.ToUpper(nameForParse); up == "BDMV" || up == "VIDEO_TS" {
 			nameForParse = baseOf(dirOf(rel))
@@ -326,7 +339,7 @@ func (ix *index) identifyItem(ctx context.Context, it item) (Proposal, error) {
 		nameForParse = stemOf(nameForParse) // drop .iso
 	}
 	// For a stacked set parse the shared base, not "… cd1".
-	if len(it.parts) > 0 {
+	if stacked {
 		if base, _, ok := splitPart(nameForParse); ok {
 			nameForParse = base
 		}
@@ -336,7 +349,7 @@ func (ix *index) identifyItem(ctx context.Context, it item) (Proposal, error) {
 	// folder if the file carries its own episode signal or the parent folder
 	// has a tvshow.nfo. Otherwise "Movies/42/42 (2013).mkv" or
 	// "Family/2023/07/Beach.mp4" stays a movie or personal clip.
-	if fc.seasonBare && !ix.hasTVShowNFO(fc.titleFolder) {
+	if fc.seasonBare && (hasTVShowNFO == nil || !hasTVShowNFO(fc.titleFolder)) {
 		probe := parseStem(nameForParse, fc.titleName, fc.titleYear, -1)
 		if !probe.IsTV {
 			fc.season = -1
@@ -347,6 +360,41 @@ func (ix *index) identifyItem(ctx context.Context, it item) (Proposal, error) {
 	}
 
 	parsed := parseStem(nameForParse, fc.titleName, fc.titleYear, fc.season)
+	if len(parsed.Episodes) == 0 && parsed.AirDate == "" && len(parsed.Absolute) == 0 &&
+		fc.extraType == "" && extraFromSuffix(nameForParse) == "" {
+		// A single episode marker in the directory chain can name the
+		// episode when the file has none. A contradictory folder chain
+		// cannot supply coordinates.
+		season, episodes := folderEpisodeCoordinates(fc)
+		if len(episodes) > 0 {
+			parsed.IsTV, parsed.Season, parsed.Episodes = true, season, episodes
+		}
+	}
+	return parsed, fc, nameForParse
+}
+
+func folderEpisodeCoordinates(fc folderContext) (int, []int) {
+	season := -1
+	var episodes []int
+	for _, dir := range fc.dirComps {
+		if !reSE.MatchString(dir) {
+			continue
+		}
+		dirSeason, dirEpisodes, _, _, _ := parseEpisodeMarker(dir, -1)
+		if len(dirEpisodes) == 0 || (fc.season >= 0 && fc.season != dirSeason) ||
+			(season >= 0 && (season != dirSeason || !slices.Equal(episodes, dirEpisodes))) {
+			return -1, nil
+		}
+		season, episodes = dirSeason, dirEpisodes
+	}
+	return season, episodes
+}
+
+// identifyItem produces the Proposal for one item.
+func (ix *index) identifyItem(ctx context.Context, it item) (Proposal, error) {
+	rel := it.rel
+	p := Proposal{RelPath: rel, Season: -1, Source: "none", Parts: it.parts}
+	parsed, fc, nameForParse := parseItemName(rel, it.disc, len(it.parts) > 0, ix.hasTVShowNFO)
 	if !it.modTime.IsZero() {
 		parsed.FileYear = it.modTime.Year()
 	}

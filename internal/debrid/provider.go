@@ -135,14 +135,14 @@ func (e *untrackedPending) Unwrap() error { return e.err }
 type queuedPending struct {
 	queuedID        string
 	hash            string
-	activeDownloads int
+	activeDownloads *int
 	err             error
 }
 
 func (e *queuedPending) Error() string { return e.err.Error() }
 func (e *queuedPending) Unwrap() error { return e.err }
 
-func queued(queuedID, hash string, activeDownloads int, err error) error {
+func queued(queuedID, hash string, activeDownloads *int, err error) error {
 	if queuedID == "" {
 		return err
 	}

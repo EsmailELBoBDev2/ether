@@ -4193,3 +4193,24 @@ func (c *KindCatalog) FacetPeopleAtLevel(ctx context.Context, lib core.Library, 
 	}
 	return experience.PluginFacetPeoplePage{Items: out, Total: page.Total, More: page.More}, nil
 }
+
+// BrowseMusicArtists reads a stored MusicArtist level with host-defined orders.
+func (c *KindCatalog) BrowseMusicArtists(ctx context.Context, lib core.Library, q frontend.ItemQuery) (core.Page, error) {
+	rec, bq, matched, err := c.browseQuery(ctx, lib, q, "", q.Limit)
+	if err != nil || !matched {
+		return core.Page{}, err
+	}
+	var albumLevel string
+	for _, level := range rec.Decl.Levels {
+		_, role := pluginitems.ResolveMediaClassAndRole(level.Key, rec.Decl, lib.Present)
+		if role == core.MediaRoleAlbum {
+			albumLevel = level.Key
+			break
+		}
+	}
+	page, err := c.items.BrowseMusicArtists(ctx, bq, q.Filter.Query, q.Sort, q.Desc, albumLevel, max(q.Offset, 0))
+	if err != nil {
+		return core.Page{}, err
+	}
+	return core.Page{Items: c.projectItems(ctx, rec, lib, page.Items), Total: page.Total, TotalExact: page.TotalExact}, nil
+}

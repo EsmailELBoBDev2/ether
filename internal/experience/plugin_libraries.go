@@ -1021,6 +1021,11 @@ func (s *Service) allowedPluginViews(ctx context.Context, v *core.User, views ma
 // sanitizePluginLibraryQuery removes sorts and filters a plugin library has
 // not declared so undeclared caller parameters are ignored gracefully instead
 // of returning empty pages or errors.
+func musicArtistListing(q frontend.ItemQuery) bool {
+	return len(q.Types) == 0 && len(q.UnservedTypes) == 1 && q.UnservedTypes[0] == "musicartist" &&
+		(q.Sort == core.SortTitle || q.Sort == core.SortPlayCount || q.Sort == core.SortAlbumCount)
+}
+
 func (s *Service) sanitizePluginLibraryQuery(ctx context.Context, lib core.Library, q frontend.ItemQuery) frontend.ItemQuery {
 	pres, ok := s.d.PluginLibraries.(PluginPresentationLibraries)
 	if !ok {
@@ -1030,7 +1035,7 @@ func (s *Service) sanitizePluginLibraryQuery(ctx context.Context, lib core.Libra
 	if !ok {
 		return q
 	}
-	if q.Sort != "" && !q.Sort.IsLastViewed() && q.Sort != core.SortUpdated && !slices.Contains(p.Sorts, string(q.Sort)) {
+	if !musicArtistListing(q) && q.Sort != "" && !q.Sort.IsLastViewed() && q.Sort != core.SortUpdated && !slices.Contains(p.Sorts, string(q.Sort)) {
 		q.Sort, q.Desc = "", false
 	}
 	declared := make(map[string]bool, len(p.Facets))
@@ -1418,6 +1423,18 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 	}
 	if v != nil && core.CatalogViewerID(ctx) == 0 {
 		ctx = core.WithCatalogViewer(ctx, v)
+	}
+	if lib.Source == core.LibraryPlugin && musicArtistListing(q) {
+		if reader, ok := s.d.PluginLibraries.(interface {
+			BrowseMusicArtists(context.Context, core.Library, frontend.ItemQuery) (core.Page, error)
+		}); ok {
+			shape := q
+			shape.Filter.Query = ""
+			if sqlQ, ready := s.pluginBrowseQuery(ctx, v, lib, shape); ready {
+				sqlQ.Filter.Query = q.Filter.Query
+				return reader.BrowseMusicArtists(ctx, lib, sqlQ)
+			}
+		}
 	}
 	if query := strings.TrimSpace(q.Filter.Query); query != "" {
 		if lib.Source == core.LibraryCollection {

@@ -20,7 +20,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { t } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { formatDate } from "../../lib/format";
-import { apiStream, errorMessage } from "../../lib/api";
+import { ApiError, apiStream, errorMessage } from "../../lib/api";
 import { ActionMenu } from "../ActionMenu";
 import { Drawer } from "../Drawer";
 import { ErrorPanel } from "../feedback";
@@ -239,13 +239,22 @@ export function AskEther() {
     const id = threadIdRef.current;
     if (!id) return;
     const first = messages[0]?.id;
-    const page = await fetchAgentMessages(id, first);
+    if (!first) return;
+    let page;
+    try {
+      page = await fetchAgentMessages(id, first);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== "stale_history_cursor") throw error;
+      if (threadIdRef.current === id) await refetchMessages(id);
+      return;
+    }
+    if (threadIdRef.current !== id) return;
     setMessages((current) => {
       const known = new Set(current.map((m) => m.id));
       return [...page.messages.filter((m) => !known.has(m.id)), ...current];
     });
     setHasOlder(page.hasOlder);
-  }, [messages]);
+  }, [messages, refetchMessages]);
 
   const decideApproval = useCallback(
     async (approvalId: string, decision: "approved" | "rejected", note?: string) => {

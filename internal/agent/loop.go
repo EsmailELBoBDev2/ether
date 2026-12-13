@@ -77,7 +77,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 	defer func() {
 		s.log.Debug("agent loop timings", "route", tc.Route, "iterations", iterations, "duration", time.Since(started))
 	}()
-	var parts []part
+	parts := []part{}
 	persist := func(final bool) error {
 		// A stopped turn still needs a durable outcome. Bound the write even
 		// when the request's cancellation or deadline no longer applies.
@@ -87,7 +87,11 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		if !final {
 			snapshot = append(snapshot, part{"type": "step-start", "turnStatus": "pending"})
 		}
-		if err := s.store.UpdateParts(saveCtx, turnID, marshalParts(snapshot)); err != nil {
+		payload, err := json.Marshal(snapshot)
+		if err == nil {
+			err = s.store.UpdateParts(saveCtx, turnID, payload)
+		}
+		if err != nil {
 			return fmt.Errorf("%w: %w", errTranscriptUnsaved, err)
 		}
 		return nil
@@ -111,7 +115,12 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 			stopNote(deadlineNote(s.turnTimeout(tc)))
 			finish, runErr = "other", errTurnDeadline
 		} else if runErr != nil {
-			parts = append(parts, part{"type": "text", "text": s.turnErrorMessage(runErr), "turnStatus": "error"})
+			reason := s.turnErrorMessage(runErr)
+			if len(parts) > 0 && parts[len(parts)-1]["text"] == reason && errors.Is(runErr, errMissingToolCall) {
+				parts[len(parts)-1]["turnStatus"] = "error"
+			} else {
+				parts = append(parts, part{"type": "text", "text": reason, "turnStatus": "error"})
+			}
 		}
 		if err := persist(true); err != nil {
 			finish, runErr = "error", err

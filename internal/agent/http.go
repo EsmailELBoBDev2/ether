@@ -199,7 +199,9 @@ func (s *Service) handleMessages(w http.ResponseWriter, r *http.Request) {
 	running := s.Running(id)
 	msgs, hasOlder, err := s.store.Messages(r.Context(), id, r.URL.Query().Get("before"), limit)
 	if errors.Is(err, ErrStaleHistoryCursor) {
-		writeErr(w, http.StatusConflict, "Message history changed. Load the conversation again.")
+		writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]string{
+			"code": "stale_history_cursor", "message": "Could not load messages.",
+		}})
 		return
 	}
 	if err != nil {

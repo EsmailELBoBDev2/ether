@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -189,24 +190,23 @@ func marshalParts(parts []part) json.RawMessage {
 func historyToModel(msgs []Message) []llm.StreamMessage {
 	out := []llm.StreamMessage{}
 	decided := map[string]part{}
-	for _, m := range msgs {
-		var parts []part
-		if json.Unmarshal(m.Parts, &parts) != nil {
+	decoded := make([][]part, len(msgs))
+	for i, m := range msgs {
+		decoder := json.NewDecoder(bytes.NewReader(m.Parts))
+		decoder.UseNumber()
+		if decoder.Decode(&decoded[i]) != nil {
+			decoded[i] = nil
 			continue
 		}
-		for _, p := range parts {
-			if typ, _ := p["type"].(string); typ == "approval-request" {
+		for _, p := range decoded[i] {
+			if p["type"] == "approval-request" {
 				if id, _ := p["approvalId"].(string); id != "" {
 					decided[id] = p
 				}
 			}
 		}
 	}
-	for _, m := range msgs {
-		var parts []part
-		if json.Unmarshal(m.Parts, &parts) != nil {
-			continue
-		}
+	for i, m := range msgs {
 		if m.Role != "assistant" && m.Role != "user" {
 			continue
 		}
@@ -223,7 +223,7 @@ func historyToModel(msgs []Message) []llm.StreamMessage {
 			sm = llm.StreamMessage{Role: m.Role}
 			results = nil
 		}
-		for _, p := range parts {
+		for _, p := range decoded[i] {
 			typ, _ := p["type"].(string)
 			switch {
 			case p["turnStatus"] == "error" || p["turnStatus"] == "pending":

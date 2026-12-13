@@ -18,8 +18,12 @@ func (s surfacePreferences) UpdateWithSubtitles(ctx context.Context, viewer *fro
 	if err := (surfaceTrackPreferences{app: s.app}).active(ctx, viewer); err != nil {
 		return err
 	}
-	updateRules, err := s.app.trackprefs.PrepareViewerRulesUpdate(ctx, viewer.ID, func(rules *trackprefs.Rules) {
-		prefs := frontend.TrackPreferences{SubtitleLanguages: rules.SubtitleLanguages, SubtitleMode: rules.SubtitleMode}
+	updateRules, err := s.app.trackprefs.PrepareViewerRulesUpdate(ctx, viewer.ID, func(rules *trackprefs.Rules, inherited trackprefs.Rules) {
+		languages := rules.SubtitleLanguages
+		if len(languages) == 0 {
+			languages = inherited.SubtitleLanguages
+		}
+		prefs := frontend.TrackPreferences{SubtitleLanguages: languages, SubtitleMode: rules.SubtitleMode}
 		subtitle(&prefs)
 		rules.SubtitleLanguages = prefs.SubtitleLanguages
 		rules.SubtitleMode = prefs.SubtitleMode

@@ -984,7 +984,7 @@ func (s *Service) updateViewerRules(ctx context.Context, user int64, update func
 
 // PrepareViewerRulesUpdate loads inherited defaults before the caller takes a
 // write lock. The returned operation reads and updates the viewer row on tx.
-func (s *Service) PrepareViewerRulesUpdate(ctx context.Context, user int64, update func(*Rules)) (func(*sql.Tx) (Rules, error), error) {
+func (s *Service) PrepareViewerRulesUpdate(ctx context.Context, user int64, update func(*Rules, Rules)) (func(*sql.Tx) (Rules, error), error) {
 	inherited, err := s.inheritedRules(ctx, user)
 	if err != nil {
 		return nil, err
@@ -992,7 +992,9 @@ func (s *Service) PrepareViewerRulesUpdate(ctx context.Context, user int64, upda
 	return func(tx *sql.Tx) (Rules, error) {
 		return updateViewerRules(ctx, tx, user, func() (Rules, error) {
 			return inherited, nil
-		}, update)
+		}, func(rules *Rules) {
+			update(rules, inherited)
+		})
 	}, nil
 }
 

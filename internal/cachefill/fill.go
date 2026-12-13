@@ -454,13 +454,6 @@ func (m *Manager) noteShelf(key core.RatingKey, r core.Release, src core.MediaSo
 func (m *Manager) fail(key core.RatingKey, c candidate, cause error) error {
 	m.mu.Lock()
 	it := m.items[key]
-	it.Key = key
-	it.Title = displayTitle(c.Title)
-	it.Reason = c.Reason
-	it.Score = c.Score
-	it.State = "failed"
-	it.Complete = false
-	it.Updated = time.Now()
 	if m.failed == nil {
 		m.failed = map[core.RatingKey]failure{}
 	}
@@ -471,6 +464,18 @@ func (m *Manager) fail(key core.RatingKey, c candidate, cause error) error {
 		f.watchlist = wantsPrefix(c.ReasonCodes)
 	}
 	m.failed[key] = f
+	if f.need > 0 && !f.watchlist && it.Complete && it.RequestedBytes > 0 && it.RequestedBytes < it.SourceBytes {
+		// The larger reservation was rejected before replacing the prefix.
+		m.mu.Unlock()
+		return nil
+	}
+	it.Key = key
+	it.Title = displayTitle(c.Title)
+	it.Reason = c.Reason
+	it.Score = c.Score
+	it.State = "failed"
+	it.Complete = false
+	it.Updated = time.Now()
 	m.items[key] = it
 	m.mu.Unlock()
 	if it.ReleaseID != "" {
@@ -619,17 +624,24 @@ func (m *Manager) pass(ctx context.Context) error {
 		}
 	}
 	attempts := 0
+	warmedByWatchlist := map[core.RatingKey]bool{}
 	for _, candidate := range candidates {
 		title := candidate.Title
 		prefix := wantsPrefix(candidate.ReasonCodes)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		// A watchlist fill takes priority over speculation for this pass.
+		// Keep warm and active continuations are planned ahead of watchlist.
+		if candidate.priority == 0 && warmedByWatchlist[title.Key] {
+			continue
+		}
 		m.mu.Lock()
 		existing, ok := m.items[title.Key]
 		m.mu.Unlock()
 		if ok && existing.ReleaseID != "" && existing.covers(prefix, m.deps.Cache.ReleaseBytes(existing.ReleaseID)) {
 			if candidate.intent != nil {
+				warmedByWatchlist[title.Key] = true
 				m.finishIntent(ctx, *candidate.intent)
 			}
 			continue
@@ -681,6 +693,7 @@ func (m *Manager) pass(ctx context.Context) error {
 			m.mu.Unlock()
 			err = m.save()
 			if err == nil && candidate.intent != nil {
+				warmedByWatchlist[title.Key] = true
 				m.finishIntent(ctx, *candidate.intent)
 			}
 		}

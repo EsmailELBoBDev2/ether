@@ -431,11 +431,20 @@ func (p *Postgres) Start(ctx context.Context) error {
 func (p *Postgres) abandonStart() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if _, err := p.db.ExecContext(ctx, `DELETE FROM cluster_nodes WHERE id=? AND incarnation=?`, p.local.Identity.NodeID, p.inc); err == nil {
-		p.mu.Lock()
-		p.joined = false
-		p.mu.Unlock()
-	}
+	_ = p.leave(ctx)
+}
+
+// leave retires local readiness even if the delete fails. A later Start
+// can reclaim a row left by this same incarnation.
+func (p *Postgres) leave(ctx context.Context) error {
+	p.mu.Lock()
+	p.joined = false
+	p.beatReceipt = time.Time{}
+	p.beatProtocol = 0
+	p.self.Live = false
+	p.mu.Unlock()
+	_, err := p.db.ExecContext(ctx, `DELETE FROM cluster_nodes WHERE id=? AND incarnation=?`, p.local.Identity.NodeID, p.inc)
+	return err
 }
 
 // Close leaves the cluster.
@@ -454,7 +463,7 @@ func (p *Postgres) Close() error {
 	p.halt()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err := p.db.ExecContext(ctx, `DELETE FROM cluster_nodes WHERE id=? AND incarnation=?`, p.local.Identity.NodeID, p.inc)
+	err := p.leave(ctx)
 	if err == nil {
 		_ = p.Publish(ctx, TopicMembers, []byte(p.local.Identity.NodeID))
 	}
@@ -633,8 +642,9 @@ WHERE cluster_nodes.incarnation=? AND cluster_nodes.last_seen=?`
 	p.mu.Lock()
 	p.self.Addrs, p.self.Caps, p.self.Load, p.self.LastSeen = addrs, caps, load, time.UnixMilli(seenMS)
 	p.self.Draining, p.self.Migrations = draining, p.local.Migrations
-	announce := !p.joined || !slices.Equal(addrs, p.beatAddrs) || draining != p.beatDraining
+	announce := !joined || !slices.Equal(addrs, p.beatAddrs) || draining != p.beatDraining
 	p.joined, p.beatAddrs, p.lastBeatOK, p.beatDraining = true, addrs, now, draining
+	p.self.Live = true
 	p.beatReceipt = time.Now()
 	p.beatProtocol = protocol
 	p.self.seenAge, p.self.seenSample = 0, p.beatReceipt

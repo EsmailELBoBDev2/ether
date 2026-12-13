@@ -53,27 +53,29 @@ func (l *UpdateLease) ttl() time.Duration {
 // node.
 func (l *UpdateLease) Acquire(ctx context.Context, version string) (bool, error) {
 	dialect := store.DialectOf(l.DB)
-	tx, err := l.DB.BeginTx(ctx, nil)
+	tx, done, err := store.BeginJoinedTx(ctx, l.DB)
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
+	defer done()
 	// Ensure the singleton exists, then lock it before sampling time.
+	// ReportFailed locks the same row before changing the failure history.
 	if _, err := tx.ExecContext(ctx, `INSERT INTO cluster_update_lease(id) VALUES (1) ON CONFLICT(id) DO NOTHING`); err != nil {
 		return false, err
 	}
-	var node, failed string
+	var node, held, legacyFailed string
 	var expires int64
-	err = tx.QueryRowContext(ctx, `SELECT node_id, failed_version, expires_at FROM cluster_update_lease WHERE id=1`+store.ForUpdate(dialect)).
-		Scan(&node, &failed, &expires)
+	err = tx.QueryRowContext(ctx, `SELECT node_id, version, failed_version, expires_at FROM cluster_update_lease WHERE id=1`+store.ForUpdate(dialect)).
+		Scan(&node, &held, &legacyFailed, &expires)
 	if err != nil {
 		return false, err
 	}
-	if failed == version {
-		if failed != "" {
-			return false, ErrVersionFailed
-		}
-		return false, nil
+	var failed bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM cluster_failed_updates WHERE version=?)`, version).Scan(&failed); err != nil {
+		return false, err
+	}
+	if failed || (legacyFailed != "" && legacyFailed == version) {
+		return false, ErrVersionFailed
 	}
 	now, err := store.ClockMillis(ctx, dialect, tx)
 	if err != nil {
@@ -82,10 +84,11 @@ func (l *UpdateLease) Acquire(ctx context.Context, version string) (bool, error)
 	if node != l.NodeID && node != "" && expires > now {
 		return false, nil
 	}
+	// Only a renewal of the same unexpired term keeps its acquisition time.
 	_, err = tx.ExecContext(ctx, `UPDATE cluster_update_lease SET
-	acquired_at=CASE WHEN node_id=? THEN acquired_at ELSE ? END,
+	acquired_at=CASE WHEN node_id=? AND version=? AND expires_at>=? THEN acquired_at ELSE ? END,
 	node_id=?, version=?, expires_at=? WHERE id=1`,
-		l.NodeID, now, l.NodeID, version, now+l.ttl().Milliseconds())
+		l.NodeID, version, now, now, l.NodeID, version, now+l.ttl().Milliseconds())
 	if err != nil {
 		return false, err
 	}
@@ -101,16 +104,35 @@ func (l *UpdateLease) Release(ctx context.Context) error {
 	return err
 }
 
-// ReportFailed records that version rolled back on this node — the other
-// nodes will not install it — and releases the lease if this node holds it.
+// ReportFailed bars this version from future automatic updates and releases
+// the reporter's lease. Failed versions never expire. A corrected build
+// must use a new version.
 func (l *UpdateLease) ReportFailed(ctx context.Context, version string) error {
-	_, err := l.DB.ExecContext(ctx, `INSERT INTO cluster_update_lease(id, node_id, version, acquired_at, expires_at, failed_version)
-VALUES (1, '', '', 0, 0, ?)
-ON CONFLICT(id) DO UPDATE SET failed_version = excluded.failed_version,
-	node_id = CASE WHEN cluster_update_lease.node_id = ? THEN '' ELSE cluster_update_lease.node_id END,
-	expires_at = CASE WHEN cluster_update_lease.node_id = ? THEN 0 ELSE cluster_update_lease.expires_at END`,
-		version, l.NodeID, l.NodeID)
-	return err
+	tx, done, err := store.BeginJoinedTx(ctx, l.DB)
+	if err != nil {
+		return err
+	}
+	defer done()
+
+	if _, err := tx.ExecContext(ctx, `INSERT INTO cluster_update_lease(id) VALUES (1)
+ON CONFLICT(id) DO UPDATE SET id=excluded.id`); err != nil {
+		return err
+	}
+	// Save the legacy value as well in case an older node reported it
+	// after the migration. Keep that field current for older readers.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO cluster_failed_updates(version)
+SELECT failed_version FROM cluster_update_lease WHERE id=1 AND failed_version <> ''
+UNION SELECT CAST(? AS TEXT)
+ON CONFLICT(version) DO NOTHING`, version); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE cluster_update_lease SET failed_version=?,
+	node_id = CASE WHEN node_id = ? THEN '' ELSE node_id END,
+	expires_at = CASE WHEN node_id = ? THEN 0 ELSE expires_at END
+WHERE id=1`, version, l.NodeID, l.NodeID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Holder returns the current unexpired lease, or nil when the lease is

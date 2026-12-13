@@ -26,3 +26,4 @@
 - Searching from Plezy and other Jellyfin or Emby apps stays fast while the library changes in the background, instead of sometimes re-reading every result one by one.
 - In a Docker or other memory-capped container, Ether's automatic memory limit now leaves room for video processing, file cache and the system, and is stricter when the container can swap, so the server no longer stalls for seconds while its memory is swapped back in. The startup log says which limit it chose and why; a `GOMEMLIMIT` you set still wins (#1458).
 - HDR-to-SDR calibration on Intel and AMD graphics now runs while something else is using the graphics processor instead of timing out, so sessions move off slow CPU tone-mapping once it finishes (#1463).
+- Anime releases with dotted names, such as `Show.S01E01.1080p.BluRay`, are no longer rejected as a different episode; the half-episode check now only matches real halves like `01.5` (#1472, thanks natedoggio).

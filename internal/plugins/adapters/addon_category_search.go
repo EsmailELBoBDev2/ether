@@ -70,15 +70,12 @@ func (b *addonBackend) categorySearch(ctx context.Context, mgr *plugins.Manager,
 		}
 		return nil, he
 	}
-	var answer streamAnswer
+	var answer stremio.StreamAnswer
 	if err := json.Unmarshal(resp.Body, &answer); err != nil {
 		b.s.noteFailure(rec.ID)
 		return nil, errors.New("the source plugin answered its search with invalid JSON")
 	}
-	if answer.incomplete() {
-		core.NoteSearchIncomplete(ctx)
-		core.NoteSourcePartial(ctx)
-	}
+	answer.NotePartial(ctx)
 	return b.convertCategory(ctx, rec, req, cats[0], answer.Streams), nil
 }
 

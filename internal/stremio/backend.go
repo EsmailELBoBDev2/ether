@@ -215,14 +215,7 @@ func (b *Backend) Search(ctx context.Context, req core.SearchRequest, reserve fu
 			}
 			return nil, err
 		}
-		var answer struct {
-			Streams []stream `json:"streams"`
-			// Incomplete is the add-on saying it answered with only part of
-			// what it holds. Only the literal true counts; anything else is
-			// ignored. It is not a failure: the rows are shown and the search
-			// is noted incomplete, so the answer is not kept as final.
-			Incomplete json.RawMessage `json:"incomplete"`
-		}
+		var answer StreamAnswer
 		if err := getJSON(ctx, b.client, b.base, "/stream/"+look.kind+"/"+url.PathEscape(look.id)+".json", maxStreams, &answer); err != nil {
 			var he *httpError
 			if errors.As(err, &he) && (he.status == http.StatusTooManyRequests || he.status == http.StatusServiceUnavailable && he.retry != "") {
@@ -249,22 +242,13 @@ func (b *Backend) Search(ctx context.Context, req core.SearchRequest, reserve fu
 			continue
 		}
 		succeeded++
-		if string(answer.Incomplete) == "true" {
+		if answer.NotePartial(ctx) {
 			incomplete = true
 		}
 		rels, skippedNoHash, skippedAmbiguous := convertWith(answer.Streams, req, look.packs, convertOptions{
 			lookupID: look.id, origin: b.origin(), instance: b.instance, season: look.season, entryEpisode: look.entryEpisode, specialEpisode: look.specialEpisode,
 			subtitleSealer: b.svc.sealer,
 		})
-		var movieLookup core.IDs
-		if look.kind == TypeMovie {
-			switch {
-			case strings.HasPrefix(look.id, "tt"):
-				movieLookup.IMDB = look.id
-			case strings.HasPrefix(look.id, "tmdb:"):
-				movieLookup.TMDB = req.IDs.TMDB
-			}
-		}
 		totalNoHash += skippedNoHash
 		totalAmbiguous += skippedAmbiguous
 		for _, rel := range rels {
@@ -272,7 +256,6 @@ func (b *Backend) Search(ctx context.Context, req core.SearchRequest, reserve fu
 				continue
 			}
 			seen[rel.GUID] = true
-			rel.StremioMovieLookup = movieLookup
 			merged = append(merged, rel)
 			if len(merged) >= maxResults {
 				break
@@ -432,6 +415,10 @@ func convertWith(streams []stream, req core.SearchRequest, packs bool, opts conv
 	out = make([]core.Release, 0, min(len(streams), maxResults))
 	seen := make(map[string]bool, len(streams))
 	seenSkipped := make(map[string]bool, len(streams))
+	var movieLookup core.IDs
+	if req.Type == core.TypeMovie {
+		movieLookup = streamLookupIDs(opts.lookupID)
+	}
 	var episodeIMDb string
 	if id, _, episodic := strings.Cut(opts.lookupID, ":"); req.Type == core.TypeEpisode && req.Episode > 0 && !packs && episodic && strings.HasPrefix(id, "tt") {
 		episodeIMDb = imdbID(id)
@@ -490,11 +477,14 @@ func convertWith(streams []stream, req core.SearchRequest, packs bool, opts conv
 			}
 		}
 		hash, idx, ambiguous := streamTorrent(s)
-		if idx >= 0 && s.FileIdx == nil {
+		if s.FileIdx != nil && *s.FileIdx < 0 || s.FileIdx == nil && idx >= 0 {
 			// The play link's route names the file: keep it in the GUID
 			// as the stream's own fileIdx would be.
 			copied := *s
-			copied.FileIdx = &idx
+			copied.FileIdx = nil
+			if idx >= 0 {
+				copied.FileIdx = &idx
+			}
 			s = &copied
 		}
 		streamURL, nzbURL := httpLink(s.URL), httpLink(s.NZBURL)
@@ -561,6 +551,7 @@ func convertWith(streams []stream, req core.SearchRequest, packs bool, opts conv
 			rel.TorrentName = torrent
 		}
 		name = rel.Name
+		rel.StremioMovieLookup = movieLookup
 		rel.StremioEpisodeIMDb = episodeIMDb
 		if rel.Name == "" {
 			rel.Name = req.Title
@@ -666,6 +657,26 @@ func streamSubtitles(subtitles []Subtitle, opts convertOptions) []core.AddonSubt
 		tracks = append(tracks, core.AddonSubtitle{Language: lang, Reference: ref, Forced: sub.Forced})
 	}
 	return tracks
+}
+
+// streamLookupIDs records the provider ID actually sent on a stream route.
+func streamLookupIDs(id string) core.IDs {
+	if strings.HasPrefix(id, "tt") {
+		return core.IDs{IMDB: imdbID(id)}
+	}
+	provider, value, _ := strings.Cut(id, ":")
+	n, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || n <= 0 {
+		return core.IDs{}
+	}
+	switch provider {
+	case "tmdb":
+		return core.IDs{TMDB: n}
+	case "tvdb":
+		return core.IDs{TVDB: n}
+	default:
+		return core.IDs{}
+	}
 }
 
 // imdbID normalises an IMDb id to "tt" + digits, or "".

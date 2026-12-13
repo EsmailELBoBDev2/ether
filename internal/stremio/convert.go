@@ -1,6 +1,11 @@
 package stremio
 
-import "github.com/braedonsaunders/ether/internal/core"
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
 
 // Stream is one stream object an add-on answers (backend.go's stream, the
 // one decoder of it). Installed add-ons and Ether source plugins
@@ -37,4 +42,20 @@ func Convert(streams []Stream, req core.SearchRequest, look Lookup, opts Convert
 		lookupID: look.ID, origin: opts.Origin, instance: opts.Instance, season: look.Season, entryEpisode: look.EntryEpisode, specialEpisode: look.SpecialEpisode, sources: &c.Source,
 	})
 	return c
+}
+
+// StreamAnswer is the response from an add-on's stream or search route.
+type StreamAnswer struct {
+	Streams    []Stream        `json:"streams"`
+	Incomplete json.RawMessage `json:"incomplete"`
+}
+
+// NotePartial records a decoded answer's own report that it has more results.
+func (a StreamAnswer) NotePartial(ctx context.Context) bool {
+	if string(a.Incomplete) != "true" {
+		return false
+	}
+	core.NoteSourcePartial(ctx)
+	core.NoteSearchIncomplete(ctx)
+	return true
 }

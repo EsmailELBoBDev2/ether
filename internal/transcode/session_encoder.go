@@ -110,13 +110,14 @@ func (s *Session) throttleLocked() {
 		return
 	}
 	limit := s.aheadLimit()
+	playhead := s.encoderPlayheadLocked()
 	r := s.cur
 	if r == nil || r.finished {
 		// A text subtitle request waiting past the window stretches it: a
 		// native HLS player buffers subtitles ahead of video and stalls
 		// playback when a subtitle fragment fails (subtitleDemandLocked).
 		want := s.subtitleDemandLocked(s.wantTrack)
-		if s.resumeAt >= 0 && s.endSeg < 0 && (s.resumeAt-s.lastReq <= limit/2 || want >= s.resumeAt) && !s.closed {
+		if s.resumeAt >= 0 && s.endSeg < 0 && (s.resumeAt-playhead <= limit/2 || want >= s.resumeAt) && !s.closed {
 			at := s.resumeAt
 			s.log.Debug("throttle: restarting ffmpeg", "segment", at)
 			if err := s.startRunForLocked(at, false, "throttle resume"); err != nil {
@@ -128,12 +129,12 @@ func (s *Session) throttleLocked() {
 	encoderSeg, hasEncoderSeg := s.encoderSegLocked(r)
 	ahead := 0
 	if hasEncoderSeg {
-		ahead = encoderSeg - s.lastReq
+		ahead = encoderSeg - playhead
 	}
 	backlogPause, backlogStop := s.dashBacklogLimits()
 	backlogOver := r.dashBacklogBytes >= backlogPause
 	backlogHard := r.dashBacklogBytes >= backlogStop
-	starved := r.hasMinDrained && r.minDrainedSeg < s.lastReq
+	starved := r.hasMinDrained && r.minDrainedSeg < playhead
 	// The subtitle demand only stretches the lead window: the chunk backlog
 	// limits still pause and stop the run as before.
 	want := s.subtitleDemandLocked(r.track)
@@ -166,7 +167,7 @@ func (s *Session) throttleLocked() {
 					r.hasPausedLead = true
 				}
 				r.pausedBacklogBytes = r.dashBacklogBytes
-				s.log.Debug("throttle: paused ffmpeg", "ahead", ahead, "playhead", s.lastReq, "backlogBytes", r.dashBacklogBytes)
+				s.log.Debug("throttle: paused ffmpeg", "ahead", ahead, "playhead", playhead, "backlogBytes", r.dashBacklogBytes)
 				return
 			}
 			if !errors.Is(err, ErrPauseUnsupported) {
@@ -174,7 +175,7 @@ func (s *Session) throttleLocked() {
 			}
 			s.noPause = true
 		}
-		if r.produced > 0 && r.maxDone-s.lastReq > limit {
+		if r.produced > 0 && r.maxDone-playhead > limit {
 			resume := r.maxDone + 1
 			s.stopRunForLocked("pause unsupported")
 			s.resumeAt = resume
@@ -263,7 +264,7 @@ func (s *Session) leadLimitLocked(track int) int {
 // stopForLeadLocked stops a run that got ahead of the playhead and resumes
 // inside the throttle window, not at the encoder head.
 func (s *Session) stopForLeadLocked(r *run, ahead int) {
-	resume := s.lastReq + s.aheadLimit()
+	resume := s.encoderPlayheadLocked() + s.aheadLimit()
 	if r != nil && r.next() < resume {
 		resume = r.next()
 	}
@@ -280,7 +281,7 @@ func (s *Session) leadOverLocked(r *run) bool {
 	if s.archiveInput || s.m == nil || s.m.opts.maxAhead <= 0 || s.segDur <= 0 || r == nil || r.produced == 0 {
 		return false
 	}
-	return r.maxDone-s.lastReq > s.leadLimitLocked(r.track)
+	return r.maxDone-s.encoderPlayheadLocked() > s.leadLimitLocked(r.track)
 }
 
 // aheadLimit is how many segments ffmpeg may run ahead of the player.
@@ -311,8 +312,7 @@ func (s *Session) aheadLimit() int {
 
 // pruneLocked deletes finished segments well behind the playhead (and, when
 // throttling bounds the encoder, stale ones far ahead of it) to bound disk
-// use. The playhead is the client's oldest outstanding fetch inside the
-// restart window, advanced as those segments are delivered. A prefetch of
+// use. The playhead advances as segments are delivered. A prefetch of
 // the encoder's newest segment does not move it, so the segment the client
 // is still waiting on is not evicted to make room for the encoder head.
 func (s *Session) pruneLocked() {
@@ -339,7 +339,8 @@ func (s *Session) pruneLocked() {
 	leadTrack, leadFrom, leadTo := -1, 0, -1
 	if r := s.cur; r != nil && !r.stopped && r.produced > 0 && farAhead >= 0 {
 		ceiling := max(2*farAhead, s.subtitleLeadLimit())
-		leadTrack, leadFrom, leadTo = r.track, max(r.startSeg, s.lastReq), min(r.maxDone, s.lastReq+ceiling)
+		playhead := s.encoderPlayheadLocked()
+		leadTrack, leadFrom, leadTo = r.track, max(r.startSeg, min(s.lastReq, playhead)), min(r.maxDone, max(s.lastReq, playhead)+ceiling)
 		if leadTrack < 0 || leadTrack >= len(s.done) {
 			leadTrack = 0
 		}
@@ -350,6 +351,9 @@ func (s *Session) pruneLocked() {
 			s.listedLocked(t) // keep pruned segments in the EVENT playlist
 		}
 		for n := range done {
+			if s.inflightTracks[n][t] > 0 {
+				continue
+			}
 			if t == 0 && n < replayOpeningCount && s.replayKey != ([32]byte{}) {
 				continue
 			}

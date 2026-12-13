@@ -286,7 +286,10 @@ type sessionDelivery struct {
 	done                []map[int]bool      // finished segments per track
 	inflight            map[int]int         // segment -> in-flight GETs
 	inflightTracks      map[int]map[int]int // segment -> track -> in-flight GETs
-	lastReq             int                 // playhead: oldest fetch still inside the restart window
+	lastReq             int                 // confirmed playback position used by pruning
+	playheadSeq         uint64
+	fetchHead           int
+	hasFetchHead        bool
 	recoverySeekAt      time.Time
 	mkvDelivery         map[int]mkvDelivery // last response per track, including retries of a seek
 	// Published Matroska data segment path -> the video stream that
@@ -347,6 +350,8 @@ type sessionAdaptation struct {
 type mkvDelivery struct {
 	segment int
 	seek    bool
+	seq     uint64
+	reset   bool
 }
 
 // run is one ffmpeg process producing segments from startSeg on.

@@ -34,7 +34,8 @@ func TestSegmentDeliveryHoldsEncoderRetirementUntilFileCloses(t *testing.T) {
 		}
 	}}
 	files := []segmentComponent{{index: 71, path: path}}
-	if _, err := s.serveFiles(w, r, files, 0, 71, 0); err != nil || rec.Code != http.StatusPartialContent || rec.Body.String() != "segment" {
+	s.mu.Lock()
+	if !s.serveFilesLocked(w, r, files, 0, 71) || rec.Code != http.StatusPartialContent || rec.Body.String() != "segment" {
 		t.Fatalf("segment delivery: %d %q", rec.Code, rec.Body.String())
 	}
 	if lifetime.work != 0 {
@@ -42,7 +43,8 @@ func TestSegmentDeliveryHoldsEncoderRetirementUntilFileCloses(t *testing.T) {
 	}
 	lifetime.sealed = true
 	late := httptest.NewRecorder()
-	if _, err := s.serveFiles(late, r, files, 0, 71, 0); err != nil || late.Code != http.StatusGone {
+	s.mu.Lock()
+	if !s.serveFilesLocked(late, r, files, 0, 71) || late.Code != http.StatusGone {
 		t.Fatalf("sealed output still accepted a file read: %d", late.Code)
 	}
 }

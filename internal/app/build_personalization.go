@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/auth"
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -39,8 +40,13 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		Logger:             log.With("component", "state"),
 		Availability:       a.dbAvail,
 		PendingSQLite:      store.DialectOf(a.db) == store.SQLite,
+		RequireViewer:      true,
 		Ancestry:           a.watchAncestry,
 		ResumeAfterSeconds: cfg.Server.ResumeAfterSeconds,
+	})
+	a.users.AddViewerParticipant(auth.ViewerParticipant{
+		Fence:     a.state.FenceViewerWrites,
+		Committed: func(context.Context, auth.ViewerChange) { a.state.InvalidateViewerState() },
 	})
 	timeline.SetResumeAfter(cfg.Server.ResumeAfterSeconds)
 	a.state.SetJournalGate(func(context.Context, *sql.Tx, int64) (int64, bool, error) { return 0, false, nil })
@@ -301,6 +307,9 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 	if a.personalize, err = personalize.New(personalizeOptions); err != nil {
 		return fmt.Errorf("personalization: %w", err)
 	}
+	a.users.AddViewerParticipant(auth.ViewerParticipant{Committed: func(ctx context.Context, change auth.ViewerChange) {
+		a.personalize.InvalidateViewerPages(ctx, change.FromID, change.IntoID)
+	}})
 	if a.collections != nil {
 		a.collections.SetCollectionPageCleanup(a.personalize.WithCollectionPageCleanup)
 	}

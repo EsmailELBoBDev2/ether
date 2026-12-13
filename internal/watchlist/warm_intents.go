@@ -16,7 +16,7 @@ func init() {
 	// queued, so Prewarm skipped them. Queue the newest once; the consumer reads
 	// intents only while Prewarm is on.
 	store.Register("watchlist", 9, `INSERT INTO watchlist_warm_intents(user_id,item_key,added) SELECT user_id,item_key,MAX(added) FROM watchlist_items WHERE 1=1 GROUP BY user_id,item_key ORDER BY MAX(added) DESC LIMIT 100 ON CONFLICT(user_id,item_key) DO NOTHING;`)
-	store.Register("watchlist", 11, `ALTER TABLE watchlist_warm_intents ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+	store.Register("watchlist", 12, `ALTER TABLE watchlist_warm_intents ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE watchlist_warm_intents ADD COLUMN next_attempt INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX watchlist_warm_intents_due ON watchlist_warm_intents(next_attempt,added DESC,user_id,item_key);`)
 }

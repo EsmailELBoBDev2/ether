@@ -6,12 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"math"
 	"net/http"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
 
@@ -86,16 +86,22 @@ func (i *instance) registerRoutes() error {
 		handler      http.HandlerFunc
 	}{
 		{http.MethodGet, "/description.xml", i.description},
-		{http.MethodGet, "/ContentDirectory/description.xml", i.contentDescription},
-		{http.MethodGet, "/ConnectionManager/description.xml", i.connectionDescription},
-		{http.MethodPost, "/ContentDirectory/control", i.contentControl},
-		{http.MethodPost, "/ConnectionManager/control", i.connectionControl},
 		{http.MethodGet, "/sessions/lazy/{tail...}", i.serveLAN},
 		{http.MethodHead, "/sessions/lazy/{tail...}", i.serveLAN},
 		{http.MethodGet, "/images/{id}", i.serveImage},
 		{http.MethodHead, "/images/{id}", i.serveImage},
 	} {
 		if err := i.router.Handle(item.method, item.path, item.handler); err != nil {
+			return err
+		}
+	}
+	for _, svc := range services {
+		if err := i.router.Handle(http.MethodGet, svc.path()+"/description.xml", func(w http.ResponseWriter, _ *http.Request) {
+			writeService(w, svc.description())
+		}); err != nil {
+			return err
+		}
+		if err := i.router.Handle(http.MethodPost, svc.path()+"/control", func(w http.ResponseWriter, r *http.Request) { svc.control(i, w, r) }); err != nil {
 			return err
 		}
 	}

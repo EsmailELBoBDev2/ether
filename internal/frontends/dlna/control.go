@@ -36,13 +36,12 @@ func escape(value string) string {
 	return b.String()
 }
 func (i *instance) description(w http.ResponseWriter, _ *http.Request) {
-	writeXML(w, `<root xmlns="urn:schemas-upnp-org:device-1-0"><specVersion><major>1</major><minor>0</minor></specVersion><device><deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType><friendlyName>`+escape(i.serverName())+`</friendlyName><manufacturer>Ether</manufacturer><modelName>Ether</modelName><UDN>uuid:`+i.uuid()+`</UDN><serviceList><service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType><serviceId>urn:upnp-org:serviceId:ContentDirectory</serviceId><SCPDURL>/dlna/ContentDirectory/description.xml</SCPDURL><controlURL>/dlna/ContentDirectory/control</controlURL><eventSubURL>/dlna/ContentDirectory/events</eventSubURL></service><service><serviceType>urn:schemas-upnp-org:service:ConnectionManager:1</serviceType><serviceId>urn:upnp-org:serviceId:ConnectionManager</serviceId><SCPDURL>/dlna/ConnectionManager/description.xml</SCPDURL><controlURL>/dlna/ConnectionManager/control</controlURL><eventSubURL>/dlna/ConnectionManager/events</eventSubURL></service></serviceList></device></root>`)
-}
-func (i *instance) contentDescription(w http.ResponseWriter, _ *http.Request) {
-	writeService(w, contentService())
-}
-func (i *instance) connectionDescription(w http.ResponseWriter, _ *http.Request) {
-	writeService(w, connectionService())
+	var descriptions strings.Builder
+	for _, svc := range services {
+		base := "/dlna" + svc.path()
+		descriptions.WriteString("<service><serviceType>" + svc.serviceType() + "</serviceType><serviceId>urn:upnp-org:serviceId:" + svc.name + "</serviceId><SCPDURL>" + base + "/description.xml</SCPDURL><controlURL>" + base + "/control</controlURL><eventSubURL></eventSubURL></service>")
+	}
+	writeXML(w, `<root xmlns="urn:schemas-upnp-org:device-1-0"><specVersion><major>1</major><minor>0</minor></specVersion><device><deviceType>`+mediaServerType+`</deviceType><friendlyName>`+escape(i.serverName())+`</friendlyName><manufacturer>Ether</manufacturer><modelName>Ether</modelName><UDN>uuid:`+i.uuid()+`</UDN><serviceList>`+descriptions.String()+`</serviceList></device></root>`)
 }
 
 func action(r *http.Request) string {
@@ -62,10 +61,17 @@ func soapError(w http.ResponseWriter, code int) {
 	description := map[int]string{401: "Invalid Action", 402: "Invalid Args", 501: "Action Failed", 701: "No Such Object", 709: "Unsupported or Invalid Sort Criteria"}[code]
 	_, _ = fmt.Fprintf(w, `<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>%d</errorCode><errorDescription>%s</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>`, code, description)
 }
+
+// The lazy URL chooses its file only when opened. The content-format
+// wildcard describes that URL without overriding the file's HTTP MIME type.
+const lazyFileProtocol = "http-get:*:*:*"
+
+var sourceProtocols = [...]string{"http-get:*:video/x-matroska:*", "http-get:*:video/mp4:*", lazyFileProtocol}
+
 func (i *instance) connectionControl(w http.ResponseWriter, r *http.Request) {
 	switch action(r) {
 	case "GetProtocolInfo":
-		soap(w, "ConnectionManager", "GetProtocolInfo", `<Source>http-get:*:video/x-matroska:*,http-get:*:video/mp4:*</Source><Sink></Sink>`)
+		soap(w, "ConnectionManager", "GetProtocolInfo", `<Source>`+strings.Join(sourceProtocols[:], ",")+`</Source><Sink></Sink>`)
 	case "GetCurrentConnectionIDs":
 		soap(w, "ConnectionManager", "GetCurrentConnectionIDs", `<ConnectionIDs>0</ConnectionIDs>`)
 	case "GetCurrentConnectionInfo":
@@ -237,7 +243,7 @@ func (i *instance) addResources(r *http.Request, viewer *frontend.Viewer, device
 		itemURL := *u
 		itemURL.Path = strings.TrimRight(u.Path, "/") + path
 		itemURL.RawPath = ""
-		objects[n].Resource = &didlResource{ProtocolInfo: "http-get:*:application/octet-stream:*", URL: itemURL.String()}
+		objects[n].Resource = &didlResource{ProtocolInfo: lazyFileProtocol, URL: itemURL.String()}
 	}
 }
 

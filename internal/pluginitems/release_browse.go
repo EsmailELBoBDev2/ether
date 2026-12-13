@@ -117,7 +117,7 @@ func (s *Service) skipReleased(ctx context.Context, plan browseQueryPlan, cursor
 
 func init() {
 	store.Register("pluginitems", 52, `
-CREATE INDEX plugin_items_released_ascending ON plugin_items(library_id,released ASC,item_ref ASC);
-CREATE INDEX plugin_collection_rating_released_desc ON plugin_collection_items(collection_id,library_id,rating_level,released DESC,item_ref ASC) WHERE live=1;
-CREATE INDEX plugin_collection_score_released_desc ON plugin_collection_items(collection_id,library_id,score_band,released DESC,item_ref ASC) WHERE live=1;`)
+CREATE INDEX IF NOT EXISTS plugin_items_released_ascending ON plugin_items(library_id,released ASC,item_ref ASC);
+CREATE INDEX IF NOT EXISTS plugin_collection_rating_released_desc ON plugin_collection_items(collection_id,library_id,rating_level,released DESC,item_ref ASC) WHERE live=1;
+CREATE INDEX IF NOT EXISTS plugin_collection_score_released_desc ON plugin_collection_items(collection_id,library_id,score_band,released DESC,item_ref ASC) WHERE live=1;`)
 }

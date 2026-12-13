@@ -75,8 +75,8 @@ func TestSectionHubsMatchPlannedDrawableRows(t *testing.T) {
 	for _, count := range []int{12, 20} {
 		path := fmt.Sprintf("/hubs/sections/1?count=%d&excludeContinueWatching=1", count)
 		rec := f.get(t, path, "Accept", "application/json", "X-Plex-Product", "Plex Web", "X-Plex-Platform", "Chrome")
-		if got, expected := hubIDs(t, rec.Body.Bytes()), want[:min(count, len(want))]; rec.Code != 200 || !slices.Equal(got, expected) {
-			t.Fatalf("count=%d: status %d, section hubs %v, want %v", count, rec.Code, got, expected)
+		if got := hubIDs(t, rec.Body.Bytes()); rec.Code != 200 || !slices.Equal(got, want) {
+			t.Fatalf("count=%d: status %d, section hubs %v, want %v", count, rec.Code, got, want)
 		}
 	}
 }

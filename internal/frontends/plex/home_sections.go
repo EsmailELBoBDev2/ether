@@ -151,10 +151,10 @@ func (s *Server) sectionHubs(w http.ResponseWriter, r *http.Request, promotedOnl
 	if !ok {
 		return
 	}
-	selection := selectHomeHubs(r.URL.Query())
+	selection := homeHubSelection{onlyTransient: r.URL.Query().Get("onlyTransient") == "1"}
 	finalize := func(r *http.Request, mc *model.MediaContainer) {
 		finalizeHomeHubs(FromContext(r.Context()), mc, countParam(r, 12), func(row model.Hub) bool {
-			return selection.keep(row.HubIdentifier, rowHubID(row.HubIdentifier), libraryHubID(row.HubIdentifier, sec))
+			return selection.keep(row.HubIdentifier)
 		})
 	}
 	if sec.ID == catchUpSectionID {

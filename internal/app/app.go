@@ -1047,6 +1047,15 @@ func (a *App) Run(ctx context.Context) error {
 	front.setRemote(a.cfg.AllowRemoteConsole)
 	front.reconcileConsole(cfg.Server)
 	a.frontends.setConsoleAddr(front.consoleAddr(), front.consoleOnMain.Load())
+	// Publish both actual listeners, including automatic port and console fallback.
+	// The desktop user may not be able to read the service's private config.
+	publishEndpoints := func() {
+		if err := service.PublishLocalEndpoints(a.opts.DataDir, service.LocalEndpoints{
+			MainURL: listenerBaseURL(addr), ConsoleURL: listenerBaseURL(front.activeConsoleAddr()),
+		}); err != nil {
+			a.log.Warn("publish local tray endpoints", "err", err)
+		}
+	}
 	var consoleLiveStopped atomic.Bool
 	defer consoleLiveStopped.Store(true)
 	a.cfg.Subscribe(func(c config.Config) {
@@ -1055,19 +1064,9 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		front.reconcileConsole(c.Server)
 		a.frontends.setConsoleAddr(front.consoleAddr(), front.consoleOnMain.Load())
-		if activeAddr := front.activeConsoleAddr(); activeAddr != nil {
-			_ = service.PublishLocalURL(a.opts.DataDir, strings.TrimSuffix(probeURL(activeAddr), "/identity"))
-		}
+		publishEndpoints()
 	})
-	// Publish the actual listener, including automatic port fallback, without
-	// exposing the service's protected configuration to the desktop user.
-	publishAddr := front.activeConsoleAddr()
-	if publishAddr == nil {
-		publishAddr = addr
-	}
-	if err := service.PublishLocalURL(a.opts.DataDir, strings.TrimSuffix(probeURL(publishAddr), "/identity")); err != nil {
-		a.log.Warn("publish local tray endpoint", "err", err)
-	}
+	publishEndpoints()
 	// A restore applied at this start counts from here: the server is
 	// about to serve on it. If it cannot be recorded, nothing is served
 	// and Serve puts the original data back.

@@ -3,7 +3,10 @@ package pluginitems
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -87,37 +90,129 @@ func (s *Service) Search(ctx context.Context, q SearchQuery) (BrowsePage, error)
 	return s.searchSQLite(ctx, q, tokens, limit)
 }
 
-// searchItemWindow gives title-only matches first claim on the bounded
-// candidate window. Both passes use the same indexed predicate and policies.
-func (s *Service) searchItemWindow(ctx context.Context, query string, args []any, matchArg int, titleMatch string, limit int) ([]core.KindItem, error) {
-	if titleMatch == "" {
-		return s.queryItems(ctx, query, args, true)
+// searchOrder keeps both FTS backends on the same explicit sort and paging
+// rules. Empty and server sorts retain each backend's relevance ordering.
+type searchOrder struct {
+	column     string
+	desc       bool
+	sql        string
+	args       []any
+	prefix     string
+	prefixArgs []any
+}
+
+func (s *Service) resolveSearchOrder(ctx context.Context, q SearchQuery, viewerID int64) (searchOrder, error) {
+	name := strings.ToLower(strings.TrimSpace(q.Sort))
+	if (name == "" || name == "server" || name == "relevance") && !q.Desc {
+		return searchOrder{column: "relevance"}, nil
 	}
-	preferredArgs := slices.Clone(args)
-	preferredArgs[matchArg] = titleMatch
-	items, err := s.queryItems(ctx, query, preferredArgs, false)
-	if err != nil {
-		return nil, err
+	col, kind, desc, _ := parseBrowseSort(BrowseQuery{Sort: q.Sort, Desc: q.Desc})
+	order := searchOrder{column: col, desc: desc}
+	dir := "ASC"
+	if desc {
+		dir = "DESC"
 	}
-	if len(items) <= limit {
-		fallback, err := s.queryItems(ctx, query, args, false)
+	switch kind {
+	case "field":
+		field, err := s.resolveIndexedBrowseSort(ctx, q.LibraryID, col)
 		if err != nil {
-			return nil, err
+			return searchOrder{}, err
 		}
-		seen := make(map[core.ItemRef]bool, len(items))
-		for _, item := range items {
-			seen[item.Ref] = true
+		order.sql = "(SELECT sf." + field.column + " FROM plugin_item_fields sf" +
+			" WHERE sf.item_ref=i.item_ref AND sf.field=? AND sf.v_text='' LIMIT 1) " + dir +
+			" NULLS LAST, i.item_ref " + dir
+		order.args = []any{field.key}
+	case "last_viewed":
+		order.sql = browseOrderBy("sort_title", false)
+		if viewerID > 0 {
+			order.prefix = rolledBrowseHistoryCTE("")
+			order.prefixArgs = []any{viewerID, int64(q.LibraryID)}
+			order.sql = "(SELECT last_viewed_at FROM rolled WHERE item_ref=i.item_ref) " + dir + " NULLS LAST, " + order.sql
 		}
-		for _, item := range fallback {
-			if len(items) > limit {
-				break
+	default:
+		order.sql = browseOrderBy(col, desc)
+	}
+	return order, nil
+}
+
+func (s *Service) pageSearch(ctx context.Context, q SearchQuery, limit int, order searchOrder,
+	from, where string, args []any, matchArg int, titleMatch, otherMatch string,
+	relevanceSQL string, relevanceArgs []any) (BrowsePage, error) {
+	offset := max(0, q.Offset)
+	if strings.TrimSpace(q.Cursor) != "" {
+		cursor, err := decodeBrowseCursor(q.Cursor)
+		if err != nil || cursor.Sort != "search:"+order.column || cursor.Desc != order.desc ||
+			cursor.ItemRef != q.Query || cursor.StrVal != strconv.FormatInt(int64(q.LibraryID), 10) ||
+			cursor.IntVal <= 0 || cursor.IntVal > int64(math.MaxInt-offset-limit) {
+			return BrowsePage{}, errors.New("Invalid page cursor")
+		}
+		offset += int(cursor.IntVal)
+	}
+	orderSQL, orderArgs := order.sql, order.args
+	if orderSQL == "" {
+		orderSQL, orderArgs = relevanceSQL, relevanceArgs
+	}
+	countSQL := "SELECT COUNT(*) FROM " + from + " WHERE " + where
+	pageSQL := order.prefix + "SELECT " + prefixedItemCols("i.") + " FROM " + from +
+		" WHERE " + where + " ORDER BY " + orderSQL + " LIMIT ? OFFSET ?"
+	read := func(match string, n, skip int) ([]core.KindItem, error) {
+		pageArgs := append(slices.Clone(order.prefixArgs), args...)
+		if match != "" {
+			pageArgs[len(order.prefixArgs)+matchArg] = match
+		}
+		pageArgs = append(pageArgs, orderArgs...)
+		return s.queryItems(ctx, pageSQL, append(pageArgs, n, skip), false)
+	}
+
+	var items []core.KindItem
+	var err error
+	if order.sql == "" && titleMatch != "" {
+		// Keep the original title-only relevance pass ahead of other hits.
+		// The fallback match excludes it at the index, so offsets count
+		// each matching item once even when a page crosses that boundary.
+		items, err = read(titleMatch, limit+1, offset)
+		if err != nil {
+			return BrowsePage{}, err
+		}
+		if len(items) <= limit {
+			otherOffset := 0
+			if offset > 0 && len(items) == 0 {
+				titleArgs := slices.Clone(args)
+				titleArgs[matchArg] = titleMatch
+				var titleCount int
+				if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT 1 FROM "+from+" WHERE "+where+" LIMIT ?) hits",
+					append(titleArgs, offset)...).Scan(&titleCount); err != nil {
+					return BrowsePage{}, err
+				}
+				otherOffset = offset - titleCount
 			}
-			if !seen[item.Ref] {
-				items = append(items, item)
+			tail, err := read(otherMatch, limit+1-len(items), otherOffset)
+			if err != nil {
+				return BrowsePage{}, err
 			}
+			items = append(items, tail...)
+		}
+	} else {
+		items, err = read("", limit+1, offset)
+		if err != nil {
+			return BrowsePage{}, err
 		}
 	}
-	return items, s.hydrateArtSlice(ctx, items)
+
+	hasMore := len(items) > limit
+	page := BrowsePage{Items: items}
+	if hasMore {
+		page.Items = items[:limit]
+		if offset <= math.MaxInt-limit {
+			page.NextCursor = encodeBrowseCursor(browseCursor{Sort: "search:" + order.column, Desc: order.desc,
+				ItemRef: q.Query, StrVal: strconv.FormatInt(int64(q.LibraryID), 10), IntVal: int64(offset + limit)})
+		}
+	}
+	if err := s.hydrateArtSlice(ctx, page.Items); err != nil {
+		return BrowsePage{}, err
+	}
+	page.Total, page.TotalExact, err = s.resolveSearchTotal(ctx, q, countSQL, where, args, hasMore, len(page.Items), offset)
+	return page, err
 }
 
 // searchTokenPrefix reports whether token i of n is matched as a prefix.
@@ -187,12 +282,13 @@ func (s *Service) resolveSearchTotal(
 	args []any,
 	hasMore bool,
 	itemCount int,
+	offset int,
 ) (int, bool, error) {
 	if q.NoTotal && !q.CheapTotal {
 		return itemCount, false, nil
 	}
-	if !hasMore {
-		return itemCount, true, nil
+	if !hasMore && (offset == 0 || itemCount > 0) {
+		return offset + itemCount, true, nil
 	}
 
 	cacheable := !strings.Contains(whereKey, "state_watch")

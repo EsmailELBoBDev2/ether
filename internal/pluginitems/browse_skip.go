@@ -57,8 +57,7 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 		if err != nil {
 			return "", 0, false, nil // Browse returns the error
 		}
-		if kind == "field" && (parsed.Sort != col || parsed.Desc != desc ||
-			parsed.Phase < 0 || parsed.Phase > 1 || (parsed.StartPhase && parsed.Phase != 1)) {
+		if !parsed.matchesSort(col, desc, kind == "field") {
 			return "", 0, false, nil
 		}
 	}

@@ -39,6 +39,9 @@ func (s *Service) browseLastViewed(
 		if err != nil {
 			return BrowsePage{}, err
 		}
+		if !cur.matchesSort("last_viewed_at", desc, true) {
+			return BrowsePage{}, fmt.Errorf("Invalid page cursor")
+		}
 	}
 
 	watchArgs := []any{viewerID, int64(q.LibraryID)}

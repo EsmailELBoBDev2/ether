@@ -46,6 +46,9 @@ type consoleStreamRuntime struct {
 	lastDash        time.Time
 	dashTimer       *time.Timer
 	dashClosed      bool
+	dashRunning     bool
+	dashPending     bool
+	dashRelay       bool
 	dashWork        sync.WaitGroup
 	lastSessionsSig string
 	sessionsPrimed  bool
@@ -136,44 +139,56 @@ func (r *consoleStreamRuntime) Publish(ctx context.Context, typ string, data any
 	return bus.Publish(fwd, consoleStreamTopic, clusterbus.Tag(origin, wire))
 }
 
-// PublishDashboard rebuilds the dashboard payload and pushes it as a
-// dashboard event, at most once per second: bursts coalesce into one
-// trailing push so a flurry of changes costs one rebuild.
+// PublishDashboard schedules a local snapshot and a peer invalidation.
 func (r *consoleStreamRuntime) PublishDashboard(ctx context.Context) {
-	r.mu.Lock()
-	if r.dashClosed || r.dashboard == nil {
-		r.mu.Unlock()
-		return
-	}
-	if wait := time.Second - time.Since(r.lastDash); wait > 0 {
-		if r.dashTimer == nil {
-			r.dashTimer = time.AfterFunc(wait, r.publishTrailingDashboard)
-		}
-		r.mu.Unlock()
-		return
-	}
-	r.lastDash = time.Now()
-	build := r.dashboard
-	r.dashWork.Add(1)
-	r.mu.Unlock()
-	defer r.dashWork.Done()
-	_ = r.Publish(ctx, admin.StreamDashboard, build(ctx))
+	r.queueDashboard(ctx, true)
 }
 
-func (r *consoleStreamRuntime) publishTrailingDashboard() {
+func (r *consoleStreamRuntime) queueDashboard(ctx context.Context, relay bool) {
 	r.mu.Lock()
-	r.dashTimer = nil
-	if r.dashClosed || r.dashboard == nil {
-		r.mu.Unlock()
-		return
+	if !r.dashClosed && r.dashboard != nil {
+		r.dashPending = true
+		r.dashRelay = r.dashRelay || relay
 	}
-	build := r.dashboard
-	r.lastDash = time.Now()
-	r.dashWork.Add(1)
-	r.mu.Unlock()
-	defer r.dashWork.Done()
-	ctx := context.Background()
-	_ = r.Publish(ctx, admin.StreamDashboard, build(ctx))
+	r.runDashboardLocked(ctx)
+}
+
+// runDashboardLocked consumes the lock. Local and peer changes share one
+// builder and one trailing timer, so publications follow build start order.
+func (r *consoleStreamRuntime) runDashboardLocked(ctx context.Context) {
+	for {
+		if r.dashClosed || !r.dashPending || r.dashRunning || r.dashTimer != nil {
+			r.mu.Unlock()
+			return
+		}
+		if wait := time.Second - time.Since(r.lastDash); wait > 0 {
+			r.dashTimer = time.AfterFunc(wait, func() {
+				r.mu.Lock()
+				r.dashTimer = nil
+				r.runDashboardLocked(context.Background())
+			})
+			r.mu.Unlock()
+			return
+		}
+		build, relay := r.dashboard, r.dashRelay
+		r.dashPending, r.dashRelay = false, false
+		r.dashRunning = true
+		r.lastDash = time.Now()
+		r.dashWork.Add(1)
+		r.mu.Unlock()
+
+		data := build(ctx)
+		if relay {
+			_ = r.Publish(ctx, admin.StreamDashboard, data)
+		} else if raw, err := json.Marshal(data); err == nil {
+			_, _ = r.hub.Publish(admin.StreamDashboard, raw)
+		}
+
+		r.mu.Lock()
+		r.dashRunning = false
+		r.dashWork.Done()
+		ctx = context.Background()
+	}
 }
 
 // closeDashboard prevents new snapshots and waits for builders that already
@@ -217,21 +232,7 @@ func (r *consoleStreamRuntime) onClusterEvent(payload []byte) {
 		return
 	}
 	if wire.Type == admin.StreamDashboard {
-		// Rebuild locally even if a peer still sends the old full payload.
-		r.mu.Lock()
-		build := r.dashboard
-		if r.dashClosed || build == nil {
-			r.mu.Unlock()
-			return
-		}
-		r.dashWork.Add(1)
-		r.mu.Unlock()
-		defer r.dashWork.Done()
-		raw, err := json.Marshal(build(context.Background()))
-		if err != nil {
-			return
-		}
-		_, _ = r.hub.Publish(wire.Type, raw)
+		r.queueDashboard(context.Background(), false)
 		return
 	}
 	_, _ = r.hub.Publish(wire.Type, wire.Data)

@@ -1229,6 +1229,8 @@ export interface IndexerStatus {
 
 /** GET /dashboard: one JSON blob per wired status provider. */
 export interface DashboardData {
+  dashboardGeneration?: string;
+  dashboardRevision?: number;
   configWarnings?: FieldError[] | null;
   sections: Record<string, unknown>;
   names: string[];

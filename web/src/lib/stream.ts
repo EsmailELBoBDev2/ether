@@ -12,6 +12,7 @@ import { API_BASE, getToken, onTokenChange, SESSION_HEADER } from "./api";
 
 type StreamEventType =
   | "dashboard"
+  | "stream.reset"
   | "extend.changed"
   | "plugins.changed"
   | "plugins.log"
@@ -116,6 +117,7 @@ let visHooked = false;
 // Clear any 401/403 lockup and reconnect when the owner signs in (including
 // finishing /setup on the same page without a reload) or signs out.
 onTokenChange((token) => {
+  lastEventId = null;
   fatalAuth = false;
   failures = 0;
   epoch += 1;

@@ -229,6 +229,7 @@ function useFlowsList(active: boolean, poll = active) {
   const state = useAsync(async () => (active ? flowsApi.listFlows() : undefined), [active]);
   useStreamEvent("flows.changed", () => void state.reload());
   useStreamEvent("flows.run", () => void state.reload());
+  useStreamEvent("stream.reset", () => void state.reload());
   useInterval(() => void state.reload(), active && poll ? 30_000 : null);
   return state;
 }
@@ -904,6 +905,7 @@ function RunsTab() {
     [status, flowId],
   );
   useStreamEvent("flows.run", () => void runsState.reload());
+  useStreamEvent("stream.reset", () => void runsState.reload());
   useInterval(() => void runsState.reload(), 15_000);
 
   const runs = runsState.data?.runs ?? [];
@@ -1017,6 +1019,7 @@ function RunDetailDrawer({
     return { ...d, flow };
   }, [runId]);
   useStreamEvent("flows.run", () => void detail.reload());
+  useStreamEvent("stream.reset", () => void detail.reload());
   const run: Run | undefined = detail.data?.run;
   const canCancel =
     run && (run.status === "running" || run.status === "waiting" || run.status === "pending");

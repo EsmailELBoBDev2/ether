@@ -161,6 +161,25 @@ var (
 	assDrawRe = regexp.MustCompile(`\\p(\d+)`)
 )
 
+var assLineBreaks = strings.NewReplacer(`\N`, "\n", `\n`, "\n", `\h`, " ")
+
+var assBasicStyles = strings.NewReplacer(
+	`{\i1}`, "<i>", `{\i0}`, "</i>",
+	`{\b1}`, "<b>", `{\b0}`, "</b>",
+	`{\u1}`, "<u>", `{\u0}`, "</u>",
+)
+
+// ASSDialogueText converts an ASS event's text field to cue text. When
+// keepStyles is set, basic bold, italic and underline overrides become markup.
+func ASSDialogueText(body string, keepStyles bool) string {
+	body = stripASSDrawings(body)
+	if keepStyles {
+		body = assBasicStyles.Replace(body)
+	}
+	body = tagRe.ReplaceAllString(body, "")
+	return CleanCueText(assLineBreaks.Replace(body))
+}
+
 // stripASSDrawings removes the text an ASS line draws in drawing mode
 // (typeset sign backgrounds, masks): from an override block with \p1 or
 // higher up to one with \p0, the text is vector path commands such as

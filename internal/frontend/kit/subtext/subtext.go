@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Cue is one subtitle cue.
@@ -203,13 +204,32 @@ func formatTS(d time.Duration, sep byte) string {
 	return fmt.Sprintf("%02d:%02d:%02d%c%03d", h, m, s, sep, ms)
 }
 
+// framedCueText removes blank lines, which end a cue in both SRT and WebVTT.
+func framedCueText(s string) string {
+	if !strings.ContainsAny(s, "\r\n") {
+		return s
+	}
+	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+	var body strings.Builder
+	for line := range strings.SplitSeq(s, "\n") {
+		if strings.TrimFunc(line, func(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' }) == "" {
+			continue
+		}
+		if body.Len() > 0 {
+			body.WriteByte('\n')
+		}
+		body.WriteString(line)
+	}
+	return body.String()
+}
+
 // RenderSRT renders cues as SubRip. Cue text is cleaned here as well as
 // at parse time, so cues built by other paths (extracted embedded
 // tracks, cached cue windows) cannot leak WebVTT spans into SRT either.
 func RenderSRT(cues []Cue) string {
 	var sb strings.Builder
 	for i, c := range cues {
-		fmt.Fprintf(&sb, "%d\n%s --> %s\n%s\n\n", i+1, formatTS(c.Start, ','), formatTS(c.End, ','), CleanCueText(c.Text))
+		fmt.Fprintf(&sb, "%d\n%s --> %s\n%s\n\n", i+1, formatTS(c.Start, ','), formatTS(c.End, ','), framedCueText(CleanCueText(c.Text)))
 	}
 	return sb.String()
 }
@@ -270,7 +290,7 @@ func RenderVTTBounded(cues []Cue, maxBytes int) (string, bool) {
 	sb.WriteString(header)
 	for _, c := range cues {
 		start, end := formatTS(c.Start, '.'), formatTS(c.End, '.')
-		text := vttText(c.Text)
+		text := framedCueText(vttText(c.Text))
 		if len(start)+len(end)+len(text)+len(" --> \n\n\n") > maxBytes-sb.Len() {
 			return "", false
 		}

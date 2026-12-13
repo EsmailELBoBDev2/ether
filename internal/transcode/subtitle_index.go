@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"sort"
 	"strconv"
@@ -112,12 +113,19 @@ func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, stream
 	// mkvmerge records each track's block count in its statistics tags. An
 	// index that lists fewer blocks than the track holds would drop lines.
 	if off, ok := targets[mkvTags]; ok {
-		if id, start, stop, err := s.header(off, segEnd); err == nil && id == mkvTags && stop-start <= nativeElementLimit {
-			if tags, err := s.read(start, int(stop-start)); err == nil {
-				if frames, ok := trackFrameCount(tags, track.uid); ok && frames != uint64(len(lines)) {
-					return nil, errNoSubtitleIndex
-				}
-			}
+		id, start, stop, err := s.header(off, segEnd)
+		if err != nil {
+			return nil, fmt.Errorf("read subtitle statistics header: %w", err)
+		}
+		if id != mkvTags || stop-start > nativeElementLimit {
+			return nil, errNoSubtitleIndex
+		}
+		tags, err := s.read(start, int(stop-start))
+		if err != nil {
+			return nil, fmt.Errorf("read subtitle statistics: %w", err)
+		}
+		if frames, ok := trackFrameCount(tags, track.uid); ok && frames != uint64(len(lines)) {
+			return nil, errNoSubtitleIndex
 		}
 	}
 	r := &blockReader{ctx: ctx, src: src, size: size, head: s.head, segStart: segStart, track: track.number, frame: frame}
@@ -137,8 +145,10 @@ func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, stream
 		body := strings.ReplaceAll(string(text), "\r\n", "\n")
 		if ass {
 			body = assDialogueText(body)
+		} else {
+			body = subtitles.CleanCueText(body)
 		}
-		body = strings.TrimSpace(subtitles.CleanCueText(body))
+		body = strings.TrimSpace(body)
 		if body == "" {
 			continue
 		}
@@ -749,12 +759,7 @@ func assDialogueText(event string) string {
 	if len(fields) < 9 {
 		return ""
 	}
-	text := fields[8]
-	if strings.Contains(text, `\p1`) || strings.Contains(text, `\p2`) || strings.Contains(text, `\p4`) {
-		return ""
-	}
-	return strings.NewReplacer(`\N`, "\n", `\n`, "\n", `\h`, " ",
-		`{\i1}`, "<i>", `{\i0}`, "</i>", `{\b1}`, "<b>", `{\b0}`, "</b>", `{\u1}`, "<u>", `{\u0}`, "</u>").Replace(text)
+	return subtitles.ASSDialogueText(fields[8], true)
 }
 
 // trackFrameCount is the NUMBER_OF_FRAMES statistics tag of the track with

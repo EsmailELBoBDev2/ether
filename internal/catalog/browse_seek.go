@@ -41,7 +41,7 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 	if q.Desc {
 		dir, past = "DESC", "<"
 	}
-	order := browseStableOrder(q, col+" "+dir)
+	order := col + " " + dir + ", t.key ASC"
 	if q.Sort == core.SortTitle {
 		where = c.genreProbe(where, q.Filter)
 		where = c.studioProbe(ctx, where, q.Filter)
@@ -50,6 +50,9 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 	ranges := []seekRange{
 		{" AND " + col + "=? AND t.key>?", []any{value, int64(q.AfterKey)}},
 		{" AND " + col + past + "?", []any{value}},
+	}
+	if q.Sort == core.SortReleased {
+		ranges = releaseSeekRanges(col, q.Desc, value.(int64), ranges)
 	}
 	if years, ok := pageYears(q.Filter); ok && q.Sort == core.SortTitle && walkableFilter(q.Filter) && want <= mergedPageMax {
 		// A year range has no index in title order; each year's does.
@@ -84,6 +87,30 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 		}
 	}
 	return items, nil
+}
+
+// A zero-valued boundary is already in the final segment. A dated
+// boundary first drains the remainder of its date, then later dated ranges.
+func releaseSeekRanges(column string, desc bool, timestamp int64, dated []seekRange) []seekRange {
+	if timestamp == 0 {
+		return dated[:1]
+	}
+	ranges := []seekRange{dated[0]}
+	sign := ">0"
+	if timestamp < 0 {
+		sign = "<0"
+	}
+	ranges = append(ranges, seekRange{dated[1].pred + " AND " + column + sign, dated[1].args})
+	segments := core.ReleaseDateRanges(desc)
+	for i, segment := range segments {
+		if segment == sign {
+			for _, following := range segments[i+1:] {
+				ranges = append(ranges, seekRange{pred: " AND " + column + following})
+			}
+			break
+		}
+	}
+	return ranges
 }
 
 type seekRange struct {

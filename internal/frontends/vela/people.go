@@ -295,11 +295,8 @@ func (i *instance) personTitles(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, r)
 		return
 	}
-	snapshot := hashJSON(views)
-	if len(targetViews) > 1 {
-		// An offset from the previous merge order could skip or repeat titles.
-		snapshot = hashJSON([]any{views, "release-order"})
-	}
+	// An offset from the previous release order could skip or repeat titles.
+	snapshot := hashJSON([]any{views, "release-order-undated-last"})
 	_, validOffset := boundedNextOffset(0, c.Offset, personTitlesOffsetMax)
 	if c.Snapshot != "" && (!validOffset || c.Snapshot != snapshot) {
 		fail(w, frontend.ErrLiveGuideStale)

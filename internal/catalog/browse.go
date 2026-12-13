@@ -227,7 +227,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 				order = "CASE WHEN t.type='show' THEN t.show_added_ts ELSE t.released_ts END " + dir + browseSecondaryOrder("t", q.SecondarySorts)
 			}
 		}
-		items, err := c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t`+c.browseIndexHint(q.Filter)+` WHERE `+where+` ORDER BY `+browseStableOrder(q, order)+` LIMIT ? OFFSET ?`, append(append([]any{}, args...), limit, offset)...)
+		items, err := c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t`+c.browseIndexHint(q.Filter)+` WHERE `+where+` ORDER BY `+order+", t.key ASC"+` LIMIT ? OFFSET ?`, append(append([]any{}, args...), limit, offset)...)
 		if err != nil {
 			return core.Page{}, err
 		}
@@ -287,7 +287,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	// movies released by now, so browseOrder's t.released_ts gives the same
 	// order from the (type, browsable, released_ts) index instead of a
 	// computed expression sorted over the whole library.
-	query := `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere + ` ORDER BY ` + browseStableOrder(q, order) + ` LIMIT ? OFFSET ?`
+	query := `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere + ` ORDER BY ` + order + ", t.key ASC" + ` LIMIT ? OFFSET ?`
 	if !computedAdded && (ownedLibrarySource(q.Filter) || (q.Filter.LocalOnly && q.NoTotal && q.Filter.Type != "")) {
 		hint := keysetHint
 		if store.DialectOf(c.db) != store.Postgres && !consolePositiveEvidence(q.Filter) && !consoleHasSparseCandidates(q.Filter) {
@@ -302,7 +302,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		}
 		// Sort/filter only narrow covering-index keys, then hydrate the page.
 		// This avoids reading large title payloads while rejecting candidates.
-		query = `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t JOIN (SELECT t.key AS page_key FROM catalog_titles t` + hint + ` WHERE ` + pageWhere + ` ORDER BY ` + browseStableOrder(q, order) + ` LIMIT ? OFFSET ?) p ON t.key=p.page_key ORDER BY ` + browseStableOrder(q, order)
+		query = `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t JOIN (SELECT t.key AS page_key FROM catalog_titles t` + hint + ` WHERE ` + pageWhere + ` ORDER BY ` + order + ", t.key ASC" + ` LIMIT ? OFFSET ?) p ON t.key=p.page_key ORDER BY ` + order + ", t.key ASC"
 	}
 	if rq, ok := c.rankPageQuery(ctx, q, pageWhere); ok && !computedAdded {
 		query = rq
@@ -459,6 +459,9 @@ func browseSecondaryOrder(alias string, specs []core.SortSpec) string {
 
 func browseOrder(q core.BrowseQuery) string {
 	col := sortColumn("t", q.Sort)
+	if q.Sort == core.SortReleased {
+		return core.ReleaseDateOrderSQL(col, q.Desc) + browseSecondaryOrder("t", q.SecondarySorts)
+	}
 	dir := "ASC"
 	if q.Desc {
 		dir = "DESC"
@@ -468,13 +471,6 @@ func browseOrder(q core.BrowseQuery) string {
 		dir = "DESC"
 	}
 	return col + " " + dir + browseSecondaryOrder("t", q.SecondarySorts)
-}
-
-func browseStableOrder(q core.BrowseQuery, order string) string {
-	if q.Sort == core.SortReleased && len(q.SecondarySorts) == 0 {
-		return core.ReleaseOrderSQL(sortColumn("t", q.Sort), "t.key", q.Desc)
-	}
-	return order + ", t.key ASC"
 }
 
 // CountBrowsable is the library size behind a view list. The (type, browsable,
@@ -1897,15 +1893,15 @@ func (c *Catalog) mergedTypeKeys(ctx context.Context, where string, args []any, 
 		return keys, err
 	}
 	order := browseOrder(q)
-	col, dir, _ := strings.Cut(order, " ")
-	desc := dir == "DESC"
+	col := sortColumn("t", q.Sort)
+	desc := q.Desc || q.Sort == ""
 	var all []sortedKey
 	for _, typ := range []core.MediaType{core.TypeMovie, core.TypeShow} {
 		hint := c.browseIndexHint(q.Filter)
 		if q.Filter.LocalOnly && q.Sort == core.SortPopularity && len(q.SecondarySorts) == 0 && store.DialectOf(c.db) != store.Postgres && !consoleHasSparseCandidates(q.Filter) {
 			hint = c.indexHint("catalog_titles_console_pop_page")
 		}
-		rows, err := c.db.QueryContext(ctx, `SELECT t.key, `+col+` FROM catalog_titles t`+hint+` WHERE `+where+` AND t.type=? ORDER BY `+browseStableOrder(q, order)+` LIMIT ?`, append(append([]any{}, args...), string(typ), offset+limit)...)
+		rows, err := c.db.QueryContext(ctx, `SELECT t.key, `+col+` FROM catalog_titles t`+hint+` WHERE `+where+` AND t.type=? ORDER BY `+order+", t.key ASC"+` LIMIT ?`, append(append([]any{}, args...), string(typ), offset+limit)...)
 		if err != nil {
 			return nil, err
 		}
@@ -1925,10 +1921,7 @@ func (c *Catalog) mergedTypeKeys(ctx context.Context, where string, args []any, 
 		}
 	}
 	slices.SortStableFunc(all, func(a, b sortedKey) int {
-		if c := compareSQL(a.val, b.val); c != 0 {
-			if desc {
-				return -c
-			}
+		if c := compareBrowseValue(a.val, b.val, core.SortSpec{Sort: q.Sort, Desc: desc}); c != 0 {
 			return c
 		}
 		return cmp.Compare(a.key, b.key)
@@ -1941,6 +1934,18 @@ func (c *Catalog) mergedTypeKeys(ctx context.Context, where string, args []any, 
 		out = append(out, a.key)
 	}
 	return out, nil
+}
+
+func compareBrowseValue(a, b any, spec core.SortSpec) int {
+	if spec.Sort == core.SortReleased {
+		av, _ := a.(int64)
+		bv, _ := b.(int64)
+		return core.CompareReleaseDates(av, bv, spec.Desc)
+	}
+	if spec.Desc {
+		return compareSQL(b, a)
+	}
+	return compareSQL(a, b)
 }
 
 // compareSQL orders two values of one numeric column as the database does:

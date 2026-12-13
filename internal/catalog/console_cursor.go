@@ -128,7 +128,11 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 				hint = c.indexHint("catalog_titles_console_year_title_page")
 			}
 		}
-		for _, seek := range consoleSeekRanges(columns, specs, after, q.AfterKey) {
+		seeks := consoleSeekRanges(columns, specs, after, q.AfterKey)
+		if specs[0].Sort == core.SortReleased {
+			seeks = consoleReleaseSeekRanges(columns[0], specs[0].Desc, after, seeks)
+		}
+		for _, seek := range seeks {
 			if !useRank && !ownedLibrarySource(typed) && store.DialectOf(c.db) != store.Postgres && consolePositiveEvidence(typed) && len(specs) == 1 && specs[0].Sort == core.SortPopularity && specs[0].Desc && !c.config().ShowUpcomingMovies && c.indexHint("catalog_titles_console_pop_page") != "" {
 				matches, complete, err := c.consoleEvidencePilot(ctx, typ, where, args, seek, limit)
 				if err != nil {
@@ -169,6 +173,12 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 	}
 	slices.SortFunc(all, func(a, b row) int {
 		for i, s := range specs {
+			if i == 0 {
+				if n := compareBrowseValue(a.values[i], b.values[i], s); n != 0 {
+					return n
+				}
+				continue
+			}
 			if n := compareSQL(a.values[i], b.values[i]); n != 0 {
 				if s.Desc {
 					return -n
@@ -230,6 +240,38 @@ func consoleSeekRanges(columns []string, specs []core.SortSpec, values []any, ke
 			args = append(args, values[i])
 		}
 		ranges = append(ranges, consoleSeekRange{" AND " + strings.Join(parts, " AND "), args})
+	}
+	return ranges
+}
+
+func consoleReleaseSeekRanges(column string, desc bool, after []any, seeks []consoleSeekRange) []consoleSeekRange {
+	segments := core.ReleaseDateRanges(desc)
+	if len(after) == 0 {
+		ranges := make([]consoleSeekRange, 0, len(segments))
+		for _, segment := range segments {
+			ranges = append(ranges, consoleSeekRange{predicate: " AND " + column + segment})
+		}
+		return ranges
+	}
+	// The first range advances the release date. The other ranges have a
+	// fixed release date and advance secondary sorts or the key within it.
+	ranges := append([]consoleSeekRange(nil), seeks[1:]...)
+	timestamp := after[0].(int64)
+	if timestamp == 0 {
+		return ranges
+	}
+	sign := ">0"
+	if timestamp < 0 {
+		sign = "<0"
+	}
+	for i, segment := range segments {
+		if segment == sign {
+			ranges = append(ranges, consoleSeekRange{seeks[0].predicate + " AND " + column + sign, seeks[0].args})
+			for _, following := range segments[i+1:] {
+				ranges = append(ranges, consoleSeekRange{predicate: " AND " + column + following})
+			}
+			break
+		}
 	}
 	return ranges
 }

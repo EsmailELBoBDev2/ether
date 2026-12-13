@@ -2,17 +2,39 @@ package core
 
 import "cmp"
 
-// ReleaseOrderSQL uses the indexed Unix-second release value, then the store's
-// stable item identifier ascending. Zero is the stored value for an unknown
-// date. Owner-created catalogue items can carry the older year-one sentinel.
-// Both values sort numerically, so dates before 1970 can precede undated items
-// in ascending lists (and follow them in descending lists).
-func ReleaseOrderSQL(dateColumn, keyColumn string, desc bool) string {
+// ReleaseDateOrderSQL orders the indexed timestamp, treating stored zero as
+// missing. A nonzero timestamp, including the year-one sentinel, is dated.
+func ReleaseDateOrderSQL(column string, desc bool) string {
 	direction := " ASC"
 	if desc {
 		direction = " DESC"
 	}
-	return dateColumn + direction + ", " + keyColumn + " ASC"
+	return "NULLIF(" + column + ",0)" + direction + " NULLS LAST"
+}
+
+// ReleaseDateRanges walks the existing timestamp index in release order.
+// Splitting the dated range at zero lets a seek jump past an undated block.
+func ReleaseDateRanges(desc bool) [3]string {
+	if desc {
+		return [3]string{">0", "<0", "=0"}
+	}
+	return [3]string{"<0", ">0", "=0"}
+}
+
+// CompareReleaseDates compares stored Unix seconds with undated values last.
+func CompareReleaseDates(a, b int64, desc bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a == 0:
+		return 1
+	case b == 0:
+		return -1
+	case desc:
+		return cmp.Compare(b, a)
+	default:
+		return cmp.Compare(a, b)
+	}
 }
 
 // CompareTitleRelease matches the indexed catalogue and plugin release orders.
@@ -24,10 +46,7 @@ func CompareTitleRelease(a, b Title, desc bool) int {
 		}
 		return t.StoredReleaseTimestamp
 	}
-	if order := cmp.Compare(stamp(a), stamp(b)); order != 0 {
-		if desc {
-			return -order
-		}
+	if order := CompareReleaseDates(stamp(a), stamp(b), desc); order != 0 {
 		return order
 	}
 	if order := cmp.Compare(a.ItemRef, b.ItemRef); order != 0 {

@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/hlsfixture"
+	"github.com/braedonsaunders/ether/internal/hlstest"
 	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
@@ -121,8 +121,8 @@ type protocolJudge struct {
 	known     map[int64]*judgedSegment
 	order     []*judgedSegment
 	nextFetch int
-	lastMSN   int64
-	lastDSN   int64
+	lastMSN   int
+	lastDSN   int
 	queue     chan *judgedSegment
 	wg        sync.WaitGroup
 	polls     int
@@ -224,7 +224,7 @@ func (j *protocolJudge) poll(ctx context.Context) {
 		j.httpError("playlist", resp.StatusCode, nil)
 		return
 	}
-	p, err := hlsfixture.Parse(string(body), req.URL)
+	p, err := hlstest.ParsePlaylist(resp.Request.URL, body)
 	if err != nil {
 		j.httpError("playlist-parse", 0, err)
 		return
@@ -243,7 +243,7 @@ func (j *protocolJudge) poll(ctx context.Context) {
 		j.report.TargetDuration = p.TargetDuration
 	}
 	j.report.Ended = j.report.Ended || p.Ended
-	j.report.MaxPlaylistEntries = max(j.report.MaxPlaylistEntries, len(p.Entries))
+	j.report.MaxPlaylistEntries = max(j.report.MaxPlaylistEntries, len(p.Segments))
 	if j.lastMSN >= 0 && p.MediaSequence < j.lastMSN {
 		j.report.SequenceErrors = append(j.report.SequenceErrors, fmt.Sprintf("%.1fs media sequence went back %d -> %d", now, j.lastMSN, p.MediaSequence))
 	}
@@ -251,27 +251,25 @@ func (j *protocolJudge) poll(ctx context.Context) {
 		j.report.SequenceErrors = append(j.report.SequenceErrors, fmt.Sprintf("%.1fs discontinuity sequence went back %d -> %d", now, j.lastDSN, p.DiscontinuitySequence))
 	}
 	j.lastMSN, j.lastDSN = p.MediaSequence, p.DiscontinuitySequence
-	for _, e := range p.Entries {
-		if old, ok := j.known[e.Sequence]; ok {
-			if old.Path != e.URI.Path || old.DiscNum != e.DiscontinuityNumber || old.Gap != e.Gap {
-				j.report.SequenceErrors = append(j.report.SequenceErrors, fmt.Sprintf("%.1fs seq %d changed: %s disc %d gap %t -> %s disc %d gap %t", now, e.Sequence, old.Path, old.DiscNum, old.Gap, e.URI.Path, e.DiscontinuityNumber, e.Gap))
+	for _, e := range p.Segments {
+		seq, discNum := int64(e.Sequence), int64(e.DiscontinuityNumber)
+		if old, ok := j.known[seq]; ok {
+			if old.Path != e.Path || old.DiscNum != discNum || old.Gap != e.Gap {
+				j.report.SequenceErrors = append(j.report.SequenceErrors, fmt.Sprintf("%.1fs seq %d changed: %s disc %d gap %t -> %s disc %d gap %t", now, e.Sequence, old.Path, old.DiscNum, old.Gap, e.Path, e.DiscontinuityNumber, e.Gap))
 			}
 			continue
 		}
-		if len(j.order) > 0 && e.Sequence < j.order[len(j.order)-1].Seq {
+		if len(j.order) > 0 && seq < j.order[len(j.order)-1].Seq {
 			continue // slid out before we saw it; not new content
 		}
 		seg := &judgedSegment{
-			Seq: e.Sequence, Path: e.URI.Path, Duration: e.Duration, Disc: e.Discontinuity,
-			DiscNum: e.DiscontinuityNumber, Gap: e.Gap, SeenAt: now, mediaURL: e.URI.String(),
+			Seq: seq, Path: e.Path, Duration: e.Duration.Seconds(), Disc: e.Discontinuity,
+			DiscNum: discNum, Gap: e.Gap, SeenAt: now, mediaURL: e.URI, mapURL: e.Map,
 		}
-		if e.Map != nil {
-			seg.mapURL = e.Map.String()
-		}
-		j.known[e.Sequence] = seg
+		j.known[seq] = seg
 		j.order = append(j.order, seg)
-		j.report.MaxSegmentS = math.Max(j.report.MaxSegmentS, e.Duration)
-		if p.TargetDuration > 0 && e.Duration > p.TargetDuration+0.5 {
+		j.report.MaxSegmentS = math.Max(j.report.MaxSegmentS, seg.Duration)
+		if p.TargetDuration > 0 && seg.Duration > p.TargetDuration+0.5 {
 			j.report.OverlongSegments++
 		}
 		if e.Discontinuity {

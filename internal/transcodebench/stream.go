@@ -6,8 +6,9 @@ import (
 	"hash"
 	"io"
 	"net/http"
-	"strconv"
-	"strings"
+	"net/url"
+
+	"github.com/braedonsaunders/ether/internal/hlstest"
 )
 
 // streamWriter is a bounded-memory http.ResponseWriter: the body is
@@ -93,16 +94,10 @@ func (w *captureWriter) Write(p []byte) (int, error) {
 // parsePlaylistDurations returns the EXTINF duration (seconds) of each
 // media segment in an HLS playlist, in order. Pure; unit-tested.
 func parsePlaylistDurations(body []byte) []float64 {
-	var out []float64
-	for _, line := range strings.Split(string(body), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "#EXTINF:") {
-			continue
-		}
-		v := strings.TrimSuffix(strings.TrimPrefix(line, "#EXTINF:"), ",")
-		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
-			out = append(out, f)
-		}
+	p, _ := hlstest.ParsePlaylist(&url.URL{Scheme: "http", Host: "example.com"}, body)
+	out := make([]float64, 0, len(p.Segments))
+	for _, segment := range p.Segments {
+		out = append(out, segment.Duration.Seconds())
 	}
 	return out
 }

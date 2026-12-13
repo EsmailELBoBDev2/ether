@@ -21,7 +21,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/hlsfixture"
+	"github.com/braedonsaunders/ether/internal/hlstest"
 	"github.com/braedonsaunders/ether/internal/mediaproc"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
@@ -481,8 +481,8 @@ func exercise(parent context.Context, ff, fp, root string, good []byte, sc scena
 	}
 	defer s.Close()
 	var init, audioInit []byte
-	var playlist hlsfixture.Playlist
-	base := &url.URL{Path: "/index.m3u8"}
+	var playlist hlstest.Playlist
+	base := &url.URL{Scheme: "http", Host: "example.com", Path: "/index.m3u8"}
 	growing := live || info.Duration <= 0
 	if protocol == core.ProtocolDASH {
 		manifest := httptest.NewRecorder()
@@ -511,9 +511,9 @@ func exercise(parent context.Context, ff, fp, root string, good []byte, sc scena
 		order = []int{0, 2, 1, 2, 0}
 	}
 	timeline := timelineCheck{discontinuities: map[int]bool{}}
-	nextSequence := int64(0)
+	nextSequence := 0
 	lastMap := ""
-	var lastDiscontinuity int64
+	var lastDiscontinuity int
 	for _, n := range order {
 		w := httptest.NewRecorder()
 		start := time.Now()
@@ -521,7 +521,7 @@ func exercise(parent context.Context, ff, fp, root string, good []byte, sc scena
 			s.(core.DASHSession).ServeMedia(w, httptest.NewRequestWithContext(ctx, "GET", "/segment", nil), 0, n)
 		} else {
 			if !growing {
-				nextSequence = int64(n)
+				nextSequence = n
 			}
 			entry, found, err := nextChaosMedia(ctx, s, base, &playlist, nextSequence, growing)
 			if err != nil {
@@ -533,16 +533,16 @@ func exercise(parent context.Context, ff, fp, root string, good []byte, sc scena
 				}
 				return fmt.Sprintf("segment %d is missing from the playlist", nextSequence)
 			}
-			n, found = transcode.ParseSegmentName(entry.URI.Path)
+			n, found = transcode.ParseSegmentName(entry.Path)
 			if !found || n == transcode.InitSegment {
 				return fmt.Sprintf("invalid media URI for segment %d", entry.Sequence)
 			}
 			timeline.discontinuities[n] = entry.Discontinuity || entry.DiscontinuityNumber != lastDiscontinuity
 			lastDiscontinuity = entry.DiscontinuityNumber
 			nextSequence = entry.Sequence + 1
-			if entry.Map == nil {
+			if entry.Map == "" {
 				init, lastMap = nil, ""
-			} else if mapURL := entry.Map.String(); mapURL != lastMap {
+			} else if mapURL := entry.Map; mapURL != lastMap {
 				rec := httptest.NewRecorder()
 				s.ServeSegment(rec, httptest.NewRequestWithContext(ctx, "GET", mapURL, nil), transcode.InitSegment)
 				if rec.Code != 200 || rec.Body.Len() == 0 {
@@ -550,7 +550,7 @@ func exercise(parent context.Context, ff, fp, root string, good []byte, sc scena
 				}
 				init, lastMap = rec.Body.Bytes(), mapURL
 			}
-			s.ServeSegment(w, httptest.NewRequestWithContext(ctx, "GET", entry.URI.String(), nil), n)
+			s.ServeSegment(w, httptest.NewRequestWithContext(ctx, "GET", entry.URI, nil), n)
 		}
 		if w.Code != 200 {
 			return fmt.Sprintf("segment %d HTTP %d after %s", n, w.Code, time.Since(start).Round(time.Millisecond))
@@ -620,27 +620,27 @@ func exercise(parent context.Context, ff, fp, root string, good []byte, sc scena
 
 // nextChaosMedia waits for a requested segment or the next available entry in
 // a sliding window. For VOD the caller supplies the sequence in seek order.
-func nextChaosMedia(ctx context.Context, s core.HLSSession, base *url.URL, playlist *hlsfixture.Playlist, seq int64, growing bool) (hlsfixture.Entry, bool, error) {
+func nextChaosMedia(ctx context.Context, s core.HLSSession, base *url.URL, playlist *hlstest.Playlist, seq int, growing bool) (hlstest.Segment, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	for {
-		if growing || playlist.Entries == nil {
+		if growing || playlist.Segments == nil {
 			w := httptest.NewRecorder()
 			s.ServePlaylist(w, httptest.NewRequestWithContext(ctx, "GET", base.String(), nil))
 			if w.Code != 200 {
-				return hlsfixture.Entry{}, false, fmt.Errorf("playlist HTTP %d", w.Code)
+				return hlstest.Segment{}, false, fmt.Errorf("playlist HTTP %d", w.Code)
 			}
-			p, err := hlsfixture.Parse(w.Body.String(), base)
+			p, err := hlstest.ParsePlaylist(base, w.Body.Bytes())
 			if err != nil {
-				return hlsfixture.Entry{}, false, err
+				return hlstest.Segment{}, false, err
 			}
 			*playlist = p
 		}
 		if growing {
 			seq = max(seq, playlist.MediaSequence)
 		}
-		for i := seq - playlist.MediaSequence; i >= 0 && i < int64(len(playlist.Entries)); i++ {
-			entry := playlist.Entries[i]
+		for i := seq - playlist.MediaSequence; i >= 0 && i < len(playlist.Segments); i++ {
+			entry := playlist.Segments[i]
 			if !entry.Gap {
 				return entry, true, nil
 			}
@@ -649,11 +649,11 @@ func nextChaosMedia(ctx context.Context, s core.HLSSession, base *url.URL, playl
 			}
 		}
 		if !growing || playlist.Ended {
-			return hlsfixture.Entry{}, false, nil
+			return hlstest.Segment{}, false, nil
 		}
 		select {
 		case <-ctx.Done():
-			return hlsfixture.Entry{}, false, fmt.Errorf("playlist did not list segment %d: %w", seq, ctx.Err())
+			return hlstest.Segment{}, false, fmt.Errorf("playlist did not list segment %d: %w", seq, ctx.Err())
 		case <-time.After(100 * time.Millisecond):
 		}
 	}

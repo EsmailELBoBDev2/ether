@@ -812,6 +812,14 @@ func (m *Manager) CallStream(ctx context.Context, pluginID string, req Request) 
 	return resp, &streamBody{ReadCloser: body, cancel: cleanup}, nil
 }
 
+// RuntimeEpoch identifies the current plugin runtime generation. Cache users
+// can reuse results across calls while the generation is stable.
+func (m *Manager) RuntimeEpoch(id string) (epoch uint64, stable bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.runtimeEpoch[id], !m.runtimeReplacing[id]
+}
+
 func (m *Manager) runtimeEpochMatches(id string, epoch uint64) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()

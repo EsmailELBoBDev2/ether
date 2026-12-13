@@ -2,6 +2,7 @@ package adapters
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 	"sort"
@@ -21,14 +22,24 @@ const (
 	lyricsMissTTL  = 6 * time.Hour
 )
 
+type lyricsRevision struct {
+	pluginID string
+	kindKey  string
+	declHash string
+	epoch    uint64
+	body     [sha256.Size]byte
+}
+
 type lyricsMemo struct {
-	at     time.Time
-	found  bool
-	lyrics core.Lyrics
+	revision lyricsRevision
+	writeGen uint64
+	at       time.Time
+	found    bool
+	lyrics   core.Lyrics
 }
 
 // lyricsMemos is a bounded memo of plugin lyrics answers, misses included,
-// so reopening the lyrics never asks the plugin again within a day.
+// scoped to one catalogue and the input that produced each answer.
 type lyricsMemos struct {
 	mu sync.Mutex
 	m  map[core.RatingKey]lyricsMemo
@@ -58,7 +69,7 @@ func (l *lyricsMemos) put(key core.RatingKey, memo lyricsMemo) {
 	if l.m == nil {
 		l.m = map[core.RatingKey]lyricsMemo{}
 	}
-	if len(l.m) >= lyricsMemoMax {
+	if _, exists := l.m[key]; !exists && len(l.m) >= lyricsMemoMax {
 		var oldest core.RatingKey
 		var at time.Time
 		for k, v := range l.m {
@@ -71,13 +82,15 @@ func (l *lyricsMemos) put(key core.RatingKey, memo lyricsMemo) {
 	l.m[key] = memo
 }
 
-var kindLyrics lyricsMemos
-
 // LyricsAvailability reads the memo for an item with a lyric declaration.
 func (c *KindCatalog) LyricsAvailability(key core.RatingKey) frontend.LyricAvailability {
-	memo, ok := kindLyrics.get(key)
+	memo, ok := c.lyricsMemos.get(key)
+	if !ok || memo.writeGen != c.items.WriteGen() {
+		return frontend.LyricsPossible
+	}
+	epoch, ready := c.mgr.RuntimeEpoch(memo.revision.pluginID)
 	switch {
-	case !ok:
+	case !ready || epoch != memo.revision.epoch:
 		return frontend.LyricsPossible
 	case !memo.found:
 		return frontend.LyricsAbsent
@@ -90,17 +103,12 @@ func (c *KindCatalog) LyricsAvailability(key core.RatingKey) frontend.LyricAvail
 
 // Lyrics asks the item's kind plugin for its words when the kind declares
 // lyrics. The item comes from the store; the plugin is called at most once
-// per item a day (misses remembered for six hours).
+// per unchanged item and plugin revision a day (misses remembered for six hours).
 func (c *KindCatalog) Lyrics(ctx context.Context, key core.RatingKey) (core.Lyrics, error) {
 	if c == nil || c.items == nil || c.mgr == nil || !key.IsPluginKey() {
 		return core.Lyrics{}, core.ErrNotFound
 	}
-	if memo, ok := kindLyrics.get(key); ok {
-		if !memo.found {
-			return core.Lyrics{}, core.ErrNotFound
-		}
-		return memo.lyrics, nil
-	}
+	writeGen := c.items.WriteGen()
 	item, libID, err := c.items.GetByKey(ctx, key)
 	if err != nil || !item.Playable {
 		return core.Lyrics{}, core.ErrNotFound
@@ -113,6 +121,29 @@ func (c *KindCatalog) Lyrics(ctx context.Context, key core.RatingKey) (core.Lyri
 	if err != nil {
 		return core.Lyrics{}, err
 	}
+	epoch, ready := c.mgr.RuntimeEpoch(rec.PluginID)
+	revision := lyricsRevision{
+		pluginID: rec.PluginID,
+		kindKey:  rec.KindKey,
+		declHash: rec.DeclHash,
+		epoch:    epoch,
+		body:     sha256.Sum256(body),
+	}
+	if memo, ok := c.lyricsMemos.get(key); ready && ok && memo.revision == revision {
+		if memo.writeGen != writeGen && writeGen == c.items.WriteGen() {
+			memo.writeGen = writeGen
+			c.lyricsMemos.put(key, memo)
+		}
+		if !memo.found {
+			return core.Lyrics{}, core.ErrNotFound
+		}
+		return memo.lyrics, nil
+	}
+	remember := func(found bool, lyrics core.Lyrics) {
+		if current, stable := c.mgr.RuntimeEpoch(rec.PluginID); ready && stable && epoch == current && writeGen == c.items.WriteGen() {
+			c.lyricsMemos.put(key, lyricsMemo{revision: revision, writeGen: writeGen, at: time.Now(), found: found, lyrics: lyrics})
+		}
+	}
 	callCtx, cancel := context.WithTimeout(ctx, lyricsDeadline)
 	defer cancel()
 	resp, err := c.mgr.Call(callCtx, rec.PluginID, plugins.Request{Method: http.MethodPost, Path: "/ether/v1/kinds/" + rec.KindKey + "/lyrics", Body: body})
@@ -120,7 +151,7 @@ func (c *KindCatalog) Lyrics(ctx context.Context, key core.RatingKey) (core.Lyri
 		return core.Lyrics{}, err
 	}
 	if resp.Status == http.StatusNotFound {
-		kindLyrics.put(key, lyricsMemo{at: time.Now()})
+		remember(false, core.Lyrics{})
 		return core.Lyrics{}, core.ErrNotFound
 	}
 	if resp.Status != http.StatusOK {
@@ -142,7 +173,7 @@ func (c *KindCatalog) Lyrics(ctx context.Context, key core.RatingKey) (core.Lyri
 	}
 	lyrics := core.Lyrics{Lines: lines, Plain: strings.TrimSpace(answer.PlainLyrics), Instrumental: answer.Instrumental, Source: strings.TrimSpace(answer.Source)}
 	found := len(lyrics.Lines) > 0 || lyrics.Plain != "" || lyrics.Instrumental
-	kindLyrics.put(key, lyricsMemo{at: time.Now(), found: found, lyrics: lyrics})
+	remember(found, lyrics)
 	if !found {
 		return core.Lyrics{}, core.ErrNotFound
 	}

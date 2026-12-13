@@ -124,9 +124,10 @@ type Service struct {
 	payloadMetaMu sync.RWMutex
 	payloadMeta   map[string]CachedFileMeta // payloadKey or bt:<hash> -> already-fetched file metadata
 
-	queuedMu     sync.Mutex
-	queued       map[string]queuedDownload // queueKey -> the download sent for that title
-	queuedByHash map[string]string         // lowercase info hash -> queueKey (O(1) sibling lookup)
+	queuedMu          sync.Mutex
+	queued            map[string]queuedDownload // queueKey -> the download sent for that title
+	queuedByHash      map[string]string         // lowercase info hash -> queueKey (O(1) sibling lookup)
+	queueCountVersion uint64                    // orders account counts observed by overlapping queue requests
 
 	direct directClients // direct HTTP streams (direct.go)
 
@@ -1900,14 +1901,15 @@ const maxQueued = 10_000
 const scopedQueuePrefix = "client-launch|"
 
 type queuedDownload struct {
-	hash, provider  string
-	providerName    string // display name, for messages
-	torrent         string // the provider's torrent id once added
-	queuedID        string // provider queue id when queued behind active slots (TorBox)
-	queuedHash      string // hash reported by the provider's queued reply, if any
-	activeDownloads int    // active downloads ahead of this queued item, when known
-	release         string // release name, for messages and logs
-	at              time.Time
+	hash, provider     string
+	providerName       string // display name, for messages
+	torrent            string // the provider's torrent id once added
+	queuedID           string // provider queue id when queued behind active slots (TorBox)
+	queuedHash         string // hash reported by the provider's queued reply, if any
+	activeDownloads    *int   // nil when the provider did not report an active count
+	activeCountVersion uint64
+	release            string // release name, for messages and logs
+	at                 time.Time
 }
 
 // queueKey identifies what a release is for (a movie, or one episode), so
@@ -1986,11 +1988,11 @@ func queueNumbers(numbers []int) []int {
 	return slices.Compact(sorted)
 }
 
-func queuedDownloadError(relName, provider string, activeDownloads int) error {
-	if provider != "" && activeDownloads > 0 {
+func queuedDownloadError(relName, provider string, activeDownloads *int) error {
+	if provider != "" && activeDownloads != nil && *activeDownloads > 0 {
 		return fmt.Errorf("%q on %s: %w", relName, provider, &core.DownloadQueuedError{
 			Provider:        provider,
-			ActiveDownloads: activeDownloads,
+			ActiveDownloads: *activeDownloads,
 			Err:             core.ErrDownloadQueued,
 		})
 	}
@@ -2046,6 +2048,10 @@ func (s *Service) deleteQueuedLocked(key, hash string) {
 func (s *Service) updateQueued(key string, q queuedDownload) {
 	s.queuedMu.Lock()
 	if cur, ok := s.queued[key]; ok && cur.hash == q.hash && cur.at == q.at {
+		if q.activeDownloads != nil && q.activeDownloads != cur.activeDownloads {
+			s.queueCountVersion++
+			q.activeCountVersion = s.queueCountVersion
+		}
 		s.queued[key] = q
 	}
 	s.queuedMu.Unlock()
@@ -2056,15 +2062,17 @@ func (s *Service) updateQueued(key string, q queuedDownload) {
 func (s *Service) queuedFor(rel core.Release) (string, queuedDownload, bool) {
 	s.queuedMu.Lock()
 	defer s.queuedMu.Unlock()
-	now := s.now()
-	if hash := strings.ToLower(strings.TrimSpace(rel.InfoHash)); hash != "" {
+	return s.queuedForLocked(queueKey(rel), strings.ToLower(strings.TrimSpace(rel.InfoHash)), s.now())
+}
+
+func (s *Service) queuedForLocked(key, hash string, now time.Time) (string, queuedDownload, bool) {
+	if hash != "" {
 		if hkey, ok := s.queuedByHash[hash]; ok {
 			if q, ok := s.queued[hkey]; ok && q.hash == hash && now.Sub(q.at) < queuedTTL {
 				return hkey, q, true
 			}
 		}
 	}
-	key := queueKey(rel)
 	if q, ok := s.queued[key]; ok && now.Sub(q.at) < queuedTTL {
 		return key, q, true
 	}
@@ -2082,6 +2090,7 @@ func (s *Service) forgetQueuedKey(key string, q queuedDownload) {
 func (s *Service) queuedStats(now time.Time) (counts map[string]int, behind map[string]int) {
 	s.queuedMu.Lock()
 	defer s.queuedMu.Unlock()
+	var versions map[string]uint64
 	for _, q := range s.queued {
 		if q.provider == "" || now.Sub(q.at) >= queuedTTL {
 			continue
@@ -2090,13 +2099,13 @@ func (s *Service) queuedStats(now time.Time) (counts map[string]int, behind map[
 			counts = map[string]int{}
 		}
 		counts[q.provider]++
-		if q.queuedID != "" && q.activeDownloads > 0 {
+		if q.queuedID != "" && q.activeDownloads != nil && q.activeCountVersion > versions[q.provider] {
 			if behind == nil {
 				behind = map[string]int{}
+				versions = map[string]uint64{}
 			}
-			if q.activeDownloads > behind[q.provider] {
-				behind[q.provider] = q.activeDownloads
-			}
+			versions[q.provider] = q.activeCountVersion
+			behind[q.provider] = *q.activeDownloads
 		}
 	}
 	return counts, behind
@@ -2167,12 +2176,12 @@ func (s *Service) followQueued(ctx context.Context, rel core.Release, entries []
 			case st.TorrentID != "":
 				q.torrent = st.TorrentID
 				q.queuedID = ""
-				q.activeDownloads = 0
+				q.activeDownloads = nil
 				s.updateQueued(key, q)
 				s.setKnown(ctx, e.config().ID, q.hash, st.TorrentID, false)
 			case st.StillQueued:
 				changed := false
-				if st.ActiveDownloads > 0 && st.ActiveDownloads != q.activeDownloads {
+				if st.ActiveDownloads != nil {
 					q.activeDownloads = st.ActiveDownloads
 					changed = true
 				}
@@ -2217,7 +2226,7 @@ func (s *Service) followQueued(ctx context.Context, rel core.Release, entries []
 		if tid := pendingTorrent(err); tid != "" && q.torrent == "" {
 			q.torrent = tid
 			q.queuedID = ""
-			q.activeDownloads = 0
+			q.activeDownloads = nil
 			s.updateQueued(key, q)
 		}
 		return nil, queuedDownloadError(rel.Name, displayName(e.config()), q.activeDownloads), true
@@ -2261,7 +2270,7 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 	key := queueKey(rel)
 	now := s.now()
 	s.queuedMu.Lock()
-	if q, ok := s.queued[key]; ok && now.Sub(q.at) < queuedTTL {
+	if _, q, ok := s.queuedForLocked(key, hash, now); ok {
 		s.queuedMu.Unlock()
 		if q.provider == "" {
 			return nil, &core.PreparingError{RetryAfter: time.Second, Err: core.ErrDownloadWaiting}
@@ -2270,15 +2279,6 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 			return s.Acquire(ctx, rel) // follow it
 		}
 		return nil, queuedDownloadError(q.release, q.providerName, q.activeDownloads)
-	}
-	if hkey, ok := s.queuedByHash[hash]; ok {
-		if q, ok := s.queued[hkey]; ok && q.hash == hash && now.Sub(q.at) < queuedTTL {
-			s.queuedMu.Unlock()
-			if q.provider == "" {
-				return nil, &core.PreparingError{RetryAfter: time.Second, Err: core.ErrDownloadWaiting}
-			}
-			return s.Acquire(ctx, rel) // follow the already-queued hash
-		}
 	}
 	if rel.ScopedQueueKey != "" {
 		// The scoped launch budget is shared across providers and viewers.
@@ -2373,7 +2373,7 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 				qd.activeDownloads = qp.activeDownloads
 			}
 			s.updateQueued(key, qd)
-			s.log.Info("sent uncached torrent to download", "release", rel.Name, "provider", displayName(e.config()), "queued_id", qd.queuedID, "active_downloads", qd.activeDownloads)
+			s.log.Info("sent uncached torrent to download", "release", rel.Name, "provider", displayName(e.config()), "queued_id", qd.queuedID)
 			return nil, queuedDownloadError(rel.Name, displayName(e.config()), qd.activeDownloads)
 		}
 		if errors.Is(err, core.ErrReleaseRejected) {

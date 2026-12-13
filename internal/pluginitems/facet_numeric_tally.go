@@ -345,8 +345,11 @@ func (t facetNumberTally) rangeCounts(ctx context.Context, db queryer, buckets [
 			return nil
 		}
 		query := "WITH wanted(idx,shift,bucket) AS (VALUES " + strings.Join(tuples, ",") + `)
-SELECT w.idx,SUM(c.cnt) FROM wanted w CROSS JOIN plugin_facet_number_count c
-WHERE ` + numericTallyScope + ` AND c.shift=w.shift AND c.bucket=w.bucket GROUP BY w.idx`
+SELECT w.idx,COALESCE(SUM((
+	SELECT c.cnt FROM plugin_facet_number_count c
+	WHERE ` + numericTallyScope + ` AND c.shift=w.shift AND c.bucket=w.bucket
+	LIMIT 1
+)),0) FROM wanted w GROUP BY w.idx`
 		rows, err := db.QueryContext(ctx, query, append(args, t.args()...)...)
 		if err != nil {
 			return err
@@ -417,7 +420,7 @@ func (s *Service) numericTallyBuckets(ctx context.Context, tally facetNumberTall
 	if policy.Passive() {
 		buckets, err = tally.summary(ctx, tx)
 	} else {
-		buckets, _, err = numericViewerBuckets(ctx, tx, tally, visibility, visArgs, true)
+		buckets, _, err = numericViewerBuckets(ctx, tx, store.DialectOf(s.db), tally, visibility, visArgs, true)
 	}
 	if err != nil {
 		return nil, err
@@ -447,7 +450,7 @@ func (s *Service) numericTallyCollections(ctx context.Context, tally facetNumber
 		if policy.Passive() {
 			buckets, err = tally.summary(ctx, tx)
 		} else {
-			buckets, incomplete, err = numericViewerBuckets(ctx, tx, tally, visibility, visArgs, !exactPage)
+			buckets, incomplete, err = numericViewerBuckets(ctx, tx, store.DialectOf(s.db), tally, visibility, visArgs, !exactPage)
 		}
 		if err != nil {
 			return FacetCollectionsPage{}, err
@@ -497,30 +500,32 @@ func (s *Service) numericTallyCollections(ctx context.Context, tally facetNumber
 
 	more := len(buckets) > limit
 	buckets = buckets[:min(len(buckets), limit)]
-	refs := make([]string, len(buckets))
+	refs := make([]core.ItemRef, len(buckets))
 	for i, bucket := range buckets {
 		ref := bucket.ref
-		if ref != "" {
-			refs[i] = ref
-			continue
+		if ref == "" {
+			ref, err = tally.newest(ctx, tx, bucket)
+			if err != nil {
+				return FacetCollectionsPage{}, err
+			}
 		}
-		ref, err := tally.newest(ctx, tx, bucket)
-		if err != nil {
-			return FacetCollectionsPage{}, err
-		}
-		refs[i] = ref
+		refs[i] = core.ItemRef(ref)
+	}
+	items, err := queryItemsByRef(ctx, tx, refs)
+	if err != nil {
+		return FacetCollectionsPage{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return FacetCollectionsPage{}, err
 	}
-	items, err := s.resolveItemsByRefs(ctx, refs, true)
-	if err != nil {
-		return FacetCollectionsPage{}, err
+	byRef := make(map[core.ItemRef]core.KindItem, len(items))
+	for _, item := range items {
+		byRef[item.Ref] = item
 	}
 	out := FacetCollectionsPage{Items: make([]FacetCollection, len(buckets)), More: more, Incomplete: incomplete}
 	for i, b := range buckets {
 		out.Items[i] = FacetCollection{ID: b.ID, Label: b.Label, Count: b.Count, CountLowerBound: b.CountLowerBound}
-		if item, ok := items[refs[i]]; ok {
+		if item, ok := byRef[refs[i]]; ok {
 			out.Items[i].NewestItem = &item
 		}
 	}
@@ -537,15 +542,19 @@ func (s *Service) numericFacetVisibility(ctx context.Context, lib core.LibraryID
 // numericViewerBuckets applies viewer rules after a fixed-size indexed probe.
 // The newest candidate order provides the most recent visible representative
 // for each discovered bucket. Counts from a truncated probe are lower bounds.
-func numericViewerBuckets(ctx context.Context, db queryer, tally facetNumberTally, visibility string, visArgs []any, summary bool) ([]tallyFacetBucket, bool, error) {
+func numericViewerBuckets(ctx context.Context, db queryer, dialect store.Dialect, tally facetNumberTally, visibility string, visArgs []any, summary bool) ([]tallyFacetBucket, bool, error) {
 	const maxCandidates = 5000
+	join := "FROM candidates c CROSS JOIN plugin_items i WHERE i.item_ref=c.item_ref"
+	if dialect == store.Postgres {
+		join = "FROM candidates c CROSS JOIN LATERAL (SELECT * FROM plugin_items WHERE item_ref=c.item_ref LIMIT 1) i"
+	}
 	query := `WITH candidates AS MATERIALIZED (
 SELECT item_ref,bucket,released,added_at,year FROM plugin_facet_number_member
 WHERE ` + numericTallyScope + ` AND shift=0
 ORDER BY released DESC,added_at DESC,year DESC,item_ref LIMIT ?
 )
 SELECT c.item_ref,c.bucket,CASE WHEN (` + visibility + `) THEN 1 ELSE 0 END
-FROM candidates c CROSS JOIN plugin_items i WHERE i.item_ref=c.item_ref
+` + join + `
 ORDER BY c.released DESC,c.added_at DESC,c.year DESC,c.item_ref`
 	args := append(tally.args(), maxCandidates+1)
 	rows, err := db.QueryContext(ctx, query, append(args, visArgs...)...)

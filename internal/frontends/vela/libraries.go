@@ -1018,6 +1018,9 @@ func (i *instance) libraryFacets(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, r)
 		return
 	}
+	incomplete := slices.ContainsFunc(buckets, func(b frontend.FacetBucket) bool {
+		return b.CountLowerBound
+	})
 	if query != "" {
 		needle := strings.ToLower(query)
 		filtered := buckets[:0]
@@ -1039,6 +1042,9 @@ func (i *instance) libraryFacets(w http.ResponseWriter, r *http.Request) {
 		items = append(items, item)
 	}
 	out := object{"items": items, "continuation": "exhausted"}
+	if incomplete {
+		out["continuation"] = "unknown"
+	}
 	if end < len(buckets) {
 		next, e := i.nextLiveCursor(c, end, snapshot)
 		if e != nil {

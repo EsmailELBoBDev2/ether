@@ -321,6 +321,9 @@ func (e *Engine) previewContext(ctx context.Context, viewer *core.User, key core
 		if err != nil {
 			return ctx, nil, core.HubContext{}, err
 		}
+		if err := e.rebindEtherOptionEdits(ctx, &norm, saved, true); err != nil {
+			return ctx, nil, core.HubContext{}, err
+		}
 		ctx = withDraftPage(ctx, norm)
 	}
 	ctx = context.WithValue(ctx, previewPageKey{}, key)

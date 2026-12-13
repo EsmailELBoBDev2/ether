@@ -199,7 +199,7 @@ func (s *Service) matchItem(ctx context.Context, v Server, access serverAccess, 
 		if m.DetailAt == 0 {
 			m.DetailAt = m.RetryAt
 		} else {
-			m.DetailAt = min(m.DetailAt, m.RetryAt)
+			m.RetryAt = min(m.DetailAt, m.RetryAt)
 		}
 	}
 	return m, nil

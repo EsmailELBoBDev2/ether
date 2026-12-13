@@ -13,6 +13,7 @@ import (
 )
 
 func TestHLSTextFragmentPreservesRepeatedEvents(t *testing.T) {
+	// The same words in separate source events retain their own intervals.
 	m := newTestManager(t, newFakeRunner(), config.Transcode{})
 	repeated := []subtitles.Cue{
 		{Start: 0, End: time.Second, Text: "Shinzou wo sasageyo"},

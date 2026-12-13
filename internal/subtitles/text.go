@@ -164,7 +164,7 @@ var (
 
 var assLineBreaks = strings.NewReplacer(`\N`, "\n", `\n`, "\n", `\h`, " ")
 
-var assStyleTag = regexp.MustCompile(`\\([ibu])([01])(?:[^0-9]|$)`)
+var assStyleTag = regexp.MustCompile(`^([ibu])([01])\s*$`)
 
 // ASSDialogueText converts an ASS event's text field to cue text. When
 // keepStyles is set, basic bold, italic and underline overrides become markup.
@@ -179,7 +179,7 @@ func ASSDialogueText(body string, keepStyles bool) string {
 			at = block[1]
 			next := append([]byte(nil), active...)
 			for _, tag := range strings.Split(body[block[0]+1:block[1]-1], `\`) {
-				match := assStyleTag.FindStringSubmatch(`\` + tag)
+				match := assStyleTag.FindStringSubmatch(tag)
 				if match == nil {
 					continue
 				}

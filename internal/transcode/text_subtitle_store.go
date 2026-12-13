@@ -19,8 +19,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/subtitles"
 )
 
-// One minute windows are addressed by exact release, source size, duration,
-// track and codec. They survive HLS session retirement and process restart.
+// Cue windows are addressed by exact release, source size, duration, track
+// and codec. They survive HLS session retirement and process restart.
 // Only cues observed by the active playback FFmpeg are written here.
 // Persistence runs asynchronously on a bounded, coalescing writer without
 // fsync (this directory is a rebuildable cache), while reads serve in-memory
@@ -73,23 +73,27 @@ func (st *textCueStore) enqueue(dir string, minute int64, cues []subtitles.Cue, 
 		if limit <= 0 {
 			limit = defaultTextCueMaxWindows
 		}
+		if len(st.windows) >= limit && len(st.queue) > 0 {
+			oldest := st.queue[0]
+			pending := st.windows[oldest]
+			// The background writer owns only its in-flight key.
+			st.spillLocked(oldest, pending.cues, log)
+			delete(st.windows, oldest)
+			st.queue[0] = textCueKey{}
+			st.queue = st.queue[1:]
+		}
 		if len(st.windows) >= limit {
-			for i, key := range st.queue {
-				if pending := st.windows[key]; pending != nil {
-					// Spill locally before releasing the oldest queued window.
-					// The background writer owns only its in-flight key.
-					st.spillLocked(key, pending.cues, log)
-					delete(st.windows, key)
-					copy(st.queue[i:], st.queue[i+1:])
-					st.queue[len(st.queue)-1] = textCueKey{}
-					st.queue = st.queue[:len(st.queue)-1]
+			for oldKey, pending := range st.windows {
+				if !pending.inFlight {
+					st.spillLocked(oldKey, pending.cues, log)
+					delete(st.windows, oldKey)
 					break
 				}
 			}
-			if len(st.windows) >= limit {
-				st.spillLocked(key, cues, log)
-				return
-			}
+		}
+		if len(st.windows) >= limit {
+			st.spillLocked(key, cues, log)
+			return
 		}
 		w = &textCueWindow{seen: make(map[subtitles.Cue]bool, len(cues))}
 		st.windows[key] = w
@@ -191,10 +195,7 @@ func (st *textCueStore) run(log *slog.Logger) {
 					w.queued = true
 					st.queue = append(st.queue, key)
 				}
-			} else {
-				if err != nil {
-					st.markIncompleteLocked(key)
-				}
+			} else if err == nil {
 				delete(st.windows, key)
 			}
 		}
@@ -258,9 +259,8 @@ func (s *Session) textSubtitleDir(index int) string {
 	if s.textSubtitleSource == "" || track == nil || s.m == nil {
 		return ""
 	}
-	// ASS windows stored before drawings were dropped hold vector path
-	// commands as cue text; ASS and SSA tracks read from v2 so they are
-	// collected again. Other codecs keep their windows.
+	// Recollect ASS tracks with styled, identified events and full intervals.
+	// Other codecs keep their existing windows.
 	version := "v1"
 	if assCodec(track.Codec) {
 		version = "v3-events"

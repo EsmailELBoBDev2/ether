@@ -752,10 +752,11 @@ func spellDistance(key string) int {
 
 // searchQuery is a parsed search.
 type searchQuery struct {
-	words     []string
-	runes     []rune // join as runes
-	join      string // the words run together
-	noArticle string // join without a leading article, or ""
+	personText string // raw spelling and punctuation for the person-name parser
+	words      []string
+	runes      []rune // join as runes
+	join       string // the words run together
+	noArticle  string // join without a leading article, or ""
 	// A final four-digit year ("Dune 2021") is also tried as a filter.
 	year     int
 	yearless *searchQuery
@@ -808,9 +809,13 @@ func (q searchQuery) relax() *searchQuery {
 
 func parseSearchQuery(query string) searchQuery {
 	q := newSearchQuery(searchWords(query))
+	q.personText = query
 	if n := len(q.words); n > 1 {
 		if y := searchYear(q.words[n-1]); y > 0 {
 			yl := newSearchQuery(q.words[:n-1])
+			if i := strings.LastIndex(query, q.words[n-1]); i >= 0 {
+				yl.personText = query[:i]
+			}
 			q.year, q.yearless = y, &yl
 		}
 	}

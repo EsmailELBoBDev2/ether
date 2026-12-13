@@ -22,6 +22,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/namematch"
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/text/unicode/norm"
 )
@@ -1929,8 +1930,8 @@ const (
 )
 
 // personSearchScore is a matching person's relevance to query.
-func personSearchScore(query, name string) float64 {
-	if searchFoldName(query) == searchFoldName(name) {
+func personSearchScore(query, name namematch.Terms) float64 {
+	if query.Exact(name) {
 		return searchPersonExactScore
 	}
 	return searchPersonScore
@@ -1961,59 +1962,6 @@ func titleSearchScore(t *frontend.Title, i, n int) float64 {
 
 // reportedScore is a relevance as PMS reports it, between 0 and 1.
 func reportedScore(score float64) float64 { return min(1, score) }
-
-func peopleQueryTerms(query string) []string {
-	var b strings.Builder
-	for _, r := range norm.NFD.String(strings.TrimSpace(query)) {
-		if unicode.Is(unicode.Mn, r) {
-			continue
-		}
-		r = unicode.ToLower(r)
-		switch r {
-		case 'ß':
-			b.WriteString("ss")
-			continue
-		case 'æ':
-			b.WriteString("ae")
-			continue
-		case 'œ':
-			b.WriteString("oe")
-			continue
-		case 'ø':
-			r = 'o'
-		case 'ł':
-			r = 'l'
-		case 'đ', 'ð':
-			r = 'd'
-		}
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte(' ')
-		}
-	}
-	return strings.Fields(b.String())
-}
-
-func personMatchesTerms(name string, terms []string) bool {
-	if len(terms) == 0 {
-		return false
-	}
-	words := peopleQueryTerms(name)
-	for _, term := range terms {
-		matched := false
-		for _, w := range words {
-			if strings.HasPrefix(w, term) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return false
-		}
-	}
-	return true
-}
 
 func personInList(people []frontend.Person, tmdb int64) (frontend.Person, bool) {
 	for _, p := range people {
@@ -2110,7 +2058,8 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 	if !ok {
 		return out
 	}
-	terms := peopleQueryTerms(query)
+	nameQuery := namematch.Parse(query)
+	terms := nameQuery.Split
 	if len(terms) == 0 {
 		return out
 	}
@@ -2179,9 +2128,18 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 	// A person whose whole name is the query leads, then the most credited.
 	// Each person costs a credit walk, so only as many are walked as a hub
 	// can show, with headroom for people with nothing visible.
-	sort.SliceStable(candidates, func(i, j int) bool {
-		return personSearchScore(query, candidates[i].Name) > personSearchScore(query, candidates[j].Name)
-	})
+	type scoredPerson struct {
+		frontend.Person
+		score float64
+	}
+	ranked := make([]scoredPerson, 0, len(candidates))
+	for _, cand := range candidates {
+		name := namematch.Parse(cand.Name)
+		if !frontend.IsPluginPersonID(cand.TMDB) && nameQuery.MatchesPrefix(name) {
+			ranked = append(ranked, scoredPerson{Person: cand, score: personSearchScore(nameQuery, name)})
+		}
+	}
+	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].score > ranked[j].score })
 	walkBudget, partialBudget := limit+limit/2, min(max(limit/2, 3), 15)
 	if len(terms) == 1 && utf8.RuneCountInString(terms[0]) == 1 {
 		// One letter can match a large fraction of the people index. Walk
@@ -2193,13 +2151,10 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 		walkBudget = min(walkBudget, 60)
 		partialBudget = min(partialBudget, 12)
 	}
-	var walked []frontend.Person
+	var walked []scoredPerson
 	budgetSpent := false
-	for _, cand := range candidates {
-		if frontend.IsPluginPersonID(cand.TMDB) || !personMatchesTerms(cand.Name, terms) {
-			continue
-		}
-		exactName := personSearchScore(query, cand.Name) == searchPersonExactScore
+	for _, cand := range ranked {
+		exactName := cand.score == searchPersonExactScore
 		if !exactName {
 			// Partial name matches ("Her" in Barbara Hershey) rank last and
 			// are only a few of the people a hub shows.
@@ -2381,7 +2336,7 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 				if len(out.actors) < limit {
 					person := frontend.Person{TMDB: cand.TMDB, Name: cand.Name, ThumbPath: h.thumbPath}
 					out.actors = append(out.actors, personSearchDirectory(sec, person, "actor", h.count, h.thumbKey, inHub, plexTagKey))
-					out.actorScores = append(out.actorScores, personSearchScore(query, cand.Name))
+					out.actorScores = append(out.actorScores, cand.score)
 				} else {
 					out.actorsMore = true
 				}
@@ -2390,7 +2345,7 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 				if len(out.directors) < limit {
 					person := frontend.Person{TMDB: cand.TMDB, Name: cand.Name, ThumbPath: h.thumbPath}
 					out.directors = append(out.directors, personSearchDirectory(sec, person, "director", h.count, h.thumbKey, inHub, plexTagKey))
-					out.directorScores = append(out.directorScores, personSearchScore(query, cand.Name))
+					out.directorScores = append(out.directorScores, cand.score)
 				} else {
 					out.directorsMore = true
 				}

@@ -10,6 +10,8 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
+	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/namematch"
 )
 
 // canSeePluginTitle reports whether u may see a projected plugin or personal
@@ -211,17 +213,22 @@ func (s *Server) searchPluginPeople(ctx context.Context, pr *Request, query stri
 	if err != nil || len(people) == 0 {
 		return out
 	}
-	var pluginCands []frontend.PersonDetail
+	nameQuery := namematch.Parse(query)
+	type scoredPerson struct {
+		frontend.PersonDetail
+		score float64
+	}
+	var pluginCands []scoredPerson
 	for _, p := range people {
 		if frontend.IsPluginPersonID(p.TMDB) && p.Name != "" {
-			pluginCands = append(pluginCands, p)
+			pluginCands = append(pluginCands, scoredPerson{PersonDetail: p, score: personSearchScore(nameQuery, namematch.Parse(p.Name))})
 		}
 	}
 	if len(pluginCands) == 0 {
 		return out
 	}
 	sort.SliceStable(pluginCands, func(i, j int) bool {
-		return personSearchScore(query, pluginCands[i].Name) > personSearchScore(query, pluginCands[j].Name)
+		return pluginCands[i].score > pluginCands[j].score
 	})
 
 	creditLimit := max(limit*3, 30)
@@ -323,7 +330,7 @@ func (s *Server) searchPluginPeople(ctx context.Context, pr *Request, query stri
 				if len(out.actors) < limit {
 					person := frontend.Person{TMDB: cand.TMDB, Name: cand.Name, ThumbPath: h.thumbPath}
 					out.actors = append(out.actors, personSearchDirectory(h.sec, person, "actor", h.count, h.thumbKey, inHub, ""))
-					out.actorScores = append(out.actorScores, personSearchScore(query, cand.Name))
+					out.actorScores = append(out.actorScores, cand.score)
 				} else {
 					out.actorsMore = true
 				}
@@ -332,7 +339,7 @@ func (s *Server) searchPluginPeople(ctx context.Context, pr *Request, query stri
 				if len(out.directors) < limit {
 					person := frontend.Person{TMDB: cand.TMDB, Name: cand.Name, ThumbPath: h.thumbPath}
 					out.directors = append(out.directors, personSearchDirectory(h.sec, person, "director", h.count, h.thumbKey, inHub, ""))
-					out.directorScores = append(out.directorScores, personSearchScore(query, cand.Name))
+					out.directorScores = append(out.directorScores, cand.score)
 				} else {
 					out.directorsMore = true
 				}
@@ -373,28 +380,10 @@ func mergePeopleSearchResults(base, extra peopleSearchResult, limit int) peopleS
 	if base.titles == nil {
 		base.titles = map[frontend.MediaType][]reasonedTitle{}
 	}
-	for _, i := range RangeSlice(len(extra.actors)) {
-		if limit <= 0 || len(base.actors) < limit {
-			base.actors = append(base.actors, extra.actors[i])
-			base.actorScores = append(base.actorScores, extra.actorScores[i])
-		} else {
-			base.actorsMore = true
-		}
-	}
-	if extra.actorsMore {
-		base.actorsMore = true
-	}
-	for _, i := range RangeSlice(len(extra.directors)) {
-		if limit <= 0 || len(base.directors) < limit {
-			base.directors = append(base.directors, extra.directors[i])
-			base.directorScores = append(base.directorScores, extra.directorScores[i])
-		} else {
-			base.directorsMore = true
-		}
-	}
-	if extra.directorsMore {
-		base.directorsMore = true
-	}
+	base.actors, base.actorScores, base.actorsMore = mergePersonDirectories(
+		base.actors, extra.actors, base.actorScores, extra.actorScores, limit, base.actorsMore || extra.actorsMore)
+	base.directors, base.directorScores, base.directorsMore = mergePersonDirectories(
+		base.directors, extra.directors, base.directorScores, extra.directorScores, limit, base.directorsMore || extra.directorsMore)
 	for typ, rts := range extra.titles {
 		seen := make(map[frontend.RatingKey]bool, len(base.titles[typ]))
 		for _, rt := range base.titles[typ] {
@@ -410,12 +399,13 @@ func mergePeopleSearchResults(base, extra peopleSearchResult, limit int) peopleS
 	return base
 }
 
-func RangeSlice(n int) []int {
-	out := make([]int, n)
-	for i := range out {
-		out[i] = i
+func mergePersonDirectories(base, extra []model.Directory, baseScores, extraScores []float64, limit int, more bool) ([]model.Directory, []float64, bool) {
+	dirs := append(base, extra...)
+	scores := rankDirectories(dirs, append(baseScores, extraScores...))
+	if limit > 0 && len(dirs) > limit {
+		return dirs[:limit], scores[:limit], true
 	}
-	return out
+	return dirs, scores, more
 }
 
 // resolvePluginPerson resolves /library/people/{id} when {id} is a deterministic

@@ -172,7 +172,7 @@ func foldPersonNames(ctx context.Context, tx *sql.Tx, credits []personCredit) er
 	}
 	for start := 0; start < len(fresh); start += 500 {
 		part := fresh[start:min(start+500, len(fresh))]
-		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_person_names_fts(rowid, name) SELECT person_tmdb, name FROM catalog_person_names WHERE person_tmdb IN (`+placeholders(len(part))+`)`, part...); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_person_names_fts(rowid, search_terms) SELECT person_tmdb, search_terms FROM catalog_person_names WHERE person_tmdb IN (`+placeholders(len(part))+`)`, part...); err != nil {
 			return err
 		}
 	}

@@ -159,9 +159,13 @@ func (s *Servers) explainShow(ctx context.Context, out StepAsideExplanation, key
 	out.Title = s.titleOf(ctx, key)
 
 	snapshot := s.Held()
-	var copies map[int64]core.StepAsideShowCopy
+	copies := make(map[int64]core.StepAsideShowCopy)
 	if snapshot != nil {
-		copies = snapshot.ShowCopies[key]
+		for _, server := range servers {
+			if copy, ok := snapshot.ShowCopies[key][server.id]; ok {
+				copies[server.id] = copy
+			}
+		}
 	}
 	if len(copies) == 0 {
 		// No step-aside server holds any episode of this show.

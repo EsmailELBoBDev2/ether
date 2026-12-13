@@ -293,7 +293,7 @@ func (s *Server) prepareQueueFeature(r *http.Request, pr *Request, feature front
 			caps = s.releaseChoiceCaps(&request, feature)
 		}
 		ctx = frontend.WithExplicitPlay(p.sourceDecisionContext(withRequest(ctx, &request)))
-		_, err = s.prepareIssuedVersion(ctx, &request, feature, caps, selector, true)
+		_, err = s.prepareIssuedVersion(ctx, &request, feature, caps, selector, true, false)
 		return err
 	})
 }

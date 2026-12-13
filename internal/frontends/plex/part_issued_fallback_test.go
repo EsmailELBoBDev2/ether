@@ -87,7 +87,7 @@ func TestPrepareIssuedVersionPluginFallback(t *testing.T) {
 			pr := &Request{User: &ownerUser, ClientID: "device"}
 			ctx := context.WithValue(context.Background(), partDownloadCtxKey{}, c.download)
 			ctx = withPluginMusicFallback(ctx, c.pluginMusic && c.fromStart)
-			ps, err := f.srv.prepareIssuedVersion(ctx, pr, c.key, core.ClientCaps{ClientID: "device"}, "relA", partAllowsFallback(c.download, c.pluginMusic, c.fromStart))
+			ps, err := f.srv.prepareIssuedVersion(ctx, pr, c.key, core.ClientCaps{ClientID: "device"}, "relA", partAllowsFallback(c.download, c.pluginMusic, c.fromStart), false)
 			if c.wantErr != nil {
 				if !errors.Is(err, c.wantErr) {
 					t.Fatalf("err = %v, want %v", err, c.wantErr)

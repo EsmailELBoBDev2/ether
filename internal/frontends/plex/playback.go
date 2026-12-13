@@ -4089,7 +4089,8 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		}
 		partCtx := context.WithValue(ctx, partDownloadCtxKey{}, download)
 		partCtx = withPluginMusicFallback(partCtx, pluginMusic && fromStart)
-		ps, err = s.prepareIssuedVersion(partCtx, pr, key, caps, partSelector, partAllowsFallback(download, pluginMusic, fromStart))
+		allowVersionCopy := r.Method == http.MethodGet && !download && fromStart
+		ps, err = s.prepareIssuedVersion(partCtx, pr, key, caps, partSelector, partAllowsFallback(download, pluginMusic, fromStart), allowVersionCopy)
 		if playbackAdmissionInterrupted(w, r, ctx) {
 			return
 		}

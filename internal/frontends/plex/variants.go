@@ -732,7 +732,7 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 			s.log.Info("plex mid-stream cap: previous release failed, applying the declared height", "key", p.key, "release", prev, "err", err)
 		}
 	}
-	ps, err := s.prepareIssuedVersion(p.sourceDecisionContext(ctx), pr, p.key, caps, p.variantRelease, true)
+	ps, err := s.prepareIssuedVersion(p.sourceDecisionContext(ctx), pr, p.key, caps, p.variantRelease, true, true)
 	if err != nil {
 		s.endVersionFlow(ctx, s.playIdentityFor(pr, p.key))
 	}
@@ -807,7 +807,7 @@ func partKeepsAdmittedRelease(download, pluginMusic bool) bool {
 	return !download || pluginMusic
 }
 
-func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key frontend.RatingKey, caps frontend.ClientCaps, selector string, allowSlotDiscovery bool) (*frontend.PlaySession, error) {
+func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key frontend.RatingKey, caps frontend.ClientCaps, selector string, allowSlotDiscovery, allowVersionCopy bool) (*frontend.PlaySession, error) {
 	if isReleaseChoice(selector) {
 		return s.prepareReleaseChoice(ctx, pr, key, caps, selector)
 	}
@@ -887,6 +887,12 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 	if err != nil && pluginFallsBack(err) {
 		fellBack(release, err)
 		return s.prepareForRelease(ctx, pr.User, key, caps, "", false)
+	}
+	if err != nil && allowVersionCopy && slot && issued && release != selector && !s.isExpKindKey(key) {
+		// Plex clients can send a quality slot for the main Play action.
+		// Open its listed copy first, then try another copy within that
+		// slot while preserving the Media and Part IDs the client selected.
+		return frontend.RetryVersionCopy(frontend.WithExplicitPlay(ctx), offer, "", err, open)
 	}
 	return ps, err
 }

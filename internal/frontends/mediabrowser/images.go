@@ -111,10 +111,13 @@ func applyCardArtwork(r *http.Request, item map[string]any) {
 	}
 }
 
-// Native clients can reuse list artwork on details. Only clients known to
-// treat the substituted Primary as card artwork should receive it.
+// Native clients can reuse list artwork on details. Only clients that render
+// the Jellyfin Web interface (in a browser, the desktop shells or the Android
+// app's web view) treat the substituted Primary as card artwork.
 func supportsCardArtwork(r *http.Request) bool {
-	return strings.EqualFold(device(r).Product, "Jellyfin Web")
+	product := device(r).Product
+	return strings.EqualFold(product, "Jellyfin Web") || strings.EqualFold(product, "Jellyfin Android") ||
+		isDesktopMediaBrowserClient(product)
 }
 
 // Square is a frame in Jellyfin Web. Its explicit square artwork preference

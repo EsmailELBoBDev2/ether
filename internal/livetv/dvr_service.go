@@ -11,7 +11,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
-	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 // DVRSettings is the recording configuration the app supplies.
@@ -57,8 +56,7 @@ type dvrRuntime struct {
 	watched dvr.WatchedFunc
 	// changed is told when a recording finishes or is deleted, so the
 	// recordings library follows.
-	changed     atomic.Pointer[func()]
-	viewerTunes atomic.Int32
+	changed atomic.Pointer[func()]
 }
 
 // SetDVRRecordingsChanged registers the callback the recordings library
@@ -394,78 +392,3 @@ func dvrProgramme(p Programme, channelName string) dvr.Programme {
 var errDVROff = errors.New("recording is not available")
 
 type dvrTuneKey struct{}
-
-// yieldForViewer drops one recording subscription when it can free the
-// resource a viewer needs. The recorder can retry once admission finishes.
-func (d *dvrRuntime) yieldForViewer(ctx context.Context, u *core.User, channelID string, tuneErr error) bool {
-	providerBusy := errors.Is(tuneErr, ErrProviderBusy)
-	providerPaced := errors.Is(tuneErr, ErrProviderPaced)
-	// ErrProviderBusy and ErrProviderPaced wrap core.ErrStreamLimit; only a
-	// per-viewer stream limit restricts yielding to the viewer's own jobs.
-	streamLimit := errors.Is(tuneErr, core.ErrStreamLimit) && !providerBusy && !providerPaced
-	if !streamLimit && !providerBusy && !errors.Is(tuneErr, transcode.ErrTooManyTranscodes) {
-		return false
-	}
-	if u == nil {
-		return false
-	}
-	s := d.s
-	var accounts map[string]bool
-	var userID int64
-	if streamLimit {
-		userID = u.ID
-	}
-	if providerBusy {
-		c, err := s.Channel(ctx, channelID)
-		if err != nil {
-			return false
-		}
-		accounts = map[string]bool{c.SourceID: true}
-		for _, src := range c.StreamSources {
-			accounts[providerSourceID(c, src)] = true
-		}
-	}
-	if !d.yieldSession(ctx, userID, accounts) {
-		return false
-	}
-	if providerBusy {
-		for account := range accounts {
-			s.preemptIdleProvider(account, channelID)
-		}
-	} else if !streamLimit {
-		s.broadcasts.yieldIdleForCapacity(ctx, nil)
-	}
-	return true
-}
-
-func (d *dvrRuntime) yieldSession(ctx context.Context, userID int64, accounts map[string]bool) bool {
-	s := d.s
-	d.mu.Lock()
-	var chosen *dvrRecorder
-	var id string
-	for _, rec := range d.active {
-		if userID != 0 && rec.userID != userID {
-			continue
-		}
-		if sessionID := rec.session.Load(); sessionID != nil {
-			s.mu.Lock()
-			ss := s.sessions[*sessionID]
-			s.mu.Unlock()
-			if ss == nil {
-				continue
-			}
-			ss.mu.Lock()
-			account := providerSourceID(ss.info.Channel, ss.inputSource)
-			ss.mu.Unlock()
-			if accounts == nil || accounts[account] {
-				chosen, id = rec, *sessionID
-				break
-			}
-		}
-	}
-	d.mu.Unlock()
-	if chosen == nil {
-		return false
-	}
-	return s.Stop(ctx, id, &core.User{ID: chosen.userID}) == nil
-}

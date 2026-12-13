@@ -374,10 +374,6 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			}
 		}
 		if sessionID == "" {
-			if r.d.viewerTunes.Load() > 0 {
-				r.wait(ctx, time.Second, end)
-				continue
-			}
 			caps := dvrCaps
 			caps.ClientID = "ether-dvr-" + r.job.ID + "-" + r.lease.Generation
 			info, err := r.d.tune(context.WithValue(ctx, dvrTuneKey{}, true), user, r.job.Programme.ChannelID, caps, caps.ClientID)

@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -17,6 +18,7 @@ type deviceSwitch struct {
 	callerHandover bool
 	cancel         context.CancelFunc
 	previous       map[string]bool
+	yielded        atomic.Bool
 }
 
 func switchConflicts(oldUser int64, old core.ClientCaps, userID int64, caps core.ClientCaps) bool {
@@ -78,6 +80,17 @@ func (tx *deviceSwitch) lockAdmission(ctx context.Context, u *core.User) error {
 	}
 	if limit > 0 && s.activeStreamCountLocked(u.ID, tx.caps.MultiviewGroup, tx.caps.ClientID, playing, tx.previous) >= limit {
 		s.mu.Unlock()
+		if tx.yieldRecording(ctx, viewerCapacity{userID: u.ID}) {
+			s.mu.Lock()
+			if err := ctx.Err(); err != nil {
+				s.mu.Unlock()
+				return err
+			}
+			if s.activeStreamCountLocked(u.ID, tx.caps.MultiviewGroup, tx.caps.ClientID, playing, tx.previous) < limit {
+				return nil
+			}
+			s.mu.Unlock()
+		}
 		return core.ErrStreamLimit
 	}
 	return nil
@@ -85,7 +98,13 @@ func (tx *deviceSwitch) lockAdmission(ctx context.Context, u *core.User) error {
 
 func (tx *deviceSwitch) reserve(ctx context.Context, admit func() error) error {
 	err := admit()
-	if errors.Is(err, core.ErrStreamLimit) && tx.dropPrevious(ctx, "") {
+	if !errors.Is(err, core.ErrStreamLimit) {
+		return err
+	}
+	if tx.dropPrevious(ctx, "") {
+		err = admit()
+	}
+	if errors.Is(err, core.ErrStreamLimit) && tx.yieldRecording(ctx, viewerCapacity{userID: tx.userID}) {
 		return admit()
 	}
 	return err

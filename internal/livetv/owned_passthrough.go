@@ -57,6 +57,7 @@ type ownedShared struct {
 // ownedLease is a session's hold on a timeline.
 type ownedLease struct {
 	tl       *ownedTimeline
+	shared   *ownedShared
 	relay    *relayProducer // set for relay sessions
 	provider func() *providerChange
 	once     sync.Once
@@ -163,7 +164,7 @@ func (s *Service) acquirePassthrough(ss *session) *ownedLease {
 	}
 	sh.sessions[ss] = struct{}{}
 	st.mu.Unlock()
-	return &ownedLease{tl: sh.tl, provider: sh.p.servingProvider, release: func() {
+	return &ownedLease{tl: sh.tl, shared: sh, provider: sh.p.servingProvider, release: func() {
 		st.mu.Lock()
 		delete(sh.sessions, ss)
 		sh.refs--
@@ -266,6 +267,7 @@ type passthroughProducer struct {
 	releaseSlot  func()
 	inputKey     string
 	inputAccount string
+	heldInput    atomic.Pointer[recordingInput]
 
 	rounds int // failover rounds since the last progress
 
@@ -390,6 +392,7 @@ func (p *passthroughProducer) open(ctx context.Context, src StreamSource, raw st
 	p.releaseInput()
 	p.login, p.releaseSlot = lease, release
 	p.inputKey, p.inputAccount = key, source
+	p.heldInput.Store(&recordingInput{ref: providerInputRef{source, key}, login: lease})
 	accepted = true
 	if lease != nil {
 		// The next resolution starts with the original stream coordinates.
@@ -497,6 +500,7 @@ func (p *passthroughProducer) servingProvider() *providerChange {
 }
 
 func (p *passthroughProducer) releaseInput() {
+	p.heldInput.Store(nil)
 	p.s.releaseLogin(p.login)
 	p.login = nil
 	if p.releaseSlot != nil {

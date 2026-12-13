@@ -466,17 +466,7 @@ func (s *Service) Tune(ctx context.Context, u *core.User, channelID string, caps
 // TuneWithSession preserves the client's playback-session identity independently
 // of the server's stream, subscription and activity identities.
 func (s *Service) TuneWithSession(ctx context.Context, u *core.User, channelID string, caps core.ClientCaps, clientSessionID string) (SessionInfo, error) {
-	d := s.recorder
-	if d == nil {
-		return s.tuneWithSession(ctx, u, channelID, caps, clientSessionID)
-	}
-	d.viewerTunes.Add(1)
-	defer d.viewerTunes.Add(-1)
-	result, err := s.tuneWithSession(ctx, u, channelID, caps, clientSessionID)
-	if ctx.Err() == nil && d.yieldForViewer(ctx, u, channelID, err) {
-		return s.tuneWithSession(ctx, u, channelID, caps, clientSessionID)
-	}
-	return result, err
+	return s.tuneWithSession(ctx, u, channelID, caps, clientSessionID)
 }
 
 func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID string, caps core.ClientCaps, clientSessionID string) (result SessionInfo, resultErr error) {
@@ -713,14 +703,20 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	// waiting behind up to ~10s of upstream work.
 	if s.useBroadcast(c) {
 		var relaySeed *steadyLink
-		err = s.startBroadcastWithRelaySeed(ctx, ss, &relaySeed)
+		err = switchTx.retryEncoder(ctx, func() error {
+			return s.startBroadcastWithRelaySeed(ctx, ss, &relaySeed)
+		})
 		defer relaySeed.close(s)
 		if errors.Is(err, errSteadyRefused) {
 			// A refused tune is an ordinary direct session: it holds its own
 			// viewer reservation instead of a share of the channel output.
-			err = s.reserveDirectViewer(u, caps, ss)
+			err = s.reserveDirectViewer(ctx, u, caps, ss)
 			if err == nil {
-				err = s.startIPTVSession(ctx, ss, relaySeed)
+				err = switchTx.retryEncoder(ctx, func() error {
+					seed := relaySeed
+					relaySeed = nil
+					return s.startIPTVSession(ctx, ss, seed)
+				})
 			}
 		}
 		if err != nil {
@@ -728,7 +724,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 			return SessionInfo{}, s.wrapProviderConnectionCap(c.SourceID, err)
 		}
 	} else {
-		err = s.startIPTVSession(ctx, ss, nil)
+		err = switchTx.retryEncoder(ctx, func() error { return s.startIPTVSession(ctx, ss, nil) })
 		if err != nil {
 			s.Stop(ctx, ss.info.ID, u)
 			return SessionInfo{}, s.wrapProviderConnectionCap(c.SourceID, err)

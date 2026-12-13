@@ -2054,7 +2054,7 @@ func (h *Hub) callFeedEvents(ctx context.Context, info FeedInfo, q EventQuery) (
 		if strings.TrimSpace(ev.ID) == "" {
 			continue
 		}
-		normalized = append(normalized, ev)
+		normalized = append(normalized, NormalizeEvent(info.PluginID, info.FeedID, ev))
 	}
 	out.Events = normalized
 	return out, 0, nil
@@ -2088,7 +2088,7 @@ func (h *Hub) callEventDetail(ctx context.Context, info FeedInfo, localID string
 	if strings.TrimSpace(out.ID) == "" {
 		out.ID = localID
 	}
-	return out, nil
+	return NormalizeDetail(info.PluginID, info.FeedID, out), nil
 }
 
 func classifyPluginError(err error, pr plugins.Response) error {
@@ -2179,6 +2179,8 @@ func (h *Hub) mergeEvents(pluginID, feedID string, events []core.LiveEvent, sour
 			sourceAt = previous.sourceAt
 		}
 		if sourceAt.Equal(previous.sourceAt) {
+			// Order replicated corrections by the sender's revision. Local
+			// delivery revisions may have advanced independently.
 			if !replicaAt.IsZero() && !replicaAt.After(previous.replicaAt) {
 				continue
 			}

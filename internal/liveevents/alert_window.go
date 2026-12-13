@@ -65,13 +65,13 @@ type AlertSchedulerOptions struct {
 	Favorites FavoriteEntitiesReader
 	Poller    AlertFeedPoller
 	Engine    *AlertEngine
-	// HubDeliversTransitions uses Engine only for silent schedule discovery.
-	// The hub delivers transitions from its accepted event batches.
-	HubDeliversTransitions bool
-	Now                    func() time.Time
-	ScheduleInterval       time.Duration
-	MinPollInterval        time.Duration
-	MaxWindowAge           time.Duration
+	// SeedScheduleEvent establishes silent discovery baselines for callers
+	// that deliver accepted transitions separately.
+	SeedScheduleEvent func(core.LiveEvent)
+	Now               func() time.Time
+	ScheduleInterval  time.Duration
+	MinPollInterval   time.Duration
+	MaxWindowAge      time.Duration
 }
 
 // AlertScheduler performs bounded background alert polling ONLY inside open
@@ -80,14 +80,14 @@ type AlertSchedulerOptions struct {
 // favourites. When no viewer has favourites, it performs zero fetches and
 // sleeps idle until NotifyFavoritesChanged is signaled.
 type AlertScheduler struct {
-	favorites              FavoriteEntitiesReader
-	poller                 AlertFeedPoller
-	engine                 *AlertEngine
-	hubDeliversTransitions bool
-	now                    func() time.Time
-	scheduleInterval       time.Duration
-	minPollInterval        time.Duration
-	maxWindowAge           time.Duration
+	favorites         FavoriteEntitiesReader
+	poller            AlertFeedPoller
+	engine            *AlertEngine
+	seedScheduleEvent func(core.LiveEvent)
+	now               func() time.Time
+	scheduleInterval  time.Duration
+	minPollInterval   time.Duration
+	maxWindowAge      time.Duration
 
 	wakeCh chan struct{}
 
@@ -114,18 +114,22 @@ func NewAlertScheduler(opts AlertSchedulerOptions) *AlertScheduler {
 	if maxWin <= 0 {
 		maxWin = DefaultMaxAlertWindowDuration
 	}
+	seed := opts.SeedScheduleEvent
+	if seed == nil && opts.Engine != nil {
+		seed = opts.Engine.SeedScheduleEvent
+	}
 	return &AlertScheduler{
-		favorites:              opts.Favorites,
-		poller:                 opts.Poller,
-		engine:                 opts.Engine,
-		hubDeliversTransitions: opts.HubDeliversTransitions,
-		now:                    nowFn,
-		scheduleInterval:       schedInt,
-		minPollInterval:        minPoll,
-		maxWindowAge:           maxWin,
-		wakeCh:                 make(chan struct{}, 1),
-		feeds:                  make(map[feedKey]*feedScheduleState),
-		windows:                make(map[string]*trackedAlertWindow),
+		favorites:         opts.Favorites,
+		poller:            opts.Poller,
+		engine:            opts.Engine,
+		seedScheduleEvent: seed,
+		now:               nowFn,
+		scheduleInterval:  schedInt,
+		minPollInterval:   minPoll,
+		maxWindowAge:      maxWin,
+		wakeCh:            make(chan struct{}, 1),
+		feeds:             make(map[feedKey]*feedScheduleState),
+		windows:           make(map[string]*trackedAlertWindow),
 	}
 }
 
@@ -374,13 +378,13 @@ func (s *AlertScheduler) ingestSchedule(
 	}
 	for _, ev := range st.schedule {
 		s.updateWindowLocked(fk, st, feedFavs, ev, now)
-		if s.engine == nil || !matchesAnyFavorite(ev, feedFavs) {
+		if !matchesAnyFavorite(ev, feedFavs) {
 			continue
 		}
-		if ev.Status.State == core.LiveEventStateIn && !s.hubDeliversTransitions {
+		if ev.Status.State == core.LiveEventStateIn && s.engine != nil {
 			matchingLive = append(matchingLive, ev)
-		} else {
-			s.engine.SeedScheduleEvent(ev)
+		} else if s.seedScheduleEvent != nil {
+			s.seedScheduleEvent(ev)
 		}
 	}
 	s.mu.Unlock()
@@ -403,7 +407,7 @@ func (s *AlertScheduler) ingestPollEvents(ctx context.Context, fk feedKey, st *f
 		}
 		st.schedule[ev.ID] = ev
 		s.updateWindowLocked(fk, st, feedFavs, ev, now)
-		if s.engine != nil && !s.hubDeliversTransitions {
+		if s.engine != nil {
 			updates = append(updates, ev)
 		}
 	}

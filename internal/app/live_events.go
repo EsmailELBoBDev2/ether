@@ -106,10 +106,9 @@ func (a *App) buildLiveEvents() {
 		})
 		a.liveAlertEngine = alertEngine
 		a.liveAlertScheduler = liveevents.NewAlertScheduler(liveevents.AlertSchedulerOptions{
-			Favorites:              favReader,
-			Poller:                 hubAlertPoller{hub: hub},
-			Engine:                 alertEngine,
-			HubDeliversTransitions: true,
+			Favorites:         favReader,
+			Poller:            hubAlertPoller{hub: hub},
+			SeedScheduleEvent: alertEngine.SeedScheduleEvent,
 		})
 		hub.OnEventBatch(func(changed []core.LiveEvent) {
 			if !hub.IsLeading() {

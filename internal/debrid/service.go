@@ -2625,7 +2625,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		p.DisplayOrigin = providerConfig.Name
 	}
 	p.TorrentID, p.FileID, p.Path, p.Size, p.Link, p.Zip = acq.TorrentID, acq.File.ID, acq.File.Path, acq.File.Size, acq.File.Link, acq.File.Zip
-	tracked := acq.Added && !download && !lowPriority(ctx) && s.trackPlayTrial(ctx, e, p)
+	tracked := acq.Added && !acq.maybeHeld && !download && !lowPriority(ctx) && s.trackPlayTrial(ctx, e, p)
 	if !s.reusePlayTrial(ctx, p, acq.Added) {
 		return Payload{}, ErrGone
 	}
@@ -2643,7 +2643,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		if errors.Is(err, ErrBlockedFile) {
 			e.count(func(st *ProviderStats) { st.Blocked++ })
 		} else if errors.Is(err, ErrBlocked) {
-			s.blockedFile(ctx, e, hash, acq.TorrentID, acq.Added && !tracked && cfg.RemoveUncached, req.MayRemove)
+			s.blockedFile(ctx, e, hash, acq.TorrentID, acq.Added && !acq.maybeHeld && !tracked && cfg.RemoveUncached, req.MayRemove)
 		}
 		return Payload{}, err
 	}

@@ -384,7 +384,7 @@ func openedViewerProbe(rel core.Release, payload []byte, size int64) viewerProbe
 		// The descriptor identifies what actually opened. It can provide the
 		// torrent hash and scope even when the release record was incomplete.
 		rel.InfoHash = p.InfoHash
-		if !rel.HasFileOrEpisodeScope() && p.Target != nil {
+		if p.Target != nil && (core.Release{Target: p.Target}).HasFileOrEpisodeScope() {
 			rel.Target = p.Target
 		}
 		sel = selectedViewerProbe(rel)
@@ -435,7 +435,8 @@ func (m *Manager) cachedSelectedVariantInfo(ctx context.Context, userID int64, k
 }
 
 func cachedViewerProbe(probes map[string]viewerProbe, rel core.Release) (core.MediaInfo, bool) {
-	if probe, ok := probes[rel.ID]; ok && selectedViewerProbe(rel).matches(probe.selection) {
+	want := selectedViewerProbe(rel)
+	if probe, ok := probes[want.ScopedID]; ok && want.matches(probe.selection) {
 		return core.CloneMediaInfo(probe.info), true
 	}
 	return core.MediaInfo{}, false
@@ -470,7 +471,7 @@ func (m *Manager) cachedVariantProbes(ctx context.Context, userID int64, key cor
 				if record.Selection != nil {
 					selection = *record.Selection
 				}
-				out[relID] = viewerProbe{info: facts, selection: selection}
+				out[selection.ScopedID] = viewerProbe{info: facts, selection: selection}
 			}
 		}
 		return out, rows.Err()

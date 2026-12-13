@@ -306,7 +306,7 @@ func (m *Manager) cacheReleaseProbeLocked(key string, facts core.MediaInfo) {
 		m.releaseProbesLoaded = false
 		return
 	}
-	m.releaseProbes[key] = facts
+	m.releaseProbes[key] = core.CloneMediaInfo(facts)
 }
 
 func (m *Manager) mergeAndCacheReleaseProbe(keys []string, facts core.MediaInfo, aliasID string) core.MediaInfo {
@@ -332,9 +332,16 @@ func (m *Manager) writeReleaseProbeFacts(ctx context.Context, keys []string, fac
 	defer releaseProbePublication.Unlock()
 	ctx = context.WithoutCancel(ctx)
 
-	// The writer's preload may be incomplete. Merge durable facts before
-	// replacing the rows, including facts written through another manager.
-	if previous, err := m.loadReleaseProbeKeys(ctx, keys); err == nil {
+	// A partial preload can be missing durable enrichment. A complete
+	// preload already includes successful writes from peers on this store.
+	m.releaseProbeMu.RLock()
+	complete := m.releaseProbesLoaded
+	m.releaseProbeMu.RUnlock()
+	if !complete {
+		previous, err := m.loadReleaseProbeKeys(ctx, keys)
+		if err != nil {
+			return m.mergeAndCacheReleaseProbe(keys, facts, aliasID)
+		}
 		for _, key := range keys {
 			if prev := previous[key]; len(prev.Streams) > 0 {
 				mergeKnownTrailerFacts(&facts, prev)

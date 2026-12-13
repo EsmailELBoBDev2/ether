@@ -108,44 +108,6 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	if *source == "" {
 		return 2, fmt.Errorf("-source is required")
 	}
-	dir := *out
-	if dir == "" {
-		var err error
-		if dir, err = os.MkdirTemp("", "etherperf-"); err != nil {
-			return 2, err
-		}
-	}
-	dir = absPath(dir)
-	data := filepath.Join(dir, "data")
-	if fileExists(data) {
-		return 2, fmt.Errorf("%s already exists; choose a fresh -out", data)
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return 2, err
-	}
-	log := func(format string, a ...any) { fmt.Fprintf(os.Stderr, "etherperf: "+format+"\n", a...) }
-	server := *bin
-	if server == "" {
-		server = filepath.Join(dir, "ether")
-		log("building ./cmd/ether")
-		if err := buildServer(ctx, server); err != nil {
-			return 2, fmt.Errorf("build: %w", err)
-		}
-	}
-	log("copying %s", *source)
-	if err := copyDataDir(ctx, *source, data); err != nil {
-		return 2, err
-	}
-	if err := sanitizeConfig(filepath.Join(data, "config.json"), *port, *keepProviders); err != nil {
-		return 2, fmt.Errorf("sanitize settings: %w", err)
-	}
-	// The measured build migrates its own copy: this tool's migrations may
-	// be newer than a baseline build's, and must not reach its schema.
-	log("migrating the copy with the measured build")
-	migrated, err := migrateCopy(ctx, server, data, *port, dir)
-	if err != nil {
-		return 2, fmt.Errorf("migrate: %w", err)
-	}
 	var names []string
 	if *only != "" {
 		names = strings.Split(*only, ",")
@@ -203,6 +165,44 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	}
 	if len(cs) == 0 {
 		return 2, fmt.Errorf("no replay steps selected")
+	}
+	dir := *out
+	if dir == "" {
+		var err error
+		if dir, err = os.MkdirTemp("", "etherperf-"); err != nil {
+			return 2, err
+		}
+	}
+	dir = absPath(dir)
+	data := filepath.Join(dir, "data")
+	if fileExists(data) {
+		return 2, fmt.Errorf("%s already exists; choose a fresh -out", data)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return 2, err
+	}
+	log := func(format string, a ...any) { fmt.Fprintf(os.Stderr, "etherperf: "+format+"\n", a...) }
+	server := *bin
+	if server == "" {
+		server = filepath.Join(dir, "ether")
+		log("building ./cmd/ether")
+		if err := buildServer(ctx, server); err != nil {
+			return 2, fmt.Errorf("build: %w", err)
+		}
+	}
+	log("copying %s", *source)
+	if err := copyDataDir(ctx, *source, data); err != nil {
+		return 2, err
+	}
+	if err := sanitizeConfig(filepath.Join(data, "config.json"), *port, *keepProviders); err != nil {
+		return 2, fmt.Errorf("sanitize settings: %w", err)
+	}
+	// The measured build migrates its own copy: this tool's migrations may
+	// be newer than a baseline build's, and must not reach its schema.
+	log("migrating the copy with the measured build")
+	migrated, err := migrateCopy(ctx, server, data, *port, dir)
+	if err != nil {
+		return 2, fmt.Errorf("migrate: %w", err)
 	}
 	viewers, err := mintCopy(ctx, data, *viewerCount)
 	if err != nil {

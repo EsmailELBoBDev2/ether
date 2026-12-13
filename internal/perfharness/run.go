@@ -47,16 +47,24 @@ type Result struct {
 	// Set when the runner measures (Measure): the bytes on the wire, the
 	// body's size gzipped at the default level, and the server's CPU time
 	// and block IO while it answered.
-	WireBytes  int           `json:"wireBytes,omitempty"`
-	GzipBytes  int           `json:"gzipBytes,omitempty"`
-	CPU        time.Duration `json:"cpu,omitempty"`
-	ReadBytes  int64         `json:"readBytes,omitempty"`
-	WriteBytes int64         `json:"writeBytes,omitempty"`
-	Probed     bool          `json:"probed,omitempty"`
+	WireBytes  int              `json:"wireBytes,omitempty"`
+	GzipBytes  int              `json:"gzipBytes,omitempty"`
+	CPU        time.Duration    `json:"cpu,omitempty"`
+	ReadBytes  int64            `json:"readBytes,omitempty"`
+	WriteBytes int64            `json:"writeBytes,omitempty"`
+	Probed     bool             `json:"probed,omitempty"`
+	Counters   resourceCounters `json:"counters,omitempty"`
 	// Items and TotalSize are a Plex MediaContainer's size and totalSize
 	// (measure mode), so an empty page is not mistaken for a fast one.
 	Items     int `json:"items,omitempty"`
 	TotalSize int `json:"totalSize,omitempty"`
+}
+
+func (r Result) measuredCounters() resourceCounters {
+	if r.Counters == 0 && r.Probed {
+		return allCounters // legacy result with no per-counter coverage
+	}
+	return r.Counters
 }
 
 // outcome is the replay verdict shared by route coverage and both reports.
@@ -327,10 +335,19 @@ func (r *Runner) do(ctx context.Context, phase string, c Client, s *session, st 
 	buf, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	res.Dur = time.Since(start)
-	if probe != nil && probeErr == nil {
-		if after, err := probe.Sample(); err == nil {
-			d := after.Sub(before)
-			res.CPU, res.ReadBytes, res.WriteBytes, res.Probed = d.CPU, d.ReadBytes, d.WriteBytes, true
+	if probe != nil && before.counters(probeErr) != 0 {
+		after, err := probe.Sample()
+		d := after.Sub(before)
+		res.Counters = d.valid & before.counters(probeErr) & after.counters(err)
+		res.Probed = res.Counters != 0
+		if res.Counters&counterCPU != 0 {
+			res.CPU = d.CPU
+		}
+		if res.Counters&counterRead != 0 {
+			res.ReadBytes = d.ReadBytes
+		}
+		if res.Counters&counterWrite != 0 {
+			res.WriteBytes = d.WriteBytes
 		}
 	}
 	res.Status = resp.StatusCode

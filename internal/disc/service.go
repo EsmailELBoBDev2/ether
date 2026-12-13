@@ -134,6 +134,8 @@ type Binding struct {
 
 type Bind func(operation, lifetime context.Context) (Binding, error)
 
+const idleTimeoutReason = "idle_timeout"
+
 func NewService(ctx context.Context, opts ServiceOptions) *Service {
 	if opts.MaxPerViewer <= 0 {
 		opts.MaxPerViewer = 2
@@ -351,7 +353,7 @@ func (s *Service) run(ss *session) {
 		delete(s.sessions, ss.id)
 		if !ss.discardFinal && s.ctx.Err() == nil {
 			switch value.State.Reason {
-			case "closed", "superseded", "idle_timeout":
+			case "closed", "superseded", idleTimeoutReason:
 			default:
 				if value.State.Mode == Ended {
 					s.keepFinal(ss.owner, value)
@@ -378,7 +380,7 @@ func (s *Service) run(ss *session) {
 			case <-ss.touch:
 				timer.Reset(s.opts.Idle)
 			default:
-				ss.setState(DiscState{Mode: Ended, Reason: "idle_timeout", Message: "The disc menu session timed out. Reopen the disc menu to continue."})
+				ss.setState(DiscState{Mode: Ended, Reason: idleTimeoutReason, Message: "The disc menu session timed out. Reopen the disc menu to continue."})
 				return
 			}
 		case <-ss.touch:
@@ -740,7 +742,7 @@ func (s *Service) Title(owner Owner, id string) (string, error) {
 	if ss != nil {
 		value, _ = ss.snapshot()
 	}
-	if value.ID == "" {
+	if value.ID == "" || value.State.Reason == idleTimeoutReason {
 		return "", ErrNotFound
 	}
 	return value.TitleID, nil
@@ -771,6 +773,11 @@ func (s *Service) Poll(ctx context.Context, owner Owner, id string, after *uint6
 		canceled := ss.ctx.Err() != nil
 		value, changed := ss.snapshot()
 		if value.State.Mode == Ended {
+			// Idle expiry is visible as soon as the worker publishes it.
+			// The session still holds its capacity slot during cleanup.
+			if value.State.Reason == idleTimeoutReason {
+				return DiscSession{}, ErrNotFound
+			}
 			select {
 			case <-ss.done:
 				return value, nil

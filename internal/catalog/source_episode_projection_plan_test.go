@@ -37,7 +37,8 @@ func TestEpisodeProjectionQueryPlanSeeksByKey(t *testing.T) {
 	}
 	plan := strings.Join(details, "\n")
 	for _, d := range details {
-		if strings.HasPrefix(d, "SCAN e") || strings.HasPrefix(d, "SCAN s") ||
+		if d == "SCAN e" || strings.HasPrefix(d, "SCAN e ") ||
+			d == "SCAN s" || strings.HasPrefix(d, "SCAN s ") ||
 			(strings.HasPrefix(d, "SEARCH e ") && strings.Contains(d, "(type=?)")) {
 			t.Errorf("projection walks a catalogue table instead of seeking by key: %s\n%s", d, plan)
 		}

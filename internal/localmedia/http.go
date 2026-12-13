@@ -96,7 +96,8 @@ func writeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrNotFound):
 		status, msg = http.StatusNotFound, "Not found"
 	case errors.Is(err, errEpisodeMapping):
-		status, msg = http.StatusBadRequest, errEpisodeMapping.Error()
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errEpisodeMapping.Error(), "code": "invalid_episode_mapping"})
+		return
 	case errors.Is(err, ErrInvalid):
 		status, msg = http.StatusBadRequest, err.Error()
 	case errors.Is(err, ErrConfirmNeeded):

@@ -455,6 +455,22 @@ func (s *Service) NeedsLook(ctx context.Context, libraryID core.LibraryID, limit
 			return nil, err
 		}
 		out[i].Candidates = cands
+		if out[i].MatchKind == "episode" {
+			f, err := s.GetFile(ctx, out[i].FileID)
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			season, episodes, err := s.importedEpisodes(ctx, f)
+			if err != nil {
+				return nil, err
+			}
+			if len(episodes) > 0 {
+				out[i].Season, out[i].Episodes = &season, episodes
+			}
+		}
 	}
 	return out, nil
 }
@@ -487,7 +503,7 @@ type ManualMatch struct {
 	Edition   string
 }
 
-var errEpisodeMapping = errors.New("Enter a season and at least one episode number greater than zero.")
+var errEpisodeMapping = errors.New("Enter a season and one or more episode numbers.")
 
 func validEpisodeMapping(season int, episodes []int) bool {
 	return season >= 0 && len(episodes) > 0 && !slices.ContainsFunc(episodes, func(ep int) bool { return ep <= 0 })

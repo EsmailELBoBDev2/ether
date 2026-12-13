@@ -290,6 +290,8 @@ type NeedsLookItem struct {
 	MatchKind  string      `json:"matchKind,omitempty"`
 	Source     string      `json:"source,omitempty"`
 	Confidence float64     `json:"confidence"`
+	Season     *int        `json:"season,omitempty"`
+	Episodes   []int       `json:"episodes,omitempty"`
 	Candidates []Candidate `json:"candidates"`
 }
 

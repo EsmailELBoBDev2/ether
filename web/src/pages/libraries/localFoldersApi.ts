@@ -62,6 +62,8 @@ export interface NeedsLookItem {
   matchKind?: string;
   source?: string;
   confidence: number;
+  season?: number;
+  episodes?: number[];
   candidates: LocalCandidate[];
 }
 
@@ -221,19 +223,4 @@ export function splitRelPath(relPath: string): { folder: string; fileName: strin
   const idx = norm.lastIndexOf("/");
   if (idx < 0) return { folder: "", fileName: norm };
   return { folder: norm.slice(0, idx), fileName: norm.slice(idx + 1) };
-}
-
-/** Best-effort SxxEyy extraction from a relative path when resolving a TV episode manually. */
-export function parseEpisodeNumbers(relPath: string): { season?: number; episodes?: number[] } {
-  const multi = /\bS(\d{1,3})E(\d{1,3})(?:[-E](\d{1,3}))?\b/i.exec(relPath);
-  if (!multi) return {};
-  const season = Number(multi[1]);
-  const ep1 = Number(multi[2]);
-  const ep2 = multi[3] ? Number(multi[3]) : undefined;
-  if (!Number.isFinite(season) || !Number.isFinite(ep1)) return {};
-  const episodes: number[] = [ep1];
-  if (ep2 && ep2 > ep1 && ep2 - ep1 <= 10) {
-    for (let e = ep1 + 1; e <= ep2; e++) episodes.push(e);
-  }
-  return { season, episodes };
 }

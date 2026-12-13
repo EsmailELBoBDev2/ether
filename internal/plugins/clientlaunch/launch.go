@@ -408,7 +408,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Reader.Close()
-	if route.kind == padRoute {
+	if strings.HasPrefix(resource, "pad/") {
 		h.Set("Content-Type", file.MIME)
 		http.ServeContent(w, r, file.Name, time.Time{}, file.Reader)
 		return

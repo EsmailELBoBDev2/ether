@@ -30,8 +30,15 @@ func (s *Service) declaredNumericFacet(field, fieldType, itemWhere, fieldDrivenW
 	if fieldType == "float" {
 		column, predicate, index = "f.v_real", "f.v_text = ''", "plugin_item_fields_lookup_real"
 	}
+	from := " FROM plugin_item_fields f"
+	if !smallLib && store.DialectOf(s.db) == store.SQLite {
+		// Keep grouping on the numeric lookup index rather than walking the
+		// item index first and sorting its matching field rows.
+		from += " INDEXED BY " + index + " CROSS"
+		itemWhere = fieldDrivenWhere
+	}
 	return numericFacetScope{column,
-		" FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref = f.item_ref WHERE " + itemWhere + " AND f.field = ? AND " + predicate,
+		from + " JOIN plugin_items i ON i.item_ref = f.item_ref WHERE " + itemWhere + " AND f.field = ? AND " + predicate,
 		append(slices.Clone(itemArgs), field)}
 }
 

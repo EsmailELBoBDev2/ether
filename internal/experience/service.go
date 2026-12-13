@@ -2539,7 +2539,7 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 		}
 	}()
 	var items []core.Title
-	if len(types) > 0 {
+	if len(types) > 0 && s.d.Search.Catalog != nil {
 		candidates, err := s.d.Search.Find(findCtx, v, query, types, window)
 		if err != nil {
 			<-pluginDone

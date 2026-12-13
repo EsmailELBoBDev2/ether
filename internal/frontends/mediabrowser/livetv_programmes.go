@@ -82,18 +82,22 @@ func writeGuideQueryError(w http.ResponseWriter, err error) {
 	http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 }
 
+func programmeStartIndex(r *http.Request) int {
+	if values := route.Query(r.URL.Query(), "StartIndex"); len(values) == 1 {
+		if n, err := strconv.Atoi(values[0]); err == nil {
+			return max(0, n)
+		}
+	}
+	return 0
+}
+
 func (i *instance) writeProgrammePages(w http.ResponseWriter, r *http.Request, viewer *frontend.Viewer, q frontend.LiveGuidePageQuery, limit int) {
 	pager, ok := i.host.LiveTV.(frontend.LiveGuidePager)
 	if !ok {
 		writeGuideQueryError(w, frontend.ErrNotAvailable)
 		return
 	}
-	offset := 0
-	if values := route.Query(r.URL.Query(), "StartIndex"); len(values) == 1 {
-		if n, err := strconv.Atoi(values[0]); err == nil {
-			offset = max(0, n)
-		}
-	}
+	offset := programmeStartIndex(r)
 	limit = queryInt(r, "Limit", limit)
 	if limit == 0 {
 		limit = -1
@@ -148,6 +152,9 @@ func (i *instance) writeProgrammePages(w http.ResponseWriter, r *http.Request, v
 			window.Snapshot = page.Snapshot
 		}
 		from = window.Until
+	}
+	if q.StopAtLimit {
+		total = 0
 	}
 	jsonReply(w, i.queryResult(items, total, offset))
 }

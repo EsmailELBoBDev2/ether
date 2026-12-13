@@ -548,16 +548,20 @@ func (i *instance) programmes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	seen := make(map[string]bool)
+	hasChannelFilter := false
 	for _, value := range route.Query(r.URL.Query(), "ChannelIds") {
 		for _, id := range strings.Split(value, ",") {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			hasChannelFilter = true
 			ch, e := i.host.LiveTV.ResolveChannelGUID(r.Context(), viewer, id)
 			if e != nil {
-				if errors.Is(e, frontend.ErrNotAvailable) {
-					w.Header().Set("Retry-After", "1")
-					http.Error(w, "Unavailable", http.StatusServiceUnavailable)
-					return
+				if errors.Is(e, frontend.ErrNotFound) || errors.Is(e, frontend.ErrUnauthorized) {
+					continue
 				}
-				http.NotFound(w, r)
+				writeGuideQueryError(w, e)
 				return
 			}
 			if !seen[ch.ID] {
@@ -565,6 +569,10 @@ func (i *instance) programmes(w http.ResponseWriter, r *http.Request) {
 				seen[ch.ID] = true
 			}
 		}
+	}
+	if hasChannelFilter && len(q.Channels) == 0 {
+		jsonReply(w, i.queryResult([]any{}, 0, programmeStartIndex(r)))
+		return
 	}
 	i.writeProgrammePages(w, r, viewer, q, -1)
 }
@@ -580,9 +588,9 @@ func (i *instance) recommendedProgrammes(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	now := time.Now().UTC()
+	now := i.currentTime()
 	q := frontend.LiveGuidePageQuery{
-		LiveGuideQuery: frontend.LiveGuideQuery{From: now, Until: now.Add(12 * time.Hour), Device: device(r)},
+		LiveGuideQuery: frontend.LiveGuideQuery{From: now, Until: now.Add(time.Nanosecond), Device: device(r)},
 		Filter:         programmeCategories(r),
 	}
 	airing := true
@@ -601,5 +609,7 @@ func (i *instance) recommendedProgrammes(w http.ResponseWriter, r *http.Request)
 		q.Filter.MinStart = now
 		q.Until = now.Add(24 * time.Hour)
 	}
+	limit := queryInt(r, "Limit", 100)
+	q.StopAtLimit = limit > 0 && limit <= mediaBrowserGuidePageSize && !queryBool(r, "EnableTotalRecordCount", true)
 	i.writeProgrammePages(w, r, viewer, q, 100)
 }

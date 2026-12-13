@@ -281,9 +281,13 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 	fingerprint := sha256.New()
 	encoder := json.NewEncoder(fingerprint)
 	filter := pageQuery.Filter
-	if err := encoder.Encode([]any{q.From.UTC(), q.Until.UTC(), q.Channels, filter}); err != nil {
-		return frontend.LiveGuidePage{}, err
+	stopAtLimit := pageQuery.StopAtLimit && !pageQuery.CountOnly && pageQuery.Snapshot == ""
+	if !stopAtLimit {
+		if err := encoder.Encode([]any{q.From.UTC(), q.Until.UTC(), q.Channels, filter}); err != nil {
+			return frontend.LiveGuidePage{}, err
+		}
 	}
+	pageFull := errors.New("live guide page is full")
 	var selected []livetv.Programme
 	total := 0
 	categories := len(filter.IncludeCategories)+len(filter.ExcludeCategories) > 0
@@ -296,11 +300,16 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 		if !filter.MatchesCategories(item.Genres, item.MediaType) {
 			return nil
 		}
-		if err := fingerprintLiveProgramme(encoder, item, p); err != nil {
-			return err
+		if !stopAtLimit {
+			if err := fingerprintLiveProgramme(encoder, item, p); err != nil {
+				return err
+			}
 		}
 		if !pageQuery.CountOnly && total >= pageQuery.Offset && len(selected) < limit {
 			selected = append(selected, p)
+			if stopAtLimit && len(selected) == limit {
+				return pageFull
+			}
 		}
 		total++
 		return nil
@@ -333,7 +342,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 		return nil
 	}
 	partialVirtual := s.surface == "jellyfin" || s.surface == "emby"
-	err = s.app.livetv.ScanGuide(ctx, viewer, permitted, q.From, q.Until, partialVirtual, func(p livetv.Programme) error {
+	err = s.app.livetv.ScanGuide(ctx, viewer, permitted, q.From, q.Until, filter.MinStart, partialVirtual, func(p livetv.Programme) error {
 		if !filter.MatchesDates(p.Start, p.End) {
 			return nil
 		}
@@ -346,13 +355,16 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 		}
 		return nil
 	})
-	if err != nil {
+	if err == nil {
+		err = flush()
+	}
+	if err != nil && err != pageFull {
 		return frontend.LiveGuidePage{}, err
 	}
-	if err := flush(); err != nil {
-		return frontend.LiveGuidePage{}, err
+	var snapshot string
+	if !stopAtLimit {
+		snapshot = hex.EncodeToString(fingerprint.Sum(nil))
 	}
-	snapshot := hex.EncodeToString(fingerprint.Sum(nil))
 	if pageQuery.Snapshot != "" && pageQuery.Snapshot != snapshot {
 		return frontend.LiveGuidePage{}, frontend.ErrLiveGuideStale
 	}
@@ -363,6 +375,9 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 		c := allowed[p.ChannelID]
 		out = append(out, s.liveProgramme(ctx, viewer, q.Device, p, c.ArchiveDays(), imageCache))
 		names[c.ID] = frontend.LiveChannel{ID: c.ID, Name: c.Name, Number: c.Number}
+	}
+	if stopAtLimit {
+		return frontend.LiveGuidePage{Items: out, Channels: names}, nil
 	}
 	return frontend.LiveGuidePage{Items: out, Snapshot: snapshot, Total: total, More: !pageQuery.CountOnly && len(out) < total-pageQuery.Offset, Channels: names}, nil
 }

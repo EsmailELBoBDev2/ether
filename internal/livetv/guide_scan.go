@@ -21,7 +21,7 @@ type guideScanRow struct {
 // ScanGuide visits authorized programmes in start-time and lineup order.
 // The caller supplies the viewer's permitted lineup. The scan retains a
 // bounded provider batch and one head per virtual schedule.
-func (s *Service) ScanGuide(ctx context.Context, u *core.User, channels []Channel, from, until time.Time, partialVirtual bool, visit func(Programme) error) error {
+func (s *Service) ScanGuide(ctx context.Context, u *core.User, channels []Channel, from, until, minStart time.Time, partialVirtual bool, visit func(Programme) error) error {
 	if len(channels) == 0 {
 		return nil
 	}
@@ -76,7 +76,7 @@ func (s *Service) ScanGuide(ctx context.Context, u *core.User, channels []Channe
 		return nil
 	}
 	if hasProvider {
-		err := s.scanProviderGuide(ctx, channels, keys, from, until, func(row guideScanRow) error {
+		err := s.scanProviderGuide(ctx, channels, keys, from, until, minStart, func(row guideScanRow) error {
 			for virtual.Len() > 0 && guideScanLess((*virtual)[0].guideScanRow, row) {
 				if err := emitVirtual(); err != nil {
 					return err
@@ -96,7 +96,7 @@ func (s *Service) ScanGuide(ctx context.Context, u *core.User, channels []Channe
 	return nil
 }
 
-func (s *Service) scanProviderGuide(ctx context.Context, channels []Channel, keys [][2]string, from, until time.Time, emit func(guideScanRow) error) error {
+func (s *Service) scanProviderGuide(ctx context.Context, channels []Channel, keys [][2]string, from, until, minStart time.Time, emit func(guideScanRow) error) error {
 	payload, err := json.Marshal(keys)
 	if err != nil {
 		return err
@@ -112,16 +112,25 @@ func (s *Service) scanProviderGuide(ctx context.Context, channels []Channel, key
 		AND (p.start_ms, s.pos)>(?,?)
 		ORDER BY p.start_ms, s.pos LIMIT ?`
 
-	// Round up the exclusive start ceiling when the query has sub-millisecond precision.
-	startCeiling := until.UnixMilli()
-	if time.UnixMilli(startCeiling).Before(until) {
-		startCeiling++
+	// Round up the exclusive ceiling to include candidates in its partial
+	// millisecond. The caller checks the exact date predicates.
+	ceilMillis := func(t time.Time) int64 {
+		ms := t.UnixMilli()
+		if time.UnixMilli(ms).Before(t) {
+			ms++
+		}
+		return ms
+	}
+	startCeiling := ceilMillis(until)
+	startFloor := int64(-1 << 63)
+	if !minStart.IsZero() {
+		startFloor = minStart.UnixMilli()
 	}
 	cursorTime, cursorOrder := int64(-1<<63), -1
 	batch := make([]guideScanRow, 0, guideScanBatch)
 	for {
 		batch = batch[:0]
-		rows, err := s.o.DB.QueryContext(ctx, query, string(payload), from.UnixMilli(), startCeiling, cursorTime, cursorTime, cursorOrder, guideScanBatch)
+		rows, err := s.o.DB.QueryContext(ctx, query, string(payload), from.UnixMilli(), startCeiling, max(startFloor, cursorTime), cursorTime, cursorOrder, guideScanBatch)
 		if err != nil {
 			return err
 		}

@@ -425,7 +425,7 @@ func (c *Catalog) runSync(ctx context.Context, nextRetry func(error) time.Time) 
 		var resumeCtx context.Context
 		resumeCtx, err = c.resumeSync(ctx)
 		if err == nil {
-			err = c.syncLocked(resumeCtx, full)
+			err = c.syncLocked(resumeCtx, attempt.Trigger == "manual")
 		}
 	}
 	if err == nil {

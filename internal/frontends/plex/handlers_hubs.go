@@ -2983,7 +2983,9 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		mc.Hub[titleHubIndices[j]] = hub
 	}
 	orderSearchHubs(mc.Hub, tops)
-	s.appendLiveSearchHubs(r, mc, query, limit)
+	if sectionID <= 0 {
+		s.appendLiveSearchHubs(r, mc, query, limit)
+	}
 	mc.Size = len(mc.Hub)
 	s.write(w, r, mc)
 }

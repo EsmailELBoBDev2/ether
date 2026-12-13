@@ -3990,7 +3990,9 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 			liveHash = nzbHash(next)
 			rec.previousHash = nzbHash(nzb)
 			var info core.MediaInfo
-			if sameProbePayload(nzb, next) {
+			scope := rec.release.SelectedFileScope()
+			if boundProbeSelection(scope, rec.size, liveHash, torrentProbeIdentity(next)).matches(
+				boundProbeSelection(scope, rec.size, rec.previousHash, torrentProbeIdentity(nzb))) {
 				info = g.infoSnapshot()
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

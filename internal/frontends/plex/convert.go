@@ -588,11 +588,14 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		}
 		m.Country = append(m.Country, tag)
 	}
-	m.Director = s.personTags(t.Key, t.Directors, "director", maxPeople, detail, false, creditsPtr, nil)
-	m.Writer = s.personTags(t.Key, t.Writers, "writer", maxTags, detail, false, creditsPtr, nil)
-	m.Role = s.personTags(t.Key, t.Cast, "actor", maxPeople, detail, true, creditsPtr, nil)
+	m.Director = s.personTags(t.Key, catalogueTitle.Directors, t.Directors, "director", maxPeople, detail, false, creditsPtr, nil)
+	m.Writer = s.personTags(t.Key, catalogueTitle.Writers, t.Writers, "writer", maxTags, detail, false, creditsPtr, nil)
+	m.Role = s.personTags(t.Key, catalogueTitle.Cast, t.Cast, "actor", maxPeople, detail, true, creditsPtr, nil)
 	if detail && t.Type != frontend.TypeSeason {
-		m.Producer = s.personTags(t.Key, detailProducers(t, creditsPtr), "producer", maxTags, detail, false, creditsPtr, nil)
+		m.Producer = s.personTags(t.Key, detailProducers(t, creditsPtr), nil, "producer", maxTags, detail, false, creditsPtr, nil)
+	}
+	if hasCredits {
+		clearConflictingPersonTags(m)
 	}
 	if t.Type == frontend.TypeMovie || t.Type == frontend.TypeShow {
 		if hasCredits && credits.ContentRatingAge > 0 {
@@ -750,7 +753,7 @@ func (s *Server) imageTags(t *frontend.Title, show *frontend.Title, thumbStamp, 
 	return out
 }
 
-func (s *Server) personTags(key frontend.RatingKey, ps []frontend.Person, kind string, max int, detail, withRole bool, credits *frontend.LibraryTitleCredits, mapped *[]frontend.LibraryPersonMapping) []model.Tag {
+func (s *Server) personTags(key frontend.RatingKey, ps, display []frontend.Person, kind string, max int, detail, withRole bool, credits *frontend.LibraryTitleCredits, mapped *[]frontend.LibraryPersonMapping) []model.Tag {
 	var out []model.Tag
 	for i, p := range ps {
 		if i >= max {
@@ -787,10 +790,22 @@ func (s *Server) personTags(key frontend.RatingKey, ps []frontend.Person, kind s
 					})
 				}
 			}
-			if withRole {
-				tag.Role = p.Role
+			shown := p
+			if display != nil {
+				shown = display[i]
+				// The overlay can change display fields, but the original
+				// role is the evidence used to find the person link.
+				if hasMatch && shown.Role != p.Role && matched.Role != "" {
+					shown.Role = matched.Role
+				}
+				if hasMatch && shown.ThumbPath != p.ThumbPath && plexImageURL(matched.Thumb) {
+					shown.ThumbPath = matched.Thumb
+				}
 			}
-			thumbPath := p.ThumbPath
+			if withRole {
+				tag.Role = shown.Role
+			}
+			thumbPath := shown.ThumbPath
 			if thumbPath == "" && hasMatch && plexImageURL(matched.Thumb) {
 				thumbPath = matched.Thumb
 			}

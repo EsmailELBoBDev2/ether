@@ -206,15 +206,9 @@ func (tc TitleCredits) HasThumb(raw string) bool {
 	return false
 }
 
-// Match maps an Ether person of kind ("actor", "director", "writer",
-// "producer") onto a verified Plex provider Credit in tc.
-//
-// Priority:
-//  1. Normalized name + character/role match within the same kind (actors).
-//  2. Provider TMDB person id match when the provider supplies it.
-//  3. Unique normalized name match within the same kind (all matches agree on
-//     one 24-hex tagKey; ambiguous namesakes are never guessed).
-//  4. Unique normalized name match across all credit kinds on the same title.
+// Match maps an Ether person onto a verified Plex credit. An explicit TMDB
+// ID takes precedence over role and name. Ambiguity at a stronger match
+// prevents falling back to weaker evidence.
 func (tc TitleCredits) Match(kind string, p core.Person) (Credit, bool) {
 	var primary []Credit
 	switch kind {
@@ -227,93 +221,91 @@ func (tc TitleCredits) Match(kind string, p core.Person) (Credit, bool) {
 	case "producer":
 		primary = tc.Producer
 	}
-	all := [][]Credit{tc.Role, tc.Director, tc.Writer, tc.Producer}
+	all := [][]Credit{primary, tc.Role, tc.Director, tc.Writer, tc.Producer}
 	wantName := normCreditName(p.Name)
-
-	// 1. Name + character match for cast roles.
-	if kind == "actor" && wantName != "" && p.Role != "" {
-		if c, ok := uniqueCreditMatch(primary, func(c Credit) bool {
-			return normCreditName(c.Name) == wantName && creditRolesMatch(c.Role, p.Role)
-		}); ok {
-			return c, true
-		}
+	sameName := func(c Credit) bool {
+		return wantName != "" && normCreditName(c.Name) == wantName
 	}
-
-	// 2. Explicit TMDB id match when the provider supplies it.
-	if p.TMDB > 0 {
-		for _, c := range primary {
-			if c.TMDB == p.TMDB && IsPersonTagKey(c.TagKey) {
-				return c, true
-			}
+	sameRole := func(c Credit) bool {
+		return kind == "actor" && creditRolesMatch(c.Role, p.Role)
+	}
+	compatible := func(c Credit) bool {
+		return p.TMDB <= 0 || c.TMDB <= 0 || c.TMDB == p.TMDB
+	}
+	// A tag can appear in several departments. Reject a selected tag if
+	// any of those rows explicitly identifies it as a different person.
+	validate := func(c Credit, unique bool) (Credit, bool) {
+		if !unique {
+			return Credit{}, false
 		}
+		id := p.TMDB
 		for _, list := range all {
-			for _, c := range list {
-				if c.TMDB == p.TMDB && IsPersonTagKey(c.TagKey) {
-					return c, true
+			for _, other := range list {
+				if other.TagKey != c.TagKey || other.TMDB <= 0 {
+					continue
 				}
+				if id > 0 && id != other.TMDB {
+					return Credit{}, false
+				}
+				id = other.TMDB
 			}
 		}
-	}
-
-	if wantName == "" {
-		return Credit{}, false
-	}
-
-	// 3. Unique normalized name match within the same kind.
-	if c, ok := uniqueCreditMatch(primary, func(c Credit) bool {
-		return normCreditName(c.Name) == wantName
-	}); ok {
 		return c, true
 	}
 
-	// 4. Unique normalized name match across all kinds on the same title.
-	var (
-		best   Credit
-		found  bool
-		tagKey string
-	)
-	for _, list := range all {
-		for _, c := range list {
-			if !IsPersonTagKey(c.TagKey) || normCreditName(c.Name) != wantName {
-				continue
+	if p.TMDB > 0 {
+		exact := func(c Credit) bool { return c.TMDB == p.TMDB }
+		if c, found, unique := uniqueCreditMatch(all, exact); found {
+			if unique {
+				if role, _, ok := uniqueCreditMatch(all[:1], func(c Credit) bool { return exact(c) && sameRole(c) }); ok {
+					if role.Thumb == "" {
+						role.Thumb = c.Thumb
+					}
+					c = role
+				}
 			}
-			if !found {
-				best, found, tagKey = c, true, c.TagKey
-				continue
-			}
-			if c.TagKey != tagKey {
+			return validate(c, unique)
+		}
+	}
+	if kind == "actor" && wantName != "" && p.Role != "" {
+		if c, found, unique := uniqueCreditMatch(all[:1], func(c Credit) bool {
+			return compatible(c) && sameName(c) && sameRole(c)
+		}); found {
+			return validate(c, unique)
+		}
+		for _, c := range primary {
+			if !compatible(c) && sameName(c) && sameRole(c) {
 				return Credit{}, false
 			}
-			if best.Thumb == "" && c.Thumb != "" {
+		}
+	}
+
+	nameMatch := func(c Credit) bool { return compatible(c) && sameName(c) }
+	if c, found, unique := uniqueCreditMatch(all[:1], nameMatch); found {
+		return validate(c, unique)
+	}
+	c, _, unique := uniqueCreditMatch(all, nameMatch)
+	return validate(c, unique)
+}
+
+// uniqueCreditMatch distinguishes absence from multiple different person keys.
+func uniqueCreditMatch(lists [][]Credit, pred func(Credit) bool) (Credit, bool, bool) {
+	var best Credit
+	for _, list := range lists {
+		for _, c := range list {
+			if !IsPersonTagKey(c.TagKey) || !pred(c) {
+				continue
+			}
+			if best.TagKey == "" {
 				best = c
+			} else if c.TagKey != best.TagKey {
+				return Credit{}, true, false
+			} else if best.Thumb == "" {
+				best.Thumb = c.Thumb
 			}
 		}
 	}
-	return best, found
-}
-
-func uniqueCreditMatch(list []Credit, pred func(Credit) bool) (Credit, bool) {
-	var (
-		best   Credit
-		found  bool
-		tagKey string
-	)
-	for _, c := range list {
-		if !IsPersonTagKey(c.TagKey) || !pred(c) {
-			continue
-		}
-		if !found {
-			best, found, tagKey = c, true, c.TagKey
-			continue
-		}
-		if c.TagKey != tagKey {
-			return Credit{}, false
-		}
-		if best.Thumb == "" && c.Thumb != "" {
-			best = c
-		}
-	}
-	return best, found
+	return best, best.TagKey != "", best.TagKey != ""
 }
 
 func normCreditName(s string) string {

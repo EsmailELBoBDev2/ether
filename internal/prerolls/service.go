@@ -36,6 +36,8 @@ type Options struct {
 	DB *sql.DB
 	// Dir holds converted clips and thumbnails (<data>/prerolls).
 	Dir string
+	// NodeID identifies the node that can read its source paths across restarts.
+	NodeID string
 	// MaxFileBytes caps one source file; MaxTotalBytes caps the folder.
 	MaxFileBytes, MaxTotalBytes int64
 	// Converter probes and converts clips; nil leaves new clips processing
@@ -72,7 +74,8 @@ type Service struct {
 	now      func() time.Time
 	rand     func(int) int
 
-	jobs chan job
+	owner string
+	wake  chan struct{}
 
 	mu       sync.Mutex
 	cache    []Preroll
@@ -99,10 +102,26 @@ func New(o Options) (*Service, error) {
 	if err := os.MkdirAll(o.Dir, 0o750); err != nil {
 		return nil, err
 	}
+	dir, err := filepath.Abs(o.Dir)
+	if err != nil {
+		return nil, err
+	}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	owner := o.NodeID
+	if owner == "" {
+		host, err := os.Hostname()
+		if err != nil {
+			return nil, err
+		}
+		owner = host + ":" + dir
+	}
 	s := &Service{
-		db: o.DB, dir: o.Dir, maxFile: o.MaxFileBytes, maxTotal: o.MaxTotalBytes, conv: o.Converter,
+		db: o.DB, dir: dir, maxFile: o.MaxFileBytes, maxTotal: o.MaxTotalBytes, conv: o.Converter,
 		activity: o.Activity, title: o.Title, inColl: o.InCollection, viewer: o.Viewer,
-		log: o.Logger, now: o.Now, rand: o.Rand, jobs: make(chan job, 64),
+		log: o.Logger, now: o.Now, rand: o.Rand, owner: owner, wake: make(chan struct{}, 1),
 		started: map[string]time.Time{}, pending: map[string]pendingPlay{},
 	}
 	if s.maxFile <= 0 {
@@ -355,19 +374,6 @@ func (s *Service) Prune(ctx context.Context) error {
 	return err
 }
 
-// Run converts queued clips until ctx ends.
-func (s *Service) Run(ctx context.Context) {
-	s.resume(ctx)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case j := <-s.jobs:
-			s.process(ctx, j)
-		}
-	}
-}
-
 func (s *Service) path(seq int64, ext string) string {
 	return filepath.Join(s.dir, strconv.FormatInt(seq, 10)+ext)
 }
@@ -376,8 +382,8 @@ func (s *Service) removeFiles(seq int64) {
 	for _, ext := range []string{".mp4", ".jpg", ".part.mp4", ".part.jpg"} {
 		_ = os.Remove(s.path(seq, ext))
 	}
-	uploads, _ := filepath.Glob(filepath.Join(s.dir, strconv.FormatInt(seq, 10)+".*.upload"))
-	for _, u := range uploads {
-		_ = os.Remove(u)
+	files, _ := filepath.Glob(s.path(seq, ".*"))
+	for _, path := range files {
+		_ = os.Remove(path)
 	}
 }

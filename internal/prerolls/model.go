@@ -78,6 +78,8 @@ type Preroll struct {
 
 	seq        int64
 	sourcePath string
+	owner      string
+	generation string
 	sizeBytes  int64
 	bitrate    int
 }

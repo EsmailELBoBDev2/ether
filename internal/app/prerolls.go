@@ -22,6 +22,7 @@ func (a *App) buildPrerolls() error {
 	}
 	opts := prerolls.Options{
 		DB:        a.db,
+		NodeID:    a.clusterNodeID(),
 		Dir:       filepath.Join(a.opts.DataDir, "prerolls"),
 		Converter: conv,
 		Logger:    a.log.With("component", "prerolls"),

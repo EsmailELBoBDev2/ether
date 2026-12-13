@@ -50,6 +50,9 @@ func (s *Service) ImportPMS(ctx context.Context, value string) ([]Preroll, error
 	if len(items) > 100 {
 		return nil, invalid("paths", "import at most 100 videos at once")
 	}
+	if s.conv == nil {
+		return nil, ErrConverterUnavailable
+	}
 	if s.usedBytes() >= s.maxTotal {
 		return nil, ErrStorageFull
 	}
@@ -66,7 +69,7 @@ func (s *Service) ImportPMS(ctx context.Context, value string) ([]Preroll, error
 		return nil, err
 	}
 	for _, p := range created {
-		s.enqueue(job{seq: p.seq, input: p.sourcePath})
+		s.enqueue(job{seq: p.seq, generation: p.generation, input: p.sourcePath})
 	}
 	return created, nil
 }

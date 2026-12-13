@@ -89,6 +89,17 @@ CREATE INDEX prerolls_plays_preroll ON prerolls_plays(preroll_seq, at);
 CREATE INDEX prerolls_plays_at ON prerolls_plays(at);
 CREATE TABLE prerolls_settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `)
+	store.RegisterAfter("prerolls_storage", "prerolls")
+	store.Register("prerolls_storage", 1, `
+CREATE TABLE prerolls_cleanup (
+  id TEXT PRIMARY KEY,
+  seq BIGINT NOT NULL
+);
+`)
+	store.Register("prerolls_storage", 2, `
+ALTER TABLE prerolls ADD COLUMN video_generation TEXT NOT NULL DEFAULT '';
+ALTER TABLE prerolls ADD COLUMN thumb_ready INTEGER NOT NULL DEFAULT 1;
+`)
 	// A purged viewer's pre-roll plays go with them; a merged viewer keeps
 	// the frequency history of both.
 	store.RegisterViewerTable("prerolls", "prerolls_plays", "viewer_id", store.ViewerMergeUnion)
@@ -121,21 +132,22 @@ CREATE INDEX prerolls_seen_titles_title ON prerolls_seen_titles(rating_key);
 	})
 }
 
-const prerollCols = `seq,id,name,enabled,rules_json,frequency_json,priority,play_order,video_state,video_problem,video_source,source_path,duration_ms,width,height,bitrate_kbps,size_bytes,created_at,updated_at`
+const prerollCols = `seq,id,name,enabled,rules_json,frequency_json,priority,play_order,video_state,video_problem,video_source,source_path,duration_ms,width,height,bitrate_kbps,size_bytes,created_at,updated_at,video_generation,thumb_ready`
 
 type scanner interface{ Scan(...any) error }
 
 func scanPreroll(row scanner) (Preroll, error) {
 	var p Preroll
-	var enabled int
+	var enabled, thumbReady int
 	var rules, freq string
 	var created, updated int64
 	if err := row.Scan(&p.seq, &p.ID, &p.Name, &enabled, &rules, &freq, &p.Priority, &p.Order,
 		&p.Video.State, &p.Video.Problem, &p.Video.Source, &p.sourcePath, &p.Video.DurationMs,
-		&p.Video.Width, &p.Video.Height, &p.bitrate, &p.sizeBytes, &created, &updated); err != nil {
+		&p.Video.Width, &p.Video.Height, &p.bitrate, &p.sizeBytes, &created, &updated, &p.generation, &thumbReady); err != nil {
 		return Preroll{}, err
 	}
 	p.Enabled = enabled != 0
+	p.thumbReady = thumbReady != 0
 	_ = json.Unmarshal([]byte(rules), &p.Rules)
 	_ = json.Unmarshal([]byte(freq), &p.Frequency)
 	in := Input{Name: p.Name, Rules: p.Rules, Frequency: p.Frequency, Priority: p.Priority, Order: p.Order}
@@ -147,6 +159,9 @@ func scanPreroll(row scanner) (Preroll, error) {
 	// Browser paths, like collection artwork; the stamp changes with
 	// every new video.
 	stamp := "?v=" + strconv.FormatInt(updated, 36)
+	if p.generation != "" {
+		stamp += "-" + p.generation
+	}
 	p.Video.ThumbURL = "/ether/api/admin/prerolls/" + p.ID + "/thumb" + stamp
 	p.Video.PreviewURL = "/ether/api/admin/prerolls/" + p.ID + "/preview" + stamp
 	return p, nil
@@ -202,6 +217,36 @@ func (s *Service) setting(ctx context.Context, k string) string {
 func (s *Service) putSetting(ctx context.Context, k, v string) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO prerolls_settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
 	return err
+}
+
+// deleteDefinition commits the definition, its play history and the cleanup
+// record together. On retry the cleanup record supplies the former clip ID.
+func (s *Service) deleteDefinition(ctx context.Context, id string) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var seq int64
+	err = tx.QueryRowContext(ctx, `DELETE FROM prerolls WHERE id=? RETURNING seq`, id).Scan(&seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRowContext(ctx, `SELECT seq FROM prerolls_cleanup WHERE id=?`, id).Scan(&seq)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = ErrNotFound
+		}
+		return seq, err
+	}
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM prerolls_plays WHERE preroll_seq=?`, seq); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO prerolls_cleanup(id,seq) VALUES(?,?)`, id, seq); err != nil {
+		return 0, err
+	}
+	return seq, tx.Commit()
 }
 
 type videoUpdate struct {

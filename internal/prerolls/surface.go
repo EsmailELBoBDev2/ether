@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // startedTTL deduplicates the many requests one pre-roll play makes
@@ -120,6 +121,10 @@ func (s *Service) Thumb(ctx context.Context, key core.RatingKey) (string, bool) 
 	if seq <= 0 {
 		return "", false
 	}
+	p, err := s.bySeq(ctx, seq)
+	if err != nil || p.Video.State != StateReady || !p.thumbReady {
+		return "", false
+	}
 	path := s.path(seq, ".jpg")
 	return path, fileExists(path)
 }
@@ -154,8 +159,15 @@ func (s *Service) Started(ctx context.Context, play core.PrerollPlay) {
 	if name == "" {
 		name = play.Viewer.Username
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO prerolls_plays(preroll_seq,viewer_id,viewer_name,rating_key,title,client,at) VALUES(?,?,?,?,?,?,?)`,
-		seq, play.Viewer.ID, clip(name, 120), int64(play.Feature), clip(play.FeatureTitle, 300), clip(play.Client, 120), now.UnixNano()); err != nil {
+	query := `INSERT INTO prerolls_plays(preroll_seq,viewer_id,viewer_name,rating_key,title,client,at)
+		SELECT seq,?,?,?,?,?,? FROM prerolls WHERE seq=?`
+	// PostgreSQL must hold the definition row until the insert commits so
+	// a concurrent Delete either removes this play or prevents the insert.
+	if store.DialectOf(s.db) == store.Postgres {
+		query += " FOR KEY SHARE"
+	}
+	if _, err := s.db.ExecContext(ctx, query,
+		play.Viewer.ID, clip(name, 120), int64(play.Feature), clip(play.FeatureTitle, 300), clip(play.Client, 120), now.UnixNano(), seq); err != nil {
 		s.log.Warn("record pre-roll play", "preroll", seq, "err", err)
 		s.mu.Lock()
 		delete(s.started, sk)
@@ -269,7 +281,7 @@ func (s *Service) Files(ctx context.Context, id string) (string, string, error) 
 	if p.Video.State != StateReady || !fileExists(video) {
 		video = ""
 	}
-	if !fileExists(thumb) {
+	if video == "" || !p.thumbReady || !fileExists(thumb) {
 		thumb = ""
 	}
 	return video, thumb, nil

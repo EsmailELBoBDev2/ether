@@ -35,8 +35,7 @@ type Options struct {
 	Dir string
 	// MaxFileBytes caps one source file; MaxTotalBytes caps the folder.
 	MaxFileBytes, MaxTotalBytes int64
-	// Converter probes and converts clips; nil leaves new clips processing
-	// until FFmpeg is available.
+	// Converter probes and converts clips. A nil converter disables attachments.
 	Converter Converter
 	// Activity feeds the binge rule; nil disables it.
 	Activity Activity
@@ -70,6 +69,8 @@ type Service struct {
 	rand     func(int) int
 
 	jobs chan job
+
+	mediaMu sync.Mutex // serializes local storage admission, publication and deletion
 
 	mu       sync.Mutex
 	cache    []Preroll
@@ -258,16 +259,16 @@ func (s *Service) createBatch(ctx context.Context, drafts []prerollDraft) ([]Pre
 		rules, _ := json.Marshal(in.Rules)
 		freq, _ := json.Marshal(in.Frequency)
 		enabled := in.Enabled == nil || *in.Enabled
-		state, source := "", ""
+		state, source, generation := "", "", ""
 		if draft.path != "" {
-			state, source = StateProcessing, SourcePath
+			state, source, generation = StateProcessing, SourcePath, newPublicID()
 		}
 		now := s.now().UnixNano()
 		row := tx.QueryRowContext(ctx, `INSERT INTO prerolls
-			(id,name,enabled,rules_json,frequency_json,priority,play_order,video_state,video_source,source_path,created_at,updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING `+prerollCols,
+			(id,name,enabled,rules_json,frequency_json,priority,play_order,video_state,video_source,video_generation,source_path,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING `+prerollCols,
 			newPublicID(), in.Name, store.BoolInt(enabled), string(rules), string(freq), in.Priority, in.Order,
-			state, source, draft.path, now, now)
+			state, source, generation, draft.path, now, now)
 		p, err := scanPreroll(row)
 		if err != nil {
 			return nil, err
@@ -310,19 +311,19 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (Preroll, err
 
 // Delete removes a pre-roll, its files and its plays.
 func (s *Service) Delete(ctx context.Context, id string) error {
-	cur, err := s.byID(ctx, id)
+	s.mediaMu.Lock()
+	defer s.mediaMu.Unlock()
+
+	seq, err := s.deleteDefinition(ctx, id)
 	if err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM prerolls WHERE seq=?`, cur.seq); err != nil {
-		return err
-	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM prerolls_plays WHERE preroll_seq=?`, cur.seq); err != nil {
-		return err
-	}
 	s.invalidate()
-	s.removeFiles(cur.seq)
-	return nil
+	if err := s.removeFiles(seq); err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM prerolls_cleanup WHERE id=?`, id)
+	return err
 }
 
 // PlayRow is one entry of a pre-roll's play log.
@@ -404,12 +405,19 @@ func (s *Service) path(seq int64, ext string) string {
 	return filepath.Join(s.dir, strconv.FormatInt(seq, 10)+ext)
 }
 
-func (s *Service) removeFiles(seq int64) {
+func (s *Service) removeFiles(seq int64) error {
+	paths, err := filepath.Glob(s.path(seq, ".*.upload"))
+	if err != nil {
+		return err
+	}
 	for _, ext := range []string{".mp4", ".jpg", ".part.mp4", ".part.jpg"} {
-		_ = os.Remove(s.path(seq, ext))
+		paths = append(paths, s.path(seq, ext))
 	}
-	uploads, _ := filepath.Glob(filepath.Join(s.dir, strconv.FormatInt(seq, 10)+".*.upload"))
-	for _, u := range uploads {
-		_ = os.Remove(u)
+	var cleanupErr error
+	for _, p := range paths {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			cleanupErr = errors.Join(cleanupErr, err)
+		}
 	}
+	return cleanupErr
 }

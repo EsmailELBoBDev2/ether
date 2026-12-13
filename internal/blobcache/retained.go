@@ -37,3 +37,43 @@ func (n *Namespace) RemoveRetained(ctx context.Context, ref Ref) error {
 	}
 	return n.saveIndex()
 }
+
+// RetainedNamespace opens a namespace without masking storage failures.
+func (c *Cache) RetainedNamespace(library string) (*Namespace, error) {
+	return c.namespace(library, Quota{})
+}
+
+// OpenRetainedByKey resolves and opens a retained file under the volume lock.
+// ErrNotFound means the key or file is missing.
+func (n *Namespace) OpenRetainedByKey(ctx context.Context, key string) (ByteSource, error) {
+	unlock, err := n.cache.guard(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	n.mu.Lock()
+	hash := n.keys[key]
+	entry := n.blobs[hash]
+	n.mu.Unlock()
+	if entry == nil || !entry.Retained {
+		return nil, ErrNotFound
+	}
+	return n.openGuarded(Ref("blob:"+hash), false)
+}
+
+// RemoveRetainedByKey releases a retained file, including one whose index is still
+// present after its file was removed. Storage failures leave cleanup retryable.
+func (n *Namespace) RemoveRetainedByKey(ctx context.Context, key string) error {
+	unlock, err := n.cache.guard(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	n.mu.Lock()
+	_, err = n.removeFile(n.keys[key], true)
+	n.mu.Unlock()
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return n.saveIndex()
+}

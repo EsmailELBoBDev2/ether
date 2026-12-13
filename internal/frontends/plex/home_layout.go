@@ -61,22 +61,86 @@ func (s *Server) pageUsesSuggestionSlots(ctx context.Context, pr *Request, secti
 }
 
 func capHubCards(row model.Hub, count int) model.Hub {
-	if len(row.Metadata) <= count {
+	total := len(row.Metadata) + len(row.Directory)
+	if total <= count {
 		return row
 	}
-	if !row.More {
-		row.TotalSize = model.Ptr(len(row.Metadata))
+	if row.TotalSize == nil && !row.More {
+		row.TotalSize = model.Ptr(total)
 	}
-	last := 0
-	row, _ = keepHubMetadata(row, func(model.Metadata) bool {
-		last++
-		return last <= count
-	})
+	if len(row.Metadata) > count {
+		last := 0
+		row, _ = keepHubMetadata(row, func(model.Metadata) bool {
+			last++
+			return last <= count
+		})
+		if row.HubKey != "" && !strings.Contains(row.HubKey, "?") {
+			row.HubKey = pageableHubKey(row.HubKey, row.Key)
+		}
+	}
+	row.Directory = row.Directory[:count-len(row.Metadata)]
+	row.Size = count
 	row.More = true
-	if row.HubKey != "" && !strings.Contains(row.HubKey, "?") {
-		row.HubKey = pageableHubKey(row.HubKey, row.Key)
-	}
 	return row
+}
+
+type homeHubSelection struct {
+	identifiers   map[string]bool
+	onlyTransient bool
+}
+
+func selectHomeHubs(q url.Values) homeHubSelection {
+	selection := homeHubSelection{onlyTransient: q.Get("onlyTransient") == "1"}
+	if ids := q["identifier"]; len(ids) > 0 {
+		selection.identifiers = make(map[string]bool)
+		for _, value := range ids {
+			for _, id := range strings.Split(value, ",") {
+				selection.identifiers[id] = true
+			}
+		}
+	}
+	return selection
+}
+
+func (s homeHubSelection) keep(id string, aliases ...string) bool {
+	if s.onlyTransient && !transientHomeHub(id) && !slices.ContainsFunc(aliases, transientHomeHub) {
+		return false
+	}
+	if s.identifiers == nil || homeHubSelected(s.identifiers, id) {
+		return true
+	}
+	return slices.ContainsFunc(aliases, func(alias string) bool {
+		return alias != "" && s.identifiers[alias]
+	})
+}
+
+// Transient Plex rows track additions to the library or playback state.
+// Match producer identities so scoped and client-specific projections agree.
+func transientHomeHub(id string) bool {
+	id = rowHubID(id)
+	switch id {
+	case "home.continue", "home.ondeck", movedContinueHubID, "continueWatching", "tv.upnext", "catchup.recentlyaired":
+		return true
+	}
+	kind, _, _ := strings.Cut(producerStem(id), ".")
+	return kind == "recentlyadded" || kind == "inprogress" || kind == "recentlyviewed"
+}
+
+func finalizeHomeHubs(pr *Request, mc *model.MediaContainer, count int, keep func(model.Hub) bool) {
+	if keep != nil {
+		mc.Hub = slices.DeleteFunc(mc.Hub, func(row model.Hub) bool { return !keep(row) })
+	}
+	for i, row := range mc.Hub {
+		mc.Hub[i] = capHubCards(row, count)
+	}
+	if pr.HasPage {
+		total := len(mc.Hub)
+		lo, hi := pr.window(total)
+		mc.TotalSize = model.Ptr(total)
+		mc.Offset = model.Ptr(lo)
+		mc.Hub = mc.Hub[lo:hi]
+	}
+	mc.Size = len(mc.Hub)
 }
 
 // plexSplitContinueTV identifies the official TV apps observed assembling

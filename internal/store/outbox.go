@@ -71,18 +71,21 @@ type Outbox[K comparable, V any] struct {
 	avail *Availability
 	log   *slog.Logger
 
-	mu      sync.Mutex
-	order   *list.List // of *outboxEntry[K, V], oldest first
-	entries map[K]*list.Element
-	dropped int64
-	lastErr string
-	closed  bool
-	seq     uint64 // orders Write calls
-	direct  map[K]*outboxDirect
+	mu       sync.Mutex
+	order    *list.List // of *outboxEntry[K, V], oldest first
+	entries  map[K]*list.Element
+	dropped  int64
+	rejected int64
+	lastErr  string
+	closed   bool
+	seq      uint64 // orders Write calls
+	direct   map[K]*outboxDirect
 
-	kick chan struct{}
-	stop chan struct{}
-	done chan struct{}
+	kick      chan struct{}
+	stop      chan struct{}
+	done      chan struct{}
+	closeDone chan struct{}
+	closeErr  error
 }
 
 // Track completed writes while older direct attempts can still fail.
@@ -134,7 +137,7 @@ func NewOutbox[K comparable, V any](o OutboxOptions[K, V]) *Outbox[K, V] {
 	ob := &Outbox[K, V]{
 		o: o, avail: o.Availability, log: o.Logger.With("outbox", o.Name),
 		order: list.New(), entries: map[K]*list.Element{}, direct: map[K]*outboxDirect{},
-		kick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}),
+		kick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}), closeDone: make(chan struct{}),
 	}
 	go ob.loop()
 	return ob
@@ -182,12 +185,14 @@ func (ob *Outbox[K, V]) Write(ctx context.Context, key K, v V) (queued bool, err
 	defer func() {
 		direct.count--
 		if direct.count == 0 {
-			if el := ob.entries[key]; el != nil {
-				discarded = append(discarded, ob.foldLocked(el.Value.(*outboxEntry[K, V]))...)
-			}
 			delete(ob.direct, key)
 		}
-		ob.wake()
+		if el := ob.entries[key]; el != nil {
+			if direct.count == 0 {
+				discarded = append(discarded, ob.foldLocked(el.Value.(*outboxEntry[K, V]))...)
+			}
+			ob.wake()
+		}
 	}()
 	if err == nil {
 		discarded = ob.commitLocked(key, seq)
@@ -206,7 +211,6 @@ func (ob *Outbox[K, V]) Write(ctx context.Context, key K, v V) (queued bool, err
 		return true, nil
 	}
 	discarded = ob.enqueueLocked(key, v, seq)
-	ob.wake()
 	return true, nil
 }
 
@@ -382,9 +386,9 @@ func (ob *Outbox[K, V]) loop() {
 			case <-ctx.Done():
 			}
 		}()
-		outage := ob.flush(ctx)
+		result := ob.flush(ctx)
 		cancel()
-		if outage {
+		if result.outage {
 			backoff = min(backoff*2, ob.o.MaxBackoff)
 		} else {
 			backoff = ob.o.MinBackoff
@@ -392,14 +396,18 @@ func (ob *Outbox[K, V]) loop() {
 	}
 }
 
-// flush replays queued writes oldest first until the queue is empty or the
-// database is unreachable again (reported as true).
-func (ob *Outbox[K, V]) flush(ctx context.Context) (outage bool) {
-	replayed := 0
+type outboxFlush struct {
+	applied, rejected, outstanding int
+	outage                         bool
+}
+
+// flush replays ready writes oldest first until no more can be attempted.
+func (ob *Outbox[K, V]) flush(ctx context.Context) (result outboxFlush) {
 	start := time.Now()
 	defer func() {
-		if replayed > 0 && !outage {
-			ob.log.Info("store: database reachable; held writes written", "writes", replayed, "took", time.Since(start).Round(time.Millisecond))
+		result.outstanding = ob.Depth()
+		if result.applied > 0 && !result.outage {
+			ob.log.Info("store: database reachable; held writes written", "writes", result.applied, "took", time.Since(start).Round(time.Millisecond))
 		}
 	}()
 	for ctx.Err() == nil {
@@ -415,7 +423,7 @@ func (ob *Outbox[K, V]) flush(ctx context.Context) (outage bool) {
 		}
 		if front == nil {
 			ob.mu.Unlock()
-			return false
+			return result
 		}
 		e := front.Value.(*outboxEntry[K, V])
 		folded := ob.foldLocked(e)
@@ -433,10 +441,10 @@ func (ob *Outbox[K, V]) flush(ctx context.Context) (outage bool) {
 		e.discarded = nil
 		ob.mu.Unlock()
 		ob.discard(discarded)
-		if err != nil && ctx.Err() != nil {
+		if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 			// Stopped mid-write (shutdown): keep the write for Close's
 			// final attempt rather than dropping it as rejected.
-			return false
+			return result
 		}
 		if err != nil && (IsUnavailable(err) || errors.Is(err, context.DeadlineExceeded)) {
 			if ctx.Err() == nil {
@@ -445,12 +453,8 @@ func (ob *Outbox[K, V]) flush(ctx context.Context) (outage bool) {
 			ob.mu.Lock()
 			ob.lastErr = err.Error()
 			ob.mu.Unlock()
-			return true
-		}
-		if err != nil {
-			ob.log.Warn("store: dropping a held write the database rejected", "err", err)
-		} else {
-			replayed++
+			result.outage = true
+			return result
 		}
 		ob.mu.Lock()
 		if direct := ob.direct[key]; err == nil && direct != nil {
@@ -459,6 +463,10 @@ func (ob *Outbox[K, V]) flush(ctx context.Context) (outage bool) {
 		removed := false
 		if el, ok := ob.entries[key]; ok && el == front && e.gen == gen {
 			removed = true
+			if err != nil {
+				ob.rejected++
+				result.rejected++
+			}
 			ob.order.Remove(front)
 			delete(ob.entries, key)
 		} else if ok && el == front {
@@ -468,13 +476,16 @@ func (ob *Outbox[K, V]) flush(ctx context.Context) (outage bool) {
 		}
 		ob.mu.Unlock()
 		if err == nil {
+			result.applied++
 			ob.avail.OK()
-		}
-		if removed && err != nil && ob.o.Discard != nil {
-			ob.o.Discard(val, err)
+		} else if removed {
+			ob.log.Warn("store: dropping a held write the database rejected", "err", err)
+			if ob.o.Discard != nil {
+				ob.o.Discard(val, err)
+			}
 		}
 	}
-	return false
+	return result
 }
 
 // Depth is the number of queued keys.
@@ -486,9 +497,10 @@ func (ob *Outbox[K, V]) Depth() int {
 
 // OutboxStatus is an outbox's state for health reports.
 type OutboxStatus struct {
-	Name    string `json:"name"`
-	Depth   int    `json:"depth"`
-	Dropped int64  `json:"dropped,omitempty"`
+	Name     string `json:"name"`
+	Depth    int    `json:"depth"`
+	Dropped  int64  `json:"dropped,omitempty"`
+	Rejected int64  `json:"rejected,omitempty"`
 	// Oldest is when the oldest held write was queued.
 	Oldest    time.Time `json:"oldest,omitzero"`
 	LastError string    `json:"lastError,omitempty"`
@@ -498,7 +510,7 @@ type OutboxStatus struct {
 func (ob *Outbox[K, V]) Status() OutboxStatus {
 	ob.mu.Lock()
 	defer ob.mu.Unlock()
-	st := OutboxStatus{Name: ob.o.Name, Depth: ob.order.Len(), Dropped: ob.dropped}
+	st := OutboxStatus{Name: ob.o.Name, Depth: ob.order.Len(), Dropped: ob.dropped, Rejected: ob.rejected}
 	if st.Depth > 0 {
 		st.LastError = ob.lastErr
 		for el := ob.order.Front(); el != nil; el = el.Next() {
@@ -517,20 +529,41 @@ func (ob *Outbox[K, V]) Close(ctx context.Context) error {
 	ob.mu.Lock()
 	if ob.closed {
 		ob.mu.Unlock()
-		return nil
+		return ob.waitClosed(ctx)
 	}
 	ob.closed = true
+	before := ob.rejected
 	ob.mu.Unlock()
 	close(ob.stop)
 	<-ob.done
-	if ob.Depth() == 0 {
-		return nil
+
+	ob.mu.Lock()
+	// Include any rejection by the replay loop as shutdown began.
+	rejected := ob.rejected - before
+	ob.mu.Unlock()
+	result := ob.flush(ctx)
+	rejected += int64(result.rejected)
+	if rejected > 0 || result.outstanding > 0 {
+		ob.closeErr = fmt.Errorf("store: %s: %d held writes rejected, %d still outstanding at shutdown: %w",
+			ob.o.Name, rejected, result.outstanding, errOutboxLost)
 	}
-	ob.flush(ctx)
-	if n := ob.Depth(); n > 0 {
-		return fmt.Errorf("store: %s: %d held writes could not be written before shutdown: %w", ob.o.Name, n, errOutboxLost)
-	}
-	return nil
+	close(ob.closeDone)
+	return ob.closeErr
 }
 
-var errOutboxLost = errors.New("database unreachable")
+func (ob *Outbox[K, V]) waitClosed(ctx context.Context) error {
+	select {
+	case <-ob.closeDone:
+		return ob.closeErr
+	case <-ctx.Done():
+		// Prefer the terminal outcome if both channels are ready.
+		select {
+		case <-ob.closeDone:
+			return ob.closeErr
+		default:
+			return ctx.Err()
+		}
+	}
+}
+
+var errOutboxLost = errors.New("held writes were not saved")

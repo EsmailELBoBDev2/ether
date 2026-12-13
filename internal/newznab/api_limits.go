@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
-	"regexp"
+	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -29,9 +33,6 @@ func init() {
 }
 
 var (
-	apiMaxAttr  = regexp.MustCompile(`(?i)apimax\W{0,4}(\d{1,9})`)
-	grabMaxAttr = regexp.MustCompile(`(?i)grabmax\W{0,4}(\d{1,9})`)
-
 	// errLocalBudget marks a request Ether refused locally (daily limit,
 	// background share, or active Retry-After pause) before contacting the
 	// indexer, distinguishing it from a remote HTTP 429 response.
@@ -65,24 +66,159 @@ func noteSearchMiss(ctx context.Context, err error) {
 	core.NoteSearchIncomplete(ctx)
 }
 
-// reportedLimits reads the account's daily API request and NZB grab
-// limits from a response that carries newznab:apilimits (nZEDb,
-// newznab-tmux and the indexers built on them, in XML or JSON). Zero means
-// not reported.
+const limitObservationBytes = 8192
+
+// reportedLimits reads only structured account limits from the response prefix.
+// Zero means the response omitted a positive limit for that field.
 func reportedLimits(body []byte) (api, grabs int) {
-	head := body[:min(len(body), 8192)]
-	i := bytes.Index(bytes.ToLower(head), []byte("apilimits"))
-	if i < 0 {
+	head := bytes.TrimSpace(body[:min(len(body), limitObservationBytes)])
+	if len(head) == 0 {
 		return 0, 0
 	}
-	tag := head[i:min(len(head), i+400)]
-	if m := apiMaxAttr.FindSubmatch(tag); m != nil {
-		api, _ = strconv.Atoi(string(m[1]))
+	if head[0] == '{' || head[0] == '[' {
+		dec := json.NewDecoder(bytes.NewReader(head))
+		api, grabs, _ = jsonReportedLimits(dec, 0)
+		return api, grabs
 	}
-	if m := grabMaxAttr.FindSubmatch(tag); m != nil {
-		grabs, _ = strconv.Atoi(string(m[1]))
+	if head[0] != '<' {
+		return 0, 0
+	}
+	dec := xml.NewDecoder(bytes.NewReader(head))
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			return 0, 0
+		}
+		tag, ok := token.(xml.StartElement)
+		if !ok || !strings.EqualFold(tag.Name.Local, "apilimits") {
+			continue
+		}
+		for _, attr := range tag.Attr {
+			switch {
+			case strings.EqualFold(attr.Name.Local, "apimax"):
+				api = parseReportedLimit(attr.Value)
+			case strings.EqualFold(attr.Name.Local, "grabmax"):
+				grabs = parseReportedLimit(attr.Value)
+			}
+		}
+		if api > 0 || grabs > 0 {
+			return api, grabs
+		}
+	}
+}
+
+func jsonReportedLimits(dec *json.Decoder, depth int) (int, int, error) {
+	if depth >= 64 {
+		var skip json.RawMessage
+		return 0, 0, dec.Decode(&skip)
+	}
+	token, err := dec.Token()
+	if err != nil {
+		return 0, 0, err
+	}
+	switch token {
+	case json.Delim('{'):
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil {
+				return 0, 0, err
+			}
+			name, _ := key.(string)
+			if strings.EqualFold(name, "apilimits") || strings.EqualFold(name, "newznab:apilimits") {
+				var raw json.RawMessage
+				if err := dec.Decode(&raw); err != nil {
+					return 0, 0, err
+				}
+				if api, grabs := jsonLimitFields(raw); api > 0 || grabs > 0 {
+					return api, grabs, nil
+				}
+			} else if api, grabs, err := jsonReportedLimits(dec, depth+1); api > 0 || grabs > 0 || err != nil {
+				return api, grabs, err
+			}
+		}
+	case json.Delim('['):
+		for dec.More() {
+			if api, grabs, err := jsonReportedLimits(dec, depth+1); api > 0 || grabs > 0 || err != nil {
+				return api, grabs, err
+			}
+		}
+	default:
+		return 0, 0, nil
+	}
+	_, err = dec.Token()
+	return 0, 0, err
+}
+
+func jsonLimitFields(raw json.RawMessage) (api, grabs int) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return 0, 0
+	}
+	for name, raw := range fields {
+		value := string(raw)
+		if len(raw) > 0 && raw[0] == '"' {
+			if err := json.Unmarshal(raw, &value); err != nil {
+				continue
+			}
+		}
+		switch {
+		case strings.EqualFold(name, "apimax"):
+			api = parseReportedLimit(value)
+		case strings.EqualFold(name, "grabmax"):
+			grabs = parseReportedLimit(value)
+		}
 	}
 	return api, grabs
+}
+
+func parseReportedLimit(s string) int {
+	// Fit the same range on every supported architecture. Reject a token
+	// outside that range or with a nondecimal suffix in its entirety.
+	n, err := strconv.ParseUint(strings.TrimSpace(s), 10, 31)
+	if err != nil {
+		return 0
+	}
+	return int(n)
+}
+
+type quotaEndpointKey struct{}
+
+type quotaEndpoint struct {
+	id, fingerprint, url string
+	generation           uint64
+}
+
+type quotaObservation struct {
+	endpoint  quotaEndpoint
+	at        time.Time
+	api, grab int
+}
+
+func (c *Client) quotaEndpoint() quotaEndpoint {
+	c.cfgMu.RLock()
+	defer c.cfgMu.RUnlock()
+	return c.quotaEndpointLocked()
+}
+
+func (c *Client) quotaEndpointLocked() quotaEndpoint {
+	return quotaEndpoint{indexerIDFor(c.cfg), capsEndpointFor(c.cfg), c.cfg.URL, c.quotaGeneration}
+}
+
+func (c *Client) withQuotaEndpoint(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(quotaEndpointKey{}).(quotaEndpoint); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, quotaEndpointKey{}, c.quotaEndpoint())
+}
+
+func (c *Client) noteResponseLimits(ctx context.Context, req *http.Request, resp *http.Response, body []byte) {
+	ep, ok := ctx.Value(quotaEndpointKey{}).(quotaEndpoint)
+	if !ok || !safefetch.SameOrigin(ep.url, req.URL.String()) ||
+		(resp.Request != nil && !safefetch.SameOrigin(ep.url, resp.Request.URL.String())) {
+		return
+	}
+	api, grab := reportedLimits(body)
+	c.acceptQuotaObservation(ctx, quotaObservation{ep, c.now(), api, grab})
 }
 
 const (
@@ -93,21 +229,30 @@ const (
 
 type apiLimitState struct {
 	mu        sync.Mutex
-	endpoint  string
+	endpoint  quotaEndpoint
 	api, grab int
 	refreshAt time.Time
 }
 
-// noteAPILimit remembers limits the indexer reported in body.
+// noteAPILimit handles a limit report explicitly supplied for the current account.
 func (c *Client) noteAPILimit(ctx context.Context, body []byte) {
+	ep := c.quotaEndpoint()
 	api, grab := reportedLimits(body)
+	c.acceptQuotaObservation(ctx, quotaObservation{ep, c.now(), api, grab})
+}
+
+func (c *Client) acceptQuotaObservation(ctx context.Context, report quotaObservation) {
+	api, grab := report.api, report.grab
 	if api == 0 && grab == 0 {
 		return
 	}
-	c.saveLearnedLimits(ctx, c.indexerID(), c.capsEndpoint(), api, grab)
-}
-
-func (c *Client) saveLearnedLimits(ctx context.Context, id, ep string, api, grab int) {
+	paceKey := c.requestPaceKey(ctx)
+	c.cfgMu.RLock()
+	defer c.cfgMu.RUnlock()
+	if report.endpoint.generation != c.quotaGeneration {
+		return
+	}
+	id, ep := report.endpoint.id, report.endpoint.fingerprint
 	s := &c.apiLimit
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -132,7 +277,7 @@ func (c *Client) saveLearnedLimits(ctx context.Context, id, ep string, api, grab
 			}
 			return
 		}
-	} else if s.endpoint == ep {
+	} else if s.endpoint == report.endpoint {
 		if api == 0 {
 			api = s.api
 		}
@@ -140,14 +285,19 @@ func (c *Client) saveLearnedLimits(ctx context.Context, id, ep string, api, grab
 			grab = s.grab
 		}
 	}
-	s.endpoint, s.api, s.grab = ep, api, grab
-	s.refreshAt = c.now().Add(learnedLimitsTTL)
+	s.endpoint, s.api, s.grab = report.endpoint, api, grab
+	s.refreshAt = report.at.Add(learnedLimitsTTL)
+	if report.api > 0 && !c.cfg.UnlimitedDailyLimit && paceKey != "" {
+		c.hosts.pacer(paceKey).noteDailyLimit(api)
+	}
 }
 
 // reportedLimit is the daily API (kind "hit") or grab limit the indexer
 // last reported, or 0.
 func (c *Client) reportedLimit(kind string) int {
-	id, ep := c.indexerID(), c.capsEndpoint()
+	c.cfgMu.RLock()
+	defer c.cfgMu.RUnlock()
+	ep := c.quotaEndpointLocked()
 	s := &c.apiLimit
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -158,7 +308,7 @@ func (c *Client) reportedLimit(kind string) int {
 		ctx, cancel := context.WithTimeout(context.Background(), learnedLimitsTimeout)
 		defer cancel()
 		var api, grab int
-		err := c.db.QueryRowContext(ctx, `SELECT api_max,grab_max FROM newznab_api_limits WHERE indexer_id=? AND endpoint=?`, id, ep).Scan(&api, &grab)
+		err := c.db.QueryRowContext(ctx, `SELECT api_max,grab_max FROM newznab_api_limits WHERE indexer_id=? AND endpoint=?`, ep.id, ep.fingerprint).Scan(&api, &grab)
 		if err == nil || errors.Is(err, sql.ErrNoRows) {
 			s.api, s.grab = api, grab
 			s.refreshAt = c.now().Add(learnedLimitsTTL)

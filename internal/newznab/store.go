@@ -98,11 +98,14 @@ func (c *Client) missingDefinition() bool {
 }
 
 func (c *Client) indexerID() string {
-	cfg := c.Config()
+	return indexerIDFor(c.Config())
+}
+
+func indexerIDFor(cfg config.Indexer) string {
 	if cfg.ID != "" {
 		return cfg.ID
 	}
-	return c.Name()
+	return indexerName(cfg)
 }
 
 func (c *Client) today() string {

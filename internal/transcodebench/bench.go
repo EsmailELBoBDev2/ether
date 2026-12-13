@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,7 +46,7 @@ type Config struct {
 	Input       string        // local fixture path (required)
 	FFmpeg      string        // ffmpeg path/lookup hint; empty = Manager discovery
 	FFprobe     string        // ffprobe path/lookup hint
-	HWAccel     string        // none|auto|videotoolbox|nvenc|qsv|vaapi (default none)
+	HWAccel     string        // transcode.AccelModes() (default none)
 	Mode        string        // transcode|remux (default transcode)
 	Codec       string        // target video codec for transcode: h264|hevc (default h264)
 	MaxHeight   int           // 0 = source height
@@ -74,13 +75,13 @@ func (c Config) Normalized() Config {
 		c.Codec = "h264"
 	}
 	c.Codec = strings.ToLower(strings.TrimSpace(c.Codec))
-	if c.Concurrency <= 0 {
+	if c.Concurrency == 0 {
 		c.Concurrency = 1
 	}
-	if c.SegmentDur <= 0 {
+	if c.SegmentDur == 0 {
 		c.SegmentDur = 4 * time.Second
 	}
-	if c.Timeout <= 0 {
+	if c.Timeout == 0 {
 		c.Timeout = 10 * time.Minute
 	}
 	return c
@@ -88,14 +89,20 @@ func (c Config) Normalized() Config {
 
 // Validate reports configuration errors without touching any service.
 func (c Config) Validate() error {
+	if c.Concurrency < 0 {
+		return fmt.Errorf("transcodebench: -concurrency %d out of range 1..64", c.Concurrency)
+	}
+	if c.SegmentDur < 0 {
+		return fmt.Errorf("transcodebench: -segment-duration %s out of range 500ms..1m", c.SegmentDur)
+	}
+	if c.Timeout < 0 {
+		return errors.New("transcodebench: -timeout must be positive")
+	}
 	c = c.Normalized()
 	if strings.TrimSpace(c.Input) == "" {
 		return errors.New("transcodebench: -input is required")
 	}
-	switch c.HWAccel {
-	case transcode.AccelNone, "auto", "cpu", "software",
-		transcode.AccelVideoToolbox, transcode.AccelNVENC, transcode.AccelQSV, transcode.AccelVAAPI:
-	default:
+	if !slices.Contains(transcode.AccelModes(), c.HWAccel) {
 		return fmt.Errorf("transcodebench: unsupported -hwaccel %q", c.HWAccel)
 	}
 	switch c.Mode {
@@ -110,7 +117,7 @@ func (c Config) Validate() error {
 			return fmt.Errorf("transcodebench: unsupported -codec %q (want h264|hevc)", c.Codec)
 		}
 	}
-	if c.Concurrency < 1 || c.Concurrency > 64 {
+	if c.Concurrency > 64 {
 		return fmt.Errorf("transcodebench: -concurrency %d out of range 1..64", c.Concurrency)
 	}
 	if c.Duration <= 0 {
@@ -249,7 +256,8 @@ type Result struct {
 		HWDetected  string   `json:"hwDetected,omitempty"`
 		HWEncoders  []string `json:"hwEncoders,omitempty"`
 		HWFallback  bool     `json:"hwFallback,omitempty"` // requested HW not actually used
-	} `json:"runtime"`
+	} `json:"runtime"
+	"slices"`
 
 	Probe struct {
 		Container   string          `json:"container"`
@@ -379,6 +387,7 @@ func explicitDecision(mgr *transcode.Manager, info core.MediaInfo, cfg Config) (
 // happened; a non-nil error (and Result.Success == false) means the run
 // failed. The caller should exit nonzero whenever Success is false.
 func Run(ctx context.Context, cfg Config, log *slog.Logger) (*Result, error) {
+	validationErr := cfg.Validate()
 	cfg = cfg.Normalized()
 	res := &Result{SchemaVersion: SchemaVersion, Kind: "ether-transcodebench/result", StartedAt: time.Now()}
 	res.Config.Mode = cfg.Mode
@@ -407,8 +416,8 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) (*Result, error) {
 		return res, err
 	}
 
-	if err := cfg.Validate(); err != nil {
-		return fail(err)
+	if validationErr != nil {
+		return fail(validationErr)
 	}
 	fi, err := os.Stat(cfg.Input)
 	if err != nil || fi.IsDir() {
@@ -626,11 +635,7 @@ func firstSessionError(ss []SessionResult) string {
 }
 
 func isExplicitHW(hw string) bool {
-	switch strings.ToLower(hw) {
-	case transcode.AccelVideoToolbox, transcode.AccelNVENC, transcode.AccelQSV, transcode.AccelVAAPI:
-		return true
-	}
-	return false
+	return transcode.IsHardwareAccel(strings.ToLower(hw))
 }
 
 // runSession starts one HLS session and consumes segments through the real

@@ -19,28 +19,29 @@ import (
 
 // Telemetry is one soak sample. Session counts are supplied by the caller.
 type Telemetry struct {
-	At           time.Time `json:"at"`
-	RSSBytes     uint64    `json:"rss_bytes"`
-	SelfRSS      uint64    `json:"self_rss_bytes"`
-	HeapAlloc    uint64    `json:"heap_alloc"`
-	HeapInuse    uint64    `json:"heap_inuse"`
-	HeapSys      uint64    `json:"heap_sys"`
-	HeapIdle     uint64    `json:"heap_idle"`
-	HeapReleased uint64    `json:"heap_released"`
-	GOGC         int       `json:"gogc"`
-	FDs          int       `json:"fds"`
-	SQLiteFDs    int       `json:"sqlite_fds"`
-	Goroutines   int       `json:"goroutines"`
-	FFmpeg       int       `json:"ffmpeg"`
-	Sessions     int       `json:"sessions"`
-	Transcodes   int       `json:"transcodes"`
-	Children     int       `json:"children"`
-	RetryQueue   int       `json:"retry_queue"`
-	NetRx        uint64    `json:"net_rx_bytes"`
-	NetTx        uint64    `json:"net_tx_bytes"`
-	GPU          string    `json:"gpu"`
-	Valid        bool      `json:"valid"`
-	Error        string    `json:"error,omitempty"`
+	At                 time.Time `json:"at"`
+	RSSBytes           uint64    `json:"rss_bytes"`
+	SelfRSS            uint64    `json:"self_rss_bytes"`
+	HeapAlloc          uint64    `json:"heap_alloc"`
+	HeapInuse          uint64    `json:"heap_inuse"`
+	HeapSys            uint64    `json:"heap_sys"`
+	HeapIdle           uint64    `json:"heap_idle"`
+	HeapReleased       uint64    `json:"heap_released"`
+	GOGC               int       `json:"gogc"`
+	FDs                int       `json:"fds"`
+	SQLiteFDs          int       `json:"sqlite_fds"`
+	Goroutines         int       `json:"goroutines"`
+	FFmpeg             int       `json:"ffmpeg"`
+	Sessions           int       `json:"sessions"`
+	Transcodes         int       `json:"transcodes"`
+	Children           int       `json:"children"`
+	RetryQueueMeasured bool      `json:"retry_queue_measured,omitempty"`
+	RetryQueue         int       `json:"retry_queue"`
+	NetRx              uint64    `json:"net_rx_bytes"`
+	NetTx              uint64    `json:"net_tx_bytes"`
+	GPU                string    `json:"gpu"`
+	Valid              bool      `json:"valid"`
+	Error              string    `json:"error,omitempty"`
 }
 
 // UnmarshalJSON keeps missing counters distinct from measured zeros.
@@ -65,6 +66,7 @@ func (t *Telemetry) UnmarshalJSON(data []byte) error {
 	}
 	if len(fields["retry_queue"]) == 0 || bytes.Equal(fields["retry_queue"], []byte("null")) {
 		sample.RetryQueue = -1
+		sample.RetryQueueMeasured = false
 	}
 	*t = Telemetry(sample)
 	return nil

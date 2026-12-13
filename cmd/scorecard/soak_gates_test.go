@@ -126,7 +126,7 @@ func TestEvaluateSoakEncoderRSSCap(t *testing.T) {
 	report := EvaluateSoak(m)
 	found := false
 	for _, gate := range report.Gates {
-		if gate.Name == "rss_leak" && gate.Status == "fail" {
+		if gate.Name == "rss_children" && gate.Status == "fail" {
 			found = true
 		}
 	}

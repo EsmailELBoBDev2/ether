@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"fmt"
 	"slices"
 	"strings"
@@ -159,6 +160,12 @@ CREATE TABLE resolver_verified (
 	// Version 0 records predate per-volume sampling. Leave them in place and
 	// recheck lazily when requested.
 	store.Register("resolver", 6, `ALTER TABLE resolver_verified ADD COLUMN sample_version INTEGER NOT NULL DEFAULT 0;`)
+	store.Register("resolver", 19, `
+ALTER TABLE resolver_verified ADD COLUMN generation BIGINT NOT NULL DEFAULT 0;
+CREATE TABLE resolver_verification_generation (
+  scope TEXT PRIMARY KEY,
+  generation BIGINT NOT NULL
+);`)
 }
 
 // checkHealth runs the health checker unless the release passed a check
@@ -186,12 +193,11 @@ func (s *Service) checkHealthCachedKeys(ctx context.Context, releaseID string, v
 	if s.recentlyVerifiedKeys(ctx, verifyKeys) {
 		return true, true, nil
 	}
-	ok, err = s.runHealthCheck(ctx, releaseID, nzb)
-	if ok && err == nil && !core.StagedHealthFrom(ctx).Started() && ctx.Value(speculativeHealthKey{}) == nil {
-		s.markVerifiedKeys(ctx, verifyKeys)
-		if key := exactPlaybackHealthKey(releaseID, nzb); !slices.Contains(verifyKeys, key) {
-			s.markVerified(ctx, key)
-		}
+	keys := appendUniqueKey(slices.Clone(verifyKeys), exactPlaybackHealthKey(releaseID, nzb))
+	snapshot := s.captureVerification(keys)
+	ok, err = s.runHealthCheck(ctx, releaseID, nzb, snapshot[releaseID])
+	if ok && err == nil && ctx.Value(speculativeHealthKey{}) == nil {
+		s.markVerifiedSnapshot(ctx, keys, snapshot)
 	}
 	return ok, false, err
 }
@@ -201,21 +207,22 @@ func exactPlaybackHealthKey(releaseID string, payload []byte) string {
 }
 
 type playbackHealthKey struct {
-	releaseID string
-	payload   [sha256.Size]byte
-	pinned    bool
+	releaseID  string
+	payload    [sha256.Size]byte
+	pinned     bool
+	generation *verificationGeneration
 }
 
 // runHealthCheck shares overlapping foreground checks of the exact payload.
 // A canceled leading check hands ownership back to a caller still waiting.
-func (s *Service) runHealthCheck(ctx context.Context, releaseID string, payload []byte) (bool, error) {
+func (s *Service) runHealthCheck(ctx context.Context, releaseID string, payload []byte, generation *verificationGeneration) (bool, error) {
 	check := func(ctx context.Context) (bool, error) {
 		return core.CheckReleaseHealth(ctx, s.health, releaseID, payload)
 	}
 	if core.StagedHealthFrom(ctx) != nil || !playbackSearch(ctx) || releaseID == "" {
 		return check(ctx)
 	}
-	key := playbackHealthKey{releaseID, sha256.Sum256(payload), core.IsOwnerPinnedRelease(ctx, releaseID)}
+	key := playbackHealthKey{releaseID, sha256.Sum256(payload), core.IsOwnerPinnedRelease(ctx, releaseID), generation}
 	return s.healthFlights.Do(ctx, key, check)
 }
 
@@ -237,7 +244,7 @@ func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolu
 	}
 	if bad {
 		// A manual retry after a known failure needs a fresh verdict.
-		ok, err := s.runHealthCheck(ctx, id, res.NZB)
+		ok, err := s.runHealthCheck(ctx, id, res.NZB, nil)
 		if !ok && err == nil {
 			err = core.ErrArticleMissing
 		}
@@ -269,26 +276,111 @@ func (s *Service) CheckDeferredPlaybackHealth(res *core.Resolution) {
 	}
 }
 
-// markVerified records a passed health check for the verified cache.
-func (s *Service) markVerified(ctx context.Context, releaseID string) {
-	if s.healthTTL <= 0 || releaseID == "" {
-		return
-	}
-	now := s.now()
-	s.mu.Lock()
-	s.boundVerifiedLocked(now)
-	s.verified[releaseID] = now
-	delete(s.verifiedMiss, releaseID)
-	delete(s.failedHealth, releaseID)
-	delete(s.failedUncached, releaseID)
-	delete(s.failedGrabs, releaseID)
-	s.mu.Unlock()
-	s.persistBookkeeping(ctx, func(ctx context.Context) {
-		if s.db != nil {
-			_, _ = s.db.ExecContext(ctx, `INSERT INTO resolver_verified(release_id, checked_at, sample_version) VALUES (?, ?, 1)
-			ON CONFLICT(release_id) DO UPDATE SET checked_at=excluded.checked_at, sample_version=excluded.sample_version`, releaseID, now.Unix())
+// A verified payload's scope is its release ID. The final colon separates
+// the hash, so release IDs can themselves contain colons.
+func verificationScope(key string) string {
+	if suffix, ok := strings.CutPrefix(key, "playback-payload:"); ok {
+		if sep := strings.LastIndexByte(suffix, ':'); sep > 0 && len(suffix)-sep-1 == sha256.Size*2 {
+			return suffix[:sep]
 		}
-	})
+	}
+	return key
+}
+
+type verificationGeneration struct {
+	durable int64
+}
+
+type verificationEntry struct {
+	scope *verificationGeneration
+	at    time.Time // history, even when too old to grant trust
+	miss  time.Time
+}
+
+func (s *Service) rememberVerificationScopeLocked(scope string, generation int64) *verificationGeneration {
+	if current := s.verificationScopes[scope]; current != nil && current.durable == generation {
+		return current
+	}
+	boundMap(s.verificationScopes, maxVerifiedEntries, func(*verificationGeneration) bool { return false })
+	current := &verificationGeneration{durable: generation}
+	s.verificationScopes[scope] = current
+	return current
+}
+
+func (s *Service) captureVerification(keys []string) map[string]*verificationGeneration {
+	if s.healthTTL <= 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	snapshot := make(map[string]*verificationGeneration, len(keys))
+	for _, key := range keys {
+		scope := verificationScope(key)
+		if key == "" || s.verificationRevoking[scope] > 0 {
+			continue
+		}
+		current := s.verificationScopes[scope]
+		if current == nil {
+			current = s.rememberVerificationScopeLocked(scope, 0)
+		}
+		snapshot[scope] = current
+	}
+	return snapshot
+}
+
+// markVerified records a passed health check for the verified cache.
+func (s *Service) markVerified(ctx context.Context, key string) {
+	s.markVerifiedKeys(ctx, []string{key})
+}
+
+func (s *Service) markVerifiedSnapshot(ctx context.Context, keys []string, snapshot map[string]*verificationGeneration) {
+	now := s.now()
+	for _, key := range keys {
+		scope := verificationScope(key)
+		generation := snapshot[scope]
+		if generation == nil {
+			continue
+		}
+		s.mu.Lock()
+		if s.verificationScopes[scope] != generation || s.verificationRevoking[scope] > 0 {
+			s.mu.Unlock()
+			continue
+		}
+		s.boundVerifiedLocked(now)
+		s.verified[key] = verificationEntry{scope: generation, at: now}
+		delete(s.failedHealth, key)
+		delete(s.failedUncached, key)
+		delete(s.failedGrabs, key)
+		s.mu.Unlock()
+		if s.db == nil {
+			continue
+		}
+		s.persistBookkeeping(ctx, func(ctx context.Context) {
+			s.mu.RLock()
+			current := s.verificationScopes[scope] == generation && s.verificationRevoking[scope] == 0
+			s.mu.RUnlock()
+			if !current {
+				return
+			}
+			// The peer may have revoked this scope without its hint reaching
+			// us yet. Readers also join on generation, covering a PostgreSQL
+			// writer whose snapshot predates a concurrent revocation.
+			result, err := s.db.ExecContext(ctx, `
+INSERT INTO resolver_verified(release_id, checked_at, sample_version, generation)
+SELECT CAST(? AS TEXT), CAST(? AS BIGINT), 1, CAST(? AS BIGINT) WHERE COALESCE((SELECT generation FROM resolver_verification_generation WHERE scope=?), 0)=?
+ON CONFLICT(release_id) DO UPDATE SET checked_at=excluded.checked_at, sample_version=excluded.sample_version, generation=excluded.generation
+WHERE resolver_verified.generation <= excluded.generation`, key, now.Unix(), generation.durable, scope, generation.durable)
+			if err == nil {
+				if n, err := result.RowsAffected(); err == nil && n == 0 {
+					s.mu.Lock()
+					if s.verificationScopes[scope] == generation {
+						s.dropVerificationScopeLocked(scope)
+					}
+					s.mu.Unlock()
+				}
+			}
+		})
+	}
 }
 
 type verificationAge uint8
@@ -336,13 +428,19 @@ func (s *Service) verifiedAmongAt(ctx context.Context, ids []string, now time.Ti
 	out := make(map[string]time.Time, len(ids))
 	var missing []string
 	s.mu.RLock()
+	epoch := s.verificationEpoch
 	for _, id := range ids {
-		if id == "" {
+		scope := verificationScope(id)
+		if id == "" || s.verificationRevoking[scope] > 0 {
 			continue
 		}
-		if at := s.verified[id]; classifyVerification(now, at, window) == verificationFresh {
-			out[id] = at
-		} else if classifyVerification(now, s.verifiedMiss[id], verifiedMissTTL) != verificationFresh {
+		entry := s.verified[id]
+		if entry.scope != s.verificationScopes[scope] {
+			entry = verificationEntry{}
+		}
+		if classifyVerification(now, entry.at, window) == verificationFresh {
+			out[id] = entry.at
+		} else if classifyVerification(now, entry.miss, verifiedMissTTL) != verificationFresh {
 			missing = append(missing, id)
 		}
 	}
@@ -355,78 +453,129 @@ func (s *Service) verifiedAmongAt(ctx context.Context, ids []string, now time.Ti
 	missing = slices.Compact(missing)
 	for start := 0; start < len(missing); start += 500 {
 		batch := missing[start:min(start+500, len(missing))]
-		args := make([]any, len(batch))
-		for i, id := range batch {
-			args[i] = id
+		args := make([]any, 0, 2*len(batch))
+		values := make([]string, 0, len(batch))
+		for _, id := range batch {
+			values = append(values, "(CAST(? AS TEXT), CAST(? AS TEXT))")
+			args = append(args, id, verificationScope(id))
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT release_id, checked_at FROM resolver_verified WHERE sample_version=1 AND release_id IN (`+store.Placeholders(len(batch))+`)`, args...)
+		rows, err := s.db.QueryContext(ctx, `
+WITH wanted(id, scope) AS (VALUES `+strings.Join(values, ",")+`)
+SELECT wanted.id, COALESCE(g.generation, 0), v.checked_at
+FROM wanted
+LEFT JOIN resolver_verification_generation g ON g.scope=wanted.scope
+LEFT JOIN resolver_verified v ON v.release_id=wanted.id AND v.sample_version=1 AND v.generation=COALESCE(g.generation, 0)`, args...)
 		if err != nil {
 			continue
 		}
-		found := make(map[string]time.Time, len(batch))
+		type record struct {
+			id         string
+			generation int64
+			unix       sql.NullInt64
+		}
+		found := make([]record, 0, len(batch))
 		for rows.Next() {
-			var id string
-			var unix int64
-			if err = rows.Scan(&id, &unix); err != nil {
+			var r record
+			if err = rows.Scan(&r.id, &r.generation, &r.unix); err != nil {
 				break
 			}
-			found[id] = time.Unix(unix, 0)
+			found = append(found, r)
 		}
 		if closeErr := rows.Close(); err != nil || closeErr != nil || rows.Err() != nil || ctx.Err() != nil {
 			continue
 		}
 		s.mu.Lock()
-		for _, id := range batch {
-			at := s.verified[id]
-			if read := found[id]; classifyVerification(now, read, window) != verificationFuture &&
-				(read.After(at) || classifyVerification(now, at, window) == verificationFuture) {
-				at = read
-				if !at.IsZero() {
-					s.boundVerifiedLocked(now)
-					s.verified[id] = at
+		if epoch != s.verificationEpoch {
+			s.mu.Unlock()
+			return nil
+		}
+		for _, r := range found {
+			scope := verificationScope(r.id)
+			current := s.verificationScopes[scope]
+			if current != nil && current.durable > r.generation {
+				continue
+			}
+			current = s.rememberVerificationScopeLocked(scope, r.generation)
+			entry := s.verified[r.id]
+			if entry.scope != current {
+				entry = verificationEntry{scope: current}
+			}
+			if r.unix.Valid {
+				at := time.Unix(r.unix.Int64, 0)
+				if classifyVerification(now, at, window) != verificationFuture &&
+					(at.After(entry.at) || classifyVerification(now, entry.at, window) == verificationFuture) {
+					entry.at = at
 				}
 			}
-			if classifyVerification(now, at, window) == verificationFresh {
-				out[id] = at
+			if classifyVerification(now, entry.at, window) == verificationFresh {
+				out[r.id] = entry.at
 			}
-			if classifyVerification(now, at, s.healthTTL) == verificationFresh {
-				delete(s.verifiedMiss, id)
+			if classifyVerification(now, entry.at, s.healthTTL) == verificationFresh {
+				entry.miss = time.Time{}
 			} else {
-				s.cacheVerifiedMissLocked(id, now)
+				entry.miss = now
 			}
+			s.boundVerifiedLocked(now)
+			s.verified[r.id] = entry
 		}
 		s.mu.Unlock()
 	}
 	return out
 }
 
-func (s *Service) cacheVerifiedMissLocked(id string, now time.Time) {
-	if s.verifiedMiss == nil {
-		s.verifiedMiss = map[string]time.Time{}
-	}
-	boundMap(s.verifiedMiss, maxVerifiedEntries, func(at time.Time) bool {
-		return classifyVerification(now, at, verifiedMissTTL) != verificationFresh
-	})
-	s.verifiedMiss[id] = now
+// dropVerificationScopeLocked also drops every exact payload verdict under
+// this scope in constant time. A queued write holds the retired pointer.
+func (s *Service) dropVerificationScopeLocked(scope string) {
+	delete(s.verificationScopes, scope)
+	delete(s.verified, scope)
+	s.verificationEpoch++
 }
 
-func (s *Service) forgetVerified(ctx context.Context, releaseID string) {
+func (s *Service) revokeVerification(ctx context.Context, scope string) error {
+	s.mu.Lock()
+	if s.verificationRevoking == nil {
+		s.verificationRevoking = make(map[string]int)
+	}
+	s.verificationRevoking[scope]++
+	s.dropVerificationScopeLocked(scope)
+	s.mu.Unlock()
+
+	var generation int64
+	var err error
+	if s.db != nil {
+		err = s.db.QueryRowContext(ctx, `
+INSERT INTO resolver_verification_generation(scope, generation) VALUES (?, 1)
+ON CONFLICT(scope) DO UPDATE SET generation=resolver_verification_generation.generation+1
+RETURNING generation`, scope).Scan(&generation)
+	}
+	s.mu.Lock()
+	s.verificationRevoking[scope]--
+	if s.verificationRevoking[scope] == 0 {
+		delete(s.verificationRevoking, scope)
+	}
+	s.verificationEpoch++
+	if current := s.verificationScopes[scope]; err == nil && (current == nil || generation > current.durable) {
+		s.rememberVerificationScopeLocked(scope, generation)
+	}
+	s.mu.Unlock()
+	if err == nil {
+		s.notify("verification:" + scope)
+	}
+	return err
+}
+
+func (s *Service) forgetVerified(ctx context.Context, releaseID string) error {
 	if s.invalidated != nil {
 		s.invalidated(ctx, releaseID)
 	}
-	s.mu.Lock()
-	delete(s.verified, releaseID)
-	s.mu.Unlock()
-	if s.db != nil {
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM resolver_verified WHERE release_id=?`, releaseID)
-	}
+	return s.revokeVerification(ctx, releaseID)
 }
 
-// boundVerifiedLocked keeps the in-memory verified map below its cap; the
-// table remains the source of truth, so evicted entries are re-read on
-// demand. Callers hold s.mu.
+// Callers hold s.mu.
 func (s *Service) boundVerifiedLocked(now time.Time) {
-	boundMap(s.verified, maxVerifiedEntries, func(at time.Time) bool {
-		return classifyVerification(now, at, max(s.healthTTL, maxQuickRecheckRetention)) != verificationFresh
+	history := max(s.healthTTL, maxQuickRecheckRetention)
+	boundMap(s.verified, maxVerifiedEntries, func(entry verificationEntry) bool {
+		return classifyVerification(now, entry.at, history) != verificationFresh &&
+			classifyVerification(now, entry.miss, verifiedMissTTL) != verificationFresh
 	})
 }

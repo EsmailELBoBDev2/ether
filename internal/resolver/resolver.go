@@ -397,28 +397,30 @@ type Service struct {
 	scorerErr            error
 	sources              string // sourcesKey of the applied config
 
-	mu               sync.RWMutex
-	bad              map[string]badMark     // release id -> blocklist mark
-	badContent       map[string]badMark     // cross-indexer content id -> blocklist mark
-	contentByRelease map[string]contentLink // release id -> learned content identities
-	failedGrabs      map[string]failedGrabMark
-	reps             map[string]reputation
-	avail            map[int64]availEntry
-	searchCache      map[string]searchCacheEntry
-	searchWrites     map[string]*searchWrite
-	poolRevisions    map[core.RatingKey]poolRevision // last ranked pool per title (candidate_revision.go)
-	recentWarmPicks  map[warmPickKey]recentWarmPick
-	retentionDays    int
-	verified         map[string]time.Time // release id -> last passed health check
-	verifiedMiss     map[string]time.Time // release id -> when resolver_verified last had no fresh check
-	failedHealth     map[string]time.Time // confirmed source failures, briefly skipped on subsequent resolves
-	failedUncached   map[string]time.Time // confirmed debrid cache misses, demoted behind ready candidates
-	healthTTL        time.Duration
-	seaDexMem        map[int64]*seaDexEntry
-	seaDexDBMiss     map[int64]time.Time
-	seaDexKeys       map[string]seaDexKeyCache
-	seaDexKeyMiss    map[string]time.Time
-	seaDexFail       map[int64]time.Time
+	mu                   sync.RWMutex
+	bad                  map[string]badMark     // release id -> blocklist mark
+	badContent           map[string]badMark     // cross-indexer content id -> blocklist mark
+	contentByRelease     map[string]contentLink // release id -> learned content identities
+	failedGrabs          map[string]failedGrabMark
+	reps                 map[string]reputation
+	avail                map[int64]availEntry
+	searchCache          map[string]searchCacheEntry
+	searchWrites         map[string]*searchWrite
+	poolRevisions        map[core.RatingKey]poolRevision // last ranked pool per title (candidate_revision.go)
+	recentWarmPicks      map[warmPickKey]recentWarmPick
+	retentionDays        int
+	verified             map[string]verificationEntry
+	verificationScopes   map[string]*verificationGeneration
+	verificationEpoch    uint64
+	verificationRevoking map[string]int
+	failedHealth         map[string]time.Time // confirmed source failures, briefly skipped on subsequent resolves
+	failedUncached       map[string]time.Time // confirmed debrid cache misses, demoted behind ready candidates
+	healthTTL            time.Duration
+	seaDexMem            map[int64]*seaDexEntry
+	seaDexDBMiss         map[int64]time.Time
+	seaDexKeys           map[string]seaDexKeyCache
+	seaDexKeyMiss        map[string]time.Time
+	seaDexFail           map[int64]time.Time
 
 	// sourceWait counts, per source ID, recent Play searches a slow source
 	// added nothing playable to (slow_source.go).
@@ -506,7 +508,8 @@ func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config
 		flights:              map[string]*inflight{},
 		retentionDays:        opts.RetentionDays,
 		maxTraces:            opts.MaxTraces,
-		verified:             map[string]time.Time{},
+		verified:             map[string]verificationEntry{},
+		verificationScopes:   map[string]*verificationGeneration{},
 		healthTTL:            opts.HealthTTL,
 		usenetVerdicts:       NewUsenetVerdictCache(),
 		events:               opts.Events,
@@ -816,7 +819,9 @@ func (s *Service) MarkBad(ctx context.Context, releaseID string, reason string) 
 	s.bad[releaseID] = m
 	s.markBadContentLocked(contentKeys, m)
 	s.mu.Unlock()
-	s.forgetVerifiedWithContent(ctx, releaseID, contentKeys...)
+	if err := s.forgetVerifiedWithContent(ctx, releaseID, contentKeys...); err != nil {
+		return err
+	}
 	if urlKey, nzbHash, contentID := s.usenetKeysForReleaseID(releaseID, contentKeys); urlKey != "" || nzbHash != "" || contentID != "" {
 		s.usenetVerdicts.RecordPlaybackFailure(s.now(), urlKey, nzbHash, contentID, reason, false)
 	}

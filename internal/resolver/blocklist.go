@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -161,7 +162,9 @@ func (s *Service) block(ctx context.Context, req BlockRequest, reason string, no
 	s.bad[req.ReleaseID] = mark
 	s.markBadContentLocked(contentKeys, mark)
 	s.mu.Unlock()
-	s.forgetVerifiedWithContent(ctx, req.ReleaseID, contentKeys...)
+	if err := s.forgetVerifiedWithContent(ctx, req.ReleaseID, contentKeys...); err != nil {
+		return BlockEntry{}, err
+	}
 	e := s.blockEntryFor(req.ReleaseID, reason, true)
 	if e.ContentID == "" {
 		e.ContentID = preferredContentKey(contentKeys)
@@ -253,6 +256,7 @@ func (s *Service) unblock(ctx context.Context, releaseID string, contentKeys []s
 		contentKeys = appendUniqueKey(contentKeys, e.ContentID)
 	}
 	s.con.mu.Unlock()
+	var unblockedIDs []string
 	if s.db != nil {
 		// Explicit blocks for another title stay in force for that title.
 		where := ""
@@ -311,6 +315,7 @@ func (s *Service) unblock(ctx context.Context, releaseID string, contentKeys []s
 					}
 					s.mu.Unlock()
 					for _, oid := range otherIDs {
+						unblockedIDs = appendUniqueKey(unblockedIDs, oid)
 						s.notify("bad:" + oid)
 					}
 				}
@@ -322,7 +327,9 @@ func (s *Service) unblock(ctx context.Context, releaseID string, contentKeys []s
 		delete(s.badContent, k)
 	}
 	s.mu.Unlock()
-	s.forgetVerifiedWithContent(ctx, releaseID, contentKeys...)
+	if err := s.forgetVerifiedWithContent(ctx, releaseID, slices.Concat(contentKeys, unblockedIDs)...); err != nil {
+		return e, err
+	}
 	s.forgetFailedGrabs(ctx, append(append([]string(nil), contentKeys...), releaseID))
 	if urlKey, nzbHash, contentID := s.usenetKeysForReleaseID(releaseID, contentKeys); urlKey != "" || nzbHash != "" || contentID != "" {
 		s.usenetVerdicts.Delete(urlKey, nzbHash, contentID)

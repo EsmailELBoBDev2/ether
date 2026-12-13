@@ -61,8 +61,9 @@ func (s *Service) applyRemote(ctx context.Context, hints []string, all bool) {
 		s.reps = map[string]reputation{}
 		s.avail = map[int64]availEntry{}
 		s.clearAvailabilityEpochLocked()
-		s.verified = map[string]time.Time{}
-		s.verifiedMiss = nil
+		clear(s.verified)
+		clear(s.verificationScopes)
+		s.verificationEpoch++
 		clear(s.seaDexMem)
 		clear(s.seaDexDBMiss)
 		clear(s.seaDexKeys)
@@ -91,6 +92,10 @@ func (s *Service) applyRemote(ctx context.Context, hints []string, all bool) {
 		case "title-blocks":
 			s.loadTitleBlocks(ctx)
 			s.InvalidateDetailVariants()
+		case "verification":
+			s.mu.Lock()
+			s.dropVerificationScopeLocked(arg)
+			s.mu.Unlock()
 		case "bad":
 			s.reloadBad(ctx, arg)
 		case "grabfail":
@@ -145,9 +150,9 @@ func (s *Service) reloadBad(ctx context.Context, id string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.verified, id)
+	s.dropVerificationScopeLocked(id)
 	for _, k := range contentKeys {
-		delete(s.verified, k)
+		s.dropVerificationScopeLocked(k)
 	}
 	switch {
 	case err == nil:

@@ -91,8 +91,9 @@ func (s *Service) Prune(ctx context.Context) (int64, error) {
 			delete(s.avail, k)
 		}
 	}
-	for k, at := range s.verified {
-		if classifyVerification(now, at, verifiedKeep) != verificationFresh {
+	for k, entry := range s.verified {
+		if classifyVerification(now, entry.at, verifiedKeep) != verificationFresh &&
+			classifyVerification(now, entry.miss, verifiedMissTTL) != verificationFresh {
 			delete(s.verified, k)
 		}
 	}

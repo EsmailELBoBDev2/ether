@@ -87,6 +87,7 @@ type stagedCheck struct {
 	rel        core.Release
 	nzb        []byte
 	verifyKeys []string
+	snapshot   map[string]*verificationGeneration
 	extraKeys  []string
 	healthKeys []string
 	evidence   *core.ReleaseEvidence // the first stage's provider facts
@@ -101,6 +102,8 @@ func (s *Service) newStagedCheck(ctx context.Context, rel core.Release, nzb []by
 		verifyKeys: verifyKeys, extraKeys: extraKeys, healthKeys: healthKeys, evidence: evidence,
 	}
 	c.request = &core.StagedHealth{Quick: s.quickRecheck(ctx, rel, verifyKeys), Done: c.done}
+	c.verifyKeys = appendUniqueKey(append([]string(nil), verifyKeys...), exactPlaybackHealthKey(rel.ID, nzb))
+	c.snapshot = s.captureVerification(c.verifyKeys)
 	return c
 }
 
@@ -120,14 +123,13 @@ func (c *stagedCheck) done(r core.StagedHealthResult) {
 	defer stop()
 	switch {
 	case r.Err == nil:
-		s.markVerifiedKeys(ctx, c.verifyKeys)
-		s.markVerified(ctx, exactPlaybackHealthKey(c.rel.ID, c.nzb))
+		s.markVerifiedSnapshot(ctx, c.verifyKeys, c.snapshot)
 		s.recordUsenetVerdict(c.rel, c.nzb, true, "")
 		if c.evidence != nil && s.releaseHealth != nil {
 			s.releaseHealth.Observe(ctx, c.rel, c.healthKeys, c.nzb, c.evidence, nil, true, false, true)
 		}
 	case r.Damaged():
-		s.unverify(ctx, appendUniqueKey(c.verifyKeys, exactPlaybackHealthKey(c.rel.ID, c.nzb)))
+		s.unverify(ctx, c.verifyKeys)
 		s.recordUsenetVerdict(c.rel, c.nzb, false, r.Err.Error())
 		s.recordFailedValidation(ctx, c.rel, validation{rel: c.rel, healthChecked: true, err: r.Err, extraContentKeys: c.extraKeys})
 		if c.evidence != nil && s.releaseHealth != nil {
@@ -143,25 +145,13 @@ func (c *stagedCheck) done(r core.StagedHealthResult) {
 // unverify drops stale pass records. The failed validation is recorded
 // separately using the same release and content keys.
 func (s *Service) unverify(ctx context.Context, keys []string) {
-	if len(keys) == 0 {
-		return
+	var scopes []string
+	for _, key := range keys {
+		scopes = appendUniqueKey(scopes, verificationScope(key))
 	}
-	now := s.now()
-	s.mu.Lock()
-	for _, k := range keys {
-		delete(s.verified, k)
-		s.cacheVerifiedMissLocked(k, now)
-	}
-	s.mu.Unlock()
-	if s.db == nil {
-		return
-	}
-	// Queued like markVerified's write, so it cannot run before it.
-	s.persistBookkeeping(ctx, func(ctx context.Context) {
-		for _, k := range keys {
-			if k != "" {
-				_, _ = s.db.ExecContext(ctx, `DELETE FROM resolver_verified WHERE release_id=?`, k)
-			}
+	for _, scope := range scopes {
+		if err := s.revokeVerification(ctx, scope); err != nil {
+			s.log.Warn("could not revoke release health", "error", err)
 		}
-	})
+	}
 }

@@ -311,7 +311,10 @@ function sourceTarget(address?: string) {
   let target: URL;
   try {
     if (!address) return null;
-    const raw = address.trim().replace(/ \(saved\)$/, "").replace(/^stremio:\/\//i, "https://");
+    const raw = address
+      .trim()
+      .replace(/ \(saved\)$/, "")
+      .replace(/^stremio:\/\//i, "https://");
     target = new URL(raw.includes("://") ? raw : `https://${raw}`);
   } catch {
     return null;

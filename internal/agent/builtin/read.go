@@ -575,7 +575,7 @@ func readTools(d Deps) []tools.Tool {
 		}),
 		tool(tools.Tool{
 			Name: "sources_list", Title: "Sources", ReadOnly: true,
-			Description: "Configured release sources (indexers, add-ons, providers, debrid) with health or usage. Addresses are shown as host names only; keys never appear.",
+			Description: "Configured release sources (indexers, add-ons, providers, debrid) with the health shown in Sources usage. Health \"ok\" means Healthy in the console. Status reflects runtime availability; use actual usage to assess success rates. Addresses are host names only; keys never appear.",
 			InputSchema: schema(map[string]any{}),
 			Execute: func(ctx context.Context, _ tools.Principal, _ map[string]any) (tools.Result, error) {
 				srcs, err := d.Sources.Sources(ctx)

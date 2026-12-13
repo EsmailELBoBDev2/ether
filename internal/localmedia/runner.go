@@ -796,11 +796,7 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 			return err
 		}
 	}
-	for _, p := range local {
-		if !p.stackFactsOnly {
-			materializer.add([]Proposal{p})
-		}
-	}
+	materializer.add(local)
 	return nil
 }
 
@@ -899,7 +895,7 @@ type materializeAcc struct {
 
 func (a *materializeAcc) add(props []Proposal) {
 	for _, p := range props {
-		if p.NeedsLook || len(p.Candidates) == 0 || (p.Kind != "movie" && p.Kind != "episode") {
+		if p.stackFactsOnly || p.NeedsLook || len(p.Candidates) == 0 || (p.Kind != "movie" && p.Kind != "episode") {
 			continue
 		}
 		if p.Source != "arr" && p.Confidence < MatchThreshold {

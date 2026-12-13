@@ -171,6 +171,9 @@ func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, arr map
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		if err := s.selectSplitStackDirs(ctx, rootID, selected); err != nil {
+			return err
+		}
 	}
 
 	// Check saved assignments by path in bounded batches even when the
@@ -1033,7 +1036,7 @@ func (s *Service) SidecarsOf(ctx context.Context, fileID int64) ([]Sidecar, erro
 	return out, rows.Err()
 }
 
-// PartsOf returns a file's stacked parts in order (just itself when none).
+// PartsOf returns the stored paths of a file's stacked parts in order.
 func (s *Service) PartsOf(ctx context.Context, fileID int64) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT relpath FROM local_file_parts WHERE file_id=? ORDER BY ord`, fileID)
 	if err != nil {

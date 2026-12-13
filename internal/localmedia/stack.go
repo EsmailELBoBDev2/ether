@@ -34,8 +34,9 @@ func (s *Service) stackManifest(ctx context.Context, fileID int64) (stackManifes
 	rows, err := s.db.QueryContext(ctx, `SELECT p.ord, p.relpath, owner.relpath,
 		f.id, f.disk_relpath, f.kind, f.size, f.mtime, f.key_volume, f.key_index, COALESCE(f.probe,'')
 		FROM local_file_parts p JOIN local_files owner ON owner.id=p.file_id
+        JOIN local_roots r ON r.id=owner.root_id
 		LEFT JOIN local_files f ON f.root_id=owner.root_id AND f.relpath=p.relpath
-			AND f.missing_since=0 AND f.unreadable=0
+			AND r.online<>0 AND f.missing_since=0 AND f.unreadable=0
 		WHERE p.file_id=? ORDER BY p.ord`, fileID)
 	if err != nil {
 		return stackManifest{}, err
@@ -58,7 +59,11 @@ func (s *Service) stackManifest(ctx context.Context, fileID int64) (stackManifes
 			return stackManifest{}, core.ErrNotAvailable
 		}
 		m.id, m.kind = id.Int64, Kind(kind.Int64)
-		m.diskPath, err = resolveDiskRelPath(m.relPath, diskPath.String)
+		m.diskPath = diskPath.String
+		if m.diskPath == "" {
+			m.diskPath = m.relPath
+		}
+		m.diskPath, err = validateDiskRelPath(m.diskPath)
 		if err != nil {
 			return stackManifest{}, core.ErrNotAvailable
 		}
@@ -154,4 +159,49 @@ func retainedStackParts(ctx context.Context, tx *sql.Tx, f File, parts []string)
 		return an - bn
 	})
 	return parts, nil
+}
+
+// selectSplitStackDirs repairs groups indexed separately by older versions.
+func (s *Service) selectSplitStackDirs(ctx context.Context, rootID int64, selected map[string]bool) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT dir, relpath FROM local_files f
+		WHERE root_id=? AND kind IN (?,?) AND missing_since=0 AND unreadable=0 AND manual=0
+		AND match_state IN ('matched','personal')
+		AND (lower(relpath) LIKE '%cd%.%' OR lower(relpath) LIKE '%disc%.%' OR lower(relpath) LIKE '%disk%.%'
+			OR lower(relpath) LIKE '%dvd%.%' OR lower(relpath) LIKE '%pt%.%' OR lower(relpath) LIKE '%part%.%')
+		AND NOT EXISTS (SELECT 1 FROM local_file_parts p WHERE p.file_id=f.id AND p.ord>0)
+		ORDER BY dir, relpath`, rootID, int(KindVideo), int(KindStrm))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type observed struct {
+		first, later bool
+	}
+	groups := map[string]observed{}
+	var previousDir string
+	for rows.Next() {
+		var dir, rel string
+		if err := rows.Scan(&dir, &rel); err != nil {
+			return err
+		}
+		if dir != previousDir {
+			clear(groups)
+			previousDir = dir
+		}
+		if selected[dir] {
+			continue
+		}
+		key, n, ok := identify.StackPart(rel)
+		if !ok {
+			continue
+		}
+		group := groups[key]
+		group.first = group.first || n == 1
+		group.later = group.later || n > 1
+		groups[key] = group
+		if group.first && group.later {
+			selected[dir] = true
+		}
+	}
+	return rows.Err()
 }

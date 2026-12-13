@@ -15,14 +15,14 @@ import (
 	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/localmedia/scan"
 )
 
 // multiFileSource is a core.MediaSource over several files read as
 // one byte stream: stacked parts (cd1/cd2) and disc-folder features
 // play as one item in every frontend, concatenated at the stream
 // layer. Byte concatenation is exact for MPEG-TS/PS parts and disc
-// clips; for other containers the session probe still describes the
-// first part and playback of later parts depends on the demuxer.
+// clips; for other containers playback of later parts depends on the demuxer.
 type multiFileSource struct {
 	files     []*os.File
 	ends      []int64 // cumulative end offset per file
@@ -157,11 +157,18 @@ func (s *Service) OpenSource(ctx context.Context, fileID int64, releaseID string
 	if err != nil {
 		return nil, err
 	}
-	if f.Kind == KindStrm {
+	if f.Kind == KindStrm || f.Unreadable || f.MatchState == StateIgnored {
 		return nil, core.ErrNotAvailable
 	}
 	hook := s.failHook(fileID)
 	open := s.fileOpener(ctx, root)
+	stack, err := s.stackManifest(ctx, fileID)
+	if err != nil {
+		return nil, core.ErrNotAvailable
+	}
+	if len(stack.members) > 0 {
+		return stack.open(root.Path, path.Base(f.RelPath), releaseID, hook, open)
+	}
 	if f.Kind == KindDisc && isDiscFolderPath(full, open) {
 		files, name, err := discFeatureFiles(full, open)
 		if err != nil {
@@ -169,14 +176,6 @@ func (s *Service) OpenSource(ctx context.Context, fileID int64, releaseID string
 			return nil, err
 		}
 		return openMultiFileSource(files, name, releaseID, hook, open)
-	}
-	parts, err := s.PartsOf(ctx, fileID)
-	if err == nil && len(parts) > 1 {
-		paths := make([]string, 0, len(parts))
-		for _, rel := range parts {
-			paths = append(paths, filepath.Join(root.Path, filepath.FromSlash(rel)))
-		}
-		return openMultiFileSource(paths, path.Base(f.RelPath), releaseID, hook, open)
 	}
 	file, err := open(full)
 	if err != nil {
@@ -193,6 +192,33 @@ func (s *Service) OpenSource(ctx context.Context, fileID int64, releaseID string
 		files: []*os.File{file}, ends: []int64{fi.Size()}, size: fi.Size(),
 		name: path.Base(f.RelPath), releaseID: releaseID, onFail: hook,
 	}, file: file}, nil
+}
+
+func (m stackManifest) open(rootPath, name, releaseID string, hook func(), open func(string) (*os.File, error)) (*multiFileSource, error) {
+	source := &multiFileSource{name: name, releaseID: releaseID, size: m.size, onFail: hook}
+	for _, member := range m.members {
+		file, err := open(filepath.Join(rootPath, filepath.FromSlash(member.diskPath)))
+		if err != nil {
+			_ = source.Close()
+			return nil, core.ErrNotAvailable
+		}
+		source.files = append(source.files, file)
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() != member.version.Size {
+			_ = source.Close()
+			return nil, core.ErrNotAvailable
+		}
+		if !member.version.Key.IsZero() {
+			dev, ino, _ := core.OpenFileID(file, info)
+			current := scan.FileVersion{Size: info.Size(), ModTime: info.ModTime(), Key: scan.FileKey{Volume: dev, Index: ino}}
+			if member.version.Changed(current) {
+				_ = source.Close()
+				return nil, core.ErrNotAvailable
+			}
+		}
+		source.ends = append(source.ends, member.end)
+	}
+	return source, nil
 }
 
 // singleFileSource also satisfies core.LocalFileSource, which the

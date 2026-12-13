@@ -43,6 +43,17 @@ func (s Service) FlushOne(ctx context.Context, user int64) error {
 	if now < max(next, globalNext) {
 		return ErrBusy
 	}
+	res, err := s.Tokens.DB.ExecContext(ctx, `UPDATE simkl_outbox SET delivery_claim=?
+		WHERE user_id=? AND rating_key=? AND watched_at=? AND retry_at<=?
+		AND EXISTS(SELECT 1 FROM simkl_tokens WHERE user_id=? AND lease_id=? AND lease_until>?)`,
+		lease, user, key, at, now, user, lease, now)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return err
+	}
 	grant, err := s.Tokens.Load(ctx, user)
 	if err != nil {
 		return err
@@ -57,6 +68,9 @@ func (s Service) FlushOne(ctx context.Context, user int64) error {
 		}
 	}
 	rating := core.RatingKey(key)
+	if _, err := HistoryPayload(rating, time.Unix(at, 0)); err != nil {
+		return s.classificationFailure(ctx, user, lease, key, at, err)
+	}
 	verified := true
 	if rating.Kind() == core.KindEpisode {
 		verified, err = s.Auth.IsOrdinaryTV(ctx, rating.TMDB())
@@ -73,32 +87,29 @@ func (s Service) FlushOne(ctx context.Context, user int64) error {
 	if err != nil {
 		return err
 	}
+	defer tx.Rollback()
 	now = time.Now().UnixMilli()
-	res, err := tx.ExecContext(ctx, `UPDATE simkl_post_pacing SET next_post=? WHERE id=1 AND next_post<=?`, now+1000, now)
-	if err != nil {
-		tx.Rollback()
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil || n != 1 {
-		tx.Rollback()
+	for _, reservation := range []struct {
+		query string
+		args  []any
+	}{
+		{`UPDATE simkl_post_pacing SET next_post=? WHERE id=1 AND next_post<=?`, []any{now + 1000, now}},
+		{`UPDATE simkl_tokens SET next_post=? WHERE user_id=? AND lease_id=? AND lease_until>? AND next_post<=?`,
+			[]any{now + 1000, user, lease, now, now}},
+		{`UPDATE simkl_outbox SET delivery_claim=? WHERE user_id=? AND rating_key=? AND watched_at=? AND delivery_claim=?`,
+			[]any{lease, user, key, at, lease}},
+	} {
+		res, err := tx.ExecContext(ctx, reservation.query, reservation.args...)
 		if err != nil {
 			return err
 		}
-		return ErrBusy
-	}
-	res, err = tx.ExecContext(ctx, `UPDATE simkl_tokens SET next_post=? WHERE user_id=? AND lease_id=? AND lease_until>?`, now+1000, user, lease, now)
-	if err != nil {
-		tx.Rollback()
-		return err
-	}
-	n, err = res.RowsAffected()
-	if err != nil || n != 1 {
-		tx.Rollback()
+		n, err := res.RowsAffected()
 		if err != nil {
 			return err
 		}
-		return ErrBusy
+		if n != 1 {
+			return ErrBusy
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return err
@@ -110,7 +121,7 @@ func (s Service) FlushOne(ctx context.Context, user int64) error {
 	if err != nil {
 		return s.syncFailure(ctx, user, lease, err)
 	}
-	_, err = s.Tokens.DB.ExecContext(ctx, `DELETE FROM simkl_outbox WHERE user_id=? AND rating_key=? AND watched_at=? AND EXISTS(SELECT 1 FROM simkl_tokens WHERE user_id=? AND lease_id=? AND lease_until>?)`, user, key, at, user, lease, time.Now().UnixMilli())
+	_, err = s.Tokens.DB.ExecContext(ctx, `DELETE FROM simkl_outbox WHERE user_id=? AND rating_key=? AND watched_at=? AND delivery_claim=? AND EXISTS(SELECT 1 FROM simkl_tokens WHERE user_id=? AND lease_id=? AND lease_until>?)`, user, key, at, lease, user, lease, time.Now().UnixMilli())
 	return err
 }
 
@@ -122,9 +133,9 @@ func (s Service) classificationFailure(ctx context.Context, user int64, lease st
 	}
 	now := time.Now()
 	_, err := s.Tokens.DB.ExecContext(ctx, `UPDATE simkl_outbox SET retry_at=?
-		WHERE user_id=? AND rating_key=? AND watched_at=?
+		WHERE user_id=? AND rating_key=? AND watched_at=? AND delivery_claim=?
 		AND EXISTS(SELECT 1 FROM simkl_tokens WHERE user_id=? AND lease_id=? AND lease_until>?)`,
-		now.Add(time.Minute).UnixMilli(), user, key, at, user, lease, now.UnixMilli())
+		now.Add(time.Minute).UnixMilli(), user, key, at, lease, user, lease, now.UnixMilli())
 	if err != nil {
 		return err
 	}
@@ -148,7 +159,12 @@ func (s Service) dropUnsupported(ctx context.Context, user int64, lease string, 
 	if n != 1 {
 		return ErrBusy
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM simkl_outbox WHERE user_id=? AND rating_key=? AND watched_at=?`, user, key, at); err != nil {
+	res, err = tx.ExecContext(ctx, `DELETE FROM simkl_outbox WHERE user_id=? AND rating_key=? AND watched_at=? AND delivery_claim=?`, user, key, at, lease)
+	if err != nil {
+		return err
+	}
+	n, err = res.RowsAffected()
+	if err != nil || n == 0 {
 		return err
 	}
 	return tx.Commit()

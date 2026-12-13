@@ -355,7 +355,7 @@ func (s *Service) UpdateRootPath(ctx context.Context, id int64, rootPath string)
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `UPDATE local_roots SET path=?, node_id=?, device_id='',
-		dir_times_unreliable=0, online=0, offline_reason='', scan_interrupted=1,
+		dir_times_unreliable=0, online=0, offline_reason='', scan_interrupted=1, last_scan_finished=0,
 		binding_generation=binding_generation+1, updated_at=?
 		WHERE id=? AND binding_generation=? AND `+rootNodeFilter,
 		clean, s.nodeID, s.now().Unix(), id, root.generation, s.nodeID, s.nodeID)
@@ -364,9 +364,6 @@ func (s *Service) UpdateRootPath(ctx context.Context, id int64, rootPath string)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM local_dirs WHERE root_id=?`, id); err != nil {
-		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err

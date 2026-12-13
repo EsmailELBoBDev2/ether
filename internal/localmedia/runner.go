@@ -401,7 +401,10 @@ func (r *Runner) AddRoot(ref RootRef) {
 		return
 	}
 	life := r.lifecycle(id)
-	life.mu.Lock()
+	if !life.mu.TryLock() {
+		// The queued scan will register the latest path under the binding lock.
+		return
+	}
 	defer life.mu.Unlock()
 	r.scanner.SetRoot(scan.Root{ID: ref.ID, Path: ref.Path})
 }
@@ -528,9 +531,12 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	if recoverWatch {
 		mode, dirRel = modeFull, ""
 	}
+	// Fingerprints from an earlier path still describe the stored rows.
+	// Reconcile them with a full walk on the next whole-root scan.
+	rebound := mode != modeTargeted && root.generation != 0 && root.LastScanFinished.IsZero()
 	var sum scan.Summary
 	switch {
-	case retryFailed || recoverWatch:
+	case retryFailed || recoverWatch || rebound:
 		sum, err = r.scanner.RescanTree(ctx, rootID, dirRel)
 	case mode == modeTargeted:
 		sum, err = r.scanner.Rescan(ctx, rootID, dirRel)

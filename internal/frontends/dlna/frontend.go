@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
@@ -118,10 +119,13 @@ func (i *instance) serveLAN(w http.ResponseWriter, r *http.Request) {
 }
 
 type instance struct {
-	host   frontend.Host
-	id     string
-	router *route.Router
-	ssdp   *ssdp
+	host      frontend.Host
+	id        string
+	router    *route.Router
+	ssdp      *ssdp
+	updateMu  sync.Mutex
+	freshness frontend.PageFreshness
+	updateID  uint32
 }
 
 func (i *instance) Handler() http.Handler {

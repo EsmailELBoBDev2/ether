@@ -9,7 +9,8 @@ import (
 )
 
 func init() {
-	store.RegisterAfter("state", "catalog_identity_ancestry")
+	const component = "state_history_projection"
+	store.RegisterAfter(component, "state", "catalog_identity_ancestry")
 	const newEvent = "SELECT new.id AS history_id,new.rating_key,new.user_id,new.viewed_at"
 	project := `INSERT INTO state_history_events ` + historyEventProjection(newEvent) + ";"
 	kind := store.RatingKeyKindSQL("new.rating_key")
@@ -40,7 +41,7 @@ CREATE INDEX state_history_events_viewer ON state_history_events(user_id);
 CREATE INDEX state_lifetime_events_viewer ON state_lifetime_events(user_id);
 `
 
-	store.Register("state", 20, `
+	store.Register(component, 1, `
 DROP TRIGGER state_history_rank_add;
 DROP TRIGGER state_history_event_add;
 `+backfill+`
@@ -52,7 +53,7 @@ CREATE TRIGGER state_history_event_add AFTER INSERT ON state_history_events BEGI
 END;
 `)
 
-	store.RegisterDialect("state", 20, store.Postgres, `
+	store.RegisterDialect(component, 1, store.Postgres, `
 DROP TRIGGER state_history_event_add ON state_history_events;
 `+backfill+`
 CREATE OR REPLACE FUNCTION state_history_project() RETURNS trigger LANGUAGE plpgsql AS $$

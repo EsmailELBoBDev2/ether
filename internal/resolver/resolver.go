@@ -3666,6 +3666,12 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		ct := CandidateTrace{IndexerID: rel.IndexerID, ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, Size: rel.Size, Height: rel.Info.Height, localFile: rel.GrantedLocalFile()}
 		if rel.Target != nil {
 			ct.PackID = rel.Target.PackID
+		} else if rel.Info.FullSeason && (rel.Protocol == core.ProtocolTorrent || rel.Protocol == core.ProtocolUsenet) &&
+			candidateReq.Type == core.TypeEpisode && candidateReq.Episode > 0 &&
+			!candidateReq.ReleaseNumberingKnown && len(core.EpisodeAliases(candidateReq)) == 0 {
+			// Keep the historical per-episode trace ID for a rejected pack.
+			ct.PackID = rel.ID
+			ct.ReleaseID = core.TargetReleaseID(rel.ID, core.ReleaseTarget{Season: candidateReq.Season, Episode: candidateReq.Episode})
 		}
 		if !s.ChannelSourceAllowed(sizedForEpisode(rel), req.Client, t) {
 			clientRejected = true
@@ -4573,12 +4579,7 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 			if rel.Protocol != core.ProtocolTorrent && rel.Protocol != core.ProtocolUsenet {
 				return "season pack (skipped in v1)"
 			}
-			_, packEpisode := releaseNumbers(rel.Info, sreq)
-			if rel.Info.Cour > 0 && rel.Info.Cour == sreq.Cour && sreq.CourEpisode > 0 {
-				packEpisode = sreq.CourEpisode
-			}
-			if (anime == nil || anime.fileEpisode == 0) && (!packCoversSeasonCour(rel.Info, sreq) ||
-				(len(rel.Info.Episodes) > 0 && !slices.Contains(rel.Info.Episodes, packEpisode))) {
+			if (anime == nil || anime.fileEpisode == 0) && !packCoversSeasonCour(rel.Info, sreq) {
 				return "season/episode mismatch"
 			}
 		} else if miniseriesPart > 0 {
@@ -4714,17 +4715,8 @@ func episodeMatchesRequest(info core.ReleaseInfo, sreq core.SearchRequest) bool 
 }
 
 func packCoversSeasonCour(info core.ReleaseInfo, sreq core.SearchRequest) bool {
-	if _, _, ok := packNumbers(info, sreq); !ok {
-		return false
-	}
-	if info.Cour > 1 && (sreq.Cour != info.Cour || sreq.CourEpisode <= 0) &&
-		!releaseparse.SeasonNumberingUnderCour(info.Cour, info.CourRelative, sreq.Cour, sreq.Anime) {
-		return false
-	}
-	if info.Cour == 1 && sreq.Cour > 1 {
-		return false
-	}
-	return true
+	_, _, ok := packNumbers(info, sreq)
+	return ok
 }
 
 func preferenceReason(result releasepolicy.Result) string {
@@ -4899,16 +4891,8 @@ func effectiveMinSizeMBPerMin(profileMin float64, info core.ReleaseInfo) float64
 // releaseNumbers keeps canonical single-episode numbers when they fit. Packs
 // covering the chosen order use that order, including complete-series packs.
 func releaseNumbers(info core.ReleaseInfo, req core.SearchRequest) (int, int) {
-	// Without aliases, even a rejected pack retains its canonical target and
-	// per-episode release ID. Coverage validation belongs to the ranking gate.
-	if !req.ReleaseNumberingKnown && len(core.EpisodeAliases(req)) == 0 && (req.CourTVDBSeason <= 0 || req.CourTVDBEpisode <= 0) {
-		return req.Season, req.Episode
-	}
 	if info.FullSeason {
-		season, episode, ok := packNumbers(info, req)
-		if !ok && !req.ReleaseNumberingKnown && len(core.EpisodeAliases(req)) == 0 {
-			return req.Season, req.Episode
-		}
+		season, episode, _ := packNumbers(info, req)
 		return season, episode
 	}
 	if !releaseparse.EpisodeMatchesReleaseNumbering(info, req.Season, req.Episode, absoluteEpisode(req), req.Anime) && info.Cour == 0 {
@@ -4924,53 +4908,40 @@ func releaseNumbers(info core.ReleaseInfo, req core.SearchRequest) (int, int) {
 	return req.Season, req.Episode
 }
 
-// A pack cannot select different files under two fitting numbering systems.
+// packNumbers selects a file only when one coordinate fits the pack.
 func packNumbers(info core.ReleaseInfo, req core.SearchRequest) (int, int, bool) {
-	if info.Cour > 0 {
-		if packCoversSeason(info, req.Season) {
-			return req.Season, req.Episode, true
-		}
-		if req.CourTVDBSeason > 0 && req.CourTVDBEpisode > 0 && len(info.Seasons) > 0 && packCoversSeason(info, req.CourTVDBSeason) {
-			return req.CourTVDBSeason, req.CourTVDBEpisode, true
-		}
-		return req.Season, req.Episode, false
-	}
-	if req.ReleaseNumberingKnown {
-		chosen := core.EpisodeNumber{}
-		for _, n := range req.ReleasePackTargets {
-			if !packCoversSeason(info, n.Season) || (len(info.Episodes) > 0 && !slices.Contains(info.Episodes, n.Episode)) {
-				continue
-			}
-			if chosen.Episode > 0 && chosen != n {
-				return 0, 0, false
-			}
-			chosen = n
-		}
-		if chosen.Episode > 0 {
-			return chosen.Season, chosen.Episode, true
-		}
-		if req.CourTVDBSeason > 0 && req.CourTVDBEpisode > 0 && len(info.Seasons) > 0 &&
-			slices.Contains(info.Seasons, req.CourTVDBSeason) &&
-			(len(info.Episodes) == 0 || slices.Contains(info.Episodes, req.CourTVDBEpisode)) {
-			return req.CourTVDBSeason, req.CourTVDBEpisode, true
-		}
+	mappedCour := info.Cour > 0 && info.Cour == req.Cour && req.CourEpisode > 0
+	seasonCounted := releaseparse.SeasonNumberingUnderCour(info.Cour, info.CourRelative, req.Cour, req.Anime)
+	if info.Cour == 1 && req.Cour > 1 || !mappedCour && !seasonCounted {
 		return 0, 0, false
 	}
-	for _, n := range core.EpisodeAliases(req) {
-		if packCoversSeason(info, n.Season) && (len(info.Episodes) == 0 || slices.Contains(info.Episodes, n.Episode)) {
-			return n.Season, n.Episode, true
+
+	canonical := core.EpisodeNumber{Season: req.Season, Episode: req.Episode}
+	tvdb := core.EpisodeNumber{Season: req.CourTVDBSeason, Episode: req.CourTVDBEpisode}
+	candidates := req.ReleasePackTargets
+	if !req.ReleaseNumberingKnown {
+		candidates = append(core.EpisodeAliases(req), canonical)
+		if tvdb.Season > 0 && len(info.Seasons) > 0 {
+			candidates = append(candidates, tvdb)
 		}
 	}
-	if req.CourTVDBSeason > 0 && req.CourTVDBEpisode > 0 &&
-		(req.CourTVDBSeason != req.Season || req.CourTVDBEpisode != req.Episode) &&
-		len(info.Seasons) > 0 && slices.Contains(info.Seasons, req.CourTVDBSeason) &&
-		(len(info.Episodes) == 0 || slices.Contains(info.Episodes, req.CourTVDBEpisode)) {
-		return req.CourTVDBSeason, req.CourTVDBEpisode, true
+	var chosen core.EpisodeNumber
+	for _, n := range candidates {
+		if n.Episode <= 0 || !packCoversSeason(info, n.Season) {
+			continue
+		}
+		counted := seasonCounted && (len(info.Episodes) == 0 || slices.Contains(info.Episodes, n.Episode))
+		relative := mappedCour && (n == canonical || (n == tvdb && n.Episode == req.CourEpisode)) &&
+			(len(info.Episodes) == 0 || slices.Contains(info.Episodes, req.CourEpisode))
+		if !counted && !relative {
+			continue
+		}
+		if chosen.Episode > 0 && chosen != n {
+			return 0, 0, false
+		}
+		chosen = n
 	}
-	if packCoversSeason(info, req.Season) {
-		return req.Season, req.Episode, true
-	}
-	return 0, 0, false
+	return chosen.Season, chosen.Episode, chosen.Episode > 0
 }
 
 // withTarget marks a torrent candidate for an episode request with the
@@ -5000,7 +4971,13 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 		return rel
 	}
 	aliases := core.EpisodeAliases(sreq)
+	hasAliases := len(aliases) > 0
+	if rel.Info.FullSeason {
+		aliases = nil
+	}
 	alternate := targetSeason != sreq.Season || targetEpisode != sreq.Episode
+	keepCour := !alternate || (rel.Info.FullSeason && rel.Info.Cour > 0 && rel.Info.Cour == sreq.Cour &&
+		targetSeason == sreq.CourTVDBSeason && targetEpisode == sreq.CourTVDBEpisode && targetEpisode == sreq.CourEpisode)
 	// A Usenet season or range pack is narrowed to the episode's files when its NZB
 	// is fetched; other non-torrent releases need no target unless aliases
 	// apply at open-time file verification.
@@ -5014,7 +4991,7 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 			target.CanonicalSeason, target.CanonicalEpisode = 0, 0
 		}
 		target.Aliases, target.SeasonSplit, target.EpisodeOrder = aliases, false, core.EpisodeOrder{}
-		if alternate || len(aliases) > 0 {
+		if alternate || hasAliases {
 			target.CanonicalSeason, target.CanonicalEpisode = sreq.Season, sreq.Episode
 		}
 		if alternate {
@@ -5033,7 +5010,7 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 		}
 		target.AbsoluteEpisode = releaseparse.AnimeSearchEpisode(sreq)
 		target.Cour, target.CourEpisode, target.Anime = sreq.Cour, sreq.CourEpisode, sreq.Anime
-		if alternate {
+		if !keepCour {
 			target.Cour, target.CourEpisode = 0, 0
 		}
 		target.ExpectedIDs, target.ReportedIDs = sreq.IDs, rel.ReportedTitleIDs()
@@ -5045,10 +5022,10 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 		airDate = sreq.Released.UTC().Format("2006-01-02")
 	}
 	target := core.ReleaseTarget{AbsoluteEpisode: releaseparse.AnimeSearchEpisode(sreq), Aliases: aliases, Cour: sreq.Cour, CourEpisode: sreq.CourEpisode, Anime: sreq.Anime, Season: targetSeason, Episode: targetEpisode, AirDate: airDate, ShowYear: sreq.Year, EpisodeTitle: sreq.EpisodeTitle, ExpectedIDs: sreq.IDs, ReportedIDs: rel.ReportedTitleIDs(), FileName: rel.FileName}
-	if alternate || len(aliases) > 0 {
+	if alternate || hasAliases {
 		target.CanonicalSeason, target.CanonicalEpisode = sreq.Season, sreq.Episode
 	}
-	if alternate {
+	if !keepCour {
 		target.Cour, target.CourEpisode = 0, 0
 	}
 	if sreq.Season == 0 {

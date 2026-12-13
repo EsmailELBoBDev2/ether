@@ -509,7 +509,17 @@ func (s *State) remoteWatchClock(userID int64, key core.RatingKey, stored time.T
 // not block an older rating. ErrLocalNewer means every requested aspect was
 // older than the local clock.
 func (s *State) ApplyRemote(ctx context.Context, userID int64, key core.RatingKey, watched *bool, watchAt time.Time, rating *float64, ratingAt time.Time) error {
-	return s.applyRemote(ctx, userID, key, watched, watchAt, rating, ratingAt, time.Time{})
+	return s.applyRemote(ctx, userID, key, watched, watchAt, rating, ratingAt, time.Time{}, 0)
+}
+
+// ApplyRemoteRewatch imports a watched flag and the position of an ongoing
+// viewing together, using one comparison against the local watch clock.
+func (s *State) ApplyRemoteRewatch(ctx context.Context, userID int64, key core.RatingKey, at time.Time, offset time.Duration) error {
+	if at.IsZero() || offset <= 0 {
+		return errors.New("state: invalid remote rewatch")
+	}
+	watched := true
+	return s.applyRemote(ctx, userID, key, &watched, at, nil, time.Time{}, time.Time{}, offset)
 }
 
 // RemoveRemoteWatch applies an account unwatch when Ether hasn't played the
@@ -517,10 +527,10 @@ func (s *State) ApplyRemote(ctx context.Context, userID int64, key core.RatingKe
 // or erase a resume point on a title that is already unwatched.
 func (s *State) RemoveRemoteWatch(ctx context.Context, userID int64, key core.RatingKey, at, observed time.Time) error {
 	watched := false
-	return s.applyRemote(ctx, userID, key, &watched, at, nil, time.Time{}, observed)
+	return s.applyRemote(ctx, userID, key, &watched, at, nil, time.Time{}, observed, 0)
 }
 
-func (s *State) applyRemote(ctx context.Context, userID int64, key core.RatingKey, watched *bool, watchAt time.Time, rating *float64, ratingAt, observed time.Time) error {
+func (s *State) applyRemote(ctx context.Context, userID int64, key core.RatingKey, watched *bool, watchAt time.Time, rating *float64, ratingAt, observed time.Time, resume time.Duration) error {
 	if userID <= 0 || !key.Valid() || (watched == nil && rating == nil) {
 		return errors.New("state: invalid remote watch update")
 	}
@@ -560,8 +570,8 @@ func (s *State) applyRemote(ctx context.Context, userID int64, key core.RatingKe
 			if cur.ws.ViewCount == 0 {
 				cur.ws.ViewCount = 1
 			}
-			cur.ws.ViewOffset = 0
-			cur.counted = true
+			cur.ws.ViewOffset = resume
+			cur.counted = resume == 0
 			if !watchAt.IsZero() {
 				cur.ws.LastViewedAt = watchAt.UTC()
 			}
@@ -599,6 +609,10 @@ func (s *State) applyRemote(ctx context.Context, userID int64, key core.RatingKe
 	if watchEv != nil {
 		for _, ev := range remoteEvents(userID, key, watchEv, nil, watchAt, now) {
 			s.emit(ev)
+		}
+		if resume > 0 {
+			s.emit(Event{Kind: EventProgress, UserID: userID, Key: key, Offset: resume, Duration: cur.ws.Duration,
+				ResumeSet: true, Resume: resume, At: cur.watchAt, Imported: true, Account: true})
 		}
 	}
 	if rateEv != nil {

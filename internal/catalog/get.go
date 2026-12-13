@@ -1276,20 +1276,23 @@ func (c *Catalog) NextStoredEpisode(ctx context.Context, episode core.RatingKey)
 // (or, before, every episode of each window) read titles' facts and their
 // shows' seasons fifty times per Home request.
 func (c *Catalog) NextStoredEpisodes(ctx context.Context, episodes []core.RatingKey) (map[core.RatingKey]*core.Title, error) {
-	return c.nextStoredEpisodes(ctx, episodes, nil)
+	return c.nextStoredEpisodes(ctx, episodes, nil, nil)
 }
 
 // NextUnwatchedStoredEpisodes skips completed successors with indexed state
 // probes, before selecting each show's bounded window. Home must not walk a
 // long watched season one episode (and one status query) at a time.
 func (c *Catalog) NextUnwatchedStoredEpisodes(ctx context.Context, uid int64, episodes []core.RatingKey) (map[core.RatingKey]*core.Title, error) {
-	return c.nextStoredEpisodes(ctx, episodes, &uid)
+	return c.nextStoredEpisodes(ctx, episodes, &uid, nil)
 }
 
-func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.RatingKey, uid *int64) (map[core.RatingKey]*core.Title, error) {
+func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.RatingKey, uid *int64, load func(context.Context, []any) ([]core.Title, error)) (map[core.RatingKey]*core.Title, error) {
 	out := map[core.RatingKey]*core.Title{}
 	if c == nil || c.db == nil {
 		return out, nil
+	}
+	if load == nil {
+		load = c.storedSuccessorDetails
 	}
 	type window struct {
 		from      core.RatingKey
@@ -1420,7 +1423,7 @@ func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.Rating
 		const batch = 200
 		for chunk := range store.Chunks(keys, batch) {
 			part := chunk
-			rows, err := c.queryPagedTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE key IN (`+placeholders(len(part))+`)`, part...)
+			rows, err := load(ctx, part)
 			if err != nil {
 				return nil, err
 			}

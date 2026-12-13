@@ -995,6 +995,7 @@ type surfaceExperience struct {
 	modelReady            func(int64) bool
 	rowMu                 sync.Mutex
 	rowCache              map[string]rowCacheSlot
+	rowWatchMarks         map[int64]uint64
 	collageMu             sync.Mutex
 	collage               map[string]collageSlot
 	// Public (unauthenticated) title artwork: the active-user snapshot
@@ -1621,6 +1622,7 @@ type rowCacheRevision struct {
 	liveHome        string
 	watchlist       experience.WatchlistRevision
 	watch           experience.WatchRevision
+	watchMark       uint64
 }
 
 type rowCacheSlot struct {
@@ -1632,6 +1634,33 @@ type rowCacheSlot struct {
 }
 
 const homeRowCacheTTL = 15 * time.Second
+
+func (s *surfaceExperience) SetPlayed(ctx context.Context, viewer *core.Viewer, key core.RatingKey) error {
+	if err := s.Service.SetPlayed(ctx, viewer, key); err != nil {
+		return err
+	}
+	s.reviseRowsAfterWatchMark(viewer.ID)
+	return nil
+}
+
+func (s *surfaceExperience) SetUnplayed(ctx context.Context, viewer *core.Viewer, key core.RatingKey) error {
+	if err := s.Service.SetUnplayed(ctx, viewer, key); err != nil {
+		return err
+	}
+	s.reviseRowsAfterWatchMark(viewer.ID)
+	return nil
+}
+
+func (s *surfaceExperience) reviseRowsAfterWatchMark(viewerID int64) {
+	// An explicit mark must refresh this viewer's rows even if its timestamp
+	// equals an existing watch timestamp and the pending write has drained.
+	s.rowMu.Lock()
+	defer s.rowMu.Unlock()
+	if s.rowWatchMarks == nil {
+		s.rowWatchMarks = make(map[int64]uint64)
+	}
+	s.rowWatchMarks[viewerID]++
+}
 
 func (s *surfaceExperience) SnapshotRows(ctx context.Context, req frontend.RowRequest) ([]frontend.Row, error) {
 	rows, err := s.cachedRows(ctx, req, false)
@@ -1672,6 +1701,13 @@ func (s *surfaceExperience) readRows(ctx context.Context, req frontend.RowReques
 	}
 	key, stepAside := s.rowCacheKey(req)
 	gen := rowCacheRevision{stepAside: stepAside, recommendations: s.rowRecommendationRevision(req)}
+	var viewerID int64
+	if req.Viewer != nil {
+		viewerID = req.Viewer.ID
+	}
+	s.rowMu.Lock()
+	gen.watchMark = s.rowWatchMarks[viewerID]
+	s.rowMu.Unlock()
 	if s.rowConfigGen != nil {
 		gen.config = s.rowConfigGen()
 	}
@@ -1731,7 +1767,7 @@ func (s *surfaceExperience) readRows(ctx context.Context, req frontend.RowReques
 	if err := s.checkRowCacheRevision(ctx, req, gen); err != nil {
 		return nil, err
 	}
-	s.storeRows(key, gen, rows)
+	s.storeRows(key, viewerID, gen, rows)
 	return rows, nil
 }
 
@@ -1783,12 +1819,19 @@ func (s *surfaceExperience) refreshRows(parent context.Context, key string, gen 
 	if err != nil || s.checkRowCacheRevision(ctx, req, gen) != nil {
 		return
 	}
-	s.storeRows(key, gen, rows)
+	var viewerID int64
+	if req.Viewer != nil {
+		viewerID = req.Viewer.ID
+	}
+	s.storeRows(key, viewerID, gen, rows)
 }
 
-func (s *surfaceExperience) storeRows(key string, gen rowCacheRevision, rows []frontend.Row) {
+func (s *surfaceExperience) storeRows(key string, viewerID int64, gen rowCacheRevision, rows []frontend.Row) {
 	s.rowMu.Lock()
 	defer s.rowMu.Unlock()
+	if s.rowWatchMarks[viewerID] != gen.watchMark {
+		return
+	}
 	if s.rowCache == nil {
 		s.rowCache = map[string]rowCacheSlot{}
 	}

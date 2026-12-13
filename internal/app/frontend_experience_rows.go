@@ -153,27 +153,55 @@ func (a *App) productionExperienceRows(ctx context.Context, req frontend.RowRequ
 // experienceContinue supplies the shared continue/next-up service with real app dependencies.
 func (a *App) experienceContinue(ctx context.Context, viewer *core.User, libraries []experience.Library, surfaceVis experience.Visibility, limit int) ([]core.Title, error) {
 	var loadErr error
-	c, err := a.continueSelector(ctx, viewer, libraries, surfaceVis, func(err error) { loadErr = err })
+	c, partial, err := a.continueSelector(ctx, viewer, libraries, surfaceVis, func(err error) { loadErr = err })
 	if err != nil {
 		return nil, err
 	}
 	items, _ := c.Row(ctx, viewer, "", limit)
-	return items, loadErr
+	if loadErr != nil {
+		return items, loadErr
+	}
+	return a.catalog.CompleteContinueSuccessors(core.WithCatalogViewer(ctx, viewer), items, partial)
 }
 
 func (a *App) experienceContinueCandidates(ctx context.Context, viewer *core.User, libraries []experience.Library, surfaceVis experience.Visibility) ([]experience.ContinueCandidate, error) {
 	var loadErr error
-	c, err := a.continueSelector(ctx, viewer, libraries, surfaceVis, func(err error) { loadErr = err })
+	c, partial, err := a.continueSelector(ctx, viewer, libraries, surfaceVis, func(err error) { loadErr = err })
 	if err != nil {
 		return nil, err
 	}
 	items := c.Candidates(ctx, viewer)
-	return items, loadErr
+	if loadErr != nil {
+		return items, loadErr
+	}
+	titles := make([]core.Title, len(items))
+	for i := range items {
+		titles[i] = items[i].Title
+	}
+	titles, err = a.catalog.CompleteContinueSuccessors(core.WithCatalogViewer(ctx, viewer), titles, partial)
+	if err != nil {
+		return nil, err
+	}
+	// Completion drops successors that are no longer visible.
+	complete := make(map[core.RatingKey]core.Title, len(titles))
+	for _, title := range titles {
+		complete[title.Key] = title
+	}
+	out := items[:0]
+	for _, item := range items {
+		if title, ok := complete[item.Title.Key]; ok {
+			item.Title = title
+			out = append(out, item)
+		}
+	}
+	return out, nil
 }
 
-func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries []experience.Library, surfaceVis experience.Visibility, onError func(error)) (experience.Continue, error) {
+// continueSelector also returns the successors it loaded without full
+// metadata; callers complete only the titles they hand out.
+func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries []experience.Library, surfaceVis experience.Visibility, onError func(error)) (experience.Continue, map[core.RatingKey]bool, error) {
 	if a.state == nil || a.catalog == nil || a.safety == nil {
-		return experience.Continue{}, core.ErrNotFound
+		return experience.Continue{}, nil, core.ErrNotFound
 	}
 	filter := surfaceVis.FilterAvailable
 	if filter == nil && a.availability != nil {
@@ -212,11 +240,21 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 		}
 		return v.t, v.err
 	}
+	policy := surfaceVis.Policy
+	if policy == nil {
+		policy = a.safety
+	}
+	visibility := experienceVisibility(policy, cachedGet, filter, sessions, libraries)
+	visibility.JudgedOnFacts = surfaceVis.JudgedOnFacts
+	if surfaceVis.FilterAvailable == nil && a.availability != nil {
+		visibility.JudgedOnFacts = a.availability.JudgedOnFacts
+	}
 	prefetch := func(ctx context.Context, keys []core.RatingKey) {
 		if len(keys) == 0 {
 			return
 		}
-		found, err := a.catalog.CachedGetMany(ctx, keys)
+		// These parent shows only participate in inherited access checks.
+		found, err := a.catalog.CachedVisibilityRows(ctx, keys, core.VisibilityFacts)
 		if err != nil {
 			return
 		}
@@ -240,11 +278,6 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 			_, _ = reqmemo.Do(ctx, memoKey(key), func() (visibleTitle, error) { return v, nil })
 		}
 	}
-	policy := surfaceVis.Policy
-	if policy == nil {
-		policy = a.safety
-	}
-	visibility := experienceVisibility(policy, cachedGet, filter, sessions, libraries)
 	getTitles := func(ctx context.Context, keys []core.RatingKey) []core.Title {
 		if len(keys) == 0 {
 			return nil
@@ -279,14 +312,23 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 	if sit, ok := ctx.Value(experienceSituationKey{}).(core.HomeSituation); ok && !sit.Now.IsZero() {
 		now = func() time.Time { return sit.Now }
 	}
-	c := experience.Continue{State: a.state, Now: now, FavoriteShows: a.favoriteShows, GetTitles: getTitles, PrefetchTitles: prefetch, Grandchildren: grandchildren, NextEpisode: a.catalog.NextStoredEpisode, NextEpisodes: func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]*core.Title, error) {
+	partial := make(map[core.RatingKey]bool)
+	nextEpisodes := func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]*core.Title, error) {
+		var skipWatchedFor *int64
 		// Pending SQLite edits overlay persisted flags. Retain the state-aware
 		// walk until those bounded edits have drained, without flushing here.
-		if a.state.HasPendingEpisodeWatch(viewer.ID) {
+		if !a.state.HasPendingEpisodeWatch(viewer.ID) {
+			skipWatchedFor = &viewer.ID
+		}
+		if needsDetails, known := visibility.FactJudge(ctx); known {
+			return a.catalog.ContinueSuccessorRows(ctx, keys, skipWatchedFor, needsDetails, partial)
+		}
+		if skipWatchedFor == nil {
 			return a.catalog.NextStoredEpisodes(ctx, keys)
 		}
 		return a.catalog.NextUnwatchedStoredEpisodes(ctx, viewer.ID, keys)
-	}, Visible: visibility.Visible,
+	}
+	c := experience.Continue{State: a.state, Now: now, FavoriteShows: a.favoriteShows, GetTitles: getTitles, PrefetchTitles: prefetch, Grandchildren: grandchildren, NextEpisode: a.catalog.NextStoredEpisode, NextEpisodes: nextEpisodes, Visible: visibility.Visible,
 		SameDayUnavailable: func(ctx context.Context, title *core.Title) bool {
 			var source core.AvailabilitySource
 			if a.resolver != nil {
@@ -309,7 +351,7 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 		c.Filter = a.discoveryPersonal.FilterContinue
 	}
 	c.Filter = experience.ContinueFilter(c.State, c.Filter)
-	return c, nil
+	return c, partial, nil
 }
 
 // hubDiscoverySource translates existing engine hubs at the dependency boundary;

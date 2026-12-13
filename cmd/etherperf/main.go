@@ -146,26 +146,12 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 2, fmt.Errorf("migrate: %w", err)
 	}
-	viewers, err := mintCopy(ctx, data, *viewerCount)
-	if err != nil {
-		return 2, fmt.Errorf("credentials: %w", err)
-	}
-	var pgCopied time.Duration
-	if *pgURL != "" {
-		*background = false
-		log("copying the database to PostgreSQL with the measured build")
-		start := time.Now()
-		if err := clusterInit(ctx, server, data, *pgURL, filepath.Join(dir, "cluster-init.log")); err != nil {
-			return 2, fmt.Errorf("postgres: %w", err)
-		}
-		pgCopied = time.Since(start)
-		log("copied in %s", pgCopied.Round(time.Millisecond))
-	}
 	var names []string
 	if *only != "" {
 		names = strings.Split(*only, ",")
 	}
 	cs := perfharness.Only(perfharness.Clients(), names)
+	selectedClients := cs
 	if *stepNames != "" {
 		cs = perfharness.OnlySteps(cs, strings.Split(*stepNames, ","))
 	}
@@ -185,6 +171,21 @@ func runReal(ctx context.Context, args []string) (int, error) {
 			return 2, fmt.Errorf("too many Plex cases")
 		}
 		valid := regexp.MustCompile(`^/(?:library/metadata/[0-9]+|hubs/metadata/[0-9]+/postplay)$`)
+		// Custom cases are explicit selections and can be used on their own.
+		if len(cases) > 0 {
+			hasPlex := false
+			for _, c := range cs {
+				hasPlex = hasPlex || c.Surface == "plex"
+			}
+			if !hasPlex {
+				for _, c := range selectedClients {
+					if c.Surface == "plex" {
+						c.Steps = nil
+						cs = append(cs, c)
+					}
+				}
+			}
+		}
 		for _, c := range cases {
 			if c.Name == "" || len(c.Name) > 80 || !valid.MatchString(c.Path) {
 				return 2, fmt.Errorf("invalid Plex case")
@@ -199,6 +200,24 @@ func runReal(ctx context.Context, args []string) (int, error) {
 				}
 			}
 		}
+	}
+	if len(cs) == 0 {
+		return 2, fmt.Errorf("no replay steps selected")
+	}
+	viewers, err := mintCopy(ctx, data, *viewerCount)
+	if err != nil {
+		return 2, fmt.Errorf("credentials: %w", err)
+	}
+	var pgCopied time.Duration
+	if *pgURL != "" {
+		*background = false
+		log("copying the database to PostgreSQL with the measured build")
+		start := time.Now()
+		if err := clusterInit(ctx, server, data, *pgURL, filepath.Join(dir, "cluster-init.log")); err != nil {
+			return 2, fmt.Errorf("postgres: %w", err)
+		}
+		pgCopied = time.Since(start)
+		log("copied in %s", pgCopied.Round(time.Millisecond))
 	}
 	trace := filepath.Join(dir, "trace.jsonl")
 	log("starting server on 127.0.0.1:%d (outbound network blocked)", *port)
@@ -268,6 +287,9 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 2, err
 	}
+	if ctx.Err() != nil {
+		meta = append(meta, "Incomplete replay: "+ctx.Err().Error())
+	}
 	failed := perfharness.WriteReport(report, "Ether performance — real data", meta, rows)
 	report.Close()
 	if b, err := json.MarshalIndent(r.Results(), "", " "); err == nil {
@@ -290,7 +312,7 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	log("report: %s", filepath.Join(dir, "report.md"))
 	log("audit:  %s", filepath.Join(dir, "audit.md"))
 	log("%d endpoints over budget or failing", failed)
-	if *strict && failed > 0 {
+	if *strict && (failed > 0 || ctx.Err() != nil) {
 		return 1, nil
 	}
 	return 0, nil

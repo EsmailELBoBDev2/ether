@@ -114,6 +114,7 @@ type Row struct {
 	Status                    string
 	Fails                     []string
 	Skipped                   string
+	SkipCount                 int
 	Errors                    []string
 	samples                   map[string][]time.Duration
 	queries, writes, rowsRead []int64
@@ -174,13 +175,15 @@ func Summarize(results []Result, trace map[string]TraceRecord, order []Client) [
 		if r == nil {
 			continue
 		}
-		if res.Skipped != "" {
+		verdict := res.outcome()
+		if !verdict.attempted {
+			r.SkipCount++
 			r.Skipped = res.Skipped
 			continue
 		}
-		if res.Err != "" {
+		if !verdict.success() {
 			if len(r.Errors) < 3 {
-				r.Errors = append(r.Errors, fmt.Sprintf("%s %d %s", res.Phase, res.Status, res.Err))
+				r.Errors = append(r.Errors, fmt.Sprintf("%s %d %s", res.Phase, res.Status, verdict.failure))
 			}
 			continue
 		}
@@ -233,16 +236,18 @@ func Summarize(results []Result, trace map[string]TraceRecord, order []Client) [
 		check("conc", r.ConcP95, b.Loaded, len(r.samples["concurrent"]))
 		check("bg", r.BgP95, b.Loaded, len(r.samples["background"]))
 		switch {
-		case r.Skipped != "" && len(r.samples) == 0:
-			r.Status = "SKIP"
-		case len(r.Errors) > 0 && len(r.samples) == 0:
+		case len(r.Errors) > 0 && b.Gated:
 			r.Status = "ERROR"
+		case len(r.Errors) > 0:
+			r.Status = "info"
+		case len(r.samples) == 0 && r.SkipCount > 0:
+			r.Status = "SKIP"
+		case len(r.samples) == 0:
+			r.Status = "INCOMPLETE"
 		case !b.Gated:
 			r.Status = "info"
 		case len(r.Fails) > 0:
 			r.Status = "FAIL"
-		case len(r.Errors) > 0:
-			r.Status = "ERROR"
 		default:
 			r.Status = "ok"
 		}
@@ -271,18 +276,22 @@ func WriteReport(w io.Writer, title string, meta []string, rows []*Row) (failed 
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "| client | step | class | cold | warm p50 | warm p95 | concurrent p95 | busy-writer p95 | queries | writes | rows read | db time | lock wait | allocs | alloc bytes | result |")
 	fmt.Fprintln(w, "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+	if len(rows) == 0 {
+		fmt.Fprintln(w, "Incomplete replay: no steps selected.")
+		failed++
+	}
 	for _, r := range rows {
 		status := r.Status
 		if len(r.Fails) > 0 {
 			status += " " + strings.Join(r.Fails, ", ")
 		}
-		if r.Status == "SKIP" {
-			status += " " + r.Skipped
+		if r.SkipCount > 0 {
+			status += fmt.Sprintf(" (%d skipped: %s)", r.SkipCount, oneLine(r.Skipped))
 		}
 		if len(r.Errors) > 0 {
 			status += " " + strings.ReplaceAll(strings.Join(r.Errors, "; "), "|", "/")
 		}
-		if r.Status == "FAIL" || r.Status == "ERROR" {
+		if r.Status == "FAIL" || r.Status == "ERROR" || r.Status == "INCOMPLETE" {
 			failed++
 		}
 		fmt.Fprintf(w, "| %s | %s | %s | %s | %s | %s | %s | %s | %d | %d | %d | %s | %s | %d | %d | %s |\n",

@@ -52,7 +52,9 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 		{" AND " + col + past + "?", []any{value}},
 	}
 	if q.Sort == core.SortReleased {
-		ranges = releaseSeekRanges(col, q.Desc, value.(int64), ranges)
+		column := core.ReleaseDateSQL(col)
+		order = core.ReleaseDateOrderSQL(col, q.Desc) + ", t.key ASC"
+		ranges = releaseSeekRanges(column, q.Desc, value.(int64), q.AfterKey, past)
 	}
 	if years, ok := pageYears(q.Filter); ok && q.Sort == core.SortTitle && walkableFilter(q.Filter) && want <= mergedPageMax {
 		// A year range has no index in title order; each year's does.
@@ -91,21 +93,21 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 
 // A zero-valued boundary is already in the final segment. A dated
 // boundary first drains the remainder of its date, then later dated ranges.
-func releaseSeekRanges(column string, desc bool, timestamp int64, dated []seekRange) []seekRange {
+func releaseSeekRanges(column string, desc bool, timestamp int64, key core.RatingKey, past string) []seekRange {
 	if timestamp == 0 {
-		return dated[:1]
+		return []seekRange{{" AND " + column + " IS NULL AND t.key>?", []any{int64(key)}}}
 	}
-	ranges := []seekRange{dated[0]}
+	ranges := []seekRange{{" AND " + column + "=? AND t.key>?", []any{timestamp, int64(key)}}}
 	sign := ">0"
 	if timestamp < 0 {
 		sign = "<0"
 	}
-	ranges = append(ranges, seekRange{dated[1].pred + " AND " + column + sign, dated[1].args})
+	ranges = append(ranges, seekRange{" AND " + column + past + "? AND " + column + sign, []any{timestamp}})
 	segments := core.ReleaseDateRanges(desc)
 	for i, segment := range segments {
 		if segment == sign {
 			for _, following := range segments[i+1:] {
-				ranges = append(ranges, seekRange{pred: " AND " + column + following})
+				ranges = append(ranges, seekRange{pred: " AND " + core.ReleaseDateRangeSQL(column, following)})
 			}
 			break
 		}

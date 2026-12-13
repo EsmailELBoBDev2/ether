@@ -130,7 +130,10 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 		}
 		seeks := consoleSeekRanges(columns, specs, after, q.AfterKey)
 		if specs[0].Sort == core.SortReleased {
-			seeks = consoleReleaseSeekRanges(columns[0], specs[0].Desc, after, seeks)
+			orders[0] = core.ReleaseDateOrderSQL(columns[0], specs[0].Desc)
+			seekCols := append([]string(nil), columns...)
+			seekCols[0] = core.ReleaseDateSQL(columns[0])
+			seeks = consoleReleaseSeekRanges(seekCols, specs, after, q.AfterKey)
 		}
 		for _, seek := range seeks {
 			if !useRank && !ownedLibrarySource(typed) && store.DialectOf(c.db) != store.Postgres && consolePositiveEvidence(typed) && len(specs) == 1 && specs[0].Sort == core.SortPopularity && specs[0].Desc && !c.config().ShowUpcomingMovies && c.indexHint("catalog_titles_console_pop_page") != "" {
@@ -244,22 +247,28 @@ func consoleSeekRanges(columns []string, specs []core.SortSpec, values []any, ke
 	return ranges
 }
 
-func consoleReleaseSeekRanges(column string, desc bool, after []any, seeks []consoleSeekRange) []consoleSeekRange {
-	segments := core.ReleaseDateRanges(desc)
+func consoleReleaseSeekRanges(columns []string, specs []core.SortSpec, after []any, key core.RatingKey) []consoleSeekRange {
+	column := columns[0]
+	segments := core.ReleaseDateRanges(specs[0].Desc)
 	if len(after) == 0 {
 		ranges := make([]consoleSeekRange, 0, len(segments))
 		for _, segment := range segments {
-			ranges = append(ranges, consoleSeekRange{predicate: " AND " + column + segment})
+			ranges = append(ranges, consoleSeekRange{predicate: " AND " + core.ReleaseDateRangeSQL(column, segment)})
 		}
 		return ranges
 	}
 	// The first range advances the release date. The other ranges have a
 	// fixed release date and advance secondary sorts or the key within it.
-	ranges := append([]consoleSeekRange(nil), seeks[1:]...)
 	timestamp := after[0].(int64)
 	if timestamp == 0 {
+		ranges := consoleSeekRanges(columns[1:], specs[1:], after[1:], key)
+		for i := range ranges {
+			ranges[i].predicate = " AND " + column + " IS NULL" + ranges[i].predicate
+		}
 		return ranges
 	}
+	seeks := consoleSeekRanges(columns, specs, after, key)
+	ranges := append([]consoleSeekRange(nil), seeks[1:]...)
 	sign := ">0"
 	if timestamp < 0 {
 		sign = "<0"
@@ -268,7 +277,7 @@ func consoleReleaseSeekRanges(column string, desc bool, after []any, seeks []con
 		if segment == sign {
 			ranges = append(ranges, consoleSeekRange{seeks[0].predicate + " AND " + column + sign, seeks[0].args})
 			for _, following := range segments[i+1:] {
-				ranges = append(ranges, consoleSeekRange{predicate: " AND " + column + following})
+				ranges = append(ranges, consoleSeekRange{predicate: " AND " + core.ReleaseDateRangeSQL(column, following)})
 			}
 			break
 		}

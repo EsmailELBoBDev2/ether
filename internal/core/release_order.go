@@ -9,7 +9,19 @@ func ReleaseDateOrderSQL(column string, desc bool) string {
 	if desc {
 		direction = " DESC"
 	}
-	return "NULLIF(" + column + ",0)" + direction + " NULLS LAST"
+	return ReleaseDateSQL(column) + direction + " NULLS LAST"
+}
+
+func ReleaseDateSQL(column string) string {
+	return "NULLIF(" + column + ",0)"
+}
+
+// ReleaseDateRangeSQL applies a release segment to the nullable index key.
+func ReleaseDateRangeSQL(column, segment string) string {
+	if segment == "=0" {
+		return column + " IS NULL"
+	}
+	return column + segment
 }
 
 // ReleaseDateRanges walks the existing timestamp index in release order.

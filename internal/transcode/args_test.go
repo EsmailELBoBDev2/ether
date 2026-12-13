@@ -1,8 +1,6 @@
 package transcode
 
 import (
-	"bytes"
-	"log/slog"
 	"math"
 	"path/filepath"
 	"runtime"
@@ -107,43 +105,18 @@ func inputIndex(args []string) int {
 	return -1
 }
 
-// HEVC without libx265 and without a hardware HEVC encoder silently fell
-// back to libx264; the fallback decision must now emit a structured Warn,
-// and only for that decision.
-func TestVideoEncoderHEVCWithoutLibx265WarnsFallback(t *testing.T) {
-	noX265 := features{encoders: map[string]bool{"libx264": true}}
-	if enc, hw := videoEncoder("hevc", core.HWAccel{Name: AccelNone}, noX265); enc != "libx264" || hw {
-		t.Fatalf("videoEncoder(hevc, no libx265) = %q, hw=%v; want libx264, false", enc, hw)
+func TestVideoEncoderHEVCRequiresCompatibleEncoder(t *testing.T) {
+	spec := runSpec{
+		Info:     core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "hevc"}}},
+		Decision: core.Decision{Kind: core.DecisionTranscode, VideoCodec: "hevc"},
+		Features: features{encoders: map[string]bool{"libx264": true}},
 	}
-	var buf bytes.Buffer
-	log := slog.New(slog.NewTextHandler(&buf, nil))
-	if !warnVideoEncoderFallback(log, "hevc", core.HWAccel{Name: AccelNone}, noX265) {
-		t.Fatal("warnVideoEncoderFallback = false, want true when it warns")
+	if err := graphFailure(spec); err == nil {
+		t.Fatal("HEVC graph accepted without an HEVC encoder")
 	}
-	out := buf.String()
-	for _, want := range []string{"level=WARN", "falling back to libx264", "requestedCodec=hevc", "encoder=libx264"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("fallback log %q missing %q", out, want)
-		}
-	}
-	// No warning when HEVC is actually encodable, or H.264 was requested.
-	for _, tc := range []struct {
-		name  string
-		codec string
-		accel core.HWAccel
-		feat  features
-	}{
-		{"libx265 present", "hevc", core.HWAccel{Name: AccelNone}, features{encoders: map[string]bool{"libx265": true}}},
-		{"hw hevc present", "hevc", core.HWAccel{Name: AccelNVENC, Encoders: []string{"hevc_nvenc"}}, noX265},
-		{"h264 requested", "h264", core.HWAccel{Name: AccelNone}, noX265},
-	} {
-		buf.Reset()
-		if warnVideoEncoderFallback(log, tc.codec, tc.accel, tc.feat) {
-			t.Errorf("%s: warned = true, want false", tc.name)
-		}
-		if buf.Len() != 0 {
-			t.Errorf("%s: unexpected log %q", tc.name, buf.String())
-		}
+	spec.Features.encoders["libx265"] = true
+	if err := graphFailure(spec); err != nil {
+		t.Fatalf("HEVC graph rejected with libx265: %v", err)
 	}
 }
 

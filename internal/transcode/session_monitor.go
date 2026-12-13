@@ -714,6 +714,12 @@ func (s *Session) finish(r *run) {
 	if s.closed || r.stopped || s.cur != r {
 		return
 	}
+	if err != nil && outputWriteFailure(r.stderr.String()) {
+		s.failErr = errors.New("The server could not write the stream.")
+		s.inputFailed = true
+		s.log.Warn("could not write stream output", "err", err, "stderr", tail(r.stderr.String(), 1500))
+		return
+	}
 	// A device failure belongs to the host. Retry the same input before
 	// incrementing release failure counters or scheduling source recovery.
 	if err != nil && !s.softwareToneMapOnly && (r.hardwareFailure != "" || !r.stalled && r.hardwareInit.failed(r.stderr.String())) {
@@ -1297,9 +1303,30 @@ func (s *Session) recoverLiveLocked(r *run, err error) {
 	}
 }
 
+// Match definitive output failures, since generic trailer and mux errors
+// can also be secondary to an encoder failing to produce any packets.
+func outputWriteFailure(stderr string) bool {
+	l := strings.ToLower(stderr)
+	for _, reason := range []string{"no space left on device", "disk quota exceeded", "read-only file system", "file too large"} {
+		if strings.Contains(l, reason) {
+			return true
+		}
+	}
+	for _, line := range strings.Split(l, "\n") {
+		if strings.Contains(line, "av_interleaved_write_frame") || strings.Contains(line, "error muxing a packet") ||
+			strings.Contains(line, "error writing output") || strings.Contains(line, "failed to open segment") {
+			return true
+		}
+	}
+	return false
+}
+
 // looksLikeEncoderFailure tells a hardware encoder/filter failure apart
 // from an input failure, so only the former switches the session to CPU.
 func looksLikeEncoderFailure(stderr string, spec runSpec) bool {
+	if outputWriteFailure(stderr) {
+		return false
+	}
 	if strings.TrimSpace(stderr) == "" || (spec.Accel.Name == AccelVAAPI && vaapiVulkanDeviceLost(stderr)) {
 		return true
 	}

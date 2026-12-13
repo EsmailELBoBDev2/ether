@@ -266,9 +266,6 @@ type sessionEncoding struct {
 	filterFallbacks     int
 	softwareToneMapOnly bool
 	graphReported       bool
-	// hevcFallbackWarned latches the HEVC->libx264 fallback warning to
-	// at most once per session (warned from startRunLocked, under mu).
-	hevcFallbackWarned bool
 	// traceCause and traceStop are log labels for the next ffmpeg start or
 	// stop. They are read only when ETHER_TRACE_PLAYBACK is on.
 	traceCause string

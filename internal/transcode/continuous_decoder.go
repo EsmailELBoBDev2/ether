@@ -1,7 +1,6 @@
 package transcode
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -24,17 +23,17 @@ type decoderBuffer struct {
 
 type continuousDecoder struct {
 	*continuousProcess
-	frames        chan RawFrame
-	readDone      chan struct{}
-	readErr       error
-	workers       sync.WaitGroup
-	reads         [2]atomic.Int64
-	ptsStop       chan struct{}
-	ptsOnce       sync.Once
-	hardwareFault chan struct{}
-	faultOnce     sync.Once
-	faultReason   string // published by closing hardwareFault
-	videoStarved  atomic.Bool
+	frames           chan RawFrame
+	readErr          error
+	workers          sync.WaitGroup
+	reads            [2]atomic.Int64
+	closeOnce        sync.Once
+	releaseLookahead func()
+	videoPool        *rawVideoPool
+	hardwareFault    chan struct{}
+	faultOnce        sync.Once
+	faultReason      string // published by closing hardwareFault
+	videoStarved     atomic.Bool
 	// waitingSince is when the assembler began waiting for one stream (unix
 	// ns, 0 while not waiting); other is the queue of the stream it is not
 	// waiting for. Together they tell a starving stream from a quiet input.
@@ -148,8 +147,7 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 	// ahead of the sockets by its own queues, so stamps may lead pictures by
 	// dozens; the queue holds far more than that.
 	pts := make(chan time.Duration, 4096)
-	ptsStop := make(chan struct{})
-	d := &continuousDecoder{readDone: make(chan struct{}), ptsStop: ptsStop}
+	d := &continuousDecoder{}
 	if len(hardware.input) > 0 {
 		d.hardwareFault = make(chan struct{})
 	}
@@ -198,17 +196,24 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 	if e != nil {
 		return nil, e
 	}
-	capacity := 8
+	videoCapacity, releaseVideo := ReserveRawLookahead(f, 2, 8)
+	preferred := 8
 	if r.Live {
-		capacity = 0
+		preferred = 0
+	}
+	capacity, releaseFrames := ReserveRawLookahead(f, 0, preferred)
+	d.releaseLookahead = func() {
+		releaseVideo()
+		releaseFrames()
 	}
 	d.continuousProcess, d.frames = p, make(chan RawFrame, capacity)
 	// Read both sockets independently: muxer scheduling may deliver many audio
 	// blocks before the next picture. Bounded queues propagate prewarm pressure.
-	vq := make(chan decoderBuffer, 8)
+	vq := make(chan decoderBuffer, videoCapacity)
 	aq := make(chan decoderBuffer, 32)
 	d.ptsQ, d.vq, d.aq = pts, vq, aq
 	videoPool := &rawVideoPool{size: f.Width * f.Height * 3 / 2}
+	d.videoPool = videoPool
 	for i, ch := range []chan decoderBuffer{vq, aq} {
 		d.workers.Add(1)
 		go func(s *rawSocket, ch chan decoderBuffer, video bool) {
@@ -217,10 +222,6 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 			c, e := s.accept()
 			if e != nil {
 				return
-			}
-			var reader io.Reader = c
-			if video {
-				reader = bufio.NewReaderSize(c, 2<<20)
 			}
 			for n := int64(0); ; n++ {
 				size := tickPCM(f, n)
@@ -234,7 +235,7 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 				} else {
 					b.data = make([]byte, size)
 				}
-				if _, e := io.ReadFull(reader, b.data); e != nil {
+				if _, e := io.ReadFull(c, b.data); e != nil {
 					frame := RawFrame{videoBuffer: b.video}
 					frame.ReleaseVideo()
 					return
@@ -253,7 +254,6 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 	d.workers.Add(1)
 	go func() {
 		defer d.workers.Done()
-		defer close(d.readDone)
 		defer close(d.frames)
 		watch := r.Live
 		paired := false
@@ -332,6 +332,9 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 			}
 		}
 	}()
+	// Context cancellation also covers abandoned decoders. Natural EOF can
+	// still be drained through Next while the caller owns the decoder.
+	context.AfterFunc(p.ctx, func() { _ = d.Close() })
 	ok = true
 	return d, nil
 }
@@ -558,16 +561,21 @@ func (d *continuousDecoder) Next(ctx context.Context) (RawFrame, error) {
 	}
 }
 func (d *continuousDecoder) Close() error {
-	d.ptsOnce.Do(func() { close(d.ptsStop) })
-	d.continuousProcess.close()
-	d.workers.Wait()
-	for b := range d.vq {
-		frame := RawFrame{videoBuffer: b.video}
-		frame.ReleaseVideo()
-	}
-	for frame := range d.frames {
-		frame.ReleaseVideo()
-	}
+	d.closeOnce.Do(func() {
+		d.continuousProcess.close()
+		d.workers.Wait()
+		d.videoPool.close()
+		for b := range d.vq {
+			frame := RawFrame{videoBuffer: b.video}
+			frame.ReleaseVideo()
+		}
+		for range d.aq {
+		}
+		for frame := range d.frames {
+			frame.ReleaseVideo()
+		}
+		d.releaseLookahead()
+	})
 	return nil
 }
 
@@ -616,7 +624,12 @@ type liveFill struct {
 
 func (l *liveFill) next(frame RawFrame, now time.Time) []RawFrame {
 	filler := l.prev.Video != nil && silentPCM(frame.PCM) && bytes.Equal(frame.Video, l.prev.Video)
-	l.prev.SetVideoFrom(frame)
+	if filler {
+		// Identical silent ticks still carry their own audio and timestamps.
+		frame.SetVideoFrom(l.prev)
+	} else {
+		l.prev.SetVideoFrom(frame)
+	}
 	if !filler {
 		l.skipping = false
 		out := append(l.pending, frame)

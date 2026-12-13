@@ -139,8 +139,8 @@ WHERE s.slug=? AND s.builtin=1`, "default:"+previousID, previousID).Scan(&oldRaw
 		return err
 	}
 	args := append([]any{key, id, now, now}, specDocumentArgs(currentRaw)...)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO collections_specs(id,slug,builtin,created_at,updated_at,spec_json,browse_group,browse_rank,browse_type,browse_mode)
-		VALUES(?,?,1,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, args...); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO collections_specs(id,slug,builtin,created_at,updated_at,spec_json,browse_group,browse_rank,browse_type,browse_mode,card_name_folded)
+		VALUES(?,?,1,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, args...); err != nil {
 		return err
 	}
 	var slug, savedRaw string
@@ -177,7 +177,7 @@ WHERE s.slug=? AND s.builtin=1`, "default:"+previousID, previousID).Scan(&oldRaw
 			return err
 		}
 		if nextRaw != savedRaw {
-			res, err := tx.ExecContext(ctx, `UPDATE collections_specs SET spec_json=? WHERE id=? AND spec_json=?`, nextRaw, key, savedRaw)
+			res, err := tx.ExecContext(ctx, `UPDATE collections_specs SET spec_json=?,card_name_folded=? WHERE id=? AND spec_json=?`, nextRaw, foldedCardName(nextRaw), key, savedRaw)
 			if err != nil {
 				return err
 			}

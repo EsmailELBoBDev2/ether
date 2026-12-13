@@ -61,6 +61,7 @@ CREATE INDEX playback_resume_hash ON playback_resume(nzb_hash);
 	points_json TEXT NOT NULL, PRIMARY KEY (user_id, rating_key, release_id)
 );`)
 	store.Register("playback_index", 2, `ALTER TABLE playback_index ADD COLUMN source TEXT NOT NULL DEFAULT '';`)
+	store.Register("playback_index", 3, `ALTER TABLE playback_index ADD COLUMN file_binding TEXT NOT NULL DEFAULT '';`)
 }
 
 // maxResumeKeyframes caps persisted keyframe indexes while still fitting full
@@ -566,7 +567,7 @@ func (s *resumeStore) resumeCurrent(ctx context.Context, rec resumeRecord, hash 
 	}
 	if content.index != "" {
 		var raw, source string
-		if err := s.db.QueryRowContext(ctx, `SELECT points_json, source FROM playback_index WHERE user_id=? AND rating_key=? AND release_id=?`, rec.userID, int64(rec.key), rec.release.ID).Scan(&raw, &source); err != nil ||
+		if err := s.db.QueryRowContext(ctx, `SELECT points_json, source FROM playback_index WHERE user_id=? AND rating_key=? AND release_id=? AND file_binding=?`, rec.userID, int64(rec.key), rec.release.ID, indexBinding(hash, rec.release.SelectedFileScope())).Scan(&raw, &source); err != nil ||
 			nzbHash([]byte(raw)) != content.index || validKeyframeIndexSource(core.KeyframeIndexSource(source)) != content.indexSource {
 			return resumeOrder{}, false
 		}
@@ -628,16 +629,19 @@ func (s *resumeStore) storeLiveLocked(rec resumeRecord, nzb []byte, probe ...*pr
 	k := resumeKey{rec.userID, rec.key}
 	var pc *probeCache
 	prev, hasPrev := s.live[k]
+	sameFile := hasPrev && prev.releaseID == rec.release.ID && prev.res.Release.SelectedFileScope() == rec.release.SelectedFileScope() &&
+		compatibleFileSize(prev.size, rec.size) && sameProbePayload(prev.res.NZB, nzb)
 	if len(probe) > 0 && probe[0] != nil {
 		pc = probe[0]
-		if len(pc.points) == 0 && hasPrev && prev.releaseID == rec.release.ID && prev.probe != nil && len(prev.probe.points) > 0 {
+		if len(pc.points) == 0 && sameFile && prev.probe != nil && len(prev.probe.points) > 0 {
 			cp := cloneProbeCache(pc)
 			cp.points = append([]IndexPoint(nil), prev.probe.points...)
 			cp.pointsSource = prev.probe.pointsSource
 			pc = cp
 		}
-	} else if hasPrev && prev.releaseID == rec.release.ID {
-		pc = prev.probe
+	} else if sameFile && prev.probe != nil {
+		pc = cloneProbeCache(prev.probe)
+		pc.nzbHash = nzbHash(nzb)
 	}
 	s.live[k] = resumeLive{
 		gen:     s.liveGen[k],
@@ -668,11 +672,7 @@ func (s *resumeStore) refreshLiveTarget(gen uint64, rec resumeRecord, nzb []byte
 	if gen == 0 || s.liveGen[k] != gen || !rec.supersedes(nzbHash(nzb), s.live[k].order) {
 		return false
 	}
-	probe := cloneProbeCache(s.live[k].probe)
-	if probe != nil {
-		probe.nzbHash = nzbHash(nzb)
-	}
-	s.storeLiveLocked(rec, nzb, probe)
+	s.storeLiveLocked(rec, nzb)
 	return true
 }
 
@@ -691,7 +691,7 @@ func (s *resumeStore) discardLive(rec resumeRecord, hash string) {
 	}
 }
 
-func (s *resumeStore) noteLiveIndex(userID int64, key core.RatingKey, releaseID string, points []IndexPoint, source core.KeyframeIndexSource) {
+func (s *resumeStore) noteLiveIndex(userID int64, key core.RatingKey, rel core.Release, nzb []byte, size int64, points []IndexPoint, source core.KeyframeIndexSource) {
 	if s == nil || len(points) == 0 || releaseID == "" {
 		return
 	}
@@ -699,7 +699,7 @@ func (s *resumeStore) noteLiveIndex(userID int64, key core.RatingKey, releaseID 
 	defer s.freshMu.Unlock()
 	k := resumeKey{userID, key}
 	got, ok := s.live[k]
-	if !ok || got.probe == nil || got.releaseID != releaseID {
+	if !ok || got.probe == nil || got.releaseID != rel.ID || got.res.Release.SelectedFileScope() != rel.SelectedFileScope() || !compatibleFileSize(got.size, size) || !sameProbePayload(got.res.NZB, nzb) {
 		return
 	}
 	cp := cloneProbeCache(got.probe)
@@ -731,6 +731,7 @@ func (s *resumeStore) liveProbeHash(userID int64, key core.RatingKey, releaseID,
 		pointsSource: got.probe.pointsSource,
 		needsAugment: got.probe.needsAugment,
 		nzbHash:      got.probe.nzbHash,
+		fileScope:    encodeFileScope(got.res.Release.SelectedFileScope()),
 	}
 }
 
@@ -1273,7 +1274,50 @@ func persistedIndexSource(points []core.KeyframePoint, source core.KeyframeIndex
 }
 
 func (s *resumeStore) saveIndex(ctx context.Context, userID int64, key core.RatingKey, releaseID string, points []core.KeyframePoint, source core.KeyframeIndexSource) error {
-	if err := saveIndexWith(ctx, s.db, userID, key, releaseID, points, source); err != nil {
+	return s.writeIndex(ctx, userID, key, releaseID, points, source, nil)
+}
+
+// saveIndexForFile only attaches a late index if that file is still selected.
+func (s *resumeStore) saveIndexForFile(ctx context.Context, userID int64, key core.RatingKey, rel core.Release, nzb []byte, size int64, points []core.KeyframePoint, source core.KeyframeIndexSource) error {
+	return s.writeIndex(ctx, userID, key, rel.ID, points, source, func(current resumeRecord) bool {
+		if current.nzbHash == "" || current.release.SelectedFileScope() != rel.SelectedFileScope() || !compatibleFileSize(current.size, size) {
+			return false
+		}
+		if current.nzbHash == nzbHash(nzb) {
+			return true
+		}
+		if torrentProbeIdentity(nzb) == "" {
+			return false
+		}
+		stored, err := s.readNZB(current.nzbHash)
+		return err == nil && sameProbePayload(stored, nzb)
+	})
+}
+
+func (s *resumeStore) writeIndex(ctx context.Context, userID int64, key core.RatingKey, releaseID string, points []core.KeyframePoint, source core.KeyframeIndexSource, matches func(resumeRecord) bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.lockResume(ctx, tx, resumeRecord{userID: userID, key: key}); err != nil {
+		return err
+	}
+	current, err := scanResume(tx.QueryRowContext(ctx, "SELECT "+resumeColumns+" FROM playback_resume WHERE user_id=? AND rating_key=? AND release_id=?", userID, int64(key), releaseID))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if matches != nil && !matches(current) {
+		return nil
+	}
+	binding := ""
+	if current.nzbHash != "" {
+		binding = indexBinding(current.nzbHash, current.release.SelectedFileScope())
+	}
+	if err := saveIndexWith(ctx, tx, userID, key, releaseID, points, source, binding); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	s.freshMu.Lock()
@@ -1282,7 +1326,7 @@ func (s *resumeStore) saveIndex(ctx context.Context, userID int64, key core.Rati
 	return nil
 }
 
-func saveIndexWith(ctx context.Context, exec resumeExecer, userID int64, key core.RatingKey, releaseID string, points []core.KeyframePoint, source core.KeyframeIndexSource) error {
+func saveIndexWith(ctx context.Context, exec resumeExecer, userID int64, key core.RatingKey, releaseID string, points []core.KeyframePoint, source core.KeyframeIndexSource, binding string) error {
 	if len(points) == 0 || releaseID == "" {
 		return nil
 	}
@@ -1296,8 +1340,8 @@ func saveIndexWith(ctx context.Context, exec resumeExecer, userID int64, key cor
 	if err != nil {
 		return err
 	}
-	_, err = exec.ExecContext(ctx, `INSERT INTO playback_index(user_id,rating_key,release_id,points_json,source) VALUES(?,?,?,?,?)
-ON CONFLICT(user_id,rating_key,release_id) DO UPDATE SET points_json=excluded.points_json, source=excluded.source`, userID, int64(key), releaseID, string(b), string(persistedSource))
+	_, err = exec.ExecContext(ctx, `INSERT INTO playback_index(user_id,rating_key,release_id,points_json,source,file_binding) VALUES(?,?,?,?,?,?)
+ON CONFLICT(user_id,rating_key,release_id) DO UPDATE SET points_json=excluded.points_json, source=excluded.source, file_binding=excluded.file_binding`, userID, int64(key), releaseID, string(b), string(persistedSource), binding)
 	return err
 }
 
@@ -1306,9 +1350,15 @@ func (s *resumeStore) loadIndex(ctx context.Context, userID int64, key core.Rati
 	return points, err
 }
 
-func (s *resumeStore) loadIndexWithSource(ctx context.Context, userID int64, key core.RatingKey, releaseID string) ([]core.KeyframePoint, core.KeyframeIndexSource, error) {
+func (s *resumeStore) loadIndexWithSource(ctx context.Context, userID int64, key core.RatingKey, releaseID string, binding ...string) ([]core.KeyframePoint, core.KeyframeIndexSource, error) {
+	query := `SELECT points_json, source FROM playback_index WHERE user_id=? AND rating_key=? AND release_id=?`
+	args := []any{userID, int64(key), releaseID}
+	if len(binding) > 0 {
+		query += " AND file_binding=?"
+		args = append(args, binding[0])
+	}
 	var raw, rawSource string
-	err := s.db.QueryRowContext(ctx, `SELECT points_json, source FROM playback_index WHERE user_id=? AND rating_key=? AND release_id=?`, userID, int64(key), releaseID).Scan(&raw, &rawSource)
+	err := s.db.QueryRowContext(ctx, query, args...).Scan(&raw, &rawSource)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", nil
 	}

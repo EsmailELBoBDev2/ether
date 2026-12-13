@@ -315,7 +315,8 @@ type probeCache struct {
 	// nzbHash binds persisted facts to the exact NZB payload they were
 	// probed from; release ID and file size alone do not prove the
 	// opened source is the same media. Empty for in-memory warm facts.
-	nzbHash string
+	nzbHash   string
+	fileScope string
 }
 
 // Prewarm implements core.Prewarmer: it resolves, opens, probes (including

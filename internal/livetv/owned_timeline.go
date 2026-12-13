@@ -39,6 +39,10 @@ type ownedTimeline struct {
 	// These callbacks read snapshots without waiting on the producer.
 	inputHealth func() (UpstreamHealth, bool)
 	producing   func() bool
+	// Relay recovery must finish within a tune budget after media runs out.
+	stopRecovery   context.CancelFunc
+	recoverySince  time.Time
+	recoveryFailed *TuneError // retained after the producer shuts down
 
 	mu                 sync.Mutex
 	target             time.Duration // fixed at the first publication
@@ -457,7 +461,7 @@ func (t *ownedTimeline) fail(err error) {
 }
 
 func (t *ownedTimeline) tickLocked(now time.Time) {
-	if t.closed {
+	if t.closed || t.recoveryFailed != nil {
 		return
 	}
 	changed := false
@@ -543,6 +547,20 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 		t.pending = t.pending[1:]
 		changed = true
 	}
+	if t.stopRecovery != nil {
+		switch {
+		case len(t.pending) > 0:
+			t.recoverySince = time.Time{}
+		case t.recoverySince.IsZero() && !now.Before(t.lastAt.Add(t.nextDueLocked())):
+			t.recoverySince = now
+		case !t.recoverySince.IsZero() && now.Sub(t.recoverySince) >= iptvStartMax:
+			t.recoveryFailed = ownedStartError("timeout", context.DeadlineExceeded, nil)
+			t.err = t.recoveryFailed
+			t.wakeLocked()
+			t.stopRecovery()
+			return
+		}
+	}
 	if len(t.pending) == 0 && t.slates != nil {
 		// Playlist sources have no persistent socket. Use the last new
 		// media received unless the producer has transport health.
@@ -579,7 +597,16 @@ func (t *ownedTimeline) nextDueLocked() time.Duration {
 	return t.lastDur
 }
 
+func (t *ownedTimeline) relayFailure() *TuneError {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.recoveryFailed
+}
+
 func (t *ownedTimeline) publishLocked(seg *ownedSegment, at time.Time) {
+	if !seg.slate {
+		t.recoverySince = time.Time{}
+	}
 	if len(t.window) == 0 && len(t.history) == 0 {
 		seg.disc = false
 		t.spans = 1

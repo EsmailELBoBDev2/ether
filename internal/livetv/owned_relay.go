@@ -236,11 +236,16 @@ func (s *Service) runRelay(ss *session, p *relayProducer) *ownedLease {
 	}
 	runCtx, stop := context.WithCancel(base)
 	s.enableOwnedTimeshift(p.tl, ss.info.Channel)
+	p.tl.stopRecovery = stop
+	closeProducer := sync.OnceFunc(p.close)
 	go p.tl.run(runCtx)
-	go p.run(runCtx)
+	go func() {
+		p.run(runCtx)
+		closeProducer()
+	}()
 	return &ownedLease{tl: p.tl, relay: p, provider: p.servingProvider, release: func() {
 		stop()
-		p.close()
+		closeProducer()
 	}}
 }
 

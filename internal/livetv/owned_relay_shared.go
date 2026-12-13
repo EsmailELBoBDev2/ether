@@ -140,6 +140,7 @@ func (s *Service) openSharedRelay(ctx context.Context, viewer *session, info cor
 		return nil, nil, err
 	}
 	s.enableOwnedTimeshift(p.tl, input.info.Channel)
+	p.tl.stopRecovery = cancel
 	go p.tl.run(lifetime)
 	stop := func() {
 		cancel()

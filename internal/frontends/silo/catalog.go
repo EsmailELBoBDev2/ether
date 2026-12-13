@@ -364,19 +364,21 @@ func (i *instance) childItems(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	episode := r.PathValue("season") != "" || r.PathValue("all") != ""
+	season := r.PathValue("season")
+	episode := season != "" || r.PathValue("all") != ""
+	params := r.URL.Query()
+	// Season collections are finite. Continue to support the paging
+	// extension for callers that explicitly request a limit or cursor.
+	unpaginated := season != "" && params.Get("limit") == "" && params.Get("cursor") == ""
 	limit, offset := 0, 0
-	if episode {
-		limit = 50
-		if x := r.URL.Query().Get("limit"); x != "" {
-			n, e := paging.ParseLimit(x, 50, 100)
-			if e != nil {
-				http.Error(w, "Bad Request", 400)
-				return
-			}
-			limit = n
+	if episode && !unpaginated {
+		n, e := paging.ParseLimit(params.Get("limit"), 50, 100)
+		if e != nil {
+			http.Error(w, "Bad Request", 400)
+			return
 		}
-		n, e := decodeEpisodeCursor(r.URL.Query().Get("cursor"))
+		limit = n
+		n, e = decodeEpisodeCursor(params.Get("cursor"))
 		if e != nil {
 			http.Error(w, "Bad Request", 400)
 			return
@@ -384,8 +386,8 @@ func (i *instance) childItems(w http.ResponseWriter, r *http.Request) {
 		offset = n
 	}
 	query := frontend.ItemQuery{Limit: limit, Offset: offset}
-	if r.PathValue("season") != "" {
-		n, e := strconv.Atoi(r.PathValue("season"))
+	if season != "" {
+		n, e := strconv.Atoi(season)
 		if e != nil || n < 0 {
 			http.Error(w, "Bad Request", 400)
 			return
@@ -400,12 +402,15 @@ func (i *instance) childItems(w http.ResponseWriter, r *http.Request) {
 	}
 	if parent, kind := frontend.CatchUpGUIDGroup(wire); kind != "" {
 		if query.Season != nil && *query.Season != 1 {
-			reply(w, 200, map[string]any{"items": []any{}, "page": map[string]any{"has_more": false}})
+			reply(w, 200, childCollection([]any{}, unpaginated, map[string]any{"has_more": false}))
 			return
+		}
+		if unpaginated {
+			limit = -1
 		}
 		items, page, ok := i.catchUpPage(w, r, v, token, frontend.CatchUpQuery{Parent: parent, Recursive: episode, Offset: offset, Limit: limit})
 		if ok {
-			reply(w, 200, map[string]any{"items": items, "page": catchUpNext(page, offset, encodeEpisodeCursor)})
+			reply(w, 200, childCollection(items, unpaginated, catchUpNext(page, offset, encodeEpisodeCursor)))
 		}
 		return
 	}
@@ -415,15 +420,11 @@ func (i *instance) childItems(w http.ResponseWriter, r *http.Request) {
 	}
 	page, err := i.host.Experience.Children(r.Context(), v, device(r), key, query)
 	if err != nil {
-		if r.PathValue("season") != "" && !errors.Is(err, frontend.ErrNotAvailable) {
-			reply(w, 200, map[string]any{"items": []any{}, "page": map[string]any{"has_more": false}})
-			return
-		}
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	if raw := r.PathValue("season"); raw != "" {
-		n, _ := strconv.Atoi(raw)
+	if query.Season != nil {
+		n := *query.Season
 		kept := make([]frontend.Title, 0, len(page.Items))
 		for _, t := range page.Items {
 			if t.Type == frontend.MediaType("episode") && t.Season == n {
@@ -447,7 +448,11 @@ func (i *instance) childItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	overlays, batched := i.editionOverlays(r, v, keys)
-	artwork := i.sectionArtwork(r, v, token, page.Items)
+	artworkBatch := 50
+	if unpaginated {
+		artworkBatch = frontend.MaxImagePageTitles
+	}
+	artwork := i.batchCardArtwork(r, v, token, page.Items, artworkBatch)
 	items := make([]any, 0, len(page.Items))
 	for _, t := range page.Items {
 		item := i.titleDTO(r, t, states[t.Key])
@@ -511,7 +516,15 @@ func (i *instance) childItems(w http.ResponseWriter, r *http.Request) {
 	if more {
 		info["next_cursor"] = encodeEpisodeCursor(offset + limit)
 	}
-	reply(w, 200, map[string]any{"items": items, "page": info})
+	reply(w, 200, childCollection(items, unpaginated, info))
+}
+
+func childCollection(items []any, unpaginated bool, page map[string]any) map[string]any {
+	body := map[string]any{"items": items}
+	if !unpaginated {
+		body["page"] = page
+	}
+	return body
 }
 
 func decodeEpisodeCursor(s string) (int, error) {

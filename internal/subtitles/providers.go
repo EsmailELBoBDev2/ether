@@ -242,7 +242,9 @@ func (s *Service) searchProviders(ctx context.Context, title *core.Title, lang, 
 	}
 	filtered := all[:0]
 	seen := map[offerKey]bool{}
+	episode := subtitleEpisodeForTitle(title)
 	for _, c := range all {
+		c.archiveEpisode = episode
 		k := offerKey{title.Key, c.FileID}
 		if matchesSearchLanguages(lang, c.Language) && !seen[k] {
 			filtered = append(filtered, c)

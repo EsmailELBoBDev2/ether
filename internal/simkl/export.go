@@ -73,7 +73,7 @@ func (s Service) FlushOne(ctx context.Context, user int64) error {
 	}
 	verified := true
 	if rating.Kind() == core.KindEpisode {
-		verified, err = s.Auth.IsOrdinaryTV(ctx, rating.TMDB())
+		verified, err = s.Auth.cachedOrdinaryTV(ctx, rating.TMDB())
 		if err != nil {
 			return s.classificationFailure(ctx, user, lease, key, at, err)
 		}

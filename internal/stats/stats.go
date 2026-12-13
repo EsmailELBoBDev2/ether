@@ -3,7 +3,6 @@
 package stats
 
 import (
-	"cmp"
 	"container/list"
 	"context"
 	"database/sql"

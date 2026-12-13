@@ -227,12 +227,9 @@ func (h *Handler) handlePrerollImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	created, err := h.deps.Prerolls.ImportPMS(r.Context(), body.Paths)
-	if err != nil && len(created) == 0 {
+	if err != nil {
 		h.prerollError(w, err)
 		return
-	}
-	if err != nil {
-		h.log.Warn("pre-roll import stopped early", "created", len(created), "err", err)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"created": created})
 }

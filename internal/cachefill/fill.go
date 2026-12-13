@@ -1,6 +1,6 @@
 // Package cachefill maintains an opt-in, bounded local shelf of complete media
 // sources. It fills sequentially at background priority and never writes watch
-// history. The manifest and segment pins are node-local.
+// history. The manifest and pins may be shared by cluster nodes.
 package cachefill
 
 import (
@@ -39,6 +39,8 @@ type Catalog interface {
 }
 type Engine interface {
 	core.Engine
+	// DurablePrefetch reports verified slots through core.ReportDurableSlot.
+	// Engines that store one chunk at its byte offset can omit the report.
 	DurablePrefetch(context.Context, string, []byte, int64, int64) error
 }
 
@@ -266,7 +268,7 @@ func (m *Manager) shelfStatus(st Status, items []Item) Status {
 	byKey := make(map[core.RatingKey]Item, len(items))
 	for i := range items {
 		it := &items[i]
-		it.Complete = m.retained(*it)
+		it.Complete = m.retained(*it, shelf[it.ReleaseID])
 		it.Slots = nil
 		byKey[it.Key] = *it
 		// Keep watchlist prefixes ready after their intent is acknowledged,
@@ -665,7 +667,7 @@ func (m *Manager) pass(ctx context.Context) error {
 		m.mu.Lock()
 		existing, ok := m.items[title.Key]
 		m.mu.Unlock()
-		if ok && existing.covers(prefix) && m.retained(existing) {
+		if ok && existing.covers(prefix) && m.retained(existing, nil) {
 			if candidate.intent != nil {
 				warmedByWatchlist[title.Key] = true
 				m.finishIntent(ctx, *candidate.intent)
@@ -739,7 +741,7 @@ func (m *Manager) pass(ctx context.Context) error {
 		}
 	}
 	m.state("ready", "Catalogue pass finished; checking again in 15 minutes")
-	return nil
+	return m.save()
 }
 func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title, limit int64, maxTitles int, ranks map[core.RatingKey]int, shelf core.CacheShelfDetail) error {
 	m.mu.Lock()
@@ -872,7 +874,7 @@ func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title,
 	it.State = "cached"
 	it.Slots = slices.Collect(maps.Values(slots))
 	slices.SortFunc(it.Slots, func(a, b core.DurableSlot) int { return cmp.Compare(a.Index, b.Index) })
-	if !m.retained(it) {
+	if !m.retained(it, nil) {
 		return errors.New("preloaded data is missing from disk")
 	}
 	it.StoredBytes = m.deps.Cache.ReleaseBytes(it.ReleaseID)

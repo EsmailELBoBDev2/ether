@@ -12,8 +12,9 @@ import (
 // A title reserves a slot. A release reserves disk space for the union of its
 // titles' opening ranges: all ranges start at zero, so the largest wins.
 type shelfRelease struct {
-	stored int64
-	items  map[core.RatingKey]Item
+	stored   int64
+	items    map[core.RatingKey]Item
+	verified map[slotProof]bool
 }
 
 type shelfSnapshot map[string]*shelfRelease
@@ -74,12 +75,33 @@ func (m *Manager) slotPresent(id string, slot core.DurableSlot) bool {
 	return false
 }
 
-func (m *Manager) retained(it Item) bool {
+type slotProof struct {
+	index int
+	size  int64
+	tag   string
+}
+
+func (m *Manager) retained(it Item, release *shelfRelease) bool {
 	if !it.Complete || len(it.Slots) == 0 {
 		return false
 	}
 	for _, slot := range it.Slots {
-		if !m.slotPresent(it.ReleaseID, slot) {
+		present := false
+		if release == nil {
+			present = m.slotPresent(it.ReleaseID, slot)
+		} else {
+			if release.verified == nil {
+				release.verified = make(map[slotProof]bool)
+			}
+			key := slotProof{index: slot.Index, size: slot.Size, tag: string(slot.Tag)}
+			var checked bool
+			present, checked = release.verified[key]
+			if !checked {
+				present = m.slotPresent(it.ReleaseID, slot)
+				release.verified[key] = present
+			}
+		}
+		if !present {
 			return false
 		}
 	}

@@ -1240,8 +1240,7 @@ func missingForPreferences(user *core.User, embedded []core.StreamInfo, p Prefer
 	return MissingLanguages(user, suitable)
 }
 
-// Sidecars returns explicit tracks and cached automatic tracks for the
-// user's preferred languages missing from the embedded tracks. It never
+// Sidecars lists cached tracks when a provider is enabled. It never
 // searches or downloads.
 func (s *Service) Sidecars(ctx context.Context, title *core.Title, user *core.User, embedded []core.StreamInfo, prefs ...Preferences) ([]core.StreamInfo, error) {
 	return s.SidecarsForRelease(ctx, title, user, embedded, "", prefs...)
@@ -1330,6 +1329,12 @@ func subtitleCacheRelease(release, hash string) string {
 // selection remembered for that release is the one listed. It does not
 // contact OpenSubtitles.
 func (s *Service) SidecarsForRelease(ctx context.Context, title *core.Title, user *core.User, embedded []core.StreamInfo, releaseName string, prefs ...Preferences) ([]core.StreamInfo, error) {
+	if title == nil {
+		return nil, fmt.Errorf("nil title")
+	}
+	if s == nil || !s.Enabled() {
+		return nil, nil
+	}
 	return s.SidecarsWithHash(ctx, title, user, embedded, releaseName, "", prefs...)
 }
 

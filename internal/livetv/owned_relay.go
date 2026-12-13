@@ -336,6 +336,7 @@ func (p *relayProducer) launch(ctx context.Context, info core.MediaInfo, dec cor
 	hls, cancel, err := p.s.startOwnedHLS(ctx, ss, core.HLSRequest{
 		SessionID: id, InputURL: input, LiveInput: true, OwnedRelay: true, LiveFromBacklog: backlog,
 		LiveEndOnEOF: hlsInput, Info: info, Decision: dec, SegmentDuration: cut, MultiviewGroup: ss.caps.MultiviewGroup,
+		LiveKeyframeInput:   keyframeRelayOpening(info),
 		LiveKeyframeOpening: id == "livetv-"+ss.info.ID && keyframeRelayOpening(info),
 	})
 	return id, hls, cancel, err

@@ -155,8 +155,9 @@ func (p *relayProducer) reencodeFromCut(ctx context.Context, cut *overlongRelayC
 	defer cancel()
 	hls, stop, err := p.s.startOwnedHLS(budget, ss, core.HLSRequest{
 		SessionID: id, InputURL: base + "/copy-fallback/index.m3u8",
-		LiveInput: true, LiveFromBacklog: true, LiveEndOnEOF: true, SegmentDuration: target,
-		Info: inputInfo, Decision: encode, MultiviewGroup: ss.caps.MultiviewGroup,
+		LiveInput: true, OwnedRelay: true, LiveKeyframeInput: true, LiveFromBacklog: true, LiveEndOnEOF: true,
+		SegmentDuration: p.s.latencyPolicy().SegmentDuration(),
+		Info:            inputInfo, Decision: encode, MultiviewGroup: ss.caps.MultiviewGroup,
 	})
 	if err != nil {
 		grant.copyFallback.CompareAndSwap(input, nil)

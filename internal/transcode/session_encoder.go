@@ -650,6 +650,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		KeepSourceRecord:     s.keepSourceRecord,
 		RTXTimeline:          s.rtxTimeline,
 		AudioGainDB:          s.audioMatch.gain,
+		LiveKeyframeInput:    s.liveKeyframeInput,
 		LiveKeyframeOpening:  s.liveKeyframeOpening && (s.runSeq == 1 || (seg == 0 && !rp.decision.VideoCopy)),
 		LiveInput:            s.liveInput,
 		LiveFromBacklog:      s.liveFromBacklog,
@@ -1109,6 +1110,10 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			cancelProbe()
 		}
 		args = buildArgs(spec)
+		if s.ownedRelay && boundLiveSoftwareDecode(&spec, args) {
+			runLog.Info("Lowering live video resolution for software decoding", "height", spec.Decision.MaxHeight)
+			args = buildArgs(spec)
+		}
 		r.spec = spec
 		err = os.MkdirAll(spec.Dir, 0o755)
 	}
@@ -1172,6 +1177,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			}
 			runLog.Info("Using software decode while the UHD decoder is busy")
 			spec.SoftwareDecode = true
+			if s.ownedRelay && boundLiveSoftwareDecode(&spec, nil) {
+				runLog.Info("Lowering live video resolution for software decoding", "height", spec.Decision.MaxHeight)
+			}
 			r.spec = spec
 			args, r.previewTap = s.m.appendPreviewTap(spec, buildArgs(spec), sequence)
 			proc, err = start()

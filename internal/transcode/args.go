@@ -47,6 +47,7 @@ type runSpec struct {
 	SoftSubtitleIndex   int
 	LoopInput           bool
 	LiveKeyframeOpening bool
+	LiveKeyframeInput   bool
 	LiveInput           bool
 	LiveFromBacklog     bool // live HLS input: start at its first listed segment
 	CopyTimestamps      bool

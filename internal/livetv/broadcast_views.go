@@ -229,6 +229,20 @@ func (s *Service) ensureBroadcastRejoin(ss *session, stale *broadcastLease) <-ch
 func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Request, lease *broadcastLease, hls bool) (transcode.SegmentIndex, []transcode.Segment, error) {
 	ctx, unbind := ss.bindContext(ctx)
 	defer unbind()
+	if !hls {
+		ss.mu.Lock()
+		lease = ss.broadcast
+		ss.mu.Unlock()
+	}
+	var offset time.Duration
+	rawOffset := r.URL.Query().Get("offset")
+	if rawOffset != "" {
+		seconds, err := strconv.ParseFloat(rawOffset, 64)
+		if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < 0 || seconds > max(broadcastDVR, s.broadcastTimeshift(lease)).Seconds() {
+			return nil, nil, fmt.Errorf("invalid DVR offset")
+		}
+		offset = time.Duration(seconds * float64(time.Second))
+	}
 	var index transcode.SegmentIndex
 	var err error
 	if hls {
@@ -284,12 +298,8 @@ func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Requ
 	}
 	end := latest.Start.Add(latest.Duration)
 	from := s.broadcastWindowStart(lease, end)
-	if raw := r.URL.Query().Get("offset"); raw != "" {
-		seconds, err := strconv.ParseFloat(raw, 64)
-		if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < 0 || seconds > max(broadcastDVR, s.broadcastTimeshift(lease)).Seconds() {
-			return nil, nil, fmt.Errorf("invalid DVR offset")
-		}
-		end = end.Add(-time.Duration(seconds * float64(time.Second)))
+	if rawOffset != "" {
+		end = end.Add(-offset)
 		from = end.Add(-s.latencyPolicy().PlaylistWindow())
 	}
 	segments, err := s.broadcastPlaylistWindow(ctx, ss, index, from, end)
@@ -361,7 +371,7 @@ func (s *Service) serveBroadcastPlaylist(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	index, segments, err := s.broadcastWindow(r.Context(), ss, r, lease, true)
-	if err != nil && !errors.Is(err, core.ErrNotAvailable) {
+	if err != nil {
 		writeStreamError(w, err)
 		return
 	}

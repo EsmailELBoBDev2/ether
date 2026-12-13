@@ -47,7 +47,7 @@ var (
 	// Fansub / anime absolute: "[Group] Show - 101", "Show - 101 [1080p]".
 	reFansubGroup = regexp.MustCompile(`^\s*\[([^\]]+)\]\s*`)
 	reAbsTail     = regexp.MustCompile(`[\s._]*[-–—][\s._]*(\d{1,4})\s*(?:v\d+)?\s*(?:\[|\(|$)`)
-	reEpRangePart = regexp.MustCompile(`(?i)E?-?(\d{1,4})`)
+	reEpRangePart = regexp.MustCompile(`(?i)(-?)\s*E?\s*(\d{1,4})`)
 
 	// Stacked media parts require a separator before the keyword so words
 	// like "Sparta" or "Attempt 1" never match. Spaced "Part <N>" is matched
@@ -230,21 +230,25 @@ func parseEpisodeMarker(stem string, folderSeason int) (season int, episodes []i
 		if loc[6] >= 0 {
 			rest = stem[loc[6]:loc[7]]
 		}
-		// "-E02", "E02", "-02": a range or a list. Expand a contiguous
-		// range of at most 8 so E01-03 means 1,2,3.
-		for _, pm := range reEpRangePart.FindAllStringSubmatch(rest, -1) {
-			if n, err := strconv.Atoi(pm[1]); err == nil && n > 0 {
+		// A dash fills the gap from the previous episode. Joined E
+		// markers list only the named episodes.
+		const maxRangeEpisodes = 100
+		previous := first
+		for _, part := range reEpRangePart.FindAllStringSubmatch(rest, -1) {
+			n, _ := strconv.Atoi(part[2])
+			if part[1] == "-" {
+				if previous <= 0 || n < previous || n-previous >= maxRangeEpisodes ||
+					(loc[1] < len(stem) && stem[loc[1]] >= '0' && stem[loc[1]] <= '9') {
+					return -1, nil, "", stem[:loc[0]], true
+				}
+				for ep := previous + 1; ep < n; ep++ {
+					episodes = append(episodes, ep)
+				}
+			}
+			if n > 0 {
 				episodes = append(episodes, n)
 			}
-		}
-		if len(episodes) == 2 && episodes[1] > episodes[0] && episodes[1]-episodes[0] <= 8 &&
-			strings.Contains(rest, "-") {
-			firstEp, lastEp := episodes[0], episodes[1]
-			full := []int{firstEp}
-			for n := firstEp + 1; n <= lastEp; n++ {
-				full = append(full, n)
-			}
-			episodes = full
+			previous = n
 		}
 		return season, dedupe(episodes), "", stem[:loc[0]], true
 	}

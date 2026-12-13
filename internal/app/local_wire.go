@@ -274,13 +274,9 @@ func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[st
 // localPlaybackGate pauses scanning on a device while a local file
 // from that device is playing. A session counts when its resolved
 // release is a native local file whose root sits on the device the
-// scanner asked about. File-to-device answers are cached: a file's
-// device never changes under a live root.
+// scanner asked about.
 type localPlaybackGate struct {
 	app *App
-
-	mu      sync.Mutex
-	devices map[int64]string // local file id -> scanner device id
 }
 
 func (g *localPlaybackGate) Busy(device string) bool {
@@ -307,30 +303,5 @@ func (g *localPlaybackGate) Busy(device string) bool {
 }
 
 func (g *localPlaybackGate) deviceOf(svc *localmedia.Service, fileID int64) string {
-	g.mu.Lock()
-	if dev, ok := g.devices[fileID]; ok {
-		g.mu.Unlock()
-		return dev
-	}
-	g.mu.Unlock()
-
-	ctx := context.Background()
-	f, err := svc.GetFile(ctx, fileID)
-	if err != nil {
-		return ""
-	}
-	root, err := svc.GetRoot(ctx, f.RootID)
-	if err != nil || root.DeviceID == "" {
-		return ""
-	}
-	g.mu.Lock()
-	if g.devices == nil {
-		g.devices = map[int64]string{}
-	}
-	if len(g.devices) >= 1024 {
-		g.devices = map[int64]string{}
-	}
-	g.devices[fileID] = root.DeviceID
-	g.mu.Unlock()
-	return root.DeviceID
+	return svc.PlaybackDevice(context.Background(), fileID)
 }

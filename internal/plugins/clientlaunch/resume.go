@@ -110,14 +110,19 @@ func (s *ResumeStore) scope(viewer int64, item string) resumeScope {
 	return resumeScope{s, filepath.Join(s.root, viewerKey, key), "resume:" + viewerKey + ":" + key + ":", &s.locks[digest[0]%64]}
 }
 
-func readResumeRecord(dir string) (resumeRecord, error) {
+// loadResumeRecord returns found=false and no error for an absent record.
+func loadResumeRecord(dir string) (record resumeRecord, found bool, err error) {
 	raw, err := os.ReadFile(filepath.Join(dir, "record.json"))
-	if err != nil {
-		return resumeRecord{}, err
+	if errors.Is(err, os.ErrNotExist) {
+		return resumeRecord{}, false, nil
 	}
-	var record resumeRecord
-	err = json.Unmarshal(raw, &record)
-	return record, err
+	if err != nil {
+		return resumeRecord{}, false, err
+	}
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return resumeRecord{}, false, err
+	}
+	return record, true, nil
 }
 
 func (s resumeScope) save(record resumeRecord) error {
@@ -180,12 +185,12 @@ func (s *Service) serveResume(w http.ResponseWriter, r *http.Request, grant tick
 }
 
 func (s resumeScope) info(w http.ResponseWriter, r *http.Request, library string) {
-	record, err := readResumeRecord(s.dir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	record, found, err := loadResumeRecord(s.dir)
+	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	if record.Active == nil || record.Library != library {
+	if !found || record.Active == nil || record.Library != library {
 		http.NotFound(w, r)
 		return
 	}
@@ -196,8 +201,13 @@ func (s resumeScope) info(w http.ResponseWriter, r *http.Request, library string
 
 func (s resumeScope) state(w http.ResponseWriter, r *http.Request, library string, spec ResumeSpec) {
 	s.lock.Lock()
-	record, err := readResumeRecord(s.dir)
-	if record.Active == nil || record.Library != library || err != nil {
+	record, found, err := loadResumeRecord(s.dir)
+	if err != nil {
+		s.lock.Unlock()
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	if !found || record.Active == nil || record.Library != library {
 		s.lock.Unlock()
 		http.NotFound(w, r)
 		return
@@ -306,11 +316,12 @@ func (s resumeScope) stage(w http.ResponseWriter, r *http.Request, item, library
 func (s resumeScope) storeStage(ctx context.Context, item, library string, staged *resumeBlob, body io.Reader) int {
 	s.lock.Lock()
 	defer s.lock.Unlock()
-	record, err := readResumeRecord(s.dir)
-	if errors.Is(err, os.ErrNotExist) {
-		record = resumeRecord{Item: item, Library: library}
-	} else if err != nil {
+	record, found, err := loadResumeRecord(s.dir)
+	if err != nil {
 		return http.StatusInternalServerError
+	}
+	if !found {
+		record = resumeRecord{Item: item, Library: library}
 	}
 	if record.Library != library || record.Active != nil && record.Active.Generation == staged.Generation {
 		return http.StatusConflict
@@ -368,8 +379,12 @@ func (s resumeScope) commit(w http.ResponseWriter, r *http.Request, library stri
 	}
 	s.lock.Lock()
 	defer s.lock.Unlock()
-	record, err := readResumeRecord(s.dir)
-	if err != nil || record.Library != library {
+	record, found, err := loadResumeRecord(s.dir)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	if !found || record.Library != library {
 		http.NotFound(w, r)
 		return
 	}
@@ -417,8 +432,8 @@ func (s *ResumeStore) Metadata(viewer int64, item, library string) (info ResumeI
 	if s == nil {
 		return info, 0, 0, false
 	}
-	record, err := readResumeRecord(s.scope(viewer, item).dir)
-	if err != nil || record.Library != library || record.Active == nil {
+	record, found, err := loadResumeRecord(s.scope(viewer, item).dir)
+	if err != nil || !found || record.Library != library || record.Active == nil {
 		return info, 0, 0, false
 	}
 	return record.Active.ResumeInfo, record.Active.Width, record.Active.Height, true
@@ -431,8 +446,8 @@ func (s *ResumeStore) Thumbnail(viewer int64, item, library, generation string) 
 	scope := s.scope(viewer, item)
 	scope.lock.Lock()
 	defer scope.lock.Unlock()
-	record, err := readResumeRecord(scope.dir)
-	if err != nil || record.Library != library || record.Active == nil || record.Active.Generation != generation || record.Active.ImageSize <= 0 {
+	record, found, err := loadResumeRecord(scope.dir)
+	if err != nil || !found || record.Library != library || record.Active == nil || record.Active.Generation != generation || record.Active.ImageSize <= 0 {
 		return nil, os.ErrNotExist
 	}
 	source, err := scope.open(record, generation)
@@ -460,11 +475,12 @@ func (s *ResumeStore) RecordLaunch(viewer int64, item, library string, now time.
 	scope := s.scope(viewer, item)
 	scope.lock.Lock()
 	defer scope.lock.Unlock()
-	record, err := readResumeRecord(scope.dir)
-	if errors.Is(err, os.ErrNotExist) {
-		record = resumeRecord{Item: item, Library: library}
-	} else if err != nil {
+	record, found, err := loadResumeRecord(scope.dir)
+	if err != nil {
 		return err
+	}
+	if !found {
+		record = resumeRecord{Item: item, Library: library}
 	}
 	if record.Library != library || record.LaunchedAt != nil && !now.After(*record.LaunchedAt) {
 		return nil
@@ -499,8 +515,8 @@ func (s *ResumeStore) Activity(ctx context.Context, viewer int64, pluginID strin
 		if !dir.IsDir() {
 			continue
 		}
-		record, err := readResumeRecord(filepath.Join(home, dir.Name()))
-		if err != nil {
+		record, found, err := loadResumeRecord(filepath.Join(home, dir.Name()))
+		if err != nil || !found {
 			continue
 		}
 		ref, err := core.ParseItemRef(record.Item)

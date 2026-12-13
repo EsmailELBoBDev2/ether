@@ -89,15 +89,11 @@ func (s *Service) Handler() http.Handler {
 		var q struct {
 			Settings
 			SharedDir *string `json:"sharedDir"` // absent: unchanged
+			SkipVault *bool   `json:"skipVault"` // absent: unchanged
 		}
 		e := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&q)
 		if e == nil {
-			if q.SharedDir != nil {
-				q.Settings.SharedDir = *q.SharedDir
-			} else if cur, ce := s.Settings(r.Context()); ce == nil {
-				q.Settings.SharedDir = cur.SharedDir
-			}
-			e = s.Configure(r.Context(), q.Settings)
+			e = s.configure(r.Context(), q.Settings, q.SharedDir, q.SkipVault)
 		}
 		reply(w, map[string]bool{"ok": e == nil}, e)
 	})

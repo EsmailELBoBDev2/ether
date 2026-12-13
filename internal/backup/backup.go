@@ -245,6 +245,12 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	var v Settings
 	var skip, skipVault int
 	e := s.db.QueryRowContext(ctx, `SELECT interval_hours,retain,last_run,shared_dir,skip_onair_media,skip_vault FROM backup_settings WHERE id=1`).Scan(&v.IntervalHours, &v.Retain, &v.LastRun, &v.SharedDir, &skip, &skipVault)
+	if errors.Is(e, sql.ErrNoRows) {
+		e = errMissingSettings
+	}
+	if s.clusterNode() == nil {
+		v.SharedDir = ""
+	}
 	v.SkipVault = skipVault != 0
 	v.SkipOnAirMedia = skip != 0
 	return v, e
@@ -256,25 +262,51 @@ func boolInt(v bool) int {
 	return 0
 }
 func (s *Service) Configure(ctx context.Context, v Settings) error {
+	return s.configure(ctx, v, &v.SharedDir, &v.SkipVault)
+}
+
+func (s *Service) configure(ctx context.Context, v Settings, sharedDir *string, skipVault *bool) error {
 	if v.IntervalHours < 0 || v.IntervalHours > 8760 || v.Retain < 1 || v.Retain > 365 {
 		return errors.New("intervalHours must be 0..8760 and retain 1..365")
 	}
-	v.SharedDir = strings.TrimSpace(v.SharedDir)
-	if v.SharedDir != "" && (!filepath.IsAbs(v.SharedDir) || len(v.SharedDir) > 4096) {
-		return errors.New("sharedDir must be an absolute path")
+	if sharedDir != nil {
+		dir := strings.TrimSpace(*sharedDir)
+		if dir != "" {
+			if !filepath.IsAbs(dir) || len(dir) > 4096 {
+				return errors.New("sharedDir must be an absolute path")
+			}
+			if s.clusterNode() == nil {
+				return errors.New("a shared backup directory applies only to clustered servers")
+			}
+			dir = filepath.Clean(dir)
+		}
+		sharedDir = &dir
+	} else if s.clusterNode() == nil {
+		// A restored cluster directory is inactive on a standalone server.
+		dir := ""
+		sharedDir = &dir
 	}
-	if v.SharedDir != "" && s.clusterNode() == nil {
-		return errors.New("a shared backup directory applies only to clustered servers")
+	var vaultSetting *int
+	if skipVault != nil {
+		skip := boolInt(*skipVault)
+		vaultSetting = &skip
 	}
-	if v.SharedDir != "" {
-		v.SharedDir = filepath.Clean(v.SharedDir)
+	res, err := s.db.ExecContext(ctx, `UPDATE backup_settings SET interval_hours=?,retain=?,shared_dir=COALESCE(?,shared_dir),skip_onair_media=?,skip_vault=COALESCE(?,skip_vault) WHERE id=1`,
+		v.IntervalHours, v.Retain, sharedDir, boolInt(v.SkipOnAirMedia), vaultSetting)
+	return checkSettingsUpdate(res, err)
+}
+
+var errMissingSettings = errors.New("backup settings are missing")
+
+func checkSettingsUpdate(res sql.Result, err error) error {
+	if err != nil {
+		return err
 	}
-	skip := 0
-	if v.SkipOnAirMedia {
-		skip = 1
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return errMissingSettings
 	}
-	_, e := s.db.ExecContext(ctx, `UPDATE backup_settings SET interval_hours=?,retain=?,shared_dir=?,skip_onair_media=?,skip_vault=? WHERE id=1`, v.IntervalHours, v.Retain, v.SharedDir, skip, boolInt(v.SkipVault))
-	return e
+	return err
 }
 
 // List is this node's own bundles (its data directory's backups).
@@ -409,17 +441,24 @@ func (s *Service) Create(ctx context.Context) (Snapshot, error) {
 func (s *Service) createDetailed(ctx context.Context, withMedia bool) (Snapshot, string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	settings, se := s.Settings(ctx)
+	settings, err := s.Settings(ctx)
+	if err != nil {
+		return Snapshot{}, "", false, err
+	}
+	return s.createDetailedLocked(ctx, withMedia, settings)
+}
+
+func (s *Service) createDetailedLocked(ctx context.Context, withMedia bool, settings Settings) (Snapshot, string, bool, error) {
 	dir, shared := s.dir, false
 	node := s.clusterNode()
-	if node != nil && se == nil && settings.SharedDir != "" {
+	if node != nil && settings.SharedDir != "" {
 		dir, shared = settings.SharedDir, true
 	}
 	encrypted := false
 	if _, keyErr := os.Stat(filepath.Join(filepath.Dir(s.configPath), config.CredentialKeyFile)); keyErr == nil {
 		encrypted = true
 	}
-	snap, err := s.createLocked(ctx, withMedia, settings, se, dir, shared, node)
+	snap, err := s.createLocked(ctx, withMedia, settings, dir, shared, node)
 	dest := dir
 	if err == nil && snap.Name != "" {
 		dest = filepath.Join(dir, snap.Name)
@@ -427,7 +466,7 @@ func (s *Service) createDetailed(ctx context.Context, withMedia bool) (Snapshot,
 	return snap, dest, encrypted, err
 }
 
-func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Settings, se error, dir string, shared bool, node *Node) (Snapshot, error) {
+func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Settings, dir string, shared bool, node *Node) (Snapshot, error) {
 	var out Snapshot
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return out, e
@@ -614,9 +653,9 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 		}
 		return out, e
 	}
-	retain := s.retain
-	if se == nil {
-		retain = settings.Retain
+	retain := settings.Retain
+	if retain < 1 {
+		retain = s.retain
 	}
 	snaps, e := listDir(dir)
 	if e != nil {
@@ -635,7 +674,8 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 			}
 		}
 	}
-	if _, e = s.db.ExecContext(ctx, `UPDATE backup_settings SET last_run=? WHERE id=1`, manifest.Created.Unix()); e != nil {
+	res, e := s.db.ExecContext(ctx, `UPDATE backup_settings SET last_run=? WHERE id=1`, manifest.Created.Unix())
+	if e = checkSettingsUpdate(res, e); e != nil {
 		return out, e
 	}
 	if node != nil {

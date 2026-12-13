@@ -49,12 +49,15 @@ func saveRecording(ctx context.Context, db execer, now time.Time, r *Recording) 
 		r.Created = now
 	}
 	r.Updated = now
+	if !r.Programme.Start.IsZero() {
+		r.MatchKey = EpisodeKey(r.Programme)
+	}
 	data, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
 	_, err = db.ExecContext(ctx, `INSERT INTO livetv_dvr_recordings(id,user_id,job_id,rule_id,match_key,path,status,size_bytes,duration_ms,protect,data,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-ON CONFLICT(id) DO UPDATE SET path=excluded.path,status=excluded.status,size_bytes=excluded.size_bytes,duration_ms=excluded.duration_ms,data=excluded.data,updated_ms=excluded.updated_ms`,
+ON CONFLICT(id) DO UPDATE SET match_key=excluded.match_key,path=excluded.path,status=excluded.status,size_bytes=excluded.size_bytes,duration_ms=excluded.duration_ms,data=excluded.data,updated_ms=excluded.updated_ms`,
 		r.ID, r.UserID, r.JobID, r.RuleID, r.MatchKey, r.Path, string(r.Status), r.SizeBytes, r.DurationMS, boolInt(r.Protect), string(data), r.Created.UnixMilli(), now.UnixMilli())
 	return err
 }
@@ -259,6 +262,15 @@ func (s *Store) ProtectRecording(ctx context.Context, id string, protect bool) (
 		return Recording{}, err
 	}
 	return s.Recording(ctx, id)
+}
+
+// HasProgrammeRecording checks successful copies of content identified by the guide.
+func (s *Store) HasProgrammeRecording(ctx context.Context, userID int64, p Programme) (bool, error) {
+	key := EpisodeKey(p)
+	if isAiringKey(key) {
+		return false, nil
+	}
+	return s.HasRecording(ctx, userID, key)
 }
 
 func (s *Store) HasRecording(ctx context.Context, userID int64, key string) (bool, error) {

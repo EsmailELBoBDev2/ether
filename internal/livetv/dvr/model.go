@@ -166,25 +166,26 @@ func utfStart(b byte) bool { return b&0xc0 != 0x80 }
 // Programme is the guide airing the DVR needs. The Live TV service fills
 // it from its guide.
 type Programme struct {
-	ID           string    `json:"id"`
-	ChannelID    string    `json:"channelId"`
-	ChannelName  string    `json:"channelName,omitempty"`
-	Start        time.Time `json:"start"`
-	End          time.Time `json:"end"`
-	Title        string    `json:"title"`
-	ShowTitle    string    `json:"showTitle,omitempty"`
-	EpisodeTitle string    `json:"episodeTitle,omitempty"`
-	Summary      string    `json:"summary,omitempty"`
-	GUID         string    `json:"guid,omitempty"`
-	ShowGUID     string    `json:"showGuid,omitempty"`
-	MediaType    string    `json:"mediaType,omitempty"`
-	Thumb        string    `json:"thumb,omitempty"`
-	Rating       string    `json:"rating,omitempty"`
-	Genres       []string  `json:"genres,omitempty"`
-	Season       int       `json:"season,omitempty"`
-	Episode      int       `json:"episode,omitempty"`
-	Premiere     bool      `json:"premiere,omitempty"`
-	ReleasedMS   int64     `json:"releasedMs,omitempty"`
+	ID               string    `json:"id"`
+	ChannelID        string    `json:"channelId"`
+	ChannelName      string    `json:"channelName,omitempty"`
+	Start            time.Time `json:"start"`
+	End              time.Time `json:"end"`
+	Title            string    `json:"title"`
+	ShowTitle        string    `json:"showTitle,omitempty"`
+	EpisodeTitle     string    `json:"episodeTitle,omitempty"`
+	Summary          string    `json:"summary,omitempty"`
+	GUID             string    `json:"guid,omitempty"`
+	ShowGUID         string    `json:"showGuid,omitempty"`
+	MediaType        string    `json:"mediaType,omitempty"`
+	Thumb            string    `json:"thumb,omitempty"`
+	Rating           string    `json:"rating,omitempty"`
+	Genres           []string  `json:"genres,omitempty"`
+	Season           int       `json:"season,omitempty"`
+	Episode          int       `json:"episode,omitempty"`
+	Premiere         bool      `json:"premiere,omitempty"`
+	ReleasedMS       int64     `json:"releasedMs,omitempty"`
+	ReleaseDateKnown bool      `json:"releaseDateKnown,omitempty"`
 }
 
 // Show is the series title an airing belongs to.
@@ -193,50 +194,6 @@ func (p Programme) Show() string {
 		return p.ShowTitle
 	}
 	return p.Title
-}
-
-// IsMovie reports whether the guide marks the airing as a film.
-func (p Programme) IsMovie() bool {
-	if p.MediaType == "movie" {
-		return true
-	}
-	if p.MediaType == "episode" || p.Episode > 0 {
-		return false
-	}
-	for _, g := range p.Genres {
-		g = strings.ToLower(g)
-		if g == "movie" || g == "movies" || g == "film" {
-			return true
-		}
-	}
-	return false
-}
-
-// Year is the release year, or 0.
-func (p Programme) Year() int {
-	if p.ReleasedMS <= 0 {
-		return 0
-	}
-	return time.UnixMilli(p.ReleasedMS).UTC().Year()
-}
-
-// EpisodeKey identifies the content of an airing, so a repeat of an episode
-// already recorded or scheduled is recognised. Airings the guide does not
-// describe well enough fall back to an airing key, which only dedupes the
-// same slot.
-func EpisodeKey(p Programme) string {
-	show := NormTitle(p.Show())
-	switch {
-	case p.GUID != "":
-		return "guid:" + p.GUID
-	case p.Episode > 0:
-		return "ep:" + show + ":" + strconv.Itoa(p.Season) + ":" + strconv.Itoa(p.Episode)
-	case p.EpisodeTitle != "" && NormTitle(p.EpisodeTitle) != show:
-		return "title:" + show + ":" + NormTitle(p.EpisodeTitle)
-	case p.IsMovie():
-		return "movie:" + show + ":" + strconv.Itoa(p.Year())
-	}
-	return AiringKey(p)
 }
 
 // AiringKey identifies one slot on one channel.

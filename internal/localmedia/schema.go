@@ -161,6 +161,11 @@ CREATE TABLE local_node_roots (
 	const bindingPending = `ALTER TABLE local_roots ADD COLUMN binding_pending INTEGER NOT NULL DEFAULT 0;`
 	store.Register("localmedia", 18, bindingPending)
 	store.RegisterDialect("localmedia", 18, store.Postgres, bindingPending)
+	const matchEvidenceSchema = `ALTER TABLE local_files ADD COLUMN match_evidence TEXT NOT NULL DEFAULT '';`
+	store.Register("localmedia", 19, matchEvidenceSchema)
+	store.RegisterDialect("localmedia", 19, store.Postgres, matchEvidenceSchema)
+	store.Register("localmedia", 20, catalogueWorkSchema)
+	store.RegisterDialect("localmedia", 20, store.Postgres, catalogueWorkSchema)
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

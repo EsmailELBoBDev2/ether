@@ -492,16 +492,17 @@ func (h *Handler) handleGetSection(w http.ResponseWriter, r *http.Request) {
 	}
 	var all map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &all)
-	out := map[string]any{"section": field, "value": json.RawMessage(all[field])}
+	out := configSectionDocument{Section: field, Value: all[field]}
 	scope := configValidationScope(cfg, []string{field})
 	if warnings := h.savedConfigWarnings(cfg, scope); len(warnings) > 0 {
-		out["warnings"] = warnings
+		out.Warnings = warnings
 	}
 	if field == "clientIdentity" {
-		out["defaultUserAgent"] = config.DefaultUserAgent()
+		out.DefaultUserAgent = config.DefaultUserAgent()
 	}
 	if field == "usenet" {
-		out["environment"] = h.releaseHealthEnvironment()
+		environment := h.releaseHealthEnvironment()
+		out.Environment = &environment
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -521,23 +522,10 @@ func (h *Handler) handlePutSection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_json", "could not read request body")
 		return
 	}
-	// Reject ambiguous envelope keys before decoding into a map.
-	if err := rejectDuplicateKeys(body, "value"); err != nil {
+	body, err = decodeConfigSection(field, body)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_json", err.Error())
 		return
-	}
-	// Accept {"value": {...}} envelope too.
-	var probe map[string]json.RawMessage
-	if json.Unmarshal(body, &probe) == nil {
-		if v, has := probe["value"]; has && len(probe) == 1 {
-			body = v
-		}
-	}
-	if field == "plex" {
-		if _, err := validatePlexClaimInput(body); err != nil {
-			writeError(w, http.StatusBadRequest, "bad_json", err.Error())
-			return
-		}
 	}
 	var identity map[string]json.RawMessage
 	if field == "plex" {
@@ -600,9 +588,6 @@ func mergeConfigSection(prev config.Config, field string, body []byte) (config.C
 	var all map[string]json.RawMessage
 	if err := json.Unmarshal(prevRaw, &all); err != nil {
 		return config.Config{}, nil, err
-	}
-	if bytes.Equal(bytes.TrimSpace(body), []byte("null")) && bytes.HasPrefix(all[field], []byte("{")) {
-		body = all[field]
 	}
 	merged, err := mergeSection(all[field], body)
 	if err != nil {
@@ -844,13 +829,13 @@ func reconcileLLMWrite(prev, next config.LLM, llmSectionWrite bool) config.LLM {
 	return next
 }
 
-func (h *Handler) releaseHealthEnvironment() map[string]any {
+func (h *Handler) releaseHealthEnvironment() configSectionEnvironment {
 	_, hub := config.EnvReleaseHealthHubURL()
-	return map[string]any{
-		"operatorReleaseBlocklistUrls":  config.OperatorReleaseBlocklistURLs(),
-		"releaseBlocklistUrls":          slices.Contains(h.deps.Config.LockedSettings(), "usenet.releaseHealth.blocklistUrls"),
-		"releaseHealthHubUrl":           hub,
-		"operatorReleaseHealthHubUrl":   config.ReleaseHealth{}.Effective().HubURL,
-		"operatorReleaseHealthDefaults": config.OperatorReleaseHealthDefaults(),
+	return configSectionEnvironment{
+		OperatorReleaseBlocklistURLs:  config.OperatorReleaseBlocklistURLs(),
+		ReleaseBlocklistURLs:          slices.Contains(h.deps.Config.LockedSettings(), "usenet.releaseHealth.blocklistUrls"),
+		ReleaseHealthHubURL:           hub,
+		OperatorReleaseHealthHubURL:   config.ReleaseHealth{}.Effective().HubURL,
+		OperatorReleaseHealthDefaults: config.OperatorReleaseHealthDefaults(),
 	}
 }

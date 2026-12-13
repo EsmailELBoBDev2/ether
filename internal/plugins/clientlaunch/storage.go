@@ -17,6 +17,12 @@ import (
 	"time"
 )
 
+const maxSlotRevisionBytes = 64 << 10
+
+// Older writers accepted compatibility values up to the HTTP header limit.
+// Allow for six bytes of JSON escaping per input byte, plus the other fields.
+const maxLegacySlotRevisionBytes = 8 << 20
+
 type revision struct {
 	Slot          int       `json:"slot,omitempty"`
 	ETag          string    `json:"etag"`
@@ -28,11 +34,21 @@ type revision struct {
 func readRevision(f *os.File) (revision, *bufio.Reader, error) {
 	var rev revision
 	reader := bufio.NewReader(f)
-	line, err := reader.ReadSlice('\n')
-	if err == nil {
-		err = json.Unmarshal(line, &rev)
+	var line []byte
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		if len(line)+len(chunk) > maxLegacySlotRevisionBytes {
+			return rev, reader, errors.New("save revision is too large")
+		}
+		if err == nil {
+			err = json.Unmarshal(append(line, chunk...), &rev)
+			return rev, reader, err
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return rev, reader, err
+		}
+		line = append(line, chunk...)
 	}
-	return rev, reader, err
 }
 
 func (s *Service) serveStorage(w http.ResponseWriter, r *http.Request, grant ticket, spec StorageSpec, resource string) {
@@ -151,6 +167,16 @@ func (s *Service) mutate(w http.ResponseWriter, r *http.Request, dir, filename s
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		rev = revision{slot, fmt.Sprintf("\"%x\"", randomBytes()), spec.Compatibility, s.now().UTC(), int64(len(body))}
+		header, err := json.Marshal(rev)
+		if err != nil {
+			w.WriteHeader(500)
+			return
+		}
+		if len(header)+1 > maxSlotRevisionBytes {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
 		if err = os.MkdirAll(dir, 0700); err != nil {
 			w.WriteHeader(500)
 			return
@@ -162,8 +188,7 @@ func (s *Service) mutate(w http.ResponseWriter, r *http.Request, dir, filename s
 		}
 		temp = f.Name()
 		defer os.Remove(temp)
-		rev = revision{slot, fmt.Sprintf("\"%x\"", randomBytes()), spec.Compatibility, s.now().UTC(), int64(len(body))}
-		if err = json.NewEncoder(f).Encode(rev); err == nil {
+		if _, err = f.Write(append(header, '\n')); err == nil {
 			_, err = f.Write(body)
 		}
 		if err == nil {

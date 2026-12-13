@@ -373,8 +373,12 @@ func hashFile(path string) (string, error) {
 		return "", e
 	}
 	defer f.Close()
+	return hashReader(f)
+}
+
+func hashReader(r io.Reader) (string, error) {
 	h := sha256.New()
-	if _, e = io.Copy(h, f); e != nil {
+	if _, e := io.Copy(h, r); e != nil {
 		return "", e
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
@@ -1152,7 +1156,8 @@ func FilesystemWarning(ctx context.Context, dataDir string) string {
 
 // ImportPending imports a restored logical dump (LogicalDumpFile in
 // dataDir) into db, which must be freshly migrated and empty, then renames
-// the dump so it is imported only once. It reports whether it imported.
+// the dump. If renaming fails after commit, retry only retires the dump.
+// It reports whether the dump was committed.
 func ImportPending(ctx context.Context, db *sql.DB, dataDir string) (bool, error) {
 	path := filepath.Join(dataDir, LogicalDumpFile)
 	f, e := os.Open(path)
@@ -1162,7 +1167,13 @@ func ImportPending(ctx context.Context, db *sql.DB, dataDir string) (bool, error
 	if e != nil {
 		return false, e
 	}
-	e = store.ImportLogical(store.WithBackupRestore(ctx), db, f)
+	digest, e := hashReader(f)
+	if e == nil {
+		_, e = f.Seek(0, io.SeekStart)
+	}
+	if e == nil {
+		e = store.ImportLogicalOnce(store.WithBackupRestore(ctx), db, f, digest)
+	}
 	f.Close()
 	if e != nil {
 		if errors.Is(e, store.ErrNotEmpty) {
@@ -1173,5 +1184,6 @@ func ImportPending(ctx context.Context, db *sql.DB, dataDir string) (bool, error
 	if e = os.Rename(path, path+".imported"); e != nil {
 		return true, e
 	}
+	syncDir(dataDir)
 	return true, nil
 }

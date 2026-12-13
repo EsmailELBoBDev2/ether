@@ -152,8 +152,11 @@ func present(cfg Settings, badges []Badge, catalogue *Badge) Presented {
 		}
 		out.Sources = append(out.Sources, PresentedSource{Source: desc.wire, Name: desc.name, Display: display, Score: score, Votes: badge.Votes})
 	}
-	if b, _ := ResolveSlot(cfg.Audience, cfg.Missing, badges, catalogue); b != nil {
-		value := b.PlexValue()
+	if b, reason := ResolveSlot(cfg.Audience, cfg.Missing, badges, catalogue); b != nil {
+		value := b.Value
+		if reason == SlotSelected {
+			value = b.PlexValue()
+		}
 		out.Community = &value
 	}
 	if b, _ := ResolveSlot(cfg.Critic, cfg.Missing, badges, catalogue); b != nil {

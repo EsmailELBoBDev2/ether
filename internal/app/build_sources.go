@@ -52,7 +52,11 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return fmt.Errorf("segment cache: %w", err)
 	}
-	a.closers = append(a.closers, func() { a.cache.Close() })
+	a.closers = append(a.closers, func() {
+		if err := a.cache.Close(); err != nil {
+			log.Warn("close segment cache", "err", err)
+		}
+	})
 	// Keep part of the cache's volume free whatever the budget says.
 	cacheDir := a.cache.Directory()
 	diskUsage := a.opts.diskUsage

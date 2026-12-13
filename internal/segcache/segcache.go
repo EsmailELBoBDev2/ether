@@ -108,7 +108,9 @@ type Cache struct {
 	policy             Policy
 	metrics            Metrics
 
-	saveMu sync.Mutex // serialises pins.json writes
+	saveMu     sync.Mutex // serialises pins.json writes
+	pinLogMu   sync.Mutex
+	lastPinLog time.Time
 
 	// pinNote asks the writer to publish the current pin set. The play path
 	// updates memory and returns; the file catches up, and Close publishes
@@ -117,6 +119,7 @@ type Cache struct {
 	pinStop chan struct{}
 	pinDone chan struct{}
 	pinOnce sync.Once
+	pinErr  error // final flush result, published by pinOnce
 
 	// Background eviction worker: signaled non-blockingly by Put when usage
 	// reaches the high watermark (or exceeds the hard cap / floor).
@@ -569,9 +572,10 @@ func (c *Cache) PutParts(releaseID string, segment int, head, data []byte) error
 	return nil
 }
 
-// Pin protects every segment of a release from eviction while it has at
-// least one pin reason. Pins are persisted to pins.json. If persisting fails
-// the pin still applies in memory and the error is returned.
+// Pin protects every segment of a release while at least one pin applies.
+// For a local cache, success means the pin is active in memory. The manifest
+// is saved asynchronously, and Close reports the result of the final save.
+// For a shared cache, success means the database committed the pin.
 func (c *Cache) Pin(releaseID string, reason string) error {
 	if c.passThrough {
 		return nil
@@ -793,9 +797,9 @@ func (c *Cache) SetBudget(budget int64) {
 }
 
 // Protect registers a callback returning release IDs that must not be
-// evicted right now. It is only called when an eviction is needed and its
-// result is cached for a few seconds. A nil fn clears it. fn must not call
-// Protect.
+// evicted right now. Background eviction caches its result for a few
+// seconds. Explicit clears refresh it. A nil fn clears it. fn must not
+// call Protect.
 func (c *Cache) Protect(fn func() map[string]bool) {
 	c.protMu.Lock()
 	c.protFn = fn
@@ -950,7 +954,7 @@ func (c *Cache) Releases() []ReleaseUsage {
 }
 
 // Close marks the cache closed, stops background workers and publishes the
-// in-memory pin set. It is idempotent.
+// local pin set. Repeated calls return the same final pin save result.
 func (c *Cache) Close() error {
 	c.mu.Lock()
 	c.closed = true
@@ -973,10 +977,10 @@ func (c *Cache) Close() error {
 	c.pinOnce.Do(func() {
 		close(c.pinStop)
 		<-c.pinDone
-		_ = c.writePinsFile()
+		c.pinErr = c.writePinsFile()
 	})
 	c.flushExperience()
-	return nil
+	return c.pinErr
 }
 
 // ---------------------------------------------------------------------------
@@ -1368,8 +1372,9 @@ func (c *Cache) dropOverHardBudget() {
 	target := c.budget
 	var evictedBytes int64
 	evictedEntries := 0
+	rank := c.policy.ranking(c.now())
 	for c.used > target {
-		e := c.victimLocked(prot)
+		e, _ := c.victimLocked(prot, rank)
 		if e == nil {
 			break
 		}
@@ -1501,8 +1506,9 @@ func (c *Cache) evictLocalTarget(watermarked bool, need int64, cutoff time.Time)
 	var victims []*entry
 	var evictedBytes int64
 	if trigger {
+		rank := c.policy.ranking(c.now())
 		for c.used > target && !(watermarked && limit >= 0 && c.used <= limit && c.segCount <= 1) {
-			e := c.victimLocked(prot)
+			e, score := c.victimLocked(prot, rank)
 			if e == nil {
 				break
 			}
@@ -1512,7 +1518,7 @@ func (c *Cache) evictLocalTarget(watermarked bool, need int64, cutoff time.Time)
 				c.parked.pushFront(e)
 				continue
 			}
-			if !cutoff.IsZero() && c.victimAgeLocked(e) > cutoff.UnixNano() {
+			if !cutoff.IsZero() && score > cutoff.UnixNano() {
 				break
 			}
 			c.metrics.EvictedBytes += e.size
@@ -1607,16 +1613,23 @@ func (c *Cache) deleteFiles(victims []*entry, fromPending bool) error {
 func (c *Cache) protected() (map[string]bool, bool) {
 	c.protMu.Lock()
 	defer c.protMu.Unlock()
-	return c.protectedLocked()
+	return c.protectedLocked(false)
 }
 
-func (c *Cache) protectedLocked() (map[string]bool, bool) {
+func (c *Cache) refreshProtection() map[string]bool {
+	c.protMu.Lock()
+	defer c.protMu.Unlock()
+	set, _ := c.protectedLocked(true)
+	return set
+}
+
+func (c *Cache) protectedLocked(refresh bool) (map[string]bool, bool) {
 	if c.protFn == nil {
 		return nil, false
 	}
 	gen := c.protGen.Load()
 	now := c.now()
-	if c.protValid && now.Sub(c.protAt) < c.protectTTL && !now.Before(c.protAt) {
+	if !refresh && c.protValid && now.Sub(c.protAt) < c.protectTTL && !now.Before(c.protAt) {
 		return c.protSet, false
 	}
 	raw := c.protFn()
@@ -1658,7 +1671,7 @@ func (c *Cache) tryProtected() (set map[string]bool, gen uint64, ok bool) {
 		return nil, 0, false
 	}
 	defer c.protMu.Unlock()
-	set, _ = c.protectedLocked()
+	set, _ = c.protectedLocked(false)
 	return set, c.protGen.Load(), true
 }
 
@@ -1686,7 +1699,7 @@ func (c *Cache) pinsSnapshotLocked() map[string][]string {
 
 func (c *Cache) notePins() {
 	if c.pinNote == nil {
-		_ = c.writePinsFile()
+		c.savePinsWithWarning()
 		return
 	}
 	select {
@@ -1702,8 +1715,25 @@ func (c *Cache) writePinsLoop() {
 		case <-c.pinStop:
 			return
 		case <-c.pinNote:
-			_ = c.writePinsFile()
+			c.savePinsWithWarning()
 		}
+	}
+}
+
+func (c *Cache) savePinsWithWarning() {
+	err := c.writePinsFile()
+	if err == nil {
+		return
+	}
+	now := c.now()
+	c.pinLogMu.Lock()
+	log := c.lastPinLog.IsZero() || now.Before(c.lastPinLog) || now.Sub(c.lastPinLog) >= time.Minute
+	if log {
+		c.lastPinLog = now
+	}
+	c.pinLogMu.Unlock()
+	if log {
+		c.logger.Warn("save segment cache pins", "err", err)
 	}
 }
 
@@ -2026,7 +2056,7 @@ func (c *Cache) clearUnpinned(id string, discard []string, blocked bool) error {
 	}
 	c.ownerMu.Lock()
 	defer c.ownerMu.Unlock()
-	if protected, _ := c.protected(); protected[id] {
+	if len(discard) > 0 && c.refreshProtection()[id] {
 		return errors.New("release still in use")
 	}
 	for _, reason := range discard {
@@ -2040,6 +2070,9 @@ func (c *Cache) clearUnpinned(id string, discard []string, blocked bool) error {
 	}
 	if pinned {
 		return errors.New("release still pinned")
+	}
+	if len(discard) == 0 && c.refreshProtection()[id] {
+		return errors.New("release still in use")
 	}
 	if c.shared != nil && blocked {
 		return c.shared.removeBlocked(id)

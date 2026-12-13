@@ -25,6 +25,12 @@ func (s *Service) withProviderCapacity(ctx context.Context, c Channel, src Strea
 		return err
 	}
 	account := providerSourceID(c, src)
+	if tx, _ := ctx.Value(deviceSwitchKey{}).(*deviceSwitch); tx != nil && account != "" && tx.dropPrevious(ctx, account) {
+		s.preemptIdleProvider(account, c.ID)
+		if err = admit(ctx); !errors.Is(err, ErrProviderBusy) {
+			return err
+		}
+	}
 	if s.recorder != nil && s.recorder.yieldSession(ctx, 0, map[string]bool{account: true}) {
 		s.preemptIdleProvider(account, c.ID)
 		if err = admit(ctx); !errors.Is(err, ErrProviderBusy) {

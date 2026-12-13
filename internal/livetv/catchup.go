@@ -169,6 +169,9 @@ func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpReq
 			return CatchUpInfo{}, err
 		}
 	}
+	attemptID := liveSessionID()
+	ctx, switchTx := s.beginDeviceSwitch(ctx, u.ID, caps, attemptID)
+	defer switchTx.abort()
 	ctx, policy, err := s.withPolicy(ctx, u)
 	if err != nil {
 		return CatchUpInfo{}, err
@@ -193,7 +196,7 @@ func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpReq
 		}
 	}
 	c.Transcode = c.Transcode || policy.Transcode
-	info.ID = liveSessionID()
+	info.ID = attemptID
 	view = core.PlaySession{
 		ID: info.ID, PlaybackGroup: info.ID, UserID: u.ID, Username: u.Username,
 		ClientID: caps.ClientID, Client: caps, TitleName: info.Title, StartedAt: now, Origin: "Catch-up", Archive: archiveIdentity(info),
@@ -208,20 +211,8 @@ func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpReq
 	if clientSessionID == "" {
 		clientSessionID = caps.ClientID
 	}
-	handover := core.LiveHandover(ctx)
-	previous := s.supersedeBeforeTune(u.ID, caps, info.ID, handover)
-	var playing []*core.PlaySession
-	if s.o.Playback != nil {
-		playing = s.o.Playback.Sessions()
-	}
-	s.mu.Lock()
-	limit := u.StreamLimit
-	if s.o.StreamLimit != nil {
-		limit = s.o.StreamLimit(u)
-	}
-	if limit > 0 && s.activeStreamCountLocked(u.ID, caps.MultiviewGroup, caps.ClientID, playing, previous) >= limit {
-		s.mu.Unlock()
-		return CatchUpInfo{}, core.ErrStreamLimit
+	if err := switchTx.lockAdmission(ctx, u); err != nil {
+		return CatchUpInfo{}, err
 	}
 	s.nextSubscription++
 	ss := &session{
@@ -263,7 +254,7 @@ func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpReq
 	}()
 	s.notifySessionsChanged()
 	if limiter, ok := s.o.Playback.(channelLimiter); ok {
-		if err := limiter.BeginChannel(u, caps, info.ID); err != nil {
+		if err := switchTx.reserve(ctx, func() error { return limiter.BeginChannel(u, caps, info.ID) }); err != nil {
 			return CatchUpInfo{}, err
 		}
 		ss.mu.Lock()
@@ -279,16 +270,9 @@ func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpReq
 	if err != nil {
 		return CatchUpInfo{}, err
 	}
-	ss.mu.Lock()
-	if ss.closed {
-		ss.mu.Unlock()
+	if err := switchTx.commit(ctx, ss, opened); err != nil {
 		opened.close(s)
-		return CatchUpInfo{}, core.ErrNotFound
-	}
-	ss.catchUp, ss.ready = opened, true
-	ss.mu.Unlock()
-	if !handover {
-		s.finishHandover(previous, info.ID)
+		return CatchUpInfo{}, err
 	}
 	started = true
 	return opened.info, nil

@@ -137,6 +137,7 @@ type Service struct {
 	lineupUnix            int64
 	onChange              func()
 	sessions              map[string]*session
+	deviceSwitches        map[string]*deviceSwitch
 	// watched is when each channel was last tuned or playing (guarded by
 	// mu). activeWatched tracks channels with an active viewer right now.
 	// viewerWatched tracks bounded per-viewer recent channel tunes for

@@ -551,6 +551,8 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 		}
 		u = confirmed
 	}
+	ctx, switchTx := s.beginDeviceSwitch(ctx, u.ID, caps, attemptID)
+	defer switchTx.abort()
 	if caps.Remote && s.o.RemoteUploadCap != nil {
 		if limit, fromBudget := s.o.RemoteUploadCap(ctx, attemptID, caps, true, caps.MaxBitrateKbps, 0); fromBudget && limit > 0 && (caps.MaxBitrateKbps == 0 || limit < caps.MaxBitrateKbps) {
 			caps.MaxBitrateKbps = limit
@@ -610,25 +612,8 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 		tunedCh = c
 		tunedProg = p
 	}
-	// A single client device watches one live channel at a time, except tiles
-	// belonging to the same multiview group. A non-group tune supersedes the
-	// entire group; re-tuning a tile is a handover that keeps the old tile
-	// running until the replacement is ready.
-	callerHandover := core.LiveHandover(ctx)
-	handoverIDs := s.supersedeBeforeTune(u.ID, caps, attemptID, callerHandover)
-	var playbackSessions []*core.PlaySession
-	if s.o.Playback != nil {
-		playbackSessions = s.o.Playback.Sessions()
-	}
-	s.mu.Lock()
-	count := s.activeStreamCountLocked(u.ID, caps.MultiviewGroup, caps.ClientID, playbackSessions, handoverIDs)
-	limit := u.StreamLimit
-	if s.o.StreamLimit != nil {
-		limit = s.o.StreamLimit(u)
-	}
-	if limit > 0 && count >= limit {
-		s.mu.Unlock()
-		return SessionInfo{}, core.ErrStreamLimit
+	if err := switchTx.lockAdmission(ctx, u); err != nil {
+		return SessionInfo{}, err
 	}
 	s.nextSubscription++
 	ss := &session{
@@ -685,7 +670,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 			if c.Personal != nil {
 				group += "-viewer-" + strconv.FormatInt(u.ID, 10)
 			}
-			err = joined.JoinChannel(u, caps, ss.info.ID, group)
+			err = switchTx.reserve(ctx, func() error { return joined.JoinChannel(u, caps, ss.info.ID, group) })
 			if errors.Is(err, core.ErrStreamLimit) && s.broadcasts.yieldIdle(nil) {
 				deadline := time.NewTimer(2 * time.Second)
 				tick := time.NewTicker(25 * time.Millisecond)
@@ -707,7 +692,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 				}
 			}
 		} else {
-			err = limiter.BeginChannel(u, caps, ss.info.ID)
+			err = switchTx.reserve(ctx, func() error { return limiter.BeginChannel(u, caps, ss.info.ID) })
 		}
 		if err != nil {
 			s.Stop(ctx, ss.info.ID, u)
@@ -758,7 +743,6 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 		ss.mu.Unlock()
 		return SessionInfo{}, err
 	}
-	ss.ready = true
 	if matched, ok := eventProgs[ss.inputSource.ID]; ok {
 		ss.info.Programme = &matched
 	}
@@ -772,8 +756,8 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 		info.MediaInfo = ss.relayInfo
 	}
 	ss.mu.Unlock()
-	if !callerHandover {
-		s.finishHandover(handoverIDs, attemptID)
+	if err := switchTx.commit(ctx, ss, nil); err != nil {
+		return SessionInfo{}, err
 	}
 	s.emitChannelTuned(info, tunedSrc, tunedUser, tunedCaps, mode)
 	info.Channel.StreamURL = ""
@@ -862,6 +846,8 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 			return SessionInfo{}, err
 		}
 	}
+	ctx, switchTx := s.beginDeviceSwitch(ctx, u.ID, caps, attemptID)
+	defer switchTx.abort()
 	if caps.Remote && s.o.RemoteUploadCap != nil {
 		if limit, fromBudget := s.o.RemoteUploadCap(ctx, attemptID, caps, true, caps.MaxBitrateKbps, 0); fromBudget && limit > 0 && (caps.MaxBitrateKbps == 0 || limit < caps.MaxBitrateKbps) {
 			caps.MaxBitrateKbps = limit
@@ -885,21 +871,8 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 	admitted = true
 	tunedCh = c
 
-	callerHandover := core.LiveHandover(ctx)
-	handoverIDs := s.supersedeBeforeTune(u.ID, caps, attemptID, callerHandover)
-	var playbackSessions []*core.PlaySession
-	if s.o.Playback != nil {
-		playbackSessions = s.o.Playback.Sessions()
-	}
-	s.mu.Lock()
-	count := s.activeStreamCountLocked(u.ID, caps.MultiviewGroup, caps.ClientID, playbackSessions, handoverIDs)
-	limit := u.StreamLimit
-	if s.o.StreamLimit != nil {
-		limit = s.o.StreamLimit(u)
-	}
-	if limit > 0 && count >= limit {
-		s.mu.Unlock()
-		return SessionInfo{}, core.ErrStreamLimit
+	if err := switchTx.lockAdmission(ctx, u); err != nil {
+		return SessionInfo{}, err
 	}
 	s.nextSubscription++
 	base := s.serviceContext()
@@ -943,7 +916,7 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 	s.notifySessionsChanged()
 
 	if limiter, ok := s.o.Playback.(channelLimiter); ok {
-		if err := limiter.BeginChannel(u, caps, ss.info.ID); err != nil {
+		if err := switchTx.reserve(ctx, func() error { return limiter.BeginChannel(u, caps, ss.info.ID) }); err != nil {
 			s.Stop(ctx, ss.info.ID, u)
 			return SessionInfo{}, err
 		}
@@ -971,7 +944,6 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 		ss.mu.Unlock()
 		return SessionInfo{}, err
 	}
-	ss.ready = true
 	info := ss.info
 	ss.servingProviderLocked().attachSession(&info, u.IsOwner, nil)
 	tunedSrc := ss.inputSource
@@ -982,8 +954,8 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 		info.MediaInfo = ss.relayInfo
 	}
 	ss.mu.Unlock()
-	if !callerHandover {
-		s.finishHandover(handoverIDs, attemptID)
+	if err := switchTx.commit(ctx, ss, nil); err != nil {
+		return SessionInfo{}, err
 	}
 	s.emitChannelTuned(info, tunedSrc, tunedUser, tunedCaps, mode)
 	info.Channel.StreamURL = ""
@@ -1730,24 +1702,6 @@ func (s *Service) ViewingSessions() []*core.PlaySession {
 	return out
 }
 
-func shouldSupersedeLiveSession(old *session, userID int64, caps core.ClientCaps) bool {
-	if old.info.UserID != userID || old.caps.ClientID != caps.ClientID {
-		return false
-	}
-	// A non-multiview tune on the same device supersedes every prior session on
-	// that device, including all tiles of an active multiview group.
-	if caps.MultiviewGroup == "" {
-		return true
-	}
-	// Sibling tiles in the same multiview group coexist; re-tuning the same
-	// tile replaces only that tile, and starting a different group replaces
-	// any prior sessions on the device.
-	if old.caps.MultiviewGroup != caps.MultiviewGroup {
-		return true
-	}
-	return old.caps.MultiviewTile == caps.MultiviewTile
-}
-
 func isHandoverLiveSession(old *session, userID int64, caps core.ClientCaps, callerHandover bool) bool {
 	if old.info.UserID != userID || caps.ClientID == "" || old.caps.ClientID != caps.ClientID {
 		return false
@@ -1756,60 +1710,6 @@ func isHandoverLiveSession(old *session, userID int64, caps core.ClientCaps, cal
 		return true
 	}
 	return callerHandover && caps.MultiviewGroup == "" && old.caps.MultiviewGroup == ""
-}
-
-func (s *Service) supersedeBeforeTune(userID int64, caps core.ClientCaps, attemptID string, callerHandover bool) map[string]bool {
-	if caps.ClientID == "" {
-		return nil
-	}
-	var superseded []*session
-	var handoverIDs map[string]bool
-	s.mu.Lock()
-	for id, old := range s.sessions {
-		if !shouldSupersedeLiveSession(old, userID, caps) {
-			continue
-		}
-		if isHandoverLiveSession(old, userID, caps, callerHandover) {
-			if handoverIDs == nil {
-				handoverIDs = map[string]bool{}
-			}
-			handoverIDs[id] = true
-			continue
-		}
-		delete(s.sessions, id)
-		superseded = append(superseded, old)
-	}
-	s.mu.Unlock()
-	for _, old := range superseded {
-		s.sessionLog(old).Info("live session superseded", "replacement_session", attemptID)
-		old.close(s)
-	}
-	if len(superseded) > 0 {
-		s.notifySessionsChanged()
-	}
-	return handoverIDs
-}
-
-func (s *Service) finishHandover(handoverIDs map[string]bool, attemptID string) {
-	if len(handoverIDs) == 0 {
-		return
-	}
-	var replaced []*session
-	s.mu.Lock()
-	for id := range handoverIDs {
-		if old, ok := s.sessions[id]; ok {
-			delete(s.sessions, id)
-			replaced = append(replaced, old)
-		}
-	}
-	s.mu.Unlock()
-	for _, old := range replaced {
-		s.sessionLog(old).Info("live session superseded", "replacement_session", attemptID)
-		old.close(s)
-	}
-	if len(replaced) > 0 {
-		s.notifySessionsChanged()
-	}
 }
 
 func (s *Service) activeStreamCountLocked(userID int64, incomingGroup, clientID string, playbackSessions []*core.PlaySession, handoverIDs map[string]bool) int {

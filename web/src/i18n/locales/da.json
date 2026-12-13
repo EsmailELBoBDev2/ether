@@ -3442,6 +3442,7 @@
   "m_08e6c67eda9148": "Codecs, som Plex-appen selv angiver, tilføjes stadig.",
   "m_08e6c886ef4092": "Animationsforvalg",
   "m_08e7323fa364a0": "Bland er slået til, så prioriteten betyder kun noget, hvis du skifter tilbage.",
+  "m_08e86496256df8": "Seerens forbindelse kunne ikke følge med (ca. {connection} Mbit/s til en strøm på {stream} Mbit/s), så Ether sænkede kvaliteten.",
   "m_08e8e12cce7034": "Udbyder gemt",
   "m_08e8eac19fceff": "{percent} fundet",
   "m_08e8f29e9628de": "Valuta for {name}",
@@ -4347,6 +4348,7 @@
   "m_0b41b4284dc188": "Test forbindelse",
   "m_0b445c67b71bf0": "Ugen den fjerde torsdag i november",
   "m_0b44ab1fb0aabc": "Hjemmevideoer",
+  "m_0b4573f427be79": "Ether sænkede kvaliteten, da seerens forbindelse ikke kunne følge med.",
   "m_0b46174a77ad78": {
     "one": "{count} ændring",
     "other": "{count} ændringer"
@@ -7757,6 +7759,7 @@
   "m_1438e945baf94e": "Valgt til den lokale hylde",
   "m_1439c81a7276c7": "Kopiér kommando",
   "m_143b6b6831a54a": "Tilføj mindst én indexer.",
+  "m_143cf9bd6bbc9c": "Kapitel",
   "m_143df1590001ae": "Søg i fastgørelser",
   "m_143e42d7030e08": {
     "one": "{count} konto sund",
@@ -12236,6 +12239,5 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} skabelon",
     "other": "{count} skabeloner"
-  },
-  "m_143cf9bd6bbc9c": "Kapitel"
+  }
 }

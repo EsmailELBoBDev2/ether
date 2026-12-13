@@ -42,6 +42,7 @@ export type Play = {
   id: string;
   releaseId?: string;
   releaseName?: string;
+  qualityFallback?: string;
   userId: number;
   ratingKey?: number;
   username: string;
@@ -169,7 +170,7 @@ export type ExperienceCause =
   | { kind: "none" }
   | { kind: "not_enough_data" }
   | { kind: "failed_starts"; reason: string; count: number }
-  | { kind: "away_bitrate"; remotePct: number; sourceKbps: number }
+  | { kind: "away_bitrate"; remotePct: number; sourceKbps: number; count?: number }
   | {
       kind: "transcode_device";
       device: string;

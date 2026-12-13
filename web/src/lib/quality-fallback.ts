@@ -1,7 +1,22 @@
-import { t, tn } from "../i18n";
+import { getLocale, t, tn } from "../i18n";
+
+export function viewerConnectionFallback(reason?: string): string {
+  const match =
+    /^The viewer's connection couldn't keep up \(about ([\d.]+) Mbps for a ([\d.]+) Mbps stream\), so Ether lowered the quality\.$/.exec(
+      reason ?? "",
+    );
+  if (!match) return "";
+  const number = new Intl.NumberFormat(getLocale(), { maximumFractionDigits: 1 });
+  return t(
+    "The viewer's connection couldn't keep up (about {connection} Mbps for a {stream} Mbps stream), so Ether lowered the quality.",
+    { connection: number.format(Number(match[1])), stream: number.format(Number(match[2])) },
+  );
+}
 
 export function qualityFallback(reason?: string): string {
   if (!reason) return "";
+  const connection = viewerConnectionFallback(reason);
+  if (connection) return connection;
   const match = /^Played in (.+): no acceptable (\d+p) or better release was found\.$/.exec(reason);
   return match
     ? t("Played in {quality}: no acceptable {minimum} or better release was found.", {

@@ -29,6 +29,9 @@ type MockPlay = ExperiencePlay & {
   hdr: boolean;
 };
 
+export const mockViewerConnectionFallback =
+  "The viewer's connection couldn't keep up (about 18.0 Mbps for a 80.0 Mbps stream), so Ether lowered the quality.";
+
 const DAY = 86_400;
 
 /** Small deterministic PRNG so screenshots and tests are stable. */
@@ -333,11 +336,13 @@ export function createExperienceMock(
   nowMs = Date.now(),
   sample?: { title: string; ratingKey: number; releaseId: string; releaseName: string },
   sourceCooldown = false,
+  viewerConnectionDemo = false,
 ) {
   const now = Math.floor(nowMs / 1000);
   const measuredSince = now - 9 * DAY - 3 * 3600;
   const plays = buildPlays(now, measuredSince);
   const samplePlay = plays.find((play) => !play.failed && play.bytes > 0);
+  if (viewerConnectionDemo && samplePlay) samplePlay.qualityFallback = mockViewerConnectionFallback;
   const window = (days: number) => plays.filter((p) => p.started >= now - days * DAY);
   const windowDays = (q: URLSearchParams) => (q.get("days") === "30" ? 30 : 7);
 

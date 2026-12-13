@@ -153,7 +153,8 @@ function formatTimelineCopy(
   lines.push("");
   for (const e of timeline.entries) {
     const kind = e.type === "log" ? " (log)" : "";
-    const detail = e.detail && e.kind !== "audio_language_fallback" ? ` — ${e.detail}` : "";
+    const detail =
+      e.detail && e.kind !== "audio_language_fallback" ? ` — ${qualityFallback(e.detail)}` : "";
     lines.push(
       `${formatTimelineOffset(e.offsetMs)} [${levelTag(e.level)}]${kind} ${timelineMessage(e)}${detail}`,
     );
@@ -356,7 +357,7 @@ function TimelinePanel({
                           </div>
                           {entry.detail && entry.kind !== "audio_language_fallback" ? (
                             <p className="break-words font-mono text-xs text-fg-muted">
-                              {entry.detail}
+                              {qualityFallback(entry.detail)}
                             </p>
                           ) : null}
                         </div>

@@ -3525,6 +3525,7 @@
   "m_08e6c67eda9148": "Les codecs déclarés par l’application Plex sont toujours ajoutés.",
   "m_08e6c886ef4092": "Animations prédéfinies",
   "m_08e7323fa364a0": "Le mode aléatoire est activé : la priorité ne compte que si vous revenez au mode par priorité.",
+  "m_08e86496256df8": "La connexion du spectateur ne suivait pas (environ {connection} Mbit/s pour un flux à {stream} Mbit/s). Ether a donc réduit la qualité.",
   "m_08e8e12cce7034": "Fournisseur enregistré",
   "m_08e8eac19fceff": "{percent} trouvé",
   "m_08e8f29e9628de": "Devise pour {name}",
@@ -4454,6 +4455,7 @@
   "m_0b41b4284dc188": "Tester la connexion",
   "m_0b445c67b71bf0": "La semaine du quatrième jeudi de novembre",
   "m_0b44ab1fb0aabc": "Vidéos personnelles",
+  "m_0b4573f427be79": "Ether a réduit la qualité lorsque la connexion du spectateur ne suivait pas.",
   "m_0b46174a77ad78": {
     "many": "{count} modifications",
     "one": "{count} modification",
@@ -7949,6 +7951,7 @@
   "m_1438e945baf94e": "Sélectionné pour l’étagère locale",
   "m_1439c81a7276c7": "Copier la commande",
   "m_143b6b6831a54a": "Ajoutez au moins un indexeur.",
+  "m_143cf9bd6bbc9c": "Chapitre",
   "m_143df1590001ae": "Rechercher dans les épingles",
   "m_143e42d7030e08": {
     "many": "{count} de comptes en bonne santé",
@@ -12529,6 +12532,5 @@
     "many": "{count} modèles",
     "one": "{count} modèle",
     "other": "{count} modèles"
-  },
-  "m_143cf9bd6bbc9c": "Chapitre"
+  }
 }

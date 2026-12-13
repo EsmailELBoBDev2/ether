@@ -3608,6 +3608,7 @@
   "m_08e6c67eda9148": "Kodeky, které aplikace Plex sama hlásí, se nadále přidávají.",
   "m_08e6c886ef4092": "Předvolby animace",
   "m_08e7323fa364a0": "Je zapnutý náhodný výběr, takže priorita začne platit, až ho vypnete.",
+  "m_08e86496256df8": "Připojení diváka nestačilo (asi {connection} Mb/s pro video s tokem {stream} Mb/s), proto Ether snížil kvalitu.",
   "m_08e8e12cce7034": "Poskytovatel uložen",
   "m_08e8eac19fceff": "nalezeno {percent}",
   "m_08e8f29e9628de": "Měna pro {name}",
@@ -4563,6 +4564,7 @@
   "m_0b41b4284dc188": "Otestovat připojení",
   "m_0b445c67b71bf0": "Týden čtvrtý čtvrtek v listopadu",
   "m_0b44ab1fb0aabc": "Domácí videa",
+  "m_0b4573f427be79": "Ether snížil kvalitu, když připojení diváka nestačilo.",
   "m_0b46174a77ad78": {
     "few": "{count} změny",
     "many": "{count} změny",
@@ -8143,6 +8145,7 @@
   "m_1438e945baf94e": "Vybráno pro místní polici",
   "m_1439c81a7276c7": "Kopírovat příkaz",
   "m_143b6b6831a54a": "Přidejte alespoň jeden indexer.",
+  "m_143cf9bd6bbc9c": "Kapitola",
   "m_143df1590001ae": "Hledat připnutí",
   "m_143e42d7030e08": {
     "few": "{count} účty v pořádku",
@@ -12836,6 +12839,5 @@
     "many": "{count} šablony",
     "one": "{count} šablona",
     "other": "{count} šablon"
-  },
-  "m_143cf9bd6bbc9c": "Kapitola"
+  }
 }

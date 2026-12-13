@@ -3442,6 +3442,7 @@
   "m_08e6c67eda9148": "Codecs, die die Plex-App selbst meldet, werden weiterhin hinzugefügt.",
   "m_08e6c886ef4092": "Animationsvorlagen",
   "m_08e7323fa364a0": "Die Zufallsauswahl ist aktiv, die Priorität zählt also erst, wenn du zurückwechselst.",
+  "m_08e86496256df8": "Die Verbindung des Zuschauers war zu langsam (etwa {connection} Mbit/s für einen Stream mit {stream} Mbit/s). Ether hat deshalb die Qualität gesenkt.",
   "m_08e8e12cce7034": "Anbieter gespeichert",
   "m_08e8eac19fceff": "{percent} gefunden",
   "m_08e8f29e9628de": "Währung für {name}",
@@ -4347,6 +4348,7 @@
   "m_0b41b4284dc188": "Verbindung testen",
   "m_0b445c67b71bf0": "Die Woche vom vierten Donnerstag im November",
   "m_0b44ab1fb0aabc": "Heimvideos",
+  "m_0b4573f427be79": "Ether hat die Qualität gesenkt, weil die Verbindung des Zuschauers zu langsam war.",
   "m_0b46174a77ad78": {
     "one": "{count} Änderung",
     "other": "{count} Änderungen"
@@ -7757,6 +7759,7 @@
   "m_1438e945baf94e": "Für das lokale Regal ausgewählt",
   "m_1439c81a7276c7": "Befehl kopieren",
   "m_143b6b6831a54a": "Füge mindestens einen Indexer hinzu.",
+  "m_143cf9bd6bbc9c": "Kapitel",
   "m_143df1590001ae": "Anheftungen durchsuchen",
   "m_143e42d7030e08": {
     "one": "{count} Konto gesund",
@@ -12236,6 +12239,5 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} Vorlage",
     "other": "{count} Vorlagen"
-  },
-  "m_143cf9bd6bbc9c": "Kapitel"
+  }
 }

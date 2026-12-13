@@ -578,6 +578,22 @@ func cause(m ExperienceMetrics, plays []ExperiencePlay) ExperienceCause {
 	if m.Plays == 0 {
 		return ExperienceCause{Kind: "not_enough_data"}
 	}
+	var linkPlays int
+	for _, p := range plays {
+		if strings.HasPrefix(p.QualityFallback, core.ClientLinkQualityPrefix) {
+			linkPlays++
+		}
+	}
+	if linkPlays > 0 {
+		c := ExperienceCause{Kind: "away_bitrate", Count: linkPlays}
+		if m.RemotePct != nil {
+			c.RemotePct = *m.RemotePct
+		}
+		if m.SourceKbps != nil {
+			c.SourceKbps = *m.SourceKbps
+		}
+		return c
+	}
 	slow := m.StartMedianMS != nil && *m.StartMedianMS > goodStartMS
 	buffering := m.BufferEventsPerHour != nil && *m.BufferEventsPerHour >= goodBufferPerHour
 	if (slow || buffering || m.DownSwitches > 0) && m.RemotePct != nil && *m.RemotePct >= 50 && m.SourceKbps != nil && *m.SourceKbps >= highAwayKbps {

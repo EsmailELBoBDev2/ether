@@ -3608,6 +3608,7 @@
   "m_08e6c67eda9148": "Kodeki zgłaszane przez samą aplikację Plex są nadal dodawane.",
   "m_08e6c886ef4092": "Gotowe animacje",
   "m_08e7323fa364a0": "Włączone jest losowanie, więc priorytet zacznie się liczyć dopiero, gdy je wyłączysz.",
+  "m_08e86496256df8": "Połączenie widza było za wolne (około {connection} Mb/s przy filmie o szybkości {stream} Mb/s), więc Ether obniżył jakość.",
   "m_08e8e12cce7034": "Dostawca zapisany",
   "m_08e8eac19fceff": "Znaleziono: {percent}",
   "m_08e8f29e9628de": "Waluta: {name}",
@@ -4563,6 +4564,7 @@
   "m_0b41b4284dc188": "Testuj połączenie",
   "m_0b445c67b71bf0": "Tydzień, w którym wypada czwarty czwartek listopada",
   "m_0b44ab1fb0aabc": "Nagrania domowe",
+  "m_0b4573f427be79": "Ether obniżył jakość, gdy połączenie widza było za wolne.",
   "m_0b46174a77ad78": {
     "few": "{count} zmiany",
     "many": "{count} zmian",
@@ -8143,6 +8145,7 @@
   "m_1438e945baf94e": "Wybrano do lokalnej półki",
   "m_1439c81a7276c7": "Kopiuj polecenie",
   "m_143b6b6831a54a": "Dodaj co najmniej jeden indeksator.",
+  "m_143cf9bd6bbc9c": "Rozdział",
   "m_143df1590001ae": "Szukaj przypięć",
   "m_143e42d7030e08": {
     "few": "{count} konta sprawne",
@@ -12836,6 +12839,5 @@
     "many": "{count} szablonów",
     "one": "{count} szablon",
     "other": "{count} szablonów"
-  },
-  "m_143cf9bd6bbc9c": "Rozdział"
+  }
 }

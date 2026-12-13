@@ -3442,6 +3442,7 @@
   "m_08e6c67eda9148": "Codecs die de Plex-app zelf opgeeft, worden nog steeds toegevoegd.",
   "m_08e6c886ef4092": "Animatiepresets",
   "m_08e7323fa364a0": "Willekeurig staat aan, dus prioriteit telt pas als je dat weer uitzet.",
+  "m_08e86496256df8": "De verbinding van de kijker was te traag (ongeveer {connection} Mbps voor een stream van {stream} Mbps), dus Ether heeft de kwaliteit verlaagd.",
   "m_08e8e12cce7034": "Provider opgeslagen",
   "m_08e8eac19fceff": "{percent} gevonden",
   "m_08e8f29e9628de": "Valuta voor {name}",
@@ -4347,6 +4348,7 @@
   "m_0b41b4284dc188": "Verbinding testen",
   "m_0b445c67b71bf0": "De week van de vierde donderdag van november",
   "m_0b44ab1fb0aabc": "Homevideo’s",
+  "m_0b4573f427be79": "Ether heeft de kwaliteit verlaagd toen de verbinding van de kijker te traag was.",
   "m_0b46174a77ad78": {
     "one": "{count} wijziging",
     "other": "{count} wijzigingen"
@@ -7757,6 +7759,7 @@
   "m_1438e945baf94e": "Geselecteerd voor de lokale plank",
   "m_1439c81a7276c7": "Opdracht kopiëren",
   "m_143b6b6831a54a": "Voeg minstens één indexer toe.",
+  "m_143cf9bd6bbc9c": "Hoofdstuk",
   "m_143df1590001ae": "Pins doorzoeken",
   "m_143e42d7030e08": {
     "one": "{count} account in orde",
@@ -12236,6 +12239,5 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} sjabloon",
     "other": "{count} sjablonen"
-  },
-  "m_143cf9bd6bbc9c": "Hoofdstuk"
+  }
 }

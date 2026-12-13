@@ -88,7 +88,7 @@ import {
   type FakeTitle,
 } from "./data";
 import { createMetadataMock } from "./metadata";
-import { createExperienceMock } from "./experience";
+import { createExperienceMock, mockViewerConnectionFallback } from "./experience";
 import { createMaintenance } from "./maintenance";
 import { createProblemsMock } from "./problems";
 import { createOpsMock, UNREACHABLE } from "./ops";
@@ -165,6 +165,7 @@ export interface FakeOptions {
   /** Include a remote stream capped by the shared upload budget (browser mock preview). */
   remoteBudgetDemo?: boolean;
   pausedSessionDemo?: boolean;
+  viewerConnectionDemo?: boolean;
   liveProviderDemo?: boolean;
   /** Seed pre-rolls, their recent plays and a video still converting. */
   prerolls?: boolean;
@@ -1144,6 +1145,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     undefined,
     releaseConsole.samplePlay(),
     opts.sourceCooldown,
+    opts.viewerConnectionDemo,
   );
   const sites = createSitesMock();
   const cacheMock = createCacheMock(opts.cacheRestart, (key) => byKey.get(String(key))?.title);
@@ -2534,8 +2536,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
                   remote: false,
                 },
                 ip: "192.168.1.42",
-                Decision: opts.pausedSessionDemo ? "transcode" : "directplay",
-                decisionVideoCopy: !opts.pausedSessionDemo,
+                Decision:
+                  opts.pausedSessionDemo || opts.viewerConnectionDemo ? "transcode" : "directplay",
+                decisionVideoCopy: !opts.pausedSessionDemo && !opts.viewerConnectionDemo,
+                ...(opts.viewerConnectionDemo
+                  ? { qualityFallback: mockViewerConnectionFallback }
+                  : {}),
                 ...(opts.pausedSessionDemo
                   ? { liveness: "paused", encoder: { phase: "released" } }
                   : {}),

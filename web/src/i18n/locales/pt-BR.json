@@ -3525,6 +3525,7 @@
   "m_08e6c67eda9148": "Os codecs declarados pelo próprio app Plex continuam sendo adicionados.",
   "m_08e6c886ef4092": "Animações predefinidas",
   "m_08e7323fa364a0": "O modo aleatório está ativado, então a prioridade só vale se você desativá-lo.",
+  "m_08e86496256df8": "A conexão do espectador não dava conta (cerca de {connection} Mbps para um vídeo de {stream} Mbps), então o Ether reduziu a qualidade.",
   "m_08e8e12cce7034": "Provedor salvo",
   "m_08e8eac19fceff": "{percent} encontrados",
   "m_08e8f29e9628de": "Moeda de {name}",
@@ -4454,6 +4455,7 @@
   "m_0b41b4284dc188": "Testar conexão",
   "m_0b445c67b71bf0": "Semana da quarta quinta-feira de novembro",
   "m_0b44ab1fb0aabc": "Vídeos caseiros",
+  "m_0b4573f427be79": "O Ether reduziu a qualidade quando a conexão do espectador não dava conta.",
   "m_0b46174a77ad78": {
     "many": "{count} alterações",
     "one": "{count} alteração",
@@ -7949,6 +7951,7 @@
   "m_1438e945baf94e": "Selecionado para a estante local",
   "m_1439c81a7276c7": "Copiar comando",
   "m_143b6b6831a54a": "Adicione pelo menos um indexador.",
+  "m_143cf9bd6bbc9c": "Capítulo",
   "m_143df1590001ae": "Pesquisar fixações",
   "m_143e42d7030e08": {
     "many": "{count} de contas saudáveis",
@@ -12533,6 +12536,5 @@
     "many": "{count} modelos",
     "one": "{count} modelo",
     "other": "{count} modelos"
-  },
-  "m_143cf9bd6bbc9c": "Capítulo"
+  }
 }

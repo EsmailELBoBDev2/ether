@@ -3442,6 +3442,7 @@
   "m_08e6c67eda9148": "Plex-sovelluksen itse ilmoittamat koodekit lisätään edelleen.",
   "m_08e6c886ef4092": "Animaation esiasetukset",
   "m_08e7323fa364a0": "Sekoitus on käytössä, joten prioriteetilla on merkitystä vain, jos vaihdat takaisin.",
+  "m_08e86496256df8": "Katsojan yhteys ei pysynyt mukana (noin {connection} Mbit/s, kun video vaati {stream} Mbit/s), joten Ether heikensi kuvanlaatua.",
   "m_08e8e12cce7034": "Palveluntarjoaja tallennettu",
   "m_08e8eac19fceff": "{percent} löytyi",
   "m_08e8f29e9628de": "Valuutta: {name}",
@@ -4347,6 +4348,7 @@
   "m_0b41b4284dc188": "Testaa yhteys",
   "m_0b445c67b71bf0": "Viikko marraskuun neljäntenä torstaina",
   "m_0b44ab1fb0aabc": "Kotivideot",
+  "m_0b4573f427be79": "Ether heikensi kuvanlaatua, kun katsojan yhteys ei pysynyt mukana.",
   "m_0b46174a77ad78": {
     "one": "{count} muutos",
     "other": "{count} muutosta"
@@ -7757,6 +7759,7 @@
   "m_1438e945baf94e": "Valittu paikalliselle hyllylle",
   "m_1439c81a7276c7": "Kopioi komento",
   "m_143b6b6831a54a": "Lisää vähintään yksi indeksoija.",
+  "m_143cf9bd6bbc9c": "Luku",
   "m_143df1590001ae": "Hae kiinnityksiä",
   "m_143e42d7030e08": {
     "one": "{count} tili kunnossa",
@@ -12236,6 +12239,5 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} malli",
     "other": "{count} mallia"
-  },
-  "m_143cf9bd6bbc9c": "Luku"
+  }
 }

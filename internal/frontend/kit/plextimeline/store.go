@@ -53,7 +53,7 @@ type playID struct {
 type timelinePlay struct {
 	key                          frontend.RatingKey
 	queue                        string
-	position                     time.Duration
+	crossingPosition             time.Duration
 	duration                     time.Duration
 	progressed, complete, closed bool
 	at                           time.Time
@@ -140,7 +140,7 @@ func (s Writer) StoreTimeline(ctx context.Context, user int64, key frontend.Rati
 		mode := "offline-clear"
 		out.PlaybackState = "complete"
 		if *offline > 0 {
-			mode = "complete"
+			mode = "offline-complete"
 			out.PlaybackState = "complete"
 			out.Completed = true
 			out.ViewCount++
@@ -164,7 +164,7 @@ func (s Writer) StoreTimeline(ctx context.Context, user int64, key frontend.Rati
 	if play.key != key || play.queue != queue {
 		play = timelinePlay{key: key, queue: queue}
 	}
-	previous := play.position
+	previous := play.crossingPosition
 	now := s.Now()
 	play.at = now
 	if duration > 0 {
@@ -206,8 +206,8 @@ func (s Writer) StoreTimeline(ctx context.Context, user int64, key frontend.Rati
 			mode = "clear"
 			out.ViewOffset = 0
 		}
+		play.crossingPosition = offset
 	}
-	play.position = offset
 	if status == "stopped" {
 		if play.complete {
 			play.closed = true

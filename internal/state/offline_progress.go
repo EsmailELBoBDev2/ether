@@ -69,18 +69,23 @@ func (s *State) PatchItemPlayback(ctx context.Context, user int64, key core.Rati
 		if count != nil {
 			cur.ws.ViewCount = *count
 		}
-		if watched {
-			cur.ws.ViewCount = max(1, cur.ws.ViewCount)
+		switch {
+		case watched:
+			applyWatchTransition(cur, completeWatch, 0, max(1, cur.ws.ViewCount))
+		case position != nil:
+			applyWatchTransition(cur, beginWatch, *position, 0)
+		case count != nil && *count == 0:
+			resume := cur.ws.ViewOffset
+			applyWatchTransition(cur, unwatch, 0, 0)
+			cur.ws.ViewOffset = resume // A count-only patch leaves the position alone.
+		case count != nil:
+			cur.counted = cur.ws.ViewCount > 0
 		}
 		if position != nil {
-			cur.ws.ViewOffset = *position
 			cur.ws.Duration = dur
 		}
 		if patch.LastPlayedAt != nil || patch.Position != nil || watched {
 			cur.ws.LastViewedAt = now
-		}
-		if position != nil || count != nil {
-			cur.counted = watched || (position == nil && cur.ws.ViewCount > 0)
 		}
 		cur.watchAt = now
 		if now.After(cur.ws.UpdatedAt) {

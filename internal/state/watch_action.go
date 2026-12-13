@@ -43,7 +43,7 @@ func (w progressWrite) explicit() bool {
 
 func (w progressWrite) completes() bool {
 	if w.explicit() {
-		return w.state == "explicit-complete"
+		return w.state == "explicit-complete" || w.state == "explicit-offline-complete"
 	}
 	return w.state != "progress" && ReachedWatchedThreshold(w.offset, w.duration)
 }
@@ -126,20 +126,43 @@ type watchEffect struct {
 	fraction  float64
 }
 
+type watchTransition uint8
+
+const (
+	beginWatch watchTransition = iota
+	completeWatch
+	unwatch
+)
+
+// applyWatchTransition keeps the saved position, count and completion latch
+// together. Callers choose the transition, count and history policy.
+func applyWatchTransition(cur *row, transition watchTransition, offset time.Duration, count int) {
+	switch transition {
+	case beginWatch:
+		cur.counted = false
+		cur.ws.ViewOffset = offset
+	case completeWatch:
+		cur.counted = true
+		cur.ws.ViewOffset = 0
+		cur.ws.ViewCount = count
+	case unwatch:
+		cur.counted = false
+		cur.ws.ViewOffset = 0
+		cur.ws.ViewCount = 0
+	}
+}
+
 // reduceWatchAction changes the watch row only. Persistence owns history,
 // receipts, and events.
 func reduceWatchAction(cur *row, w progressWrite, now time.Time, resumeAfter time.Duration) watchEffect {
+	completed := false
 	switch w.kind {
 	case watchScrobble:
-		cur.ws.ViewCount++
-		cur.ws.ViewOffset = 0
-		cur.counted = true
+		applyWatchTransition(cur, completeWatch, 0, cur.ws.ViewCount+1)
 		cur.ws.LastViewedAt = now
 	case watchUnscrobble:
-		cur.ws.ViewCount = 0
-		cur.ws.ViewOffset = 0
+		applyWatchTransition(cur, unwatch, 0, 0)
 		cur.ws.Reading = nil
-		cur.counted = false
 	default:
 		if !w.explicit() && w.state != "progress" {
 			return reduceTimelineAction(cur, w, now, resumeAfter)
@@ -156,23 +179,26 @@ func reduceWatchAction(cur *row, w progressWrite, now time.Time, resumeAfter tim
 			}
 			switch w.state {
 			case "explicit-resume":
-				cur.ws.ViewOffset = resumeOffset(w)
+				applyWatchTransition(cur, beginWatch, resumeOffset(w), 0)
 				cur.ws.LastViewedAt = now
-			case "explicit-complete":
-				cur.ws.ViewOffset = 0
-				cur.ws.ViewCount++
+			case "explicit-complete", "explicit-offline-complete":
+				completed = !cur.counted || w.state == "explicit-offline-complete"
+				count := cur.ws.ViewCount
+				if completed {
+					count++
+				}
+				applyWatchTransition(cur, completeWatch, 0, count)
 				cur.ws.LastViewedAt = now
 			case "explicit-clear":
 				cur.ws.ViewOffset = 0
 			case "explicit-offline-clear":
-				cur.ws.ViewOffset = 0
-				cur.ws.ViewCount = 0
+				applyWatchTransition(cur, unwatch, 0, 0)
 			}
 		}
 	}
 	cur.ws.UpdatedAt = now
 	cur.watchAt = now
-	return watchEffect{applied: true, completed: w.state == "explicit-complete", offset: w.offset}
+	return watchEffect{applied: true, completed: completed, offset: w.offset}
 }
 
 func resumeOffset(w progressWrite) time.Duration {
@@ -197,12 +223,12 @@ func reduceTimelineAction(cur *row, w progressWrite, now time.Time, resumeAfter 
 	completed, started := false, false
 	switch {
 	case (w.offline != nil && w.offline.Played) || ReachedWatchedThreshold(offset, cur.ws.Duration):
-		if (w.offline != nil && cur.ws.ViewCount == 0) || (w.offline == nil && !cur.counted) {
-			cur.ws.ViewCount++
-			completed = true
+		completed = (w.offline != nil && cur.ws.ViewCount == 0) || (w.offline == nil && !cur.counted)
+		count := cur.ws.ViewCount
+		if completed {
+			count++
 		}
-		cur.counted = true
-		cur.ws.ViewOffset = 0
+		applyWatchTransition(cur, completeWatch, 0, count)
 	case w.offline != nil && cur.ws.ViewCount > 0:
 		// A delayed partial viewing cannot undo a completed viewing.
 	case !w.skipResume && w.keepsEarlyResume(offset, cur.ws.Duration, resumeAfter):
@@ -214,16 +240,12 @@ func reduceTimelineAction(cur *row, w progressWrite, now time.Time, resumeAfter 
 		// over the end of one viewing cannot inflate the view count.
 		cur.ws.ViewOffset = 0
 	default:
+		started = !w.skipResume && cur.ws.ViewOffset == 0 && !cur.counted && w.state != "stopped"
+		resume := offset
 		if w.skipResume {
-			// Record playback recency (and allow completion at >=90%) but
-			// never save a resume offset for non-resumable media (e.g. music tracks).
-			cur.counted = false
-			cur.ws.ViewOffset = 0
-		} else {
-			started = cur.ws.ViewOffset == 0 && !cur.counted && w.state != "stopped"
-			cur.counted = false // a (re)viewing in progress
-			cur.ws.ViewOffset = offset
+			resume = 0
 		}
+		applyWatchTransition(cur, beginWatch, resume, 0)
 	}
 	cur.ws.LastViewedAt = now
 	if w.offline == nil || now.After(cur.ws.UpdatedAt) {

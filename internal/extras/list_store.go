@@ -35,28 +35,31 @@ CREATE INDEX extras_items_expires ON extras_items(expires_at);
 // storedExtra is the durable JSON representation of an Extra list entry.
 // It carries clip metadata only — never video bytes or resolved signed URLs.
 type storedExtra struct {
-	Key         core.RatingKey `json:"k,omitempty"`
-	ParentKey   core.RatingKey `json:"pk"`
-	ParentTitle string         `json:"pt,omitempty"`
-	Title       string         `json:"t"`
-	Subtype     string         `json:"st"`
-	ExtraType   int            `json:"et"`
-	Site        string         `json:"s,omitempty"`
-	SiteKey     string         `json:"sk,omitempty"`
-	DiscoverKey string         `json:"dk,omitempty"`
-	Language    string         `json:"l,omitempty"`
-	Official    bool           `json:"o,omitempty"`
-	PublishedAt int64          `json:"pa,omitempty"`
-	Size        int            `json:"sz,omitempty"`
-	DurationMs  int64          `json:"dm,omitempty"`
-	Source      string         `json:"src"`
-	Identity    string         `json:"id"`
+	Key               core.RatingKey `json:"k,omitempty"`
+	ParentKey         core.RatingKey `json:"pk"`
+	ParentTitle       string         `json:"pt,omitempty"`
+	Title             string         `json:"t"`
+	Subtype           string         `json:"st"`
+	ExtraType         int            `json:"et"`
+	Site              string         `json:"s,omitempty"`
+	SiteKey           string         `json:"sk,omitempty"`
+	DiscoverKey       string         `json:"dk,omitempty"`
+	Language          string         `json:"l,omitempty"`
+	Official          bool           `json:"o,omitempty"`
+	LegacyPublishedAt int64          `json:"pa,omitempty"`
+	PublishedAt       *time.Time     `json:"publishedAt,omitempty"`
+	Size              int            `json:"sz,omitempty"`
+	DurationMs        int64          `json:"dm,omitempty"`
+	Source            string         `json:"src"`
+	Partial           bool           `json:"partial,omitempty"`
+	Identity          string         `json:"id"`
 }
 
 func toStoredExtra(e Extra) storedExtra {
-	var pub int64
+	var pub *time.Time
 	if !e.PublishedAt.IsZero() {
-		pub = e.PublishedAt.Unix()
+		utc := e.PublishedAt.UTC()
+		pub = &utc
 	}
 	return storedExtra{
 		Key:         e.Key,
@@ -75,13 +78,16 @@ func toStoredExtra(e Extra) storedExtra {
 		DurationMs:  e.Duration.Milliseconds(),
 		Source:      e.Source,
 		Identity:    e.identity,
+		Partial:     e.partial,
 	}
 }
 
 func (se storedExtra) toExtra() Extra {
 	var pub time.Time
-	if se.PublishedAt > 0 {
-		pub = time.Unix(se.PublishedAt, 0).UTC()
+	if se.PublishedAt != nil {
+		pub = se.PublishedAt.UTC()
+	} else if se.LegacyPublishedAt != 0 {
+		pub = time.Unix(se.LegacyPublishedAt, 0).UTC()
 	}
 	id := se.Identity
 	if id == "" {
@@ -108,6 +114,7 @@ func (se storedExtra) toExtra() Extra {
 		Duration:    time.Duration(se.DurationMs) * time.Millisecond,
 		Source:      se.Source,
 		identity:    id,
+		partial:     se.Partial,
 	}
 }
 
@@ -153,12 +160,14 @@ func (s *Service) saveListDB(ctx context.Context, cacheKey string, parentKey cor
 		return
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO extras_lists(cache_key, parent_key, payload, updated_at, expires_at) VALUES(?,?,?,?,?)
-		 ON CONFLICT(cache_key) DO UPDATE SET parent_key=excluded.parent_key, payload=excluded.payload, updated_at=excluded.updated_at, expires_at=excluded.expires_at`,
-		cacheKey, int64(parentKey), string(payload), now.Unix(), expires.Unix(),
-	); err != nil {
-		return
+	if cacheKey != "" {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO extras_lists(cache_key, parent_key, payload, updated_at, expires_at) VALUES(?,?,?,?,?)
+			 ON CONFLICT(cache_key) DO UPDATE SET parent_key=excluded.parent_key, payload=excluded.payload, updated_at=excluded.updated_at, expires_at=excluded.expires_at`,
+			cacheKey, int64(parentKey), string(payload), now.Unix(), expires.Unix(),
+		); err != nil {
+			return
+		}
 	}
 	for _, item := range stored {
 		if item.Key == 0 || item.Source == SourceClientYouTube {
@@ -170,8 +179,13 @@ func (s *Service) saveListDB(ctx context.Context, cacheKey string, parentKey cor
 		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO extras_items(extra_key, parent_key, payload, expires_at) VALUES(?,?,?,?)
-			 ON CONFLICT(extra_key) DO UPDATE SET parent_key=excluded.parent_key, payload=excluded.payload, expires_at=excluded.expires_at`,
-			int64(item.Key), int64(item.ParentKey), string(itemJSON), expires.Unix(),
+			 ON CONFLICT(extra_key) DO UPDATE SET
+			   payload=CASE WHEN json_extract(excluded.payload, '$.partial') = 1
+			                     AND json_extract(extras_items.payload, '$.partial') IS NOT 1
+			                     AND extras_items.expires_at > ?
+			                THEN extras_items.payload ELSE excluded.payload END,
+			   expires_at=max(extras_items.expires_at, excluded.expires_at)`,
+			int64(item.Key), int64(item.ParentKey), string(itemJSON), expires.Unix(), now.Unix(),
 		); err != nil {
 			return
 		}

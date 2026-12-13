@@ -36,10 +36,12 @@ type PlexDiscoverOptions struct {
 	HTTP        *http.Client
 	GUID        func(ctx context.Context, key core.RatingKey) string
 	ResolveGUID func(ctx context.Context, key core.RatingKey) (string, error)
-	Token       func() string
-	ClientID    func() string
-	Now         func() time.Time
-	Logger      *slog.Logger
+	// CachedGUID reads the current mapping without resolving or scheduling work.
+	CachedGUID func(ctx context.Context, key core.RatingKey) string
+	Token      func() string
+	ClientID   func() string
+	Now        func() time.Time
+	Logger     *slog.Logger
 }
 
 // PlexDiscover fetches direct-MP4 trailers and extras from Plex Discover using
@@ -50,6 +52,7 @@ type PlexDiscover struct {
 	http        *http.Client
 	guid        func(ctx context.Context, key core.RatingKey) string
 	resolveGUID func(ctx context.Context, key core.RatingKey) (string, error)
+	cachedGUID  func(ctx context.Context, key core.RatingKey) string
 	token       func() string
 	clientID    func() string
 	now         func() time.Time
@@ -84,6 +87,7 @@ func NewPlexDiscover(o PlexDiscoverOptions) *PlexDiscover {
 		http:        &hc,
 		guid:        o.GUID,
 		resolveGUID: o.ResolveGUID,
+		cachedGUID:  o.CachedGUID,
 		token:       o.Token,
 		clientID:    o.ClientID,
 		now:         o.Now,
@@ -102,20 +106,26 @@ func (p *PlexDiscover) Available() bool {
 
 // List returns direct-MP4 extras for parent from Plex Discover.
 func (p *PlexDiscover) List(ctx context.Context, parent *core.Title) ([]Extra, error) {
+	return p.list(ctx, parent, "")
+}
+
+func (p *PlexDiscover) list(ctx context.Context, parent *core.Title, parentHex string) ([]Extra, error) {
 	if !p.Available() || parent == nil || parent.Key == 0 {
 		return nil, nil
 	}
-	var rawGUID string
-	if p.resolveGUID != nil {
-		g, err := p.resolveGUID(ctx, parent.Key)
-		if err != nil {
-			return nil, err
+	if parentHex == "" {
+		var rawGUID string
+		if p.resolveGUID != nil {
+			g, err := p.resolveGUID(ctx, parent.Key)
+			if err != nil {
+				return nil, err
+			}
+			rawGUID = g
+		} else if p.guid != nil {
+			rawGUID = p.guid(ctx, parent.Key)
 		}
-		rawGUID = g
-	} else if p.guid != nil {
-		rawGUID = p.guid(ctx, parent.Key)
+		parentHex = extractDiscoverHex(rawGUID)
 	}
-	parentHex := extractDiscoverHex(rawGUID)
 	if parentHex == "" {
 		return nil, nil
 	}

@@ -60,6 +60,8 @@ type Service struct {
 	onMembershipChanged    func(core.LibraryID)
 	linkPaths              func(context.Context, string) scan.LinkPaths
 
+	scanLocks sync.Map // root ID to *sync.Mutex, shared by the service's runners
+
 	// countMu guards appliedSinceCount, the per-root count of bulk
 	// rows applied since the root's health counts were last recounted
 	// (see refreshCountsMaybe). A missing key means "unknown", which

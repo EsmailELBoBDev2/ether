@@ -492,6 +492,10 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	life := r.lifecycle(id)
 	life.mu.Lock()
 	defer life.mu.Unlock()
+	lock, _ := r.svc.scanLocks.LoadOrStore(id, &sync.Mutex{})
+	scanLock := lock.(*sync.Mutex)
+	scanLock.Lock()
+	defer scanLock.Unlock()
 	if err := ctx.Err(); err != nil {
 		return ScanSummary{}, err
 	}

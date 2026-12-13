@@ -2,7 +2,8 @@ import { getLocale, localized, t } from "../../i18n";
 import { apiFetch } from "../../lib/api";
 
 type EntryKind = "episode" | "premiere" | "movie";
-export type EntryState = "available" | "today" | "upcoming" | "unavailable";
+type ServerEntryState = "available" | "today" | "upcoming" | "unavailable";
+export type EntryState = ServerEntryState | "unknown";
 type Badge = "seriesPremiere" | "seasonPremiere" | "finale";
 type Reason = "watching" | "watchlist" | "lookahead" | "taste" | "popular";
 
@@ -29,7 +30,7 @@ export interface CalendarEntry {
   contentRating?: string;
   rating?: number;
   genres?: string[];
-  state: EntryState;
+  state: ServerEntryState;
   badges?: Badge[];
   reasons: Reason[];
   collections?: string[];
@@ -253,7 +254,7 @@ export function stateOn(e: CalendarEntry, today: string): EntryState {
   if (e.date > today) return "upcoming";
   if (e.date === today) return "today";
   if (e.state === "upcoming" || e.state === "today")
-    return e.kind === "premiere" ? "unavailable" : "available";
+    return e.kind === "premiere" ? "unavailable" : "unknown";
   return e.state;
 }
 
@@ -280,6 +281,13 @@ export const STATE_META = localized<
     dot: "bg-info",
     bar: "bg-info",
     chip: "bg-info/15 text-info ring-info/30",
+  },
+  unknown: {
+    label: t("Unknown"),
+    hint: t("Unknown"),
+    dot: "bg-fg-subtle",
+    bar: "bg-fg-subtle",
+    chip: "bg-surface-hover text-fg-muted ring-border",
   },
   unavailable: {
     label: t("Not playable yet"),

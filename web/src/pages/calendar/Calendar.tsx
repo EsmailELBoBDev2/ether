@@ -144,7 +144,7 @@ export default function Calendar() {
   const nextEnd = addDays(today, 13);
   const state = useAsync(
     (signal) => calendarApi.load(from, to, filters, signal),
-    [],
+    [today],
     JSON.stringify([from, to, ...filterKey]),
   );
   const upNext = useAsync(

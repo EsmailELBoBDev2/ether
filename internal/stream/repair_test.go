@@ -86,7 +86,7 @@ func TestRepairParityDuplicateDoesNotHideFinalEquation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.release(r)
-	packets := e.recoveryPackets(context.Background(), r, r.repair, core.PriorityReadahead, fetchOpts{noRepair: true}, 4<<20, e.fetchedBytes.Load(), 4)
+	packets := e.recoveryPackets(context.Background(), r, r.repair, core.PriorityReadahead, fetchOpts{noRepair: true, allowance: newRepairAllowance(4 << 20)}, 4)
 	if len(packets) != 4 {
 		t.Fatalf("duplicate hid an available equation: got %d, want 4", len(packets))
 	}

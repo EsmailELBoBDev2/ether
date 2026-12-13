@@ -131,6 +131,7 @@ func (r *release) useTargetSlots(view *release) error {
 		selected[pf] = true
 		if pf.file.Obfuscated && !f.Obfuscated && f.Info.Kind != nzb.KindUnknown {
 			pf.file.Name, pf.file.Info, pf.file.Obfuscated = f.Name, f.Info, false
+			r.archives.Store(nil)
 			pf.setName(f.Name)
 		}
 		pf.segBase = v.segBase

@@ -113,8 +113,6 @@ func (s *Service) catchUpSelection(ctx context.Context, u *core.User, c Channel,
 	return info, nil
 }
 
-// StartCatchUp opens a provider archive through the IPTV input relay and
-// returns a session ID for ServePlaylist, ServeRelaySegment, SeekCatchUp and Stop.
 func (s *Service) RecordCatchUpPlaybackFailure(ctx context.Context, viewer *core.Viewer, caps core.ClientCaps, title string, err error) {
 	if viewer == nil {
 		return
@@ -135,6 +133,8 @@ func (s *Service) recordCatchUpPlaybackFailure(ctx context.Context, view core.Pl
 	s.observeSession(&view, true, "")
 }
 
+// StartCatchUp opens a provider archive through the IPTV input relay and
+// returns a session ID for ServePlaylist, ServeRelaySegment, SeekCatchUp and Stop.
 func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpRequest, caps core.ClientCaps, clientSessionID string) (_ CatchUpInfo, resultErr error) {
 	now := s.clockNow()
 	var view core.PlaySession

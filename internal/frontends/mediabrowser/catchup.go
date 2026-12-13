@@ -116,7 +116,7 @@ func (i *instance) catchUpBrowse(w http.ResponseWriter, r *http.Request, viewer 
 		Rollup: rollup,
 	})
 	if err != nil {
-		http.Error(w, "Unavailable", 503)
+		writeUserDataError(w, r, err)
 		return true
 	}
 	items := make([]any, 0, len(page.Items))

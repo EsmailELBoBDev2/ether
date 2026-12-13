@@ -57,6 +57,7 @@ type LiveCatchUp interface {
 	ServeCatchUpTS(http.ResponseWriter, *http.Request, string, *User)
 }
 
+// CatchUpPlaybackFailureRecorder records an archive play that failed before a stream opened.
 type CatchUpPlaybackFailureRecorder interface {
 	RecordCatchUpPlaybackFailure(context.Context, *Viewer, ClientCaps, string, error)
 }

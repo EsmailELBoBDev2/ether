@@ -49,8 +49,8 @@ func applyXMLTVEpisode(item *Item, p xmlProgramme) {
 	if p.New != nil || p.Premiere != nil {
 		item.Premiere = true
 	}
-	if ms, ok := parseXMLTVDate(p.Date); ok {
-		item.ReleasedMS = ms
+	if ms, digits := parseXMLTVDate(p.Date); digits != 0 {
+		item.ReleasedMS, item.ReleaseDateDigits = ms, digits
 	}
 }
 
@@ -105,7 +105,7 @@ func parseOnscreenEpisode(v string) (season, episode int, ok bool) {
 
 // parseXMLTVDate reads the leading YYYY, YYYYMM or YYYYMMDD of an XMLTV
 // date. Later fields (time, zone) are not needed for a release date.
-func parseXMLTVDate(v string) (int64, bool) {
+func parseXMLTVDate(v string) (int64, int) {
 	v = strings.TrimSpace(v)
 	digits := 0
 	for digits < len(v) && digits < 8 && v[digits] >= '0' && v[digits] <= '9' {
@@ -120,11 +120,30 @@ func parseXMLTVDate(v string) (int64, bool) {
 	case digits >= 4:
 		layout, v = "2006", v[:4]
 	default:
-		return 0, false
+		return 0, 0
 	}
 	t, err := time.Parse(layout, v)
 	if err != nil || t.Year() < 1880 {
-		return 0, false
+		return 0, 0
 	}
-	return t.UnixMilli(), true
+	return t.UnixMilli(), len(v)
+}
+
+func formatXMLTVDate(item Item) string {
+	t := time.UnixMilli(item.ReleasedMS).UTC()
+	switch item.ReleaseDateDigits {
+	case 4:
+		return t.Format("2006")
+	case 6:
+		return t.Format("200601")
+	case 8:
+		return t.Format("20060102")
+	}
+	if item.ReleasedMS != 0 {
+		return t.Format("20060102")
+	}
+	if item.Year > 0 {
+		return strconv.Itoa(item.Year)
+	}
+	return ""
 }

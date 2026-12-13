@@ -47,6 +47,9 @@ type Item struct {
 	Season     int            `json:"season,omitempty"`
 	Episode    int            `json:"episode,omitempty"`
 	ReleasedMS int64          `json:"releasedMs,omitempty"`
+	// ReleaseDateDigits records source precision (4, 6 or 8). It also
+	// distinguishes a date at the Unix epoch from an absent date.
+	ReleaseDateDigits int `json:"releaseDateDigits,omitempty"`
 	// Slate is "offair" for a guide entry that fills a gap. It is not a
 	// catalogue title and is never stored on a channel.
 	Slate string `json:"slate,omitempty"`

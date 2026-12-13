@@ -270,7 +270,7 @@ func (s *Service) CollectionPart(ctx context.Context, collectionID int64, librar
 
 func (s *Service) CollectionRevision(ctx context.Context, id int64) (int64, error) {
 	var revision int64
-	err := s.db.QueryRowContext(ctx, `SELECT revision FROM plugin_collection_revisions WHERE collection_id=?`, id).Scan(&revision)
+	err := s.catalogueReader(ctx).QueryRowContext(ctx, `SELECT revision FROM plugin_collection_revisions WHERE collection_id=?`, id).Scan(&revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -334,7 +334,7 @@ func (s *Service) collectionBrowseTally(ctx context.Context, q BrowseQuery, pare
 		query += " AND root=1"
 	}
 	var tally browseTallyInfo
-	err := s.db.QueryRowContext(ctx, query, args...).Scan(&tally.total)
+	err := s.catalogueReader(ctx).QueryRowContext(ctx, query, args...).Scan(&tally.total)
 	tally.totalExact = err == nil
 	return tally, err
 }
@@ -348,7 +348,7 @@ func (s *Service) CollectionKindLibraries(ctx context.Context, ids []int64) (map
 		for n, id := range chunk {
 			args[n] = id
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT collection_id,library_id FROM plugin_collection_tallies
+		rows, err := s.catalogueReader(ctx).QueryContext(ctx, `SELECT collection_id,library_id FROM plugin_collection_tallies
 			WHERE total>0 AND collection_id IN (`+store.Placeholders(len(chunk))+`) GROUP BY collection_id,library_id`, args...)
 		if err != nil {
 			return nil, err

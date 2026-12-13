@@ -575,7 +575,7 @@ func (m *Manager) runtimeForWithEpoch(ctx context.Context, r Record) (Runtime, u
 			return m.store.file(fctx, r.ID, r.Version, path)
 		},
 	}
-	rt, err := f(inst)
+	rt, err = f(inst)
 	if err != nil {
 		return nil, 0, err
 	}

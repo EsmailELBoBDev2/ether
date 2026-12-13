@@ -27,7 +27,7 @@ func (s *Service) skipCollectionField(ctx context.Context, q BrowseQuery, plan b
 		}
 		if count == 0 {
 			query, args = fieldSortPageSQL(isPG, plan, field, cur, "", false, desc, n, 0)
-			if err = s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM ("+query+") counted", args...).Scan(&skipped); err != nil {
+			if err = s.catalogueReader(ctx).QueryRowContext(ctx, "SELECT COUNT(*) FROM ("+query+") counted", args...).Scan(&skipped); err != nil {
 				return "", 0, false, err
 			}
 		} else {
@@ -67,7 +67,7 @@ func (s *Service) skipCollectionField(ctx context.Context, q BrowseQuery, plan b
 	}
 	if count == 0 {
 		query, pageArgs = plan.pageSQLAndArgs(isPG, "r.item_ref,r.sort_title", where, args, order, n-skipped)
-		if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM ("+query+") counted", pageArgs...).Scan(&count); err != nil {
+		if err := s.catalogueReader(ctx).QueryRowContext(ctx, "SELECT COUNT(*) FROM ("+query+") counted", pageArgs...).Scan(&count); err != nil {
 			return "", 0, false, err
 		}
 		return "", skipped + count, true, nil
@@ -77,7 +77,7 @@ func (s *Service) skipCollectionField(ctx context.Context, q BrowseQuery, plan b
 
 func (s *Service) collectionSkipBoundary(ctx context.Context, query string, args []any, kind string) (string, browseSortValue, int, bool, error) {
 	var val browseSortValue
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, args...)
 	if err != nil {
 		return "", val, 0, false, err
 	}

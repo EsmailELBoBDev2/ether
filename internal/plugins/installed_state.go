@@ -153,7 +153,7 @@ func (m *Manager) applyInstalledSnapshot(ctx context.Context, refresh installedR
 			_, recovered = m.retryPluginSettings(ctx, r.ID, true)
 		}
 		if !known || !sameInstalledRecord(old, r) || force || recovered {
-			m.applyInstalledOwner(ctx, r, force && refresh.peer)
+			m.applyInstalledOwner(ctx, r, !known || runtimeRecordFor(old) != runtimeRecordFor(r) || force && refresh.peer)
 		}
 	}
 	m.mu.Lock()

@@ -91,7 +91,7 @@ func (s *Service) skipReleased(ctx context.Context, plan browseQueryPlan, cursor
 	skipped := 0
 	for _, span := range releaseBrowseRanges(plan, cursor, desc) {
 		query, args := plan.pageSQLAndArgs(isPG, cols, span.where, span.args, order, n-skipped+1)
-		rows, err := s.db.QueryContext(ctx, query, args...)
+		rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, args...)
 		if err != nil {
 			return "", 0, false, err
 		}

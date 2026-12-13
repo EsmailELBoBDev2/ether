@@ -22,3 +22,5 @@
 - A full AllDebrid account no longer pauses every request to it: Ether treats it as a download limit, keeps playing what the account already holds, and History says the account is full (#1468, thanks natedoggio).
 - Silo apps show every episode of long seasons again; Ether used to send only the first 50 episodes, which the apps treat as a failed list.
 - Ether removes a TorBox item only when it can tell Ether's own add created it, so items that were already on the account (including another app's) are never deleted after a failed or losing Play (#1469, thanks natedoggio).
+- Live TV channels whose decoding keeps falling just behind no longer sound distorted: Ether keeps a little more ready to play after repeated short stalls and makes the fade at each pause much shorter, and support logs now include the channel's source audio format (#1470).
+- Searching from Plezy and other Jellyfin or Emby apps stays fast while the library changes in the background, instead of sometimes re-reading every result one by one.

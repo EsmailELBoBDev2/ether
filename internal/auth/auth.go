@@ -405,8 +405,9 @@ type Service struct {
 
 	onViewerEvent atomic.Pointer[func(ViewerEvent)]
 
-	invalMu sync.Mutex
-	inval   *clusterbus.Invalidator // nil on a standalone server
+	invalMu     sync.Mutex
+	inval       *clusterbus.Invalidator // nil on a standalone server
+	viewerInval *clusterbus.Invalidator
 }
 
 // ViewerEvent describes a viewer membership, access, or session lifecycle change.
@@ -584,11 +585,13 @@ func scanRow(sc interface{ Scan(...any) error }) (*row, error) {
 // when they write. A standalone server never calls it.
 func (s *Service) SetBus(bus clusterbus.Bus) {
 	iv := clusterbus.NewInvalidator(bus, "auth", s.log, s.applyRemote)
+	viewer := clusterbus.NewInvalidator(bus, "viewer-lifecycle", s.log, s.applyRemoteViewerChange)
 	s.invalMu.Lock()
-	old := s.inval
-	s.inval = iv
+	old, oldViewer := s.inval, s.viewerInval
+	s.inval, s.viewerInval = iv, viewer
 	s.invalMu.Unlock()
 	old.Close()
+	oldViewer.Close()
 }
 
 // Close disconnects the cluster bus.
@@ -610,16 +613,6 @@ func (s *Service) notify(hint string) {
 func (s *Service) applyRemote(ctx context.Context, hints []string, all bool) {
 	if err := s.reload(ctx); err != nil {
 		s.log.Warn("auth: reload after another node's change", "err", err)
-	}
-	participants := s.lifecycleParticipants()
-	if all {
-		notifyViewerParticipants(ctx, participants, ViewerChange{})
-	} else {
-		for _, hint := range hints {
-			if change, ok := parseViewerChange(hint); ok {
-				notifyViewerParticipants(ctx, participants, change)
-			}
-		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

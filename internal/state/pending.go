@@ -23,8 +23,9 @@ type pendingWrite struct {
 	seq      uint64
 }
 type pendingFence struct {
-	changed chan struct{}
-	err     error
+	done      chan struct{}
+	remaining int
+	err       error
 }
 
 type pendingWrites struct {
@@ -102,10 +103,18 @@ func (s *State) FenceViewerWrites(ctx context.Context, from, into int64) (func(b
 	if p.fences == nil {
 		p.fences = make(map[int64]*pendingFence)
 	}
-	fence := &pendingFence{changed: make(chan struct{})}
+	fence := &pendingFence{done: make(chan struct{})}
 	p.fences[from] = fence
 	if into != 0 {
 		p.fences[into] = fence
+	}
+	for k := range p.entries {
+		if p.fences[k.user] == fence {
+			fence.remaining++
+		}
+	}
+	if fence.remaining == 0 {
+		close(fence.done)
 	}
 	p.mu.Unlock()
 	release := func(committed bool) {
@@ -120,41 +129,28 @@ func (s *State) FenceViewerWrites(ctx context.Context, from, into int64) (func(b
 			p.retired[from] = struct{}{}
 		}
 	}
-	for {
-		p.mu.Lock()
-		err := fence.err
-		changed := fence.changed
-		drained := true
-		for k := range p.entries {
-			if p.fences[k.user] == fence {
-				drained = false
-				break
-			}
-		}
-		p.mu.Unlock()
-		if err != nil {
-			release(false)
-			return nil, err
-		}
-		if drained {
+	select {
+	case <-fence.done:
+		if fence.err == nil {
 			return release, nil
 		}
-		select {
-		case <-changed:
-		case <-ctx.Done():
-			release(false)
-			return nil, ctx.Err()
-		case <-p.stop:
-			release(false)
-			return nil, core.ErrNotAvailable
-		}
+		release(false)
+		return nil, fence.err
+	case <-ctx.Done():
+		release(false)
+		return nil, ctx.Err()
+	case <-p.stop:
+		release(false)
+		return nil, core.ErrNotAvailable
 	}
 }
 
-func (p *pendingWrites) signalFenceLocked(user int64) {
+func (p *pendingWrites) acknowledgeFenceLocked(user int64) {
 	if fence := p.fences[user]; fence != nil {
-		close(fence.changed)
-		fence.changed = make(chan struct{})
+		fence.remaining--
+		if fence.remaining == 0 && fence.err == nil {
+			close(fence.done)
+		}
 	}
 }
 
@@ -207,7 +203,7 @@ func (p *pendingWrites) remove(k progressKey, seq uint64) {
 	defer p.mu.Unlock()
 	if w, ok := p.entries[k]; ok && w.seq == seq {
 		delete(p.entries, k)
-		p.signalFenceLocked(k.user)
+		p.acknowledgeFenceLocked(k.user)
 	}
 }
 
@@ -222,7 +218,7 @@ func (p *pendingWrites) acknowledge(k progressKey, applied pendingWrite) {
 	}
 	if w.seq == applied.seq {
 		delete(p.entries, k)
-		p.signalFenceLocked(k.user)
+		p.acknowledgeFenceLocked(k.user)
 		return
 	}
 	actions := watchActions(w.progress.before, applied.progress.at)
@@ -259,8 +255,10 @@ func (p *pendingWrites) run() {
 			p.mu.Lock()
 			fence := p.fences[k.user]
 			if fence != nil {
-				fence.err = err
-				p.signalFenceLocked(k.user)
+				if fence.err == nil {
+					fence.err = err
+					close(fence.done)
+				}
 			} else if current := p.entries[k]; current.seq == w.seq {
 				delete(p.entries, k)
 			}

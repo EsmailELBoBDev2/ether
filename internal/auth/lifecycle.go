@@ -143,6 +143,19 @@ func notifyViewerParticipants(ctx context.Context, participants []ViewerParticip
 	}
 }
 
+func (s *Service) applyRemoteViewerChange(ctx context.Context, hints []string, all bool) {
+	participants := s.lifecycleParticipants()
+	if all {
+		notifyViewerParticipants(ctx, participants, ViewerChange{})
+		return
+	}
+	for _, hint := range hints {
+		if change, ok := parseViewerChange(hint); ok {
+			notifyViewerParticipants(ctx, participants, change)
+		}
+	}
+}
+
 func (c ViewerChange) hint() string {
 	return fmt.Sprintf("viewer:%d:%d:%d", c.FromID, c.IntoID, c.Generation)
 }
@@ -293,7 +306,11 @@ func (s *Service) changeViewer(ctx context.Context, cfg *config.Store, fromID, i
 	reloadErr := s.reload(postCtx)
 	s.gen.Add(1)
 	notifyViewerParticipants(postCtx, participants, change)
-	s.notify(change.hint())
+	s.invalMu.Lock()
+	viewerInval := s.viewerInval
+	s.invalMu.Unlock()
+	viewerInval.Notify(change.hint())
+	s.notify("")
 	return true, errors.Join(err, reloadErr)
 }
 

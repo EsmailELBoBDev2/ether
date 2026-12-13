@@ -834,7 +834,7 @@ func (s *Service) replaceOwnerFeedSnapshot(ctx context.Context, source string, o
 		// duplicate keeps the strongest availability/notification history.
 		if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_items(user_id,item_key,source,title,added,checked,available,notified,warmed)
 			SELECT user_id,item_key,?,title,added,checked,available,notified,warmed FROM watchlist_items WHERE user_id=? AND source='plex-community'
-			ON CONFLICT(user_id,item_key,source) DO UPDATE SET added=CASE WHEN watchlist_items.added<excluded.added THEN watchlist_items.added ELSE excluded.added END,checked=CASE WHEN watchlist_items.checked>excluded.checked THEN watchlist_items.checked ELSE excluded.checked END,available=CASE WHEN watchlist_items.available>excluded.available THEN watchlist_items.available ELSE excluded.available END,notified=CASE WHEN watchlist_items.notified>excluded.notified THEN watchlist_items.notified ELSE excluded.notified END,warmed=CASE WHEN watchlist_items.warmed>excluded.warmed THEN watchlist_items.warmed ELSE excluded.warmed END`, source, owner.ID); err != nil {
+			ON CONFLICT(user_id,item_key,source) DO UPDATE SET `+mergeMembershipHistory, source, owner.ID); err != nil {
 			return 0, err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE user_id=? AND source='plex-community'`, owner.ID); err != nil {

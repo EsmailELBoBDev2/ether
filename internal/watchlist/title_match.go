@@ -11,24 +11,56 @@ import (
 )
 
 func init() {
-	store.RegisterAfter("watchlist_title_match", "watchlist_episodes")
+	store.RegisterAfter("watchlist_title_match", "watchlist_episodes", "watchlist", "watchlist_availability_alerts")
 	store.Register("watchlist_title_match", 1, `
 CREATE INDEX IF NOT EXISTS watchlist_episodes_title_match ON watchlist_episodes(item_key);
 `)
+	store.Register("watchlist_title_match", 2, `
+CREATE INDEX IF NOT EXISTS watchlist_items_title_match ON watchlist_items(item_key);
+CREATE INDEX IF NOT EXISTS watchlist_warm_intents_title_match ON watchlist_warm_intents(item_key);
+CREATE INDEX IF NOT EXISTS watchlist_rss_authors_title_match ON watchlist_rss_authors(item_key);
+CREATE INDEX IF NOT EXISTS watchlist_title_alerts_title_match ON watchlist_title_alerts(item_key);
+`)
 }
 
-// RekeyTitle moves watchlist entries and remembered episodes in the caller’s transaction.
+// Preserve the first addition and the strongest lifecycle history on collision.
+const mergeMembershipHistory = `added=CASE WHEN watchlist_items.added<excluded.added THEN watchlist_items.added ELSE excluded.added END,
+	checked=CASE WHEN watchlist_items.checked>excluded.checked THEN watchlist_items.checked ELSE excluded.checked END,
+	available=CASE WHEN watchlist_items.available>excluded.available THEN watchlist_items.available ELSE excluded.available END,
+	notified=CASE WHEN watchlist_items.notified>excluded.notified THEN watchlist_items.notified ELSE excluded.notified END,
+	warmed=CASE WHEN watchlist_items.warmed>excluded.warmed THEN watchlist_items.warmed ELSE excluded.warmed END`
+
+// RekeyTitle moves watchlist entries, pending work, attribution and remembered episodes in the caller’s transaction.
 func RekeyTitle(ctx context.Context, tx *sql.Tx, old, next *core.Title, ranges []core.TitleKeyRange) error {
+	if old.Key == next.Key {
+		return nil
+	}
 	snapshot, err := json.Marshal(next)
 	if err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_items(user_id,item_key,source,title,added,checked,available,notified,warmed)
 		SELECT user_id,?,source,?,added,checked,available,notified,warmed FROM watchlist_items WHERE item_key=?
-		ON CONFLICT(user_id,item_key,source) DO NOTHING`, int64(next.Key), string(snapshot), int64(old.Key)); err != nil {
+		ON CONFLICT(user_id,item_key,source) DO UPDATE SET title=excluded.title,`+mergeMembershipHistory, int64(next.Key), string(snapshot), int64(old.Key)); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE item_key=?`, int64(old.Key)); err != nil {
+		return err
+	}
+	// The warm consumer reads newest first, so retain the newest intent.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_warm_intents(user_id,item_key,added)
+		SELECT user_id,?,added FROM watchlist_warm_intents WHERE item_key=?
+		ON CONFLICT(user_id,item_key) DO UPDATE SET added=CASE WHEN watchlist_warm_intents.added>excluded.added THEN watchlist_warm_intents.added ELSE excluded.added END`, next.Key, old.Key); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_warm_intents WHERE item_key=?`, old.Key); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_rss_authors(friend_id,item_key)
+		SELECT friend_id,? FROM watchlist_rss_authors WHERE item_key=? ON CONFLICT DO NOTHING`, next.Key, old.Key); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_rss_authors WHERE item_key=?`, old.Key); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_title_alerts(user_id,item_key,generation,label,at)

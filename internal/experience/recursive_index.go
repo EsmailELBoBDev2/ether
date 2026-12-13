@@ -186,7 +186,7 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 	}
 	if !single {
 		if q.Sort.IsLastViewed() || q.Sort == core.SortUpdated {
-			sortBrowseTimes(items, q)
+			SortBrowseTimes(items, q)
 		} else if err := s.sortTitles(ctx, items, q); err != nil {
 			return core.Page{}, true, err
 		}

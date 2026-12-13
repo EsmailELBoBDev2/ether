@@ -843,6 +843,11 @@ type browseSortValue struct {
 	Float float64
 }
 
+// ChildIndexCursor positions an interrupted recursive child walk after item.
+func ChildIndexCursor(item core.KindItem) string {
+	return encodeBrowseCursor(newBrowseCursor("idx", false, memberCursorRef(item), browseSortValue{Int: int64(item.Index)}))
+}
+
 // browseIntSortValue returns the integer sort column col of an item.
 func browseIntSortValue(col string, it core.KindItem) int64 {
 	switch col {

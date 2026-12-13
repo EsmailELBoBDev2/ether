@@ -83,6 +83,7 @@ func mergeBrowseTimePrefixes(prefixes []browseTimePrefix, q frontend.ItemQuery, 
 	return out
 }
 
-func sortBrowseTimes(items []core.Title, q frontend.ItemQuery) {
+// SortBrowseTimes orders assembled titles using the same keys as the time merge.
+func SortBrowseTimes(items []core.Title, q frontend.ItemQuery) {
 	slices.SortStableFunc(items, func(a, b core.Title) int { return browseTimeCompare(a, b, q) })
 }

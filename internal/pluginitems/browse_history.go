@@ -41,8 +41,6 @@ func (s *Service) browseLastViewed(
 		}
 	}
 
-	keyBase := core.PluginKeyOffset
-	keyEnd := core.PluginKeyOffset + core.PluginKeyMaxSeq
 	watchArgs := []any{viewerID, int64(q.LibraryID)}
 	partHistory := ""
 	if plan.collectionID > 0 {
@@ -54,40 +52,7 @@ func (s *Service) browseLastViewed(
 		watchArgs = append(watchArgs, plan.collectionID, viewerID)
 	}
 
-	// Rolled watch history CTE: drives strictly from state_watch for this
-	// viewer, joins plugin_items by seq for this library, and rolls each
-	// watched item's last_viewed_at up to its ancestor containers (up to the
-	// 5-level hierarchy) taking MAX(last_viewed_at) per item_ref.
-	rolledCTE := fmt.Sprintf(`WITH viewer_watch AS (
-	SELECT p0.item_ref AS r0,
-	       p0.parent_ref AS r1,
-	       COALESCE(p1.parent_ref, '') AS r2,
-	       COALESCE(p2.parent_ref, '') AS r3,
-	       COALESCE(p3.parent_ref, '') AS r4,
-	       w.last_viewed_at AS last_viewed_at
-	FROM state_watch w
-	JOIN plugin_items p0 ON p0.seq = w.rating_key - %d
-	LEFT JOIN plugin_items p1 ON p0.parent_ref <> '' AND p1.item_ref = p0.parent_ref
-	LEFT JOIN plugin_items p2 ON p1.parent_ref IS NOT NULL AND p1.parent_ref <> '' AND p2.item_ref = p1.parent_ref
-	LEFT JOIN plugin_items p3 ON p2.parent_ref IS NOT NULL AND p2.parent_ref <> '' AND p3.item_ref = p2.parent_ref
-	WHERE w.user_id = ? AND w.last_viewed_at > 0 AND w.rating_key > %d AND w.rating_key < %d AND p0.library_id = ?
-),
-rolled AS (
-	SELECT item_ref, MAX(last_viewed_at) AS last_viewed_at
-	FROM (
-		SELECT r0 AS item_ref, last_viewed_at FROM viewer_watch
-		UNION ALL
-		SELECT r1 AS item_ref, last_viewed_at FROM viewer_watch WHERE r1 <> ''
-		UNION ALL
-		SELECT r2 AS item_ref, last_viewed_at FROM viewer_watch WHERE r2 <> ''
-		UNION ALL
-		SELECT r3 AS item_ref, last_viewed_at FROM viewer_watch WHERE r3 <> ''
-		UNION ALL
-		SELECT r4 AS item_ref, last_viewed_at FROM viewer_watch WHERE r4 <> ''%s
-	) u
-	GROUP BY item_ref
-)
-`, keyBase, keyBase, keyEnd, partHistory)
+	rolledCTE := rolledBrowseHistoryCTE(partHistory)
 
 	var items []core.KindItem
 	var viewedAts []int64
@@ -329,4 +294,117 @@ LIMIT ?`
 		TotalExact: totalExact,
 		NextCursor: nextCursor,
 	}, nil
+}
+
+func rolledBrowseHistoryCTE(partHistory string) string {
+	keyBase := core.PluginKeyOffset
+	keyEnd := core.PluginKeyOffset + core.PluginKeyMaxSeq
+	// Rolled watch history CTE: drives strictly from state_watch for this
+	// viewer, joins plugin_items by seq for this library, and rolls each
+	// watched item's last_viewed_at up to its ancestor containers (up to the
+	// 5-level hierarchy) taking MAX(last_viewed_at) per item_ref.
+	return fmt.Sprintf(`WITH viewer_watch AS (
+	SELECT p0.item_ref AS r0,
+	       p0.parent_ref AS r1,
+	       COALESCE(p1.parent_ref, '') AS r2,
+	       COALESCE(p2.parent_ref, '') AS r3,
+	       COALESCE(p3.parent_ref, '') AS r4,
+	       w.last_viewed_at AS last_viewed_at
+	FROM state_watch w
+	JOIN plugin_items p0 ON p0.seq = w.rating_key - %d
+	LEFT JOIN plugin_items p1 ON p0.parent_ref <> '' AND p1.item_ref = p0.parent_ref
+	LEFT JOIN plugin_items p2 ON p1.parent_ref IS NOT NULL AND p1.parent_ref <> '' AND p2.item_ref = p1.parent_ref
+	LEFT JOIN plugin_items p3 ON p2.parent_ref IS NOT NULL AND p2.parent_ref <> '' AND p3.item_ref = p2.parent_ref
+	WHERE w.user_id = ? AND w.last_viewed_at > 0 AND w.rating_key > %d AND w.rating_key < %d AND p0.library_id = ?
+),
+rolled AS (
+	SELECT item_ref, MAX(last_viewed_at) AS last_viewed_at
+	FROM (
+		SELECT r0 AS item_ref, last_viewed_at FROM viewer_watch
+		UNION ALL
+		SELECT r1 AS item_ref, last_viewed_at FROM viewer_watch WHERE r1 <> ''
+		UNION ALL
+		SELECT r2 AS item_ref, last_viewed_at FROM viewer_watch WHERE r2 <> ''
+		UNION ALL
+		SELECT r3 AS item_ref, last_viewed_at FROM viewer_watch WHERE r3 <> ''
+		UNION ALL
+		SELECT r4 AS item_ref, last_viewed_at FROM viewer_watch WHERE r4 <> ''%s
+	) u
+	GROUP BY item_ref
+)
+`, keyBase, keyBase, keyEnd, partHistory)
+
+}
+
+// LoadItemHistory fills the same history keys as the indexed browse, including
+// watch activity rolled up from descendants.
+func (s *Service) LoadItemHistory(ctx context.Context, libraryID core.LibraryID, viewer int64, items []core.KindItem) error {
+	if viewer <= 0 || len(items) == 0 {
+		return nil
+	}
+	refs := make([]core.ItemRef, 0, len(items))
+	for _, item := range items {
+		refs = append(refs, item.Ref)
+	}
+	memberSQL, encoded := memberRefSource(store.DialectOf(s.db) == store.Postgres, refs)
+	rows, err := s.db.QueryContext(ctx, rolledBrowseHistoryCTE("")+
+		"SELECT item_ref, last_viewed_at FROM rolled WHERE item_ref IN ("+memberSQL+")", viewer, int64(libraryID), encoded)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var history = make(map[core.ItemRef]int64, len(items))
+	for rows.Next() {
+		var ref core.ItemRef
+		var seen int64
+		if err := rows.Scan(&ref, &seen); err != nil {
+			return err
+		}
+		history[ref] = seen
+	}
+	for i := range items {
+		items[i].LastViewedSortAt = history[items[i].Ref]
+	}
+	return rows.Err()
+}
+
+// LoadTitleHistory fills direct watch keys for assembled parts, which have
+// their own rating keys and no stored children to roll up.
+func (s *Service) LoadTitleHistory(ctx context.Context, viewer int64, titles []core.Title) error {
+	if viewer <= 0 {
+		return nil
+	}
+	const chunkSize = 200
+	for start := 0; start < len(titles); start += chunkSize {
+		chunk := titles[start:min(start+chunkSize, len(titles))]
+		args := make([]any, 1, len(chunk)+1)
+		args[0] = viewer
+		positions := make(map[core.RatingKey][]int, len(chunk))
+		for i, title := range chunk {
+			args = append(args, int64(title.Key))
+			positions[title.Key] = append(positions[title.Key], i)
+			chunk[i].LastViewedSortAt = 0
+		}
+		rows, err := s.db.QueryContext(ctx, "SELECT rating_key, last_viewed_at FROM state_watch WHERE user_id = ? AND last_viewed_at > 0 AND rating_key IN ("+store.Placeholders(len(chunk))+")", args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var key core.RatingKey
+			var seen int64
+			if err := rows.Scan(&key, &seen); err != nil {
+				rows.Close()
+				return err
+			}
+			for _, i := range positions[key] {
+				chunk[i].LastViewedSortAt = seen
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

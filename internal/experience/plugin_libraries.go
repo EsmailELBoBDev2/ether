@@ -1400,7 +1400,7 @@ func (s *Service) sortTitlesByLastViewed(ctx context.Context, v *core.User, item
 			items[i].LastViewedSortAt = t.UnixNano()
 		}
 	}
-	sortBrowseTimes(items, frontend.ItemQuery{Sort: core.SortLastViewed, Desc: desc})
+	SortBrowseTimes(items, frontend.ItemQuery{Sort: core.SortLastViewed, Desc: desc})
 }
 
 // pluginSearchWindow is how many ranked search hits a library search pages
@@ -1626,7 +1626,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			}
 			totalMatched++
 		}
-		if page.NextCursor == "" || len(page.Items) == 0 || page.NextCursor == cursor {
+		if page.NextCursor == "" || page.NextCursor == cursor {
 			exhausted = true
 			break
 		}
@@ -1659,6 +1659,7 @@ func SkipPluginPlaylistCounts(ctx context.Context) bool {
 }
 
 func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.RatingKey, q frontend.ItemQuery) (core.Page, error) {
+	ctx = core.WithCatalogViewer(ctx, v)
 	parentCtx := context.WithValue(core.WithNoContainerExpand(ctx), pluginPlaylistPageKey{}, true)
 	piv, err := s.pluginItem(parentCtx, v, parent)
 	if err != nil {
@@ -1809,9 +1810,11 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 		return s.d.PluginLibraries.Children(ctx, parent, q.Recursive, cur, lim)
 	}
 	levelRoleSQLReady := (q.Level == "" && q.Role == "") || hasQueryChildren || hasFilteredChildren
-	if !needsCollectionGrant && v != nil && pluginQuerySQLReady(q) && levelRoleSQLReady && len(q.Types) == 0 && len(q.UnservedTypes) == 0 && len(q.ExcludedTypes) == 0 &&
+	timeSort := q.Sort.IsLastViewed() || q.Sort == core.SortUpdated
+	indexedTime := hasQueryChildren && timeSort && !q.Recursive && piv.Title.MediaRole != core.MediaRolePlaylist
+	if !needsCollectionGrant && v != nil && q.ChildScanLimit == 0 && pluginQuerySQLReady(q) && levelRoleSQLReady && len(q.Types) == 0 && len(q.UnservedTypes) == 0 && len(q.ExcludedTypes) == 0 &&
 		q.Watched == nil && v.MaxContentRating == "" && q.Filter.MaxContentRating == "" &&
-		len(q.Filter.ExcludeKeys) == 0 && len(q.Filter.ExcludeGenres) == 0 && s.pluginPolicyPassive(v) && q.Sort == "" && q.Limit > 0 {
+		len(q.Filter.ExcludeKeys) == 0 && len(q.Filter.ExcludeGenres) == 0 && s.pluginPolicyPassive(v) && (q.Sort == "" || indexedTime) && q.Limit > 0 {
 		return s.readCommittedPluginPage(ctx, "child:"+parent.String(), nil, q, func(prefix string, checkpoint func(int, string)) (core.Page, error) {
 			cursor := ""
 			curOffset := 0
@@ -1841,7 +1844,7 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 				if err != nil {
 					return core.Page{}, err
 				}
-				if len(page.Items) == 0 || page.NextCursor == "" {
+				if page.NextCursor == "" || page.NextCursor == cursor {
 					return core.Page{Items: []core.Title{}, Total: page.Total}, nil
 				}
 				curOffset += len(page.Items)
@@ -1893,12 +1896,14 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 			return core.Page{}, err
 		}
 		all = append(all, batch...)
-		if page.NextCursor == "" || len(page.Items) == 0 || page.NextCursor == cursor {
+		if page.NextCursor == "" || page.NextCursor == cursor {
 			break
 		}
 		cursor = page.NextCursor
 	}
-	if q.Sort != "" {
+	if timeSort {
+		SortBrowseTimes(all, q)
+	} else if q.Sort != "" {
 		if err := s.sortTitles(ctx, all, q); err != nil {
 			return core.Page{}, err
 		}

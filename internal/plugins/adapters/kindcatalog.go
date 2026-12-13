@@ -1654,7 +1654,7 @@ func (c *KindCatalog) ChildrenFiltered(ctx context.Context, parent core.RatingKe
 // SkipChildren seeks in the ordered direct-child index. Recursive walks,
 // artist release groups and synthetic parts keep their existing paths.
 func (c *KindCatalog) SkipChildren(ctx context.Context, parent core.RatingKey, q frontend.ItemQuery, cursor string, n int) (string, int, bool, error) {
-	if c == nil || c.items == nil || c.libs == nil || !parent.IsPluginKey() || parent.IsPluginPartKey() || strings.HasPrefix(cursor, "part:") {
+	if c == nil || c.items == nil || c.libs == nil || !parent.IsPluginKey() || parent.IsPluginPartKey() || (strings.HasPrefix(cursor, "part:") || strings.HasPrefix(cursor, "stored-part:")) {
 		return "", 0, false, nil
 	}
 	item, libID, err := c.items.GetByKey(ctx, parent)
@@ -1692,7 +1692,7 @@ func (c *KindCatalog) SkipChildren(ctx context.Context, parent core.RatingKey, q
 		return "", 0, false, err
 	}
 	return c.items.SkipBrowse(ctx, pluginitems.BrowseQuery{
-		LibraryID: lib.ID, ParentRef: item.Ref, Levels: levels, Cursor: cursor, Policy: policy, Sort: "index",
+		LibraryID: lib.ID, ParentRef: item.Ref, Levels: levels, Cursor: cursor, Policy: policy, Sort: childBrowseSort(q), ViewerID: core.CatalogViewerID(ctx),
 	}, n)
 }
 
@@ -1801,6 +1801,11 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 		if err != nil {
 			return experience.PluginBrowsePage{}, err
 		}
+		if q.Sort.IsLastViewed() {
+			if err := c.items.LoadItemHistory(ctx, lib.ID, core.CatalogViewerID(ctx), page.Items); err != nil {
+				return experience.PluginBrowsePage{}, err
+			}
+		}
 		titles := c.projectItems(ctx, rec, lib, page.Items)
 		for i := range titles {
 			titles[i].ItemIndex = offset + i + 1
@@ -1838,145 +1843,47 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 		}
 		return c.projectChildPage(ctx, rec, lib, page), nil
 	}
-	if !recursive || !hasGrandchildLevels(rec.Decl, parentItem.Level) || (filtering && allDirect) {
-		if strings.HasPrefix(cursor, "part:") && !filtering {
-			self := c.projectItems(ctx, rec, lib, []core.KindItem{parentItem})
-			if parts := syntheticAudiobookParts(parentItem, self[0]); len(parts) > 1 {
-				return paginateSyntheticParts(self[0], parts, cursor, limit), nil
-			}
-			return experience.PluginBrowsePage{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
-		}
-		policy, e := c.items.LibraryPolicy(ctx, lib)
-		if e != nil {
-			return experience.PluginBrowsePage{}, e
-		}
-		page, err := c.items.Browse(ctx, pluginitems.BrowseQuery{LibraryID: lib.ID, ParentRef: parentItem.Ref, Levels: targetLevels, NoTotal: q.ChildScanLimit > 0, Cursor: cursor, Limit: limit, Policy: policy, Sort: "index"})
-		if err != nil {
-			return experience.PluginBrowsePage{}, err
-		}
-		if len(page.Items) == 0 && page.Total == 0 && !filtering {
-			self := c.projectItems(ctx, rec, lib, []core.KindItem{parentItem})
-			if parts := syntheticAudiobookParts(parentItem, self[0]); len(parts) > 1 {
-				return paginateSyntheticParts(self[0], parts, cursor, limit), nil
-			}
-			if cursor == "" && limit != 0 && parentItem.Playable && parentItem.Unavailable == nil {
-				if storedParts, perr := c.items.ListParts(ctx, parentItem.Ref); perr == nil && len(storedParts) > 0 && len(self) > 0 {
-					partTitles := make([]core.Title, 0, len(storedParts))
-					for _, part := range storedParts {
-						partTitles = append(partTitles, projectPartTitle(rec, lib, self[0], part))
-						if limit > 0 && len(partTitles) >= limit {
-							break
-						}
-					}
-					return experience.PluginBrowsePage{
-						Items:      partTitles,
-						Total:      len(storedParts),
-						TotalExact: true,
-					}, nil
-				}
-				if flatPlayableAlbum(rec.Decl, lib.Present) {
-					// A flat playable album has no track items to list; present
-					// the album itself once as its playable child.
-					return experience.PluginBrowsePage{Items: []core.Title{flatAlbumIncarnation(self[0])}, Total: 1, TotalExact: true}, nil
-				}
-			}
-		}
-		return experience.PluginBrowsePage{
-			Items:      c.projectItems(ctx, rec, lib, page.Items),
-			Total:      page.Total,
-			TotalExact: page.TotalExact,
-			NextCursor: page.NextCursor,
-		}, nil
+	if !filtering && (strings.HasPrefix(cursor, "part:") || strings.HasPrefix(cursor, "stored-part:")) {
+		return c.readChildParts(ctx, rec, lib, parentItem, q, cursor, limit)
 	}
-
-	// Recursive multi-level expansion (e.g. root -> intermediate -> leaf):
-	// walk descendants breadth-first from the store with bounded pages.
 	policy, err := c.items.LibraryPolicy(ctx, lib)
 	if err != nil {
 		return experience.PluginBrowsePage{}, err
 	}
-	kindMedia := ResolveKindMediaClass(rec.Decl, lib.Present)
-	parentMedia := rec.Decl.EffectiveLevelMedia(parentItem.Level, kindMedia)
-	var leaves []core.KindItem
-	queue := []core.ItemRef{parentItem.Ref}
-	const maxExpanded = 2000
-	scanned := 0
-	for len(queue) > 0 && len(leaves) < maxExpanded {
-		cur := queue[0]
-		queue = queue[1:]
-		childCursor := ""
-		for {
-			scanLimit := 200
-			if q.ChildScanLimit > 0 {
-				scanLimit = min(scanLimit, q.ChildScanLimit-scanned)
-				if scanLimit == 0 {
-					return experience.PluginBrowsePage{}, nil
-				}
-			}
-			page, err := c.items.Browse(ctx, pluginitems.BrowseQuery{NoTotal: true, LibraryID: lib.ID, ParentRef: cur, Cursor: childCursor, Limit: scanLimit, Policy: policy, Sort: "index"})
-			if err != nil {
-				return experience.PluginBrowsePage{}, err
-			}
-			scanned += len(page.Items)
-			for _, it := range page.Items {
-				if !filtering && rec.Decl.EffectiveLevelMedia(it.Level, kindMedia) != parentMedia {
-					// Unfiltered recursive leaf expansion stays within the
-					// container's own media class (e.g. artist Play, Shuffle,
-					// playlist, and scrobble stay on audio and exclude video
-					// concerts).
-					continue
-				}
-				// A playable container can still hold episodes in a stored
-				// subtree probe. Ordinary recursive playback stops at it.
-				isContainer := rec.Decl.HasChildLevels(it.Level) && (!it.Playable || q.ChildScanLimit > 0)
-				if isContainer {
-					queue = append(queue, it.Ref)
-				}
-				if filtering {
-					if targetLevelSet[it.Level] {
-						leaves = append(leaves, it)
-						if len(leaves) >= maxExpanded {
-							break
-						}
-					}
-				} else if !isContainer {
-					leaves = append(leaves, it)
-					if len(leaves) >= maxExpanded {
-						break
-					}
-				}
-			}
-			if page.NextCursor == "" || len(page.Items) == 0 || len(leaves) >= maxExpanded {
-				break
-			}
-			childCursor = page.NextCursor
+	query := pluginitems.BrowseQuery{
+		LibraryID: lib.ID, ParentRef: parentItem.Ref, Levels: targetLevels, Cursor: cursor,
+		Limit: limit, Policy: policy, ViewerID: core.CatalogViewerID(ctx),
+		NoTotal: q.ChildScanLimit > 0, Sort: childBrowseSort(q),
+	}
+	if !recursive || !hasGrandchildLevels(rec.Decl, parentItem.Level) || (filtering && allDirect) {
+		page, err := c.items.Browse(ctx, query)
+		if err != nil {
+			return experience.PluginBrowsePage{}, err
 		}
-	}
-	if len(leaves) == 0 && !filtering {
-		self := c.projectItems(ctx, rec, lib, []core.KindItem{parentItem})
-		if parts := syntheticAudiobookParts(parentItem, self[0]); len(parts) > 1 {
-			return paginateSyntheticParts(self[0], parts, cursor, limit), nil
+		if cursor == "" && len(page.Items) == 0 && !filtering {
+			return c.readChildParts(ctx, rec, lib, parentItem, q, cursor, limit)
 		}
+		return c.projectChildPage(ctx, rec, lib, page), nil
 	}
-	offset := 0
-	if cursor != "" {
-		if n, err := strconv.Atoi(cursor); err == nil && n >= 0 {
-			offset = n
-		}
+	page, err := c.readRecursiveChildren(ctx, rec, lib, parentItem, q, query, targetLevelSet)
+	if err != nil {
+		return experience.PluginBrowsePage{}, err
 	}
-	if limit <= 0 {
-		limit = 200
+	if cursor == "" && page.Total == 0 && page.NextCursor == "" && !filtering {
+		return c.readChildParts(ctx, rec, lib, parentItem, q, cursor, limit)
 	}
-	start, end := paging.Bounds(len(leaves), offset, limit)
-	next := ""
-	if end < len(leaves) {
-		next = strconv.Itoa(end)
+	return c.projectChildPage(ctx, rec, lib, page), nil
+}
+
+func childBrowseSort(q frontend.ItemQuery) string {
+	switch {
+	case q.Sort.IsLastViewed():
+		return mapBrowseSort(core.SortLastViewed, q.Desc)
+	case q.Sort == core.SortUpdated:
+		return mapBrowseSort(q.Sort, q.Desc)
+	default:
+		return "index"
 	}
-	return experience.PluginBrowsePage{
-		Items:      c.projectItems(ctx, rec, lib, leaves[start:end]),
-		Total:      len(leaves),
-		NextCursor: next,
-	}, nil
 }
 
 func (c *KindCatalog) projectChildPage(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, page pluginitems.BrowsePage) experience.PluginBrowsePage {
@@ -3123,6 +3030,7 @@ func buildSyntheticPartTitle(parent core.Title, part core.KindItemPart) (core.Ti
 		LibraryID:         parent.LibraryID,
 		ItemIndex:         part.Index + 1,
 		PluginAddedAt:     parent.PluginAddedAt,
+		UpdatedAt:         parent.UpdatedAt,
 		LandscapeCard:     parent.LandscapeCard,
 		DateDisplay:       parent.DateDisplay,
 		MBItemType:        "Audio",
@@ -3149,36 +3057,6 @@ func buildSyntheticPartTitle(parent core.Title, part core.KindItemPart) (core.Ti
 		MediaParents:      parents,
 		MediaCredits:      append([]core.MediaCredit(nil), parent.MediaCredits...),
 	}, true
-}
-
-func paginateSyntheticParts(parent core.Title, parts []core.KindItemPart, cursor string, limit int) experience.PluginBrowsePage {
-	offset := 0
-	if cursor != "" {
-		raw := strings.TrimPrefix(cursor, "part:")
-		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
-			offset = n
-		}
-	}
-	if limit <= 0 {
-		limit = 200
-	}
-	start, end := paging.Bounds(len(parts), offset, limit)
-	items := make([]core.Title, 0, end-start)
-	for _, p := range parts[start:end] {
-		if pt, ok := buildSyntheticPartTitle(parent, p); ok {
-			items = append(items, pt)
-		}
-	}
-	next := ""
-	if end < len(parts) {
-		next = "part:" + strconv.Itoa(end)
-	}
-	return experience.PluginBrowsePage{
-		Items:      items,
-		Total:      len(parts),
-		TotalExact: true,
-		NextCursor: next,
-	}
 }
 
 func itemFieldString(fields map[string]json.RawMessage, keys ...string) string {

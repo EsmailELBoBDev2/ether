@@ -260,13 +260,14 @@ type CallRecord struct {
 }
 
 type storage struct {
-	db                      *sql.DB
-	sealer                  config.FieldSealer
-	now                     func() time.Time
-	settingsRevision        atomic.Uint64
-	settingsCache           sync.Map // plugin ID -> cachedSettings
-	settingsCacheTTL        time.Duration
-	publishSettingsChange   func(context.Context)
+	db                    *sql.DB
+	sealer                config.FieldSealer
+	now                   func() time.Time
+	settingsRevision      atomic.Uint64
+	settingsCache         sync.Map // plugin ID -> cachedSettings
+	settingsCacheTTL      time.Duration
+	publishSettingsChange func(context.Context)
+
 	hostAccessMu            sync.Mutex
 	hostAccessRevision      atomic.Uint64
 	hostAccessCacheTTL      time.Duration

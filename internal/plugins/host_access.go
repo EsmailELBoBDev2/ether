@@ -60,7 +60,7 @@ func DisableRetiredPlugin(ctx context.Context, db *sql.DB, bus clusterbus.Bus, i
 	s := storage{db: db}
 	if bus != nil {
 		s.publishHostAccessChange = func(ctx context.Context) {
-			_ = publishHostAccessChange(ctx, bus, "")
+			_ = publishHostAccessChange(ctx, bus, clusterbus.NewOrigin())
 		}
 	}
 	return s.writeHostAccess(ctx, `UPDATE plugins_installed SET enabled=0 WHERE id=?`, id)

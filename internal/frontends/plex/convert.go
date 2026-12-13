@@ -1594,7 +1594,7 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 			ps.DisplayTitle = audioDisplayTitle(st)
 			ps.ExtendedDisplayTitle = extendedTitle(st, ps.DisplayTitle, audioStreamCodecLabel(st))
 		case "subtitle":
-			ps.HearingImpaired, ps.VisualImpaired, ps.Comment = boolPtrIf(effective.SDH), trueDisposition(st.VisualImpaired), trueDisposition(st.Commentary)
+			ps.HearingImpaired, ps.VisualImpaired, ps.Comment = trueDisposition(st.HearingImpaired), trueDisposition(st.VisualImpaired), trueDisposition(st.Commentary)
 			ps.StreamType = 3
 			ps.CanAutoSync = model.Ptr(false) // no voice-activity data
 			if st.External {

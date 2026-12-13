@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/language"
 )
 
 func logBitmapSubtitleDelivery(ctx context.Context, id string, generation uint64, media frontend.MediaInfo, c client, path, plan object) {
@@ -209,13 +210,13 @@ func subtitleDelivery(plan object, id string) object {
 
 func sourceTrack(track frontend.StreamInfo) object {
 	effective := frontend.DescribeTrack(track)
-	language := track.Language
-	if effective.Language() != "" {
-		language = effective.Language()
+	code := track.Language
+	if effective.Language() != "" && effective.Language() != language.Canonical(code) {
+		code = effective.Language()
 	}
 	t := object{
 		"id": strconv.Itoa(track.Index), "streamIndex": track.Index, "kind": track.Type,
-		"language": language, "name": track.Title, "codec": track.Codec,
+		"language": code, "name": track.Title, "codec": track.Codec,
 		"default": track.Default, "forced": effective.Partial,
 	}
 	if track.Type == "audio" {

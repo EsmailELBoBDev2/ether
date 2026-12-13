@@ -218,9 +218,18 @@ func breakTimeMS(seconds float64) int64 {
 }
 
 func combineBreakSignals(s breakSignals, duration time.Duration) []BreakPoint {
-	silence := make([][2]int64, 0, len(s.silent))
+	type interval struct{ start, end int64 }
+	silence := make([]interval, 0, len(s.silent))
 	for _, run := range s.silent {
-		silence = append(silence, [2]int64{breakTimeMS(run.start), breakTimeMS(run.end)})
+		silence = append(silence, interval{breakTimeMS(run.start), breakTimeMS(run.end)})
+	}
+	sort.Slice(silence, func(i, j int) bool { return silence[i].start < silence[j].start })
+	latestEnd := make([]int64, len(silence))
+	for i, run := range silence {
+		latestEnd[i] = run.end
+		if i > 0 {
+			latestEnd[i] = max(latestEnd[i], latestEnd[i-1])
+		}
 	}
 	var out []BreakPoint
 	for _, b := range s.black {
@@ -229,9 +238,15 @@ func combineBreakSignals(s breakSignals, duration time.Duration) []BreakPoint {
 		if length < 300 || length > 3000 {
 			continue
 		}
-		for _, audio := range silence {
-			overlap := min(end, audio[1]) - max(start, audio[0])
-			if 5*overlap < 4*length {
+		// Search only runs that could provide the required 80% overlap.
+		required := (4*length + 4) / 5
+		first := sort.Search(len(silence), func(i int) bool { return latestEnd[i] >= start+required })
+		for _, audio := range silence[first:] {
+			if audio.start > end-required {
+				break
+			}
+			overlap := min(end, audio.end) - max(start, audio.start)
+			if overlap < required {
 				continue
 			}
 			confidence := .91
@@ -274,8 +289,8 @@ func normalizeBreakPoints(points []BreakPoint, duration int64) []BreakPoint {
 }
 
 // SelectBreaks solves the ordered K-point spacing problem with dynamic
-// programming. Confidence dominates; spacing towards ideal act lengths breaks
-// ties. It returns fewer than K whenever evidence or safe spacing is lacking.
+// programming. It fills as many slots as spacing allows, ranking solutions of
+// the same size by confidence and distance from ideal act lengths.
 func SelectBreaks(points []BreakPoint, duration int64, k int, spacing int64) []BreakPoint {
 	if k <= 0 || duration <= 0 {
 		return nil

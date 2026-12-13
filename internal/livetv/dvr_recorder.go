@@ -342,7 +342,7 @@ func (r *dvrRecorder) open(ctx context.Context) (dvr.Recording, *os.File, error)
 }
 
 func dvrHasCheckpoint(rec dvr.Recording) bool {
-	return rec.SizeBytes > 0 || rec.DurationMS > 0 || rec.MediaPrefix != nil || rec.Capture != nil
+	return rec.SizeBytes > 0 || rec.DurationMS > 0 || rec.MediaPrefix != nil
 }
 
 func openDVRFile(dir string, rec *dvr.Recording) (*os.File, error) {
@@ -430,7 +430,7 @@ func checkedDVRFileSize(root *os.Root, path string, rec dvr.Recording) (int64, e
 }
 
 func validateDVRFileSize(root *os.Root, path string, size int64, rec dvr.Recording) (int64, error) {
-	if size < rec.SizeBytes || (size == 0 && (rec.DurationMS > 0 || rec.MediaPrefix != nil)) {
+	if size < rec.SizeBytes || (size == 0 && rec.DurationMS > 0) {
 		return 0, errDVRMediaUnavailable
 	}
 	if rec.MediaPrefix != nil && size > 0 {

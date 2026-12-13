@@ -312,24 +312,25 @@ func (s *Service) lookup(ctx context.Context, cfg config.EffectiveReleaseHealth,
 			At     *int64 `json:"at"`
 		} `json:"results"`
 	}
-	if s.post(ctx, cfg.HubURL, "/api/v1/health/lookup", input, &response) {
-		for _, key := range keys {
-			status := response.Results[key].Status
-			if status == "unplayable" || (status == "dead" && response.Complete) {
-				if budget != nil {
-					budget.answers.Store(cacheKey, true)
-				}
-				return ErrBlocked
-			}
-		}
-		if budget != nil {
-			budget.answers.Store(cacheKey, false)
-		}
+	if !s.post(ctx, cfg.HubURL, "/api/v1/health/lookup", input, func(raw []byte) bool {
+		return json.Unmarshal(raw, &response) == nil && response.Results != nil
+	}) {
+		return nil
+	}
+	blocked := slices.ContainsFunc(keys, func(key string) bool {
+		status := response.Results[key].Status
+		return status == "unplayable" || (status == "dead" && response.Complete)
+	})
+	if budget != nil {
+		budget.answers.Store(cacheKey, blocked)
+	}
+	if blocked {
+		return ErrBlocked
 	}
 	return nil
 }
 
-func (s *Service) post(ctx context.Context, base, suffix string, input, output any) bool {
+func (s *Service) post(ctx context.Context, base, suffix string, input any, decode func([]byte) bool) bool {
 	if raw, ok := config.EnvReleaseHealthHubURL(); ok && strings.TrimSpace(raw) == base {
 		ctx = egress.WithOperatorCredential(ctx)
 	}
@@ -355,12 +356,12 @@ func (s *Service) post(ctx context.Context, base, suffix string, input, output a
 	if res.StatusCode/100 != 2 {
 		return false
 	}
-	if output == nil {
+	if decode == nil {
 		return true
 	}
 	const maxResponse = 64 << 10
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
-	return err == nil && len(raw) <= maxResponse && json.Unmarshal(raw, output) == nil
+	return err == nil && len(raw) <= maxResponse && decode(raw)
 }
 
 type result struct {

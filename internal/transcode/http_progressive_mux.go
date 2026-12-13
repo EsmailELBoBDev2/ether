@@ -301,11 +301,11 @@ func (s *httpSession) serveProgressiveMux(w http.ResponseWriter, r *http.Request
 		h.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%s", start, end-1, length))
 		h.Set("Content-Length", strconv.FormatInt(end-start, 10))
 		w.WriteHeader(http.StatusPartialContent)
-		s.writeProgressiveMux(w, r, p, &cursor, end)
+		s.writeProgressiveMux(w, r, p, &cursor, end, http.StatusPartialContent)
 		return true
 	}
 	w.WriteHeader(http.StatusOK)
-	s.writeProgressiveMux(w, r, p, &cursor, 0)
+	s.writeProgressiveMux(w, r, p, &cursor, 0, http.StatusOK)
 	return true
 }
 
@@ -317,8 +317,8 @@ func (s *httpSession) rejectProgressiveRange(w http.ResponseWriter, start, writt
 	http.Error(w, "progressive byte range unavailable", http.StatusRequestedRangeNotSatisfiable)
 }
 
-func (s *httpSession) writeProgressiveMux(w http.ResponseWriter, r *http.Request, p *progressiveMux, cursor *int64, end int64) {
-	fw := flushWriter{ResponseWriter: w, s: s, timeout: s.m.opts.httpWriteTimeout}
+func (s *httpSession) writeProgressiveMux(w http.ResponseWriter, r *http.Request, p *progressiveMux, cursor *int64, end int64, status int) {
+	fw := flushWriter{ResponseWriter: w, s: s, timeout: s.m.opts.httpWriteTimeout, method: r.Method, status: status}
 	buf := make([]byte, progressiveReadSize)
 	for off := *cursor; end == 0 || off < end; {
 		index, offset := progressivePage(off)

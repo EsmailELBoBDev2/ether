@@ -1192,11 +1192,18 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 		http.ServeContent(w, r, name, mod, content)
 		return
 	}
-	// Ranged media bytes are also delivery; HEAD and init metadata are not.
+	// Range requests can prove playback, including when If-Range falls back
+	// to a full body. Keep them out of sequential bitrate sampling.
 	if r.Header.Get("Range") != "" {
 		cw := &countingWriter{ResponseWriter: w}
 		http.ServeContent(cw, r, name, mod, content)
-		if cw.status == http.StatusPartialContent && cw.err == nil && cw.bytes > 0 && r.Context().Err() == nil {
+		if cw.err == nil && r.Context().Err() == nil && core.PlaybackMediaDelivered(r.Method, true, cw.status, cw.bytes) {
+			if cw.status == http.StatusOK {
+				size, err := content.Seek(0, io.SeekEnd)
+				if err != nil || cw.bytes != size {
+					return
+				}
+			}
 			s.mu.Lock()
 			s.playbackDelivered = true
 			s.mu.Unlock()
@@ -1217,7 +1224,8 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 	http.ServeContent(cw, r, name, mod, content)
 	dur := s.goodput.now().Sub(start)
 	backlog, stall := cw.finishTCP()
-	if cw.status != http.StatusOK || cw.err != nil || cw.bytes != size || size == 0 || r.Context().Err() != nil {
+	if cw.status != http.StatusOK || cw.err != nil || cw.bytes != size || r.Context().Err() != nil ||
+		!core.PlaybackMediaDelivered(r.Method, true, cw.status, cw.bytes) {
 		return
 	}
 	if remoteDelivery(r) {

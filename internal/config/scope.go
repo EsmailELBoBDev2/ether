@@ -59,8 +59,7 @@ var sectionScopes = map[string]Scope{
 	"plugins":         Shared,
 	"signInProviders": Shared,
 	// Radarr and Sonarr connections provide library membership on all nodes.
-	"arrIntegrations":  Shared,
-	"arrPathOverrides": Local,
+	"arrIntegrations": Shared,
 	// Spike serves files from this node's disk.
 	"spike": Local,
 	// Each node holds its own connection settings; the URL is sealed.

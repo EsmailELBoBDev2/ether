@@ -307,7 +307,6 @@ func (a *App) storedArrKnownFiles(ctx context.Context, row config.ArrIntegration
 // without storing anything or creating roots (the Test button's
 // view of a connection that may never be saved).
 func (a *App) computeArrDiscovery(ctx context.Context, row config.ArrIntegration) (ArrRootDiscovery, error) {
-	row = a.localArrPaths(row)
 	if a.db == nil || row.Disabled {
 		return ArrRootDiscovery{ConnectionID: row.ID}, nil
 	}
@@ -682,17 +681,9 @@ func (a *App) storeArrLocalRoots(ctx context.Context, disc ArrRootDiscovery) err
 	return tx.Commit()
 }
 
-func (a *App) localArrPaths(row config.ArrIntegration) config.ArrIntegration {
-	if a.cfg == nil {
-		return row
-	}
-	return a.cfg.Get().ArrPathsForNode(row)
-}
-
 // arrPathMappings returns the mappings localArrForRoot translates
 // with: the owner's manual mapping first, then stored discoveries.
 func (a *App) arrPathMappings(ctx context.Context, row config.ArrIntegration) []ArrPathMapping {
-	row = a.localArrPaths(row)
 	var out []ArrPathMapping
 	if row.ArrPath != "" && row.EtherPath != "" {
 		out = append(out, ArrPathMapping{

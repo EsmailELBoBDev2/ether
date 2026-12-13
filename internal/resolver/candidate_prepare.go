@@ -342,7 +342,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 		key = exactTitleKey
 	}
 
-	var completeObservation func(context.Context)
+	var completeObservation func(context.Context, core.Release)
 	if title != nil && s.beginObservation != nil && vault.KeyOf(rel) == "" {
 		completeObservation = s.beginObservation(ctx, title, rel)
 	}
@@ -487,7 +487,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 			}
 			if v.healthy && v.err == nil && !v.healthCached {
 				if completeObservation != nil {
-					s.persistBookkeeping(ctx, completeObservation)
+					s.persistBookkeeping(ctx, func(ctx context.Context) { completeObservation(ctx, rel) })
 				} else if title != nil && s.observed != nil && vault.KeyOf(rel) == "" {
 					s.persistBookkeeping(ctx, func(ctx context.Context) { s.observed(ctx, title, rel) })
 				}

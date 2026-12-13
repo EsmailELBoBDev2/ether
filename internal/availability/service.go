@@ -898,12 +898,12 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 // and prepared sessions without health evidence do not call this method.
 func (s *Service) Observe(ctx context.Context, t *core.Title, r core.Release) {
 	if complete := s.BeginObservation(ctx, t, r); complete != nil {
-		complete(ctx)
+		complete(ctx, r)
 	}
 }
 
 // BeginObservation captures the descriptor revision before playback checks it.
-func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Release) func(context.Context) {
+func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Release) func(context.Context, core.Release) {
 	if t == nil || t.Adult || (!t.IsReleased(s.now()) && t.Type != core.TypeEpisode) {
 		return nil
 	}
@@ -912,20 +912,24 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 	}
 	sources := snapshotSources(s.d.Feeds.FeedSources())
 	f := sources.origin(r)
-	if f.ID == "" {
-		if !sources.canUseProbeOrigin(r) {
-			return nil
-		}
+	attributable := f.ID != "" || sources.canUseProbeOrigin(r)
+	if f.ID == "" && attributable {
 		f = core.ReleaseFeed{ID: "probe", Name: cmp.Or(r.Indexer, "playback"), Generation: "probe", Protocol: r.Protocol, Supported: true}
 	}
 	policy := s.policy()
 	gp := s.currentGatePolicy()
-	guard, args, err := s.captureObservation(ctx, f, t.Key, r.ID)
-	if err != nil {
-		return nil
-	}
-	return func(ctx context.Context) {
-		_, reason, err := s.d.Validator.FeedCandidate(ctx, t, r)
+	guard, args, captureErr := s.captureObservation(ctx, f, t.Key, r.ID)
+	return func(ctx context.Context, checked core.Release) {
+		if season := releaseSeasonKey(t); season != 0 {
+			s.RevealSeason(ctx, season)
+		}
+		if captureErr != nil || !attributable {
+			return
+		}
+		if checked.Info.Title == "" && checked.Name != "" {
+			checked.Info = releaseparse.Parse(checked.Name)
+		}
+		_, reason, err := s.d.Validator.FeedCandidate(ctx, t, checked)
 		if err != nil || reason != "" {
 			return
 		}
@@ -933,16 +937,15 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 			_ = s.openGate(ctx, gp, t.Key, cmp.Or(r.Indexer, "playback"), s.now().Unix())
 			return
 		}
-		revision, err := s.writeObservation(ctx, f, *t, r, policy, guard, args...)
+		// The resolver adds content hashes while fetching. Keep them in the payload
+		// and use the descriptor seen before the check as the material identity.
+		digest := observationDigest(r)[:65] + releasePolicyDigest(checked)
+		revision, err := s.writeObservation(ctx, f, *t, checked, policy, digest, guard, args...)
 		if err != nil {
 			return
 		}
 		defer s.clearVisibility()
-		if s.recordVerifiedRelease(ctx, f, *t, r, revision, policy, playbackEvidenceReason, -1, gp) {
-			if season := releaseSeasonKey(t); season != 0 {
-				s.RevealSeason(ctx, season)
-			}
-		}
+		s.recordVerifiedRelease(ctx, f, *t, checked, revision, policy, playbackEvidenceReason, -1, gp)
 	}
 }
 

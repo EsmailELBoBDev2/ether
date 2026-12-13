@@ -532,7 +532,7 @@ func (s *Service) rememberVerifiedReveal(ctx context.Context, src core.ReleaseFe
 	}
 	st, exists := observations[observationKey(r.ID, ep.Key, src.ID)]
 	guard, args := observationGuard(st.gen, st.revision, exists)
-	revision, err := s.writeObservation(ctx, src, ep, r, policy, guard, args...)
+	revision, err := s.writeObservation(ctx, src, ep, r, policy, "", guard, args...)
 	if err != nil {
 		return false
 	}

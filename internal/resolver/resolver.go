@@ -107,7 +107,7 @@ type Options struct {
 	SearchObserved       func(context.Context, *core.Title, []core.Release)
 	Discovered           func(context.Context, *core.Title) []core.Release
 	Observed             func(context.Context, *core.Title, core.Release)
-	BeginObservation     func(context.Context, *core.Title, core.Release) func(context.Context)
+	BeginObservation     func(context.Context, *core.Title, core.Release) func(context.Context, core.Release)
 	Invalidated          func(context.Context, string)
 	PinVisibilityChanged func()
 	// SeriesNamesake reports a same-name show with a different premiere year.
@@ -366,7 +366,7 @@ type Service struct {
 	searchObserved       func(context.Context, *core.Title, []core.Release)
 	discovered           func(context.Context, *core.Title) []core.Release
 	observed             func(context.Context, *core.Title, core.Release)
-	beginObservation     func(context.Context, *core.Title, core.Release) func(context.Context)
+	beginObservation     func(context.Context, *core.Title, core.Release) func(context.Context, core.Release)
 	invalidated          func(context.Context, string)
 	pinVisibilityChanged func()
 	usenetServing        func() bool

@@ -275,10 +275,10 @@ func (s *Service) remember(ctx context.Context, f core.ReleaseFeed, t core.Title
 }
 
 func (s *Service) rememberRevision(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, policy string) (int64, error) {
-	return s.writeObservation(ctx, f, t, r, policy, "")
+	return s.writeObservation(ctx, f, t, r, policy, "", "")
 }
 
-func (s *Service) writeObservation(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, policy, guard string, guardArgs ...any) (int64, error) {
+func (s *Service) writeObservation(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, policy, digest, guard string, guardArgs ...any) (int64, error) {
 	defer s.clearVisibility()
 	if r.Info.Title == "" && r.Name != "" {
 		r.Info = releaseparse.Parse(r.Name)
@@ -289,7 +289,10 @@ func (s *Service) writeObservation(ctx context.Context, f core.ReleaseFeed, t co
 	}
 	now := s.now().Unix()
 	var revision int64
-	args := append([]any{r.ID, t.Key, f.ID, f.Generation, raw, t.Title, r.Name, r.Protocol, now, now, t.Popularity, policy, observationDigest(r)}, guardArgs...)
+	if digest == "" {
+		digest = observationDigest(r)
+	}
+	args := append([]any{r.ID, t.Key, f.ID, f.Generation, raw, t.Title, r.Name, r.Protocol, now, now, t.Popularity, policy, digest}, guardArgs...)
 	err = s.db.QueryRowContext(ctx, observationColumns+`(?,?,?,?,?,?,?,?,?,?,?,?,?)`+observationConflict+guard+` RETURNING revision`, args...).Scan(&revision)
 	if err == nil {
 		s.publishConsoleEvidence(ctx, t.Key, r, f.ID, policy, -1)

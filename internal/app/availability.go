@@ -89,7 +89,7 @@ func (a *App) discoveredReleases(ctx context.Context, t *core.Title) []core.Rele
 	}
 	return a.availability.Candidates(ctx, t)
 }
-func (a *App) beginReleaseObservation(ctx context.Context, t *core.Title, r core.Release) func(context.Context) {
+func (a *App) beginReleaseObservation(ctx context.Context, t *core.Title, r core.Release) func(context.Context, core.Release) {
 	if a.availability == nil {
 		return nil
 	}

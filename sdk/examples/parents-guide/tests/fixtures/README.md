@@ -1,0 +1,1 @@
+Synthetic IMDb GraphQL fixtures use the response shape from the plugin's request: `data.title.parentsGuide.categories`, category and severity text, and `guideItems.edges[].node` with spoiler and plain text fields. They are for offline parser tests and are not live IMDb responses. The `textsev_*.json` fixtures exercise severity merging with None/Mild/Moderate/Severe values.

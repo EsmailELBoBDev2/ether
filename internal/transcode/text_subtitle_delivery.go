@@ -164,12 +164,16 @@ waitForWindow:
 				http.NotFound(w, r)
 				return
 			}
+			if !canConfirmSilence {
+				cues = collected
+				break
+			}
 			collected = cuesInSegment(collected, from, to)
 			// The video muxer can finish this segment before FFmpeg writes
 			// its separate subtitle output, especially on the first segment
 			// after a seek. Prefer the packet probe for an empty window where
 			// it can stop at the video clock even during long stretches of silence.
-			if len(collected) > 0 || !canConfirmSilence {
+			if len(collected) > 0 {
 				cues = collected
 				break
 			}

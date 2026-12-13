@@ -793,13 +793,16 @@ func (s *Server) personTags(key frontend.RatingKey, ps, display []frontend.Perso
 			shown := p
 			if display != nil {
 				shown = display[i]
-				// The overlay can change display fields, but the original
-				// role is the evidence used to find the person link.
-				if hasMatch && shown.Role != p.Role && matched.Role != "" {
-					shown.Role = matched.Role
-				}
-				if hasMatch && shown.ThumbPath != p.ThumbPath && plexImageURL(matched.Thumb) {
-					shown.ThumbPath = matched.Thumb
+				// Prefer display fields from the same credit that supplied
+				// the link whenever the overlay enriched this person.
+				if hasMatch && (shown.Role != p.Role || shown.ThumbPath != p.ThumbPath) {
+					if matched.Role != "" && matched.Role != shown.Role {
+						shown.Role = matched.Role
+						shown.ThumbPath = p.ThumbPath
+					}
+					if plexImageURL(matched.Thumb) {
+						shown.ThumbPath = matched.Thumb
+					}
 				}
 			}
 			if withRole {

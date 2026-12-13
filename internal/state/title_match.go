@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -20,6 +23,9 @@ CREATE INDEX IF NOT EXISTS state_playlist_items_title_match ON state_playlist_it
 
 // RekeyTitle moves title-bound state in the caller's transaction.
 func RekeyTitle(ctx context.Context, tx *sql.Tx, ranges []core.TitleKeyRange) error {
+	if err := advanceRekeyedPlaylistRevisions(ctx, tx, ranges); err != nil {
+		return fmt.Errorf("title match: playlist revisions: %w", err)
+	}
 	historyKeys := make(map[[2]int64]bool)
 	for _, r := range ranges {
 		if r.Delta == 0 {
@@ -41,6 +47,56 @@ func RekeyTitle(ctx context.Context, tx *sql.Tx, ranges []core.TitleKeyRange) er
 	for keys := range historyKeys {
 		if err := rebuildHistoryRanks(ctx, tx, keys); err != nil {
 			return fmt.Errorf("title match: history ranks: %w", err)
+		}
+	}
+	return nil
+}
+
+// Lock affected headers before changing entries, in the same order as
+// playlist edits. A playlist with entries in multiple ranges advances once.
+func advanceRekeyedPlaylistRevisions(ctx context.Context, tx *sql.Tx, ranges []core.TitleKeyRange) error {
+	const batchSize = 400
+	affected := make(map[int64]struct{})
+	for chunk := range store.Chunks(ranges, batchSize) {
+		var matches []string
+		var args []any
+		for _, r := range chunk {
+			if r.Delta != 0 {
+				matches = append(matches, "SELECT playlist_id FROM state_playlist_items WHERE rating_key BETWEEN ? AND ?")
+				args = append(args, r.First, r.Last)
+			}
+		}
+		if len(matches) == 0 {
+			continue
+		}
+		rows, err := tx.QueryContext(ctx, strings.Join(matches, " UNION "), args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			affected[id] = struct{}{}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+	}
+	now := time.Now().UnixNano()
+	for chunk := range store.Chunks(slices.Sorted(maps.Keys(affected)), batchSize) {
+		args := []any{now, now}
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE state_playlists
+   SET updated_at=CASE WHEN updated_at>=? THEN updated_at+1 ELSE ? END
+   WHERE id IN (`+store.Placeholders(len(chunk))+`)`, args...); err != nil {
+			return err
 		}
 	}
 	return nil

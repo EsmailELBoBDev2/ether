@@ -361,8 +361,8 @@ type ListRows struct {
 type Page struct {
 	Items []Title
 	Total int
-	// PlaylistOccurrences parallels Items for pages over a stored playlist.
-	PlaylistOccurrences []int
+	// PlaylistItemIDs parallels Items for pages over a stored playlist.
+	PlaylistItemIDs []int64
 	// TotalExact reports whether Total is an exact count of all items matching
 	// the query (never a page-window estimate).
 	TotalExact bool

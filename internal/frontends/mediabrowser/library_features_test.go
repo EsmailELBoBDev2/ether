@@ -43,10 +43,8 @@ func (p *playlistExperience) MovePlaylistItem(_ context.Context, _ *frontend.Vie
 }
 func (p *playlistExperience) EditPlaylistEntries(_ context.Context, _ *frontend.Viewer, _ core.RatingKey, resolve func([]frontend.PlaylistEntry) (frontend.PlaylistMutation, error)) error {
 	entries := make([]frontend.PlaylistEntry, len(p.playlist.Items))
-	seen := make(map[core.RatingKey]int)
 	for i, key := range p.playlist.Items {
-		entries[i] = frontend.PlaylistEntry{StorageID: int64(i + 1), Title: core.Title{Key: key}, Occurrence: seen[key]}
-		seen[key]++
+		entries[i] = frontend.PlaylistEntry{StorageID: int64(i + 1), Title: core.Title{Key: key}}
 	}
 	edit, err := resolve(entries)
 	if err == nil {
@@ -80,7 +78,7 @@ func TestJellyfinPlaylistMutationsAndFutureEpisodes(t *testing.T) {
 		if key == show {
 			return frontend.Page{Items: []frontend.Title{future}, Total: 1}, nil
 		}
-		return frontend.Page{Items: []frontend.Title{movie}, Total: 1, PlaylistOccurrences: []int{0}}, nil
+		return frontend.Page{Items: []frontend.Title{movie}, Total: 1, PlaylistItemIDs: []int64{1}}, nil
 	}
 	exp.UserDataFunc = func(context.Context, *frontend.Viewer, []frontend.RatingKey) (map[frontend.RatingKey]frontend.WatchStatus, error) {
 		return map[frontend.RatingKey]frontend.WatchStatus{}, nil
@@ -117,7 +115,7 @@ func TestJellyfinPlaylistMutationsAndFutureEpisodes(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"PlaylistItemId"`) || !strings.Contains(w.Body.String(), `"Name":"One"`) {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	entry := ids.RatingKeyGUID(movie.Key)
+	entry := playlistItemID(1)
 	w = httptest.NewRecorder()
 	r = httptest.NewRequest(http.MethodDelete, "/Playlists/"+id+"/Items?EntryIds="+entry, nil)
 	r.Header.Set("X-Emby-Token", "grant")

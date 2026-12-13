@@ -115,17 +115,25 @@ func (s *State) loadPlaylistFrom(ctx context.Context, db playlistQuerier, userID
 	if err := json.Unmarshal(itemsJSON, &p.ItemIDs); err != nil {
 		return nil, err
 	}
-	var dates []int64
-	if err := json.Unmarshal(datesJSON, &dates); err != nil {
+	p.ItemAddedAt, err = decodePlaylistDates(datesJSON)
+	if err != nil {
 		return nil, err
 	}
-	p.ItemAddedAt = make([]time.Time, len(dates))
+	return p, nil
+}
+
+func decodePlaylistDates(encoded []byte) ([]time.Time, error) {
+	var dates []int64
+	if err := json.Unmarshal(encoded, &dates); err != nil {
+		return nil, err
+	}
+	out := make([]time.Time, len(dates))
 	for i, added := range dates {
 		if added > 0 {
-			p.ItemAddedAt[i] = time.Unix(0, added).UTC()
+			out[i] = time.Unix(0, added).UTC()
 		}
 	}
-	return p, nil
+	return out, nil
 }
 
 // List returns the user's playlists (with items), most recently updated first.
@@ -147,6 +155,8 @@ func (s *State) LoadPlaylistMembers(ctx context.Context, userID int64, headers [
 	args := make([]any, 0, len(out))
 	for i := range out {
 		out[i].Items = []core.RatingKey{}
+		out[i].ItemIDs = nil
+		out[i].ItemAddedAt = nil
 		id := out[i].Key.TMDB()
 		byID[id] = i
 		args = append(args, id)
@@ -157,15 +167,15 @@ func (s *State) LoadPlaylistMembers(ctx context.Context, userID int64, headers [
 	array := s.playlistArrayAggregate()
 	for chunk := range store.Chunks(args, 400) {
 		rows, err := s.db.QueryContext(ctx, `SELECT playlist_id,`+array+`(rating_key ORDER BY position),`+
-			array+`(item_id ORDER BY position) FROM state_playlist_items WHERE playlist_id IN (SELECT id FROM state_playlists WHERE user_id=? AND id IN (`+
+			array+`(item_id ORDER BY position),`+array+`(added_at ORDER BY position) FROM state_playlist_items WHERE playlist_id IN (SELECT id FROM state_playlists WHERE user_id=? AND id IN (`+
 			store.Placeholders(len(chunk))+`)) GROUP BY playlist_id`, append([]any{userID}, chunk...)...)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
 			var id int64
-			var keysJSON, itemsJSON []byte
-			if err := rows.Scan(&id, &keysJSON, &itemsJSON); err != nil {
+			var keysJSON, itemsJSON, datesJSON []byte
+			if err := rows.Scan(&id, &keysJSON, &itemsJSON, &datesJSON); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -178,6 +188,12 @@ func (s *State) LoadPlaylistMembers(ctx context.Context, userID int64, headers [
 				rows.Close()
 				return nil, err
 			}
+			dates, err := decodePlaylistDates(datesJSON)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			playlist.ItemAddedAt = dates
 		}
 		err = rows.Err()
 		rows.Close()

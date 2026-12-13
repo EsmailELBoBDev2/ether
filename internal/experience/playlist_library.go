@@ -1,15 +1,18 @@
 package experience
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -43,12 +46,39 @@ func (s *Service) Playlists(ctx context.Context, viewer *core.Viewer, q frontend
 	if err != nil {
 		return frontend.PlaylistPage{}, err
 	}
+	term := strings.ToLower(strings.TrimSpace(q.Query))
 	owned := make([]core.Playlist, 0, len(lists))
 	for _, playlist := range lists {
 		if playlist.UserID != v.ID || playlist.Key == 0 {
 			continue
 		}
-		owned = append(owned, playlist)
+		if (!q.StoredPlaylistsOnly || playlist.SmartURI == "") && strings.Contains(strings.ToLower(playlist.Title), term) {
+			owned = append(owned, playlist)
+		}
+	}
+	switch q.Sort.Sort {
+	case core.SortTitle, core.SortAdded, core.SortUpdated:
+		slices.SortStableFunc(owned, func(a, b core.Playlist) int {
+			order := 0
+			switch q.Sort.Sort {
+			case core.SortTitle:
+				name := func(pl core.Playlist) string {
+					if pl.TitleSort != "" {
+						return strings.ToLower(pl.TitleSort)
+					}
+					return strings.ToLower(pl.Title)
+				}
+				order = cmp.Compare(name(a), name(b))
+			case core.SortAdded:
+				order = a.AddedAt.Compare(b.AddedAt)
+			case core.SortUpdated:
+				order = a.UpdatedAt.Compare(b.UpdatedAt)
+			}
+			if q.Sort.Desc {
+				return -order
+			}
+			return order
+		})
 	}
 	// Hash the ordered headers before loading the current page's membership.
 	digest := sha256.New()
@@ -84,10 +114,8 @@ func (s *Service) Playlists(ctx context.Context, viewer *core.Viewer, q frontend
 	}
 	out := make([]core.Playlist, 0, end-start)
 	for _, playlist := range page {
-		playlist.Items, _ = playlistVisibleEntries(playlist.Items, visibleMap)
-		playlist.Audio = audioPlaylist(playlist.Items, visibleMap)
-		playlist.ItemIDs = nil
-		out = append(out, playlist)
+		entries := visiblePlaylistEntries(&playlist, visibleMap)
+		out = append(out, projectPlaylist(&playlist, entries, visibleMap))
 	}
 	return frontend.PlaylistPage{Items: out, Total: len(owned), Revision: fmt.Sprintf("%x", digest.Sum(nil))}, nil
 }
@@ -108,10 +136,7 @@ func (s *Service) PlaylistSummary(ctx context.Context, viewer *core.Viewer, key 
 	if err != nil {
 		return nil, err
 	}
-	summary := *playlist
-	summary.Items, _ = playlistVisibleEntries(playlist.Items, visible)
-	summary.Audio = audioPlaylist(summary.Items, visible)
-	summary.ItemIDs = nil
+	summary := projectPlaylist(playlist, visiblePlaylistEntries(playlist, visible), visible)
 	return &summary, nil
 }
 
@@ -137,6 +162,9 @@ func (s *Service) ViewerPlaylistContents(ctx context.Context, viewer *core.Viewe
 	if err != nil {
 		return frontend.PlaylistContents{}, err
 	}
+	if playlist.SmartURI != "" {
+		return frontend.PlaylistContents{}, core.ErrNotFound
+	}
 	return s.playlistContents(ctx, v, playlist)
 }
 
@@ -145,17 +173,19 @@ func (s *Service) playlistContents(ctx context.Context, v *core.User, playlist *
 	if err != nil {
 		return frontend.PlaylistContents{}, err
 	}
+	entries := visiblePlaylistEntries(playlist, visibleMap)
+	return frontend.PlaylistContents{Playlist: projectPlaylist(playlist, entries, visibleMap), Entries: entries}, nil
+}
+
+func visiblePlaylistEntries(playlist *core.Playlist, visibleMap map[core.RatingKey]core.Title) []frontend.PlaylistEntry {
 	entryIDs := playlistEntryIDs(playlist)
 	entries := make([]frontend.PlaylistEntry, 0, len(playlist.Items))
-	visibleKeys := make([]core.RatingKey, 0, len(playlist.Items))
-	occurrences := make(map[core.RatingKey]int)
 	for idx, itemKey := range playlist.Items {
 		title, ok := visibleMap[itemKey]
 		if !ok {
 			continue
 		}
-		entry := frontend.PlaylistEntry{EntryID: entryIDs[idx], Title: title, Occurrence: occurrences[itemKey]}
-		occurrences[itemKey]++
+		entry := frontend.PlaylistEntry{EntryID: entryIDs[idx], Title: title}
 		if idx < len(playlist.ItemIDs) {
 			entry.StorageID = playlist.ItemIDs[idx]
 		}
@@ -163,44 +193,42 @@ func (s *Service) playlistContents(ctx context.Context, v *core.User, playlist *
 			entry.AddedAt = playlist.ItemAddedAt[idx]
 		}
 		entries = append(entries, entry)
-		visibleKeys = append(visibleKeys, itemKey)
 	}
+	return entries
+}
+
+func projectPlaylist(playlist *core.Playlist, entries []frontend.PlaylistEntry, visible map[core.RatingKey]core.Title) core.Playlist {
 	header := *playlist
-	header.Items = visibleKeys
-	header.Audio = audioPlaylist(visibleKeys, visibleMap)
+	header.Items = make([]core.RatingKey, len(entries))
 	header.ItemIDs = nil
-	return frontend.PlaylistContents{Playlist: header, Entries: entries}, nil
+	header.ItemAddedAt = nil
+	if len(playlist.ItemAddedAt) > 0 {
+		header.ItemAddedAt = make([]time.Time, len(entries))
+	}
+	for idx, entry := range entries {
+		header.Items[idx] = entry.Title.Key
+		if header.ItemAddedAt != nil {
+			header.ItemAddedAt[idx] = entry.AddedAt
+		}
+	}
+	header.Audio = audioPlaylist(header.Items, visible)
+	return header
 }
 
 func (s *Service) CreatePlaylist(ctx context.Context, viewer *core.Viewer, name string, items []core.RatingKey) (*core.Playlist, error) {
-	ctx = core.WithCatalogViewer(ctx, viewer)
-	v, err := s.viewer(ctx, viewer)
-	if err != nil {
-		return nil, err
-	}
-	name = strings.TrimSpace(name)
-	if s.d.Playlists == nil || name == "" || len(name) > 200 {
+	if s.d.Playlists == nil {
 		return nil, frontend.ErrBadPlaylist
 	}
-	titles := make(map[core.RatingKey]core.Title, len(items))
-	for _, key := range items {
-		title, err := s.item(ctx, v, key)
-		if err != nil {
-			return nil, err
-		}
-		titles[key] = *title
-	}
-	pl, err := s.d.Playlists.Create(ctx, v.ID, name, items)
-	if err == nil {
-		pl.Audio = audioPlaylist(items, titles)
-	}
-	return pl, err
+	return s.createPlaylist(ctx, viewer, name, items, 0)
 }
 
-// CreateViewerPlaylist creates a viewer-owned playlist, expanding visible
-// shows and seasons to their visible episodes in order and rejecting
-// unsupported kinds or playlists exceeding MaxPlaylistEntries.
+// CreateViewerPlaylist expands visible shows and seasons and enforces the
+// viewer playlist capacity and supported entry kinds.
 func (s *Service) CreateViewerPlaylist(ctx context.Context, viewer *core.Viewer, name string, items []core.RatingKey) (*core.Playlist, error) {
+	return s.createPlaylist(ctx, viewer, name, items, frontend.MaxPlaylistEntries)
+}
+
+func (s *Service) createPlaylist(ctx context.Context, viewer *core.Viewer, name string, items []core.RatingKey, maxItems int) (*core.Playlist, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	v, err := s.viewer(ctx, viewer)
 	if err != nil {
@@ -213,11 +241,15 @@ func (s *Service) CreateViewerPlaylist(ctx context.Context, viewer *core.Viewer,
 	if name == "" || len(name) > 200 {
 		return nil, frontend.ErrBadPlaylist
 	}
-	expanded, err := s.expandPlaylistKeys(ctx, v, items, frontend.MaxPlaylistEntries)
+	expanded, audio, err := s.expandPlaylistKeys(ctx, v, items, maxItems, 0)
 	if err != nil {
 		return nil, err
 	}
-	return s.d.Playlists.Create(ctx, v.ID, name, expanded)
+	pl, err := s.d.Playlists.Create(ctx, v.ID, name, expanded)
+	if err == nil {
+		pl.Audio = audio
+	}
+	return pl, err
 }
 
 // RenameViewerPlaylist updates a viewer-owned mutable playlist's name and
@@ -265,66 +297,57 @@ func (s *Service) EditViewerPlaylist(ctx context.Context, viewer *core.Viewer, k
 	if err != nil {
 		return nil, err
 	}
-	visible, _, err := s.visiblePlaylistIndexes(ctx, v, updated.Items)
+	contents, err := s.playlistContents(ctx, v, updated)
 	if err != nil {
 		return nil, err
 	}
-	cp := *updated
-	cp.Items = visible
-	cp.ItemIDs = nil
-	return &cp, nil
+	return &contents.Playlist, nil
 }
 
 func (s *Service) AddPlaylistItems(ctx context.Context, viewer *core.Viewer, key core.RatingKey, items []core.RatingKey) error {
-	ctx = core.WithCatalogViewer(ctx, viewer)
-	v, playlist, err := s.mutablePlaylist(ctx, viewer, key)
-	if err != nil {
-		return err
-	}
-	if len(items) == 0 {
-		return frontend.ErrBadPlaylist
-	}
-	if err := s.playlistTitles(ctx, v, items); err != nil {
-		return err
-	}
-	_, err = s.mutatePlaylist(ctx, v.ID, playlist.Key, core.PlaylistMutation{Operation: "add", Items: items})
+	_, _, err := s.appendPlaylistItems(ctx, viewer, key, items, 0)
 	return err
 }
 
-// AddViewerPlaylistEntries expands and appends items to a viewer-owned mutable
-// playlist, enforcing MaxPlaylistEntries and returning the updated visible
-// entry count.
+// AddViewerPlaylistEntries enforces the viewer playlist capacity and returns
+// the updated visible entry count.
 func (s *Service) AddViewerPlaylistEntries(ctx context.Context, viewer *core.Viewer, key core.RatingKey, items []core.RatingKey) (int, error) {
+	pl, v, err := s.appendPlaylistItems(ctx, viewer, key, items, frontend.MaxPlaylistEntries)
+	if err != nil {
+		return 0, err
+	}
+	visible, err := s.loadVisiblePlaylistTitles(core.WithCatalogViewer(ctx, viewer), v, pl.Items)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, key := range pl.Items {
+		if _, ok := visible[key]; ok {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (s *Service) appendPlaylistItems(ctx context.Context, viewer *core.Viewer, key core.RatingKey, items []core.RatingKey, maxItems int) (*core.Playlist, *core.User, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	v, playlist, err := s.mutablePlaylist(ctx, viewer, key)
 	if err != nil {
-		return 0, err
+		return nil, nil, err
 	}
 	if len(items) == 0 {
-		return 0, frontend.ErrBadPlaylist
+		return nil, nil, frontend.ErrBadPlaylist
 	}
-	remaining := frontend.MaxPlaylistEntries - len(playlist.Items)
-	if remaining < 0 {
-		remaining = 0
-	}
-	expanded, err := s.expandPlaylistKeys(ctx, v, items, remaining)
+	expanded, _, err := s.expandPlaylistKeys(ctx, v, items, maxItems, len(playlist.Items))
 	if err != nil {
-		return 0, err
+		return nil, nil, err
 	}
-	updated := playlist
 	if len(expanded) > 0 {
-		updated, err = s.mutatePlaylist(ctx, v.ID, playlist.Key, core.PlaylistMutation{
-			Operation: "add", Items: expanded, MaxItems: frontend.MaxPlaylistEntries,
+		playlist, err = s.mutatePlaylist(ctx, v.ID, playlist.Key, core.PlaylistMutation{
+			Operation: "add", Items: expanded, MaxItems: maxItems,
 		})
-		if err != nil {
-			return 0, err
-		}
 	}
-	visible, _, err := s.visiblePlaylistIndexes(ctx, v, updated.Items)
-	if err != nil {
-		return 0, err
-	}
-	return len(visible), nil
+	return playlist, v, err
 }
 
 func (s *Service) RemovePlaylistItem(ctx context.Context, viewer *core.Viewer, key core.RatingKey, index int) error {
@@ -467,7 +490,7 @@ func (s *Service) TitlePlaylists(ctx context.Context, viewer *core.Viewer, title
 		var candidates []core.RatingKey
 		seen := make(map[core.RatingKey]bool)
 		for _, pl := range lists {
-			if pl.UserID != v.ID || pl.Key == 0 {
+			if pl.UserID != v.ID || pl.Key == 0 || pl.SmartURI != "" {
 				continue
 			}
 			for _, key := range pl.Items {
@@ -489,7 +512,7 @@ func (s *Service) TitlePlaylists(ctx context.Context, viewer *core.Viewer, title
 	}
 	out := make([]frontend.TitlePlaylistMembership, 0, len(lists))
 	for _, pl := range lists {
-		if pl.UserID != v.ID || pl.Key == 0 {
+		if pl.UserID != v.ID || pl.Key == 0 || pl.SmartURI != "" {
 			continue
 		}
 		entryIDs := playlistEntryIDs(&pl)
@@ -501,6 +524,7 @@ func (s *Service) TitlePlaylists(ctx context.Context, viewer *core.Viewer, title
 		}
 		pl.Items = nil
 		pl.ItemIDs = nil
+		pl.ItemAddedAt = nil
 		out = append(out, frontend.TitlePlaylistMembership{
 			Playlist: pl,
 			EntryIDs: matched,
@@ -578,56 +602,59 @@ func (s *Service) playlistProtected(ctx context.Context, v *core.User, playlist 
 	return err == nil && favorite != nil && favorite.Key == playlist.Key
 }
 
-func (s *Service) playlistTitles(ctx context.Context, v *core.User, items []core.RatingKey) error {
-	for _, key := range items {
-		if _, err := s.item(ctx, v, key); err != nil {
-			return err
-		}
+func (s *Service) expandPlaylistKeys(ctx context.Context, v *core.User, keys []core.RatingKey, maxItems, existing int) ([]core.RatingKey, bool, error) {
+	maxEntries := math.MaxInt - 1
+	if maxItems > 0 {
+		maxEntries = max(0, maxItems-existing)
 	}
-	return nil
-}
-
-func (s *Service) expandPlaylistKeys(ctx context.Context, v *core.User, keys []core.RatingKey, maxEntries int) ([]core.RatingKey, error) {
-	if len(keys) > frontend.PlaylistChildScanLimit {
-		return nil, frontend.ErrPlaylistTooLarge
+	if maxItems > 0 && len(keys) > frontend.PlaylistChildScanLimit {
+		return nil, false, frontend.ErrPlaylistTooLarge
 	}
 	scanLeft := frontend.PlaylistChildScanLimit
 	pubCache := make(map[core.LibraryID]bool)
 	hiddenCopies := sync.OnceValue(func() map[core.RatingKey]bool { return s.hiddenCopyKeys(ctx, v) })
 	expanded := make([]core.RatingKey, 0, len(keys))
-	appendKey := func(k core.RatingKey) error {
+	allAudio := true
+	appendTitle := func(title core.Title) error {
 		if len(expanded) >= maxEntries {
 			return frontend.ErrPlaylistTooLarge
 		}
-		expanded = append(expanded, k)
+		expanded = append(expanded, title.Key)
+		allAudio = allAudio && (title.MBItemType == "Audio" || title.MBItemType == "AudioBook")
 		return nil
 	}
 	for _, key := range keys {
 		if key == 0 {
-			return nil, frontend.ErrPlaylistUnsupportedKind
+			return nil, false, frontend.ErrPlaylistUnsupportedKind
 		}
 		if key.IsPluginKey() {
-			if scanLeft == 0 || len(expanded) >= maxEntries {
-				return nil, frontend.ErrPlaylistTooLarge
-			}
-			scanLeft--
 			noExpandCtx := core.WithNoContainerExpand(ctx)
 			piv, err := s.pluginItem(noExpandCtx, v, key)
 			if err != nil {
-				return nil, err
+				if maxItems == 0 {
+					return nil, false, core.ErrNotFound
+				}
+				return nil, false, err
 			}
-			if piv.Playable {
-				if err := appendKey(key); err != nil {
-					return nil, err
+			if maxItems > 0 {
+				if scanLeft == 0 || len(expanded) >= maxEntries {
+					return nil, false, frontend.ErrPlaylistTooLarge
+				}
+				scanLeft--
+			}
+			container := piv.Title.Type == core.TypeShow || piv.Title.Type == core.TypeSeason
+			if piv.Playable || (!container && maxItems == 0) {
+				if err := appendTitle(piv.Title); err != nil {
+					return nil, false, err
 				}
 				continue
 			}
-			if piv.Title.Type != core.TypeShow && piv.Title.Type != core.TypeSeason {
-				return nil, frontend.ErrPlaylistUnsupportedKind
+			if !container {
+				return nil, false, frontend.ErrPlaylistUnsupportedKind
 			}
 			reader, ok := s.d.PluginLibraries.(PluginPlaylistChildrenLibraries)
 			if !ok {
-				return nil, core.ErrNotAvailable
+				return nil, false, core.ErrNotAvailable
 			}
 			scanned, err := reader.VisitPlaylistChildren(noExpandCtx, piv.Title.Key, piv.Title.Type == core.TypeShow, scanLeft, maxEntries-len(expanded),
 				func(children []PluginItemView) (int, error) {
@@ -635,7 +662,7 @@ func (s *Service) expandPlaylistKeys(ctx context.Context, v *core.User, keys []c
 					for _, child := range children {
 						key := child.Title.Key
 						if child.Playable && !hidden[key] && s.pluginItemAllowedCached(ctx, v, child, pubCache) {
-							if err := appendKey(key); err != nil {
+							if err := appendTitle(child.Title); err != nil {
 								return 0, err
 							}
 						}
@@ -643,101 +670,79 @@ func (s *Service) expandPlaylistKeys(ctx context.Context, v *core.User, keys []c
 					return maxEntries - len(expanded), nil
 				})
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			scanLeft -= scanned
 			continue
 		}
 		switch key.Kind() {
-		case core.KindMovie, core.KindEpisode:
-			if _, err := s.item(ctx, v, key); err != nil {
-				return nil, err
-			}
-			if err := appendKey(key); err != nil {
-				return nil, err
-			}
 		case core.KindShow:
 			if _, err := s.item(ctx, v, key); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			var eps []core.Title
 			if s.d.Grandchildren != nil {
 				var err error
 				eps, err = s.d.Grandchildren(ctx, v, key)
 				if err != nil {
-					return nil, err
+					return nil, false, err
 				}
 			} else if s.d.Children != nil {
 				seasons, err := s.d.Children(ctx, v, key)
 				if err != nil {
-					return nil, err
+					return nil, false, err
 				}
 				for _, season := range seasons {
 					children, err := s.d.Children(ctx, v, season.Key)
 					if err != nil {
-						return nil, err
+						return nil, false, err
 					}
 					eps = append(eps, children...)
 				}
 			}
 			allowed, err := s.allowTitles(ctx, v, eps)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			for _, ep := range allowed {
-				if err := appendKey(ep.Key); err != nil {
-					return nil, err
+				if err := appendTitle(ep); err != nil {
+					return nil, false, err
 				}
 			}
 		case core.KindSeason:
 			if _, err := s.item(ctx, v, key); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			if s.d.Children == nil {
 				continue
 			}
 			eps, err := s.d.Children(ctx, v, key)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			allowed, err := s.allowTitles(ctx, v, eps)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			for _, ep := range allowed {
-				if err := appendKey(ep.Key); err != nil {
-					return nil, err
+				if err := appendTitle(ep); err != nil {
+					return nil, false, err
 				}
 			}
 		default:
-			return nil, frontend.ErrPlaylistUnsupportedKind
+			if maxItems > 0 && key.Kind() != core.KindMovie && key.Kind() != core.KindEpisode {
+				return nil, false, frontend.ErrPlaylistUnsupportedKind
+			}
+			title, err := s.item(ctx, v, key)
+			if err != nil {
+				return nil, false, err
+			}
+			if err := appendTitle(*title); err != nil {
+				return nil, false, err
+			}
 		}
 	}
-	return expanded, nil
-}
-
-func (s *Service) visiblePlaylistIndexes(ctx context.Context, v *core.User, items []core.RatingKey) ([]core.RatingKey, []int, error) {
-	if len(items) == 0 {
-		return []core.RatingKey{}, []int{}, nil
-	}
-	visibleMap, err := s.loadVisiblePlaylistTitles(ctx, v, items)
-	if err != nil {
-		return nil, nil, err
-	}
-	visible, raw := playlistVisibleEntries(items, visibleMap)
-	return visible, raw, nil
-}
-
-func playlistVisibleEntries(items []core.RatingKey, visibleMap map[core.RatingKey]core.Title) ([]core.RatingKey, []int) {
-	visible := make([]core.RatingKey, 0, len(items))
-	raw := make([]int, 0, len(items))
-	for i, key := range items {
-		if _, ok := visibleMap[key]; ok {
-			visible = append(visible, key)
-			raw = append(raw, i)
-		}
-	}
-	return visible, raw
+	return expanded, len(expanded) > 0 && allAudio, nil
 }
 
 // loadVisiblePlaylistTitles hydrates and policy-filters all unique keys in

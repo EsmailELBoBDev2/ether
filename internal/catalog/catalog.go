@@ -370,7 +370,7 @@ type Catalog struct {
 	countCache     map[string]cachedCount
 	countReads     flight.Group[browseCountRead, int]
 	facetReads     flight.Group[browseCountRead, []core.FacetValue]
-	browseCache    map[string]cachedBrowse
+	browseCache    *lru.Cache[string, cachedBrowse]
 	browseShuffles map[string]browseShuffle
 	episodeWalks   *lru.Cache[episodeWalkKey, episodeWalkCursor] // guarded by cacheMu
 	grandCache     map[core.RatingKey]cachedBrowse
@@ -638,7 +638,7 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 		staleAfter: stale, listTTL: 15 * time.Minute, yearGap: 100 * time.Millisecond, yearAhead: make(chan core.RatingKey, 256),
 		genres: map[string]map[int]string{}, listCache: map[string]listEntry{},
 		titleCache: map[core.RatingKey]cachedStoredTitle{}, countCache: map[string]cachedCount{},
-		browseCache: map[string]cachedBrowse{}, grandCache: map[core.RatingKey]cachedBrowse{}, facetCache: map[string]cachedFacet{},
+		browseCache: newBrowseCache(), grandCache: map[core.RatingKey]cachedBrowse{}, facetCache: map[string]cachedFacet{},
 		episodeWalks:   lru.New(lru.Options[episodeWalkKey, episodeWalkCursor]{MaxEntries: 512}),
 		personHydrated: map[int64]time.Time{}, listMirrored: map[string]time.Time{}}
 	c.setNow(time.Now)

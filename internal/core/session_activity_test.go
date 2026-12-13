@@ -114,6 +114,37 @@ func TestEvaluateSessionLiveness(t *testing.T) {
 		}
 	})
 
+	t.Run("repeated paused reports do not extend the pause", func(t *testing.T) {
+		// A Plex app left on its pause screen reports "paused" every 10 s.
+		pausedAt := t0.Add(time.Minute)
+		in := SessionLivenessInput{
+			StartedAt:      t0,
+			OpenedAt:       t0,
+			ViewerState:    "paused",
+			PausedAt:       pausedAt,
+			HasPosition:    true,
+			MediaBytes:     1024 * 1024,
+			LastMediaAt:    pausedAt,
+			IdleTimeout:    2 * time.Minute,
+			PauseRetention: 20 * time.Minute,
+		}
+		at := pausedAt.Add(19 * time.Minute)
+		in.LastProgressAt = at.Add(-10 * time.Second)
+		if got := EvaluateSessionLiveness(in, at); got.Expired || got.State != SessionLivenessPaused {
+			t.Fatalf("19m into the pause: %+v, want paused & alive", got)
+		}
+		at = pausedAt.Add(20*time.Minute + time.Second)
+		in.LastProgressAt = at.Add(-10 * time.Second)
+		if got := EvaluateSessionLiveness(in, at); !got.Expired {
+			t.Fatalf("20m into the pause with fresh paused reports: %+v, want expired", got)
+		}
+		// An in-flight read still keeps the session.
+		in.ActiveReads = 1
+		if got := EvaluateSessionLiveness(in, at); got.Expired {
+			t.Fatalf("paused with an active read: %+v, want alive", got)
+		}
+	})
+
 	t.Run("custom pause retention (default 0, short, long, sub-idle floor)", func(t *testing.T) {
 		base := SessionLivenessInput{
 			StartedAt:      t0,

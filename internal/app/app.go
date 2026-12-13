@@ -1334,6 +1334,9 @@ func (a *App) housekeeping(ctx context.Context) {
 			_ = a.users.FlushSeen(context.Background())
 			return
 		case <-receiptTimer.C:
+			if a.support != nil {
+				a.support.Expire()
+			}
 			if a.pluginsRT != nil && a.pluginsRT.librarySchedules != nil {
 				a.pluginsRT.librarySchedules.check()
 			}
@@ -1360,9 +1363,6 @@ func (a *App) housekeeping(ctx context.Context) {
 			}
 			_ = a.playback.ReconcilePins(ctx)
 			_ = a.users.FlushSeen(ctx)
-			if a.support != nil {
-				a.support.Expire()
-			}
 		}
 	}
 }

@@ -114,7 +114,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 		rctx = context.WithValue(rctx, tentativeStartupProbeKey{}, true)
 	}
 	results := make(chan raceResult, len(cands))
-	altSel, altFallback := s.alternateMeta()
+	altSel, altFallback, screen := s.alternateMeta()
 	next, running := 0, 0
 	launch := func() {
 		budget.charge()
@@ -127,7 +127,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 				results <- raceResult{alt: alt, err: err, fetch: true}
 				return
 			}
-			res := &core.Resolution{VersionSelector: altSel, QualityFallback: altFallback, Title: s.ident.key, Release: alt, NZB: nzb, ResolvedAt: m.now()}
+			res := &core.Resolution{VersionSelector: altSel, QualityFallback: altFallback, Screen: screen, Title: s.ident.key, Release: alt, NZB: nzb, ResolvedAt: m.now()}
 			var persisted *probeCache
 			if !swap {
 				persisted = m.persistedProbe(rctx, s.ident.userID, s.ident.key, alt.ID, nzb)
@@ -402,7 +402,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 	}
 	rctx, cancel := context.WithCancel(core.WithIndexerPurpose(openCtx, core.IndexerPurposePlayback))
 	results := make(chan initialRaceResult, len(cands))
-	altSel, altFallback := s.alternateMeta()
+	altSel, altFallback, screen := s.alternateMeta()
 	hasNext := len(cands)+len(remaining) > 1
 	next, running := 0, 0
 	launch := func() {
@@ -417,7 +417,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 				results <- initialRaceResult{alt: alt, err: err, fetch: true}
 				return
 			}
-			res := &core.Resolution{VersionSelector: altSel, QualityFallback: altFallback, Title: s.ident.key, Release: alt, NZB: nzb, HealthVerified: len(verifiedAlternate(rctx, alt)) > 0, ResolvedAt: m.now()}
+			res := &core.Resolution{VersionSelector: altSel, QualityFallback: altFallback, Screen: screen, Title: s.ident.key, Release: alt, NZB: nzb, HealthVerified: len(verifiedAlternate(rctx, alt)) > 0, ResolvedAt: m.now()}
 			if len(res.NZB) > 0 {
 				res.Release.SourceHash = fmt.Sprintf("%x", sha256.Sum256(res.NZB))
 			}

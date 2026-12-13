@@ -117,8 +117,8 @@ type Request struct {
 	BodyBase64  string          `json:"bodyBase64,omitempty"`
 	ContentType string          `json:"contentType,omitempty"`
 	Upload      *FrontendUpload `json:"upload,omitempty"`
-	// Foreground keeps an /ether/job/ call off the background throttle
-	// because a viewer is waiting on it. Host-side only.
+	// Foreground marks calls someone is waiting on, including expansion
+	// steps and job continuations. Host-side only.
 	Foreground bool `json:"-"`
 	// Deadline optionally overrides the call deadline for this invocation
 	// (e.g. a live per-plugin override, or an opted-in AI search route).
@@ -257,6 +257,14 @@ type unitChargerKey struct{}
 type callLimitsKey struct{}
 type backgroundCallKey struct{}
 type callPathKey struct{}
+
+type viewerExpansionKey struct{}
+
+// WithViewerExpansion keeps a viewer's expansion steps in the interactive
+// runtime capacity, including steps served through a job continuation.
+func WithViewerExpansion(ctx context.Context) context.Context {
+	return context.WithValue(ctx, viewerExpansionKey{}, true)
+}
 
 // WithBackgroundCall marks ctx as belonging to a background plugin call
 // (such as a scheduled route, background job, or catalog sync).
@@ -1466,6 +1474,10 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 
 	isResolve := ResolvePoolPath(req.Path)
 	background := strings.HasPrefix(req.Path, "/ether/job/") && !req.Foreground
+	route, _, _ := strings.Cut(req.Path, "?")
+	backgroundExpand := IsBackgroundCall(ctx) && strings.HasPrefix(route, "/ether/v1/kinds/") && strings.HasSuffix(route, "/expand")
+	viewerExpansion := ctx.Value(viewerExpansionKey{}) == true
+	backgroundLane := (BackgroundPoolPath(req.Path) && !viewerExpansion) || backgroundExpand
 
 	var (
 		callCtx context.Context
@@ -1531,7 +1543,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 		// Strict semaphore order (jobSlots -> nonResolveSlots, or sharedWorkSlots -> svc)
 		// with LIFO defer release guarantees putLease returns the instance before
 		// freeing lane slots and prevents deadlocks.
-		if BackgroundPoolPath(req.Path) && p.jobSlots != nil {
+		if backgroundLane && p.jobSlots != nil {
 			if laneErr := p.acquireLane(callCtx, p.jobSlots, hintSearch); laneErr != nil {
 				out.Status = laneErr.Status
 				return Response{}, out, laneErr
@@ -1545,7 +1557,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 			}
 			defer func() { <-p.nonResolveSlots }()
 		}
-		if p.sharedWorkSlots != nil && (BackgroundPoolPath(req.Path) || FrontendAdapterPath(req.Path)) {
+		if p.sharedWorkSlots != nil && (backgroundLane || FrontendAdapterPath(req.Path)) {
 			if laneErr := p.acquireLane(callCtx, p.sharedWorkSlots, hintSearch); laneErr != nil {
 				out.Status = laneErr.Status
 				return Response{}, out, laneErr
@@ -1560,7 +1572,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 			start:          start,
 			last:           start,
 			background:     background,
-			backgroundPool: BackgroundPoolPath(req.Path) && !req.Foreground,
+			backgroundPool: backgroundLane && !req.Foreground,
 			units:          BaseCallUnits,
 			logger:         p.eng.logger,
 			pluginID:       p.id,

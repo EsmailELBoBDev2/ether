@@ -17,18 +17,20 @@ import (
 // Request is the parsed Plex request context: every X-Plex-* header (or its
 // query-string equivalent), paging, the output format and the remote address.
 type Request struct {
-	RowLocale       string
-	Token           string
-	ClientID        string // X-Plex-Client-Identifier
-	Product         string // X-Plex-Product
-	Version         string // X-Plex-Version
-	Platform        string // X-Plex-Platform
-	PlatformVersion string // X-Plex-Platform-Version
-	Device          string // X-Plex-Device
-	DeviceName      string // X-Plex-Device-Name
-	Model           string // X-Plex-Model
-	Vendor          string // X-Plex-Device-Vendor
-	Language        string // X-Plex-Language
+	RowLocale        string
+	Token            string
+	ClientID         string // X-Plex-Client-Identifier
+	Product          string // X-Plex-Product
+	Version          string // X-Plex-Version
+	Platform         string // X-Plex-Platform
+	PlatformVersion  string // X-Plex-Platform-Version
+	Device           string // X-Plex-Device
+	DeviceName       string // X-Plex-Device-Name
+	Model            string // X-Plex-Model
+	Vendor           string // X-Plex-Device-Vendor
+	ScreenResolution string
+	DevicePixelRatio string
+	Language         string // X-Plex-Language
 
 	MixedNextUp  bool
 	Features     string // X-Plex-Features
@@ -169,18 +171,20 @@ func ParseRequest(r *http.Request, trusted ...netip.Prefix) *Request {
 
 func parseRequest(r *http.Request, trusted []netip.Prefix, home []string) *Request {
 	pr := &Request{
-		Token:           plexParam(r, "X-Plex-Token"),
-		ClientID:        plexParam(r, "X-Plex-Client-Identifier"),
-		Product:         plexParam(r, "X-Plex-Product"),
-		Version:         plexParam(r, "X-Plex-Version"),
-		Platform:        plexParam(r, "X-Plex-Platform"),
-		PlatformVersion: plexParam(r, "X-Plex-Platform-Version"),
-		Device:          plexParam(r, "X-Plex-Device"),
-		DeviceName:      plexParam(r, "X-Plex-Device-Name"),
-		Model:           plexParam(r, "X-Plex-Model"),
-		Vendor:          plexParam(r, "X-Plex-Device-Vendor"),
-		Language:        requestLanguage(r),
-		RowLocale:       rowtext.Locale(plexParam(r, "X-Plex-Language"), plexParam(r, "X-Plex-Accept-Language"), r.Header.Get("Accept-Language")),
+		Token:            plexParam(r, "X-Plex-Token"),
+		ClientID:         plexParam(r, "X-Plex-Client-Identifier"),
+		Product:          plexParam(r, "X-Plex-Product"),
+		Version:          plexParam(r, "X-Plex-Version"),
+		Platform:         plexParam(r, "X-Plex-Platform"),
+		PlatformVersion:  plexParam(r, "X-Plex-Platform-Version"),
+		Device:           plexParam(r, "X-Plex-Device"),
+		DeviceName:       plexParam(r, "X-Plex-Device-Name"),
+		Model:            plexParam(r, "X-Plex-Model"),
+		Vendor:           plexParam(r, "X-Plex-Device-Vendor"),
+		ScreenResolution: plexParam(r, "X-Plex-Device-Screen-Resolution"),
+		DevicePixelRatio: plexParam(r, "X-Plex-Device-Pixel-Ratio"),
+		Language:         requestLanguage(r),
+		RowLocale:        rowtext.Locale(plexParam(r, "X-Plex-Language"), plexParam(r, "X-Plex-Accept-Language"), r.Header.Get("Accept-Language")),
 
 		MixedNextUp:  frontend.MixedNextUp(r),
 		Features:     plexParam(r, "X-Plex-Features"),
@@ -189,6 +193,9 @@ func parseRequest(r *http.Request, trusted []netip.Prefix, home []string) *Reque
 
 		ClientCapabilities: plexParam(r, "X-Plex-Client-Capabilities"),
 		SessionID:          plexParam(r, "X-Plex-Session-Identifier"),
+	}
+	if pr.DevicePixelRatio == "" {
+		pr.DevicePixelRatio = plexParam(r, "devicePixelRatio")
 	}
 	if pr.ClientID == "" {
 		pr.ClientID = plexParam(r, "X-Plex-Client-Id")

@@ -47,13 +47,29 @@ func (i *instance) sourceVersions(r *http.Request, scope frontend.VersionScope, 
 	if len(versions) > 128 {
 		return nil, nil, frontend.ErrSourceGone
 	}
+	// A background menu refresh can remove a selector between issuing its
+	// version handle and authorizing the source offers. Recheck the original
+	// candidates once so a stale selector does not discard the valid ones.
+	for attempt := 0; ; attempt++ {
+		listed, offers, err := i.listedSourceVersions(r, scope, detail.Title.Key, versions, releases)
+		if errors.Is(err, frontend.ErrNotFound) && attempt == 0 {
+			continue
+		}
+		if err == nil && len(listed) == 0 {
+			return i.probedVersion(r, scope, detail)
+		}
+		return listed, offers, err
+	}
+}
+
+func (i *instance) listedSourceVersions(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, versions []frontend.Version, releases []string) ([]frontend.Version, []frontend.SourceOffer, error) {
 	targets := make([]frontend.SourceOfferTarget, 0, len(versions))
 	if len(versions) > 0 {
 		batch, ok := i.host.VersionHandles.(frontend.VersionHandleBatch)
 		if !ok {
 			return nil, nil, frontend.ErrSourceGone
 		}
-		handles, err := batch.IssueBatch(r.Context(), scope, detail.Title.Key, releases)
+		handles, err := batch.IssueBatch(r.Context(), scope, key, releases)
 		if errors.Is(err, frontend.ErrNotFound) {
 			// The batch refuses every version when one is not in the
 			// authorization listing, and that listing is built from this
@@ -65,7 +81,7 @@ func (i *instance) sourceVersions(r *http.Request, scope frontend.VersionScope, 
 			// ("Failed to load details" on every already-played title).
 			handles, err = map[string]string{}, nil
 			for _, release := range releases {
-				if handle, e := i.host.VersionHandles.Issue(r.Context(), scope, detail.Title.Key, release); e == nil && handle != "" {
+				if handle, e := i.host.VersionHandles.Issue(r.Context(), scope, key, release); e == nil && handle != "" {
 					handles[release] = handle
 				}
 			}
@@ -73,13 +89,13 @@ func (i *instance) sourceVersions(r *http.Request, scope frontend.VersionScope, 
 		if err != nil {
 			return nil, nil, err
 		}
-		kept := versions[:0]
+		kept := make([]frontend.Version, 0, len(versions))
 		for _, version := range versions {
 			if handles[version.ID] == "" {
 				continue
 			}
 			kept = append(kept, version)
-			target := frontend.SourceOfferTarget{Item: detail.Title.Key, VersionHandle: handles[version.ID]}
+			target := frontend.SourceOfferTarget{Item: key, VersionHandle: handles[version.ID]}
 			if version.ReleaseID != version.ID && !strings.HasPrefix(version.ReleaseID, frontend.VersionSelectorPrefix) {
 				target.ListedRelease = version.ReleaseID
 			}
@@ -88,7 +104,7 @@ func (i *instance) sourceVersions(r *http.Request, scope frontend.VersionScope, 
 		versions = kept
 	}
 	if len(targets) == 0 {
-		return i.probedVersion(r, scope, detail)
+		return nil, nil, nil
 	}
 	offers, err := i.host.SourceOffers.IssueBatch(r.Context(), scope, targets)
 	if err != nil {

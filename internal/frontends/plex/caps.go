@@ -64,6 +64,9 @@ func (pr *Request) ClientCapsWith(remoteMaxKbps int, overrides []frontend.Client
 		Containers:                 slices.Clone(b.containers),
 		Remote:                     pr.Remote,
 	}
+	if pr.hasDisplayScreen() {
+		c.Screen = clientcaps.ParseScreenResolution(pr.ScreenResolution, pr.DevicePixelRatio)
+	}
 	if pr.RemoteIP.IsValid() {
 		c.ClientIP = pr.RemoteIP.String()
 	}
@@ -91,6 +94,13 @@ func (pr *Request) ClientCapsWith(remoteMaxKbps int, overrides []frontend.Client
 		ev := applyProfileExtra(&c, pr.ProfileExtra, decoders)
 		promoteWebHDRFromProfile(&c, pr.Product, ev)
 	}
+	if plexAndroidTVClient(pr) && c.SupportsAudio("truehd") {
+		if androidTVDeclaresTrueHD(pr) {
+			applyAndroidTVTrueHDLimits(&c, pr.ProfileExtra)
+		} else {
+			c.AudioCodecs = slices.DeleteFunc(c.AudioCodecs, func(codec string) bool { return codec == "truehd" })
+		}
+	}
 	if plexAndroidClient(pr) && len(streamingAudioTarget(pr.ProfileExtra, frontend.ProtocolHLS)) > 0 {
 		// Android's HLS target can advertise a DTS bitstream without
 		// establishing that its decoder or HDMI sink can play it.
@@ -111,6 +121,26 @@ func (pr *Request) ClientCapsWith(remoteMaxKbps int, overrides []frontend.Client
 		c.MaxBitrateKbps = remoteMaxKbps
 	}
 	return c
+}
+
+// hasDisplayScreen uses the app and runtime platform. TV apps can report
+// their interface resolution even when the connected panel is 4K.
+func (pr *Request) hasDisplayScreen() bool {
+	product := strings.ToLower(strings.TrimSpace(pr.Product))
+	platform := strings.ToLower(strings.TrimSpace(pr.Platform))
+	switch product {
+	case "plex web":
+		switch platform {
+		case "chrome", "chromium", "firefox", "safari", "edge", "microsoft edge", "opera", "brave", "vivaldi", "windows", "macos", "mac os x", "linux", "web":
+			return true
+		}
+	case "plex for windows", "plex for mac", "plex for linux", "plex desktop":
+		switch platform {
+		case "windows", "macos", "mac os x", "osx", "linux", "desktop":
+			return true
+		}
+	}
+	return false
 }
 
 func playbackCaps(pr *Request, overrides []frontend.ClientCapabilityOverride) baseCaps {
@@ -1020,6 +1050,72 @@ func legacyAudioDecoders(capabilities string) []string {
 		}
 	}
 	return codecs
+}
+
+func plexAndroidTVClient(pr *Request) bool {
+	if pr == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(pr.Product)) {
+	case "plex for android (tv)", "plex for android tv":
+		return true
+	}
+	return false
+}
+
+// Android TV's modern Generic profile can declare passthrough in its Matroska
+// streaming target. The app can also declare TrueHD in its file decoders.
+func androidTVDeclaresTrueHD(pr *Request) bool {
+	if androidTVTrueHDFileDecoder(pr) {
+		return true
+	}
+	for _, d := range ParseProfileExtra(pr.ProfileExtra) {
+		a := d.Args
+		if d.Verb == "add-direct-play-profile" && (a["type"] == "" || a["type"] == "videoProfile") &&
+			(a["protocol"] == "" || a["protocol"] == frontend.ProtocolHTTP) &&
+			slices.Contains(splitList(a["audioCodec"]), "truehd") {
+			return true
+		}
+	}
+	return false
+}
+
+func androidTVTrueHDFileDecoder(pr *Request) bool {
+	if slices.Contains(legacyAudioDecoders(pr.ClientCapabilities), "truehd") {
+		return true
+	}
+	return slices.ContainsFunc(deviceProfileTargets(devicePlaybackRule{}, pr.ProfileExtra), func(target deviceMediaRule) bool {
+		return target.streamsOver(frontend.ProtocolHLS) &&
+			slices.Contains(splitList(target.container), frontend.ContainerMatroska) &&
+			slices.Contains(splitList(target.audio), "truehd")
+	})
+}
+
+// MDE can bypass the named file profile. Carry explicit TrueHD decoder
+// bounds into the shared playback decision in that case too.
+func applyAndroidTVTrueHDLimits(c *frontend.ClientCaps, extra string) {
+	for _, d := range ParseProfileExtra(extra) {
+		a := d.Args
+		if d.Verb != "add-limitation" || (a["scope"] != "audioCodec" && a["scope"] != "videoAudioCodec") ||
+			!slices.Contains(splitList(a["scopeName"]), "truehd") || isTranscodeTargetLimitation(a) {
+			continue
+		}
+		switch a["name"] {
+		case "audio.channels", "audio.bitrate", "audio.samplingRate":
+		default:
+			continue
+		}
+		n, err := strconv.Atoi(limitationValue(a))
+		if err != nil || n < 0 || (a["type"] != "upperBound" && a["type"] != "lowerBound") {
+			continue
+		}
+		if strings.EqualFold(a["replace"], "true") {
+			c.AudioLimits = slices.DeleteFunc(c.AudioLimits, func(l frontend.AudioLimit) bool {
+				return l.Codec == "truehd" && l.Name == a["name"]
+			})
+		}
+		c.AudioLimits = append(c.AudioLimits, frontend.AudioLimit{Codec: "truehd", Name: a["name"], Type: a["type"], Value: n})
+	}
 }
 
 // decoderCeiling is the tallest per-decoder bound across the client's video

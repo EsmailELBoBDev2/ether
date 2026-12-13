@@ -240,6 +240,7 @@ func decodeJSON(path string, body []byte, out any) error {
 	return nil
 }
 
+// get returns immutable JSON bytes shared by the cache and coalesced readers.
 func (c *Client) get(ctx context.Context, path string, q url.Values, validate func([]byte) error) ([]byte, error) {
 	cfg := c.settings()
 	if cfg.key == "" {
@@ -270,7 +271,7 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, validate fu
 	digest := cacheDigest(sanitized)
 	// The request runs on the leading caller's context; if that caller gives
 	// up, a waiter retries with its own.
-	body, err := c.flights.Do(ctx, cacheKey, func(ctx context.Context) ([]byte, error) {
+	return c.flights.Do(ctx, cacheKey, func(ctx context.Context) ([]byte, error) {
 		now := time.Now()
 		e, cached, epoch := readCache()
 		if cached && now.Before(e.expires) {
@@ -319,14 +320,14 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, validate fu
 				return nil, err
 			}
 		}
-		entry := cacheEntry{
-			body:    append([]byte(nil), body...),
-			etag:    newETag,
-			expires: now.Add(c.opts.cacheTTL),
-		}
 		if notModified {
-			entry.etag = etag
+			newETag = etag
+		} else {
+			// Keep a compact copy of the HTTP read buffer for the cache and
+			// share it with all readers of this flight.
+			body = compactResponse(body)
 		}
+		entry := cacheEntry{body: body, etag: newETag, expires: now.Add(c.opts.cacheTTL)}
 		c.mu.Lock()
 		shouldStore := c.generation == cfg.generation && c.cacheEpoch == epoch
 		if shouldStore {
@@ -338,10 +339,15 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, validate fu
 		}
 		return body, nil
 	})
-	if err != nil {
-		return nil, err
+}
+
+func compactResponse(body []byte) []byte {
+	if len(body) == cap(body) {
+		return body
 	}
-	return append([]byte(nil), body...), nil
+	compact := make([]byte, len(body))
+	copy(compact, body)
+	return compact
 }
 
 // endpointGroup exposes a fixed endpoint category in place of a request URL
@@ -581,7 +587,7 @@ func (c *Client) getFreshJSON(ctx context.Context, path string, q url.Values, ou
 		}
 		now := time.Now()
 		entry := cacheEntry{
-			body:    append([]byte(nil), body...),
+			body:    compactResponse(body),
 			etag:    etag,
 			expires: now.Add(c.opts.cacheTTL),
 		}

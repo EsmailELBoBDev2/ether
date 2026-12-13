@@ -1,6 +1,8 @@
 package livetv
 
 import (
+	"context"
+	"database/sql"
 	"database/sql/driver"
 	"strings"
 	"unicode"
@@ -77,26 +79,26 @@ func init() {
 	// Reuse the existing demand-driven backfill for imported guide rows.
 	// Virtual rows already have a stored search body, so rebuild their FTS
 	// entries directly without regenerating any schedules.
-	store.Register("livetv", 34, `
+	sqliteNormalization := `
  DROP TRIGGER livetv_search_channels_insert;
  DROP TRIGGER livetv_search_channels_update;
  CREATE TRIGGER livetv_search_channels_insert AFTER INSERT ON livetv_channels
- WHEN (SELECT active FROM livetv_search_state WHERE id=1)=1 BEGIN `+insertChannel+` END;
+ WHEN (SELECT active FROM livetv_search_state WHERE id=1)=1 BEGIN ` + insertChannel + ` END;
  CREATE TRIGGER livetv_search_channels_update AFTER UPDATE ON livetv_channels
  WHEN (SELECT active FROM livetv_search_state WHERE id=1)=1 BEGIN
   DELETE FROM livetv_search_channels WHERE rowid=(SELECT docid FROM livetv_search_channel_keys WHERE id=old.id);
   DELETE FROM livetv_search_channels_compact WHERE rowid=(SELECT docid FROM livetv_search_channel_keys WHERE id=old.id);
   DELETE FROM livetv_search_channel_keys WHERE id=old.id;
-  `+insertChannel+` END;
+  ` + insertChannel + ` END;
  DROP TRIGGER livetv_search_programmes_insert;
  DROP TRIGGER livetv_search_programmes_update;
  CREATE TRIGGER livetv_search_programmes_insert AFTER INSERT ON livetv_programmes
- WHEN (SELECT active FROM livetv_search_state WHERE id=1)=1 BEGIN `+insertProgramme+` END;
+ WHEN (SELECT active FROM livetv_search_state WHERE id=1)=1 BEGIN ` + insertProgramme + ` END;
  CREATE TRIGGER livetv_search_programmes_update AFTER UPDATE ON livetv_programmes
  WHEN (SELECT active FROM livetv_search_state WHERE id=1)=1 BEGIN
   DELETE FROM livetv_search_programmes WHERE rowid=(SELECT docid FROM livetv_search_programme_keys WHERE source=old.source_id AND channel=old.channel_id AND start=old.start_ms);
   DELETE FROM livetv_search_programme_keys WHERE source=old.source_id AND channel=old.channel_id AND start=old.start_ms;
-  `+insertProgramme+` END;
+  ` + insertProgramme + ` END;
  DROP TRIGGER livetv_search_virtual_insert;
  DROP TRIGGER livetv_search_virtual_update;
  CREATE TRIGGER livetv_search_virtual_insert AFTER INSERT ON livetv_search_virtual BEGIN
@@ -106,11 +108,11 @@ func init() {
   INSERT OR REPLACE INTO livetv_search_virtual_fts(rowid,body) VALUES(new.rowid,livetv_search_fold(new.body)); END;
  INSERT OR REPLACE INTO livetv_search_virtual_fts(rowid,body) SELECT rowid,livetv_search_fold(body) FROM livetv_search_virtual;
  UPDATE livetv_search_state SET ready=0 WHERE id=1;
- `)
-	store.RegisterDialect("livetv", 34, store.Postgres, `
+ `
+	postgresNormalization := `
  CREATE FUNCTION livetv_strip_search_marks(value text) RETURNS text
  LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-  SELECT translate(normalize(coalesce(value,''), NFD), '`+postgresSearchMarks()+`', '')
+  SELECT translate(normalize(coalesce(value,''), NFD), '` + postgresSearchMarks() + `', '')
  $$;
  DROP INDEX livetv_search_channels;
  ALTER FUNCTION livetv_channel_search_text(text,text,text) RENAME TO livetv_channel_search_tokens;
@@ -126,6 +128,40 @@ func init() {
  DROP INDEX livetv_search_programmes;
  CREATE INDEX livetv_search_programmes ON livetv_programmes USING gin(to_tsvector('simple',livetv_programme_search_text(data)));
  DROP INDEX livetv_search_virtual_text;
- CREATE INDEX livetv_search_virtual_text ON livetv_search_virtual USING gin(to_tsvector('simple', `+pgVirtualSearchText+`));
- `)
+ CREATE INDEX livetv_search_virtual_text ON livetv_search_virtual USING gin(to_tsvector('simple', ` + pgVirtualSearchText + `));
+ `
+
+	store.Register("livetv", 34, sqliteNormalization)
+	store.RegisterDialect("livetv", 34, store.Postgres, postgresNormalization)
+
+	// Beta assigned version 34 to the archive index. Reconcile the schema
+	// from either branch even when version 34 is already recorded.
+	const sqliteArchiveIndex = `CREATE INDEX IF NOT EXISTS livetv_archive_channels ON livetv_channels(id) WHERE ` + sqliteArchiveChannel
+	const postgresArchiveIndex = `CREATE INDEX IF NOT EXISTS livetv_archive_channels ON livetv_channels(id) WHERE ` + postgresArchiveChannel
+	store.Register("livetv", 35, sqliteArchiveIndex)
+	store.RegisterDialect("livetv", 35, store.Postgres, postgresArchiveIndex)
+	store.RegisterSQLiteApply("livetv", 35, reconcileSearchSchema(
+		`SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='livetv_search_programmes_insert' AND instr(sql,'livetv_search_fold')>0)`,
+		sqliteNormalization, sqliteArchiveIndex,
+	))
+	store.RegisterPostgresApply("livetv", 35, reconcileSearchSchema(
+		`SELECT to_regprocedure('livetv_programme_search_text(text)') IS NOT NULL`,
+		postgresNormalization, postgresArchiveIndex,
+	))
+}
+
+func reconcileSearchSchema(probe, normalize, archiveIndex string) func(context.Context, *sql.Tx) error {
+	return func(ctx context.Context, tx *sql.Tx) error {
+		var normalized bool
+		if err := tx.QueryRowContext(ctx, probe).Scan(&normalized); err != nil {
+			return err
+		}
+		if !normalized {
+			if _, err := tx.ExecContext(ctx, normalize); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, archiveIndex)
+		return err
+	}
 }

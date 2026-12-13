@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -350,6 +352,81 @@ func (c *Catalog) cachedStored(key core.RatingKey, gen uint64, minute int64) (co
 	return st.t, true
 }
 
+// A search carries its own hydrated titles across candidate selection and
+// rendering. Publication, eviction and minute rollovers in other requests
+// cannot change which batches this request needs.
+type searchTitleSnapshots struct {
+	mu         sync.Mutex
+	titles     map[core.RatingKey]storedTitle
+	exports    map[exportCacheKey]core.Title
+	now        time.Time
+	generation uint64
+}
+
+func (c *Catalog) searchSnapshots(ctx context.Context) *searchTitleSnapshots {
+	memo := core.SearchMemoFrom(ctx)
+	if memo == nil {
+		return nil
+	}
+	key := fmt.Sprintf("catalog-title-snapshots:%p", c)
+	if v, ok := memo.Load(key); ok {
+		return v.(*searchTitleSnapshots)
+	}
+	return memo.LoadOrStore(key, &searchTitleSnapshots{
+		titles: make(map[core.RatingKey]storedTitle), now: c.now(), generation: c.WriteGeneration(),
+	}).(*searchTitleSnapshots)
+}
+
+func (c *Catalog) snapshotTimeAndGeneration(ctx context.Context) (time.Time, uint64) {
+	if snapshot := c.searchSnapshots(ctx); snapshot != nil {
+		return snapshot.now, snapshot.generation
+	}
+	return c.now(), c.WriteGeneration()
+}
+
+func (c *Catalog) storedSnapshot(ctx context.Context, key core.RatingKey, gen uint64, minute int64) (storedTitle, bool) {
+	if snapshot := c.searchSnapshots(ctx); snapshot != nil {
+		snapshot.mu.Lock()
+		st, ok := snapshot.titles[key]
+		snapshot.mu.Unlock()
+		st.t = cloneTitle(st.t)
+		return st, ok
+	}
+	return c.cachedStoredEntry(key, gen, minute)
+}
+
+func (c *Catalog) snapshotTitle(ctx context.Context, key core.RatingKey, gen uint64, minute int64) (core.Title, bool) {
+	st, ok := c.storedSnapshot(ctx, key, gen, minute)
+	return st.t, ok
+}
+
+func (c *Catalog) rememberStoredSnapshot(ctx context.Context, gen uint64, minute int64, items []storedTitle) {
+	if snapshot := c.searchSnapshots(ctx); snapshot != nil {
+		snapshot.mu.Lock()
+		defer snapshot.mu.Unlock()
+		for _, st := range items {
+			if prior, ok := snapshot.titles[st.t.Key]; !ok || st.metaKnown && !prior.metaKnown {
+				st.t = cloneTitle(st.t)
+				snapshot.titles[st.t.Key] = st
+			}
+		}
+		return
+	}
+	c.rememberStored(gen, minute, items)
+}
+
+func (c *Catalog) rememberTitleSnapshots(ctx context.Context, gen uint64, minute int64, items []core.Title) {
+	if core.SearchMemoFrom(ctx) == nil {
+		c.rememberTitles(gen, minute, items)
+		return
+	}
+	stored := make([]storedTitle, len(items))
+	for i, t := range items {
+		stored[i].t = t
+	}
+	c.rememberStoredSnapshot(ctx, gen, minute, stored)
+}
+
 func (c *Catalog) rememberTitles(gen uint64, minute int64, items []core.Title) {
 	if c.writeGen.Load() != gen {
 		return
@@ -381,6 +458,15 @@ func (c *Catalog) rememberStored(gen uint64, minute int64, items []storedTitle) 
 }
 
 const titleCacheMax = 8192
+
+// ClearTitleSnapshots gives a performance replay a cold title cache without
+// changing the catalogue generation or invalidating other response caches.
+func (c *Catalog) ClearTitleSnapshots() {
+	c.cacheMu.Lock()
+	clear(c.titleCache)
+	c.titleSeq = 0
+	c.cacheMu.Unlock()
+}
 
 // putSnapshotLocked records the first title seen for this generation and
 // minute. The caller holds cacheMu. A later hydrate must not replace it:
@@ -465,7 +551,7 @@ func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reus
 	missing := make([]core.RatingKey, 0, len(keys))
 	for _, key := range keys {
 		if reuse {
-			if title, ok := c.cachedStored(key, gen, minute); ok {
+			if title, ok := c.snapshotTitle(ctx, key, gen, minute); ok {
 				if c.cachedListVisible(&title) || projected && (title.Type == core.TypeEpisode || title.Type == core.TypeSeason) {
 					out[key] = title
 				}
@@ -519,7 +605,7 @@ func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reus
 			}
 		}
 		if reuse {
-			c.rememberStored(gen, minute, visible)
+			c.rememberStoredSnapshot(ctx, gen, minute, visible)
 		}
 	}
 	return out, nil
@@ -554,7 +640,7 @@ func (c *Catalog) ResolveShowParents(ctx context.Context, keys []core.RatingKey)
 			continue
 		}
 		seen[key] = true
-		if st, ok := c.cachedStoredEntry(key, gen, minute); ok && st.metaKnown {
+		if st, ok := c.storedSnapshot(ctx, key, gen, minute); ok && st.metaKnown {
 			if localShow(key, &st) {
 				if !c.fresh(&st) && c.TMDBConfigured() && !key.Allocated() && st.t.IDs.TMDB > 0 {
 					c.loadSeasonsLater(ctx, st.t.IDs.TMDB, nil)
@@ -624,7 +710,7 @@ func (c *Catalog) ResolveShowParents(ctx context.Context, keys []core.RatingKey)
 			}
 		}
 		if deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool); !deferred {
-			c.rememberStored(gen, minute, remember)
+			c.rememberStoredSnapshot(ctx, gen, minute, remember)
 		}
 		for _, key := range part {
 			st := stored[key]

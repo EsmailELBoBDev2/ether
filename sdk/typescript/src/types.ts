@@ -282,6 +282,11 @@ export interface FieldOption {
   hint?: string;
 }
 
+/** Show a field when another setting matches one of the specified values. */
+export type SettingVisibility = { key: string } & (
+  { equals: unknown; in?: never } | { in: unknown[]; equals?: never }
+);
+
 export interface SettingField {
   key: string;
   kind: SettingFieldKind;
@@ -289,6 +294,7 @@ export interface SettingField {
   hint?: string;
   required?: boolean;
   default?: unknown;
+  visibleWhen?: SettingVisibility;
   options?: FieldOption[];
   fields?: SettingField[];
   min?: number;

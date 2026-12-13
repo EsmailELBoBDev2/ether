@@ -714,7 +714,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			args := buildArgs(spec)
 			hwDecode = hasHardwareDecode(args)
 			hardwareInit = hardwareInitCheckFor(args)
-			hardwareInit.device = hardwareInit.device || spec.usesHW()
+			hardwareInit.device = hardwareInit.device || spec.usesHardwarePipeline()
 			cmd := Command{Path: hw.ffmpeg, Args: args, Stdout: pw, Stderr: spec.Features.vaapiVulkan.watch(args, &lineWriter{fn: func(line string) {
 				stderr.add(line)
 				if hwDecode {
@@ -750,7 +750,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			finishTone(proc)
 		}
 		if err != nil {
-			retry := spec.usesHW() && r.Context().Err() == nil
+			retry := spec.usesHardwarePipeline() && r.Context().Err() == nil
 			if retry {
 				if errors.Is(err, errHardwareCapacity) {
 					busy[routeFor(spec.Accel)] = true
@@ -775,10 +775,15 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.m.recordVAAPIToneFor(hw, spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)
+		encoder := "copy"
 		if spec.Decision.EncodesVideo(spec.Info) {
-			encoder, _ := spec.videoEncoder()
+			encoder, _ = spec.videoEncoder()
+			s.gpuFailover.logSoftwareRun(s.log, spec, encoder)
 			s.gpuFailover.emit(s.m, s.id, root.hw, spec.Accel, encoder)
 		}
+		s.log.Info("ffmpeg started", "at", spec.Start, "kind", spec.Decision.Kind,
+			"videoCopy", spec.Decision.VideoCopy, "audioCopy", spec.Decision.AudioCopy, "hw", spec.usesHardwarePipeline(), "accel", spec.Accel.Name,
+			"softwareDecode", encoding && !hwDecode, "encoder", encoder)
 		s.life.fenceProcess(proc, work[2])
 		s.proc = proc
 		s.pipe = pr
@@ -857,12 +862,12 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		streamFailed := current && r.Context().Err() == nil && !clientWriteFailed && (procErr != nil || copyErr != nil)
 		diagnostics := stderr.String()
 		outputFailed := procErr != nil && outputWriteFailure(diagnostics)
-		hardwareFailed := streamFailed && spec.usesHW() && procErr != nil && looksLikeEncoderFailure(diagnostics, spec)
+		hardwareFailed := streamFailed && spec.usesHardwarePipeline() && procErr != nil && looksLikeEncoderFailure(diagnostics, spec)
 		if outputFailed {
 			s.log.Warn("could not write stream output", "err", procErr)
 		} else if streamFailed && procErr != nil && hardwareInit.failed(diagnostics) {
 			spec.Features.rejectOpenCLIfNoPlatforms(stderr.String())
-			if spec.usesHW() {
+			if spec.usesHardwarePipeline() {
 				s.gpuFailover.reject(spec.Accel, "hardware device failed")
 				s.gpuFailover.softwareToneOnly = true
 			} else {
@@ -884,9 +889,9 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if caps := spec.Features.decode; caps != nil {
 				caps.reject(spec.Accel, spec.Info.Video())
 			}
-			s.log.Warn("progressive hardware decode failed; retrying with software decode and hardware encode", "hwaccel", spec.Accel.Name)
+			s.log.Warn("progressive hardware decode failed; retrying with software decode", "hwaccel", spec.Accel.Name)
 		} else if hardwareFailed {
-			s.gpuFailover.reject(spec.Accel, "hardware encoder failed")
+			s.gpuFailover.reject(spec.Accel, "hardware video processing failed")
 		}
 		s.lastAccess = s.m.now()
 		if s.proc == proc {

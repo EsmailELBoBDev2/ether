@@ -96,6 +96,9 @@ type requestStoredRatingFacts struct {
 }
 
 func (c *Catalog) storedRatingMemo(ctx context.Context, generation uint64) *requestStoredRatingFacts {
+	if snapshot := c.searchSnapshots(ctx); snapshot != nil {
+		generation = snapshot.generation
+	}
 	facts, _ := reqmemo.Do(ctx, fmt.Sprintf("catalog:stored-ratings:%p:%d", c, generation), func() (*requestStoredRatingFacts, error) {
 		return &requestStoredRatingFacts{byKey: make(map[core.RatingKey]storedRatingFacts)}, nil
 	})

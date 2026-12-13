@@ -1582,7 +1582,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		case errors.Is(err, errAddNameSkipped):
 			checks.add(err) // acquireOn already named the account
 		case errors.Is(err, core.ErrDownloadLimit):
-			s.emitQuotaExhausted(e.config(), "active_downloads", 1, 1)
+			s.emitDownloadLimit(e.config(), err)
 			checks.add(fmt.Errorf("%s: %w", displayName(e.config()), err))
 		case errors.Is(err, core.ErrWrongContent), errors.Is(err, core.ErrReleaseRejected):
 			s.emitDebridFailed(e, rel, hash, err, false)
@@ -2352,7 +2352,7 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 			continue
 		}
 		if errors.Is(err, core.ErrDownloadLimit) {
-			s.emitQuotaExhausted(e.config(), "active_downloads", 1, 1)
+			s.emitDownloadLimit(e.config(), err)
 		}
 		var untracked *untrackedPending
 		qp, isQueued := pendingQueue(err)
@@ -2405,6 +2405,9 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 	for _, err := range errs {
 		if errors.Is(err, core.ErrDebridThrottled) {
 			return nil, err
+		}
+		if errors.Is(err, core.ErrStoredLimit) {
+			return nil, fmt.Errorf("%q: %w (%v)", rel.Name, core.ErrStoredLimit, joined)
 		}
 		if errors.Is(err, core.ErrDownloadLimit) {
 			return nil, fmt.Errorf("%q: %w (%v)", rel.Name, core.ErrDownloadLimit, joined)
@@ -2704,7 +2707,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		p.DisplayOrigin = providerConfig.Name
 	}
 	p.TorrentID, p.FileID, p.Path, p.Size, p.Link, p.Zip = acq.TorrentID, acq.File.ID, acq.File.Path, acq.File.Size, acq.File.Link, acq.File.Zip
-	tracked := acq.Added && !download && !lowPriority(ctx) && s.trackPlayTrial(ctx, e, p)
+	tracked := acq.Added && !acq.maybeHeld && !download && !lowPriority(ctx) && s.trackPlayTrial(ctx, e, p)
 	if !s.reusePlayTrial(ctx, p, acq.Added) {
 		return Payload{}, ErrGone
 	}
@@ -2722,7 +2725,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		if errors.Is(err, ErrBlockedFile) {
 			e.count(func(st *ProviderStats) { st.Blocked++ })
 		} else if errors.Is(err, ErrBlocked) {
-			s.blockedFile(ctx, e, hash, acq.TorrentID, acq.Added && !tracked && cfg.RemoveUncached, req.MayRemove)
+			s.blockedFile(ctx, e, hash, acq.TorrentID, acq.Added && !acq.maybeHeld && !tracked && cfg.RemoveUncached, req.MayRemove)
 		}
 		return Payload{}, err
 	}

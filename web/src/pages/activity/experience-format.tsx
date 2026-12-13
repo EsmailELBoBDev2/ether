@@ -232,6 +232,9 @@ export function causeSentence(cause: ExperienceCause, viewerId: number): ReactNo
             "{count} plays never reached a picture; the viewer left while they were starting.",
           );
     case "away_bitrate":
+      if (cause.count) {
+        return t("Ether lowered quality when the viewer's connection couldn't keep up.");
+      }
       return tx(
         "Most viewing is away from home ({share}) at a high bitrate ({rate}). Set an {away} or a Mbps cap in their {limits}.",
         {

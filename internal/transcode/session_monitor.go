@@ -740,7 +740,7 @@ func (s *Session) finish(r *run) {
 			s.failErr = fmt.Errorf("%w: %w", errHardwareDevice, err)
 			return
 		}
-		if r.spec.usesHW() {
+		if r.spec.usesHardwarePipeline() {
 			s.gpuFailover.reject(r.spec.Accel, "hardware device failed")
 			s.gpuFailover.softwareToneOnly = true
 		} else {

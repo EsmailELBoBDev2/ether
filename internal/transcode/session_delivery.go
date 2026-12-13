@@ -65,12 +65,15 @@ func (s *Session) ServeSegment(w http.ResponseWriter, r *http.Request, n int) {
 // serveSegment writes segment n of track t, waiting for ffmpeg and
 // restarting it when n is behind or far ahead of the encoder.
 func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int) {
+	requested := time.Now()
 	s.mu.Lock()
 	if t < 0 || t >= len(s.done) || n < 0 || (s.total > 0 && n >= s.total) {
 		s.mu.Unlock()
 		http.NotFound(w, r)
 		return
 	}
+	pull := pullRequest{at: requested, seek: s.recoverySeekAt, input: s.input, epoch: s.clientPullEpoch}
+	readyAtRequest := s.done[t][n]
 	// An EVENT client can prefetch a little past the measured prefix while
 	// a replacement run is rebuilding it. Bound how far it can wait ahead.
 	if s.measuredMKV && n >= len(s.measuredMKVCuts) &&
@@ -262,7 +265,11 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 				}
 			}
 			trackDelivery(max(n, files[len(files)-1].index), seek, timing)
-			if s.serveFilesLocked(w, r, files, t, n) {
+			deliveryRequest := r
+			if readyAtRequest && !stale {
+				deliveryRequest = r.WithContext(withPullRequest(r.Context(), pull))
+			}
+			if s.serveFilesLocked(w, deliveryRequest, files, t, n) {
 				return
 			}
 			continue
@@ -567,11 +574,20 @@ func (s *Session) coveringSegLocked(t, n int) int {
 			if st.Size() > emptyFMP4MaxSize {
 				return k
 			}
-			b, err := os.ReadFile(path)
+			file, err := openMuxOutput(path)
 			if err != nil {
 				return -1
 			}
-			if !isEmptyFMP4(b) {
+			var buf [emptyFMP4MaxSize + 1]byte
+			n, err := io.ReadFull(file, buf[:])
+			file.Close()
+			if err == nil {
+				return k // the file grew beyond the placeholder size
+			}
+			if err != io.EOF && err != io.ErrUnexpectedEOF {
+				return -1
+			}
+			if !isEmptyFMP4(buf[:n]) {
 				return k
 			}
 		default:
@@ -1376,6 +1392,9 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 			}()
 		}
 		timing = evidence.timing
+	}
+	if req, ok := r.Context().Value(pullRequestKey{}).(pullRequest); ok && full {
+		s.recordClientPullLocked(req, time.Now(), t, n, d.accepted)
 	}
 	if !full || !sample {
 		return

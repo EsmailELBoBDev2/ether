@@ -65,6 +65,7 @@ func (p *torBox) findDuplicate(ctx context.Context, hash string) (string, int, e
 }
 
 func (p *torBox) findInMyList(ctx context.Context, hashes ...string) (string, int, error) {
+	at := p.opts.Now()
 	data, err := p.do(ctx, apiRequest{method: http.MethodGet, path: "/torrents/mylist", query: url.Values{"bypass_cache": {"true"}, "files": {"false"}}})
 	if err != nil {
 		return "", 0, err
@@ -73,6 +74,11 @@ func (p *torBox) findInMyList(ctx context.Context, hashes ...string) (string, in
 	if err != nil {
 		return "", 0, err
 	}
+	held := make([]string, 0, len(items))
+	for _, it := range items {
+		held = append(held, it.Hash)
+	}
+	p.list.noteListing(at, held)
 	var foundID string
 	active := 0
 	for _, it := range items {

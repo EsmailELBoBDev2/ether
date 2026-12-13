@@ -465,6 +465,7 @@ type RequestUsage struct {
 }
 
 type IndexerUsage struct {
+	Health              string       `json:"health"`
 	ID                  string       `json:"id"`
 	Name                string       `json:"name"`
 	Enabled             bool         `json:"enabled"`
@@ -631,6 +632,7 @@ FROM newznab_request_usage WHERE at>? GROUP BY indexer_id`, t.Add(-24*time.Hour)
 		if until, err := cl.rateLimitUntil(ctx); err == nil && clNow.Before(until) {
 			u.RetryAt = until.Unix()
 		}
+		u.Health = indexerHealth(u.Enabled, u.MissingDefinition, u.PausedUntil, u.RetryAt, clNow.Unix())
 		today, week, month := map[string][2]int64{}, map[string][2]int64{}, map[string][2]int64{}
 		todayID, weekID, monthID := map[identityReqKey]int64{}, map[identityReqKey]int64{}, map[identityReqKey]int64{}
 		for i := usageDays - 1; i >= 0; i-- {

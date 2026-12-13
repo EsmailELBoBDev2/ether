@@ -1531,6 +1531,15 @@ func TestPlexAudioPlayQueueExpandsNeverOpenedArtist(t *testing.T) {
 func TestDeferredContainerExpansionStartsWhenSlotFrees(t *testing.T) {
 	h := newContainerExpandHarness(t, "community.example.deferred", 24, nil)
 	ctx := context.Background()
+	// Named searches schedule background fills only on live-search kinds.
+	rec, err := h.items.GetKind(ctx, h.plugin, "music")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Decl.Browse.LiveSearch = true
+	if _, err := h.items.UpsertKind(ctx, h.plugin, h.lib.ID, rec.Decl, false); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.items.KindUpsert(ctx, h.plugin, "music", []core.KindItem{
 		{ID: "active", Level: "artist", Title: "Active"},
 		{ID: "queued", Level: "artist", Title: "Queued"},
@@ -1572,22 +1581,33 @@ func TestDeferredContainerExpansionStartsWhenSlotFrees(t *testing.T) {
 			t.Fatalf("fill slot %s: %v, %v", key, started, err)
 		}
 	}
-	viewCtx, cancelView := context.WithCancel(ctx)
-	defer cancelView()
-	activeOpen := make(chan struct{})
+	type fillResult struct {
+		pending bool
+		err     error
+	}
+	activeOpen := make(chan fillResult, 1)
 	go func() {
-		defer close(activeOpen)
-		_, _ = h.kc.Item(viewCtx, active.Key)
+		pending, err := h.kc.FillChildren(ctx, h.lib, active.ID)
+		activeOpen <- fillResult{pending: pending, err: err}
 	}()
 	select {
 	case <-activeStarted:
 	case <-time.After(3 * time.Second):
-		t.Fatal("interactive expansion did not use the additional slot")
+		t.Fatal("interactive expansion did not use the viewer pool")
 	}
-	cancelView()
-	<-activeOpen
-	if _, err := h.kc.Item(ctx, queued.Key); err != nil {
-		t.Fatal(err)
+	select {
+	case result := <-activeOpen:
+		if result.err != nil || !result.pending {
+			t.Fatalf("fill returned pending=%v, err=%v while waiting for children", result.pending, result.err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("fill did not return Pending while the plugin was still working")
+	}
+
+	searchCtx := core.WithLocalResponse(ctx)
+	items, err := h.kc.Search(searchCtx, h.lib, queued.Title, frontend.ItemQuery{}, 20)
+	if err != nil || !slices.ContainsFunc(items, func(item core.Title) bool { return item.Key == queued.Key }) {
+		t.Fatalf("search did not find the queued artist: %v, %v", items, err)
 	}
 	select {
 	case <-queuedStarted:
@@ -1606,6 +1626,6 @@ func TestDeferredContainerExpansionStartsWhenSlotFrees(t *testing.T) {
 	select {
 	case <-queuedStarted:
 	case <-time.After(2 * time.Second):
-		t.Fatal("queued expansion waited for the retry timer")
+		t.Fatal("queued expansion did not wake when the pool freed")
 	}
 }

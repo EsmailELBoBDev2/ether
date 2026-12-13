@@ -781,10 +781,11 @@ const airedSeasonEpisodeWhere = `type='episode' AND key<5000000000000000 AND sho
 // SeasonEpisodePage returns one window of a single catalogue season. The
 // count and the page both use catalog_titles_show (show_key, season, episode),
 // so a season of thousands of episodes does not load the rest of the show.
-// limit is 1..1000. The first page checks season freshness, serving stored
+// A zero limit returns the whole season. Page limits are 1..1000.
+// The first page checks season freshness, serving stored
 // episodes while stale metadata refreshes. Later pages do not fetch.
 func (c *Catalog) SeasonEpisodePage(ctx context.Context, show core.RatingKey, season, offset, limit int) (core.Page, error) {
-	if show.Kind() != core.KindShow || season < 0 || offset < 0 || limit < 1 || limit > 1000 {
+	if show.Kind() != core.KindShow || season < 0 || offset < 0 || limit < 0 || limit > 1000 || (limit == 0 && offset != 0) {
 		return core.Page{}, fmt.Errorf("catalog: season page out of range")
 	}
 	_, parent, order, err := c.orderForParent(ctx, show)
@@ -847,6 +848,11 @@ func (c *Catalog) seasonEpisodeQuery(ctx context.Context, showID int64, season, 
 		where = `type='episode' AND key<5000000000000000 AND show_key=? AND season=? AND adult=0 AND ` +
 			c.orPlaybackPin("catalog_titles", "("+knownReleaseSQL+" AND released_ts<=?)")
 	}
+	if limit == 0 {
+		items, err := c.queryTitles(ctx, `SELECT `+titleCols+` FROM `+from+` WHERE `+where+` ORDER BY episode ASC`, showKey, season, now)
+		return core.Page{Items: items, Total: len(items)}, err
+	}
+
 	if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+from+` WHERE `+where, showKey, season, now).Scan(&total); err != nil {
 		return core.Page{}, err
 	}

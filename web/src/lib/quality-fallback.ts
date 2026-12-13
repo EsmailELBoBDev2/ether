@@ -1,7 +1,22 @@
-import { t, tn } from "../i18n";
+import { getLocale, t, tn } from "../i18n";
+
+export function viewerConnectionFallback(reason?: string): string {
+  const match =
+    /^The viewer's connection couldn't keep up \(about ([\d.]+) Mbps available, ([\d.]+) Mbps needed\), so Ether lowered the quality\.$/.exec(
+      reason ?? "",
+    );
+  if (!match) return "";
+  const number = new Intl.NumberFormat(getLocale(), { maximumFractionDigits: 1 });
+  return t(
+    "The viewer's connection couldn't keep up (about {connection} Mbps available, {stream} Mbps needed), so Ether lowered the quality.",
+    { connection: number.format(Number(match[1])), stream: number.format(Number(match[2])) },
+  );
+}
 
 export function qualityFallback(reason?: string): string {
   if (!reason) return "";
+  const connection = viewerConnectionFallback(reason);
+  if (connection) return connection;
   const match = /^Played in (.+): no acceptable (\d+p) or better release was found\.$/.exec(reason);
   return match
     ? t("Played in {quality}: no acceptable {minimum} or better release was found.", {
@@ -113,6 +128,9 @@ function classifyDecisionClause(line: string): DecisionClause {
     )
   ) {
     return { text: t("Not cached yet — queued to download on debrid") };
+  }
+  if (/holds as many items as it may store/i.test(line)) {
+    return { text: t("Not cached, and the debrid account is full") };
   }
   if (/active-download limit/i.test(line)) {
     return { text: t("Not cached, and debrid is at its download limit") };

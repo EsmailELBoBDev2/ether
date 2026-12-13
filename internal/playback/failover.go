@@ -868,7 +868,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		if s.exact && !res.AcceptsVersion(s.prefer) {
 			return nil, fmt.Errorf("%w: %w", core.ErrNotAvailable, core.ErrSourceChanged)
 		}
-		s.setAlternateMeta(res.VersionSelector, res.QualityFallback)
+		s.setAlternateMeta(res)
 		if len(res.NZB) > 0 {
 			copy := *res
 			copy.Release.SourceHash = fmt.Sprintf("%x", sha256.Sum256(res.NZB))
@@ -1405,7 +1405,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	if fetch != nil {
 		cfg := m.config().Resolver
 		usenetFirst := strings.EqualFold(strings.TrimSpace(cfg.SourcePreference), "usenet")
-		altSel, altFallback := s.alternateMeta()
+		altSel, altFallback, screen := s.alternateMeta()
 		// Fetches run sequentially. A timed-out on-demand fetch has returned
 		// and cancelled its request, so the next eligible source may open.
 		var fetchErr error
@@ -1486,6 +1486,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 			return &core.Resolution{
 				VersionSelector: altSel,
 				QualityFallback: altFallback,
+				Screen:          screen,
 				Title:           s.ident.key,
 				Release:         alt,
 				HealthVerified:  len(verifiedAlternate(ctx, alt)) > 0,
@@ -2848,7 +2849,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		m.noteStaleReleaseFor(s.ident.key, cur.releaseID(), s.title, "", fo.reason, ttl)
 	}
 	if cur.res != nil {
-		s.setAlternateMeta(cur.res.VersionSelector, cur.res.QualityFallback)
+		s.setAlternateMeta(cur.res)
 	}
 
 	s.mu.Lock()

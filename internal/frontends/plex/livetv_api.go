@@ -148,11 +148,11 @@ func (s *Server) liveTVProvider(ctx context.Context, u *frontend.User) *model.Me
 }
 
 func (s *Server) registerLiveTVRoutes(r chi.Router) {
-	guard := func(h http.HandlerFunc) http.HandlerFunc {
+	guardWithFallback := func(h, unavailable http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			pr := FromContext(r.Context())
 			if !(s.liveTVEnabled() || s.isCatchUpMediaRequest(r, pr)) || !s.svc().liveTV.VisibleTo(r.Context(), pr.User) {
-				writeHTTPError(w, 404)
+				unavailable(w, r)
 				return
 			}
 			if c := chi.URLParam(r, "consumer"); c != "" && c != "0" {
@@ -165,6 +165,11 @@ func (s *Server) registerLiveTVRoutes(r chi.Router) {
 			}
 			h(w, r)
 		}
+	}
+	guard := func(h http.HandlerFunc) http.HandlerFunc {
+		return guardWithFallback(h, func(w http.ResponseWriter, _ *http.Request) {
+			writeHTTPError(w, http.StatusNotFound)
+		})
 	}
 	get := func(path string, h http.HandlerFunc) { r.Get(path, guard(h)); r.Head(path, guard(h)) }
 	get("/media/subscriptions", s.handleLiveSubscriptions)
@@ -211,8 +216,13 @@ func (s *Server) registerLiveTVRoutes(r chi.Router) {
 	get(liveProviderPath+"/hubs/sections/home", s.handleLiveHubs)
 	get(liveProviderPath+"/hubs/discover", s.handleLiveHubs)
 	get(liveProviderPath+"/hubs/promoted", s.handleLiveHubs)
-	get(liveProviderPath+"/library/search", s.handleLiveChannelSearch)
-	get(liveProviderPath+"/hubs/search", s.handleLiveChannelSearch)
+	search := guardWithFallback(s.handleLiveChannelSearch, func(w http.ResponseWriter, r *http.Request) {
+		s.write(w, r, &model.MediaContainer{Identifier: frontend.LiveTVProvider})
+	})
+	for _, path := range []string{liveProviderPath + "/library/search", liveProviderPath + "/hubs/search"} {
+		r.Get(path, search)
+		r.Head(path, search)
+	}
 	r.Get(liveProgrammeArtPrefix+"{programme}/{kind}", s.handleLiveProgrammeArt)
 	r.Head(liveProgrammeArtPrefix+"{programme}/{kind}", s.handleLiveProgrammeArt)
 	get(liveProviderPath+"/watchnow", s.handleLiveWatchNow)

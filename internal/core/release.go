@@ -588,6 +588,7 @@ func (r Release) ProbeContentKeys() []string {
 // Resolution is the resolver's answer for a title and client: the winning
 // release, already health-checked, plus fallbacks for mid-stream failover.
 type Resolution struct {
+	Screen              ScreenSize          `json:"screen,omitzero"`
 	AutoSelectionReason AutoSelectionReason `json:"autoSelectionReason,omitempty"`
 	SelectionDetail     string              `json:"-"`
 	ProfileIdentity     string              `json:"-"`

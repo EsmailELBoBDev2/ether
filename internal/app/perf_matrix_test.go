@@ -538,7 +538,7 @@ func runPerfMatrixCase(t *testing.T, ctx context.Context, fixture string, c perf
 	// A request still running at this point has already missed its replay
 	// window. Its completed trace remains useful even when the client cancels.
 	r.SetTimeout(8 * time.Second)
-	r.SetBefore(func(context.Context) { a.perf.waitTraces() })
+	r.SetBefore(func(context.Context, string, string, string) { a.perf.waitTraces() })
 	availabilityMonitor := cfg.Get().Availability.Monitor
 	cs := append(perfharness.MatrixClients(c.live, availabilityMonitor), perfharness.MatrixPluginHost())
 	if len(music.methods) != 0 {

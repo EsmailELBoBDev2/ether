@@ -261,7 +261,8 @@ type DiscoveryTrace struct {
 	Rescue bool   `json:"rescue,omitempty"`
 }
 type TraceLimits struct {
-	ProfileMinHeight int `json:"profileMinHeight"`
+	Screen           core.ScreenSize `json:"screen,omitzero"`
+	ProfileMinHeight int             `json:"profileMinHeight"`
 	// ProfileMaxHeight is the source ceiling after owner rules or offline limits.
 	// ProfileConfiguredMaxHeight is the ceiling in the selected profile.
 	ProfileMaxHeight int `json:"profileMaxHeight"`
@@ -1257,10 +1258,14 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if req.User != nil {
 		trace.UserID = req.User.ID
 	}
+	screenHeight := screenCeiling(req)
 	var choiceReason string
 	optimisticPick := false
 	requestedPreference, preferredOnly := req.Prefer, req.PreferredOnly
 	trace.Limits = &TraceLimits{ProfileMinHeight: profile.MinHeight, ProfileMaxHeight: profile.MaxHeight, ProfileConfiguredMaxHeight: traceConfiguredMaxHeight(profile), ClientMaxHeight: req.Client.MaxHeight, ClientPreferredSourceHeight: req.Client.PreferredSourceHeight, ClientMaxBitrateKbps: req.Client.MaxBitrateKbps, AllowHDR: profile.AllowHDR, AllowDolbyVision: profile.AllowDolbyVision}
+	if screenHeight > 0 {
+		trace.Limits.Screen = req.Client.Screen
+	}
 	if debuggate.Enabled(ctx, s.logger()) {
 		s.logger().Debug("resolver: resolve start",
 			"title_key", t.Key,
@@ -1310,6 +1315,10 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		if resolved != nil {
 			copy := *resolved
 			copy.ProfileIdentity = profileIdentity
+			if choiceReason != "" || trace.Pinned == copy.Release.ID {
+				trace.Limits.Screen = core.ScreenSize{}
+			}
+			copy.Screen = trace.Limits.Screen
 			resolved = &copy
 			failedReleases = rejectedAttemptedReleaseIDs(&trace, resolved.Release.ID)
 			// A Plex playQueue probe and its decision request are separate
@@ -1362,6 +1371,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	if route != nil && route.fallback && route.pinStatus != "" && pinNote == "" {
 		pinNote = route.pinStatus
+	}
+	if pin != nil && !pin.Fallback {
+		trace.Limits.Screen = core.ScreenSize{}
 	}
 	if pin != nil {
 		core.NotePrivate(ctx, []core.Release{pin.Release}) // a stored pin's privacy counts after a restart
@@ -1587,7 +1599,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}()
 	}
 	hdrAuto := velaHDRSourcePreference(req.Client, profile) && core.IsAutoVersionSelector(req.Prefer)
-	library, hit, retry, libErr := s.libraryCandidates(ctx, req, sreq, profile, fp, &trace, forgotten || hdrAuto || prepared != nil || preferLocal && (playbackSearch(ctx) || len(localFiles) > 0))
+	library, hit, retry, libErr := s.libraryCandidates(ctx, req, sreq, profile, fp, &trace, forgotten || hdrAuto || screenHeight > 0 || prepared != nil || preferLocal && (playbackSearch(ctx) || len(localFiles) > 0))
 	library = append(library, localFiles...)
 	if libErr != nil {
 		trace.Err = libErr.Error()
@@ -1630,7 +1642,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 
 	if !retry && !forgotten && pin == nil && showVC == nil && titleVC == nil && !waitForLocal &&
-		playbackSearch(ctx) && preferLocal && !req.PreferredOnly &&
+		playbackSearch(ctx) && preferLocal && !req.PreferredOnly && screenHeight == 0 &&
 		!req.Client.Download && req.Client.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) && !channelAvailabilityCheck(ctx) {
 		if res := s.reuseVerifiedPlay(ctx, req, sreq, profile, prepared, playPick, library, discovered, &trace); res != nil {
 			optimisticPick = playPick.optimistic
@@ -1646,7 +1658,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		early.startFeed()
 		// A locally verified feed answer can avoid a search. A slow feed
 		// gets only 100ms head start, then keeps checking alongside search.
-		if !playbackSearch(ctx) && !hdrAuto && len(library) == 0 && len(discovered) > 0 && !early.disabled && !early.deferValidation {
+		if !playbackSearch(ctx) && !hdrAuto && screenHeight == 0 && len(library) == 0 && len(discovered) > 0 && !early.disabled && !early.deferValidation {
 			deadline := time.NewTimer(100 * time.Millisecond)
 			tick := time.NewTicker(5 * time.Millisecond)
 		feedWait:
@@ -2319,8 +2331,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	cands = s.prepareSources(ctx, cands, req.Title, &trace, &checks)
 	if core.IsAutoVersionSelector(req.Prefer) {
 		rankAutoVideoCopy(cands)
+		preferScreenFit(cands, req)
 	}
-	if shareWarmPick && !warming && playbackSearch(ctx) && titleVC == nil && pin == nil && showVC == nil &&
+	if screenHeight == 0 && shareWarmPick && !warming && playbackSearch(ctx) && titleVC == nil && pin == nil && showVC == nil &&
 		!forgotten && !retry && !channelAvailabilityCheck(ctx) && !rcfg.OptimisticStart {
 		if res := s.reuseWarmPick(ctx, warmKey, cands, inconclusive, &trace, profileIdentity); res != nil {
 			trace.SourcePreparationDuration = time.Since(prepareStart)
@@ -2451,6 +2464,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		rankAutoVideoCopy(batch)
 		batch = s.prepareSources(ctx, batch, req.Title, &trace, &checks)
 		rankAutoVideoCopy(batch)
+		preferScreenFit(batch, early.req)
 		batch = groupRepostCandidates(batch)
 		trace.SourcePreparationDuration += time.Since(at)
 		cands = append(cands, batch...)
@@ -2500,6 +2514,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			at := time.Now()
 			rescueCands = s.prepareSources(ctx, rescueCands, req.Title, &trace, &rescueChecks)
 			rankAutoVideoCopy(rescueCands)
+			preferScreenFit(rescueCands, early.req)
 			rescueCands = groupRepostCandidates(rescueCands, pinID, req.Prefer)
 			trace.SourcePreparationDuration += time.Since(at)
 			var rescueDowngrades []candidate
@@ -2948,6 +2963,12 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	ctx, private := core.WithPrivateHashes(ctx)
 	key := searchCacheKey(req)
 	ls, _ := ctx.Value(liveSearchContextKey{}).(*liveSearch)
+	refillOwnsLive := ctx.Value(refillSearchContextKey{}) != nil
+	finishLive := func(results []core.Release) {
+		if !refillOwnsLive {
+			s.finishLiveSearch(ls, results)
+		}
+	}
 	speculative := core.SpeculativeIndexerWork(ctx)
 	early, _ := ctx.Value(searchPreparationKey{}).(*searchPreparation)
 	readCache := func() (searchCacheEntry, bool) {
@@ -2968,9 +2989,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		} else if !entry.gapUntil.IsZero() {
 			core.NoteSearchGap(ctx, entry.gapUntil)
 		}
-		if ls != nil {
-			s.finishLiveSearch(ls, cached)
-		}
+		finishLive(cached)
 		return cached
 	}
 	usableCache := func(entry searchCacheEntry, ok bool) bool {
@@ -3018,7 +3037,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	var mark refillMark
 	// A detail search starts before playback preparation. Join it rather
 	// than spending a second set of indexer requests for the same title.
-	if !fresh && ctx.Value(refillSearchContextKey{}) == nil {
+	if !fresh && !refillOwnsLive {
 		s.bgMu.Lock()
 		refill := s.refills[key]
 		mark = s.refillRetryAfter[key]
@@ -3063,15 +3082,13 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		return nil, false, errRecentEmptyRefill
 	}
 	if s.speculativeBudgetPaused(ctx) {
-		if ls != nil {
-			s.finishLiveSearch(ls, nil)
-		}
+		finishLive(nil)
 		return nil, false, errSpeculativePaused
 	}
 	// A fresh Play never waits on a detail page's search, but its early
 	// checks take that search's rows as they arrive, while Play's own
 	// requests share the same sources' requests (newznab searchFlights).
-	if fresh && early != nil && !early.refreshingProfile && playbackSearch(ctx) && ctx.Value(refillSearchContextKey{}) == nil && !core.OwnSourceRequests(ctx) {
+	if fresh && early != nil && !early.refreshingProfile && playbackSearch(ctx) && !refillOwnsLive && !core.OwnSourceRequests(ctx) {
 		s.bgMu.Lock()
 		refill := s.refills[key]
 		s.bgMu.Unlock()
@@ -3117,7 +3134,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	liveOwnedByBg := false
 	defer func() {
 		if !liveOwnedByBg {
-			s.finishLiveSearch(ls, nil)
+			finishLive(nil)
 		}
 	}()
 	if s.indexer == nil {
@@ -3182,7 +3199,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 			req: req, results: results, private: private.Hashes(),
 			incomplete: partial || incomplete || ctx.Err() != nil, gapUntil: gapUntil,
 		})
-		s.finishLiveSearch(ls, results)
+		finishLive(results)
 	}
 	return results, false, nil
 }
@@ -4103,6 +4120,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	}
 	if copyFirst && !inferAddonOrder {
 		rankAutoVideoCopy(ordered)
+	}
+	if pinID == "" && !inferAddonOrder {
+		preferScreenFit(ordered, req)
 	}
 	return ordered, clientRejected, titleRej, nil
 }

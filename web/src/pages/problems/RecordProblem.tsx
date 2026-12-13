@@ -4,7 +4,14 @@ import { Drawer } from "../../components/Drawer";
 import { Field } from "../../components/fields";
 import { getLocale, localized, t } from "../../i18n";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
-import { api, errorMessage, type SupportCapture, type SupportDevice } from "../../lib/api";
+import {
+  api,
+  ApiError,
+  errorMessage,
+  type SupportCapture,
+  type SupportDevice,
+  type SupportFinish,
+} from "../../lib/api";
 
 import { supportEvidenceText } from "./supportEvidence";
 
@@ -41,9 +48,12 @@ export function RecordProblem({
   const [category, setCategory] = useState<ProblemCategory>("playback");
   const [note, setNote] = useState("");
   const [capture, setCapture] = useState<SupportCapture | null>(null);
-  const [titles, setTitles] = useState(true);
-  const [usernames, setUsernames] = useState(false);
-  const [addresses, setAddresses] = useState(false);
+  const [flags, setFlags] = useState<SupportFinish>({
+    includeTitles: true,
+    includeUsernames: false,
+    includeAddresses: false,
+  });
+  const [downloaded, setDownloaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reproduced, setReproduced] = useState(false);
   const [error, setError] = useState("");
@@ -65,9 +75,29 @@ export function RecordProblem({
     };
   }, [open]);
 
-  const recordingId = capture?.state === "recording" ? capture.id : undefined;
+  const recording = capture?.state === "recording";
+  const finished = capture?.state === "finished";
+  const sealed = (capture?.preview?.files?.length ?? 0) > 0;
+  const refreshId =
+    open && (recording || (capture?.autoFinished && !sealed)) ? capture?.id : undefined;
+
+  const showError = (e: unknown) => {
+    if (e instanceof ApiError && (e.code === "recording_unavailable" || e.status === 404)) {
+      setCapture(null);
+      setDownloaded(false);
+      setReproduced(false);
+      setError(t("This recording is no longer available. Start a new one."));
+      return;
+    }
+    if (e instanceof ApiError && e.code === "support_failed") {
+      setError(t("Ether could not complete the recording request. Try again."));
+      return;
+    }
+    setError(errorMessage(e));
+  };
+
   useEffect(() => {
-    if (!recordingId || busy) return;
+    if (!refreshId || busy) return;
     let stop = false;
     let polling = false;
     const timer = window.setInterval(() => {
@@ -75,12 +105,12 @@ export function RecordProblem({
       if (polling) return;
       polling = true;
       void api
-        .supportGet(recordingId)
+        .supportGet(refreshId)
         .then((next) => {
           if (!stop) setCapture(next);
         })
         .catch((e) => {
-          if (!stop) setError(errorMessage(e));
+          if (!stop) showError(e);
         })
         .finally(() => {
           polling = false;
@@ -90,24 +120,38 @@ export function RecordProblem({
       stop = true;
       window.clearInterval(timer);
     };
-  }, [recordingId, busy]);
+  }, [refreshId, busy]);
+
+  const discard = async (confirm: boolean) => {
+    if (!capture) return true;
+    if (confirm && !window.confirm(t("Discard this recording?"))) return false;
+    setBusy(true);
+    setError("");
+    try {
+      await api.supportDiscard(capture.id);
+      return true;
+    } catch (e) {
+      showError(e);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const close = async () => {
-    if (capture && capture.state === "recording") {
-      if (!window.confirm(t("Discard this recording?"))) return;
-      try {
-        await api.supportDiscard(capture.id);
-      } catch (e) {
-        setError(errorMessage(e));
-        return;
-      }
+    if (busy) return;
+    if (recording || downloaded) {
+      if (!(await discard(recording))) return;
+      reset();
+    } else if (!capture) {
+      reset();
     }
-    reset();
     onClose();
   };
 
   const reset = () => {
     setCapture(null);
+    setDownloaded(false);
     setNote("");
     setReproduced(false);
     setError("");
@@ -121,12 +165,13 @@ export function RecordProblem({
         deviceId: deviceId || undefined,
         category,
         note,
+        ...flags,
       });
       setNow(Date.now());
       setReproduced(false);
       setCapture(next);
     } catch (e) {
-      setError(errorMessage(e));
+      showError(e);
     } finally {
       setBusy(false);
     }
@@ -139,7 +184,31 @@ export function RecordProblem({
     try {
       setCapture(await api.supportSelect(capture.id, id));
     } catch (e) {
-      setError(errorMessage(e));
+      showError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const changeFlags = async (next: SupportFinish) => {
+    if (!capture) return;
+    if (!recording) {
+      setFlags(next);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await api.supportFlags(capture.id, next);
+      setFlags(next);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "not_recording") {
+        // The automatic finish won the race. The next poll shows its ZIP,
+        // and Finish applies the pending choices before download.
+        setFlags(next);
+      } else {
+        showError(e);
+      }
     } finally {
       setBusy(false);
     }
@@ -150,15 +219,12 @@ export function RecordProblem({
     setBusy(true);
     setError("");
     try {
-      const next = await api.supportFinish(capture.id, {
-        includeTitles: titles,
-        includeUsernames: usernames,
-        includeAddresses: addresses,
-      });
+      const next = await api.supportFinish(capture.id, flags);
+      setDownloaded(false);
       setCapture(next);
       if (next.problemId) onRecorded?.();
     } catch (e) {
-      setError(errorMessage(e));
+      showError(e);
     } finally {
       setBusy(false);
     }
@@ -175,9 +241,10 @@ export function RecordProblem({
       a.href = url;
       a.download = "ether-support.zip";
       a.click();
+      setDownloaded(true);
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {
-      setError(errorMessage(e));
+      showError(e);
     } finally {
       setBusy(false);
     }
@@ -186,10 +253,13 @@ export function RecordProblem({
   const elapsed = capture
     ? Math.max(0, Math.floor((now - Date.parse(capture.startedAt)) / 1000))
     : 0;
-  const recording = capture?.state === "recording";
-  const finished = capture?.state === "finished";
-  const sealed = (capture?.preview?.files?.length ?? 0) > 0;
-  const canSeal = recording || (finished && !sealed);
+  const canSeal = recording || (finished && (!sealed || capture.autoFinished));
+  const identity = capture?.preview?.identity;
+  const flagsChanged =
+    !!identity &&
+    (identity.titlesIncluded !== flags.includeTitles ||
+      identity.usernamesIncluded !== flags.includeUsernames ||
+      identity.addressesIncluded !== flags.includeAddresses);
   const discovery = capture?.discovery ?? [];
   const problemId = finished ? capture?.problemId : undefined;
   const hypotheses = (capture?.hypotheses ?? []).filter((h) => h.code !== "device_unconfirmed");
@@ -206,6 +276,18 @@ export function RecordProblem({
           <Button variant="ghost" size="sm" onClick={() => void close()} disabled={busy}>
             {recording ? t("Discard") : t("Close")}
           </Button>
+          {finished && !downloaded && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={async () => {
+                if (await discard(true)) reset();
+              }}
+              disabled={busy}
+            >
+              {t("Discard")}
+            </Button>
+          )}
           {!capture && (
             <Button size="sm" onClick={() => void start()} disabled={busy}>
               {t("Start recording")}
@@ -223,9 +305,9 @@ export function RecordProblem({
           {finished && sealed && (
             <Button
               size="sm"
-              variant={problemId ? "outline" : "default"}
+              variant={problemId || flagsChanged ? "outline" : "default"}
               onClick={() => void download()}
-              disabled={busy}
+              disabled={busy || (capture.autoFinished && flagsChanged)}
             >
               {t("Download support ZIP")}
             </Button>
@@ -233,8 +315,9 @@ export function RecordProblem({
           {finished && problemId && onOpenProblem ? (
             <Button
               size="sm"
-              onClick={() => {
-                reset();
+              onClick={async () => {
+                if (downloaded && !(await discard(false))) return;
+                if (downloaded) reset();
                 onOpenProblem(problemId);
               }}
               disabled={busy}
@@ -306,7 +389,7 @@ export function RecordProblem({
                 <p>
                   {t("On your device, reproduce the problem now. Keep recording until it happens.")}
                 </p>
-                <p>{t("Recording ends automatically after 10 minutes.")}</p>
+                <p>{t("Recording ends automatically after 60 minutes.")}</p>
                 {elapsed < 30 && <p>{t("Wait at least 30 seconds before finishing.")}</p>}
                 {!reproduced && <p>{t("Tick the box below to enable Finish.")}</p>}
                 <label className="flex items-center gap-2">
@@ -385,24 +468,33 @@ export function RecordProblem({
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"
-                    checked={titles}
-                    onChange={(e) => setTitles(e.currentTarget.checked)}
+                    checked={flags.includeTitles}
+                    disabled={busy}
+                    onChange={(e) =>
+                      void changeFlags({ ...flags, includeTitles: e.currentTarget.checked })
+                    }
                   />
                   {t("Include titles and source names")}
                 </label>
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"
-                    checked={usernames}
-                    onChange={(e) => setUsernames(e.currentTarget.checked)}
+                    checked={flags.includeUsernames}
+                    disabled={busy}
+                    onChange={(e) =>
+                      void changeFlags({ ...flags, includeUsernames: e.currentTarget.checked })
+                    }
                   />
                   {t("Include usernames")}
                 </label>
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"
-                    checked={addresses}
-                    onChange={(e) => setAddresses(e.currentTarget.checked)}
+                    checked={flags.includeAddresses}
+                    disabled={busy}
+                    onChange={(e) =>
+                      void changeFlags({ ...flags, includeAddresses: e.currentTarget.checked })
+                    }
                   />
                   {t("Include addresses")}
                 </label>

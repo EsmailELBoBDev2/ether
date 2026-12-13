@@ -185,13 +185,15 @@ func (s surfaceLiveTV) GroupChannels(ctx context.Context, u *frontend.User, id s
 func (s surfaceLiveTV) SearchLiveTV(ctx context.Context, v *core.Viewer, query string, limit int) (frontend.LiveSearchResults, error) {
 	ctx = s.withApp(ctx)
 	viewer, err := s.viewer(ctx, v)
-	if err != nil {
+	if err != nil && !errors.Is(err, core.ErrNotAvailable) {
 		return frontend.LiveSearchResults{}, err
 	}
-	if h, ok := s.host().(frontend.LiveTVSearch); ok {
-		return h.SearchLiveTV(ctx, viewer, query, limit)
+	if err == nil {
+		if h, ok := s.host().(frontend.LiveTVSearch); ok {
+			return h.SearchLiveTV(ctx, viewer, query, limit)
+		}
 	}
-	return frontend.LiveSearchResults{}, nil
+	return frontend.LiveSearchResults{Channels: []frontend.LiveTVChannel{}, Programmes: []frontend.LiveTVProgramme{}}, nil
 }
 
 func (s surfaceLiveTV) Guide(ctx context.Context, v *core.Viewer, q frontend.LiveGuideQuery) ([]frontend.LiveProgramme, error) {

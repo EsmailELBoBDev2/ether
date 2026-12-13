@@ -143,6 +143,7 @@ export function lintSettingsSchema(
       }
     }
     for (const [k, v] of Object.entries(obj)) {
+      if (k === "visibleWhen" && !path.endsWith(".properties")) continue;
       walk(v, `${path}.${k}`);
     }
   };

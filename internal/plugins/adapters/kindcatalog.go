@@ -125,10 +125,6 @@ type KindCatalog struct {
 	liveCalls map[liveSearchKey]*liveSearchCall
 	liveSems  map[string]chan struct{}
 	liveMemo  map[liveSearchKey]liveSearchMemo
-
-	hydrateMu       sync.Mutex
-	hydrateInflight map[string]*containerHydrateCall
-	hydrateSems     map[string]chan struct{}
 }
 
 var (
@@ -171,8 +167,6 @@ func AttachKindCatalog(syncCtx context.Context, deps KindCatalogDeps) *KindCatal
 		liveCalls:         make(map[liveSearchKey]*liveSearchCall),
 		liveSems:          make(map[string]chan struct{}),
 		liveMemo:          make(map[liveSearchKey]liveSearchMemo),
-		hydrateInflight:   make(map[string]*containerHydrateCall),
-		hydrateSems:       make(map[string]chan struct{}),
 	}
 	if deps.Manager != nil {
 		deps.Manager.OnSync(c.syncPlugin)
@@ -1716,7 +1710,9 @@ func (c *KindCatalog) expandChildrenPage(ctx context.Context, parent core.Rating
 		}
 		return
 	}
-	c.maybeHydrateContainer(ctx, rec, lib, item, levelIdx)
+	if c.maybeHydrateContainer(ctx, rec, lib, item, levelIdx) {
+		core.ReportDetailPending(ctx, parent, "children")
+	}
 }
 
 // ChildrenQuery implements experience.PluginQueryChildrenLibraries, pushing

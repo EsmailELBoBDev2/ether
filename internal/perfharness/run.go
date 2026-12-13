@@ -73,7 +73,7 @@ type Runner struct {
 	owner   Viewer
 
 	// before, when set, runs before each request (the gate's quiesce).
-	before       func(context.Context)
+	before       func(ctx context.Context, phase, client, step string)
 	requestTime  time.Time
 	matrixRoutes map[string][]matrixRoute
 
@@ -186,7 +186,7 @@ func (r *Runner) runClient(ctx context.Context, phase string, c Client, v Viewer
 
 func (r *Runner) do(ctx context.Context, phase string, c Client, s *session, st Step) {
 	if r.before != nil {
-		r.before(ctx)
+		r.before(ctx, phase, c.Name, st.Name)
 	}
 	now := r.requestTime
 	if now.IsZero() {
@@ -345,7 +345,9 @@ func (r *Runner) do(ctx context.Context, phase string, c Client, s *session, st 
 // SetBefore runs fn before each request: the gate waits there for the
 // server's background work to finish, so every request starts from the
 // same state.
-func (r *Runner) SetBefore(fn func(context.Context)) { r.before = fn }
+func (r *Runner) SetBefore(fn func(ctx context.Context, phase, client, step string)) {
+	r.before = fn
+}
 
 // gzipSize is the size of b gzipped at the default level, so two servers'
 // bodies compare the same whether or not they compress.

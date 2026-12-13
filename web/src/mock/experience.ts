@@ -29,6 +29,9 @@ type MockPlay = ExperiencePlay & {
   hdr: boolean;
 };
 
+export const mockViewerConnectionFallback =
+  "The viewer's connection couldn't keep up (about 18.0 Mbps available, 80.0 Mbps needed), so Ether lowered the quality.";
+
 const DAY = 86_400;
 
 /** Small deterministic PRNG so screenshots and tests are stable. */
@@ -289,6 +292,14 @@ function cause(plays: MockPlay[], m: ExperienceMetrics): ExperienceCause {
       reason: m.failedReasons[0]?.reason ?? "",
       count: m.failedStarts,
     };
+  const count = plays.filter((p) => p.qualityFallback === mockViewerConnectionFallback).length;
+  if (count > 0)
+    return {
+      kind: "away_bitrate",
+      count,
+      remotePct: m.remotePct ?? 0,
+      sourceKbps: m.sourceKbps ?? 0,
+    };
   if ((m.remotePct ?? 0) > 50 && (m.sourceKbps ?? 0) > 20_000)
     return { kind: "away_bitrate", remotePct: m.remotePct!, sourceKbps: m.sourceKbps! };
   const t = m.topTranscodeReason;
@@ -333,6 +344,8 @@ export function createExperienceMock(
   nowMs = Date.now(),
   sample?: { title: string; ratingKey: number; releaseId: string; releaseName: string },
   sourceCooldown = false,
+  screenFitDemo = false,
+  viewerConnectionDemo = false,
 ) {
   const now = Math.floor(nowMs / 1000);
   const measuredSince = now - 9 * DAY - 3 * 3600;
@@ -406,6 +419,9 @@ export function createExperienceMock(
       completed: p.completed,
       failedStart: p.failed,
       failovers: p.failovers,
+      ...(screenFitDemo && p === samplePlay
+        ? { device: "MacBook Pro", platform: "Chrome", screen: { width: 2560, height: 1440 } }
+        : {}),
       ...(sample && p === samplePlay ? { ...sample, release: sample.releaseName } : {}),
     };
   }
@@ -440,6 +456,7 @@ export function createExperienceMock(
       : "No playable version found. Search results (148)",
   };
 
+  if (viewerConnectionDemo && samplePlay) samplePlay.qualityFallback = mockViewerConnectionFallback;
   plays.unshift(failedAttempt);
 
   function handle(method: string, seg: string[], q: URLSearchParams): Result | null {

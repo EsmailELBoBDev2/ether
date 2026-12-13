@@ -1,3 +1,4 @@
+import { screenLabel } from "../../lib/screen";
 import { Badge, EmptyState, Input, PagedTable, Select } from "@braedonsaunders/appkit-ui";
 import { CheckCircle2, Clock, History as HistoryIcon, PlayCircle, Users } from "lucide-react";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
@@ -11,6 +12,7 @@ import { getLocale, t, tn } from "../../i18n";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import type { EtherUser } from "../../lib/types";
 import { PlayDrawer, usePlayParam } from "./PlayDrawer";
+import { viewerConnectionFallback } from "../../lib/quality-fallback";
 import { BadRelease } from "./BadRelease";
 import { viewerLabel, type Play, type Summary, type ViewingFilter } from "./types";
 
@@ -232,10 +234,12 @@ export function PlayHistory({
                     </div>
                   );
                 }
+                const connection = viewerConnectionFallback(p.qualityFallback);
                 return (
                   <>
                     <p className="font-medium text-fg">{p.title}</p>
                     <p className="text-xs text-fg-muted">{p.username || t("Unknown viewer")}</p>
+                    {connection ? <p className="text-xs text-fg-muted">{connection}</p> : null}
                   </>
                 );
               },
@@ -258,6 +262,9 @@ export function PlayHistory({
                 <>
                   {p.device || p.platform || t("Unknown")}
                   <span className="block text-xs text-fg-muted">{deliveryLabel(p)}</span>
+                  {p.screen ? (
+                    <span className="block text-xs text-fg-muted">{screenLabel(p.screen)}</span>
+                  ) : null}
                 </>
               ),
             },

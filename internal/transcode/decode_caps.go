@@ -612,7 +612,7 @@ func hwDownloadFormat(k decodeKey) string {
 }
 
 func decodeInitFailure(stderr string, spec runSpec) bool {
-	if spec.SoftwareDecode || !spec.usesHW() {
+	if spec.SoftwareDecode || !spec.usesHardwarePipeline() {
 		return false
 	}
 	l := strings.ToLower(stderr)

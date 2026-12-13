@@ -413,6 +413,10 @@ func (h liveTVHost) SearchLiveTV(ctx context.Context, viewer *core.Viewer, query
 	if !h.s.enabled(ctx) {
 		return out, ctx.Err()
 	}
+	ctx, policy, err := h.s.withPolicy(ctx, viewer)
+	if err != nil || policy.Disabled {
+		return out, err
+	}
 	if len(plainWords) > 6 {
 		plainWords = plainWords[:6]
 	}
@@ -570,10 +574,6 @@ func (h liveTVHost) SearchLiveTV(ctx context.Context, viewer *core.Viewer, query
 	}
 	if re != nil {
 		return out, re
-	}
-	ctx, _, err = h.s.withPolicy(ctx, viewer)
-	if err != nil {
-		return out, err
 	}
 	allIDs := make([]string, 0, len(channelCandIDs)+len(progChannelIDs))
 	allIDs = append(allIDs, channelCandIDs...)

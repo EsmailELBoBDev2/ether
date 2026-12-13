@@ -29,6 +29,8 @@ import (
 // track per representation (video, audio); ffmpeg's dash muxer writes short
 // chunks that the session regroups into numbered segments by timestamp.
 type Session struct {
+	clientPullEpoch    uint64
+	clientPull         [4]pullSegment // guarded by mu
 	hw                 *hardwareState
 	countedAsTranscode bool // registration snapshot, guarded by Manager.mu
 	replayKey          [32]byte
@@ -546,6 +548,7 @@ func (s *Session) PlaybackState(state string) {
 		retention := s.m.effectivePauseRetention()
 		s.pausedKeepalive.Store(now.UnixNano())
 		if s.pausedAt.CompareAndSwap(0, now.UnixNano()) {
+			s.resetClientPullLocked()
 			s.log.Info("player paused; retaining output", "retention", retention)
 		}
 		s.lastAccess.Store(now.UnixNano())
@@ -558,6 +561,7 @@ func (s *Session) PlaybackState(state string) {
 	case "stopped":
 		s.pausedAt.Store(0)
 		s.stoppedAt.Store(now.UnixNano())
+		s.resetClientPullLocked()
 		s.log.Info("player stopped")
 	}
 }

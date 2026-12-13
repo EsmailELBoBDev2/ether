@@ -70,6 +70,7 @@ type Gather struct {
 	Want   int
 	Kinds  []string
 	Res    sourceResult
+	now    time.Time
 	// Listed and Limit are how many items a paged list source read and
 	// the most it was allowed to read; Listed reaching Limit means the
 	// list may hold more than was synced.
@@ -182,7 +183,7 @@ func (g *Gather) NeedTMDB() bool {
 
 // Discover runs a discover-backed query for one TMDB kind into the result.
 func (g *Gather) Discover(kind string, q url.Values, what string) {
-	g.Svc.discoverInto(g.Ctx, g.Spec, kind, q, g.Rules, g.Want, &g.Res, what)
+	g.Svc.discoverInto(g.Ctx, g.Spec, kind, q, g.Rules, g.Want, &g.Res, what, g.now)
 	if g.Strict && len(g.Res.warnings) > 0 {
 		g.Fail(errors.New(g.Res.warnings[0]))
 	}

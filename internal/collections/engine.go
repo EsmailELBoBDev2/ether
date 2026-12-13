@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"math/rand/v2"
 	"net/url"
 	"slices"
@@ -115,7 +116,7 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 		go func(i int, src core.CollectionSource) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			results[i] = s.gather(ctx, &sp, src, rules)
+			results[i] = s.gather(ctx, &sp, src, rules, res.builtAt)
 		}(i, src)
 	}
 	wg.Wait()
@@ -159,7 +160,7 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 	assured := map[core.RatingKey]map[*rule]bool{}
 	var pushed []core.Title
 	if hasCatalog && s.api.configured() && !sp.LocalOnly {
-		pushed, assured = s.pushdown(ctx, &sp, rules, warn)
+		pushed, assured = s.pushdown(ctx, &sp, rules, res.builtAt, warn)
 	} else if hasCatalog && !sp.LocalOnly {
 		for _, r := range rules {
 			if r.detailOnly() && r.field != "watchProvider" {
@@ -881,7 +882,7 @@ func (s *Service) personRuleTitles(ctx context.Context, r *rule, warn func(strin
 // pushdown queries TMDB discover for the rules the mirror only partly
 // knows. It returns the titles found and, per title, the exact rules the query
 // guarantees.
-func (s *Service) pushdown(ctx context.Context, sp *core.CollectionSpec, rules []*rule, warn func(string, ...any)) ([]core.Title, map[core.RatingKey]map[*rule]bool) {
+func (s *Service) pushdown(ctx context.Context, sp *core.CollectionSpec, rules []*rule, now time.Time, warn func(string, ...any)) ([]core.Title, map[core.RatingKey]map[*rule]bool) {
 	var detail []*rule
 	for _, r := range rules {
 		if r.detailOnly() && !r.personal() {
@@ -928,10 +929,7 @@ func (s *Service) pushdown(ctx context.Context, sp *core.CollectionSpec, rules [
 				assured[t.Key] = m
 			}
 			for _, r := range covers {
-				// Discover returns these fields. Check locally that they are present.
-				if r.field != "rating" && r.field != "votes" {
-					m[r] = true
-				}
+				m[r] = true
 			}
 			out = append(out, t)
 		}
@@ -954,7 +952,7 @@ func (s *Service) pushdown(ctx context.Context, sp *core.CollectionSpec, rules [
 				continue
 			}
 			extra := url.Values{}
-			okRule, exact := s.translateDiscover(ctx, r, kind, extra)
+			okRule, exact := s.translateDiscover(ctx, r, kind, extra, now)
 			switch {
 			case !okRule:
 				if r.detailOnly() {
@@ -991,12 +989,11 @@ func discoverSort(mode, kind string) string {
 // skip local evaluation (exact). TV air_date bounds narrow /discover/tv to
 // shows with an episode in the window, while local SQL enforces regular-season
 // premiere and latest-episode semantics (exact=false).
-func (s *Service) translateDiscover(ctx context.Context, r *rule, kind string, q url.Values) (ok bool, exact bool) {
+func (s *Service) translateDiscover(ctx context.Context, r *rule, kind string, q url.Values, now time.Time) (ok bool, exact bool) {
 	if r.airDateRule() {
 		if kind != "tv" {
 			return false, false
 		}
-		now := s.now().UTC()
 		day := func(t time.Time) string { return t.UTC().Format("2006-01-02") }
 		var lo, hi string
 		switch r.op {
@@ -1034,10 +1031,32 @@ func (s *Service) translateDiscover(ctx context.Context, r *rule, kind string, q
 		}
 		return true, false
 	}
-	if s.translate(ctx, r, kind, q) {
-		return true, true
+	if r.field == "released" {
+		from, to := r.from.at(now), r.to.at(now)
+		if r.op == "within" {
+			from, to = now.Add(-r.within), now
+		}
+		// Discover compares days. Evaluate the instant against the same build
+		// clock after joining the results to the catalogue.
+		if !from.IsZero() {
+			q.Set(discoverReleaseKey(kind, "gte"), from.UTC().Format("2006-01-02"))
+		}
+		if !to.IsZero() {
+			q.Set(discoverReleaseKey(kind, "lte"), to.UTC().Format("2006-01-02"))
+		}
+		return true, false
 	}
-	return false, false
+	ok = s.translate(ctx, r, kind, q)
+	// Zero is unknown for both fields. The response has the values needed
+	// to check presence and the comparison together.
+	return ok, ok && r.field != "rating" && r.field != "votes"
+}
+
+func discoverReleaseKey(kind, bound string) string {
+	if kind == "tv" {
+		return "first_air_date." + bound
+	}
+	return "primary_release_date." + bound
 }
 
 // translate adds a rule's TMDB discover equivalent to q. It reports false
@@ -1058,20 +1077,6 @@ func (s *Service) translate(ctx context.Context, r *rule, kind string, q url.Val
 			out = append(out, strconv.FormatInt(rf.ID, 10))
 		}
 		return out, len(out) > 0
-	}
-	dateKey := func(bound string) string {
-		if kind == "tv" {
-			return "first_air_date." + bound
-		}
-		return "primary_release_date." + bound
-	}
-	setRange := func(lo, hi string) {
-		if lo != "" {
-			q.Set(dateKey("gte"), lo)
-		}
-		if hi != "" {
-			q.Set(dateKey("lte"), hi)
-		}
 	}
 	switch r.field {
 	case "genre":
@@ -1132,7 +1137,7 @@ func (s *Service) translate(ctx context.Context, r *rule, kind string, q url.Val
 		if !ok {
 			return false
 		}
-		q.Set("with_networks", strings.Join(list, "|"))
+		q.Set("with_networks", strings.Join(list, join(r.op)))
 		return true
 	case "runtime":
 		switch r.op {
@@ -1165,41 +1170,41 @@ func (s *Service) translate(ctx context.Context, r *rule, kind string, q url.Val
 		}
 		return true
 	case "year", "decade":
-		span := 0
+		step := 1.0
 		if r.field == "decade" {
-			span = 9
+			step = 10
 		}
-		y := func(v float64) int { return int(v) }
+		var lo, hi float64
+		hasLo, hasHi := false, false
 		switch r.op {
 		case "gte":
-			setRange(fmt.Sprintf("%04d-01-01", y(r.nums[0])), "")
+			lo, hasLo = math.Ceil(r.nums[0]/step)*step, true
 		case "lte":
-			setRange("", fmt.Sprintf("%04d-12-31", y(r.nums[0])+span))
+			hi, hasHi = math.Floor(r.nums[0]/step)*step+step-1, true
 		case "between":
-			setRange(fmt.Sprintf("%04d-01-01", y(r.nums[0])), fmt.Sprintf("%04d-12-31", y(r.nums[1])+span))
+			lo, hasLo = math.Ceil(r.nums[0]/step)*step, true
+			hi, hasHi = math.Floor(r.nums[1]/step)*step+step-1, true
 		case "is":
 			if len(r.nums) != 1 {
 				return false
 			}
-			setRange(fmt.Sprintf("%04d-01-01", y(r.nums[0])), fmt.Sprintf("%04d-12-31", y(r.nums[0])+span))
+			lo = math.Round(r.nums[0]/step) * step
+			if !matchNumber(r.op, r.nums, lo, true) {
+				return false // No year or decade has this value.
+			}
+			hi = lo + step - 1
+			hasLo, hasHi = true, true
 		default:
 			return false
 		}
-		return true
-	case "released":
-		now := s.now()
-		day := func(t time.Time) string { return t.Format("2006-01-02") }
-		switch r.op {
-		case "within":
-			setRange(day(now.Add(-r.within)), day(now))
-		case "gte":
-			setRange(day(r.from.at(now)), "")
-		case "lte":
-			setRange("", day(r.to.at(now)))
-		case "between":
-			setRange(day(r.from.at(now)), day(r.to.at(now)))
-		default:
+		if hasLo && (lo < 1 || lo > 9999) || hasHi && (hi < 1 || hi > 9999) || hasLo && hasHi && lo > hi {
 			return false
+		}
+		if hasLo {
+			q.Set(discoverReleaseKey(kind, "gte"), fmt.Sprintf("%04.0f-01-01", lo))
+		}
+		if hasHi {
+			q.Set(discoverReleaseKey(kind, "lte"), fmt.Sprintf("%04.0f-12-31", hi))
 		}
 		return true
 	case "language":
@@ -1300,7 +1305,7 @@ func (s *Service) providerSet(ctx context.Context, sp *core.CollectionSpec, r *r
 			for _, other := range rules {
 				if other.airDateRule() {
 					extra := url.Values{}
-					if ok, _ := s.translateDiscover(ctx, other, kind, extra); ok {
+					if ok, _ := s.translateDiscover(ctx, other, kind, extra, s.now()); ok {
 						mergeParams(q, extra)
 					}
 				}

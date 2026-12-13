@@ -418,10 +418,15 @@ func convertWith(streams []stream, req core.SearchRequest, packs bool, opts conv
 	var movieLookup core.IDs
 	if req.Type == core.TypeMovie {
 		movieLookup = streamLookupIDs(opts.lookupID)
+		movieLookup.TVDB = 0
 	}
 	var episodeIMDb string
 	if id, _, episodic := strings.Cut(opts.lookupID, ":"); req.Type == core.TypeEpisode && req.Episode > 0 && !packs && episodic && strings.HasPrefix(id, "tt") {
 		episodeIMDb = imdbID(id)
+	}
+	var httpEpisodeLookup core.IDs
+	if req.Type == core.TypeEpisode && !packs && req.Season > 0 && req.Episode > 0 {
+		httpEpisodeLookup = episodeRouteIDs(opts.lookupID, req)
 	}
 	aliases := append([]string{req.OriginalTitle, req.EnglishTitle}, req.AlternativeTitles...)
 	for i := range streams {
@@ -455,16 +460,9 @@ func convertWith(streams []stream, req core.SearchRequest, packs bool, opts conv
 				// file the addon chose for that episode, whatever the folder
 				// or file name says (AIOStreams names it after the pack). The
 				// title checks below still apply.
-				httpPack := episodeIMDb != "" && addonPackCoversRequest(fileInfo, req) && httpOnlyStream(s)
-				if httpPack && torrent != "" {
-					// A label that names another episode or a pack for another
-					// season still drops the row.
-					textInfo := releaseparse.Parse(torrent)
-					if !releaseparse.EpisodeNumberingUnknown(textInfo) &&
-						((textInfo.FullSeason && !addonPackCoversRequest(textInfo, req)) ||
-							(!textInfo.FullSeason && !releaseparse.EpisodeMatchesRequest(textInfo, req))) {
-						continue
-					}
+				httpPack := httpEpisodeLookup != (core.IDs{}) && addonPackCoversRequest(fileInfo, req) && httpOnlyStream(s)
+				if httpPack && !httpEpisodeLabelsMatch(req, aliases, torrent, s.ReleaseLabel) {
+					continue
 				}
 				if (!httpPack && !releaseparse.EpisodeMatchesRequest(fileInfo, req)) ||
 					releaseparse.SeriesTitleConflicts(fileInfo.Title, req.Title, nil, aliases) ||
@@ -588,9 +586,13 @@ func convertWith(streams []stream, req core.SearchRequest, packs bool, opts conv
 			rel.GUID = "http:" + opts.instance + ":" + linkIdentity(name, size, streamURL, s, req)
 			rel.Protocol = core.ProtocolHTTP
 			rel.StreamURL, rel.StreamHeaders, rel.StreamOrigin = streamURL, s.requestHeaders(), opts.origin
-			if episodeIMDb != "" && addonPackCoversRequest(rel.Info, req) {
-				// The addon answered this episode's lookup, and an HTTP link
-				// is bound to the one file it chose: the episode, not a pack.
+			if httpEpisodeLookup != (core.IDs{}) && addonPackCoversRequest(rel.Info, req) {
+				// The route identifies the episode served by the HTTP link.
+				// Check every supplied label before filling in its numbers.
+				if !httpEpisodeLabelsMatch(req, aliases, torrent, file, s.ReleaseLabel) {
+					continue
+				}
+				rel.StremioHTTPEpisodeLookup = httpEpisodeLookup
 				rel.Info.FullSeason = false
 				rel.Info.Seasons = []int{req.Season}
 				rel.Info.Episodes = []int{req.Episode}
@@ -615,6 +617,52 @@ func convertWith(streams []stream, req core.SearchRequest, packs bool, opts conv
 		}
 	}
 	return out, skippedNoHash, skippedAmbiguous
+}
+
+// episodeRouteIDs checks the series route before taking episode numbers
+// from it. Alias routes may use another numbering for the same episode.
+func episodeRouteIDs(id string, req core.SearchRequest) core.IDs {
+	parts := strings.Split(id, ":")
+	if len(parts) != 3 && len(parts) != 4 {
+		return core.IDs{}
+	}
+	at := len(parts) - 2
+	season, seasonErr := strconv.Atoi(parts[at])
+	episode, episodeErr := strconv.Atoi(parts[at+1])
+	if seasonErr != nil || episodeErr != nil || season <= 0 || episode <= 0 {
+		return core.IDs{}
+	}
+	if season != req.Season || episode != req.Episode {
+		numbers := core.ReleaseInfo{Seasons: []int{season}, Episodes: []int{episode}}
+		if !releaseparse.EpisodeMatchesRequest(numbers, req) {
+			return core.IDs{}
+		}
+	}
+	ids := streamLookupIDs(strings.Join(parts[:at], ":"))
+	if _, conflict := releaseparse.CompareTitleIDs(ids, req.IDs); conflict {
+		return core.IDs{}
+	}
+	return ids
+}
+
+func httpEpisodeLabelsMatch(req core.SearchRequest, aliases []string, labels ...string) bool {
+	for _, label := range labels {
+		if label == "" {
+			continue
+		}
+		info := releaseparse.Parse(label)
+		if releaseparse.SeriesTitleConflicts(info.Title, req.Title, nil, aliases) {
+			return false
+		}
+		if info.FullSeason {
+			if !addonPackCoversRequest(info, req) {
+				return false
+			}
+		} else if !releaseparse.EpisodeNumberingUnknown(info) && !releaseparse.EpisodeMatchesRequest(info, req) {
+			return false
+		}
+	}
+	return true
 }
 
 // addonPackCoversRequest reports whether info is a season pack that includes

@@ -16,7 +16,7 @@ export interface AsyncState<T> {
 export function useAsync<T>(
   loader: (signal: AbortSignal) => Promise<T>,
   deps: unknown[],
-): AsyncState<T> {
+): AsyncState<T> & { reloadIfIdle: () => void } {
   const [data, setDataState] = useState<T | undefined>(undefined);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
@@ -40,7 +40,10 @@ export function useAsync<T>(
       if (id !== runId.current || ctl.signal.aborted) return;
       setError(e);
     } finally {
-      if (id === runId.current) setLoading(false);
+      if (id === runId.current) {
+        controller.current = null;
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -55,7 +58,11 @@ export function useAsync<T>(
     );
   }, []);
 
-  return { data, error, loading, reload: run, setData };
+  const reloadIfIdle = useCallback(() => {
+    if (!controller.current) void run();
+  }, [run]);
+
+  return { data, error, loading, reload: run, reloadIfIdle, setData };
 }
 
 /** Re-run `fn` every `ms` while the tab is visible. */

@@ -19,10 +19,19 @@ import (
 	"github.com/braedonsaunders/ether/internal/schedule"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/tmdb"
+	"github.com/google/uuid"
 )
 
 // SyncProgress describes a running or last-finished catalogue sync.
 type SyncProgress struct {
+	AttemptID      string    `json:"attemptId,omitempty"`
+	Trigger        string    `json:"trigger,omitempty"`
+	Result         string    `json:"result,omitempty"`
+	LastProgressAt time.Time `json:"lastProgressAt,omitzero"`
+	NextRetryAt    time.Time `json:"nextRetryAt,omitzero"`
+	Diagnostic     string    `json:"diagnostic,omitempty"`
+	alarmError     string
+
 	Running          bool      `json:"running"`
 	Phase            string    `json:"phase,omitempty"` // e.g. "movie/popularity", "tv/votes/1994"
 	PagesDone        int       `json:"pagesDone"`
@@ -92,6 +101,7 @@ func (c *Catalog) Stats(ctx context.Context) (Stats, error) {
 
 func (c *Catalog) finishStats(ctx context.Context, s Stats, yearPending int) Stats {
 	s.Sync = c.SyncProgress()
+	s.Sync.LastError = s.Sync.alarmError
 	if s.Sync.LastError == "" && !s.Sync.Running {
 		s.Sync.LastError = c.getMeta(ctx, "sync_error")
 	}
@@ -120,9 +130,13 @@ func (c *Catalog) setProgress(fn func(*SyncProgress)) {
 	c.progressMu.Lock()
 	prev := c.progress
 	fn(&c.progress)
+	if c.progress.Running && (c.progress.Phase != prev.Phase || c.progress.PagesDone != prev.PagesDone ||
+		c.progress.TitlesSeen != prev.TitlesSeen || c.progress.TitlesAdded != prev.TitlesAdded) {
+		c.progress.LastProgressAt = c.now()
+	}
 	cur := c.progress
 	c.progressMu.Unlock()
-	if cur.Running != prev.Running || cur.LastError != prev.LastError || cur.Phase != prev.Phase {
+	if cur.AttemptID != prev.AttemptID || cur.Running != prev.Running || cur.LastError != prev.LastError || cur.Phase != prev.Phase {
 		c.notifyStatus(false)
 	} else if cur != prev {
 		c.notifyStatus(true)
@@ -133,9 +147,7 @@ func (c *Catalog) setProgress(fn func(*SyncProgress)) {
 func (c *Catalog) SyncProgress() SyncProgress {
 	c.progressMu.RLock()
 	defer c.progressMu.RUnlock()
-	p := c.progress
-	p.Running = c.syncing.Load()
-	return p
+	return c.progress
 }
 
 // Run performs an initial sync and then refreshes on RefreshInterval until ctx ends.
@@ -180,24 +192,25 @@ func (c *Catalog) Run(ctx context.Context) {
 		}
 		seenDemand = d
 		if full.Remaining(c.now()) == 0 {
-			err := c.Sync(ctx)
 			delay := c.refreshInterval()
+			err := c.syncWithRetry(ctx, func(err error) time.Time {
+				switch {
+				case ctx.Err() != nil:
+					return time.Time{}
+				case err == nil:
+					failures = 0
+				default:
+					failures++
+					delay = syncRetryDelay(failures)
+					return c.now().Add(delay)
+				}
+				return time.Time{}
+			})
 			switch {
-			case err == nil || ctx.Err() != nil:
-				failures = 0
 			case errors.Is(err, ErrSyncInProgress):
 				delay = min(delay, time.Minute)
 			case errors.Is(err, tmdb.ErrNoKey):
-				// Metadata can be enabled later while the service stays running.
 				delay = min(delay, 5*time.Minute)
-			default:
-				failures++
-				delay = syncRetryDelay(failures)
-				if store.IsWriteContention(err) {
-					c.log.Warn("catalog: refresh sync waiting on another writer", "err", err, "retry_after", delay)
-				} else {
-					c.log.Error("catalog: refresh sync", "err", err, "retry_after", delay)
-				}
 			}
 			full = schedule.New(c.now(), delay)
 		}
@@ -271,9 +284,19 @@ func (c *Catalog) MaintenanceInterval() time.Duration { return c.refreshInterval
 
 // Maintain refreshes the bulk provider catalogue and its popularity ranking.
 func (c *Catalog) Maintain(ctx context.Context) error {
+	return c.MaintainWithRetry(ctx, time.Time{})
+}
+
+// MaintainWithRetry records the earliest retry allowed by the maintenance schedule.
+func (c *Catalog) MaintainWithRetry(ctx context.Context, retryAt time.Time) error {
 	ctx = tmdb.Background(ctx)
 	var errs []error
-	if err := c.Sync(ctx); err != nil && !errors.Is(err, tmdb.ErrNoKey) {
+	if err := c.syncWithRetry(ctx, func(err error) time.Time {
+		if err != nil && ctx.Err() == nil {
+			return retryAt
+		}
+		return time.Time{}
+	}); err != nil && !errors.Is(err, tmdb.ErrNoKey) {
 		errs = append(errs, err)
 	}
 	if ctx.Err() != nil {
@@ -318,12 +341,16 @@ func (c *Catalog) untilDue(ctx context.Context) time.Duration {
 var ErrSyncInProgress = fmt.Errorf("catalog: sync already in progress")
 
 func (c *Catalog) Sync(ctx context.Context) error {
-	finish, err := c.reserveSync(ctx)
+	return c.syncWithRetry(ctx, nil)
+}
+
+func (c *Catalog) syncWithRetry(ctx context.Context, nextRetry func(error) time.Time) error {
+	finish, err := c.reserveSync(ctx, "scheduled")
 	if err != nil {
 		return err
 	}
 	defer finish()
-	return c.runSync(ctx, false)
+	return c.runSync(ctx, nextRetry)
 }
 
 // StartFullSync reserves the same job as scheduled and Flows syncs and
@@ -332,7 +359,7 @@ func (c *Catalog) StartFullSync(ctx, lifetime context.Context) error {
 	if !c.beginBackground() {
 		return sql.ErrConnDone
 	}
-	finish, err := c.reserveSync(ctx)
+	finish, err := c.reserveSync(ctx, "manual")
 	if err != nil {
 		c.background.Done()
 		return err
@@ -340,14 +367,14 @@ func (c *Catalog) StartFullSync(ctx, lifetime context.Context) error {
 	go func() {
 		defer c.background.Done()
 		defer finish()
-		if err := c.runSync(lifetime, true); err != nil && lifetime.Err() == nil {
+		if err := c.runSync(lifetime, nil); err != nil && lifetime.Err() == nil {
 			c.log.Warn("catalog: owner sync failed", "err", err)
 		}
 	}()
 	return nil
 }
 
-func (c *Catalog) reserveSync(ctx context.Context) (func(), error) {
+func (c *Catalog) reserveSync(ctx context.Context, trigger string) (func(), error) {
 	if !c.TMDBConfigured() {
 		return nil, tmdb.ErrNoKey
 	}
@@ -362,6 +389,11 @@ func (c *Catalog) reserveSync(ctx context.Context) (func(), error) {
 		}
 		return nil, ErrSyncInProgress
 	}
+	now := c.now()
+	c.setProgress(func(p *SyncProgress) {
+		*p = SyncProgress{AttemptID: uuid.NewString(), Trigger: trigger, Phase: "preparing",
+			Running: true, StartedAt: now, LastProgressAt: now, alarmError: p.alarmError}
+	})
 	return func() {
 		if unlock != nil {
 			unlock()
@@ -371,25 +403,22 @@ func (c *Catalog) reserveSync(ctx context.Context) (func(), error) {
 	}, nil
 }
 
-func (c *Catalog) runSync(ctx context.Context, full bool) error {
+func (c *Catalog) runSync(ctx context.Context, nextRetry func(error) time.Time) error {
 	c.fill.batch.Lock()
 	defer c.fill.batch.Unlock()
 	ctx = tmdb.Background(ctx)
-	trigger := "scheduled"
-	if full {
+	attempt := c.SyncProgress()
+	if attempt.Trigger == "manual" {
 		ctx = context.WithValue(ctx, manualSyncKey{}, true)
-		trigger = "manual"
 	}
-	startedAt := c.now()
-	c.log.Info("catalog: sync started", "trigger", trigger)
-	c.setProgress(func(p *SyncProgress) {
-		*p = SyncProgress{Running: true, StartedAt: startedAt, LastError: c.getMeta(ctx, "sync_error")}
-	})
-	if c.onSyncEvent != nil {
-		c.onSyncEvent(SyncEvent{Phase: "started", Trigger: trigger})
+	c.log.Info("catalog: sync started", "trigger", attempt.Trigger, "attempt", attempt.AttemptID)
+	c.emitSyncAttempt(attempt)
+	if attempt.alarmError == "" {
+		alarm := c.getMeta(ctx, "sync_error")
+		c.setProgress(func(p *SyncProgress) { p.alarmError = alarm })
 	}
 	var err error
-	if full {
+	if attempt.Trigger == "manual" {
 		_, err = c.db.ExecContext(ctx, `DELETE FROM catalog_meta WHERE k='sync_resume'`)
 	}
 	if err == nil {
@@ -400,6 +429,7 @@ func (c *Catalog) runSync(ctx context.Context, full bool) error {
 		}
 	}
 	if err == nil {
+		c.setProgress(func(p *SyncProgress) { p.Phase = "saving" })
 		tx, txErr := c.db.BeginTx(ctx, nil)
 		if txErr == nil {
 			_, txErr = tx.ExecContext(ctx, `DELETE FROM catalog_meta WHERE k IN ('sync_resume','sync_error')`)
@@ -414,70 +444,92 @@ func (c *Catalog) runSync(ctx context.Context, full bool) error {
 		}
 		err = txErr
 	}
-	// A first attempt ended by write contention (startup maintenance
-	// still holding the writer when sync started) is transient: Run
-	// retries in a minute, so it is not recorded as the sync error the
-	// health card alarms on. A second contended attempt in a row, and
-	// every other error, is reported as before (#407).
-	transient := err != nil && store.IsWriteContention(err) && c.syncContend.Add(1) < 2
-	if err == nil || !store.IsWriteContention(err) {
+	var retryAt time.Time
+	if nextRetry != nil {
+		retryAt = nextRetry(err)
+	}
+	// The first writer wait on a pass with an automatic retry does not
+	// raise the health alarm. The attempt still records the failure.
+	contended := store.IsDatabaseWriteContention(err)
+	transient := contended && !retryAt.IsZero() && c.syncContend.Add(1) < 2
+	if !contended || retryAt.IsZero() {
 		c.syncContend.Store(0)
 	}
-	if err != nil && !transient {
-		_ = c.setMeta(ctx, "sync_error", err.Error())
-	}
-	var finished SyncProgress
 	c.setProgress(func(p *SyncProgress) {
 		p.Running = false
 		p.FinishedAt = c.now()
-		p.Phase = ""
-		switch {
-		case err == nil:
-			p.LastError = ""
-		case transient:
-			// Keep any earlier recorded error; this attempt adds none.
-		default:
-			p.LastError = err.Error()
-		}
-		finished = *p
-	})
-	dur := c.now().Sub(startedAt).Milliseconds()
-	if dur < 0 {
-		dur = 0
-	}
-	if err == nil {
-		c.log.Info("catalog: sync completed",
-			"trigger", trigger,
-			"pages_done", finished.PagesDone,
-			"titles_seen", finished.TitlesSeen,
-			"export_rows", finished.ExportRows,
-			"discover_rows", finished.DiscoverRows,
-			"summaries_checked", finished.SummariesChecked,
-			"titles_added", finished.TitlesAdded,
-			"duration_ms", dur,
-		)
-	} else if !errors.Is(err, tmdb.ErrNoKey) && !errors.Is(err, context.Canceled) {
-		c.log.Warn("catalog: sync failed",
-			"trigger", trigger,
-			"transient", transient,
-			"pages_done", finished.PagesDone,
-			"titles_seen", finished.TitlesSeen,
-			"export_rows", finished.ExportRows,
-			"discover_rows", finished.DiscoverRows,
-			"summaries_checked", finished.SummariesChecked,
-			"titles_added", finished.TitlesAdded,
-			"duration_ms", dur,
-			"outcome", logredact.ErrorKind(err),
-		)
-	}
-	if c.onSyncEvent != nil {
+		p.NextRetryAt = retryAt
+		p.Result = "completed"
 		if err == nil {
-			c.onSyncEvent(SyncEvent{Phase: "completed", Added: finished.TitlesAdded, DurationMS: dur})
-		} else if !errors.Is(err, tmdb.ErrNoKey) && !errors.Is(err, context.Canceled) {
-			c.onSyncEvent(SyncEvent{Phase: "failed", DurationMS: dur, Error: err.Error()})
+			p.alarmError = ""
+			return
+		}
+		p.Result = "failed"
+		p.LastError = err.Error()
+		p.Diagnostic = syncDiagnostic(err)
+		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+			p.Result = "canceled"
+		}
+		if !transient {
+			p.alarmError = p.LastError
+		}
+	})
+	attempt = c.SyncProgress()
+	c.emitSyncAttempt(attempt)
+	if err == nil {
+		c.log.Info("catalog: sync completed", "attempt", attempt.AttemptID,
+			"trigger", attempt.Trigger, "pages_done", attempt.PagesDone,
+			"titles_seen", attempt.TitlesSeen, "export_rows", attempt.ExportRows,
+			"discover_rows", attempt.DiscoverRows, "summaries_checked", attempt.SummariesChecked, "titles_added", attempt.TitlesAdded,
+			"duration_ms", attempt.durationMS())
+	} else {
+		if !transient {
+			_ = c.setMeta(ctx, "sync_error", attempt.LastError)
+		}
+		if !errors.Is(err, tmdb.ErrNoKey) && !errors.Is(err, context.Canceled) {
+			c.log.Warn("catalog: sync failed", "attempt", attempt.AttemptID,
+				"trigger", attempt.Trigger, "transient", transient, "phase", attempt.Phase,
+				"pages_done", attempt.PagesDone, "titles_seen", attempt.TitlesSeen, "export_rows", attempt.ExportRows,
+				"discover_rows", attempt.DiscoverRows, "summaries_checked", attempt.SummariesChecked,
+				"titles_added", attempt.TitlesAdded, "duration_ms", attempt.durationMS(),
+				"outcome", attempt.Diagnostic, "next_retry_at", attempt.NextRetryAt)
 		}
 	}
 	return err
+}
+
+func (p SyncProgress) durationMS() int64 {
+	return max(0, p.FinishedAt.Sub(p.StartedAt).Milliseconds())
+}
+
+func (c *Catalog) emitSyncAttempt(p SyncProgress) {
+	if c.onSyncEvent == nil || p.Result == "canceled" || p.Diagnostic == "notConfigured" {
+		return
+	}
+	phase := p.Result
+	if p.Running {
+		phase = "started"
+	}
+	c.onSyncEvent(SyncEvent{
+		Phase: phase, Trigger: p.Trigger, Added: p.TitlesAdded,
+		DurationMS: p.durationMS(), Error: p.LastError, AttemptID: p.AttemptID,
+	})
+}
+
+func syncDiagnostic(err error) string {
+	var upstream *tmdb.HTTPError
+	switch {
+	case store.IsDatabaseWriteContention(err):
+		return "databaseBusy"
+	case errors.Is(err, tmdb.ErrNoKey):
+		return "notConfigured"
+	case logredact.ErrorKind(err) == "timeout":
+		return "timeout"
+	case errors.As(err, &upstream):
+		return "tmdbResponse"
+	default:
+		return "other"
+	}
 }
 
 // clearSyncError forgets the previous attempt's error once this sync has
@@ -486,8 +538,8 @@ func (c *Catalog) runSync(ctx context.Context, full bool) error {
 func (c *Catalog) clearSyncError(ctx context.Context) {
 	cleared := false
 	c.setProgress(func(p *SyncProgress) {
-		if p.LastError != "" {
-			p.LastError, cleared = "", true
+		if p.Running && p.alarmError != "" {
+			p.alarmError, cleared = "", true
 		}
 	})
 	if cleared {

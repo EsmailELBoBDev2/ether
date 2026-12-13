@@ -288,6 +288,7 @@ func (a *App) onCatalogSyncEvent(ev catalog.SyncEvent) {
 	libID := "catalog"
 	libName := "Catalog"
 	sourceKind := "tmdb"
+	meta := events.WithMeta(events.EnvelopeMeta{CatalogueAttemptID: ev.AttemptID})
 	switch ev.Phase {
 	case "started":
 		trigger := ev.Trigger
@@ -299,7 +300,7 @@ func (a *App) onCatalogSyncEvent(ev catalog.SyncEvent) {
 			LibraryName: libName,
 			SourceKind:  sourceKind,
 			Trigger:     trigger,
-		}, events.WithSource("catalog"))
+		}, events.WithSource("catalog"), meta)
 	case "completed":
 		a.publishEvent(events.EventLibrarySyncCompleted, events.LibrarySyncCompletedPayload{
 			LibraryID:   libID,
@@ -309,14 +310,14 @@ func (a *App) onCatalogSyncEvent(ev catalog.SyncEvent) {
 			Updated:     ev.Updated,
 			Removed:     ev.Removed,
 			DurationMS:  ev.DurationMS,
-		}, events.WithSource("catalog"))
+		}, events.WithSource("catalog"), meta)
 	case "failed":
 		a.publishEvent(events.EventLibrarySyncFailed, events.LibrarySyncFailedPayload{
 			LibraryID:   libID,
 			LibraryName: libName,
 			SourceKind:  sourceKind,
 			Error:       ev.Error,
-		}, events.WithSource("catalog"))
+		}, events.WithSource("catalog"), meta)
 	}
 }
 

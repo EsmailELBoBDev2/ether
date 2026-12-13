@@ -749,6 +749,26 @@ func (s *Service) syncRewalkDiff(ctx context.Context, caller Caller, rec KindRec
 		return res, err
 	}
 
+	// Match batch upserts: preserve the first position and use the last copy.
+	// The walk collects pages in cursor order, siblings in declaration order,
+	// and parallel branches in parent order. List pages follow the tree, so
+	// a copy from a list takes precedence over a copy from the tree.
+	seen := make(map[string]int, len(walked))
+	unique := walked[:0]
+	for _, item := range walked {
+		extID := strings.TrimSpace(item.ID)
+		if extID == "" {
+			continue
+		}
+		if pos, exists := seen[extID]; exists {
+			unique[pos] = item
+		} else {
+			seen[extID] = len(unique)
+			unique = append(unique, item)
+		}
+	}
+	clear(walked[len(unique):])
+
 	existingRows, err := s.loadExistingSyncRows(ctx, rec.PluginID, rec.KindKey)
 	if err != nil {
 		return res, err
@@ -760,16 +780,11 @@ func (s *Service) syncRewalkDiff(ctx context.Context, caller Caller, rec KindRec
 		byRef[r.ref] = r
 	}
 
-	seen := make(map[string]bool, len(walked))
 	var toUpsert []core.KindItem
 	var seenUnchanged []string
 
-	for _, item := range walked {
+	for _, item := range unique {
 		extID := strings.TrimSpace(item.ID)
-		if extID == "" {
-			continue
-		}
-		seen[extID] = true
 		old, exists := byExt[extID]
 		if exists && item.ETag != "" && old.etag == item.ETag {
 			res.Skipped++
@@ -788,7 +803,7 @@ func (s *Service) syncRewalkDiff(ctx context.Context, caller Caller, rec KindRec
 	protected := make(map[string]bool)
 	var unpinnedUnseen []existingSyncRow
 	for _, r := range existingRows {
-		if seen[r.extID] {
+		if _, ok := seen[r.extID]; ok {
 			continue
 		}
 		if r.pinned {
@@ -814,14 +829,14 @@ func (s *Service) syncRewalkDiff(ctx context.Context, caller Caller, rec KindRec
 			if !ok {
 				break
 			}
-			if !seen[parent.extID] {
+			if _, ok := seen[parent.extID]; !ok {
 				protected[parent.extID] = true
 			}
 			cur = parent.parentRef
 		}
 	}
 	for _, r := range existingRows {
-		if seen[r.extID] || protected[r.extID] {
+		if _, ok := seen[r.extID]; ok || protected[r.extID] {
 			protectAncestors(r.parentRef)
 		}
 	}
@@ -832,7 +847,7 @@ func (s *Service) syncRewalkDiff(ctx context.Context, caller Caller, rec KindRec
 		toDelete    []string
 	)
 	for _, r := range existingRows {
-		if seen[r.extID] || protected[r.extID] {
+		if _, ok := seen[r.extID]; ok || protected[r.extID] {
 			continue
 		}
 		if opts.Force || r.missed+1 >= 2 {

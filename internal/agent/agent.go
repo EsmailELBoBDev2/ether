@@ -188,9 +188,9 @@ func marshalParts(parts []part) json.RawMessage {
 // historyToModel converts stored messages to model messages.
 func historyToModel(msgs []Message) []llm.StreamMessage {
 	out := []llm.StreamMessage{}
-	decided := map[string]map[string]any{}
+	decided := map[string]part{}
 	for _, m := range msgs {
-		var parts []map[string]any
+		var parts []part
 		if json.Unmarshal(m.Parts, &parts) != nil {
 			continue
 		}
@@ -203,15 +203,36 @@ func historyToModel(msgs []Message) []llm.StreamMessage {
 		}
 	}
 	for _, m := range msgs {
-		var parts []map[string]any
+		var parts []part
 		if json.Unmarshal(m.Parts, &parts) != nil {
 			continue
 		}
+		if m.Role != "assistant" && m.Role != "user" {
+			continue
+		}
+		start := len(out)
 		sm := llm.StreamMessage{Role: m.Role}
 		var results []llm.ToolResult
+		flush := func() {
+			if sm.Content != "" || len(sm.ToolCalls) > 0 || m.Role == "user" {
+				out = append(out, sm)
+			}
+			if len(results) > 0 {
+				out = append(out, llm.StreamMessage{Role: "tool", ToolResults: results})
+			}
+			sm = llm.StreamMessage{Role: m.Role}
+			results = nil
+		}
 		for _, p := range parts {
 			typ, _ := p["type"].(string)
 			switch {
+			case p["turnStatus"] == "error" || p["turnStatus"] == "pending":
+				flush()
+				if len(out) > start {
+					out = append(out, llm.StreamMessage{Role: "assistant", Content: "[This reply was interrupted.]"})
+				}
+			case typ == "step-start":
+				flush()
 			case typ == "text":
 				if txt, _ := p["text"].(string); txt != "" {
 					if sm.Content != "" {
@@ -225,13 +246,7 @@ func historyToModel(msgs []Message) []llm.StreamMessage {
 				inputRaw, _ := json.Marshal(p["input"])
 				signature, _ := p["callSignature"].(string)
 				sm.ToolCalls = append(sm.ToolCalls, llm.ToolCall{ID: callID, Name: name, Input: inputRaw, Signature: signature})
-				if outp, present := p["output"]; present {
-					outp = withApprovalOutcome(outp, decided)
-					b, _ := json.Marshal(outp)
-					results = append(results, llm.ToolResult{ToolCallID: callID, Name: name, Content: string(b)})
-				} else {
-					results = append(results, llm.ToolResult{ToolCallID: callID, Name: name, Content: `{"status":"no_result"}`})
-				}
+				results = append(results, modelToolResult(callID, name, p, decided))
 			case typ == "approval-request", typ == "secret-request":
 				// Durable UI cards, not model input beyond their status.
 				status, _ := p["status"].(string)
@@ -241,19 +256,30 @@ func historyToModel(msgs []Message) []llm.StreamMessage {
 				sm.Content += fmt.Sprintf("[%s: %s]", typ, status)
 			}
 		}
-		if m.Role == "assistant" || m.Role == "user" {
-			out = append(out, sm)
-			if len(results) > 0 {
-				out = append(out, llm.StreamMessage{Role: "tool", ToolResults: results})
-			}
-		}
+		flush()
 	}
 	return out
 }
 
+// modelToolResult is the shared projection of a stored or live UI tool part.
+func modelToolResult(id, name string, p part, decided map[string]part) llm.ToolResult {
+	result := llm.ToolResult{ToolCallID: id, Name: name, Content: `{"status":"no_result"}`}
+	if p["state"] == "output-error" {
+		message, _ := p["modelErrorText"].(string)
+		if message == "" {
+			message, _ = p["errorText"].(string)
+		}
+		result.Content = truncateToolOutput(name, []byte(mustJSON(map[string]any{"error": message})))
+		result.IsError = true
+	} else if output, present := p["output"]; present {
+		result.Content = truncateToolOutput(name, []byte(mustJSON(withApprovalOutcome(output, decided))))
+	}
+	return result
+}
+
 // withApprovalOutcome replaces a pending-approval tool output with the
 // owner's recorded decision, so later turns never act on a stale "pending".
-func withApprovalOutcome(outp any, decided map[string]map[string]any) any {
+func withApprovalOutcome(outp any, decided map[string]part) any {
 	o, ok := outp.(map[string]any)
 	if !ok || o["status"] != "pending_approval" {
 		return outp
@@ -421,38 +447,38 @@ func (s *Service) runAssistant(ctx context.Context, p tools.Principal, threadID,
 // Checkpoints and terminal writes must survive cancellation so a later
 // conversation load can show what happened.
 func (s *Service) saveTurnParts(ctx context.Context, turnID string, parts []part) error {
-	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
 	defer cancel()
-	return s.store.UpdateParts(saveCtx, turnID, marshalParts(parts))
+	if err := s.store.UpdateParts(saveCtx, turnID, marshalParts(parts)); err != nil {
+		return fmt.Errorf("%w: %w", errTranscriptUnsaved, err)
+	}
+	return nil
 }
 
 func (s *Service) finalizeTurn(ctx context.Context, threadID, turnID string, tc TurnContext, outcome turnOutcome, emit func(Chunk) error) error {
-	const failureNote = "The turn failed. Details are in the server log."
 	reason, note, runErr := outcome.reason, outcome.note, outcome.err
-	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		reason, note = "other", deadlineNote(s.turnTimeout(tc))
-	case errors.Is(ctx.Err(), context.Canceled), errors.Is(runErr, context.Canceled), errors.Is(runErr, context.DeadlineExceeded):
-		reason, note = "error", "The turn was stopped."
-	case runErr != nil:
-		reason, note = "error", failureNote
-		switch {
-		case errors.Is(runErr, errMissingToolCall):
-			note = missingToolNote
-		case errors.Is(runErr, llm.ErrToolsUnsupported):
-			note = toolsRefusalMessage(s.model, runErr)
-		case errors.Is(runErr, llm.ErrStreamIdle):
-			note = "The language model stopped answering for 2 minutes, so Ether ended this turn. Send your message again to retry."
+	switch ctx.Err() {
+	case context.DeadlineExceeded:
+		reason, note, runErr = "other", deadlineNote(s.turnTimeout(tc)), nil
+	case context.Canceled:
+		runErr = context.Canceled
+	}
+	if runErr != nil {
+		reason, note = "error", s.turnErrorMessage(runErr)
+		if !errors.Is(runErr, context.Canceled) {
+			s.log.Warn("agent turn failed", "thread", threadID, "provider", providerLabel(s.model), "err", runErr)
 		}
-		s.log.Warn("agent turn failed", "thread", threadID, "provider", providerLabel(s.model), "err", runErr)
 	}
 
-	if note != "" {
-		outcome.parts = append(outcome.parts, part{"type": "text", "text": note})
+	if reason == "error" {
+		outcome.parts = append(outcome.parts, part{"type": "text", "text": note, "turnStatus": "error"})
+	} else if note != "" {
+		outcome.parts = append(outcome.parts, part{"type": "step-start"}, part{"type": "text", "text": note})
 	}
-	if err := s.saveTurnParts(ctx, turnID, outcome.parts); err != nil {
-		s.log.Warn("agent turn save failed", "thread", threadID, "turn", turnID, "err", err)
-		reason, note = "error", failureNote
+	saveErr := s.saveTurnParts(ctx, turnID, outcome.parts)
+	if saveErr != nil {
+		s.log.Warn("agent turn save failed", "thread", threadID, "turn", turnID, "err", saveErr)
+		reason, note = "error", s.turnErrorMessage(saveErr)
 	}
 
 	if reason == "error" {
@@ -463,7 +489,26 @@ func (s *Service) finalizeTurn(ctx context.Context, threadID, turnID string, tc 
 		_ = emit(chunkTextDelta(id, note))
 		_ = emit(chunkTextEnd(id))
 	}
-	return emit(chunkFinish(reason))
+	return errors.Join(saveErr, emit(chunkFinish(reason)))
+}
+
+var errTranscriptUnsaved = errors.New("could not save the Ask Ether reply")
+
+func (s *Service) turnErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, errTranscriptUnsaved):
+		return "Ether couldn't save this reply."
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "The turn was stopped."
+	case errors.Is(err, errMissingToolCall):
+		return missingToolNote
+	case errors.Is(err, llm.ErrToolsUnsupported):
+		return toolsRefusalMessage(s.model, err)
+	case errors.Is(err, llm.ErrStreamIdle):
+		return "The language model stopped answering for 2 minutes, so Ether ended this turn. Send your message again to retry."
+	default:
+		return "The turn failed. Details are in the server log."
+	}
 }
 
 // toolsRefusalMessage turns a provider's tools-unsupported error into the

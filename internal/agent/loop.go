@@ -81,6 +81,14 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 	defer func() {
 		s.log.Debug("agent loop timings", "route", tc.Route, "iterations", iterations, "duration", time.Since(started))
 	}()
+	var parts []part
+	defer func() { outcome.parts = parts }()
+	persistProgress := func() error {
+		return s.saveTurnParts(ctx, turnID, append(parts, part{"type": "step-start", "turnStatus": "pending"}))
+	}
+	tokensUsed := 0
+	textSeq := 0
+
 	p.Route = tc.Route
 	if err := ctx.Err(); err != nil {
 		return turnOutcome{err: err}
@@ -101,12 +109,18 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 	if err != nil {
 		return turnOutcome{err: err}
 	}
-	// Exclude the empty assistant placeholder just appended.
-	if len(stored) > 0 && stored[len(stored)-1].ID == turnID {
-		stored = stored[:len(stored)-1]
+	// Exclude this turn's own placeholder, even if another writer appended.
+	for i, msg := range stored {
+		if msg.ID == turnID {
+			stored = stored[:i]
+			break
+		}
 	}
 	if len(stored) > 100 {
 		stored = stored[len(stored)-100:]
+	}
+	for len(stored) > 0 && stored[0].Role != "user" {
+		stored = stored[1:]
 	}
 	messages := historyToModel(stored)
 	if tc.Route == DescribeCollectionRoute || tc.Route == CatalogSearchRoute {
@@ -154,16 +168,6 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 			system += " The owner asked for movies and TV shows together."
 		}
 	}
-
-	var parts []part
-	defer func() { outcome.parts = parts }()
-	persistProgress := func() {
-		if err := s.saveTurnParts(ctx, turnID, parts); err != nil {
-			s.log.Warn("agent progress save failed", "turn", turnID, "err", err)
-		}
-	}
-	tokensUsed := 0
-	textSeq := 0
 
 	maxSteps, budget := s.maxSteps, s.budget
 	if tc.Route == "/plugins/studio" {
@@ -282,6 +286,9 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		}
 		tokensUsed += stepInput + stepOutput
 		budgetExhausted := tokensUsed >= budget
+		if text.Len() > 0 || (streamErr == nil && len(calls) > 0) {
+			parts = append(parts, part{"type": "step-start"})
+		}
 		if text.Len() > 0 {
 			parts = append(parts, part{"type": "text", "text": text.String()})
 		}
@@ -295,7 +302,9 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 				if missingCalls >= 2 || step+1 >= maxSteps || budgetExhausted {
 					return turnOutcome{err: errMissingToolCall}
 				}
-				persistProgress()
+				if err := persistProgress(); err != nil {
+					return turnOutcome{err: err}
+				}
 				missingCalls++
 				toolChoice = "required"
 				nudge := "You announced an action but did not call a tool, or left a tool validation error unresolved. Call the appropriate tool now with valid arguments. Correct the exact field named in any error. Do not announce an approval card before the tool returns pending_approval. Do not respond with another promise."
@@ -445,7 +454,10 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 				}
 			}
 			results = append(results, res)
-			persistProgress()
+			if err := persistProgress(); err != nil {
+				_ = emit(chunkFinishStep())
+				return turnOutcome{err: err}
+			}
 		}
 		for _, link := range searchLinks {
 			webLinks.add(link["url"])
@@ -531,10 +543,10 @@ func (s *Service) executeTool(ctx context.Context, p tools.Principal, threadID, 
 			tools.Userf("Invalid tool input: %v", err))
 	}
 	if call.Name == "web_fetch" && !webLinks.allows(input["url"]) {
-		result, output := s.toolError(ctx, p, threadID, call, toolPart, emit,
+		_, output := s.toolError(ctx, p, threadID, call, toolPart, emit,
 			tools.Userf("Invalid tool input: %v", "url"))
-		result.Content = mustJSON(map[string]any{"error": "Use an exact link from the owner's message or a previous web search in this turn."})
-		return result, output
+		output["modelErrorText"] = "Use an exact link from the owner's message or a previous web search in this turn."
+		return modelToolResult(call.ID, call.Name, output, nil), output
 	}
 	start := time.Now()
 	if call.Name == "catalog_search" || call.Name == "title_details" {
@@ -549,7 +561,7 @@ func (s *Service) executeTool(ctx context.Context, p tools.Principal, threadID, 
 		toolPart["state"] = "output-error"
 		toolPart["errorText"] = msg
 		_ = emit(chunkToolOutputError(call.ID, msg))
-		return llm.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: mustJSON(map[string]any{"error": msg}), IsError: true}, toolPart
+		return modelToolResult(call.ID, call.Name, toolPart, nil), toolPart
 	}
 
 	output := map[string]any{}
@@ -631,7 +643,7 @@ func (s *Service) executeTool(ctx context.Context, p tools.Principal, threadID, 
 	toolPart["state"] = "output-available"
 	toolPart["output"] = output
 	_ = emit(chunkToolOutputAvailable(call.ID, output))
-	return llm.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: truncateToolOutput(call.Name, []byte(mustJSON(output)))}, toolPart
+	return modelToolResult(call.ID, call.Name, toolPart, nil), toolPart
 }
 
 func (s *Service) toolError(ctx context.Context, p tools.Principal, threadID string, call llm.ToolCall, toolPart part, emit func(Chunk) error, err error) (llm.ToolResult, part) {
@@ -640,7 +652,7 @@ func (s *Service) toolError(ctx context.Context, p tools.Principal, threadID str
 	toolPart["state"] = "output-error"
 	toolPart["errorText"] = msg
 	_ = emit(chunkToolOutputError(call.ID, msg))
-	return llm.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: mustJSON(map[string]any{"error": msg}), IsError: true}, toolPart
+	return modelToolResult(call.ID, call.Name, toolPart, nil), toolPart
 }
 
 func mustJSON(v any) string {

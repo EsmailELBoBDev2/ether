@@ -105,6 +105,9 @@ func (s *Service) handleTurn(w http.ResponseWriter, r *http.Request) {
 	defer stopBeat()
 	run := func(ctx context.Context) {
 		if _, _, err := s.RunTurn(ctx, OwnerPrincipal(), threadID, req.Prompt, req.Context, out.emit); err != nil {
+			if errors.Is(err, errTranscriptUnsaved) {
+				return // runAssistant already sent the error and finish chunks.
+			}
 			msg := "The turn failed. Details are in the server log."
 			if errors.Is(err, ErrThreadBusy) {
 				msg = "Ether is still working in this conversation. Send again when it finishes."
@@ -195,6 +198,10 @@ func (s *Service) handleMessages(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	running := s.Running(id)
 	msgs, hasOlder, err := s.store.Messages(r.Context(), id, r.URL.Query().Get("before"), limit)
+	if errors.Is(err, ErrStaleHistoryCursor) {
+		writeErr(w, http.StatusConflict, "Message history changed. Load the conversation again.")
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "Could not load messages.")
 		return

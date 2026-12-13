@@ -120,13 +120,6 @@ func (c *Catalog) noteSearchWrites(ctx context.Context, titles []core.Title) {
 	st := &c.searchIx
 	st.freshWrite.Lock()
 	defer st.freshWrite.Unlock()
-	st.mu.Lock()
-	active := st.ix.Load() != nil || st.building != nil
-	st.mu.Unlock()
-	if !active {
-		// A first build started after this check will read these commits.
-		return
-	}
 	keys := make([]int64, 0, len(titles))
 	for _, t := range titles {
 		if t.Type == core.TypeMovie || t.Type == core.TypeShow {
@@ -138,6 +131,15 @@ func (c *Catalog) noteSearchWrites(ctx context.Context, titles []core.Title) {
 	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
+	st.mu.Lock()
+	if st.ix.Load() == nil && st.building == nil {
+		// People search also uses this membership before the first title
+		// index exists. The initial build will read the committed rows.
+		st.publishSearchKeys(keys, st.freshSeq+1)
+		st.mu.Unlock()
+		return
+	}
+	st.mu.Unlock()
 	// The transaction already committed. A caller cancelling its request
 	// must not cancel publication of the committed data.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), searchIndexBuildTimeout)
@@ -188,6 +190,19 @@ func (c *Catalog) noteSearchWrites(ctx context.Context, titles []core.Title) {
 	}
 	st.freshMu.Lock()
 	defer st.freshMu.Unlock()
+	st.recordSearchKeys(keys, seq)
+	clear(st.fresh[keep:])
+	st.fresh = append(st.fresh[:keep], segment)
+}
+
+func (st *searchIndexState) publishSearchKeys(keys []int64, seq uint64) {
+	st.freshMu.Lock()
+	defer st.freshMu.Unlock()
+	st.recordSearchKeys(keys, seq)
+}
+
+// recordSearchKeys marks versions while freshMu is held.
+func (st *searchIndexState) recordSearchKeys(keys []int64, seq uint64) {
 	st.freshSeq = seq
 	if st.latest == nil {
 		st.latest = make(map[int64]uint64)
@@ -195,12 +210,18 @@ func (c *Catalog) noteSearchWrites(ctx context.Context, titles []core.Title) {
 	for _, key := range keys {
 		st.latest[key] = seq
 	}
-	clear(st.fresh[keep:])
-	st.fresh = append(st.fresh[:keep], segment)
 }
 
 // searchKeys ranks the snapshot and its updates in one result list.
 func (c *Catalog) searchKeys(q searchQuery, wantMovie, wantShow bool, n int, scoped bool) ([]core.RatingKey, map[core.RatingKey]float64, map[core.RatingKey]string) {
+	// Only local catalogue matching requires literal sequel terms.
+	// Provider results can answer aliases absent from the local names.
+	q.literalSequels = true
+	if q.yearless != nil {
+		yearless := *q.yearless
+		yearless.literalSequels = true
+		q.yearless = &yearless
+	}
 	st := &c.searchIx
 	st.freshMu.RLock()
 	defer st.freshMu.RUnlock()

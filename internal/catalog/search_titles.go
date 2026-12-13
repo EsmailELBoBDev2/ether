@@ -549,8 +549,9 @@ type searchQuery struct {
 	// relaxed: the retry of a query of two or more words that found
 	// nothing ("fight clb", "the walking ded"): a three-letter word may be
 	// corrected once too, and each word reads more corrections.
-	relaxed      bool
-	correctShort bool
+	relaxed        bool
+	correctShort   bool
+	literalSequels bool
 }
 
 // searchRelaxedNear is the corrections a relaxed query reads per word.
@@ -1117,21 +1118,8 @@ func scoreName(q searchQuery, words []string, scratch *[]int) float64 {
 	case noArticle != "" && strings.HasPrefix(noArticle, q.join):
 		best = prefixScore(words[1:], len(q.join)-len(last), last, 0.84, len(q.runes))
 	}
-	// A sequel number can be typed as a literal prefix, but spelling
-	// correction must never change or drop it.
-	for i, word := range q.words {
-		if !isSequelWord(word) {
-			continue
-		}
-		first, _ := utf8.DecodeRuneInString(word)
-		if len(q.words) == 1 && !unicode.IsDigit(first) {
-			continue
-		}
-		if !slices.ContainsFunc(words, func(nameWord string) bool {
-			return word == nameWord || (i == len(q.words)-1 && sequelPrefix(word, nameWord))
-		}) {
-			return 0
-		}
+	if q.literalSequels && !matchesSequelTerms(q, words) {
+		return 0
 	}
 	// Misspelt whole titles and title beginnings.
 	if d := spellDistance(q.join); d > 0 {
@@ -1179,6 +1167,26 @@ func scoreName(q searchQuery, words []string, scratch *[]int) float64 {
 		best = 0.5
 	}
 	return best
+}
+
+func matchesSequelTerms(q searchQuery, words []string) bool {
+	// A sequel number can be typed as a literal prefix, but spelling
+	// correction must never change or drop it.
+	for i, word := range q.words {
+		if !isSequelWord(word) {
+			continue
+		}
+		first, _ := utf8.DecodeRuneInString(word)
+		if len(q.words) == 1 && !unicode.IsDigit(first) {
+			continue
+		}
+		if !slices.ContainsFunc(words, func(nameWord string) bool {
+			return word == nameWord || (i == len(q.words)-1 && sequelPrefix(word, nameWord))
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 // prefixScore scores a name the query begins (run together). It is a
@@ -1230,7 +1238,7 @@ func scoreWords(q searchQuery, words []string, scratch *[]int) float64 {
 			switch {
 			case x == w:
 				c = 0
-			case strings.HasPrefix(x, w) && (!isSequelWord(w) || len(qw) == 1 || (last && sequelPrefix(w, x))):
+			case strings.HasPrefix(x, w) && (!q.literalSequels || !isSequelWord(w) || len(qw) == 1 || (last && sequelPrefix(w, x))):
 				c = 0.03
 				if last {
 					c = 0

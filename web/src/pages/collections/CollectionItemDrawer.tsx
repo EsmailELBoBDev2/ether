@@ -32,7 +32,12 @@ export function CollectionItemDrawer({
     );
     if (library) {
       return (
-        <PluginItemDrawer library={library} itemRef={ref} onClose={onClose} onOpenItem={setRef} />
+        <PluginItemDrawer
+          library={library}
+          target={{ ref }}
+          onClose={onClose}
+          onOpenItem={setRef}
+        />
       );
     }
     return (

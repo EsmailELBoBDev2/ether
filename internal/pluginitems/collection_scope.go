@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -239,6 +240,32 @@ func memberCursorRef(item core.KindItem) string {
 func collectionProjectedCols(cols string) string {
 	return strings.NewReplacer("i.seq", "CASE WHEN "+collectionPartKeySQL+"=0 THEN i.seq ELSE -"+collectionPartKeySQL+" END",
 		"i.title", "CASE WHEN r.part_key=0 THEN i.title ELSE r.part_title END", "i.sort_title", "r.sort_title", "i.idx", "r.idx").Replace(cols)
+}
+
+// CollectionPart resolves only an explicitly picked part, using the
+// collection's primary key and the same source policies as its browse page.
+func (s *Service) CollectionPart(ctx context.Context, collectionID int64, libraryID core.LibraryID, partKey core.RatingKey, policy, scopePolicy *libraryfilter.Filter) (core.KindItem, error) {
+	if collectionID <= 0 || !partKey.IsPluginKey() {
+		return core.KindItem{}, core.ErrNotFound
+	}
+	condition, args := collectionPredicate(collectionID, libraryID)
+	var where strings.Builder
+	where.WriteString(condition + " AND r.item_ref=? AND " + collectionPartKeySQL + "=?")
+	args = append(args, partKey.String(), int64(partKey))
+	for _, filter := range []*libraryfilter.Filter{policy, scopePolicy} {
+		if err := s.appendVisibility(ctx, &where, &args, libraryID, filter, false); err != nil {
+			return core.KindItem{}, err
+		}
+	}
+	from := collectionEntryJoin(store.DialectOf(s.db) == store.Postgres, "plugin_collection_items r")
+	items, err := s.queryItems(ctx, "SELECT "+collectionProjectedCols(prefixedItemCols("i."))+" FROM "+from+" WHERE "+where.String(), args, true)
+	if err != nil {
+		return core.KindItem{}, err
+	}
+	if len(items) == 0 {
+		return core.KindItem{}, core.ErrNotFound
+	}
+	return items[0], nil
 }
 
 func (s *Service) CollectionRevision(ctx context.Context, id int64) (int64, error) {

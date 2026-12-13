@@ -232,7 +232,7 @@ func timing(obs []observation, segs []Segment, r *Report, o Options) {
 			// Check the terminal boundary too: spacing alone cannot detect a
 			// truncated final segment (or a one-segment candidate).
 			expected := (o.Timeline[segs[i].Index+1] - o.Timeline[segs[i].Index]).Seconds()
-			frame := frameTolerance(x) - 0.000025
+			frame := frameTolerance(x) - clockTolerance
 			span := x.last - x.first + frame
 			if math.Abs(span-expected) > frameTolerance(x) {
 				r.GridDurations = Result{false, fmt.Sprintf("segment %d span %.9fs, want %.9fs", segs[i].Index, span, expected)}
@@ -264,7 +264,7 @@ func frameTolerance(x observation) float64 {
 		return 0.04
 	}
 	sort.Float64s(d)
-	return d[len(d)/2] + 0.000025
+	return d[len(d)/2] + clockTolerance
 }
 
 const clockTolerance = 0.000025
@@ -275,7 +275,9 @@ func compare(a, b []observation, copiedAudio bool, r *Report) {
 	var av, bv []packet
 	for _, x := range a {
 		af = append(af, x.frames...)
-		aa = append(aa, x.audio...)
+		if copiedAudio {
+			aa = append(aa, x.audio...)
+		}
 		for _, p := range x.packets {
 			if p.CodecType == "video" {
 				av = append(av, p)
@@ -284,7 +286,9 @@ func compare(a, b []observation, copiedAudio bool, r *Report) {
 	}
 	for _, x := range b {
 		bf = append(bf, x.frames...)
-		ba = append(ba, x.audio...)
+		if copiedAudio {
+			ba = append(ba, x.audio...)
+		}
 		for _, p := range x.packets {
 			if p.CodecType == "video" {
 				bv = append(bv, p)
@@ -385,6 +389,13 @@ func check(ctx context.Context, segs []Segment, o Options) (out Report, err erro
 	} else if o.SegmentDuration <= 0 {
 		return r, fmt.Errorf("splicecheck: positive segment duration required")
 	}
+	if len(o.Reference) > 0 {
+		if e := matchingIndices(segs, o.Reference); e != nil {
+			r.ReferenceComparison = Result{false, e.Error()}
+			r.Operational = Result{true, "segment index check completed"}
+			return r, e
+		}
+	}
 	if o.FFmpeg == "" {
 		o.FFmpeg = "ffmpeg"
 	}
@@ -396,13 +407,6 @@ func check(ctx context.Context, segs []Segment, o Options) (out Report, err erro
 		return r, e
 	}
 	defer os.RemoveAll(dir)
-	if len(o.Reference) > 0 {
-		if e := matchingIndices(segs, o.Reference); e != nil {
-			r.ReferenceComparison = Result{false, e.Error()}
-			r.Operational = Result{true, "tools had no operational failures"}
-			return r, e
-		}
-	}
 	obs, e := validateMedia(ctx, segs, o, dir, &r)
 	if e != nil {
 		return r, e
@@ -427,7 +431,9 @@ func check(ctx context.Context, segs []Segment, o Options) (out Report, err erro
 	}
 	good := Result{true, "verified"}
 	r.FrameCountVsReference = good
-	r.AudioAUExact = good
+	if !o.ReencodedAudio {
+		r.AudioAUExact = good
+	}
 	compare(obs, ref, !o.ReencodedAudio, &r)
 	if o.ReencodedAudio {
 		r.AudioAUExact = Result{false, "independently encoded audio"}

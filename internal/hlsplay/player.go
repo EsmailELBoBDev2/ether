@@ -330,9 +330,14 @@ func Run(ctx context.Context, c Config) (r Report, err error) {
 				r.Retries++
 			}
 		}
-		barrierOK := c.SegmentBarrierDir == "" || (r.Barrier != nil && !r.Barrier.ReleasedAt.IsZero())
+		barrierOK := c.SegmentBarrierDir == ""
+		if r.Barrier != nil && !r.Barrier.ReleasedAt.IsZero() {
+			for _, segment := range r.Segments {
+				barrierOK = barrierOK || segment.Index == r.Barrier.Index
+			}
+		}
 		if !barrierOK && err == nil {
-			err = fmt.Errorf("requested segment pause was not reached and released")
+			err = fmt.Errorf("requested segment pause did not complete")
 		}
 		evidenceOK := true
 		if c.ProducerEvidence != "" {

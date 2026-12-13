@@ -63,7 +63,7 @@ CREATE TRIGGER catalog_show_episodes_count AFTER INSERT OR DELETE OR UPDATE OF t
 // restriction admits), less those not yet aired. ok is false when the filter
 // also constrains the episodes otherwise; the caller counts those directly.
 func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter) (int, bool, error) {
-	if ownedLibrarySource(f) {
+	if ownedLibrarySource(f) || f.EpisodeShowKey != 0 {
 		return 0, false, nil
 	}
 	show, childExclude := splitStoredFilter(f, core.KindEpisode)
@@ -130,13 +130,10 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 	}
 	hidden := 0
 	if len(childExclude) > 0 {
-		vals := make([]any, 0, len(childExclude)+1+len(episodeArgs))
-		for _, k := range childExclude {
-			vals = append(vals, k)
-		}
+		membership, vals := c.keyMembership("e.key", false, childExclude)
 		vals = append(vals, c.now().Unix())
 		vals = append(vals, episodeArgs...)
-		q := `SELECT COUNT(*) FROM catalog_titles e WHERE e.key IN (` + placeholders(len(childExclude)) + `) AND e.type='episode' AND e.adult=0 AND e.release_known=1 AND e.released_ts<=? AND e.show_key<>0 AND ` + episodes
+		q := `SELECT COUNT(*) FROM catalog_titles e WHERE ` + membership + ` AND e.type='episode' AND e.adult=0 AND e.release_known=1 AND e.released_ts<=? AND e.show_key<>0 AND ` + episodes
 		if err := c.db.QueryRowContext(ctx, q, vals...).Scan(&hidden); err != nil {
 			return 0, false, err
 		}

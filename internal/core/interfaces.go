@@ -119,6 +119,7 @@ type Filter struct {
 	LocalOnly           bool         `json:"-"` // console filtering never hydrates remote credits on the request path
 	CatalogCandidates   bool         `json:"-"`
 	ManualLibraryID     LibraryID    `json:"-"`
+	EpisodeShowKey      RatingKey    `json:"-"` // Indexed episode listing scoped to a series
 	CatalogViewerID     int64        `json:"-"`
 	CatalogRuleRevision int64        `json:"-"`
 	Group               *FilterGroup `json:"group,omitempty"`

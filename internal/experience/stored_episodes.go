@@ -26,6 +26,8 @@ type StoredEpisodeDeps struct {
 	Customized func(context.Context, *core.User) (bool, error)
 	// Searchable reports that the stored episode names match the visible layout.
 	Searchable func() bool
+	// HiddenSpecials is the viewer layout’s membership exclusion for aired episodes.
+	HiddenSpecials func(context.Context, *core.User) ([]core.RatingKey, error)
 }
 
 func (d StoredEpisodeDeps) complete() bool {

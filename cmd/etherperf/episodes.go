@@ -21,6 +21,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+// The fixture has a specials preference and no group IDs, so it never needs
+// metadata from an external provider.
+type offlineEpisodeGroups struct{ episodeorder.Source }
+
 // runEpisodes measures the shared browse path on an offline SQLite fixture.
 func runEpisodes(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("episodes", flag.ExitOnError)
@@ -56,7 +60,7 @@ func runEpisodes(ctx context.Context, args []string) error {
 		return err
 	}
 	v := &core.User{ID: 1, IsOwner: true}
-	order := episodeorder.New(db, nil, cat)
+	order := episodeorder.New(db, offlineEpisodeGroups{}, cat)
 	parent := func(typ core.MediaType) (int, bool) {
 		if typ == core.TypeMovie {
 			return 1, true
@@ -69,14 +73,14 @@ func runEpisodes(ctx context.Context, args []string) error {
 		Libraries:  []experience.Library{{ID: 1, Type: core.TypeMovie}, {ID: 2, Type: core.TypeShow}},
 		Visibility: experience.Visibility{GetTitle: cat.CachedGet, SectionFor: parent},
 		State:      state.New(db, state.Options{}), Rows: &experience.RowsService{},
-		Search: experience.Search{Catalog: cat},
+		Search: experience.Search{Catalog: func(context.Context, string, []core.MediaType, int) ([]core.Title, error) { return nil, nil }},
 		Get:    order.Get, Children: order.Children, Grandchildren: order.Grandchildren,
 		Browse: cat.Browse, ParentTitles: cat.ResolveShowParents,
 		PageExclusions: func(context.Context, *core.User, core.MediaType) experience.LibraryPageExclusions {
 			return experience.LibraryPageExclusions{AvailabilityInSQL: true}
 		},
 		StoredEpisodes: experience.StoredEpisodeDeps{
-			Page: cat.StoredEpisodesByKey, Count: cat.CountStoredEpisodes, Unranked: cat.EpisodesUnranked, Customized: order.Customized,
+			Page: cat.StoredEpisodesByKey, Count: cat.CountStoredEpisodes, Unranked: cat.EpisodesUnranked, Customized: order.Customized, HiddenSpecials: order.HiddenSpecials,
 		},
 	})
 	if err != nil {
@@ -93,16 +97,18 @@ func runEpisodes(ctx context.Context, args []string) error {
 		}
 		defer pprof.StopCPUProfile()
 	}
-	played := true
+	played, unplayed := true, false
 	episodes := []core.MediaType{core.TypeEpisode}
 	for _, q := range []frontend.ItemQuery{
-		{Types: episodes, Limit: 1},
+		{MediaBrowserTypes: true, Types: episodes, Limit: 1},
 		{Types: episodes, Recursive: true, Limit: 1},
 		{Types: []core.MediaType{core.TypeMovie, core.TypeEpisode}, Recursive: true, Limit: 1},
 		{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortPlayed, Desc: true, Watched: &played},
 		{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortTitle},
 		{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortAdded, Desc: true},
 		{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortReleased},
+		{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortTitle, Watched: &unplayed},
+		{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortPlayed, Desc: true, Resumable: true},
 	} {
 		for range *repeat {
 			start := time.Now()
@@ -110,7 +116,16 @@ func runEpisodes(ctx context.Context, args []string) error {
 			if err != nil {
 				return err
 			}
-			fmt.Printf("types=%v recursive=%v sort=%s limit=%d rows=%d total=%d elapsed=%s\n", q.Types, q.Recursive, q.Sort, q.Limit, len(page.Items), page.Total, time.Since(start))
+			filter := ""
+			switch {
+			case q.Resumable:
+				filter = "resumable"
+			case q.Watched != nil && *q.Watched:
+				filter = "played"
+			case q.Watched != nil:
+				filter = "unplayed"
+			}
+			fmt.Printf("types=%v recursive=%v sort=%s filter=%s limit=%d rows=%d total=%d elapsed=%s\n", q.Types, q.Recursive, q.Sort, filter, q.Limit, len(page.Items), page.Total, time.Since(start))
 		}
 	}
 	return nil

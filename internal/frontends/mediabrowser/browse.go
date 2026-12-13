@@ -1114,6 +1114,8 @@ sortKeys:
 	for _, value := range route.Query(r.URL.Query(), "Filters") {
 		for _, f := range strings.Split(value, ",") {
 			switch strings.ToLower(strings.TrimSpace(f)) {
+			case "isresumable":
+				q.Resumable = true
 			case "isplayed":
 				v := true
 				q.Watched = &v

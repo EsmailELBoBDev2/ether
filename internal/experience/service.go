@@ -616,6 +616,11 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 	}
 	if viewID == "" {
 		ctx = withCrossLibraryBrowse(ctx)
+		if q.MediaBrowserTypes && s.d.StoredEpisodes.HiddenSpecials != nil && indexedEpisodeQuery(q) {
+			// Explicit episode requests at the server root address the
+			// episode catalogue. A parent still controls tree traversal.
+			q.Recursive = true
+		}
 		if q.Sort == "" {
 			q.Sort = core.SortPopularity
 			q.Desc = true
@@ -841,6 +846,12 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		clear(recursiveBatch)
 		recursiveBatch = recursiveBatch[:0]
 		return nil
+	}
+	if indexedEpisodeQuery(q) && s.d.StoredEpisodes.HiddenSpecials != nil {
+		ctx = core.WithPublishedAvailability(s.NoProviderWait(ctx))
+		if page, ok, err := s.indexedRecursivePage(ctx, v, library, q); ok || err != nil {
+			return page, err
+		}
 	}
 	if page, ok, err := s.favoriteEpisodePage(ctx, v, library, 0, q); err != nil {
 		return core.Page{}, err
@@ -2128,7 +2139,7 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		ctx = core.WithColdDetail(ctx, key)
 	}
 
-	if key.Kind() == core.KindShow && q.Recursive && q.Season == nil && !q.FilterByProviderIDs && q.Watched == nil && q.Favorite == nil {
+	if key.Kind() == core.KindShow && q.Recursive && q.Season == nil && !q.FilterByProviderIDs && !q.Resumable && q.Watched == nil && q.Favorite == nil {
 		ctx = core.WithCompleteEpisodeList(ctx, key)
 	}
 
@@ -2154,6 +2165,12 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		// pageErr, not err: the branches below assign the outer err.
 		return page, pageErr
 	} else if q.Recursive && key.Kind() == core.KindShow {
+		// Played and resumable episodes cannot come from the scheduled tail.
+		if indexedEpisodeQuery(q) && s.d.StoredEpisodes.HiddenSpecials != nil && (q.Resumable || (q.Watched != nil && *q.Watched)) {
+			if page, ok, err := s.indexedChildPage(core.WithPublishedAvailability(ctx), v, &Library{Type: core.TypeShow}, key, q); ok || err != nil {
+				return page, err
+			}
+		}
 		if page, ok, err := s.favoriteEpisodePage(ctx, v, &Library{Type: core.TypeShow}, key, q); err != nil {
 			return core.Page{}, err
 		} else if ok {
@@ -2242,7 +2259,11 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 	}
 	inner := q
 	inner.Offset = 0
-	_, inner.Limit = paging.Bounds(maxRootWindow, q.Offset, q.Limit)
+	if indexedEpisodeQuery(q) && s.d.StoredEpisodes.HiddenSpecials != nil {
+		_, inner.Limit = paging.Bounds(int(^uint(0)>>1), q.Offset, q.Limit)
+	} else {
+		_, inner.Limit = paging.Bounds(maxRootWindow, q.Offset, q.Limit)
+	}
 	all := []core.Title{}
 	total, exact := 0, true
 	types := map[core.MediaType]bool{}
@@ -2319,6 +2340,9 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 			keys[title.Key] = true
 			return seen
 		})
+	}
+	if q.Sort.IsLastViewed() && indexedEpisodeQuery(q) {
+		s.sortTitlesByLastViewed(ctx, v, all, q.Desc)
 	}
 	if err := s.sortTitles(ctx, all, q); err != nil {
 		return core.Page{}, err
@@ -3792,6 +3816,15 @@ func (s *Service) matchesUserQuery(ctx context.Context, v *core.User, t core.Tit
 			return false, err
 		}
 		if watched[t.Key] != *q.Watched {
+			return false, nil
+		}
+	}
+	if q.Resumable {
+		states, err := s.d.State.GetMany(ctx, v.ID, []core.RatingKey{t.Key})
+		if err != nil {
+			return false, err
+		}
+		if states[t.Key].ViewOffset <= 0 {
 			return false, nil
 		}
 	}

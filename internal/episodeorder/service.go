@@ -23,6 +23,7 @@ import (
 func init() {
 	store.Register("episodeorder", 1, `CREATE TABLE episodeorder_preferences(user_id INTEGER NOT NULL,show_key INTEGER NOT NULL,group_id TEXT NOT NULL,specials TEXT NOT NULL DEFAULT 'last',PRIMARY KEY(user_id,show_key)); CREATE TABLE episodeorder_groups(id TEXT PRIMARY KEY,body TEXT NOT NULL,updated_at INTEGER NOT NULL);`)
 	store.Register("episodeorder", 2, `CREATE TABLE episodeorder_release_preferences(show_key INTEGER PRIMARY KEY,mode TEXT NOT NULL,group_id TEXT NOT NULL);`)
+	store.Register("episodeorder", 3, `CREATE INDEX episodeorder_preferences_hidden ON episodeorder_preferences(user_id, show_key) WHERE specials='hidden';`)
 }
 
 type Source interface {
@@ -168,6 +169,62 @@ func (s *Service) Customized(ctx context.Context, u *core.User) (bool, error) {
 	var custom bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM episodeorder_preferences WHERE user_id IN (0,?) AND (group_id<>'' OR specials='hidden'))`, uid).Scan(&custom)
 	return custom, err
+}
+
+// HiddenSpecials returns the stored episodes removed by the effective specials
+// preference. The preference rows drive the query, so an alternate layout on
+// one show never forces a traversal of unrelated shows or episodes.
+func (s *Service) HiddenSpecials(ctx context.Context, u *core.User) ([]core.RatingKey, error) {
+	if !s.groupsConfigured() {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT e.key, e.show_key
+ FROM episodeorder_preferences p
+ CROSS JOIN catalog_titles e
+ LEFT JOIN catalog_episode_order o ON o.show_key=p.show_key
+ WHERE p.user_id IN (0,?) AND p.specials='hidden'
+ AND p.show_key<? AND e.key<?
+ AND e.show_key=p.show_key AND e.type='episode' AND e.season=0
+ AND (o.show_key IS NULL OR (o.provider='tmdb' AND o.order_kind='aired'))
+ AND (p.user_id<>0 OR NOT EXISTS (
+   SELECT 1 FROM episodeorder_preferences own WHERE own.user_id=? AND own.show_key=p.show_key AND own.user_id<>0
+ ))`, userID(u), int64(core.ShowKey(0))+core.AllocatedTitleBase, core.AllocatedEpisodeBase, userID(u))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type special struct{ key, show core.RatingKey }
+	var candidates []special
+	for rows.Next() {
+		var item special
+		if err := rows.Scan(&item.key, &item.show); err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, item)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	allowed := map[core.RatingKey]bool{}
+	var keys []core.RatingKey
+	for _, item := range candidates {
+		hide, known := allowed[item.show]
+		if !known {
+			title, err := s.overlayShow(ctx, item.show)
+			if err != nil && !errors.Is(err, core.ErrNotFound) {
+				return nil, err
+			}
+			hide = title != nil && allowsViewerOrder(*title)
+			allowed[item.show] = hide
+		}
+		if hide {
+			keys = append(keys, item.key)
+		}
+	}
+	return keys, nil
 }
 
 // Grouped reports which of the shows present an alternate episode group to

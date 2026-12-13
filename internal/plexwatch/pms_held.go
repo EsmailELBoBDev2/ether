@@ -218,6 +218,10 @@ func (s *Servers) serverSyncInterval(ctx context.Context, serverID int64) int {
 }
 
 func (s *Servers) runHeldPass(ctx context.Context, serverID int64) (bool, error) {
+	return s.runHeldPassWithCap(ctx, serverID, pmsHeldCap)
+}
+
+func (s *Servers) runHeldPassWithCap(ctx context.Context, serverID int64, limit int) (bool, error) {
 	srv, err := s.loadServer(ctx, serverID)
 	if err != nil {
 		return false, err
@@ -254,16 +258,36 @@ func (s *Servers) runHeldPass(ctx context.Context, serverID int64) (bool, error)
 	matchedShows := make(map[core.RatingKey]struct{})
 	capped := false
 
+	add := func(row pmsHeldRow) error {
+		if _, exists := held[row.ratingKey]; !exists && len(held) >= limit {
+			return errHeldInventoryLimit
+		}
+		held[row.ratingKey] = row
+		return nil
+	}
 	scanSection := func(secKey string, libType int) error {
-		for start := 0; len(held) < pmsHeldCap; start += pmsHeldPage {
-			items, err := client.sectionPage(ctx, token, secKey, libType, start, pmsHeldPage)
+		var total *flexInt
+		seen := make(map[flexInt]struct{})
+		for start := 0; ; {
+			page, err := client.sectionPage(ctx, token, secKey, libType, start, pmsHeldPage)
 			if err != nil {
 				return err
 			}
-			for _, md := range items {
-				if len(held) >= pmsHeldCap {
-					break
+			next := start + len(page.items)
+			if page.total != nil {
+				if total != nil && *total != *page.total {
+					return errors.New("Plex library changed during the scan")
 				}
+				total = page.total
+			}
+			if total != nil && (flexInt(next) > *total || (next == start && flexInt(next) < *total)) {
+				return errors.New("Plex returned an incomplete library page")
+			}
+			for _, md := range page.items {
+				if _, duplicate := seen[md.RatingKey]; duplicate || md.RatingKey <= 0 {
+					return errors.New("Plex returned an invalid or repeated library item")
+				}
+				seen[md.RatingKey] = struct{}{}
 				key, err := s.matchHeldMetadata(ctx, p, md)
 				if errors.Is(err, errHeldLookupDeferred) {
 					capped = true
@@ -274,9 +298,13 @@ func (s *Servers) runHeldPass(ctx context.Context, serverID int64) (bool, error)
 				}
 				switch key.Kind() {
 				case core.KindMovie:
-					held[key] = pmsHeldRow{ratingKey: key}
+					if err := add(pmsHeldRow{ratingKey: key}); err != nil {
+						return err
+					}
 				case core.KindShow:
-					held[key] = pmsHeldRow{ratingKey: key, showKey: key}
+					if err := add(pmsHeldRow{ratingKey: key, showKey: key}); err != nil {
+						return err
+					}
 					matchedShows[key] = struct{}{}
 				case core.KindEpisode:
 					showKey, parent, season, episode, err := store.ChildCoordinates(ctx, s.db, key)
@@ -286,62 +314,60 @@ func (s *Servers) runHeldPass(ctx context.Context, serverID int64) (bool, error)
 					if showKey == 0 {
 						continue
 					}
-					held[key] = pmsHeldRow{
-						ratingKey: key,
-						showKey:   showKey,
-						season:    season,
-						episode:   episode,
+					if err := add(pmsHeldRow{ratingKey: key, showKey: showKey, season: season, episode: episode}); err != nil {
+						return err
 					}
-					if _, ok := held[showKey]; !ok && len(held) < pmsHeldCap {
-						held[showKey] = pmsHeldRow{ratingKey: showKey, showKey: showKey}
+					if err := add(pmsHeldRow{ratingKey: showKey, showKey: showKey}); err != nil {
+						return err
 					}
-					// A combined file (S05E22-23, S04E08E09) is one PMS item
-					// for several episodes: hold every episode it spans.
+					// A combined file can hold more than one episode.
 					for _, ep := range spannedEpisodes(md, season, episode) {
 						extra, err := episodeAt(ctx, s.db, showKey, parent, season, ep, key.Allocated())
 						if err != nil {
 							return err
 						}
-						if _, ok := held[extra]; extra != 0 && !ok && len(held) < pmsHeldCap {
-							held[extra] = pmsHeldRow{ratingKey: extra, showKey: showKey, season: season, episode: ep}
+						if extra != 0 {
+							if err := add(pmsHeldRow{ratingKey: extra, showKey: showKey, season: season, episode: ep}); err != nil {
+								return err
+							}
 						}
 					}
 					matchedShows[showKey] = struct{}{}
 				}
-				if len(held) < pmsHeldCap {
-					movie, err := s.heldSpecialMovie(ctx, md)
-					if err != nil {
+				movie, err := s.heldSpecialMovie(ctx, md)
+				if err != nil {
+					return err
+				}
+				if movie != 0 {
+					if err := add(pmsHeldRow{ratingKey: movie}); err != nil {
 						return err
-					}
-					if movie != 0 {
-						held[movie] = pmsHeldRow{ratingKey: movie}
 					}
 				}
 			}
 			if err := s.flushHeldItems(ctx, p); err != nil {
 				return err
 			}
-			if len(items) < pmsHeldPage {
-				break
+			if (total != nil && flexInt(next) == *total) || (total == nil && len(page.items) < pmsHeldPage) {
+				return nil
 			}
+			start = next
 		}
-		return nil
 	}
 
 	for _, sec := range sections {
 		switch sec.Type {
 		case "movie":
 			if err := scanSection(sec.Key, 1); err != nil {
-				return false, err
+				return errors.Is(err, errHeldInventoryLimit), err
 			}
 		case "show":
 			// Match shows first so episode resolution hits the per-server cache
 			// in memory without per-show /library/metadata round-trips.
 			if err := scanSection(sec.Key, 2); err != nil {
-				return false, err
+				return errors.Is(err, errHeldInventoryLimit), err
 			}
 			if err := scanSection(sec.Key, 4); err != nil {
-				return false, err
+				return errors.Is(err, errHeldInventoryLimit), err
 			}
 		}
 	}
@@ -417,6 +443,8 @@ func (s *Servers) loadHeldItems(ctx context.Context, serverID int64) (map[int64]
 	}
 	return out, rows.Err()
 }
+
+var errHeldInventoryLimit = errors.New("Plex library exceeds the inventory limit")
 
 var errHeldLookupDeferred = errors.New("plexwatch: held lookup budget exhausted")
 
@@ -599,7 +627,7 @@ func (s *Servers) finishHeld(ctx context.Context, serverID, lease int64, interva
 	serverProblem := ""
 	var st *StatusError
 	isStatus := errors.As(err, &st)
-	if err != nil {
+	if err != nil && !errors.Is(err, errHeldInventoryLimit) {
 		failures = prevFailures + 1
 		delay = time.Minute << min(failures-1, 8)
 		switch {
@@ -622,10 +650,10 @@ func (s *Servers) finishHeld(ctx context.Context, serverID, lease int64, interva
 		syncedAt = now.Unix()
 	}
 	if _, e := s.db.ExecContext(ctx, `UPDATE plexwatch_pms SET held_lease=0,held_failures=?,held_next_allowed=?,held_next_run=?,
-		held_capped=CASE WHEN ?>0 THEN ? ELSE held_capped END,
+		held_capped=CASE WHEN ? THEN ? ELSE held_capped END,
 		held_synced_at=CASE WHEN ?>0 THEN ? ELSE held_synced_at END
 		WHERE id=? AND held_lease=?`,
-		failures, nextAllowed, next, syncedAt, store.BoolInt(capped), syncedAt, syncedAt, serverID, lease); e != nil {
+		failures, nextAllowed, next, err == nil || errors.Is(err, errHeldInventoryLimit), store.BoolInt(capped), syncedAt, syncedAt, serverID, lease); e != nil {
 		return e
 	}
 	if isStatus && st.Status == http.StatusTooManyRequests {

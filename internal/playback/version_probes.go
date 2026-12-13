@@ -779,13 +779,7 @@ func (m *Manager) BackgroundBusy() int {
 	}
 	m.versionProbeMu.Lock()
 	defer m.versionProbeMu.Unlock()
-	n := 0
-	for _, st := range m.versionProbes {
-		if st.running {
-			n++
-		}
-	}
-	return n
+	return len(m.versionProbes)
 }
 
 func (m *Manager) isBackgroundBusy() bool {

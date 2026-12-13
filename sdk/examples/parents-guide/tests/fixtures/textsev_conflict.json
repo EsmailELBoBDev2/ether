@@ -1,0 +1,22 @@
+{
+ "title": "Example Movie",
+ "categories": [
+  {
+   "id": "violence",
+   "name": "Violence & Gore",
+   "severity": "Moderate",
+   "items": [
+    {
+     "text": "A man is beaten bloody in a basement fight.",
+     "spoiler": true
+    }
+   ]
+  },
+  {
+   "id": "sex",
+   "name": "Sex & Nudity",
+   "severity": "None",
+   "items": []
+  }
+ ]
+}

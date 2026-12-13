@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -20,6 +21,9 @@ CREATE INDEX IF NOT EXISTS state_playlist_items_title_match ON state_playlist_it
 
 // RekeyTitle moves title-bound state in the caller's transaction.
 func RekeyTitle(ctx context.Context, tx *sql.Tx, ranges []core.TitleKeyRange) error {
+	if err := advanceRekeyedPlaylistRevisions(ctx, tx, ranges); err != nil {
+		return fmt.Errorf("title match: playlist revisions: %w", err)
+	}
 	historyKeys := make(map[[2]int64]bool)
 	for _, r := range ranges {
 		if r.Delta == 0 {
@@ -44,6 +48,27 @@ func RekeyTitle(ctx context.Context, tx *sql.Tx, ranges []core.TitleKeyRange) er
 		}
 	}
 	return nil
+}
+
+// Lock affected headers before changing entries, in the same order as
+// playlist edits. A playlist with entries in multiple ranges advances once.
+func advanceRekeyedPlaylistRevisions(ctx context.Context, tx *sql.Tx, ranges []core.TitleKeyRange) error {
+	now := time.Now().UnixNano()
+	args := []any{now, now}
+	var matches []string
+	for _, r := range ranges {
+		if r.Delta != 0 {
+			matches = append(matches, "SELECT playlist_id FROM state_playlist_items WHERE rating_key BETWEEN ? AND ?")
+			args = append(args, r.First, r.Last)
+		}
+	}
+	if len(matches) == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE state_playlists
+  SET updated_at=CASE WHEN updated_at>=? THEN updated_at+1 ELSE ? END
+  WHERE id IN (`+strings.Join(matches, " UNION ALL ")+`)`, args...)
+	return err
 }
 
 func rekeyHistory(ctx context.Context, tx *sql.Tx, r core.TitleKeyRange, affected map[[2]int64]bool) error {

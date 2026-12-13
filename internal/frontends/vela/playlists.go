@@ -198,7 +198,7 @@ func (i *instance) listPlaylists(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, r)
 		return
 	}
-	page, err := vp.Playlists(r.Context(), v, frontend.PageQuery{Offset: c.Offset, Limit: pageLimit})
+	page, err := vp.Playlists(r.Context(), v, frontend.PageQuery{Offset: c.Offset, Limit: pageLimit, StoredPlaylistsOnly: true})
 	if err != nil {
 		fail(w, err, r)
 		return
@@ -295,9 +295,13 @@ func (i *instance) playlistDetail(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, r)
 		return
 	}
-	entryStamps := make([]string, len(contents.Entries))
+	type entryStamp struct {
+		ID  string
+		Key frontend.RatingKey
+	}
+	entryStamps := make([]entryStamp, len(contents.Entries))
 	for idx, entry := range contents.Entries {
-		entryStamps[idx] = entry.EntryID
+		entryStamps[idx] = entryStamp{ID: entry.EntryID, Key: entry.Title.Key}
 	}
 	snapshot := hashJSON([]any{
 		contents.Playlist.Key,

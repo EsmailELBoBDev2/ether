@@ -1036,11 +1036,12 @@ type CollectionPage struct {
 // PageQuery defaults nonpositive Limit to 50 and caps it at 500.
 type PageQuery struct {
 	// NamesOnly skips sample-title reads on catalogue facet pages.
-	NamesOnly     bool
-	Offset, Limit int
-	Query         string
-	Level         string
-	Sort          core.SortSpec // Used by playlist header listings.
+	NamesOnly           bool
+	Offset, Limit       int
+	Query               string
+	Level               string
+	Sort                core.SortSpec // Used by playlist header listings.
+	StoredPlaylistsOnly bool          // Excludes rule-based playlists before paging.
 }
 
 // PlaylistPage is one viewer's own playlists. Item keys are titles that
@@ -1077,10 +1078,9 @@ var (
 
 // PlaylistEntry pairs a stable entry identifier with a visible playlist title.
 type PlaylistEntry struct {
-	EntryID    string
-	StorageID  int64
-	Occurrence int // zero-based among visible entries with this title key
-	Title      core.Title
+	EntryID   string
+	StorageID int64
+	Title     core.Title
 	// AddedAt is when the entry was added; zero when unknown.
 	AddedAt time.Time
 }

@@ -361,7 +361,7 @@ func writePlaylistError(w http.ResponseWriter, err error) {
 		http.Error(w, "Not Found", http.StatusNotFound)
 	case errors.Is(err, frontend.ErrUnauthorized):
 		http.Error(w, "Forbidden", http.StatusForbidden)
-	case errors.Is(err, frontend.ErrBadPlaylist):
+	case errors.Is(err, frontend.ErrBadPlaylist), errors.Is(err, frontend.ErrPlaylistTooLarge):
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 	default:
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
@@ -427,7 +427,7 @@ func parseTitleIDs(values []string) ([]frontend.RatingKey, error) {
 	for _, value := range values {
 		for _, part := range strings.Split(value, ",") {
 			key, err := ids.ParseRatingKeyGUID(strings.TrimSpace(part))
-			if err != nil || key == 0 {
+			if err != nil || !key.Valid() {
 				return nil, frontend.ErrBadPlaylist
 			}
 			out = append(out, key)

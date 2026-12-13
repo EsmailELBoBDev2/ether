@@ -43,10 +43,8 @@ func (p *playlistExperience) MovePlaylistItem(_ context.Context, _ *frontend.Vie
 }
 func (p *playlistExperience) EditPlaylistEntries(_ context.Context, _ *frontend.Viewer, _ core.RatingKey, resolve func([]frontend.PlaylistEntry) (frontend.PlaylistMutation, error)) error {
 	entries := make([]frontend.PlaylistEntry, len(p.playlist.Items))
-	seen := make(map[core.RatingKey]int)
 	for i, key := range p.playlist.Items {
-		entries[i] = frontend.PlaylistEntry{StorageID: int64(i + 1), Title: core.Title{Key: key}, Occurrence: seen[key]}
-		seen[key]++
+		entries[i] = frontend.PlaylistEntry{StorageID: int64(i + 1), Title: core.Title{Key: key}}
 	}
 	edit, err := resolve(entries)
 	if err == nil {

@@ -229,7 +229,8 @@ func (c *Catalog) personPrefixSQL(terms namematch.Terms, limit int) (string, []a
 		return people + ` WHERE p.credits>0 AND ` + postgresPersonLexemes + ` @@ CAST(? AS tsquery) LIMIT ?`, []any{expr, limit}
 	}
 	expr := personPrefixExpression(terms, `"`, "*", " ", " OR ")
-	return people + ` JOIN catalog_person_names_fts f ON p.person_tmdb=f.rowid
+	return `SELECT p.person_tmdb,p.name,p.credits FROM catalog_person_names_fts f
+		CROSS JOIN catalog_person_names p ON p.person_tmdb=f.rowid
 		WHERE catalog_person_names_fts MATCH ? AND p.credits>0 LIMIT ?`, []any{expr, limit}
 }
 

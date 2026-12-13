@@ -145,7 +145,7 @@ func (s *Service) matchItem(ctx context.Context, v Server, access serverAccess, 
 	// and series only, and reuse those details on subsequent scans.
 	if needsDetail {
 		if old.Input == item && old.DetailVerified && old.DetailAt > now.Unix() {
-			m.Detail, m.DetailVerified = old.Detail, true
+			m.Detail, m.DetailAt, m.DetailVerified = old.Detail, old.DetailAt, true
 		} else {
 			var detail siloItem
 			err := s.read(ctx, v.Protocol, v.URL, access, "/api/v2/catalog/items/"+url.PathEscape(item.ID), nil, &detail)
@@ -196,7 +196,11 @@ func (s *Service) matchItem(ctx context.Context, v Server, access serverAccess, 
 	}
 	m.RetryAt = now.Add(retry).Unix()
 	if m.DetailVerified {
-		m.DetailAt = m.RetryAt
+		if m.DetailAt == 0 {
+			m.DetailAt = m.RetryAt
+		} else {
+			m.DetailAt = min(m.DetailAt, m.RetryAt)
+		}
 	}
 	return m, nil
 }

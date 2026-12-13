@@ -25,6 +25,18 @@ type revision struct {
 	Size          int64     `json:"byteLength"`
 }
 
+func newRevisionTag() string { return fmt.Sprintf(`"%x"`, randomBytes()) }
+
+func revisionMatch(condition, tag string, exists bool) bool {
+	return exists && (condition == "*" || condition == tag)
+}
+
+func revisionPreconditions(header http.Header, tag string, exists bool) bool {
+	match := header.Get("If-Match")
+	return (match == "" || revisionMatch(match, tag, exists)) &&
+		!revisionMatch(header.Get("If-None-Match"), tag, exists)
+}
+
 func readRevision(f *os.File) (revision, *bufio.Reader, error) {
 	var rev revision
 	reader := bufio.NewReader(f)
@@ -150,7 +162,7 @@ func (s *Service) mutate(w http.ResponseWriter, r *http.Request, dir, filename s
 		}
 		temp = f.Name()
 		defer os.Remove(temp)
-		rev = revision{slot, fmt.Sprintf("\"%x\"", randomBytes()), spec.Compatibility, s.now().UTC(), int64(len(body))}
+		rev = revision{slot, newRevisionTag(), spec.Compatibility, s.now().UTC(), int64(len(body))}
 		if err = json.NewEncoder(f).Encode(rev); err == nil {
 			_, err = f.Write(body)
 		}
@@ -166,23 +178,19 @@ func (s *Service) mutate(w http.ResponseWriter, r *http.Request, dir, filename s
 	defer s.writes.Unlock()
 	old, err := os.Open(filename)
 	exists := err == nil
+	var current revision
 	if exists {
-		var current revision
 		current, _, err = readRevision(old)
 		old.Close()
 		if err != nil {
 			w.WriteHeader(500)
 			return
 		}
-		if match := r.Header.Get("If-Match"); match != "" && match != "*" && match != current.ETag {
-			w.WriteHeader(http.StatusPreconditionFailed)
-			return
-		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		w.WriteHeader(500)
 		return
 	}
-	if !exists && r.Header.Get("If-Match") != "" || exists && r.Header.Get("If-None-Match") == "*" {
+	if !revisionPreconditions(r.Header, current.ETag, exists) {
 		w.WriteHeader(http.StatusPreconditionFailed)
 		return
 	}

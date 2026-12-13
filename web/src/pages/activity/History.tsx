@@ -134,7 +134,7 @@ export function PlayHistory({
         />
         <Kpi
           label={t("Viewers")}
-          value={summary ? formatNumber(summary.users.length, 0) : DASH}
+          value={summary ? formatNumber(summary.uniqueViewers ?? summary.users.length, 0) : DASH}
           icon={<Users size={18} />}
           tone="info"
         />

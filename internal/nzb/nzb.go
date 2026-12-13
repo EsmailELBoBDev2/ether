@@ -12,6 +12,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"math"
 	"slices"
@@ -328,7 +329,7 @@ func ParseReader(r io.Reader) (*NZB, error) {
 			}
 		}
 	}
-	mergeReposts(out.Files)
+	MergeReposts(out.Files, RepostRepresentatives(out.Files))
 	return out, nil
 }
 
@@ -565,32 +566,68 @@ func (s *Segment) addAlternate(id string) {
 	s.Alternates = append(s.Alternates, id)
 }
 
-// mergeReposts folds a reposted copy of a whole file into the first copy:
-// when two files carry the same (non-obfuscated) name and exactly the same
-// segment layout, every part of the later copy becomes an alternate of the
-// same part of the first. Both files stay listed (Sets reports the copy in
-// Duplicates). Layouts that differ in any part number or listed size are
-// left alone: their parts need not cover the same bytes. Obfuscated names
-// say nothing about identity, so those copies are not matched.
-func mergeReposts(files []*File) {
-	first := map[string]*File{}
-	for _, f := range files {
-		if f.Name == "" || f.Obfuscated {
+// RepostRepresentatives maps each file position to the first listing with
+// the same readable name and exact listed slot layout. These groups provide
+// playback fallbacks; the layout alone is not proof of content identity.
+func RepostRepresentatives(files []*File) []int {
+	type key struct {
+		name string
+		hash uint64
+	}
+	type partLayout struct {
+		number int
+		bytes  int64
+	}
+	seed := maphash.MakeSeed()
+	groups := make(map[key][]int)
+	reps := make([]int, len(files))
+	for i, f := range files {
+		reps[i] = i
+		if f.Name == "" || f.Obfuscated || len(f.Segments) == 0 ||
+			slices.ContainsFunc(f.Segments, func(s Segment) bool { return s.Bytes <= 0 }) {
 			continue
 		}
-		key := strings.ToLower(f.Name)
-		orig, ok := first[key]
-		if !ok {
-			first[key] = f
+		var hash maphash.Hash
+		hash.SetSeed(seed)
+		maphash.WriteComparable(&hash, f.SegmentCount())
+		for _, s := range f.Segments {
+			maphash.WriteComparable(&hash, partLayout{s.Number, s.Bytes})
+		}
+		k := key{strings.ToLower(f.Name), hash.Sum64()}
+		for _, rep := range groups[k] {
+			if sameLayout(files[rep], f) {
+				reps[i] = rep
+				break
+			}
+		}
+		if reps[i] == i {
+			groups[k] = append(groups[k], i)
+		}
+	}
+	return reps
+}
+
+// MergeReposts adds each later listing's IDs to the representative's slots.
+// All files stay listed at their original indexes. Copy slot data before
+// changing it because vault records can share the parsed segment slices.
+func MergeReposts(files []*File, reps []int) {
+	copied := make(map[int]bool)
+	for i, rep := range reps {
+		if i == rep {
 			continue
 		}
-		if !sameLayout(orig, f) {
-			continue
+		orig, f := files[rep], files[i]
+		if !copied[rep] {
+			orig.Segments = slices.Clone(orig.Segments)
+			for j := range orig.Segments {
+				orig.Segments[j].Alternates = slices.Clone(orig.Segments[j].Alternates)
+			}
+			copied[rep] = true
 		}
-		for i := range orig.Segments {
-			orig.Segments[i].addAlternate(f.Segments[i].MessageID)
-			for _, id := range f.Segments[i].Alternates {
-				orig.Segments[i].addAlternate(id)
+		for j := range orig.Segments {
+			orig.Segments[j].addAlternate(f.Segments[j].MessageID)
+			for _, id := range f.Segments[j].Alternates {
+				orig.Segments[j].addAlternate(id)
 			}
 		}
 	}

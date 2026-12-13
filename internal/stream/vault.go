@@ -64,6 +64,9 @@ func (e *Engine) openRecord(ctx context.Context, releaseID, feedbackID string, r
 		copyFile := *f
 		doc.Files[i] = &copyFile
 	}
+	// Older vault records may have been parsed before every layout had a
+	// representative. Rebuild their fallbacks while holding private File values.
+	nzb.MergeReposts(doc.Files, nzb.RepostRepresentatives(doc.Files))
 	rel := newRelease(e, id, &doc)
 	rel.saved = rec.Layout
 	rel.feedbackID = feedbackID

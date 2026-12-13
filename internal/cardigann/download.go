@@ -340,7 +340,7 @@ func (r *Runner) Test(ctx context.Context) (TestResult, error) {
 			return TestResult{Error: err.Error()}, err
 		}
 	}
-	rels, err := r.search(ctx, query{mode: "search", test: true}, noReserve)
+	rels, err := r.search(ctx, query{mode: "search", test: true}, noReserve).Finish(ctx)
 	if err != nil {
 		return TestResult{Error: err.Error()}, err
 	}

@@ -137,6 +137,7 @@ type Filter struct {
 	LocalOnly           bool         `json:"-"` // console filtering never hydrates remote credits on the request path
 	CatalogCandidates   bool         `json:"-"`
 	ManualLibraryID     LibraryID    `json:"-"`
+	LibraryScopeID      LibraryID    `json:"-"` // requested library for console continuations
 	EpisodeShowKey      RatingKey    `json:"-"` // Indexed episode listing scoped to a series
 	EpisodeSeasonKey    RatingKey    `json:"-"` // Canonical season within EpisodeShowKey
 	CatalogViewerID     int64        `json:"-"`

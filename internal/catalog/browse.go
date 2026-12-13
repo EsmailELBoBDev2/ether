@@ -590,69 +590,12 @@ func (c *Catalog) policyKeyFilter(f core.Filter) core.Filter {
 	return f
 }
 
-// browseFilterKey distinguishes a nil IncludeKeys (no restriction) from an
-// empty list (match nothing). fmt %+v prints both as [].
 func (c *Catalog) browseCountKey(f core.Filter) string {
-	return c.consoleAvailabilityCacheKey(f) + "|" + browseFilterKey(c.policyKeyFilter(f)) + fmt.Sprintf("|rules:%s:%v:%#v:%s|extra:%#v:%s|tab:%#v:%s", f.RuleVisibility, f.ApplyCanonicalInPreview, f.PreviewRules, f.PreviewFallback, f.ExtraRules, f.ExtraFallback, f.TabRules, f.TabFallback)
+	return c.consoleAvailabilityCacheKey(f) + "|" + browseFilterKey(c.policyKeyFilter(f))
 }
 
 func browseFilterKey(f core.Filter) string {
-	f.MovieFilter, f.EpisodeFilter = nil, nil
-	f = normalizeGateCacheFilter(f)
-	group := f.Group
-	f.Group = nil
-	childVisibility := f.ChildVisibility
-	f.ChildVisibility = nil
-	// A large exclusion set (step aside holds tens of thousands of titles)
-	// keys by digest: formatting every key on each request would cost more
-	// than the page it caches.
-	excluded := ""
-	if len(f.ExcludeKeys) > inlineKeyLimit {
-		excluded = "|excluded:" + keySetDigest(f.ExcludeKeys)
-		f.ExcludeKeys = nil
-	}
-	key := fmt.Sprintf("%+v", f) + excluded
-	if childVisibility != nil {
-		key += "|child:" + browseFilterKey(*childVisibility)
-	}
-	var groupKey func(*core.FilterGroup) string
-	groupKey = func(g *core.FilterGroup) (key string) {
-		if g == nil {
-			return ""
-		}
-		if g.MatchNone {
-			return "false"
-		}
-		if g.Scope != "" {
-			defer func() { key = string(g.Scope) + ":" + key }()
-		}
-		if groupHasOwnState(g) {
-			return fmt.Sprintf("state:%d:%v:%v:%v:%v:%v:%v:%d:%d:%v:%s:%s:%d", g.UserID, boolValue(g.Watched), boolValue(g.Unwatched), boolValue(g.InProgress), boolValue(g.History), boolValue(g.Favorite), boolValue(g.Watchlist), g.LastViewedAfter, g.LastViewedBefore, g.ParentOnly, g.StateField, g.StateOperator, g.StateValue) + fmt.Sprintf("|watchlist:%s", boolValue(g.OnWatchlist))
-		}
-		if g.Filter != nil {
-			return fmt.Sprintf("leaf:%v(", g.ParentOnly) + browseFilterKey(*g.Filter) + ")"
-		}
-		out := fmt.Sprintf("%s:%v(", g.Operator, g.ParentOnly)
-		for i := range g.Children {
-			out += groupKey(&g.Children[i]) + ";"
-		}
-		return out + ")"
-	}
-	key += "|group:" + groupKey(group)
-	if f.IncludeKeys != nil {
-		key += "|include"
-		for _, k := range f.IncludeKeys {
-			key += fmt.Sprintf(",%d", k)
-		}
-	}
-	return key
-}
-
-func boolValue(v *bool) string {
-	if v == nil {
-		return "nil"
-	}
-	return fmt.Sprint(*v)
+	return core.BrowseFilterKey(normalizeGateCacheFilter(f))
 }
 
 func groupHasOwnState(g *core.FilterGroup) bool {

@@ -114,6 +114,7 @@ func (h *Handler) handleCatalogBrowse(w http.ResponseWriter, r *http.Request) {
 			}
 			q.Filter = sf
 		}
+		q.Filter.LibraryScopeID = core.LibraryID(libID)
 	}
 
 	if p.Has("q") {

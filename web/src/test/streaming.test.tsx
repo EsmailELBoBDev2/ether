@@ -1088,6 +1088,14 @@ describe("Release traces", () => {
         "This release is packed in an archive Ether can't stream",
       ],
       ["version unavailable", "The picked version isn't available"],
+      [
+        "not cached, and the debrid account holds as many items as it may store: nothing was sent to download",
+        "Not cached, and the debrid account is full",
+      ],
+      [
+        "not cached, and the debrid account is at its active-download limit: nothing was sent to download",
+        "Not cached, and debrid is at its download limit",
+      ],
       ["blocked by content rating: not found", "Blocked by the viewer's rating limit"],
       ["blocked by content policy: not found", "Blocked by the viewer's content settings"],
       ["transcode capacity exhausted", "No transcoding capacity was free"],

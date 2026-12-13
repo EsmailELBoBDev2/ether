@@ -142,6 +142,10 @@ func adError(status int, code, msg string) error {
 	case code == "MAGNET_TOO_MANY_ACTIVE":
 		// The account's active-magnet slots are full: nothing new is added.
 		return fmt.Errorf("alldebrid: %s: %w", msg, ErrDownloadLimit)
+	case code == "MAGNET_TOO_MANY":
+		// AllDebrid's account-full error: the account holds as many magnets
+		// as it may. Nothing new is added, but the account still answers.
+		return fmt.Errorf("alldebrid: %s: %w", msg, ErrStoredLimit)
 	case strings.Contains(code, "TOO_MANY") || strings.Contains(code, "RATE") || code == "LINK_HOST_LIMIT_REACHED":
 		return fmt.Errorf("alldebrid: %s: %w", msg, ErrRateLimited)
 	case code == "MAGNET_TOO_LARGE" || code == "MAGNET_MAGNET_TOO_BIG":

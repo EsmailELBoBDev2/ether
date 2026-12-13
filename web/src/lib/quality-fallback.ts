@@ -114,6 +114,9 @@ function classifyDecisionClause(line: string): DecisionClause {
   ) {
     return { text: t("Not cached yet — queued to download on debrid") };
   }
+  if (/holds as many items as it may store/i.test(line)) {
+    return { text: t("Not cached, and the debrid account is full") };
+  }
   if (/active-download limit/i.test(line)) {
     return { text: t("Not cached, and debrid is at its download limit") };
   }

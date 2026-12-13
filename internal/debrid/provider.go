@@ -69,6 +69,9 @@ var (
 	// no new torrent for now, cached or not. The provider still answers and
 	// serves what it holds, so this is not an outage.
 	ErrDownloadLimit = fmt.Errorf("debrid: %w", core.ErrDownloadLimit)
+	// ErrStoredLimit is ErrDownloadLimit for an account that holds as many
+	// items as it may store (AllDebrid MAGNET_TOO_MANY).
+	ErrStoredLimit = fmt.Errorf("debrid: %w", core.ErrStoredLimit)
 	// ErrTooLarge is a torrent that exceeds the provider's or account plan's
 	// maximum torrent size (e.g. TorBox DOWNLOAD_TOO_LARGE, Real-Debrid 29,
 	// AllDebrid MAGNET_TOO_LARGE, Debrid-Link torrentTooBig). Another

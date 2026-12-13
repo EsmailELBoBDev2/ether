@@ -612,6 +612,11 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 	sources := make([]any, 0, len(d.Versions))
 	var defaultSource map[string]any
 	scope, scopeErr := i.versionScope(r, v)
+	if releaseID == "" && scopeErr == nil && i.host.Editions != nil &&
+		(key.Kind() == frontend.KindMovie || key.Kind() == frontend.KindEpisode) &&
+		(len(d.Versions) == 0 || strings.HasPrefix(d.Versions[0].ID, frontend.VersionSelectorPrefix)) {
+		noteChangingVersionMenu(r)
+	}
 	if releaseID == "" && len(d.Versions) == 0 && scopeErr == nil {
 		i.refillDetailSearch(r, d.Title)
 		defaultSource = i.defaultMediaSource(r, v, token, key)

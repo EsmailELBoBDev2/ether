@@ -84,9 +84,8 @@ describe("Metadata episode orders", () => {
 
     const drawer = await screen.findByRole("dialog", { name: "Fixture Show" });
     const defaults = within(drawer).getByRole("region", { name: "Default order" });
-    fireEvent.change(await within(defaults).findByLabelText("Episode order"), {
-      target: { value: "dvd" },
-    });
+    fireEvent.click(within(defaults).getByRole("button", { name: "Episode order", exact: true }));
+    fireEvent.click(await screen.findByRole("option", { name: "DVD order" }));
     fireEvent.click(within(defaults).getByRole("button", { name: "Save episode order" }));
     expect(await screen.findByText("Second canonical episode")).toBeInTheDocument();
     await waitFor(() =>
@@ -106,7 +105,8 @@ describe("Metadata episode orders", () => {
     expect(await within(viewer).findByText(/uses the default order/)).toBeInTheDocument();
     expect(within(viewer).queryByRole("button", { name: "Use default" })).toBeNull();
 
-    fireEvent.change(within(viewer).getByLabelText("Episode order"), { target: { value: "dvd" } });
+    fireEvent.click(within(viewer).getByRole("button", { name: "Episode order", exact: true }));
+    fireEvent.click(await screen.findByRole("option", { name: "DVD order" }));
     fireEvent.click(within(viewer).getByRole("button", { name: "Save episode order" }));
     await waitFor(() =>
       expect(calls(fake, "PUT", `/metadata/shows/${SHOW}/users/2`)).toHaveLength(1),

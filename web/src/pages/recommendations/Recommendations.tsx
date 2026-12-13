@@ -5,7 +5,6 @@
 // One drawer adds and edits rows. Every edit goes into one page draft, kept
 // in local storage until Save or Discard.
 import {
-  Select,
   Badge,
   Button,
   Checkbox,
@@ -325,6 +324,9 @@ function PageRowView({
   const { row } = item;
   const [target, setTarget] = useState<number | null>(null);
   const actions = useRef<HTMLDivElement>(null);
+  const focusPositionPicker = useCallback((form: HTMLFormElement | null) => {
+    form?.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')?.focus();
+  }, []);
   const slot = pageRow?.source.kind === "picked-by-ether";
   const emptySlot = slot && !row.items?.length && !row.present.surface;
   const personal = row.personal || row.kind === "continue" || row.kind === "up-next";
@@ -486,9 +488,7 @@ function PageRowView({
       {showPositionPicker ? (
         <form
           data-ui-overlay
-          ref={(form) => {
-            form?.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')?.focus();
-          }}
+          ref={focusPositionPicker}
           className="mt-2 flex flex-wrap items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault();
@@ -498,6 +498,7 @@ function PageRowView({
           }}
           onKeyDown={(event) => {
             if (event.key !== "Escape") return;
+            if (event.currentTarget.querySelector('button[aria-expanded="true"]')) return;
             event.stopPropagation();
             closePositionPicker();
           }}

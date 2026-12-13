@@ -83,7 +83,8 @@ describe("Catalog workspace", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     fireEvent.click(screen.getByRole("button", { name: "Genre" }));
-    fireEvent.change(screen.getByLabelText("Value"), { target: { value: "Drama" } });
+    fireEvent.click(screen.getByRole("button", { name: "Value", exact: true }));
+    fireEvent.click(await screen.findByRole("option", { name: "Drama" }));
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() => {
       const url = new URL(

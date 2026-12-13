@@ -32,10 +32,13 @@ describe("catalogue filter URL transactions", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     fireEvent.click(screen.getByRole("button", { name: "Genre" }));
-    fireEvent.change(screen.getByLabelText("Value"), { target: { value: "Comedy" } });
-    fireEvent.change(screen.getByLabelText("Group"), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Value", exact: true }));
+    fireEvent.click(await screen.findByRole("option", { name: "Comedy" }));
+    fireEvent.click(screen.getByRole("button", { name: "Group", exact: true }));
+    fireEvent.click(await screen.findByRole("option", { name: "1" }));
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-    fireEvent.change(screen.getByLabelText("Match within groups"), { target: { value: "or" } });
+    fireEvent.click(screen.getByRole("button", { name: "Match within groups", exact: true }));
+    fireEvent.click(await screen.findByRole("option", { name: "Any in each group" }));
     const final = changes.at(-1)!;
     expect(readQuery(final.get("filters"))).toMatchObject({
       groupMode: "or",

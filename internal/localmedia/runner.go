@@ -561,9 +561,14 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		}
 	}
 
+	// A returning file cannot clear its strike before it has settled.
+	pending := make(map[string]bool, len(sum.Pending))
+	for _, entry := range sum.Pending {
+		pending[entry.RelPath] = true
+	}
 	switch mode {
 	case modeTargeted:
-		removed, err := r.svc.ConfirmMissing(ctx, root.ID, dirRel)
+		removed, err := r.svc.confirmMissing(ctx, root.ID, dirRel, pending)
 		if err != nil {
 			return out, err
 		}
@@ -573,7 +578,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 			}
 		}
 	default:
-		if err := r.svc.MarkScanFinished(ctx, root.ID); err != nil {
+		if err := r.svc.markScanFinished(ctx, root.ID, pending); err != nil {
 			return out, err
 		}
 	}

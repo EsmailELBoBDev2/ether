@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
+	"github.com/braedonsaunders/ether/internal/localmedia/scan"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -539,10 +540,8 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 			// falling back to struck-key matching.
 			if already, aok, err := s.getFileByPathTx(ctx, tx, root.ID, rel); err != nil {
 				return err
-			} else if aok && (e.Key.IsZero() || already.Key.IsZero() || already.Key == e.Key) {
-				_, err := tx.ExecContext(ctx, `UPDATE local_files SET disk_relpath=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
-					diskRel, now, already.ID)
-				return err
+			} else if aok && !scan.FileKey(already.Key).ReplacedBy(scan.FileKey(e.Key)) {
+				return s.updateScannedFileTx(ctx, tx, already, rel, diskRel, e, true)
 			}
 			f, ok, err = s.getStruckFileByKeyTx(ctx, tx, root.ID, e.Key)
 			if err != nil {
@@ -551,11 +550,6 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 			if !ok {
 				return s.insertFileTx(ctx, tx, root.ID, rel, diskRel, e) // move from unknown = add
 			}
-		}
-		if f.RelPath == rel {
-			_, err := tx.ExecContext(ctx, `UPDATE local_files SET disk_relpath=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
-				diskRel, now, f.ID)
-			return err
 		}
 		// If something else sits at the destination, park it if a later OpMoved
 		// in this batch moves it out; otherwise it is gone now.
@@ -577,17 +571,7 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 				}
 			}
 		}
-		clearProbe := e.Size != f.Size || timeNano(e.ModTime) != timeNano(f.ModTime)
-		if clearProbe {
-			_, err = tx.ExecContext(ctx, `UPDATE local_files SET relpath=?, disk_relpath=?, dir=?, size=?, mtime=?,
-				key_volume=?, key_index=?, kind=?, unreadable=?, probe=NULL, probe_failed=0, personal_runtime=0, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
-				rel, diskRel, dirOf(rel), e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID) //nolint:gosec
-		} else {
-			_, err = tx.ExecContext(ctx, `UPDATE local_files SET relpath=?, disk_relpath=?, dir=?, size=?, mtime=?,
-				key_volume=?, key_index=?, kind=?, unreadable=?, probe_failed=0, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
-				rel, diskRel, dirOf(rel), e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID) //nolint:gosec
-		}
-		if err != nil {
+		if err := s.updateScannedFileTx(ctx, tx, f, rel, diskRel, e, true); err != nil {
 			return err
 		}
 		if f.MatchState == StatePersonal {
@@ -613,28 +597,10 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 			}
 			return s.insertFileTx(ctx, tx, root.ID, rel, diskRel, e)
 		}
-		replaced := !e.Key.IsZero() && !f.Key.IsZero() && e.Key != f.Key
-		bytesChanged := replaced || e.Size != f.Size || timeNano(e.ModTime) != timeNano(f.ModTime)
-		if bytesChanged {
-			_, err = tx.ExecContext(ctx, `UPDATE local_files SET disk_relpath=?, size=?, mtime=?, key_volume=?, key_index=?,
-				kind=?, unreadable=?, probe=NULL, probe_failed=0, personal_runtime=0, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
-				diskRel, e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID) //nolint:gosec
-		} else {
-			_, err = tx.ExecContext(ctx, `UPDATE local_files SET disk_relpath=?, size=?, mtime=?, key_volume=?, key_index=?,
-				kind=?, unreadable=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
-				diskRel, e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID) //nolint:gosec
-		}
-		if err != nil {
+		if err := s.updateScannedFileTx(ctx, tx, f, rel, diskRel, e, false); err != nil {
 			return err
 		}
-		if e.Size != f.Size || !e.ModTime.Equal(f.ModTime) {
-			// The bytes changed: the stored probe describes other
-			// bytes. The scan job re-probes; an unchanged file
-			// keeps its probe and is never re-probed.
-			if _, err := tx.ExecContext(ctx, `UPDATE local_files SET probe=NULL, personal_runtime=0 WHERE id=? AND probe IS NOT NULL`, f.ID); err != nil {
-				return err
-			}
-		}
+		replaced := scan.FileKey(f.Key).ReplacedBy(scan.FileKey(e.Key))
 		if replaced {
 			keepManual := f.Manual && !f.MissingSince.IsZero()
 			if !keepManual && f.MatchState != StateUnmatched {
@@ -652,6 +618,25 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 		}
 		return nil
 	}
+}
+
+// Reset the derived facts that describe a specific version of a file together.
+const resetFileVersion = `probe=NULL, probe_failed=0, personal_runtime=0, runtime_reviewed=0, `
+
+func (s *Service) updateScannedFileTx(ctx context.Context, tx *sql.Tx, f File, rel, diskRel string, e Entry, moved bool) error {
+	before := scan.FileVersion{Size: f.Size, ModTime: f.ModTime, Key: scan.FileKey(f.Key)}
+	after := scan.FileVersion{Size: e.Size, ModTime: e.ModTime, Key: scan.FileKey(e.Key)}
+	q := `UPDATE local_files SET `
+	if before.Changed(after) {
+		q += resetFileVersion
+	} else if moved {
+		// A move can make a formerly inaccessible file readable again.
+		q += `probe_failed=0, `
+	}
+	_, err := tx.ExecContext(ctx, q+`relpath=?, disk_relpath=?, dir=?, size=?, mtime=?,
+		key_volume=?, key_index=?, kind=?, unreadable=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
+		rel, diskRel, dirOf(rel), e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), s.now().Unix(), f.ID) //nolint:gosec
+	return err
 }
 
 func (s *Service) insertFileTx(ctx context.Context, tx *sql.Tx, rootID int64, rel, diskRel string, e Entry) error {

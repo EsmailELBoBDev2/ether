@@ -485,7 +485,7 @@ func (m *Manager) step(ctx context.Context) {
 		return
 	}
 	if due {
-		m.check(ctx, now)
+		m.check(ctx)
 	}
 	m.advance(ctx)
 }
@@ -631,7 +631,7 @@ func (m *Manager) reconcileSourceLocked(cfg config.Updates) bool {
 	return false
 }
 
-func (m *Manager) check(ctx context.Context, now time.Time) {
+func (m *Manager) check(ctx context.Context) {
 	cfg := m.opts.Config()
 	key := clientKey(cfg)
 	m.mu.Lock()
@@ -652,7 +652,10 @@ func (m *Manager) check(ctx context.Context, now time.Time) {
 	defer func() { m.mu.Lock(); m.checking = false; m.mu.Unlock() }()
 	if client == nil {
 		c, err := m.opts.NewClient(cfg)
-		now = m.opts.Now().Round(0)
+		now := m.opts.Now().Round(0)
+		if err == nil && c == nil {
+			err = errors.New("update feed is unavailable")
+		}
 		m.mu.Lock()
 		if err != nil {
 			m.noKey = errors.Is(err, ErrNoPublicKey)
@@ -671,7 +674,7 @@ func (m *Manager) check(ctx context.Context, now time.Time) {
 	}
 
 	upd, err := client.Check(ctx)
-	now = m.opts.Now().Round(0)
+	now := m.opts.Now().Round(0)
 	cfg = m.opts.Config()
 
 	var announce string
@@ -720,6 +723,7 @@ func (m *Manager) check(ctx context.Context, now time.Time) {
 	}
 	if upd == nil {
 		release = true
+		m.state = StateIdle
 		m.resetAvailableLocked()
 		m.requested, m.force = false, false
 		return
@@ -727,6 +731,7 @@ func (m *Manager) check(ctx context.Context, now time.Time) {
 	if !sameOffer(m.available, upd) {
 		if m.available != nil {
 			m.requested, m.force = false, false
+			m.state = StateIdle
 			release = true
 		}
 		m.resetAvailableLocked()

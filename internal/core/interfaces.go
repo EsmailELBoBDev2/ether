@@ -23,6 +23,7 @@ const (
 	SortYear            SortOrder = "year"
 	SortRating          SortOrder = "rating"
 	SortDuration        SortOrder = "duration"
+	SortRandom          SortOrder = "random"
 	SortIndex           SortOrder = "index"            // plugin item ordinal index
 	SortEpisodeSequence SortOrder = "episode_sequence" // presented season, episode and key
 	SortAdded           SortOrder = "added"            // movie/episode release or air date; series and seasons use the latest aired episode, then the premiere
@@ -56,6 +57,16 @@ func IsLastViewedSort(raw string) bool {
 type SortSpec struct {
 	Sort SortOrder `json:"sort,omitempty"`
 	Desc bool      `json:"desc,omitempty"`
+}
+
+// BrowseSortTerm describes an ordering within the result or one of its parents.
+type BrowseSortTerm struct {
+	Sort        SortOrder
+	Scope       MediaType
+	Desc        bool
+	MissingLast bool // zero timestamps and missing parents follow dated rows
+	Seed        int64
+	Seeded      bool
 }
 
 // StringFilter narrows a string column with a Plex string operator
@@ -299,8 +310,10 @@ type BrowseQuery struct {
 	Sort           SortOrder
 	Desc           bool
 	SecondarySorts []SortSpec
-	Offset         int
-	Limit          int
+	// SortTerms orders Plex browse results, with the rating key as the final tie.
+	SortTerms []BrowseSortTerm
+	Offset    int
+	Limit     int
 	// NoTotal skips counting the filter's matches, which reads every title
 	// the filter admits. Page.Total is then offset plus the items returned.
 	NoTotal bool

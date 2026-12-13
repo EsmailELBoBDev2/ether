@@ -328,5 +328,9 @@ func browseScope(r *http.Request, pr *Request) string {
 			}
 		}
 	}
-	return pr.ClientID + "|" + r.URL.Path + "|" + q.Encode()
+	client := pr.ClientID
+	if client == "" {
+		client = pr.RemoteIP.String()
+	}
+	return client + "|" + r.URL.Path + "|" + q.Encode()
 }

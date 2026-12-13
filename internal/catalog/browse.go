@@ -47,6 +47,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		q.Filter = normalizeConsoleFilter(q.Filter)
 	}
 	q.Filter = c.viewerPaging(ctx, q.Filter)
+	q = useIndexedSort(q)
 	switch q.Filter.Type {
 	case core.TypeEpisode:
 		return c.BrowseStoredEpisodes(ctx, q)
@@ -89,7 +90,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	// An export page holds partial titles (ListRows) and is read once per
 	// export: it neither serves from nor fills the page cache.
 	listRows := q.ListRows != nil && q.Sort == core.SortKey
-	pageCacheable := cacheable && !listRows
+	pageCacheable := cacheable && !listRows && len(q.SortTerms) == 0
 	// A ranking window (core.WithRankingCandidates) reads its titles
 	// partial and caches that page apart, under rkey; a full page serves it.
 	var rank *rankProjection
@@ -188,6 +189,13 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 			c.cacheMu.Unlock()
 		}
 		return page, nil
+	}
+	if len(q.SortTerms) != 0 {
+		items, err := c.browseSortTermPage(ctx, q, "t", "catalog_titles t"+c.browseIndexHint(q.Filter), where, args, offset, limit)
+		if q.NoTotal && !totalExact {
+			total = offset + len(items)
+		}
+		return core.Page{Items: items, Total: total, TotalExact: totalExact}, err
 	}
 	if q.SortLastViewed {
 		items, err := c.browseHistoryPage(ctx, q, where, args, "t", offset, limit)

@@ -189,6 +189,9 @@ type Options struct {
 	// RefreshMatch decides whether to resolve title evidence after collecting
 	// companions. Nil resolves every item, as in a folder preview.
 	RefreshMatch func(rel, evidence, arrEvidence string) bool
+	// OnMatchError allows scans to store companions and retry title resolution.
+	// A nil callback preserves Identify's usual error behavior.
+	OnMatchError func(rel string, err error)
 	// Arr maps a normalised relpath to its Arr-asserted identity.
 	Arr map[string]ArrInfo
 	// ReadNFO returns the text of an .nfo entry by relpath.
@@ -237,6 +240,7 @@ type Proposal struct {
 	ArrEvidence    string
 	MatchEvidence  string
 	CompanionsOnly bool
+	RetryMatch     bool
 
 	Season   int // -1 when not an episode or unknown
 	Episodes []int

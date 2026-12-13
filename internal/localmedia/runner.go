@@ -182,7 +182,7 @@ func identifyProposalToLocal(p identify.Proposal) Proposal {
 		Edition: p.Edition, VersionGroup: p.VersionGroup,
 		ExtraType: p.ExtraType, ExtraOf: p.ExtraOf, Parts: p.Parts, PersonalPath: p.PersonalPath,
 		NeedsLook: p.NeedsLook, arrEvidence: p.ArrEvidence,
-		matchEvidence: p.MatchEvidence, companionsOnly: p.CompanionsOnly,
+		matchEvidence: p.MatchEvidence, companionsOnly: p.CompanionsOnly, retryMatch: p.RetryMatch,
 	}
 	for _, c := range p.Candidates {
 		kind := c.Kind
@@ -544,7 +544,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	changedDirs := rs.changedDirs
 	rs.changedDirs = nil
 	r.mu.Unlock()
-	if ierr := r.identifyChanged(ctx, root, changedDirs, rs.nfoDirs, mode, retryDir); ierr != nil && ctx.Err() == nil {
+	if ierr := r.identifyChanged(ctx, root, changedDirs, rs.nfoDirs, mode, retryFailed && mode == modeFull, retryDir); ierr != nil && ctx.Err() == nil {
 		// Matching failing (TMDB down, say) must not strand the
 		// scan lifecycle: files stay unmatched for the next scan.
 		r.log.Warn("local folders matching failed", "root", rootID, "err", ierr)
@@ -641,7 +641,7 @@ const identifyWindow = 2000
 // stays with its videos), and NFO entries from an ancestor directory
 // are carried into the next window as context, so results match one
 // whole-tree call without holding the whole tree in memory.
-func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs, nfoDirs map[string]bool, mode scanMode, subtree string) error {
+func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs, nfoDirs map[string]bool, mode scanMode, refreshLegacy bool, subtree string) error {
 	if len(changedDirs) == 0 && mode == modePoll {
 		return nil
 	}
@@ -661,7 +661,7 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs, nf
 	}
 	base := r.identifyOptions(ctx, root)
 	if mode != modePoll {
-		if err := r.svc.dirsNeedingIdentify(ctx, root.ID, base.Arr, changedDirs, mode == modeFull, subtree); err != nil {
+		if err := r.svc.dirsNeedingIdentify(ctx, root.ID, base.Arr, changedDirs, mode == modeFull, refreshLegacy, subtree); err != nil {
 			return err
 		}
 	}
@@ -784,12 +784,21 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 			}
 		}
 	}
+	var matchError error
+	opts.OnMatchError = func(_ string, err error) {
+		if matchError == nil {
+			matchError = err
+		}
+	}
 	opts.RefreshMatch = func(rel, evidence, arrEvidence string) bool {
 		f := files[rel]
 		if f.manual || f.partContext {
 			return false
 		}
-		previous := strings.TrimPrefix(f.matchEvidence, "moved:")
+		previous := strings.TrimPrefix(strings.TrimPrefix(f.matchEvidence, "retry:"), "moved:")
+		if strings.HasPrefix(f.matchEvidence, "retry:") {
+			return true
+		}
 		if f.source == "arr" && (f.state == StateMatched || f.state == StateNeedsLook) {
 			return arrEvidence != "" && (arrEvidence != f.arrEvidence || evidence != previous)
 		}
@@ -803,6 +812,9 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 	props, err := identify.Identify(ctx, entries, opts)
 	if err != nil {
 		return err
+	}
+	if matchError != nil {
+		r.log.WarnContext(ctx, "local folders title lookup will retry", "root", root.ID, "err", matchError)
 	}
 	local := make([]Proposal, 0, len(props))
 	for _, p := range props {

@@ -162,6 +162,7 @@ type Proposal struct {
 	runtimeReviewed                      bool
 	arrEvidence                          string
 	matchEvidence                        string
+	retryMatch                           bool
 	companionsOnly                       bool
 	scannedID, scannedMtime, scannedSize int64
 }

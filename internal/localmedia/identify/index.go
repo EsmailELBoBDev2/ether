@@ -510,7 +510,12 @@ func (ix *index) identifyItem(ctx context.Context, it item) (Proposal, error) {
 	// 4. Parse + scored search.
 	cands, err := ix.search(ctx, parsed)
 	if err != nil {
-		return Proposal{}, err
+		if ix.opts.OnMatchError == nil || ctx.Err() != nil {
+			return Proposal{}, err
+		}
+		ix.opts.OnMatchError(rel, err)
+		p.CompanionsOnly, p.RetryMatch = true, true
+		return p, nil
 	}
 	p.Candidates = cands
 	p.Source = "parse+search"

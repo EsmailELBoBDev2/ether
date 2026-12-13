@@ -141,11 +141,12 @@ CREATE INDEX local_files_probe_failed_recent ON local_files(updated_at DESC, id)
 			return nil
 		}, nil
 	})
-	const v17 = `ALTER TABLE local_files ADD COLUMN match_evidence TEXT NOT NULL DEFAULT '';`
-	store.Register("localmedia", 17, v17)
-	store.RegisterDialect("localmedia", 17, store.Postgres, v17)
-	store.Register("localmedia", 18, catalogueWorkSchema)
-	store.RegisterDialect("localmedia", 18, store.Postgres, catalogueWorkSchema)
+	const matchEvidenceSchema = `ALTER TABLE local_files ADD COLUMN match_evidence TEXT NOT NULL DEFAULT '';`
+	store.RegisterAfter("localmedia_rematch", "localmedia")
+	store.Register("localmedia_rematch", 1, matchEvidenceSchema)
+	store.RegisterDialect("localmedia_rematch", 1, store.Postgres, matchEvidenceSchema)
+	store.Register("localmedia_rematch", 2, catalogueWorkSchema)
+	store.RegisterDialect("localmedia_rematch", 2, store.Postgres, catalogueWorkSchema)
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

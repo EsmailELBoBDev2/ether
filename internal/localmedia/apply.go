@@ -148,15 +148,16 @@ func (s *Service) ListFilesInDir(ctx context.Context, rootID int64, dir string) 
 
 // dirsNeedingIdentify finds files that need another pass even if the scanner
 // skipped their directory because its contents have not changed.
-func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, arr map[string]identify.ArrInfo, selected map[string]bool, full bool, subtree string) error {
+func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, arr map[string]identify.ArrInfo, selected map[string]bool, full, refreshLegacy bool, subtree string) error {
 	const eligible = ` FROM local_files
-		WHERE root_id=? AND missing_since=0 AND manual=0 AND unreadable=0 AND kind IN (?,?,?)`
+		WHERE root_id=? AND missing_since=0 AND unreadable=0 AND kind IN (?,?,?)`
 	args := []any{rootID, int(KindVideo), int(KindDisc), int(KindStrm)}
 	if full {
-		rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT dir"+eligible+` AND match_source<>'arr'
-			AND (match_state IN ('unmatched','needs_look')
+		rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT dir"+eligible+` AND match_state<>'ignored'
+			AND ((?=1 AND match_evidence='') OR (manual=0 AND match_source<>'arr'
+			AND (match_state='unmatched' OR (match_state='needs_look' AND match_evidence NOT LIKE 'review:%')
 			OR (match_state='matched' AND match_source='nfo' AND title_key=0)
-			OR match_evidence='' OR match_evidence LIKE 'moved:%')`, args...)
+			OR match_evidence LIKE 'moved:%' OR match_evidence LIKE 'retry:%')))`, append(args, b2i(refreshLegacy))...)
 		if err != nil {
 			return err
 		}
@@ -183,7 +184,7 @@ func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, arr map
 			return nil
 		}
 		query := "SELECT relpath,dir,match_state,match_source,title_key,arr_evidence" + eligible +
-			` AND relpath IN (` + strings.TrimSuffix(strings.Repeat("?,", len(values)), ",") + ")"
+			` AND manual=0 AND relpath IN (` + strings.TrimSuffix(strings.Repeat("?,", len(values)), ",") + ")"
 		rows, err := s.db.QueryContext(ctx, query, append(args, values...)...)
 		if err != nil {
 			return err
@@ -655,7 +656,8 @@ func (s *Service) updateScannedFileTx(ctx context.Context, tx *sql.Tx, f File, r
 		q += `probe_failed=0, `
 	}
 	if f.RelPath != rel {
-		q += `match_evidence=CASE WHEN match_evidence LIKE 'moved:%' THEN match_evidence ELSE 'moved:' || match_evidence END, `
+		q += `match_evidence=CASE WHEN match_evidence LIKE 'moved:%' OR match_evidence LIKE 'retry:moved:%' THEN match_evidence
+			WHEN match_evidence LIKE 'retry:%' THEN 'retry:moved:' || substr(match_evidence,7) ELSE 'moved:' || match_evidence END, `
 	}
 	_, err := tx.ExecContext(ctx, q+`relpath=?, disk_relpath=?, dir=?, size=?, mtime=?,
 		key_volume=?, key_index=?, kind=?, unreadable=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
@@ -781,11 +783,20 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 	if err := s.replacePartsTx(ctx, tx, root, f, p.Parts); err != nil {
 		return err
 	}
+	previous := strings.TrimPrefix(matchEvidence, "retry:")
 	if f.Manual {
-		return nil // a manual match sticks to the file; proposals never move it
+		if p.matchEvidence != "" && previous != p.matchEvidence {
+			_, err := tx.ExecContext(ctx, `UPDATE local_files SET match_evidence=? WHERE id=?`, p.matchEvidence, f.ID)
+			return err
+		}
+		return nil
 	}
 	if p.companionsOnly {
-		if previous, moved := strings.CutPrefix(matchEvidence, "moved:"); moved {
+		if p.retryMatch && previous == matchEvidence {
+			_, err := tx.ExecContext(ctx, `UPDATE local_files SET match_evidence=? WHERE id=?`, "retry:"+previous, f.ID)
+			return err
+		}
+		if previous, moved := strings.CutPrefix(previous, "moved:"); moved && !p.retryMatch {
 			_, err := tx.ExecContext(ctx, `UPDATE local_files SET match_evidence=? WHERE id=?`, previous, f.ID)
 			return err
 		}
@@ -802,7 +813,7 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 	}
 
 	evidence := p.matchEvidence
-	if strings.HasPrefix(matchEvidence, "moved:") && f.MatchState == StateMatched &&
+	if strings.HasPrefix(previous, "moved:") && f.MatchState == StateMatched &&
 		(f.MatchSource == "tag" || f.MatchSource == "nfo") && !arr && p.Kind != "extra" &&
 		len(p.Candidates) > 0 && conflictsWithMatch(f, p.Candidates[0]) {
 		p.NeedsLook = true

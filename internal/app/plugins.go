@@ -504,15 +504,8 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		Health:            mgr,
 		Jobs:              pluginSyncJobTracker{mgr: mgr},
 		MaxPluginItemsFor: mgr.MaxPluginItems,
-		OnMetadataStored: func(ctx context.Context, keys []core.RatingKey) {
-			if a.favorites != nil {
-				if err := a.favorites.RepairTitleRoles(ctx, keys); err != nil {
-					a.log.Warn("Could not fill favorite roles", "error", err)
-				}
-			}
-		},
-		Logger:   a.log.With("component", "pluginitems"),
-		IsLeader: func() bool { return a.cluster == nil || a.cluster.IsLeader() },
+		Logger:            a.log.With("component", "pluginitems"),
+		IsLeader:          func() bool { return a.cluster == nil || a.cluster.IsLeader() },
 	})
 	if err != nil {
 		cancelRun()

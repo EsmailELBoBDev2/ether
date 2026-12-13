@@ -516,8 +516,6 @@ type Options struct {
 	OnAttention func(ctx context.Context, pluginID, reason string)
 	// OnSyncEvent is an optional non-blocking observer for plugin library sync lifecycle.
 	OnSyncEvent func(SyncEvent)
-	// OnMetadataStored observes keys published by a committed write.
-	OnMetadataStored func(context.Context, []core.RatingKey)
 	// DisableWriteChunkBudget lets fixtures use the caller's context for
 	// SQLite writes when they are exercising behavior outside the write budget.
 	DisableWriteChunkBudget bool
@@ -552,7 +550,7 @@ type Service struct {
 	isLeader          func() bool
 	onAttention       func(ctx context.Context, pluginID, reason string)
 	onSyncEvent       func(SyncEvent)
-	onMetadataStored  func(context.Context, []core.RatingKey)
+	metadataObserver  atomic.Pointer[func(context.Context, []core.RatingKey)]
 	maxPluginItems    int
 	maxPluginItemsFor func(pluginID string) int
 
@@ -629,7 +627,6 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 		isLeader:          o.IsLeader,
 		onAttention:       o.OnAttention,
 		onSyncEvent:       o.OnSyncEvent,
-		onMetadataStored:  o.OnMetadataStored,
 		maxPluginItems:    o.MaxPluginItems,
 		maxPluginItemsFor: o.MaxPluginItemsFor,
 		kindCacheGen:      pluginItemsRestoreGen.Load(),
@@ -683,6 +680,11 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 	s.playlistOrderDone = make(chan struct{})
 	go s.backfillPlaylistOrder()
 	return s, nil
+}
+
+// SetMetadataObserver observes keys published by a committed metadata write.
+func (s *Service) SetMetadataObserver(fn func(context.Context, []core.RatingKey)) {
+	s.metadataObserver.Store(&fn)
 }
 
 // Now returns the service clock's current UTC time.

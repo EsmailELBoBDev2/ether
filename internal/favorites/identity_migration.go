@@ -32,8 +32,7 @@ ON CONFLICT(viewer_id,kind,subject_id) DO UPDATE SET
 INSERT INTO favorites_mirror(viewer_id,disabled,updated_at)
 SELECT viewer_id,0,MAX(added_at)+1 FROM favorites_items
 WHERE kind='title' AND ltrim(subject_id,'+0')<>subject_id GROUP BY viewer_id
-ON CONFLICT(viewer_id) DO UPDATE SET updated_at=CASE WHEN excluded.updated_at>favorites_mirror.updated_at
-	THEN excluded.updated_at ELSE favorites_mirror.updated_at+1 END;
+` + advanceTitleRevision + `;
 
 DELETE FROM favorites_items WHERE kind='title' AND ltrim(subject_id,'+0')<>subject_id;
 `

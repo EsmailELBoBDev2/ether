@@ -21,11 +21,14 @@ CREATE TABLE favorites_kind_revisions (
 	store.RegisterViewerTable("favorites", "favorites_kind_revisions", "viewer_id", store.ViewerMergeDrop)
 }
 
+const advanceTitleRevision = `ON CONFLICT(viewer_id) DO UPDATE SET
+	updated_at=CASE WHEN excluded.updated_at>favorites_mirror.updated_at
+	THEN excluded.updated_at ELSE favorites_mirror.updated_at+1 END`
+
 func advanceRevision(ctx context.Context, tx *sql.Tx, viewerID int64, kind Kind, now time.Time) error {
 	if kind == KindTitle {
 		_, err := tx.ExecContext(ctx, `INSERT INTO favorites_mirror(viewer_id,disabled,updated_at) VALUES(?,0,?)
-			ON CONFLICT(viewer_id) DO UPDATE SET updated_at=CASE WHEN excluded.updated_at>favorites_mirror.updated_at
-			THEN excluded.updated_at ELSE favorites_mirror.updated_at+1 END`, viewerID, now.UnixNano())
+			`+advanceTitleRevision, viewerID, now.UnixNano())
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO favorites_kind_revisions(viewer_id,kind,updated_at) VALUES(?,?,?)

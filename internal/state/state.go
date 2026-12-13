@@ -1184,8 +1184,15 @@ func (s *State) progressAt(ctx context.Context, userID int64, key core.RatingKey
 		offset, frac := effect.offset, effect.fraction
 		completed, started := effect.completed, effect.started
 		if w.state == "progress" {
+			duration := cur.ws.Duration
+			if w.duration > 0 {
+				duration = w.duration
+			}
+			if duration > 0 {
+				frac = min(max(float64(offset)/float64(duration), 0), 1)
+			}
 			return false, false, []Event{{Kind: EventProgress, UserID: userID, Key: cur.ws.Key,
-				Offset: offset, HasOffset: !w.origin.TimelinePositionOmitted, Duration: cur.ws.Duration, State: w.state, At: now,
+				Offset: offset, HasOffset: !w.origin.TimelinePositionOmitted, Duration: duration, Fraction: frac, State: w.state, At: now,
 				ResumeSet: !w.skipResume && cur.ws.ViewOffset != before, Resume: cur.ws.ViewOffset}}
 		}
 

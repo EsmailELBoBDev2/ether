@@ -106,6 +106,29 @@ func sameViewing(a, b Origin) bool {
 		a.DeviceID != 0 && a.DeviceID == b.DeviceID)
 }
 
+// SameViewing identifies reports that share a known playback identity
+// without conflicting on any other known identifier.
+func SameViewing(a, b Origin) bool {
+	return sameViewing(a, b)
+}
+
+// PlaybackOutcome classifies live reports and offline playback observations
+// independently of whether they changed the stored watch state.
+func (ev Event) PlaybackOutcome() (completed, stopped, observed bool) {
+	if ev.Imported || ev.Account || (ev.Key.Kind() != core.KindMovie && ev.Key.Kind() != core.KindEpisode) {
+		return false, false, false
+	}
+	switch ev.Kind {
+	case EventProgress, EventPlayback, EventCompleted:
+	default:
+		return false, false, false
+	}
+	completed = ev.Completed || ev.Kind == EventCompleted
+	stopped = ev.State == "stopped"
+	observed = completed || stopped || ev.State == "playing" || ev.State == "paused" || ev.State == "buffering"
+	return
+}
+
 func terminalOrigin(w progressWrite) Origin {
 	if !w.manual() || w.origin.SessionID != "" {
 		return w.origin

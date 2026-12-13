@@ -306,8 +306,9 @@ type Engine struct {
 	hubMu    sync.RWMutex
 	hubKinds map[string]string
 
-	playMu sync.Mutex
-	active map[playKey]*activePlay
+	playMu      sync.Mutex
+	active      map[playKey]*activePlay
+	closedPlays map[playKey]closedPlay
 
 	statsMu sync.Mutex
 	stats   *statsSnapshot
@@ -365,7 +366,7 @@ func New(opts Options) (*Engine, error) {
 		store: st, loc: opts.Location, rowKinds: NewRowKindRegistry(),
 		models: map[int64]*userModel{}, users: map[int64]core.User{}, lastCtx: map[int64]core.HubContext{},
 		flights: map[int64]*flight{}, debounce: map[int64]*time.Timer{}, owner: map[string]*ownerEntry{}, ownerGood: map[string]ownerGoodEntry{},
-		hubKinds: map[string]string{}, active: map[playKey]*activePlay{}, memo: map[memoKey]*memoEntry{},
+		hubKinds: map[string]string{}, active: map[playKey]*activePlay{}, closedPlays: map[playKey]closedPlay{}, memo: map[memoKey]*memoEntry{},
 		queue: make(chan int64, 1024), events: make(chan state.Event, 4096), deliveries: make(chan deliveredPlay, 256), evSync: make(chan chan struct{}),
 	}
 	e.rec = newRecorder(st, e.log, opts.ImpressionBuffer, opts.FlushEvery)

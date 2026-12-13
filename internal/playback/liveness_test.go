@@ -313,6 +313,46 @@ func TestLivenessPausedVisibleButExcludedFromLimitsAndExpiresAfterRetention(t *t
 	}
 }
 
+// A Plex app left on its pause screen keeps reporting "paused" every 10 s.
+// Those reports must not extend the configured retention, and a report that
+// arrives after the session closed must not bring it back.
+func TestLivenessPausedReportsDoNotExtendRetention(t *testing.T) {
+	h := newHarness(t, []*fakeRelease{mkv("A", 100_000, time.Hour)}, []string{"A"}, func(h *harness, o *Options) {
+		h.cfg.Server.PausedStreamMinutes = 20
+		o.IdleTimeout = 2 * time.Minute
+	})
+	h.m.deps.HLSLookup = func(string) (core.HLSSession, bool) { return nil, false }
+
+	ps := h.prepare(owner, movieKey, "pause-screen")
+	srv := directPlayServer(t, h.m, ps.ID)
+	resp, _, err := get(t, srv.URL, map[string]string{"Range": "bytes=0-1023"})
+	if err != nil || resp.StatusCode != 206 {
+		t.Fatalf("direct range read: %d %v", resp.StatusCode, err)
+	}
+
+	h.m.PlaybackProgress(owner.ID, "pause-screen", movieKey, 5*time.Minute, "paused")
+	report := func(d time.Duration) {
+		for step := time.Duration(0); step < d; step += 10 * time.Second {
+			h.clock.Advance(10 * time.Second)
+			h.m.PlaybackProgress(owner.ID, "pause-screen", movieKey, 5*time.Minute, "paused")
+			h.m.expire()
+		}
+	}
+	report(19 * time.Minute)
+	if snap, ok := h.m.Session(ps.ID); !ok || snap.Liveness != core.SessionLivenessPaused {
+		t.Fatalf("paused session closed before 20 minutes: ok=%v snap=%v", ok, snap)
+	}
+	report(70 * time.Second)
+	if _, ok := h.m.Session(ps.ID); ok {
+		t.Fatal("paused session still open 20 minutes into the pause despite the 20-minute setting")
+	}
+	h.m.PlaybackProgress(owner.ID, "pause-screen", movieKey, 5*time.Minute, "paused")
+	h.m.expire()
+	if _, ok := h.m.Session(ps.ID); ok {
+		t.Fatal("a paused report after close reopened the session")
+	}
+}
+
 func TestLivenessDirectPlayPausedRetention(t *testing.T) {
 	cases := []struct {
 		name      string

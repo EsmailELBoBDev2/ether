@@ -1,16 +1,12 @@
 package core
 
-import (
-	"strings"
-	"time"
-)
+import "strings"
 
 // MusicTrack is the hierarchy and cover selection for one recording.
 type MusicTrack struct {
 	Album, Artist  TitleParent
 	Disc, Position int
 	CoverOwner     RatingKey
-	CoverUpdatedAt time.Time
 }
 
 func (t Title) MusicTrack() (MusicTrack, bool) {
@@ -45,9 +41,9 @@ func (t Title) MusicTrack() (MusicTrack, bool) {
 		track.Artist = TitleParent{Key: t.ShowKey, Title: t.ShowTitle, Role: MediaRoleArtist}
 	}
 	if t.PosterPath != "" || t.StillPath != "" {
-		track.CoverOwner, track.CoverUpdatedAt = t.Key, t.UpdatedAt
+		track.CoverOwner = t.Key
 	} else if track.Album.Key != 0 {
-		track.CoverOwner, track.CoverUpdatedAt = track.Album.Key, track.Album.UpdatedAt
+		track.CoverOwner = track.Album.Key
 	}
 	return track, true
 }

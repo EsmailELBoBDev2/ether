@@ -105,8 +105,18 @@ func (c *Catalog) storedRatingMemo(ctx context.Context, generation uint64) *requ
 	return facts
 }
 
-func storedEnforcementSQL() string {
-	return `CASE WHEN enforcement_rating<>'' THEN enforcement_rating WHEN content_rating='' AND (` + adultKeywordsExistsSQL("catalog_titles.key") + `) THEN '` + contentrating.UncertifiedAdult + `' ELSE '' END`
+func storedEnforcementSQL(table string) string {
+	return `CASE WHEN enforcement_rating<>'' THEN enforcement_rating WHEN content_rating='' AND (` + adultKeywordsExistsSQL(table+".key") + `) THEN '` + contentrating.UncertifiedAdult + `' ELSE '' END`
+}
+
+func (c *Catalog) rememberStoredRatings(ctx context.Context, generation uint64, ratings map[core.RatingKey]storedRatingFacts) {
+	if len(ratings) == 0 {
+		return
+	}
+	memo := c.storedRatingMemo(ctx, generation)
+	memo.mu.Lock()
+	maps.Copy(memo.byKey, ratings)
+	memo.mu.Unlock()
 }
 
 // loadStoredRatings copies known local certifications onto remote summaries.
@@ -125,7 +135,7 @@ func (c *Catalog) loadStoredRatings(ctx context.Context, out []core.Title, idx m
 			missing = append(missing, key)
 		}
 	}
-	enfCol := storedEnforcementSQL()
+	enfCol := storedEnforcementSQL("catalog_titles")
 	for part := range store.Chunks(missing, 200) {
 		args := make([]any, len(part))
 		for i, key := range part {

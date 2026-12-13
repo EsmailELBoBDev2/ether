@@ -42,6 +42,7 @@ var prismCandidateMigrations = map[string]int{
 	"onair":                      6,
 	"pluginitems":                55,
 	"plugins_catalogue":          3,
+	"catalog_bulk":               3,
 	"problems":                   5,
 }
 

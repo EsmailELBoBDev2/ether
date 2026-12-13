@@ -508,7 +508,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	deferredLocal = year == 0 && !wantSeason && !wantEpisode && (unfiltered || (c.visibilityFor(ctx).Passive() && c.config().ReleaseMode != config.ModeDigital))
 	if ix != nil && (wantMovie || wantTV) {
 		doneLexicon := core.MeasureSearch(ctx, "title_lexicon")
-		keys, scores := c.searchKeys(ix, sq, wantMovie, wantTV, max(limit*3, 30))
+		keys, scores := c.searchKeys(sq, wantMovie, wantTV, max(limit*3, 30))
 		if core.ScopedSearch(ctx) {
 			keys = ix.appendSubstringKeys(sq, wantMovie, wantTV, keys, scores)
 		}

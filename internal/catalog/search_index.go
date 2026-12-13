@@ -3,10 +3,10 @@ package catalog
 import (
 	"context"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/namematch"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -181,16 +181,22 @@ type PersonMatch struct {
 	Credits int
 }
 
-// MatchPeople returns up to limit credited people, most credited first,
-// whose name has a word starting with each of terms (lower-case words, as
-// split by the caller). The match is a candidate set: on PostgreSQL it is a
-// substring match, so callers recheck names with their own word rules.
+// MatchPeople returns credited people ranked by name match and credit count.
+// With no name, it returns the most credited people.
 func (c *Catalog) MatchPeople(ctx context.Context, terms []string, limit int) ([]PersonMatch, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
 	if len(terms) > 0 {
-		return c.matchPeople(ctx, terms, limit)
+		matches, err := c.matchPeople(ctx, namematch.Parse(strings.Join(terms, " ")), limit)
+		if err != nil {
+			return nil, err
+		}
+		var out []PersonMatch
+		for _, match := range matches {
+			out = append(out, match.PersonMatch)
+		}
+		return out, nil
 	}
 	// No name: the most credited people, from catalog_person_names_credits.
 	rows, err := c.db.QueryContext(ctx, `SELECT person_tmdb, name, credits FROM catalog_person_names WHERE credits>0 ORDER BY credits DESC, person_tmdb LIMIT ?`, limit)
@@ -210,52 +216,40 @@ func (c *Catalog) MatchPeople(ctx context.Context, terms []string, limit int) ([
 }
 
 func (c *Catalog) matchPeopleSQL(terms []string, limit int) (string, []any) {
-	var q string
-	var args []any
-	if store.DialectOf(c.db) == store.Postgres {
-		var conds []string
-		for _, term := range terms {
-			folded := foldPersonQueryTerm(term)
-			if folded == "" {
-				continue
-			}
-			if utf8.RuneCountInString(folded) < 3 {
-				conds = append(conds, `(catalog_fold_person_name(name) COLLATE "C") LIKE ? ESCAPE '\'`)
-				args = append(args, escapeLike(folded)+"%")
-			} else {
-				conds = append(conds, `catalog_fold_person_name(name) LIKE ? ESCAPE '\'`)
-				args = append(args, "%"+escapeLike(folded)+"%")
-			}
-		}
-		if len(conds) == 0 {
-			return `SELECT person_tmdb, name, credits FROM catalog_person_names WHERE FALSE LIMIT ?`, []any{limit}
-		}
-		q = `SELECT person_tmdb, name, credits FROM catalog_person_names WHERE credits>0 AND ` + strings.Join(conds, " AND ") + ` LIMIT ?`
-	} else {
-		// The index keeps no positions (detail=none), so every quoted
-		// string must be one token: a term the tokenizer would split, such
-		// as "o’brien" typed with a curly apostrophe, becomes a prefix per
-		// word instead of a phrase FTS5 refuses. Splitting on more than
-		// unicode61 does only widens the candidate set callers recheck.
-		// Sorting happens in Go on the bounded candidate set so SQLite never
-		// materializes a temp B-tree over all FTS postings for broad terms.
-		var parts []string
-		for _, term := range terms {
-			for _, word := range strings.FieldsFunc(term, func(r rune) bool {
-				return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.Is(unicode.Co, r)
-			}) {
-				parts = append(parts, `"`+word+`"*`)
-			}
-		}
-		if len(parts) == 0 {
-			return `SELECT person_tmdb, name, credits FROM catalog_person_names WHERE 0 LIMIT ?`, []any{limit}
-		}
-		args = append(args, strings.Join(parts, " "))
-		q = `SELECT p.person_tmdb, p.name, p.credits FROM catalog_person_names_fts f JOIN catalog_person_names p ON p.person_tmdb=f.rowid
-			WHERE catalog_person_names_fts MATCH ? AND p.credits>0 LIMIT ?`
+	return c.personPrefixSQL(namematch.Parse(strings.Join(terms, " ")), limit)
+}
+
+func (c *Catalog) personPrefixSQL(terms namematch.Terms, limit int) (string, []any) {
+	const people = `SELECT p.person_tmdb,p.name,p.credits FROM catalog_person_names p`
+	if len(terms.Split) == 0 {
+		return people + ` WHERE FALSE LIMIT ?`, []any{limit}
 	}
-	args = append(args, limit)
-	return q, args
+	if store.DialectOf(c.db) == store.Postgres {
+		expr := personPrefixExpression(terms, "'", ":*", " & ", " | ")
+		return people + ` WHERE p.credits>0 AND ` + postgresPersonLexemes + ` @@ CAST(? AS tsquery) LIMIT ?`, []any{expr, limit}
+	}
+	expr := personPrefixExpression(terms, `"`, "*", " ", " OR ")
+	return `SELECT p.person_tmdb,p.name,p.credits FROM catalog_person_names_fts f
+		CROSS JOIN catalog_person_names p NOT INDEXED ON p.person_tmdb=f.rowid
+		WHERE catalog_person_names_fts MATCH ? AND p.credits>0 LIMIT ?`, []any{expr, limit}
+}
+
+func personPrefixExpression(terms namematch.Terms, quote, prefix, and, or string) string {
+	var groups []string
+	for _, words := range [][]string{terms.Split, terms.Compact} {
+		if len(words) == 0 {
+			continue
+		}
+		parts := make([]string, len(words))
+		for i, word := range words {
+			parts[i] = quote + word + quote + prefix
+		}
+		groups = append(groups, "("+strings.Join(parts, and)+")")
+	}
+	if len(terms.Split) > 1 {
+		groups = append(groups, quote+terms.Joined+quote+prefix)
+	}
+	return strings.Join(groups, or)
 }
 
 // MatchLibraryPeople selects people from indexed credits on titles matching
@@ -320,7 +314,7 @@ func (c *Catalog) MatchLibraryPeople(ctx context.Context, f core.Filter, terms [
 	return out, rows.Err()
 }
 
-// SearchPeople returns up to limit credited people matching terms, most credited first.
+// SearchPeople returns up to limit credited people matching terms, ordered by relevance.
 func (c *Catalog) SearchPeople(ctx context.Context, terms []string, limit int) ([]core.Person, error) {
 	if len(terms) == 0 {
 		return nil, nil

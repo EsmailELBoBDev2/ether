@@ -156,6 +156,19 @@ function IndexerRequestSummary({
   );
 }
 
+type LiveIndexerStatus = Partial<
+  Pick<
+    IndexerStatus,
+    | "id"
+    | "indexer"
+    | "pausedUntil"
+    | "retryAt"
+    | "hitsRemaining"
+    | "grabsRemaining"
+    | "missingDefinition"
+  >
+>;
+
 /** A row's live search status from the dashboard: paused, waiting or capped. */
 function LiveStatusBadge({
   s,
@@ -163,7 +176,7 @@ function LiveStatusBadge({
   unlimitedDailyLimit,
   dailyGrabs,
 }: {
-  s: IndexerStatus | undefined;
+  s: LiveIndexerStatus | undefined;
   dailyLimit: number;
   unlimitedDailyLimit?: boolean;
   dailyGrabs: number;
@@ -447,9 +460,9 @@ export function IndexerList({
   const order = searchOrder.data;
   const rows = useMemo(() => mergeIndexerRows(indexers, order), [indexers, order]);
   const status = dashboard?.sections?.indexers;
-  const live = Array.isArray(status) ? (status.filter(isPlainObject) as IndexerStatus[]) : [];
-  const liveByID = new Map<string, IndexerStatus>();
-  const liveByName = new Map<string, IndexerStatus | undefined>();
+  const live: LiveIndexerStatus[] = Array.isArray(status) ? status.filter(isPlainObject) : [];
+  const liveByID = new Map<string, LiveIndexerStatus>();
+  const liveByName = new Map<string, LiveIndexerStatus | undefined>();
   for (const entry of live) {
     if (entry.id) liveByID.set(entry.id, entry);
     if (entry.indexer) {
@@ -457,8 +470,7 @@ export function IndexerList({
     }
   }
   const nameCounts = new Map<string, number>();
-  for (const row of rows) {
-    const name = row.kind === "plugin" ? row.source.name : row.ix.name;
+  for (const { name } of [...indexers, ...(order?.plugins ?? [])]) {
     nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
   }
   const statFor = (ix: { id: string; name: string }) => {

@@ -73,6 +73,10 @@ type Provider struct {
 	ActiveConnections int    `json:"activeConnections"`
 	NodeShare         int    `json:"nodeShare"`
 }
+type Indexer struct {
+	core.IndexerStatus
+	LegacyNameKey string `json:"legacyNameKey,omitempty"`
+}
 type Cache struct {
 	Used     int64 `json:"used"`
 	Budget   int64 `json:"budget"`
@@ -100,11 +104,11 @@ type SourceStartup struct {
 	Samples       int64    `json:"samples"`
 }
 type Diagnostics struct {
-	Providers []Provider           `json:"providers"`
-	Indexers  []core.IndexerStatus `json:"indexers"`
-	Cache     *Cache               `json:"cache,omitempty"`
-	Stream    *Stream              `json:"stream,omitempty"`
-	Sources   []SourceStartup      `json:"sources,omitempty"`
+	Providers []Provider      `json:"providers"`
+	Indexers  []Indexer       `json:"indexers"`
+	Cache     *Cache          `json:"cache,omitempty"`
+	Stream    *Stream         `json:"stream,omitempty"`
+	Sources   []SourceStartup `json:"sources,omitempty"`
 }
 
 // Trace excludes raw candidate names, URLs, routing descriptions and errors.

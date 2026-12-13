@@ -12,6 +12,23 @@ import (
 	"github.com/braedonsaunders/ether/internal/usenet"
 )
 
+func indexerDashboardStatus(configured []config.Indexer, rows []sourceadmin.Indexer) []core.IndexerStatus {
+	byID, byLegacyKey := indexerStatusLabels(configured)
+	out := make([]core.IndexerStatus, 0, len(rows))
+	for _, row := range rows {
+		label, ok := byID[row.ID]
+		if row.ID == "" {
+			label, ok = byLegacyKey[row.LegacyNameKey]
+		}
+		if ok {
+			ix := row.IndexerStatus
+			ix.Indexer = label
+			out = append(out, ix)
+		}
+	}
+	return out
+}
+
 // These are real private RPC dependencies, installed only when this server has
 // no local source. The original console/CSRF/owner middleware remains in place.
 func (a *App) remoteSourceAdminDeps(d *admin.Deps) {
@@ -53,26 +70,7 @@ func (a *App) remoteSourceAdminDeps(d *admin.Deps) {
 		if err != nil || response == nil {
 			return failure(err)
 		}
-		configured := a.cfg.Get().Indexers
-		labels := make(map[string]string, len(configured))
-		for _, ix := range configured {
-			if ix.ID != "" {
-				labels[ix.ID] = ix.Name
-			}
-		}
-		out := make([]core.IndexerStatus, 0, len(response.Indexers))
-		for _, ix := range response.Indexers {
-			label, ok := labels[ix.ID]
-			if !ok {
-				continue
-			}
-			if label == "" {
-				label = ix.ID
-			}
-			ix.Indexer = label
-			out = append(out, ix)
-		}
-		return out
+		return indexerDashboardStatus(a.cfg.Get().Indexers, response.Indexers)
 	}
 	d.CacheStatus = func(ctx context.Context) any {
 		response, err := a.callSourceAdmin(ctx, sourceadmin.Request{Operation: sourceadmin.CacheStatus, ResourceID: localCacheResource})

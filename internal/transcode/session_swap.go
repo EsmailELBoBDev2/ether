@@ -182,6 +182,7 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 		return ErrVideoTranscodingDisabled
 	}
 	s.stopRunForLocked("input swap")
+	clear(s.tailRepairEnd)
 	for t, done := range s.done {
 		for n := range done {
 			if n >= seg {
@@ -350,6 +351,7 @@ func (s *Session) ReduceOutputBitrate(ctx context.Context, input string, limitKb
 		return core.Decision{}, core.ErrNotAvailable
 	}
 	s.stopRunForLocked("source bitrate cap")
+	clear(s.tailRepairEnd)
 	for t, done := range s.done {
 		for n := range done {
 			if n >= seg {
@@ -572,6 +574,7 @@ func (s *Session) SkipDamagedSegment(ctx context.Context, inputURL string, info 
 			}
 		}
 		s.stopRunForLocked("damaged segment skip")
+		clear(s.tailRepairEnd)
 		for t, done := range s.done {
 			for n := range done {
 				if n >= next {

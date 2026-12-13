@@ -334,7 +334,7 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 		} else if !ready {
 			break // its segments wait with it
 		}
-		if s.total > 0 && n >= s.total+2 {
+		if s.total > 0 && n >= s.total+hlsTailOverflow {
 			r.pollNext = n + 1
 			continue // past any plausible trailing sliver
 		}

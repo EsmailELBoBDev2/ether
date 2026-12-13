@@ -267,14 +267,19 @@ func TestRokuStartupBufferStartsAtResumeSegment(t *testing.T) {
 	s := &Session{
 		startupSegments: 4,
 		startupSegment:  39,
+		dir:             t.TempDir(),
+		container:       ContainerMPEGTS,
 		total:           41,
 		sessionDelivery: sessionDelivery{done: []map[int]bool{{39: true}}},
 	}
-	if s.startupBufferReadyLocked(0, 39) {
+	if ready, _ := s.startupBufferReadyLocked(0, 39); ready {
 		t.Fatal("resume start was released without a following segment")
 	}
+	if err := os.WriteFile(s.trackSegPath(0, 40), []byte("segment"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	s.done[0][40] = true
-	if !s.startupBufferReadyLocked(0, 39) {
+	if ready, _ := s.startupBufferReadyLocked(0, 39); !ready {
 		t.Fatal("resume start waited beyond the end of the title")
 	}
 }

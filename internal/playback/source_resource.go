@@ -170,7 +170,7 @@ func (r *sourceResourceReader) ReadAt(p []byte, off int64) (int, error) {
 		n   int
 		err error
 	)
-	if cr, ok := r.g.src.(core.PrefetchReaderAt); ok && core.IsSubtitleRead(r.ctx) {
+	if cr, ok := r.g.src.(core.PrefetchReaderAt); ok && (core.IsSubtitleRead(r.ctx) || core.IsSubtitleWindowRead(r.ctx)) {
 		n, err = cr.ReadAtPrefetchContext(r.ctx, p, off)
 	} else if cr, ok := r.g.src.(core.ContextReaderAt); ok {
 		n, err = cr.ReadAtContext(r.ctx, p, off)

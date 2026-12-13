@@ -305,19 +305,22 @@ type Manager struct {
 	slateMu        sync.Mutex
 	subtitles      subtitleCache
 	// subtitleSlotsCh bounds concurrent StreamSubtitle readers.
-	subtitleSlotsCh   chan struct{}
-	subtitleSlotsOnce sync.Once
-	rtxSetup          *rtxSetupWorker
-	audioMatchBusy    atomic.Bool
-	rtx               rtxBackendState
-	encoders          map[*encoderLifetime]struct{}
-	reclaimLive       func(context.Context, string)
-	encoderIDs        map[string]*encoderLifetime
-	encoderLimit      int
-	encoderTimeout    time.Duration
-	encoderRemove     func(string) error
-	reaperDone        chan struct{}
-	shutdownWorkers   chan struct{}
+	subtitleSlotsCh    chan struct{}
+	pgsIndexes         pgsIndexCache
+	pgsWindowSlotsOnce sync.Once
+	pgsWindowSlots     chan struct{}
+	subtitleSlotsOnce  sync.Once
+	rtxSetup           *rtxSetupWorker
+	audioMatchBusy     atomic.Bool
+	rtx                rtxBackendState
+	encoders           map[*encoderLifetime]struct{}
+	reclaimLive        func(context.Context, string)
+	encoderIDs         map[string]*encoderLifetime
+	encoderLimit       int
+	encoderTimeout     time.Duration
+	encoderRemove      func(string) error
+	reaperDone         chan struct{}
+	shutdownWorkers    chan struct{}
 
 	log    *slog.Logger
 	opts   options

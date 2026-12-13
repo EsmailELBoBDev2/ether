@@ -37,15 +37,25 @@ func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track 
 	if data, ok := m.subtitles.cached(key); ok {
 		return imageSubtitleArtifact(data), nil
 	}
-	select {
-	case m.subtitleSlots() <- struct{}{}:
-		defer func() { <-m.subtitleSlots() }()
-	default:
-		return ImageSubtitleArtifact{}, ErrImageSubtitlePending
-	}
 	data, err := m.subtitles.extractWindow(ctx, key, func(ctx context.Context, buf *bytes.Buffer) error {
+		format := core.ImageSubtitleWindowFormat(track.Codec)
+		var slots chan struct{}
+		if format == "pgs" {
+			// Waiting viewers have their own limit, independent of long text
+			// subtitle streams.
+			m.pgsWindowSlotsOnce.Do(func() { m.pgsWindowSlots = make(chan struct{}, maxSubtitleStreams) })
+			slots = m.pgsWindowSlots
+		} else {
+			slots = m.subtitleSlots()
+		}
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			return ErrImageSubtitlePending
+		}
 		seek := max(0, start-ImageSubtitleWindowDuration)
-		if core.ImageSubtitleWindowFormat(track.Codec) == "pgs" {
+		if format == "pgs" {
 			if reader, ok := ctx.Value(subtitleReaderKey{}).(SubtitleReaderOpener); ok {
 				if src, size, release, ok := reader(); ok {
 					if info.Container == "mpegts" {
@@ -55,12 +65,22 @@ func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track 
 							return err
 						}
 					} else {
-						raw, err := indexedPGSWindow(ctx, src, size, track, start, end, origin)
+						raw, complete, err := m.readMatroskaPGSWindow(ctx, source, src, size, track, info, seek, start, end, origin)
 						release()
 						if err == nil {
-							buf.WriteByte(1)
+							if complete {
+								buf.WriteByte(1)
+							} else {
+								buf.WriteByte(0)
+							}
 							buf.Write(raw)
 							return nil
+						}
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						if m.log != nil {
+							m.log.Debug("Matroska subtitle window falling back to FFmpeg", "source", source, "track", track.Index, "start", start, "err", err)
 						}
 					}
 				}
@@ -72,7 +92,7 @@ func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track 
 			return err
 		}
 		muxer := "sup"
-		if core.ImageSubtitleWindowFormat(track.Codec) == "vobsub" {
+		if format == "vobsub" {
 			// Matroska keeps the DVD palette and packets in one binary file.
 			muxer = "matroska"
 		}
@@ -117,6 +137,21 @@ func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track 
 		return ImageSubtitleArtifact{}, err
 	}
 	return imageSubtitleArtifact(data), nil
+}
+
+func (m *Manager) readMatroskaPGSWindow(ctx context.Context, source string, src io.ReaderAt, size int64, track core.StreamInfo, info core.MediaInfo, seek, start, end, origin time.Duration) ([]byte, bool, error) {
+	index, err := m.pgsIndexes.read(ctx, source, src, size, track, info)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(index.lines) > 0 {
+		data, err := index.indexedWindow(ctx, src, size, start, end, origin)
+		if err == nil || ctx.Err() != nil || len(index.clusters) == 0 {
+			return data, true, err
+		}
+	}
+	data, err := index.clusterWindow(ctx, src, size, seek, end, origin)
+	return data, false, err
 }
 
 func (m *Manager) extractTransportPGSWindow(ctx context.Context, open func(context.Context) (string, func() bool, error), src io.ReaderAt, source string, track core.StreamInfo, seek, end, origin time.Duration, buf *bytes.Buffer) error {

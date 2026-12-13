@@ -11,47 +11,24 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// indexedPGSWindow reads only subtitle blocks when the muxer provides a
+// indexedWindow reads only subtitle blocks when the muxer provides a
 // provably complete subtitle index. It starts at the last epoch before the
 // window and includes its state, even if that epoch began minutes earlier.
-func indexedPGSWindow(ctx context.Context, src io.ReaderAt, size int64, track core.StreamInfo, start, end, origin time.Duration) ([]byte, error) {
-	layout, err := readSubtitleIndex(ctx, src, size, subtitleIndexMaxCues)
-	if err != nil {
-		return nil, err
-	}
-	entry, frame, err := indexedSubtitleTrack(layout.tracks, track.Index, "pgs")
-	if err != nil {
-		return nil, err
-	}
-	lines, err := indexedLines(layout.cues, entry.number)
-	if err != nil {
-		return nil, err
-	}
-	s := layout.source
-	id, from, to, err := s.header(layout.targets[mkvTags], layout.segmentEnd)
-	if err != nil || id != mkvTags || to-from > nativeElementLimit {
-		return nil, errNoSubtitleIndex
-	}
-	tags, err := s.read(from, int(to-from))
-	if err != nil {
-		return nil, err
-	}
-	if frames, ok := trackFrameCount(tags, entry.uid); !ok || frames != uint64(len(lines)) {
-		return nil, errNoSubtitleIndex
-	}
-	for _, line := range lines {
-		if line.at > uint64(1<<63-1)/layout.scale {
-			return nil, errNoSubtitleIndex
-		}
-	}
-	at := func(i int) time.Duration { return time.Duration(lines[i].at*layout.scale) - origin }
+func (p *pgsIndex) indexedWindow(ctx context.Context, src io.ReaderAt, size int64, start, end, origin time.Duration) ([]byte, error) {
+	lines := p.lines
+	at := func(i int) time.Duration { return time.Duration(lines[i].at*p.scale) - origin }
 	first := sort.Search(len(lines), func(i int) bool { return at(i) >= start })
 	last := sort.Search(len(lines), func(i int) bool { return at(i) >= end })
 	reader := blockReader{
-		ctx: ctx, src: src, size: size, head: s.head, segStart: layout.segmentStart,
-		track: entry.number, frame: frame, headers: make(map[int64]int64), seen: make(map[int64]struct{}),
+		ctx: ctx, src: src, size: size, head: p.head, segStart: p.start,
+		track: p.track, frame: p.frame, headers: make(map[int64]int64), seen: make(map[int64]struct{}),
 	}
-	reader.rawLeft.Store(int64(s.left))
+	reader.rawLeft.Store(nativeReadBudget)
+	window := blockReader{ctx: ctx, src: src, size: size, head: p.head, segStart: p.start, track: p.track, frame: p.frame}
+	packets, err := window.readAll(lines[first:last], nativeReadBudget, subtitleEntryMax)
+	if err != nil {
+		return nil, err
+	}
 	// Read backwards to an independently decodable composition, then write
 	// in timestamp order. Memory and reads are bounded for both directions.
 	var reversed [][]byte
@@ -66,6 +43,9 @@ func indexedPGSWindow(ctx context.Context, src io.ReaderAt, size int64, track co
 		if !hasPriorComposition && len(packet) >= 14 && packet[0] == 0x16 {
 			hasPriorComposition = true
 			visibleAtStart = packet[13] != 0
+			if first == last && !visibleAtStart {
+				return nil, nil
+			}
 		}
 		replayBytes += len(packet) + 16
 		if replayBytes >= subtitleEntryMax {
@@ -85,12 +65,8 @@ func indexedPGSWindow(ctx context.Context, src io.ReaderAt, size int64, track co
 			return nil, err
 		}
 	}
-	for j := first; j < last; j++ {
-		packet, _, err := reader.line(lines[j])
-		if err != nil {
-			return nil, err
-		}
-		if err := appendSUPPacket(&buf, packet, at(j)); err != nil {
+	for i, packet := range packets {
+		if err := appendSUPPacket(&buf, packet, at(first+i)); err != nil {
 			return nil, err
 		}
 	}

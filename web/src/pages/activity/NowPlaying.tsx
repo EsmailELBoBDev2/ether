@@ -1,3 +1,4 @@
+import { screenLabel } from "../../lib/screen";
 import { configuredUploadBudgetLabel } from "./UploadBudget";
 import { formatBitrate } from "../../lib/format";
 import { Badge, Button, EmptyState, Select, toast } from "@braedonsaunders/appkit-ui";
@@ -33,7 +34,7 @@ import {
   type NowPlaying as Stream,
 } from "../../lib/health";
 import type { AsyncState } from "../../lib/hooks";
-import { qualityFallback } from "../../lib/quality-fallback";
+import { qualityFallback, viewerConnectionFallback } from "../../lib/quality-fallback";
 import { useLiveSessionProgress } from "../../lib/sessions";
 import { useTitle } from "../../lib/titles";
 import { decisionReasonLabel, networkReasonLabel } from "./types";
@@ -51,6 +52,14 @@ const streamIdOf = (s: Stream) => s.id || s.key;
 
 const isNestedControl = (target: EventTarget | null) =>
   Boolean((target as Element | null)?.closest?.("button, a"));
+
+function streamTimeLabel(elapsed: number | null, duration: number) {
+  if (elapsed === null) return undefined;
+  return t("{elapsed} of {total}", {
+    elapsed: clockOf(elapsed),
+    total: clockOf(duration),
+  }).replaceAll(" ", "\u00a0");
+}
 
 /** One labelled fact on a stream card; hidden when there's nothing to say. */
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
@@ -100,7 +109,9 @@ function StreamCard({
   const title = useTitle(s.ratingKey ? String(s.ratingKey) : s.key || undefined);
   const converting = isTranscoding(s);
   const networkReason = networkReasonLabel(s.networkReason);
-  const decisionReason = s.decision === "directplay" ? "" : decisionReasonLabel(s.decisionReason);
+  const connection = viewerConnectionFallback(s.qualityFallback);
+  const decisionReason =
+    connection || (s.decision === "directplay" ? "" : decisionReasonLabel(s.decisionReason));
   const elapsed = s.progress !== null && s.durationMs ? s.progress * s.durationMs : null;
   const displayTitle = title?.title || s.title;
   const subtitle =
@@ -118,16 +129,16 @@ function StreamCard({
       }}
       className="cursor-pointer overflow-hidden rounded-2xl border border-border bg-surface shadow-xs transition hover:border-primary/40 has-[button[data-stream-open]:focus-visible]:ring-2 has-[button[data-stream-open]:focus-visible]:ring-ring/60"
     >
-      <div className="relative isolate overflow-hidden sm:h-44">
+      <div className="relative isolate">
         <Artwork
           src={title?.backdrop || title?.poster}
           alt=""
           title=""
-          className="absolute inset-0 -z-10 size-full scale-105"
+          className="absolute inset-0 -z-10 size-full"
           imgClassName="size-full object-cover"
         />
         <div className="absolute inset-0 -z-10 bg-gradient-to-t from-black/90 via-black/55 to-black/20" />
-        <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] items-end gap-x-3.5 gap-y-3 p-4 sm:h-full sm:grid-cols-[5rem_minmax(0,1fr)_auto] sm:gap-x-4">
+        <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] items-end gap-x-3.5 gap-y-3 p-4 sm:grid-cols-[5rem_minmax(0,1fr)] sm:gap-x-4">
           <SessionArtwork
             s={s}
             poster={title?.poster}
@@ -177,21 +188,14 @@ function StreamCard({
                 onScrim
                 value={s.progress}
                 buffered={s.buffered}
-                label={
-                  elapsed !== null
-                    ? t("{elapsed} of {total}", {
-                        elapsed: clockOf(elapsed),
-                        total: clockOf(s.durationMs),
-                      })
-                    : undefined
-                }
+                label={streamTimeLabel(elapsed, s.durationMs)}
                 valueLabel={progressLabel(s.progress, s.buffered)}
               />
             ) : (
               <p className="text-xs text-on-scrim/75">{t("Waiting for playback position")}</p>
             )}
           </div>
-          <div className="col-span-full flex flex-wrap justify-end gap-2 border-t border-white/15 pt-2.5 sm:col-span-1 sm:self-start sm:border-t-0 sm:pt-0">
+          <div className="col-span-full flex flex-wrap justify-end gap-2 border-t border-white/15 pt-2.5">
             {!s.isLive && s.releaseId && s.ratingKey > 0 ? (
               <BadRelease
                 titleKey={String(s.ratingKey)}
@@ -268,6 +272,7 @@ function StreamCard({
         <Fact label={t("Subtitles")}>{s.subtitle || null}</Fact>
         <Fact label={t("Source")}>{playbackOriginLabel(s.origin) || null}</Fact>
         <Fact label={t("App")}>{s.protocol}</Fact>
+        <Fact label={t("Screen")}>{s.screen ? `${s.screen.width}×${s.screen.height}` : null}</Fact>
       </dl>
       <ClusterDetails s={s} />
       {decisionReason ? (
@@ -304,7 +309,9 @@ function StreamRow({
   const title = useTitle(s.ratingKey ? String(s.ratingKey) : s.key || undefined);
   const converting = isTranscoding(s);
   const networkReason = networkReasonLabel(s.networkReason);
-  const decisionReason = s.decision === "directplay" ? "" : decisionReasonLabel(s.decisionReason);
+  const connection = viewerConnectionFallback(s.qualityFallback);
+  const decisionReason =
+    connection || (s.decision === "directplay" ? "" : decisionReasonLabel(s.decisionReason));
   const elapsed = s.progress !== null && s.durationMs ? s.progress * s.durationMs : null;
   const displayTitle = title?.title || s.title;
   const subtitle =
@@ -328,7 +335,7 @@ function StreamRow({
         className="absolute inset-y-0 left-0 -z-10 w-2/3 opacity-30 [mask-image:linear-gradient(to_right,black,transparent)]"
         imgClassName="size-full object-cover"
       />
-      <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-x-5 gap-y-3 p-4 sm:grid-cols-[3.5rem_minmax(0,1fr)_auto] lg:grid-cols-[3.5rem_minmax(0,1.7fr)_minmax(0,1.25fr)_minmax(0,1fr)_13rem_auto]">
+      <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-x-5 gap-y-3 p-4 sm:grid-cols-[3.5rem_minmax(0,1fr)_auto] lg:grid-cols-[3.5rem_minmax(9rem,1.7fr)_minmax(0,1.25fr)_minmax(0,1fr)_min(18%,13rem)_auto]">
         <SessionArtwork
           s={s}
           poster={title?.poster}
@@ -336,36 +343,37 @@ function StreamRow({
           className="aspect-[2/3] w-14 rounded-md shadow-md ring-1 ring-white/10"
         />
         <div className="min-w-0 space-y-1">
-          <div className="flex min-w-0 flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-2">
-            <p className="max-w-full truncate text-base font-semibold text-fg">
-              <button
-                type="button"
-                data-stream-open
-                onClick={onOpen}
-                className="max-w-full cursor-pointer truncate text-left hover:underline focus-visible:outline-none"
-              >
-                {displayTitle}
-              </button>
-            </p>
-            {isPausedSession(s) ? (
-              <Badge variant="warning" className="shrink-0">
-                {s.resourcesReleased ? t("Paused (resources released)") : t("Paused")}
-              </Badge>
-            ) : null}
-            <Badge variant={converting ? "warning" : "success"} className="shrink-0">
-              {reservationLabel(s) || decisionLabel(s)}
-            </Badge>
-            {s.bitrateCapSource === "upload_budget" ? (
-              <Badge variant="info" className="shrink-0">
-                {t("Upload budget")}
-              </Badge>
-            ) : null}
-          </div>
+          <p className="text-base font-semibold text-fg">
+            <button
+              type="button"
+              data-stream-open
+              onClick={onOpen}
+              title={displayTitle}
+              className="block max-w-full cursor-pointer truncate text-left hover:underline focus-visible:outline-none"
+            >
+              {displayTitle}
+            </button>
+          </p>
           {channelLabel(s) && channelLabel(s) !== displayTitle ? (
             <p className="truncate text-sm text-fg-muted">{channelLabel(s)}</p>
           ) : null}
           <LiveProvider provider={s.liveProvider} previous={s.previousLiveProvider} />
           {subtitle ? <p className="truncate text-sm text-fg-muted">{subtitle}</p> : null}
+          <div className="flex flex-wrap items-start gap-1 [overflow-wrap:anywhere]">
+            {isPausedSession(s) ? (
+              <Badge variant="warning" className="max-w-full">
+                {s.resourcesReleased ? t("Paused (resources released)") : t("Paused")}
+              </Badge>
+            ) : null}
+            <Badge variant={converting ? "warning" : "success"} className="max-w-full">
+              {reservationLabel(s) || decisionLabel(s)}
+            </Badge>
+            {s.bitrateCapSource === "upload_budget" ? (
+              <Badge variant="info" className="max-w-full">
+                {t("Upload budget")}
+              </Badge>
+            ) : null}
+          </div>
           <p className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted">
             <span className="grid size-4 shrink-0 place-items-center rounded-full bg-primary-subtle text-[9px] font-semibold uppercase text-primary">
               {(s.user || "?").slice(0, 1)}
@@ -377,7 +385,10 @@ function StreamRow({
                 .map((v) => ` · ${v}`)}
             </span>
           </p>
-          {s.qualityFallback ? (
+          {s.screen ? (
+            <p className="text-xs text-fg-muted lg:hidden">{screenLabel(s.screen)}</p>
+          ) : null}
+          {s.qualityFallback && !connection ? (
             <p className="truncate text-xs text-fg-muted">{qualityFallback(s.qualityFallback)}</p>
           ) : null}
           {decisionReason ? <p className="text-xs text-fg-muted">{decisionReason}</p> : null}
@@ -404,6 +415,14 @@ function StreamRow({
             <div className="flex min-w-0 gap-2">
               <dt className="w-14 shrink-0 text-fg-subtle">{t("Subtitles")}</dt>
               <dd className="min-w-0 flex-1 truncate text-fg">{s.subtitle}</dd>
+            </div>
+          ) : null}
+          {s.screen ? (
+            <div className="flex min-w-0 gap-2">
+              <dt className="w-14 shrink-0 text-fg-subtle">{t("Screen")}</dt>
+              <dd className="min-w-0 flex-1 truncate text-fg">
+                {s.screen.width}×{s.screen.height}
+              </dd>
             </div>
           ) : null}
         </dl>
@@ -442,14 +461,7 @@ function StreamRow({
             <Meter
               value={s.progress}
               buffered={s.buffered}
-              label={
-                elapsed !== null
-                  ? t("{elapsed} of {total}", {
-                      elapsed: clockOf(elapsed),
-                      total: clockOf(s.durationMs),
-                    })
-                  : undefined
-              }
+              label={streamTimeLabel(elapsed, s.durationMs)}
               valueLabel={progressLabel(s.progress, s.buffered)}
             />
           ) : (

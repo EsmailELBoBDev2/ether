@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha1"
@@ -233,6 +234,7 @@ func (s *session) resetTriedForNewPlayLocked() {
 	}
 	s.tried, s.downTried = nil, nil
 	s.downMisses, s.stallDownAttempts = 0, 0
+	s.clientLinkStalls = 0
 	if s.cur != nil {
 		s.cur.stallTimes = [3]time.Time{}
 	}
@@ -278,7 +280,11 @@ type session struct {
 	clientCap             core.ClientQualityCap // guarded by mu; latest quality ceiling the client declared
 	exp                   experienceState       // guarded by mu
 	playbackInfoRead      bool                  // guarded by mu
-	stallObserved         int                   // guarded by mu; timeline stalls evaluated against delivery
+	clientLinkStallAt     time.Time
+	clientLinkSeekAt      time.Time
+	clientLinkStalls      int
+	clientLinkQuality     string
+	stallObserved         int // guarded by mu; timeline stalls evaluated against delivery
 	timelineEnabled       bool
 	firstMediaRequestSeen bool
 	timelineStalls        int
@@ -363,6 +369,7 @@ type session struct {
 	preferenceFailed   bool   // the session tried the preference and fell back; survives unpause
 	alternates         []core.Release
 	altVersionSelector string // slot selector carried by alternates when a slot pick fails over
+	altScreen          core.ScreenSize
 	altQualityFallback string // fallback note carried by alternates when a stepped-down pick fails over
 	failovers          int
 	downFailovers      int
@@ -719,7 +726,8 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 	if g := s.cur; g != nil {
 		res := *g.res
 		ps.Resolution = &res
-		ps.QualityFallback = res.QualityFallback
+		ps.QualityFallback = cmp.Or(s.clientLinkQuality, res.QualityFallback)
+		ps.Screen = res.Screen
 		ps.Source = g.src
 		ps.Info = g.infoSnapshot()
 		ps.AudioFallback = g.audioFallback
@@ -865,18 +873,18 @@ func (g *generation) noteReadFailure(err error) bool {
 	return !wasPermanent && permanentSourceFailure(err)
 }
 
-func (s *session) setAlternateMeta(versionSelector, qualityFallback string) {
+func (s *session) setAlternateMeta(res *core.Resolution) {
 	s.mu.Lock()
-	s.altVersionSelector = versionSelector
-	s.altQualityFallback = qualityFallback
+	s.altVersionSelector = res.VersionSelector
+	s.altQualityFallback = res.QualityFallback
+	s.altScreen = res.Screen
 	s.mu.Unlock()
 }
 
-func (s *session) alternateMeta() (string, string) {
+func (s *session) alternateMeta() (string, string, core.ScreenSize) {
 	s.mu.Lock()
-	sel, qf := s.altVersionSelector, s.altQualityFallback
-	s.mu.Unlock()
-	return sel, qf
+	defer s.mu.Unlock()
+	return s.altVersionSelector, s.altQualityFallback, s.altScreen
 }
 func (g *generation) sourceFailure() error {
 	g.mu.Lock()

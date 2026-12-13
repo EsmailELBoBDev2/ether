@@ -20,7 +20,9 @@ export function installMockBackend(): void {
   setMockAgentEnabled(params.get("model") !== "off");
   setMockAgentPace(Number(params.get("agentPace") ?? 70));
   const llmHealth = params.get("llmHealth");
+  const recording = params.get("recording");
   const fake = createFakeServer({
+    recording: recording === "finished" || recording === "expired" ? recording : undefined,
     llmHealth: llmHealth === "healthy" || llmHealth === "failing" ? llmHealth : undefined,
     latencyMs: 120,
     arrDemo: params.has("arrDemo"),
@@ -63,8 +65,10 @@ export function installMockBackend(): void {
     onAirLayout: params.get("onair") ?? undefined,
     householdAudio: true,
     liveProviderDemo: params.get("sessions") === "live",
+    screenFitDemo: params.get("mock") === "screen-fit",
     remoteBudgetDemo: params.get("sessions") !== "single",
-    pausedSessionDemo: params.get("sessions") === "paused",
+    viewerConnectionDemo: params.getAll("sessions").includes("viewer-connection"),
+    pausedSessionDemo: params.getAll("sessions").includes("paused"),
     cluster,
     clusterFollower,
     startup: params.get("startup") ?? undefined,

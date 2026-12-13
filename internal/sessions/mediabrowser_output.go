@@ -84,7 +84,9 @@ func (b *Broker) mediaBrowserFallback(ps *core.PlaySession, caps core.ClientCaps
 			(d.Kind == core.DecisionRemux && !opts.DirectStream) {
 			return d, false
 		}
-		d.StartupAVC = caps.StartupAVC
+		if caps.StartupAVC {
+			markStartupAVC(&d)
+		}
 		return constrainedH264(d, ps.Info, caps, caps.StartupAVC || b.h264EncoderVerified())
 	}
 	if profile := caps.Profiles; profile != nil && !caps.ConvertSurroundAudio {

@@ -354,8 +354,8 @@ func plexAndroidClient(pr *Request) bool {
 	if pr == nil {
 		return false
 	}
-	product := strings.ToLower(pr.Product)
-	return product == "plex for android" || product == "plex for android (mobile)" ||
+	product := strings.ToLower(strings.TrimSpace(pr.Product))
+	return plexAndroidTVClient(pr) || product == "plex for android" || product == "plex for android (mobile)" ||
 		(strings.HasPrefix(product, "plex for android") && (strings.Contains(product, "(tv)") || strings.Contains(strings.ToLower(pr.Device), "shield")))
 }
 
@@ -856,6 +856,9 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	// /decision and start.mpd (notably Plex for Samsung).
 	if hasEntry {
 		prior := entry.requested
+		if pr.ScreenResolution == "" {
+			p.caps.Screen = prior.caps.Screen
+		}
 		if !q.Has("maxVideoBitrate") && !q.Has("videoBitrate") && prior.opts.MaxBitrateKbps > 0 &&
 			(p.opts.MaxBitrateKbps == 0 || prior.opts.MaxBitrateKbps < p.opts.MaxBitrateKbps) {
 			p.opts.MaxBitrateKbps = prior.opts.MaxBitrateKbps
@@ -1430,6 +1433,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 						targets = slices.DeleteFunc(targets, func(c string) bool { return !p.caps.SupportsVideo(c) })
 					}
 					native = (v.DolbyVision && strings.EqualFold(p.caps.Platform, "Android") && frontend.SupportsDVProfile(p.caps, v.DolbyVisionProfile)) ||
+						dec.AudioCodec == "truehd" || dec.AudioCodec == "mlp" ||
 						(v.Codec != "" && len(targets) > 0 && !slices.Contains(targets, v.Codec))
 				}
 				protocol := ps.Resolution.Release.Protocol
@@ -1942,8 +1946,15 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 	// change, and answering direct play makes it keep ranging the original
 	// part instead of calling start (#420).
 	belowSource := !dec.VideoCopy && qualityBelowSource(p.caps, ps.Info)
+	// The Android TV player needs the real decision for a TrueHD track the
+	// file path could not keep, including a client without passthrough.
+	trueHDConversion := false
+	if plexAndroidTVClient(pr) && mustConvert {
+		audio := selectedAudioStream(ps.Info, dec)
+		trueHDConversion = audio != nil && audio.Codec == "truehd"
+	}
 	mdeDirect := p.mde && p.opts.DirectPlay && !belowSource && !dec.StripDolbyVision && !dec.BurnSubtitles && (!pm4k || dec.Kind == frontend.DecisionDirectPlay) && len(p.opts.AudioFilters) == 0 && !ownerConverts &&
-		!(onDemandSession(ps) && (mustConvert || (p.opts.DirectStream && dec.Kind != frontend.DecisionDirectPlay)))
+		!trueHDConversion && !(onDemandSession(ps) && (mustConvert || (p.opts.DirectStream && dec.Kind != frontend.DecisionDirectPlay)))
 	shown := dec
 	if mdeDirect {
 		shown = frontend.Decision{Kind: frontend.DecisionDirectPlay, VideoCopy: true, AudioCopy: true, Container: ps.Info.Container}
@@ -2631,6 +2642,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 
 	dec := frontend.OutputDecision(entry.decision, func() frontend.Decision {
 		opts := entry.opts
+		opts.ScreenMaxHeight = ps.Screen.ReleaseCeiling()
 		opts.Protocol = frontend.ProtocolHLS
 		opts.DirectPlay = false
 		opts.DirectStream = opts.DirectStream || p.opts.DirectPlay

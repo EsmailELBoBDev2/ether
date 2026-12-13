@@ -23,7 +23,8 @@ func init() {
 func toneSpeedScope(cache *decodeProbeCache, hw core.HWAccel) string {
 	// Reuse the capability identity (node, host, Ether version, driver and
 	// device) and keep independently measured scaling options apart.
-	variant := "v1"
+	// Earlier versions could store estimated rates from timed-out routes.
+	variant := "v2"
 	if hw.NoGPUScale {
 		variant += ":cpu-scale"
 	}

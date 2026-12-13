@@ -455,7 +455,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	r.p = core.PlaySession{
 		ID: row.ID, UserID: row.UserID, Key: row.Key, ClientID: row.ClientID,
 		Username: row.Username, TitleName: row.TitleName, StartedAt: row.StartedAt,
-		Decision: row.Decision, DecisionAudioCopy: row.DecisionAudioCopy, QualityFallback: row.QualityFallback,
+		Screen: row.Screen, Decision: row.Decision, DecisionAudioCopy: row.DecisionAudioCopy, QualityFallback: row.QualityFallback,
 		BytesServed: row.BytesServed, Failovers: row.Failovers, DownFailovers: row.DownFailovers,
 		Info: core.MediaInfo{Duration: row.Info.Duration}, Origin: row.Origin, SourceIndexer: row.SourceIndexer,
 		Client: core.ClientCaps{

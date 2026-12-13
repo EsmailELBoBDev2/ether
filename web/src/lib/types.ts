@@ -1,3 +1,4 @@
+import type { ScreenSize } from "./screen";
 /** Mirrors of the Go config/API types (internal/config, internal/admin). */
 
 import type { ViewerLifecycle } from "./contract";
@@ -1263,6 +1264,7 @@ export interface CandidateTrace {
   route?: string;
 }
 export interface ResolverTrace {
+  screen?: ScreenSize;
   playbackReason?: string;
   pluginKind?: boolean;
   downgrade?: string;

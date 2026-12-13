@@ -69,6 +69,9 @@ var (
 	// no new torrent for now, cached or not. The provider still answers and
 	// serves what it holds, so this is not an outage.
 	ErrDownloadLimit = fmt.Errorf("debrid: %w", core.ErrDownloadLimit)
+	// ErrStoredLimit is ErrDownloadLimit for an account that holds as many
+	// items as it may store (AllDebrid MAGNET_TOO_MANY).
+	ErrStoredLimit = fmt.Errorf("debrid: %w", core.ErrStoredLimit)
 	// ErrTooLarge is a torrent that exceeds the provider's or account plan's
 	// maximum torrent size (e.g. TorBox DOWNLOAD_TOO_LARGE, Real-Debrid 29,
 	// AllDebrid MAGNET_TOO_LARGE, Debrid-Link torrentTooBig). Another
@@ -255,8 +258,11 @@ type Acquired struct {
 	TorrentID string
 	File      File
 	// Added reports whether this call added the torrent to the account.
-	Added  bool
-	direct *DirectLink // when acquisition already obtained the signed URL
+	Added bool
+	// maybeHeld marks an add whose answer may name an item that was already
+	// on the account: it is never removed as this call's own.
+	maybeHeld bool
+	direct    *DirectLink // when acquisition already obtained the signed URL
 }
 
 // Handle identifies a file for link generation.
@@ -718,6 +724,10 @@ type listCache struct {
 	nextBackground time.Time
 	byHash         map[string]string
 	flight         *listFlight
+	// heldAt and held describe the last account listing: when it was asked
+	// for and every hash it held, in any state (see showedHeld).
+	heldAt time.Time
+	held   map[string]struct{}
 }
 
 const listTTL = time.Minute
@@ -886,6 +896,9 @@ func (c *listCache) remember(hash, id string) {
 	c.mu.Lock()
 	if c.byHash != nil {
 		c.byHash[key] = id
+	}
+	if c.held != nil {
+		c.held[key] = struct{}{}
 	}
 	if c.flight != nil {
 		if c.flight.added == nil {

@@ -1,3 +1,4 @@
+import { readScreen, screenLabel } from "../../lib/screen";
 import {
   Badge,
   Button,
@@ -80,6 +81,7 @@ function normalizeTrace(raw: Record<string, unknown>, i: number): ResolverTrace 
     titleKey: String(raw.titleKey ?? i),
     titleName: String(raw.titleName ?? t("Trace {n}", { n: i + 1 })),
     profile: String(raw.profile ?? ""),
+    screen: readScreen(raw.screen ?? nested.screen ?? limits.screen ?? nestedLimits.screen),
     profileMaxHeight: configuredCeiling(
       raw.profileMaxHeight ??
         nested.profileMaxHeight ??
@@ -247,6 +249,7 @@ export function HistoryTab() {
         ...raw,
         chooser: raw.chooser ?? open.chooser,
         chosenVersion: raw.chosenVersion ?? open.chosenVersion,
+        screen: raw.screen ?? detail.data.screen,
         profileMaxHeight: raw.profileMaxHeight ?? detail.data.profileMaxHeight,
         clientMaxHeight: raw.clientMaxHeight ?? detail.data.clientMaxHeight,
         effectiveMaxHeight: raw.effectiveMaxHeight ?? detail.data.effectiveMaxHeight,
@@ -359,6 +362,9 @@ export function HistoryTab() {
                       return (
                         <span className="flex flex-wrap items-center gap-1">
                           <Badge variant="secondary">{h.profile}</Badge>
+                          {h.screen ? (
+                            <Badge variant="outline">{screenLabel(h.screen)}</Badge>
+                          ) : null}
                           {capped ? (
                             <Badge
                               variant="outline"
@@ -621,6 +627,7 @@ export function TraceDetail({
                     : t("unlimited"),
                 })
               : t("unknown")}
+            {trace.screen ? ` · ${screenLabel(trace.screen)}` : ""}
           </p>
         </div>
       ) : null}

@@ -67,6 +67,29 @@ var ErrMissingDefinition = fmt.Errorf("indexer definition is not installed: %w",
 // Remaining is the shared indexer status returned by the budget store.
 type Remaining = core.IndexerStatus
 
+// indexerHealth is the current availability shown in source diagnostics.
+func indexerHealth(enabled, missingDefinition bool, pausedUntil, retryAt, now int64) string {
+	switch {
+	case !enabled:
+		return "disabled"
+	case missingDefinition:
+		return "missing_definition"
+	case pausedUntil > now:
+		return "paused"
+	case retryAt > now:
+		return "rate_limited"
+	default:
+		return "ok"
+	}
+}
+
+// Health reports the same availability as the Usage report, without querying usage history.
+func (c *Client) Health(ctx context.Context) string {
+	now := c.now()
+	retryAt, _ := c.rateLimitUntil(ctx)
+	return indexerHealth(c.Config().Enabled, c.missingDefinition(), c.br.pausedUntil(now), retryAt.Unix(), now.Unix())
+}
+
 func (c *Client) missingDefinition() bool {
 	cfg := c.Config()
 	if !cfg.IsBuiltin() {

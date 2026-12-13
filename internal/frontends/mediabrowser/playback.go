@@ -23,6 +23,8 @@ import (
 )
 
 type playbackRequest struct {
+	ScreenResolution    string             `json:"-"`
+	DevicePixelRatio    string             `json:"-"`
 	MediaSourceId       string             `json:"MediaSourceId"`
 	LiveStreamId        string             `json:"LiveStreamId"`
 	OpenToken           string             `json:"OpenToken"`
@@ -48,6 +50,10 @@ type playbackRequest struct {
 // a number inside DeviceProfile) still plays instead of 400ing (#404).
 func (p *playbackRequest) UnmarshalJSON(data []byte) error {
 	var raw struct {
+		ScreenResolution    json.RawMessage
+		ScreenWidth         json.RawMessage
+		ScreenHeight        json.RawMessage
+		DevicePixelRatio    json.RawMessage
 		MediaSourceId       caps.FlexString    `json:"MediaSourceId"`
 		LiveStreamId        caps.FlexString    `json:"LiveStreamId"`
 		OpenToken           caps.FlexString    `json:"OpenToken"`
@@ -89,7 +95,21 @@ func (p *playbackRequest) UnmarshalJSON(data []byte) error {
 		n := int(f)
 		return &n
 	}
+	// A malformed optional screen report must never invalidate PlaybackInfo.
+	screenValue := func(raw json.RawMessage) string {
+		var value string
+		if json.Unmarshal(raw, &value) == nil {
+			return value
+		}
+		return string(raw)
+	}
+	resolution := screenValue(raw.ScreenResolution)
+	if w, h := screenValue(raw.ScreenWidth), screenValue(raw.ScreenHeight); resolution == "" && w != "" && h != "" {
+		resolution = w + "x" + h
+	}
 	*p = playbackRequest{
+		ScreenResolution:    resolution,
+		DevicePixelRatio:    screenValue(raw.DevicePixelRatio),
 		MediaSourceId:       string(raw.MediaSourceId),
 		LiveStreamId:        string(raw.LiveStreamId),
 		OpenToken:           string(raw.OpenToken),
@@ -378,6 +398,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		i.catchUpPlaybackInfo(w, r, v, credential, wireID, body.PlaySessionId, capability.Client, delivery, playback)
 		return
 	}
+	capability.Client.Screen = playbackScreen(r, dev.Client, dev.Platform, body.ScreenResolution, body.DevicePixelRatio)
 	adaptiveHLS := queryBool(r, "EnableAdaptiveBitrateStreaming", false)
 	capability.Client.AwaitAdmissionIndex = capability.Client.AwaitAdmissionIndex || adaptiveHLS
 	scope := frontend.VersionScope{Viewer: v, Device: dev, Protocol: i.protocol, Caps: capability.Client}
@@ -2167,6 +2188,7 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		capability.Client.Screen = playbackScreen(r, dev.Client, dev.Platform, "", "")
 		request := frontend.PlanRequest{Viewer: viewer, Device: dev, Protocol: i.protocol, Item: key, Version: version, DetailSource: detailSource, ExpectedSourceETag: expectedETag, Caps: capability.Client, Intent: frontend.PlayIntent{ExactVersion: version != "", AllowVersionFallback: true, KeepVersion: true, Options: frontend.DecideOptions{DirectPlay: true, DirectStream: true}}}
 		lazy.ServeAuthenticated(w, r, credential, request)
 		return

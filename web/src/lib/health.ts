@@ -1,3 +1,4 @@
+import { readScreen, type ScreenSize } from "./screen";
 import { configFieldMessage, configFieldTarget } from "./config-fields";
 import { settingsIndex } from "./settings-index";
 import type { FieldError } from "./types";
@@ -1191,6 +1192,7 @@ export interface NowPlaying {
   decision: string;
   decisionReason: string;
   qualityFallback?: string;
+  screen?: ScreenSize;
   /** Whether the current decision copies each stream; a remux with audioCopy false is transcoding only the audio. */
   videoCopy: boolean;
   audioCopy: boolean;
@@ -1362,6 +1364,7 @@ export function normalizeSessions(v: unknown): NowPlaying[] {
       ...(platform ? { platform } : {}),
       decision: str(pick(s, "Decision", "decision")),
       decisionReason: str(pick(s, "decisionReason", "DecisionReason")),
+      screen: readScreen(s.screen),
       qualityFallback: str(pick(s, "qualityFallback", "QualityFallback")),
       videoCopy: pick(s, "decisionVideoCopy", "DecisionVideoCopy") === true,
       audioCopy: pick(s, "decisionAudioCopy", "DecisionAudioCopy") === true,

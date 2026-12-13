@@ -88,7 +88,7 @@ import {
   type FakeTitle,
 } from "./data";
 import { createMetadataMock } from "./metadata";
-import { createExperienceMock } from "./experience";
+import { createExperienceMock, mockViewerConnectionFallback } from "./experience";
 import { createMaintenance } from "./maintenance";
 import { createProblemsMock } from "./problems";
 import { createOpsMock, UNREACHABLE } from "./ops";
@@ -163,8 +163,10 @@ export interface FakeOptions {
   /** Preview the global disc-menu switch. */
   discMenus?: "on" | "off" | "locked";
   /** Include a remote stream capped by the shared upload budget (browser mock preview). */
+  screenFitDemo?: boolean;
   remoteBudgetDemo?: boolean;
   pausedSessionDemo?: boolean;
+  viewerConnectionDemo?: boolean;
   liveProviderDemo?: boolean;
   /** Seed pre-rolls, their recent plays and a video still converting. */
   prerolls?: boolean;
@@ -186,6 +188,7 @@ export interface FakeOptions {
   hostedHealth?: boolean;
   /** Starts with no problems (the "All healthy" state). */
   problemsEmpty?: boolean;
+  recording?: "finished" | "expired";
   sourceCooldown?: boolean;
   sharedDatabaseFolder?: boolean;
   viewerReports?: boolean;
@@ -352,7 +355,7 @@ function defaultConfig(remoteBudgetDemo = false): EtherConfig {
       {
         id: "i4",
         name: "Stream Addon",
-        url: "https://addon.example/manifest.json",
+        url: "https://addon.example (saved)",
         apiKey: "",
         dailyLimit: 0,
         dailyGrabs: 0,
@@ -1137,13 +1140,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const watchlistChanges = new Map<string, boolean>();
   const savedForViewer = (viewerId: number, key: string) =>
     watchlistChanges.get(`${viewerId}:${key}`) ?? Number(key.slice(-2)) % 4 === 0;
-  const releaseConsole = createReleaseConsoleMock(catalog);
+  const releaseConsole = createReleaseConsoleMock(catalog, opts.screenFitDemo);
   const trash = createTrashMock();
   const maintenance = createMaintenance(opts.hostedHealth);
   const experience = createExperienceMock(
     undefined,
     releaseConsole.samplePlay(),
     opts.sourceCooldown,
+    opts.screenFitDemo,
+    opts.viewerConnectionDemo,
   );
   const sites = createSitesMock();
   const cacheMock = createCacheMock(opts.cacheRestart, (key) => byKey.get(String(key))?.title);
@@ -1157,6 +1162,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   });
   const problemsMock = createProblemsMock({
     empty: opts.problemsEmpty,
+    recording: opts.recording,
     sharedDatabaseFolder: opts.sharedDatabaseFolder,
     viewerReports: opts.viewerReports,
     sourceCooldown: opts.sourceCooldown,
@@ -2303,6 +2309,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         },
       ],
     };
+    const pausedSession = { liveness: "paused", encoder: { phase: "released" } };
     const remoteSession = {
       ID: "s2",
       UserID: 3,
@@ -2506,9 +2513,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
                 TitleName: "Saturday Football",
                 Username: "Sam Rivera",
                 Client: {
-                  product: "Plex for Apple TV",
-                  deviceName: "Living Room",
-                  platform: "tvOS",
+                  product: opts.screenFitDemo ? "Plex Web" : "Plex for Apple TV",
+                  deviceName: opts.screenFitDemo ? "MacBook Pro" : "Living Room",
+                  platform: opts.screenFitDemo ? "Chrome" : "tvOS",
                 },
                 Decision: "copy",
                 decisionVideoCopy: true,
@@ -2541,6 +2548,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
                 Key: session.key,
                 ratingKey: Number(session.key) || 0,
                 TitleName: `${session.title} (${session.year})`,
+                ...(opts.screenFitDemo ? { screen: { width: 2560, height: 1440 } } : {}),
                 Username: "Sam Rivera",
                 Client: {
                   product: "Plex for Apple TV",
@@ -2549,11 +2557,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
                   remote: false,
                 },
                 ip: "192.168.1.42",
-                Decision: opts.pausedSessionDemo ? "transcode" : "directplay",
-                decisionVideoCopy: !opts.pausedSessionDemo,
-                ...(opts.pausedSessionDemo
-                  ? { liveness: "paused", encoder: { phase: "released" } }
+                Decision:
+                  opts.pausedSessionDemo || opts.viewerConnectionDemo ? "transcode" : "directplay",
+                decisionVideoCopy: !opts.pausedSessionDemo && !opts.viewerConnectionDemo,
+                ...(opts.viewerConnectionDemo
+                  ? { qualityFallback: mockViewerConnectionFallback }
                   : {}),
+                ...(opts.pausedSessionDemo && !opts.viewerConnectionDemo ? pausedSession : {}),
                 decisionAudioCopy: true,
                 bitrateKbps: 6540,
                 sourceVideo: "H.264 1080p SDR",
@@ -2573,8 +2583,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
                   requested: true,
                   pictured: true,
                   startTime: 1.8e9,
-                  bufferEvents: 0,
-                  buffering: 0,
+                  bufferEvents: opts.viewerConnectionDemo ? 3 : 0,
+                  buffering: opts.viewerConnectionDemo ? 8e9 : 0,
                 },
                 Resolution: {
                   release: {
@@ -2583,7 +2593,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
                   },
                 },
               },
-              ...(opts.remoteBudgetDemo ? [remoteSession] : []),
+              ...(opts.pausedSessionDemo && opts.viewerConnectionDemo
+                ? [{ ...remoteSession, ...pausedSession }]
+                : opts.remoteBudgetDemo
+                  ? [remoteSession]
+                  : []),
             ],
       },
     };

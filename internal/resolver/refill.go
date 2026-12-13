@@ -153,14 +153,15 @@ func (s *Service) refillSearchCache(title *core.Title, unattended, readyPlay boo
 	s.bgWG.Add(1)
 	go func() {
 		defer s.bgWG.Done()
+		var results []core.Release
 		var err error
 		mark := refillMark{}
 		defer func() {
-			s.finishLiveSearch(ls, nil)
 			cancel()
 			s.bgMu.Lock()
 			defer s.bgMu.Unlock()
 			if s.refills[key].done != done {
+				s.finishLiveSearch(ls, nil)
 				close(done)
 				return
 			}
@@ -177,6 +178,9 @@ func (s *Service) refillSearchCache(title *core.Title, unattended, readyPlay boo
 			}
 			mark.until = s.now().Add(next)
 			s.refillRetryAfter[key] = mark
+			// Both the live search and refill waiters must observe the
+			// published outcome, including an empty answer, on completion.
+			s.finishLiveSearch(ls, results)
 			delete(s.refills, key)
 			close(done)
 		}()
@@ -194,13 +198,12 @@ func (s *Service) refillSearchCache(title *core.Title, unattended, readyPlay boo
 		ls.retarget(sreq)
 		// Recheck the cache: a foreground search may have filled it since
 		// admission. No admin-console discovery/observation side effects.
-		var results []core.Release
 		ctx, coverage := core.WithSearchCoverage(ctx)
 		entry, _ := s.searchEntryFor(sreq)
 		fresh := !unattended && (entry.incomplete || s.searchNeedsRefresh(ctx, title, sreq))
 		freshSearch.Store(fresh && searchCacheKey(sreq) == key)
 		results, _, err = s.searchCached(ctx, sreq, fresh)
-		if err == nil && len(results) == 0 && !coverage.Incomplete() && searchCacheKey(sreq) == key {
+		if err == nil && ctx.Err() == nil && len(results) == 0 && !coverage.Incomplete() && searchCacheKey(sreq) == key {
 			mark.emptyFor = &sreq
 		}
 		if !unattended && err == nil && len(results) > 0 {

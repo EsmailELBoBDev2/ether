@@ -3,6 +3,7 @@ package hoststat
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -11,6 +12,12 @@ import (
 // tighter ancestor limits shared with sibling processes. A private Docker
 // cgroup namespace exposes its own limit at the root of the mount instead.
 func memoryGroups(root string) []cacheMemoryGroup {
+	if root == "" {
+		if runtime.GOOS != "linux" {
+			return nil
+		}
+		root = "/"
+	}
 	mount := filepath.Join(root, "sys/fs/cgroup")
 	v2 := cacheMemoryGroup{dir: mount, limit: "memory.max", current: "memory.current"}
 	v1 := cacheMemoryGroup{dir: filepath.Join(mount, "memory"), limit: "memory.limit_in_bytes", current: "memory.usage_in_bytes"}

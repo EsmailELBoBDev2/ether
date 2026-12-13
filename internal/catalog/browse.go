@@ -100,23 +100,23 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		rank = &rankProjection{facts: cand.Facts | c.policyFacts(c.visibilityFor(ctx)) | c.viewerPolicyFacts(ctx), detail: cand.Detail}
 		rkey = bkey + fmt.Sprintf("|rank:%d", rank.facts)
 	}
-	c.cacheMu.RLock()
-	if ent, ok := c.browseCache[bkey]; pageCacheable && !q.SortLastViewed && ok && ent.gen == gen && ent.minute == minBucket {
+	c.cacheMu.Lock()
+	if ent, ok := c.browseCache.Get(bkey); pageCacheable && !q.SortLastViewed && ok && ent.gen == gen && ent.minute == minBucket {
+		c.cacheMu.Unlock()
 		items := make([]core.Title, len(ent.page.Items))
 		for i := range ent.page.Items {
 			items[i] = cloneTitle(ent.page.Items[i])
 		}
-		c.cacheMu.RUnlock()
 		c.kickBrowseMovieYears(ctx, items)
 		return core.Page{Items: items, Total: ent.page.Total, TotalExact: ent.page.TotalExact}, nil
 	}
-	if ent, ok := c.browseCache[rkey]; rank != nil && pageCacheable && !q.SortLastViewed && ok && ent.gen == gen && ent.minute == minBucket {
+	if ent, ok := c.browseCache.Get(rkey); rank != nil && pageCacheable && !q.SortLastViewed && ok && ent.gen == gen && ent.minute == minBucket {
+		c.cacheMu.Unlock()
 		items := make([]core.Title, len(ent.page.Items))
 		for i := range ent.page.Items {
 			items[i] = cloneTitle(ent.page.Items[i])
 		}
 		partial := slices.Clone(ent.partial)
-		c.cacheMu.RUnlock()
 		if err := c.finishRankPage(ctx, cand, items, partial); err != nil {
 			return core.Page{}, err
 		}
@@ -127,7 +127,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	if !cacheable {
 		hasCnt = false
 	}
-	c.cacheMu.RUnlock()
+	c.cacheMu.Unlock()
 
 	if q.Filter.LocalOnly && q.NoTotal {
 		empty, err := c.consoleDomainEmpty(ctx, q.Filter)
@@ -182,10 +182,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		page := core.Page{Items: []core.Title{}, Total: total, TotalExact: true}
 		if pageCacheable && !q.SortLastViewed && c.writeGen.Load() == gen {
 			c.cacheMu.Lock()
-			if len(c.browseCache) >= 512 {
-				c.browseCache = map[string]cachedBrowse{}
-			}
-			c.browseCache[bkey] = cachedBrowse{page: page, gen: gen, minute: minBucket}
+			c.browseCache.Add(bkey, cachedBrowse{page: page, gen: gen, minute: minBucket})
 			c.cacheMu.Unlock()
 		}
 		return page, nil
@@ -383,10 +380,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 			cachedItems[i] = cloneTitle(items[i])
 		}
 		c.cacheMu.Lock()
-		if len(c.browseCache) >= 512 {
-			c.browseCache = map[string]cachedBrowse{}
-		}
-		c.browseCache[key] = cachedBrowse{page: core.Page{Items: cachedItems, Total: total, TotalExact: totalExact}, gen: gen, minute: minBucket, partial: partial}
+		c.browseCache.Add(key, cachedBrowse{page: core.Page{Items: cachedItems, Total: total, TotalExact: totalExact}, gen: gen, minute: minBucket, partial: partial})
 		c.cacheMu.Unlock()
 	}
 	c.kickBrowseMovieYears(ctx, items)

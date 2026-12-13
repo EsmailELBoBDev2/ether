@@ -3,6 +3,7 @@ package adapters
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -19,22 +20,11 @@ import (
 )
 
 const (
-	MaxKindExpandPages           = 20
-	MaxKindExpandItems           = 2000
-	containerExpandFacet         = "__container__"
-	maxContainerHydratePerPlugin = 4
-	containerHydrateBGTimeout    = 2 * time.Minute
+	MaxKindExpandPages        = 20
+	MaxKindExpandItems        = 2000
+	containerExpandFacet      = "__container__"
+	containerHydrateBGTimeout = 2 * time.Minute
 )
-
-// containerHydrateWait bounds how long opening an unhydrated (or stale)
-// container waits for its first page of children before returning stored rows
-// while pagination continues in the background.
-var containerHydrateWait = 1800 * time.Millisecond
-
-type containerHydrateCall struct {
-	firstPage chan struct{}
-	startedAt time.Time
-}
 
 // expansionErrorCooldown suppresses immediately re-launching a facet or
 // container expansion after a failed attempt, so repeated opens of a failing
@@ -49,9 +39,7 @@ type expandWaitState struct {
 // firstOpenWait bounds how long the first page of a studio or performer
 // waits for its fill's first page: the plugin returns the newest titles first,
 // so once that page is stored the first screen is already right, and the rest
-// of the catalogue keeps filling in behind the viewer's scroll. Matches
-// containerHydrateWait so cold person/facet opens stay responsive (~1.8s)
-// while background expansion completes.
+// of the catalogue keeps filling in behind the viewer's scroll.
 var firstOpenWait = 1800 * time.Millisecond
 
 var (
@@ -71,7 +59,7 @@ type expandTarget struct {
 
 // MaybeExpand checks whether viewer browse query q opens a single declared
 // expandable facet bucket or a plugin person's credits on lib. When no fresh
-// expansion exists within ttlHours it launches one via Manager.StartExpandJob.
+// expansion exists within ttlHours it launches one in the viewer expansion pool.
 // The first page of the slice then waits (at most firstOpenWait) for the
 // fill's first stored page, so the first open shows the newest titles. It
 // reports whether it gave up before that page arrived; later pages never wait.
@@ -178,6 +166,7 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 		errCooldown = ttl
 	}
 	var waits []*expandWaitState
+	capacityPending := false
 	now := c.items.Now()
 	routePath := "/ether/v1/kinds/" + rec.KindKey + "/expand"
 	anyRunning := false
@@ -185,8 +174,9 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 
 	for _, t := range targets {
 		dedupKey := rec.KindKey + "\x00" + t.facet + "\x00" + t.valueKey
+		exp, ok, err := c.items.GetFacetExpansion(ctx, rec.PluginID, rec.KindKey, t.facet, t.valueKey)
 		expandLaunchMu.Lock()
-		if c.mgr.IsExpandJobRunning(rec.PluginID, dedupKey) {
+		if c.mgr.JoinExpandJob(rec.PluginID, dedupKey, true) {
 			if v, ok := expandReady.Load(dedupKey); ok {
 				ws := v.(*expandWaitState)
 				if firstOpenWait > 0 && time.Since(ws.startedAt) < firstOpenWait {
@@ -201,8 +191,7 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 			anyRunning = true
 			continue
 		}
-		exp, ok, err := c.items.GetFacetExpansion(ctx, rec.PluginID, rec.KindKey, t.facet, t.valueKey)
-		if err == nil && ok && (exp.IsFresh(now, ttl) || exp.IsInErrorCooldown(now, errCooldown)) {
+		if ctx.Err() != nil || (err == nil && ok && (exp.IsFresh(now, ttl) || exp.IsInErrorCooldown(now, errCooldown))) {
 			expandLaunchMu.Unlock()
 			continue
 		}
@@ -211,7 +200,7 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 		var firstOnce sync.Once
 		signal := func() { firstOnce.Do(func() { close(firstPage) }) }
 		target := t
-		started, startErr := c.mgr.StartExpandJob(rec.PluginID, routePath, dedupKey, func(jobCtx context.Context, run *plugins.ExpandJobRunner) error {
+		started, startErr := c.mgr.StartExpandJobPriority(rec.PluginID, routePath, dedupKey, true, func(jobCtx context.Context, run *plugins.ExpandJobRunner) error {
 			defer func() {
 				expandReady.Delete(dedupKey)
 				signal()
@@ -219,7 +208,7 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 			<-ready
 			c.markExpansionRunning(jobCtx, rec, lib.ID, target.facet, target.valueKey)
 			return c.runFacetExpansion(jobCtx, run, rec, lib.ID, routePath, target, signal)
-		})
+		}, nil)
 		if startErr == nil && !started {
 			close(ready)
 			expandLaunchMu.Unlock()
@@ -230,6 +219,7 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 		if startErr != nil {
 			close(ready)
 			expandLaunchMu.Unlock()
+			capacityPending = capacityPending || errors.Is(startErr, core.ErrJobsBusy)
 			c.log.Debug("facet expansion deferred", "plugin", rec.PluginID, "kind", rec.KindKey, "facet", t.facet, "err", startErr)
 			continue
 		}
@@ -242,7 +232,7 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 	}
 
 	if !anyRunning {
-		return false
+		return capacityPending
 	}
 	// The first page waits at most once per running fill (remaining time from
 	// startedAt up to firstOpenWait) for the first stored page; callers arriving
@@ -277,7 +267,7 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 			return true
 		}
 	}
-	return hasExpiredInflight
+	return hasExpiredInflight || capacityPending
 }
 
 func (c *KindCatalog) runFacetExpansion(jobCtx context.Context, run *plugins.ExpandJobRunner, rec pluginitems.KindRecord, libID core.LibraryID, routePath string, target expandTarget, firstPage func()) error {
@@ -337,7 +327,7 @@ func (c *KindCatalog) runFacetExpansion(jobCtx context.Context, run *plugins.Exp
 		}
 
 		callStart := time.Now()
-		resp, err := run.Call(plugins.WithBackgroundCall(jobCtx), plugins.Request{
+		resp, err := run.Call(jobCtx, plugins.Request{
 			PluginID: rec.PluginID,
 			Method:   http.MethodPost,
 			Path:     routePath,
@@ -451,7 +441,7 @@ func containerExpandDedupKey(pluginID, kindKey string, itemRef core.ItemRef) str
 // container currently has 0 stored direct children, unless a recent failure
 // recorded on plugin_facet_expansions is still within expansionErrorCooldown.
 // Concurrent opens of the same (plugin, kind, itemRef) share one single-flight
-// expand job via Manager.StartExpandJob. Callers wait at most the remaining
+// expand job via the manager. Callers wait at most the remaining
 // firstOpenWait window from the job's start (clamped by ctx.Deadline()) for
 // page 1 to upsert, while later pages continue in the background through the
 // expand job.
@@ -465,8 +455,7 @@ func (c *KindCatalog) maybeExpandContainer(ctx context.Context, rec pluginitems.
 }
 
 // expandContainer starts (or joins) a container's expansion. A viewer's open
-// (interactive) may use one slot beyond the background pool; when even that
-// is busy the expansion is queued and retried, never dropped.
+// uses the viewer pool. A speculative search expansion can be deferred.
 func (c *KindCatalog) expandContainer(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, container core.KindItem, interactive bool) (bool, bool) {
 	if c == nil || c.items == nil || c.mgr == nil || core.NoContainerExpand(ctx) {
 		return false, false
@@ -486,77 +475,66 @@ func (c *KindCatalog) expandContainer(ctx context.Context, rec pluginitems.KindR
 	routePath := "/ether/v1/kinds/" + rec.KindKey + "/expand"
 	dedupKey := containerExpandDedupKey(rec.PluginID, rec.KindKey, container.Ref)
 
-	expandLaunchMu.Lock()
-	if c.mgr.IsExpandJobRunning(rec.PluginID, dedupKey) {
-		var ws *expandWaitState
-		if v, ok := expandReady.Load(dedupKey); ok {
-			ws, _ = v.(*expandWaitState)
-		}
-		expandLaunchMu.Unlock()
-		if interactive && ws != nil {
-			return true, c.waitFirstOpen(ctx, ws)
-		}
-		return true, false
-	}
-	if ctx.Err() != nil {
-		expandLaunchMu.Unlock()
+	if !interactive && c.deferIfBlocked(dedupKey, rec, lib, container) {
 		return false, false
 	}
 	now := c.items.Now()
 	exp, hasExp, expErr := c.items.GetFacetExpansion(ctx, rec.PluginID, rec.KindKey, containerExpandFacet, container.ID)
 	if expErr == nil && hasExp {
 		if exp.IsInErrorCooldown(now, errCooldown) {
-			expandLaunchMu.Unlock()
 			return false, false
 		}
 		if exp.IsFresh(now, ttl) {
 			hasChildren, _, childErr := c.items.ChildrenFreshness(ctx, lib.ID, container.Ref)
 			if childErr == nil && hasChildren {
-				expandLaunchMu.Unlock()
 				return false, false
 			}
 		}
 	}
 
-	ready := make(chan struct{})
-	firstPage := make(chan struct{})
-	var firstOnce sync.Once
-	signal := func() { firstOnce.Do(func() { close(firstPage) }) }
-
-	started, startErr := c.mgr.StartExpandJobPriority(rec.PluginID, routePath, dedupKey, interactive, func(jobCtx context.Context, run *plugins.ExpandJobRunner) error {
-		defer func() {
-			expandReady.Delete(dedupKey)
-			signal()
-		}()
-		<-ready
+	started, pending, err := c.startContainerFill(ctx, rec, dedupKey, routePath, interactive, func(jobCtx context.Context, run *plugins.ExpandJobRunner, signal func()) error {
 		c.markExpansionRunning(jobCtx, rec, lib.ID, containerExpandFacet, container.ID)
 		return c.runContainerExpansion(jobCtx, run, rec, lib.ID, routePath, container, signal)
-	}, func() { c.background.Start(c.kickDeferredExpansions) })
-	if startErr == nil && !started {
-		var ws *expandWaitState
-		if v, ok := expandReady.Load(dedupKey); ok {
-			ws, _ = v.(*expandWaitState)
-		}
-		close(ready)
-		expandLaunchMu.Unlock()
-		if interactive && ws != nil {
-			return true, c.waitFirstOpen(ctx, ws)
-		}
-		return true, false
+	})
+	var busy *plugins.ExpandJobBusyError
+	if !interactive && errors.As(err, &busy) {
+		c.log.Debug("container expansion deferred", "plugin", rec.PluginID, "kind", rec.KindKey, "container", container.ID, "level", container.Level, "err", err)
+		c.deferExpansion(dedupKey, rec, lib, container, busy.Retry)
 	}
-	if startErr != nil {
-		close(ready)
+	return started, pending
+}
+
+func (c *KindCatalog) startContainerFill(ctx context.Context, rec pluginitems.KindRecord, dedupKey, routePath string, interactive bool, fill func(context.Context, *plugins.ExpandJobRunner, func()) error) (bool, bool, error) {
+	expandLaunchMu.Lock()
+	if err := ctx.Err(); err != nil {
 		expandLaunchMu.Unlock()
-		c.log.Debug("container expansion deferred", "plugin", rec.PluginID, "kind", rec.KindKey, "container", container.ID, "level", container.Level, "err", startErr)
-		c.deferExpansion(dedupKey, rec, lib, container)
-		return false, false
+		return false, interactive, err
 	}
+	if c.mgr.JoinExpandJob(rec.PluginID, dedupKey, interactive) {
+		v, _ := expandReady.Load(dedupKey)
+		ws, _ := v.(*expandWaitState)
+		expandLaunchMu.Unlock()
+		return true, interactive && (ws == nil || c.waitFirstOpen(ctx, ws)), nil
+	}
+
+	ready := make(chan struct{})
+	firstPage := make(chan struct{})
 	ws := &expandWaitState{firstPage: firstPage, startedAt: time.Now()}
-	expandReady.Store(dedupKey, ws)
+	signal := sync.OnceFunc(func() { close(firstPage) })
+	started, err := c.mgr.StartExpandJobPriority(rec.PluginID, routePath, dedupKey, interactive, func(jobCtx context.Context, run *plugins.ExpandJobRunner) error {
+		defer signal()
+		<-ready
+		return fill(jobCtx, run, signal)
+	}, func() { expandReady.CompareAndDelete(dedupKey, ws) })
+	if started {
+		expandReady.Store(dedupKey, ws)
+	}
 	close(ready)
 	expandLaunchMu.Unlock()
-
-	return true, interactive && c.waitFirstOpen(ctx, ws)
+	if err != nil || !started {
+		return false, interactive, err
+	}
+	return true, interactive && c.waitFirstOpen(ctx, ws), nil
 }
 
 // Expansion state is persisted by the admitted job. The viewer's request
@@ -774,7 +752,7 @@ func (c *KindCatalog) runContainerExpansion(jobCtx context.Context, run *plugins
 		}
 
 		callStart := time.Now()
-		resp, err := run.Call(plugins.WithBackgroundCall(jobCtx), plugins.Request{
+		resp, err := run.Call(jobCtx, plugins.Request{
 			PluginID: rec.PluginID,
 			Method:   http.MethodPost,
 			Path:     routePath,
@@ -886,18 +864,18 @@ func (c *KindCatalog) runContainerExpansion(jobCtx context.Context, run *plugins
 // When hydration is needed, it launches a per-container deduplicated fetch
 // via POST /ether/v1/kinds/{kind}/expand with {parentId, level} (falling back
 // to POST /ether/v1/kinds/{kind}/browse with parentId), waits up to
-// containerHydrateWait (~1.8s, clamped by ctx) for the first page to commit,
+// firstOpenWait (clamped by ctx) for the first page to commit,
 // and lets remaining pages finish in the background.
-func (c *KindCatalog) maybeHydrateContainer(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, parentItem core.KindItem, levelIdx int) {
+func (c *KindCatalog) maybeHydrateContainer(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, parentItem core.KindItem, levelIdx int) bool {
 	if c == nil || c.items == nil || c.mgr == nil {
-		return
+		return false
 	}
 	if parentItem.ChildCount <= 0 || levelIdx < 0 || levelIdx >= len(rec.Decl.Levels) {
-		return
+		return false
 	}
 	isContainer := rec.Decl.HasChildLevels(parentItem.Level) || rec.Decl.Levels[levelIdx].Container
 	if !isContainer || !c.IsPluginLibraryActive(ctx, lib) {
-		return
+		return false
 	}
 
 	ttlHours := plugins.DefaultKindExpandTTLHours
@@ -911,118 +889,35 @@ func (c *KindCatalog) maybeHydrateContainer(ctx context.Context, rec pluginitems
 	}
 	now := c.items.Now()
 
-	sfKey := rec.PluginID + "\x00" + rec.KindKey + "\x00" + parentItem.ID
-
-	c.hydrateMu.Lock()
-	if call, inflight := c.hydrateInflight[sfKey]; inflight {
-		c.hydrateMu.Unlock()
-		waitContainerHydrate(ctx, call.firstPage, call.startedAt)
-		return
-	}
-	// Check durability + stored child freshness under the lock only after
-	// verifying no inflight hydration is running, avoiding duplicate launches.
 	exp, hasExp, expErr := c.items.GetFacetExpansion(ctx, rec.PluginID, rec.KindKey, containerExpandFacet, parentItem.ID)
 	if expErr == nil && hasExp && (exp.IsFresh(now, ttl) || exp.IsInErrorCooldown(now, errCooldown)) {
-		c.hydrateMu.Unlock()
-		return
+		return false
 	}
 	childCount, sampleAt, childErr := c.items.ChildrenCountAndFreshness(ctx, lib.ID, parentItem.Ref)
-	if childErr == nil && childCount > 0 && (parentItem.ChildCount <= 0 || childCount >= parentItem.ChildCount) && !sampleAt.IsZero() && now.Sub(sampleAt) < ttl {
-		c.hydrateMu.Unlock()
-		return
+	if childErr == nil && childCount >= parentItem.ChildCount && !sampleAt.IsZero() && now.Sub(sampleAt) < ttl {
+		return false
 	}
 
-	parent := c.syncCtx
-	if parent == nil {
-		parent = context.Background()
-	}
-	parent, done, admitted := c.background.Enter(parent)
-	if !admitted {
-		c.hydrateMu.Unlock()
-		return
-	}
-	call := &containerHydrateCall{firstPage: make(chan struct{}), startedAt: time.Now()}
-	if c.hydrateInflight == nil {
-		c.hydrateInflight = make(map[string]*containerHydrateCall)
-	}
-	if c.hydrateSems == nil {
-		c.hydrateSems = make(map[string]chan struct{})
-	}
-	c.hydrateInflight[sfKey] = call
-	sem := c.hydrateSems[rec.PluginID]
-	if sem == nil {
-		sem = make(chan struct{}, maxContainerHydratePerPlugin)
-		c.hydrateSems[rec.PluginID] = sem
-	}
-	c.hydrateMu.Unlock()
-
-	go func() {
-		defer done()
-		c.runContainerHydration(parent, sfKey, sem, rec, lib.ID, parentItem, levelIdx, call)
-	}()
-	waitContainerHydrate(ctx, call.firstPage, call.startedAt)
-}
-
-func waitContainerHydrate(ctx context.Context, firstPage <-chan struct{}, startedAt time.Time) {
-	wait := containerHydrateWait
-	if wait <= 0 {
-		return
-	}
-	if !startedAt.IsZero() {
-		wait -= time.Since(startedAt)
-		if wait <= 0 {
-			return
-		}
-	}
-	if dl, ok := ctx.Deadline(); ok {
-		if rem := time.Until(dl); rem <= 0 {
-			return
-		} else if rem < wait {
-			wait = rem
-		}
-	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-firstPage:
-	case <-timer.C:
-	case <-ctx.Done():
-	}
+	dedupKey := containerExpandDedupKey(rec.PluginID, rec.KindKey, parentItem.Ref)
+	routePath := "/ether/v1/kinds/" + rec.KindKey + "/expand"
+	_, pending, _ := c.startContainerFill(ctx, rec, dedupKey, routePath, true, func(jobCtx context.Context, run *plugins.ExpandJobRunner, signalFirst func()) error {
+		bgCtx, cancel := context.WithTimeout(jobCtx, containerHydrateBGTimeout)
+		defer cancel()
+		c.markExpansionRunning(bgCtx, rec, lib.ID, containerExpandFacet, parentItem.ID)
+		c.runContainerHydration(bgCtx, run, rec, lib.ID, parentItem, signalFirst)
+		return bgCtx.Err()
+	})
+	return pending
 }
 
 func (c *KindCatalog) runContainerHydration(
-	parentCtx context.Context,
-	sfKey string,
-	sem chan struct{},
+	bgCtx context.Context,
+	run *plugins.ExpandJobRunner,
 	rec pluginitems.KindRecord,
 	libID core.LibraryID,
 	parentItem core.KindItem,
-	levelIdx int,
-	call *containerHydrateCall,
+	signalFirst func(),
 ) {
-	var firstOnce sync.Once
-	signalFirst := func() { firstOnce.Do(func() { close(call.firstPage) }) }
-	defer func() {
-		signalFirst()
-		c.hydrateMu.Lock()
-		delete(c.hydrateInflight, sfKey)
-		c.hydrateMu.Unlock()
-	}()
-
-	bgCtx, cancel := context.WithTimeout(parentCtx, containerHydrateBGTimeout)
-	defer cancel()
-
-	select {
-	case sem <- struct{}{}:
-		defer func() { <-sem }()
-	case <-bgCtx.Done():
-		return
-	}
-
-	markCtx, markCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_ = c.items.MarkFacetExpansionRunning(markCtx, rec.PluginID, rec.KindKey, libID, containerExpandFacet, parentItem.ID)
-	markCancel()
-
 	finish := func(state string, added int, errMsg string) {
 		finCtx, finCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer finCancel()
@@ -1092,7 +987,7 @@ func (c *KindCatalog) runContainerHydration(
 		if mErr != nil {
 			return nil, "", false, mErr
 		}
-		resp, cErr := c.mgr.Call(plugins.WithBackgroundCall(bgCtx), rec.PluginID, plugins.Request{
+		resp, cErr := run.Call(bgCtx, plugins.Request{
 			PluginID: rec.PluginID,
 			Method:   http.MethodPost,
 			Path:     expandPath,
@@ -1127,7 +1022,7 @@ func (c *KindCatalog) runContainerHydration(
 		if mErr != nil {
 			return nil, "", false, mErr
 		}
-		resp, cErr := c.mgr.Call(plugins.WithBackgroundCall(bgCtx), rec.PluginID, plugins.Request{
+		resp, cErr := run.Call(bgCtx, plugins.Request{
 			PluginID: rec.PluginID,
 			Method:   http.MethodPost,
 			Path:     browsePath,
@@ -1270,7 +1165,7 @@ func (c *KindCatalog) FillChildren(ctx context.Context, lib core.Library, extern
 		return pending, nil
 	}
 	if _, levelIdx, ok := rec.Decl.Level(item.Level); ok {
-		c.maybeHydrateContainer(ctx, rec, lib, item, levelIdx)
+		return c.maybeHydrateContainer(ctx, rec, lib, item, levelIdx), nil
 	}
 	return false, nil
 }

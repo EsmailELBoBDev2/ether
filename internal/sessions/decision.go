@@ -36,6 +36,7 @@ func Decide(playback core.Playback, transcoder core.Transcoder, r DecisionReques
 	if ps == nil {
 		return core.Decision{}, core.ErrNotFound
 	}
+	r.Options.ScreenMaxHeight = ps.Screen.ReleaseCeiling()
 	if r.NoVideoTranscode {
 		r.Caps.NoVideoTranscode = true
 	}

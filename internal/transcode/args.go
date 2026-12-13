@@ -16,6 +16,7 @@ import (
 
 // runSpec is everything needed to build one ffmpeg HLS run.
 type runSpec struct {
+	hardwareSkipReason  string
 	hardwareReservation *hardwareReservation
 	vaapiToneDecision   *VAAPIToneDecision
 	ArchiveInput        bool
@@ -144,6 +145,24 @@ func (s runSpec) usesHW() bool {
 	}
 	enc, hw := s.videoEncoder()
 	return hw && enc != ""
+}
+
+// startupAVCHybrid keeps the processing device while libx264 enforces
+// the negotiated H.264 stream limits.
+func (s runSpec) startupAVCHybrid() bool {
+	if !s.Decision.EncodesVideo(s.Info) || !s.Decision.StartupAVC || s.Decision.H264Level <= 0 {
+		return false
+	}
+	switch s.Accel.Name {
+	case AccelQSV, AccelVAAPI, AccelVideoToolbox:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s runSpec) usesHardwarePipeline() bool {
+	return s.usesHW() || s.startupAVCHybrid()
 }
 
 func (s runSpec) videoEncoder() (string, bool) {
@@ -584,7 +603,7 @@ func buildCodecArgs(s runSpec) []string {
 	if !transcodeVideo && !s.LiveInput {
 		args = append(args, "-fflags", "+genpts")
 	}
-	if _, hw := s.videoEncoder(); hw && s.Accel.Name == AccelQSV && s.Accel.Device != "" && transcodeVideo && !contains(vp.inputArgs, "-init_hw_device") {
+	if _, hw := s.videoEncoder(); (hw || s.startupAVCHybrid()) && s.Accel.Name == AccelQSV && s.Accel.Device != "" && transcodeVideo && !contains(vp.inputArgs, "-init_hw_device") {
 		args = append(args, "-qsv_device", s.Accel.Device)
 	}
 	args = append(args, vp.inputArgs...)
@@ -1786,7 +1805,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 	// before committing to software for the entire run.
 	waitForToneMap := pic.tonemap && (accel == AccelVideoToolbox || accel == AccelNVENC || accel == AccelQSV || accel == AccelVAAPI || accel == AccelAMF)
 	waitForLiveHEVC := v.Codec == "hevc" && s.vaapiLiveOpening()
-	if s.waitDecode && !decodeOK && !s.SoftwareDecode && (waitForToneMap || waitForLiveHEVC) {
+	if s.waitDecode && !decodeOK && !s.SoftwareDecode && (waitForToneMap || waitForLiveHEVC || s.startupAVCHybrid()) {
 		if cache, ok := s.Features.decode.(*decodeProbeCache); ok {
 			decodeOK = cache.supportsWithin(s.Accel, v, 300*time.Millisecond)
 		}
@@ -1804,12 +1823,13 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 			// Subtitle and geometry filters operate on software frames. Map at
 			// source size when those filters still need the original canvas.
 			softwareOut := burn || s.PictureCrop != nil || pic.pad
+			softwareEncoder := s.startupAVCHybrid()
 			w, h := pic.w, pic.h
 			if softwareOut {
 				w, h = v.Width, v.Height
 			}
 			if w > 0 && h > 0 {
-				input, filters, upload := vaapiToneGraph(method, vaapiDevice(s.Accel), w, h, decodeOK && !v.Interlaced, pic.tenBit, softwareOut)
+				input, filters, upload := vaapiToneGraph(method, vaapiDevice(s.Accel), w, h, decodeOK && !v.Interlaced, pic.tenBit, softwareOut || softwareEncoder)
 				if v.Interlaced {
 					if decodeOK {
 						input = append(input, "-hwaccel", "vaapi", "-hwaccel_device", "va")
@@ -1818,6 +1838,12 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 				}
 				if burn {
 					return input, filters, false
+				}
+				if softwareEncoder {
+					if softwareOut {
+						filters = size(filters)
+					}
+					return input, format(filters), false
 				}
 				if softwareOut {
 					filters = format(size(filters))
@@ -1841,18 +1867,26 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 	case gpuOK && !gpuOff:
 		inputArgs = append(inputArgs, gpuInput...)
 		chain = append(chain, gpuFilters...)
-		if pic.setSAR != "" {
+		if pic.setSAR != "" && !s.startupAVCHybrid() {
 			chain = append(chain, pic.setSAR)
 		}
 		if accel == AccelQSV && slices.Contains(gpuFilters, "hwdownload") {
+			if s.startupAVCHybrid() {
+				chain = format(chain)
+			}
 			return inputArgs, chain, false
 		}
 		hwFrames = true
-	case accel == AccelVideoToolbox && decodeOK && pic.tonemap && !dv5 && !gpuOff && !burn && s.Features.hasFilter("scale_vt"):
+	case accel == AccelVideoToolbox && decodeOK && pic.tonemap && !dv5 && !gpuOff && !burn && s.Features.hasFilter("scale_vt") &&
+		(!s.startupAVCHybrid() || s.Features.scaleVTFormat):
 		// Decode, tone-map and scale on the GPU.
 		inputArgs = append(inputArgs, "-hwaccel", "videotoolbox", "-hwaccel_output_format", "videotoolbox_vld")
-		chain = append(chain, fmt.Sprintf("scale_vt=w=%d:h=%d:color_matrix=bt709:color_primaries=bt709:color_transfer=bt709", pic.w, pic.h))
-		if pic.setSAR != "" {
+		scale := fmt.Sprintf("scale_vt=w=%d:h=%d:color_matrix=bt709:color_primaries=bt709:color_transfer=bt709", pic.w, pic.h)
+		if s.startupAVCHybrid() {
+			scale += ":format=nv12"
+		}
+		chain = append(chain, scale)
+		if pic.setSAR != "" && !s.startupAVCHybrid() {
 			chain = append(chain, pic.setSAR)
 		}
 		hwFrames = true
@@ -1894,7 +1928,8 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 		}
 		if decodeOK {
 			inputArgs = append(inputArgs, "-hwaccel", "vaapi", "-hwaccel_device", decodeDevice)
-			if choice := s.vaapiToneDecision; choice != nil && choice.Route == "cpu" && choice.cpuScale &&
+			if choice := s.vaapiToneDecision; (choice != nil && choice.Route == "cpu" && choice.cpuScale ||
+				s.startupAVCHybrid() && pic.tonemap && s.Features.hasFilter("tonemapx") && s.Features.hasFilter("scale_vaapi")) &&
 				!gpuOff && !dv5 && !burn && !s.Accel.NoGPUScale && pic.scaling &&
 				pic.w > 0 && pic.h > 0 && pic.w <= v.Width && pic.h <= v.Height {
 				inputArgs = append(inputArgs, "-hwaccel_output_format", "vaapi")
@@ -1907,6 +1942,9 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 		}
 	}
 
+	if hwFrames && s.startupAVCHybrid() {
+		return inputArgs, format(append(chain, "hwdownload", "format=nv12")), false
+	}
 	if !hwFrames {
 		// PMS deinterlaces conversions before scaling. Keep these frames
 		// in the software graph until device deinterlacers are probed too;
@@ -2238,7 +2276,7 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		p.inputArgs = append(p.inputArgs, "-threads", strconv.Itoa(softwareThreadBudget(v.Width, v.Height, runtime.GOMAXPROCS(0))))
 	}
 	accel := AccelNone
-	if hw {
+	if hw || s.startupAVCHybrid() {
 		accel = s.Accel.Name
 	}
 	pic := planPicture(s, v, codec)
@@ -2256,7 +2294,7 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		if hw {
 			swFmt = "p010le"
 		}
-	} else if accel == AccelQSV || accel == AccelVAAPI {
+	} else if hw && (accel == AccelQSV || accel == AccelVAAPI) {
 		swFmt = "nv12"
 	}
 	// size crops and scales software frames to the encoded picture; finish
@@ -2279,7 +2317,7 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 			c = append(c, pic.setSAR)
 		}
 		c = append(c, "format="+swFmt)
-		if accel == AccelVAAPI {
+		if hw && accel == AccelVAAPI {
 			c = append(c, vaapiUpload)
 		}
 		return c
@@ -2294,7 +2332,7 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 	p.hwFrames = hwFrames
 	bitmapHW := false
 	bitmapOverlay, bitmapUpload := "", ""
-	if burn && IsImageSubtitle(sub.Codec) && !sub.External {
+	if hw && burn && IsImageSubtitle(sub.Codec) && !sub.External {
 		if input, filters, overlay, upload, ok := bitmapPipeline(s, v, pic, accel, swFmt); ok {
 			chainInput, chain = input, filters
 			bitmapOverlay, bitmapUpload, bitmapHW = overlay, upload, true
@@ -2306,7 +2344,7 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 	}
 	// For bitmap burns, scale on VAAPI before downloading for the software
 	// overlay. Upload the result back to the same device for encoding.
-	vaapiBitmap := !bitmapHW && burn && IsImageSubtitle(sub.Codec) && !sub.External && accel == AccelVAAPI &&
+	vaapiBitmap := hw && !bitmapHW && burn && IsImageSubtitle(sub.Codec) && !sub.External && accel == AccelVAAPI &&
 		slices.Contains(chainInput, "-hwaccel") && !v.Interlaced && !s.Accel.NoGPUScale && s.Features.hasFilter("scale_vaapi") &&
 		pic.w > 0 && pic.h > 0 && s.PictureCrop == nil && !pic.pad && pic.convert == "" && !pic.tonemap && !pic.tenBit && pic.setSAR == ""
 	if vaapiBitmap {
@@ -2445,7 +2483,7 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 	// VAAPI's software-filter paths end in hwupload too. Output colour
 	// options after that upload cause FFmpeg to insert an impossible software
 	// conversion between VAAPI surfaces and the encoder.
-	p.encodeArgs = planEncodeArgs(s, pic, enc, codec, hwFrames || accel == AccelVAAPI)
+	p.encodeArgs = planEncodeArgs(s, pic, enc, codec, hwFrames || hw && accel == AccelVAAPI)
 	return p
 }
 
@@ -2457,7 +2495,8 @@ func toneMapped(chain []string, hwFrames bool) bool {
 		return true
 	}
 	g := strings.Join(chain, ",")
-	return strings.Contains(g, "tonemap") || strings.Contains(g, "libplacebo") || strings.Contains(g, "zscale")
+	return strings.Contains(g, "tonemap") || strings.Contains(g, "libplacebo") || strings.Contains(g, "zscale") ||
+		(strings.Contains(g, "scale_vt=") && strings.Contains(g, "color_transfer=bt709"))
 }
 
 func filterGraph(args []string) string {

@@ -1,3 +1,4 @@
+import type { ScreenSize } from "../../lib/screen";
 import { t } from "../../i18n";
 import type { EtherUser } from "../../lib/types";
 
@@ -40,9 +41,11 @@ export type Summary = {
 };
 
 export type Play = {
+  screen?: ScreenSize;
   id: string;
   releaseId?: string;
   releaseName?: string;
+  qualityFallback?: string;
   userId: number;
   ratingKey?: number;
   username: string;
@@ -171,7 +174,7 @@ export type ExperienceCause =
   | { kind: "none" }
   | { kind: "not_enough_data" }
   | { kind: "failed_starts"; reason: string; count: number }
-  | { kind: "away_bitrate"; remotePct: number; sourceKbps: number }
+  | { kind: "away_bitrate"; remotePct: number; sourceKbps: number; count?: number }
   | {
       kind: "transcode_device";
       device: string;

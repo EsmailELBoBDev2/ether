@@ -253,9 +253,10 @@ type Manager struct {
 	// (guarded by mu), so the hot path never waits for a load.
 	warming map[string]bool
 	// jobs holds bounded "plugin|path" action-job snapshots.
-	jobs         sync.Map
-	jobsMu       sync.Mutex
-	runtimeEpoch map[string]uint64 // guarded by mu; rejects stale in-flight loads
+	jobs           sync.Map
+	jobsMu         sync.Mutex
+	expandCapacity map[string]chan struct{} // guarded by jobsMu
+	runtimeEpoch   map[string]uint64        // guarded by mu; rejects stale in-flight loads
 	// runtimeManifests holds the manifest each cached runtime was opened
 	// from (guarded by mu).
 	runtimeManifests map[string]Manifest

@@ -14,6 +14,9 @@ import (
 	"time"
 )
 
+// MaxImagePageTitles is the maximum number of titles in a single artwork signing request.
+const MaxImagePageTitles = 10000
+
 var ErrImageBatchLimit = errors.New("frontend: invalid artwork batch")
 
 // ImageGrantRequest asks for one authorized image on one authenticated session.

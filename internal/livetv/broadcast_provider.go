@@ -665,7 +665,19 @@ func (p *providerBroadcastPlanner) open(ctx context.Context) (transcode.Decoder,
 			p.logger().Info("live input switched source", append([]any{"from", prev.ID, "to", src.ID}, p.s.duplicateFailoverLogAttrs(c, prev, src)...)...)
 			p.s.emitSourceFailover(c, prev.ID, src.ID, "input failover", "broadcast")
 		}
-		p.logger().Info("live input opening", "input", id, "liveEdge", liveEdge, "format", link.format, "uses", link.uses)
+		attrs := []any{"input", id, "liveEdge", liveEdge, "format", link.format, "uses", link.uses}
+		if info := p.s.cachedProbe(link.ss); info != nil {
+			// The provider decoder maps the first audio stream. Record its
+			// probed format alongside the fixed PCM output for support.
+			for _, stream := range info.Streams {
+				if stream.Type == "audio" {
+					attrs = append(attrs, "sourceAudioCodec", stream.Codec, "sourceAudioRate", stream.SampleRate,
+						"sourceAudioChannels", stream.Channels, "pcmRate", p.format.SampleRate, "pcmChannels", p.format.Channels)
+					break
+				}
+			}
+		}
+		p.logger().Info("live input opening", attrs...)
 		return wrapped, func() { link.releaseRef(p.s) }, nil
 	}
 	return nil, nil, fmt.Errorf("broadcast provider: %w", last)

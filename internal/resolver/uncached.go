@@ -195,6 +195,8 @@ func uncachedSummary(e *core.UncachedError, queued error, privateOnly bool) stri
 		msg = core.PrivateTorrentReason
 	case queued != nil && errors.Is(queued, core.ErrDownloadQueued):
 		msg = "not cached on the debrid service: " + queued.Error()
+	case queued != nil && errors.Is(queued, core.ErrStoredLimit):
+		msg = "not cached, and the debrid account holds as many items as it may store: nothing was sent to download"
 	case queued != nil && errors.Is(queued, core.ErrDownloadLimit):
 		msg = "not cached, and the debrid account is at its active-download limit: nothing was sent to download"
 	case queued != nil:

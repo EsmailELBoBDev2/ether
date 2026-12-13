@@ -223,6 +223,7 @@ type brokerSession struct {
 	playID                string
 	clientID              string
 	playbackID            string
+	startupSuccessAt      time.Time
 	confirmedPlayback     bool // accepted playing timeline for this binding
 	playbackInfoAt        time.Time
 	caps                  core.ClientCaps

@@ -16,19 +16,21 @@ import (
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/plugins/wasm"
 	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 const (
-	ActionJobTotal         = 12 * time.Hour
-	ActionJobAttempts      = 1000000
-	ActionJobConcurrency   = 2
-	ResolverJobConcurrency = 4
-	actionJobMinDelay      = 100 * time.Millisecond
-	viewJobStepLimit       = time.Minute
-	jobErrorBodyLimit      = 300
-	jobHistoryLimit        = 16
-	jobLabelLimit          = 1024
+	ActionJobTotal               = 12 * time.Hour
+	ActionJobAttempts            = 1000000
+	ActionJobConcurrency         = 2
+	interactiveExpandConcurrency = 4
+	ResolverJobConcurrency       = 4
+	actionJobMinDelay            = 100 * time.Millisecond
+	viewJobStepLimit             = time.Minute
+	jobErrorBodyLimit            = 300
+	jobHistoryLimit              = 16
+	jobLabelLimit                = 1024
 )
 
 // ActionJobStatus is a bounded, in-memory snapshot. Checkpoints belong in plugin
@@ -51,13 +53,14 @@ type ActionJobStatus struct {
 }
 
 type actionJob struct {
-	mu          sync.Mutex
-	status      ActionJobStatus
-	cancel      context.CancelFunc
-	done        chan struct{}
-	interactive atomic.Bool
-	viewDemand  atomic.Bool
-	promoted    chan struct{} // closed on the first foreground promotion
+	mu              sync.Mutex
+	status          ActionJobStatus
+	cancel          context.CancelFunc
+	done            chan struct{}
+	viewerExpansion bool // admitted using the viewer expansion pool
+	interactive     atomic.Bool
+	viewDemand      atomic.Bool
+	promoted        chan struct{} // closed on the first foreground promotion
 }
 
 func (j *actionJob) snapshot() ActionJobStatus { j.mu.Lock(); defer j.mu.Unlock(); return j.status }
@@ -268,22 +271,39 @@ func (m *Manager) UpdateHostJob(pluginID, dedupKey, state, code, outcome, errMsg
 }
 
 // ExpandJobRunner executes plugin calls and optional /ether/job/... continuations
-// inside an active lowered-priority background expansion job slot.
+// inside one admitted expansion.
 type ExpandJobRunner struct {
 	m        *Manager
 	pluginID string
 	job      *actionJob
 }
 
-// Call invokes a plugin route and increments the job's attempt counter. A fill
-// always starts because a viewer opened that studio or person and is waiting
-// for it, so it does not yield to other streams the way speculative background
-// work does.
+// Call invokes a plugin route and increments the job's attempt counter.
 func (r *ExpandJobRunner) Call(ctx context.Context, req Request) (Response, error) {
 	r.job.mu.Lock()
 	r.job.status.Attempts++
 	r.job.mu.Unlock()
-	return r.m.Call(ctx, r.pluginID, req)
+	return r.call(ctx, req)
+}
+
+func (r *ExpandJobRunner) call(ctx context.Context, req Request) (Response, error) {
+	req.Foreground = r.job.interactive.Load()
+	if req.Foreground {
+		return r.m.Call(wasm.WithViewerExpansion(ctx), r.pluginID, req)
+	}
+	type result struct {
+		response Response
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() {
+		runtime.LockOSThread()
+		lowerJobPriority()
+		response, err := r.m.Call(WithBackgroundCall(ctx), r.pluginID, req)
+		done <- result{response, err}
+	}()
+	out := <-done
+	return out.response, out.err
 }
 
 // SetProgress updates the job's human-readable progress string.
@@ -322,7 +342,7 @@ func (r *ExpandJobRunner) RunContinuation(ctx context.Context, jobPath string, i
 			payload["continuation"] = token
 		}
 		encoded, _ := json.Marshal(payload)
-		return r.m.Call(WithBackgroundCall(ctx), r.pluginID, Request{Method: "POST", Path: path, Body: encoded})
+		return r.call(ctx, Request{Method: "POST", Path: path, Body: encoded})
 	}, onStep, redact)
 }
 
@@ -348,45 +368,96 @@ func (m *Manager) StartExpandJob(pluginID, routePath, dedupKey string, fn func(c
 	return m.StartExpandJobPriority(pluginID, routePath, dedupKey, false, fn, nil)
 }
 
-// StartExpandJobPriority is StartExpandJob for an expansion a viewer is
-// waiting on (an artist page being opened): it may use one slot beyond the
-// background pool, so a viewer's open never waits behind background work.
-// afterFinish runs after the job's slot becomes available.
+// ExpandJobBusyError reports a full expansion pool. Background callers can
+// retry once the plugin's job occupancy changes.
+type ExpandJobBusyError struct {
+	core.JobsBusyError
+	Retry <-chan struct{}
+}
+
+// JoinExpandJob reports a running expansion and promotes subsequent plugin
+// calls when a viewer opens a container that is already being expanded.
+func (m *Manager) JoinExpandJob(pluginID, dedupKey string, interactive bool) bool {
+	m.jobsMu.Lock()
+	defer m.jobsMu.Unlock()
+	return m.joinExpandJob(pluginID+"|expand|"+dedupKey, interactive)
+}
+
+func (m *Manager) joinExpandJob(key string, interactive bool) bool {
+	if old, ok := m.jobs.Load(key); ok {
+		job := old.(*actionJob)
+		if job.snapshot().State == "running" {
+			if interactive {
+				job.interactive.Store(true)
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) signalExpandCapacity(pluginID string) {
+	m.jobsMu.Lock()
+	defer m.jobsMu.Unlock()
+	if changed := m.expandCapacity[pluginID]; changed != nil {
+		delete(m.expandCapacity, pluginID)
+		close(changed)
+	}
+}
+
+// StartExpandJobPriority reserves independent capacity for viewer expansions.
+// Background expansions share the action pool and yield admission while a
+// viewer expansion is running. Both paths use the same container dedup key.
 func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, interactive bool, fn func(ctx context.Context, run *ExpandJobRunner) error, afterFinish func()) (bool, error) {
 	if m == nil {
 		return false, ErrUnavailable
 	}
-	key := pluginID + "|expand|" + dedupKey
+	expandPrefix := pluginID + "|expand|"
+	key := expandPrefix + dedupKey
 	m.jobsMu.Lock()
 	defer m.jobsMu.Unlock()
-	if old, ok := m.jobs.Load(key); ok && old.(*actionJob).snapshot().State == "running" {
+	if m.joinExpandJob(key, interactive) {
 		return false, nil
 	}
 	resolverPrefix := pluginID + "|resolver|"
 	hostPrefix := pluginID + "|host|"
-	activeAction := 0
+	var activeAction, activeViewer int
+	var viewerDemand bool
 	m.jobs.Range(func(k, v any) bool {
 		ks := k.(string)
-		if !strings.HasPrefix(ks, pluginID+"|") {
+		if !strings.HasPrefix(ks, pluginID+"|") || strings.HasPrefix(ks, resolverPrefix) || strings.HasPrefix(ks, hostPrefix) {
 			return true
 		}
-		s := v.(*actionJob).snapshot()
-		if s.Code == frontendPreparationWaitCode {
+		job := v.(*actionJob)
+		if job.snapshot().State != "running" {
 			return true
 		}
-		if s.State == "running" {
-			if !strings.HasPrefix(ks, resolverPrefix) && !strings.HasPrefix(ks, hostPrefix) {
-				activeAction++
-			}
+		if strings.HasPrefix(ks, expandPrefix) && job.interactive.Load() {
+			viewerDemand = true
+		}
+		if job.viewerExpansion {
+			activeViewer++
+		} else {
+			activeAction++
 		}
 		return true
 	})
-	limit := ActionJobConcurrency
-	if interactive {
-		limit++
+	if interactive && activeViewer >= interactiveExpandConcurrency {
+		return false, ErrJobsBusy
 	}
-	if activeAction >= limit {
-		return false, &core.JobsBusyError{Message: "Two background jobs are already running; wait for one to finish."}
+	if !interactive && (viewerDemand || activeAction >= ActionJobConcurrency) {
+		if m.expandCapacity == nil {
+			m.expandCapacity = make(map[string]chan struct{})
+		}
+		changed := m.expandCapacity[pluginID]
+		if changed == nil {
+			changed = make(chan struct{})
+			m.expandCapacity[pluginID] = changed
+		}
+		return false, &ExpandJobBusyError{
+			JobsBusyError: core.JobsBusyError{Message: "Container expansion is waiting for other jobs to finish."},
+			Retry:         changed,
+		}
 	}
 	m.pruneJobHistory(pluginID, key, routePath)
 	started := time.Now().UTC()
@@ -400,8 +471,9 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 	}
 	ctx, cancel := context.WithTimeout(parent, ceilings.deadline)
 	j := &actionJob{
-		cancel: cancel,
-		done:   make(chan struct{}),
+		viewerExpansion: interactive,
+		cancel:          cancel,
+		done:            make(chan struct{}),
 		status: ActionJobStatus{
 			Path:         routePath,
 			State:        "running",
@@ -410,11 +482,11 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 			AttemptLimit: ActionJobAttempts,
 		},
 	}
+	j.interactive.Store(interactive)
 	m.jobs.Store(key, j)
 	go func() {
 		defer done()
-		runtime.LockOSThread() // Do not unlock: this lowered-priority thread is discarded on return.
-		lowerJobPriority()
+		defer m.signalExpandCapacity(pluginID)
 		defer cancel()
 		defer close(j.done)
 		err := fn(ctx, &ExpandJobRunner{m: m, pluginID: pluginID, job: j})
@@ -558,7 +630,7 @@ func (m *Manager) startJob(pluginID string, body, initial json.RawMessage, suffi
 		if s.State == "running" {
 			if strings.HasPrefix(ks, resolverPrefix) {
 				activeResolver++
-			} else if !strings.HasPrefix(ks, hostPrefix) {
+			} else if !strings.HasPrefix(ks, hostPrefix) && !v.(*actionJob).viewerExpansion {
 				activeAction++
 			}
 		}
@@ -605,6 +677,9 @@ func (m *Manager) startJob(pluginID string, body, initial json.RawMessage, suffi
 	m.jobs.Store(key, j)
 	go func() {
 		defer done()
+		if !isResolver {
+			defer m.signalExpandCapacity(pluginID)
+		}
 		defer cancel()
 		defer close(j.done)
 		redact := func(s string) string {

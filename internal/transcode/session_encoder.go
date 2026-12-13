@@ -741,6 +741,10 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 		spec.PictureCrop = s.inputCrop
 	}
+	// Preempt background analysis before checking capacity. The encoder's
+	// lifetime ticket keeps it preempted after this start returns.
+	finishAdmission := vaapiCalibration.beginEncode()
+	defer finishAdmission()
 	preferredHW := hw
 	hardwareRecovery = hardwareRecovery || s.forceCPU || len(s.gpuFailover.failed) != 0
 	if hardwareRecovery {
@@ -908,7 +912,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		seq:         s.runSeq,
 		startSeg:    seg,
 		spec:        spec,
-		hw:          spec.usesHW(),
+		hw:          spec.usesHardwarePipeline(),
 		maxDone:     -1,
 		leadDone:    -1,
 		dashDiskSeg: -1,
@@ -1182,7 +1186,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	launchTime := time.Since(launchStarted)
 	r.hardwareInit = hardwareInitCheckFor(args)
-	r.hardwareInit.device = r.hardwareInit.device || spec.usesHW() && !r.rtx
+	r.hardwareInit.device = r.hardwareInit.device || spec.usesHardwarePipeline() && !r.rtx
 	if hasHardwareDecode(args) {
 		r.decodeCorruption = corruption
 		r.decodeInput = trackDecodeInput(spec.Input, inputLease)
@@ -1218,7 +1222,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		if ownershipErr != nil {
 			return ownershipErr
 		}
-		if err != nil && spec.usesHW() && ctx.Err() == nil {
+		if err != nil && spec.usesHardwarePipeline() && ctx.Err() == nil {
 			switch {
 			case spec.hardwareReservation != nil && errors.Is(err, errHardwareCoolingDown):
 				hardwareRecovery = true
@@ -1268,8 +1272,12 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		s.decision.Enhancement.State = "starting"
 		s.decision.Enhancement.Reason = "waiting for enhanced segments from NVEncC/NGX"
 	}
-	if spec.Decision.EncodesVideo(s.info) && !r.rtx {
-		encoder, _ := spec.videoEncoder()
+	encoder := "copy"
+	if r.rtx {
+		encoder = "NVEncC"
+	} else if spec.Decision.EncodesVideo(s.info) {
+		encoder, _ = spec.videoEncoder()
+		s.gpuFailover.logSoftwareRun(s.log, spec, encoder)
 		s.gpuFailover.emit(s.m, s.id, preferredHW.hw, spec.Accel, encoder)
 	}
 	s.m.recordVAAPIToneFor(runHW, spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)
@@ -1299,7 +1307,8 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	if s.info.Video() != nil {
 		startLog.Info("ffmpeg started", "segment", seg, "at", spec.Start, "track", r.track, "kind", spec.Decision.Kind,
-			"videoCopy", spec.Decision.VideoCopy, "audioCopy", spec.Decision.AudioCopy, "hw", r.hw, "softwareDecode", spec.SoftwareDecode,
+			"videoCopy", spec.Decision.VideoCopy, "audioCopy", spec.Decision.AudioCopy, "hw", r.hw, "accel", spec.Accel.Name, "encoder", encoder,
+			"softwareDecode", spec.SoftwareDecode || (!r.rtx && !spec.Decision.VideoCopy && !hasHardwareDecode(args)),
 			"prepare_ms", launchStarted.Sub(runRequested).Milliseconds(), "gpu_wait_ms", hardwareWait.Milliseconds(),
 			"launch_ms", (launchTime - hardwareWait).Milliseconds())
 	} else {

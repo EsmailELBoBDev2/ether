@@ -785,6 +785,7 @@ func (h *Handler) routes() *route.Mux {
 	api("POST /api/support/captures", h.handleSupportCreate)
 	api("GET /api/support/captures/{id}", h.handleSupportGet)
 	api("POST /api/support/captures/{id}/device", h.handleSupportDevice)
+	api("PATCH /api/support/captures/{id}/flags", h.handleSupportFlags)
 	api("POST /api/support/captures/{id}/finish", h.handleSupportFinish)
 	api("DELETE /api/support/captures/{id}", h.handleSupportDiscard)
 	api("GET /api/support/captures/{id}/archive", h.handleSupportArchive)

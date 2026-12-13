@@ -18,7 +18,7 @@ const playCapsTTL = 7 * 24 * time.Hour
 const maxRememberedPlayCaps = 4096
 
 type rememberedPlayCaps struct {
-	failedVideo map[string]int
+	failedVideo map[string]startupVideoFailure
 	caps        core.ClientCaps
 	at          time.Time
 	stored      time.Time // when this declaration was last written to the database

@@ -31,7 +31,11 @@ import { LANGUAGE_TAGS } from "../libraries/browser/CatalogPickers";
 
 type Obj = Record<string, unknown>;
 
-export type FieldDef = { environmentLock?: string } & (
+export type FieldVisibility = { key: string } & (
+  { equals: unknown; in?: never } | { in: unknown[]; equals?: never }
+);
+
+export type FieldDef = { environmentLock?: string; visibleWhen?: FieldVisibility } & (
   | { key: string; label: string; help?: ReactNode; kind: "group"; fields: FieldDef[] }
   | {
       key: string;
@@ -397,9 +401,37 @@ export function environmentLockNote(variable: string) {
   return t("Set by the {variable} environment variable.", { variable });
 }
 
+function matchesSettingValue(actual: unknown, expected: unknown): boolean {
+  if (actual === expected) return true;
+  if (Array.isArray(expected)) {
+    return (
+      Array.isArray(actual) &&
+      actual.length === expected.length &&
+      expected.every((item, index) => matchesSettingValue(actual[index], item))
+    );
+  }
+  if (
+    actual === null ||
+    expected === null ||
+    typeof actual !== "object" ||
+    typeof expected !== "object" ||
+    Array.isArray(actual)
+  )
+    return false;
+  const entries = Object.entries(expected);
+  return (
+    entries.length === Object.keys(actual).length &&
+    entries.every(
+      ([key, value]) =>
+        Object.hasOwn(actual, key) && matchesSettingValue((actual as Obj)[key], value),
+    )
+  );
+}
+
 export function SchemaField(props: {
   def: FieldDef;
   value: unknown;
+  formValues?: Obj;
   onChange: (v: unknown) => void;
   error?: string;
   errors?: Record<string, string>;
@@ -422,6 +454,16 @@ export function SchemaField(props: {
     (external && boot?.capabilities?.["external-commands"] === false)
   )
     return null;
+  const condition = props.def.visibleWhen;
+  if (condition) {
+    const { formValues } = props;
+    if (!formValues || !Object.hasOwn(formValues, condition.key)) return null;
+    const actual = formValues[condition.key];
+    const matches = condition.in
+      ? condition.in.some((expected) => matchesSettingValue(actual, expected))
+      : matchesSettingValue(actual, condition.equals);
+    if (!matches) return null;
+  }
   return (
     <SettingAnchor id={props.def.key}>
       {variable ? (
@@ -490,6 +532,7 @@ function SchemaFieldBody({
             <SchemaField
               key={field.key}
               def={field}
+              formValues={nested}
               value={nested[field.key]}
               path={`${path}.${field.key}`}
               errors={errors}
@@ -1613,6 +1656,7 @@ export function CollapsibleGroup({
             <SchemaField
               key={f.key}
               def={f}
+              formValues={value}
               value={value[f.key]}
               path={`${prefix}.${f.key}`}
               error={errorForPath(errors, `${prefix}.${f.key}`)}
@@ -1688,6 +1732,7 @@ export function SchemaGroups({
               <SchemaField
                 key={f.key}
                 def={f}
+                formValues={value}
                 value={value[f.key]}
                 path={`${prefix}.${f.key}`}
                 error={errorForPath(errors, `${prefix}.${f.key}`)}
@@ -1707,6 +1752,7 @@ export function SchemaGroups({
                   <SchemaField
                     key={`more-${f.key}`}
                     def={f}
+                    formValues={value}
                     value={value[f.key]}
                     path={`${prefix}.${f.key}`}
                     error={errors[`${prefix}.${f.key}`]}
@@ -2017,6 +2063,7 @@ function RowsControl({
                   <SchemaField
                     key={col.key}
                     def={col}
+                    formValues={row}
                     value={row[col.key]}
                     path={`${path}.${i}.${col.key}`}
                     errors={errors}

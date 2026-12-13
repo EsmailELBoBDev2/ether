@@ -506,10 +506,7 @@ func (s *Service) Remove(ctx context.Context, userID int64, key core.RatingKey) 
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE user_id=? AND item_key=?`, userID, key); err != nil {
-		return err
-	}
-	if err := forgetItemChecks(ctx, tx, userID, key); err != nil {
+	if err := removeMembership(ctx, tx, userID, key); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -518,6 +515,16 @@ func (s *Service) Remove(ctx context.Context, userID int64, key core.RatingKey) 
 	s.gen.Add(1)
 	return nil
 }
+func removeMembership(ctx context.Context, tx *sql.Tx, userID int64, key core.RatingKey) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE user_id=? AND item_key=?`, userID, key); err != nil {
+		return err
+	}
+	if err := forgetItemChecks(ctx, tx, userID, key); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (s *Service) upsert(ctx context.Context, uid int64, source string, t core.Title) error {
 	raw, err := json.Marshal(t)
 	if err != nil {
@@ -729,6 +736,7 @@ func (s *Service) syncViewer(ctx context.Context, u *core.User, result *SyncResu
 			result.Plex = "refused"
 		}
 	}
+	s.retryTraktWrites(ctx, u.ID, manualWrite)
 	if cfg.Trakt && s.o.Trakt != nil {
 		errs = append(errs, s.syncSource(ctx, u, "trakt", s.o.Trakt))
 	}
@@ -746,6 +754,21 @@ func (s *Service) syncSource(ctx context.Context, viewer *core.User, name string
 	}
 	if err != nil {
 		return err
+	}
+	if name == "trakt" {
+		pending, err := s.pendingTraktRemovals(ctx, viewer.ID)
+		if err != nil {
+			return err
+		}
+		if len(pending) > 0 {
+			filtered := make([]core.Title, 0, len(titles))
+			for _, title := range titles {
+				if !pending[title.Key] {
+					filtered = append(filtered, title)
+				}
+			}
+			titles = filtered
+		}
 	}
 	return s.replace(ctx, viewer, name, titles)
 }

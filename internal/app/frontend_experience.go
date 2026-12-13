@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
+	"github.com/braedonsaunders/ether/internal/watchlist"
 )
 
 type experienceSituationKey struct{}
@@ -643,16 +644,14 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		if a.watchlist == nil {
 			return core.ErrNotAvailable
 		}
-		var err error
-		if on {
-			err = a.watchlist.Remind(ctx, u, k)
-		} else {
-			err = a.watchlist.Remove(ctx, u.ID, k)
-		}
+		result, err := a.watchlist.Mutate(ctx, u, k, on, watchlist.MembershipWrite)
 		if err == nil && a.sessionEvents != nil {
 			if e := a.sessionEvents.Publish(ctx, frontend.Event{Type: "UserDataChanged", ViewerID: u.ID, Item: k, OriginProtocol: protocol}); e != nil && a.log != nil {
 				a.log.Warn("watchlist event publication failed", "err", e)
 			}
+		}
+		if result.TraktPending {
+			return watchlist.ErrTraktPending
 		}
 		return err
 	}, RemoveContinue: func(ctx context.Context, u *core.User, k core.RatingKey) error {

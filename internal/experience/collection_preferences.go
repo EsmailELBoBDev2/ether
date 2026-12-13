@@ -104,7 +104,7 @@ func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.D
 	}
 	pageRevision := collectionPageRevision(order, revision)
 	if q.Revision != "" && q.Revision != pageRevision {
-		return frontend.CollectionPage{}, core.ErrRowViewStale
+		return frontend.CollectionPage{}, frontend.ErrRowViewStale
 	}
 	defer func() {
 		if err != nil {
@@ -116,7 +116,7 @@ func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.D
 			var current string
 			_, current, err = s.collectionTabState(ctx)
 			if err == nil && current != revision {
-				err = core.ErrRowViewStale
+				err = frontend.ErrRowViewStale
 			}
 			if err != nil {
 				page = frontend.CollectionPage{}

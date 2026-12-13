@@ -93,7 +93,7 @@ func (s *Service) PreviewCSV(ctx context.Context, viewer int64, format, kind str
 		if episodeErr != nil {
 			identity.Episode = 0
 		}
-		key := s.resolveCSVRow(ctx, row, get, identity)
+		key := s.resolveCSVRow(ctx, row, get, identity, format)
 		if key == 0 {
 			p.Warnings = append(p.Warnings, fmt.Sprintf("Row %d unmatched: %s (%d)", line, title, year))
 			continue
@@ -138,7 +138,7 @@ type guid = struct {
 	ID string `xml:"id,attr"`
 }
 
-func (s *Service) resolveCSVRow(ctx context.Context, row []string, get func([]string, ...string) string, m media) core.RatingKey {
+func (s *Service) resolveCSVRow(ctx context.Context, row []string, get func([]string, ...string) string, m media, format string) core.RatingKey {
 	typ, title, year, season, episode := m.Type, m.Title, m.Year, m.Season, m.Episode
 	tmdbID := get(row, "tmdb id", "tmdb_id", "tmdb")
 	imdbID := get(row, "imdb id", "imdb_id", "imdb")
@@ -223,21 +223,13 @@ func (s *Service) resolveCSVRow(ctx context.Context, row []string, get func([]st
 	if tvdbID != "" {
 		m.GUIDs = append(m.GUIDs, guid{ID: "tvdb://" + tvdbID})
 	}
-	key, _ := s.mapMedia(ctx, "", "", m)
-	if key == 0 && s.catalog != nil && title != "" && year > 0 {
-		ts, se := s.catalogSearch(ctx, title, []core.MediaType{core.MediaType(typ)}, 20)
-		if se == nil {
-			for _, t := range ts {
-				if strings.EqualFold(t.Title, title) && t.Year == year {
-					if key != 0 {
-						key = 0
-						break
-					}
-					key = t.Key
-				}
-			}
+	if format == "letterboxd" && len(m.GUIDs) == 0 {
+		if t, err := s.searchTitle(ctx, typ, title, year, exactTitleYear); err == nil {
+			return t.Key
 		}
+		return 0
 	}
+	key, _ := s.mapMedia(ctx, "", "", m)
 	return key
 }
 
@@ -339,10 +331,10 @@ func (s *Service) ExportCSV(ctx context.Context, viewer int64, format, kind stri
 				if ep <= 0 {
 					ep = v.k.Episode()
 				}
-				if season > 0 {
+				if season >= 0 && (ep > 0 || v.k.TMDB() > 0) {
 					seasonStr = strconv.Itoa(season)
 				}
-				if ep > 0 {
+				if ep >= 0 && (ep > 0 || v.k.TMDB() > 0) {
 					episodeStr = strconv.Itoa(ep)
 				}
 			}

@@ -472,43 +472,43 @@ func (s *Service) mapMediaSearch(ctx context.Context, m media) (core.RatingKey, 
 	switch m.Type {
 	case "movie":
 		if year > 0 {
-			if t, e := s.searchTitle(ctx, "movie", m.Title, year); e == nil && t != nil && t.Key != 0 {
+			if t, e := s.searchTitle(ctx, "movie", m.Title, year, tolerantTitleYear); e == nil && t != nil && t.Key != 0 {
 				return t.Key, nil
-			} else if errors.Is(e, context.Canceled) {
+			} else if errors.Is(e, context.Canceled) || errors.Is(e, errAmbiguousTitle) {
 				return 0, e
 			}
 			if m.OrigTitle != "" && !strings.EqualFold(m.OrigTitle, m.Title) {
-				if t, e := s.searchTitle(ctx, "movie", m.OrigTitle, year); e == nil && t != nil && t.Key != 0 {
+				if t, e := s.searchTitle(ctx, "movie", m.OrigTitle, year, tolerantTitleYear); e == nil && t != nil && t.Key != 0 {
 					return t.Key, nil
-				} else if errors.Is(e, context.Canceled) {
+				} else if errors.Is(e, context.Canceled) || errors.Is(e, errAmbiguousTitle) {
 					return 0, e
 				}
 			}
 		}
 	case "show":
 		if year > 0 {
-			if t, e := s.searchTitle(ctx, "show", m.Title, year); e == nil && t != nil && t.Key != 0 {
+			if t, e := s.searchTitle(ctx, "show", m.Title, year, tolerantTitleYear); e == nil && t != nil && t.Key != 0 {
 				return t.Key, nil
-			} else if errors.Is(e, context.Canceled) {
+			} else if errors.Is(e, context.Canceled) || errors.Is(e, errAmbiguousTitle) {
 				return 0, e
 			}
 			if m.OrigTitle != "" && !strings.EqualFold(m.OrigTitle, m.Title) {
-				if t, e := s.searchTitle(ctx, "show", m.OrigTitle, year); e == nil && t != nil && t.Key != 0 {
+				if t, e := s.searchTitle(ctx, "show", m.OrigTitle, year, tolerantTitleYear); e == nil && t != nil && t.Key != 0 {
 					return t.Key, nil
-				} else if errors.Is(e, context.Canceled) {
+				} else if errors.Is(e, context.Canceled) || errors.Is(e, errAmbiguousTitle) {
 					return 0, e
 				}
 			}
 		}
 		if t, e := s.searchShow(ctx, m.Title, year, 0); e == nil && t != nil && t.Key != 0 {
 			return t.Key, nil
-		} else if errors.Is(e, context.Canceled) {
+		} else if errors.Is(e, context.Canceled) || errors.Is(e, errAmbiguousTitle) {
 			return 0, e
 		}
 		if m.OrigTitle != "" && !strings.EqualFold(m.OrigTitle, m.Title) {
 			if t, e := s.searchShow(ctx, m.OrigTitle, year, 0); e == nil && t != nil && t.Key != 0 {
 				return t.Key, nil
-			} else if errors.Is(e, context.Canceled) {
+			} else if errors.Is(e, context.Canceled) || errors.Is(e, errAmbiguousTitle) {
 				return 0, e
 			}
 		}

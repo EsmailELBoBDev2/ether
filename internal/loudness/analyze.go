@@ -70,11 +70,11 @@ func Analyze(ctx context.Context, ffmpeg string, src io.Reader, timeout time.Dur
 	res, parseErr := parse(stderr)
 	_, _ = io.Copy(io.Discard, stderr)
 	waitErr := cmd.Wait()
+	if waitErr != nil {
+		return Result{}, fmt.Errorf("loudness: ffmpeg: %w", errors.Join(waitErr, parseErr))
+	}
 	if parseErr != nil {
 		return Result{}, parseErr
-	}
-	if waitErr != nil && res.DurationMs == 0 {
-		return Result{}, fmt.Errorf("loudness: ffmpeg: %w", waitErr)
 	}
 	return res, nil
 }
@@ -125,10 +125,10 @@ func parse(r io.Reader) (Result, error) {
 	if len(frames) == 0 || math.IsInf(lufs, 0) || lufs <= -70 {
 		return Result{}, ErrNoAudio
 	}
-	res := Result{LUFS: round1(lufs), PeakDBFS: peak, DurationMs: frames[len(frames)-1].ms}
 	if math.IsInf(peak, 0) {
-		res.PeakDBFS = lufs
+		return Result{}, errors.New("loudness: missing true peak")
 	}
+	res := Result{LUFS: round1(lufs), PeakDBFS: peak, DurationMs: frames[len(frames)-1].ms}
 	res.StartMs, res.EndMs = 0, res.DurationMs
 	if i := firstFrame(frames, func(f frame) bool { return f.m > silenceLUFS }); i >= 0 {
 		// The momentary window is 400 ms wide; sound begins up to that much earlier.
@@ -137,7 +137,11 @@ func parse(r io.Reader) (Result, error) {
 	if i := lastFrame(frames, func(f frame) bool { return f.m > silenceLUFS }); i >= 0 {
 		res.EndMs = frames[i].ms
 	}
-	playing := func(f frame) bool { return f.m >= lufs-fadeLU }
+	res.EndMs = min(res.EndMs, res.DurationMs)
+	res.StartMs = min(res.StartMs, res.EndMs)
+	playing := func(f frame) bool {
+		return f.ms >= res.StartMs && f.ms <= res.EndMs && f.m > silenceLUFS && f.m >= lufs-fadeLU
+	}
 	res.FadeInEndMs, res.FadeOutStartMs = res.StartMs, res.EndMs
 	if i := firstFrame(frames, playing); i >= 0 {
 		res.FadeInEndMs = frames[i].ms
@@ -145,6 +149,7 @@ func parse(r io.Reader) (Result, error) {
 	if i := lastFrame(frames, playing); i >= 0 {
 		res.FadeOutStartMs = frames[i].ms
 	}
+	res.FadeOutStartMs = max(res.FadeOutStartMs, res.FadeInEndMs)
 	return res, nil
 }
 

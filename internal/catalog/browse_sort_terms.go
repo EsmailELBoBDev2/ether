@@ -8,22 +8,19 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // useIndexedSort lowers terms only when the existing path can honor each
 // term, including its treatment of undated items and its tie order.
 func useIndexedSort(q core.BrowseQuery) core.BrowseQuery {
-	if len(q.SortTerms) == 0 {
+	if len(q.SortTerms) != 1 {
 		return q
 	}
 	first := q.SortTerms[0]
-	for i, term := range q.SortTerms {
-		if term.Scope != "" || term.Sort == core.SortRandom || term.Sort == core.SortIndex ||
-			(term.Sort.IsLastViewed() && len(q.SortTerms) != 1) ||
-			(i > 0 && (term.Sort == core.SortAdded || term.MissingLast)) ||
-			(q.Filter.Type == core.TypeSeason && (term.Sort == core.SortAdded || term.Sort == core.SortReleased)) {
-			return q
-		}
+	if first.Scope != "" || first.Sort == core.SortRandom || first.Sort == core.SortIndex ||
+		(q.Filter.Type == core.TypeSeason && (first.Sort == core.SortAdded || first.Sort == core.SortReleased)) {
+		return q
 	}
 	if first.Sort.IsLastViewed() {
 		q.SortLastViewed, q.Desc = true, first.Desc
@@ -40,9 +37,6 @@ func useIndexedSort(q core.BrowseQuery) core.BrowseQuery {
 		q.SortLastViewed = false
 	}
 	q.SecondarySorts = nil
-	for _, term := range q.SortTerms[1:] {
-		q.SecondarySorts = append(q.SecondarySorts, core.SortSpec{Sort: term.Sort, Desc: term.Desc})
-	}
 	q.SortTerms = nil
 	return q
 }
@@ -197,10 +191,149 @@ func (c *Catalog) compileBrowseSort(ctx context.Context, q core.BrowseQuery, ali
 	return result
 }
 
-func (c *Catalog) browseSortTermPage(ctx context.Context, q core.BrowseQuery, alias, from, where string, args []any, offset, limit int) ([]core.Title, error) {
-	if first := q.SortTerms[0]; len(q.SortTerms) == 1 && first.Sort == core.SortRandom && first.Scope == "" {
-		return c.browseShufflePage(ctx, q, alias, from, where, args, offset, limit)
+// sortPageFrom keeps the sorted child as the outer loop and looks up its
+// parent by key. Source and visibility predicates still apply to each row.
+func (c *Catalog) sortPageFrom(alias, index string) string {
+	hint := c.indexedBy(index)
+	if index == "" && store.DialectOf(c.db) == store.SQLite {
+		hint = " NOT INDEXED"
 	}
+	from := "catalog_titles " + alias + hint
+	if alias != "t" {
+		from += " CROSS JOIN catalog_titles t ON t.key=" + alias + ".show_key"
+	}
+	return from
+}
+
+type indexedSortPage struct {
+	index string
+	order string
+}
+
+func indexedBrowseSort(q core.BrowseQuery, alias string) indexedSortPage {
+	first := q.SortTerms[0]
+	if first.Scope != "" {
+		return indexedSortPage{}
+	}
+	dir, suffix := " ASC", "_asc"
+	if first.Desc {
+		dir, suffix = " DESC", "_desc"
+	}
+	if len(q.SortTerms) == 1 {
+		switch {
+		case alias == "s" && first.Sort == core.SortAdded:
+			return indexedSortPage{"catalog_season_added" + suffix, "s.season_added_ts" + dir + ", s.key ASC"}
+		case alias == "s" && first.Sort == core.SortReleased && first.MissingLast:
+			keyDir := " DESC"
+			if first.Desc {
+				keyDir = " ASC"
+			}
+			return indexedSortPage{"catalog_season_premiere" + suffix, "(s.season_premiere_ts=0), s.season_premiere_ts" + dir + ", s.key" + keyDir}
+		}
+	}
+	if len(q.SortTerms) == 2 && alias != "t" && first.Sort == core.SortTitle && !first.Desc {
+		second := q.SortTerms[1]
+		if second.Sort == core.SortIndex && second.Scope == "" && !second.Desc {
+			column := "episode"
+			if alias == "s" {
+				column = "season"
+			}
+			return indexedSortPage{"catalog_" + column + "_title_index", alias + ".sort_title, " + alias + "." + column + ", " + alias + ".key"}
+		}
+	}
+	return indexedSortPage{}
+}
+
+func (c *Catalog) readIndexedSortPage(ctx context.Context, alias, where string, args []any, sort indexedSortPage, offset, limit int) ([]core.Title, error) {
+	query := "SELECT " + prefixedCols(alias) + " FROM " + c.sortPageFrom(alias, sort.index) +
+		" WHERE " + where + " ORDER BY " + sort.order + " LIMIT ? OFFSET ?"
+	return c.queryPagedTitles(ctx, query, append(append([]any{}, args...), limit, offset)...)
+}
+
+const browseSortCandidateLimit = 512
+
+// Cross-table terms and arbitrary mixed directions can leave a tie group as
+// large as the whole library. Preserve the exact order when the admitted
+// keys fit the fixed window. For larger sets, use an indexed leading term
+// where available, with a stable indexed title or key order otherwise.
+func (c *Catalog) browseSortTermPage(ctx context.Context, q core.BrowseQuery, alias, from, where string, args []any, total, offset, limit int) ([]core.Title, error) {
+	first := q.SortTerms[0]
+	if len(q.SortTerms) == 1 && first.Sort == core.SortRandom && first.Scope == "" {
+		return c.browseShufflePage(ctx, q, alias, c.sortPageFrom(alias, shuffleIndex), where, args, offset, limit)
+	}
+	if sort := indexedBrowseSort(q, alias); sort.index != "" {
+		return c.readIndexedSortPage(ctx, alias, where, args, sort, offset, limit)
+	}
+	if total <= browseSortCandidateLimit {
+		keys, err := c.browseSortKeys(ctx, alias, from, where, args)
+		if err != nil {
+			return nil, err
+		}
+		if len(keys) <= browseSortCandidateLimit {
+			if len(keys) == 0 {
+				return []core.Title{}, nil
+			}
+			predicate, keyArgs := c.keyMembership(alias+".key", false, keys)
+			// Recheck admission in the page statement in case a writer
+			// changed visibility after the candidate read.
+			return c.readBrowseSortTerms(ctx, q, alias, c.sortPageFrom(alias, ""), predicate+" AND "+where,
+				append(keyArgs, args...), offset, limit)
+		}
+	}
+
+	single := q
+	single.SortTerms = q.SortTerms[:1]
+	if first.Scope == "" && first.Sort == core.SortRandom {
+		return c.browseShufflePage(ctx, single, alias, c.sortPageFrom(alias, shuffleIndex), where, args, offset, limit)
+	}
+	if sort := indexedBrowseSort(single, alias); sort.index != "" {
+		return c.readIndexedSortPage(ctx, alias, where, args, sort, offset, limit)
+	}
+	return c.readIndexedSortPage(ctx, alias, where, args, fallbackBrowseSort(q, alias), offset, limit)
+}
+
+func (c *Catalog) browseSortKeys(ctx context.Context, alias, from, where string, args []any) ([]core.RatingKey, error) {
+	rows, err := c.db.QueryContext(ctx, "SELECT "+alias+".key FROM "+from+" WHERE "+where+" LIMIT ?", append(append([]any{}, args...), browseSortCandidateLimit+1)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []core.RatingKey
+	for rows.Next() {
+		var key core.RatingKey
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
+}
+
+func fallbackBrowseSort(q core.BrowseQuery, alias string) indexedSortPage {
+	term := q.SortTerms[0]
+	dir, suffix := " ASC", "_asc"
+	if term.Desc {
+		dir, suffix = " DESC", "_desc"
+	}
+	if term.Scope == "" && term.Sort == core.SortYear && q.Filter.Type != "" {
+		return indexedSortPage{"catalog_browse_mixed_year", alias + ".year" + dir + ", " + alias + ".sort_title" + dir + ", " + alias + ".key" + dir}
+	}
+	if term.Sort == core.SortTitle && alias == "t" && q.Filter.Type != "" {
+		return indexedSortPage{"catalog_browse_mixed_title", "t.sort_title" + dir + ", t.key" + dir}
+	}
+	if term.Sort == core.SortTitle && alias == "s" {
+		return indexedSortPage{"catalog_browse_mixed_title", "s.sort_title" + dir + ", s.key" + dir}
+	}
+	if term.Sort == core.SortTitle && alias == "e" {
+		return indexedSortPage{"catalog_titles_episode_name" + suffix, "e.sort_title" + dir + ", e.key ASC"}
+	}
+	if term.Scope == "" && term.Sort == core.SortAdded && alias == "e" {
+		return indexedSortPage{"catalog_titles_episode_date" + suffix, "e.released_ts" + dir + ", e.key ASC"}
+	}
+	return indexedSortPage{order: alias + ".key" + dir}
+}
+
+func (c *Catalog) readBrowseSortTerms(ctx context.Context, q core.BrowseQuery, alias, from, where string, args []any, offset, limit int) ([]core.Title, error) {
 	sort := c.compileBrowseSort(ctx, q, alias, from)
 	order := strings.Join(sort.order, ", ")
 	page := "SELECT " + alias + ".key AS page_key, " + strings.Join(sort.values, ", ") + " FROM " + sort.from +
@@ -215,4 +348,11 @@ func (c *Catalog) browseSortTermPage(ctx context.Context, q core.BrowseQuery, al
 		return c.queryHistoryTitles(ctx, true, query, args...)
 	}
 	return c.queryPagedTitles(ctx, query, args...)
+}
+
+func sortCandidateTotal(unknown bool, total int) int {
+	if unknown {
+		return 0
+	}
+	return total
 }

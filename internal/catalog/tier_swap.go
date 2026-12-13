@@ -74,6 +74,16 @@ const (
 var tierPinnedIndexes = func() map[string]bool {
 	indexes := map[string]bool{
 		keysetIndex:                                  true,
+		"catalog_season_air_cursor":                  true,
+		"catalog_season_added_asc":                   true,
+		"catalog_season_added_desc":                  true,
+		"catalog_season_premiere_asc":                true,
+		"catalog_season_premiere_desc":               true,
+		"catalog_episode_title_index":                true,
+		"catalog_season_title_index":                 true,
+		"catalog_browse_mixed_title":                 true,
+		"catalog_browse_mixed_year":                  true,
+		"catalog_titles_shuffle_order":               true,
 		"catalog_titles_console_pop_page":            true,
 		"catalog_titles_console_language_votes_page": true,
 		"catalog_titles_console_year_title_page":     true,

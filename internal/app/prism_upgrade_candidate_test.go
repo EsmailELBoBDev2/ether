@@ -12,6 +12,7 @@ import (
 // These versions identify the announced candidate, not the frozen delivered
 // fixture. Keep the latter at 9503; every transition is applied by the binary.
 var prismCandidateMigrations = map[string]int{
+	"catalog_browse_sort":        1,
 	"catalog_season_sort":        1,
 	"sessions":                   14,
 	"sessions_samples":           1,

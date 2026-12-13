@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -207,8 +206,8 @@ func (s *sharedCache) get(ctx context.Context, id string, seg int) ([]byte, bool
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var file string
-	var size, touched int64
-	err := s.db.QueryRowContext(ctx, `SELECT file,size,touched FROM segcache_segments WHERE release_id=? AND segment=?`, id, seg).Scan(&file, &size, &touched)
+	var size int64
+	err := s.db.QueryRowContext(ctx, `SELECT file,size FROM segcache_segments WHERE release_id=? AND segment=?`, id, seg).Scan(&file, &size)
 	if err != nil || !validFile(file) || ctx.Err() != nil {
 		return s.miss()
 	}
@@ -220,11 +219,14 @@ func (s *sharedCache) get(ctx context.Context, id string, seg int) ([]byte, bool
 		return s.miss()
 	}
 	s.c.mu.Lock()
-	if now := time.Now(); !s.c.closed && now.Unix()-touched >= 60 {
+	if !s.c.closed {
 		if s.touches == nil {
 			s.touches = make(map[sharedTouch]time.Time)
 		}
-		s.touches[sharedTouch{id, seg, file}] = now
+		key := sharedTouch{id, seg, file}
+		if now := s.c.now(); now.After(s.touches[key]) {
+			s.touches[key] = now
+		}
 	}
 	s.c.metrics.Hits++
 	s.c.metrics.ServedBytes += int64(len(b))
@@ -360,7 +362,7 @@ func (s *sharedCache) put(id string, seg int, head, b []byte, lease string) erro
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		now := time.Now()
+		now := s.c.now()
 		if _, err = tx.ExecContext(ctx, `INSERT INTO segcache_segments(release_id,segment,file,size,touched,touched_nanos) VALUES(?,?,?,?,?,?) ON CONFLICT(release_id,segment) DO UPDATE SET file=excluded.file,size=excluded.size,touched=excluded.touched,touched_nanos=excluded.touched_nanos`, id, seg, file, n, now.Unix(), now.Nanosecond()); err != nil {
 			return err
 		}
@@ -368,7 +370,7 @@ func (s *sharedCache) put(id string, seg int, head, b []byte, lease string) erro
 		if old == "" {
 			count = 1
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO segcache_releases(release_id,bytes,segments,touched) VALUES(?,?,?,?) ON CONFLICT(release_id) DO UPDATE SET bytes=segcache_releases.bytes+excluded.bytes,segments=segcache_releases.segments+excluded.segments,touched=excluded.touched`, id, n-size, count, time.Now().Unix()); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO segcache_releases(release_id,bytes,segments,touched) VALUES(?,?,?,?) ON CONFLICT(release_id) DO UPDATE SET bytes=segcache_releases.bytes+excluded.bytes,segments=segcache_releases.segments+excluded.segments,touched=excluded.touched`, id, n-size, count, now.Unix()); err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE segcache_pool SET used=used+? WHERE id=1`, n-size); err != nil {
@@ -855,70 +857,37 @@ func (s *sharedCache) evictTarget(id string, expire, watermarked bool, need int6
 		if id == "" && !expire && within() {
 			return nil
 		}
-		// Segment-granular eviction, with a bounded batch per sweep. Shared pins
-		// are checked in the same transaction as removal and accounting.
-		q := `SELECT s.release_id,s.segment,s.file,s.size,s.touched,s.touched_nanos,COALESCE(r.plays,0),COALESCE(r.played,0) FROM segcache_segments s LEFT JOIN segcache_releases r ON r.release_id=s.release_id WHERE NOT EXISTS(SELECT 1 FROM segcache_pins p WHERE p.release_id=s.release_id AND (p.expires=0 OR p.expires>` + s.nowSQL() + `))`
-		args := []any{}
-		if id != "" {
-			q += ` AND s.release_id=?`
-			args = append(args, id)
-		}
-		if !cutoff.IsZero() {
-			q += ` AND s.touched<=?`
-			args = append(args, cutoff.Unix())
-		}
-		if blocked {
-			q += ` ORDER BY s.segment LIMIT 256`
-		} else {
-			q += ` ORDER BY s.touched,s.touched_nanos`
-			// When replay boosts or active sessions exclude candidates, keep
-			// scanning until the batch contains eligible rows.
-			if id == "" && len(prot) == 0 && (cutoff.IsZero() || p.Mode != "adaptive") {
-				q += ` LIMIT 256`
-			}
-		}
-		rows, err := tx.QueryContext(ctx, q, args...)
+		now := s.c.now()
+		query, args := s.evictionCandidates(id, prot, p, now, cutoff, expire, within(), blocked)
+		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
 		}
 		type candidate struct {
-			id, file                                   string
-			seg                                        int
-			size, touched, nanos, plays, played, score int64
+			id, file string
+			seg      int
+			size     int64
+			touched  int64
 		}
 		var cs []candidate
 		for rows.Next() {
 			var v candidate
-			if err = rows.Scan(&v.id, &v.seg, &v.file, &v.size, &v.touched, &v.nanos, &v.plays, &v.played); err != nil {
+			if err = rows.Scan(&v.id, &v.seg, &v.file, &v.size, &v.touched); err != nil {
 				break
-			}
-			if prot[v.id] {
-				continue
-			}
-			v.score = time.Unix(v.touched, v.nanos).UnixNano()
-			if p.Mode == "adaptive" && time.Now().Unix()-v.played < 30*86400 {
-				v.score += min(max(v.plays-1, 0), 8) * int64(p.ReplayBoost)
-			}
-			if !cutoff.IsZero() && v.score > cutoff.UnixNano() {
-				continue
 			}
 			cs = append(cs, v)
-			if id == "" && len(cs) == 256 {
-				break
-			}
 		}
-		re := rows.Err()
+		rowErr := rows.Err()
 		rows.Close()
 		if err != nil {
 			return err
 		}
-		if re != nil {
-			return re
+		if rowErr != nil {
+			return rowErr
 		}
-		sort.Slice(cs, func(i, j int) bool { return cs[i].score < cs[j].score })
 		deltas := map[string][2]int64{}
 		for _, v := range cs {
-			expired := expire && (p.Mode == "off" || (p.Retention > 0 && time.Since(time.Unix(v.touched, 0)) >= p.Retention))
+			expired := expire && (p.Mode == "off" || (p.Retention > 0 && now.Sub(time.Unix(v.touched, 0)) >= p.Retention))
 			if id == "" && !expired && within() {
 				continue
 			}
@@ -983,6 +952,82 @@ func (s *sharedCache) evictTarget(id string, expire, watermarked bool, need int6
 	s.c.mu.Unlock()
 	return more, reclaimed, unlinkErr
 }
+
+// evictionCandidates ranks the whole eligible cache before capping the
+// segment batch. Pins are read in the transaction that removes the rows.
+func (s *sharedCache) evictionCandidates(id string, prot map[string]bool, p Policy, now, cutoff time.Time, expire, within, blocked bool) (string, []any) {
+	eligible := `NOT EXISTS(SELECT 1 FROM segcache_pins p WHERE p.release_id=s.release_id AND (p.expires=0 OR p.expires>` + s.nowSQL() + `))`
+	var args []any
+	collation, protectedIDs := ` COLLATE BINARY`, `SELECT value FROM json_each(?)`
+	if store.DialectOf(s.db) == store.Postgres {
+		collation, protectedIDs = ` COLLATE "C"`, `SELECT jsonb_array_elements_text(CAST(? AS jsonb))`
+	}
+	if id != "" {
+		eligible += ` AND s.release_id=?`
+		args = append(args, id)
+		if prot[id] {
+			eligible += ` AND FALSE`
+		}
+	} else if len(prot) != 0 {
+		ids := make([]string, 0, len(prot))
+		for id := range prot {
+			ids = append(ids, id)
+		}
+		body, _ := json.Marshal(ids)
+		eligible += ` AND s.release_id NOT IN (` + protectedIDs + `)`
+		args = append(args, string(body))
+	}
+
+	const segmentTime = `(CAST(s.touched AS BIGINT)*1000000000+s.touched_nanos)`
+	prefix := ""
+	from := `segcache_segments s`
+	score := segmentTime
+	if rank := p.ranking(now); id == "" && rank.boost > 0 {
+		// SQL form of releaseRanking.score. The latest segment touch ages the
+		// whole release, even when that segment is too recent to be a victim.
+		prefix = `WITH eligible_segments AS (SELECT s.* FROM segcache_segments s WHERE ` + eligible + `),
+			release_times AS (SELECT s.release_id,MAX(` + segmentTime + `) AS last_used FROM eligible_segments s GROUP BY s.release_id),
+			ranked_releases AS (
+				SELECT t.release_id,t.last_used + CASE
+					WHEN r.played<=? OR r.plays<=1 OR r.played IS NULL THEN 0
+					WHEN r.plays>? THEN CAST(? AS BIGINT)
+					ELSE (r.plays-1)*CAST(? AS BIGINT) END AS score
+				FROM release_times t LEFT JOIN segcache_releases r ON r.release_id=t.release_id
+			) `
+		args = append(args, rank.playAfter, maxReplayCredits, int64(maxReplayCredits)*rank.boost, rank.boost)
+		from = `eligible_segments s JOIN ranked_releases r ON r.release_id=s.release_id`
+		eligible, score = `TRUE`, `r.score`
+	}
+
+	query := prefix + `SELECT s.release_id,s.segment,s.file,s.size,s.touched FROM ` + from + ` WHERE ` + eligible
+	if !cutoff.IsZero() {
+		query += ` AND ` + score + `<=?`
+		args = append(args, cutoff.UnixNano())
+	}
+	if blocked {
+		return query + ` ORDER BY s.segment LIMIT 256`, args
+	}
+	order := score + `,s.release_id` + collation + `,s.touched,s.touched_nanos,s.segment`
+	if id == "" && expire && p.Mode != "off" {
+		if p.Retention <= 0 && within {
+			query += ` AND FALSE`
+		} else if p.Retention > 0 {
+			expired := `s.touched<=?`
+			if within {
+				query += ` AND ` + expired
+			} else {
+				order = `CASE WHEN ` + expired + ` THEN 0 ELSE 1 END,` + order
+			}
+			args = append(args, now.Add(-p.Retention).Unix())
+		}
+	}
+	query += ` ORDER BY ` + order
+	if id == "" {
+		query += ` LIMIT 256`
+	}
+	return query, args
+}
+
 func (s *sharedCache) flushPendingTouches() {
 	ctx, cancel := s.context()
 	defer cancel()

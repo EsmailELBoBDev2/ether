@@ -1368,8 +1368,9 @@ func (c *Cache) dropOverHardBudget() {
 	target := c.budget
 	var evictedBytes int64
 	evictedEntries := 0
+	rank := c.policy.ranking(c.now())
 	for c.used > target {
-		e := c.victimLocked(prot)
+		e, _ := c.victimLocked(prot, rank)
 		if e == nil {
 			break
 		}
@@ -1501,8 +1502,9 @@ func (c *Cache) evictLocalTarget(watermarked bool, need int64, cutoff time.Time)
 	var victims []*entry
 	var evictedBytes int64
 	if trigger {
+		rank := c.policy.ranking(c.now())
 		for c.used > target && !(watermarked && limit >= 0 && c.used <= limit && c.segCount <= 1) {
-			e := c.victimLocked(prot)
+			e, score := c.victimLocked(prot, rank)
 			if e == nil {
 				break
 			}
@@ -1512,7 +1514,7 @@ func (c *Cache) evictLocalTarget(watermarked bool, need int64, cutoff time.Time)
 				c.parked.pushFront(e)
 				continue
 			}
-			if !cutoff.IsZero() && c.victimAgeLocked(e) > cutoff.UnixNano() {
+			if !cutoff.IsZero() && score > cutoff.UnixNano() {
 				break
 			}
 			c.metrics.EvictedBytes += e.size

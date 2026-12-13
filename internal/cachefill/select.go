@@ -2,6 +2,7 @@ package cachefill
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -275,11 +276,19 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 			roots[k] = *t
 		}
 	}
+	unavailableShows := map[core.RatingKey]bool{}
 	pinned := map[core.RatingKey]bool{}
 	for _, k := range cfg.KeepWarmTitles {
 		pinned[k] = true
-		if t, err := m.deps.Catalog.CachedTitle(ctx, k); err == nil && t != nil && !t.Adult && t.IsReleased(now) {
+		t, err := m.deps.Catalog.CachedTitle(ctx, k)
+		switch {
+		case err != nil && !errors.Is(err, core.ErrNotFound):
+			delete(roots, k)
+			unavailableShows[k] = true
+		case err == nil && t != nil && !t.Adult && t.IsReleased(now):
 			roots[k] = *t
+		default:
+			delete(roots, k)
 		}
 	}
 	peak := map[core.MediaType]float64{}
@@ -336,7 +345,6 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 	sortCandidates(ranked)
 	var out []candidate
 	plannedShows := map[core.RatingKey]bool{}
-	unavailableShows := map[core.RatingKey]bool{}
 	// Bounded metadata expansion: never enumerate every season of every show.
 	showLimit := min(500, max(20, maxTitles*2))
 	shows := 0

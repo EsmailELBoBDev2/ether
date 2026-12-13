@@ -64,4 +64,11 @@ CREATE TABLE cluster_plex_checks (
 	pending TEXT NOT NULL,
 	failed INTEGER NOT NULL DEFAULT 0
 );`)
+	store.Register("cluster", 6, `
+CREATE TABLE cluster_failed_updates (
+	version TEXT PRIMARY KEY
+);
+INSERT INTO cluster_failed_updates(version)
+SELECT failed_version FROM cluster_update_lease WHERE failed_version <> '';
+`)
 }

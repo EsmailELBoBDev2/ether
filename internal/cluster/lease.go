@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // DefaultUpdateLeaseTTL bounds how long a node may hold the update lease
@@ -60,27 +62,49 @@ func (l *UpdateLease) ttl() time.Duration {
 // unexpired lease, and ErrVersionFailed when version rolled back on some
 // node.
 func (l *UpdateLease) Acquire(ctx context.Context, version string) (bool, error) {
-	now := l.now()
-	nowMS, exp := now.UnixMilli(), now.Add(l.ttl()).UnixMilli()
-	res, err := l.DB.ExecContext(ctx, `INSERT INTO cluster_update_lease(id, node_id, version, acquired_at, expires_at, failed_version)
-VALUES (1, ?, ?, ?, ?, '')
-ON CONFLICT(id) DO UPDATE SET
-	acquired_at = CASE WHEN cluster_update_lease.node_id = excluded.node_id THEN cluster_update_lease.acquired_at ELSE excluded.acquired_at END,
-	node_id = excluded.node_id, version = excluded.version, expires_at = excluded.expires_at
-WHERE (cluster_update_lease.node_id = excluded.node_id OR cluster_update_lease.node_id = '' OR cluster_update_lease.expires_at < ?)
-	AND cluster_update_lease.failed_version <> excluded.version`,
-		l.NodeID, version, nowMS, exp, nowMS)
+	tx, done, err := store.BeginJoinedTx(ctx, l.DB)
 	if err != nil {
 		return false, err
 	}
-	if n, err := res.RowsAffected(); err != nil || n == 1 {
-		return n == 1, err
+	defer done()
+
+	now := l.now()
+	nowMS, exp := now.UnixMilli(), now.Add(l.ttl()).UnixMilli()
+	// Acquire the singleton row before reading the failure history.
+	// ReportFailed locks the same row before changing the history.
+	res, err := tx.ExecContext(ctx, `INSERT INTO cluster_update_lease(id, node_id, version, acquired_at, expires_at)
+VALUES (1, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	acquired_at = CASE WHEN cluster_update_lease.node_id = excluded.node_id
+		AND cluster_update_lease.version = excluded.version
+		AND cluster_update_lease.expires_at >= excluded.acquired_at
+		THEN cluster_update_lease.acquired_at ELSE excluded.acquired_at END,
+	node_id = excluded.node_id, version = excluded.version, expires_at = excluded.expires_at
+WHERE cluster_update_lease.node_id = excluded.node_id OR cluster_update_lease.node_id = ''
+	OR cluster_update_lease.expires_at < excluded.acquired_at`, l.NodeID, version, nowMS, exp)
+	if err != nil {
+		return false, err
 	}
-	var failed string
-	if err := l.DB.QueryRowContext(ctx, `SELECT failed_version FROM cluster_update_lease WHERE id=1`).Scan(&failed); err == nil && failed != "" && failed == version {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	var failed bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM cluster_failed_updates WHERE version=?)
+	OR EXISTS(SELECT 1 FROM cluster_update_lease WHERE id=1 AND failed_version <> '' AND failed_version=?)`,
+		version, version).Scan(&failed); err != nil {
+		return false, err
+	}
+	if failed {
 		return false, ErrVersionFailed
 	}
-	return false, nil
+	if n == 0 {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Release gives the lease back if this node holds it.
@@ -89,16 +113,35 @@ func (l *UpdateLease) Release(ctx context.Context) error {
 	return err
 }
 
-// ReportFailed records that version rolled back on this node — the other
-// nodes will not install it — and releases the lease if this node holds it.
+// ReportFailed bars this version from future automatic updates and releases
+// the reporter's lease. Failed versions never expire. A corrected build
+// must use a new version.
 func (l *UpdateLease) ReportFailed(ctx context.Context, version string) error {
-	_, err := l.DB.ExecContext(ctx, `INSERT INTO cluster_update_lease(id, node_id, version, acquired_at, expires_at, failed_version)
-VALUES (1, '', '', 0, 0, ?)
-ON CONFLICT(id) DO UPDATE SET failed_version = excluded.failed_version,
-	node_id = CASE WHEN cluster_update_lease.node_id = ? THEN '' ELSE cluster_update_lease.node_id END,
-	expires_at = CASE WHEN cluster_update_lease.node_id = ? THEN 0 ELSE cluster_update_lease.expires_at END`,
-		version, l.NodeID, l.NodeID)
-	return err
+	tx, done, err := store.BeginJoinedTx(ctx, l.DB)
+	if err != nil {
+		return err
+	}
+	defer done()
+
+	if _, err := tx.ExecContext(ctx, `INSERT INTO cluster_update_lease(id) VALUES (1)
+ON CONFLICT(id) DO UPDATE SET id=excluded.id`); err != nil {
+		return err
+	}
+	// Save the legacy value as well in case an older node reported it
+	// after the migration. Keep that field current for older readers.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO cluster_failed_updates(version)
+SELECT failed_version FROM cluster_update_lease WHERE id=1 AND failed_version <> ''
+UNION SELECT CAST(? AS TEXT)
+ON CONFLICT(version) DO NOTHING`, version); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE cluster_update_lease SET failed_version=?,
+	node_id = CASE WHEN node_id = ? THEN '' ELSE node_id END,
+	expires_at = CASE WHEN node_id = ? THEN 0 ELSE expires_at END
+WHERE id=1`, version, l.NodeID, l.NodeID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Holder returns the current unexpired lease, or nil when the lease is

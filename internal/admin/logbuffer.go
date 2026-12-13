@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -18,9 +19,15 @@ type LogEntry struct {
 	ID       uint64            `json:"id"`
 	Time     time.Time         `json:"time"`
 	Level    string            `json:"level"`
+	Severity int               `json:"severity"`
 	Category string            `json:"category"`
 	Message  string            `json:"message"`
 	Attrs    map[string]string `json:"attrs,omitempty"`
+}
+
+func (e LogEntry) clone() LogEntry {
+	e.Attrs = maps.Clone(e.Attrs)
+	return e
 }
 
 // LogBuffer is a concurrency-safe ring of recent log records. It backs the
@@ -68,6 +75,10 @@ func NewLogBuffer(capacity int) *LogBuffer {
 
 // Add appends an entry, evicting the oldest when full.
 func (b *LogBuffer) Add(e LogEntry) {
+	e = e.clone()
+	if e.Severity == 0 {
+		e.Severity = logSeverity(e.Level)
+	}
 	if e.Category == "" {
 		e.Category = string(logcategory.Of(e.Message, e.Attrs))
 	}
@@ -109,8 +120,9 @@ func (b *LogBuffer) Len() int {
 }
 
 // Clear drops all entries.
-func (b *LogBuffer) Clear() {
+func (b *LogBuffer) Clear() uint64 {
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.next, b.full = 0, false
 	clear(b.categories)
 	clear(b.components)
@@ -122,10 +134,8 @@ func (b *LogBuffer) Clear() {
 			delete(b.subs, ch)
 		}
 	}
-	for i := range b.entries {
-		b.entries[i] = LogEntry{}
-	}
-	b.mu.Unlock()
+	clear(b.entries)
+	return b.sequence + 1
 }
 
 // Entries returns up to limit entries, oldest first. level filters to that
@@ -135,41 +145,88 @@ func (b *LogBuffer) Entries(limit int, level, q string) []LogEntry {
 	return b.query(limit, newLogFilter(level, q))
 }
 
-func (b *LogBuffer) componentNames() []string {
-	b.mu.Lock()
-	names := make([]string, 0, len(b.components))
-	for name := range b.components {
-		names = append(names, name)
-	}
-	b.mu.Unlock()
-	slices.Sort(names)
-	return names
-}
-
 type logFacets struct {
 	CategoryCounts  map[string]int `json:"categoryCounts"`
 	ComponentCounts map[string]int `json:"componentCounts"`
 }
 
-// Each count applies the other filters and covers the retained buffer,
-// including records outside the current list limit.
-func (b *LogBuffer) facets(filter logFilter) logFacets {
-	counts := logFacets{CategoryCounts: map[string]int{}, ComponentCounts: map[string]int{}}
+type logSummary struct {
+	logFacets
+	Total      int      `json:"total"`
+	Components []string `json:"components"`
+	OldestID   uint64   `json:"oldestId"`
+	NewestID   uint64   `json:"newestId"`
+}
+
+type logSnapshot struct {
+	logSummary
+	Entries []LogEntry `json:"entries"`
+}
+
+// snapshot takes one bounded copy of the ring and derives rows and facets
+// from that same view. A zero limit requests only the summary.
+func (b *LogBuffer) snapshot(limit int, filter logFilter) logSnapshot {
+	b.mu.Lock()
+	rows := b.retainedLocked()
+	oldest := b.sequence + 1
+	if len(rows) > 0 {
+		oldest = rows[0].ID
+	}
+	result := logSnapshot{
+		logSummary: logSummary{
+			logFacets: logFacets{CategoryCounts: map[string]int{}, ComponentCounts: map[string]int{}},
+			Total:     len(rows), OldestID: oldest, NewestID: b.sequence,
+			Components: make([]string, 0, len(b.components)),
+		},
+		Entries: []LogEntry{},
+	}
+	for name := range b.components {
+		result.Components = append(result.Components, name)
+	}
+	b.mu.Unlock()
+	slices.Sort(result.Components)
+
 	base := filter
 	base.categories, base.components = nil, nil
-	for _, entry := range b.candidates(base) {
+	entries := rows[:0]
+	for _, entry := range rows {
 		if !base.matches(entry) {
 			continue
 		}
 		component := entry.Attrs["component"]
-		if len(filter.components) == 0 || filter.components[component] {
-			counts.CategoryCounts[entry.Category]++
+		categoryMatches := len(filter.categories) == 0 || filter.categories[entry.Category]
+		componentMatches := len(filter.components) == 0 || filter.components[component]
+		if componentMatches {
+			result.CategoryCounts[entry.Category]++
 		}
-		if component != "" && (len(filter.categories) == 0 || filter.categories[entry.Category]) {
-			counts.ComponentCounts[component]++
+		if component != "" && categoryMatches {
+			result.ComponentCounts[component]++
+		}
+		if limit > 0 && categoryMatches && componentMatches {
+			entries = append(entries, entry)
 		}
 	}
-	return counts
+	if limit > 0 && len(entries) > 0 {
+		result.Entries = cloneLogEntries(entries[max(0, len(entries)-limit):])
+	}
+	return result
+}
+
+func (b *LogBuffer) retainedLocked() []LogEntry {
+	if !b.full {
+		return slices.Clone(b.entries[:b.next])
+	}
+	ordered := make([]LogEntry, 0, b.cap)
+	ordered = append(ordered, b.entries[b.next:]...)
+	return append(ordered, b.entries[:b.next]...)
+}
+
+// The slice is private, but its maps still belong to the ring.
+func cloneLogEntries(entries []LogEntry) []LogEntry {
+	for i, entry := range entries {
+		entries[i] = entry.clone()
+	}
+	return entries
 }
 
 func (b *LogBuffer) candidates(filter logFilter) []LogEntry {
@@ -189,13 +246,7 @@ func (b *LogBuffer) candidates(filter logFilter) []LogEntry {
 		slices.SortFunc(entries, func(first, second LogEntry) int { return cmp.Compare(first.ID, second.ID) })
 		return entries
 	}
-	ordered := make([]LogEntry, 0, b.cap)
-	if b.full {
-		ordered = append(ordered, b.entries[b.next:]...)
-		ordered = append(ordered, b.entries[:b.next]...)
-	} else {
-		ordered = append(ordered, b.entries[:b.next]...)
-	}
+	ordered := b.retainedLocked()
 	b.mu.Unlock()
 	return ordered
 }
@@ -244,13 +295,20 @@ func (b *LogBuffer) Window(from, to time.Time, limit int, keep func(LogEntry) bo
 		if e.Time.Before(from) || e.Time.After(to) {
 			continue
 		}
-		if keep == nil || keep(e) {
-			out = append(out, e)
+		if keep != nil {
+			e = e.clone()
+			if !keep(e) {
+				continue
+			}
 		}
+		out = append(out, e)
 	}
 	b.mu.Unlock()
 	if len(out) > limit {
 		out = out[len(out)-limit:]
+	}
+	if keep == nil {
+		return cloneLogEntries(out)
 	}
 	return out
 }
@@ -267,25 +325,19 @@ func entryMatches(e LogEntry, qLower string) bool {
 	return false
 }
 
-func levelRank(level string) int {
-	switch strings.ToUpper(level) {
-	case "DEBUG":
-		return 0
-	case "INFO":
-		return 1
-	case "WARN":
-		return 2
-	case "ERROR":
-		return 3
+func logSeverity(level string) int {
+	var parsed slog.Level
+	if err := parsed.UnmarshalText([]byte(level)); err != nil {
+		return int(slog.LevelInfo)
 	}
-	return 1
+	return int(parsed)
 }
 
 func parseLevel(level string) *int {
 	if strings.TrimSpace(level) == "" {
 		return nil
 	}
-	r := levelRank(level)
+	r := logSeverity(level)
 	return &r
 }
 
@@ -298,26 +350,25 @@ func (b *LogBuffer) Handler() slog.Handler {
 type logHandler struct {
 	buf   *LogBuffer
 	level slog.Level
-	attrs []slog.Attr
+	attrs map[string]string
 	group string
 }
 
 func (h *logHandler) Enabled(_ context.Context, l slog.Level) bool { return l >= h.level }
 
 func (h *logHandler) Handle(_ context.Context, rec slog.Record) error {
-	attrs := map[string]string{}
-	for _, a := range h.attrs {
-		flattenAttr(attrs, h.group, a)
-	}
+	attrs := make(map[string]string, len(h.attrs)+rec.NumAttrs())
+	maps.Copy(attrs, h.attrs)
 	rec.Attrs(func(a slog.Attr) bool {
 		flattenAttr(attrs, h.group, a)
 		return true
 	})
 	h.buf.Add(LogEntry{
-		Time:    rec.Time,
-		Level:   rec.Level.String(),
-		Message: rec.Message,
-		Attrs:   attrs,
+		Time:     rec.Time,
+		Level:    rec.Level.String(),
+		Severity: int(rec.Level),
+		Message:  rec.Message,
+		Attrs:    attrs,
 	})
 	return nil
 }
@@ -325,10 +376,16 @@ func (h *logHandler) Handle(_ context.Context, rec slog.Record) error {
 func flattenAttr(dst map[string]string, prefix string, a slog.Attr) {
 	a.Value = a.Value.Resolve()
 	key := a.Key
-	if prefix != "" {
+	if a.Equal(slog.Attr{}) {
+		return
+	}
+	if prefix != "" && key != "" {
 		key = prefix + "." + key
 	}
 	if a.Value.Kind() == slog.KindGroup {
+		if a.Key == "" {
+			key = prefix
+		}
 		for _, child := range a.Value.Group() {
 			flattenAttr(dst, key, child)
 		}
@@ -339,11 +396,18 @@ func flattenAttr(dst map[string]string, prefix string, a slog.Attr) {
 
 func (h *logHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	cloned := *h
-	cloned.attrs = append(append([]slog.Attr{}, h.attrs...), attrs...)
+	cloned.attrs = make(map[string]string, len(h.attrs)+len(attrs))
+	maps.Copy(cloned.attrs, h.attrs)
+	for _, attr := range attrs {
+		flattenAttr(cloned.attrs, h.group, attr)
+	}
 	return &cloned
 }
 
 func (h *logHandler) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
 	cloned := *h
 	if cloned.group == "" {
 		cloned.group = name

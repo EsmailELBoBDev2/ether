@@ -40,12 +40,7 @@ func (h *Handler) handleLogsStream(w http.ResponseWriter, r *http.Request) {
 		return err == nil
 	}
 	snapshot := func() bool {
-		return send("snapshot", struct {
-			logFacets
-			Entries    []LogEntry `json:"entries"`
-			Total      int        `json:"total"`
-			Components []string   `json:"components"`
-		}{h.logs.facets(filter), h.logs.query(1000, filter), h.logs.Len(), h.logs.componentNames()})
+		return send("snapshot", h.logs.snapshot(1000, filter))
 	}
 	if !snapshot() {
 		return
@@ -80,7 +75,7 @@ func (h *Handler) handleLogsStream(w http.ResponseWriter, r *http.Request) {
 		case <-facets.C:
 			if dirty {
 				dirty = false
-				if !send("facets", h.logs.facets(filter)) {
+				if !send("facets", h.logs.snapshot(0, filter).logSummary) {
 					return
 				}
 			}

@@ -1082,21 +1082,12 @@ func (h *Handler) handleLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	filter := logFilterFromQuery(r.URL.Query())
-	entries := h.logs.query(limit, filter)
-	if entries == nil {
-		entries = []LogEntry{}
-	}
-	writeJSON(w, http.StatusOK, struct {
-		logFacets
-		Entries    []LogEntry `json:"entries"`
-		Total      int        `json:"total"`
-		Components []string   `json:"components"`
-	}{h.logs.facets(filter), entries, h.logs.Len(), h.logs.componentNames()})
+	writeJSON(w, http.StatusOK, h.logs.snapshot(limit, filter))
 }
 
 func (h *Handler) handleClearLogs(w http.ResponseWriter, r *http.Request) {
-	h.logs.Clear()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	oldestID := h.logs.Clear()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "oldestId": oldestID})
 }
 
 // DiskFree reports available bytes on the filesystem containing path.

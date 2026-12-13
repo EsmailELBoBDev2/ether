@@ -58,7 +58,8 @@ func artistReleaseOrder(dialect store.Dialect) string {
 		END`
 	date := "(-CASE WHEN released > 0 THEN released WHEN year BETWEEN 1 AND 9999 THEN " + yearStart + " ELSE 0 END)"
 	score := "(-COALESCE(" + strings.Join(popularity, ", ") + ", 0))"
-	return rank + ", " + date + ", " + score + ", sort_title, seq"
+	// PostgreSQL needs every index expression in its own parentheses.
+	return "(" + rank + "), " + date + ", " + score + ", sort_title, seq"
 }
 
 func (s *Service) ArtistReleases(ctx context.Context, q BrowseQuery) (BrowsePage, error) {

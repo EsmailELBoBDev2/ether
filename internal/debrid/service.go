@@ -2000,43 +2000,63 @@ func queuedDownloadError(relName, provider string, activeDownloads int) error {
 	return fmt.Errorf("%q: %w", relName, core.ErrDownloadQueued)
 }
 
-func (s *Service) setQueuedLocked(key string, q queuedDownload) {
-	if s.queued == nil || len(s.queued) >= maxQueued {
+func (s *Service) setQueuedLocked(key string, q queuedDownload) bool {
+	if s.queued == nil {
 		s.queued = map[string]queuedDownload{}
 		s.queuedByHash = map[string]string{}
 	}
-	if s.queuedByHash == nil {
-		s.queuedByHash = map[string]string{}
+	if _, exists := s.queued[key]; !exists && len(s.queued) >= maxQueued {
+		// At capacity, reclaim expired entries before dropping any live ones.
+		// An add in flight or a scoped launch still needs its reservation.
+		now := s.now()
+		var oldestKey string
+		var oldest time.Time
+		for k, cur := range s.queued {
+			if now.Sub(cur.at) >= queuedTTL {
+				s.deleteQueuedLocked(k, cur.hash)
+			} else if cur.provider != "" && !strings.HasPrefix(k, scopedQueuePrefix) &&
+				(oldestKey == "" || cur.at.Before(oldest) || cur.at.Equal(oldest) && k < oldestKey) {
+				oldestKey, oldest = k, cur.at
+			}
+		}
+		if len(s.queued) >= maxQueued {
+			if oldestKey == "" {
+				return false
+			}
+			s.deleteQueuedLocked(oldestKey, s.queued[oldestKey].hash)
+		}
 	}
-	if old, ok := s.queued[key]; ok && old.hash != "" && old.hash != q.hash && s.queuedByHash[old.hash] == key {
-		delete(s.queuedByHash, old.hash)
+	if old, ok := s.queued[key]; ok && old.hash != q.hash {
+		s.deleteQueuedLocked(key, old.hash)
 	}
 	s.queued[key] = q
 	if q.hash != "" {
 		s.queuedByHash[q.hash] = key
 	}
+	return true
+}
+
+func (s *Service) deleteQueuedLocked(key, hash string) {
+	delete(s.queued, key)
+	if s.queuedByHash[hash] == key {
+		delete(s.queuedByHash, hash)
+	}
 }
 
 func (s *Service) updateQueued(key string, q queuedDownload) {
 	s.queuedMu.Lock()
-	if cur, ok := s.queued[key]; ok && cur.hash == q.hash {
+	if cur, ok := s.queued[key]; ok && cur.hash == q.hash && cur.at == q.at {
 		s.queued[key] = q
-		if q.hash != "" && s.queuedByHash != nil {
-			s.queuedByHash[q.hash] = key
-		}
 	}
 	s.queuedMu.Unlock()
 }
 
-// queuedFor returns the title's (or matching info hash's) live queued download.
+// queuedFor returns the matching info hash's live download, or the title's
+// download if none matches the hash.
 func (s *Service) queuedFor(rel core.Release) (string, queuedDownload, bool) {
 	s.queuedMu.Lock()
 	defer s.queuedMu.Unlock()
 	now := s.now()
-	key := queueKey(rel)
-	if q, ok := s.queued[key]; ok && now.Sub(q.at) < queuedTTL {
-		return key, q, true
-	}
 	if hash := strings.ToLower(strings.TrimSpace(rel.InfoHash)); hash != "" {
 		if hkey, ok := s.queuedByHash[hash]; ok {
 			if q, ok := s.queued[hkey]; ok && q.hash == hash && now.Sub(q.at) < queuedTTL {
@@ -2044,22 +2064,19 @@ func (s *Service) queuedFor(rel core.Release) (string, queuedDownload, bool) {
 			}
 		}
 	}
+	key := queueKey(rel)
+	if q, ok := s.queued[key]; ok && now.Sub(q.at) < queuedTTL {
+		return key, q, true
+	}
 	return "", queuedDownload{}, false
 }
 
-func (s *Service) forgetQueuedKey(key, hash string) {
+func (s *Service) forgetQueuedKey(key string, q queuedDownload) {
 	s.queuedMu.Lock()
-	if q, ok := s.queued[key]; ok && q.hash == hash {
-		delete(s.queued, key)
-		if s.queuedByHash[hash] == key {
-			delete(s.queuedByHash, hash)
-		}
+	if cur, ok := s.queued[key]; ok && cur.hash == q.hash && cur.at == q.at {
+		s.deleteQueuedLocked(key, q.hash)
 	}
 	s.queuedMu.Unlock()
-}
-
-func (s *Service) forgetQueued(rel core.Release, hash string) {
-	s.forgetQueuedKey(queueKey(rel), hash)
 }
 
 func (s *Service) queuedStats(now time.Time) (counts map[string]int, behind map[string]int) {
@@ -2141,7 +2158,7 @@ func (s *Service) followQueued(ctx context.Context, rel core.Release, entries []
 					return nil, err, true
 				}
 				if errors.Is(err, ErrAuth) {
-					s.forgetQueuedKey(key, q.hash)
+					s.forgetQueuedKey(key, q)
 					return nil, nil, false
 				}
 				// Transient lookup failure: keep remembering the queued item
@@ -2169,7 +2186,7 @@ func (s *Service) followQueued(ctx context.Context, rel core.Release, entries []
 				return nil, queuedDownloadError(rel.Name, displayName(e.config()), q.activeDownloads), true
 			default:
 				// Gone from both the torrent list and the queued list.
-				s.forgetQueuedKey(key, q.hash)
+				s.forgetQueuedKey(key, q)
 				return nil, nil, false
 			}
 		}
@@ -2182,7 +2199,7 @@ func (s *Service) followQueued(ctx context.Context, rel core.Release, entries []
 	switch {
 	case err == nil:
 		s.savePayload(ctx, p)
-		s.forgetQueuedKey(key, q.hash)
+		s.forgetQueuedKey(key, q)
 		s.log.Info("queued debrid download is ready", "release", rel.Name, "provider", displayName(e.config()), "file", p.Name())
 		wait := s.now().Sub(q.at)
 		if wait <= 0 {
@@ -2207,7 +2224,7 @@ func (s *Service) followQueued(ctx context.Context, rel core.Release, entries []
 	}
 	// Removed from the account, refused, or the provider failed: the
 	// download no longer stands; the release is checked like any other.
-	s.forgetQueuedKey(key, q.hash)
+	s.forgetQueuedKey(key, q)
 	return nil, nil, false
 }
 
@@ -2227,7 +2244,7 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 	if s.Config().CachedOnly || !shadowed(ctx, lane.SiteQueue, lane.Download, lane.CacheChecked, !core.IsBackgroundCheck(ctx)) {
 		return nil, fmt.Errorf("%q: %w", rel.Name, core.ErrNotCached)
 	}
-	hash := strings.ToLower(rel.InfoHash)
+	hash := strings.ToLower(strings.TrimSpace(rel.InfoHash))
 	if hash == "" || rel.Protocol != core.ProtocolTorrent {
 		return nil, fmt.Errorf("debrid: %q is not a torrent with an info hash: %w", rel.Name, core.ErrReleaseRejected)
 	}
@@ -2255,8 +2272,11 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 		return nil, queuedDownloadError(q.release, q.providerName, q.activeDownloads)
 	}
 	if hkey, ok := s.queuedByHash[hash]; ok {
-		if q, ok := s.queued[hkey]; ok && q.hash == hash && q.provider != "" && now.Sub(q.at) < queuedTTL {
+		if q, ok := s.queued[hkey]; ok && q.hash == hash && now.Sub(q.at) < queuedTTL {
 			s.queuedMu.Unlock()
+			if q.provider == "" {
+				return nil, &core.PreparingError{RetryAfter: time.Second, Err: core.ErrDownloadWaiting}
+			}
 			return s.Acquire(ctx, rel) // follow the already-queued hash
 		}
 	}
@@ -2272,8 +2292,12 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 	}
 	// Claimed before the provider call, so concurrent plays of the title
 	// do not add it twice.
-	s.setQueuedLocked(key, queuedDownload{hash: hash, release: rel.Name, at: now})
+	claim := queuedDownload{hash: hash, release: rel.Name, at: now}
+	admitted := s.setQueuedLocked(key, claim)
 	s.queuedMu.Unlock()
+	if !admitted {
+		return nil, &core.PreparingError{RetryAfter: time.Second, Err: core.ErrDownloadWaiting}
+	}
 
 	magnet := rel.MagnetURL
 	if magnet == "" {
@@ -2306,14 +2330,14 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 		p, err := s.acquireOn(ctx, e, base, choose, true, len(held) > 1)
 		err = e.withCooldown(err)
 		if err == nil {
-			s.forgetQueued(rel, hash)
+			s.forgetQueuedKey(key, claim)
 			s.savePayload(ctx, p)
 			s.log.Info("debrid release ready", "release", rel.Name, "provider", displayName(e.config()), "file", p.Name())
 			s.emitDebridCached(e, rel, hash, p.Size, s.now().Sub(started))
 			return p.Encode(), nil
 		}
 		if ctx.Err() != nil {
-			s.forgetQueued(rel, hash)
+			s.forgetQueuedKey(key, claim)
 			if errors.Is(err, core.ErrDebridThrottled) {
 				return nil, err
 			}
@@ -2348,14 +2372,12 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 				qd.queuedHash = qp.hash
 				qd.activeDownloads = qp.activeDownloads
 			}
-			s.queuedMu.Lock()
-			s.setQueuedLocked(key, qd)
-			s.queuedMu.Unlock()
+			s.updateQueued(key, qd)
 			s.log.Info("sent uncached torrent to download", "release", rel.Name, "provider", displayName(e.config()), "queued_id", qd.queuedID, "active_downloads", qd.activeDownloads)
 			return nil, queuedDownloadError(rel.Name, displayName(e.config()), qd.activeDownloads)
 		}
 		if errors.Is(err, core.ErrReleaseRejected) {
-			s.forgetQueued(rel, hash)
+			s.forgetQueuedKey(key, claim)
 			s.emitDebridFailed(e, rel, hash, err, false)
 			return nil, err
 		}
@@ -2366,7 +2388,7 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 		errs = append(errs, fmt.Errorf("%s: %w", displayName(e.config()), err))
 		failedAccounts = append(failedAccounts, acquisitionFailure{e, err})
 	}
-	s.forgetQueued(rel, hash)
+	s.forgetQueuedKey(key, claim)
 	if len(errs) == 0 && lookupDeferred != nil {
 		return nil, lookupDeferred
 	}

@@ -2110,7 +2110,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 			t.Duration = source.Info.Duration
 		}
 		if s.public.Item.IsPluginKey() && source.Info.AudioOnly() && source.Resolution != nil {
-			audioSource = frontend.AudioSource{Size: source.Info.Size, ReleaseID: source.Resolution.Release.ID}
+			audioSource = frontend.AudioSourceForMedia(source.Info, source.Resolution.Release.ID)
 		}
 	}
 	// Keep active broker ownership alive when Plex's shared v39 history

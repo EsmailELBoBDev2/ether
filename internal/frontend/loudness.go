@@ -40,6 +40,16 @@ type AudioSource struct {
 	ReleaseID string
 }
 
+// AudioSourceForMedia uses the opened byte size when a probe reports a
+// different size for the container.
+func AudioSourceForMedia(info MediaInfo, releaseID string) AudioSource {
+	size := info.FileSize
+	if size <= 0 {
+		size = info.Size
+	}
+	return AudioSource{Size: size, ReleaseID: releaseID}
+}
+
 // ID is the stored measurement key for this copy.
 func (s AudioSource) ID() string {
 	if s.Size <= 0 {

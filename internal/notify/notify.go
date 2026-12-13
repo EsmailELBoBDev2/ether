@@ -533,27 +533,16 @@ func (s *Service) DeliverToChannels(ctx context.Context, channelIDs []string, e 
 		firstErr  error
 	)
 	for _, c := range targets {
-		digestWait := c.DigestMinutes > 0 && !opts.BypassDigest
+		plan := planDelivery(c, e, opts, now)
 		var rowID int64
-		if !opts.QueueOnly && !digestWait {
+		if plan.sendNow {
 			rowID, err = s.recordDelivery(ctx, c, e)
 			if err != nil {
 				return results, err
 			}
 		}
 		if rowID == 0 {
-			due := now
-			immediate := 1
-			if digestWait {
-				due = now.Add(time.Duration(c.DigestMinutes) * time.Minute)
-				immediate = 0
-			}
-			raw, err := json.Marshal(e)
-			if err != nil {
-				return results, err
-			}
-			if _, err := s.db.ExecContext(ctx, `INSERT INTO notify_queue(channel,event,created,due,immediate) VALUES(?,?,?,?,?)`,
-				c.ID, string(raw), now.Unix(), due.Unix(), immediate); err != nil {
+			if err := plan.enqueue(ctx, s.db); err != nil {
 				return results, err
 			}
 			results = append(results, DeliverResult{ChannelID: c.ID, Status: "queued"})
@@ -626,15 +615,8 @@ func matches(events []string, k string) bool {
 	return false
 }
 
-func enqueueWith(ctx context.Context, db interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}, c Channel, e Event, now time.Time) error {
-	raw, err := json.Marshal(e)
-	if err != nil {
-		return err
-	}
-	_, err = db.ExecContext(ctx, `INSERT INTO notify_queue(channel,event,created,due,immediate) VALUES(?,?,?,?,?)`, c.ID, string(raw), now.Unix(), deliveryDue(c, e, now).Unix(), immediateEvent(e))
-	return err
+func enqueueWith(ctx context.Context, tx *sql.Tx, c Channel, e Event, now time.Time) error {
+	return planDelivery(c, e, DeliverOptions{QueueOnly: true}, now).enqueue(ctx, tx)
 }
 
 // ObservePlayback only enqueues; network delivery runs separately in Run.
@@ -763,20 +745,4 @@ func (s *Service) Drain(ctx context.Context) error {
 		return err
 	}
 	return nil
-}
-
-// Critical lifecycle events bypass digest delays. Crash delivery itself is handled
-// by the independent monitor, without relying on this queue or database.
-func deliveryDue(c Channel, e Event, now time.Time) time.Time {
-	if immediateEvent(e) == 1 {
-		return now
-	}
-	return now.Add(time.Duration(c.DigestMinutes) * time.Minute)
-}
-
-func immediateEvent(e Event) int {
-	if strings.HasPrefix(e.Kind, "server.") || e.Kind == "test" || e.Kind == "newsletter.weekly" {
-		return 1
-	}
-	return 0
 }

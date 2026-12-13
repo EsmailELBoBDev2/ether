@@ -38,7 +38,7 @@ type planAnalysis struct {
 }
 
 var (
-	scanRe     = regexp.MustCompile(`^SCAN (\S+)(?: AS \S+)?(.*)$`)
+	scanRe     = regexp.MustCompile(`^SCAN (.*?)( USING .*)?$`)
 	tempBTree  = regexp.MustCompile(`USE TEMP B-TREE FOR (.*)`)
 	autoIndex  = regexp.MustCompile(`AUTOMATIC (PARTIAL )?COVERING INDEX`)
 	correlated = regexp.MustCompile(`CORRELATED (SCALAR|LIST) SUBQUERY`)
@@ -137,10 +137,15 @@ var (
 	pgSubPlan = regexp.MustCompile(`SubPlan \d+`)
 )
 
+func canExplain(query string) bool {
+	q := strings.ToUpper(query)
+	return strings.HasPrefix(q, "SELECT") || strings.HasPrefix(q, "WITH") ||
+		strings.HasPrefix(q, "UPDATE") || strings.HasPrefix(q, "DELETE") || strings.HasPrefix(q, "INSERT")
+}
+
 func explainPostgres(ctx context.Context, db *sql.DB, query string, sizes map[string]int64) planAnalysis {
 	q := strings.TrimSpace(query)
-	upper := strings.ToUpper(q)
-	if !(strings.HasPrefix(upper, "SELECT") || strings.HasPrefix(upper, "WITH") || strings.HasPrefix(upper, "UPDATE") || strings.HasPrefix(upper, "DELETE") || strings.HasPrefix(upper, "INSERT")) {
+	if !canExplain(q) {
 		return planAnalysis{Skip: "statement type is outside the audit scope"}
 	}
 	plan, err := genericPlan(ctx, db, q)
@@ -302,8 +307,7 @@ func auditWith(trace map[string]TraceRecord, w io.Writer, explainOne func(string
 
 func explain(ctx context.Context, db *sql.DB, query string, sizes map[string]int64, stats map[string][]int64) planAnalysis {
 	q := strings.TrimSpace(query)
-	upper := strings.ToUpper(q)
-	if !(strings.HasPrefix(upper, "SELECT") || strings.HasPrefix(upper, "WITH") || strings.HasPrefix(upper, "UPDATE") || strings.HasPrefix(upper, "DELETE") || strings.HasPrefix(upper, "INSERT")) {
+	if !canExplain(q) {
 		return planAnalysis{Skip: "statement type is outside the audit scope"}
 	}
 	// Parameters are bound to NULL; the plan does not depend on them.
@@ -320,6 +324,7 @@ func explain(ctx context.Context, db *sql.DB, query string, sizes map[string]int
 			issues = append(issues, s)
 		}
 	}
+	sources := sqliteScanSources(q, sizes)
 	for rows.Next() {
 		var id, parent, notused int
 		var detail string
@@ -328,9 +333,12 @@ func explain(ctx context.Context, db *sql.DB, query string, sizes map[string]int
 		}
 		plan = append(plan, detail)
 		if m := scanRe.FindStringSubmatch(detail); m != nil {
-			table, rest := m[1], m[2]
+			name, rest := m[1], m[2]
+			table := sources[strings.ToLower(name)]
 			n := sizes[table]
 			switch {
+			case table == "":
+				add("unresolved scan: " + detail)
 			case strings.Contains(rest, "COVERING INDEX") && n >= 10000:
 				add(fmt.Sprintf("full covering-index scan of %s (%d rows)", table, n))
 			case strings.Contains(rest, "USING INDEX") && n >= 10000:
@@ -436,9 +444,11 @@ func placeholders(q string) int {
 				j++
 			}
 			if j > i+1 {
-				v := 0
-				for _, d := range q[i+1 : j] {
-					v = v*10 + int(d-'0')
+				v, err := strconv.Atoi(q[i+1 : j])
+				// Invalid SQLite parameter numbers will be rejected by
+				// EXPLAIN. Avoid allocating a binding slice for them.
+				if err != nil || v < 1 || v > 32766 {
+					return 0
 				}
 				n = max(n, v)
 				i = j - 1

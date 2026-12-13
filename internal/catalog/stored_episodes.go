@@ -1019,6 +1019,7 @@ func (c *Catalog) storedSeasonsWhere(f core.Filter, _ bool) (string, []any, erro
 	} else {
 		conds = []string{"s.type='season'", "s.adult=0", "(" + seasonDates("s", c.now().Unix()).listable + ")"}
 	}
+	conds = append(conds, fmt.Sprintf("s.key>%d AND s.key<%d", seasonKeyStart, seasonKeyEnd))
 	cConds, cArgs := c.childFilterConds("s", f, childExclude)
 	conds = append(conds, cConds...)
 	outArgs = append(outArgs, cArgs...)
@@ -1056,43 +1057,14 @@ func (c *Catalog) StoredSeasonsByKey(ctx context.Context, show core.Filter, afte
 	if scoped {
 		q = `SELECT ` + prefixedCols("s") + ` FROM catalog_titles t CROSS JOIN catalog_titles s WHERE t.key>=? AND t.key<? AND s.show_key=t.key AND s.key>? AND s.key<? AND (t.key>? OR s.key>?) AND ` + where + ` ORDER BY t.key ASC, s.key ASC LIMIT ?`
 	}
-	now := c.now()
-	var out []core.Title
-	for len(out) < limit {
-		need := limit - len(out)
-		var qargs []any
-		if scoped {
-			showLo, err := c.storedChildCursorShow(ctx, after)
-			if err != nil {
-				return nil, err
-			}
-			qargs = append(append([]any{showLo, showKeyEnd, seasonKeyStart, seasonKeyEnd, showLo, lo}, args...), need)
-		} else {
-			qargs = append(append([]any{lo, seasonKeyEnd}, args...), need)
-		}
-		batch, err := c.querySeasonRows(ctx, show, q, qargs...)
-		if err != nil {
-			return nil, err
-		}
-		if len(batch) == 0 {
-			break
-		}
-		for i := range batch {
-			if ownedLibrarySource(show) || listableSeason(&batch[i], now) {
-				out = append(out, batch[i])
-			}
-		}
-		nextLo := int64(batch[len(batch)-1].Key)
-		if len(batch) < need || nextLo == lo {
-			break
-		}
-		lo = nextLo
-		after = core.RatingKey(nextLo)
+	if !scoped {
+		return c.queryPagedTitles(ctx, q, append(append([]any{lo, seasonKeyEnd}, args...), limit)...)
 	}
-	if out == nil {
-		out = []core.Title{}
+	showLo, err := c.storedChildCursorShow(ctx, after)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	return c.queryPagedTitles(ctx, q, append(append([]any{showLo, showKeyEnd, seasonKeyStart, seasonKeyEnd, showLo, lo}, args...), limit)...)
 }
 
 // CountStoredSeasons counts the stored, listable seasons in the library for
@@ -1280,7 +1252,6 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 	}
 
 	keyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == "" || (q.Sort == core.SortPopularity && !q.Desc))
-	now := c.now()
 	var items []core.Title
 	switch {
 	case q.Filter.Group != nil && watchedOnly(*q.Filter.Group):
@@ -1302,15 +1273,7 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM catalog_titles s JOIN catalog_titles t ON t.key=s.show_key WHERE s.key IN (` + wSQL + `) AND ` + where + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
 		a := append(append([]any{}, wArgs...), args...)
 		a = append(a, limit, offset)
-		raw, qerr := c.querySeasonRows(ctx, q.Filter, sqlQ, a...)
-		if qerr != nil {
-			return core.Page{}, qerr
-		}
-		for i := range raw {
-			if ownedLibrarySource(q.Filter) || listableSeason(&raw[i], now) {
-				items = append(items, raw[i])
-			}
-		}
+		items, err = c.queryPagedTitles(ctx, sqlQ, a...)
 	case keyOrder && (offset == 0 || afterKey > 0):
 		items, err = c.StoredSeasonsByKey(ctx, q.Filter, afterKey, limit)
 	case keyOrder && total <= 500:
@@ -1327,30 +1290,14 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 			return core.Page{}, werr
 		}
 		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM catalog_titles t CROSS JOIN catalog_titles s WHERE t.key>? AND t.key<? AND s.show_key=t.key AND s.key>? AND s.key<? AND ` + where + ` ORDER BY t.key ASC, s.key ASC LIMIT ? OFFSET ?`
-		raw, qerr := c.querySeasonRows(ctx, q.Filter, sqlQ, append(append([]any{showKeyStart, showKeyEnd, seasonKeyStart, seasonKeyEnd}, args...), limit, offset)...)
-		if qerr != nil {
-			return core.Page{}, qerr
-		}
-		for i := range raw {
-			if ownedLibrarySource(q.Filter) || listableSeason(&raw[i], now) {
-				items = append(items, raw[i])
-			}
-		}
+		items, err = c.queryPagedTitles(ctx, sqlQ, append(append([]any{showKeyStart, showKeyEnd, seasonKeyStart, seasonKeyEnd}, args...), limit, offset)...)
 	case keyOrder:
 		where, args, werr := c.storedSeasonsWhere(q.Filter, false)
 		if werr != nil {
 			return core.Page{}, werr
 		}
 		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM catalog_titles s JOIN catalog_titles t ON t.key=s.show_key WHERE s.key>? AND s.key<? AND ` + where + ` ORDER BY s.key ASC LIMIT ? OFFSET ?`
-		raw, qerr := c.querySeasonRows(ctx, q.Filter, sqlQ, append(append([]any{seasonKeyStart, seasonKeyEnd}, args...), limit, offset)...)
-		if qerr != nil {
-			return core.Page{}, qerr
-		}
-		for i := range raw {
-			if ownedLibrarySource(q.Filter) || listableSeason(&raw[i], now) {
-				items = append(items, raw[i])
-			}
-		}
+		items, err = c.queryPagedTitles(ctx, sqlQ, append(append([]any{seasonKeyStart, seasonKeyEnd}, args...), limit, offset)...)
 	default:
 		where, args, werr := c.storedSeasonsWhere(q.Filter, false)
 		if werr != nil {
@@ -1362,15 +1309,7 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		}
 		order := storedChildOrder("s", q)
 		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM catalog_titles s` + c.arrIndexHint(q.Filter) + ` JOIN catalog_titles t ON t.key=s.show_key WHERE ` + where + ` ORDER BY ` + order + browseKeyOrder("s", q) + ` LIMIT ? OFFSET ?`
-		raw, qerr := c.querySeasonRows(ctx, q.Filter, sqlQ, append(append([]any{}, args...), limit, offset)...)
-		if qerr != nil {
-			return core.Page{}, qerr
-		}
-		for i := range raw {
-			if ownedLibrarySource(q.Filter) || listableSeason(&raw[i], now) {
-				items = append(items, raw[i])
-			}
-		}
+		items, err = c.queryPagedTitles(ctx, sqlQ, append(append([]any{}, args...), limit, offset)...)
 	}
 	if err != nil {
 		return core.Page{}, err
@@ -1402,11 +1341,4 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		c.cacheMu.Unlock()
 	}
 	return core.Page{Items: items, Total: total}, nil
-}
-
-func (c *Catalog) querySeasonRows(ctx context.Context, f core.Filter, q string, args ...any) ([]core.Title, error) {
-	if ownedLibrarySource(f) {
-		return c.queryPagedTitles(ctx, q, args...)
-	}
-	return c.queryTitles(ctx, q, args...)
 }

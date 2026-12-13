@@ -133,7 +133,13 @@ func (c *Catalog) compileBrowseSort(ctx context.Context, q core.BrowseQuery, ali
 				}
 				randomSeed = seed
 			}
-			value = shuffleOrderSQL(target, randomSeed)
+			rank := shuffleRank(target)
+			pivot := shufflePivot(randomSeed)
+			if term.Desc {
+				value = fmt.Sprintf("((%s)-%d+%d)%%%d", rank, pivot+1, shuffleRange, shuffleRange)
+			} else {
+				value = fmt.Sprintf("((%s)-%d+%d)%%%d", rank, pivot, shuffleRange, shuffleRange)
+			}
 		case core.SortReleased:
 			if typ == core.TypeSeason {
 				value = seasonDates(target, now).premiere
@@ -172,16 +178,10 @@ func (c *Catalog) compileBrowseSort(ctx context.Context, q core.BrowseQuery, ali
 	return result
 }
 
-// Mix both halves of a packed rating key using integer arithmetic common to
-// SQLite and PostgreSQL. Reduce each operand before multiplication.
-func shuffleOrderSQL(alias string, seed int64) string {
-	const modulus = 2147483647
-	mixed := (uint64(seed) ^ uint64(seed)>>32) % modulus
-	factor := (mixed*48271+104729)%(modulus-1) + 1
-	return fmt.Sprintf("(((%[1]s.key %% %[2]d) * %[3]d + (%[1]s.key / %[2]d) * 48271) %% %[2]d)", alias, modulus, factor)
-}
-
 func (c *Catalog) browseSortTermPage(ctx context.Context, q core.BrowseQuery, alias, from, where string, args []any, offset, limit int) ([]core.Title, error) {
+	if first := q.SortTerms[0]; len(q.SortTerms) == 1 && first.Sort == core.SortRandom && first.Scope == "" {
+		return c.browseShufflePage(ctx, q, alias, from, where, args, offset, limit)
+	}
 	sort := c.compileBrowseSort(ctx, q, alias, from)
 	order := strings.Join(sort.order, ", ")
 	page := "SELECT " + alias + ".key AS page_key, " + strings.Join(sort.values, ", ") + " FROM " + sort.from +

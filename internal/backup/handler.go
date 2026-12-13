@@ -179,14 +179,26 @@ func (s *Service) Handler() http.Handler {
 		if _, ok := restoreAccess(w, r); !ok {
 			return
 		}
-		report, e := ReadReport(dataDir)
+		record, e := readReportRecord(dataDir)
 		if e != nil {
-			fail(w, http.StatusInternalServerError, "report", e.Error())
+			fail(w, http.StatusInternalServerError, "report", "Ether couldn't read the restore report")
 			return
 		}
-		out := map[string]any{"oneClick": s.OneClick(), "report": report}
-		if p, _ := ReadPending(dataDir); p != nil {
+		out := map[string]any{"oneClick": s.OneClick(), "report": nil, "undoable": false}
+		if record != nil {
+			out["report"] = &record.Report
+		}
+		p, err := ReadPending(dataDir)
+		if err != nil {
+			out["pendingUnreadable"] = true
+		} else if p != nil {
 			out["pending"] = p
+		}
+		if err == nil && (p == nil || p.Rollback == "") {
+			if undo, err := record.undoRequest(dataDir); err == nil {
+				out["undoable"] = true
+				out["undoRestoredAt"] = undo.BackupCreated
+			}
 		}
 		reply(w, out, nil)
 	})

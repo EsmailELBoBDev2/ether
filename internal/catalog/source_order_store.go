@@ -64,15 +64,19 @@ func (c *Catalog) providerShow(ctx context.Context, show *core.Title, source cor
 }
 
 func (c *Catalog) orderManifest(ctx context.Context, show core.RatingKey, order core.EpisodeOrder) ([]orderSeason, int64, error) {
+	return readOrderManifest(ctx, c.db, show, order)
+}
+
+func readOrderManifest(ctx context.Context, db identityQueryDB, show core.RatingKey, order core.EpisodeOrder) ([]orderSeason, int64, error) {
 	var fetched int64
-	err := c.db.QueryRowContext(ctx, `SELECT fetched_at FROM catalog_order_manifest WHERE show_key=? AND provider=? AND order_kind=?`, show, order.Source, order.Kind).Scan(&fetched)
+	err := db.QueryRowContext(ctx, `SELECT fetched_at FROM catalog_order_manifest WHERE show_key=? AND provider=? AND order_kind=?`, show, order.Source, order.Kind).Scan(&fetched)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, nil
 	}
 	if err != nil {
 		return nil, 0, err
 	}
-	rows, err := c.db.QueryContext(ctx, `SELECT s.season,s.season_key,s.title,s.summary,s.poster,s.air_date,s.episode_count,s.fetched_at,s.provider_id,COALESCE(t.manual_artwork,0) FROM catalog_order_seasons s LEFT JOIN catalog_titles t ON t.key=s.season_key WHERE s.show_key=? AND s.provider=? AND s.order_kind=? ORDER BY s.season`, show, order.Source, order.Kind)
+	rows, err := db.QueryContext(ctx, `SELECT s.season,s.season_key,s.title,s.summary,s.poster,s.air_date,s.episode_count,s.fetched_at,s.provider_id,COALESCE(t.manual_artwork,0) FROM catalog_order_seasons s LEFT JOIN catalog_titles t ON t.key=s.season_key WHERE s.show_key=? AND s.provider=? AND s.order_kind=? ORDER BY s.season`, show, order.Source, order.Kind)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -90,7 +94,7 @@ func (c *Catalog) orderManifest(ctx context.Context, show core.RatingKey, order 
 }
 
 func (c *Catalog) orderFresh(fetched int64) bool {
-	return fetched != 0 && c.now().Sub(time.Unix(fetched, 0)) < c.staleAfter
+	return fetched > 0 && c.now().Sub(time.Unix(fetched, 0)) < c.staleAfter
 }
 
 func (c *Catalog) ensureOrderManifest(ctx context.Context, show *core.Title, order core.EpisodeOrder) ([]orderSeason, error) {
@@ -167,6 +171,35 @@ func (c *Catalog) storeOrderManifest(ctx context.Context, show *core.Title, orde
 	return nil
 }
 
+// A forced tree refresh publishes the manifest and all validated memberships
+// together, so incomplete provider reads leave the last complete order intact.
+func (c *Catalog) storeOrderTree(ctx context.Context, show *core.Title, order core.EpisodeOrder, summaries []core.SeasonSummary, episodes map[int][]core.EpisodeDetail) error {
+	tx, err := c.beginOrderWrite(ctx, show.Key)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := writeOrderManifest(ctx, tx, show, order, summaries, c.now().Unix(), store.DialectOf(c.db) == store.Postgres); err != nil {
+		return err
+	}
+	seasons, _, err := readOrderManifest(ctx, tx, show.Key, order)
+	if err != nil {
+		return err
+	}
+	batch := make([]orderSeasonEpisodes, 0, len(seasons))
+	for _, season := range seasons {
+		batch = append(batch, orderSeasonEpisodes{season, episodes[season.Season]})
+	}
+	if err := c.writeOrderSeasons(ctx, tx, show, order, batch); err != nil {
+		return err
+	}
+	if err := c.commitOrderWrite(tx); err != nil {
+		return err
+	}
+	c.hasEpisodeLayouts.Store(true)
+	return nil
+}
+
 func writeOrderManifest(ctx context.Context, tx *sql.Tx, show *core.Title, order core.EpisodeOrder, rows []core.SeasonSummary, now int64, postgres bool) error {
 	seen := map[int]bool{}
 	for _, row := range rows {
@@ -175,9 +208,20 @@ func writeOrderManifest(ctx context.Context, tx *sql.Tx, show *core.Title, order
 		}
 		seen[row.Season] = true
 		var key core.RatingKey
-		err := tx.QueryRowContext(ctx, `SELECT season_key FROM catalog_order_seasons WHERE show_key=? AND provider=? AND order_kind=? AND season=?`, show.Key, order.Source, order.Kind, row.Season).Scan(&key)
+		var previousID string
+		err := tx.QueryRowContext(ctx, `SELECT season_key,provider_id FROM catalog_order_seasons WHERE show_key=? AND provider=? AND order_kind=? AND season=?`, show.Key, order.Source, order.Kind, row.Season).Scan(&key, &previousID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
+		}
+		if key != 0 && previousID != row.Ref.ID {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_order_episodes WHERE show_key=? AND provider=? AND order_kind=? AND season=?`,
+				show.Key, order.Source, order.Kind, row.Season); err != nil {
+				return err
+			}
+			if order.Source == core.MetadataTVDB {
+				// These values are observations from the season-number cache.
+				row.AirDate, row.EpisodeCount = "", 0
+			}
 		}
 		if key == 0 {
 			if order.Kind == core.OrderAired && row.Season < 1000 && show.IDs.TMDB > 0 && !show.Key.Allocated() {
@@ -211,9 +255,9 @@ func writeOrderManifest(ctx context.Context, tx *sql.Tx, show *core.Title, order
 		_, err = tx.ExecContext(ctx, `INSERT INTO catalog_order_seasons(show_key,provider,order_kind,season,season_key,title,summary,poster,air_date,episode_count,provider_id)
  VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(show_key,provider,order_kind,season) DO UPDATE SET
  season_key=excluded.season_key,title=excluded.title,summary=excluded.summary,poster=excluded.poster,
- air_date=CASE WHEN excluded.air_date<>'' THEN excluded.air_date ELSE catalog_order_seasons.air_date END,
- fetched_at=CASE WHEN excluded.episode_count>=0 AND catalog_order_seasons.episode_count<>excluded.episode_count THEN 0 ELSE catalog_order_seasons.fetched_at END,
- episode_count=CASE WHEN excluded.episode_count>=0 THEN excluded.episode_count ELSE catalog_order_seasons.episode_count END,provider_id=excluded.provider_id`,
+ air_date=CASE WHEN excluded.provider_id<>catalog_order_seasons.provider_id OR (catalog_order_seasons.fetched_at<>-1 AND excluded.air_date<>'') THEN excluded.air_date ELSE catalog_order_seasons.air_date END,
+ fetched_at=CASE WHEN excluded.provider_id<>catalog_order_seasons.provider_id THEN -1 WHEN catalog_order_seasons.fetched_at=-1 THEN -1 WHEN excluded.episode_count>=0 AND catalog_order_seasons.episode_count<>excluded.episode_count THEN 0 ELSE catalog_order_seasons.fetched_at END,
+ episode_count=CASE WHEN excluded.provider_id<>catalog_order_seasons.provider_id OR (catalog_order_seasons.fetched_at<>-1 AND excluded.episode_count>=0) THEN excluded.episode_count ELSE catalog_order_seasons.episode_count END,provider_id=excluded.provider_id`,
 			show.Key, order.Source, order.Kind, row.Season, key, row.Title, row.Summary, row.PosterPath, row.AirDate, row.EpisodeCount, row.Ref.ID)
 		if err != nil {
 			return err
@@ -268,25 +312,83 @@ func (c *Catalog) ensureOrderSeason(ctx context.Context, show *core.Title, order
 		return nil
 	}
 	_, err := c.orderFlights.Do(ctx, orderFetchKey{show.Key, order, season.Season}, func(ctx context.Context) (struct{}, error) {
-		var stamp int64
-		err := c.db.QueryRowContext(ctx, `SELECT fetched_at FROM catalog_order_seasons WHERE show_key=? AND provider=? AND order_kind=? AND season=?`, show.Key, order.Source, order.Kind, season.Season).Scan(&stamp)
-		if err != nil || c.orderFresh(stamp) {
+		if err := c.db.QueryRowContext(ctx, `SELECT season_key,provider_id,fetched_at FROM catalog_order_seasons
+ WHERE show_key=? AND provider=? AND order_kind=? AND season=?`, show.Key, order.Source, order.Kind, season.Season).
+			Scan(&season.key, &season.Ref.ID, &season.fetched); err != nil {
 			return struct{}{}, err
+		}
+		if c.orderFresh(season.fetched) {
+			return struct{}{}, nil
 		}
 		ref, err := c.providerShow(ctx, show, source)
 		if err != nil {
 			return struct{}{}, err
 		}
-		rows, err := source.Episodes(ctx, ref, order, season.Season)
-		if err != nil {
-			return struct{}{}, err
-		}
-		return struct{}{}, c.storeOrderSeason(ctx, show, order, season, rows)
+		return struct{}{}, c.refreshOrderSeason(ctx, show, order, season, source, ref)
 	})
-	if err != nil && season.fetched != 0 {
-		return nil
+	if err != nil {
+		var stamp int64
+		if readErr := c.db.QueryRowContext(ctx, `SELECT fetched_at FROM catalog_order_seasons
+ WHERE show_key=? AND provider=? AND order_kind=? AND season=?`, show.Key, order.Source, order.Kind, season.Season).Scan(&stamp); readErr == nil && stamp > 0 {
+			return nil
+		}
 	}
 	return err
+}
+
+type orderSeasonEpisodes struct {
+	season orderSeason
+	rows   []core.EpisodeDetail
+}
+
+type orderMoves struct{ seasons map[int]bool }
+
+func (*orderMoves) Error() string { return "Provider episodes changed seasons" }
+
+func (c *Catalog) refreshOrderSeason(ctx context.Context, show *core.Title, order core.EpisodeOrder, season orderSeason, source core.MetadataSource, ref core.ProviderRef) error {
+	fetchCtx := ctx
+	if season.fetched < 0 {
+		fetchCtx = core.WithMetadataRefresh(ctx)
+	}
+	rows, err := source.Episodes(fetchCtx, ref, order, season.Season)
+	if err != nil {
+		return err
+	}
+	batch := []orderSeasonEpisodes{{season, rows}}
+	for {
+		err := c.storeOrderSeasons(ctx, show, order, batch)
+		var moves *orderMoves
+		if !errors.As(err, &moves) {
+			return err
+		}
+		// Re-read the requested season too, so all sides of a move come
+		// from a fresh provider read (the usual request may use its cache).
+		if len(batch) == 1 {
+			fetchCtx = core.WithMetadataRefresh(ctx)
+			batch[0].rows, err = source.Episodes(fetchCtx, ref, order, season.Season)
+			if err != nil {
+				return err
+			}
+		}
+		seasons, _, err := c.orderManifest(ctx, show.Key, order)
+		if err != nil {
+			return err
+		}
+		for _, current := range seasons {
+			if !moves.seasons[current.Season] {
+				continue
+			}
+			rows, err := source.Episodes(fetchCtx, ref, order, current.Season)
+			if err != nil {
+				return err
+			}
+			batch = append(batch, orderSeasonEpisodes{current, rows})
+			delete(moves.seasons, current.Season)
+		}
+		if len(moves.seasons) != 0 {
+			return core.ErrNotFound
+		}
+	}
 }
 
 type matchEpisode struct {
@@ -297,23 +399,53 @@ type matchEpisode struct {
 }
 
 func (c *Catalog) storeOrderSeason(ctx context.Context, show *core.Title, order core.EpisodeOrder, season orderSeason, rows []core.EpisodeDetail) error {
+	return c.storeOrderSeasons(ctx, show, order, []orderSeasonEpisodes{{season, rows}})
+}
+
+func (c *Catalog) storeOrderSeasons(ctx context.Context, show *core.Title, order core.EpisodeOrder, batch []orderSeasonEpisodes) error {
 	tx, err := c.beginOrderWrite(ctx, show.Key)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	seen := map[int]bool{}
+	if err := c.writeOrderSeasons(ctx, tx, show, order, batch); err != nil {
+		return err
+	}
+	return c.commitOrderWrite(tx)
+}
+
+func (c *Catalog) writeOrderSeasons(ctx context.Context, tx *sql.Tx, show *core.Title, order core.EpisodeOrder, batch []orderSeasonEpisodes) error {
+	seasons := make(map[int]orderSeason, len(batch))
+	firstAir := make(map[int]string, len(batch))
 	refs := map[string]bool{}
-	var firstAir string
-	for _, row := range rows {
-		if row.Season != season.Season || row.Episode < 0 || seen[row.Episode] || refs[row.Ref.ID] || row.Ref.ID == "" || row.Ref.Source != order.Source {
-			return fmt.Errorf("catalog: invalid or duplicate provider episode")
+	var rows []core.EpisodeDetail
+	for _, item := range batch {
+		season := item.season
+		if _, exists := seasons[season.Season]; exists {
+			return core.ErrNotAvailable
 		}
-		seen[row.Episode] = true
-		refs[row.Ref.ID] = true
-		if !metadataDate(row.AirDate).IsZero() && (firstAir == "" || row.AirDate < firstAir) {
-			firstAir = row.AirDate
+		var key core.RatingKey
+		var providerID string
+		err := tx.QueryRowContext(ctx, `SELECT season_key,provider_id FROM catalog_order_seasons
+ WHERE show_key=? AND provider=? AND order_kind=? AND season=?`, show.Key, order.Source, order.Kind, season.Season).Scan(&key, &providerID)
+		if err != nil {
+			return err
 		}
+		if key != season.key || providerID != season.Ref.ID {
+			return core.ErrNotAvailable
+		}
+		seasons[season.Season] = season
+		seen := map[int]bool{}
+		for _, row := range item.rows {
+			if row.Season != season.Season || row.Episode < 0 || seen[row.Episode] || refs[row.Ref.ID] || row.Ref.ID == "" || row.Ref.Source != order.Source {
+				return fmt.Errorf("catalog: invalid or duplicate provider episode")
+			}
+			seen[row.Episode], refs[row.Ref.ID] = true, true
+			if date := firstAir[season.Season]; !metadataDate(row.AirDate).IsZero() && (date == "" || row.AirDate < date) {
+				firstAir[season.Season] = row.AirDate
+			}
+		}
+		rows = append(rows, item.rows...)
 	}
 	existing, err := tx.QueryContext(ctx, `SELECT key,tmdb_id,tvdb,imdb,season,episode,title,released_ts FROM catalog_titles WHERE show_key=? AND type='episode'`, show.Key)
 	if err != nil {
@@ -341,17 +473,21 @@ func (c *Catalog) storeOrderSeason(ctx context.Context, show *core.Title, order 
 	assigned := make([]core.RatingKey, len(rows))
 	providerKeys := make([]core.RatingKey, len(rows))
 	used := map[core.RatingKey]bool{}
-	taken, err := tx.QueryContext(ctx, `SELECT episode_key FROM catalog_order_episodes WHERE show_key=? AND provider=? AND order_kind=? AND season<>?`, show.Key, order.Source, order.Kind, season.Season)
+	occupied := map[core.RatingKey]int{}
+	taken, err := tx.QueryContext(ctx, `SELECT episode_key,season FROM catalog_order_episodes WHERE show_key=? AND provider=? AND order_kind=?`, show.Key, order.Source, order.Kind)
 	if err != nil {
 		return err
 	}
 	for taken.Next() {
 		var key core.RatingKey
-		if err := taken.Scan(&key); err != nil {
+		var number int
+		if err := taken.Scan(&key, &number); err != nil {
 			taken.Close()
 			return err
 		}
-		used[key] = true
+		if _, replacing := seasons[number]; !replacing {
+			occupied[key], used[key] = number, true
+		}
 	}
 	err = taken.Err()
 	taken.Close()
@@ -385,9 +521,14 @@ func (c *Catalog) storeOrderSeason(ctx context.Context, show *core.Title, order 
 			assigned[i], used[key] = key, true
 		}
 	}
+	moves := &orderMoves{seasons: map[int]bool{}}
 	for i, row := range rows {
 		key, err := sourceIdentity(ctx, tx, core.KindEpisode, order.Source, row.Ref.ID)
 		if err == nil {
+			if number, exists := occupied[key]; exists {
+				moves.seasons[number] = true
+				continue
+			}
 			if used[key] {
 				return fmt.Errorf("catalog: episode repeated across provider season coordinates")
 			}
@@ -396,6 +537,9 @@ func (c *Catalog) storeOrderSeason(ctx context.Context, show *core.Title, order 
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+	}
+	if len(moves.seasons) != 0 {
+		return moves
 	}
 	for i, row := range rows {
 		for _, item := range episodeFacts(row.IDs, "", "") {
@@ -416,8 +560,10 @@ func (c *Catalog) storeOrderSeason(ctx context.Context, show *core.Title, order 
 			match(i, pos[*air])
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_order_episodes WHERE show_key=? AND provider=? AND order_kind=? AND season=?`, show.Key, order.Source, order.Kind, season.Season); err != nil {
-		return err
+	for _, item := range batch {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_order_episodes WHERE show_key=? AND provider=? AND order_kind=? AND season=?`, show.Key, order.Source, order.Kind, item.season.Season); err != nil {
+			return err
+		}
 	}
 	now := c.now().Unix()
 	episodeByKey := make(map[core.RatingKey]matchEpisode, len(episodes))
@@ -425,6 +571,7 @@ func (c *Catalog) storeOrderSeason(ctx context.Context, show *core.Title, order 
 		episodeByKey[e.key] = e
 	}
 	for i, row := range rows {
+		season := seasons[row.Season]
 		preferred := assigned[i]
 		if preferred == 0 && order.Source == core.MetadataTMDB && row.Aired != nil && !show.Key.Allocated() &&
 			show.IDs.TMDB > 0 && show.IDs.TMDB < 100_000_000 && episodeKeyFits(row.Aired.Season, row.Aired.Episode) {
@@ -470,12 +617,14 @@ func (c *Catalog) storeOrderSeason(ctx context.Context, show *core.Title, order 
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE catalog_order_seasons SET fetched_at=?,episode_count=?,air_date=CASE WHEN ?<>'' THEN ? ELSE air_date END
- WHERE show_key=? AND provider=? AND order_kind=? AND season=?`, now, len(rows), firstAir, firstAir, show.Key, order.Source, order.Kind, season.Season)
-	if err != nil {
-		return err
+	for _, item := range batch {
+		n := item.season.Season
+		if _, err := tx.ExecContext(ctx, `UPDATE catalog_order_seasons SET fetched_at=?,episode_count=?,air_date=?
+ WHERE show_key=? AND provider=? AND order_kind=? AND season=?`, now, len(item.rows), firstAir[n], show.Key, order.Source, order.Kind, n); err != nil {
+			return err
+		}
 	}
-	return c.commitOrderWrite(tx)
+	return nil
 }
 
 func insertOrderEpisode(ctx context.Context, tx *sql.Tx, show core.RatingKey, order core.EpisodeOrder, key core.RatingKey, row core.EpisodeDetail) error {

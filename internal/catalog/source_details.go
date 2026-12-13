@@ -192,27 +192,22 @@ func (c *Catalog) refreshSourceTree(ctx context.Context, t *core.Title, source c
 	if err != nil {
 		return nil, err
 	}
-	if err := c.storeOrderManifest(ctx, fresh, order.Order, rows); err != nil {
-		return nil, err
-	}
-	seasons, _, err := c.orderManifest(ctx, fresh.Key, order.Order)
-	if err != nil {
-		return nil, err
-	}
 	if order.Order.Source == core.MetadataTMDB && strings.HasPrefix(order.Order.Kind, "group:") {
 		// Seasons refreshed the shared group payload. Reuse it for all its
 		// coordinates instead of re-downloading the same group for each.
 		refreshCtx = ctx
 	}
 
-	for _, season := range seasons {
+	episodes := make(map[int][]core.EpisodeDetail, len(rows))
+	for _, season := range rows {
 		items, err := provider.Episodes(refreshCtx, ref, order.Order, season.Season)
 		if err != nil {
 			return nil, err
 		}
-		if err := c.storeOrderSeason(ctx, fresh, order.Order, season, items); err != nil {
-			return nil, err
-		}
+		episodes[season.Season] = items
+	}
+	if err := c.storeOrderTree(ctx, fresh, order.Order, rows, episodes); err != nil {
+		return nil, err
 	}
 	return fresh, nil
 }

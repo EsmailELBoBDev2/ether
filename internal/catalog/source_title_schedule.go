@@ -92,7 +92,7 @@ func (c *Catalog) providerTitleSchedule(ctx context.Context, show *core.Title, o
 	for _, season := range seasons {
 		out.Seasons = append(out.Seasons, SeasonSummary{Key: season.key, ManualArtwork: season.artwork, Season: season.Season, Title: season.Title, Summary: season.Summary,
 			Released: metadataDate(season.AirDate), Poster: season.PosterPath, Episodes: max(season.EpisodeCount, 0),
-			Aired: aired[season.Season], Unmirrored: season.fetched == 0})
+			Aired: aired[season.Season], Unmirrored: season.fetched <= 0})
 	}
 	sort.SliceStable(out.Seasons, func(i, j int) bool {
 		a, b := out.Seasons[i].Season, out.Seasons[j].Season

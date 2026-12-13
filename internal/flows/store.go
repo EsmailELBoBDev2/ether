@@ -544,7 +544,7 @@ func (s *SQLStore) RecordFlowOutcome(
 
 const runSelectCols = `r.id, r.flow_id, COALESCE(d.name, ''), r.flow_version, r.trigger_kind, r.event_id, r.event_type, r.correlation_key, r.status, r.attempt, r.dry_run, r.trigger_json, r.context_json, r.error, r.step_count, r.flow_depth, r.started_at_ms, r.updated_at_ms, r.finished_at_ms, r.wake_at_ms, r.lease_owner, r.lease_until_ms`
 
-func scanRun(scanner interface{ Scan(dest ...any) error }, withEnqueueSeq ...bool) (Run, error) {
+func scanRun(scanner interface{ Scan(dest ...any) error }, forClaim ...bool) (Run, error) {
 	var (
 		r          Run
 		trigKind   string
@@ -564,8 +564,9 @@ func scanRun(scanner interface{ Scan(dest ...any) error }, withEnqueueSeq ...boo
 		&trigJSON, &ctxJSON, &r.Error, &r.StepCount, &r.FlowDepth,
 		&startedMS, &updatedMS, &finishedMS, &wakeMS, &r.LeaseOwner, &leaseMS,
 	}
-	if len(withEnqueueSeq) > 0 && withEnqueueSeq[0] {
-		dest = append(dest, &r.enqueueSeq)
+	var deadlineMS int64
+	if len(forClaim) > 0 && forClaim[0] {
+		dest = append(dest, &r.enqueueSeq, &deadlineMS)
 	}
 	err := scanner.Scan(dest...)
 	if err != nil {
@@ -580,6 +581,7 @@ func scanRun(scanner interface{ Scan(dest ...any) error }, withEnqueueSeq ...boo
 	r.UpdatedAt = msToTime(updatedMS)
 	r.FinishedAt = msToTime(finishedMS)
 	r.WakeAt = msToTime(wakeMS)
+	r.deadline = msToTime(deadlineMS)
 	r.LeaseUntil = msToTime(leaseMS)
 	return r, nil
 }
@@ -918,14 +920,14 @@ func (s *SQLStore) ClaimDueRuns(ctx context.Context, owner string, now time.Time
 	loadPage := func(after *Run) ([]Run, error) {
 		query := `SELECT id, flow_id, '', flow_version, trigger_kind, event_id, event_type, correlation_key,
 		        status, attempt, dry_run, trigger_json, context_json, error, step_count, flow_depth,
-		        started_at_ms, updated_at_ms, finished_at_ms, wake_at_ms, lease_owner, lease_until_ms, enqueue_seq
+		        started_at_ms, updated_at_ms, finished_at_ms, wake_at_ms, lease_owner, lease_until_ms, enqueue_seq, deadline_at_ms
 		 FROM flows_runs
 		 WHERE status IN ('pending', 'running', 'waiting') AND (
 		       (status = 'pending' AND wake_at_ms <= ?)
-		    OR (status = 'waiting' AND wake_at_ms > 0 AND wake_at_ms <= ?)
+		    OR (status = 'waiting' AND ((wake_at_ms > 0 AND wake_at_ms <= ?) OR (deadline_at_ms > 0 AND deadline_at_ms <= ?)))
 		    OR (status = 'running' AND lease_until_ms <= ?)
 		 )`
-		args := []any{nowMS, nowMS, nowMS}
+		args := []any{nowMS, nowMS, nowMS, nowMS}
 		if after != nil {
 			query += ` AND (enqueue_seq, started_at_ms, id) > (?, ?, ?)`
 			args = append(args, after.enqueueSeq, timeToMS(after.StartedAt), after.ID)
@@ -1029,10 +1031,10 @@ func (s *SQLStore) ClaimDueRuns(ctx context.Context, owner string, now time.Time
 			 SET status='running', attempt=?, lease_owner=?, lease_until_ms=?, wake_at_ms=0, updated_at_ms=?
 			 WHERE id=? AND (
 			       (status = 'pending' AND wake_at_ms <= ?)
-			    OR (status = 'waiting' AND wake_at_ms > 0 AND wake_at_ms <= ?)
+			    OR (status = 'waiting' AND ((wake_at_ms > 0 AND wake_at_ms <= ?) OR (deadline_at_ms > 0 AND deadline_at_ms <= ?)))
 			    OR (status = 'running' AND lease_until_ms <= ?)
 			 )`,
-				newAttempt, owner, leaseUntilMS, nowMS, r.ID, nowMS, nowMS, nowMS,
+				newAttempt, owner, leaseUntilMS, nowMS, r.ID, nowMS, nowMS, nowMS, nowMS,
 			)
 			if err != nil {
 				return nil, err
@@ -1181,15 +1183,22 @@ func (s *SQLStore) CompleteStepAndAdvanceRun(ctx context.Context, step *RunStep,
 	if run.UpdatedAt.IsZero() {
 		run.UpdatedAt = s.now().UTC()
 	}
+	if run.Status == RunCancelled {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE flows_waiters SET status='cancelled' WHERE run_id=? AND status='waiting'`, run.ID,
+		); err != nil {
+			return err
+		}
+	}
 	res, err := tx.ExecContext(ctx,
 		`UPDATE flows_runs
 		 SET status=?, attempt=?, trigger_json=?, context_json=?, error=?, step_count=?,
-		     updated_at_ms=?, finished_at_ms=?, wake_at_ms=?, lease_owner=?, lease_until_ms=CASE WHEN ?='running' THEN lease_until_ms ELSE ? END
+		     updated_at_ms=?, finished_at_ms=?, wake_at_ms=?, deadline_at_ms=?, lease_owner=?, lease_until_ms=CASE WHEN ?='running' THEN lease_until_ms ELSE ? END
 		 WHERE id=? AND status='running' AND lease_owner=? AND attempt=?`,
 		string(run.Status), run.Attempt,
 		defaultJSON(run.Trigger, "{}"), defaultJSON(run.Context, "{}"),
 		run.Error, run.StepCount,
-		timeToMS(run.UpdatedAt), timeToMS(run.FinishedAt), timeToMS(run.WakeAt),
+		timeToMS(run.UpdatedAt), timeToMS(run.FinishedAt), timeToMS(run.WakeAt), timeToMS(run.deadline),
 		run.LeaseOwner, string(run.Status), timeToMS(run.LeaseUntil), run.ID, owner, run.Attempt,
 	)
 	if err != nil {

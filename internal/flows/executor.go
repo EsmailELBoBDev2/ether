@@ -296,24 +296,29 @@ func (e *Engine) executeRun(
 		return nil
 	}
 
-	// Enforce max wall-clock run duration for durable runs.
-	if mode == modeDurable && limits.MaxRunDurationSec > 0 && !run.StartedAt.IsZero() {
-		now := e.now().UTC()
-		if now.Sub(run.StartedAt) > time.Duration(limits.MaxRunDurationSec)*time.Second {
-			run.Status = RunCancelled
-			run.Error = "max run duration exceeded"
-			run.FinishedAt = now
-			run.WakeAt = time.Time{}
-			run.LeaseOwner = ""
-			run.LeaseUntil = time.Time{}
-			if err := checkpoint(nil, &run, nil); err != nil {
-				return run, memSteps, err
-			}
-			if cs, ok := e.store.(cancelRunStore); ok && persist {
-				_ = cs.CancelRun(ctx, run.ID, now)
-			}
-			return run, memSteps, nil
+	if mode == modeDurable && run.deadline.IsZero() && !run.StartedAt.IsZero() {
+		run.deadline = run.StartedAt.Add(time.Duration(limits.MaxRunDurationSec) * time.Second)
+	}
+	deadlineReached := func(now time.Time) bool {
+		return !run.deadline.IsZero() && !now.Before(run.deadline)
+	}
+	cancelExpired := func(now time.Time) (Run, []RunStep, error) {
+		run.Status = RunCancelled
+		run.Error = "max run duration exceeded"
+		run.FinishedAt = now
+		run.WakeAt = time.Time{}
+		run.LeaseOwner = ""
+		run.LeaseUntil = time.Time{}
+		if err := checkpoint(nil, &run, nil); err != nil {
+			return run, memSteps, err
 		}
+		if st.WaitKind == "wait_event" {
+			e.broadcastSubscriptions(ctx)
+		}
+		return run, memSteps, nil
+	}
+	if now := e.now().UTC(); deadlineReached(now) {
+		return cancelExpired(now)
 	}
 
 	var existingSteps []RunStep
@@ -490,6 +495,10 @@ func (e *Engine) executeRun(
 			return run, memSteps, nil
 		}
 
+		now := e.now().UTC()
+		if deadlineReached(now) {
+			return cancelExpired(now)
+		}
 		nodeID := st.Queue[0]
 		node, ok := nodesByID[nodeID]
 		if !ok {
@@ -507,7 +516,6 @@ func (e *Engine) executeRun(
 			return e.failRun(ctx, run, flow, st, nil, memSteps, nodeID, msg, mode, persist)
 		}
 
-		now := e.now().UTC()
 		var step RunStep
 		if resumeStep != nil && resumeStep.NodeID == nodeID {
 			step = *resumeStep
@@ -725,6 +733,9 @@ func (e *Engine) executeRun(
 			st.WaitStepSeq = step.Seq
 			run.Status = RunWaiting
 			run.WakeAt = wakeAt.UTC()
+			if !run.deadline.IsZero() && run.deadline.Before(run.WakeAt) {
+				run.WakeAt = run.deadline
+			}
 			run.LeaseOwner = ""
 			run.LeaseUntil = time.Time{}
 			if err := checkpoint(&step, &run, nil); err != nil {
@@ -951,6 +962,16 @@ func (e *Engine) executeRun(
 				}
 			}
 
+			deadlineBound := false
+			if !run.deadline.IsZero() {
+				now := e.now().UTC()
+				remaining := run.deadline.Sub(now)
+				if remaining <= 0 {
+					return cancelExpired(now)
+				}
+				deadlineBound = remaining <= actTimeout
+				actTimeout = min(actTimeout, remaining)
+			}
 			runCtx, runCancel := e.withRunCancel(ctx, run.ID)
 			actCtx, actCancel := context.WithTimeout(runCtx, actTimeout)
 
@@ -977,11 +998,17 @@ func (e *Engine) executeRun(
 			}
 
 			res, actErr := invokeActionSafely(actCtx, handler, actx, renderedParams)
+			budgetExpired := deadlineBound && errors.Is(actCtx.Err(), context.DeadlineExceeded)
 			if leaseStop != nil {
 				close(leaseStop)
 			}
 			actCancel()
 			runCancel()
+
+			now = e.now().UTC()
+			if ctx.Err() == nil && (deadlineReached(now) || budgetExpired) {
+				return cancelExpired(now)
+			}
 
 			if actErr != nil {
 				if e.isCancelled(run.ID) {
@@ -1052,6 +1079,9 @@ func (e *Engine) executeRun(
 
 	// All queued work completed cleanly.
 	now := e.now().UTC()
+	if deadlineReached(now) {
+		return cancelExpired(now)
+	}
 	run.Status = RunCompleted
 	run.FinishedAt = now
 	run.WakeAt = time.Time{}

@@ -1,6 +1,11 @@
 package flows
 
-import "github.com/braedonsaunders/ether/internal/store"
+import (
+	"fmt"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/store"
+)
 
 func init() {
 	const enqueueColumn = `ALTER TABLE flows_runs ADD COLUMN enqueue_seq BIGINT NOT NULL DEFAULT 0;`
@@ -31,6 +36,21 @@ CREATE INDEX flows_event_dispositions_flow ON flows_event_dispositions(flow_id);
 `)
 	store.Register("flows", 1, flowsMigration1)
 	store.Register("flows", 2, `CREATE INDEX flows_waiters_run_status ON flows_waiters(run_id,status,timeout_at_ms);`)
+	const deadlineSchema = `
+ALTER TABLE flows_runs ADD COLUMN deadline_at_ms BIGINT NOT NULL DEFAULT 0;
+CREATE INDEX flows_runs_deadline ON flows_runs(deadline_at_ms) WHERE status='waiting' AND deadline_at_ms>0;
+`
+	backfillDeadline := func(limit, clamp string) string {
+		return fmt.Sprintf(`
+UPDATE flows_runs AS r SET deadline_at_ms=r.started_at_ms+1000*(
+	SELECT CASE WHEN %[1]s>0 THEN %[2]s(CAST(%[1]s AS BIGINT), %[3]d) ELSE %[4]d END
+	FROM flows_definitions f WHERE f.id=r.flow_id
+) WHERE r.status='waiting';
+`, limit, clamp, HardMaxRunDuration/time.Second, DefaultMaxRunDuration/time.Second)
+	}
+	store.Register("flows", 5, deadlineSchema+backfillDeadline("json_extract(f.limits_json, '$.maxRunDurationSec')", "min"))
+	store.RegisterDialect("flows", 5, store.Postgres, deadlineSchema+backfillDeadline("CAST(f.limits_json::json->>'maxRunDurationSec' AS BIGINT)", "least"))
+
 }
 
 const flowsMigration1 = `

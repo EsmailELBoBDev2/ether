@@ -12,6 +12,10 @@ const (
 	refreshDeferred refreshOutcome = iota
 	refreshProcessed
 	refreshRemoved // provider returned 404, or the mirror no longer holds the row
+	refreshInserted
+	refreshPromoted
+	refreshUpdated
+	refreshUnchanged
 )
 
 // An ID stays deferred until its write commits or it is deliberately skipped.

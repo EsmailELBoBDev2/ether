@@ -23,14 +23,21 @@ import (
 
 // SyncProgress describes a running or last-finished catalogue sync.
 type SyncProgress struct {
-	Running     bool      `json:"running"`
-	Phase       string    `json:"phase,omitempty"` // e.g. "movie/popularity", "tv/votes/1994"
-	PagesDone   int       `json:"pagesDone"`
-	TitlesSeen  int       `json:"titlesSeen"`
-	TitlesAdded int       `json:"titlesAdded"`
-	StartedAt   time.Time `json:"startedAt,omitempty"`
-	FinishedAt  time.Time `json:"finishedAt,omitempty"`
-	LastError   string    `json:"lastError,omitempty"`
+	Running          bool      `json:"running"`
+	Phase            string    `json:"phase,omitempty"` // e.g. "movie/popularity", "tv/votes/1994"
+	PagesDone        int       `json:"pagesDone"`
+	TitlesSeen       int       `json:"titlesSeen"` // export rows, or discovery results when the export is unavailable
+	ExportRows       int       `json:"exportRows"`
+	DiscoverRows     int       `json:"discoverRows"`
+	SummariesChecked int       `json:"summariesChecked"`
+	TitlesInserted   int       `json:"titlesInserted"`
+	TitlesPromoted   int       `json:"titlesPromoted"`
+	TitlesUpdated    int       `json:"titlesUpdated"`
+	TitlesUnchanged  int       `json:"titlesUnchanged"`
+	TitlesAdded      int       `json:"titlesAdded"`
+	StartedAt        time.Time `json:"startedAt,omitempty"`
+	FinishedAt       time.Time `json:"finishedAt,omitempty"`
+	LastError        string    `json:"lastError,omitempty"`
 }
 
 // Stats is the admin-UI snapshot of the mirror.
@@ -418,11 +425,8 @@ func (c *Catalog) runSync(ctx context.Context, full bool) error {
 	if err != nil && !transient {
 		_ = c.setMeta(ctx, "sync_error", err.Error())
 	}
-	var pagesDone, titlesSeen, addedCount int
+	var finished SyncProgress
 	c.setProgress(func(p *SyncProgress) {
-		pagesDone = p.PagesDone
-		titlesSeen = p.TitlesSeen
-		addedCount = p.TitlesAdded
 		p.Running = false
 		p.FinishedAt = c.now()
 		p.Phase = ""
@@ -434,6 +438,7 @@ func (c *Catalog) runSync(ctx context.Context, full bool) error {
 		default:
 			p.LastError = err.Error()
 		}
+		finished = *p
 	})
 	dur := c.now().Sub(startedAt).Milliseconds()
 	if dur < 0 {
@@ -442,25 +447,29 @@ func (c *Catalog) runSync(ctx context.Context, full bool) error {
 	if err == nil {
 		c.log.Info("catalog: sync completed",
 			"trigger", trigger,
-			"pages_done", pagesDone,
-			"titles_seen", titlesSeen,
-			"titles_added", addedCount,
+			"pages_done", finished.PagesDone,
+			"export_rows", finished.ExportRows,
+			"discover_rows", finished.DiscoverRows,
+			"summaries_checked", finished.SummariesChecked,
+			"titles_added", finished.TitlesAdded,
 			"duration_ms", dur,
 		)
 	} else if !errors.Is(err, tmdb.ErrNoKey) && !errors.Is(err, context.Canceled) {
 		c.log.Warn("catalog: sync failed",
 			"trigger", trigger,
 			"transient", transient,
-			"pages_done", pagesDone,
-			"titles_seen", titlesSeen,
-			"titles_added", addedCount,
+			"pages_done", finished.PagesDone,
+			"export_rows", finished.ExportRows,
+			"discover_rows", finished.DiscoverRows,
+			"summaries_checked", finished.SummariesChecked,
+			"titles_added", finished.TitlesAdded,
 			"duration_ms", dur,
 			"outcome", logredact.ErrorKind(err),
 		)
 	}
 	if c.onSyncEvent != nil {
 		if err == nil {
-			c.onSyncEvent(SyncEvent{Phase: "completed", Added: addedCount, DurationMS: dur})
+			c.onSyncEvent(SyncEvent{Phase: "completed", Added: finished.TitlesAdded, DurationMS: dur})
 		} else if !errors.Is(err, tmdb.ErrNoKey) && !errors.Is(err, context.Canceled) {
 			c.onSyncEvent(SyncEvent{Phase: "failed", DurationMS: dur, Error: err.Error()})
 		}
@@ -533,19 +542,23 @@ func (c *Catalog) syncLocked(ctx context.Context, full bool) error {
 		}
 		c.fill.resetMisses(tv, pass.day, full)
 		stored := map[int64]bool{}
-		note := func(t core.Title) { stored[t.IDs.TMDB] = true }
+		note := func(t core.Title, _ refreshOutcome) { stored[t.IDs.TMDB] = true }
 		if cfg.MinVotes > 0 {
 			w := newSyncWriter(c)
-			w.onStored = note
-			if err := c.walkDiscover(ctx, c.voteWalk(tv), w); err != nil {
+			w.onCommitted = note
+			spec := c.voteWalk(tv)
+			spec.hasExport = true
+			if err := c.walkDiscover(ctx, spec, w); err != nil {
 				return err
 			}
 		}
 		backlog := dropStored(pass.backlog, stored)
 		if len(backlog) >= bulkFillGap {
 			w := newSyncWriter(c)
-			w.onStored = note
-			if err := c.walkDiscover(ctx, c.popularityWalk(tv), w); err != nil {
+			w.onCommitted = note
+			spec := c.popularityWalk(tv)
+			spec.hasExport = true
+			if err := c.walkDiscover(ctx, spec, w); err != nil {
 				return err
 			}
 			backlog = dropStored(backlog, stored)
@@ -555,7 +568,7 @@ func (c *Catalog) syncLocked(ctx context.Context, full bool) error {
 		if len(now) > 0 {
 			c.log.Info("catalog: fill backlog", "type", typ, "batch", len(now), "remaining", len(backlog)-len(now))
 		}
-		result, err := c.fillByID(ctx, tv, now, false)
+		result, err := c.fillByID(ctx, tv, now, false, true)
 		pending := retryableIDs(result, now, fillID)
 		c.fill.set(tv, append(pending, backlog[len(now):]...), len(pending) > 0)
 		if err != nil {
@@ -568,7 +581,9 @@ func (c *Catalog) syncLocked(ctx context.Context, full bool) error {
 	if err := c.syncChanges(ctx); err != nil {
 		return errors.Join(fillErr, err)
 	}
-	if _, err := c.promoteReleased(ctx); err != nil {
+	promoted, err := c.promoteReleased(ctx)
+	c.setProgress(func(p *SyncProgress) { p.TitlesPromoted += promoted })
+	if err != nil {
 		return errors.Join(fillErr, err)
 	}
 	c.syncNewReleases(ctx)

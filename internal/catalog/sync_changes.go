@@ -275,7 +275,7 @@ func (c *Catalog) refreshChanged(ctx context.Context, tv bool, ids []int64) (ref
 		}
 	}
 	c.log.Info("catalog: TMDB changes", "tv", tv, "changed", len(ids), "stored_detailed", len(detailed), "stored_summary", len(lean))
-	summary, err := c.fillByID(core.WithMetadataRefresh(ctx), tv, lean, true)
+	summary, err := c.fillByID(core.WithMetadataRefresh(ctx), tv, lean, true, true)
 	for id, outcome := range summary {
 		result[id] = outcome
 	}

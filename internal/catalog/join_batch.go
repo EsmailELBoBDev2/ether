@@ -19,8 +19,9 @@ import (
 // viewer-policy triggers and touches each index. A title appearing twice is
 // written in order (the batch flushes before the repeat).
 type joinBatch struct {
-	titles []core.Title
-	keys   map[int64]bool
+	titles  []core.Title
+	keys    map[int64]bool
+	tracked map[int64]*bool
 	// personFold: the person-name triggers honour the bulk marker, so new
 	// credits are counted by foldPersonNames instead. bulk: the
 	// transaction already holds the marker (a title fold).
@@ -52,7 +53,7 @@ func hasJoins(t *core.Title) bool {
 		t.Cast != nil || t.Directors != nil || t.Writers != nil || t.Crew != nil
 }
 
-func (b *joinBatch) add(ctx context.Context, tx *sql.Tx, t core.Title, now int64) error {
+func (b *joinBatch) add(ctx context.Context, tx *sql.Tx, t core.Title, now int64, changed *bool) error {
 	if !hasJoins(&t) {
 		return nil
 	}
@@ -66,7 +67,14 @@ func (b *joinBatch) add(ctx context.Context, tx *sql.Tx, t core.Title, now int64
 		b.keys = map[int64]bool{}
 	}
 	b.titles = append(b.titles, t)
-	b.keys[int64(t.Key)] = true
+	key := int64(t.Key)
+	b.keys[key] = true
+	if changed != nil {
+		if b.tracked == nil {
+			b.tracked = make(map[int64]*bool)
+		}
+		b.tracked[key] = changed
+	}
 	return nil
 }
 
@@ -89,7 +97,8 @@ const joinChunk = 100
 
 func (b *joinBatch) flush(ctx context.Context, tx *sql.Tx, now int64) error {
 	titles := b.titles
-	b.titles, b.keys = nil, nil
+	tracked := b.tracked
+	b.titles, b.keys, b.tracked = nil, nil, nil
 	if len(titles) == 0 {
 		return nil
 	}
@@ -104,6 +113,9 @@ func (b *joinBatch) flush(ctx context.Context, tx *sql.Tx, now int64) error {
 	for _, t := range titles {
 		if k := int64(t.Key); changed[k] {
 			keys = append(keys, k)
+			if outcome := tracked[k]; outcome != nil {
+				*outcome = true
+			}
 			delete(changed, k)
 		}
 	}

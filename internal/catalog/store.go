@@ -974,6 +974,10 @@ type upsertOpts struct {
 	// row; a key it lacks is inserted by this upsert, so the probes for
 	// what an existing row holds (ratings, release names) are skipped.
 	stored map[int64]bool
+	// rowWritten reports whether the main upsert wrote a row.
+	rowWritten *bool
+	// changed records a row or facet update for a tracked sync write.
+	changed *bool
 	// joins, set by upsertItems, collects the batch's facet and credit
 	// writes (join_batch.go).
 	joins *joinBatch
@@ -1067,8 +1071,9 @@ func (c *Catalog) upsertSummaryChunks(ctx context.Context, items []upsertItem, b
 
 // upsertItem is one title and its write options.
 type upsertItem struct {
-	t core.Title
-	o upsertOpts
+	t         core.Title
+	o         upsertOpts
+	committed func(core.Title, refreshOutcome, bool)
 }
 
 // upsertItems stores items in one transaction, each with its own options,
@@ -1105,8 +1110,27 @@ func (c *Catalog) upsertTx(ctx context.Context, items []upsertItem, budget time.
 		anyCredits = anyCredits || hasCredits(&titles[i])
 	}
 	var fresh []int64
-	held, err := c.runWriteChunk(ctx, budget, func(ctx context.Context, tx *sql.Tx) error {
-		stored, err := storedKeys(ctx, tx, titles)
+	var visible map[int64]bool
+	var outcomes []refreshOutcome
+	var added []bool
+	var changed []bool
+	var txOpts *sql.TxOptions
+	for _, item := range items {
+		if item.committed != nil {
+			visible = make(map[int64]bool, len(items))
+			outcomes = make([]refreshOutcome, len(items))
+			added = make([]bool, len(items))
+			changed = make([]bool, len(items))
+			// If a concurrent insert or update wins, abort the tracked
+			// chunk rather than classify the write from an older snapshot.
+			if postgres {
+				txOpts = &sql.TxOptions{Isolation: sql.LevelRepeatableRead}
+			}
+			break
+		}
+	}
+	held, err := c.runWriteChunkWithOptions(ctx, budget, txOpts, func(ctx context.Context, tx *sql.Tx) error {
+		stored, err := storedKeys(ctx, tx, titles, visible)
 		if err != nil {
 			return err
 		}
@@ -1130,12 +1154,32 @@ func (c *Catalog) upsertTx(ctx context.Context, items []upsertItem, budget time.
 			}
 		}
 		joins := &joinBatch{personFold: c.personFold && anyCredits, bulk: bulk, postgres: postgres}
-		for _, it := range items {
+		for i, it := range items {
 			o := it.o
 			o.region, o.ratingCuts, o.stored, o.joins = region, &cuts, stored, joins
 			o.postgres = postgres
+			key := int64(it.t.Key)
+			existed, wasVisible := stored[key], visible[key]
+			var rowWritten bool
+			if it.committed != nil {
+				o.rowWritten, o.changed = &rowWritten, &changed[i]
+			}
 			if err := upsertOne(ctx, tx, it.t, o, now); err != nil {
 				return err
+			}
+			if it.committed != nil {
+				added[i] = rowWritten && o.browsable && !wasVisible
+				if added[i] {
+					visible[key] = true
+				}
+				switch {
+				case rowWritten && !existed:
+					outcomes[i] = refreshInserted
+				case added[i]:
+					outcomes[i] = refreshPromoted
+				default:
+					outcomes[i] = refreshUnchanged
+				}
 			}
 		}
 		if err := joins.flush(ctx, tx, now); err != nil {
@@ -1159,6 +1203,15 @@ func (c *Catalog) upsertTx(ctx context.Context, items []upsertItem, budget time.
 	})
 	if err != nil {
 		return held, err
+	}
+	for i, it := range items {
+		if it.committed != nil {
+			outcome := outcomes[i]
+			if outcome == refreshUnchanged && changed[i] {
+				outcome = refreshUpdated
+			}
+			it.committed(it.t, outcome, added[i])
+		}
 	}
 	c.writeGen.Add(1)
 	c.noteSearchWrites(titles)
@@ -1215,7 +1268,7 @@ func (noRows) LastInsertId() (int64, error) { return 0, nil }
 func (noRows) RowsAffected() (int64, error) { return 0, nil }
 
 // storedKeys reads which of titles' keys already have a row, 500 a statement.
-func storedKeys(ctx context.Context, tx *sql.Tx, titles []core.Title) (map[int64]bool, error) {
+func storedKeys(ctx context.Context, tx *sql.Tx, titles []core.Title, visible map[int64]bool) (map[int64]bool, error) {
 	out := make(map[int64]bool, len(titles))
 	for start := 0; start < len(titles); start += 500 {
 		part := titles[start:min(start+500, len(titles))]
@@ -1223,17 +1276,29 @@ func storedKeys(ctx context.Context, tx *sql.Tx, titles []core.Title) (map[int64
 		for i, t := range part {
 			args[i] = int64(t.Key)
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT key FROM catalog_titles WHERE key IN (`+placeholders(len(part))+`)`, args...)
+		columns := "key"
+		if visible != nil {
+			columns += ", browsable"
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM catalog_titles WHERE key IN (`+placeholders(len(part))+`)`, args...)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
 			var k int64
-			if err := rows.Scan(&k); err != nil {
+			var browsable int
+			dest := []any{&k}
+			if visible != nil {
+				dest = append(dest, &browsable)
+			}
+			if err := rows.Scan(dest...); err != nil {
 				rows.Close()
 				return nil, err
 			}
 			out[k] = true
+			if browsable != 0 {
+				visible[k] = true
+			}
 		}
 		err = rows.Err()
 		rows.Close()
@@ -1456,6 +1521,17 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 			return fmt.Errorf("catalog: upsert %d ratings: %w", t.Key, err)
 		}
 	}
+	if o.rowWritten != nil {
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		m, err := jitter.RowsAffected()
+		if err != nil {
+			return err
+		}
+		*o.rowWritten, *o.changed = n > 0, n+m > 0
+	}
 	if o.preserveDetailed {
 		n, err := result.RowsAffected()
 		if err != nil {
@@ -1526,10 +1602,10 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 	// summary upserts don't wipe detail-fetched genres/credits. A batch
 	// writes them together after its titles (join_batch.go).
 	if o.joins != nil {
-		return o.joins.add(ctx, tx, t, now)
+		return o.joins.add(ctx, tx, t, now, o.changed)
 	}
 	one := &joinBatch{postgres: o.postgres}
-	if err := one.add(ctx, tx, t, now); err != nil {
+	if err := one.add(ctx, tx, t, now, o.changed); err != nil {
 		return err
 	}
 	return one.flush(ctx, tx, now)

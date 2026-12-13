@@ -52,7 +52,7 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem) error 
 			groups[key] = g
 		}
 		g.rows = append(g.rows, row)
-		if e := joins.add(ctx, tx, row.t, now); e != nil {
+		if e := joins.add(ctx, tx, row.t, now, nil); e != nil {
 			return e
 		}
 	}

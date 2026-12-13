@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -189,7 +190,7 @@ func (c *Catalog) fillBatch(ctx context.Context, tv bool, chunk []uint64) {
 		c.fill.set(tv, nil, false)
 		return
 	}
-	result, err := c.fillByID(ctx, tv, chunk, false)
+	result, err := c.fillByID(ctx, tv, chunk, false, false)
 	pending := retryableIDs(result, chunk, fillID)
 	if len(pending) == 0 {
 		return
@@ -215,7 +216,7 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 // fillByID fetches and stores IDs (packFill values), overlapping fetching with
 // batched writes. Export fills remember 404s for the current export day.
 // Change events always check the provider again.
-func (c *Catalog) fillByID(ctx context.Context, tv bool, ids []uint64, changed bool) (refreshResult, error) {
+func (c *Catalog) fillByID(ctx context.Context, tv bool, ids []uint64, changed, report bool) (refreshResult, error) {
 	if len(ids) == 0 || !c.TMDBConfigured() || !c.demanded(tv) {
 		return nil, ctx.Err()
 	}
@@ -230,6 +231,7 @@ func (c *Catalog) fillByID(ctx context.Context, tv bool, ids []uint64, changed b
 	}
 	results := make(chan fetched, fillWorkers*2)
 	var wg sync.WaitGroup
+	var checked atomic.Int64
 	for range fillWorkers {
 		wg.Add(1)
 		go func() {
@@ -240,6 +242,7 @@ func (c *Catalog) fillByID(ctx context.Context, tv bool, ids []uint64, changed b
 				if !changed && c.fill.wasMissed(tv, id) {
 					err = core.ErrNotFound
 				} else {
+					checked.Add(1)
 					t, err = c.fetchSummary(ctx, tv, id)
 				}
 				select {
@@ -263,7 +266,8 @@ func (c *Catalog) fillByID(ctx context.Context, tv bool, ids []uint64, changed b
 	go func() { wg.Wait(); close(results) }()
 	result := make(refreshResult, len(ids))
 	w := newSyncWriter(c)
-	w.onStored = func(t core.Title) { result[t.IDs.TMDB] = refreshProcessed }
+	w.report = report
+	w.onCommitted = func(t core.Title, outcome refreshOutcome) { result[t.IDs.TMDB] = outcome }
 	var failures refreshFailures
 	var stopErr error
 	for r := range results {
@@ -291,13 +295,9 @@ func (c *Catalog) fillByID(ctx context.Context, tv bool, ids []uint64, changed b
 	if err := w.flush(parent); err != nil {
 		stopErr = errors.Join(stopErr, err)
 	}
-	stored := 0
-	for _, outcome := range result {
-		if outcome == refreshProcessed {
-			stored++
-		}
+	if report {
+		c.setProgress(func(p *SyncProgress) { p.SummariesChecked += int(checked.Load()) })
 	}
-	c.setProgress(func(p *SyncProgress) { p.TitlesSeen += stored })
 	return result, errors.Join(stopErr, parent.Err())
 }
 
@@ -363,18 +363,18 @@ func (c *Catalog) tvSummaryToTitle(ctx context.Context, d *tmdb.TVDetails) core.
 
 // syncWriter batches synced titles into upsertMany transactions sized to
 // hold the write lock about syncWriteHold, behind WAL back-pressure.
-// Browsable and not-yet-browsable titles go in separate upserts (the
-// browsable flag is per call). onFlush runs after each stored batch (the
+// onFlush runs after each stored batch (the
 // /discover walk saves its resume point there).
 type syncWriter struct {
-	c        *Catalog
-	show     []core.Title
-	hide     []core.Title
-	onFlush  func(context.Context) error
-	onStored func(core.Title)
+	c           *Catalog
+	show        []core.Title
+	hide        []core.Title
+	onFlush     func(context.Context) error
+	onCommitted func(core.Title, refreshOutcome)
+	report      bool
 }
 
-func newSyncWriter(c *Catalog) *syncWriter { return &syncWriter{c: c} }
+func newSyncWriter(c *Catalog) *syncWriter { return &syncWriter{c: c, report: true} }
 
 func (w *syncWriter) limit() int {
 	if n := int(w.c.syncBatch.Load()); n > 0 {
@@ -409,33 +409,48 @@ func (w *syncWriter) flush(ctx context.Context) error {
 			return err
 		}
 		started := time.Now()
-		if err := w.c.upsertMany(ctx, w.show, upsertOpts{browsable: true}); err != nil {
-			w.show, w.hide = w.show[:0], w.hide[:0]
-			return err
-		}
-		if err := w.c.upsertMany(ctx, w.hide, upsertOpts{}); err != nil {
-			w.show, w.hide = w.show[:0], w.hide[:0]
-			return err
-		}
-		w.c.syncBatch.Store(int64(nextSyncBatch(w.limit(), n, time.Since(started))))
-		added := len(w.show)
+		var counts [refreshUnchanged + 1]int
 		var addedTitles []core.Title
-		if w.c.onTitlesAdded != nil && added > 0 {
-			addedTitles = append([]core.Title(nil), w.show...)
-		}
-		if w.onStored != nil {
-			for _, t := range w.show {
-				w.onStored(t)
+		added := 0
+		committed := func(t core.Title, outcome refreshOutcome, visibleAdded bool) {
+			counts[outcome]++
+			if visibleAdded {
+				added++
+				if w.c.onTitlesAdded != nil {
+					addedTitles = append(addedTitles, t)
+				}
 			}
-			for _, t := range w.hide {
-				w.onStored(t)
+			if w.onCommitted != nil {
+				w.onCommitted(t, outcome)
 			}
 		}
+		items := make([]upsertItem, 0, n)
+		for _, t := range w.show {
+			items = append(items, upsertItem{t: t, o: upsertOpts{browsable: true}, committed: committed})
+		}
+		for _, t := range w.hide {
+			items = append(items, upsertItem{t: t, committed: committed})
+		}
+		err := w.c.upsertSummaryChunks(ctx, items, 0)
 		w.show, w.hide = w.show[:0], w.hide[:0]
-		w.c.setProgress(func(p *SyncProgress) { p.TitlesAdded += added })
-		w.c.clearSyncError(ctx)
-		if len(addedTitles) > 0 && w.c.onTitlesAdded != nil {
+		w.c.syncBatch.Store(int64(nextSyncBatch(w.limit(), n, time.Since(started))))
+		if w.report {
+			w.c.setProgress(func(p *SyncProgress) {
+				p.TitlesAdded += added
+				p.TitlesInserted += counts[refreshInserted]
+				p.TitlesPromoted += counts[refreshPromoted]
+				p.TitlesUpdated += counts[refreshUpdated]
+				p.TitlesUnchanged += counts[refreshUnchanged]
+			})
+			if err == nil {
+				w.c.clearSyncError(ctx)
+			}
+		}
+		if len(addedTitles) > 0 {
 			w.c.onTitlesAdded(addedTitles)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	if w.onFlush != nil {

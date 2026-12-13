@@ -6,6 +6,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
+const metadataPageParam = "etherPage"
+
 // mergeLibraryPieces joins the library pieces of a combined page row back
 // into one row. A scoped Home narrows a combined row to each pinned
 // library's titles (Trending in Movies, Trending in Shows); once the whole
@@ -111,6 +113,9 @@ func interleaveHubs(hubs []model.Hub) model.Hub {
 	if len(keys) > 0 {
 		h.HubKey = "/library/metadata/" + strings.Join(keys, ",")
 		h.Key = h.HubKey
+		if len(keys) > 1 {
+			h.Key = shelfPresentationURL(h.Key, metadataPageParam)
+		}
 	}
 	return h
 }

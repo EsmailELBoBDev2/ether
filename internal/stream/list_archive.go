@@ -72,15 +72,28 @@ func (b budgetReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	if b.ctx != nil && b.ctx.Err() != nil {
 		return 0, b.ctx.Err()
 	}
-	if b.remaining.Add(-int64(len(p))) < 0 {
+	size := int64(len(p))
+	if !reserveArchiveListBytes(b.remaining, size) {
 		return 0, errArchiveListBudget
 	}
-	if b.speculative != nil && b.speculative.Add(-int64(len(p))) < 0 {
-		b.speculative.Add(int64(len(p)))
+	if b.speculative != nil && !reserveArchiveListBytes(b.speculative, size) {
+		b.remaining.Add(size)
 		b.trip()
 		return 0, errArchiveListBudget
 	}
 	return b.r.ReadAt(p, off)
+}
+
+func reserveArchiveListBytes(remaining *atomic.Int64, size int64) bool {
+	for {
+		left := remaining.Load()
+		if size > left {
+			return false
+		}
+		if remaining.CompareAndSwap(left, left-size) {
+			return true
+		}
+	}
 }
 
 // ArchiveSetResult records the scan of one set, including readable members of
@@ -643,40 +656,30 @@ func (b *builder) listZIPSetMembers(ctx context.Context, vols []*postedFile, wra
 	for k, pf := range vols {
 		av[k] = archive.Volume{R: wrap(b.reader(ctx, pf)), Size: pf.Size()}
 	}
-	members, err := archive.ListZIP(av)
+	entries, err := archive.ReadZIPDirectory(av)
 	if err != nil {
 		return nil, err
 	}
-	return listedMembers(members)
+	return listedMembers(archive.ZIPDirectoryMembers(entries))
 }
 
 func listedMembers(members []archive.Member) ([]core.ReleaseMember, error) {
-	out := membersToReleaseMembers(members)
-	if len(out) == archiveListMaxMembers {
-		return out, errArchiveListBudget
-	}
-	return out, nil
-}
-
-func membersToReleaseMembers(members []archive.Member) []core.ReleaseMember {
 	out := make([]core.ReleaseMember, 0, min(len(members), archiveListMaxMembers))
-	idx := 0
 	for _, m := range members {
 		if m.Dir {
 			continue
 		}
+		if len(out) == archiveListMaxMembers {
+			return out, errArchiveListBudget
+		}
 		out = append(out, core.ReleaseMember{
-			Index:  idx,
+			Index:  len(out),
 			Path:   m.Name,
 			Size:   m.Size,
 			Stored: m.Stored,
 		})
-		idx++
-		if len(out) >= archiveListMaxMembers {
-			break
-		}
 	}
-	return out
+	return out, nil
 }
 
 func partialRARMembers(vols []*archive.RARVolume) []core.ReleaseMember {

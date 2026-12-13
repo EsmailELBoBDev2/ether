@@ -71,6 +71,30 @@ type ZIPEntry struct {
 	LocalOffset int64 // global offset of the 30-byte Local File Header
 }
 
+// ZIPDirectoryMembers returns member metadata in directory order. Each stored
+// member retains its exact record for later resolution, including duplicates.
+func ZIPDirectoryMembers(entries []ZIPEntry) []Member {
+	members := make([]Member, len(entries))
+	for i := range entries {
+		members[i] = entries[i].Member
+		if entries[i].Stored && !entries[i].Dir {
+			members[i].zipEntry = &entries[i]
+		}
+	}
+	return members
+}
+
+// ResolveStoredZIP locates a directory member's stored payload, with extents
+// relative to the concatenated volumes. The boolean reports whether the member
+// needed ZIP resolution.
+func (m Member) ResolveStoredZIP(vols []Volume) (Member, bool, error) {
+	if m.zipEntry == nil {
+		return m, false, nil
+	}
+	resolved, _, err := ResolveZIPEntry(vols, *m.zipEntry)
+	return resolved, true, err
+}
+
 func zipVolumeBounds(vols []Volume) ([]int64, int64, error) {
 	if len(vols) == 0 {
 		return nil, 0, fmt.Errorf("archive: zip has no volumes: %w", ErrNotArchive)

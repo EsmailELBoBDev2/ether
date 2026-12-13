@@ -73,7 +73,7 @@ func TestLiveTVUsesViewerScopedHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := spectest.Document(t, "jellyfin")
-	paths := []string{"/LiveTv/Channels", "/LiveTv/Programs?ChannelIds=" + id + "&MinStartDate=" + url.QueryEscape(start.Format(time.RFC3339)) + "&MaxStartDate=" + url.QueryEscape(start.Add(time.Hour).Format(time.RFC3339))}
+	paths := []string{"/LiveTv/Channels?AddCurrentProgram=false", "/LiveTv/Programs?ChannelIds=" + id + "&MinStartDate=" + url.QueryEscape(start.Format(time.RFC3339)) + "&MaxStartDate=" + url.QueryEscape(start.Add(time.Hour).Format(time.RFC3339))}
 	for _, path := range paths {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest("GET", path, nil)

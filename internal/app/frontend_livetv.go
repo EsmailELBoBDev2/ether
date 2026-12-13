@@ -310,13 +310,14 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 				return err
 			}
 		}
-		if !pageQuery.CountOnly && total >= pageQuery.Offset && len(selected) < limit {
+		index := total
+		total++
+		if !pageQuery.CountOnly && index >= pageQuery.Offset && len(selected) < limit {
 			selected = append(selected, p)
 			if stopAtLimit && len(selected) == limit {
 				return pageFull
 			}
 		}
-		total++
 		return nil
 	}
 	flush := func() error {
@@ -375,16 +376,16 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 	for _, p := range selected {
 		c := allowed[p.ChannelID]
 		out = append(out, s.liveProgramme(ctx, viewer, q.Device, p, c.ArchiveDays(), imageCache, q.SkipImages))
-		names[c.ID] = frontend.LiveChannel{ID: c.ID, Name: c.Name, Number: c.Number}
+		names[c.ID] = frontend.LiveChannel{ID: c.ID, Name: c.Name, Number: c.Number, Favorite: c.Favorite}
 	}
 	if stopAtLimit {
-		return frontend.LiveGuidePage{Items: out, Channels: names}, nil
+		return frontend.LiveGuidePage{Items: out, Channels: names, Total: total}, nil
 	}
 	return frontend.LiveGuidePage{Items: out, Snapshot: snapshot, Total: total, More: !pageQuery.CountOnly && len(out) < total-pageQuery.Offset, Channels: names}, nil
 }
 
 func rawLiveProgramme(p livetv.Programme, archiveDays int) frontend.LiveProgramme {
-	return frontend.LiveProgramme{ArchiveDays: archiveDays, ID: p.ID, ChannelID: p.ChannelID, Start: p.Start, End: p.End, Item: p.Item.Key, MediaType: p.Item.MediaType, Title: p.Item.Title, Summary: p.Item.Summary, Rating: p.Item.Rating, ShowTitle: p.Item.ShowTitle, EpisodeTitle: p.Item.EpisodeTitle, Season: p.Item.Season, Episode: p.Item.Episode, Genres: p.Item.Genres}
+	return frontend.LiveProgramme{ArchiveDays: archiveDays, ID: p.ID, ChannelID: p.ChannelID, Start: p.Start, End: p.End, Item: p.Item.Key, MediaType: p.Item.MediaType, Title: p.Item.Title, Summary: p.Item.Summary, Rating: p.Item.Rating, ShowTitle: p.Item.ShowTitle, EpisodeTitle: p.Item.EpisodeTitle, Season: p.Item.Season, Episode: p.Item.Episode, Live: p.Item.Live, Premiere: p.Item.Premiere, Genres: p.Item.Genres}
 }
 
 func fingerprintLiveProgramme(encoder *json.Encoder, item frontend.LiveProgramme, p livetv.Programme) error {
@@ -411,8 +412,8 @@ func enrichLiveProgramme(item *frontend.LiveProgramme, title core.Title) {
 	}
 }
 
-func (s surfaceLiveTV) liveProgramme(ctx context.Context, viewer *core.Viewer, device frontend.Device, p livetv.Programme, archiveDays int, imageCache map[core.RatingKey][]frontend.Image, skipImages ...bool) frontend.LiveProgramme {
-	imagesEnabled := len(skipImages) == 0 || !skipImages[0]
+func (s surfaceLiveTV) liveProgramme(ctx context.Context, viewer *core.Viewer, device frontend.Device, p livetv.Programme, archiveDays int, imageCache map[core.RatingKey][]frontend.Image, skipImages bool) frontend.LiveProgramme {
+	imagesEnabled := !skipImages
 	item := rawLiveProgramme(p, archiveDays)
 	if imagesEnabled && s.programmeArtwork != nil {
 		item.Images = s.programmeArtwork(viewer, p)
@@ -700,7 +701,7 @@ func (s surfaceLiveTV) ResolveProgrammeGUID(ctx context.Context, v *core.Viewer,
 	if err != nil {
 		return frontend.LiveProgramme{}, err
 	}
-	return s.liveProgramme(ctx, viewer, q.Device, p, channel.ArchiveDays(), make(map[core.RatingKey][]frontend.Image)), nil
+	return s.liveProgramme(ctx, viewer, q.Device, p, channel.ArchiveDays(), make(map[core.RatingKey][]frontend.Image), q.SkipImages), nil
 }
 
 func (s surfaceLiveTV) VisibleTo(ctx context.Context, u *frontend.User) bool {

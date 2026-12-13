@@ -2,6 +2,7 @@ package mediabrowser
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -10,21 +11,14 @@ import (
 )
 
 func programmeCategories(r *http.Request) frontend.LiveGuideFilter {
-	var filter frontend.LiveGuideFilter
-	// Category selections are ORed, matching Jellyfin's Guide category picker.
-	for _, c := range []struct{ query, category string }{{"IsMovie", "movie"}, {"IsSeries", "series"}, {"IsSports", "sports"}, {"IsNews", "news"}, {"IsKids", "kids"}} {
-		values := route.Query(r.URL.Query(), c.query)
-		if len(values) == 0 {
-			continue
-		}
-		switch strings.ToLower(values[0]) {
-		case "false":
-			filter.ExcludeCategories = append(filter.ExcludeCategories, c.category)
-		case "true":
-			filter.IncludeCategories = append(filter.IncludeCategories, c.category)
+	var query programmeQuery
+	for _, field := range query.categoryFields() {
+		value, err := strconv.ParseBool(strings.ToLower(programmeSingleValue(r, field.name)))
+		if err == nil {
+			*field.flag = &value
 		}
 	}
-	return filter
+	return query.categoryFilter()
 }
 
 func (i *instance) filterLiveChannels(r *http.Request, v *frontend.Viewer, cs []frontend.LiveChannel) ([]frontend.LiveChannel, error) {

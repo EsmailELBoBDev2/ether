@@ -64,6 +64,7 @@ type LiveProgramme struct {
 	Title, Summary, Rating, Artwork string
 	ShowTitle, EpisodeTitle         string
 	Season, Episode                 int
+	Live, Premiere                  bool
 	Images                          []Image
 }
 

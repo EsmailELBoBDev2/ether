@@ -19,7 +19,7 @@ type discoverySnapshot struct {
 	availability       config.Availability
 	policy             string
 	gatePolicy         string
-	feeds              []core.ReleaseFeed
+	sources            sourceSnapshot
 	usenet, torrent    bool
 }
 
@@ -44,7 +44,7 @@ func (s *Service) discoverySnapshot() discoverySnapshot {
 		availability:       a,
 		policy:             policy,
 		gatePolicy:         computeGatePolicy(policy, usenet, torrent, feeds, a.IndexerIDs),
-		feeds:              feeds,
+		sources:            snapshotSources(feeds),
 		usenet:             usenet,
 		torrent:            torrent,
 	}
@@ -85,31 +85,32 @@ func snapshotSources(feeds []core.ReleaseFeed) sourceSnapshot {
 			continue
 		}
 		s.byID[f.ID] = f
-		if f.Name == "" {
-			continue
-		}
-		if _, exists := s.aliases[f.Name]; exists {
-			s.aliases[f.Name] = core.ReleaseFeed{}
-		} else {
-			s.aliases[f.Name] = f
+		s.addAlias(f.ID, f)
+		if f.Name != "" {
+			s.addAlias(f.Name, f)
 		}
 	}
 	return s
+}
+
+func (s sourceSnapshot) addAlias(label string, f core.ReleaseFeed) {
+	if existing, ok := s.aliases[label]; ok && existing.ID != f.ID {
+		s.aliases[label] = core.ReleaseFeed{}
+		return
+	}
+	s.aliases[label] = f
 }
 
 func (s sourceSnapshot) origin(r core.Release) core.ReleaseFeed {
 	if r.IndexerID != "" {
 		return s.byID[r.IndexerID]
 	}
-	if f, ok := s.byID[r.Indexer]; ok {
-		return f
-	}
 	return s.aliases[r.Indexer]
 }
 
 func (s sourceSnapshot) canUseProbeOrigin(r core.Release) bool {
-	_, ambiguous := s.aliases[r.Indexer]
-	return r.IndexerID == "" && (!ambiguous || s.aliases[r.Indexer].ID != "")
+	f, found := s.aliases[r.Indexer]
+	return r.IndexerID == "" && (!found || f.ID != "")
 }
 
 func sourceMatches(f core.ReleaseFeed, kind core.MediaType, anime bool) bool {
@@ -145,7 +146,7 @@ func (s sourceSnapshot) searchTargets(ids []string, kind core.MediaType, anime b
 }
 
 func (input discoverySnapshot) hasRecentFeed(kind core.MediaType, anime bool) bool {
-	for _, f := range input.feeds {
+	for _, f := range input.sources.all {
 		if f.Supported && selected(input.availability.IndexerIDs, f.ID) && input.usable(f.Protocol) && sourceMatches(f, kind, anime) {
 			return true
 		}

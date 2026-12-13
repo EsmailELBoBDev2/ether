@@ -604,19 +604,12 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 		}
 		const relBatch = 250
 		for chunk := range store.Chunks(dedup, relBatch) {
-			var sb strings.Builder
-			sb.Grow(256 + len(chunk)*28)
-			sb.WriteString(observationColumns)
 			args := make([]any, 0, len(chunk)*13)
-			for i, o := range chunk {
-				if i > 0 {
-					sb.WriteByte(',')
-				}
-				sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+			for _, o := range chunk {
 				args = append(args, o.r.ID, o.t.Key, o.feed.ID, o.feed.Generation, o.p.raw, o.t.Title, o.r.Name, cmp.Or(o.r.Protocol, o.feed.Protocol), o.p.seen, o.p.seen, o.t.Popularity, input.policy, observationDigest(o.r))
 			}
-			sb.WriteString(observationConflict + ` WHERE availability_releases.generation<>excluded.generation OR availability_releases.last_seen<=excluded.last_seen`)
-			if _, err := tx.ExecContext(ctx, sb.String(), args...); err != nil {
+			query := observationUpsert(len(chunk), ` WHERE availability_releases.generation<>excluded.generation OR availability_releases.last_seen<=excluded.last_seen`)
+			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 				return
 			}
 		}

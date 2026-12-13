@@ -129,7 +129,7 @@ func (r *BackgroundReceipt) Charged(day, bucket string, n int64) {
 
 // Refund takes up to n units back from the charge on bucket and reports
 // the day to return them to. ok is false when no charge on bucket was
-// noted; the caller then settles as it would without a receipt.
+// noted.
 func (r *BackgroundReceipt) Refund(bucket string, n int64) (day string, units int64, ok bool) {
 	if r == nil {
 		return "", 0, false

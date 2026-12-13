@@ -1,9 +1,11 @@
 package availability
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -266,6 +268,7 @@ const observationColumns = `INSERT INTO availability_releases(id,rating_key,sour
 const observationConflict = ` ON CONFLICT(id,rating_key,source_id) DO UPDATE SET
  generation=excluded.generation,last_seen=excluded.last_seen,title=excluded.title,name=excluded.name,protocol=excluded.protocol,priority=excluded.priority,
  payload=CASE WHEN availability_releases.policy_digest=excluded.policy_digest THEN availability_releases.payload ELSE excluded.payload END,
+ first_seen=CASE WHEN availability_releases.generation<>excluded.generation THEN excluded.first_seen ELSE availability_releases.first_seen END,
  policy_digest=excluded.policy_digest,
  revision=CASE WHEN ` + changedObservation + ` THEN availability_releases.revision+1 ELSE availability_releases.revision END,
  verified_at=CASE WHEN ` + changedObservation + ` THEN 0 ELSE availability_releases.verified_at END,
@@ -275,6 +278,12 @@ const observationConflict = ` ON CONFLICT(id,rating_key,source_id) DO UPDATE SET
  checked_id=CASE WHEN ` + changedObservation + ` THEN '' ELSE availability_releases.checked_id END,
  reason=CASE WHEN ` + changedObservation + ` THEN '' ELSE availability_releases.reason END,
  state=CASE WHEN ` + changedObservation + ` THEN 'observed' ELSE availability_releases.state END`
+
+// observationUpsert applies the same descriptor transition to single and batched writes.
+func observationUpsert(rows int, guard string) string {
+	const values = "(?,?,?,?,?,?,?,?,?,?,?,?,?)"
+	return observationColumns + strings.Repeat(values+",", rows-1) + values + observationConflict + guard
+}
 
 func observationDigest(r core.Release) string {
 	full := releasePolicyDigest(r)
@@ -308,8 +317,8 @@ func (s *Service) writeObservation(ctx context.Context, f core.ReleaseFeed, t co
 	if digest == "" {
 		digest = observationDigest(r)
 	}
-	args := append([]any{r.ID, t.Key, f.ID, f.Generation, raw, t.Title, r.Name, r.Protocol, now, now, t.Popularity, policy, digest}, guardArgs...)
-	err = s.db.QueryRowContext(ctx, observationColumns+`(?,?,?,?,?,?,?,?,?,?,?,?,?)`+observationConflict+guard+` RETURNING revision`, args...).Scan(&revision)
+	args := append([]any{r.ID, t.Key, f.ID, f.Generation, raw, t.Title, r.Name, cmp.Or(r.Protocol, f.Protocol), now, now, t.Popularity, policy, digest}, guardArgs...)
+	err = s.db.QueryRowContext(ctx, observationUpsert(1, guard)+` RETURNING revision`, args...).Scan(&revision)
 	if err == nil {
 		s.publishConsoleEvidence(ctx, t.Key, r, f.ID, policy, -1)
 	}

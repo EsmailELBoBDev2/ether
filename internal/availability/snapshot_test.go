@@ -181,7 +181,7 @@ func TestDiscoverySnapshotOwnsInputs(t *testing.T) {
 	x.c.Usenet.Providers[0].Enabled = false
 	x.f.sources[0].Generation = "changed"
 	x.f.sources[0].Categories[0] = 5000
-	if input.availability.IndexerIDs[0] != "f" || input.feeds[0].Generation != "one" || input.feeds[0].Categories[0] != 2000 || !input.usable("") || input.policy != policy {
+	if input.availability.IndexerIDs[0] != "f" || input.sources.all[0].Generation != "one" || input.sources.all[0].Categories[0] != 2000 || !input.usable("") || input.policy != policy {
 		t.Fatal("snapshot aliases mutable dependency")
 	}
 	if next := x.s.discoverySnapshot(); next.policy == policy || next.usable("") {

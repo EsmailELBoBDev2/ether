@@ -361,8 +361,8 @@ func TestHubDiffingUpdatedAtAndContentHash(t *testing.T) {
 		t.Fatalf("stale update emitted %d updates, want 0", len(changed))
 	}
 
-	// 4. Real score change even when plugin forgot to bump updatedAt -> emitted AND updatedAt advances.
-	evChanged := sampleEvent("g1", core.LiveEventStateIn, "21", "10", "2026-11-22T18:05:00Z")
+	// 4. A correction at the latest source timestamp emits a newer delivery revision.
+	evChanged := sampleEvent("g1", core.LiveEventStateIn, "21", "10", evSame.UpdatedAt)
 	if changed := hub.ingestEvents("plug.a", "scores", []core.LiveEvent{evChanged}, false); len(changed) != 1 {
 		t.Fatalf("score change emitted %d updates, want 1", len(changed))
 	}

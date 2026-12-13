@@ -70,6 +70,8 @@ type cachedEvent struct {
 	feedID    string
 	feedKey   string
 	hash      string
+	sourceAt  time.Time
+	replicaAt time.Time
 	fetchedAt time.Time
 	touchSeq  int64
 }
@@ -77,6 +79,7 @@ type cachedEvent struct {
 // eventTombstone keeps enough of an evicted event to suppress replayed updates.
 type eventTombstone struct {
 	feedKey, hash, updatedAt string
+	sourceAt, replicaAt      time.Time
 	touchSeq                 int64
 }
 
@@ -775,7 +778,7 @@ func (h *Hub) FetchEvents(ctx context.Context, pluginID, feedID string, q EventQ
 			return core.LiveEventsResponse{}, err
 		}
 		ttl := h.recordFeedPoll(info, 0, res.NextPollSec, fullQuery, nil)
-		h.ingestEvents(pluginID, feedID, res.Events, h.IsLeading())
+		res.Events, _ = h.mergeEvents(pluginID, feedID, res.Events, nil, h.IsLeading())
 		h.storeQueryCache(cacheKey, res, ttl)
 		return res, nil
 	})
@@ -908,8 +911,12 @@ func (h *Hub) GetDetail(ctx context.Context, viewer *core.Viewer, eventID string
 			return core.LiveEventDetail{}, err
 		}
 		ttl := time.Duration(max(info.MinIntervalSec, plugins.MinLiveFeedIntervalSec)) * time.Second
+		accepted, _ := h.mergeEvents(pluginID, feedID, []core.LiveEvent{res.LiveEvent}, nil, h.IsLeading())
+		if len(accepted) == 0 {
+			return core.LiveEventDetail{}, ErrNotFound
+		}
+		res.LiveEvent = accepted[0]
 		h.storeDetailCache(fullID, res, ttl)
-		h.ingestEvents(pluginID, feedID, []core.LiveEvent{res.LiveEvent}, h.IsLeading())
 		return res, nil
 	})
 	if err != nil {
@@ -1723,7 +1730,7 @@ func (h *Hub) runFeedPoller(ctx context.Context, feedKey string) {
 			}
 			ttl := h.recordFeedPoll(info, 0, res.NextPollSec, true, nil)
 			pollDelay = ttl
-			h.ingestEvents(info.PluginID, info.FeedID, res.Events, h.IsLeading())
+			res.Events, _ = h.mergeEvents(info.PluginID, info.FeedID, res.Events, nil, h.IsLeading())
 			h.storeQueryCache(cacheKey, res, ttl)
 			return res, nil
 		})
@@ -2054,16 +2061,11 @@ func (h *Hub) callFeedEvents(ctx context.Context, info FeedInfo, q EventQuery) (
 		}
 	}
 	normalized := make([]core.LiveEvent, 0, len(out.Events))
-	now := h.clock.Now().UTC().Format(time.RFC3339)
 	for _, ev := range out.Events {
 		if strings.TrimSpace(ev.ID) == "" {
 			continue
 		}
-		ev = NormalizeEvent(info.PluginID, info.FeedID, ev)
-		if ev.UpdatedAt == "" {
-			ev.UpdatedAt = now
-		}
-		normalized = append(normalized, ev)
+		normalized = append(normalized, NormalizeEvent(info.PluginID, info.FeedID, ev))
 	}
 	out.Events = normalized
 	return out, 0, nil
@@ -2097,11 +2099,7 @@ func (h *Hub) callEventDetail(ctx context.Context, info FeedInfo, localID string
 	if strings.TrimSpace(out.ID) == "" {
 		out.ID = localID
 	}
-	out = NormalizeDetail(info.PluginID, info.FeedID, out)
-	if out.UpdatedAt == "" {
-		out.UpdatedAt = h.clock.Now().UTC().Format(time.RFC3339)
-	}
-	return out, nil
+	return NormalizeDetail(info.PluginID, info.FeedID, out), nil
 }
 
 func classifyPluginError(err error, pr plugins.Response) error {
@@ -2133,13 +2131,22 @@ type eventDelta struct {
 }
 
 func (h *Hub) ingestEvents(pluginID, feedID string, events []core.LiveEvent, broadcastCluster bool) []core.LiveEvent {
+	_, changed := h.mergeEvents(pluginID, feedID, events, nil, broadcastCluster)
+	return changed
+}
+
+// mergeEvents returns canonical reads for the supplied IDs and publishes only
+// semantic changes. An evicted stale input has no canonical payload to return.
+func (h *Hub) mergeEvents(pluginID, feedID string, events []core.LiveEvent, sourceTimes []time.Time, broadcastCluster bool) (accepted, changed []core.LiveEvent) {
 	if len(events) == 0 {
-		return nil
+		return nil, nil
 	}
 	feedKey := pluginID + ":" + feedID
 	now := h.clock.Now()
 
-	var changed []core.LiveEvent
+	winners := make(map[string]core.LiveEvent, len(events))
+	ids := make([]string, 0, len(events))
+	var clusterChanges []clusterEvent
 	var deltas []eventDelta
 	var hooks []ChangeHandler
 	var batchHooks []func([]core.LiveEvent)
@@ -2147,66 +2154,98 @@ func (h *Hub) ingestEvents(pluginID, feedID string, events []core.LiveEvent, bro
 
 	h.mu.Lock()
 	batchStart := h.cacheSeq
-	for _, ev := range events {
+	for i, ev := range events {
 		if strings.TrimSpace(ev.ID) == "" {
 			continue
 		}
 		ev = NormalizeEvent(pluginID, feedID, ev)
-		if ev.UpdatedAt == "" {
-			ev.UpdatedAt = now.UTC().Format(time.RFC3339)
+		if _, seen := winners[ev.ID]; !seen {
+			ids = append(ids, ev.ID)
+			winners[ev.ID] = core.LiveEvent{}
+		}
+
+		revision := parseEventTime(ev.UpdatedAt)
+		sourceAt := revision
+		var replicaAt time.Time
+		if sourceTimes != nil {
+			sourceAt = sourceTimes[i]
+			replicaAt = revision
+		}
+		if revision.IsZero() {
+			revision = now.UTC().Truncate(time.Second)
+		}
+
+		prev := h.events[ev.ID]
+		previous := h.eventTombstones[ev.ID]
+		if prev != nil {
+			previous = eventTombstone{
+				hash: prev.hash, updatedAt: prev.event.UpdatedAt, sourceAt: prev.sourceAt, replicaAt: prev.replicaAt,
+			}
+			winners[ev.ID] = prev.event
+		}
+		if !sourceAt.IsZero() && sourceAt.Before(previous.sourceAt) {
+			continue
+		}
+		if sourceAt.IsZero() {
+			sourceAt = previous.sourceAt
+		}
+		if sourceAt.Equal(previous.sourceAt) {
+			// Order replicated corrections by the sender's revision. Local
+			// delivery revisions may have advanced independently.
+			if !replicaAt.IsZero() && !replicaAt.After(previous.replicaAt) {
+				continue
+			}
+			if replicaAt.IsZero() {
+				replicaAt = previous.replicaAt
+			}
 		}
 		nextHash := ContentHash(ev)
+		unchanged := previous.hash == nextHash
 		h.cacheSeq++
-
-		prev, exists := h.events[ev.ID]
-		if exists {
-			if IsStaleUpdate(prev.event.UpdatedAt, ev.UpdatedAt) {
-				continue
-			}
+		if prev != nil && unchanged {
+			prev.sourceAt = sourceAt
+			prev.replicaAt = replicaAt
 			prev.fetchedAt = now
 			prev.touchSeq = h.cacheSeq
-			if prev.hash == nextHash {
-				continue
-			}
-			// Content changed: guarantee strictly advancing updatedAt so clients
-			// merging by updatedAt never discard a real score/status change.
-			if ev.UpdatedAt == prev.event.UpdatedAt {
-				ev.UpdatedAt = bumpUpdatedAt(prev.event.UpdatedAt, now)
-			}
-			if len(h.changeHooks) != 0 {
-				prevCopy := prev.event.Clone()
-				deltas = append(deltas, eventDelta{prev: &prevCopy, next: ev})
-			}
-			prev.event = ev.Clone()
-			prev.hash = nextHash
-			changed = append(changed, ev.Clone())
-		} else {
-			tombstone, evicted := h.eventTombstones[ev.ID]
-			if evicted && IsStaleUpdate(tombstone.updatedAt, ev.UpdatedAt) {
-				continue
-			}
-			unchanged := evicted && tombstone.hash == nextHash
-			if evicted && !unchanged && ev.UpdatedAt == tombstone.updatedAt {
-				ev.UpdatedAt = bumpUpdatedAt(tombstone.updatedAt, now)
-			}
+			continue
+		}
+
+		previousRevision := parseEventTime(previous.updatedAt)
+		if unchanged {
+			revision = previousRevision
+		} else if !revision.After(previousRevision) {
+			revision = previousRevision.Add(time.Second)
+		}
+		ev.UpdatedAt = revision.UTC().Format(time.RFC3339Nano)
+		if prev == nil {
 			delete(h.eventTombstones, ev.ID)
-			h.events[ev.ID] = &cachedEvent{
-				event:     ev.Clone(),
-				pluginID:  pluginID,
-				feedID:    feedID,
-				feedKey:   feedKey,
-				hash:      nextHash,
-				fetchedAt: now,
-				touchSeq:  h.cacheSeq,
-			}
 			h.feedEventCounts[feedKey]++
-			if unchanged {
-				continue
+		}
+		h.events[ev.ID] = &cachedEvent{
+			event: ev, pluginID: pluginID, feedID: feedID, feedKey: feedKey,
+			hash: nextHash, sourceAt: sourceAt, replicaAt: replicaAt, fetchedAt: now, touchSeq: h.cacheSeq,
+		}
+		winners[ev.ID] = ev
+		if unchanged {
+			continue
+		}
+		changed = append(changed, ev.Clone())
+		if broadcastCluster && h.cbus != nil {
+			clusterChanges = append(clusterChanges, clusterEvent{event: ev, sourceAt: sourceAt})
+		}
+		if len(h.changeHooks) != 0 {
+			delta := eventDelta{next: ev}
+			if prev != nil {
+				prevCopy := prev.event.Clone()
+				delta.prev = &prevCopy
 			}
-			changed = append(changed, ev.Clone())
-			if len(h.changeHooks) != 0 {
-				deltas = append(deltas, eventDelta{next: ev})
-			}
+			deltas = append(deltas, delta)
+		}
+	}
+	accepted = make([]core.LiveEvent, 0, len(ids))
+	for _, id := range ids {
+		if ev := winners[id]; ev.ID != "" {
+			accepted = append(accepted, ev.Clone())
 		}
 	}
 
@@ -2233,7 +2272,7 @@ func (h *Hub) ingestEvents(pluginID, feedID string, events []core.LiveEvent, bro
 	h.mu.Unlock()
 
 	if len(changed) == 0 {
-		return nil
+		return accepted, nil
 	}
 
 	// Notify raw transition observers.
@@ -2280,9 +2319,7 @@ func (h *Hub) ingestEvents(pluginID, feedID string, events []core.LiveEvent, bro
 		}
 	}
 
-	if broadcastCluster {
-		h.publishClusterUpdates(pluginID, feedID, changed, "")
-	}
+	h.publishClusterUpdates(pluginID, feedID, clusterChanges, "")
 	for _, fn := range batchHooks {
 		batch := make([]core.LiveEvent, len(changed))
 		for i, ev := range changed {
@@ -2290,7 +2327,7 @@ func (h *Hub) ingestEvents(pluginID, feedID string, events []core.LiveEvent, bro
 		}
 		fn(batch)
 	}
-	return changed
+	return accepted, changed
 }
 
 func (h *Hub) cachedEventsForFeed(feedKey string) []core.LiveEvent {
@@ -2333,7 +2370,7 @@ func (h *Hub) evictEventsLocked(feedKey string, batchStart int64) {
 		for _, ce := range candidates[:excess] {
 			id := ce.event.ID
 			delete(h.events, id)
-			h.eventTombstones[id] = eventTombstone{ce.feedKey, ce.hash, ce.event.UpdatedAt, ce.touchSeq}
+			h.eventTombstones[id] = eventTombstone{ce.feedKey, ce.hash, ce.event.UpdatedAt, ce.sourceAt, ce.replicaAt, ce.touchSeq}
 			h.feedEventCounts[ce.feedKey]--
 			if h.feedEventCounts[ce.feedKey] == 0 {
 				delete(h.feedEventCounts, ce.feedKey)

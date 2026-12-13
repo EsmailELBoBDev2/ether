@@ -51,13 +51,13 @@ CREATE INDEX watchlist_viewer ON watchlist_items(user_id,available,added);
 	const revision = "watchlist_items_revision"
 	const rankFields = revisionFields + " OR COALESCE(NEW.source_ordinal,0)<>COALESCE(OLD.source_ordinal,0)"
 	const increment = "generation=watchlist_items_revision.generation+1"
-	store.Register("watchlist", 12, ordinal+`
+	store.Register("watchlist", 15, ordinal+`
 DROP TRIGGER watchlist_items_revision_insert;
 DROP TRIGGER watchlist_items_revision_delete;
 DROP TRIGGER watchlist_items_revision_update;
 DROP TRIGGER watchlist_items_revision_move;
 `+store.ViewerRevisionTriggers(store.SQLite, "watchlist_items", revision, "generation", "1", increment, rankFields))
-	store.RegisterDialect("watchlist", 12, store.Postgres, ordinal+`
+	store.RegisterDialect("watchlist", 15, store.Postgres, ordinal+`
 DROP TRIGGER watchlist_items_revision_change ON watchlist_items;
 DROP FUNCTION watchlist_items_revision_change();
 `+store.ViewerRevisionTriggers(store.Postgres, "watchlist_items", revision, "generation", "1", increment, rankFields))

@@ -1694,7 +1694,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		catalogQuery := q
 		catalogQuery.Offset = max(0, q.Offset-len(live))
 		catalogQuery.Limit = max(1, q.Limit-len(extra))
-		r = withBrowseMemo(r)
+		r = withBrowseMemo(r.WithContext(frontend.WithSearchMemo(r.Context())))
 		result, e := i.searchPage(r, v, search, catalogQuery)
 		if e != nil {
 			http.Error(w, "Unavailable", 503)

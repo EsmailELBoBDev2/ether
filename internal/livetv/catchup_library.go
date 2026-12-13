@@ -15,14 +15,45 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
-func (s *Service) catchUpChannels(ctx context.Context, u *core.User, first bool) (context.Context, []Channel, error) {
+// Catch-up search can run before the lineup snapshot is built. Read archive
+// channels through a partial index so search does not wait for that snapshot.
+const (
+	sqliteArchiveChannel   = `json_extract(data,'$.kind')='iptv' AND json_extract(data,'$.archive.days')>0`
+	postgresArchiveChannel = `data::jsonb->>'kind'='iptv' AND (data::jsonb->'archive'->>'days')::integer>0`
+)
+
+func init() {
+	store.Register("livetv", 34, `CREATE INDEX livetv_archive_channels ON livetv_channels(id) WHERE `+sqliteArchiveChannel)
+	store.RegisterDialect("livetv", 34, store.Postgres, `CREATE INDEX livetv_archive_channels ON livetv_channels(id) WHERE `+postgresArchiveChannel)
+}
+
+func (s *Service) searchArchiveChannels(ctx context.Context) ([]Channel, error) {
+	predicate := sqliteArchiveChannel
+	if store.DialectOf(s.o.DB) == store.Postgres {
+		predicate = postgresArchiveChannel
+	}
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_channels WHERE `+predicate+` ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	channels, err := decodeChannelRows(rows)
+	sortChannels(channels)
+	return channels, err
+}
+
+func (s *Service) catchUpChannels(ctx context.Context, u *core.User, first, search bool) (context.Context, []Channel, error) {
 	ctx, pol, err := s.withPolicy(ctx, u)
 	if err != nil || pol.Disabled {
 		return ctx, nil, err
 	}
-	archived, err := s.archiveChannels(ctx)
+	read := s.archiveChannels
+	if search {
+		read = s.searchArchiveChannels
+	}
+	archived, err := read(ctx)
 	if err != nil {
 		return ctx, nil, err
 	}
@@ -69,7 +100,7 @@ func (s *Service) CatchUpMaxDays(ctx context.Context, u *core.User) (int, error)
 }
 
 func (h liveTVHost) CatchUpLibraryVisible(ctx context.Context, u *frontend.Viewer) (bool, error) {
-	_, channels, err := h.s.catchUpChannels(ctx, u, true)
+	_, channels, err := h.s.catchUpChannels(ctx, u, true, false)
 	return len(channels) > 0, err
 }
 
@@ -216,7 +247,7 @@ func (h liveTVHost) catchUpItems(ctx context.Context, u *core.User, q frontend.C
 			return out, nil, nil
 		}
 	}
-	ctx, view, err := h.catchUpViewOf(ctx, u)
+	ctx, view, err := h.catchUpView(ctx, u, search != "")
 	if err != nil || view == nil {
 		return out, nil, err
 	}
@@ -301,7 +332,11 @@ type catchUpView struct {
 // catchUpViewOf reads the viewer's catch-up view; it is nil when they have no
 // archive channels.
 func (h liveTVHost) catchUpViewOf(ctx context.Context, u *core.User) (context.Context, *catchUpView, error) {
-	ctx, channels, err := h.s.catchUpChannels(ctx, u, false)
+	return h.catchUpView(ctx, u, false)
+}
+
+func (h liveTVHost) catchUpView(ctx context.Context, u *core.User, search bool) (context.Context, *catchUpView, error) {
+	ctx, channels, err := h.s.catchUpChannels(ctx, u, false, search)
 	if err != nil || len(channels) == 0 {
 		return ctx, nil, err
 	}

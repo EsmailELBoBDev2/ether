@@ -12,17 +12,6 @@ import (
 
 func (i *instance) liveSearchItems(r *http.Request, viewer *frontend.Viewer, token, query string, catchUp bool) ([]any, error) {
 	out := []any{}
-	search, ok := i.host.LiveTV.(frontend.LiveTVSearch)
-	if !ok {
-		return out, nil
-	}
-	results, err := search.SearchLiveTV(r.Context(), viewer, query, 100)
-	if errors.Is(err, frontend.ErrNotAvailable) {
-		return out, nil
-	}
-	if err != nil {
-		return nil, err
-	}
 	include := strings.ToLower(strings.Join(route.Query(r.URL.Query(), "IncludeItemTypes"), ","))
 	exclude := strings.ToLower(strings.Join(route.Query(r.URL.Query(), "ExcludeItemTypes"), ","))
 	wants := func(names ...string) bool {
@@ -40,6 +29,16 @@ func (i *instance) liveSearchItems(r *http.Request, viewer *frontend.Viewer, tok
 			}
 		}
 		return false
+	}
+	var results frontend.LiveSearchResults
+	if wants("livetvchannel", "tvchannel", "livetvprogram", "program") {
+		if search, ok := i.host.LiveTV.(frontend.LiveTVSearch); ok {
+			var err error
+			results, err = search.SearchLiveTV(r.Context(), viewer, query, 100)
+			if err != nil && !errors.Is(err, frontend.ErrNotAvailable) {
+				return nil, err
+			}
+		}
 	}
 	if wants("livetvchannel", "tvchannel") {
 		for _, c := range results.Channels {

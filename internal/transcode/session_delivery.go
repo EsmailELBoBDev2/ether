@@ -133,15 +133,33 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 	s.reqSeq++
 	seq := s.reqSeq
 	s.mu.Unlock()
+	var delivery *segmentDeliveryEvidence
+	trackDelivery := func(last int) {
+		if r.Method != http.MethodGet || r.Header.Get("Range") != "" {
+			return
+		}
+		if delivery == nil {
+			delivery = &segmentDeliveryEvidence{}
+			r = r.WithContext(context.WithValue(r.Context(), segmentDeliveryEvidenceKey{}, delivery))
+			if s.writingSegments == nil {
+				s.writingSegments = make(map[*segmentDeliveryEvidence]struct{})
+			}
+			s.writingSegments[delivery] = struct{}{}
+		}
+		*delivery = segmentDeliveryEvidence{last: last}
+	}
 	tracked := false
 	superseded := false
 	waitingRun := 0
 	defer func() {
-		if !tracked {
+		if !tracked && delivery == nil {
 			return
 		}
 		s.mu.Lock()
-		s.endFetchLocked(t, n)
+		if tracked {
+			s.endFetchLocked(t, n)
+		}
+		delete(s.writingSegments, delivery)
 		s.mu.Unlock()
 	}()
 	for {
@@ -198,6 +216,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 					return
 				}
 			}
+			trackDelivery(n)
 			s.mu.Unlock()
 			s.setSegmentHeaders(w)
 			armSegmentDeadline(w)
@@ -241,6 +260,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			}
 			// The segment is already on disk. A throttle stop still resumes
 			// here so the encoder continues ahead of this playhead.
+			trackDelivery(n + len(paths) - 1)
 			s.throttleLocked()
 			s.pruneLocked()
 			s.mu.Unlock()
@@ -1189,6 +1209,15 @@ func (s *Session) writeFileDeliveryError(w http.ResponseWriter, resource string,
 	s.writeMediaStartError(w, resource, track, segment, err)
 }
 
+type segmentDeliveryEvidenceKey struct{}
+
+// A discarded suffix may still be on the wire. Its delivery can prove
+// playback happened, but cannot confirm the replacement bytes reached the client.
+type segmentDeliveryEvidence struct {
+	last    int
+	retired bool // guarded by Session.mu
+}
+
 // serveCounted is http.ServeContent with delivery goodput measured over
 // the write phase only (the wait for ffmpeg already happened).
 func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name string, mod time.Time, content io.ReadSeeker, t, n int) {
@@ -1278,6 +1307,9 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.playbackDelivered = true
+	if evidence, _ := r.Context().Value(segmentDeliveryEvidenceKey{}).(*segmentDeliveryEvidence); evidence != nil && evidence.retired {
+		return
+	}
 	// Audio, retries, stale representations and overlapping requests cannot
 	// manufacture sequential video progress or drain another rung's buffer.
 	if n >= s.lastReq-3 && n <= s.lastReq+512 {

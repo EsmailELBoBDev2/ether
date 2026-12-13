@@ -2256,16 +2256,27 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 	}
 	inner := q
 	inner.Offset = 0
+	byTime := q.Sort.IsLastViewed() || q.Sort == core.SortUpdated
+	if byTime {
+		inner.After = 0
+	}
 	if indexedEpisodeQuery(q) && s.d.StoredEpisodes.HiddenSpecials != nil {
 		_, inner.Limit = paging.Bounds(int(^uint(0)>>1), q.Offset, q.Limit)
 	} else {
 		_, inner.Limit = paging.Bounds(maxRootWindow, q.Offset, q.Limit)
 	}
 	all := []core.Title{}
+	var prefixes []browseTimePrefix
 	total, exact := 0, true
 	types := map[core.MediaType]bool{}
-	add := func(page core.Page, typ core.MediaType) {
-		all = append(all, page.Items...)
+	add := func(source string, page core.Page, typ core.MediaType) {
+		if byTime {
+			if len(page.Items) > 0 {
+				prefixes = append(prefixes, browseTimePrefix{source: source, items: page.Items})
+			}
+		} else {
+			all = append(all, page.Items...)
+		}
 		total += page.Total
 		// The same title can belong to several libraries of the same
 		// media type. Their sum is an estimate unless those sets are disjoint.
@@ -2274,20 +2285,23 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 	}
 	read := func(view string, query frontend.ItemQuery) (core.Page, error) {
 		page, err := s.LibraryItems(ctx, v, device, view, query)
-		if err != nil || !indexedEpisodeQuery(q) || len(query.Types) != 1 || query.Types[0] != core.TypeMovie {
+		movieEpisodeMerge := indexedEpisodeQuery(q) && len(query.Types) == 1 && query.Types[0] == core.TypeMovie
+		if err != nil || (!byTime && !movieEpisodeMerge) {
 			return page, err
 		}
-		for len(page.Items) >= 500 && len(page.Items) < min(query.Limit, page.Total) {
+		for n := len(page.Items); n >= 500 && len(page.Items) < query.Limit &&
+			(!page.TotalExact || len(page.Items) < page.Total); {
 			next := query
-			next.Offset, next.Limit, next.NoTotal = len(page.Items), query.Limit-len(page.Items), true
+			next.Offset, next.Limit, next.NoTotal, next.CheapTotal = len(page.Items), query.Limit-len(page.Items), true, false
 			chunk, err := s.LibraryItems(ctx, v, device, view, next)
 			if err != nil {
 				return core.Page{}, err
 			}
 			page.Items = append(page.Items, chunk.Items...)
-			if len(chunk.Items) < 500 {
-				break
-			}
+			n = len(chunk.Items)
+		}
+		if !page.TotalExact {
+			page.Total = max(page.Total, len(page.Items))
 		}
 		return page, nil
 	}
@@ -2319,7 +2333,7 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 			if err != nil {
 				return core.Page{}, err
 			}
-			add(page, view.Type)
+			add(view.ID, page, view.Type)
 		}
 	} else {
 		for _, lib := range s.libraries() {
@@ -2342,14 +2356,17 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 					continue
 				}
 			}
-			page, err := read(strconv.Itoa(lib.ID), libQuery)
+			source := strconv.Itoa(lib.ID)
+			page, err := read(source, libQuery)
 			if err != nil {
 				return core.Page{}, err
 			}
-			add(page, lib.Type)
+			add(source, page, lib.Type)
 		}
 	}
-	if q.IndexedOnly {
+	if byTime {
+		all = mergeBrowseTimePrefixes(prefixes, q, inner.Limit)
+	} else if q.IndexedOnly {
 		keys := make(map[core.RatingKey]bool, len(all))
 		all = slices.DeleteFunc(all, func(title core.Title) bool {
 			seen := keys[title.Key]
@@ -2357,11 +2374,10 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 			return seen
 		})
 	}
-	if q.Sort.IsLastViewed() && indexedEpisodeQuery(q) {
-		s.sortTitlesByLastViewed(ctx, v, all, q.Desc)
-	}
-	if err := s.sortTitles(ctx, all, q); err != nil {
-		return core.Page{}, err
+	if !byTime {
+		if err := s.sortTitles(ctx, all, q); err != nil {
+			return core.Page{}, err
+		}
 	}
 	start, end := paging.Bounds(min(len(all), inner.Limit), q.Offset, q.Limit)
 	return core.Page{Items: all[start:end], Total: total, TotalExact: q.IndexedOnly && exact}, nil

@@ -21,7 +21,7 @@ func indexedEpisodeQuery(q frontend.ItemQuery) bool {
 		}
 	}
 	switch q.Sort {
-	case "", core.SortPopularity, core.SortAdded, core.SortReleased, core.SortTitle, core.SortPlayed, core.SortLastViewed:
+	case "", core.SortPopularity, core.SortAdded, core.SortReleased, core.SortTitle, core.SortPlayed, core.SortLastViewed, core.SortUpdated:
 		return true
 	}
 	return false
@@ -131,7 +131,7 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 			Filter: filter, Sort: q.Sort, Desc: q.Desc, Offset: offset, Limit: window, NoTotal: q.NoTotal,
 			ListDisplayFacts: filter.Query == "" && typ == core.TypeEpisode && ex.AvailabilityInSQL && (s.d.Protocol == "jellyfin" || s.d.Protocol == "emby"),
 		}
-		if episodeListing && q.Sort.IsLastViewed() {
+		if q.Sort.IsLastViewed() {
 			bq.Sort, bq.SortLastViewed, bq.SortViewerID = core.SortTitle, true, v.ID
 		}
 		page, err := s.d.Browse(ctx, bq)
@@ -184,10 +184,9 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		exact = exact && page.TotalExact
 	}
 	if !single {
-		if q.Sort.IsLastViewed() && episodeListing {
-			s.sortTitlesByLastViewed(ctx, v, items, q.Desc)
-		}
-		if err := s.sortTitles(ctx, items, q); err != nil {
+		if q.Sort.IsLastViewed() || q.Sort == core.SortUpdated {
+			sortBrowseTimes(items, q)
+		} else if err := s.sortTitles(ctx, items, q); err != nil {
 			return core.Page{}, true, err
 		}
 	}

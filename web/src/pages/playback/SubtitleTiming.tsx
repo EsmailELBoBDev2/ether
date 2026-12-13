@@ -1,4 +1,12 @@
-import { Button, EmptyState, PagedTable, Switch, Textarea } from "@braedonsaunders/appkit-ui";
+import {
+  Alert,
+  AlertDescription,
+  Button,
+  EmptyState,
+  PagedTable,
+  Switch,
+  Textarea,
+} from "@braedonsaunders/appkit-ui";
 import { Captions } from "lucide-react";
 import { useState } from "react";
 import { Drawer } from "../../components/Drawer";
@@ -7,7 +15,7 @@ import { ErrorPanel, LoadingRows, MutationError } from "../../components/feedbac
 import { Section } from "../../components/layout";
 import { t, tx } from "../../i18n";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
-import { apiFetch } from "../../lib/api";
+import { ApiError, apiFetch } from "../../lib/api";
 import { formatDateTime, relativeTime } from "../../lib/format";
 import { useAsync } from "../../lib/hooks";
 
@@ -138,22 +146,37 @@ function TimingDrawer({ subtitle, onClose }: { subtitle: CachedSubtitle; onClose
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [synced, setSynced] = useState("");
+  const [empty, setEmpty] = useState(false);
 
   const create = async () => {
     setBusy(true);
     setError(null);
     setSynced("");
+    setEmpty(false);
     try {
-      const result = await apiFetch<{ externalUrl: string }>(
+      const result = await apiFetch<{ externalUrl?: string; warning?: "empty" }>(
         `/subtitle-sync/${encodeURIComponent(subtitle.id.replace(/^ether-subtitle:/, ""))}`,
         {
           method: "POST",
           body: JSON.stringify({ offsetMs: offset, rate, reference, apply }),
         },
       );
-      setSynced(result.externalUrl);
+      setEmpty(result.warning === "empty");
+      setSynced(result.externalUrl ?? "");
     } catch (e) {
-      setError(e);
+      switch (e instanceof ApiError ? e.code : "") {
+        case "subtitle_reference_no_match":
+          setError(new Error(t("Could not match the reference subtitles.")));
+          break;
+        case "subtitle_timing_read":
+          setError(new Error(t("Could not read the downloaded subtitles.")));
+          break;
+        case "subtitle_timing_save":
+          setError(new Error(t("Could not save the subtitle timing.")));
+          break;
+        default:
+          setError(e);
+      }
     } finally {
       setBusy(false);
     }
@@ -225,6 +248,13 @@ function TimingDrawer({ subtitle, onClose }: { subtitle: CachedSubtitle; onClose
             onChange={(e) => setApply(e.target.checked)}
           />
         </label>
+        {empty ? (
+          <Alert role="status">
+            <AlertDescription>
+              {t("This change would hide every subtitle. The timing stayed the same.")}
+            </AlertDescription>
+          </Alert>
+        ) : null}
         {synced ? (
           <p
             role="status"

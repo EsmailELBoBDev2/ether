@@ -421,6 +421,9 @@ type session struct {
 	// Speed-coupled down-failover state (guarded by speedMu).
 	speedMu           sync.Mutex
 	speedSeekAt       time.Time
+	speedEpoch        uint64
+	lastSlowRead      time.Time
+	slowBlockedSince  time.Time
 	speed             speedTracker
 	delivery          deliveryTracker
 	genSince          time.Time     // when the current generation started serving
@@ -577,6 +580,12 @@ func (s *session) invalidateDirectRetryLocked() {
 }
 
 func (s *session) setViewerStateLocked(state string, now time.Time) {
+	if state != s.viewerState && (state == "paused" || state == "stopped" || s.viewerState == "paused" || s.viewerState == "stopped") {
+		s.speedMu.Lock()
+		s.gracePeakBuffer = 0
+		s.resetSpeedEvidenceLocked()
+		s.speedMu.Unlock()
+	}
 	if state == "paused" {
 		if s.viewerState != "paused" || s.pausedAt.IsZero() {
 			s.pausedAt = now

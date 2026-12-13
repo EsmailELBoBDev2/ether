@@ -141,12 +141,16 @@ function LibraryFileRow({
       </p>
     </div>
   );
-  const state = file.inUse ? t("In use") : t("Reclaimable");
+  const state = file.retained
+    ? t("Kept for the library")
+    : file.inUse
+      ? t("In use")
+      : t("Reclaimable");
   const action = (
     <Button
       variant="ghost"
       size="sm"
-      disabled={busy || file.inUse}
+      disabled={busy || file.inUse || file.retained}
       aria-label={t("Clear {name}", { name: title })}
       onClick={() => onClearFile(file.libraryKey, file.ref, title)}
     >
@@ -242,7 +246,9 @@ export function CacheExplorer({
   const files = (snapshot?.files ?? [])
     .filter(
       (file) =>
-        (filter === "all" || filter === "files" || (filter === "reclaimable" && !file.inUse)) &&
+        (filter === "all" ||
+          filter === "files" ||
+          (filter === "reclaimable" && !file.inUse && !file.retained)) &&
         `${file.name} ${file.ref} ${file.library} ${file.libraryKey}`.toLowerCase().includes(query),
     )
     .map((file) => ({ file, used: Date.parse(file.lastOpen) || 0 }));

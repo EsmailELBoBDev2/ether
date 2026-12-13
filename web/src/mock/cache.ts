@@ -27,6 +27,7 @@ export function createCacheMock(
       size: 15 * GiB,
       lastOpen: new Date(Date.now() - 3600000).toISOString(),
       inUse: false,
+      retained: true,
     },
     {
       libraryKey: "pk-demo-recordings",
@@ -289,9 +290,9 @@ export function createCacheMock(
           budget: cfg.cache.budgetBytes,
           memory: { requestedBytes, limitBytes, usedBytes: Math.floor(limitBytes / 3) },
           directory: cfg.cache.dir,
-          protectedBytes: releases
-            .filter((r) => r.Pins?.length)
-            .reduce((sum, r) => sum + r.Bytes, 0),
+          protectedBytes:
+            releases.filter((r) => r.Pins?.length).reduce((sum, r) => sum + r.Bytes, 0) +
+            files.filter((file) => file.inUse || file.retained).reduce((sum, f) => sum + f.size, 0),
           releases,
           preload: {
             state: "ready",

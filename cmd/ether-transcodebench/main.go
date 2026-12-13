@@ -13,6 +13,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -57,17 +58,15 @@ func run() error {
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	res, err := transcodebench.Run(context.Background(), cfg, log)
-	if res != nil && cfg.ResultPath != "" {
-		if werr := transcodebench.WriteResult(cfg.ResultPath, res); werr != nil && err == nil {
-			err = fmt.Errorf("write -result: %w", werr)
-		}
-	}
 	if res != nil {
 		fmt.Printf("success=%v sessions ok=%d failed=%d segments=%d bytes=%d media=%.1fs wall=%dms hw=%s fallback=%v decision=%s/%s\n",
 			res.Success, res.Totals.SessionsOK, res.Totals.SessionsFailed, res.Totals.Segments,
 			res.Totals.Bytes, res.Totals.MediaSec, res.WallMs, res.Runtime.HWDetected,
 			res.Runtime.HWFallback, res.Decision.Kind, res.Decision.VideoCodec)
 		if cfg.ResultPath != "" {
+			if writeErr := transcodebench.WriteResult(cfg.ResultPath, res); writeErr != nil {
+				return errors.Join(err, fmt.Errorf("write -result: %w", writeErr))
+			}
 			fmt.Printf("result written to %s\n", cfg.ResultPath)
 		}
 	}

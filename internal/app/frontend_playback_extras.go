@@ -412,14 +412,21 @@ func (s subtitleSurface) DownloadForPlayback(ctx context.Context, access fronten
 		}
 	}
 
+	var commit frontend.CommitSubtitleDownload
 	if s.app.db != nil {
-		if err := sessions.NewSubtitleIntents(s.app.db).Record(ctx, viewer.ID, key, true); err != nil {
+		commit, err = sessions.NewSubtitleIntents(s.app.db).BeginDownload(ctx, viewer.ID, key)
+		if err != nil {
 			return 0, err
 		}
 	}
 	info, err := s.app.subtitles.DownloadOnDemand(ctx, &detail.Title, fileID)
 	if err != nil {
 		return 0, err
+	}
+	if commit != nil {
+		if err := commit(ctx); err != nil {
+			return 0, err
+		}
 	}
 	if lease != nil {
 		target.SessionID = playSessionID

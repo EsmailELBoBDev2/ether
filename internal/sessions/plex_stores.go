@@ -527,6 +527,13 @@ func (r *LocalRuntime) StopProtocol(ctx context.Context, protocol frontend.Proto
 	return core.ErrNotAvailable
 }
 
+func (r *LocalRuntime) BeginAuthorizedSubtitleDownload(ctx context.Context, viewer int64, key core.RatingKey) (frontend.CommitSubtitleDownload, error) {
+	if rt, ok := r.deps.Sessions.(frontend.SubtitleDownloadIntent); ok {
+		return rt.BeginAuthorizedSubtitleDownload(ctx, viewer, key)
+	}
+	return nil, core.ErrNotAvailable
+}
+
 func (r *LocalRuntime) RecordAuthorizedSubtitleIntent(ctx context.Context, viewer int64, key core.RatingKey, manual bool) error {
 	if r != nil && r.deps.Sessions != nil {
 		if rt, ok := r.deps.Sessions.(frontend.SessionRuntime); ok {

@@ -600,7 +600,13 @@ func (s *Server) handleSubtitlePick(w http.ResponseWriter, r *http.Request) {
 	s.wg.Add(1)
 	s.subtitleAdmissionMu.Unlock()
 	defer s.wg.Done()
-	if err := s.recordManualSubtitle(r.Context(), pr.User.ID, t.Key, true); err != nil {
+	intent, ok := s.brokerRuntime().(frontend.SubtitleDownloadIntent)
+	if !ok {
+		writeHTTPError(w, http.StatusServiceUnavailable)
+		return
+	}
+	commit, err := intent.BeginAuthorizedSubtitleDownload(ctx, pr.User.ID, t.Key)
+	if err != nil {
 		writeHTTPError(w, http.StatusServiceUnavailable)
 		return
 	}
@@ -638,6 +644,9 @@ func (s *Server) handleSubtitlePick(w http.ResponseWriter, r *http.Request) {
 		s.publishNotification(model.NotificationContainer{Type: "activity", Size: 1, ActivityNotification: []model.ActivityNotification{{Event: "started", UUID: activity, Activity: &model.Activity{UUID: activity, Type: "subtitle.download", Title: "Downloading subtitles", UserID: accountID}}}}, pr.User.ID)
 		s.log.Info("subtitle pick downloading", "key", t.Key, "part", partID, "offer", providerID)
 		st, err := searcher.DownloadSubtitle(ctx, t, pr.User, providerID)
+		if err == nil {
+			err = commit(ctx)
+		}
 		if err != nil {
 			s.log.Warn("subtitle download failed", "key", t.Key, "offer", providerID, "err", err)
 			s.finishSubtitleActivity(activity, pr.User.ID, accountID)

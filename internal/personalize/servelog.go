@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -533,8 +535,18 @@ func (e *Engine) rankerLabelPlay(ctx context.Context, p *playRecord) {
 // labelServe implements rankerLabelPlay against the store; it reports
 // whether a serve was labelled.
 func labelServe(ctx context.Context, db *sql.DB, userID int64, tk core.RatingKey, from, to time.Time, hubID string, playID int64) (bool, error) {
-	rows, err := db.QueryContext(ctx, `SELECT i.serve_id, i.row_pos, i.item_pos, i.hub_id, s.surface, s.last_at, i.label
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err := store.LockKey(ctx, store.DialectOf(db), tx, fmt.Sprintf("ranker-label:%d:%d", userID, tk)); err != nil {
+		return false, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT i.serve_id, i.row_pos, i.item_pos, i.hub_id, s.surface, s.first_at, s.last_at,
+		i.label, i.play_id, COALESCE(NULLIF(i.play_started_at, 0), p.started_at, s.first_at)
 		FROM personalize_serve_items i JOIN personalize_serves s ON s.id = i.serve_id
+		LEFT JOIN personalize_plays p ON p.id = i.play_id
 		WHERE i.user_id = ? AND i.taste_key = ? AND s.last_at >= ? AND s.first_at <= ? AND i.label IN (?,?,?)`,
 		userID, int64(tk), ms(from), ms(to), labelPending, labelNegative, labelPlayed)
 	if err != nil {
@@ -544,29 +556,42 @@ func labelServe(ctx context.Context, db *sql.DB, userID int64, tk core.RatingKey
 		serve        int64
 		row, item    int
 		hub, surface string
-		last         int64
-		label        int
+		first, last  int64
 	}
 	var cs []cand
+	var latestPlay sql.NullInt64
+	alreadyLabelled := false
 	for rows.Next() {
 		var c cand
-		if err := rows.Scan(&c.serve, &c.row, &c.item, &c.hub, &c.surface, &c.last, &c.label); err != nil {
+		var label int
+		var pid, started int64
+		if err := rows.Scan(&c.serve, &c.row, &c.item, &c.hub, &c.surface, &c.first, &c.last, &label, &pid, &started); err != nil {
 			rows.Close()
 			return false, err
 		}
-		cs = append(cs, c)
+		if label != labelPlayed {
+			cs = append(cs, c)
+			continue
+		}
+		alreadyLabelled = alreadyLabelled || pid == playID
+		if !latestPlay.Valid || started > latestPlay.Int64 {
+			latestPlay = sql.NullInt64{Int64: started, Valid: true}
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return false, err
 	}
-	if len(cs) == 0 {
+	if alreadyLabelled {
 		return false, nil
 	}
-	for _, c := range cs {
-		if c.label == labelPlayed {
-			return false, nil // a resumed play: the first one already labelled its serve
-		}
+	// A distinct play can credit a fresh exposure after the previous play.
+	// A previously credited play already accounts for earlier exposures.
+	if latestPlay.Valid {
+		cs = slices.DeleteFunc(cs, func(c cand) bool { return c.first <= latestPlay.Int64 })
+	}
+	if len(cs) == 0 {
+		return false, nil
 	}
 	wantSurface := surfaceOfHub(hubID)
 	rank := func(c cand) int {
@@ -599,19 +624,22 @@ func labelServe(ctx context.Context, db *sql.DB, userID int64, tk core.RatingKey
 			best = i
 		}
 	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
 	for i, c := range cs {
-		label, pid := labelSuperseded, int64(0)
+		label, pid, started := labelSuperseded, int64(0), int64(0)
 		if i == best {
-			label, pid = labelPlayed, playID
+			label, pid, started = labelPlayed, playID, ms(to)
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE personalize_serve_items SET label = ?, play_id = ? WHERE serve_id = ? AND row_pos = ? AND item_pos = ?`,
-			label, pid, c.serve, c.row, c.item); err != nil {
+		result, err := tx.ExecContext(ctx, `UPDATE personalize_serve_items SET label = ?, play_id = ?, play_started_at = ?
+			WHERE serve_id = ? AND row_pos = ? AND item_pos = ? AND label IN (?, ?)`,
+			label, pid, started, c.serve, c.row, c.item, labelPending, labelNegative)
+		if err != nil {
 			return false, err
+		}
+		if i == best {
+			n, err := result.RowsAffected()
+			if err != nil || n == 0 {
+				return false, err
+			}
 		}
 	}
 	return true, tx.Commit()

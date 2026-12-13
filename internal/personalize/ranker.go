@@ -239,8 +239,8 @@ type rankerState struct {
 	expo           map[int64]*userExpo
 	serverRate     map[core.RatingKey]float64
 
-	trainMu    sync.Mutex
-	lastLabels int // labelled examples at the last training
+	trainMu       sync.Mutex
+	unfitRevision *int64 // unchanged evidence that could not produce a model
 }
 
 // startRanker loads the persisted model and statistics and starts the
@@ -267,7 +267,6 @@ func (e *Engine) startRanker() {
 	} else if m != nil {
 		m.compile()
 		rs.model.Store(m)
-		rs.lastLabels = m.Labels
 	}
 	e.rk = rs
 	e.refreshRankerStats(ctx)
@@ -285,10 +284,7 @@ func (e *Engine) rankerLoop(ctx context.Context) {
 	defer e.wg.Done()
 	rs := e.rk
 	every := min(rs.opts.TrainEvery, time.Hour)
-	var lastPurge, lastTrain time.Time
-	if m := rs.model.Load(); m != nil {
-		lastTrain = m.TrainedAt
-	}
+	var lastPurge time.Time
 	for {
 		now := e.now().Round(0)
 		if !e.opts.ScheduleMaintenanceExternally && now.Sub(lastPurge) > 24*time.Hour {
@@ -303,15 +299,13 @@ func (e *Engine) rankerLoop(ctx context.Context) {
 			e.log.Debug("personalize: finalising ranker labels failed", "err", err)
 		}
 		e.refreshRankerStats(ctx)
-		labels, err := countLabels(ctx, rs.db)
-		if err == nil && !e.opts.ScheduleMaintenanceExternally {
-			rs.trainMu.Lock()
-			fresh := labels - rs.lastLabels
-			rs.trainMu.Unlock()
-			due := now.Sub(lastTrain) >= rs.opts.TrainEvery && fresh > 0
-			if (due || fresh >= rs.opts.RetrainLabels) && labels >= rankMinTrain && e.quietToTrain(now, lastTrain) {
-				lastTrain = now
-				if _, err := e.TrainRanker(ctx); err != nil && ctx.Err() == nil {
+		if !e.opts.ScheduleMaintenanceExternally {
+			var trainedAt time.Time
+			if m := rs.model.Load(); m != nil {
+				trainedAt = m.TrainedAt
+			}
+			if e.quietToTrain(now, trainedAt) {
+				if err := e.TrainScheduled(ctx); err != nil && ctx.Err() == nil {
 					e.log.Warn("personalize: training ranker failed", "err", err)
 				}
 			}
@@ -331,30 +325,6 @@ func (e *Engine) Prune(ctx context.Context) (int64, error) {
 		return n + m, errors.Join(err, serveErr)
 	}
 	return n, err
-}
-
-// TrainScheduled trains if enough new outcomes are available. The app
-// supplies the maintenance window and the cancellation-on-playback policy.
-func (e *Engine) TrainScheduled(ctx context.Context) error {
-	rs := e.rk
-	if rs == nil {
-		return nil
-	}
-	labels, err := countLabels(ctx, rs.db)
-	if err != nil || labels < rankMinTrain {
-		return err
-	}
-	rs.trainMu.Lock()
-	fresh := labels - rs.lastLabels
-	rs.trainMu.Unlock()
-	if fresh <= 0 {
-		return nil
-	}
-	if m := rs.model.Load(); m != nil && e.now().Sub(m.TrainedAt) < rs.opts.TrainEvery && fresh < rs.opts.RetrainLabels {
-		return nil
-	}
-	_, err = e.TrainRanker(ctx)
-	return err
 }
 
 // quietToTrain reports whether training may start now: never while viewers
@@ -669,6 +639,11 @@ func (e *Engine) RankerInsight(ctx context.Context) (core.RankerInsight, error) 
 	if e.rk == nil {
 		return out, nil
 	}
+	outcomes, err := readRankOutcomes(ctx, e.rk.db)
+	if err != nil {
+		return out, err
+	}
+	out.CurrentOutcomes = outcomes.labels
 	m := e.rk.model.Load()
 	if m == nil {
 		return out, ctx.Err()

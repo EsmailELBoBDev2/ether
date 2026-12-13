@@ -345,6 +345,9 @@ func (c *Catalog) fetchMovieDetails(ctx context.Context, id int64) error {
 		c.emitMetadataError(core.MovieKey(id), core.TypeMovie, err)
 		return err
 	}
+	if core.MetadataRefreshRequested(ctx) && (d == nil || d.ID != id) {
+		return fmt.Errorf("catalog: invalid movie details for %d", id)
+	}
 	t := c.movieDetailsToTitle(ctx, d)
 	var crowd *detailExtra
 	if d.Recommendations != nil {
@@ -359,6 +362,9 @@ func (c *Catalog) fetchShowDetails(ctx context.Context, id int64) error {
 	if err != nil {
 		c.emitMetadataError(core.ShowKey(id), core.TypeShow, err)
 		return err
+	}
+	if core.MetadataRefreshRequested(ctx) && (d == nil || d.ID != id) {
+		return fmt.Errorf("catalog: invalid show details for %d", id)
 	}
 	t := c.tvDetailsToTitle(ctx, d)
 	var crowd *detailExtra

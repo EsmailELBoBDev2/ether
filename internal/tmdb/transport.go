@@ -209,22 +209,25 @@ func (c *Client) getJSON(ctx context.Context, path string, q url.Values, out any
 		return c.getFreshJSON(ctx, path, q, out)
 	}
 
-	// Flights return bytes, so validation uses a fresh value rather than
-	// mutating the caller's output before the result is known.
-	var validate func([]byte) error
-	if typ := reflect.TypeOf(out); typ != nil {
-		validate = func(body []byte) error {
-			if typ.Kind() == reflect.Pointer {
-				return decodeJSON(path, body, reflect.New(typ.Elem()).Interface())
-			}
-			return decodeJSON(path, body, out)
-		}
-	}
-	body, err := c.get(ctx, path, q, validate)
+	body, err := c.get(ctx, path, q, jsonValidator(path, out))
 	if err != nil {
 		return err
 	}
 	return decodeJSON(path, body, out)
+}
+
+// Flights return bytes. Validate with a separate value before caching.
+func jsonValidator(path string, out any) func([]byte) error {
+	typ := reflect.TypeOf(out)
+	if typ == nil {
+		return nil
+	}
+	return func(body []byte) error {
+		if typ.Kind() == reflect.Pointer {
+			return decodeJSON(path, body, reflect.New(typ.Elem()).Interface())
+		}
+		return decodeJSON(path, body, out)
+	}
 }
 
 func decodeJSON(path string, body []byte, out any) error {
@@ -562,29 +565,40 @@ func (c *Client) getFreshJSON(ctx context.Context, path string, q url.Values, ou
 		return ErrNoKey
 	}
 	full, sanitized := c.buildURLs(path, q, cfg)
-	body, etag, _, err := c.doWithRetry(ctx, path, full, "", cfg)
+	key := strconv.FormatUint(cfg.generation, 10) + ":" + sanitized
+	validate := jsonValidator(path, out)
+	// Share live requests with other fresh callers. The ordinary flight may
+	// return an older cached response.
+	body, err := c.flights.Do(ctx, "fresh:"+key, func(ctx context.Context) ([]byte, error) {
+		body, etag, _, err := c.doWithRetry(ctx, path, full, "", cfg)
+		if err != nil {
+			return nil, err
+		}
+		if validate != nil {
+			if err := validate(body); err != nil {
+				return nil, err
+			}
+		}
+		now := time.Now()
+		entry := cacheEntry{
+			body:    append([]byte(nil), body...),
+			etag:    etag,
+			expires: now.Add(c.opts.cacheTTL),
+		}
+		c.mu.Lock()
+		shouldStore := c.generation == cfg.generation
+		if shouldStore {
+			c.cacheEpoch++
+			c.cache.put(key, entry, now)
+		}
+		c.mu.Unlock()
+		if shouldStore && c.disk != nil {
+			c.disk.put(cacheDigest(sanitized), entry)
+		}
+		return body, nil
+	})
 	if err != nil {
 		return err
 	}
-	if err := decodeJSON(path, body, out); err != nil {
-		return err
-	}
-	now := time.Now()
-	entry := cacheEntry{
-		body:    append([]byte(nil), body...),
-		etag:    etag,
-		expires: now.Add(c.opts.cacheTTL),
-	}
-	c.mu.Lock()
-	shouldStore := c.generation == cfg.generation
-	if shouldStore {
-		c.cacheEpoch++
-		key := strconv.FormatUint(cfg.generation, 10) + ":" + sanitized
-		c.cache.put(key, entry, now)
-	}
-	c.mu.Unlock()
-	if shouldStore && c.disk != nil {
-		c.disk.put(cacheDigest(sanitized), entry)
-	}
-	return nil
+	return decodeJSON(path, body, out)
 }

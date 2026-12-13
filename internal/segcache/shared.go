@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -45,6 +46,8 @@ CREATE INDEX segcache_files_created ON segcache_files(created);
 ALTER TABLE segcache_files ADD COLUMN blocked_release TEXT NOT NULL DEFAULT '';
 CREATE INDEX segcache_files_blocked_release ON segcache_files(blocked_release,file) WHERE blocked_release<>'';
 `)
+	store.Register("segcache", 5, `CREATE TABLE segcache_pool_intents (token TEXT PRIMARY KEY);`)
+
 	// In-flight segment writes share the pool budget with retained media.
 	store.Register("segcache_admission", 1, `CREATE TABLE segcache_writes(id TEXT PRIMARY KEY, bytes INTEGER NOT NULL, expires INTEGER NOT NULL);`)
 	store.Register("segcache_admission", 2, `ALTER TABLE segcache_segments ADD COLUMN touched_nanos INTEGER NOT NULL DEFAULT 0;`)
@@ -66,7 +69,8 @@ type sharedCache struct {
 	node  string
 	token string
 	c     *Cache
-	// Guarded by c.mu. Only this process's active transient pins are renewed.
+	// Serialize pin changes and renewals through the database commit.
+	pinMu   sync.Mutex
 	active  map[string]map[string]bool
 	touches map[sharedTouch]time.Time // pending recency updates, guarded by c.mu
 }
@@ -101,41 +105,7 @@ func OpenShared(dir string, budget int64, db *sql.DB, node string, logger *slog.
 	c.shared = s
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	err = s.tx(ctx, func(tx *sql.Tx) error {
-		var token string
-		err := tx.QueryRowContext(ctx, `SELECT token FROM segcache_pool WHERE id=1`).Scan(&token)
-		if errors.Is(err, sql.ErrNoRows) {
-			token = randomName()
-			// Never adopt a directory belonging to another cluster or a local cache.
-			if _, e := os.Stat(filepath.Join(dir, "data")); e == nil {
-				return errors.New("choose a dedicated empty directory for the shared cache; local caches are not adopted")
-			}
-			marker := filepath.Join(dir, ".ether-shared-cache")
-			f, e := os.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-			if e != nil {
-				return fmt.Errorf("initialize shared cache marker: %w", e)
-			}
-			_, e = f.WriteString(token)
-			if e == nil {
-				e = f.Sync()
-			}
-			ce := f.Close()
-			if e == nil {
-				e = ce
-			}
-			if e != nil {
-				return e
-			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO segcache_pool(id,token) VALUES(1,?)`, token); err != nil {
-				return err
-			}
-		} else if err != nil {
-			return err
-		}
-		s.token = token
-		return s.checkMount()
-	})
-	if err != nil {
+	if err = s.openPool(ctx); err != nil {
 		return nil, err
 	}
 	c.dataDir = filepath.Join(dir, "shared-data")
@@ -145,6 +115,105 @@ func OpenShared(dir string, budget int64, db *sql.DB, node string, logger *slog.
 	c.initEvictWorker(false)
 	return c, nil
 }
+
+const sharedMarker = ".ether-shared-cache"
+
+func (s *sharedCache) openPool(ctx context.Context) error {
+	query := `SELECT token FROM segcache_pool WHERE id=1`
+	err := s.db.QueryRowContext(ctx, query).Scan(&s.token)
+	if !errors.Is(err, sql.ErrNoRows) {
+		if err != nil {
+			return err
+		}
+		return s.checkMount()
+	}
+
+	marker := filepath.Join(s.c.dir, sharedMarker)
+	var reserved string
+	if err := s.tx(ctx, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx, query).Scan(&s.token)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if _, err = os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		// Never adopt a directory belonging to a local cache.
+		if _, err = os.Stat(filepath.Join(s.c.dir, "data")); !errors.Is(err, os.ErrNotExist) {
+			if err != nil {
+				return err
+			}
+			return errors.New("choose an empty directory for the shared cache")
+		}
+		// Commit ownership before publishing a marker. Each attempt uses a
+		// fresh token so a retry against a different mount cannot clone it.
+		reserved = randomName()
+		_, err = tx.ExecContext(ctx, `INSERT INTO segcache_pool_intents(token) VALUES(?)`, reserved)
+		return err
+	}); err != nil {
+		return err
+	}
+	if s.token != "" {
+		return s.checkMount()
+	}
+
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx, query).Scan(&s.token)
+		if !errors.Is(err, sql.ErrNoRows) {
+			if err != nil {
+				return err
+			}
+			return s.checkMount()
+		}
+		b, err := os.ReadFile(marker)
+		create := errors.Is(err, os.ErrNotExist) && reserved != ""
+		switch {
+		case create:
+			s.token = reserved
+		case err == nil:
+			if err = tx.QueryRowContext(ctx, `SELECT token FROM segcache_pool_intents WHERE token=?`, string(b)).Scan(&s.token); errors.Is(err, sql.ErrNoRows) {
+				return errors.New("shared cache mount belongs to a different pool")
+			}
+			if err != nil {
+				return err
+			}
+		default:
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO segcache_pool(id,token) VALUES(1,?)`, s.token); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `DELETE FROM segcache_pool_intents`); err != nil {
+			return err
+		}
+		if create {
+			return createSharedMarker(marker, s.token)
+		}
+		return s.checkMount()
+	})
+}
+
+func createSharedMarker(path, token string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return fmt.Errorf("initialize shared cache marker: %w", err)
+	}
+	info, statErr := f.Stat()
+	_, err = f.WriteString(token)
+	if err == nil {
+		err = f.Sync()
+	}
+	err = errors.Join(err, f.Close())
+	if err != nil && statErr == nil {
+		// Still under the pool lock and before commit. Remove only the file
+		// opened by this attempt, including a partial write.
+		if current, statErr := os.Lstat(path); statErr == nil && os.SameFile(info, current) {
+			err = errors.Join(err, os.Remove(path))
+		}
+	}
+	return err
+}
+
 func randomName() string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -153,7 +222,7 @@ func randomName() string {
 	return hex.EncodeToString(b[:])
 }
 func (s *sharedCache) checkMount() error {
-	b, err := os.ReadFile(filepath.Join(s.c.dir, ".ether-shared-cache"))
+	b, err := os.ReadFile(filepath.Join(s.c.dir, sharedMarker))
 	if err != nil || string(b) != s.token {
 		return errors.New("shared cache mount is unavailable or belongs to a different pool")
 	}
@@ -215,6 +284,9 @@ func (s *sharedCache) get(ctx context.Context, id string, seg int) ([]byte, bool
 		return s.miss()
 	}
 	b, err := readSegment(s.path(file), size)
+	if err != nil {
+		s.reconcileDamage(ctx, id, seg, file, size, err)
+	}
 	if err != nil || ctx.Err() != nil {
 		return s.miss()
 	}
@@ -279,6 +351,7 @@ func (s *sharedCache) peek(id string, seg, n int) ([]byte, int64, bool) {
 	}
 	prefix, err := peekSegment(s.path(file), size, n)
 	if err != nil {
+		s.reconcileDamage(ctx, id, seg, file, size, err)
 		return nil, 0, false
 	}
 	return prefix, size, true
@@ -297,12 +370,54 @@ func (s *sharedCache) has(id string, seg int) bool {
 	ctx, cancel := s.context()
 	defer cancel()
 	var file string
-	if s.db.QueryRowContext(ctx, `SELECT file FROM segcache_segments WHERE release_id=? AND segment=?`, id, seg).Scan(&file) != nil || !validFile(file) || s.checkMount() != nil {
+	var size int64
+	if s.db.QueryRowContext(ctx, `SELECT file,size FROM segcache_segments WHERE release_id=? AND segment=?`, id, seg).Scan(&file, &size) != nil || !validFile(file) || s.checkMount() != nil {
 		return false
 	}
-	_, err := os.Stat(s.path(file))
-	return err == nil
+	info, err := os.Lstat(s.path(file))
+	if err == nil && (!info.Mode().IsRegular() || info.Size()-headerSize != size || size < 0) {
+		err = errCorrupt
+	}
+	if err != nil {
+		s.reconcileDamage(ctx, id, seg, file, size, err)
+		return false
+	}
+	return true
 }
+
+// Repair only the indexed version that failed verification. A peer may have
+// published a replacement while this reader was inspecting the old file.
+func (s *sharedCache) reconcileDamage(ctx context.Context, id string, seg int, file string, size int64, readErr error) {
+	if ctx.Err() != nil || (!errors.Is(readErr, os.ErrNotExist) && !errors.Is(readErr, errCorrupt)) {
+		return
+	}
+	var removed bool
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		// A missing file is only evidence of damage on the expected mount.
+		if s.checkMount() != nil {
+			return nil
+		}
+		result, err := tx.ExecContext(ctx, `DELETE FROM segcache_segments WHERE release_id=? AND segment=? AND file=? AND size=?`, id, seg, file, size)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil || n == 0 {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE segcache_releases SET bytes=bytes-?,segments=segments-1 WHERE release_id=?`, size, id); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE segcache_pool SET used=used-? WHERE id=1`, size)
+		removed = err == nil
+		return err
+	})
+	s.log(err)
+	if err == nil && removed {
+		s.log(s.unlink(file))
+	}
+}
+
 func (s *sharedCache) put(id string, seg int, head, b []byte, lease string) error {
 	n := int64(len(head)) + int64(len(b))
 	if lease != "" {
@@ -418,32 +533,24 @@ func (s *sharedCache) pin(id, reason string, add bool) error {
 		return errors.New("empty release or pin reason")
 	}
 	owner := ""
-	expires := int64(0)
+	expiry := "0"
 	if transient(reason) {
+		s.pinMu.Lock()
+		defer s.pinMu.Unlock()
 		owner = s.node
-		expires = 1 // replaced with the database clock inside the transaction
+		expiry = s.nowSQL() + "+180"
 	}
 	ctx, cancel := s.context()
 	defer cancel()
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		var err error
-		if owner != "" {
-			var now int64
-			err = tx.QueryRowContext(ctx, "SELECT "+s.nowSQL()).Scan(&now)
-			if err != nil {
-				return err
-			}
-			expires = now + 180
-		}
 		if add {
-			_, err = tx.ExecContext(ctx, `INSERT INTO segcache_pins(release_id,reason,owner,expires) VALUES(?,?,?,?) ON CONFLICT(release_id,reason,owner) DO UPDATE SET expires=excluded.expires`, id, reason, owner, expires)
-		} else {
-			_, err = tx.ExecContext(ctx, `DELETE FROM segcache_pins WHERE release_id=? AND reason=? AND owner=?`, id, reason, owner)
+			_, err := tx.ExecContext(ctx, sharedPinUpsert(expiry), id, reason, owner)
+			return err
 		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM segcache_pins WHERE release_id=? AND reason=? AND owner=?`, id, reason, owner)
 		return err
 	})
 	if err == nil && owner != "" {
-		s.c.mu.Lock()
 		if add {
 			if s.active[id] == nil {
 				s.active[id] = map[string]bool{}
@@ -455,10 +562,14 @@ func (s *sharedCache) pin(id, reason string, add bool) error {
 				delete(s.active, id)
 			}
 		}
-		s.c.mu.Unlock()
 	}
 	return err
 }
+
+func sharedPinUpsert(expiry string) string {
+	return `INSERT INTO segcache_pins(release_id,reason,owner,expires) VALUES(?,?,?,` + expiry + `) ON CONFLICT(release_id,reason,owner) DO UPDATE SET expires=excluded.expires`
+}
+
 func (s *sharedCache) pins() map[string][]string {
 	ctx, cancel := s.context()
 	defer cancel()
@@ -1045,18 +1156,7 @@ func (s *sharedCache) heartbeat() {
 	// Reclaim records of a node that died mid-unlink no longer count.
 	_, err := s.db.ExecContext(ctx, `DELETE FROM segcache_reclaim WHERE at <= `+s.nowSQL()+`-?`, reclaimStale)
 	s.log(err)
-	s.c.mu.Lock()
-	var pins [][2]string
-	for id, rs := range s.active {
-		for r := range rs {
-			pins = append(pins, [2]string{id, r})
-		}
-	}
-	s.c.mu.Unlock()
-	for _, p := range pins {
-		_, err := s.db.ExecContext(ctx, `UPDATE segcache_pins SET expires=`+s.nowSQL()+`+180 WHERE release_id=? AND reason=? AND owner=?`, p[0], p[1], s.node)
-		s.log(err)
-	}
+	s.log(s.renewPins(ctx))
 	// Immutable abandoned allocations are safe to reclaim. Never scan or delete
 	// another node's live temp files, and never recreate an unmounted NAS path.
 	if s.checkMount() != nil {
@@ -1081,6 +1181,25 @@ func (s *sharedCache) heartbeat() {
 	}
 }
 
+func (s *sharedCache) renewPins(ctx context.Context) error {
+	s.pinMu.Lock()
+	defer s.pinMu.Unlock()
+	if len(s.active) == 0 {
+		return nil
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		query := sharedPinUpsert(s.nowSQL() + "+180")
+		for id, reasons := range s.active {
+			for reason := range reasons {
+				if _, err := tx.ExecContext(ctx, query, id, reason, s.node); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
 // releaseRetention is how long a shared release row outlives its last
 // segment. It matches the replay-boost window, so pruning never changes an
 // eviction score.
@@ -1097,17 +1216,16 @@ func (c *Cache) Prune(ctx context.Context) (int64, error) {
 	c.mu.Lock()
 	now := c.now()
 	c.mu.Unlock()
-	nowSec := now.Unix()
+	dbNow := c.shared.nowSQL()
 	cutoff := now.Add(-releaseRetention).Unix()
 	pins, err := store.PruneBatched(ctx, c.shared.db,
-		`DELETE FROM segcache_pins WHERE (release_id,reason,owner) IN (SELECT release_id,reason,owner FROM segcache_pins WHERE expires>0 AND expires<=? LIMIT ?)`,
-		nowSec)
+		`DELETE FROM segcache_pins WHERE expires>0 AND expires<=`+dbNow+` AND (release_id,reason,owner) IN (SELECT release_id,reason,owner FROM segcache_pins WHERE expires>0 AND expires<=`+dbNow+` LIMIT ?)`)
 	if err != nil {
 		return pins, err
 	}
 	releases, err := store.PruneBatched(ctx, c.shared.db,
-		`DELETE FROM segcache_releases WHERE segments=0 AND bytes=0 AND touched<? AND release_id IN (SELECT r.release_id FROM segcache_releases r WHERE r.segments=0 AND r.touched<? AND r.bytes=0 AND r.played<? AND NOT EXISTS(SELECT 1 FROM segcache_pins p WHERE p.release_id=r.release_id AND (p.expires=0 OR p.expires>?)) ORDER BY r.touched LIMIT ?)`,
-		cutoff, cutoff, cutoff, nowSec)
+		`DELETE FROM segcache_releases WHERE segments=0 AND bytes=0 AND touched<? AND release_id IN (SELECT r.release_id FROM segcache_releases r WHERE r.segments=0 AND r.touched<? AND r.bytes=0 AND r.played<? AND NOT EXISTS(SELECT 1 FROM segcache_pins p WHERE p.release_id=r.release_id AND (p.expires=0 OR p.expires>`+dbNow+`)) ORDER BY r.touched LIMIT ?)`,
+		cutoff, cutoff, cutoff)
 	return pins + releases, err
 }
 
@@ -1171,6 +1289,16 @@ func ValidateSharedMount(dir string, db *sql.DB) error {
 	var token string
 	err = db.QueryRowContext(ctx, `SELECT token FROM segcache_pool WHERE id=1`).Scan(&token)
 	if errors.Is(err, sql.ErrNoRows) {
+		// A setup interrupted after publishing its marker can be resumed.
+		if b, readErr := os.ReadFile(filepath.Join(dir, sharedMarker)); readErr == nil {
+			err := db.QueryRowContext(ctx, `SELECT token FROM segcache_pool_intents WHERE token=? UNION ALL SELECT token FROM segcache_pool WHERE id=1 AND token=?`, string(b), string(b)).Scan(&token)
+			if err == nil {
+				return nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return errors.New("cannot verify the shared cache database")
+			}
+		}
 		entries, e := os.ReadDir(dir)
 		if e != nil {
 			return e
@@ -1183,7 +1311,7 @@ func ValidateSharedMount(dir string, db *sql.DB) error {
 	if err != nil {
 		return errors.New("cannot verify the shared cache database")
 	}
-	b, err := os.ReadFile(filepath.Join(dir, ".ether-shared-cache"))
+	b, err := os.ReadFile(filepath.Join(dir, sharedMarker))
 	if err != nil || string(b) != token {
 		return errors.New("this directory does not expose this server's cache pool marker; mount the original NAS share")
 	}

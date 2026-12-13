@@ -105,6 +105,7 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 	preferReadyCopy := !mobile && s.preferReadyVelaVideoCopy(ctx, req, ranked, &local)
 	s.preferCachedUsenetPeers(attempt, req, ranked)
 	rankAutoVideoCopy(ranked)
+	preferScreenFit(ranked, req)
 	var baseline candidate
 	if prepared != nil {
 		baseline.rel = prepared.Release
@@ -138,7 +139,7 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 		}
 		// Without a complete search, give discovery a chance to find a
 		// copy before fast-starting a prepared encode or an unknown source.
-		if !hasSearch && c.autoVideo > autoVideoCopy {
+		if !hasSearch && (c.autoVideo > autoVideoCopy || (screenCeiling(req) > 0 && !fitsScreen(c, screenCeiling(req)))) {
 			continue
 		}
 		if c.fallback || c.belowScore || c.identityWeak || c.identityConflict || c.audioUnverified ||

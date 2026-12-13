@@ -261,7 +261,8 @@ type DiscoveryTrace struct {
 	Rescue bool   `json:"rescue,omitempty"`
 }
 type TraceLimits struct {
-	ProfileMinHeight int `json:"profileMinHeight"`
+	Screen           core.ScreenSize `json:"screen,omitzero"`
+	ProfileMinHeight int             `json:"profileMinHeight"`
 	// ProfileMaxHeight is the source ceiling after owner rules or offline limits.
 	// ProfileConfiguredMaxHeight is the ceiling in the selected profile.
 	ProfileMaxHeight int `json:"profileMaxHeight"`
@@ -1257,10 +1258,14 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if req.User != nil {
 		trace.UserID = req.User.ID
 	}
+	screenHeight := screenCeiling(req)
 	var choiceReason string
 	optimisticPick := false
 	requestedPreference, preferredOnly := req.Prefer, req.PreferredOnly
 	trace.Limits = &TraceLimits{ProfileMinHeight: profile.MinHeight, ProfileMaxHeight: profile.MaxHeight, ProfileConfiguredMaxHeight: traceConfiguredMaxHeight(profile), ClientMaxHeight: req.Client.MaxHeight, ClientPreferredSourceHeight: req.Client.PreferredSourceHeight, ClientMaxBitrateKbps: req.Client.MaxBitrateKbps, AllowHDR: profile.AllowHDR, AllowDolbyVision: profile.AllowDolbyVision}
+	if screenHeight > 0 {
+		trace.Limits.Screen = req.Client.Screen
+	}
 	if debuggate.Enabled(ctx, s.logger()) {
 		s.logger().Debug("resolver: resolve start",
 			"title_key", t.Key,
@@ -1310,6 +1315,10 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		if resolved != nil {
 			copy := *resolved
 			copy.ProfileIdentity = profileIdentity
+			if choiceReason != "" || trace.Pinned == copy.Release.ID {
+				trace.Limits.Screen = core.ScreenSize{}
+			}
+			copy.Screen = trace.Limits.Screen
 			resolved = &copy
 			failedReleases = rejectedAttemptedReleaseIDs(&trace, resolved.Release.ID)
 			// A Plex playQueue probe and its decision request are separate
@@ -1362,6 +1371,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	if route != nil && route.fallback && route.pinStatus != "" && pinNote == "" {
 		pinNote = route.pinStatus
+	}
+	if pin != nil && !pin.Fallback {
+		trace.Limits.Screen = core.ScreenSize{}
 	}
 	if pin != nil {
 		core.NotePrivate(ctx, []core.Release{pin.Release}) // a stored pin's privacy counts after a restart
@@ -1587,7 +1599,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}()
 	}
 	hdrAuto := velaHDRSourcePreference(req.Client, profile) && core.IsAutoVersionSelector(req.Prefer)
-	library, hit, retry, libErr := s.libraryCandidates(ctx, req, sreq, profile, fp, &trace, forgotten || hdrAuto || prepared != nil || preferLocal && (playbackSearch(ctx) || len(localFiles) > 0))
+	library, hit, retry, libErr := s.libraryCandidates(ctx, req, sreq, profile, fp, &trace, forgotten || hdrAuto || screenHeight > 0 || prepared != nil || preferLocal && (playbackSearch(ctx) || len(localFiles) > 0))
 	library = append(library, localFiles...)
 	if libErr != nil {
 		trace.Err = libErr.Error()
@@ -1630,7 +1642,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 
 	if !retry && !forgotten && pin == nil && showVC == nil && titleVC == nil && !waitForLocal &&
-		playbackSearch(ctx) && preferLocal && !req.PreferredOnly &&
+		playbackSearch(ctx) && preferLocal && !req.PreferredOnly && screenHeight == 0 &&
 		!req.Client.Download && req.Client.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) && !channelAvailabilityCheck(ctx) {
 		if res := s.reuseVerifiedPlay(ctx, req, sreq, profile, prepared, playPick, library, discovered, &trace); res != nil {
 			optimisticPick = playPick.optimistic
@@ -1646,7 +1658,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		early.startFeed()
 		// A locally verified feed answer can avoid a search. A slow feed
 		// gets only 100ms head start, then keeps checking alongside search.
-		if !playbackSearch(ctx) && !hdrAuto && len(library) == 0 && len(discovered) > 0 && !early.disabled && !early.deferValidation {
+		if !playbackSearch(ctx) && !hdrAuto && screenHeight == 0 && len(library) == 0 && len(discovered) > 0 && !early.disabled && !early.deferValidation {
 			deadline := time.NewTimer(100 * time.Millisecond)
 			tick := time.NewTicker(5 * time.Millisecond)
 		feedWait:
@@ -2319,8 +2331,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	cands = s.prepareSources(ctx, cands, req.Title, &trace, &checks)
 	if core.IsAutoVersionSelector(req.Prefer) {
 		rankAutoVideoCopy(cands)
+		preferScreenFit(cands, req)
 	}
-	if shareWarmPick && !warming && playbackSearch(ctx) && titleVC == nil && pin == nil && showVC == nil &&
+	if screenHeight == 0 && shareWarmPick && !warming && playbackSearch(ctx) && titleVC == nil && pin == nil && showVC == nil &&
 		!forgotten && !retry && !channelAvailabilityCheck(ctx) && !rcfg.OptimisticStart {
 		if res := s.reuseWarmPick(ctx, warmKey, cands, inconclusive, &trace, profileIdentity); res != nil {
 			trace.SourcePreparationDuration = time.Since(prepareStart)
@@ -2451,6 +2464,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		rankAutoVideoCopy(batch)
 		batch = s.prepareSources(ctx, batch, req.Title, &trace, &checks)
 		rankAutoVideoCopy(batch)
+		preferScreenFit(batch, early.req)
 		batch = groupRepostCandidates(batch)
 		trace.SourcePreparationDuration += time.Since(at)
 		cands = append(cands, batch...)
@@ -2500,6 +2514,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			at := time.Now()
 			rescueCands = s.prepareSources(ctx, rescueCands, req.Title, &trace, &rescueChecks)
 			rankAutoVideoCopy(rescueCands)
+			preferScreenFit(rescueCands, early.req)
 			rescueCands = groupRepostCandidates(rescueCands, pinID, req.Prefer)
 			trace.SourcePreparationDuration += time.Since(at)
 			var rescueDowngrades []candidate
@@ -4047,6 +4062,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	}
 	if copyFirst && !inferAddonOrder {
 		rankAutoVideoCopy(ordered)
+	}
+	if pinID == "" && !inferAddonOrder {
+		preferScreenFit(ordered, req)
 	}
 	return ordered, clientRejected, titleRej, nil
 }

@@ -766,6 +766,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		b.transcodeStop(id)
 		return "", err
 	}
+	if req.PrimeAdaptiveBurnIn && !s.live && request.AdaptiveHLS && request.AdaptiveUnavailable == "" && request.Decision.BurnSubtitles {
+		req.PrimeOpening = true
+	}
 	return primeOpening(req, s, hs, request.Decision.EncodesVideo(request.Info), request.AdaptiveHLS, mediaPath), nil
 }
 

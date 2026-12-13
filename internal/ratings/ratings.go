@@ -362,27 +362,19 @@ func (s *Service) Cached(ctx context.Context, t *core.Title) ([]Badge, error) {
 	if e != nil || !cfg.Enabled || t == nil {
 		return nil, e
 	}
-	if snap, ok := ctx.Value(pageSnapshotKey{s}).(pageSnapshot); ok && snap.provider == cacheProvider(cfg) && snap.checked[t.Key] {
-		if bs, hit := snap.badges[t.Key]; hit {
-			return append([]Badge(nil), bs...), nil
+	if snap, ok := ctx.Value(pageSnapshotKey{s}).(pageSnapshot); ok && snap.provider == cacheProvider(cfg) {
+		if source, checked := snap.checked[t.Key]; checked && source == sourceOf(t) {
+			if bs, hit := snap.badges[t.Key]; hit {
+				return append([]Badge{}, bs...), nil
+			}
+			return nil, nil
 		}
-		return nil, nil
 	}
-	var raw string
-	var at int64
-	e = s.db.QueryRowContext(ctx, `SELECT value,updated FROM ratings_cache WHERE item_key=? AND provider=?`, t.Key, cacheProvider(cfg)).Scan(&raw, &at)
-	if errors.Is(e, sql.ErrNoRows) {
-		return nil, nil
+	row, err := s.readCache(ctx, t.Key, cacheProvider(cfg))
+	if err != nil || !row.fresh(cfg, sourceOf(t), s.o.Now()) {
+		return nil, err
 	}
-	if e != nil {
-		return nil, e
-	}
-	if s.o.Now().Sub(time.Unix(at, 0)) > time.Duration(cfg.CacheHours)*time.Hour {
-		return nil, nil
-	}
-	var out []Badge
-	e = json.Unmarshal([]byte(raw), &out)
-	return out, e
+	return row.entry.Badges, nil
 }
 
 // CachedMany is Cached for a page. Missing and expired titles are omitted.
@@ -397,16 +389,17 @@ func (s *Service) CachedMany(ctx context.Context, titles []core.Title) (map[core
 		return out, err
 	}
 	keys := make([]core.RatingKey, 0, len(titles))
-	seen := map[core.RatingKey]bool{}
+	seen := map[core.RatingKey]sourceFingerprint{}
 	for _, title := range titles {
-		if title.Key == 0 || seen[title.Key] {
+		if title.Key == 0 {
 			continue
 		}
-		seen[title.Key] = true
-		keys = append(keys, title.Key)
+		if _, exists := seen[title.Key]; !exists {
+			keys = append(keys, title.Key)
+		}
+		seen[title.Key] = sourceOf(&title)
 	}
 	now := s.o.Now()
-	maxAge := time.Duration(cfg.CacheHours) * time.Hour
 	if len(keys) > 0 {
 		numeric := make([]int64, len(keys))
 		for n, k := range keys {
@@ -431,14 +424,10 @@ func (s *Service) CachedMany(ctx context.Context, titles []core.Title) (map[core
 				rows.Close()
 				return nil, err
 			}
-			if now.Sub(time.Unix(updated, 0)) > maxAge {
-				continue
+			row := decodeCache(raw, updated)
+			if row.fresh(cfg, seen[core.RatingKey(key)], now) {
+				out[core.RatingKey(key)] = row.entry.Badges
 			}
-			var badges []Badge
-			if json.Unmarshal([]byte(raw), &badges) != nil {
-				continue
-			}
-			out[core.RatingKey(key)] = badges
 		}
 		err = rows.Err()
 		rows.Close()
@@ -471,12 +460,20 @@ func (s *Service) Refresh(ctx context.Context, t *core.Title) ([]Badge, error) {
 
 // refresh faz cache-check + HTTP + grava cache, sem segurar lock algum.
 func (s *Service) refresh(ctx context.Context, t *core.Title) ([]Badge, error) {
-	if cached, e := s.Cached(ctx, t); e != nil || cached != nil {
-		return cached, e
-	}
 	cfg, e := s.settings(ctx)
 	if e != nil || !cfg.Enabled || t == nil {
 		return nil, e
+	}
+	source := sourceOf(t)
+	row, e := s.readCache(ctx, t.Key, cacheProvider(cfg))
+	if e != nil {
+		return nil, e
+	}
+	if row.fresh(cfg, source, s.o.Now()) {
+		return row.entry.Badges, nil
+	}
+	if !eligible(t, cfg.Provider) && !eligible(t, cfg.BackupProvider) {
+		return nil, nil
 	}
 	badges, certification, e := s.fetchProvider(ctx, t, cfg.Provider, cfg.APIKey)
 	if e != nil {
@@ -509,11 +506,7 @@ func (s *Service) refresh(ctx context.Context, t *core.Title) ([]Badge, error) {
 	if badges == nil {
 		badges = []Badge{}
 	}
-	raw, e := json.Marshal(badges)
-	if e != nil {
-		return nil, e
-	}
-	_, e = s.db.ExecContext(ctx, `INSERT INTO ratings_cache(item_key,provider,value,updated) VALUES(?,?,?,?) ON CONFLICT(item_key,provider) DO UPDATE SET value=excluded.value,updated=excluded.updated`, t.Key, cacheProvider(cfg), string(raw), s.o.Now().Unix())
+	_, e = s.writeCache(ctx, t.Key, cacheProvider(cfg), row, cacheEntry{Source: &source, Badges: badges}, s.o.Now().Unix())
 	if e == nil && certification != "" && s.o.Certification != nil && (t.Type == core.TypeMovie || t.Type == core.TypeShow) {
 		e = s.o.Certification(ctx, t.Key, certification, cfg.Provider)
 	}
@@ -546,6 +539,9 @@ func parseOMDb(data []byte) ([]Badge, string, error) {
 			return nil, "", fmt.Errorf("%w: %s", errProviderRefused, response.Error)
 		}
 		return nil, "", errors.New("OMDb lookup failed")
+	}
+	if response.Response != "True" || response.Error != "" {
+		return nil, "", errors.New("invalid OMDb response")
 	}
 	var out []Badge
 	for _, r := range response.Ratings {

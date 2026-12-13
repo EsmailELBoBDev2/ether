@@ -65,10 +65,11 @@ type armAssociation struct {
 	Payload       []byte
 }
 type operationGate struct {
-	Binding  operationBinding
-	Seal     *operationSeal
-	Accepted *acceptedAttempt
-	Arm      *armAssociation
+	Binding     operationBinding
+	Seal        *operationSeal
+	Accepted    *acceptedAttempt
+	Arm         *armAssociation
+	Coordinator *maintenanceCandidate
 }
 type operationGateState uint8
 
@@ -258,6 +259,11 @@ func (r *Runtime) writeOperationGate(ctx context.Context, b operationBinding, m 
 	defer tx.Rollback()
 	if err = r.lockAdmissionHistory(ctx, tx); err != nil {
 		return err
+	}
+	if m.Coordinator != nil {
+		if err = r.lockRetirementCoordinator(ctx, tx, *m.Coordinator); err != nil {
+			return err
+		}
 	}
 	g, err := readGate(ctx, tx, b.key())
 	if err != nil {

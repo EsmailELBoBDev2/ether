@@ -26,7 +26,7 @@ const placementNeedsCoordination = `(p.retired=0 OR EXISTS (SELECT 1 FROM placem
 const currentCoordinator = `c.generation=p.generation`
 const currentRoute = `t.generation=p.generation`
 
-type placementCandidate struct {
+type maintenanceCandidate struct {
 	fence              placement.Fence
 	epoch, deadline    int64
 	coordinatorPresent bool
@@ -35,7 +35,7 @@ type placementCandidate struct {
 
 // Callers own their cursor. A timeout resumes at the last completed page (or
 // item for RPC work). Reaching the end wraps on the next invocation.
-func (r *Runtime) sweepPlacements(ctx context.Context, mode maintenanceMode, cursor *string, maxPages int, visit func([]placementCandidate, time.Time) error) error {
+func (r *Runtime) sweepPlacements(ctx context.Context, mode maintenanceMode, cursor *string, maxPages int, visit func([]maintenanceCandidate, time.Time) error) error {
 	for page := 0; maxPages == 0 || page < maxPages; page++ {
 		now := time.Now()
 		candidates, err := r.placementPage(ctx, mode, *cursor, now)
@@ -56,7 +56,7 @@ func (r *Runtime) sweepPlacements(ctx context.Context, mode maintenanceMode, cur
 	return nil
 }
 
-func (r *Runtime) placementPage(ctx context.Context, mode maintenanceMode, after string, now time.Time) ([]placementCandidate, error) {
+func (r *Runtime) placementPage(ctx context.Context, mode maintenanceMode, after string, now time.Time) ([]maintenanceCandidate, error) {
 	const owned = `c.node=? AND c.boot=? AND c.deadline>?`
 	const missingCoordinator = `(c.generation IS NULL OR c.generation<p.generation)`
 	local := []any{r.o.Self.NodeID, r.o.Self.Boot, now.Add(r.o.ClockSkew).UnixMilli()}
@@ -92,9 +92,9 @@ func (r *Runtime) placementPage(ctx context.Context, mode maintenanceMode, after
 		return nil, err
 	}
 	defer rows.Close()
-	var page []placementCandidate
+	var page []maintenanceCandidate
 	for rows.Next() {
-		var candidate placementCandidate
+		var candidate maintenanceCandidate
 		f := &candidate.fence
 		if err := rows.Scan(&f.Session, &f.Generation, &f.Controller.ID, &f.Controller.Boot, &f.Target.NodeID, &f.Target.Boot,
 			&candidate.epoch, &candidate.deadline, &candidate.coordinatorPresent, &candidate.routePresent); err != nil {
@@ -115,7 +115,7 @@ const (
 // Compare the selected generation, epoch and deadline in one bounded write.
 // Concurrent renewal, takeover, supersession and retirement invalidate the
 // corresponding candidate without preventing the rest of the batch.
-func (r *Runtime) updateCoordination(ctx context.Context, mode leaseUpdate, page []placementCandidate, now time.Time) error {
+func (r *Runtime) updateCoordination(ctx context.Context, mode leaseUpdate, page []maintenanceCandidate, now time.Time) error {
 	if len(page) == 0 {
 		return nil
 	}
@@ -139,7 +139,7 @@ func (r *Runtime) updateCoordination(ctx context.Context, mode leaseUpdate, page
 
 // Repair the durable state left by older writers. Exact route bytes fence a
 // concurrent route move, and the generation guard preserves a winning owner.
-func (r *Runtime) repairCoordinator(ctx context.Context, candidate placementCandidate, now time.Time) error {
+func (r *Runtime) repairCoordinator(ctx context.Context, candidate maintenanceCandidate, now time.Time) error {
 	f := candidate.fence
 	var raw string
 	err := r.o.DB.QueryRowContext(ctx, `SELECT route FROM clusterplayback_routes WHERE session=? AND generation=?`, f.Session, f.Generation).Scan(&raw)
@@ -164,10 +164,31 @@ func (r *Runtime) repairCoordinator(ctx context.Context, candidate placementCand
 	return err
 }
 
-func (r *Runtime) stillCoordinates(ctx context.Context, candidate placementCandidate) bool {
+func (r *Runtime) stillCoordinates(ctx context.Context, candidate maintenanceCandidate) bool {
 	var ok int
 	return r.o.DB.QueryRowContext(ctx, `SELECT 1 FROM clusterplayback_coordinators c JOIN placement_sessions p
 		ON p.session=c.session AND `+currentCoordinator+` WHERE p.retired=0 AND c.session=? AND c.generation=?
 		AND c.epoch=? AND c.node=? AND c.boot=? AND c.deadline>?`, candidate.fence.Session, candidate.fence.Generation,
 		candidate.epoch, r.o.Self.NodeID, r.o.Self.Boot, time.Now().Add(r.o.ClockSkew).UnixMilli()).Scan(&ok) == nil
+}
+
+// Lock the selected coordinator through gate sealing. Renewal of the same
+// epoch may extend the deadline between selection and this write.
+func (r *Runtime) lockRetirementCoordinator(ctx context.Context, tx *sql.Tx, candidate maintenanceCandidate) error {
+	result, err := tx.ExecContext(ctx, `UPDATE clusterplayback_coordinators AS c SET deadline=c.deadline
+		WHERE c.session=? AND c.generation=? AND c.epoch=? AND c.node=? AND c.boot=? AND c.deadline>?
+		AND EXISTS (SELECT 1 FROM placement_sessions p WHERE p.session=c.session AND `+currentCoordinator+` AND p.retired=0)`,
+		candidate.fence.Session, candidate.fence.Generation, candidate.epoch, r.o.Self.NodeID, r.o.Self.Boot,
+		time.Now().Add(r.o.ClockSkew).UnixMilli())
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return ErrDenied
+	}
+	return nil
 }

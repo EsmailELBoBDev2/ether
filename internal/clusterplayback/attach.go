@@ -16,7 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/remotetranscode"
 )
 
-func (r *Runtime) attachExecution(ctx context.Context, candidate placementCandidate) error {
+func (r *Runtime) attachExecution(ctx context.Context, candidate maintenanceCandidate) error {
 	id := candidate.fence.Session
 	route, err := r.route(ctx, id)
 	if err != nil {

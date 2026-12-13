@@ -51,7 +51,7 @@ func (r *Runtime) sourcesAfterWorkerBoot(ctx context.Context, route Route, op st
 	return nil
 }
 
-func (r *Runtime) sealDeadBoot(ctx context.Context, route Route) error {
+func (r *Runtime) sealDeadBoot(ctx context.Context, route Route, candidate maintenanceCandidate) error {
 	h, err := r.readOperationGate(ctx, operationKey{r.o.Self.Cluster, route.Fence.Session, route.Fence.Generation})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -65,7 +65,9 @@ func (r *Runtime) sealDeadBoot(ctx context.Context, route Route) error {
 	if h.Gate.Seal != nil {
 		return nil
 	}
-	_, err = r.recordOperationSeal(ctx, h.Gate.Binding, operationSeal{Actor: r.o.Self, Reason: sealAuthorityLoss})
+	_, err = r.mutateOperationGate(ctx, h.Gate.Binding, gateMutation{
+		Seal: &operationSeal{Actor: r.o.Self, Reason: sealAuthorityLoss}, Coordinator: &candidate,
+	})
 	return err
 }
 
@@ -73,7 +75,7 @@ func (r *Runtime) reconcileOrdinaryBootRetirements(ctx context.Context) error {
 	if !r.o.Roles.Has(config.RoleServer) || r.o.MemberRole(ctx, r.o.Self, config.RoleServer) != nil {
 		return nil
 	}
-	return r.sweepPlacements(ctx, retireBoot, &r.retirementCursor, 1, func(page []placementCandidate, _ time.Time) error {
+	return r.sweepPlacements(ctx, retireBoot, &r.retirementCursor, 1, func(page []maintenanceCandidate, _ time.Time) error {
 		var result error
 		for _, candidate := range page {
 			if err := ctx.Err(); err != nil {
@@ -88,7 +90,7 @@ func (r *Runtime) reconcileOrdinaryBootRetirements(ctx context.Context) error {
 	})
 }
 
-func (r *Runtime) reconcileBootRetirement(ctx context.Context, candidate placementCandidate) error {
+func (r *Runtime) reconcileBootRetirement(ctx context.Context, candidate maintenanceCandidate) error {
 	if !candidate.routePresent {
 		return r.retireUnpublished(ctx, candidate.fence)
 	}
@@ -119,7 +121,7 @@ func (r *Runtime) reconcileBootRetirement(ctx context.Context, candidate placeme
 	if !r.stillCoordinates(ctx, candidate) {
 		return nil
 	}
-	if err = r.sealDeadBoot(ctx, route); err != nil {
+	if err = r.sealDeadBoot(ctx, route, candidate); err != nil {
 		return err
 	}
 	if r.sourcesAfterWorkerBoot(ctx, route, "retire") != nil {

@@ -81,15 +81,19 @@ func (r *Runtime) ownsCoordination(ctx context.Context, id string) bool {
 // MaintainCoordination performs only membership and SQL work. Source RPCs
 // and adoption run on Tick and cannot hold the renewal lock.
 func (r *Runtime) MaintainCoordination(ctx context.Context) error {
+	return r.maintainCoordination(ctx, 0)
+}
+
+func (r *Runtime) maintainCoordination(ctx context.Context, maxPages int) error {
 	if !r.clockReady() || !r.o.Roles.Has(config.RoleServer) || r.o.Eligible(ctx, r.o.Self, config.RoleServer) != nil || !r.coordinationSweep.TryLock() {
 		return nil
 	}
 	defer r.coordinationSweep.Unlock()
-	return r.sweepPlacements(ctx, maintainLease, &r.leaseCursor, 0, func(page []placementCandidate, now time.Time) error {
+	return r.sweepPlacements(ctx, maintainLease, &r.leaseCursor, maxPages, func(page []maintenanceCandidate, now time.Time) error {
 		if !r.clockReady() {
 			return ErrDenied
 		}
-		var renewals, takeovers []placementCandidate
+		var renewals, takeovers []maintenanceCandidate
 		for _, candidate := range page {
 			switch {
 			case !candidate.coordinatorPresent:
@@ -113,10 +117,10 @@ func (r *Runtime) maintainCoordinators(ctx context.Context) error {
 	if !r.clockReady() || !r.o.Roles.Has(config.RoleServer) || r.o.Eligible(ctx, r.o.Self, config.RoleServer) != nil {
 		return nil
 	}
-	if err := r.MaintainCoordination(ctx); err != nil {
+	if err := r.maintainCoordination(ctx, 1); err != nil {
 		return err
 	}
-	return r.sweepPlacements(ctx, attachOwner, &r.attachmentCursor, 1, func(page []placementCandidate, _ time.Time) error {
+	return r.sweepPlacements(ctx, attachOwner, &r.attachmentCursor, 1, func(page []maintenanceCandidate, _ time.Time) error {
 		for _, candidate := range page {
 			if err := ctx.Err(); err != nil {
 				return err

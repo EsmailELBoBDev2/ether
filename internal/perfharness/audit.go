@@ -38,11 +38,12 @@ type planAnalysis struct {
 }
 
 var (
-	scanRe     = regexp.MustCompile(`^SCAN (.*?)( USING .*)?$`)
-	tempBTree  = regexp.MustCompile(`USE TEMP B-TREE FOR (.*)`)
-	autoIndex  = regexp.MustCompile(`AUTOMATIC (PARTIAL )?COVERING INDEX`)
-	correlated = regexp.MustCompile(`CORRELATED (SCALAR|LIST) SUBQUERY`)
-	searchRe   = regexp.MustCompile(`^SEARCH (\S+)(?: AS \S+)? USING (?:COVERING )?INDEX (\S+) \((.*)\)`)
+	constantScan = regexp.MustCompile(`^SCAN (?:[0-9]+ )?CONSTANT ROWS?$`)
+	scanRe       = regexp.MustCompile(`^SCAN (.*?)( USING .*| VIRTUAL TABLE INDEX .*| EXISTS)?$`)
+	tempBTree    = regexp.MustCompile(`USE TEMP B-TREE FOR (.*)`)
+	autoIndex    = regexp.MustCompile(`AUTOMATIC (PARTIAL )?COVERING INDEX`)
+	correlated   = regexp.MustCompile(`CORRELATED (SCALAR|LIST) SUBQUERY`)
+	searchRe     = regexp.MustCompile(`^SEARCH (\S+)(?: AS \S+)? USING (?:COVERING )?INDEX (\S+) \((.*)\)`)
 )
 
 // indexStats reads sqlite_stat1: for each index, the estimated rows per
@@ -332,7 +333,7 @@ func explain(ctx context.Context, db *sql.DB, query string, sizes map[string]int
 			return planAnalysis{Err: err}
 		}
 		plan = append(plan, detail)
-		if m := scanRe.FindStringSubmatch(detail); m != nil {
+		if m := scanRe.FindStringSubmatch(detail); m != nil && !constantScan.MatchString(detail) {
 			name, rest := m[1], m[2]
 			table := sources[strings.ToLower(name)]
 			n := sizes[table]

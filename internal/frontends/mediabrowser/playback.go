@@ -909,11 +909,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 						dto["DeliveryMethod"] = "External"
 						dto["IsTextSubtitleStream"] = true
 						dto["SupportsExternalStream"] = true
-						if format == frontend.StreamHLS && capability.Client.ExternalTextOnHLS {
-							// The native player chooses its sidecar parser from Codec.
-							// Keep the source index and display title for track selection.
-							dto["Codec"] = "vtt"
-						}
+					}
+					if format == frontend.StreamHLS && capability.Client.HLSSelectTextAsEmbedded && media.Video() != nil {
+						streams = jellyfinAndroidHLSStreams(streams, plan.Decision.AudioStream >= 0)
 					}
 					source["MediaStreams"] = streams
 				}

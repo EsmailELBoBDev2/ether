@@ -188,7 +188,7 @@ func preserveProfiles(p DeviceProfile) *core.ClientCapabilityProfiles {
 func (b Builder) Build(ctx context.Context, device DeviceInfo, profile DeviceProfile, protocolInfo []string, userAgent string) (core.ClientCaps, error) {
 	c := core.ClientCaps{Protocol: device.Protocol, Product: device.Product, Platform: device.Platform, Version: device.Version, Device: device.Device, DeviceName: device.DeviceName, ClientID: device.ClientID, MaxHeight: device.MaxHeight, MaxBitrateKbps: device.MaxBitrateKbps, HDR10: device.HDR10, DolbyVision: device.DolbyVision}
 	c.Profiles = preserveProfiles(profile)
-	c.ExternalTextOnHLS = jellyfinAndroidExternalText(device, profile)
+	c.HLSSelectTextAsEmbedded = jellyfinAndroidEmbeddedHLSText(device, profile)
 	normalizeRokuStereoHLS(c.Protocol, c.Product, c.Profiles)
 	c.Remote, c.Download = device.Remote, device.Download
 	c.SubtitleCodecs = append([]string(nil), device.SubtitleCodecs...)
@@ -271,23 +271,18 @@ func (b Builder) Build(ctx context.Context, device DeviceInfo, profile DevicePro
 	return c, nil
 }
 
-// Jellyfin for Android's integrated player maps External tracks by the
-// server's stream index. Its native track selector has no Hls delivery case.
-// Match the native DeviceProfile to distinguish it from the same app's
-// WebView and external player, and honor an explicit future Hls declaration.
-func jellyfinAndroidExternalText(device DeviceInfo, profile DeviceProfile) bool {
+// Jellyfin for Android's native track selector uses player group positions
+// for Embed tracks and has no Hls delivery case. Match its native profile,
+// leaving its WebView and external player on their own delivery paths.
+func jellyfinAndroidEmbeddedHLSText(device DeviceInfo, profile DeviceProfile) bool {
 	const nativePlayer = "Jellyfin for Android"
 	if device.Protocol != "jellyfin" || !strings.EqualFold(device.Product, nativePlayer) || !strings.EqualFold(profile.Name, nativePlayer) {
 		return false
 	}
-	externalVTT := false
 	for _, subtitle := range profile.SubtitleProfiles {
-		switch strings.ToLower(subtitle.Method) {
-		case "hls":
+		if strings.EqualFold(subtitle.Method, "hls") {
 			return false
-		case "external":
-			externalVTT = externalVTT || strings.EqualFold(subtitle.Format, "vtt") || strings.EqualFold(subtitle.Format, "webvtt")
 		}
 	}
-	return externalVTT
+	return true
 }

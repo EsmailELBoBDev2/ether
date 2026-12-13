@@ -703,9 +703,9 @@ type ClientCaps struct {
 	// instead of a whole-file sidecar extraction. It does not make the
 	// session prefer HLS: original-file playback stays the client's choice.
 	HLSTextRenditions bool `json:"hlsTextRenditions,omitempty"`
-	// ExternalTextOnHLS selects sidecar delivery for a player that can
-	// select external text tracks but cannot select HLS subtitle renditions.
-	ExternalTextOnHLS bool `json:"externalTextOnHls,omitempty"`
+	// HLSSelectTextAsEmbedded identifies players that select WebVTT
+	// rendition groups through their embedded track selector.
+	HLSSelectTextAsEmbedded bool `json:"hlsSelectTextAsEmbedded,omitempty"`
 
 	Profiles        *ClientCapabilityProfiles `json:"profiles,omitempty"`
 	Protocol        Protocol                  `json:"protocol,omitempty"`

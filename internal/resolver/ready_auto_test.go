@@ -625,8 +625,8 @@ func TestPreparedAutoSkipsRememberedDebridMissesAndWrongContent(t *testing.T) {
 		Name: "The.Fast.and.the.Furious.2001.2160p.WEB-DL.DDP5.1.H.265-READY",
 		Size: 22000 << 20, Health: vault.HealthOK, OwnerMatch: true,
 	}
-	discRel := vaultSearchRelease(discVault, searchRequestFor(title))
-	preparedRel := vaultSearchRelease(preparedVault, searchRequestFor(title))
+	discRel := vaultSearchRelease(discVault)
+	preparedRel := vaultSearchRelease(preparedVault)
 
 	liveDiscDup := withParsed(core.Release{
 		ID: "live-disc-dup", Protocol: core.ProtocolTorrent,

@@ -57,7 +57,7 @@ func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest
 		if e.Health == vault.HealthDead {
 			continue
 		}
-		releases = append(releases, vaultSearchRelease(e, search))
+		releases = append(releases, vaultSearchRelease(e))
 		fingerprints[e.Key] = e.ProfileFP
 	}
 	core.NotePrivate(ctx, releases) // the library's private copies count after a restart
@@ -153,16 +153,8 @@ func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest
 	return nil, s.resolution(req.Title.Key, qualifying, 0, payload, tr), false, nil
 }
 
-func vaultSearchRelease(e vault.Entry, search core.SearchRequest) core.Release {
+func vaultSearchRelease(e vault.Entry) core.Release {
 	r := vault.ReleaseFor(e)
-	if e.OwnerMatch {
-		r.OwnerMatch = true
-		if search.IDs != (core.IDs{}) {
-			r.TitleIDs = search.IDs
-		} else if e.TMDB != 0 {
-			r.TitleIDs = core.IDs{TMDB: int64(e.TMDB)}
-		}
-	}
 	r.Private = e.Private
 	r.PubDate = time.Time{}
 	return r
@@ -182,7 +174,7 @@ func (s *Service) withVaultVersionSources(ctx context.Context, title *core.Title
 	var stored []core.Release
 	for _, e := range entries {
 		if e.Kind == vault.KindUsenet && e.Health == vault.HealthOK {
-			stored = append(stored, vaultSearchRelease(e, search))
+			stored = append(stored, vaultSearchRelease(e))
 		}
 	}
 	if len(stored) == 0 {

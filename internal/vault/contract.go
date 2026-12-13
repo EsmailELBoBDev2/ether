@@ -144,7 +144,7 @@ type Entry struct {
 	Name       string
 	TitleKey   string // normalized title tokens
 	OwnerMatch bool   // title binding explicitly corrected by the owner
-	TMDB       int
+	Binding    TitleBinding
 	Year       int
 	Season     int
 	Episode    int
@@ -175,6 +175,7 @@ type PutRequest struct {
 	// OwnerMatch binds this record explicitly to a title or episode chosen by
 	// the owner (manual NZB upload), even when the NZB filename is obfuscated.
 	OwnerMatch bool
+	Binding    TitleBinding
 	TitleKey   string
 	Year       int
 	Season     int
@@ -214,6 +215,10 @@ func ReleaseFor(e Entry) core.Release {
 	r := core.Release{
 		ID: "vault-" + string(e.Key), GUID: "vault:" + string(e.Key), Indexer: "Library", IndexerID: IndexerID,
 		Name: e.Name, Size: e.Size, PubDate: e.Added, Info: e.Info,
+		OwnerMatch: e.OwnerMatch,
+	}
+	if e.OwnerMatch {
+		r.TitleIDs = e.Binding.IDs
 	}
 	if e.Kind == KindUsenet && e.CacheID != "" {
 		r.ID = e.CacheID

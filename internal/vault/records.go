@@ -246,13 +246,18 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 	titleKey := releaseparse.NormalizeTitle(info.Title)
 	year := info.Year
 	season, episode := first(info.Seasons), first(info.Episodes)
+	binding := p.Binding
+	if !p.OwnerMatch || binding == (TitleBinding{}) {
+		binding.IDs = p.Release.TitleIDs
+	}
+	binding.IDs.IMDB = strings.ToLower(strings.TrimSpace(binding.IDs.IMDB))
 	if p.OwnerMatch {
 		if norm := releaseparse.NormalizeTitle(p.TitleKey); norm != "" {
 			titleKey = norm
 		} else if trimmed := strings.ToLower(strings.TrimSpace(p.TitleKey)); trimmed != "" {
 			titleKey = trimmed
 		}
-		if p.Year > 0 {
+		if p.Year > 0 || p.Binding != (TitleBinding{}) {
 			year = p.Year
 		}
 		season, episode = p.Season, p.Episode
@@ -309,11 +314,10 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			written = true
 			writtenLoc = l
 			now := v.Now().Unix()
-			_, e = tx.ExecContext(ctx, `INSERT INTO vault_releases(key,name,kind,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,private,profile_fp,info,owner_match) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			_, e = tx.ExecContext(ctx, `INSERT INTO vault_releases(key,name,kind,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,private,profile_fp,info,tvdb,imdb) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 				ON CONFLICT(key) DO UPDATE SET pack=excluded.pack,off=excluded.off,len=excluded.len,crc=excluded.crc,holders=excluded.holders,
 					size=CASE WHEN excluded.size>0 THEN excluded.size ELSE vault_releases.size END,
-					last_used=CASE WHEN vault_releases.dead<>0 THEN excluded.last_used ELSE vault_releases.last_used END,
-					owner_match=CASE WHEN excluded.owner_match=1 THEN 1 ELSE vault_releases.owner_match END`, k, r.Name, r.Kind, titleKey, p.Release.TitleIDs.TMDB, year, season, episode, size, segments, l.pack, l.off, l.length, l.crc, v.node(), source, now, now, flag(p.Private || p.Release.Private), p.ProfileFP, string(metadata), flag(p.OwnerMatch))
+					last_used=CASE WHEN vault_releases.dead<>0 THEN excluded.last_used ELSE vault_releases.last_used END`, k, r.Name, r.Kind, titleKey, binding.IDs.TMDB, year, season, episode, size, segments, l.pack, l.off, l.length, l.crc, v.node(), source, now, now, flag(p.Private || p.Release.Private), p.ProfileFP, string(metadata), binding.IDs.TVDB, binding.IDs.IMDB)
 			if e != nil {
 				return e
 			}
@@ -330,18 +334,29 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 		_, e = tx.ExecContext(ctx, `UPDATE vault_releases
 			SET private=CASE WHEN ?=1 THEN 1 ELSE private END,
 				profile_fp=CASE WHEN ?<>'' THEN ? ELSE profile_fp END,
-				tmdb=CASE WHEN tmdb=0 THEN ? ELSE tmdb END,
 				health=CASE WHEN dead<>0 OR health=? THEN 0 ELSE health END,
 				health_at=CASE WHEN dead<>0 OR health=? THEN 0 ELSE health_at END,
 				dead=0
-			WHERE key=?`, flag(p.Private || p.Release.Private), p.ProfileFP, p.ProfileFP, p.Release.TitleIDs.TMDB, HealthDead, HealthDead, k)
+			WHERE key=?`, flag(p.Private || p.Release.Private), p.ProfileFP, p.ProfileFP, HealthDead, HealthDead, k)
 		if e != nil {
 			return e
 		}
 		if p.OwnerMatch {
 			now := v.Now().Unix()
-			_, e = tx.ExecContext(ctx, `UPDATE vault_releases SET owner_match=1,tmdb=?,title_key=?,year=?,season=?,episode=?,name=CASE WHEN ?<>'' THEN ? ELSE name END,info=?,last_used=? WHERE key=?`,
-				p.Release.TitleIDs.TMDB, titleKey, year, season, episode, p.Release.Name, p.Release.Name, string(metadata), now, k)
+			_, e = tx.ExecContext(ctx, `UPDATE vault_releases SET owner_match=1,catalog_key=?,title_type=?,tmdb=?,tvdb=?,imdb=?,title_key=?,year=?,season=?,episode=?,name=CASE WHEN ?<>'' THEN ? ELSE name END,info=?,last_used=? WHERE key=?`,
+				binding.Key, binding.Type, binding.IDs.TMDB, binding.IDs.TVDB, binding.IDs.IMDB, titleKey, year, season, episode, p.Release.Name, p.Release.Name, string(metadata), now, k)
+			if e != nil {
+				return e
+			}
+		} else if binding.IDs != (core.IDs{}) {
+			// The write predicate protects intentional blanks, including when a
+			// correction commits concurrently with a descriptor reimport.
+			ids := binding.IDs
+			_, e = tx.ExecContext(ctx, `UPDATE vault_releases
+				SET tmdb=COALESCE(NULLIF(tmdb,0),?),tvdb=COALESCE(NULLIF(tvdb,0),?),imdb=COALESCE(NULLIF(imdb,''),?)
+				WHERE key=? AND owner_match=0 AND (tmdb=0 OR ?=0 OR tmdb=?)
+					AND (tvdb=0 OR ?=0 OR tvdb=?) AND (imdb='' OR ?='' OR imdb=?)`,
+				ids.TMDB, ids.TVDB, ids.IMDB, k, ids.TMDB, ids.TMDB, ids.TVDB, ids.TVDB, ids.IMDB, ids.IMDB)
 			if e != nil {
 				return e
 			}

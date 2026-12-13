@@ -236,7 +236,7 @@ func (h liveTVHost) catchUpItems(ctx context.Context, u *core.User, q frontend.C
 		kind = frontend.TypeSeason
 	}
 	limit := min(q.Limit, 1000)
-	if limit <= 0 {
+	if limit < 1 && !(limit == -1 && kind == frontend.TypeEpisode && q.Parent != "") {
 		limit = 100
 	}
 	// Sort the entire matching archive window before taking a page. Keep
@@ -270,7 +270,7 @@ func (h liveTVHost) catchUpItems(ctx context.Context, u *core.User, q frontend.C
 				}
 				seen[item.ID] = true
 			}
-			if sortAll || out.Total >= offset && len(out.Items) < limit {
+			if sortAll || out.Total >= offset && (limit < 0 || len(out.Items) < limit) {
 				out.Items = append(out.Items, item)
 			}
 			out.Total++

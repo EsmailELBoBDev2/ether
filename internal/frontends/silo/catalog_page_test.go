@@ -157,7 +157,7 @@ func TestSeasonPageNeverSubstitutesAnotherSeason(t *testing.T) {
 		return core.Page{}, errors.New("season unavailable")
 	}})
 	down := call(failed, "/api/v2/catalog/series/"+id+"/seasons/1/episodes")
-	if down.Code != 200 || !strings.Contains(down.Body.String(), `"items":[]`) {
+	if down.Code != http.StatusServiceUnavailable {
 		t.Fatalf("failed season %d %s", down.Code, down.Body.String())
 	}
 }

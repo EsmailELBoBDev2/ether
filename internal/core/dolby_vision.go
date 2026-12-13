@@ -7,16 +7,27 @@ func DolbyVisionBaseRange(v *StreamInfo) string {
 	if v == nil || v.DolbyVisionBLPresent != nil && !*v.DolbyVisionBLPresent {
 		return ""
 	}
-	profile := v.DolbyVisionProfile
-	if v.ProbedDolbyVisionProfile != nil && *v.ProbedDolbyVisionProfile > 0 {
-		profile = *v.ProbedDolbyVisionProfile
-	}
+	profile := EffectiveDolbyVisionProfile(v)
+	compatibilityReported := v.DolbyVisionBLCompatibilityIDPresent != nil && *v.DolbyVisionBLCompatibilityIDPresent
 	switch profile {
 	case 5:
 		return ""
 	case 7:
-		if v.DolbyVisionCompatibilityID == 6 {
+		switch v.DolbyVisionCompatibilityID {
+		case 6:
 			return "hdr10"
+		case 0:
+			if compatibilityReported {
+				return ""
+			}
+			// Profile 7 has an HDR10 base. Older probes may report the
+			// profile without its compatibility ID or transfer metadata.
+			switch v.ColorTransfer {
+			case "", "unknown", "unspecified":
+				return "hdr10"
+			}
+		default:
+			return ""
 		}
 	case 8, 10:
 		switch v.DolbyVisionCompatibilityID {
@@ -32,7 +43,7 @@ func DolbyVisionBaseRange(v *StreamInfo) string {
 				return ""
 			}
 		case 0:
-			if v.DolbyVisionConfigurationPresent != nil && *v.DolbyVisionConfigurationPresent {
+			if compatibilityReported || profile == 10 {
 				return ""
 			}
 		default:
@@ -48,4 +59,16 @@ func DolbyVisionBaseRange(v *StreamInfo) string {
 		return "sdr"
 	}
 	return ""
+}
+
+// EffectiveDolbyVisionProfile returns the profile used by the playback
+// pipeline, with the raw probe value as a fallback for older stream records.
+func EffectiveDolbyVisionProfile(v *StreamInfo) int {
+	if v.DolbyVisionProfile > 0 {
+		return v.DolbyVisionProfile
+	}
+	if v.ProbedDolbyVisionProfile != nil {
+		return *v.ProbedDolbyVisionProfile
+	}
+	return 0
 }

@@ -256,10 +256,7 @@ func dolbyVisionCodecTag(tag string) bool {
 }
 
 func dolbyVisionRangeType(stream *core.StreamInfo) string {
-	profile := stream.DolbyVisionProfile
-	if stream.ProbedDolbyVisionProfile != nil && *stream.ProbedDolbyVisionProfile > 0 {
-		profile = *stream.ProbedDolbyVisionProfile
-	}
+	profile := core.EffectiveDolbyVisionProfile(stream)
 	hdr10Plus := stream.HDR10Plus != nil && *stream.HDR10Plus
 	if stream.DolbyVisionBLPresent != nil && !*stream.DolbyVisionBLPresent {
 		return "DOVI"

@@ -213,26 +213,36 @@ type breakSignals struct {
 	sceneScore    *float64
 }
 
+func breakTimeMS(seconds float64) int64 {
+	return int64(math.Round(seconds * 1000))
+}
+
 func combineBreakSignals(s breakSignals, duration time.Duration) []BreakPoint {
+	silence := make([][2]int64, 0, len(s.silent))
+	for _, run := range s.silent {
+		silence = append(silence, [2]int64{breakTimeMS(run.start), breakTimeMS(run.end)})
+	}
 	var out []BreakPoint
 	for _, b := range s.black {
-		length := b.end - b.start
-		if length < .3 || length > 3 {
+		start, end := breakTimeMS(b.start), breakTimeMS(b.end)
+		length := end - start
+		if length < 300 || length > 3000 {
 			continue
 		}
-		for _, audio := range s.silent {
-			overlap := math.Min(b.end, audio.end) - math.Max(b.start, audio.start)
-			if overlap < .8*length {
+		for _, audio := range silence {
+			overlap := min(end, audio[1]) - max(start, audio[0])
+			if 5*overlap < 4*length {
 				continue
 			}
 			confidence := .91
 			for _, at := range s.scenes {
-				if math.Abs(at-b.start) <= .6 || math.Abs(at-b.end) <= .6 {
+				ms := breakTimeMS(at)
+				if (ms >= start-600 && ms <= start+600) || (ms >= end-600 && ms <= end+600) {
 					confidence = .96
 					break
 				}
 			}
-			out = append(out, BreakPoint{int64(math.Round((b.start + b.end) * 500)), "detected", confidence})
+			out = append(out, BreakPoint{start + (length+1)/2, "detected", confidence})
 			break
 		}
 	}
@@ -271,45 +281,66 @@ func SelectBreaks(points []BreakPoint, duration int64, k int, spacing int64) []B
 		return nil
 	}
 	k = min(k, 256)
-	spacing = max(spacing, 60000)
+	spacing = max(spacing, breakEdgeMS)
 	ps := normalizeBreakPoints(points, duration)
-	if len(ps) > 256 {
-		ps = ps[:256]
+	if len(ps) == 0 {
+		return nil
 	}
-	type state struct {
-		score float64
-		path  []BreakPoint
-	}
-	dp := make([][]state, k+1)
-	for n := range dp {
-		dp[n] = make([]state, len(ps))
-	}
-	var best state
-	for n := 1; n <= k; n++ {
-		for i, p := range ps {
-			ideal := float64(duration) * float64(n) / float64(k+1)
-			gain := p.Confidence - .01*math.Abs(float64(p.AtMS)-ideal)/float64(duration)
-			if n == 1 {
-				dp[n][i] = state{gain, []BreakPoint{p}}
-			} else {
-				for j := 0; j < i; j++ {
-					prev := dp[n-1][j]
-					if len(prev.path) == 0 || p.AtMS-ps[j].AtMS < spacing {
-						continue
-					}
-					score := prev.score + gain
-					if score > dp[n][i].score {
-						path := append([]BreakPoint(nil), prev.path...)
-						dp[n][i] = state{score, append(path, p)}
-					}
-				}
-			}
-			if dp[n][i].score > best.score {
-				best = dp[n][i]
-			}
+
+	// For each point, record how many earlier points can precede it.
+	predecessors := make([]int, len(ps))
+	for i, p := range ps {
+		if i > 0 {
+			predecessors[i] = predecessors[i-1]
+		}
+		for predecessors[i] < i && p.AtMS-ps[predecessors[i]].AtMS >= spacing {
+			predecessors[i]++
 		}
 	}
-	return best.path
+
+	// Each row keeps one back pointer per endpoint. Prefix winners let the
+	// next row find its best eligible predecessor in constant time.
+	prefix := make([]int, len(ps)+1)
+	nextPrefix := make([]int, len(prefix))
+	prefix[0], nextPrefix[0] = -1, -1
+	scores := make([]float64, len(ps))
+	nextScores := make([]float64, len(ps))
+	var links [][]int
+	last := -1
+	for n := 1; n <= min(k, len(ps)); n++ {
+		row := make([]int, len(ps))
+		ideal := float64(duration) * float64(n) / float64(k+1)
+		for i, p := range ps {
+			previous := prefix[predecessors[i]]
+			row[i] = previous
+			nextPrefix[i+1] = nextPrefix[i]
+			if n > 1 && previous < 0 {
+				continue
+			}
+			score := p.Confidence - .01*math.Abs(float64(p.AtMS)-ideal)/float64(duration)
+			if n > 1 {
+				score += scores[previous]
+			}
+			nextScores[i] = score
+			if best := nextPrefix[i]; best < 0 || score > nextScores[best] {
+				nextPrefix[i+1] = i
+			}
+		}
+		if nextPrefix[len(ps)] < 0 {
+			break
+		}
+		links = append(links, row)
+		last = nextPrefix[len(ps)]
+		prefix, nextPrefix = nextPrefix, prefix
+		scores, nextScores = nextScores, scores
+	}
+
+	selected := make([]BreakPoint, len(links))
+	for n := len(links) - 1; n >= 0; n-- {
+		selected[n] = ps[last]
+		last = links[n][last]
+	}
+	return selected
 }
 
 var signalValue = regexp.MustCompile(`(black_start|black_end|silence_start|silence_end|lavfi.scd.time|lavfi.scd.score)[:=]\s*([0-9.]+)`)
@@ -340,7 +371,7 @@ func (s *breakSignals) line(line string, silenceStart *float64) {
 			s.sceneScore = &score
 		case "lavfi.scd.time":
 			s.scenes = append(s.scenes, at)
-			ms := int64(math.Round(at * 1000))
+			ms := breakTimeMS(at)
 			s.sceneEvidence = append(s.sceneEvidence, BreakSignal{StartMS: ms, EndMS: ms, Score: s.sceneScore})
 			s.sceneScore = nil
 		}

@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/trakt"
 	"github.com/braedonsaunders/ether/internal/vault"
 	"github.com/braedonsaunders/ether/internal/watchlist"
 )
@@ -284,6 +285,9 @@ func (a *App) moveTitleBindings(ctx context.Context, old, next *core.Title, rang
 func (a *App) rekeyTitleBindings(ctx context.Context, tx *sql.Tx, old, next *core.Title, ranges []core.TitleKeyRange) (func(), error) {
 	changedCollections, err := collections.RekeyTitle(ctx, tx, old.Key, next.Key, ranges)
 	if err != nil {
+		return nil, err
+	}
+	if err := trakt.RekeyProgress(ctx, tx, ranges); err != nil {
 		return nil, err
 	}
 	if err := state.RekeyTitle(ctx, tx, ranges); err != nil {

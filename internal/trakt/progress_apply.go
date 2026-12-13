@@ -110,60 +110,78 @@ func (imp *progressImport) isProgressEcho(ctx context.Context, key core.RatingKe
 		(!playback || math.Abs(progress-sentProgress) <= progressEchoPercent), err
 }
 
-func (imp *progressImport) applyItem(ctx context.Context, section progressSection, item progressItem, title *core.Title) (int, error) {
+type progressApplication uint8
+
+const (
+	progressUnchanged progressApplication = iota
+	progressLocalNewer
+	progressApplied
+	progressDeferred
+)
+
+func (a progressApplication) count() int {
+	return boolInt(a == progressApplied)
+}
+
+func progressResult(err error) (progressApplication, error) {
+	if errors.Is(err, state.ErrLocalNewer) {
+		return progressLocalNewer, nil
+	}
+	if err != nil {
+		return progressUnchanged, err
+	}
+	return progressApplied, nil
+}
+
+func (imp *progressImport) applyItem(ctx context.Context, section progressSection, item progressItem, title *core.Title) (progressApplication, error) {
 	s := imp.client.progressState
 	ws, err := s.Get(ctx, imp.userID, title.Key)
 	if err != nil {
-		return 0, err
+		return progressUnchanged, err
+	}
+	if !item.eventTime(section.playback).After(imp.liveClock(ctx, title.Key)) {
+		return progressLocalNewer, nil
 	}
 	if !section.playback {
 		if ws.ViewCount > 0 && ws.ViewOffset == 0 && item.Watched.Sub(ws.LastViewedAt).Abs() <= progressEchoTime {
-			return 0, nil
+			return progressUnchanged, nil
 		}
 		if echo, err := imp.isProgressEcho(ctx, title.Key, false, item.Watched, 0); err != nil || echo {
-			return 0, err
+			return progressUnchanged, err
 		}
 		watched := true
-		return progressApplied(s.ApplyRemote(ctx, imp.userID, title.Key, &watched, item.Watched, nil, time.Time{}))
-	}
-	if !item.Paused.After(imp.liveClock(ctx, title.Key)) {
-		return 0, nil
+		return progressResult(s.ApplyRemote(ctx, imp.userID, title.Key, &watched, item.Watched, nil, time.Time{}))
 	}
 	duration := title.Runtime
 	if duration <= 0 {
 		duration = ws.Duration
 	}
-	if duration <= 0 {
-		return 0, nil
+	if duration <= 0 && item.Progress > 0 {
+		return progressDeferred, nil
 	}
+	duration = max(duration, 0)
 	offset := time.Duration(float64(duration) * (item.Progress / 100))
 	if ws.ViewOffset > 0 && item.Paused.Sub(ws.LastViewedAt).Abs() <= progressEchoTime &&
 		math.Abs(float64(offset-ws.ViewOffset)/float64(duration)*100) <= progressEchoPercent {
-		return 0, nil
+		return progressUnchanged, nil
 	}
 	if echo, err := imp.isProgressEcho(ctx, title.Key, true, item.Paused, item.Progress); err != nil || echo {
-		return 0, err
+		return progressUnchanged, err
 	}
-	return progressApplied(s.ApplyRemotePlayback(ctx, imp.userID, title.Key, offset, duration, item.Paused, time.Time{}))
+	return progressResult(s.ApplyRemotePlayback(ctx, imp.userID, title.Key, offset, duration, item.Paused, time.Time{}))
 }
 
 func (imp *progressImport) removeItem(ctx context.Context, section progressSection, key core.RatingKey, removedAt, previous time.Time) (int, error) {
 	s := imp.client.progressState
-	if section.playback {
-		if imp.liveClock(ctx, key).After(previous) {
-			return 0, nil
-		}
-		return progressApplied(s.ApplyRemotePlayback(ctx, imp.userID, key, 0, 0, removedAt, previous))
-	}
-	return progressApplied(s.RemoveRemoteWatch(ctx, imp.userID, key, removedAt, previous))
-}
-
-func progressApplied(err error) (int, error) {
-	if errors.Is(err, state.ErrLocalNewer) {
+	if imp.liveClock(ctx, key).After(previous) {
 		return 0, nil
 	}
-	if err != nil {
-		return 0, err
+	var result progressApplication
+	var err error
+	if section.playback {
+		result, err = progressResult(s.ApplyRemotePlayback(ctx, imp.userID, key, 0, 0, removedAt, previous))
+	} else {
+		result, err = progressResult(s.RemoveRemoteWatch(ctx, imp.userID, key, removedAt, previous))
 	}
-	return 1, nil
+	return result.count(), err
 }

@@ -3,6 +3,7 @@ package trakt
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -14,22 +15,23 @@ const progressMatchBatch = 25
 
 func (imp *progressImport) retryUnmatched(ctx context.Context, section progressSection, now time.Time) (int, error) {
 	db, path := imp.client.db, section.path()
-	rows, err := db.QueryContext(ctx, `SELECT trakt_id,match_data FROM trakt_progress_item
-		WHERE user_id=? AND section=? AND rating_key=0 AND match_data<>''
-		ORDER BY match_attempted,event_at,trakt_id LIMIT ?`, imp.userID, path, progressMatchBatch)
+	rows, err := db.QueryContext(ctx, `SELECT trakt_id,rating_key,match_data FROM trakt_progress_item
+		WHERE user_id=? AND section=? AND match_data<>'' AND match_attempted<?
+		ORDER BY match_attempted,event_at,trakt_id LIMIT ?`, imp.userID, path, now.UnixNano(), progressMatchBatch)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
 	type candidate struct {
 		id   int64
+		key  core.RatingKey
 		item progressItem
 	}
 	var batch []candidate
 	for rows.Next() {
 		var row candidate
 		var data string
-		if err := rows.Scan(&row.id, &data); err != nil {
+		if err := rows.Scan(&row.id, &row.key, &data); err != nil {
 			return 0, err
 		}
 		if err := json.Unmarshal([]byte(data), &row.item); err != nil {
@@ -44,20 +46,31 @@ func (imp *progressImport) retryUnmatched(ctx context.Context, section progressS
 
 	imported := 0
 	for _, row := range batch {
-		title, err := imp.matchUnmatched(ctx, section, row.item)
+		var title *core.Title
+		var err error
+		if row.key == 0 {
+			title, err = imp.matchUnmatched(ctx, section, row.item)
+		} else {
+			title, err = imp.client.progressCatalog.StoredTitle(ctx, row.key)
+			if errors.Is(err, core.ErrNotFound) {
+				err = nil
+			}
+		}
 		if err != nil {
 			return imported, err
 		}
-		var key core.RatingKey
+		key, deferred := row.key, true
 		if title != nil {
 			key = title.Key
-			n, err := imp.applyItem(ctx, section, row.item, title)
-			imported += n
+			imp.refreshActivity(ctx)
+			result, err := imp.applyItem(ctx, section, row.item, title)
+			imported += result.count()
 			if err != nil {
 				return imported, err
 			}
+			deferred = result == progressDeferred
 		}
-		if err := imp.finishMatchAttempt(ctx, path, row.id, key, now.UnixNano()); err != nil {
+		if err := imp.finishMatchAttempt(ctx, path, row.id, row.key, key, deferred, now.UnixNano()); err != nil {
 			return imported, err
 		}
 	}
@@ -99,7 +112,7 @@ func (imp *progressImport) matchUnmatched(ctx context.Context, section progressS
 	return c.progressTitle(ctx, ids, core.TypeEpisode)
 }
 
-func (imp *progressImport) finishMatchAttempt(ctx context.Context, path string, id int64, key core.RatingKey, attempted int64) error {
+func (imp *progressImport) finishMatchAttempt(ctx context.Context, path string, id int64, previous, key core.RatingKey, deferred bool, attempted int64) error {
 	tx, err := imp.client.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -110,8 +123,8 @@ func (imp *progressImport) finishMatchAttempt(ctx context.Context, path string, 
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE trakt_progress_item SET rating_key=?, match_attempted=?,
 		match_data=CASE WHEN ?=1 THEN match_data ELSE '' END
-		WHERE user_id=? AND section=? AND trakt_id=? AND rating_key=0`,
-		key, attempted, boolInt(key == 0), imp.userID, path, id); err != nil {
+		WHERE user_id=? AND section=? AND trakt_id=? AND rating_key=? AND match_data<>''`,
+		key, attempted, boolInt(deferred), imp.userID, path, id, previous); err != nil {
 		return err
 	}
 	return tx.Commit()

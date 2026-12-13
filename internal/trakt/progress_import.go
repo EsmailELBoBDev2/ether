@@ -24,14 +24,34 @@ type progressActivities struct {
 }
 
 type activityTimes struct {
-	Watched time.Time `json:"watched_at"`
-	Paused  time.Time `json:"paused_at"`
+	Watched                   time.Time `json:"watched_at"`
+	Paused                    time.Time `json:"paused_at"`
+	watchedKnown, pausedKnown bool
+}
+
+func (a *activityTimes) UnmarshalJSON(data []byte) error {
+	var fields struct {
+		Watched *time.Time `json:"watched_at"`
+		Paused  *time.Time `json:"paused_at"`
+	}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	*a = activityTimes{}
+	if fields.Watched != nil {
+		a.Watched, a.watchedKnown = *fields.Watched, true
+	}
+	if fields.Paused != nil {
+		a.Paused, a.pausedKnown = *fields.Paused, true
+	}
+	return nil
 }
 
 type progressSection struct {
-	media    string
-	playback bool
-	activity time.Time
+	media         string
+	playback      bool
+	activity      time.Time
+	activityKnown bool
 }
 
 func (s progressSection) path() string {
@@ -94,10 +114,10 @@ func (c *Client) checkProgress(ctx context.Context, userID int64, manual bool) (
 		return errors.New("trakt: missing progress activity")
 	}
 	sections := []progressSection{
-		{media: "movies", activity: activities.Movies.Watched},
-		{media: "episodes", activity: activities.Episodes.Watched},
-		{media: "movies", playback: true, activity: activities.Movies.Paused},
-		{media: "episodes", playback: true, activity: activities.Episodes.Paused},
+		{media: "movies", activity: activities.Movies.Watched, activityKnown: activities.Movies.watchedKnown},
+		{media: "episodes", activity: activities.Episodes.Watched, activityKnown: activities.Episodes.watchedKnown},
+		{media: "movies", playback: true, activity: activities.Movies.Paused, activityKnown: activities.Movies.pausedKnown},
+		{media: "episodes", playback: true, activity: activities.Episodes.Paused, activityKnown: activities.Episodes.pausedKnown},
 	}
 	var sectionErr error
 	var retrySections []progressSection
@@ -216,12 +236,15 @@ func (it progressItem) eventTime(playback bool) time.Time {
 }
 
 type remoteItem struct {
-	key       core.RatingKey
-	title     string
-	at        int64
-	progress  float64
-	observed  int64
-	matchData string
+	key         core.RatingKey
+	title       string
+	at          int64
+	progress    float64
+	observed    int64
+	matchData   string
+	fingerprint string
+	pending     bool
+	rekeyed     int
 }
 
 func (imp *progressImport) liveClock(ctx context.Context, key core.RatingKey) time.Time {
@@ -229,9 +252,18 @@ func (imp *progressImport) liveClock(ctx context.Context, key core.RatingKey) ti
 		return time.Time{}
 	}
 	if imp.playing == nil {
-		imp.playing = imp.client.playbackActivity(ctx, imp.userID)
+		imp.refreshActivity(ctx)
 	}
 	return imp.playing[key]
+}
+
+func (imp *progressImport) refreshActivity(ctx context.Context) {
+	if imp.client.playbackActivity != nil {
+		imp.playing = imp.client.playbackActivity(ctx, imp.userID)
+		if imp.playing == nil {
+			imp.playing = map[core.RatingKey]time.Time{}
+		}
+	}
 }
 
 func (imp *progressImport) readSection(ctx context.Context, section progressSection, observed time.Time, manual bool) (int, error) {
@@ -249,7 +281,7 @@ func (imp *progressImport) readSection(ctx context.Context, section progressSect
 	forceHistory := manual && !section.playback
 	var audit bool
 	if !observed.Before(lastAudit.Add(progressAuditInterval)) {
-		audit = prior.observed == 0 || section.playback || !manual && prior.auditPending
+		audit = prior.observed == 0 && !section.activityKnown || prior.observed != 0 && (section.playback || !manual && prior.auditPending)
 		if !audit && !manual {
 			// Rows stored before match data existed need one complete read to
 			// recover their provider IDs. After that the retry queue handles
@@ -284,42 +316,78 @@ func (imp *progressImport) readSection(ctx context.Context, section progressSect
 	if err != nil {
 		return 0, err
 	}
+	// Changed evidence can displace an existing binding. Only a complete
+	// read can tell whether another remote row still points at that title.
+	if !full {
+		for id, prev := range old {
+			if prev.key != 0 && prev.fingerprint != remote[id].providerFingerprint(section.media) {
+				snapshot, err = imp.fetchSection(ctx, section, prior, true)
+				if err != nil {
+					return 0, err
+				}
+				remote, full = snapshot.items, snapshot.full
+				old, err = imp.previousItems(ctx, path, remote, full)
+				if err != nil {
+					return 0, err
+				}
+				break
+			}
+		}
+	}
+	imp.refreshActivity(ctx)
 	changed := make(map[int64]remoteItem)
 	present := make(map[core.RatingKey]bool)
+	displaced := make(map[core.RatingKey]int64)
 	imported := 0
 	for id, item := range remote {
 		prev := old[id]
 		delete(old, id)
-		at := item.Watched
-		if section.playback {
-			at = item.Paused
-		}
-		if !full && prev.at > at.UnixNano() {
-			continue
-		}
-		if prev.at == at.UnixNano() && prev.progress == item.Progress && prev.key != 0 {
+		at := item.eventTime(section.playback).UnixNano()
+		fingerprint := item.providerFingerprint(section.media)
+		sameBinding := prev.key != 0 && prev.fingerprint == fingerprint
+		if !full && prev.at > at || sameBinding && !prev.pending && prev.at == at && prev.progress == item.Progress {
 			present[prev.key] = true
 			continue
 		}
-		title, label, err := imp.client.resolveProgress(ctx, section.media, item)
+
+		var title *core.Title
+		var label string
+		if sameBinding && prev.rekeyed != 0 {
+			// A local rematch moves the binding transactionally. Keep using
+			// it while Trakt reports the same identity.
+			title, err = imp.client.progressCatalog.StoredTitle(ctx, prev.key)
+			if errors.Is(err, core.ErrNotFound) {
+				err = nil
+			}
+			label = prev.title
+		} else {
+			title, label, err = imp.client.resolveProgress(ctx, section.media, item)
+		}
 		if err != nil {
 			return imported, err
 		}
-		cur := remoteItem{title: label, at: at.UnixNano(), progress: item.Progress, observed: observed.UnixNano()}
+		cur := remoteItem{title: label, at: at, progress: item.Progress, observed: observed.UnixNano(), fingerprint: fingerprint}
+		if sameBinding {
+			cur.rekeyed = prev.rekeyed
+		}
+		deferred := title == nil
 		if title != nil {
 			cur.key = title.Key
 			present[cur.key] = true
-			// A deleted repeat play can expose an older watch. Keep the flag
-			// while Trakt still has history for the item.
+			// Keep the flag when a deleted repeat play exposes an older one.
 			if cur.at >= prev.at || cur.key != prev.key {
-				n, err := imp.applyItem(ctx, section, item, title)
-				imported += n
+				result, err := imp.applyItem(ctx, section, item, title)
+				imported += result.count()
 				if err != nil {
 					return imported, err
 				}
+				deferred = result == progressDeferred
 			}
 		}
-		if cur.key == 0 {
+		if full && prev.key != 0 && prev.key != cur.key && (title != nil || !sameBinding) {
+			displaced[prev.key] = max(displaced[prev.key], prev.at)
+		}
+		if deferred {
 			data, err := json.Marshal(item)
 			if err != nil {
 				return imported, err
@@ -335,10 +403,18 @@ func (imp *progressImport) readSection(ctx context.Context, section progressSect
 			removedAt = observed
 		}
 		for _, item := range old {
-			if item.key == 0 || present[item.key] {
+			if item.key != 0 {
+				displaced[item.key] = max(displaced[item.key], prior.observed, item.observed)
+			}
+		}
+		if len(displaced) > 0 {
+			imp.refreshActivity(ctx)
+		}
+		for key, previous := range displaced {
+			if present[key] {
 				continue
 			}
-			n, err := imp.removeItem(ctx, section, item.key, removedAt, time.Unix(0, max(prior.observed, item.observed)))
+			n, err := imp.removeItem(ctx, section, key, removedAt, time.Unix(0, previous))
 			imported += n
 			if err != nil {
 				return imported, err
@@ -360,10 +436,16 @@ func (imp *progressImport) readSection(ctx context.Context, section progressSect
 		}
 	}
 	for id, item := range changed {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO trakt_progress_item(user_id,section,trakt_id,rating_key,title,event_at,progress,observed,match_data)
-			VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,section,trakt_id) DO UPDATE SET rating_key=excluded.rating_key,
-			title=excluded.title,event_at=excluded.event_at,progress=excluded.progress,observed=excluded.observed,match_data=excluded.match_data`,
-			imp.userID, path, id, item.key, item.title, item.at, item.progress, item.observed, item.matchData); err != nil {
+		var attempted int64
+		if item.key != 0 && item.matchData != "" {
+			attempted = observed.UnixNano()
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO trakt_progress_item(user_id,section,trakt_id,rating_key,title,event_at,progress,observed,match_data,provider_fingerprint,binding_rekeyed,match_attempted)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,section,trakt_id) DO UPDATE SET rating_key=excluded.rating_key,
+			title=excluded.title,event_at=excluded.event_at,progress=excluded.progress,observed=excluded.observed,match_data=excluded.match_data,
+			provider_fingerprint=excluded.provider_fingerprint,binding_rekeyed=excluded.binding_rekeyed,
+			match_attempted=excluded.match_attempted`,
+			imp.userID, path, id, item.key, item.title, item.at, item.progress, item.observed, item.matchData, item.fingerprint, item.rekeyed, attempted); err != nil {
 			return imported, err
 		}
 	}
@@ -390,7 +472,7 @@ func (imp *progressImport) markAudit(ctx context.Context, path string, observed 
 	if err := imp.guard(ctx, tx); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO trakt_progress_cursor(user_id, section, audit_attempted) VALUES(?,?,?)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO trakt_progress_cursor(user_id, section, activity, observed, head, total, audit_attempted) VALUES(?,?,0,0,0,0,?)
 		ON CONFLICT(user_id,section) DO UPDATE SET audit_attempted=excluded.audit_attempted`,
 		imp.userID, path, observed.UnixNano()); err != nil {
 		return err
@@ -416,7 +498,7 @@ type progressSnapshot struct {
 func historyDigest(items []progressItem, media string) string {
 	digest := sha256.New()
 	for _, item := range items {
-		_, _ = fmt.Fprintf(digest, "%d:%d:%d\n", item.ID, item.mediaID(media), item.Watched.UnixNano())
+		_, _ = fmt.Fprintf(digest, "%d:%d:%d:%s\n", item.ID, item.mediaID(media), item.Watched.UnixNano(), item.providerFingerprint(media))
 	}
 	return hex.EncodeToString(digest.Sum(nil))
 }
@@ -438,7 +520,7 @@ func (imp *progressImport) fetchSection(ctx context.Context, section progressSec
 	}
 	count, total, last := 0, -1, 0
 	for page := 1; ; page++ {
-		if page > maxPages && (section.playback || page > maxPages+1) {
+		if page > maxPages && (section.playback || page > maxPages+1 || count != maxPages*progressPageSize) {
 			return progressSnapshot{}, errors.New("trakt: progress snapshot exceeds page limit")
 		}
 		var batch []progressItem
@@ -535,14 +617,25 @@ func (it progressItem) mediaID(media string) int64 {
 	return it.Episode.IDs.Trakt
 }
 
+func (it progressItem) providerFingerprint(media string) string {
+	ids := it.Movie.IDs
+	if media == "episodes" {
+		ids = it.Episode.IDs
+		// Show identity and coordinates are also used by episode retries.
+		return fmt.Sprintf("%d:%d:%q/%d:%d:%q/%d/%d", ids.TMDB, ids.TVDB, ids.IMDB,
+			it.Show.IDs.TMDB, it.Show.IDs.TVDB, it.Show.IDs.IMDB, it.Episode.Season, it.Episode.Number)
+	}
+	return fmt.Sprintf("%d:%d:%q", ids.TMDB, ids.TVDB, ids.IMDB)
+}
+
 func (imp *progressImport) previousItems(ctx context.Context, path string, remote map[int64]progressItem, full bool) (map[int64]remoteItem, error) {
 	db := imp.client.db
 	old := make(map[int64]remoteItem)
-	const query = `SELECT trakt_id,rating_key,title,event_at,progress,observed FROM trakt_progress_item WHERE user_id=? AND section=?`
+	const query = `SELECT trakt_id,rating_key,title,event_at,progress,observed,provider_fingerprint,match_data<>'',binding_rekeyed FROM trakt_progress_item WHERE user_id=? AND section=?`
 	if !full {
 		for id := range remote {
 			var it remoteItem
-			err := db.QueryRowContext(ctx, query+` AND trakt_id=?`, imp.userID, path, id).Scan(&id, &it.key, &it.title, &it.at, &it.progress, &it.observed)
+			err := db.QueryRowContext(ctx, query+` AND trakt_id=?`, imp.userID, path, id).Scan(&id, &it.key, &it.title, &it.at, &it.progress, &it.observed, &it.fingerprint, &it.pending, &it.rekeyed)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
@@ -561,7 +654,7 @@ func (imp *progressImport) previousItems(ctx context.Context, path string, remot
 	for rows.Next() {
 		var id int64
 		var it remoteItem
-		if err := rows.Scan(&id, &it.key, &it.title, &it.at, &it.progress, &it.observed); err != nil {
+		if err := rows.Scan(&id, &it.key, &it.title, &it.at, &it.progress, &it.observed, &it.fingerprint, &it.pending, &it.rekeyed); err != nil {
 			return nil, err
 		}
 		old[id] = it

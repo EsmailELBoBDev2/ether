@@ -87,6 +87,9 @@ func (s *Session) noteFirstFragmentLocked(r *run, track, segment int, path strin
 	}
 	r.firstFragmentAt = time.Now()
 	r.firstFragmentTrack, r.firstFragmentSegment = track, segment
+	if segment == r.startSeg && r.openingSpeedKey.source != "" && r.openingSpeedKey.source == s.openingSource {
+		s.m.openingSpeeds.record(r.openingSpeedKey, r.firstFragmentAt, r.firstFragmentAt.Sub(r.requested))
+	}
 	attrs := []any{"run", r.seq, "track", track, "segment", segment,
 		"run_ms", r.firstFragmentAt.Sub(r.started).Milliseconds(), "session_ms", r.firstFragmentAt.Sub(s.created).Milliseconds()}
 	if file, err := os.Stat(path); err == nil {

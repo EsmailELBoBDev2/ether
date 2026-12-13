@@ -584,6 +584,11 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	if !req.PrepareOnly {
 		request.ReplaySource = sourceRevision(ps)
+		if _, local := ps.Source.(core.LocalFileSource); local {
+			request.OpeningSourceBufferedUntil = ps.Info.Duration
+		} else if ps.Decision == core.DecisionDirectPlay {
+			request.OpeningSourceBufferedUntil = ps.BufferedUntil
+		}
 	}
 	protocol := string(s.public.Protocol)
 	request.TextSubtitleStreams = textSubtitleStreams(protocol, s.caps, ps.Info)
@@ -1722,8 +1727,8 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 	// AVPlayer can stay on the SDR range even when it has enough bandwidth
 	// for every PQ variant. Keep the HDR10 master's switching set in PQ
 	// when the client declares support for that output.
-	hdr10Client := !s.caps.ExplicitNoHDR && (s.caps.HDR10 ||
-		slices.Contains(s.caps.HDRFormats, "hdr10") || slices.Contains(s.caps.HDRFormats, "hdr10+"))
+	hdr10Client := !s.caps.ExplicitNoHDR && (slices.Contains(s.caps.HDRFormats, "hdr10") ||
+		(len(s.caps.HDRFormats) == 0 && s.caps.HDR10))
 	if fs, ok := hs.(core.HLSSDRFallbackSession); ok && s.public.Protocol == "vela" &&
 		!(outputRange == "hdr10" && hdr10Client) && body.String() != "#EXTM3U\n" {
 		if rung, ok := fs.SDRFallbackRung(); ok {

@@ -234,6 +234,7 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 		s.resumeWarm = nil
 	}
 	s.replayKey, s.replaySegments = [32]byte{}, nil
+	s.openingSource = ""
 	s.input = inputURL
 	s.info = info
 	s.decision = next
@@ -561,6 +562,7 @@ func (s *Session) SkipDamagedSegment(ctx context.Context, inputURL string, info 
 				}
 			}
 			s.replayKey, s.replaySegments = [32]byte{}, nil
+			s.openingSource = ""
 			s.releaseID = core.ReplacementRelease(ctx)
 			s.input = inputURL
 			s.info = info

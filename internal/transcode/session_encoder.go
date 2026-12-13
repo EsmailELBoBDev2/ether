@@ -398,7 +398,8 @@ func (s *Session) primeOpening(selected chan struct{}) {
 		return
 	}
 	if err := s.tryStartRunForLocked(s.startupSegment, false, "prime opening"); err != nil {
-		s.primedOpeningRendition = ""
+		// Keep the published choice stable. Its first request can retry
+		// starting the same rendition if the background prime was deferred.
 		if err != errStartSuperseded {
 			s.log.Debug("opening segment prime deferred to player", "segment", s.startupSegment, "err", err)
 		}
@@ -419,6 +420,12 @@ func (s *Session) selectOpeningPrimeLocked() bool {
 			return false
 		}
 		opening := AdaptiveOpeningRungs(rungs)[0]
+		for _, candidate := range rungs {
+			if s.canPrimeUHDLocked(candidate) {
+				opening = candidate
+				break
+			}
+		}
 		track := slices.IndexFunc(s.rungs, func(r rung) bool { return r.id == opening.ID })
 		if track < 0 {
 			return false
@@ -889,6 +896,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	spec.CopiedAudioCut = s.copiedFMP4AudioCutLocked(spec, seg)
 	r := &run{
+		requested:   runRequested,
 		releaseID:   s.releaseID,
 		reason:      cause,
 		chunks:      cr,
@@ -1267,6 +1275,10 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	s.preparationLocked("encoder-start", r.track)
 	r.proc = proc
+	if spec.AdaptiveHLS && !spec.FastStart && !s.liveInput && !s.archiveInput &&
+		!s.speculative && s.plan != nil {
+		r.openingSpeedKey = s.uhdOpeningSpeedKey(r.spec, runHW, s.plan.Dur(seg))
+	}
 	startLog := runLog
 	if identity, ok := proc.(core.ProcessIdentity); ok {
 		startLog = startLog.With("pid", identity.PID())

@@ -291,6 +291,7 @@ func (m *Manager) stageExternalSubtitle(dir string, info core.MediaInfo, source 
 // Manager runs ffmpeg for Ether. It implements core.Transcoder.
 type Manager struct {
 	replayOpenings replayOpenings
+	openingSpeeds  openingSpeeds
 	state          atomic.Pointer[hardwareState]
 	detecting      atomic.Bool
 	hwDetect       *hwDetectWorker
@@ -1814,6 +1815,8 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	s := &Session{
 		hw:                      hw,
 		replayProbe:             replayProbe,
+		openingSource:           req.ReplaySource,
+		openingBufferedUntil:    req.OpeningSourceBufferedUntil,
 		mediaGeneration:         mediaGeneration,
 		archiveInput:            req.ArchiveInput,
 		archiveTrim:             req.ArchiveTrim,

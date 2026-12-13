@@ -39,6 +39,9 @@ type HLSRequest struct {
 	// ReplaySource is the authorized source file revision for local opening reuse.
 	ReplaySource string `json:"-"`
 
+	// OpeningSourceBufferedUntil is the known source read-ahead at startup.
+	OpeningSourceBufferedUntil time.Duration `json:"-"`
+
 	// WaitForEncoder gives interactive starts a bounded wait at the local encoder.
 	// EncoderViewer identifies a viewer in owner-only capacity diagnostics.
 	WaitForEncoder bool   `json:"-"`

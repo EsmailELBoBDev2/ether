@@ -44,6 +44,10 @@ type Session struct {
 	measuredMKVOpening time.Duration
 	measuredMKVCuts    []matroskaCut
 	measuredMKVEOF     bool
+
+	openingSource        string
+	openingBufferedUntil time.Duration
+
 	// Explicit quality sessions retire the old run before starting a rung.
 	serialRungs             bool
 	adaptiveHLS             bool
@@ -346,6 +350,8 @@ type mkvDelivery struct {
 
 // run is one ffmpeg process producing segments from startSeg on.
 type run struct {
+	openingSpeedKey      openingSpeedKey
+	requested            time.Time
 	firstFragmentAt      time.Time
 	firstFragmentTrack   int
 	firstFragmentSegment int

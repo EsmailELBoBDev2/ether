@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -154,28 +153,31 @@ waitForWindow:
 		}
 		canExtract := s.seekableTextSubtitles && !s.liveInput && !s.archiveInput && s.info.Duration > from && to > from &&
 			(!s.measuredMKV || n < len(s.measuredMKVCuts))
-		canConfirmSilence := canExtract && canProbeSubRipWindow(s.info, track)
+		ass := assCodec(track.Codec)
+		needsSilenceProof := ass || canExtract && canProbeSubRipWindow(s.info, track)
+		// Encoder progress is useful for inputs that cannot be read on demand.
+		// Seekable ASS windows use an independent bounded read for silence.
+		subtitleReady := false
+		if cur := s.cur; !canExtract && cur != nil && cur.startSeg <= n {
+			subtitleReady = cur.textSubtitleThrough[index] >= to ||
+				cur.finished && !cur.stopped && cur.err == nil && cur.textSubtitleEOF[index] && n <= cur.maxDone
+		}
 		changed := s.changed
 		if ready {
 			dir := s.textSubtitleDir(index)
 			s.mu.Unlock()
 			collected, err := s.TextSubtitleCues(index, from, to)
-			if err != nil {
+			if err != nil && !errors.Is(err, errIncompleteTextCues) {
 				http.NotFound(w, r)
 				return
 			}
-			if !canConfirmSilence {
-				cues = collected
-				break
+			if errors.Is(err, errIncompleteTextCues) && !canExtract {
+				http.Error(w, "subtitle window unavailable", http.StatusServiceUnavailable)
+				return
 			}
 			collected = cuesInSegment(collected, from, to)
-			// The video muxer can finish this segment before FFmpeg writes
-			// its separate subtitle output, especially on the first segment
-			// after a seek. Prefer the packet probe for an empty window where
-			// it can stop at the video clock even during long stretches of silence.
-			// If that probe already ended without cues, the collected window is
-			// the best answer; waiting would only hold the player until timeout.
-			if len(collected) > 0 || (attempted && extraction == nil) {
+			if err == nil && (len(collected) > 0 || !needsSilenceProof || subtitleReady ||
+				!ass && attempted && extraction == nil) {
 				cues = collected
 				break
 			}
@@ -246,7 +248,7 @@ waitForWindow:
 			break waitForWindow
 		}
 	}
-	sort.SliceStable(cues, func(i, j int) bool { return cues[i].Start < cues[j].Start })
+	cues = orderedTextCues(cues)
 	// fMP4 timestamps and subtitle cues use the title clock. TS's child muxer
 	// adds 1.4 seconds to that clock (the usual HLS transport offset).
 	s.mu.Lock()
@@ -254,14 +256,7 @@ waitForWindow:
 	if s.container == ContainerMPEGTS {
 		offset = 126000
 	}
-	ass := false
-	if track := findStream(s.info, index, "subtitle"); track != nil {
-		ass = assCodec(track.Codec)
-	}
 	s.mu.Unlock()
-	if ass {
-		cues = mergeRepeatedCues(cues)
-	}
 	body := subtitles.RenderVTT(cuesInSegment(cues, from, to))
 	body = strings.Replace(body, "WEBVTT\n", "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:"+strconv.FormatInt(offset, 10)+"\n", 1)
 	w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
@@ -280,23 +275,4 @@ func cuesInSegment(cues []subtitles.Cue, from, to time.Duration) []subtitles.Cue
 
 func assCodec(codec string) bool {
 	return codec == "ass" || codec == "ssa"
-}
-
-// mergeRepeatedCues joins cues with the same text that overlap or touch.
-// ASS karaoke and typesetting repeat one line as many timed events (one per
-// syllable or animation step); without their styling, WebVTT would stack the
-// same words several times. Only ASS and SSA tracks are merged: in SubRip or
-// WebVTT a repeated line is the author's. Cues must be sorted by start.
-func mergeRepeatedCues(cues []subtitles.Cue) []subtitles.Cue {
-	out := make([]subtitles.Cue, 0, len(cues))
-	last := make(map[string]int, len(cues))
-	for _, cue := range cues {
-		if i, ok := last[cue.Text]; ok && cue.Start <= out[i].End {
-			out[i].End = max(out[i].End, cue.End)
-			continue
-		}
-		last[cue.Text] = len(out)
-		out = append(out, cue)
-	}
-	return out
 }

@@ -15,6 +15,7 @@ import (
 type Cue struct {
 	Start, End time.Duration
 	Text       string
+	SourceID   string `json:",omitempty"` // Optional identity of the authored event.
 }
 
 // AcceptsUploadFormat is the Plex Web upload format check: case-sensitive

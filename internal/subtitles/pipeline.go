@@ -41,55 +41,13 @@ func MovieHash(r io.ReaderAt, size int64) (string, error) {
 	return fmt.Sprintf("%016x", sum), nil
 }
 
-// ParseASS converts Dialogue events using the declared Format field. Styling,
-// positioning and karaoke effects are deliberately dropped for text fallbacks.
+// ParseASS returns plain dialogue for timing and text fallback callers.
 func ParseASS(text string) ([]Cue, error) {
+	var decoder ASSDecoder
 	var out []Cue
-	var fields []string
-	events := false
-	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "[") {
-			events = strings.EqualFold(line, "[Events]")
-			continue
-		}
-		if !events {
-			continue
-		}
-		name, value, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		value = strings.TrimSpace(value)
-		if strings.EqualFold(name, "Format") {
-			fields = strings.Split(strings.ToLower(value), ",")
-			for i := range fields {
-				fields[i] = strings.TrimSpace(fields[i])
-			}
-			continue
-		}
-		if !strings.EqualFold(name, "Dialogue") || len(fields) == 0 {
-			continue
-		}
-		parts := strings.SplitN(value, ",", len(fields))
-		if len(parts) != len(fields) {
-			continue
-		}
-		var start, end time.Duration
-		body := ""
-		for i, f := range fields {
-			switch f {
-			case "start":
-				start = assTime(parts[i])
-			case "end":
-				end = assTime(parts[i])
-			case "text":
-				body = parts[i]
-			}
-		}
-		body = ASSDialogueText(body, false)
-		if start >= 0 && end > start && strings.TrimSpace(body) != "" {
-			out = append(out, Cue{Start: start, End: end, Text: body})
+	for line := range strings.SplitSeq(text, "\n") {
+		if cue, ok := decoder.Line(line); ok {
+			out = append(out, cue)
 		}
 	}
 	if len(out) == 0 {
@@ -98,6 +56,7 @@ func ParseASS(text string) ([]Cue, error) {
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Start < out[j].Start })
 	return out, nil
 }
+
 func assTime(raw string) time.Duration {
 	parts := strings.Split(strings.TrimSpace(raw), ":")
 	if len(parts) != 3 {

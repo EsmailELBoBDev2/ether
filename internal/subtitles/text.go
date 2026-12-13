@@ -2,6 +2,7 @@ package subtitles
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -163,18 +164,50 @@ var (
 
 var assLineBreaks = strings.NewReplacer(`\N`, "\n", `\n`, "\n", `\h`, " ")
 
-var assBasicStyles = strings.NewReplacer(
-	`{\i1}`, "<i>", `{\i0}`, "</i>",
-	`{\b1}`, "<b>", `{\b0}`, "</b>",
-	`{\u1}`, "<u>", `{\u0}`, "</u>",
-)
+var assStyleTag = regexp.MustCompile(`\\([ibu])([01])(?:[^0-9]|$)`)
 
 // ASSDialogueText converts an ASS event's text field to cue text. When
 // keepStyles is set, basic bold, italic and underline overrides become markup.
 func ASSDialogueText(body string, keepStyles bool) string {
 	body = stripASSDrawings(body)
 	if keepStyles {
-		body = assBasicStyles.Replace(body)
+		var active []byte
+		var out strings.Builder
+		at := 0
+		for _, block := range tagRe.FindAllStringIndex(body, -1) {
+			out.WriteString(body[at:block[0]])
+			at = block[1]
+			next := append([]byte(nil), active...)
+			for _, tag := range strings.Split(body[block[0]+1:block[1]-1], `\`) {
+				match := assStyleTag.FindStringSubmatch(`\` + tag)
+				if match == nil {
+					continue
+				}
+				style := match[1][0]
+				i := slices.Index(next, style)
+				if match[2] == "1" && i < 0 {
+					next = append(next, style)
+				} else if match[2] == "0" && i >= 0 {
+					next = slices.Delete(next, i, i+1)
+				}
+			}
+			common := 0
+			for common < min(len(active), len(next)) && active[common] == next[common] {
+				common++
+			}
+			for i := len(active) - 1; i >= common; i-- {
+				out.WriteString("</" + string(active[i]) + ">")
+			}
+			for _, style := range next[common:] {
+				out.WriteString("<" + string(style) + ">")
+			}
+			active = next
+		}
+		out.WriteString(body[at:])
+		for i := len(active) - 1; i >= 0; i-- {
+			out.WriteString("</" + string(active[i]) + ">")
+		}
+		body = out.String()
 	}
 	body = tagRe.ReplaceAllString(body, "")
 	return CleanCueText(assLineBreaks.Replace(body))

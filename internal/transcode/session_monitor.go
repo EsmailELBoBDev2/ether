@@ -198,6 +198,16 @@ func (s *Session) watch(r *run) {
 				r.previewTap.finish(nil)
 				s.removals.remove(r.previewTap.path)
 			}
+			// Only the watch goroutine reads parser state. Publish EOF
+			// readiness after the final tee collection.
+			s.mu.Lock()
+			if len(r.textSubtitles) > 0 {
+				r.textSubtitleEOF = make(map[int]bool, len(r.textSubtitles))
+				for index, state := range r.textSubtitles {
+					r.textSubtitleEOF[index] = state.drained
+				}
+			}
+			s.mu.Unlock()
 			s.finish(r)
 			s.mu.Lock()
 			obsolete := s.cur != r

@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -250,7 +249,8 @@ func (st *textCueStore) close() <-chan struct{} {
 type textSubtitleRead struct {
 	offset  int64
 	pending []byte
-	format  string
+	decoder subtitles.ASSDecoder
+	drained bool
 }
 
 func (s *Session) textSubtitleDir(index int) string {
@@ -263,9 +263,8 @@ func (s *Session) textSubtitleDir(index int) string {
 	// collected again. Other codecs keep their windows.
 	version := "v1"
 	if assCodec(track.Codec) {
-		version = "v2"
+		version = "v3-events"
 	}
-	version += "-intervals"
 	if s.container == ContainerMatroska {
 		// Older runs could store seek-relative times for this container.
 		version += "-mkv-title-clock"
@@ -282,13 +281,25 @@ func (s *Session) collectTextSubtitles(r *run) {
 		r.textSubtitles = make(map[int]*textSubtitleRead)
 	}
 	for index, path := range r.spec.TextSubtitlePaths {
+		s.mu.Lock()
+		track := findStream(s.info, index, "subtitle")
+		dir := s.textSubtitleDir(index)
+		s.mu.Unlock()
+		if dir == "" {
+			continue
+		}
 		state := r.textSubtitles[index]
 		if state == nil {
-			state = &textSubtitleRead{}
+			state = &textSubtitleRead{decoder: subtitles.ASSDecoder{Styled: assCodec(track.Codec)}}
 			r.textSubtitles[index] = state
 		}
+		state.drained = false
 		st, err := os.Stat(path)
-		if err != nil || st.Size() <= state.offset {
+		if err != nil {
+			continue
+		}
+		if st.Size() <= state.offset {
+			state.drained = state.decoder.HasFormat() && len(state.pending) == 0
 			continue
 		}
 		file, err := os.Open(path)
@@ -308,35 +319,24 @@ func (s *Session) collectTextSubtitles(r *run) {
 			if i < 0 {
 				break
 			}
-			line := strings.TrimSpace(string(state.pending[:i]))
+			cue, ok := state.decoder.Line(string(state.pending[:i]))
 			state.pending = state.pending[i+1:]
-			if strings.HasPrefix(line, "Format:") {
-				state.format = line
-			}
-			if strings.HasPrefix(line, "Dialogue:") && state.format != "" {
-				got, e := subtitles.ParseASS("[Events]\n" + state.format + "\n" + line + "\n")
-				if e == nil {
-					cues = append(cues, got...)
-				}
+			if ok {
+				cues = append(cues, cue)
 			}
 		}
 		if len(state.pending) > 1<<20 {
 			state.pending = nil
 		}
+		state.drained = state.offset == st.Size() && state.decoder.HasFormat() && len(state.pending) == 0
 		if len(cues) == 0 {
 			continue
 		}
-		s.mu.Lock()
-		dir := s.textSubtitleDir(index)
-		s.mu.Unlock()
-		if dir == "" {
-			continue
-		}
 		windows := make(map[int64][]subtitles.Cue)
+		through := time.Duration(0)
 		for _, cue := range cues {
 			if !r.spec.titleClock() && !r.spec.LiveInput {
-				// Runs with rebased timestamps write the ASS output on the
-				// input seek clock. The shared cue store uses title time.
+				// The shared cue store uses title time.
 				offset := r.spec.Start
 				if r.spec.HasSeekFrom {
 					offset = r.spec.SeekFrom
@@ -344,11 +344,23 @@ func (s *Session) collectTextSubtitles(r *run) {
 				cue.Start += offset
 				cue.End += offset
 			}
+			through = max(through, cue.Start)
 			addTextCue(windows, cue)
 		}
 		for minute, cues := range windows {
 			s.m.enqueueTextCues(dir, minute, cues)
 		}
+		s.mu.Lock()
+		if s.cur == r && s.textSubtitleDir(index) == dir {
+			if r.textSubtitleThrough == nil {
+				r.textSubtitleThrough = make(map[int]time.Duration)
+			}
+			r.textSubtitleThrough[index] = max(r.textSubtitleThrough[index], through)
+			if s.changed != nil {
+				s.broadcastLocked()
+			}
+		}
+		s.mu.Unlock()
 	}
 }
 
@@ -492,6 +504,10 @@ func (st *textCueStore) readRange(dir string, from, to time.Duration) ([]subtitl
 			return nil, errIncompleteTextCues
 		}
 	}
+	return orderedTextCues(cues), nil
+}
+
+func orderedTextCues(cues []subtitles.Cue) []subtitles.Cue {
 	sort.SliceStable(cues, func(i, j int) bool { return cues[i].Start < cues[j].Start })
-	return cues, nil
+	return cues
 }

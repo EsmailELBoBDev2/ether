@@ -517,6 +517,61 @@ type etherStream struct {
 	File        string   `json:"file,omitempty"`
 }
 
+// prepareAddonStream preserves a real filename for identity checks and
+// uses the plugin's release label for display.
+func prepareAddonStream(st stremio.Stream, eb etherStream) stremio.Stream {
+	if eb.ReleaseName != "" {
+		hint := strings.TrimSpace(st.BehaviorHints.Filename)
+		if nzb.IsVideoExt(hint[strings.LastIndexByte(hint, '.')+1:]) {
+			st.ReleaseLabel = eb.ReleaseName
+		} else {
+			st.BehaviorHints.Filename = eb.ReleaseName
+		}
+		if st.Description == "" && st.Title == "" {
+			st.Title = eb.ReleaseName
+		}
+	}
+	if eb.Size > 0 {
+		st.BehaviorHints.VideoSize = eb.Size
+	}
+	return st
+}
+
+// directStreamName prefers the release name, then the stream title. File
+// streams can fall back to the file's basename, and lazy streams to Name.
+func directStreamName(st stremio.Stream, eb etherStream) string {
+	file := strings.TrimSpace(eb.File)
+	fallback := strings.TrimSpace(st.Name)
+	if file != "" {
+		fallback = file[strings.LastIndexAny(file, `/\`)+1:]
+	}
+	return cmp.Or(strings.TrimSpace(eb.ReleaseName), strings.TrimSpace(st.Title), fallback)
+}
+
+func withStreamLanguages(rel core.Release, languages []string) core.Release {
+	if len(languages) > 0 {
+		rel.Info.Languages = mergeLanguages(rel.Info.Languages, languages)
+	}
+	return rel
+}
+
+func directAddonRelease(name string, size int64, cat int, guid string, languages []string) core.Release {
+	rel := core.Release{Name: name, Size: size, Category: cat, Info: releaseparse.Parse(name), Protocol: "direct", GUID: guid}
+	return withStreamLanguages(rel, languages)
+}
+
+func (s *StreamSources) addonFileIdentity(ctx context.Context, rec plugins.Record, file string) (string, int64, error) {
+	if rec.Manifest.RuntimeKind() == "remote" {
+		f, err := s.validateRemoteFile(ctx, rec.ID, file)
+		return f.full, 0, err
+	}
+	resolved, info, err := s.validateLocalFile(ctx, rec.ID, file)
+	if err != nil {
+		return "", 0, err
+	}
+	return resolved, info.Size(), nil
+}
+
 // convert turns an answer into releases in the add-on's order. Ordinary
 // streams go through stremio.Convert; an Ether plugin's lazy and local-file
 // streams become direct releases opened at play time.
@@ -525,12 +580,9 @@ func (b *addonBackend) convert(ctx context.Context, rec plugins.Record, req core
 	if u, err := stremio.NormalizeURL(rec.SourceURL); err == nil {
 		origin = stremio.Origin(u)
 	}
-	type extra struct {
-		langs []string
-	}
 	ordinary := make([]stremio.Stream, 0, len(streams))
 	ordinaryAt := make([]int, 0, len(streams))
-	extras := map[int]extra{}
+	languages := map[int][]string{}
 	direct := map[int]core.Release{}
 	for i := range streams {
 		st := streams[i]
@@ -539,40 +591,23 @@ func (b *addonBackend) convert(ctx context.Context, rec plugins.Record, req core
 			_ = json.Unmarshal(st.Ether, &eb)
 		}
 		if eb.Lazy || strings.TrimSpace(eb.File) != "" {
+			eb.ReleaseName = directStreamName(st, eb)
 			if rel, ok := b.s.directRelease(ctx, rec, req, eb); ok {
 				direct[i] = rel
 			}
 			continue
 		}
-		if eb.ReleaseName != "" {
-			hint := strings.TrimSpace(st.BehaviorHints.Filename)
-			if nzb.IsVideoExt(hint[strings.LastIndexByte(hint, '.')+1:]) {
-				// The release label belongs in display and ranking. The actual
-				// media filename must reach the converter's identity checks.
-				st.ReleaseLabel = eb.ReleaseName
-			} else {
-				st.BehaviorHints.Filename = eb.ReleaseName
-			}
-			if st.Description == "" && st.Title == "" {
-				st.Title = eb.ReleaseName
-			}
-		}
-		if eb.Size > 0 {
-			st.BehaviorHints.VideoSize = eb.Size
-		}
 		if len(eb.Languages) > 0 {
-			extras[len(ordinary)] = extra{langs: eb.Languages}
+			languages[i] = eb.Languages
 		}
-		ordinary = append(ordinary, st)
+		ordinary = append(ordinary, prepareAddonStream(st, eb))
 		ordinaryAt = append(ordinaryAt, i)
 	}
 	conv := stremio.Convert(ordinary, req, look, stremio.ConvertOptions{Origin: origin, Instance: b.instance})
 	byStream := map[int]core.Release{}
 	for j, rel := range conv.Releases {
-		src := conv.Source[j]
-		if ex, ok := extras[src]; ok {
-			rel.Info.Languages = mergeLanguages(rel.Info.Languages, ex.langs)
-		}
+		src := ordinaryAt[conv.Source[j]]
+		rel = withStreamLanguages(rel, languages[src])
 		if rec.Manifest.Ether != nil {
 			rel.PluginStream = true
 		}
@@ -581,7 +616,7 @@ func (b *addonBackend) convert(ctx context.Context, rec plugins.Record, req core
 		}
 		rel.TitleIDs = req.IDs
 		rel.TitleIDsEchoed = true
-		byStream[ordinaryAt[src]] = rel
+		byStream[src] = rel
 	}
 	for i, rel := range direct {
 		byStream[i] = rel
@@ -720,11 +755,8 @@ func header(h map[string]string, name string) string {
 // directRelease builds the release of an Ether plugin's lazy or local-file
 // stream. Its GUID carries what FetchNZB needs to open it at play time.
 func (s *StreamSources) directRelease(ctx context.Context, rec plugins.Record, req core.SearchRequest, eb etherStream) (core.Release, bool) {
-	name := strings.TrimSpace(eb.ReleaseName)
+	name := directStreamName(stremio.Stream{}, eb)
 	file := strings.TrimSpace(eb.File)
-	if name == "" && file != "" {
-		name = file[strings.LastIndexAny(file, `/\`)+1:]
-	}
 	if name == "" {
 		return core.Release{}, false
 	}
@@ -732,21 +764,11 @@ func (s *StreamSources) directRelease(ctx context.Context, rec plugins.Record, r
 	if req.Type != core.TypeMovie {
 		cat = 5000
 	}
-	rel := core.Release{Name: name, Size: eb.Size, Category: cat, Info: releaseparse.Parse(name), TitleIDs: req.IDs, TitleIDsEchoed: true, Protocol: "direct"}
-	if len(eb.Languages) > 0 {
-		rel.Info.Languages = mergeLanguages(rel.Info.Languages, eb.Languages)
-	}
+	rel := directAddonRelease(name, eb.Size, cat, "", eb.Languages)
+	rel.TitleIDs, rel.TitleIDsEchoed = req.IDs, true
 	switch {
 	case file != "":
-		var resolved string
-		var err error
-		if rec.Manifest.RuntimeKind() == "remote" {
-			var f remoteFile
-			f, err = s.validateRemoteFile(ctx, rec.ID, file)
-			resolved = f.full
-		} else {
-			resolved, _, err = s.validateLocalFile(ctx, rec.ID, file)
-		}
+		resolved, _, err := s.addonFileIdentity(ctx, rec, file)
 		if err != nil {
 			return core.Release{}, false
 		}

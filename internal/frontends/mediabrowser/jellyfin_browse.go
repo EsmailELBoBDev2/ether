@@ -1529,6 +1529,9 @@ func (i *instance) attachParentArtwork(r *http.Request, viewer *frontend.Viewer,
 
 // parentShowKey resolves the series relationship for season and episode rows.
 func parentShowKey(title frontend.Title) frontend.RatingKey {
+	if _, track := title.MusicTrack(); track {
+		return 0
+	}
 	if title.ShowKey != 0 {
 		return title.ShowKey
 	}

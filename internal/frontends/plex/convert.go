@@ -499,7 +499,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 				}
 				m.ParentThumb = m.ParentKey + "/thumb/" + stamp
 			}
-			if isTrack && track.CoverOwner == track.Album.Key || !isTrack && t.Key.IsPluginKey() && m.Thumb == "" {
+			if m.Thumb == "" && (isTrack && track.CoverOwner == track.Album.Key || !isTrack && t.Key.IsPluginKey()) {
 				m.Thumb = m.ParentThumb
 			}
 		}

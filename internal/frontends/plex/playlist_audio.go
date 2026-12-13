@@ -161,7 +161,8 @@ func (s *Server) writePluginPlaylistItems(w http.ResponseWriter, r *http.Request
 	ctx := r.Context()
 	pr := FromContext(ctx)
 	q := r.URL.Query()
-	if status := playlistQueryStatus(q, true); status != 0 {
+	query, status := parsePlaylistQuery(q, true)
+	if status != 0 {
 		writeHTTPError(w, status)
 		return
 	}
@@ -173,7 +174,9 @@ func (s *Server) writePluginPlaylistItems(w http.ResponseWriter, r *http.Request
 	if q.Has("type") && q.Get("type") != "-1" && q.Get("type") != strconv.Itoa(typeNumTrack) {
 		tracks = nil
 	}
-	total := len(tracks)
+	s.sortPlaylistTitles(ctx, pr, tracks, query)
+	total := query.total(len(tracks))
+	tracks = tracks[:total]
 	lo, hi := pr.window(total)
 	rows := s.renderTitles(ctx, pr, tracks[lo:hi], renderOpts{media: true, storedOnly: true})
 	for i := range rows {

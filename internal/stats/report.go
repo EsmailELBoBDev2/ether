@@ -26,7 +26,7 @@ func init() {
 }
 
 func reportPredicate(since, until time.Time, user int64, prefix string) (string, []any) {
-	where := prefix + `started>=? AND ` + prefix + `started<? AND ` + successfulPlayFilter(prefix)
+	where := prefix + `started>=? AND ` + prefix + `started<? AND ` + summaryPlayFilter
 	args := []any{since.Unix(), until.Unix()}
 	if user != 0 {
 		where += ` AND ` + prefix + `user_id=?`
@@ -136,7 +136,7 @@ func (s *Service) peakStreams(ctx context.Context, out *Summary, user int64) err
 	), period AS (
 		SELECT CASE WHEN started<window_start THEN window_start ELSE started END AS begin_at,
 			CASE WHEN ended=0 THEN open_end WHEN ended>window_end THEN window_end ELSE ended END AS finish
-		FROM candidates CROSS JOIN bounds WHERE `+successfulPlayFilter("")+viewer+`
+		FROM candidates CROSS JOIN bounds WHERE `+summaryPlayFilter+viewer+`
 	), edges AS (
 		SELECT begin_at AS at,1 AS delta FROM period WHERE finish>begin_at
 		UNION ALL

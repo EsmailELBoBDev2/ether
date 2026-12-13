@@ -933,9 +933,7 @@ func mergePlatformBuckets(raw []Bucket) []Bucket {
 // A play delivered media. A failed attempt stays in History, marked
 // with its error, but is not a play, and neither is a zero-byte row an
 // earlier version recorded for a probe or a duplicate open.
-func successfulPlayFilter(prefix string) string {
-	return `(` + prefix + `bytes>0 OR ` + prefix + `watched_ms>0)`
-}
+const summaryPlayFilter = `(bytes>0 OR watched_ms>0)`
 
 func (s *Service) daysWindow(days int) (since, until time.Time) {
 	if days <= 0 {
@@ -965,7 +963,7 @@ func (s *Service) Activity(ctx context.Context, days int, tzMinutes ...int) ([]c
 	since, until := s.daysWindow(days)
 	shift := tzShift(tzMinutes...)
 	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(
-		`SELECT (started+%d)/86400,COUNT(*),CAST(COALESCE(SUM(watched_ms),0) AS BIGINT),COUNT(DISTINCT user_id) FROM stats_plays WHERE started>=? AND started<? AND `+successfulPlayFilter("")+` GROUP BY 1 ORDER BY 1`,
+		`SELECT (started+%d)/86400,COUNT(*),CAST(COALESCE(SUM(watched_ms),0) AS BIGINT),COUNT(DISTINCT user_id) FROM stats_plays WHERE started>=? AND started<? AND `+summaryPlayFilter+` GROUP BY 1 ORDER BY 1`,
 		shift,
 	), since.Unix(), until.Unix())
 	if err != nil {

@@ -824,6 +824,10 @@ func (c *Cache) Remove(releaseID string) error {
 	if c.shared != nil {
 		return c.shared.remove(releaseID)
 	}
+	return c.removeLocal(releaseID, false)
+}
+
+func (c *Cache) removeLocal(releaseID string, requireIdle bool) error {
 	c.evictMu.Lock() // a floor measurement must not see these bytes half-freed
 	defer c.evictMu.Unlock()
 	c.drainPendingUnlinks()
@@ -848,6 +852,9 @@ func (c *Cache) Remove(releaseID string) error {
 		return err
 	}
 
+	if requireIdle && c.refreshProtection()[releaseID] {
+		return errors.New("release still in use")
+	}
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -1725,14 +1732,14 @@ func (c *Cache) savePinsWithWarning() {
 	if err == nil {
 		return
 	}
-	now := c.now()
+	now := time.Now()
 	c.pinLogMu.Lock()
-	log := c.lastPinLog.IsZero() || now.Before(c.lastPinLog) || now.Sub(c.lastPinLog) >= time.Minute
-	if log {
+	warn := now.Sub(c.lastPinLog) >= time.Minute
+	if warn {
 		c.lastPinLog = now
 	}
 	c.pinLogMu.Unlock()
-	if log {
+	if warn {
 		c.logger.Warn("save segment cache pins", "err", err)
 	}
 }
@@ -2068,8 +2075,14 @@ func (c *Cache) clearUnpinned(id string, discard []string) error {
 	if c.shared != nil && len(discard) > 0 {
 		return c.shared.removeBlocked(id)
 	}
-	if err := c.Remove(id); err != nil {
-		return err
+	var removeErr error
+	if c.shared != nil {
+		removeErr = c.shared.remove(id)
+	} else if !c.passThrough {
+		removeErr = c.removeLocal(id, true)
+	}
+	if removeErr != nil {
+		return removeErr
 	}
 	if c.ReleaseBytes(id) != 0 {
 		return errors.New("cached bytes remain")

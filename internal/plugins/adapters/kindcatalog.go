@@ -175,7 +175,10 @@ func AttachKindCatalog(syncCtx context.Context, deps KindCatalogDeps) *KindCatal
 	}
 	if deps.Manager != nil {
 		deps.Manager.OnSync(c.syncPlugin)
-		deps.Manager.OnRemove(c.removePlugin)
+		deps.Manager.OnUninstall(c.removePlugin)
+		deps.Manager.OnRemove(func(_ context.Context, pluginID string) {
+			c.items.StopPluginSync(pluginID)
+		})
 	}
 	return c
 }
@@ -225,7 +228,7 @@ func (c *KindCatalog) deleteQuota(pluginID, libraryKey string) {
 func (c *KindCatalog) RefreshPlugin(ctx context.Context, r plugins.Record) { c.syncPlugin(ctx, r) }
 
 func (c *KindCatalog) syncPlugin(ctx context.Context, r plugins.Record) {
-	if c == nil || c.items == nil || c.libs == nil {
+	if c == nil || c.items == nil || c.libs == nil || r.Removed {
 		return
 	}
 	var declared []plugins.MediaKindMeta

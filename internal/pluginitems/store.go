@@ -141,7 +141,7 @@ func scanItemRowExtra(sc rowScanner, extra ...any) (core.KindItem, core.LibraryI
 }
 
 func (s *Service) queryItems(ctx context.Context, query string, args []any, hydrateArt bool) ([]core.KindItem, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +181,7 @@ func (s *Service) hydrateArtSlice(ctx context.Context, items []core.KindItem) er
 		}
 		byRef[ref] = append(byRef[ref], i)
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx,
 		`SELECT item_ref, role, url, width, height FROM plugin_item_art WHERE item_ref IN (`+strings.Join(placeholders, ",")+`) ORDER BY item_ref, role`,
 		args...)
 	if err != nil {
@@ -372,7 +372,14 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 		}
 	}
 
-	if err := s.commitCatalogueWrite(ctx, tx); err != nil {
+	if err := advanceCatalogueRevision(ctx, tx, oldLibID != int64(libraryID) || oldHash != declHash || rebuilt); err != nil {
+		return KindRecord{}, err
+	}
+	revision, err := readCatalogueRevision(ctx, tx)
+	if err != nil {
+		return KindRecord{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return KindRecord{}, err
 	}
 	rec := KindRecord{
@@ -386,7 +393,7 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 	if oldLibID > 0 && core.LibraryID(oldLibID) != libraryID {
 		s.invalidateKindCache(pluginID, decl.Key, core.LibraryID(oldLibID))
 	}
-	s.cacheKindRecord(rec)
+	s.cacheKindRecord(rec, revision.schema)
 	if rebuilt {
 		s.partsState.Store(0)
 		s.noteWrite()
@@ -461,12 +468,16 @@ func (s *Service) checkRestoreCaches() {
 	s.kindCacheMu.Unlock()
 }
 
-func (s *Service) cacheKindRecord(rec KindRecord) {
+func (s *Service) cacheKindRecord(rec KindRecord, schema uint64) {
 	if rec.rebuildPending {
 		return
 	}
-	s.checkRestoreCaches()
 	s.kindCacheMu.Lock()
+	if s.kindCacheSchema != schema {
+		s.kindCacheSchema = schema
+		clear(s.kindByLib)
+		clear(s.kindByKey)
+	}
 	if s.kindByLib == nil {
 		s.kindByLib = map[core.LibraryID]KindRecord{}
 	}
@@ -519,41 +530,50 @@ const kindRecordSelect = `SELECT plugin_id, kind_key, library_id, decl, decl_has
 
 // GetKind returns the installed KindRecord for (pluginID, kindKey).
 func (s *Service) GetKind(ctx context.Context, pluginID, kindKey string) (KindRecord, error) {
-	s.checkRestoreCaches()
-	k := kindCacheKey(pluginID, kindKey)
-	s.kindCacheMu.RLock()
-	rec, ok := s.kindByKey[k]
-	s.kindCacheMu.RUnlock()
-	if ok {
-		return rec, nil
-	}
-	rec, err := s.scanKind(s.db.QueryRowContext(ctx,
-		kindRecordSelect+` WHERE plugin_id = ? AND kind_key = ?`,
-		pluginID, kindKey))
-	if err != nil {
-		return KindRecord{}, err
-	}
-	s.cacheKindRecord(rec)
-	return rec, nil
+	return s.getKind(ctx, 0, pluginID, kindKey)
 }
 
 // GetKindByLibrary returns the installed KindRecord for libraryID.
 func (s *Service) GetKindByLibrary(ctx context.Context, libraryID core.LibraryID) (KindRecord, error) {
-	s.checkRestoreCaches()
+	return s.getKind(ctx, libraryID, "", "")
+}
+
+func (s *Service) getKind(ctx context.Context, libraryID core.LibraryID, pluginID, kindKey string) (KindRecord, error) {
+	rev, err := s.catalogueRevision(ctx)
+	if err != nil {
+		return KindRecord{}, err
+	}
 	s.kindCacheMu.RLock()
-	rec, ok := s.kindByLib[libraryID]
+	var rec KindRecord
+	var ok bool
+	if s.kindCacheSchema == rev.schema {
+		if pluginID == "" && kindKey == "" {
+			rec, ok = s.kindByLib[libraryID]
+		} else {
+			rec, ok = s.kindByKey[kindCacheKey(pluginID, kindKey)]
+		}
+	}
 	s.kindCacheMu.RUnlock()
 	if ok {
 		return rec, nil
 	}
-	rec, err := s.scanKind(s.db.QueryRowContext(ctx,
-		kindRecordSelect+` WHERE library_id = ?`,
-		int64(libraryID)))
+
+	// On a miss, pin the row and its schema identity to the same read.
+	ctx, done, err := s.beginCatalogueRead(ctx)
 	if err != nil {
 		return KindRecord{}, err
 	}
-	s.cacheKindRecord(rec)
-	return rec, nil
+	defer done()
+	tx := s.catalogueReader(ctx)
+	if pluginID == "" && kindKey == "" {
+		rec, err = s.scanKind(tx.QueryRowContext(ctx, kindRecordSelect+` WHERE library_id = ?`, int64(libraryID)))
+	} else {
+		rec, err = s.scanKind(tx.QueryRowContext(ctx, kindRecordSelect+` WHERE plugin_id = ? AND kind_key = ?`, pluginID, kindKey))
+	}
+	if err == nil {
+		s.cacheKindRecord(rec, s.snapshot(ctx).revision.schema)
+	}
+	return rec, err
 }
 
 // ListKinds returns all installed kinds for pluginID (or all plugins when pluginID == "").
@@ -3554,7 +3574,7 @@ func (s *Service) PurgeKind(ctx context.Context, pluginID, kindKey string) error
 	if err := s.purgeKindTx(ctx, tx, pluginID, kindKey, core.LibraryID(libID)); err != nil {
 		return err
 	}
-	if err := s.commitCatalogueWrite(ctx, tx); err != nil {
+	if err := commitCatalogueChange(ctx, tx, true); err != nil {
 		return err
 	}
 	s.invalidateKindCache(pluginID, kindKey, core.LibraryID(libID))
@@ -3601,7 +3621,7 @@ func (s *Service) PurgePlugin(ctx context.Context, pluginID string) error {
 		return err
 	}
 
-	if err := s.commitCatalogueWrite(ctx, tx); err != nil {
+	if err := commitCatalogueChange(ctx, tx, true); err != nil {
 		return err
 	}
 	s.invalidatePluginKindCache(pluginID)

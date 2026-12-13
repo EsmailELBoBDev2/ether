@@ -1036,6 +1036,9 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 		if err := m.store.upsertRecord(ctx, tx, r); err != nil {
 			return err
 		}
+		if err := updatePackageRevision(ctx, tx, man.ID); err != nil {
+			return err
+		}
 		if writeStyle != nil {
 			if err := writeStyle(ctx, tx); err != nil {
 				return err
@@ -1064,7 +1067,6 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 	if err != nil {
 		return Record{}, err
 	}
-	m.syncDescriptors(ctx, saved)
 	m.broadcast(ctx)
 	if !existing && saved.Enabled {
 		m.mu.Lock()
@@ -1345,7 +1347,6 @@ func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	m.syncDescriptors(ctx, saved)
 	m.broadcast(ctx)
 	return saved, nil
 }
@@ -1525,16 +1526,14 @@ func (m *Manager) configure(ctx context.Context, id string, incoming map[string]
 		return nil, err
 	}
 	m.forgetSeasons(id)
-	if m.settingsQuarantined(id) {
+	quarantined := m.settingsQuarantined(id)
+	if quarantined {
 		m.settingsQuarantine.Delete(id)
-		m.syncDescriptors(saveCtx, r)
-		m.broadcast(saveCtx)
 	}
-	if r.Manifest.HasCapability(CapDebridProvider) {
-		m.syncDescriptors(saveCtx, r)
-	}
-	if r.Manifest.Ether != nil && r.Manifest.Ether.Contributes.Seasons != nil {
-		m.broadcast(saveCtx)
+	unlock()
+	if quarantined || r.Manifest.HasCapability(CapDebridProvider) ||
+		r.Manifest.Ether != nil && r.Manifest.Ether.Contributes.Seasons != nil {
+		m.broadcast(saveCtx, id)
 	}
 	return fields, nil
 }

@@ -716,6 +716,11 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	if q.LibraryID <= 0 {
 		return BrowsePage{}, fmt.Errorf("pluginitems: library_id is required")
 	}
+	ctx, done, err := s.beginCatalogueRead(ctx)
+	if err != nil {
+		return BrowsePage{}, err
+	}
+	defer done()
 	limit := q.Limit
 	if limit <= 0 {
 		limit = DefaultBrowseLimit
@@ -1140,7 +1145,7 @@ func (s *Service) queryFieldTallyCounts(ctx context.Context, libraryID core.Libr
 		if len(tallyLevels) > 1 {
 			sqlBuf.WriteString(` GROUP BY v_text`)
 		}
-		rows, err := s.db.QueryContext(ctx, sqlBuf.String(), args...)
+		rows, err := s.catalogueReader(ctx).QueryContext(ctx, sqlBuf.String(), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -1204,7 +1209,7 @@ func (s *Service) queryPersonTallyCounts(ctx context.Context, libraryID core.Lib
 		if len(tallyLevels) > 1 {
 			sqlBuf.WriteString(` GROUP BY v_int`)
 		}
-		rows, err := s.db.QueryContext(ctx, sqlBuf.String(), args...)
+		rows, err := s.catalogueReader(ctx).QueryContext(ctx, sqlBuf.String(), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -1257,11 +1262,11 @@ func (s *Service) browseTallyProbe(ctx context.Context, q BrowseQuery, parentRef
 		var n int
 		var err error
 		if len(pLevels) == 0 {
-			err = s.db.QueryRowContext(ctx,
+			err = s.catalogueReader(ctx).QueryRowContext(ctx,
 				`SELECT COALESCE(SUM(child_count), 0) FROM plugin_item_parent_tally WHERE library_id = ? AND parent_ref = ?`,
 				int64(q.LibraryID), parentRef).Scan(&n)
 		} else if len(pLevels) == 1 {
-			err = s.db.QueryRowContext(ctx,
+			err = s.catalogueReader(ctx).QueryRowContext(ctx,
 				`SELECT COALESCE(child_count, 0) FROM plugin_item_parent_tally WHERE library_id = ? AND parent_ref = ? AND child_level = ?`,
 				int64(q.LibraryID), parentRef, pLevels[0]).Scan(&n)
 			if errors.Is(err, sql.ErrNoRows) {
@@ -1275,7 +1280,7 @@ func (s *Service) browseTallyProbe(ctx context.Context, q BrowseQuery, parentRef
 				placeholders[i] = "?"
 				args = append(args, lv)
 			}
-			err = s.db.QueryRowContext(ctx,
+			err = s.catalogueReader(ctx).QueryRowContext(ctx,
 				`SELECT COALESCE(SUM(child_count), 0) FROM plugin_item_parent_tally WHERE library_id = ? AND parent_ref = ? AND child_level IN (`+strings.Join(placeholders, ",")+`)`,
 				args...).Scan(&n)
 		}
@@ -1287,11 +1292,11 @@ func (s *Service) browseTallyProbe(ctx context.Context, q BrowseQuery, parentRef
 			var hasAny bool
 			var probeErr error
 			if len(pLevels) == 1 {
-				probeErr = s.db.QueryRowContext(ctx,
+				probeErr = s.catalogueReader(ctx).QueryRowContext(ctx,
 					`SELECT EXISTS(SELECT 1 FROM plugin_items WHERE library_id = ? AND parent_ref = ? AND level = ?)`,
 					int64(q.LibraryID), parentRef, pLevels[0]).Scan(&hasAny)
 			} else {
-				probeErr = s.db.QueryRowContext(ctx,
+				probeErr = s.catalogueReader(ctx).QueryRowContext(ctx,
 					`SELECT EXISTS(SELECT 1 FROM plugin_items WHERE library_id = ? AND parent_ref = ?)`,
 					int64(q.LibraryID), parentRef).Scan(&hasAny)
 			}
@@ -1551,7 +1556,11 @@ func (s *Service) resolveBrowseTotal(
 		minute int64
 	)
 	if cacheable {
-		gen = s.writeGen.Load()
+		rev, err := s.catalogueRevision(ctx)
+		if err != nil {
+			return 0, false, err
+		}
+		gen = rev.data
 		minute = s.countMinuteBucket()
 		ckey = browseCountCacheKey("browse", countSQL, countArgs)
 		if cached, ok := s.countCacheGet(ckey, gen, minute); ok {
@@ -1568,7 +1577,7 @@ func (s *Service) resolveBrowseTotal(
 	}
 
 	var total int
-	if err := s.db.QueryRowContext(ctx, countSQL, countArgs...).Scan(&total); err != nil {
+	if err := s.catalogueReader(ctx).QueryRowContext(ctx, countSQL, countArgs...).Scan(&total); err != nil {
 		return 0, false, err
 	}
 	if cacheable {
@@ -1582,7 +1591,7 @@ const smallPluginLibraryMax = 5000
 func (s *Service) libraryHasAtMostItems(ctx context.Context, itemWhere string, itemArgs []any, maxItems int) (bool, error) {
 	qArgs := append(append([]any(nil), itemArgs...), maxItems+1)
 	var n int
-	if err := s.db.QueryRowContext(ctx,
+	if err := s.catalogueReader(ctx).QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM (SELECT 1 FROM plugin_items i WHERE `+itemWhere+` LIMIT ?) s`,
 		qArgs...).Scan(&n); err != nil {
 		return false, err
@@ -1636,7 +1645,7 @@ func (s *Service) Facets(ctx context.Context, libraryID core.LibraryID, level, f
 		args = []any{int64(libraryID), strings.TrimSpace(level), fieldKey, fetch}
 	}
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, args...)
 	if err != nil {
 		return FacetPage{}, err
 	}
@@ -1678,11 +1687,11 @@ func (s *Service) HasFacetValue(ctx context.Context, libraryID core.LibraryID, l
 		query = `SELECT EXISTS(SELECT 1 FROM plugin_item_field_tally
 			WHERE library_id=? AND level=? AND field=? AND v_text=? AND md5(v_text)=md5(?) AND cnt>0)`
 		var exists bool
-		err := s.db.QueryRowContext(ctx, query, libraryID, level, field, value, value).Scan(&exists)
+		err := s.catalogueReader(ctx).QueryRowContext(ctx, query, libraryID, level, field, value, value).Scan(&exists)
 		return exists, err
 	}
 	var exists bool
-	err := s.db.QueryRowContext(ctx, query, libraryID, level, field, value).Scan(&exists)
+	err := s.catalogueReader(ctx).QueryRowContext(ctx, query, libraryID, level, field, value).Scan(&exists)
 	return exists, err
 }
 
@@ -1823,7 +1832,7 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 			if !smallLib {
 				qSQL += ` LIMIT 400`
 			}
-			rows, err := s.db.QueryContext(ctx, qSQL, qArgs...)
+			rows, err := s.catalogueReader(ctx).QueryContext(ctx, qSQL, qArgs...)
 			if err != nil {
 				return nil, err
 			}
@@ -1852,7 +1861,7 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 		if !smallLib {
 			return s.scanPeopleBucketsLarge(ctx, fieldKey, fieldDrivenWhere, itemArgs)
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT MIN(f.v_text), COUNT(DISTINCT f.item_ref) FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref = f.item_ref WHERE `+itemWhere+` AND f.field = ? AND f.v_int <> 0 AND f.v_int > 0 AND f.v_text <> '' GROUP BY f.v_int`, args...)
+		rows, err := s.catalogueReader(ctx).QueryContext(ctx, `SELECT MIN(f.v_text), COUNT(DISTINCT f.item_ref) FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref = f.item_ref WHERE `+itemWhere+` AND f.field = ? AND f.v_int <> 0 AND f.v_int > 0 AND f.v_text <> '' GROUP BY f.v_int`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -1891,7 +1900,7 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 			if !smallLib {
 				qSQL += ` LIMIT 400`
 			}
-			rows, err := s.db.QueryContext(ctx, qSQL, qArgs...)
+			rows, err := s.catalogueReader(ctx).QueryContext(ctx, qSQL, qArgs...)
 			if err != nil {
 				return nil, err
 			}
@@ -1929,7 +1938,7 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 			}
 			return out, nil
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT f.v_text, COUNT(*) FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref = f.item_ref WHERE `+itemWhere+` AND f.field = ? AND f.v_text <> '' GROUP BY f.v_text`, args...)
+		rows, err := s.catalogueReader(ctx).QueryContext(ctx, `SELECT f.v_text, COUNT(*) FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref = f.item_ref WHERE `+itemWhere+` AND f.field = ? AND f.v_text <> '' GROUP BY f.v_text`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -1999,7 +2008,7 @@ func (s *Service) scanEnvelopeReleasedBuckets(ctx context.Context, libraryID cor
 		return bucketDateYears(vals), nil
 	}
 	var minTS, maxTS sql.NullInt64
-	_ = s.db.QueryRowContext(ctx,
+	_ = s.catalogueReader(ctx).QueryRowContext(ctx,
 		`SELECT
 			(SELECT i.released FROM plugin_items i WHERE i.library_id = ? AND i.released > 0 ORDER BY i.released ASC LIMIT 1),
 			(SELECT i.released FROM plugin_items i WHERE i.library_id = ? AND i.released > 0 ORDER BY i.released DESC LIMIT 1)`,
@@ -2028,7 +2037,7 @@ func (s *Service) scanEnvelopeReleasedBuckets(ctx context.Context, libraryID cor
 		qArgs = append(qArgs, y, lo, hi)
 	}
 	qArgs = append(qArgs, itemArgs...)
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, `
 WITH spans(y, lo, hi) AS (
 	`+strings.Join(arms, "\n\tUNION ALL\n\t")+`
 )
@@ -2128,7 +2137,7 @@ func (s *Service) scanFieldIntSpanBuckets(ctx context.Context, fieldKey, fieldDr
 ) ELSE 0 END`
 	}
 
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, `
 WITH spans(idx, lo, hi) AS (
 	`+strings.Join(arms, "\n\tUNION ALL\n\t")+`
 )
@@ -2224,7 +2233,7 @@ func (s *Service) scanDateFieldDecadeBuckets(ctx context.Context, fieldKey, item
 
 func (s *Service) dateFieldYearSpan(ctx context.Context, fieldKey string) (int, int, bool) {
 	var minTS, maxTS sql.NullInt64
-	_ = s.db.QueryRowContext(ctx,
+	_ = s.catalogueReader(ctx).QueryRowContext(ctx,
 		`SELECT
 			(SELECT f.v_int FROM plugin_item_fields f WHERE f.field = ? AND f.v_int <> 0 ORDER BY f.v_int ASC LIMIT 1),
 			(SELECT f.v_int FROM plugin_item_fields f WHERE f.field = ? AND f.v_int <> 0 ORDER BY f.v_int DESC LIMIT 1)`,
@@ -2360,7 +2369,7 @@ SELECT val, (
 FROM distinct_vals
 WHERE val IS NOT NULL`
 	}
-	rows, err := s.db.QueryContext(ctx, querySQL, qArgs...)
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, querySQL, qArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -2395,7 +2404,7 @@ func (s *Service) scanPeopleCandidatesLarge(ctx context.Context, fieldKey, field
 	qArgs = append(qArgs, fieldKey)
 	qArgs = append(qArgs, itemArgs...)
 	qArgs = append(qArgs, countCap)
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, `
 WITH RECURSIVE distinct_pids(pid, n) AS (
 	SELECT (SELECT f.v_int FROM plugin_item_fields f WHERE f.field = ? AND f.v_int <> 0 AND f.v_int > ? AND f.v_int < ? ORDER BY f.v_int ASC LIMIT 1), 1
 	UNION ALL
@@ -2466,7 +2475,7 @@ type floatFacetPair struct {
 }
 
 func (s *Service) scanIntFacetCounts(ctx context.Context, query string, args []any) ([]intFacetPair, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2485,7 +2494,7 @@ func (s *Service) scanIntFacetCounts(ctx context.Context, query string, args []a
 }
 
 func (s *Service) scanFloatFacetCounts(ctx context.Context, query string, args []any) ([]floatFacetPair, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -3849,7 +3858,7 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 				}
 			}
 			tallyArgs = append(tallyArgs, limit+1, offset)
-			rows, err := s.db.QueryContext(ctx,
+			rows, err := s.catalogueReader(ctx).QueryContext(ctx,
 				`SELECT v_int, label, cnt, rep_ref
 				 FROM plugin_item_person_tally
 				 WHERE `+tallyWhere.String()+`
@@ -3934,7 +3943,7 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 			subArgs = append(subArgs, 50000)
 			qArgs := append(subArgs, itemArgs...)
 			qArgs = append(qArgs, limit+1, offset)
-			rows, err = s.db.QueryContext(ctx,
+			rows, err = s.catalogueReader(ctx).QueryContext(ctx,
 				`SELECT f.v_int, MIN(f.v_text) AS label, COUNT(*) AS cnt
 				 FROM (SELECT item_ref, v_int, v_text FROM plugin_item_fields f WHERE `+subWhere.String()+` LIMIT ?) f
 				 JOIN plugin_items i ON i.item_ref = f.item_ref
@@ -3944,7 +3953,7 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 				 LIMIT ? OFFSET ?`, qArgs...)
 		} else {
 			qArgs := append(append([]any(nil), itemArgs...), fieldKey, limit+1, offset)
-			rows, err = s.db.QueryContext(ctx,
+			rows, err = s.catalogueReader(ctx).QueryContext(ctx,
 				`SELECT f.v_int, MIN(f.v_text) AS label, COUNT(*) AS cnt
 				 FROM plugin_item_fields f
 				 JOIN plugin_items i ON i.item_ref = f.item_ref
@@ -4001,7 +4010,7 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 				}
 			}
 			tallyArgs = append(tallyArgs, limit+1, offset)
-			rows, err := s.db.QueryContext(ctx,
+			rows, err := s.catalogueReader(ctx).QueryContext(ctx,
 				`SELECT v_text, cnt, rep_ref
 				 FROM plugin_item_field_tally
 				 WHERE `+tallyWhere.String()+`
@@ -4078,7 +4087,7 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 					if isPG {
 						refineTextCond = `left(f.v_text, 256) = left(refine.val, 256) AND f.v_text = refine.val`
 					}
-					if rRows, rErr := s.db.QueryContext(ctx, `
+					if rRows, rErr := s.catalogueReader(ctx).QueryContext(ctx, `
 WITH refine(idx, val) AS (
 	`+strings.Join(arms, "\n\tUNION ALL\n\t")+`
 )
@@ -4117,7 +4126,7 @@ SELECT idx, (
 			subArgs = append(subArgs, 50000)
 			qArgs := append(subArgs, itemArgs...)
 			qArgs = append(qArgs, limit+1, offset)
-			rows, err = s.db.QueryContext(ctx,
+			rows, err = s.catalogueReader(ctx).QueryContext(ctx,
 				`SELECT f.v_text, COUNT(*) AS cnt
 				 FROM (SELECT item_ref, v_text FROM plugin_item_fields f WHERE `+subWhere.String()+` LIMIT ?) f
 				 JOIN plugin_items i ON i.item_ref = f.item_ref
@@ -4127,7 +4136,7 @@ SELECT idx, (
 				 LIMIT ? OFFSET ?`, qArgs...)
 		} else {
 			qArgs := append(append([]any(nil), itemArgs...), fieldKey, limit+1, offset)
-			rows, err = s.db.QueryContext(ctx,
+			rows, err = s.catalogueReader(ctx).QueryContext(ctx,
 				`SELECT f.v_text, COUNT(*) AS cnt
 				 FROM plugin_item_fields f
 				 JOIN plugin_items i ON i.item_ref = f.item_ref

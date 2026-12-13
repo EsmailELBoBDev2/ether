@@ -13,6 +13,11 @@ func init() {
 
 // HasRatedItems checks the indexed rating range without counting or projecting items.
 func (s *Service) HasRatedItems(ctx context.Context, q BrowseQuery) (bool, error) {
+	ctx, done, err := s.beginCatalogueRead(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer done()
 	q.AnyLevel = true
 	q.seek = true
 	plan, err := s.buildBrowsePlan(ctx, q, "", "", "sort_title", "text", false, false, 1, browseTallyInfo{})
@@ -23,11 +28,11 @@ func (s *Service) HasRatedItems(ctx context.Context, q BrowseQuery) (bool, error
 		query, args := plan.pageSQLAndArgs(store.DialectOf(s.db) == store.Postgres,
 			"i.item_ref", plan.baseWhere, plan.baseArgs, "i.item_ref", 1)
 		var present bool
-		err := s.db.QueryRowContext(ctx, "SELECT EXISTS ("+query+")", args...).Scan(&present)
+		err := s.catalogueReader(ctx).QueryRowContext(ctx, "SELECT EXISTS ("+query+")", args...).Scan(&present)
 		return present, err
 	}
 	where, args := plan.fullWhereAndArgs()
-	gen, minute := s.writeGen.Load(), s.countMinuteBucket()
+	gen, minute := s.snapshot(ctx).revision.data, s.countMinuteBucket()
 	key := browseCountCacheKey("rated-presence", where, args)
 	cacheable := !strings.Contains(where, "state_watch")
 	if cacheable {
@@ -36,7 +41,7 @@ func (s *Service) HasRatedItems(ctx context.Context, q BrowseQuery) (bool, error
 		}
 	}
 	var present bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM plugin_items i WHERE `+where+`)`, args...).Scan(&present); err != nil {
+	if err = s.catalogueReader(ctx).QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM plugin_items i WHERE `+where+`)`, args...).Scan(&present); err != nil {
 		return false, err
 	}
 	n := 0

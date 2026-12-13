@@ -612,7 +612,9 @@ func (m *Manager) runOnce(ctx context.Context, lastHealth map[string]time.Time) 
 	for i, r := range recs {
 		if migrated, ok := m.retryPluginSettings(retryCtx, r.ID, true); ok {
 			r = migrated
-			m.syncDescriptors(ctx, r)
+			if err := m.reconcileInstalled(ctx, refreshInstalled(false, []string{r.ID})); err != nil {
+				m.log.Warn("plugins: refresh recovered plugin", "plugin", r.ID, "err", err)
+			}
 		}
 		recs[i] = m.effectiveRecord(r)
 	}

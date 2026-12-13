@@ -24,6 +24,7 @@ import (
 )
 
 func init() {
+	store.Register("plugins", 15, `ALTER TABLE plugins_installed ADD COLUMN package_revision TEXT NOT NULL DEFAULT '';`)
 	store.Register("plugins", 14, "")
 	store.RegisterApply("plugins", 14, migrateDeclaredPublicIPGrants)
 	store.Register("plugins", 13, `ALTER TABLE plugins_calls ADD COLUMN failure_json TEXT NOT NULL DEFAULT '';`)
@@ -186,29 +187,32 @@ func (g Grants) viewerGranted(id int64) bool {
 
 // Record is one installed plugin as stored.
 type Record struct {
-	ID             string
-	Name           string
-	Version        string
-	Kind           string
-	Manifest       Manifest
-	ManifestRaw    json.RawMessage
-	SourceKind     string // url|github|pkg|studio|catalogue
-	SourceURL      string
-	Enabled        bool
-	Verified       bool
-	Shadow         bool
-	AutoUpdate     bool
-	UpdateVersion  string
-	updateManifest string
-	updateFiles    string
-	PrevVersion    string
-	InstalledAt    time.Time
-	UpdatedAt      time.Time
+	packageRevision string
+	rolesRevision   string
+	ID              string
+	Name            string
+	Version         string
+	Kind            string
+	Manifest        Manifest
+	ManifestRaw     json.RawMessage
+	SourceKind      string // url|github|pkg|studio|catalogue
+	SourceURL       string
+	Enabled         bool
+	Verified        bool
+	Shadow          bool
+	AutoUpdate      bool
+	UpdateVersion   string
+	updateManifest  string
+	updateFiles     string
+	PrevVersion     string
+	InstalledAt     time.Time
+	UpdatedAt       time.Time
 	// RolesOff are the capabilities the owner switched off (a Stremio
 	// add-on's catalogs, streams, subtitles…). Manifest already reflects
 	// them: EffectiveEther leaves them out.
 	RolesOff         []Capability
 	ReplaceLibraries bool `json:"-"`
+	Removed          bool `json:"-"` // set on the final disabled projection after uninstall
 }
 
 // Health is one plugin's health and impact record.
@@ -298,7 +302,7 @@ type storage struct {
 	hostAccessCache         map[string]hostAccessSnapshot
 }
 
-const pluginRecordCols = `id,name,version,kind,manifest,source_kind,source_url,enabled,verified,shadow,auto_update,update_version,update_manifest,update_files,prev_version,installed_at,updated_at,roles_off,replace_libraries`
+const pluginRecordCols = `id,name,version,kind,manifest,source_kind,source_url,enabled,verified,shadow,auto_update,update_version,update_manifest,update_files,prev_version,installed_at,updated_at,roles_off,replace_libraries,package_revision`
 
 type rawPluginRow struct {
 	r                Record
@@ -312,7 +316,7 @@ type rawPluginRow struct {
 
 func scanRawPluginRow(s interface{ Scan(...any) error }, extra ...any) (rawPluginRow, error) {
 	var row rawPluginRow
-	columns := []any{&row.r.ID, &row.r.Name, &row.r.Version, &row.r.Kind, &row.man, &row.r.SourceKind, &row.r.SourceURL, &row.en, &row.ver, &row.sh, &row.au, &row.r.UpdateVersion, &row.updMan, &row.updFiles, &row.r.PrevVersion, &row.inst, &row.upd, &row.rolesOff, &row.replace}
+	columns := []any{&row.r.ID, &row.r.Name, &row.r.Version, &row.r.Kind, &row.man, &row.r.SourceKind, &row.r.SourceURL, &row.en, &row.ver, &row.sh, &row.au, &row.r.UpdateVersion, &row.updMan, &row.updFiles, &row.r.PrevVersion, &row.inst, &row.upd, &row.rolesOff, &row.replace, &row.r.packageRevision}
 	err := s.Scan(append(columns, extra...)...)
 	return row, err
 }
@@ -344,6 +348,7 @@ func (s *storage) finalizeRecord(ctx context.Context, row rawPluginRow) (Record,
 	// A record's manifest id is its record id: a Stremio add-on keeps its
 	// own id in the stored document but is installed per configuration.
 	r.Manifest.ID = r.ID
+	r.rolesRevision = row.rolesOff
 	for _, c := range strings.Split(row.rolesOff, ",") {
 		if c = strings.TrimSpace(c); c != "" {
 			r.RolesOff = append(r.RolesOff, Capability(c))
@@ -426,6 +431,11 @@ ON CONFLICT(id) DO UPDATE SET name=excluded.name,version=excluded.version,kind=e
 	return err
 }
 
+func updatePackageRevision(ctx context.Context, tx *sql.Tx, id string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE plugins_installed SET package_revision = ? WHERE id = ?`, newEventID(), id)
+	return err
+}
+
 func (s *storage) setRolesOff(ctx context.Context, id string, off []Capability) error {
 	names := make([]string, 0, len(off))
 	for _, c := range off {
@@ -499,6 +509,9 @@ func (s *storage) rollbackPackage(ctx context.Context, current, target Record, r
 		return err
 	}
 	if err := s.upsertRecord(ctx, tx, target); err != nil {
+		return err
+	}
+	if err := updatePackageRevision(ctx, tx, target.ID); err != nil {
 		return err
 	}
 	if err := dropPluginVersions(ctx, tx, target.ID, target.Version, ""); err != nil {

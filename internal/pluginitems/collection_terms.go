@@ -286,7 +286,7 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 			query := `SELECT item_ref FROM plugin_collection_terms WHERE collection_id=? AND library_id=? AND term=?`
 			args := []any{q.CollectionID, int64(q.LibraryID), term}
 			var total int
-			if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM ("+query+" LIMIT ?) candidates", append(args, budget+1)...).Scan(&total); err != nil {
+			if err := s.catalogueReader(ctx).QueryRowContext(ctx, "SELECT COUNT(*) FROM ("+query+" LIMIT ?) candidates", append(args, budget+1)...).Scan(&total); err != nil {
 				return BrowsePage{}, err
 			}
 			if total <= budget {

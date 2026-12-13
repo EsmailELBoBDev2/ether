@@ -245,7 +245,7 @@ func TestUnavailableDoesNotNotifyAndUpstreamFailurePreservesSnapshot(t *testing.
 		t.Fatal("failed sync removed items")
 	}
 	src.err = nil
-	src.titles = nil
+	src.titles = []core.Title{}
 	if e := s.Sync(ctx, u); e != nil {
 		t.Fatal(e)
 	}

@@ -44,13 +44,39 @@ CREATE INDEX watchlist_viewer ON watchlist_items(user_id,available,added);
 	store.Register("watchlist", 5, `CREATE TABLE watchlist_community_locks(user_id TEXT PRIMARY KEY,touched INTEGER NOT NULL);`)
 	store.Register("watchlist", 7, `CREATE TABLE watchlist_rss_authors(friend_id TEXT NOT NULL,item_key INTEGER NOT NULL,PRIMARY KEY(friend_id,item_key));`)
 	store.Register("watchlist", 10, `CREATE INDEX watchlist_checked ON watchlist_items(user_id,checked);`)
-	store.RegisterViewerRevision("watchlist", 11, "watchlist_items", "watchlist_items_revision",
-		"NEW.item_key<>OLD.item_key OR NEW.source<>OLD.source OR NEW.title<>OLD.title OR NEW.added<>OLD.added OR NEW.checked<>OLD.checked OR NEW.available<>OLD.available")
+	const revisionFields = "NEW.item_key<>OLD.item_key OR NEW.source<>OLD.source OR NEW.title<>OLD.title OR NEW.added<>OLD.added OR NEW.checked<>OLD.checked OR NEW.available<>OLD.available"
+	store.RegisterViewerRevision("watchlist", 11, "watchlist_items", "watchlist_items_revision", revisionFields)
+	const ordinal = `ALTER TABLE watchlist_items ADD COLUMN source_ordinal INTEGER;`
+	const revision = "watchlist_items_revision"
+	const rankFields = revisionFields + " OR COALESCE(NEW.source_ordinal,0)<>COALESCE(OLD.source_ordinal,0)"
+	const increment = "generation=watchlist_items_revision.generation+1"
+	store.Register("watchlist", 12, ordinal+`
+DROP TRIGGER watchlist_items_revision_insert;
+DROP TRIGGER watchlist_items_revision_delete;
+DROP TRIGGER watchlist_items_revision_update;
+DROP TRIGGER watchlist_items_revision_move;
+`+store.ViewerRevisionTriggers(store.SQLite, "watchlist_items", revision, "generation", "1", increment, rankFields))
+	store.RegisterDialect("watchlist", 12, store.Postgres, ordinal+`
+DROP TRIGGER watchlist_items_revision_change ON watchlist_items;
+DROP FUNCTION watchlist_items_revision_change();
+`+store.ViewerRevisionTriggers(store.Postgres, "watchlist_items", revision, "generation", "1", increment, rankFields))
 }
 
 type Source interface {
 	Watchlist(context.Context, int64, int) ([]core.Title, error)
 }
+
+type snapshotSource interface {
+	WatchlistSnapshot(context.Context, int64) (core.WatchlistSnapshot, error)
+}
+
+func requireUsableSnapshot(snapshot core.WatchlistSnapshot) error {
+	if !snapshot.Complete && !snapshot.Capped {
+		return errors.New("The watchlist could not be read in full")
+	}
+	return nil
+}
+
 type Notifier interface {
 	TitleAvailable(context.Context, string) error
 }
@@ -590,10 +616,13 @@ func (s *Service) replace(ctx context.Context, u *core.User, source string, ts [
 	if err != nil {
 		return err
 	}
-	return s.applySnapshot(ctx, u, source, ts, order, nil)
+	return s.applySnapshot(ctx, u, source, core.WatchlistSnapshot{Titles: ts, Complete: true}, order, nil)
 }
 
-func (s *Service) applySnapshot(ctx context.Context, u *core.User, source string, ts []core.Title, order snapshotOrder, count *int) error {
+func (s *Service) applySnapshot(ctx context.Context, u *core.User, source string, snapshot core.WatchlistSnapshot, order snapshotOrder, count *int) error {
+	if err := requireUsableSnapshot(snapshot); err != nil {
+		return err
+	}
 	started := s.o.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -634,11 +663,11 @@ func (s *Service) applySnapshot(ctx context.Context, u *core.User, source string
 	addedCount := 0
 	scheduled := ctx.Value(communityScheduledKey{}) == true
 	var addedKeys []core.RatingKey
-	for _, t := range ts {
-		if !s.allowed(u, &t) {
+	for i, t := range snapshot.Titles {
+		if keys[t.Key] || !s.allowed(u, &t) {
 			continue
 		}
-		if !keys[t.Key] && !existing[t.Key] {
+		if !existing[t.Key] {
 			addedCount++
 		}
 		keys[t.Key] = true
@@ -650,11 +679,14 @@ func (s *Service) applySnapshot(ctx context.Context, u *core.User, source string
 		if err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `UPDATE watchlist_items SET source_ordinal=? WHERE user_id=? AND item_key=? AND source=? AND COALESCE(source_ordinal,0)<>?`, i+1, u.ID, t.Key, source, i+1); err != nil {
+			return err
+		}
 		if added && !scheduled {
 			addedKeys = append(addedKeys, t.Key)
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT item_key FROM watchlist_items WHERE user_id=? AND source=?`, u.ID, source)
+	rows, err := tx.QueryContext(ctx, `SELECT item_key FROM watchlist_items WHERE user_id=? AND source=? AND ?`, u.ID, source, snapshot.Complete)
 	if err != nil {
 		return err
 	}
@@ -697,12 +729,16 @@ func (s *Service) applySnapshot(ctx context.Context, u *core.User, source string
 	}
 	if s.o.OnSynced != nil {
 		durMS := max(s.o.Now().Sub(started).Milliseconds(), int64(0))
+		total := len(keys)
+		if !snapshot.Complete {
+			total = len(existing) + addedCount
+		}
 		s.o.OnSynced(SyncEvent{
 			Provider:   source,
 			ViewerID:   u.ID,
 			Added:      addedCount,
 			Removed:    len(removed),
-			TotalItems: len(keys),
+			TotalItems: total,
 			DurationMS: durMS,
 		})
 	}
@@ -757,10 +793,10 @@ func (s *Service) syncViewer(ctx context.Context, u *core.User, result *SyncResu
 			result.Plex = "synced"
 			order, e := s.startSnapshot(ctx, u.ID, "plex")
 			if e == nil {
-				var ts []core.Title
-				ts, e = s.plex(ctx, token)
+				var snapshot core.WatchlistSnapshot
+				snapshot, e = s.plex(ctx, token)
 				if e == nil {
-					e = s.applySnapshot(ctx, u, "plex", ts, order, &result.Count)
+					e = s.applySnapshot(ctx, u, "plex", snapshot, order, &result.Count)
 				}
 			}
 			if e != nil {
@@ -785,7 +821,17 @@ func (s *Service) syncSource(ctx context.Context, viewer *core.User, name string
 	if err != nil {
 		return err
 	}
-	titles, err := source.Watchlist(ctx, viewer.ID, 1000)
+	var snapshot core.WatchlistSnapshot
+	if src, ok := source.(snapshotSource); ok {
+		snapshot, err = src.WatchlistSnapshot(ctx, viewer.ID)
+	} else {
+		// Legacy adapters have no paging metadata. A list at the preview
+		// limit cannot establish which keys are absent.
+		const limit = 1000
+		titles, readErr := source.Watchlist(ctx, viewer.ID, limit)
+		snapshot = core.WatchlistSnapshot{Titles: titles, Observed: len(titles), Complete: titles != nil && len(titles) < limit}
+		err = readErr
+	}
 	var unlinked interface{ NotConnected() bool }
 	if errors.As(err, &unlinked) && unlinked.NotConnected() {
 		return nil
@@ -793,7 +839,7 @@ func (s *Service) syncSource(ctx context.Context, viewer *core.User, name string
 	if err != nil {
 		return err
 	}
-	return s.applySnapshot(ctx, viewer, name, titles, order, nil)
+	return s.applySnapshot(ctx, viewer, name, snapshot, order, nil)
 }
 
 func (s *Service) Items(ctx context.Context, u *core.User) ([]Item, error) {
@@ -817,7 +863,11 @@ func (s *Service) itemsForUser(ctx context.Context, userID int64, policyUser *co
 		query += ` AND item_key=?`
 		args = append(args, key)
 	}
-	rows, err := s.db.QueryContext(ctx, query+` ORDER BY added DESC,item_key`, args...)
+	// Most recent additions come first. Within the same second, ranked
+	// snapshots group by source and use its ordinal, then the stable item key.
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY added DESC,
+		CASE WHEN source_ordinal IS NOT NULL THEN source ELSE '' END,
+		source_ordinal, item_key, source`, args...)
 	if err != nil {
 		return nil, err
 	}

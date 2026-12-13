@@ -351,16 +351,20 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 		fetcher := &healthFetcher{inner: k.mgr.Fetcher(rec.ID)}
 		addon := k.mgr.Addon(rec)
 		addon.Fetcher = fetcher
-		var metas []stremio.MetaPreview
-		if preview {
-			var more *bool
-			metas, more, err = addon.CatalogPage(g.Ctx, cat.Type, cat.ID, extra)
-			if (limit < buildLimit && total+len(metas) > limit) ||
-				(total+len(metas) < buildLimit && cat.SupportsSkip() && len(metas) > 0 && (more == nil || *more)) {
+		result, readErr := addon.ReadCatalog(g.Ctx, cat, extra, limit-total, preview)
+		metas := result.Rows
+		err = readErr
+		switch result.Stop {
+		case stremio.CatalogPageLimit, stremio.CatalogStalled:
+			if preview {
+				g.Incomplete()
+			} else {
+				g.PartialList(extend.T("Ether could only read part of the add-on list.").Source)
+			}
+		case stremio.CatalogItemLimit:
+			if preview && limit < buildLimit {
 				g.Incomplete()
 			}
-		} else {
-			metas, err = addon.Catalog(g.Ctx, cat, extra, limit-total)
 		}
 		if err != nil {
 			g.Incomplete()

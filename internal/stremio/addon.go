@@ -196,53 +196,6 @@ func (a Addon) CatalogPage(ctx context.Context, typ, id string, extra map[string
 	return ans.Metas, ans.HasMore, nil
 }
 
-// Catalog reads a whole catalog, paging with skip when the catalog
-// declares it, until an empty page, a page of only duplicates (an add-on
-// ignoring skip), hasMore false, a 404 after the first page, or maxItems
-// (clamped to MaxCatalogItems). Duplicate ids keep their first place.
-func (a Addon) Catalog(ctx context.Context, c Catalog, extra map[string]string, maxItems int) ([]MetaPreview, error) {
-	if maxItems <= 0 || maxItems > MaxCatalogItems {
-		maxItems = MaxCatalogItems
-	}
-	var out []MetaPreview
-	seen := map[string]bool{}
-	skip := 0
-	for pages := 0; len(out) < maxItems && pages < MaxCatalogPages; pages++ {
-		ex := make(map[string]string, len(extra)+1)
-		for k, v := range extra {
-			ex[k] = v
-		}
-		if skip > 0 {
-			ex["skip"] = strconv.Itoa(skip)
-		}
-		page, more, err := a.CatalogPage(ctx, c.Type, c.ID, ex)
-		if err != nil {
-			var he *HTTPError
-			if skip > 0 && errors.As(err, &he) && he.Status == http.StatusNotFound {
-				break
-			}
-			return out, err
-		}
-		added := 0
-		for _, m := range page {
-			if m.ID == "" || seen[m.ID] {
-				continue
-			}
-			seen[m.ID] = true
-			out = append(out, m)
-			added++
-			if len(out) >= maxItems {
-				break
-			}
-		}
-		skip += len(page)
-		if added == 0 || !c.SupportsSkip() || (more != nil && !*more) {
-			break
-		}
-	}
-	return out, nil
-}
-
 // Video is one entry of a meta's videos list. `tv` add-ons publish their
 // schedule as videos with timestamps.
 type Video struct {

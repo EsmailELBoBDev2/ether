@@ -29,13 +29,14 @@ const maxMembers = 5000
 
 // buildResult is one evaluation of a spec.
 type buildResult struct {
-	keys       []core.RatingKey // sorted members, before the spec's limit
-	total      int              // matches (may exceed len(keys) when capped)
-	warnings   []string
-	incomplete bool
-	snap       *snapshot
-	personal   []*rule // per-user rules, applied when serving
-	personalX  []*rule // per-user exclusions, applied when serving
+	keys        []core.RatingKey // sorted members, before the spec's limit
+	total       int              // matches (may exceed len(keys) when capped)
+	warnings    []string
+	incomplete  bool
+	partialList string
+	snap        *snapshot
+	personal    []*rule // per-user rules, applied when serving
+	personalX   []*rule // per-user exclusions, applied when serving
 	// unshared (only for match "any" with per-user rules) lists members that
 	// met none of the shared rules; they need a per-user rule to hold.
 	unshared map[core.RatingKey]bool
@@ -132,6 +133,9 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 	}
 	for i, r := range results {
 		res.incomplete = res.incomplete || r.incomplete || r.err != nil
+		if res.partialList == "" {
+			res.partialList = r.partialList
+		}
 		if r.err != nil {
 			if len(results) > 1 && anySourceOK {
 				res.warnings = append(res.warnings, fmt.Sprintf("%s: %v", sourceName(sp.Sources[i]), r.err))

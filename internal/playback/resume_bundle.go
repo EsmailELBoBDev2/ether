@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -15,8 +16,9 @@ type resumeExecer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 type nzbLease struct {
-	hash  string
-	owner payloadOwner
+	hash          string
+	owner         payloadOwner
+	commitUnknown atomic.Bool
 }
 
 var errResumeCommitUnknown = errors.New("playback: resume commit outcome unknown")
@@ -67,6 +69,7 @@ func (s *resumeStore) writeBundle(ctx context.Context, rec resumeRecord, lease *
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
+		lease.commitUnknown.Store(true)
 		return false, fmt.Errorf("%w: %w", errResumeCommitUnknown, err)
 	}
 	if current.hash != "" && current.hash != lease.hash {

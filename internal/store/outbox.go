@@ -28,6 +28,13 @@ type OutboxOptions[K comparable, V any] struct {
 	// Merge combines a queued value with a newer one for the same key;
 	// nil keeps only the newer value.
 	Merge func(old, new V) V
+	// MergeWithDiscard replaces Merge when coalescing transfers ownership.
+	// It returns the value to keep and the value to pass to Discard.
+	MergeWithDiscard func(old, new V) (keep, discard V)
+	// Discard settles an evicted, merged-away or definitively rejected
+	// queued value after any active replay for the entry has finished.
+	// err is the replay rejection, or nil for eviction or coalescing.
+	Discard func(v V, err error)
 	// MergeByValue lets values with their own ordering retry even when a
 	// later Write call already finished. Apply must reject obsolete values.
 	MergeByValue bool
@@ -82,11 +89,13 @@ type Outbox[K comparable, V any] struct {
 }
 
 type outboxEntry[K comparable, V any] struct {
-	key    K
-	val    V
-	gen    uint64 // bumped on every merge, so a replay never drops a newer value
-	seq    uint64 // newest Write merged into val
-	queued time.Time
+	key       K
+	val       V
+	gen       uint64 // bumped on every merge, so a replay never drops a newer value
+	seq       uint64 // newest Write merged into val
+	queued    time.Time
+	applying  bool
+	discarded []V
 }
 
 // NewOutbox starts an outbox's replay goroutine; Close stops it.
@@ -135,8 +144,9 @@ func (ob *Outbox[K, V]) Write(ctx context.Context, key K, v V) (queued bool, err
 	closed := ob.closed
 	if !closed && (pending || ob.avail.Down()) {
 		// Keep per-key order: a value already waiting is replayed first.
-		ob.enqueueLocked(key, v, seq)
+		discarded := ob.enqueueLocked(key, v, seq)
 		ob.mu.Unlock()
+		ob.discard(discarded)
 		ob.wake()
 		return true, nil
 	}
@@ -153,6 +163,8 @@ func (ob *Outbox[K, V]) Write(ctx context.Context, key K, v V) (queued bool, err
 	} else if err == nil {
 		ob.avail.OK()
 	}
+	var discarded []V
+	defer func() { ob.discard(discarded) }()
 	ob.mu.Lock()
 	defer ob.mu.Unlock()
 	// This write stays registered in inflight until its outcome is decided
@@ -178,7 +190,7 @@ func (ob *Outbox[K, V]) Write(ctx context.Context, key K, v V) (queued bool, err
 	if _, pending := ob.entries[key]; newer && !pending && !ob.o.MergeByValue {
 		return true, nil
 	}
-	ob.enqueueLocked(key, v, seq)
+	discarded = ob.enqueueLocked(key, v, seq)
 	ob.wake()
 	return true, nil
 }
@@ -186,33 +198,62 @@ func (ob *Outbox[K, V]) Write(ctx context.Context, key K, v V) (queued bool, err
 // enqueueLocked holds v, the value of Write number seq, for key. Writes are
 // merged in call order: a direct write that failed after a later Write for
 // the same key was queued is merged underneath that newer value.
-func (ob *Outbox[K, V]) enqueueLocked(key K, v V, seq uint64) {
+func (ob *Outbox[K, V]) enqueueLocked(key K, v V, seq uint64) []V {
 	if el, ok := ob.entries[key]; ok {
 		e := el.Value.(*outboxEntry[K, V])
-		switch {
-		case seq >= e.seq && ob.o.Merge != nil:
-			e.val, e.seq = ob.o.Merge(e.val, v), seq
-		case seq >= e.seq:
-			e.val, e.seq = v, seq
-		case ob.o.Merge != nil:
-			e.val = ob.o.Merge(v, e.val)
-		default:
-			return // the queued value is newer
+		old, new := e.val, v
+		if seq < e.seq {
+			old, new = v, e.val
 		}
+		var discarded []V
+		switch {
+		case ob.o.MergeWithDiscard != nil:
+			var drop V
+			e.val, drop = ob.o.MergeWithDiscard(old, new)
+			discarded = ob.deferDiscardLocked(e, drop)
+		case ob.o.Merge != nil:
+			e.val = ob.o.Merge(old, new)
+		case seq >= e.seq:
+			e.val = new
+			discarded = ob.deferDiscardLocked(e, old)
+		default:
+			return ob.deferDiscardLocked(e, v)
+		}
+		e.seq = max(seq, e.seq)
 		e.gen++
-		return
+		return discarded
 	}
+	var discarded []V
 	for ob.order.Len() >= ob.o.Cap {
 		front := ob.order.Front()
 		e := front.Value.(*outboxEntry[K, V])
 		ob.order.Remove(front)
 		delete(ob.entries, e.key)
+		discarded = append(discarded, ob.deferDiscardLocked(e, e.val)...)
 		ob.dropped++
 		if ob.dropped == 1 || ob.dropped%1000 == 0 {
 			ob.log.Warn("store: outbox full; dropping the oldest held write", "cap", ob.o.Cap, "dropped", ob.dropped)
 		}
 	}
 	ob.entries[key] = ob.order.PushBack(&outboxEntry[K, V]{key: key, val: v, seq: seq, queued: time.Now()})
+	return discarded
+}
+
+func (ob *Outbox[K, V]) deferDiscardLocked(e *outboxEntry[K, V], v V) []V {
+	if ob.o.Discard == nil {
+		return nil
+	}
+	if e.applying {
+		e.discarded = append(e.discarded, v)
+		return nil
+	}
+	return []V{v}
+}
+
+func (ob *Outbox[K, V]) discard(values []V) {
+	for _, v := range values {
+		ob.o.Discard(v, nil)
+	}
 }
 
 func (ob *Outbox[K, V]) wake() {
@@ -295,11 +336,18 @@ func (ob *Outbox[K, V]) flush(ctx context.Context) (outage bool) {
 		}
 		e := front.Value.(*outboxEntry[K, V])
 		key, val, gen := e.key, e.val, e.gen
+		e.applying = true
 		ob.mu.Unlock()
 
 		actx, cancel := context.WithTimeout(ctx, ob.o.Timeout)
 		err := ob.o.Apply(actx, key, val)
 		cancel()
+		ob.mu.Lock()
+		e.applying = false
+		discarded := e.discarded
+		e.discarded = nil
+		ob.mu.Unlock()
+		ob.discard(discarded)
 		if err != nil && ctx.Err() != nil {
 			// Stopped mid-write (shutdown): keep the write for Close's
 			// final attempt rather than dropping it as rejected.
@@ -321,7 +369,9 @@ func (ob *Outbox[K, V]) flush(ctx context.Context) (outage bool) {
 			replayed++
 		}
 		ob.mu.Lock()
+		removed := false
 		if el, ok := ob.entries[key]; ok && el == front && e.gen == gen {
+			removed = true
 			ob.order.Remove(front)
 			delete(ob.entries, key)
 		} else if ok && el == front {
@@ -330,6 +380,9 @@ func (ob *Outbox[K, V]) flush(ctx context.Context) (outage bool) {
 			ob.order.MoveToBack(front)
 		}
 		ob.mu.Unlock()
+		if removed && err != nil && ob.o.Discard != nil {
+			ob.o.Discard(val, err)
+		}
 	}
 	return false
 }

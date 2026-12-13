@@ -308,21 +308,29 @@ func (s *resumeStore) hold(avail *store.Availability, log *slog.Logger) {
 		Name: "playback resume", Availability: avail, Logger: log, Cap: maxHeldResumes,
 		Timeout:      3 * time.Second,
 		MergeByValue: true,
-		Merge: func(old, new resumeWrite) resumeWrite {
+		MergeWithDiscard: func(old, new resumeWrite) (resumeWrite, resumeWrite) {
 			if old.rec.order(old.lease.hash).version > new.rec.order(new.lease.hash).version {
 				old, new = new, old
 			}
 			if !new.rec.supersedes(new.lease.hash, old.rec.order(old.lease.hash)) {
-				s.discardLive(new.rec, new.lease.hash)
-				s.payload.queueRelease(new.lease.owner)
-				return old
+				return old, new
 			}
 			if new.rec.previousHash != "" && new.rec.previousHash == old.lease.hash {
 				new.rec.mergedPredecessors = append(slices.Clone(old.rec.mergedPredecessors), old.lease.hash)
 				new.rec.previousHash = old.rec.previousHash
 			}
-			s.payload.queueRelease(old.lease.owner)
-			return new
+			return new, old
+		},
+		Discard: func(w resumeWrite, err error) {
+			s.discardLive(w.rec, w.lease.hash)
+			if w.lease.commitUnknown.Load() {
+				return
+			}
+			if err == nil {
+				s.payload.queueRelease(w.lease.owner)
+			} else {
+				s.releaseNZB(w.lease)
+			}
 		},
 		Apply: func(ctx context.Context, _ resumeKey, w resumeWrite) error {
 			applied, err := s.writeBundle(ctx, w.rec, w.lease, w.points, w.probe, w.nzb)
@@ -332,7 +340,9 @@ func (s *resumeStore) hold(avail *store.Availability, log *slog.Logger) {
 			if !applied {
 				s.discardLive(w.rec, w.lease.hash)
 			}
-			s.releaseNZB(w.lease)
+			if applied || !w.lease.commitUnknown.Load() {
+				s.releaseNZB(w.lease)
+			}
 			return nil
 		},
 	})
@@ -371,7 +381,7 @@ func (s *resumeStore) putWithProbe(ctx context.Context, rec resumeRecord, nzb []
 	}
 	if s.held != nil {
 		queued, err := s.held.Write(ctx, resumeKey{rec.userID, rec.key}, resumeWrite{rec: rec, lease: lease, points: points, probe: probe, nzb: nzb})
-		if !queued && !errors.Is(err, errResumeCommitUnknown) {
+		if !queued && err != nil && !lease.commitUnknown.Load() {
 			s.releaseNZB(lease)
 		}
 		return err

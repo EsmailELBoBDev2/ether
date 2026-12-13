@@ -69,6 +69,16 @@ func (r Rule) Eligible(p Programme, loc *time.Location) bool {
 type Plan struct {
 	Insert []Job
 	Update []Job
+
+	intents *scheduleIntents
+	stale   bool
+}
+
+type scheduleIntents struct {
+	insert  []Job
+	update  []Job
+	sources []Job // Parallel to update.
+	rules   []Rule
 }
 
 func (p Plan) Empty() bool { return len(p.Insert) == 0 && len(p.Update) == 0 }
@@ -89,11 +99,15 @@ func (p Plan) Empty() bool { return len(p.Insert) == 0 && len(p.Update) == 0 }
 //     time is skipped; a guide with no data for the slot changes nothing.
 //   - One-offs follow drift but are never skipped by the guide.
 func Expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, jobs []Job, recorded map[string]bool) Plan {
-	return expand(now, loc, rules, guide, jobs, func(key string) bool { return recorded[key] })
+	plan := expand(now, loc, rules, guide, jobs, func(key string) bool { return recorded[key] })
+	plan.Insert, plan.Update = reconcileSchedule(plan.intents, jobs)
+	return plan
 }
 
 func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, jobs []Job, recorded func(string) bool) Plan {
-	var plan Plan
+	sources := jobs
+	jobs = append([]Job(nil), jobs...)
+	intents := &scheduleIntents{rules: append([]Rule(nil), rules...)}
 	horizon := now.Add(Horizon)
 	byChannel := map[string][]Programme{}
 	for _, p := range guide {
@@ -115,13 +129,9 @@ func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 		return false
 	}
 	byRule := map[string][]int{}
-	activeAirings := map[string]bool{}
 	for i, j := range jobs {
 		if j.RuleID != "" {
 			byRule[j.RuleID] = append(byRule[j.RuleID], i)
-		}
-		if j.Status.Pending() || j.Status == JobRecording {
-			activeAirings[AiringKey(j.Programme)] = true
 		}
 	}
 	changed := map[int]bool{}
@@ -207,11 +217,7 @@ func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 					if alreadyRecorded(key) {
 						continue
 					}
-					if activeAirings[AiringKey(p)] {
-						continue
-					}
-					activeAirings[AiringKey(p)] = true
-					j.Status, j.Reason = JobScheduled, ""
+					j.Status, j.Reason, j.CoveredByJobID = JobScheduled, "", ""
 					j.PrePad, j.PostPad, j.Priority = rule.PrePad, rule.PostPad, rule.Priority
 					follow(j, key, p)
 					update(at)
@@ -228,12 +234,7 @@ func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 			if alreadyRecorded(key) {
 				continue
 			}
-			airingKey := AiringKey(p)
-			if activeAirings[airingKey] {
-				continue
-			}
-			activeAirings[airingKey] = true
-			plan.Insert = append(plan.Insert, Job{UserID: rule.UserID, RuleID: rule.ID, MatchKey: key, Programme: p, PrePad: rule.PrePad, PostPad: rule.PostPad, Priority: rule.Priority, Status: JobScheduled})
+			intents.insert = append(intents.insert, Job{UserID: rule.UserID, RuleID: rule.ID, MatchKey: key, Programme: p, PrePad: rule.PrePad, PostPad: rule.PostPad, Priority: rule.Priority, Status: JobScheduled})
 		}
 		for _, i := range own {
 			j := &jobs[i]
@@ -279,9 +280,10 @@ func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 	}
 	sort.Ints(idx)
 	for _, i := range idx {
-		plan.Update = append(plan.Update, jobs[i])
+		intents.update = append(intents.update, jobs[i])
+		intents.sources = append(intents.sources, sources[i])
 	}
-	return plan
+	return Plan{Insert: intents.insert, Update: intents.update, intents: intents}
 }
 
 // follow moves a pending job onto p. It reports whether anything changed.
@@ -315,11 +317,11 @@ func driftMatch(jobs []Job, own []int, claimed map[int]bool, p Programme, now ti
 }
 
 // nearbyAiring finds the current facts for an airing on the same channel.
-// One-offs can also follow a title to a nearby slot when the episode
-// key has changed.
+// Exact episode matches beat title drift even at a greater distance.
 func nearbyAiring(list []Programme, j Job, allowTitleDrift bool) (Programme, bool) {
 	var out Programme
 	best := DriftWindow + 1
+	exact := false
 	start := j.Programme.Start.Add(-DriftWindow)
 	first := sort.Search(len(list), func(i int) bool { return !list[i].Start.Before(start) })
 	title := NormTitle(j.Programme.Show())
@@ -329,9 +331,12 @@ func nearbyAiring(list []Programme, j Job, allowTitleDrift bool) (Programme, boo
 		if d > DriftWindow {
 			break
 		}
-		sameEpisode := !airingKey && EpisodeKey(p) == j.MatchKey
+		key := EpisodeKey(p)
+		sameEpisode := !isAiringKey(key) && (key == j.MatchKey || key == EpisodeKey(j.Programme))
 		sameTitle := (d == 0 || airingKey || allowTitleDrift) && NormTitle(p.Show()) == title
-		if (sameEpisode || sameTitle) && d < best {
+		if sameEpisode && (!exact || d < best) {
+			out, best, exact = p, d, true
+		} else if !exact && sameTitle && d < best && (airingKey || isAiringKey(key)) {
 			out, best = p, d
 		}
 	}

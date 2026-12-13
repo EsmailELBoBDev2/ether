@@ -321,7 +321,27 @@ func (s *Store) Jobs(ctx context.Context, q JobQuery) ([]Job, error) {
 	if q.Limit > 0 {
 		query += fmt.Sprintf(` LIMIT %d`, q.Limit)
 	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	return queryJobs(ctx, s.db, query, args...)
+}
+
+// DueJobs selects eligible starts before applying the dispatch limit. Active
+// leases are left to their current recorder, including on other nodes.
+func (s *Store) DueJobs(ctx context.Context, cutoff time.Time, limit int) ([]Job, error) {
+	dialect := store.DialectOf(s.db)
+	prePad := store.JSONInt(dialect, "data", "prePad")
+	priority := store.JSONInt(dialect, "data", "priority")
+	return queryJobs(ctx, s.db, `SELECT data FROM livetv_dvr_jobs
+WHERE status IN ('scheduled','conflict','recording') AND start_ms<=?
+AND start_ms-COALESCE(`+prePad+`,0)/1000000<=?
+AND NOT EXISTS (SELECT 1 FROM livetv_dvr_leases WHERE job_id=livetv_dvr_jobs.id AND until_ms>?)
+ORDER BY COALESCE(`+priority+`,0) DESC, start_ms, id LIMIT ?`,
+		cutoff.Add(maxPad).UnixMilli(), cutoff.UnixMilli(), s.now().UnixMilli(), limit)
+}
+
+func queryJobs(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, query string, args ...any) ([]Job, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -342,8 +362,14 @@ func (s *Store) Jobs(ctx context.Context, q JobQuery) ([]Job, error) {
 }
 
 func (s *Store) Job(ctx context.Context, id string) (Job, error) {
+	return readJob(ctx, s.db, id)
+}
+
+func readJob(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, id string) (Job, error) {
 	var data string
-	err := s.db.QueryRowContext(ctx, `SELECT data FROM livetv_dvr_jobs WHERE id=?`, id).Scan(&data)
+	err := db.QueryRowContext(ctx, `SELECT data FROM livetv_dvr_jobs WHERE id=?`, id).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Job{}, core.ErrNotFound
 	}
@@ -359,16 +385,17 @@ func (s *Store) Job(ctx context.Context, id string) (Job, error) {
 
 // InsertJob stores a new job. ID and times are filled in.
 func (s *Store) InsertJob(ctx context.Context, j *Job) error {
-	return insertJob(ctx, s.db, s.now(), j, false)
+	_, err := insertJob(ctx, s.db, s.now(), j, false)
+	return err
 }
 
 type execer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
-func insertJob(ctx context.Context, db execer, now time.Time, j *Job, planned bool) error {
+func insertJob(ctx context.Context, db execer, now time.Time, j *Job, planned bool) (bool, error) {
 	if j.UserID == 0 || j.Programme.ChannelID == "" || !j.Programme.End.After(j.Programme.Start) {
-		return fmt.Errorf("a job needs an owner, a channel and an airing")
+		return false, fmt.Errorf("a job needs an owner, a channel and an airing")
 	}
 	if j.ID == "" {
 		j.ID = newID()
@@ -383,15 +410,19 @@ func insertJob(ctx context.Context, db execer, now time.Time, j *Job, planned bo
 	j.Created, j.Updated = now, now
 	data, err := json.Marshal(j)
 	if err != nil {
-		return err
+		return false, err
 	}
 	q := `INSERT INTO livetv_dvr_jobs(id,user_id,rule_id,match_key,channel_id,start_ms,end_ms,status,data,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?)`
 	if planned {
 		q += ` ON CONFLICT DO NOTHING`
 	}
-	_, err = db.ExecContext(ctx, q,
+	res, err := db.ExecContext(ctx, q,
 		j.ID, j.UserID, j.RuleID, j.MatchKey, j.Programme.ChannelID, j.Programme.Start.UnixMilli(), j.Programme.End.UnixMilli(), string(j.Status), string(data), now.UnixMilli(), now.UnixMilli())
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n != 0, err
 }
 
 // UpdateJob replaces a stored job.
@@ -399,7 +430,7 @@ func (s *Store) UpdateJob(ctx context.Context, j *Job) error {
 	return updateJob(ctx, s.db, s.now(), j, false, "")
 }
 
-func (s *Store) updateUnleasedJob(ctx context.Context, j *Job, expected JobStatus) error {
+func (s *Store) updateUnleasedJob(ctx context.Context, j *Job, expected Job) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -408,7 +439,14 @@ func (s *Store) updateUnleasedJob(ctx context.Context, j *Job, expected JobStatu
 	if err := s.lockJobLease(ctx, tx, j.ID); err != nil {
 		return err
 	}
-	if err := updateJob(ctx, tx, s.now(), j, true, expected); err != nil {
+	current, err := readJob(ctx, tx, j.ID)
+	if err != nil {
+		return err
+	}
+	if !sameScheduleRevision(current, expected) {
+		return core.ErrNotFound
+	}
+	if err := updateJob(ctx, tx, s.now(), j, true, expected.Status); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -460,19 +498,15 @@ func (s *Store) ScheduleOnceResult(ctx context.Context, userID int64, p Programm
 		return Job{}, false, err
 	}
 	defer tx.Rollback()
-	var data string
-	err = tx.QueryRowContext(ctx, `SELECT data FROM livetv_dvr_jobs WHERE user_id=? AND channel_id=? AND start_ms=?
-AND status IN ('scheduled','conflict','recording') LIMIT 1`, userID, p.ChannelID, p.Start.UnixMilli()).Scan(&data)
-	if err == nil {
-		var existing Job
-		err := json.Unmarshal([]byte(data), &existing)
-		return existing, false, err
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	jobs, err := activeSlotJobs(ctx, tx, userID, scheduleSlot{p.ChannelID, p.Start.UnixMilli()})
+	if err != nil {
 		return Job{}, false, err
 	}
+	if len(jobs) > 0 {
+		return jobs[0], false, nil
+	}
 	j := Job{UserID: userID, Programme: p, MatchKey: EpisodeKey(p), PrePad: prePad, PostPad: postPad, Priority: priority}
-	if err := insertJob(ctx, tx, s.now(), &j, false); err != nil {
+	if _, err := insertJob(ctx, tx, s.now(), &j, false); err != nil {
 		return Job{}, false, err
 	}
 	return j, true, tx.Commit()
@@ -487,7 +521,7 @@ func (s *Store) CancelJob(ctx context.Context, id string) (Job, error) {
 		if err != nil {
 			return Job{}, err
 		}
-		previous := j.Status
+		previous := j
 		switch {
 		case j.Status == JobRecording:
 			return j, ErrRunning
@@ -545,7 +579,7 @@ func (s *Store) SetOneOffPadding(ctx context.Context, j Job) error {
 		if cur.RuleID != "" || !cur.Status.Pending() {
 			return ErrRunning
 		}
-		previous := cur.Status
+		previous := cur
 		cur.PrePad, cur.PostPad = prePad, postPad
 		err = s.updateUnleasedJob(ctx, &cur, previous)
 		if !errors.Is(err, core.ErrNotFound) {

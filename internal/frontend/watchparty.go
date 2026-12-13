@@ -3,6 +3,7 @@ package frontend
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -14,7 +15,7 @@ var (
 	ErrPartyNotFound        = errors.New("watch party not found")
 	ErrPartyForbidden       = errors.New("watch party forbidden")
 	ErrPartyDenied          = errors.New("watch party denied")
-	ErrPartyRateUnsupported = errors.New("watch party speed unsupported")
+	ErrPartyRateUnsupported = fmt.Errorf("watch party speed unsupported: %w", ErrPartyForbidden)
 	ErrPartyConflict        = errors.New("watch party conflict")
 )
 

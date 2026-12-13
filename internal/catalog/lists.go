@@ -1526,7 +1526,7 @@ func (c *Catalog) localKeysByProviderCol(ctx context.Context, col string, val an
 	for _, mt := range allowed {
 		args = append(args, string(mt))
 	}
-	rows, err := c.db.QueryContext(ctx, `SELECT key FROM catalog_titles WHERE `+col+`=? AND type IN (`+placeholders(len(allowed))+`) ORDER BY key ASC LIMIT 32`, args...)
+	rows, err := c.db.QueryContext(ctx, `SELECT key FROM catalog_titles WHERE `+col+`=? AND type IN (`+placeholders(len(allowed))+`) ORDER BY key ASC LIMIT ?`, append(args, core.ProviderCandidateLimit)...)
 	if err != nil {
 		return nil, err
 	}

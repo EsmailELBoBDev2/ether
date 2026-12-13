@@ -575,9 +575,10 @@ func (s *Service) ResolveNeedsLook(ctx context.Context, fileID int64, m ManualMa
 			extraType, extraOf = f.ExtraType, f.ExtraOf
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='matched', match_source='manual',
-			confidence=1, match_kind=?, title_key=?, tmdb=?, imdb=?, tvdb=?, anidb=?, season=?, edition=?,
+			confidence=1, catalogue_pending=CASE WHEN match_state='matched' AND tmdb=? AND match_kind=? AND season=?
+				THEN catalogue_pending ELSE 1 END, match_kind=?, title_key=?, tmdb=?, imdb=?, tvdb=?, anidb=?, season=?, edition=?,
 			extra_type=?, extra_of=?, manual=1, updated_at=? WHERE id=?`,
-			m.Kind, int64(newKey), c.TMDB, c.IMDB, c.TVDB, c.AniDB, season, m.Edition, extraType, extraOf, now, fileID); err != nil {
+			c.TMDB, m.Kind, season, m.Kind, int64(newKey), c.TMDB, c.IMDB, c.TVDB, c.AniDB, season, m.Edition, extraType, extraOf, now, fileID); err != nil {
 			return err
 		}
 		if err := s.deletePersonalTx(ctx, tx, libraryID, fileID); err != nil {

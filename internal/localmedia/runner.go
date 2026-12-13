@@ -55,10 +55,11 @@ type RunnerOptions struct {
 	// ResolveNFO supplies a catalogue ID for a match whose NFO only
 	// supplied external provider IDs.
 	ResolveNFO func(ctx context.Context, ids identify.IDs, kind string) int64
-	// Materialize fetches and stores newly matched titles so browse
-	// can show them. It runs inside the scan job, never on a client
-	// path, and its failures must not fail the scan.
+	// Materialize observes pending titles. An observer cannot acknowledge work.
 	Materialize func(ctx context.Context, titles []MatchedTitle)
+	// MaterializeCommitted fetches catalogue records in the scan job and
+	// returns only the titles whose required records were stored.
+	MaterializeCommitted func(ctx context.Context, titles []MatchedTitle) []MatchedTitle
 	// ExpectedRuntime returns a catalogue runtime for the proposed movie or
 	// combined episode set. Zero leaves the match unchanged.
 	ExpectedRuntime func(context.Context, Proposal) time.Duration
@@ -548,10 +549,8 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		// scan lifecycle: files stay unmatched for the next scan.
 		r.log.Warn("local folders matching failed", "root", rootID, "err", ierr)
 	}
-	if titles, applied, ierr := r.svc.applyImportedMatches(ctx, root.ID); ierr != nil && ctx.Err() == nil {
+	if _, ierr := r.svc.ApplyImportedMatches(ctx, root.ID); ierr != nil && ctx.Err() == nil {
 		r.log.Warn("local folders imported matches failed", "root", rootID, "err", ierr)
-	} else if applied > 0 && len(titles) > 0 && r.opts.Materialize != nil {
-		r.opts.Materialize(ctx, titles)
 	}
 	r.mu.Lock()
 	newFailures := rs.newProbeFailures
@@ -588,6 +587,9 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		if err := r.svc.markScanFinished(ctx, root.ID, pending); err != nil {
 			return out, err
 		}
+	}
+	if err := r.materializePending(ctx, root.ID); err != nil && ctx.Err() == nil {
+		r.log.Warn("local catalogue work could not be saved", "root", rootID, "err", err)
 	}
 	if r.opts.OnScanFinished != nil && ctx.Err() == nil {
 		r.opts.OnScanFinished(ctx, root)
@@ -630,11 +632,6 @@ func (r *Runner) recheckPending(rootID string, pending []scan.Entry) {
 // hundred: directories accumulate until the window fills, then the
 // batch is identified and stored before the next window starts.
 const identifyWindow = 2000
-
-// materializeWindow bounds the de-duplication set for titles handed
-// to the catalogue materialiser; when it fills, the titles so far are
-// handed over and the set starts again.
-const materializeWindow = 8192
 
 // identifyChanged matches unresolved files in the given directories
 // and their two nearest ancestors, where title-level NFOs may live.
@@ -709,7 +706,6 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs, nf
 	sort.Strings(dirs)
 
 	searches := &boundedSearchCache{inner: base.Searcher, cache: map[searchCacheKey][]identify.Candidate{}}
-	materializer := &materializeAcc{seen: map[MatchedTitle]bool{}}
 
 	var batch []identify.Entry
 	var files map[string]identifyFile
@@ -718,7 +714,7 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs, nf
 		if len(batch) == 0 {
 			return nil
 		}
-		if err := r.identifyBatch(ctx, root, base, searches, batch, files, materializer); err != nil {
+		if err := r.identifyBatch(ctx, root, base, searches, batch, files); err != nil {
 			return err
 		}
 		// Carry ancestor NFO entries into the next window: a
@@ -735,7 +731,7 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs, nf
 		clear(batch[len(carry):])
 		batch = carry
 		clear(files)
-		return materializer.flush(ctx, r, false)
+		return nil
 	}
 	for _, dir := range dirs {
 		if len(batch) >= identifyWindow && lastDir != "" && !strings.HasPrefix(dir, lastDir+"/") {
@@ -758,17 +754,14 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs, nf
 		}
 		lastDir = dir
 	}
-	if err := flush(""); err != nil {
-		return err
-	}
-	return materializer.flush(ctx, r, true)
+	return flush("")
 }
 
 // identifyBatch identifies one window of entries and stores the
 // proposals. The Arr map is cut down to this window's files first:
 // Identify copies and normalises it per call, and a whole-root map
 // would make every window pay for every Arr file.
-func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Options, searches *boundedSearchCache, entries []identify.Entry, files map[string]identifyFile, materializer *materializeAcc) error {
+func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Options, searches *boundedSearchCache, entries []identify.Entry, files map[string]identifyFile) error {
 	hasItem := false
 	for _, e := range entries {
 		if e.Kind == identify.KindVideo || e.Kind == identify.KindDisc || e.Kind == identify.KindStrm {
@@ -833,7 +826,6 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 			return err
 		}
 	}
-	materializer.add(local)
 	return nil
 }
 
@@ -925,48 +917,6 @@ func (c *boundedSearchCache) Search(ctx context.Context, query string, year int,
 
 // materializeAcc accumulates matched titles across identify windows,
 // de-duplicated within a bounded window.
-type materializeAcc struct {
-	seen   map[MatchedTitle]bool
-	titles []MatchedTitle
-}
-
-func (a *materializeAcc) add(props []Proposal) {
-	for _, p := range props {
-		if p.NeedsLook || len(p.Candidates) == 0 || (p.Kind != "movie" && p.Kind != "episode") {
-			continue
-		}
-		if p.Source != "arr" && p.Confidence < MatchThreshold {
-			continue
-		}
-		tmdb := p.Candidates[0].TMDB
-		if tmdb <= 0 {
-			continue
-		}
-		season := -1
-		if p.Kind == "episode" {
-			season = p.Season
-		}
-		t := MatchedTitle{TMDB: tmdb, Kind: p.Kind, Season: season}
-		if !a.seen[t] {
-			a.seen[t] = true
-			a.titles = append(a.titles, t)
-		}
-	}
-}
-
-func (a *materializeAcc) flush(ctx context.Context, r *Runner, last bool) error {
-	if r.opts.Materialize == nil || len(a.titles) == 0 {
-		return nil
-	}
-	if !last && len(a.seen) < materializeWindow {
-		return nil
-	}
-	r.opts.Materialize(ctx, a.titles)
-	a.titles = nil
-	a.seen = map[MatchedTitle]bool{}
-	return nil
-}
-
 // identifyOptions builds the identifier callbacks for one root: the
 // injected searcher and checker, Arr identities when an Arr is
 // configured, and a bounded NFO reader that stays inside the root.

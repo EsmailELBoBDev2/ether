@@ -75,18 +75,11 @@ func (s *Service) MarkImportDone(ctx context.Context, name string) error {
 // and leaves a file whose season and episode cannot be read for
 // Needs a look. It returns how many files it matched.
 func (s *Service) ApplyImportedMatches(ctx context.Context, rootID int64) (int, error) {
-	_, applied, err := s.applyImportedMatches(ctx, rootID)
-	return applied, err
-}
-
-func (s *Service) applyImportedMatches(ctx context.Context, rootID int64) ([]MatchedTitle, int, error) {
 	matches, err := s.ImportedMatches(ctx, rootID)
 	if err != nil || len(matches) == 0 {
-		return nil, 0, err
+		return 0, err
 	}
 	applied := 0
-	seen := map[MatchedTitle]bool{}
-	var titles []MatchedTitle
 	for _, m := range matches {
 		prefix := m.Dir + "/"
 		// Use SQL length(?) rather than Go's UTF-8 byte len(prefix):
@@ -97,63 +90,59 @@ func (s *Service) applyImportedMatches(ctx context.Context, rootID int64) ([]Mat
 			AND (relpath=? OR substr(relpath,1,length(?))=?) ORDER BY relpath`,
 			rootID, int(KindVideo), int(KindDisc), int(KindStrm), m.Dir, prefix, prefix)
 		if err != nil {
-			return titles, applied, err
+			return applied, err
 		}
 		var ids []int64
 		for rows.Next() {
 			var id int64
 			if err := rows.Scan(&id); err != nil {
 				_ = rows.Close()
-				return titles, applied, err
+				return applied, err
 			}
 			ids = append(ids, id)
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
-			return titles, applied, err
+			return applied, err
 		}
 		_ = rows.Close()
 		for _, id := range ids {
-			mt, done, err := s.applyImportedMatch(ctx, m, id)
+			done, err := s.applyImportedMatch(ctx, m, id)
 			if err != nil {
-				return titles, applied, err
+				return applied, err
 			}
 			if done {
 				applied++
-				if !seen[mt] {
-					seen[mt] = true
-					titles = append(titles, mt)
-				}
 			}
 		}
 	}
-	return titles, applied, nil
+	return applied, nil
 }
 
-func (s *Service) applyImportedMatch(ctx context.Context, m ImportedMatch, fileID int64) (MatchedTitle, bool, error) {
+func (s *Service) applyImportedMatch(ctx context.Context, m ImportedMatch, fileID int64) (bool, error) {
 	f, err := s.GetFile(ctx, fileID)
 	if err != nil {
-		return MatchedTitle{}, false, err
+		return false, err
 	}
 	if f.Manual || f.MatchKind == "extra" || f.ExtraType != "" || f.MatchState == StateIgnored {
-		return MatchedTitle{}, false, nil
+		return false, nil
 	}
 	cand := Candidate{TMDB: m.TMDB, Kind: m.Kind}
 	manual := ManualMatch{Candidate: &cand, Kind: m.Kind, Season: -1}
 	if m.Kind == "episode" {
 		season, episodes, err := s.importedEpisodes(ctx, f)
 		if err != nil {
-			return MatchedTitle{}, false, err
+			return false, err
 		}
 		if len(episodes) == 0 {
-			return MatchedTitle{}, false, s.reviewImportedEpisode(ctx, f)
+			return false, s.reviewImportedEpisode(ctx, f)
 		}
 		manual.Season, manual.Episodes = season, episodes
 	}
 	if err := s.ResolveNeedsLook(ctx, fileID, manual); err != nil {
-		return MatchedTitle{}, false, err
+		return false, err
 	}
-	return MatchedTitle{TMDB: m.TMDB, Kind: m.Kind, Season: manual.Season}, true, nil
+	return true, nil
 }
 
 // importedEpisodes prefers existing coordinates from the identifier (including

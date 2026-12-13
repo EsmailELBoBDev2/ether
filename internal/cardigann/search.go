@@ -404,98 +404,64 @@ func (r *Runner) Search(ctx context.Context, req core.SearchRequest, movieCats, 
 		}
 		return res
 	}
-	var firstErr error
-	for _, q := range attempts {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		res, err := r.search(ctx, q, reserve)
-		if err != nil {
-			if errors.Is(err, core.ErrBudgetExhausted) {
-				return nil, err
-			}
-			if firstErr == nil {
-				firstErr = err
-			}
-			r.log.Debug("cardigann search attempt failed", "indexer", r.id, "mode", q.mode, "err", err)
-			continue
-		}
-		if len(res) > 0 {
-			return stampMissing(res), nil
-		}
-	}
-	if firstErr == nil {
-		fallbacks := r.fallbackAttempts(req, movieCats, tvCats)
-		// Bursts are for a viewer waiting on Play; a search nobody waits on
-		// asks the site one query at a time.
-		if len(fallbacks) > 0 && r.def.RequestDelay <= 0 && burstAllowed(ctx) {
-			const burstWidth = 4
-			for base := 0; base < len(fallbacks); base += burstWidth {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-				batch := fallbacks[base:min(base+burstWidth, len(fallbacks))]
-				type slot struct {
-					res []core.Release
-					err error
-				}
-				slots := make([]slot, len(batch))
+	out := newznab.AttemptResult{}
+	run := func(queries []query, width int) {
+		for base := 0; base < len(queries) && ctx.Err() == nil; base += width {
+			batch := queries[base:min(base+width, len(queries))]
+			results := make([]newznab.AttemptResult, len(batch))
+			if len(batch) == 1 {
+				results[0] = r.search(ctx, batch[0], reserve)
+			} else {
 				var wg sync.WaitGroup
 				for i, q := range batch {
-					wg.Add(1)
-					go func(i int, q query) {
-						defer wg.Done()
-						slots[i].res, slots[i].err = r.search(ctx, q, reserve)
-					}(i, q)
+					wg.Go(func() {
+						results[i] = r.search(ctx, q, reserve)
+					})
 				}
 				wg.Wait()
-				var merged []core.Release
-				seen := map[string]bool{}
-				var budgetErr error
-				for _, s := range slots {
-					if s.err != nil {
-						if errors.Is(s.err, core.ErrBudgetExhausted) && budgetErr == nil {
-							budgetErr = s.err
-						}
-						continue
+			}
+			seen := map[string]bool{}
+			stop := false
+			for i, result := range results {
+				if result.Err != nil {
+					if out.Err == nil {
+						out.Err = result.Err
 					}
-					for _, rel := range s.res {
-						k := rel.GUID
-						if rel.InfoHash != "" {
-							k = rel.InfoHash
-						}
-						if !seen[k] {
-							seen[k] = true
-							merged = append(merged, rel)
-						}
+					stop = stop || stopsAttempts(result.Err)
+					r.log.Debug("cardigann search attempt failed", "indexer", r.id, "mode", batch[i].mode, "err", result.Err)
+				}
+				for _, rel := range result.Releases {
+					key := rel.GUID
+					if rel.InfoHash != "" {
+						key = rel.InfoHash
 					}
-				}
-				if len(merged) > 0 {
-					return stampMissing(merged), nil
-				}
-				if budgetErr != nil {
-					return nil, budgetErr
+					if !seen[key] {
+						seen[key] = true
+						out.Releases = append(out.Releases, rel)
+					}
 				}
 			}
-		} else {
-			for _, q := range fallbacks {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-				res, err := r.search(ctx, q, reserve)
-				if err != nil {
-					if errors.Is(err, core.ErrBudgetExhausted) {
-						return nil, err
-					}
-					continue
-				}
-				if len(res) > 0 {
-					return stampMissing(res), nil
-				}
+			if stop || len(out.Releases) > 0 {
+				return
 			}
 		}
 	}
-	return nil, firstErr
+	run(attempts, 1)
+	if out.Err == nil && len(out.Releases) == 0 && ctx.Err() == nil {
+		fallbacks := r.fallbackAttempts(req, movieCats, tvCats)
+		width := 1
+		// Only a viewer waiting for results can burst the fallback queries.
+		if len(fallbacks) > 0 && r.def.RequestDelay <= 0 && burstAllowed(ctx) {
+			width = 4
+		}
+		run(fallbacks, width)
+	}
+	out.Releases = stampMissing(out.Releases)
+	return out.Finish(ctx)
+}
+
+func stopsAttempts(err error) bool {
+	return errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrIndexerHostBusy)
 }
 
 // Recent lists the site's latest releases in the movie and TV categories:
@@ -512,7 +478,7 @@ func (r *Runner) Recent(ctx context.Context, movieCats, tvCats []int, reserve Re
 		tvCats = []int{5000}
 	}
 	wanted := append(append([]int{}, movieCats...), tvCats...)
-	return r.search(ctx, query{mode: "search", wanted: wanted}, reserve)
+	return r.search(ctx, query{mode: "search", wanted: wanted}, reserve).Finish(ctx)
 }
 
 // found is one parsed row before conversion.
@@ -524,7 +490,7 @@ type found struct {
 	tvdb int64
 }
 
-func (r *Runner) search(ctx context.Context, q query, reserve Reserver) ([]core.Release, error) {
+func (r *Runner) search(ctx context.Context, q query, reserve Reserver) newznab.AttemptResult {
 	var cats []string
 	if q.test {
 		for _, m := range r.def.Caps.CategoryMappings {
@@ -536,26 +502,38 @@ func (r *Runner) search(ctx context.Context, q query, reserve Reserver) ([]core.
 		cats = r.def.trackerCategories(q.wanted)
 		if len(cats) == 0 {
 			// The site carries nothing in the wanted categories.
-			return nil, nil
+			return newznab.AttemptResult{}
 		}
 	}
 	if err := r.ensureLogin(ctx); err != nil {
-		return nil, err
+		return newznab.AttemptResult{Err: err}
 	}
 	v, err := r.searchVars(q, cats)
 	if err != nil {
-		return nil, err
+		return newznab.AttemptResult{Err: err}
 	}
 	var rows []found
-	ran := false
+	var firstErr error
 	for _, p := range r.def.Search.Paths {
+		if err := ctx.Err(); err != nil {
+			break
+		}
 		if !pathApplies(p.Categories, cats) {
 			continue
 		}
-		ran = true
 		got, err := r.searchPath(ctx, p, v, reserve)
 		if err != nil {
-			return nil, err
+			if firstErr == nil {
+				firstErr = err
+			}
+			var rateLimit *newznab.RateLimitError
+			if errors.As(err, &rateLimit) {
+				newznab.NoteBackendRateLimit(ctx, rateLimit)
+				break
+			}
+			if stopsAttempts(err) {
+				break
+			}
 		}
 		// Every private row counts before the filters below drop any.
 		for _, f := range got {
@@ -563,10 +541,10 @@ func (r *Runner) search(ctx context.Context, q query, reserve Reserver) ([]core.
 		}
 		rows = append(rows, got...)
 	}
-	if !ran {
-		return nil, nil
+	if firstErr == nil {
+		firstErr = ctx.Err()
 	}
-	return r.finish(rows, q), nil
+	return newznab.AttemptResult{Releases: r.finish(rows, q), Err: firstErr}
 }
 
 // finish applies row filters and request matching, de-duplicating.

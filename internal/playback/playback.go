@@ -1633,10 +1633,14 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 		}
 		pending := errors.Is(err, core.ErrPrepareSlow) || errors.Is(err, core.ErrPreparing) ||
 			errors.Is(err, core.ErrDownloadQueued) || errors.Is(err, core.ErrJobsBusy)
+		// A settled exact choice that had to be queued could not start
+		// on this Play. Keep the queue reason in History even though the
+		// client can retry the same choice later.
+		queuedChoice := errors.Is(err, core.ErrDownloadQueued) && core.PlaybackVersionOfferDetails(ctx, fk.prefer).ExactChoice
 		if s == nil && !canceledAt.IsZero() {
 			// The request may have stopped waiting while the shared source
 			// flight was finishing. Keep only a settled result for History.
-			if !pending {
+			if !pending || queuedChoice {
 				m.notePlaybackAttempt(attemptCtx, user, fk.id.key, f.title, caps, attemptAt, canceledAt, err)
 			}
 			return
@@ -1652,7 +1656,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 		}
 		if errSess == nil && !attemptAt.IsZero() {
 			m.ReportPlaybackFailure(ctx, user, fk.id.key, f.title, caps, err)
-			if !pending {
+			if !pending || queuedChoice {
 				m.notePlaybackAttempt(attemptCtx, user, fk.id.key, f.title, caps, attemptAt, m.now(), err)
 			}
 		}

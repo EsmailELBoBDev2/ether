@@ -460,7 +460,17 @@ func (s *Server) resolveVariantSelection(ctx context.Context, pr *Request, p *pl
 	}
 	if ids, ok := s.playIDs.releases(s.playIdentityFor(pr, p.key), s.now()); ok {
 		if p.mediaIndex < len(ids) {
-			return ids[p.mediaIndex]
+			selector := ids[p.mediaIndex]
+			if isReleaseChoice(selector) {
+				// A client can re-run its quality picker after the Auto
+				// decision. A position alone cannot replace that decision
+				// with an exact release in the same playback generation.
+				if prior, ok := s.transcodes.get(p.sessionID); ok && prior.playID != "" && prior.userID == pr.User.ID &&
+					prior.clientID == pr.ClientID && prior.key == p.key && frontend.IsAutoVersionSelector(prior.requested.variantRelease) {
+					return ""
+				}
+			}
+			return selector
 		}
 		s.log.Info("variant mediaIndex out of range; playing auto version",
 			"key", p.key, "mediaIndex", p.mediaIndex, "rendered", len(ids))

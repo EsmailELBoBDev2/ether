@@ -25,6 +25,7 @@ const (
 	releaseHandleTTL      = 5 * time.Minute
 	maxReleaseHandles     = 8192
 	releaseHandlePartBase = 500_000_000_000_000
+	releaseChoiceWait     = 3 * time.Second
 )
 
 type releaseChoiceHandle struct {
@@ -332,7 +333,13 @@ func (s *Server) prepareReleaseChoice(ctx context.Context, pr *Request, key fron
 		return nil, err
 	}
 	ctx = frontend.WithExactReleaseChoice(frontend.WithExplicitPlay(ctx), release)
-	ps, err := s.prepareForRelease(ctx, pr.User, key, caps, release.ID, true)
+	wait := decisionSourceWait
+	if release.Protocol == frontend.ProtocolTorrent {
+		// An uncached torrent can keep the provider polling after the
+		// app gives up. Return a retry while the shared flight continues.
+		wait = releaseChoiceWait
+	}
+	ps, err := s.plexSources().Prepare(ctx, pr.User, key, caps, release.ID, true, wait)
 	if err != nil {
 		if code, _, _ := frontend.PlaybackPending(err); code != "" {
 			return nil, &releaseChoicePreparing{err: err}

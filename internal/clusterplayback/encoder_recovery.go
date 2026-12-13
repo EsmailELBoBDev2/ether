@@ -545,40 +545,21 @@ func (r *Runtime) retiredWorkerBoot(ctx context.Context, f placement.Fence) erro
 	return r.o.MemberRole(ctx, nodewire.Identity{Cluster: r.o.Self.Cluster, NodeID: f.Target.NodeID, Boot: boot}, config.RoleTranscode)
 }
 func (r *Runtime) reconcileBootRetirements(ctx context.Context) error {
-	rows, err := r.o.DB.QueryContext(ctx, `SELECT record FROM placement_displaced ORDER BY session,generation LIMIT ?`, r.o.HistoryCapacity)
-	if err != nil {
-		return err
+	displacedErr := r.sweepBootRetirements(ctx, retireDisplacedBoot, &r.displacedRetirementCursor, r.reconcileDisplacedBootRetirement)
+	return errors.Join(displacedErr, r.reconcileOrdinaryBootRetirements(ctx))
+}
+
+func (r *Runtime) reconcileDisplacedBootRetirement(ctx context.Context, candidate maintenanceCandidate) error {
+	raw := candidate.displacedRecord
+	var record placement.Record
+	if len(raw) > 16384 || json.Unmarshal([]byte(raw), &record) != nil {
+		return ErrDenied
 	}
-	var records []placement.Record
-	for rows.Next() {
-		var raw string
-		var record placement.Record
-		if err = rows.Scan(&raw); err != nil {
-			break
-		}
-		if len(raw) > 16384 || json.Unmarshal([]byte(raw), &record) != nil {
-			err = ErrDenied
-			break
-		}
-		records = append(records, record)
+	if r.retiredWorkerBoot(ctx, record.Fence) == nil {
+		return r.o.Placement.RetireDisplaced(ctx, record.Fence, "clusterplayback/authenticated-new-boot")
 	}
-	if err == nil {
-		err = rows.Err()
-	}
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, record := range records {
-		if r.retiredWorkerBoot(ctx, record.Fence) == nil {
-			if err = r.o.Placement.RetireDisplaced(ctx, record.Fence, "clusterplayback/authenticated-new-boot"); err != nil {
-				return err
-			}
-		} else {
-			// Durable displaced fences survive loss of a coordinator's local
-			// session pointers and retirement of the current generation.
-			_ = r.attachDisplacedRetirement(ctx, record)
-		}
-	}
-	return r.reconcileOrdinaryBootRetirements(ctx)
+	// Durable displaced fences survive loss of a coordinator's local
+	// session pointers and retirement of the current generation.
+	_ = r.attachDisplacedRetirement(ctx, record)
+	return nil
 }

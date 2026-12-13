@@ -71,6 +71,8 @@ type Options struct {
 	ClockBoundKnown bool
 }
 type Runtime struct {
+	displacedRetirementCursor maintenanceKey // guarded by control
+
 	mediaSessions        map[string]*mediaReplica
 	neutralControl       func(context.Context, frontend.SessionAccess, string, string, frontend.Timeline, frontend.StreamRequest) (string, error)
 	mediaBrowserDelivery http.Handler
@@ -88,9 +90,9 @@ type Runtime struct {
 	remotePlayback    *RemotePlayback
 	control           sync.Mutex
 	coordinationSweep sync.Mutex
-	leaseCursor       string // guarded by coordinationSweep
-	attachmentCursor  string // guarded by control
-	retirementCursor  string // guarded by control
+	leaseCursor       maintenanceKey // guarded by coordinationSweep
+	attachmentCursor  maintenanceKey // guarded by control
+	retirementCursor  maintenanceKey // guarded by control
 	preparations      map[string]*preparation
 	delivery          func(http.ResponseWriter, *http.Request, string)
 	workerStarting    int

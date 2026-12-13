@@ -133,7 +133,7 @@ func (r *Runtime) maintainCoordinators(ctx context.Context) error {
 			if needs {
 				_ = r.attachExecution(ctx, candidate)
 			}
-			r.attachmentCursor = id
+			r.attachmentCursor = candidate.key()
 		}
 		return ctx.Err()
 	})

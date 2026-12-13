@@ -75,16 +75,20 @@ func (r *Runtime) reconcileOrdinaryBootRetirements(ctx context.Context) error {
 	if !r.o.Roles.Has(config.RoleServer) || r.o.MemberRole(ctx, r.o.Self, config.RoleServer) != nil {
 		return nil
 	}
-	return r.sweepPlacements(ctx, retireBoot, &r.retirementCursor, 1, func(page []maintenanceCandidate, _ time.Time) error {
+	return r.sweepBootRetirements(ctx, retireBoot, &r.retirementCursor, r.reconcileBootRetirement)
+}
+
+func (r *Runtime) sweepBootRetirements(ctx context.Context, mode maintenanceMode, cursor *maintenanceKey, retire func(context.Context, maintenanceCandidate) error) error {
+	return r.sweepPlacements(ctx, mode, cursor, 1, func(page []maintenanceCandidate, _ time.Time) error {
 		var result error
 		for _, candidate := range page {
 			if err := ctx.Err(); err != nil {
-				return err
+				return errors.Join(result, err)
 			}
-			if err := r.reconcileBootRetirement(ctx, candidate); err != nil {
+			if err := retire(ctx, candidate); err != nil {
 				result = errors.Join(result, err)
 			}
-			r.retirementCursor = candidate.fence.Session
+			*cursor = candidate.key()
 		}
 		return result
 	})

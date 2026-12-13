@@ -1073,13 +1073,7 @@ func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, 
 		return false, nil
 	}
 	r.setScanProgress(run, "probing", 0, 0)
-	filter, args := probeCandidateFilter(root.ID, retryFailed, retryDir)
-	var total int
-	if err := r.svc.db.QueryRowContext(ctx, `SELECT COUNT(*)`+filter, args...).Scan(&total); err != nil && ctx.Err() == nil {
-		r.log.DebugContext(ctx, "local folders probe count unavailable", "root", root.ID, "err", err)
-	}
-	done := 0
-	r.setScanProgress(run, "probing", done, total)
+	var done, total int
 	links := sync.OnceValue(func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) })
 	var after int64
 	var changed bool
@@ -1087,6 +1081,15 @@ func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, 
 		files, err := r.svc.filesNeedingProbe(ctx, root.ID, after, probeBatch, retryFailed, retryDir)
 		if err != nil || len(files) == 0 {
 			return changed, err
+		}
+		// Count once, after finding work. Unchanged roots skip the
+		// extra index walk entirely.
+		if after == 0 {
+			total, err = r.svc.countProbeCandidates(ctx, root.ID, retryFailed, retryDir)
+			if err != nil && ctx.Err() == nil {
+				r.log.DebugContext(ctx, "local folders probe count unavailable", "root", root.ID, "err", err)
+			}
+			r.setScanProgress(run, "probing", done, total)
 		}
 		for _, f := range files {
 			if err := ctx.Err(); err != nil {
@@ -1108,7 +1111,7 @@ func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, 
 				return changed, err
 			}
 			done++
-			r.setScanProgress(run, "probing", done, max(done, total))
+			r.setScanProgress(run, "probing", done, total)
 		}
 	}
 }

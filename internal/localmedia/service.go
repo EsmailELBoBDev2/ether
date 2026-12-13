@@ -447,8 +447,7 @@ func (s *Service) MarkScanStarted(ctx context.Context, rootID int64) error {
 
 // MarkScanFinished ends a full-root scan: it first confirms removals for
 // files struck before this scan that did not reappear (ConfirmMissing),
-// then stamps the finish (if still online and uninterrupted) and refreshes
-// counts.
+// refreshes counts, then stamps the finish if still online and uninterrupted.
 func (s *Service) MarkScanFinished(ctx context.Context, rootID int64) error {
 	return s.markScanFinished(ctx, rootID, "", nil)
 }

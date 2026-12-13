@@ -313,6 +313,13 @@ func probeCandidateFilter(rootID int64, retryFailed bool, retryDir string) (stri
 	return q, args
 }
 
+func (s *Service) countProbeCandidates(ctx context.Context, rootID int64, retryFailed bool, retryDir string) (int, error) {
+	filter, args := probeCandidateFilter(rootID, retryFailed, retryDir)
+	var total int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+filter, args...).Scan(&total)
+	return total, err
+}
+
 func (s *Service) filesNeedingProbe(ctx context.Context, rootID, after int64, limit int, retryFailed bool, retryDir string) ([]File, error) {
 	filter, args := probeCandidateFilter(rootID, retryFailed, retryDir)
 	rows, err := s.db.QueryContext(ctx, `SELECT `+fileCols+filter+` AND f.id>? ORDER BY f.id LIMIT ?`, append(args, after, limit)...)

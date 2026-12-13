@@ -70,7 +70,7 @@ type facetNumberRow struct {
 // seekRank descends a radix index by subtree size and returns the last
 // prefix and the ordinal inside it. Each of the 16 steps reads at most 16
 // adjacent rows. The leaf page then starts with an indexed key predicate.
-func (t facetNumberTally) seekRank(ctx context.Context, db queryer, sortCount int64, offset, minShift int) (prefix int64, remaining int, found bool, err error) {
+func (t facetNumberTally) seekRank(ctx context.Context, db queryer, searchKey string, sortCount int64, offset, minShift int) (prefix int64, remaining int, found bool, err error) {
 	var lo, hi int64 = -8, 7
 	for shift := 60; shift >= minShift; shift -= 4 {
 		order := "ASC"
@@ -78,8 +78,8 @@ func (t facetNumberTally) seekRank(ctx context.Context, db queryer, sortCount in
 			order = "DESC"
 		}
 		query := "SELECT bucket,n FROM plugin_facet_number_rank WHERE " + numericTallyScope +
-			" AND sort_count=? AND shift=? AND bucket BETWEEN ? AND ? ORDER BY bucket " + order
-		rows, err := db.QueryContext(ctx, query, append(t.args(), sortCount, shift, lo, hi)...)
+			" AND search_key=? AND sort_count=? AND shift=? AND bucket BETWEEN ? AND ? ORDER BY bucket " + order
+		rows, err := db.QueryContext(ctx, query, append(t.args(), searchKey, sortCount, shift, lo, hi)...)
 		if err != nil {
 			return 0, 0, false, err
 		}
@@ -108,32 +108,71 @@ func (t facetNumberTally) seekRank(ctx context.Context, db queryer, sortCount in
 	return prefix, offset, true, nil
 }
 
+// Numeric labels have one or two digit words. A longer prefix implies any
+// shorter prefix of the same word, so retain only independent prefixes.
+func numericFacetSearchKey(terms []string) (string, bool) {
+	prefixes := make([]string, 0, len(terms))
+	for _, term := range terms {
+		if strings.Trim(term, "0123456789") != "" {
+			return "", false
+		}
+		implied := false
+		for _, other := range terms {
+			if len(other) > len(term) && strings.HasPrefix(other, term) {
+				implied = true
+				break
+			}
+		}
+		if !implied {
+			prefixes = append(prefixes, term)
+		}
+	}
+	if len(prefixes) > 2 {
+		return "", false
+	}
+	slices.Sort(prefixes)
+	return strings.Join(prefixes, ":"), true
+}
+
 func (t facetNumberTally) page(ctx context.Context, db queryer, order string, terms []string, offset, limit int) ([]facetNumberRow, error) {
 	query := "SELECT bucket,cnt FROM plugin_facet_number_count WHERE " + numericTallyScope +
 		" AND shift=0 AND cnt>0"
+	exactPage := t.kind == "int" || t.kind == "float"
+	searchKey := ""
 	args := t.args()
-	if len(terms) == 0 && offset > 0 && (t.kind == "int" || t.kind == "float") {
+	if len(terms) > 0 && exactPage {
+		var ok bool
+		searchKey, ok = numericFacetSearchKey(terms)
+		if !ok {
+			return nil, nil
+		}
+		query = "SELECT bucket,cnt FROM plugin_facet_number_search WHERE " + numericTallyScope + " AND search_key=?"
+		args = append(args, searchKey)
+		terms = nil
+	}
+
+	if len(terms) == 0 && offset > 0 && exactPage {
 		sortCount := int64(-1)
 		if order == "cnt DESC, bucket ASC" {
 			var ok bool
 			var err error
-			sortCount, offset, ok, err = t.seekRank(ctx, db, 0, offset, 0)
+			sortCount, offset, ok, err = t.seekRank(ctx, db, searchKey, 0, offset, 0)
 			if err != nil || !ok {
 				return nil, err
 			}
 		}
-		prefix, remainder, ok, err := t.seekRank(ctx, db, sortCount, offset, 4)
+		prefix, remainder, ok, err := t.seekRank(ctx, db, searchKey, sortCount, offset, 4)
 		if err != nil || !ok {
 			return nil, err
 		}
 		if sortCount > 0 {
 			first, err := t.fetchPage(ctx, db, query+" AND cnt=? AND bucket>=? ORDER BY bucket LIMIT ? OFFSET ?",
-				append(t.args(), sortCount, prefix*16, limit, remainder), nil, 0, limit)
+				append(slices.Clone(args), sortCount, prefix*16, limit, remainder), nil, 0, limit)
 			if err != nil || len(first) == limit {
 				return first, err
 			}
 			rest, err := t.fetchPage(ctx, db, query+" AND cnt<? ORDER BY "+order+" LIMIT ?",
-				append(t.args(), sortCount, limit-len(first)), nil, 0, limit-len(first))
+				append(args, sortCount, limit-len(first)), nil, 0, limit-len(first))
 			return append(first, rest...), err
 		}
 		query += " AND bucket>=?"

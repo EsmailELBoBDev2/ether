@@ -36,7 +36,7 @@ const numericFacetSchema = `
 CREATE TABLE plugin_facet_number_member (
 	library_id BIGINT NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL,
 	field TEXT NOT NULL, shift INTEGER NOT NULL, bucket BIGINT NOT NULL, item_ref TEXT NOT NULL,
-	released BIGINT NOT NULL, added_at BIGINT NOT NULL, year BIGINT NOT NULL,
+	released BIGINT NOT NULL, added_at BIGINT NOT NULL, year BIGINT NOT NULL, search_label TEXT NOT NULL,
 	PRIMARY KEY (item_ref, kind, field, shift, bucket)
 );
 CREATE INDEX plugin_facet_number_newest ON plugin_facet_number_member
@@ -45,7 +45,7 @@ CREATE INDEX plugin_facet_number_probe ON plugin_facet_number_member
 	(library_id, level, kind, field, shift, released DESC, added_at DESC, year DESC, item_ref);
 CREATE TABLE plugin_facet_number_count (
 	library_id BIGINT NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL,
-	field TEXT NOT NULL, shift INTEGER NOT NULL, bucket BIGINT NOT NULL, cnt BIGINT NOT NULL,
+	field TEXT NOT NULL, shift INTEGER NOT NULL, bucket BIGINT NOT NULL, cnt BIGINT NOT NULL, search_label TEXT NOT NULL,
 	PRIMARY KEY (library_id, level, kind, field, shift, bucket)
 );
 CREATE INDEX plugin_facet_number_by_count ON plugin_facet_number_count
@@ -56,26 +56,40 @@ CREATE INDEX plugin_facet_number_empty ON plugin_facet_number_count
 -- sort_count ranks the keys that share that count.
 CREATE TABLE plugin_facet_number_rank (
 	library_id BIGINT NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL,
-	field TEXT NOT NULL, sort_count BIGINT NOT NULL, shift INTEGER NOT NULL,
+	field TEXT NOT NULL, search_key TEXT NOT NULL, sort_count BIGINT NOT NULL, shift INTEGER NOT NULL,
 	bucket BIGINT NOT NULL, n BIGINT NOT NULL,
-	PRIMARY KEY (library_id, level, kind, field, sort_count, shift, bucket)
+	PRIMARY KEY (library_id, level, kind, field, search_key, sort_count, shift, bucket)
 );
 CREATE INDEX plugin_facet_number_rank_empty ON plugin_facet_number_rank
-	(library_id, level, kind, field, sort_count) WHERE n=0;
+	(library_id, level, kind, field, search_key, sort_count) WHERE n=0;
+CREATE TABLE plugin_facet_number_search (
+	library_id BIGINT NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL, field TEXT NOT NULL,
+	search_key TEXT NOT NULL, bucket BIGINT NOT NULL, cnt BIGINT NOT NULL,
+	PRIMARY KEY (library_id, level, kind, field, search_key, bucket)
+);
+CREATE INDEX plugin_facet_number_search_count ON plugin_facet_number_search
+	(library_id, level, kind, field, search_key, cnt DESC, bucket);
+CREATE INDEX plugin_facet_number_search_bucket ON plugin_facet_number_search
+	(library_id, level, kind, field, bucket);
+CREATE TABLE plugin_facet_number_prefix (width INTEGER PRIMARY KEY);
+INSERT INTO plugin_facet_number_prefix
+WITH RECURSIVE lengths(width) AS (
+	SELECT 1 UNION ALL SELECT width+1 FROM lengths WHERE width<340
+) SELECT width FROM lengths;
 CREATE TABLE plugin_facet_number_shift (shift INTEGER PRIMARY KEY);
 INSERT INTO plugin_facet_number_shift VALUES
 	(0),(4),(8),(12),(16),(20),(24),(28),(32),(36),(40),(44),(48),(52),(56),(60);
 `
 
 const numericFacetMemberInsert = `INSERT INTO plugin_facet_number_member
-	(library_id, level, kind, field, shift, bucket, item_ref, released, added_at, year)
-	SELECT DISTINCT library_id, level, kind, field, shift, bucket >> shift, item_ref, released, added_at, year
+	(library_id, level, kind, field, shift, bucket, item_ref, released, added_at, year, search_label)
+	SELECT DISTINCT library_id, level, kind, field, shift, bucket >> shift, item_ref, released, added_at, year, search_label
 	FROM plugin_facet_number_source CROSS JOIN plugin_facet_number_shift`
 
 const numericFacetMemberShifts = "(shift=0 OR kind IN ('year','rating'))"
 
 const numericFacetCountInsert = `INSERT INTO plugin_facet_number_count
-	(library_id, level, kind, field, shift, bucket, cnt)`
+	(library_id, level, kind, field, shift, bucket, cnt, search_label)`
 
 func facetSourceView(pg bool) string {
 	floatKey := func(expr string) string { return "ether_facet_float_key(" + expr + ")" }
@@ -90,11 +104,18 @@ func facetSourceView(pg bool) string {
 	}
 	item := func(kind, value, predicate string) string {
 		return "SELECT library_id, level, '" + kind + "' AS kind, '' AS field, " + value +
-			" AS bucket, item_ref, released, added_at, year FROM plugin_items WHERE " + predicate
+			" AS bucket, item_ref, released, added_at, year, '' AS search_label FROM plugin_items WHERE " + predicate
 	}
 	field := func(kind, value, predicate string) string {
+		label := "''"
+		switch kind {
+		case "int":
+			label = "CAST(f.v_int AS TEXT)"
+		case "float":
+			label = "ether_facet_float_label(f.v_real)"
+		}
 		return "SELECT i.library_id, i.level, '" + kind + "', f.field, " + value +
-			", f.item_ref, i.released, i.added_at, i.year FROM plugin_item_fields f" +
+			", f.item_ref, i.released, i.added_at, i.year, " + label + " FROM plugin_item_fields f" +
 			" JOIN plugin_items i ON i.item_ref=f.item_ref WHERE f.v_text='' AND (" + predicate + ")"
 	}
 	return "CREATE VIEW plugin_facet_number_source AS\n" + strings.Join([]string{
@@ -116,6 +137,7 @@ func refillNumericFacets(ctx context.Context, tx *sql.Tx) error {
 	for _, stmt := range []string{
 		"DELETE FROM plugin_facet_number_member",
 		"DELETE FROM plugin_facet_number_count",
+		"DELETE FROM plugin_facet_number_search",
 		"DELETE FROM plugin_facet_number_rank",
 		numericFacetMemberInsert + " WHERE " + numericFacetMemberShifts,
 	} {
@@ -129,12 +151,12 @@ func refillNumericFacets(ctx context.Context, tx *sql.Tx) error {
 func numericFacetDelta(ref string, delta int) string {
 	cols := ref + ".library_id, " + ref + ".level, " + ref + ".kind, " + ref + ".field"
 	stmt := numericFacetCountInsert + fmt.Sprintf(`
-SELECT %s, s.shift, %s.bucket >> CASE WHEN %s.kind IN %s THEN s.shift ELSE 0 END, %d FROM plugin_facet_number_shift s
+SELECT %s, s.shift, %s.bucket >> CASE WHEN %s.kind IN %s THEN s.shift ELSE 0 END, %d, CASE WHEN s.shift=0 THEN %s.search_label ELSE '' END FROM plugin_facet_number_shift s
 WHERE s.shift=%s.shift OR %s.kind IN %s
 ORDER BY s.shift
 ON CONFLICT(library_id,level,kind,field,shift,bucket) DO UPDATE
 SET cnt=plugin_facet_number_count.cnt+excluded.cnt;
-`, cols, ref, ref, numericFacetRangeKinds, delta, ref, ref, numericFacetRangeKinds)
+`, cols, ref, ref, numericFacetRangeKinds, delta, ref, ref, ref, numericFacetRangeKinds)
 	if delta < 0 {
 		stmt += "DELETE FROM plugin_facet_number_count WHERE (library_id,level,kind,field)=(" + cols + ")" +
 			" AND cnt=0 AND (shift=" + ref + ".shift OR " + ref + ".kind IN " + numericFacetRangeKinds + ")" +
@@ -145,26 +167,61 @@ SET cnt=plugin_facet_number_count.cnt+excluded.cnt;
 
 // Only declared numeric collection fields use this rank index. Calendar
 // values have a fixed domain, and envelope collections display ranges.
-func numericFacetRankDelta(ref string, add bool, threshold string) string {
+func numericFacetRankDelta(ref, searchKey string, add bool, threshold, filter string) string {
 	columns := ref + ".library_id," + ref + ".level," + ref + ".kind," + ref + ".field"
 	op := "+1"
 	if !add {
 		op = "-1"
 	}
 	return fmt.Sprintf(`
-INSERT INTO plugin_facet_number_rank(library_id,level,kind,field,sort_count,shift,bucket,n)
-SELECT %s, rank_mode.sort_count, s.shift,
+INSERT INTO plugin_facet_number_rank(library_id,level,kind,field,search_key,sort_count,shift,bucket,n)
+SELECT %s, %s, rank_mode.sort_count, s.shift,
 	(CASE WHEN rank_mode.sort_count=0 THEN %s.cnt ELSE %s.bucket END) >> s.shift, %s
 FROM plugin_facet_number_shift s CROSS JOIN (
 	SELECT CAST(-1 AS BIGINT) AS sort_count WHERE %s
 	UNION ALL SELECT 0
 	UNION ALL SELECT %s.cnt
 ) rank_mode
-WHERE s.shift>0 OR rank_mode.sort_count=0
+WHERE (%s) AND (s.shift>0 OR rank_mode.sort_count=0)
 ORDER BY rank_mode.sort_count,s.shift
-ON CONFLICT(library_id,level,kind,field,sort_count,shift,bucket) DO UPDATE
+ON CONFLICT(library_id,level,kind,field,search_key,sort_count,shift,bucket) DO UPDATE
 SET n=plugin_facet_number_rank.n+excluded.n;
-`, columns, ref, ref, op, threshold, ref)
+`, columns, searchKey, ref, ref, op, threshold, ref, filter)
+}
+
+// Each numeric label has at most two searchable words. Store the keys
+// for either word prefix or for two independent prefixes, keeping one
+// posting when both words satisfy the same search.
+func numericSearchInsert(pg bool) string {
+	position := "instr"
+	if pg {
+		position = "strpos"
+	}
+	return `
+INSERT INTO plugin_facet_number_search(library_id,level,kind,field,search_key,bucket,cnt)
+WITH label(value) AS (SELECT ltrim(NEW.search_label, '-')),
+words(a,b) AS (
+	SELECT CASE WHEN ` + position + `(value,'.')=0 THEN value
+		ELSE substr(value,1,` + position + `(value,'.')-1) END,
+		CASE WHEN ` + position + `(value,'.')=0 THEN ''
+		ELSE substr(value,` + position + `(value,'.')+1) END
+	FROM label
+),
+left_prefix(token) AS (
+	SELECT substr(a,1,width) FROM words CROSS JOIN plugin_facet_number_prefix WHERE width<=length(a)
+),
+right_prefix(token) AS (
+	SELECT substr(b,1,width) FROM words CROSS JOIN plugin_facet_number_prefix WHERE width<=length(b)
+),
+keys(search_key) AS (
+	SELECT token FROM left_prefix
+	UNION SELECT token FROM right_prefix
+	UNION SELECT CASE WHEN l.token<r.token THEN l.token || ':' || r.token ELSE r.token || ':' || l.token END
+	FROM left_prefix l CROSS JOIN right_prefix r
+	WHERE substr(l.token,1,length(r.token))<>r.token AND substr(r.token,1,length(l.token))<>l.token
+)
+SELECT NEW.library_id,NEW.level,NEW.kind,NEW.field,search_key,NEW.bucket,NEW.cnt FROM keys ORDER BY search_key;
+`
 }
 
 func numericFacetTriggers(pg bool) string {
@@ -187,26 +244,43 @@ LANGUAGE SQL IMMUTABLE STRICT AS $$
 	FROM (SELECT ('x' || encode(float8send(n), 'hex'))::bit(64)::bigint AS bits) f
 $$;
 `)
+		ddl.WriteString(`CREATE FUNCTION ether_facet_float_label(n double precision) RETURNS text
+LANGUAGE SQL IMMUTABLE STRICT SET extra_float_digits=3 AS $$
+	SELECT CASE WHEN n=0 THEN '0' WHEN strpos(decimal,'.')=0 THEN decimal
+		ELSE rtrim(rtrim(decimal, '0'),'.') END
+	FROM (SELECT CAST(CAST(CAST(n AS TEXT) AS NUMERIC) AS TEXT) AS decimal) f
+$$;
+`)
 	}
 	ddl.WriteString(facetSourceView(pg))
 	add("plugin_facet_number_add", "plugin_facet_number_member", "INSERT", "", numericFacetDelta("NEW", 1))
 	add("plugin_facet_number_subtract", "plugin_facet_number_member", "DELETE", "", numericFacetDelta("OLD", -1))
 
-	rankWhen := func(condition string) string {
+	when := func(condition string) string {
 		if pg {
 			return "WHEN (" + condition + ")"
 		}
 		return "WHEN " + condition
 	}
+	removeEmptyRanks := func(searchKey string) string {
+		return "DELETE FROM plugin_facet_number_rank WHERE library_id=NEW.library_id AND level=NEW.level AND kind=NEW.kind AND field=NEW.field AND search_key=" + searchKey + " AND sort_count IN (-1,0,OLD.cnt) AND n=0;"
+	}
 	leaf := "NEW.shift=0 AND NEW.kind IN " + numericFacetRangeKinds
 	add("plugin_facet_number_rank_add", "plugin_facet_number_count", "INSERT",
-		rankWhen(leaf+" AND NEW.cnt>0"), numericFacetRankDelta("NEW", true, "1=1"))
+		when(leaf+" AND NEW.cnt>0"), numericFacetRankDelta("NEW", "''", true, "1=1", "1=1")+numericSearchInsert(pg))
+	const searchBucket = "library_id=NEW.library_id AND level=NEW.level AND kind=NEW.kind AND field=NEW.field AND bucket=NEW.bucket"
 	add("plugin_facet_number_rank_change", "plugin_facet_number_count", "UPDATE OF cnt",
-		rankWhen(leaf+" AND NEW.cnt<>OLD.cnt"),
-		numericFacetRankDelta("OLD", false, "NEW.cnt=0")+
-			strings.Replace(numericFacetRankDelta("NEW", true, "OLD.cnt=0"),
-				"WHERE s.shift>0 OR rank_mode.sort_count=0", "WHERE NEW.cnt>0 AND (s.shift>0 OR rank_mode.sort_count=0)", 1)+
-			"DELETE FROM plugin_facet_number_rank WHERE library_id=NEW.library_id AND level=NEW.level AND kind=NEW.kind AND field=NEW.field AND sort_count IN (-1,0,OLD.cnt) AND n=0;")
+		when(leaf+" AND NEW.cnt<>OLD.cnt"),
+		numericFacetRankDelta("OLD", "''", false, "NEW.cnt=0", "1=1")+
+			numericFacetRankDelta("NEW", "''", true, "OLD.cnt=0", "NEW.cnt>0")+
+			removeEmptyRanks("''")+
+			"UPDATE plugin_facet_number_search SET cnt=NEW.cnt WHERE "+searchBucket+";"+
+			"DELETE FROM plugin_facet_number_search WHERE "+searchBucket+" AND cnt=0;")
+	add("plugin_facet_number_search_add", "plugin_facet_number_search", "INSERT", "",
+		numericFacetRankDelta("NEW", "NEW.search_key", true, "1=1", "1=1"))
+	add("plugin_facet_number_search_change", "plugin_facet_number_search", "UPDATE OF cnt", when("NEW.cnt<>OLD.cnt"),
+		numericFacetRankDelta("OLD", "OLD.search_key", false, "NEW.cnt=0", "1=1")+
+			numericFacetRankDelta("NEW", "NEW.search_key", true, "OLD.cnt=0", "NEW.cnt>0")+removeEmptyRanks("NEW.search_key"))
 
 	const item = "plugin_items"
 	const fields = "plugin_item_fields"
@@ -215,12 +289,6 @@ $$;
 	add("plugin_facet_number_item_insert", item, "INSERT", "", insert+";")
 	add("plugin_facet_number_item_delete", item, "DELETE", "", remove+";")
 
-	when := func(condition string) string {
-		if pg {
-			return "WHEN (" + condition + ")"
-		}
-		return "WHEN " + condition
-	}
 	cols := []string{"library_id", "level", "released", "added_at", "year", "rating"}
 	compare := make([]string, 0, len(cols))
 	for _, col := range cols {
@@ -252,13 +320,30 @@ func init() {
 				return nil, fmt.Errorf("unexpected facet number type %T", n)
 			}
 		})
+	sqlite.MustRegisterDeterministicScalarFunction("ether_facet_float_label", 1,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			switch n := args[0].(type) {
+			case float64:
+				if n == 0 {
+					return "0", nil
+				}
+				return numericFacetLabel(n), nil
+			case int64:
+				return numericFacetLabel(n), nil
+			default:
+				return nil, fmt.Errorf("unexpected facet number type %T", n)
+			}
+		})
+
 	store.Register("pluginitems", 56, numericFacetSchema+numericFacetTriggers(false)+numericFacetMemberInsert+" WHERE "+numericFacetMemberShifts+";")
 	store.RegisterDialect("pluginitems", 56, store.Postgres, numericFacetSchema+numericFacetTriggers(true)+numericFacetMemberInsert+" WHERE "+numericFacetMemberShifts+";")
 	store.RegisterLocalTable("plugin_facet_number_member")
 	store.RegisterLocalTable("plugin_facet_number_count")
 	store.RegisterLocalTable("plugin_facet_number_shift")
 	store.RegisterLocalTable("plugin_facet_number_rank")
+	store.RegisterLocalTable("plugin_facet_number_search")
+	store.RegisterLocalTable("plugin_facet_number_prefix")
 	store.RegisterRestore("plugin_facet_numbers", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return refillNumericFacets, nil
-	}, "plugin_facet_number_member", "plugin_facet_number_count", "plugin_facet_number_shift", "plugin_facet_number_rank")
+	}, "plugin_facet_number_member", "plugin_facet_number_count", "plugin_facet_number_shift", "plugin_facet_number_rank", "plugin_facet_number_search", "plugin_facet_number_prefix")
 }

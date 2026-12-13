@@ -135,7 +135,7 @@ func decisionRank(winner string, c CandidateTrace) int {
 
 func ceilingRejection(reason string) bool {
 	switch reason {
-	case ReasonAboveProfileMaxResolution, ReasonAboveClientMaxResolution, ReasonNeedsVideoTranscode, "dolby vision not allowed for client", "size too large for runtime":
+	case ReasonAboveProfileMaxResolution, ReasonAboveClientMaxResolution, ReasonNeedsVideoTranscode, reasonDolbyVision, reasonHDR, "size too large for runtime":
 		return true
 	default:
 		return false

@@ -3469,6 +3469,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		return nil, false, titleRej, core.ErrNotFound
 	}
 	videoOff, remoteCap := s.transcodeSettingsFor(req.Client)
+	if videoOff && req.Client.Download && req.Client.DownloadSourceMaxHeight > 0 {
+		req.Client.NoVideoTranscode = true
+	}
 	menu, _ := ctx.Value(versionMenuKey{}).(bool)
 	effectiveThreeD := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client)
 	var rankKey [32]byte
@@ -3776,7 +3779,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			}
 			ct.Rejected = true
 			switch reason {
-			case ReasonAboveProfileMaxResolution, ReasonAboveClientMaxResolution, ReasonBelowProfileMinResolution, ReasonNeedsVideoTranscode, "dolby vision not allowed for client", "video codec unsupported by client", "quality excluded by imported profile", "source recently failed health check; retrying later",
+			case ReasonAboveProfileMaxResolution, ReasonAboveClientMaxResolution, ReasonBelowProfileMinResolution, ReasonNeedsVideoTranscode, reasonDolbyVision, reasonHDR, "video codec unsupported by client", "quality excluded by imported profile", "source recently failed health check; retrying later",
 				"dub audio does not match the original or preferred languages",
 				// Size ranges are per profile: a remux too large for a
 				// download or mobile profile still plays for others.
@@ -4763,52 +4766,6 @@ func traceHasRejectionReason(trace *Trace, reason string) bool {
 	return false
 }
 
-// releaseNeedsVideoTranscode reports whether rel's parsed video characteristics
-// require re-encoding video for caps. Container and audio mismatches are
-// excluded because direct stream / remux and audio conversion remain allowed.
-func releaseNeedsVideoTranscode(rel core.Release, t *core.Title, caps core.ClientCaps, remoteCap int) bool {
-	hasClient := len(caps.VideoCodecs) > 0 || len(caps.Containers) > 0 || caps.MaxHeight > 0 ||
-		caps.MaxBitrateKbps > 0 || len(caps.VideoMaxHeights) > 0 || caps.Product != "" ||
-		caps.Platform != "" || caps.Protocol != "" || caps.ExplicitNoHDR
-	if !hasClient {
-		return false
-	}
-	info := rel.Info
-	if info.VideoCodec != "" && len(caps.VideoCodecs) > 0 && !caps.SupportsVideo(info.VideoCodec) {
-		return true
-	}
-	if caps.MaxHeight > 0 && info.Height > caps.MaxHeight {
-		return true
-	}
-	if info.VideoCodec != "" && caps.VideoMaxHeights[info.VideoCodec] > 0 && info.Height > caps.VideoMaxHeights[info.VideoCodec] {
-		return true
-	}
-	if info.DolbyVision && !caps.DolbyVision && !(info.HDR10 && caps.HDR10) {
-		return true
-	}
-	if info.HDR10 && !info.DolbyVision && !caps.HDR10 {
-		return true
-	}
-	capKbps := caps.MaxBitrateKbps
-	if caps.Remote && remoteCap > 0 && (capKbps == 0 || remoteCap < capKbps) {
-		capKbps = remoteCap
-	}
-	if capKbps > 0 && !info.FullSeason && t != nil && t.Runtime > 0 {
-		if size := sizedForEpisode(rel).Size; size > 0 {
-			estKbps := float64(size) * 8 / t.Runtime.Seconds() / 1000
-			audioHeadroom := 0.0
-			switch info.AudioCodec {
-			case "truehd", "dtshd", "flac":
-				audioHeadroom = 4000
-			}
-			if estKbps-audioHeadroom > float64(capKbps) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func rejectPolicyWithTranscode(rel core.Release, t *core.Title, profile core.QualityProfile, caps core.ClientCaps, preferred, ceilingBypass, videoOff bool, remoteCap int) string {
 	if videoOff && releaseNeedsVideoTranscode(rel, t, caps, remoteCap) {
 		return ReasonNeedsVideoTranscode
@@ -4825,14 +4782,8 @@ func rejectPolicy(rel core.Release, t *core.Title, profile core.QualityProfile, 
 	if caps.QualityRuleMaxHeight > 0 && rel.Info.Height > caps.QualityRuleMaxHeight {
 		return ReasonAboveProfileMaxResolution
 	}
-	if !ceilingBypass && mobileAuto(caps) && !caps.OwnerPlayback.Height {
-		codec := rel.Info.VideoCodec
-		if h := caps.VideoMaxHeights[codec]; h > 0 && rel.Info.Height > h {
-			return ReasonAboveClientMaxResolution
-		}
-		if h := clientreg.DecoderLevelHeight(codec, caps.VideoLevels[codec]); !caps.OwnerPlayback.Video && h > 0 && rel.Info.Height > h {
-			return ReasonAboveClientMaxResolution
-		}
+	if !ceilingBypass && mobileAuto(caps) && !caps.OwnerPlayback.Height && exceedsCodecHeight(rel.Info, caps) {
+		return ReasonAboveClientMaxResolution
 	}
 	if (!ceilingBypass || caps.Download) && profile.MaxHeight > 0 && rel.Info.Height > profile.MaxHeight {
 		// Offline playback also has a native-file ceiling:
@@ -4846,15 +4797,17 @@ func rejectPolicy(rel core.Release, t *core.Title, profile core.QualityProfile, 
 		}
 		return ReasonAboveProfileMaxResolution
 	}
-	if !ceilingBypass && rel.Info.DolbyVision && !profile.AllowDolbyVision && !(rel.Info.HDR10 && profile.AllowHDR) {
-		return "dolby vision not allowed for client"
+	if reason := releaseRangeRejection(rel.Info, profile.AllowHDR, profile.AllowDolbyVision); reason != "" {
+		// Streaming can tone-map HDR10. Downloads use the profile's
+		// native range policy, even when a higher version was requested.
+		if caps.Download || (!ceilingBypass && rel.Info.DolbyVision) {
+			return reason
+		}
 	}
 	if caps.Download {
-		if rel.Info.VideoCodec != "" && len(caps.VideoCodecs) > 0 && !caps.SupportsVideo(rel.Info.VideoCodec) {
-			return "video codec unsupported by client"
-		}
-		if sourceBandwidthFit(sizedForEpisode(rel), caps, t) < 0 {
-			return "size too large for runtime"
+		fit := releaseVideoFit(rel, t, caps, 0)
+		if fit.kind == videoUnsupported {
+			return fit.reason
 		}
 	}
 	// Size sanity against runtime. An explicit pick may be smaller than

@@ -78,6 +78,7 @@ func WalkRowKeys(ctx context.Context, keys []RatingKey, scopes []RowKeyScope) (R
 // the collection service loads title metadata. The selector receives only
 // viewer-visible keys in the collection's effective order.
 type CollectionRowScopes struct {
+	CacheKey       string
 	IncludeDefault bool
 	Libraries      []LibraryID
 	Select         func(context.Context, []RatingKey, int) (RowKeySelection, error)

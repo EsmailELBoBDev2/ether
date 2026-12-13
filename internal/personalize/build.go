@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -974,16 +975,24 @@ func (e *Engine) computeStats(ctx context.Context) (*statsSnapshot, error) {
 // ---- owner collection rows ---------------------------------------------------------
 
 type ownerEntry struct {
-	rows    []core.CollectionRow
-	at      time.Time
-	partial bool
-	loading bool
-	done    chan struct{}
+	rows      []core.CollectionRow
+	at        time.Time
+	nextRetry time.Time
+	partial   bool
+	loading   bool
+	done      chan struct{}
 }
 
 type ownerGoodEntry struct {
-	row core.CollectionRow
-	at  time.Time
+	row         core.CollectionRow // last complete data
+	at          time.Time
+	partial     *core.CollectionRow // served only before a complete result exists
+	outcome     core.RowRefreshOutcome
+	lastAttempt time.Time
+	nextRetry   time.Time
+	attempt     uint64
+	day         string
+	gone        bool
 }
 
 func candRowEmpty(r *candRow) bool {
@@ -1053,6 +1062,10 @@ func (e *Engine) clearOwnerRows() {
 		ent.rows, ent.at = nil, time.Time{}
 	}
 	clear(e.owner)
+	for key, source := range e.ownerGood {
+		source.nextRetry = time.Time{}
+		e.ownerGood[key] = source
+	}
 	e.layoutVer++
 	e.ownerVer++
 	e.mu.Unlock()
@@ -1112,37 +1125,50 @@ func (e *Engine) ownerScopeKey(user *core.User, pl *pagePlan) (prefix, scope str
 
 // standInOwnerRowsLocked reuses already-fetched collection and plugin rows for
 // the same viewer, page and policy scope while a new placed set is loading.
-func (e *Engine) standInOwnerRowsLocked(prefix, day, prevDay, viewerScope string, placed []string) ([]core.CollectionRow, time.Time) {
+func (e *Engine) standInOwnerRowsLocked(prefix, day, prevDay, viewerScope string, placed []string, scopes ...map[string]core.CollectionRowScopes) ([]core.CollectionRow, time.Time) {
 	byID := make(map[string]core.CollectionRow, len(placed))
 	atByID := make(map[string]time.Time, len(placed))
+	missing := make(map[string]bool, len(placed))
+	for _, id := range placed {
+		baseKey := prefix + viewerScope + id
+		key := baseKey
+		if len(scopes) > 0 {
+			key = ownerRowSourceKey(baseKey, scopes[0][id].CacheKey)
+		}
+		g, ok := e.ownerGood[key]
+		if !ok && key != baseKey {
+			g, ok = e.ownerGood[baseKey]
+		}
+		if row, at, found := g.served(); found {
+			byID[id], atByID[id] = row, at
+		} else if !ok {
+			missing[id] = true
+		}
+	}
 	collect := func(keyPrefix string) {
 		for k, ent := range e.owner {
 			if ent == nil || ent.at.IsZero() || !strings.HasPrefix(k, keyPrefix) {
 				continue
 			}
 			for _, cr := range ent.rows {
+				if !missing[cr.CollectionID] {
+					continue
+				}
 				if prevAt := atByID[cr.CollectionID]; prevAt.IsZero() || ent.at.After(prevAt) {
 					byID[cr.CollectionID] = cr
 					atByID[cr.CollectionID] = ent.at
 				}
 			}
 		}
-	}
-	collect(prefix + day + viewerScope)
-	if len(byID) < len(placed) {
-		collect(prefix + prevDay + viewerScope)
-	}
-	if len(byID) < len(placed) {
-		goodPrefix := prefix + viewerScope
-		for _, id := range placed {
-			if _, ok := byID[id]; ok {
-				continue
-			}
-			if g, ok := e.ownerGood[goodPrefix+id]; ok {
-				byID[id] = g.row
-				atByID[id] = g.at
-			}
+		for id := range byID {
+			delete(missing, id)
 		}
+	}
+	if len(missing) > 0 {
+		collect(prefix + day + viewerScope)
+	}
+	if len(missing) > 0 {
+		collect(prefix + prevDay + viewerScope)
 	}
 	if len(byID) == 0 {
 		return nil, time.Time{}
@@ -1166,7 +1192,7 @@ func (e *Engine) cachedOwnerCollection(user *core.User, hc core.HubContext, pl *
 	}
 	prefix, scope := e.ownerScopeKey(user, pl)
 	_, viewerScope := e.ownerViewerScope(user, pl)
-	_, scopeKey := e.ownerRowScopes(pl, user)
+	requests, scopeKey := e.ownerRowScopes(pl, user)
 	scope += scopeKey
 	day := hc.Now.Format("2006-01-02")
 	prevDay := hc.Now.AddDate(0, 0, -1).Format("2006-01-02")
@@ -1179,10 +1205,16 @@ func (e *Engine) cachedOwnerCollection(user *core.User, hc core.HubContext, pl *
 		}
 	}
 	var rows []core.CollectionRow
-	if ent != nil && !ent.at.IsZero() {
-		rows = ent.rows
-	} else {
-		rows, _ = e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, []string{collID})
+	if ent != nil && !ent.at.IsZero() && !ent.loading {
+		for _, row := range ent.rows {
+			if row.CollectionID == collID {
+				rows = []core.CollectionRow{row}
+				break
+			}
+		}
+	}
+	if len(rows) == 0 {
+		rows, _ = e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, []string{collID}, requests)
 	}
 	e.mu.Unlock()
 	for _, cr := range rows {
@@ -1250,11 +1282,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		ent = &ownerEntry{}
 		e.owner[key] = ent
 	}
-	ttl := ownerRowsTTL
-	if ent.partial {
-		ttl = ownerRowsRetryTTL
-	}
-	fresh := !ent.at.IsZero() && now.Sub(ent.at) < ttl
+	fresh := !ent.at.IsZero() && now.Before(ent.nextRetry)
 	goodPrefix := prefix + viewerScope
 	if !e.closed && !cachedOnly && !fresh && !ent.loading {
 		ent.loading = true
@@ -1266,12 +1294,12 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	if !have {
 		// The previous day's rows stand in while today's first fetch runs.
 		if prev := e.owner[prefix+prevDay+scope]; prev != nil && !prev.at.IsZero() {
-			ent, have = prev, true
+			have = true
 		}
 	}
 	hasStandIn := false
 	if !have {
-		standIn, _ := e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, placed)
+		standIn, _ := e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, placed, requests)
 		hasStandIn = len(standIn) > 0
 	}
 	e.mu.Unlock()
@@ -1294,10 +1322,11 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		t.Stop()
 	}
 	e.mu.Lock()
-	rows, at := ent.rows, ent.at
-	if at.IsZero() {
-		rows, at = e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, placed)
+	rows := ent.rows
+	if ent.at.IsZero() || ent.loading {
+		rows, _ = e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, placed, requests)
 	}
+	version := int64(e.ownerVer)
 	e.mu.Unlock()
 	var taste *Taste
 	if model != nil {
@@ -1315,86 +1344,183 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 			}
 		}
 	}
-	return out, at.UnixNano()
+	return out, version
 }
 
-func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core.HubContext, ent *ownerEntry, placed []string, requests ...map[string]core.CollectionRowScopes) {
+func (g ownerGoodEntry) served() (core.CollectionRow, time.Time, bool) {
+	if g.gone {
+		return core.CollectionRow{}, time.Time{}, false
+	}
+	if !g.at.IsZero() {
+		return g.row, g.at, true
+	}
+	if g.partial != nil {
+		return *g.partial, g.lastAttempt, true
+	}
+	return core.CollectionRow{}, time.Time{}, false
+}
+
+type fetchedOwnerRow struct {
+	id    string
+	scope string
+	row   *core.CollectionRow
+	err   error
+}
+
+func (e *Engine) readOwnerRow(user *core.User, hc core.HubContext, id string, scopes core.CollectionRowScopes) (res fetchedOwnerRow) {
+	res.id, res.scope = id, scopes.CacheKey
 	defer func() {
 		if v := recover(); v != nil {
-			e.log.Error("personalize: owner rows panicked", "panic", v)
+			res.err = fmt.Errorf("owner row panicked: %v", v)
 		}
-		e.mu.Lock()
-		if e.owner[key] == ent && ent.at.IsZero() {
-			ent.at = e.now()
-			ent.partial = true
-			e.ownerVer++
-		}
-		ent.loading = false
-		close(ent.done)
-		e.mu.Unlock()
 	}()
 	ctx, cancel := context.WithTimeout(core.WithCatalogViewer(e.ctx, user), e.opts.SourceTimeout)
 	defer cancel()
-	type fetchedRow struct {
-		id  string
-		row *core.CollectionRow
-		err error
+	if scopes.Select != nil {
+		ctx = core.WithCollectionRowScopes(ctx, scopes)
 	}
-	results := make([]fetchedRow, 0, len(placed))
-	for _, id := range placed {
-		rowCtx := ctx
-		if len(requests) > 0 {
-			if scopes, ok := requests[0][id]; ok {
-				rowCtx = core.WithCollectionRowScopes(ctx, scopes)
-			}
-		}
-		row, err := e.layoutCollectionRow(rowCtx, user, hc, id)
-		if row == nil && err == nil {
-			err = ctx.Err()
-		}
-		if err != nil && !errors.Is(err, core.ErrNotFound) {
-			e.log.Debug("personalize: placed collection unavailable", "id", id, "err", err)
-		}
-		results = append(results, fetchedRow{id: id, row: row, err: err})
+	res.row, res.err = e.layoutCollectionRow(ctx, user, hc, id)
+	if res.row == nil && res.err == nil {
+		res.err = ctx.Err()
 	}
+	return res
+}
+
+func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core.HubContext, ent *ownerEntry, placed []string, requests ...map[string]core.CollectionRowScopes) {
 	e.mu.Lock()
-	if e.owner[key] != ent {
+	e.ownerVer++
+	attempt := e.ownerVer
+	day := hc.Now.Format("2006-01-02")
+	now := e.now()
+	jobs := make(chan string, len(placed))
+	var scopes map[string]core.CollectionRowScopes
+	if len(requests) > 0 {
+		scopes = requests[0]
+	}
+	for _, id := range placed {
+		src := e.ownerGood[ownerRowSourceKey(goodPrefix+id, scopes[id].CacheKey)]
+		if !now.Before(src.nextRetry) || src.day != day {
+			jobs <- id
+		}
+	}
+	close(jobs)
+	e.mu.Unlock()
+
+	// Give each source its own deadline, and publish completed reads even
+	// while another worker is still waiting on a slow source.
+	pending := len(jobs)
+	results := make(chan fetchedOwnerRow, pending)
+	var workers sync.WaitGroup
+	for range min(4, pending) {
+		workers.Go(func() {
+			for id := range jobs {
+				results <- e.readOwnerRow(user, hc, id, scopes[id])
+			}
+		})
+	}
+	for range pending {
+		res := <-results
+		if res.err != nil && !errors.Is(res.err, core.ErrNotFound) {
+			e.log.Debug("personalize: placed collection unavailable", "id", res.id, "err", res.err)
+		}
+		e.mu.Lock()
+		e.publishOwnerRowLocked(key, goodPrefix, day, attempt, ent, res)
 		e.mu.Unlock()
+	}
+	workers.Wait()
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ent.loading = false
+	close(ent.done)
+	if e.owner[key] != ent {
+		return
+	}
+	ent.rows, ent.at, ent.partial = nil, e.now(), false
+	ent.nextRetry = ent.at.Add(ownerRowsTTL)
+	for _, id := range placed {
+		src := e.ownerGood[ownerRowSourceKey(goodPrefix+id, scopes[id].CacheKey)]
+		if row, _, ok := src.served(); ok {
+			ent.rows = append(ent.rows, row)
+		}
+		ent.partial = ent.partial || src.outcome == core.RowRefreshPartial || src.outcome == core.RowRefreshError
+		if src.day != day {
+			if retry := ent.at.Add(ownerRowsRetryTTL); retry.Before(ent.nextRetry) {
+				ent.nextRetry = retry
+			}
+		} else if src.nextRetry.Before(ent.nextRetry) {
+			ent.nextRetry = src.nextRetry
+		}
+	}
+	e.trimOwnerRowsLocked(key, goodPrefix, placed, scopes)
+}
+
+func (e *Engine) publishOwnerRowLocked(key, goodPrefix, day string, attempt uint64, ent *ownerEntry, res fetchedOwnerRow) {
+	if e.owner[key] != ent {
+		return
+	}
+	baseKey := goodPrefix + res.id
+	gk := ownerRowSourceKey(baseKey, res.scope)
+	src := e.ownerGood[gk]
+	base := e.ownerGood[baseKey]
+	if src.attempt > attempt || base.gone && base.attempt > attempt {
 		return
 	}
 	now := e.now()
-	var rows []core.CollectionRow
-	failed := false
-	for _, res := range results {
-		gk := goodPrefix + res.id
-		switch {
-		case res.err == nil && res.row != nil && (len(res.row.Hub.Items) > 0 || res.row.Scoped != nil && len(res.row.Scoped.Titles) > 0):
-			r := *res.row
-			if r.CollectionID == "" {
-				r.CollectionID = res.id
-			}
-			e.ownerGood[gk] = ownerGoodEntry{row: r, at: now}
-			rows = append(rows, r)
-		case errors.Is(res.err, core.ErrNotFound):
-			delete(e.ownerGood, gk)
-		case res.err != nil:
-			failed = true
-			if prev, ok := e.ownerGood[gk]; ok {
-				rows = append(rows, prev.row)
-			}
-		default:
-			if strings.HasPrefix(res.id, "plugin:") {
-				failed = true
-				if prev, ok := e.ownerGood[gk]; ok {
-					rows = append(rows, prev.row)
-				}
-			} else {
-				delete(e.ownerGood, gk)
+	src.attempt, src.lastAttempt, src.day = attempt, now, day
+	src.nextRetry = now.Add(ownerRowsRetryTTL)
+	src.partial = nil
+	switch {
+	case errors.Is(res.err, core.ErrNotFound):
+		src.row, src.at, src.gone = core.CollectionRow{}, time.Time{}, true
+		src.outcome = core.RowRefreshEmpty
+		src.nextRetry = now.Add(ownerRowsTTL)
+		if base.attempt <= attempt {
+			e.ownerGood[baseKey] = src
+		}
+		for key, other := range e.ownerGood {
+			if strings.HasPrefix(key, baseKey+"\x00") && other.attempt <= attempt {
+				delete(e.ownerGood, key)
 			}
 		}
+	case res.err != nil:
+		src.outcome = core.RowRefreshError
+	case res.row == nil || len(res.row.Hub.Items) == 0 && (res.row.Scoped == nil || len(res.row.Scoped.Titles) == 0):
+		src.outcome = core.RowRefreshEmpty
+		if strings.HasPrefix(res.id, "plugin:") {
+			src.outcome = core.RowRefreshPartial
+		}
+	default:
+		row := *res.row
+		row.CollectionID = res.id
+		src.gone = false
+		switch row.Refresh {
+		case core.RowRefreshPartial:
+			src.partial = &row
+			src.outcome = core.RowRefreshPartial
+		case core.RowRefreshError, core.RowRefreshEmpty:
+			src.outcome = row.Refresh
+		default:
+			src.row, src.at = row, now
+			src.outcome = core.RowRefreshComplete
+			src.nextRetry = now.Add(ownerRowsTTL)
+		}
 	}
-	ent.rows, ent.at, ent.partial = rows, now, failed
+	if !src.gone && src.outcome == core.RowRefreshComplete && base.gone && base.attempt <= attempt {
+		delete(e.ownerGood, baseKey)
+	}
+	e.ownerGood[gk] = src
 	e.ownerVer++
+}
+
+func ownerRowSourceKey(base, scope string) string {
+	if scope == "" {
+		return base
+	}
+	return base + "\x00" + scope
+}
+
+func (e *Engine) trimOwnerRowsLocked(key, goodPrefix string, placed []string, scopes map[string]core.CollectionRowScopes) {
 	if len(e.owner) > 5000 {
 		for k, v := range e.owner {
 			if k != key && !v.loading {
@@ -1403,12 +1529,15 @@ func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core
 		}
 	}
 	if len(e.ownerGood) > 5000 {
-		clear(e.ownerGood)
-		for _, r := range rows {
-			e.ownerGood[goodPrefix+r.CollectionID] = ownerGoodEntry{row: r, at: now}
+		kept := make(map[string]ownerGoodEntry, len(placed))
+		for _, id := range placed {
+			gk := ownerRowSourceKey(goodPrefix+id, scopes[id].CacheKey)
+			if src, ok := e.ownerGood[gk]; ok {
+				kept[gk] = src
+			}
 		}
+		e.ownerGood = kept
 	}
-	e.mu.Unlock()
 }
 
 const collectionMinItems = 3

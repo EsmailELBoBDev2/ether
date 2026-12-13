@@ -75,7 +75,18 @@ type CollectionRow struct {
 	Hub          Hub                    `json:"hub"`
 	CollectionID string                 `json:"collectionId"`
 	Scoped       *ScopedCollectionItems `json:"-"`
+	Refresh      RowRefreshOutcome      `json:"-"`
 }
+
+// RowRefreshOutcome describes the latest read independently of the data served.
+type RowRefreshOutcome uint8
+
+const (
+	RowRefreshComplete RowRefreshOutcome = iota + 1
+	RowRefreshPartial
+	RowRefreshEmpty
+	RowRefreshError
+)
 
 // PersonalScorer scores titles for a user (higher = better fit). The
 // collection engine uses it for the "personal" sort.

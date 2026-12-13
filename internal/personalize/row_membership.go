@@ -91,11 +91,14 @@ func (e *Engine) ownerRowScopes(pl *pagePlan, user *core.User) (map[string]core.
 			continue
 		}
 		ids := slices.Sorted(maps.Keys(req.libraries))
-		fmt.Fprintf(&sig, "|%q:%t", id, req.includeDefault)
+		var sourceKey strings.Builder
+		fmt.Fprintf(&sourceKey, "%t", req.includeDefault)
 		for _, libID := range ids {
-			fmt.Fprintf(&sig, ":%d:%s", libID, req.libraries[libID].MediaType)
+			fmt.Fprintf(&sourceKey, ":%d:%s", libID, req.libraries[libID].MediaType)
 		}
+		fmt.Fprintf(&sig, "|%q:%s", id, sourceKey.String())
 		requests[id] = core.CollectionRowScopes{
+			CacheKey:       sourceKey.String(),
 			IncludeDefault: req.includeDefault,
 			Libraries:      ids,
 			Select: func(ctx context.Context, keys []core.RatingKey, limit int) (core.RowKeySelection, error) {

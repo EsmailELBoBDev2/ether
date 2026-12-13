@@ -2,7 +2,6 @@ package experience
 
 import (
 	"context"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -52,15 +51,7 @@ const (
 const searchFullMatchCutoff = 10
 
 func mergeKeywordSearch(query string, titles, pluginHits []core.Title) []core.Title {
-	items := append(titles, pluginHits...)
-	if len(pluginHits) > 0 {
-		sort.SliceStable(items, func(i, j int) bool {
-			if items[i].SearchScore != items[j].SearchScore {
-				return items[i].SearchScore > items[j].SearchScore
-			}
-			return items[i].Popularity > items[j].Popularity
-		})
-	}
+	items := mergeRankedSearchTitles(titles, pluginHits)
 	matchTitle := catalog.MultiTermTitleMatch(query)
 	if matchTitle == nil || len(items) == 0 {
 		return items

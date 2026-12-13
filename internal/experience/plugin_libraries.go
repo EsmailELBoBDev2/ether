@@ -1472,37 +1472,19 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 		if err != nil {
 			return core.Page{}, err
 		}
+		var peopleTitles []core.Title
 		if ppl, ok := s.d.PluginLibraries.(PluginPeopleLibraries); ok && lib.Source != core.LibraryCollection && len(subQ.Filter.Facets) == 0 && len(subQ.Filter.TabRules) == 0 && subQ.Filter.TabFallback == "" {
-			_, peopleTitles, pErr := s.searchPluginPeopleInLibraries(ctx, v, []core.Library{lib}, ppl, query, subQ, 20)
-			if pErr != nil && errors.Is(pErr, context.Canceled) {
+			var pErr error
+			_, peopleTitles, pErr = s.searchPluginPeopleInLibraries(ctx, v, []core.Library{lib}, ppl, query, subQ, 20)
+			if errors.Is(pErr, context.Canceled) {
 				return core.Page{}, pErr
 			}
-			if len(peopleTitles) > 0 {
-				seen := make(map[core.RatingKey]bool, len(filtered)+len(peopleTitles))
-				for _, item := range filtered {
-					seen[item.Key] = true
-				}
-				for _, item := range peopleTitles {
-					if !seen[item.Key] {
-						seen[item.Key] = true
-						filtered = append(filtered, item)
-					}
-				}
-			}
 		}
+		filtered = mergeRankedSearchTitles(filtered, peopleTitles)
 		if q.Sort.IsLastViewed() {
 			s.sortTitlesByLastViewed(ctx, v, filtered, q.Desc)
-		} else if q.Sort != "" {
-			if err := s.sortTitles(ctx, filtered, q); err != nil {
-				return core.Page{}, err
-			}
-		} else {
-			sort.SliceStable(filtered, func(i, j int) bool {
-				if filtered[i].SearchScore != filtered[j].SearchScore {
-					return filtered[i].SearchScore > filtered[j].SearchScore
-				}
-				return filtered[i].Key < filtered[j].Key
-			})
+		} else if err := s.sortTitles(ctx, filtered, q); err != nil {
+			return core.Page{}, err
 		}
 		return slicePluginTitles(filtered, subQ)
 	}
@@ -2182,29 +2164,14 @@ func (s *Service) pluginSearchItems(ctx context.Context, v *core.User, query str
 			return nil, 0, err
 		}
 	}
-	var out []core.Title
-	at := make(map[core.RatingKey]int)
-	for _, group := range hits {
-		for _, item := range group {
-			best = max(best, item.SearchScore)
-			item.SearchScore = unscopedPluginScore(item.SearchScore)
-			if idx, seen := at[item.Key]; seen {
-				out[idx].SearchScore = max(out[idx].SearchScore, item.SearchScore)
-				continue
-			}
-			at[item.Key] = len(out)
-			out = append(out, item)
-		}
+	items = mergeRankedSearchTitles(hits...)
+	if len(items) > 0 {
+		best = items[0].SearchScore
 	}
-	if len(out) > 1 {
-		sort.SliceStable(out, func(i, j int) bool {
-			if out[i].SearchScore != out[j].SearchScore {
-				return out[i].SearchScore > out[j].SearchScore
-			}
-			return out[i].Popularity > out[j].Popularity
-		})
+	for i := range items {
+		items[i].SearchScore = unscopedPluginScore(items[i].SearchScore)
 	}
-	return out, best, nil
+	return items, best, nil
 }
 
 // unscopedPluginScore places a plugin library's relevance (1.0 for its

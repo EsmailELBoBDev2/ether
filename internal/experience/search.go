@@ -192,42 +192,35 @@ func (s Search) withViewer(ctx context.Context, viewer *core.User) context.Conte
 	})
 }
 
-func mergeRankedSearchTitles(titles, people []core.Title) []core.Title {
-	if len(people) == 0 {
-		return titles
-	}
-	if len(titles) == 0 {
-		return people
-	}
-	out := make([]core.Title, 0, len(titles)+len(people))
-	at := make(map[core.RatingKey]int, len(titles)+len(people))
-	for _, t := range titles {
-		if idx, ok := at[t.Key]; ok {
-			if t.SearchScore > out[idx].SearchScore {
-				out[idx] = t
+// mergeRankedSearchTitles keeps the entire winning row for each scoped key.
+// Source order breaks ties between otherwise equally ranked rows for one key.
+func mergeRankedSearchTitles(groups ...[]core.Title) []core.Title {
+	var out []core.Title
+	at := make(map[core.RatingKey]int)
+	for _, group := range groups {
+		for _, title := range group {
+			if idx, ok := at[title.Key]; ok {
+				if compareRankedSearchTitles(title, out[idx]) < 0 {
+					out[idx] = title
+				}
+				continue
 			}
-			continue
+			at[title.Key] = len(out)
+			out = append(out, title)
 		}
-		at[t.Key] = len(out)
-		out = append(out, t)
 	}
-	for _, t := range people {
-		if idx, ok := at[t.Key]; ok {
-			if t.SearchScore > out[idx].SearchScore {
-				out[idx] = t
-			}
-			continue
-		}
-		at[t.Key] = len(out)
-		out = append(out, t)
-	}
-	slices.SortStableFunc(out, func(a, b core.Title) int {
-		if c := cmp.Compare(b.SearchScore, a.SearchScore); c != 0 {
-			return c
-		}
-		return cmp.Compare(b.Popularity, a.Popularity)
-	})
+	slices.SortFunc(out, compareRankedSearchTitles)
 	return out
+}
+
+func compareRankedSearchTitles(a, b core.Title) int {
+	if c := cmp.Compare(b.SearchScore, a.SearchScore); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(b.Popularity, a.Popularity); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.Key, b.Key)
 }
 
 func titleWindowCoversWeakPeople(items []core.Title, want int) bool {

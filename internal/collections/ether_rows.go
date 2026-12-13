@@ -414,7 +414,7 @@ func (s *Service) etherRowTitles(ctx context.Context, sp core.CollectionSpec, vi
 	if !ok {
 		return nil, core.ErrNotFound
 	}
-	rows, err := row.load(ctx, viewer, core.RowSource{Kind: row.info.Kind, Params: src.Params}, src.List, sp)
+	rows, err := row.load(ctx, viewer, core.RowSource{Kind: row.info.Kind, Params: row.info.WithRequiredParamDefaults(src.Params)}, src.List, sp)
 	if err != nil {
 		return nil, err
 	}

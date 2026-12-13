@@ -43,7 +43,9 @@ func TryRawLookahead(size int64) bool {
 }
 
 func ReleaseRawLookahead(size int64) {
-	rawLookaheadBytes.Add(-size)
+	if size != 0 {
+		rawLookaheadBytes.Add(-size)
+	}
 }
 
 func rawLookaheadLimit() int64 {

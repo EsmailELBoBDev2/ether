@@ -131,19 +131,20 @@ func (s *Service) eligibleReleaseIDs(ctx context.Context, id TitleIdentity, seas
 }
 
 // LocalReleases offers the matched local files for a movie (season < 0) or
-// an episode. The query hydrates every coordinate on eligible files.
+// an episode. The query hydrates the requested season’s coordinates for each eligible file.
 func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, episode int) ([]core.Release, error) {
 	cte, args, ok := s.eligibleReleaseIDs(ctx, id, season, episode)
 	if !ok {
 		return nil, nil
 	}
-	const fields = `SELECT f.id, f.relpath, f.size, f.mtime, f.match_kind, f.season, f.edition, f.probe, f.kind, `
+	const fields = `SELECT f.id, f.relpath, f.size, f.mtime, f.match_kind, f.edition, f.probe, f.kind, `
 	const files = ` FROM eligible e JOIN local_files f ON f.id=e.id`
-	q := cte + fields + `-1, 0` + files + ` ORDER BY f.size DESC, f.id`
+	q := cte + fields + `0, 0` + files + ` ORDER BY f.size DESC, f.id`
 	if season >= 0 {
-		q = cte + fields + `COALESCE(ep.season, -1), COALESCE(ep.episode, 0)` + files + `
-			LEFT JOIN local_file_episodes ep ON ep.file_id=f.id
-			ORDER BY f.size DESC, f.id, ep.season, ep.episode`
+		q = cte + fields + `COALESCE(ep.episode, 0), COALESCE(ep.absolute, 0)` + files + `
+			LEFT JOIN local_file_episodes ep ON ep.file_id=f.id AND ep.season=?
+			ORDER BY f.size DESC, f.id, ep.episode`
+		args = append(args, season)
 	}
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -153,8 +154,7 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 	type hit struct {
 		fileID, size, mt   int64
 		rel, kind, edition string
-		season             int
-		episodes           []int
+		episodes, absolute []int
 		probe              string
 		strm               bool
 	}
@@ -162,23 +162,29 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 	for rows.Next() {
 		var fileID, size, mt int64
 		var rel, kind, edition string
-		var fSeason, fileKind, epSeason, epNum int
+		var fileKind, epNum, epAbsolute int
 		var probe *string
-		if err := rows.Scan(&fileID, &rel, &size, &mt, &kind, &fSeason, &edition, &probe, &fileKind, &epSeason, &epNum); err != nil {
+		if err := rows.Scan(&fileID, &rel, &size, &mt, &kind, &edition, &probe, &fileKind, &epNum, &epAbsolute); err != nil {
 			return nil, err
 		}
 		if len(hits) == 0 || hits[len(hits)-1].fileID != fileID {
 			hits = append(hits, hit{
 				fileID: fileID, size: size, mt: mt,
-				rel: rel, kind: kind, edition: edition, season: fSeason,
+				rel: rel, kind: kind, edition: edition,
 				strm: Kind(fileKind) == KindStrm,
 			})
 			if probe != nil {
 				hits[len(hits)-1].probe = *probe
 			}
 		}
-		if kind == "episode" && epSeason == fSeason && epNum > 0 {
-			hits[len(hits)-1].episodes = append(hits[len(hits)-1].episodes, epNum)
+		if kind == "episode" {
+			h := &hits[len(hits)-1]
+			if epNum > 0 {
+				h.episodes = append(h.episodes, epNum)
+			}
+			if epAbsolute > 0 {
+				h.absolute = append(h.absolute, epAbsolute)
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -212,8 +218,11 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 		category := 2000
 		if h.kind == "episode" {
 			category = 5000
-			info.Seasons = []int{h.season}
-			info.Episodes = append([]int(nil), h.episodes...)
+			info.Seasons = []int{season}
+			info.Episodes = h.episodes
+			if len(h.absolute) > 0 {
+				info.AbsoluteEpisodes = h.absolute
+			}
 			if len(info.Episodes) == 0 && episode > 0 {
 				info.Episodes = []int{episode}
 			}

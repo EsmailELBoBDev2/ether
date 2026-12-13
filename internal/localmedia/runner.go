@@ -45,9 +45,11 @@ type MatchedTitle struct {
 // Needs a look, and a nil ArrForRoot means every file takes the full
 // matching path.
 type RunnerOptions struct {
-	Searcher       identify.Searcher
-	EpisodeChecker identify.EpisodeChecker
-	AbsoluteMapper func(ids identify.IDs, absolute int) (season, episode int, ok bool)
+	Searcher                  identify.Searcher
+	EpisodeChecker            identify.EpisodeChecker
+	BeginIdentify             func(context.Context) context.Context
+	AbsoluteMapper            func(ids identify.IDs, absolute int) (season, episode int, ok bool)
+	ResolveEpisodeCoordinates func(context.Context, identify.IDs, []int, string) []EpisodeRef
 	// ArrForRoot returns Arr-asserted identities keyed by path
 	// relative to the root, for the files an Arr manages. Best
 	// effort: an error is logged and matching falls back to Ether.
@@ -641,6 +643,9 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 	if len(changedDirs) == 0 && mode == modePoll {
 		return nil
 	}
+	if r.opts.BeginIdentify != nil {
+		ctx = r.opts.BeginIdentify(ctx)
+	}
 	base := r.identifyOptions(ctx, root)
 	if mode != modePoll {
 		if err := r.svc.dirsNeedingIdentify(ctx, root.ID, base.Arr, changedDirs, mode == modeFull, subtree); err != nil {
@@ -784,6 +789,7 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 			p.Candidates[0].IDs.TMDB = r.opts.ResolveNFO(ctx, p.Candidates[0].IDs, string(p.Kind))
 		}
 		proposal := identifyProposalToLocal(p)
+		r.resolveEpisodeCoordinates(ctx, p, &proposal)
 		if ok && !f.partContext {
 			r.reviewShortMatch(ctx, root, File{ID: f.id, Probe: f.probe}, &proposal)
 		}
@@ -797,6 +803,25 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 	}
 	materializer.add(local)
 	return nil
+}
+
+// Resolve non-numbered files before making them visible to playback.
+func (r *Runner) resolveEpisodeCoordinates(ctx context.Context, parsed identify.Proposal, p *Proposal) {
+	if p.Kind != identify.KindEpisode || p.NeedsLook || len(parsed.Candidates) == 0 ||
+		(p.Source != "arr" && p.Confidence < MatchThreshold) {
+		return
+	}
+	if p.Season >= 0 && len(p.Episodes) > 0 {
+		return
+	}
+	if r.opts.ResolveEpisodeCoordinates != nil && (len(p.Absolute) > 0 || p.AirDate != "") {
+		p.Coordinates = r.opts.ResolveEpisodeCoordinates(ctx, parsed.Candidates[0].IDs, p.Absolute, p.AirDate)
+		if len(p.Coordinates) > 0 {
+			p.Season = p.Coordinates[0].Season
+			return
+		}
+	}
+	p.NeedsLook = true
 }
 
 // reviewShortMatch runs before publishing an automatic match. Disc features
@@ -904,15 +929,25 @@ func (a *materializeAcc) add(props []Proposal) {
 		if tmdb <= 0 {
 			continue
 		}
+		if len(p.Coordinates) > 0 {
+			for _, ep := range p.Coordinates {
+				a.addSeason(tmdb, p.Kind, ep.Season)
+			}
+			continue
+		}
 		season := -1
 		if p.Kind == "episode" {
 			season = p.Season
 		}
-		t := MatchedTitle{TMDB: tmdb, Kind: p.Kind, Season: season}
-		if !a.seen[t] {
-			a.seen[t] = true
-			a.titles = append(a.titles, t)
-		}
+		a.addSeason(tmdb, p.Kind, season)
+	}
+}
+
+func (a *materializeAcc) addSeason(tmdb int64, kind string, season int) {
+	t := MatchedTitle{TMDB: tmdb, Kind: kind, Season: season}
+	if !a.seen[t] {
+		a.seen[t] = true
+		a.titles = append(a.titles, t)
 	}
 }
 

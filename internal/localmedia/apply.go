@@ -146,6 +146,10 @@ func (s *Service) ListFilesInDir(ctx context.Context, rootID int64, dir string) 
 	return out, nil
 }
 
+// Older scans could publish an episode without any playable coordinates.
+const missingEpisodeCoordinates = `match_state='matched' AND match_kind='episode'
+	AND NOT EXISTS (SELECT 1 FROM local_file_episodes e WHERE e.file_id=local_files.id AND e.season>=0 AND e.episode>=0)`
+
 // dirsNeedingIdentify finds files that need another pass even if the scanner
 // skipped their directory because its contents have not changed.
 func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, arr map[string]identify.ArrInfo, selected map[string]bool, full bool, subtree string) error {
@@ -155,7 +159,7 @@ func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, arr map
 	if full {
 		rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT dir"+eligible+` AND match_source<>'arr'
 			AND (match_state IN ('unmatched','needs_look')
-			OR (match_state='matched' AND match_source='nfo' AND title_key=0))`, args...)
+			OR (match_state='matched' AND match_source='nfo' AND title_key=0) OR (`+missingEpisodeCoordinates+`))`, args...)
 		if err != nil {
 			return err
 		}
@@ -253,7 +257,7 @@ func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir st
 	rows, err := s.db.QueryContext(ctx, `SELECT id,relpath,size,mtime,kind,probe,match_state,match_source,title_key,arr_evidence,
 		CASE WHEN match_source='arr' AND EXISTS (
 			SELECT 1 FROM local_file_parts p WHERE p.file_id=local_files.id AND p.ord>0
-		) THEN 1 ELSE 0 END
+		) THEN 1 ELSE 0 END, (`+missingEpisodeCoordinates+`)
 		FROM local_files WHERE root_id=? AND dir=? AND missing_since=0 AND manual=0 AND unreadable=0`, rootID, normDir)
 	if err != nil {
 		return nil, err
@@ -267,12 +271,13 @@ func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir st
 		var source, evidence string
 		var key core.RatingKey
 		var stack int
-		if err := rows.Scan(&f.id, &f.relPath, &f.size, &f.mtime, &f.kind, &probe, &state, &source, &key, &evidence, &stack); err != nil {
+		var missingCoords bool
+		if err := rows.Scan(&f.id, &f.relPath, &f.size, &f.mtime, &f.kind, &probe, &state, &source, &key, &evidence, &stack, &missingCoords); err != nil {
 			return nil, err
 		}
 		// Secondary parts must be visible to the identifier on retry.
 		f.partContext = state == StateIgnored && (f.kind == KindVideo || f.kind == KindStrm)
-		if !f.partContext && stack == 0 && !needsIdentify(f.relPath, state, source, key, evidence, arr) {
+		if !f.partContext && stack == 0 && !(missingCoords && source != "arr") && !needsIdentify(f.relPath, state, source, key, evidence, arr) {
 			continue
 		}
 		f.probe = probe.String
@@ -871,6 +876,7 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 		if p.Kind == "episode" || p.Kind == "extra" {
 			epProp.Episodes = p.Episodes
 			epProp.Absolute = p.Absolute
+			epProp.Coordinates = p.Coordinates
 		}
 		if err := s.replaceEpisodesTx(ctx, tx, f.ID, epProp); err != nil {
 			return err
@@ -913,13 +919,19 @@ func (s *Service) replaceEpisodesTx(ctx context.Context, tx *sql.Tx, fileID int6
 	if _, err := tx.ExecContext(ctx, `DELETE FROM local_file_episodes WHERE file_id=?`, fileID); err != nil {
 		return err
 	}
-	for i, ep := range p.Episodes {
-		abs := 0
-		if i < len(p.Absolute) {
-			abs = p.Absolute[i]
+	coords := p.Coordinates
+	if len(coords) == 0 {
+		for i, ep := range p.Episodes {
+			abs := 0
+			if i < len(p.Absolute) {
+				abs = p.Absolute[i]
+			}
+			coords = append(coords, EpisodeRef{Season: p.Season, Episode: ep, Absolute: abs})
 		}
+	}
+	for _, ep := range coords {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO local_file_episodes(file_id, season, episode, absolute)
-			VALUES(?,?,?,?) ON CONFLICT DO NOTHING`, fileID, p.Season, ep, abs); err != nil {
+			VALUES(?,?,?,?) ON CONFLICT DO NOTHING`, fileID, ep.Season, ep.Episode, ep.Absolute); err != nil {
 			return err
 		}
 	}

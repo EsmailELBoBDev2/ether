@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/localmedia"
@@ -45,17 +46,19 @@ func (a *App) localRunner() *localmedia.Runner {
 	}
 	search := newLocalTMDBSearch(a.tmdb)
 	r := localmedia.NewRunner(svc, localmedia.RunnerOptions{
-		Searcher:        search,
-		EpisodeChecker:  search.EpisodeExists,
-		ArrForRoot:      a.localArrForRoot,
-		ResolveNFO:      a.resolveLocalNFO,
-		Materialize:     a.materializeLocalTitles,
-		Gate:            &localPlaybackGate{app: a},
-		ProbeFile:       a.probeLocalFile,
-		ExpectedRuntime: search.ExpectedRuntime,
-		OnScanFinished:  a.maybeMigrateArrFileReleases,
-		OnPlayed:        a.warmLocalMarkers,
-		Logger:          a.log,
+		Searcher:                  search,
+		EpisodeChecker:            search.EpisodeExists,
+		BeginIdentify:             beginLocalSearchScope,
+		ResolveEpisodeCoordinates: a.resolveLocalEpisodeCoordinates,
+		ArrForRoot:                a.localArrForRoot,
+		ResolveNFO:                a.resolveLocalNFO,
+		Materialize:               a.materializeLocalTitles,
+		Gate:                      &localPlaybackGate{app: a},
+		ProbeFile:                 a.probeLocalFile,
+		ExpectedRuntime:           search.ExpectedRuntime,
+		OnScanFinished:            a.maybeMigrateArrFileReleases,
+		OnPlayed:                  a.warmLocalMarkers,
+		Logger:                    a.log,
 	})
 	a.localFilesRunner = r
 	return r
@@ -144,6 +147,90 @@ func (a *App) materializeLocalTitles(ctx context.Context, titles []localmedia.Ma
 			}
 		}
 	}
+}
+
+// Keep one show's reverse lookup in the scan scope. Layouts are read on
+// demand for files that need them and can be retried on the next scan.
+type localEpisodeLookup struct {
+	id         int64
+	byAbsolute map[int]catalog.EpisodeCoordinate
+	byDate     map[string]catalog.EpisodeCoordinate
+}
+
+func (a *App) resolveLocalEpisodeCoordinates(ctx context.Context, ids identify.IDs, absolute []int, date string) []localmedia.EpisodeRef {
+	if a.catalog == nil {
+		return nil
+	}
+	if ids.TMDB <= 0 {
+		ids.TMDB = a.resolveLocalNFO(ctx, ids, "episode")
+		if ids.TMDB <= 0 {
+			return nil
+		}
+	}
+	scope, _ := ctx.Value(localSearchScopeKey{}).(*localSearchScope)
+	lookup := localEpisodeLookup{}
+	if scope != nil {
+		lookup = scope.layout
+	}
+	if lookup.id != ids.TMDB {
+		lookup = a.loadLocalEpisodeLookup(tmdb.Background(ctx), ids.TMDB)
+		if scope != nil {
+			scope.layout = lookup
+		}
+	}
+	if len(absolute) == 0 {
+		ep := lookup.byDate[date]
+		if ep.Key == 0 {
+			return nil
+		}
+		return []localmedia.EpisodeRef{{Season: ep.Season, Episode: ep.Episode, Absolute: ep.Absolute}}
+	}
+	refs := make([]localmedia.EpisodeRef, 0, len(absolute))
+	for _, n := range absolute {
+		ep := lookup.byAbsolute[n]
+		if ep.Key == 0 {
+			return nil
+		}
+		refs = append(refs, localmedia.EpisodeRef{Season: ep.Season, Episode: ep.Episode, Absolute: n})
+	}
+	return refs
+}
+
+func (a *App) loadLocalEpisodeLookup(ctx context.Context, id int64) localEpisodeLookup {
+	lookup := localEpisodeLookup{id: id}
+	show, err := a.catalog.Get(ctx, core.ShowKey(id))
+	if err != nil {
+		return lookup
+	}
+	layout, err := a.catalog.HydrateEpisodeLayout(ctx, show.Key)
+	if err != nil {
+		return lookup
+	}
+	for season := range layout.Seasons {
+		if season > 0 && !layout.Complete[season] {
+			return lookup
+		}
+	}
+	lookup.byAbsolute = make(map[int]catalog.EpisodeCoordinate)
+	lookup.byDate = make(map[string]catalog.EpisodeCoordinate)
+	for _, ep := range layout.Episodes {
+		if ep.Absolute > 0 {
+			if _, duplicate := lookup.byAbsolute[ep.Absolute]; duplicate {
+				lookup.byAbsolute[ep.Absolute] = catalog.EpisodeCoordinate{}
+			} else {
+				lookup.byAbsolute[ep.Absolute] = ep
+			}
+		}
+		if !ep.AirDate.IsZero() {
+			day := ep.AirDate.Format(time.DateOnly)
+			if _, duplicate := lookup.byDate[day]; duplicate {
+				lookup.byDate[day] = catalog.EpisodeCoordinate{}
+			} else {
+				lookup.byDate[day] = ep
+			}
+		}
+	}
+	return lookup
 }
 
 // resolveLocalNFO uses the same type-specific provider lookup as the old

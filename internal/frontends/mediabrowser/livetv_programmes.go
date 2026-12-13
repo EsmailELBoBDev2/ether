@@ -153,5 +153,8 @@ func (i *instance) writeProgrammePages(w http.ResponseWriter, r *http.Request, v
 		}
 		from = window.Until
 	}
+	if q.StopAtLimit {
+		total = 0
+	}
 	jsonReply(w, i.queryResult(items, total, offset))
 }

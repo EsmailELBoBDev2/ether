@@ -590,7 +590,7 @@ func (i *instance) recommendedProgrammes(w http.ResponseWriter, r *http.Request)
 	}
 	now := time.Now().UTC()
 	q := frontend.LiveGuidePageQuery{
-		LiveGuideQuery: frontend.LiveGuideQuery{From: now, Until: now.Add(12 * time.Hour), Device: device(r)},
+		LiveGuideQuery: frontend.LiveGuideQuery{From: now, Until: now.Add(time.Nanosecond), Device: device(r)},
 		Filter:         programmeCategories(r),
 	}
 	airing := true
@@ -609,5 +609,7 @@ func (i *instance) recommendedProgrammes(w http.ResponseWriter, r *http.Request)
 		q.Filter.MinStart = now
 		q.Until = now.Add(24 * time.Hour)
 	}
+	limit := queryInt(r, "Limit", 100)
+	q.StopAtLimit = limit > 0 && limit <= mediaBrowserGuidePageSize && !queryBool(r, "EnableTotalRecordCount", true)
 	i.writeProgrammePages(w, r, viewer, q, 100)
 }

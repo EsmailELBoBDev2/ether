@@ -90,7 +90,9 @@ type LiveGuidePageQuery struct {
 	Snapshot string
 	// CountOnly skips page enrichment while still returning Total and Snapshot.
 	CountOnly bool
-	Filter    LiveGuideFilter
+	// StopAtLimit allows a single page to return without a total or snapshot.
+	StopAtLimit bool
+	Filter      LiveGuideFilter
 }
 
 // LiveGuideFilter uses inclusive date bounds. EndsAfter is exclusive, for

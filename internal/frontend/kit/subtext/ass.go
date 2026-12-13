@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,52 +47,10 @@ func assEventFields(fields []string) bool {
 // positioning and karaoke effects are deliberately dropped for text fallbacks.
 func ParseASS(text string) ([]Cue, error) {
 	var out []Cue
-	var fields []string
-	events := false
+	var decoder ASSDecoder
 	for line := range strings.SplitSeq(normalizeText(text), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "[") {
-			events = strings.EqualFold(line, "[Events]")
-			fields = nil
-			continue
-		}
-		if !events {
-			continue
-		}
-		name, value, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		value = strings.TrimSpace(value)
-		if strings.EqualFold(name, "Format") {
-			fields = strings.Split(strings.ToLower(value), ",")
-			for i := range fields {
-				fields[i] = strings.TrimSpace(fields[i])
-			}
-			continue
-		}
-		if !strings.EqualFold(name, "Dialogue") || !assEventFields(fields) {
-			continue
-		}
-		parts := strings.SplitN(value, ",", len(fields))
-		if len(parts) != len(fields) {
-			continue
-		}
-		var start, end time.Duration
-		body := ""
-		for i, f := range fields {
-			switch f {
-			case "start":
-				start = ParseASSTimestamp(parts[i])
-			case "end":
-				end = ParseASSTimestamp(parts[i])
-			case "text":
-				body = parts[i]
-			}
-		}
-		body = ASSDialogueText(body, false)
-		if start >= 0 && end > start && strings.TrimSpace(body) != "" {
-			out = append(out, Cue{Start: start, End: end, Text: body})
+		if cue, ok := decoder.Line(line); ok {
+			out = append(out, cue)
 		}
 	}
 	if len(out) == 0 {
@@ -100,6 +59,8 @@ func ParseASS(text string) ([]Cue, error) {
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Start < out[j].Start })
 	return out, nil
 }
+
+// ParseASSTimestamp reads an ASS dialogue timestamp.
 func ParseASSTimestamp(raw string) time.Duration {
 	parts := strings.Split(strings.TrimSpace(raw), ":")
 	if len(parts) != 3 {
@@ -118,24 +79,56 @@ func ParseASSTimestamp(raw string) time.Duration {
 
 var (
 	// assDrawRe finds an ASS drawing mode tag: \p1 and up start drawing,
-	// \p0 ends it. \pos and \pbo do not match.
-	assDrawRe = regexp.MustCompile(`\\p(\d+)`)
+	// and \p0 or a style reset ends it. \pos and \pbo do not match.
+	assDrawRe = regexp.MustCompile(`\\(?:p(\d+)|r[^\\}]*)`)
 )
 
 var assLineBreaks = strings.NewReplacer(`\N`, "\n", `\n`, "\n", `\h`, " ")
 
-var assBasicStyles = strings.NewReplacer(
-	`{\i1}`, "<i>", `{\i0}`, "</i>",
-	`{\b1}`, "<b>", `{\b0}`, "</b>",
-	`{\u1}`, "<u>", `{\u0}`, "</u>",
-)
+var assStyleTag = regexp.MustCompile(`^([ibu])([01])\s*$`)
 
 // ASSDialogueText converts an ASS event's text field to cue text. When
 // keepStyles is set, basic bold, italic and underline overrides become markup.
 func ASSDialogueText(body string, keepStyles bool) string {
 	body = StripASSDrawings(body)
 	if keepStyles {
-		body = assBasicStyles.Replace(body)
+		var active []byte
+		var out strings.Builder
+		at := 0
+		for _, block := range tagRe.FindAllStringIndex(body, -1) {
+			out.WriteString(body[at:block[0]])
+			at = block[1]
+			next := append([]byte(nil), active...)
+			for _, tag := range strings.Split(body[block[0]+1:block[1]-1], `\`) {
+				match := assStyleTag.FindStringSubmatch(tag)
+				if match == nil {
+					continue
+				}
+				style := match[1][0]
+				i := slices.Index(next, style)
+				if match[2] == "1" && i < 0 {
+					next = append(next, style)
+				} else if match[2] == "0" && i >= 0 {
+					next = slices.Delete(next, i, i+1)
+				}
+			}
+			common := 0
+			for common < min(len(active), len(next)) && active[common] == next[common] {
+				common++
+			}
+			for i := len(active) - 1; i >= common; i-- {
+				out.WriteString("</" + string(active[i]) + ">")
+			}
+			for _, style := range next[common:] {
+				out.WriteString("<" + string(style) + ">")
+			}
+			active = next
+		}
+		out.WriteString(body[at:])
+		for i := len(active) - 1; i >= 0; i-- {
+			out.WriteString("</" + string(active[i]) + ">")
+		}
+		body = out.String()
 	}
 	body = tagRe.ReplaceAllString(body, "")
 	return CleanCueText(assLineBreaks.Replace(body))
@@ -143,7 +136,7 @@ func ASSDialogueText(body string, keepStyles bool) string {
 
 // StripASSDrawings removes the text an ASS line draws in drawing mode
 // (typeset sign backgrounds, masks): from an override block with \p1 or
-// higher up to one with \p0, the text is vector path commands such as
+// higher up to one with \p0 or a style reset, the text is vector path commands such as
 // "m 0 0 l 100 0", never words. Text before and after a drawing in the same
 // line is kept, and override blocks are left for tagRe.
 func StripASSDrawings(body string) string {

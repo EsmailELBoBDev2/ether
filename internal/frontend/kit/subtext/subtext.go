@@ -15,6 +15,8 @@ import (
 type Cue struct {
 	Start, End time.Duration
 	Text       string
+	SourceID   string `json:",omitempty"` // Optional identity of the authored event.
+	ASSStyle   string `json:",omitempty"` // ASS styling that is not represented in Text.
 }
 
 var (

@@ -470,7 +470,8 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 			p["audioQuality"] = q
 		}
 		if i.host.Loudness != nil && s.Item != 0 {
-			if l, ok := i.host.Loudness.ForSource(r.Context(), s.Item, frontend.LoudnessSource(plan.Media.Size)); ok {
+			source := frontend.AudioSourceForMedia(plan.Media, plan.ReleaseID)
+			if l, ok := i.host.Loudness.ForSource(r.Context(), s.Item, source.ID()); ok {
 				p["loudness"] = loudnessWire(l)
 			}
 		}

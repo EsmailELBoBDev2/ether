@@ -31,6 +31,7 @@ func (a *App) localMediaService() *localmedia.Service {
 	}
 	svc, err := localmedia.New(a.db, localmedia.Options{
 		Logger:                 a.log,
+		NodeID:                 a.clusterNodeID(),
 		ExpandAllowedLibraries: a.expandLocalAllowedLibraries,
 		LinkPaths:              a.localLinkPaths,
 		OnMembershipChanged: func(id core.LibraryID) {

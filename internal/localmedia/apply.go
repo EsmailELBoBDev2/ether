@@ -459,7 +459,7 @@ func (s *Service) applyChangeBatch(ctx context.Context, root Root, batch []Chang
 	defer func() { _ = tx.Rollback() }()
 	// Re-check online INSIDE the transaction: a root that drops mid-scan stops here.
 	var online int
-	if err := tx.QueryRowContext(ctx, `SELECT online FROM local_roots WHERE id=?`, root.ID).Scan(&online); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT `+RootOnlineSQL+` FROM local_roots r`+RootNodeJoinSQL+` WHERE r.id=? AND r.path=?`, s.nodeID, root.ID, root.Path).Scan(&online); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			*aborted = true
 			return false, nil

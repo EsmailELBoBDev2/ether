@@ -140,6 +140,9 @@ func (s *Service) NoteFileUnreadable(ctx context.Context, fileID int64) error {
 	if err != nil {
 		return err
 	}
+	if s.nodeID != "" {
+		return s.ApplyRootStatus(ctx, RootStatus{RootID: strconv.FormatInt(f.RootID, 10), Reason: "drive offline"})
+	}
 	_, err = s.db.ExecContext(ctx, `UPDATE local_roots
 		SET online=0, offline_reason='drive offline', updated_at=?
 		WHERE id=? AND online<>0`, s.now().Unix(), f.RootID)

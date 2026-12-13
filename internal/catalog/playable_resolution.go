@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -50,7 +51,7 @@ func (c *Catalog) playableResolutionSQL(alias string, f core.Filter) (string, []
 
 func (c *Catalog) playableResolutionKeys(tiers []int, f core.Filter) (string, []any) {
 	if libraryID, ok := parseLocalLibrarySource(localLibrarySource(f)); ok {
-		return localPlayableResolutionKeys(f.Type, tiers, libraryID)
+		return c.localPlayableResolutionKeys(f.Type, tiers, libraryID)
 	}
 	from, key := " FROM catalog_release_evidence ev", "ev.rating_key"
 	switch f.Type {
@@ -90,7 +91,7 @@ func (c *Catalog) playableResolutionKeys(tiers []int, f core.Filter) (string, []
 
 // The local library already defines the access scope. Read only eligible files
 // with a recorded tier and map their stored episode coordinates to title keys.
-func localPlayableResolutionKeys(typ core.MediaType, tiers []int, libraryID int64) (string, []any) {
+func (c *Catalog) localPlayableResolutionKeys(typ core.MediaType, tiers []int, libraryID int64) (string, []any) {
 	columns, join, matchKind := "lf.title_key", "", "movie"
 	switch typ {
 	case core.TypeEpisode, core.TypeSeason:
@@ -105,11 +106,11 @@ func localPlayableResolutionKeys(typ core.MediaType, tiers []int, libraryID int6
 	case core.TypeShow:
 		matchKind = "episode"
 	}
-	keys := "SELECT " + columns + " FROM local_files lf JOIN local_roots lr ON lr.id=lf.root_id" + join +
-		" WHERE lr.library_id=? AND lr.online<>0 AND lf.match_state='matched' AND lf.title_key<>0" +
+	keys := "SELECT " + columns + " FROM local_files lf JOIN local_roots r ON r.id=lf.root_id" + localmedia.RootNodeJoinSQL + join +
+		" WHERE r.library_id=? AND " + localmedia.RootOnlineSQL + "<>0 AND lf.match_state='matched' AND lf.title_key<>0" +
 		" AND lf.video_resolution>0 AND lf.missing_since=0 AND lf.unreadable=0 AND lf.extra_type=''" +
 		" AND lf.match_kind=? AND (lf.size>0 OR lf.kind=5) AND lf.kind IN (1,5,6)"
-	args := []any{libraryID, matchKind}
+	args := []any{c.localMediaNodeID, libraryID, matchKind}
 	if len(tiers) > 0 {
 		keys += " AND lf.video_resolution IN (" + placeholders(len(tiers)) + ")"
 		for _, tier := range tiers {

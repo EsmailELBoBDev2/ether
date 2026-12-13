@@ -60,6 +60,7 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 	a.closers = append(a.closers, a.tmdb.Close)
 	opts := append(a.catalogOptions(),
 		catalog.WithStartupContext(ctx),
+		catalog.WithLocalMediaNode(a.clusterNodeID()),
 		catalog.WithLibraryPolicies(a.loadLibraryPolicies(ctx)),
 		catalog.WithTMDBDemand(a.tmdbLibraryDemand),
 	)

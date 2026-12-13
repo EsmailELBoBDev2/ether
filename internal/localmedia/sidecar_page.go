@@ -40,14 +40,14 @@ func (s *Service) readEpisodeSidecarBatch(ctx context.Context, batch []EpisodeSi
 		q := cte + `SELECT ` + strconv.Itoa(i) + ` AS episode_index, f.id, f.size, sc.relpath, sc.language, sc.forced, sc.sdh, sc.is_default, i.sidecar_id
 			FROM matches m
 			JOIN local_files f ON f.id=m.id
-			JOIN local_roots r ON r.id=f.root_id
+			JOIN local_roots r ON r.id=f.root_id` + RootNodeJoinSQL + `
 			JOIN local_sidecars sc ON sc.file_id=f.id
 			JOIN local_sidecar_ids i ON i.file_id=sc.file_id AND i.relpath=sc.relpath
-			WHERE r.online<>0 AND f.match_state='matched' AND f.missing_since=0 AND f.unreadable=0 AND (f.size>0 OR f.kind=?)
+			WHERE ` + RootOnlineSQL + `<>0 AND f.match_state='matched' AND f.missing_since=0 AND f.unreadable=0 AND (f.size>0 OR f.kind=?)
 			AND f.kind IN (?, ?, ?) AND f.match_kind='episode'
 			AND EXISTS (SELECT 1 FROM local_file_episodes e WHERE e.file_id=f.id AND e.season=? AND e.episode=?)`
 		args = append(args, identityArgs...)
-		args = append(args, int(KindDisc), int(KindVideo), int(KindDisc), int(KindStrm), target.Season, target.Episode)
+		args = append(args, s.nodeID, int(KindDisc), int(KindVideo), int(KindDisc), int(KindStrm), target.Season, target.Episode)
 		if restricted {
 			q += ` AND r.library_id IN (` + personalPlaceholders(len(allowed)) + `)`
 			for _, library := range allowed {

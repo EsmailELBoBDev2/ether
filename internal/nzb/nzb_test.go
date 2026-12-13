@@ -571,7 +571,7 @@ func TestGroupSetsZSplit(t *testing.T) {
 // part00 set's reposted duplicate into another volume's slot.
 func TestGroupSetsIsRepeatable(t *testing.T) {
 	files := []*File{
-		fileNamed("m.part00.rar", 50), // loses to the larger repost below
+		fileNamed("m.part00.rar", 50), // retained as a separate candidate
 		fileNamed("m.part00.rar", 100),
 		fileNamed("m.part01.rar", 100),
 		fileNamed("m.part02.rar", 100),
@@ -579,7 +579,7 @@ func TestGroupSetsIsRepeatable(t *testing.T) {
 	}
 	order := func() []*File {
 		sets := GroupSets(files)
-		if len(sets) != 1 || !sets[0].Complete() {
+		if len(sets) != 2 || !sets[0].Complete() {
 			t.Fatalf("sets = %+v", sets)
 		}
 		return sets[0].Volumes

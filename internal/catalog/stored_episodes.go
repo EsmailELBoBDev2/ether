@@ -960,6 +960,8 @@ func episodeResumeViewer(g *core.FilterGroup) (int64, bool) {
 func storedChildOrder(alias string, q core.BrowseQuery) string {
 	col := alias + ".key"
 	switch q.Sort {
+	case core.SortEpisodeSequence:
+		return alias + ".season ASC, " + alias + ".episode ASC"
 	case core.SortTitle:
 		col = alias + ".sort_title"
 	case core.SortReleased:

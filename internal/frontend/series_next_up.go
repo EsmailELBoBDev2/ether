@@ -2,7 +2,7 @@ package frontend
 
 import (
 	"context"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -35,30 +35,55 @@ func IsTVEpisode(t *Title) bool {
 // the most recently viewed unfinished episode, or starts after the most
 // recently completed one.
 func SelectNextEpisode(eps []Title, st map[RatingKey]WatchStatus, resumable bool, unavailable func(*Title) bool) *Title {
-	lastWatched, resume := -1, -1
-	for i, e := range eps {
-		if e.Season == 0 && IsTVEpisode(&e) {
-			continue
-		}
-		ws := st[e.Key]
-		if ws.ContinueFinished() {
-			if lastWatched < 0 || !ws.LastViewedAt.Before(st[eps[lastWatched].Key].LastViewedAt) {
-				lastWatched = i
-			}
-		} else if resumable && ws.ViewOffset > 0 && (resume < 0 || ws.LastViewedAt.After(st[eps[resume].Key].LastViewedAt)) {
-			resume = i
+	var selection nextEpisodeSelection
+	start := 0
+	for i := range eps {
+		selection.add(&eps[i], st[eps[i].Key], resumable)
+		if selection.completed == &eps[i] {
+			start = i + 1
 		}
 	}
-	if resume >= 0 {
-		return &eps[resume]
+	if selection.resume != nil || unavailable == nil {
+		return selection.next()
 	}
-	for i := lastWatched + 1; i < len(eps); i++ {
+	for i := start; i < len(eps); i++ {
 		ep := &eps[i]
-		if ep.Season > 0 && ep.Episode > 0 && !st[ep.Key].ContinueFinished() && (unavailable == nil || !unavailable(ep)) {
+		if ep.Season > 0 && ep.Episode > 0 && !st[ep.Key].ContinueFinished() && !unavailable(ep) {
 			return ep
 		}
 	}
 	return nil
+}
+
+// nextEpisodeSelection consumes episodes in presentation order, retaining the
+// latest completion, its first eligible successor, and the best resume.
+type nextEpisodeSelection struct {
+	completed, resume, successor *Title
+	completedState, resumeState  WatchStatus
+}
+
+func (s *nextEpisodeSelection) add(ep *Title, ws WatchStatus, resumable bool) {
+	if ep.Season == 0 && IsTVEpisode(ep) {
+		return
+	}
+	ws.Key = ep.Key
+	if resumable && ws.MoreRecentResume(s.resumeState) {
+		s.resume, s.resumeState = ep, ws
+	}
+	if ws.ContinueFinished() {
+		if s.completed == nil || !ws.LastViewedAt.Before(s.completedState.LastViewedAt) {
+			s.completed, s.completedState, s.successor = ep, ws, nil
+		}
+	} else if s.successor == nil && ep.Season > 0 && ep.Episode > 0 {
+		s.successor = ep
+	}
+}
+
+func (s *nextEpisodeSelection) next() *Title {
+	if s.resume != nil {
+		return s.resume
+	}
+	return s.successor
 }
 
 // LoadSeriesNextUp loads one series' episodes through exp.Children and selects
@@ -81,35 +106,49 @@ func loadSeriesNextUp(ctx context.Context, exp Experience, viewer *Viewer, devic
 		q.ChildScanLimit = SeriesNextUpLimit
 		q.SuppressExpand = true
 	}
-	page, err := exp.Children(ctx, viewer, device, series, q)
-	if err != nil {
-		return nil, err
+	if !series.IsPluginItemKey() {
+		q.Sort = core.SortEpisodeSequence
+		q.NoTotal = true
 	}
-	keys := make([]RatingKey, 0, len(page.Items))
-	for _, title := range page.Items {
-		keys = append(keys, title.Key)
-	}
-	state, err := exp.UserData(ctx, viewer, keys)
-	if err != nil {
-		return nil, err
-	}
-	if !curated {
-		return SeriesNextUp(page.Items, state, series, resumable, nil), nil
-	}
-	episodes := regularSeriesEpisodes(page.Items, series)
-	next := SelectNextEpisode(episodes, state, resumable, nil)
-	if next != nil && resumable && state[next.Key].ViewOffset > 0 {
-		return next, nil
-	}
-	var last RatingKey
-	for _, ep := range episodes {
-		if state[ep.Key].ContinueFinished() && (last == 0 || !state[ep.Key].LastViewedAt.Before(state[last].LastViewedAt)) {
-			last = ep.Key
+	var selection nextEpisodeSelection
+	for {
+		page, err := exp.Children(ctx, viewer, device, series, q)
+		if err != nil {
+			return nil, err
+		}
+		episodes := regularSeriesEpisodes(page.Items, series)
+		if len(episodes) > 0 {
+			keys := make([]RatingKey, 0, len(episodes))
+			for _, title := range episodes {
+				keys = append(keys, title.Key)
+			}
+			state, err := exp.UserData(ctx, viewer, keys)
+			if err != nil {
+				return nil, err
+			}
+			for i := range episodes {
+				selection.add(&episodes[i], state[episodes[i].Key], resumable)
+			}
+		}
+		if series.IsPluginItemKey() {
+			// Plugin trees retain their existing remote expansion budget.
+			break
+		}
+		consumed := len(page.Items)
+		if !page.TotalExact && page.Total >= q.Offset+q.Limit {
+			// An indexed window can lose items to the final visibility check.
+			consumed = max(consumed, q.Limit)
+		}
+		q.Offset += consumed
+		if consumed == 0 || (page.TotalExact && q.Offset >= page.Total) || (!page.TotalExact && consumed < q.Limit) {
+			break
 		}
 	}
-	if last == 0 {
+	next := selection.next()
+	if !curated || selection.resume != nil || selection.completed == nil {
 		return next, nil
 	}
+	last := selection.completed.Key
 	successor, handled := WatchOrderNext(ctx, exp, viewer, last, mixed)
 	if !handled {
 		return next, nil
@@ -125,7 +164,7 @@ func loadSeriesNextUp(ctx context.Context, exp Experience, viewer *Viewer, devic
 		return nil, err
 	}
 	film := filmState[successor.Key]
-	if film.ContinueFinished() && !film.LastViewedAt.Before(state[last].LastViewedAt) {
+	if film.ContinueFinished() && !film.LastViewedAt.Before(selection.completedState.LastViewedAt) {
 		following, _ := WatchOrderNext(ctx, exp, viewer, successor.Key, mixed)
 		if following != nil && following.Type == TypeEpisode && following.Season == 0 {
 			return next, nil
@@ -160,11 +199,6 @@ func regularSeriesEpisodes(eps []Title, series RatingKey) []Title {
 		}
 		out = append(out, ep)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Season != out[j].Season {
-			return out[i].Season < out[j].Season
-		}
-		return out[i].Episode < out[j].Episode
-	})
+	slices.SortStableFunc(out, core.CompareEpisodeSequence)
 	return out
 }

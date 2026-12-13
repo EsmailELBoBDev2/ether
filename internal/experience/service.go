@@ -2243,7 +2243,7 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 	if q.Limit > 0 {
 		end = start + min(q.Limit, total-start)
 	}
-	return core.Page{Items: out[start:end], Total: total}, nil
+	return core.Page{Items: out[start:end], Total: total, TotalExact: q.Sort == core.SortEpisodeSequence}, nil
 }
 
 // maxRootWindow bounds the prefix read from each library before merging.
@@ -3288,6 +3288,10 @@ func (s *Service) sortTitles(ctx context.Context, items []core.Title, q frontend
 				items[i].AddedAt = date
 			}
 		}
+	}
+	if q.Sort == core.SortEpisodeSequence {
+		slices.SortStableFunc(items, core.CompareEpisodeSequence)
+		return nil
 	}
 	if q.Sort == core.SortReleased {
 		slices.SortStableFunc(items, func(a, b core.Title) int {

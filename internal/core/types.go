@@ -5,6 +5,7 @@
 package core
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -283,9 +284,39 @@ func ReachedWatchedThreshold(offset, duration time.Duration) bool {
 	return duration > 0 && float64(offset) >= WatchedThreshold*float64(duration)
 }
 
+// CurrentResume reports whether the current viewing has an unfinished position.
+func (ws WatchStatus) CurrentResume() bool {
+	return ws.ViewOffset > 0 && !ReachedWatchedThreshold(ws.ViewOffset, ws.Duration)
+}
+
+// MoreRecentResume compares current viewings, regardless of past completions.
+func (ws WatchStatus) MoreRecentResume(other WatchStatus) bool {
+	if !ws.CurrentResume() {
+		return false
+	}
+	if !other.CurrentResume() || !ws.LastViewedAt.Equal(other.LastViewedAt) {
+		return !other.CurrentResume() || ws.LastViewedAt.After(other.LastViewedAt)
+	}
+	if !ws.UpdatedAt.Equal(other.UpdatedAt) {
+		return ws.UpdatedAt.After(other.UpdatedAt)
+	}
+	return ws.Key < other.Key
+}
+
 // ContinueFinished also covers imported resume positions beyond the watched threshold.
 func (ws WatchStatus) ContinueFinished() bool {
 	return ws.ViewCount > 0 || ReachedWatchedThreshold(ws.ViewOffset, ws.Duration)
+}
+
+// CompareEpisodeSequence orders episodes by their presented coordinates.
+func CompareEpisodeSequence(a, b Title) int {
+	if order := cmp.Compare(a.Season, b.Season); order != 0 {
+		return order
+	}
+	if order := cmp.Compare(a.Episode, b.Episode); order != 0 {
+		return order
+	}
+	return cmp.Compare(a.Key, b.Key)
 }
 
 // EpisodeShowKey identifies the series of an episode, including episodes

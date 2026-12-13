@@ -40,17 +40,18 @@ type SoakFault struct {
 
 // SoakManifest is the evidence a soak run hands to the gates.
 type SoakManifest struct {
-	Profile     string       `json:"profile"`
-	Build       string       `json:"build"`
-	Started     time.Time    `json:"started"`
-	FaultEnd    time.Time    `json:"fault_end"`
-	FollowupEnd time.Time    `json:"followup_end"`
-	LoadStopped time.Time    `json:"load_stopped"`
-	Baseline    SoakSample   `json:"baseline"`
-	Samples     []SoakSample `json:"samples"`
-	Ops         []SoakOp     `json:"ops"`
-	Faults      []SoakFault  `json:"faults"`
-	GPU         string       `json:"gpu"`
+	FinalSampleError string       `json:"final_sample_error,omitempty"`
+	Profile          string       `json:"profile"`
+	Build            string       `json:"build"`
+	Started          time.Time    `json:"started"`
+	FaultEnd         time.Time    `json:"fault_end"`
+	FollowupEnd      time.Time    `json:"followup_end"`
+	LoadStopped      time.Time    `json:"load_stopped"`
+	Baseline         SoakSample   `json:"baseline"`
+	Samples          []SoakSample `json:"samples"`
+	Ops              []SoakOp     `json:"ops"`
+	Faults           []SoakFault  `json:"faults"`
+	GPU              string       `json:"gpu"`
 }
 
 // SoakGate is one executable pass, fail, inconclusive or not-run result.
@@ -182,11 +183,16 @@ func gateTimeline(m SoakManifest) SoakGate {
 		gate.Reason = "run boundaries are missing or out of order"
 		return gate
 	}
+	previous := m.Started
 	for _, fault := range m.Faults {
-		if fault.At.Before(m.Started) || !fault.At.Before(m.FaultEnd) ||
+		if fault.At.Before(previous) || !fault.At.Before(m.FaultEnd) ||
 			(!fault.End.IsZero() && (!fault.End.After(fault.At) || fault.End.After(m.FaultEnd))) {
 			gate.Reason = "fault was outside the fault window or had an invalid interval"
 			return gate
+		}
+		previous = fault.At
+		if !fault.End.IsZero() {
+			previous = fault.End
 		}
 	}
 	for _, op := range m.Ops {
@@ -340,12 +346,10 @@ func soakCleanup(baseline SoakSample, stop time.Time, samples []SoakSample) clea
 	return evaluateCleanup(stop, cleanupSample(baseline), rows)
 }
 
-func gateCleanup(m SoakManifest) SoakGate {
-	result := soakCleanup(m.Baseline, m.LoadStopped, splitSoakSamples(m).cleanup)
-	return SoakGate{Name: "cleanup", Status: result.Status, Reason: result.Reason}
-}
-
 func gateTelemetry(m SoakManifest) SoakGate {
+	if m.FinalSampleError != "" {
+		return SoakGate{Name: "telemetry", Status: "inconclusive", Reason: "final telemetry unavailable"}
+	}
 	switch m.GPU {
 	case "no_device", "dri_present", "nvidia_present", "sampled":
 	default:

@@ -127,13 +127,10 @@ func RunSoak(ctx context.Context, cfg SoakConfig) (manifest SoakManifest, err er
 	if err := writeFDSnapshot(cfg.FDDir, "baseline"); err != nil {
 		return run.manifest, err
 	}
-	sampleCtx, stopSamples := context.WithCancel(ctx)
-	samplesDone := make(chan error, 1)
-	go func() { samplesDone <- run.sampleLoop(sampleCtx) }()
+	finishSampling := run.startSampling(ctx)
 	defer func() {
-		stopSamples()
-		finalErr := <-samplesDone
-		manifest = run.snapshot()
+		var finalErr error
+		manifest, finalErr = finishSampling()
 		if err == nil && finalErr != nil {
 			err = fmt.Errorf("final telemetry: %w", finalErr)
 		}
@@ -230,6 +227,23 @@ func (run *soakRun) snapshot() SoakManifest {
 		op.ExpectedFailure = !op.Success && overlapsFault(*op, out.Faults)
 	}
 	return out
+}
+
+// startSampling returns the finalizer that joins the sampler before freezing
+// the manifest, including when the caller exits with an error.
+func (run *soakRun) startSampling(ctx context.Context) func() (SoakManifest, error) {
+	sampleCtx, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- run.sampleLoop(sampleCtx) }()
+	return func() (SoakManifest, error) {
+		stop()
+		err := <-done
+		manifest := run.snapshot()
+		if err != nil {
+			manifest.FinalSampleError = err.Error()
+		}
+		return manifest, err
+	}
 }
 
 func (run *soakRun) sampleLoop(ctx context.Context) error {

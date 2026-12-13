@@ -89,10 +89,12 @@ func ResolveSubtitleDelivery(track core.StreamInfo, caps core.ClientCaps, target
 		}
 		return SubtitleBurn
 	}
-	if text {
-		if target.Rendition && !track.External {
-			return SubtitleRendition
-		}
+	if text && target.Rendition && !track.External {
+		return SubtitleRendition
+	}
+	if text || track.Type == "subtitle" {
+		// Incomplete probe data can omit the codec. The sidecar service
+		// confirms availability before the client receives a URL.
 		return SubtitleExternal
 	}
 	return ""

@@ -20,8 +20,7 @@ func TestListLevelSyncStoresMembersInOrder(t *testing.T) {
 	const pluginID, kindKey, libID = "test.music", "music", core.LibraryID(92)
 	decl := branchingMusicDecl()
 	decl.Levels = append(decl.Levels, plugins.KindLevel{Key: "playlist", Label: "Playlist", Role: "playlist", Container: true, Members: true})
-	kind, err := s.UpsertKind(ctx, pluginID, libID, decl, false)
-	if err != nil {
+	if _, err := s.UpsertKind(ctx, pluginID, libID, decl, false); err != nil {
 		t.Fatal(err)
 	}
 	members := []string{"trk-2", "trk-missing", "trk-1"}
@@ -141,7 +140,8 @@ func TestExpansionOutdatedByNewDeclaration(t *testing.T) {
 	defer s.Close()
 	const pluginID, kindKey, libID = "test.music", "music", core.LibraryID(94)
 	decl := branchingMusicDecl()
-	if _, err := s.UpsertKind(ctx, pluginID, libID, decl, false); err != nil {
+	kind, err := s.UpsertKind(ctx, pluginID, libID, decl, false)
+	if err != nil {
 		t.Fatal(err)
 	}
 	attempt, err := s.MarkFacetExpansionRunning(ctx, kind, "__container__", "art-1")

@@ -4220,6 +4220,9 @@ func (c *KindCatalog) MusicParentItems(ctx context.Context, lib core.Library, gr
 	// reject a track level on a direct album-child request.
 	shape := q
 	shape.Recursive = true
+	if q.Level == "" && len(q.Types)+len(q.UnservedTypes) == 0 {
+		shape.ExcludedTypes = nil
+	}
 	rec, bq, matched, err := c.browseQuery(ctx, lib, shape, "", max(q.Limit, 1))
 	if err != nil {
 		return core.Page{}, true, err
@@ -4231,7 +4234,7 @@ func (c *KindCatalog) MusicParentItems(ctx context.Context, lib core.Library, gr
 		return core.Page{TotalExact: true}, true, nil
 	}
 	if q.Level == "" && len(q.Types)+len(q.UnservedTypes) == 0 {
-		levels, ok := searchLevelsForQuery(rec.Decl, lib.Present, shape)
+		levels, ok := searchLevelsForQuery(rec.Decl, lib.Present, q)
 		if !ok {
 			return core.Page{TotalExact: true}, true, nil
 		}

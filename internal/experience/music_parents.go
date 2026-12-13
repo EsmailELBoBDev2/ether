@@ -26,6 +26,17 @@ func (s *Service) MusicParentItems(ctx context.Context, viewer *core.Viewer, _ c
 			return core.Page{}, false, nil
 		}
 	}
+	if viewID == "" {
+		// Only a key-only group can imply the library. A credited person
+		// may match in libraries other than those named by the parent IDs.
+		hasKeyScope := false
+		for _, group := range groups {
+			hasKeyScope = hasKeyScope || len(group.Keys) > 0 && len(group.PersonIDs) == 0
+		}
+		if !hasKeyScope {
+			return core.Page{}, false, nil
+		}
+	}
 	allowedGroups := make([]frontend.MusicParentGroup, 0, len(groups))
 	for _, group := range groups {
 		allowed := frontend.MusicParentGroup{Recursive: group.Recursive, PersonIDs: group.PersonIDs}

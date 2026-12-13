@@ -10,17 +10,33 @@ import (
 // artistWatchAncestors starts with the viewer's completed plays, then resolves
 // only those items and their ancestors. An unplayed library contributes no rows.
 func artistWatchAncestors(libraryID core.LibraryID, viewerID int64) (string, []any) {
-	return `WITH RECURSIVE watched_ancestors(ref, parent_ref, played_ref, plays, depth) AS (
-		SELECT i.item_ref, i.parent_ref, i.item_ref, w.view_count, 0
-		FROM state_watch w
-		JOIN plugin_items i ON i.seq = w.rating_key - CAST(? AS BIGINT)
-		WHERE w.user_id = ? AND w.view_count > 0 AND i.library_id = ?
-		UNION ALL
-		SELECT p.item_ref, p.parent_ref, w.played_ref, w.plays, w.depth + 1
-		FROM watched_ancestors w
-		JOIN plugin_items p ON p.item_ref = w.parent_ref
-		WHERE p.library_id = ? AND w.depth < 16
-	)`, []any{core.PluginKeyOffset, viewerID, libraryID, libraryID}
+	ordinaryBase := core.PluginKeyOffset
+	virtualBase := ordinaryBase - core.PluginKeyBase + core.PluginPartKeyBase
+	return `WITH RECURSIVE viewer_plays AS (
+		SELECT rating_key, view_count FROM state_watch
+		WHERE user_id = ? AND view_count > 0 AND rating_key > ? AND rating_key < ?
+	), watched_ancestors(ref, parent_ref, played_ref, plays) AS (
+		SELECT i.item_ref, i.parent_ref, w.rating_key, w.view_count
+		FROM viewer_plays w JOIN plugin_items i ON i.seq = w.rating_key - CAST(? AS BIGINT)
+		WHERE i.library_id = ?
+		UNION
+		SELECT i.item_ref, i.parent_ref, w.rating_key, w.view_count
+		FROM viewer_plays w
+		JOIN plugin_item_parts p ON p.seq = w.rating_key - CAST(? AS BIGINT)
+		JOIN plugin_items i ON i.item_ref = p.item_ref
+		WHERE i.library_id = ?
+		UNION
+		SELECT i.item_ref, i.parent_ref, w.rating_key, w.view_count
+		FROM viewer_plays w
+		JOIN plugin_items i ON i.seq = (w.rating_key - CAST(? AS BIGINT)) / CAST(? AS BIGINT)
+		WHERE w.rating_key >= ? AND i.library_id = ?
+		UNION
+		SELECT p.item_ref, p.parent_ref, w.played_ref, w.plays
+		FROM watched_ancestors w JOIN plugin_items p ON p.item_ref = w.parent_ref
+		WHERE p.library_id = ?
+	)`, []any{viewerID, ordinaryBase, virtualBase + core.PluginPartMaxSeq*core.PluginPartStride,
+		ordinaryBase, libraryID, ordinaryBase, libraryID,
+		virtualBase, core.PluginPartStride, virtualBase + core.PluginPartStride, libraryID, libraryID}
 }
 
 // BrowseMusicArtists orders stored artist rows before projecting a page.

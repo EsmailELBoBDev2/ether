@@ -435,10 +435,28 @@ type LiveRecording struct {
 	RuleID string
 }
 
-// LiveRecordingRule is a "record series" rule a viewer made.
+// LiveRecordingRuleKind describes what a rule can match.
+type LiveRecordingRuleKind string
+
+const (
+	LiveRecordingSeries  LiveRecordingRuleKind = "series"
+	LiveRecordingMovie   LiveRecordingRuleKind = "movie"
+	LiveRecordingKeyword LiveRecordingRuleKind = "keyword"
+)
+
+// LiveRecordingKeepMode carries policies with no signed count.
+type LiveRecordingKeepMode string
+
+const (
+	LiveRecordingUntilWatched LiveRecordingKeepMode = "watched"
+	LiveRecordingUntilSpace   LiveRecordingKeepMode = "space"
+)
+
+// LiveRecordingRule is a recording rule a viewer made.
 type LiveRecordingRule struct {
 	ID, Title, ChannelID, ProgrammeID string
 	ShowGUID                          string
+	Kind                              LiveRecordingRuleKind
 	Options                           LiveRecordingOptions
 }
 
@@ -471,8 +489,15 @@ type LiveRecordingOptions struct {
 	PrePad, PostPad *time.Duration
 	NewOnly         *bool
 	KeepLatest      *int
+	KeepMode        LiveRecordingKeepMode
 	ChannelID       *string
 	SlotMinute      *int
+}
+
+// LiveRecordingCatalogue locates the existing libraries for finished recordings.
+// The experience still checks library and item access when reading a page.
+type LiveRecordingCatalogue interface {
+	LiveRecordingLibrary(context.Context, *Viewer, bool) (View, error)
 }
 
 // LiveDVR extends recording for clients with editable subscription settings.

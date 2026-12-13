@@ -490,17 +490,6 @@ func (i *instance) writeLiveChannelItems(w http.ResponseWriter, r *http.Request,
 	i.replyItems(w, r, i.queryResult(items, len(channels), offset))
 }
 
-func (i *instance) recordings(w http.ResponseWriter, r *http.Request) {
-	viewer, _, err := i.viewer(r)
-	if err != nil || viewer == nil {
-		http.Error(w, "Unauthorized", 401)
-		return
-	}
-	// Ether has no DVR. An empty page is the Jellyfin recordings list, so
-	// Swiftfin's recordings row is empty instead of an unmatched 404.
-	i.replyItems(w, r, i.queryResult([]any{}, 0, queryInt(r, "StartIndex", 0)))
-}
-
 func (i *instance) programmeDTO(r *http.Request, token string, p frontend.LiveProgramme, channel frontend.LiveChannel) (map[string]any, bool) {
 	images, userData := liveQueryBool(r, "EnableImages", true), liveQueryBool(r, "EnableUserData", true)
 	return i.projectProgramme(r, token, p, channel, programmeProjection{

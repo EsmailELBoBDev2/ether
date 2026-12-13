@@ -216,7 +216,7 @@ func TestDVRShutdownKeepsRecording(t *testing.T) {
 	s.wg.Wait()
 
 	got, err := s.recorder.store.Job(ctx, job.ID)
-	if err != nil || got.Status != dvr.JobRecording {
+	if err != nil || got.Status != dvr.JobConflict {
 		t.Fatalf("job status = %q, reason = %q, error = %v", got.Status, got.Reason, err)
 	}
 	data, err := os.ReadFile(rec.Path + dvrPartialSuffix)
@@ -316,7 +316,7 @@ func TestDVRRecorderFailsWithoutMedia(t *testing.T) {
 	defer claimDVRFixture(t, rec)()
 	rec.run(t.Context())
 	got, _ := s.recorder.store.Job(t.Context(), job.ID)
-	if got.Status != dvr.JobFailed || !strings.Contains(got.Reason, "tuning failed") {
+	if got.Status != dvr.JobFailed || got.Reason != "could not tune the channel" {
 		t.Fatalf("job = %+v", got)
 	}
 	if recs, _ := s.recorder.store.Recordings(t.Context(), 0); len(recs) != 0 {

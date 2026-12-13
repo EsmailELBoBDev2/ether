@@ -21,10 +21,12 @@ import (
 )
 
 const (
-	dvrMovie  = 1
-	dvrSeries = 2
-	dvrOnce   = 4
-	dvrIDBase = 1 << 51 // Distinct from rolling tune IDs and exact in JavaScript.
+	dvrMovie       = 1
+	dvrSeries      = 2
+	dvrOnce        = 4
+	dvrKeepWatched = "1001" // Outside the signed count range.
+	dvrKeepSpace   = "1002"
+	dvrIDBase      = 1 << 51 // Distinct from rolling tune IDs and exact in JavaScript.
 )
 
 const (
@@ -395,7 +397,12 @@ func dvrSettings(labels dvrLabels, opts frontend.LiveRecordingOptions, kind int,
 	if opts.NewOnly != nil && *opts.NewOnly {
 		newOnly = "1"
 	}
-	if opts.KeepLatest != nil {
+	switch {
+	case opts.KeepMode == frontend.LiveRecordingUntilWatched:
+		keep = dvrKeepWatched
+	case opts.KeepMode == frontend.LiveRecordingUntilSpace:
+		keep = dvrKeepSpace
+	case opts.KeepLatest != nil:
 		keep = strconv.Itoa(*opts.KeepLatest)
 	}
 	if opts.ChannelID != nil && *opts.ChannelID != "" {
@@ -428,6 +435,7 @@ func dvrSettings(labels dvrLabels, opts frontend.LiveRecordingOptions, kind int,
 	keepChoices := fmt.Sprintf("0:%s|5:%s|3:%s|1:%s|-3:%s|-7:%s|-30:%s", labels.allEpisodes,
 		fmt.Sprintf(labels.latest, 5), fmt.Sprintf(labels.latest, 3), labels.latestOne,
 		fmt.Sprintf(labels.pastDays, 3), fmt.Sprintf(labels.pastDays, 7), fmt.Sprintf(labels.pastDays, 30))
+	keepChoices += "|" + dvrKeepWatched + ":" + labels.untilWatched + "|" + dvrKeepSpace + ":" + labels.untilSpace
 	newOnlyChoices := "0:" + labels.allAirings + "|1:" + labels.newOnly
 	return append(rows,
 		dvrSetting("onlyNewAirings", labels.newOnly, "int", newOnly, "0", newOnlyChoices, false, false),
@@ -461,7 +469,13 @@ func parseDVRSettings(q url.Values) (frontend.LiveRecordingOptions, error) {
 		}
 		opts.NewOnly = &b
 	}
-	if raw := pref("autoDeletionItemPolicyUnwatchedLibrary"); raw != "" {
+	switch raw := pref("autoDeletionItemPolicyUnwatchedLibrary"); raw {
+	case dvrKeepWatched:
+		opts.KeepMode = frontend.LiveRecordingUntilWatched
+	case dvrKeepSpace:
+		opts.KeepMode = frontend.LiveRecordingUntilSpace
+	case "":
+	default:
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < -1000 || n > 1000 {
 			return opts, errLiveBadRequest
@@ -679,11 +693,22 @@ func (s *Server) dvrSubscriptionFor(r *http.Request, labels dvrLabels, job front
 			GUID:      guid,
 			Type:      "show",
 		}
-		return dvrSubscription{Key: dvrSubscriptionKey(rule.ID), Type: dvrSeries, Title: title, dvrSubscriptionFields: dvrSubscriptionFields{
-			SectionID: section, LocationID: section, SectionTitle: dvrSectionTitle(section, false),
+		fields := dvrSubscriptionFields{
+			SectionID: section, LocationID: section, SectionTitle: dvrSectionTitle(section, rule.Kind == frontend.LiveRecordingMovie),
 			AiringsType: dvrAiringsType(labels, rule.Options), Directory: md,
 			Setting: dvrSettings(labels, rule.Options, dvrSeries, md, channels), Grabs: grabs,
-		}}
+		}
+		kind := dvrSeries
+		switch rule.Kind {
+		case frontend.LiveRecordingMovie:
+			kind, md.Type = dvrMovie, "movie"
+			fields.Directory, fields.Video = nil, md
+		case frontend.LiveRecordingKeyword:
+			// A keyword can record into both libraries.
+			md.Type = "collection"
+			fields.SectionID, fields.LocationID, fields.SectionTitle = 0, 0, ""
+		}
+		return dvrSubscription{Key: dvrSubscriptionKey(rule.ID), Type: kind, Title: title, dvrSubscriptionFields: fields}
 	}
 	movie := isLiveMovie(job.Programme.Item)
 	kind := dvrOnce
@@ -763,7 +788,11 @@ func (s *Server) dvrList(w http.ResponseWriter, r *http.Request) []dvrSubscripti
 	}
 	rows := make([]dvrSubscription, 0, len(rules)+len(jobs))
 	for _, rule := range rules {
-		rows = append(rows, s.dvrSubscriptionFor(r, labels, frontend.LiveRecording{}, rule, tv, channels, grabsByOwner[rule.ID]))
+		section := tv
+		if rule.Kind == frontend.LiveRecordingMovie {
+			section = movie
+		}
+		rows = append(rows, s.dvrSubscriptionFor(r, labels, frontend.LiveRecording{}, rule, section, channels, grabsByOwner[rule.ID]))
 	}
 	for _, job := range jobs {
 		if job.RuleID == "" {
@@ -840,7 +869,7 @@ func (s *Server) handleDVRSubscription(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		section := s.dvrLibraryID(r, rec, u, rule.ID == "" && isLiveMovie(job.Programme.Item))
+		section := s.dvrLibraryID(r, rec, u, rule.Kind == frontend.LiveRecordingMovie || rule.ID == "" && isLiveMovie(job.Programme.Item))
 		sub := s.dvrSubscriptionFor(r, recordingLabels(r), job, rule, section, channels, grabs)
 		s.write(w, r, &dvrResponse{Size: 1, Subscriptions: []dvrSubscription{sub}})
 		return

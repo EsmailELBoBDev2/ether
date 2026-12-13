@@ -8026,6 +8026,7 @@
   "m_14f3fea60a9f7e": "Toista {name}",
   "m_14f405a4e7f3d2": "Vahvista TLS-varmenne ja isäntänimi",
   "m_14f427b76a4a9c": "Tallennettu solmulle {node}: lataa se kyseisen solmun hallintasivulta",
+  "m_14f506b9911b14": "Osa aiemmasta toiminnasta saattaa puuttua, koska palvelin vastaanotti liian monta tapahtumaa ennen laitteen valintaa.",
   "m_14f6cd7f951887": "Tämä esikatselu on vanhentunut. Lataa asetukset uudelleen.",
   "m_14f8abc4bf4b71": {
     "one": "{count} havaittu taukokohta",

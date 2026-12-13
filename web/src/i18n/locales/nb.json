@@ -8026,6 +8026,7 @@
   "m_14f3fea60a9f7e": "Spill av {name}",
   "m_14f405a4e7f3d2": "Verifiser TLS-sertifikat og vertsnavn",
   "m_14f427b76a4a9c": "Lagret på {node}: last den ned fra administrasjonssiden til den noden",
+  "m_14f506b9911b14": "Noe av den tidligere aktiviteten kan mangle fordi serveren mottok for mange hendelser før du valgte en enhet.",
   "m_14f6cd7f951887": "Denne forhåndsvisningen er utløpt. Last inn konfigurasjonen på nytt.",
   "m_14f8abc4bf4b71": {
     "one": "{count} oppdaget pausepunkt",

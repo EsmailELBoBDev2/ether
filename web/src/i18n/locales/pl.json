@@ -8420,6 +8420,7 @@
   "m_14f3fea60a9f7e": "Odtwórz {name}",
   "m_14f405a4e7f3d2": "Weryfikuj certyfikat TLS i nazwę hosta",
   "m_14f427b76a4a9c": "Przechowywana na węźle {node}: pobierz ją ze strony administracyjnej tego węzła",
+  "m_14f506b9911b14": "Część wcześniejszej aktywności może być pominięta, ponieważ serwer odebrał zbyt wiele zdarzeń przed wyborem urządzenia.",
   "m_14f6cd7f951887": "Ten podgląd wygasł. Wczytaj konfigurację ponownie.",
   "m_14f8abc4bf4b71": {
     "few": "Wykryte punkty przerw: {count}",

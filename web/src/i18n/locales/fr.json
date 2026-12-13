@@ -8222,6 +8222,7 @@
   "m_14f3fea60a9f7e": "Lire {name}",
   "m_14f405a4e7f3d2": "Vérifier le certificat TLS et le nom d’hôte",
   "m_14f427b76a4a9c": "Stocké sur {node} : téléchargez-le depuis la page d’administration de ce nœud",
+  "m_14f506b9911b14": "Une partie de l’activité précédente peut manquer, car le serveur a reçu trop d’événements avant que vous choisissiez un appareil.",
   "m_14f6cd7f951887": "Cet aperçu a expiré. Rechargez la configuration.",
   "m_14f8abc4bf4b71": {
     "many": "{count} points de coupure détectés",

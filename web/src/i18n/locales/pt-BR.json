@@ -8222,6 +8222,7 @@
   "m_14f3fea60a9f7e": "Reproduzir {name}",
   "m_14f405a4e7f3d2": "Verificar certificado TLS e nome do host",
   "m_14f427b76a4a9c": "Armazenado em {node}: baixe-o na página de administração desse nó",
+  "m_14f506b9911b14": "Parte da atividade anterior pode estar faltando porque o servidor recebeu eventos demais antes de você escolher um dispositivo.",
   "m_14f6cd7f951887": "Esta prévia expirou. Carregue a configuração novamente.",
   "m_14f8abc4bf4b71": {
     "many": "{count} pontos de intervalo detectados",

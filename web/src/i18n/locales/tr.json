@@ -8017,6 +8017,7 @@
   "m_14f3fea60a9f7e": "Oynat: {name}",
   "m_14f405a4e7f3d2": "TLS sertifikasını ve ana makine adını doğrula",
   "m_14f427b76a4a9c": "{node} üzerinde saklanıyor: o düğümün yönetim sayfasından indirin",
+  "m_14f506b9911b14": "Bir cihaz seçmeden önce sunucu çok fazla olay aldığı için önceki etkinliklerin bir kısmı eksik olabilir.",
   "m_14f6cd7f951887": "Bu önizlemenin süresi doldu. Yapılandırmayı yeniden yükleyin.",
   "m_14f8abc4bf4b71": {
     "one": "{count} ara noktası algılandı",

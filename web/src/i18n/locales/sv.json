@@ -8026,6 +8026,7 @@
   "m_14f3fea60a9f7e": "Spela upp {name}",
   "m_14f405a4e7f3d2": "Verifiera TLS-certifikat och värdnamn",
   "m_14f427b76a4a9c": "Sparad på {node}: ladda ned den från den nodens adminsida",
+  "m_14f506b9911b14": "Viss tidigare aktivitet kan saknas eftersom servern tog emot för många händelser innan du valde en enhet.",
   "m_14f6cd7f951887": "Förhandsvisningen har gått ut. Läs in konfigurationen igen.",
   "m_14f8abc4bf4b71": {
     "one": "{count} upptäckt pauspunkt",

@@ -8026,6 +8026,7 @@
   "m_14f3fea60a9f7e": "{name} afspelen",
   "m_14f405a4e7f3d2": "TLS-certificaat en hostnaam verifiëren",
   "m_14f427b76a4a9c": "Opgeslagen op {node}: download het via de beheerpagina van die node",
+  "m_14f506b9911b14": "Een deel van de eerdere activiteit ontbreekt mogelijk omdat de server te veel gebeurtenissen ontving voordat je een apparaat koos.",
   "m_14f6cd7f951887": "Dit voorbeeld is verlopen. Laad de configuratie opnieuw.",
   "m_14f8abc4bf4b71": {
     "one": "{count} gedetecteerd pauzepunt",

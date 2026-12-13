@@ -8033,6 +8033,7 @@
   "m_14f3fea60a9f7e": "Play {name}",
   "m_14f405a4e7f3d2": "Verify TLS certificate and hostname",
   "m_14f427b76a4a9c": "Stored on {node}: download it from that node's admin page",
+  "m_14f506b9911b14": "Some earlier activity may be missing because the server received too many events before you chose a device.",
   "m_14f6cd7f951887": "This preview expired. Load the configuration again.",
   "m_14f8abc4bf4b71": {
     "one": "{count} detected break point",

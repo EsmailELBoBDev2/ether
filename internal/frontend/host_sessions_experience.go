@@ -22,6 +22,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/langtag"
 	plexmeta "github.com/braedonsaunders/ether/internal/plexmeta"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
+	"github.com/braedonsaunders/ether/internal/trackmatch"
 	"github.com/braedonsaunders/ether/internal/trackprefs"
 )
 
@@ -2066,11 +2067,6 @@ func PickAudio(info core.MediaInfo, langs []string) int {
 }
 
 // ResolveSubtitle maps a stored choice onto a stream position, or -1.
-// The choice is language, codec, and source (sidecar URL, or embedded
-// versus external). A matching track at a new index beats whatever now
-// sits in the old slot: variant lists reorder, and that slot is not the
-// track the viewer picked. Among equally scored tracks, the issued position
-// wins if it still matches, otherwise the first match wins.
 func ResolveSubtitle(want *core.StreamInfo, pos int, info core.MediaInfo) int {
 	if want == nil {
 		if pos >= 0 && pos < len(info.Streams) && info.Streams[pos].Type == "subtitle" {
@@ -2078,115 +2074,21 @@ func ResolveSubtitle(want *core.StreamInfo, pos int, info core.MediaInfo) int {
 		}
 		return -1
 	}
-	if want.Language == "" && want.ExternalURL == "" {
-		if pos >= 0 && pos < len(info.Streams) && info.Streams[pos].Type == "subtitle" && info.Streams[pos].Index == want.Index &&
-			IsPartialSubtitle(want.Title, want.Forced) == IsPartialSubtitle(info.Streams[pos].Title, info.Streams[pos].Forced) {
-			return pos
-		}
-		return -1
-	}
-	best, bestScore := -1, 0
-	for i, st := range info.Streams {
-		if st.Type != "subtitle" {
-			continue
-		}
-		score := subtitleIdentityScore(*want, st)
-		if score == 0 {
-			continue
-		}
-		if i == pos {
-			score++
-		}
-		if score > bestScore {
-			best, bestScore = i, score
-		}
-	}
-	return best
+	identity := *want
+	identity.Type = "subtitle"
+	return trackmatch.Best(info.Streams, identity, trackmatch.Options{Position: pos, RequireUnknownSlot: true}).Position
 }
 
-// subtitleIdentityScore ranks how well st is the chosen subtitle. A sidecar
-// URL is the source. Otherwise keep the subtitle language and purpose.
-// Codec, source kind and title then distinguish tracks before position does.
-func subtitleIdentityScore(want, st core.StreamInfo) int {
-	if want.ExternalURL != "" && st.External && st.ExternalURL == want.ExternalURL {
-		return 1000
-	}
-	if !sameTrackLanguage(st.Language, want.Language) || IsPartialSubtitle(want.Title, want.Forced) != IsPartialSubtitle(st.Title, st.Forced) {
-		return 0
-	}
-	n := 10
-	if subtitleCodec(want.Codec) != "" && subtitleCodec(st.Codec) == subtitleCodec(want.Codec) {
-		n += 40
-	}
-	if st.External == want.External {
-		n += 20
-	}
-	if want.Title != "" && strings.EqualFold(strings.TrimSpace(st.Title), strings.TrimSpace(want.Title)) {
-		n += 4
-	}
-	return n
-}
-
-// IsPartialSubtitle reports forced or signs-only subtitles, including files
-// that carry the distinction in the title instead of a disposition flag.
+// IsPartialSubtitle reports forced or signs-only subtitles.
 func IsPartialSubtitle(title string, forced bool) bool {
-	return forced || langtag.ForcedSubtitleTitle(title)
+	return trackmatch.Partial(core.StreamInfo{Type: "subtitle", Title: title, Forced: forced})
 }
 
-func subtitleCodec(c string) string {
-	c = strings.ToLower(c)
-	if c == "subrip" {
-		return "srt"
-	}
-	return c
-}
-
-func sameTrackLanguage(a, b string) bool { return a != "" && b != "" && langtag.MatchTier(a, b) > 0 }
-
-// ResolveAudio maps an issued audio identity onto a position in the current
-// MediaInfo.Streams. Callers needing an encoder index must translate that
-// position through the selected StreamInfo.Index. The caller must supply a
-// non-nil issued stream identity.
+// ResolveAudio maps an issued audio identity onto a position in MediaInfo.Streams.
 func ResolveAudio(want *core.StreamInfo, pos int, info core.MediaInfo) int {
-	best, bestScore := -1, -1
-	for i, st := range info.Streams {
-		if st.Type != "audio" {
-			continue
-		}
-		if want.Language == "" {
-			if i == pos && sameAudioIdentity(*want, st) {
-				return i
-			}
-			continue
-		}
-		tier := langtag.MatchTier(want.Language, st.Language)
-		if tier == 0 {
-			continue
-		}
-		score := tier * 32
-		if st.Codec == want.Codec {
-			score += 8
-		}
-		if st.Channels == want.Channels {
-			score += 4
-		}
-		if st.Title == want.Title {
-			score += 2
-		}
-		if i == pos {
-			score++
-		}
-		if score > bestScore {
-			best, bestScore = i, score
-		}
-	}
-	return best
-}
-
-func sameAudioIdentity(a, b core.StreamInfo) bool {
-	return a.Type == b.Type && a.Codec == b.Codec && a.Language == b.Language &&
-		a.Channels == b.Channels && a.Title == b.Title && a.Forced == b.Forced &&
-		a.External == b.External && a.ExternalURL == b.ExternalURL
+	identity := *want
+	identity.Type = "audio"
+	return trackmatch.Best(info.Streams, identity, trackmatch.Options{Position: pos, RequireUnknownSlot: true}).Position
 }
 
 // UnsupportedPlexTrackIdentityError means the issued selection is not a shape

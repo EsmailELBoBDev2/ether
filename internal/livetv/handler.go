@@ -696,7 +696,7 @@ func (s *Service) ServeXMLTV(w http.ResponseWriter, r *http.Request, u *core.Use
 		enc.EncodeElement(v, xml.StartElement{Name: xml.Name{Local: "channel"}})
 	}
 	for _, p := range ps {
-		v := xmlProgramme{Channel: p.ChannelID, Start: p.Start.UTC().Format("20060102150405 -0700"), Stop: p.End.UTC().Format("20060102150405 -0700"), Title: []xmlText{{Value: p.Item.Title}}, Desc: []xmlText{{Value: p.Item.Summary}}}
+		v := xmlProgramme{Channel: p.ChannelID, Start: formatXMLTVTime(p.Start), Stop: formatXMLTVTime(p.End), Title: []xmlText{{Value: p.Item.Title}}, Desc: []xmlText{{Value: p.Item.Summary}}}
 		v.Icon.Src = p.Item.Thumb
 		if p.Item.Key != 0 && s.o.ImageURL != nil && core.ValidArtworkPath(v.Icon.Src) {
 			v.Icon.Src = s.o.ImageURL(v.Icon.Src, "w780")

@@ -600,15 +600,18 @@ func (s *Server) handleSubtitlePick(w http.ResponseWriter, r *http.Request) {
 	s.wg.Add(1)
 	s.subtitleAdmissionMu.Unlock()
 	defer s.wg.Done()
-	intent, ok := s.brokerRuntime().(frontend.SubtitleDownloadIntent)
-	if !ok {
-		writeHTTPError(w, http.StatusServiceUnavailable)
-		return
-	}
-	commit, err := intent.BeginAuthorizedSubtitleDownload(ctx, pr.User.ID, t.Key)
-	if err != nil {
-		writeHTTPError(w, http.StatusServiceUnavailable)
-		return
+	var commit frontend.CommitSubtitleDownload
+	if rt := s.brokerRuntime(); rt != nil {
+		intent, ok := rt.(frontend.SubtitleDownloadIntent)
+		if !ok {
+			writeHTTPError(w, http.StatusServiceUnavailable)
+			return
+		}
+		commit, err = intent.BeginAuthorizedSubtitleDownload(ctx, pr.User.ID, t.Key)
+		if err != nil {
+			writeHTTPError(w, http.StatusServiceUnavailable)
+			return
+		}
 	}
 	// Capture the playing Part before the async work: a stop/restart while
 	// downloading must not attach the result to another version.
@@ -644,7 +647,7 @@ func (s *Server) handleSubtitlePick(w http.ResponseWriter, r *http.Request) {
 		s.publishNotification(model.NotificationContainer{Type: "activity", Size: 1, ActivityNotification: []model.ActivityNotification{{Event: "started", UUID: activity, Activity: &model.Activity{UUID: activity, Type: "subtitle.download", Title: "Downloading subtitles", UserID: accountID}}}}, pr.User.ID)
 		s.log.Info("subtitle pick downloading", "key", t.Key, "part", partID, "offer", providerID)
 		st, err := searcher.DownloadSubtitle(ctx, t, pr.User, providerID)
-		if err == nil {
+		if err == nil && commit != nil {
 			err = commit(ctx)
 		}
 		if err != nil {

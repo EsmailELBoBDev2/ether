@@ -215,7 +215,7 @@ func (s arrDownloadSource) Pin(ctx context.Context, connection string, files []a
 	for _, f := range files {
 		rel := f.Release
 		if row.Kind == "sonarr" {
-			info := releaseparse.Parse(f.Name)
+			info, _ := releaseparse.ParseEpisodeMember(f.Name)
 			if len(info.Episodes) > 0 || len(info.AbsoluteEpisodes) > 0 || info.AirDate != "" {
 				info.Title, info.Year = rel.Info.Title, rel.Info.Year
 				rel.Info = info

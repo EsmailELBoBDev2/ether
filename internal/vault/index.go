@@ -48,6 +48,9 @@ CREATE INDEX vault_nzb_name_size ON vault_releases(name,size) WHERE kind='usenet
 CREATE INDEX vault_speed_sample ON vault_releases(added DESC, key) WHERE kind='usenet' AND dead=0 AND segments>0;
 `)
 	store.Register("vault", 6, `ALTER TABLE vault_releases ADD COLUMN owner_match INTEGER NOT NULL DEFAULT 0;`)
+	store.Register("vault", 7, `
+CREATE TABLE vault_member_episodes(key TEXT NOT NULL, member INTEGER NOT NULL, season INTEGER NOT NULL, episode INTEGER NOT NULL, PRIMARY KEY(key,season,episode,member));
+`)
 }
 
 const columns = "key,kind,name,title_key,tmdb,year,season,episode,size,segments,source,added,last_used,uses,health,health_at,private,profile_fp,info,cache_id,owner_match"
@@ -121,8 +124,12 @@ func (v *library) Search(ctx context.Context, r core.SearchRequest) ([]Entry, er
 	q := "((tmdb=? AND tmdb<>0) OR (title_key=? AND title_key<>'' AND (tmdb=0 OR ?=0)))"
 	a := []any{r.IDs.TMDB, title, r.IDs.TMDB}
 	if r.Episode > 0 {
-		q += " AND ((season=? AND episode=?) OR EXISTS(SELECT 1 FROM vault_members m WHERE m.key=r.key AND m.season=? AND m.episode=?))"
-		a = append(a, r.Season, r.Episode, r.Season, r.Episode)
+		q += ` AND (
+			(season=? AND episode=?)
+			OR EXISTS(SELECT 1 FROM vault_members m WHERE m.key=r.key AND m.season=? AND m.episode=?)
+			OR EXISTS(SELECT 1 FROM vault_member_episodes m WHERE m.key=r.key AND m.season=? AND m.episode=?)
+		)`
+		a = append(a, r.Season, r.Episode, r.Season, r.Episode, r.Season, r.Episode)
 	} else {
 		q += " AND season=0 AND episode=0 AND NOT EXISTS(SELECT 1 FROM vault_members m WHERE m.key=r.key AND m.episode>0) AND (?=0 OR year=? OR (tmdb<>0 AND tmdb=?))"
 		a = append(a, r.Year, r.Year, r.IDs.TMDB)

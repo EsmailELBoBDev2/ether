@@ -118,6 +118,9 @@ type LibraryPersonCredit struct {
 
 // Filter narrows a browse or a smart collection. Zero values mean "any".
 type Filter struct {
+	// PlayableResolutions matches known versions in the requested nominal tiers.
+	PlayableResolutions        []int `json:"-"`
+	ExcludePlayableResolutions []int `json:"-"`
 	// Topic matches a bounded local keyword/overview candidate set.
 	Topic               string       `json:"topic,omitempty"`
 	LocalOnly           bool         `json:"-"` // console filtering never hydrates remote credits on the request path

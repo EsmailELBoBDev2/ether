@@ -829,6 +829,11 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 	dateConds, dateArgs := consoleAddedDateConditions(f, nowTS)
 	conds = append(conds, dateConds...)
 	args = append(args, dateArgs...)
+	resolution, resolutionArgs := c.playableResolutionSQL("t", f)
+	if resolution != "" {
+		conds = append(conds, resolution)
+		args = append(args, resolutionArgs...)
+	}
 	evidenceConds, evidenceArgs := c.consoleAvailabilityConditions(f)
 	conds = append(conds, evidenceConds...)
 	args = append(args, evidenceArgs...)
@@ -1759,7 +1764,7 @@ func (c *Catalog) storedChildJump(ctx context.Context, f core.Filter) ([]core.Fa
 	if f.Type == core.TypeSeason {
 		from += " JOIN catalog_titles t ON t.key=s.show_key"
 	}
-	bucket := jumpBucketSQL(alias)
+	bucket := jumpBucketSQL(alias + ".")
 	if store.DialectOf(c.db) == store.Postgres {
 		bucket = "(" + bucket + `) COLLATE "C"`
 	}

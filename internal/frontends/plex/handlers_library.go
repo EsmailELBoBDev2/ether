@@ -786,7 +786,8 @@ func (s *Server) browseFilterLeaf(ctx context.Context, result, scope frontend.Me
 	}
 	state := s.browseState(u, leaf)
 	// Keep the entire predicate on one hierarchy row, including its state.
-	if scope == "" && state != nil && f.Group == nil {
+	if state != nil && f.Group == nil {
+		state.Scope = scope
 		return state
 	}
 	child := andBrowseGroup(&frontend.FilterGroup{Filter: &f}, state)
@@ -918,6 +919,19 @@ func (s *Server) parseBrowseFilters(ctx context.Context, t frontend.MediaType, u
 							decadeYears = append(decadeYears, y)
 						}
 					}
+				}
+			}
+		case "resolution", "videoResolution":
+			for _, term := range splitVals(v) {
+				tier, ok := browseResolution(term)
+				if !ok {
+					br.invalidSort = true
+					continue
+				}
+				if isNeg {
+					f.ExcludePlayableResolutions = append(f.ExcludePlayableResolutions, tier)
+				} else {
+					f.PlayableResolutions = append(f.PlayableResolutions, tier)
 				}
 			}
 		case "originallyAvailableAt":
@@ -1104,6 +1118,24 @@ func (s *Server) parseBrowseFilters(ctx context.Context, t frontend.MediaType, u
 		f.Group = andBrowseGroup(f.Group, &frontend.FilterGroup{Filter: &decades})
 	}
 	return f
+}
+
+func browseResolution(raw string) (int, bool) {
+	switch strings.TrimSuffix(strings.ToLower(raw), "p") {
+	case "sd":
+		return 240, true
+	case "2k":
+		return 1440, true
+	case "4k", "2160":
+		return 2160, true
+	case "8k", "4320":
+		return 4320, true
+	case "480", "576", "720", "1080", "1440":
+		n, _ := strconv.Atoi(strings.TrimSuffix(strings.ToLower(raw), "p"))
+		return n, true
+	default:
+		return 0, false
+	}
 }
 
 func (s *Server) browseState(u *frontend.User, br browseRequest) *frontend.FilterGroup {

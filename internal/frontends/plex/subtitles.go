@@ -32,6 +32,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/subtext"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/trackmatch"
 )
 
 // SubtitleCatalog is optionally implemented by Deps.Subtitles: the sidecars
@@ -199,6 +200,7 @@ func (s *Server) burnOnlyShownSubtitle(pr *Request, p *playRequest, info fronten
 		return
 	}
 	shown, _ := s.playIDs.shownSubtitles(ik, s.now())
+	effective := trackmatch.Describe(st)
 	for i := range shown {
 		want := shown[i]
 		if want.External == st.External && frontend.IsImageSubtitle(want.Codec) == frontend.IsImageSubtitle(st.Codec) {
@@ -216,7 +218,8 @@ func (s *Server) burnOnlyShownSubtitle(pr *Request, p *playRequest, info fronten
 		// it then). Burning that track is what the client shows: English
 		// selected, not None.
 		if want.External && !slices.ContainsFunc(info.Streams, func(x frontend.StreamInfo) bool { return x.External && x.ExternalURL == want.ExternalURL }) &&
-			sameLanguage(want.Language, st.Language) && want.Forced == st.Forced {
+			effective.LanguageRank(trackmatch.Describe(want).Language()) > 0 &&
+			trackmatch.Partial(want) == effective.Partial && trackmatch.SDH(want) == effective.SDH {
 			return
 		}
 	}

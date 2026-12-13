@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/language"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/trackmatch"
 )
 
 // renderOpts controls how much of an item is rendered.
@@ -1493,7 +1494,8 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 		})
 		// Keep Plex's existing display of Matroska's language default.
 		// Selection and stream bindings above only use the observed language.
-		st.Language = cmp.Or(st.Language, st.ImplicitLanguage)
+		effective := trackmatch.Describe(st)
+		st.Language = cmp.Or(effective.Language(), st.Language, st.ImplicitLanguage)
 		ps := model.Stream{
 			ID:               id,
 			Codec:            plexCodec(st.Codec),
@@ -1501,7 +1503,7 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 			Title:            st.Title,
 			StreamIdentifier: st.StreamIdentifier,
 			Default:          boolPtrIf(st.Default),
-			Forced:           boolPtrIf(st.Forced),
+			Forced:           boolPtrIf(effective.Partial),
 			Original:         trueDisposition(st.Original),
 			Dub:              trueDisposition(st.Dub),
 			Language:         languageName(st.Language),
@@ -1593,7 +1595,7 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 			ps.DisplayTitle = audioDisplayTitle(st)
 			ps.ExtendedDisplayTitle = extendedTitle(st, ps.DisplayTitle, audioStreamCodecLabel(st))
 		case "subtitle":
-			ps.HearingImpaired, ps.VisualImpaired, ps.Comment = trueDisposition(st.HearingImpaired), trueDisposition(st.VisualImpaired), trueDisposition(st.Commentary)
+			ps.HearingImpaired, ps.VisualImpaired, ps.Comment = boolPtrIf(effective.SDH), trueDisposition(st.VisualImpaired), trueDisposition(st.Commentary)
 			ps.StreamType = 3
 			ps.CanAutoSync = model.Ptr(false) // no voice-activity data
 			if st.External {

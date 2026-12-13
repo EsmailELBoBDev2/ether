@@ -45,7 +45,8 @@ func (track EffectiveTrack) LanguageRank(want string) int {
 
 // Partial reports forced or signs-only subtitles.
 func Partial(stream core.StreamInfo) bool {
-	return stream.Forced || (stream.Type == "subtitle" && langtag.ForcedSubtitleTitle(stream.Title))
+	return stream.Forced || (stream.Type == "subtitle" &&
+		((stream.ForcedDisposition != nil && *stream.ForcedDisposition) || langtag.ForcedSubtitleTitle(stream.Title)))
 }
 
 // SDH reports positive hearing-impaired disposition or title evidence.

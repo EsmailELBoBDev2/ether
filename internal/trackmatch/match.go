@@ -38,7 +38,6 @@ func compatibility(want, candidate core.StreamInfo, from, to EffectiveTrack) (in
 // its title refinement when comparing identities across sources.
 func (track EffectiveTrack) identityLanguages() []string {
 	if len(track.Languages) > 1 &&
-		langtag.Normalize(track.Languages[0]) != "" &&
 		strings.HasPrefix(strings.ToLower(track.Languages[0]), track.Languages[len(track.Languages)-1]+"-") {
 		return track.Languages[:len(track.Languages)-1]
 	}
@@ -120,7 +119,8 @@ func Best(streams []core.StreamInfo, want core.StreamInfo, opts Options) Match {
 				score += 25
 			}
 		}
-		if want.Codec != "" && normalizedCodec(want.Codec) == normalizedCodec(track.Codec) {
+		if want.Codec != "" && normalizedCodec(want.Codec) == normalizedCodec(track.Codec) &&
+			(want.Type != "audio" || from.Partial == to.Partial) {
 			score += 250
 		}
 		if want.Title != "" && strings.EqualFold(strings.TrimSpace(want.Title), strings.TrimSpace(track.Title)) {

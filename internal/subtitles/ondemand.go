@@ -51,18 +51,17 @@ type offer struct {
 
 func sidecarStream(index int, lang string, sel selection) core.StreamInfo {
 	title := sidecarTitle(lang, sel.Release, sel.ProviderTitle)
-	if sel.SDH && !tokens(title)["sdh"] {
-		// trackprefs detects SDH from the track title; without this marker
-		// an SDH sidecar could never match an sdh style/memory choice.
-		// The marker is delimited (" (SDH)"), and is not appended when
-		// the release name already carries an SDH token (case-insensitive)
-		// — that token already does the job, a second marker would be
-		// a duplicate.
-		title += " (SDH)"
+	var hearingImpaired *bool
+	if sel.SDH {
+		hearingImpaired = &sel.SDH
+		if !tokens(title)["sdh"] {
+			title += " (SDH)"
+		}
 	}
 	return core.StreamInfo{
 		Index: index, Type: "subtitle", Codec: "srt", Language: lang, Forced: sel.Forced,
 		Title: title, External: true, ExternalURL: URLPrefix + sel.ID, ProviderTitle: sel.ProviderTitle,
+		HearingImpaired: hearingImpaired,
 	}
 }
 

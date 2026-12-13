@@ -35,6 +35,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/retryafter"
 	"github.com/braedonsaunders/ether/internal/textclip"
+	"github.com/braedonsaunders/ether/internal/trackmatch"
 )
 
 // URLPrefix prefixes the ExternalURL of sidecar streams from this package.
@@ -1161,8 +1162,10 @@ func MissingLanguages(user *core.User, embedded []core.StreamInfo) []string {
 	}
 	var have []string
 	for _, st := range embedded {
-		if st.Type == "subtitle" && st.Language != "" {
-			have = append(have, langtag.Normalize(st.Language))
+		if st.Type == "subtitle" {
+			for _, language := range trackmatch.Describe(st).Languages {
+				have = append(have, langtag.Normalize(language))
+			}
 		}
 	}
 	var out []string
@@ -1227,13 +1230,15 @@ func selectionSatisfies(sel selection, p Preferences) bool {
 
 // Embedded tracks cover a preference only when their kind is suitable.
 // Keep language coverage in MissingLanguages so shared language matching remains
-// authoritative. SDH is represented in StreamInfo by its title, as in trackprefs.
+// authoritative.
 func missingForPreferences(user *core.User, embedded []core.StreamInfo, p Preferences) []string {
 	var suitable []core.StreamInfo
 	for _, st := range embedded {
-		title := strings.ToLower(st.Title)
-		hi := strings.Contains(title, "sdh") || strings.Contains(title, "hearing impaired") || strings.Contains(title, "[cc]") || title == "cc"
-		if selectionSatisfies(selection{Forced: st.Forced || langtag.ForcedSubtitleTitle(st.Title), SDH: hi}, p) {
+		if st.Type != "subtitle" {
+			continue
+		}
+		effective := trackmatch.Describe(st)
+		if selectionSatisfies(selection{Forced: effective.Partial, SDH: effective.SDH}, p) {
 			suitable = append(suitable, st)
 		}
 	}

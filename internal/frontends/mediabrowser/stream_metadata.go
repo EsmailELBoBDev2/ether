@@ -2,6 +2,7 @@ package mediabrowser
 
 import (
 	"fmt"
+	"github.com/braedonsaunders/ether/internal/trackmatch"
 	"strconv"
 	"strings"
 
@@ -87,7 +88,7 @@ func subtitleDisplayAttributes(s frontend.StreamInfo) []string {
 	} else {
 		attributes = append(attributes, "Undefined")
 	}
-	if s.HearingImpaired != nil && *s.HearingImpaired {
+	if trackmatch.SDH(s) {
 		attributes = append(attributes, "Hearing Impaired")
 	}
 	if streamFlag(s.Default, s.DefaultDisposition) {

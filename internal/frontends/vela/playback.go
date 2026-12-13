@@ -80,21 +80,22 @@ type playSession struct {
 	active activeVersion
 	// versionsCold: the version menu was built before the title's search
 	// finished; snapshots rebuild it from the cached results until it is not.
-	versionsCold      bool
-	versionRefresh    bool
-	versionsDeferred  bool
-	versionSources    []versionHealthRow
-	qualityRungs      map[string]string
-	scope             string
-	media             frontend.MediaInfo
-	canBurn           bool
-	canHandoff        bool
-	mse               bool
-	preparation       []frontend.HLSPreparationEvent
-	diagnostics       any
-	observedRecords   []object
-	diagnosticHistory []object
-	clientErrors      []object
+	versionsCold          bool
+	versionRefresh        bool
+	versionsDeferred      bool
+	versionSources        []versionHealthRow
+	qualityRungs          map[string]string
+	scope                 string
+	media                 frontend.MediaInfo
+	unavailableSubtitleID string
+	canBurn               bool
+	canHandoff            bool
+	mse                   bool
+	preparation           []frontend.HLSPreparationEvent
+	diagnostics           any
+	observedRecords       []object
+	diagnosticHistory     []object
+	clientErrors          []object
 	// adaptiveUnavailable: why an adaptive start from the original would
 	// carry one variant, known from the decisions when it was offered.
 	adaptiveUnavailable  string
@@ -526,6 +527,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		mvTile = s.Multiview.Tile
 	}
 	ps := &playSession{id: s.ID, item: item, titleID: b.TitleID, channelID: b.ChannelID, client: b.Client, declaredCaps: clientCaps, active: planActiveVersion(plan, b.Client, b.AllowTranscode), scope: scope, canBurn: canBurn, canHandoff: plan.Transcoding && !plan.VideoTranscodingOff, media: plan.Media, mse: b.Client.MSE, viewer: v.ID, device: dev.ID, accessViewer: v, accessDevice: dev, plan: p, source: 1, seek: 1, revision: 1, cursor: 1, signal: make(chan struct{}), position: pos, multiviewGroup: mvGroup, multiviewTile: mvTile}
+	ps.setSubtitleSelection(selectedSubIndex, selectedSub)
 	if b.ChannelID != "" && i.host.LiveEventLink != nil {
 		if progKey, ref, err := i.host.LiveEventLink.LiveEventForChannel(r.Context(), v, b.ChannelID); err == nil {
 			ps.liveProgrammeKey = progKey
@@ -1134,13 +1136,17 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		previousBitmap := previousDelivery["format"] == "pgs" || previousDelivery["format"] == "vobsub"
 		sidecarOnly := previousDelivery["kind"] != "burn-in" && (externalImage || (previousBitmap && sub != nil && *sub < 0))
 		if audio == nil && (sidecarOnly || (localSubtitle && s.client.usesEmbeddedSubtitles(currentPath))) {
-			if s.plan["selectedSubtitleTrackId"] != subID {
-				s.plan["selectedSubtitleTrackId"] = subID
+			if s.desiredSubtitleIndex() != *sub {
+				s.setSubtitleSelection(*sub, subID)
 				// Fence observations from before the track change without
 				// replacing the original file or restarting its delivery.
 				s.seek++
 			}
 			break
+		}
+		desired := s.desiredSubtitleIndex()
+		if sub != nil {
+			desired = *sub
 		}
 		position := s.position
 		var url string
@@ -1208,14 +1214,10 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 				path["kind"] = kind
 				setPlaybackDecisionReason(path, d)
 				if len(s.media.Streams) > 0 {
-					selected := -1
-					if subID != nil {
-						selected, _ = strconv.Atoi(subID.(string))
-					}
 					var audioTracks, subtitleTracks []object
 					media, client, burn := s.media, s.client, s.canBurn
 					if !s.port(w, func() {
-						audioTracks, subtitleTracks, _, _ = i.playbackTracks(r.Context(), i.access(r, v), id, media, d, selected, false, client, burn)
+						audioTracks, subtitleTracks, _, subID = i.playbackTracks(r.Context(), i.access(r, v), id, media, d, desired, false, client, burn)
 					}) {
 						return
 					}
@@ -1226,9 +1228,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		if audio != nil {
 			s.plan["selectedAudioTrackId"] = b.AudioTrackID
 		}
-		if sub != nil {
-			s.plan["selectedSubtitleTrackId"] = subID
-		}
+		s.setSubtitleSelection(desired, subID)
 		s.invalidatePrepared(path)
 		if path["id"] != adaptivePathID && !i.recheckAdaptiveOffer(w, r, v, s, id) {
 			return
@@ -1390,7 +1390,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		} else {
 			delete(s.plan, "selectedAudioTrackId")
 		}
-		s.plan["selectedSubtitleTrackId"] = selectedSub
+		s.setSubtitleSelection(plan.SubtitleStream(), selectedSub)
 		s.plan["chapters"] = chapters(plan.Media)
 		setSkipMarkers(s.plan, markers)
 		s.plan["fallback"] = object{"state": "unsupported"}
@@ -1677,8 +1677,10 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 	var subtitleID any
 	if len(b.SubtitleTrackID) > 0 {
 		if string(b.SubtitleTrackID) == "null" {
-			off := -1
-			subtitleIndex = &off
+			if s.unavailableSubtitleID == "" {
+				off := -1
+				subtitleIndex = &off
+			}
 		} else {
 			var id string
 			if err := json.Unmarshal(b.SubtitleTrackID, &id); err != nil {
@@ -1762,7 +1764,7 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 	}
 	tracksChanged := subtitleIndex != nil && s.plan["selectedSubtitleTrackId"] != subtitleID
 	if subtitleIndex != nil {
-		s.plan["selectedSubtitleTrackId"] = subtitleID
+		s.setSubtitleSelection(*subtitleIndex, subtitleID)
 	}
 	if b.State == "ended" {
 		s.mu.Unlock()

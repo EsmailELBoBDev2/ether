@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/trackmatch"
 )
 
 func logBitmapSubtitleDelivery(ctx context.Context, id string, generation uint64, media frontend.MediaInfo, c client, path, plan object) {
@@ -208,10 +209,15 @@ func subtitleDelivery(plan object, id string) object {
 }
 
 func sourceTrack(track frontend.StreamInfo) object {
+	effective := trackmatch.Describe(track)
+	language := track.Language
+	if effective.Language() != "" {
+		language = effective.Language()
+	}
 	t := object{
 		"id": strconv.Itoa(track.Index), "streamIndex": track.Index, "kind": track.Type,
-		"language": track.Language, "name": track.Title, "codec": track.Codec,
-		"default": track.Default, "forced": track.Forced,
+		"language": language, "name": track.Title, "codec": track.Codec,
+		"default": track.Default, "forced": effective.Partial,
 	}
 	if track.Type == "audio" {
 		t["channels"] = track.Channels
@@ -260,12 +266,10 @@ func (i *instance) refreshTrackDelivery(ctx context.Context, access frontend.Ses
 			return
 		}
 	}
-	selected := -1
-	if track, ok := s.plan["selectedSubtitleTrackId"].(string); ok {
-		selected, _ = strconv.Atoi(track)
-	}
-	audio, subs, selectedAudio, _ := i.playbackTracks(ctx, access, id, s.media, d, selected, original, s.client, s.canBurn)
+	selected := s.desiredSubtitleIndex()
+	audio, subs, selectedAudio, selectedSub := i.playbackTracks(ctx, access, id, s.media, d, selected, original, s.client, s.canBurn)
 	s.plan["audioTracks"], s.plan["subtitleTracks"] = audio, subs
+	s.setSubtitleSelection(selected, selectedSub)
 	if selectedAudio != "" {
 		s.plan["selectedAudioTrackId"] = selectedAudio
 	}
@@ -279,4 +283,25 @@ func (i *instance) refreshTrackDelivery(ctx context.Context, access frontend.Ses
 		kind = "transcode"
 	}
 	path["kind"], path["decisionReason"] = kind, d.Reason
+}
+
+// The desired index is source-local. Keep it when the current delivery path
+// cannot offer it, so another path can restore the selection.
+func (s *playSession) setSubtitleSelection(desired int, offered any) {
+	s.unavailableSubtitleID = ""
+	if desired >= 0 && offered == nil {
+		s.unavailableSubtitleID = strconv.Itoa(desired)
+	}
+	s.plan["selectedSubtitleTrackId"] = offered
+}
+
+func (s *playSession) desiredSubtitleIndex() int {
+	id := s.unavailableSubtitleID
+	if id == "" {
+		id, _ = s.plan["selectedSubtitleTrackId"].(string)
+	}
+	if index, err := strconv.Atoi(id); err == nil {
+		return index
+	}
+	return -1
 }

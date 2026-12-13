@@ -1,6 +1,7 @@
 package flows
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -48,7 +49,7 @@ func NextScheduleTime(cfg ScheduleTriggerConfig, after time.Time) (time.Time, er
 	if err != nil {
 		return time.Time{}, err
 	}
-	return spec.next(after.In(loc))
+	return spec.Next(after.In(loc))
 }
 
 type cronSpec struct {
@@ -188,47 +189,51 @@ func (s cronSpec) matchesDay(t time.Time) bool {
 	return domMatch && dowMatch
 }
 
-// next finds the earliest UTC instant strictly after after (in its Location)
-// matching s, searching up to 5 years ahead (handles leap years and DST).
-func (s cronSpec) next(after time.Time) (time.Time, error) {
-	loc := after.Location()
-	// Advance to the next whole minute strictly after after.
-	t := after.Truncate(time.Minute).Add(time.Minute).In(loc)
-	limit := after.AddDate(5, 0, 0)
+var (
+	errNoScheduleTime = errors.New("This schedule has no upcoming run. Choose a different day or time.")
+	errScheduleSearch = errors.New("flows: schedule search exceeded iteration bound")
+)
 
-	// Bounded iteration count protects against any pathological TZ/cron combo.
+// Next finds the earliest UTC instant strictly after after in its location.
+func (s cronSpec) Next(after time.Time) (time.Time, error) {
+	loc := after.Location()
+	// Allow the eight-year gap between leap days around a non-leap century.
+	limit := after.AddDate(8, 0, 0)
+	t := after
+
 	for range 100000 {
 		if t.After(limit) {
-			return time.Time{}, fmt.Errorf("flows: cron expression has no matching time within 5 years")
+			return time.Time{}, errNoScheduleTime
 		}
-		if !s.month[int(t.Month())] {
-			y, m := t.Year(), t.Month()+1
-			if m > 12 {
-				y++
-				m = 1
-			}
-			t = time.Date(y, m, 1, 0, 0, 0, 0, loc)
-			continue
+		// Represent civil time in UTC for calendar arithmetic. The offset is
+		// valid only until the next transition, where we recheck all fields.
+		_, offsetSeconds := t.Zone()
+		offset := time.Duration(offsetSeconds) * time.Second
+		wall := t.UTC().Add(offset)
+		var boundary time.Time
+		switch {
+		case !s.month[int(wall.Month())]:
+			boundary = time.Date(wall.Year(), wall.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+		case !s.matchesDay(wall):
+			boundary = wall.Truncate(24 * time.Hour).Add(24 * time.Hour)
+		case !s.hour[wall.Hour()]:
+			boundary = wall.Truncate(time.Hour).Add(time.Hour)
+		case !s.minute[wall.Minute()] || wall.Second() != 0 || wall.Nanosecond() != 0 || !t.After(after):
+			boundary = wall.Truncate(time.Minute).Add(time.Minute)
+		default:
+			return t.UTC(), nil
 		}
-		if !s.matchesDay(t) {
-			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
-			continue
+		next := boundary.Add(-offset)
+		_, zoneEnd := t.ZoneBounds()
+		if !zoneEnd.IsZero() && !zoneEnd.After(t) {
+			// POSIX rules can report a synthetic year end early in a
+			// leap year. Recheck at the next UTC day, as in core schedules.
+			zoneEnd = t.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
 		}
-		if !s.hour[t.Hour()] {
-			// Step by an hour in real time or to next local hour boundary,
-			// ensuring strictly forward progress across fall-back DST transitions.
-			nextH := time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, loc)
-			if !nextH.After(t) {
-				nextH = t.Add(time.Hour)
-			}
-			t = nextH
-			continue
+		if !zoneEnd.IsZero() && zoneEnd.Before(next) {
+			next = zoneEnd
 		}
-		if !s.minute[t.Minute()] {
-			t = t.Add(time.Minute).In(loc)
-			continue
-		}
-		return t.UTC(), nil
+		t = next.In(loc)
 	}
-	return time.Time{}, fmt.Errorf("flows: cron search exceeded iteration bound")
+	return time.Time{}, errScheduleSearch
 }

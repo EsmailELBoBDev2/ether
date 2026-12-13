@@ -10,8 +10,8 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	wirelanguage "github.com/braedonsaunders/ether/internal/frontend/kit/language"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
-	"github.com/braedonsaunders/ether/internal/langtag"
 )
 
 func (i *instance) remoteSubtitles(w http.ResponseWriter, r *http.Request) {
@@ -181,19 +181,19 @@ func (i *instance) remoteSubtitleDTO(requested, normalized string, offer fronten
 	if name == "" {
 		name = "Subtitle"
 	}
-	tag := langtag.CanonicalBCP47(offer.Language)
+	tag := wirelanguage.Canonical(offer.Language)
 	if tag == "" {
-		tag = langtag.CanonicalBCP47(requested)
+		tag = wirelanguage.Canonical(requested)
 	}
 	if tag == "" {
-		tag = langtag.CanonicalBCP47(normalized)
+		tag = wirelanguage.Canonical(normalized)
 	}
 	base, _ := language.Make(tag).Base()
 	iso3 := base.ISO3()
 	if i.protocol == "jellyfin" {
 		item := map[string]any{
 			"Id": offer.ID, "ProviderName": offer.Provider, "Name": name, "Format": offer.Format,
-			"Language": tag, "ThreeLetterISOLanguageName": iso3, "IsHashMatch": offer.HashMatch,
+			"ThreeLetterISOLanguageName": iso3, "IsHashMatch": offer.HashMatch,
 			"Forced": offer.Forced, "HearingImpaired": offer.HearingImpaired,
 			"AiTranslated": offer.AITranslated, "MachineTranslated": false,
 		}

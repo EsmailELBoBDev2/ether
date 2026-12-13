@@ -8,7 +8,6 @@ import (
 	"golang.org/x/text/language"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/trackmatch"
 )
 
 // streamMetadataDTO formats source facts only. Callers suppress estimated
@@ -88,7 +87,7 @@ func subtitleDisplayAttributes(s frontend.StreamInfo) []string {
 	} else {
 		attributes = append(attributes, "Undefined")
 	}
-	if trackmatch.SDH(s) {
+	if frontend.DescribeTrack(s).SDH {
 		attributes = append(attributes, "Hearing Impaired")
 	}
 	if streamFlag(s.Default, s.DefaultDisposition) {

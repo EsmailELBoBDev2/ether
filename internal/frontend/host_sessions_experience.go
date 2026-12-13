@@ -2079,6 +2079,11 @@ func ResolveSubtitle(want *core.StreamInfo, pos int, info core.MediaInfo) int {
 	return trackmatch.Best(info.Streams, identity, trackmatch.Options{Position: pos, RequireUnknownSlot: true}).Position
 }
 
+// DescribeTrack exposes the host's effective track metadata to frontends.
+func DescribeTrack(stream core.StreamInfo) trackmatch.EffectiveTrack {
+	return trackmatch.Describe(stream)
+}
+
 // IsPartialSubtitle reports forced or signs-only subtitles.
 func IsPartialSubtitle(title string, forced bool) bool {
 	return trackmatch.Partial(core.StreamInfo{Type: "subtitle", Title: title, Forced: forced})

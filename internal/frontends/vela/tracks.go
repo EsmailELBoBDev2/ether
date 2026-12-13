@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/trackmatch"
 )
 
 func logBitmapSubtitleDelivery(ctx context.Context, id string, generation uint64, media frontend.MediaInfo, c client, path, plan object) {
@@ -209,7 +208,7 @@ func subtitleDelivery(plan object, id string) object {
 }
 
 func sourceTrack(track frontend.StreamInfo) object {
-	effective := trackmatch.Describe(track)
+	effective := frontend.DescribeTrack(track)
 	language := track.Language
 	if effective.Language() != "" {
 		language = effective.Language()

@@ -16,11 +16,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	wirelanguage "github.com/braedonsaunders/ether/internal/frontend/kit/language"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
-	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/logredact"
-	"github.com/braedonsaunders/ether/internal/trackmatch"
 )
 
 type playbackRequest struct {
@@ -1356,11 +1355,11 @@ func (i *instance) mediaStreams(streams []frontend.StreamInfo) []any {
 			continue
 		}
 		dto := out[n].(map[string]any)
-		stream.Language, _ = dto["Language"].(string)
 		if i.protocol == "emby" {
 			i.embyMediaStreamDTO(dto, stream)
 		} else if i.protocol == "jellyfin" {
-			if stream.Type == "audio" && (strings.TrimSpace(stream.Language) == "" || strings.EqualFold(stream.Language, "undetermined")) {
+			publishedLanguage, _ := dto["Language"].(string)
+			if stream.Type == "audio" && (strings.TrimSpace(publishedLanguage) == "" || strings.EqualFold(publishedLanguage, "undetermined")) {
 				stream.Language = "und"
 				dto["Language"] = stream.Language
 			}
@@ -1398,8 +1397,8 @@ func mediaStreams(streams []frontend.StreamInfo) []any {
 			m["IsHearingImpaired"] = *s.HearingImpaired
 		}
 		if s.Type == "audio" || s.Type == "subtitle" {
-			effective := trackmatch.Describe(s)
-			if effective.Language() != "" && effective.Language() != langtag.CanonicalBCP47(s.Language) {
+			effective := frontend.DescribeTrack(s)
+			if effective.Language() != "" && effective.Language() != wirelanguage.Canonical(s.Language) {
 				m["Language"] = effective.Language()
 			}
 			if s.Type == "subtitle" {

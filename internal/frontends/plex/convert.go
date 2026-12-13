@@ -18,7 +18,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/language"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
-	"github.com/braedonsaunders/ether/internal/trackmatch"
 )
 
 // renderOpts controls how much of an item is rendered.
@@ -1494,7 +1493,7 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 		})
 		// Keep Plex's existing display of Matroska's language default.
 		// Selection and stream bindings above only use the observed language.
-		effective := trackmatch.Describe(st)
+		effective := frontend.DescribeTrack(st)
 		st.Language = cmp.Or(effective.Language(), st.Language, st.ImplicitLanguage)
 		ps := model.Stream{
 			ID:               id,

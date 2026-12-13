@@ -1542,7 +1542,7 @@ func openContainerOverVolumes(
 	}
 	streamErr := selected.Streamable()
 	if streamErr == nil {
-		if format == archive.FormatZIP && len(selected.Extents) == 0 && selected.Size > 0 {
+		if format == archive.FormatZIP && len(selected.Extents) == 0 {
 			resolved, rerr := resolveZIPMemberAt(bufVols, zipEntries, nonDirIdx)
 			if rerr != nil {
 				closeAll()

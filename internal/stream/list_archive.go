@@ -666,19 +666,18 @@ func (b *builder) listZIPSetMembers(ctx context.Context, vols []*postedFile, wra
 }
 
 func listedMembers(members []archive.Member) ([]core.ReleaseMember, error) {
-	out := membersToReleaseMembers(members)
-	if len(out) == archiveListMaxMembers {
+	out, hasMore := membersToReleaseMembers(members)
+	if hasMore {
 		return out, errArchiveListBudget
 	}
 	return out, nil
 }
 
-func membersToReleaseMembers(members []archive.Member) []core.ReleaseMember {
+func membersToReleaseMembers(members []archive.Member) ([]core.ReleaseMember, bool) {
 	out := make([]core.ReleaseMember, 0, min(len(members), archiveListMaxMembers))
-	idx := 0
-	for _, m := range members {
-		if m.Dir {
-			continue
+	for idx, m := range archive.FileEntries(members) {
+		if idx == archiveListMaxMembers {
+			return out, true
 		}
 		out = append(out, core.ReleaseMember{
 			Index:  idx,
@@ -686,12 +685,8 @@ func membersToReleaseMembers(members []archive.Member) []core.ReleaseMember {
 			Size:   m.Size,
 			Stored: m.Stored,
 		})
-		idx++
-		if len(out) >= archiveListMaxMembers {
-			break
-		}
 	}
-	return out
+	return out, false
 }
 
 func partialRARMembers(vols []*archive.RARVolume) []core.ReleaseMember {

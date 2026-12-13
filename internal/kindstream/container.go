@@ -106,7 +106,7 @@ func openContainer(ctx context.Context, c core.ContainerRef, declaredMIME string
 	}
 	streamErr := selected.Streamable()
 	if streamErr == nil {
-		if format == archive.FormatZIP && len(selected.Extents) == 0 && selected.Size > 0 {
+		if format == archive.FormatZIP && len(selected.Extents) == 0 {
 			resolved, rerr := resolveZIPMemberAt(vols, zipEntries, nonDirIdx)
 			if rerr != nil {
 				closeAll()
@@ -613,11 +613,13 @@ func listContainerMembers(ctx context.Context, format archive.Format, vols []arc
 		if err != nil {
 			return nil, nil, wrapArchiveUnstreamable(err)
 		}
-		members := make([]archive.Member, len(entries))
-		for i, e := range entries {
-			members[i] = e.Member
+		members := make([]archive.Member, 0, len(entries))
+		files := entries[:0]
+		for _, entry := range archive.FileEntries(entries) {
+			members = append(members, entry.Member)
+			files = append(files, entry)
 		}
-		return members, entries, nil
+		return members, files, nil
 
 	default:
 		return nil, nil, archive.ErrNotArchive
@@ -625,28 +627,20 @@ func listContainerMembers(ctx context.Context, format archive.Format, vols []arc
 }
 
 func resolveZIPMemberAt(vols []archive.Volume, entries []archive.ZIPEntry, nonDirIdx int) (archive.Member, error) {
-	idx := 0
-	for _, e := range entries {
-		if e.Dir {
-			continue
-		}
-		if idx == nonDirIdx {
-			m, _, err := archive.ResolveZIPEntry(vols, e)
-			if err != nil {
-				return archive.Member{}, err
-			}
-			if len(m.Extents) > 0 {
-				exts, err := archive.SplitExtents(vols, m.Extents)
-				if err != nil {
-					return archive.Member{}, err
-				}
-				m.Extents = exts
-			}
-			return m, nil
-		}
-		idx++
+	if nonDirIdx < 0 || nonDirIdx >= len(entries) {
+		return archive.Member{}, fmt.Errorf("kindstream: zip member index %d not found: %w", nonDirIdx, archive.ErrCorrupt)
 	}
-	return archive.Member{}, fmt.Errorf("kindstream: zip member index %d not found: %w", nonDirIdx, archive.ErrCorrupt)
+	m, _, err := archive.ResolveZIPEntry(vols, entries[nonDirIdx])
+	if err != nil {
+		return archive.Member{}, err
+	}
+	if len(m.Extents) > 0 {
+		m.Extents, err = archive.SplitExtents(vols, m.Extents)
+		if err != nil {
+			return archive.Member{}, err
+		}
+	}
+	return m, nil
 }
 
 type cachedMediaSource struct {

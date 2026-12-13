@@ -272,8 +272,11 @@ func ResolveZIPEntry(vols []Volume, entry ZIPEntry) (Member, int64, error) {
 		return Member{}, 0, fmt.Errorf("archive: zip member %q data [%d,+%d) exceeds archive size %d: %w", entry.Name, dataOff, dataSize, totalSize, ErrCorrupt)
 	}
 	m := entry.Member
-	if entry.Stored && entry.Size > 0 {
-		m.Extents = []Extent{{Volume: 0, Offset: dataOff, Size: entry.Size}}
+	if entry.Stored {
+		m.zipCRC = &entry.CRC32
+		if entry.Size > 0 {
+			m.Extents = []Extent{{Volume: 0, Offset: dataOff, Size: entry.Size}}
+		}
 	}
 	return m, dataOff, nil
 }
@@ -396,13 +399,7 @@ func OpenZIPMember(vols []Volume, match func(nonDirIndex int, m Member) bool) (i
 	if err != nil {
 		return nil, Member{}, err
 	}
-	nonDirIdx := 0
-	for _, entry := range entries {
-		if entry.Dir {
-			continue
-		}
-		curIdx := nonDirIdx
-		nonDirIdx++
+	for curIdx, entry := range FileEntries(entries) {
 		if match == nil || !match(curIdx, entry.Member) {
 			continue
 		}

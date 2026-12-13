@@ -290,6 +290,7 @@ func (s *Service) Enabled() bool {
 // Candidate is one OpenSubtitles search result.
 type Candidate struct {
 	archiveEpisode subtitleEpisode
+	languageMatch  providerLanguageMatch
 	FileID         int64
 	FileName       string
 	Language       string
@@ -1299,12 +1300,13 @@ func (s *Service) Sidecars(ctx context.Context, title *core.Title, user *core.Us
 // selection is the persisted choice for one title+language+release+preference, so
 // later playbacks skip the search and download entirely.
 type selection struct {
-	ProviderTitle string    `json:"providerTitle,omitempty"`
-	ID            string    `json:"id"`
-	FileID        int64     `json:"fileId"`
-	Language      string    `json:"language"`
-	Release       string    `json:"release"`
-	At            time.Time `json:"at"`
+	ProviderTitle  string    `json:"providerTitle,omitempty"`
+	ID             string    `json:"id"`
+	FileID         int64     `json:"fileId"`
+	Language       string    `json:"language"`
+	Release        string    `json:"release"`
+	At             time.Time `json:"at"`
+	LookupLanguage string    `json:"lookupLanguage,omitempty"`
 	// Forced is set for a real forced track (foreign-parts-only, not HI).
 	Forced bool `json:"forced,omitempty"`
 	// SDH marks a hearing-impaired track; it is surfaced in the sidecar
@@ -1314,6 +1316,13 @@ type selection struct {
 	// from a release name.
 	SDH        bool   `json:"sdh,omitempty"`
 	Preference string `json:"preference,omitempty"`
+}
+
+func (sel selection) languageOr(lookup string) string {
+	if sel.Language != "" {
+		return sel.Language
+	}
+	return lookup
 }
 
 func releaseSig(release string) string {
@@ -1408,7 +1417,7 @@ func (s *Service) SidecarsWithHash(ctx context.Context, title *core.Title, user 
 	}
 	var out []core.StreamInfo
 	add := func(lang string, sel selection) {
-		out = append(out, sidecarStream(nextIndex, lang, sel))
+		out = append(out, sidecarStream(nextIndex, sel.languageOr(lang), sel))
 		nextIndex++
 	}
 	for _, lang := range missing {

@@ -339,7 +339,7 @@ func (s *Service) CachedSidecars(title *core.Title, user *core.User, embedded []
 			return
 		}
 		present[URLPrefix+sel.ID] = true
-		out = append(out, sidecarStream(nextIndex, lang, sel))
+		out = append(out, sidecarStream(nextIndex, sel.languageOr(lang), sel))
 		nextIndex++
 	}
 	for _, lang := range missingForPreferences(user, embedded, pref) {
@@ -414,7 +414,7 @@ func (s *Service) SearchOnDemandWithHash(ctx context.Context, title *core.Title,
 		s.offers = kept
 	}
 	for _, c := range cands {
-		s.offers[offerKey{title.Key, c.FileID}] = offer{cand: c, lang: searchLanguage(c.Language), at: now}
+		s.offers[offerKey{title.Key, c.FileID}] = offer{cand: c, lang: c.languageMatch.actual, at: now}
 	}
 	s.offersMu.Unlock()
 	return cands, nil

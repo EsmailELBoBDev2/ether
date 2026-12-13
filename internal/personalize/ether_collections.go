@@ -246,6 +246,10 @@ func (e *Engine) bindEtherCollections(ctx context.Context, p *core.RowPage) (boo
 			continue
 		}
 		id := etherVariantID(src.Kind, params)
+		params = info.WithRequiredParamDefaults(params)
+		if err := info.ValidateParams(params); err != nil {
+			return false, &ValidationError{Problems: []Problem{{fmt.Sprintf("rows[%d].source", i), err.Error()}}}
+		}
 		if err := cs.EnsureEtherRow(ctx, id, info.Title+" · "+strings.Join(variants, " · "), core.CollectionSource{Kind: etherSourcePrefix + src.Kind, Params: params}, info.Description, ""); err != nil {
 			return false, err
 		}
@@ -282,18 +286,14 @@ func (e *Engine) resolveEtherOptions(ctx context.Context, p core.RowPage) core.R
 			continue
 		}
 		if len(sp.Sources[0].Params) > 0 || src.CollectionID != "" {
-			// A dedicated collection owns content options. Required selector
-			// fields remain on the saved page so its picker can show them.
-
+			info, _ := e.sourceInfo(src.Kind)
 			params := make(map[string]string, len(sp.Sources[0].Params))
 			maps.Copy(params, sp.Sources[0].Params)
 			if src.CollectionID != "" {
-				maps.Copy(params, src.Params)
-				if src.Kind == KindCountry {
-					params["country"] = sp.Sources[0].Params["country"]
-				}
+				// Bound rows take their options from the collection. Older
+				// variants may have omitted a required default.
+				params = info.WithRequiredParamDefaults(params)
 			} else {
-				info, _ := e.sourceInfo(src.Kind)
 				for _, param := range info.Params {
 					if value := src.Params[param.Key]; value != "" && value != param.Default {
 						params[param.Key] = value
@@ -431,8 +431,8 @@ func (e *Engine) editedEtherSpec(ctx context.Context, cs etherCollections, pl *p
 		id = shelfCollectionID(e.shelfPlugin(ctx, pl.page.Key, libraries, shelf), shelf)
 	}
 	sp := cs.EtherRowSpec(ctx, id)
-	if sp == nil || !sp.HasLibraryScope() && len(sp.Rules)+len(sp.Exclude)+len(sp.ExcludeKeys) == 0 && sp.Sort == "source" && sp.Limit == 0 &&
-		sp.Rotate == nil && sp.MediaType == "mixed" {
+	if sp == nil || sp.HasUnrestrictedRowContent() && len(sp.Rules)+len(sp.Exclude)+len(sp.ExcludeKeys) == 0 && sp.Sort == "source" && sp.Limit == 0 &&
+		sp.Rotate == nil {
 		return nil
 	}
 	out := *sp

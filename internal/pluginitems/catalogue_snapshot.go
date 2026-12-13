@@ -9,7 +9,7 @@ import (
 )
 
 func init() {
-	store.Register("pluginitems", 50, `ALTER TABLE plugin_catalogue_revision ADD COLUMN schema_revision BIGINT NOT NULL DEFAULT 0;`)
+	store.Register("pluginitems", 56, `ALTER TABLE plugin_catalogue_revision ADD COLUMN schema_revision BIGINT NOT NULL DEFAULT 0;`)
 }
 
 // Data identifies committed item, index and declaration changes. Schema

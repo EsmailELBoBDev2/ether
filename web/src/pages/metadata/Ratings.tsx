@@ -7,7 +7,7 @@ import {
   toast,
 } from "@braedonsaunders/appkit-ui";
 import { RefreshCw, X } from "lucide-react";
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Artwork } from "../../components/Artwork";
 import { ErrorPanel, MutationError } from "../../components/feedback";
 import { NumberInput, PasswordInput } from "../../components/fields";
@@ -127,6 +127,7 @@ export function RatingSources({
   draftRef.current = draft;
   const providerDraftKeys = useRef<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const [savedRevision, setSavedRevision] = useState(0);
   const [error, setError] = useState<unknown>(null);
 
   // The metadata page shares its workspace with Artwork and Episode order.
@@ -182,6 +183,7 @@ export function RatingSources({
         } else {
           doc.setData(next);
         }
+        setSavedRevision((revision) => revision + 1);
         toast.success(t("Rating sources saved"));
       } catch (e) {
         setError(e);
@@ -432,6 +434,7 @@ export function RatingSources({
             <BadgePreview
               enabled={Boolean((controlled ? saved : doc.data)?.enabled)}
               dirty={dirty}
+              sourcesKey={JSON.stringify([savedRevision, controlled ? saved : doc.data])}
             />
             <Section title={t("Available scores")}>
               <table className="metadata-table">
@@ -469,23 +472,42 @@ export function RatingSources({
 }
 
 /** Look up one title's badges with the saved sources. */
-function BadgePreview({ enabled, dirty }: { enabled: boolean; dirty: boolean }) {
+function BadgePreview({
+  enabled,
+  dirty,
+  sourcesKey,
+}: {
+  enabled: boolean;
+  dirty: boolean;
+  sourcesKey: string;
+}) {
   const [title, setTitle] = useState<TitleCard | null>(null);
   const [badges, setBadges] = useState<RatingBadge[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const generation = useRef(0);
+  useLayoutEffect(() => {
+    setBadges(null);
+    setBusy(false);
+    return () => {
+      generation.current++;
+    };
+  }, [sourcesKey]);
+
   const refresh = async (card: TitleCard) => {
+    const request = ++generation.current;
     setBusy(true);
     try {
-      setBadges(
-        await apiFetch<RatingBadge[]>(`/discovery/ratings/refresh/${card.key}`, {
-          method: "POST",
-          body: "{}",
-        }),
-      );
+      const result = await apiFetch<RatingBadge[]>(`/discovery/ratings/refresh/${card.key}`, {
+        method: "POST",
+        body: "{}",
+      });
+      if (request === generation.current) setBadges(result);
     } catch (e) {
-      toast.error(t("Couldn't look up ratings"), { description: errorMessage(e) });
+      if (request === generation.current) {
+        toast.error(t("Couldn't look up ratings"), { description: errorMessage(e) });
+      }
     } finally {
-      setBusy(false);
+      if (request === generation.current) setBusy(false);
     }
   };
   return (
@@ -511,8 +533,10 @@ function BadgePreview({ enabled, dirty }: { enabled: boolean; dirty: boolean }) 
               className="size-8"
               aria-label={t("Choose another title")}
               onClick={() => {
+                generation.current++;
                 setTitle(null);
                 setBadges(null);
+                setBusy(false);
               }}
             >
               <X size={14} />

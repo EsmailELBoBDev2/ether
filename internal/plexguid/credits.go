@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/plexprovider"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -676,16 +677,15 @@ func (s *Service) fetchTitleCredits(ctx context.Context, kind, hex, guid string)
 	if err != nil {
 		return TitleCredits{}, false
 	}
-	for _, it := range items {
-		if it.GUID != "" && it.GUID != guid {
-			continue
-		}
-		if it.Type != "" && it.Type != kind {
-			continue
-		}
-		return creditsFromProviderItem(it), true
+	item, selection := plexprovider.SelectTitle(items, guid, kind)
+	if selection != plexprovider.TitleExact && selection != plexprovider.TitleFallback {
+		return TitleCredits{}, false
 	}
-	return TitleCredits{}, false
+	return creditsFromProviderItem(item), true
+}
+
+func (it providerItem) ProviderIdentity() (string, string) {
+	return it.GUID, it.Type
 }
 
 // RecordPersonMappings persists newly observed real 24-hex Plex person tagKey

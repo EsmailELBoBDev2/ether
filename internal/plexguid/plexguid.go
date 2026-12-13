@@ -23,6 +23,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/plexprovider"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -1005,18 +1006,7 @@ func (s *Service) getPage(ctx context.Context, path string, q url.Values) ([]pro
 	if resp.StatusCode != 200 {
 		return nil, 0, fmt.Errorf("Plex metadata HTTP %d", resp.StatusCode)
 	}
-	var body struct {
-		Container *struct {
-			Size      *int           `json:"size"`
-			TotalSize int            `json:"totalSize"`
-			Metadata  []providerItem `json:"Metadata"`
-		} `json:"MediaContainer"`
-	}
-	if e = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&body); e != nil || body.Container == nil ||
-		(body.Container.Metadata == nil && (body.Container.Size == nil || *body.Container.Size != 0)) {
-		return nil, 0, fmt.Errorf("Plex metadata response invalid")
-	}
-	return body.Container.Metadata, body.Container.TotalSize, nil
+	return plexprovider.ReadPage[providerItem](resp.Body)
 }
 
 func (s *Service) getItems(ctx context.Context, path string, q url.Values) ([]providerItem, error) {

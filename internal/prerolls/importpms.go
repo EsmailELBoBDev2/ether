@@ -53,6 +53,8 @@ func (s *Service) ImportPMS(ctx context.Context, value string) ([]Preroll, error
 	if s.conv == nil {
 		return nil, ErrConverterUnavailable
 	}
+	s.mediaMu.Lock()
+	defer s.mediaMu.Unlock()
 	if s.usedBytes() >= s.maxTotal {
 		return nil, ErrStorageFull
 	}
@@ -68,8 +70,6 @@ func (s *Service) ImportPMS(ctx context.Context, value string) ([]Preroll, error
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range created {
-		s.enqueue(job{seq: p.seq, generation: p.generation, input: p.sourcePath})
-	}
+	s.signal()
 	return created, nil
 }

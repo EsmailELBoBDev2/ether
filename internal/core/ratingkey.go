@@ -397,6 +397,9 @@ func EpisodeKey(show int64, season, episode int) RatingKey {
 }
 
 func (k RatingKey) Kind() KeyKind {
+	if k.PrerollAttemptID() != 0 {
+		return KindExtra
+	}
 	if k > RatingKey(AllocatedEpisodeBase) && k < RatingKey(AllocatedEpisodeBase+AllocatedKeyMaxSeq) {
 		return KindEpisode
 	}

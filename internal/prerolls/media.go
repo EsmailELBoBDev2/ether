@@ -3,7 +3,6 @@ package prerolls
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +15,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/mediaproc"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
-	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Converter probes a source clip and converts it for direct play.
@@ -28,13 +26,6 @@ type Converter interface {
 	Convert(ctx context.Context, in, out string, info *core.MediaInfo) error
 	// Thumbnail writes one JPEG frame taken at offset to out.
 	Thumbnail(ctx context.Context, in, out string, at time.Duration) error
-}
-
-type job struct {
-	seq        int64
-	generation string
-	input      string
-	upload     bool // input is our upload copy; delete it when done
 }
 
 // Upload streams a clip from r into the pre-roll folder and queues its
@@ -78,15 +69,12 @@ func (s *Service) Upload(ctx context.Context, id string, r io.Reader) (Preroll, 
 	if n > s.maxTotal-s.usedBytes() {
 		return Preroll{}, ErrStorageFull
 	}
-	tmp := s.path(cur.seq, "."+newPublicID()+".upload")
+	generation := newPublicID()
+	tmp := s.path(cur.seq, "."+generation+".upload")
 	if err := os.Rename(f.Name(), tmp); err != nil {
 		return Preroll{}, err
 	}
-	p, err := s.attach(ctx, cur, SourceUpload, tmp)
-	if err != nil {
-		_ = os.Remove(tmp)
-	}
-	return p, err
+	return s.attach(ctx, cur, SourceUpload, tmp, generation)
 }
 
 // AttachPath uses a file on the server as the clip source. The file is
@@ -108,32 +96,7 @@ func (s *Service) AttachPath(ctx context.Context, id, path string) (Preroll, err
 	if s.usedBytes() >= s.maxTotal {
 		return Preroll{}, ErrStorageFull
 	}
-	return s.attach(ctx, cur, SourcePath, path)
-}
-
-// attach persists one source revision before making it available to the worker.
-// The caller holds mediaMu.
-func (s *Service) attach(ctx context.Context, cur Preroll, source, path string) (Preroll, error) {
-	generation := newPublicID()
-	p, err := scanPreroll(s.db.QueryRowContext(ctx, `UPDATE prerolls SET
-		video_generation=?, video_source=?, source_path=?, video_state=?, video_problem='', thumb_ready=0,
-		duration_ms=0, width=0, height=0, bitrate_kbps=0, size_bytes=0, updated_at=? WHERE seq=?
-		RETURNING `+prerollCols, generation, source, path, StateProcessing, s.now().UnixNano(), cur.seq))
-	if errors.Is(err, sql.ErrNoRows) {
-		return Preroll{}, ErrNotFound
-	}
-	if err != nil {
-		return Preroll{}, err
-	}
-	s.invalidate()
-	s.enqueue(p.conversionJob())
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM prerolls_plays WHERE preroll_seq=? AND at>=?`,
-		p.seq, s.now().Add(-statsWindow).UnixNano()).Scan(&p.Plays30d)
-	return p, nil
-}
-
-func (p Preroll) conversionJob() job {
-	return job{seq: p.seq, generation: p.generation, input: p.sourcePath, upload: p.Video.Source == SourceUpload}
+	return s.attach(ctx, cur, SourcePath, path, newPublicID())
 }
 
 // checkSourcePath requires an absolute path to a readable regular file
@@ -162,15 +125,6 @@ func checkSourcePath(path string, maxBytes int64) (string, error) {
 	return path, nil
 }
 
-func (s *Service) enqueue(j job) {
-	select {
-	case s.jobs <- j:
-	default:
-		// The queue is full; resume() picks it up on the next start.
-		s.log.Warn("pre-roll conversion queue full", "preroll", j.seq)
-	}
-}
-
 // usedBytes is the size of the pre-roll folder.
 func (s *Service) usedBytes() int64 {
 	entries, err := os.ReadDir(s.dir)
@@ -193,163 +147,13 @@ func fileBytes(path string) int64 {
 	return 0
 }
 
-// resume requeues clips left processing by a restart.
-func (s *Service) resume(ctx context.Context) {
-	all, err := s.loadAll(ctx)
-	if err != nil {
-		return
-	}
-	for _, p := range all {
-		if p.Video.State != StateProcessing {
-			continue
-		}
-		switch {
-		case p.Video.Source == SourceUpload && filepath.Dir(p.sourcePath) == s.dir && fileExists(p.sourcePath):
-			s.enqueue(p.conversionJob())
-		case p.Video.Source == SourcePath && p.sourcePath != "":
-			s.enqueue(p.conversionJob())
-		default:
-			_ = s.publish(ctx, p.conversionJob(), videoUpdate{state: StateFailed, problem: ProblemUnreadable}, "", "")
-		}
-	}
-}
-
 func fileExists(path string) bool {
 	st, err := os.Stat(path)
 	return err == nil && st.Mode().IsRegular()
 }
 
-// process converts one queued clip.
-func (s *Service) process(ctx context.Context, j job) {
-	cur, err := s.bySeq(ctx, j.seq)
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return
-	}
-	if err != nil || cur.Video.State != StateProcessing || cur.generation != j.generation || cur.sourcePath != j.input {
-		if cur.sourcePath != j.input && s.ownsUpload(j) {
-			_ = os.Remove(j.input)
-		}
-		return
-	}
-	if s.conv == nil {
-		if err := s.publish(ctx, j, videoUpdate{state: StateFailed, problem: ProblemConverterUnavailable}, "", ""); err != nil {
-			s.log.Warn("save pre-roll video", "preroll", cur.ID, "err", err)
-		}
-		return
-	}
-	// Encode outside the published folder, keeping the temporary files on
-	// the same filesystem as the destination for the final rename.
-	stage, err := os.MkdirTemp(filepath.Dir(s.dir), ".preroll-")
-	if err != nil {
-		s.log.Warn("stage pre-roll video", "preroll", cur.ID, "err", err)
-		_ = s.publish(ctx, j, videoUpdate{state: StateFailed, problem: ProblemConvertFailed}, "", "")
-		return
-	}
-	defer os.RemoveAll(stage)
-	part, thumb := filepath.Join(stage, "video.part.mp4"), filepath.Join(stage, "thumb.part.jpg")
-	v := s.convert(ctx, j, part, thumb)
-	if ctx.Err() != nil {
-		return // left processing; resume() retries after restart
-	}
-	if err := s.publish(ctx, j, v, part, thumb); err != nil {
-		s.log.Warn("save pre-roll video", "preroll", cur.ID, "err", err)
-	}
-}
-
-func (s *Service) ownsUpload(j job) bool {
-	return j.upload && filepath.Dir(j.input) == filepath.Clean(s.dir)
-}
-
-// publish reserves the generation in the database before renaming any files.
-// A later attachment or deletion must wait for the transaction to finish.
-func (s *Service) publish(ctx context.Context, j job, v videoUpdate, part, thumb string) error {
-	s.mediaMu.Lock()
-	defer s.mediaMu.Unlock()
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	videoPath, thumbPath := s.path(j.seq, ".mp4"), s.path(j.seq, ".jpg")
-	thumbSize := fileBytes(thumb)
-	if v.state == StateReady {
-		available := s.maxTotal - s.usedBytes() + fileBytes(videoPath) + fileBytes(thumbPath)
-		if v.size+thumbSize > available {
-			v = videoUpdate{state: StateFailed, problem: ProblemStorageFull}
-		}
-	}
-	thumbReady := v.state == StateReady && thumbSize > 0
-	res, err := tx.ExecContext(ctx, `UPDATE prerolls SET video_state=?, video_problem=?, thumb_ready=?,
-		duration_ms=?, width=?, height=?, bitrate_kbps=?, size_bytes=?, updated_at=?,
-		source_path=CASE WHEN video_source=? THEN '' ELSE source_path END
-		WHERE seq=? AND video_generation=? AND source_path=? AND video_state=?`,
-		v.state, v.problem, store.BoolInt(thumbReady), v.durationMs, v.width, v.height, v.bitrate, v.size, s.now().UnixNano(),
-		SourceUpload, j.seq, j.generation, j.input, StateProcessing)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		// This upload has its own filename, so it cannot belong to the newer job.
-		if s.ownsUpload(j) {
-			_ = os.Remove(j.input)
-		}
-		return nil
-	}
-
-	thumbErr := os.Remove(thumbPath)
-	installedVideo, installedThumb := false, false
-	if v.state == StateReady {
-		var failure string
-		if thumbErr != nil && !errors.Is(thumbErr, os.ErrNotExist) &&
-			v.size > s.maxTotal-s.usedBytes()+fileBytes(videoPath) {
-			// A prior file that could not be removed still counts against the cap.
-			failure = ProblemStorageFull
-		} else if err := os.Rename(part, videoPath); err != nil {
-			failure = ProblemConvertFailed
-		}
-		if failure != "" {
-			if _, err := tx.ExecContext(ctx, `UPDATE prerolls SET video_state=?, video_problem=?, thumb_ready=0,
-				duration_ms=0, width=0, height=0, bitrate_kbps=0, size_bytes=0 WHERE seq=?`,
-				StateFailed, failure, j.seq); err != nil {
-				return err
-			}
-		} else {
-			installedVideo = true
-			if thumbReady {
-				installedThumb = os.Rename(thumb, thumbPath) == nil
-				if !installedThumb {
-					if _, err := tx.ExecContext(ctx, `UPDATE prerolls SET thumb_ready=0 WHERE seq=?`, j.seq); err != nil {
-						_ = os.Remove(videoPath)
-						return err
-					}
-				}
-			}
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		if installedVideo {
-			_ = os.Remove(videoPath)
-		}
-		if installedThumb {
-			_ = os.Remove(thumbPath)
-		}
-		return err
-	}
-	s.invalidate()
-	if s.ownsUpload(j) {
-		_ = os.Remove(j.input)
-	}
-	return nil
-}
-
-func (s *Service) convert(ctx context.Context, j job, part, thumb string) videoUpdate {
-	input := j.input
+func (s *Service) convert(ctx context.Context, p Preroll, part, thumb string) videoUpdate {
+	input := p.sourcePath
 	failed := func(problem string) videoUpdate { return videoUpdate{state: StateFailed, problem: problem} }
 	pctx, cancel := context.WithTimeout(ctx, time.Minute)
 	info, err := s.conv.Probe(pctx, input)
@@ -369,25 +173,33 @@ func (s *Service) convert(ctx context.Context, j job, part, thumb string) videoU
 	if err != nil {
 		_ = os.Remove(part)
 		if ctx.Err() == nil {
-			s.log.Warn("convert pre-roll", "preroll", j.seq, "err", err)
+			s.log.Warn("convert pre-roll", "preroll", p.seq, "err", err)
 		}
 		return failed(ProblemConvertFailed)
 	}
-	pctx, cancel = context.WithTimeout(ctx, time.Minute)
-	out, err := s.conv.Probe(pctx, part)
+	v := s.outputMetadata(ctx, part)
+	if v.state == StateReady {
+		tctx, cancel := context.WithTimeout(ctx, time.Minute)
+		if err := s.conv.Thumbnail(tctx, part, thumb, min(time.Duration(v.durationMs)*time.Millisecond/3, 5*time.Second)); err != nil {
+			_ = os.Remove(thumb)
+		}
+		cancel()
+	}
+	return v
+}
+
+func (s *Service) outputMetadata(ctx context.Context, path string) videoUpdate {
+	failed := func(problem string) videoUpdate { return videoUpdate{state: StateFailed, problem: problem} }
+	pctx, cancel := context.WithTimeout(ctx, time.Minute)
+	out, err := s.conv.Probe(pctx, path)
 	cancel()
-	st, serr := os.Stat(part)
+	st, serr := os.Stat(path)
 	if err != nil || out == nil || out.Video() == nil || serr != nil || !st.Mode().IsRegular() || st.Size() == 0 || out.Duration <= 0 {
 		return failed(ProblemConvertFailed)
 	}
 	if out.Duration > MaxDuration {
 		return failed(ProblemTooLong)
 	}
-	tctx, cancel := context.WithTimeout(ctx, time.Minute)
-	if err := s.conv.Thumbnail(tctx, part, thumb, min(out.Duration/3, 5*time.Second)); err != nil {
-		_ = os.Remove(thumb)
-	}
-	cancel()
 	vid := out.Video()
 	bitrate := out.BitrateKbps
 	if bitrate <= 0 && out.Duration > 0 {

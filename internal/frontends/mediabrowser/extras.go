@@ -85,6 +85,9 @@ func (i *instance) extraItem(r *http.Request, parent frontend.ItemDetail, clip f
 		{Index: 0, Type: "video", Codec: "h264", Width: height * 16 / 9, Height: height, Default: true},
 		{Index: 1, Type: "audio", Codec: "aac", Channels: 2, Language: clip.Language, Default: true},
 	}}
+	if clip.Preroll != nil {
+		media = frontend.PrerollMediaInfo(*clip.Preroll)
+	}
 	source := i.mediaSourceDTO(id, media)
 	playable := i.host.ExtraStreams != nil || (clip.Key.IsPreroll() && i.host.Prerolls != nil)
 	source["SupportsDirectPlay"] = playable
@@ -562,9 +565,9 @@ func (i *instance) servePreroll(w http.ResponseWriter, r *http.Request, viewer *
 		return
 	}
 	defer file.Close()
-	if r.Method != http.MethodHead {
+	w = rangefile.OnMediaBytes(w, r, func() {
 		i.host.Prerolls.Started(context.WithoutCancel(r.Context()), viewer, device(r), key)
-	}
+	})
 	w.Header().Set("Content-Type", "video/mp4")
 	rangefile.ServeSeeker(w, r, "", "preroll:"+key.String(), modified, file)
 }

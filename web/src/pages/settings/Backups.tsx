@@ -128,6 +128,7 @@ export function Backups() {
     }
   };
 
+  const undoRestoredAt = restore?.oneClick && restore.undoable ? restore.undoRestoredAt : undefined;
   return (
     <>
       <div className="space-y-6">
@@ -139,11 +140,22 @@ export function Backups() {
             {restore?.report ? (
               <RestoreReportPanel
                 report={restore.report}
-                onUndo={() => setRestoring({ kind: "undo", report: restore.report! })}
-                onDismissed={() => setRestore({ ...restore, report: null })}
+                onUndo={
+                  undoRestoredAt
+                    ? () => setRestoring({ kind: "undo", restoredAt: undoRestoredAt })
+                    : undefined
+                }
+                onDismissed={() => setRestore({ ...restore, report: null, undoable: false })}
               />
             ) : null}
             {restore?.pending ? <PendingRestore onCancelled={() => void load()} /> : null}
+            {restore?.pendingUnreadable ? (
+              <Alert variant="warning" role="alert">
+                <AlertDescription>
+                  {t("Ether couldn't read the saved restore request.")}
+                </AlertDescription>
+              </Alert>
+            ) : null}
             <SettingsSection title={t("Automatic backups")}>
               {draft ? (
                 <>

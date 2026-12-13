@@ -782,7 +782,7 @@ func (v playlistsView) MutatePlaylist(ctx context.Context, userID int64, key cor
 			if to < 0 {
 				return nil, 0, core.ErrNotFound
 			}
-			if from == to {
+			if from == to || m.KeepOrder {
 				break
 			}
 			if m.AfterID != 0 {
@@ -791,6 +791,13 @@ func (v playlistsView) MutatePlaylist(ctx context.Context, userID int64, key cor
 			if from < to {
 				to--
 			}
+		}
+		if len(m.VisibleFront) > 0 {
+			visible := make(map[int64]bool, len(m.VisibleFront))
+			for _, id := range m.VisibleFront {
+				visible[id] = true
+			}
+			to = slices.IndexFunc(entries, func(e playlistEntry) bool { return visible[e.id] })
 		}
 		item := entries[from]
 		entries = slices.Delete(entries, from, from+1)

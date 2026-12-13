@@ -338,6 +338,8 @@ type ListRows struct {
 type Page struct {
 	Items []Title
 	Total int
+	// PlaylistOccurrences parallels Items for pages over a stored playlist.
+	PlaylistOccurrences []int
 	// TotalExact reports whether Total is an exact count of all items matching
 	// the query (never a page-window estimate).
 	TotalExact bool
@@ -668,13 +670,15 @@ type PlaylistEditor interface {
 var ErrPlaylistTooLarge = errors.New("playlist exceeds maximum entry count")
 
 type PlaylistMutation struct {
-	Operation string
-	Items     []RatingKey
-	ItemID    int64
-	AfterID   int64
-	BeforeID  int64
-	ItemIDs   []int64 // batch removal
-	MaxItems  int     // optional append capacity
+	Operation    string
+	Items        []RatingKey
+	ItemID       int64
+	AfterID      int64
+	BeforeID     int64
+	ItemIDs      []int64 // batch removal
+	VisibleFront []int64 // move before the first of these still-visible entries
+	KeepOrder    bool    // validate the target and anchor for an already-satisfied move
+	MaxItems     int     // optional append capacity
 }
 type PlaylistMutator interface {
 	MutatePlaylist(context.Context, int64, RatingKey, PlaylistMutation) (*Playlist, int, error)

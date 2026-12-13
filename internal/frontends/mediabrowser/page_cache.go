@@ -142,6 +142,9 @@ func cacheableBrowse(r *http.Request) bool {
 		return false
 	}
 	p := r.URL.Path
+	if playlistBrowse(r) {
+		return false
+	}
 	if strings.HasSuffix(p, "/NextUp") && (frontend.MixedNextUp(r) || firstQuery(r, "fromItemId") != "") {
 		return false
 	}
@@ -160,6 +163,36 @@ func cacheableBrowse(r *http.Request) bool {
 		return false
 	}
 	return strings.Contains(p, "/Items") || strings.HasSuffix(p, "/NextUp")
+}
+
+// Playlist reads must reflect edits made through any frontend.
+func playlistBrowse(r *http.Request) bool {
+	if strings.HasPrefix(r.URL.Path, "/Playlists/") || requestedSpecialItems(r) == specialPlaylists {
+		return true
+	}
+	isPlaylist := func(id string) bool {
+		key, err := ids.ParseRatingKeyGUID(strings.TrimSpace(id))
+		return err == nil && key.Kind() == frontend.KindPlaylist
+	}
+	if _, tail, ok := strings.Cut(r.URL.Path, "/Items/"); ok {
+		item, _, _ := strings.Cut(tail, "/")
+		if isPlaylist(item) {
+			return true
+		}
+	}
+	for _, parent := range libraryParents(r) {
+		if isPlaylist(parent) {
+			return true
+		}
+	}
+	for _, value := range route.Query(r.URL.Query(), "Ids") {
+		for _, id := range strings.Split(value, ",") {
+			if isPlaylist(id) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func personalParent(r *http.Request) bool {

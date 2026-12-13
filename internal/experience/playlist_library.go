@@ -2,7 +2,11 @@ package experience
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,7 +33,13 @@ func (s *Service) Playlists(ctx context.Context, viewer *core.Viewer, q frontend
 	if s.d.Playlists == nil {
 		return frontend.PlaylistPage{}, nil
 	}
-	lists, err := s.d.Playlists.List(ctx, v.ID)
+	headers, paged := s.d.Playlists.(frontend.PlaylistHeaderLister)
+	var lists []core.Playlist
+	if paged {
+		lists, err = headers.ListHeaders(ctx, v.ID)
+	} else {
+		lists, err = s.d.Playlists.List(ctx, v.ID)
+	}
 	if err != nil {
 		return frontend.PlaylistPage{}, err
 	}
@@ -40,9 +50,27 @@ func (s *Service) Playlists(ctx context.Context, viewer *core.Viewer, q frontend
 		}
 		owned = append(owned, playlist)
 	}
+	// Hash the ordered headers before loading the current page's membership.
+	digest := sha256.New()
+	encoder := json.NewEncoder(digest)
+	for _, pl := range owned {
+		if err := encoder.Encode(pl); err != nil {
+			return frontend.PlaylistPage{}, err
+		}
+	}
 	start, end := playlistPage(len(owned), q.Offset, q.Limit)
+	page := owned[start:end]
+	if paged {
+		for i, pl := range page {
+			full, err := s.ownedPlaylist(ctx, v, pl.Key)
+			if err != nil {
+				return frontend.PlaylistPage{}, err
+			}
+			page[i] = *full
+		}
+	}
 	var allKeys []core.RatingKey
-	for _, playlist := range owned[start:end] {
+	for _, playlist := range page {
 		allKeys = append(allKeys, playlist.Items...)
 	}
 	visibleMap, err := s.loadPlaylistTitles(ctx, v, allKeys, true)
@@ -50,13 +78,13 @@ func (s *Service) Playlists(ctx context.Context, viewer *core.Viewer, q frontend
 		return frontend.PlaylistPage{}, err
 	}
 	out := make([]core.Playlist, 0, end-start)
-	for _, playlist := range owned[start:end] {
+	for _, playlist := range page {
 		playlist.Items, _ = playlistVisibleEntries(playlist.Items, visibleMap)
 		playlist.Audio = audioPlaylist(playlist.Items, visibleMap)
 		playlist.ItemIDs = nil
 		out = append(out, playlist)
 	}
-	return frontend.PlaylistPage{Items: out, Total: len(owned)}, nil
+	return frontend.PlaylistPage{Items: out, Total: len(owned), Revision: fmt.Sprintf("%x", digest.Sum(nil))}, nil
 }
 
 // PlaylistSummary reads the same visible membership as Playlists for one
@@ -71,6 +99,9 @@ func (s *Service) PlaylistSummary(ctx context.Context, viewer *core.Viewer, key 
 		return nil, core.ErrNotFound
 	}
 	playlist, err := s.d.Playlists.Get(ctx, v.ID, key)
+	if err != nil {
+		return nil, err
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -110,6 +141,10 @@ func (s *Service) ViewerPlaylistContents(ctx context.Context, viewer *core.Viewe
 	if err != nil {
 		return frontend.PlaylistContents{}, err
 	}
+	return s.playlistContents(ctx, v, playlist)
+}
+
+func (s *Service) playlistContents(ctx context.Context, v *core.User, playlist *core.Playlist) (frontend.PlaylistContents, error) {
 	visibleMap, err := s.loadVisiblePlaylistTitles(ctx, v, playlist.Items)
 	if err != nil {
 		return frontend.PlaylistContents{}, err
@@ -117,12 +152,17 @@ func (s *Service) ViewerPlaylistContents(ctx context.Context, viewer *core.Viewe
 	entryIDs := playlistEntryIDs(playlist)
 	entries := make([]frontend.PlaylistEntry, 0, len(playlist.Items))
 	visibleKeys := make([]core.RatingKey, 0, len(playlist.Items))
+	occurrences := make(map[core.RatingKey]int)
 	for idx, itemKey := range playlist.Items {
 		title, ok := visibleMap[itemKey]
 		if !ok {
 			continue
 		}
-		entry := frontend.PlaylistEntry{EntryID: entryIDs[idx], Title: title}
+		entry := frontend.PlaylistEntry{EntryID: entryIDs[idx], Title: title, Occurrence: occurrences[itemKey]}
+		occurrences[itemKey]++
+		if idx < len(playlist.ItemIDs) {
+			entry.StorageID = playlist.ItemIDs[idx]
+		}
 		if idx < len(playlist.ItemAddedAt) {
 			entry.AddedAt = playlist.ItemAddedAt[idx]
 		}
@@ -131,6 +171,7 @@ func (s *Service) ViewerPlaylistContents(ctx context.Context, viewer *core.Viewe
 	}
 	header := *playlist
 	header.Items = visibleKeys
+	header.Audio = audioPlaylist(visibleKeys, visibleMap)
 	header.ItemIDs = nil
 	return frontend.PlaylistContents{Playlist: header, Entries: entries}, nil
 }
@@ -250,7 +291,8 @@ func (s *Service) AddPlaylistItems(ctx context.Context, viewer *core.Viewer, key
 	if err := s.playlistTitles(ctx, v, items); err != nil {
 		return err
 	}
-	return s.d.Playlists.Add(ctx, v.ID, playlist.Key, items)
+	_, err = s.mutatePlaylist(ctx, v.ID, playlist.Key, core.PlaylistMutation{Operation: "add", Items: items})
+	return err
 }
 
 // AddViewerPlaylistEntries expands and appends items to a viewer-owned mutable
@@ -273,14 +315,14 @@ func (s *Service) AddViewerPlaylistEntries(ctx context.Context, viewer *core.Vie
 	if err != nil {
 		return 0, err
 	}
+	updated := playlist
 	if len(expanded) > 0 {
-		if err := s.d.Playlists.Add(ctx, v.ID, playlist.Key, expanded); err != nil {
+		updated, err = s.mutatePlaylist(ctx, v.ID, playlist.Key, core.PlaylistMutation{
+			Operation: "add", Items: expanded, MaxItems: frontend.MaxPlaylistEntries,
+		})
+		if err != nil {
 			return 0, err
 		}
-	}
-	updated, err := s.ownedPlaylist(ctx, v, playlist.Key)
-	if err != nil {
-		return 0, err
 	}
 	visible, _, err := s.visiblePlaylistIndexes(ctx, v, updated.Items)
 	if err != nil {
@@ -301,31 +343,44 @@ func (s *Service) RemovePlaylistItem(ctx context.Context, viewer *core.Viewer, k
 	return s.d.Playlists.Remove(ctx, v.ID, playlist.Key, raw[index])
 }
 
-// RemoveViewerPlaylistEntry removes one visible playlist entry identified by
-// its stable entryID.
-func (s *Service) RemoveViewerPlaylistEntry(ctx context.Context, viewer *core.Viewer, key core.RatingKey, entryID string) error {
+// EditPlaylistEntries translates visible entries into an identity-addressed
+// mutation. No catalog access is needed while holding the playlist write lock.
+func (s *Service) EditPlaylistEntries(ctx context.Context, viewer *core.Viewer, key core.RatingKey, resolve func([]frontend.PlaylistEntry) (core.PlaylistMutation, error)) error {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	v, playlist, err := s.mutablePlaylist(ctx, viewer, key)
 	if err != nil {
 		return err
 	}
-	if entryID == "" {
-		return core.ErrNotFound
-	}
-	visibleMap, err := s.loadVisiblePlaylistTitles(ctx, v, playlist.Items)
+	contents, err := s.playlistContents(ctx, v, playlist)
 	if err != nil {
 		return err
 	}
-	entryIDs := playlistEntryIDs(playlist)
-	for idx, itemKey := range playlist.Items {
-		if _, ok := visibleMap[itemKey]; !ok {
-			continue
-		}
-		if entryIDs[idx] == entryID {
-			return s.d.Playlists.Remove(ctx, v.ID, playlist.Key, idx)
-		}
+	edit, err := resolve(contents.Entries)
+	if err != nil || edit.Operation == "" {
+		return err
 	}
-	return core.ErrNotFound
+	_, err = s.mutatePlaylist(ctx, v.ID, key, edit)
+	return err
+}
+
+func (s *Service) mutatePlaylist(ctx context.Context, uid int64, key core.RatingKey, edit core.PlaylistMutation) (*core.Playlist, error) {
+	store, ok := s.d.Playlists.(core.PlaylistMutator)
+	if !ok {
+		return nil, core.ErrNotAvailable
+	}
+	updated, _, err := store.MutatePlaylist(ctx, uid, key, edit)
+	return updated, err
+}
+
+func (s *Service) RemoveViewerPlaylistEntry(ctx context.Context, viewer *core.Viewer, key core.RatingKey, entryID string) error {
+	return s.EditPlaylistEntries(ctx, viewer, key, func(entries []frontend.PlaylistEntry) (core.PlaylistMutation, error) {
+		for _, entry := range entries {
+			if entry.EntryID == entryID && entry.StorageID != 0 {
+				return core.PlaylistMutation{Operation: "remove", ItemID: entry.StorageID}, nil
+			}
+		}
+		return core.PlaylistMutation{}, core.ErrNotFound
+	})
 }
 
 func (s *Service) MovePlaylistItem(ctx context.Context, viewer *core.Viewer, key core.RatingKey, from, to int) error {
@@ -343,58 +398,34 @@ func (s *Service) MovePlaylistItem(ctx context.Context, viewer *core.Viewer, key
 	return s.d.Playlists.Move(ctx, v.ID, playlist.Key, raw[from], raw[to])
 }
 
-// MoveViewerPlaylistEntry moves a visible playlist entry to the front when
-// afterEntryID is empty, or immediately after the visible entry afterEntryID.
+// MoveViewerPlaylistEntry moves an entry to the visible front or after the
+// specified visible anchor, preserving the existing no-op cases.
 func (s *Service) MoveViewerPlaylistEntry(ctx context.Context, viewer *core.Viewer, key core.RatingKey, entryID, afterEntryID string) error {
-	ctx = core.WithCatalogViewer(ctx, viewer)
-	v, playlist, err := s.mutablePlaylist(ctx, viewer, key)
-	if err != nil {
-		return err
-	}
-	if entryID == "" {
-		return core.ErrNotFound
-	}
-	visibleMap, err := s.loadVisiblePlaylistTitles(ctx, v, playlist.Items)
-	if err != nil {
-		return err
-	}
-	entryIDs := playlistEntryIDs(playlist)
-	raw := make([]int, 0, len(playlist.Items))
-	visFrom, visAfter := -1, -1
-	for idx, itemKey := range playlist.Items {
-		if _, ok := visibleMap[itemKey]; !ok {
-			continue
+	return s.EditPlaylistEntries(ctx, viewer, key, func(entries []frontend.PlaylistEntry) (core.PlaylistMutation, error) {
+		from := slices.IndexFunc(entries, func(entry frontend.PlaylistEntry) bool { return entry.EntryID == entryID })
+		if from < 0 || entries[from].StorageID == 0 {
+			return core.PlaylistMutation{}, core.ErrNotFound
 		}
-		visIdx := len(raw)
-		raw = append(raw, idx)
-		if entryIDs[idx] == entryID {
-			visFrom = visIdx
+		edit := core.PlaylistMutation{Operation: "move", ItemID: entries[from].StorageID}
+		if afterEntryID == "" {
+			edit.VisibleFront = make([]int64, len(entries))
+			for i, entry := range entries {
+				edit.VisibleFront[i] = entry.StorageID
+			}
+			return edit, nil
 		}
-		if afterEntryID != "" && entryIDs[idx] == afterEntryID {
-			visAfter = visIdx
+		after := slices.IndexFunc(entries, func(entry frontend.PlaylistEntry) bool { return entry.EntryID == afterEntryID })
+		if after < 0 || entries[after].StorageID == 0 {
+			return core.PlaylistMutation{}, core.ErrNotFound
 		}
-	}
-	if visFrom < 0 {
-		return core.ErrNotFound
-	}
-	if afterEntryID == "" {
-		if visFrom == 0 {
-			return nil
+		edit.AfterID = entries[after].StorageID
+		// Preserve hidden entries between two already-adjacent visible entries.
+		// Validate both identities even when the requested visible order stands.
+		if from == after+1 {
+			edit.KeepOrder = true
 		}
-		return s.d.Playlists.Move(ctx, v.ID, playlist.Key, raw[visFrom], raw[0])
-	}
-	if visAfter < 0 {
-		return core.ErrNotFound
-	}
-	if visFrom == visAfter || visFrom == visAfter+1 {
-		return nil
-	}
-	from, rawAfter := raw[visFrom], raw[visAfter]
-	to := rawAfter
-	if from > rawAfter {
-		to = rawAfter + 1
-	}
-	return s.d.Playlists.Move(ctx, v.ID, playlist.Key, from, to)
+		return edit, nil
+	})
 }
 
 func (s *Service) DeletePlaylist(ctx context.Context, viewer *core.Viewer, key core.RatingKey) error {
@@ -543,7 +574,10 @@ func (s *Service) ownedPlaylist(ctx context.Context, v *core.User, key core.Rati
 		return nil, core.ErrNotFound
 	}
 	playlist, err := s.d.Playlists.Get(ctx, v.ID, key)
-	if err != nil || playlist == nil || playlist.UserID != v.ID || playlist.Key != key {
+	if err != nil {
+		return nil, err
+	}
+	if playlist == nil || playlist.UserID != v.ID || playlist.Key != key {
 		return nil, core.ErrNotFound
 	}
 	return playlist, nil

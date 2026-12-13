@@ -45,7 +45,7 @@ func (a *App) buildLoudness() {
 			if err != nil {
 				return 0, nil, false
 			}
-			children, more, err := items.StoredChildrenAfter(ctx, libraryID, parentRef, core.KindItem{}, 200)
+			children, more, err := items.StoredChildrenAfter(ctx, libraryID, parentRef, core.KindItem{}, 200, true)
 			if err != nil || more {
 				return 0, nil, false // an album too large to be one album
 			}

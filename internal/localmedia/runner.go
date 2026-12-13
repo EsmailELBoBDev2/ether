@@ -124,10 +124,11 @@ var (
 )
 
 type scanRunState struct {
-	ctx         context.Context
-	rootID      int64
-	dirs        []DirFingerprint
-	changedDirs map[string]bool
+	ctx              context.Context
+	rootID           int64
+	dirs             []DirFingerprint
+	changedDirs      map[string]bool
+	newProbeFailures map[int64]bool // failed during pre-match review on an explicit rescan
 }
 
 func NewRunner(svc *Service, opts RunnerOptions) *Runner {
@@ -422,22 +423,30 @@ func (r *Runner) KickDir(rootID, dirRel string) {
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
-		if _, err := r.Rescan(ctx, rootID, dirRel); err != nil && ctx.Err() == nil {
+		if _, err := r.run(ctx, rootID, dirRel, modeTargeted, false); err != nil && ctx.Err() == nil {
 			r.log.Warn("local folders targeted rescan failed", "root", rootID, "dir", dirRel, "err", err)
 		}
 	}()
 }
 
-// Kick scans a root in the background, outside any request path. It is
-// the "a root was added" and Rescan-button entry point.
+// Kick runs an owner-requested rescan in the background.
 func (r *Runner) Kick(rootID string) {
+	r.kick(rootID, true)
+}
+
+// KickScan scans a root after a source or its mappings are added.
+func (r *Runner) KickScan(rootID string) {
+	r.kick(rootID, false)
+}
+
+func (r *Runner) kick(rootID string, retryFailed bool) {
 	r.mu.Lock()
 	ctx := r.baseCtx
 	r.mu.Unlock()
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
-		if _, err := r.ScanRoot(ctx, rootID); err != nil && ctx.Err() == nil {
+		if _, err := r.run(ctx, rootID, "", modeFull, retryFailed); err != nil && ctx.Err() == nil {
 			r.log.Warn("local folders scan failed", "root", rootID, "err", err)
 		}
 	}()
@@ -451,24 +460,27 @@ const (
 	modeTargeted
 )
 
-// ScanRoot runs a full (incremental) scan of one root, then matching
-// for changed directories and unresolved files, then confirms removals.
+// ScanRoot runs an explicit rescan of one root, then matches files and
+// confirms removals.
 func (r *Runner) ScanRoot(ctx context.Context, rootID string) (ScanSummary, error) {
-	return r.run(ctx, rootID, "", modeFull)
+	return r.run(ctx, rootID, "", modeFull, true)
 }
 
-// Rescan rescans one directory of a root (watch events), confirms
-// removals in that directory only, and matches what changed there.
+// Rescan explicitly rescans a folder and retries its failed probes.
 func (r *Runner) Rescan(ctx context.Context, rootID, dirRel string) (ScanSummary, error) {
-	return r.run(ctx, rootID, dirRel, modeTargeted)
+	return r.run(ctx, rootID, dirRel, modeTargeted, true)
 }
 
 // PollOnce is one cheap check of a network root.
 func (r *Runner) PollOnce(ctx context.Context, rootID string) (ScanSummary, error) {
-	return r.run(ctx, rootID, "", modePoll)
+	return r.run(ctx, rootID, "", modePoll, false)
 }
 
-func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) (ScanSummary, error) {
+func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, retryFailed bool) (ScanSummary, error) {
+	retryDir, err := normalizeDirPrefix(dirRel)
+	if err != nil {
+		return ScanSummary{}, err
+	}
 	root, err := r.ensureRegistered(ctx, rootID)
 	if err != nil {
 		return ScanSummary{}, err
@@ -481,6 +493,9 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 		return ScanSummary{}, err
 	}
 	rs := &scanRunState{ctx: ctx, rootID: root.ID, changedDirs: map[string]bool{}}
+	if retryFailed {
+		rs.newProbeFailures = make(map[int64]bool)
+	}
 	r.mu.Lock()
 	r.runs[root.ID] = rs
 	r.mu.Unlock()
@@ -491,10 +506,12 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 	}()
 
 	var sum scan.Summary
-	switch mode {
-	case modeTargeted:
+	switch {
+	case retryFailed:
+		sum, err = r.scanner.RescanTree(ctx, rootID, dirRel)
+	case mode == modeTargeted:
 		sum, err = r.scanner.Rescan(ctx, rootID, dirRel)
-	case modePoll:
+	case mode == modePoll:
 		sum, err = r.scanner.PollOnce(ctx, rootID)
 	default:
 		sum, err = r.scanner.ScanRoot(ctx, rootID)
@@ -529,10 +546,12 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 	} else if applied > 0 && len(titles) > 0 && r.opts.Materialize != nil {
 		r.opts.Materialize(ctx, titles)
 	}
-	if perr := r.probeChanged(ctx, root); perr != nil && ctx.Err() == nil {
-		// A failed probe (corrupt file, ffprobe missing) leaves
-		// file-name facts in place; the next scan retries only
-		// files still missing a probe.
+	r.mu.Lock()
+	newFailures := rs.newProbeFailures
+	rs.newProbeFailures = nil
+	r.mu.Unlock()
+	probedFiles, perr := r.probeChanged(ctx, root, retryFailed, retryDir, newFailures)
+	if perr != nil && ctx.Err() == nil {
 		r.log.Debug("local folders probing incomplete", "root", rootID, "err", perr)
 	}
 
@@ -544,8 +563,14 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 
 	switch mode {
 	case modeTargeted:
-		if _, err := r.svc.ConfirmMissing(ctx, root.ID, dirRel); err != nil {
+		removed, err := r.svc.ConfirmMissing(ctx, root.ID, dirRel)
+		if err != nil {
 			return out, err
+		}
+		if removed == 0 && (sum.Changes > 0 || retryFailed || probedFiles) {
+			if err := r.svc.refreshCounts(ctx, root.ID); err != nil {
+				return out, err
+			}
 		}
 	default:
 		if err := r.svc.MarkScanFinished(ctx, root.ID); err != nil {
@@ -555,7 +580,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 	if r.opts.OnScanFinished != nil && ctx.Err() == nil {
 		r.opts.OnScanFinished(ctx, root)
 	}
-	r.recheckPending(rootID, sum.Pending)
+	r.recheckPending(rootID, sum.Recheck)
 	return out, nil
 }
 
@@ -579,7 +604,7 @@ func (r *Runner) recheckPending(rootID string, pending []scan.Entry) {
 			return
 		}
 		for dir := range dirs {
-			if _, err := r.Rescan(ctx, rootID, dir); err != nil && ctx.Err() == nil {
+			if _, err := r.run(ctx, rootID, dir, modeTargeted, false); err != nil && ctx.Err() == nil {
 				r.log.Debug("settle recheck failed", "root", rootID, "dir", dir, "err", err)
 			}
 		}
@@ -791,6 +816,9 @@ func (r *Runner) reviewShortMatch(ctx context.Context, root Root, f File, p *Pro
 				return
 			}
 			f = full
+		}
+		if f.probeFailed {
+			return
 		}
 		stored, err := r.probeOne(ctx, root, f, func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) })
 		if err == nil && stored {
@@ -1006,35 +1034,31 @@ func (r *Runner) deviceSemaphore(root Root) chan struct{} {
 // probeChanged probes every file of the root that has no usable
 // probe, in batches, bounded per device and behind the playback
 // gate. Unchanged probed files are never re-probed. Scan job only.
-func (r *Runner) probeChanged(ctx context.Context, root Root) error {
+func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, retryDir string, newFailures map[int64]bool) (bool, error) {
 	if r.opts.ProbeFile == nil {
-		return nil
+		return false, nil
 	}
 	links := sync.OnceValue(func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) })
+	var after int64
 	for {
-		files, err := r.svc.FilesNeedingProbe(ctx, root.ID, probeBatch)
+		files, err := r.svc.filesNeedingProbe(ctx, root.ID, after, probeBatch, retryFailed, retryDir)
 		if err != nil {
-			return err
+			return after > 0, err
 		}
 		if len(files) == 0 {
-			return nil
+			return after > 0, nil
 		}
-		probed := 0
 		for _, f := range files {
 			if err := ctx.Err(); err != nil {
-				return err
+				return after > 0, err
 			}
-			ok, err := r.probeOne(ctx, root, f, links)
-			if err != nil {
-				r.log.Debug("local file probe failed", "file", f.RelPath, "err", err)
+			after = f.ID
+			if newFailures[f.ID] {
 				continue
 			}
-			if ok {
-				probed++
+			if _, err := r.probeOne(ctx, root, f, links); err != nil {
+				return after > 0, err
 			}
-		}
-		if probed == 0 {
-			return nil // every candidate failed; do not spin
 		}
 	}
 }
@@ -1079,7 +1103,17 @@ func (r *Runner) EnsureProbed(ctx context.Context, fileID int64) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := ParseProbe(f.Probe); ok {
+	if _, ok := ParseProbe(f.Probe); ok || f.probeFailed {
+		return nil
+	}
+	lock := r.rootLock(f.RootID)
+	lock.Lock()
+	defer lock.Unlock()
+	f, err = r.svc.GetFile(ctx, fileID)
+	if err != nil {
+		return err
+	}
+	if _, ok := ParseProbe(f.Probe); ok || f.probeFailed {
 		return nil
 	}
 	root, err := r.svc.GetRoot(ctx, f.RootID)
@@ -1120,7 +1154,19 @@ func (r *Runner) probeOne(ctx context.Context, root Root, f File, links func() s
 	}
 	probe, err := r.opts.ProbeFile(ctx, target)
 	if err != nil {
-		return false, err
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		first, saveErr := r.svc.markProbeFailed(ctx, f)
+		if first {
+			r.mu.Lock()
+			if run := r.runs[root.ID]; run != nil && run.newProbeFailures != nil {
+				run.newProbeFailures[f.ID] = true
+			}
+			r.mu.Unlock()
+			r.log.DebugContext(ctx, "local file probe failed", "root", root.ID, "file", f.RelPath, "err", err)
+		}
+		return false, saveErr
 	}
 	if featureSize > 0 {
 		probe.Info.Size = featureSize
@@ -1129,13 +1175,14 @@ func (r *Runner) probeOne(ctx context.Context, root Root, f File, links func() s
 	if err != nil {
 		return false, err
 	}
-	if err := r.svc.SetProbe(ctx, f.ID, raw); err != nil {
+	stored, err := r.svc.storeFileProbe(ctx, f, raw)
+	if err != nil {
 		return false, err
 	}
-	if r.opts.AfterProbe != nil {
+	if stored && r.opts.AfterProbe != nil {
 		r.opts.AfterProbe(ctx, root, f, probe)
 	}
-	return true, nil
+	return stored, nil
 }
 
 // probeTarget resolves the path to hand the prober. For stacked
@@ -1238,7 +1285,7 @@ func (r *Runner) Start(ctx context.Context) error {
 				return
 			}
 			id := strconv.FormatInt(root.ID, 10)
-			if _, err := r.ScanRoot(ctx, id); err != nil && ctx.Err() == nil {
+			if _, err := r.run(ctx, id, "", modeFull, false); err != nil && ctx.Err() == nil {
 				r.log.Warn("local folders startup scan failed", "root", id, "err", err)
 			}
 		}
@@ -1286,7 +1333,7 @@ func (r *Runner) restartWatcher() {
 			r.wg.Add(1)
 			go func() {
 				defer r.wg.Done()
-				if _, err := r.Rescan(ctx, rootID, dirRel); err != nil && ctx.Err() == nil {
+				if _, err := r.run(ctx, rootID, dirRel, modeTargeted, false); err != nil && ctx.Err() == nil {
 					r.log.Debug("watch rescan failed", "root", rootID, "dir", dirRel, "err", err)
 				}
 			}()

@@ -17,12 +17,12 @@ import (
 
 const fileCols = `id, root_id, relpath, disk_relpath, dir, size, mtime, key_volume, key_index, kind,
 	probe, match_state, match_source, confidence, match_kind, title_key, tmdb, imdb, tvdb, anidb,
-	season, edition, version_group, extra_type, extra_of, missing_since, strikes, manual, unreadable`
+	season, edition, version_group, extra_type, extra_of, missing_since, strikes, manual, unreadable, probe_failed`
 
 func scanFile(row interface{ Scan(...any) error }) (File, error) {
 	var f File
 	var probe sql.NullString
-	var kind, manual, unreadable int
+	var kind, manual, unreadable, probeFailed int
 	var mt, missing, titleKey int64
 	var kv, ki uint64
 	// key_volume/key_index are stored as signed bit patterns of the uint64 key.
@@ -30,7 +30,7 @@ func scanFile(row interface{ Scan(...any) error }) (File, error) {
 	err := row.Scan(&f.ID, &f.RootID, &f.RelPath, &f.DiskRelPath, &f.Dir, &f.Size, &mt, &kvs, &kis, &kind,
 		&probe, &f.MatchState, &f.MatchSource, &f.Confidence, &f.MatchKind, &titleKey, &f.TMDB,
 		&f.IMDB, &f.TVDB, &f.AniDB, &f.Season, &f.Edition, &f.VersionGroup, &f.ExtraType, &f.ExtraOf,
-		&missing, &f.Strikes, &manual, &unreadable)
+		&missing, &f.Strikes, &manual, &unreadable, &probeFailed)
 	if err != nil {
 		return File{}, err
 	}
@@ -42,6 +42,7 @@ func scanFile(row interface{ Scan(...any) error }) (File, error) {
 	f.ModTime = nanoOrZero(mt)
 	f.MissingSince = unixOrZero(missing)
 	f.Manual, f.Unreadable = manual != 0, unreadable != 0
+	f.probeFailed = probeFailed != 0
 	return f, nil
 }
 
@@ -579,11 +580,11 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 		clearProbe := e.Size != f.Size || timeNano(e.ModTime) != timeNano(f.ModTime)
 		if clearProbe {
 			_, err = tx.ExecContext(ctx, `UPDATE local_files SET relpath=?, disk_relpath=?, dir=?, size=?, mtime=?,
-				key_volume=?, key_index=?, kind=?, unreadable=?, probe=NULL, personal_runtime=0, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
+				key_volume=?, key_index=?, kind=?, unreadable=?, probe=NULL, probe_failed=0, personal_runtime=0, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
 				rel, diskRel, dirOf(rel), e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID) //nolint:gosec
 		} else {
 			_, err = tx.ExecContext(ctx, `UPDATE local_files SET relpath=?, disk_relpath=?, dir=?, size=?, mtime=?,
-				key_volume=?, key_index=?, kind=?, unreadable=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
+				key_volume=?, key_index=?, kind=?, unreadable=?, probe_failed=0, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
 				rel, diskRel, dirOf(rel), e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID) //nolint:gosec
 		}
 		if err != nil {
@@ -616,7 +617,7 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 		bytesChanged := replaced || e.Size != f.Size || timeNano(e.ModTime) != timeNano(f.ModTime)
 		if bytesChanged {
 			_, err = tx.ExecContext(ctx, `UPDATE local_files SET disk_relpath=?, size=?, mtime=?, key_volume=?, key_index=?,
-				kind=?, unreadable=?, probe=NULL, personal_runtime=0, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
+				kind=?, unreadable=?, probe=NULL, probe_failed=0, personal_runtime=0, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
 				diskRel, e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID) //nolint:gosec
 		} else {
 			_, err = tx.ExecContext(ctx, `UPDATE local_files SET disk_relpath=?, size=?, mtime=?, key_volume=?, key_index=?,

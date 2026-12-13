@@ -286,18 +286,32 @@ func (s *Service) FilesNeedingProbe(ctx context.Context, rootID int64, limit int
 	if limit <= 0 || limit > 2000 {
 		limit = 500
 	}
+	return s.filesNeedingProbe(ctx, rootID, 0, limit, false, "")
+}
+
+func (s *Service) filesNeedingProbe(ctx context.Context, rootID, after int64, limit int, retryFailed bool, retryDir string) ([]File, error) {
 	// Ignored files are skipped, except stacked parts (they are
 	// stored ignored) whose durations the release needs. The probe
 	// filter lives in SQL (with LIMIT) so a huge library never
 	// streams its rows to find unprobed files; ParseProbe below is
 	// the final guard. The version prefix mirrors Probe.Marshal.
-	rows, err := s.db.QueryContext(ctx, `SELECT `+fileCols+` FROM local_files f
+	q := `SELECT ` + fileCols + ` FROM local_files f
 		WHERE f.root_id=? AND f.missing_since=0 AND f.unreadable=0 AND f.kind IN (?,?)
 		AND NOT (f.kind=? AND lower(f.relpath) LIKE '%.iso')
 		AND (f.probe IS NULL OR f.probe='' OR substr(f.probe,1,7)<>'{"v":1,')
 		AND (f.match_state<>'ignored' OR EXISTS (SELECT 1 FROM local_file_parts p
 			JOIN local_files o ON o.id=p.file_id WHERE o.root_id=f.root_id AND p.relpath=f.relpath))
-		ORDER BY f.id LIMIT ?`, rootID, int(KindVideo), int(KindDisc), int(KindDisc), limit)
+		AND f.id>?`
+	args := []any{rootID, int(KindVideo), int(KindDisc), int(KindDisc), after}
+	switch {
+	case !retryFailed:
+		q += ` AND f.probe_failed=0`
+	case retryDir != "":
+		q += ` AND (f.probe_failed=0 OR f.dir=? OR substr(f.dir, 1, length(CAST(? AS TEXT)))=?)`
+		prefix := retryDir + "/"
+		args = append(args, retryDir, prefix, prefix)
+	}
+	rows, err := s.db.QueryContext(ctx, q+` ORDER BY f.id LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -317,4 +331,32 @@ func (s *Service) FilesNeedingProbe(ctx context.Context, rootID int64, limit int
 		}
 	}
 	return out, rows.Err()
+}
+
+// Only write a result to the file version that was handed to the prober.
+const probeFileVersion = `id=? AND relpath=? AND size=? AND mtime=? AND key_volume=? AND key_index=?
+	AND missing_since=0 AND unreadable=0`
+
+func probeVersionArgs(f File) []any {
+	return []any{f.ID, f.RelPath, f.Size, timeNano(f.ModTime), int64(f.Key.Volume), int64(f.Key.Index)} //nolint:gosec
+}
+
+func (s *Service) markProbeFailed(ctx context.Context, f File) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `UPDATE local_files SET probe_failed=1, updated_at=? WHERE probe_failed=0 AND COALESCE(probe,'')=? AND `+
+		probeFileVersion, append([]any{s.now().Unix(), f.Probe}, probeVersionArgs(f)...)...)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
+func (s *Service) storeFileProbe(ctx context.Context, f File, probe json.RawMessage) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `UPDATE local_files SET probe=?, probe_failed=0, personal_runtime=?, updated_at=? WHERE `+
+		probeFileVersion, append([]any{string(probe), int64(probeDuration(string(probe))), s.now().Unix()}, probeVersionArgs(f)...)...)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
 }

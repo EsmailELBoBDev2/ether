@@ -478,8 +478,8 @@ func (s *Service) refreshCounts(ctx context.Context, rootID int64) error {
 	var files, needsLook, unreadable int64
 	if err := s.db.QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM local_files WHERE root_id=?),
-		(SELECT COUNT(*) FROM local_files WHERE root_id=? AND match_state='needs_look'),
-		(SELECT COUNT(*) FROM local_files WHERE root_id=? AND unreadable<>0)`,
+		(SELECT COUNT(*) FROM local_files WHERE root_id=? AND `+needsLookFile+`),
+		(SELECT COUNT(*) FROM local_files WHERE root_id=? AND (unreadable<>0 OR (probe_failed<>0 AND missing_since=0)))`,
 		rootID, rootID, rootID).Scan(&files, &needsLook, &unreadable); err != nil {
 		return err
 	}

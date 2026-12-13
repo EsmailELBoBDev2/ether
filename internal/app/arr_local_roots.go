@@ -386,7 +386,7 @@ func (a *App) discoverArrLocalRoots(ctx context.Context, row config.ArrIntegrati
 			for _, root := range existing {
 				for _, m := range disc.Mappings {
 					if folderCovers(root.Path, m.EtherRoot) || folderCovers(m.EtherRoot, root.Path) {
-						runner.Kick(fmt.Sprint(root.ID))
+						runner.KickScan(fmt.Sprint(root.ID))
 						break
 					}
 				}
@@ -768,7 +768,7 @@ func (a *App) ensureArrLocalRoot(ctx context.Context, svc *localmedia.Service, r
 	}
 	if runner := a.localRunner(); runner != nil {
 		runner.AddRoot(localmedia.RootRef{ID: fmt.Sprint(root.ID), Path: root.Path})
-		runner.Kick(fmt.Sprint(root.ID))
+		runner.KickScan(fmt.Sprint(root.ID))
 	}
 	return nil
 }

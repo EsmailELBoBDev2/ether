@@ -272,31 +272,32 @@ func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[stri
 func (run *scanRun) settled(e Entry) bool {
 	s := run.s
 	key := e.RootID + "\x00" + e.RelPath
-	ageOK := !e.ModTime.After(run.now.Add(-s.settleAge()))
-
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
-	if prev, wasPending := s.pending[key]; wasPending {
-		if prev.size != e.Size || !prev.mod.Equal(e.ModTime) {
-			// Still growing or changing: hold pending even if the copy tool
-			// preserved an older mtime or the NAS clock lags behind.
-			s.pending[key] = pendingSample{size: e.Size, mod: e.ModTime}
-			return false
-		}
-		if ageOK {
-			delete(s.pending, key)
-			return true
-		}
-		return false
+	prev, wasPending := s.pending[key]
+	changed := wasPending && (prev.size != e.Size || !prev.mod.Equal(e.ModTime))
+	observed := run.now
+	if wasPending && !changed {
+		observed = prev.observed
 	}
-	if !ageOK {
+	// A clock ahead of Ether must not keep a file pending forever.
+	// In that case, give the observed version a full quiet period.
+	quietSince := e.ModTime
+	if quietSince.After(observed) {
+		quietSince = observed
+	}
+	if !changed && !quietSince.After(run.now.Add(-s.settleAge())) {
+		delete(s.pending, key)
+		return true
+	}
+	if !wasPending || changed {
 		if s.pending == nil {
 			s.pending = make(map[string]pendingSample)
 		}
-		s.pending[key] = pendingSample{size: e.Size, mod: e.ModTime}
-		return false
+		s.pending[key] = pendingSample{size: e.Size, mod: e.ModTime, observed: observed}
+		run.sum.Recheck = append(run.sum.Recheck, e)
 	}
-	return true
+	return false
 }
 
 func (run *scanRun) entryFor(rel, diskRel, abs string, kind Kind) (Entry, error) {

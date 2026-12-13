@@ -991,16 +991,9 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 	}
 	// Pause new calls to this plugin while its bundle changes. Other plugins
 	// can keep using their cached runtimes while the write is in progress.
-	m.mu.Lock()
-	if m.runtimeReplacing[man.ID] {
-		m.mu.Unlock()
+	if !m.beginRuntimeReplacement(man.ID) {
 		return Record{}, ErrBusy
 	}
-	if m.runtimeReplacing == nil {
-		m.runtimeReplacing = map[string]bool{}
-	}
-	m.runtimeReplacing[man.ID] = true
-	m.mu.Unlock()
 	dropped, err := m.store.saveGrants(ctx, r, &g, cur.Manifest, opts.fileUpdateDigest != "", func(tx *sql.Tx) error {
 		if opts.fileUpdateDigest != "" {
 			// Lock the installed row and make sure the update we reviewed is
@@ -1053,22 +1046,10 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 		}
 		return nil
 	})
-	m.mu.Lock()
+	m.finishRuntimeReplacement(ctx, man.ID, err == nil)
 	if err != nil {
-		delete(m.runtimeReplacing, man.ID)
-		m.mu.Unlock()
 		return Record{}, err
 	}
-	m.store.invalidateSettings()
-	runtimes := m.detachRuntimesLocked(man.ID)
-	m.mu.Unlock()
-	if m.store.publishSettingsChange != nil {
-		m.store.publishSettingsChange(ctx)
-	}
-	m.finishRuntimeClose(man.ID, runtimes)
-	m.mu.Lock()
-	delete(m.runtimeReplacing, man.ID)
-	m.mu.Unlock()
 	unlock()
 	if publishStyle != nil {
 		publishStyle()
@@ -1351,10 +1332,14 @@ func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	if err := m.store.rollbackPackage(ctx, current, r, resolved); err != nil {
+	if !m.beginRuntimeReplacement(id) {
+		return Record{}, ErrBusy
+	}
+	err = m.store.rollbackPackage(ctx, current, r, resolved)
+	m.finishRuntimeReplacement(ctx, id, err == nil)
+	if err != nil {
 		return Record{}, err
 	}
-	m.closeRuntime(id)
 	unlock()
 	saved, err := m.store.record(ctx, id)
 	if err != nil {

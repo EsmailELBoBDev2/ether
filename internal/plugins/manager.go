@@ -834,6 +834,38 @@ func (m *Manager) runtimeEpochMatches(id string, epoch uint64) bool {
 	return m.runtimeEpoch[id] == epoch
 }
 
+func (m *Manager) beginRuntimeReplacement(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.runtimeReplacing[id] {
+		return false
+	}
+	if m.runtimeReplacing == nil {
+		m.runtimeReplacing = map[string]bool{}
+	}
+	m.runtimeReplacing[id] = true
+	return true
+}
+
+func (m *Manager) finishRuntimeReplacement(ctx context.Context, id string, committed bool) {
+	m.mu.Lock()
+	if !committed {
+		delete(m.runtimeReplacing, id)
+		m.mu.Unlock()
+		return
+	}
+	m.store.invalidateSettings()
+	runtimes := m.detachRuntimesLocked(id)
+	m.mu.Unlock()
+	if m.store.publishSettingsChange != nil {
+		m.store.publishSettingsChange(ctx)
+	}
+	m.finishRuntimeClose(id, runtimes)
+	m.mu.Lock()
+	delete(m.runtimeReplacing, id)
+	m.mu.Unlock()
+}
+
 func (m *Manager) closeRuntime(id string) {
 	m.mu.Lock()
 	runtimes := m.detachRuntimesLocked(id)

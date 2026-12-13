@@ -507,7 +507,6 @@ func (s *storage) rollbackPackage(ctx context.Context, current, target Record, r
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.settingsChanged(ctx)
 	s.hostAccessChanged(ctx)
 	return nil
 }

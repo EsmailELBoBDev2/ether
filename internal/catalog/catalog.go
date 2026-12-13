@@ -259,6 +259,8 @@ type Catalog struct {
 	remoteSearches remoteSearchCache // search_remote_cache.go
 	posters        posterResolver    // posters.go
 
+	episodeGroupMappingLoader atomic.Pointer[metadataGroupMappingLoader]
+
 	startupContext           context.Context
 	metadataSources          *core.MetadataSources
 	episodeOrderDefault      atomic.Pointer[orderDefaultLoader]

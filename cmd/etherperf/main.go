@@ -249,6 +249,7 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	start := time.Now()
 	r.Concurrent(ctx, "concurrent", *conc, *concRounds, consoleOnlyOwner(cs))
 	meta = append(meta, fmt.Sprintf("concurrent phase: %d workers × %d rounds in %s", *conc, *concRounds, time.Since(start).Round(time.Millisecond)))
+	var noWriterLoad bool
 	if *background {
 		log("background: warm rounds beside a catalogue writer")
 		w, err := perfharness.StartBackgroundWriter(filepath.Join(data, "ether.db"))
@@ -258,7 +259,12 @@ func runReal(ctx context.Context, args []string) (int, error) {
 		for range 2 {
 			r.Sequential(ctx, "background", viewers, consoleOnlyOwner(cs))
 		}
-		meta = append(meta, "busy-writer phase: "+w.Close())
+		writer := w.Close()
+		meta = append(meta, "busy-writer phase: "+writer.String())
+		noWriterLoad = writer.Rows == 0
+		if noWriterLoad {
+			log("busy-writer phase delivered no writer load")
+		}
 	}
 	srv.stop()
 	byTag, _, readErr := perfharness.ReadTrace(trace)
@@ -305,7 +311,7 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	log("report: %s", filepath.Join(dir, "report.md"))
 	log("audit:  %s", filepath.Join(dir, "audit.md"))
 	log("%d endpoints over budget or failing", failed)
-	if *strict && (failed > 0 || traceIssue != nil) {
+	if *strict && (failed > 0 || traceIssue != nil || noWriterLoad) {
 		return 1, nil
 	}
 	return 0, nil

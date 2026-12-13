@@ -1483,6 +1483,9 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			s.applyTrickplayLocked(key)
 		}
 	}
+	if b.Kind == "tracks" && len(b.SubtitleTrackID) > 0 {
+		logBitmapSubtitleDelivery(r.Context(), id, s.source, s.media, s.client, selectedPlaybackPath(s.plan, s.plan["paths"].([]object)), s.plan)
+	}
 	s.publish(kind)
 	send(w, 200, s.plan)
 }

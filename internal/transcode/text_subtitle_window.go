@@ -16,6 +16,10 @@ import (
 
 const textSubtitleWindow = 12 * time.Second
 
+func canProbeSubRipWindow(info core.MediaInfo, track *core.StreamInfo) bool {
+	return info.Container == "mkv" && track != nil && (track.Codec == "subrip" || track.Codec == "srt")
+}
+
 // Align extraction by title time so neighboring requests can join a read.
 // Include preroll for dialogue spanning the leading segment boundary.
 func (s *Session) readTextSubtitleWindow(ctx context.Context, input runSpec, lease core.EncoderInputLease, dir string, index int, from, to, duration time.Duration) ([]subtitles.Cue, error) {
@@ -67,7 +71,7 @@ func (s *Session) readTextSubtitleWindow(ctx context.Context, input runSpec, lea
 		}
 
 		track := findStream(input.Info, index, "subtitle")
-		if input.Info.Container == "mkv" && track != nil && (track.Codec == "subrip" || track.Codec == "srt") {
+		if canProbeSubRipWindow(input.Info, track) {
 			cues, err := s.m.probeSubRipWindow(ctx, input, index, seek, end)
 			if err == nil {
 				buf.WriteByte(1)

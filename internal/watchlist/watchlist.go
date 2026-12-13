@@ -586,12 +586,30 @@ func (s *Service) storeAdd(ctx context.Context, tx *sql.Tx, uid int64, source st
 }
 
 func (s *Service) replace(ctx context.Context, u *core.User, source string, ts []core.Title) error {
+	order, err := s.startSnapshot(ctx, u.ID, source)
+	if err != nil {
+		return err
+	}
+	return s.applySnapshot(ctx, u, source, ts, order, nil)
+}
+
+func (s *Service) applySnapshot(ctx context.Context, u *core.User, source string, ts []core.Title, order snapshotOrder, count *int) error {
 	started := s.o.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	apply, err := order.advance(ctx, tx, u.ID, source)
+	if err != nil {
+		return err
+	}
+	if !apply {
+		if count != nil {
+			return tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM watchlist_items WHERE user_id=? AND source=?`, u.ID, source).Scan(count)
+		}
+		return nil
+	}
 	existing := map[core.RatingKey]bool{}
 	if s.o.OnSynced != nil {
 		erows, err := tx.QueryContext(ctx, `SELECT item_key FROM watchlist_items WHERE user_id=? AND source=?`, u.ID, source)
@@ -667,6 +685,9 @@ func (s *Service) replace(ctx context.Context, u *core.User, source string, ts [
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	if count != nil {
+		*count = len(keys)
+	}
 	s.gen.Add(1)
 	for _, key := range addedKeys {
 		s.queueAdded(u.ID, key)
@@ -734,18 +755,12 @@ func (s *Service) syncViewer(ctx context.Context, u *core.User, result *SyncResu
 			errs = append(errs, e)
 		case token != "":
 			result.Plex = "synced"
-			ts, e := s.plex(ctx, token)
+			order, e := s.startSnapshot(ctx, u.ID, "plex")
 			if e == nil {
-				// External account source identity, independent of the requesting frontend.
-				e = s.replace(ctx, u, "plex", ts)
+				var ts []core.Title
+				ts, e = s.plex(ctx, token)
 				if e == nil {
-					keys := map[core.RatingKey]bool{}
-					for _, title := range ts {
-						if s.allowed(u, &title) {
-							keys[title.Key] = true
-						}
-					}
-					result.Count = len(keys)
+					e = s.applySnapshot(ctx, u, "plex", ts, order, &result.Count)
 				}
 			}
 			if e != nil {
@@ -766,6 +781,10 @@ func (s *Service) syncViewer(ctx context.Context, u *core.User, result *SyncResu
 }
 
 func (s *Service) syncSource(ctx context.Context, viewer *core.User, name string, source Source) error {
+	order, err := s.startSnapshot(ctx, viewer.ID, name)
+	if err != nil {
+		return err
+	}
 	titles, err := source.Watchlist(ctx, viewer.ID, 1000)
 	var unlinked interface{ NotConnected() bool }
 	if errors.As(err, &unlinked) && unlinked.NotConnected() {
@@ -774,7 +793,7 @@ func (s *Service) syncSource(ctx context.Context, viewer *core.User, name string
 	if err != nil {
 		return err
 	}
-	return s.replace(ctx, viewer, name, titles)
+	return s.applySnapshot(ctx, viewer, name, titles, order, nil)
 }
 
 func (s *Service) Items(ctx context.Context, u *core.User) ([]Item, error) {

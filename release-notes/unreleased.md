@@ -11,3 +11,4 @@
 - Plex's Collections tab follows the order set in Ether even when the Plex app asks for alphabetical order, and add-on collections whose titles Ether already knows (for example AIOMetadata lists) now match them. An add-on list that comes back empty says "The add-on returned no titles." (Refs #1386)
 - On servers with more than one GPU, a stream whose GPU fails or is full moves to the next GPU that can do the job (for example Intel Quick Sync to NVIDIA) before Ether falls back to software, and Activity shows the switch.
 - Plex JSON responses are written faster: plain text is copied straight into the response, roughly halving the time to encode a page of titles (thanks natedoggio, Refs #1435).
+- Local library scans that map Sonarr and Radarr paths resolve each folder once per scan instead of once per file, which cuts scan CPU on large libraries on rclone and other network mounts (thanks drondeseries for the profile, Refs #1433).

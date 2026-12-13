@@ -276,9 +276,8 @@ type resumeFresh struct {
 	size             int64
 	duration         time.Duration
 	healthVerified   bool
-	probe            bool
-	points           int
-	pointsSource     core.KeyframeIndexSource
+	scope            core.SelectedFileScope
+	content          resumeContent
 }
 
 type resumeKey struct {
@@ -370,11 +369,11 @@ func (s *resumeStore) putWithProbe(ctx context.Context, rec resumeRecord, nzb []
 		return errors.New("playback: empty nzb")
 	}
 	hash := nzbHash(nzb)
-	pointsSource := persistedIndexSource(points, probe.KeyframesSource)
+	content := resumeContentOf(probe, points)
 	if rec.previousHash == "" {
-		if observed, ok := s.resumeCurrent(ctx, rec, hash, probe, len(points), pointsSource); ok {
+		if observed, ok := s.resumeCurrent(ctx, rec, hash, content); ok {
 			if applied, err := s.advanceCurrentSelection(ctx, rec, hash, observed); err == nil && applied {
-				s.rememberFresh(rec, hash, probe, len(points), pointsSource)
+				s.rememberFresh(rec, hash, content)
 				return nil
 			}
 		}
@@ -398,7 +397,7 @@ func (s *resumeStore) putWithProbe(ctx context.Context, rec resumeRecord, nzb []
 		if !applied {
 			s.discardLive(rec, hash)
 		} else if rec.previousHash == "" {
-			s.rememberFresh(rec, hash, probe, len(points), pointsSource)
+			s.rememberFresh(rec, hash, content)
 		}
 	}
 	return err
@@ -519,60 +518,73 @@ func (s *resumeStore) readNZB(hash string) ([]byte, error) {
 	return b, nil
 }
 
-// resumeCurrent reports that this resume row, and any persistable probe or
-// keyframe index, is already stored. A matching row with no probe yet must
-// still be written so the next start can skip the container probe.
-func (s *resumeStore) resumeCurrent(ctx context.Context, rec resumeRecord, hash string, probe core.MediaInfo, points int, pointsSource core.KeyframeIndexSource) (resumeOrder, bool) {
-	if order, ok := s.freshHit(rec, hash, probe, points, pointsSource); ok {
+type resumeContent struct {
+	probe       string
+	index       string
+	indexSource core.KeyframeIndexSource
+}
+
+func resumeContentOf(probe core.MediaInfo, points []core.KeyframePoint) resumeContent {
+	var content resumeContent
+	if facts, ok := persistedProbeFacts(probe); ok {
+		raw, err := json.Marshal(probeFactsRecord{FactsVersion: core.ProbeFactsVersion, Info: facts})
+		if err == nil && len(raw) <= maxPersistedProbeBytes {
+			content.probe = nzbHash(raw)
+		}
+	}
+	if len(points) > 0 {
+		content.indexSource = persistedIndexSource(points, probe.KeyframesSource)
+		raw, _ := json.Marshal(points[:min(len(points), maxResumeKeyframes)])
+		content.index = nzbHash(raw)
+	}
+	return content
+}
+
+func (stored resumeContent) covers(incoming resumeContent) bool {
+	return (incoming.probe == "" || stored.probe == incoming.probe) &&
+		(incoming.index == "" || (stored.index == incoming.index && stored.indexSource == incoming.indexSource))
+}
+
+// resumeCurrent reports whether both the selection and the incoming durable
+// facts are already stored.
+func (s *resumeStore) resumeCurrent(ctx context.Context, rec resumeRecord, hash string, content resumeContent) (resumeOrder, bool) {
+	if order, ok := s.freshHit(rec, hash, content); ok {
 		return order, true
 	}
 	got, err := s.get(ctx, rec.userID, rec.key)
 	if err != nil || got == nil || got.release.ID == "" {
 		return resumeOrder{}, false
 	}
-	if got.nzbHash != hash || got.release.ID != rec.release.ID || got.profile != rec.profile || got.originalLanguage != rec.originalLanguage || got.versionSelector != rec.versionSelector || got.size != rec.size || got.duration != rec.duration || got.healthVerified != rec.healthVerified {
+	if got.nzbHash != hash || got.release.ID != rec.release.ID || got.release.SelectedFileScope() != rec.release.SelectedFileScope() || got.profile != rec.profile || got.originalLanguage != rec.originalLanguage || got.versionSelector != rec.versionSelector || got.size != rec.size || got.duration != rec.duration || got.healthVerified != rec.healthVerified {
 		return resumeOrder{}, false
 	}
-	if facts, ok := persistedProbeFacts(probe); ok {
-		var (
-			raw  string
-			size int64
-		)
-		if err := s.db.QueryRowContext(ctx, `SELECT size, info_json FROM playback_probe WHERE user_id=? AND rating_key=? AND release_id=? AND nzb_hash=?`, rec.userID, int64(rec.key), rec.release.ID, hash).Scan(&size, &raw); err != nil {
-			return resumeOrder{}, false
-		}
-		stored := decodeStoredProbeRow(rec.release.ID, hash, size, raw)
-		if stored == nil || stored.info.Size != facts.Size {
+	if content.probe != "" {
+		var raw string
+		if err := s.db.QueryRowContext(ctx, `SELECT info_json FROM playback_probe WHERE user_id=? AND rating_key=? AND release_id=? AND nzb_hash=?`, rec.userID, int64(rec.key), rec.release.ID, hash).Scan(&raw); err != nil || nzbHash([]byte(raw)) != content.probe {
 			return resumeOrder{}, false
 		}
 	}
-	if points > 0 {
-		var storedSource string
-		if err := s.db.QueryRowContext(ctx, `SELECT source FROM playback_index WHERE user_id=? AND rating_key=? AND release_id=?`, rec.userID, int64(rec.key), rec.release.ID).Scan(&storedSource); err != nil {
-			return resumeOrder{}, false
-		}
-		if validKeyframeIndexSource(core.KeyframeIndexSource(storedSource)) != pointsSource {
+	if content.index != "" {
+		var raw, source string
+		if err := s.db.QueryRowContext(ctx, `SELECT points_json, source FROM playback_index WHERE user_id=? AND rating_key=? AND release_id=?`, rec.userID, int64(rec.key), rec.release.ID).Scan(&raw, &source); err != nil ||
+			nzbHash([]byte(raw)) != content.index || validKeyframeIndexSource(core.KeyframeIndexSource(source)) != content.indexSource {
 			return resumeOrder{}, false
 		}
 	}
 	return got.order(hash), true
 }
 
-func (s *resumeStore) freshHit(rec resumeRecord, hash string, probe core.MediaInfo, points int, pointsSource core.KeyframeIndexSource) (resumeOrder, bool) {
+func (s *resumeStore) freshHit(rec resumeRecord, hash string, content resumeContent) (resumeOrder, bool) {
 	s.freshMu.Lock()
 	defer s.freshMu.Unlock()
 	got, ok := s.fresh[resumeKey{rec.userID, rec.key}]
-	if !ok || got.hash != hash || got.release != rec.release.ID || got.profile != rec.profile || got.originalLanguage != rec.originalLanguage || got.versionSelector != rec.versionSelector || got.size != rec.size || got.duration != rec.duration || got.healthVerified != rec.healthVerified {
+	if !ok || got.hash != hash || got.release != rec.release.ID || got.scope != rec.release.SelectedFileScope() || got.profile != rec.profile || got.originalLanguage != rec.originalLanguage || got.versionSelector != rec.versionSelector || got.size != rec.size || got.duration != rec.duration || got.healthVerified != rec.healthVerified {
 		return resumeOrder{}, false
 	}
-	if _, ok := persistedProbeFacts(probe); ok && !got.probe {
-		return resumeOrder{}, false
-	}
-	return got.order, points <= 0 || (got.points > 0 && got.pointsSource == pointsSource)
+	return got.order, got.content.covers(content)
 }
 
-func (s *resumeStore) rememberFresh(rec resumeRecord, hash string, probe core.MediaInfo, points int, pointsSource core.KeyframeIndexSource) {
-	_, probeOK := persistedProbeFacts(probe)
+func (s *resumeStore) rememberFresh(rec resumeRecord, hash string, content resumeContent) {
 	s.freshMu.Lock()
 	defer s.freshMu.Unlock()
 	if s.fresh == nil {
@@ -586,7 +598,8 @@ func (s *resumeStore) rememberFresh(rec resumeRecord, hash string, probe core.Me
 	s.fresh[k] = resumeFresh{
 		order: order,
 		hash:  hash, release: rec.release.ID, profile: rec.profile, originalLanguage: rec.originalLanguage,
-		versionSelector: rec.versionSelector, size: rec.size, duration: rec.duration, healthVerified: rec.healthVerified, probe: probeOK, points: points, pointsSource: pointsSource,
+		versionSelector: rec.versionSelector, size: rec.size, duration: rec.duration, healthVerified: rec.healthVerified,
+		scope: rec.release.SelectedFileScope(), content: content,
 	}
 }
 

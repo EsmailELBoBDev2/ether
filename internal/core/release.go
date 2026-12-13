@@ -399,6 +399,31 @@ func (r Release) EpisodeScope() (season, episode int, ok bool) {
 	return 0, 0, false
 }
 
+// SelectedFileScope describes the source and selectors that can change the
+// bytes chosen inside a release. Empty fields represent unknown evidence.
+type SelectedFileScope struct {
+	InfoHash string
+	File     string
+	Season   int
+	Episode  int
+}
+
+func (r Release) SelectedFileScope() SelectedFileScope {
+	scope := SelectedFileScope{
+		InfoHash: strings.ToLower(strings.TrimSpace(r.InfoHash)),
+		File:     r.explicitFileSelectionKey(),
+	}
+	if guid := strings.TrimSpace(r.GUID); scope.InfoHash == "" && strings.HasPrefix(strings.ToLower(guid), "btih:") {
+		hash, _, _ := strings.Cut(guid[len("btih:"):], "/")
+		scope.InfoHash = strings.ToLower(hash)
+	}
+	scope.Season, scope.Episode, _ = r.EpisodeScope()
+	if scope.File == "" && scope.Episode == 0 {
+		scope.File = r.guidFileSelectionKey()
+	}
+	return scope
+}
+
 // HasExplicitFileTarget reports whether r narrows a multi-file release to a
 // specific file, archive member, or track rather than an episode.
 func (r Release) HasExplicitFileTarget() bool {

@@ -20,10 +20,11 @@ func routeFor(hw core.HWAccel) hardwareRoute {
 // A session tries a failed route at most once. Capacity skips are local to
 // the current start, so future runs can use the preferred device again.
 type hardwareFailover struct {
-	failed map[hardwareRoute]bool
-	from   core.HWAccel
-	last   hardwareRoute
-	reason string
+	failed           map[hardwareRoute]bool
+	from             core.HWAccel
+	last             hardwareRoute
+	reason           string
+	softwareToneOnly bool
 }
 
 func (f *hardwareFailover) reject(hw core.HWAccel, reason string) {
@@ -87,6 +88,9 @@ func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, faile
 		spec := original
 		spec.Accel, spec.Features = st.hw, st.feat
 		spec.vaapiToneDecision = nil
+		if routeFor(original.Accel) != routeFor(st.hw) {
+			spec.QSVMode = ""
+		}
 		prepare(&spec, st)
 		if !spec.usesHW() {
 			continue

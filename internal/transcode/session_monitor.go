@@ -722,6 +722,7 @@ func (s *Session) finish(r *run) {
 		}
 		if r.spec.usesHW() {
 			s.gpuFailover.reject(r.spec.Accel, "hardware device failed")
+			s.gpuFailover.softwareToneOnly = true
 		} else {
 			s.softwareToneMapOnly = true
 			s.forceCPU = true

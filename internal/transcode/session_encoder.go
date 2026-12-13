@@ -739,7 +739,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			}
 			s.m.guardDecode(spec, s.releaseID)
 		})
-		if spec.Accel.Name == AccelNone && len(s.gpuFailover.failed) > 0 {
+		if spec.Accel.Name == AccelNone && s.gpuFailover.softwareToneOnly {
 			spec.Features.softwareToneMapOnly = true
 		}
 	}

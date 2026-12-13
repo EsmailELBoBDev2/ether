@@ -690,7 +690,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				spec.Features.softwareToneMapOnly = s.softwareToneMapOnly
 				s.m.guardDecode(spec, s.req.ReleaseID)
 			})
-			if spec.Accel.Name == AccelNone && s.gpuFailover.reason == "hardware device failed" {
+			if spec.Accel.Name == AccelNone && s.gpuFailover.softwareToneOnly {
 				spec.Features.softwareToneMapOnly = true
 			}
 		}
@@ -863,6 +863,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			spec.Features.rejectOpenCLIfNoPlatforms(stderr.String())
 			if spec.usesHW() {
 				s.gpuFailover.reject(spec.Accel, "hardware device failed")
+				s.gpuFailover.softwareToneOnly = true
 			} else {
 				s.forceCPU = true
 				s.softwareToneMapOnly = true

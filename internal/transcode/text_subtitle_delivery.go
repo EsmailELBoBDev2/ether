@@ -167,7 +167,7 @@ waitForWindow:
 		}
 		if !attempted && ctx.Err() == nil && s.seekableTextSubtitles && !s.liveInput && !s.archiveInput && s.info.Duration > from && to > from &&
 			(!s.measuredMKV || n < len(s.measuredMKVCuts)) {
-			input := runSpec{Input: s.input, InputHeaders: s.inputHeaders}
+			input := runSpec{Input: s.input, InputHeaders: s.inputHeaders, Info: s.info}
 			lease, duration := s.inputLease, s.info.Duration
 			sourceDir = s.textSubtitleDir(index)
 			attempted = true

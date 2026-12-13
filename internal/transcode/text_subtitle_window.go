@@ -3,7 +3,11 @@ package transcode
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -62,6 +66,18 @@ func (s *Session) readTextSubtitleWindow(ctx context.Context, input runSpec, lea
 			return err
 		}
 
+		track := findStream(input.Info, index, "subtitle")
+		if input.Info.Container == "mkv" && track != nil && (track.Codec == "subrip" || track.Codec == "srt") {
+			cues, err := s.m.probeSubRipWindow(ctx, input, index, seek, end)
+			if err == nil {
+				buf.WriteByte(1)
+				return json.NewEncoder(buf).Encode(cues)
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+		}
+
 		args := []string{"-hide_banner", "-nostdin", "-v", "error", "-xerror", "-copyts", "-start_at_zero"}
 		args = append(args, inputSafetyArgs(input.Input, false)...)
 		args = append(args, httpInputArgs(input.Input, false)...)
@@ -78,8 +94,99 @@ func (s *Session) readTextSubtitleWindow(ctx context.Context, input runSpec, lea
 	if err != nil {
 		return nil, err
 	}
+	if raw[0] == 1 {
+		var cues []subtitles.Cue
+		err := json.Unmarshal(raw[1:], &cues)
+		return cues, err
+	}
 	// ParseASS reports an error when every cue is empty or a drawing.
 	// A clean extractor exit proves coverage even for those windows.
 	cues, _ := subtitles.ParseASS(string(raw[1:]))
+	return cues, nil
+}
+
+// A subtitle-only FFmpeg output checks its time limit at the next subtitle
+// packet. In a silent stretch that can be minutes beyond the requested end.
+// As with transport PGS, FFprobe checks the interval against all packets,
+// while stream selection limits the payloads written to stdout.
+func (m *Manager) probeSubRipWindow(ctx context.Context, input runSpec, index int, seek, end time.Duration) ([]subtitles.Cue, error) {
+	var origin time.Duration
+	if input.Info.FormatStartTime != nil {
+		origin = *input.Info.FormatStartTime
+	}
+	// Read a little beyond the requested end for interleaved/reordered packets.
+	const padding = 2 * time.Second
+	if origin > time.Duration(1<<63-1)-end-padding {
+		return nil, errors.New("subtitle interval overflows")
+	}
+	interval := "%" + subtitleWindowSeconds(end+origin+padding)
+	if seek > 0 && seek+origin > 0 {
+		interval = subtitleWindowSeconds(seek+origin) + interval
+	}
+	args := []string{"-v", "error", "-select_streams", strconv.Itoa(index), "-show_data",
+		"-show_entries", "packet=pts_time,duration_time,size,data:stream=index,codec_name:format=start_time",
+		"-of", "json=compact=1", "-read_intervals", interval, "-probesize", "5000000", "-analyzeduration", "2000000"}
+	args = append(args, inputSafetyArgs(input.Input, false)...)
+	args = append(args, httpInputArgs(input.Input, false)...)
+	args = appendInputHeaders(args, input.commandHeaders())
+	args = append(args, "-i", input.Input)
+
+	var stdout bytes.Buffer
+	var stderr tailWriter
+	if err := m.runner.Run(ctx, Command{Path: m.hardware().ffprobe, Args: args, Stdout: &boundedImageSubtitle{buf: &stdout}, Stderr: &stderr}); err != nil {
+		return nil, err
+	}
+	if stderr.String() != "" {
+		return nil, errors.New("subtitle probe reported an input error")
+	}
+	var result struct {
+		Packets []struct {
+			PTS      string `json:"pts_time"`
+			Duration string `json:"duration_time"`
+			Size     int    `json:"size,string"`
+			Data     string `json:"data"`
+		}
+		Streams []struct {
+			Index int
+			Codec string `json:"codec_name"`
+		}
+		Format struct {
+			Start string `json:"start_time"`
+		}
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		return nil, err
+	}
+	if len(result.Streams) != 1 || result.Streams[0].Index != index || result.Streams[0].Codec != "subrip" {
+		return nil, errors.New("SubRip stream missing from subtitle probe")
+	}
+	actualOrigin := parseSignedSeconds(result.Format.Start)
+	if actualOrigin == nil || *actualOrigin != origin {
+		if actualOrigin != nil && input.Info.FormatStartTime == nil {
+			input.Info.FormatStartTime = actualOrigin
+			return m.probeSubRipWindow(ctx, input, index, seek, end)
+		}
+		return nil, errors.New("subtitle probe clock origin changed")
+	}
+	var cues []subtitles.Cue
+	for _, packet := range result.Packets {
+		start := parseSignedSeconds(packet.PTS)
+		duration := parseSignedSeconds(packet.Duration)
+		if start == nil || duration == nil || *duration <= 0 {
+			return nil, errors.New("subtitle packet has no usable timing")
+		}
+		at := *start - origin
+		if at >= end || at+*duration <= seek {
+			continue
+		}
+		raw := probeExtradata(packet.Data)
+		if len(raw) != packet.Size {
+			return nil, errors.New("subtitle packet payload is incomplete")
+		}
+		body := strings.TrimSpace(subtitles.CleanCueText(strings.ReplaceAll(string(raw), "\r\n", "\n")))
+		if body != "" {
+			cues = append(cues, subtitles.Cue{Start: at, End: at + *duration, Text: body})
+		}
+	}
 	return cues, nil
 }

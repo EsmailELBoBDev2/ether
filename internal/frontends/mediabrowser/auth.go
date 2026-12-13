@@ -196,11 +196,18 @@ func (i *instance) authenticate(r *http.Request) (*frontend.Viewer, string, erro
 		if grants, ok := i.host.Identity.(frontend.GrantDeviceIdentity); ok {
 			claim := device(r)
 			boundViewer, stored, _, bindingErr := grants.ResolveGrantDevice(r.Context(), token, claim.ID)
+			if temporaryIdentityFailure(bindingErr) {
+				i.logIdentityFailure("device-binding", bindingErr)
+				return nil, "", bindingErr
+			}
 			// Device ids are form-decoded ("+" is a space, as Jellyfin does).
 			// A grant issued before that stored the literal "+" form.
 			if legacy := strings.ReplaceAll(claim.ID, " ", "+"); bindingErr != nil && legacy != claim.ID {
 				if bv, st, _, e := grants.ResolveGrantDevice(r.Context(), token, legacy); e == nil {
 					boundViewer, stored, bindingErr, claim.ID = bv, st, nil, legacy
+				} else if temporaryIdentityFailure(e) {
+					i.logIdentityFailure("device-binding", e)
+					return nil, "", e
 				}
 			}
 			// Jellyfin for Android's native player signs requests with the
@@ -208,6 +215,9 @@ func (i *instance) authenticate(r *http.Request) (*frontend.Viewer, string, erro
 			if base, ok := userScopedDeviceID(claim.ID, v.ID); bindingErr != nil && ok {
 				if bv, st, _, e := grants.ResolveGrantDevice(r.Context(), token, base); e == nil {
 					boundViewer, stored, bindingErr, claim.ID = bv, st, nil, base
+				} else if temporaryIdentityFailure(e) {
+					i.logIdentityFailure("device-binding", e)
+					return nil, "", e
 				}
 			}
 			// Roku appends the sanitized User.Name from the sign-in response
@@ -217,6 +227,9 @@ func (i *instance) authenticate(r *http.Request) (*frontend.Viewer, string, erro
 				if base, ok := rokuBaseDeviceID(claim.ID, frontend.ViewerDisplayName(v)); ok {
 					if bv, st, _, e := grants.ResolveGrantDevice(r.Context(), token, base); e == nil && isJellyfinRoku(st) {
 						boundViewer, stored, bindingErr, claim.ID = bv, st, nil, base
+					} else if temporaryIdentityFailure(e) {
+						i.logIdentityFailure("device-binding", e)
+						return nil, "", e
 					}
 				}
 			}
@@ -228,6 +241,9 @@ func (i *instance) authenticate(r *http.Request) (*frontend.Viewer, string, erro
 			if bindingErr != nil && i.protocol == "jellyfin" && frontend.JellyfinAndroidTVClient(claim.Client) {
 				if bv, st, _, e := grants.ResolveGrantDevice(r.Context(), token, ""); e == nil && frontend.JellyfinAndroidTVClient(st.Client) {
 					boundViewer, stored, bindingErr, claim.ID = bv, st, nil, st.ID
+				} else if temporaryIdentityFailure(e) {
+					i.logIdentityFailure("device-binding", e)
+					return nil, "", e
 				}
 			}
 			if bindingErr != nil || boundViewer == nil || boundViewer.ID != v.ID || stored.ID == "" || (claim.ID != "" && claim.ID != stored.ID) {
@@ -665,7 +681,7 @@ func (i *instance) logIdentityFailure(stage string, err error) {
 		reason = "canceled"
 	case errors.Is(err, frontend.ErrRateLimited):
 		reason = "rate-limited"
-	case errors.Is(err, frontend.ErrIdentityUnavailable):
+	case temporaryIdentityFailure(err):
 		reason = "unavailable"
 	}
 	i.host.Log.Debug("MediaBrowser authentication failed", "stage", stage, "reason", reason)

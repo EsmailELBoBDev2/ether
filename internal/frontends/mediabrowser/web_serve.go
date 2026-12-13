@@ -88,12 +88,20 @@ func serveWeb(w http.ResponseWriter, r *http.Request, emby bool, originFn origin
 			http.Error(w, "web player unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		raw, reconnect := compatibleWebAsset(rel, raw)
 		if rel == "index.html" {
 			raw = withWebExtras(raw)
+		}
+		if reconnect {
+			serveReconnectedWebAsset(w, r, rel, raw)
+			return
 		}
 		// Revalidate across Ether upgrades even though upstream filenames are hashed.
 		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeContent(w, r, rel, time.Time{}, bytes.NewReader(raw))
+		return
+	}
+	if serveCompatibleWebAsset(w, r, info, rel) {
 		return
 	}
 	http.ServeFile(w, r, info)

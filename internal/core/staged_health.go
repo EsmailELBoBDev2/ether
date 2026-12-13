@@ -26,6 +26,10 @@ type StagedHealth struct {
 	// pass (the check's own return value is the verdict then).
 	Done func(StagedHealthResult)
 
+	// Opened joins a successful open to this check. It returns whether
+	// the open belongs to the checked descriptor and was handled.
+	Opened func(context.Context, Release, []byte, *ReleaseEvidence) bool
+
 	started  atomic.Bool
 	finished chan struct{}
 	err      error
@@ -53,7 +57,7 @@ type StagedHealthResult struct {
 	// error is transient (network, shutdown) and proves nothing.
 	Err error
 	// Evidence holds the provider facts of the background stage, for the
-	// release-health report of a damaged release.
+	// release-health report.
 	Evidence *ReleaseEvidence
 }
 

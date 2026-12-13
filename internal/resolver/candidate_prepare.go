@@ -469,7 +469,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				}
 				// A staged check that passed its first stage reports once its
 				// background stage ends (stagedCheck.done).
-				if evidence != nil && !v.healthCached && !(staged.started() && v.healthy && v.err == nil) {
+				if evidence != nil && !v.healthCached && v.stagedHealth == nil {
 					s.releaseHealth.Observe(healthCtx, rel, append(healthKeys, searchHealthKeys...), v.nzb, evidence, v.err, v.healthy, false, true)
 				}
 				cancelHealth()

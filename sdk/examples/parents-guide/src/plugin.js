@@ -112,7 +112,7 @@ function titleIds(q) {
   if (!/^tt\d{5,10}$/.test(imdb)) imdb = "";
   var season = Number(q.season || 0);
   if (!isFinite(season) || season < 0 || season > 500 || Math.floor(season) !== season) season = 0;
-  return { type: type, tmdb: tmdb, imdb: imdb, season: season, title: str(q.title || q.titleText || q.name).trim() };
+  return { type: type, tmdb: tmdb, imdb: imdb, season: season, title: str(q.title || q.titleText || q.name).trim(), year: Number(q.year || 0) || 0 };
 }
 function idsUsable(ids) { return !!(ids.type && ids.imdb); }
 // Primary cache key prefers TMDB (Ether's own key space); IMDb is an alias.
@@ -276,6 +276,48 @@ var csm = {
     return parseCSMGuide(str(res.body), ids, url);
   }
 };
+
+// Kids-In-Mind has no IMDb/TMDB endpoint. Use conservative title/year page
+// candidates and accept a page only when its body contains the exact title
+// and year, avoiding false matches from guessed slugs.
+function kimSlug(title) { return str(title).toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^(the|a|an)-/, ""); }
+function kimBand(score) { score = Number(score); return score <= 0 ? "None" : score <= 3 ? "Mild" : score <= 6 ? "Moderate" : "Severe"; }
+var kidsInMind = {
+  id: "kidsinmind", name: "Kids-In-Mind", homepage: "https://kids-in-mind.com/", attribution: "Kids-In-Mind Parents Guide (kids-in-mind.com)", timeoutMs: 30000,
+  configured: function () { return true; },
+  headers: function () { return { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36", "Accept": "text/html,application/xhtml+xml" }; },
+  fetch: function (ids) {
+    if (!ids.title) throw new ProviderError("not_found", "Kids-In-Mind needs the title name to search its review pages.");
+    var slug = kimSlug(ids.title), letter = slug.charAt(0), candidates = [slug];
+    if (str(ids.title).toLowerCase().indexOf("the ") === 0) candidates.push(kimSlug(str(ids.title).slice(4)));
+    var body = "", url = "";
+    for (var i = 0; i < candidates.length; i++) {
+      url = "https://kids-in-mind.com/" + letter + "/" + candidates[i] + "-parents-guide-movie-review-rating.htm";
+      var res; try { res = ether.http.fetch({ method: "GET", url: url, headers: this.headers(), timeoutMs: this.timeoutMs }); } catch (_) { continue; }
+      if (Number(res && res.status) !== 200) continue;
+      body = str(res.body);
+      var titleRe = new RegExp("\\b" + str(ids.title).trim().replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&") + "\\b", "i");
+      if (titleRe.test(body) && (!ids.year || new RegExp("\\b" + ids.year + "\\b").test(body))) break;
+      body = "";
+    }
+    if (!body) throw new ProviderError("not_found", "Kids-In-Mind has no verified review for this title.");
+    return parseKidsInMind(body, ids, url);
+  }
+};
+function parseKidsInMind(body, ids, url) {
+  var report = newReport("kidsinmind", "Kids-In-Mind", kidsInMind.attribution, url), sections = [["sex", /SEX\/NUDITY\s+(\d+)/i], ["violence", /VIOLENCE\/GORE\s+(\d+)/i], ["profanity", /(?:LANGUAGE|PROFANITY)\s+(\d+)/i], ["substances", /SUBSTANCE USE/i]], found = 0;
+  for (var i = 0; i < sections.length; i++) {
+    var m = sections[i][1].exec(body); if (!m) continue;
+    var start = m.index, end = body.length;
+    for (var j = 0; j < sections.length; j++) { var next = sections[j][1].exec(body.slice(start + 1)); if (next) end = Math.min(end, start + 1 + next.index); }
+    var c = reportCategory(report, sections[i][0], sections[i][0]);
+    if (m[1] != null) c.severityText = kimBand(Number(m[1]));
+    addReportItem(report, sections[i][0], { sourceCategory: sections[i][0], text: htmlText(body.slice(start, end)), spoiler: false, lang: null, severity: null }); found++;
+  }
+  if (!found) throw new ProviderError("not_found", "Kids-In-Mind returned no recognizable content sections.");
+  finishReport(report, function (c) { return { original: c.severityText || null, band: bandFromText(c.severityText) }; });
+  return report;
+}
 function parseCSMGuide(body, ids, url) {
   var sections = [["sex", /Sex, Romance(?: &amp;| &) Nudity/i, "sex"], ["violence", /Violence(?: &amp;| &) Scariness/i, "violence"], ["profanity", /Language/i, "language"], ["substances", /Drinking, Drugs(?: &amp;| &) Smoking/i, "drugs"]];
   var report = newReport("commonsensemedia", "Common Sense Media", csm.attribution, url), found = 0;
@@ -400,7 +442,7 @@ function finishReport(report, severityOf) {
   }
 }
 
-var PROVIDERS = [imdb, csm];
+var PROVIDERS = [imdb, csm, kidsInMind];
 
 // ------------------------------------------------------- provider isolation
 
@@ -566,7 +608,7 @@ function refreshTitle(ids, opts) {
   try {
     for (var i = 0; i < providers.length; i++) {
       var p = providers[i];
-      if (p.id === "commonsensemedia" && reports.length) continue;
+      if ((p.id === "commonsensemedia" || p.id === "kidsinmind") && reports.length) continue;
       if (!p.configured()) continue;
       anyConfigured = true;
       var blocked = providerBlocked(p);

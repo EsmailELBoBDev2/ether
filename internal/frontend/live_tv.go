@@ -137,6 +137,12 @@ type LiveGuidePager interface {
 	GuidePage(context.Context, *Viewer, LiveGuidePageQuery) (LiveGuidePage, error)
 }
 
+// LiveGuideChannelResolver maps channel GUIDs to guide filters in request order.
+// GuidePage applies viewer policy to the returned channel IDs.
+type LiveGuideChannelResolver interface {
+	ResolveGuideChannelGUIDs(context.Context, *Viewer, []string) ([]string, error)
+}
+
 type LiveGuideWindowState string
 
 const (

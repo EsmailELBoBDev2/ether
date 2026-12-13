@@ -547,34 +547,48 @@ func (i *instance) programmes(w http.ResponseWriter, r *http.Request) {
 		writeGuideQueryError(w, err)
 		return
 	}
-	seen := make(map[string]bool)
-	hasChannelFilter := false
+	var channelGUIDs []string
 	for _, value := range route.Query(r.URL.Query(), "ChannelIds") {
 		for _, id := range strings.Split(value, ",") {
-			id = strings.TrimSpace(id)
-			if id == "" {
-				continue
-			}
-			hasChannelFilter = true
-			ch, e := i.host.LiveTV.ResolveChannelGUID(r.Context(), viewer, id)
-			if e != nil {
-				if errors.Is(e, frontend.ErrNotFound) || errors.Is(e, frontend.ErrUnauthorized) {
-					continue
-				}
-				writeGuideQueryError(w, e)
-				return
-			}
-			if !seen[ch.ID] {
-				q.Channels = append(q.Channels, ch.ID)
-				seen[ch.ID] = true
+			if id = strings.TrimSpace(id); id != "" {
+				channelGUIDs = append(channelGUIDs, id)
 			}
 		}
 	}
-	if hasChannelFilter && len(q.Channels) == 0 {
-		jsonReply(w, i.queryResult([]any{}, 0, programmeStartIndex(r)))
-		return
+	if len(channelGUIDs) > 0 {
+		q.Channels, err = i.guideChannelIDs(r.Context(), viewer, channelGUIDs)
+		if err != nil {
+			writeGuideQueryError(w, err)
+			return
+		}
+		if len(q.Channels) == 0 {
+			jsonReply(w, i.queryResult([]any{}, 0, programmeStartIndex(r)))
+			return
+		}
 	}
 	i.writeProgrammePages(w, r, viewer, q, -1)
+}
+
+func (i *instance) guideChannelIDs(ctx context.Context, viewer *frontend.Viewer, guids []string) ([]string, error) {
+	if resolver, ok := i.host.LiveTV.(frontend.LiveGuideChannelResolver); ok {
+		return resolver.ResolveGuideChannelGUIDs(ctx, viewer, guids)
+	}
+	var channelIDs []string
+	seen := make(map[string]bool)
+	for _, guid := range guids {
+		ch, err := i.host.LiveTV.ResolveChannelGUID(ctx, viewer, guid)
+		if errors.Is(err, frontend.ErrNotFound) || errors.Is(err, frontend.ErrUnauthorized) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !seen[ch.ID] {
+			channelIDs = append(channelIDs, ch.ID)
+			seen[ch.ID] = true
+		}
+	}
+	return channelIDs, nil
 }
 
 func (i *instance) recommendedProgrammes(w http.ResponseWriter, r *http.Request) {

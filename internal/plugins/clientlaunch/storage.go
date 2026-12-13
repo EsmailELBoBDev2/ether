@@ -62,6 +62,10 @@ func (s *Service) serveStorage(w http.ResponseWriter, r *http.Request, grant tic
 			}
 			entries = append(entries, rev)
 		}
+		if status := slotPrecondition(r, "", true); status != 0 {
+			w.WriteHeader(status)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string][]revision{spec.Path: entries})
 		return
@@ -81,6 +85,10 @@ func (s *Service) serveStorage(w http.ResponseWriter, r *http.Request, grant tic
 	case http.MethodGet, http.MethodHead:
 		f, err := os.Open(filename)
 		if errors.Is(err, os.ErrNotExist) {
+			if status := slotPrecondition(r, "", false); status != 0 {
+				w.WriteHeader(status)
+				return
+			}
 			http.NotFound(w, r)
 			return
 		}
@@ -99,6 +107,10 @@ func (s *Service) serveStorage(w http.ResponseWriter, r *http.Request, grant tic
 			return
 		}
 		w.Header().Set("ETag", rev.ETag)
+		if status := slotPrecondition(r, rev.ETag, true); status != 0 {
+			w.WriteHeader(status)
+			return
+		}
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Length", strconv.FormatInt(rev.Size, 10))
 		if r.Method == http.MethodGet {
@@ -166,24 +178,17 @@ func (s *Service) mutate(w http.ResponseWriter, r *http.Request, dir, filename s
 	defer s.writes.Unlock()
 	old, err := os.Open(filename)
 	exists := err == nil
+	var current revision
 	if exists {
-		var current revision
 		current, _, err = readRevision(old)
 		old.Close()
-		if err != nil {
-			w.WriteHeader(500)
-			return
-		}
-		if match := r.Header.Get("If-Match"); match != "" && match != "*" && match != current.ETag {
-			w.WriteHeader(http.StatusPreconditionFailed)
-			return
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		w.WriteHeader(500)
 		return
 	}
-	if !exists && r.Header.Get("If-Match") != "" || exists && r.Header.Get("If-None-Match") == "*" {
-		w.WriteHeader(http.StatusPreconditionFailed)
+	if status := slotPrecondition(r, current.ETag, exists); status != 0 {
+		w.WriteHeader(status)
 		return
 	}
 	if r.Method == http.MethodDelete {

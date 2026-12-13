@@ -2064,6 +2064,16 @@ func (s *Service) guideChannel(_ context.Context, c Channel) Channel {
 	return s.graphicsChannel(c)
 }
 
+// ceilMillis keeps candidates from the partial millisecond at an exclusive
+// upper bound. Readers check the decoded start against the exact bound.
+func ceilMillis(t time.Time) int64 {
+	ms := t.UnixMilli()
+	if time.UnixMilli(ms).Before(t) {
+		ms++
+	}
+	return ms
+}
+
 func (s *Service) programmes(ctx context.Context, c Channel, from, until time.Time) ([]Programme, error) {
 	if c.Personal != nil {
 		return s.personalProgrammes(ctx, c, c.personalViewer, from, until)
@@ -2100,7 +2110,7 @@ func (s *Service) programmes(ctx context.Context, c Channel, from, until time.Ti
 		return []Programme{p}, nil
 	}
 	// end_ms leads so the guide index can skip programmes that have already ended.
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND end_ms>? AND start_ms<? ORDER BY start_ms`, guideSource(c), c.GuideID, from.UnixMilli(), until.UnixMilli())
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND end_ms>? AND start_ms<? ORDER BY start_ms`, guideSource(c), c.GuideID, from.UnixMilli(), ceilMillis(until))
 	if err != nil {
 		return nil, err
 	}
@@ -2114,6 +2124,9 @@ func (s *Service) programmes(ctx context.Context, c Channel, from, until time.Ti
 		}
 		if err = json.Unmarshal(b, &p); err != nil {
 			return nil, err
+		}
+		if !p.Start.Before(until) {
+			continue
 		}
 		p.ChannelID = c.ID
 		p.ID = fmt.Sprintf("%s-%d", c.ID, p.Start.UnixMilli())
@@ -2412,7 +2425,7 @@ func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]C
 			if err = json.Unmarshal(b, &schedule); err != nil {
 				return err
 			}
-			out[k] = schedule
+			out[k] = slices.DeleteFunc(schedule, func(p Programme) bool { return !p.Start.Before(until) })
 		}
 		return rows.Err()
 	}
@@ -2426,7 +2439,7 @@ func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]C
 			return nil, err
 		}
 		pairs := guideKeySet(s.o.DB)
-		return out, scan([]any{string(data), from.UnixMilli(), until.UnixMilli()}, pairs)
+		return out, scan([]any{string(data), from.UnixMilli(), ceilMillis(until)}, pairs)
 	}
 
 	keys := make([]guideKey, 0, len(wanted))
@@ -2441,7 +2454,7 @@ func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]C
 			marks = append(marks, "(?,?)")
 			args = append(args, k.source, k.guide)
 		}
-		args = append(args, from.UnixMilli(), until.UnixMilli())
+		args = append(args, from.UnixMilli(), ceilMillis(until))
 		if err := scan(args, strings.Join(marks, ",")); err != nil {
 			return nil, err
 		}
@@ -2607,7 +2620,7 @@ func (s *Service) programmesLimitBatch(ctx context.Context, cs []Channel, from, 
 	for i, k := range order {
 		branches[i] = `SELECT * FROM (SELECT source_id,channel_id,data,start_ms FROM livetv_programmes
  WHERE source_id=? AND channel_id=? AND end_ms>? AND start_ms<? ORDER BY start_ms LIMIT ?) AS p`
-		args = append(args, k.source, k.channel, from.UnixMilli(), until.UnixMilli(), limit)
+		args = append(args, k.source, k.channel, from.UnixMilli(), ceilMillis(until), limit)
 	}
 	rows, err := s.o.DB.QueryContext(ctx, strings.Join(branches, " UNION ALL ")+" ORDER BY source_id,channel_id,start_ms", args...)
 	if err != nil {
@@ -2624,6 +2637,9 @@ func (s *Service) programmesLimitBatch(ctx context.Context, cs []Channel, from, 
 		var p Programme
 		if err := json.Unmarshal(b, &p); err != nil {
 			return nil, err
+		}
+		if !p.Start.Before(until) {
+			continue
 		}
 		for _, i := range want[k] {
 			q := p
@@ -2664,7 +2680,7 @@ func (s *Service) programmesLimit(ctx context.Context, c Channel, from, until ti
 		}
 		return ps, nil
 	}
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND end_ms>? AND start_ms<? ORDER BY start_ms LIMIT ?`, guideSource(c), c.GuideID, from.UnixMilli(), until.UnixMilli(), limit)
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND end_ms>? AND start_ms<? ORDER BY start_ms LIMIT ?`, guideSource(c), c.GuideID, from.UnixMilli(), ceilMillis(until), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -2678,6 +2694,9 @@ func (s *Service) programmesLimit(ctx context.Context, c Channel, from, until ti
 		}
 		if err = json.Unmarshal(b, &p); err != nil {
 			return nil, err
+		}
+		if !p.Start.Before(until) {
+			continue
 		}
 		p.ChannelID = c.ID
 		p.ID = fmt.Sprintf("%s-%d", c.ID, p.Start.UnixMilli())

@@ -60,7 +60,7 @@ const rank = (items: Bucket[] | undefined, leading?: (b: Bucket) => React.ReactN
     .filter((b) => b.label)
     .slice(0, 10)
     .map((b, i) => ({
-      key: `${b.label}-${i}`,
+      key: b.channelId ? `channel:${b.channelId}` : (b.key ?? `${b.label}-${i}`),
       label: b.label,
       value: hoursOf(b.watchedMs),
       detail: tn(b.plays, "{count} play", "{count} plays"),
@@ -129,7 +129,7 @@ export function Viewing({
         <Kpi
           label={t("Plays")}
           value={formatNumber(s.plays, 0)}
-          detail={tn(s.users.length, "{count} viewer", "{count} viewers")}
+          detail={tn(s.uniqueViewers ?? s.users.length, "{count} viewer", "{count} viewers")}
           icon={<PlayCircle size={18} />}
           tone="info"
         />
@@ -190,7 +190,7 @@ export function Viewing({
             height={180}
             valueFormat={(v) => fixed(v, v < 10 ? 1 : 0)}
             data={s.daily.map((b, i) => ({
-              key: `${b.label}-${i}`,
+              key: b.channelId ? `channel:${b.channelId}` : (b.key ?? `${b.label}-${i}`),
               label: b.label,
               value: hoursOf(b.watchedMs),
               detail: tn(b.plays, "{count} play", "{count} plays"),

@@ -15,6 +15,7 @@ export type Bucket = {
 
 export type Summary = {
   plays: number;
+  uniqueViewers?: number;
   watchedMs: number;
   bytes: number;
   completed: number;

@@ -56,12 +56,13 @@ type ownedShared struct {
 
 // ownedLease is a session's hold on a timeline.
 type ownedLease struct {
-	tl       *ownedTimeline
-	shared   *ownedShared
-	relay    *relayProducer // set for relay sessions
-	provider func() *providerChange
-	once     sync.Once
-	release  func()
+	tl          *ownedTimeline
+	passthrough *ownedShared
+	sharedRelay *sharedRelay
+	relay       *relayProducer // set for relay sessions
+	provider    func() *providerChange
+	once        sync.Once
+	release     func()
 }
 
 func (l *ownedLease) close() {
@@ -164,7 +165,7 @@ func (s *Service) acquirePassthrough(ss *session) *ownedLease {
 	}
 	sh.sessions[ss] = struct{}{}
 	st.mu.Unlock()
-	return &ownedLease{tl: sh.tl, shared: sh, provider: sh.p.servingProvider, release: func() {
+	return &ownedLease{tl: sh.tl, passthrough: sh, provider: sh.p.servingProvider, release: func() {
 		st.mu.Lock()
 		delete(sh.sessions, ss)
 		sh.refs--

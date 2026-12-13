@@ -5,7 +5,6 @@ import (
 	"errors"
 	"sort"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
@@ -73,13 +72,14 @@ func (d *dvrRuntime) yieldSession(ctx context.Context, capacity viewerCapacity) 
 		}
 		ss.mu.Lock()
 		var input *recordingInput
+		broadcast := ss.broadcast
 		eligible := ss.ready && !ss.closed
 		switch {
 		case eligible && capacity.account != "":
 			input = s.claimRecordingInput(ss, capacity)
 			eligible = input != nil
 		case eligible && capacity.encoder:
-			eligible = ss.owned != nil && ss.owned.relay != nil
+			eligible = s.claimRecordingEncoder(ss)
 		}
 		if !eligible {
 			ss.mu.Unlock()
@@ -91,6 +91,9 @@ func (d *dvrRuntime) yieldSession(ctx context.Context, capacity viewerCapacity) 
 		s.mu.Unlock()
 		ss.cancelWork()
 		ss.releaseClosedLocked(s, false)
+		if broadcast != nil && capacity.encoder {
+			s.broadcasts.discardCold(broadcast.broadcast)
+		}
 		s.notifySessionsChanged()
 		return true, input == nil || s.inputRelay.taps.inputReleased(input.ref)
 	}
@@ -141,9 +144,9 @@ func (s *Service) claimRecordingInput(ss *session, capacity viewerCapacity) *rec
 		}
 		return input
 	}
-	if owned := ss.owned; owned != nil && owned.shared != nil {
-		sh := owned.shared
-		st := s.owned()
+	if owned := ss.owned; owned != nil && owned.passthrough != nil {
+		sh := owned.passthrough
+		st := &s.direct
 		st.mu.Lock()
 		defer st.mu.Unlock()
 		if sh.refs != 1 || sh.ctx.Err() != nil {
@@ -155,7 +158,47 @@ func (s *Service) claimRecordingInput(ss *session, capacity viewerCapacity) *rec
 		}
 		return input
 	}
+	if owned := ss.owned; owned != nil && owned.sharedRelay != nil {
+		var input *recordingInput
+		s.retireRecordingRelay(owned.sharedRelay, func() bool {
+			input = claim(s.recordingGrant(owned.relay.sess.Load()))
+			return input != nil
+		})
+		return input
+	}
 	return claim(s.recordingGrant(ss))
+}
+
+func (s *Service) claimRecordingEncoder(ss *session) bool {
+	if lease := ss.broadcast; lease != nil {
+		b := lease.broadcast
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.closed || b.viewers != 1 || b.attaching != 0 {
+			return false
+		}
+		b.closed = true
+		b.cancel()
+		return true
+	}
+	if ss.owned == nil || ss.owned.relay == nil {
+		return false
+	}
+	if sh := ss.owned.sharedRelay; sh != nil {
+		return s.retireRecordingRelay(sh, func() bool { return true })
+	}
+	return true
+}
+
+func (s *Service) retireRecordingRelay(sh *sharedRelay, claim func() bool) bool {
+	s.direct.mu.Lock()
+	defer s.direct.mu.Unlock()
+	if sh.refs != 1 || sh.stopping != nil || !claim() {
+		return false
+	}
+	sh.stopping = make(chan struct{})
+	sh.retiring = true
+	return true
 }
 
 func (s *Service) recordingGrant(ss *session) *recordingInput {

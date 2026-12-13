@@ -25,6 +25,8 @@
 - Blank lines inside a subtitle no longer cut the rest of that line short, and styled (ASS) subtitles convert the same way everywhere.
 - Your chosen audio and subtitle tracks stay selected when playback moves to another copy.
 
+- Indexer pacing now decides each request's class from the same lane table it reports, so pacing and its diagnostics can no longer drift apart (thanks natedoggio, Refs #1450).
+
 ## Plex
 
 - Plex Web keeps Home rows that mix libraries (Trending, Top 10, Up Next, collections across libraries) instead of dropping them a moment after Home loads (thanks machetie, Refs #1447).

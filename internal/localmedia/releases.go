@@ -425,6 +425,11 @@ func (s *Service) SetProbe(ctx context.Context, fileID int64, probe json.RawMess
 
 // --- Needs a look ---
 
+// needsLookFile includes failed probes without changing a file's match or
+// removing it from its library.
+const needsLookFile = `(match_state='needs_look' OR
+	(probe_failed<>0 AND missing_since=0 AND match_state<>'ignored'))`
+
 // NeedsLook returns the queue, newest first, capped by limit (owner API).
 func (s *Service) NeedsLook(ctx context.Context, libraryID core.LibraryID, limit int) ([]NeedsLookItem, error) {
 	if limit <= 0 || limit > 500 {
@@ -432,7 +437,7 @@ func (s *Service) NeedsLook(ctx context.Context, libraryID core.LibraryID, limit
 	}
 	q := `SELECT f.id, f.root_id, f.relpath, f.size, f.match_kind, f.match_source, f.confidence
 		FROM local_files f JOIN local_roots r ON r.id=f.root_id
-		WHERE f.match_state='needs_look'`
+		WHERE ` + needsLookFile
 	var args []any
 	if libraryID != 0 {
 		q += ` AND r.library_id=?`

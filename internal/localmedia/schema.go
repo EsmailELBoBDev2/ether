@@ -120,7 +120,11 @@ CREATE INDEX local_files_runtime_review ON local_files(root_id, id)
 	const v12 = `UPDATE local_dirs SET mtime=0;`
 	store.Register("localmedia", 12, v12)
 	store.RegisterDialect("localmedia", 12, store.Postgres, v12)
-	const v13 = `ALTER TABLE local_files ADD COLUMN probe_failed INTEGER NOT NULL DEFAULT 0;`
+	const v13 = `
+ALTER TABLE local_files ADD COLUMN probe_failed INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX local_files_probe_failed_recent ON local_files(updated_at DESC, id)
+	WHERE probe_failed<>0 AND missing_since=0 AND match_state<>'ignored';
+`
 	store.Register("localmedia", 13, v13)
 	store.RegisterDialect("localmedia", 13, store.Postgres, v13)
 	// The guard only coordinates SQLite scan writes within one transaction.

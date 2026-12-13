@@ -307,8 +307,9 @@ func (s *Service) filesNeedingProbe(ctx context.Context, rootID, after int64, li
 	case !retryFailed:
 		q += ` AND f.probe_failed=0`
 	case retryDir != "":
-		q += ` AND (f.probe_failed=0 OR f.dir=? OR f.dir LIKE ? ESCAPE '\')`
-		args = append(args, retryDir, escapeLike(retryDir)+"/%")
+		q += ` AND (f.probe_failed=0 OR f.dir=? OR substr(f.dir, 1, length(CAST(? AS TEXT)))=?)`
+		prefix := retryDir + "/"
+		args = append(args, retryDir, prefix, prefix)
 	}
 	rows, err := s.db.QueryContext(ctx, q+` ORDER BY f.id LIMIT ?`, append(args, limit)...)
 	if err != nil {
@@ -341,8 +342,8 @@ func probeVersionArgs(f File) []any {
 }
 
 func (s *Service) markProbeFailed(ctx context.Context, f File) (bool, error) {
-	result, err := s.db.ExecContext(ctx, `UPDATE local_files SET probe_failed=1, updated_at=? WHERE probe_failed=0 AND `+
-		probeFileVersion, append([]any{s.now().Unix()}, probeVersionArgs(f)...)...)
+	result, err := s.db.ExecContext(ctx, `UPDATE local_files SET probe_failed=1, updated_at=? WHERE probe_failed=0 AND COALESCE(probe,'')=? AND `+
+		probeFileVersion, append([]any{s.now().Unix(), f.Probe}, probeVersionArgs(f)...)...)
 	if err != nil {
 		return false, err
 	}

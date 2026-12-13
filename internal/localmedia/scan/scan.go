@@ -183,13 +183,15 @@ type Summary struct {
 	DirsSeen     int64
 	DirsSkipped  int64 // fingerprint unchanged, not listed
 	Changes      int64
-	Pending      []Entry // still settling; re-check later, never emitted
+	Pending      []Entry // still settling, never emitted
+	Recheck      []Entry // newly observed pending versions that need a follow-up
 	SkippedLinks []string
 }
 
 type pendingSample struct {
-	size int64
-	mod  time.Time
+	size     int64
+	mod      time.Time
+	observed time.Time
 }
 
 // Scanner walks roots incrementally. The zero value is usable once State
@@ -293,7 +295,7 @@ func (s *Scanner) ScanRoot(ctx context.Context, rootID string) (Summary, error) 
 	if !ok {
 		return Summary{}, fmt.Errorf("scan: unknown root %q", rootID)
 	}
-	return s.scan(ctx, r, "", "", false)
+	return s.scan(ctx, r, "", "", false, false)
 }
 
 // Rescan rescans one directory of a root (for watch events and Arr
@@ -306,7 +308,18 @@ func (s *Scanner) Rescan(ctx context.Context, rootID, dirRel string) (Summary, e
 		return Summary{}, fmt.Errorf("scan: unknown root %q", rootID)
 	}
 	raw := slashClean(dirRel)
-	return s.scan(ctx, r, normName(raw), raw, true)
+	return s.scan(ctx, r, normName(raw), raw, true, false)
+}
+
+// RescanTree lists every directory in an owner-requested rescan, even
+// when a file's contents changed without moving the parent directory's mtime.
+func (s *Scanner) RescanTree(ctx context.Context, rootID, dirRel string) (Summary, error) {
+	r, ok := s.root(rootID)
+	if !ok {
+		return Summary{}, fmt.Errorf("scan: unknown root %q", rootID)
+	}
+	raw := slashClean(dirRel)
+	return s.scan(ctx, r, normName(raw), raw, true, true)
 }
 
 // PollOnce is one cheap rescan of a root, for network shares where file
@@ -342,7 +355,7 @@ type scanRun struct {
 	links        LinkResolver
 }
 
-func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel string, targeted bool) (Summary, error) {
+func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel string, targeted, force bool) (Summary, error) {
 	if s.State == nil || s.Sink == nil {
 		return Summary{}, errors.New("scan: State and Sink are required")
 	}
@@ -360,7 +373,7 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 	run := &scanRun{
 		s: s, root: root, rec: rec, haveRec: haveRec,
 		device: status.Device, now: s.now(),
-		force: s.Full || rec.DirTimesUnreliable, forceDir: targeted, forceRel: onlyDir,
+		force: force || s.Full || rec.DirTimesUnreliable, forceDir: targeted, forceRel: onlyDir,
 		moves: newMoveBuffer(8192),
 	}
 	paths := LinkPaths{}

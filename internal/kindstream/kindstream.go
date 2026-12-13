@@ -1534,54 +1534,9 @@ func openContainerOverVolumes(
 		closeAll()
 		return nil, err
 	}
-	// The archive directory already knows the member's size: a declared
-	// size that disagrees rejects the wrong member before any data reads.
-	if err := digests.checkSize(selected.Size); err != nil {
-		closeAll()
-		return nil, err
-	}
-	streamErr := selected.Streamable()
-	if streamErr == nil {
-		if format == archive.FormatZIP && len(selected.Extents) == 0 && selected.Size > 0 {
-			resolved, rerr := resolveZIPMemberAt(bufVols, zipEntries, nonDirIdx)
-			if rerr != nil {
-				closeAll()
-				return nil, wrapArchiveUnstreamable(rerr)
-			}
-			selected = resolved
-		}
-		mr, err := archive.NewMemberReader(selected, vols)
-		if err != nil {
-			closeAll()
-			return nil, wrapArchiveUnstreamable(err)
-		}
-		head, err := readMemberHead(mr, selected.Size)
-		if err != nil {
-			closeAll()
-			return nil, err
-		}
-		resolvedMIME, merr := verifyAndResolveMIME(head, declaredMIME, selected.Name)
-		if merr != nil {
-			closeAll()
-			return nil, merr
-		}
-		memberSrc := &containerMemberSource{
-			r:       mr,
-			size:    selected.Size,
-			name:    memberDisplayName(selected.Name),
-			mime:    resolvedMIME,
-			closers: closers,
-		}
-		keySum := sha256.Sum256([]byte(cacheSeed + "|" + selected.Name))
-		memberKey := "relmember-" + hex.EncodeToString(keySum[:12]) + "-" + memberSrc.name
-		return applyDigests(ctx, memberSrc, digests, maxBytes, memberKey, deps)
-	}
-	if errors.Is(streamErr, archive.ErrCompressed) || errors.Is(streamErr, archive.ErrSolid) {
-		defer closeAll()
-		return extractFromOpenVolumes(ctx, vols, cacheSeed, format, memberName, selected, nonDirIdx, declaredMIME, maxBytes, digests, deps)
-	}
-	closeAll()
-	return nil, wrapArchiveUnstreamable(streamErr)
+	return openResolvedMember(ctx, vols, bufVols, closers, zipEntries, selected, nonDirIdx, declaredMIME, maxBytes, digests, cacheSeed, deps, func() (ByteSource, error) {
+		return extractFromOpenVolumes(ctx, vols, cacheSeed, format, selected, nonDirIdx, declaredMIME, maxBytes, digests, deps)
+	})
 }
 
 // ---------------------------------------------------------------------------

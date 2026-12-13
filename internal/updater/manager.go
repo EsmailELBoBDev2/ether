@@ -200,13 +200,13 @@ type Manager struct {
 	announced      string // last version OnAvailable accepted
 	client         Checker
 	clientKey      string
+	attemptedKey   string
 	disabledReason string
 	noKey          bool // build has no release key: never check
 	state          string
 	available      *Update
 	failed         *FailedUpdate
 	staged         string // verified download for available
-	stagedVersion  string
 	requested      bool
 	force          bool
 	lastCheck      time.Time
@@ -330,11 +330,14 @@ func NewManager(opts ManagerOptions) *Manager {
 		cfg := opts.Config()
 		if !cfg.Enabled {
 			m.disabledReason = disabledBySettingsReason
-		} else if c, err := opts.NewClient(cfg); err != nil {
-			m.disabledReason = err.Error()
-			m.noKey = errors.Is(err, ErrNoPublicKey)
 		} else {
-			m.client, m.clientKey = c, clientKey(cfg)
+			m.attemptedKey = clientKey(cfg)
+			if c, err := opts.NewClient(cfg); err != nil {
+				m.disabledReason = err.Error()
+				m.noKey = errors.Is(err, ErrNoPublicKey)
+			} else {
+				m.client, m.clientKey = c, m.attemptedKey
+			}
 		}
 	}
 	return m
@@ -347,7 +350,7 @@ func (m *Manager) Enabled() bool {
 	cfg := m.opts.Config()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return cfg.Enabled && m.client != nil
+	return cfg.Enabled && m.client != nil && clientKey(cfg) == m.clientKey
 }
 
 // Wake prompts the manager to re-evaluate settings immediately.
@@ -476,27 +479,19 @@ func (m *Manager) step(ctx context.Context) {
 	} else if m.idleSince.IsZero() {
 		m.idleSince = now
 	}
-	if !cfg.Enabled {
-		m.client, m.clientKey = nil, ""
-		m.disabledReason = disabledBySettingsReason
-		m.resetAvailableLocked()
-		m.requested, m.force = false, false
-		m.checkPending = false
-		m.state = StateIdle
-		m.mu.Unlock()
-		m.stopDrain(ctx)
-		return
-	}
-	enabled := m.opts.NewClient != nil && !m.noKey
+	validSource := m.reconcileSourceLocked(cfg)
+	enabled := cfg.Enabled && m.opts.NewClient != nil && !m.noKey
 	// Correcting a badly advanced system clock must not defer checks for
 	// days. Keep at most one normal polling interval after the correction.
 	if now.Before(m.lastCheck) && m.nextCheck.Sub(now) > m.opts.PollInterval {
 		m.nextCheck = now.Add(m.opts.PollInterval)
 	}
-	// A channel/feed change in settings, or turning checks back on, re-checks right away.
-	due := !now.Before(m.nextCheck) || m.client == nil || feedKey != m.clientKey
+	due := !now.Before(m.nextCheck) || (!validSource && feedKey != m.attemptedKey)
 	stop := m.restarting
 	m.mu.Unlock()
+	if !validSource {
+		m.stopDrain(ctx)
+	}
 	if stop || !enabled {
 		return
 	}
@@ -595,20 +590,47 @@ func (m *Manager) DismissInstalled() error {
 	return removeIfExists(InstalledPath(m.opts.Dir))
 }
 
+// reconcileSourceLocked invalidates offers and manual requests from a feed
+// that is no longer selected, even if the new client cannot be built.
+func (m *Manager) reconcileSourceLocked(cfg config.Updates) bool {
+	if cfg.Enabled && m.client != nil && m.clientKey == clientKey(cfg) {
+		return true
+	}
+	m.client, m.clientKey = nil, ""
+	if !cfg.Enabled {
+		m.attemptedKey = ""
+		m.disabledReason = disabledBySettingsReason
+		m.checkPending = false
+	}
+	m.resetAvailableLocked()
+	m.requested, m.force = false, false
+	m.state = StateIdle
+	return false
+}
+
 func (m *Manager) check(ctx context.Context, now time.Time) {
 	cfg := m.opts.Config()
+	key := clientKey(cfg)
+	m.mu.Lock()
+	validSource := m.reconcileSourceLocked(cfg)
+	m.checkPending = false
+	m.checking = cfg.Enabled
+	client := m.client
+	if cfg.Enabled {
+		m.attemptedKey = key
+	}
+	m.mu.Unlock()
+	if !validSource {
+		m.stopDrain(ctx)
+	}
 	if !cfg.Enabled {
-		m.mu.Lock()
-		m.checkPending = false
-		m.mu.Unlock()
 		return
 	}
-	m.mu.Lock()
-	m.checkPending = false
-	m.checking = true
 	defer func() { m.mu.Lock(); m.checking = false; m.mu.Unlock() }()
-	if key := clientKey(cfg); m.client == nil || key != m.clientKey {
+	if client == nil {
 		c, err := m.opts.NewClient(cfg)
+		now = m.opts.Now().Round(0)
+		m.mu.Lock()
 		if err != nil {
 			m.noKey = errors.Is(err, ErrNoPublicKey)
 			if m.noKey {
@@ -621,15 +643,13 @@ func (m *Manager) check(ctx context.Context, now time.Time) {
 			return
 		}
 		m.client, m.clientKey, m.disabledReason = c, key, ""
-		m.resetAvailableLocked()
-	}
-	client := m.client
-	m.mu.Unlock()
-	if client == nil {
-		return
+		client = c
+		m.mu.Unlock()
 	}
 
 	upd, err := client.Check(ctx)
+	now = m.opts.Now().Round(0)
+	cfg = m.opts.Config()
 
 	var announce string
 	defer func() {
@@ -646,7 +666,17 @@ func (m *Manager) check(ctx context.Context, now time.Time) {
 		m.mu.Unlock()
 	}()
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	release := false
+	defer func() {
+		m.mu.Unlock()
+		if release {
+			m.stopDrain(ctx)
+		}
+	}()
+	if !m.reconcileSourceLocked(cfg) {
+		release = true
+		return
+	}
 	m.lastCheck = now
 	if err != nil {
 		if ctx.Err() == nil {
@@ -666,11 +696,16 @@ func (m *Manager) check(ctx context.Context, now time.Time) {
 		upd = nil
 	}
 	if upd == nil {
+		release = true
 		m.resetAvailableLocked()
 		m.requested, m.force = false, false
 		return
 	}
-	if m.available == nil || m.available.Version() != upd.Version() {
+	if !sameOffer(m.available, upd) {
+		if m.available != nil {
+			m.requested, m.force = false, false
+			release = true
+		}
 		m.resetAvailableLocked()
 		m.log.Info("updater: update available", "current", m.opts.CurrentVersion, "available", upd.Version(), "kind", upd.Artifact.Kind)
 	}
@@ -678,6 +713,15 @@ func (m *Manager) check(ctx context.Context, now time.Time) {
 		announce = upd.Version()
 	}
 	m.available = upd
+	if ok, _ := m.selfApplicableLocked(upd); !ok {
+		m.requested, m.force = false, false
+	}
+}
+
+// A staged file belongs to one artifact. Release notes and rollout metadata
+// can change without invalidating the binary.
+func sameOffer(a, b *Update) bool {
+	return a != nil && b != nil && a.Version() == b.Version() && *a.Artifact == *b.Artifact
 }
 
 // pollDelay is the poll interval with random jitter, never shorter than
@@ -698,7 +742,7 @@ func (m *Manager) resetAvailableLocked() {
 		_ = os.Remove(m.staged)
 	}
 	m.available = nil
-	m.staged, m.stagedVersion = "", ""
+	m.staged = ""
 	m.downloadAfter, m.applyAfter = time.Time{}, time.Time{}
 }
 
@@ -737,7 +781,7 @@ func (m *Manager) advance(ctx context.Context, now time.Time) {
 		m.stopDrain(ctx)
 		return
 	}
-	if m.staged == "" || m.stagedVersion != upd.Version() {
+	if m.staged == "" {
 		if now.Before(m.downloadAfter) {
 			m.state = StateIdle
 			m.mu.Unlock()
@@ -764,7 +808,7 @@ func (m *Manager) advance(ctx context.Context, now time.Time) {
 			m.mu.Unlock()
 			return
 		}
-		m.staged, m.stagedVersion = path, upd.Version()
+		m.staged = path
 		m.lastErr = ""
 		m.state = StateStaged
 		m.mu.Unlock()
@@ -907,7 +951,7 @@ func (m *Manager) apply(now time.Time, upd *Update, staged string) {
 		m.lastErr = msg + ": " + err.Error()
 		m.applyAfter = now.Add(m.opts.RetryInterval)
 		if redownload {
-			m.staged, m.stagedVersion = "", ""
+			m.staged = ""
 		}
 		m.state = StateStaged
 		m.mu.Unlock()
@@ -1176,7 +1220,7 @@ func (m *Manager) UpdateNow(force bool) error {
 	if !cfg.Enabled {
 		return fmt.Errorf("%w: %s", ErrUpdatesDisabled, disabledBySettingsReason)
 	}
-	if m.client == nil {
+	if m.client == nil || m.clientKey != clientKey(cfg) {
 		if m.disabledReason != "" {
 			return fmt.Errorf("%w: %s", ErrUpdatesDisabled, m.disabledReason)
 		}
@@ -1281,7 +1325,7 @@ func (m *Manager) Status() ManagerStatus {
 	start, end := windowBounds(cfg)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	enabled := cfg.Enabled && m.client != nil
+	enabled := cfg.Enabled && m.client != nil && m.clientKey == clientKey(cfg)
 	disabledReason := m.disabledReason
 	if !cfg.Enabled {
 		disabledReason = disabledBySettingsReason
@@ -1318,7 +1362,7 @@ func (m *Manager) Status() ManagerStatus {
 		return &t
 	}
 	st.LastCheck = tp(m.lastCheck)
-	if st.Enabled {
+	if cfg.Enabled && (st.Enabled || m.attemptedKey == clientKey(cfg)) {
 		st.NextCheck = tp(m.nextCheck)
 	}
 	st.IdleSince = tp(m.idleSince)
@@ -1333,7 +1377,7 @@ func (m *Manager) Status() ManagerStatus {
 			Kind:     m.available.Artifact.Kind,
 			NotesURL: mf.NotesURL,
 			Notes:    mf.Notes,
-			Staged:   m.staged != "" && m.stagedVersion == mf.Version,
+			Staged:   m.staged != "",
 		}
 		if !mf.PublishedAt.IsZero() {
 			pub := mf.PublishedAt

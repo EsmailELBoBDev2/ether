@@ -60,12 +60,19 @@ export async function fetchAgentStatus(): Promise<AgentStatus> {
   return parseAgentStatus(await apiFetch<unknown>("/agent/status"));
 }
 
+function threadDate(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (typeof value !== "number") return undefined;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+}
+
 export function parseThreads(value: unknown): AgentThreadSummary[] {
   return listOf<Record_>(value, "threads").map((thread) => ({
     id: String(thread.id ?? ""),
     title: typeof thread.title === "string" && thread.title ? thread.title : t("Conversation"),
-    createdAt: typeof thread.createdAt === "string" ? thread.createdAt : undefined,
-    updatedAt: typeof thread.updatedAt === "string" ? thread.updatedAt : undefined,
+    createdAt: threadDate(thread.createdAt),
+    updatedAt: threadDate(thread.updatedAt),
   }));
 }
 

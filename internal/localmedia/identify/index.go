@@ -455,6 +455,8 @@ func (ix *index) identifyItem(ctx context.Context, it item) (Proposal, error) {
 		return p, nil
 	}
 
+	p.NeedsLook = parsed.InvalidEpisodeRange
+
 	// Kind from signals gathered so far.
 	if parsed.IsTV {
 		p.Kind = KindEpisode
@@ -489,7 +491,7 @@ func (ix *index) identifyItem(ctx context.Context, it item) (Proposal, error) {
 		if nd.Season >= 0 {
 			p.Season = nd.Season
 		}
-		if nd.Episode >= 0 && len(p.Episodes) == 0 {
+		if nd.Episode >= 0 && len(p.Episodes) == 0 && !parsed.InvalidEpisodeRange {
 			p.Episodes = []int{nd.Episode}
 			p.Kind = KindEpisode
 		}
@@ -602,6 +604,9 @@ func (ix *index) arrProposal(p Proposal, info ArrInfo, parsed parsedName, fc fol
 			p.AirDate = arr.AirDate
 		}
 		ix.finishEpisodeNumbers(&p, parsed, arr.IDs)
+		if parsed.InvalidEpisodeRange && len(p.Episodes) == 0 && len(arr.Absolute) == 0 && arr.AirDate == "" {
+			p.NeedsLook = true
+		}
 	}
 	if !arr.IDs.empty() {
 		ck := "movie"

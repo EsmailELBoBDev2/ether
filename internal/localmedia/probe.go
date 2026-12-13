@@ -274,7 +274,9 @@ func (s *Service) MediaInfoOf(ctx context.Context, fileID int64) (core.MediaInfo
 	if !ok {
 		return core.MediaInfo{}, false, nil
 	}
-	return p.ClientMediaInfo(f.Size), true, nil
+	info := p.ClientMediaInfo(f.Size)
+	info.UnmappedEpisodeTimeline = len(f.Episodes) > 1
+	return info, true, nil
 }
 
 // ReleaseMediaInfo returns the stored MediaInfo for a native local-file

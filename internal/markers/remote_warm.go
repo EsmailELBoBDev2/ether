@@ -16,7 +16,7 @@ func (s *Service) CanWarmMarkers(title core.Title) bool {
 }
 
 func (s *Service) WarmMarkers(title core.Title, info core.MediaInfo) []<-chan struct{} {
-	if info.Estimated || info.Duration <= 0 {
+	if info.UnmappedEpisodeTimeline || info.Estimated || info.Duration <= 0 {
 		return nil
 	}
 	introDB, imdb, season, episode := s.remoteMarkerIDs(title)

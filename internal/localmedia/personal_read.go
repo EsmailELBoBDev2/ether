@@ -203,7 +203,7 @@ func appendPersonalRows(ctx context.Context, read store.Querier, libraryID core.
 		return len(folders), err
 	}
 	items, err := queryPersonalItems(ctx, read, `
-		SELECT p.file_id,f.root_id,p.library_id,p.parent_path,f.relpath,p.folder_chain,p.title,f.size,p.mtime,f.probe,COALESCE(pf.id,0)
+		SELECT p.file_id,f.root_id,p.library_id,p.parent_path,f.relpath,p.folder_chain,p.title,f.size,p.mtime,f.probe,COALESCE(pf.id,0),f.mtime,f.key_volume,f.key_index
 		FROM (`+pick+`) page JOIN local_personal p ON p.file_id=page.entry_id
 		JOIN local_files f ON f.id=p.file_id
 		LEFT JOIN local_personal_folders pf ON pf.library_id=p.library_id AND pf.path=p.parent_path`+order, args...)

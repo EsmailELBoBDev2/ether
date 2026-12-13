@@ -66,6 +66,15 @@ func (v FileVersion) Changed(other FileVersion) bool {
 	return v.Size != other.Size || !v.ModTime.Equal(other.ModTime) || v.Key.ReplacedBy(other.Key)
 }
 
+// ObserveFileVersion reads the same size, mtime and file key used by scans.
+func ObserveFileVersion(path string) (FileVersion, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return FileVersion{}, err
+	}
+	return FileVersion{Size: info.Size(), ModTime: info.ModTime(), Key: fileKeyOf(path, info)}, nil
+}
+
 // Kind classifies an entry by extension or disc-folder shape.
 type Kind uint8
 

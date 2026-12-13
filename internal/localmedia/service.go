@@ -302,6 +302,16 @@ func (s *Service) CreateRoot(ctx context.Context, libraryID core.LibraryID, root
 	return s.GetRoot(ctx, id)
 }
 
+// PlaybackDevice reads the current root binding through the file and root primary keys.
+func (s *Service) PlaybackDevice(ctx context.Context, fileID int64) string {
+	var device string
+	if err := s.db.QueryRowContext(ctx, `SELECT r.device_id FROM local_files f
+		JOIN local_roots r ON r.id=f.root_id WHERE f.id=?`, fileID).Scan(&device); err != nil {
+		return ""
+	}
+	return device
+}
+
 func (s *Service) GetRoot(ctx context.Context, id int64) (Root, error) {
 	r, err := scanRoot(s.db.QueryRowContext(ctx, `SELECT `+rootCols+` FROM local_roots r`+RootNodeJoinSQL+` WHERE r.id=?`, s.nodeID, id))
 	if errors.Is(err, sql.ErrNoRows) {

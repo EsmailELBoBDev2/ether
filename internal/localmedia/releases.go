@@ -246,9 +246,11 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 			continue
 		}
 		seen[h.physical] = true
+		var coordinate core.EpisodeNumber
 		category := 2000
 		if h.MatchKind == "episode" {
 			category = 5000
+			coordinate = core.EpisodeNumber{Season: season, Episode: episode}
 			info.Seasons = []int{season}
 			info.AbsoluteEpisodes = nil
 			info.Episodes = nil
@@ -272,7 +274,7 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 		out = append(out, core.Release{
 			ID:   ReleaseIDFor(guid),
 			GUID: guid, Name: name, Indexer: "Local files", Protocol: "direct",
-			Size: size, Info: info, Category: category,
+			Size: size, Info: info, Category: category, LocalEpisode: coordinate,
 			TitleIDs: core.IDs{TMDB: id.TMDB, IMDB: id.IMDB, TVDB: id.TVDB}, TitleIDsEchoed: true,
 			PubDate: h.ModTime, Grabs: 1_000_000,
 		})
@@ -760,7 +762,7 @@ func (s *Service) ListPersonal(ctx context.Context, libraryID core.LibraryID, li
 	if offset < 0 {
 		offset = 0
 	}
-	q := `SELECT f.id, f.root_id, p.library_id, p.parent_path, f.relpath, p.folder_chain, p.title, f.size, f.mtime, f.probe, COALESCE(pf.id, 0)
+	q := `SELECT f.id, f.root_id, p.library_id, p.parent_path, f.relpath, p.folder_chain, p.title, f.size, f.mtime, f.probe, COALESCE(pf.id, 0), f.mtime, f.key_volume, f.key_index
 		FROM local_personal p
 		JOIN local_files f ON f.id=p.file_id
 		LEFT JOIN local_personal_folders pf ON pf.library_id=p.library_id AND pf.path=p.parent_path

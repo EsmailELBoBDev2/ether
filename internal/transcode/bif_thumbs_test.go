@@ -653,7 +653,7 @@ func TestSequentialFindroidPrefetchRetainsFarWindow(t *testing.T) {
 	}
 	job.enqueuePreview(request(42), interval)
 	last := job.pending[len(job.pending)-1].Request
-	if len(job.pending) != 7 || last.Start != 6100*time.Second || last.Slots != 10 {
+	if len(job.pending) != 1 || last.Start != 100*time.Second || last.Slots != 610 {
 		t.Fatalf("prefetch queue has %d windows and ends at %+v", len(job.pending), last)
 	}
 }

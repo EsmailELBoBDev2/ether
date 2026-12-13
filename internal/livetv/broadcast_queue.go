@@ -12,6 +12,8 @@ type broadcastQueuedFrame struct {
 	charge int64
 }
 
+const broadcastPictureHandoff = 2
+
 // Encoder scheduling must not stop the output clock or discard PCM. Reserve
 // six seconds of ticks. Beyond a second of backlog, retain ten pictures per
 // second while preserving every audio tick. Pictures keep advancing during a
@@ -40,9 +42,15 @@ func newBroadcastFrameQueue(fps int) *broadcastFrameQueue {
 }
 
 func (q *broadcastFrameQueue) push(frame transcode.RawFrame, forcePicture, slowEncoder bool) (changed, repeating bool, pending int) {
+	return q.pushReserved(frame, forcePicture, slowEncoder, 0)
+}
+
+// pushReserved takes ownership of a startup picture reservation, if present.
+func (q *broadcastFrameQueue) pushReserved(frame transcode.RawFrame, forcePicture, slowEncoder bool, charge int64) (changed, repeating bool, pending int) {
 	q.mu.Lock()
 	if q.closed {
 		q.mu.Unlock()
+		transcode.ReleaseRawLookahead(charge)
 		return false, false, 0
 	}
 	frame = frame.RetainVideo()
@@ -60,8 +68,11 @@ func (q *broadcastFrameQueue) push(frame transcode.RawFrame, forcePicture, slowE
 	// Preserve the output clock, exact cut pictures and every audio tick.
 	// Beyond the small handoff allowance, request room for each new picture.
 	repeat := q.repeating && (q.tick%3 != 0 || pending >= q.fps*6)
-	var charge int64
-	if pending >= 2 && !forcePicture && !repeat && q.held.Video != nil {
+	samePicture := len(frame.Video) > 0 && len(frame.Video) == len(q.held.Video) && &frame.Video[0] == &q.held.Video[0]
+	if pending < broadcastPictureHandoff || forcePicture || repeat || samePicture {
+		transcode.ReleaseRawLookahead(charge)
+		charge = 0
+	} else if charge == 0 && q.held.Video != nil {
 		size := int64(len(frame.Video))
 		if transcode.TryRawLookahead(size) {
 			charge = size

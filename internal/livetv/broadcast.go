@@ -959,11 +959,7 @@ func (b *broadcast) run() {
 			b.startupUntil = time.Time{}
 			b.logger.Info("broadcast startup burst finished", "lead", b.lead, "elapsed", now.Sub(b.origin))
 		}
-		// Feed a bounded amount ahead of the encoder. Startup must not turn a
-		// healthy fast encoder into a video-degradation event through queue growth.
-		// Due ticks still enter the continuous PCM queue: pacing those behind a
-		// slow encoder would prevent the queue's picture degradation from helping.
-		if b.bursting && scheduled.After(now) && (scheduled.After(now.Add(headroom)) || b.startupQueueFull()) {
+		if b.bursting && scheduled.After(now.Add(headroom)) {
 			timer.Reset(2 * time.Millisecond)
 			continue
 		}
@@ -1033,6 +1029,20 @@ func (b *broadcast) acceptFrame(f *transcode.RawFrame, ok bool) bool {
 }
 
 func (b *broadcast) step(now time.Time) bool {
+	b.waitingProgramme = false
+	var startupPictures map[*broadcastFrameQueue]int64
+	if b.bursting && now.After(time.Now()) {
+		var ready bool
+		startupPictures, ready = b.reserveStartupPictures()
+		defer func() {
+			for _, charge := range startupPictures {
+				transcode.ReleaseRawLookahead(charge)
+			}
+		}()
+		if !ready {
+			return false
+		}
+	}
 	// Slot IDs change with each airing. Sweep expired backoffs on the
 	// playout clock without walking the map on every frame.
 	if len(b.retry) > 0 && !now.Before(b.nextRetrySweep) {
@@ -1044,7 +1054,6 @@ func (b *broadcast) step(now time.Time) bool {
 		b.nextRetrySweep = now.Add(5 * time.Second)
 	}
 
-	b.waitingProgramme = false
 	b.burstReady = false
 	fresh := false
 	previousPCM := b.lastFrame.PCM
@@ -1892,7 +1901,9 @@ func (b *broadcast) step(now time.Time) bool {
 		if b.burstNoWait {
 			r.queue.setTolerance(int(max(0, b.lead-2*time.Second) * time.Duration(b.format.FPSNum) / time.Duration(b.format.FPSDen) / time.Second))
 		}
-		changed, repeating, pending := r.queue.push(frame, cut, slow)
+		charge := startupPictures[r.queue]
+		delete(startupPictures, r.queue)
+		changed, repeating, pending := r.queue.pushReserved(frame, cut, slow, charge)
 		if changed {
 			b.logger.Info("broadcast encoder video cadence changed", "rendition", id, "repeating", repeating, "pendingTicks", pending, "tick", b.tick)
 		}
@@ -1979,24 +1990,37 @@ func (b *broadcast) latchMomentInput(plan broadcastPlan, now time.Time) {
 	}
 }
 
-func (b *broadcast) startupQueueFull() bool {
+// Reserve before consuming an input tick so speculative production waits for
+// the encoder when the shared picture budget fills. Due ticks keep their usual
+// cadence and audio under encoder pressure.
+func (b *broadcast) reserveStartupPictures() (map[*broadcastFrameQueue]int64, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	var reservations map[*broadcastFrameQueue]int64
+	pictureBytes := int64(b.format.Width) * int64(b.format.Height) * 3 / 2
+	limit := max(1, b.format.FPSNum/b.format.FPSDen/2)
 	for _, r := range b.renditions {
 		r.queue.mu.Lock()
 		pending := len(r.queue.frames) - r.queue.head
 		r.queue.mu.Unlock()
-		fps := max(1, b.format.FPSNum/b.format.FPSDen)
-		limit := max(1, fps/2)
 		// A startup speed sample includes encoder priming and is not a
 		// sustainable throughput measurement. Pace the burst before queue
 		// pressure can reduce pictures; hosts without burst margin simply
 		// retain the smaller lead at the bounded startup deadline.
 		if pending >= limit {
-			return true
+			return reservations, false
+		}
+		if pending >= broadcastPictureHandoff {
+			if !transcode.TryRawLookahead(pictureBytes) {
+				return reservations, false
+			}
+			if reservations == nil {
+				reservations = make(map[*broadcastFrameQueue]int64)
+			}
+			reservations[r.queue] = pictureBytes
 		}
 	}
-	return false
+	return reservations, true
 }
 
 // The startup cushion is measured at the published edge, not at the producer

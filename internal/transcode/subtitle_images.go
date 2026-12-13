@@ -65,28 +65,22 @@ func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track 
 							return err
 						}
 					} else {
-						index, err := m.pgsIndexes.read(ctx, source, src, size, track, info)
-						if err == nil && len(index.lines) > 0 {
-							raw, err := index.indexedWindow(ctx, src, size, start, end, origin)
-							if err == nil {
-								release()
-								buf.WriteByte(1)
-								buf.Write(raw)
-								return nil
-							}
-						}
-						if index != nil && ctx.Err() == nil {
-							raw, err := index.clusterWindow(ctx, src, size, seek, end, origin)
-							if err == nil {
-								release()
-								buf.WriteByte(0)
-								buf.Write(raw)
-								return nil
-							}
-						}
+						raw, complete, err := m.readMatroskaPGSWindow(ctx, source, src, size, track, info, seek, start, end, origin)
 						release()
-						if err := ctx.Err(); err != nil {
-							return err
+						if err == nil {
+							if complete {
+								buf.WriteByte(1)
+							} else {
+								buf.WriteByte(0)
+							}
+							buf.Write(raw)
+							return nil
+						}
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						if m.log != nil {
+							m.log.Debug("Matroska subtitle window falling back to FFmpeg", "source", source, "track", track.Index, "start", start, "err", err)
 						}
 					}
 				}
@@ -143,6 +137,21 @@ func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track 
 		return ImageSubtitleArtifact{}, err
 	}
 	return imageSubtitleArtifact(data), nil
+}
+
+func (m *Manager) readMatroskaPGSWindow(ctx context.Context, source string, src io.ReaderAt, size int64, track core.StreamInfo, info core.MediaInfo, seek, start, end, origin time.Duration) ([]byte, bool, error) {
+	index, err := m.pgsIndexes.read(ctx, source, src, size, track, info)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(index.lines) > 0 {
+		data, err := index.indexedWindow(ctx, src, size, start, end, origin)
+		if err == nil || ctx.Err() != nil || len(index.clusters) == 0 {
+			return data, true, err
+		}
+	}
+	data, err := index.clusterWindow(ctx, src, size, seek, end, origin)
+	return data, false, err
 }
 
 func (m *Manager) extractTransportPGSWindow(ctx context.Context, open func(context.Context) (string, func() bool, error), src io.ReaderAt, source string, track core.StreamInfo, seek, end, origin time.Duration, buf *bytes.Buffer) error {

@@ -11,7 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// indexedPGSWindow reads only subtitle blocks when the muxer provides a
+// indexedWindow reads only subtitle blocks when the muxer provides a
 // provably complete subtitle index. It starts at the last epoch before the
 // window and includes its state, even if that epoch began minutes earlier.
 func (p *pgsIndex) indexedWindow(ctx context.Context, src io.ReaderAt, size int64, start, end, origin time.Duration) ([]byte, error) {
@@ -43,6 +43,9 @@ func (p *pgsIndex) indexedWindow(ctx context.Context, src io.ReaderAt, size int6
 		if !hasPriorComposition && len(packet) >= 14 && packet[0] == 0x16 {
 			hasPriorComposition = true
 			visibleAtStart = packet[13] != 0
+			if first == last && !visibleAtStart {
+				return nil, nil
+			}
 		}
 		replayBytes += len(packet) + 16
 		if replayBytes >= subtitleEntryMax {

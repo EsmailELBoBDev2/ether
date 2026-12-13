@@ -2,7 +2,6 @@ package transcode
 
 import (
 	"context"
-	"errors"
 	"io"
 	"sync"
 	"time"
@@ -32,18 +31,12 @@ func (c *pgsIndexCache) read(ctx context.Context, source string, src io.ReaderAt
 		c.mu.Lock()
 		if c.ready == nil {
 			c.ready = lru.New(lru.Options[string, *pgsIndex]{MaxEntries: 64, MaxCost: 32 << 20, Cost: func(_ string, p *pgsIndex) int64 {
-				if p == nil {
-					return 1
-				}
 				return int64(len(p.head) + len(p.frame.prefix) + 32*len(p.lines) + 16*len(p.clusters))
 			}})
 			c.loading = make(map[string]chan struct{})
 		}
-		if index, ok := c.ready.Get(key); ok && (index != nil || len(info.Keyframes) == 0) {
+		if index, ok := c.ready.Get(key); ok {
 			c.mu.Unlock()
-			if index == nil {
-				return nil, errNoSubtitleIndex
-			}
 			return index, nil
 		}
 		if done := c.loading[key]; done != nil {
@@ -61,7 +54,7 @@ func (c *pgsIndexCache) read(ctx context.Context, source string, src io.ReaderAt
 
 		index, err := readPGSIndex(ctx, src, size, track, info)
 		c.mu.Lock()
-		if ctx.Err() == nil && (err == nil || len(info.Keyframes) == 0 && errors.Is(err, errNoSubtitleIndex)) {
+		if err == nil && ctx.Err() == nil {
 			c.ready.Add(key, index)
 		}
 		delete(c.loading, key)

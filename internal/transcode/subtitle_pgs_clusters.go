@@ -22,7 +22,7 @@ func (p *pgsIndex) clusterWindow(ctx context.Context, src io.ReaderAt, size int6
 	blockLead := time.Duration(32768 * p.scale) // Block timestamps are signed 16-bit offsets.
 	from, until := seek+origin, end+origin
 	first := sort.Search(len(p.clusters), func(i int) bool {
-		return p.clusters[i].Time > from-blockLead
+		return p.clusters[i].Time > from || from-p.clusters[i].Time < 2*blockLead
 	})
 	last := sort.Search(len(p.clusters), func(i int) bool {
 		return p.clusters[i].Time > until && p.clusters[i].Time-until > 2*blockLead
@@ -79,13 +79,14 @@ func (p *pgsIndex) readClusterRun(ctx context.Context, src io.ReaderAt, size, st
 	reader.rawLeft.Store(nativeReadBudget / 4)
 	var sup bytes.Buffer
 	for off := start; off < end; {
-		id, body, stop, err := s.header(off, p.end)
+		id, body, length, err := ebmlElement(pgsHeaderReader{source: &s}, off, end)
 		if err != nil {
 			return nil, err
 		}
-		if off == start && id != mkvCluster || stop > end {
+		if (off == start && id != mkvCluster) || length < 0 || length > end-body {
 			return nil, errNoSubtitleIndex
 		}
+		stop := body + length
 		if id == mkvCluster {
 			if err := p.readCluster(&s, &reader, body, stop, from, until, origin, &sup); err != nil {
 				return nil, err
@@ -119,7 +120,7 @@ func (p *pgsIndex) readCluster(s *nativeSource, reader *blockReader, start, end 
 			}
 			clock := time.Duration(stamp * int64(p.scale))
 			lead := time.Duration(32768 * p.scale)
-			if from-clock > lead || clock-until >= lead {
+			if from > clock && from-clock > lead || clock-until >= lead {
 				return nil
 			}
 		case mkvBlockGroup, mkvSimpleBlock:
@@ -178,4 +179,13 @@ func (p *pgsIndex) clusterBlockTrack(s *nativeSource, id uint64, body, end int64
 		return 0, false, errNoSubtitleIndex
 	}
 	return int64(int16(binary.BigEndian.Uint16(raw[n:]))), track == p.track, nil
+}
+
+type pgsHeaderReader struct {
+	source *nativeSource
+}
+
+func (r pgsHeaderReader) ReadAt(dst []byte, off int64) (int, error) {
+	raw, err := r.source.read(off, len(dst))
+	return copy(dst, raw), err
 }

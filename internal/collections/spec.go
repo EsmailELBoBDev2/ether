@@ -58,7 +58,7 @@ var ruleFields = map[string]fieldClass{
 	"collection": classRefs, "watchProvider": classRefs,
 	"year": classNumber, "decade": classNumber, "rating": classNumber, "votes": classNumber,
 	"popularity": classNumber, "runtime": classNumber,
-	"released": classDate, "addedAt": classDate, "latestEpisode": classDate, "latestSeasonPremiere": classDate,
+	"released": classDate, "addedAt": classDate, "etherAdded": classDate, "displayAddedAt": classDate, "latestEpisode": classDate, "latestSeasonPremiere": classDate,
 	"watched": classBool, "inProgress": classBool,
 }
 
@@ -119,6 +119,15 @@ func Normalize(s *core.CollectionSpec) {
 					*rules = out
 				}
 			}
+		}
+	}
+	// The original Recently Added template explicitly described release/air
+	// dates. Other saved addedAt rules were labeled Added to Ether.
+	if s.TemplateID == "recently-added" && len(s.Rules) == 1 {
+		r := &s.Rules[0]
+		if r.Field == "addedAt" && r.Op == "within" && string(r.Value) == `"14d"` {
+			s.Rules = slices.Clone(s.Rules)
+			s.Rules[0].Field = "displayAddedAt"
 		}
 	}
 	if canonical, ok := canonicalPluginMediaType(s.MediaType); ok {

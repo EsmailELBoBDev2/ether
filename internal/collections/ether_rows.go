@@ -317,7 +317,7 @@ func (s *Service) FilterEtherRow(ctx context.Context, sp core.CollectionSpec, vi
 		if sp.MediaType == MediaMovie && t.Type != core.TypeMovie || sp.MediaType == MediaShow && !show {
 			continue
 		}
-		entry := entryFromTitle(t, in)
+		entry := entryFromTitle(t, in, now)
 		if snap != nil && snap.entries[t.Key] != nil {
 			entry = snap.entries[t.Key]
 		}

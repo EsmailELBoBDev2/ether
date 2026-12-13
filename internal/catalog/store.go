@@ -225,7 +225,7 @@ func scanTitle(s scanner, extra ...any) (*storedTitle, error) {
 		Tagline: tagline, Summary: summary, Year: year, Runtime: time.Duration(runtimeSec) * time.Second,
 		Status: status, Language: lang, ContentRating: crating, ContentRatings: decodeCertifications(certsRaw), EnforcementRating: erating, ContentRatingSource: csource, Adult: adult != 0, Rating: rating, VoteCount: voteCount,
 		Popularity: pop, PosterPath: poster, BackdropPath: backdrop, StillPath: still, LogoPath: logo,
-		CollectionID: int64(collID), CollectionName: collName, ChildCount: child, LeafCount: leaf,
+		CatalogAddedAt: addedAt, CollectionID: int64(collID), CollectionName: collName, ChildCount: child, LeafCount: leaf,
 	}
 	if showTMDB != 0 {
 		t.ShowIDs.TMDB = showTMDB
@@ -985,6 +985,11 @@ type upsertOpts struct {
 // Call for bounded source refreshes (collection workers or an opened
 // catalogue-source library), never a library-wide sweep on a serving path.
 func (c *Catalog) UpsertCollectionTitles(ctx context.Context, titles []core.Title) error {
+	return c.UpsertCollectionTitlesAt(ctx, titles, c.now())
+}
+
+// UpsertCollectionTitlesAt uses the collection evaluation clock for publication.
+func (c *Catalog) UpsertCollectionTitlesAt(ctx context.Context, titles []core.Title, now time.Time) error {
 	if len(titles) == 0 {
 		return nil
 	}
@@ -996,7 +1001,7 @@ func (c *Catalog) UpsertCollectionTitles(ctx context.Context, titles []core.Titl
 	}
 	defer tx.Rollback()
 	for _, t := range titles {
-		if err := upsertOne(ctx, tx, t, upsertOpts{browsable: t.IsReleased(c.now()), preserveDetailed: true, postgres: store.DialectOf(c.db) == store.Postgres}, c.now().Unix()); err != nil {
+		if err := upsertOne(ctx, tx, t, upsertOpts{browsable: t.IsReleased(now), preserveDetailed: true, postgres: store.DialectOf(c.db) == store.Postgres}, now.Unix()); err != nil {
 			return err
 		}
 	}

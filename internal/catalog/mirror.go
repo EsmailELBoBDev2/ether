@@ -70,6 +70,11 @@ func titleChunkEnd(ctx context.Context, db *sql.DB, lo int64) (hi int64, done bo
 // point in time; the index that consumes it rebuilds when the fingerprint
 // moves.
 func (m *Mirror) Snapshot(ctx context.Context) ([]MirrorItem, error) {
+	return m.SnapshotAt(ctx, m.now())
+}
+
+// SnapshotAt evaluates release and air dates at the caller's snapshot time.
+func (m *Mirror) SnapshotAt(ctx context.Context, now time.Time) ([]MirrorItem, error) {
 	var items []*MirrorItem
 	byKey := map[core.RatingKey]*MirrorItem{}
 	for lo := int64(core.MovieKey(0)) - 1; ; {
@@ -99,7 +104,7 @@ func (m *Mirror) Snapshot(ctx context.Context) ([]MirrorItem, error) {
 	for i := range out {
 		titles[i] = out[i].Title
 	}
-	if err := applyAirAddedTimes(ctx, m.db, titles, m.now()); err != nil {
+	if err := applyAirAddedTimes(ctx, m.db, titles, now); err != nil {
 		return nil, err
 	}
 	for i := range out {
@@ -126,6 +131,7 @@ func (m *Mirror) snapshotRange(ctx context.Context, lo, hi int64, items *[]*Mirr
 		if released != 0 {
 			t.Released = time.Unix(released, 0).UTC()
 		}
+		t.CatalogAddedAt = e.AddedAt
 		t.Runtime = time.Duration(runtime) * time.Second
 		byKey[t.Key] = e
 		*items = append(*items, e)

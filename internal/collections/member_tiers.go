@@ -40,7 +40,7 @@ func (s *Service) promoteMembers(ctx context.Context, keys []core.RatingKey) {
 		}
 		if len(missing) > 0 {
 			if ts, err := s.mirror.Titles(ctx, missing); err == nil && len(ts) > 0 {
-				s.idx.add(ts)
+				s.idx.add(ts, s.now())
 			}
 		}
 	}
@@ -142,7 +142,9 @@ func (s *Service) repairMemberTiers(ctx context.Context) {
 				}
 			}
 			if len(released) > 0 {
-				s.idx.add(released)
+				if titles, err := s.mirror.Titles(ctx, fetchedKeys); err == nil {
+					s.idx.add(titles, now)
+				}
 			}
 		}
 	}
@@ -197,8 +199,9 @@ func (s *Service) snapshotForServe(ctx context.Context, keys []core.RatingKey, i
 			out.entries[key] = e
 		}
 	}
+	now := s.now()
 	for _, t := range titles {
-		out.entries[t.Key] = entryFromTitle(t, in)
+		out.entries[t.Key] = entryFromTitle(t, in, now)
 	}
 	return out, nil
 }

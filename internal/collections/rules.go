@@ -576,10 +576,13 @@ func (r *rule) match(e *entry, ec *evalCtx) bool {
 			return set != nil && set[e.key]
 		}
 		var ts int64
-		if r.field == "released" {
+		switch r.field {
+		case "released":
 			ts = e.released
-		} else {
-			ts = e.added
+		case "displayAddedAt":
+			ts = e.displayAdded
+		case "addedAt", "etherAdded":
+			ts = e.catalogAdded
 		}
 		if ts == 0 {
 			return false

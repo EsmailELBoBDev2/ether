@@ -122,6 +122,7 @@ type Title struct {
 	OrderedList bool      `json:"-"` // plugin level with explicit ordered membership
 	// StoredReleaseTimestamp preserves an index value whose projected date is zero.
 	StoredReleaseTimestamp int64                  `json:"-"`
+	CatalogAddedAt         int64                  `json:"-"` // catalogue insertion in Unix seconds
 	PluginAddedAt          int64                  `json:"-"`
 	KindLaunchable         bool                   `json:"-"` // a client runtime opens this item instead of a media stream
 	KindPresentation       *KindTitlePresentation `json:"-"`

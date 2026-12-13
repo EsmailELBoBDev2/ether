@@ -75,7 +75,7 @@ func (a *App) pluginKindVersions(ctx context.Context, viewer *core.Viewer, key c
 		if svc == nil {
 			return nil, core.ErrNotFound
 		}
-		rel := svc.PersonalRelease(ctx, item, file.Probe)
+		rel := svc.PersonalRelease(ctx, item, file)
 		storedMedia, hasProbe, _ := svc.MediaInfoOf(ctx, fileID)
 		if hasProbe {
 			if rel.Size > storedMedia.Size {
@@ -143,7 +143,7 @@ func (a *App) kindSourceFunc() func(context.Context, *core.Viewer, core.RatingKe
 			if svc == nil {
 				return nil, core.ErrNotFound
 			}
-			rel := svc.PersonalRelease(ctx, item, file.Probe)
+			rel := svc.PersonalRelease(ctx, item, file)
 			var storedPtr *core.MediaInfo
 			if storedMedia, hasProbe, merr := svc.MediaInfoOf(ctx, fileID); merr == nil && hasProbe && storedMedia.HasPlayableMedia() {
 				if rel.Size > storedMedia.Size {
@@ -175,7 +175,7 @@ func (a *App) kindSourceFunc() func(context.Context, *core.Viewer, core.RatingKe
 						return nil, core.Release{}, core.ErrVersionUnavailable
 					}
 				}
-				src, err := svc.OpenSource(core.WithCatalogViewer(octx, viewer), fileID, rel.ID)
+				src, err := svc.OpenSourceGUID(core.WithCatalogViewer(octx, viewer), rel.GUID, rel.ID)
 				if err != nil {
 					return nil, core.Release{}, err
 				}

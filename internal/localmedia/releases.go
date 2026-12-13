@@ -18,10 +18,23 @@ import (
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
-// GUIDPrefix namespaces native local-file releases: "local-file:<file id>".
+// GUIDPrefix namespaces native local-file references.
 const GUIDPrefix = "local-file:"
 
 func GUIDFor(fileID int64) string { return GUIDPrefix + strconv.FormatInt(fileID, 10) }
+
+// ReleaseGUID binds a playback selection to the file's scanned version and
+// current title and episode mapping. A pure move keeps the same selection.
+func (f File) ReleaseGUID() string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%d/%d/%d/%d/%d/%q/%q/%d/%d/%q/%d/%d/%d/%q/",
+		f.Size, timeNano(f.ModTime), f.Key.Volume, f.Key.Index, f.Kind,
+		f.MatchState, f.MatchKind, f.TitleKey, f.TMDB, f.IMDB, f.TVDB, f.AniDB, f.Season, f.ExtraType)
+	for _, ep := range f.Episodes {
+		fmt.Fprintf(h, "%d/%d/%d/", ep.Season, ep.Episode, ep.Absolute)
+	}
+	return fmt.Sprintf("%s:%x", GUIDFor(f.ID), h.Sum(nil))
+}
 
 // ReleaseIDFor returns the deterministic release ID for a local-file GUID.
 func ReleaseIDFor(guid string) string {
@@ -34,7 +47,8 @@ func ParseGUID(guid string) (int64, bool) {
 	if !ok {
 		return 0, false
 	}
-	id, err := strconv.ParseInt(rest, 10, 64)
+	rawID, _, _ := strings.Cut(rest, ":")
+	id, err := strconv.ParseInt(rawID, 10, 64)
 	return id, err == nil && id > 0
 }
 
@@ -137,11 +151,10 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 	if !ok {
 		return nil, nil
 	}
-	const fields = `SELECT f.id, f.relpath, f.size, f.mtime, f.match_kind, f.season, f.edition, f.probe, f.kind, `
-	const files = ` FROM eligible e JOIN local_files f ON f.id=e.id`
-	q := cte + fields + `-1, 0` + files + ` ORDER BY f.size DESC, f.id`
+	const files = ` FROM eligible e JOIN (SELECT ` + fileCols + ` FROM local_files) f ON f.id=e.id`
+	q := cte + `SELECT f.*, -1, 0, 0` + files + ` ORDER BY f.size DESC, f.id`
 	if season >= 0 {
-		q = cte + fields + `COALESCE(ep.season, -1), COALESCE(ep.episode, 0)` + files + `
+		q = cte + `SELECT f.*, COALESCE(ep.season, -1), COALESCE(ep.episode, 0), COALESCE(ep.absolute, 0)` + files + `
 			LEFT JOIN local_file_episodes ep ON ep.file_id=f.id
 			ORDER BY f.size DESC, f.id, ep.season, ep.episode`
 	}
@@ -150,35 +163,19 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	type hit struct {
-		fileID, size, mt   int64
-		rel, kind, edition string
-		season             int
-		episodes           []int
-		probe              string
-		strm               bool
-	}
-	var hits []hit
+	var hits []File
 	for rows.Next() {
-		var fileID, size, mt int64
-		var rel, kind, edition string
-		var fSeason, fileKind, epSeason, epNum int
-		var probe *string
-		if err := rows.Scan(&fileID, &rel, &size, &mt, &kind, &fSeason, &edition, &probe, &fileKind, &epSeason, &epNum); err != nil {
+		var ep EpisodeRef
+		f, err := scanFile(rows, &ep.Season, &ep.Episode, &ep.Absolute)
+		if err != nil {
 			return nil, err
 		}
-		if len(hits) == 0 || hits[len(hits)-1].fileID != fileID {
-			hits = append(hits, hit{
-				fileID: fileID, size: size, mt: mt,
-				rel: rel, kind: kind, edition: edition, season: fSeason,
-				strm: Kind(fileKind) == KindStrm,
-			})
-			if probe != nil {
-				hits[len(hits)-1].probe = *probe
-			}
+		if len(hits) == 0 || hits[len(hits)-1].ID != f.ID {
+			hits = append(hits, f)
 		}
-		if kind == "episode" && epSeason == fSeason && epNum > 0 {
-			hits[len(hits)-1].episodes = append(hits[len(hits)-1].episodes, epNum)
+		if ep.Season >= 0 {
+			hit := &hits[len(hits)-1]
+			hit.Episodes = append(hit.Episodes, ep)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -187,45 +184,50 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 	_ = rows.Close()
 	var out []core.Release
 	for _, h := range hits {
-		name := path.Base(h.rel)
+		name := path.Base(h.RelPath)
 		info := releaseparse.Parse(name)
-		if h.edition != "" {
-			info.Edition = h.edition
+		if h.Edition != "" {
+			info.Edition = h.Edition
 		}
-		size := h.size
-		if h.strm {
+		size := h.Size
+		if h.Kind == KindStrm {
 			// A .strm is a link: its byte size says nothing about the
 			// media, and a tiny size would read as a sample.
 			size = 0
 		}
-		if p, ok := ParseProbe(h.probe); ok {
+		if p, ok := ParseProbe(h.Probe); ok {
 			p.ApplyTo(&info)
 			if size <= 0 && p.Info.Size > 0 {
 				size = p.Info.Size // disc folder: probed feature size
 			}
 		}
-		if parts, perr := s.PartsOf(ctx, h.fileID); perr == nil && len(parts) > 1 {
-			if total, terr := s.partsTotalSize(ctx, h.fileID, parts); terr == nil && total > size {
+		if parts, perr := s.PartsOf(ctx, h.ID); perr == nil && len(parts) > 1 {
+			if total, terr := s.partsTotalSize(ctx, h.ID, parts); terr == nil && total > size {
 				size = total
 			}
 		}
 		category := 2000
-		if h.kind == "episode" {
+		if h.MatchKind == "episode" {
 			category = 5000
-			info.Seasons = []int{h.season}
-			info.Episodes = append([]int(nil), h.episodes...)
+			info.Seasons = []int{h.Season}
+			info.Episodes = nil
+			for _, ep := range h.Episodes {
+				if ep.Season == h.Season && ep.Episode > 0 {
+					info.Episodes = append(info.Episodes, ep.Episode)
+				}
+			}
 			if len(info.Episodes) == 0 && episode > 0 {
 				info.Episodes = []int{episode}
 			}
 			info.FullSeason, info.AirDate = false, ""
 		}
-		guid := GUIDFor(h.fileID)
+		guid := h.ReleaseGUID()
 		out = append(out, core.Release{
 			ID:   ReleaseIDFor(guid),
 			GUID: guid, Name: name, Indexer: "Local files", Protocol: "direct",
 			Size: size, Info: info, Category: category,
 			TitleIDs: core.IDs{TMDB: id.TMDB, IMDB: id.IMDB, TVDB: id.TVDB}, TitleIDsEchoed: true,
-			PubDate: nanoOrZero(h.mt), Grabs: 1_000_000,
+			PubDate: h.ModTime, Grabs: 1_000_000,
 		})
 	}
 	return out, nil
@@ -353,11 +355,30 @@ func (s *Service) libraryFilePath(ctx context.Context, fileID int64) (string, Ro
 	return full, root, f, nil
 }
 
+// validateRelease checks the same file observation used to resolve the path.
+func (s *Service) validateRelease(ctx context.Context, f File, guid, releaseID string) error {
+	if f.Unreadable || (f.MatchState != StateMatched && f.MatchState != StatePersonal) {
+		return core.ErrNotAvailable
+	}
+	if f.MatchKind == "episode" {
+		episodes, err := s.fileEpisodes(ctx, f.ID)
+		if err != nil {
+			return err
+		}
+		f.Episodes = episodes
+	}
+	current := f.ReleaseGUID()
+	if guid != "" && guid != current || releaseID != "" && releaseID != ReleaseIDFor(current) {
+		return core.ErrNotAvailable
+	}
+	return nil
+}
+
 // OpenFile opens a matched or personal local video/disc file by id for
 // playback. Opening is confined to library folders and approved mounts.
 // Use OpenSTRM at prepare time to resolve .strm links.
 func (s *Service) OpenFile(ctx context.Context, fileID int64) (*os.File, error) {
-	return s.openRootRegularFile(ctx, fileID, func(k Kind) bool {
+	return s.openRootRegularFile(ctx, fileID, "", func(k Kind) bool {
 		return k == KindVideo || k == KindDisc
 	})
 }
@@ -366,12 +387,12 @@ func (s *Service) OpenFile(ctx context.Context, fileID int64) (*os.File, error) 
 // URL resolution, enforcing viewer permissions, online root status, and
 // symlink containment within library folders and approved mounts.
 func (s *Service) OpenSTRM(ctx context.Context, fileID int64) (*os.File, error) {
-	return s.openRootRegularFile(ctx, fileID, func(k Kind) bool {
+	return s.openRootRegularFile(ctx, fileID, "", func(k Kind) bool {
 		return k == KindStrm
 	})
 }
 
-func (s *Service) openRootRegularFile(ctx context.Context, fileID int64, allowKind func(Kind) bool) (*os.File, error) {
+func (s *Service) openRootRegularFile(ctx context.Context, fileID int64, guid string, allowKind func(Kind) bool) (*os.File, error) {
 	full, root, f, err := s.libraryFilePath(ctx, fileID)
 	if err != nil {
 		return nil, err
@@ -379,6 +400,11 @@ func (s *Service) openRootRegularFile(ctx context.Context, fileID int64, allowKi
 	if f.Unreadable || !allowKind(f.Kind) ||
 		(f.MatchState != StateMatched && f.MatchState != StatePersonal) {
 		return nil, core.ErrNotAvailable
+	}
+	if guid != "" {
+		if err := s.validateRelease(ctx, f, guid, ""); err != nil {
+			return nil, err
+		}
 	}
 	of, err := s.fileOpener(ctx, root)(full)
 	if err != nil {
@@ -398,7 +424,12 @@ func (s *Service) OpenGUID(ctx context.Context, guid string) (*os.File, error) {
 	if !ok {
 		return nil, core.ErrNotAvailable
 	}
-	return s.OpenFile(ctx, id)
+	if guid == GUIDFor(id) {
+		return s.OpenFile(ctx, id)
+	}
+	return s.openRootRegularFile(ctx, id, guid, func(k Kind) bool {
+		return k == KindVideo || k == KindDisc
+	})
 }
 
 // OpenSTRMGUID opens the .strm link file named by a "local-file:<id>" GUID.
@@ -407,7 +438,9 @@ func (s *Service) OpenSTRMGUID(ctx context.Context, guid string) (*os.File, erro
 	if !ok {
 		return nil, core.ErrNotAvailable
 	}
-	return s.OpenSTRM(ctx, id)
+	return s.openRootRegularFile(ctx, id, guid, func(k Kind) bool {
+		return k == KindStrm
+	})
 }
 
 // SetProbe stores wave 2's probe JSON for a file.

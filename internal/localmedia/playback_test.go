@@ -335,7 +335,7 @@ func TestOpenSTRMAndRemoveRootCleansImportedMatches(t *testing.T) {
 	addFile(t, svc, root.ID, rel, 36, localmedia.KindStrm)
 	matchMovie(t, svc, root.ID, rel, localmedia.Proposal{})
 	sf := fileByRel(t, svc, root.ID, rel)
-	guid := localmedia.GUIDFor(sf.ID)
+	guid := sf.ReleaseGUID()
 
 	if _, err := svc.OpenFile(ctx, sf.ID); err == nil {
 		t.Fatal("OpenFile opened a .strm file")

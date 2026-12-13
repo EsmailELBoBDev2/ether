@@ -510,12 +510,12 @@ func queryPersonalItems(ctx context.Context, read store.Querier, query string, a
 
 // PersonalRelease constructs the direct local-file Release for a personal video
 // item, populated from stored probe facts when available.
-func (s *Service) PersonalRelease(ctx context.Context, item PersonalItem, rawProbe string) core.Release {
+func (s *Service) PersonalRelease(ctx context.Context, item PersonalItem, file File) core.Release {
 	name := path.Base(item.RelPath)
 	info := releaseparse.Parse(name)
 	info.Title = item.Title
 	size := item.Size
-	if p, ok := ParseProbe(rawProbe); ok {
+	if p, ok := ParseProbe(file.Probe); ok {
 		p.ApplyTo(&info)
 		if size <= 0 && p.Info.Size > 0 {
 			size = p.Info.Size
@@ -528,7 +528,7 @@ func (s *Service) PersonalRelease(ctx context.Context, item PersonalItem, rawPro
 			}
 		}
 	}
-	guid := GUIDFor(item.FileID)
+	guid := file.ReleaseGUID()
 	return core.Release{
 		ID:       ReleaseIDFor(guid),
 		GUID:     guid,

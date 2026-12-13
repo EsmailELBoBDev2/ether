@@ -249,7 +249,7 @@ func (l localPersonalAdapter) Item(ctx context.Context, viewer *core.User, key c
 		return experience.LocalPersonalItem{}, core.ErrNotFound
 	}
 	t := personalItemTitle(item)
-	rel := svc.PersonalRelease(vctx, item, file.Probe)
+	rel := svc.PersonalRelease(vctx, item, file)
 	var info core.MediaInfo
 	if p, hasProbe := localmedia.ParseProbe(file.Probe); hasProbe {
 		info = p.ClientMediaInfo(file.Size)

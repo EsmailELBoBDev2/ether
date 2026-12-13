@@ -3,6 +3,10 @@ package plexwatch
 import "github.com/braedonsaunders/ether/internal/store"
 
 func init() {
+	store.Register("plexwatch_pms", 9, `
+ALTER TABLE plexwatch_pms_sent ADD COLUMN local_seq BIGINT NOT NULL DEFAULT 0;
+UPDATE plexwatch_pms_sent SET offset_ms=-1;
+`)
 	store.RegisterAfter("plexwatch_pms", "state_plexwatch")
 	const schema = `
 ALTER TABLE state_watch ADD COLUMN pms_export_seq BIGINT NOT NULL DEFAULT 0;

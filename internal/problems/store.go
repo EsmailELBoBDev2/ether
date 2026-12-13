@@ -384,18 +384,52 @@ func (s *Service) related(ctx context.Context, id string) ([]Summary, error) {
 	return out, found.Err()
 }
 
+// The first part of the problem type determines its console area. Keep the
+// expression shared by filtering and facets so they classify every row alike.
+var areaExpression = func() string {
+	groups := []struct {
+		area     string
+		prefixes []string
+	}{
+		{"recorded", []string{"recorded"}},
+		{"playback", []string{"playback", "experience", "play"}},
+		{"indexers", []string{"indexer"}},
+		{"providers", []string{"provider", "usenet", "debrid"}},
+		{"livetv", []string{"livetv"}},
+		{"libraries", []string{"library", "metadata"}},
+		{"plugins", []string{"plugin"}},
+	}
+	const normalized = "LOWER(REPLACE(REPLACE(REPLACE(type, '_', '.'), ':', '.'), '-', '.'))"
+	var sql strings.Builder
+	sql.WriteString("(CASE")
+	for _, group := range groups {
+		var conditions []string
+		for _, prefix := range group.prefixes {
+			conditions = append(conditions, normalized+"='"+prefix+"'", normalized+" LIKE '"+prefix+".%'")
+		}
+		sql.WriteString(" WHEN " + strings.Join(conditions, " OR ") + " THEN '" + group.area + "'")
+	}
+	sql.WriteString(" ELSE 'server' END)")
+	return sql.String()
+}()
+
+var errProblemStatus = errors.New("unknown problem status")
+var errProblemCursor = errors.New("bad cursor")
+
 // Query filters the list.
 type Query struct {
-	Status string
-	Q      string
-	Type   string
-	Limit  int
-	Cursor string
+	Status   string
+	Q        string
+	Type     string
+	Severity string
+	Area     string
+	Limit    int
+	Cursor   string
 }
 
 // List returns one page, newest activity first.
 func (s *Service) List(ctx context.Context, q Query) (Page, error) {
-	page := Page{Items: []Summary{}}
+	page := Page{Items: []Summary{}, Areas: []string{}}
 	limit := q.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -412,7 +446,7 @@ func (s *Service) List(ctx context.Context, q Query) (Page, error) {
 		where = append(where, "status=?")
 		args = append(args, StatusMuted)
 	default:
-		return page, fmt.Errorf("unknown status %q", q.Status)
+		return page, errProblemStatus
 	}
 	if t := strings.TrimSpace(q.Type); t != "" {
 		where = append(where, "type=?")
@@ -426,11 +460,28 @@ func (s *Service) List(ctx context.Context, q Query) (Page, error) {
 		where = append(where, `(LOWER(headline) LIKE ? ESCAPE '\' OR LOWER(subject_name) LIKE ? ESCAPE '\' OR LOWER(type) LIKE ? ESCAPE '\')`)
 		args = append(args, like, like, like)
 	}
+	// Facets describe the search across all pages, so the filter remains
+	// usable for switching to another area.
+	if q.Cursor == "" {
+		var err error
+		page.Areas, err = s.listAreas(ctx, where, args)
+		if err != nil {
+			return page, err
+		}
+	}
+	if severity := strings.TrimSpace(q.Severity); severity != "" {
+		where = append(where, "severity=?")
+		args = append(args, severity)
+	}
+	if area := strings.TrimSpace(q.Area); area != "" {
+		where = append(where, areaExpression+"=?")
+		args = append(args, area)
+	}
 	if q.Cursor != "" {
 		ms, id, ok := strings.Cut(q.Cursor, ":")
 		at, err := strconv.ParseInt(ms, 10, 64)
 		if !ok || err != nil {
-			return page, fmt.Errorf("bad cursor")
+			return page, errProblemCursor
 		}
 		where = append(where, "(last_seen<? OR (last_seen=? AND id<?))")
 		args = append(args, at, at, id)
@@ -453,11 +504,29 @@ func (s *Service) List(ctx context.Context, q Query) (Page, error) {
 		}
 		page.Items = append(page.Items, r.summary())
 	}
-	if err := rows.Err(); err != nil {
+	if err := errors.Join(rows.Close(), rows.Err()); err != nil {
 		return page, err
 	}
 	page.Counts, err = s.counts(ctx)
 	return page, err
+}
+
+func (s *Service) listAreas(ctx context.Context, where []string, args []any) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT `+areaExpression+
+		` FROM problems WHERE `+strings.Join(where, " AND ")+` ORDER BY 1`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	areas := []string{}
+	for rows.Next() {
+		var area string
+		if err := rows.Scan(&area); err != nil {
+			return nil, err
+		}
+		areas = append(areas, area)
+	}
+	return areas, rows.Err()
 }
 
 func (s *Service) counts(ctx context.Context) (Counts, error) {

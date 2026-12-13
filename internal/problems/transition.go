@@ -50,7 +50,7 @@ func transition(state pendingSignals, r *record, failure Occurrence, recovery ti
 				d.newest = sample
 			}
 		}
-		d.pending.samples = nil
+		d.pending.samples = samples[:0]
 		for _, sample := range samples {
 			if !sample.At.Before(d.pending.recovered) && d.newest.At.Sub(sample.At) < failure.window {
 				d.pending.samples = append(d.pending.samples, sample)

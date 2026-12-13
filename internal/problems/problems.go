@@ -180,6 +180,7 @@ type Counts struct {
 
 // Page is one page of the list.
 type Page struct {
+	Areas      []string  `json:"areas"`
 	Items      []Summary `json:"items"`
 	NextCursor string    `json:"nextCursor,omitempty"`
 	Counts     Counts    `json:"counts"`

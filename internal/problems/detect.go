@@ -430,6 +430,7 @@ func addPlayAffected(r *record, o Occurrence, scopes []string) []string {
 
 // recover resolves the open problem for a recovery signal.
 func (s *Service) recover(ctx context.Context, rc Recovery, at time.Time) {
+	rc.SubjectID = clip(strings.TrimSpace(rc.SubjectID), 200)
 	if rc.SubjectID == "" {
 		return
 	}
@@ -502,11 +503,12 @@ func (s *Service) changeStatusAt(ctx context.Context, id, status, by, kind, text
 		return nil, nil
 	}
 	k := key(r.Type, r.Subject.ID)
+	var decision signalTransition
 	if by == "auto" {
 		if match != nil && !match(r) {
 			return nil, nil
 		}
-		decision := transition(s.pending[k], r, Occurrence{}, at)
+		decision = transition(s.pending[k], r, Occurrence{}, at)
 		if !decision.resolve {
 			s.savePending(k, decision.pending)
 			return nil, nil
@@ -533,7 +535,7 @@ func (s *Service) changeStatusAt(ctx context.Context, id, status, by, kind, text
 		return nil, err
 	}
 	if by == "auto" {
-		s.savePending(k, transition(s.pending[k], r, Occurrence{}, at).pending)
+		s.savePending(k, decision.pending)
 	}
 	return r, nil
 }

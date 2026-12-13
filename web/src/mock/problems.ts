@@ -4,6 +4,8 @@
  * belong to the backend; add more fixture rows to FIXTURES freely.
  */
 
+import { problemArea } from "../lib/problems";
+
 type Result = { status: number; body: unknown; download?: { name: string; text: string } };
 
 export type ProblemStatus = "open" | "resolved" | "muted";
@@ -1175,7 +1177,7 @@ export function createProblemsMock(
       const type = q.get("type") ?? "";
       const limit = Math.min(Number(q.get("limit")) || 50, 200);
       const offset = Number(q.get("cursor") ?? 0) || 0;
-      const items = [...problems.values()]
+      const matching = [...problems.values()]
         .filter((p) => (status === "open" ? p.status === "open" : p.status !== "open"))
         .filter((p) => !type || p.type === type)
         .filter(
@@ -1187,11 +1189,18 @@ export function createProblemsMock(
             (!ref && p.type.includes(text)),
         )
         .sort((a, b) => b.lastSeen.localeCompare(a.lastSeen));
+      const severity = q.get("severity");
+      const area = q.get("area");
+      const areas = [...new Set(matching.map((p) => problemArea(p.type)))];
+      const items = matching.filter(
+        (p) => (!severity || p.severity === severity) && (!area || problemArea(p.type) === area),
+      );
       const page = items.slice(offset, offset + limit).map(summaryOf);
       return {
         status: 200,
         body: {
           items: page,
+          areas: offset ? [] : areas,
           ...(offset + limit < items.length ? { nextCursor: String(offset + limit) } : {}),
           counts: counts(),
         },

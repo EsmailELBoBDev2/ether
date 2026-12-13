@@ -24,9 +24,15 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/problems":
 		q := r.URL.Query()
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		page, err := s.List(ctx, Query{Status: q.Get("status"), Q: q.Get("q"), Type: q.Get("type"), Limit: limit, Cursor: q.Get("cursor")})
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+		page, err := s.List(ctx, Query{
+			Status: q.Get("status"), Q: q.Get("q"), Type: q.Get("type"), Limit: limit, Cursor: q.Get("cursor"),
+			Severity: q.Get("severity"), Area: q.Get("area"),
+		})
+		if errors.Is(err, errProblemStatus) || errors.Is(err, errProblemCursor) {
+			writeError(w, http.StatusBadRequest, "Something went wrong. Try again.")
+			return
+		}
+		if s.fail(w, err) {
 			return
 		}
 		writeJSON(w, http.StatusOK, page)

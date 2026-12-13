@@ -1824,49 +1824,19 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 		}
 	}
 
-	if !recursive && !filtering && parentRole == core.MediaRoleArtist {
-		policy, e := c.items.LibraryPolicy(ctx, lib)
-		if e != nil {
-			return experience.PluginBrowsePage{}, e
+	if !recursive && !filtering && parentRole == core.MediaRoleArtist && q.Sort == "" {
+		policy, err := c.items.LibraryPolicy(ctx, lib)
+		if err != nil {
+			return experience.PluginBrowsePage{}, err
 		}
-		var all []core.KindItem
-		const maxArtistReleases = 1000
-		childCursor := ""
-		for len(all) < maxArtistReleases {
-			page, err := c.items.Browse(ctx, pluginitems.BrowseQuery{NoTotal: true, LibraryID: lib.ID, ParentRef: parentItem.Ref, Cursor: childCursor, Limit: 200, Policy: policy, Sort: "index"})
-			if err != nil {
-				return experience.PluginBrowsePage{}, err
-			}
-			all = append(all, page.Items...)
-			if page.NextCursor == "" || len(page.Items) == 0 {
-				break
-			}
-			childCursor = page.NextCursor
+		page, err := c.items.ArtistReleases(ctx, pluginitems.BrowseQuery{
+			LibraryID: lib.ID, ParentRef: parentItem.Ref, Cursor: cursor, Limit: limit, Policy: policy,
+			NoTotal: q.ChildScanLimit > 0,
+		})
+		if err != nil {
+			return experience.PluginBrowsePage{}, err
 		}
-		if len(all) > maxArtistReleases {
-			all = all[:maxArtistReleases]
-		}
-		sortArtistReleaseItems(all)
-		offset := 0
-		if cursor != "" {
-			if n, err := strconv.Atoi(cursor); err == nil && n >= 0 {
-				offset = n
-			}
-		}
-		if limit <= 0 {
-			limit = 200
-		}
-		start, end := paging.Bounds(len(all), offset, limit)
-		next := ""
-		if end < len(all) {
-			next = strconv.Itoa(end)
-		}
-		return experience.PluginBrowsePage{
-			Items:      c.projectItems(ctx, rec, lib, all[start:end]),
-			Total:      len(all),
-			TotalExact: true,
-			NextCursor: next,
-		}, nil
+		return c.projectChildPage(ctx, rec, lib, page), nil
 	}
 	if !recursive || !hasGrandchildLevels(rec.Decl, parentItem.Level) || (filtering && allDirect) {
 		if strings.HasPrefix(cursor, "part:") && !filtering {
@@ -2007,6 +1977,13 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 		Total:      len(leaves),
 		NextCursor: next,
 	}, nil
+}
+
+func (c *KindCatalog) projectChildPage(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, page pluginitems.BrowsePage) experience.PluginBrowsePage {
+	return experience.PluginBrowsePage{
+		Items: c.projectItems(ctx, rec, lib, page.Items), Total: page.Total,
+		TotalExact: page.TotalExact, NextCursor: page.NextCursor,
+	}
 }
 
 // Ancestors implements experience.PluginLibraries, returning ancestors ordered
@@ -3220,20 +3197,6 @@ func itemFieldString(fields map[string]json.RawMessage, keys ...string) string {
 	return ""
 }
 
-func itemFieldPopularity(fields map[string]json.RawMessage) float64 {
-	for _, k := range []string{"popularity", "fans", "listeners"} {
-		raw, ok := fields[k]
-		if !ok || len(raw) == 0 {
-			continue
-		}
-		var f float64
-		if json.Unmarshal(raw, &f) == nil && f > 0 {
-			return f
-		}
-	}
-	return 0
-}
-
 // releaseTypeRank orders music releases for artist pages and search tie-breaking:
 // album (0) > EP (1) > single (2) > compilation/live (3) > remix/b-side (4) > other (5).
 func releaseTypeRank(it core.KindItem) int {
@@ -3261,39 +3224,6 @@ func releaseTypeRank(it core.KindItem) int {
 	default:
 		return 5
 	}
-}
-
-func releaseDateKey(it core.KindItem) int64 {
-	if it.Released > 0 {
-		return it.Released
-	}
-	if it.Year > 0 {
-		return time.Date(it.Year, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
-	}
-	return 0
-}
-
-func sortArtistReleaseItems(items []core.KindItem) {
-	sort.SliceStable(items, func(i, j int) bool {
-		ri, rj := releaseTypeRank(items[i]), releaseTypeRank(items[j])
-		if ri != rj {
-			return ri < rj
-		}
-		di, dj := releaseDateKey(items[i]), releaseDateKey(items[j])
-		if di != dj {
-			return di > dj
-		}
-		pi, pj := itemFieldPopularity(items[i].Fields), itemFieldPopularity(items[j].Fields)
-		if pi != pj {
-			return pi > pj
-		}
-		si := core.EffectiveSortTitle(items[i].Title, items[i].SortTitle)
-		sj := core.EffectiveSortTitle(items[j].Title, items[j].SortTitle)
-		if si != sj {
-			return si < sj
-		}
-		return items[i].Key < items[j].Key
-	})
 }
 
 func projectImages(art []core.KindArtRef, landscape bool) []frontend.Image {

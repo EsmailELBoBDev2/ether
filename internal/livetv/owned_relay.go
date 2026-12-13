@@ -109,6 +109,8 @@ type relayProducer struct {
 	churnAt   []time.Time
 	slateRuns int
 	producing atomic.Bool
+	// openingBusy lets the tune deadline report local encoder admission.
+	openingBusy atomic.Bool
 	// damaged is set when a copy segment failed its decode check: the
 	// source is delivering damage copy passes straight to the player.
 	damaged atomic.Bool
@@ -643,11 +645,12 @@ func (p *relayProducer) run(ctx context.Context) {
 			return
 		}
 		if errors.Is(err, transcode.ErrTooManyTranscodes) && !p.tl.started() {
-			// Admission exhausted its wait. The upstream can still be
-			// healthy, so report capacity without replacing its grant.
-			p.tl.fail(Diagnose("relay_start", err))
-			return
+			// Retry admission on this producer within the tune budget.
+			// Replacing its grant would discard the buffered input.
+			p.openingBusy.Store(true)
+			continue
 		}
+		p.openingBusy.Store(false)
 		if err != nil && !p.tl.started() {
 			first, argumentFailure := p.openingFailure()
 			if argumentFailure && errors.Is(err, errOriginEnded) && !p.tl.hasPending() {

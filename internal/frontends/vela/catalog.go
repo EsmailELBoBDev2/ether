@@ -1317,6 +1317,9 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 	if i.host.TitleDetails != nil {
 		if details := i.host.TitleDetails.TitleDetails(r.Context(), v, d.Title); len(details) > 0 {
 			out["titleDetails"] = details
+			if overview, ok := ts[0]["overview"].(string); ok {
+				ts[0]["overview"] = frontend.AppendTitleDetailOverview(overview, details)
+			}
 		}
 	}
 	if frontend.MixedNextUp(r) {

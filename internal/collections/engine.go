@@ -100,7 +100,7 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 	excludes = splitPersonal(excludes, &res.personalX)
 
 	core.ReportDescribeStage(ctx, "find")
-	snap, err := s.evaluationSnapshot(ctx, sp)
+	snap, err := s.evaluationSnapshot(ctx, sp, res.builtAt)
 	if err != nil {
 		return nil, fmt.Errorf("collections: catalogue index: %w", err)
 	}
@@ -186,14 +186,14 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 	if len(keyOnly) > 0 {
 		external = append(external, s.titlesFor(ctx, keyOnly)...)
 	}
-	snap, err = s.join(ctx, snap, external, opt.persist)
+	snap, err = s.join(ctx, snap, external, opt.persist, res.builtAt)
 	if err != nil {
 		return nil, err
 	}
 
 	providerTitles := []core.Title{}
 	// Watch-provider rules need the provider's catalogue from TMDB.
-	ec := &evalCtx{now: s.now(), providers: map[*rule]map[core.RatingKey]bool{}}
+	ec := &evalCtx{now: res.builtAt, providers: map[*rule]map[core.RatingKey]bool{}}
 	includeProvider := map[*rule]bool{}
 	for _, r := range rules {
 		includeProvider[r] = true
@@ -203,7 +203,7 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 			set, titles := s.providerSet(ctx, &sp, r, includeProvider[r], rules, warn)
 			ec.providers[r] = set
 			providerTitles = append(providerTitles, titles...)
-			snap, err = s.join(ctx, snap, titles, opt.persist)
+			snap, err = s.join(ctx, snap, titles, opt.persist, res.builtAt)
 			if err != nil {
 				return nil, err
 			}
@@ -259,7 +259,10 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 				}
 				continue
 			}
-			entries = append(entries, entryFromTitle(*t, in))
+			if old := snap.entries[k]; old != nil && t.CatalogAddedAt == 0 {
+				t.CatalogAddedAt = old.catalogAdded
+			}
+			entries = append(entries, entryFromTitle(*t, in, ec.now))
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -452,7 +455,7 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 // rules or ranking. Load just its explicit keys, including the card facets.
 // If a pick is still missing or unpublished, the normal evaluator resolves
 // it and handles promotion into the catalogue for persisted builds.
-func (s *Service) evaluationSnapshot(ctx context.Context, sp core.CollectionSpec) (*snapshot, error) {
+func (s *Service) evaluationSnapshot(ctx context.Context, sp core.CollectionSpec, now time.Time) (*snapshot, error) {
 	if sp.Sort != "source" || len(sp.Rules) != 0 || len(sp.Exclude) != 0 || hasPluginHandPick(sp) ||
 		slices.ContainsFunc(sp.Sources, func(src core.CollectionSource) bool { return src.Kind != "titles" }) {
 		return s.idx.get(ctx)
@@ -472,10 +475,10 @@ func (s *Service) evaluationSnapshot(ctx context.Context, sp core.CollectionSpec
 	if err != nil || len(titles) != len(keys) {
 		return s.idx.get(ctx)
 	}
-	snap := &snapshot{entries: make(map[core.RatingKey]*entry, len(titles)), builtAt: s.now()}
+	snap := &snapshot{entries: make(map[core.RatingKey]*entry, len(titles)), builtAt: now}
 	in := newInterner()
 	for _, title := range titles {
-		snap.entries[title.Key] = entryFromTitle(title, in)
+		snap.entries[title.Key] = entryFromTitle(title, in, now)
 	}
 	return snap, nil
 }
@@ -579,7 +582,7 @@ func sortCands(cs []*cand, mode string, desc bool, seed uint64) {
 		case "title":
 			return a.e.sortTitle < b.e.sortTitle, a.e.sortTitle == b.e.sortTitle
 		case "added":
-			return a.e.added < b.e.added, a.e.added == b.e.added
+			return a.e.displayAdded < b.e.displayAdded, a.e.displayAdded == b.e.displayAdded
 		case "source":
 			return a.order < b.order, a.order == b.order
 		default: // popularity, personal (re-ranked per user when served)
@@ -635,7 +638,8 @@ func buildHash(sp core.CollectionSpec, keys []core.RatingKey, unshared map[core.
 // to catalog_titles. Previews (persist=false) only overlay titles on the
 // snapshot, so trying out a source never changes the library. It returns the
 // snapshot to evaluate against.
-func (s *Service) join(ctx context.Context, snap *snapshot, titles []core.Title, persist bool) (*snapshot, error) {
+func (s *Service) join(ctx context.Context, snap *snapshot, titles []core.Title, persist bool, now time.Time) (*snapshot, error) {
+	mirror := catalog.NewMirror(s.db, func() time.Time { return now })
 	var fresh []core.Title
 	var pluginFresh []core.Title
 	seen := map[core.RatingKey]bool{}
@@ -666,7 +670,7 @@ func (s *Service) join(ctx context.Context, snap *snapshot, titles []core.Title,
 		in := newInterner()
 		entries := make([]*entry, 0, len(pluginFresh))
 		for _, t := range pluginFresh {
-			entries = append(entries, entryFromTitle(t, in))
+			entries = append(entries, entryFromTitle(t, in, now))
 		}
 		return mergeEntries(base, entries)
 	}
@@ -679,35 +683,46 @@ func (s *Service) join(ctx context.Context, snap *snapshot, titles []core.Title,
 			keys[i] = t.Key
 		}
 		known := map[core.RatingKey]core.Title{}
-		if loaded, err := loadCollectionTitles(ctx, s.db, keys); err == nil {
+		if loaded, err := mirror.TitlesIncludingFuture(ctx, keys); err == nil {
 			for _, t := range loaded {
-				if len(t.Genres) > 0 {
-					known[t.Key] = t
-				}
+				known[t.Key] = t
 			}
 		}
 		in := newInterner()
 		entries := make([]*entry, 0, len(fresh)+len(pluginFresh))
 		for _, t := range fresh {
-			if k, ok := known[t.Key]; ok {
-				t = k
+			if stored, ok := known[t.Key]; ok {
+				t.CatalogAddedAt, t.AddedAt = stored.CatalogAddedAt, stored.AddedAt
+				if len(stored.Genres) > 0 {
+					t = stored
+				}
 			}
-			entries = append(entries, entryFromTitle(t, in))
+			// A preview projects when a newly published title would enter Ether.
+			if t.CatalogAddedAt == 0 && t.IsReleased(now) {
+				t.CatalogAddedAt = now.Unix()
+			}
+			entries = append(entries, entryFromTitle(t, in, now))
 		}
 		for _, t := range pluginFresh {
-			entries = append(entries, entryFromTitle(t, in))
+			entries = append(entries, entryFromTitle(t, in, now))
 		}
 		return mergeEntries(snap, entries), nil
 	}
 	if s.upserter == nil {
 		for _, t := range fresh {
-			if !t.Released.IsZero() && t.Released.After(s.now()) {
+			if !t.Released.IsZero() && t.Released.After(now) {
 				return nil, fmt.Errorf("collections: cannot store upcoming title %s", t.Key)
 			}
 		}
 	}
 	if s.upserter != nil {
 		if batch, ok := s.upserter.(interface {
+			UpsertCollectionTitlesAt(context.Context, []core.Title, time.Time) error
+		}); ok {
+			if err := batch.UpsertCollectionTitlesAt(ctx, fresh, now); err != nil {
+				return nil, fmt.Errorf("collections: mirror source batch: %w", err)
+			}
+		} else if batch, ok := s.upserter.(interface {
 			UpsertCollectionTitles(context.Context, []core.Title) error
 		}); ok {
 			if err := batch.UpsertCollectionTitles(ctx, fresh); err != nil {
@@ -715,7 +730,7 @@ func (s *Service) join(ctx context.Context, snap *snapshot, titles []core.Title,
 			}
 		} else {
 			for _, t := range fresh {
-				if err := s.upserter.UpsertTitle(ctx, t, t.IsReleased(s.now())); err != nil {
+				if err := s.upserter.UpsertTitle(ctx, t, t.IsReleased(now)); err != nil {
 					return nil, fmt.Errorf("collections: store title %s: %w", t.Key, err)
 				}
 			}
@@ -726,7 +741,7 @@ func (s *Service) join(ctx context.Context, snap *snapshot, titles []core.Title,
 		for i, t := range fresh {
 			keys[i] = t.Key
 		}
-		loaded, err := loadCollectionTitles(ctx, s.db, keys)
+		loaded, err := mirror.TitlesIncludingFuture(ctx, keys)
 		if err != nil {
 			return nil, fmt.Errorf("collections: reload titles: %w", err)
 		}
@@ -736,13 +751,13 @@ func (s *Service) join(ctx context.Context, snap *snapshot, titles []core.Title,
 	}
 	var released, future []core.Title
 	for _, t := range fresh {
-		if t.IsReleased(s.now()) {
+		if t.IsReleased(now) {
 			released = append(released, t)
 		} else {
 			future = append(future, t)
 		}
 	}
-	s.idx.add(released)
+	s.idx.add(released, now)
 	if len(fresh) > 0 {
 		s.notify("index")
 	}
@@ -755,10 +770,10 @@ func (s *Service) join(ctx context.Context, snap *snapshot, titles []core.Title,
 	in := newInterner()
 	entries := make([]*entry, 0, len(future)+len(pluginFresh))
 	for _, t := range future {
-		entries = append(entries, entryFromTitle(t, in))
+		entries = append(entries, entryFromTitle(t, in, now))
 	}
 	for _, t := range pluginFresh {
-		entries = append(entries, entryFromTitle(t, in))
+		entries = append(entries, entryFromTitle(t, in, now))
 	}
 	return mergeEntries(snap, entries), nil
 }

@@ -5073,7 +5073,6 @@
   "m_0d4f8dc6e8ce1f": "Die Anmeldung ist fehlgeschlagen. Überprüfen Sie Ihre Anmeldeinformationen.",
   "m_0d4fdda3f8fcec": "{ready} bereit · neue Veröffentlichungen für {waiting} Titel im Blick",
   "m_0d506290fac311": "Probleme gefunden – stelle ein älteres Backup wieder her",
-  "m_0d50ef2eda9957": "Wann Titel zu Ether hinzugekommen sind",
   "m_0d516fc65dc158": "Titel, die du selbst hinzufügst",
   "m_0d520cff4c0719": "Upload fehlgeschlagen",
   "m_0d523c82eb812b": "Datenverknüpfung",
@@ -7757,6 +7756,7 @@
   "m_1438e945baf94e": "Für das lokale Regal ausgewählt",
   "m_1439c81a7276c7": "Befehl kopieren",
   "m_143b6b6831a54a": "Füge mindestens einen Indexer hinzu.",
+  "m_143cf9bd6bbc9c": "Kapitel",
   "m_143df1590001ae": "Anheftungen durchsuchen",
   "m_143e42d7030e08": {
     "one": "{count} Konto gesund",
@@ -9420,6 +9420,7 @@
   "m_1886b6c9f1654a": "Gespeicherte Einstellungen müssen überprüft werden",
   "m_1886bbc1b76db3": "Plex prüfen alle",
   "m_18873cf3ef095a": "No connected Plex Media Servers found",
+  "m_18876ba9703723": "Erscheinungsdatum des Films oder Ausstrahlungsdatum der neuesten Folge",
   "m_18892f0692ed6d": "Katalogtitel",
   "m_188a0810efad77": "Zuschauer {name} hinzugefügt, aber der Plex-Bibliothekszugriff ist fehlgeschlagen: {err}",
   "m_188c24616b217f": "Schriftlizenz",
@@ -12236,6 +12237,5 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} Vorlage",
     "other": "{count} Vorlagen"
-  },
-  "m_143cf9bd6bbc9c": "Kapitel"
+  }
 }

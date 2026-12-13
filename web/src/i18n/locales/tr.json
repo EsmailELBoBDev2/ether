@@ -5064,7 +5064,6 @@
   "m_0d4f8dc6e8ce1f": "Oturum açma başarısız oldu. Kimlik bilgilerinizi kontrol edin.",
   "m_0d4fdda3f8fcec": "{ready} hazır · {waiting} içerik için yeni sürümler takip ediliyor",
   "m_0d506290fac311": "Sorunlar bulundu; daha eski bir yedeği geri yükleyin",
-  "m_0d50ef2eda9957": "Başlıkların Ether'e girdiği zaman",
   "m_0d516fc65dc158": "Kendiniz eklediğiniz içerikler",
   "m_0d520cff4c0719": "Yükleme başarısız",
   "m_0d523c82eb812b": "Veri bağlantısı",
@@ -7748,6 +7747,7 @@
   "m_1438e945baf94e": "Yerel raf için seçildi",
   "m_1439c81a7276c7": "Komutu kopyala",
   "m_143b6b6831a54a": "En az bir dizinleyici ekleyin.",
+  "m_143cf9bd6bbc9c": "Bölüm",
   "m_143df1590001ae": "Sabitlemelerde ara",
   "m_143e42d7030e08": {
     "one": "{count} hesap sağlıklı",
@@ -9408,6 +9408,7 @@
   "m_1886b6c9f1654a": "Kayıtlı ayarları gözden geçirin",
   "m_1886bbc1b76db3": "Plex'i şu sıklıkta denetle",
   "m_18873cf3ef095a": "No connected Plex Media Servers found",
+  "m_18876ba9703723": "Filmin vizyon tarihi veya son bölümün yayın tarihi",
   "m_18892f0692ed6d": "Katalog başlıkları",
   "m_188a0810efad77": "{name} izleyicisi eklendi ancak Plex kitaplık erişimi başarısız oldu: {err}",
   "m_188c24616b217f": "Yazı tipi lisansı",
@@ -12224,6 +12225,5 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} şablon",
     "other": "{count} şablon"
-  },
-  "m_143cf9bd6bbc9c": "Bölüm"
+  }
 }

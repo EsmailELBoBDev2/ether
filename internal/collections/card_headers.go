@@ -98,7 +98,7 @@ func (s *Service) collectionCardHeaders(ctx context.Context, user *core.User, ke
 			continue
 		}
 		if rowNeedsPluginServing(row.spec) {
-			if row.itemCount == 0 || row.buildHash == "" {
+			if !row.hasCardCandidates() {
 				continue
 			}
 			served, ms, err := s.serveWithMembers(ctx, row, user, false)
@@ -132,7 +132,7 @@ func (s *Service) collectionCardHeaders(ctx context.Context, user *core.User, ke
 			continue
 		}
 		facet, value, local := cardFacet(row.spec)
-		if !local && (row.itemCount == 0 || row.buildHash == "") {
+		if !local && (!row.hasCardCandidates()) {
 			continue
 		}
 		for _, key := range byBase[row.key()] {
@@ -257,7 +257,7 @@ func (s *Service) collectionCardPage(ctx context.Context, user *core.User, key c
 		return members, card.MembershipRevision, nil
 	}
 	if rowNeedsPluginServing(row.spec) {
-		if row.itemCount == 0 || row.buildHash == "" {
+		if !row.hasCardCandidates() {
 			return nil, "", core.ErrNotFound
 		}
 		served, ms, err := s.serveWithMembers(ctx, row, user, false)
@@ -305,7 +305,7 @@ func (s *Service) collectionCardPage(ctx context.Context, user *core.User, key c
 		return members, revision, nil
 	}
 	facet, value, local := cardFacet(row.spec)
-	if !local && (row.itemCount == 0 || row.buildHash == "") {
+	if !local && (!row.hasCardCandidates()) {
 		return nil, "", core.ErrNotFound
 	}
 	if layout == nil {
@@ -413,6 +413,15 @@ func collectionReadLimit(spec core.CollectionSpec) int {
 		limit = min(limit, 10)
 	}
 	return limit
+}
+
+// The stored count measures shared matches. Personal OR rules can match
+// other candidates in the persisted member set.
+func (row *specRow) hasCardCandidates() bool {
+	return row.buildHash != "" && (row.itemCount > 0 ||
+		row.spec.Match == MatchAny && slices.ContainsFunc(row.spec.Rules, func(rule core.CollectionRule) bool {
+			return rule.Field == "watched" || rule.Field == "inProgress"
+		}))
 }
 
 func cardPersonalRules(spec core.CollectionSpec, viewer int64) (required, anyPersonal *core.FilterGroup) {

@@ -105,6 +105,8 @@ const RULE_FIELDS = [
   "watched",
   "inProgress",
   "addedAt",
+  "etherAdded",
+  "displayAddedAt",
 ] as const;
 export type RuleField =
   (typeof RULE_FIELDS)[number] | `browse:${string}` | "group" | "viewer" | "library" | "tag";

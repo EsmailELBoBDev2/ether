@@ -5197,7 +5197,6 @@
   "m_0d4f8dc6e8ce1f": "La connexion a échoué. Vérifiez vos informations d'identification.",
   "m_0d4fdda3f8fcec": "{ready} prêts · nouvelles sorties surveillées pour {waiting} titres",
   "m_0d506290fac311": "Problèmes détectés — restaurez une sauvegarde plus ancienne",
-  "m_0d50ef2eda9957": "Date d’entrée des titres dans Ether",
   "m_0d516fc65dc158": "Les titres que vous ajoutez vous-même",
   "m_0d520cff4c0719": "Échec de l’envoi",
   "m_0d523c82eb812b": "Liaison de données",
@@ -7949,6 +7948,7 @@
   "m_1438e945baf94e": "Sélectionné pour l’étagère locale",
   "m_1439c81a7276c7": "Copier la commande",
   "m_143b6b6831a54a": "Ajoutez au moins un indexeur.",
+  "m_143cf9bd6bbc9c": "Chapitre",
   "m_143df1590001ae": "Rechercher dans les épingles",
   "m_143e42d7030e08": {
     "many": "{count} de comptes en bonne santé",
@@ -9652,6 +9652,7 @@
   "m_1886b6c9f1654a": "Des paramètres enregistrés nécessitent votre attention",
   "m_1886bbc1b76db3": "Vérifier Plex toutes les",
   "m_18873cf3ef095a": "No connected Plex Media Servers found",
+  "m_18876ba9703723": "Date de sortie du film ou de diffusion du dernier épisode",
   "m_18892f0692ed6d": "Titres du catalogue",
   "m_188a0810efad77": "Spectateur {name} ajouté, mais l’accès aux bibliothèques Plex a échoué : {err}",
   "m_188c24616b217f": "Licence de la police",
@@ -12529,6 +12530,5 @@
     "many": "{count} modèles",
     "one": "{count} modèle",
     "other": "{count} modèles"
-  },
-  "m_143cf9bd6bbc9c": "Chapitre"
+  }
 }

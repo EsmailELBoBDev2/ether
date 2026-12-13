@@ -1818,7 +1818,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "latestEpisode":
         return t.type === "show" && t.latestEpisode ? [t.latestEpisode] : [];
       case "addedAt":
+      case "etherAdded":
         return [t.addedAt.slice(0, 10)];
+      case "displayAddedAt":
+        return [t.type === "show" ? t.latestEpisode || t.released : t.released];
       case "watchProvider":
         return t.providers;
       case "collection":

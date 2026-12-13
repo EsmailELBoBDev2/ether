@@ -269,7 +269,16 @@ export const FIELDS = localized<FieldMeta[]>(() => [
     hint: t("Most recent regular episode air date (TV shows)"),
   },
   {
-    field: "addedAt",
+    field: "displayAddedAt",
+    label: t("Date added"),
+    group: t("Dates"),
+    kind: "date",
+    ops: DATE_OPS,
+    defaultOp: "within",
+    hint: t("Movie release date or latest episode air date"),
+  },
+  {
+    field: "etherAdded",
     label: t("Added to Ether"),
     group: t("Dates"),
     kind: "date",
@@ -316,11 +325,13 @@ export const FIELD_BY_NAME: Record<RuleField, FieldMeta> = localized(
 );
 
 export function fieldMeta(field: string): FieldMeta | undefined {
-  return field === "library"
-    ? libraryField()
-    : field === "tag"
-      ? tagField()
-      : (FIELD_BY_NAME as Record<string, FieldMeta | undefined>)[field];
+  return field === "addedAt"
+    ? FIELD_BY_NAME.etherAdded
+    : field === "library"
+      ? libraryField()
+      : field === "tag"
+        ? tagField()
+        : (FIELD_BY_NAME as Record<string, FieldMeta | undefined>)[field];
 }
 
 const OP_LABELS = localized<Record<RuleOp, string>>(() => ({
@@ -895,7 +906,11 @@ export const SORTS = localized<{ value: CollectionSort; label: string; hint: str
     label: t("Latest season premiere"),
     hint: t("Premiere of the latest aired regular season; unknown dates last"),
   },
-  { value: "added", label: t("Date added"), hint: t("When titles entered Ether") },
+  {
+    value: "added",
+    label: t("Date added"),
+    hint: t("Movie release date or latest episode air date"),
+  },
   { value: "title", label: t("Title"), hint: t("Alphabetical") },
   {
     value: "personal",
@@ -941,12 +956,14 @@ export function blankSpec(mediaType: CollectionSpec["mediaType"] = "movie"): Col
 /** Fill in anything a server or template omitted so the editor never meets undefined. */
 export function normalizeSpec(spec: Partial<CollectionSpec>): CollectionSpec {
   const base = blankSpec(spec.mediaType ?? "movie");
+  const dateField = (rule: Rule): Rule =>
+    rule.field === "addedAt" ? { ...rule, field: "etherAdded" } : rule;
   return {
     ...base,
     ...spec,
     sources: Array.isArray(spec.sources) && spec.sources.length ? spec.sources : base.sources,
-    rules: Array.isArray(spec.rules) ? spec.rules : [],
-    exclude: Array.isArray(spec.exclude) ? spec.exclude : [],
+    rules: Array.isArray(spec.rules) ? spec.rules.map(dateField) : [],
+    exclude: Array.isArray(spec.exclude) ? spec.exclude.map(dateField) : [],
     artwork: { ...base.artwork, ...(spec.artwork ?? {}) },
     browseInApps: spec.browseInApps ?? base.browseInApps,
   };

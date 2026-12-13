@@ -121,8 +121,8 @@ function ruleFromBrowseChip(chip: Chip, mediaType: "movie" | "show"): Rule | nul
     case "etherAdded": {
       const date = chip.value.slice(0, 10);
       if (!date) return null;
-      if (chip.op === "is") return { field: "addedAt", op: "between", value: [date, date] };
-      return { field: "addedAt", op: chip.op === "max" ? "lte" : "gte", value: date };
+      if (chip.op === "is") return { field: "etherAdded", op: "between", value: [date, date] };
+      return { field: "etherAdded", op: chip.op === "max" ? "lte" : "gte", value: date };
     }
     case "anime":
       return { field: "keyword", op: "in", value: [{ name: "anime" }], label: "anime" };

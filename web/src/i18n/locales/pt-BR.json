@@ -5197,7 +5197,6 @@
   "m_0d4f8dc6e8ce1f": "Falha no login. Verifique suas credenciais.",
   "m_0d4fdda3f8fcec": "{ready} prontos · acompanhando lançamentos de {waiting} títulos",
   "m_0d506290fac311": "Problemas encontrados — restaure um backup anterior",
-  "m_0d50ef2eda9957": "Quando os títulos entraram no Ether",
   "m_0d516fc65dc158": "Títulos que você adiciona",
   "m_0d520cff4c0719": "Falha no envio",
   "m_0d523c82eb812b": "Vínculo de dados",
@@ -7949,6 +7948,7 @@
   "m_1438e945baf94e": "Selecionado para a estante local",
   "m_1439c81a7276c7": "Copiar comando",
   "m_143b6b6831a54a": "Adicione pelo menos um indexador.",
+  "m_143cf9bd6bbc9c": "Capítulo",
   "m_143df1590001ae": "Pesquisar fixações",
   "m_143e42d7030e08": {
     "many": "{count} de contas saudáveis",
@@ -9652,6 +9652,7 @@
   "m_1886b6c9f1654a": "As configurações salvas precisam de atenção",
   "m_1886bbc1b76db3": "Verificar o Plex a cada",
   "m_18873cf3ef095a": "No connected Plex Media Servers found",
+  "m_18876ba9703723": "Data de lançamento do filme ou de exibição do episódio mais recente",
   "m_18892f0692ed6d": "Títulos do catálogo",
   "m_188a0810efad77": "Espectador {name} adicionado, mas o acesso às bibliotecas do Plex falhou: {err}",
   "m_188c24616b217f": "Licença da fonte",
@@ -12533,6 +12534,5 @@
     "many": "{count} modelos",
     "one": "{count} modelo",
     "other": "{count} modelos"
-  },
-  "m_143cf9bd6bbc9c": "Capítulo"
+  }
 }

@@ -341,6 +341,13 @@ func stringList(raw json.RawMessage) ([]string, error) {
 	return out, nil
 }
 
+func numericRefID(n float64) (int64, error) {
+	if n <= 0 || n >= 1<<63 || n != math.Trunc(n) {
+		return 0, fmt.Errorf("ids are positive whole numbers")
+	}
+	return int64(n), nil
+}
+
 // refList accepts 123, "123", "name", {"id":123,"name":"…","region":"US"}
 // and lists of those.
 func refList(raw json.RawMessage) ([]ref, string, error) {
@@ -354,10 +361,11 @@ func refList(raw json.RawMessage) ([]ref, string, error) {
 	add = func(v any) error {
 		switch x := v.(type) {
 		case float64:
-			if x <= 0 || x != math.Trunc(x) {
-				return fmt.Errorf("ids are positive whole numbers")
+			id, err := numericRefID(x)
+			if err != nil {
+				return err
 			}
-			out = append(out, ref{ID: int64(x)})
+			out = append(out, ref{ID: id})
 		case string:
 			x = strings.TrimSpace(x)
 			if x == "" {
@@ -373,7 +381,11 @@ func refList(raw json.RawMessage) ([]ref, string, error) {
 			if id, ok := x["id"]; ok {
 				switch n := id.(type) {
 				case float64:
-					rf.ID = int64(n)
+					var err error
+					rf.ID, err = numericRefID(n)
+					if err != nil {
+						return err
+					}
 				case string:
 					rf.ID, _ = strconv.ParseInt(n, 10, 64)
 				}
@@ -564,10 +576,13 @@ func (r *rule) match(e *entry, ec *evalCtx) bool {
 			return set != nil && set[e.key]
 		}
 		var ts int64
-		if r.field == "released" {
+		switch r.field {
+		case "released":
 			ts = e.released
-		} else {
-			ts = e.added
+		case "displayAddedAt":
+			ts = e.displayAdded
+		case "addedAt", "etherAdded":
+			ts = e.catalogAdded
 		}
 		if ts == 0 {
 			return false

@@ -5323,7 +5323,6 @@
   "m_0d4f8dc6e8ce1f": "Logowanie nie powiodło się. Sprawdź swoje dane uwierzytelniające.",
   "m_0d4fdda3f8fcec": "Gotowe: {ready} · śledzimy nowe wydania dla {waiting} tytułów",
   "m_0d506290fac311": "Znaleziono problemy — przywróć wcześniejszą kopię zapasową",
-  "m_0d50ef2eda9957": "Kiedy tytuły trafiły do Ether",
   "m_0d516fc65dc158": "Tytuły dodawane samodzielnie",
   "m_0d520cff4c0719": "Przesyłanie nie powiodło się",
   "m_0d523c82eb812b": "Powiązanie danych",
@@ -8143,6 +8142,7 @@
   "m_1438e945baf94e": "Wybrano do lokalnej półki",
   "m_1439c81a7276c7": "Kopiuj polecenie",
   "m_143b6b6831a54a": "Dodaj co najmniej jeden indeksator.",
+  "m_143cf9bd6bbc9c": "Rozdział",
   "m_143df1590001ae": "Szukaj przypięć",
   "m_143e42d7030e08": {
     "few": "{count} konta sprawne",
@@ -9886,6 +9886,7 @@
   "m_1886b6c9f1654a": "Zapisane ustawienia wymagają uwagi",
   "m_1886bbc1b76db3": "Sprawdzaj Plex co",
   "m_18873cf3ef095a": "No connected Plex Media Servers found",
+  "m_18876ba9703723": "Data premiery filmu lub emisji najnowszego odcinka",
   "m_18892f0692ed6d": "Tytuły w katalogu",
   "m_188a0810efad77": "Dodano widza {name}, ale nie udało się przyznać dostępu do bibliotek Plex: {err}",
   "m_188c24616b217f": "Licencja czcionki",
@@ -12836,6 +12837,5 @@
     "many": "{count} szablonów",
     "one": "{count} szablon",
     "other": "{count} szablonów"
-  },
-  "m_143cf9bd6bbc9c": "Rozdział"
+  }
 }

@@ -77,7 +77,7 @@ func readManifest(tr *tar.Reader) (Manifest, error) {
 }
 
 func decodeManifest(h *tar.Header, r io.Reader, m *Manifest) error {
-	if h.Name != "manifest.json" || h.Typeflag != tar.TypeReg || h.Size > 16<<20 {
+	if h.Name != "manifest.json" || h.Typeflag != tar.TypeReg || h.Size > maxBundleMetadata {
 		return errors.New("invalid snapshot manifest")
 	}
 	dec := json.NewDecoder(r)

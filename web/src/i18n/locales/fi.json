@@ -730,6 +730,7 @@
   "m_01fab52c7cd965": "Viimeisin synkronointi {when}",
   "m_01fb1fa0afb11e": "Pidä tämä token salassa",
   "m_01fc1a0db354dc": "Arvo: {label}",
+  "m_01fc35f356894b": "Tämä varmuuskopio tehtiin ilman On Air -mediatiedostoja.",
   "m_01fd39694aac22": "Ether ei voinut lukea tätä ilmoitusta.",
   "m_01fd5b63526986": "Tämä ohjaa metatietojen hakuja, ei ladattuja mediatiedostoja. Toisen lähteen lisääminen ottaa sen haut käyttöön.",
   "m_01fd896f496dd9": "Instanssin URL",
@@ -2972,6 +2973,7 @@
   "m_07b70b357141bf": "Parhaiten arvioidut toimintaelokuvat, joilla on laaja yleisö.",
   "m_07b797dd55f81a": "Yhdistetty",
   "m_07b7ec72959f6b": "Toista ongelma nyt laitteellasi. Jatka tallennusta, kunnes ongelma ilmenee.",
+  "m_07b7fa255fb2fe": "Tästä varmuuskopiosta puuttuvat On Air -mediatiedostot ({count}).",
   "m_07b80d86ed6696": {
     "one": "{count} julkaisu NAS:lla",
     "other": "{count} julkaisua NAS:lla"

@@ -42,6 +42,8 @@ import {
   type StagedBackup,
 } from "../../lib/ops";
 
+import { BackupMediaWarning } from "./RestoreReport";
+
 /** What the owner chose to restore. */
 export type RestoreSource =
   | { kind: "snapshot"; name: string }
@@ -349,6 +351,7 @@ export function RestoreDrawer({
               logical={stage.staged?.logical}
             />
           )}
+          {stage.staged ? <BackupMediaWarning {...stage.staged} /> : null}
           <section aria-labelledby="restore-what" className="space-y-3">
             <h3 id="restore-what" className="text-sm font-medium text-fg">
               {t("What happens")}
@@ -507,6 +510,7 @@ function ReportSummary({ report }: { report: RestoreReport }) {
               })
             : t("Your server now runs on the restored backup.")}
       </DoneHero>
+      <BackupMediaWarning {...report} />
       {integrity && !integrity.ok ? (
         <Alert variant="warning" role="alert">
           <AlertDescription>
@@ -538,6 +542,7 @@ function GuidedRestore({ staged }: { staged: StagedBackup }) {
         size={staged.size}
         logical={staged.logical}
       />
+      <BackupMediaWarning {...staged} />
       <Alert variant="info">
         <AlertTitle>{t("This server is part of a cluster")}</AlertTitle>
         <AlertDescription>

@@ -25,8 +25,10 @@ type Staged struct {
 	Created time.Time `json:"created"`
 	// Logical is set for a PostgreSQL-style dump: it is imported into
 	// this server's own database when it starts.
-	Logical bool  `json:"logical,omitempty"`
-	Size    int64 `json:"size"`
+	Logical      bool  `json:"logical,omitempty"`
+	Size         int64 `json:"size"`
+	OnAirSkipped bool  `json:"onairSkipped,omitempty"`
+	OnAirMissing int   `json:"onairMissing,omitempty"`
 	// Path is the staging folder, for the guided restore on a cluster.
 	Path string `json:"path"`
 }
@@ -107,7 +109,10 @@ func describeStaged(dataDir, id, kind, source string) (Staged, error) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return Staged{}, err
 	}
-	st := Staged{ID: id, Kind: kind, Source: source, Created: m.Created, Logical: m.Dialect != "", Path: dir}
+	st := Staged{
+		ID: id, Kind: kind, Source: source, Created: m.Created, Logical: m.Dialect != "", Path: dir,
+		OnAirSkipped: m.OnAirSkipped, OnAirMissing: m.OnAirMissing,
+	}
 	if fi, ok := statOK(filepath.Join(dir, dbEntry(m.Dialect))); ok {
 		st.Size = fi.Size()
 	}
@@ -188,7 +193,10 @@ func RequestStaged(dataDir, id string) error {
 	if err != nil {
 		return err
 	}
-	return RequestRestore(dataDir, Pending{Staged: id, Kind: st.Kind, Source: st.Source, BackupCreated: st.Created})
+	return RequestRestore(dataDir, Pending{
+		Staged: id, Kind: st.Kind, Source: st.Source, BackupCreated: st.Created,
+		OnAirSkipped: st.OnAirSkipped, OnAirMissing: st.OnAirMissing,
+	})
 }
 
 // OneClick reports whether this server can restore in place: only a

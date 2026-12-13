@@ -2576,11 +2576,7 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	var aiItems []core.Title
 	if ds, ok := s.d.Search.Vibe.Source.(core.DescriptiveSearcher); ok && s.d.Protocol != "vela" && !unified {
 		if confident || !IsDescriptiveQuery(query, items, ds.DescriptiveSearchAvailable()) || len(types) == 0 {
-			if prev, superseded := s.ensureSearchGate().supersede(v, core.SearchClientFrom(ctx), query); superseded {
-				if ctrl, ok := s.d.Search.Vibe.Source.(core.DescriptiveSearchController); ok {
-					ctrl.CancelDescribeSearch(v, prev)
-				}
-			}
+			s.ensureSearchGate().supersede(ctx, v, query)
 		} else {
 			search := s.d.Search
 			search.gate = s.ensureSearchGate()

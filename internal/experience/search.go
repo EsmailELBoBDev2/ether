@@ -59,10 +59,16 @@ type descriptiveFlightKey struct {
 }
 
 type descriptiveFlight struct {
-	query  string
-	ctx    context.Context
-	cancel context.CancelFunc
-	refs   int
+	query      string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	turn       context.Context
+	stopTurn   func() bool
+	viewer     *core.User
+	controller core.DescriptiveSearchController
+	refs       int
+	pending    bool
+	complete   bool
 }
 
 type descriptiveGate struct {
@@ -88,74 +94,93 @@ func searchViewerID(viewer *core.User) int64 {
 	return viewer.ID
 }
 
-// supersede cancels any active descriptive wait for (viewer, client) whose
-// normalized query differs from query. Idle fast path is a single atomic load.
-func (g *descriptiveGate) supersede(viewer *core.User, client, query string) (string, bool) {
-	if g == nil || g.active.Load() == 0 {
-		return "", false
+func (g *descriptiveGate) supersede(ctx context.Context, viewer *core.User, query string) {
+	if g.active.Load() == 0 || ctx.Err() != nil {
+		return
 	}
+	key := descriptiveFlightKey{viewer: searchViewerID(viewer), client: core.SearchClientFrom(ctx)}
 	norm := normalizeSearchQuery(query)
-	key := descriptiveFlightKey{viewer: searchViewerID(viewer), client: client}
 	g.mu.Lock()
-	cur := g.byClient[key]
-	if cur == nil || cur.query == norm {
-		g.mu.Unlock()
-		return "", false
+	defer g.mu.Unlock()
+	turn := core.SearchTurnLifetime(ctx)
+	if cur := g.byClient[key]; ctx.Err() == nil && (turn == nil || turn.Err() == nil) && cur != nil && cur.query != norm {
+		g.drop(key, cur, true)
 	}
-	prev := cur.query
+}
+
+func (g *descriptiveGate) enter(ctx context.Context, viewer *core.User, query string, ctrl core.DescriptiveSearchController) (context.Context, context.Context, func(string)) {
+	key := descriptiveFlightKey{viewer: searchViewerID(viewer), client: core.SearchClientFrom(ctx)}
+	norm := normalizeSearchQuery(query)
+	turn := core.SearchTurnLifetime(ctx)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if ctx.Err() != nil || (turn != nil && turn.Err() != nil) {
+		return ctx, nil, func(string) {}
+	}
+	entry := g.byClient[key]
+	if entry == nil || entry.query != norm || entry.turn != turn {
+		if entry != nil {
+			g.drop(key, entry, true)
+		}
+		slotCtx, cancel := context.WithCancel(context.Background())
+		entry = &descriptiveFlight{query: norm, ctx: slotCtx, cancel: cancel, turn: turn, viewer: viewer, controller: ctrl}
+		g.byClient[key] = entry
+		g.active.Add(1)
+		if turn != nil {
+			entry.stopTurn = context.AfterFunc(turn, func() {
+				g.mu.Lock()
+				defer g.mu.Unlock()
+				g.drop(key, entry, true)
+			})
+		}
+	}
+	entry.refs++
+	readCtx := core.WithDescribeSubscription(ctx, entry.ctx, func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		entry.complete = true
+		if entry.refs == 0 {
+			g.drop(key, entry, false)
+		}
+	})
+	return readCtx, entry.ctx, func(state string) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		entry.refs--
+		if state != "" {
+			entry.pending = describePending(state)
+		}
+		if entry.refs == 0 && (entry.complete || !entry.pending) {
+			g.drop(key, entry, false)
+		}
+	}
+}
+
+// drop removes only this generation. The controller may cancel a shared job
+// only after the last client has left it. Callers hold g.mu.
+func (g *descriptiveGate) drop(key descriptiveFlightKey, entry *descriptiveFlight, superseded bool) {
+	if g.byClient[key] != entry {
+		return
+	}
 	delete(g.byClient, key)
-	g.active.Add(-1)
-	cancel := cur.cancel
-	g.mu.Unlock()
-	cancel()
-	return prev, true
+	defer g.active.Add(-1)
+	if entry.stopTurn != nil {
+		entry.stopTurn()
+	}
+	entry.cancel()
+	if !superseded || entry.complete || entry.controller == nil {
+		return
+	}
+	for key2, other := range g.byClient {
+		if key2.viewer == key.viewer && other.query == entry.query {
+			return
+		}
+	}
+	entry.controller.CancelDescribeSearch(entry.viewer, entry.query)
 }
 
-func (g *descriptiveGate) enter(viewer *core.User, client, query string) (context.Context, string, bool, func()) {
-	norm := normalizeSearchQuery(query)
-	key := descriptiveFlightKey{viewer: searchViewerID(viewer), client: client}
-	g.mu.Lock()
-	var prevQuery string
-	var superseded bool
-	var prevCancel context.CancelFunc
-	cur := g.byClient[key]
-	if cur != nil && cur.query == norm && cur.ctx.Err() == nil {
-		cur.refs++
-		entry := cur
-		g.mu.Unlock()
-		return entry.ctx, "", false, func() { g.leave(key, entry) }
-	}
-	if cur != nil {
-		prevQuery = cur.query
-		superseded = cur.query != norm
-		prevCancel = cur.cancel
-		delete(g.byClient, key)
-		g.active.Add(-1)
-	}
-	slotCtx, cancel := context.WithCancel(context.Background())
-	entry := &descriptiveFlight{query: norm, ctx: slotCtx, cancel: cancel, refs: 1}
-	g.byClient[key] = entry
-	g.active.Add(1)
-	g.mu.Unlock()
-	if prevCancel != nil {
-		prevCancel()
-	}
-	return slotCtx, prevQuery, superseded, func() { g.leave(key, entry) }
-}
-
-func (g *descriptiveGate) leave(key descriptiveFlightKey, entry *descriptiveFlight) {
-	g.mu.Lock()
-	entry.refs--
-	var cancel context.CancelFunc
-	if entry.refs <= 0 && g.byClient[key] == entry {
-		delete(g.byClient, key)
-		g.active.Add(-1)
-		cancel = entry.cancel
-	}
-	g.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+func describePending(state string) bool {
+	return state == "partial" || state == "pending"
 }
 
 func (s Search) flightGate() *descriptiveGate {
@@ -424,11 +449,7 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 			return SearchResults{}, err
 		}
 		if !IsDescriptiveQuery(query, keyword, ds.DescriptiveSearchAvailable()) {
-			if prev, superseded := s.flightGate().supersede(viewer, core.SearchClientFrom(ctx), query); superseded {
-				if ctrl, ok := s.Vibe.Source.(core.DescriptiveSearchController); ok {
-					ctrl.CancelDescribeSearch(viewer, prev)
-				}
-			}
+			s.flightGate().supersede(ctx, viewer, query)
 			return SearchResults{Items: keyword}, nil
 		}
 		collection, aiItems, handled, err := s.resolveDescriptive(ctx, viewer, query, types, collections, true)
@@ -514,11 +535,7 @@ func (s Search) Keyword(ctx context.Context, viewer *core.User, query string, ty
 		return keyword, nil
 	}
 	if !IsDescriptiveQuery(query, keyword, ds.DescriptiveSearchAvailable()) {
-		if prev, superseded := s.flightGate().supersede(viewer, core.SearchClientFrom(ctx), query); superseded {
-			if ctrl, ok := s.Vibe.Source.(core.DescriptiveSearchController); ok {
-				ctrl.CancelDescribeSearch(viewer, prev)
-			}
-		}
+		s.flightGate().supersede(ctx, viewer, query)
 		return keyword, nil
 	}
 	_, aiItems, handled, err := s.resolveDescriptive(ctx, viewer, query, types, false, true)
@@ -544,12 +561,12 @@ func (s Search) resolveDescriptive(ctx context.Context, viewer *core.User, query
 		return nil, nil, false, err
 	}
 	ctrl, _ := s.Vibe.Source.(core.DescriptiveSearchController)
-	client := core.SearchClientFrom(ctx)
-	slotCtx, prevQuery, superseded, release := s.flightGate().enter(viewer, client, query)
-	defer release()
-	if superseded && ctrl != nil {
-		ctrl.CancelDescribeSearch(viewer, prevQuery)
+	readCtx, slotCtx, release := s.flightGate().enter(ctx, viewer, query, ctrl)
+	if slotCtx == nil {
+		return nil, nil, false, ctx.Err()
 	}
+	var result core.DescriptiveResult
+	defer func() { release(result.State) }()
 
 	if ctrl == nil || !ctrl.DescribeCached(viewer, query) {
 		settle := s.SettleDelay
@@ -576,8 +593,7 @@ func (s Search) resolveDescriptive(ctx context.Context, viewer *core.User, query
 		return nil, nil, false, err
 	}
 
-	baseCtx := core.WithCatalogViewer(fullSearch(ctx), viewer)
-	var result core.DescriptiveResult
+	baseCtx := core.WithCatalogViewer(fullSearch(readCtx), viewer)
 	if !wait {
 		result, _ = ds.DescribeSearch(baseCtx, viewer, query, false)
 		if result.State == "pending" || result.State == "partial" || result.State == "busy" {
@@ -598,9 +614,6 @@ func (s Search) resolveDescriptive(ctx context.Context, viewer *core.User, query
 			// Read any partial answer. The job can finish in the background.
 			result, _ = ds.DescribeSearch(baseCtx, viewer, query, false)
 		}
-	}
-	if ctrl != nil && (slotCtx.Err() != nil || core.SearchWasSuperseded(ctx)) {
-		ctrl.CancelDescribeSearch(viewer, query)
 	}
 	if slotCtx.Err() != nil {
 		return nil, nil, false, nil

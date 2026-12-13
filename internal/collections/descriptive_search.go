@@ -53,15 +53,22 @@ type describeDraft struct {
 	err          error
 	at           time.Time
 }
+type describeSubscriber struct {
+	stop     func() bool
+	complete func()
+}
+
 type describeJob struct {
-	partial    chan struct{}
-	done       chan struct{}
-	cancel     context.CancelFunc
-	waiters    int
-	superseded bool
-	result     core.DescriptiveResult
-	err        error
-	at         time.Time
+	partial     chan struct{}
+	done        chan struct{}
+	cancel      context.CancelFunc
+	waiters     int
+	subscribers map[context.Context]describeSubscriber
+	detached    bool
+	superseded  bool
+	result      core.DescriptiveResult
+	err         error
+	at          time.Time
 }
 
 func (s *Service) DescriptiveSearchAvailable() bool {
@@ -106,23 +113,30 @@ func (s *Service) CancelDescribeSearch(user *core.User, query string) {
 	normalized := strings.Join(strings.Fields(strings.ToLower(query)), " ")
 	key := fmt.Sprintf("%d|%s", vibeOwner(user), normalized)
 	s.describeMu.Lock()
+	defer s.describeMu.Unlock()
 	job := s.describeJobs[key]
-	if job == nil || job.waiters > 0 {
-		s.describeMu.Unlock()
+	if job != nil {
+		s.cancelUnwantedDescribeLocked(key, job)
+	}
+}
+
+func (s *Service) cancelUnwantedDescribeLocked(key string, job *describeJob) {
+	if s.describeJobs[key] != job || job.waiters > 0 || job.detached {
 		return
+	}
+	for lifetime, sub := range job.subscribers {
+		if lifetime.Err() == nil {
+			return
+		}
+		sub.stop()
+		delete(job.subscribers, lifetime)
 	}
 	select {
 	case <-job.done:
-		s.describeMu.Unlock()
-		return
 	default:
-	}
-	job.superseded = true
-	delete(s.describeJobs, key)
-	cancel := job.cancel
-	s.describeMu.Unlock()
-	if cancel != nil {
-		cancel()
+		job.superseded = true
+		delete(s.describeJobs, key)
+		job.cancel()
 	}
 }
 
@@ -141,8 +155,13 @@ func (s *Service) DescribeSearch(ctx context.Context, user *core.User, query str
 		return core.DescriptiveResult{}, err
 	}
 	normalized := strings.Join(strings.Fields(strings.ToLower(query)), " ")
+	lifetime, complete := core.DescribeSubscriptionFrom(ctx)
 	key := fmt.Sprintf("%d|%s", vibeOwner(user), normalized)
 	s.describeMu.Lock()
+	if lifetime != nil && lifetime.Err() != nil {
+		s.describeMu.Unlock()
+		return core.DescriptiveResult{}, lifetime.Err()
+	}
 	job := s.describeJobs[key]
 	if job != nil {
 		select {
@@ -201,6 +220,26 @@ func (s *Service) DescribeSearch(ctx context.Context, user *core.User, query str
 			s.runDescribe(jobCtx, viewer, normalized, query, job)
 		}()
 	}
+	select {
+	case <-job.done:
+	default:
+		if lifetime != nil {
+			if _, exists := job.subscribers[lifetime]; !exists {
+				if job.subscribers == nil {
+					job.subscribers = make(map[context.Context]describeSubscriber)
+				}
+				stop := context.AfterFunc(lifetime, func() {
+					s.describeMu.Lock()
+					defer s.describeMu.Unlock()
+					delete(job.subscribers, lifetime)
+					s.cancelUnwantedDescribeLocked(key, job)
+				})
+				job.subscribers[lifetime] = describeSubscriber{stop: stop, complete: complete}
+			}
+		} else if !wait && job.waiters == 0 && len(job.subscribers) == 0 {
+			job.detached = true
+		}
+	}
 	if wait {
 		job.waiters++
 	}
@@ -209,6 +248,7 @@ func (s *Service) DescribeSearch(ctx context.Context, user *core.User, query str
 		defer func() {
 			s.describeMu.Lock()
 			job.waiters--
+			s.cancelUnwantedDescribeLocked(key, job)
 			s.describeMu.Unlock()
 		}()
 		select {
@@ -413,7 +453,10 @@ func (s *Service) runDescribe(parent context.Context, user *core.User, key, quer
 		err = core.ErrNothingDescribed
 	}
 	if errors.Is(err, core.ErrNothingDescribed) {
-		result = core.DescriptiveResult{State: "ready", Title: query, Spec: &core.CollectionSpec{Name: query, Sources: []core.CollectionSource{{Kind: "catalog"}}}}
+		if spec == nil {
+			spec = &core.CollectionSpec{Name: query, Sources: []core.CollectionSource{{Kind: "catalog"}}}
+		}
+		result = core.DescriptiveResult{State: "ready", Title: spec.Name, Spec: spec}
 	}
 	if err == nil {
 		stage = "candidates"
@@ -500,19 +543,29 @@ func (s *Service) runDescribe(parent context.Context, user *core.User, key, quer
 	}
 	s.describeMu.Lock()
 	job.result, job.err, job.at = result, err, s.now()
+	subscribers := job.subscribers
+	job.subscribers = nil
+	for _, sub := range subscribers {
+		sub.stop()
+	}
 	s.describeActive--
 	close(job.done)
 	s.describeMu.Unlock()
+	for _, sub := range subscribers {
+		if sub.complete != nil {
+			sub.complete()
+		}
+	}
 }
 
 var _ core.DescriptiveSearchController = (*Service)(nil)
 
 // describesNothing detects a bare catalogue draft with the default order.
 func describesNothing(spec core.CollectionSpec) bool {
-	if len(spec.Rules)+len(spec.Exclude) > 0 || spec.HasLibraryScope() {
+	if len(spec.Rules)+len(spec.Exclude)+len(spec.ExcludeKeys) > 0 || spec.HasLibraryScope() || spec.RankedTop10 {
 		return false
 	}
-	if spec.Sort != "" && spec.Sort != "popularity" {
+	if spec.ReleaseMode == "upcoming" || spec.ReleaseMode == "mixed" || (spec.Sort != "" && spec.Sort != "popularity") {
 		return false
 	}
 	for _, src := range spec.Sources {

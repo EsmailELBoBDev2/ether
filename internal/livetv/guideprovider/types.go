@@ -71,3 +71,10 @@ type Provider interface {
 	Channels(context.Context, string, *int) ([]Channel, error)
 	Grid(context.Context, string, time.Time, *int) ([]Programme, error)
 }
+
+// UnavailableError reports an outage affecting every station. Other grid
+// errors can be retried independently as the lineup rotates.
+type UnavailableError struct{ Err error }
+
+func (e *UnavailableError) Error() string { return e.Err.Error() }
+func (e *UnavailableError) Unwrap() error { return e.Err }

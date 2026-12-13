@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
 )
 
@@ -462,7 +464,10 @@ func fetchSourceGuide(ctx context.Context, s *Service, src *Source, cs []Channel
 			// The stored guide is a union with no per-feed provenance.
 			// Keep the last complete import when any advertised feed fails.
 			old, e := s.storedSourceByID(ctx, src.ID)
-			if e == nil && old.PlaylistGuide {
+			if e != nil && !errors.Is(e, core.ErrNotFound) {
+				return XMLGuide{}, e
+			}
+			if old.PlaylistGuide {
 				return XMLGuide{}, fmt.Errorf("guide: %w", lastErr)
 			}
 		}

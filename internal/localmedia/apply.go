@@ -646,7 +646,7 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 }
 
 // Reset the derived facts that describe a specific version of a file together.
-const resetFileVersion = `probe=NULL, probe_failed=0, personal_runtime=0, runtime_reviewed=0, `
+const resetFileVersion = `probe=NULL, probe_failed=0, personal_runtime=0, runtime_reviewed=0, video_resolution=0, `
 
 func (s *Service) updateScannedFileTx(ctx context.Context, tx *sql.Tx, f File, rel, diskRel string, e Entry) error {
 	before := scan.FileVersion{Size: f.Size, ModTime: f.ModTime, Key: scan.FileKey(f.Key)}

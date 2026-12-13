@@ -82,7 +82,7 @@ func storedShowScoped(f core.Filter) bool {
 // column with an episode index, where driving from all series via
 // catalog_titles_episode_counts would scan more than the child-first path.
 func hasIndexedChildFilter(f core.Filter) bool {
-	return f.UpdatedAfter != 0 || f.UpdatedBefore != 0 ||
+	return len(f.PlayableResolutions) > 0 || len(f.ExcludePlayableResolutions) > 0 || f.UpdatedAfter != 0 || f.UpdatedBefore != 0 ||
 		f.AddedAfter != 0 || f.AddedBefore != 0 || len(f.ReleasedFilters) > 0 ||
 		f.YearFrom > 0 || f.YearTo > 0 || len(f.Years) > 0 ||
 		f.Query != "" || len(f.TitleFilters) > 0 ||
@@ -197,6 +197,10 @@ func splitStoredFilter(f core.Filter, childKind core.KeyKind) (show core.Filter,
 func (c *Catalog) childFilterConds(alias string, f core.Filter, childExclude []core.RatingKey) ([]string, []any) {
 	var conds []string
 	var args []any
+	if resolution, values := c.playableResolutionSQL(alias, f); resolution != "" {
+		conds = append(conds, resolution)
+		args = append(args, values...)
+	}
 	if f.IncludeKeys != nil {
 		if len(f.IncludeKeys) == 0 {
 			return []string{"1=0"}, nil
@@ -956,10 +960,10 @@ func episodeResumeViewer(g *core.FilterGroup) (int64, bool) {
 	if g == nil {
 		return 0, false
 	}
-	if g.InProgress != nil && *g.InProgress && g.UserID > 0 && !g.ParentOnly {
+	if g.InProgress != nil && *g.InProgress && g.UserID > 0 && !g.ParentOnly && (g.Scope == "" || g.Scope == core.TypeEpisode) {
 		return g.UserID, true
 	}
-	if g.Operator == "and" && !g.ParentOnly {
+	if g.Operator == "and" && !g.ParentOnly && (g.Scope == "" || g.Scope == core.TypeEpisode) {
 		for i := range g.Children {
 			if uid, ok := episodeResumeViewer(&g.Children[i]); ok {
 				return uid, true

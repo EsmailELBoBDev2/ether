@@ -97,9 +97,12 @@ type CreditFilter struct {
 
 // FilterGroup represents a nested boolean expression of browse filters.
 type FilterGroup struct {
-	StateField    string `json:"stateField,omitempty"`
-	StateOperator string `json:"stateOperator,omitempty"`
-	StateValue    int64  `json:"stateValue,omitempty"`
+	// Scope selects the hierarchy row on which this subtree is evaluated.
+	Scope         MediaType `json:"scope,omitempty"`
+	MatchNone     bool      `json:"matchNone,omitempty"`
+	StateField    string    `json:"stateField,omitempty"`
+	StateOperator string    `json:"stateOperator,omitempty"`
+	StateValue    int64     `json:"stateValue,omitempty"`
 	// ParentOnly applies this subtree to the series when browsing episodes.
 	ParentOnly       bool          `json:"-"`
 	LastViewedAfter  int64         `json:"lastViewedAfter,omitempty"`
@@ -126,6 +129,9 @@ type LibraryPersonCredit struct {
 
 // Filter narrows a browse or a smart collection. Zero values mean "any".
 type Filter struct {
+	// PlayableResolutions matches known versions in the requested nominal tiers.
+	PlayableResolutions        []int `json:"-"`
+	ExcludePlayableResolutions []int `json:"-"`
 	// Topic matches a bounded local keyword/overview candidate set.
 	Topic               string       `json:"topic,omitempty"`
 	LocalOnly           bool         `json:"-"` // console filtering never hydrates remote credits on the request path

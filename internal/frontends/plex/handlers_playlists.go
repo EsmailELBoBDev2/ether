@@ -245,20 +245,9 @@ func (s *Server) smartPlaylistRequest(ctx context.Context, pr *Request, uri stri
 		// reinterpret show title/year/watch rules as episode rules or expand
 		// all matching shows in memory before paging.
 		show := br.q.Filter
-		if br.unwatched != nil || br.inProgress != nil || br.lastViewedAfter > 0 || br.lastViewedBefore > 0 {
-			var uid int64
-			if pr.User != nil && s.state() != nil {
-				uid = pr.User.ID
-			}
-			state := frontend.FilterGroup{UserID: uid, Unwatched: br.unwatched, InProgress: br.inProgress, LastViewedAfter: br.lastViewedAfter, LastViewedBefore: br.lastViewedBefore}
-			if show.Group == nil {
-				show.Group = &state
-			} else {
-				show.Group = &frontend.FilterGroup{Operator: "and", Children: []frontend.FilterGroup{*show.Group, state}}
-			}
-			br.unwatched, br.inProgress = nil, nil
-			br.lastViewedAfter, br.lastViewedBefore = 0, 0
-		}
+		show.Group = andBrowseGroup(show.Group, s.browseState(pr.User, br))
+		br.unwatched, br.inProgress = nil, nil
+		br.lastViewedAfter, br.lastViewedBefore = 0, 0
 		br.q.Filter = frontend.Filter{Type: frontend.TypeEpisode, Group: &frontend.FilterGroup{ParentOnly: true, Filter: &show}}
 	}
 	return br, nil

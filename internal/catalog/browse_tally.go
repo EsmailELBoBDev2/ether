@@ -626,7 +626,7 @@ func unwatchedOnly(g core.FilterGroup) bool {
 	wantUnwatched := (g.Unwatched != nil && *g.Unwatched && g.Watched == nil) ||
 		(g.Watched != nil && !*g.Watched && g.Unwatched == nil)
 	return wantUnwatched && g.UserID > 0 && g.InProgress == nil && g.History == nil && g.Favorite == nil && g.Watchlist == nil && g.LastViewedAfter == 0 && g.LastViewedBefore == 0 &&
-		g.OnWatchlist == nil && g.StateField == "" && !g.ParentOnly && g.Operator == "" && g.Filter == nil && len(g.Children) == 0
+		g.OnWatchlist == nil && g.StateField == "" && !g.ParentOnly && g.Scope == "" && !g.MatchNone && g.Operator == "" && g.Filter == nil && len(g.Children) == 0
 }
 
 // watchedOnly reports whether g is a viewer's "watched" state filter and
@@ -635,7 +635,7 @@ func watchedOnly(g core.FilterGroup) bool {
 	wantWatched := (g.Watched != nil && *g.Watched && g.Unwatched == nil) ||
 		(g.Unwatched != nil && !*g.Unwatched && g.Watched == nil)
 	return wantWatched && g.UserID > 0 && g.InProgress == nil && g.History == nil && g.Favorite == nil && g.Watchlist == nil && g.LastViewedAfter == 0 && g.LastViewedBefore == 0 &&
-		g.OnWatchlist == nil && g.StateField == "" && !g.ParentOnly && g.Operator == "" && g.Filter == nil && len(g.Children) == 0
+		g.OnWatchlist == nil && g.StateField == "" && !g.ParentOnly && g.Scope == "" && !g.MatchNone && g.Operator == "" && g.Filter == nil && len(g.Children) == 0
 }
 
 // genreDims is the browse tally's WHERE for s, and the membership a title

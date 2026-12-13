@@ -666,7 +666,7 @@ func KidsPreset(age string) Preset {
 		rating = "PG-13"
 		bedtime = "22:00"
 	}
-	return Preset{MaxContentRating: rating, Policy: Policy{Bedtime: &core.Bedtime{Time: bedtime, WakeTime: "06:00"}, BlockedKeywords: []string{"pornography", "erotic movie"}}}
+	return Preset{MaxContentRating: rating, Policy: Policy{Bedtime: &core.Bedtime{Time: bedtime, WakeTime: "06:00"}, BlockedKeywords: []string{"pornography", "erotic movie"}, ContentGuideEnabled: true, ContentGuideMax: guideLimitsForAge(age), ContentGuideUnknown: GuideUnknownAllow}}
 }
 func (s *Service) Handler() http.Handler {
 	m := &route.Mux{}

@@ -177,7 +177,7 @@ export function ContentGuideRows({
 }) {
   if (!available) return null;
   return (
-    <div className="rounded-lg border border-border px-3">
+    <div className="border-y border-border bg-surface/30 px-3">
       <SettingsRow
         title={t("Parents Guide limits")}
         description={t("Check cached category severities before playback. This works independently of the age rating limit.")}

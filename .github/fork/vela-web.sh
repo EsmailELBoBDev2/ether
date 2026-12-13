@@ -60,5 +60,7 @@ await writeFile(join(dist, 'sw.js'), worker);
 TS
 bun tools/release/fork-sw.ts "$out" "${VELA_BASE_VERSION}" "$digest"
 printf '{"version":"%s+fork"}\n' "${VELA_BASE_VERSION}" > "$out/app.version.json"
+# Ether runs as an unprivileged user: everything must be world-readable.
+chmod -R u+rwX,go+rX,go-w "$out"
 test -s "$out/index.html" && test -s "$out/sw.js"
 echo "Fork Vela web: $(find "$out" -type f | wc -l) files from ${VELA_REPO}@${VELA_REF} on ${VELA_BASE_VERSION}"

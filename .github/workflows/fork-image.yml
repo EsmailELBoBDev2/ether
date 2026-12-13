@@ -131,6 +131,8 @@ jobs:
             --label "org.opencontainers.image.version=${version}" \
             --label "org.opencontainers.image.description=Fork build of Ether from ${GITHUB_REF_NAME}" \
             --tag "$image:${tag}" --tag "$image:${tag}-${GITHUB_SHA:0:12}" "$RUNNER_TEMP/web-clients"
+          # The baked Vela client must be readable by the ether user (uid 999).
+          docker run --rm --user 999 --entrypoint sh "$image:${tag}" -c 'set -e; ls -ld "$ETHER_FORK_VELA_WEB_DIR"; head -c 64 "$ETHER_FORK_VELA_WEB_DIR/index.html" >/dev/null; head -c 64 "$ETHER_FORK_VELA_WEB_DIR/sw.js" >/dev/null; find "$ETHER_FORK_VELA_WEB_DIR" ! -perm -o+r | head -5 | grep . && exit 1 || true'
           docker push "$image:${tag}"
           docker push "$image:${tag}-${GITHUB_SHA:0:12}"
           {

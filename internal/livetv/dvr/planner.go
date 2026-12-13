@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Guide supplies the airings one user may record: the channels they can
@@ -161,7 +162,7 @@ AND status IN ('scheduled','conflict','recording') LIMIT 1`, j.UserID, j.Program
 		if st := JobStatus(status); !st.Pending() && st != JobSkipped {
 			continue
 		}
-		if err := updateJob(ctx, tx, s.now(), j, true, JobStatus(status)); err != nil {
+		if err := updateJob(ctx, tx, s.now(), j, store.ClockMillisSQL(store.DialectOf(s.db)), JobStatus(status)); err != nil {
 			if errors.Is(err, core.ErrNotFound) {
 				continue
 			}

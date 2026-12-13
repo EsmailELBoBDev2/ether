@@ -143,13 +143,7 @@ func (s *Service) transaction(ctx context.Context, fn func(context.Context, *sql
 	return nil
 }
 func (s *Service) now(ctx context.Context, q store.Querier) (int64, error) {
-	query := `SELECT CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)`
-	if store.DialectOf(s.db) == store.Postgres {
-		query = `SELECT CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp())*1000) AS BIGINT)`
-	}
-	var n int64
-	err := q.QueryRowContext(ctx, query).Scan(&n)
-	return n, err
+	return store.ClockMillis(ctx, store.DialectOf(s.db), q)
 }
 
 // SetPool persists a role-specific resource budget. Zero closes admission; absent

@@ -212,7 +212,9 @@ func TestStoreRecordingsAndLeases(t *testing.T) {
 	if ok, _ := st.AcquireLease(ctx, "job", "a", clock.Add(2*time.Minute)); !ok {
 		t.Fatal("the holder could not renew")
 	}
-	clock = clock.Add(3 * time.Minute)
+	if _, err := st.db.ExecContext(ctx, `UPDATE livetv_dvr_leases SET until_ms=0 WHERE job_id='job'`); err != nil {
+		t.Fatal(err)
+	}
 	if ok, _ := st.AcquireLease(ctx, "job", "b", clock.Add(time.Minute)); !ok {
 		t.Fatal("an expired lease was not taken over")
 	}

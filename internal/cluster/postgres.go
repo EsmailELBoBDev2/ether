@@ -576,7 +576,7 @@ func (p *Postgres) beatClaim(ctx context.Context, claim *nodeClaim) error {
 		return fatal
 	}
 	var seenMS int64
-	clockSQL := p.membershipClockSQL()
+	clockSQL := store.ClockMillisSQL(store.DialectOf(p.db))
 	if joined {
 		// Once joined, only this process may write the row: an update that
 		// finds another incarnation's row means a second live process
@@ -673,7 +673,7 @@ func (p *Postgres) checkDuplicate(ctx context.Context) (nodeClaim, error) {
 	id := p.local.Identity.NodeID
 	var ageMS int64
 	read := func() (inc string, seen int64, ok bool, err error) {
-		err = p.db.QueryRowContext(ctx, `SELECT incarnation, last_seen, (`+p.membershipClockSQL()+` - last_seen) FROM cluster_nodes WHERE id=?`, id).Scan(&inc, &seen, &ageMS)
+		err = p.db.QueryRowContext(ctx, `SELECT incarnation, last_seen, (`+store.ClockMillisSQL(store.DialectOf(p.db))+` - last_seen) FROM cluster_nodes WHERE id=?`, id).Scan(&inc, &seen, &ageMS)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", 0, false, nil
 		}
@@ -765,7 +765,7 @@ func (p *Postgres) AllNodes(ctx context.Context) ([]Node, error) {
 		return nil, err
 	}
 	sampled := time.Now()
-	rows, err := p.db.QueryContext(ctx, `SELECT id,name,version,addrs,caps,active_sessions,started_at,last_seen,draining,migrations,internal_address,protocol_version,incarnation, (`+p.membershipClockSQL()+` - last_seen) FROM cluster_nodes ORDER BY name, id`)
+	rows, err := p.db.QueryContext(ctx, `SELECT id,name,version,addrs,caps,active_sessions,started_at,last_seen,draining,migrations,internal_address,protocol_version,incarnation, (`+store.ClockMillisSQL(store.DialectOf(p.db))+` - last_seen) FROM cluster_nodes ORDER BY name, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -954,7 +954,7 @@ RETURNING epoch`, p.local.Identity.NodeID, p.o.Now().UnixMilli()).Scan(&epoch)
 func (p *Postgres) othersCanLead(ctx context.Context) bool {
 	qctx, cancel := context.WithTimeout(ctx, p.o.ProbeTimeout)
 	defer cancel()
-	rows, err := p.db.QueryContext(qctx, `SELECT caps FROM cluster_nodes WHERE id<>? AND draining=0 AND last_seen > (`+p.membershipClockSQL()+` - ?) AND last_seen < (`+p.membershipClockSQL()+` + ?)`,
+	rows, err := p.db.QueryContext(qctx, `SELECT caps FROM cluster_nodes WHERE id<>? AND draining=0 AND last_seen > (`+store.ClockMillisSQL(store.DialectOf(p.db))+` - ?) AND last_seen < (`+store.ClockMillisSQL(store.DialectOf(p.db))+` + ?)`,
 		p.local.Identity.NodeID, p.o.LiveAfter.Milliseconds(), p.o.LiveAfter.Milliseconds())
 	if err != nil {
 		return false
@@ -1180,14 +1180,6 @@ func channelFor(schema string) string {
 	h := fnv.New32a()
 	h.Write([]byte(schema))
 	return fmt.Sprintf("%s_%08x", DefaultChannel, h.Sum32())
-}
-
-// SQLite supports the same ownership SQL in offline tests; production uses PG.
-func (p *Postgres) membershipClockSQL() string {
-	if store.DialectOf(p.db) == store.Postgres {
-		return `CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000) AS BIGINT)`
-	}
-	return `CAST(unixepoch('subsec') * 1000 AS INTEGER)`
 }
 
 // Writers cannot supply this timestamp. A bounded negative database age means

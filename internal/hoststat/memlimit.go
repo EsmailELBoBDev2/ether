@@ -118,11 +118,20 @@ func cgroupSwap(groups []cacheMemoryGroup, cgroupSource string) swapAvailability
 			}
 		}
 		if allowed {
+			// A cgroup swap allowance means nothing on a host with no swap.
+			if hostSwap() == swapDisabled {
+				return swapDisabled
+			}
 			return swapAllowed
 		}
 	}
 	// The v1 memory+swap limit is a combined budget, not a swap allowance.
 	// Use swap availability on the host when no explicit v2 budget is known.
+	return hostSwap()
+}
+
+// hostSwap reports whether the host has any swap configured.
+func hostSwap() swapAvailability {
 	data, _ := os.ReadFile("/proc/meminfo")
 	for line := range strings.SplitSeq(string(data), "\n") {
 		if rest, ok := strings.CutPrefix(line, "SwapTotal:"); ok {

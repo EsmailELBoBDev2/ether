@@ -22,7 +22,7 @@ func (t *Thumbnails) generateSeekSheet(ctx context.Context, src core.TrickplaySo
 	t.mu.Lock()
 	entry := t.entries[src.ReleaseID]
 	for _, at := range seekSheetTargets(start, end, t.interval) {
-		if len(entry.frames[at]) == 0 {
+		if len(entry.frames[at]) == 0 && entry.sheetFailures[at] < maxSheetFailures {
 			targets <- at
 		}
 	}
@@ -64,19 +64,22 @@ func (t *Thumbnails) generateSeekSheet(ctx context.Context, src core.TrickplaySo
 				if !previewSourceCurrent(ctx, src) {
 					return
 				}
-				frame := t.seekSheetFrame(ctx, src, at, filter)
-				if len(frame) == 0 || !previewSourceCurrent(ctx, src) {
-					continue
+				frame, hardFailure := t.seekSheetFrame(ctx, src, at, filter)
+				if !previewSourceCurrent(ctx, src) {
+					return
 				}
 				t.mu.Lock()
 				if ctx.Err() == nil && !t.disabled && len(entry.frames[at]) == 0 {
-					entry.frames[at] = frame
-					delete(entry.failedSlots, at)
-					entry.bytes += int64(len(frame))
-					t.touchLocked(entry)
-					t.bumpRevisionLocked(entry)
-					t.evictLocked(src.ReleaseID)
-					published.Add(1)
+					if len(frame) > 0 {
+						t.publishPreviewLocked(src.ReleaseID, at, frame)
+						t.evictLocked(src.ReleaseID)
+						published.Add(1)
+					} else if hardFailure {
+						if entry.sheetFailures == nil {
+							entry.sheetFailures = make(map[time.Duration]uint8)
+						}
+						entry.sheetFailures[at]++
+					}
 				}
 				t.mu.Unlock()
 			}
@@ -84,9 +87,6 @@ func (t *Thumbnails) generateSeekSheet(ctx context.Context, src core.TrickplaySo
 	}
 	workers.Wait()
 	t.log.Debug("seek sheet extraction finished", "key", src.ReleaseID, "start", start, "end", end, "frames", published.Load(), "err", ctx.Err())
-	if published.Load() > 0 {
-		t.persistPreview(src.ReleaseID, toneMapped)
-	}
 }
 
 // Spread the first four seeks across the sheet. A slow source can hit the
@@ -112,14 +112,14 @@ func seekSheetTargets(start, end, interval time.Duration) []time.Duration {
 	return targets
 }
 
-func (t *Thumbnails) seekSheetFrame(ctx context.Context, src core.TrickplaySource, at time.Duration, filter string) []byte {
+func (t *Thumbnails) seekSheetFrame(ctx context.Context, src core.TrickplaySource, at time.Duration, filter string) ([]byte, bool) {
 	if t.indexedPreviewInput != nil {
 		input, closeInput, err := t.indexedPreviewInput(ctx, src.InputURL, at)
 		if err == nil {
 			frame := t.projectedSheetFrame(ctx, input, filter)
 			closeInput()
 			if len(frame) != 0 || ctx.Err() != nil {
-				return frame
+				return frame, false
 			}
 		}
 	}
@@ -127,7 +127,7 @@ func (t *Thumbnails) seekSheetFrame(ctx context.Context, src core.TrickplaySourc
 	if t.previewInput != nil {
 		scoped, closeInput, err := t.previewInput(ctx, src.InputURL)
 		if err != nil {
-			return nil
+			return nil, false
 		}
 		defer closeInput()
 		input = scoped
@@ -137,7 +137,7 @@ func (t *Thumbnails) seekSheetFrame(ctx context.Context, src core.TrickplaySourc
 		start = *src.Info.FormatStartTime
 	}
 	seek := previewSeek(src.Info.Keyframes, src.Info.KeyframesSource, at, start, previewInputReorders(src.Info))
-	run := func(ranged, headerSeek bool) ([]byte, bool) {
+	run := func(ranged, headerSeek bool) ([]byte, bool, bool) {
 		args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "1"}
 		args = append(args, inputSafetyArgs(input, false)...)
 		if ranged {
@@ -159,23 +159,24 @@ func (t *Thumbnails) seekSheetFrame(ctx context.Context, src core.TrickplaySourc
 		var stderr tailWriter
 		err := t.runner.Run(ctx, Command{Path: t.ffmpegPath(), Args: args, Stdout: &stdout, Stderr: &stderr, PreviewPriority: true})
 		if err != nil {
-			return nil, ranged && unsupportedPreviewRangeOption(stderr.String())
+			return nil, ranged && unsupportedPreviewRangeOption(stderr.String()), !retryablePreviewError(err)
 		}
-		return limitPreviewJPEG(stdout.Bytes()), false
+		frame := limitPreviewJPEG(stdout.Bytes())
+		return frame, false, len(frame) == 0
 	}
 	ranged := t.previewInput != nil && isNetworkURL(input)
 	headerSeek := previewCanSeekFromHeaders(src.Info)
-	frame, retry := run(ranged, headerSeek)
+	frame, retry, hardFailure := run(ranged, headerSeek)
 	if retry && ctx.Err() == nil {
 		ranged = false
-		frame, _ = run(ranged, headerSeek)
+		frame, _, hardFailure = run(ranged, headerSeek)
 	}
 	if len(frame) == 0 && headerSeek && ctx.Err() == nil {
 		// Some containers still need stream discovery. Keep that fallback
 		// under the original deadline and scoped input's byte budget.
-		frame, _ = run(ranged, false)
+		frame, _, hardFailure = run(ranged, false)
 	}
-	return frame
+	return frame, hardFailure
 }
 
 // Remux just the first video keyframe. The finite clip lets the decoder

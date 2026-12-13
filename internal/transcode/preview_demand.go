@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	maxPreviewDuration    = 24 * time.Hour
-	maxPreviewWindowSlots = 100
+	maxPreviewWindowSlots = core.TrickplayMaxWindowSlots
+	maxSheetFailures      = 2
 )
 
 func (t *Thumbnails) TrickplayEnabled() bool {
@@ -45,7 +45,7 @@ func (t *Thumbnails) SetPreviewEnabled(enabled bool) {
 }
 
 func (t *Thumbnails) RequestTrickplay(ctx context.Context, src core.TrickplaySource) {
-	if src.Request != nil && src.Info.Duration > 0 && src.Info.Duration <= maxPreviewDuration {
+	if src.Request != nil {
 		t.EnsureTrickplay(ctx, src)
 	}
 }
@@ -56,7 +56,7 @@ func (job *thumbJob) enqueuePreview(src core.TrickplaySource, interval time.Dura
 	req := *src.Request
 	end := req.Start + time.Duration(req.Slots)*interval
 	contains := func(other core.TrickplaySource) bool {
-		if src.InputURL != other.InputURL {
+		if src.InputURL != other.InputURL || src.Info.Duration != other.Info.Duration {
 			return false
 		}
 		window := *other.Request
@@ -71,7 +71,7 @@ func (job *thumbJob) enqueuePreview(src core.TrickplaySource, interval time.Dura
 	if req.EarlyFrame && len(job.pending) > 0 {
 		last := &job.pending[len(job.pending)-1]
 		window := *last.Request
-		if last.InputURL == src.InputURL && window.EarlyFrame && window.Slots+req.Slots <= maxPreviewWindowSlots &&
+		if last.InputURL == src.InputURL && last.Info.Duration == src.Info.Duration && window.EarlyFrame &&
 			window.Start+time.Duration(window.Slots)*interval == req.Start {
 			window.Slots += req.Slots
 			last.Request = &window
@@ -82,6 +82,22 @@ func (job *thumbJob) enqueuePreview(src core.TrickplaySource, interval time.Dura
 	if len(job.pending) < maxPendingWindows {
 		job.pending = append(job.pending, src)
 	}
+}
+
+// takePreviewWindow drains a coalesced range without increasing the number
+// of cells in one extraction or losing the remaining range.
+func takePreviewWindow(pending []core.TrickplaySource, interval time.Duration) (core.TrickplaySource, []core.TrickplaySource) {
+	next := pending[0]
+	if next.Request.Slots <= maxPreviewWindowSlots {
+		return next, pending[1:]
+	}
+	window, tail := *next.Request, *next.Request
+	window.Slots = maxPreviewWindowSlots
+	tail.Start += time.Duration(window.Slots) * interval
+	tail.Slots -= window.Slots
+	next.Request = &window
+	pending[0].Request = &tail
+	return next, pending
 }
 
 func (t *Thumbnails) previewSlots(duration time.Duration, req core.TrickplayRequest) []time.Duration {
@@ -110,26 +126,26 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		return
 	}
 	toneMapped := keepsHDR(src.Info.Video())
-	if src.Request.EarlyFrame {
-		t.restorePreview(src.ReleaseID, toneMapped)
-		t.generateSeekSheet(ctx, src, toneMapped)
-		return
-	}
 	if t.TrickplayFailed(src.ReleaseID, src.Request) {
 		return
 	}
 	t.restorePreview(src.ReleaseID, toneMapped)
-	slots := t.previewSlots(src.Info.Duration, *src.Request)
-	changed := false
-	extractionFailed := false
 	defer func() {
 		t.mu.Lock()
-		changed = changed || t.running[src.ReleaseID].tapPublished
+		job := t.running[src.ReleaseID]
+		job.previewFinished = true
+		published := job.published
 		t.mu.Unlock()
-		if changed {
+		if published {
 			t.persistPreview(src.ReleaseID, toneMapped)
 		}
 	}()
+	if src.Request.EarlyFrame {
+		t.generateSeekSheet(ctx, src, toneMapped)
+		return
+	}
+	slots := t.previewSlots(src.Info.Duration, *src.Request)
+	extractionFailed := false
 	previewBatch := 4
 	indexed := t.previewInput != nil && indexedPreviewVideo(src.Info) != nil
 	if indexed {
@@ -161,7 +177,8 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 			return
 		}
 		t.log.Debug("seek preview extraction finished", "key", src.ReleaseID, "slots", targets, "elapsed", time.Since(started), "err", err)
-		preempted := errors.Is(err, context.Canceled)
+		preempted := errors.Is(err, context.Canceled) && !errors.Is(err, errPreviewSetup)
+		hardFailure := !retryablePreviewError(err)
 		t.mu.Lock()
 		entry := t.entries[src.ReleaseID]
 		if ctx.Err() != nil || t.disabled {
@@ -169,30 +186,23 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 			return
 		}
 		for i, at := range targets {
-			if len(entry.frames[at]) != 0 {
-				continue
-			}
-			if i >= len(jpegs) || !IsJPEG(jpegs[i]) {
-				if !preempted {
-					if entry.failedSlots == nil {
-						entry.failedSlots = make(map[time.Duration]bool)
-					}
-					entry.failedSlots[at] = true
-					extractionFailed = true
+			if i < len(jpegs) && IsJPEG(jpegs[i]) {
+				t.publishPreviewLocked(src.ReleaseID, at, jpegs[i])
+			} else if hardFailure && len(entry.frames[at]) == 0 {
+				if entry.failedSlots == nil {
+					entry.failedSlots = make(map[time.Duration]bool)
 				}
-				continue
+				entry.failedSlots[at] = true
+				extractionFailed = true
 			}
-			jpeg := jpegs[i]
-			entry.frames[at] = jpeg
-			entry.bytes += int64(len(jpeg))
-			t.touchLocked(entry)
-			t.bumpRevisionLocked(entry)
-			changed = true
 		}
 		t.evictLocked(src.ReleaseID)
 		t.mu.Unlock()
 		if preempted {
 			continue // Playback preempted the permit. Retry the missing slots.
+		}
+		if !hardFailure {
+			break // A later request can retry after admission or extraction times out.
 		}
 		if src.Request.Coarse && extractionFailed && start > 0 {
 			break // A complete index cannot be built from the remaining slots.
@@ -208,6 +218,27 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		}
 		t.mu.Unlock()
 	}
+}
+
+// publishPreviewLocked records a new frame from any preview producer.
+func (t *Thumbnails) publishPreviewLocked(key string, at time.Duration, frame []byte) {
+	entry := t.entries[key]
+	if entry.dead || at >= entry.duration || len(entry.frames[at]) != 0 {
+		return
+	}
+	delete(entry.failedSlots, at)
+	delete(entry.sheetFailures, at)
+	entry.frames[at] = frame
+	entry.bytes += int64(len(frame))
+	t.touchLocked(entry)
+	t.bumpRevisionLocked(entry)
+	t.running[key].published = true
+}
+
+var errPreviewSetup = errors.New("preview extraction setup")
+
+func retryablePreviewError(err error) bool {
+	return errors.Is(err, errPreviewSetup) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func (t *Thumbnails) previewFrameReady(ctx context.Context, key string, at time.Duration) bool {
@@ -323,7 +354,7 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 	if t.waitForPlayback != nil {
 		ready, release, err := t.waitForPlayback(ctx)
 		if err != nil {
-			return nil, err
+			return nil, errors.Join(errPreviewSetup, err)
 		}
 		defer release()
 		ctx = ready
@@ -332,7 +363,7 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 	defer cancel()
 	dir, err := os.MkdirTemp("", "ether-seek-preview-")
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(errPreviewSetup, err)
 	}
 	defer os.RemoveAll(dir)
 	const prefix = "keyframe-"
@@ -342,7 +373,7 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 		if t.previewInput != nil {
 			scoped, closeInput, err := t.previewInput(ctx, src.InputURL)
 			if err != nil {
-				return nil, err
+				return nil, errors.Join(errPreviewSetup, err)
 			}
 			defer closeInput()
 			input = scoped
@@ -403,7 +434,7 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 	}
 	hardware := t.previewDecoder(src.Info.Video())
 	jpegs, err := t.decodePreviewClips(ctx, dir, prefix, len(targets), copied, hardware, headerSeek, largePacket, src.Info.Video())
-	return jpegs, errors.Join(copyErr, err)
+	return jpegs, errors.Join(copyErr, err, ctx.Err())
 }
 
 func previewCopyArgs(info core.MediaInfo, targets []time.Duration, inputs []string, dir, prefix string, ranged, headerSeek bool) []string {
@@ -678,7 +709,9 @@ func (t *Thumbnails) restorePreview(key string, toneMapped bool) {
 	for i := 0; i < bif.Len(); i++ {
 		raw := bif.Frame(i)
 		at := bif.Time(i)
-		if len(entry.frames[at]) == 0 && IsJPEG(raw) {
+		if at < entry.duration && len(entry.frames[at]) == 0 && IsJPEG(raw) {
+			delete(entry.failedSlots, at)
+			delete(entry.sheetFailures, at)
 			entry.frames[at] = raw
 			entry.bytes += int64(len(raw))
 		}

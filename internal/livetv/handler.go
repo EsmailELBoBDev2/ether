@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	guidexml "github.com/braedonsaunders/ether/internal/frontend/kit/xmltv"
 	"github.com/braedonsaunders/ether/internal/logotile"
 	"github.com/go-chi/chi/v5"
 )
@@ -712,8 +713,8 @@ func (s *Service) ServeXMLTV(w http.ResponseWriter, r *http.Request, u *core.Use
 		} else if p.Item.Year > 0 {
 			v.Date = strconv.Itoa(p.Item.Year)
 		}
-		if p.Item.Season > 0 && p.Item.Episode > 0 {
-			v.EpisodeNum = append(v.EpisodeNum, xmlEpisodeNum{System: "xmltv_ns", Value: fmt.Sprintf("%d.%d.", p.Item.Season-1, p.Item.Episode-1)})
+		if number := guidexml.EpisodeNumber(p.Item.Season, p.Item.Episode); number != "" {
+			v.EpisodeNum = append(v.EpisodeNum, xmlEpisodeNum{System: "xmltv_ns", Value: number})
 		}
 		if scheme, _, ok := strings.Cut(p.Item.GUID, "://"); ok && scheme != "" {
 			v.EpisodeNum = append(v.EpisodeNum, xmlEpisodeNum{System: scheme, Value: p.Item.GUID})

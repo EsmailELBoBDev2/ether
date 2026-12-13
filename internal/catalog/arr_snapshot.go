@@ -41,6 +41,23 @@ CREATE TABLE arr_local_roots (
 	store.Register("arr_sync", 3, schema)
 	store.RegisterDialect("arr_sync", 3, store.Postgres, schema)
 	store.RegisterLocalTable("arr_local_roots")
+
+	// Keep the old table available to older nodes during a rolling upgrade.
+	// SQLite's old rows belong to this server. In PostgreSQL the writer of
+	// an old row is unknown, so only fresh discovery can assign it a node.
+	const perNode = `
+CREATE TABLE arr_node_roots (
+ connection_id TEXT NOT NULL, node_id TEXT NOT NULL, arr_root TEXT NOT NULL,
+ ether_root TEXT NOT NULL DEFAULT '', manual BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL DEFAULT 0,
+ PRIMARY KEY(connection_id,node_id,arr_root)
+);
+`
+	store.Register("arr_sync", 4, perNode+`
+INSERT INTO arr_node_roots(connection_id,node_id,arr_root,ether_root,manual,updated_at)
+ SELECT connection_id,'',arr_root,ether_root,manual,updated_at FROM arr_local_roots;
+`)
+	store.RegisterDialect("arr_sync", 4, store.Postgres, perNode)
+	store.RegisterLocalTable("arr_node_roots")
 }
 
 // The raw snapshot remains the playback source. These projections are rebuilt

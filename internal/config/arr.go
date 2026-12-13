@@ -163,6 +163,44 @@ func (a ArrIntegration) ListURL() string {
 	return a.URL + "/api/v3/" + a.Resource()
 }
 
+// ArrPathOverride holds this node's folder mappings for a shared Arr
+// connection ID. A pair left empty uses the connection's shared mapping.
+type ArrPathOverride struct {
+	ArrPath        string `json:"arrPath,omitempty"`
+	EtherPath      string `json:"etherPath,omitempty"`
+	ArrMountPath   string `json:"arrMountPath,omitempty"`
+	EtherMountPath string `json:"etherMountPath,omitempty"`
+}
+
+func (c Config) ArrPathsForNode(row ArrIntegration) ArrIntegration {
+	paths := c.ArrPathOverrides[row.ID]
+	if paths.ArrPath != "" {
+		row.ArrPath, row.EtherPath = paths.ArrPath, paths.EtherPath
+	}
+	if paths.ArrMountPath != "" {
+		row.ArrMountPath, row.EtherMountPath = paths.ArrMountPath, paths.EtherMountPath
+	}
+	return row
+}
+
+func normalizeArrSettings(c *Config) error {
+	if err := normalizeArrIntegrations(c.ArrIntegrations); err != nil {
+		return err
+	}
+	for id, paths := range c.ArrPathOverrides {
+		mapping := ArrSyncSettings{
+			ArrPath: paths.ArrPath, EtherPath: paths.EtherPath,
+			ArrMountPath: paths.ArrMountPath, EtherMountPath: paths.EtherMountPath,
+		}
+		if err := mapping.normalize(); err != nil {
+			return fmt.Errorf("arrPathOverrides[%s]: %w", id, err)
+		}
+		paths.ArrMountPath, paths.EtherMountPath = mapping.ArrMountPath, mapping.EtherMountPath
+		c.ArrPathOverrides[id] = paths
+	}
+	return nil
+}
+
 func normalizeArrIntegrations(rows []ArrIntegration) error {
 	seen := make(map[string]bool, len(rows))
 	for i := range rows {

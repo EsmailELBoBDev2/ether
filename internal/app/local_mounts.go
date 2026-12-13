@@ -22,7 +22,9 @@ func (a *App) localLinkPaths(ctx context.Context, root string) scan.LinkPaths {
 	}
 	var mounts []connectionMount
 	var paths scan.LinkPaths
-	for _, row := range a.cfg.Read().ArrIntegrations {
+	cfg := a.cfg.Read()
+	for _, row := range cfg.ArrIntegrations {
+		row = cfg.ArrPathsForNode(row)
 		if row.Disabled || !filepath.IsAbs(row.EtherMountPath) {
 			continue
 		}

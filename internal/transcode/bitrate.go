@@ -13,22 +13,32 @@ func sourceRates(info core.MediaInfo, v *core.StreamInfo) (file, video int) {
 	if aggregate <= 0 && info.Size > 0 && info.Duration > 0 {
 		aggregate = int(float64(info.Size) * 8 / info.Duration.Seconds() / 1000)
 	}
-	var measured, audio int
+	var measured, otherTracks int
 	for i := range info.Streams {
 		s := &info.Streams[i]
-		measured += max(0, s.BitrateKbps)
+		rate := max(0, s.BitrateKbps)
+		measured += rate
 		if s.Type == "audio" {
-			audio += copiedAudioKbps(s)
+			otherTracks += copiedAudioKbps(s)
+		} else if s != v {
+			otherTracks += rate
 		}
 	}
 	file = max(aggregate, measured)
 	if v != nil {
 		video = v.BitrateKbps
-		if video <= 0 && aggregate > 0 {
-			video = aggregate - audio
+		residual := aggregate - otherTracks
+		switch {
+		case video <= 0:
+			video = residual
 			if video <= 0 {
 				video = aggregate
 			}
+		case video < residual/2:
+			// A stale track tag can be far below the container measurement.
+			// Allow for ordinary mux overhead and rounding, but account for
+			// a large unexplained share after removing the other tracks.
+			video = residual
 		}
 	}
 	return file, video

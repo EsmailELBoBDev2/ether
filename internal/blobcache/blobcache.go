@@ -776,6 +776,10 @@ func (n *Namespace) bindAliasLocked(key string, entry *blobEntry) {
 	n.dirty = true
 }
 
+type putFlightKey struct {
+	key, scope string
+}
+
 type putFlight struct {
 	done      chan struct{}
 	ref       Ref
@@ -796,10 +800,10 @@ type Namespace struct {
 	indexInfo           os.FileInfo
 	quota               Quota
 	used                int64
-	blobs               map[string]*blobEntry    // sha256 hex -> entry
-	openCounts          map[string]int           // sha256 hex -> active Open handles
-	keys                map[string]string        // caller key -> sha256 hex
-	flights             map[string]*putFlight    // single-flight per caller key
+	blobs               map[string]*blobEntry // sha256 hex -> entry
+	openCounts          map[string]int        // sha256 hex -> active Open handles
+	keys                map[string]string     // caller key -> sha256 hex
+	flights             map[putFlightKey]*putFlight
 	partials            map[string]*partialEntry // partial id -> tracked partial
 	partialUsed         int64                    // total bytes staged in partials
 	partialReservations map[string]int64         // active partial id -> remaining reserved bytes
@@ -826,7 +830,7 @@ func newEmptyNamespace(c *Cache, key string, quota Quota) *Namespace {
 		blobs:               make(map[string]*blobEntry),
 		openCounts:          make(map[string]int),
 		keys:                make(map[string]string),
-		flights:             make(map[string]*putFlight),
+		flights:             make(map[putFlightKey]*putFlight),
 		partials:            make(map[string]*partialEntry),
 		partialReservations: make(map[string]int64),
 		partialLocks:        make(map[string]chan struct{}),
@@ -1310,6 +1314,13 @@ func (n *Namespace) publishBlobLocked(staged, hash string, size int64) error {
 // panics, waiting callers with live contexts retry cleanly instead of hanging
 // or inheriting a dead flight.
 func (n *Namespace) SingleFlightPut(ctx context.Context, key string, fn func(ctx context.Context) (Ref, error)) (Ref, error) {
+	return n.SingleFlightPutWithScope(ctx, key, "", fn)
+}
+
+// SingleFlightPutWithScope shares cached blobs by key while coalescing writes
+// only when the caller's write constraints (scope) also match.
+func (n *Namespace) SingleFlightPutWithScope(ctx context.Context, key, scope string, fn func(context.Context) (Ref, error)) (Ref, error) {
+	flightKey := putFlightKey{key: key, scope: scope}
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -1318,7 +1329,7 @@ func (n *Namespace) SingleFlightPut(ctx context.Context, key string, fn func(ctx
 			return ref, nil
 		}
 		n.mu.Lock()
-		if fl, ok := n.flights[key]; ok {
+		if fl, ok := n.flights[flightKey]; ok {
 			n.mu.Unlock()
 			select {
 			case <-fl.done:
@@ -1331,7 +1342,7 @@ func (n *Namespace) SingleFlightPut(ctx context.Context, key string, fn func(ctx
 			}
 		}
 		fl := &putFlight{done: make(chan struct{})}
-		n.flights[key] = fl
+		n.flights[flightKey] = fl
 		n.mu.Unlock()
 
 		ref, err := func() (ref Ref, err error) {
@@ -1344,8 +1355,8 @@ func (n *Namespace) SingleFlightPut(ctx context.Context, key string, fn func(ctx
 				fl.err = err
 				fl.abandoned = err != nil && ctx.Err() != nil
 				n.mu.Lock()
-				if n.flights[key] == fl {
-					delete(n.flights, key)
+				if n.flights[flightKey] == fl {
+					delete(n.flights, flightKey)
 				}
 				n.mu.Unlock()
 				close(fl.done)

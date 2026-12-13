@@ -12,11 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	mimepkg "mime"
 	"net"
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -971,8 +974,13 @@ func downloadFromNoRangeResponse(
 	}
 
 	combined := io.MultiReader(bytes.NewReader(noRange.head), noRange.resp.Body)
-	cacheKey := digests.cacheKey(downloadCacheKey(rawURL, deps.ItemIndex))
 	if deps.Cache != nil {
+		var cacheKey string
+		if req := noRange.resp.Request; req != nil && req.URL != nil && responseMatchesHeaders(noRange.resp, req.Header) &&
+			(deps.HTTP == nil || deps.HTTP.Jar == nil) {
+			key := downloadRepresentationKey("range", req.URL.String(), deps.ItemIndex, req.Header, nil, nil)
+			cacheKey = digests.cacheKey(key)
+		}
 		ref, err := cacheDownload(ctx, deps.Cache, cacheKey, combined, limit, noRange.size, digests, resolvedMIME)
 		if err != nil {
 			return nil, err
@@ -1015,14 +1023,17 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 	}
 	secretKeys := secretHeaderNames(src.Headers)
 
-	cacheKey := digests.cacheKey(downloadCacheKey(targetURL, deps.ItemIndex))
+	headers := make(http.Header, len(hdrs))
+	for _, k := range slices.Sorted(maps.Keys(hdrs)) {
+		headers.Set(k, hdrs[k])
+	}
+	baseClient := deps.HTTP
+	if baseClient == nil {
+		baseClient = defaultStreamingHTTPClient()
+	}
 	name := defaultNameFromURL(targetURL)
 
 	fetchStream := func(ctx context.Context) (*http.Response, error) {
-		baseClient := deps.HTTP
-		if baseClient == nil {
-			baseClient = defaultStreamingHTTPClient()
-		}
 		backoff := deps.Backoff
 		if backoff == nil || backoff.tracker == nil {
 			backoff = defaultBackoff
@@ -1031,9 +1042,7 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 		if err != nil {
 			return nil, err
 		}
-		for k, v := range hdrs {
-			req.Header.Set(k, v)
-		}
+		req.Header = headers.Clone()
 		client := wrapRedirectClient(baseClient, req.URL, req.Header, secretKeys, redirectPatterns, deps.AllowHost, deps.AuthorizeURL)
 		if err := authorizeRequest(req, deps.AuthorizeURL); err != nil {
 			return nil, err
@@ -1061,19 +1070,46 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 	}
 
 	if deps.Cache != nil {
-		ref, err := deps.Cache.SingleFlightPut(ctx, cacheKey, func(ctx context.Context) (blobcache.Ref, error) {
-			resp, err := fetchStream(ctx)
-			if err != nil {
-				return "", err
-			}
+		store := func(ctx context.Context, resp *http.Response, key string) (blobcache.Ref, error) {
 			defer resp.Body.Close()
-
 			expectedSize, err := downloadResponseSize(resp, src)
 			if err != nil {
 				return "", err
 			}
-			return cacheDownload(ctx, deps.Cache, cacheKey, resp.Body, limit, expectedSize, digests, src.MIME)
-		})
+			return cacheDownload(ctx, deps.Cache, key, resp.Body, limit, expectedSize, digests, src.MIME)
+		}
+
+		var ref blobcache.Ref
+		if baseClient.Jar == nil {
+			cacheKey := digests.cacheKey(downloadRepresentationKey("download", targetURL, deps.ItemIndex, headers, secretKeys, src.KeepHeadersOnRedirect))
+			var privateResponse *http.Response
+			ref, err = deps.Cache.SingleFlightPutWithScope(ctx, cacheKey, strconv.FormatInt(limit, 10), func(ctx context.Context) (blobcache.Ref, error) {
+				resp, err := fetchStream(ctx)
+				if err != nil {
+					return "", err
+				}
+				if !responseMatchesHeaders(resp, headers) {
+					privateResponse = resp
+					return "", errUnkeyedDownload
+				}
+				return store(ctx, resp, cacheKey)
+			})
+			if errors.Is(err, errUnkeyedDownload) {
+				// The flight leader keeps its response. Waiters fetch their own.
+				if privateResponse == nil {
+					privateResponse, err = fetchStream(ctx)
+				}
+				if privateResponse != nil {
+					ref, err = store(ctx, privateResponse, "")
+				}
+			}
+		} else {
+			var resp *http.Response
+			resp, err = fetchStream(ctx)
+			if err == nil {
+				ref, err = store(ctx, resp, "")
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1098,6 +1134,34 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 		return nil, err
 	}
 	return readIntoMemoryByteSource(resp.Body, limit, expectedSize, digests, name, src.MIME)
+}
+
+// Version the alias so entries created before response validation and header
+// binding are never reused. Keep credentials and secret values out of the alias.
+func downloadRepresentationKey(pattern, rawURL string, itemIndex int, headers http.Header, secretKeys, redirectPatterns []string) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q %d %q %q %q", pattern, rawURL, itemIndex, headers, secretKeys, redirectPatterns))
+	return "download-v2-" + hex.EncodeToString(sum[:])
+}
+
+var errUnkeyedDownload = errors.New("kindstream: download needs its own request")
+
+// A varying header must be explicit in the cache identity and still have that
+// value after redirects. Headers supplied implicitly by the client or transport
+// cannot reliably identify a response.
+func responseMatchesHeaders(resp *http.Response, headers http.Header) bool {
+	for _, vary := range resp.Header.Values("Vary") {
+		for name := range strings.SplitSeq(vary, ",") {
+			name = http.CanonicalHeaderKey(strings.TrimSpace(name))
+			if name == "" {
+				continue
+			}
+			values, known := headers[name]
+			if name == "*" || !known || resp.Request == nil || !slices.Equal(values, resp.Request.Header[name]) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // A whole-file GET can only use a partial response if it covers every byte.

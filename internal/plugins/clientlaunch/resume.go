@@ -187,12 +187,12 @@ func (r resumeRecord) activeTag() string {
 	return r.Tag
 }
 
-func checkpointPrecondition(header http.Header, tag string) bool {
-	match, exclude := header.Get("If-Match"), header.Get("If-None-Match")
+func checkpointPrecondition(r *http.Request, tag string) bool {
+	match, exclude := strings.Join(r.Header.Values("If-Match"), ","), strings.Join(r.Header.Values("If-None-Match"), ",")
 	if tag == "" {
-		return match == "" && exclude == "*" && revisionPreconditions(header, tag, false)
+		return match == "" && exclude == "*" && slotPrecondition(r, tag, false) == 0
 	}
-	return match != "" && match != "*" && exclude == "" && revisionPreconditions(header, tag, true)
+	return match == tag && exclude == "" && slotPrecondition(r, tag, true) == 0
 }
 
 func checkpointOpenStatus(err error) int {
@@ -252,7 +252,7 @@ func (s resumeScope) state(w http.ResponseWriter, r *http.Request, library strin
 		return
 	}
 	active := record.Active
-	if match := r.Header.Get("If-Match"); match == "" || match == "*" || !revisionMatch(match, record.activeTag(), true) {
+	if match := strings.Join(r.Header.Values("If-Match"), ","); match != record.activeTag() || !slotTagMatches(match, record.activeTag(), true, false) {
 		s.lock.Unlock()
 		w.WriteHeader(http.StatusPreconditionFailed)
 		return
@@ -486,7 +486,7 @@ func (s resumeScope) commit(w http.ResponseWriter, r *http.Request, library stri
 	}
 	tag := record.activeTag()
 	if record.Active != nil && record.Active.Generation == command.Generation {
-		if record.Tag != "" && !checkpointPrecondition(r.Header, record.BaseTag) && !checkpointPrecondition(r.Header, tag) {
+		if record.Tag != "" && !checkpointPrecondition(r, record.BaseTag) && !checkpointPrecondition(r, tag) {
 			w.WriteHeader(http.StatusPreconditionFailed)
 			return
 		}
@@ -504,7 +504,7 @@ func (s resumeScope) commit(w http.ResponseWriter, r *http.Request, library stri
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if !checkpointPrecondition(r.Header, tag) {
+	if !checkpointPrecondition(r, tag) {
 		w.WriteHeader(http.StatusPreconditionFailed)
 		return
 	}
@@ -526,7 +526,7 @@ func (s resumeScope) commit(w http.ResponseWriter, r *http.Request, library stri
 		record.Cleanup = append(record.Cleanup, record.Active.Location)
 	}
 	record.Active, record.Staged = record.Staged, nil
-	record.BaseTag, record.Tag = tag, newRevisionTag()
+	record.BaseTag, record.Tag = tag, fmt.Sprintf(`"%x"`, randomBytes())
 	record.Active.SavedAt = now.UTC()
 	if err := s.save(record); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -608,6 +608,18 @@ func (s *ResumeStore) RecordLaunch(viewer int64, item, library string, now time.
 	return nil
 }
 
+// PartialResumeActivityError reports unreadable records alongside healthy rows.
+type PartialResumeActivityError struct {
+	count int
+	first error
+}
+
+func (e *PartialResumeActivityError) Error() string {
+	return fmt.Sprintf("could not read %d resume activity records: %v", e.count, e.first)
+}
+
+func (e *PartialResumeActivityError) Unwrap() error { return e.first }
+
 // Activity lists each launched or checkpointed item with its latest activity.
 // Callers still enforce the viewer's current library and title policy.
 func (s *ResumeStore) Activity(ctx context.Context, viewer int64, pluginID string) (map[core.ItemRef]time.Time, error) {
@@ -623,6 +635,7 @@ func (s *ResumeStore) Activity(ctx context.Context, viewer int64, pluginID strin
 	if err != nil {
 		return nil, err
 	}
+	var partial PartialResumeActivityError
 	for _, dir := range dirs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -631,11 +644,21 @@ func (s *ResumeStore) Activity(ctx context.Context, viewer int64, pluginID strin
 			continue
 		}
 		record, found, err := loadResumeRecord(filepath.Join(home, dir.Name()))
-		if err != nil || !found {
+		if !found && err == nil {
 			continue
 		}
-		ref, err := core.ParseItemRef(record.Item)
-		if err != nil || pluginID != "" && ref.Plugin() != pluginID {
+		var ref core.ItemRef
+		if err == nil {
+			ref, err = core.ParseItemRef(record.Item)
+		}
+		if err != nil {
+			partial.count++
+			if partial.first == nil {
+				partial.first = fmt.Errorf("record %s: %w", dir.Name(), err)
+			}
+			continue
+		}
+		if pluginID != "" && ref.Plugin() != pluginID {
 			continue
 		}
 		var at time.Time
@@ -648,6 +671,9 @@ func (s *ResumeStore) Activity(ctx context.Context, viewer int64, pluginID strin
 		if !at.IsZero() {
 			items[ref] = at
 		}
+	}
+	if partial.count != 0 {
+		return items, &partial
 	}
 	return items, nil
 }

@@ -71,11 +71,11 @@ func historyViewType(ctx context.Context) int {
 	return 0
 }
 
-func scanHistory(row interface{ Scan(...any) error }) (core.HistoryEntry, error) {
+func scanHistory(row interface{ Scan(...any) error }, extra ...any) (core.HistoryEntry, error) {
 	var h core.HistoryEntry
 	var at int64
 	var snapshot string
-	err := row.Scan(&h.ID, &h.UserID, &h.Key, &at, &h.Completed, &h.ViewType, &h.DeviceID, &snapshot)
+	err := row.Scan(append([]any{&h.ID, &h.UserID, &h.Key, &at, &h.Completed, &h.ViewType, &h.DeviceID, &snapshot}, extra...)...)
 	h.ViewedAt = time.Unix(0, at).UTC()
 	if snapshot != "" {
 		var title core.Title

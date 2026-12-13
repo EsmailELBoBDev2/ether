@@ -59,16 +59,16 @@ func seriesOfTitle(t core.Title) core.RatingKey {
 	return t.EpisodeShowKey()
 }
 
-func (c Continue) appendNext(ctx context.Context, viewer *core.User, titles []core.Title, state map[core.RatingKey]core.WatchStatus, limit int) []core.Title {
+func (c Continue) appendNext(ctx context.Context, viewer *core.User, titles []core.Title, state map[core.RatingKey]core.WatchStatus) []core.Title {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	// Prefer one completed anchor per series, so a binge or movie history
 	// cannot crowd older unfinished shows out of the bounded candidate list.
 	var history []core.HistoryEntry
 	var err error
 	if source, ok := c.State.(interface {
-		ContinueSeriesHistory(context.Context, int64, int) ([]core.HistoryEntry, error)
+		ContinueEpisodeAnchors(context.Context, int64, int) ([]core.HistoryEntry, error)
 	}); ok {
-		history, err = source.ContinueSeriesHistory(ctx, viewer.ID, 200)
+		history, err = source.ContinueEpisodeAnchors(ctx, viewer.ID, 200)
 	} else {
 		history, err = c.State.History(ctx, viewer.ID, time.Time{}, 200)
 	}
@@ -100,20 +100,43 @@ func (c Continue) appendNext(ctx context.Context, viewer *core.User, titles []co
 			showByEpisode[title.Key] = seriesOfTitle(title)
 		}
 	}
-	var recent []core.HistoryEntry
-	var keys, shows []core.RatingKey
-	for _, h := range history {
-		show := showByEpisode[h.Key]
-		if !h.Completed || show == 0 || seen[show] {
+	// Other State implementations still expose history. Check watch state
+	// before collapsing their history so an undone completion can fall back.
+	for offset := 0; offset < len(history) && ctx.Err() == nil; offset += continueWindow {
+		batch := history[offset:min(offset+continueWindow, len(history))]
+		var keys []core.RatingKey
+		for _, h := range batch {
+			if h.Completed && showByEpisode[h.Key] != 0 && !seen[showByEpisode[h.Key]] {
+				keys = append(keys, h.Key)
+			}
+		}
+		if len(keys) == 0 {
 			continue
 		}
-		seen[show] = true
-		recent = append(recent, h)
-		keys = append(keys, h.Key)
-		shows = append(shows, show)
-		if len(recent) >= min(max(limit, 1), 50) {
-			break
+		statuses, err := c.State.GetMany(ctx, viewer.ID, keys)
+		if err != nil {
+			return titles
 		}
+		var recent []core.HistoryEntry
+		var shows []core.RatingKey
+		for _, h := range batch {
+			show := showByEpisode[h.Key]
+			if !h.Completed || show == 0 || seen[show] || statuses[h.Key].ViewCount == 0 {
+				continue
+			}
+			seen[show] = true
+			recent = append(recent, h)
+			shows = append(shows, show)
+		}
+		titles = c.advanceSeries(ctx, viewer, titles, state, recent, shows, showByEpisode)
+	}
+	return titles
+}
+
+func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles []core.Title, state map[core.RatingKey]core.WatchStatus,
+	recent []core.HistoryEntry, shows []core.RatingKey, showByEpisode map[core.RatingKey]core.RatingKey) []core.Title {
+	if len(recent) == 0 {
+		return titles
 	}
 	if c.PrefetchTitles != nil && len(shows) > 0 {
 		c.PrefetchTitles(ctx, shows)
@@ -144,7 +167,7 @@ func (c Continue) appendNext(ctx context.Context, viewer *core.User, titles []co
 				continue
 			}
 			st := states[ep.Key]
-			if watchstate.ContinueFinished(st) {
+			if st.ContinueFinished() && !st.CurrentResume() {
 				continue
 			}
 			for _, parentState := range states {
@@ -160,12 +183,9 @@ func (c Continue) appendNext(ctx context.Context, viewer *core.User, titles []co
 		}
 		return titles
 	}
-	statuses, err := c.State.GetMany(ctx, viewer.ID, keys)
-	if err != nil {
-		return titles
-	}
 	grouped := map[core.RatingKey]bool{}
 	if c.EpisodeOrder != nil {
+		var err error
 		grouped, err = c.EpisodeOrder.Grouped(ctx, viewer, shows)
 		if err != nil {
 			return titles
@@ -177,7 +197,7 @@ func (c Continue) appendNext(ctx context.Context, viewer *core.User, titles []co
 	firstNextRead := false
 	var walk []core.RatingKey
 	for _, h := range recent {
-		if ctx.Err() == nil && statuses[h.Key].ViewCount != 0 && !grouped[showByEpisode[h.Key]] {
+		if ctx.Err() == nil && !grouped[showByEpisode[h.Key]] {
 			walk = append(walk, h.Key)
 		}
 	}
@@ -211,9 +231,6 @@ func (c Continue) appendNext(ctx context.Context, viewer *core.User, titles []co
 		if ctx.Err() != nil {
 			break
 		}
-		if statuses[h.Key].ViewCount == 0 {
-			continue
-		} // subsequently marked unwatched
 		current := h.Key
 		show := showByEpisode[h.Key]
 		var ordered []core.Title
@@ -279,55 +296,82 @@ func (c Continue) appendNext(ctx context.Context, viewer *core.User, titles []co
 	return titles
 }
 
-func (c Continue) InProgress(ctx context.Context, viewer *core.User, t core.MediaType, limit int) ([]core.Title, map[core.RatingKey]core.WatchStatus) {
+const continueWindow = 32
+
+func (c Continue) InProgress(ctx context.Context, viewer *core.User, kind core.MediaType, limit int) ([]core.Title, map[core.RatingKey]core.WatchStatus) {
+	items, state, _ := c.read(ctx, viewer, kind, limit, false, false)
+	return items, state
+}
+
+func (c Continue) read(ctx context.Context, viewer *core.User, kind core.MediaType, limit int, filtered, overflow bool) ([]core.Title, map[core.RatingKey]core.WatchStatus, bool) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	if c.State == nil || viewer == nil {
-		return nil, nil
+		return nil, nil, false
 	}
-	if c.Unrestricted != nil && c.Unrestricted(viewer) {
-		sts, err := c.State.InProgress(ctx, viewer.ID, limit*2+10)
-		if err != nil {
-			if c.OnError != nil {
-				c.OnError(err)
-			}
-			return nil, nil
-		}
-		return c.inProgressBatchMode(ctx, viewer, t, limit, sts, true)
+	unrestricted := c.Unrestricted != nil && c.Unrestricted(viewer)
+	wanted := limit
+	if overflow {
+		wanted++
 	}
-	// State exposes a limit rather than an offset, so widen the prefix only
-	// while filtering leaves gaps. Bound work for viewers with large histories.
-	request := limit*2 + 10
-	maxRequest := max(request, 1000)
-	var previous []core.Title
-	var previousState map[core.RatingKey]core.WatchStatus
+	request := max(wanted*2+10, 1)
+	budget := max(request, 1000)
+	var resumes, accepted []core.Title
+	state := map[core.RatingKey]core.WatchStatus{}
+	position := 0
 	for {
-		sts, err := c.State.InProgress(ctx, viewer.ID, request)
+		statuses, err := c.State.InProgress(ctx, viewer.ID, request)
 		if err != nil {
 			if c.OnError != nil {
 				c.OnError(err)
 			}
-			return previous, previousState
+			break
 		}
-		out, state := c.inProgressBatch(ctx, viewer, t, limit, sts)
-		if limit <= 0 || len(out) >= limit || len(sts) < request || request >= maxRequest || ctx.Err() != nil {
-			return out, state
+		if position > len(statuses) {
+			break
 		}
-		previous, previousState = out, state
-		request = min(request*2, maxRequest)
+		for offset := position; offset < len(statuses); offset += continueWindow {
+			resumes = append(resumes, c.resumeBatch(ctx, viewer, state, statuses[offset:min(offset+continueWindow, len(statuses))], unrestricted)...)
+		}
+		position = len(statuses)
+
+		// After the resume window is filled, older movie positions cannot
+		// change its order. TV can promote a favorite series or replace a
+		// successor with a resume, so it uses the same budget at any page size.
+		if kind == core.TypeMovie {
+			accepted = c.finishCandidates(ctx, viewer, kind, resumes, state, unrestricted, filtered)
+		}
+		if (kind == core.TypeMovie && wanted > 0 && len(accepted) >= wanted) ||
+			len(statuses) < request || request >= budget || ctx.Err() != nil ||
+			(unrestricted && !filtered && kind == core.TypeMovie) {
+			break
+		}
+		request = min(request*2, budget)
 	}
+	if kind != core.TypeMovie {
+		resumes = c.appendNext(ctx, viewer, resumes, state)
+	}
+	if kind != core.TypeMovie || accepted == nil {
+		accepted = c.finishCandidates(ctx, viewer, kind, resumes, state, unrestricted, filtered)
+	}
+	more := overflow && len(accepted) > limit
+	if (limit > 0 || overflow) && len(accepted) > limit {
+		accepted = accepted[:limit]
+	}
+	if !unrestricted {
+		visibleState := make(map[core.RatingKey]core.WatchStatus, len(accepted))
+		for _, title := range accepted {
+			visibleState[title.Key] = state[title.Key]
+		}
+		state = visibleState
+	}
+	return accepted, state, more
 }
 
-func (c Continue) inProgressBatch(ctx context.Context, viewer *core.User, t core.MediaType, limit int, sts []core.WatchStatus) ([]core.Title, map[core.RatingKey]core.WatchStatus) {
-	ctx = core.WithCatalogViewer(ctx, viewer)
-	return c.inProgressBatchMode(ctx, viewer, t, limit, sts, false)
-}
-
-func (c Continue) inProgressBatchMode(ctx context.Context, viewer *core.User, t core.MediaType, limit int, sts []core.WatchStatus, unrestricted bool) ([]core.Title, map[core.RatingKey]core.WatchStatus) {
+func (c Continue) resumeBatch(ctx context.Context, viewer *core.User, state map[core.RatingKey]core.WatchStatus, sts []core.WatchStatus, unrestricted bool) []core.Title {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	keys := make([]core.RatingKey, 0, len(sts))
-	state := make(map[core.RatingKey]core.WatchStatus, len(sts))
 	for _, st := range sts {
-		if core.ReachedWatchedThreshold(st.ViewOffset, st.Duration) {
+		if st.ViewOffset > 0 && !st.CurrentResume() {
 			continue
 		}
 		keys = append(keys, st.Key)
@@ -361,17 +405,23 @@ func (c Continue) inProgressBatchMode(ctx context.Context, viewer *core.User, t 
 			continue
 		}
 		allowed := unrestricted || c.Visible(ctx, viewer, &candidates[i])
-		if allowed {
+		if allowed && (c.SectionAllowed == nil || c.SectionAllowed(viewer, candidates[i].Type)) {
 			titles = append(titles, candidates[i])
 		}
 	}
-	// Resume unfinished media and advance completed series. A
-	// completed episode has no offset, so InProgress alone loses the show.
-	if t != core.TypeMovie {
-		titles = c.appendNext(ctx, viewer, titles, state, limit)
-	}
+	return titles
+}
+
+func (c Continue) finishCandidates(ctx context.Context, viewer *core.User, t core.MediaType, candidates []core.Title,
+	state map[core.RatingKey]core.WatchStatus, unrestricted, filtered bool) []core.Title {
+	titles := append([]core.Title(nil), candidates...)
 	sort.SliceStable(titles, func(i, j int) bool {
 		a, b := state[titles[i].Key], state[titles[j].Key]
+		a.Key, b.Key = titles[i].Key, titles[j].Key
+		if titles[i].Type == core.TypeEpisode && titles[j].Type == core.TypeEpisode &&
+			a.CurrentResume() && b.CurrentResume() {
+			return a.MoreRecentResume(b)
+		}
 		if !a.LastViewedAt.Equal(b.LastViewedAt) {
 			return a.LastViewedAt.After(b.LastViewedAt)
 		}
@@ -380,7 +430,7 @@ func (c Continue) inProgressBatchMode(ctx context.Context, viewer *core.User, t 
 		}
 		return titles[i].Key < titles[j].Key
 	})
-	if c.FavoriteShowsFor != nil {
+	if t != core.TypeMovie && c.FavoriteShowsFor != nil {
 		seen := map[core.RatingKey]bool{}
 		var keys []core.RatingKey
 		for _, title := range titles {
@@ -396,7 +446,7 @@ func (c Continue) inProgressBatchMode(ctx context.Context, viewer *core.User, t 
 		if favorites, err := c.FavoriteShowsFor(ctx, viewer, keys); err == nil {
 			PrioritizeFavoriteShows(titles, favorites)
 		}
-	} else if c.FavoriteShows != nil {
+	} else if t != core.TypeMovie && c.FavoriteShows != nil {
 		if favorites, err := c.FavoriteShows(ctx, viewer); err == nil {
 			PrioritizeFavoriteShows(titles, favorites)
 		}
@@ -429,18 +479,15 @@ func (c Continue) inProgressBatchMode(ctx context.Context, viewer *core.User, t 
 			}
 		}
 		out = append(out, ti)
-		if limit > 0 && len(out) >= limit {
-			break
+	}
+	if filtered {
+		if c.Filter != nil {
+			out = c.Filter(ctx, viewer, out)
+		} else {
+			out, _ = c.filterHidden(ctx, viewer, out)
 		}
 	}
-	if unrestricted {
-		return out, state
-	}
-	visibleState := make(map[core.RatingKey]core.WatchStatus, len(out))
-	for _, title := range out {
-		visibleState[title.Key] = state[title.Key]
-	}
-	return out, visibleState
+	return out
 }
 
 // PrioritizeFavoriteShows stably promotes episodes of favorite shows without changing order within groups.
@@ -461,23 +508,13 @@ func PrioritizeFavoriteShows(titles []core.Title, favorites map[core.RatingKey]b
 
 // Row applies the viewer's Continue Watching preferences after resume selection.
 func (c Continue) Row(ctx context.Context, viewer *core.User, kind core.MediaType, limit int) ([]core.Title, map[core.RatingKey]core.WatchStatus) {
-	ctx = core.WithCatalogViewer(ctx, viewer)
-	items, state := c.InProgress(ctx, viewer, kind, limit)
-	if c.Filter != nil {
-		items = c.Filter(ctx, viewer, items)
-	}
+	items, state, _ := c.read(ctx, viewer, kind, limit, true, false)
 	return items, state
 }
 
-// Shelf selects one overflow candidate before applying preferences and the shelf limit.
+// Shelf reports overflow after applying the viewer's Continue Watching preferences.
 func (c Continue) Shelf(ctx context.Context, viewer *core.User, kind core.MediaType, limit int) ([]core.Title, map[core.RatingKey]core.WatchStatus, bool) {
-	ctx = core.WithCatalogViewer(ctx, viewer)
-	items, state := c.Row(ctx, viewer, kind, limit+1)
-	more := len(items) > limit
-	if more {
-		items = items[:limit]
-	}
-	return items, state, more
+	return c.read(ctx, viewer, kind, max(limit, 0), true, true)
 }
 
 // WithoutFilter returns a copy with the personal filter disabled (the

@@ -101,24 +101,13 @@ func (s *State) ContinueSeriesHistory(ctx context.Context, uid int64, limit int)
 	}
 	rows.Close()
 
-	allocated, err := s.db.QueryContext(ctx, `SELECT id,user_id,rating_key,viewed_at,completed,view_type,device_id,snapshot
-		FROM state_history WHERE user_id=? AND `+allocatedContinueSeriesWhere+`
-		ORDER BY viewed_at DESC,id DESC LIMIT ?`, uid, limit)
+	allocated, err := s.readSeriesCandidates(ctx, allocatedHistoryCandidates, []any{uid}, limit)
 	if err != nil {
 		return nil, err
 	}
-	defer allocated.Close()
-	for allocated.Next() {
-		h, err := scanHistory(allocated)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, h)
+	for _, candidate := range allocated {
+		out = append(out, candidate.HistoryEntry)
 	}
-	if err := allocated.Err(); err != nil {
-		return nil, err
-	}
-	allocated.Close()
 
 	var keys []core.RatingKey
 	for key, write := range pending {
@@ -158,23 +147,23 @@ func (s *State) ContinueSeriesHistory(ctx context.Context, uid int64, limit int)
 		}
 		return out[i].ID > out[j].ID
 	})
-	var allocatedKeys []core.RatingKey
-	for _, entry := range out {
-		if entry.Key.Allocated() {
-			allocatedKeys = append(allocatedKeys, entry.Key)
-		}
+	parents := make(map[core.RatingKey]core.RatingKey, len(allocated))
+	for _, candidate := range allocated {
+		parents[candidate.Key] = candidate.show
 	}
-	var parents map[core.RatingKey]Ancestry
-	if len(allocatedKeys) > 0 {
-		parents, err = s.resolveAncestry(ctx, allocatedKeys)
+	for chunk := range store.Chunks(keys, 64) {
+		ancestry, err := s.resolveAncestry(ctx, chunk)
 		if err != nil {
 			return nil, err
+		}
+		for key, parent := range ancestry {
+			parents[key] = parent.ShowKey
 		}
 	}
 	seen := make(map[core.RatingKey]bool, len(out))
 	distinct := out[:0]
 	for _, entry := range out {
-		show := parents[entry.Key].ShowKey
+		show := parents[entry.Key]
 		if show == 0 {
 			show = entry.Key.Parent().Parent()
 		}

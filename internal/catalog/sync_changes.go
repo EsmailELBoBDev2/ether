@@ -67,6 +67,7 @@ type changesState struct {
 }
 
 func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv bool, today time.Time) error {
+	c.setProgress(func(p *SyncProgress) { p.Phase = "changes" })
 	var state changesState
 	var raw string
 	err := c.db.QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, changesStateKey(tv)).Scan(&raw)
@@ -81,7 +82,6 @@ func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv boo
 	if err != nil {
 		return err
 	}
-	c.setProgress(func(p *SyncProgress) { p.Phase = "changes" })
 	var ids []int64
 	var feedErr error
 	var next *changeCursor
@@ -191,6 +191,7 @@ func (c *Catalog) changedIDs(ctx context.Context, src changesSource, tv bool, si
 				}
 				return readWindow(mid.AddDate(0, 0, 1), end, 1, 0)
 			}
+			c.setProgress(func(p *SyncProgress) { p.LastProgressAt = c.now() })
 			for _, ch := range res.Results {
 				if ch.ID > 0 && !seen[ch.ID] {
 					seen[ch.ID] = true

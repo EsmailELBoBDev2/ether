@@ -63,7 +63,10 @@ type maintenanceRow struct {
 	due     time.Time
 }
 
-const collectionRefreshTask = "collections"
+const (
+	collectionRefreshTask   = "collections"
+	maintenanceFailureDelay = 15 * time.Minute
+)
 
 func (task maintenanceTask) needsWindow() bool {
 	return task.id != collectionRefreshTask
@@ -460,6 +463,11 @@ func (a *App) performMaintenance(ctx context.Context, now time.Time, task mainte
 		}
 	}()
 	run := task.run
+	if task.id == "catalogue" {
+		run = func(ctx context.Context) error {
+			return a.catalog.MaintainWithRetry(ctx, now.Add(maintenanceFailureDelay))
+		}
+	}
 	var alerts *backupAlerts
 	var retry time.Time
 	if task.id == "backup" && req == nil {
@@ -500,7 +508,7 @@ func (a *App) performMaintenance(ctx context.Context, now time.Time, task mainte
 	}
 	failure := ""
 	if runErr != nil {
-		next = maxTime(now.Add(15*time.Minute), retry)
+		next = maxTime(now.Add(maintenanceFailureDelay), retry)
 		failure = runErr.Error()
 		a.log.Warn("maintenance task failed", "task", task.id, "err", runErr)
 	} else {

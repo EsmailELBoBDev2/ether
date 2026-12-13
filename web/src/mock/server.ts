@@ -3662,7 +3662,16 @@ export function createFakeServer(opts: FakeOptions = {}) {
   }
 
   let mockRetier: { scanned: number; total: number } | undefined;
-  const mockCatalogSync = { running: false, titlesSeen: 0, failed: false, finished: false };
+  const mockCatalogSync = {
+    attemptId: "",
+    running: false,
+    titlesSeen: 0,
+    failed: false,
+    finished: false,
+    lastProgressAt: "",
+    phase: "",
+    result: "",
+  };
 
   function hydrateLib(lib: Record<string, unknown>) {
     if (lib.id === 9) {
@@ -8302,9 +8311,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
         }
         if (mockCatalogSync.running) {
           mockCatalogSync.titlesSeen += 8400;
+          mockCatalogSync.lastProgressAt = new Date().toISOString();
           if (mockCatalogSync.titlesSeen >= 135000) {
             mockCatalogSync.running = false;
             mockCatalogSync.finished = true;
+            mockCatalogSync.phase = "saving";
+            mockCatalogSync.result = "completed";
           }
         }
         return json({
@@ -8317,7 +8329,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "POST /catalog/sync":
         if (mockCatalogSync.running)
           return err(409, "catalog_sync_running", "Sync already running");
-        Object.assign(mockCatalogSync, { running: true, titlesSeen: 0, finished: false });
+        Object.assign(mockCatalogSync, {
+          attemptId: crypto.randomUUID(),
+          running: true,
+          titlesSeen: 0,
+          finished: false,
+          phase: "movie/fill",
+          result: "",
+        });
         return new Response(null, { status: 202 });
       case "POST /catalog/retier":
         return new Response(null, { status: 202 });

@@ -277,9 +277,19 @@ func (c *Catalog) MaintenanceInterval() time.Duration { return c.refreshInterval
 
 // Maintain refreshes the bulk provider catalogue and its popularity ranking.
 func (c *Catalog) Maintain(ctx context.Context) error {
+	return c.MaintainWithRetry(ctx, time.Time{})
+}
+
+// MaintainWithRetry records the earliest retry allowed by the maintenance schedule.
+func (c *Catalog) MaintainWithRetry(ctx context.Context, retryAt time.Time) error {
 	ctx = tmdb.Background(ctx)
 	var errs []error
-	if err := c.Sync(ctx); err != nil && !errors.Is(err, tmdb.ErrNoKey) {
+	if err := c.syncWithRetry(ctx, func(err error) time.Time {
+		if err != nil && ctx.Err() == nil {
+			return retryAt
+		}
+		return time.Time{}
+	}); err != nil && !errors.Is(err, tmdb.ErrNoKey) {
 		errs = append(errs, err)
 	}
 	if ctx.Err() != nil {
@@ -430,7 +440,7 @@ func (c *Catalog) runSync(ctx context.Context, nextRetry func(error) time.Time) 
 	// raise the health alarm. The attempt still records the failure.
 	contended := store.IsDatabaseWriteContention(err)
 	transient := contended && !retryAt.IsZero() && c.syncContend.Add(1) < 2
-	if !contended {
+	if !contended || retryAt.IsZero() {
 		c.syncContend.Store(0)
 	}
 	c.setProgress(func(p *SyncProgress) {
@@ -488,7 +498,7 @@ func (c *Catalog) emitSyncAttempt(p SyncProgress) {
 	}
 	c.onSyncEvent(SyncEvent{
 		Phase: phase, Trigger: p.Trigger, Added: p.TitlesAdded,
-		DurationMS: p.durationMS(), Error: p.LastError, Attempt: p,
+		DurationMS: p.durationMS(), Error: p.LastError, AttemptID: p.AttemptID,
 	})
 }
 

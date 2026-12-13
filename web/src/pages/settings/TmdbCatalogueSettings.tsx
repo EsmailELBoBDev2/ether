@@ -9,7 +9,7 @@ import { Segmented } from "../../components/fields";
 import { SettingsRow } from "../../components/SettingsRow";
 import { t } from "../../i18n";
 import { apiFetch, ApiError } from "../../lib/api";
-import { formatNumber } from "../../lib/format";
+import { formatDateTime, formatNumber, parseTime } from "../../lib/format";
 import { useAsync, useInterval } from "../../lib/hooks";
 import { CATALOG } from "./schema";
 import { SchemaField, type FieldGroup } from "./SchemaForm";
@@ -46,8 +46,41 @@ function obscurePreset(draft: Obj): ObscurePreset | "custom" {
 }
 
 interface CatalogJobs {
-  sync?: { running: boolean; titlesSeen: number; failed: boolean; finished: boolean };
+  sync?: {
+    attemptId?: string;
+    running: boolean;
+    titlesSeen: number;
+    failed: boolean;
+    finished: boolean;
+    result?: string;
+    phase?: string;
+    diagnostic?: string;
+    lastProgressAt?: string;
+    nextRetryAt?: string;
+  };
   retier?: { pending: boolean; running: boolean; planned: boolean; scanned: number; total: number };
+}
+
+function syncPhase(phase: string | undefined): string | undefined {
+  if (phase === "preparing") return t("Preparing…");
+  if (phase === "saving") return t("Saving…");
+  if (phase === "changes") return t("Checking for changes");
+  if (phase) return t("Checking titles");
+}
+
+function syncDiagnostic(category: string | undefined): string | undefined {
+  switch (category) {
+    case "databaseBusy":
+      return t("The database was busy");
+    case "notConfigured":
+      return t("TMDB needs to be set up");
+    case "timeout":
+      return t("A request took too long");
+    case "tmdbResponse":
+      return t("TMDB returned an error");
+    case "other":
+      return t("Could not finish this step");
+  }
 }
 
 function ObscureTitles({
@@ -131,18 +164,29 @@ export function TmdbCatalogueSettings({
   configured: boolean;
 }) {
   const keyFixed = useAppOptional()?.boot.locked?.includes("catalog.tmdbKey");
+  const [starting, setStarting] = useState<"sync" | "retier" | null>(null);
+  const [failed, setFailed] = useState<"sync" | "retier" | "running" | null>(null);
   const jobs = useAsync(
     async (signal) => {
       if (!active) return undefined;
-      const res = await apiFetch<{ value: CatalogJobs | null }>("/status/catalog-jobs", { signal });
-      return res.value ?? undefined;
+      const res = await apiFetch<{ value: CatalogJobs | null }>("/status/catalog-jobs", {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+      });
+      // The status endpoint can return a timeout envelope without a snapshot.
+      if (!res.value?.sync) throw new Error("catalogue status unavailable");
+      if (!signal.aborted) {
+        setFailed((previous) => (previous === "running" ? null : previous));
+      }
+      return res.value;
     },
     [active],
   );
-  useInterval(() => void jobs.reload(), active ? 2500 : null);
-  const [starting, setStarting] = useState<"sync" | "retier" | null>(null);
-  const [failed, setFailed] = useState<"sync" | "retier" | "running" | null>(null);
+  useInterval(jobs.reloadIfIdle, active ? 2500 : null);
   const sync = jobs.data?.sync;
+  const phase = syncPhase(sync?.phase);
+  const diagnostic = syncDiagnostic(sync?.diagnostic);
+  const lastProgress = sync?.attemptId ? parseTime(sync.lastProgressAt) : undefined;
+  const nextRetry = sync?.nextRetryAt && parseTime(sync.nextRetryAt);
   const start = async (job: "sync" | "retier") => {
     setStarting(job);
     setFailed(null);
@@ -224,8 +268,22 @@ export function TmdbCatalogueSettings({
                 <p role="alert" className="text-danger">
                   {t("Sync failed")}
                 </p>
+              ) : sync?.result === "canceled" ? (
+                <p role="status">{t("Sync stopped")}</p>
               ) : (
                 sync?.finished && <p role="status">{t("Sync complete")}</p>
+              )}
+              {phase && <p>{phase}</p>}
+              {lastProgress && (
+                <p>{t("Last progress {when}", { when: formatDateTime(lastProgress) })}</p>
+              )}
+              {diagnostic && <p>{diagnostic}</p>}
+              {sync?.failed && (
+                <p>
+                  {nextRetry
+                    ? t("Automatic retry after {when}", { when: formatDateTime(nextRetry) })
+                    : t("No automatic retry for this attempt")}
+                </p>
               )}
             </div>
           }

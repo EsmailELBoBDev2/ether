@@ -267,6 +267,9 @@ type storage struct {
 	settingsCache         sync.Map // plugin ID -> cachedSettings
 	settingsCacheTTL      time.Duration
 	publishSettingsChange func(context.Context)
+	hostAccessMu          sync.Mutex
+	hostAccessRevision    int64
+	hostAccessCache       map[string]hostAccessSnapshot
 }
 
 const pluginRecordCols = `id,name,version,kind,manifest,source_kind,source_url,enabled,verified,shadow,auto_update,update_version,update_manifest,update_files,prev_version,installed_at,updated_at,roles_off,replace_libraries`
@@ -339,18 +342,51 @@ func (s *storage) record(ctx context.Context, id string) (Record, error) {
 	return s.finalizeRecord(ctx, row)
 }
 
-// hostAccess reads the record and current grants in the same statement
-// so a host call always sees one authorization snapshot.
+type hostAccessSnapshot struct {
+	record Record
+	grants Grants
+}
+
+// hostAccess returns a read-only snapshot. Even on a cache hit, check the
+// shared revision so a committed disable or grant change on any node is
+// visible on the next call.
 func (s *storage) hostAccess(ctx context.Context, id string) (Record, Grants, error) {
+	var revision int64
+	if err := s.db.QueryRowContext(ctx, `SELECT revision FROM plugin_host_access_revision WHERE id=1`).Scan(&revision); err != nil {
+		return Record{}, Grants{}, err
+	}
+
+	s.hostAccessMu.Lock()
+	defer s.hostAccessMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Record{}, Grants{}, err
+	}
+	if revision == s.hostAccessRevision {
+		if cached, ok := s.hostAccessCache[id]; ok {
+			return cached.record, cached.grants, nil
+		}
+	} else if revision > s.hostAccessRevision {
+		s.hostAccessCache = nil
+		s.hostAccessRevision = revision
+	}
+
+	// Read the record, grants and their revision in one statement. A writer
+	// may commit after the revision check above, so tag the fill with the
+	// revision observed by this statement.
 	var raw string
 	row, err := scanRawPluginRow(s.db.QueryRowContext(ctx, `SELECT `+pluginRecordCols+`, COALESCE(
-   (SELECT grants FROM plugins_grants WHERE plugin=plugins_installed.id), '{}')
-   FROM plugins_installed WHERE id=?`, id), &raw)
+   (SELECT grants FROM plugins_grants WHERE plugin=plugins_installed.id), '{}'),
+   (SELECT revision FROM plugin_host_access_revision WHERE id=1)
+   FROM plugins_installed WHERE id=?`, id), &raw, &revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Record{}, Grants{}, ErrNotFound
 	}
 	if err != nil {
 		return Record{}, Grants{}, err
+	}
+	if revision != s.hostAccessRevision {
+		s.hostAccessCache = nil
+		s.hostAccessRevision = revision
 	}
 	r, err := s.finalizeRecord(ctx, row)
 	if err != nil {
@@ -360,7 +396,14 @@ func (s *storage) hostAccess(ctx context.Context, id string) (Record, Grants, er
 		return Record{}, Grants{}, ErrDisabled
 	}
 	var g Grants
-	return r, g, json.Unmarshal([]byte(raw), &g)
+	if err := json.Unmarshal([]byte(raw), &g); err != nil {
+		return Record{}, Grants{}, err
+	}
+	if s.hostAccessCache == nil {
+		s.hostAccessCache = make(map[string]hostAccessSnapshot)
+	}
+	s.hostAccessCache[id] = hostAccessSnapshot{record: r, grants: g}
+	return r, g, nil
 }
 
 func (s *storage) list(ctx context.Context) ([]Record, error) {

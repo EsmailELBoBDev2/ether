@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,9 +19,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
-// host implements Host for one plugin. Grants are re-read on every call,
-// so a revoke takes effect mid-call. Writes are journalled with their
-// inverse; in shadow mode they are recorded without applying.
+// host implements Host for one plugin. Every call checks authorization
+// against the current revision. Writes are journalled with their inverse;
+// in shadow mode they are recorded without applying.
 type host struct {
 	m      *Manager
 	plugin string
@@ -740,7 +741,7 @@ func (h *host) ViewerGranted(ctx context.Context) (json.RawMessage, error) {
 	if h.m.deps.Backends.ViewerNames == nil {
 		return nil, ErrUnavailable
 	}
-	return h.m.deps.Backends.ViewerNames(ctx, g.Viewers)
+	return h.m.deps.Backends.ViewerNames(ctx, slices.Clone(g.Viewers))
 }
 
 func (h *host) ViewerHistory(ctx context.Context, viewerID int64, limit, offset int) (json.RawMessage, error) {

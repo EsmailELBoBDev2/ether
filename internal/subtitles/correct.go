@@ -154,13 +154,12 @@ func (s *Service) derivedCorrectionPath(id, source, ext string, c correction) st
 	return s.correctionFilePath(id, source, ext)
 }
 
+// saveCorrection records a timing decision while the caller holds correctionMu.
 func (s *Service) saveCorrection(id, source string, c correction, shifted []Cue) error {
 	p := s.correctionPath(id, source)
 	if p == "" {
 		return errors.New("subtitle correction storage unavailable")
 	}
-	s.correctionMu.Lock()
-	defer s.correctionMu.Unlock()
 	previous, hadPrevious := s.loadCorrection(id, source)
 	c.VersionedCache = true
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -236,6 +235,8 @@ func (s *Service) renderCorrectedCopy(id string, shifted []Cue) (string, error) 
 }
 
 func (s *Service) storeCorrection(id, source string, c correction) bool {
+	s.correctionMu.Lock()
+	defer s.correctionMu.Unlock()
 	var shifted []Cue
 	if c.Applied {
 		if cues, err := s.cuesByCachedID(id); err == nil {

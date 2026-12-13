@@ -4230,3 +4230,78 @@ func (c *KindCatalog) FacetPeopleAtLevel(ctx context.Context, lib core.Library, 
 	}
 	return experience.PluginFacetPeoplePage{Items: out, Total: page.Total, More: page.More}, nil
 }
+
+// BrowseMusicArtists reads a stored MusicArtist level with host-defined orders.
+func (c *KindCatalog) BrowseMusicArtists(ctx context.Context, lib core.Library, q frontend.ItemQuery) (core.Page, error) {
+	rec, bq, matched, err := c.browseQuery(ctx, lib, q, "", q.Limit)
+	if err != nil || !matched {
+		return core.Page{}, err
+	}
+	var albumLevel string
+	for _, level := range rec.Decl.Levels {
+		_, role := pluginitems.ResolveMediaClassAndRole(level.Key, rec.Decl, lib.Present)
+		if role == core.MediaRoleAlbum {
+			albumLevel = level.Key
+			break
+		}
+	}
+	page, err := c.items.BrowseMusicArtists(ctx, bq, q.Filter.Query, q.Sort, q.Desc, albumLevel, max(q.Offset, 0))
+	if err != nil {
+		return core.Page{}, err
+	}
+	return core.Page{Items: c.projectItems(ctx, rec, lib, page.Items), Total: page.Total, TotalExact: page.TotalExact}, nil
+}
+
+func (c *KindCatalog) MusicParentItems(ctx context.Context, lib core.Library, groups []frontend.MusicParentGroup, q frontend.ItemQuery) (core.Page, bool, error) {
+	// The scopes own the traversal depth. Library browse would otherwise
+	// reject a track level on a direct album-child request.
+	shape := q
+	shape.Recursive = true
+	if q.Level == "" && len(q.Types)+len(q.UnservedTypes) == 0 {
+		shape.ExcludedTypes = nil
+	}
+	rec, bq, matched, err := c.browseQuery(ctx, lib, shape, "", max(q.Limit, 1))
+	if err != nil {
+		return core.Page{}, true, err
+	}
+	if flatPlayableAlbum(rec.Decl, lib.Present) {
+		return core.Page{}, false, nil
+	}
+	if !matched {
+		return core.Page{TotalExact: true}, true, nil
+	}
+	if q.Level == "" && len(q.Types)+len(q.UnservedTypes) == 0 {
+		levels, ok := searchLevelsForQuery(rec.Decl, lib.Present, q)
+		if !ok {
+			return core.Page{TotalExact: true}, true, nil
+		}
+		bq.Level, bq.Levels, bq.AnyLevel = "", levels, len(levels) == 0
+	}
+	if q.Limit < 0 {
+		bq.Limit = int(^uint(0) >> 1)
+	}
+	scopes := make([]pluginitems.MusicParentScope, 0, len(groups))
+	for _, group := range groups {
+		scope := pluginitems.MusicParentScope{Recursive: group.Recursive, PersonIDs: group.PersonIDs}
+		for _, key := range group.Keys {
+			item, id, err := c.items.GetByKey(ctx, key)
+			if err != nil || id != lib.ID {
+				continue
+			}
+			level, _, _ := rec.Decl.Level(item.Level)
+			if level.Members {
+				return core.Page{}, false, nil
+			}
+			scope.Refs = append(scope.Refs, item.Ref)
+		}
+		if len(scope.Refs)+len(scope.PersonIDs) == 0 {
+			return core.Page{TotalExact: true}, true, nil
+		}
+		scopes = append(scopes, scope)
+	}
+	page, err := c.items.BrowseMusicParents(ctx, bq, scopes, q.Filter.Query, max(q.Offset, 0), q.Limit == 0)
+	if err != nil {
+		return core.Page{}, true, err
+	}
+	return core.Page{Items: c.projectItems(ctx, rec, lib, page.Items), Total: page.Total, TotalExact: true}, true, nil
+}

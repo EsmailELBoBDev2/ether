@@ -177,6 +177,8 @@ const (
 	SortRating     = core.SortRating
 	SortReleased   = core.SortReleased
 	SortTitle      = core.SortTitle
+	SortPlayCount  = core.SortPlayCount
+	SortAlbumCount = core.SortAlbumCount
 	SortIndex      = core.SortIndex
 	SortRandom     = core.SortRandom
 	SortUpdated    = core.SortUpdated

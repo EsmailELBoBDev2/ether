@@ -69,14 +69,17 @@ func (i *instance) artists(albumArtists bool) http.HandlerFunc {
 		}
 
 		favoriteOnly := favoritesRequested(r)
+		sortBy, desc := artistSort(r)
 		// Shape A: hierarchical library declaring a MusicArtist level.
 		artistQuery := frontend.ItemQuery{
-			UnservedTypes: []string{"musicartist"},
-			Recursive:     true,
-			Offset:        offset,
-			Limit:         limit,
-			Sort:          frontend.SortTitle,
-			Filter:        frontend.Filter{Query: searchTerm},
+			UnservedTypes:  []string{"musicartist"},
+			Recursive:      true,
+			Offset:         offset,
+			Limit:          limit,
+			Sort:           sortBy,
+			Desc:           desc,
+			SuppressExpand: true,
+			Filter:         frontend.Filter{Query: searchTerm},
 		}
 		if favoriteOnly {
 			artistQuery.Favorite = &favoriteOnly
@@ -103,11 +106,16 @@ func (i *instance) artists(albumArtists bool) http.HandlerFunc {
 			return
 		}
 		order := "name"
-		for _, raw := range route.Query(r.URL.Query(), "SortBy") {
-			if strings.Contains(strings.ToLower(raw), "playcount") || strings.Contains(strings.ToLower(raw), "albumcount") {
-				order = "count"
-				break
-			}
+		switch sortBy {
+		case frontend.SortPlayCount:
+			order = "plays"
+		case frontend.SortAlbumCount:
+			order = "count"
+		}
+		if desc {
+			order += ":desc"
+		} else if order != "name" {
+			order += ":asc"
 		}
 		page, err := facetReader.LibraryFacetPeople(r.Context(), v, device(r), target.ID, field, order, frontend.PageQuery{
 			Query:  searchTerm,
@@ -134,12 +142,29 @@ func (i *instance) artists(albumArtists bool) http.HandlerFunc {
 			}
 			items = append(items, dto)
 		}
-		total := page.Total
-		if total < offset+len(items) {
-			total = offset + len(items)
-		}
-		i.replyItems(w, r, i.queryResult(items, total, offset))
+		i.replyItems(w, r, i.queryResult(items, page.Total, offset))
 	}
+}
+
+func artistSort(r *http.Request) (frontend.SortOrder, bool) {
+	sortBy := frontend.SortTitle
+	desc := strings.EqualFold(firstListValue(route.Query(r.URL.Query(), "SortOrder")), "Descending")
+	for _, value := range route.Query(r.URL.Query(), "SortBy") {
+		for _, key := range splitCSV(value) {
+			switch strings.ToLower(key) {
+			case "name", "sortname", "title":
+				return sortBy, desc
+			case "playcount":
+				return frontend.SortPlayCount, desc
+			case "albumcount":
+				if firstListValue(route.Query(r.URL.Query(), "SortOrder")) == "" {
+					desc = true
+				}
+				return frontend.SortAlbumCount, desc
+			}
+		}
+	}
+	return sortBy, desc
 }
 
 // artistByName answers GET /Artists/{name} for Jellyfin clients resolving an
@@ -243,22 +268,6 @@ func musicArtistFacetField(view frontend.View, preferAlbumArtists bool) string {
 		}
 	}
 	return firstPeople
-}
-
-// artistParentKey returns a hierarchical MusicArtist RatingKey when the client
-// passed a title RatingKey GUID in ArtistIds / AlbumArtistIds /
-// ContributingArtistIds (rather than a person facet GUID).
-func artistParentKey(r *http.Request) (frontend.RatingKey, bool) {
-	for _, param := range []string{"AlbumArtistIds", "ArtistIds", "ContributingArtistIds"} {
-		for _, value := range route.Query(r.URL.Query(), param) {
-			for _, id := range strings.Split(value, ",") {
-				if key, err := ids.ParseRatingKeyGUID(strings.TrimSpace(id)); err == nil && key != 0 {
-					return key, true
-				}
-			}
-		}
-	}
-	return 0, false
 }
 
 func hasEmptyArtistFilter(r *http.Request) bool {

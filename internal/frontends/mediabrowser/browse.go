@@ -909,22 +909,6 @@ func (i *instance) browseRoutes() error {
 	return i.playlistRoutes()
 }
 
-// singleAlbumID reads AlbumIds when it names exactly one album.
-func singleAlbumID(r *http.Request) (frontend.RatingKey, bool) {
-	var found []string
-	for _, value := range route.Query(r.URL.Query(), "AlbumIds") {
-		found = append(found, splitCSV(value)...)
-	}
-	if len(found) != 1 {
-		return 0, false
-	}
-	key, err := ids.ParseRatingKeyGUID(found[0])
-	if err != nil || key == 0 {
-		return 0, false
-	}
-	return key, true
-}
-
 // viewForRequestedTypes names the one library that presents the item types a
 // parentless request asked for, when every requested type belongs to a single
 // plugin collection type (music, audiobooks, books) and the viewer has exactly
@@ -1505,7 +1489,8 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	if i.writeItemsByID(w, r, v, q) {
+	musicParents := parseMusicParents(r)
+	if len(musicParents) == 0 && i.writeItemsByID(w, r, v, q) {
 		return
 	}
 	parent := libraryParents(r)
@@ -1551,12 +1536,25 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := i.resolveFilters(r, v, &q); err != nil {
+	if err := i.resolveBrowseFilters(r, v, &q, false); err != nil {
 		i.replyItems(w, r, i.queryResult([]any{}, 0, q.Offset))
 		return
 	}
 	perftrace.CataloguePhase(r.Context(), "listing")
 	var page frontend.Page
+	if len(musicParents) > 0 {
+		page, err := i.musicParentPage(r, v, q, musicParents, firstLibraryParent(r))
+		if errors.Is(err, frontend.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, "Unavailable", 503)
+			return
+		}
+		i.page(w, r, v, page, q.Offset)
+		return
+	}
 	if search := q.Filter.Query; search != "" && !q.FilterByProviderIDs && !hasEmptyArtistFilter(r) {
 		only, _ := personTypesOnly(q)
 		view := facetView(r)
@@ -1609,19 +1607,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		q.Offset = 0
 		q.IndexedOnly = true
 	}
-	if artistKey, ok := artistParentKey(r); ok && (len(parent) == 0 || parent[0] == "" || func() bool { _, e := ids.ParseGUID(ids.View, parent[0]); return e == nil }()) {
-		if i.libraryAllowsParent(r, v, artistKey) {
-			artistQuery := q
-			artistQuery.Recursive = true
-			page, err = i.host.Experience.Children(r.Context(), v, device(r), artistKey, artistQuery)
-		}
-	} else if albumKey, ok := singleAlbumID(r); ok && (len(parent) == 0 || parent[0] == "" || func() bool { _, e := ids.ParseGUID(ids.View, parent[0]); return e == nil }()) {
-		// AlbumIds=<album> lists that album's tracks whether or not a view
-		// ParentId was included.
-		if i.libraryAllowsParent(r, v, albumKey) {
-			page, err = i.host.Experience.Children(r.Context(), v, device(r), albumKey, q)
-		}
-	} else if viewID, ok := i.viewForRequestedTypes(r, v, q); ok && (len(parent) == 0 || parent[0] == "") {
+	if viewID, ok := i.viewForRequestedTypes(r, v, q); ok && (len(parent) == 0 || parent[0] == "") {
 		// IncludeItemTypes names only kinds one plugin library presents
 		// (MusicAlbum, AudioBook, Book…): list that library, not the server.
 		page, err = i.host.Experience.LibraryItems(r.Context(), v, device(r), viewID, q)

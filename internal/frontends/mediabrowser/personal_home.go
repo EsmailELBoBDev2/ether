@@ -1104,7 +1104,7 @@ func (i *instance) writePersonalItems(w http.ResponseWriter, r *http.Request, v 
 		i.replyItems(w, r, i.queryResult([]any{}, 0, offset))
 		return
 	}
-	if err := i.resolveItemFacetFilters(r, &q, func(kind, id string) (frontend.FacetValue, error) {
+	if err := i.resolveItemFacetFilters(r, &q, true, func(kind, id string) (frontend.FacetValue, error) {
 		return i.resolvePersonalFacet(r, v, shelf, kind, id)
 	}); err != nil {
 		i.replyItems(w, r, i.queryResult([]any{}, 0, q.Offset))

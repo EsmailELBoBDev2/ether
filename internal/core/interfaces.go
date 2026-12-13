@@ -24,6 +24,8 @@ const (
 	SortRating          SortOrder = "rating"
 	SortDuration        SortOrder = "duration"
 	SortRandom          SortOrder = "random"
+	SortPlayCount       SortOrder = "playCount"
+	SortAlbumCount      SortOrder = "albumCount"
 	SortIndex           SortOrder = "index"            // plugin item ordinal index
 	SortEpisodeSequence SortOrder = "episode_sequence" // presented season, episode and key
 	SortAdded           SortOrder = "added"            // movie/episode release or air date; series and seasons use the latest aired episode, then the premiere

@@ -3802,6 +3802,7 @@ type KindItem struct {
 	Ref         ItemRef                    `json:"-" ` // assigned by Ether, never sent to the plugin
 	Key         RatingKey                  `json:"-" ` // allocated PluginKey(seq), populated on store reads
 	PartKey     RatingKey                  `json:"-"`  // set for a picked part projected from this source item
+	UpdatedAt   int64                      `json:"-"`  // store update time in Unix seconds
 	AddedAt     int64                      `json:"-"`  // store insertion unix seconds, populated on store reads
 	ID          string                     `json:"id"` // externalID
 	Level       string                     `json:"level"`

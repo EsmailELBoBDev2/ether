@@ -2,6 +2,7 @@ package extras
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net/http"
@@ -17,9 +18,19 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+const trailerMP4Fixture = "\x00\x00\x00\x10ftypisom\x00\x00\x00\x00\x00\x00\x00\x10moov\x00\x00\x00\x08free\x00\x00\x00\x09mdatx"
+
+func sizedTrailerMP4Fixture(total int, tag string) []byte {
+	body := make([]byte, total)
+	copy(body, trailerMP4Fixture)
+	copy(body[12:16], tag)
+	binary.BigEndian.PutUint32(body[32:36], uint32(total-32))
+	return body
+}
+
 func TestTrailerCacheBoundsAndEviction(t *testing.T) {
 	ctx := context.Background()
-	payload := []byte("\x00\x00\x00\x10ftypisom\x00\x00\x00\x00\x00\x00\x00\x10moov\x00\x00\x00\x08free\x00\x00\x00\x09mdatx")
+	payload := []byte(trailerMP4Fixture)
 	downloads := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { downloads++; _, _ = w.Write(payload) }))
 	defer server.Close()
@@ -98,7 +109,7 @@ func TestTrailerCacheBoundsAndEviction(t *testing.T) {
 
 func TestDownloadExtraSizeCapAndSkippedFallback(t *testing.T) {
 	ctx := context.Background()
-	mp4 := []byte("\x00\x00\x00\x10ftypisom\x00\x00\x00\x00\x00\x00\x00\x10moov\x00\x00\x00\x08free\x00\x00\x00\x09mdatx")
+	mp4 := []byte(trailerMP4Fixture)
 
 	// Smart default entry limit covers >64 MiB 1080p trailers under the 512 MiB
 	// cache cap, scales up for larger caps, and never exceeds a lowered cap.
@@ -190,7 +201,7 @@ func TestTrailerFillSurvivesInitiatorCancellation(t *testing.T) {
 	resolving := make(chan struct{})
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("\x00\x00\x00\x10ftypisom\x00\x00\x00\x00\x00\x00\x00\x10moov\x00\x00\x00\x08free\x00\x00\x00\x09mdatx"))
+		_, _ = w.Write([]byte(trailerMP4Fixture))
 	}))
 	defer server.Close()
 	s := New(Options{
@@ -235,7 +246,7 @@ type trailerRoundTrip func(*http.Request) (*http.Response, error)
 func (f trailerRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestTrailerDownloadHasIndependentDeadline(t *testing.T) {
-	const payload = "\x00\x00\x00\x10ftypisom\x00\x00\x00\x00\x00\x00\x00\x10moov\x00\x00\x00\x08free\x00\x00\x00\x09mdatx"
+	const payload = trailerMP4Fixture
 	timeout := 5 * time.Second
 	s := New(Options{
 		CacheDir: t.TempDir(),

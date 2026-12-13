@@ -86,6 +86,13 @@ func (g *Gather) Fail(err error) { g.Res.err = err }
 // Incomplete marks a source whose preview cannot confirm build membership.
 func (g *Gather) Incomplete() { g.Res.incomplete = true }
 
+// PartialList reports a bounded read that must not replace an existing build.
+func (g *Gather) PartialList(message string) {
+	g.Incomplete()
+	g.Res.partialList = message
+	g.Warn("%s", message)
+}
+
 // SourceError preserves the previous snapshot on catalogue sync failures
 // while collection builds report the same failure as a warning.
 func (g *Gather) SourceError(format string, args ...any) {

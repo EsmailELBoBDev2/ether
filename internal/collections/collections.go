@@ -655,6 +655,9 @@ func (s *Service) buildNow(ctx context.Context, row *specRow) (*memberSet, error
 		s.log.Warn("collections: rule lookup failed", "id", row.publicID(), "warnings", res.warnings)
 		return nil, errIncompleteBuild
 	}
+	if res.partialList != "" && !row.lastBuilt.IsZero() {
+		return nil, errors.New(res.partialList)
+	}
 	for _, w := range row.warnings {
 		if strings.Contains(w, "has a damaged value and was skipped") && !slices.Contains(res.warnings, w) {
 			res.warnings = append(res.warnings, w)

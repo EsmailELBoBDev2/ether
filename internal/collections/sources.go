@@ -25,12 +25,13 @@ const maxRemoteLookupsPerRun = 100
 // order (full titles when they came from TMDB, so they can be joined to the
 // catalogue), plus problems worth showing the owner.
 type sourceResult struct {
-	err        error
-	titles     []core.Title
-	keys       []core.RatingKey // keys known to be in the catalogue already
-	all        bool             // the whole catalogue
-	warnings   []string
-	incomplete bool
+	err         error
+	titles      []core.Title
+	keys        []core.RatingKey // keys known to be in the catalogue already
+	all         bool             // the whole catalogue
+	warnings    []string
+	incomplete  bool
+	partialList string
 	// assured lists, per title, the rules TMDB guaranteed when the rules
 	// were pushed into this source's discover query.
 	assured map[core.RatingKey][]*rule

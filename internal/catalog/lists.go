@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -885,8 +884,13 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 	}
 	var q string
 	var args []any
+	memoRatings := deferFacts && !unfiltered && reqmemo.Active(ctx)
+	columns := titleCols
+	if memoRatings {
+		columns += ", " + storedEnforcementSQL("catalog_titles") + " AS _stored_enforcement"
+	}
 	if store.DialectOf(c.db) == store.Postgres && !bounded && utf8.RuneCountInString(query) >= 3 {
-		q, args = searchLiteralPostgresQuery(query, types, adult, pop, gateWhere, gateArgs, year, n)
+		q, args = searchLiteralPostgresQuery(query, types, adult, pop, gateWhere, gateArgs, year, n, memoRatings)
 	} else {
 		match, matchArgs := c.titleMatch("", query)
 		if bounded {
@@ -905,12 +909,12 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 			// otherwise lets SQLite walk every episode to test membership.
 			table += " NOT INDEXED"
 		}
-		q = `SELECT ` + titleCols + ` FROM ` + table + ` WHERE ` + adult + `type IN (` + types + `) AND ` + match + gateWhere + ` ORDER BY CASE WHEN ?>0 AND year=? THEN 0 ELSE 1 END, ` + pop + ` DESC, key ASC LIMIT ?`
+		q = `SELECT ` + columns + ` FROM ` + table + ` WHERE ` + adult + `type IN (` + types + `) AND ` + match + gateWhere + ` ORDER BY CASE WHEN ?>0 AND year=? THEN 0 ELSE 1 END, ` + pop + ` DESC, key ASC LIMIT ?`
 		args = append(args, gateArgs...)
 		args = append(args, year, year, n)
 	}
 	if deferFacts {
-		return c.querySearchRows(ctx, unfiltered, partial, false, q, args...)
+		return c.querySearchRows(ctx, unfiltered, partial, memoRatings, q, args...)
 	}
 	if unfiltered {
 		return c.queryTitlesUnfiltered(ctx, q, args...)
@@ -927,7 +931,7 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 // matching into a UNION of two bounded top-N legs so PostgreSQL uses its
 // pg_trgm BitmapOr plan on catalog_titles and catalog_alt_titles_title_trgm
 // without scanning catalog_titles or fetching matching heap blocks twice.
-func searchLiteralPostgresQuery(query, types, adult, pop, gateWhere string, gateArgs []any, year, n int) (string, []any) {
+func searchLiteralPostgresQuery(query, types, adult, pop, gateWhere string, gateArgs []any, year, n int, memoRatings bool) (string, []any) {
 	like := "%" + escapeLike(query) + "%"
 	legs := []struct {
 		cond string
@@ -950,7 +954,11 @@ func searchLiteralPostgresQuery(query, types, adult, pop, gateWhere string, gate
 		args = append(args, gateArgs...)
 		args = append(args, year, year, n)
 	}
-	q := `SELECT ` + titleCols + ` FROM (` + strings.Join(parts, ` UNION `) + `) _search_u ORDER BY CASE WHEN ?>0 AND year=? THEN 0 ELSE 1 END, _search_pop DESC, key ASC LIMIT ?`
+	columns := titleCols
+	if memoRatings {
+		columns += ", " + storedEnforcementSQL("catalog_titles")
+	}
+	q := `SELECT ` + columns + ` FROM (` + strings.Join(parts, ` UNION `) + `) catalog_titles ORDER BY CASE WHEN ?>0 AND year=? THEN 0 ELSE 1 END, _search_pop DESC, key ASC LIMIT ?`
 	args = append(args, year, year, n)
 	return q, args
 }
@@ -1762,7 +1770,7 @@ func (c *Catalog) searchCandidateRows(ctx context.Context, keys []core.RatingKey
 	columns := titleCols
 	memoRatings := !unfiltered && reqmemo.Active(ctx)
 	if memoRatings {
-		columns += ", " + storedEnforcementSQL()
+		columns += ", " + storedEnforcementSQL("catalog_titles")
 	}
 	q := `SELECT ` + columns + ` FROM catalog_titles WHERE key IN (` + placeholders(len(keys)) + `)`
 	if !unfiltered {
@@ -1829,14 +1837,8 @@ func (c *Catalog) querySearchRows(ctx context.Context, unfiltered, partial, memo
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(ratings) > 0 {
-		// The availability adapter may recheck the ranked results against
-		// summary policy. Reuse the exact stored rating facts already read.
-		memo := c.storedRatingMemo(ctx, gen)
-		memo.mu.Lock()
-		maps.Copy(memo.byKey, ratings)
-		memo.mu.Unlock()
-	}
+	// Availability may recheck ranked results against summary policy.
+	c.rememberStoredRatings(ctx, gen, ratings)
 	return out, nil
 }
 

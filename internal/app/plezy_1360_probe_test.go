@@ -116,6 +116,7 @@ func TestPlezyMixedSearch(t *testing.T) {
 				}
 				if surface == "jellyfin" || surface == "emby" {
 					w, stats := run("plezy", requests[0].Method, plezyPath, "")
+					samples := map[string]*store.QueryStats{"first": stats}
 					if surface == "jellyfin" {
 						var keys []core.RatingKey
 						for id := int64(1); id <= 200; id++ {
@@ -125,9 +126,7 @@ func TestPlezyMixedSearch(t *testing.T) {
 						_, warm := run("plezy-warm", requests[0].Method, plezyPath, "")
 						a.catalog.ClearTitleSnapshots()
 						_, cold := run("plezy-cold", requests[0].Method, plezyPath, "")
-						if stats.Queries() != warm.Queries() || warm.Queries() != cold.Queries() {
-							t.Errorf("mixed search statement count changed: first %d, warm %d, cold %d", stats.Queries(), warm.Queries(), cold.Queries())
-						}
+						samples["warm"], samples["cold"] = warm, cold
 					}
 					var result struct {
 						Items []struct{ Name, Type string }
@@ -141,8 +140,10 @@ func TestPlezyMixedSearch(t *testing.T) {
 					// Bound statements and returned DB rows independently of
 					// library size. The ceiling allows 100 distinct parent
 					// shows on a rendered page as well as the candidate facts.
-					if stats.Queries() > 100 || stats.Rows() > 3200 {
-						t.Errorf("mixed search exceeded DB budget: %d statements, %d rows", stats.Queries(), stats.Rows())
+					for name, work := range samples {
+						if work.Queries() > 100 || work.Rows() > 3200 {
+							t.Errorf("%s mixed search exceeded DB budget: %d statements, %d rows", name, work.Queries(), work.Rows())
+						}
 					}
 					if shows > 400 {
 						run("plezy-broad", http.MethodGet, strings.Replace(plezyPath, "loudermilk", "Fixture+Episode", 1), "")

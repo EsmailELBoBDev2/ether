@@ -23,9 +23,9 @@ func (s *Service) RekeyTitlePreferences(ctx context.Context, tx *sql.Tx, old, ne
 	// carries forward only when the provider show identity is unchanged.
 	sameGroupOwner := old.IDs.TMDB > 0 && old.IDs.TMDB == next.IDs.TMDB
 	_, err := tx.ExecContext(ctx, `INSERT INTO episodeorder_preferences(user_id,show_key,group_id,specials)
-		SELECT user_id,?,CASE WHEN ? THEN group_id ELSE '' END,specials
+		SELECT user_id,?,CASE WHEN ?=1 THEN group_id ELSE '' END,specials
 		FROM episodeorder_preferences WHERE show_key=?
-		ON CONFLICT(user_id,show_key) DO NOTHING`, next.Key, sameGroupOwner, old.Key)
+		ON CONFLICT(user_id,show_key) DO NOTHING`, next.Key, store.BoolInt(sameGroupOwner), old.Key)
 	if err != nil {
 		return nil, err
 	}

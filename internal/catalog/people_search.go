@@ -14,6 +14,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/namematch"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -421,6 +422,10 @@ func (c *Catalog) PeopleTitles(ctx context.Context, viewer *core.User, query str
 	}
 	inTypes := strings.Join(typePlaceholders, ",")
 	cols := qualifiedTitleCols("t")
+	memoRatings := reqmemo.Active(ctx)
+	if memoRatings {
+		cols += ", " + storedEnforcementSQL("t")
+	}
 	gateWhere := ""
 	var gateArgs []any
 	if gc, ga := c.searchGateConds(ctx, "t"); gc != "" {
@@ -451,6 +456,7 @@ func (c *Catalog) PeopleTitles(ctx context.Context, viewer *core.User, query str
 		args = append(args, capRows)
 	}
 
+	gen := c.writeGen.Load()
 	rows, err := c.db.QueryContext(ctx, strings.Join(parts, "\nUNION ALL\n"), args...)
 	if err != nil {
 		return nil, err
@@ -462,11 +468,19 @@ func (c *Catalog) PeopleTitles(ctx context.Context, viewer *core.User, query str
 		leadRank   float64
 	}
 	byKey := make(map[core.RatingKey]*candidateEntry, 64)
+	var ratings map[core.RatingKey]storedRatingFacts
+	if memoRatings {
+		ratings = make(map[core.RatingKey]storedRatingFacts)
+	}
 	now := c.now()
 	for rows.Next() {
 		var personID, ord int64
 		var kind, role string
 		dest := []any{&personID, &kind, &ord, &role}
+		var enforcement string
+		if memoRatings {
+			dest = append([]any{&enforcement}, dest...)
+		}
 		st, err := scanTitle(extraScan{rows, dest})
 		if err != nil {
 			_ = rows.Close()
@@ -475,6 +489,11 @@ func (c *Catalog) PeopleTitles(ctx context.Context, viewer *core.User, query str
 		t := st.t
 		if t.Adult || (!t.IsReleased(now) && !c.upcomingMovie(&t)) || t.Key == 0 {
 			continue
+		}
+		if memoRatings {
+			ratings[t.Key] = storedRatingFacts{
+				found: true, content: t.ContentRating, enforcement: enforcement, certifications: t.ContentRatings,
+			}
 		}
 		pm, ok := personMatchByID[personID]
 		if !ok {
@@ -508,6 +527,7 @@ func (c *Catalog) PeopleTitles(ctx context.Context, viewer *core.User, query str
 		return nil, err
 	}
 	_ = rows.Close()
+	c.rememberStoredRatings(ctx, gen, ratings)
 	if len(byKey) == 0 {
 		return nil, nil
 	}

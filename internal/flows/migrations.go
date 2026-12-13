@@ -1,6 +1,8 @@
 package flows
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"time"
 
@@ -8,6 +10,11 @@ import (
 )
 
 func init() {
+	store.RegisterRetiredTable("flows_enqueue_sequence")
+	store.RegisterRestore("flows", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return restoreEnqueueSequence, nil
+	}, "flows_enqueue_sequence", "flows_runs")
+
 	const enqueueColumn = `ALTER TABLE flows_runs ADD COLUMN enqueue_seq BIGINT NOT NULL DEFAULT 0;`
 	const enqueueIndex = `
 CREATE INDEX flows_runs_enqueue ON flows_runs(enqueue_seq, started_at_ms, id) WHERE status IN ('pending', 'running', 'waiting');
@@ -52,6 +59,25 @@ UPDATE flows_runs AS r SET deadline_at_ms=r.started_at_ms+1000*(
 	store.RegisterDialect("flows", 5, store.Postgres, deadlineSchema+backfillDeadline("CAST(f.limits_json::json->>'maxRunDurationSec' AS BIGINT)", "least"))
 
 	store.Register("flows", 6, `ALTER TABLE flows_runs ADD COLUMN execution_json TEXT NOT NULL DEFAULT '';`)
+}
+
+// Restore preserves each run's enqueue position. Resume issuing positions
+// above the restored range, including when the source used another engine.
+func restoreEnqueueSequence(ctx context.Context, tx *sql.Tx) error {
+	if store.RestoreDialect(ctx) == store.Postgres {
+		if _, err := tx.ExecContext(ctx, `LOCK TABLE flows_runs IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `
+			SELECT setval('flows_enqueue_sequence', restored.max_seq, true)
+			FROM flows_enqueue_sequence, (SELECT MAX(enqueue_seq) AS max_seq FROM flows_runs) restored
+			WHERE restored.max_seq > last_value OR (restored.max_seq = last_value AND NOT is_called)`)
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `
+		UPDATE flows_enqueue_sequence
+		SET value=MAX(value, COALESCE((SELECT MAX(enqueue_seq) FROM flows_runs), 0))`)
+	return err
 }
 
 const flowsMigration1 = `

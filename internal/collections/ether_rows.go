@@ -216,6 +216,13 @@ func (s *Service) ResetEtherRow(ctx context.Context, id string) (*core.Collectio
 	if err := json.Unmarshal([]byte(raw), &sp); err != nil {
 		return nil, err
 	}
+	if src, dynamic := etherSource(sp); dynamic {
+		if k, ok := s.kindRegistry().Lookup(src.Kind); ok {
+			if kind, ok := k.(etherRowKind); ok {
+				sp.Sources[0].Params = kind.info.WithRequiredParamDefaults(src.Params)
+			}
+		}
+	}
 	return s.UpdateSpec(ctx, row.publicID(), sp)
 }
 
@@ -262,8 +269,8 @@ func (s *Service) FilterEtherRow(ctx context.Context, sp core.CollectionSpec, vi
 	if removed := excludedKeySet(sp.ExcludeKeys); len(removed) > 0 {
 		titles = slices.DeleteFunc(slices.Clone(titles), func(t core.Title) bool { return removed[t.Key] })
 	}
-	if !sp.HasLibraryScope() && len(sp.Rules)+len(sp.Exclude) == 0 && sp.Sort == "source" && sp.Limit == 0 &&
-		sp.Rotate == nil && sp.MediaType == MediaMixed {
+	if sp.HasUnrestrictedRowContent() && len(sp.Rules)+len(sp.Exclude) == 0 && sp.Sort == "source" && sp.Limit == 0 &&
+		sp.Rotate == nil {
 		return titles, nil
 	}
 	rules, err := compileRules(sp.Rules)
@@ -298,28 +305,43 @@ func (s *Service) FilterEtherRow(ctx context.Context, sp core.CollectionSpec, vi
 	if s.idx != nil {
 		snap = s.idx.current()
 	}
+	scopes := sp.ContentScope
+	if len(scopes) == 0 && !sp.HasUnrestrictedRowContent() {
+		scopes = []string{sp.MediaType}
+	}
+	var libraries []string
+	for _, scope := range scopes {
+		if _, ok := core.ParseCollectionLibraryScope(scope); ok {
+			libraries = append(libraries, scope)
+		}
+	}
 	var members map[core.RatingKey]bool
-	if sp.HasLibraryScope() {
+	if len(libraries) > 0 {
 		keys := make([]core.RatingKey, len(titles))
 		for i, t := range titles {
 			keys[i] = t.Key
 		}
-		members, err = s.scopedMembers(ctx, sp, keys)
+		members, err = s.scopedMembers(ctx, core.CollectionSpec{ContentScope: libraries}, keys)
 		if err != nil {
 			return nil, err
 		}
 	}
 	for i, t := range titles {
-		if members != nil && !members[t.Key] {
-			continue
-		}
-		show := t.Type == core.TypeShow || t.Type == core.TypeSeason || t.Type == core.TypeEpisode
-		if sp.MediaType == MediaMovie && t.Type != core.TypeMovie || sp.MediaType == MediaShow && !show {
-			continue
-		}
 		entry := entryFromTitle(t, in, now)
 		if snap != nil && snap.entries[t.Key] != nil {
 			entry = snap.entries[t.Key]
+		}
+		typ := t.Type
+		if typ == core.TypeSeason || typ == core.TypeEpisode {
+			typ = core.TypeShow
+		}
+		if !sp.HasUnrestrictedRowContent() && !members[t.Key] {
+			kind := entry.effectiveKind()
+			if !slices.ContainsFunc(scopes, func(scope string) bool {
+				return core.MatchesCollectionContentKind(scope, t.Key, typ, kind)
+			}) {
+				continue
+			}
 		}
 		cands = append(cands, &cand{e: entry, order: i})
 	}

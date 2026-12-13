@@ -302,7 +302,7 @@ type Broker struct {
 	shortMediaMu        sync.Mutex
 	shortMedia          map[string]shortMediaDelivery
 	endedPreviews       map[string]endedPreview
-	previewPreparations map[int64]*previewPreparation
+	previewPreparations map[previewSlot]*previewPreparation
 	previewWG           sync.WaitGroup
 	autoSubtitleWG      sync.WaitGroup
 	autoSubtitleRunning int
@@ -2717,6 +2717,10 @@ func (b *Broker) Close(ctx context.Context) {
 	b.discPrewarms = nil
 	for _, job := range b.previewPreparations {
 		job.cancel()
+		if !job.started {
+			job.err = core.ErrNotAvailable
+			close(job.done)
+		}
 	}
 	b.previewPreparations = nil
 	if b.historyCancel != nil {

@@ -225,6 +225,8 @@ func personFilmographyBefore(a, b frontend.Title) bool {
 	return a.Key < b.Key
 }
 
+const personTitlesOffsetMax = 10001
+
 func (i *instance) personTitles(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(i.host.Experience.NoProviderWait(r.Context()))
 	v, token, err := i.viewer(r)
@@ -306,7 +308,8 @@ func (i *instance) personTitles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snapshot := hashJSON(views)
-	if c.Offset > 10000 || (c.Snapshot != "" && c.Snapshot != snapshot) {
+	_, validOffset := boundedNextOffset(0, c.Offset, personTitlesOffsetMax)
+	if c.Snapshot != "" && (!validOffset || c.Snapshot != snapshot) {
 		fail(w, frontend.ErrLiveGuideStale)
 		return
 	}
@@ -318,7 +321,6 @@ func (i *instance) personTitles(w http.ResponseWriter, r *http.Request) {
 	var pageItems []frontend.Title
 	hasMore := false
 	expanding := false
-	nextOffset := 0
 
 	if len(targetViews) == 1 {
 		q := frontend.ItemQuery{
@@ -338,9 +340,9 @@ func (i *instance) personTitles(w http.ResponseWriter, r *http.Request) {
 		if len(page.Items) > pageLimit {
 			page.Items = page.Items[:pageLimit]
 			hasMore = true
-		} else if len(page.Items) == pageLimit {
+		} else if next, ok := boundedNextOffset(c.Offset, len(page.Items), personTitlesOffsetMax); ok && len(page.Items) == pageLimit {
 			lookahead := q
-			lookahead.Offset = c.Offset + len(page.Items)
+			lookahead.Offset = next
 			lookahead.Limit = 1
 			lookahead.SuppressExpand = true
 			more, err := i.host.Experience.LibraryItems(r.Context(), v, requestDevice(r), targetViews[0].ID, lookahead)
@@ -352,7 +354,6 @@ func (i *instance) personTitles(w http.ResponseWriter, r *http.Request) {
 			hasMore = len(more.Items) > 0
 		}
 		pageItems = page.Items
-		nextOffset = c.Offset + len(pageItems)
 	} else {
 		window := c.Offset + pageLimit + 1
 		dev := requestDevice(r)
@@ -407,7 +408,6 @@ func (i *instance) personTitles(w http.ResponseWriter, r *http.Request) {
 		end := min(start+pageLimit, len(merged))
 		pageItems = merged[start:end]
 		hasMore = end < len(merged)
-		nextOffset = end
 	}
 
 	converted, err := i.titles(r, v, token, pageItems)
@@ -430,8 +430,8 @@ func (i *instance) personTitles(w http.ResponseWriter, r *http.Request) {
 	if expanding {
 		out["expanding"] = true
 	}
-	if hasMore {
-		next, err := i.nextLiveCursor(c, nextOffset, snapshot)
+	if offset, ok := boundedNextOffset(c.Offset, len(pageItems), personTitlesOffsetMax); hasMore && ok {
+		next, err := i.nextLiveCursor(c, offset, snapshot)
 		if err != nil {
 			fail(w, err, r)
 			return

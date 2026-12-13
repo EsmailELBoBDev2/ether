@@ -10,6 +10,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
+const searchOffsetMax = 1000
+
 // searchCursor is an auto search's continuation: the offset of the next
 // page, bound to the query and its filters so a cursor never pages another
 // search.
@@ -36,10 +38,10 @@ func decodeSearchCursor(cursor string, b searchRequest) (int, bool) {
 		return 0, false
 	}
 	var c searchCursor
-	if json.Unmarshal(raw, &c) != nil || c.Mode != "auto" || c.Scope != searchCursorScope(b) || c.Offset <= 0 || c.Offset >= 1000 {
+	if json.Unmarshal(raw, &c) != nil || c.Mode != "auto" || c.Scope != searchCursorScope(b) {
 		return 0, false
 	}
-	return c.Offset, true
+	return boundedNextOffset(0, c.Offset, searchOffsetMax)
 }
 
 // autoSearch answers mode "auto" (features.unifiedSearch): one ranked list.
@@ -50,6 +52,8 @@ func decodeSearchCursor(cursor string, b searchRequest) (int, bool) {
 // the list.
 func (i *instance) autoSearch(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, token string, unified frontend.UnifiedSearcher, b searchRequest, iq frontend.ItemQuery, targetView *frontend.View, kindLibrary frontend.LibraryID) {
 	ctx := i.host.Experience.NoProviderWait(r.Context())
+	iq.Limit = min(iq.Limit, searchOffsetMax-iq.Offset)
+	_, canLookAhead := boundedNextOffset(iq.Offset, iq.Limit, searchOffsetMax)
 	var page frontend.UnifiedSearchPage
 	switch {
 	case targetView != nil || kindLibrary != 0:
@@ -77,7 +81,9 @@ func (i *instance) autoSearch(w http.ResponseWriter, r *http.Request, v *fronten
 			pctx, pending := frontend.WithSearchPending(ctx)
 			lq := iq
 			lq.Filter.Query = b.Query
-			lq.Limit = iq.Limit + 1
+			if canLookAhead {
+				lq.Limit++
+			}
 			lib, err := i.host.Experience.LibraryItems(pctx, v, requestDevice(r), viewID, lq)
 			if err != nil {
 				fail(w, err, r)
@@ -108,6 +114,17 @@ func (i *instance) autoSearch(w http.ResponseWriter, r *http.Request, v *fronten
 			return
 		}
 	}
+	page.Page.Items = page.Page.Items[:min(len(page.Page.Items), iq.Limit)]
+	next, canContinue := boundedNextOffset(iq.Offset, len(page.Page.Items), searchOffsetMax)
+	if page.Continuation == frontend.ContinuationUnknown && !page.Pending {
+		page.Continuation = frontend.ContinuationExhausted
+		if len(page.Page.Items) == iq.Limit {
+			page.Continuation = frontend.ContinuationMore
+		}
+	}
+	if !canContinue {
+		page.Continuation = frontend.ContinuationExhausted
+	}
 	ts, err := i.titles(r, v, token, page.Page.Items)
 	if err != nil {
 		fail(w, err, r)
@@ -128,12 +145,7 @@ func (i *instance) autoSearch(w http.ResponseWriter, r *http.Request, v *fronten
 	}
 	out := object{"query": b.Query, "generation": b.Generation, "items": ts, "continuation": page.Continuation, "match": string(page.Match), "state": state, "retry": retry}
 	if page.Continuation == frontend.ContinuationMore {
-		out["nextCursor"] = encodeSearchCursor(b, iq.Offset+len(page.Page.Items))
-	} else if page.Continuation == frontend.ContinuationUnknown && !page.Pending && len(page.Page.Items) >= iq.Limit && iq.Offset+len(page.Page.Items) < 1000 {
-		out["continuation"] = frontend.ContinuationMore
-		out["nextCursor"] = encodeSearchCursor(b, iq.Offset+len(page.Page.Items))
-	} else if page.Continuation == frontend.ContinuationUnknown && !page.Pending {
-		out["continuation"] = frontend.ContinuationExhausted
+		out["nextCursor"] = encodeSearchCursor(b, next)
 	}
 	if page.Descriptive != nil {
 		out["descriptive"] = descriptiveWire(page.Descriptive)

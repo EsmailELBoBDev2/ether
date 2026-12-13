@@ -240,29 +240,69 @@ func (s *Service) spendDay(ctx context.Context, kind string, n, limit int64) (da
 	return day, nil
 }
 
-// remember records an observed release candidate without opening
-// availability_gate. Only verified playable evidence opens the gate.
+// The digest stores both the material identity and the complete payload hash.
+// Legacy observations with an identical complete hash retain their evidence.
+const changedObservation = `(availability_releases.generation<>excluded.generation OR
+ (availability_releases.policy_digest<>substr(excluded.policy_digest,66) AND
+ substr(availability_releases.policy_digest,1,65)<>substr(excluded.policy_digest,1,65)))`
+
+const observationColumns = `INSERT INTO availability_releases(id,rating_key,source_id,generation,payload,title,name,protocol,first_seen,last_seen,priority,policy,policy_digest) VALUES `
+const observationConflict = ` ON CONFLICT(id,rating_key,source_id) DO UPDATE SET
+ generation=excluded.generation,last_seen=excluded.last_seen,title=excluded.title,name=excluded.name,protocol=excluded.protocol,priority=excluded.priority,
+ payload=CASE WHEN availability_releases.policy_digest=excluded.policy_digest THEN availability_releases.payload ELSE excluded.payload END,
+ policy_digest=excluded.policy_digest,
+ revision=CASE WHEN ` + changedObservation + ` THEN availability_releases.revision+1 ELSE availability_releases.revision END,
+ verified_at=CASE WHEN ` + changedObservation + ` THEN 0 ELSE availability_releases.verified_at END,
+ first_verified=CASE WHEN ` + changedObservation + ` THEN 0 ELSE availability_releases.first_verified END,
+ next_check=CASE WHEN ` + changedObservation + ` THEN 0 ELSE availability_releases.next_check END,
+ attempts=CASE WHEN ` + changedObservation + ` THEN 0 ELSE availability_releases.attempts END,
+ checked_id=CASE WHEN ` + changedObservation + ` THEN '' ELSE availability_releases.checked_id END,
+ reason=CASE WHEN ` + changedObservation + ` THEN '' ELSE availability_releases.reason END,
+ state=CASE WHEN ` + changedObservation + ` THEN 'observed' ELSE availability_releases.state END`
+
+func observationDigest(r core.Release) string {
+	full := releasePolicyDigest(r)
+	// These fields can change when the same playable release is listed again.
+	r.Indexer, r.Poster = "", ""
+	r.Score, r.Grabs, r.Seeders, r.Peers, r.SourceOrder = 0, 0, 0, 0, 0
+	return releasePolicyDigest(r) + ":" + full
+}
+
+// remember records an observed release candidate without opening its gate.
 func (s *Service) remember(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, policy string) error {
+	_, err := s.rememberRevision(ctx, f, t, r, policy)
+	return err
+}
+
+func (s *Service) rememberRevision(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, policy string) (int64, error) {
 	defer s.clearVisibility()
 	if r.Info.Title == "" && r.Name != "" {
 		r.Info = releaseparse.Parse(r.Name)
 	}
 	raw, err := s.encode(r)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	now := s.now().Unix()
-	_, err = s.db.ExecContext(ctx, `INSERT INTO availability_releases(id,rating_key,source_id,generation,payload,title,name,protocol,first_seen,last_seen,priority,policy,policy_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
- ON CONFLICT(id,rating_key,source_id) DO UPDATE SET last_seen=excluded.last_seen,payload=CASE WHEN availability_releases.policy_digest=excluded.policy_digest THEN availability_releases.payload ELSE excluded.payload END,policy_digest=excluded.policy_digest,priority=excluded.priority,
- verified_at=CASE WHEN availability_releases.generation<>excluded.generation THEN 0 ELSE availability_releases.verified_at END,
- first_verified=CASE WHEN availability_releases.generation<>excluded.generation THEN 0 ELSE availability_releases.first_verified END,
- next_check=CASE WHEN availability_releases.generation<>excluded.generation THEN 0 ELSE availability_releases.next_check END,
- state=CASE WHEN availability_releases.generation<>excluded.generation THEN 'observed' ELSE availability_releases.state END,
- generation=excluded.generation`, r.ID, t.Key, f.ID, f.Generation, raw, t.Title, r.Name, r.Protocol, now, now, t.Popularity, policy, releasePolicyDigest(r))
+	var revision int64
+	err = s.db.QueryRowContext(ctx, observationColumns+`(?,?,?,?,?,?,?,?,?,?,?,?,?)`+observationConflict+` RETURNING revision`,
+		r.ID, t.Key, f.ID, f.Generation, raw, t.Title, r.Name, r.Protocol, now, now, t.Popularity, policy, observationDigest(r)).Scan(&revision)
 	if err == nil {
 		s.publishConsoleEvidence(ctx, t.Key, r, f.ID, policy, -1)
 	}
-	return err
+	return revision, err
+}
+
+func (s *Service) completeObservation(ctx context.Context, q queued, state, reason, checkedID, policy string, verified, next int64, attempts int) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET state=?,reason=?,verified_at=?,checked_id=?,
+ first_verified=CASE WHEN first_verified=0 AND ?>0 THEN ? ELSE first_verified END,
+ policy=?,next_check=?,attempts=attempts+? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`,
+		state, reason, verified, checkedID, verified, verified, policy, next, attempts, q.id, q.key, q.source, q.generation, q.revision)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // Prune removes expired observations, retired hidden generations, and aged

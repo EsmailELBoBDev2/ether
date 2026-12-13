@@ -308,16 +308,22 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 			if src.ID == "" {
 				src = core.ReleaseFeed{ID: "probe", Name: accepted.Indexer, Generation: "probe", Protocol: accepted.Protocol, Supported: true}
 			}
-			if e = s.remember(ctx, src, t, accepted, policy); e != nil {
+			revision, e := s.rememberRevision(ctx, src, t, accepted, policy)
+			if e != nil {
 				return e
 			}
 			if accepted.Protocol == core.ProtocolTorrent && accepted.InfoHash != "" && input.usable(core.ProtocolTorrent) {
 				if verifiedHashes[accepted.InfoHash] || verifiedHashes[strings.ToLower(accepted.InfoHash)] {
-					s.recordVerifiedRelease(ctx, src, t, accepted, policy, "Cached by a configured debrid provider", 1, input.gatePolicy)
+					s.recordVerifiedRelease(ctx, src, t, accepted, revision, policy, "Cached by a configured debrid provider", 1, input.gatePolicy)
 				} else if definitiveCache {
-					_, _ = s.db.ExecContext(ctx, `UPDATE availability_releases SET state='unavailable',reason='Not cached by the configured debrid providers',verified_at=0,policy=?,next_check=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND state<>'verified'`,
-						policy, s.now().Unix()+3600, accepted.ID, t.Key, src.ID, src.Generation)
-					s.publishConsoleEvidence(ctx, t.Key, accepted, src.ID, policy, 0)
+					res, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET state='unavailable',reason='Not cached by the configured debrid providers',verified_at=0,policy=?,next_check=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=? AND state<>'verified'`,
+						policy, s.now().Unix()+3600, accepted.ID, t.Key, src.ID, src.Generation, revision)
+					if err != nil {
+						return err
+					}
+					if n, _ := res.RowsAffected(); n > 0 {
+						s.publishConsoleEvidence(ctx, t.Key, accepted, src.ID, policy, 0)
+					}
 				}
 			}
 			if s.isGateOpen(ctx, input.gatePolicy, t.Key) {

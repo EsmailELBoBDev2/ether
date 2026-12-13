@@ -391,7 +391,10 @@ func (i *instance) libraryLivePlay(w http.ResponseWriter, r *http.Request) {
 	}
 	dev := requestDevice(r)
 	ps := &playSession{
-		id:           s.ID,
+		id: s.ID,
+		client: client{
+			SubtitleFormats: b.Client.SubtitleFormats, ImageSubtitleWindowFormats: b.Client.ImageSubtitleWindowFormats,
+		},
 		scope:        scope,
 		canBurn:      canBurn,
 		media:        plan.Media,

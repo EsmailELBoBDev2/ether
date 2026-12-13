@@ -319,3 +319,60 @@ func TestPublishedSessionOutputRefreshIsolation(t *testing.T) {
 		t.Fatalf("refreshed codec = %v, want avc1.640029", codec)
 	}
 }
+
+func TestVelaImageSubtitleWindowFormats(t *testing.T) {
+	ctx := context.Background()
+	i := newCapHarness().i
+	i.host.Sessions = &frontendtest.Sessions{
+		SubtitleURLFunc: func(_ context.Context, _ frontend.SessionAccess, _ string, _ int, format string) (string, error) {
+			return "/subtitles/7." + format, nil
+		},
+	}
+	pgs := frontend.StreamInfo{Type: "subtitle", Index: 7, Codec: "hdmv_pgs_subtitle"}
+	vobsub := frontend.StreamInfo{Type: "subtitle", Index: 8, Codec: "dvd_subtitle"}
+	media := frontend.MediaInfo{Container: "mkv", Streams: []frontend.StreamInfo{
+		{Type: "video", Index: 0, Codec: "h264", Width: 1920, Height: 1080}, pgs,
+	}}
+	for _, tc := range []struct {
+		name, declaration    string
+		original, converted  string
+		pgsWindow, dvdWindow bool
+	}{
+		{"present with PGS", `"subtitleFormats":["vobsub"],"imageSubtitleWindowFormats":["pgs"]`, "external", "external", true, false},
+		{"present empty", `"subtitleFormats":["pgs","vobsub"],"imageSubtitleWindowFormats":[]`, "embedded", "burn-in", false, false},
+		{"absent", `"subtitleFormats":["pgs","dvdsub"]`, "external", "external", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c client
+			if err := json.Unmarshal([]byte(`{"hls":true,"containers":["mkv"],"videoCodecs":["h264"],`+tc.declaration+`}`), &c); err != nil {
+				t.Fatal(err)
+			}
+			result, err := i.clientCapabilities(httptest.NewRequest("POST", "/", nil), nil, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Client.SupportsImageSubtitleWindow(pgs) != tc.pgsWindow ||
+				result.Client.SupportsImageSubtitleWindow(vobsub) != tc.dvdWindow {
+				t.Fatalf("unexpected bitmap window profile: %+v", result.Client.Profiles.Subtitles)
+			}
+			opts := frontend.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: pgs.Index}
+			d := frontend.DecideTranscode(media, result.Client, opts, frontend.TranscodePolicy{})
+			if d.Kind != core.DecisionDirectPlay {
+				t.Fatalf("expected direct play, got %+v", d)
+			}
+			_, tracks, _, _ := i.playbackTracks(ctx, frontend.SessionAccess{}, "s", media, d, pgs.Index, true, c, true)
+			if len(tracks) != 1 || tracks[0]["delivery"].(object)["kind"] != tc.original {
+				t.Fatalf("original: got %v, want %s", tracks, tc.original)
+			}
+			opts.MaxHeight = 720
+			d = frontend.DecideTranscode(media, result.Client, opts, frontend.TranscodePolicy{})
+			if d.BurnSubtitles != (tc.converted == "burn-in") {
+				t.Fatalf("converted: unexpected burn-in decision %+v", d)
+			}
+			_, tracks, _, _ = i.playbackTracks(ctx, frontend.SessionAccess{}, "s", media, d, pgs.Index, false, c, true)
+			if len(tracks) != 1 || tracks[0]["delivery"].(object)["kind"] != tc.converted {
+				t.Fatalf("converted: got %v, want %s", tracks, tc.converted)
+			}
+		})
+	}
+}

@@ -38,14 +38,15 @@ type client struct {
 	VideoCodecs      []string                               `json:"videoCodecs"`
 	AudioCodecs      []string                               `json:"audioCodecs"`
 	SubtitleFormats  []string                               `json:"subtitleFormats"`
+	HLS              bool                                   `json:"hls"`
+	MSE              bool                                   `json:"mse"`
+	MaxWidth         int                                    `json:"maxWidth,omitempty"`
+	MaxHeight        int                                    `json:"maxHeight,omitempty"`
+	MaxBitrate       int                                    `json:"maxBitrate,omitempty"`
+	HDR              []string                               `json:"hdr,omitempty"`
+
 	// Nil uses SubtitleFormats for windows. An empty list disables them.
 	ImageSubtitleWindowFormats []string `json:"imageSubtitleWindowFormats,omitzero"`
-	HLS                        bool     `json:"hls"`
-	MSE                        bool     `json:"mse"`
-	MaxWidth                   int      `json:"maxWidth,omitempty"`
-	MaxHeight                  int      `json:"maxHeight,omitempty"`
-	MaxBitrate                 int      `json:"maxBitrate,omitempty"`
-	HDR                        []string `json:"hdr,omitempty"`
 
 	// Dolby Vision variants shown as Dolby Vision ("5", "8.1", "8.4") and
 	// variants the client reshapes itself. Nil is a client that does not
@@ -1143,6 +1144,9 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		var url string
 		var err error
 		cap := s.restartAdaptiveCap(currentPath)
+		if sub == nil {
+			sub = s.selectedEmbeddedImageSubtitle(currentPath)
+		}
 		if !s.port(w, func() {
 			url, err = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: frontend.StreamHLS, Position: position, LazyStart: true, Continuous: true, AdaptiveHLS: s.client.Features.AdaptiveHLS && s.rungFor(currentPath) == "", AdaptiveMaxBitrate: cap, AudioStream: audio, SubtitleStream: sub, BurnImageSubtitles: burnImage})
 		}) {
@@ -1530,8 +1534,12 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 	}
 	var url string
 	var err error
+	var subtitle *int
+	if format == frontend.StreamHLS {
+		subtitle = s.selectedEmbeddedImageSubtitle(selectedPlaybackPath(s.plan, paths))
+	}
 	if !s.port(w, func() {
-		url, err = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: format, Position: origin, LazyStart: true, Continuous: true, AdaptiveHLS: useAdaptive, AdaptiveMaxBitrate: adaptiveCap, ReencodeVideo: handoff, StartupRetry: startupRetry, RestoreVideoCopy: copyVideo})
+		url, err = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: format, Position: origin, LazyStart: true, Continuous: true, AdaptiveHLS: useAdaptive, AdaptiveMaxBitrate: adaptiveCap, ReencodeVideo: handoff, StartupRetry: startupRetry, RestoreVideoCopy: copyVideo, SubtitleStream: subtitle})
 	}) {
 		return false, nil
 	}
@@ -1572,7 +1580,7 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 	s.seek++
 	s.resetTrickplayForSourceLocked()
 	s.plan["fallback"] = object{"state": "idle"}
-	if format == frontend.StreamHLS {
+	if format == frontend.StreamHLS || (path["original"] == true && s.client.ImageSubtitleWindowFormats != nil) {
 		if !s.portSnapshot(w, func(copy *playSession) { i.refreshTrackDelivery(r.Context(), i.access(r, v), id, copy) }) {
 			return false, nil
 		}

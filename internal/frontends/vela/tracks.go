@@ -156,6 +156,28 @@ func (c client) imageSubtitleWindow(track frontend.StreamInfo) string {
 	return ""
 }
 
+// Embedded track changes on the original file are local to the player.
+// Carry the current bitmap selection when opening a converted path.
+func (s *playSession) selectedEmbeddedImageSubtitle(path object) *int {
+	if s.client.ImageSubtitleWindowFormats == nil || path["original"] != true {
+		return nil
+	}
+	id, _ := s.plan["selectedSubtitleTrackId"].(string)
+	tracks, _ := s.plan["subtitleTracks"].([]object)
+	for _, track := range tracks {
+		if track["id"] != id {
+			continue
+		}
+		delivery, _ := track["delivery"].(object)
+		codec, _ := track["codec"].(string)
+		index, _ := track["streamIndex"].(int)
+		if delivery["kind"] == "embedded" && frontend.ImageSubtitleWindowFormat(codec) != "" {
+			return &index
+		}
+	}
+	return nil
+}
+
 func subtitleDelivery(plan object, id string) object {
 	tracks, _ := plan["subtitleTracks"].([]object)
 	for _, track := range tracks {
@@ -197,24 +219,41 @@ func offlineDownloadTracks(media frontend.MediaInfo, formats []string) ([]object
 }
 
 func (i *instance) refreshTrackDelivery(ctx context.Context, access frontend.SessionAccess, id string, s *playSession) {
-	reader, ok := i.host.Sessions.(frontend.StreamDecisionReader)
-	if !ok || len(s.media.Streams) == 0 {
+	if len(s.media.Streams) == 0 {
 		return
 	}
-	d, err := reader.StreamDecision(ctx, access, id)
-	if err != nil {
-		return
+	paths, _ := s.plan["paths"].([]object)
+	path := selectedPlaybackPath(s.plan, paths)
+	original := path["original"] == true && s.client.ImageSubtitleWindowFormats != nil
+	d := frontend.Decision{AudioCopy: true, AudioStream: -1}
+	if original {
+		// The broker has no encoder decision when it serves the original file.
+		if track, ok := s.plan["selectedAudioTrackId"].(string); ok {
+			d.AudioStream, _ = strconv.Atoi(track)
+		}
+	} else {
+		reader, ok := i.host.Sessions.(frontend.StreamDecisionReader)
+		if !ok {
+			return
+		}
+		var err error
+		d, err = reader.StreamDecision(ctx, access, id)
+		if err != nil {
+			return
+		}
 	}
 	selected := -1
 	if track, ok := s.plan["selectedSubtitleTrackId"].(string); ok {
 		selected, _ = strconv.Atoi(track)
 	}
-	audio, subs, selectedAudio, _ := i.playbackTracks(ctx, access, id, s.media, d, selected, false, s.client, s.canBurn)
+	audio, subs, selectedAudio, _ := i.playbackTracks(ctx, access, id, s.media, d, selected, original, s.client, s.canBurn)
 	s.plan["audioTracks"], s.plan["subtitleTracks"] = audio, subs
 	if selectedAudio != "" {
 		s.plan["selectedAudioTrackId"] = selectedAudio
 	}
-	path := selectedPlaybackPath(s.plan, s.plan["paths"].([]object))
+	if original {
+		return
+	}
 	kind := "remux"
 	// A quality rung is always re-encoded, whatever the session's main
 	// decision is.

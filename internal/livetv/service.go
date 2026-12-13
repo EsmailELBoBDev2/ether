@@ -29,6 +29,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/transcode"
+	"golang.org/x/sync/singleflight"
 )
 
 func init() {
@@ -92,6 +93,7 @@ type Service struct {
 	lastClientActivity    time.Time            // guarded by mu
 	sourceUsed            map[string]time.Time // guarded by mu
 	vodRefreshMu          sync.Mutex
+	vodDetailFetch        singleflight.Group
 	maintenance           maintenanceHealth
 	virtualGuide          virtualGuideCache
 	breakObserved         chan breakObservation

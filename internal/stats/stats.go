@@ -4,6 +4,7 @@ package stats
 
 import (
 	"cmp"
+	"container/list"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -155,7 +156,7 @@ type Service struct {
 	// history rows, and a row's writes must land in observation order.
 	vmu        sync.Mutex
 	viewings   *viewings
-	playWrites map[string]chan struct{}
+	playWrites map[string]*list.List
 	// plays holds play records through a database outage (clustered).
 	plays *store.Outbox[string, playRecord]
 	dash  *Dashboard
@@ -315,29 +316,54 @@ func (s *Service) recordViewing(ctx context.Context, p *core.PlaySession, at tim
 		s.vmu.Unlock()
 		return nil
 	}
-	if s.playWrites == nil {
-		s.playWrites = make(map[string]chan struct{})
-	}
-	previous := s.playWrites[rowID]
-	done := make(chan struct{})
-	s.playWrites[rowID] = done
+	turn := s.enqueuePlayWrite(rowID)
 	s.vmu.Unlock()
 
-	// Only writes for the same viewing need to wait for one another.
-	if previous != nil {
-		<-previous
+	defer s.finishPlayWrite(rowID, turn)
+	select {
+	case <-turn.Value.(chan struct{}):
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	defer func() {
-		s.vmu.Lock()
-		if s.playWrites[rowID] == done {
-			delete(s.playWrites, rowID)
-		}
-		close(done)
-		s.vmu.Unlock()
-	}()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	r.release = release
 	r.releaseID = releaseID
 	return s.writePlayRecord(ctx, r)
+}
+
+// enqueuePlayWrite reserves a turn in observation order. The caller holds vmu.
+func (s *Service) enqueuePlayWrite(rowID string) *list.Element {
+	if s.playWrites == nil {
+		s.playWrites = make(map[string]*list.List)
+	}
+	queue := s.playWrites[rowID]
+	if queue == nil {
+		queue = list.New()
+		s.playWrites[rowID] = queue
+	}
+	ready := make(chan struct{})
+	turn := queue.PushBack(ready)
+	if queue.Front() == turn {
+		close(ready)
+	}
+	return turn
+}
+
+func (s *Service) finishPlayWrite(rowID string, turn *list.Element) {
+	s.vmu.Lock()
+	defer s.vmu.Unlock()
+	queue := s.playWrites[rowID]
+	first := queue.Front() == turn
+	queue.Remove(turn)
+	if queue.Len() == 0 {
+		delete(s.playWrites, rowID)
+	} else if first {
+		// Removing a canceled waiter in the middle must leave the active
+		// writer in charge of handing off to the next surviving waiter.
+		close(queue.Front().Value.(chan struct{}))
+	}
 }
 
 // Infuse can read a Jellyfin file before posting /Sessions/Playing. The

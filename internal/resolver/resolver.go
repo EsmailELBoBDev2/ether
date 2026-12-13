@@ -3631,19 +3631,14 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	if inferAddonOrder {
 		rc.addonOrder = map[string]bool{addon: true}
 	}
-	// Unknown height is not evidence that a source fits an explicit client
-	// ceiling excluding every measured release. Owner profiles still permit
-	// conservative SD fallbacks when their preferred quality is unavailable.
-	aboveCeiling, withinCeiling := false, false
-	if req.Client.Download && req.Client.ExplicitMaxHeight && req.Client.MaxHeight > 0 && profile.MaxHeight == req.Client.MaxHeight {
-		for _, rel := range results {
-			if rel.Info.Height > profile.MaxHeight {
-				aboveCeiling = true
-			} else if rel.Info.Height > 0 {
-				withinCeiling = true
-			}
-		}
-	}
+	// Owner profiles can still use SD fallbacks. This guard applies only
+	// when the download's explicit device limit is the active ceiling.
+	explicitDownloadCeiling := req.Client.Download && req.Client.ExplicitMaxHeight &&
+		req.Client.MaxHeight > 0 && profile.MaxHeight == req.Client.MaxHeight
+	aboveCeiling := explicitDownloadCeiling && slices.ContainsFunc(matched, func(rel core.Release) bool {
+		return rel.Info.Height > profile.MaxHeight
+	})
+	namedUnknownHeight := false
 	langActive := viewerLanguageActiveFor(wanted, profile, t)
 	prefLang := profilePreferredLanguage(profile)
 	for ri, rel := range results {
@@ -3731,9 +3726,6 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			reason = "release rejected for this title"
 		} else if in.identityReason != "" {
 			reason = in.identityReason
-		} else if rel.Info.Height <= 0 && aboveCeiling && !withinCeiling {
-			clientRejected = true
-			reason = "unknown source resolution under a resolution limit"
 		} else if policyResult.Rejected {
 			reason = audioAbsentPolicyReason(policy, policyContext, langRel, policyResult)
 		} else {
@@ -3989,7 +3981,10 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		if env.animeIDOnly != nil && !*env.animeIDOnly {
 			// A named candidate still qualifies after the confirmed failures were excluded.
-			return nil, clientRejected, titleRej, nil
+			if !aboveCeiling || rel.Info.Height > 0 {
+				return nil, clientRejected, titleRej, nil
+			}
+			namedUnknownHeight = true
 		}
 		fit := autoVideoUnranked
 		if copyFirst && !inferAddonOrder {
@@ -4003,6 +3998,33 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			}
 		}
 		cands = append(cands, candidate{autoVideo: fit, nativePlayback: native, audioEvidence: core.PlaybackAudioSearch(ctx).Evidence(rel, probe), media: probe, rangeFit: ct.rangeFit, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, hasViewerSubtitles: hasSubs, trackPreference: trackPreference, audioKnownWrong: audioKnownWrong, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
+	}
+	// An unknown height cannot bypass a ceiling that excludes every
+	// measured option. Only matching candidates that survived the gates
+	// can establish an available option within the ceiling.
+	if aboveCeiling {
+		withinCeiling := slices.ContainsFunc(cands, func(c candidate) bool {
+			height := c.rel.Info.Height
+			return (pinID == "" || c.rel.ID != pinID) && height > 0 && height <= profile.MaxHeight
+		})
+		if withinCeiling && namedUnknownHeight {
+			return nil, clientRejected, titleRej, nil
+		}
+		if !withinCeiling {
+			cands = slices.DeleteFunc(cands, func(c candidate) bool {
+				if (pinID != "" && c.rel.ID == pinID) || c.rel.Info.Height > 0 {
+					return false
+				}
+				clientRejected = true
+				if trace != nil {
+					ct := &trace.Candidates[c.trace]
+					ct.Rejected, ct.Reason = true, "unknown source resolution under a resolution limit"
+					ct.Score, ct.CustomFormats, ct.MinimumFormatScore = 0, nil, nil
+					ct.CompatibilityReason, ct.Route = "", ""
+				}
+				return true
+			})
+		}
 	}
 	if env.seaDex != nil && len(cands) > 0 {
 		s.addSeaDexScores(env.seaDex, cands, trace)

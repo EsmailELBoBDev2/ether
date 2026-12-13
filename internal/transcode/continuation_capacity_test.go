@@ -9,7 +9,9 @@ import (
 
 func uhdCapacityFixture(t *testing.T, occupied int) (*Manager, *hardwareCapacity, core.HLSRequest) {
 	t.Helper()
-	m := newTestManager(t, &fakeRunner{segGate: make(chan struct{})}, fastStartConfig(), WithoutHWDetection())
+	fr := newFakeRunner()
+	fr.segGate = make(chan struct{})
+	m := newTestManager(t, fr, fastStartConfig(), WithoutHWDetection())
 	m.editTestState(func(st *hardwareState) {
 		st.hw = core.HWAccel{Name: AccelQSV, Encoders: []string{"hevc_qsv"}}
 		st.feat.encoders = map[string]bool{"libx265": true}

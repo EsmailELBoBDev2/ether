@@ -611,7 +611,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		s.slowChecks++
 	}
 	slow := s.slowChecks
-	at := g.timeMapSnapshot().TimeAt(s.lastSrcPos)
+	lastSrcPos := s.lastSrcPos
 	s.speedMu.Unlock()
 	if sampleOK {
 		if observer, yes := m.deps.Resolver.(core.SourceDeliveryObserver); yes {
@@ -644,8 +644,11 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	if !freshSlow || (!urgent && (grace || ratio >= m.opts.SpeedThreshold || slow < m.opts.SpeedSlowChecks)) {
 		return
 	}
+	var at time.Duration
 	if position, ok := hls.(core.PlaybackPosition); ok {
 		at = position.RequestedPosition()
+	} else {
+		at = g.timeMapSnapshot().TimeAt(lastSrcPos)
 	}
 	s.speedMu.Lock()
 	if s.speedEpoch != evidence.epoch {

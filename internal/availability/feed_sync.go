@@ -6,13 +6,13 @@ import (
 	"errors"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/store"
-
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// A cursor refers to the last covered row, relative to the head of its walk.
+// With a tail, offset is the last covered row relative to the walk's head.
+// Without a tail, offset is the next row to request.
 type feedCursor struct {
 	tail   string
 	offset int
@@ -63,11 +63,10 @@ func (s *Service) checkpoint(ctx context.Context, f core.ReleaseFeed) (feedCheck
 	if gap != 0 && c.target == "" && s.cfg().Availability.CatchUp {
 		c.target = bootstrapTarget
 	}
-	// History walks are catch-up's alone: without it a feed reads only
-	// what was posted since its previous sync.
+	// Turning off history catch-up still leaves any newer gap to finish.
 	if c.target == bootstrapTarget && !s.cfg().Availability.CatchUp {
-		c.target, c.bridge = "", ""
-		c.feedCursor, c.front = feedCursor{}, feedCursor{}
+		c.target, c.feedCursor = c.bridge, c.front
+		c.bridge, c.front = "", feedCursor{}
 	}
 	return c, err
 }

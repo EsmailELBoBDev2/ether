@@ -111,7 +111,8 @@ UPDATE stats_plays SET device_match=COALESCE((SELECT p2.device_match FROM stats_
 
 type Options struct {
 	// DeliveredVOD observes the first proven media delivery from apps that
-	// do not send a timeline. The callback must return without blocking.
+	// do not send a timeline. The callback must return without blocking and
+	// use the viewing ID as its idempotency key.
 	DeliveredVOD func(id string, viewerID int64, key core.RatingKey, app core.Protocol, started time.Time)
 
 	Newsletter     func(context.Context, string) error
@@ -158,7 +159,7 @@ type Service struct {
 	viewings   *viewings
 	playWrites map[string]*list.List
 	// plays holds play records through a database outage (clustered).
-	plays *store.Outbox[string, playRecord]
+	plays *store.Outbox[string, playSnapshot]
 	dash  *Dashboard
 
 	timelineMu       sync.Mutex
@@ -180,45 +181,47 @@ func (s *Service) liveSession(id string) (*core.PlaySession, bool) {
 	return nil, false
 }
 
-// playRecord is one observation of a play, captured when it was made.
-type playRecord struct {
-	p            core.PlaySession
-	at           time.Time
-	ended        bool
-	problem      string
-	release      string // release name, kept after Resolution is dropped
-	releaseID    string
-	watchedMS    int64 // the viewing's watched time: live air time, or the VOD viewer's reported playback
-	completed    bool  // a VOD viewer played past the watched threshold
-	deliveredVOD bool
+// playSnapshot freezes the row's cumulative state at one observation.
+type playSnapshot struct {
+	p                                     core.PlaySession
+	at                                    time.Time
+	version                               uint64
+	live                                  bool
+	ended                                 bool
+	problem                               string
+	releaseID                             string
+	watchedMS                             int64
+	completed                             bool
+	measure                               playMeasure
+	chapters                              *int
+	channelID, channelName, channelNumber string
+	liveSourceName, liveLoginLabel        string
+	liveLoginNumber                       int
+	delivery                              *viewingDelivery
 }
 
-// mergePlay keeps the newest observation of a row but never forgets that
-// it failed. The newest record decides whether the row is open: a viewing
-// that a reopened session continues is live again.
-func mergePlay(old, nw playRecord) playRecord {
-	if nw.p.Experience != nil && nw.p.Experience.AttemptMS != nil {
-		// A diagnostic slot holds one coherent sample, including on replay.
-		if old.at.After(nw.at) {
+// Snapshots already contain cumulative counters and carry pending effects.
+// Diagnostic slots instead hold one coherent sample, ordered by its time.
+func newerPlay(old, next playSnapshot) playSnapshot {
+	if next.p.Experience != nil && next.p.Experience.AttemptMS != nil {
+		if old.at.After(next.at) {
 			return old
 		}
-		return nw
+	} else if old.version > next.version {
+		return old
 	}
-	if nw.problem == "" {
-		nw.problem = old.problem
-	}
-	if nw.release == "" {
-		nw.release = old.release
-	}
-	if nw.releaseID == "" {
-		nw.releaseID = old.releaseID
-	}
-	nw.deliveredVOD = nw.deliveredVOD || old.deliveredVOD
-	nw.completed = nw.completed || old.completed
-	if old.watchedMS > nw.watchedMS {
-		nw.watchedMS = old.watchedMS
-	}
-	return nw
+	return next
+}
+
+// viewingDelivery is shared by snapshots of the same viewing. Its parameters
+// come from first delivery and its acknowledgement survives outbox replay.
+type viewingDelivery struct {
+	once     sync.Once
+	id       string
+	viewer   int64
+	key      core.RatingKey
+	protocol core.Protocol
+	started  time.Time
 }
 
 func New(db *sql.DB, opts Options) *Service {
@@ -244,9 +247,9 @@ func New(db *sql.DB, opts Options) *Service {
 		}
 	}
 	if opts.Availability != nil {
-		svc.plays = store.NewOutbox(store.OutboxOptions[string, playRecord]{
-			Name: "playback stats", Availability: opts.Availability, Logger: opts.Logger, Merge: mergePlay,
-			Apply: func(ctx context.Context, _ string, r playRecord) error { return svc.record(ctx, r) },
+		svc.plays = store.NewOutbox(store.OutboxOptions[string, playSnapshot]{
+			Name: "playback stats", Availability: opts.Availability, Logger: opts.Logger, Merge: newerPlay,
+			Apply: func(ctx context.Context, _ string, r playSnapshot) error { return svc.record(ctx, r) },
 		})
 	}
 	if _, err := db.Exec(`UPDATE stats_plays SET ended=updated WHERE ended=0 AND node_id=?`, opts.NodeID); err != nil {
@@ -305,10 +308,8 @@ func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, p
 }
 
 func (s *Service) recordViewing(ctx context.Context, p *core.PlaySession, at time.Time, ended bool, problem string, refusal bool) error {
-	release := liveRelease(p)
-	releaseID := p.SourceReleaseID()
 	s.vmu.Lock()
-	r, rowID, ok := s.viewings.observe(*p, at, ended, problem, refusal)
+	r, rowID, v, ok := s.viewings.observe(*p, at, ended, problem, refusal)
 	if rowID != "" && rowID != p.ID {
 		s.aliasTimelineSession(p.ID, rowID)
 	}
@@ -328,9 +329,15 @@ func (s *Service) recordViewing(ctx context.Context, p *core.PlaySession, at tim
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	r.release = release
-	r.releaseID = releaseID
-	return s.writePlayRecord(ctx, r)
+	if err := s.writePlayRecord(ctx, r); err != nil {
+		return err
+	}
+	if v != nil {
+		s.vmu.Lock()
+		s.viewings.acknowledge(v, r.version)
+		s.vmu.Unlock()
+	}
+	return nil
 }
 
 // enqueuePlayWrite reserves a turn in observation order. The caller holds vmu.
@@ -375,7 +382,7 @@ func unreportedInfuseRead(p *core.PlaySession) bool {
 		!p.PlaybackInfoRead && clientreg.InfuseJellyfin(p.Client.Product)
 }
 
-func (s *Service) writePlayRecord(ctx context.Context, r playRecord) error {
+func (s *Service) writePlayRecord(ctx context.Context, r playSnapshot) error {
 	if s.plays != nil {
 		_, err := s.plays.Write(ctx, r.p.ID, r)
 		return err
@@ -418,7 +425,7 @@ func (s *Service) OutboxStatus() (st store.OutboxStatus, ok bool) {
 	return s.plays.Status(), true
 }
 
-func (s *Service) record(ctx context.Context, r playRecord) error {
+func (s *Service) record(ctx context.Context, r playSnapshot) error {
 	p, now, ended, problem := &r.p, r.at, r.ended, clampTimelineText(r.problem)
 	start := p.StartedAt
 	if start.IsZero() {
@@ -446,25 +453,10 @@ func (s *Service) record(ctx context.Context, r playRecord) error {
 	if clientID != "" {
 		s.dash.SeeDevice(clientID, device, p.Client.Platform)
 	}
-	q := measure(p, r.release)
-	if p.PlaybackInfoRead && ended && p.BytesServed == 0 && q.pictured == 0 {
-		q.startFailed = 1
-	}
-	if problem == "" {
-		problem = clampTimelineText(q.startFailure)
-	}
-	var channelID, channelName, channelNumber, liveSourceName, liveLoginLabel string
-	var liveLoginNumber int
-	if p.LiveChannel != nil {
-		channelID = cmp.Or(p.LiveChannel.ID, p.LiveChannel.Name)
-		channelName = cmp.Or(p.LiveChannel.Name, p.TitleName)
-		channelNumber = p.LiveChannel.Number
-		if provider := p.LiveChannel.Provider; provider != nil {
-			liveSourceName, liveLoginLabel, liveLoginNumber = provider.SourceName, provider.LoginLabel, provider.LoginNumber
-		}
-	}
-	if p.LiveChannel == nil && q.pictured == 0 {
-		r.watchedMS = 0
+	q := r.measure
+	watchedMS := r.watchedMS
+	if !r.live && q.pictured == 0 {
+		watchedMS = 0
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO stats_plays(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,bytes,watched_ms,completed,duration_ms,failovers,error,node_id,`+
 		`measured,played,pictured,ttff_ms,start_failed,buffer_events,buffer_ms,down_failovers,source_kbps,uhd,hdr,remote,origin,release_name,reason_kind,reason_detail,quality_fallback,client_ip,audio_copy,product,device_match,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,chapter_count,model,source_indexer,client_protocol,release_id) `+
@@ -501,10 +493,11 @@ func (s *Service) record(ctx context.Context, r playRecord) error {
 		`live_login_label=CASE WHEN excluded.live_source_name='' THEN stats_plays.live_login_label ELSE excluded.live_login_label END,`+
 		`live_login_number=CASE WHEN excluded.live_source_name='' THEN stats_plays.live_login_number ELSE excluded.live_login_number END,`+
 		`chapter_count=excluded.chapter_count`,
-		p.ID, p.UserID, int64(p.Key), p.Username, p.TitleName, p.Client.Platform, device, string(p.Decision), start.Unix(), now.Unix(), end, p.BytesServed, r.watchedMS, store.BoolInt(r.completed), p.Info.Duration.Milliseconds(), p.Failovers, problem, s.opts.NodeID,
-		1, q.played, q.pictured, q.ttffMS, q.startFailed, q.bufferEvents, q.bufferMS, p.DownFailovers, q.sourceKbps, q.uhd, q.hdr, q.remote, liveOrigin(p), q.release, q.reasonKind, q.reasonDetail, p.QualityFallback, nullIP(p.Client.ClientIP), audioCopy(p), p.Client.Product, deviceMatch, channelID, channelName, channelNumber, liveSourceName, liveLoginLabel, liveLoginNumber, p.ProbedChapterCount(), p.Client.Model, p.SourceIndexer, p.Client.Protocol, r.releaseID)
-	if err == nil && r.deliveredVOD && s.opts.DeliveredVOD != nil {
-		s.opts.DeliveredVOD(p.ID, p.UserID, p.Key, p.Client.Protocol, start)
+		p.ID, p.UserID, int64(p.Key), p.Username, p.TitleName, p.Client.Platform, device, string(p.Decision), start.Unix(), now.Unix(), end, p.BytesServed, watchedMS, store.BoolInt(r.completed), p.Info.Duration.Milliseconds(), p.Failovers, problem, s.opts.NodeID,
+		1, q.played, q.pictured, q.ttffMS, q.startFailed, q.bufferEvents, q.bufferMS, p.DownFailovers, q.sourceKbps, q.uhd, q.hdr, q.remote, p.Origin, q.release, q.reasonKind, q.reasonDetail, p.QualityFallback, nullIP(p.Client.ClientIP), audioCopy(p), p.Client.Product, deviceMatch, r.channelID, r.channelName, r.channelNumber, r.liveSourceName, r.liveLoginLabel, r.liveLoginNumber, r.chapters, p.Client.Model, p.SourceIndexer, p.Client.Protocol, r.releaseID)
+	if err == nil && r.delivery != nil && s.opts.DeliveredVOD != nil {
+		d := r.delivery
+		d.once.Do(func() { s.opts.DeliveredVOD(d.id, d.viewer, d.key, d.protocol, d.started) })
 	}
 	if err == nil && clientID != "" {
 		_, err = s.db.ExecContext(ctx, `UPDATE stats_device_registry SET last_seen=?,latest_play_id=? WHERE client_identifier=? AND last_seen<=?`, now.Unix(), p.ID, clientID, now.Unix())

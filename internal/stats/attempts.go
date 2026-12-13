@@ -72,7 +72,24 @@ func (s *Service) writeAttempt(ctx context.Context, p *core.PlaySession, problem
 	now := s.opts.Now().UTC()
 	attempt := *p
 	attempt.ID = attemptRowID(p, now)
-	return s.writePlayRecord(ctx, playRecord{p: attempt, at: now, ended: true, problem: problem})
+	return s.writePlayRecord(ctx, attemptSnapshot(attempt, now, problem))
+}
+
+func attemptSnapshot(p core.PlaySession, at time.Time, problem string) playSnapshot {
+	experience := *p.Experience
+	elapsed := *experience.AttemptMS
+	experience.AttemptMS = &elapsed
+	return playSnapshot{
+		p: core.PlaySession{
+			ID: p.ID, UserID: p.UserID, Key: p.Key, Username: p.Username, TitleName: p.TitleName,
+			StartedAt: p.StartedAt, Experience: &experience,
+			Client: core.ClientCaps{
+				Device: p.Client.Device, DeviceName: p.Client.DeviceName, Platform: p.Client.Platform,
+				ClientIP: p.Client.ClientIP, Remote: p.Client.Remote,
+			},
+		},
+		at: at, ended: true, problem: problem,
+	}
 }
 
 // Refusals can arrive before or after the playback manager reports a
@@ -93,7 +110,7 @@ func (s *Service) recordRefusal(ctx context.Context, p core.PlaySession, at time
 	return s.recordViewing(ctx, &p, at, true, clampTimelineText(problem), true)
 }
 
-func (s *Service) recordAttempt(ctx context.Context, r playRecord, start time.Time, device, problem string) error {
+func (s *Service) recordAttempt(ctx context.Context, r playSnapshot, start time.Time, device, problem string) error {
 	if start.Unix() < s.opts.Now().Add(-attemptRetention).Unix() {
 		return nil
 	}

@@ -788,7 +788,11 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			}
 		}
 		args = append(append([]any{resumeViewer}, args...), limit, offset)
-		items, err = c.queryPagedTitles(ctx, `SELECT `+prefixedCols("e")+resumableEpisodesFrom+where+` ORDER BY `+order+` LIMIT ? OFFSET ?`, args...)
+		if q.SortLastViewed {
+			items, err = c.queryHistoryTitles(ctx, true, `SELECT `+prefixedCols("e")+`, w.last_viewed_at`+resumableEpisodesFrom+where+` ORDER BY `+order+` LIMIT ? OFFSET ?`, args...)
+		} else {
+			items, err = c.queryPagedTitles(ctx, `SELECT `+prefixedCols("e")+resumableEpisodesFrom+where+` ORDER BY `+order+` LIMIT ? OFFSET ?`, args...)
+		}
 	case q.Filter.Group != nil && watchedOnly(*q.Filter.Group):
 		plain := q.Filter
 		plain.Group = nil

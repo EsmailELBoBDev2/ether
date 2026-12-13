@@ -201,7 +201,7 @@ func (c *Catalog) PreloadStored(ctx context.Context, keys []core.RatingKey) {
 
 type scanner interface{ Scan(dest ...any) error }
 
-func scanTitle(s scanner) (*storedTitle, error) {
+func scanTitle(s scanner, extra ...any) (*storedTitle, error) {
 	var st storedTitle
 	var key, showKey, attachedSource int64
 	var typ, imdb, showTitle, seasonTitle, title, orig, english, sortT, tagline, summary, status, lang, crating, csource, erating, certsRaw string
@@ -210,11 +210,11 @@ func scanTitle(s scanner) (*storedTitle, error) {
 	var releasedTS, runtimeSec, addedAt, fetchedAt, lastAirTS int64
 	var rating, pop float64
 	var collName, poster, backdrop, still, logo string
-	err := s.Scan(&key, &typ, &tmdbID, &imdb, &tvdb, &showKey, &showTMDB, &showTitle, &seasonTitle, &season, &episode,
+	dest := []any{&key, &typ, &tmdbID, &imdb, &tvdb, &showKey, &showTMDB, &showTitle, &seasonTitle, &season, &episode,
 		&title, &orig, &english, &sortT, &tagline, &summary, &year, &releasedTS, &runtimeSec, &status, &lang,
 		&crating, &rating, &voteCount, &pop, &poster, &backdrop, &still, &logo, &collID, &collName,
-		&child, &leaf, &browsable, &addedAt, &fetchedAt, &detail, &adult, &lastAirTS, &csource, &erating, &certsRaw, &st.t.ManualType, &st.t.ManualSearch, &attachedSource, &st.t.ManualArtwork)
-	if err != nil {
+		&child, &leaf, &browsable, &addedAt, &fetchedAt, &detail, &adult, &lastAirTS, &csource, &erating, &certsRaw, &st.t.ManualType, &st.t.ManualSearch, &attachedSource, &st.t.ManualArtwork}
+	if err := s.Scan(append(dest, extra...)...); err != nil {
 		return nil, err
 	}
 	t := core.Title{
@@ -1764,12 +1764,33 @@ func (c *Catalog) queryTitlesMode(ctx context.Context, sqlGated bool, q string, 
 	return items, nil
 }
 
+// queryHistoryTitles reads an extra history column. Keep the viewer's sort
+// value out of the shared title cache, including when hydration hits that cache.
+func (c *Catalog) queryHistoryTitles(ctx context.Context, sqlGated bool, q string, args ...any) ([]core.Title, error) {
+	viewedAt := make(map[core.RatingKey]int64)
+	items, err := c.queryTitlesRowsWithHistory(ctx, sqlGated, false, viewedAt, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.ProjectEpisodeTitles(ctx, items); err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i].LastViewedSortAt = viewedAt[items[i].Key]
+	}
+	return items, nil
+}
+
 type listDisplayFactsKey struct{}
 
 // queryTitlesRows hydrates titles before the caller projects episode orders.
 // With rowsOnly, movies and shows stay as rows for candidate search to
 // filter and complete. Results keep the query's order.
 func (c *Catalog) queryTitlesRows(ctx context.Context, sqlGated, rowsOnly bool, q string, args ...any) ([]core.Title, error) {
+	return c.queryTitlesRowsWithHistory(ctx, sqlGated, rowsOnly, nil, q, args...)
+}
+
+func (c *Catalog) queryTitlesRowsWithHistory(ctx context.Context, sqlGated, rowsOnly bool, viewedAt map[core.RatingKey]int64, q string, args ...any) ([]core.Title, error) {
 	gen := c.writeGen.Load()
 	minute := c.minuteBucket()
 	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), q, args...)
@@ -1778,10 +1799,18 @@ func (c *Catalog) queryTitlesRows(ctx context.Context, sqlGated, rowsOnly bool, 
 	}
 	defer rows.Close()
 	var out []core.Title
+	var lastViewed int64
+	var extra []any
+	if viewedAt != nil {
+		extra = []any{&lastViewed}
+	}
 	for rows.Next() {
-		st, err := scanTitle(rows)
+		st, err := scanTitle(rows, extra...)
 		if err != nil {
 			return nil, err
+		}
+		if viewedAt != nil {
+			viewedAt[st.t.Key] = lastViewed
 		}
 		// Let hydration establish an undated season premiere from aired
 		// children; the final release gate still excludes unknown dates.

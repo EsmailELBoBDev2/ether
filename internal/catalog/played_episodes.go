@@ -27,12 +27,12 @@ func (c *Catalog) PlayedEpisodesByLastViewed(ctx context.Context, show core.Filt
 	if desc {
 		dir = "DESC"
 	}
-	q := `SELECT ` + prefixedCols("e") + ` FROM state_watch w CROSS JOIN catalog_titles e JOIN catalog_titles t ON t.key=e.show_key
+	q := `SELECT ` + prefixedCols("e") + `, w.last_viewed_at FROM state_watch w CROSS JOIN catalog_titles e JOIN catalog_titles t ON t.key=e.show_key
 		WHERE w.user_id=? AND w.view_count>0 AND e.key=w.rating_key AND ` + where + `
 		ORDER BY w.last_viewed_at ` + dir + `, e.key ASC LIMIT ? OFFSET ?`
 	a := append([]any{userID}, args...)
 	a = append(a, limit, max(offset, 0))
-	return c.queryPagedTitles(ctx, q, a...)
+	return c.queryHistoryTitles(ctx, true, q, a...)
 }
 
 // CountPlayedEpisodes counts the viewer's played episodes matching the

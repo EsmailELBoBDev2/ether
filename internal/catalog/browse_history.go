@@ -42,7 +42,7 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 			}
 		}
 		if alias == "e" || offset < count {
-			rows, err := read(ctx, "SELECT "+prefixedCols(alias)+fromHistory+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(a, limit, offset)...)
+			rows, err := c.queryHistoryTitles(ctx, alias == "e", "SELECT "+prefixedCols(alias)+", w.last_viewed_at"+fromHistory+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(a, limit, offset)...)
 			if err != nil {
 				return nil, err
 			}

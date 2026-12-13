@@ -951,9 +951,9 @@ func (p *Partial) Discard() error {
 // into the readable blob cache under key, removes the partial metadata, sweeps
 // if over quota, and returns its blob reference and digests.
 func (p *Partial) Commit(ctx context.Context, key string) (CommitResult, error) {
-	return p.commit(ctx, key, "", nil, false)
+	return p.commit(ctx, key, "", nil, false, nil)
 }
-func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, retained bool) (CommitResult, error) {
+func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, retained bool, imported *blobEntry) (CommitResult, error) {
 	if err := ctx.Err(); err != nil {
 		return CommitResult{}, err
 	}
@@ -1046,7 +1046,7 @@ func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, 
 			return CommitResult{}, err
 		}
 	}
-	overNamespace, err := p.publish(ctx, key, mime, dataPath, stat, retained)
+	overNamespace, err := p.publish(ctx, key, mime, dataPath, stat, retained, imported)
 	if err != nil {
 		return CommitResult{}, err
 	}
@@ -1072,7 +1072,7 @@ func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, 
 
 // publish makes one index replacement the commit point. Readers and index
 // flushes cannot observe the tentative entry or its alias.
-func (p *Partial) publish(ctx context.Context, key, mime, staged string, stat Stat, retained bool) (bool, error) {
+func (p *Partial) publish(ctx context.Context, key, mime, staged string, stat Stat, retained bool, imported *blobEntry) (bool, error) {
 	n, hash, size := p.n, stat.SHA256, stat.Size
 	n.saveMu.Lock()
 	defer n.saveMu.Unlock()
@@ -1128,7 +1128,7 @@ func (p *Partial) publish(ctx context.Context, key, mime, staged string, stat St
 	}
 	n.used += size - dest.Size
 	dest.Size = size
-	dest.CreatedAt, dest.LastOpen = now, now
+	dest.setPublicationLifetime(now, entry != nil, imported)
 	if dest.Name == "" && key != "" {
 		dest.Name = filepath.Base(key)
 	}
@@ -1139,13 +1139,7 @@ func (p *Partial) publish(ctx context.Context, key, mime, staged string, stat St
 	n.bindAliasLocked(key, dest)
 	n.dirty = true
 	if err := n.saveIndexLocked(); err != nil {
-		if key != "" && previousKey != hash {
-			delete(n.keys, key)
-			delete(dest.aliases, key)
-			if previous := n.blobs[previousKey]; previous != nil {
-				n.bindAliasLocked(key, previous)
-			}
-		}
+		n.restoreAliasLocked(key, previousKey)
 		if entry == nil {
 			delete(n.blobs, hash)
 		} else {

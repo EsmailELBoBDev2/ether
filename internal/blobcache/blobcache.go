@@ -725,6 +725,19 @@ type blobEntry struct {
 	Retained  bool `json:"retained,omitempty"`
 }
 
+// setPublicationLifetime retains the destination's lifetime when reusing an
+// imported digest. New copies use the original source timestamps.
+func (e *blobEntry) setPublicationLifetime(now int64, exists bool, imported *blobEntry) {
+	if imported == nil {
+		e.CreatedAt, e.LastOpen = now, now
+		return
+	}
+	if !exists {
+		e.CreatedAt, e.LastOpen = imported.CreatedAt, imported.LastOpen
+	}
+	e.Retained = e.Retained || imported.Retained
+}
+
 const (
 	compatibleIndexVersion = 1
 	forwardIndexVersion    = 2
@@ -1141,21 +1154,21 @@ func (n *Namespace) Put(ctx context.Context, key string, r io.Reader, size int64
 // MIME metadata. If expectedSHA256 is non-empty and does not match the stream's
 // digest, the temp file is discarded and an error is returned.
 func (n *Namespace) PutWithExpectedSHA256(ctx context.Context, key string, r io.Reader, size int64, expectedSHA256, mimeType string) (Ref, error) {
-	return n.put(ctx, key, r, size, expectedSHA256, mimeType, nil)
+	return n.put(ctx, key, r, size, expectedSHA256, mimeType, nil, nil)
 }
 
 // PutVerified checks the streamed bytes before publishing the cache entry.
 // verify receives the size and SHA-256, SHA-1 and CRC32 computed during the write.
 func (n *Namespace) PutVerified(ctx context.Context, key string, r io.Reader, size int64, mimeType string, verify func(Stat) error) (Ref, error) {
-	return n.put(ctx, key, r, size, "", mimeType, verify)
+	return n.put(ctx, key, r, size, "", mimeType, verify, nil)
 }
 
-func (n *Namespace) put(ctx context.Context, key string, r io.Reader, size int64, expectedSHA256, mimeType string, verify func(Stat) error) (Ref, error) {
+func (n *Namespace) put(ctx context.Context, key string, r io.Reader, size int64, expectedSHA256, mimeType string, verify func(Stat) error, imported *blobEntry) (Ref, error) {
 	if n.unavailable != nil {
 		return "", n.unavailable
 	}
 	if n.cache.options.Unified {
-		return n.putUnified(ctx, key, r, size, expectedSHA256, mimeType, false, verify)
+		return n.putUnified(ctx, key, r, size, expectedSHA256, mimeType, false, verify, imported)
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -1289,8 +1302,6 @@ func (n *Namespace) put(ctx context.Context, key string, r io.Reader, size int64
 			n.used += written - e.Size
 			e.Size = written
 		}
-		e.CreatedAt = nowNs
-		e.LastOpen = nowNs
 		if e.Name == "" && key != "" {
 			e.Name = filepath.Base(key)
 		}
@@ -1298,6 +1309,7 @@ func (n *Namespace) put(ctx context.Context, key string, r io.Reader, size int64
 			e.MIME = mimeType
 		}
 	}
+	e.setPublicationLifetime(nowNs, exists, imported)
 	n.bindAliasLocked(key, e)
 	n.dirty = true
 	overNamespace := n.used+n.partialUsed+n.partialReserved > n.quota.EffectiveMaxBytes()

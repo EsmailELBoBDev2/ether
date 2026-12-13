@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,7 +19,7 @@ import (
 
 const maxLiveProgrammes = 10000
 
-var errLiveQuery = errors.New("invalid live guide query")
+var errLiveQuery = frontend.ErrLiveGuideQuery
 
 type surfaceLiveTV struct {
 	app              *App
@@ -200,12 +201,20 @@ func (s surfaceLiveTV) GuidePage(ctx context.Context, v *core.Viewer, pageQuery 
 func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery frontend.LiveGuidePageQuery, paged bool) (frontend.LiveGuidePage, error) {
 	q := pageQuery.LiveGuideQuery
 	ctx = s.withApp(ctx)
-	maxSpan := 7 * 24 * time.Hour
+	maxSpan := frontend.MaxLiveGuideSpan
 	if s.surface == "xtream" && len(q.Channels) == 1 {
 		maxSpan = 32 * 24 * time.Hour
 	}
 	if !q.Until.After(q.From) || q.Until.Sub(q.From) > maxSpan || q.Limit < 0 || q.Limit > maxLiveProgrammes || pageQuery.Offset < 0 || (q.PerChannelLimit && (paged || len(q.Channels) == 0 || len(q.Channels) > frontend.MaxLiveGuideExportChannels || q.Limit == 0)) {
 		return frontend.LiveGuidePage{}, errLiveQuery
+	}
+	if len(q.Channels) > 1 {
+		seen := make(map[string]bool, len(q.Channels))
+		q.Channels = slices.DeleteFunc(slices.Clone(q.Channels), func(id string) bool {
+			duplicate := seen[id]
+			seen[id] = true
+			return duplicate
+		})
 	}
 	viewer, err := s.viewer(ctx, v)
 	if err != nil {
@@ -217,119 +226,183 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 	s.app.livetv.NoteClientActivity()
 	finishEPG := frontend.MeasureSearch(ctx, "epg")
 	var permitted []livetv.Channel
-	if len(q.Channels) > 0 {
+	if paged {
+		if len(q.Channels) == 0 {
+			q.Channels = nil
+		}
+		permitted, err = s.app.livetv.AllowedGuideChannels(ctx, viewer, q.Channels)
+	} else if len(q.Channels) > 0 {
 		permitted, err = s.app.livetv.AllowedChannelsForIDs(ctx, viewer, q.Channels)
 	} else {
 		permitted, err = s.app.livetv.AllowedChannels(ctx, viewer)
 	}
 	if err != nil {
+		finishEPG()
 		return frontend.LiveGuidePage{}, err
 	}
-	selected := make(map[string]bool, len(q.Channels))
-	for _, id := range q.Channels {
-		selected[id] = true
-	}
-	allowed := make(map[string]int, len(permitted))
+	allowed := make(map[string]livetv.Channel, len(permitted))
 	for _, c := range permitted {
-		if len(selected) == 0 || selected[c.ID] {
-			allowed[c.ID] = c.ArchiveDays()
-		}
-	}
-	// TODO: bound upstream guide materialization after policy filtering; retain
-	// the existing Plex scheduling semantics while applying a response cap here.
-	var programmes []livetv.Programme
-	if len(q.Channels) > 0 {
-		programmes, err = s.app.livetv.GuideForChannels(ctx, viewer, q.From, q.Until, q.Channels)
-	} else {
-		programmes, err = s.app.livetv.Guide(ctx, viewer, q.From, q.Until)
-	}
-	finishEPG()
-	if err != nil {
-		return frontend.LiveGuidePage{}, err
+		allowed[c.ID] = c
 	}
 	limit := q.Limit
 	if limit == 0 {
 		limit = maxLiveProgrammes
 	}
-	// The source materializes the selected time window from its guide snapshot.
-	// Fingerprint that authorized order without counting the media library or
-	// hydrating titles outside this response page.
-	fingerprint := sha256.New()
-	encoder := json.NewEncoder(fingerprint)
-	if paged {
-		if err := encoder.Encode([]any{q.From.UTC(), q.Until.UTC(), q.Channels}); err != nil {
+	if !paged {
+		var programmes []livetv.Programme
+		if len(q.Channels) > 0 {
+			programmes, err = s.app.livetv.GuideForChannels(ctx, viewer, q.From, q.Until, q.Channels)
+		} else {
+			programmes, err = s.app.livetv.Guide(ctx, viewer, q.From, q.Until)
+		}
+		finishEPG()
+		if err != nil {
 			return frontend.LiveGuidePage{}, err
 		}
-	}
-	selectedPage := make([]livetv.Programme, 0, min(len(programmes), limit+1))
-	index := 0
-	var channelCounts map[string]int
-	if q.PerChannelLimit {
-		channelCounts = make(map[string]int, len(q.Channels))
-	}
-	for _, p := range programmes {
-		if _, ok := allowed[p.ChannelID]; !ok {
-			continue
-		}
-		if q.PerChannelLimit {
-			if channelCounts[p.ChannelID] < limit {
-				selectedPage = append(selectedPage, p)
+		items := make([]frontend.LiveProgramme, 0, min(len(programmes), limit))
+		imageCache := make(map[core.RatingKey][]frontend.Image)
+		channelCounts := make(map[string]int)
+		for _, p := range programmes {
+			c, ok := allowed[p.ChannelID]
+			if !ok || (q.PerChannelLimit && channelCounts[p.ChannelID] >= limit) {
+				continue
+			}
+			items = append(items, s.liveProgramme(ctx, viewer, q.Device, p, c.ArchiveDays(), imageCache))
+			if q.PerChannelLimit {
 				channelCounts[p.ChannelID]++
-			}
-			continue
-		}
-		if paged {
-			if err := encoder.Encode([]any{p.ID, p.ChannelID, p.Start.UTC(), p.End.UTC(), p.Item.Key, p.Item.Title, p.Item.Summary, p.Item.Rating, p.Item.Thumb, p.Item.Art, p.Item.Genres}); err != nil {
-				return frontend.LiveGuidePage{}, err
+			} else if len(items) == limit {
+				break
 			}
 		}
-		if index >= pageQuery.Offset && len(selectedPage) <= limit {
-			selectedPage = append(selectedPage, p)
+		return frontend.LiveGuidePage{Items: items}, nil
+	}
+	defer finishEPG()
+
+	fingerprint := sha256.New()
+	encoder := json.NewEncoder(fingerprint)
+	filter := pageQuery.Filter
+	if err := encoder.Encode([]any{q.From.UTC(), q.Until.UTC(), q.Channels, filter}); err != nil {
+		return frontend.LiveGuidePage{}, err
+	}
+	var selected []livetv.Programme
+	total := 0
+	categories := len(filter.IncludeCategories)+len(filter.ExcludeCategories) > 0
+	const filterBatch = 256
+	var candidates []livetv.Programme
+	match := func(p livetv.Programme, genres []string) error {
+		c := allowed[p.ChannelID]
+		item := rawLiveProgramme(p, c.ArchiveDays())
+		item.Genres = genres
+		if !filter.MatchesCategories(item.Genres, item.MediaType) {
+			return nil
 		}
-		index++
-		if !paged && len(selectedPage) == limit {
-			break
+		if err := fingerprintLiveProgramme(encoder, item, p); err != nil {
+			return err
 		}
+		if !pageQuery.CountOnly && total >= pageQuery.Offset && len(selected) < limit {
+			selected = append(selected, p)
+		}
+		total++
+		return nil
+	}
+	flush := func() error {
+		var keys []core.RatingKey
+		for _, p := range candidates {
+			if p.Item.Key != 0 && len(p.Item.Genres) == 0 {
+				keys = append(keys, p.Item.Key)
+			}
+		}
+		var titles map[core.RatingKey]core.Title
+		if len(keys) > 0 {
+			var err error
+			titles, err = s.app.catalog.CachedGetMany(ctx, keys)
+			if err != nil {
+				return err
+			}
+		}
+		for _, p := range candidates {
+			genres := p.Item.Genres
+			if len(genres) == 0 {
+				genres = titles[p.Item.Key].Genres
+			}
+			if err := match(p, genres); err != nil {
+				return err
+			}
+		}
+		candidates = candidates[:0]
+		return nil
+	}
+	partialVirtual := s.surface == "jellyfin" || s.surface == "emby"
+	err = s.app.livetv.ScanGuide(ctx, viewer, permitted, q.From, q.Until, partialVirtual, func(p livetv.Programme) error {
+		if !filter.MatchesDates(p.Start, p.End) {
+			return nil
+		}
+		if !categories || s.app.catalog == nil {
+			return match(p, p.Item.Genres)
+		}
+		candidates = append(candidates, p)
+		if len(candidates) == filterBatch {
+			return flush()
+		}
+		return nil
+	})
+	if err != nil {
+		return frontend.LiveGuidePage{}, err
+	}
+	if err := flush(); err != nil {
+		return frontend.LiveGuidePage{}, err
 	}
 	snapshot := hex.EncodeToString(fingerprint.Sum(nil))
 	if pageQuery.Snapshot != "" && pageQuery.Snapshot != snapshot {
 		return frontend.LiveGuidePage{}, frontend.ErrLiveGuideStale
 	}
-	more := !q.PerChannelLimit && len(selectedPage) > limit
-	if more {
-		selectedPage = selectedPage[:limit]
-	}
-	out := make([]frontend.LiveProgramme, 0, len(selectedPage))
+	out := make([]frontend.LiveProgramme, 0, len(selected))
+	names := make(map[string]frontend.LiveChannel)
 	imageCache := make(map[core.RatingKey][]frontend.Image)
-	for _, p := range selectedPage {
-		item := s.liveProgramme(ctx, viewer, q.Device, p, allowed[p.ChannelID], imageCache)
-		out = append(out, item)
+	for _, p := range selected {
+		c := allowed[p.ChannelID]
+		out = append(out, s.liveProgramme(ctx, viewer, q.Device, p, c.ArchiveDays(), imageCache))
+		names[c.ID] = frontend.LiveChannel{ID: c.ID, Name: c.Name, Number: c.Number}
 	}
-	return frontend.LiveGuidePage{Items: out, Snapshot: snapshot, More: more}, nil
+	return frontend.LiveGuidePage{Items: out, Snapshot: snapshot, Total: total, More: !pageQuery.CountOnly && len(out) < total-pageQuery.Offset, Channels: names}, nil
+}
+
+func rawLiveProgramme(p livetv.Programme, archiveDays int) frontend.LiveProgramme {
+	return frontend.LiveProgramme{ArchiveDays: archiveDays, ID: p.ID, ChannelID: p.ChannelID, Start: p.Start, End: p.End, Item: p.Item.Key, MediaType: p.Item.MediaType, Title: p.Item.Title, Summary: p.Item.Summary, Rating: p.Item.Rating, ShowTitle: p.Item.ShowTitle, EpisodeTitle: p.Item.EpisodeTitle, Season: p.Item.Season, Episode: p.Item.Episode, Genres: p.Item.Genres}
+}
+
+func fingerprintLiveProgramme(encoder *json.Encoder, item frontend.LiveProgramme, p livetv.Programme) error {
+	item.Start, item.End = item.Start.UTC(), item.End.UTC()
+	item.Images = nil
+	return encoder.Encode([]any{item, p.Item.Thumb, p.Item.Art})
+}
+
+func enrichLiveProgramme(item *frontend.LiveProgramme, title core.Title) {
+	if item.ShowTitle == "" {
+		item.ShowTitle = title.ShowTitle
+	}
+	if item.EpisodeTitle == "" && title.Type == core.TypeEpisode {
+		item.EpisodeTitle = title.Title
+	}
+	if item.Season == 0 {
+		item.Season = title.Season
+	}
+	if item.Episode == 0 {
+		item.Episode = title.Episode
+	}
+	if len(item.Genres) == 0 {
+		item.Genres = title.Genres
+	}
 }
 
 func (s surfaceLiveTV) liveProgramme(ctx context.Context, viewer *core.Viewer, device frontend.Device, p livetv.Programme, archiveDays int, imageCache map[core.RatingKey][]frontend.Image) frontend.LiveProgramme {
-	item := frontend.LiveProgramme{ArchiveDays: archiveDays, ID: p.ID, ChannelID: p.ChannelID, Start: p.Start, End: p.End, Item: p.Item.Key, MediaType: p.Item.MediaType, Title: p.Item.Title, Summary: p.Item.Summary, Rating: p.Item.Rating, ShowTitle: p.Item.ShowTitle, EpisodeTitle: p.Item.EpisodeTitle, Season: p.Item.Season, Episode: p.Item.Episode, Genres: p.Item.Genres}
+	item := rawLiveProgramme(p, archiveDays)
 	if s.programmeArtwork != nil {
 		item.Images = s.programmeArtwork(viewer, p)
 	}
 	if p.Item.Key != 0 && s.app.catalog != nil {
 		if title, e := s.app.catalog.Get(ctx, p.Item.Key); e == nil {
-			if item.ShowTitle == "" {
-				item.ShowTitle = title.ShowTitle
-			}
-			if item.EpisodeTitle == "" && title.Type == core.TypeEpisode {
-				item.EpisodeTitle = title.Title
-			}
-			if item.Season == 0 {
-				item.Season = title.Season
-			}
-			if item.Episode == 0 {
-				item.Episode = title.Episode
-			}
-			if len(item.Genres) == 0 {
-				item.Genres = title.Genres
-			}
+			enrichLiveProgramme(&item, *title)
 		}
 		if s.artwork != nil && len(item.Images) == 0 {
 			images, found := imageCache[p.Item.Key]
@@ -410,42 +483,14 @@ func (s surfaceLiveTV) GuideWindowBatch(ctx context.Context, v *core.Viewer, q f
 		}
 		items := make([]frontend.LiveProgramme, len(ch.Programmes))
 		for j, p := range ch.Programmes {
-			item := frontend.LiveProgramme{
-				ArchiveDays: ch.ArchiveDays, ID: p.ID,
-				ChannelID:    p.ChannelID,
-				Start:        p.Start,
-				End:          p.End,
-				Item:         p.Item.Key,
-				Title:        p.Item.Title,
-				Summary:      p.Item.Summary,
-				Rating:       p.Item.Rating,
-				ShowTitle:    p.Item.ShowTitle,
-				EpisodeTitle: p.Item.EpisodeTitle,
-				Season:       p.Item.Season,
-				Episode:      p.Item.Episode,
-				Genres:       p.Item.Genres,
-			}
+			item := rawLiveProgramme(p, ch.ArchiveDays)
 			if s.programmeArtwork != nil {
 				item.Images = s.programmeArtwork(viewer, p)
 			}
 			if p.Item.Key != 0 && s.app.catalog != nil {
 				title, hasTitle := cachedTitles[p.Item.Key]
 				if hasTitle {
-					if item.ShowTitle == "" {
-						item.ShowTitle = title.ShowTitle
-					}
-					if item.EpisodeTitle == "" && title.Type == core.TypeEpisode {
-						item.EpisodeTitle = title.Title
-					}
-					if item.Season == 0 {
-						item.Season = title.Season
-					}
-					if item.Episode == 0 {
-						item.Episode = title.Episode
-					}
-					if len(item.Genres) == 0 {
-						item.Genres = title.Genres
-					}
+					enrichLiveProgramme(&item, title)
 				}
 				if s.guideArtwork != nil && len(item.Images) == 0 {
 					if _, seen := imageCache[item.Item]; !seen {
@@ -469,7 +514,7 @@ func (s surfaceLiveTV) GuideWindowBatch(ctx context.Context, v *core.Viewer, q f
 					item.Images = images
 				}
 			}
-			if err := encoder.Encode([]any{item.ID, item.ChannelID, item.Start.UTC(), item.End.UTC(), item.Item, item.Title, item.Summary, item.Rating, item.ShowTitle, item.EpisodeTitle, item.Season, item.Episode, item.Genres, p.Item.Thumb, p.Item.Art}); err != nil {
+			if err := fingerprintLiveProgramme(encoder, item, p); err != nil {
 				return frontend.LiveGuideWindow{}, err
 			}
 			items[j] = item

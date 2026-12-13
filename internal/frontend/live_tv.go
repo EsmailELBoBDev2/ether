@@ -65,7 +65,12 @@ type LiveProgramme struct {
 	Images                          []Image
 }
 
-const MaxLiveGuideExportChannels = 32
+const (
+	MaxLiveGuideExportChannels = 32
+	MaxLiveGuideSpan           = 7 * 24 * time.Hour
+)
+
+var ErrLiveGuideQuery = errors.New("invalid live guide query")
 
 type LiveGuideQuery struct {
 	// PerChannelLimit applies Limit separately to each of at most
@@ -83,12 +88,46 @@ type LiveGuidePageQuery struct {
 	LiveGuideQuery
 	Offset   int
 	Snapshot string
+	// CountOnly skips page enrichment while still returning Total and Snapshot.
+	CountOnly bool
+	Filter    LiveGuideFilter
+}
+
+// LiveGuideFilter uses inclusive date bounds. EndsAfter is exclusive, for
+// queries selecting programmes airing at an instant.
+type LiveGuideFilter struct {
+	MinStart, MaxStart, MinEnd, MaxEnd, EndsAfter time.Time
+	IncludeCategories, ExcludeCategories          []string
+}
+
+func (f LiveGuideFilter) MatchesDates(start, end time.Time) bool {
+	return (f.MinStart.IsZero() || !start.Before(f.MinStart)) &&
+		(f.MaxStart.IsZero() || !start.After(f.MaxStart)) &&
+		(f.MinEnd.IsZero() || !end.Before(f.MinEnd)) &&
+		(f.MaxEnd.IsZero() || !end.After(f.MaxEnd)) &&
+		(f.EndsAfter.IsZero() || end.After(f.EndsAfter))
+}
+
+func (f LiveGuideFilter) MatchesCategories(genres []string, mediaType string) bool {
+	for _, category := range f.ExcludeCategories {
+		if LiveCategory(genres, category, mediaType) {
+			return false
+		}
+	}
+	for _, category := range f.IncludeCategories {
+		if LiveCategory(genres, category, mediaType) {
+			return true
+		}
+	}
+	return len(f.IncludeCategories) == 0
 }
 
 type LiveGuidePage struct {
 	Items    []LiveProgramme
 	Snapshot string
 	More     bool
+	Total    int
+	Channels map[string]LiveChannel
 }
 
 // LiveGuidePager keeps metadata enrichment bounded to the requested page.

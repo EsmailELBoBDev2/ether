@@ -69,7 +69,7 @@ func (i *instance) liveTVGuideInfo(w http.ResponseWriter, r *http.Request) {
 	start := time.Now().UTC().Truncate(time.Hour)
 	jsonReply(w, map[string]any{
 		"StartDate": start.Format("2006-01-02T15:04:05.0000000Z"),
-		"EndDate":   start.Add(14 * 24 * time.Hour).Format("2006-01-02T15:04:05.0000000Z"),
+		"EndDate":   start.Add(mediaBrowserGuideHorizon).Format("2006-01-02T15:04:05.0000000Z"),
 	})
 }
 
@@ -542,26 +542,12 @@ func (i *instance) programmes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	now := time.Now().UTC()
-	q := frontend.LiveGuideQuery{From: now, Until: now.Add(24 * time.Hour), Limit: 0, Device: device(r)}
-	for _, p := range []struct {
-		name string
-		dest *time.Time
-	}{{"MinEndDate", &q.From}, {"MinStartDate", &q.From}, {"MaxEndDate", &q.Until}, {"MaxStartDate", &q.Until}} {
-		values := route.Query(r.URL.Query(), p.name)
-		if len(values) > 1 {
-			http.Error(w, "Bad Request", 400)
-			return
-		}
-		if len(values) == 1 {
-			t, e := time.Parse(time.RFC3339, values[0])
-			if e != nil {
-				http.Error(w, "Bad Request", 400)
-				return
-			}
-			*p.dest = t
-		}
+	q, err := programmeGuideQuery(r, time.Now().UTC())
+	if err != nil {
+		writeGuideQueryError(w, err)
+		return
 	}
+	seen := make(map[string]bool)
 	for _, value := range route.Query(r.URL.Query(), "ChannelIds") {
 		for _, id := range strings.Split(value, ",") {
 			ch, e := i.host.LiveTV.ResolveChannelGUID(r.Context(), viewer, id)
@@ -574,19 +560,13 @@ func (i *instance) programmes(w http.ResponseWriter, r *http.Request) {
 				http.NotFound(w, r)
 				return
 			}
-			q.Channels = append(q.Channels, ch.ID)
+			if !seen[ch.ID] {
+				q.Channels = append(q.Channels, ch.ID)
+				seen[ch.ID] = true
+			}
 		}
 	}
-	rows, err := i.host.LiveTV.Guide(r.Context(), viewer, q)
-	if err != nil {
-		w.Header().Set("Retry-After", "1")
-		http.Error(w, "Unavailable", 503)
-		return
-	}
-	// The guide asks for every programme in its selected channel window.
-	// An omitted Limit is unbounded, as on Jellyfin, rather than silently
-	// dropping all but the first 100 programmes.
-	i.writeProgrammes(w, r, viewer, rows, queryInt(r, "StartIndex", 0), queryInt(r, "Limit", 0))
+	i.writeProgrammePages(w, r, viewer, q, -1)
 }
 
 func (i *instance) recommendedProgrammes(w http.ResponseWriter, r *http.Request) {
@@ -601,66 +581,25 @@ func (i *instance) recommendedProgrammes(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	now := time.Now().UTC()
-	q := frontend.LiveGuideQuery{From: now.Add(-12 * time.Hour), Until: now.Add(12 * time.Hour), Limit: 0, Device: device(r)}
+	q := frontend.LiveGuidePageQuery{
+		LiveGuideQuery: frontend.LiveGuideQuery{From: now, Until: now.Add(12 * time.Hour), Device: device(r)},
+		Filter:         programmeCategories(r),
+	}
 	airing := true
-	if values := route.Query(r.URL.Query(), "IsAiring"); len(values) == 1 {
+	values := route.Query(r.URL.Query(), "IsAiring")
+	if len(values) == 1 {
 		airing, err = strconv.ParseBool(values[0])
-		if err != nil {
-			http.Error(w, "Bad Request", 400)
-			return
-		}
 	}
-	if !airing {
-		q.From, q.Until = now, now.Add(24*time.Hour)
-	}
-	rows, err := i.host.LiveTV.Guide(r.Context(), viewer, q)
-	if err != nil {
-		w.Header().Set("Retry-After", "1")
-		http.Error(w, "Unavailable", 503)
+	if len(values) > 1 || err != nil {
+		writeGuideQueryError(w, frontend.ErrLiveGuideQuery)
 		return
 	}
 	if airing {
-		current := rows[:0]
-		for _, p := range rows {
-			if !p.Start.After(now) && p.End.After(now) {
-				current = append(current, p)
-			}
-		}
-		rows = current
+		q.Filter.MaxStart = now
+		q.Filter.EndsAfter = now
+	} else {
+		q.Filter.MinStart = now
+		q.Until = now.Add(24 * time.Hour)
 	}
-	offset := queryInt(r, "StartIndex", 0)
-	limit := queryInt(r, "Limit", 100)
-	i.writeProgrammes(w, r, viewer, rows, offset, limit)
-}
-
-func (i *instance) writeProgrammes(w http.ResponseWriter, r *http.Request, viewer *frontend.Viewer, rows []frontend.LiveProgramme, offset, limit int) {
-	names := map[string]frontend.LiveChannel{}
-	if i.host.LiveTV != nil && viewer != nil {
-		if channels, err := i.host.LiveTV.Channels(r.Context(), viewer); err == nil {
-			for _, ch := range channels {
-				names[ch.ID] = ch
-			}
-		}
-	}
-	filtered := make([]frontend.LiveProgramme, 0, len(rows))
-	for _, p := range rows {
-		if liveProgrammeMatches(r, p) {
-			filtered = append(filtered, p)
-		}
-	}
-	rows = filtered
-	total := len(rows)
-	if limit > 0 {
-		rows = paging.Slice(rows, offset, limit)
-	}
-	items := make([]any, 0, len(rows))
-	token := authhdr.MediaBrowserToken(r)
-	for _, p := range rows {
-		item, ok := i.programmeDTO(r, token, p, names[p.ChannelID])
-		if !ok {
-			continue
-		}
-		items = append(items, item)
-	}
-	jsonReply(w, i.queryResult(items, total, offset))
+	i.writeProgrammePages(w, r, viewer, q, 100)
 }

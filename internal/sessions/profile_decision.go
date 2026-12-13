@@ -232,8 +232,8 @@ func profileStream(info core.MediaInfo, kind string, index int) *core.StreamInfo
 
 // Unknown required predicates cannot authorize a profile. Optional unknown
 // predicates do not constrain playback, as declared by the client.
-func profileConditions(cs []core.ClientProfileCondition, info core.MediaInfo, stream *core.StreamInfo) bool {
-	match, unknown := evaluateProfileConditions(cs, info, stream)
+func profileConditions(cs []core.ClientProfileCondition, info core.MediaInfo, video, audio *core.StreamInfo) bool {
+	match, unknown := evaluateProfileConditions(cs, info, video, audio)
 	return match && !unknown
 }
 
@@ -628,9 +628,9 @@ func encodedPictureHDR(s *core.StreamInfo) bool {
 
 // unknown reports an unsupported or unavailable required value separately
 // from a false condition, which can make an ApplyConditions profile inapplicable.
-func evaluateProfileConditions(cs []core.ClientProfileCondition, info core.MediaInfo, stream *core.StreamInfo) (bool, bool) {
+func evaluateProfileConditions(cs []core.ClientProfileCondition, info core.MediaInfo, video, audio *core.StreamInfo) (bool, bool) {
 	for _, c := range cs {
-		value, zeroKnown := profileMeasurement(c, info, stream)
+		value, zeroKnown := profileMeasurement(c, info, video, audio)
 		// A missing measurement is Jellyfin's null: a required condition
 		// fails closed and an optional one does not constrain playback.
 		// A reported zero stays a real zero (reference frames, stream counts).
@@ -693,8 +693,13 @@ func profileConditionHolds(value string, c core.ClientProfileCondition) (ok, kno
 // zeroKnown is set when "0" is a real measurement rather than "not reported".
 // PacketLength, VideoTimestamp, Has64BitOffsets and VideoRotation stay empty:
 // the probe does not carry them, so they follow Jellyfin's null rule.
-func profileMeasurement(c core.ClientProfileCondition, info core.MediaInfo, stream *core.StreamInfo) (value string, zeroKnown bool) {
-	switch strings.ToLower(strings.TrimSpace(c.Property)) {
+func profileMeasurement(c core.ClientProfileCondition, info core.MediaInfo, video, audio *core.StreamInfo) (value string, zeroKnown bool) {
+	property := strings.ToLower(strings.TrimSpace(c.Property))
+	stream := video
+	if strings.HasPrefix(property, "audio") || property == "issecondaryaudio" {
+		stream = audio
+	}
+	switch property {
 	case "videorangetype":
 		return profileVideoRangeValue(stream, c), false
 	case "videowidth", "width":
@@ -883,12 +888,12 @@ func profileRestrictions(p *core.ClientCapabilityProfiles, info core.MediaInfo, 
 	audioOnly := v == nil && audio != ""
 	for _, c := range p.Containers {
 		if audioOnly {
-			if (c.MediaType == "" || strings.EqualFold(c.MediaType, "audio")) && profileAudioContainerMatch(c.Containers, info.Container, audio) && !profileConditions(directProfileConditions(c.Conditions, caps, a), info, a) {
+			if (c.MediaType == "" || strings.EqualFold(c.MediaType, "audio")) && profileAudioContainerMatch(c.Containers, info.Container, audio) && !profileConditions(directProfileConditions(c.Conditions, caps, a), info, v, a) {
 				return false
 			}
 			continue
 		}
-		if (c.MediaType == "" || strings.EqualFold(c.MediaType, "video")) && profileContains(c.Containers, info.Container) && !profileConditions(directProfileConditions(c.Conditions, caps, v), info, v) {
+		if (c.MediaType == "" || strings.EqualFold(c.MediaType, "video")) && profileContains(c.Containers, info.Container) && !profileConditions(directProfileConditions(c.Conditions, caps, v), info, v, a) {
 			return false
 		}
 	}
@@ -922,14 +927,14 @@ func profileRestrictions(p *core.ClientCapabilityProfiles, info core.MediaInfo, 
 		if !profileContains(c.Codecs, codec) || !profileAudioContainerMatch(c.Containers, info.Container, codec) {
 			continue
 		}
-		applies, unknown := evaluateProfileConditions(c.ApplyConditions, info, stream)
+		applies, unknown := evaluateProfileConditions(c.ApplyConditions, info, v, a)
 		if unknown {
 			return false
 		}
 		if !applies {
 			continue
 		}
-		if !profileConditions(directProfileConditions(c.Conditions, caps, stream), info, stream) {
+		if !profileConditions(directProfileConditions(c.Conditions, caps, stream), info, v, a) {
 			return false
 		}
 	}
@@ -942,7 +947,7 @@ func profileUnknownRequired(p *core.ClientCapabilityProfiles, info core.MediaInf
 	for _, c := range p.Containers {
 		if audioOnly {
 			if (c.MediaType == "" || strings.EqualFold(c.MediaType, "audio")) && profileAudioContainerMatch(c.Containers, info.Container, audio.Codec) {
-				_, unknown := evaluateProfileConditions(c.Conditions, info, audio)
+				_, unknown := evaluateProfileConditions(c.Conditions, info, video, audio)
 				if unknown {
 					return true
 				}
@@ -950,7 +955,7 @@ func profileUnknownRequired(p *core.ClientCapabilityProfiles, info core.MediaInf
 			continue
 		}
 		if (c.MediaType == "" || strings.EqualFold(c.MediaType, "video")) && profileContains(c.Containers, info.Container) {
-			_, unknown := evaluateProfileConditions(c.Conditions, info, video)
+			_, unknown := evaluateProfileConditions(c.Conditions, info, video, audio)
 			if unknown {
 				return true
 			}
@@ -975,12 +980,12 @@ func profileUnknownRequired(p *core.ClientCapabilityProfiles, info core.MediaInf
 		if stream == nil || !profileContains(c.Codecs, stream.Codec) || !profileAudioContainerMatch(c.Containers, info.Container, stream.Codec) {
 			continue
 		}
-		applies, unknown := evaluateProfileConditions(c.ApplyConditions, info, stream)
+		applies, unknown := evaluateProfileConditions(c.ApplyConditions, info, video, audio)
 		if unknown {
 			return true
 		}
 		if applies {
-			_, unknown = evaluateProfileConditions(c.Conditions, info, stream)
+			_, unknown = evaluateProfileConditions(c.Conditions, info, video, audio)
 			if unknown {
 				return true
 			}
@@ -1131,6 +1136,9 @@ func profileDeliveryAllowed(p *core.ClientCapabilityProfiles, d core.Decision, i
 			}
 		}
 	}
+	if p.DirectPlay == nil && p.Transcoding == nil {
+		return profileRestrictions(p, output, d.VideoCodec, d.AudioCodec, d.AudioStream, core.ClientCaps{})
+	}
 	audioOnly := info.Video() == nil && audio != nil
 	for _, c := range p.Transcoding {
 		candDelivery := strings.ToLower(strings.TrimSpace(c.Delivery))
@@ -1167,11 +1175,8 @@ func profileDeliveryAllowed(p *core.ClientCapabilityProfiles, d core.Decision, i
 		}
 		// Transcoding profile constraints describe the delivered stream.
 		// A 2160p input can satisfy a 1080p profile via a video encode.
-		condStream := output.Video()
-		if audioOnly {
-			condStream = profileStream(output, "audio", d.AudioStream)
-		}
-		if profileConditions(c.Conditions, output, condStream) && profileRestrictions(p, output, d.VideoCodec, d.AudioCodec, d.AudioStream, core.ClientCaps{}) {
+		if profileConditions(c.Conditions, output, output.Video(), profileStream(output, "audio", d.AudioStream)) &&
+			profileRestrictions(p, output, d.VideoCodec, d.AudioCodec, d.AudioStream, core.ClientCaps{}) {
 			return true
 		}
 	}
@@ -1313,15 +1318,19 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 	if req.Channel == "" && b.videoOff(req.Caps) {
 		req.Caps.NoVideoTranscode = true
 	}
-	requiresRemux := ps.RequiresRemux
-	if rr, ok := b.deps.Playback.(core.RemuxRequirer); ok && rr.RequiresRemux(ps.ID) {
-		requiresRemux = true
+	requiresRemux := sourceRequiresRemux(b.deps.Playback, ps)
+	if requiresRemux {
+		req.Intent.Options.DirectPlay = false
 	}
 	// A static read already negotiated original-file delivery on the wire.
 	// Keep Android clients' existing progressive compatibility fallback.
 	if !requiresRemux && req.Caps.StaticRead && !androidMediaBrowser(req.Caps) &&
 		req.Channel == "" && req.Intent.Options.DirectPlay {
-		return directFileDecision(ps.Info, req.Intent.Options), nil
+		d := directFileDecision(ps.Info, req.Intent.Options)
+		p := req.Caps.Profiles
+		if p == nil || p.DirectPlay != nil || p.Transcoding != nil || profileDirectAllowedForClient(req.Caps, ps.Info, d) {
+			return d, nil
+		}
 	}
 	separateImage := velaImageSubtitleSeparate(ps.Info, req)
 	if !requiresRemux && req.Protocol == "vela" && req.Channel == "" && req.Intent.Options.DirectPlay && (separateImage || !selectedImageSubtitleNeedsConversion(ps.Info, req)) && len(b.originalBudgetRejection(ps.Info, req)) == 0 && (req.Intent.OriginalPlayback.Supports(ps.Info, req.Intent.Options.AudioStream) || (b.AudioFallbackAvailable() && req.Intent.OriginalPlayback.SupportsAudio("aac") && (req.Intent.AllowTranscoding == nil || *req.Intent.AllowTranscoding) && req.Intent.OriginalPlayback.SupportsVideo(ps.Info))) {
@@ -1391,17 +1400,30 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 			}
 		}
 	}
-	// A profile that lists no direct-play and no transcoding formats declares
-	// nothing about playback (Findroid's "Direct play all"); the ordinary
-	// capability decision stands.
-	if err != nil || req.Caps.Profiles == nil || (req.Caps.Profiles.DirectPlay == nil && req.Caps.Profiles.Transcoding == nil) {
-		if err == nil && videoOff && decisionEncodesVideo(d, ps.Info) {
+	if err != nil {
+		return d, err
+	}
+	p := req.Caps.Profiles
+	if p != nil && p.DirectPlay == nil && p.Transcoding == nil &&
+		d.Kind == core.DecisionDirectPlay && !profileDirectAllowedForClient(req.Caps, ps.Info, d) {
+		b.profileDiagnostic(ProfileDirectRejected)
+		r.Options.DirectPlay = false
+		d, err = Decide(b.deps.Playback, b.deps.Transcoder, r)
+		if err != nil {
+			return d, err
+		}
+	}
+	if p == nil || (p.DirectPlay == nil && p.Transcoding == nil && (d.Kind == core.DecisionDirectPlay || profileDeliveryAllowed(p, d, ps.Info, req.Intent.Options.Protocol))) {
+		if videoOff && decisionEncodesVideo(d, ps.Info) {
 			return core.Decision{}, &frontend.NoCompatiblePathError{
 				RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "video", Reasons: []string{reasonVideoTranscodingOff}}},
 				Cause:         core.ErrVideoTranscodingDisabled,
 			}
 		}
-		return d, err
+		if p != nil && req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding && decisionEncodes(d, ps.Info) {
+			return core.Decision{}, &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "conversion", Reasons: []string{"media conversion is off"}}}}
+		}
+		return d, nil
 	}
 	if d.Kind == core.DecisionDirectPlay && profileDirectAllowedForClient(req.Caps, ps.Info, d) {
 		return d, nil
@@ -1490,6 +1512,7 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 			}
 			opts := req.Intent.Options
 			opts.DirectPlay = false
+			opts.Protocol = strings.ToLower(candidate.Delivery)
 			if progressive {
 				opts.Protocol = core.ProtocolHTTP
 				switch {
@@ -1717,6 +1740,9 @@ func (b *Broker) decideAudioProfile(ps *core.PlaySession, baseCaps core.ClientCa
 		d, err := Decide(b.deps.Playback, b.deps.Transcoder, DecisionRequest{Session: ps, Caps: baseCaps, Options: opts, PreserveSourceOnFailure: true})
 		if err != nil || !allowed(d) {
 			return core.Decision{}, false
+		}
+		if p := baseCaps.Profiles; p != nil && p.DirectPlay == nil && !profileDeliveryAllowed(p, d, ps.Info, opts.Protocol) {
+			return d, false
 		}
 		return d, true
 	}

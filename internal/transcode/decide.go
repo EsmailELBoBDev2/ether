@@ -636,6 +636,9 @@ func segmentedAudioPlan(a *core.StreamInfo, caps core.ClientCaps, opts core.Deci
 			return encodeAudioPlan("aac", a, caps, min(a.Channels, 2))
 		}
 	}
+	if opts.Protocol == core.ProtocolDASH && a != nil && !dashAudioOK(plan.codec) {
+		return encodeAudioPlan(audioTarget(dashAudioCaps(caps), a), a, caps, 0)
+	}
 	out := outputContainer(caps, opts, video, plan.codec)
 	if a != nil && plan.codec == "mp3" && out == ContainerFMP4 && caps.SupportsAudio("aac") && !caps.Download &&
 		(opts.Protocol == "" || opts.Protocol == core.ProtocolHLS) {
@@ -652,6 +655,13 @@ func segmentedAudioPlan(a *core.StreamInfo, caps core.ClientCaps, opts core.Deci
 	plan = encodeAudioPlan(audioTarget(caps, a), a, caps, 0)
 	plan.note += " for segmented playback"
 	return plan
+}
+
+func dashAudioCaps(caps core.ClientCaps) core.ClientCaps {
+	caps.AudioCodecs = slices.DeleteFunc(slices.Clone(caps.AudioCodecs), func(codec string) bool {
+		return !dashAudioOK(codec)
+	})
+	return caps
 }
 
 func applyAudioLimits(d *core.Decision, a *core.StreamInfo, caps core.ClientCaps) {
@@ -809,6 +819,9 @@ func httpVideoContainer(target string) string {
 }
 
 func outputContainer(caps core.ClientCaps, opts core.DecideOptions, videoCodec, audioCodec string) string {
+	if opts.Protocol == core.ProtocolDASH {
+		return ContainerFMP4
+	}
 	if opts.Protocol == core.ProtocolHTTP {
 		if videoCodec == "" {
 			return httpAudioContainer(caps, audioCodec)
@@ -948,6 +961,8 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 			if opts.Protocol == core.ProtocolHTTP {
 				canCopy = audioCodecFitsHTTPContainer(candContainer, a.Codec) &&
 					!(candContainer == ContainerMatroska && a.Codec == "aac" && (info.Container == "mpegts" || info.Container == "hls" || info.Container == "aac"))
+			} else if opts.Protocol == core.ProtocolDASH {
+				canCopy = dashAudioOK(a.Codec)
 			} else {
 				canCopy = hlsAudioOK(a.Codec) || (candContainer == ContainerMatroska && matroskaAudioOK(a.Codec, !caps.Download))
 			}
@@ -973,6 +988,9 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 
 		audioCodec := audioOnlyTarget(caps, opts, a)
 		audio := encodeAudioPlan(audioCodec, a, caps, 0)
+		if opts.Protocol == core.ProtocolDASH {
+			audio = segmentedAudioPlan(a, caps, opts, info.Container, "", audio)
+		}
 		ch, audioKbps := audio.channels, audio.kbps
 		d.Kind = core.DecisionTranscode
 		d.VideoCopy = false
@@ -998,7 +1016,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		return d
 	}
 	// Roku supports AV1 files and DASH, but its HLS player cannot copy AV1.
-	if v != nil && opts.Protocol == core.ProtocolHLS && rokuRejectsHLSVideo(caps, v.Codec) {
+	if v != nil && (opts.Protocol == "" || opts.Protocol == core.ProtocolHLS) && rokuRejectsHLSVideo(caps, v.Codec) {
 		videoIssues = append(videoIssues, "Roku HLS does not support AV1")
 	}
 	// Segmented Matroska cannot copy TrueHD/MLP. A streaming target can
@@ -1043,20 +1061,20 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	why = append(why, audioIssues...)
 	why = append(why, otherIssues...)
 
-	// Audio plan, shared by remux and transcode.
-	// Matroska carries DTS and PCM beyond TS/fMP4 HLS. TrueHD/MLP
-	// requires file output; the client's declared target codecs still
-	// decide which supported audio can be copied (audioIssues).
-	matroskaOut := a != nil && outputContainer(caps, opts, "h264", a.Codec) == ContainerMatroska
-	audio := planAudio(a, caps, audioIssues, bitrateCap, matroskaOut, opts.Protocol != core.ProtocolHTTP && !caps.Download)
-
-	// 2. Remux: copy video into HLS.
+	// Run the same audio planner against the mux selected by each
+	// candidate: copying the source video and encoding it can select
+	// different containers.
+	planOutputAudio := func(videoCodec string) audioPlan {
+		matroskaOut := a != nil && outputContainer(caps, opts, videoCodec, a.Codec) == ContainerMatroska
+		plan := planAudio(a, caps, audioIssues, bitrateCap, matroskaOut, opts.Protocol != core.ProtocolHTTP && !caps.Download)
+		return segmentedAudioPlan(a, caps, opts, info.Container, videoCodec, plan)
+	}
 	videoCopyable := v == nil || (!caps.EffectiveAlwaysEncodeVideo() && len(videoIssues) == 0 && hlsVideoOK(v.Codec))
 	copyVideo := ""
 	if v != nil {
 		copyVideo = v.Codec
 	}
-	remuxAudio := segmentedAudioPlan(a, caps, opts, info.Container, copyVideo, audio)
+	remuxAudio := planOutputAudio(copyVideo)
 	if opts.DirectStream && videoCopyable && !burn && (bitrateCap == 0 || info.BitrateKbps <= bitrateCap ||
 		// only the audio pushes it over: transcoding audio may fix that
 		(!remuxAudio.copy && info.BitrateKbps-copiedAudioKbps(a)+remuxAudio.kbps <= bitrateCap)) {
@@ -1163,7 +1181,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	// A per-decoder bound limits only the output codec it names.
 	heightCap = minPositive(heightCap, caps.VideoMaxHeights[codec])
 
-	audio = segmentedAudioPlan(a, caps, opts, info.Container, codec, audio)
+	audio := planOutputAudio(codec)
 	audio.apply(&d, a, caps)
 	audioKbps := audio.kbps
 

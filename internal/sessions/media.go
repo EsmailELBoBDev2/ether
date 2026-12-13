@@ -912,7 +912,7 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 		return core.Decision{}, false
 	}
 	if ps.Info.Video() == nil && ps.Info.HasPlayableMedia() {
-		if dec.Kind != core.DecisionDirectPlay &&
+		if opts.Protocol != core.ProtocolHTTP && opts.Protocol != core.ProtocolDASH && dec.Kind != core.DecisionDirectPlay &&
 			(dec.Container == transcode.ContainerFMP4 || dec.Container == transcode.ContainerMPEGTS || dec.Container == transcode.ContainerMatroska) &&
 			profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "hls") {
 			if allowTranscoding != nil && !*allowTranscoding && decisionEncodes(dec, ps.Info) {
@@ -928,19 +928,15 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 	if b.videoOff(caps) {
 		caps.NoVideoTranscode = true
 	}
-	dec = HLSDecision(dec, opts.DirectPlay, func() core.Decision {
+	if dec.Kind == core.DecisionDirectPlay || opts.Protocol == core.ProtocolHTTP || opts.Protocol == core.ProtocolDASH {
 		retry := opts
+		retry.Protocol = core.ProtocolHLS
 		retry.DirectPlay = false
-		return b.deps.Transcoder.Decide(ps.Info, caps, retry)
-	}, func(d core.Decision) core.Decision {
-		if ps.Info.Video() != nil && caps.EffectiveAlwaysEncodeVideo() {
-			retry := opts
-			retry.DirectPlay = false
-			retry.DirectStream = false
-			return b.deps.Transcoder.Decide(ps.Info, caps, retry)
-		}
-		return d
-	})
+		dec = b.deps.Transcoder.Decide(ps.Info, caps, retry)
+	}
+	if dec.Kind != core.DecisionRemux && dec.Kind != core.DecisionTranscode {
+		return dec, false
+	}
 	matched := profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "hls")
 	if !matched || (!dec.AudioCopy && androidMediaBrowser(caps)) {
 		if fallback, ok := b.mediaBrowserFallback(ps, caps, opts, allowTranscoding, "hls"); ok {

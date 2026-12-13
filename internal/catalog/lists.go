@@ -376,17 +376,15 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 					}
 				}
 			} else {
-				c.PreloadStored(ctx, keys)
+				loaded, err := c.readStoredBatch(ctx, keys)
+				if err != nil {
+					return nil, err
+				}
 				for i, t := range items {
-					if !localKeys[t.Key] || (t.Type != core.TypeMovie && t.Type != core.TypeShow) {
-						continue
-					}
-					if st, err := c.loadByKey(ctx, t.Key); err == nil {
+					if st, ok := loaded[t.Key]; ok {
 						full := st.t
 						full.SearchScore = t.SearchScore
 						items[i] = full
-					} else if !errors.Is(err, core.ErrNotFound) {
-						return nil, err
 					}
 				}
 			}
@@ -506,15 +504,29 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		core.SearchPendingFrom(ctx).Mark()
 	}
 	deferredLocal = year == 0 && !wantSeason && !wantEpisode && (unfiltered || (c.visibilityFor(ctx).Passive() && c.config().ReleaseMode != config.ModeDigital))
-	if ix != nil && (wantMovie || wantTV) {
-		doneLexicon := core.MeasureSearch(ctx, "title_lexicon")
-		keys, scores := c.searchKeys(ix, sq, wantMovie, wantTV, max(limit*3, 30))
-		doneLexicon()
-		// The window is three pages: read its rows with only the facts the
-		// visibility rules and the release gate decide by (none when they
-		// decide by nothing). Only the page that survives is read in full,
-		// in finish, or by the caller of a candidate search.
-		local, err := c.searchCandidateRows(ctx, keys, unfiltered, cand != nil)
+	// Mixed searches reserve separate root and child windows even before the
+	// lexicon is published. Popular episode matches cannot crowd out a series.
+	mixed := cand != nil && (wantMovie || wantTV) && (wantSeason || wantEpisode)
+	if (ix != nil || mixed) && (wantMovie || wantTV) {
+		var local []core.Title
+		var err error
+		var scores map[core.RatingKey]float64
+		if ix != nil {
+			doneLexicon := core.MeasureSearch(ctx, "title_lexicon")
+			var keys []core.RatingKey
+			keys, scores = c.searchKeys(ix, sq, wantMovie, wantTV, max(limit*3, 30))
+			doneLexicon()
+			local, err = c.searchCandidateRows(ctx, keys, unfiltered, cand != nil)
+		} else {
+			var roots []string
+			if wantMovie {
+				roots = append(roots, "'movie'")
+			}
+			if wantTV {
+				roots = append(roots, "'show'")
+			}
+			local, err = c.searchLiteral(ctx, query, strings.Join(roots, ","), year, limit*2, unfiltered, false, true, !unfiltered, nil, false)
+		}
 		if err == nil {
 			err = c.hydrateFacts(ctx, local, windowFacts)
 		}
@@ -535,7 +547,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	}
 	if ix == nil || wantSeason || wantEpisode {
 		types := []string{}
-		if ix == nil {
+		if ix == nil && !mixed {
 			types = append(types, "'movie'", "'show'")
 		}
 		if wantSeason {
@@ -553,7 +565,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			if ix != nil && year == 0 {
 				keys, bounded = ix.childShort.candidates(query, wantSeason, wantEpisode)
 			}
-			local, err := c.searchLiteral(ctx, query, strings.Join(types, ","), year, limit*2, unfiltered, ix == nil && !deferEpisodes, deferredLocal || deferEpisodes, cand != nil && !unfiltered, keys, bounded)
+			local, err := c.searchLiteral(ctx, query, strings.Join(types, ","), year, limit*2, unfiltered, ix == nil && !mixed && !deferEpisodes, deferredLocal || deferEpisodes, cand != nil && !unfiltered, keys, bounded)
 			if err == nil && rows {
 				hydrateLocalLate = true
 				if deferEpisodes {
@@ -1800,7 +1812,7 @@ func (c *Catalog) querySearchRows(ctx context.Context, unfiltered, partial, memo
 			}
 		}
 		if !unfiltered && !partial {
-			if cached, ok := c.cachedStored(t.Key, gen, minute); ok {
+			if cached, ok := c.snapshotTitle(ctx, t.Key, gen, minute); ok {
 				t = cached
 			}
 		}

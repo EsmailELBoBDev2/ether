@@ -273,7 +273,8 @@ func (c *Catalog) airedCounts(ctx context.Context, items []core.Title) error {
 	if len(ptrs) == 0 {
 		return nil
 	}
-	return applyAiredCounts(ctx, c.db, c.now(), ptrs, c.WriteGeneration())
+	now, generation := c.snapshotTimeAndGeneration(ctx)
+	return applyAiredCounts(ctx, c.db, now, ptrs, generation)
 }
 
 // listableSeason reports whether a season belongs in listings and navigation:

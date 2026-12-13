@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"errors"
 	"slices"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -180,14 +179,14 @@ func (c *Catalog) readSearchFull(ctx context.Context, items []core.Title, at []i
 	for j, i := range at {
 		keys[j] = items[i].Key
 	}
-	c.PreloadStored(ctx, keys)
+	batch, err := c.readStoredBatch(ctx, keys)
+	if err != nil {
+		return err
+	}
 	for _, i := range at {
-		st, err := c.loadByKey(ctx, items[i].Key)
-		if errors.Is(err, core.ErrNotFound) {
+		st, ok := batch[items[i].Key]
+		if !ok {
 			continue
-		}
-		if err != nil {
-			return err
 		}
 		full := st.t
 		full.SearchScore = items[i].SearchScore

@@ -76,27 +76,32 @@ func (d *dvrRuntime) cleanStorage(ctx context.Context, need int64) (dvrSpace, er
 		return dvrSpace{}, err
 	}
 	sp := d.diskSpace(set, totals.Bytes)
-	// Restart at the oldest candidates each pass. Protection, rules and
-	// recording status can change between passes, including on other nodes.
-	var cursor dvr.Recording
 	removed := 0
-	for removed < dvrEvictionLimit && sp.short(need) {
-		recs, err := d.store.EvictionBatch(ctx, cursor)
-		if err != nil {
-			return sp, err
+	for _, watchedFirst := range []bool{true, false} {
+		if watchedFirst && d.watched == nil {
+			continue
 		}
-		if len(recs) == 0 {
-			break
-		}
-		cursor = recs[len(recs)-1]
-		_, evictable := dvr.Retention(recs, nil, d.watched, d.s.o.Now())
-		for _, rec := range evictable {
-			if removed == dvrEvictionLimit || !sp.short(need) {
+		var cursor dvr.Recording
+		for removed < dvrEvictionLimit && sp.short(need) {
+			recs, err := d.store.EvictionBatch(ctx, cursor)
+			if err != nil {
+				return sp, err
+			}
+			if len(recs) == 0 {
 				break
 			}
-			if d.removeRecording(ctx, set.Dir, rec, "space was needed", false) == nil {
-				removed++
-				sp = d.diskSpace(set, sp.Used-rec.SizeBytes)
+			cursor = recs[len(recs)-1]
+			for _, rec := range recs {
+				if removed == dvrEvictionLimit || !sp.short(need) {
+					break
+				}
+				if seen, _ := dvr.WatchedState(d.watched, rec); seen != watchedFirst {
+					continue
+				}
+				if d.removeRecording(ctx, set.Dir, rec, "space was needed", false) == nil {
+					removed++
+					sp = d.diskSpace(set, sp.Used-rec.SizeBytes)
+				}
 			}
 		}
 	}
@@ -202,17 +207,17 @@ func (d *dvrRuntime) applyRuleRetention(ctx context.Context, rule dvr.Rule) erro
 }
 
 func (d *dvrRuntime) applyRuleRetentionLocked(ctx context.Context, rule dvr.Rule) (bool, error) {
-	now := d.s.o.Now()
+	policy := dvr.RetentionPolicy{Keep: rule.Keep, Now: d.s.o.Now()}
 	var cursor dvr.Recording
 	if rule.Keep.Mode == dvr.KeepUntilWatched {
 		cursor = d.watchedCursor[rule.ID]
 	}
-	recs, err := d.store.RetentionBatch(ctx, rule, now.AddDate(0, 0, -rule.Keep.N), cursor)
+	recs, err := d.store.RetentionBatch(ctx, rule, policy, cursor)
 	if err != nil {
 		return false, err
 	}
 	if rule.Keep.Mode == dvr.KeepUntilWatched {
-		if len(recs) == 64 {
+		if len(recs) == dvr.RetentionBatchSize {
 			d.watchedCursor[rule.ID] = recs[len(recs)-1]
 		} else {
 			delete(d.watchedCursor, rule.ID)
@@ -222,11 +227,8 @@ func (d *dvrRuntime) applyRuleRetentionLocked(ctx context.Context, rule dvr.Rule
 	removed := 0
 	for _, rec := range recs {
 		if rule.Keep.Mode == dvr.KeepUntilWatched {
-			if d.watched == nil {
-				break
-			}
-			seen, at := d.watched(rec)
-			if !seen || now.Sub(at) <= 24*time.Hour {
+			seen, at := dvr.WatchedState(d.watched, rec)
+			if !policy.Expired(rec, 0, seen, at) {
 				continue
 			}
 		}
@@ -236,7 +238,7 @@ func (d *dvrRuntime) applyRuleRetentionLocked(ctx context.Context, rule dvr.Rule
 			return false, ctx.Err()
 		}
 	}
-	return len(recs) == 64 && removed > 0, nil
+	return len(recs) == dvr.RetentionBatchSize && removed > 0, nil
 }
 
 // sweepStorage applies timed retention to a bounded batch per rule.

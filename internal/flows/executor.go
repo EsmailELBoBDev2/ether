@@ -25,17 +25,18 @@ const defaultActionTimeout = 30 * time.Second
 
 // runState is the durable execution state serialized into flows_runs.context_json.
 type runState struct {
-	Event       events.Envelope           `json:"event,omitempty"`
-	Trigger     map[string]any            `json:"trigger,omitempty"`
-	Vars        map[string]any            `json:"vars,omitempty"`
-	Steps       map[string]map[string]any `json:"steps,omitempty"`
-	Queue       []string                  `json:"queue,omitempty"`
-	Visited     map[string]bool           `json:"visited,omitempty"`
-	NextSeq     int                       `json:"nextSeq,omitempty"`
-	WaitingNode string                    `json:"waitingNode,omitempty"`
-	WaitKind    string                    `json:"waitKind,omitempty"` // "delay" | "wait_event"
-	WaitStepSeq int                       `json:"waitStepSeq,omitempty"`
-	WaitResult  *waitResumeResult         `json:"waitResult,omitempty"`
+	ConsumedWaitEvents map[string]bool           `json:"consumedWaitEvents,omitempty"`
+	Event              events.Envelope           `json:"event,omitempty"`
+	Trigger            map[string]any            `json:"trigger,omitempty"`
+	Vars               map[string]any            `json:"vars,omitempty"`
+	Steps              map[string]map[string]any `json:"steps,omitempty"`
+	Queue              []string                  `json:"queue,omitempty"`
+	Visited            map[string]bool           `json:"visited,omitempty"`
+	NextSeq            int                       `json:"nextSeq,omitempty"`
+	WaitingNode        string                    `json:"waitingNode,omitempty"`
+	WaitKind           string                    `json:"waitKind,omitempty"` // "delay" | "wait_event"
+	WaitStepSeq        int                       `json:"waitStepSeq,omitempty"`
+	WaitResult         *waitResumeResult         `json:"waitResult,omitempty"`
 }
 
 type waitResumeResult struct {

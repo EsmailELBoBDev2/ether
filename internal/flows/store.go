@@ -642,10 +642,10 @@ func (s *SQLStore) CreateRunIfAbsent(ctx context.Context, run Run) (bool, error)
 	return n > 0, err
 }
 
-// RunExists reports whether a flows_runs row with id already exists.
+// RunExists reports whether a run or its event disposition already exists.
 func (s *SQLStore) RunExists(ctx context.Context, runID string) (bool, error) {
 	var one int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM flows_runs WHERE id=? LIMIT 1`, runID).Scan(&one)
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM flows_runs WHERE id=? UNION ALL SELECT 1 FROM flows_event_dispositions WHERE id=? LIMIT 1`, runID, runID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -1447,6 +1447,21 @@ func (s *SQLStore) ResolveWaiterAndWakeRun(ctx context.Context, commit WaiterMat
 }
 
 func resolveWaiterInTx(ctx context.Context, tx *sql.Tx, dialect store.Dialect, commit WaiterMatchCommit, now time.Time) (bool, error) {
+	var active int
+	err := tx.QueryRowContext(ctx,
+		`SELECT 1 FROM flows_waiters WHERE id=? AND run_id=? AND node_id=? AND status='waiting' AND timeout_at_ms>?`+store.ForUpdate(dialect),
+		commit.WaiterID, commit.RunID, commit.NodeID, timeToMS(now),
+	).Scan(&active)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	woken, err := wakeWaitingRunInTx(ctx, tx, dialect, commit.RunID, commit.MutateContext, now)
+	if err != nil || !woken {
+		return false, err
+	}
 	res, err := tx.ExecContext(ctx, `UPDATE flows_waiters SET status='matched' WHERE id=? AND status='waiting'`, commit.WaiterID)
 	if err != nil {
 		return false, err
@@ -1464,11 +1479,7 @@ func resolveWaiterInTx(ctx context.Context, tx *sql.Tx, dialect store.Dialect, c
 	); err != nil {
 		return false, err
 	}
-	woken, err := wakeWaitingRunInTx(ctx, tx, dialect, commit.RunID, commit.MutateContext, now)
-	if err != nil {
-		return false, err
-	}
-	return woken, nil
+	return true, nil
 }
 
 // WakeRunAfterTimeout transitions a waiting run to pending with a timeout wait result.
@@ -1557,14 +1568,38 @@ func (s *SQLStore) CommitOutboxEvent(ctx context.Context, outboxID int64, ackedA
 	}
 	defer tx.Rollback()
 
+	var inserted []*eventAdmission
 	for _, run := range runs {
+		if run.admission != nil {
+			res, err := tx.ExecContext(ctx,
+				`INSERT INTO flows_event_dispositions(id, flow_id) VALUES(?, ?) ON CONFLICT(id) DO NOTHING`,
+				run.admission.id, run.FlowID,
+			)
+			if err != nil {
+				return 0, 0, err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return 0, 0, err
+			}
+			if n == 0 || run.ID == "" {
+				continue
+			}
+		}
 		run = s.prepareRunForInsert(run)
 		res, err := tx.ExecContext(ctx, insertRunSQL(true), runInsertArgs(run)...)
 		if err != nil {
 			return 0, 0, err
 		}
-		if n, err := res.RowsAffected(); err == nil && n > 0 && !run.Status.Terminal() {
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, 0, err
+		}
+		if n > 0 && !run.Status.Terminal() {
 			runsCreated++
+			if run.admission != nil {
+				inserted = append(inserted, run.admission)
+			}
 		}
 	}
 
@@ -1589,6 +1624,9 @@ func (s *SQLStore) CommitOutboxEvent(ctx context.Context, outboxID int64, ackedA
 
 	if err := tx.Commit(); err != nil {
 		return 0, 0, err
+	}
+	for _, admission := range inserted {
+		admission.inserted = true
 	}
 	return runsCreated, waitersMatched, nil
 }

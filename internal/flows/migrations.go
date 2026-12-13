@@ -3,6 +3,13 @@ package flows
 import "github.com/braedonsaunders/ether/internal/store"
 
 func init() {
+	store.Register("flows", 3, `
+CREATE TABLE flows_event_dispositions (
+	id TEXT PRIMARY KEY,
+	flow_id TEXT NOT NULL REFERENCES flows_definitions(id) ON DELETE CASCADE
+);
+CREATE INDEX flows_event_dispositions_flow ON flows_event_dispositions(flow_id);
+`)
 	store.Register("flows", 1, flowsMigration1)
 	store.Register("flows", 2, `CREATE INDEX flows_waiters_run_status ON flows_waiters(run_id,status,timeout_at_ms);`)
 }

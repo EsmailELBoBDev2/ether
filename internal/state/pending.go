@@ -2,7 +2,6 @@ package state
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"sort"
 	"strings"
@@ -18,9 +17,17 @@ import (
 // long enough to outlive a player's final request.
 const pendingCapacity = 4096
 
+type watchActionKind string
+
+const (
+	watchProgress   watchActionKind = "progress"
+	watchScrobble   watchActionKind = "scrobble"
+	watchUnscrobble watchActionKind = "unscrobble"
+)
+
 type pendingWrite struct {
 	progress progressWrite
-	kind     string // progress, scrobble or unscrobble
+	kind     watchActionKind
 	seq      uint64
 }
 type pendingWrites struct {
@@ -53,8 +60,9 @@ func (p *pendingWrites) put(k progressKey, w pendingWrite) error {
 		return errors.New("state: pending watch writes full")
 	}
 	// A stale progress report cannot undo an outstanding terminal report.
-	if ok && w.kind == "progress" {
-		if old.kind != "progress" {
+	w.progress.kind = w.kind
+	if ok && w.kind == watchProgress {
+		if old.kind != watchProgress {
 			return nil
 		}
 		if strings.HasPrefix(w.progress.state, "explicit-") && strings.HasPrefix(old.progress.state, "explicit-") {
@@ -68,10 +76,12 @@ func (p *pendingWrites) put(k progressKey, w pendingWrite) error {
 			return nil
 		}
 	}
-	if ok && w.kind != "progress" && old.kind == "progress" {
-		before := old.progress
-		before.before = nil
-		w.progress.before = &before
+	if ok && w.kind != watchProgress {
+		w.progress.before = &old.progress
+	}
+	if ok && !w.progress.at.After(old.progress.at) {
+		// Distinguish actions queued within the same clock tick for replay.
+		w.progress.at = old.progress.at.Add(time.Nanosecond)
 	}
 	p.seq++
 	w.seq = p.seq
@@ -125,27 +135,7 @@ func (p *pendingWrites) next() (progressKey, pendingWrite, bool) {
 	return key, w, found
 }
 func (p *pendingWrites) apply(ctx context.Context, k progressKey, w pendingWrite) error {
-	ctx = WithOrigin(ctx, w.progress.origin)
-	if w.progress.before != nil {
-		var watchAt int64
-		err := p.s.db.QueryRowContext(ctx, `SELECT watch_at FROM state_watch WHERE user_id=? AND rating_key=?`, k.user, int64(k.key)).Scan(&watchAt)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if errors.Is(err, sql.ErrNoRows) || unixTime(watchAt).Before(w.progress.before.at) {
-			if err := p.s.applyProgressChain(ctx, k, *w.progress.before); err != nil {
-				return err
-			}
-		}
-	}
-	switch w.kind {
-	case "scrobble":
-		return p.s.scrobbleAt(ctx, k.user, k.key, w.progress.at)
-	case "unscrobble":
-		return p.s.unscrobbleAt(ctx, k.user, k.key, w.progress.at)
-	default:
-		return p.s.progressAt(ctx, k.user, k.key, w.progress)
-	}
+	return p.s.applyWatchChain(ctx, k, w.progress, true)
 }
 func (p *pendingWrites) remove(k progressKey, seq uint64) {
 	p.mu.Lock()
@@ -223,7 +213,7 @@ func overlayPending(ws core.WatchStatus, w pendingWrite, counted bool, watchAt t
 		return ws
 	}
 	if w.progress.before != nil {
-		ws = overlayPending(ws, pendingWrite{kind: "progress", progress: *w.progress.before}, counted, watchAt, resumeAfter)
+		ws = overlayPending(ws, pendingWrite{kind: w.progress.before.kind, progress: *w.progress.before}, counted, watchAt, resumeAfter)
 	}
 	switch w.kind {
 	case "scrobble":

@@ -12,7 +12,7 @@ import (
 func (s *State) explicitProgressAt(ctx context.Context, user int64, key core.RatingKey, w progressWrite) error {
 	skipResume := w.skipResume || s.shouldSkipResume(ctx, key)
 	return s.updateAt(ctx, user, []core.RatingKey{key}, w.at, func(cur *row, now time.Time) (bool, bool, []Event) {
-		if !w.at.IsZero() && now.Before(cur.watchAt) {
+		if !w.at.IsZero() && watchWriteStale(ctx, now, cur.watchAt) {
 			cur.skipSave = true
 			return false, false, nil
 		}
@@ -62,22 +62,41 @@ func (s *State) explicitProgressAt(ctx context.Context, user int64, key core.Rat
 	})
 }
 
-// applyProgressChain retains completion events while coalescing held positions.
-func (s *State) applyProgressChain(ctx context.Context, k progressKey, w progressWrite) error {
-	if w.before != nil {
-		if err := s.applyProgressChain(ctx, k, *w.before); err != nil {
+type watchReplayKey struct{}
+
+func watchWriteStale(ctx context.Context, at, stored time.Time) bool {
+	replay, _ := ctx.Value(watchReplayKey{}).(bool)
+	return at.Before(stored) || (replay && at.Equal(stored))
+}
+
+// applyWatchChain writes each retained action oldest first. Check the durable
+// watch timestamp inside the row update so retrying a partly applied chain, or
+// extending its head during a flush, cannot count the same action twice.
+func (s *State) applyWatchChain(ctx context.Context, k progressKey, w progressWrite, pending bool) error {
+	var actions []progressWrite
+	for action := &w; action != nil; action = action.before {
+		actions = append(actions, *action)
+	}
+	for i := len(actions) - 1; i >= 0; i-- {
+		action := actions[i]
+		actx := WithOrigin(ctx, action.origin)
+		if pending || strings.HasPrefix(action.state, "explicit-") {
+			actx = context.WithValue(actx, watchReplayKey{}, true)
+		}
+		var err error
+		switch action.kind {
+		case watchScrobble:
+			err = s.scrobbleAt(actx, k.user, k.key, action.at)
+		case watchUnscrobble:
+			err = s.unscrobbleAt(actx, k.user, k.key, action.at)
+		default:
+			err = s.progressAt(actx, k.user, k.key, action)
+		}
+		if err != nil {
 			return err
 		}
 	}
-	// Retrying a partially flushed chain must not append the same history again.
-	if !w.at.IsZero() && strings.HasPrefix(w.state, "explicit-") {
-		var at int64
-		err := s.db.QueryRowContext(ctx, `SELECT watch_at FROM state_watch WHERE user_id=? AND rating_key=?`, k.user, int64(k.key)).Scan(&at)
-		if err == nil && !unixTime(at).Before(w.at) {
-			return nil
-		}
-	}
-	return s.progressAt(ctx, k.user, k.key, w)
+	return nil
 }
 
 // ApplyWatchMutation persists a decision already made by the caller's policy.

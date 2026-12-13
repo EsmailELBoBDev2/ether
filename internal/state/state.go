@@ -296,7 +296,7 @@ func New(db *sql.DB, opts Options) *State {
 			Name: "watch progress", Availability: opts.Availability, Logger: opts.Logger,
 			Merge: mergeProgress,
 			Apply: func(ctx context.Context, k progressKey, w progressWrite) error {
-				return s.applyProgressChain(ctx, k, w)
+				return s.applyWatchChain(ctx, k, w, false)
 			},
 		})
 	}
@@ -417,6 +417,7 @@ type progressKey struct {
 // rewind, a restart from the top) replaced it, so the completion is not
 // lost by keeping only the newest position.
 type progressWrite struct {
+	kind             watchActionKind
 	offset, duration time.Duration
 	state            string
 	timelineState    string
@@ -1181,7 +1182,7 @@ func (s *State) Progress(ctx context.Context, userID int64, key core.RatingKey, 
 	w.timelineState = frontend.TimelineStatus(ctx)
 	if s.pending != nil {
 		w.at = s.now().UTC()
-		return s.pending.put(progressKey{userID, key}, pendingWrite{kind: "progress", progress: w})
+		return s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchProgress, progress: w})
 	}
 	if s.progress == nil {
 		return s.progressAt(ctx, userID, key, w)
@@ -1217,7 +1218,7 @@ func (s *State) progressAt(ctx context.Context, userID int64, key core.RatingKey
 				cur.skipSave = true
 				return false, false, nil
 			}
-		} else if !w.at.IsZero() && now.Before(cur.watchAt) {
+		} else if !w.at.IsZero() && watchWriteStale(ctx, now, cur.watchAt) {
 			cur.skipSave = true
 			return false, false, nil
 		}
@@ -1317,7 +1318,7 @@ func (s *State) progressAt(ctx context.Context, userID int64, key core.RatingKey
 // Scrobble marks an item watched: view count increments, offset clears.
 func (s *State) Scrobble(ctx context.Context, userID int64, key core.RatingKey) error {
 	if s.pending != nil {
-		return s.pending.put(progressKey{userID, key}, pendingWrite{kind: "scrobble", progress: progressWrite{at: s.now().UTC(), origin: originFrom(ctx)}})
+		return s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchScrobble, progress: progressWrite{at: s.now().UTC(), origin: originFrom(ctx)}})
 	}
 	return s.ScrobbleMany(ctx, userID, []core.RatingKey{key})
 }
@@ -1335,7 +1336,7 @@ func (s *State) ScrobbleMany(ctx context.Context, userID int64, keys []core.Rati
 func (s *State) scrobbleManyAt(ctx context.Context, userID int64, keys []core.RatingKey, at time.Time) error {
 	ctx = context.WithValue(ctx, historyScrobbleKey{}, true)
 	return s.updateAt(ctx, userID, keys, at, func(cur *row, now time.Time) (bool, bool, []Event) {
-		if !at.IsZero() && now.Before(cur.watchAt) {
+		if !at.IsZero() && watchWriteStale(ctx, now, cur.watchAt) {
 			cur.skipSave = true
 			return false, false, nil
 		}
@@ -1354,7 +1355,7 @@ func (s *State) scrobbleManyAt(ctx context.Context, userID int64, keys []core.Ra
 // user's rating and history log are kept (history is a log, not status).
 func (s *State) Unscrobble(ctx context.Context, userID int64, key core.RatingKey) error {
 	if s.pending != nil {
-		return s.pending.put(progressKey{userID, key}, pendingWrite{kind: "unscrobble", progress: progressWrite{at: s.now().UTC(), origin: originFrom(ctx)}})
+		return s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchUnscrobble, progress: progressWrite{at: s.now().UTC(), origin: originFrom(ctx)}})
 	}
 	return s.UnscrobbleMany(ctx, userID, []core.RatingKey{key})
 }
@@ -1370,7 +1371,7 @@ func (s *State) UnscrobbleMany(ctx context.Context, userID int64, keys []core.Ra
 }
 func (s *State) unscrobbleManyAt(ctx context.Context, userID int64, keys []core.RatingKey, at time.Time) error {
 	return s.updateAt(ctx, userID, keys, at, func(cur *row, now time.Time) (bool, bool, []Event) {
-		if !at.IsZero() && now.Before(cur.watchAt) {
+		if !at.IsZero() && watchWriteStale(ctx, now, cur.watchAt) {
 			cur.skipSave = true
 			return false, false, nil
 		}

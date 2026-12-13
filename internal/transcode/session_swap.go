@@ -181,15 +181,7 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 	if s.videoTranscodingOff() && info.Video() != nil && !next.VideoCopy {
 		return ErrVideoTranscodingDisabled
 	}
-	s.stopRunForLocked("input swap")
-	for t, done := range s.done {
-		for n := range done {
-			if n >= seg {
-				_ = os.Remove(s.trackSegPath(t, n))
-				delete(done, n)
-			}
-		}
-	}
+	s.discardSuffixLocked(seg, "input swap")
 	if next.Kind != s.decision.Kind || next.VideoCopy != s.decision.VideoCopy || next.AudioCopy != s.decision.AudioCopy {
 		s.log.Info("failover changes decision", "from", s.decision.Kind, "to", next.Kind, "reason", next.Reason)
 	}
@@ -229,10 +221,6 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 		}
 	}
 	s.inputCrop = crop
-	if s.resumeWarm != nil {
-		s.resumeWarm.encoder.seal()
-		s.resumeWarm = nil
-	}
 	s.replayKey, s.replaySegments = [32]byte{}, nil
 	s.openingSource = ""
 	s.input = inputURL
@@ -240,7 +228,6 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 	s.decision = next
 	s.swapBoundary = seg
 	s.swapSeekAt = s.recoverySeekAt
-	s.endSeg = -1
 	s.failures = 0
 	s.failErr = nil
 	s.inputFailed = false
@@ -349,15 +336,7 @@ func (s *Session) ReduceOutputBitrate(ctx context.Context, input string, limitKb
 	if s.total > 0 && seg >= s.total || s.segFailures[seg] >= maxSegmentFailures {
 		return core.Decision{}, core.ErrNotAvailable
 	}
-	s.stopRunForLocked("source bitrate cap")
-	for t, done := range s.done {
-		for n := range done {
-			if n >= seg {
-				_ = os.Remove(s.trackSegPath(t, n))
-				delete(done, n)
-			}
-		}
-	}
+	s.discardSuffixLocked(seg, "source bitrate cap")
 	prevLimit, prevPicture := s.sourceLimitKbps, s.sourceLimitPicture
 	s.sourceLimitKbps, s.sourceLimitPicture = limitKbps, &contract
 	if s.container == ContainerMPEGTS {
@@ -367,17 +346,53 @@ func (s *Session) ReduceOutputBitrate(ctx context.Context, input string, limitKb
 		s.copyDiscontinuities[seg] = true
 		s.playlist = nil
 	}
-	if s.resumeWarm != nil {
-		s.resumeWarm.encoder.seal()
-		s.resumeWarm = nil
-	}
-	s.endSeg = -1
 	d.BitrateKbps = rate.TargetKbps + decisionAudioKbps(s.info, d)
 	if err := s.startRunForLocked(seg, false, "source bitrate cap"); err != nil {
 		s.sourceLimitKbps, s.sourceLimitPicture = prevLimit, prevPicture
 		return core.Decision{}, err
 	}
 	return d, nil
+}
+
+// discardSuffixLocked retires publication and delivery evidence for all
+// tracks at boundary and beyond. Readers can finish using their open files.
+func (s *Session) discardSuffixLocked(boundary int, reason string) {
+	s.stopRunForLocked(reason)
+	for t, done := range s.done {
+		for n := range done {
+			if n >= boundary {
+				path := s.trackSegPath(t, n)
+				_ = os.Remove(path)
+				delete(s.mkvSources, path)
+				delete(done, n)
+			}
+		}
+	}
+	for _, completed := range s.completedDeliveries {
+		for n := range completed {
+			if n >= boundary {
+				delete(completed, n)
+			}
+		}
+	}
+	for t, delivered := range s.mkvDelivery {
+		if delivered.segment >= boundary {
+			delete(s.mkvDelivery, t)
+		}
+	}
+	for delivery := range s.writingSegments {
+		if delivery.last >= boundary {
+			delivery.retired = true
+		}
+	}
+	if boundary < s.startupBufferEndLocked() {
+		clear(s.startupBuffered)
+	}
+	if s.resumeWarm != nil {
+		s.resumeWarm.encoder.seal()
+		s.resumeWarm = nil
+	}
+	s.endSeg = -1
 }
 
 func sourceLimitedDecision(d core.Decision, info core.MediaInfo, picture *videoContract) core.Decision {

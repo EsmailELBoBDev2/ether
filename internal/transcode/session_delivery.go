@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -133,15 +134,33 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 	s.reqSeq++
 	seq := s.reqSeq
 	s.mu.Unlock()
+	var delivery *segmentDeliveryEvidence
+	trackDelivery := func(last int) {
+		if r.Method != http.MethodGet || r.Header.Get("Range") != "" {
+			return
+		}
+		if delivery == nil {
+			delivery = &segmentDeliveryEvidence{}
+			r = r.WithContext(context.WithValue(r.Context(), segmentDeliveryEvidenceKey{}, delivery))
+			if s.writingSegments == nil {
+				s.writingSegments = make(map[*segmentDeliveryEvidence]struct{})
+			}
+			s.writingSegments[delivery] = struct{}{}
+		}
+		*delivery = segmentDeliveryEvidence{last: last}
+	}
 	tracked := false
 	superseded := false
 	waitingRun := 0
 	defer func() {
-		if !tracked {
+		if !tracked && delivery == nil {
 			return
 		}
 		s.mu.Lock()
-		s.endFetchLocked(t, n)
+		if tracked {
+			s.endFetchLocked(t, n)
+		}
+		delete(s.writingSegments, delivery)
 		s.mu.Unlock()
 	}()
 	for {
@@ -198,36 +217,42 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 					return
 				}
 			}
+			trackDelivery(n)
 			s.mu.Unlock()
 			s.setSegmentHeaders(w)
 			armSegmentDeadline(w)
 			s.serveCounted(w, r, s.segName(n), time.Time{}, bytes.NewReader(data), t, n)
 			return
 		}
-		paths, availability := s.segmentFilesLocked(t, n, r.Method)
-		if availability == segmentRetry {
-			s.mu.Unlock()
-			continue
-		}
-		if availability == segmentReady && !s.startupBufferReadyLocked(t, n) {
+		// The opening response depends on the lead window as well as its own
+		// file. Schedule the first hole through the same wait as a cache miss.
+		var paths []string
+		availability := segmentPending
+		dependency := n
+		if missing := s.startupBufferDependencyLocked(t, n); missing >= 0 && missing != n {
+			dependency = missing
+			seekSegment = dependency
+			if s.measuredMKV {
+				seekSegment = min(seekSegment, len(s.measuredMKVCuts))
+			}
 			if !s.startupWaitLogged {
 				s.startupWaitLogged = true
 				s.log.Warn("holding first HLS media response for startup buffer", "segment", n, "track", t, "required", s.startupSegments)
 			}
-			ch := s.changed
-			s.mu.Unlock()
-			select {
-			case <-ch:
+		} else {
+			paths, availability = s.segmentFilesLocked(t, n, r.Method)
+			if availability == segmentRetry {
+				s.mu.Unlock()
 				continue
-			case <-r.Context().Done():
-				return
-			case <-timeout.C:
-				s.log.Warn("timed out waiting for startup buffer", "segment", n)
-				http.Error(w, "timed out waiting for segment", http.StatusGatewayTimeout)
-				return
 			}
 		}
 		if availability == segmentReady {
+			if s.waitsForStartupBufferLocked(t, n) {
+				if s.startupBuffered == nil {
+					s.startupBuffered = make(map[int]bool)
+				}
+				s.startupBuffered[t] = true
+			}
 			s.log.Debug("segment ready to send", "segment", n, "track", t,
 				"planned_duration", s.liveDurationLocked(t, n), "ready_after", time.Since(waitStart), "restarts", restarts)
 			var timing *firstSegmentTiming
@@ -242,6 +267,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 				s.mu.Unlock()
 				continue
 			}
+			trackDelivery(n + len(paths) - 1)
 			s.pruneLocked()
 			s.mu.Unlock()
 			if s.serveFiles(w, r, paths, t, n) {
@@ -257,7 +283,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			continue
 		}
 		waitTail := availability == segmentFinalizing
-		if stale && !waitTail && !s.replacementCoversSegmentLocked(t, n) {
+		if stale && !waitTail && !s.replacementCoversSegmentLocked(t, dependency) {
 			s.mu.Unlock()
 			s.writeMediaStartError(w, "segment", t, n, errStartSuperseded)
 			return
@@ -314,7 +340,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			}
 			// The cap covers the empty position and what follows it, never
 			// a segment before it: a seek back there still has media.
-			if s.emptyRuns >= emptyRestartCap && n >= s.emptyAt && (s.lastReal < 0 || n > s.lastReal) && !s.segmentPublishedLocked(t, n) {
+			if s.emptyRuns >= emptyRestartCap && seekSegment >= s.emptyAt && (s.lastReal < 0 || seekSegment > s.lastReal) && !s.segmentPublishedLocked(t, seekSegment) {
 				s.mu.Unlock()
 				s.log.Warn("segment unavailable after empty restarts", "segment", n, "lastReal", s.lastReal, "emptyAt", s.emptyAt)
 				http.Error(w, "segment unavailable", http.StatusBadGateway)
@@ -403,30 +429,34 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 	}
 }
 
-// startupBufferReadyLocked holds the first response until a client-specific
-// leading buffer is on disk. Some players accept a slow first segment but give
-// the immediately following request only a few milliseconds; serving the
-// opening segment alone lets the player cancel before the next one is ready.
-func (s *Session) startupBufferReadyLocked(t, n int) bool {
-	if s.replayOpeningActiveLocked(t) || s.startupSegments <= 1 || n != s.startupSegment || s.liveInput || s.startupBuffered[t] {
-		return true
+// startupBufferDependencyLocked returns the first missing fragment of the
+// opening lead, or -1 when the window is complete or does not apply.
+func (s *Session) startupBufferDependencyLocked(t, n int) int {
+	if !s.waitsForStartupBufferLocked(t, n) {
+		return -1
 	}
-	end := n + s.startupSegments
+	end := s.startupBufferEndLocked()
+	for i := n; i < end; i++ {
+		if !s.segmentPublishedLocked(t, i) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (s *Session) waitsForStartupBufferLocked(t, n int) bool {
+	return n == s.startupSegment && s.startupSegments > 1 && !s.liveInput &&
+		!s.startupBuffered[t] && !s.replayOpeningActiveLocked(t)
+}
+
+func (s *Session) startupBufferEndLocked() int {
+	end := s.startupSegment + s.startupSegments
 	if s.total > 0 {
 		end = min(end, s.total)
 	} else if s.measuredMKVEOF {
 		end = min(end, len(s.measuredMKVCuts))
 	}
-	for i := n; i < end; i++ {
-		if !s.segmentPublishedLocked(t, i) {
-			return false
-		}
-	}
-	if s.startupBuffered == nil {
-		s.startupBuffered = make(map[int]bool)
-	}
-	s.startupBuffered[t] = true
-	return true
+	return end
 }
 
 // emptyAliasSize reports whether an in-GOP placeholder segment is written
@@ -1187,6 +1217,15 @@ func (s *Session) writeFileDeliveryError(w http.ResponseWriter, resource string,
 	s.writeMediaStartError(w, resource, track, segment, err)
 }
 
+type segmentDeliveryEvidenceKey struct{}
+
+// A discarded suffix may still be on the wire. Its delivery can prove
+// playback happened, but cannot confirm the replacement bytes reached the client.
+type segmentDeliveryEvidence struct {
+	last    int
+	retired bool // guarded by Session.mu
+}
+
 // serveCounted is http.ServeContent with delivery goodput measured over
 // the write phase only (the wait for ffmpeg already happened).
 func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name string, mod time.Time, content io.ReadSeeker, t, n int) {
@@ -1276,6 +1315,9 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.playbackDelivered = true
+	if evidence, _ := r.Context().Value(segmentDeliveryEvidenceKey{}).(*segmentDeliveryEvidence); evidence != nil && evidence.retired {
+		return
+	}
 	// Audio, retries, stale representations and overlapping requests cannot
 	// manufacture sequential video progress or drain another rung's buffer.
 	if n >= s.lastReq-3 && n <= s.lastReq+512 {

@@ -270,12 +270,12 @@ func TestRokuStartupBufferStartsAtResumeSegment(t *testing.T) {
 		total:           41,
 		sessionDelivery: sessionDelivery{done: []map[int]bool{{39: true}}},
 	}
-	if s.startupBufferReadyLocked(0, 39) {
-		t.Fatal("resume start was released without a following segment")
+	if missing := s.startupBufferDependencyLocked(0, 39); missing != 40 {
+		t.Fatalf("resume start dependency = %d, want 40", missing)
 	}
 	s.done[0][40] = true
-	if !s.startupBufferReadyLocked(0, 39) {
-		t.Fatal("resume start waited beyond the end of the title")
+	if missing := s.startupBufferDependencyLocked(0, 39); missing != -1 {
+		t.Fatalf("resume start dependency = %d, want none", missing)
 	}
 }
 

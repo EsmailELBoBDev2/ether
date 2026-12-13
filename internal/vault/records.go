@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
@@ -210,6 +211,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 	}
 	var written bool
 	var writtenLoc location
+	var checkedCap *quotaCap
 	var quotaUsed int64
 	var quotaCount int
 	titleKey := releaseparse.NormalizeTitle(info.Title)
@@ -286,10 +288,10 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			if e != nil {
 				return e
 			}
-			if r.Torrent != nil && len(r.Torrent.Files) > 0 && r.Layout == nil {
+			if r.Torrent != nil && r.Layout == nil {
 				var m []Member
 				for _, f := range r.Torrent.Files {
-					m = append(m, Member{Size: f.Size, Season: f.Season, Episode: f.Episode})
+					m = append(m, Member{Name: f.Path, Size: f.Size, Season: f.Season, Episode: f.Episode})
 				}
 				if e = members(ctx, tx, k, m); e != nil {
 					return e
@@ -335,18 +337,21 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 				}
 			}
 		}
-		if write {
-			if enforceCap {
-				if err := v.evict(ctx, tx, k); err != nil {
-					return err
-				}
+		cap := v.cap.Load()
+		if enforceCap && cap != nil && (write || !cap.checked.Load()) {
+			if err := v.evictAtCap(ctx, tx, cap.bytes, k); err != nil {
+				return err
 			}
-			if v.Events != nil && v.capBytes.Load() > 0 {
-				_ = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0), count(*) FROM vault_releases WHERE dead=0`).Scan(&quotaUsed, &quotaCount)
-			}
+			checkedCap = cap
+		}
+		if (write || checkedCap != nil) && v.Events != nil && cap != nil {
+			_ = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0), count(*) FROM vault_releases WHERE dead=0`).Scan(&quotaUsed, &quotaCount)
 		}
 		return nil
 	})
+	if e == nil && checkedCap != nil {
+		checkedCap.checked.Store(true)
+	}
 	if e == nil && written && v.Events != nil {
 		v.publishEvent(events.EventVaultRecordStored, events.VaultRecordStoredPayload{
 			VaultKey:        string(k),
@@ -357,9 +362,9 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			CompressedBytes: int64(writtenLoc.length),
 			PackID:          writtenLoc.pack,
 		}, events.WithCorrelation(events.Correlation{TitleID: titleKey}))
-		if capBytes := v.capBytes.Load(); capBytes > 0 {
-			v.checkQuotaWarning(quotaUsed, capBytes, quotaCount)
-		}
+	}
+	if e == nil && (written || checkedCap != nil) && v.Events != nil {
+		v.checkQuotaWarning(quotaUsed, v.capBytes(), quotaCount)
 	}
 	return k, e
 }
@@ -385,7 +390,10 @@ func (v *library) emitPayloadMissing(ctx context.Context, k Key, packID string) 
 const quotaEvicted = 2
 
 func (v *library) evict(ctx context.Context, tx *sql.Tx, keep ...Key) error {
-	limit := v.capBytes.Load()
+	return v.evictAtCap(ctx, tx, v.capBytes(), keep...)
+}
+
+func (v *library) evictAtCap(ctx context.Context, tx *sql.Tx, limit int64, keep ...Key) error {
 	if limit <= 0 {
 		return nil
 	}
@@ -449,14 +457,43 @@ func members(ctx context.Context, tx *sql.Tx, k Key, m []Member) error {
 	if _, e := tx.ExecContext(ctx, "DELETE FROM vault_members WHERE key=?", k); e != nil {
 		return e
 	}
+	if _, e := tx.ExecContext(ctx, "DELETE FROM vault_member_episodes WHERE key=?", k); e != nil {
+		return e
+	}
 	for i, f := range m {
-		_, e := tx.ExecContext(ctx, "INSERT INTO vault_members(key,member,season,episode,size) VALUES(?,?,?,?,?)", k, i, f.Season, f.Episode, f.Size)
+		primary := core.EpisodeNumber{Season: f.Season, Episode: f.Episode}
+		info, episodes := releaseparse.ParseEpisodeMember(f.Name)
+		if len(info.Seasons) == 0 {
+			for j := range episodes {
+				episodes[j].Season = f.Season
+			}
+		}
+		if primary.Episode == 0 && len(episodes) > 0 {
+			primary = episodes[0]
+		}
+		_, e := tx.ExecContext(ctx, "INSERT INTO vault_members(key,member,season,episode,size) VALUES(?,?,?,?,?)", k, i, primary.Season, primary.Episode, f.Size)
 		if e != nil {
 			return e
+		}
+		// Explicit coordinates may use a different numbering scheme. Only
+		// add filename coordinates when they agree with the primary episode.
+		if len(episodes) < 2 || !slices.Contains(episodes, primary) {
+			continue
+		}
+		for _, episode := range episodes {
+			if episode == primary {
+				continue
+			}
+			_, e := tx.ExecContext(ctx, `INSERT INTO vault_member_episodes(key,member,season,episode) VALUES(?,?,?,?)
+				ON CONFLICT(key,season,episode,member) DO NOTHING`, k, i, episode.Season, episode.Episode)
+			if e != nil {
+				return e
+			}
 		}
 	}
 	return nil
 }
+
 func (v *library) SetLayout(ctx context.Context, k Key, l Layout) error {
 	first := map[int][]byte{}
 	remaining := 2 << 20

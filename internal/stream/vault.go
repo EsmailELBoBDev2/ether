@@ -201,9 +201,9 @@ func (p *plan) vaultLayout(ctx context.Context, cacheID string) *vault.Layout {
 		if n, err := readPlan(ctx, b.e, b.rel, q, prefix[:want], 0, b.prio, b.fo); err == nil && n == want {
 			m.PrefixHash = fmt.Sprintf("%x", sha256.Sum256(prefix[:n]))
 		}
-		info := releaseparse.Parse(path.Base(name))
-		if len(info.Seasons) > 0 && len(info.Episodes) > 0 {
-			m.Season, m.Episode = info.Seasons[0], info.Episodes[0]
+		_, episodes := releaseparse.ParseEpisodeMember(name)
+		if len(episodes) > 0 {
+			m.Season, m.Episode = episodes[0].Season, episodes[0].Episode
 		}
 		for _, x := range snapshot.ext {
 			m.Extents = append(m.Extents, vault.Extent{File: q.vols[x.vol].idx, Offset: x.off, Size: x.size})

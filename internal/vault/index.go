@@ -48,6 +48,9 @@ CREATE INDEX vault_nzb_name_size ON vault_releases(name,size) WHERE kind='usenet
 CREATE INDEX vault_speed_sample ON vault_releases(added DESC, key) WHERE kind='usenet' AND dead=0 AND segments>0;
 `)
 	store.Register("vault", 6, `ALTER TABLE vault_releases ADD COLUMN owner_match INTEGER NOT NULL DEFAULT 0;`)
+	store.Register("vault", 7, `
+CREATE TABLE vault_member_episodes(key TEXT NOT NULL, member INTEGER NOT NULL, season INTEGER NOT NULL, episode INTEGER NOT NULL, PRIMARY KEY(key,season,episode,member));
+`)
 }
 
 const columns = "key,kind,name,title_key,tmdb,year,season,episode,size,segments,source,added,last_used,uses,health,health_at,private,profile_fp,info,cache_id,owner_match"
@@ -121,8 +124,12 @@ func (v *library) Search(ctx context.Context, r core.SearchRequest) ([]Entry, er
 	q := "((tmdb=? AND tmdb<>0) OR (title_key=? AND title_key<>'' AND (tmdb=0 OR ?=0)))"
 	a := []any{r.IDs.TMDB, title, r.IDs.TMDB}
 	if r.Episode > 0 {
-		q += " AND ((season=? AND episode=?) OR EXISTS(SELECT 1 FROM vault_members m WHERE m.key=r.key AND m.season=? AND m.episode=?))"
-		a = append(a, r.Season, r.Episode, r.Season, r.Episode)
+		q += ` AND (
+			(season=? AND episode=?)
+			OR EXISTS(SELECT 1 FROM vault_members m WHERE m.key=r.key AND m.season=? AND m.episode=?)
+			OR EXISTS(SELECT 1 FROM vault_member_episodes m WHERE m.key=r.key AND m.season=? AND m.episode=?)
+		)`
+		a = append(a, r.Season, r.Episode, r.Season, r.Episode, r.Season, r.Episode)
 	} else {
 		q += " AND season=0 AND episode=0 AND NOT EXISTS(SELECT 1 FROM vault_members m WHERE m.key=r.key AND m.episode>0) AND (?=0 OR year=? OR (tmdb<>0 AND tmdb=?))"
 		a = append(a, r.Year, r.Year, r.IDs.TMDB)
@@ -259,58 +266,12 @@ func decodeVaultMedia(raw string) (core.MediaInfo, bool) {
 	return rec.Info, true
 }
 
-func (v *library) preloadTracks(ctx context.Context) {
-	if v.DB == nil {
-		return
-	}
-	rows, err := v.DB.QueryContext(ctx, `SELECT key, season, episode, info_json FROM vault_tracks ORDER BY updated_at DESC LIMIT ?`, maxVaultTrackCache+1)
-	if err != nil {
-		return
-	}
-	defer rows.Close()
-	loaded := make(map[trackKey]core.MediaInfo)
-	count := 0
-	for rows.Next() {
-		var k Key
-		var season, episode int
-		var raw string
-		if err := rows.Scan(&k, &season, &episode, &raw); err != nil {
-			continue
-		}
-		count++
-		if count > maxVaultTrackCache {
-			break
-		}
-		if info, ok := decodeVaultMedia(raw); ok {
-			loaded[trackKey{key: k, season: season, episode: episode}] = info
-		}
-	}
-	if rows.Err() != nil {
-		return
-	}
-	v.trackMu.Lock()
-	v.tracks = loaded
-	v.tracksLoaded = count <= maxVaultTrackCache
-	v.trackMu.Unlock()
-}
-
 func (v *library) Tracks(ctx context.Context, key Key, season, episode int) (core.MediaInfo, bool, error) {
 	if key == "" {
 		return core.MediaInfo{}, false, nil
 	}
-	tk := trackKey{key: key, season: season, episode: episode}
-	v.trackMu.RLock()
-	if v.tracks != nil {
-		if info, ok := v.tracks[tk]; ok {
-			v.trackMu.RUnlock()
-			return core.CloneMediaInfo(info), true, nil
-		}
-	}
-	complete := v.tracksLoaded
-	v.trackMu.RUnlock()
-	if complete || v.DB == nil {
-		return core.MediaInfo{}, false, nil
-	}
+	// The database is shared by vault instances. Read the indexed row so
+	// another instance's inserts, updates and deletes are visible here.
 	var raw string
 	err := v.DB.QueryRowContext(ctx, `SELECT info_json FROM vault_tracks WHERE key=? AND season=? AND episode=?`, key, season, episode).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -320,18 +281,7 @@ func (v *library) Tracks(ctx context.Context, key Key, season, episode int) (cor
 		return core.MediaInfo{}, false, err
 	}
 	info, ok := decodeVaultMedia(raw)
-	if !ok {
-		return core.MediaInfo{}, false, nil
-	}
-	v.trackMu.Lock()
-	if v.tracks == nil {
-		v.tracks = make(map[trackKey]core.MediaInfo)
-	}
-	if len(v.tracks) < maxVaultTrackCache {
-		v.tracks[tk] = core.CloneMediaInfo(info)
-	}
-	v.trackMu.Unlock()
-	return info, true, nil
+	return info, ok, nil
 }
 
 func (v *library) SetTracks(ctx context.Context, key Key, season, episode int, info core.MediaInfo) error {
@@ -343,24 +293,12 @@ func (v *library) SetTracks(ctx context.Context, key Key, season, episode int, i
 	if err != nil {
 		return err
 	}
-	if _, err := v.DB.ExecContext(ctx, `INSERT INTO vault_tracks(key,season,episode,info_json,updated_at) VALUES(?,?,?,?,?)
+	_, err = v.DB.ExecContext(ctx, `INSERT INTO vault_tracks(key,season,episode,info_json,updated_at) VALUES(?,?,?,?,?)
 		ON CONFLICT(key,season,episode) DO UPDATE SET info_json=excluded.info_json,updated_at=excluded.updated_at`,
-		key, season, episode, string(raw), v.Now().Unix()); err != nil {
-		return err
-	}
-	tk := trackKey{key: key, season: season, episode: episode}
-	v.trackMu.Lock()
-	if v.tracks == nil {
-		v.tracks = make(map[trackKey]core.MediaInfo)
-	}
-	if _, exists := v.tracks[tk]; !exists && len(v.tracks) >= maxVaultTrackCache {
-		v.tracksLoaded = false
-	} else {
-		v.tracks[tk] = clean
-	}
-	v.trackMu.Unlock()
-	return nil
+		key, season, episode, string(raw), v.Now().Unix())
+	return err
 }
+
 func (v *library) update(ctx context.Context, k Key, set string, a ...any) error {
 	r, e := v.DB.ExecContext(ctx, "UPDATE vault_releases SET "+set+" WHERE key=? AND dead=0", append(a, k)...)
 	if e != nil {
@@ -415,17 +353,10 @@ func (v *library) Purge(ctx context.Context, k Key) error {
 		return err
 	}
 	_, _ = v.DB.ExecContext(ctx, `DELETE FROM vault_tracks WHERE key=?`, k)
-	v.trackMu.Lock()
-	for tk := range v.tracks {
-		if tk.key == k {
-			delete(v.tracks, tk)
-		}
-	}
-	v.trackMu.Unlock()
 	return nil
 }
 func (v *library) Stats(ctx context.Context) (Stats, error) {
-	s := Stats{CapBytes: v.capBytes.Load()}
+	s := Stats{CapBytes: v.capBytes()}
 	e := v.DB.QueryRowContext(ctx, `SELECT count(CASE WHEN dead=0 THEN 1 END),COALESCE(sum(CASE WHEN dead=0 THEN len ELSE 0 END),0),COALESCE(sum(avoided),0),COALESCE(sum(searches_avoided),0) FROM vault_releases`).Scan(&s.Releases, &s.Bytes, &s.GrabsAvoided, &s.SearchesAvoided)
 	return s, e
 }

@@ -291,7 +291,7 @@ func (c *KindCatalog) runFacetExpansion(ctx context.Context, run *plugins.Expand
 		}
 		return normalized, nil
 	}
-	return c.runManagedExpansion(ctx, run, rec, routePath, target.facet, target.valueKey, target.req, prepare,
+	return c.runManagedExpansion(ctx, run, rec, routePath, target.facet, target.valueKey, target.req, nil, prepare,
 		func(bool) { firstPage() })
 }
 
@@ -568,7 +568,7 @@ func (c *KindCatalog) runContainerExpansion(ctx context.Context, run *plugins.Ex
 		return c.validateContainerExpandItems(ctx, rec, container, knownAncestors, items)
 	}
 	req := core.KindExpandRequest{ParentID: container.ID, Level: container.Level}
-	return c.runManagedExpansion(ctx, run, rec, routePath, containerExpandFacet, container.ID, req, prepare,
+	return c.runManagedExpansion(ctx, run, rec, routePath, containerExpandFacet, container.ID, req, &container, prepare,
 		func(more bool) {
 			if more {
 				firstPage()
@@ -594,11 +594,20 @@ func (c *KindCatalog) containerExpansionCurrent(ctx context.Context, rec plugini
 		return false
 	}
 	counts, err := c.items.ParentCountsMany(ctx, libID, []core.ItemRef{parent.Ref})
-	if err != nil || counts[parent.Ref].ChildCount < max(1, parent.ChildCount) {
+	if err != nil {
 		return false
 	}
+	stored := counts[parent.Ref].ChildCount
 	if hasExp {
-		return true
+		// A terminal response can confirm an overstated child count. Reopen
+		// when the provider announces more children or stored children disappear.
+		if stored < parent.ChildCount && (parent.ChildCount > exp.DeclaredChildren || stored < exp.StoredChildren) {
+			return false
+		}
+		return allowStored || stored > 0
+	}
+	if stored < max(1, parent.ChildCount) {
+		return false
 	}
 	_, sampleAt, err := c.items.ChildrenFreshness(ctx, libID, parent.Ref)
 	return err == nil && !sampleAt.IsZero() && now.Sub(sampleAt) < ttl
@@ -784,7 +793,7 @@ func (c *KindCatalog) runContainerHydration(
 
 	// Each branch gets its first page before the viewer is unblocked.
 	// This fallback path has no admitted continuation job slot.
-	_ = c.runExpansionPages(bgCtx, rec, containerExpandFacet, parentItem.ID, len(levels),
+	_ = c.runExpansionPages(bgCtx, rec, containerExpandFacet, parentItem.ID, &parentItem, len(levels),
 		fetch, prepare, nil, nil, signalFirst)
 }
 

@@ -419,6 +419,8 @@ func TestMigration17BackfillFromPre17Schema(t *testing.T) {
 		`ALTER TABLE plugin_facet_expansions DROP COLUMN attempt_id`,
 		`ALTER TABLE plugin_facet_expansions DROP COLUMN kind_revision`,
 		`ALTER TABLE plugin_facet_expansions DROP COLUMN resume`,
+		`ALTER TABLE plugin_facet_expansions DROP COLUMN declared_children`,
+		`ALTER TABLE plugin_facet_expansions DROP COLUMN stored_children`,
 		`DROP INDEX plugin_items_presence_pending`,
 		`DROP TABLE plugin_item_field_presence`,
 		`ALTER TABLE plugin_items DROP COLUMN presence_counted`,

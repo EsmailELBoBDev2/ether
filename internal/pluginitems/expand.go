@@ -25,22 +25,26 @@ func init() {
 ALTER TABLE plugin_facet_expansions ADD COLUMN attempt_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE plugin_facet_expansions ADD COLUMN kind_revision BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE plugin_facet_expansions ADD COLUMN resume TEXT NOT NULL DEFAULT '';
+ALTER TABLE plugin_facet_expansions ADD COLUMN declared_children BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE plugin_facet_expansions ADD COLUMN stored_children BIGINT NOT NULL DEFAULT 0;
 `)
 }
 
 // FacetExpansion is one durable row in plugin_facet_expansions recording the
 // latest on-demand expansion of a (plugin, kind, facet, value) slice.
 type FacetExpansion struct {
-	PluginID   string
-	KindKey    string
-	LibraryID  core.LibraryID
-	Facet      string
-	ValueKey   string
-	State      string
-	StartedAt  time.Time
-	FinishedAt time.Time
-	ItemsAdded int64
-	Error      string
+	PluginID         string
+	KindKey          string
+	LibraryID        core.LibraryID
+	Facet            string
+	ValueKey         string
+	State            string
+	StartedAt        time.Time
+	FinishedAt       time.Time
+	ItemsAdded       int64
+	Error            string
+	DeclaredChildren int
+	StoredChildren   int
 	// Outdated: the expansion ran under an earlier declaration of the kind
 	// (an older plugin), so it no longer counts as fresh.
 	Outdated bool
@@ -86,12 +90,12 @@ func (s *Service) GetFacetExpansion(ctx context.Context, pluginID, kindKey, face
 		current    int
 	)
 	err := s.db.QueryRowContext(ctx, `
-SELECT e.plugin_id, e.kind_key, e.library_id, e.facet, e.value_key, e.state, e.started_at, e.finished_at, e.items_added, e.error,
+SELECT e.plugin_id, e.kind_key, e.library_id, e.facet, e.value_key, e.state, e.started_at, e.finished_at, e.items_added, e.error, e.declared_children, e.stored_children,
 	CASE WHEN `+currentExpansionKind+` THEN 1 ELSE 0 END
 FROM plugin_facet_expansions e
 WHERE e.plugin_id = ? AND e.kind_key = ? AND e.facet = ? AND e.value_key = ?`,
 		pluginID, kindKey, facet, valueKey,
-	).Scan(&out.PluginID, &out.KindKey, &libID, &out.Facet, &out.ValueKey, &out.State, &startedAt, &finishedAt, &out.ItemsAdded, &out.Error, &current)
+	).Scan(&out.PluginID, &out.KindKey, &libID, &out.Facet, &out.ValueKey, &out.State, &startedAt, &finishedAt, &out.ItemsAdded, &out.Error, &out.DeclaredChildren, &out.StoredChildren, &current)
 	out.Outdated = current == 0
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -156,8 +160,15 @@ RETURNING resume, items_added`,
 	return attempt, err
 }
 
+// ExpansionChildCoverage describes what a terminal container expand covered.
+// Providers sometimes report total descendants rather than direct children.
+type ExpansionChildCoverage struct {
+	ParentRef        core.ItemRef
+	DeclaredChildren int
+}
+
 // FinishFacetExpansion records a result only for the still-current attempt.
-func (s *Service) FinishFacetExpansion(ctx context.Context, attempt ExpansionAttempt, state string, itemsAdded int, errMsg, resume string) error {
+func (s *Service) FinishFacetExpansion(ctx context.Context, attempt ExpansionAttempt, state string, itemsAdded int, errMsg, resume string, children ExpansionChildCoverage) error {
 	if attempt.id == "" {
 		return nil
 	}
@@ -169,10 +180,12 @@ func (s *Service) FinishFacetExpansion(ctx context.Context, attempt ExpansionAtt
 
 	_, err := s.db.ExecContext(ctx, `
 UPDATE plugin_facet_expansions AS e
-SET state = ?, finished_at = ?, items_added = ?, error = ?, resume = ?
+SET state = ?, finished_at = ?, items_added = ?, error = ?, resume = ?, declared_children = ?,
+	stored_children = (SELECT COALESCE(SUM(t.child_count), 0) FROM plugin_item_parent_tally t
+		WHERE t.library_id = e.library_id AND t.parent_ref = ?)
 WHERE plugin_id = ? AND kind_key = ? AND facet = ? AND value_key = ?
 AND attempt_id = ? AND state = ? AND `+currentExpansionKind,
-		state, s.Now().Unix(), itemsAdded, errMsg, resume,
+		state, s.Now().Unix(), itemsAdded, errMsg, resume, children.DeclaredChildren, string(children.ParentRef),
 		kind.PluginID, kind.KindKey, attempt.facet, attempt.valueKey, attempt.id, ExpansionStateRunning)
 	return err
 }

@@ -96,7 +96,7 @@ func fetchExpansionPage(ctx context.Context, call func(context.Context, plugins.
 
 type prepareExpansionItems func(int, []core.KindItem) ([]core.KindItem, error)
 
-func (c *KindCatalog) runManagedExpansion(ctx context.Context, run *plugins.ExpandJobRunner, rec pluginitems.KindRecord, path, facet, value string, req core.KindExpandRequest, prepare prepareExpansionItems, visible func(bool)) error {
+func (c *KindCatalog) runManagedExpansion(ctx context.Context, run *plugins.ExpandJobRunner, rec pluginitems.KindRecord, path, facet, value string, req core.KindExpandRequest, parent *core.KindItem, prepare prepareExpansionItems, visible func(bool)) error {
 	fetch := func(_ int, pos *expansionPosition) (expansionPage, error) {
 		req.Cursor = pos.Cursor
 		page, unsupported, err := fetchExpansionPage(ctx, run.Call, rec.PluginID, path, req, false)
@@ -113,10 +113,10 @@ func (c *KindCatalog) runManagedExpansion(ctx context.Context, run *plugins.Expa
 		run.SetProgress(fmt.Sprintf("%s: %s (%d items)", label, name, count))
 		visible(more)
 	}
-	return c.runExpansionPages(ctx, rec, facet, value, 1, fetch, prepare, run, progress, nil)
+	return c.runExpansionPages(ctx, rec, facet, value, parent, 1, fetch, prepare, run, progress, nil)
 }
 
-func (c *KindCatalog) runExpansionPages(ctx context.Context, rec pluginitems.KindRecord, facet, value string, branches int,
+func (c *KindCatalog) runExpansionPages(ctx context.Context, rec pluginitems.KindRecord, facet, value string, parent *core.KindItem, branches int,
 	fetch func(int, *expansionPosition) (expansionPage, error), prepare prepareExpansionItems, run *plugins.ExpandJobRunner,
 	progress func(int, bool), firstRound func(),
 ) error {
@@ -135,6 +135,11 @@ func (c *KindCatalog) runExpansionPages(ctx context.Context, rec pluginitems.Kin
 	began := time.Now()
 	added, accepted, pages := attempt.ItemsAdded, 0, 0
 	remaining := MaxKindExpandItems
+	var coverage pluginitems.ExpansionChildCoverage
+	if parent != nil {
+		coverage.ParentRef = parent.Ref
+		coverage.DeclaredChildren = parent.ChildCount
+	}
 	storeItems := func(branch int, items []core.KindItem, more bool) error {
 		if len(items) == 0 {
 			return nil
@@ -150,6 +155,13 @@ func (c *KindCatalog) runExpansionPages(ctx context.Context, rec pluginitems.Kin
 			added += count
 			if err != nil {
 				return err
+			}
+		}
+		if parent != nil {
+			for _, item := range items {
+				if item.ID == parent.ID {
+					coverage.DeclaredChildren = item.ChildCount
+				}
 			}
 		}
 		remaining -= len(items)
@@ -224,8 +236,13 @@ func (c *KindCatalog) runExpansionPages(ctx context.Context, rec pluginitems.Kin
 			pageCounts[i]++
 		}
 	}
-	if firstRound != nil && err == nil {
-		firstRound()
+	if firstRound != nil && err == nil && remaining > 0 {
+		for _, pos := range positions {
+			if !pos.Done {
+				firstRound()
+				break
+			}
+		}
 	}
 	for i := range positions {
 		for err == nil && remaining > 0 && !positions[i].Done && pageCounts[i] < MaxKindExpandPages {
@@ -251,7 +268,7 @@ func (c *KindCatalog) runExpansionPages(ctx context.Context, rec pluginitems.Kin
 	}
 	finCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if finishErr := c.items.FinishFacetExpansion(finCtx, attempt, state, added, message, resume); finishErr != nil {
+	if finishErr := c.items.FinishFacetExpansion(finCtx, attempt, state, added, message, resume, coverage); finishErr != nil {
 		c.log.Debug("could not record expansion result", "plugin", rec.PluginID, "kind", rec.KindKey, "err", finishErr)
 	}
 	c.log.Info("expansion finished", "plugin", rec.PluginID, "kind", rec.KindKey, "facet", facet,

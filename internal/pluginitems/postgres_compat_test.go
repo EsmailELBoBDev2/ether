@@ -438,7 +438,7 @@ func TestPostgresCompatQueries(t *testing.T) {
 		if err != nil || !ok || exp.State != ExpansionStateRunning {
 			t.Fatalf("GetFacetExpansion(running) = (%+v, %v, %v)", exp, ok, err)
 		}
-		if err := s.FinishFacetExpansion(ctx, attempt, ExpansionStateDone, 2, "", ""); err != nil {
+		if err := s.FinishFacetExpansion(ctx, attempt, ExpansionStateDone, 2, "", "", ExpansionChildCoverage{}); err != nil {
 			t.Fatalf("FinishFacetExpansion: %v", err)
 		}
 		exp, ok, err = s.GetFacetExpansion(ctx, musicPlugin, musicKind, "parent", string(artistRef))

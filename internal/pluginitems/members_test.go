@@ -148,7 +148,7 @@ func TestExpansionOutdatedByNewDeclaration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FinishFacetExpansion(ctx, attempt, ExpansionStateDone, 3, "", ""); err != nil {
+	if err := s.FinishFacetExpansion(ctx, attempt, ExpansionStateDone, 3, "", "", ExpansionChildCoverage{}); err != nil {
 		t.Fatal(err)
 	}
 	exp, ok, err := s.GetFacetExpansion(ctx, pluginID, kindKey, "__container__", "art-1")

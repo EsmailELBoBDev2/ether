@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -121,7 +122,7 @@ func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanReq
 		if height <= ceiling {
 			return false
 		}
-	} else if height <= ceiling && (failed == 0 || height < failed) {
+	} else if failed == 0 || height < failed {
 		return false
 	}
 	if !b.forceStartupAVC(req) {
@@ -168,6 +169,16 @@ func (b *Broker) forceStartupAVC(req *frontend.PlanRequest) bool {
 	return true
 }
 
+func markStartupAVC(d *core.Decision) {
+	const reason = "Used compatibility settings after a playback startup problem"
+	d.StartupAVC = true
+	if d.Reason == "" {
+		d.Reason = reason
+	} else if !strings.HasPrefix(d.Reason, reason) {
+		d.Reason = reason + ". " + d.Reason
+	}
+}
+
 // decideStartupAVC retains profile constraints and lowers the output height
 // when required by the declared H.264 level or delivery profile.
 func (b *Broker) decideStartupAVC(ps *core.PlaySession, req frontend.PlanRequest) (core.Decision, error) {
@@ -186,8 +197,7 @@ func (b *Broker) decideStartupAVC(ps *core.PlaySession, req frontend.PlanRequest
 			continue
 		}
 		if d, ok := constrainedH264(d, ps.Info, attempt.Caps, true); ok {
-			d.StartupAVC = true
-			d.Reason = "Startup recovery overrode playback capabilities; " + d.Reason
+			markStartupAVC(&d)
 			return d, nil
 		}
 	}

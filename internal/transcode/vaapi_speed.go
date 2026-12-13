@@ -221,11 +221,15 @@ func (c *vaapiSpeedCache) demandLocked(key vaapiSpeedKey, sessionDemand bool) (v
 					retryDelay = entry.retryDelay
 				}
 			case entry.result.current(st):
-				if entry.result.restored && !entry.resumed {
-					// A shutdown may have interrupted the climb to a higher rung.
-					entry.resumed = true
-					if higher, ok := higherToneSpeedKey(key, entry.result); ok {
+				if higher, ok := higherToneSpeedKey(key, entry.result); ok {
+					if entry.result.restored && !entry.resumed {
+						// A shutdown may have interrupted the climb to a higher rung.
+						entry.resumed = true
 						c.demandLocked(higher, false)
+					} else if sessionDemand && c.runs[higher] != nil {
+						// An unmeasured higher rung opens at the lower rung.
+						// Demand for playback there still lets calibration recover.
+						c.demandLocked(higher, true)
 					}
 				}
 				return entry.result, entry.done
@@ -739,7 +743,7 @@ func (m *Manager) admitReplacementDecisionFor(st *hardwareState, info core.Media
 	}
 	for _, other := range st.alternatives {
 		alternate := runSpec{Info: info, Decision: d, Accel: other.hw, Features: other.feat, waitDecode: d.ToneMap}
-		if height, _ := vaapiToneMapCapForState(other, info, d); height == 0 && alternate.usesHW() && graphFailure(alternate) == nil &&
+		if height, _ := vaapiToneMapCapForState(other, info, d); height == 0 && alternate.usesHardwarePipeline() && graphFailure(alternate) == nil &&
 			m.checkVAAPIToneFor(other, alternate, sessionID) == nil {
 			return nil
 		}

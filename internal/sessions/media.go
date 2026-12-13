@@ -889,7 +889,7 @@ func (b *Broker) httpOutputDecision(ps *core.PlaySession, caps core.ClientCaps, 
 		if !ok || dec.VideoCopy || dec.VideoCodec != "h264" {
 			return dec, false
 		}
-		dec.StartupAVC = true
+		markStartupAVC(&dec)
 		matched = profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "http")
 	}
 	if b.videoOff(caps) && decisionEncodesVideo(dec, ps.Info) {

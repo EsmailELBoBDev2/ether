@@ -1832,7 +1832,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 	// before committing to software for the entire run.
 	waitForToneMap := pic.tonemap && (accel == AccelVideoToolbox || accel == AccelNVENC || accel == AccelQSV || accel == AccelVAAPI || accel == AccelAMF)
 	waitForLiveHEVC := v.Codec == "hevc" && s.vaapiLiveOpening()
-	if s.waitDecode && !decodeOK && !s.SoftwareDecode && (waitForToneMap || waitForLiveHEVC) {
+	if s.waitDecode && !decodeOK && !s.SoftwareDecode && (waitForToneMap || waitForLiveHEVC || s.startupAVCHybrid()) {
 		if cache, ok := s.Features.decode.(*decodeProbeCache); ok {
 			decodeOK = cache.supportsWithin(s.Accel, v, 300*time.Millisecond)
 		}
@@ -1894,7 +1894,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 	case gpuOK && !gpuOff:
 		inputArgs = append(inputArgs, gpuInput...)
 		chain = append(chain, gpuFilters...)
-		if pic.setSAR != "" {
+		if pic.setSAR != "" && !s.startupAVCHybrid() {
 			chain = append(chain, pic.setSAR)
 		}
 		if accel == AccelQSV && slices.Contains(gpuFilters, "hwdownload") {
@@ -1913,7 +1913,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 			scale += ":format=nv12"
 		}
 		chain = append(chain, scale)
-		if pic.setSAR != "" {
+		if pic.setSAR != "" && !s.startupAVCHybrid() {
 			chain = append(chain, pic.setSAR)
 		}
 		hwFrames = true
@@ -2506,7 +2506,7 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 	// VAAPI's software-filter paths end in hwupload too. Output colour
 	// options after that upload cause FFmpeg to insert an impossible software
 	// conversion between VAAPI surfaces and the encoder.
-	p.encodeArgs = planEncodeArgs(s, pic, enc, codec, hwFrames || accel == AccelVAAPI)
+	p.encodeArgs = planEncodeArgs(s, pic, enc, codec, hwFrames || hw && accel == AccelVAAPI)
 	return p
 }
 
@@ -2518,7 +2518,8 @@ func toneMapped(chain []string, hwFrames bool) bool {
 		return true
 	}
 	g := strings.Join(chain, ",")
-	return strings.Contains(g, "tonemap") || strings.Contains(g, "libplacebo") || strings.Contains(g, "zscale")
+	return strings.Contains(g, "tonemap") || strings.Contains(g, "libplacebo") || strings.Contains(g, "zscale") ||
+		(strings.Contains(g, "scale_vt=") && strings.Contains(g, "color_transfer=bt709"))
 }
 
 func filterGraph(args []string) string {

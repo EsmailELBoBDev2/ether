@@ -268,8 +268,13 @@ func (b *Broker) persistStartupVideoFailures(ctx context.Context, key deviceKey,
 		if err != nil {
 			return err
 		}
-		result, err := b.deps.DB.ExecContext(ctx, `UPDATE sessions_play_caps SET failed_video=?
-			WHERE viewer_id=? AND protocol=? AND device_id=? AND failed_video=?`, string(data), key.viewer, string(key.protocol), key.device, previous)
+		// Failure observations keep their row alive even when the client did
+		// not recently send another declaration.
+		at := b.deps.Now().UnixMilli()
+		result, err := b.deps.DB.ExecContext(ctx, `UPDATE sessions_play_caps SET failed_video=?,
+			updated_at=CASE WHEN ? AND updated_at<? THEN ? ELSE updated_at END
+			WHERE viewer_id=? AND protocol=? AND device_id=? AND failed_video=?`,
+			string(data), create, at, at, key.viewer, string(key.protocol), key.device, previous)
 		if err != nil {
 			return err
 		}

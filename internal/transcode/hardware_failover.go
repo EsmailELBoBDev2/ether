@@ -145,7 +145,7 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 			continue
 		}
 		alternate := st != root || len(failed) != 0
-		if alternate && !spec.SoftwareDecode {
+		if alternate && !spec.SoftwareDecode && !spec.startupAVCHybrid() {
 			if cache, ok := spec.Features.decode.(*decodeProbeCache); ok {
 				cache.supportsWithin(spec.Accel, spec.Info.Video(), 300*time.Millisecond)
 			}
@@ -154,7 +154,7 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 				continue
 			}
 		}
-		spec.waitDecode = spec.Decision.ToneMap
+		spec.waitDecode = spec.Decision.ToneMap || spec.startupAVCHybrid()
 		plan := planVideo(spec, spec.Info.Video())
 		gpuTone := hardwareToneGraph(plan)
 		if plan.err != nil {
@@ -222,7 +222,8 @@ func (m *Manager) tryAlternateDecode(root *hardwareState, fallback *hardwareFail
 	_, next := m.selectRunHardware(root, spec, failed, session, func(next *runSpec, _ *hardwareState) {
 		m.guardDecode(next, "")
 	})
-	if !next.usesHardwarePipeline() || next.SoftwareDecode {
+	if !next.usesHardwarePipeline() || next.SoftwareDecode ||
+		(next.startupAVCHybrid() && !hasHardwareDecode(planVideo(next, next.Info.Video()).inputArgs)) {
 		return false
 	}
 	fallback.reject(spec.Accel, "hardware decoder failed")

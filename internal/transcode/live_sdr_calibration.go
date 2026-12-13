@@ -98,15 +98,20 @@ func (m *Manager) liveSDRIdentity(ctx context.Context, st *hardwareState) string
 	return hex.EncodeToString(sum[:])
 }
 
-func (c *vaapiSpeedCache) probeLiveSDRVulkan(ctx context.Context) vaapiToneMethod {
+func (c *vaapiSpeedCache) probeLiveSDRVulkan(ctx context.Context) (vaapiToneMethod, error) {
 	st := c.state()
 	candidates := vaapiToneCandidates(st.feat, st.hw, liveSDRKey.vaapiToneKey)
 	candidates = slices.DeleteFunc(candidates, func(method vaapiToneMethod) bool { return !method.usesVulkan() })
 	if len(candidates) == 0 || st.feat.vaapiVulkan.unavailable() {
-		return ""
+		return "", nil
 	}
-	d := hwDetector{runner: c.m.runner, ffmpeg: st.ffmpeg, log: c.m.log, background: true, vaapiVulkan: st.feat.vaapiVulkan}
-	return probeVAAPIToneMap(ctx, d, st.hw, st.ffprobe, c.m.tempDir, liveSDRKey.vaapiToneKey, candidates)
+	commands := &calibrationCommands{load: hardwareLoad{width: 160, height: 120}, device: st.hw.Device}
+	d := hwDetector{runner: c.m.runner, ffmpeg: st.ffmpeg, log: c.m.log, background: true, vaapiVulkan: st.feat.vaapiVulkan, calibration: commands}
+	method := probeVAAPIToneMap(ctx, d, st.hw, st.ffprobe, c.m.tempDir, liveSDRKey.vaapiToneKey, candidates)
+	if commands.deferred {
+		return "", errCalibrationDeferred
+	}
+	return method, nil
 }
 
 func (c *vaapiSpeedCache) prepareLiveSDRForIdentity(ctx context.Context, identity string) (vaapiSpeedResult, bool) {
@@ -135,33 +140,33 @@ func (c *vaapiSpeedCache) prepareLiveSDRForIdentity(ctx context.Context, identit
 		if finish == nil {
 			break
 		}
-		result, err = load(idle)
-		if errors.Is(err, sql.ErrNoRows) {
-			probe, cancel := context.WithTimeout(idle, 20*time.Second)
-			method := c.probeLiveSDRVulkan(probe)
-			var measureErr error
+		probe, cancel := context.WithTimeout(idle, 20*time.Second)
+		method, measureErr := c.probeLiveSDRVulkan(probe)
+		if measureErr == nil {
 			result, measureErr = c.benchmarkRoutes(probe, liveSDRKey, method, c.state().toneCapabilityRevision(), true)
-			cancel()
-			if idle.Err() == nil && measureErr != nil {
-				m.log.Warn("1080p SDR broadcast calibration route failed", "err", measureErr)
-			}
-			if idle.Err() == nil && !result.incomplete {
-				scale := 0
-				if result.cpuScale {
-					scale = 1
-				}
-				write, stop := context.WithTimeout(idle, 2*time.Second)
-				_, err = m.opts.decodeDB.ExecContext(write, `INSERT INTO transcode_live_sdr(identity, factor, hardware_scale, gpu_factor, gpu_method)
-					VALUES(?,?,?,?,?) ON CONFLICT(identity) DO NOTHING`, identity, result.cpu, scale, result.gpu, result.method)
-				stop()
-			}
 		}
+		cancel()
 		if !finish() {
 			continue // A viewer preempted the probe. Retry on the next idle interval.
+		}
+		if errors.Is(measureErr, errCalibrationDeferred) {
+			waitCalibrationRetry(ctx)
+			continue
+		}
+		if measureErr != nil {
+			m.log.Warn("1080p SDR broadcast calibration route failed", "err", measureErr)
 		}
 		if result.incomplete {
 			return vaapiSpeedResult{}, false
 		}
+		scale := 0
+		if result.cpuScale {
+			scale = 1
+		}
+		write, stop := context.WithTimeout(ctx, 2*time.Second)
+		_, err = m.opts.decodeDB.ExecContext(write, `INSERT INTO transcode_live_sdr(identity, factor, hardware_scale, gpu_factor, gpu_method)
+			VALUES(?,?,?,?,?) ON CONFLICT(identity) DO NOTHING`, identity, result.cpu, scale, result.gpu, result.method)
+		stop()
 		if err != nil {
 			m.log.Warn("Store 1080p SDR broadcast calibration", "err", err)
 			return vaapiSpeedResult{}, false

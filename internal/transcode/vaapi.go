@@ -3,6 +3,7 @@ package transcode
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -299,6 +300,9 @@ func probeVAAPIToneMap(ctx context.Context, d hwDetector, hw core.HWAccel, ffpro
 		args = append(args, encode...)
 		args = append(args, "-y", out)
 		if err := d.testRun(ctx, args); err != nil {
+			if errors.Is(err, errCalibrationDeferred) {
+				return ""
+			}
 			d.log.Debug("VAAPI HDR probe failed", "device", hw.Device, "method", method, "err", err)
 			continue
 		}

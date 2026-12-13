@@ -442,7 +442,11 @@ func (r hardwareRunner) Run(ctx context.Context, c Command) error {
 		return err
 	}
 	defer res.release()
-	err = r.Runner.Run(ctx, c)
+	return r.runReserved(ctx, c, res)
+}
+
+func (r hardwareRunner) runReserved(ctx context.Context, c Command, res *hardwareReservation) error {
+	err := r.Runner.Run(ctx, c)
 	if res != nil && err != nil && (errors.Is(context.Cause(ctx), errDownloadStalled) || ctx.Err() == context.DeadlineExceeded || (!c.hardwareProbe && ctx.Err() == nil)) {
 		res.coolDown()
 	}

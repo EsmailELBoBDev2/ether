@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -375,6 +376,7 @@ type hwDetector struct {
 	goos        string
 	log         *slog.Logger
 	background  bool
+	calibration *calibrationCommands
 	vaapiVulkan *vaapiVulkanState
 	// statDevice reports whether a VAAPI device node exists.
 	statDevice    func(string) bool
@@ -383,22 +385,50 @@ type hwDetector struct {
 }
 
 func (d hwDetector) testRun(ctx context.Context, args []string) error {
-	return d.testRunWithOutput(ctx, args, nil)
+	_, err := d.testRunTimed(ctx, args, nil, 20*time.Second)
+	return err
 }
 
-func (d hwDetector) testRunWithOutput(ctx context.Context, args []string, stdout io.Writer) error {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
+func (d hwDetector) testRunTimed(ctx context.Context, args []string, stdout io.Writer, limit time.Duration) (time.Duration, error) {
 	var stderr bytes.Buffer
-	err := d.runner.Run(ctx, Command{Path: d.ffmpeg, Args: args, Stdout: stdout, Stderr: d.vaapiVulkan.watch(args, &stderr), Background: d.background, hardwareProbe: true})
+	cmd := Command{Path: d.ffmpeg, Args: args, Stdout: stdout, Stderr: d.vaapiVulkan.watch(args, &stderr), Background: d.background, hardwareProbe: true}
+	run := func(ctx context.Context) error { return d.runner.Run(ctx, cmd) }
+	if calibration := d.calibration; calibration != nil {
+		if calibration.deferred {
+			return 0, errCalibrationDeferred
+		}
+		cmd.hardwareLoad = calibration.load
+		cmd.hardwareDevice = calibration.device
+		cmd.hardwareTry = true
+		if runner, ok := d.runner.(hardwareRunner); ok {
+			res, err := runner.gate.acquire(ctx, cmd, runner.log)
+			if errors.Is(err, errHardwareCapacity) {
+				calibration.deferred = true
+				return 0, errCalibrationDeferred
+			}
+			if err != nil {
+				return 0, err
+			}
+			defer res.release()
+			run = func(ctx context.Context) error { return runner.runReserved(ctx, cmd, res) }
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	start := time.Now()
+	err := run(ctx)
+	elapsed := time.Since(start)
+	if d.calibration != nil && ctx.Err() == context.DeadlineExceeded {
+		err = errors.Join(err, ctx.Err())
+	}
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if len(msg) > 300 {
 			msg = msg[len(msg)-300:]
 		}
-		return fmt.Errorf("%w: %s", err, msg)
+		return elapsed, fmt.Errorf("%w: %s", err, msg)
 	}
-	return nil
+	return elapsed, nil
 }
 
 // probeVAAPIRCModes checks which rate-control modes (QVBR, VBR, CBR, CQP)

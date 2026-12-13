@@ -24,23 +24,7 @@ func (s *Service) SearchTypeAhead(ctx context.Context, v *core.Viewer, d core.De
 	if q.SearchSupplements && offset == 0 {
 		ctx, offers = core.WithSearchOffers(ctx)
 	}
-	var page frontend.SearchPage
-	var confident bool
-	var err error
-	if q.SearchView == "" {
-		page, confident, err = s.search(ctx, v, d, query, q, true)
-	} else {
-		read := q
-		read.Limit++
-		read.Filter.Query = query
-		page.Page, err = s.LibraryItems(ctx, v, d, q.SearchView, read)
-		page.Continuation = frontend.ContinuationExhausted
-		if len(page.Page.Items) > q.Limit {
-			page.Page.Items = page.Page.Items[:q.Limit]
-			page.Continuation = frontend.ContinuationMore
-		}
-		confident = namesTitle(query, page.Page.Items)
-	}
+	page, confident, err := s.search(ctx, v, d, query, q, true)
 	if err != nil {
 		return frontend.TypeAheadPage{}, err
 	}

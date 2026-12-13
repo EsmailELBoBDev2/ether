@@ -1458,53 +1458,8 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 				}
 			}
 		}
-		// One fixed candidate window for every page: a window that grew with
-		// the offset ranked a different set per page, so pages repeated and
-		// skipped titles. Searches deeper than the window end with it.
-		window := pluginSearchWindow
-		subQ := q
-		subQ.Filter.Query = ""
-		hits, err := s.d.PluginLibraries.Search(ctx, lib, query, subQ, window)
-		if err != nil {
-			return core.Page{}, err
-		}
-		filtered, err := s.filterPluginTitles(ctx, v, hits, subQ)
-		if err != nil {
-			return core.Page{}, err
-		}
-		if ppl, ok := s.d.PluginLibraries.(PluginPeopleLibraries); ok && lib.Source != core.LibraryCollection && len(subQ.Filter.Facets) == 0 && len(subQ.Filter.TabRules) == 0 && subQ.Filter.TabFallback == "" {
-			_, peopleTitles, pErr := s.searchPluginPeopleInLibraries(ctx, v, []core.Library{lib}, ppl, query, subQ, 20)
-			if pErr != nil && errors.Is(pErr, context.Canceled) {
-				return core.Page{}, pErr
-			}
-			if len(peopleTitles) > 0 {
-				seen := make(map[core.RatingKey]bool, len(filtered)+len(peopleTitles))
-				for _, item := range filtered {
-					seen[item.Key] = true
-				}
-				for _, item := range peopleTitles {
-					if !seen[item.Key] {
-						seen[item.Key] = true
-						filtered = append(filtered, item)
-					}
-				}
-			}
-		}
-		if q.Sort.IsLastViewed() {
-			s.sortTitlesByLastViewed(ctx, v, filtered, q.Desc)
-		} else if q.Sort != "" {
-			if err := s.sortTitles(ctx, filtered, q); err != nil {
-				return core.Page{}, err
-			}
-		} else {
-			sort.SliceStable(filtered, func(i, j int) bool {
-				if filtered[i].SearchScore != filtered[j].SearchScore {
-					return filtered[i].SearchScore > filtered[j].SearchScore
-				}
-				return filtered[i].Key < filtered[j].Key
-			})
-		}
-		return slicePluginTitles(filtered, subQ)
+		page, _, err := s.searchPluginLibraryPage(ctx, v, lib, query, q)
+		return page.Page, err
 	}
 
 	offset := max(q.Offset, 0)
@@ -1912,6 +1867,47 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 	return slicePluginTitles(all, q)
 }
 
+func (s *Service) searchPluginLibraryPage(ctx context.Context, v *core.User, lib core.Library, query string, q frontend.ItemQuery) (frontend.SearchPage, bool, error) {
+	if s.pluginTitlesHidden(v) {
+		return searchWindowPage(query, nil, q, false, true), false, nil
+	}
+	ctx, pending := core.WithSearchPending(ctx)
+	subQ := q
+	subQ.Filter.Query = ""
+	subQ.Offset, subQ.Limit = 0, pluginSearchWindow
+	subQ.StartAt, subQ.AdjacentTo = 0, 0
+	hits, err := s.d.PluginLibraries.Search(ctx, lib, query, subQ, pluginSearchWindow)
+	if err != nil {
+		return frontend.SearchPage{}, false, err
+	}
+	filtered, err := s.filterPluginTitles(ctx, v, hits, subQ)
+	if err != nil {
+		return frontend.SearchPage{}, false, err
+	}
+	var peopleTitles []core.Title
+	if ppl, ok := s.d.PluginLibraries.(PluginPeopleLibraries); ok && lib.Source != core.LibraryCollection && len(subQ.Filter.Facets) == 0 && len(subQ.Filter.TabRules) == 0 && subQ.Filter.TabFallback == "" {
+		var pErr error
+		_, peopleTitles, pErr = s.searchPluginPeopleInLibraries(ctx, v, []core.Library{lib}, ppl, query, subQ, 20)
+		if errors.Is(pErr, context.Canceled) {
+			return frontend.SearchPage{}, false, pErr
+		}
+	}
+	filtered = mergeRankedSearchTitles(filtered, peopleTitles)
+	if q.Sort.IsLastViewed() {
+		s.sortTitlesByLastViewed(ctx, v, filtered, q.Desc)
+	} else if err := s.sortTitles(ctx, filtered, q); err != nil {
+		return frontend.SearchPage{}, false, err
+	}
+	if q.Limit <= 0 {
+		q.Limit = -1
+	}
+	page := searchWindowPage(query, filtered, q, pending.Pending(), false)
+	if q.AdjacentTo != 0 || q.StartAt != 0 {
+		page.Page, err = slicePluginTitles(filtered, q)
+	}
+	return page, namesTitle(query, filtered) || (len(filtered) > 0 && filtered[0].SearchScore >= pluginNamedScore), err
+}
+
 func (s *Service) filterPluginTitles(ctx context.Context, v *core.User, items []core.Title, q frontend.ItemQuery) ([]core.Title, error) {
 	items = s.dropHiddenCopies(ctx, v, items)
 	if len(items) == 0 {
@@ -2137,6 +2133,8 @@ func (s *Service) pluginSearchItems(ctx context.Context, v *core.User, query str
 	}
 	subQ := q
 	subQ.Filter.Query = ""
+	subQ.Offset, subQ.Limit = 0, window
+	subQ.StartAt, subQ.AdjacentTo = 0, 0
 	var targets []core.Library
 	for _, lib := range libs {
 		if !lib.IsPluginBacked() || !v.AllowsLibrary(lib.ID) || !s.PluginInGlobalSearch(ctx, lib.PluginID) {
@@ -2182,29 +2180,14 @@ func (s *Service) pluginSearchItems(ctx context.Context, v *core.User, query str
 			return nil, 0, err
 		}
 	}
-	var out []core.Title
-	at := make(map[core.RatingKey]int)
-	for _, group := range hits {
-		for _, item := range group {
-			best = max(best, item.SearchScore)
-			item.SearchScore = unscopedPluginScore(item.SearchScore)
-			if idx, seen := at[item.Key]; seen {
-				out[idx].SearchScore = max(out[idx].SearchScore, item.SearchScore)
-				continue
-			}
-			at[item.Key] = len(out)
-			out = append(out, item)
-		}
+	items = mergeRankedSearchTitles(hits...)
+	if len(items) > 0 {
+		best = items[0].SearchScore
 	}
-	if len(out) > 1 {
-		sort.SliceStable(out, func(i, j int) bool {
-			if out[i].SearchScore != out[j].SearchScore {
-				return out[i].SearchScore > out[j].SearchScore
-			}
-			return out[i].Popularity > out[j].Popularity
-		})
+	for i := range items {
+		items[i].SearchScore = unscopedPluginScore(items[i].SearchScore)
 	}
-	return out, best, nil
+	return items, best, nil
 }
 
 // unscopedPluginScore places a plugin library's relevance (1.0 for its

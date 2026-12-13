@@ -9,16 +9,14 @@ func (c *Catalog) episodeDateSQL(provider, rawDate, canonical string) (timestamp
 	manual := provider + "='manual'"
 	var canonicalDate, canonicalPrecision string
 	if canonical != "" {
-		const stored = "COALESCE(NULLIF(p.air_ts,0),NULLIF(t.released_ts,0))"
+		const stored = "COALESCE(NULLIF(p.air_ts,0),CASE WHEN t.release_known=1 THEN t.released_ts END)"
 		canonicalDate = " WHEN " + canonical + " THEN " + stored
 		// Canonical mirrors predate explicit precision. Keep the existing
 		// treatment of legacy timestamps that carry a time of day.
 		canonicalPrecision = " WHEN " + canonical + " AND " + stored + "%86400<>0 THEN 1"
 	}
 	timestamp = `CASE
-		WHEN d.key IS NOT NULL THEN CASE
-			WHEN ` + manual + ` THEN NULLIF(t.released_ts,-62135596800)
-			ELSE NULLIF(t.released_ts,0) END
+		WHEN d.key IS NOT NULL THEN CASE WHEN t.release_known=1 THEN NULLIF(t.released_ts,-62135596800) END
 		WHEN ` + manual + ` THEN CASE WHEN ` + rawDate + `<>'' THEN t.released_ts END` + canonicalDate + `
 		ELSE ` + c.scheduleDateSQL(rawDate) + ` END`
 	precise = `CASE

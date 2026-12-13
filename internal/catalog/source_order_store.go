@@ -151,7 +151,7 @@ func (c *Catalog) ensureOrderManifest(ctx context.Context, show *core.Title, ord
 		return struct{}{}, c.storeOrderManifest(ctx, show, order, rows)
 	})
 	if err != nil {
-		if stamp != 0 {
+		if stamp != 0 && !scheduleRefresh(ctx) {
 			return seasons, nil
 		}
 		return nil, err
@@ -355,7 +355,7 @@ func (c *Catalog) ensureOrderSeason(ctx context.Context, show *core.Title, order
 		}
 		return struct{}{}, c.refreshOrderSeason(ctx, show, order, season, source, ref)
 	})
-	if err != nil {
+	if err != nil && !scheduleRefresh(ctx) {
 		var stamp int64
 		if readErr := c.db.QueryRowContext(ctx, `SELECT fetched_at FROM catalog_order_seasons
  WHERE show_key=? AND provider=? AND order_kind=? AND season=?`, show.Key, order.Source, order.Kind, season.Season).Scan(&stamp); readErr == nil && stamp > 0 {

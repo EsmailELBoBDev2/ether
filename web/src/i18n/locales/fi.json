@@ -5073,7 +5073,6 @@
   "m_0d4f8dc6e8ce1f": "Kirjautuminen epäonnistui. Tarkista kirjautumistietosi.",
   "m_0d4fdda3f8fcec": "{ready} valmiina · seurataan {waiting} nimikkeen uusia julkaisuja",
   "m_0d506290fac311": "Ongelmia löytyi – palauta aiempi varmuuskopio",
-  "m_0d50ef2eda9957": "Milloin nimikkeet lisättiin Etheriin",
   "m_0d516fc65dc158": "Itse lisäämäsi nimikkeet",
   "m_0d520cff4c0719": "Lähetys epäonnistui",
   "m_0d523c82eb812b": "Tietokytkentä",
@@ -7757,6 +7756,7 @@
   "m_1438e945baf94e": "Valittu paikalliselle hyllylle",
   "m_1439c81a7276c7": "Kopioi komento",
   "m_143b6b6831a54a": "Lisää vähintään yksi indeksoija.",
+  "m_143cf9bd6bbc9c": "Luku",
   "m_143df1590001ae": "Hae kiinnityksiä",
   "m_143e42d7030e08": {
     "one": "{count} tili kunnossa",
@@ -9420,6 +9420,7 @@
   "m_1886b6c9f1654a": "Tallennetut asetukset vaativat huomiota",
   "m_1886bbc1b76db3": "Tarkista Plex välein",
   "m_18873cf3ef095a": "No connected Plex Media Servers found",
+  "m_18876ba9703723": "Elokuvan julkaisupäivä tai uusimman jakson esityspäivä",
   "m_18892f0692ed6d": "Katalogin nimikkeet",
   "m_188a0810efad77": "Katsoja {name} lisättiin, mutta Plex-kirjastojen käyttöoikeus epäonnistui: {err}",
   "m_188c24616b217f": "Fontin lisenssi",
@@ -12236,6 +12237,5 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} malli",
     "other": "{count} mallia"
-  },
-  "m_143cf9bd6bbc9c": "Luku"
+  }
 }

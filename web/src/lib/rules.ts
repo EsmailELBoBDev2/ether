@@ -275,6 +275,7 @@ export const FIELDS = localized<FieldMeta[]>(() => [
     kind: "date",
     ops: DATE_OPS,
     defaultOp: "within",
+    hint: t("Movie release date or latest episode air date"),
   },
   {
     field: "etherAdded",
@@ -905,7 +906,11 @@ export const SORTS = localized<{ value: CollectionSort; label: string; hint: str
     label: t("Latest season premiere"),
     hint: t("Premiere of the latest aired regular season; unknown dates last"),
   },
-  { value: "added", label: t("Date added"), hint: t("When titles entered Ether") },
+  {
+    value: "added",
+    label: t("Date added"),
+    hint: t("Movie release date or latest episode air date"),
+  },
   { value: "title", label: t("Title"), hint: t("Alphabetical") },
   {
     value: "personal",

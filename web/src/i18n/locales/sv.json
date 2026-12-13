@@ -5073,7 +5073,6 @@
   "m_0d4f8dc6e8ce1f": "Inloggningen misslyckades. Kontrollera dina referenser.",
   "m_0d4fdda3f8fcec": "{ready} klara · bevakar nya utgåvor för {waiting} titlar",
   "m_0d506290fac311": "Problem hittades – återställ en tidigare säkerhetskopia",
-  "m_0d50ef2eda9957": "När titlarna kom in i Ether",
   "m_0d516fc65dc158": "Titlar du lägger till själv",
   "m_0d520cff4c0719": "Uppladdningen misslyckades",
   "m_0d523c82eb812b": "Datakoppling",
@@ -7757,6 +7756,7 @@
   "m_1438e945baf94e": "Vald för den lokala hyllan",
   "m_1439c81a7276c7": "Kopiera kommando",
   "m_143b6b6831a54a": "Lägg till minst en indexerare.",
+  "m_143cf9bd6bbc9c": "Kapitel",
   "m_143df1590001ae": "Sök fästningar",
   "m_143e42d7030e08": {
     "one": "{count} konto fungerar",
@@ -9420,6 +9420,7 @@
   "m_1886b6c9f1654a": "Sparade inställningar behöver ses över",
   "m_1886bbc1b76db3": "Kontrollera Plex var",
   "m_18873cf3ef095a": "No connected Plex Media Servers found",
+  "m_18876ba9703723": "Filmens premiärdatum eller det senaste avsnittets sändningsdatum",
   "m_18892f0692ed6d": "Katalogtitlar",
   "m_188a0810efad77": "Tittaren {name} lades till, men åtkomsten till Plex-biblioteken misslyckades: {err}",
   "m_188c24616b217f": "Typsnittslicens",
@@ -12236,6 +12237,5 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} mall",
     "other": "{count} mallar"
-  },
-  "m_143cf9bd6bbc9c": "Kapitel"
+  }
 }

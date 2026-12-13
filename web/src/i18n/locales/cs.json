@@ -5323,7 +5323,6 @@
   "m_0d4f8dc6e8ce1f": "Přihlášení se nezdařilo. Zkontrolujte své přihlašovací údaje.",
   "m_0d4fdda3f8fcec": "Připraveno: {ready} · sledujeme nové verze pro {waiting} titulů",
   "m_0d506290fac311": "Nalezeny problémy — obnovte starší zálohu",
-  "m_0d50ef2eda9957": "Kdy tituly přibyly do Etheru",
   "m_0d516fc65dc158": "Tituly, které přidáte sami",
   "m_0d520cff4c0719": "Nahrávání selhalo",
   "m_0d523c82eb812b": "Datová vazba",
@@ -8143,6 +8142,7 @@
   "m_1438e945baf94e": "Vybráno pro místní polici",
   "m_1439c81a7276c7": "Kopírovat příkaz",
   "m_143b6b6831a54a": "Přidejte alespoň jeden indexer.",
+  "m_143cf9bd6bbc9c": "Kapitola",
   "m_143df1590001ae": "Hledat připnutí",
   "m_143e42d7030e08": {
     "few": "{count} účty v pořádku",
@@ -9886,6 +9886,7 @@
   "m_1886b6c9f1654a": "Uložená nastavení vyžadují pozornost",
   "m_1886bbc1b76db3": "Kontrolovat Plex každých",
   "m_18873cf3ef095a": "No connected Plex Media Servers found",
+  "m_18876ba9703723": "Datum uvedení filmu nebo datum vysílání nejnovější epizody",
   "m_18892f0692ed6d": "Tituly v katalogu",
   "m_188a0810efad77": "Divák {name} byl přidán, ale přístup ke knihovnám Plex se nepodařilo udělit: {err}",
   "m_188c24616b217f": "Licence písma",
@@ -12836,6 +12837,5 @@
     "many": "{count} šablony",
     "one": "{count} šablona",
     "other": "{count} šablon"
-  },
-  "m_143cf9bd6bbc9c": "Kapitola"
+  }
 }

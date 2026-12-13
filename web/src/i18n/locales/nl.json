@@ -5073,7 +5073,6 @@
   "m_0d4f8dc6e8ce1f": "Inloggen is mislukt. Controleer uw inloggegevens.",
   "m_0d4fdda3f8fcec": "{ready} gereed · volgt nieuwe releases voor {waiting} titels",
   "m_0d506290fac311": "Problemen gevonden — herstel een oudere back-up",
-  "m_0d50ef2eda9957": "Wanneer titels aan Ether zijn toegevoegd",
   "m_0d516fc65dc158": "Titels die je zelf toevoegt",
   "m_0d520cff4c0719": "Uploaden mislukt",
   "m_0d523c82eb812b": "Gegevenskoppeling",
@@ -7757,6 +7756,7 @@
   "m_1438e945baf94e": "Geselecteerd voor de lokale plank",
   "m_1439c81a7276c7": "Opdracht kopiëren",
   "m_143b6b6831a54a": "Voeg minstens één indexer toe.",
+  "m_143cf9bd6bbc9c": "Hoofdstuk",
   "m_143df1590001ae": "Pins doorzoeken",
   "m_143e42d7030e08": {
     "one": "{count} account in orde",
@@ -9420,6 +9420,7 @@
   "m_1886b6c9f1654a": "Opgeslagen instellingen vereisen aandacht",
   "m_1886bbc1b76db3": "Plex controleren elke",
   "m_18873cf3ef095a": "No connected Plex Media Servers found",
+  "m_18876ba9703723": "Releasedatum van de film of uitzenddatum van de nieuwste aflevering",
   "m_18892f0692ed6d": "Titels in catalogus",
   "m_188a0810efad77": "Kijker {name} toegevoegd, maar Plex-bibliotheektoegang is mislukt: {err}",
   "m_188c24616b217f": "Lettertypelicentie",
@@ -12236,6 +12237,5 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} sjabloon",
     "other": "{count} sjablonen"
-  },
-  "m_143cf9bd6bbc9c": "Hoofdstuk"
+  }
 }

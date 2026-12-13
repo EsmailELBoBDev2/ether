@@ -412,7 +412,7 @@ func (s *Service) moreLikeThis(ctx context.Context, title *core.Title, limit int
 }
 
 // readCache returns a snapshot of the cached value. The caller copies the
-// slices it exposes. Only callers outside client request paths opt into waiting.
+// slices it exposes. Recommendation request paths use wait=false.
 func (s *Service) readCache(ctx context.Context, key, sig string, wait bool, compute func(context.Context) ([]core.Hub, []core.Title, error)) (cacheEntry, error) {
 	s.mu.Lock()
 	e := s.cache[key]

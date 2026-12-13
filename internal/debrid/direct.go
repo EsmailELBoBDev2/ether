@@ -267,7 +267,8 @@ func (s *Service) directPayload(ctx context.Context, rel core.Release, mediaLink
 			return nil, fmt.Errorf("debrid: stream from %s: %w: %v", link.Host, core.ErrSourceUnavailable, sanitize(err))
 		}
 		ctype, _, _ = mime.ParseMediaType(resp.Header.Get("Content-Type"))
-		size = contentRangeTotal(resp.Header.Get("Content-Range"))
+		r, validRange := parseContentRange(resp.Header.Get("Content-Range"))
+		size = r.total
 		short := !mediaLink && size > 0 && (size < minDirectBytes || rel.Size > 0 && size < rel.Size/2)
 		text := strings.HasPrefix(ctype, "text/") || strings.Contains(ctype, "json") || strings.Contains(ctype, "xml")
 		if rel.OpensOnDemand() && (resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusTooEarly ||
@@ -296,7 +297,10 @@ func (s *Service) directPayload(ctx context.Context, rel core.Release, mediaLink
 			resp.Body.Close()
 			return nil, err
 		}
-		if resp.StatusCode != http.StatusPartialContent || text || size <= 0 || short {
+		// A host may return a larger prefix than the single byte requested.
+		// It must still start at zero and describe a consistent interval.
+		if resp.StatusCode != http.StatusPartialContent || text || size <= 0 || short ||
+			!validRange || r.first != 0 || (resp.ContentLength > 0 && resp.ContentLength-1 != r.last) {
 			if pending {
 				resp.Body.Close()
 				return nil, fmt.Errorf("debrid: stream from %s: %w", link.Host, core.ErrPreparing)
@@ -407,19 +411,6 @@ func pendingDirectLocation(resp *http.Response, original *url.URL) (*url.URL, ti
 		}
 	}
 	return next, delay
-}
-
-// contentRangeTotal is the complete length in "bytes 0-0/12345", or 0.
-func contentRangeTotal(v string) int64 {
-	_, total, ok := strings.Cut(v, "/")
-	if !ok {
-		return 0
-	}
-	n, err := strconv.ParseInt(strings.TrimSpace(total), 10, 64)
-	if err != nil || n <= 0 {
-		return 0
-	}
-	return n
 }
 
 var videoTypes = map[string]string{

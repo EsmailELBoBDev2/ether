@@ -13,7 +13,6 @@ import (
 	"net/http/httptrace"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2501,6 +2500,10 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 		case resp.StatusCode == http.StatusPartialContent:
 			if err := checkPartialResponse(resp, wireStart, wireEnd, wireSize); err != nil {
 				resp.Body.Close()
+				if err == errMissingContentRange && !core.IsSubtitleRead(ctx) && f.reroute(ctx, u, gen, start) {
+					lastErr, rerouted = err, true
+					continue
+				}
 				if short, ok := err.(*shortRangeError); ok {
 					short.host = resp.Request.URL.Host
 				}
@@ -2702,8 +2705,8 @@ func expiredRangeResponse(resp *http.Response, start, size int64) bool {
 	case http.StatusOK:
 		return start != 0 || resp.ContentLength != size || rangeErrorDocument(resp)
 	case http.StatusPartialContent:
-		total := contentRangeTotal(resp.Header.Get("Content-Range"))
-		return rangeErrorDocument(resp) || isVideoRange(resp) && total > 0 && total <= 64<<10 && size > 64<<10
+		r, ok := parseContentRange(resp.Header.Get("Content-Range"))
+		return rangeErrorDocument(resp) || isVideoRange(resp) && ok && r.first >= 0 && r.total > 0 && r.total <= 64<<10 && size > 64<<10
 	default:
 		return false
 	}
@@ -2735,32 +2738,31 @@ func checkPartialResponse(resp *http.Response, start, end, size int64) error {
 	return nil
 }
 
+var errMissingContentRange = fmt.Errorf("debrid: media host did not confirm the requested range: %w", core.ErrSourceUnavailable)
+
 func checkContentRange(v string, start, end, size int64) error {
 	if v == "" {
-		return nil // the reader checks the body length when the header is absent
+		if start == 0 {
+			return nil // keep compatibility for prefix reads; the reader checks the body length
+		}
+		return errMissingContentRange
 	}
-	unit, value, _ := strings.Cut(strings.TrimSpace(v), " ")
-	rng, total, _ := strings.Cut(strings.TrimSpace(value), "/")
-	from, to, _ := strings.Cut(rng, "-")
-	first, firstErr := strconv.ParseUint(from, 10, 63)
-	last, lastErr := strconv.ParseUint(to, 10, 63)
-	if !strings.EqualFold(unit, "bytes") || firstErr != nil || lastErr != nil || last < first {
+	r, ok := parseContentRange(v)
+	if !ok || r.first < 0 {
 		return fmt.Errorf("debrid: invalid media range: %w", core.ErrSourceUnavailable)
 	}
-	if total != "*" {
-		n, err := strconv.ParseUint(total, 10, 63)
-		if err != nil {
-			return fmt.Errorf("debrid: invalid media range size: %w", core.ErrSourceUnavailable)
-		}
-		if int64(n) != size {
-			return fmt.Errorf("debrid: file is %d bytes, expected %d: %w", n, size, core.ErrArticleCorrupt)
-		}
+	return checkMediaInterval(r, start, end, size)
+}
+
+func checkMediaInterval(r contentRange, start, end, size int64) error {
+	if r.total != 0 && r.total != size {
+		return fmt.Errorf("debrid: file is %d bytes, expected %d: %w", r.total, size, core.ErrArticleCorrupt)
 	}
-	if int64(first) == start && int64(last) < min(end, size-1) {
-		return &shortRangeError{first: start, last: int64(last), end: end}
+	if r.first == start && r.last < min(end, size-1) {
+		return &shortRangeError{first: start, last: r.last, end: end}
 	}
-	if int64(first) != start || int64(last) != min(end, size-1) {
-		return fmt.Errorf("debrid: range %d-%d, asked %d-%d: %w", first, last, start, end, core.ErrSourceUnavailable)
+	if r.first != start || r.last != min(end, size-1) {
+		return fmt.Errorf("debrid: range %d-%d, asked %d-%d: %w", r.first, r.last, start, end, core.ErrSourceUnavailable)
 	}
 	return nil
 }

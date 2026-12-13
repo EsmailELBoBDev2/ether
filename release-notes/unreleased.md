@@ -6,7 +6,7 @@
 - 4K HDR movies with subtitles start promptly in Jellyfin and Emby apps: subtitles arrive alongside the video instead of the app waiting for the whole track. Jellyfin for Android on phones and tablets selects those subtitles too, and a subtitle piece requested right after a seek waits for its stretch instead of failing. Auto also prefers a version that avoids 4K tone mapping when the server would have to do it in software.
 - HDR titles in Vela open on an HDR quality level instead of starting in SDR.
 - Vela subtitles from large Blu-ray (M2TS) files keep working far into the file.
-- Vela apps can say which picture-based subtitle formats they can show as separate windows.
+- Vela apps can say which picture-based subtitle formats they can show as separate windows. Apps that don't say so, including the published Vela apps, get picture-based subtitles (PGS, VobSub, DVB) burned into the video again instead of no subtitles.
 - Direct play sends its first bytes straight away instead of holding them until the next read (thanks natedoggio, Refs #1428). Indexer pacing checks now compare the same lane the pacer uses (thanks natedoggio, Refs #1429), and the shared audio-language check is used everywhere (thanks natedoggio, Refs #1415).
 - Plex's Collections tab follows the order set in Ether even when the Plex app asks for alphabetical order, and add-on collections whose titles Ether already knows (for example AIOMetadata lists) now match them. An add-on list that comes back empty says "The add-on returned no titles." (Refs #1386)
 - On servers with more than one GPU, a stream whose GPU fails or is full moves to the next GPU that can do the job (for example Intel Quick Sync to NVIDIA) before Ether falls back to software, and Activity shows the switch.

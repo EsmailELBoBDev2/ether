@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"slices"
@@ -207,7 +208,14 @@ func textRenditionTags(s *brokerSession, hs core.HLSSession, info core.MediaInfo
 	// All values in quoted HLS attributes must fit one line.
 	clean := strings.NewReplacer("\"", "'", "\r", " ", "\n", " ").Replace
 	var tags strings.Builder
-	for _, track := range info.Streams {
+	streams := info.Streams
+	if s.caps.HLSSelectTextAsEmbedded {
+		// The app uses the source index as a list offset and then counts
+		// embedded tracks in list order to find the Media3 group.
+		streams = slices.Clone(streams)
+		slices.SortStableFunc(streams, func(a, b core.StreamInfo) int { return cmp.Compare(a.Index, b.Index) })
+	}
+	for _, track := range streams {
 		if track.Type != "subtitle" || !slices.Contains(tracks, track.Index) || !source.HasTextSubtitle(track.Index) {
 			continue
 		}

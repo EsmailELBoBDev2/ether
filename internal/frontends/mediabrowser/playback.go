@@ -910,6 +910,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 						dto["IsTextSubtitleStream"] = true
 						dto["SupportsExternalStream"] = true
 					}
+					if format == frontend.StreamHLS && capability.Client.HLSSelectTextAsEmbedded && media.Video() != nil {
+						streams = jellyfinAndroidHLSStreams(streams, plan.Decision.AudioStream >= 0)
+					}
 					source["MediaStreams"] = streams
 				}
 				playID = session.ID

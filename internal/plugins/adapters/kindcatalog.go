@@ -64,6 +64,13 @@ type KindCatalogDeps struct {
 	LiveSearchTimeout time.Duration
 }
 
+type liveSearchKey struct {
+	pluginID, kindKey, query string
+	generation               uint64
+	viewerID                 int64
+	limit                    int
+}
+
 type liveSearchCall struct {
 	done    chan struct{}
 	running chan struct{}
@@ -109,15 +116,14 @@ type KindCatalog struct {
 	blobDir           string
 	log               *slog.Logger
 	liveSearchTimeout time.Duration
-	customLiveTimeout bool
 
 	quotaMu sync.RWMutex
 	quotas  map[string]blobcache.Quota
 
 	liveMu    sync.Mutex
-	liveCalls map[string]*liveSearchCall
+	liveCalls map[liveSearchKey]*liveSearchCall
 	liveSems  map[string]chan struct{}
-	liveMemo  map[string]liveSearchMemo
+	liveMemo  map[liveSearchKey]liveSearchMemo
 
 	hydrateMu       sync.Mutex
 	hydrateInflight map[string]*containerHydrateCall
@@ -143,7 +149,6 @@ func AttachKindCatalog(syncCtx context.Context, deps KindCatalogDeps) *KindCatal
 	if log == nil {
 		log = slog.Default()
 	}
-	customLiveTimeout := deps.LiveSearchTimeout > 0
 	timeout := deps.LiveSearchTimeout
 	if timeout <= 0 {
 		timeout = defaultLiveSearchTimeout
@@ -161,11 +166,10 @@ func AttachKindCatalog(syncCtx context.Context, deps KindCatalogDeps) *KindCatal
 		blobDir:           deps.BlobDir,
 		log:               log.With("component", "kindcatalog"),
 		liveSearchTimeout: timeout,
-		customLiveTimeout: customLiveTimeout,
 		quotas:            make(map[string]blobcache.Quota),
-		liveCalls:         make(map[string]*liveSearchCall),
+		liveCalls:         make(map[liveSearchKey]*liveSearchCall),
 		liveSems:          make(map[string]chan struct{}),
-		liveMemo:          make(map[string]liveSearchMemo),
+		liveMemo:          make(map[liveSearchKey]liveSearchMemo),
 		hydrateInflight:   make(map[string]*containerHydrateCall),
 		hydrateSems:       make(map[string]chan struct{}),
 	}
@@ -2430,17 +2434,30 @@ func (c *KindCatalog) runLiveSearch(ctx context.Context, rec pluginitems.KindRec
 		return nil
 	default:
 	}
-	sfKey := rec.PluginID + "\x00" + rec.KindKey + "\x00" + strings.ToLower(strings.TrimSpace(query))
-	aiSearch := !c.customLiveTimeout && c.mgr != nil && c.mgr.AISearchGranted(ctx, rec.PluginID)
-	viewerID := core.CatalogViewerID(ctx)
+	generation, available := c.mgr.RuntimeGeneration(rec.PluginID)
+	if !available {
+		return nil
+	}
+	sfKey := liveSearchKey{
+		pluginID: rec.PluginID, kindKey: rec.KindKey, generation: generation,
+		query: strings.ToLower(strings.TrimSpace(query)), limit: limit, viewerID: core.CatalogViewerID(ctx),
+	}
+	aiSearch := c.mgr.AISearchGranted(ctx, rec.PluginID)
+	offerWork := core.SearchOfferWork(ctx)
 	pending := core.SearchPendingFrom(ctx)
-	detached := pending != nil || core.LocalResponse(ctx)
+	detached := pending != nil || core.LocalResponse(ctx) || aiSearch && !offerWork
+	currentItems := func(items []core.KindItem) []core.KindItem {
+		if !c.liveSearchCurrent(sfKey) {
+			return nil
+		}
+		return items
+	}
 
 	c.liveMu.Lock()
 	if m, ok := c.liveMemo[sfKey]; ok {
 		if time.Since(m.at) < m.ttl {
 			c.liveMu.Unlock()
-			return m.items
+			return currentItems(m.items)
 		}
 		delete(c.liveMemo, sfKey)
 	}
@@ -2479,7 +2496,7 @@ func (c *KindCatalog) runLiveSearch(ctx context.Context, rec pluginitems.KindRec
 		}
 		go func() {
 			defer done()
-			c.execLiveSearch(sfKey, sem, rec, query, limit, viewerID, call, detached)
+			c.execLiveSearch(sfKey, sem, query, call, detached)
 		}()
 	}
 	if superseded == nil {
@@ -2498,7 +2515,7 @@ func (c *KindCatalog) runLiveSearch(ctx context.Context, rec pluginitems.KindRec
 	if detached {
 		select {
 		case <-call.done:
-			return call.items
+			return currentItems(call.items)
 		default:
 			select {
 			case <-call.running:
@@ -2512,11 +2529,11 @@ func (c *KindCatalog) runLiveSearch(ctx context.Context, rec pluginitems.KindRec
 	}
 
 	budget := c.liveSearchTimeout
-	if core.SearchOfferWork(ctx) {
+	if offerWork {
 		budget = liveSearchBackgroundWait
-	}
-	if aiSearch {
-		budget = plugins.MaxAISearchTimeout
+		if aiSearch {
+			budget = plugins.MaxAISearchTimeout
+		}
 	}
 	if dl, ok := ctx.Deadline(); ok {
 		if rem := time.Until(dl); rem > 0 && rem < budget {
@@ -2528,7 +2545,7 @@ func (c *KindCatalog) runLiveSearch(ctx context.Context, rec pluginitems.KindRec
 
 	select {
 	case <-call.done:
-		return call.items
+		return currentItems(call.items)
 	case <-timer.C:
 		return nil
 	case <-ctx.Done():
@@ -2540,7 +2557,7 @@ func (c *KindCatalog) runLiveSearch(ctx context.Context, rec pluginitems.KindRec
 // search from the same viewer and client superseded it. The last interest
 // gone cancels the call, queued or running, unless a search that cannot be
 // superseded also wants it: a shared lookup still wanted keeps running.
-func (c *KindCatalog) releaseLiveSearchWant(sfKey string, call *liveSearchCall, superseded <-chan struct{}) {
+func (c *KindCatalog) releaseLiveSearchWant(sfKey liveSearchKey, call *liveSearchCall, superseded <-chan struct{}) {
 	select {
 	case <-call.done:
 		return
@@ -2562,12 +2579,22 @@ func (c *KindCatalog) releaseLiveSearchWant(sfKey string, call *liveSearchCall, 
 	}
 }
 
-func (c *KindCatalog) execLiveSearch(sfKey string, sem chan struct{}, rec pluginitems.KindRecord, query string, limit int, viewerID int64, call *liveSearchCall, admitted bool) {
+func (c *KindCatalog) liveSearchCurrent(key liveSearchKey) bool {
+	generation, available := c.mgr.RuntimeGeneration(key.pluginID)
+	return available && generation == key.generation
+}
+
+func (c *KindCatalog) execLiveSearch(sfKey liveSearchKey, sem chan struct{}, query string, call *liveSearchCall, admitted bool) {
 	defer func() {
-		close(call.done)
+		defer close(call.done)
 		c.liveMu.Lock()
-		if c.liveCalls[sfKey] == call {
-			delete(c.liveCalls, sfKey)
+		defer c.liveMu.Unlock()
+		if c.liveCalls[sfKey] != call {
+			return
+		}
+		delete(c.liveCalls, sfKey)
+		if !c.liveSearchCurrent(sfKey) {
+			return
 		}
 		switch {
 		case call.ok:
@@ -2578,13 +2605,12 @@ func (c *KindCatalog) execLiveSearch(sfKey string, sem chan struct{}, rec plugin
 		default:
 			c.rememberLiveSearch(sfKey, nil, liveSearchFailTTL)
 		}
-		c.liveMu.Unlock()
 	}()
 
 	bgCtx, cancel := call.ctx, call.cancel
 	defer cancel()
-	if viewerID > 0 {
-		bgCtx = plugins.WithViewer(bgCtx, viewerID)
+	if sfKey.viewerID > 0 {
+		bgCtx = plugins.WithViewer(bgCtx, sfKey.viewerID)
 	}
 
 	if !admitted {
@@ -2596,17 +2622,20 @@ func (c *KindCatalog) execLiveSearch(sfKey string, sem chan struct{}, rec plugin
 		}
 	}
 	defer func() { <-sem }()
+	if !c.liveSearchCurrent(sfKey) {
+		return
+	}
 
-	body, err := json.Marshal(core.KindBrowseRequest{Query: query, Limit: limit})
+	body, err := json.Marshal(core.KindBrowseRequest{Query: query, Limit: sfKey.limit})
 	if err != nil {
 		return
 	}
-	resp, err := c.mgr.Call(bgCtx, rec.PluginID, plugins.Request{
+	resp, err := c.mgr.Call(bgCtx, sfKey.pluginID, plugins.Request{
 		Method: "POST",
-		Path:   "/ether/v1/kinds/" + rec.KindKey + "/search",
+		Path:   "/ether/v1/kinds/" + sfKey.kindKey + "/search",
 		Body:   body,
 	})
-	if err != nil || resp.Status != 200 || len(resp.Body) == 0 {
+	if err != nil || resp.Status != 200 || len(resp.Body) == 0 || !c.liveSearchCurrent(sfKey) {
 		return
 	}
 	var page core.KindPage
@@ -2617,13 +2646,13 @@ func (c *KindCatalog) execLiveSearch(sfKey string, sem chan struct{}, rec plugin
 		call.ok = true
 		return
 	}
-	if _, err := c.items.UpsertPinnedItems(bgCtx, rec.PluginID, rec.KindKey, page.Items); err != nil {
-		c.log.Debug("live search upsert failed", "plugin", rec.PluginID, "kind", rec.KindKey, "err", err)
+	if _, err := c.items.UpsertPinnedItems(bgCtx, sfKey.pluginID, sfKey.kindKey, page.Items); err != nil {
+		c.log.Debug("live search upsert failed", "plugin", sfKey.pluginID, "kind", sfKey.kindKey, "err", err)
 		return
 	}
 	stored := make([]core.KindItem, 0, len(page.Items))
 	for _, raw := range page.Items {
-		if it, _, err := c.items.GetByExternal(bgCtx, rec.PluginID, rec.KindKey, raw.ID); err == nil {
+		if it, _, err := c.items.GetByExternal(bgCtx, sfKey.pluginID, sfKey.kindKey, raw.ID); err == nil {
 			stored = append(stored, it)
 		}
 	}
@@ -2632,10 +2661,10 @@ func (c *KindCatalog) execLiveSearch(sfKey string, sem chan struct{}, rec plugin
 }
 
 // rememberLiveSearch memoizes a finished live search; c.liveMu is held.
-func (c *KindCatalog) rememberLiveSearch(sfKey string, items []core.KindItem, ttl time.Duration) {
+func (c *KindCatalog) rememberLiveSearch(sfKey liveSearchKey, items []core.KindItem, ttl time.Duration) {
 	now := time.Now()
 	if len(c.liveMemo) >= liveSearchMemoMax {
-		oldestKey, oldest := "", now
+		oldestKey, oldest := liveSearchKey{}, now
 		for k, m := range c.liveMemo {
 			if now.Sub(m.at) >= m.ttl {
 				delete(c.liveMemo, k)
@@ -2645,7 +2674,7 @@ func (c *KindCatalog) rememberLiveSearch(sfKey string, items []core.KindItem, tt
 				oldestKey, oldest = k, m.at
 			}
 		}
-		if len(c.liveMemo) >= liveSearchMemoMax && oldestKey != "" {
+		if len(c.liveMemo) >= liveSearchMemoMax && oldestKey != (liveSearchKey{}) {
 			delete(c.liveMemo, oldestKey)
 		}
 	}

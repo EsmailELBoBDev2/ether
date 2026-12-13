@@ -123,6 +123,15 @@ func valid(s Subject) bool {
 	}
 	return true
 }
+func canonicalSubject(subject Subject) Subject {
+	if subject.Kind == KindTitle {
+		if key, err := core.ParseRatingKey(subject.ID); err == nil {
+			subject.ID = key.String()
+		}
+	}
+	return subject
+}
+
 func (s *Service) authorize(ctx context.Context, viewer *core.User, subject Subject) error {
 	if viewer == nil || viewer.ID <= 0 || !valid(subject) {
 		return ErrForbidden
@@ -154,6 +163,10 @@ func (s *Service) setManyPlaylist(ctx context.Context, viewer *core.User, subjec
 	seen := make(map[Subject]bool, len(subjects))
 	unique := make([]Subject, 0, len(subjects))
 	for _, subject := range subjects {
+		if !valid(subject) {
+			return nil, ErrForbidden
+		}
+		subject = canonicalSubject(subject)
 		if seen[subject] {
 			continue
 		}
@@ -216,6 +229,8 @@ func (s *Service) setManyPlaylist(ctx context.Context, viewer *core.User, subjec
 		}
 	}
 	changed := make([]Subject, 0, len(unique))
+	revised := make(map[Kind]bool)
+	roleRepaired := false
 	for _, subject := range unique {
 		var result sql.Result
 		if on {
@@ -235,20 +250,32 @@ func (s *Service) setManyPlaylist(ctx context.Context, viewer *core.User, subjec
 		}
 		if n > 0 {
 			changed = append(changed, subject)
+			revised[subject.Kind] = true
+		} else if on && roles[subject] != "" {
+			res, err := tx.ExecContext(ctx, `UPDATE favorites_items SET role=?
+				WHERE viewer_id=? AND kind='title' AND subject_id=? AND role=''`, roles[subject], viewer.ID, subject.ID)
+			if err != nil {
+				return nil, err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return nil, err
+			}
+			roleRepaired = roleRepaired || n > 0
 		}
 	}
 	if on && maxItems > 0 && len(changed) > 0 && count+len(changed) > maxItems {
 		return nil, core.ErrPlaylistTooLarge
 	}
-	if len(changed) > 0 {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO favorites_mirror(viewer_id,disabled,updated_at) VALUES(?,0,?) ON CONFLICT(viewer_id) DO UPDATE SET updated_at=CASE WHEN excluded.updated_at>favorites_mirror.updated_at THEN excluded.updated_at ELSE favorites_mirror.updated_at+1 END`, viewer.ID, s.o.Now().UnixNano()); err != nil {
+	for kind := range revised {
+		if err := advanceRevision(ctx, tx, viewer.ID, kind, s.o.Now()); err != nil {
 			return nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	if len(changed) > 0 {
+	if len(changed) > 0 || roleRepaired {
 		s.gen.Add(1)
 	}
 	for _, subject := range changed {
@@ -257,6 +284,10 @@ func (s *Service) setManyPlaylist(ctx context.Context, viewer *core.User, subjec
 	return changed, nil
 }
 func (s *Service) Has(ctx context.Context, viewer *core.User, subject Subject) (bool, error) {
+	if !valid(subject) {
+		return false, ErrForbidden
+	}
+	subject = canonicalSubject(subject)
 	if err := s.authorize(ctx, viewer, subject); err != nil {
 		return false, err
 	}
@@ -497,7 +528,7 @@ func (s *Service) removeTitleAt(ctx context.Context, viewer *core.User, expected
 			return err
 		}
 		if n > 0 {
-			if _, err = tx.ExecContext(ctx, `INSERT INTO favorites_mirror(viewer_id,disabled,updated_at) VALUES(?,0,?) ON CONFLICT(viewer_id) DO UPDATE SET updated_at=CASE WHEN excluded.updated_at>favorites_mirror.updated_at THEN excluded.updated_at ELSE favorites_mirror.updated_at+1 END`, viewer.ID, s.o.Now().UnixNano()); err != nil {
+			if err = advanceRevision(ctx, tx, viewer.ID, KindTitle, s.o.Now()); err != nil {
 				tx.Rollback()
 				return err
 			}
@@ -680,7 +711,7 @@ func (s *Service) moveTitle(ctx context.Context, viewer *core.User, expected cor
 			return err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO favorites_mirror(viewer_id,disabled,updated_at) VALUES(?,0,?) ON CONFLICT(viewer_id) DO UPDATE SET updated_at=CASE WHEN excluded.updated_at>favorites_mirror.updated_at THEN excluded.updated_at ELSE favorites_mirror.updated_at+1 END`, viewer.ID, s.o.Now().UnixNano()); err != nil {
+	if err = advanceRevision(ctx, tx, viewer.ID, KindTitle, s.o.Now()); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

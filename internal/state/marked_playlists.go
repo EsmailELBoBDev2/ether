@@ -12,10 +12,20 @@ import (
 
 func init() {
 	// The backing row's timestamp predates the projected Favorites revision.
-	store.Register("state", 20, `
+	const backfill = `
 UPDATE state_playlists SET added_at=updated_at
 WHERE added_at=0 AND id IN (SELECT playlist_id FROM state_playlist_markers);
-`)
+`
+	store.Register("state", 20, backfill)
+	store.RegisterRestore("state_marked_playlists", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		if store.RestoreSourceVersion(ctx, "state") >= 20 {
+			return nil, nil
+		}
+		return func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, backfill)
+			return err
+		}, nil
+	})
 	store.Register("state", 3, `CREATE TABLE state_playlist_markers (user_id INTEGER NOT NULL, marker TEXT NOT NULL, playlist_id INTEGER NOT NULL UNIQUE, PRIMARY KEY(user_id,marker), FOREIGN KEY(playlist_id) REFERENCES state_playlists(id) ON DELETE CASCADE);`)
 }
 func (v playlistsView) MarkedPlaylist(ctx context.Context, user int64, marker string) (*core.Playlist, error) {

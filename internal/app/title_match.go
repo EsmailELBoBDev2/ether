@@ -11,7 +11,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/favorites"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/state"
@@ -289,7 +288,7 @@ func (a *App) rekeyTitleBindings(ctx context.Context, tx *sql.Tx, old, next *cor
 	if err := state.RekeyTitle(ctx, tx, ranges); err != nil {
 		return nil, err
 	}
-	if err := favorites.RekeyTitle(ctx, tx, ranges); err != nil {
+	if err := a.favorites.RekeyTitle(ctx, tx, ranges); err != nil {
 		return nil, err
 	}
 	if err := a.availability.RekeyTitle(ctx, tx, ranges, next); err != nil {

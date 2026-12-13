@@ -60,9 +60,9 @@ func (i *instance) play(w http.ResponseWriter, r *http.Request, l login) {
 	}
 	req := frontend.PlanRequest{Viewer: l.viewer, Device: l.device, Protocol: "xtream", Caps: profile.Client, Intent: frontend.PlayIntent{Options: frontend.DecideOptions{DirectPlay: true, DirectStream: true, Protocol: frontend.ProtocolHTTP}}}
 	if kind == "live" {
-		c, ok := i.findChannel(r, l, id)
-		if !ok {
-			http.NotFound(w, r)
+		c, err := i.findChannel(r, l, id)
+		if err != nil {
+			writeChannelLookupError(w, r, err)
 			return
 		}
 		req.Channel = c.ID

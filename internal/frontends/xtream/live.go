@@ -3,15 +3,18 @@ package xtream
 import (
 	"bufio"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/lineup"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/liveguide"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/xmltv"
 )
 
@@ -217,14 +220,14 @@ func (i *instance) live(w http.ResponseWriter, r *http.Request, l login, action 
 	_, _ = w.Write([]byte("]"))
 }
 
-func (i *instance) findChannel(r *http.Request, l login, id string) (frontend.LiveChannel, bool) {
+func (i *instance) findChannel(r *http.Request, l login, id string) (frontend.LiveChannel, error) {
 	n, err := parseCompactID(id)
 	if err != nil {
-		return frontend.LiveChannel{}, false
+		return frontend.LiveChannel{}, frontend.ErrNotFound
 	}
 	ref, err := i.host.IDs.Resolve(r.Context(), "xtream", "channel", n)
 	if err != nil {
-		return frontend.LiveChannel{}, false
+		return frontend.LiveChannel{}, err
 	}
 	var channels []frontend.LiveChannel
 	if selectChannels, ok := i.host.LiveTV.(frontend.LiveChannelSelection); ok {
@@ -233,14 +236,22 @@ func (i *instance) findChannel(r *http.Request, l login, id string) (frontend.Li
 		channels, err = i.host.LiveTV.Channels(r.Context(), l.viewer)
 	}
 	if err != nil {
-		return frontend.LiveChannel{}, false
+		return frontend.LiveChannel{}, err
 	}
 	for _, c := range channels {
 		if c.ID == ref {
-			return c, true
+			return c, nil
 		}
 	}
-	return frontend.LiveChannel{}, false
+	return frontend.LiveChannel{}, frontend.ErrNotFound
+}
+
+func writeChannelLookupError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, frontend.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 }
 
 func (i *instance) liveNow() time.Time {
@@ -250,8 +261,67 @@ func (i *instance) liveNow() time.Time {
 	return time.Now().UTC()
 }
 
-func (i *instance) programmes(r *http.Request, l login, c frontend.LiveChannel, from, until time.Time) ([]frontend.LiveProgramme, error) {
-	return i.host.LiveTV.Guide(r.Context(), l.viewer, frontend.LiveGuideQuery{Device: l.device, Channels: []string{c.ID}, From: from, Until: until, Limit: 10000})
+const epgLimit = 10000
+
+func (i *instance) programmes(r *http.Request, l login, c frontend.LiveChannel, from, now, until time.Time) ([]frontend.LiveProgramme, error) {
+	ctx := r.Context()
+	query := frontend.LiveGuideQuery{Device: l.device, Channels: []string{c.ID}, From: now, Until: until, Limit: epgLimit}
+	recent, err := i.host.LiveTV.Guide(ctx, l.viewer, query)
+	if err != nil {
+		return nil, err
+	}
+	valid := func(p frontend.LiveProgramme) bool {
+		return p.ChannelID == c.ID && p.End.After(p.Start)
+	}
+	var rows []frontend.LiveProgramme
+	seen := make(map[liveguide.AiringKey]bool)
+	add := func(dst []frontend.LiveProgramme, p frontend.LiveProgramme) []frontend.LiveProgramme {
+		key := liveguide.Key(p)
+		if !seen[key] {
+			seen[key] = true
+			dst = append(dst, p)
+		}
+		return dst
+	}
+	for _, p := range recent {
+		if valid(p) && p.End.After(now) && p.Start.Before(until) {
+			rows = add(rows, p)
+		}
+	}
+	chronological := func(a, b frontend.LiveProgramme) int { return a.Start.Compare(b.Start) }
+	slices.SortStableFunc(rows, chronological)
+	rows = rows[:min(len(rows), epgLimit)]
+
+	// Read history from newest to oldest. A crossing airing may start before
+	// this chunk, so stop only when older chunks cannot displace the cutoff.
+	remaining := epgLimit - len(rows)
+	var history []frontend.LiveProgramme
+	for end := now; remaining > 0 && end.After(from); {
+		query.From, query.Until = end.Add(-frontend.MaxLiveGuideSpan), end
+		if query.From.Before(from) {
+			query.From = from
+		}
+		page, err := liveguide.Collect(ctx, l.viewer, query, i.host.LiveTV.Guide)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range page {
+			if valid(p) && !p.End.After(now) && p.End.After(query.From) && p.Start.Before(end) {
+				history = add(history, p)
+			}
+		}
+		slices.SortStableFunc(history, chronological)
+		if len(history) >= remaining {
+			history = slices.Clone(history[len(history)-remaining:])
+			if !history[0].Start.Before(query.From) {
+				break
+			}
+		}
+		end = query.From
+	}
+	rows = append(rows, history...)
+	slices.SortStableFunc(rows, chronological)
+	return rows, nil
 }
 
 func (i *instance) programmeIcon(r *http.Request, l login, p frontend.LiveProgramme) string {
@@ -260,23 +330,26 @@ func (i *instance) programmeIcon(r *http.Request, l login, p frontend.LiveProgra
 
 func (i *instance) epg(w http.ResponseWriter, r *http.Request, l login, action string) {
 	streamID := r.URL.Query().Get("stream_id")
-	c, ok := i.findChannel(r, l, streamID)
-	if !ok {
-		http.NotFound(w, r)
+	c, err := i.findChannel(r, l, streamID)
+	if err != nil {
+		writeChannelLookupError(w, r, err)
 		return
 	}
 	now := i.liveNow()
-	from := now.Add(-6 * time.Hour)
+	from := now
 	until := now.Add(48 * time.Hour)
-	if action == "get_simple_data_table" && c.ArchiveDays > 0 {
-		from = now.AddDate(0, 0, -min(c.ArchiveDays, 30))
+	if action == "get_simple_data_table" {
+		from = now.Add(-6 * time.Hour)
+		if c.ArchiveDays > 0 {
+			from = now.AddDate(0, 0, -min(c.ArchiveDays, 30))
+		}
 	}
-	ps, err := i.programmes(r, l, c, from, until)
+	ps, err := i.programmes(r, l, c, from, now, until)
 	if err != nil {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	limit := 10000
+	limit := epgLimit
 	if action == "get_short_epg" {
 		limit = 4
 		if n, e := strconv.Atoi(r.URL.Query().Get("limit")); e == nil && n > 0 {
@@ -285,9 +358,6 @@ func (i *instance) epg(w http.ResponseWriter, r *http.Request, l login, action s
 	}
 	out := []map[string]any{}
 	for _, p := range ps {
-		if p.ChannelID != c.ID || !p.End.After(p.Start) || action == "get_short_epg" && !p.End.After(now) {
-			continue
-		}
 		playing := 0
 		if !p.Start.After(now) && p.End.After(now) {
 			playing = 1

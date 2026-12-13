@@ -507,11 +507,7 @@ func (s *Service) Remove(ctx context.Context, userID int64, key core.RatingKey) 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE user_id=? AND item_key=?`, userID, key); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_warm_intents WHERE user_id=? AND item_key=?`, userID, key); err != nil {
-		return err
-	}
-	// The show's handled episodes go with it (see forgetEpisodes).
-	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_episodes WHERE user_id=? AND item_key=?`, userID, key); err != nil {
+	if err := forgetItemChecks(ctx, tx, userID, key); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -635,7 +631,7 @@ func (s *Service) replace(ctx context.Context, u *core.User, source string, ts [
 		if _, err = tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE user_id=? AND source=? AND item_key=?`, u.ID, source, k); err != nil {
 			return err
 		}
-		if err = forgetEpisodes(ctx, tx, u.ID, k); err != nil {
+		if err = forgetItemChecks(ctx, tx, u.ID, k); err != nil {
 			return err
 		}
 	}
@@ -848,6 +844,8 @@ func (s *Service) CheckHousehold(ctx context.Context) error {
 	return s.checkSet(ctx, cfg, householdUserID, nil, s.ownerOrNil(ctx), items)
 }
 
+const availabilityPassBudget = 20
+
 func orderChecks(items []Item) {
 	sort.SliceStable(items, func(i, j int) bool { return items[i].CheckedAt.Before(items[j].CheckedAt) })
 }
@@ -861,7 +859,7 @@ func (s *Service) checkSet(ctx context.Context, cfg Settings, userID int64, poli
 	}
 	checked := 0
 	for _, it := range items {
-		if checked >= 20 || ctx.Err() != nil {
+		if checked >= availabilityPassBudget || ctx.Err() != nil {
 			break
 		}
 		if it.Title.Type != core.TypeShow && it.Title.Type != core.TypeSeason && !it.CheckedAt.IsZero() &&
@@ -897,48 +895,41 @@ func (s *Service) checkTitle(ctx context.Context, cfg Settings, userID int64, po
 		return nil
 	}
 	resolveTitle := &t
-	var first, newest *core.Title
+	var episodes []core.Title
 	isShow := t.Type == core.TypeShow || t.Type == core.TypeSeason
 	if isShow {
 		var e error
-		if first, newest, e = s.episodeRange(ctx, policyUser, &t); e != nil || first == nil {
+		resolveTitle, episodes, e = s.releasedEpisodes(ctx, policyUser, &t)
+		if e != nil || resolveTitle == nil {
 			return nil
 		}
-		resolveTitle = first
 	}
-	pending := false // a newer episode of an available show awaits a release
-	if isShow && !it.AvailableAt.IsZero() && newest != nil {
-		known, e := s.episodeKnown(ctx, userID, t.Key, newest.Key)
-		if e != nil {
-			return e
-		}
-		pending = !known
-	}
-	interval := time.Duration(cfg.CheckHours) * time.Hour
-	if pending && s.o.Now().Sub(newest.Released) < freshAiring {
-		interval = min(interval, freshAiringCheck)
-	}
-	// A check before this episode aired says nothing about its release.
-	newlyAired := pending && it.CheckedAt.Before(newest.Released)
-	if !newlyAired && !it.CheckedAt.IsZero() && s.o.Now().Sub(it.CheckedAt) < interval {
-		return nil
-	}
-	// Share the scheduled pass budget with owner jobs; concurrency stays one.
-	timer := time.NewTimer(max(time.Until(s.nextCheck), 0))
-	select {
-	case <-ctx.Done():
-		timer.Stop()
-		return ctx.Err()
-	case <-timer.C:
-	}
-	timer.Stop()
-	(*checked)++
-	s.nextCheck = time.Now().Add(3 * time.Second)
-	if pending {
-		if err := s.newEpisodeForSet(ctx, cfg, userID, resolveUser, &t, newest); err != nil {
+	if isShow && !it.AvailableAt.IsZero() {
+		due, pending, err := s.dueEpisodes(ctx, cfg, userID, it, episodes)
+		if err != nil {
 			return err
 		}
+		if pending {
+			for _, ep := range due {
+				if *checked >= availabilityPassBudget {
+					break
+				}
+				if err := s.takeAvailabilityCheck(ctx, checked); err != nil {
+					return err
+				}
+				if err := s.newEpisodeForSet(ctx, cfg, userID, resolveUser, &t, &ep); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	interval := time.Duration(cfg.CheckHours) * time.Hour
+	if !it.CheckedAt.IsZero() && s.o.Now().Sub(it.CheckedAt) < interval {
 		return nil
+	}
+	if err := s.takeAvailabilityCheck(ctx, checked); err != nil {
+		return err
 	}
 	wasAvailable := !it.AvailableAt.IsZero()
 	res, e := s.resolve(ctx, cfg, resolveUser, resolveTitle)
@@ -951,7 +942,12 @@ func (s *Service) checkTitle(ctx context.Context, cfg Settings, userID int64, po
 		return nil
 	}
 	if errors.Is(e, core.ErrNotAvailable) || res == nil {
-		result, err := s.db.ExecContext(ctx, `UPDATE watchlist_items SET checked=?,available=0,notified=0,warmed=0 WHERE user_id=? AND item_key=?`, now, userID, t.Key)
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		result, err := tx.ExecContext(ctx, `UPDATE watchlist_items SET checked=?,available=0,notified=0,warmed=0 WHERE user_id=? AND item_key=?`, now, userID, t.Key)
 		if err != nil {
 			return err
 		}
@@ -959,38 +955,51 @@ func (s *Service) checkTitle(ctx context.Context, cfg Settings, userID int64, po
 		if err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_title_alerts WHERE user_id=? AND item_key=?`, userID, t.Key); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
 		if n > 0 && wasAvailable && s.o.OnUnavailable != nil {
 			s.o.OnUnavailable(ctx, userID, t, "no playable release")
 		}
 		return nil
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE watchlist_items SET checked=?,available=CASE WHEN available=0 THEN ? ELSE available END,title=? WHERE user_id=? AND item_key=?`, now, now, mustTitle(t), userID, t.Key)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE watchlist_items SET checked=?,available=CASE WHEN available=0 THEN ? ELSE available END,title=? WHERE user_id=? AND item_key=?`, now, now, mustTitle(t), userID, t.Key)
 	if err != nil {
 		return err
 	}
 	if n, err := result.RowsAffected(); err != nil || n == 0 {
 		return err
 	}
-	if !wasAvailable && s.o.OnAvailable != nil {
-		s.o.OnAvailable(ctx, userID, t.Key)
-	}
-	if newest != nil {
-		// The show's episodes so far count as seen: only later ones are new.
-		if err := s.recordEpisode(ctx, userID, t.Key, newest.Key); err != nil {
+	if isShow {
+		if err := s.baselineEpisodes(ctx, tx, userID, t.Key, episodes, time.Unix(now, 0)); err != nil {
 			return err
 		}
 	}
 	var notified, warmed int
-	if err := s.db.QueryRowContext(ctx, `SELECT MAX(notified),MAX(warmed) FROM watchlist_items WHERE user_id=? AND item_key=?`, userID, t.Key).Scan(&notified, &warmed); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(notified),MAX(warmed) FROM watchlist_items WHERE user_id=? AND item_key=?`, userID, t.Key).Scan(&notified, &warmed); err != nil {
 		return err
 	}
-	if cfg.Notify && notified == 0 && s.o.Notifier != nil {
-		if e := s.o.Notifier.TitleAvailable(ctx, t.Title); e == nil {
-			_, err := s.db.ExecContext(ctx, `UPDATE watchlist_items SET notified=1 WHERE user_id=? AND item_key=?`, userID, t.Key)
-			if err != nil {
-				return err
-			}
+	alert := titleAlert(userID, t, now)
+	recorded := false
+	if notified == 0 {
+		recorded, err = s.recordAlert(ctx, tx, cfg, alert)
+		if err != nil {
+			return err
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if !wasAvailable && s.o.OnAvailable != nil {
+		s.o.OnAvailable(ctx, userID, t.Key)
 	}
 	if !s.o.ManagedWarming && cfg.Prewarm && warmed == 0 && s.o.Engine != nil {
 		if s.prewarm(ctx, res) == nil {
@@ -1000,6 +1009,23 @@ func (s *Service) checkTitle(ctx context.Context, cfg Settings, userID int64, po
 			}
 		}
 	}
+	if recorded {
+		return s.sendAlert(ctx, alert)
+	}
+	return nil
+}
+
+// Share the scheduled pass budget with owner jobs; concurrency stays one.
+func (s *Service) takeAvailabilityCheck(ctx context.Context, checked *int) error {
+	timer := time.NewTimer(max(time.Until(s.nextCheck), 0))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+	}
+	(*checked)++
+	s.nextCheck = time.Now().Add(3 * time.Second)
 	return nil
 }
 

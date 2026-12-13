@@ -788,7 +788,7 @@ func (s *Service) replaceHouseholdFeedSnapshotWithAuthors(ctx context.Context, s
 		if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE user_id=? AND source=? AND item_key=?`, p.uid, source, p.key); err != nil {
 			return 0, err
 		}
-		if err := forgetEpisodes(ctx, tx, p.uid, p.key); err != nil {
+		if err := forgetItemChecks(ctx, tx, p.uid, p.key); err != nil {
 			return 0, err
 		}
 		changed = true
@@ -911,7 +911,7 @@ func (s *Service) replaceOwnerFeedSnapshot(ctx context.Context, source string, o
 		if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE user_id=? AND source=? AND item_key=?`, p.uid, source, p.key); err != nil {
 			return 0, err
 		}
-		if err := forgetEpisodes(ctx, tx, p.uid, p.key); err != nil {
+		if err := forgetItemChecks(ctx, tx, p.uid, p.key); err != nil {
 			return 0, err
 		}
 		changed = true
@@ -980,7 +980,7 @@ func (s *Service) clearFeedSource(ctx context.Context, source, metaKey string) e
 		return err
 	}
 	for _, p := range removed {
-		if err := forgetEpisodes(ctx, tx, p.uid, p.key); err != nil {
+		if err := forgetItemChecks(ctx, tx, p.uid, p.key); err != nil {
 			return err
 		}
 	}

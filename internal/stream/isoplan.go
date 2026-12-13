@@ -212,7 +212,7 @@ func (b *builder) discFeaturePlan(d *disc, group []*disc, name string, files []i
 			}
 			durationTicks += part.an.DurationTicks
 		}
-		p.authoredDuration = time.Duration(durationTicks/45000)*time.Second + time.Duration(durationTicks%45000)*time.Second/45000
+		p.authoredDuration = iso.BluRayDuration(durationTicks)
 	}
 	return p, err
 }
@@ -329,10 +329,6 @@ func featureBytes(an *iso.Analysis) int64 {
 }
 
 // isoFile is one file to play, with the disc it is on and its playlist timing.
-// Limitation: a clip plays whole. A PlayItem whose IN/OUT covers only part of
-// its clip still contributes every packet of it, and inTicks only sets the
-// delta, so packets outside IN/OUT get overlapping timestamps (rare for main
-// features).
 type isoFile struct {
 	iso.File
 	disc                   int

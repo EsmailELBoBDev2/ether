@@ -56,17 +56,12 @@ func ExpandDiscSource(ctx context.Context, raw core.MediaSource) (core.MediaSour
 		return nil, err
 	}
 	if duration > 0 {
-		return &foreignDVDFeature{foreignFeature: feature, duration: duration}, nil
+		feature.authoredDuration = duration
+	} else {
+		feature.authoredDuration = iso.BluRayDuration(an.DurationTicks)
 	}
 	return feature, nil
 }
-
-type foreignDVDFeature struct {
-	*foreignFeature
-	duration time.Duration
-}
-
-func (s *foreignDVDFeature) AuthoredDuration() time.Duration { return s.duration }
 
 // foreignDisc owns the provider reader independent of each feature/cell and
 // the navigation session. A playback preparation can end while the disc
@@ -113,15 +108,16 @@ func (r contextualMediaReader) ReadAt(p []byte, off int64) (int, error) {
 }
 
 type foreignFeature struct {
-	closeErr error
-	backing  *foreignDisc
-	disc     *disc
-	name     string
-	size     int64
-	files    []isoFile
-	ends     []int64
-	spans    []clipSpan
-	close    sync.Once
+	authoredDuration time.Duration
+	closeErr         error
+	backing          *foreignDisc
+	disc             *disc
+	name             string
+	size             int64
+	files            []isoFile
+	ends             []int64
+	spans            []clipSpan
+	close            sync.Once
 }
 
 func (d *foreignDisc) feature(image *disc, name string, files []isoFile) (*foreignFeature, error) {
@@ -164,6 +160,8 @@ func (d *foreignDisc) feature(image *disc, name string, files []isoFile) (*forei
 	}
 	return &foreignFeature{backing: d, disc: image, name: name, size: size, files: files, ends: ends, spans: spans}, nil
 }
+
+func (s *foreignFeature) AuthoredDuration() time.Duration { return s.authoredDuration }
 
 func (s *foreignFeature) Name() string         { return s.name }
 func (s *foreignFeature) Size() int64          { return s.size }

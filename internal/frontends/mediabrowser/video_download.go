@@ -275,16 +275,6 @@ func (i *instance) headVideoDownload(w http.ResponseWriter, r *http.Request, vie
 	w.WriteHeader(http.StatusOK)
 }
 
-func downloadSize(info frontend.MediaInfo) int64 {
-	if info.Size > 0 {
-		return info.Size
-	}
-	if info.BitrateKbps > 0 && info.Duration > 0 {
-		return int64(info.BitrateKbps) * 1000 / 8 * int64(info.Duration.Seconds())
-	}
-	return 0
-}
-
 func videoDownloadFilename(title frontend.Title, source *frontend.PlaySession) string {
 	clean := func(name string) string {
 		return strings.TrimSpace(strings.Map(func(r rune) rune {

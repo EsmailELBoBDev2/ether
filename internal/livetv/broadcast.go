@@ -126,6 +126,10 @@ type broadcastInput struct {
 	errs                    chan error
 	activate                chan struct{}
 	activateOnce, closeOnce sync.Once
+	runMu                   sync.Mutex
+	closing                 bool
+	runDone                 chan struct{}
+	releaseLookahead        func()
 }
 
 func (i *broadcastInput) close() {
@@ -133,9 +137,19 @@ func (i *broadcastInput) close() {
 		return
 	}
 	i.closeOnce.Do(func() {
+		i.runMu.Lock()
+		i.closing = true
+		done := i.runDone
+		i.runMu.Unlock()
 		i.cancel()
 		i.decoder.Close()
+		if done != nil {
+			<-done
+		}
 		i.discardFrames()
+		if i.releaseLookahead != nil {
+			i.releaseLookahead()
+		}
 		if i.release != nil {
 			i.release()
 		}
@@ -156,6 +170,14 @@ func (i *broadcastInput) discardFrames() {
 }
 
 func (i *broadcastInput) run(plan broadcastPlan) {
+	i.runMu.Lock()
+	if i.closing {
+		i.runMu.Unlock()
+		return
+	}
+	i.runDone = make(chan struct{})
+	i.runMu.Unlock()
+	defer close(i.runDone)
 	// The airing plan may be replaced on the frame clock while this reader runs.
 	// Decoder diagnostics use the immutable plan captured before launch.
 	defer func() {
@@ -1893,7 +1915,8 @@ func newBroadcastInput(parent context.Context, plan broadcastPlan, d transcode.D
 	if plan.programme {
 		capacity = max(capacity, 3*format.FPSNum/format.FPSDen)
 	}
-	input := &broadcastInput{ctx: ctx, cancel: cancel, decoder: d, release: release, plan: plan, frames: make(chan transcode.RawFrame, capacity), errs: make(chan error, 1), activate: make(chan struct{})}
+	depth, releaseLookahead := transcode.ReserveRawLookahead(format, 2, capacity)
+	input := &broadcastInput{ctx: ctx, cancel: cancel, decoder: d, release: release, plan: plan, frames: make(chan transcode.RawFrame, depth), errs: make(chan error, 1), activate: make(chan struct{}), releaseLookahead: releaseLookahead}
 	if decoder, ok := d.(*overlayDecoder); ok {
 		input.source = decoder.source
 		input.policy = decoder.policy

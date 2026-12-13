@@ -52,5 +52,5 @@ func (m *CacheMemory) Budget() (capacity, headroom int64) {
 	if cacheMemoryPressure() {
 		return 0, 0
 	}
-	return limit / 2, headroom
+	return min(limit, OptionalMemoryLimit()) / 2, headroom
 }

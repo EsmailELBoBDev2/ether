@@ -60,6 +60,8 @@ type continuousChild struct {
 	rtxCloseOne sync.Once
 	rtxErr      error
 	ioWG        sync.WaitGroup
+
+	releaseLookahead func()
 }
 
 func (m *Manager) continuousRTXPlanFor(r EncoderRequest, holdingPermit bool) (continuousRTXPlan, continuousRTXAttemptKey, bool) {
@@ -378,6 +380,9 @@ func (c *continuousChild) retire() {
 		picture := <-c.video
 		picture.frame.ReleaseVideo()
 	}
+	if c.releaseLookahead != nil {
+		c.releaseLookahead()
+	}
 }
 
 func (c *continuousChild) drainInputsAndWait(e *continuousEncoder, targetSeq int64) {
@@ -597,13 +602,16 @@ func (e *continuousEncoder) startOrdinaryChild(startSeq, startTick, tsOffsetTick
 	}
 	rtxDone := make(chan struct{})
 	close(rtxDone)
+	depth, releaseLookahead := ReserveRawLookahead(e.req.Source, 2, 8)
 	child := &continuousChild{
+		releaseLookahead: releaseLookahead,
+
 		rtx:       false,
 		hardware:  hardware,
 		accel:     accel,
 		startSeq:  startSeq,
 		startTick: startTick,
-		video:     make(chan continuousPicture, 8),
+		video:     make(chan continuousPicture, depth),
 		audio:     make(chan []byte, 8),
 		draining:  make(chan struct{}),
 		proc:      p,
@@ -720,7 +728,6 @@ func (e *continuousEncoder) startRTXChild(startSeq, startTick, tsOffsetTick int6
 		attemptKey: key,
 		startSeq:   startSeq,
 		startTick:  startTick,
-		video:      make(chan continuousPicture, 16),
 		audio:      make(chan []byte, 128),
 		draining:   make(chan struct{}),
 		rtxCtx:     rtxCtx,
@@ -774,6 +781,9 @@ func (e *continuousEncoder) startRTXChild(startSeq, startTick, tsOffsetTick int6
 		return nil, muxErr
 	}
 	child.proc = muxProc
+	depth, releaseLookahead := ReserveRawLookahead(e.req.Source, 8, 16)
+	child.video = make(chan continuousPicture, depth)
+	child.releaseLookahead = releaseLookahead
 
 	child.ioWG.Add(1)
 	go func() {

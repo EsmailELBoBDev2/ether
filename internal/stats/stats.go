@@ -1018,7 +1018,8 @@ func (s *Service) Summary(ctx context.Context, since, until time.Time, user int6
 	if err != nil {
 		return out, err
 	}
-	where, args := reportPeriod(since, until, user)
+	predicate, args := reportPredicate(since, until, user, "")
+	where := ` FROM stats_plays WHERE ` + predicate
 	var bitrateBytes, bitrateTime int64
 	err = s.db.QueryRowContext(ctx, `SELECT CAST(COALESCE(SUM(CASE WHEN watched_ms>0 THEN bytes ELSE 0 END),0) AS BIGINT),CAST(COALESCE(SUM(CASE WHEN watched_ms>0 THEN watched_ms ELSE 0 END),0) AS BIGINT)`+where, args...).Scan(&bitrateBytes, &bitrateTime)
 	if err != nil {
@@ -1081,13 +1082,13 @@ func (s *Service) Summary(ctx context.Context, since, until time.Time, user int6
 	if err := s.dailyKinds(ctx, &out, where, args, shift, day); err != nil {
 		return out, err
 	}
-	if err := s.catalogSummary(ctx, &out, []any{since.Unix(), until.Unix(), user, user}); err != nil {
+	if err := s.catalogSummary(ctx, &out, user); err != nil {
 		return out, err
 	}
 	if err := s.activitySummary(ctx, &out, where, args, shift); err != nil {
 		return out, err
 	}
-	return out, nil
+	return out, s.peakStreams(ctx, &out, user)
 }
 
 type Cost struct {

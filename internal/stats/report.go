@@ -4,6 +4,8 @@ import (
 	"context"
 	"strconv"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // ViewingReport describes plays that started during [Since, Until). Counters
@@ -19,19 +21,24 @@ type ViewingReport struct {
 	Titles        []Bucket  `json:"titles"`
 }
 
-func reportPeriod(since, until time.Time, user int64) (string, []any) {
-	where := ` FROM stats_plays WHERE started>=? AND started<? AND ` + successfulPlayFilter("")
+func init() {
+	store.Register("stats_peak_streams", 1, `CREATE INDEX stats_plays_ended ON stats_plays(ended) WHERE ended<>0;`)
+}
+
+func reportPredicate(since, until time.Time, user int64, prefix string) (string, []any) {
+	where := prefix + `started>=? AND ` + prefix + `started<? AND ` + successfulPlayFilter(prefix)
 	args := []any{since.Unix(), until.Unix()}
 	if user != 0 {
-		where += ` AND user_id=?`
+		where += ` AND ` + prefix + `user_id=?`
 		args = append(args, user)
 	}
 	return where, args
 }
 
 func (s *Service) Report(ctx context.Context, since, until time.Time, user int64) (ViewingReport, error) {
-	out := ViewingReport{Since: since, Until: until}
-	where, args := reportPeriod(since, until, user)
+	out := ViewingReport{Since: since.Truncate(time.Second), Until: until.Truncate(time.Second)}
+	predicate, args := reportPredicate(since, until, user, "")
+	where := ` FROM stats_plays WHERE ` + predicate
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*),CAST(COALESCE(SUM(completed),0) AS BIGINT),
 		COUNT(DISTINCT user_id),CAST(COALESCE(SUM(watched_ms),0) AS BIGINT),CAST(COALESCE(SUM(bytes),0) AS BIGINT)`+where, args...).Scan(
 		&out.Plays, &out.Completed, &out.UniqueViewers, &out.WatchedMS, &out.Bytes)
@@ -52,9 +59,9 @@ func (s *Service) titleBuckets(ctx context.Context, where string, args []any) ([
 			started,id,watched_ms,bytes`+where+`
 	), ranked AS (
 		SELECT *,ROW_NUMBER() OVER (PARTITION BY channel_id,title_key,fallback
-			ORDER BY CASE WHEN label='' THEN 1 ELSE 0 END,started DESC,id DESC) AS position FROM period
+			ORDER BY CASE WHEN label='' THEN 1 ELSE 0 END,started DESC,id DESC) AS label_rank FROM period
 	)
-	SELECT MAX(CASE WHEN position=1 THEN label END),channel_id,title_key,COUNT(*),
+	SELECT MAX(CASE WHEN label_rank=1 THEN label END),channel_id,title_key,COUNT(*),
 		CAST(SUM(watched_ms) AS BIGINT),CAST(SUM(bytes) AS BIGINT)
 	FROM ranked GROUP BY channel_id,title_key,fallback
 	ORDER BY 4 DESC,5 DESC,1,2,3 LIMIT 366`, args...)
@@ -80,9 +87,9 @@ func (s *Service) titleBuckets(ctx context.Context, where string, args []any) ([
 func (s *Service) viewerBuckets(ctx context.Context, where string, args []any) ([]Bucket, error) {
 	rows, err := s.db.QueryContext(ctx, `WITH ranked AS (
 		SELECT user_id,username,watched_ms,bytes,ROW_NUMBER() OVER (PARTITION BY user_id
-			ORDER BY CASE WHEN username='' THEN 1 ELSE 0 END,started DESC,id DESC) AS position`+where+`
+			ORDER BY CASE WHEN username='' THEN 1 ELSE 0 END,started DESC,id DESC) AS label_rank`+where+`
 	)
-	SELECT user_id,MAX(CASE WHEN position=1 THEN username END),COUNT(*),
+	SELECT user_id,MAX(CASE WHEN label_rank=1 THEN username END),COUNT(*),
 		CAST(SUM(watched_ms) AS BIGINT),CAST(SUM(bytes) AS BIGINT)
 	FROM ranked GROUP BY user_id ORDER BY 3 DESC,2,1 LIMIT 366`, args...)
 	if err != nil {
@@ -100,4 +107,42 @@ func (s *Service) viewerBuckets(ctx context.Context, where string, args []any) (
 		out = append(out, b)
 	}
 	return out, rows.Err()
+}
+
+// peakStreams measures interval overlap independently of the started-in-window
+// play count. The three disjoint ranges use the start, end, and open-play indexes.
+func (s *Service) peakStreams(ctx context.Context, out *Summary, user int64) error {
+	since, until := out.Since.Unix(), out.Until.Unix()
+	if since >= until {
+		return nil
+	}
+	openEnd := min(s.opts.Now().Unix(), until)
+	viewer := ""
+	args := []any{since, until, since, since, since, openEnd > since, since, until, openEnd}
+	if user != 0 {
+		viewer = ` AND user_id=?`
+		args = append(args, user)
+	}
+	// Group simultaneous edges before taking the running sum so adjacent
+	// streams do not overlap.
+	return s.db.QueryRowContext(ctx, `WITH candidates AS (
+		SELECT * FROM stats_plays WHERE started>=? AND started<?
+		UNION ALL
+		SELECT * FROM stats_plays WHERE ended<>0 AND ended>? AND started<?
+		UNION ALL
+		SELECT * FROM stats_plays WHERE ended=0 AND started<? AND ?
+	), bounds AS (
+		SELECT CAST(? AS BIGINT) AS window_start, CAST(? AS BIGINT) AS window_end, CAST(? AS BIGINT) AS open_end
+	), period AS (
+		SELECT CASE WHEN started<window_start THEN window_start ELSE started END AS begin_at,
+			CASE WHEN ended=0 THEN open_end WHEN ended>window_end THEN window_end ELSE ended END AS finish
+		FROM candidates CROSS JOIN bounds WHERE `+successfulPlayFilter("")+viewer+`
+	), edges AS (
+		SELECT begin_at AS at,1 AS delta FROM period WHERE finish>begin_at
+		UNION ALL
+		SELECT finish AS at,-1 AS delta FROM period WHERE finish>begin_at
+	), counts AS (
+		SELECT SUM(SUM(delta)) OVER (ORDER BY at) AS active FROM edges GROUP BY at
+	)
+	SELECT CAST(COALESCE(MAX(active),0) AS BIGINT) FROM counts`, args...).Scan(&out.PeakStreams)
 }

@@ -3,8 +3,10 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -55,28 +57,36 @@ func (a *App) languageTranscribe(ctx context.Context, wavPath, language string) 
 	return client.TranscribeFile(ctx, wavPath, language)
 }
 
-func (a *App) languageSession(user *core.User, title *core.Title) *core.PlaySession {
-	if a.playback == nil || user == nil || title == nil {
-		return nil
-	}
-	for _, sess := range a.playback.Sessions() {
-		if sess != nil && sess.UserID == user.ID && sess.Key == title.Key && sess.ID != "" {
-			return sess
-		}
-	}
-	return nil
-}
-
-func (a *App) languageAudio(ctx context.Context, user *core.User, title *core.Title) (string, func(), error) {
-	sess := a.languageSession(user, title)
-	if sess == nil || a.playback == nil || a.transcoder == nil {
-		return "", nil, errors.New("play the title, then ask for subtitles")
+func (a *App) languageAudioSource(user *core.User, title *core.Title, clientID string) (string, func(context.Context) (string, func(), error)) {
+	sess := a.playSession(user, title, clientID)
+	if sess == nil || a.transcoder == nil {
+		return "", nil
 	}
 	input := a.playback.InputURL(sess.ID)
 	if input == "" {
-		return "", nil, errors.New("play the title, then ask for subtitles")
+		return "", nil
 	}
-	return speech.ExtractWAV(ctx, a.transcoder.FFmpegPath(), input)
+	revision := core.SourceRevision(sess)
+	if revision == "" {
+		// The input URL identifies the playback generation even when the
+		// upstream source does not expose a stable revision.
+		revision = fmt.Sprintf("input-%x", sha256.Sum256([]byte(input)))
+	}
+	return revision, func(ctx context.Context) (string, func(), error) {
+		current, ok := a.playback.Session(sess.ID)
+		if !ok || core.SourceRevision(current) != core.SourceRevision(sess) || a.playback.InputURL(sess.ID) != input {
+			return "", nil, errors.New("the audio changed, search for subtitles again")
+		}
+		path, cleanup, err := speech.ExtractWAV(ctx, a.transcoder.FFmpegPath(), input)
+		if err != nil {
+			return "", nil, errors.New("could not read the audio")
+		}
+		return path, cleanup, nil
+	}
+}
+
+func (a *App) languageSourceRelease(user *core.User, title *core.Title, clientID string) string {
+	return a.playSession(user, title, clientID).SourceReleaseID()
 }
 
 func (a *App) languageSourceText(ctx context.Context, user *core.User, title *core.Title, except, clientID string) (string, string, error) {

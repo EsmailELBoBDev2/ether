@@ -2,6 +2,7 @@ package langfeat
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/atomicfile"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/subtitles"
 )
 
 // TranslatedSubtitleLabel identifies tracks produced by the configured model.
@@ -36,12 +38,16 @@ type translationJob struct {
 // Translation input is checkpointed before the first model call, so restart
 // does not depend on the original playback session still existing.
 type translationInput struct {
-	Title    core.Title
-	Viewer   int64
-	ClientID string
-	Language string
-	Source   string
-	Text     string
+	Title   core.Title
+	Request subtitleRequest
+	Source  string
+	Text    string
+	Binding *subtitles.TranslationSourceBinding
+
+	// Older checkpoints kept the unbound request in these fields.
+	Language string `json:",omitempty"`
+	Viewer   int64  `json:",omitempty"`
+	ClientID string `json:",omitempty"`
 }
 
 func (s *Service) initTranslationJobs() {
@@ -80,15 +86,20 @@ func (s *Service) Close() {
 
 func (s *Service) translationDir() string { return filepath.Join(s.o.Dir, "subtitle-jobs") }
 
-func (s *Service) waitTranslation(ctx context.Context, user *core.User, title *core.Title, lang, clientID string) (core.StreamInfo, error) {
-	if s.o.Dir == "" {
+func (s *Service) waitTranslation(ctx context.Context, user *core.User, title *core.Title, request subtitleRequest, clientID string) (core.StreamInfo, error) {
+	in := translationInput{Title: core.Title{Key: title.Key, Type: title.Type}, Request: request}
+	if err := s.bindTranslation(ctx, user, title, clientID, &in); err != nil {
+		return core.StreamInfo{}, err
+	}
+	if _, ok := s.o.Subtitles.GeneratedText(title, in.Request.Language, TranslatedSubtitleLabel, in.Request.fileID()); ok {
+		return s.storeTranslation(in, "")
+	}
+	g := s.gates()
+	if s.o.Dir == "" || s.o.Translate == nil || !g.SubtitleTranslate || !g.TextReady {
 		return core.StreamInfo{}, core.ErrNotAvailable
 	}
-	in := translationInput{Title: core.Title{Key: title.Key, Type: title.Type}, Language: lang, ClientID: clientID}
-	if user != nil {
-		in.Viewer = user.ID
-	}
-	path := filepath.Join(s.translationDir(), fmt.Sprintf("%d.%s.json", title.Key, lang))
+	digest := in.Request.digest()
+	path := filepath.Join(s.translationDir(), hex.EncodeToString(digest[:])+".json")
 	j := &s.jobs
 	j.mu.Lock()
 	job := j.active[path]
@@ -143,39 +154,69 @@ func (s *Service) startTranslation(path string, in translationInput) *translatio
 	return job
 }
 
+func (s *Service) bindTranslation(ctx context.Context, user *core.User, title *core.Title, clientID string, in *translationInput) error {
+	var release string
+	if s.o.SourceRelease != nil {
+		release = s.o.SourceRelease(user, title, clientID)
+	}
+	if in.Text == "" {
+		in.Source, in.Text, in.Binding = s.o.Subtitles.TranslationSource(ctx, title.Key, in.Request.Language, release)
+		if in.Text == "" && s.o.SourceText != nil {
+			var err error
+			in.Source, in.Text, err = s.o.SourceText(ctx, user, title, in.Request.Language, clientID)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(in.Text) == "" {
+		return errors.New("this title has no subtitle track to translate yet")
+	}
+	origin := release
+	if in.Binding != nil {
+		origin = fmt.Sprintf("%s/%s/%x", in.Binding.Index, in.Binding.ID, in.Binding.Digest)
+	}
+	var err error
+	in.Request, err = in.Request.withTextRevision(origin, in.Source, in.Text)
+	return err
+}
+
+func (s *Service) storeTranslation(in translationInput, text string) (core.StreamInfo, error) {
+	return s.o.Subtitles.StoreTranslation(&in.Title, in.Request.Language, TranslatedSubtitleLabel, text, in.Request.fileID(), in.Binding)
+}
+
 func (s *Service) runTranslation(ctx context.Context, path string, in translationInput) (core.StreamInfo, error) {
 	if err := s.takeTranslationSlot(ctx); err != nil {
 		return core.StreamInfo{}, err
 	}
 	defer s.releaseTranslationSlot()
-	if _, ok := s.o.Subtitles.GeneratedText(&in.Title, in.Language, TranslatedSubtitleLabel, TranslateOfferID); ok {
-		return s.o.Subtitles.StoreText(&in.Title, in.Language, TranslatedSubtitleLabel, "", TranslateOfferID)
-	}
-	g := s.gates()
-	if !g.SubtitleTranslate || !g.TextReady {
-		return core.StreamInfo{}, core.ErrNotAvailable
-	}
-	if in.Text == "" {
-		in.Source, in.Text, _ = s.o.Subtitles.SourceText(in.Title.Key, in.Language)
-		if in.Text == "" && s.o.SourceText != nil {
-			var err error
-			in.Source, in.Text, err = s.o.SourceText(ctx, &core.User{ID: in.Viewer}, &in.Title, in.Language, in.ClientID)
-			if err != nil {
-				return core.StreamInfo{}, err
-			}
-		}
-		if strings.TrimSpace(in.Text) == "" {
-			return core.StreamInfo{}, errors.New("this title has no subtitle track to translate yet")
+	if in.Request.Revision == "" {
+		in.Request = newSubtitleRequest(translateSubtitle, in.Title.Key, "", in.Language, "")
+		if err := s.bindTranslation(ctx, &core.User{ID: in.Viewer}, &in.Title, in.ClientID, &in); err != nil {
+			return core.StreamInfo{}, err
 		}
 		if err := saveTranslationInput(path, in); err != nil {
 			return core.StreamInfo{}, err
 		}
 	}
-	out, err := s.translateText(ctx, in.Source, in.Language, in.Text)
+	if _, ok := s.o.Subtitles.GeneratedText(&in.Title, in.Request.Language, TranslatedSubtitleLabel, in.Request.fileID()); ok {
+		return s.storeTranslation(in, "")
+	}
+	g := s.gates()
+	if !g.SubtitleTranslate || !g.TextReady {
+		return core.StreamInfo{}, core.ErrNotAvailable
+	}
+	out, err := s.translateText(ctx, in.Source, in.Request.Language, in.Text)
 	if err != nil {
 		return core.StreamInfo{}, err
 	}
-	return s.o.Subtitles.StoreText(&in.Title, in.Language, TranslatedSubtitleLabel, out, TranslateOfferID)
+	if err := ctx.Err(); err != nil {
+		return core.StreamInfo{}, err
+	}
+	return s.storeTranslation(in, out)
 }
 
 func (s *Service) takeTranslationSlot(ctx context.Context) error {

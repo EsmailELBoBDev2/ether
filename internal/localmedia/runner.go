@@ -557,32 +557,29 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	for _, entry := range sum.Pending {
 		pending[entry.RelPath] = true
 	}
+	if err := r.svc.markScanFinished(ctx, root.ID, dirRel, pending); err != nil {
+		return out, err
+	}
 	probedFiles, perr := r.probeChanged(ctx, root, retryFailed, retryDir, newFailures, pending)
 	if perr != nil && ctx.Err() == nil {
 		r.log.Debug("local folders probing incomplete", "root", rootID, "err", perr)
 	}
 
-	if mode == modeFull && r.opts.ExpectedRuntime != nil {
-		if err := r.reviewStoredMatches(ctx, root); err != nil {
-			return out, err
+	reviewStored := mode == modeFull && r.opts.ExpectedRuntime != nil
+	var reviewErr error
+	if reviewStored {
+		reviewErr = r.reviewStoredMatches(ctx, root)
+	}
+	if probedFiles || reviewStored {
+		if err := r.svc.refreshCounts(ctx, root.ID); err != nil {
+			return out, errors.Join(reviewErr, err)
 		}
 	}
-
-	switch mode {
-	case modeTargeted:
-		removed, err := r.svc.confirmMissing(ctx, root.ID, dirRel, pending)
-		if err != nil {
-			return out, err
-		}
-		if removed == 0 && (sum.Changes > 0 || retryFailed || probedFiles) {
-			if err := r.svc.refreshCounts(ctx, root.ID); err != nil {
-				return out, err
-			}
-		}
-	default:
-		if err := r.svc.markScanFinished(ctx, root.ID, pending); err != nil {
-			return out, err
-		}
+	if reviewErr != nil {
+		return out, reviewErr
+	}
+	if err := ctx.Err(); err != nil {
+		return out, err
 	}
 	if r.opts.OnScanFinished != nil && ctx.Err() == nil {
 		r.opts.OnScanFinished(ctx, root)

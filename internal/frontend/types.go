@@ -162,6 +162,7 @@ type SortOrder = core.SortOrder
 type SortSpec = core.SortSpec
 type HistoryEntry = core.HistoryEntry
 type HistoryQuery = core.HistoryQuery
+type HistoryCursor = core.HistoryCursor
 type HistoryCount = core.HistoryCount
 type WatchPage = core.WatchPage
 type TitleFacts = core.TitleFacts

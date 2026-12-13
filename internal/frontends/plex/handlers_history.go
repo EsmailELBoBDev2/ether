@@ -5,6 +5,7 @@ import (
 	"context"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -120,66 +121,99 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	if v, ok := ids["viewedAt>"]; ok {
 		since = time.Unix(v, 0)
 	}
-	// The existing 500-record ceiling bounds all joins and policy checks,
-	// including requests whose section or item filter has few matches.
-	var hist []frontend.HistoryEntry
-	var err error
 	pageStart := int(min(max(ids["offset"], 0)+int64(start), math.MaxInt32))
-	if store, ok := s.state().(frontend.HistoryStore); ok {
-		userID := accountUser
-		if pr.User.IsOwner && !q.Has("accountID") {
-			userID = 0
+	userID := accountUser
+	if pr.User.IsOwner && !q.Has("accountID") {
+		userID = 0
+	}
+	vtype := 0
+	if viewTypes[1] && !viewTypes[0] {
+		vtype = 1
+	}
+	if viewTypes[0] && viewTypes[1] {
+		vtype = -1
+	}
+	query := frontend.HistoryQuery{UserID: userID, ViewType: vtype, Asc: asc, Limit: historyChunkSize}
+	if section, ok := ids["librarySectionID"]; ok {
+		sec, found := s.sectionByID(int(section))
+		if !found {
+			s.write(w, r, mc)
+			return
 		}
-		vtype := 0
-		if viewTypes[1] && !viewTypes[0] {
-			vtype = 1
+		if sec.Type == frontend.TypeMovie {
+			query.Kind = frontend.KindMovie
+		} else {
+			query.Kind = frontend.KindEpisode
 		}
-		if viewTypes[0] && viewTypes[1] {
-			vtype = -1
-		}
-		query := frontend.HistoryQuery{UserID: userID, ViewType: vtype, Asc: asc, Offset: pageStart, Limit: 500}
-		if section, ok := ids["librarySectionID"]; ok {
-			sec, found := s.sectionByID(int(section))
-			if !found {
-				s.write(w, r, mc)
-				return
-			}
-			if sec.Type == frontend.TypeMovie {
-				query.Kind = frontend.KindMovie
-			} else {
-				query.Kind = frontend.KindEpisode
-			}
-		}
+	}
 
-		if v, ok := ids["metadataItemID"]; ok {
-			query.Key = frontend.RatingKey(v)
+	if v, ok := ids["metadataItemID"]; ok {
+		query.Key = frontend.RatingKey(v)
+	}
+	if v, ok := ids["viewedAt>"]; ok {
+		query.Since = &v
+	}
+	if v, ok := ids["viewedAt<"]; ok {
+		query.Until = &v
+	}
+	if v, ok := ids["viewedAt"]; ok {
+		query.At = &v
+	}
+	if device, err := strconv.ParseInt(q.Get("deviceID"), 10, 64); err == nil {
+		query.DeviceID = &device
+	}
+
+	if section, ok := ids["librarySectionID"]; ok {
+		ctx = withPreferredSections(ctx, int(section))
+	}
+	it := newHistoryIterator(s.state(), query, accountUser, since)
+	var cacheKey historyBoundaryKey
+	if fresh := s.getHost().PageFreshness; fresh != nil && it.ordered != nil {
+		cacheKey.fresh = fresh()
+		cacheKey.scope = s.shelfScopeHash(pr, frontend.HomeRevision{})
+		filters := r.URL.Query()
+		for _, key := range []string{"X-Plex-Container-Start", "X-Plex-Container-Size", "offset", "limit", "X-Plex-Token"} {
+			filters.Del(key)
 		}
-		if v, ok := ids["viewedAt>"]; ok {
-			query.Since = &v
+		cacheKey.filters = filters.Encode()
+		cacheKey.account = userID
+		it.position = s.historyBoundary(cacheKey, pageStart)
+	}
+	end := pageStart + maxRows
+	for !it.exhausted {
+		hist, err := it.next(ctx)
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
 		}
-		if v, ok := ids["viewedAt<"]; ok {
-			query.Until = &v
+		for _, row := range s.visibleHistory(ctx, pr, dir, q, ids, viewTypes, accountUser, query.DeviceID, hist) {
+			it.position.visible++
+			if it.position.visible <= pageStart || it.position.visible > end {
+				continue
+			}
+			mc.History = append(mc.History, row.metadata)
+			if it.position.visible == end {
+				s.rememberHistoryBoundary(cacheKey, historyPosition{raw: row.raw, visible: end})
+			}
 		}
-		if v, ok := ids["viewedAt"]; ok {
-			query.At = &v
-		}
-		if device, err := strconv.ParseInt(q.Get("deviceID"), 10, 64); err == nil {
-			query.DeviceID = &device
-		}
-		hist, err = store.QueryHistory(ctx, query)
-	} else {
-		hist, err = s.state().History(ctx, accountUser, since, 500)
-		if err == nil && pageStart > 0 {
-			hist = hist[min(pageStart, len(hist)):]
+		if it.position.visible > end {
+			break // at least one more visible result is available
 		}
 	}
-	if err != nil {
-		s.writeErr(w, r, err)
-		return
+	mc.Size = len(mc.History)
+	mc.TotalSize = model.Ptr(it.position.visible)
+	if pr.HasPage || pageStart > 0 {
+		mc.SetPage(pageStart, it.position.visible)
 	}
-	if len(hist) > 500 {
-		hist = hist[:500]
-	}
+	s.write(w, r, mc)
+}
+
+type visibleHistoryRow struct {
+	raw      frontend.HistoryCursor
+	metadata model.HistoryMetadata
+}
+
+func (s *Server) visibleHistory(ctx context.Context, pr *Request, dir *plexAccountDir, q url.Values, ids map[string]int64, viewTypes map[int]bool, accountUser int64, device *int64, hist []frontend.HistoryEntry) []visibleHistoryRow {
 	keys := make([]frontend.RatingKey, 0, len(hist))
 	for _, h := range hist {
 		keys = append(keys, h.Key)
@@ -191,9 +225,6 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	// Each row's section, and the librarySectionID filter, come from the
 	// library that lists the title, resolved for the whole page at once.
-	if section, ok := ids["librarySectionID"]; ok {
-		ctx = withPreferredSections(ctx, int(section))
-	}
 	attributed := append([]frontend.Title(nil), titles...)
 	for _, h := range hist {
 		if _, ok := byKey[h.Key]; !ok && h.Snapshot != nil {
@@ -204,10 +235,8 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	ctx = s.withRatingBatch(ctx, pr.User, attributed)
 	vis := s.visibilityCtx(ctx)
 	visible := map[frontend.RatingKey]bool{}
-	// unseen counts fetched rows after a full page that were not examined, so
-	// the total covers what a client can still page to.
-	unseen := 0
-	for i, h := range hist {
+	var rows []visibleHistoryRow
+	for _, h := range hist {
 		if q.Has("accountID") && h.UserID != accountUser {
 			continue
 		}
@@ -220,7 +249,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		if n, ok := ids["viewedAt"]; ok && h.ViewedAt.Unix() != n {
 			continue
 		}
-		if n, err := strconv.ParseInt(q.Get("deviceID"), 10, 64); err == nil && h.DeviceID != n {
+		if device != nil && h.DeviceID != *device {
 			continue
 		}
 		t, ok := byKey[h.Key]
@@ -234,9 +263,11 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 			t = h.Snapshot
 		}
 		v, seen := visible[t.Key]
-		if !seen {
+		if !seen || !ok {
 			v = s.visibleTitleWith(ctx, vis, pr.User, t)
-			visible[t.Key] = v
+			if ok {
+				visible[t.Key] = v
+			}
 		}
 		if !v {
 			continue
@@ -275,21 +306,9 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 			md.GrandparentThumb = "/library/metadata/" + t.ShowKey.String() + "/thumb"
 			md.GrandparentKey = "/library/metadata/" + t.ShowKey.String()
 		}
-		mc.History = append(mc.History, md)
-		if len(mc.History) == maxRows {
-			unseen = len(hist) - i - 1
-			break
-		}
+		rows = append(rows, visibleHistoryRow{raw: rawHistoryCursor(h), metadata: md})
 	}
-	if unseen == 0 && len(mc.History) == maxRows && len(hist) == 500 {
-		unseen = 1 // the store returned a full window: more rows may follow
-	}
-	mc.Size = len(mc.History)
-	mc.TotalSize = model.Ptr(pageStart + mc.Size + unseen)
-	if pr.HasPage || pageStart > 0 {
-		mc.SetPage(pageStart, pageStart+mc.Size+unseen)
-	}
-	s.write(w, r, mc)
+	return rows
 }
 
 func (s *Server) handleHistoryItem(w http.ResponseWriter, r *http.Request) {

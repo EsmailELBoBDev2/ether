@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/textclip"
 	"net/http"
@@ -16,7 +17,7 @@ import (
 )
 
 // Per-pass bounds. One pass of one mapping reads at most
-// pmsHistoryPages×pmsHistoryPage history rows, scans at most pmsOutRows
+// pmsHistoryPages×pmsHistoryPage views plus boundary checks, scans at most pmsOutRows
 // changed Ether rows and makes at most pmsOutWrites writes.
 const (
 	pmsHistoryPage  = 100

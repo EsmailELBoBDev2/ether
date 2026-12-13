@@ -125,6 +125,9 @@ func scanPreroll(row scanner) (Preroll, error) {
 	// Browser paths, like collection artwork; the stamp changes with
 	// every new video.
 	stamp := "?v=" + strconv.FormatInt(updated, 36)
+	if p.generation != "" {
+		stamp += "-" + p.generation
+	}
 	p.Video.ThumbURL = "/ether/api/admin/prerolls/" + p.ID + "/thumb" + stamp
 	p.Video.PreviewURL = "/ether/api/admin/prerolls/" + p.ID + "/preview" + stamp
 	return p, nil

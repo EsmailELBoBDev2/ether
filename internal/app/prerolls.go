@@ -22,11 +22,13 @@ func (a *App) buildPrerolls() error {
 	}
 	opts := prerolls.Options{
 		DB:        a.db,
-		NodeID:    a.clusterNodeID(),
 		Dir:       filepath.Join(a.opts.DataDir, "prerolls"),
 		Converter: conv,
 		Logger:    a.log.With("component", "prerolls"),
 		Viewer:    a.users.ActiveUser,
+	}
+	if a.cluster != nil {
+		opts.NodeID = a.cluster.Self().ID
 	}
 	if a.state != nil {
 		opts.Activity = a.state

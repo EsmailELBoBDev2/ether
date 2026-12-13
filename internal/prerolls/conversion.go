@@ -106,20 +106,22 @@ func (s *Service) drain(ctx context.Context) error {
 // Older path attachments had no owner. A node may adopt a readable path;
 // an older upload can only be adopted from its original local directory.
 func (s *Service) adoptLegacy(ctx context.Context, p Preroll) (Preroll, error) {
-	if p.Video.Source == SourceUpload && filepath.Dir(p.sourcePath) != s.dir {
+	source, err := filepath.EvalSymlinks(p.sourcePath)
+	if err != nil {
 		return Preroll{}, nil
 	}
-	if !fileExists(p.sourcePath) {
+	source, err = filepath.Abs(source)
+	if err != nil || !fileExists(source) || (p.Video.Source == SourceUpload && filepath.Dir(source) != s.dir) {
 		return Preroll{}, nil
 	}
 	generation := newPublicID()
-	err := s.db.QueryRowContext(ctx, `UPDATE prerolls SET video_owner=?,video_generation=?
+	err = s.db.QueryRowContext(ctx, `UPDATE prerolls SET video_owner=?,video_generation=?,source_path=?
 		WHERE seq=? AND video_state=? AND video_owner='' AND video_generation='' AND source_path=?
-		RETURNING video_generation`, s.owner, generation, p.seq, StateProcessing, p.sourcePath).Scan(&p.generation)
+		RETURNING video_generation`, s.owner, generation, source, p.seq, StateProcessing, p.sourcePath).Scan(&p.generation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Preroll{}, nil
 	}
-	p.owner = s.owner
+	p.owner, p.sourcePath = s.owner, source
 	return p, err
 }
 

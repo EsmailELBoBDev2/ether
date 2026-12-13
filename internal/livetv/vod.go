@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -466,41 +465,37 @@ func (s *Service) vodPage(ctx context.Context, req core.SearchRequest, cursor vo
 			lookups = append(lookups, q)
 		}
 	}
-	var matches []vodMatch
-	for _, q := range lookups {
-		args := append([]any{cursor.kind}, q.args...)
-		args = append(args, cursor.rank, cursor.provider, cursor.id, vodPageSize)
-		rows, err := s.o.DB.QueryContext(ctx, `SELECT provider,id,container_rank,data,detail,revision,detail_checked,detail_miss
-FROM xtream_vod WHERE kind=? AND `+q.where+` AND (container_rank,provider,id)>(?,?,?)
-ORDER BY container_rank,provider,id LIMIT ?`, args...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			m := vodMatch{kind: cursor.kind}
-			if err = rows.Scan(&m.provider, &m.id, &m.rank, &m.data, &m.detail, &m.revision, &m.checked, &m.miss); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			matches = append(matches, m)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
-		}
+	if len(lookups) == 0 {
+		return nil, nil
 	}
-	sort.Slice(matches, func(i, j int) bool {
-		a, b := matches[i], matches[j]
-		if a.rank != b.rank {
-			return a.rank < b.rank
+	const columns = "provider,id,container_rank,data,detail,revision,detail_checked,detail_miss"
+	var parts []string
+	var allArgs []any
+	for _, q := range lookups {
+		parts = append(parts, `SELECT * FROM (SELECT `+columns+`
+FROM xtream_vod WHERE kind=? AND `+q.where+` AND (container_rank,provider,id)>(?,?,?)
+ORDER BY container_rank,provider,id LIMIT ?) AS candidates`)
+		allArgs = append(allArgs, cursor.kind)
+		allArgs = append(allArgs, q.args...)
+		allArgs = append(allArgs, cursor.rank, cursor.provider, cursor.id, vodPageSize)
+	}
+	allArgs = append(allArgs, vodPageSize)
+	rows, err := s.o.DB.QueryContext(ctx, strings.Join(parts, " UNION ALL ")+
+		` ORDER BY container_rank,provider,id LIMIT ?`, allArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var matches []vodMatch
+	for rows.Next() {
+		m := vodMatch{kind: cursor.kind}
+		if err = rows.Scan(&m.provider, &m.id, &m.rank, &m.data, &m.detail, &m.revision, &m.checked, &m.miss); err != nil {
+			return nil, err
 		}
-		if a.provider != b.provider {
-			return a.provider < b.provider
-		}
-		return a.id < b.id
-	})
-	return matches[:min(vodPageSize, len(matches))], nil
+		matches = append(matches, m)
+	}
+	return matches, rows.Err()
+
 }
 
 func (s *Service) VODSearch(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
@@ -564,6 +559,9 @@ func (s *Service) VODSearch(ctx context.Context, req core.SearchRequest) ([]core
 				} else if failure == nil {
 					failure = errVODLookup
 				}
+				continue
+			}
+			if kind == "movie" && !xtream.PlayableContainer(detail.extension) {
 				continue
 			}
 			answered++
@@ -638,8 +636,12 @@ func normalizeVODDetail(m vodMatch, raw string) (vodDetail, error) {
 		if json.Unmarshal([]byte(raw), &info) != nil {
 			return d, errVODDetailShape
 		}
-		if id := info.MovieData.ID; id != "" && string(id) != m.id {
-			return d, errVODDetailConflict
+		if id := info.MovieData.ID; id != "" {
+			listed, _ := strconv.ParseUint(m.id, 10, 64)
+			actual, err := strconv.ParseUint(string(id), 10, 64)
+			if err != nil || listed != actual {
+				return d, errVODDetailConflict
+			}
 		}
 		for _, id := range []int64{info.MovieData.TMDB.Int(), info.MovieData.TMDBAlt.Int(), info.Info.TMDB.Int(), info.Info.TMDBAlt.Int()} {
 			if id <= 0 {
@@ -692,7 +694,7 @@ func (s *Service) vodDetail(ctx context.Context, c xtream.Client, sourceData []b
 	if d, ok := s.cachedVODDetail(m, revision, req); ok {
 		return d, nil
 	}
-	key := fmt.Sprintf("%q/%s/%s", m.provider, m.kind, revision)
+	key := fmt.Sprintf("%q/%s/%s/%x", m.provider, m.kind, revision, sha256.Sum256(sourceData))
 	reply := s.vodDetailFetch.DoChan(key, func() (any, error) {
 		return s.fetchVODDetail(ctx, c, sourceData, m, revision, req)
 	})
@@ -719,8 +721,8 @@ func (s *Service) fetchVODDetail(ctx context.Context, c xtream.Client, sourceDat
 	if d, ok := s.cachedVODDetail(m, revision, req); ok {
 		return d, nil
 	}
-	where := ` WHERE provider=? AND kind=? AND id=? AND revision=? AND detail=? AND EXISTS(SELECT 1 FROM livetv_sources WHERE id=? AND data=?)`
-	guard := append(key, m.revision, m.detail, m.provider, sourceData)
+	where := ` WHERE provider=? AND kind=? AND id=? AND revision=? AND detail=? AND EXISTS(SELECT 1 FROM livetv_sources WHERE id=? AND CAST(data AS TEXT)=?)`
+	guard := append(key, m.revision, m.detail, m.provider, string(sourceData))
 	hadDetail := m.detail != ""
 	if hadDetail {
 		_, invalid := normalizeVODDetail(m, m.detail)
@@ -820,7 +822,7 @@ func appendVODRelease(out []core.Release, c xtream.Client, src Source, m vodMatc
 	for k, vs := range src.Auth.header() {
 		headers[k] = strings.Join(vs, ", ")
 	}
-	return append(out, core.Release{ID: rid, GUID: rid, Indexer: "Xtream", Name: name + "." + ext, Size: info.Size.Int(), Info: parsed, TitleIDs: core.IDs{TMDB: m.tmdb}, Protocol: core.ProtocolHTTP, StreamURL: raw, StreamOrigin: c.Base, StreamHeaders: headers, StreamProvider: src.ID})
+	return append(out, core.Release{ID: rid, GUID: rid, Indexer: vodIndexerName, Name: name + "." + ext, Size: info.Size.Int(), Info: parsed, TitleIDs: core.IDs{TMDB: m.tmdb}, Protocol: core.ProtocolHTTP, StreamURL: raw, StreamOrigin: c.Base, StreamHeaders: headers, StreamProvider: src.ID, IndexerID: vodIndexerName})
 }
 
 // VODIndexer adds indexed provider files to the aggregate source contract.
@@ -846,108 +848,6 @@ func (v *VODIndexer) MayHaveLocalFile(ctx context.Context, req core.SearchReques
 	return hasFolders || hasNative
 }
 
-func (v *VODIndexer) Search(ctx context.Context, r core.SearchRequest) ([]core.Release, error) {
-	return v.SearchWith(ctx, r, nil)
-}
-func (v *VODIndexer) SearchWith(ctx context.Context, r core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
-	// Generic plugin streaming searches carry a status observer and no
-	// TMDB/year VOD target; forward directly to Inner without spawning a
-	// VODSearch goroutine.
-	if r.AttachedOnly || (core.HasIndexerStatusObserver(ctx) && r.IDs.TMDB == 0 && r.Year == 0) {
-		if streaming, ok := v.Inner.(core.StreamingIndexer); ok {
-			return streaming.SearchWith(ctx, r, arrived)
-		}
-		a, err := v.Inner.Search(ctx, r)
-		if arrived != nil && len(a) > 0 {
-			arrived(a)
-		}
-		return a, err
-	}
-	type result struct {
-		releases []core.Release
-		err      error
-	}
-	// Inner indexers may stream concurrently. Serialize callbacks from both
-	// source families so callers need no new synchronization contract.
-	if arrived != nil {
-		callback := arrived
-		var callbackMu sync.Mutex
-		arrived = func(batch []core.Release) { callbackMu.Lock(); defer callbackMu.Unlock(); callback(batch) }
-	}
-	done := make(chan result, 1)
-	go func() {
-		s := v.Service()
-		if s == nil {
-			done <- result{}
-			return
-		}
-		b, e := s.VODSearch(ctx, r)
-		if arrived != nil && len(b) > 0 {
-			arrived(b)
-		}
-		done <- result{b, e}
-	}()
-	var a []core.Release
-	var err error
-	if streaming, ok := v.Inner.(core.StreamingIndexer); ok {
-		a, err = streaming.SearchWith(ctx, r, arrived)
-	} else {
-		a, err = v.Inner.Search(ctx, r)
-		if arrived != nil && len(a) > 0 {
-			arrived(a)
-		}
-	}
-	b := <-done
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if len(a) > 0 || len(b.releases) > 0 {
-		return append(a, b.releases...), nil
-	}
-	if b.err != nil {
-		return nil, b.err
-	}
-	if (errors.Is(err, core.ErrNoSources) || errors.Is(err, core.ErrNoTorrentSources)) && v.hasVOD() {
-		return nil, nil
-	}
-	return nil, err
-}
-
-func (v *VODIndexer) SearchWithOptions(ctx context.Context, r core.SearchRequest, opts core.IndexerSearchOptions) (core.IndexerSearchResult, error) {
-	if csi, ok := v.Inner.(core.ControlledSearchIndexer); ok {
-		return csi.SearchWithOptions(ctx, r, opts)
-	}
-	started := time.Now()
-	rels, err := v.Search(ctx, r)
-	if err != nil {
-		return core.IndexerSearchResult{}, err
-	}
-	name := v.Name()
-	return core.IndexerSearchResult{
-		Releases: rels,
-		Indexers: []core.IndexerSearchStatus{{
-			IndexerID: name,
-			Indexer:   name,
-			Status:    core.IndexerStatusAnswered,
-			Results:   len(rels),
-			MS:        max(int64(0), time.Since(started).Milliseconds()),
-		}},
-	}, nil
-}
-
-func (v *VODIndexer) EnabledIndexerStatuses(status string) []core.IndexerSearchStatus {
-	if dir, ok := v.Inner.(core.IndexerDirectory); ok {
-		return dir.EnabledIndexerStatuses(status)
-	}
-	return nil
-}
-
-func (v *VODIndexer) EnabledIndexers() []core.IndexerSearchStatus {
-	if dir, ok := v.Inner.(core.IndexerDirectory); ok {
-		return dir.EnabledIndexers()
-	}
-	return []core.IndexerSearchStatus{}
-}
 func (v *VODIndexer) ResolveTorrent(ctx context.Context, r core.Release) (core.Release, error) {
 	if inner, ok := v.Inner.(interface {
 		ResolveTorrent(context.Context, core.Release) (core.Release, error)

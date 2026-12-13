@@ -91,11 +91,32 @@ var (
 func (c *pgConn) PgxConn() *pgx.Conn { return c.inner.Conn() }
 
 func (c *pgConn) Prepare(query string) (driver.Stmt, error) {
-	return c.inner.Prepare(sharedRebind.get(query))
+	return c.PrepareContext(context.Background(), query)
 }
 
 func (c *pgConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
-	return c.inner.PrepareContext(ctx, sharedRebind.get(query))
+	stmt, err := c.inner.PrepareContext(ctx, sharedRebind.get(query))
+	if err != nil {
+		return nil, err
+	}
+	return pgStmt{stmt.(*stdlib.Stmt), query}, nil
+}
+
+type pgStmt struct {
+	*stdlib.Stmt
+	query string
+}
+
+func (s pgStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	return measurePGExec(ctx, s.query, func() (driver.Result, error) {
+		return s.Stmt.ExecContext(ctx, args)
+	})
+}
+
+func (s pgStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	return measurePGQuery(ctx, s.query, func() (driver.Rows, error) {
+		return s.Stmt.QueryContext(ctx, args)
+	})
 }
 
 func (c *pgConn) Close() error { return c.inner.Close() }
@@ -129,6 +150,16 @@ func (c *pgConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx,
 }
 
 func (c *pgConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	res, err := measurePGExec(ctx, query, func() (driver.Result, error) {
+		return c.inner.ExecContext(ctx, sharedRebind.get(query), args)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return pgResult{res}, nil
+}
+
+func measurePGExec(ctx context.Context, query string, exec func() (driver.Result, error)) (driver.Result, error) {
 	rec := recorderFrom(ctx)
 	debug := storeDebugEnabled(ctx)
 	if rec != nil || debug {
@@ -137,34 +168,41 @@ func (c *pgConn) ExecContext(ctx context.Context, query string, args []driver.Na
 			d := time.Since(start)
 			if rec != nil {
 				rec.record(query, 0, d)
-				rec.wrote()
+				if classifySQL(query, true)&mutates != 0 {
+					rec.wrote()
+				}
 			}
 			if debug {
 				logSlowQuery(ctx, "exec", query, d)
 			}
 		}()
 	}
-	res, err := c.inner.ExecContext(ctx, sharedRebind.get(query), args)
-	if err != nil {
-		return nil, err
-	}
-	return pgResult{res}, nil
+	return exec()
 }
 
 func (c *pgConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	return measurePGQuery(ctx, query, func() (driver.Rows, error) {
+		return c.inner.QueryContext(ctx, sharedRebind.get(query), args)
+	})
+}
+
+func measurePGQuery(ctx context.Context, query string, run func() (driver.Rows, error)) (driver.Rows, error) {
 	rec := recorderFrom(ctx)
 	debug := storeDebugEnabled(ctx)
 	if rec == nil && !debug {
-		return c.inner.QueryContext(ctx, sharedRebind.get(query), args)
+		return run()
 	}
 	start := time.Now()
-	rows, err := c.inner.QueryContext(ctx, sharedRebind.get(query), args)
+	rows, err := run()
 	d := time.Since(start)
 	if debug {
 		logSlowQuery(ctx, "query", query, d)
 	}
 	if rec == nil {
 		return rows, err
+	}
+	if classifySQL(query, true)&mutates != 0 {
+		rec.wrote()
 	}
 	if err != nil {
 		rec.record(query, 0, d)

@@ -363,7 +363,9 @@ func (s stmtHold) ExecContext(ctx context.Context, args []driver.NamedValue) (_ 
 	d := time.Since(start)
 	if rec != nil {
 		rec.record(s.query, 0, d)
-		rec.wrote()
+		if kind&mutates != 0 {
+			rec.wrote()
+		}
 	}
 	if debug {
 		logSlowQuery(ctx, "exec", s.query, d)
@@ -389,7 +391,7 @@ func (s stmtHold) QueryContext(ctx context.Context, args []driver.NamedValue) (d
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.queryRows(ctx, args)
+	rows, err := s.queryRows(ctx, args, kind)
 	if err != nil {
 		release()
 		return nil, s.owner.gate.observeIO(err)
@@ -403,7 +405,7 @@ func (s stmtHold) QueryContext(ctx context.Context, args []driver.NamedValue) (d
 	return rows, nil
 }
 
-func (s stmtHold) queryRows(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+func (s stmtHold) queryRows(ctx context.Context, args []driver.NamedValue, kind statementKind) (driver.Rows, error) {
 	rec := recorderFrom(ctx)
 	debug := storeDebugEnabled(ctx)
 	if rec == nil && !debug {
@@ -416,6 +418,9 @@ func (s stmtHold) queryRows(ctx context.Context, args []driver.NamedValue) (driv
 		logSlowQuery(ctx, "query", s.query, d)
 	}
 	if rec != nil {
+		if kind&mutates != 0 {
+			rec.wrote()
+		}
 		if err != nil {
 			rec.record(s.query, 0, d)
 			return nil, err

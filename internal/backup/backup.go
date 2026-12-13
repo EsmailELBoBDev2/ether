@@ -943,7 +943,7 @@ func restore(ctx context.Context, r io.Reader, destination string, finish func()
 		if !hasKey {
 			return errors.New("bundle has encrypted settings but no credential key")
 		}
-		if _, e = config.Open(stage); e != nil {
+		if _, e = config.Read(stage); e != nil {
 			return e
 		}
 	}

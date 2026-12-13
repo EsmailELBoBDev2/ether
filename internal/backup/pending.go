@@ -344,7 +344,9 @@ func confirmRestore(dataDir string, rep *Report, ops fsOps) error {
 	// From here the restore stands; a report that cannot be written only
 	// loses the summary.
 	reportErr := saveReport(dataDir, rep)
-	_ = os.RemoveAll(j.staged())
+	if storage, err := liveRestoreStorage(dataDir); err == nil && !storage.inside(j.staged()) {
+		_ = os.RemoveAll(j.staged())
+	}
 	pruneRollbacks(dataDir, p.Rollback)
 	return reportErr
 }

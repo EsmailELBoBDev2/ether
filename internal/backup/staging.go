@@ -136,7 +136,15 @@ func DiscardStaged(dataDir, id string) error {
 	if p, _ := ReadPending(dataDir); p != nil && p.Staged == id {
 		return errors.New("this backup is about to be restored")
 	}
-	return os.RemoveAll(filepath.Join(dataDir, id))
+	stage := filepath.Join(dataDir, id)
+	storage, err := liveRestoreStorage(dataDir)
+	if err != nil {
+		return err
+	}
+	if storage.inside(stage) {
+		return errors.New("this folder holds live server files")
+	}
+	return os.RemoveAll(stage)
 }
 
 // CleanStaged removes staging folders older than age that no restore is
@@ -146,15 +154,84 @@ func CleanStaged(dataDir string, age time.Duration) {
 	if err != nil {
 		return
 	}
-	p, _ := ReadPending(dataDir)
+	p, err := ReadPending(dataDir)
+	if err != nil {
+		return
+	}
+	storage, err := liveRestoreStorage(dataDir)
+	if err != nil {
+		return
+	}
 	for _, e := range entries {
 		if !e.IsDir() || !strings.HasPrefix(e.Name(), StagedPrefix) || (p != nil && p.Staged == e.Name()) {
 			continue
 		}
 		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > age {
-			_ = os.RemoveAll(filepath.Join(dataDir, e.Name()))
+			stage := filepath.Join(dataDir, e.Name())
+			if !storage.inside(stage) {
+				_ = os.RemoveAll(stage)
+			}
 		}
 	}
+}
+
+// restoreStorage protects an explicitly configured (or previously restored)
+// live directory even when its parent looks like a staging folder.
+type restoreStorage []string
+
+func liveRestoreStorage(dataDir string) (restoreStorage, error) {
+	cfg, err := config.Read(dataDir)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, statErr := os.Lstat(filepath.Join(dataDir, "config.json")); errors.Is(statErr, os.ErrNotExist) {
+			return nil, nil
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return restoreStorage{cfg.EffectiveCache().Dir, cfg.Transcode.TempDir}, nil
+}
+
+func (storage restoreStorage) inside(stage string) bool {
+	realStage := storagePath(stage)
+	for _, dir := range storage {
+		if dir == "" {
+			continue
+		}
+		if withinPath(stage, dir) || withinPath(realStage, storagePath(dir)) {
+			return true
+		}
+	}
+	return false
+}
+
+func withinPath(parent, dir string) bool {
+	absParent, err := filepath.Abs(parent)
+	if err != nil {
+		return false
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absParent, absDir)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// Resolve symlinks even if the final storage directory has yet to be created.
+func storagePath(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return path
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return real
+	}
+	parent := filepath.Dir(abs)
+	if parent == abs {
+		return abs
+	}
+	return filepath.Join(storagePath(parent), filepath.Base(abs))
 }
 
 // PrepareStaged makes a staged bundle's settings fit this server before it
@@ -166,20 +243,7 @@ func PrepareStaged(dataDir, id string, current config.Server) error {
 	if _, err := StagedInfo(dataDir, id); err != nil {
 		return err
 	}
-	cfg, err := config.Open(filepath.Join(dataDir, id))
-	if err != nil {
-		return err
-	}
-	return cfg.Update(func(c *config.Config) error {
-		// An environment-owned port already binds the same listener after
-		// restore. Keep the port saved in the backup for when it is unset.
-		if cfg.EnvironmentLock("server.port") == "" {
-			c.Server.Port = current.Port
-		}
-		c.Server.BindAddress = current.BindAddress
-		c.Database = config.Database{}
-		return nil
-	})
+	return config.PrepareRestoreSettings(filepath.Join(dataDir, id), dataDir, current)
 }
 
 // RequestStaged records a pending restore of a staging folder.

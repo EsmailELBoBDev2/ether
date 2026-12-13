@@ -575,13 +575,22 @@ func (i *instance) writeBoxSets(w http.ResponseWriter, r *http.Request, viewer *
 		jsonReply(w, i.queryResult([]any{}, 0, q.Offset))
 		return
 	}
-	page, err := i.host.Experience.Collections(r.Context(), viewer, device(r), frontend.CollectionQuery{ViewID: collectionView(r), IndexedOnly: collectionView(r) != "", Query: q.Filter.Query, Offset: q.Offset, Limit: q.Limit, Order: boxSetOrder(r)})
+	view := collectionView(r)
+	countOnly := q.Limit == 0
+	page, err := i.host.Experience.Collections(r.Context(), viewer, device(r), frontend.CollectionQuery{
+		ViewID: view, IndexedOnly: view != "", Query: q.Filter.Query,
+		Offset: q.Offset, Limit: q.Limit, CountOnly: countOnly, Order: boxSetOrder(r),
+	})
 	if errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, frontend.ErrNotFound) {
 		jsonReply(w, i.queryResult([]any{}, 0, q.Offset))
 		return
 	}
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if countOnly {
+		jsonReply(w, i.queryResult([]any{}, page.Total, q.Offset))
 		return
 	}
 	r = withJellyfinListFiles(withBrowseMemo(r))

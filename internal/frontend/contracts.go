@@ -987,6 +987,10 @@ type ExternalRequest struct {
 // Limit defaults to 50; larger requests are capped at 500.
 type CollectionQuery struct {
 	Order core.CollectionOrderRequest
+	// MatchTitle applies the protocol's title predicate before counting and paging.
+	MatchTitle func(string) bool
+	// CountOnly returns the matching total without constructing an output page.
+	CountOnly bool
 	// AuthoredOnly omits catalogue franchises from this listing.
 	AuthoredOnly bool
 	// ServerOnly omits profile-owned collections before constructing a page.

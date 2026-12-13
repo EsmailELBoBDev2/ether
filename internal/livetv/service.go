@@ -1894,9 +1894,7 @@ func (policy *searchPolicyCache) preloadProgrammes(ctx context.Context, programm
 	return policy.preload(ctx, keys)
 }
 
-// programmeAt reads the single programme airing at a time. The primary key
-// is (source, channel, start), so the latest start at or before that time is
-// one indexed row rather than a walk of the channel's guide.
+// programmeAt reads the airing programme with the latest start for a channel.
 func (s *Service) programmeAt(ctx context.Context, c Channel, at time.Time) (Programme, bool, error) {
 	if c.Personal != nil && c.personalViewer == nil {
 		if v, ok := ctx.Value(loadedPolicyKey{}).(loadedPolicy); ok {
@@ -1914,7 +1912,7 @@ func (s *Service) programmeAt(ctx context.Context, c Channel, at time.Time) (Pro
 		return ps[0], true, nil
 	}
 	var b []byte
-	err := s.o.DB.QueryRowContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND start_ms<=? ORDER BY start_ms DESC LIMIT 1`, guideSource(c), c.GuideID, at.UnixMilli()).Scan(&b)
+	err := s.o.DB.QueryRowContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND start_ms<=? AND end_ms>? ORDER BY start_ms DESC LIMIT 1`, guideSource(c), c.GuideID, at.UnixMilli(), at.UnixMilli()).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Programme{}, false, nil
 	}
@@ -2024,7 +2022,7 @@ func (s *Service) readProgrammesAt(ctx context.Context, cs []Channel, at time.Ti
 		return nil, err
 	}
 	rows, err := s.o.DB.QueryContext(ctx, `WITH ch(source_id, channel_id) AS (`+guideKeySet(s.o.DB)+`)
-SELECT ch.source_id, ch.channel_id, (SELECT p.data FROM livetv_programmes p WHERE p.source_id=ch.source_id AND p.channel_id=ch.channel_id AND p.start_ms<=? ORDER BY p.start_ms DESC LIMIT 1) FROM ch`, string(payload), at.UnixMilli())
+SELECT ch.source_id, ch.channel_id, (SELECT p.data FROM livetv_programmes p WHERE p.source_id=ch.source_id AND p.channel_id=ch.channel_id AND p.start_ms<=? AND p.end_ms>? ORDER BY p.start_ms DESC LIMIT 1) FROM ch`, string(payload), at.UnixMilli(), at.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -2526,14 +2524,14 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 		chunk = slices.DeleteFunc(chunk, func(c Channel) bool {
 			return c.Kind == "virtual" && c.Personal == nil && !readyVirtual[c.ID]
 		})
-		guide, err := s.programmesLimitBatch(ctx, chunk, now, until, 2)
+		guide, err := s.guideNowNext(ctx, chunk, now, until)
 		if err != nil {
 			return nil, nil, err
 		}
 		for i, c := range chunk {
 			ps, ok := guide[i]
 			if !ok {
-				ps, err = s.programmesLimit(ctx, c, now, until, 2)
+				ps, err = s.virtualNowNext(ctx, c, now, until)
 				if err != nil {
 					if errors.Is(err, core.ErrPreparing) {
 						continue
@@ -2542,7 +2540,7 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 				}
 			}
 			var current *Programme
-			if len(ps) > 0 && !ps[0].Start.After(now) {
+			if len(ps) > 0 && !ps[0].Start.After(now) && ps[0].End.After(now) {
 				current = &ps[0]
 			}
 			if !s.allowedOnNow(ctx, u, c, current) {
@@ -2573,117 +2571,97 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 	return channels, programmes, nil
 }
 
-// programmesLimitBatch reads up to limit programmes in [from, until) for
-// every guide-backed channel of cs in one query. Personal and virtual
-// channels are absent from the result (their guide is built elsewhere);
-// a guide channel with nothing on maps to an empty list.
-func (s *Service) programmesLimitBatch(ctx context.Context, cs []Channel, from, until time.Time, limit int) (map[int][]Programme, error) {
+// guideNowNext reads the latest active and earliest future programme per guide
+// key in one query. Personal and virtual channels use their own schedules.
+func (s *Service) guideNowNext(ctx context.Context, cs []Channel, now, until time.Time) (map[int][]Programme, error) {
 	out := make(map[int][]Programme, len(cs))
-	type pair struct{ source, channel string }
-	want := map[pair][]int{}
-	var order []pair
+	want := map[guideKey][]int{}
+	var keys [][2]string
 	for i, c := range cs {
 		if c.Personal != nil || c.Kind == "virtual" {
 			continue
 		}
-		if c.GuideID == "" || guideSource(c) == "" {
-			out[i] = nil
+		out[i] = nil
+		k := guideKey{guideSource(c), c.GuideID}
+		if k.source == "" || k.guide == "" {
 			continue
 		}
-		k := pair{guideSource(c), c.GuideID}
 		if _, ok := want[k]; !ok {
-			order = append(order, k)
+			keys = append(keys, [2]string{k.source, k.guide})
 		}
 		want[k] = append(want[k], i)
-		out[i] = nil
 	}
-	if len(order) == 0 || limit <= 0 {
+	if len(keys) == 0 {
 		return out, nil
 	}
-	// Each branch seeks one guide key and stops at its own limit. Applying
-	// the cap after Scan overreads the whole horizon on every Home proof.
-	branches := make([]string, len(order))
-	args := make([]any, 0, 5*len(order))
-	for i, k := range order {
-		branches[i] = `SELECT * FROM (SELECT source_id,channel_id,data,start_ms FROM livetv_programmes
- WHERE source_id=? AND channel_id=? AND end_ms>? AND start_ms<? ORDER BY start_ms LIMIT ?) AS p`
-		args = append(args, k.source, k.channel, from.UnixMilli(), until.UnixMilli(), limit)
+	payload, err := json.Marshal(keys)
+	if err != nil {
+		return nil, err
 	}
-	rows, err := s.o.DB.QueryContext(ctx, strings.Join(branches, " UNION ALL ")+" ORDER BY source_id,channel_id,start_ms", args...)
+	rows, err := s.o.DB.QueryContext(ctx, `WITH ch(source_id, channel_id) AS (`+guideKeySet(s.o.DB)+`)
+SELECT ch.source_id, ch.channel_id,
+ (SELECT p.data FROM livetv_programmes p WHERE p.source_id=ch.source_id AND p.channel_id=ch.channel_id
+  AND p.start_ms<=? AND p.end_ms>? ORDER BY p.start_ms DESC LIMIT 1),
+ (SELECT p.data FROM livetv_programmes p WHERE p.source_id=ch.source_id AND p.channel_id=ch.channel_id
+  AND p.start_ms>? AND p.start_ms<? AND p.end_ms>? ORDER BY p.start_ms LIMIT 1)
+FROM ch`, string(payload), now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), until.UnixMilli(), now.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var k pair
-		var b []byte
-		var start int64
-		if err := rows.Scan(&k.source, &k.channel, &b, &start); err != nil {
+		var k guideKey
+		var current, next []byte
+		if err := rows.Scan(&k.source, &k.guide, &current, &next); err != nil {
 			return nil, err
 		}
-		var p Programme
-		if err := json.Unmarshal(b, &p); err != nil {
-			return nil, err
-		}
-		for _, i := range want[k] {
-			q := p
-			q.ChannelID = cs[i].ID
-			q.guideArtworkSource = k.source
-			q.ID = fmt.Sprintf("%s-%d", cs[i].ID, q.Start.UnixMilli())
-			out[i] = append(out[i], q)
+		for _, data := range [2][]byte{current, next} {
+			if data == nil {
+				continue
+			}
+			var p Programme
+			if err := json.Unmarshal(data, &p); err != nil {
+				return nil, err
+			}
+			p.guideArtworkSource = k.source
+			for _, i := range want[k] {
+				q := p
+				q.ChannelID = cs[i].ID
+				q.ID = fmt.Sprintf("%s-%d", q.ChannelID, q.Start.UnixMilli())
+				out[i] = append(out[i], q)
+			}
 		}
 	}
 	return out, rows.Err()
 }
 
-func (s *Service) programmesLimit(ctx context.Context, c Channel, from, until time.Time, limit int) ([]Programme, error) {
+// Virtual and personal schedules are sequential. Keep their bounded reads.
+func (s *Service) virtualNowNext(ctx context.Context, c Channel, from, until time.Time) ([]Programme, error) {
+	const limit = 2
+	var ps []Programme
 	if c.Personal != nil {
 		if v, ok := ctx.Value(loadedPolicyKey{}).(loadedPolicy); ok {
 			c = s.personalChannel(ctx, c, v.user)
 		}
 		s.demandPersonalReadiness(c, c.personalViewer)
-		ps, err := s.personalProgrammesLimit(ctx, c, c.personalViewer, from, until, limit)
-		if limit > 0 && len(ps) > limit {
-			ps = ps[:limit]
+		var err error
+		ps, err = s.personalProgrammesLimit(ctx, c, c.personalViewer, from, until, limit)
+		if err != nil {
+			return nil, err
 		}
-		return ps, err
-	}
-	if limit <= 0 {
-		return nil, nil
-	}
-	if c.Kind == "virtual" {
+	} else {
 		if _, err := s.withVirtualGuide(ctx, []Channel{c}); err != nil {
 			return nil, err
 		}
 		if err := s.checkVirtualWindow(c, from, until); err != nil {
 			return nil, err
 		}
-		ps := s.virtualProgrammes(c, from, until, "playback")
-		if len(ps) > limit {
-			ps = ps[:limit]
-		}
-		return ps, nil
+		ps = s.virtualProgrammes(c, from, until, "playback")
 	}
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND end_ms>? AND start_ms<? ORDER BY start_ms LIMIT ?`, guideSource(c), c.GuideID, from.UnixMilli(), until.UnixMilli(), limit)
-	if err != nil {
-		return nil, err
+	if len(ps) > limit {
+		ps = ps[:limit]
 	}
-	defer rows.Close()
-	out := make([]Programme, 0, limit)
-	for rows.Next() {
-		var b []byte
-		var p Programme
-		if err = rows.Scan(&b); err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal(b, &p); err != nil {
-			return nil, err
-		}
-		p.ChannelID = c.ID
-		p.ID = fmt.Sprintf("%s-%d", c.ID, p.Start.UnixMilli())
-		out = append(out, p)
-	}
-	return out, rows.Err()
+	return ps, nil
 }
 
 func (s *Service) Sources(ctx context.Context) ([]Source, error) {

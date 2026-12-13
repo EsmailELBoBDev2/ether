@@ -64,16 +64,22 @@ func (a *repairAllowance) settle(reserved int64, received int) {
 }
 
 func (pf *postedFile) repairArticleEstimate(slot int) int64 {
-	if begin, end, exact := pf.rangeOf(slot); exact && end > begin {
-		return end - begin
+	pf.mu.RLock()
+	if slot >= 0 && slot < len(pf.slots) {
+		s := pf.slots[slot]
+		if s.known && s.end > s.begin {
+			pf.mu.RUnlock()
+			return s.end - s.begin
+		}
 	}
+	pf.mu.RUnlock()
 	segs := pf.file.Segments
 	i := sort.Search(len(segs), func(i int) bool { return segs[i].Number >= slot+1 })
 	if i < len(segs) && segs[i].Number == slot+1 && segs[i].Bytes > 0 {
 		// Listed bytes typically include yEnc framing and escaping. Allow for
 		// both when estimating a decoded transfer, especially for tail parts.
 		n := segs[i].Bytes
-		return max(n/2, n-n/32-512)
+		return max(1, n/2, n-n/32-512)
 	}
 	return max(1, pf.learnedPartSize())
 }

@@ -181,7 +181,9 @@ func (e *Engine) prepareRepair(ctx context.Context, r *release, prio core.Priori
 		// Small posted slices often fit multiple recovery packets per article.
 		// Prefer equations actually observed available, within a 4 MiB probe.
 		if layout.SliceSize <= 1<<20 {
-			packets := e.recoveryPackets(ctx, r, s, prio, fo, rows)
+			probe := fo
+			probe.allowance = newRepairAllowance(4 << 20)
+			packets := e.recoveryPackets(ctx, r, s, prio, probe, rows)
 			if len(packets) > 0 {
 				exps = nil
 				for _, p := range packets {

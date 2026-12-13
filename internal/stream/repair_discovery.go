@@ -56,7 +56,12 @@ func (e *Engine) findRepairLayout(ctx context.Context, r *release, prio core.Pri
 		if ctx.Err() != nil {
 			break
 		}
-		set := r.loadPar2Candidate(ctx, prio, fo, candidate)
+		var set *par2.Set
+		if warm {
+			set = r.loadPar2(ctx, prio, fo, candidate)
+		} else {
+			set = r.loadPar2Candidate(ctx, prio, fo, candidate)
+		}
 		if set == nil {
 			continue
 		}

@@ -821,7 +821,7 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 			if !ok {
 				return page, core.ErrNotAvailable
 			}
-			if s.d.Discovery.Personal != nil {
+			if s.d.Discovery != nil && s.d.Discovery.Personal != nil {
 				batch = s.d.Discovery.Personal.FilterContinue(ctx, v, batch)
 			}
 		}
@@ -906,7 +906,7 @@ func (s *Service) NextUp(ctx context.Context, viewer *core.Viewer, dev core.Devi
 		return nil, err
 	}
 	libraryID := 0
-	var subset bool
+	var subset, childMembership bool
 	if viewID != "" {
 		if s.d.PluginLibraries != nil {
 			lib, typ, err := s.resolveActivityLibrary(ctx, v, viewID)
@@ -918,6 +918,7 @@ func (s *Service) NextUp(ctx context.Context, viewer *core.Viewer, dev core.Devi
 			}
 			libraryID = int(lib.ID)
 			subset = libraryIsRuleSubset(lib)
+			childMembership = lib.ArrBacked() || lib.Source == core.LibraryLocalFolders
 		} else {
 			lib, err := s.activityLibrary(v, viewID)
 			if err != nil {
@@ -942,15 +943,17 @@ func (s *Service) NextUp(ctx context.Context, viewer *core.Viewer, dev core.Devi
 	includeResume := frontend.NextUpResumable(ctx)
 	// Membership uses the displayed series identity, matching library
 	// browsing for allocated episode keys as well as packed keys.
+	membershipKey := func(candidate ContinueCandidate) core.RatingKey {
+		if candidate.Show != 0 && !childMembership {
+			return candidate.Show
+		}
+		return candidate.Title.Key
+	}
 	var keys []core.RatingKey
 	if libraryID > 0 && s.d.LibraryMembers != nil {
 		for _, candidate := range candidates {
 			if includeResume || !candidate.Resume {
-				key := candidate.Title.Key
-				if candidate.Show != 0 {
-					key = candidate.Show
-				}
-				keys = append(keys, key)
+				keys = append(keys, membershipKey(candidate))
 			}
 		}
 	}
@@ -972,15 +975,11 @@ func (s *Service) NextUp(ctx context.Context, viewer *core.Viewer, dev core.Devi
 		}
 		title := candidate.Title
 		if libraryID > 0 {
-			key := title.Key
-			if candidate.Show != 0 {
-				key = candidate.Show
-			}
 			if s.IsLocalPersonalKey(title.Key) {
 				if !scoped || title.LibraryID != core.LibraryID(libraryID) {
 					continue
 				}
-			} else if (scoped && !members[key]) || (!scoped && title.Key.IsPluginKey()) {
+			} else if (scoped && !members[membershipKey(candidate)]) || (!scoped && title.Key.IsPluginKey()) {
 				continue
 			}
 		}

@@ -408,12 +408,11 @@ func pickVariants(t *core.Title, caps core.ClientCaps, profile core.QualityProfi
 			Info:    estimateVariantInfo(t, sizedForEpisode(rel), wanted),
 		}
 	}
-	canAdd := func(rel core.Release, isAuto bool) bool {
-		return len(out) < tierMax && !usedRel[rel.ID] && !usedKey[variantKey(rel.Info)] &&
-			(isAuto || !releaseAboveProfile(rel, t, profile, allowTaller))
-	}
 	add := func(rel core.Release, kind string, isAuto bool) bool {
-		if !canAdd(rel, isAuto) {
+		if !isAuto && releaseAboveProfile(rel, t, profile, allowTaller) {
+			return false
+		}
+		if len(out) >= tierMax || usedRel[rel.ID] || usedKey[variantKey(rel.Info)] {
 			return false
 		}
 		usedRel[rel.ID] = true
@@ -437,7 +436,7 @@ func pickVariants(t *core.Title, caps core.ClientCaps, profile core.QualityProfi
 		}
 	}
 	// High-compatibility tier (most-compatible codec/audio, SDR).
-	if rel, ok := bestCompat(pool, caps, func(rel core.Release) bool { return !canAdd(rel, false) }); ok {
+	if rel, ok := bestCompat(pool, caps, usedRel); ok {
 		add(rel, "compat", false)
 	}
 	// One entry per distinct cut, best first.
@@ -567,7 +566,7 @@ func canOffer4KHDR(caps core.ClientCaps, profile core.QualityProfile) bool {
 // bestCompat picks the most compatible release at (or below) the client's
 // comfort height. Within SDR, prefer video the device can copy, then audio
 // it can copy, then widely playable formats.
-func bestCompat(pool []candidate, caps core.ClientCaps, skip func(core.Release) bool) (core.Release, bool) {
+func bestCompat(pool []candidate, caps core.ClientCaps, used map[string]bool) (core.Release, bool) {
 	caps = caps.SourceCompatibilityCaps()
 	target := 1080
 	if caps.MaxHeight > 0 && caps.MaxHeight < target {
@@ -578,7 +577,7 @@ func bestCompat(pool []candidate, caps core.ClientCaps, skip func(core.Release) 
 	found := false
 	for _, c := range pool {
 		rel := c.rel
-		if (skip != nil && skip(rel)) || rel.Info.Height <= 0 || rel.Info.Height > target || rel.Info.Height < 720 {
+		if used[rel.ID] || rel.Info.Height <= 0 || rel.Info.Height > target || rel.Info.Height < 720 {
 			continue
 		}
 		if rel.Info.HDR10 || rel.Info.DolbyVision {

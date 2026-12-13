@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // HLS fMP4 runs on the clock of the init segment players keep.
@@ -585,6 +586,45 @@ func (s *Session) clockLocked(seg, t int) (clockScope, map[string]trackEdit) {
 	}
 	c := clockScope{track: t, from: from}
 	return c, s.fmp4Edits[c]
+}
+
+// For encoders without a planned cut, continue at the end of the audio
+// already published. Encoder reorder and mux interleaving decide which
+// access units went into that fragment, even when its video PTS is exact.
+func (s *Session) copiedFMP4AudioCutLocked(spec runSpec, seg int) time.Duration {
+	t := s.wantTrack
+	if !canCutCopiedFMP4Audio(spec) || seg <= 0 || !s.done[t][seg-1] || s.discontBeforeLocked(t, seg) {
+		return 0
+	}
+	if _, planned := hlsFMP4AudioCut(spec); planned {
+		return 0
+	}
+	scope, _ := s.clockLocked(seg, t)
+	init := s.fmp4Inits[scope]
+	if init.path == "" || init.input != spec.Input {
+		return 0
+	}
+	b, err := os.ReadFile(filepath.Join(s.dir, init.path))
+	if err != nil {
+		return 0
+	}
+	tracks, err := parseInitTracks(b)
+	if err != nil {
+		return 0
+	}
+	for _, audio := range tracks {
+		if audio.Handler != "soun" || audio.Timescale == 0 {
+			continue
+		}
+		end, ok, err := fmp4ChunkEnd(s.trackSegPath(t, seg-1), []trackInit{audio})
+		if err == nil && ok && end > spec.Start-time.Second && end < spec.Start+time.Second {
+			// A timestamp can round up on conversion to the output timebase.
+			// Keep that access unit when filtering on the input timebase.
+			return max(0, end-time.Second/time.Duration(audio.Timescale))
+		}
+		break
+	}
+	return 0
 }
 
 // heldToClock reports whether run r's output is held to a retained clock:

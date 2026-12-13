@@ -23,7 +23,7 @@ CREATE INDEX state_watch_reading_inprogress ON state_watch(user_id, last_viewed_
 
 const (
 	// ReadingCompletedThreshold is the fraction at which a book is marked read.
-	ReadingCompletedThreshold = 0.98
+	ReadingCompletedThreshold = core.ReadingCompletedThreshold
 	// ReadingObservedMaxSkew clamps client-supplied observedAt timestamps so a
 	// skewed clock cannot pin future reading progress.
 	ReadingObservedMaxSkew = 5 * time.Minute

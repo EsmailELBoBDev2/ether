@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/state"
 )
 
 func (c *Catalog) compileBrowseGroup(g *core.FilterGroup, alias string, kind core.KeyKind, rootType core.MediaType) (string, []any, error) {
@@ -118,7 +117,7 @@ func (c *Catalog) compileBrowseGroupForRow(g *core.FilterGroup, alias string, ki
 					p = "NOT " + p
 				}
 				parts = append(parts, p)
-				args = append(args, g.UserID, state.ReadingCompletedThreshold)
+				args = append(args, g.UserID, core.ReadingCompletedThreshold)
 			}
 		}
 		if g.History != nil {

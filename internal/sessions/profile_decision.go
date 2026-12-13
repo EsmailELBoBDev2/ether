@@ -1317,9 +1317,12 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 	videoOff := req.Channel == "" && b.videoOff(req.Caps)
 	r := DecisionRequest{Session: ps, Caps: req.Caps, Options: req.Intent.Options, PreferRemux: req.Intent.PreferRemux, PreserveSourceOnFailure: true, NoVideoTranscode: videoOff}
 	d, err := Decide(b.deps.Playback, b.deps.Transcoder, r)
-	if err == nil && selectedBitmapNeedsBurn(ps.Info, req.Caps, req.Intent.Options, d) {
+	if err == nil && !selectedBitmapDelivered(ps.Info, req.Caps, req.Intent.Options, d) {
 		r.Options.DirectPlay = false
 		d, err = Decide(b.deps.Playback, b.deps.Transcoder, r)
+	}
+	if err == nil && !selectedBitmapDelivered(ps.Info, req.Caps, req.Intent.Options, d) {
+		return d, core.ErrNotAvailable
 	}
 	if err == nil && d.Reason == "remux for failover safety: health unverified" && b.deps.Logger != nil {
 		b.deps.Logger.Debug(d.Reason, "session", ps.ID)
@@ -1727,14 +1730,24 @@ func (b *Broker) decideAudioProfile(ps *core.PlaySession, baseCaps core.ClientCa
 	return core.Decision{}, false
 }
 
-func selectedBitmapNeedsBurn(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, d core.Decision) bool {
+func selectedBitmapDelivered(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, d core.Decision) bool {
 	track, ok := subtitleStream(info, opts.SubtitleStream)
-	return ok && transcode.IsImageSubtitle(track.Codec) &&
-		(!d.BurnSubtitles || d.SubtitleStream != track.Index || !d.EncodesVideo(info)) &&
-		transcode.ResolveSubtitleDelivery(track, caps, transcode.SubtitleTarget{
-			SourceContainer: info.Container, Container: d.Container, Protocol: opts.Protocol,
-			Original: d.Kind == core.DecisionDirectPlay, Burn: opts.BurnSubtitles,
-		}) == transcode.SubtitleBurn
+	if !ok || !transcode.IsImageSubtitle(track.Codec) {
+		return true
+	}
+	switch transcode.ResolveSubtitleDelivery(track, caps, transcode.SubtitleTarget{
+		SourceContainer: info.Container, Container: d.Container, Protocol: opts.Protocol,
+		Original: d.Kind == core.DecisionDirectPlay, Burn: opts.BurnSubtitles,
+	}) {
+	case transcode.SubtitleImageWindow:
+		return true
+	case transcode.SubtitleEmbedded:
+		return d.SubtitleStream == track.Index || d.Kind == core.DecisionDirectPlay
+	case transcode.SubtitleBurn:
+		return d.BurnSubtitles && d.SubtitleStream == track.Index && d.EncodesVideo(info)
+	default:
+		return false
+	}
 }
 
 func velaImageSubtitleSeparate(info core.MediaInfo, req frontend.PlanRequest) bool {

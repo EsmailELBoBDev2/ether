@@ -673,16 +673,17 @@ type User struct {
 // the client profile and its declared limits.
 // SupportsImageSubtitleWindow checks the Vela client's bitmap declaration.
 func (c ClientCaps) SupportsImageSubtitleWindow(track StreamInfo) bool {
-	format := ImageSubtitleWindowFormat(track.Codec)
-	if c.Protocol != "vela" || !c.ImageSubtitleWindowsExplicit || track.External || format == "" || c.Profiles == nil {
+	return c.SupportsImageSubtitleWindowIn(track, "")
+}
+
+// SupportsImageSubtitleWindowIn applies the declaration to the source track.
+func (c ClientCaps) SupportsImageSubtitleWindowIn(track StreamInfo, sourceContainer string) bool {
+	if c.Protocol != "vela" || !c.ImageSubtitleWindowsExplicit || track.External || ImageSubtitleWindowFormat(track.Codec) == "" || c.Profiles == nil {
 		return false
 	}
-	for _, p := range c.Profiles.Subtitles {
-		if strings.EqualFold(p.Method, "external") && ImageSubtitleWindowFormat(p.Format) == format {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(c.Profiles.Subtitles, func(p ClientSubtitleProfile) bool {
+		return MatchesSubtitleProfile(p, track, "external", sourceContainer)
+	})
 }
 
 // SupportsEmbeddedImageSubtitle matches a bitmap track against native codecs,

@@ -37,6 +37,10 @@ type SubtitleTarget struct {
 func ResolveSubtitleDelivery(track core.StreamInfo, caps core.ClientCaps, target SubtitleTarget) SubtitleDelivery {
 	codec := core.SubtitleCodecName(track.Codec)
 	image, text := IsImageSubtitle(codec), IsTextSubtitle(codec)
+	if image && track.External {
+		// FFmpeg's bitmap overlay takes a stream from the media input.
+		return ""
+	}
 	if target.Burn && (image || text && target.BurnText) {
 		return SubtitleBurn
 	}
@@ -55,14 +59,14 @@ func ResolveSubtitleDelivery(track core.StreamInfo, caps core.ClientCaps, target
 	}
 	profiles := caps.Profiles
 	declaresEmbedding := profiles != nil && profiles.Subtitles != nil && caps.Protocol != "vela" && !caps.OwnerPlayback.Subtitles
-	embedded := !track.External && (target.Original || muxable)
+	embedded := (!track.External && track.ExternalURL == "" && target.Original) || muxable
 	if embedded && declaresEmbedding && slices.ContainsFunc(profiles.Subtitles, func(p core.ClientSubtitleProfile) bool {
 		return core.MatchesSubtitleProfile(p, track, "embed", container)
 	}) {
 		return SubtitleEmbedded
 	}
 	if image {
-		if caps.SupportsImageSubtitleWindow(track) {
+		if caps.SupportsImageSubtitleWindowIn(track, target.SourceContainer) {
 			return SubtitleImageWindow
 		}
 		if embedded {

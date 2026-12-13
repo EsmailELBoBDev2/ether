@@ -805,7 +805,7 @@ func outputContainer(caps core.ClientCaps, opts core.DecideOptions, videoCodec, 
 // order of preference, and explains why in Decision.Reason.
 func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, pol Policy) core.Decision {
 	if sub := pickSubtitle(info, opts.SubtitleStream); sub != nil &&
-		!opts.BurnSubtitles && caps.SupportsImageSubtitleWindow(*sub) {
+		ResolveSubtitleDelivery(*sub, caps, subtitleTarget(info, opts, "", true)) == SubtitleImageWindow {
 		opts.SubtitleStream = -1
 	}
 	v := info.Video()

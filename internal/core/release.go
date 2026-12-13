@@ -375,12 +375,19 @@ func (r Release) explicitFileSelectionKey() string {
 	return r.Target.fileSelectionKey()
 }
 
+func (r Release) guidFileIndex() *int {
+	if _, _, _, idx, ok := parseBTIHGUIDSuffix(r.GUID); ok {
+		return &idx
+	}
+	return nil
+}
+
 func (r Release) guidFileSelectionKey() string {
-	_, _, _, idx, ok := parseBTIHGUIDSuffix(r.GUID)
-	if !ok {
+	idx := r.guidFileIndex()
+	if idx == nil {
 		return ""
 	}
-	return (ReleaseTarget{FileIndex: &idx}).fileSelectionKey()
+	return (ReleaseTarget{FileIndex: idx}).fileSelectionKey()
 }
 
 // EpisodeScope returns the single season and episode targeted by r when r

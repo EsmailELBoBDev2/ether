@@ -129,6 +129,7 @@ type Service struct {
 	offersMu sync.Mutex
 	offers   map[offerKey]offer
 
+	correctionMu   sync.Mutex
 	correctFlights flightGroup
 	speechSem      chan struct{}
 	ffmpegMu       sync.RWMutex
@@ -1448,7 +1449,7 @@ func (s *Service) openFormatFrom(id, format, source string, wait time.Duration) 
 	}
 	source = SourceKey(source)
 	serveApplied := func(corr correction, appliedKey string) (io.ReadCloser, string, error) {
-		if p := s.correctionFilePath(id, appliedKey, format); p != "" {
+		if p := s.derivedCorrectionPath(id, appliedKey, format, corr); p != "" {
 			if cf, cerr := os.Open(p); cerr == nil {
 				f.Close()
 				return serveStoredSubtitle(cf, format)

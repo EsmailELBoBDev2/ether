@@ -335,8 +335,12 @@ func TestStartCorrectionEmbeddedDriftCachesOnceAndServesEveryClient(t *testing.T
 
 	// Pre-rendered cache files exist on disk for both the release key and default.
 	for _, srcKey := range []string{SourceKey("rel-23976"), defaultSource} {
-		for _, ext := range []string{"json", "srt", "vtt"} {
-			if _, err := os.Stat(svc.correctionFilePath(id, srcKey, ext)); err != nil {
+		corr, ok := svc.loadCorrection(id, srcKey)
+		if !ok {
+			t.Fatalf("missing correction for %s", srcKey)
+		}
+		for _, ext := range []string{"srt", "vtt"} {
+			if _, err := os.Stat(svc.derivedCorrectionPath(id, srcKey, ext, corr)); err != nil {
 				t.Fatalf("missing cached %s/%s: %v", srcKey, ext, err)
 			}
 		}

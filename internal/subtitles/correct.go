@@ -5,6 +5,8 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/url"
@@ -15,6 +17,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/braedonsaunders/ether/internal/atomicfile"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -54,18 +57,19 @@ func (a ReleaseAccess) close() {
 }
 
 type correction struct {
-	Offset     time.Duration `json:"offset"`
-	Rate       float64       `json:"rate"`
-	Confidence float64       `json:"confidence"`
-	Inliers    int           `json:"inliers"`
-	Applied    bool          `json:"applied"`
-	Measured   bool          `json:"measured"`
-	Manual     bool          `json:"manual,omitempty"`
-	Method     string        `json:"method,omitempty"`
-	At         time.Time     `json:"at"`
-	Err        string        `json:"err,omitempty"`
-	Attempts   int           `json:"attempts,omitempty"`
-	RetryAfter time.Time     `json:"retryAfter,omitempty"`
+	VersionedCache bool          `json:"versionedCache,omitempty"`
+	Offset         time.Duration `json:"offset"`
+	Rate           float64       `json:"rate"`
+	Confidence     float64       `json:"confidence"`
+	Inliers        int           `json:"inliers"`
+	Applied        bool          `json:"applied"`
+	Measured       bool          `json:"measured"`
+	Manual         bool          `json:"manual,omitempty"`
+	Method         string        `json:"method,omitempty"`
+	At             time.Time     `json:"at"`
+	Err            string        `json:"err,omitempty"`
+	Attempts       int           `json:"attempts,omitempty"`
+	RetryAfter     time.Time     `json:"retryAfter,omitempty"`
 }
 
 // SourceKey is the on-disk correction key for a release/source id.
@@ -176,36 +180,83 @@ func (s *Service) loadCorrection(id, source string) (correction, bool) {
 	return c, true
 }
 
-func (s *Service) storeCorrection(id, source string, c correction) {
+// Derived files are tied to the stored transform. If cleanup or rendering
+// fails, readers fall back to rendering from the authoritative correction.
+func (s *Service) derivedCorrectionPath(id, source, ext string, c correction) string {
+	if c.VersionedCache {
+		ext = fmt.Sprintf("%d-%016x.%s", c.Offset, math.Float64bits(c.Rate), ext)
+	}
+	return s.correctionFilePath(id, source, ext)
+}
+
+func (s *Service) saveCorrection(id, source string, c correction, shifted []Cue) error {
 	source = SourceKey(source)
 	p := s.correctionPath(id, source)
 	if p == "" {
-		return
+		return errors.New("subtitle correction storage unavailable")
 	}
+	s.correctionMu.Lock()
+	defer s.correctionMu.Unlock()
+	previous, hadPrevious := s.loadCorrection(id, source)
+	c.VersionedCache = true
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return
+		return err
 	}
 	raw, err := json.Marshal(c)
 	if err != nil {
-		return
+		return err
 	}
-	_ = writeFileAtomic(p, raw)
-	srtPath := s.correctionFilePath(id, source, "srt")
-	vttPath := s.correctionFilePath(id, source, "vtt")
-	if c.Applied && c.Rate > 0 {
-		if cues, err := s.cuesByCachedID(id); err == nil && len(cues) > 0 {
-			shifted := applyCorrection(cues, c)
-			_ = writeFileAtomic(srtPath, []byte(RenderSRT(shifted)))
-			_ = writeFileAtomic(vttPath, []byte(RenderVTT(shifted)))
+	var syncErr error
+	if err := atomicfile.WriteWithDirSync(p, raw, 0600, func(dir string) error {
+		// Persist directory entries created by MkdirAll alongside the rename.
+		for _, path := range []string{dir, filepath.Dir(dir), s.dir} {
+			if err := atomicfile.SyncDir(path); err != nil {
+				syncErr = err
+				return err
+			}
 		}
-	} else {
-		if srtPath != "" {
-			_ = os.Remove(srtPath)
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, format := range []string{"srt", "vtt"} {
+		path := s.derivedCorrectionPath(id, source, format, c)
+		oldPath := s.derivedCorrectionPath(id, source, format, previous)
+		if hadPrevious && (oldPath != path || !c.Applied || len(shifted) == 0) {
+			if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
+				s.log.Warn("could not remove old subtitle cache", "id", id, "format", format, "error", err)
+			}
 		}
-		if vttPath != "" {
-			_ = os.Remove(vttPath)
+		if c.Applied && len(shifted) > 0 {
+			var rendered string
+			if format == "srt" {
+				rendered = RenderSRT(shifted)
+			} else {
+				rendered = RenderVTT(shifted)
+			}
+			if err := writeFileAtomic(path, []byte(rendered)); err != nil {
+				s.log.Warn("could not cache adjusted subtitles", "id", id, "format", format, "error", err)
+			}
 		}
 	}
+	return syncErr
+}
+
+func (s *Service) storeCorrection(id, source string, c correction) bool {
+	var shifted []Cue
+	if c.Applied {
+		if cues, err := s.cuesByCachedID(id); err == nil {
+			shifted, _ = Shift(cues, c.Offset, c.Rate)
+		}
+		if len(shifted) == 0 {
+			c.Applied = false
+		}
+	}
+	if err := s.saveCorrection(id, source, c, shifted); err != nil {
+		s.log.Warn("could not save subtitle timing", "id", id, "source", source, "error", err)
+		return false
+	}
+	return c.Applied
 }
 
 func (s *Service) loadSidecarMeta(id string) sidecarMeta {
@@ -403,7 +454,7 @@ func (s *Service) measureAndStore(ctx context.Context, title *core.Title, id, so
 			c.Applied = true
 		}
 	}
-	s.storeCorrection(id, source, c)
+	c.Applied = s.storeCorrection(id, source, c)
 	if source != defaultSource && source != manualSource {
 		s.storeCorrection(id, defaultSource, c)
 	}

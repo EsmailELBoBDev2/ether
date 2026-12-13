@@ -820,9 +820,7 @@ func (s *State) getMany(ctx context.Context, userID int64, keys []core.RatingKey
 			ws.ViewOffset = time.Duration(off)
 			ws.Duration = time.Duration(dur)
 			ws.Reading = scanReading(readLoc, readFrac, readLabel, readObs, readUpd)
-			if last > 0 {
-				ws.LastViewedAt = time.Unix(0, last).UTC()
-			}
+			ws.LastViewedAt = unixTime(last)
 			if upd > 0 {
 				ws.UpdatedAt = time.Unix(0, upd).UTC()
 			}
@@ -927,9 +925,7 @@ func (s *State) PageUserData(ctx context.Context, userID int64, keys []core.Rati
 				status.ViewCount = views
 				status.UserRating = rating
 				status.Reading = scanReading(readLoc, readFrac, readLabel, readObs, readUpd)
-				if last > 0 {
-					status.LastViewedAt = time.Unix(0, last).UTC()
-				}
+				status.LastViewedAt = unixTime(last)
 				if upd > 0 {
 					status.UpdatedAt = time.Unix(0, upd).UTC()
 				}
@@ -1090,9 +1086,7 @@ func loadTx(ctx context.Context, tx *sql.Tx, userID int64, key core.RatingKey) (
 	r.ws.Duration = time.Duration(dur)
 	r.counted = counted != 0
 	r.ws.Reading = scanReading(readLoc, readFrac, readLabel, readObs, readUpd)
-	if last > 0 {
-		r.ws.LastViewedAt = time.Unix(0, last).UTC()
-	}
+	r.ws.LastViewedAt = unixTime(last)
 	if upd > 0 {
 		r.ws.UpdatedAt = time.Unix(0, upd).UTC()
 	}
@@ -1405,9 +1399,7 @@ func (s *State) InProgress(ctx context.Context, userID int64, limit int) ([]core
 		ws.ViewOffset = time.Duration(off)
 		ws.Duration = time.Duration(dur)
 		ws.Reading = scanReading(readLoc, readFrac, readLabel, readObs, readUpd)
-		if last > 0 {
-			ws.LastViewedAt = time.Unix(0, last).UTC()
-		}
+		ws.LastViewedAt = unixTime(last)
 		if upd > 0 {
 			ws.UpdatedAt = time.Unix(0, upd).UTC()
 		}

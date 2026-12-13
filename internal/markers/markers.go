@@ -27,6 +27,8 @@ import (
 
 func init() {
 	store.Register("markers", 1, `CREATE TABLE markers_cache(rating_key INTEGER NOT NULL,runtime_ms INTEGER NOT NULL,ranges TEXT NOT NULL,expires_at INTEGER NOT NULL,PRIMARY KEY(rating_key,runtime_ms));`)
+	// Older rows cannot distinguish an explicit whole-title range from empty endpoints.
+	store.Register("markers", 5, `DELETE FROM markers_cache;`)
 }
 
 type Marker = frontend.MarkerRange
@@ -548,6 +550,7 @@ func (s *Service) fetch(ctx context.Context, target introDBTarget, d time.Durati
 		}
 	}
 	var out []Marker
+	var problems []error
 	for _, kind := range []string{"intro", "credits", "recap"} {
 		raw := body[kind]
 		if len(raw) == 0 {
@@ -558,9 +561,13 @@ func (s *Service) fetch(ctx context.Context, target introDBTarget, d time.Durati
 			End   *int64 `json:"end_ms"`
 		}
 		if err = json.Unmarshal(raw, &ranges); err != nil {
-			return nil, 0, err
+			problems = append(problems, fmt.Errorf("theintrodb: invalid %s ranges: %w", kind, err))
+			continue
 		}
 		for _, r := range ranges {
+			if r.Start == nil && r.End == nil {
+				continue
+			}
 			start, end := int64(0), ref.Milliseconds()
 			if r.Start != nil {
 				start = *r.Start
@@ -577,7 +584,7 @@ func (s *Service) fetch(ctx context.Context, target introDBTarget, d time.Durati
 	if ref == d {
 		ref = 0 // no distinct reference runtime reported
 	}
-	return out, ref, nil
+	return out, ref, errors.Join(problems...)
 }
 
 // shiftToPlayed maps remote markers from their reference runtime into the

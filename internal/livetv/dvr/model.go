@@ -300,20 +300,21 @@ func (s JobStatus) Final() bool {
 // Job is one airing to record: a Jellyfin/Emby Timer or a Plex grab
 // operation. RuleID is empty for a one-off.
 type Job struct {
-	ID          string        `json:"id"`
-	UserID      int64         `json:"userId"`
-	RuleID      string        `json:"ruleId,omitempty"`
-	MatchKey    string        `json:"matchKey"`
-	Programme   Programme     `json:"programme"`
-	PrePad      time.Duration `json:"prePad"`
-	PostPad     time.Duration `json:"postPad"`
-	Priority    int           `json:"priority"`
-	Status      JobStatus     `json:"status"`
-	Reason      string        `json:"reason,omitempty"`
-	RecordingID string        `json:"recordingId,omitempty"`
-	Node        string        `json:"node,omitempty"`
-	Created     time.Time     `json:"created"`
-	Updated     time.Time     `json:"updated"`
+	ID             string        `json:"id"`
+	UserID         int64         `json:"userId"`
+	RuleID         string        `json:"ruleId,omitempty"`
+	MatchKey       string        `json:"matchKey"`
+	Programme      Programme     `json:"programme"`
+	PrePad         time.Duration `json:"prePad"`
+	PostPad        time.Duration `json:"postPad"`
+	Priority       int           `json:"priority"`
+	Status         JobStatus     `json:"status"`
+	Reason         string        `json:"reason,omitempty"`
+	CoveredByJobID string        `json:"coveredByJobId,omitempty"`
+	RecordingID    string        `json:"recordingId,omitempty"`
+	Node           string        `json:"node,omitempty"`
+	Created        time.Time     `json:"created"`
+	Updated        time.Time     `json:"updated"`
 }
 
 // Window is the padded span the recorder runs for.

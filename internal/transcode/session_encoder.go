@@ -632,7 +632,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	if s.info.Video() != nil && !rp.decision.VideoCopy && s.videoTranscodingOff() {
 		return ErrVideoTranscodingDisabled
 	}
-	s.boundHLSRateLocked(&rp)
+	s.boundHLSRateLocked(s.wantTrack, &rp)
 	if s.sourceLimitKbps > 0 && rp.decision.EncodesVideo(s.info) {
 		rp.rate = boundedHLSRate(s.info, rp.decision, rp.rate, s.sourceLimitKbps, s.hlsPeakWindowLocked())
 	}

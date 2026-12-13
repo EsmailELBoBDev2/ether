@@ -105,7 +105,7 @@ func streamFloor(caps core.ClientCaps, usable int, congested bool) int {
 		}
 	}
 	if usable < floor {
-		return 1
+		return core.MinUploadBudgetKbps
 	}
 	return floor
 }
@@ -117,7 +117,7 @@ type elasticDemand struct {
 }
 
 func (s elasticDemand) atShare(share int) int {
-	rate := max(share, s.floor, 1)
+	rate := max(share, s.floor, core.MinUploadBudgetKbps)
 	if s.demand > 0 {
 		rate = min(rate, s.demand)
 	}
@@ -127,7 +127,12 @@ func (s elasticDemand) atShare(share int) int {
 // waterFill finds the largest common share that fits the pool, respecting
 // each stream's floor and demand. Floors apply symmetrically under overload.
 func waterFill(pool int, streams []elasticDemand) int {
-	lo, hi := 0, max(0, pool)
+	// Zero share means the pool is exhausted or cannot fit the floors.
+	// Callers still reserve each stream's minimum (or smaller natural demand).
+	if pool <= 0 {
+		return 0
+	}
+	lo, hi := 0, pool
 	for lo < hi {
 		mid := lo + (hi-lo+1)/2
 		total := 0
@@ -389,10 +394,10 @@ func nextRecoveryRate(s ActiveStream, currentCap, base, available int) int {
 
 // acknowledge records timing only. The encoder remains the source of truth
 // for the applied cap, including when an encoder is replaced.
-func (h *HysteresisController) acknowledge(now time.Time, id string, applied bool) {
+func (h *HysteresisController) acknowledge(now time.Time, id string, encoder core.HLSSession, applied bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if st := h.sessions[id]; st != nil {
+	if st := h.sessions[id]; st != nil && st.encoder == encoder {
 		if applied {
 			st.lastChangeAt = now
 			st.upEligibleSince = time.Time{}

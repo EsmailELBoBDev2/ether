@@ -461,7 +461,7 @@ func (m *Manager) reconcile() []Adjustment {
 		} else {
 			continue
 		}
-		m.hysteresis.acknowledge(m.now(), adj.SessionID, ok)
+		m.hysteresis.acknowledge(m.now(), adj.SessionID, stream.target.Encoder, ok)
 		if !ok {
 			continue
 		}
@@ -602,9 +602,6 @@ func (m *Manager) activeStreams(sessions []*core.PlaySession) []ActiveStream {
 		if currentCap == 0 {
 			admittedCap = m.EffectiveAdmissionCap(ps, target.ID)
 		}
-		if adaptive && currentCap > 0 && curKbps > currentCap {
-			curKbps = currentCap
-		}
 		bufferEvents := 0
 		if ps.Experience != nil && !ps.Client.NoPlaybackTelemetry {
 			bufferEvents = ps.Experience.BufferEvents
@@ -667,7 +664,10 @@ func sessionBitrates(ps *core.PlaySession) (currentKbps, baseKbps int) {
 		d = &ps.Encoder.Decision
 	}
 	currentKbps = src
-	if ps.Decision == core.DecisionTranscode || (ps.Decision == core.DecisionRemux && d != nil && !d.AudioCopy) {
+	videoEncoded := ps.Encoder != nil && d.EncodesVideo(ps.Info)
+	if ps.Encoder != nil && ps.Encoder.OutputBitrateKbps > 0 {
+		currentKbps = ps.Encoder.OutputBitrateKbps
+	} else if videoEncoded || ps.Decision == core.DecisionTranscode || (ps.Decision == core.DecisionRemux && d != nil && !d.AudioCopy) {
 		if d != nil && d.BitrateKbps > 0 {
 			currentKbps = d.BitrateKbps
 		}

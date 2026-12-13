@@ -95,12 +95,13 @@ func (s *Session) canPrimeUHDLocked(candidate core.HLSRung) bool {
 		return false
 	}
 	hw := s.hardware()
-	decision := s.trackDecisionLocked(track)
+	plan := s.trackRatePlanLocked(track, s.decision, s.budgetCapKbps, s.budgetRung, steadyTrackPlan)
+	s.boundHLSRateLocked(track, &plan.runPlan)
 	spec := runSpec{
-		Info: s.info, Decision: decision, Accel: hw.hw, Start: s.segStart(s.startupSegment),
+		Info: s.info, Decision: plan.decision, Accel: hw.hw, Start: s.segStart(s.startupSegment),
 		Features: s.featuresForLocked(hw), SoftwareDecode: s.softwareDecode,
 		AdaptiveHEVCLevel: s.rungs[track].hevcLevel,
-		Rate:              boundedHLSRate(s.info, decision, s.vbvRateLocked(track), s.rungPeakKbpsLocked(track), s.hlsPeakWindowLocked()),
+		Rate:              plan.rate,
 	}
 	s.m.guardDecode(&spec, s.releaseID)
 	key := s.uhdOpeningSpeedKey(spec, hw, s.plan.Dur(s.startupSegment))

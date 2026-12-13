@@ -14,8 +14,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/overlays"
 	"github.com/braedonsaunders/ether/internal/playback"
+	"github.com/braedonsaunders/ether/internal/simkl"
 	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/trakt"
 	"github.com/braedonsaunders/ether/internal/vault"
 	"github.com/braedonsaunders/ether/internal/watchlist"
 )
@@ -287,6 +289,12 @@ func (a *App) rekeyTitleBindings(ctx context.Context, tx *sql.Tx, old, next *cor
 		return nil, err
 	}
 	if err := state.RekeyTitle(ctx, tx, ranges); err != nil {
+		return nil, err
+	}
+	if err := simkl.RekeyTitle(ctx, tx, ranges); err != nil {
+		return nil, err
+	}
+	if err := trakt.InvalidateTitleBindings(ctx, tx, ranges); err != nil {
 		return nil, err
 	}
 	if err := a.favorites.RekeyTitle(ctx, tx, ranges); err != nil {

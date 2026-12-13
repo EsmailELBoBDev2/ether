@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/vault"
 )
 
 func init() {
@@ -55,13 +56,22 @@ func (s *Service) saveCompleted(ctx context.Context, conn, protocol, root string
 		return err
 	}
 	defer tx.Rollback()
+	vaultRefs := map[vault.Key]struct{}{}
 	for i, file := range job.Files {
+		if key := vault.KeyOf(file.Release); key != "" {
+			vaultRefs[key] = struct{}{}
+		}
 		data, err := json.Marshal(file.Release)
 		if err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO arr_download_streams(connection_id,protocol,id,stream_index,descriptor)
  VALUES(?,?,?,?,?)`, conn, protocol, job.ID, firstIndex+i, string(data)); err != nil {
+			return err
+		}
+	}
+	for key := range vaultRefs {
+		if err := vault.RetainArrStream(ctx, tx, key); err != nil {
 			return err
 		}
 	}

@@ -3,11 +3,13 @@ package catalog
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"math"
 	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type browseSortRow struct {
@@ -135,6 +137,21 @@ func (c *Catalog) releaseKeys(ctx context.Context, alias, where string, args []a
 	}
 	ties := browseSecondaryOrder(alias, specs[1:]) + browseKeyOrder(alias, core.BrowseQuery{Sort: core.SortReleased, Desc: specs[0].Desc})
 	from := "catalog_titles " + alias + c.indexedBy("catalog_plex_shelf_order")
+	query := c.db.QueryContext
+	if store.DialectOf(c.db) == store.Postgres && len(specs) == 1 {
+		// A bitmap scan and sort can exhaust a date segment before LIMIT.
+		// Prefer an ordered scan for scalar release pages. Scope the planner
+		// setting to this read so other queries can still choose a sort.
+		tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, "SET LOCAL enable_sort = off"); err != nil {
+			return nil, err
+		}
+		query = tx.QueryContext
+	}
 	var result []browseSortRow
 	for _, span := range releaseRanges(columns, specs, after, keyColumn, key) {
 		order := dateOrder + ties
@@ -145,7 +162,7 @@ func (c *Catalog) releaseKeys(ctx context.Context, alias, where string, args []a
 		a := append(append([]any{}, args...), string(typ))
 		a = append(a, span.args...)
 		a = append(a, limit-len(result))
-		rows, err := c.db.QueryContext(ctx, "SELECT "+keyColumn+","+strings.Join(columns, ",")+" FROM "+from+
+		rows, err := query(ctx, "SELECT "+keyColumn+","+strings.Join(columns, ",")+" FROM "+from+
 			" WHERE "+where+" AND "+alias+".type=?"+span.predicate+" ORDER BY "+order+" LIMIT ?", a...)
 		if err != nil {
 			return nil, err

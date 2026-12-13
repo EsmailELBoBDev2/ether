@@ -166,7 +166,7 @@ func titleIdentityAt(ctx context.Context, db identityDB, key core.RatingKey, typ
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return stored, identityConflicting, err
 	}
-	if err == nil && storedType != typ || key.Kind() != sourceTitleKind(typ) {
+	if (err == nil && storedType != typ) || key.Kind() != sourceTitleKind(typ) {
 		return stored, identityConflicting, nil
 	}
 	if !key.Allocated() {
@@ -320,6 +320,14 @@ func (c *Catalog) sourceTitleKey(ctx context.Context, ref core.ProviderRef, ids 
 	if key == 0 {
 		key = canonical
 	}
+	if key != 0 {
+		if err := store.LockKey(ctx, store.DialectOf(c.db), tx, "title-match:"+key.String()); err != nil {
+			return 0, err
+		}
+		if _, _, err := lockTitleRow(ctx, tx, key, store.DialectOf(c.db) == store.Postgres); err != nil {
+			return 0, err
+		}
+	}
 	key, err = putSourceIdentity(ctx, tx, kind, ref.Source, ref.ID, key, c.now().Unix())
 	if err != nil {
 		return 0, err
@@ -441,7 +449,15 @@ func (c *Catalog) reconcileTitleIdentity(ctx context.Context, t *core.Title) err
 		return err
 	}
 	if n == 0 {
-		return tx.QueryRowContext(ctx, `SELECT canonical_key FROM catalog_identity_alias WHERE old_key=?`, oldKey).Scan(&t.Key)
+		var canonical core.RatingKey
+		if err := tx.QueryRowContext(ctx, `SELECT canonical_key FROM catalog_identity_alias WHERE old_key=?`, oldKey).Scan(&canonical); err != nil {
+			return err
+		}
+		if canonical != candidate {
+			return core.ErrMetadataIdentity
+		}
+		t.Key, t.IDs = canonical, mergeSourceIDs(t.IDs, ids)
+		return nil
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE catalog_identity SET key=? WHERE key=?`, candidate, oldKey); err != nil {
 		return err

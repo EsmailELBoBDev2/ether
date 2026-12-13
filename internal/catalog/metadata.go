@@ -135,7 +135,7 @@ func (c *Catalog) MaterializeMetadata(ctx context.Context, provider string, req 
 		if title.Type == core.TypeShow {
 			canonical = core.ShowKey(title.IDs.TMDB)
 		}
-		if canonical.TMDB() != title.IDs.TMDB {
+		if canonical.Kind() != sourceTitleKind(title.Type) || canonical.TMDB() != title.IDs.TMDB {
 			return nil, fmt.Errorf("metadata: canonical ID is out of range")
 		}
 		if title.Key != 0 && title.Key != canonical {
@@ -170,7 +170,7 @@ func (c *Catalog) MaterializeMetadata(ctx context.Context, provider string, req 
 						updated.Year = record.Year
 					}
 				}
-				if uerr := c.upsert(ctx, updated, upsertOpts{browsable: browsable, detail: true, releaseDates: releaseDates}); uerr == nil {
+				if uerr := c.upsert(ctx, updated, upsertOpts{browsable: browsable, detail: true, releaseDates: releaseDates, checkIdentity: true}); uerr == nil {
 					if reloaded, rerr := c.StoredTitle(ctx, canonical); rerr == nil {
 						existing = reloaded
 					}
@@ -181,14 +181,14 @@ func (c *Catalog) MaterializeMetadata(ctx context.Context, provider string, req 
 			if !errors.Is(err, core.ErrNotFound) && !errors.Is(err, sql.ErrNoRows) {
 				return nil, err
 			}
-			if err = c.upsert(ctx, record, upsertOpts{detail: true, releaseDates: releaseDates}); err != nil {
+			if err = c.upsert(ctx, record, upsertOpts{detail: true, releaseDates: releaseDates, checkIdentity: true}); err != nil {
 				return nil, err
 			}
 			if reloaded, rerr := c.StoredTitle(ctx, canonical); rerr == nil {
 				record = *reloaded
 			}
 		}
-		_, err = c.db.ExecContext(ctx, `INSERT INTO catalog_metadata_refs(provider,type,resource_id,key) VALUES(?,?,?,?) ON CONFLICT(provider,type,resource_id) DO UPDATE SET key=excluded.key`, provider, string(req.Type), req.ID, int64(canonical))
+		err = c.saveMetadataRef(ctx, provider, req, canonical, title.IDs)
 		if err != nil {
 			return nil, err
 		}
@@ -203,6 +203,29 @@ func (c *Catalog) MaterializeMetadata(ctx context.Context, provider string, req 
 		return nil, fmt.Errorf("metadata: returned identity does not match the request")
 	}
 	return title, nil
+}
+
+func (c *Catalog) saveMetadataRef(ctx context.Context, provider string, req core.MetadataRequest, key core.RatingKey, ids core.IDs) error {
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, _, err := lockTitleRow(ctx, tx, key, store.DialectOf(c.db) == store.Postgres); err != nil {
+		return err
+	}
+	_, match, err := titleIdentityAt(ctx, tx, key, req.Type, ids)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if !match.compatible() {
+		return core.ErrMetadataIdentity
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_metadata_refs(provider,type,resource_id,key) VALUES(?,?,?,?)
+ ON CONFLICT(provider,type,resource_id) DO UPDATE SET key=excluded.key`, provider, req.Type, req.ID, key); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (c *Catalog) needsMaterializedReleaseHydration(t *core.Title) bool {
@@ -266,7 +289,7 @@ func (c *Catalog) hydrateMaterializedRelease(ctx context.Context, key core.Ratin
 	if st, err := c.loadByKey(ctx, key); err == nil {
 		browsable = st.browsable
 	}
-	if err := c.upsert(ctx, updated, upsertOpts{browsable: browsable, detail: true, releaseDates: releaseDates}); err != nil {
+	if err := c.upsert(ctx, updated, upsertOpts{browsable: browsable, detail: true, releaseDates: releaseDates, checkIdentity: true}); err != nil {
 		return nil
 	}
 	reloaded, err := c.StoredTitle(ctx, key)

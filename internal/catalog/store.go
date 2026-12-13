@@ -946,8 +946,9 @@ func placeholders(n int) string {
 }
 
 type upsertOpts struct {
-	ownerWrite bool
-	postgres   bool
+	checkIdentity bool // provider records must agree with existing standard IDs
+	ownerWrite    bool
+	postgres      bool
 	// preserveDetailed keeps a delayed source snapshot from overwriting details
 	// that completed after the snapshot was queued. Enforced by the UPSERT.
 	preserveDetailed bool
@@ -1391,7 +1392,7 @@ ON CONFLICT(key) DO UPDATE SET
 }
 
 func upsertOne(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts, now int64) error {
-	if !o.ownerWrite && (t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindShow || t.Key.Kind() == core.KindEpisode) && (o.stored == nil || o.stored[int64(t.Key)]) {
+	if !o.ownerWrite && (t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindShow || t.Key.Kind() == core.KindEpisode) && (o.checkIdentity || o.stored == nil || o.stored[int64(t.Key)]) {
 		return upsertProviderTitle(ctx, tx, t, o, now)
 	}
 	return upsertTitleRow(ctx, tx, t, o, now)

@@ -20,6 +20,8 @@ type orderFetchKey struct {
 	season int // -1 is the manifest
 }
 
+// A negative fetched stamp means the provider season changed and its
+// replacement must bypass the provider cache. Zero means never fetched.
 type orderSeason struct {
 	artwork int
 	core.SeasonSummary
@@ -53,14 +55,38 @@ func (c *Catalog) providerShow(ctx context.Context, show *core.Title, source cor
 	if len(refs) != 1 || refs[0].ID == "" || refs[0].Source != source.ID() || refs[0].Type != core.TypeShow {
 		return ref, core.ErrNotFound
 	}
-	key, err := c.saveSourceIdentity(ctx, core.KindShow, source.ID(), refs[0].ID, show.Key)
+	candidate, err := source.Lookup(ctx, refs[0])
+	if err != nil {
+		return ref, err
+	}
+	if candidate == nil || candidate.Type != core.TypeShow {
+		return ref, core.ErrNotFound
+	}
+	ids, err := sourceReferenceIDs(refs[0], candidate.IDs)
+	if err != nil || !matchIdentity(show.IDs, ids).compatible() {
+		return ref, core.ErrMetadataIdentity
+	}
+
+	tx, err := c.beginOrderWrite(ctx, show.Key)
+	if err != nil {
+		return ref, err
+	}
+	defer tx.Rollback()
+	_, match, err := titleIdentityAt(ctx, tx, show.Key, core.TypeShow, ids)
+	if err != nil {
+		return ref, err
+	}
+	if !match.compatible() {
+		return ref, core.ErrMetadataIdentity
+	}
+	key, err := putSourceIdentity(ctx, tx, core.KindShow, source.ID(), refs[0].ID, show.Key, c.now().Unix())
 	if err != nil {
 		return ref, err
 	}
 	if key != show.Key {
 		return ref, core.ErrNotFound
 	}
-	return refs[0], nil
+	return refs[0], tx.Commit()
 }
 
 func (c *Catalog) orderManifest(ctx context.Context, show core.RatingKey, order core.EpisodeOrder) ([]orderSeason, int64, error) {
@@ -355,12 +381,9 @@ func (c *Catalog) refreshOrderSeason(ctx context.Context, show *core.Title, orde
 		return err
 	}
 	batch := []orderSeasonEpisodes{{season, rows}}
-	for {
-		err := c.storeOrderSeasons(ctx, show, order, batch)
-		var moves *orderMoves
-		if !errors.As(err, &moves) {
-			return err
-		}
+	err = c.storeOrderSeason(ctx, show, order, season, rows)
+	var moves *orderMoves
+	for errors.As(err, &moves) {
 		// Re-read the requested season too, so all sides of a move come
 		// from a fresh provider read (the usual request may use its cache).
 		if len(batch) == 1 {
@@ -388,7 +411,9 @@ func (c *Catalog) refreshOrderSeason(ctx context.Context, show *core.Title, orde
 		if len(moves.seasons) != 0 {
 			return core.ErrNotFound
 		}
+		err = c.storeOrderSeasons(ctx, show, order, batch)
 	}
+	return err
 }
 
 type matchEpisode struct {
@@ -560,22 +585,23 @@ func (c *Catalog) writeOrderSeasons(ctx context.Context, tx *sql.Tx, show *core.
 			match(i, pos[*air])
 		}
 	}
-	for _, item := range batch {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_order_episodes WHERE show_key=? AND provider=? AND order_kind=? AND season=?`, show.Key, order.Source, order.Kind, item.season.Season); err != nil {
-			return err
-		}
-	}
 	now := c.now().Unix()
 	episodeByKey := make(map[core.RatingKey]matchEpisode, len(episodes))
 	for _, e := range episodes {
 		episodeByKey[e.key] = e
 	}
+	keys := make([]core.RatingKey, len(rows))
+	mapped := make(map[core.RatingKey]bool, len(rows))
 	for i, row := range rows {
-		season := seasons[row.Season]
 		preferred := assigned[i]
 		if preferred == 0 && order.Source == core.MetadataTMDB && row.Aired != nil && !show.Key.Allocated() &&
 			show.IDs.TMDB > 0 && show.IDs.TMDB < 100_000_000 && episodeKeyFits(row.Aired.Season, row.Aired.Episode) {
-			preferred = core.EpisodeKey(show.IDs.TMDB, row.Aired.Season, row.Aired.Episode)
+			packed := core.EpisodeKey(show.IDs.TMDB, row.Aired.Season, row.Aired.Episode)
+			if !used[packed] && !mapped[packed] {
+				if previous, exists := episodeByKey[packed]; !exists || compatibleEpisodeIDs(previous.ids, row.IDs) {
+					preferred = packed
+				}
+			}
 		}
 		key := providerKeys[i]
 		if key == 0 {
@@ -584,6 +610,18 @@ func (c *Catalog) writeOrderSeasons(ctx context.Context, tx *sql.Tx, show *core.
 				return err
 			}
 		}
+		if _, exists := occupied[key]; exists || mapped[key] {
+			return fmt.Errorf("catalog: episode repeated across provider season coordinates")
+		}
+		keys[i], mapped[key] = key, true
+	}
+	for _, item := range batch {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_order_episodes WHERE show_key=? AND provider=? AND order_kind=? AND season=?`, show.Key, order.Source, order.Kind, item.season.Season); err != nil {
+			return err
+		}
+	}
+	for i, row := range rows {
+		season, key := seasons[row.Season], keys[i]
 		if previous, ok := episodeByKey[key]; ok {
 			ids := mergeSourceIDs(previous.ids, row.IDs)
 			if ids != previous.ids {

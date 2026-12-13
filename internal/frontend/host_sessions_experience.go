@@ -663,15 +663,15 @@ type DownloadItem struct {
 	// previous Run's.
 	Run int64
 
-	Path          string
-	Size          int64
-	ReadyAt       time.Time
-	VideoCodec    string
-	AudioCodec    string
-	Duration      time.Duration
-	Bandwidth     int // requested maxVideoBitrate, kbps
-	Burn          bool
-	LimitReserved bool // AdmitDownload inserted a fresh usage row for this item
+	Path       string
+	Size       int64
+	ReadyAt    time.Time
+	VideoCodec string
+	AudioCodec string
+	Duration   time.Duration
+	Bandwidth  int // requested maxVideoBitrate, kbps
+	Burn       bool
+	Booking    core.DownloadBooking
 }
 
 type DownloadQueue struct {
@@ -1110,14 +1110,14 @@ type VersionFlows interface {
 type DownloadQueueStore interface {
 	QueueFor(UserID int64, ClientID string, create bool) *DownloadQueue
 	QueueByID(ID, UserID int64, ClientID string) *DownloadQueue
-	Add(q *DownloadQueue, u *core.User, t core.Title, caps core.ClientCaps, burn bool, admit func() (reserved bool, refusal string)) *DownloadItem
+	Add(q *DownloadQueue, u *core.User, t core.Title, caps core.ClientCaps, burn bool, admit func() (booking core.DownloadBooking, refusal string)) *DownloadItem
 	StartReady(ctx context.Context, perUser int, allowed func(*core.User) bool) []DownloadStart
 	FinishRun(*DownloadItem)
 	Expire(now time.Time, expiry time.Duration) []string
 	StopForRestart()
 	Remove(q *DownloadQueue, ids []int64) []*DownloadItem
-	BeginRestart(q *DownloadQueue, ids []int64) (items []*DownloadItem, paths []string)
-	FinishRestart(it *DownloadItem, reserved bool, refusal string)
+	BeginRestart(q *DownloadQueue, ids []int64) (items []*DownloadItem, paths []string, conflict bool)
+	FinishRestart(it *DownloadItem, booking core.DownloadBooking, refusal string)
 	CancelItem(it *DownloadItem) string
 	Fail(ctx context.Context, it *DownloadItem, message string)
 	Lock()

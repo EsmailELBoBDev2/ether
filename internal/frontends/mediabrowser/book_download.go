@@ -82,7 +82,7 @@ func (i *instance) serveBookFile(w http.ResponseWriter, r *http.Request, viewer 
 	}
 	var (
 		dlPolicy frontend.DownloadLimitPolicy
-		reserved bool
+		booking  frontend.DownloadBooking
 		served   bool
 	)
 	if attachment {
@@ -93,10 +93,10 @@ func (i *instance) serveBookFile(w http.ResponseWriter, r *http.Request, viewer 
 				writeDownloadLimit(w, dec)
 				return
 			}
-			reserved = dec.Reserved
+			booking = dec.Booking
 			defer func() {
-				if reserved && !served {
-					dlPolicy.ReleaseDownloadReservation(context.Background(), viewer, key)
+				if booking.ID != "" && !served {
+					dlPolicy.ReleaseDownloadReservation(context.Background(), viewer, key, booking)
 				}
 			}()
 		}
@@ -127,10 +127,13 @@ func (i *instance) serveBookFile(w http.ResponseWriter, r *http.Request, viewer 
 		return
 	}
 	if dlPolicy != nil && media.Size > 0 {
-		if rec := dlPolicy.ReconcileDownloadBytes(r.Context(), viewer, key, media.Size); !rec.Allowed {
+		if rec := dlPolicy.ReconcileDownloadBytes(r.Context(), viewer, key, booking, media.Size); !rec.Allowed {
 			writeDownloadLimit(w, rec)
 			return
 		}
+	}
+	if dlPolicy != nil {
+		dlPolicy.RecordDownloadBytes(context.WithoutCancel(r.Context()), viewer, key, booking, media.Size)
 	}
 	served = true
 	filename := reading.Filename(media.Name, detail.Title.Title, format)

@@ -387,3 +387,16 @@ func CompleteEpisodeList(ctx context.Context, show RatingKey) bool {
 
 // IsFireTV reports whether a product or device identifies Amazon Fire TV.
 func IsFireTV(product, device string) bool { return core.IsFireTV(product, device) }
+
+type DownloadBooking = core.DownloadBooking
+
+type DownloadSizeMode = core.DownloadSizeMode
+
+const (
+	DownloadSourceSize = core.DownloadSourceSize
+	DownloadOutputSize = core.DownloadOutputSize
+)
+
+func EstimateDownloadBytes(info MediaInfo, mode DownloadSizeMode, outputKbps int) int64 {
+	return core.EstimateDownloadBytes(info, mode, outputKbps)
+}

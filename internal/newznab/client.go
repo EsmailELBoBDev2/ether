@@ -874,7 +874,7 @@ func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, li
 	recordHTTPStatus(hctx, resp.StatusCode)
 	retryAfter, applyHint := c.responseRateHeaders(hctx, resp)
 	if rateLimitedHTTP(resp, c.now()) {
-		return nil, c.responseRefusal(hctx, resp, retryAfter, readThrottleError(resp))
+		return nil, c.throttleResponse(hctx, resp, retryAfter)
 	}
 	decoded, derr := decodeBody(resp)
 	if derr != nil {
@@ -3028,10 +3028,13 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 		f.body, reserved, f.err = c.fetchNZB(sentCtx, r)
 		c.emitGrab(fctx, started, reserved, f.err, true)
 		now := c.now()
-		refusal := ClassifyGrabRefusal(f.err, now)
-		var apiErr *APIError
-		if refusal == nil && isPluginNZB(fctx) && errors.As(f.err, &apiErr) && apiErr.Code == http.StatusConflict {
-			refusal = &GrabRefusal{RetryAt: now.Add(defaultRateLimitPause)}
+		var refusal *GrabRefusal
+		if core.SourceRetryAt(f.err).IsZero() {
+			refusal = ClassifyGrabRefusal(f.err, now)
+			var apiErr *APIError
+			if refusal == nil && isPluginNZB(fctx) && errors.As(f.err, &apiErr) && apiErr.Code == http.StatusConflict {
+				refusal = &GrabRefusal{RetryAt: now.Add(defaultRateLimitPause)}
+			}
 		}
 		if refusal != nil {
 			f.body, f.err = c.keptNZB(fctx, r)

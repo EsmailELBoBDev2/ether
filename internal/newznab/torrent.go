@@ -669,7 +669,7 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 	recordHTTPStatus(hctx, resp.StatusCode)
 	retryAfter, applyHint := c.responseRateHeaders(hctx, resp)
 	if rateLimitedHTTP(resp, c.now()) {
-		return r, true, c.responseRefusal(hctx, resp, retryAfter, readThrottleError(resp))
+		return r, true, c.throttleResponse(hctx, resp, retryAfter)
 	}
 	decoded, derr := decodeBody(resp)
 	if derr != nil {

@@ -35,6 +35,12 @@ func ClassifyGrabRefusal(err error, now time.Time) *GrabRefusal {
 		return nil
 	}
 	desc := strings.ToLower(api.Description)
+	// Scope comes from the document. An independent account directive
+	// takes precedence over release wording in the same response.
+	if strings.Contains(desc, "api limit") || strings.Contains(desc, "indexer grab limit") ||
+		strings.Contains(desc, "account-wide") || strings.Contains(desc, "account grab limit") {
+		return nil
+	}
 	limitedRelease := strings.Contains(desc, "grab limit") &&
 		(strings.Contains(desc, "this nzb") || strings.Contains(desc, "this release") ||
 			(api.Code == http.StatusConflict && !strings.Contains(desc, "indexer grab limit") && !strings.Contains(desc, "daily")))

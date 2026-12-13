@@ -86,7 +86,7 @@ func (c *Client) getSearchStream(ctx context.Context, rawURL string, emit func([
 	recordHTTPStatus(hctx, resp.StatusCode)
 	retryAfter, applyHint := c.responseRateHeaders(hctx, resp)
 	if rateLimitedHTTP(resp, c.now()) {
-		return nil, c.responseRefusal(hctx, resp, retryAfter, readThrottleError(resp))
+		return nil, c.throttleResponse(hctx, resp, retryAfter)
 	}
 	const limit = 20 << 20
 	decoded, derr := decodeBody(resp)

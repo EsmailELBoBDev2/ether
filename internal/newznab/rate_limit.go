@@ -156,7 +156,7 @@ func (c *Client) recordRateLimit(ctx context.Context, retryAfter string, cause e
 			} else {
 				until = nextBudgetDay(now)
 			}
-		} else if prowlarr && errors.As(cause, &ae) && ae.Code == http.StatusTooManyRequests {
+		} else if prowlarr && errors.As(cause, &ae) && (ae.HTTPStatus == http.StatusTooManyRequests || ae.Code == http.StatusTooManyRequests) {
 			until = now.Add(24 * time.Hour)
 		}
 	}

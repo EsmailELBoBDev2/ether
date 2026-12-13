@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 )
 
 // readThrottleError bounds what we read from a throttled response. If the
@@ -28,16 +27,20 @@ func readThrottleError(resp *http.Response) error {
 // release wording. A transport throttle alone does not override a release
 // refusal, even when the response includes Retry-After.
 func (c *Client) responseRefusal(ctx context.Context, resp *http.Response, retry string, parseErr error) error {
+	return c.classifyResponseRefusal(ctx, resp, retry, parseErr, rateLimitedHTTP(resp, c.now()))
+}
+
+func (c *Client) throttleResponse(ctx context.Context, resp *http.Response, retry string) error {
+	return c.classifyResponseRefusal(ctx, resp, retry, readThrottleError(resp), true)
+}
+
+func (c *Client) classifyResponseRefusal(ctx context.Context, resp *http.Response, retry string, parseErr error, throttled bool) error {
 	now := c.now()
-	throttled := rateLimitedHTTP(resp, now)
 	var doc *APIError
 	if errors.As(parseErr, &doc) {
 		ae := *doc
 		ae.HTTPStatus = resp.StatusCode
-		desc := strings.ToLower(ae.Description)
-		accountQuota := strings.Contains(desc, "api limit") || strings.Contains(desc, "indexer grab limit") ||
-			strings.Contains(desc, "account-wide") || strings.Contains(desc, "account grab limit")
-		if refusal := ClassifyGrabRefusal(&ae, now); refusal != nil && !accountQuota {
+		if refusal := ClassifyGrabRefusal(&ae, now); refusal != nil {
 			refusal.HTTPStatus, refusal.DocumentCode = ae.HTTPStatus, ae.DocumentCode
 			refusal.setRetryAfter(retry, now)
 			return refusal
@@ -53,8 +56,9 @@ func (c *Client) responseRefusal(ctx context.Context, resp *http.Response, retry
 		})
 	}
 	if resp.StatusCode != http.StatusOK {
-		return &APIError{Code: resp.StatusCode, HTTPStatus: resp.StatusCode, Description: resp.Status,
-			Budget: quotaDescription(resp.Status) || strings.Contains(strings.ToLower(resp.Status), "too many requests")}
+		ae := apiError(resp.StatusCode, resp.Status).(*APIError)
+		ae.HTTPStatus = resp.StatusCode
+		return ae
 	}
 	return parseErr
 }

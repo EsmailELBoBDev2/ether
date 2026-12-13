@@ -76,9 +76,10 @@ type Remaining struct {
 	GrabsUsed           int    `json:"grabsUsed"`
 	GrabsLimit          int    `json:"grabsLimit"`
 	GrabsRemaining      int    `json:"grabsRemaining"`
-	RetryAt             int64  `json:"retryAt,omitempty"`     // service-reported throttling; automatic retry (Unix seconds)
-	PausedUntil         int64  `json:"pausedUntil,omitempty"` // circuit-breaker pause after repeated failures (Unix seconds)
-	MissingDefinition   bool   `json:"missingDefinition,omitempty"`
+	RetryAt             int64  `json:"retryAt,omitempty"` // service-reported throttling; automatic retry (Unix seconds)
+	retryDeadline       time.Time
+	PausedUntil         int64 `json:"pausedUntil,omitempty"` // circuit-breaker pause after repeated failures (Unix seconds)
+	MissingDefinition   bool  `json:"missingDefinition,omitempty"`
 	// Enabled and Torrent let the dashboard warn when nothing can be
 	// searched, or when debrid has no torrent indexer to search.
 	Enabled bool `json:"enabled"`
@@ -406,6 +407,7 @@ func (c *Client) Remaining(ctx context.Context) (Remaining, error) {
 	if until, rateErr := c.rateLimitUntil(ctx); rateErr != nil && err == nil {
 		err = rateErr
 	} else if now.Before(until) {
+		r.retryDeadline = until
 		r.RetryAt = deadlineSeconds(until)
 	}
 	return r, err
@@ -414,7 +416,7 @@ func (c *Client) Remaining(ctx context.Context) (Remaining, error) {
 // Exhausted reports whether either daily budget is spent.
 func (c *Client) Exhausted(ctx context.Context) bool {
 	r, err := c.Remaining(ctx)
-	return err == nil && (r.HitsRemaining == 0 || r.GrabsRemaining == 0 || r.RetryAt > c.now().Unix())
+	return err == nil && (r.HitsRemaining == 0 || r.GrabsRemaining == 0 || c.now().Before(r.retryDeadline))
 }
 
 // searchExhausted reports whether the daily search quota is spent or a
@@ -430,8 +432,8 @@ func (c *Client) searchExhausted(ctx context.Context) (time.Time, bool) {
 	if r.HitsRemaining == 0 {
 		until = nextBudgetDay(now)
 	}
-	if r.RetryAt > now.Unix() {
-		until = later(until, time.Unix(r.RetryAt, 0))
+	if now.Before(r.retryDeadline) {
+		until = later(until, r.retryDeadline)
 	}
 	return until, !until.IsZero()
 }

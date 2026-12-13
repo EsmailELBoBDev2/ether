@@ -1097,26 +1097,32 @@ type retryState struct {
 
 const firstBackupRetry = 15 * time.Minute
 
+// tryScheduled checks the current policy under the same lock as creation.
+// A zero interval means no attempt was needed.
+func (s *Service) tryScheduled(ctx context.Context, now time.Time) (Snapshot, string, bool, time.Duration, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, err := s.Settings(ctx)
+	if err != nil {
+		return Snapshot{}, "", false, 24 * time.Hour, err
+	}
+	interval := time.Duration(v.IntervalHours) * time.Hour
+	if v.IntervalHours <= 0 || !schedule.Due(now, time.Unix(v.LastRun, 0), interval) {
+		return Snapshot{}, "", false, 0, nil
+	}
+	snap, dest, encrypted, err := s.createDetailedLocked(ctx, !v.SkipOnAirMedia, v)
+	return snap, dest, encrypted, interval, err
+}
+
 // runScheduled takes a backup if one is due and reports whether it tried.
 func (s *Service) runScheduled(ctx context.Context, now time.Time, r *retryState) (bool, error) {
 	if now.Before(r.next) {
 		return false, nil
 	}
-	limit := 24 * time.Hour
 	started := time.Now()
-	var (
-		snap      Snapshot
-		dest      string
-		encrypted bool
-	)
-	v, e := s.Settings(ctx)
-	if e == nil {
-		interval := time.Duration(v.IntervalHours) * time.Hour
-		if v.IntervalHours <= 0 || !schedule.Due(now, time.Unix(v.LastRun, 0), interval) {
-			return false, nil
-		}
-		limit = interval
-		snap, dest, encrypted, e = s.createDetailed(ctx, !v.SkipOnAirMedia)
+	snap, dest, encrypted, limit, e := s.tryScheduled(ctx, now)
+	if limit == 0 {
+		return false, nil
 	}
 	if ctx.Err() != nil {
 		return true, ctx.Err()

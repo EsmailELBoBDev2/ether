@@ -2,9 +2,11 @@ import { Button, Input, SearchSelect } from "@braedonsaunders/appkit-ui";
 import { useEffect, useState } from "react";
 import { Drawer } from "../../components/Drawer";
 import { Field } from "../../components/fields";
-import { localized, t } from "../../i18n";
+import { getLocale, localized, t } from "../../i18n";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { api, errorMessage, type SupportCapture, type SupportDevice } from "../../lib/api";
+
+import { supportEvidenceText } from "./supportEvidence";
 
 type ProblemCategory = "playback" | "picture" | "subtitles" | "library" | "other";
 
@@ -360,8 +362,15 @@ export function RecordProblem({
               <div>
                 <h3 className="mb-1 text-sm font-medium">{t("Hypotheses")}</h3>
                 <ul className="space-y-1 text-sm text-fg-muted">
-                  {hypotheses.map((h) => (
-                    <li key={h.code}>{h.text}</li>
+                  {hypotheses.map((h, i) => (
+                    <li key={`${h.code}-${h.at ?? ""}-${i}`}>
+                      {h.at && (
+                        <time className="mr-2 font-mono tabular-nums" dateTime={h.at}>
+                          {new Date(h.at).toLocaleTimeString(getLocale())}
+                        </time>
+                      )}
+                      {supportEvidenceText(h.text)}
+                    </li>
                   ))}
                 </ul>
               </div>

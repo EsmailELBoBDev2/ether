@@ -1296,12 +1296,15 @@ export function createProblemsMock(
     device?: (typeof DEVICES)[number];
     discovery: (typeof DEVICES)[number][];
     observations: { at: string; kind: string; count?: number; status?: number; route?: string }[];
-    hypotheses: { code: string; text: string }[];
+    hypotheses: { code: string; text: string; at?: string }[];
     coverage: { collector: string; status: string; detail: string }[];
     preview?: unknown;
     problemId?: string;
   };
   const captures = new Map<string, Capture>();
+  const playlistWithoutDelivery =
+    "Ether saw a playlist request but could not match it to any video or audio sent.";
+
   let captureSeq = 0;
   const STEPS: [string, string, string?][] = [
     ["playback.requested", "Play was pressed", "/library/metadata/4821"],
@@ -1324,6 +1327,11 @@ export function createProblemsMock(
       ...(route ? { route } : {}),
       ...(kind === "timeline.received" ? { count: 4 } : {}),
     }));
+    const playlist = c.observations.find((o) => o.kind === "stream.requested");
+    c.hypotheses =
+      playlist && !c.observations.some((o) => o.kind === "media.bytes")
+        ? [{ code: "playlist_without_delivery", text: playlistWithoutDelivery, at: playlist.at }]
+        : [];
   };
   const recordProblem = (c: Capture): string => {
     const id = `prb_rec_${c.id}`;
@@ -1394,6 +1402,11 @@ export function createProblemsMock(
           kind: "event" as const,
           text: `${STEPS[i]?.[1] ?? "The app made a request"}${o.count && o.count > 1 ? ` (${o.count} times)` : ""}`,
           ...(o.route ? { detail: { route: o.route } } : {}),
+        })),
+        ...c.hypotheses.map((h) => ({
+          at: h.at ?? at,
+          kind: "event" as const,
+          text: h.text,
         })),
         {
           at,

@@ -48,21 +48,21 @@ type SoakConfig struct {
 }
 
 type soakRun struct {
-	cfg      SoakConfig
-	client   *http.Client
-	mu       sync.Mutex
-	mbGate   sync.Mutex
-	pause    atomic.Bool
-	manifest SoakManifest
-	expected atomic.Int32
-	plex     *plexClient
-	jellyfin *mbClient
-	emby     *mbClient
+	cfg          SoakConfig
+	client       *http.Client
+	mu           sync.Mutex
+	mbGate       sync.Mutex
+	pause        atomic.Bool
+	manifest     SoakManifest
+	faultWorkers sync.WaitGroup
+	plex         *plexClient
+	jellyfin     *mbClient
+	emby         *mbClient
 }
 
 // RunSoak drives mixed Plex, Jellyfin and Emby load, injects faults, and
 // returns the manifest. The caller evaluates it with EvaluateSoak.
-func RunSoak(ctx context.Context, cfg SoakConfig) (SoakManifest, error) {
+func RunSoak(ctx context.Context, cfg SoakConfig) (manifest SoakManifest, err error) {
 	if cfg.Workers < 1 {
 		cfg.Workers = 2
 	}
@@ -88,6 +88,7 @@ func RunSoak(ctx context.Context, cfg SoakConfig) (SoakManifest, error) {
 		},
 		manifest: SoakManifest{Profile: cfg.Profile, Build: cfg.Build, Started: time.Now(), GPU: cfg.GPU},
 	}
+	defer run.client.CloseIdleConnections()
 	run.plex = &plexClient{base: strings.TrimRight(cfg.Plex, "/"), token: cfg.PlexToken, http: run.client}
 	run.jellyfin = &mbClient{base: strings.TrimRight(cfg.Jellyfin, "/"), user: cfg.User, password: cfg.Password, http: run.client, device: "soak-jellyfin"}
 	run.emby = &mbClient{base: strings.TrimRight(cfg.Emby, "/"), user: cfg.User, password: cfg.Password, http: run.client, device: "soak-emby"}
@@ -119,13 +120,21 @@ func RunSoak(ctx context.Context, cfg SoakConfig) (SoakManifest, error) {
 	}
 	run.mu.Lock()
 	run.manifest.Baseline = run.manifest.Samples[0]
+	if !run.manifest.Baseline.At.IsZero() {
+		run.manifest.Started = run.manifest.Baseline.At
+	}
 	run.mu.Unlock()
 	if err := writeFDSnapshot(cfg.FDDir, "baseline"); err != nil {
 		return run.manifest, err
 	}
-	sampleCtx, stopSamples := context.WithCancel(ctx)
-	defer stopSamples()
-	go run.sampleLoop(sampleCtx)
+	finishSampling := run.startSampling(ctx)
+	defer func() {
+		var finalErr error
+		manifest, finalErr = finishSampling()
+		if err == nil && finalErr != nil {
+			err = fmt.Errorf("final telemetry: %w", finalErr)
+		}
+	}()
 
 	loadCtx, stopLoad := context.WithCancel(ctx)
 	var wg sync.WaitGroup
@@ -139,21 +148,23 @@ func RunSoak(ctx context.Context, cfg SoakConfig) (SoakManifest, error) {
 	if err := sleep(loadCtx, cfg.Timing.Steady); err != nil {
 		stopLoad()
 		wg.Wait()
-		return run.snapshot(), err
+		return SoakManifest{}, err
 	}
 	if run.cfg.Profile != "heap" {
 		if err := run.faults(loadCtx); err != nil {
 			stopLoad()
 			wg.Wait()
-			return run.snapshot(), err
+			run.faultWorkers.Wait()
+			return SoakManifest{}, err
 		}
 	}
 	stopLoad()
 	wg.Wait()
+	run.faultWorkers.Wait()
 	run.manifest.FaultEnd = time.Now()
 	for i, client := range []string{"recover-a", "recover-b", "recover-c"} {
 		if err := run.operate(ctx, "plex", "direct", client); err != nil && ctx.Err() != nil {
-			return run.snapshot(), err
+			return SoakManifest{}, err
 		}
 		_ = i
 	}
@@ -175,12 +186,12 @@ func RunSoak(ctx context.Context, cfg SoakConfig) (SoakManifest, error) {
 	if err := sleep(followCtx, followFor); err != nil {
 		stopFollow()
 		wg.Wait()
-		return run.snapshot(), err
+		return SoakManifest{}, err
 	}
 	stopFollow()
 	wg.Wait()
 	if err := run.releaseIdle(ctx); err != nil {
-		return run.snapshot(), err
+		return SoakManifest{}, err
 	}
 	stopped := time.Now()
 	run.mu.Lock()
@@ -188,16 +199,15 @@ func RunSoak(ctx context.Context, cfg SoakConfig) (SoakManifest, error) {
 	run.manifest.LoadStopped = stopped
 	run.mu.Unlock()
 	if err := writeFDSnapshot(run.cfg.FDDir, "load-stop"); err != nil {
-		return run.snapshot(), err
+		return SoakManifest{}, err
 	}
 	if err := sleep(ctx, cfg.Timing.Cleanup); err != nil {
-		return run.snapshot(), err
+		return SoakManifest{}, err
 	}
 	if err := writeFDSnapshot(run.cfg.FDDir, "cleanup"); err != nil {
-		return run.snapshot(), err
+		return SoakManifest{}, err
 	}
-	stopSamples()
-	return run.snapshot(), nil
+	return SoakManifest{}, nil
 }
 
 func (run *soakRun) releaseIdle(ctx context.Context) error {
@@ -212,17 +222,39 @@ func (run *soakRun) snapshot() SoakManifest {
 	out.Ops = append([]SoakOp(nil), run.manifest.Ops...)
 	out.Samples = append([]SoakSample(nil), run.manifest.Samples...)
 	out.Faults = append([]SoakFault(nil), run.manifest.Faults...)
+	for i := range out.Ops {
+		op := &out.Ops[i]
+		op.ExpectedFailure = !op.Success && overlapsFault(*op, out.Faults)
+	}
 	return out
 }
 
-func (run *soakRun) sampleLoop(ctx context.Context) {
+// startSampling returns the finalizer that joins the sampler before freezing
+// the manifest, including when the caller exits with an error.
+func (run *soakRun) startSampling(ctx context.Context) func() (SoakManifest, error) {
+	sampleCtx, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- run.sampleLoop(sampleCtx) }()
+	return func() (SoakManifest, error) {
+		stop()
+		err := <-done
+		manifest := run.snapshot()
+		if err != nil {
+			manifest.FinalSampleError = err.Error()
+		}
+		return manifest, err
+	}
+}
+
+func (run *soakRun) sampleLoop(ctx context.Context) error {
 	ticker := time.NewTicker(run.cfg.Timing.Sample)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			_ = run.sample(context.Background())
-			return
+			finalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			return run.sample(finalCtx)
 		case <-ticker.C:
 			_ = run.sample(ctx)
 		}
@@ -239,20 +271,17 @@ func (run *soakRun) sample(ctx context.Context) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("telemetry returned HTTP %d", resp.StatusCode)
+	}
 	var sample SoakSample
-	if err := json.NewDecoder(resp.Body).Decode(&sample); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&sample); err != nil {
 		return err
-	}
-	if sample.At.IsZero() {
-		sample.At = time.Now()
-	}
-	if sample.GPU == "" {
-		sample.GPU = run.cfg.GPU
 	}
 	run.mu.Lock()
 	run.manifest.Samples = append(run.manifest.Samples, sample)
 	run.mu.Unlock()
-	if dir := os.Getenv("SCORECARD_HEAP_DIR"); dir != "" {
+	if dir := os.Getenv("SCORECARD_HEAP_DIR"); dir != "" && !sample.At.IsZero() {
 		_ = run.saveHeap(ctx, dir, sample.At)
 	}
 	return nil
@@ -375,17 +404,17 @@ func (run *soakRun) operate(ctx context.Context, protocol, kind, client string) 
 		run.mbGate.Lock()
 		defer run.mbGate.Unlock()
 	}
-	overlapped := run.expected.Load() > 0
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	started := time.Now()
 	delivery, err := run.one(ctx, protocol, kind, client)
 	if ctx.Err() != nil && err != nil {
 		return ctx.Err()
 	}
 	op := SoakOp{
-		At: time.Now(), Protocol: protocol, Kind: kind, Delivery: delivery.transport,
+		Started: started, At: time.Now(), Protocol: protocol, Kind: kind, Delivery: delivery.transport,
 		Work: delivery.work, Client: client, Success: err == nil, Verified: err == nil,
-	}
-	if !op.Success && (overlapped || run.expected.Load() > 0) {
-		op.ExpectedFailure = true
 	}
 	if err != nil {
 		op.Error = snippet([]byte(err.Error()))
@@ -429,8 +458,6 @@ func (run *soakRun) faults(ctx context.Context) error {
 }
 
 func (run *soakRun) faultStep(ctx context.Context, action string, hold time.Duration) error {
-	run.expected.Add(1)
-	defer run.expected.Add(-1)
 	delay, durationMS := 0, int(hold/time.Millisecond)
 	switch action {
 	case "slow_upstream":
@@ -464,7 +491,11 @@ func (run *soakRun) faultStep(ctx context.Context, action string, hold time.Dura
 			if attempt > 0 {
 				client = fmt.Sprintf("encoder-retry-%d", attempt)
 			}
-			go run.operate(ctx, "plex", "transcode", client)
+			run.faultWorkers.Add(1)
+			go func() {
+				defer run.faultWorkers.Done()
+				_ = run.operate(ctx, "plex", "transcode", client)
+			}()
 			if run.waitFFmpeg(ctx, minDuration(hold*2/3, 8*time.Second)) {
 				started = true
 				break
@@ -475,16 +506,21 @@ func (run *soakRun) faultStep(ctx context.Context, action string, hold time.Dura
 		}
 	}
 	fault, err := run.postFault(ctx, action, delay, durationMS)
-	run.mu.Lock()
-	run.manifest.Faults = append(run.manifest.Faults, fault)
-	run.mu.Unlock()
+	defer func() {
+		run.mu.Lock()
+		run.manifest.Faults = append(run.manifest.Faults, fault)
+		run.mu.Unlock()
+	}()
 	if err != nil {
 		return err
 	}
 	if err := sleep(ctx, hold); err != nil {
 		return err
 	}
-	_, err = run.postFault(ctx, "clear", 0, 0)
+	cleared, err := run.postFault(ctx, "clear", 0, 0)
+	if err == nil && (fault.End.IsZero() || cleared.At.Before(fault.End)) {
+		fault.End = cleared.At
+	}
 	return err
 }
 
@@ -521,8 +557,14 @@ func (run *soakRun) ffmpegNow(ctx context.Context) int {
 		return 0
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0
+	}
 	var sample SoakSample
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&sample); err != nil {
+		return 0
+	}
+	if !sample.Valid {
 		return 0
 	}
 	return sample.FFmpeg
@@ -540,12 +582,10 @@ func (run *soakRun) postFault(ctx context.Context, action string, delayMS, durat
 		return SoakFault{Action: action, At: time.Now()}, err
 	}
 	defer resp.Body.Close()
-	var parsed struct {
-		OK       bool `json:"ok"`
-		Signaled int  `json:"signaled"`
-	}
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&parsed)
-	fault := SoakFault{Action: action, At: time.Now(), OK: resp.StatusCode == http.StatusOK && parsed.OK, Signaled: parsed.Signaled}
+	fault := SoakFault{Action: action}
+	err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&fault)
+	fault.Action = action
+	fault.OK = resp.StatusCode == http.StatusOK && err == nil && fault.OK && !fault.At.IsZero()
 	if action == "encoder_crash" || action == "encoder_kill" {
 		fault.OK = fault.OK && fault.Signaled > 0
 	}

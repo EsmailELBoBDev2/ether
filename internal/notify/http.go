@@ -123,16 +123,13 @@ func (s *Service) Handler() http.Handler {
 					fail(w, http.StatusTooManyRequests, "Could not record test")
 					return
 				}
-				status, detail := "sent", ""
-				if err := s.deliver(ctx, c, e); err != nil {
-					status, detail = "failed", err.Error()
-				}
-				if _, err := s.db.ExecContext(ctx, `UPDATE notify_queue SET status=?,error=? WHERE id=?`, status, detail, id); err != nil {
+				result, _, err := s.sendDelivery(ctx, c, deliveryPayload{event: e, ids: []int64{id}})
+				if err != nil {
 					fail(w, 500, "Test finished but its result could not be recorded")
 					return
 				}
-				if status == "failed" {
-					fail(w, http.StatusBadGateway, detail)
+				if result.Status == "failed" {
+					fail(w, http.StatusBadGateway, result.Error)
 					return
 				}
 				reply(w, http.StatusOK, map[string]any{"sent": true, "id": id})

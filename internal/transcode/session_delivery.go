@@ -530,11 +530,20 @@ func (s *Session) coveringSegLocked(t, n int) int {
 			if st.Size() > emptyFMP4MaxSize {
 				return k
 			}
-			b, err := os.ReadFile(path)
+			file, err := openMuxOutput(path)
 			if err != nil {
 				return -1
 			}
-			if !isEmptyFMP4(b) {
+			var buf [emptyFMP4MaxSize + 1]byte
+			n, err := io.ReadFull(file, buf[:])
+			file.Close()
+			if err == nil {
+				return k // the file grew beyond the placeholder size
+			}
+			if err != io.EOF && err != io.ErrUnexpectedEOF {
+				return -1
+			}
+			if !isEmptyFMP4(buf[:n]) {
 				return k
 			}
 		default:

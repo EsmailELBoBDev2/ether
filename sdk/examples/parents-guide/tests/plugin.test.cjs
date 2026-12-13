@@ -298,7 +298,7 @@ test('manifest declares IMDb and Common Sense Media without an API key', () => {
   assert.equal(m.version, '0.2.3');
   assert.equal(m.ether.contributes.slots.some((s) => s.slot === 'title.detail'), true);
   assert.equal(fs.readFileSync(path.join(ROOT, 'dist/plugin.js'), 'utf8'), SOURCE);
-  deq(m.ether.permissions.network, ['api.graphql.imdb.com', 'www.commonsensemedia.org']);
+  deq(m.ether.permissions.network, ['api.graphql.imdb.com', 'www.commonsensemedia.org', 'kids-in-mind.com']);
   assert.equal(m.ether.permissions.secrets, undefined);
   assert.match(SOURCE, /"x-imdb-client-name": "imdb-web-next"/);
   const schema = JSON.parse(fs.readFileSync(path.join(ROOT, 'settings.schema.json'), 'utf8'));

@@ -1989,6 +1989,7 @@ const (
 	TrickplayCoarseInterval = core.TrickplayCoarseInterval
 	TrickplayMaxJPEGBytes   = core.TrickplayMaxJPEGBytes
 	TrickplayMaxDuration    = 24 * time.Hour
+	TrickplayDefaultWidth   = 320
 	TrickplayRows           = 2
 	TrickplayColumns        = 5
 )

@@ -245,6 +245,7 @@ type File struct {
 	Strikes      int
 	Manual       bool
 	Unreadable   bool
+	probeFailed  bool
 	Episodes     []EpisodeRef
 }
 

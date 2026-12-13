@@ -294,7 +294,7 @@ func (a *App) ensureImportedRoot(ctx context.Context, svc *localmedia.Service, f
 	}
 	if runner := a.localRunner(); runner != nil {
 		runner.AddRoot(localmedia.RootRef{ID: fmt.Sprint(root.ID), Path: root.Path})
-		runner.Kick(fmt.Sprint(root.ID))
+		runner.KickScan(fmt.Sprint(root.ID))
 	}
 	return importedRootTarget{rootID: root.ID}, true, nil
 }

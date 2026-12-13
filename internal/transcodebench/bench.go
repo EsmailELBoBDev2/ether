@@ -89,10 +89,10 @@ func (c Config) Normalized() Config {
 
 // Validate reports configuration errors without touching any service.
 func (c Config) Validate() error {
-	if c.Concurrency < 0 {
+	if c.Concurrency != 0 && (c.Concurrency < 1 || c.Concurrency > 64) {
 		return fmt.Errorf("transcodebench: -concurrency %d out of range 1..64", c.Concurrency)
 	}
-	if c.SegmentDur < 0 {
+	if c.SegmentDur != 0 && (c.SegmentDur < 500*time.Millisecond || c.SegmentDur > time.Minute) {
 		return fmt.Errorf("transcodebench: -segment-duration %s out of range 500ms..1m", c.SegmentDur)
 	}
 	if c.Timeout < 0 {
@@ -117,14 +117,8 @@ func (c Config) Validate() error {
 			return fmt.Errorf("transcodebench: unsupported -codec %q (want h264|hevc)", c.Codec)
 		}
 	}
-	if c.Concurrency > 64 {
-		return fmt.Errorf("transcodebench: -concurrency %d out of range 1..64", c.Concurrency)
-	}
 	if c.Duration <= 0 {
 		return errors.New("transcodebench: -duration must be > 0")
-	}
-	if c.SegmentDur < 500*time.Millisecond || c.SegmentDur > time.Minute {
-		return fmt.Errorf("transcodebench: -segment-duration %s out of range 500ms..1m", c.SegmentDur)
 	}
 	if c.MaxHeight < 0 || c.MaxHeight > 4320 {
 		return fmt.Errorf("transcodebench: -max-height %d out of range", c.MaxHeight)
@@ -256,8 +250,7 @@ type Result struct {
 		HWDetected  string   `json:"hwDetected,omitempty"`
 		HWEncoders  []string `json:"hwEncoders,omitempty"`
 		HWFallback  bool     `json:"hwFallback,omitempty"` // requested HW not actually used
-	} `json:"runtime"
-	"slices"`
+	} `json:"runtime"`
 
 	Probe struct {
 		Container   string          `json:"container"`

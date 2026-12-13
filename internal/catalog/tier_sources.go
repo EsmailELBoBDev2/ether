@@ -214,7 +214,7 @@ var tierUntouchedTables = []string{
 	"audit_log",
 	// Problems keep title keys only as evidence of what was affected.
 	"problems", "problem_timeline", "problem_mutes", "problem_playback_attempts", "problem_scopes", "problem_counts", "problem_viewer_reports", "problem_viewer_report_quota",
-	"transcode_live_sdr",
+	"transcode_live_sdr", "transcode_tone_speed",
 	// Admins roles name people and permissions, never titles.
 	"admin_roles", "admin_members",
 	// A viewer's remembered version choice is re-made if the title returns.

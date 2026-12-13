@@ -304,7 +304,7 @@ func (c *decodeProbeCache) work() {
 		c.queue = c.queue[1:]
 		force, probe := c.force[k], c.probes[k]
 		c.mu.Unlock()
-		c.buildOnce.Do(func() { c.identifyBuild(c.ctx) })
+		c.buildOnce.Do(c.identifyBuild)
 		var ok, known bool
 		var reason string
 		var retry capabilityRetry

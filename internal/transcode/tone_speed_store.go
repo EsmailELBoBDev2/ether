@@ -47,7 +47,7 @@ func (c *vaapiSpeedCache) loadStored(ctx context.Context, cache *decodeProbeCach
 		c.logStoreError(ctx, "load", err)
 		return
 	}
-	cache.buildOnce.Do(func() { cache.identifyBuild(ctx) })
+	cache.buildOnce.Do(cache.identifyBuild)
 	if cache.build == "" {
 		return
 	}
@@ -83,7 +83,7 @@ func (c *vaapiSpeedCache) saveMeasurement(key vaapiSpeedKey, result vaapiSpeedRe
 	if !ok || cache.db == nil {
 		return
 	}
-	cache.buildOnce.Do(func() { cache.identifyBuild(c.ctx) })
+	cache.buildOnce.Do(cache.identifyBuild)
 	if cache.build == "" || !result.current(st) {
 		return
 	}

@@ -3,6 +3,7 @@ package livetv
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,13 @@ func init() {
 CREATE INDEX xtream_vod_identity ON xtream_vod(kind,tmdb);
 CREATE INDEX xtream_vod_title ON xtream_vod(kind,title,year);
 CREATE TABLE xtream_vod_refresh(provider TEXT PRIMARY KEY, refreshed INTEGER NOT NULL DEFAULT 0, next INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '');`)
+	store.Register("xtream_vod", 2, `ALTER TABLE xtream_vod ADD COLUMN container_rank INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE xtream_vod ADD COLUMN detail_checked BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE xtream_vod ADD COLUMN detail_miss BIGINT NOT NULL DEFAULT 0;
+CREATE INDEX xtream_vod_ranked_identity ON xtream_vod(kind,tmdb,container_rank,provider,id);
+CREATE INDEX xtream_vod_ranked_title ON xtream_vod(kind,title,year,container_rank,provider,id);
+CREATE INDEX xtream_vod_ranked_unknown ON xtream_vod(kind,title,year,tmdb,container_rank,provider,id);`)
+
 }
 
 var errVODSourceChanged = errors.New("provider changed during index refresh")
@@ -263,6 +271,7 @@ func (s *Service) RefreshVOD(ctx context.Context, id string) (err error) {
 	defer func() { staged.Close(); os.Remove(staged.Name()) }()
 	type entry struct {
 		Kind string
+		ID   string
 		Item xtream.Item
 	}
 	enc := json.NewEncoder(staged)
@@ -271,7 +280,16 @@ func (s *Service) RefreshVOD(ctx context.Context, id string) (err error) {
 		if kind == "series" {
 			action = "get_series"
 		}
-		if err = c.Items(ctx, action, func(v xtream.Item) error { return enc.Encode(entry{kind, v}) }); err != nil {
+		if err = c.Items(ctx, action, func(v xtream.Item) error {
+			value := v.ID
+			if kind == "series" {
+				value = v.SeriesID
+			}
+			if n, e := strconv.ParseUint(string(value), 10, 64); e != nil || n == 0 {
+				return errors.New("Provider sent an invalid media listing")
+			}
+			return enc.Encode(entry{kind, string(value), v})
+		}); err != nil {
 			return err
 		}
 	}
@@ -294,28 +312,14 @@ func (s *Service) RefreshVOD(ctx context.Context, id string) (err error) {
 	if !bytes.Equal(current, sourceData) {
 		return errVODSourceChanged
 	}
-	if _, err = tx.ExecContext(ctx, `CREATE TEMP TABLE IF NOT EXISTS xtream_vod_seen(kind TEXT,id TEXT,PRIMARY KEY(kind,id))`); err != nil {
+	if _, err = tx.ExecContext(ctx, `CREATE TEMP TABLE IF NOT EXISTS xtream_vod_stage(kind TEXT,id TEXT,tmdb INTEGER,title TEXT,year INTEGER,revision TEXT,data TEXT,container_rank INTEGER,PRIMARY KEY(kind,id))`); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM xtream_vod_seen`); err != nil {
-		return err
-	}
-	up, err := tx.PrepareContext(ctx, `INSERT INTO xtream_vod(provider,kind,id,tmdb,title,year,revision,data) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(provider,kind,id) DO UPDATE SET tmdb=excluded.tmdb,title=excluded.title,year=excluded.year,revision=excluded.revision,data=excluded.data,detail=CASE WHEN xtream_vod.revision=excluded.revision THEN xtream_vod.detail ELSE '' END WHERE xtream_vod.data<>excluded.data`)
+	stage, err := tx.PrepareContext(ctx, `INSERT INTO xtream_vod_stage VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(kind,id) DO UPDATE SET tmdb=excluded.tmdb,title=excluded.title,year=excluded.year,revision=excluded.revision,data=excluded.data,container_rank=excluded.container_rank`)
 	if err != nil {
 		return err
 	}
-	defer up.Close()
-	seen, err := tx.PrepareContext(ctx, `INSERT INTO xtream_vod_seen(kind,id) VALUES(?,?) ON CONFLICT DO NOTHING`)
-	if err != nil {
-		return err
-	}
-	defer seen.Close()
-	// changed counts rows the refresh actually wrote or removed: the upsert
-	// skips a row whose data did not change. Only a real change is
-	// announced; an unchanged catalogue must not make the resolver forget
-	// its searches (every scheduled refresh did, and the re-searches spent
-	// indexers' daily API budgets).
-	var changed int64
+	defer stage.Close()
 	dec := json.NewDecoder(staged)
 	for {
 		var row entry
@@ -326,47 +330,43 @@ func (s *Service) RefreshVOD(ctx context.Context, id string) (err error) {
 		if err != nil {
 			return err
 		}
-		kind, v := row.Kind, row.Item
-
-		sid := string(v.ID)
-		if kind == "series" {
-			sid = string(v.SeriesID)
-		}
-		if sid == "" {
-			continue
-		}
+		v := row.Item
 		info := releaseparse.Parse(v.Name)
-		year := int(v.Year.Int())
-		if year == 0 {
-			year = info.Year
-		}
 		title := releaseparse.NormalizeTitle(info.Title)
 		if title == "" {
 			title = releaseparse.NormalizeTitle(v.Name)
 		}
-		tmdb := v.TMDB.Int()
-		if tmdb == 0 {
-			tmdb = v.TMDBAlt.Int()
-		}
+		identity := vodListIdentity(v)
 		b, _ := json.Marshal(v)
-		res, e := up.ExecContext(ctx, id, kind, sid, tmdb, title, year, string(v.Modified)+":"+string(v.Added), string(b))
-		if e != nil {
-			return e
+		rank := 1
+		if row.Kind == "movie" && v.Extension != "" {
+			rank = 2
+			if xtream.PlayableContainer(v.Extension) {
+				rank = 0
+			}
 		}
-		if n, e := res.RowsAffected(); e == nil {
-			changed += n
-		}
-		if _, e := seen.ExecContext(ctx, kind, sid); e != nil {
-			return e
+		if _, err = stage.ExecContext(ctx, row.Kind, row.ID, identity.tmdb, title, identity.year, vodRevision(row.Kind, row.ID, b), string(b), rank); err != nil {
+			return err
 		}
 	}
-	removed, err := tx.ExecContext(ctx, `DELETE FROM xtream_vod WHERE provider=? AND NOT EXISTS(SELECT 1 FROM xtream_vod_seen s WHERE s.kind=xtream_vod.kind AND s.id=xtream_vod.id)`, id)
+	// Last listing wins. Compare its fingerprint once, retaining enrichment
+	// and cached detail only when the listing is unchanged.
+	updated, err := tx.ExecContext(ctx, `INSERT INTO xtream_vod(provider,kind,id,tmdb,title,year,revision,data,container_rank)
+SELECT ?,kind,id,tmdb,title,year,revision,data,container_rank FROM xtream_vod_stage WHERE 1=1
+ON CONFLICT(provider,kind,id) DO UPDATE SET tmdb=excluded.tmdb,title=excluded.title,year=excluded.year,revision=excluded.revision,data=excluded.data,container_rank=excluded.container_rank,detail='',detail_checked=0,detail_miss=0
+WHERE xtream_vod.revision<>excluded.revision OR xtream_vod.container_rank<>excluded.container_rank`, id)
 	if err != nil {
 		return err
 	}
-	if n, e := removed.RowsAffected(); e == nil {
-		changed += n
+	removed, err := tx.ExecContext(ctx, `DELETE FROM xtream_vod WHERE provider=? AND NOT EXISTS(SELECT 1 FROM xtream_vod_stage s WHERE s.kind=xtream_vod.kind AND s.id=xtream_vod.id)`, id)
+	if err != nil {
+		return err
 	}
+	if _, err = tx.ExecContext(ctx, `DROP TABLE xtream_vod_stage`); err != nil {
+		return err
+	}
+	changed, _ := updated.RowsAffected()
+	deleted, _ := removed.RowsAffected()
 	hours := src.RefreshHours
 	if hours == 0 {
 		hours = 6
@@ -381,7 +381,7 @@ func (s *Service) RefreshVOD(ctx context.Context, id string) (err error) {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	if changed > 0 && s.o.VODChanged != nil {
+	if changed+deleted > 0 && s.o.VODChanged != nil {
 		s.o.VODChanged()
 	}
 	return nil
@@ -396,6 +396,30 @@ func (s *Service) fillVODStatus(ctx context.Context, src *Source) {
 	_ = s.o.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM xtream_vod WHERE provider=? AND kind='series'`, src.ID).Scan(&v.Series)
 	_ = s.o.DB.QueryRowContext(ctx, `SELECT refreshed,error FROM xtream_vod_refresh WHERE provider=?`, src.ID).Scan(&v.Updated, &v.Error)
 	src.VODStatus = v
+}
+
+type vodIdentity struct {
+	tmdb int64
+	year int
+}
+
+func vodTMDB(primary, alternate xtream.Value) int64 {
+	if id := primary.Int(); id > 0 {
+		return id
+	}
+	return max(0, alternate.Int())
+}
+
+func vodListIdentity(item xtream.Item) vodIdentity {
+	year := int(item.Year.Int())
+	if year <= 0 {
+		year = releaseparse.Parse(item.Name).Year
+	}
+	return vodIdentity{vodTMDB(item.TMDB, item.TMDBAlt), year}
+}
+
+func vodRevision(kind, id string, data []byte) string {
+	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%s:%s:%s", kind, id, data)))
 }
 
 type vodMatch struct {

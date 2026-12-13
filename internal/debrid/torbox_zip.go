@@ -323,7 +323,7 @@ func newHTTPZipReaderAt(ctx context.Context, hc *http.Client, rawURL string, dec
 		switch status {
 		case http.StatusPartialContent:
 			interval, ok := parseContentRange(cr)
-			if !ok || interval.first < 0 || interval.total <= 0 {
+			if !ok || interval.first < 0 || interval.total <= 0 || interval.last >= interval.total {
 				return nil, fmt.Errorf("invalid archive range %q", cr)
 			}
 			if interval.satisfies(start, declaredSize-1, declaredSize) && int64(len(body)) == tailLen {
@@ -358,7 +358,7 @@ func newHTTPZipReaderAt(ctx context.Context, hc *http.Client, rawURL string, dec
 		return nil, fmt.Errorf("HTTP %d (range requests required)", status)
 	}
 	interval, ok := parseContentRange(cr)
-	if !ok || interval.first != 0 || interval.total <= 0 {
+	if !ok || interval.first != 0 || interval.total <= 0 || interval.last >= interval.total {
 		return nil, fmt.Errorf("invalid archive range %q", cr)
 	}
 	if err := fetchTail(interval.total); err != nil {

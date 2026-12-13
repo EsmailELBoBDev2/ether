@@ -300,7 +300,7 @@ func (s *Service) directPayload(ctx context.Context, rel core.Release, mediaLink
 		// A host may return a larger prefix than the single byte requested.
 		// It must still start at zero and describe a consistent interval.
 		if resp.StatusCode != http.StatusPartialContent || text || size <= 0 || short ||
-			!validRange || r.first != 0 || (resp.ContentLength > 0 && resp.ContentLength-1 != r.last) {
+			!validRange || r.first != 0 || r.last >= size || (resp.ContentLength > 0 && resp.ContentLength-1 != r.last) {
 			if pending {
 				resp.Body.Close()
 				return nil, fmt.Errorf("debrid: stream from %s: %w", link.Host, core.ErrPreparing)

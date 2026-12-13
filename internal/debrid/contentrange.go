@@ -33,7 +33,9 @@ func parseContentRange(v string) (contentRange, bool) {
 	from, to, _ := strings.Cut(interval, "-")
 	first, firstErr := strconv.ParseUint(from, 10, 63)
 	last, lastErr := strconv.ParseUint(to, 10, 63)
-	if firstErr != nil || lastErr != nil || last < first || (total != "*" && last >= size) {
+	// A media reader checks the reported total against the expected file
+	// size before it validates the interval against that size.
+	if firstErr != nil || lastErr != nil || last < first || (total != "*" && size == 0) {
 		return contentRange{}, false
 	}
 	return contentRange{int64(first), int64(last), int64(size)}, true

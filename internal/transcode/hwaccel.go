@@ -591,7 +591,9 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 				d.log.Info("hardware encoder detected", "hwaccel", hw.Name, "encoders", hw.Encoders,
 					"gpuScale", hw.AMFScale != "", "gpuDeinterlace", hw.AMFDeinterlace != "",
 					"gpuToneMap", hw.AMFToneMap != "", "gpuOverlay", hw.AMFOverlay != "")
-				return hw, ""
+				if record(hw) {
+					return hw, ""
+				}
 			}
 			continue
 		}

@@ -139,6 +139,9 @@ func hardwareCommand(c Command) (device string, budget, weight int) {
 			device = path
 		}
 	}
+	if c.hardwareDecodeOnly {
+		return device, budget, 0
+	}
 	return device, budget, streams * c.hardwareLoad.weight(budget)
 }
 
@@ -163,6 +166,18 @@ type hardwareReservation struct {
 	weight    int
 	uhdDecode bool
 	log       *slog.Logger
+}
+
+func (g *hardwareCapacity) available(c Command) bool {
+	device, budget, weight := hardwareCommand(c)
+	if budget == 0 {
+		return true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	st := g.devices[device]
+	return weight <= budget && (st == nil || (!time.Now().Before(st.until) && st.used+weight <= budget &&
+		!(st.uhdDecode && c.hardwareLoad.amdUHDDecode && hasHardwareDecode(c.Args))))
 }
 
 func (g *hardwareCapacity) acquire(ctx context.Context, c Command, log *slog.Logger) (*hardwareReservation, error) {
@@ -211,6 +226,10 @@ func (g *hardwareCapacity) acquire(ctx context.Context, c Command, log *slog.Log
 			state.uhdDecode = state.uhdDecode || uhdDecode
 			g.mu.Unlock()
 			return &hardwareReservation{g, state, device, weight, uhdDecode, log}, nil
+		}
+		if c.hardwareTry {
+			g.mu.Unlock()
+			return nil, errHardwareCapacity
 		}
 		if g.changed == nil {
 			g.changed = make(chan struct{})

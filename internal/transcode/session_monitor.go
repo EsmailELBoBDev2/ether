@@ -713,17 +713,20 @@ func (s *Session) finish(r *run) {
 	}
 	// A device failure belongs to the host. Retry the same input before
 	// incrementing release failure counters or scheduling source recovery.
-	if err != nil && !r.stalled && !s.softwareToneMapOnly && r.hardwareInit.failed(r.stderr.String()) {
+	if err != nil && !s.softwareToneMapOnly && (r.hardwareFailure != "" || !r.stalled && r.hardwareInit.failed(r.stderr.String())) {
 		r.spec.Features.rejectOpenCLIfNoPlatforms(r.stderr.String())
 		if s.measuredArchive && r.produced > 0 {
 			// A measured archive cannot reopen at a nominal segment boundary.
 			s.failErr = fmt.Errorf("%w: %w", errHardwareDevice, err)
 			return
 		}
-		s.softwareToneMapOnly = true
-		s.forceCPU = true
-		s.log.Warn("hardware device failed; retrying with software decoding, filters, and encoding", "run", r.seq, "stderr", tail(r.stderr.String(), 500))
-		s.emitTranscodeFallback(r.spec.Accel.Name, "libx264", "hardware device failed")
+		if r.spec.usesHW() {
+			s.gpuFailover.reject(r.spec.Accel, "hardware device failed")
+		} else {
+			s.softwareToneMapOnly = true
+			s.forceCPU = true
+			s.emitTranscodeFallback(r.spec.Accel.Name, "libx264", "hardware device failed")
+		}
 		if retryErr := s.startRunForLocked(r.next(), r.spec.BigProbe, "hardware device fallback"); retryErr != nil {
 			s.reportGraphLocked(retryErr)
 		}
@@ -822,9 +825,8 @@ func (s *Session) finish(r *run) {
 		}
 		if err != nil && r.hw && !s.forceCPU && (looksLikeEncoderFailure(r.stderr.String(), r.spec) || r.produced == 0) {
 			enc, _ := videoEncoder(r.spec.Decision.VideoCodec, r.spec.Accel, r.spec.Features)
-			s.forceCPU = true
-			log.Warn("live hardware encoder failed; falling back to CPU", "hwaccel", r.spec.Accel.Name, "encoder", enc, "segment", r.next(), "produced", r.produced, "err", err, "stderr", tail(r.stderr.String(), 1500))
-			s.emitTranscodeFallback(r.spec.Accel.Name, "libx264", "live hardware encoder failed")
+			s.gpuFailover.reject(r.spec.Accel, "live hardware encoder failed")
+			log.Warn("live hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "encoder", enc, "segment", r.next(), "produced", r.produced, "err", err, "stderr", tail(r.stderr.String(), 1500))
 		} else if argumentError != "" && r.produced == 0 {
 			// Re-plan without a missing filter before giving up on the
 			// command. The existing graph fallback keeps the output codec.
@@ -973,9 +975,8 @@ func (s *Session) finish(r *run) {
 	// before filter classification can terminate the session. Preserve the
 	// segment number; forceCPU also keeps seeks and later runs on software.
 	if s.isDASH() && r.hw && r.produced == 0 && !s.forceCPU && !r.stalled && !s.inputFailed {
-		s.forceCPU = true
-		log.Warn("hardware encoder failed; falling back to CPU", "hwaccel", r.spec.Accel.Name, "segment", r.startSeg)
-		s.emitTranscodeFallback(r.spec.Accel.Name, "libx264", "hardware DASH startup failed")
+		s.gpuFailover.reject(r.spec.Accel, "hardware DASH startup failed")
+		log.Warn("hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "segment", r.startSeg)
 		if retryErr := s.startRunForLocked(r.startSeg, r.spec.BigProbe, "hardware startup fallback"); retryErr != nil {
 			s.failErr = retryErr
 		}
@@ -995,10 +996,9 @@ func (s *Session) finish(r *run) {
 		}
 	}
 	if !r.stalled && r.hw && !s.forceCPU && looksLikeEncoderFailure(stderr, r.spec) {
-		s.forceCPU = true
+		s.gpuFailover.reject(r.spec.Accel, "hardware encoder failed")
 		next := r.next()
-		log.Warn("hardware encoder failed; falling back to CPU", "hwaccel", r.spec.Accel.Name, "segment", next)
-		s.emitTranscodeFallback(r.spec.Accel.Name, "libx264", "hardware encoder failed")
+		log.Warn("hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "segment", next)
 		if err := s.startRunForLocked(next, r.spec.BigProbe, "hardware fallback"); err != nil {
 			s.failErr = err
 		}

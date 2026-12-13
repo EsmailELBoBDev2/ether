@@ -1,0 +1,111 @@
+package transcode
+
+import (
+	"strings"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
+
+type hardwareRoute struct {
+	backend, device string
+}
+
+func routeFor(hw core.HWAccel) hardwareRoute {
+	return hardwareRoute{hw.Name, hw.Device}
+}
+
+// A session tries a failed route at most once. Capacity skips are local to
+// the current start, so future runs can use the preferred device again.
+type hardwareFailover struct {
+	failed map[hardwareRoute]bool
+	from   core.HWAccel
+	reason string
+}
+
+func (f *hardwareFailover) reject(hw core.HWAccel, reason string) {
+	if f.failed == nil {
+		f.failed = make(map[hardwareRoute]bool)
+	}
+	f.failed[routeFor(hw)] = true
+	f.from, f.reason = hw, reason
+}
+
+func (f *hardwareFailover) emit(m *Manager, session string, preferred, selected core.HWAccel, encoder string) {
+	from, reason := f.from, f.reason
+	f.from, f.reason = core.HWAccel{}, ""
+	if from.Name == "" {
+		if selected.Name == AccelNone || routeFor(preferred) == routeFor(selected) {
+			return
+		}
+		from, reason = preferred, "preferred graphics processor unavailable"
+	}
+	if selected.Name != AccelNone && selected.Name != "" {
+		m.emitTranscodeFallback(session, hardwareDisplayName(from), hardwareDisplayName(selected), reason)
+	} else {
+		m.emitTranscodeFallback(session, from.Name, encoder, reason)
+	}
+}
+
+func hardwareDisplayName(hw core.HWAccel) string {
+	name := accelDisplayName(hw.Name)
+	if hw.Device != "" && (hw.Name == AccelVAAPI || hw.Name == AccelQSV) {
+		return name + " (" + hw.Device + ")"
+	}
+	return name
+}
+
+func (m *Manager) hardwareAvailable(c Command) bool {
+	if runner, ok := m.runner.(hardwareRunner); ok {
+		return runner.gate.available(c)
+	}
+	return true
+}
+
+func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, failed map[hardwareRoute]bool, session string, prepare func(*runSpec, *hardwareState)) (*hardwareState, runSpec) {
+	if !original.Decision.EncodesVideo(original.Info) {
+		return root, original
+	}
+	for i, st := range root.devices() {
+		if failed[routeFor(st.hw)] {
+			continue
+		}
+		spec := original
+		spec.Accel, spec.Features = st.hw, st.feat
+		prepare(&spec, st)
+		if !spec.usesHW() {
+			continue
+		}
+		alternate := i != 0 || len(failed) != 0
+		if alternate && !spec.SoftwareDecode {
+			if cache, ok := spec.Features.decode.(*decodeProbeCache); ok {
+				cache.supportsWithin(spec.Accel, spec.Info.Video(), 300*time.Millisecond)
+			}
+			if !spec.canGPUDecode() {
+				continue
+			}
+		}
+		spec.waitDecode = spec.Decision.ToneMap
+		plan := planVideo(spec, spec.Info.Video())
+		if plan.err != nil || (alternate && planPicture(spec, spec.Info.Video(), spec.Decision.VideoCodec).tonemap && !hardwareToneGraph(plan.graph)) {
+			continue
+		}
+		enc, _ := spec.videoEncoder()
+		cmd := Command{Args: append(plan.inputArgs, "-c:v", enc), hardwareDevice: spec.Accel.Device, hardwareLoad: spec.hardwareLoad()}
+		if m.hardwareAvailable(cmd) && m.checkVAAPIToneFor(st, spec, session) == nil {
+			return st, spec
+		}
+	}
+	spec := original
+	spec.Accel = core.HWAccel{Name: AccelNone}
+	return root, spec
+}
+
+func hardwareToneGraph(graph string) bool {
+	for _, filter := range []string{"tonemap_cuda=", "tonemap_vaapi=", "tonemap_videotoolbox=", "tonemap_d3d11=", "tonemap_opencl=", "libplacebo=", "tonemap=1", "scale_vt="} {
+		if strings.Contains(graph, filter) {
+			return true
+		}
+	}
+	return false
+}

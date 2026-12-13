@@ -47,10 +47,9 @@ func (w *runWatchdog) check(s *Session, r *run) {
 			stop = r.proc
 			return
 		}
-		s.forceCPU = true
+		r.hardwareFailure = err.Error()
 		r.stalled = true
-		s.log.Warn("hardware encoder failed; falling back to CPU", "run", r.seq, "segment", r.startSeg)
-		s.emitTranscodeFallback(r.spec.Accel.Name, "libx264", err.Error())
+		s.log.Warn("hardware encoder failed; retrying", "run", r.seq, "segment", r.startSeg)
 		r.proc = failedProc{Process: r.proc, err: err}
 		stop = r.proc
 		return

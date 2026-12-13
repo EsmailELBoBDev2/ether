@@ -162,8 +162,9 @@ type sessionInput struct {
 	info                core.MediaInfo
 	decision            core.Decision
 	softwareDecode      bool // decoder failed; retain hardware encoder
-	forceCPU            bool // hardware encoder failed; stay on CPU
-	sourceLimitKbps     int  // capped encode on the existing input after a source downshift
+	forceCPU            bool
+	gpuFailover         hardwareFailover
+	sourceLimitKbps     int // capped encode on the existing input after a source downshift
 	sourceLimitPicture  *videoContract
 	copyFallback        bool // copied video failed its packet conversion; encode this session
 	copyDiscontinuities map[int]bool
@@ -351,6 +352,7 @@ type run struct {
 	decodeCorruption    *decodeCorruption
 	decodeInput         decodeInput
 	hardwareInit        hardwareInitCheck
+	hardwareFailure     string
 	decodeFallback      string // guarded by Session.mu
 	releaseID           string
 	previewTap          *previewTap

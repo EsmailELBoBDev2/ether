@@ -547,7 +547,7 @@ func (a *App) onFavoriteEpisodeAired(eps []notify.DetectedEpisode) {
 			Episode:       ep.Episode,
 			AirDate:       ep.AirDate,
 			FollowerCount: ep.FollowerCount,
-		}, events.WithSource("favorite-episodes"))
+		}, events.WithSource("favorite-episodes"), events.WithID(ep.EventID))
 	}
 }
 

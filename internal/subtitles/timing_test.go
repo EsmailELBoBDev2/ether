@@ -330,7 +330,7 @@ func TestManualAdjustRejectsBoundsAndTraversal(t *testing.T) {
 func TestManualAdjustAcceptsASSReference(t *testing.T) {
 	s := New(Options{CacheDir: t.TempDir()})
 	id := "manual-ass"
-	if err := os.WriteFile(filepath.Join(s.dir, id+".srt"), []byte(RenderSRT(synthCues(4, time.Second, 0, 1))), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(s.dir, id+".srt"), []byte(RenderSRT(synthCues(3, 2*time.Second, time.Second, 1))), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ass := "[Script Info]\nTitle: t\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,One\nDialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,Two\nDialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,Three\n"

@@ -1451,8 +1451,10 @@ func (s *Service) openFormatFrom(id, format, source string, wait time.Duration) 
 	serveApplied := func(corr correction, appliedKey string) (io.ReadCloser, string, error) {
 		if p := s.derivedCorrectionPath(id, appliedKey, format, corr); p != "" {
 			if cf, cerr := os.Open(p); cerr == nil {
-				f.Close()
-				return serveStoredSubtitle(cf, format)
+				if cached, actual, err := serveStoredSubtitle(cf, format); err == nil {
+					f.Close()
+					return cached, actual, nil
+				}
 			}
 		}
 		raw, err := io.ReadAll(io.LimitReader(f, 32<<20))

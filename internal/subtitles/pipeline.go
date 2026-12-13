@@ -154,20 +154,19 @@ func (t Timeline) SourceRange(from, to time.Duration) (time.Duration, time.Durat
 func (t Timeline) Cues(cues []Cue) []Cue {
 	var out []Cue
 	for _, c := range cues {
-		c.Start = t.presentation(c.Start)
-		c.End = t.presentation(c.End)
-		if start, keep := clipCueStart(c.Start, c.End); keep {
-			c.Start = start
+		start, end, keep := t.cueBounds(c.Start, c.End)
+		if keep {
+			c.Start, c.End = start, end
 			out = append(out, c)
 		}
 	}
 	return out
 }
 
-// clipCueStart clips a cue to the playable timeline and rejects empty cues.
-func clipCueStart(start, end time.Duration) (time.Duration, bool) {
-	start = max(start, 0)
-	return start, end > start
+func (t Timeline) cueBounds(start, end time.Duration) (time.Duration, time.Duration, bool) {
+	start = max(0, t.presentation(start))
+	end = t.presentation(end)
+	return start, end, end > start
 }
 
 // SyncHandler serves GET / of cached sidecars and POST /{id} as a

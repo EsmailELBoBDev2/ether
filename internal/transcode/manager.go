@@ -1555,7 +1555,8 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			opening = shortCopyOpening(req.Info.Keyframes, opening, segDur, openingCount)
 		}
 		fastStart := !req.LiveInput && adapt.FastStart && v != nil && (!d.VideoCopy || (d.Container == ContainerMPEGTS && len(req.Info.Keyframes) > 0))
-		if !d.VideoCopy && (d.Container == ContainerMatroska || stableTSOpening) {
+		stableAVC := stableTSOpening && d.VideoCodec == "h264" && d.H264Level > 0
+		if !d.VideoCopy && (d.Container == ContainerMatroska || stableAVC) {
 			// Use the steady encoder for the opening cuts. A preset change
 			// can change the decoder configuration and reopen the source
 			// mid-playlist, even when codec, level and resolution stay the same.

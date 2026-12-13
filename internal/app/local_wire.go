@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,6 +49,7 @@ func (a *App) localRunner() *localmedia.Runner {
 		Searcher:        search,
 		EpisodeChecker:  search.EpisodeExists,
 		ArrForRoot:      a.localArrForRoot,
+		ArrForPreview:   a.localArrForPreview,
 		ResolveNFO:      a.resolveLocalNFO,
 		Materialize:     a.materializeLocalTitles,
 		Gate:            &localPlaybackGate{app: a},
@@ -180,10 +182,22 @@ func (a *App) resolveLocalNFO(ctx context.Context, ids identify.IDs, kind string
 // real files (arr_local_roots). With no Arr configured, or no
 // mapping, every file takes Ether's own matching path.
 func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[string]identify.ArrInfo, error) {
+	return a.localArrLookup(ctx, root, nil)
+}
+
+func (a *App) localArrForPreview(ctx context.Context, root localmedia.Root, entries []localmedia.Entry) (map[string]identify.ArrInfo, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	return a.localArrLookup(ctx, root, entries)
+}
+
+func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview []localmedia.Entry) (map[string]identify.ArrInfo, error) {
 	if a.cfg == nil || a.db == nil || strings.TrimSpace(root.Path) == "" {
 		return nil, nil
 	}
-	paths := newLocalArrScanPaths(root.Path, a.localLinkPaths(ctx, root.Path))
+	linkPaths := a.localLinkPaths(ctx, root.Path)
+	paths := newLocalArrScanPaths(root.Path, linkPaths)
 	out := map[string]identify.ArrInfo{}
 	for _, row := range a.cfg.Read().ArrIntegrations {
 		if row.Disabled {
@@ -193,6 +207,7 @@ func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[st
 		if len(mappings) == 0 {
 			continue
 		}
+		mountApproved := slices.Contains(linkPaths.Mounts, row.EtherMountPath)
 		source := core.CatalogueSourceStorageKey(core.ArrCatalogueSourcePrefix + row.ID)
 		rows, err := a.db.QueryContext(ctx,
 			`SELECT key, data FROM arr_titles WHERE source_id=? AND arr_url=?`, source, row.URL)
@@ -227,12 +242,19 @@ func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[st
 			if tmdb := core.RatingKey(s.key).TMDB(); ids.TMDB == 0 {
 				ids.TMDB = tmdb
 			}
-			localPath := func(raw string) string {
+			localPaths := func(raw string) []string {
 				if raw == "" {
-					return ""
+					return nil
+				}
+				var aliases []string
+				if mountApproved {
+					if rel, ok := relativeArrPath(row.ArrMountPath, raw); ok {
+						target := filepath.Join(row.EtherMountPath, filepath.FromSlash(rel))
+						aliases = paths.mountAliases(ctx, target, preview)
+					}
 				}
 				for _, m := range mappings {
-					rel, ok := relativeArrPath(m.ArrRoot, slashArrPath(raw))
+					rel, ok := relativeArrPath(m.ArrRoot, raw)
 					if !ok {
 						continue
 					}
@@ -243,15 +265,18 @@ func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[st
 					}
 					normalized, err := localmedia.NormalizeRelPath(filepath.ToSlash(rootRel))
 					if err == nil {
-						return normalized
+						if !slices.Contains(aliases, normalized) {
+							return append([]string{normalized}, aliases...)
+						}
+						break
 					}
 				}
-				return ""
+				return aliases
 			}
 			if row.Kind == "sonarr" {
 				byPath := map[string][]identify.EpisodeCoordinate{}
 				for _, ep := range item.EpisodePaths {
-					if p := localPath(ep.Path); p != "" {
+					for _, p := range localPaths(ep.Path) {
 						byPath[p] = append(byPath[p], identify.EpisodeCoordinate{Season: ep.Season, Episode: ep.Episode})
 					}
 				}
@@ -260,10 +285,13 @@ func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[st
 				}
 				continue
 			}
-			if p := localPath(arrPlaybackPath(item, 0, 0)); p != "" {
+			for _, p := range localPaths(arrPlaybackPath(item, 0, 0)) {
 				out[p] = identify.ArrInfo{IDs: ids, Kind: "movie"}
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if len(out) == 0 {
 		return nil, nil

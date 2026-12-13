@@ -1,9 +1,12 @@
 package app
 
 import (
+	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
 
+	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/localmedia/scan"
 )
 
@@ -18,6 +21,68 @@ type localArrScanPaths struct {
 	root     string
 	folders  map[string]localArrScanFolder
 	links    scan.LinkResolver
+	byTarget map[string][]string
+}
+
+// mountAliases maps a translated Arr mount path back to file names in the
+// library. Build the index once, only if an Arr snapshot names a mount target.
+func (p *localArrScanPaths) mountAliases(ctx context.Context, name string, preview []localmedia.Entry) []string {
+	if p.byTarget == nil {
+		p.byTarget = make(map[string][]string)
+		if preview != nil {
+			for _, entry := range preview {
+				rel := entry.DiskRelPath
+				if rel == "" {
+					rel = entry.RelPath
+				}
+				diskRel := filepath.FromSlash(rel)
+				if !filepath.IsLocal(diskRel) {
+					continue
+				}
+				info, err := os.Lstat(filepath.Join(p.diskRoot, diskRel))
+				if err == nil && scan.IsLink(info.Mode()) {
+					p.indexLink(rel)
+				}
+			}
+		} else {
+			p.indexRootLinks(ctx)
+		}
+	}
+	if len(p.byTarget) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	target, err := p.links.Resolve(name)
+	if err != nil {
+		return nil
+	}
+	return p.byTarget[target]
+}
+
+func (p *localArrScanPaths) indexRootLinks(ctx context.Context) {
+	_ = filepath.WalkDir(p.root, func(path string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil || !scan.IsLink(d.Type()) {
+			return nil
+		}
+		rel, ok := canonicalFolderRel(p.root, path)
+		if !ok || rel == "" {
+			return nil
+		}
+		p.indexLink(rel)
+		return nil
+	})
+}
+
+func (p *localArrScanPaths) indexLink(rel string) {
+	target, err := p.links.Resolve(filepath.Join(p.diskRoot, filepath.FromSlash(rel)))
+	if err != nil {
+		return
+	}
+	if rel, err := localmedia.NormalizeRelPath(rel); err == nil {
+		p.byTarget[target] = append(p.byTarget[target], rel)
+	}
 }
 
 func newLocalArrScanPaths(root string, linkPaths scan.LinkPaths) *localArrScanPaths {

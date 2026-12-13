@@ -52,6 +52,8 @@ type RunnerOptions struct {
 	// relative to the root, for the files an Arr manages. Best
 	// effort: an error is logged and matching falls back to Ether.
 	ArrForRoot func(ctx context.Context, root Root) (map[string]identify.ArrInfo, error)
+	// ArrForPreview can restrict filesystem lookups to the sampled files.
+	ArrForPreview func(ctx context.Context, root Root, entries []Entry) (map[string]identify.ArrInfo, error)
 	// ResolveNFO supplies a catalogue ID for a match whose NFO only
 	// supplied external provider IDs.
 	ResolveNFO func(ctx context.Context, ids identify.IDs, kind string) int64
@@ -1268,8 +1270,13 @@ func (r *Runner) Propose(ctx context.Context, rootPath, _ string, entries []Entr
 			return d, ok
 		}),
 	}
-	if r.opts.ArrForRoot != nil {
-		if arr, err := r.opts.ArrForRoot(ctx, Root{Path: rootPath}); err == nil {
+	root := Root{Path: rootPath}
+	if r.opts.ArrForPreview != nil {
+		if arr, err := r.opts.ArrForPreview(ctx, root, entries); err == nil {
+			opts.Arr = arr
+		}
+	} else if r.opts.ArrForRoot != nil {
+		if arr, err := r.opts.ArrForRoot(ctx, root); err == nil {
 			opts.Arr = arr
 		}
 	}

@@ -115,6 +115,9 @@ func (e *Engine) bindRepairFiles(ctx context.Context, r *release, prio core.Prio
 	probed := map[*postedFile]bool{}
 	identified := map[*postedFile]*par2.File{}
 	bulk := &bulkReader{e: e, r: r, prio: prio, fo: fo}
+	cacheOpts := fo
+	cacheOpts.allowance = newRepairAllowance(0)
+	cached := &bulkReader{e: e, r: r, prio: prio, fo: cacheOpts}
 	for i, b := range layout.Blocks {
 		if files[b.File.ID] != nil {
 			continue
@@ -178,8 +181,13 @@ func (e *Engine) bindRepairFiles(ctx context.Context, r *release, prio core.Prio
 				return nil, nil
 			}
 			if !warm {
-				verified, mismatch := repairFileEvidence(ctx, bulk, pf, layout.Blocks[i:], len(matches) > 1)
-				if mismatch || (len(matches) > 1 && !verified) {
+				needsProof := len(matches) > 1
+				reader := cached
+				if needsProof {
+					reader = bulk
+				}
+				verified, mismatch := repairFileEvidence(ctx, reader, pf, layout.Blocks[i:], needsProof)
+				if mismatch || (needsProof && !verified) {
 					return nil, nil
 				}
 			}

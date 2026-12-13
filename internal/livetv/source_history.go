@@ -25,11 +25,14 @@ import (
 // Reads are lock-free (a sync.Map of immutable entries). Writes update memory
 // at once and reach the database write-behind: one transaction per flush
 // every historyFlushEvery, never per event, and a synchronous flush on Close.
-// Under PostgreSQL (a cluster), each node also merges rows other nodes
-// changed, every historyRefreshEvery, reading only rows changed since.
+// Under PostgreSQL (a cluster), each node also merges a bounded snapshot
+// of the newest rows every historyRefreshEvery.
 
 func init() {
 	store.Register("livetv", 13, `CREATE TABLE livetv_source_history(key TEXT PRIMARY KEY, updated_ms BIGINT NOT NULL, data TEXT NOT NULL); CREATE INDEX livetv_source_history_updated ON livetv_source_history(updated_ms);`)
+	store.Register("livetv", 33, `
+CREATE INDEX livetv_source_history_updated_key ON livetv_source_history(updated_ms, key);
+DROP INDEX livetv_source_history_updated;`)
 }
 
 const (
@@ -135,7 +138,6 @@ type sourceHistoryStore struct {
 	mu      sync.Mutex // serialises writers
 	dirty   map[string]bool
 	flushMu sync.Mutex // one flush at a time
-	seen    int64      // newest updated_ms merged from the table (cluster refresh)
 	pg      bool
 	wake    chan struct{}
 }
@@ -281,7 +283,7 @@ func (h *sourceHistoryStore) update(channelID string, src StreamSource, fn func(
 	}
 	h.dirty[key] = true
 	if h.count.Load() > historyLimit {
-		h.evictLocked()
+		h.evictLocked(int(h.count.Load())/10 + 1)
 	}
 	h.mu.Unlock()
 	if h.s != nil && sourceHistoryAvailabilityChanged(prev, next) {
@@ -296,19 +298,28 @@ func (h *sourceHistoryStore) update(channelID string, src StreamSource, fn func(
 	}
 }
 
-// evictLocked drops the least recently updated tenth of the entries.
-func (h *sourceHistoryStore) evictLocked() {
+// evictLocked drops the oldest entries in the same order used by the table.
+func (h *sourceHistoryStore) evictLocked(n int) bool {
 	var all []*SourceHistory
 	h.entries.Range(func(_, v any) bool {
 		all = append(all, v.(*SourceHistory))
 		return true
 	})
-	sort.Slice(all, func(i, j int) bool { return all[i].Updated.Before(all[j].Updated) })
-	for _, e := range all[:len(all)/10+1] {
+	sort.Slice(all, func(i, j int) bool {
+		a, b := all[i].Updated.UnixMilli(), all[j].Updated.UnixMilli()
+		if a == b {
+			return all[i].Key < all[j].Key
+		}
+		return a < b
+	})
+	var healthChanged bool
+	for _, e := range all[:n] {
 		h.entries.Delete(e.Key)
 		delete(h.dirty, e.Key)
 		h.count.Add(-1)
+		healthChanged = healthChanged || sourceHistoryAvailabilityChanged(*e, SourceHistory{})
 	}
+	return healthChanged
 }
 
 // start loads the table and runs the write-behind (and, on PostgreSQL, the
@@ -327,7 +338,7 @@ func (h *sourceHistoryStore) start(s *Service) {
 			s.o.Logger.Warn("source history prune failed", "err", err)
 		}
 	}
-	if err := h.load(ctx, db, `SELECT key, updated_ms, data FROM livetv_source_history ORDER BY updated_ms DESC LIMIT ?`, historyLimit); err != nil {
+	if err := h.load(ctx, db); err != nil {
 		s.o.Logger.Warn("source history load failed", "err", err)
 	}
 	h.seedHealth()
@@ -335,32 +346,40 @@ func (h *sourceHistoryStore) start(s *Service) {
 	go h.loop(db)
 }
 
-// load merges rows into memory, newest wins per key.
-func (h *sourceHistoryStore) load(ctx context.Context, db *sql.DB, query string, args ...any) error {
-	rows, err := db.QueryContext(ctx, query, args...)
+// load merges the newest snapshot into memory, keeping newer local evidence.
+func (h *sourceHistoryStore) load(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `
+SELECT key, data FROM livetv_source_history ORDER BY updated_ms DESC, key DESC LIMIT ?`, historyLimit)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	var healthChanged bool
-	var now time.Time
-	if h.s != nil {
-		now = h.s.o.Now()
-	}
+	var snapshot []*SourceHistory
 	for rows.Next() {
 		var key, data string
-		var updated int64
-		if err := rows.Scan(&key, &updated, &data); err != nil {
+		if err := rows.Scan(&key, &data); err != nil {
 			return err
 		}
 		var e SourceHistory
 		if json.Unmarshal([]byte(data), &e) != nil || e.Key != key {
 			continue
 		}
-		h.mu.Lock()
+		snapshot = append(snapshot, &e)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	var healthChanged bool
+	var now time.Time
+	if h.s != nil {
+		now = h.s.o.Now()
+	}
+	h.mu.Lock()
+	for _, e := range snapshot {
 		var prev SourceHistory
 		prevOK := false
-		if v, ok := h.entries.Load(key); ok {
+		if v, ok := h.entries.Load(e.Key); ok {
 			prev = *v.(*SourceHistory)
 			prevOK = true
 		}
@@ -368,23 +387,23 @@ func (h *sourceHistoryStore) load(ctx context.Context, db *sql.DB, query string,
 			if !prevOK {
 				h.count.Add(1)
 			}
-			h.entries.Store(key, &e)
-			if sourceHistoryAvailabilityChanged(prev, e) {
+			h.entries.Store(e.Key, e)
+			if sourceHistoryAvailabilityChanged(prev, *e) {
 				healthChanged = true
 				if h.s != nil {
-					h.s.noteSourceHistoryExpiry(e, now)
+					h.s.noteSourceHistoryExpiry(*e, now)
 				}
 			}
 		}
-		if updated > h.seen {
-			h.seen = updated
-		}
-		h.mu.Unlock()
 	}
+	if excess := int(h.count.Load()) - historyLimit; excess > 0 {
+		healthChanged = h.evictLocked(excess) || healthChanged
+	}
+	h.mu.Unlock()
 	if healthChanged && h.s != nil {
 		h.s.bumpHealthRevision()
 	}
-	return rows.Err()
+	return nil
 }
 
 // seedHealth restores cooldowns and failure counts into the in-memory source
@@ -466,16 +485,11 @@ func (h *sourceHistoryStore) loop(db *sql.DB) {
 	}
 }
 
-// refresh merges rows other cluster nodes changed since the last one seen.
-// It reads a minute back to tolerate clock skew between nodes; only rows
-// changed in that span are read, never the whole table.
+// refresh merges the newest bounded snapshot, even when many rows share a timestamp.
 func (h *sourceHistoryStore) refresh(db *sql.DB) {
-	h.mu.Lock()
-	since := h.seen - time.Minute.Milliseconds()
-	h.mu.Unlock()
 	ctx, cancel := context.WithTimeout(h.s.serviceContext(), 10*time.Second)
 	defer cancel()
-	if err := h.load(ctx, db, `SELECT key, updated_ms, data FROM livetv_source_history WHERE updated_ms > ? ORDER BY updated_ms LIMIT ?`, since, historyLimit); err != nil && ctx.Err() == nil {
+	if err := h.load(ctx, db); err != nil && ctx.Err() == nil {
 		h.s.o.Logger.Debug("source history refresh failed", "err", err)
 	}
 }
@@ -517,14 +531,12 @@ func (h *sourceHistoryStore) write(ctx context.Context, db *sql.DB, batch []Sour
 		return err
 	}
 	defer tx.Rollback()
-	newest := int64(0)
 	for _, e := range batch {
 		b, err := json.Marshal(e)
 		if err != nil {
 			return err
 		}
 		ms := e.Updated.UnixMilli()
-		newest = max(newest, ms)
 		// Equal milliseconds keep the stored evidence, including on retries.
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO livetv_source_history(key, updated_ms, data) VALUES(?, ?, ?)
@@ -533,13 +545,7 @@ WHERE excluded.updated_ms > livetv_source_history.updated_ms`, e.Key, ms, string
 			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	h.mu.Lock()
-	h.seen = max(h.seen, newest)
-	h.mu.Unlock()
-	return nil
+	return tx.Commit()
 }
 
 // close flushes what is left; Service.Close calls it after its sessions

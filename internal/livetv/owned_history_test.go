@@ -166,8 +166,8 @@ func TestVelaKeepsCopyForHealthyGOPAboveSegmentTarget(t *testing.T) {
 		t.Fatalf("healthy 2.94s GOP should stay in fMP4 copy: %+v (%q)", got, reason)
 	}
 	p := s.newRelayProducer(ss, info, ss.caps, got, relaySegment)
-	if p.tl.targetFloor != 3*time.Second {
-		t.Fatalf("opening target = %v, want 3s", p.tl.targetFloor)
+	if p.tl.targetFloor != 11*time.Second {
+		t.Fatalf("opening target = %v, want 11s", p.tl.targetFloor)
 	}
 }
 

@@ -56,8 +56,8 @@ func (m *Manager) guardDecode(spec *runSpec, release string) {
 }
 
 func (s runSpec) vaapiLiveOpening() bool {
-	return s.LiveInput && s.LiveKeyframeOpening && s.Accel.Name == AccelVAAPI &&
-		s.Start == 0 && s.Info.Container == "mpegts"
+	return s.LiveInput && s.Accel.Name == AccelVAAPI && s.Start == 0 &&
+		(s.LiveKeyframeInput || s.LiveKeyframeOpening && s.Info.Container == "mpegts")
 }
 
 func (m *Manager) recordDecodeFallback(log *slog.Logger, spec runSpec, session, release, reason, line string) {
@@ -145,6 +145,24 @@ func (s *Session) fallbackDecodeLocked(r *run, reason, line string) bool {
 func hasHardwareDecode(args []string) bool {
 	i := slices.Index(args, "-hwaccel")
 	return i >= 0 && i+1 < len(args) && args[i+1] != "none"
+}
+
+// An owned relay can splice a lower-resolution encode with a new init.
+// Scale software-decoded UHD frames early, before upload and encode, to
+// reduce downstream work. Full-resolution HEVC decode itself still costs CPU.
+func boundLiveSoftwareDecode(spec *runSpec, args []string) bool {
+	v := spec.Info.Video()
+	if v == nil || NormalizeCodec(v.Codec) != "hevc" || (v.Height < 2160 && v.Width < 3840) ||
+		!spec.Decision.EncodesVideo(spec.Info) || hasHardwareDecode(args) {
+		return false
+	}
+	spec.SoftwareDecode = true
+	if spec.Decision.MaxHeight > 0 && spec.Decision.MaxHeight <= 720 {
+		return false
+	}
+	spec.Decision.MaxHeight = 720
+	spec.Decision.BitrateKbps = min(spec.Decision.BitrateKbps, bitrateCeiling(720, spec.Decision.VideoCodec))
+	return true
 }
 
 // Locally readable files have no network producer to starve. For network

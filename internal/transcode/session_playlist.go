@@ -531,6 +531,11 @@ func (s *Session) establishLiveTargetLocked(d time.Duration) {
 		if base <= 0 {
 			base = DefaultSegmentDuration
 		}
+		if s.ownedRelay && s.decision.VideoCopy && s.info.Container == "mpegts" {
+			// This is the private producer playlist. The owned timeline sets
+			// the public target and can split or re-encode an oversized cut.
+			base = max(base, 6*time.Second)
+		}
 		s.liveTarget = time.Duration(math.Ceil(max(2*base, d).Seconds())) * time.Second
 	}
 }

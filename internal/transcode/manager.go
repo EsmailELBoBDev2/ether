@@ -1869,6 +1869,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			rtxTimeline:         enhancementSelected(d),
 			rtxConfig:           rtxConfig,
 			liveKeyframeOpening: req.LiveInput && req.LiveKeyframeOpening,
+			liveKeyframeInput:   req.LiveInput && req.LiveKeyframeInput,
 			liveInput:           req.LiveInput,
 			noVideoTranscode:    req.NoVideoTranscode,
 			liveFromBacklog:     req.LiveInput && req.LiveFromBacklog,

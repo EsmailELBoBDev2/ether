@@ -426,7 +426,14 @@ func (ss *session) releaseClosedLocked(s *Service, expired bool) {
 	if ready {
 		s.emitChannelStopped(stopInfo, stopSrc, age.Milliseconds(), bytesServed, mode)
 	}
-	if delivered {
+	var relayFailure *TuneError
+	if owned != nil {
+		relayFailure = owned.tl.relayFailure()
+	}
+	if ready && relayFailure != nil {
+		s.sessionLog(ss).Warn("live relay recovery timed out", relayFailure.LogAttrs()...)
+		s.observeSession(&snap, true, relayFailure.Error())
+	} else if delivered {
 		s.observeSession(&snap, true, "")
 	} else if ready && archive != nil && !snap.Client.NoPlaybackTelemetry {
 		snap.Experience = &core.PlayExperience{
@@ -1021,14 +1028,24 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 		}
 	}
 	ss.mu.Lock()
-	defer ss.mu.Unlock()
 	if ss.closed {
+		ss.mu.Unlock()
 		return nil, core.ErrNotFound
 	}
 	if !ss.ready {
+		ss.mu.Unlock()
 		return nil, core.ErrNotAvailable
 	}
+	if ss.owned != nil {
+		if failure := ss.owned.tl.relayFailure(); failure != nil {
+			ss.cancelWork()
+			ss.closed = true
+			ss.releaseClosedLocked(s, false)
+			return nil, failure
+		}
+	}
 	ss.user = *u
+	ss.mu.Unlock()
 	return ss, nil
 }
 
@@ -1202,6 +1219,11 @@ func writeStreamError(w http.ResponseWriter, err error) {
 	var bedtime *core.ErrBedtime
 	if errors.As(err, &bedtime) {
 		http.Error(w, bedtime.Error(), http.StatusForbidden)
+		return
+	}
+	var failure *TuneError
+	if errors.As(err, &failure) && failure.Stage == "owned_start" {
+		http.Error(w, failure.Error(), http.StatusBadGateway)
 		return
 	}
 	code := http.StatusBadGateway

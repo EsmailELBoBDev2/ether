@@ -150,6 +150,7 @@ type sessionInput struct {
 	rtxDiscontinuities     map[int]bool
 	loopInput              bool
 	liveKeyframeOpening    bool
+	liveKeyframeInput      bool
 	liveInput              bool
 	noVideoTranscode       bool
 	liveFromBacklog        bool

@@ -179,12 +179,8 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 	}
 	tl.setHint(slateProfileFromInfo(c.ID, &output, container))
 	target := relayTargetFloor(cut)
-	if dec.VideoCopy && caps.Protocol == "vela" && dec.Container == transcode.ContainerFMP4 && keyframeRelayOpening(info) {
-		// A short opening cut can publish before the tap has seen another
-		// GOP. Reserve room in the fixed HLS target for the verified cadence.
-		if gop := s.relayCopyGOP(ss, info); gop < historyKeyframeGap {
-			target = max(target, segmentHLSTarget(gop))
-		}
+	if dec.VideoCopy && keyframeRelayOpening(info) {
+		target = s.relayCopyTarget(ss, info, cut)
 	}
 	tl.expectStart(2, target)
 	tl.startMinMedia = 2 * cut
@@ -240,11 +236,16 @@ func (s *Service) runRelay(ss *session, p *relayProducer) *ownedLease {
 	}
 	runCtx, stop := context.WithCancel(base)
 	s.enableOwnedTimeshift(p.tl, ss.info.Channel)
+	p.tl.stopRecovery = stop
+	closeProducer := sync.OnceFunc(p.close)
 	go p.tl.run(runCtx)
-	go p.run(runCtx)
+	go func() {
+		p.run(runCtx)
+		closeProducer()
+	}()
 	return &ownedLease{tl: p.tl, relay: p, provider: p.servingProvider, release: func() {
 		stop()
-		p.close()
+		closeProducer()
 	}}
 }
 
@@ -340,6 +341,7 @@ func (p *relayProducer) launch(ctx context.Context, info core.MediaInfo, dec cor
 	hls, cancel, err := p.s.startOwnedHLS(ctx, ss, core.HLSRequest{
 		SessionID: id, InputURL: input, LiveInput: true, OwnedRelay: true, LiveFromBacklog: backlog,
 		LiveEndOnEOF: hlsInput, Info: info, Decision: dec, SegmentDuration: cut, MultiviewGroup: ss.caps.MultiviewGroup,
+		LiveKeyframeInput:   keyframeRelayOpening(info),
 		LiveKeyframeOpening: id == "livetv-"+ss.info.ID && keyframeRelayOpening(info),
 	})
 	return id, hls, cancel, err

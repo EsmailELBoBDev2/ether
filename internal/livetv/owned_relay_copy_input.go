@@ -132,6 +132,7 @@ func (p *relayProducer) reencodeFromCut(ctx context.Context, cut *overlongRelayC
 	if target <= 0 {
 		return false
 	}
+	cutDuration := min(target, p.s.latencyPolicy().SegmentDuration())
 	p.dropHedge()
 	input := &relayCopyInput{origin: source, opening: cut}
 	grant.copyFallback.Store(input)
@@ -155,8 +156,9 @@ func (p *relayProducer) reencodeFromCut(ctx context.Context, cut *overlongRelayC
 	defer cancel()
 	hls, stop, err := p.s.startOwnedHLS(budget, ss, core.HLSRequest{
 		SessionID: id, InputURL: base + "/copy-fallback/index.m3u8",
-		LiveInput: true, LiveFromBacklog: true, LiveEndOnEOF: true, SegmentDuration: target,
-		Info: inputInfo, Decision: encode, MultiviewGroup: ss.caps.MultiviewGroup,
+		LiveInput: true, OwnedRelay: true, LiveKeyframeInput: true, LiveFromBacklog: true, LiveEndOnEOF: true,
+		SegmentDuration: cutDuration,
+		Info:            inputInfo, Decision: encode, MultiviewGroup: ss.caps.MultiviewGroup,
 	})
 	if err != nil {
 		grant.copyFallback.CompareAndSwap(input, nil)
@@ -169,7 +171,7 @@ func (p *relayProducer) reencodeFromCut(ctx context.Context, cut *overlongRelayC
 		stopCopy()
 		source.hls.Close()
 	}
-	if err := p.adoptRelay(id, hls, stopBoth, sourceInfo, next, target, false, true); err != nil {
+	if err := p.adoptRelay(id, hls, stopBoth, sourceInfo, next, cutDuration, false, true); err != nil {
 		return false
 	}
 	p.noteRelayEscalation("keyframe", cut.segment.dur)

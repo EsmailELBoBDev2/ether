@@ -306,6 +306,12 @@ func (c *Catalog) ProjectEpisodeTitles(ctx context.Context, titles []core.Title)
 // every episode in catalog_titles by type and probes chosen for each one.
 func episodeProjectionQuery(values string) string {
 	return `WITH chosen(key,provider,order_kind) AS (VALUES ` + values + `),
+ special_orders AS (
+  SELECT DISTINCT e.show_key,x.provider,x.order_kind
+  FROM chosen x CROSS JOIN catalog_titles e
+  WHERE e.key=x.key AND x.provider<>'tmdb' AND e.type IN ('episode','season') AND e.season=0
+ ),
+ ` + effectiveSpecialsCTE + `,
  order_shows AS (
   SELECT DISTINCT e.show_key,x.provider,x.order_kind FROM chosen x CROSS JOIN catalog_order_episodes e WHERE e.episode_key=x.key AND e.provider=x.provider AND e.order_kind=x.order_kind
   UNION
@@ -338,13 +344,13 @@ func episodeProjectionQuery(values string) string {
  SELECT s.season_key,s.season,0,0,s.air_date,s.season_key,s.title,s.summary,s.poster,s.episode_count,1,'','','',0,s.provider_id,0,0,0,0
  FROM chosen x CROSS JOIN catalog_order_seasons s WHERE s.season_key=x.key AND s.provider=x.provider AND s.order_kind=x.order_kind
  UNION ALL
- SELECT e.key,0,` + canonicalSpecialNumber + `,0,'',
- COALESCE(s.season_key,3000000000000000+e.show_tmdb*10000),COALESCE(s.title,e.season_title),'','',0,2,'','','',0,'',0,0,COALESCE(ot.complete_sum,0),COALESCE(ot.max_abs,0)
+ SELECT m.key,0,m.episode,0,'',
+ m.season_key,COALESCE(s.title,e.season_title),'','',0,2,'','','',0,'',0,0,COALESCE(ot.complete_sum,0),COALESCE(ot.max_abs,0)
  FROM chosen o CROSS JOIN catalog_titles e
- LEFT JOIN order_totals ot ON ot.show_key=e.show_key AND ot.provider=o.provider AND ot.order_kind=o.order_kind
- LEFT JOIN catalog_order_seasons s ON s.show_key=e.show_key AND s.provider=o.provider AND s.order_kind=o.order_kind AND s.season=0
- WHERE e.key=o.key AND o.provider<>'tmdb' AND e.type='episode' AND e.season=0 AND e.key<5000000000000000 AND e.show_tmdb>0
- AND NOT EXISTS (SELECT 1 FROM catalog_order_episodes m WHERE m.show_key=e.show_key AND m.provider=o.provider AND m.order_kind=o.order_kind AND m.episode_key=e.key)`
+ JOIN effective_specials m ON m.key=e.key AND m.show_key=e.show_key AND m.provider=o.provider AND m.order_kind=o.order_kind
+ LEFT JOIN order_totals ot ON ot.show_key=m.show_key AND ot.provider=m.provider AND ot.order_kind=m.order_kind
+ LEFT JOIN catalog_order_seasons s ON s.show_key=m.show_key AND s.provider=m.provider AND s.order_kind=m.order_kind AND s.season=0
+ WHERE e.key=o.key`
 }
 
 func applyEpisodeCoordinate(t *core.Title, e EpisodeCoordinate) {
@@ -436,7 +442,7 @@ func (c *Catalog) orderedEpisodePage(ctx context.Context, show *core.Title, orde
 		return out, nil
 	}
 	args = append(args, limit, offset)
-	items, err := c.scanTitleKeys(ctx, scope+`SELECT `+prefixedCols("t")+q+` ORDER BY e.season,e.episode LIMIT ? OFFSET ?`, args...)
+	items, err := c.scanTitleKeys(ctx, scope+`SELECT `+prefixedCols("t")+q+` ORDER BY e.season,e.episode,e.key LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return out, err
 	}

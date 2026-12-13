@@ -140,40 +140,31 @@ func (c *Catalog) readEpisodeLayout(ctx context.Context, show *core.Title, order
 	if err != nil {
 		return out, false, err
 	}
-	if order.Source != core.MetadataTMDB && show.IDs.TMDB > 0 && !show.Key.Allocated() {
-		if err := c.addCanonicalSpecials(ctx, show, order, &out); err != nil {
-			return out, false, err
-		}
+	if err := c.addCanonicalSpecials(ctx, show, order, &out); err != nil {
+		return out, false, err
 	}
 	return out, true, nil
 }
 
 func (c *Catalog) addCanonicalSpecials(ctx context.Context, show *core.Title, order core.EpisodeOrder, out *EpisodeLayout) error {
-	rows, err := c.db.QueryContext(ctx, `SELECT e.key,`+canonicalSpecialNumber+`,e.tmdb_id,e.tvdb,e.imdb,e.released_ts
- FROM catalog_titles e CROSS JOIN (SELECT CAST(? AS TEXT) AS provider,CAST(? AS TEXT) AS order_kind) o
- WHERE e.show_key=? AND e.type='episode' AND e.season=0 AND e.key>=? AND e.key<?
- AND NOT EXISTS (SELECT 1 FROM catalog_order_episodes m
- WHERE m.show_key=e.show_key AND m.provider=o.provider AND m.order_kind=o.order_kind AND m.episode_key=e.key)`,
-		order.Source, order.Kind, show.Key, core.EpisodeKey(show.IDs.TMDB, 0, 0), core.EpisodeKey(show.IDs.TMDB, 1, 0))
+	rows, err := c.db.QueryContext(ctx, singleShowSpecialsCTE+`
+ SELECT e.key,e.episode,e.season_key,t.tmdb_id,t.tvdb,t.imdb,e.released_ts
+ FROM effective_specials e CROSS JOIN catalog_titles t WHERE t.key=e.key`, show.Key, order.Source, order.Kind)
 
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	parent := out.Seasons[0]
-	if parent == 0 {
-		parent = core.SeasonKey(show.IDs.TMDB, 0)
-	}
 	for rows.Next() {
-		ep := EpisodeCoordinate{ParentKey: parent}
+		var ep EpisodeCoordinate
 		var date int64
-		if err := rows.Scan(&ep.Key, &ep.Episode, &ep.IDs.TMDB, &ep.IDs.TVDB, &ep.IDs.IMDB, &date); err != nil {
+		if err := rows.Scan(&ep.Key, &ep.Episode, &ep.ParentKey, &ep.IDs.TMDB, &ep.IDs.TVDB, &ep.IDs.IMDB, &date); err != nil {
 			return err
 		}
 		if date != 0 {
 			ep.AirDate = time.Unix(date, 0).UTC()
 		}
-		out.Seasons[0] = parent
+		out.Seasons[0] = ep.ParentKey
 		out.Episodes = append(out.Episodes, ep)
 	}
 	sort.Slice(out.Episodes, func(i, j int) bool {
@@ -181,7 +172,10 @@ func (c *Catalog) addCanonicalSpecials(ctx context.Context, show *core.Title, or
 		if a.Season != b.Season {
 			return a.Season < b.Season
 		}
-		return a.Episode < b.Episode
+		if a.Episode != b.Episode {
+			return a.Episode < b.Episode
+		}
+		return a.Key < b.Key
 	})
 	return rows.Err()
 }
@@ -396,7 +390,7 @@ func (c *Catalog) ResolveEpisodeAt(ctx context.Context, show core.RatingKey, sea
 	scope, args := episodeScope([]core.RatingKey{parent.Key}, map[core.RatingKey]showOrder{parent.Key: {title: *parent, order: order}})
 	args = append(args, season, episode)
 	var key core.RatingKey
-	err = c.db.QueryRowContext(ctx, scope+`SELECT e.key FROM scoped_episodes e WHERE e.season=? AND e.episode=? LIMIT 1`, args...).Scan(&key)
+	err = c.db.QueryRowContext(ctx, scope+`SELECT e.key FROM scoped_episodes e WHERE e.season=? AND e.episode=? ORDER BY e.key LIMIT 1`, args...).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return EpisodeCoordinate{}, core.ErrNotFound
 	}

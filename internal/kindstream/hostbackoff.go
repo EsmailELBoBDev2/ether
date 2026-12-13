@@ -34,6 +34,11 @@ func (b *HostBackoff) IsBackingOff(rawURL string) bool {
 	return !until.IsZero()
 }
 
+func (b *HostBackoff) pause(host, header string) {
+	now := time.Now()
+	b.tracker.Pause(host, now, rangeRetryDelay(header, now))
+}
+
 func rangeRetryDelay(header string, now time.Time) time.Duration {
 	// A zero hint leaves the exponential fallback in place.
 	delay, _ := retryafter.Parse(header, now, 10*time.Second)

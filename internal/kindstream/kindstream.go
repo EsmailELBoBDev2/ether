@@ -1035,11 +1035,8 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 			baseClient = defaultStreamingHTTPClient()
 		}
 		backoff := deps.Backoff
-		if backoff == nil {
+		if backoff == nil || backoff.tracker == nil {
 			backoff = defaultBackoff
-		}
-		if err := backoff.wait(ctx, targetURL); err != nil {
-			return nil, err
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 		if err != nil {
@@ -1052,12 +1049,17 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 		if err := authorizeRequest(req, deps.AuthorizeURL); err != nil {
 			return nil, err
 		}
+		host := strings.ToLower(req.URL.Hostname())
+		stamp, err := backoff.tracker.Wait(req.Context(), host)
+		if err != nil {
+			return nil, err
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err
 		}
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
-			backoff.onRateLimit(targetURL, resp.Header.Get("Retry-After"))
+			backoff.pause(host, resp.Header.Get("Retry-After"))
 			_ = resp.Body.Close()
 			return nil, fmt.Errorf("kindstream: download HTTP %d", resp.StatusCode)
 		}
@@ -1065,7 +1067,7 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 			_ = resp.Body.Close()
 			return nil, fmt.Errorf("kindstream: download HTTP %d", resp.StatusCode)
 		}
-		backoff.onSuccess(targetURL)
+		backoff.tracker.Success(host, stamp)
 		return resp, nil
 	}
 

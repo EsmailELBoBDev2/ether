@@ -317,10 +317,8 @@ func (r *HTTPReaderAt) doRangeRequest(ctx context.Context, start, end int64) (*h
 			continue
 		}
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
-			ra := resp.Header.Get("Retry-After")
+			r.backoff.pause(host, resp.Header.Get("Retry-After"))
 			_ = resp.Body.Close()
-			now := time.Now()
-			r.backoff.tracker.Pause(host, now, rangeRetryDelay(ra, now))
 			lastErr = fmt.Errorf("kindstream: upstream HTTP %d", resp.StatusCode)
 			continue
 		}

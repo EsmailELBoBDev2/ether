@@ -495,26 +495,37 @@ func pickAlternatives(auto core.Release, ranked []candidate, limit, room int) []
 	if limit <= 0 {
 		return nil
 	}
-	seen := map[string]bool{releaseIdentity(auto): true}
 	key := variantKey(auto.Info)
 	var out []core.Release
 	for _, c := range ranked {
 		if len(out) >= limit {
 			break
 		}
-		if c.rel.ID == auto.ID || variantKey(c.rel.Info) != key || seen[releaseIdentity(c.rel)] {
+		if variantKey(c.rel.Info) != key || sameReleaseFile(c.rel, auto) || containsReleaseFile(out, c.rel) {
 			continue
 		}
-		seen[releaseIdentity(c.rel)] = true
 		out = append(out, c.rel)
 	}
 	return out
 }
 
-// releaseIdentity names a release for duplicate detection: the release
-// name (case-insensitive) and its size.
-func releaseIdentity(rel core.Release) string {
-	return strings.ToLower(strings.TrimSpace(rel.Name)) + "|" + strconv.FormatInt(rel.Size, 10)
+// sameReleaseFile identifies the same listed file or a corroborated repost.
+func sameReleaseFile(a, b core.Release) bool {
+	if a.ID != "" && a.ID == b.ID {
+		return true
+	}
+	if a.Size <= 0 || a.Size != b.Size || !core.SameReleaseCut(a.Info, b.Info) ||
+		variantKey(a.Info) != variantKey(b.Info) || sourceClass(a.Info.Source) != sourceClass(b.Info.Source) {
+		return false
+	}
+	name := strings.TrimSpace(a.Name)
+	return name != "" && strings.EqualFold(name, strings.TrimSpace(b.Name))
+}
+
+func containsReleaseFile(releases []core.Release, rel core.Release) bool {
+	return slices.ContainsFunc(releases, func(other core.Release) bool {
+		return sameReleaseFile(other, rel)
+	})
 }
 
 // releaseAboveProfile reports a release Play Version must not list.

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"os"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/ramcache"
 )
@@ -21,13 +22,18 @@ func revisionOfOutput(f *os.File, st os.FileInfo) outputRevision {
 		return outputRevision{}
 	}
 	hash := sha256.New()
+	var metadata [48]byte
+	fields := metadata[:0]
 	for _, n := range identity {
-		_, _ = hash.Write(binary.LittleEndian.AppendUint64(nil, n))
+		fields = binary.LittleEndian.AppendUint64(fields, n)
 	}
-	_, _ = hash.Write(binary.LittleEndian.AppendUint64(nil, uint64(st.ModTime().UnixNano())))
-	_, _ = hash.Write(binary.LittleEndian.AppendUint64(nil, uint64(st.Size())))
+	fields = binary.LittleEndian.AppendUint64(fields, uint64(st.ModTime().UnixNano()))
+	fields = binary.LittleEndian.AppendUint64(fields, uint64(st.Size()))
+	_, _ = hash.Write(fields)
 	_, _ = hash.Write([]byte(f.Name()))
-	return outputRevision(hash.Sum(nil))
+	var rev outputRevision
+	hash.Sum(rev[:0])
+	return rev
 }
 
 func (rev outputRevision) cacheKey(path string) ramcache.Key {
@@ -49,7 +55,7 @@ func validateOutputRange(w http.ResponseWriter, r *http.Request, rev outputRevis
 		w.Header().Set("ETag", tag)
 	}
 	if values := r.Header.Values("If-Range"); r.Header.Get("Range") != "" && len(values) > 0 &&
-		(len(values) != 1 || tag == "" || values[0] != tag) {
+		(len(values) != 1 || tag == "" || strings.TrimSpace(values[0]) != tag) {
 		r = r.Clone(r.Context())
 		r.Header.Del("Range")
 	}

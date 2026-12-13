@@ -291,7 +291,6 @@ func (m *Manager) serveRange(w http.ResponseWriter, r *http.Request, sessionID s
 		}
 		rep.size, rep.etag, rep.modTime = size, tag, time.Time{}
 		name = rangeGen.src.Name()
-
 	}
 	if rangeGen != nil {
 		if ct := contentTypeForInfo(rangeGen.infoSnapshot(), name, sourceMIME(rangeGen.src)); ct != "" && ct != "application/octet-stream" {

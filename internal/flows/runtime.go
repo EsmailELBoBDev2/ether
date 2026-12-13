@@ -71,6 +71,7 @@ type eventAdmission struct {
 
 type Run struct {
 	admission      *eventAdmission
+	enqueueSeq     int64
 	ID             string          `json:"id"`
 	FlowID         string          `json:"flowId"`
 	FlowName       string          `json:"flowName,omitempty"`

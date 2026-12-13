@@ -3,6 +3,25 @@ package flows
 import "github.com/braedonsaunders/ether/internal/store"
 
 func init() {
+	const enqueueColumn = `ALTER TABLE flows_runs ADD COLUMN enqueue_seq BIGINT NOT NULL DEFAULT 0;`
+	const enqueueIndex = `
+CREATE INDEX flows_runs_enqueue ON flows_runs(enqueue_seq, started_at_ms, id) WHERE status IN ('pending', 'running', 'waiting');
+CREATE INDEX flows_runs_corr_enqueue ON flows_runs(flow_id, correlation_key, enqueue_seq, started_at_ms, id) WHERE status IN ('pending', 'running', 'waiting');
+`
+	store.Register("flows", 4, enqueueColumn+`
+CREATE TABLE flows_enqueue_sequence (value BIGINT NOT NULL);
+INSERT INTO flows_enqueue_sequence(value) VALUES (0);
+CREATE TRIGGER flows_assign_enqueue_seq AFTER INSERT ON flows_runs
+BEGIN
+	UPDATE flows_enqueue_sequence SET value=value+1;
+	UPDATE flows_runs SET enqueue_seq=(SELECT value FROM flows_enqueue_sequence) WHERE id=NEW.id;
+END;
+`+enqueueIndex)
+	store.RegisterDialect("flows", 4, store.Postgres, enqueueColumn+`
+CREATE SEQUENCE flows_enqueue_sequence;
+ALTER TABLE flows_runs ALTER COLUMN enqueue_seq SET DEFAULT nextval('flows_enqueue_sequence');
+`+enqueueIndex)
+
 	store.Register("flows", 3, `
 CREATE TABLE flows_event_dispositions (
 	id TEXT PRIMARY KEY,

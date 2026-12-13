@@ -132,10 +132,14 @@ func startPlaylistFeeder(ctx context.Context, src disc.Source, info *PlaylistInf
 	hasAudio, _ := clipHasAudio(first, clipProbeLimit)
 	_ = first.Close()
 
+	// The feeder can fail after FFmpeg has already begun decoding. Keep a
+	// separate signal so the encoder sees the failure even if FFmpeg accepts
+	// the truncated input.
+	failure, fail := context.WithCancelCause(context.Background())
 	return listenVideoFeeder(
 		fmt.Sprintf("/playlist-%05d.m2ts", info.Number),
-		videoSpec{Loop: loop, Audio: hasAudio},
-		servePlaylist(src, info.ClipNames, loop),
+		videoSpec{Loop: loop, Audio: hasAudio, sourceFailure: failure},
+		servePlaylist(src, info.ClipNames, loop, fail),
 	)
 }
 
@@ -211,15 +215,12 @@ func (pf *playlistFeeder) Close() error {
 	return err
 }
 
-func servePlaylist(src disc.Source, clips []string, loop bool) http.HandlerFunc {
+func servePlaylist(src disc.Source, clips []string, loop bool, fail context.CancelCauseFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		w.Header().Set("Content-Type", "video/mp2t")
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusOK)
-
 		flusher, _ := w.(http.Flusher)
 		buf := make([]byte, playlistBufLen)
+		started := false
 
 		for {
 			for _, clip := range clips {
@@ -227,12 +228,30 @@ func servePlaylist(src disc.Source, clips []string, loop bool) http.HandlerFunc 
 					return
 				}
 				f, err := openClip(ctx, src, clip)
-				if err != nil {
-					return
+				if err == nil {
+					if !started {
+						w.Header().Set("Content-Type", "video/mp2t")
+						w.Header().Set("Cache-Control", "no-store")
+						w.WriteHeader(http.StatusOK)
+						started = true
+					}
+					var writeErr error
+					err, writeErr = copyContext(ctx, w, f, buf, flusher)
+					_ = f.Close()
+					if writeErr != nil {
+						return
+					}
 				}
-				err = copyContext(ctx, w, f, buf, flusher)
-				_ = f.Close()
 				if err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					fail(fmt.Errorf("bdj/stream: feed clip %s: %w", clip, err))
+					if started {
+						// Omit the final chunk (or reset the HTTP/2 stream).
+						panic(http.ErrAbortHandler)
+					}
+					http.Error(w, "Could not read disc video.", http.StatusBadGateway)
 					return
 				}
 			}
@@ -243,25 +262,27 @@ func servePlaylist(src disc.Source, clips []string, loop bool) http.HandlerFunc 
 	}
 }
 
-func copyContext(ctx context.Context, dst io.Writer, src io.Reader, buf []byte, flusher http.Flusher) error {
+// copyContext reports source errors separately from a canceled request or
+// failed response write so only disc failures interrupt the encoder.
+func copyContext(ctx context.Context, dst io.Writer, src io.Reader, buf []byte, flusher http.Flusher) (sourceErr, responseErr error) {
 	for {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 		n, rerr := src.Read(buf)
 		if n > 0 {
 			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return werr
+				return nil, werr
 			}
 			if flusher != nil {
 				flusher.Flush()
 			}
 		}
 		if rerr == io.EOF {
-			return nil
+			return nil, nil
 		}
 		if rerr != nil {
-			return rerr
+			return rerr, nil
 		}
 	}
 }

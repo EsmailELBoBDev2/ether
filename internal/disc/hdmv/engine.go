@@ -149,16 +149,17 @@ func (e *Engine) Input(ctx context.Context, input disc.DiscInput) (disc.DiscStat
 	if e.vm == nil {
 		return disc.DiscState{}, fmt.Errorf("hdmv: session has not started")
 	}
-	if (input.Action == "playback" || input.Action == "key") && input.PositionSeconds != nil && e.plan != nil {
-		e.startTicks = e.timeline.secondsToTicks(*input.PositionSeconds)
-		e.startTime = time.Now()
+	position := e.position()
+	if seconds, ok := input.PlaybackPosition(); ok && e.plan != nil {
+		position = e.timeline.secondsToTicks(seconds)
+		e.startTicks, e.startTime = position, time.Now()
 	}
 	e.autoActions = 0
 	stopped := input.Action == "playback" && input.Event == "stopped"
 	var graphicsChanged bool
 	if e.plan != nil && !stopped {
 		before := e.item
-		e.updatePlayerStatus()
+		e.updatePlayerStatus(position)
 		if before != e.item {
 			selection, _ := e.vm.Playback()
 			ref, err := e.interactiveStream(selection.Playlist)
@@ -182,7 +183,7 @@ func (e *Engine) Input(ctx context.Context, input disc.DiscInput) (disc.DiscStat
 		if !e.canTopMenu() {
 			return disc.DiscState{}, nil
 		}
-		if err := e.vm.TopMenu(ctx, e.position()); err != nil {
+		if err := e.vm.TopMenu(ctx, position); err != nil {
 			return disc.DiscState{}, err
 		}
 	case input.Action == "key" && (input.Key == "popupMenu" || input.Key == "back"):
@@ -235,7 +236,7 @@ func (e *Engine) Advance(ctx context.Context) (disc.DiscState, error) {
 	defer e.schedule()
 	now := time.Now()
 	before, item := e.vm.sequence, e.item
-	e.updatePlayerStatus()
+	e.updatePlayerStatus(e.position())
 	if err := e.vm.Advance(ctx, now); err != nil {
 		return disc.DiscState{}, err
 	}
@@ -325,9 +326,8 @@ func (e *Engine) setStill(still bool) {
 	}
 }
 
-func (e *Engine) updatePlayerStatus() {
+func (e *Engine) updatePlayerStatus(position int64) {
 	if e.plan != nil {
-		position := e.position()
 		e.item = e.timeline.itemAt(position)
 		e.timeline.updateStatus(e.vm, e.item, position)
 	}

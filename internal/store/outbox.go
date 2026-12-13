@@ -28,6 +28,9 @@ type OutboxOptions[K comparable, V any] struct {
 	// Merge combines a queued value with a newer one for the same key;
 	// nil keeps only the newer value.
 	Merge func(old, new V) V
+	// MergeByValue lets values with their own ordering retry even when a
+	// later Write call already finished. Apply must reject obsolete values.
+	MergeByValue bool
 	// Cap bounds the number of queued keys (DefaultOutboxCap); when full
 	// the oldest key is dropped.
 	Cap int
@@ -172,7 +175,7 @@ func (ob *Outbox[K, V]) Write(ctx context.Context, key K, v V) (queued bool, err
 	// A later Write for key may have been queued while this one was in
 	// flight; enqueueLocked keeps that newer value on top. If it was
 	// already replayed or applied (no entry left), this value is obsolete.
-	if _, pending := ob.entries[key]; newer && !pending {
+	if _, pending := ob.entries[key]; newer && !pending && !ob.o.MergeByValue {
 		return true, nil
 	}
 	ob.enqueueLocked(key, v, seq)

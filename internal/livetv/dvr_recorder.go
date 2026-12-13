@@ -169,7 +169,7 @@ func (r *dvrRecorder) run(parent context.Context) {
 		r.finishInterrupted(bg, rec)
 		return
 	}
-	log.Info("dvr recording started", "path", rec.Path)
+	log.Debug("dvr recording file ready", "path", rec.Path)
 	prog := dvrProgress{bytes: rec.SizeBytes, duration: time.Duration(rec.DurationMS) * time.Millisecond, gaps: rec.Gaps}
 	if prog.bytes > 0 {
 		prog.firstData = rec.Created
@@ -261,7 +261,7 @@ func (r *dvrRecorder) open(ctx context.Context) (dvr.Recording, *os.File, error)
 				return err
 			}
 		}
-		r.job.Status, r.job.Reason, r.job.RecordingID, r.job.Node = dvr.JobRecording, "", rec.ID, r.d.holder
+		r.job.RecordingID, r.job.Node = rec.ID, r.d.holder
 		return tx.UpdateJob(&r.job)
 	})
 	if err != nil {
@@ -374,7 +374,16 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			}
 		}
 		if sessionID == "" {
+			// A resumed job has no session until this attempt tunes again.
+			if r.job.Status == dvr.JobRecording {
+				if err := r.waitForTuner(bg); err != nil {
+					return err
+				}
+			}
 			if r.d.viewerTunes.Load() > 0 {
+				if err := r.waitForTuner(bg); err != nil {
+					return err
+				}
 				r.wait(ctx, time.Second, end)
 				continue
 			}
@@ -383,8 +392,14 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			info, err := r.d.tune(context.WithValue(ctx, dvrTuneKey{}, true), user, r.job.Programme.ChannelID, caps, caps.ClientID)
 			if err != nil {
 				if ctx.Err() == nil {
-					prog.lastErr = "tuning failed: " + err.Error()
+					prog.lastErr = "could not tune the channel"
 					log.Warn("dvr tune failed", "error", err)
+					if errors.Is(err, core.ErrStreamLimit) || errors.Is(err, transcode.ErrTooManyTranscodes) {
+						prog.lastErr = "no tuner became available"
+						if err := r.waitForTuner(bg); err != nil {
+							return err
+						}
+					}
 				}
 				r.wait(ctx, 10*time.Second, end)
 				continue
@@ -392,6 +407,11 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			sessionID, variant, last, lastNew, failures = info.ID, "", -1, now, 0
 			id := info.ID
 			r.session.Store(&id)
+			r.job.Status, r.job.Reason = dvr.JobRecording, ""
+			if err := r.updateJob(bg); err != nil {
+				log.Warn("dvr recording state update failed", "error", err)
+				return dvr.ErrLeaseLost
+			}
 		}
 		pl, err := r.playlist(ctx, user, sessionID, &variant)
 		if err != nil {
@@ -463,6 +483,19 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			pause = 3 * time.Second
 		}
 		r.wait(ctx, pause, end)
+	}
+	return nil
+}
+
+func (r *dvrRecorder) waitForTuner(ctx context.Context) error {
+	const reason = "waiting for a tuner"
+	if r.job.Status == dvr.JobConflict && r.job.Reason == reason {
+		return nil
+	}
+	r.job.Status, r.job.Reason = dvr.JobConflict, reason
+	if err := r.updateJob(ctx); err != nil {
+		r.d.s.logger().Warn("dvr tuner wait update failed", "dvrJob", r.job.ID, "error", err)
+		return dvr.ErrLeaseLost
 	}
 	return nil
 }

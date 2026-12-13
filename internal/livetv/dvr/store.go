@@ -265,7 +265,8 @@ func (s *Store) DeleteRule(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return core.ErrNotFound
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM livetv_dvr_jobs WHERE rule_id=? AND status IN (?,?,?)`, id, JobScheduled, JobConflict, JobSkipped); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM livetv_dvr_jobs WHERE rule_id=? AND status IN (?,?,?)
+AND NOT EXISTS (SELECT 1 FROM livetv_dvr_leases WHERE job_id=livetv_dvr_jobs.id AND until_ms>?)`, id, JobScheduled, JobConflict, JobSkipped, s.now().UnixMilli()); err != nil {
 		return err
 	}
 	return tx.Commit()

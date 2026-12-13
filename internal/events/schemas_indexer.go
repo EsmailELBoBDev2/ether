@@ -65,6 +65,7 @@ type IndexerRateLimitedPayload struct {
 	IndexerName  string `json:"indexerName" event:"label=Indexer name;example=NZBGeek"`
 	RetryAfterMS int64  `json:"retryAfterMs" event:"label=Retry after;duration_ms;unit=ms;example=60000"`
 	StatusCode   int    `json:"statusCode,omitempty" event:"label=HTTP status code;example=429"`
+	DocumentCode int    `json:"documentCode,omitempty" event:"label=Provider error code;example=500"`
 }
 
 // RegisterIndexerSchemas registers all built-in indexer event schemas.

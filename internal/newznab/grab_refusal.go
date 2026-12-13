@@ -13,7 +13,9 @@ import (
 
 // GrabRefusal is a temporary refusal to download a particular release.
 type GrabRefusal struct {
-	RetryAt time.Time
+	RetryAt      time.Time
+	HTTPStatus   int
+	DocumentCode int
 }
 
 func (e *GrabRefusal) Error() string { return "indexer temporarily refused this NZB grab" }

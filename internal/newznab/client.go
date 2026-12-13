@@ -869,11 +869,9 @@ func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, li
 	}
 	defer resp.Body.Close()
 	recordHTTPStatus(hctx, resp.StatusCode)
-	// Record throttling before reading the body: even a broken error response
-	// must not cause every new play request to hammer a throttled indexer.
-	retryAfter := c.observeRateHeaders(hctx, resp)
+	retryAfter, applyHint := c.responseRateHeaders(hctx, resp)
 	if rateLimitedHTTP(resp, c.now()) {
-		return nil, c.recordRateLimit(hctx, retryAfter, rateLimitResponse(resp, c.now()))
+		return nil, c.responseRefusal(hctx, resp, retryAfter, readThrottleError(resp))
 	}
 	decoded, derr := decodeBody(resp)
 	if derr != nil {
@@ -888,27 +886,15 @@ func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, li
 	}
 	c.noteAPILimit(hctx, body)
 	// Error documents can arrive with HTTP 200 or with a failure status.
-	// A release-specific refusal takes precedence over account quota backoff.
 	hasErrorDocument := bytes.Contains(bytes.ToLower(body[:min(len(body), 4096)]), []byte("error"))
 	if resp.StatusCode != http.StatusOK || hasErrorDocument {
-		if _, perr := parseFeed(body, c.Name()); perr != nil {
-			var ae *APIError
-			if errors.As(perr, &ae) {
-				now := c.now()
-				if refusal := ClassifyGrabRefusal(ae, now); refusal != nil {
-					refusal.setRetryAfter(resp.Header.Get("Retry-After"), now)
-					return nil, refusal
-				}
-				if ae.Budget && hasErrorDocument {
-					return nil, c.recordRateLimit(hctx, retryAfter, perr)
-				}
-				return nil, perr
-			}
+		_, parseErr := parseFeed(body, c.Name())
+		var api *APIError
+		if resp.StatusCode != http.StatusOK || errors.As(parseErr, &api) {
+			return nil, c.responseRefusal(hctx, resp, retryAfter, parseErr)
 		}
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, apiError(resp.StatusCode, resp.Status)
-	}
+	applyHint()
 	return body, nil
 }
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -236,11 +235,19 @@ func rateLimitedHTTP(resp *http.Response, now time.Time) bool {
 // observeRateHeaders learns a ceiling from a declared limit and window, or
 // spreads the remaining allowance over the time left in the current window.
 func (c *Client) observeRateHeaders(ctx context.Context, resp *http.Response) string {
+	retry, applyHint := c.responseRateHeaders(ctx, resp)
+	applyHint()
+	return retry
+}
+
+// responseRateHeaders records pacing immediately. The caller applies any
+// account pause from a successful HTTP response after classifying its body.
+func (c *Client) responseRateHeaders(ctx context.Context, resp *http.Response) (string, func()) {
 	headers := resp.Header
 	retry := headers.Get("Retry-After")
 	key := c.requestPaceKey(ctx)
 	if key == "" {
-		return retry
+		return retry, func() {}
 	}
 	now := c.now()
 	reset := rateHeaderReset(headers.Get("X-RateLimit-Reset"), now)
@@ -274,24 +281,22 @@ func (c *Client) observeRateHeaders(ctx context.Context, resp *http.Response) st
 		}
 	}
 	if _, valid := retryafter.Parse(retry, now, maxRateLimitPause); !valid && reset > 0 && (throttled || (remainingErr == nil && remaining == 0)) {
-		retry = now.Add(reset).UTC().Format(http.TimeFormat)
-		if now.Add(reset).Nanosecond() != 0 {
-			retry = time.Unix(deadlineSeconds(now.Add(reset)), 0).UTC().Format(http.TimeFormat)
-		}
+		retry = time.Unix(deadlineSeconds(now.Add(reset)), 0).UTC().Format(http.TimeFormat)
 	}
-	if pause, ok := retryafter.Parse(retry, now, maxRateLimitPause); ok && !throttled && resp.StatusCode < 400 {
+	pause, valid := retryafter.Parse(retry, now, maxRateLimitPause)
+	return retry, func() {
+		if !valid || throttled || resp.StatusCode >= 400 {
+			return
+		}
 		if window <= maxShortWindow {
 			c.hosts.pacer(key).noteThrottle()
 		}
-		// Quotas and retry deadlines can be per account. Share pacing
-		// with the origin, and hold only the account that got this hint.
 		c.rate.mu.Lock()
 		if c.selectCooldownAccount() == c.requestCooldownAccount(ctx) {
 			c.rate.hintUntil = later(c.rate.hintUntil, now.Add(pause))
 		}
 		c.rate.mu.Unlock()
 	}
-	return retry
 }
 
 func rateHeaderReset(raw string, now time.Time) time.Duration {
@@ -309,22 +314,4 @@ var quotaWindow = regexp.MustCompile(`(?i)\b(?:last|past)\s+(?:(\d+|an?)\s+)?(se
 
 func nextBudgetDay(now time.Time) time.Time {
 	return now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
-}
-
-// Retry-After is authoritative. Otherwise read only a small quota error body
-// to distinguish a daily limit from ordinary HTTP throttling.
-func rateLimitResponse(resp *http.Response, now time.Time) error {
-	if _, ok := retryafter.Parse(resp.Header.Get("Retry-After"), now, maxRateLimitPause); !ok {
-		if reader, err := decodeBody(resp); err == nil {
-			if body, err := io.ReadAll(io.LimitReader(reader, 4096)); err == nil {
-				if _, err := parseFeed(body, ""); err != nil {
-					var ae *APIError
-					if errors.As(err, &ae) && quotaDescription(ae.Description) {
-						return ae
-					}
-				}
-			}
-		}
-	}
-	return apiError(429, "too many requests")
 }

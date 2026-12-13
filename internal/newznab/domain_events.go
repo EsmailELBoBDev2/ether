@@ -41,7 +41,14 @@ func (c *Client) emitRequestFailed(kind string, err error, latency time.Duration
 	statusCode := 0
 	var ae *APIError
 	if errors.As(err, &ae) {
-		statusCode = ae.Code
+		statusCode = ae.HTTPStatus
+		if statusCode == 0 {
+			statusCode = ae.Code
+		}
+	}
+	var refusal *GrabRefusal
+	if errors.As(err, &refusal) {
+		statusCode = refusal.HTTPStatus
 	}
 	c.publishDomainEvent(events.EventIndexerRequestFailed, events.IndexerRequestFailedPayload{
 		IndexerID:   c.indexerID(),
@@ -116,16 +123,22 @@ func (c *Client) emitRateLimited(until time.Time, cause error) {
 		return
 	}
 	retryMS := max(int64(0), until.Sub(c.now()).Milliseconds())
-	statusCode := 429
+	statusCode, documentCode := 429, 0
 	var ae *APIError
-	if errors.As(cause, &ae) && ae.Code > 0 {
-		statusCode = ae.Code
+	if errors.As(cause, &ae) {
+		documentCode = ae.DocumentCode
+		if ae.HTTPStatus != 0 {
+			statusCode = ae.HTTPStatus
+		} else if ae.Code > 0 && documentCode == 0 {
+			statusCode = ae.Code
+		}
 	}
 	c.publishDomainEvent(events.EventIndexerRateLimited, events.IndexerRateLimitedPayload{
 		IndexerID:    c.indexerID(),
 		IndexerName:  c.Name(),
 		RetryAfterMS: retryMS,
 		StatusCode:   statusCode,
+		DocumentCode: documentCode,
 	})
 }
 

@@ -18,8 +18,8 @@ func TestMemoryLimit(t *testing.T) {
 	}{
 		{"env wins over everything", "2GiB", 4 * gib, 8 * gib, 0, LimitSourceEnv},
 		{"env off still wins", "off", 0, 8 * gib, 0, LimitSourceEnv},
-		{"6GiB container reserves 25 percent", "", 6 * gib, 8 * gib, 9 * gib / 2, LimitSourceCgroupV2},
-		{"3GiB container reserves 1GiB", "", 3 * gib, 128 * gib, 2 * gib, LimitSourceCgroupV2},
+		{"6GiB container reserves 2GiB", "", 6 * gib, 8 * gib, 4 * gib, LimitSourceCgroupV2},
+		{"3GiB container reserves half", "", 3 * gib, 128 * gib, 3 * gib / 2, LimitSourceCgroupV2},
 		{"small container reserves at most half", "", 512 << 20, 8 * gib, 256 << 20, LimitSourceCgroupV2},
 		{"unlimited sentinel ignored", "", 9223372036854771712, 8 * gib, 4 * gib, LimitSourceRAM},
 		{"8GiB ram half", "", 0, 8 * gib, 4 * gib, LimitSourceRAM},
@@ -42,10 +42,10 @@ func TestMemoryLimit(t *testing.T) {
 
 func TestMemoryCeiling(t *testing.T) {
 	const gib = 1 << 30
-	if got := memoryCeiling(6*gib, 8*gib); got != 9*gib/2 {
-		t.Errorf("container guard ceiling = %d, want %d", got, 9*gib/2)
+	if got := memoryCeiling(6*gib, 8*gib, swapAllowed); got != 7*gib/2 {
+		t.Errorf("container guard ceiling = %d, want %d", got, 7*gib/2)
 	}
-	if got := memoryCeiling(0, 8*gib); got != 7*gib {
+	if got := memoryCeiling(0, 8*gib, swapUnknown); got != 7*gib {
 		t.Errorf("bare-metal guard ceiling = %d, want %d", got, 7*gib)
 	}
 }

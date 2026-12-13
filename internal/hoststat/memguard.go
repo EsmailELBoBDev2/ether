@@ -58,9 +58,9 @@ func guardDecision(prev, cur gcSample, limit, ceiling int64) (next int64, thrash
 
 // memoryCeiling is the most the guard may raise an automatic limit to:
 // the same reserved limit in a container, else RAM less the OS reserve.
-func memoryCeiling(cgroupLimit, physicalRAM uint64) int64 {
+func memoryCeiling(cgroupLimit, physicalRAM uint64, swap swapAvailability) int64 {
 	if cgroupLimit > 0 && cgroupLimit < unlimitedSentinel {
-		return containerMemoryLimit(cgroupLimit)
+		return containerMemoryLimit(cgroupLimit, swap)
 	}
 	if physicalRAM > ramReserve {
 		return int64(physicalRAM - ramReserve)

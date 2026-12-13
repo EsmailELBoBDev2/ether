@@ -20,7 +20,11 @@ const (
 )
 
 const (
-	containerMinReserve = 1 << 30
+	// Budget about 256 MiB for each of the two encodes and two remuxes
+	// allowed by default, and another GiB for kernel memory and file cache.
+	// This is a planning allowance. FFmpeg usage varies with the workload.
+	containerMinReserve  = 2 << 30
+	containerSwapReserve = 512 << 20
 	// ramFloor keeps a tiny machine from GC-thrashing: the soft limit
 	// only paces collection, so a floor above half of a very small
 	// RAM is safe and avoids pathological collection when the live
@@ -39,10 +43,10 @@ const (
 // GOMEMLIMIT environment value, the container limit in bytes (0 = none)
 // and physical RAM in bytes (0 = unknown).
 func MemoryLimit(goMemLimitEnv string, cgroupLimit, physicalRAM uint64) (limit int64, source string) {
-	return memoryLimit(goMemLimitEnv, cgroupLimit, physicalRAM, "")
+	return memoryLimit(goMemLimitEnv, cgroupLimit, physicalRAM, "", swapDisabled)
 }
 
-func memoryLimit(goMemLimitEnv string, cgroupLimit, physicalRAM uint64, cgroupSource string) (int64, string) {
+func memoryLimit(goMemLimitEnv string, cgroupLimit, physicalRAM uint64, cgroupSource string, swap swapAvailability) (int64, string) {
 	if strings.TrimSpace(goMemLimitEnv) != "" {
 		// The runtime already applied it; env always wins.
 		return 0, LimitSourceEnv
@@ -51,7 +55,7 @@ func memoryLimit(goMemLimitEnv string, cgroupLimit, physicalRAM uint64, cgroupSo
 		if cgroupSource == "" {
 			cgroupSource = LimitSourceCgroupV2
 		}
-		return containerMemoryLimit(cgroupLimit), cgroupSource
+		return containerMemoryLimit(cgroupLimit, swap), cgroupSource
 	}
 	if physicalRAM > 0 {
 		// Half of RAM, but never so much that the OS is starved, and
@@ -71,12 +75,59 @@ func memoryLimit(goMemLimitEnv string, cgroupLimit, physicalRAM uint64, cgroupSo
 	return 0, LimitSourceNone
 }
 
-// Reserve 25% or 1 GiB, whichever is larger, for ffmpeg children, kernel
-// memory and page cache. On small containers reserve at most half to leave
-// room for Go's live heap.
-func containerMemoryLimit(cgroupLimit uint64) int64 {
-	reserve := min(max(cgroupLimit/4, containerMinReserve), cgroupLimit/2)
-	return int64(cgroupLimit - reserve)
+type swapAvailability string
+
+const (
+	swapDisabled swapAvailability = "disabled"
+	swapAllowed  swapAvailability = "allowed"
+	swapUnknown  swapAvailability = "unknown"
+)
+
+// Keep more space for memory outside Go when anonymous pages can be swapped.
+// Small containers still leave at least half their memory for Go.
+func containerMemoryLimit(cgroupLimit uint64, swap swapAvailability) int64 {
+	reserve := max(cgroupLimit/4, containerMinReserve)
+	if swap != swapDisabled {
+		reserve = max(cgroupLimit/3, reserve+containerSwapReserve)
+	}
+	return int64(cgroupLimit - min(reserve, cgroupLimit/2))
+}
+
+// cgroupSwap reports how the cap can use swap. An unreadable or malformed
+// value calls for the same reserve as an explicitly permitted swap budget.
+func cgroupSwap(cgroupSource string) swapAvailability {
+	if cgroupSource == LimitSourceCgroupV2 {
+		if data, err := os.ReadFile("/sys/fs/cgroup/memory.swap.max"); err == nil {
+			raw := strings.TrimSpace(string(data))
+			if raw == "max" {
+				return swapAllowed
+			}
+			if n, err := strconv.ParseUint(raw, 10, 64); err == nil {
+				if n == 0 {
+					return swapDisabled
+				}
+				return swapAllowed
+			}
+		}
+	}
+	// The v1 memory+swap limit is a combined budget, not a swap allowance.
+	// Use swap availability on the host when no explicit v2 budget is known.
+	data, _ := os.ReadFile("/proc/meminfo")
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if rest, ok := strings.CutPrefix(line, "SwapTotal:"); ok {
+			fields := strings.Fields(rest)
+			if len(fields) == 2 && fields[1] == "kB" {
+				if n, err := strconv.ParseUint(fields[0], 10, 64); err == nil {
+					if n == 0 {
+						return swapDisabled
+					}
+					return swapAllowed
+				}
+			}
+			break
+		}
+	}
+	return swapUnknown
 }
 
 // ParseCgroupV2 reads a memory.max value: "max" or a byte count.
@@ -166,7 +217,11 @@ func ApplyMemoryLimit(log *slog.Logger) {
 		}
 		cgroup, cgroupSource := CgroupLimit("")
 		ram := PhysicalMemory()
-		limit, source := memoryLimit(env, cgroup, ram, cgroupSource)
+		swap := swapUnknown
+		if cgroup > 0 {
+			swap = cgroupSwap(cgroupSource)
+		}
+		limit, source := memoryLimit(env, cgroup, ram, cgroupSource, swap)
 		switch {
 		case source == LimitSourceEnv:
 			log.Info("memory limit: GOMEMLIMIT from the environment is in effect; not overriding", "gomemlimit", env)
@@ -174,10 +229,18 @@ func ApplyMemoryLimit(log *slog.Logger) {
 		case limit <= 0:
 			log.Warn("memory limit: could not determine container limit or physical RAM; leaving the Go default (set GOMEMLIMIT to bound the heap)")
 		default:
+			// Go targets less than this limit when returning unused heap
+			// pages and also scavenges on allocations that would exceed it.
 			debug.SetMemoryLimit(limit)
-			log.Info("memory limit set", "limit_bytes", limit, "limit_mib", limit>>20, "source", source,
-				"cgroup_limit_bytes", cgroup, "physical_ram_bytes", ram)
-			go watchMemoryLimit(log, true, memoryCeiling(cgroup, ram))
+			if cgroup > 0 {
+				log.Info("Go memory limit settled with room for video processing, the system, and file cache",
+					"limit_bytes", limit, "limit_mib", limit>>20, "source", source,
+					"cgroup_limit_bytes", cgroup, "swap", swap, "reserve_bytes", cgroup-uint64(limit))
+			} else {
+				log.Info("memory limit set", "limit_bytes", limit, "limit_mib", limit>>20, "source", source,
+					"cgroup_limit_bytes", cgroup, "physical_ram_bytes", ram)
+			}
+			go watchMemoryLimit(log, true, memoryCeiling(cgroup, ram, swap))
 		}
 	})
 }

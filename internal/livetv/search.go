@@ -407,8 +407,11 @@ func (s *Service) allowedProgrammeWithLookup(ctx context.Context, u *core.User, 
 func (h liveTVHost) SearchLiveTV(ctx context.Context, viewer *core.Viewer, query string, limit int) (frontend.LiveSearchResults, error) {
 	out := frontend.LiveSearchResults{Channels: []frontend.LiveTVChannel{}, Programmes: []frontend.LiveTVProgramme{}}
 	plainWords := searchWords(query)
-	if len(plainWords) == 0 || len(query) > 1024 || !h.s.enabled(ctx) {
+	if len(plainWords) == 0 || len(query) > 1024 {
 		return out, nil
+	}
+	if !h.s.enabled(ctx) {
+		return out, ctx.Err()
 	}
 	if len(plainWords) > 6 {
 		plainWords = plainWords[:6]

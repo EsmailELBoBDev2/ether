@@ -286,20 +286,12 @@ func (r *HTTPReaderAt) probe(ctx context.Context) error {
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
 		defer resp.Body.Close()
-		totalSize, err := parseContentRangeTotal(resp.Header.Get("Content-Range"))
-		if err == nil && totalSize > 0 {
-			if r.size > 0 && r.size != totalSize {
-				return fmt.Errorf("kindstream: size mismatch on probe: upstream reported %d, source declared %d", totalSize, r.size)
-			}
-			r.size = totalSize
-		} else if r.size <= 0 {
-			return errors.New("kindstream: 206 response missing total size in Content-Range and source Size is unset")
+		totalSize, err := r.validatePartialRange(resp, 0, probeEnd, true)
+		if err != nil {
+			return fmt.Errorf("kindstream: probe: %w", err)
 		}
-		if r.connections > 1 && !r.tmpl.UsesRangePlaceholders() && err == nil {
-			end := min(probeEnd, r.size-1)
-			if !exactRange(resp, 0, end, r.size) {
-				return errors.New("kindstream: incorrect probe range")
-			}
+		r.size = totalSize
+		if r.connections > 1 && !r.tmpl.UsesRangePlaceholders() {
 			r.validatorHeader, r.validator = safefetch.RangeValidator(resp.Header)
 			if resp.Request != nil && resp.Request.URL != nil {
 				r.resourceURL = resp.Request.URL.String()
@@ -310,8 +302,8 @@ func (r *HTTPReaderAt) probe(ctx context.Context) error {
 				}
 			}
 		}
-		head, err := io.ReadAll(io.LimitReader(resp.Body, probeHeadBytes))
-		if err != nil {
+		head := make([]byte, min(probeEnd+1, r.size))
+		if _, err := io.ReadFull(resp.Body, head); err != nil {
 			return fmt.Errorf("kindstream: read probe body: %w", err)
 		}
 		r.head = head
@@ -532,13 +524,51 @@ func (r *HTTPReaderAt) readAtCtx(ctx context.Context, p []byte, off int64, paral
 	return int(want), nil
 }
 
-func exactRange(resp *http.Response, start, end, size int64) bool {
+// validatePartialRange checks the actual bytes described by a 206 independently
+// of any validator used to identify the same resource across requests.
+func (r *HTTPReaderAt) validatePartialRange(resp *http.Response, start, end int64, probe bool) (int64, error) {
+	badRange := errors.New("incorrect range interval, size, or encoding")
 	encoding := resp.Header.Get("Content-Encoding")
 	if resp.Uncompressed || (encoding != "" && !strings.EqualFold(encoding, "identity")) {
-		return false
+		return 0, badRange
 	}
-	return strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Range")), fmt.Sprintf("bytes %d-%d/%d", start, end, size)) &&
-		(resp.ContentLength < 0 || resp.ContentLength == end-start+1)
+	unit, value, ok := strings.Cut(strings.TrimSpace(resp.Header.Get("Content-Range")), " ")
+	if !ok || !strings.EqualFold(unit, "bytes") {
+		return 0, badRange
+	}
+	interval, total, ok := strings.Cut(value, "/")
+	if !ok {
+		return 0, badRange
+	}
+	size := r.size
+	if total != "*" {
+		reported, err := strconv.ParseInt(total, 10, 64)
+		if err != nil || reported <= 0 || (size > 0 && reported != size) {
+			return 0, badRange
+		}
+		size = reported
+	}
+	if size <= 0 {
+		return 0, errors.New("206 response has an unknown total and source size is unset")
+	}
+	if probe {
+		end = min(end, size-1)
+	}
+	first, last, ok := strings.Cut(interval, "-")
+	actualStart, startErr := strconv.ParseInt(first, 10, 64)
+	actualEnd, endErr := strconv.ParseInt(last, 10, 64)
+	if !ok || startErr != nil || endErr != nil || actualStart != start || actualEnd >= size || actualEnd < end {
+		return 0, badRange
+	}
+	// A start-only template requests a suffix and can return more bytes
+	// than this read needs. Closed ranges must match both endpoints.
+	if actualEnd != end && !r.tmpl.HasByteStartOnly() {
+		return 0, badRange
+	}
+	if resp.ContentLength >= 0 && resp.ContentLength != actualEnd-actualStart+1 {
+		return 0, badRange
+	}
+	return size, nil
 }
 
 func (r *HTTPReaderAt) readRange(ctx context.Context, p []byte, start int64) (int, error) {
@@ -554,10 +584,12 @@ func (r *HTTPReaderAt) readRange(ctx context.Context, p []byte, start int64) (in
 		return 0, fmt.Errorf("kindstream: range read [%d-%d] unexpected HTTP %d", start, end, resp.StatusCode)
 	}
 
-	if r.validator != "" {
-		if !exactRange(resp, start, end, r.size) {
-			return 0, errors.New("kindstream: incorrect range interval, size, or encoding")
+	if resp.StatusCode == http.StatusPartialContent {
+		if _, err := r.validatePartialRange(resp, start, end, false); err != nil {
+			return 0, fmt.Errorf("kindstream: %w", err)
 		}
+	}
+	if r.validator != "" {
 		if strings.TrimSpace(resp.Header.Get(r.validatorHeader)) != r.validator {
 			return 0, errors.New("kindstream: range validator changed")
 		}

@@ -432,7 +432,7 @@ func (s *Service) Blocklist(ctx context.Context, f BlockFilter) ([]BlockEntry, i
 func (s *Service) annotateBlocklistHealth(ctx context.Context, entries []BlockEntry) []BlockEntry {
 	for i := range entries {
 		entry := &entries[i]
-		entry.Health = s.releaseHealth(ctx, core.Release{ID: entry.ReleaseID}, entry.Reason, true)
+		entry.Health = s.consoleHealth(ctx, core.Release{ID: entry.ReleaseID}, entry.Reason, true)
 	}
 	return entries
 }

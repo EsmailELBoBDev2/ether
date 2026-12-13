@@ -883,12 +883,12 @@ type HealthResult struct {
 
 func (s *Service) annotateReleaseHealth(ctx context.Context, row *ConsoleRelease) {
 	row.BlockReason, row.Blocked = s.badReasonRelease(row.Release)
-	row.Health = s.releaseHealth(ctx, row.Release, row.BlockReason, row.Blocked)
+	row.Health = s.consoleHealth(ctx, row.Release, row.BlockReason, row.Blocked)
 }
 
-// releaseHealth reports the latest owner check first, then the current block,
+// consoleHealth reports the latest owner check first, then the current block,
 // then automatic verification. Eligibility is reported separately from health.
-func (s *Service) releaseHealth(ctx context.Context, rel core.Release, blockReason string, blocked bool) *HealthResult {
+func (s *Service) consoleHealth(ctx context.Context, rel core.Release, blockReason string, blocked bool) *HealthResult {
 	id := rel.ID
 	s.con.mu.Lock()
 	check, checked := s.con.checks[id]

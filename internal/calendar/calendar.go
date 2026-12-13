@@ -680,8 +680,7 @@ func (s *Service) entry(ctx context.Context, e catalog.ScheduleEntry, in *intere
 	switch t.Type {
 	case core.TypeEpisode:
 		en.Kind = KindEpisode
-		// The mirror stores date-only episode metadata at UTC midnight.
-		if air.Hour() != 0 || air.Minute() != 0 || air.Second() != 0 {
+		if e.PreciseAirTime {
 			en.AirAt = &air
 		}
 		en.Open = t.ShowKey.String()

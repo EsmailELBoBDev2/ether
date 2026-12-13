@@ -19,6 +19,8 @@ type ScheduleEntry struct {
 	// episode's season (TMDB lists a season's future episodes too), so
 	// callers can mark a season finale.
 	SeasonEpisodes int
+	// PreciseAirTime distinguishes an instant from a floating calendar day.
+	PreciseAirTime bool
 	// ShowPoster is an episode's or season's series poster path.
 	ShowPoster  string
 	Playable    bool
@@ -354,6 +356,9 @@ func (c *Catalog) hydrateScheduleEntries(ctx context.Context, items []core.Title
 			continue
 		}
 		e := ScheduleEntry{Title: t, Playable: c.visibleTitle(&t)}
+		if schedule != nil {
+			e.PreciseAirTime = schedule[i].precise != 0
+		}
 		if t.Type == core.TypeEpisode && !t.EpisodeAirDate.IsZero() {
 			e.Title.Released = t.EpisodeAirDate
 		}

@@ -553,43 +553,72 @@ func (a *App) localReplacementForArrRelease(ctx context.Context, svc *localmedia
 		return core.Release{}, false
 	}
 	candidates, err := svc.LocalReleases(ctx, id, season, episode)
-	if err != nil || len(candidates) == 0 {
+	if err != nil {
 		return core.Release{}, false
 	}
-	for _, c := range candidates {
-		if c.Name == old.Name {
-			return c, true
+	selection := selectArrLocalVersion(old, candidates)
+	return selection.release, selection.status == arrVersionUnique
+}
+
+type arrVersionStatus uint8
+
+const (
+	arrVersionAbsent arrVersionStatus = iota
+	arrVersionUnique
+	arrVersionAmbiguous
+)
+
+type arrVersionSelection struct {
+	release  core.Release
+	status   arrVersionStatus
+	evidence string
+}
+
+func selectArrLocalVersion(old core.Release, candidates []core.Release) arrVersionSelection {
+	var exact, stems, sized []core.Release
+	for _, candidate := range candidates {
+		switch {
+		case old.Name != "" && candidate.Name == old.Name:
+			exact = append(exact, candidate)
+		case old.Size == 0 && old.Name != "" &&
+			strings.EqualFold(filepath.Ext(candidate.Name), ".strm") &&
+			strings.TrimSuffix(candidate.Name, filepath.Ext(candidate.Name)) == old.Name:
+			// Retired Arr links stored the stem and a zero size.
+			stems = append(stems, candidate)
+		}
+		if old.Size > 0 && candidate.Size == old.Size {
+			sized = append(sized, candidate)
 		}
 	}
-	// Retired arr-file .strm releases stored the stem without ".strm"
-	// and Size 0, while native local .strm releases keep ".strm".
-	if old.Size == 0 && old.Name != "" {
-		var byStem []core.Release
-		for _, c := range candidates {
-			if strings.HasSuffix(strings.ToLower(c.Name), ".strm") &&
-				strings.TrimSuffix(c.Name, filepath.Ext(c.Name)) == old.Name {
-				byStem = append(byStem, c)
+
+	matches, evidence := candidates, "title"
+	switch {
+	case len(exact) > 0:
+		matches, evidence = exact, "name"
+		if len(exact) > 1 && old.Size > 0 {
+			var sameSize []core.Release
+			for _, candidate := range exact {
+				if candidate.Size == old.Size {
+					sameSize = append(sameSize, candidate)
+				}
+			}
+			if len(sameSize) > 0 {
+				matches, evidence = sameSize, "name and size"
 			}
 		}
-		if len(byStem) == 1 {
-			return byStem[0], true
-		}
+	case len(stems) > 0:
+		matches, evidence = stems, "link name"
+	case len(sized) > 0:
+		matches, evidence = sized, "size"
 	}
-	if old.Size > 0 {
-		var bySize []core.Release
-		for _, c := range candidates {
-			if c.Size == old.Size {
-				bySize = append(bySize, c)
-			}
-		}
-		if len(bySize) == 1 {
-			return bySize[0], true
-		}
+	switch len(matches) {
+	case 0:
+		return arrVersionSelection{status: arrVersionAbsent}
+	case 1:
+		return arrVersionSelection{release: matches[0], status: arrVersionUnique, evidence: evidence}
+	default:
+		return arrVersionSelection{status: arrVersionAmbiguous, evidence: evidence}
 	}
-	if len(candidates) == 1 {
-		return candidates[0], true
-	}
-	return core.Release{}, false
 }
 
 func (a *App) storeArrLocalRoots(ctx context.Context, disc ArrRootDiscovery) error {

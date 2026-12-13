@@ -174,7 +174,8 @@ type viewing struct {
 	problem      bool
 	written      bool
 	refusalOnly  bool
-	deliveredVOD bool
+	latest       playSnapshot
+	pendingStops map[string]uint64
 }
 
 func (v *viewing) totals() viewingPart {
@@ -205,12 +206,14 @@ type liveViewing struct {
 
 // viewings maps playback sessions onto rows. The caller holds Service.vmu.
 type viewings struct {
-	byKey     map[viewingKey]*viewing
-	bySession map[string]*viewing
+	byKey        map[viewingKey]*viewing
+	bySession    map[string]*viewing
+	pendingStops map[string]*viewing
+	version      uint64
 }
 
 func newViewings() *viewings {
-	return &viewings{byKey: map[viewingKey]*viewing{}, bySession: map[string]*viewing{}}
+	return &viewings{byKey: map[viewingKey]*viewing{}, bySession: map[string]*viewing{}, pendingStops: map[string]*viewing{}}
 }
 
 // lookup finds the viewing a live session belongs to (by session id, or by
@@ -274,7 +277,12 @@ func (vs *viewings) lookup(id string, live *core.PlaySession, now time.Time) (li
 // when nothing should be written yet (a probe, a prepared source nobody
 // read) or the observation is stale (a sample of a session that already
 // stopped).
-func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, problem string, refusal bool) (playRecord, string, bool) {
+func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, problem string, refusal bool) (playSnapshot, string, *viewing, bool) {
+	if v := vs.pendingStops[p.ID]; v != nil {
+		// The stop was already folded. A retry writes the same cumulative
+		// state or a later observation that includes it.
+		return v.latest, v.row, v, ended
+	}
 	isLive := p.LiveChannel != nil
 	begin := p.StartedAt
 	if begin.IsZero() {
@@ -293,19 +301,19 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 				// Keep that window separate from normal viewing continuity.
 				const refusalWindow = 45 * time.Second
 				if cur.refusalOnly && (p.ID == cur.row || !at.Before(cur.started) && at.Before(cur.started.Add(refusalWindow))) {
-					return cur.refusalRecord(p, at, problem), cur.row, true
+					return cur.refusalRecord(p, at, problem), cur.row, nil, true
 				}
 				if !cur.refusalOnly && cur.written {
 					if cur.start.failure != "" && cur.start.picturedAt.IsZero() &&
 						!at.Before(cur.started) && !begin.After(cur.last.Add(refusalWindow)) {
-						return playRecord{}, cur.row, false
+						return playSnapshot{}, cur.row, nil, false
 					}
 					// A separate refusal must not detach an existing active viewing.
-					return playRecord{p: p, at: at, ended: true, problem: problem}, p.ID, true
+					return attemptSnapshot(p, at, problem), p.ID, nil, true
 				}
 			}
 			if cur.endedPart(p.ID) {
-				return playRecord{}, cur.row, false
+				return playSnapshot{}, cur.row, nil, false
 			}
 			if !refusal && !begin.Before(cur.started.Add(-viewingWindow)) && !begin.After(cur.last.Add(viewingWindow)) {
 				v = cur
@@ -320,7 +328,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 			vs.byKey[k] = v
 		}
 		if refusal {
-			return v.refusalRecord(p, at, problem), v.row, true
+			return v.refusalRecord(p, at, problem), v.row, nil, true
 		}
 		// A stop can be the first word of a session that started and ended
 		// between samples; it is folded in without being tracked as live.
@@ -370,13 +378,11 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	if !v.written && !v.problem && v.start.failure == "" && !v.watched && t.bytes < viewingMinBytes && !(ended && p.PlaybackInfoRead) {
 		// A probe or an unread preparation: no history yet. The viewing is
 		// kept for the window so the open that plays continues it.
-		return playRecord{}, v.row, false
+		return playSnapshot{}, v.row, nil, false
 	}
 	v.written = true
 	v.refusalOnly = false
-	deliveredVOD := !v.deliveredVOD && !isLive && p.Key.Valid() &&
-		(p.Client.Protocol == "stremio" || p.Client.Protocol == "xtream") && t.bytes >= viewingMinBytes
-	v.deliveredVOD = v.deliveredVOD || deliveredVOD
+
 	row := p
 	row.ID, row.UserID, row.Key, row.ClientID = v.row, v.k.user, v.k.key, v.k.client
 	row.StartedAt = v.started
@@ -389,11 +395,68 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 			row.TitleName = p.LiveChannel.Name
 		}
 	}
-	row.Source, row.Resolution = nil, nil
-	return playRecord{p: row, at: at, ended: len(v.live) == 0, problem: problem, watchedMS: t.watchedMS, completed: t.completed, deliveredVOD: deliveredVOD}, v.row, true
+	vs.version++
+	r := playSnapshot{
+		at: at, version: vs.version, live: isLive, ended: len(v.live) == 0,
+		watchedMS: t.watchedMS, completed: t.completed, chapters: p.ProbedChapterCount(),
+		measure:   measure(&row, cmp.Or(liveRelease(&p), v.latest.measure.release)),
+		releaseID: cmp.Or(p.SourceReleaseID(), v.latest.releaseID),
+		delivery:  v.latest.delivery,
+	}
+	if isLive {
+		r.channelID = cmp.Or(p.LiveChannel.ID, p.LiveChannel.Name)
+		r.channelName = cmp.Or(p.LiveChannel.Name, row.TitleName)
+		r.channelNumber = p.LiveChannel.Number
+		if provider := p.LiveChannel.Provider; provider != nil {
+			r.liveSourceName, r.liveLoginLabel, r.liveLoginNumber = provider.SourceName, provider.LoginLabel, provider.LoginNumber
+		}
+	}
+	if p.PlaybackInfoRead && r.ended && row.BytesServed == 0 && r.measure.pictured == 0 {
+		r.measure.startFailed = 1
+	}
+	r.problem = cmp.Or(problem, clampTimelineText(r.measure.startFailure))
+	if r.problem == "" && !(v.latest.measure.startFailed == 1 && r.measure.pictured == 1) {
+		r.problem = v.latest.problem
+	}
+	if r.delivery == nil && !isLive && row.Key.Valid() && t.bytes >= viewingMinBytes &&
+		(row.Client.Protocol == "stremio" || row.Client.Protocol == "xtream") {
+		r.delivery = &viewingDelivery{id: row.ID, viewer: row.UserID, key: row.Key, protocol: row.Client.Protocol, started: row.StartedAt}
+	}
+	// Keep only the session fields the SQL writer reads. Media and live
+	// provider facts above are captured before their source can change.
+	r.p = core.PlaySession{
+		ID: row.ID, UserID: row.UserID, Key: row.Key, ClientID: row.ClientID,
+		Username: row.Username, TitleName: row.TitleName, StartedAt: row.StartedAt,
+		Decision: row.Decision, DecisionAudioCopy: row.DecisionAudioCopy, QualityFallback: row.QualityFallback,
+		BytesServed: row.BytesServed, Failovers: row.Failovers, DownFailovers: row.DownFailovers,
+		Info: core.MediaInfo{Duration: row.Info.Duration}, Origin: row.Origin, SourceIndexer: row.SourceIndexer,
+		Client: core.ClientCaps{
+			ClientID: row.Client.ClientID, Device: row.Client.Device, DeviceName: row.Client.DeviceName,
+			Product: row.Client.Product, Platform: row.Client.Platform, Protocol: row.Client.Protocol,
+			Model: row.Client.Model, ClientIP: row.Client.ClientIP,
+		},
+	}
+	v.latest = r
+	if ended {
+		if v.pendingStops == nil {
+			v.pendingStops = make(map[string]uint64)
+		}
+		v.pendingStops[p.ID] = r.version
+		vs.pendingStops[p.ID] = v
+	}
+	return r, v.row, v, true
 }
 
-func (v *viewing) refusalRecord(p core.PlaySession, at time.Time, problem string) playRecord {
+func (vs *viewings) acknowledge(v *viewing, version uint64) {
+	for id, stopVersion := range v.pendingStops {
+		if stopVersion <= version {
+			delete(v.pendingStops, id)
+			delete(vs.pendingStops, id)
+		}
+	}
+}
+
+func (v *viewing) refusalRecord(p core.PlaySession, at time.Time, problem string) playSnapshot {
 	if at.After(v.last) {
 		v.last = at
 	}
@@ -401,7 +464,7 @@ func (v *viewing) refusalRecord(p core.PlaySession, at time.Time, problem string
 	// Keep the row anchored to the first request, including its timeline.
 	elapsed := max(0, at.Sub(v.started).Milliseconds())
 	p.Experience = &core.PlayExperience{AttemptMS: &elapsed, StartFailure: problem}
-	return playRecord{p: p, at: at, ended: true, problem: problem}
+	return attemptSnapshot(p, at, problem)
 }
 
 func (vs *viewings) forget(v *viewing) {

@@ -1,8 +1,12 @@
 package vela
 
 import (
+	"maps"
+
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
+
+type heroBackdropsKey struct{}
 
 // heroSource is an internal sidecar, never a client-supplied or wire row name.
 type heroSource struct {
@@ -12,6 +16,7 @@ type heroSource struct {
 	hero           bool
 	previewDefault bool
 	previewPolicy  *bool
+	backdrops      map[string]object
 }
 
 type heroCandidate struct {
@@ -90,6 +95,11 @@ func pickHeroes(candidates []heroCandidate) []object {
 	return heroes
 }
 
+func heroBackdropImage(image frontend.Image) bool {
+	return image.Kind == frontend.ImageBackdrop && image.Path != "" &&
+		(image.Width <= 0 || image.Height <= 0 || image.Width > image.Height)
+}
+
 // The backdrop kind is a host assertion about real source art, independent of
 // lazy pixel metadata. Reject a known non-landscape image; unknown dimensions
 // stay unknown and never trigger an image download on bootstrap.
@@ -136,6 +146,20 @@ func heroFromEntry(row, entry object, source heroSource) (heroCandidate, bool) {
 	receipt, _ := entry["receiptToken"].(string)
 	if !ok || entry["kind"] != "title" || receipt == "" {
 		return heroCandidate{}, false
+	}
+	id, _ := title["id"].(string)
+	if backdrop := source.backdrops[id]; backdrop != nil {
+		// The carousel gets the selected backdrop without changing shelf art.
+		images, _ := title["artwork"].([]object)
+		heroImages := make([]object, 0, len(images)+1)
+		heroImages = append(heroImages, backdrop)
+		for _, image := range images {
+			if image["kind"] != backdrop["kind"] || image["id"] != backdrop["id"] {
+				heroImages = append(heroImages, image)
+			}
+		}
+		title = maps.Clone(title)
+		title["artwork"] = heroImages
 	}
 	return heroFromTitle(row, title, receipt, source)
 }
@@ -244,7 +268,7 @@ func PreviewHeroTitles(rows []frontend.Row, states map[frontend.RatingKey]fronte
 				continue
 			}
 			for _, art := range images[t.Key] {
-				if art.Kind != frontend.ImageBackdrop || art.Path == "" || art.Width > 0 && art.Height > 0 && art.Width <= art.Height {
+				if !heroBackdropImage(art) {
 					continue
 				}
 				wire := titleWire(t)

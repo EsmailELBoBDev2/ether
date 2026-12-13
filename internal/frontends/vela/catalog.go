@@ -50,6 +50,10 @@ func titleWire(t frontend.Title) object {
 	return titleWireForRegions(t, []string{"US"})
 }
 func titleWireForRegions(t frontend.Title, regions []string) object {
+	return titleWireForShow(t, regions, videoShowKey(t))
+}
+
+func titleWireForShow(t frontend.Title, regions []string, showKey frontend.RatingKey) object {
 	kind := "movie"
 	switch t.Key.Kind() {
 	case frontend.KindShow:
@@ -100,7 +104,6 @@ func titleWireForRegions(t frontend.Title, regions []string) object {
 		}
 	}
 	if !nonVideoMedia(t) {
-		showKey := videoShowKey(t)
 		if showKey != 0 {
 			out["showId"] = ids.RatingKeyGUID(showKey)
 			if kind == "season" || kind == "episode" {
@@ -142,8 +145,8 @@ func episodeSeasonKey(t frontend.Title) frontend.RatingKey {
 	return 0
 }
 
-func (i *instance) titleWithRelease(r *http.Request, t frontend.Title, regions []string) object {
-	item := titleWireForRegions(t, regions)
+func (i *instance) titleWithRelease(r *http.Request, t frontend.Title, regions []string, showKey frontend.RatingKey) object {
+	item := titleWireForShow(t, regions, showKey)
 	summary, future := i.host.ReleaseSummary(r.Context(), t, i.serverNow(), requestDevice(r).Language)
 	item["summary"] = summary
 	if !future.IsZero() {
@@ -220,96 +223,60 @@ func (i *instance) titles(r *http.Request, v *frontend.Viewer, token string, ts 
 	return i.titlesWithUserData(r, v, token, ts, states, false)
 }
 
-// Detail already owns the watch/favorite/watchlist state. Do not load it again
-// only to overwrite it with the authorized detail's state below.
 func (i *instance) titleArtworkBatch(r *http.Request, v *frontend.Viewer, token string, ts []frontend.Title) (map[frontend.RatingKey][]object, error) {
+	return i.titleArtworkForShows(r, v, token, ts, pageShowKeys(ts))
+}
+
+func (i *instance) titleArtworkForShows(r *http.Request, v *frontend.Viewer, token string, ts []frontend.Title, showKeys map[frontend.RatingKey]frontend.RatingKey) (map[frontend.RatingKey][]object, error) {
 	art := map[frontend.RatingKey][]object{}
 	if len(ts) == 0 || i.host.ImageGrants == nil {
 		return art, nil
 	}
 	kinds := []string{frontend.ImagePoster, frontend.ImageBackdrop, frontend.ImageStill}
+	page := make([]frontend.Title, 0, len(ts))
+	seen := make(map[frontend.RatingKey]bool, len(ts))
 	hasLandscape := false
 	for _, title := range ts {
-		if title.LandscapeCard && (title.Key.IsPluginKey() || title.Key.IsLocalPersonalKey()) {
-			hasLandscape = true
-			break
+		if !seen[title.Key] {
+			seen[title.Key] = true
+			page = append(page, title)
 		}
+		hasLandscape = hasLandscape || title.LandscapeCard && (title.Key.IsPluginKey() || title.Key.IsLocalPersonalKey())
 	}
 	if hasLandscape {
 		kinds = append(kinds, frontend.ImageThumb)
 	}
+	titles := page
+	// The fallback poster keeps its series scope for authorization and signing.
+	for _, title := range titles {
+		if show := episodePosterShow(title, showKeys[title.Key]); show != 0 && !seen[show] {
+			seen[show] = true
+			page = append(page, frontend.Title{Key: show})
+		}
+	}
+
+	byKey := make(map[frontend.RatingKey][]frontend.GrantedImage, len(page))
 	if signer, ok := i.host.ImageGrants.(frontend.ImagePageSigner); ok {
-		// Include series in the same authorization, artwork and signing batch.
-		// Their poster keeps its show scope, including overlays and policy checks.
-		page := append([]frontend.Title(nil), ts...)
-		seen := make(map[frontend.RatingKey]bool, len(ts))
-		for _, title := range ts {
-			seen[title.Key] = true
+		images, err := signer.SignPage(r.Context(), frontend.ImagePageRequest{Credential: token, Device: requestDevice(r), Titles: page, Kinds: kinds})
+		if err != nil {
+			return nil, err
 		}
-		for _, title := range ts {
-			if !title.LandscapeCard {
-				if show := episodePosterShow(title); show != 0 && !seen[show] {
-					seen[show] = true
-					page = append(page, frontend.Title{Key: show})
-				}
-			}
-		}
-		images, e := signer.SignPage(r.Context(), frontend.ImagePageRequest{Credential: token, Device: requestDevice(r), Titles: page, Kinds: kinds})
-		if e != nil {
-			return nil, e
-		}
-		byKey := make(map[frontend.RatingKey][]frontend.GrantedImage, len(images))
 		for _, item := range images {
 			byKey[item.Item] = item.Images
 		}
-		seen = make(map[frontend.RatingKey]bool, len(ts))
-		for _, title := range ts {
-			if seen[title.Key] {
-				continue
-			}
-			seen[title.Key] = true
-			selected := titleCardArtwork(title, byKey[title.Key])
-			if !title.LandscapeCard {
-				if show := episodePosterShow(title); show != 0 && !hasPortrait(selected) {
-					for _, image := range byKey[show] {
-						if image.Image.Kind == frontend.ImagePoster && image.Image.Path != "" && image.Secret != "" {
-							// A poster-only landscape fallback is replaced by the
-							// actual series poster; stills and backdrops keep priority.
-							if len(selected) > 0 {
-								selected = selected[:1]
-								if selected[0].Image.Kind == frontend.ImagePoster {
-									selected = nil
-								}
-							}
-							selected = append(selected, image)
-							break
-						}
-					}
-				}
-			}
-			for _, g := range selected {
-				im := g.Image
-				art[title.Key] = append(art[title.Key], object{"id": hash(im.Path), "kind": im.Kind, "tag": im.Tag, "sizes": []object{imageSize(im, g.Secret)}, "blurHash": im.BlurHash, "thumbHash": im.ThumbHash})
-			}
-		}
-	} else if artReader, hasArt := i.host.Experience.(frontend.ItemArtwork); hasArt {
+	} else if artReader, ok := i.host.Experience.(frontend.ItemArtwork); ok {
 		wanted := make(map[string]bool, len(kinds))
-		for _, k := range kinds {
-			wanted[k] = true
+		for _, kind := range kinds {
+			wanted[kind] = true
 		}
-		seen := make(map[frontend.RatingKey]bool, len(ts))
-		for _, title := range ts {
-			if seen[title.Key] {
-				continue
-			}
-			seen[title.Key] = true
-			imgs, ok, err := artReader.ItemArtwork(frontend.WithPrimaryArtworkOnly(frontend.WithArtworkKinds(r.Context(), wanted)), v, requestDevice(r), title.Key)
+		ctx := frontend.WithPrimaryArtworkOnly(frontend.WithArtworkKinds(r.Context(), wanted))
+		for _, title := range page {
+			images, ok, err := artReader.ItemArtwork(ctx, v, requestDevice(r), title.Key)
 			if err != nil || !ok {
 				continue
 			}
-			var granted []frontend.GrantedImage
-			for _, im := range imgs {
-				if im.Path == "" || !slices.Contains(kinds, im.Kind) {
+			for _, im := range images {
+				if im.Path == "" || !wanted[im.Kind] {
 					continue
 				}
 				secret, err := i.host.ImageGrants.Issue(r.Context(), frontend.ImageGrantRequest{
@@ -318,22 +285,40 @@ func (i *instance) titleArtworkBatch(r *http.Request, v *frontend.Viewer, token 
 					Item:       title.Key,
 					Image:      im,
 				})
-				if err != nil || secret == "" {
-					continue
+				if err == nil && secret != "" {
+					byKey[title.Key] = append(byKey[title.Key], frontend.GrantedImage{Image: im, Secret: secret})
 				}
-				granted = append(granted, frontend.GrantedImage{Image: im, Secret: secret})
 			}
-			for _, g := range titleCardArtwork(title, granted) {
-				im := g.Image
-				art[title.Key] = append(art[title.Key], object{"id": hash(im.Path), "kind": im.Kind, "tag": im.Tag, "sizes": []object{imageSize(im, g.Secret)}, "blurHash": im.BlurHash, "thumbHash": im.ThumbHash})
+		}
+	}
+	heroBackdrops, _ := r.Context().Value(heroBackdropsKey{}).(map[string]object)
+	for _, title := range titles {
+		images := byKey[title.Key]
+		series := byKey[episodePosterShow(title, showKeys[title.Key])]
+		for _, image := range titleCardArtwork(title, images, series) {
+			art[title.Key] = append(art[title.Key], grantedArtworkWire(image))
+		}
+		if heroBackdrops != nil {
+			for _, image := range images {
+				if image.Secret != "" && heroBackdropImage(image.Image) {
+					heroBackdrops[ids.RatingKeyGUID(title.Key)] = grantedArtworkWire(image)
+					break
+				}
 			}
 		}
 	}
 	return art, nil
 }
 
+func grantedArtworkWire(g frontend.GrantedImage) object {
+	im := g.Image
+	return object{"id": hash(im.Path), "kind": im.Kind, "tag": im.Tag, "sizes": []object{imageSize(im, g.Secret)}, "blurHash": im.BlurHash, "thumbHash": im.ThumbHash}
+}
+
+// Detail already owns the watch/favorite/watchlist state.
 func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token string, ts []frontend.Title, states map[frontend.RatingKey]frontend.WatchStatus, detail bool) ([]object, error) {
-	art, err := i.titleArtworkBatch(r, v, token, ts)
+	showKeys := pageShowKeys(ts)
+	art, err := i.titleArtworkForShows(r, v, token, ts, showKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -341,19 +326,20 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 	if source, ok := i.host.Experience.(frontend.CachedRatings); ok {
 		ratings = source.PageCachedRatings(r.Context(), v, ts)
 	}
-	showNames := i.resolveShowNames(r, v, ts)
+	showNames := i.resolveShowNames(r, v, ts, showKeys)
 	regions := i.preferredRatingRegions(r)
 	loud := i.pageLoudness(r, ts)
 	r, resumes := i.pageClientResumes(r, v, ts)
 	out := []object{}
 	showFavorites := i.offersFavorites()
 	for _, t := range ts {
-		if showKey := videoShowKey(t); showKey != 0 && videoShowName(t) == "" {
+		showKey := showKeys[t.Key]
+		if showKey != 0 && videoShowName(t) == "" {
 			if name := showNames[showKey]; name != "" {
 				t.ShowTitle = name
 			}
 		}
-		item := i.titleWithRelease(r, t, regions)
+		item := i.titleWithRelease(r, t, regions, showKey)
 		if resume, ok := resumes[t.Key]; ok {
 			i.projectClientResume(r, token, t.Key, item, resume)
 		}
@@ -401,7 +387,7 @@ func videoShowKey(t frontend.Title) frontend.RatingKey {
 	if t.ShowKey != 0 {
 		return t.ShowKey
 	}
-	if t.Type == frontend.TypeEpisode || t.Type == frontend.TypeSeason {
+	if t.Type == frontend.TypeEpisode || t.Type == frontend.TypeSeason || t.Key.Kind() == frontend.KindEpisode || t.Key.Kind() == frontend.KindSeason {
 		for _, p := range t.MediaParents {
 			if p.Key != 0 && (p.Role == frontend.MediaRoleShow || p.Role == frontend.MediaRoleSeries) {
 				return p.Key
@@ -409,6 +395,16 @@ func videoShowKey(t frontend.Title) frontend.RatingKey {
 		}
 	}
 	return 0
+}
+
+func pageShowKeys(titles []frontend.Title) map[frontend.RatingKey]frontend.RatingKey {
+	keys := make(map[frontend.RatingKey]frontend.RatingKey, len(titles))
+	for _, title := range titles {
+		if _, seen := keys[title.Key]; !seen {
+			keys[title.Key] = videoShowKey(title)
+		}
+	}
+	return keys
 }
 
 func videoShowName(t frontend.Title) string {
@@ -442,14 +438,14 @@ func videoShowName(t frontend.Title) string {
 // resolveShowNames batch-loads missing parent show names for any video episodes
 // or seasons in ts using at most one TitleBatchReader lookup per response.
 // Shows already present in ts are reused without a lookup.
-func (i *instance) resolveShowNames(r *http.Request, v *frontend.Viewer, ts []frontend.Title) map[frontend.RatingKey]string {
+func (i *instance) resolveShowNames(r *http.Request, v *frontend.Viewer, ts []frontend.Title, showKeys map[frontend.RatingKey]frontend.RatingKey) map[frontend.RatingKey]string {
 	names, _ := r.Context().Value(showNamesKey{}).(map[frontend.RatingKey]string)
 	if names == nil {
 		names = make(map[frontend.RatingKey]string)
 	}
 	// A show card or another episode can already carry the parent name.
 	for _, t := range ts {
-		if key := videoShowKey(t); key != 0 {
+		if key := showKeys[t.Key]; key != 0 {
 			if name := videoShowName(t); name != "" {
 				names[key] = name
 			}
@@ -462,7 +458,7 @@ func (i *instance) resolveShowNames(r *http.Request, v *frontend.Viewer, ts []fr
 	}
 	var need []frontend.RatingKey
 	for _, t := range ts {
-		key := videoShowKey(t)
+		key := showKeys[t.Key]
 		if _, known := names[key]; key != 0 && !known {
 			need = append(need, key)
 			names[key] = ""
@@ -481,47 +477,23 @@ func (i *instance) resolveShowNames(r *http.Request, v *frontend.Viewer, ts []fr
 	return names
 }
 
-// episodePosterShow requests a show fallback only when the episode has no
-// portrait of its own. Packed catalogue keys also cover cards without ShowKey.
-func episodePosterShow(title frontend.Title) frontend.RatingKey {
-	// Episodes often carry an inherited or unmeasured PosterPath that
-	// titleArtwork does not select as a portrait, so the show is always
-	// fetched; it is only used when the card ends up without a portrait.
-	if title.Key.Kind() != frontend.KindEpisode && title.Type != frontend.TypeEpisode {
+// episodePosterShow includes the resolved series in the signing batch so
+// episodes can fall back to its poster after their own art has been selected.
+func episodePosterShow(title frontend.Title, showKey frontend.RatingKey) frontend.RatingKey {
+	if title.LandscapeCard || title.Key.Kind() != frontend.KindEpisode && title.Type != frontend.TypeEpisode {
 		return 0
 	}
-	if nonVideoMedia(title) {
-		// Music tracks, audiobook parts and book items carry their own
-		// (square or cover) art; a grandparent artist photo is never theirs.
-		return 0
-	}
-	return title.ShowKey
+	return showKey
 }
 
-func hasPortrait(images []frontend.GrantedImage) bool {
-	for i, image := range images {
-		// A poster in first place is a landscape fallback, not a portrait.
-		if i > 0 && image.Image.Kind == frontend.ImagePoster {
-			return true
-		}
-	}
-	return false
-}
-
-// Episode cards keep their still (or landscape fallback) first, followed by
-// an available portrait. Selection happens after batch signing, so every URL
-// retains its item scope.
-func titleCardArtwork(title frontend.Title, images []frontend.GrantedImage) []frontend.GrantedImage {
+func titleCardArtwork(title frontend.Title, images, series []frontend.GrantedImage) []frontend.GrantedImage {
 	if title.LandscapeCard {
 		return selectLandscapeCardArtwork(images)
 	}
-	if title.Key.Kind() != frontend.KindEpisode && title.Type != frontend.TypeEpisode {
+	if nonVideoMedia(title) || title.Key.Kind() != frontend.KindEpisode && title.Type != frontend.TypeEpisode {
 		return images
 	}
-	if nonVideoMedia(title) {
-		return images
-	}
-	return selectEpisodeArtwork(images)
+	return selectEpisodeArtwork(images, series)
 }
 
 // nonVideoMedia reports a plugin title of a non-video media class (music,
@@ -550,22 +522,40 @@ func selectLandscapeCardArtwork(images []frontend.GrantedImage) []frontend.Grant
 	return out
 }
 
-func selectEpisodeArtwork(images []frontend.GrantedImage) []frontend.GrantedImage {
-	for _, kind := range []string{frontend.ImageStill, frontend.ImageBackdrop, frontend.ImagePoster} {
-		for _, image := range images {
-			if image.Image.Kind == kind && image.Image.Path != "" && image.Secret != "" {
-				out := []frontend.GrantedImage{image}
-				if kind != frontend.ImagePoster {
-					for _, portrait := range images {
-						if portrait.Image.Kind == frontend.ImagePoster && portrait.Image.Width > 0 && portrait.Image.Height > portrait.Image.Width && portrait.Image.Path != "" && portrait.Secret != "" {
-							out = append(out, portrait)
-							break
-						}
-					}
-				}
-				return out
-			}
+func firstGrantedImage(images []frontend.GrantedImage, kind string, portrait bool) frontend.GrantedImage {
+	for _, image := range images {
+		im := image.Image
+		if im.Kind == kind && im.Path != "" && image.Secret != "" &&
+			(!portrait || im.Width > 0 && im.Height > im.Width) {
+			return image
 		}
+	}
+	return frontend.GrantedImage{}
+}
+
+func selectEpisodeArtwork(images, series []frontend.GrantedImage) []frontend.GrantedImage {
+	landscape := firstGrantedImage(images, frontend.ImageStill, false)
+	if landscape.Secret == "" {
+		landscape = firstGrantedImage(images, frontend.ImageBackdrop, false)
+	}
+	if landscape.Secret != "" {
+		portrait := firstGrantedImage(images, frontend.ImagePoster, true)
+		if portrait.Secret == "" {
+			portrait = firstGrantedImage(series, frontend.ImagePoster, false)
+		}
+		if portrait.Secret != "" {
+			return []frontend.GrantedImage{landscape, portrait}
+		}
+		return []frontend.GrantedImage{landscape}
+	}
+
+	// When slot zero has no still or backdrop, prefer the series poster
+	// over an episode poster, including a measured portrait.
+	if poster := firstGrantedImage(series, frontend.ImagePoster, false); poster.Secret != "" {
+		return []frontend.GrantedImage{poster}
+	}
+	if poster := firstGrantedImage(images, frontend.ImagePoster, false); poster.Secret != "" {
+		return []frontend.GrantedImage{poster}
 	}
 	return nil
 }
@@ -854,6 +844,11 @@ func earlierRowExpiry(a, b time.Time) time.Time {
 }
 
 func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string, rows []frontend.Row, view *frontend.View, excludedHeroes []string, hasViews bool, itemLimit int, sources ...map[string]heroSource) ([]object, error) {
+	var heroBackdrops map[string]object
+	if len(sources) > 0 {
+		heroBackdrops = make(map[string]object)
+		r = r.WithContext(context.WithValue(r.Context(), heroBackdropsKey{}, heroBackdrops))
+	}
 	if _, ok := r.Context().Value(showNamesKey{}).(map[frontend.RatingKey]string); !ok {
 		r = r.WithContext(context.WithValue(r.Context(), showNamesKey{}, map[frontend.RatingKey]string{}))
 	}
@@ -905,7 +900,7 @@ func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string,
 			continue
 		}
 		if len(sources) > 0 {
-			sources[0][row.ID] = heroSource{kind: row.Kind, pinned: row.Layout.Always, hero: row.Layout.Present.Layout == "hero", previewDefault: i.previewAvailable(), previewPolicy: row.Layout.PreviewOnFocusPolicy}
+			sources[0][row.ID] = heroSource{kind: row.Kind, pinned: row.Layout.Always, hero: row.Layout.Present.Layout == "hero", previewDefault: i.previewAvailable(), previewPolicy: row.Layout.PreviewOnFocusPolicy, backdrops: heroBackdrops}
 		}
 		offset := 0
 		if old := r.URL.Query().Get("cursor"); old != "" {
@@ -979,8 +974,7 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 		return nil, e
 	}
 	byID := map[string]object{}
-	for index, t := range converted {
-		applyRowEpisodeCount(row.Layout.Present, t, ts[index])
+	for _, t := range converted {
 		if !rowTitleExcluded(t) {
 			byID[t["id"].(string)] = t
 		}
@@ -1017,7 +1011,7 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 			}
 			base["id"] = id
 			base["kind"] = "title"
-			base["title"] = title
+			base["title"] = rowTitleWire(row.Layout.Present, title, *e.Title)
 			if e.Badge != "" {
 				base["badge"] = e.Badge
 			}
@@ -1078,11 +1072,11 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 		entries = append(entries, base)
 	}
 	if len(row.Entries) == 0 {
-		for _, t := range converted {
+		for n, t := range converted {
 			if rowTitleExcluded(t) {
 				continue
 			}
-			entries = append(entries, object{"id": t["id"], "kind": "title", "title": t, "receiptToken": ""})
+			entries = append(entries, object{"id": t["id"], "kind": "title", "title": rowTitleWire(row.Layout.Present, t, ts[n]), "receiptToken": ""})
 		}
 	}
 
@@ -1129,6 +1123,14 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 	return wire, nil
 }
 
+// Row occurrences share fetched card data but own their presentation.
+func rowTitleWire(presentation frontend.RowPresentation, card object, title frontend.Title) object {
+	wire := maps.Clone(card)
+	wire["name"] = title.Title
+	applyRowEpisodeCount(presentation, wire, title)
+	return wire
+}
+
 func applyRowEpisodeCount(presentation frontend.RowPresentation, wire object, title frontend.Title) {
 	if title.MediaClass != "" && title.MediaClass != frontend.MediaClassVideo {
 		return
@@ -1137,6 +1139,8 @@ func applyRowEpisodeCount(presentation frontend.RowPresentation, wire object, ti
 	if presentation.HidesEpisodeCount(frontend.MediaType(kind)) {
 		delete(wire, "episodeCount")
 		if media, ok := wire["media"].(object); ok {
+			media = maps.Clone(media)
+			wire["media"] = media
 			delete(media, "childCount")
 			if counts, ok := media["childCounts"].(map[string]int); ok {
 				counts = maps.Clone(counts)

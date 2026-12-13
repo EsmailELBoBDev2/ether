@@ -1894,6 +1894,9 @@ type sortedKey struct {
 // query's order (browseOrder, then key), from one indexed page per type.
 // The sort column is numeric: text would merge by the database's collation.
 func (c *Catalog) mergedTypeKeys(ctx context.Context, where string, args []any, q core.BrowseQuery, offset, limit int) ([]core.RatingKey, error) {
+	if q.Sort == core.SortReleased {
+		return c.releasePageKeys(ctx, q, "t", where, args, nil, offset, limit)
+	}
 	if keys, ok, err := c.rankMergedKeys(ctx, where, args, q, offset, limit); ok || err != nil {
 		return keys, err
 	}

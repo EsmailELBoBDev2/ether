@@ -44,6 +44,15 @@ func browseKeyOrder(alias string, q core.BrowseQuery) string {
 // releasePage reads only a bounded prefix from each media type. Mixed browse
 // admits movies and shows, each with its own run of the existing type index.
 func (c *Catalog) releasePage(ctx context.Context, q core.BrowseQuery, alias, where string, args, after []any, offset, limit int) ([]core.Title, error) {
+	keys, err := c.releasePageKeys(ctx, q, alias, where, args, after, offset, limit)
+	if err != nil {
+		return nil, err
+	}
+	sqlGated := q.Filter.Type != core.TypeSeason || ownedLibrarySource(q.Filter)
+	return c.titlesInKeyOrderMode(ctx, keys, sqlGated)
+}
+
+func (c *Catalog) releasePageKeys(ctx context.Context, q core.BrowseQuery, alias, where string, args, after []any, offset, limit int) ([]core.RatingKey, error) {
 	specs := append([]core.SortSpec{{Sort: core.SortReleased, Desc: q.Desc}}, q.SecondarySorts...)
 	types := []core.MediaType{q.Filter.Type}
 	if q.Filter.Type == "" {
@@ -58,7 +67,7 @@ func (c *Catalog) releasePage(ctx context.Context, q core.BrowseQuery, alias, wh
 		all = append(all, rows...)
 	}
 	if offset >= len(all) {
-		return []core.Title{}, nil
+		return nil, nil
 	}
 	if len(types) > 1 {
 		slices.SortFunc(all, func(a, b browseSortRow) int { return compareBrowseSortRows(a, b, specs) })
@@ -68,8 +77,7 @@ func (c *Catalog) releasePage(ctx context.Context, q core.BrowseQuery, alias, wh
 	for _, row := range all[offset:end] {
 		keys = append(keys, row.key)
 	}
-	sqlGated := q.Filter.Type != core.TypeSeason || ownedLibrarySource(q.Filter)
-	return c.titlesInKeyOrderMode(ctx, keys, sqlGated)
+	return keys, nil
 }
 
 type releaseRange struct {
@@ -104,7 +112,10 @@ func releaseRanges(columns []string, specs []core.SortSpec, after []any, keyColu
 	if timestamp < 0 {
 		sign = "<0"
 	}
-	seeks[0].predicate += " AND " + date + sign
+	if sign == segments[0] {
+		// Only the range that crosses zero needs a second bound.
+		seeks[0].predicate += " AND " + date + sign
+	}
 	spans = append(spans, releaseRange{consoleSeekRange: seeks[0]})
 	if sign == segments[0] {
 		spans = append(spans, segment(segments[1]))

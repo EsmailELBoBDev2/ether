@@ -1038,9 +1038,9 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 	}
 	if ss.owned != nil {
 		if failure := ss.owned.tl.relayFailure(); failure != nil {
+			ss.cancelWork()
 			ss.closed = true
 			ss.releaseClosedLocked(s, false)
-			ss.cancelWork()
 			return nil, failure
 		}
 	}

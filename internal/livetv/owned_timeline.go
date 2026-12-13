@@ -429,6 +429,11 @@ func (t *ownedTimeline) fitRelayCut(d, cadence time.Duration) (time.Duration, bo
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	required := segmentHLSTarget(d)
+	if d >= historyKeyframeGap || max(t.target, t.targetFloor) >= historyKeyframeGap {
+		// Long-GOP relay cuts need the full measured duration to fit.
+		// In particular, a nominal 8 s GOP can mux as 8.008 s.
+		required = time.Duration(math.Ceil(d.Seconds())) * time.Second
+	}
 	if t.target == 0 {
 		t.targetFloor = max(t.targetFloor, required, segmentHLSTarget(cadence))
 		return 0, true

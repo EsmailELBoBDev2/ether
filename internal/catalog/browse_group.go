@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/state"
 )
 
 func (c *Catalog) compileBrowseGroup(g *core.FilterGroup, alias string, kind core.KeyKind, rootType core.MediaType) (string, []any, error) {
@@ -104,7 +105,21 @@ func (c *Catalog) compileBrowseGroupForRow(g *core.FilterGroup, alias string, ki
 			addWatched(!*g.Unwatched)
 		}
 		if g.InProgress != nil {
-			addWatch("w.view_offset_ns>0", *g.InProgress)
+			if g.UserID <= 0 {
+				if *g.InProgress {
+					parts = append(parts, "1=0")
+				} else {
+					parts = append(parts, "1=1")
+				}
+			} else {
+				p := "EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=" + alias + ".key" +
+					" AND (w.view_offset_ns>0 OR (w.reading_locator<>'' AND w.reading_fraction>0 AND w.reading_fraction<?)))"
+				if !*g.InProgress {
+					p = "NOT " + p
+				}
+				parts = append(parts, p)
+				args = append(args, g.UserID, state.ReadingCompletedThreshold)
+			}
 		}
 		if g.History != nil {
 			addWatch("(w.last_viewed_at>0 OR w.view_count>0 OR w.view_offset_ns>0)", *g.History)

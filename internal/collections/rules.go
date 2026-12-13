@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/state"
 )
 
 // ref is a TMDB entity referenced by a rule or source: by id, by name, or
@@ -613,9 +614,9 @@ func (r *rule) match(e *entry, ec *evalCtx) bool {
 		st := ec.status[e.key]
 		var v bool
 		if r.field == "watched" {
-			v = st.ViewCount > 0
+			v = state.IsWatched(st)
 		} else {
-			v = st.ViewOffset > 0 && st.ViewCount == 0
+			v = state.IsInProgress(st)
 		}
 		if r.op == "isNot" {
 			return v != r.boolVal

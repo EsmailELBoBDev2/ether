@@ -359,29 +359,27 @@ func (i *instance) personTitles(w http.ResponseWriter, r *http.Request) {
 		var wg sync.WaitGroup
 		for idx, view := range targetViews {
 			wg.Add(1)
-			go func(idx int, view frontend.View) {
+			go func(idx int, viewID string) {
 				defer wg.Done()
+				// Read the prefix in chunks so both catalogue and plugin
+				// stores can return the whole requested window.
+				const prefixBatchSize = 500
 				q := frontend.ItemQuery{
 					Filter:  frontend.Filter{Person: person.TMDB},
 					Sort:    frontend.SortReleased,
 					Desc:    true,
 					Offset:  0,
-					Limit:   window,
+					Limit:   min(window, prefixBatchSize),
 					NoTotal: true,
 				}
-				// Keep plugin prefix reads below the store's single-read cap.
-				const pluginBatch = 500
-				if isPluginView(view) {
-					q.Limit = min(window, pluginBatch)
-				}
-				page, err := i.host.Experience.LibraryItems(viewCtx, v, dev, view.ID, q)
+				page, err := i.host.Experience.LibraryItems(viewCtx, v, dev, viewID, q)
 				batchSize := len(page.Items)
 				for err == nil && batchSize == q.Limit && len(page.Items) < window {
 					q.Offset = len(page.Items)
 					q.Limit = min(q.Limit, window-q.Offset)
 					q.SuppressExpand = true
 					var batch frontend.Page
-					batch, err = i.host.Experience.LibraryItems(viewCtx, v, dev, view.ID, q)
+					batch, err = i.host.Experience.LibraryItems(viewCtx, v, dev, viewID, q)
 					page.Items = append(page.Items, batch.Items...)
 					page.Expanding = page.Expanding || batch.Expanding
 					batchSize = len(batch.Items)
@@ -390,7 +388,7 @@ func (i *instance) personTitles(w http.ResponseWriter, r *http.Request) {
 					cancel()
 				}
 				results[idx] = viewResult{page: page, err: err}
-			}(idx, view)
+			}(idx, view.ID)
 		}
 		wg.Wait()
 

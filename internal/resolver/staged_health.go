@@ -1,8 +1,10 @@
 package resolver
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -92,6 +94,17 @@ type stagedCheck struct {
 	healthKeys []string
 	evidence   *core.ReleaseEvidence // the first stage's provider facts
 	request    *core.StagedHealth
+
+	mu         sync.Mutex
+	completed  bool
+	passed     *core.ReleaseEvidence
+	openedOnce bool
+	open       *stagedOpen
+}
+
+type stagedOpen struct {
+	ctx      context.Context
+	evidence *core.ReleaseEvidence
 }
 
 // newStagedCheck prepares a staged check of rel. The returned request goes
@@ -101,7 +114,7 @@ func (s *Service) newStagedCheck(ctx context.Context, rel core.Release, nzb []by
 		s: s, ctx: context.WithoutCancel(ctx), rel: rel, nzb: nzb,
 		verifyKeys: verifyKeys, extraKeys: extraKeys, healthKeys: healthKeys, evidence: evidence,
 	}
-	c.request = &core.StagedHealth{Quick: s.quickRecheck(ctx, rel, verifyKeys), Done: c.done}
+	c.request = &core.StagedHealth{Quick: s.quickRecheck(ctx, rel, verifyKeys), Done: c.done, Opened: c.opened}
 	c.verifyKeys = appendUniqueKey(append([]string(nil), verifyKeys...), exactPlaybackHealthKey(rel.ID, nzb))
 	c.snapshot = s.captureVerification(c.verifyKeys)
 	return c
@@ -125,21 +138,71 @@ func (c *stagedCheck) done(r core.StagedHealthResult) {
 	case r.Err == nil:
 		s.markVerifiedSnapshot(ctx, c.verifyKeys, c.snapshot)
 		s.recordUsenetVerdict(c.rel, c.nzb, true, "")
-		if c.evidence != nil && s.releaseHealth != nil {
-			s.releaseHealth.Observe(ctx, c.rel, c.healthKeys, c.nzb, c.evidence, nil, true, false, true)
-		}
 	case r.Damaged():
 		s.unverify(ctx, c.verifyKeys)
 		s.recordUsenetVerdict(c.rel, c.nzb, false, r.Err.Error())
 		s.recordFailedValidation(ctx, c.rel, validation{rel: c.rel, healthChecked: true, err: r.Err, extraContentKeys: c.extraKeys})
 		if c.evidence != nil && s.releaseHealth != nil {
-			evidence := r.Evidence
-			if evidence == nil {
-				evidence = c.evidence
-			}
-			s.releaseHealth.Observe(ctx, c.rel, c.healthKeys, c.nzb, evidence, r.Err, false, false, true)
+			s.releaseHealth.ObserveStaged(ctx, c.rel, c.healthKeys, c.nzb, r.Evidence, r.Err, false, false, true)
 		}
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.completed = true
+	if r.Err == nil && c.evidence != nil && s.releaseHealth != nil {
+		_, c.passed = core.WithReleaseEvidence(ctx)
+		for _, evidence := range []*core.ReleaseEvidence{c.evidence, r.Evidence} {
+			if evidence != nil {
+				hosts, _ := evidence.Hosts()
+				for _, host := range hosts {
+					c.passed.NoteHost(host)
+				}
+			}
+		}
+		s.releaseHealth.ObserveStaged(ctx, c.rel, c.healthKeys, c.nzb, c.passed, nil, true, false, true)
+	}
+	c.settleOpen()
+	c.ctx, c.snapshot, c.evidence = nil, nil, nil
+	c.verifyKeys, c.extraKeys = nil, nil
+}
+
+// opened records the first successful open of this attempt. The opener and
+// completion callback can arrive in either order.
+func (c *stagedCheck) opened(ctx context.Context, rel core.Release, data []byte, evidence *core.ReleaseEvidence) bool {
+	if c.rel.ID != rel.ID || !bytes.Equal(c.nzb, data) {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.openedOnce {
+		c.openedOnce = true
+		c.open = &stagedOpen{ctx: context.WithoutCancel(ctx), evidence: evidence}
+		c.settleOpen()
+	}
+	return true
+}
+
+// settleOpen runs under mu. Fresh open evidence can be reported on its own.
+// A cached open inherits the completed check's hosts for its event only.
+func (c *stagedCheck) settleOpen() {
+	if !c.completed || c.open == nil {
+		return
+	}
+	o := c.open
+	c.open = nil
+	if c.passed == nil {
+		return
+	}
+	evidence := o.evidence
+	var fresh bool
+	if evidence != nil {
+		hosts, _ := evidence.Hosts()
+		fresh = len(hosts) > 0
+	}
+	if !fresh {
+		evidence = c.passed
+	}
+	c.s.releaseHealth.ObserveStaged(o.ctx, c.rel, c.healthKeys, c.nzb, evidence, nil, true, true, fresh)
 }
 
 // unverify drops stale pass records. The failed validation is recorded

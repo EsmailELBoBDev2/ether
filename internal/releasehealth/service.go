@@ -147,7 +147,7 @@ func (s *Service) Observing() bool {
 }
 
 func (s *Service) KeysForObservation(r core.Release) []string {
-	if !s.Observing() {
+	if !s.Observing() || selectedUsenetData(r) {
 		return nil
 	}
 	return searchKeys(r, false)
@@ -226,20 +226,26 @@ func (s *Service) CheckSearch(ctx context.Context, rel core.Release) error {
 
 // CheckNZB applies content-key verdicts after the descriptor becomes available.
 func (s *Service) CheckNZB(ctx context.Context, rel core.Release, data []byte) error {
-	return s.checkNZB(ctx, rel, data, true)
+	return s.checkNZB(ctx, &rel, data, true)
 }
 
 func (s *Service) CheckBlocklist(rel core.Release, data []byte) error {
-	return s.checkNZB(context.Background(), rel, data, false)
+	return s.checkNZB(context.Background(), &rel, data, false)
 }
 
-func (s *Service) checkNZB(ctx context.Context, rel core.Release, data []byte, lookup bool) error {
+// CheckSelectedNZB applies content policy to the selected descriptor after
+// the original descriptor and its search metadata have already been checked.
+func (s *Service) CheckSelectedNZB(ctx context.Context, data []byte) error {
+	return s.checkNZB(ctx, nil, data, true)
+}
+
+func (s *Service) checkNZB(ctx context.Context, rel *core.Release, data []byte, lookup bool) error {
 	cfg, providers := s.config()
 	lookup = lookup && lookupEnabled(ctx, cfg)
 	if len(cfg.BlocklistURLs) == 0 && !lookup {
 		return nil
 	}
-	if len(cfg.BlocklistURLs) > 0 && s.listed(cfg, providers, searchKeys(rel, false)) {
+	if rel != nil && len(cfg.BlocklistURLs) > 0 && s.listed(cfg, providers, searchKeys(*rel, false)) {
 		return ErrBlocked
 	}
 	if len(data) == 0 || (!lookup && !(*s.lists.Load()).hasContentKeys(cfg)) {
@@ -383,7 +389,7 @@ func checkedProviderKey(rel core.Release) string {
 	if rel.SourceHash == "" {
 		return ""
 	}
-	return rel.ScopedContentID(rel.ID + "\x00" + rel.SourceHash)
+	return rel.ID + "\x00" + rel.ScopedContentID(rel.SourceHash)
 }
 
 func (s *Service) retireCheckedProvider(rel core.Release) {
@@ -431,9 +437,33 @@ func (s *Service) checkedHosts(rel core.Release, hosts, keys []string, opened bo
 	return hosts, keys
 }
 
+// ObserveOpen joins a successful open to its staged check when one owns
+// this payload. Failures and independent opens use their own evidence.
+func (s *Service) ObserveOpen(ctx context.Context, rel core.Release, data []byte, evidence *core.ReleaseEvidence, err error, opened, verified bool, staged *core.StagedHealth) {
+	if eligibleObservation(ctx) && err == nil && opened && staged.Started() && staged.Opened != nil &&
+		staged.Opened(ctx, rel, data, evidence) {
+		return
+	}
+	s.Observe(ctx, rel, nil, data, evidence, err, opened, true, !verified || err != nil)
+}
+
+// ObserveStaged uses the evidence belonging to this particular attempt.
+func (s *Service) ObserveStaged(ctx context.Context, rel core.Release, keys []string, data []byte, evidence *core.ReleaseEvidence, err error, healthy, opened, reporting bool) {
+	s.observe(ctx, rel, keys, data, evidence, err, healthy, opened, reporting, true)
+}
+
+func eligibleObservation(ctx context.Context) bool {
+	return ctx.Err() == nil && !core.IsSpeculative(ctx) && !core.SpeculativeIndexerWork(ctx) &&
+		!core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
+}
+
 // Observe records a fresh health check or foreground source open.
 func (s *Service) Observe(ctx context.Context, rel core.Release, keys []string, data []byte, evidence *core.ReleaseEvidence, err error, healthy, opened, reporting bool) {
-	if evidence == nil || ctx.Err() != nil || core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || core.IsBackgroundAnalysis(ctx) {
+	s.observe(ctx, rel, keys, data, evidence, err, healthy, opened, reporting, false)
+}
+
+func (s *Service) observe(ctx context.Context, rel core.Release, keys []string, data []byte, evidence *core.ReleaseEvidence, err error, healthy, opened, reporting, staged bool) {
+	if evidence == nil || !eligibleObservation(ctx) {
 		return
 	}
 	if transientResult(err) {
@@ -452,10 +482,12 @@ func (s *Service) Observe(ctx context.Context, rel core.Release, keys []string, 
 	var reused bool
 	switch {
 	case healthy && err == nil:
-		outcome = "ok"
-		hosts, keys = s.checkedHosts(rel, success, keys, opened)
-		hosts = configuredEvidence(hosts, configured)
-		reused = opened && len(success) == 0 && len(hosts) > 0
+		outcome, hosts = "ok", success
+		if !staged {
+			hosts, keys = s.checkedHosts(rel, hosts, keys, opened)
+			hosts = configuredEvidence(hosts, configured)
+			reused = opened && len(success) == 0 && len(hosts) > 0
+		}
 	case !rel.Info.FullSeason && !rel.HasFileOrEpisodeScope() &&
 		(errors.Is(err, stream.ErrEncrypted) || errors.Is(err, stream.ErrNoPlayableFile)):
 		outcome, hosts = "defect", success
@@ -532,15 +564,17 @@ func (s *Service) publish(ctx context.Context, job result) {
 	}
 	nh1 := contentKey(ids)
 	keys := []string{nh1}
-	if postDate(job.rel).IsZero() {
-		job.rel.UsenetDate = newest
-	}
-	keys = append(keys, searchKeys(job.rel, false)...)
-	// Preserve the search fingerprint when NZB metadata supplied a poster or
-	// date. Use the exact post day for the single name key.
-	for _, key := range job.keys {
-		if strings.HasPrefix(key, "wd1:") && releaseKey(key) && !slices.Contains(keys, key) {
-			keys = append(keys, key)
+	if !selectedUsenetData(job.rel) {
+		if postDate(job.rel).IsZero() {
+			job.rel.UsenetDate = newest
+		}
+		keys = append(keys, searchKeys(job.rel, false)...)
+		// Preserve the search fingerprint when NZB metadata supplied a poster or
+		// date. Use the exact post day for the single name key.
+		for _, key := range job.keys {
+			if strings.HasPrefix(key, "wd1:") && releaseKey(key) && !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
 		}
 	}
 	if emit {

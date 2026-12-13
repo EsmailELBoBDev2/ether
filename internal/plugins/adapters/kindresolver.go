@@ -4919,6 +4919,7 @@ func (r *KindResolver) openPreparedRelease(ctx context.Context, rel core.Release
 			r.log.Info("kindresolver: opening release", "release", logredact.Source(rel.ID), "name", logredact.Source(rel.Name), "protocol", rel.Protocol)
 		}
 		fetchStart := time.Now()
+		ctx = releasehealth.WithLookupBudget(ctx)
 		fetchCtx, fetchCancel := withHardTimeout(ctx, r.nzbFetchTimeout)
 		fetch := r.fetchPluginNZB
 		watchHealth := r.resolver != nil && releasehealth.PlaybackContext(ctx)
@@ -4989,7 +4990,13 @@ func (r *KindResolver) openPreparedRelease(ctx context.Context, rel core.Release
 		open := func(ctx context.Context) (core.MediaSource, error) { return r.engine.Open(ctx, rel.ID, nzbData) }
 		var ms core.MediaSource
 		if watchHealth {
-			ms, err = r.resolver.OpenPlaybackNZB(openCtx, rel, originalNZB, open)
+			if !bytes.Equal(nzbData, originalNZB) {
+				if err := r.resolver.CheckSelectedPlaybackNZB(openCtx, rel, nzbData); err != nil {
+					openCancel()
+					return nil, err
+				}
+			}
+			ms, err = r.resolver.OpenPlaybackNZB(openCtx, rel, nzbData, open)
 		} else {
 			ms, err = open(openCtx)
 		}

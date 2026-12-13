@@ -457,32 +457,34 @@ func StartBackgroundWriter(dbPath string) (*BackgroundWriter, error) {
 	go func() {
 		defer close(w.done)
 		from := first
-		ticker := time.NewTicker(50 * time.Millisecond)
-		defer ticker.Stop()
 		for {
 			select {
 			case <-w.stop:
 				return
-			case <-ticker.C:
+			case <-time.After(50 * time.Millisecond):
 			}
-			start := time.Now()
-			count, last, err := writeCatalogueBatch(db, from)
-			if err != nil {
-				w.errors.Add(1)
-				continue
-			}
-			w.txs.Add(1)
-			w.rows.Add(count)
-			if d := int64(time.Since(start)); d > w.maxTx.Load() {
-				w.maxTx.Store(d)
-			}
-			from = math.MinInt64
-			if count == 500 && last < math.MaxInt64 {
-				from = last + 1
-			}
+			from = w.writeBatch(from)
 		}
 	}()
 	return w, nil
+}
+
+func (w *BackgroundWriter) writeBatch(from int64) int64 {
+	start := time.Now()
+	count, last, err := writeCatalogueBatch(w.db, from)
+	if err != nil {
+		w.errors.Add(1)
+		return from
+	}
+	w.txs.Add(1)
+	w.rows.Add(count)
+	if d := int64(time.Since(start)); d > w.maxTx.Load() {
+		w.maxTx.Store(d)
+	}
+	if count == 500 && last < math.MaxInt64 {
+		return last + 1
+	}
+	return math.MinInt64
 }
 
 // Walk the rowid index in bounded batches. RETURNING counts the rows the

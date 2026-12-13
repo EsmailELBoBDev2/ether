@@ -102,7 +102,7 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	stepNames := f.String("steps", "", "comma-separated substrings of step names to replay (default all)")
 	casesFile := f.String("plex-cases", "", "JSON file of named local Plex metadata/postplay paths to replay")
 	allowPartialTrace := f.Bool("allow-partial-trace", false, "report available measurements with a warning if trace records are missing or damaged")
-	strict := f.Bool("strict", false, "exit 1 when any gated endpoint misses its budget or errors")
+	strict := f.Bool("strict", false, "fail if a gated endpoint misses its budget or errors, the trace is incomplete, or the writer did no work")
 	pgURL := f.String("pg", "", "run the copy on this empty PostgreSQL database (copied in as `ether cluster init` does); implies -background=false")
 	bodies := f.Bool("bodies", false, "save the last warm response of each viewer, client and step under OUT/bodies")
 	keepProviders := f.Bool("keep-providers", false, "keep the copy's Usenet, debrid and indexer settings (outbound stays blocked), so availability work runs as in production")

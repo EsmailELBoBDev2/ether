@@ -77,8 +77,7 @@ type Preview struct {
 	source               Source
 	files                map[string][]byte
 	manifestRaw          json.RawMessage
-	resolvedSettings     json.RawMessage
-	resolvedStrings      map[string]map[string]string
+	resolved             resolvedPackage
 }
 
 // InstallReviewMessage tells an owner how to recover from a changed preview.
@@ -430,71 +429,95 @@ func settingsRef(raw json.RawMessage) string {
 	return ""
 }
 
-// resolve fills the preview's settings schema and strings from the
-// package files, and validates the resolved schema (SPEC §5.5).
+type packageFileReader func(string) ([]byte, bool)
+
+func packageFiles(files map[string][]byte) packageFileReader {
+	return func(path string) ([]byte, bool) {
+		data, ok := files[path]
+		return data, ok
+	}
+}
+
+type resolvedPackage struct {
+	schema    json.RawMessage
+	strings   map[string]map[string]string
+	documents ScreenDocuments
+}
+
 func (p *Preview) resolve() error {
-	if err := validateSegmentFiles(p.Manifest, p.files); err != nil {
+	resolved, err := resolvePackage(p.Manifest, p.source.Kind, packageFiles(p.files))
+	if err != nil {
 		return err
 	}
-	man := p.Manifest
+	p.resolved = resolved
+	if p.Manifest.Ether != nil {
+		p.Summary = pluginText(resolved.strings, p.Manifest.Ether.Summary)
+	}
+	return nil
+}
+
+func resolvePackage(man Manifest, sourceKind string, read packageFileReader) (resolvedPackage, error) {
+	var out resolvedPackage
+	if err := validateSegmentFilesFrom(man, read); err != nil {
+		return resolvedPackage{}, err
+	}
 	if man.Ether == nil {
-		return nil
+		return out, nil
 	}
-	p.resolvedSettings = man.Ether.Settings
+	out.schema = man.Ether.Settings
 	if ref := settingsRef(man.Ether.Settings); ref != "" {
-		b, ok := p.files[ref]
+		b, ok := read(ref)
 		if !ok {
-			return &ValidationError{[]FieldError{{"ether.settings.$ref", "the settings file is missing from the package"}}}
+			return resolvedPackage{}, &ValidationError{[]FieldError{{"ether.settings.$ref", "the settings file is missing from the package"}}}
 		}
-		p.resolvedSettings = b
+		out.schema = b
 	}
-	if err := LintSettingsSchema(p.resolvedSettings); err != nil {
-		return err
+	if err := LintSettingsSchema(out.schema); err != nil {
+		return resolvedPackage{}, err
 	}
-	if err := validateGlobalSearchSetting(man, p.resolvedSettings); err != nil {
-		return &ValidationError{[]FieldError{{"ether.search.globalSetting", err.Error()}}}
+	if err := validateGlobalSearchSetting(man, out.schema); err != nil {
+		return resolvedPackage{}, &ValidationError{[]FieldError{{"ether.search.globalSetting", err.Error()}}}
 	}
-	if err := validateIntegrationFiles(man, p.resolvedSettings, p.files); err != nil {
-		return err
+	if err := validateIntegrationFiles(man, out.schema, read); err != nil {
+		return resolvedPackage{}, err
 	}
-	p.resolvedStrings = map[string]map[string]string{}
+	out.strings = map[string]map[string]string{}
 	for loc, raw := range man.Ether.Strings {
 		var path string
 		var doc map[string]string
 		if json.Unmarshal(raw, &path) == nil {
-			b, ok := p.files[path]
+			b, ok := read(path)
 			if !ok {
-				return &ValidationError{[]FieldError{{"ether.strings." + loc, "the strings file is missing from the package"}}}
+				return resolvedPackage{}, &ValidationError{[]FieldError{{"ether.strings." + loc, "the strings file is missing from the package"}}}
 			}
 			if err := json.Unmarshal(b, &doc); err != nil {
-				return &ValidationError{[]FieldError{{"ether.strings." + loc, "the strings file is not a JSON object of text"}}}
+				return resolvedPackage{}, &ValidationError{[]FieldError{{"ether.strings." + loc, "the strings file is not a JSON object of text"}}}
 			}
 		} else if err := json.Unmarshal(raw, &doc); err != nil {
-			return &ValidationError{[]FieldError{{"ether.strings." + loc, "must be a file path or an object of text"}}}
+			return resolvedPackage{}, &ValidationError{[]FieldError{{"ether.strings." + loc, "must be a file path or an object of text"}}}
 		}
-		p.resolvedStrings[loc] = doc
+		out.strings[loc] = doc
 	}
 	if man.Ether.Runtime.Kind == "hosted" {
 		entry := man.Ether.Runtime.Entry
 		if entry == "" {
 			entry = man.Ether.Runtime.Module
 		}
-		if p.source.Kind == "pkg" || p.source.Kind == "catalogue" {
-			if _, ok := p.files[entry]; !ok {
-				return &ValidationError{[]FieldError{{"ether.runtime", "the entry file is missing from the package"}}}
+		if sourceKind == "pkg" || sourceKind == "catalogue" {
+			if _, ok := read(entry); !ok {
+				return resolvedPackage{}, &ValidationError{[]FieldError{{"ether.runtime", "the entry file is missing from the package"}}}
 			}
 		}
 	}
 	if ScreensUseDocuments(man) {
-		english := func(key string) (string, bool) { t, ok := p.resolvedStrings["en"][key]; return t, ok }
-		if _, err := CompileScreenDocuments(man, p.files, english); err != nil {
-			return err
+		english := func(key string) (string, bool) { t, ok := out.strings["en"][key]; return t, ok }
+		docs, err := compileScreenDocumentsFrom(man, read, english)
+		if err != nil {
+			return resolvedPackage{}, err
 		}
+		out.documents = docs
 	}
-	if man := p.Manifest; man.Ether != nil {
-		p.Summary = pluginText(p.resolvedStrings, man.Ether.Summary)
-	}
-	return nil
+	return out, nil
 }
 
 // cachedSourceEntry holds a recently fetched remote package/manifest so a
@@ -677,7 +700,7 @@ func (m *Manager) PreviewInstall(ctx context.Context, src Source) (*Preview, err
 				existingSettings = row.Settings
 			}
 		}
-		p.PendingOperatorHosts = PendingOperatorHosts(man, existingGrants, existingSettings, p.resolvedSettings, m.BlockedOperatorHosts(man.ID), true)
+		p.PendingOperatorHosts = PendingOperatorHosts(man, existingGrants, existingSettings, p.resolved.schema, m.BlockedOperatorHosts(man.ID), true)
 	}
 	p.Icon = m.previewIcon(ctx, man, files, src)
 	// The conformance kit checks packages Ether runs; a plain Stremio add-on
@@ -847,6 +870,8 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 	} else if err := m.checkCatalogueVersion(ctx, man); err != nil {
 		return Record{}, err
 	}
+	unlock := m.lockPluginSettings(man.ID)
+	defer unlock()
 	cur, curErr := m.store.record(ctx, man.ID)
 	if curErr != nil && !errors.Is(curErr, ErrNotFound) {
 		return Record{}, curErr
@@ -999,8 +1024,8 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 				return err
 			}
 		}
-		row.Strings = p.resolvedStrings
-		row.Schema = p.resolvedSettings
+		row.Strings = p.resolved.strings
+		row.Schema = p.resolved.schema
 		if _, err := m.store.sealSettings(r, row); err != nil {
 			return err
 		}
@@ -1044,6 +1069,7 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 	m.mu.Lock()
 	delete(m.runtimeReplacing, man.ID)
 	m.mu.Unlock()
+	unlock()
 	if publishStyle != nil {
 		publishStyle()
 	}
@@ -1285,6 +1311,8 @@ func (m *Manager) applyUpdate(ctx context.Context, id string, opts InstallOption
 
 // Rollback returns a plugin to its previous version (one step).
 func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
+	unlock := m.lockPluginSettings(id)
+	defer unlock()
 	r, err := m.store.record(ctx, id)
 	if err != nil {
 		return Record{}, err
@@ -1292,7 +1320,11 @@ func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
 	if r.PrevVersion == "" {
 		return Record{}, fmt.Errorf("plugins: %s has no earlier version to go back to", id)
 	}
-	manRaw, ok := m.store.file(ctx, id, r.PrevVersion, "manifest.json")
+	files, err := m.store.files(ctx, id, r.PrevVersion)
+	if err != nil {
+		return Record{}, err
+	}
+	manRaw, ok := files["manifest.json"]
 	if !ok {
 		return Record{}, fmt.Errorf("plugins: the earlier version of %s is no longer stored", id)
 	}
@@ -1307,6 +1339,7 @@ func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
 	if err := m.checkCatalogueVersion(ctx, man); err != nil {
 		return Record{}, err
 	}
+	current := r
 	prev := r.PrevVersion
 	r.Version, r.Manifest, r.ManifestRaw, r.Name = prev, man, manRaw, man.Name
 	if man.Ether != nil {
@@ -1314,36 +1347,15 @@ func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
 	}
 	r.PrevVersion = ""
 	r.UpdateVersion, r.updateManifest, r.updateFiles = "", "", ""
-	// Strings and schema come from the rolled-back package files.
-	p := &Preview{Manifest: man, RuntimeLimits: m.grantedRuntimeLimits(man), files: map[string][]byte{}, source: Source{Kind: r.SourceKind}}
-	// Reload known files for the target version so resolution works.
-	for _, name := range artifactPaths(man) {
-		if b, ok := m.store.file(ctx, id, prev, name); ok {
-			p.files[name] = b
-		}
+	resolved, err := resolvePackage(man, r.SourceKind, packageFiles(files))
+	if err != nil {
+		return Record{}, err
 	}
-	if err := p.resolve(); err == nil {
-		row, err := m.store.settings(ctx, id)
-		if err != nil {
-			return Record{}, err
-		}
-		row.Strings, row.Schema = p.resolvedStrings, p.resolvedSettings
-		if _, err := m.store.sealSettings(r, row); err != nil {
-			return Record{}, err
-		}
-		if err := m.store.putSettings(ctx, id, row); err != nil {
-			return Record{}, err
-		}
-	}
-	if err := m.store.upsert(ctx, r); err != nil {
+	if err := m.store.rollbackPackage(ctx, current, r, resolved); err != nil {
 		return Record{}, err
 	}
 	m.closeRuntime(id)
-	// Rollback is one step: the version rolled back from is no longer
-	// reachable, so its bundle goes.
-	if err := m.store.dropOtherVersions(ctx, id, prev, ""); err != nil {
-		m.log.Warn("plugin rollback: dropping old artifacts failed", "plugin", id, "err", err)
-	}
+	unlock()
 	saved, err := m.store.record(ctx, id)
 	if err != nil {
 		return Record{}, err
@@ -1351,29 +1363,6 @@ func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
 	m.syncDescriptors(ctx, saved)
 	m.broadcast(ctx)
 	return saved, nil
-}
-
-func artifactPaths(man Manifest) []string {
-	if man.Ether == nil {
-		return nil
-	}
-	var out []string
-	if man.Ether.Runtime.Entry != "" {
-		out = append(out, man.Ether.Runtime.Entry)
-	}
-	if man.Ether.Runtime.Module != "" {
-		out = append(out, man.Ether.Runtime.Module)
-	}
-	if ref := settingsRef(man.Ether.Settings); ref != "" {
-		out = append(out, ref)
-	}
-	for _, raw := range man.Ether.Strings {
-		var p string
-		if json.Unmarshal(raw, &p) == nil && p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 // --- configure, test, options, health ---

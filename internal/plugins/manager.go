@@ -277,6 +277,14 @@ type Manager struct {
 	seasons seasonsState
 }
 
+// Serialize package changes and settings edits with notification delivery,
+// which temporarily configures the same runtime with channel credentials.
+func (m *Manager) lockPluginSettings(id string) func() {
+	lock := m.notificationLock(id)
+	lock.Lock()
+	return sync.OnceFunc(lock.Unlock)
+}
+
 func (m *Manager) notificationLock(id string) *sync.Mutex {
 	lock, _ := m.notifyLocks.LoadOrStore(id, &sync.Mutex{})
 	return lock.(*sync.Mutex)
@@ -1784,6 +1792,8 @@ func (m *Manager) SetShadow(ctx context.Context, id string, shadow bool) error {
 // live journal inverse is replayed), then purges KV, secrets, grants,
 // artifacts, logs and its registry entries.
 func (m *Manager) Remove(ctx context.Context, id string, undoFirst bool) error {
+	unlock := m.lockPluginSettings(id)
+	defer unlock()
 	r, err := m.store.record(ctx, id)
 	if err != nil {
 		return err
@@ -1879,6 +1889,7 @@ func (m *Manager) Remove(ctx context.Context, id string, undoFirst bool) error {
 	}
 	hooks := append([]func(context.Context, string){}, m.removeHooks...)
 	m.mu.Unlock()
+	unlock()
 	for _, fn := range hooks {
 		fn(ctx, id)
 	}

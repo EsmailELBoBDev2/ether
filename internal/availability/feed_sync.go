@@ -44,7 +44,10 @@ func (c *feedCheckpoint) cursor() *feedCursor {
 	return &c.feedCursor
 }
 
-const bootstrapTarget = "__ether_recent_history__"
+const (
+	bootstrapTarget = "__ether_recent_history__"
+	feedCatchingUp  = "Catching up on recent releases; progress is saved and fresh arrivals are polled first"
+)
 
 func (s *Service) checkpoint(ctx context.Context, f core.ReleaseFeed) (feedCheckpoint, error) {
 	var c feedCheckpoint
@@ -198,6 +201,11 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 		}
 		if expected != "" && feedIndex(releases, expected) < 0 {
 			*c.cursor() = headPage
+			if e = save(feedCatchingUp, false); e != nil {
+				return e
+			}
+			c.stored = true
+			matches = nil
 			expected = ""
 			offset = 0
 			if headPage.tail != "" {
@@ -297,7 +305,7 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 	if c.started == 0 {
 		c.started = s.now().Unix()
 	}
-	return save("Catching up on recent releases; progress is saved and fresh arrivals are polled first", false)
+	return save(feedCatchingUp, false)
 }
 
 func feedIndex(releases []core.Release, id string) int {

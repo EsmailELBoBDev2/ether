@@ -66,6 +66,8 @@ export function CacheOverview({
     if (!cause) continue;
     groups.set(cause, (groups.get(cause) ?? 0) + r.Bytes);
   }
+  const groupedProtectedBytes = [...groups.values()].reduce((sum, bytes) => sum + bytes, 0);
+  const otherProtectedBytes = Math.max(0, protectedBytes - groupedProtectedBytes);
   const current = s?.prefetch.current;
   const shelfWarming = s?.preload.state === "filling";
   return (
@@ -229,23 +231,22 @@ export function CacheOverview({
               />
             </div>
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-fg-muted">
-              {groups.size ? (
-                [...groups].map(([code, bytes]) => (
-                  <span key={code}>
-                    <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-primary" />
-                    {t("{cause}: {size}", {
-                      cause:
-                        code.startsWith("playback:") || code === "owner" || code === "preloaded"
-                          ? pinLabel(code)
-                          : causeLabel(code),
-                      size: formatBytes(bytes),
-                    })}
-                  </span>
-                ))
-              ) : (
+              {[...groups].map(([code, bytes]) => (
+                <span key={code}>
+                  <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-primary" />
+                  {t("{cause}: {size}", {
+                    cause:
+                      code.startsWith("playback:") || code === "owner" || code === "preloaded"
+                        ? pinLabel(code)
+                        : causeLabel(code),
+                    size: formatBytes(bytes),
+                  })}
+                </span>
+              ))}
+              {(!groups.size || otherProtectedBytes > 0) && (
                 <span>
                   <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-primary" />
-                  {t("{size} protected", { size: formatBytes(protectedBytes) })}
+                  {t("{size} protected", { size: formatBytes(otherProtectedBytes) })}
                 </span>
               )}
               <span>{t("{size} reclaimable", { size: formatBytes(used - protectedBytes) })}</span>

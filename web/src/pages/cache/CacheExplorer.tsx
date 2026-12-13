@@ -141,11 +141,11 @@ function LibraryFileRow({
       </p>
     </div>
   );
-  const state = file.retained
-    ? t("Kept for the library")
-    : file.inUse
-      ? t("In use")
-      : t("Reclaimable");
+  const states = [
+    ...(file.retained ? [t("Kept for the library")] : []),
+    ...(file.inUse ? [t("In use")] : []),
+  ];
+  if (!states.length) states.push(t("Reclaimable"));
   const action = (
     <Button
       variant="ghost"
@@ -166,7 +166,13 @@ function LibraryFileRow({
           <span className="text-fg-muted">{dateLabel(file.lastOpen)}</span>
         </div>
         <div className="flex items-center justify-between">
-          <Badge variant="secondary">{state}</Badge>
+          <div className="flex flex-wrap gap-1">
+            {states.map((state) => (
+              <Badge key={state} variant="secondary">
+                {state}
+              </Badge>
+            ))}
+          </div>
           {action}
         </div>
       </div>
@@ -183,7 +189,7 @@ function LibraryFileRow({
       </TableCell>
       <TableCell className="text-xs font-medium tabular-nums">{formatBytes(file.size)}</TableCell>
       <TableCell className="hidden text-xs md:table-cell">
-        {t("Library file")} · {state}
+        {t("Library file")} · {states.join(" · ")}
       </TableCell>
       <TableCell className="hidden text-xs text-fg-muted lg:table-cell">
         {dateLabel(file.lastOpen)}

@@ -1357,22 +1357,15 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		return detail, nil
 	}
 	if req.Key.Kind() == core.KindPlaylist {
-		if s.d.Playlists == nil {
-			return frontend.ItemDetail{}, core.ErrNotFound
-		}
-		p, err := s.d.Playlists.Get(ctx, v.ID, req.Key)
-		if err != nil || p == nil || p.UserID != v.ID || p.Key != req.Key {
-			return frontend.ItemDetail{}, core.ErrNotFound
-		}
-		titles, err := s.loadVisiblePlaylistTitles(ctx, v, p.Items)
+		p, err := s.ownedPlaylist(ctx, v, req.Key)
 		if err != nil {
 			return frontend.ItemDetail{}, err
 		}
-		copy := *p
-		copy.Items, _ = playlistVisibleEntries(p.Items, titles)
-		copy.Audio = audioPlaylist(copy.Items, titles)
-		copy.ItemIDs = nil
-		return frontend.ItemDetail{Playlist: &copy}, nil
+		contents, err := s.playlistContents(ctx, v, p)
+		if err != nil {
+			return frontend.ItemDetail{}, err
+		}
+		return frontend.ItemDetail{Playlist: &contents.Playlist}, nil
 	}
 	ctx = core.WithDirectLookup(ctx)
 	title, err := s.item(ctx, v, req.Key)
@@ -2066,19 +2059,20 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 	}
 	if key.Kind() == core.KindCollection || key.Kind() == core.KindSmart || key.Kind() == core.KindPlaylist {
 		var items []core.Title
+		var entries []frontend.PlaylistEntry
 		if key.Kind() == core.KindPlaylist {
-			detail, err := s.Item(ctx, frontend.ItemRequest{Viewer: v, Device: device, Key: key})
+			p, err := s.ownedPlaylist(ctx, v, key)
 			if err != nil {
 				return core.Page{}, err
 			}
-			visibleMap, err := s.loadVisiblePlaylistTitles(ctx, v, detail.Playlist.Items)
+			contents, err := s.playlistContents(ctx, v, p)
 			if err != nil {
 				return core.Page{}, err
 			}
-			for _, k := range detail.Playlist.Items {
-				if t, ok := visibleMap[k]; ok {
-					items = append(items, t)
-				}
+			items = make([]core.Title, 0, len(contents.Entries))
+			entries = contents.Entries
+			for _, entry := range contents.Entries {
+				items = append(items, entry.Title)
 			}
 		} else {
 			var collection *core.Collection
@@ -2106,7 +2100,8 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		check.FilterByProviderIDs = false
 		check.ProviderIDs = nil
 		filtered := make([]core.Title, 0, len(items))
-		for _, title := range items {
+		occurrences := make(map[core.RatingKey][]int)
+		for idx, title := range items {
 			if q.FilterByProviderIDs && !providerKeySet[title.Key] && !titleMatchesProviderIDs(title, q.ProviderIDs) {
 				continue
 			}
@@ -2116,25 +2111,33 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 			}
 			if ok {
 				filtered = append(filtered, title)
+				if entries != nil {
+					occurrences[title.Key] = append(occurrences[title.Key], entries[idx].Occurrence)
+				}
 			}
 		}
 		items = filtered
 		if err = s.sortTitles(ctx, items, q); err != nil {
 			return core.Page{}, err
 		}
-		if q.AdjacentTo != 0 {
-			return adjacentTitles(items, q)
+		start, end, total, err := titlePageBounds(items, q)
+		if err != nil {
+			return core.Page{}, err
 		}
-		if q.StartAt != 0 {
-			return startingTitles(items, q)
+		page := core.Page{Items: items[start:end], Total: total}
+		if entries != nil {
+			page.PlaylistOccurrences = make([]int, 0, end-start)
+			// Sorting is stable, and all occurrences of a title share the
+			// same sort and filter values. Consume them before paging.
+			for index, title := range items[:end] {
+				ids := occurrences[title.Key]
+				if index >= start {
+					page.PlaylistOccurrences = append(page.PlaylistOccurrences, ids[0])
+				}
+				occurrences[title.Key] = ids[1:]
+			}
 		}
-		total := len(items)
-		start := min(max(q.Offset, 0), total)
-		end := total
-		if q.Limit > 0 {
-			end = start + min(q.Limit, total-start)
-		}
-		return core.Page{Items: items[start:end], Total: total}, nil
+		return page, nil
 	}
 	if key.Kind() == core.KindShow {
 		ctx = core.WithColdDetail(ctx, key)

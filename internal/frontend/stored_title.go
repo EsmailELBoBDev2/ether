@@ -158,6 +158,11 @@ type PlaylistHeaderLister interface {
 	ListHeaders(context.Context, int64) ([]Playlist, error)
 }
 
+// PlaylistMemberLoader fills already-selected playlist headers in one batch.
+type PlaylistMemberLoader interface {
+	LoadPlaylistMembers(context.Context, int64, []Playlist) ([]Playlist, error)
+}
+
 // ProviderIDKeyReader resolves stored provider identifiers to title keys.
 type ProviderIDKeyReader interface {
 	KeysByProviderID(context.Context, string, string, []MediaType) ([]RatingKey, error)

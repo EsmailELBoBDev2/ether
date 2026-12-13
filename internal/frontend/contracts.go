@@ -1023,8 +1023,9 @@ type PageQuery struct {
 // PlaylistPage is one viewer's own playlists. Item keys are titles that
 // viewer is allowed to see, in playlist order.
 type PlaylistPage struct {
-	Items []core.Playlist
-	Total int
+	Items    []core.Playlist
+	Total    int
+	Revision string
 }
 
 // ErrBadPlaylist is an invalid playlist name, index, or empty change.
@@ -1045,7 +1046,7 @@ var (
 	ErrPlaylistReadOnly = fmt.Errorf("%w: playlist read only", ErrUnauthorized)
 	// ErrPlaylistTooLarge rejects playlist creation or additions that would
 	// exceed MaxPlaylistEntries.
-	ErrPlaylistTooLarge = errors.New("playlist exceeds maximum entry count")
+	ErrPlaylistTooLarge = core.ErrPlaylistTooLarge
 	// ErrPlaylistUnsupportedKind rejects playlist entries whose title kind is
 	// neither playable nor expandable to playable episodes.
 	ErrPlaylistUnsupportedKind = errors.New("unsupported playlist entry kind")
@@ -1053,8 +1054,10 @@ var (
 
 // PlaylistEntry pairs a stable entry identifier with a visible playlist title.
 type PlaylistEntry struct {
-	EntryID string
-	Title   core.Title
+	EntryID    string
+	StorageID  int64
+	Occurrence int // zero-based among visible entries with this title key
+	Title      core.Title
 	// AddedAt is when the entry was added; zero when unknown.
 	AddedAt time.Time
 }
@@ -1182,6 +1185,12 @@ type ViewerPlaylists interface {
 	RemoveViewerPlaylistEntry(ctx context.Context, viewer *core.Viewer, key core.RatingKey, entryID string) error
 	MoveViewerPlaylistEntry(ctx context.Context, viewer *core.Viewer, key core.RatingKey, entryID, afterEntryID string) error
 	TitlePlaylists(ctx context.Context, viewer *core.Viewer, titleKey core.RatingKey) ([]TitlePlaylistMembership, error)
+}
+
+// PlaylistEntryEditor resolves protocol identifiers against one ordered visible
+// snapshot. The resulting storage identities are checked again under the write lock.
+type PlaylistEntryEditor interface {
+	EditPlaylistEntries(context.Context, *core.Viewer, core.RatingKey, func([]PlaylistEntry) (PlaylistMutation, error)) error
 }
 
 // PlaylistLibrary is the viewer's playlists. Remove and move indexes are

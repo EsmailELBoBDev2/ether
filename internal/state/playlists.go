@@ -133,6 +133,15 @@ func (s *State) List(ctx context.Context, userID int64) ([]core.Playlist, error)
 	if err != nil || len(out) == 0 {
 		return out, err
 	}
+	return s.LoadPlaylistMembers(ctx, userID, out)
+}
+
+// LoadPlaylistMembers fills a selected set of playlist headers in their order.
+func (s *State) LoadPlaylistMembers(ctx context.Context, userID int64, headers []core.Playlist) ([]core.Playlist, error) {
+	if len(headers) == 0 {
+		return headers, nil
+	}
+	out := append([]core.Playlist(nil), headers...)
 	byID := make(map[int64]int, len(out))
 	args := make([]any, 0, len(out))
 	for i := range out {
@@ -147,8 +156,8 @@ func (s *State) List(ctx context.Context, userID int64) ([]core.Playlist, error)
 	array := s.playlistArrayAggregate()
 	for chunk := range store.Chunks(args, 400) {
 		rows, err := s.db.QueryContext(ctx, `SELECT playlist_id,`+array+`(rating_key ORDER BY position),`+
-			array+`(item_id ORDER BY position) FROM state_playlist_items WHERE playlist_id IN (`+
-			store.Placeholders(len(chunk))+`) GROUP BY playlist_id`, chunk...)
+			array+`(item_id ORDER BY position) FROM state_playlist_items WHERE playlist_id IN (SELECT id FROM state_playlists WHERE user_id=? AND id IN (`+
+			store.Placeholders(len(chunk))+`)) GROUP BY playlist_id`, append([]any{userID}, chunk...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -487,6 +496,9 @@ func (v playlistsView) List(ctx context.Context, userID int64) ([]core.Playlist,
 func (v playlistsView) ListHeaders(ctx context.Context, userID int64) ([]core.Playlist, error) {
 	return v.s.ListHeaders(ctx, userID)
 }
+func (v playlistsView) LoadPlaylistMembers(ctx context.Context, userID int64, headers []core.Playlist) ([]core.Playlist, error) {
+	return v.s.LoadPlaylistMembers(ctx, userID, headers)
+}
 func (v playlistsView) GetHeader(ctx context.Context, userID int64, key core.RatingKey) (*core.Playlist, error) {
 	return v.s.GetPlaylistHeader(ctx, userID, key)
 }
@@ -709,7 +721,7 @@ func (v playlistsView) MutatePlaylist(ctx context.Context, userID int64, key cor
 	}
 	defer tx.Rollback()
 	now := v.s.now().UTC().UnixNano()
-	res, err := tx.ExecContext(ctx, `UPDATE state_playlists SET updated_at=? WHERE id=? AND user_id=?`, now, id, userID)
+	res, err := tx.ExecContext(ctx, `UPDATE state_playlists SET updated_at=CASE WHEN updated_at>=? THEN updated_at+1 ELSE ? END WHERE id=? AND user_id=?`, now, now, id, userID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -720,7 +732,7 @@ func (v playlistsView) MutatePlaylist(ctx context.Context, userID int64, key cor
 	if n == 0 {
 		return nil, 0, core.ErrNotFound
 	}
-	pl, err := v.s.loadPlaylistFrom(ctx, tx, userID, id)
+	pl, err := loadPlaylistHeader(ctx, tx, userID, id)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -731,45 +743,11 @@ func (v playlistsView) MutatePlaylist(ctx context.Context, userID int64, key cor
 	if err != nil {
 		return nil, 0, err
 	}
-	changed := 0
-	switch m.Operation {
-	case "add":
-		for _, key := range m.Items {
-			entries = append(entries, playlistEntry{key: key})
-		}
-		changed = len(m.Items)
-	case "clear":
-		entries = nil
-	case "remove", "move":
-		from := -1
-		for i, e := range entries {
-			if e.id == m.ItemID {
-				from = i
-				break
-			}
-		}
-		if from < 0 {
-			return nil, 0, core.ErrNotFound
-		}
-		item := entries[from]
-		if m.Operation == "move" && m.ItemID == m.AfterID {
-			break
-		}
-		entries = append(entries[:from], entries[from+1:]...)
-		if m.Operation == "move" {
-			to := 0
-			for i, e := range entries {
-				if e.id == m.AfterID {
-					to = i + 1
-					break
-				}
-			}
-			entries = append(entries, playlistEntry{})
-			copy(entries[to+1:], entries[to:])
-			entries[to] = item
-		}
-	default:
-		return nil, 0, fmt.Errorf("unsupported playlist operation")
+	entries, changed, err := core.ApplyPlaylistMutation(entries, m,
+		func(e playlistEntry) int64 { return e.id },
+		func(key core.RatingKey) playlistEntry { return playlistEntry{key: key} })
+	if err != nil {
+		return nil, 0, err
 	}
 	if err := rewritePlaylistEntries(ctx, tx, id, entries, now); err != nil {
 		return nil, 0, err

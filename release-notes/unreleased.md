@@ -62,6 +62,8 @@
 - Vela filmography, release and season pages stay in release order across pages, with undated titles at the end.
 - Vela playlists keep every playlist past 500, and editing one while another device changes it no longer removes or moves the wrong entry.
 - Collections open picked chapters in the item drawer.
+- A local file that comes back after briefly going missing keeps its manual match, a file replaced by another of the same size and date is noticed, and a rewritten file has its runtime checked again, including after a single-folder rescan or a first play.
+- A trailer in a folder you match by hand stays a trailer instead of becoming the movie, a file named for two episodes (S01E01-E02) plays as both, and an episode file's own name beats its folder's name. A manual episode match without a season and episode number is refused instead of removing the file from its show.
 - A local file that can't be read is tried again only when it changes or you rescan, instead of every minute, so it no longer floods the log. It is listed under Needs a look (thanks lordbeavis, Refs #1452).
 
 ## Notifications and stats
@@ -76,4 +78,5 @@
 
 ## Plugins
 
+- A plugin catalogue sync that ends early (an empty page with more to come, a repeated page, or too many pages) now fails instead of counting as finished, so titles on the pages it missed are no longer removed. Syncing the same catalogue twice gives the same result even when the plugin lists an item twice.
 - A plugin game's saved progress can't be replaced by a save too large for it, and a damaged save reports an error instead of looking empty.

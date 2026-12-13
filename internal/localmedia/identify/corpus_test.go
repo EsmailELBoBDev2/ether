@@ -153,6 +153,15 @@ func runRow(t *testing.T, r row) {
 		if w.eps != nil {
 			check("Episodes", p.Episodes, w.eps)
 		}
+		if p.Kind == KindEpisode && p.Source == "parse+search" && r.mapper == nil &&
+			(w.eps != nil || w.airDate != "" || w.abs != nil) {
+			season, episodes, recognized := ParseEpisodeCoordinates(w.rel, false, len(p.Parts) > 0)
+			check("Named coordinates recognized", recognized, w.eps != nil)
+			if recognized {
+				check("Named season", season, w.season)
+				check("Named episodes", episodes, w.eps)
+			}
+		}
 		if w.abs != nil {
 			check("Absolute", p.Absolute, w.abs)
 		}
@@ -296,6 +305,10 @@ func corpusRows() []row {
 			want: []want{{rel: "Breaking Bad/Breaking Bad 1x02.mkv", kind: "episode", tmdb: 1396, season: 1, eps: []int{2}}}},
 		{name: "multi episode dash e", entries: []string{"v:Breaking Bad/Season 01/Breaking Bad - S01E01-E02.mkv"},
 			want: []want{{rel: "Breaking Bad/Season 01/Breaking Bad - S01E01-E02.mkv", kind: "episode", season: 1, eps: []int{1, 2}}}},
+		{name: "filename beats directory episode marker", entries: []string{"v:Show S01E01/Show S01E02.mkv"}, noSearch: true,
+			want: []want{{rel: "Show S01E01/Show S01E02.mkv", kind: "episode", season: 1, eps: []int{2}, needsLook: true}}},
+		{name: "directory-only episode marker", entries: []string{"v:Show Name/Show Name S01E02-E03/video.mkv"}, noSearch: true,
+			want: []want{{rel: "Show Name/Show Name S01E02-E03/video.mkv", kind: "episode", season: 1, eps: []int{2, 3}, needsLook: true}}},
 		{name: "multi episode joined", entries: []string{"v:Breaking Bad/Season 01/Breaking Bad - S01E01E02.mkv"},
 			want: []want{{rel: "Breaking Bad/Season 01/Breaking Bad - S01E01E02.mkv", kind: "episode", season: 1, eps: []int{1, 2}}}},
 		{name: "multi episode short range", entries: []string{"v:Breaking Bad/Season 01/Breaking Bad - S01E01-02.mkv"},

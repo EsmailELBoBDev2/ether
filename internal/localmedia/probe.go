@@ -341,22 +341,40 @@ func probeVersionArgs(f File) []any {
 	return []any{f.ID, f.RelPath, f.Size, timeNano(f.ModTime), int64(f.Key.Volume), int64(f.Key.Index)} //nolint:gosec
 }
 
-func (s *Service) markProbeFailed(ctx context.Context, f File) (bool, error) {
-	result, err := s.db.ExecContext(ctx, `UPDATE local_files SET probe_failed=1, updated_at=? WHERE probe_failed=0 AND COALESCE(probe,'')=? AND `+
-		probeFileVersion, append([]any{s.now().Unix(), f.Probe}, probeVersionArgs(f)...)...)
-	if err != nil {
-		return false, err
-	}
-	n, err := result.RowsAffected()
-	return n > 0, err
+type probeCompletion struct {
+	storedID       int64
+	failureChanged bool
 }
 
-func (s *Service) storeFileProbe(ctx context.Context, f File, probe json.RawMessage) (bool, error) {
-	result, err := s.db.ExecContext(ctx, `UPDATE local_files SET probe=?, probe_failed=0, personal_runtime=?, updated_at=? WHERE `+
-		probeFileVersion, append([]any{string(probe), int64(probeDuration(string(probe))), s.now().Unix()}, probeVersionArgs(f)...)...)
+// persistProbe records either outcome against the snapshot handed to the
+// prober. A result overtaken by a version change or another write is ignored.
+func (s *Service) persistProbe(ctx context.Context, f File, raw json.RawMessage) (probeCompletion, error) {
+	var set string
+	var args []any
+	failed := raw == nil
+	if failed {
+		if f.probeFailed {
+			return probeCompletion{}, nil
+		}
+		set = "probe_failed=1"
+	} else {
+		set = "probe=?, probe_failed=0, personal_runtime=?"
+		args = append(args, string(raw), int64(probeDuration(string(raw))))
+	}
+	args = append(args, s.now().Unix(), f.Probe, b2i(f.probeFailed))
+	args = append(args, probeVersionArgs(f)...)
+	result, err := s.db.ExecContext(ctx, `UPDATE local_files SET `+set+`, updated_at=?
+		WHERE COALESCE(probe,'')=? AND probe_failed=? AND `+probeFileVersion, args...)
 	if err != nil {
-		return false, err
+		return probeCompletion{}, err
 	}
 	n, err := result.RowsAffected()
-	return n > 0, err
+	if err != nil || n == 0 {
+		return probeCompletion{}, err
+	}
+	out := probeCompletion{failureChanged: failed != f.probeFailed}
+	if !failed {
+		out.storedID = f.ID
+	}
+	return out, nil
 }

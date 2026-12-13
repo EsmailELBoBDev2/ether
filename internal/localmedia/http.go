@@ -95,6 +95,9 @@ func writeErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		status, msg = http.StatusNotFound, "Not found"
+	case errors.Is(err, errEpisodeMapping):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errEpisodeMapping.Error(), "code": "invalid_episode_mapping"})
+		return
 	case errors.Is(err, ErrInvalid):
 		status, msg = http.StatusBadRequest, err.Error()
 	case errors.Is(err, ErrConfirmNeeded):
@@ -352,15 +355,21 @@ func (h *handler) resolveNeedsLook(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Kind      string     `json:"kind"`
 		Candidate *Candidate `json:"candidate"`
-		Season    int        `json:"season"`
+		Season    *int       `json:"season"`
 		Episodes  []int      `json:"episodes"`
 		Edition   string     `json:"edition"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
+	season := -1
+	if body.Season != nil {
+		season = *body.Season
+	} else if body.Kind == "extra" {
+		season = 0
+	}
 	err := svc.ResolveNeedsLook(r.Context(), id, ManualMatch{
-		Candidate: body.Candidate, Kind: body.Kind, Season: body.Season,
+		Candidate: body.Candidate, Kind: body.Kind, Season: season,
 		Episodes: body.Episodes, Edition: body.Edition,
 	})
 	if err != nil {

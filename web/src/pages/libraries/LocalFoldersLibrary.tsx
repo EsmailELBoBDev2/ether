@@ -1,4 +1,4 @@
-import { Button, EmptyState, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
+import { Button, EmptyState, Input, Label, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
 import {
   ArrowUp,
   CheckCircle2,
@@ -19,7 +19,7 @@ import { TitleSearch } from "../../components/pickers";
 import { PosterCard } from "../../components/Poster";
 import { LevelBadge } from "../../components/status";
 import { t, tn } from "../../i18n";
-import { errorMessage } from "../../lib/api";
+import { ApiError, errorMessage } from "../../lib/api";
 import type { TitleCard } from "../../lib/contract";
 import { formatBytes, formatDate, formatNumber, parseTime, relativeTime } from "../../lib/format";
 import { useAsync } from "../../lib/hooks";
@@ -27,7 +27,6 @@ import { titlePosterURL, useTitle } from "../../lib/titles";
 import { FolderPickerDrawer } from "./LocalFoldersDrawer";
 import {
   localFoldersApi,
-  parseEpisodeNumbers,
   plainOfflineReason,
   splitRelPath,
   type LocalCandidate,
@@ -337,6 +336,10 @@ export function LocalNeedsLookTab({
   const [busyFileId, setBusyFileId] = useState<number | null>(null);
   const [searchingFileId, setSearchingFileId] = useState<number | null>(null);
 
+  const [episodeEdits, setEpisodeEdits] = useState<
+    Record<number, { season: string; episodes: string }>
+  >({});
+
   const rootById = useMemo(() => new Map(roots.map((r) => [r.id, r])), [roots]);
   const items = queue.data ?? [];
 
@@ -348,6 +351,18 @@ export function LocalNeedsLookTab({
       | { type: "personal" }
       | { type: "ignored" },
   ) => {
+    const edit = episodeEdits[item.fileId];
+    const editedSeason = Number(edit?.season);
+    const coordinates = edit
+      ? {
+          season:
+            edit.season.trim() && Number.isSafeInteger(editedSeason) ? editedSeason : undefined,
+          episodes: edit.episodes.split(",").map((number) => {
+            const episode = Number(number.trim());
+            return Number.isSafeInteger(episode) ? episode : 0;
+          }),
+        }
+      : { season: item.season, episodes: item.episodes };
     setBusyFileId(item.fileId);
     try {
       if (action.type === "personal") {
@@ -360,13 +375,13 @@ export function LocalNeedsLookTab({
         const isEp =
           action.candidate.kind === "episode" ||
           action.candidate.kind === "show" ||
+          action.candidate.kind === "tv" ||
           item.matchKind === "episode";
         const kind = isEp ? "episode" : "movie";
-        const epNums = isEp ? parseEpisodeNumbers(item.relPath) : {};
         await localFoldersApi.resolveNeedsLook(item.fileId, {
           kind,
           candidate: { ...action.candidate, kind },
-          ...epNums,
+          ...(isEp ? coordinates : {}),
         });
         toast.success(
           t("Matched to {title}", { title: action.candidate.title || t("selected title") }),
@@ -379,7 +394,6 @@ export function LocalNeedsLookTab({
         }
         const isEp = action.card.type === "show" || action.card.type === "episode";
         const kind = isEp ? "episode" : "movie";
-        const epNums = isEp ? parseEpisodeNumbers(item.relPath) : {};
         await localFoldersApi.resolveNeedsLook(item.fileId, {
           kind,
           candidate: {
@@ -388,14 +402,23 @@ export function LocalNeedsLookTab({
             year: action.card.year,
             kind,
           },
-          ...epNums,
+          ...(isEp ? coordinates : {}),
         });
         toast.success(t("Matched to {title}", { title: action.card.title }));
       }
       setSearchingFileId((cur) => (cur === item.fileId ? null : cur));
       await Promise.all([queue.reload(), onResolved()]);
     } catch (e) {
-      toast.error(errorMessage(e));
+      if (e instanceof ApiError && e.code === "invalid_episode_mapping") {
+        setEpisodeEdits((current) =>
+          current[item.fileId]
+            ? current
+            : { ...current, [item.fileId]: { season: "", episodes: "" } },
+        );
+        toast.error(t("Enter a season and one or more episode numbers."));
+      } else {
+        toast.error(errorMessage(e));
+      }
     } finally {
       setBusyFileId(null);
     }
@@ -427,6 +450,7 @@ export function LocalNeedsLookTab({
               const topGuesses = (item.candidates ?? []).slice(0, 3);
               const busy = busyFileId === item.fileId;
               const searching = searchingFileId === item.fileId;
+              const edit = episodeEdits[item.fileId];
 
               return (
                 <li key={item.fileId} className="space-y-4 px-4 py-4 sm:px-5 sm:py-5">
@@ -467,6 +491,43 @@ export function LocalNeedsLookTab({
                       </Button>
                     </div>
                   </div>
+
+                  {edit ? (
+                    <div className="flex flex-wrap gap-3">
+                      <div className="grid gap-1">
+                        <Label htmlFor={`local-season-${item.fileId}`}>{t("Season")}</Label>
+                        <Input
+                          id={`local-season-${item.fileId}`}
+                          className="w-24"
+                          type="number"
+                          min={0}
+                          inputMode="numeric"
+                          value={edit.season}
+                          onChange={(event) =>
+                            setEpisodeEdits((current) => ({
+                              ...current,
+                              [item.fileId]: { ...edit, season: event.target.value },
+                            }))
+                          }
+                        />
+                      </div>
+                      <div className="grid gap-1">
+                        <Label htmlFor={`local-episodes-${item.fileId}`}>{t("Episodes")}</Label>
+                        <Input
+                          id={`local-episodes-${item.fileId}`}
+                          className="w-36"
+                          placeholder="1, 2"
+                          value={edit.episodes}
+                          onChange={(event) =>
+                            setEpisodeEdits((current) => ({
+                              ...current,
+                              [item.fileId]: { ...edit, episodes: event.target.value },
+                            }))
+                          }
+                        />
+                      </div>
+                    </div>
+                  ) : null}
 
                   {topGuesses.length > 0 ? (
                     <div className="flex flex-wrap gap-3">

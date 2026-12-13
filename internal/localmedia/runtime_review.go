@@ -2,6 +2,7 @@ package localmedia
 
 import (
 	"context"
+	"math"
 	"time"
 )
 
@@ -17,43 +18,53 @@ func muchShorterThanTitle(actual, expected time.Duration) bool {
 func (r *Runner) reviewStoredMatches(ctx context.Context, root Root) error {
 	var after int64
 	for {
-		files, err := r.svc.filesForRuntimeReview(ctx, root.ID, after)
+		files, err := r.svc.filesForRuntimeReview(ctx, root.ID, after+1, math.MaxInt64)
 		if err != nil || len(files) == 0 {
 			return err
 		}
 		for _, f := range files {
 			after = f.ID
-			p := Proposal{Kind: f.MatchKind, Source: f.MatchSource, Confidence: f.Confidence, Season: f.Season,
-				Candidates: []Candidate{{TMDB: f.TMDB}}}
-			if f.MatchKind == "episode" {
-				episodes, err := r.svc.fileEpisodes(ctx, f.ID)
-				if err != nil {
-					return err
-				}
-				for _, ep := range episodes {
-					if ep.Season == f.Season && ep.Episode > 0 {
-						p.Episodes = append(p.Episodes, ep.Episode)
-					}
-				}
-			}
-			r.reviewShortMatch(ctx, root, f, &p)
-			if p.runtimeReviewed {
-				if err := r.svc.storeRuntimeReview(ctx, root, f, p.NeedsLook); err != nil {
-					return err
-				}
+			if _, err := r.reviewStoredMatch(ctx, root, f); err != nil {
+				return err
 			}
 		}
 	}
 }
 
-func (s *Service) filesForRuntimeReview(ctx context.Context, rootID, after int64) ([]File, error) {
+func (r *Runner) reviewStoredMatch(ctx context.Context, root Root, f File) (bool, error) {
+	probe, ok := ParseProbe(f.Probe)
+	if !ok || f.Confidence < MatchThreshold {
+		return false, nil
+	}
+	p := Proposal{Kind: f.MatchKind, Source: f.MatchSource, Confidence: f.Confidence, Season: f.Season,
+		Candidates: []Candidate{{TMDB: f.TMDB}}}
+	if f.MatchKind == "episode" {
+		episodes, err := r.svc.fileEpisodes(ctx, f.ID)
+		if err != nil {
+			return false, err
+		}
+		for _, ep := range episodes {
+			if ep.Season == f.Season && ep.Episode > 0 {
+				p.Episodes = append(p.Episodes, ep.Episode)
+			}
+		}
+	}
+	r.reviewProbeRuntime(ctx, f.ID, probe, &p)
+	if !p.runtimeReviewed {
+		return false, nil
+	}
+	err := r.svc.storeRuntimeReview(ctx, root, f, p.NeedsLook)
+	return err == nil && p.NeedsLook, err
+}
+
+func (s *Service) filesForRuntimeReview(ctx context.Context, rootID, first, last int64) ([]File, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+fileCols+` FROM local_files f
-		WHERE f.root_id=? AND f.id>? AND f.runtime_reviewed=0
+		WHERE f.root_id=? AND f.id BETWEEN ? AND ? AND f.runtime_reviewed=0
 		AND f.match_state='matched' AND f.manual=0 AND f.match_source<>'arr'
 		AND f.missing_since=0 AND f.unreadable=0 AND f.kind=? AND f.tmdb>0
 		AND f.match_kind IN ('movie','episode') AND substr(f.probe,1,7)='{"v":1,'
 		AND NOT EXISTS (SELECT 1 FROM local_file_parts p WHERE p.file_id=f.id AND p.ord>0)
-		ORDER BY f.id LIMIT ?`, rootID, after, int(KindVideo), probeBatch)
+		ORDER BY f.id LIMIT ?`, rootID, first, last, int(KindVideo), probeBatch)
 	if err != nil {
 		return nil, err
 	}

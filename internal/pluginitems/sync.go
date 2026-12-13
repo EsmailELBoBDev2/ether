@@ -591,7 +591,32 @@ func (s *Service) syncInitialWalk(ctx context.Context, caller Caller, rec KindRe
 	return res, nil
 }
 
-// syncViaChanges chains /changes pages from sinceCursor until Complete is true.
+type cursorTransition uint8
+
+const (
+	cursorComplete cursorTransition = iota
+	cursorAdvance
+	cursorCycle
+	cursorExhausted
+)
+
+// nextPage records each continuation once. A terminal page may still carry a
+// cursor to save for the next sync, as /changes does.
+func nextPage(seen map[string]bool, next string, complete bool, pagesRemaining int) cursorTransition {
+	switch {
+	case complete || next == "":
+		return cursorComplete
+	case seen[next]:
+		return cursorCycle
+	case pagesRemaining == 0:
+		return cursorExhausted
+	default:
+		seen[next] = true
+		return cursorAdvance
+	}
+}
+
+// syncViaChanges chains /changes pages until Complete is true or the cursor is absent.
 func (s *Service) syncViaChanges(ctx context.Context, caller Caller, rec KindRecord, sinceCursor string, storedCount int, opts SyncOptions, job SyncJobHandle) (SyncResult, bool, error) {
 	var (
 		res        SyncResult
@@ -602,7 +627,9 @@ func (s *Service) syncViaChanges(ctx context.Context, caller Caller, rec KindRec
 	)
 	seenChanges := 0
 	checkpointable := true
-	for pageIdx := 0; pageIdx < 1000; pageIdx++ {
+	const pageLimit = 1000
+	seenCursors := map[string]bool{sinceCursor: true}
+	for pageNum := 1; ; pageNum++ {
 		page, notSupp, retryAfter, err := s.callKindChanges(ctx, caller, rec.PluginID, rec.KindKey, cursor, DefaultChangesLimit)
 		for attempt := 0; err != nil && waitRetryAfter(ctx, retryAfter, attempt); attempt++ {
 			page, notSupp, retryAfter, err = s.callKindChanges(ctx, caller, rec.PluginID, rec.KindKey, cursor, DefaultChangesLimit)
@@ -616,6 +643,10 @@ func (s *Service) syncViaChanges(ctx context.Context, caller Caller, rec KindRec
 		if err != nil {
 			return res, false, err
 		}
+		transition := nextPage(seenCursors, page.NextCursor, page.Complete, pageLimit-pageNum)
+		if transition == cursorCycle {
+			return res, false, errors.New("The plugin repeated a page of library changes.")
+		}
 		allUpserts = append(allUpserts, page.Upserts...)
 		pages = append(pages, page)
 		hasDeletes = hasDeletes || len(page.Deletes) > 0
@@ -623,10 +654,7 @@ func (s *Service) syncViaChanges(ctx context.Context, caller Caller, rec KindRec
 		// Tombstones and ordinary feeds retain whole-pass validation. A producer
 		// may opt in when its page is independently applicable and replayable.
 		checkpointable = checkpointable && page.Checkpoint && len(page.Deletes) == 0
-		if checkpointable && !page.Complete && page.NextCursor != "" {
-			if page.NextCursor == cursor {
-				return res, false, errors.New("pluginitems: checkpoint cursor did not advance")
-			}
+		if checkpointable && transition != cursorComplete {
 			if err := s.applyChangeUpserts(ctx, rec, allUpserts, &res); err != nil {
 				return res, false, err
 			}
@@ -646,21 +674,21 @@ func (s *Service) syncViaChanges(ctx context.Context, caller Caller, rec KindRec
 			running:     true,
 			phase:       "syncing",
 			syncedItems: seenChanges,
-			pages:       pageIdx + 1,
+			pages:       pageNum,
 			itemsTotal:  storedCount,
 		})
 		if job != nil {
-			job.SetProgress(fmt.Sprintf("Page %d · %d changes checked", pageIdx+1, seenChanges))
+			job.SetProgress(fmt.Sprintf("Page %d · %d changes checked", pageNum, seenChanges))
 		}
 		if page.NextCursor != "" {
 			cursor = page.NextCursor
 			res.NextCursor = page.NextCursor
 		}
-		if page.Complete || page.NextCursor == "" {
+		if transition == cursorComplete {
 			break
 		}
-		if pageIdx == 999 {
-			return res, false, errors.New("pluginitems: changes feed exceeded 1000 pages")
+		if transition == cursorExhausted {
+			return res, false, errors.New("The plugin has more library changes than Ether can check in one sync.")
 		}
 	}
 
@@ -721,6 +749,26 @@ func (s *Service) syncRewalkDiff(ctx context.Context, caller Caller, rec KindRec
 		return res, err
 	}
 
+	// Match batch upserts: preserve the first position and use the last copy.
+	// The walk collects pages in cursor order, siblings in declaration order,
+	// and parallel branches in parent order. List pages follow the tree, so
+	// a copy from a list takes precedence over a copy from the tree.
+	seen := make(map[string]int, len(walked))
+	unique := walked[:0]
+	for _, item := range walked {
+		extID := strings.TrimSpace(item.ID)
+		if extID == "" {
+			continue
+		}
+		if pos, exists := seen[extID]; exists {
+			unique[pos] = item
+		} else {
+			seen[extID] = len(unique)
+			unique = append(unique, item)
+		}
+	}
+	clear(walked[len(unique):])
+
 	existingRows, err := s.loadExistingSyncRows(ctx, rec.PluginID, rec.KindKey)
 	if err != nil {
 		return res, err
@@ -732,16 +780,11 @@ func (s *Service) syncRewalkDiff(ctx context.Context, caller Caller, rec KindRec
 		byRef[r.ref] = r
 	}
 
-	seen := make(map[string]bool, len(walked))
 	var toUpsert []core.KindItem
 	var seenUnchanged []string
 
-	for _, item := range walked {
+	for _, item := range unique {
 		extID := strings.TrimSpace(item.ID)
-		if extID == "" {
-			continue
-		}
-		seen[extID] = true
 		old, exists := byExt[extID]
 		if exists && item.ETag != "" && old.etag == item.ETag {
 			res.Skipped++
@@ -760,7 +803,7 @@ func (s *Service) syncRewalkDiff(ctx context.Context, caller Caller, rec KindRec
 	protected := make(map[string]bool)
 	var unpinnedUnseen []existingSyncRow
 	for _, r := range existingRows {
-		if seen[r.extID] {
+		if _, ok := seen[r.extID]; ok {
 			continue
 		}
 		if r.pinned {
@@ -786,14 +829,14 @@ func (s *Service) syncRewalkDiff(ctx context.Context, caller Caller, rec KindRec
 			if !ok {
 				break
 			}
-			if !seen[parent.extID] {
+			if _, ok := seen[parent.extID]; !ok {
 				protected[parent.extID] = true
 			}
 			cur = parent.parentRef
 		}
 	}
 	for _, r := range existingRows {
-		if seen[r.extID] || protected[r.extID] {
+		if _, ok := seen[r.extID]; ok || protected[r.extID] {
 			protectAncestors(r.parentRef)
 		}
 	}
@@ -804,7 +847,7 @@ func (s *Service) syncRewalkDiff(ctx context.Context, caller Caller, rec KindRec
 		toDelete    []string
 	)
 	for _, r := range existingRows {
-		if seen[r.extID] || protected[r.extID] {
+		if _, ok := seen[r.extID]; ok || protected[r.extID] {
 			continue
 		}
 		if opts.Force || r.missed+1 >= 2 {
@@ -1275,12 +1318,13 @@ func (s *Service) walkBrowseTreeStream(ctx context.Context, caller Caller, rec K
 
 func (s *Service) fetchAllBrowsePagesStream(ctx context.Context, caller Caller, pluginID, kindKey, level, parentID string, collect bool, onPage func([]core.KindItem) error) ([]core.KindItem, time.Duration, error) {
 	var (
-		all        []core.KindItem
-		cursor     string
-		maxRetry   time.Duration
-		seenCursor = make(map[string]bool)
+		all         []core.KindItem
+		cursor      string
+		maxRetry    time.Duration
+		seenCursors = make(map[string]bool)
 	)
-	for pageIdx := 0; pageIdx < 10000; pageIdx++ {
+	const pageLimit = 10000
+	for pageNum := 1; ; pageNum++ {
 		req := core.KindBrowseRequest{
 			ParentID: parentID,
 			Level:    level,
@@ -1296,6 +1340,13 @@ func (s *Service) fetchAllBrowsePagesStream(ctx context.Context, caller Caller, 
 		}
 		if err != nil {
 			return nil, maxRetry, err
+		}
+		transition := nextPage(seenCursors, page.NextCursor, false, pageLimit-pageNum)
+		switch transition {
+		case cursorCycle:
+			return nil, maxRetry, errors.New("The library scan could not finish because the plugin repeated a page.")
+		case cursorExhausted:
+			return nil, maxRetry, errors.New("The plugin has more library pages than Ether can check in one scan.")
 		}
 		for i := range page.Items {
 			if page.Items[i].Level == "" {
@@ -1313,14 +1364,11 @@ func (s *Service) fetchAllBrowsePagesStream(ctx context.Context, caller Caller, 
 		if collect {
 			all = append(all, page.Items...)
 		}
-		next := strings.TrimSpace(page.NextCursor)
-		if next == "" || len(page.Items) == 0 || seenCursor[next] {
-			break
+		if transition == cursorComplete {
+			return all, maxRetry, nil
 		}
-		seenCursor[next] = true
-		cursor = next
+		cursor = page.NextCursor
 	}
-	return all, maxRetry, nil
 }
 
 func (s *Service) callKindBrowse(ctx context.Context, caller Caller, pluginID, kindKey string, req core.KindBrowseRequest) (core.KindPage, time.Duration, error) {

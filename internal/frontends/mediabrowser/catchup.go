@@ -85,16 +85,12 @@ func (i *instance) catchUpNoRelatedItems(w http.ResponseWriter, r *http.Request,
 		return true
 	}
 	lib, ok := i.host.LiveTV.(frontend.CatchUpLibrary)
-	if !ok {
+	if !ok || !i.host.LiveTV.Enabled() {
 		http.NotFound(w, r)
 		return true
 	}
 	if _, err := lib.CatchUpItem(r.Context(), viewer, id); err != nil {
-		if errors.Is(err, frontend.ErrNotFound) {
-			http.NotFound(w, r)
-		} else {
-			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
-		}
+		writeUserDataError(w, r, err)
 		return true
 	}
 	jsonReply(w, result)
@@ -110,7 +106,7 @@ func (i *instance) catchUpBrowse(w http.ResponseWriter, r *http.Request, viewer 
 		return false
 	}
 	lib, ok := i.host.LiveTV.(frontend.CatchUpLibrary)
-	if !ok {
+	if !ok || !i.host.LiveTV.Enabled() {
 		http.NotFound(w, r)
 		return true
 	}
@@ -137,7 +133,7 @@ func (i *instance) catchUpDetail(w http.ResponseWriter, r *http.Request, v *fron
 		return false
 	}
 	lib, ok := i.host.LiveTV.(frontend.CatchUpLibrary)
-	if !ok {
+	if !ok || !i.host.LiveTV.Enabled() {
 		http.NotFound(w, r)
 		return true
 	}
@@ -146,7 +142,7 @@ func (i *instance) catchUpDetail(w http.ResponseWriter, r *http.Request, v *fron
 		item, err = frontend.CatchUpWithRollup(r.Context(), watch, v, item)
 	}
 	if err != nil {
-		http.NotFound(w, r)
+		writeUserDataError(w, r, err)
 		return true
 	}
 	jsonReply(w, i.catchUpDTO(r, item, token))
@@ -168,12 +164,16 @@ func (i *instance) catchUpPlaybackInfo(w http.ResponseWriter, r *http.Request, v
 	live := i.host.LiveTV
 	lib, ok := live.(frontend.CatchUpLibrary)
 	archive, playable := live.(frontend.LiveCatchUp)
-	if !ok || !playable {
+	if !ok || !playable || !live.Enabled() {
 		http.NotFound(w, r)
 		return
 	}
 	item, err := lib.CatchUpItem(r.Context(), viewer, wireID)
-	if err != nil || item.Type != frontend.TypeEpisode {
+	if err != nil {
+		writeUserDataError(w, r, err)
+		return
+	}
+	if item.Type != frontend.TypeEpisode {
 		http.NotFound(w, r)
 		return
 	}
@@ -368,14 +368,7 @@ func (i *instance) catchUpPlayed(w http.ResponseWriter, r *http.Request, v *fron
 		return
 	}
 	if err := watch.CatchUpSetWatched(r.Context(), v, id, r.Method == "POST"); err != nil {
-		switch {
-		case errors.Is(err, frontend.ErrNotFound):
-			http.NotFound(w, r)
-		case errors.Is(err, frontend.ErrUnauthorized):
-			http.Error(w, "Unauthorized", 401)
-		default:
-			http.Error(w, "Unavailable", 503)
-		}
+		writeUserDataError(w, r, err)
 		return
 	}
 	item, err := lib.CatchUpItem(r.Context(), v, id)
@@ -383,11 +376,7 @@ func (i *instance) catchUpPlayed(w http.ResponseWriter, r *http.Request, v *fron
 		item, err = frontend.CatchUpWithRollup(r.Context(), watch, v, item)
 	}
 	if err != nil {
-		if errors.Is(err, frontend.ErrNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		http.Error(w, "Unavailable", 503)
+		writeUserDataError(w, r, err)
 		return
 	}
 	dto := i.catchUpUserData(item)

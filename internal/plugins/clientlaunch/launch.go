@@ -335,7 +335,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if companion {
+	route := grant.plan.routes.lookup(resource)
+	if route.kind == companionRoute {
 		s.serveCompanion(w, r, grant, access, name)
 		return
 	}
@@ -345,7 +346,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	route := grant.plan.routes.lookup(resource)
 	switch route.kind {
 	case controllerRoute:
 		s.controllerHost(w, r, token, grant)

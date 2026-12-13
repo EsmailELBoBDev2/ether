@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -15,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const maxSlotRevisionBytes = 64 << 10
@@ -149,7 +149,7 @@ func (s *Service) mutate(w http.ResponseWriter, r *http.Request, dir, filename s
 			w.WriteHeader(http.StatusUnsupportedMediaType)
 			return
 		}
-		if spec.Compatibility != "" && r.Header.Get("X-Ether-State-Compatibility") != spec.Compatibility {
+		if spec.Compatibility != "" && (!utf8.ValidString(spec.Compatibility) || r.Header.Get("X-Ether-State-Compatibility") != spec.Compatibility) {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
@@ -167,7 +167,7 @@ func (s *Service) mutate(w http.ResponseWriter, r *http.Request, dir, filename s
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		rev = revision{slot, fmt.Sprintf("\"%x\"", randomBytes()), spec.Compatibility, s.now().UTC(), int64(len(body))}
+		rev = revision{slot, newRevisionTag(), spec.Compatibility, s.now().UTC(), int64(len(body))}
 		header, err := json.Marshal(rev)
 		if err != nil {
 			w.WriteHeader(500)

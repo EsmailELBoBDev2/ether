@@ -1,18 +1,34 @@
 package clientlaunch
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 )
 
+func newRevisionTag() string { return fmt.Sprintf(`"%x"`, randomBytes()) }
+
+func revisionMatch(condition, tag string, exists bool) bool {
+	return exists && (condition == "*" || condition == tag)
+}
+
+// revisionPreconditions reports whether a checkpoint mutation can proceed.
+func revisionPreconditions(header http.Header, tag string, exists bool) bool {
+	return revisionStatus(header, tag, exists, false) == 0
+}
+
 func slotPrecondition(r *http.Request, tag string, exists bool) int {
-	match := strings.Join(r.Header.Values("If-Match"), ",")
+	return revisionStatus(r.Header, tag, exists, r.Method == http.MethodGet || r.Method == http.MethodHead)
+}
+
+func revisionStatus(header http.Header, tag string, exists, read bool) int {
+	match := strings.Join(header.Values("If-Match"), ",")
 	if match != "" && !slotTagMatches(match, tag, exists, false) {
 		return http.StatusPreconditionFailed
 	}
-	noneMatch := strings.Join(r.Header.Values("If-None-Match"), ",")
+	noneMatch := strings.Join(header.Values("If-None-Match"), ",")
 	if slotTagMatches(noneMatch, tag, exists, true) {
-		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if read {
 			return http.StatusNotModified
 		}
 		return http.StatusPreconditionFailed
@@ -44,7 +60,7 @@ func slotTagMatches(list, tag string, exists, allowWeak bool) bool {
 		if !closed || rest != "" && rest[0] != ',' {
 			return false
 		}
-		if (!weak || allowWeak) && `"`+opaque+`"` == tag {
+		if (!weak || allowWeak) && revisionMatch(`"`+opaque+`"`, tag, exists) {
 			return true
 		}
 		list = rest

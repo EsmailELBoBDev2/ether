@@ -3358,6 +3358,9 @@ func (s *Service) sortTitles(ctx context.Context, items []core.Title, q frontend
 		}
 		return false
 	}
+	tracksOrdered := q.Sort == core.SortIndex && !slices.ContainsFunc(items, func(title core.Title) bool {
+		return title.TrackOrder == ""
+	})
 	sort.SliceStable(items, func(i, j int) bool {
 		a, b := items[i], items[j]
 		if am, bm := missing(a), missing(b); am != bm {
@@ -3399,17 +3402,19 @@ func (s *Service) sortTitles(ctx context.Context, items []core.Title, q frontend
 				cmp = 1
 			}
 		case core.SortIndex:
-			if a.MediaClass == core.MediaClassMusic && b.MediaClass == core.MediaClassMusic && a.TrackOrder != "" && b.TrackOrder != "" {
-				if order := strings.Compare(a.TrackOrder, b.TrackOrder); order != 0 {
-					if q.Desc {
-						return order > 0
+			if tracksOrdered {
+				cmp = strings.Compare(a.TrackOrder, b.TrackOrder)
+				if cmp == 0 {
+					ar, br := string(a.ItemRef), string(b.ItemRef)
+					if a.Key.IsPluginPartKey() {
+						ar = a.Key.String()
 					}
-					return order < 0
+					if b.Key.IsPluginPartKey() {
+						br = b.Key.String()
+					}
+					cmp = strings.Compare(ar, br)
 				}
-				if a.ItemRef != b.ItemRef {
-					return a.ItemRef < b.ItemRef
-				}
-				return a.Key < b.Key
+				break
 			}
 			if a.ParentKey != b.ParentKey && (a.ParentTitle != "" || b.ParentTitle != "") {
 				cmp = strings.Compare(strings.ToLower(a.ParentTitle), strings.ToLower(b.ParentTitle))

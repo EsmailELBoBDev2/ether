@@ -212,7 +212,7 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 				append(append(args, pageArgs...), limitPlusOne, browseOffset(offsets))
 		}
 		from := collectionIndexSource(isPG, orderBy)
-		fixedTieOrder := strings.HasPrefix(orderBy, "i.released ") || strings.HasPrefix(orderBy, "i.track_order ")
+		fixedTieOrder := strings.HasPrefix(orderBy, "i.released ")
 		where, args := collectionPredicate(p.collectionID, p.libraryID)
 		if p.collectionDriver != nil {
 			offset := 0
@@ -250,7 +250,7 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 			if p.scoreFloor > 0 && p.scoreFloor <= 10 {
 				bandColumn, index, first, last = "score_band", "plugin_collection_score_"+field, p.scoreFloor, 10
 			}
-			if field == "track_order" && !strings.Contains(order, " DESC,") {
+			if field == "track_order" {
 				index += "_asc"
 			} else if fixedTieOrder && strings.Contains(order, " DESC,") {
 				index += "_desc"
@@ -915,6 +915,9 @@ func browseKeysetWhere(col, kind string, desc bool, cur browseCursor) (string, [
 	if desc {
 		op = "<"
 	}
+	if col == "track_order" {
+		return " AND (i.track_order, i.item_ref) " + op + " (?, ?)", []any{curVal, cur.ItemRef}
+	}
 	return fmt.Sprintf(` AND (i.%s %s= ? AND (i.%s %s ? OR i.item_ref > ?))`, col, op, col, op),
 		[]any{curVal, curVal, cur.ItemRef}
 }
@@ -950,7 +953,11 @@ func browseOrderBy(col string, desc bool) string {
 	if desc {
 		dir = "DESC"
 	}
-	return fmt.Sprintf("i.%s %s, i.item_ref ASC", col, dir)
+	tie := "ASC"
+	if col == "track_order" {
+		tie = dir
+	}
+	return fmt.Sprintf("i.%s %s, i.item_ref %s", col, dir, tie)
 }
 
 // largeFacetMinMatches is the minimum tallied match count before Browse drives

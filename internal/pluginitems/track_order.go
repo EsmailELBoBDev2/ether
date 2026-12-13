@@ -65,8 +65,8 @@ func installTrackOrder(dialect store.Dialect, collation, triggers string) func(c
 				{"plugin_items_level", "library_id,level"},
 				{"plugin_items_children", "library_id,parent_ref"},
 			} {
-				if _, err := tx.ExecContext(ctx, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s_track_order_%s ON plugin_items(%s,track_order %s,item_ref)",
-					scope.name, dir, scope.columns, dir)); err != nil {
+				if _, err := tx.ExecContext(ctx, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s_track_order_%s ON plugin_items(%s,track_order %s,item_ref %s)",
+					scope.name, dir, scope.columns, dir, dir)); err != nil {
 					return err
 				}
 			}
@@ -75,14 +75,16 @@ func installTrackOrder(dialect store.Dialect, collation, triggers string) func(c
 				{"plugin_collection_rating", "collection_id,library_id,rating_level"},
 				{"plugin_collection_score", "collection_id,library_id,score_band"},
 			} {
-				if _, err := tx.ExecContext(ctx, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s_track_order_%s ON plugin_collection_items(%s,track_order %s,item_ref) WHERE live=1",
-					scope.name, dir, scope.columns, dir)); err != nil {
+				if _, err := tx.ExecContext(ctx, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s_track_order_%s ON plugin_collection_items(%s,track_order %s,item_ref %s) WHERE live=1",
+					scope.name, dir, scope.columns, dir, dir)); err != nil {
 					return err
 				}
 			}
 		}
-		_, err := tx.ExecContext(ctx, triggers)
-		return err
+		if _, err := tx.ExecContext(ctx, triggers+collectionRankSchema(dialect, true, true)); err != nil {
+			return err
+		}
+		return seedCollectionRanks(ctx, tx, dialect, true)
 	}
 }
 

@@ -2747,6 +2747,7 @@ func (c *KindCatalog) projectItems(ctx context.Context, rec pluginitems.KindReco
 	}
 
 	flatAlbum := flatPlayableAlbum(rec.Decl, lib.Present)
+	music := ResolveKindMediaClass(rec.Decl, lib.Present) == core.MediaClassMusic
 	skipListCounts := experience.SkipPluginPlaylistCounts(ctx)
 	refs := make([]core.ItemRef, len(items))
 	var listRefs []core.ItemRef
@@ -2882,6 +2883,9 @@ func (c *KindCatalog) projectItems(ctx context.Context, rec pluginitems.KindReco
 					}
 				}
 			}
+		}
+		if music {
+			t.TrackOrder = it.TrackOrder
 		}
 		dedupeMediaFacts(&t)
 		out[i] = t

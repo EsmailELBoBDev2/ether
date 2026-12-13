@@ -210,7 +210,7 @@ func (b *builder) discFeaturePlan(d *disc, group []*disc, name string, files []i
 			}
 			durationTicks += part.an.DurationTicks
 		}
-		p.authoredDuration = time.Duration(durationTicks/45000)*time.Second + time.Duration(durationTicks%45000)*time.Second/45000
+		p.authoredDuration = iso.BluRayDuration(durationTicks)
 	}
 	return p, err
 }

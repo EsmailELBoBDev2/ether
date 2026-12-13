@@ -7,6 +7,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/iso"
@@ -39,6 +40,7 @@ func ExpandDiscSource(ctx context.Context, raw core.MediaSource) (core.MediaSour
 	if err != nil {
 		return nil, err
 	}
+	feature.authoredDuration = iso.BluRayDuration(an.DurationTicks)
 	return feature, nil
 }
 
@@ -87,15 +89,16 @@ func (r contextualMediaReader) ReadAt(p []byte, off int64) (int, error) {
 }
 
 type foreignFeature struct {
-	closeErr error
-	backing  *foreignDisc
-	disc     *disc
-	name     string
-	size     int64
-	files    []isoFile
-	ends     []int64
-	spans    []clipSpan
-	close    sync.Once
+	authoredDuration time.Duration
+	closeErr         error
+	backing          *foreignDisc
+	disc             *disc
+	name             string
+	size             int64
+	files            []isoFile
+	ends             []int64
+	spans            []clipSpan
+	close            sync.Once
 }
 
 func (d *foreignDisc) feature(image *disc, name string, files []isoFile) (*foreignFeature, error) {
@@ -138,6 +141,8 @@ func (d *foreignDisc) feature(image *disc, name string, files []isoFile) (*forei
 	}
 	return &foreignFeature{backing: d, disc: image, name: name, size: size, files: files, ends: ends, spans: spans}, nil
 }
+
+func (s *foreignFeature) AuthoredDuration() time.Duration { return s.authoredDuration }
 
 func (s *foreignFeature) Name() string         { return s.name }
 func (s *foreignFeature) Size() int64          { return s.size }

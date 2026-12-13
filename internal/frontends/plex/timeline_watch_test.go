@@ -489,3 +489,22 @@ func TestPlexTimelineExceedingClientDuration(t *testing.T) {
 		}
 	})
 }
+
+func TestPlexDurationlessHeartbeatKeepsCrossingSample(t *testing.T) {
+	f := newFixture()
+	defer f.srv.Close()
+	watch := state.New(store.OpenTest(t), state.Options{})
+	defer watch.Close(t.Context())
+	f.srv.setState(watch)
+
+	for _, sample := range []string{"120000&duration=8340000", "0", "8000000&duration=8340000"} {
+		rec := f.get(t, "/:/timeline?ratingKey="+fightClub.Key.String()+"&state=playing&time="+sample)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("sample %s: HTTP %d", sample, rec.Code)
+		}
+	}
+	got, err := watch.Get(t.Context(), ownerUser.ID, fightClub.Key)
+	if err != nil || got.ViewCount != 1 || got.ViewOffset != 0 {
+		t.Fatalf("completion after the durationless sample = %+v, %v", got, err)
+	}
+}

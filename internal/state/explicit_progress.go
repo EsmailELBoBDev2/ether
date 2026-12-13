@@ -40,7 +40,7 @@ func (s *State) explicitProgressAt(ctx context.Context, user int64, key core.Rat
 // ApplyWatchMutation persists a decision already made by the caller's policy.
 func (s *State) ApplyWatchMutation(ctx context.Context, user int64, key core.RatingKey, m frontend.WatchMutation) error {
 	switch m.Kind {
-	case "resume", "complete", "clear", "offline-complete", "offline-clear":
+	case "begin", "resume", "complete", "clear", "offline-complete", "offline-clear":
 	default:
 		return core.ErrNotAvailable
 	}

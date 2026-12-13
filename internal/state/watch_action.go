@@ -50,13 +50,16 @@ func (w progressWrite) completes() bool {
 
 func (w progressWrite) resumes(resumeAfter time.Duration) bool {
 	if w.explicit() {
-		return w.state == "explicit-resume"
+		return w.state == "explicit-resume" || w.state == "explicit-begin"
 	}
 	return w.state != "progress" && !w.completes() && !notStartedWith(w.offset, w.duration, resumeAfter)
 }
 
 func mergeProgress(old, w progressWrite, resumeAfter time.Duration) progressWrite {
 	w.before = old.before
+	if !w.manual() && w.state != "progress" && w.duration <= 0 {
+		w.duration = old.duration
+	}
 	// Keep the last active position before a completion. Replaying only the
 	// completion would see the preceding viewing's counted latch.
 	if old.manual() || w.manual() ||
@@ -97,6 +100,12 @@ func identifiedViewing(o Origin) bool {
 	return o.ClientID != "" || o.DeviceID != 0 || o.SessionID != ""
 }
 
+func sameViewing(a, b Origin) bool {
+	return !differentViewing(a, b) && (a.SessionID != "" && a.SessionID == b.SessionID ||
+		a.ClientID != "" && a.ClientID == b.ClientID ||
+		a.DeviceID != 0 && a.DeviceID == b.DeviceID)
+}
+
 func terminalOrigin(w progressWrite) Origin {
 	if !w.manual() || identifiedViewing(w.origin) {
 		return w.origin
@@ -112,6 +121,9 @@ func terminalOrigin(w progressWrite) Origin {
 func mergePendingWatch(old, w progressWrite, resumeAfter time.Duration) (progressWrite, bool) {
 	if w.at.Before(old.at) {
 		return old, false
+	}
+	if !w.manual() && w.state != "progress" && w.duration <= 0 {
+		w.duration = old.duration
 	}
 	if !w.manual() {
 		previousOrigin := terminalOrigin(old)
@@ -134,7 +146,7 @@ func mergePendingWatch(old, w progressWrite, resumeAfter time.Duration) (progres
 			for p := old.before; p != nil; p = p.before {
 				if p.terminal() {
 					previousOrigin := terminalOrigin(*p)
-					if identifiedViewing(previousOrigin) && !differentViewing(previousOrigin, w.origin) {
+					if sameViewing(previousOrigin, w.origin) {
 						return old, false
 					}
 				}
@@ -229,6 +241,8 @@ func reduceWatchAction(cur *row, w progressWrite, now time.Time, resumeAfter tim
 				cur.ws.Duration = w.duration
 			}
 			switch w.state {
+			case "explicit-begin":
+				applyWatchTransition(cur, beginWatch, cur.ws.ViewOffset, 0)
 			case "explicit-resume":
 				applyWatchTransition(cur, beginWatch, resumeOffset(w), 0)
 				cur.ws.LastViewedAt = now

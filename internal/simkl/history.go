@@ -1,6 +1,7 @@
 package simkl
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,6 +53,8 @@ func (c AuthClient) PushHistory(ctx context.Context, token string, key core.Rati
 		return err
 	}
 	var result struct {
+		Error    json.RawMessage `json:"error"`
+		Success  *bool           `json:"success"`
 		NotFound *struct {
 			Movies   []json.RawMessage `json:"movies"`
 			Shows    []json.RawMessage `json:"shows"`
@@ -60,6 +63,9 @@ func (c AuthClient) PushHistory(ctx context.Context, token string, key core.Rati
 	}
 	if err = c.request(ctx, http.MethodPost, "/sync/history", token, url.Values{"skip_auto_watching": {"yes"}}, payload, &result); err != nil {
 		return err
+	}
+	if len(result.Error) != 0 && !bytes.Equal(result.Error, []byte("null")) || result.Success != nil && !*result.Success {
+		return errors.New("simkl: history write failed")
 	}
 	if result.NotFound == nil {
 		return errors.New("simkl: invalid history response")

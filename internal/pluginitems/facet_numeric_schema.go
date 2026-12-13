@@ -103,8 +103,17 @@ func facetSourceView(pg bool) string {
 		return expr + " BETWEEN -30610224000 AND 253402300799 AND " + expr + " <> 0"
 	}
 	item := func(kind, value, predicate string) string {
-		return "SELECT library_id, level, '" + kind + "' AS kind, '' AS field, " + value +
-			" AS bucket, item_ref, released, added_at, year, '' AS search_label FROM plugin_items WHERE " + predicate
+		level, label := "level", "''"
+		if strings.HasPrefix(kind, "all-") {
+			level = "''"
+		}
+		if kind == "rating" || kind == "all-rating" {
+			// The exact-value API has historically used the database's
+			// spelling. Range labels use the canonical Go formatter.
+			label = "CAST(rating AS TEXT)"
+		}
+		return "SELECT library_id, " + level + " AS level, '" + kind + "' AS kind, '' AS field, " + value +
+			" AS bucket, item_ref, released, added_at, year, " + label + " AS search_label FROM plugin_items WHERE " + predicate
 	}
 	field := func(kind, value, predicate string) string {
 		label := "''"
@@ -120,6 +129,10 @@ func facetSourceView(pg bool) string {
 	}
 	return "CREATE VIEW plugin_facet_number_source AS\n" + strings.Join([]string{
 		item("year", "year", "year > 0"),
+		item("all-year", "year", "year > 0"),
+		item("all-rating", floatKey("rating"), "rating > 0"),
+		item("release-second", "released", "released <> 0"),
+		item("all-release-second", "released", "released <> 0"),
 		item("decade", "(year / 10) * 10", "year BETWEEN 1000 AND 9999"),
 		item("rating", floatKey("rating"), "rating > 0"),
 		item("released", dateYear("released"), validDate("released")),
@@ -336,7 +349,8 @@ func init() {
 		})
 
 	store.Register("pluginitems", 56, numericFacetSchema+numericFacetTriggers(false)+numericFacetMemberInsert+" WHERE "+numericFacetMemberShifts+";")
-	store.RegisterDialect("pluginitems", 56, store.Postgres, numericFacetSchema+numericFacetTriggers(true)+numericFacetMemberInsert+" WHERE "+numericFacetMemberShifts+";")
+	pgSchema := strings.Replace(numericFacetSchema, "item_ref TEXT NOT NULL", `item_ref TEXT COLLATE "C" NOT NULL`, 1)
+	store.RegisterDialect("pluginitems", 56, store.Postgres, pgSchema+numericFacetTriggers(true)+numericFacetMemberInsert+" WHERE "+numericFacetMemberShifts+";")
 	store.RegisterLocalTable("plugin_facet_number_member")
 	store.RegisterLocalTable("plugin_facet_number_count")
 	store.RegisterLocalTable("plugin_facet_number_shift")

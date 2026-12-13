@@ -1607,14 +1607,22 @@ func (s *Service) Facets(ctx context.Context, libraryID core.LibraryID, level, f
 		args  []any
 	)
 	if envelopeFacet(fieldKey) {
-		query = `SELECT CAST(i.` + fieldKey + ` AS TEXT), COUNT(*) AS cnt FROM plugin_items i WHERE i.library_id = ? AND i.` + fieldKey + ` > 0`
-		args = []any{int64(libraryID)}
-		if strings.TrimSpace(level) != "" {
-			query += ` AND i.level = ?`
-			args = append(args, strings.TrimSpace(level))
+		kind := fieldKey
+		switch fieldKey {
+		case "released":
+			kind = "release-second"
 		}
-		query += ` GROUP BY i.` + fieldKey + ` ORDER BY cnt DESC, i.` + fieldKey + ` ASC LIMIT ?`
-		args = append(args, fetch)
+		level = strings.TrimSpace(level)
+		if level == "" {
+			kind = "all-" + kind
+		}
+		value := "CAST(bucket AS TEXT)"
+		if fieldKey == "rating" {
+			value = "search_label"
+		}
+		query = "SELECT " + value + " AS value, cnt FROM plugin_facet_number_count WHERE " +
+			numericTallyScope + " AND shift=0 AND cnt>0 ORDER BY cnt DESC, bucket ASC LIMIT ?"
+		args = []any{int64(libraryID), level, kind, "", fetch}
 	} else {
 		query = `
 			SELECT v_text, cnt

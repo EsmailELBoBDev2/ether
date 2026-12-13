@@ -258,6 +258,7 @@ func (m *Manager) localSnapshot() (Status, []Item) {
 func (m *Manager) shelfStatus(st Status, items []Item) Status {
 	shelf := m.shelfSnapshot(items)
 	st.Allocated, _ = shelf.usage()
+	keepWarm := m.deps.Config().KeepWarmTitles
 	pins := make(map[core.RatingKey]bool, len(keepWarm))
 	for _, key := range keepWarm {
 		pins[key] = true

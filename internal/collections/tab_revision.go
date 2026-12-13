@@ -10,10 +10,9 @@ import (
 func init() {
 	const seed = `INSERT INTO collections_meta(k,v) VALUES ('tab_revision','0');`
 	const bump = `UPDATE collections_meta SET v=CAST(CAST(v AS BIGINT)+1 AS TEXT) WHERE k='tab_revision';`
-	const columns = `spec_json, owner_user_id, enabled, created_at, updated_at, changed_at, item_count, browse_anchor, browse_rank`
+	const columns = `spec_json, owner_user_id, created_at, updated_at, changed_at, item_count, browse_anchor, browse_rank`
 	const changed = `OLD.spec_json IS DISTINCT FROM NEW.spec_json
 		OR OLD.owner_user_id IS DISTINCT FROM NEW.owner_user_id
-		OR OLD.enabled IS DISTINCT FROM NEW.enabled
 		OR OLD.created_at IS DISTINCT FROM NEW.created_at
 		OR OLD.updated_at IS DISTINCT FROM NEW.updated_at
 		OR OLD.changed_at IS DISTINCT FROM NEW.changed_at

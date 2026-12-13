@@ -969,7 +969,9 @@ func (e *Engine) processDueSchedules(ctx context.Context) {
 			cfg, err = DecodeConfig[ScheduleTriggerConfig](*trigNode)
 			if err == nil {
 				// Compute from now so sleep/resume coalesces missed ticks.
-				nextRun, err = NextScheduleTime(cfg, now)
+				// An uncomputable schedule leaves nextRun zero and is
+				// reconciled against the saved definition below.
+				nextRun, _ = NextScheduleTime(cfg, now)
 			}
 		}
 		if nextRun.IsZero() {

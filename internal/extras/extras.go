@@ -24,6 +24,8 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/plexextra"
+	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
@@ -323,11 +325,8 @@ func (s *Service) PrewarmBytes() int64 { return s.cfg().PrewarmBytesOr() }
 
 // ISO639 reduces a BCP-47 tag to its ISO 639-1 language.
 func ISO639(lang string) string {
-	lang = strings.ToLower(strings.TrimSpace(lang))
-	if i := strings.IndexAny(lang, "-_"); i > 0 {
-		lang = lang[:i]
-	}
-	return lang
+	primary, _, _ := strings.Cut(langtag.Normalize(lang), "-")
+	return primary
 }
 
 // ListOption controls which playback sources a caller can use.
@@ -453,8 +452,8 @@ func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lan
 		}
 		out = append(out, videosToExtras(parent, vs, clientOnly)...)
 	}
-	out = dedupeExtras(out)
 	sortExtras(out, iso)
+	out = dedupeExtras(out)
 	if len(out) > MaxExtras {
 		out = out[:MaxExtras]
 	}
@@ -728,18 +727,18 @@ func (s *Service) invalidateCommandResolution(failed Resolved) {
 }
 
 func subtypeFor(tmdbType string) (string, int) {
+	sub := "clip"
 	switch tmdbType {
 	case tmdb.VideoTrailer:
-		return "trailer", 1
+		sub = "trailer"
 	case tmdb.VideoTeaser:
-		return "teaser", 1
+		sub = "teaser"
 	case tmdb.VideoBehindTheScenes, tmdb.VideoBloopers:
-		return "behindTheScenes", 3
+		sub = "behindTheScenes"
 	case tmdb.VideoFeaturette:
-		return "featurette", 6
-	default:
-		return "clip", 4
+		sub = "featurette"
 	}
+	return sub, plexextra.Number(sub, 0)
 }
 
 func videosToExtras(parent *core.Title, vs []tmdb.Video, clientOnly bool) []Extra {
@@ -750,13 +749,12 @@ func videosToExtras(parent *core.Title, vs []tmdb.Video, clientOnly bool) []Extr
 		}
 		sub, num := subtypeFor(v.Type)
 		source := SourceCommand
-		site := v.Site
+		site := canonicalSite(v.Site)
 		if clientOnly {
-			if !strings.EqualFold(strings.TrimSpace(site), "youtube") || (sub != "trailer" && sub != "teaser") {
+			if site != "YouTube" || (sub != "trailer" && sub != "teaser") {
 				continue
 			}
 			source = SourceClientYouTube
-			site = "YouTube"
 		}
 		title := strings.TrimSpace(v.Name)
 		if title == "" {
@@ -774,19 +772,13 @@ func videosToExtras(parent *core.Title, vs []tmdb.Video, clientOnly bool) []Extr
 }
 
 func dedupeExtras(in []Extra) []Extra {
-	seen := map[string]int{}
-	out := in[:0:0]
+	seen := make(map[string]bool, len(in))
+	out := in[:0]
 	for _, e := range in {
-		k := e.identity
-		if i, ok := seen[k]; ok {
-			// Keep the better copy (official, then larger).
-			if (e.Official && !out[i].Official) || e.Size > out[i].Size {
-				out[i] = e
-			}
-			continue
+		if !seen[e.identity] {
+			seen[e.identity] = true
+			out = append(out, e)
 		}
-		seen[k] = len(out)
-		out = append(out, e)
 	}
 	return out
 }
@@ -853,6 +845,18 @@ func sortExtras(es []Extra, iso string) {
 		if !a.PublishedAt.Equal(b.PublishedAt) {
 			return a.PublishedAt.After(b.PublishedAt)
 		}
-		return a.Title < b.Title
+		if a.Title != b.Title {
+			return a.Title < b.Title
+		}
+		if a.Subtype != b.Subtype {
+			return a.Subtype < b.Subtype
+		}
+		if a.Language != b.Language {
+			return a.Language < b.Language
+		}
+		if a.Duration != b.Duration {
+			return a.Duration > b.Duration
+		}
+		return a.identity < b.identity
 	})
 }

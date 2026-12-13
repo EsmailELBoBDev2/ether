@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/plexextra"
 )
 
 // DefaultDiscoverBaseURL is Plex's Discover metadata provider.
@@ -122,16 +123,18 @@ func (p *PlexDiscover) List(ctx context.Context, parent *core.Title) ([]Extra, e
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Extra, 0, len(items))
-	for _, item := range items {
-		extraID := discoverExtraID(item)
-		if extraID == "" {
+	groups := discoverMediaByID(items)
+	out := make([]Extra, 0, len(groups))
+	// Walk the original order so unrelated extras keep their provider order.
+	for _, row := range items {
+		extraID := discoverExtraID(row)
+		ranked := groups[extraID]
+		delete(groups, extraID)
+		if len(ranked) == 0 {
 			continue
 		}
-		media, ok := pickDiscoverMedia(item.Media)
-		if !ok {
-			continue
-		}
+		media := ranked[0]
+		item := items[media.row]
 		sub, extraType := mapDiscoverSubtype(item.Subtype, int(item.ExtraType))
 		title := strings.TrimSpace(item.Title)
 		if title == "" {
@@ -211,43 +214,44 @@ func (p *PlexDiscover) resolveVariants(ctx context.Context, e Extra) ([]discover
 	if err != nil {
 		return nil, err
 	}
-	for _, item := range items {
-		if discoverExtraID(item) != extraID {
+	ranked, found := discoverMediaByID(items)[extraID]
+	if !found {
+		return nil, errors.New("extras: plex discover item not found")
+	}
+	if len(ranked) == 0 {
+		return nil, errors.New("extras: plex discover media unavailable")
+	}
+	// Discover sometimes copies the highest-bitrate Media.url onto other
+	// variants. When available, use their individual Part keys instead.
+	firstPart := make(map[string]string, len(ranked))
+	sharedURLs := make(map[string]bool)
+	for _, c := range ranked {
+		if c.directURL == "" {
 			continue
 		}
-		ranked := rankDiscoverMedia(item.Media)
-		if len(ranked) == 0 {
-			return nil, errors.New("extras: plex discover media unavailable")
+		if part, ok := firstPart[c.directURL]; ok {
+			sharedURLs[c.directURL] = sharedURLs[c.directURL] || part != c.partKey
+		} else {
+			firstPart[c.directURL] = c.partKey
 		}
-		// Discover often copies the highest-bitrate Media.url onto every Media
-		// variant while differentiating them via Part.key. Detect shared URLs
-		// so each variant resolves its own stream.
-		urlCounts := make(map[string]int, len(ranked))
-		for _, c := range ranked {
-			if c.directURL != "" {
-				urlCounts[c.directURL]++
-			}
-		}
-		variants := make([]discoverVariant, 0, len(ranked))
-		for _, c := range ranked {
-			cand := c
-			sharedURL := cand.directURL != "" && urlCounts[cand.directURL] > 1
-			container := cand.container
-			if container == "" {
-				container = "mp4"
-			}
-			variants = append(variants, discoverVariant{
-				container: container,
-				height:    cand.height,
-				bitrate:   cand.bitrate,
-				resolve: func(rctx context.Context) (Resolved, error) {
-					return p.resolveCandidate(rctx, cand, sharedURL)
-				},
-			})
-		}
-		return variants, nil
 	}
-	return nil, errors.New("extras: plex discover item not found")
+	variants := make([]discoverVariant, 0, len(ranked))
+	for _, cand := range ranked {
+		sharedURL := sharedURLs[cand.directURL]
+		container := cand.container
+		if container == "" {
+			container = "mp4"
+		}
+		variants = append(variants, discoverVariant{
+			container: container,
+			height:    cand.height,
+			bitrate:   cand.bitrate,
+			resolve: func(rctx context.Context) (Resolved, error) {
+				return p.resolveCandidate(rctx, cand, sharedURL)
+			},
+		})
+	}
+	return variants, nil
 }
 
 func (p *PlexDiscover) resolveCandidate(ctx context.Context, cand discoverCandidate, sharedURL bool) (Resolved, error) {
@@ -408,6 +412,7 @@ type discoverStream struct {
 }
 
 type discoverCandidate struct {
+	row        int
 	directURL  string
 	partKey    string
 	container  string
@@ -419,10 +424,26 @@ type discoverCandidate struct {
 	language   string
 }
 
-func rankDiscoverMedia(media []discoverMedia) []discoverCandidate {
-	out := make([]discoverCandidate, 0, len(media))
+// discoverMediaByID combines duplicate rows before picking a playable variant.
+func discoverMediaByID(items []discoverExtraItem) map[string][]discoverCandidate {
+	groups := make(map[string][]discoverCandidate)
+	for i, item := range items {
+		if id := discoverExtraID(item); id != "" {
+			groups[id] = appendDiscoverMedia(groups[id], item.Media, i)
+		}
+	}
+	for _, candidates := range groups {
+		sort.SliceStable(candidates, func(i, j int) bool {
+			return betterDiscoverMedia(candidates[i], candidates[j])
+		})
+	}
+	return groups
+}
+
+func appendDiscoverMedia(out []discoverCandidate, media []discoverMedia, row int) []discoverCandidate {
 	for _, m := range media {
 		cand := discoverCandidate{
+			row:        row,
 			container:  strings.ToLower(strings.TrimSpace(m.Container)),
 			videoCodec: strings.ToLower(strings.TrimSpace(m.VideoCodec)),
 			audioCodec: strings.ToLower(strings.TrimSpace(m.AudioCodec)),
@@ -470,18 +491,7 @@ func rankDiscoverMedia(media []discoverMedia) []discoverCandidate {
 		}
 		out = append(out, cand)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return betterDiscoverMedia(out[i], out[j])
-	})
 	return out
-}
-
-func pickDiscoverMedia(media []discoverMedia) (discoverCandidate, bool) {
-	ranked := rankDiscoverMedia(media)
-	if len(ranked) == 0 {
-		return discoverCandidate{}, false
-	}
-	return ranked[0], true
 }
 
 func betterDiscoverMedia(a, b discoverCandidate) bool {
@@ -665,64 +675,8 @@ func validPublicMediaURL(raw string) bool {
 }
 
 func mapDiscoverSubtype(subtype string, extraType int) (string, int) {
-	sub := strings.TrimSpace(subtype)
-	switch strings.ToLower(sub) {
-	case "trailer":
-		return "trailer", 1
-	case "teaser":
-		return "teaser", 1
-	case "deletedscene":
-		return "deletedScene", 2
-	case "interview":
-		return "interview", 3
-	case "musicvideo":
-		return "musicVideo", 4
-	case "behindthescenes":
-		return "behindTheScenes", 5
-	case "sceneorsample":
-		return "sceneOrSample", 6
-	case "livemusicvideo":
-		return "liveMusicVideo", 7
-	case "lyricmusicvideo":
-		return "lyricMusicVideo", 8
-	case "concert":
-		return "concert", 9
-	case "featurette":
-		return "featurette", 10
-	case "short":
-		return "short", 11
-	case "clip":
-		return "clip", 4
-	case "other":
-		return "other", 12
-	}
-	switch extraType {
-	case 1:
-		return "trailer", 1
-	case 2:
-		return "deletedScene", 2
-	case 3:
-		return "interview", 3
-	case 4:
-		return "musicVideo", 4
-	case 5:
-		return "behindTheScenes", 5
-	case 6:
-		return "sceneOrSample", 6
-	case 7:
-		return "liveMusicVideo", 7
-	case 8:
-		return "lyricMusicVideo", 8
-	case 9:
-		return "concert", 9
-	case 10:
-		return "featurette", 10
-	case 11:
-		return "short", 11
-	case 12:
-		return "other", 12
-	}
-	return "clip", 4
+	sub := plexextra.Subtype(subtype, extraType)
+	return sub, plexextra.Number(sub, 0)
 }
 
 func parseDiscoverDate(ymd string, addedAt int64) time.Time {

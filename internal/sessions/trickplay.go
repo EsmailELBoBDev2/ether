@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/draw"
 	"image/jpeg"
+	"math"
 	"strings"
 	"time"
 
@@ -29,7 +30,7 @@ type trickplayGeometry interface {
 }
 
 func trickplayShape(p core.TrickplayProvider) (time.Duration, int) {
-	interval, width := 10*time.Second, 320
+	interval, width := core.TrickplayDefaultInterval, core.TrickplayDefaultWidth
 	if g, ok := p.(trickplayGeometry); ok {
 		if g.PreviewInterval() > 0 {
 			interval = g.PreviewInterval()
@@ -41,21 +42,21 @@ func trickplayShape(p core.TrickplayProvider) (time.Duration, int) {
 	return interval, width
 }
 
-func thumbnailCount(duration, interval time.Duration) int {
-	if duration <= 0 || interval <= 0 {
-		return 0
+// boundedTrickplayRequest checks the selected runtime and clips a final partial window.
+func boundedTrickplayRequest(duration, interval time.Duration, req *core.TrickplayRequest) (core.TrickplayRequest, bool) {
+	if req == nil || req.Start < 0 || req.Start >= duration {
+		return core.TrickplayRequest{}, false
 	}
-	count := int(duration / interval)
-	if duration%interval != 0 {
-		count++
+	if req.Coarse {
+		interval = core.TrickplayCoarseInterval
 	}
-	if count < 1 {
-		count = 1
+	grid := core.NewTrickplayGrid(duration, interval, 1)
+	if grid.Cells == 0 {
+		return core.TrickplayRequest{}, false
 	}
-	if count > 100000 {
-		return 0
-	}
-	return count
+	bounded := *req
+	bounded.Slots = min(req.Slots, grid.Cells-int(req.Start/interval))
+	return bounded, true
 }
 
 // ensureTrickplay asks the borrowed provider to continue generation for the
@@ -130,7 +131,7 @@ func (b *Broker) trickplayBindingCurrent(s *brokerSession, ps *core.PlaySession)
 	return true
 }
 
-func (b *Broker) trickplayReady(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, req *core.TrickplayRequest) (string, core.MediaInfo, time.Duration, int, bool) {
+func (b *Broker) trickplayReady(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, req *core.TrickplayRequest, expectedRelease ...string) (string, core.MediaInfo, time.Duration, int, bool) {
 	if b == nil || b.deps.Trickplay == nil || item == 0 || a.Viewer == nil || b.deps.Playback == nil {
 		return "", core.MediaInfo{}, 0, 0, false
 	}
@@ -172,12 +173,12 @@ func (b *Broker) trickplayReady(ctx context.Context, a frontend.SessionAccess, i
 		bestInfo = ps.Info
 		bestRelease = core.TrickplayCacheKey(ps)
 	}
-	if best == nil {
+	if best == nil || bestRelease == "" || len(expectedRelease) > 0 && bestRelease != expectedRelease[0] {
 		return "", core.MediaInfo{}, 0, 0, false
 	}
 	interval, width := trickplayShape(b.deps.Trickplay)
-	if req != nil && previewDemandEnabled(b.deps.Trickplay) && req.Start < bestInfo.Duration {
-		b.ensureTrickplay(ctx, best, 0, *req)
+	if request, valid := boundedTrickplayRequest(bestInfo.Duration, interval, req); valid && previewDemandEnabled(b.deps.Trickplay) {
+		b.ensureTrickplay(ctx, best, 0, request)
 	}
 	return bestRelease, bestInfo, interval, width, true
 }
@@ -226,8 +227,8 @@ func (b *Broker) sessionTrickplayReady(ctx context.Context, a frontend.SessionAc
 		return "", core.MediaInfo{}, 0, 0, core.ErrNotFound
 	}
 	interval, width := trickplayShape(b.deps.Trickplay)
-	if req != nil && previewDemandEnabled(b.deps.Trickplay) && req.Start < ps.Info.Duration {
-		b.ensureTrickplay(ctx, &s, 0, *req)
+	if request, valid := boundedTrickplayRequest(ps.Info.Duration, interval, req); valid && previewDemandEnabled(b.deps.Trickplay) {
+		b.ensureTrickplay(ctx, &s, 0, request)
 	}
 	return release, ps.Info, interval, width, nil
 }
@@ -273,7 +274,7 @@ func (b *Broker) trickplayFailed(release string, request *core.TrickplayRequest)
 }
 
 func (b *Broker) buildTrickplayOffer(release string, info core.MediaInfo, interval time.Duration, providerWidth int) (frontend.TrickplayOffer, bool) {
-	count := thumbnailCount(info.Duration, interval)
+	count := core.NewTrickplayGrid(info.Duration, interval, trickplayColumns*trickplayRows).Cells
 	if count < 1 {
 		return frontend.TrickplayOffer{}, false
 	}
@@ -333,17 +334,12 @@ func renderTrickplaySheet(offer frontend.TrickplayOffer, cells [][]byte) ([]byte
 }
 
 func (b *Broker) composeTrickplaySheet(release string, info core.MediaInfo, interval time.Duration, providerWidth, requestedWidth, index int, unchanged func(frontend.TrickplayOffer) bool) (frontend.TrickplaySheetResult, error) {
-	count := thumbnailCount(info.Duration, interval)
-	per := trickplayColumns * trickplayRows
-	if count < 1 || index < 0 || per <= 0 {
+	grid := core.NewTrickplayGrid(info.Duration, interval, trickplayColumns*trickplayRows)
+	startSlot, slotCount := grid.Window(index)
+	if slotCount == 0 {
 		return frontend.TrickplaySheetResult{}, core.ErrNotFound
 	}
-	sheets := (count + per - 1) / per
-	if index >= sheets {
-		return frontend.TrickplaySheetResult{}, core.ErrNotFound
-	}
-	startSlot := index * per
-	slotCount := min(per, count-startSlot)
+	count := grid.Cells
 	if ins, ok := b.deps.Trickplay.(core.TrickplayInspector); ok {
 		snap, ok := ins.TrickplaySheetSnapshot(release, info.Duration, startSlot, slotCount)
 		if !ok || !snap.Drawn {
@@ -394,16 +390,24 @@ func (b *Broker) composeTrickplaySheet(release string, info core.MediaInfo, inte
 	return frontend.TrickplaySheetResult{Body: body, Offer: offer, Fallback: fallback}, nil
 }
 
-func (b *Broker) sheetTrickplayRequest(width, index int) *core.TrickplayRequest {
-	if b == nil || !previewDemandEnabled(b.deps.Trickplay) || index < 0 || index >= 100000 {
+func (b *Broker) sheetTrickplayRequest(width, index int, findroid bool) *core.TrickplayRequest {
+	if b == nil || !previewDemandEnabled(b.deps.Trickplay) || index < 0 || index >= core.TrickplayMaxCells {
 		return nil
 	}
 	interval, expectedWidth := trickplayShape(b.deps.Trickplay)
 	if width != 0 && width != expectedWidth {
 		return nil
 	}
-	const slots = trickplayColumns * trickplayRows
-	return &core.TrickplayRequest{Start: time.Duration(index*slots) * interval, Slots: slots}
+	shape := frontend.TrickplayOffer{Columns: trickplayColumns, Rows: trickplayRows}
+	if findroid {
+		shape = frontend.FindroidSheetOffer(shape)
+	}
+	slots := shape.Columns * shape.Rows
+	first := int64(index * slots)
+	if first > math.MaxInt64/int64(interval) {
+		return nil
+	}
+	return &core.TrickplayRequest{Start: time.Duration(first) * interval, Slots: slots, EarlyFrame: findroid}
 }
 
 // SessionTrickplayOffer returns trickplay metadata bound strictly to sessionID
@@ -423,7 +427,7 @@ func (b *Broker) SessionTrickplayOffer(ctx context.Context, a frontend.SessionAc
 // SessionTrickplaySheet composes or revalidates one JPEG sheet bound strictly
 // to sessionID and requests just that sheet’s preview window.
 func (b *Broker) SessionTrickplaySheet(ctx context.Context, a frontend.SessionAccess, sessionID string, width, index int, unchanged func(frontend.TrickplayOffer) bool) (frontend.TrickplaySheetResult, error) {
-	release, info, interval, providerWidth, err := b.sessionTrickplayReady(ctx, a, sessionID, b.sheetTrickplayRequest(width, index))
+	release, info, interval, providerWidth, err := b.sessionTrickplayReady(ctx, a, sessionID, b.sheetTrickplayRequest(width, index, false))
 	if err != nil {
 		return frontend.TrickplaySheetResult{}, err
 	}
@@ -438,6 +442,7 @@ func (b *Broker) TrickplayOffer(ctx context.Context, a frontend.SessionAccess, i
 		return frontend.TrickplayOffer{}, false
 	}
 	offer, ok := b.buildTrickplayOffer(release, info, interval, width)
+	offer.SourceRevision = release
 	if a.Protocol == "jellyfin" && strings.EqualFold(a.Device.Client, "Findroid") {
 		offer = frontend.FindroidSheetOffer(offer)
 	}
@@ -446,15 +451,8 @@ func (b *Broker) TrickplayOffer(ctx context.Context, a frontend.SessionAccess, i
 
 // TrickplaySheet composes one JPEG grid from the borrowed provider's frames.
 func (b *Broker) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, index int) ([]byte, error) {
-	request := b.sheetTrickplayRequest(0, index)
 	findroid := a.Protocol == "jellyfin" && strings.EqualFold(a.Device.Client, "Findroid")
-	if findroid && request != nil {
-		grid := frontend.FindroidSheetOffer(frontend.TrickplayOffer{})
-		request.Slots = grid.Columns * grid.Rows
-		interval, _ := trickplayShape(b.deps.Trickplay)
-		request.Start = time.Duration(index*request.Slots) * interval
-		request.EarlyFrame = true
-	}
+	request := b.sheetTrickplayRequest(0, index, findroid)
 	release, info, interval, width, ok := b.trickplayReady(ctx, a, item, request)
 	if !ok {
 		return nil, core.ErrNotFound
@@ -474,19 +472,18 @@ func (b *Broker) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, i
 // Findroid 1.2 fetches sheets in order and publishes its bitmap list only
 // after the last request. A missing sheet shifts the rest of that list.
 func (b *Broker) findroidSheet(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, release string, info core.MediaInfo, index int, interval time.Duration, width int, request *core.TrickplayRequest, ins core.TrickplayInspector) ([]byte, error) {
-	count := thumbnailCount(info.Duration, interval)
 	offer := frontend.FindroidSheetOffer(frontend.TrickplayOffer{Width: width})
 	per := offer.Columns * offer.Rows
-	start := index * per
-	if start >= count {
+	grid := core.NewTrickplayGrid(info.Duration, interval, per)
+	start, slots := grid.Window(index)
+	if slots == 0 {
 		return nil, core.ErrNotFound
 	}
-	slots := min(per, count-start)
 	snapshot, ok := waitForFindroidSheet(ctx, ins, release, info.Duration, start, slots)
-	if (!ok || !snapshot.Drawn) && !snapshot.State.Generating && ctx.Err() == nil {
+	if (!ok || !snapshot.Drawn) && !snapshot.State.Generating && request != nil && !b.trickplayFailed(release, request) && ctx.Err() == nil {
 		// Findroid prefetches each bitmap once. Retry a completed empty
 		// extraction here before asking the client to retry the HTTP request.
-		current, _, _, _, currentOK := b.trickplayReady(ctx, a, item, request)
+		current, _, _, _, currentOK := b.trickplayReady(ctx, a, item, request, release)
 		if !currentOK || current != release {
 			return nil, core.ErrNotFound
 		}
@@ -497,6 +494,9 @@ func (b *Broker) findroidSheet(ctx context.Context, a frontend.SessionAccess, it
 		return nil, core.ErrNotFound
 	}
 	if !ok || !snapshot.Drawn {
+		if request == nil || b.trickplayFailed(release, request) {
+			return nil, core.ErrNotFound
+		}
 		return nil, core.ErrNotAvailable
 	}
 	// Findroid uses the geometry advertised before playback when it crops

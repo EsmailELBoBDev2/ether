@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	maxPreviewDuration    = 24 * time.Hour
+	maxPreviewDuration    = core.TrickplayMaxDuration
 	maxPreviewWindowSlots = 100
 )
 

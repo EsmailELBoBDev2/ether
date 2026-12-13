@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -1751,14 +1752,15 @@ type Event struct {
 // Width and Height are one thumbnail in pixels. Columns and Rows are the
 // grid inside each sheet. Interval is the time between thumbnails.
 type TrickplayOffer struct {
-	Width, Height int
-	Columns, Rows int
-	Count         int
-	Interval      time.Duration
-	Bandwidth     int
-	CoverageUntil time.Duration
-	Revision      uint64
-	Generating    bool
+	Width, Height  int
+	Columns, Rows  int
+	Count          int
+	Interval       time.Duration
+	Bandwidth      int
+	CoverageUntil  time.Duration
+	Revision       uint64
+	Generating     bool
+	SourceRevision string // internal identity of the offered playback source
 	// Failed suppresses a speculative pre-play offer for an active source.
 	// It is only set on an absent offer.
 	Failed bool
@@ -1986,24 +1988,34 @@ type BackgroundSubtitlePick interface {
 }
 
 const (
-	TrickplayCoarseInterval = core.TrickplayCoarseInterval
-	TrickplayMaxJPEGBytes   = core.TrickplayMaxJPEGBytes
-	TrickplayMaxDuration    = 24 * time.Hour
-	TrickplayDefaultWidth   = 320
-	TrickplayRows           = 2
-	TrickplayColumns        = 5
+	TrickplayCoarseInterval  = core.TrickplayCoarseInterval
+	TrickplayMaxJPEGBytes    = core.TrickplayMaxJPEGBytes
+	TrickplayMaxDuration     = core.TrickplayMaxDuration
+	TrickplayDefaultWidth    = core.TrickplayDefaultWidth
+	TrickplayDefaultInterval = core.TrickplayDefaultInterval
+	TrickplayRows            = 2
+	TrickplayColumns         = 5
 )
 
 // DescribeTrickplay gives clients a sheet shape before any JPEG has arrived.
 func DescribeTrickplay(duration, interval time.Duration, width int) (TrickplayOffer, bool) {
-	if duration <= 0 || duration > TrickplayMaxDuration || interval <= 0 || width <= 0 {
+	grid := core.NewTrickplayGrid(duration, interval, TrickplayColumns*TrickplayRows)
+	if grid.Cells == 0 || width <= 0 {
 		return TrickplayOffer{}, false
 	}
 	return TrickplayOffer{
 		Width: width, Height: core.TrickplayPreviewHeight,
 		Columns: TrickplayColumns, Rows: TrickplayRows,
-		Count: int((duration + interval - 1) / interval), Interval: interval,
+		Count: grid.Cells, Interval: interval,
 	}, true
+}
+
+// TrickplayOfferGrid returns the sheet bounds advertised by an offer.
+func TrickplayOfferGrid(offer TrickplayOffer) core.TrickplayGrid {
+	if offer.Columns <= 0 || offer.Rows <= 0 || offer.Columns > math.MaxInt/offer.Rows {
+		return core.TrickplayGrid{}
+	}
+	return core.PackTrickplayGrid(offer.Count, offer.Columns*offer.Rows)
 }
 
 // FindroidSheetOffer keeps the full timestamp grid but packs more cells per
@@ -2019,7 +2031,8 @@ type SourceTrickplay interface {
 	SourceTrickplay(context.Context, *PlaySession, bool, *time.Duration) bool
 }
 
-// ItemTrickplayBIF serves a coarse index for the authorized playing item.
+// ItemTrickplayBIF serves the provider’s coarse index for the authorized playing
+// item, at the single width used to generate that index.
 type ItemTrickplayBIF interface {
 	ItemTrickplayBIF(context.Context, SessionAccess, RatingKey) ([]byte, error)
 	ItemTrickplayFrame(context.Context, SessionAccess, RatingKey, time.Duration) ([]byte, error)

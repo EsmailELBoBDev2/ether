@@ -129,10 +129,10 @@ func NewThumbnails(o ThumbOptions) *Thumbnails {
 		o.Logger = slog.Default()
 	}
 	if o.Interval <= 0 {
-		o.Interval = 10 * time.Second
+		o.Interval = core.TrickplayDefaultInterval
 	}
 	if o.Width <= 0 {
-		o.Width = 320
+		o.Width = core.TrickplayDefaultWidth
 	}
 	if o.Quality <= 0 {
 		o.Quality = 7
@@ -602,19 +602,10 @@ func (e *thumbEntry) coverageUntilLocked(duration time.Duration) time.Duration {
 	if duration <= 0 {
 		duration = e.duration
 	}
-	if duration <= 0 || e.interval <= 0 || len(e.frames) == 0 {
+	if len(e.frames) == 0 {
 		return 0
 	}
-	count := int(duration / e.interval)
-	if duration%e.interval != 0 {
-		count++
-	}
-	if count < 1 {
-		count = 1
-	}
-	if count > 100000 {
-		return 0
-	}
+	count := core.NewTrickplayGrid(duration, e.interval, 1).Cells
 	contiguous := 0
 	for slot := 0; slot < count; slot++ {
 		if len(e.realFrameLocked(slot)) == 0 {
@@ -690,15 +681,13 @@ func (t *Thumbnails) evictLocked(keep string) {
 
 // intervalSlots is the frame grid for a duration: 0, interval, 2*interval…
 func intervalSlots(duration, interval time.Duration) []time.Duration {
-	if interval <= 0 {
+	count := core.NewTrickplayGrid(duration, interval, 1).Cells
+	if count == 0 {
 		return nil
 	}
-	var out []time.Duration
-	for at := time.Duration(0); at < duration; at += interval {
-		out = append(out, at)
-	}
-	if duration > 0 && len(out) == 0 {
-		out = append(out, 0)
+	out := make([]time.Duration, count)
+	for i := range out {
+		out[i] = time.Duration(i) * interval
 	}
 	return out
 }

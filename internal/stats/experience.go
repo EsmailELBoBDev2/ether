@@ -275,7 +275,7 @@ func (s *Service) experienceRowsFilter(ctx context.Context, where, filter string
 		var measured, played, pictured, startFailed, events, uhd, hdr, remote int
 		var ttff, bufferMS, bytes int64
 		if err := rows.Scan(&p.ID, &p.UserID, &p.Username, &p.Title, &p.ChannelID, &p.ChannelName, &p.ChannelNumber, &p.Platform, &p.Device, &p.Decision, &p.Started, &p.Ended, &bytes, &p.WatchedMS, &p.DurationMS, &p.Completed, &p.Switches, &p.Error,
-			&measured, &pictured, &ttff, &startFailed, &events, &bufferMS, &p.downSwitches, &played, &p.sourceKbps, &uhd, &hdr, &remote, &p.Origin, &p.Release, &p.ReasonKind, &p.ReasonDetail, &p.QualityFallback, &p.SourceIndexer, &p.AttemptMS); err != nil {
+			&measured, &pictured, &ttff, &startFailed, &events, &bufferMS, &p.downSwitches, &played, &p.sourceKbps, &uhd, &hdr, &remote, &p.Origin, &p.Release, &p.ReasonKind, &p.ReasonDetail, &p.QualityFallback, &p.SourceIndexer, &p.AttemptMS, &p.DeliveryKind); err != nil {
 			return nil, err
 		}
 		p.Error = clampTimelineText(p.Error)

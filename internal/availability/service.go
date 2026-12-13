@@ -914,14 +914,12 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 	if err != nil || reason != "" {
 		return nil
 	}
-	var f core.ReleaseFeed
-	for _, src := range s.d.Feeds.FeedSources() {
-		if src.Name == r.Indexer || src.ID == r.Indexer {
-			f = src
-			break
-		}
-	}
+	sources := snapshotSources(s.d.Feeds.FeedSources())
+	f := sources.origin(r)
 	if f.ID == "" {
+		if !sources.canUseProbeOrigin(r) {
+			return nil
+		}
 		f = core.ReleaseFeed{ID: "probe", Name: cmp.Or(r.Indexer, "playback"), Generation: "probe", Protocol: r.Protocol, Supported: true}
 	}
 	if r.ID == "" {

@@ -669,7 +669,8 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 	if !moviePlayable && !showPlayable {
 		return nil
 	}
-	gp := s.currentGatePolicy()
+	input := s.discoverySnapshot()
+	gp := input.gatePolicy
 	var catGen uint64
 	hasWriteGen := false
 	if wg, ok := s.d.Catalog.(interface{ WriteGeneration() uint64 }); ok {
@@ -690,7 +691,7 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 	}
 
 	nowTS := now.Unix()
-	searchOnly := len(s.d.Feeds.FeedSources()) == 0
+	episodeFeed := input.hasRecentFeed(core.TypeEpisode, false)
 	movieWindow := time.Duration(cfg.EffectiveMovieEvidenceDays()) * 24 * time.Hour
 	var movieSince, epSince time.Time
 	if moviePlayable {
@@ -698,7 +699,7 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 	}
 	if showPlayable {
 		epSince = s.episodeGateCutoff
-		if !searchOnly {
+		if episodeFeed {
 			// Feeds supply late uploads. Only seed targeted first looks
 			// for recent and upcoming episodes on these installations.
 			recent := now.Add(-48 * time.Hour)
@@ -840,11 +841,15 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 		ex, seen := existing[t.Key]
 		// Checks from the former first-day gate must get one new first
 		// look on installs that cannot discover late releases from feeds.
-		if t.Type == core.TypeEpisode && ex.state != "found" && ex.windowEnd > 0 && searchOnly {
+		if t.Type == core.TypeEpisode && ex.state != "found" && ex.windowEnd > 0 && !input.hasRecentFeed(t.Type, t.IsAnime()) {
 			ex.checked, ex.next = 0, 0
 		}
-		if ex.state == "found" || (ex.checked > 0 && ex.state != "retry") {
+		rearm := t.Type == core.TypeEpisode && seen && ex.anchor != anchorTS && ex.checked > 0 && ex.checked < anchorTS
+		if ex.state == "found" || (ex.checked > 0 && ex.state != "retry" && !rearm) {
 			continue
+		}
+		if rearm {
+			ex.checked, ex.next, ex.state = 0, 0, ""
 		}
 		firstAt := max(nowTS, anchorTS)
 		wantPrio := basePrio
@@ -899,9 +904,11 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 				args = append(args, int64(u.key), u.kind, u.checked, u.next, u.anchor, u.windowEnd, u.priority, u.state, gp)
 			}
 			sb.WriteString(` ON CONFLICT(rating_key) DO UPDATE SET kind=excluded.kind,next_check=excluded.next_check,anchor_ts=excluded.anchor_ts,window_end_ts=excluded.window_end_ts,priority=excluded.priority,state=excluded.state,gate_policy=excluded.gate_policy,
- checked_at=excluded.checked_at,reason=CASE WHEN availability_title_checks.gate_policy<>excluded.gate_policy THEN '' ELSE availability_title_checks.reason END
+ checked_at=excluded.checked_at,reason=CASE WHEN availability_title_checks.gate_policy<>excluded.gate_policy OR excluded.checked_at=0 AND availability_title_checks.anchor_ts<>excluded.anchor_ts THEN '' ELSE availability_title_checks.reason END
  WHERE availability_title_checks.gate_policy<>excluded.gate_policy OR
- (availability_title_checks.checked_at=excluded.checked_at AND availability_title_checks.state<>'found')`)
+ (availability_title_checks.state<>'found' AND (
+  availability_title_checks.checked_at=excluded.checked_at OR
+  (excluded.kind='episode' AND excluded.checked_at=0 AND availability_title_checks.anchor_ts<>excluded.anchor_ts AND availability_title_checks.checked_at<excluded.anchor_ts)))`)
 			if _, err := tx.ExecContext(ctx, sb.String(), args...); err != nil {
 				return err
 			}

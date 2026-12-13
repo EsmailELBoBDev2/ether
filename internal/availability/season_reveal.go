@@ -295,9 +295,9 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 		return match, known
 	}
 
-	var feeds []core.ReleaseFeed
+	var feeds sourceSnapshot
 	if s.d.Feeds != nil {
-		feeds = s.d.Feeds.FeedSources()
+		feeds = snapshotSources(s.d.Feeds.FeedSources())
 	}
 	policy := s.policy()
 	gp := s.currentGatePolicy()
@@ -500,9 +500,9 @@ func ensureEpisodeTarget(accepted, raw core.Release, ep core.Title) core.Release
 	return accepted
 }
 
-func revealFeedFor(feeds []core.ReleaseFeed, r core.Release) core.ReleaseFeed {
-	src := feedFor(feeds, r)
-	if src.ID == "" {
+func revealFeedFor(feeds sourceSnapshot, r core.Release) core.ReleaseFeed {
+	src := feeds.origin(r)
+	if src.ID == "" && feeds.canUseProbeOrigin(r) {
 		src = core.ReleaseFeed{
 			ID:         "probe",
 			Name:       cmp.Or(r.Indexer, "probe"),

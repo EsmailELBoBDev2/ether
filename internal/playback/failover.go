@@ -2667,6 +2667,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		return cur, nil
 	}
 	beforePicture := s.exp.pictureAt.IsZero() && (!s.caps.NoPlaybackTelemetry || !s.startupReady)
+	if !fo.startup && !beforePicture {
+		ctx = core.WithDebridActiveRecovery(ctx)
+	}
 	replaceable := fo.ownerBlocked || s.replaceableLocked(unreadable || fo.repeatedStalls || fo.startup || (fo.sourceStarved && beforePicture))
 	picked := s.binding == core.SourceBindingExplicit
 	canSwapPick := picked && s.sourcePins == 0 && s.originalRevision == "" && !s.isKind()

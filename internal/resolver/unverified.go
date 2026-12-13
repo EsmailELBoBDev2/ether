@@ -126,7 +126,9 @@ func withUnverifiedPool(ctx context.Context) (context.Context, *unverifiedPool) 
 	}
 	if !core.IsSpeculative(ctx) && !core.IsBackgroundCheck(ctx) {
 		p.playDeadline = time.Now().Add(playStartDeadline)
-		ctx = core.WithDebridPlaybackDeadline(ctx, p.playDeadline)
+		if !core.IsDebridActiveRecovery(ctx) {
+			ctx = core.WithDebridPlaybackDeadline(ctx, p.playDeadline)
+		}
 	}
 	return context.WithValue(ctx, unverifiedPoolKey{}, p), p
 }

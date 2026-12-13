@@ -67,7 +67,7 @@ func (m *Manager) fetchAlternate(ctx context.Context, alt core.Release, fetch fu
 		return payload, nil
 	}
 	ctx = core.WithDebridFailover(ctx)
-	if alt.Protocol == core.ProtocolTorrent {
+	if alt.Protocol == core.ProtocolTorrent && !core.IsDebridActiveRecovery(ctx) {
 		ctx = core.WithDebridPlaybackDeadline(ctx, time.Now().Add(2*time.Second))
 	}
 	return fetch(ctx, alt)

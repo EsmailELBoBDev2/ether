@@ -649,6 +649,10 @@ export type SafetyPolicy = {
   pausedStopMinutes?: number;
   /** The Kids account switch's age group: preschool, family or teens. */
   kidsAge?: string;
+  /** Optional local Parents Guide playback filter, independent of age rating. */
+  contentGuideEnabled?: boolean;
+  contentGuideMax?: Record<string, string>;
+  contentGuideUnknown?: "allow" | "block";
 };
 
 function emptyPolicy(): SafetyPolicy {
@@ -669,6 +673,7 @@ export function normalizePolicy(p: Partial<SafetyPolicy> | null | undefined): Sa
     ...p,
     blockedGenres: p?.blockedGenres ?? [],
     blockedKeywords: p?.blockedKeywords ?? [],
+    contentGuideMax: { ...(p?.contentGuideMax ?? {}) },
     allowedTags: p?.allowedTags ?? [],
     excludedTags: p?.excludedTags ?? [],
     allowedHours: [...(p?.allowedHours ?? [])].sort((a, b) => a - b),

@@ -46,6 +46,17 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 		return frontend.PlayPlan{}, err
 	}
 	req.Viewer = confirmed
+	if b.deps.ContentGuideDecision != nil {
+		title := &core.Title{Key: req.Item}
+		if b.deps.Lookup != nil {
+			if found, lookupErr := b.deps.Lookup(ctx, req.Viewer, req.Device, req.Item); lookupErr == nil && found != nil {
+				title = found
+			}
+		}
+		if err := b.deps.ContentGuideDecision(ctx, req.Viewer, title); err != nil {
+			return frontend.PlayPlan{}, err
+		}
+	}
 	if !b.reservePlan(req.Viewer.ID) {
 		req.Caps.Protocol = req.Protocol
 		b.recordPlanLimit(req.Viewer, &core.Title{Key: req.Item}, req.Caps, requested)

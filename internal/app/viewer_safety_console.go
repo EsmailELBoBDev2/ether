@@ -44,6 +44,12 @@ type viewerSafetyDetail struct {
 	// is off but grant nothing then.
 	Parents  []viewerRef `json:"parents"`
 	ParentOf []viewerRef `json:"parentOf"`
+	ContentGuideAvailable bool `json:"contentGuideAvailable"`
+}
+
+func (a *App) contentGuidePluginAvailable(ctx context.Context) bool {
+	_, available := a.parentsGuideDetailRoute(ctx)
+	return available
 }
 
 // streamMessageResult says where a console message went.
@@ -171,7 +177,7 @@ func (a *App) viewerSafetyHandler() http.Handler {
 			safetyError(w, http.StatusInternalServerError, "could not read the viewer's limits")
 			return
 		}
-		out := viewerSafetyDetail{Kids: kids, Changes: changes, Parents: []viewerRef{}, ParentOf: []viewerRef{}}
+		out := viewerSafetyDetail{Kids: kids, Changes: changes, Parents: []viewerRef{}, ParentOf: []viewerRef{}, ContentGuideAvailable: a.contentGuidePluginAvailable(r.Context())}
 		if !u.IsOwner {
 			if watch, err := a.safety.WatchStatus(r.Context(), id, p, time.Now()); err == nil {
 				out.Watch = &watch

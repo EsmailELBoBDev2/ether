@@ -39,6 +39,8 @@ type KidsDefaults struct {
 	EpisodesInARow    int
 	Warnings          []LimitWarning
 	PausedStopMinutes int
+	ContentGuideMax   map[string]string
+	ContentGuideUnknown string
 }
 
 // NormalizeKidsAge returns age when it is an age group, else the default.
@@ -64,11 +66,31 @@ func kidsWarnings(minutes ...int) []LimitWarning {
 func KidsDefaultsFor(age string) KidsDefaults {
 	switch NormalizeKidsAge(age) {
 	case "preschool":
-		return KidsDefaults{Rating: contentrating.AllAges.Key(), SchoolDayMinutes: 60, WeekendMinutes: 90, Bedtime: "19:30", WeekendBedtime: "20:00", EpisodesInARow: 2, Warnings: kidsWarnings(10, 5, 1), PausedStopMinutes: 15}
+		return KidsDefaults{Rating: contentrating.AllAges.Key(), SchoolDayMinutes: 60, WeekendMinutes: 90, Bedtime: "19:30", WeekendBedtime: "20:00", EpisodesInARow: 2, Warnings: kidsWarnings(10, 5, 1), PausedStopMinutes: 15, ContentGuideMax: guideLimitsForAge("preschool"), ContentGuideUnknown: GuideUnknownBlock}
 	case "teens":
-		return KidsDefaults{Rating: contentrating.Teen.Key(), SchoolDayMinutes: 180, WeekendMinutes: 240, Bedtime: "22:00", WeekendBedtime: "23:00", EpisodesInARow: 4, Warnings: kidsWarnings(5, 1), PausedStopMinutes: 30}
+		return KidsDefaults{Rating: contentrating.Teen.Key(), SchoolDayMinutes: 180, WeekendMinutes: 240, Bedtime: "22:00", WeekendBedtime: "23:00", EpisodesInARow: 4, Warnings: kidsWarnings(5, 1), PausedStopMinutes: 30, ContentGuideMax: guideLimitsForAge("teens"), ContentGuideUnknown: GuideUnknownBlock}
 	}
-	return KidsDefaults{Rating: contentrating.Parental.Key(), SchoolDayMinutes: 120, WeekendMinutes: 180, Bedtime: "20:30", WeekendBedtime: "21:30", EpisodesInARow: 3, Warnings: kidsWarnings(10, 5, 1), PausedStopMinutes: 15}
+	return KidsDefaults{Rating: contentrating.Parental.Key(), SchoolDayMinutes: 120, WeekendMinutes: 180, Bedtime: "20:30", WeekendBedtime: "21:30", EpisodesInARow: 3, Warnings: kidsWarnings(10, 5, 1), PausedStopMinutes: 15, ContentGuideMax: guideLimitsForAge("family"), ContentGuideUnknown: GuideUnknownBlock}
+}
+
+func fillGuideLimits(current, want, prev map[string]string, hasPrev bool) (map[string]string, bool) {
+	out := cloneGuideLimits(current)
+	if out == nil {
+		out = map[string]string{}
+	}
+	changed := false
+	for _, category := range GuideCategories {
+		value, exists := out[category]
+		previous, hadPrevious := prev[category]
+		if next, ok := want[category]; ok && (!exists || (hasPrev && hadPrevious && value == previous)) && value != next {
+			out[category] = next
+			changed = true
+		}
+	}
+	if len(out) == 0 {
+		out = nil
+	}
+	return out, changed
 }
 
 // KidsRatingOK reports whether rating is a kids account's rating limit: set,
@@ -147,6 +169,16 @@ func ApplyKidsDefaults(p *Policy, prev, age string) []string {
 	note(fillInt(&p.DailyMinutesWeekend, want.WeekendMinutes, was.WeekendMinutes, hasPrev), "dailyLimit")
 	note(fillInt(&p.EpisodesInARow, want.EpisodesInARow, was.EpisodesInARow, hasPrev), "episodesInARow")
 	note(fillInt(&p.PausedStopMinutes, want.PausedStopMinutes, was.PausedStopMinutes, hasPrev), "pausedStop")
+	if next, changed := fillGuideLimits(p.ContentGuideMax, want.ContentGuideMax, was.ContentGuideMax, hasPrev); changed {
+		p.ContentGuideMax = next
+		note(true, "contentGuide")
+	}
+	if p.ContentGuideUnknown == "" || (hasPrev && p.ContentGuideUnknown == was.ContentGuideUnknown) {
+		if p.ContentGuideUnknown != want.ContentGuideUnknown {
+			p.ContentGuideUnknown = want.ContentGuideUnknown
+			note(true, "contentGuide")
+		}
+	}
 	switch {
 	case p.Bedtime == nil && len(p.AllowedHours) == 0:
 		// Old hourly schedules are the owner's own allowed times.
@@ -211,6 +243,19 @@ func ClearKidsDefaults(p *Policy, age string) []string {
 	if p.PausedStopMinutes == want.PausedStopMinutes {
 		p.PausedStopMinutes = 0
 		note("pausedStop")
+	}
+	for category, level := range want.ContentGuideMax {
+		if p.ContentGuideMax[category] == level {
+			delete(p.ContentGuideMax, category)
+			note("contentGuide")
+		}
+	}
+	if len(p.ContentGuideMax) == 0 {
+		p.ContentGuideMax = nil
+	}
+	if p.ContentGuideUnknown == want.ContentGuideUnknown {
+		p.ContentGuideUnknown = ""
+		note("contentGuide")
 	}
 	if b := p.Bedtime; b != nil && b.Time == want.Bedtime && b.WeekendTime == want.WeekendBedtime && (b.WakeTime == "" || b.WakeTime == kidsWakeTime) && len(b.Days) == 0 {
 		p.Bedtime = nil

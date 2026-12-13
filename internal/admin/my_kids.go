@@ -29,6 +29,9 @@ type MyKids interface {
 	// MessageKid messages every stream of the kid, and with stop stops
 	// them with the message as the reason.
 	MessageKid(ctx context.Context, parentID, kidID int64, message string, stop bool) (any, error)
+	// SelfContentGuide lets an adult manage only their own optional guide filter.
+	SelfContentGuide(ctx context.Context, viewerID int64) (any, error)
+	SaveSelfContentGuide(ctx context.Context, viewerID int64, fields map[string]json.RawMessage) (any, error)
 }
 
 // MyKidsInvalid is a parent request that breaks a rule; its text is shown
@@ -95,6 +98,25 @@ func (h *Handler) handleMyKids(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v, err := h.deps.MyKids.Kids(r.Context(), viewer.ID)
+	h.myKidsReply(w, r, v, err)
+}
+
+func (h *Handler) handleMyContentGuide(w http.ResponseWriter, r *http.Request) {
+	viewer, ok := h.myKidsParent(w, r)
+	if !ok {
+		return
+	}
+	if r.Method == http.MethodGet {
+		v, err := h.deps.MyKids.SelfContentGuide(r.Context(), viewer.ID)
+		h.myKidsReply(w, r, v, err)
+		return
+	}
+	var fields map[string]json.RawMessage
+	if decodeJSON(r, &fields) != nil || len(fields) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid", "invalid request")
+		return
+	}
+	v, err := h.deps.MyKids.SaveSelfContentGuide(r.Context(), viewer.ID, fields)
 	h.myKidsReply(w, r, v, err)
 }
 

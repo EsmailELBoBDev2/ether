@@ -65,6 +65,9 @@ type BrokerDeps struct {
 	// it replaces SelectTracks and must preserve the unscoped behavior.
 	SelectScopedTracks func(context.Context, *core.Viewer, core.Device, *core.Title, core.MediaInfo, core.DecideOptions, bool, bool) (core.DecideOptions, error)
 	Lookup             func(context.Context, *core.Viewer, core.Device, core.RatingKey) (*core.Title, error)
+	// ContentGuideDecision checks only locally cached guide facts and is used
+	// only for actual playback plans and opens, never for browse visibility.
+	ContentGuideDecision func(context.Context, *core.Viewer, *core.Title) error
 	// KindSource, when set, supplies non-catalogue plugin kind items: the
 	// projected title and an opener for its bytes. A plugin key in Plan is
 	// prepared through KindPlayback so it shares the decision, HLS and
@@ -763,6 +766,11 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if title == nil || title.Key != req.Item {
 		return frontend.PlayPlan{}, core.ErrNotFound
 	}
+	if play && b.deps.ContentGuideDecision != nil {
+		if err := b.deps.ContentGuideDecision(ctx, v, title); err != nil {
+			return frontend.PlayPlan{}, err
+		}
+	}
 	if b.titleUnreleased(ctx, title) {
 		err := &core.UnreleasedError{Title: title.Title, Date: title.Released}
 		b.emitAdmissionDenied(v, req.Item, title.Title, req.Caps, req.Device, string(req.Protocol), false, err)
@@ -1438,6 +1446,11 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	}
 	if title == nil || title.Key != p.request.Item {
 		return frontend.Session{}, core.ErrNotFound
+	}
+	if b.deps.ContentGuideDecision != nil {
+		if err := b.deps.ContentGuideDecision(ctx, v, title); err != nil {
+			return frontend.Session{}, err
+		}
 	}
 	if b.titleUnreleased(ctx, title) {
 		failureReason = &core.UnreleasedError{Title: title.Title, Date: title.Released}

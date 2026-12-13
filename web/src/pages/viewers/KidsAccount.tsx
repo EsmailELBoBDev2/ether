@@ -71,6 +71,7 @@ export type ViewerSafety = {
   parents?: ViewerRef[];
   /** Kids this viewer is a parent of. */
   parentOf?: ViewerRef[];
+  contentGuideAvailable?: boolean;
 };
 
 export type MessageResult = {
@@ -135,6 +136,72 @@ export const KIDS_AGES = localized(
       { value: "teens", label: t("Ages 13–17") },
     ] as const,
 );
+
+export const GUIDE_CATEGORIES = localized(
+  () =>
+    [
+      { key: "sex", label: t("Sex and nudity") },
+      { key: "violence", label: t("Violence and gore") },
+      { key: "profanity", label: t("Profanity") },
+      { key: "substances", label: t("Alcohol, drugs and smoking") },
+      { key: "frightening", label: t("Frightening scenes") },
+      { key: "other", label: t("Other content") },
+    ] as const,
+);
+export const GUIDE_LEVELS = localized(
+  () =>
+    [
+      { value: "none", label: t("None") },
+      { value: "mild", label: t("Mild") },
+      { value: "moderate", label: t("Moderate") },
+      { value: "severe", label: t("Severe") },
+      { value: "unlimited", label: t("No limit") },
+    ] as const,
+);
+
+/** Reused by the owner viewer settings and /ether/me self-service. */
+export function ContentGuideRows({
+  enabled,
+  limits,
+  unknown,
+  available,
+  onChange,
+  disabled = false,
+}: {
+  enabled: boolean;
+  limits: Record<string, string>;
+  unknown: "allow" | "block";
+  available: boolean;
+  onChange: (patch: Partial<Pick<SafetyPolicy, "contentGuideEnabled" | "contentGuideMax" | "contentGuideUnknown">>) => void;
+  disabled?: boolean;
+}) {
+  if (!available) return null;
+  return (
+    <div className="rounded-lg border border-border px-3">
+      <SettingsRow
+        title={t("Parents Guide limits")}
+        description={t("Check cached category severities before playback. This works independently of the age rating limit.")}
+        control={<Switch checked={enabled} disabled={disabled} aria-label={t("Use Parents Guide limits")} onChange={(e) => onChange({ contentGuideEnabled: e.currentTarget.checked })} />}
+      />
+      {enabled ? (
+        <>
+          {GUIDE_CATEGORIES.map(({ key, label }) => (
+            <SettingsRow key={key} title={label} control={
+              <Select className="w-36" aria-label={label} disabled={disabled} value={limits[key] || "unlimited"} onChange={(e) => onChange({ contentGuideMax: { ...limits, [key]: e.currentTarget.value } })}>
+                {GUIDE_LEVELS.map((level) => <option key={level.value} value={level.value}>{level.label}</option>)}
+              </Select>
+            } />
+          ))}
+          <SettingsRow title={t("No cached guide") } description={t("A guide is cached when someone opens the title details.")} control={
+            <Select className="w-36" aria-label={t("No cached guide")} disabled={disabled} value={unknown} onChange={(e) => onChange({ contentGuideUnknown: e.currentTarget.value as "allow" | "block" })}>
+              <option value="allow">{t("Allow playback")}</option><option value="block">{t("Block playback")}</option>
+            </Select>
+          } />
+        </>
+      ) : null}
+    </div>
+  );
+}
 
 /** The weekend choices: which days use the weekend limit and bedtime. */
 export const WEEKENDS = localized(

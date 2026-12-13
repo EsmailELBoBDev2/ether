@@ -37,6 +37,7 @@ import { ViewerTrakt } from "./sections/ViewerTrakt";
 import { ListText, normalizePolicy, type SafetyPolicy } from "./shared";
 import {
   BedtimeRows,
+  ContentGuideRows,
   KidsAccountRow,
   KidsSuggestLink,
   LimitMessageRows,
@@ -383,6 +384,13 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
                 onChanged={async () => {
                   await Promise.all([users.reload(), policy.reload(), safety.reload()]);
                 }}
+              />
+              <ContentGuideRows
+                enabled={Boolean(p.contentGuideEnabled)}
+                limits={p.contentGuideMax ?? {}}
+                unknown={p.contentGuideUnknown ?? "allow"}
+                available={Boolean(safety.data?.contentGuideAvailable)}
+                onChange={patchPolicy}
               />
               <ParentsRow
                 viewerId={id}

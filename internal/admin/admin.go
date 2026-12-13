@@ -598,6 +598,8 @@ func (h *Handler) routes() *route.Mux {
 	mux.HandleFunc("POST /api/me/favorites-mirror", h.portalFavoritesMirror)
 	mux.HandleFunc("GET /api/me/apps", h.portalConnectApps)
 	mux.HandleFunc("GET /api/me/kids", h.handleMyKids)
+	mux.HandleFunc("GET /api/me/content-guide", h.handleMyContentGuide)
+	mux.HandleFunc("PUT /api/me/content-guide", h.handleMyContentGuide)
 	mux.HandleFunc("GET /api/me/kids/{id}/policy", h.handleMyKidPolicy)
 	mux.HandleFunc("PUT /api/me/kids/{id}/policy", h.handleMyKidPolicy)
 	mux.HandleFunc("POST /api/me/kids/{id}/bonus", h.handleMyKidBonus)

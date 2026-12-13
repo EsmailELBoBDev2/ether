@@ -27,6 +27,63 @@ import (
 // myKidsPortal implements admin.MyKids.
 type myKidsPortal struct{ a *App }
 
+type selfContentGuideReply struct {
+	Enabled   bool              `json:"contentGuideEnabled"`
+	Limits    map[string]string `json:"contentGuideMax"`
+	Unknown   string            `json:"contentGuideUnknown"`
+	Available bool              `json:"contentGuideAvailable"`
+}
+
+func (m myKidsPortal) selfGuide(ctx context.Context, viewerID int64) (selfContentGuideReply, error) {
+	_, policy, status, err := m.a.kidsStatusOf(ctx, viewerID)
+	if err != nil {
+		return selfContentGuideReply{}, err
+	}
+	if status.State == "kids" {
+		return selfContentGuideReply{}, admin.MyKidsInvalid("A parent manages this account's Parents Guide limits.")
+	}
+	return selfContentGuideReply{
+		Enabled: policy.ContentGuideEnabled, Limits: cloneGuideMap(policy.ContentGuideMax),
+		Unknown: policy.ContentGuideUnknown, Available: m.a.contentGuidePluginAvailable(ctx),
+	}, nil
+}
+
+func (m myKidsPortal) SelfContentGuide(ctx context.Context, viewerID int64) (any, error) {
+	return m.selfGuide(ctx, viewerID)
+}
+
+func (m myKidsPortal) SaveSelfContentGuide(ctx context.Context, viewerID int64, fields map[string]json.RawMessage) (any, error) {
+	_, p, status, err := m.a.kidsStatusOf(ctx, viewerID)
+	if err != nil {
+		return nil, err
+	}
+	if status.State == "kids" {
+		return nil, admin.MyKidsInvalid("A parent manages this account's Parents Guide limits.")
+	}
+	for key, raw := range fields {
+		switch key {
+		case "contentGuideEnabled":
+			if err := json.Unmarshal(raw, &p.ContentGuideEnabled); err != nil {
+				return nil, admin.MyKidsInvalid("Choose whether to use Parents Guide limits.")
+			}
+		case "contentGuideMax":
+			if err := json.Unmarshal(raw, &p.ContentGuideMax); err != nil {
+				return nil, admin.MyKidsInvalid("Choose valid category limits.")
+			}
+		case "contentGuideUnknown":
+			if err := json.Unmarshal(raw, &p.ContentGuideUnknown); err != nil {
+				return nil, admin.MyKidsInvalid("Choose what to do when no guide is cached.")
+			}
+		default:
+			return nil, admin.MyKidsInvalid("Only Parents Guide settings can be changed here.")
+		}
+	}
+	if err := m.a.safety.Put(ctx, viewerID, p); err != nil {
+		return nil, admin.MyKidsInvalid(upperFirstText(err.Error()))
+	}
+	return m.selfGuide(ctx, viewerID)
+}
+
 // maxParentBonus is the most bonus time a parent adds at once: 12 hours.
 const maxParentBonus = 12 * 60
 
@@ -74,6 +131,9 @@ type parentPolicy struct {
 	PausedStopMinutes     int                   `json:"pausedStopMinutes"`
 	KidsAge               string                `json:"kidsAge"`
 	MaxContentRating      string                `json:"maxContentRating"`
+	ContentGuideEnabled   bool                  `json:"contentGuideEnabled"`
+	ContentGuideMax       map[string]string     `json:"contentGuideMax"`
+	ContentGuideUnknown   string                `json:"contentGuideUnknown"`
 }
 
 // parentPolicyReply is GET and PUT /api/me/kids/{id}/policy's answer. The
@@ -87,6 +147,7 @@ type parentPolicyReply struct {
 	// AllowedHours is true while the owner limits the kid to allowed
 	// hours instead of a bedtime; a parent cannot add a bedtime then.
 	AllowedHours bool `json:"allowedHours"`
+	ContentGuideAvailable bool `json:"contentGuideAvailable"`
 }
 
 func parentPolicyOf(kid *core.User, p safety.Policy) parentPolicyReply {
@@ -106,9 +167,13 @@ func parentPolicyOf(kid *core.User, p safety.Policy) parentPolicyReply {
 			PausedStopMinutes:     p.PausedStopMinutes,
 			KidsAge:               safety.NormalizeKidsAge(p.KidsAge),
 			MaxContentRating:      contentrating.LevelOf(kid.MaxContentRating).Key(),
+			ContentGuideEnabled:   p.ContentGuideEnabled,
+			ContentGuideMax:       cloneGuideMap(p.ContentGuideMax),
+			ContentGuideUnknown:   p.ContentGuideUnknown,
 		},
 		Timezone:     p.Timezone,
 		AllowedHours: p.Bedtime == nil && len(p.AllowedHours) > 0,
+		ContentGuideAvailable: false,
 	}
 	if out.Policy.Weekend == "" {
 		out.Policy.Weekend = core.WeekendSatSun
@@ -122,6 +187,12 @@ func parentPolicyOf(kid *core.User, p safety.Policy) parentPolicyReply {
 			out.Timezone = b.Timezone
 		}
 	}
+	return out
+}
+
+func cloneGuideMap(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for key, value := range in { out[key] = value }
 	return out
 }
 
@@ -177,7 +248,12 @@ func (m myKidsPortal) KidPolicy(ctx context.Context, parentID, kidID int64) (any
 	if err != nil {
 		return nil, err
 	}
-	return parentPolicyOf(kid, p), nil
+	return m.withGuideAvailability(ctx, parentPolicyOf(kid, p)), nil
+}
+
+func (m myKidsPortal) withGuideAvailability(ctx context.Context, reply parentPolicyReply) parentPolicyReply {
+	reply.ContentGuideAvailable = m.a.contentGuidePluginAvailable(ctx)
+	return reply
 }
 
 // parentEdit is a validated PUT: the fields named, and their values.
@@ -238,6 +314,25 @@ func decodeParentEdit(fields map[string]json.RawMessage) (parentEdit, error) {
 				}
 				edit.rating = contentrating.LevelOf(edit.body.MaxContentRating).Key()
 			}
+		case "contentGuideEnabled":
+			err = json.Unmarshal(raw, &edit.body.ContentGuideEnabled)
+		case "contentGuideMax":
+			err = json.Unmarshal(raw, &edit.body.ContentGuideMax)
+			if err == nil {
+				if len(edit.body.ContentGuideMax) > len(safety.GuideCategories) {
+					return edit, admin.MyKidsInvalid("Choose valid Parents Guide categories.")
+				}
+				for category, level := range edit.body.ContentGuideMax {
+					if !slices.Contains(safety.GuideCategories, category) || !slices.Contains(safety.GuideLevels, level) {
+						return edit, admin.MyKidsInvalid("Choose a valid Parents Guide severity for each category.")
+					}
+				}
+			}
+		case "contentGuideUnknown":
+			err = json.Unmarshal(raw, &edit.body.ContentGuideUnknown)
+			if err == nil && edit.body.ContentGuideUnknown != safety.GuideUnknownAllow && edit.body.ContentGuideUnknown != safety.GuideUnknownBlock {
+				return edit, admin.MyKidsInvalid("Choose whether to allow or block titles without a cached guide.")
+			}
 		default:
 			return edit, admin.MyKidsInvalid(fmt.Sprintf("Only the server owner can change %q.", key))
 		}
@@ -297,6 +392,9 @@ func (e parentEdit) apply(p *safety.Policy) error {
 	if e.fields["pausedStopMinutes"] {
 		p.PausedStopMinutes = e.body.PausedStopMinutes
 	}
+	if e.fields["contentGuideEnabled"] { p.ContentGuideEnabled = e.body.ContentGuideEnabled }
+	if e.fields["contentGuideMax"] { p.ContentGuideMax = cloneGuideMap(e.body.ContentGuideMax) }
+	if e.fields["contentGuideUnknown"] { p.ContentGuideUnknown = e.body.ContentGuideUnknown }
 	return nil
 }
 
@@ -362,7 +460,7 @@ func (m myKidsPortal) SaveKidPolicy(ctx context.Context, parentID, kidID int64, 
 			fmt.Sprintf("changed %s's %s", viewerDisplayName(kid), joinEnglish(changed)),
 			map[string]any{"kidId": kidID, "changed": changed})
 	}
-	return parentPolicyOf(kid, after), nil
+	return m.withGuideAvailability(ctx, parentPolicyOf(kid, after)), nil
 }
 
 // parentChanges names, in plain words, what differs between before and
@@ -381,6 +479,7 @@ func parentChanges(before, after safety.Policy, beforeRating, afterRating string
 	add(!reflect.DeepEqual(before.LimitWarnings, after.LimitWarnings) || before.LimitWarningsOff != after.LimitWarningsOff, "warnings")
 	add(before.BedtimeStopMessage != after.BedtimeStopMessage || before.LimitStopMessage != after.LimitStopMessage, "stop messages")
 	add(before.PausedStopMinutes != after.PausedStopMinutes, "paused stop")
+	add(before.ContentGuideEnabled != after.ContentGuideEnabled || !reflect.DeepEqual(before.ContentGuideMax, after.ContentGuideMax) || before.ContentGuideUnknown != after.ContentGuideUnknown, "Parents Guide limits")
 	add(safety.NormalizeKidsAge(before.KidsAge) != safety.NormalizeKidsAge(after.KidsAge), "age group")
 	add(contentrating.LevelOf(beforeRating) != contentrating.LevelOf(afterRating), "content rating")
 	return out

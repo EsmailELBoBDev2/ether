@@ -8,6 +8,7 @@ import { formatMinutes, parseTime } from "../../lib/format";
 import { normalizePolicy, type SafetyPolicy } from "../viewers/shared";
 import {
   BedtimeRows,
+  ContentGuideRows,
   BonusButtons,
   KIDS_AGES,
   LimitMessageRows,
@@ -51,6 +52,9 @@ type ParentPolicy = Pick<
   | "bedtimeStopMessage"
   | "limitStopMessage"
   | "pausedStopMinutes"
+  | "contentGuideEnabled"
+  | "contentGuideMax"
+  | "contentGuideUnknown"
 > & { kidsAge: string; maxContentRating: string };
 
 type PolicyReply = {
@@ -60,6 +64,7 @@ type PolicyReply = {
   timezone: string;
   /** The owner limits the kid to allowed hours, so a parent can't add a bedtime. */
   allowedHours: boolean;
+  contentGuideAvailable: boolean;
 };
 
 type Draft = SafetyPolicy & { kidsAge: string; maxContentRating: string };
@@ -77,6 +82,9 @@ const EDITABLE = [
   "bedtimeStopMessage",
   "limitStopMessage",
   "pausedStopMinutes",
+  "contentGuideEnabled",
+  "contentGuideMax",
+  "contentGuideUnknown",
   "maxContentRating",
 ] as const;
 
@@ -222,6 +230,14 @@ function KidSettings({
           </Select>
         }
       />
+      <ContentGuideRows
+        enabled={Boolean(draft.contentGuideEnabled)}
+        limits={draft.contentGuideMax ?? {}}
+        unknown={draft.contentGuideUnknown ?? "allow"}
+        available={reply.contentGuideAvailable}
+        disabled={saving}
+        onChange={patch}
+      />
       <WeekendRow policy={draft} onChange={patch} />
       <WatchTimeRows
         viewerId={kidId}
@@ -365,6 +381,7 @@ function KidCard({
 /** "My kids" on /ether/me. Only a viewer with at least one linked kid sees it. */
 export function MyKids({ token }: { token: string }) {
   const [kids, setKids] = useState<MyKid[] | null>(null);
+  const [selfGuide, setSelfGuide] = useState<{ contentGuideEnabled: boolean; contentGuideMax: Record<string, string>; contentGuideUnknown: "allow" | "block"; contentGuideAvailable: boolean } | null>(null);
   const load = useCallback(
     () =>
       call<{ kids?: unknown }>(token, "").then((r) =>
@@ -390,27 +407,63 @@ export function MyKids({ token }: { token: string }) {
       .catch(() => undefined);
   }, [load]);
 
-  if (!kids || kids.length === 0) return null;
+  useEffect(() => {
+    let active = true;
+    fetch("/ether/api/me/content-guide", { headers: { Authorization: `Bearer ${token}` } })
+      .then(async (res) => res.ok ? await res.json() as typeof selfGuide : null)
+      .then((data) => { if (active && data) setSelfGuide(data); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [token]);
+  const saveSelfGuide = async (patch: Partial<Pick<SafetyPolicy, "contentGuideEnabled" | "contentGuideMax" | "contentGuideUnknown">>) => {
+    const before = selfGuide;
+    setSelfGuide((current) => current ? { ...current, ...patch } : current);
+    try {
+      const res = await fetch("/ether/api/me/content-guide", {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Ether-Request": "1" },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) throw new Error("save failed");
+      setSelfGuide(await res.json());
+    } catch {
+      setSelfGuide(before);
+      toast.error(t("The request could not be completed. Try again."));
+    }
+  };
+
+  if ((!kids || kids.length === 0) && !selfGuide?.contentGuideAvailable) return null;
   return (
-    <SettingsSection
-      title={t("My kids")}
-      description={t(
-        "The server owner made you a parent of these kids. Change their watch time, bedtime and messages here.",
-      )}
-    >
-      <div className="divide-y divide-border">
-        {kids.map((kid) => (
-          <KidCard
-            key={kid.id}
-            token={token}
-            kid={kid}
-            onKid={(next) =>
-              setKids((all) => (all ?? []).map((k) => (k.id === next.id ? next : k)))
-            }
-            reload={reload}
+    <div className="space-y-4">
+      {selfGuide?.contentGuideAvailable ? (
+        <SettingsSection title={t("My Parents Guide limits")} description={t("Choose the content details that are acceptable for your account.")}>
+          <ContentGuideRows
+            enabled={selfGuide.contentGuideEnabled}
+            limits={selfGuide.contentGuideMax ?? {}}
+            unknown={selfGuide.contentGuideUnknown ?? "allow"}
+            available={selfGuide.contentGuideAvailable}
+            onChange={(patch) => void saveSelfGuide(patch)}
           />
-        ))}
-      </div>
-    </SettingsSection>
+        </SettingsSection>
+      ) : null}
+      {kids && kids.length > 0 ? (
+        <SettingsSection
+          title={t("My kids")}
+          description={t("The server owner made you a parent of these kids. Change their watch time, bedtime and messages here.")}
+        >
+          <div className="divide-y divide-border">
+            {kids.map((kid) => (
+              <KidCard
+                key={kid.id}
+                token={token}
+                kid={kid}
+                onKid={(next) => setKids((all) => (all ?? []).map((k) => (k.id === next.id ? next : k)))}
+                reload={reload}
+              />
+            ))}
+          </div>
+        </SettingsSection>
+      ) : null}
+    </div>
   );
 }

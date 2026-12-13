@@ -102,6 +102,15 @@ type Policy struct {
 	// last filled defaults for. It is a setting, not the kids status, which
 	// is always derived.
 	KidsAge string `json:"kidsAge,omitempty"`
+	// ContentGuideEnabled is independent of the Kids account and age-rating
+	// switches. Category thresholds may be prefilled from KidsAge while this
+	// remains off.
+	ContentGuideEnabled bool              `json:"contentGuideEnabled,omitempty"`
+	ContentGuideMax     map[string]string `json:"contentGuideMax,omitempty"`
+	// ContentGuideUnknown is "allow" or "block" when no cached guide exists.
+	// Empty means allow, so enabling a filter never blocks unknown titles by
+	// surprise.
+	ContentGuideUnknown string `json:"contentGuideUnknown,omitempty"`
 }
 
 // LimitWarning is one warning before a limit stops playback: Minutes before
@@ -246,6 +255,7 @@ func (s *Service) Get(id int64) Policy {
 	p.AllowedTags = append([]string(nil), p.AllowedTags...)
 	p.ExcludedTags = append([]string(nil), p.ExcludedTags...)
 	p.LimitWarnings = append([]LimitWarning(nil), p.LimitWarnings...)
+	p.ContentGuideMax = cloneGuideLimits(p.ContentGuideMax)
 	return p
 }
 
@@ -264,6 +274,7 @@ func (s *Service) All() map[int64]Policy {
 		p.AllowedTags = append([]string(nil), p.AllowedTags...)
 		p.ExcludedTags = append([]string(nil), p.ExcludedTags...)
 		p.LimitWarnings = append([]LimitWarning(nil), p.LimitWarnings...)
+		p.ContentGuideMax = cloneGuideLimits(p.ContentGuideMax)
 		out[id] = p
 	}
 	return out
@@ -300,6 +311,12 @@ func (p Policy) Validate() error {
 	}
 	if err := p.validateTimeLimits(); err != nil {
 		return err
+	}
+	if p.ContentGuideUnknown != "" && p.ContentGuideUnknown != GuideUnknownAllow && p.ContentGuideUnknown != GuideUnknownBlock {
+		return fmt.Errorf("unknown guide behavior must be allow or block")
+	}
+	if !validGuideLimits(p.ContentGuideMax) {
+		return fmt.Errorf("invalid content guide category or severity")
 	}
 	for _, tags := range [][]string{p.AllowedTags, p.ExcludedTags} {
 		if len(tags) > maxPolicyTags {
@@ -359,6 +376,7 @@ func (s *Service) Put(ctx context.Context, id int64, p Policy) error {
 	p.AllowedTags = normalizePolicyTags(p.AllowedTags)
 	p.ExcludedTags = normalizePolicyTags(p.ExcludedTags)
 	p.LimitWarnings = normalizeLimitWarnings(p.LimitWarnings)
+	p.ContentGuideMax = cloneGuideLimits(p.ContentGuideMax)
 	p.LimitStopMessage = strings.TrimSpace(p.LimitStopMessage)
 	p.BedtimeStopMessage = strings.TrimSpace(p.BedtimeStopMessage)
 	if id == 0 {
@@ -776,7 +794,7 @@ func (s *Service) Restricted(u *core.User) bool {
 	p := s.ForUser(u)
 	share := s.shareFor(u)
 	return p.Bedtime != nil || len(p.AllowedHours) > 0 || u.MaxContentRating != "" || len(u.AllowedLibraries) > 0 || len(p.BlockedGenres) > 0 || len(p.BlockedKeywords) > 0 ||
-		len(p.AllowedTags) > 0 || len(p.ExcludedTags) > 0 || p.HasWatchLimits() ||
+		len(p.AllowedTags) > 0 || len(p.ExcludedTags) > 0 || p.HasWatchLimits() || p.ContentGuideEnabled ||
 		share.FilterMovies != "" || share.FilterTelevision != ""
 }
 

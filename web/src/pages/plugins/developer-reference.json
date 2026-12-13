@@ -2309,7 +2309,7 @@
   },
   {
     "path": "internal/plugins/host.go#host",
-    "code": "// host implements Host for one plugin. Grants are re-read on every call,\n// so a revoke takes effect mid-call. Writes are journalled with their\n// inverse; in shadow mode they are recorded without applying.\ntype host struct {\n\tm      *Manager\n\tplugin string\n}"
+    "code": "// host implements Host for one plugin. Every call checks authorization\n// against the current revision. Writes are journalled with their inverse;\n// in shadow mode they are recorded without applying.\ntype host struct {\n\tm      *Manager\n\tplugin string\n}"
   },
   {
     "path": "internal/plugins/host.go#readOnlyToolContextKey.fields.md",
@@ -2497,7 +2497,7 @@
   },
   {
     "path": "internal/plugins/host.go#*host.ViewerGranted",
-    "code": "func (h *host) ViewerGranted(ctx context.Context) (json.RawMessage, error) {\n\tr, g, err := h.record(ctx)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tp := r.Manifest.Ether.Permissions.Viewers\n\thistory := normLevel(p.WatchHistory)\n\tallowed := (!g.revoked(\"viewers.watch_history\") \u0026\u0026 (history == \"all\" || history == \"granted_viewers\")) || (!g.revoked(\"viewers.identity\") \u0026\u0026 normLevel(p.Identity) != \"none\")\n\tif !allowed || len(g.Viewers) == 0 {\n\t\treturn json.RawMessage(`[]`), nil\n\t}\n\tif h.m.deps.Backends.ViewerNames == nil {\n\t\treturn nil, ErrUnavailable\n\t}\n\treturn h.m.deps.Backends.ViewerNames(ctx, g.Viewers)\n}"
+    "code": "func (h *host) ViewerGranted(ctx context.Context) (json.RawMessage, error) {\n\tr, g, err := h.record(ctx)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tp := r.Manifest.Ether.Permissions.Viewers\n\thistory := normLevel(p.WatchHistory)\n\tallowed := (!g.revoked(\"viewers.watch_history\") \u0026\u0026 (history == \"all\" || history == \"granted_viewers\")) || (!g.revoked(\"viewers.identity\") \u0026\u0026 normLevel(p.Identity) != \"none\")\n\tif !allowed || len(g.Viewers) == 0 {\n\t\treturn json.RawMessage(`[]`), nil\n\t}\n\tif h.m.deps.Backends.ViewerNames == nil {\n\t\treturn nil, ErrUnavailable\n\t}\n\treturn h.m.deps.Backends.ViewerNames(ctx, slices.Clone(g.Viewers))\n}"
   },
   {
     "path": "internal/plugins/host.go#*host.ViewerHistory",

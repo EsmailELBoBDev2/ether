@@ -329,8 +329,14 @@ func New(deps Deps) (*Manager, error) {
 	// its notification is lost. A healthy cluster invalidates immediately.
 	if deps.Bus != nil || store.DialectOf(deps.DB) == store.Postgres {
 		m.store.settingsCacheTTL = 5 * time.Second
+		m.store.hostAccessCacheTTL = m.store.settingsCacheTTL
 	}
 	if deps.Bus != nil {
+		m.store.publishHostAccessChange = func(ctx context.Context) {
+			if err := publishHostAccessChange(ctx, deps.Bus, m.busOrigin); err != nil {
+				m.log.WarnContext(ctx, "publish plugin host access invalidation", "err", err)
+			}
+		}
 		m.store.publishSettingsChange = func(ctx context.Context) {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), clusterbus.PublishTimeout)
 			defer cancel()
@@ -441,14 +447,21 @@ func (m *Manager) SubscribeInvalidations() func() {
 	if m.deps.Bus == nil {
 		return func() {}
 	}
+	unsubscribeHostAccess := m.deps.Bus.Subscribe(pluginHostAccessInvalidation, func(origin []byte) {
+		if string(origin) != m.busOrigin {
+			m.store.invalidateHostAccess()
+		}
+	})
 	unsubscribeSettings := m.deps.Bus.Subscribe(pluginSettingsInvalidation, func(origin []byte) {
 		if string(origin) != m.busOrigin {
 			m.store.invalidateSettings()
+			m.store.invalidateHostAccess()
 			m.forgetAllSeasons()
 		}
 	})
 	unsubscribeResync := m.deps.Bus.Subscribe(clusterbus.TopicResync, func([]byte) {
 		m.store.invalidateSettings()
+		m.store.invalidateHostAccess()
 		m.forgetAllSeasons()
 	})
 	unsubscribePlugins := m.deps.Bus.Subscribe("invalidate:plugins", func(origin []byte) {
@@ -456,6 +469,7 @@ func (m *Manager) SubscribeInvalidations() func() {
 			return
 		}
 		m.store.invalidateSettings()
+		m.store.invalidateHostAccess()
 		m.forgetAllSeasons()
 		if m.deps.OnRecordsChanged != nil {
 			defer m.deps.OnRecordsChanged()
@@ -520,6 +534,7 @@ func (m *Manager) SubscribeInvalidations() func() {
 		}
 	})
 	return func() {
+		unsubscribeHostAccess()
 		unsubscribePlugins()
 		unsubscribeSettings()
 		unsubscribeResync()
@@ -1906,6 +1921,5 @@ func (m *Manager) Prune(ctx context.Context) (int64, error) {
 // CompleteLibraryRebuildApproval clears the install approval after each kind
 // has durably queued its own rebuild. A newer install owns its own approval.
 func (m *Manager) CompleteLibraryRebuildApproval(ctx context.Context, r Record) error {
-	_, err := m.store.db.ExecContext(ctx, `UPDATE plugins_installed SET replace_libraries = 0 WHERE id = ? AND manifest = ?`, r.ID, string(r.ManifestRaw))
-	return err
+	return m.store.writeHostAccess(ctx, `UPDATE plugins_installed SET replace_libraries = 0 WHERE id = ? AND manifest = ?`, r.ID, string(r.ManifestRaw))
 }

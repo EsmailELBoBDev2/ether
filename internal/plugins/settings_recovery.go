@@ -64,6 +64,7 @@ func (m *Manager) PrepareSettings(ctx context.Context) error {
 					nextRetry: m.now().Add(settingsRetryInitial),
 					retryable: !errors.Is(err, errInvalidStoredSettings),
 				})
+				m.store.invalidateHostAccess()
 				m.log.Error("plugins: saved settings could not be prepared", "plugin", r.ID, "err", err)
 			}
 		}

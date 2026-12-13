@@ -190,6 +190,7 @@ var tierUntouchedTables = []string{
 	"maintenance_task", // Maintenance task scheduling and status.
 	// Sealed playback reservations name a session and generation, never a title.
 	"clusterplayback_unpublished",
+	"plexwatch_pms_export_clock",
 	"transcode_decode_caps", // Device capabilities hold no title references.
 	// Per-viewer Home generations hold no title references.
 	"state_watch_listing", "state_continue_hidden_revision", "state_playlists_revision", "watchlist_items_revision",

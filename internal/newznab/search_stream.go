@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"sync"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -172,99 +173,154 @@ func (h *headCapture) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Decode complete JSON objects as they arrive, including nested RSS/channel
-// envelopes. Final parsing retains the existing error-document semantics.
+// The same decoder builds the final slice and publishes each recognized
+// item. The RSS envelope can stream while the body is still arriving.
 func parseJSONStream(r io.Reader, indexer string, emit func([]core.Release)) ([]core.Release, error) {
 	dec := json.NewDecoder(r)
 	dec.UseNumber()
 	type position uint8
 	const (
-		container position = iota
-		listElement
-		namedItem
-		itemField
+		root position = iota
+		rss
+		channel
+		items
+		item
+		arrayEntry
+		wrapper
 	)
-	var walk func(int, position) (any, error)
-	walk = func(depth int, pos position) (any, error) {
+	var out []core.Release
+	published := 0
+	publish := func() {
+		if emit != nil && published < len(out) {
+			// Callers may stamp categories or filter the batch in place.
+			emit(append([]core.Release(nil), out[published:]...))
+			published = len(out)
+		}
+	}
+	var walk func(position, int, bool) error
+	walk = func(pos position, depth int, early bool) error {
 		if depth > 64 {
-			return nil, fmt.Errorf("newznab: JSON nesting exceeds limit")
+			return fmt.Errorf("JSON nesting exceeds limit")
 		}
 		tok, err := dec.Token()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		switch tok {
+		case json.Delim('['):
+			child := arrayEntry
+			if pos == items || pos == item {
+				child = item
+			}
+			for dec.More() {
+				if err := walk(child, depth+1, early || pos == root); err != nil {
+					return err
+				}
+			}
 		case json.Delim('{'):
-			obj := map[string]any{}
+			var fields map[string]any
+			if pos == items || pos == item || pos == arrayEntry {
+				fields = make(map[string]any)
+			}
 			for dec.More() {
 				k, err := dec.Token()
 				if err != nil {
-					return nil, err
+					return err
 				}
-				key, ok := k.(string)
-				if !ok {
-					return nil, fmt.Errorf("newznab: invalid JSON key")
+				key := k.(string)
+				if pos == root && key == "error" {
+					var value any
+					if err := dec.Decode(&value); err != nil {
+						return err
+					}
+					if err := jsonFeedError(value); err != nil {
+						return err
+					}
+					continue
 				}
-				child := itemField
-				if pos == container {
-					child = container
-					if key == "item" {
-						child = namedItem
+				if pos != items && pos != item {
+					switch key {
+					case "rss":
+						if pos == root || pos == arrayEntry {
+							if err := walk(rss, depth+1, true); err != nil {
+								return err
+							}
+							continue
+						}
+					case "channel":
+						if err := walk(channel, depth+1, early); err != nil {
+							return err
+						}
+						continue
+					case "item":
+						if err := walk(items, depth+1, early); err != nil {
+							return err
+						}
+						continue
+					case "items", "releases", "results", "data":
+						if pos == root || pos == wrapper || pos == arrayEntry {
+							if err := walk(wrapper, depth+1, early); err != nil {
+								return err
+							}
+							continue
+						}
 					}
 				}
-				v, err := walk(depth+1, child)
-				if err != nil {
-					return nil, err
-				}
-				obj[key] = v
-			}
-			if _, err := dec.Token(); err != nil {
-				return nil, err
-			}
-			if emit != nil && (pos == listElement || pos == namedItem) {
-				if _, hasTitle := obj["title"]; hasTitle {
-					emit(jsonItemReleases([]map[string]any{obj}, indexer))
-				} else if pos == listElement {
-					if items := findItems(obj); len(items) > 0 {
-						emit(jsonItemReleases(items, indexer))
+				if fields != nil {
+					var value any
+					if err := dec.Decode(&value); err != nil {
+						return err
+					}
+					fields[key] = value
+				} else {
+					var ignored json.RawMessage
+					if err := dec.Decode(&ignored); err != nil {
+						return err
 					}
 				}
 			}
-			return obj, nil
-		case json.Delim('['):
-			var values []any
-			child := listElement
-			if pos == itemField {
-				child = itemField
-			}
-			for dec.More() {
-				v, err := walk(depth+1, child)
-				if err != nil {
-					return nil, err
-				}
-				values = append(values, v)
-			}
 			if _, err := dec.Token(); err != nil {
-				return nil, err
+				return err
 			}
-			return values, nil
+			if _, hasTitle := fields["title"]; pos == items || hasTitle {
+				out = append(out, decodeJSONItem(fields, indexer))
+				if early {
+					publish()
+				}
+			}
+			return nil
 		default:
-			return tok, nil
+			return nil
 		}
+		_, err = dec.Token()
+		return err
 	}
-	root, err := walk(0, container)
-	if err != nil {
+	// Flat JSON objects can mix item arrays and a top-level error. Hold their
+	// callbacks until that object is complete.
+	if err := walk(root, 0, false); err != nil {
+		if apiErr, ok := err.(*APIError); ok {
+			return nil, apiErr
+		}
 		return nil, fmt.Errorf("newznab: parse JSON response: %w", err)
 	}
-	if _, err = dec.Token(); err != io.EOF {
-		if err == nil {
-			err = fmt.Errorf("trailing JSON data")
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("newznab: unexpected data after JSON response")
+	}
+	publish()
+	return out, nil
+}
+
+func jsonFeedError(value any) error {
+	switch v := value.(type) {
+	case nil:
+		return nil
+	case map[string]any:
+		if attrs, ok := v["@attributes"].(map[string]any); ok {
+			v = attrs
 		}
-		return nil, err
+		code, _ := strconv.Atoi(asString(v["code"]))
+		return documentError(code, asString(v["description"]))
+	default:
+		return documentError(0, "indexer returned an error")
 	}
-	data, err := json.Marshal(root)
-	if err != nil {
-		return nil, err
-	}
-	return parseJSONFeed(data, indexer)
 }

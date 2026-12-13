@@ -410,68 +410,47 @@ var cachedOnKinds = map[string]string{
 // --- JSON ---
 
 func parseJSONFeed(body []byte, indexer string) ([]core.Release, error) {
-	var root any
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	if err := dec.Decode(&root); err != nil {
-		return nil, fmt.Errorf("newznab: parse json response: %w", err)
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, fmt.Errorf("newznab: unexpected data after JSON response")
-	}
-	if m, ok := root.(map[string]any); ok {
-		if e, ok := m["error"]; ok {
-			if em, ok := e.(map[string]any); ok {
-				code := 0
-				if cv, ok := em["@attributes"].(map[string]any); ok {
-					code, _ = strconv.Atoi(asString(cv["code"]))
-					return nil, documentError(code, asString(cv["description"]))
-				}
-				code, _ = strconv.Atoi(asString(em["code"]))
-				return nil, documentError(code, asString(em["description"]))
-			}
-		}
-	}
-	return jsonItemReleases(findItems(root), indexer), nil
+	return parseJSONStream(bytes.NewReader(body), indexer, nil)
 }
 
-func jsonItemReleases(items []map[string]any, indexer string) []core.Release {
-	out := make([]core.Release, 0, len(items))
-	for _, it := range items {
-		r := rawItem{
-			title:      asString(it["title"]),
-			guid:       asString(it["guid"]),
-			link:       asString(it["link"]),
-			pubDate:    asString(it["pubDate"]),
-			poster:     asString(it["poster"]),
-			usenetDate: asString(it["usenetDate"]),
-		}
-		if r.usenetDate == "" {
-			r.usenetDate = asString(it["usenetdate"])
-		}
-		if g, ok := it["guid"].(map[string]any); ok {
-			r.guid = asString(g["#text"])
-		}
-		r.addSize(asString(it["size"]))
-		r.addJSONCategory(it["category"])
-		enc := it["enclosure"]
-		if list, ok := enc.([]any); ok {
-			for _, candidate := range list {
-				r.addJSONEnclosure(candidate)
-			}
-		} else {
-			r.addJSONEnclosure(enc)
-		}
-		for _, a := range attrList(it) {
-			val := asString(a["value"])
-			if val == "" {
-				val = asString(a["number"])
-			}
-			applyAttr(&r, strings.ToLower(asString(a["name"])), val)
-		}
-		out = append(out, r.toRelease(indexer))
+func decodeJSONItem(it map[string]any, indexer string) core.Release {
+	r := rawItem{
+		title:      asString(it["title"]),
+		guid:       asString(it["guid"]),
+		link:       asString(it["link"]),
+		pubDate:    asString(it["pubDate"]),
+		poster:     asString(it["poster"]),
+		usenetDate: asString(it["usenetDate"]),
 	}
-	return out
+	if r.usenetDate == "" {
+		r.usenetDate = asString(it["usenetdate"])
+	}
+	if g, ok := it["guid"].(map[string]any); ok {
+		r.guid = asString(g["#text"])
+	}
+	r.addSize(asString(it["size"]))
+	r.addJSONCategory(it["category"])
+	enc := it["enclosure"]
+	if list, ok := enc.([]any); ok {
+		for _, candidate := range list {
+			r.addJSONEnclosure(candidate)
+		}
+	} else {
+		r.addJSONEnclosure(enc)
+	}
+	for _, a := range attrList(it) {
+		name := strings.ToLower(strings.TrimSpace(asString(a["name"])))
+		value := a["value"]
+		if asString(value) == "" {
+			value = a["number"]
+		}
+		if name == "category" {
+			r.addJSONCategory(value)
+		} else {
+			applyAttr(&r, name, asString(value))
+		}
+	}
+	return r.toRelease(indexer)
 }
 
 func (r *rawItem) addJSONCategory(value any) {
@@ -536,38 +515,6 @@ func attrList(item map[string]any) []map[string]any {
 		}
 	}
 	return out
-}
-
-func findItems(v any) []map[string]any {
-	switch vv := v.(type) {
-	case []any:
-		var out []map[string]any
-		for _, e := range vv {
-			if m, ok := e.(map[string]any); ok {
-				if _, hasTitle := m["title"]; hasTitle {
-					out = append(out, m)
-				} else {
-					out = append(out, findItems(e)...)
-				}
-			}
-		}
-		return out
-	case map[string]any:
-		if raw, ok := vv["item"]; ok {
-			// XML-to-JSON converters emit a lone result as an object,
-			// not a one-element array.
-			if m, ok := raw.(map[string]any); ok {
-				return []map[string]any{m}
-			}
-			return findItems(raw)
-		}
-		for _, e := range vv {
-			if got := findItems(e); len(got) > 0 {
-				return got
-			}
-		}
-	}
-	return nil
 }
 
 func asString(v any) string {

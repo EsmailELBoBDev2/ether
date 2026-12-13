@@ -46,6 +46,15 @@ func (i *instance) readLiveCursor(r *http.Request, scope, query string) (liveCur
 	return c, nil
 }
 
+// boundedNextOffset advances by the number of consumed results. The maximum
+// is exclusive, matching the first offset the endpoint cannot serve.
+func boundedNextOffset(offset, consumed, maximum int) (int, bool) {
+	if offset < 0 || offset >= maximum || consumed <= 0 || consumed >= maximum-offset {
+		return 0, false
+	}
+	return offset + consumed, true
+}
+
 func (i *instance) nextLiveCursor(c liveCursor, offset int, snapshot string) (string, error) {
 	c.Offset, c.Snapshot = offset, snapshot
 	b, err := json.Marshal(c)

@@ -187,6 +187,8 @@ func ProjectWithText(item core.KindItem, decl plugins.MediaKindMeta, present cor
 		if t.Year == 0 {
 			t.Year = t.Released.Year()
 		}
+	} else {
+		t.StoredReleaseTimestamp = item.Released
 	}
 
 	if level.Presentation != nil {

@@ -62,7 +62,7 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 			continue
 		}
 		col, kind, desc, defaultDesc := parseBrowseSort(q)
-		if !q.NoTotal || q.CheapTotal || strings.TrimSpace(q.Cursor) != "" || q.Hidden || (kind == "last_viewed" || kind == "field") {
+		if (col == "released" && q.CollectionID > 0) || !q.NoTotal || q.CheapTotal || strings.TrimSpace(q.Cursor) != "" || q.Hidden || (kind == "last_viewed" || kind == "field") {
 			fallbacks = append(fallbacks, i)
 			continue
 		}
@@ -140,6 +140,21 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 					dir := "ASC"
 					if e.desc {
 						dir = "DESC"
+					}
+					if e.col == "released" {
+						var segments []string
+						armArgs = append(armArgs, ei)
+						for _, span := range releaseBrowseRanges(e.plan, browseCursor{}, e.desc) {
+							query, args := e.plan.pageSQLAndArgs(isPG, "i.item_ref,i.released AS sort_col", span.where, span.args, browseOrderBy(e.col, e.desc), e.limit+1)
+							segments = append(segments, "SELECT * FROM ("+query+") release_segment")
+							armArgs = append(armArgs, args...)
+						}
+						// Only the three bounded index pages reach the window.
+						arms[armIdx] = "SELECT * FROM (SELECT CAST(? AS INTEGER) AS shelf_idx, sub.item_ref, ROW_NUMBER() OVER (ORDER BY " +
+							core.ReleaseDateOrderSQL("sub.sort_col", e.desc) + ", sub.item_ref ASC) AS pos FROM (" +
+							strings.Join(segments, " UNION ALL ") + ") sub ORDER BY pos LIMIT ?) release_arm"
+						armArgs = append(armArgs, e.limit+1)
+						continue
 					}
 					var subSQL string
 					if e.plan.matchSort != "" {

@@ -69,7 +69,7 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 	if (tally.totalExact && tally.total == 0) || tally.knownEmpty {
 		return "", 0, true, nil
 	}
-	if q.CollectionID > 0 {
+	if q.CollectionID > 0 && col != "released" {
 		next, skipped, indexed, err := s.skipRankedCollection(ctx, q, col, kind, desc, parsed, n, tally, nil)
 		if indexed || err != nil {
 			return next, skipped, indexed, err
@@ -88,6 +88,9 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 	}
 	if plan.empty {
 		return "", 0, true, nil
+	}
+	if col == "released" {
+		return s.skipReleased(ctx, plan, parsed, desc, n)
 	}
 	// When there is no stored histogram for these predicates, count
 	// admission within the rank ranges. For a small indexed candidate

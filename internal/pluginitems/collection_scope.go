@@ -292,6 +292,9 @@ func collectionIndexTable(isPG bool, orderBy string) string {
 			fields := strings.Fields(orderBy)
 			column := strings.TrimPrefix(fields[0], "i.")
 			index = "plugin_collection_" + column + "_asc"
+			if column == "released" && fields[1] == "DESC," {
+				index = "plugin_collection_released_desc"
+			}
 		}
 		from += " INDEXED BY " + index
 	}

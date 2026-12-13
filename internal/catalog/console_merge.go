@@ -42,7 +42,7 @@ func (c *Catalog) consoleMergedKeys(ctx context.Context, where string, args []an
 		if err != nil {
 			return nil, err
 		}
-		rows, err := c.db.QueryContext(ctx, `SELECT `+strings.Join(columns, ",")+` FROM catalog_titles t`+hint+` WHERE `+typedWhere+` AND t.type=? ORDER BY `+browseOrder(q)+`,t.key ASC LIMIT ?`, append(append([]any{}, typedArgs...), string(typ), offset+limit)...)
+		rows, err := c.db.QueryContext(ctx, `SELECT `+strings.Join(columns, ",")+` FROM catalog_titles t`+hint+` WHERE `+typedWhere+` AND t.type=? ORDER BY `+browseOrder(q)+`, t.key ASC LIMIT ?`, append(append([]any{}, typedArgs...), string(typ), offset+limit)...)
 		if err != nil {
 			return nil, err
 		}
@@ -67,6 +67,12 @@ func (c *Catalog) consoleMergedKeys(ctx context.Context, where string, args []an
 	}
 	slices.SortStableFunc(all, func(a, b row) int {
 		for i, s := range specs {
+			if i == 0 {
+				if v := compareBrowseValue(a.vals[i], b.vals[i], s); v != 0 {
+					return v
+				}
+				continue
+			}
 			if v := compareSQL(a.vals[i], b.vals[i]); v != 0 {
 				if s.Desc {
 					return -v

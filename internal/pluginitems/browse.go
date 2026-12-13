@@ -200,6 +200,7 @@ type browseQueryPlan struct {
 func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageArgs []any, orderBy string, limitPlusOne int, offsets ...int) (string, []any) {
 	if p.collectionID > 0 {
 		from := collectionIndexSource(isPG, orderBy)
+		releaseOrder := strings.HasPrefix(orderBy, "i.released ")
 		where, args := collectionPredicate(p.collectionID, p.libraryID)
 		if p.collectionDriver != nil {
 			offset := 0
@@ -208,7 +209,7 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 			}
 			from = collectionFacetEntries(isPG, p.collectionDriver.cteSQL)
 			order := strings.ReplaceAll(orderBy, "i.", "r.")
-			if strings.Contains(order, " DESC,") {
+			if !releaseOrder && strings.Contains(order, " DESC,") {
 				order = strings.Replace(order, "r.item_ref ASC", "r.item_ref DESC", 1)
 			}
 			if strings.HasPrefix(cols, "i.") {
@@ -224,7 +225,7 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 		baseLen := len(p.baseWhere)
 		keyset := pageWhere[baseLen:]
 		order := strings.ReplaceAll(orderBy, "i.", "r.")
-		if strings.Contains(order, ",") && strings.Contains(order, " DESC,") {
+		if !releaseOrder && strings.Contains(order, ",") && strings.Contains(order, " DESC,") {
 			order = strings.Replace(order, "r.item_ref ASC", "r.item_ref DESC", 1)
 		}
 		offset := 0
@@ -236,6 +237,9 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 			bandColumn, index, first, last := "rating_level", "plugin_collection_rating_"+field, 1, p.ratingCap
 			if p.scoreFloor > 0 && p.scoreFloor <= 10 {
 				bandColumn, index, first, last = "score_band", "plugin_collection_score_"+field, p.scoreFloor, 10
+			}
+			if releaseOrder && strings.Contains(order, " DESC,") {
+				index += "_desc"
 			}
 			driver := "plugin_collection_items r"
 			if !isPG {
@@ -256,7 +260,11 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 			if strings.Contains(order, " DESC,") {
 				direction = "DESC"
 			}
-			merged := "WITH keys AS (" + strings.Join(arms, " UNION ALL ") + "), chosen AS (SELECT * FROM keys ORDER BY order_value " + direction + ",item_ref " + direction + " LIMIT ? OFFSET ?)"
+			tieDirection := direction
+			if releaseOrder {
+				tieDirection = "ASC"
+			}
+			merged := "WITH keys AS (" + strings.Join(arms, " UNION ALL ") + "), chosen AS (SELECT * FROM keys ORDER BY order_value " + direction + ",item_ref " + tieDirection + " LIMIT ? OFFSET ?)"
 			picked := collectionEntryJoin(isPG, "chosen k JOIN plugin_collection_items r ON r.collection_id=? AND r.item_ref=k.item_ref")
 			return merged + " SELECT " + collectionProjectedCols(cols) + " FROM " + picked + " ORDER BY " + order,
 				append(mergedArgs, limitPlusOne, offset, p.collectionID)
@@ -764,20 +772,25 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 		return s.browseIndexedField(ctx, q, plan, tally, fieldSort, parsedCursor, hasFacets, parentRef, level, desc, limit)
 	}
 
-	pageWhere := plan.baseWhere
-	pageArgs := append([]any(nil), plan.baseArgs...)
+	var items []core.KindItem
+	if col == "released" {
+		items, err = s.browseReleased(ctx, plan, parsedCursor, desc, limit+1)
+	} else {
+		pageWhere := plan.baseWhere
+		pageArgs := append([]any(nil), plan.baseArgs...)
 
-	if hasCursor {
-		where, args := q.browseKeyset(col, kind, desc, parsedCursor)
-		pageWhere += where
-		pageArgs = append(pageArgs, args...)
+		if hasCursor {
+			where, args := q.browseKeyset(col, kind, desc, parsedCursor)
+			pageWhere += where
+			pageArgs = append(pageArgs, args...)
+		}
+
+		orderBy := browseOrderBy(col, desc)
+		isPG := store.DialectOf(s.db) == store.Postgres
+		querySQL, queryArgs := plan.pageSQLAndArgs(isPG, prefixedItemCols("i."), pageWhere, pageArgs, orderBy, limit+1)
+
+		items, err = s.queryItems(ctx, querySQL, queryArgs, false)
 	}
-
-	orderBy := browseOrderBy(col, desc)
-	isPG := store.DialectOf(s.db) == store.Postgres
-	querySQL, queryArgs := plan.pageSQLAndArgs(isPG, prefixedItemCols("i."), pageWhere, pageArgs, orderBy, limit+1)
-
-	items, err := s.queryItems(ctx, querySQL, queryArgs, false)
 	if err != nil {
 		return BrowsePage{}, err
 	}

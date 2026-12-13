@@ -780,7 +780,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		if werr != nil {
 			return core.Page{}, werr
 		}
-		order := storedChildOrder("e", q) + ", e.key ASC"
+		order := storedChildOrder("e", q) + browseKeyOrder("e", q)
 		if q.SortLastViewed {
 			order = "w.last_viewed_at DESC, e.key ASC"
 			if !q.Desc {
@@ -811,7 +811,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		}
 		order := "e.key ASC"
 		if !keyOrder {
-			order = storedChildOrder("e", q) + ", e.key ASC"
+			order = storedChildOrder("e", q) + browseKeyOrder("e", q)
 		}
 		sqlQ := `SELECT ` + prefixedCols("e") + ` FROM state_watch w CROSS JOIN catalog_titles e JOIN catalog_titles t ON t.key=e.show_key WHERE w.user_id=? AND w.view_count>0 AND e.key=w.rating_key AND ` + where + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
 		a := append([]any{q.Filter.Group.UserID}, args...)
@@ -833,7 +833,15 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		}
 		sqlQ := `SELECT ` + prefixedCols("e") + ` FROM catalog_titles e WHERE e.key>? AND e.key<? AND ` + where + ` ORDER BY e.key ASC LIMIT ? OFFSET ?`
 		items, err = c.queryPagedTitles(ctx, sqlQ, append(append([]any{episodeKeyStart, c.storedEpisodeKeyEnd()}, args...), limit, offset)...)
-	case !smallScoped && q.Filter.IncludeKeys == nil && len(q.SecondarySorts) == 0 && (q.Sort == core.SortTitle || q.Sort == core.SortReleased || q.Sort == core.SortAdded || (q.Desc && q.Sort == core.SortUpdated)):
+	case !smallScoped && q.Filter.IncludeKeys == nil && q.Sort == core.SortReleased:
+		where, args, werr := c.storedEpisodesProbeWhere(q.Filter)
+		if werr != nil {
+			return core.Page{}, werr
+		}
+		release := q
+		release.Filter.Type = core.TypeEpisode
+		items, err = c.releasePage(ctx, release, "e", where, args, nil, offset, limit)
+	case !smallScoped && q.Filter.IncludeKeys == nil && len(q.SecondarySorts) == 0 && (q.Sort == core.SortTitle || q.Sort == core.SortAdded || (q.Desc && q.Sort == core.SortUpdated)):
 		where, args, werr := c.storedEpisodesProbeWhere(q.Filter)
 		if werr != nil {
 			return core.Page{}, werr
@@ -843,7 +851,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			args = append([]any{int64(0)}, args...)
 		}
 		order := storedChildOrder("e", q)
-		sqlQ := `SELECT ` + prefixedCols("e") + ` FROM catalog_titles e` + c.episodeOrderIndex(q) + ` WHERE ` + where + ` ORDER BY ` + order + `, e.key ASC LIMIT ? OFFSET ?`
+		sqlQ := `SELECT ` + prefixedCols("e") + ` FROM catalog_titles e` + c.episodeOrderIndex(q) + ` WHERE ` + where + ` ORDER BY ` + order + browseKeyOrder("e", q) + ` LIMIT ? OFFSET ?`
 		items, err = c.queryPagedTitles(ctx, sqlQ, append(append([]any{}, args...), limit, offset)...)
 	default:
 		where, args, werr := c.storedEpisodesWhere(q.Filter)
@@ -861,7 +869,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			from = ` FROM catalog_titles t CROSS JOIN catalog_titles e WHERE t.key>? AND t.key<? AND e.show_key=t.key AND e.key>? AND e.key<? AND `
 			qargs = append([]any{showKeyStart, showKeyEnd, episodeKeyStart, c.storedEpisodeKeyEnd()}, args...)
 		}
-		sqlQ := `SELECT ` + prefixedCols("e") + from + where + ` ORDER BY ` + order + `, e.key ASC LIMIT ? OFFSET ?`
+		sqlQ := `SELECT ` + prefixedCols("e") + from + where + ` ORDER BY ` + order + browseKeyOrder("e", q) + ` LIMIT ? OFFSET ?`
 		items, err = c.queryPagedTitles(ctx, sqlQ, append(append([]any{}, qargs...), limit, offset)...)
 	}
 	if err != nil {
@@ -920,7 +928,7 @@ func (c *Catalog) episodeOrderIndex(q core.BrowseQuery) string {
 	switch q.Sort {
 	case core.SortTitle:
 		return c.indexedBy("catalog_titles_episode_name" + suffix)
-	case core.SortAdded, core.SortReleased:
+	case core.SortAdded:
 		return c.indexedBy("catalog_titles_episode_date" + suffix)
 	default:
 		return ""
@@ -954,7 +962,9 @@ func storedChildOrder(alias string, q core.BrowseQuery) string {
 	switch q.Sort {
 	case core.SortTitle:
 		col = alias + ".sort_title"
-	case core.SortReleased, core.SortAdded:
+	case core.SortReleased:
+		return core.ReleaseDateOrderSQL(alias+".released_ts", q.Desc) + browseSecondaryOrder(alias, q.SecondarySorts)
+	case core.SortAdded:
 		col = alias + ".released_ts"
 	case core.SortYear:
 		col = alias + ".year"
@@ -1303,7 +1313,7 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		}
 		order := "s.key ASC"
 		if !keyOrder {
-			order = storedChildOrder("s", q) + ", s.key ASC"
+			order = storedChildOrder("s", q) + browseKeyOrder("s", q)
 		}
 		wSQL, wArgs := c.watchedSeasonKeysSQL(q.Filter.Group.UserID)
 		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM catalog_titles s JOIN catalog_titles t ON t.key=s.show_key WHERE s.key IN (` + wSQL + `) AND ` + where + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
@@ -1358,6 +1368,24 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 				items = append(items, raw[i])
 			}
 		}
+	case q.Sort == core.SortReleased && !storedShowScoped(q.Filter) && q.Filter.IncludeKeys == nil:
+		where, args, werr := c.storedSeasonsWhere(q.Filter, true)
+		if werr != nil {
+			return core.Page{}, werr
+		}
+		// Probe the parent of each season as the release index advances.
+		probe := "EXISTS (SELECT 1 FROM catalog_titles t WHERE t.key=s.show_key AND " + where + " LIMIT 1 OFFSET 0)"
+		release := q
+		release.Filter.Type = core.TypeSeason
+		raw, qerr := c.releasePage(ctx, release, "s", probe, args, nil, offset, limit)
+		if qerr != nil {
+			return core.Page{}, qerr
+		}
+		for i := range raw {
+			if ownedLibrarySource(q.Filter) || listableSeason(&raw[i], now) {
+				items = append(items, raw[i])
+			}
+		}
 	default:
 		requireKnown := q.Sort == core.SortReleased || q.Sort == core.SortAdded
 		where, args, werr := c.storedSeasonsWhere(q.Filter, requireKnown)
@@ -1369,7 +1397,7 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 			args = append([]any{int64(0)}, args...)
 		}
 		order := storedChildOrder("s", q)
-		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM catalog_titles s` + c.arrIndexHint(q.Filter) + ` JOIN catalog_titles t ON t.key=s.show_key WHERE ` + where + ` ORDER BY ` + order + `, s.key ASC LIMIT ? OFFSET ?`
+		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM catalog_titles s` + c.arrIndexHint(q.Filter) + ` JOIN catalog_titles t ON t.key=s.show_key WHERE ` + where + ` ORDER BY ` + order + browseKeyOrder("s", q) + ` LIMIT ? OFFSET ?`
 		raw, qerr := c.querySeasonRows(ctx, q.Filter, sqlQ, append(append([]any{}, args...), limit, offset)...)
 		if qerr != nil {
 			return core.Page{}, qerr

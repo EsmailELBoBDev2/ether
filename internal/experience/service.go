@@ -3283,8 +3283,14 @@ func (s *Service) sortTitles(ctx context.Context, items []core.Title, q frontend
 			}
 		}
 	}
+	if q.Sort == core.SortReleased {
+		slices.SortStableFunc(items, func(a, b core.Title) int {
+			return core.CompareTitleRelease(a, b, q.Desc)
+		})
+		return nil
+	}
 	switch q.Sort {
-	case core.SortTitle, core.SortReleased, core.SortAdded, core.SortYear, core.SortRating, core.SortPopularity, core.SortDuration, core.SortIndex:
+	case core.SortTitle, core.SortAdded, core.SortYear, core.SortRating, core.SortPopularity, core.SortDuration, core.SortIndex:
 	case core.SortPlayed, core.SortLastViewed, core.SortUpdated:
 		// The indexed readers order these listings. rootWindow merges their
 		// timestamps before applying the global offset.
@@ -3303,8 +3309,6 @@ func (s *Service) sortTitles(ctx context.Context, items []core.Title, q frontend
 	// sort never drops it or floats it to the top of an ascending list.
 	missing := func(t core.Title) bool {
 		switch q.Sort {
-		case core.SortReleased:
-			return t.Released.IsZero()
 		case core.SortAdded:
 			return addedTime(t).IsZero()
 		case core.SortYear:
@@ -3332,12 +3336,6 @@ func (s *Service) sortTitles(ctx context.Context, items []core.Title, q frontend
 			if ad.Before(bd) {
 				cmp = -1
 			} else if ad.After(bd) {
-				cmp = 1
-			}
-		case core.SortReleased:
-			if a.Released.Before(b.Released) {
-				cmp = -1
-			} else if a.Released.After(b.Released) {
 				cmp = 1
 			}
 		case core.SortYear:

@@ -42,7 +42,7 @@ func (c *Catalog) playlistSelectionSQL(source core.BrowseQuery, cap int) (string
 		}
 		order = fmt.Sprintf("CASE WHEN EXISTS(SELECT 1 FROM state_watch w WHERE w.user_id=%d AND w.rating_key=%s.key AND w.last_viewed_at>0) THEN 0 ELSE 1 END, (SELECT w.last_viewed_at FROM state_watch w WHERE w.user_id=%d AND w.rating_key=%s.key) %s, ", source.SortViewerID, alias, source.SortViewerID, alias, dir) + order
 	}
-	selectSQL := "SELECT " + alias + ".key, " + alias + ".show_key, " + alias + ".season, ROW_NUMBER() OVER(ORDER BY " + order + ", " + alias + ".key ASC) AS ordinal FROM " + from + " WHERE " + where + " ORDER BY " + order + ", " + alias + ".key ASC"
+	selectSQL := "SELECT " + alias + ".key, " + alias + ".show_key, " + alias + ".season, ROW_NUMBER() OVER(ORDER BY " + order + browseKeyOrder(alias, source) + ") AS ordinal FROM " + from + " WHERE " + where + " ORDER BY " + order + browseKeyOrder(alias, source)
 	if cap > 0 {
 		selectSQL += " LIMIT ?"
 		args = append(args, cap)

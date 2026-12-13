@@ -232,6 +232,9 @@ func scanTitle(s scanner, extra ...any) (*storedTitle, error) {
 	}
 	if releasedTS != 0 {
 		t.Released = time.Unix(releasedTS, 0).UTC()
+		if t.Released.IsZero() {
+			t.StoredReleaseTimestamp = releasedTS
+		}
 		if t.Type == core.TypeEpisode {
 			t.EpisodeAirDate = t.Released
 		}

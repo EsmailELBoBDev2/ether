@@ -1934,6 +1934,12 @@ func (s *Service) programmeAt(ctx context.Context, c Channel, at time.Time) (Pro
 	return p, true, nil
 }
 
+// LiveEventStartCeiling is the exclusive end of the current kickoff second.
+// Event listings with identical kickoff times may be staggered within it.
+func LiveEventStartCeiling(at time.Time) time.Time {
+	return at.Truncate(time.Second).Add(time.Second)
+}
+
 // LiveProgrammes returns every guide programme currently airing on channel c
 // at time at, ordered by start_ms ascending. Uses the (source_id, channel_id,
 // end_ms, start_ms) index so cost depends only on concurrent programmes on c.
@@ -1945,11 +1951,9 @@ func (s *Service) LiveProgrammes(ctx context.Context, c Channel, at time.Time) (
 	if srcID == "" {
 		return nil, nil
 	}
-	// Allow up to 999ms past at so simultaneous events staggered by +1ms
-	// within the same second are all seen as live right at kickoff.
 	rows, err := s.o.DB.QueryContext(ctx,
-		`SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND end_ms>? AND start_ms<=? ORDER BY start_ms ASC`,
-		srcID, c.GuideID, at.UnixMilli(), at.UnixMilli()+999)
+		`SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND end_ms>=? AND start_ms<? ORDER BY start_ms ASC`,
+		srcID, c.GuideID, at.UnixMilli(), LiveEventStartCeiling(at).UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -1962,6 +1966,9 @@ func (s *Service) LiveProgrammes(ctx context.Context, c Channel, at time.Time) (
 		}
 		var p Programme
 		if err := json.Unmarshal(b, &p); err != nil {
+			continue
+		}
+		if !p.End.After(at) {
 			continue
 		}
 		p.ChannelID = c.ID

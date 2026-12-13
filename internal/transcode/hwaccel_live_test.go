@@ -63,6 +63,8 @@ func TestQSVSessionUnsupportedReasonAndAutoVAAPIFallthrough(t *testing.T) {
 
 	t.Run("explicit qsv surfaces Gen9 VA-API suggestion and short-circuits probes", func(t *testing.T) {
 		fr := newFakeRunner()
+		// The encoder list includes alternate backends even on this CPU-only setup.
+		fr.failEncode = map[string]bool{"h264_nvenc": true, "h264_vaapi": true}
 		fr.encoders += " V..... hevc_qsv             HEVC (Intel Quick Sync Video acceleration) (codec hevc)\n"
 		fr.hwaccels = "Hardware acceleration methods:\nqsv\nvaapi\n\n"
 
@@ -182,6 +184,7 @@ func TestQSVSessionUnsupportedReasonAndAutoVAAPIFallthrough(t *testing.T) {
 
 func TestLiveHardwareRedetectWithoutRestart(t *testing.T) {
 	base := newFakeRunner()
+	base.failEncode = map[string]bool{"h264_nvenc": true}
 	base.hwaccels = "Hardware acceleration methods:\nqsv\nvaapi\n\n"
 	rr := &recordingStartRunner{fakeRunner: base}
 
@@ -214,6 +217,9 @@ func TestLiveHardwareRedetectWithoutRestart(t *testing.T) {
 				_, _ = io.WriteString(cmd.Stdout, "ffmpeg version 7.1.2-custom Copyright (c) 2000-2025 the FFmpeg developers\n")
 			}
 			return nil
+		}
+		if cmd.Path == ff1 && argValue(cmd.Args, "-f") == "lavfi" && argValue(cmd.Args, "-c:v") == "h264_vaapi" {
+			return errors.New("exit status 1")
 		}
 		if argValue(cmd.Args, "-f") == "lavfi" && strings.HasSuffix(argValue(cmd.Args, "-c:v"), "_qsv") {
 			if cmd.Stderr != nil {

@@ -482,11 +482,10 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 		missingEncoder       string
 		missingDevice        string
 		missingIntelDevice   bool
-		probedCandidate      string
+		probedPreferred      bool
 		matchedCandidate     bool
 	)
 	candidates := accelCandidates
-	preferred := mode
 	if inventory != nil && mode != "auto" {
 		candidates = slices.Clone(candidates)
 		for i, c := range candidates {
@@ -496,7 +495,6 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 				break
 			}
 		}
-		mode = "auto"
 	}
 	record := func(hw core.HWAccel) bool {
 		if inventory == nil {
@@ -509,15 +507,12 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 		if ctx.Err() != nil {
 			break
 		}
-		if mode == "auto" && !contains(c.platform, d.goos) {
+		if c.name != mode && ((mode != "auto" && inventory == nil) || !contains(c.platform, d.goos)) {
 			continue
 		}
-		if mode != "auto" && mode != c.name {
-			continue
-		}
-		matchedCandidate = matchedCandidate || preferred == "auto" || preferred == c.name
+		matchedCandidate = matchedCandidate || mode == c.name
 		if !f.hasEncoder(c.h264) {
-			if preferred == c.name {
+			if mode == c.name {
 				d.log.Warn("configured hardware encoder not in this ffmpeg build", "hwaccel", c.name, "encoder", c.h264)
 				missingEncoder = c.name
 			}
@@ -525,7 +520,7 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 		}
 		if c.name == AccelQSV {
 			if d.goos != "linux" {
-				probedCandidate = c.name
+				probedPreferred = probedPreferred || mode == c.name
 				hw, unsupportedErr := d.detectQSVDevice(ctx, "", f)
 				if len(hw.Encoders) > 0 {
 					if record(hw) {
@@ -549,7 +544,7 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 			for _, node := range devices {
 				exists := d.statDevice == nil || d.statDevice(node)
 				v := vendor(node)
-				if v != "intel" && !(preferred == AccelQSV && v == "" && exists) {
+				if v != "intel" && !(mode == AccelQSV && v == "" && exists) {
 					if exists {
 						sawExisting = true
 					} else if mode == AccelQSV && vaapiDevice != "" {
@@ -558,7 +553,7 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 					continue
 				}
 				sawIntel = true
-				probedCandidate = c.name
+				probedPreferred = probedPreferred || mode == c.name
 				hw, unsupportedErr := d.detectQSVDevice(ctx, node, f)
 				if len(hw.Encoders) > 0 {
 					if record(hw) {
@@ -613,14 +608,14 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 					continue
 				}
 				sawExisting = true
-				probedCandidate = c.name
+				probedPreferred = probedPreferred || mode == c.name
 				vaapiProbed = true
 				if hw := d.detectVAAPI(ctx, node, c, f); len(hw.Encoders) > 0 {
-					if qsvUnsupportedErr != nil {
-						d.log.Warn(qsvSessionUnsupportedReason, "device", qsvUnsupportedDevice, "err", qsvUnsupportedErr)
-					}
 					d.log.Info("hardware encoder detected", "hwaccel", hw.Name, "encoders", hw.Encoders, "device", hw.Device, "gpuScale", !hw.NoGPUScale)
 					if record(hw) {
+						if qsvUnsupportedErr != nil {
+							d.log.Warn(qsvSessionUnsupportedReason, "device", qsvUnsupportedDevice, "err", qsvUnsupportedErr)
+						}
 						return hw, ""
 					}
 					continue
@@ -632,7 +627,7 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 			continue
 		}
 		if c.name == AccelAMF {
-			probedCandidate = c.name
+			probedPreferred = probedPreferred || mode == c.name
 			if hw := d.detectAMF(ctx, c, f); len(hw.Encoders) > 0 {
 				d.log.Info("hardware encoder detected", "hwaccel", hw.Name, "encoders", hw.Encoders,
 					"gpuScale", hw.AMFScale != "", "gpuDeinterlace", hw.AMFDeinterlace != "",
@@ -643,7 +638,7 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 			}
 			continue
 		}
-		probedCandidate = c.name
+		probedPreferred = probedPreferred || mode == c.name
 		adapters := []string{""}
 		if inventory != nil && c.name == AccelNVENC {
 			adapters = d.nvencDevices(ctx, c.h264)
@@ -676,16 +671,11 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 			}
 		}
 	}
-	if inventory != nil && len(*inventory) > 0 {
-		reason := ""
-		if qsvUnsupportedErr != nil && (*inventory)[0].Name == AccelVAAPI && preferred == "auto" {
-			reason = qsvSessionUnsupportedAutoReason
-		}
-		return (*inventory)[0], reason
-	}
-	mode = preferred
 	if qsvUnsupportedErr != nil {
 		d.log.Warn(qsvSessionUnsupportedReason, "device", qsvUnsupportedDevice, "err", qsvUnsupportedErr)
+	}
+	if inventory != nil && len(*inventory) > 0 {
+		return (*inventory)[0], ""
 	}
 	if mode != "auto" {
 		d.log.Warn("configured hardware acceleration unavailable; using CPU", "hwaccel", mode)
@@ -696,7 +686,7 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 	switch {
 	case qsvUnsupportedErr != nil && mode == "auto" && vaapiProbed:
 		reason = qsvSessionUnsupportedAutoReason
-	case qsvUnsupportedErr != nil:
+	case qsvUnsupportedErr != nil && (mode == "auto" || mode == AccelQSV):
 		reason = qsvSessionUnsupportedReason
 	case mode != "auto" && !matchedCandidate:
 		reason = fmt.Sprintf("Unknown hardware acceleration setting %q; video conversion uses the CPU.", mode)
@@ -708,8 +698,8 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 		reason = fmt.Sprintf("Graphics device %s was not found, so video conversion uses the CPU.", missingDevice)
 	case missingIntelDevice:
 		reason = "No Intel graphics device was found for Quick Sync, so video conversion uses the CPU."
-	case mode != "auto" && probedCandidate != "":
-		reason = fmt.Sprintf("%s could not start on this machine, so video conversion uses the CPU.", accelDisplayName(probedCandidate))
+	case probedPreferred:
+		reason = fmt.Sprintf("%s could not start on this machine, so video conversion uses the CPU.", accelDisplayName(mode))
 	case mode != "auto":
 		reason = fmt.Sprintf("%s is unavailable on this machine, so video conversion uses the CPU.", accelDisplayName(mode))
 	default:

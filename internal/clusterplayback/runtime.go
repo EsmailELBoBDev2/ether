@@ -87,6 +87,10 @@ type Runtime struct {
 	adapterDelivery   http.Handler
 	remotePlayback    *RemotePlayback
 	control           sync.Mutex
+	coordinationSweep sync.Mutex
+	leaseCursor       string // guarded by coordinationSweep
+	attachmentCursor  string // guarded by control
+	retirementCursor  string // guarded by control
 	preparations      map[string]*preparation
 	delivery          func(http.ResponseWriter, *http.Request, string)
 	workerStarting    int

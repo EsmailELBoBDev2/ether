@@ -158,6 +158,19 @@ func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, err
 		Lookup: func(ctx context.Context, v *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
 			return a.admissionSessionTitle(ctx, v, key, visibility, false)
 		},
+		ContentGuideDecision: func(ctx context.Context, v *core.Viewer, title *core.Title) error {
+			if v == nil || !a.safety.ForUser(v).ContentGuideEnabled {
+				return nil
+			}
+			categories, found, available := a.contentGuideCategories(ctx, title)
+			if !available {
+				return nil
+			}
+			if block := a.safety.ContentGuideDecision(v, categories, found); block != nil {
+				return block
+			}
+			return nil
+		},
 		StoredTitle: func(ctx context.Context, key core.RatingKey) (*core.Title, error) {
 			if a.isPersonalLocalKey(key) {
 				return a.personalStoredTitle(ctx, key)

@@ -661,6 +661,9 @@ export type SafetyPolicy = {
   downloadMaxHeight?: number;
   allowedHours: number[];
   timezone: string;
+  contentGuideEnabled?: boolean;
+  contentGuideMax?: Record<string, string>;
+  contentGuideUnknown?: "allow" | "block";
 };
 
 function emptyPolicy(): SafetyPolicy {
@@ -681,6 +684,7 @@ export function normalizePolicy(p: Partial<SafetyPolicy> | null | undefined): Sa
     ...p,
     blockedGenres: p?.blockedGenres ?? [],
     blockedKeywords: p?.blockedKeywords ?? [],
+    contentGuideMax: { ...(p?.contentGuideMax ?? {}) },
     allowedHours: [...(p?.allowedHours ?? [])].sort((a, b) => a - b),
     timezone:
       p?.bedtime?.timezone || p?.timezone || (p?.allowedHours?.length ? "UTC" : base.timezone),

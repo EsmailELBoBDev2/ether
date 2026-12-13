@@ -62,6 +62,9 @@ type Policy struct {
 	// the plex.tv default (and the server AllowFriends setting) still apply.
 	AllowDownloads     *bool `json:"allowDownloads,omitempty"`
 	AllowReleaseChoice *bool `json:"allowReleaseChoice,omitempty"`
+	ContentGuideEnabled bool              `json:"contentGuideEnabled,omitempty"`
+	ContentGuideMax     map[string]string `json:"contentGuideMax,omitempty"`
+	ContentGuideUnknown string            `json:"contentGuideUnknown,omitempty"`
 }
 
 type Service struct {
@@ -192,6 +195,7 @@ func (s *Service) Get(id int64) Policy {
 	p.AllowedHours = append([]int(nil), p.AllowedHours...)
 	p.BlockedGenres = append([]string(nil), p.BlockedGenres...)
 	p.BlockedKeywords = append([]string(nil), p.BlockedKeywords...)
+	p.ContentGuideMax = cloneGuideLimits(p.ContentGuideMax)
 	return p
 }
 
@@ -207,6 +211,7 @@ func (s *Service) All() map[int64]Policy {
 		p.AllowedHours = append([]int(nil), p.AllowedHours...)
 		p.BlockedGenres = append([]string(nil), p.BlockedGenres...)
 		p.BlockedKeywords = append([]string(nil), p.BlockedKeywords...)
+		p.ContentGuideMax = cloneGuideLimits(p.ContentGuideMax)
 		out[id] = p
 	}
 	return out
@@ -241,6 +246,12 @@ func (p Policy) Validate() error {
 			return fmt.Errorf("invalid timezone")
 		}
 	}
+	if p.ContentGuideUnknown != "" && p.ContentGuideUnknown != GuideUnknownAllow && p.ContentGuideUnknown != GuideUnknownBlock {
+		return fmt.Errorf("unknown guide behavior must be allow or block")
+	}
+	if !validGuideLimits(p.ContentGuideMax) {
+		return fmt.Errorf("invalid content guide category or severity")
+	}
 	return nil
 }
 
@@ -252,6 +263,7 @@ func (s *Service) Put(ctx context.Context, id int64, p Policy) error {
 	p.AllowedHours = append([]int(nil), p.AllowedHours...)
 	p.BlockedGenres = append([]string(nil), p.BlockedGenres...)
 	p.BlockedKeywords = append([]string(nil), p.BlockedKeywords...)
+	p.ContentGuideMax = cloneGuideLimits(p.ContentGuideMax)
 	if id == 0 {
 		return fmt.Errorf("invalid viewer or bitrate")
 	}
@@ -486,7 +498,7 @@ func KidsPreset(age string) Preset {
 		rating = "PG-13"
 		bedtime = "22:00"
 	}
-	return Preset{MaxContentRating: rating, Policy: Policy{Bedtime: &core.Bedtime{Time: bedtime, WakeTime: "06:00"}, BlockedKeywords: []string{"pornography", "erotic movie"}}}
+	return Preset{MaxContentRating: rating, Policy: Policy{Bedtime: &core.Bedtime{Time: bedtime, WakeTime: "06:00"}, BlockedKeywords: []string{"pornography", "erotic movie"}, ContentGuideMax: guideLimitsForAge(age), ContentGuideUnknown: GuideUnknownAllow}}
 }
 func (s *Service) Handler() http.Handler {
 	m := &route.Mux{}
@@ -601,7 +613,7 @@ func (s *Service) Restricted(u *core.User) bool {
 	}
 	p := s.ForUser(u)
 	share := s.shareFor(u)
-	return p.Bedtime != nil || len(p.AllowedHours) > 0 || u.MaxContentRating != "" || len(u.AllowedLibraries) > 0 || len(p.BlockedGenres) > 0 || len(p.BlockedKeywords) > 0 ||
+	return p.Bedtime != nil || len(p.AllowedHours) > 0 || u.MaxContentRating != "" || len(u.AllowedLibraries) > 0 || len(p.BlockedGenres) > 0 || len(p.BlockedKeywords) > 0 || p.ContentGuideEnabled ||
 		share.FilterMovies != "" || share.FilterTelevision != ""
 }
 

@@ -201,6 +201,14 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
   const name = viewerName(viewer);
   const users = useAsync(() => api.users(), []);
   const config = useAsync(() => api.getConfig(), []);
+  const parentsGuidePlugin = useAsync(async (signal) => {
+    const res = await apiFetch<{ plugins?: { id: string; enabled: boolean }[] }>("/plugins", {
+      signal,
+    });
+    return (res.plugins ?? []).some(
+      (plugin) => plugin.id === "community.parentsguide" && plugin.enabled,
+    );
+  }, []);
   const policy = useAsync(
     async (signal) =>
       normalizePolicy(await apiFetch<SafetyPolicy>(`/safety/policies/${id}`, { signal })),
@@ -480,6 +488,82 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
                   </div>
                 }
               />
+              {parentsGuidePlugin.data ? (
+                <>
+                  <SettingsRow
+                    title={t("Parents Guide playback limits")}
+                    description={t(
+                      "Use the installed Parents Guide plugin's cached category levels when this viewer starts playback. New guides are never fetched during playback.",
+                    )}
+                    control={
+                      <Switch
+                        aria-label={t("Parents Guide playback limits")}
+                        checked={Boolean(p.contentGuideEnabled)}
+                        onChange={(e) => patchPolicy({ contentGuideEnabled: e.target.checked })}
+                      />
+                    }
+                  />
+                  {p.contentGuideEnabled ? (
+                    <>
+                      {[
+                        ["sex", t("Sex & nudity")],
+                        ["violence", t("Violence & gore")],
+                        ["profanity", t("Profanity")],
+                        ["substances", t("Alcohol, drugs & smoking")],
+                        ["frightening", t("Frightening scenes")],
+                        ["other", t("Other")],
+                      ].map(([category, label]) => (
+                        <SettingsRow
+                          key={category}
+                          title={label}
+                          control={
+                            <select
+                              aria-label={label}
+                              className="h-10 min-w-40 rounded-md border border-line bg-surface px-3 text-sm text-fg"
+                              value={p.contentGuideMax?.[category] || "unlimited"}
+                              onChange={(e) =>
+                                patchPolicy({
+                                  contentGuideMax: {
+                                    ...(p.contentGuideMax || {}),
+                                    [category]: e.target.value,
+                                  },
+                                })
+                              }
+                            >
+                              {["none", "mild", "moderate", "severe", "unlimited"].map(
+                                (level) => (
+                                  <option key={level} value={level}>
+                                    {level === "unlimited"
+                                      ? t("No limit")
+                                      : t(level[0].toUpperCase() + level.slice(1))}
+                                  </option>
+                                ),
+                              )}
+                            </select>
+                          }
+                        />
+                      ))}
+                      <SettingsRow
+                        title={t("When guide data is missing")}
+                        description={t(
+                          "Choose whether playback is allowed when this title has no cached guide.",
+                        )}
+                        control={
+                          <Segmented
+                            ariaLabel={t("When guide data is missing")}
+                            value={p.contentGuideUnknown === "block" ? "block" : "allow"}
+                            options={[
+                              { value: "allow", label: t("Allow") },
+                              { value: "block", label: t("Block") },
+                            ]}
+                            onChange={(value) => patchPolicy({ contentGuideUnknown: value })}
+                          />
+                        }
+                      />
+                    </>
+                  ) : null}
+                </>
+              ) : null}
             </SettingsSection>
           ) : null}
 

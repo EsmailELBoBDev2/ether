@@ -332,6 +332,36 @@ func (p *Playlists) QueueWindow(ctx context.Context, uid int64, key, start core.
 	return base.QueueWindow(ctx, uid, key, start, limit)
 }
 
+// ShuffleQueueWindow preserves the Favorites projection while allowing the
+// normal stored playlist path to read only the shuffled membership page.
+func (p *Playlists) ShuffleQueueWindow(ctx context.Context, uid int64, key, start core.RatingKey, seed uint64, limit int) (*core.Playlist, []int, int, error) {
+	fav, err := p.favorite(ctx, uid)
+	if err != nil && !errors.Is(err, core.ErrNotFound) {
+		return nil, nil, 0, err
+	}
+	if err == nil && fav.Key == key {
+		fav, err = p.project(ctx, uid, fav)
+	} else if base, ok := p.Base.(interface {
+		ShuffleQueueWindow(context.Context, int64, core.RatingKey, core.RatingKey, uint64, int) (*core.Playlist, []int, int, error)
+	}); ok {
+		return base.ShuffleQueueWindow(ctx, uid, key, start, seed, limit)
+	} else {
+		fav, err = p.Base.Get(ctx, uid, key)
+	}
+	if err != nil || fav.SmartURI != "" {
+		return fav, nil, 0, err
+	}
+	selected := -1
+	if start != 0 {
+		selected = slices.Index(fav.Items, start)
+		if selected < 0 {
+			return nil, nil, 0, core.ErrNotFound
+		}
+	}
+	window, order, tail := core.ShufflePlaylistWindow(fav, seed, selected, limit)
+	return window, order, tail, nil
+}
+
 // Exists reports whether the viewer owns a playlist with key without reading
 // its items or the favorites marker.
 func (p *Playlists) Exists(ctx context.Context, uid int64, key core.RatingKey) (bool, error) {

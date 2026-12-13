@@ -507,6 +507,96 @@ func (v playlistsView) GetHeaders(ctx context.Context, userID int64, keys []core
 	return v.s.GetPlaylistHeaders(ctx, userID, keys)
 }
 
+// ShuffleQueueWindow reads one seeded page over the entire stored order.
+func (v playlistsView) ShuffleQueueWindow(ctx context.Context, userID int64, key, start core.RatingKey, seed uint64, limit int) (*core.Playlist, []int, int, error) {
+	id, err := playlistID(key)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	tx, err := beginPlaylistQueueRead(ctx, v.s.db)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer tx.Rollback()
+	pl, err := loadPlaylistHeader(ctx, tx, userID, id)
+	if err != nil || pl.SmartURI != "" {
+		return pl, nil, 0, err
+	}
+	var total, first, last int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MIN(position),0), COALESCE(MAX(position),0)
+		FROM state_playlist_items WHERE playlist_id=?`, id).Scan(&total, &first, &last); err != nil {
+		return nil, nil, 0, err
+	}
+	dense := last-first == total-1
+	selected := -1
+	if start != 0 {
+		var position int
+		err := tx.QueryRowContext(ctx, `SELECT position FROM state_playlist_items
+			WHERE playlist_id=? AND rating_key=? ORDER BY position LIMIT 1`, id, start).Scan(&position)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, 0, core.ErrNotFound
+		}
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		selected = position - first
+		if !dense {
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM state_playlist_items
+				WHERE playlist_id=? AND position<?`, id, position).Scan(&selected); err != nil {
+				return nil, nil, 0, err
+			}
+		}
+	}
+	order := core.PlaylistShufflePage(total, seed, selected, 0, limit)
+	if len(order) == 0 {
+		return pl, order, 0, nil
+	}
+	args := make([]any, 1, len(order)+1)
+	args[0] = id
+	query := `SELECT position, rating_key FROM state_playlist_items WHERE playlist_id=? AND position IN (`
+	base := first
+	if !dense {
+		// Older playlists can have sparse positions. Rank only this playlist.
+		query = `SELECT ordinal, rating_key FROM (
+			SELECT ROW_NUMBER() OVER (ORDER BY position)-1 AS ordinal, rating_key
+			FROM state_playlist_items WHERE playlist_id=?) AS members WHERE ordinal IN (`
+		base = 0
+	}
+	for _, ordinal := range order {
+		args = append(args, ordinal+base)
+	}
+	rows, err := tx.QueryContext(ctx, query+store.Placeholders(len(order))+`)`, args...)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer rows.Close()
+	byOrdinal := make(map[int]core.RatingKey, len(order))
+	for rows.Next() {
+		var position int
+		var item core.RatingKey
+		if err := rows.Scan(&position, &item); err != nil {
+			return nil, nil, 0, err
+		}
+		byOrdinal[position-base] = item
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, 0, err
+	}
+	pl.Items = make([]core.RatingKey, len(order))
+	for i, ordinal := range order {
+		pl.Items[i] = byOrdinal[ordinal]
+	}
+	return pl, order, total - len(order), nil
+}
+
+func beginPlaylistQueueRead(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
+	options := &sql.TxOptions{ReadOnly: true}
+	if store.DialectOf(db) == store.Postgres {
+		options.Isolation = sql.LevelRepeatableRead
+	}
+	return db.BeginTx(ctx, options)
+}
+
 // QueueWindow takes the bounded window of a stored playlist in one snapshot.
 // Positions can have gaps, so selection and offsets are based on row order.
 func (v playlistsView) QueueWindow(ctx context.Context, userID int64, key, start core.RatingKey, limit int) (playlist *core.Playlist, before, after int, err error) {
@@ -514,11 +604,7 @@ func (v playlistsView) QueueWindow(ctx context.Context, userID int64, key, start
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	options := &sql.TxOptions{ReadOnly: true}
-	if store.DialectOf(v.s.db) == store.Postgres {
-		options.Isolation = sql.LevelRepeatableRead
-	}
-	tx, err := v.s.db.BeginTx(ctx, options)
+	tx, err := beginPlaylistQueueRead(ctx, v.s.db)
 	if err != nil {
 		return nil, 0, 0, err
 	}

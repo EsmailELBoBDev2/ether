@@ -75,7 +75,15 @@ func (d *dvrRuntime) cleanStorage(ctx context.Context, need int64) (dvrSpace, er
 	if err != nil {
 		return dvrSpace{}, err
 	}
-	sp := d.diskSpace(set, totals.Bytes)
+	used := totals.Bytes
+	if set.MaxBytes > 0 {
+		pending, err := d.store.PendingRemovalBytes(ctx)
+		if err != nil {
+			return dvrSpace{}, err
+		}
+		used += pending
+	}
+	sp := d.diskSpace(set, used)
 	removed := 0
 	for _, watchedFirst := range []bool{true, false} {
 		if watchedFirst && d.watched == nil {
@@ -98,7 +106,7 @@ func (d *dvrRuntime) cleanStorage(ctx context.Context, need int64) (dvrSpace, er
 				if seen, _ := dvr.WatchedState(d.watched, rec); seen != watchedFirst {
 					continue
 				}
-				if d.removeRecording(ctx, set.Dir, rec, "space was needed", false) == nil {
+				if d.removeRecording(ctx, set.Dir, rec, "space was needed", false, nil) == nil {
 					removed++
 					sp = d.diskSpace(set, sp.Used-rec.SizeBytes)
 				}
@@ -108,40 +116,91 @@ func (d *dvrRuntime) cleanStorage(ctx context.Context, need int64) (dvrSpace, er
 	return sp, nil
 }
 
-// removeRecording deletes a recording's file and row. A file outside the
-// recordings folder (the folder was moved) is never touched or evicted.
-func (d *dvrRuntime) removeRecording(ctx context.Context, dir string, r dvr.Recording, why string, owner bool) error {
-	if !dvrInside(dir, r.Path) {
-		return os.ErrPermission
-	}
-	root, err := os.OpenRoot(dir)
+// removeRecording first commits the database change, then removes its files.
+func (d *dvrRuntime) removeRecording(ctx context.Context, dir string, r dvr.Recording, why string, owner bool, policy *dvr.RetentionPolicy) error {
+	root, rel, err := openRecordingRemoval(dir, r.Path)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	rel, err := filepath.Rel(dir, r.Path)
+	committed, err := d.store.DeleteRecordingFile(ctx, r, owner, policy, func() error {
+		return removeRecordingFiles(root, rel)
+	})
+	if committed {
+		d.recordingsChanged()
+	}
 	if err != nil {
+		d.s.logger().Warn("dvr cannot delete recording", "path", r.Path, "error", err)
 		return err
 	}
-	err = d.store.DeleteRecordingFile(ctx, r.ID, owner, func() error {
-		for _, p := range []string{rel, rel + dvrPartialSuffix} {
-			if err := root.Remove(p); err != nil && !os.IsNotExist(err) {
-				d.s.logger().Warn("dvr cannot delete recording", "path", r.Path, "error", err)
-				return err
-			}
-		}
-		return nil
-	})
+	d.s.logger().Info("dvr recording deleted", "path", r.Path, "reason", why)
+	return nil
+}
+
+// Open and check both paths before committing. The final unlink can still
+// fail, so maintenance retries committed deletions that were left on disk.
+func openRecordingRemoval(dir, path string) (*os.Root, string, error) {
+	if !dvrInside(dir, path) {
+		return nil, "", os.ErrPermission
+	}
+	rel, err := filepath.Rel(dir, path)
 	if err != nil {
-		return err
+		return nil, "", err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, p := range []string{rel, rel + dvrPartialSuffix} {
+		if _, err := recordingFileSize(root, p); err != nil {
+			root.Close()
+			return nil, "", err
+		}
+	}
+	return root, rel, nil
+}
+
+func removeRecordingFiles(root *os.Root, rel string) error {
+	for _, p := range []string{rel, rel + dvrPartialSuffix} {
+		if err := root.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	for parent := filepath.Dir(rel); parent != "."; parent = filepath.Dir(parent) {
 		if root.Remove(parent) != nil {
 			break
 		}
 	}
-	d.s.logger().Info("dvr recording deleted", "path", r.Path, "reason", why)
-	d.recordingsChanged()
+	return nil
+}
+
+func (d *dvrRuntime) retryRecordingRemovals(ctx context.Context) error {
+	pending, err := d.store.PendingRecordingRemovals(ctx)
+	if err != nil {
+		return err
+	}
+	dir := d.settings().Dir
+	for _, rec := range pending {
+		claimed, err := d.store.DeferRecordingRemoval(ctx, rec.ID)
+		if err != nil {
+			return err
+		}
+		if !claimed {
+			continue
+		}
+		root, rel, err := openRecordingRemoval(dir, rec.Path)
+		if err == nil {
+			err = removeRecordingFiles(root, rel)
+			root.Close()
+		}
+		if err != nil {
+			d.s.logger().Warn("dvr cannot finish deleting recording", "path", rec.Path, "error", err)
+			continue
+		}
+		if err := d.store.AckRecordingRemoval(ctx, rec.ID); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -232,7 +291,7 @@ func (d *dvrRuntime) applyRuleRetentionLocked(ctx context.Context, rule dvr.Rule
 				continue
 			}
 		}
-		if err := d.removeRecording(ctx, dir, rec, "its rule no longer keeps it", false); err == nil {
+		if err := d.removeRecording(ctx, dir, rec, "its rule no longer keeps it", false, &policy); err == nil {
 			removed++
 		} else if ctx.Err() != nil {
 			return false, ctx.Err()
@@ -245,6 +304,9 @@ func (d *dvrRuntime) applyRuleRetentionLocked(ctx context.Context, rule dvr.Rule
 func (d *dvrRuntime) sweepStorage(ctx context.Context) error {
 	d.storageMu.Lock()
 	defer d.storageMu.Unlock()
+	if err := d.retryRecordingRemovals(ctx); err != nil {
+		return err
+	}
 	rules, err := d.store.TimedRules(ctx)
 	if err != nil {
 		return err

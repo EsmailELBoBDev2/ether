@@ -365,28 +365,3 @@ func keepModeSQL(db *sql.DB, column string) string {
 	}
 	return store.JSONText(store.SQLite, column, "keep.mode")
 }
-
-// DeleteRecordingFile serializes deletion with protection updates and other
-// nodes. A missing file can be retried if the database commit fails.
-func (s *Store) DeleteRecordingFile(ctx context.Context, id string, owner bool, remove func() error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE livetv_dvr_recordings SET protect=protect
-WHERE id=? AND status IN ('completed','partial') AND (?=1 OR protect=0)`, id, boolInt(owner))
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		return errors.Join(core.ErrNotFound, err)
-	}
-	if err := remove(); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM livetv_dvr_recordings WHERE id=?`, id); err != nil {
-		return err
-	}
-	return tx.Commit()
-}

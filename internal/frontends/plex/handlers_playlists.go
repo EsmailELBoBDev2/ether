@@ -1053,7 +1053,15 @@ func (s *Server) handlePlaylistMove(w http.ResponseWriter, r *http.Request) {
 	}
 	if store, ok := s.playlists().(frontend.PlaylistMutator); ok {
 		item, _ := strconv.ParseInt(chi.URLParam(r, "item"), 10, 64)
-		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		var after int64
+		if raw := r.URL.Query().Get("after"); raw != "" {
+			var err error
+			after, err = strconv.ParseInt(raw, 10, 64)
+			if err != nil || after < 0 {
+				writeHTTPError(w, http.StatusBadRequest)
+				return
+			}
+		}
 		updated, _, err := store.MutatePlaylist(r.Context(), FromContext(r.Context()).User.ID, pl.Key, frontend.PlaylistMutation{Operation: "move", ItemID: item, AfterID: after})
 		if err != nil {
 			s.writeErr(w, r, err)

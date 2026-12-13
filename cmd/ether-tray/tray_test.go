@@ -22,11 +22,14 @@ func testServer(t *testing.T, withAPI bool) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/identity", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `<MediaContainer size="0" machineIdentifier="abc123" friendlyName="Living Room" version="1.2.3" platform="Ether"/>`)
+		fmt.Fprint(w, `<MediaContainer size="0" machineIdentifier="abc123" version="1.2.3" platform="Ether"/>`)
 	})
 	if withAPI {
 		mux.HandleFunc("/ether/api/status", func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprint(w, `{"version":"1.2.4","setupComplete":true,"activeStreams":2,"somethingNew":true}`)
+			fmt.Fprint(w, `{"server":"Living Room","version":"1.2.4","streams":2,"somethingNew":true}`)
+		})
+		mux.HandleFunc("/ether/api/bootstrap", func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"version":"1.2.4","setupComplete":false}`)
 		})
 	}
 	s := httptest.NewServer(mux)
@@ -46,7 +49,7 @@ func TestPollParsesIdentityAndAPI(t *testing.T) {
 	if st.Version != "1.2.4" { // API version wins over identity
 		t.Errorf("version=%q", st.Version)
 	}
-	if st.SetupComplete == nil || !*st.SetupComplete || st.Streams != 2 {
+	if st.SetupComplete == nil || *st.SetupComplete || st.Streams != 2 {
 		t.Errorf("setup/streams: %+v", st)
 	}
 }

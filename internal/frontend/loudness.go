@@ -34,11 +34,16 @@ const (
 // playing out (a crossfade) before the server retires its session.
 const QueuedHandover = 15 * time.Second
 
-// LoudnessSource keys a loudness measurement to one file of an item: its byte
-// size, known to both the opened media and the playback plan.
-func LoudnessSource(size int64) string {
-	if size <= 0 {
+// AudioSource identifies the copy opened for playback.
+type AudioSource struct {
+	Size      int64
+	ReleaseID string
+}
+
+// ID is the stored measurement key for this copy.
+func (s AudioSource) ID() string {
+	if s.Size <= 0 {
 		return ""
 	}
-	return "size:" + strconv.FormatInt(size, 10)
+	return "size:" + strconv.FormatInt(s.Size, 10) + ":" + s.ReleaseID
 }

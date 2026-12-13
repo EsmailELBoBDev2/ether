@@ -240,6 +240,9 @@ func (a *App) kindSourceFunc() func(context.Context, *core.Viewer, core.RatingKe
 				return nil, core.Release{}, err
 			}
 			source, release := kindMediaCandidate(media, key)
+			if a.loudness != nil {
+				a.loudness.ObserveSource(octx, key, media)
+			}
 			return source, release, nil
 		}
 		in.Open = func(octx context.Context) (core.MediaSource, error) {

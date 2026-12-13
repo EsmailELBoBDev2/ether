@@ -385,7 +385,7 @@ func (s *Service) checkedHosts(rel core.Release, hosts, keys []string, opened bo
 	if rel.SourceHash == "" {
 		return hosts, keys
 	}
-	key := rel.ID + "\x00" + rel.SourceHash
+	key := rel.ID + "\x00" + rel.ScopedContentID(rel.SourceHash)
 	s.checkedMu.Lock()
 	defer s.checkedMu.Unlock()
 	if opened {

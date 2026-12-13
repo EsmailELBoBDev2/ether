@@ -118,6 +118,17 @@ func runLive(o liveOptions) error {
 	if len(rows) == 0 {
 		return fmt.Errorf("no live rows selected")
 	}
+	var err error
+	fixtureUsesFF := o.FixtureFF == "" || o.FixtureFF == o.FF
+	o.FF, o.FP, err = resolveChaosTools(o.FF, o.FP)
+	if err != nil {
+		return err
+	}
+	if fixtureUsesFF {
+		o.FixtureFF = o.FF
+	} else if o.FixtureFF, err = resolveExecutable(o.FixtureFF); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Minute)
 	defer cancel()
 	started := time.Now()

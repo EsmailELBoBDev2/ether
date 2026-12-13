@@ -134,6 +134,18 @@ func resolveExecutable(name string) (string, error) {
 	return filepath.Abs(path)
 }
 
+func resolveChaosTools(ff, fp string) (string, string, error) {
+	ff, err := resolveExecutable(ff)
+	if err != nil {
+		return "", "", err
+	}
+	fp, err = resolveExecutable(fp)
+	if err != nil {
+		return "", "", err
+	}
+	return ff, fp, nil
+}
+
 func run(ff, fp, report, only, fixtures, cache, mode string, useCorpus bool, serverURL, mediaKey string) error {
 	if mode != "short" && mode != "full" {
 		return fmt.Errorf("-mode must be short or full")
@@ -154,11 +166,7 @@ func run(ff, fp, report, only, fixtures, cache, mode string, useCorpus bool, ser
 		}
 		cases = selected
 	}
-	ff, err := resolveExecutable(ff)
-	if err != nil {
-		return err
-	}
-	fp, err = resolveExecutable(fp)
+	ff, fp, err := resolveChaosTools(ff, fp)
 	if err != nil {
 		return err
 	}

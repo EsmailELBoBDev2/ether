@@ -133,7 +133,7 @@ func TestBrowseIndexedFieldSort(t *testing.T) {
 		t.Fatalf("expected float cursor, got %v, %v", first, err)
 	}
 	_, err = s.Browse(ctx, BrowseQuery{LibraryID: libID, Level: "book", Sort: "field:performerCount", Cursor: first.NextCursor})
-	if err == nil || !strings.Contains(err.Error(), "invalid cursor") {
+	if !errors.Is(err, errInvalidPageCursor) {
 		t.Fatalf("used another field's cursor: %v", err)
 	}
 }

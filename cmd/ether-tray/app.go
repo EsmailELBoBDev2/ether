@@ -57,7 +57,6 @@ type ServiceController interface {
 type app struct {
 	overrideStatus *StatusClient
 	baseURL        string
-	overrideURL    string
 	resolveLocal   func(context.Context) service.LocalEndpoints
 	status         *StatusClient
 	svc            ServiceController // nil when the service manager is unavailable
@@ -90,7 +89,7 @@ type app struct {
 func newApp(log *slog.Logger) *app {
 	override := strings.TrimRight(os.Getenv("ETHER_URL"), "/")
 	dataDir := config.DefaultDataDir()
-	hc := &http.Client{
+	localHTTP := &http.Client{
 		Timeout:       3 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -104,7 +103,6 @@ func newApp(log *slog.Logger) *app {
 		log.Debug("tray: server config not readable; using default update settings", "dir", dataDir, "err", err)
 	}
 	a := &app{
-		overrideURL: override,
 		resolveLocal: func(ctx context.Context) service.LocalEndpoints {
 			if endpoints, err := service.ReadLocalEndpoints(dataDir); err == nil {
 				return endpoints
@@ -118,7 +116,7 @@ func newApp(log *slog.Logger) *app {
 		log:       log,
 	}
 	if override != "" {
-		a.overrideStatus = NewStatusClient(override, hc)
+		a.overrideStatus = NewStatusClient(override, &http.Client{Timeout: localHTTP.Timeout})
 	}
 	a.openURL = func(u string) error { return OpenBrowser(u) }
 
@@ -183,8 +181,8 @@ func consoleReachable(ctx context.Context, base string, hc *http.Client) bool {
 }
 
 func (a *app) currentBaseURL() string {
-	if a.overrideURL != "" {
-		return a.overrideURL
+	if a.overrideStatus != nil {
+		return a.overrideStatus.baseURL
 	}
 	if a.resolveLocal != nil {
 		return a.resolveLocal(context.Background()).ConsoleURL
@@ -195,9 +193,6 @@ func (a *app) currentBaseURL() string {
 func (a *app) pollStatus(ctx context.Context) (Status, error) {
 	if a.overrideStatus != nil {
 		return a.overrideStatus.Poll(ctx)
-	}
-	if a.overrideURL != "" {
-		return NewStatusClient(a.overrideURL, a.status.http).Poll(ctx)
 	}
 	return a.pollLocalStatus(ctx)
 }
@@ -300,7 +295,7 @@ func (a *app) openPlex() {
 func (a *app) pollOnce(ctx context.Context) Status {
 	st, _ := a.pollStatus(ctx)
 	localStatus := st
-	if a.overrideURL != "" {
+	if a.overrideStatus != nil {
 		if a.resolveLocal == nil || a.svc == nil || a.staleChecked.Load() {
 			return st
 		}
@@ -311,7 +306,7 @@ func (a *app) pollOnce(ctx context.Context) Status {
 	}
 	if restarted, err := a.restartStaleServer(localStatus); err != nil && a.log != nil {
 		a.log.Warn("tray: restart server after upgrade", "err", err)
-	} else if restarted && a.overrideURL == "" {
+	} else if restarted && a.overrideStatus == nil {
 		st, _ = a.pollLocalStatus(ctx)
 	}
 	return st

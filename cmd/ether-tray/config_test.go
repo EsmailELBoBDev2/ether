@@ -54,7 +54,7 @@ func TestLocalBaseURLWithoutPrivateConfig(t *testing.T) {
 	if got := discoverLocalEndpoints(context.Background(), dir, nil, published).ConsoleURL; got != "http://127.0.0.1:32450" {
 		t.Fatalf("protected configuration fallback = %s", got)
 	}
-	if got := (&app{overrideURL: "http://localhost:32500", resolveLocal: func(context.Context) service.LocalEndpoints {
+	if got := (&app{overrideStatus: NewStatusClient("http://localhost:32500/", nil), resolveLocal: func(context.Context) service.LocalEndpoints {
 		t.Fatal("explicit URL must bypass discovery")
 		return service.LocalEndpoints{}
 	}}).currentBaseURL(); got != "http://localhost:32500" {

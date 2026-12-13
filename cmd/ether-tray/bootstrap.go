@@ -19,7 +19,7 @@ func (a *app) ensureMacServer(ctx context.Context) error {
 	if goos != "darwin" || a.svc == nil {
 		return nil
 	}
-	if a.status != nil && (a.overrideURL == "" || a.resolveLocal != nil) {
+	if a.status != nil && (a.overrideStatus == nil || a.resolveLocal != nil) {
 		if st, err := a.pollLocalStatus(ctx); err == nil && st.Running {
 			return nil
 		}

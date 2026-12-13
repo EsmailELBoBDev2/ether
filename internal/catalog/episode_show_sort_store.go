@@ -79,3 +79,10 @@ CREATE TRIGGER catalog_episode_show_sort_parent AFTER INSERT OR UPDATE OF sort_t
  FOR EACH ROW EXECUTE FUNCTION catalog_episode_show_sort_parent();
 `)
 }
+
+// RebuildEpisodeShowSort copies each series' sort title onto its episodes,
+// for a bulk load that set the triggers aside (the performance fixture).
+func RebuildEpisodeShowSort(ctx context.Context, db *sql.DB) error {
+	_, err := db.ExecContext(ctx, episodeShowSortBackfill)
+	return err
+}

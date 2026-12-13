@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -105,4 +106,12 @@ func seasonSortRebuild(asOf string) string {
 UPDATE catalog_titles SET season_added_ts=dates.added,season_premiere_ts=dates.premiere
  FROM dates WHERE catalog_titles.key=dates.key AND (dates.added<>0 OR dates.premiere<>0);
 `
+}
+
+// RebuildSeasonSort recomputes every season's indexed latest-aired and
+// premiere dates as of asOf, for a bulk load that set the triggers aside (the
+// performance fixture).
+func RebuildSeasonSort(ctx context.Context, db *sql.DB, asOf int64) error {
+	_, err := db.ExecContext(ctx, seasonSortRebuild(strconv.FormatInt(asOf, 10)))
+	return err
 }

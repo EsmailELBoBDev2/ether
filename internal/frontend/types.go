@@ -225,7 +225,6 @@ type MediaRedirector = core.MediaRedirector
 var WithRangeResponse = core.WithRangeResponse
 var IsGrantCredential = core.IsGrantCredential
 var IsAPIKeyCredential = core.IsAPIKeyCredential
-var IsDelegationCredential = core.IsDelegationCredential
 
 // HLS output evidence is shared with adapters without exposing the encoder.
 type HLSRung = core.HLSRung

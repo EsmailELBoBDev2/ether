@@ -11,7 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-const delegationPrefix = core.DelegationCredentialPrefix
+const delegationPrefix = "ether-cast-"
 
 // Plex cast receivers reuse the transient token for the whole playback session.
 const delegationTTL = 48 * time.Hour

@@ -9,7 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
-	"math/rand/v2"
+	randv2 "math/rand/v2"
 	"net/url"
 	"slices"
 	"strconv"
@@ -1202,7 +1202,7 @@ func (e *Engine) queueLocked(ctx context.Context, r *room, actor *member, op fro
 			if r.shuffle == "Sorted" {
 				r.sortedQueue = slices.Clone(r.queue)
 			}
-			rand.Shuffle(len(r.queue), func(i, j int) { r.queue[i], r.queue[j] = r.queue[j], r.queue[i] })
+			randv2.Shuffle(len(r.queue), func(i, j int) { r.queue[i], r.queue[j] = r.queue[j], r.queue[i] })
 		case "Sorted":
 			if r.shuffle == "Shuffle" {
 				r.queue, r.sortedQueue = r.sortedQueue, nil

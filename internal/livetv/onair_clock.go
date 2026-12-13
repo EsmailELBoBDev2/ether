@@ -53,6 +53,11 @@ func clockSchedule(c Channel, from, until time.Time) []Programme {
 		programmes := Schedule(plain, day, end)
 		for _, slot := range slots {
 			start := time.Date(day.Year(), day.Month(), day.Day(), slot.at/60, slot.at%60, 0, 0, loc)
+			// time.Date can move a nonexistent local time across a clock change.
+			hour, minute, second := start.Clock()
+			if civilDay(start, loc) != civilDay(day, loc) || hour*60+minute != slot.at || second != 0 {
+				continue
+			}
 			stop := start.Add(time.Duration(slot.item.DurationMS) * time.Millisecond)
 			if start.Before(cursor) || stop.After(end) {
 				continue

@@ -38,7 +38,7 @@ type PartialMeta struct {
 	LastModified  string  `json:"lastModified,omitempty"`
 	ContentLength int64   `json:"contentLength,omitempty"` // -1 when unknown
 	Size          int64   `json:"size,omitempty"`
-	UpdatedAt     int64   `json:"updatedAt,omitempty"` // UnixNano
+	UpdatedAt     int64   `json:"updatedAt,omitempty"` // Last byte progress, UnixNano
 	RangeProgress []int64 `json:"rangeProgress,omitempty"`
 	RangeSource   string  `json:"rangeSource,omitempty"`
 }
@@ -513,7 +513,7 @@ func (p *Partial) SetMeta(meta PartialMeta) error {
 		return errors.New("blobcache: cannot update positioned partial metadata")
 	}
 	meta.Size = p.size
-	meta.UpdatedAt = p.n.cache.now().UnixNano()
+	meta.UpdatedAt = p.meta.UpdatedAt
 	p.meta = meta
 	if p.size > 0 {
 		if err := p.n.writePartialMeta(p.id, p.meta); err != nil {
@@ -575,7 +575,7 @@ func (p *Partial) reset(meta PartialMeta, keepReservation bool) error {
 	p.capChecked = false
 	p.sinceCapCheck = 0
 	meta.Size = 0
-	meta.UpdatedAt = p.n.cache.now().UnixNano()
+	meta.UpdatedAt = 0
 	p.meta = meta
 
 	p.n.mu.Lock()
@@ -896,14 +896,12 @@ func (p *Partial) Sync() error {
 			return err
 		}
 	}
-	nowNs := p.n.cache.now().UnixNano()
 	p.meta.Size = p.size
-	p.meta.UpdatedAt = nowNs
 	if err := p.n.writePartialMeta(p.id, p.meta); err != nil {
 		return err
 	}
 	p.n.mu.Lock()
-	p.n.updatePartialLocked(p.id, p.fileEnd, nowNs, p.fileEnd-p.size)
+	p.n.updatePartialLocked(p.id, p.fileEnd, p.meta.UpdatedAt, p.fileEnd-p.size)
 	p.n.mu.Unlock()
 	return nil
 }
@@ -962,8 +960,8 @@ func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, 
 	if p.closed || p.committed {
 		return CommitResult{}, ErrClosed
 	}
-	if len(p.meta.RangeProgress) != 0 && p.size != p.meta.ContentLength {
-		return CommitResult{}, errors.New("blobcache: positioned partial is incomplete")
+	if p.meta.ContentLength >= 0 && p.size != p.meta.ContentLength {
+		return CommitResult{}, errors.New("blobcache: partial size does not match expected length")
 	}
 	p.n.cache.mu.Lock()
 	closed := p.n.cache.closed

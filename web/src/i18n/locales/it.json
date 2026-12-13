@@ -8241,6 +8241,7 @@
   "m_14f3fea60a9f7e": "Riproduci {name}",
   "m_14f405a4e7f3d2": "Verifica il certificato TLS e il nome host",
   "m_14f427b76a4a9c": "Conservato su {node}: scaricalo dalla pagina di amministrazione di quel nodo",
+  "m_14f506b9911b14": "Parte dell’attività precedente potrebbe mancare perché il server ha ricevuto troppi eventi prima che scegliessi un dispositivo.",
   "m_14f6cd7f951887": "Questa anteprima è scaduta. Carica di nuovo la configurazione.",
   "m_14f8abc4bf4b71": {
     "many": "{count} punti di pausa rilevati",

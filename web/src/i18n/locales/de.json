@@ -8045,6 +8045,7 @@
   "m_14f3fea60a9f7e": "{name} abspielen",
   "m_14f405a4e7f3d2": "TLS-Zertifikat und Hostnamen prüfen",
   "m_14f427b76a4a9c": "Gespeichert auf {node}: Lade es von der Admin-Seite dieses Knotens herunter",
+  "m_14f506b9911b14": "Ein Teil der früheren Aktivität fehlt möglicherweise, weil der Server zu viele Ereignisse empfangen hat, bevor du ein Gerät ausgewählt hast.",
   "m_14f6cd7f951887": "Diese Vorschau ist abgelaufen. Lade die Konfiguration erneut.",
   "m_14f8abc4bf4b71": {
     "one": "{count} erkannter Pausenpunkt",

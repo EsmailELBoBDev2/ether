@@ -8045,6 +8045,7 @@
   "m_14f3fea60a9f7e": "Afspil {name}",
   "m_14f405a4e7f3d2": "Verificér TLS-certifikat og værtsnavn",
   "m_14f427b76a4a9c": "Gemt på {node}: download den fra den nodes administrationsside",
+  "m_14f506b9911b14": "Noget af den tidligere aktivitet kan mangle, fordi serveren modtog for mange hændelser, før du valgte en enhed.",
   "m_14f6cd7f951887": "Forhåndsvisningen er udløbet. Indlæs konfigurationen igen.",
   "m_14f8abc4bf4b71": {
     "one": "{count} registreret pausepunkt",

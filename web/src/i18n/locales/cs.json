@@ -8439,6 +8439,7 @@
   "m_14f3fea60a9f7e": "Přehrát {name}",
   "m_14f405a4e7f3d2": "Ověřit certifikát TLS a název hostitele",
   "m_14f427b76a4a9c": "Uloženo na uzlu {node}: stáhněte ji z administrační stránky tohoto uzlu",
+  "m_14f506b9911b14": "Některé dřívější události mohou chybět, protože server přijal příliš mnoho událostí, než jste vybrali zařízení.",
   "m_14f6cd7f951887": "Platnost náhledu vypršela. Načtěte konfiguraci znovu.",
   "m_14f8abc4bf4b71": {
     "few": "Zjištěné body přestávek: {count}",

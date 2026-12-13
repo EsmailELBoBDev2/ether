@@ -418,7 +418,15 @@ export function RecordProblem({
                     .filter((g) => g.collector !== "device")
                     .map((g) => (
                       <li key={`${g.collector}-${g.status}`}>
-                        {g.collector}: {g.detail}
+                        {g.collector === "events" && g.status === "partial" ? (
+                          t(
+                            "Some earlier activity may be missing because the server received too many events before you chose a device.",
+                          )
+                        ) : (
+                          <>
+                            {g.collector}: {g.detail}
+                          </>
+                        )}
                       </li>
                     ))}
                 </ul>

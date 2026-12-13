@@ -187,14 +187,16 @@ func TestArrLibrarySync(t *testing.T) {
 		t.Fatalf("Sonarr episode membership without a path mapping: got %+v, want %+v", show.EpisodePaths, wantEpisode)
 	}
 	a.refreshDueCatalogueSources(ctx)
-	// 3 catalogue reads, 1 Sonarr file list and 2 root-folder reads.
-	if got := calls.Load(); got != 6 {
+	// Two catalogue reads, two Sonarr episode/file pairs (the first pair
+	// disagrees about file 17), and two root-folder reads.
+	const initialCalls = 8
+	if got := calls.Load(); got != initialCalls {
 		t.Fatalf("fresh sources triggered another Arr request: %d total requests", got)
 	}
 	phase.Store(1)
 	path := "/" + strconv.FormatInt(int64(radarr.ID), 10) + "/sync"
 	call(libAPI, "POST", path, nil, 202)
-	if calls.Load() != 6 {
+	if calls.Load() != initialCalls {
 		t.Fatal("manual sync waited for remote I/O")
 	}
 	select {
@@ -232,7 +234,7 @@ func TestArrLibrarySync(t *testing.T) {
 	a.refreshDueCatalogueSources(ctx)
 	checkMembers(radarr, core.MovieKey(102), core.MovieKey(103))
 	w = call(libAPI, "GET", "/catalogue-sources", nil, 200)
-	if !strings.Contains(w.Body.String(), "Radarr didn't accept that API key") || calls.Load() != 9 { // the completed sync above re-read Radarr's root folders
+	if !strings.Contains(w.Body.String(), "Radarr didn't accept that API key") || calls.Load() != initialCalls+3 { // the completed sync above re-read Radarr's root folders
 		t.Fatalf("failed sync did not preserve membership/status: %d calls, %s", calls.Load(), w.Body)
 	}
 }

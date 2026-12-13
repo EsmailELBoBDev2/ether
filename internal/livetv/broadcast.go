@@ -958,6 +958,13 @@ func (b *broadcast) run() {
 			b.lead = max(0, min(headroom, scheduled.Sub(now)))
 			b.startupUntil = time.Time{}
 			b.logger.Info("broadcast startup burst finished", "lead", b.lead, "elapsed", now.Sub(b.origin))
+			// The burst may have armed an immediate wake for a tick that
+			// is still ahead of the steady clock. Give the encoder that
+			// time to drain before consuming a picture without a reservation.
+			if due := scheduled.Add(-b.lead); due.After(now) {
+				timer.Reset(time.Until(due))
+				continue
+			}
 		}
 		if b.bursting && scheduled.After(now.Add(headroom)) {
 			timer.Reset(2 * time.Millisecond)

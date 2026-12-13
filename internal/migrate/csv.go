@@ -6,13 +6,26 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/watchlist"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/extend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
+	"github.com/braedonsaunders/ether/internal/watchlist"
 )
+
+type csvLocaleKey struct{}
+
+func csvRowWarning(ctx context.Context, line int, message extend.Text) string {
+	number := strconv.Itoa(line)
+	locale, _ := ctx.Value(csvLocaleKey{}).(string)
+	return rowtext.Template(message.Source, "line", number).
+		Render(locale, strings.ReplaceAll(message.Source, "{line}", number))
+}
 
 // PreviewCSV accepts Letterboxd diary/ratings/watchlist and Trakt CSV columns.
 // Letterboxd's export lacks external IDs, so exact title AND year are required.
@@ -44,17 +57,10 @@ func (s *Service) PreviewCSV(ctx context.Context, viewer int64, format, kind str
 	if e != nil {
 		return p, e
 	}
-	cols := map[string]int{}
+	cols := map[string][]int{}
 	for i, v := range header {
-		cols[strings.ToLower(strings.TrimSpace(strings.TrimPrefix(v, "\ufeff")))] = i
-	}
-	get := func(row []string, names ...string) string {
-		for _, name := range names {
-			if i, ok := cols[name]; ok && i < len(row) {
-				return strings.TrimSpace(row[i])
-			}
-		}
-		return ""
+		name := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(v, "\ufeff")))
+		cols[name] = append(cols[name], i)
 	}
 	for line := 2; line <= 100002; line++ {
 		row, e := rd.Read()
@@ -67,60 +73,118 @@ func (s *Service) PreviewCSV(ctx context.Context, viewer int64, format, kind str
 		if line == 100002 {
 			return p, errors.New("CSV row limit exceeded")
 		}
+		var conflictingIdentity bool
+		read := func(row []string, checkConflict bool, names ...string) string {
+			var first string
+			for _, name := range names {
+				for _, i := range cols[name] {
+					v := strings.TrimSpace(row[i])
+					if v == "" {
+						continue
+					}
+					if first == "" {
+						first = v
+					} else if checkConflict && !strings.EqualFold(first, v) {
+						conflictingIdentity = true
+					}
+				}
+			}
+			return first
+		}
+		get := func(row []string, names ...string) string {
+			return read(row, true, names...)
+		}
 		title := get(row, "name", "title")
 		year, _ := strconv.Atoi(get(row, "year"))
-		typ := strings.ToLower(get(row, "type"))
+		typ := strings.ToLower(get(row, "ether type", "type"))
 		switch typ {
 		case "":
 			typ = "movie"
 		case "series", "tv":
 			typ = "show"
 		}
-		season, _ := strconv.Atoi(get(row, "season", "season_number", "season number"))
-		episode, _ := strconv.Atoi(get(row, "episode", "episode_number", "episode number"))
+		season, _ := strconv.Atoi(get(row, "ether season", "season", "season_number", "season number"))
+		episode, _ := strconv.Atoi(get(row, "ether episode", "episode", "episode_number", "episode number"))
 		epTitle := get(row, "episode_title", "episode title")
 		if typ == "movie" && (season > 0 || episode > 0) {
 			typ = "episode"
 		}
 		key := s.resolveCSVRow(ctx, row, get, typ, title, year, season, episode)
+		if conflictingIdentity {
+			p.Warnings = append(p.Warnings, csvRowWarning(ctx, line, extend.T("Row {line} has conflicting title details.")))
+			continue
+		}
 		if key == 0 {
 			p.Warnings = append(p.Warnings, fmt.Sprintf("Row %d unmatched: %s (%d)", line, title, year))
 			continue
 		}
-		rating, _ := strconv.ParseFloat(get(row, "rating"), 64)
+		rawRating := read(row, false, "rating")
+		rating, ratingErr := strconv.ParseFloat(rawRating, 64)
+		hasRating := rawRating != ""
 		if format == "letterboxd" {
 			rating *= 2
 		}
-		if rating < 0 || rating > 10 {
-			return p, fmt.Errorf("CSV row %d rating out of range", line)
+		if hasRating && (ratingErr != nil || math.IsNaN(rating) || rating < 0 || rating > 10) {
+			p.Warnings = append(p.Warnings, csvRowWarning(ctx, line, extend.T("Row {line} has an invalid rating.")))
+			rating, hasRating = 0, false
 		}
-		date := get(row, "watched date", "watched_at", "rated_at", "date")
-		var at time.Time
-		for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05", "2006-01-02"} {
-			at, e = time.Parse(layout, date)
-			if e == nil {
-				break
+		if kind == "ratings" && !hasRating {
+			continue
+		}
+		var watchedAt, ratedAt *time.Time
+		if kind == "history" {
+			watchedAt = csvTime(read(row, false, "ether watched at", "watched date", "watched_at", "rated_at", "date"))
+			if watchedAt == nil {
+				p.Warnings = append(p.Warnings, fmt.Sprintf("Row %d missing valid watched date", line))
+				continue
 			}
 		}
-		if at.IsZero() && kind == "history" {
-			p.Warnings = append(p.Warnings, fmt.Sprintf("Row %d missing valid watched date", line))
-			continue
+		if hasRating && kind != "watchlist" {
+			date := read(row, false, "ether rated at", "rated_at", "date")
+			if kind == "ratings" && date == "" {
+				date = read(row, false, "watched date", "watched_at")
+			}
+			if date == "" {
+				ratedAt = watchedAt
+			} else if ratedAt = csvTime(date); ratedAt == nil {
+				p.Warnings = append(p.Warnings, csvRowWarning(ctx, line, extend.T("Row {line} has an invalid rating date.")))
+				rating, hasRating = 0, false
+				if kind == "ratings" {
+					continue
+				}
+			}
 		}
 		itemTitle := title
 		if typ == "episode" && epTitle != "" && title != "" && !strings.EqualFold(epTitle, title) {
 			itemTitle = epTitle
 		}
-		it := Item{External: fingerprint([]byte(strings.Join(row, "\x00"))), Key: key, Viewer: viewer, Title: itemTitle, Rating: rating, ViewedAt: at.Unix()}
-		if at.IsZero() {
-			it.ViewedAt = 0
+		it := Item{
+			External: fingerprint([]byte(strings.Join(row, "\x00"))), Key: key, Viewer: viewer,
+			Title: itemTitle, Rating: rating, WatchedAt: watchedAt, RatedAt: ratedAt, HasRating: hasRating,
 		}
-		if kind == "history" {
+		if watchedAt != nil {
 			it.Views = 1
+			it.ViewedAt = watchedAt.Unix()
 		}
 		it.Watchlist = kind == "watchlist"
 		p.Items = append(p.Items, it)
 	}
 	return s.savePlan(ctx, p)
+}
+
+// Zero nanoseconds is reserved for missing dates in stored watch state.
+func csvTime(date string) *time.Time {
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05", "2006-01-02"} {
+		at, err := time.Parse(layout, date)
+		if err == nil {
+			if ns := at.UnixNano(); ns != 0 && time.Unix(0, ns).Equal(at) {
+				at = at.UTC()
+				return &at
+			}
+			break
+		}
+	}
+	return nil
 }
 
 type guid = struct {
@@ -232,7 +296,7 @@ func (s *Service) ExportCSV(ctx context.Context, viewer int64, format, kind stri
 	type entry struct {
 		k      core.RatingKey
 		rating float64
-		at     int64
+		at     time.Time
 	}
 	entries := []entry{}
 	var e error
@@ -250,18 +314,18 @@ func (s *Service) ExportCSV(ctx context.Context, viewer int64, format, kind stri
 			return err
 		}
 		for _, v := range exported {
-			at := int64(0)
-			if !v.At.IsZero() {
-				at = v.At.UnixNano()
-			}
-			entries = append(entries, entry{k: v.Key, rating: v.Rating, at: at})
+			entries = append(entries, entry{k: v.Key, rating: v.Rating, at: v.At})
 		}
 	}
 	wr := csv.NewWriter(w)
 	if format == "letterboxd" {
-		e = wr.Write([]string{"Date", "Name", "Year", "Rating", "Watched Date", "TMDB ID"})
+		e = wr.Write([]string{"Date", "Name", "Year", "Rating", "Watched Date", "TMDB ID", "Ether Watched At", "Ether Rated At", "Ether Type", "Ether Season", "Ether Episode"})
 	} else {
-		e = wr.Write([]string{"title", "year", "type", "tmdb_id", "imdb_id", "rating", "watched_at", "season", "episode", "episode_title"})
+		dateHeader := "watched_at"
+		if kind == "ratings" {
+			dateHeader = "rated_at"
+		}
+		e = wr.Write([]string{"title", "year", "type", "tmdb_id", "imdb_id", "rating", dateHeader, "season", "episode", "episode_title"})
 	}
 	if e != nil {
 		return e
@@ -275,59 +339,64 @@ func (s *Service) ExportCSV(ctx context.Context, viewer int64, format, kind stri
 			return e
 		}
 		date := ""
-		if v.at > 0 {
-			date = time.Unix(0, v.at).UTC().Format(time.RFC3339)
+		if !v.at.IsZero() {
+			date = v.at.UTC().Format(time.RFC3339Nano)
 		}
 		rating := v.rating
 		if format == "letterboxd" {
 			rating /= 2
+		}
+		ratingText := ""
+		if rating > 0 {
+			ratingText = strconv.FormatFloat(rating, 'f', -1, 64)
+		}
+		rowTitle, rowYear, rowTMDB, rowIMDB := t.Title, t.Year, t.IDs.TMDB, t.IDs.IMDB
+		typ := t.Type
+		var seasonStr, episodeStr, epTitle string
+		if t.Type == core.TypeEpisode || v.k.Kind() == core.KindEpisode {
+			typ = core.TypeEpisode
+			epTitle = t.Title
+			if t.ShowTitle != "" {
+				rowTitle = t.ShowTitle
+			}
+			if t.ShowYear > 0 {
+				rowYear = t.ShowYear
+			}
+			switch {
+			case t.ShowIDs.TMDB > 0:
+				rowTMDB = t.ShowIDs.TMDB
+			case t.ShowKey.TMDB() > 0:
+				rowTMDB = t.ShowKey.TMDB()
+			case v.k.TMDB() > 0:
+				rowTMDB = v.k.TMDB()
+			}
+			if rowIMDB == "" && t.ShowIDs.IMDB != "" {
+				rowIMDB = t.ShowIDs.IMDB
+			}
+			season, episode := t.Season, t.Episode
+			if season <= 0 {
+				season = v.k.Season()
+			}
+			if episode <= 0 {
+				episode = v.k.Episode()
+			}
+			seasonStr, episodeStr = strconv.Itoa(season), strconv.Itoa(episode)
+		} else if v.k.Kind() == core.KindShow {
+			typ = core.TypeShow
+		}
+		if format == "letterboxd" {
+			day, watched, watchedAt, ratedAt := "", "", "", ""
 			if date != "" {
-				date = date[:10]
+				day = v.at.UTC().Format("2006-01-02")
+				if kind == "ratings" {
+					ratedAt = date
+				} else {
+					watched, watchedAt = day, date
+				}
 			}
-			e = wr.Write([]string{date, t.Title, strconv.Itoa(t.Year), strconv.FormatFloat(rating, 'f', -1, 64), date, strconv.FormatInt(t.IDs.TMDB, 10)})
+			e = wr.Write([]string{day, t.Title, strconv.Itoa(t.Year), ratingText, watched, strconv.FormatInt(rowTMDB, 10), watchedAt, ratedAt, string(typ), seasonStr, episodeStr})
 		} else {
-			rowTitle := t.Title
-			rowYear := t.Year
-			rowTMDB := t.IDs.TMDB
-			rowIMDB := t.IDs.IMDB
-			seasonStr := ""
-			episodeStr := ""
-			epTitle := ""
-			if t.Type == core.TypeEpisode || v.k.Kind() == core.KindEpisode {
-				epTitle = t.Title
-				if t.ShowTitle != "" {
-					rowTitle = t.ShowTitle
-				}
-				if t.ShowYear > 0 {
-					rowYear = t.ShowYear
-				}
-				switch {
-				case t.ShowIDs.TMDB > 0:
-					rowTMDB = t.ShowIDs.TMDB
-				case t.ShowKey.TMDB() > 0:
-					rowTMDB = t.ShowKey.TMDB()
-				case v.k.TMDB() > 0:
-					rowTMDB = v.k.TMDB()
-				}
-				if rowIMDB == "" && t.ShowIDs.IMDB != "" {
-					rowIMDB = t.ShowIDs.IMDB
-				}
-				season := t.Season
-				if season <= 0 {
-					season = v.k.Season()
-				}
-				ep := t.Episode
-				if ep <= 0 {
-					ep = v.k.Episode()
-				}
-				if season > 0 {
-					seasonStr = strconv.Itoa(season)
-				}
-				if ep > 0 {
-					episodeStr = strconv.Itoa(ep)
-				}
-			}
-			e = wr.Write([]string{rowTitle, strconv.Itoa(rowYear), string(t.Type), strconv.FormatInt(rowTMDB, 10), rowIMDB, strconv.FormatFloat(rating, 'f', -1, 64), date, seasonStr, episodeStr, epTitle})
+			e = wr.Write([]string{rowTitle, strconv.Itoa(rowYear), string(typ), strconv.FormatInt(rowTMDB, 10), rowIMDB, ratingText, date, seasonStr, episodeStr, epTitle})
 		}
 		if e != nil {
 			return e

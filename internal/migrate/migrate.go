@@ -111,6 +111,9 @@ type Item struct {
 	Duration  int64          `json:"durationMs"`
 	Rating    float64        `json:"rating"`
 	ViewedAt  int64          `json:"viewedAt"`
+	WatchedAt *time.Time     `json:"watchedAt,omitempty"`
+	RatedAt   *time.Time     `json:"ratedAt,omitempty"`
+	HasRating bool           `json:"hasRating,omitempty"`
 	Watchlist bool           `json:"watchlist,omitempty"`
 }
 type List struct {
@@ -809,11 +812,11 @@ func (s *Service) Import(ctx context.Context, id string) (Plan, error) {
 					if !r.ViewedAt.IsZero() {
 						batch.History = append(batch.History, r)
 					}
-					if r.Rating > 0 {
+					if r.HasRating || r.Rating > 0 {
 						r.RatingsOnly = true
 						batch.Records = append(batch.Records, r)
 					}
-				default:
+				case !ratingsOnly || r.HasRating || r.Rating > 0:
 					r.RatingsOnly = ratingsOnly
 					batch.Records = append(batch.Records, r)
 				}
@@ -835,8 +838,13 @@ func (s *Service) Import(ctx context.Context, id string) (Plan, error) {
 }
 
 func stateImportRecord(it Item) state.ImportRecord {
-	r := state.ImportRecord{UserID: it.Viewer, Key: it.Key, Views: it.Views, Offset: time.Duration(it.Offset) * time.Millisecond, Duration: time.Duration(it.Duration) * time.Millisecond, Rating: it.Rating}
-	if it.ViewedAt != 0 {
+	r := state.ImportRecord{UserID: it.Viewer, Key: it.Key, Views: it.Views, Offset: time.Duration(it.Offset) * time.Millisecond, Duration: time.Duration(it.Duration) * time.Millisecond, Rating: it.Rating, HasRating: it.HasRating}
+	if it.RatedAt != nil {
+		r.RatedAt = *it.RatedAt
+	}
+	if it.WatchedAt != nil {
+		r.ViewedAt = *it.WatchedAt
+	} else if it.ViewedAt != 0 {
 		r.ViewedAt = time.Unix(it.ViewedAt, 0)
 	}
 	return r

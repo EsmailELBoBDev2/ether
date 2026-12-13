@@ -93,6 +93,7 @@ func (e *Engine) EvictIdleDecoded(id string, protected map[string]bool) DecodedE
 	for id := range protected {
 		e.hot.extended.UsenetDigests(id, busy)
 	}
+	inUse := false
 	for digest, el := range e.releases {
 		rel := el.Value.(*release)
 		if _, matches := rel.aliases[id]; targets != nil && matches {
@@ -100,6 +101,9 @@ func (e *Engine) EvictIdleDecoded(id string, protected map[string]bool) DecodedE
 		}
 		if rel.refs > 0 {
 			busy[digest] = true
+			// A publisher may not have produced its first cache entry yet.
+			// Report the flush as partial while it still owns this content.
+			inUse = inUse || targets == nil || targets[digest]
 		}
 		for alias := range rel.aliases {
 			if protected[alias] {
@@ -110,5 +114,5 @@ func (e *Engine) EvictIdleDecoded(id string, protected map[string]bool) DecodedE
 	}
 	hot, hotRetained := e.hot.evict(targets, busy)
 	memory, memoryRetained := e.hot.extended.Evict(ramcache.Usenet, targets, busy)
-	return DecodedEviction{hot, memory, hotRetained, memoryRetained}
+	return DecodedEviction{hot, memory, hotRetained || inUse, memoryRetained || inUse}
 }

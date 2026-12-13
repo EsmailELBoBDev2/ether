@@ -150,10 +150,8 @@ func (p *torBox) acquireFromZip(
 
 	chooseEntry := func(all []archive.ZIPEntry) (archive.ZIPEntry, File, error) {
 		nonDirs := make([]archive.ZIPEntry, 0, len(all))
-		for _, e := range all {
-			if !e.Dir {
-				nonDirs = append(nonDirs, e)
-			}
+		for _, e := range archive.FileEntries(all) {
+			nonDirs = append(nonDirs, e)
 		}
 		if len(nonDirs) == 0 {
 			return archive.ZIPEntry{}, File{}, zipErr("zip has no files", nil)

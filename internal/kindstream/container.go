@@ -252,18 +252,11 @@ func selectedArchiveRecord(format archive.Format, member archive.Member, ordinal
 	if format != archive.FormatZIP {
 		return record, nil
 	}
-	idx := 0
-	for i := range entries {
-		if entries[i].Dir {
-			continue
-		}
-		if idx == ordinal {
-			record.zip = &entries[i]
-			return record, nil
-		}
-		idx++
+	if ordinal < 0 || ordinal >= len(entries) {
+		return extractionRecord{}, fmt.Errorf("archive member not found: %w", archive.ErrCorrupt)
 	}
-	return extractionRecord{}, fmt.Errorf("archive member not found: %w", archive.ErrCorrupt)
+	record.zip = &entries[ordinal]
+	return record, nil
 }
 
 func (r extractionRecord) matches(ordinal int, member archive.Member) bool {
@@ -637,11 +630,13 @@ func listContainerMembers(ctx context.Context, format archive.Format, vols []arc
 		if err != nil {
 			return nil, nil, wrapArchiveUnstreamable(err)
 		}
-		members := make([]archive.Member, len(entries))
-		for i, e := range entries {
-			members[i] = e.Member
+		members := make([]archive.Member, 0, len(entries))
+		files := entries[:0]
+		for _, entry := range archive.FileEntries(entries) {
+			members = append(members, entry.Member)
+			files = append(files, entry)
 		}
-		return members, entries, nil
+		return members, files, nil
 
 	default:
 		return nil, nil, archive.ErrNotArchive
@@ -735,23 +730,17 @@ func extractCompressedZipMember(
 
 func selectArchiveMember(members []archive.Member, entries []archive.ZIPEntry, wantName string, wantIndex *int) (archive.Member, int, error) {
 	var nonDir []archive.Member
-	for _, m := range members {
-		if !m.Dir {
-			nonDir = append(nonDir, m)
-		}
+	for _, m := range archive.FileEntries(members) {
+		nonDir = append(nonDir, m)
 	}
 	if len(nonDir) == 0 {
 		return archive.Member{}, -1, fmt.Errorf("kindstream: archive contains no non-directory members: %w", archive.ErrCorrupt)
 	}
 
 	if wantName != "" {
-		ordinal := 0
-		for _, entry := range entries {
-			if !entry.Dir {
-				if entry.RawName == wantName {
-					return entry.Member, ordinal, nil
-				}
-				ordinal++
+		for ordinal, entry := range entries {
+			if entry.RawName == wantName {
+				return entry.Member, ordinal, nil
 			}
 		}
 		for idx, m := range nonDir {
@@ -820,11 +809,9 @@ func selectArchiveMemberForMIME(members []archive.Member, entries []archive.ZIPE
 		}
 		var nonDir []archive.Member
 		var names []string
-		for _, mm := range members {
-			if !mm.Dir {
-				nonDir = append(nonDir, mm)
-				names = append(names, mm.Name)
-			}
+		for _, mm := range archive.FileEntries(members) {
+			nonDir = append(nonDir, mm)
+			names = append(names, mm.Name)
 		}
 		if idx, ok, _ := nzb.MatchPathIndex(names, wantName); ok {
 			return nonDir[idx], idx, nil
@@ -835,14 +822,12 @@ func selectArchiveMemberForMIME(members []archive.Member, entries []archive.ZIPE
 		var nonDir []archive.Member
 		var names []string
 		var ordinals []int
-		for _, mm := range members {
-			if !mm.Dir {
-				if mm.Size > 0 {
-					names = append(names, mm.Name)
-					ordinals = append(ordinals, len(nonDir))
-				}
-				nonDir = append(nonDir, mm)
+		for ordinal, mm := range archive.FileEntries(members) {
+			if mm.Size > 0 {
+				names = append(names, mm.Name)
+				ordinals = append(ordinals, ordinal)
 			}
+			nonDir = append(nonDir, mm)
 		}
 		if len(nonDir) == 0 {
 			return archive.Member{}, -1, fmt.Errorf("kindstream: archive contains no non-directory members: %w", core.ErrNoUsableFile)
@@ -862,10 +847,8 @@ func selectArchiveMemberForMIME(members []archive.Member, entries []archive.ZIPE
 		return selectArchiveMember(members, entries, "", nil)
 	}
 	var nonDir []archive.Member
-	for _, m := range members {
-		if !m.Dir {
-			nonDir = append(nonDir, m)
-		}
+	for _, m := range archive.FileEntries(members) {
+		nonDir = append(nonDir, m)
 	}
 	if len(nonDir) == 0 {
 		return archive.Member{}, -1, fmt.Errorf("kindstream: archive contains no non-directory members: %w", core.ErrNoUsableFile)

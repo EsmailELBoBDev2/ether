@@ -665,15 +665,12 @@ func (b *builder) listZIPSetMembers(ctx context.Context, vols []*postedFile, wra
 
 func listedMembers(members []archive.Member) ([]core.ReleaseMember, error) {
 	out := make([]core.ReleaseMember, 0, min(len(members), archiveListMaxMembers))
-	for _, m := range members {
-		if m.Dir {
-			continue
-		}
-		if len(out) == archiveListMaxMembers {
+	for idx, m := range archive.FileEntries(members) {
+		if idx == archiveListMaxMembers {
 			return out, errArchiveListBudget
 		}
 		out = append(out, core.ReleaseMember{
-			Index:  len(out),
+			Index:  idx,
 			Path:   m.Name,
 			Size:   m.Size,
 			Stored: m.Stored,

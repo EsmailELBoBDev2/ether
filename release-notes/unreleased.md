@@ -1,2 +1,65 @@
 # Unreleased
 
+## Playback
+
+- Auto now honours the "Only when possible" direct-version preference when video transcoding is turned on: it waits for a version that can play directly before settling for one that needs converting (thanks drondeseries, Refs #1444).
+- Plex on Android converts DTS audio unless the app has shown it can play DTS in an HLS stream, so DTS titles no longer play silently there. DTS is also handled correctly when picture subtitles are burned in.
+- Vela keeps picture subtitles burned in when it switches quality, instead of restarting the stream or losing them.
+- A direct-play stream that has to move to another copy restarts cleanly when the new copy can't continue at the same byte position, instead of stalling.
+- Seeking in a debrid or add-on title can no longer return bytes from the wrong place in the file: a reply that doesn't say which bytes it holds is refused and the next route is tried. Edge probing and playback now read byte ranges the same way.
+- Intel Quick Sync transcodes that use look-ahead keep enough decoder memory, so busy scenes no longer come out corrupted (thanks paustin316-cell, Refs #1448).
+- Clearing a release's cache, Clear all and blocking a release now also empty the decoded and in-memory copies, so a bad copy can't be replayed from memory. Usenet memory is cleared under the right identity.
+- A truncated cached file is refilled instead of failing to open, and a deleted cache entry no longer comes back after a restart.
+- Cache eviction keeps big titles that are watched often ahead of one-off plays, and an explicit clear never removes bytes a viewer is still playing.
+- Keep warm downloads the whole title even when a watchlist preview of it was cached first, and a low-disk or paused preload shows its real state on every server.
+- Resume points, watched states and health checks stay correct when several plays or servers update the same title at once.
+
+## Subtitles
+
+- SubRip subtitles from large files arrive sooner: extraction seeks to the first needed line and finishes as soon as the lines are in.
+- Blank lines inside a subtitle no longer cut the rest of that line short, and styled (ASS) subtitles convert the same way everywhere.
+- Your chosen audio and subtitle tracks stay selected when playback moves to another copy.
+
+## Plex
+
+- Plex Web keeps Home rows that mix libraries (Trending, Top 10, Up Next, collections across libraries) instead of dropping them a moment after Home loads (thanks machetie, Refs #1447).
+- Plex watch-history import keeps the resume point of a title you're rewatching, and no longer skips an entry when Plex deletes one nearby. Plex history pages no longer repeat or lose entries.
+- Picking an exact release in Plex keeps the real reason in Activity › History when that source fails.
+
+## Jellyfin and Emby
+
+- A short database hiccup no longer signs Jellyfin and Emby apps out: the server asks them to retry instead. Wrong or revoked logins are still refused (thanks paustin316-cell, Refs #1448).
+- Jellyfin Web on TVs reconnects with its saved login after the server restarts instead of asking you to sign in again (thanks paustin316-cell, Refs #1448).
+- The version picker keeps the Auto or quality label on the default version (thanks paustin316-cell, Refs #1448).
+- The Live TV guide returns every program on large lineups, honours start and end date filters separately, honours StartIndex without a Limit, and serves the full 14-day range it advertises. "Not airing" now means shows that haven't started.
+- Playlist routes only accept playlist IDs.
+
+## Live TV and DVR
+
+- A recording whose server lost its claim can no longer overwrite the copy another server is now recording, a recording whose airing was extended keeps going, and a brief account lookup error no longer cancels a recording.
+- A busy encoder is reported as busy without marking the channel's source as bad, and tuning retries on the buffered input.
+- Virtual channel schedules repeat on the channel's own calendar, and dated specials land on the right day.
+- The Vela guide never repeats a program when a channel is asked for twice, and notices when an episode title changes.
+- Catch-up plays that are refused or fail now appear in Activity › History, including from Infuse.
+
+## Libraries and calendars
+
+- Specials keep distinct episode numbers under a different episode order (for example the TVDB DVD order), and the Specials season counts every special it lists.
+- The calendar shows an episode on the date its chosen episode order gives it, keeps watchlisted titles on busy days, and rolls over to the new day at midnight.
+- Vela filmography, release and season pages stay in release order across pages, with undated titles at the end.
+- Vela playlists keep every playlist past 500, and editing one while another device changes it no longer removes or moves the wrong entry.
+- Collections open picked chapters in the item drawer.
+
+## Notifications and stats
+
+- A notification digest counts as one delivery toward the channel's limit, and a failed batch no longer loses unsent alerts.
+- One missing episode no longer holds back other new-episode pushes.
+- Viewing stats keep a play's final totals when the first save fails.
+
+## Flows
+
+- Flow schedules are checked before saving, with a clear message under the time field, and the overview groups runs by your local day.
+
+## Plugins
+
+- A plugin game's saved progress can't be replaced by a save too large for it, and a damaged save reports an error instead of looking empty.

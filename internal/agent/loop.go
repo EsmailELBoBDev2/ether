@@ -77,6 +77,56 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 	defer func() {
 		s.log.Debug("agent loop timings", "route", tc.Route, "iterations", iterations, "duration", time.Since(started))
 	}()
+	parts := []part{}
+	persist := func(final bool) error {
+		// A stopped turn still needs a durable outcome. Bound the write even
+		// when the request's cancellation or deadline no longer applies.
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+		defer cancel()
+		snapshot := parts
+		if !final {
+			snapshot = append(snapshot, part{"type": "step-start", "turnStatus": "pending"})
+		}
+		payload, err := json.Marshal(snapshot)
+		if err == nil {
+			err = s.store.UpdateParts(saveCtx, turnID, payload)
+		}
+		if err != nil {
+			return fmt.Errorf("%w: %w", errTranscriptUnsaved, err)
+		}
+		return nil
+	}
+	tokensUsed := 0
+	textSeq := 0
+	// stopNote leaves a visible, stored reason when the loop gives up, so the
+	// transcript never ends on a silent tool call.
+	stopNote := func(msg string) {
+		id := "txt_stop"
+		_ = emit(chunkTextStart(id))
+		_ = emit(chunkTextDelta(id, msg))
+		_ = emit(chunkTextEnd(id))
+		parts = append(parts, part{"type": "step-start"}, part{"type": "text", "text": msg})
+	}
+	defer func() {
+		if errors.Is(runErr, errTranscriptUnsaved) {
+			return
+		}
+		if runErr != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			stopNote(deadlineNote(s.turnTimeout(tc)))
+			finish, runErr = "other", errTurnDeadline
+		} else if runErr != nil {
+			reason := s.turnErrorMessage(runErr)
+			if len(parts) > 0 && parts[len(parts)-1]["text"] == reason && errors.Is(runErr, errMissingToolCall) {
+				parts[len(parts)-1]["turnStatus"] = "error"
+			} else {
+				parts = append(parts, part{"type": "text", "text": reason, "turnStatus": "error"})
+			}
+		}
+		if err := persist(true); err != nil {
+			finish, runErr = "error", err
+		}
+	}()
+
 	p.Route = tc.Route
 	visible := s.catalogue.Visible(ctx, p)
 	defs := make([]llm.ToolDef, 0, len(visible))
@@ -94,12 +144,18 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 	if err != nil {
 		return "error", err
 	}
-	// Exclude the empty assistant placeholder just appended.
-	if len(stored) > 0 && stored[len(stored)-1].ID == turnID {
-		stored = stored[:len(stored)-1]
+	// Exclude this turn's own placeholder, even if another writer appended.
+	for i, msg := range stored {
+		if msg.ID == turnID {
+			stored = stored[:i]
+			break
+		}
 	}
 	if len(stored) > 100 {
 		stored = stored[len(stored)-100:]
+	}
+	for len(stored) > 0 && stored[0].Role != "user" {
+		stored = stored[1:]
 	}
 	messages := historyToModel(stored)
 	if tc.Route == DescribeCollectionRoute || tc.Route == CatalogSearchRoute {
@@ -148,32 +204,6 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		}
 	}
 
-	var parts []part
-	// Saved even after the turn's deadline or a stop, so the transcript a
-	// reload reads keeps every step that ran.
-	saveCtx := context.WithoutCancel(ctx)
-	persist := func() {
-		_ = s.store.UpdateParts(saveCtx, turnID, marshalParts(parts))
-	}
-	tokensUsed := 0
-	textSeq := 0
-	// stopNote leaves a visible, stored reason when the loop gives up, so the
-	// transcript never ends on a silent tool call.
-	stopNote := func(msg string) {
-		id := "txt_stop"
-		_ = emit(chunkTextStart(id))
-		_ = emit(chunkTextDelta(id, msg))
-		_ = emit(chunkTextEnd(id))
-		parts = append(parts, part{"type": "text", "text": msg})
-		persist()
-	}
-	defer func() {
-		if runErr != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			stopNote(deadlineNote(s.turnTimeout(tc)))
-			finish, runErr = "other", errTurnDeadline
-		}
-	}()
-
 	maxSteps, budget := s.maxSteps, s.budget
 	if tc.Route == "/plugins/studio" {
 		// Building a plugin reads, writes and re-checks source: give Studio
@@ -204,7 +234,6 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 	issuedApproval := false
 	for step := 0; step < maxSteps; step++ {
 		if err := emit(chunkStartStep()); err != nil {
-			persist()
 			return "error", err
 		}
 		iterations++
@@ -214,7 +243,6 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		})
 		if err != nil {
 			s.log.Debug("agent model step timings", "route", tc.Route, "step", step+1, "duration", time.Since(modelStarted), "tool_calls", 0)
-			persist()
 			_ = emit(chunkFinishStep())
 			return "error", err
 		}
@@ -272,21 +300,25 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		} else {
 			tokensUsed += stepInput + stepOutput
 		}
+		if text.Len() > 0 || (streamErr == nil && len(calls) > 0) {
+			parts = append(parts, part{"type": "step-start"})
+		}
 		if text.Len() > 0 {
 			parts = append(parts, part{"type": "text", "text": text.String()})
 		}
 		if streamErr != nil {
-			persist()
 			_ = emit(chunkFinishStep())
 			return "error", streamErr
 		}
 		if len(calls) == 0 {
-			persist()
 			_ = emit(chunkFinishStep())
 			if len(defs) > 0 && (toolChoice != "" || pendingRepair != "" || len(incompleteLookRoles) > 0 || (!issuedApproval && announcesAction(text.String()))) {
 				if missingCalls >= 2 || step+1 >= maxSteps || tokensUsed > budget {
 					stopNote(missingToolNote)
 					return "error", errMissingToolCall
+				}
+				if err := persist(false); err != nil {
+					return "error", err
 				}
 				missingCalls++
 				toolChoice = "required"
@@ -413,13 +445,14 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 				}
 			}
 			results = append(results, res)
-			persist()
+			if err := persist(false); err != nil {
+				return "error", err
+			}
 		}
 		for _, link := range searchLinks {
 			webLinks.add(link["url"])
 		}
 		messages = append(messages, llm.StreamMessage{Role: "tool", ToolResults: results})
-		persist()
 		if err := emit(chunkFinishStep()); err != nil {
 			return "error", err
 		}
@@ -498,10 +531,10 @@ func (s *Service) executeTool(ctx context.Context, p tools.Principal, threadID, 
 			tools.Userf("Invalid tool input: %v", err))
 	}
 	if call.Name == "web_fetch" && !webLinks.allows(input["url"]) {
-		result, output := s.toolError(ctx, p, threadID, call, toolPart, emit,
+		_, output := s.toolError(ctx, p, threadID, call, toolPart, emit,
 			tools.Userf("Invalid tool input: %v", "url"))
-		result.Content = mustJSON(map[string]any{"error": "Use an exact link from the owner's message or a previous web search in this turn."})
-		return result, output
+		output["modelErrorText"] = "Use an exact link from the owner's message or a previous web search in this turn."
+		return modelToolResult(call.ID, call.Name, output, nil), output
 	}
 	start := time.Now()
 	if call.Name == "catalog_search" || call.Name == "title_details" {
@@ -516,7 +549,7 @@ func (s *Service) executeTool(ctx context.Context, p tools.Principal, threadID, 
 		toolPart["state"] = "output-error"
 		toolPart["errorText"] = msg
 		_ = emit(chunkToolOutputError(call.ID, msg))
-		return llm.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: mustJSON(map[string]any{"error": msg}), IsError: true}, toolPart
+		return modelToolResult(call.ID, call.Name, toolPart, nil), toolPart
 	}
 
 	output := map[string]any{}
@@ -598,7 +631,7 @@ func (s *Service) executeTool(ctx context.Context, p tools.Principal, threadID, 
 	toolPart["state"] = "output-available"
 	toolPart["output"] = output
 	_ = emit(chunkToolOutputAvailable(call.ID, output))
-	return llm.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: truncateToolOutput(call.Name, []byte(mustJSON(output)))}, toolPart
+	return modelToolResult(call.ID, call.Name, toolPart, nil), toolPart
 }
 
 func (s *Service) toolError(ctx context.Context, p tools.Principal, threadID string, call llm.ToolCall, toolPart part, emit func(Chunk) error, err error) (llm.ToolResult, part) {
@@ -607,7 +640,7 @@ func (s *Service) toolError(ctx context.Context, p tools.Principal, threadID str
 	toolPart["state"] = "output-error"
 	toolPart["errorText"] = msg
 	_ = emit(chunkToolOutputError(call.ID, msg))
-	return llm.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: mustJSON(map[string]any{"error": msg}), IsError: true}, toolPart
+	return modelToolResult(call.ID, call.Name, toolPart, nil), toolPart
 }
 
 func mustJSON(v any) string {

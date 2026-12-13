@@ -69,13 +69,7 @@ func (t *Thumbnails) generateSeekSheet(ctx context.Context, src core.TrickplaySo
 					continue
 				}
 				t.mu.Lock()
-				if ctx.Err() == nil && !t.disabled && len(entry.frames[at]) == 0 {
-					entry.frames[at] = frame
-					delete(entry.failedSlots, at)
-					entry.bytes += int64(len(frame))
-					t.touchLocked(entry)
-					t.bumpRevisionLocked(entry)
-					t.evictLocked(src.ReleaseID)
+				if ctx.Err() == nil && t.publishPreviewLocked(src.ReleaseID, at, frame) {
 					published.Add(1)
 				}
 				t.mu.Unlock()
@@ -84,9 +78,6 @@ func (t *Thumbnails) generateSeekSheet(ctx context.Context, src core.TrickplaySo
 	}
 	workers.Wait()
 	t.log.Debug("seek sheet extraction finished", "key", src.ReleaseID, "start", start, "end", end, "frames", published.Load(), "err", ctx.Err())
-	if published.Load() > 0 {
-		t.persistPreview(src.ReleaseID, toneMapped)
-	}
 }
 
 // Spread the first four seeks across the sheet. A slow source can hit the

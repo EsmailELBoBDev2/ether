@@ -100,24 +100,26 @@ type thumbJob struct {
 	pending      []core.TrickplaySource
 	source       core.TrickplaySource
 	tap          *previewTap
-	tapPublished bool
+	previewDirty bool
+	previewDone  bool
 }
 
 type thumbEntry struct {
-	frames         map[time.Duration][]byte
-	slotTimes      []time.Duration
-	fallback       []byte
-	duration       time.Duration
-	availableUntil time.Duration // latest playback position reported (it moves back on a seek)
-	interval       time.Duration
-	complete       bool
-	dead           bool // generation failed with nothing to show
-	warned         bool // log give-up once while this release is cached
-	failedSlots    map[time.Duration]bool
-	retryAt        time.Time
-	bytes          int64
-	seq            uint64
-	revision       uint64
+	previewRestored bool
+	frames          map[time.Duration][]byte
+	slotTimes       []time.Duration
+	fallback        []byte
+	duration        time.Duration
+	availableUntil  time.Duration // latest playback position reported (it moves back on a seek)
+	interval        time.Duration
+	complete        bool
+	dead            bool // generation failed with nothing to show
+	warned          bool // log give-up once while this release is cached
+	failedSlots     map[time.Duration]bool
+	retryAt         time.Time
+	bytes           int64
+	seq             uint64
+	revision        uint64
 }
 
 // NewThumbnails builds an empty thumbnail store. Call Close on shutdown.
@@ -812,6 +814,9 @@ func (t *Thumbnails) generate(ctx context.Context, src core.TrickplaySource) {
 		}
 		t.mu.Unlock()
 	}()
+	if t.demand {
+		defer t.finishPreviewJob(src)
+	}
 	select {
 	case t.sem <- struct{}{}:
 		defer func() { <-t.sem }()

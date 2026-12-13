@@ -110,26 +110,16 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		return
 	}
 	toneMapped := keepsHDR(src.Info.Video())
+	t.restorePreview(src.ReleaseID, toneMapped)
 	if src.Request.EarlyFrame {
-		t.restorePreview(src.ReleaseID, toneMapped)
 		t.generateSeekSheet(ctx, src, toneMapped)
 		return
 	}
 	if t.TrickplayFailed(src.ReleaseID, src.Request) {
 		return
 	}
-	t.restorePreview(src.ReleaseID, toneMapped)
 	slots := t.previewSlots(src.Info.Duration, *src.Request)
-	changed := false
 	extractionFailed := false
-	defer func() {
-		t.mu.Lock()
-		changed = changed || t.running[src.ReleaseID].tapPublished
-		t.mu.Unlock()
-		if changed {
-			t.persistPreview(src.ReleaseID, toneMapped)
-		}
-	}()
 	previewBatch := 4
 	indexed := t.previewInput != nil && indexedPreviewVideo(src.Info) != nil
 	if indexed {
@@ -182,14 +172,8 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 				}
 				continue
 			}
-			jpeg := jpegs[i]
-			entry.frames[at] = jpeg
-			entry.bytes += int64(len(jpeg))
-			t.touchLocked(entry)
-			t.bumpRevisionLocked(entry)
-			changed = true
+			t.publishPreviewLocked(src.ReleaseID, at, jpegs[i])
 		}
-		t.evictLocked(src.ReleaseID)
 		t.mu.Unlock()
 		if preempted {
 			continue // Playback preempted the permit. Retry the missing slots.
@@ -207,6 +191,39 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 			t.markPreviewFailedLocked(src.ReleaseID, entry, "Video frames could not be read")
 		}
 		t.mu.Unlock()
+	}
+}
+
+// All three producers hand validated frames to the active job.
+func (t *Thumbnails) publishPreviewLocked(key string, at time.Duration, frame []byte) bool {
+	job, entry := t.running[key], t.entries[key]
+	if t.disabled || job.canceled || job.previewDone || entry.dead || len(entry.frames[at]) != 0 {
+		return false
+	}
+	delete(entry.failedSlots, at)
+	entry.frames[at] = frame
+	entry.bytes += int64(len(frame))
+	t.touchLocked(entry)
+	t.bumpRevisionLocked(entry)
+	t.evictLocked(key)
+	job.previewDirty = true
+	return true
+}
+
+func (t *Thumbnails) finishPreviewJob(src core.TrickplaySource) {
+	key := src.ReleaseID
+	t.mu.Lock()
+	job := t.running[key]
+	// Seal publication before taking the disk snapshot. A late encoder may
+	// still clean up its output, but cannot insert a frame into this job.
+	job.previewDone = true
+	dirty := job.previewDirty
+	t.mu.Unlock()
+	if dirty {
+		toneMapped := keepsHDR(src.Info.Video())
+		// A tap can publish before the worker acquires its permit.
+		t.restorePreview(key, toneMapped)
+		t.persistPreview(key, toneMapped)
 	}
 }
 
@@ -650,10 +667,11 @@ func (t *Thumbnails) restorePreview(key string, toneMapped bool) {
 	}
 	t.mu.Lock()
 	entry := t.entries[key]
-	have := len(entry.frames) != 0
+	restored := entry.previewRestored
+	entry.previewRestored = true
 	t.mu.Unlock()
 	path := t.previewFile(key, toneMapped)
-	if have {
+	if restored {
 		_ = os.Chtimes(path, time.Now(), time.Now())
 		return
 	}

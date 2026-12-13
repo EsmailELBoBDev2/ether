@@ -63,7 +63,7 @@ func (t *Thumbnails) claimPreviewTap(input, dir string, sequence int, at time.Du
 	}
 	for key, job := range t.running {
 		src := job.source
-		if job.canceled || job.tap != nil || src.InputURL != input || at >= src.Info.Duration || src.Request == nil {
+		if job.canceled || job.previewDone || job.tap != nil || src.InputURL != input || at >= src.Info.Duration || src.Request == nil {
 			continue
 		}
 		req := src.Request
@@ -114,15 +114,8 @@ func (p *previewTap) finish(raw []byte) {
 		return
 	}
 	p.job.tap = nil
-	if valid && !t.disabled && !p.job.canceled && t.running[p.source] == p.job {
-		entry := t.entries[p.source]
-		if !entry.dead && len(entry.frames[p.at]) == 0 {
-			delete(entry.failedSlots, p.at)
-			entry.frames[p.at] = raw
-			entry.bytes += int64(len(raw))
-			t.bumpRevisionLocked(entry)
-			p.job.tapPublished = true
-		}
+	if valid && t.running[p.source] == p.job {
+		t.publishPreviewLocked(p.source, p.at, raw)
 	}
 	close(p.done)
 }

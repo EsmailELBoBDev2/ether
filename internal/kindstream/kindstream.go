@@ -1003,26 +1003,33 @@ func downloadFromNoRangeResponse(
 }
 
 func openDownloadSource(ctx context.Context, src core.PlayableSource, digests expectedDigests, deps Deps) (ByteSource, error) {
+	bs, _, err := materializeDownload(ctx, src, digests, deps, false)
+	return bs, err
+}
+
+// A fresh download still lands in the content-addressed cache. It bypasses
+// URL aliases so a caller can select from the current volume's bytes.
+func materializeDownload(ctx context.Context, src core.PlayableSource, digests expectedDigests, deps Deps, fresh bool) (ByteSource, blobcache.Ref, error) {
 	limit := effectiveDownloadMaxBytes(src.MaxBytes, deps)
 	if limit > 0 && src.Size > limit {
-		return nil, fmt.Errorf("%w: declared size %d exceeds limit %d", ErrSizeLimitExceeded, src.Size, limit)
+		return nil, "", fmt.Errorf("%w: declared size %d exceeds limit %d", ErrSizeLimitExceeded, src.Size, limit)
 	}
 
 	tmpl, err := ParseURLTemplate(src.URL, deps.AllowHost)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	redirectPatterns, err := validateRedirectHeaderPatterns(src.KeepHeadersOnRedirect, deps.AllowHost)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	targetURL, err := tmpl.Expand(TemplateVars{ItemIndex: deps.ItemIndex}, deps.AllowHost)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	hdrs, err := ExpandHeaders(ctx, src.Headers, deps.Secret)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	secretKeys := secretHeaderNames(src.Headers)
 
@@ -1072,7 +1079,10 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 	}
 
 	if deps.Cache != nil {
-		ref, err := deps.Cache.SingleFlightPut(ctx, cacheKey, func(ctx context.Context) (blobcache.Ref, error) {
+		if fresh {
+			cacheKey = ""
+		}
+		write := func(ctx context.Context) (blobcache.Ref, error) {
 			resp, err := fetchStream(ctx)
 			if err != nil {
 				return "", err
@@ -1101,24 +1111,32 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 				return "", err
 			}
 			return ref, nil
-		})
+		}
+		var ref blobcache.Ref
+		var err error
+		if fresh {
+			ref, err = write(ctx)
+		} else {
+			ref, err = deps.Cache.SingleFlightPut(ctx, cacheKey, write)
+		}
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		cached, err := deps.Cache.Open(ref)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		return finalizeSourceMIME(&renamedByteSource{
+		bs, err := finalizeSourceMIME(&renamedByteSource{
 			ByteSource: cached,
 			name:       name,
 			mime:       src.MIME,
 		}, src.MIME, name)
+		return bs, ref, err
 	}
 
 	resp, err := fetchStream(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer resp.Body.Close()
 	expectedSize := int64(0)
@@ -1127,7 +1145,8 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 	} else if resp.ContentLength > 0 {
 		expectedSize = resp.ContentLength
 	}
-	return readIntoMemoryByteSource(resp.Body, limit, expectedSize, digests, name, src.MIME)
+	bs, err := readIntoMemoryByteSource(resp.Body, limit, expectedSize, digests, name, src.MIME)
+	return bs, "", err
 }
 
 // DirectSource represents a validated "direct" core.PlayableSource. Callers that
@@ -1512,13 +1531,7 @@ func openContainerOverVolumes(
 		}
 		password = pw
 	}
-	bufVols := make([]archive.Volume, len(vols))
-	for i, v := range vols {
-		bufVols[i] = archive.Volume{
-			R:    newSeqBufferedReaderAt(ctx, v.R, v.Size),
-			Size: v.Size,
-		}
-	}
+	bufVols := bufferArchiveVolumes(ctx, vols)
 	format, err := detectContainerFormat(bufVols[0], formatHint)
 	if err != nil {
 		closeAll()
@@ -1534,9 +1547,12 @@ func openContainerOverVolumes(
 		closeAll()
 		return nil, err
 	}
-	return openResolvedMember(ctx, vols, bufVols, closers, zipEntries, selected, nonDirIdx, declaredMIME, maxBytes, digests, cacheSeed, deps, func() (ByteSource, error) {
-		return extractFromOpenVolumes(ctx, vols, cacheSeed, format, selected, nonDirIdx, declaredMIME, maxBytes, digests, deps)
-	})
+	record, err := selectedArchiveRecord(format, selected, nonDirIdx, zipEntries)
+	if err != nil {
+		closeAll()
+		return nil, err
+	}
+	return openResolvedMember(ctx, vols, bufVols, closers, record, extractionOrigin{key: cacheSeed}, declaredMIME, maxBytes, digests, deps)
 }
 
 // ---------------------------------------------------------------------------

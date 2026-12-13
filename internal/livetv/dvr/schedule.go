@@ -90,11 +90,12 @@ func reconcileSchedule(intents *scheduleIntents, occupants []Job) (insert, updat
 		updateIndex int // -1 for a new job
 	}
 	candidates := make([]candidate, 0, len(intents.update)+len(intents.insert))
+	reconciled := make(map[int]Job, len(intents.update))
 	for i, next := range intents.update {
 		if intents.assignments[i] {
 			candidates = append(candidates, candidate{next, i})
 		} else if !blocked[i] {
-			update = append(update, next)
+			reconciled[i] = next
 		}
 	}
 	for _, job := range intents.insert {
@@ -125,16 +126,23 @@ func reconcileSchedule(intents *scheduleIntents, occupants []Job) (insert, updat
 				// the reference to the recording that covers its airing.
 				prev.Status, prev.Reason = JobSkipped, ReasonNotInGuide
 				prev.CoveredByJobID = owner.ID
-				update = append(update, prev)
+				reconciled[i] = prev
 			}
 			continue
 		}
 		occupied[slot] = next
 		if !sameScheduleRevision(prev, next) {
-			update = append(update, next)
+			reconciled[i] = next
 		}
 	}
 
+	// Report and persist changes in source order. Rule precedence only
+	// decides who owns a destination.
+	for i := range intents.update {
+		if job, ok := reconciled[i]; ok {
+			update = append(update, job)
+		}
+	}
 	return insert, update
 }
 

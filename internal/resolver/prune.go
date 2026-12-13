@@ -92,7 +92,7 @@ func (s *Service) Prune(ctx context.Context) (int64, error) {
 		}
 	}
 	for k, at := range s.verified {
-		if verifiedKeep <= 0 || now.Sub(at) >= verifiedKeep {
+		if classifyVerification(now, at, verifiedKeep) != verificationFresh {
 			delete(s.verified, k)
 		}
 	}

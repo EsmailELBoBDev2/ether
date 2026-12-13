@@ -3,8 +3,6 @@ package resolver
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -293,68 +291,58 @@ func (s *Service) markVerified(ctx context.Context, releaseID string) {
 	})
 }
 
-func (s *Service) recentlyVerified(ctx context.Context, releaseID string) bool {
-	if s.healthTTL <= 0 || releaseID == "" {
-		return false
+type verificationAge uint8
+
+const (
+	verificationExpired verificationAge = iota
+	verificationFresh
+	verificationFuture
+)
+
+// Zero skew tolerance: a success after the current clock cannot grant
+// trust or shorten a staged sample.
+func classifyVerification(now, at time.Time, window time.Duration) verificationAge {
+	switch {
+	case at.After(now):
+		return verificationFuture
+	case at.IsZero() || now.Sub(at) >= window:
+		return verificationExpired
+	default:
+		return verificationFresh
 	}
-	now := s.now()
-	s.mu.RLock()
-	at, ok := s.verified[releaseID]
-	missed, known := s.verifiedMiss[releaseID]
-	s.mu.RUnlock()
-	if !ok && known && now.Sub(missed) < verifiedMissTTL && !now.Before(missed) {
-		return false
-	}
-	if !ok && s.db != nil {
-		var unix int64
-		err := s.db.QueryRowContext(ctx, `SELECT checked_at FROM resolver_verified WHERE release_id=? AND sample_version=1`, releaseID).Scan(&unix)
-		switch {
-		case err == nil && now.Sub(time.Unix(unix, 0)) < s.healthTTL:
-			at, ok = time.Unix(unix, 0), true
-			s.mu.Lock()
-			s.boundVerifiedLocked(now)
-			s.verified[releaseID] = at
-			delete(s.verifiedMiss, releaseID)
-			s.mu.Unlock()
-		case err == nil || errors.Is(err, sql.ErrNoRows):
-			// Absent or expired: remember the miss briefly, so ranking
-			// many feed releases does not ask the table again per
-			// request. markVerified clears it on this node; a check
-			// passed on another node is seen once the miss expires.
-			s.mu.Lock()
-			if ctx.Err() == nil {
-				s.cacheVerifiedMissLocked(releaseID, now)
-			}
-			s.mu.Unlock()
-		}
-	}
-	return ok && now.Sub(at) < s.healthTTL
 }
 
-// verifiedMissTTL bounds how long a "not recently verified" answer is
-// reused without reading resolver_verified.
 const verifiedMissTTL = 2 * time.Minute
 
-// verifiedAmong is recentlyVerified for every release in ids, reading the
-// table once per 500 ids instead of once per release: ranking a search with
-// hundreds of results must not issue a query for each of them.
+func (s *Service) recentlyVerified(ctx context.Context, id string) bool {
+	return !s.verifiedAmongAt(ctx, []string{id}, s.now(), s.healthTTL)[id].IsZero()
+}
+
 func (s *Service) verifiedAmong(ctx context.Context, ids []string) map[string]bool {
+	out := make(map[string]bool)
+	for id := range s.verifiedAmongAt(ctx, ids, s.now(), s.healthTTL) {
+		out[id] = true
+	}
+	return out
+}
+
+// verifiedAmongAt reads successes in batches. The caller selects the trust
+// or history window. An expired pass remains available to the history
+// caller while the short miss TTL limits repeated trust lookups.
+func (s *Service) verifiedAmongAt(ctx context.Context, ids []string, now time.Time, window time.Duration) map[string]time.Time {
 	if s.healthTTL <= 0 || len(ids) == 0 {
 		return nil
 	}
-	now := s.now()
-	out := make(map[string]bool, len(ids))
+	out := make(map[string]time.Time, len(ids))
 	var missing []string
 	s.mu.RLock()
 	for _, id := range ids {
 		if id == "" {
 			continue
 		}
-		if at, ok := s.verified[id]; ok {
-			out[id] = now.Sub(at) < s.healthTTL
-		} else if missed, known := s.verifiedMiss[id]; known && now.Sub(missed) < verifiedMissTTL && !now.Before(missed) {
-			out[id] = false
-		} else {
+		if at := s.verified[id]; classifyVerification(now, at, window) == verificationFresh {
+			out[id] = at
+		} else if classifyVerification(now, s.verifiedMiss[id], verifiedMissTTL) != verificationFresh {
 			missing = append(missing, id)
 		}
 	}
@@ -362,10 +350,9 @@ func (s *Service) verifiedAmong(ctx context.Context, ids []string) map[string]bo
 	if s.db == nil || len(missing) == 0 {
 		return out
 	}
+
 	slices.Sort(missing)
 	missing = slices.Compact(missing)
-	found := map[string]time.Time{}
-	var read []string
 	for start := 0; start < len(missing); start += 500 {
 		batch := missing[start:min(start+500, len(missing))]
 		args := make([]any, len(batch))
@@ -376,6 +363,7 @@ func (s *Service) verifiedAmong(ctx context.Context, ids []string) map[string]bo
 		if err != nil {
 			continue
 		}
+		found := make(map[string]time.Time, len(batch))
 		for rows.Next() {
 			var id string
 			var unix int64
@@ -384,40 +372,41 @@ func (s *Service) verifiedAmong(ctx context.Context, ids []string) map[string]bo
 			}
 			found[id] = time.Unix(unix, 0)
 		}
-		closeErr := rows.Close()
-		if err == nil && closeErr == nil && rows.Err() == nil {
-			read = append(read, batch...)
+		if closeErr := rows.Close(); err != nil || closeErr != nil || rows.Err() != nil || ctx.Err() != nil {
+			continue
 		}
-	}
-	s.mu.Lock()
-	if len(found) > 0 {
-		s.boundVerifiedLocked(now)
-	}
-	for id, at := range found {
-		out[id] = now.Sub(at) < s.healthTTL
-		if out[id] {
-			s.verified[id] = at
-			delete(s.verifiedMiss, id)
+		s.mu.Lock()
+		for _, id := range batch {
+			at := s.verified[id]
+			if read := found[id]; classifyVerification(now, read, window) != verificationFuture &&
+				(read.After(at) || classifyVerification(now, at, window) == verificationFuture) {
+				at = read
+				if !at.IsZero() {
+					s.boundVerifiedLocked(now)
+					s.verified[id] = at
+				}
+			}
+			if classifyVerification(now, at, window) == verificationFresh {
+				out[id] = at
+			}
+			if classifyVerification(now, at, s.healthTTL) == verificationFresh {
+				delete(s.verifiedMiss, id)
+			} else {
+				s.cacheVerifiedMissLocked(id, now)
+			}
 		}
+		s.mu.Unlock()
 	}
-	if ctx.Err() != nil {
-		read = nil
-	}
-	for _, id := range read {
-		s.cacheVerifiedMissLocked(id, now)
-	}
-	s.mu.Unlock()
 	return out
 }
 
 func (s *Service) cacheVerifiedMissLocked(id string, now time.Time) {
-	if at, ok := s.verified[id]; ok && now.Sub(at) < s.healthTTL {
-		return
-	}
 	if s.verifiedMiss == nil {
 		s.verifiedMiss = map[string]time.Time{}
 	}
-	boundMap(s.verifiedMiss, maxVerifiedEntries, func(at time.Time) bool { return now.Sub(at) >= verifiedMissTTL })
+	boundMap(s.verifiedMiss, maxVerifiedEntries, func(at time.Time) bool {
+		return classifyVerification(now, at, verifiedMissTTL) != verificationFresh
+	})
 	s.verifiedMiss[id] = now
 }
 
@@ -437,6 +426,7 @@ func (s *Service) forgetVerified(ctx context.Context, releaseID string) {
 // table remains the source of truth, so evicted entries are re-read on
 // demand. Callers hold s.mu.
 func (s *Service) boundVerifiedLocked(now time.Time) {
-	ttl := s.healthTTL
-	boundMap(s.verified, maxVerifiedEntries, func(at time.Time) bool { return ttl <= 0 || now.Sub(at) >= ttl })
+	boundMap(s.verified, maxVerifiedEntries, func(at time.Time) bool {
+		return classifyVerification(now, at, max(s.healthTTL, maxQuickRecheckRetention)) != verificationFresh
+	})
 }

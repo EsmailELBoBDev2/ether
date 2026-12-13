@@ -73,36 +73,10 @@ func (s *Service) verifiedRetention() time.Duration {
 	return s.healthTTL
 }
 
-// lastVerifiedAt returns when key last passed a check, however long ago
-// (as far as the table keeps it).
-func (s *Service) lastVerifiedAt(ctx context.Context, key string) (time.Time, bool) {
-	if key == "" || s.healthTTL <= 0 {
-		return time.Time{}, false
-	}
-	s.mu.RLock()
-	at, ok := s.verified[key]
-	s.mu.RUnlock()
-	if ok || s.db == nil {
-		return at, ok
-	}
-	var unix int64
-	if err := s.db.QueryRowContext(ctx, `SELECT checked_at FROM resolver_verified WHERE release_id=? AND sample_version=1`, key).Scan(&unix); err != nil {
-		return time.Time{}, false
-	}
-	return time.Unix(unix, 0), true
-}
-
-// quickRecheck reports whether a check of rel (not recently verified) is a
-// re-check of a release that passed within its quick re-check window.
+// quickRecheck uses a longer history window than playback trust.
 func (s *Service) quickRecheck(ctx context.Context, rel core.Release, keys []string) bool {
 	now := s.now()
-	window := quickRecheckWindowFor(rel, now)
-	for _, k := range keys {
-		if at, ok := s.lastVerifiedAt(ctx, k); ok && !at.After(now) && now.Sub(at) < window {
-			return true
-		}
-	}
-	return false
+	return len(s.verifiedAmongAt(ctx, keys, now, quickRecheckWindowFor(rel, now))) > 0
 }
 
 // stagedCheck is what the background verdict of one staged check needs to

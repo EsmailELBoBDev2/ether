@@ -891,13 +891,8 @@ func (s *Service) lastHealthRelease(ctx context.Context, rel core.Release) (Heal
 // verifiedAt is the time of a release's last passed health check while it
 // is still trusted (healthTTL).
 func (s *Service) verifiedAt(ctx context.Context, id string) (time.Time, bool) {
-	if !s.recentlyVerified(ctx, id) {
-		return time.Time{}, false
-	}
-	s.mu.RLock()
-	at, ok := s.verified[id]
-	s.mu.RUnlock()
-	return at, ok
+	at := s.verifiedAmongAt(ctx, []string{id}, s.now(), s.healthTTL)[id]
+	return at, !at.IsZero()
 }
 
 // CheckRelease health-checks one release on demand (a fresh check, never

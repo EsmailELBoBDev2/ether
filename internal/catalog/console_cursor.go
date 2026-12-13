@@ -129,13 +129,19 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 			}
 		}
 		seeks := consoleSeekRanges(columns, specs, after, q.AfterKey)
+		fixedReleaseRanges := 0
 		if specs[0].Sort == core.SortReleased {
 			orders[0] = core.ReleaseDateOrderSQL(columns[0], specs[0].Desc)
 			seekCols := append([]string(nil), columns...)
 			seekCols[0] = core.ReleaseDateSQL(columns[0])
-			seeks = consoleReleaseSeekRanges(seekCols, specs, after, q.AfterKey)
+			seeks, fixedReleaseRanges = consoleReleaseSeekRanges(seekCols, specs, after, q.AfterKey)
 		}
-		for _, seek := range seeks {
+		for seekIndex, seek := range seeks {
+			spanOrder := orders
+			if seekIndex < fixedReleaseRanges {
+				spanOrder = orders[1:]
+			}
+			orderBy := strings.Join(append(slices.Clone(spanOrder), "t.key ASC"), ",")
 			if !useRank && !ownedLibrarySource(typed) && store.DialectOf(c.db) != store.Postgres && consolePositiveEvidence(typed) && len(specs) == 1 && specs[0].Sort == core.SortPopularity && specs[0].Desc && !c.config().ShowUpcomingMovies && c.indexHint("catalog_titles_console_pop_page") != "" {
 				matches, complete, err := c.consoleEvidencePilot(ctx, typ, where, args, seek, limit)
 				if err != nil {
@@ -151,7 +157,7 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 			sqlArgs := append(append([]any{}, args...), string(typ))
 			sqlArgs = append(sqlArgs, seek.args...)
 			sqlArgs = append(sqlArgs, limit)
-			rows, err := c.db.QueryContext(ctx, `SELECT t.key,`+strings.Join(columns, ",")+` FROM `+from+hint+` WHERE `+where+` AND t.type=?`+seek.predicate+` ORDER BY `+strings.Join(orders, ",")+`,t.key ASC LIMIT ?`, sqlArgs...)
+			rows, err := c.db.QueryContext(ctx, `SELECT t.key,`+strings.Join(columns, ",")+` FROM `+from+hint+` WHERE `+where+` AND t.type=?`+seek.predicate+` ORDER BY `+orderBy+` LIMIT ?`, sqlArgs...)
 			if err != nil {
 				return core.Page{}, err
 			}
@@ -247,42 +253,44 @@ func consoleSeekRanges(columns []string, specs []core.SortSpec, values []any, ke
 	return ranges
 }
 
-func consoleReleaseSeekRanges(columns []string, specs []core.SortSpec, after []any, key core.RatingKey) []consoleSeekRange {
+// Return the fixed-date spans first. Omitting the constant sort expression
+// lets SQLite use the index's key order directly, including for NULL dates.
+func consoleReleaseSeekRanges(columns []string, specs []core.SortSpec, after []any, key core.RatingKey) ([]consoleSeekRange, int) {
 	column := columns[0]
 	segments := core.ReleaseDateRanges(specs[0].Desc)
+	undated := consoleSeekRange{predicate: " AND " + column + " IS NULL"}
 	if len(after) == 0 {
-		ranges := make([]consoleSeekRange, 0, len(segments))
-		for _, segment := range segments {
-			ranges = append(ranges, consoleSeekRange{predicate: " AND " + core.ReleaseDateRangeSQL(column, segment)})
+		ranges := []consoleSeekRange{undated}
+		for _, segment := range segments[:2] {
+			ranges = append(ranges, consoleSeekRange{predicate: " AND " + column + segment})
 		}
-		return ranges
+		return ranges, 1
 	}
-	// The first range advances the release date. The other ranges have a
-	// fixed release date and advance secondary sorts or the key within it.
 	timestamp := after[0].(int64)
 	if timestamp == 0 {
 		ranges := consoleSeekRanges(columns[1:], specs[1:], after[1:], key)
 		for i := range ranges {
-			ranges[i].predicate = " AND " + column + " IS NULL" + ranges[i].predicate
+			ranges[i].predicate = undated.predicate + ranges[i].predicate
 		}
-		return ranges
+		return ranges, len(ranges)
 	}
 	seeks := consoleSeekRanges(columns, specs, after, key)
-	ranges := append([]consoleSeekRange(nil), seeks[1:]...)
+	ranges := append([]consoleSeekRange{undated}, seeks[1:]...)
+	fixed := len(ranges)
 	sign := ">0"
 	if timestamp < 0 {
 		sign = "<0"
 	}
-	for i, segment := range segments {
+	for i, segment := range segments[:2] {
 		if segment == sign {
 			ranges = append(ranges, consoleSeekRange{seeks[0].predicate + " AND " + column + sign, seeks[0].args})
-			for _, following := range segments[i+1:] {
-				ranges = append(ranges, consoleSeekRange{predicate: " AND " + core.ReleaseDateRangeSQL(column, following)})
+			if i == 0 {
+				ranges = append(ranges, consoleSeekRange{predicate: " AND " + column + segments[1]})
 			}
 			break
 		}
 	}
-	return ranges
+	return ranges, fixed
 }
 
 // consoleCards reads the titles of keys, in that order, as the console's

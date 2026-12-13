@@ -48,8 +48,8 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 	}
 	want := offset + limit
 	ranges := []seekRange{
-		{" AND " + col + "=? AND t.key>?", []any{value, int64(q.AfterKey)}},
-		{" AND " + col + past + "?", []any{value}},
+		{pred: " AND " + col + "=? AND t.key>?", args: []any{value, int64(q.AfterKey)}},
+		{pred: " AND " + col + past + "?", args: []any{value}},
 	}
 	if q.Sort == core.SortReleased {
 		column := core.ReleaseDateSQL(col)
@@ -73,7 +73,11 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 		if len(items) >= want {
 			break
 		}
-		page, err := c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t`+c.browseIndexHint(q.Filter)+` WHERE `+where+r.pred+` ORDER BY `+order+` LIMIT ?`, append(append(append([]any{}, args...), r.args...), want-len(items))...)
+		spanOrder := order
+		if r.fixedRelease {
+			spanOrder = "t.key ASC"
+		}
+		page, err := c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t`+c.browseIndexHint(q.Filter)+` WHERE `+where+r.pred+` ORDER BY `+spanOrder+` LIMIT ?`, append(append(append([]any{}, args...), r.args...), want-len(items))...)
 		if err != nil {
 			return nil, err
 		}
@@ -95,19 +99,19 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 // boundary first drains the remainder of its date, then later dated ranges.
 func releaseSeekRanges(column string, desc bool, timestamp int64, key core.RatingKey, past string) []seekRange {
 	if timestamp == 0 {
-		return []seekRange{{" AND " + column + " IS NULL AND t.key>?", []any{int64(key)}}}
+		return []seekRange{{pred: " AND " + column + " IS NULL AND t.key>?", args: []any{int64(key)}, fixedRelease: true}}
 	}
-	ranges := []seekRange{{" AND " + column + "=? AND t.key>?", []any{timestamp, int64(key)}}}
+	ranges := []seekRange{{pred: " AND " + column + "=? AND t.key>?", args: []any{timestamp, int64(key)}, fixedRelease: true}}
 	sign := ">0"
 	if timestamp < 0 {
 		sign = "<0"
 	}
-	ranges = append(ranges, seekRange{" AND " + column + past + "? AND " + column + sign, []any{timestamp}})
+	ranges = append(ranges, seekRange{pred: " AND " + column + past + "? AND " + column + sign, args: []any{timestamp}})
 	segments := core.ReleaseDateRanges(desc)
 	for i, segment := range segments {
 		if segment == sign {
 			for _, following := range segments[i+1:] {
-				ranges = append(ranges, seekRange{pred: " AND " + core.ReleaseDateRangeSQL(column, following)})
+				ranges = append(ranges, seekRange{pred: " AND " + core.ReleaseDateRangeSQL(column, following), fixedRelease: following == "=0"})
 			}
 			break
 		}
@@ -116,8 +120,9 @@ func releaseSeekRanges(column string, desc bool, timestamp int64, key core.Ratin
 }
 
 type seekRange struct {
-	pred string
-	args []any
+	pred         string
+	args         []any
+	fixedRelease bool
 }
 
 // seekYearKeys is seekPage's keys for a title-sorted page over a few

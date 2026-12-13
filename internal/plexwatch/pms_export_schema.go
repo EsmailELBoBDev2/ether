@@ -1,8 +1,24 @@
 package plexwatch
 
-import "github.com/braedonsaunders/ether/internal/store"
+import (
+	"context"
+	"database/sql"
+
+	"github.com/braedonsaunders/ether/internal/store"
+)
 
 func init() {
+	// Restore the sequence with its cursors. Older dumps use the seed clock
+	// and legacy cursor, so their watch rows must not replay export triggers.
+	store.RegisterRestore("plexwatch_pms", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		if store.RestoreSourceVersion(ctx, "plexwatch_pms") >= 9 {
+			return nil, nil
+		}
+		return func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE plexwatch_pms_sent SET offset_ms=-1`)
+			return err
+		}, nil
+	}, "plexwatch_pms_export_clock")
 	store.Register("plexwatch_pms", 9, `
 ALTER TABLE plexwatch_pms_sent ADD COLUMN local_seq BIGINT NOT NULL DEFAULT 0;
 UPDATE plexwatch_pms_sent SET offset_ms=-1;

@@ -566,7 +566,7 @@ func (s *Servers) applyHistory(ctx context.Context, p *pmsPair, h pmsMetadata) e
 	if rec.pmsKey != pmsKey {
 		rec = pmsReconciliation{pmsKey: pmsKey, remoteOffsetMS: -1}
 	}
-	rec.remoteWatched, rec.localWatched = true, local.count > 0
+	rec.remoteWatched, rec.remoteOffsetMS, rec.localWatched = true, -1, local.count > 0
 	rec.localAt, rec.localSeq = max(local.watchAt, local.viewed), local.exportSeq
 	return s.saveSent(ctx, p, key, rec)
 }
@@ -750,7 +750,7 @@ func (s *Servers) pushRowMode(ctx context.Context, p *pmsPair, r pmsLocalRow, ba
 	if err != nil {
 		return 0, err
 	}
-	unwatch := !watched && rec.remoteWatched && rec.localWatched
+	unwatch := !watched && rec.localWatched && (rec.remoteWatched || rec.pmsKey == 0)
 	beforeBaseline := r.exportSeq == 0 && localAt < p.outBaseline
 	if !backfill && beforeBaseline && !unwatch {
 		return 0, nil
@@ -886,7 +886,10 @@ func (s *Servers) retireMatch(ctx context.Context, p *pmsPair, key core.RatingKe
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plexwatch_pms_sent(server_id,user_id,rating_key,retry_at)
-		VALUES(?,?,?,?) ON CONFLICT(server_id,user_id,rating_key) DO UPDATE SET pms_key=0,remote_watched=0,offset_ms=-1,sent_at=0,local_watched=0,local_at=0,local_seq=0,retry_at=excluded.retry_at`,
+		VALUES(?,?,?,?) ON CONFLICT(server_id,user_id,rating_key) DO UPDATE SET
+		local_watched=CASE WHEN plexwatch_pms_sent.remote_watched<>0 OR plexwatch_pms_sent.pms_key=0
+			THEN plexwatch_pms_sent.local_watched ELSE 0 END,
+		pms_key=0,remote_watched=0,offset_ms=-1,sent_at=0,local_at=0,local_seq=0,retry_at=excluded.retry_at`,
 		p.serverID, p.userID, key, retryAt); err != nil {
 		return err
 	}

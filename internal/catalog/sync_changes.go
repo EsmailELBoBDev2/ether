@@ -27,8 +27,8 @@ type changesSource interface {
 	Changes(ctx context.Context, tv bool, start, end time.Time, page int) (*tmdb.Paged[tmdb.ChangedID], error)
 }
 
-// changesMaxPages bounds one window's paging (TMDB lists about 8,000
-// movie ids a day, 100 a page).
+// changesMaxPages bounds a window. Split large ranges by date, and page
+// through a single oversized day over successive scheduled runs.
 const changesMaxPages = 1000
 
 // syncChanges refreshes stored titles TMDB changed since the last pass.
@@ -62,7 +62,8 @@ func changesKey(tv bool) string { return "changes_since_" + demandKey(tv) }
 func changesStateKey(tv bool) string { return "changes_state_" + demandKey(tv) }
 
 type changesState struct {
-	Deferred []int64 `json:"deferred,omitempty"`
+	Deferred []int64       `json:"deferred,omitempty"`
+	Next     *changeCursor `json:"next,omitempty"`
 }
 
 func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv bool, today time.Time) error {
@@ -83,8 +84,17 @@ func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv boo
 	c.setProgress(func(p *SyncProgress) { p.Phase = "changes" })
 	var ids []int64
 	var feedErr error
-	if !since.IsZero() && !since.After(today) {
-		ids, feedErr = c.changedIDs(ctx, src, tv, since, today)
+	var next *changeCursor
+	switch {
+	case state.Next != nil && state.Next.Day.After(today):
+		feedErr = fmt.Errorf("catalog: TMDB changes continuation is ahead of today")
+	case state.Next != nil || !since.IsZero() && !since.After(today):
+		ids, next, feedErr = c.changedIDs(ctx, src, tv, since, today, state.Next)
+	}
+	if feedErr == nil {
+		state.Next = next
+	} else {
+		ids = nil
 	}
 	// Retry older failures even if the feed fails. Check each ID only once
 	// when it also reappears in the current feed window.
@@ -110,7 +120,7 @@ func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv boo
 		return err
 	}
 	var saveErr error
-	if feedErr == nil {
+	if feedErr == nil && state.Next == nil {
 		// Commit the day and outstanding work together. Read the start day
 		// again next time to pick up edits made later that day.
 		_, saveErr = c.db.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES (?,?), (?,?)
@@ -142,21 +152,45 @@ func (c *Catalog) changesSince(ctx context.Context, tv bool) (time.Time, error) 
 	return time.Time{}, nil
 }
 
-// changedIDs pages /changes over [since, today] in windows of at most 14
-// days and returns the distinct ids.
-func (c *Catalog) changedIDs(ctx context.Context, src changesSource, tv bool, since, today time.Time) ([]int64, error) {
+// changeCursor resumes an oversized single day. Keep the highest advertised
+// page so a shrinking or empty response cannot silently end the window.
+type changeCursor struct {
+	Day        time.Time
+	Page       int
+	TotalPages int
+}
+
+// changedIDs reads inclusive UTC windows. It returns a continuation only
+// after collecting every page up to that point; an error leaves the previous
+// continuation safe to replay.
+func (c *Catalog) changedIDs(ctx context.Context, src changesSource, tv bool, since, today time.Time, resume *changeCursor) ([]int64, *changeCursor, error) {
 	seen := map[int64]bool{}
 	var ids []int64
-	span := int(tmdb.ChangesMaxWindow/(24*time.Hour)) - 1
-	for start := since; !start.After(today); start = start.AddDate(0, 0, span+1) {
-		end := start.AddDate(0, 0, span)
-		if end.After(today) {
-			end = today
-		}
-		for page := 1; page <= changesMaxPages; page++ {
+	var readWindow func(time.Time, time.Time, int, int) (*changeCursor, error)
+	readWindow = func(start, end time.Time, firstPage, total int) (*changeCursor, error) {
+		for page := firstPage; ; page++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			res, err := src.Changes(ctx, tv, start, end, page)
 			if err != nil {
-				return nil, fmt.Errorf("catalog: TMDB changes tv=%t %s..%s page %d: %w", tv, start.Format("2006-01-02"), end.Format("2006-01-02"), page, err)
+				return nil, fmt.Errorf("catalog: TMDB changes tv=%t %s..%s page %d: %w", tv, start.Format(time.DateOnly), end.Format(time.DateOnly), page, err)
+			}
+			if res == nil || res.Page != 0 && res.Page != page || res.TotalPages < 0 {
+				return nil, fmt.Errorf("catalog: invalid TMDB changes page %d for %s..%s", page, start.Format(time.DateOnly), end.Format(time.DateOnly))
+			}
+			total = max(total, res.TotalPages)
+			if len(res.Results) == 0 && (page > 1 || total > 1) {
+				return nil, fmt.Errorf("catalog: empty TMDB changes page %d of %d for %s..%s", page, total, start.Format(time.DateOnly), end.Format(time.DateOnly))
+			}
+			if total > changesMaxPages && start.Before(end) {
+				days := int(end.Sub(start) / (24 * time.Hour))
+				mid := start.AddDate(0, 0, days/2)
+				next, err := readWindow(start, mid, 1, 0)
+				if err != nil || next != nil {
+					return next, err
+				}
+				return readWindow(mid.AddDate(0, 0, 1), end, 1, 0)
 			}
 			for _, ch := range res.Results {
 				if ch.ID > 0 && !seen[ch.ID] {
@@ -164,12 +198,35 @@ func (c *Catalog) changedIDs(ctx context.Context, src changesSource, tv bool, si
 					ids = append(ids, ch.ID)
 				}
 			}
-			if page >= res.TotalPages || len(res.Results) == 0 {
-				break
+			if page >= total {
+				return nil, nil
+			}
+			if page-firstPage+1 == changesMaxPages {
+				return &changeCursor{Day: start, Page: page + 1, TotalPages: total}, nil
 			}
 		}
 	}
-	return ids, nil
+
+	if resume != nil {
+		next, err := readWindow(resume.Day, resume.Day, resume.Page, resume.TotalPages)
+		if err != nil || next != nil {
+			return ids, next, err
+		}
+		since = resume.Day.AddDate(0, 0, 1)
+	}
+	span := int(tmdb.ChangesMaxWindow/(24*time.Hour)) - 1
+	for start := since; !start.After(today); {
+		end := start.AddDate(0, 0, span)
+		if end.After(today) {
+			end = today
+		}
+		next, err := readWindow(start, end, 1, 0)
+		if err != nil || next != nil {
+			return ids, next, err
+		}
+		start = end.AddDate(0, 0, 1)
+	}
+	return ids, nil, nil
 }
 
 // refreshChanged refetches the changed ids the mirror holds.

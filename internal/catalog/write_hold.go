@@ -94,6 +94,10 @@ var errCatalogWriteChunkBudget = fmt.Errorf("catalog write chunk: %w", context.D
 // runWriteChunk starts the execution budget after writer admission. On error
 // it releases the writer before a caller can retry with a smaller batch.
 func (c *Catalog) runWriteChunk(ctx context.Context, budget time.Duration, write func(context.Context, *sql.Tx) error) (held time.Duration, err error) {
+	return c.runWriteChunkWithOptions(ctx, budget, nil, write)
+}
+
+func (c *Catalog) runWriteChunkWithOptions(ctx context.Context, budget time.Duration, opts *sql.TxOptions, write func(context.Context, *sql.Tx) error) (held time.Duration, err error) {
 	work := ctx
 	var cancel context.CancelCauseFunc
 	if budget > 0 {
@@ -107,7 +111,7 @@ func (c *Catalog) runWriteChunk(ctx context.Context, budget time.Duration, write
 		return 0, err
 	}
 	defer releaseBG()
-	tx, err := c.db.BeginTx(work, nil)
+	tx, err := c.db.BeginTx(work, opts)
 	if err != nil {
 		return 0, err
 	}

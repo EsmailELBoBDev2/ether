@@ -144,12 +144,7 @@ func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv boo
 		}
 	}
 	result, refreshErr := c.refreshChanged(ctx, tv, work)
-	state.Deferred = state.Deferred[:0]
-	for _, id := range work {
-		if result[id] == refreshDeferred {
-			state.Deferred = append(state.Deferred, id)
-		}
-	}
+	state.Deferred = retryableIDs(result, work, func(id int64) int64 { return id })
 	rawState, err := json.Marshal(state)
 	if err != nil {
 		return err
@@ -355,7 +350,7 @@ func (c *Catalog) refreshChanged(ctx context.Context, tv bool, ids []int64) (ref
 		}
 	}
 	c.log.Info("catalog: TMDB changes", "tv", tv, "changed", len(ids), "stored_detailed", len(detailed), "stored_summary", len(lean))
-	summary, err := c.fillByID(core.WithMetadataRefresh(ctx), tv, lean, true)
+	summary, err := c.fillByID(core.WithMetadataRefresh(ctx), tv, lean, true, true)
 	for id, outcome := range summary {
 		result[id] = outcome
 	}

@@ -23,14 +23,21 @@ import (
 
 // SyncProgress describes a running or last-finished catalogue sync.
 type SyncProgress struct {
-	Running     bool      `json:"running"`
-	Phase       string    `json:"phase,omitempty"` // e.g. "movie/popularity", "tv/votes/1994"
-	PagesDone   int       `json:"pagesDone"`
-	TitlesSeen  int       `json:"titlesSeen"`
-	TitlesAdded int       `json:"titlesAdded"`
-	StartedAt   time.Time `json:"startedAt,omitempty"`
-	FinishedAt  time.Time `json:"finishedAt,omitempty"`
-	LastError   string    `json:"lastError,omitempty"`
+	Running          bool      `json:"running"`
+	Phase            string    `json:"phase,omitempty"` // e.g. "movie/popularity", "tv/votes/1994"
+	PagesDone        int       `json:"pagesDone"`
+	TitlesSeen       int       `json:"titlesSeen"` // export rows, or discovery results when the export is unavailable
+	ExportRows       int       `json:"exportRows"`
+	DiscoverRows     int       `json:"discoverRows"`
+	SummariesChecked int       `json:"summariesChecked"`
+	TitlesInserted   int       `json:"titlesInserted"`
+	TitlesPromoted   int       `json:"titlesPromoted"`
+	TitlesUpdated    int       `json:"titlesUpdated"`
+	TitlesUnchanged  int       `json:"titlesUnchanged"`
+	TitlesAdded      int       `json:"titlesAdded"`
+	StartedAt        time.Time `json:"startedAt,omitempty"`
+	FinishedAt       time.Time `json:"finishedAt,omitempty"`
+	LastError        string    `json:"lastError,omitempty"`
 }
 
 // Stats is the admin-UI snapshot of the mirror.
@@ -365,6 +372,8 @@ func (c *Catalog) reserveSync(ctx context.Context) (func(), error) {
 }
 
 func (c *Catalog) runSync(ctx context.Context, full bool) error {
+	c.fill.batch.Lock()
+	defer c.fill.batch.Unlock()
 	ctx = tmdb.Background(ctx)
 	trigger := "scheduled"
 	if full {
@@ -387,7 +396,7 @@ func (c *Catalog) runSync(ctx context.Context, full bool) error {
 		var resumeCtx context.Context
 		resumeCtx, err = c.resumeSync(ctx)
 		if err == nil {
-			err = c.syncLocked(resumeCtx)
+			err = c.syncLocked(resumeCtx, full)
 		}
 	}
 	if err == nil {
@@ -417,11 +426,8 @@ func (c *Catalog) runSync(ctx context.Context, full bool) error {
 	if err != nil && !transient {
 		_ = c.setMeta(ctx, "sync_error", err.Error())
 	}
-	var pagesDone, titlesSeen, addedCount int
+	var finished SyncProgress
 	c.setProgress(func(p *SyncProgress) {
-		pagesDone = p.PagesDone
-		titlesSeen = p.TitlesSeen
-		addedCount = p.TitlesAdded
 		p.Running = false
 		p.FinishedAt = c.now()
 		p.Phase = ""
@@ -433,6 +439,7 @@ func (c *Catalog) runSync(ctx context.Context, full bool) error {
 		default:
 			p.LastError = err.Error()
 		}
+		finished = *p
 	})
 	dur := c.now().Sub(startedAt).Milliseconds()
 	if dur < 0 {
@@ -441,25 +448,31 @@ func (c *Catalog) runSync(ctx context.Context, full bool) error {
 	if err == nil {
 		c.log.Info("catalog: sync completed",
 			"trigger", trigger,
-			"pages_done", pagesDone,
-			"titles_seen", titlesSeen,
-			"titles_added", addedCount,
+			"pages_done", finished.PagesDone,
+			"titles_seen", finished.TitlesSeen,
+			"export_rows", finished.ExportRows,
+			"discover_rows", finished.DiscoverRows,
+			"summaries_checked", finished.SummariesChecked,
+			"titles_added", finished.TitlesAdded,
 			"duration_ms", dur,
 		)
 	} else if !errors.Is(err, tmdb.ErrNoKey) && !errors.Is(err, context.Canceled) {
 		c.log.Warn("catalog: sync failed",
 			"trigger", trigger,
 			"transient", transient,
-			"pages_done", pagesDone,
-			"titles_seen", titlesSeen,
-			"titles_added", addedCount,
+			"pages_done", finished.PagesDone,
+			"titles_seen", finished.TitlesSeen,
+			"export_rows", finished.ExportRows,
+			"discover_rows", finished.DiscoverRows,
+			"summaries_checked", finished.SummariesChecked,
+			"titles_added", finished.TitlesAdded,
 			"duration_ms", dur,
 			"outcome", logredact.ErrorKind(err),
 		)
 	}
 	if c.onSyncEvent != nil {
 		if err == nil {
-			c.onSyncEvent(SyncEvent{Phase: "completed", Added: addedCount, DurationMS: dur})
+			c.onSyncEvent(SyncEvent{Phase: "completed", Added: finished.TitlesAdded, DurationMS: dur})
 		} else if !errors.Is(err, tmdb.ErrNoKey) && !errors.Is(err, context.Canceled) {
 			c.onSyncEvent(SyncEvent{Phase: "failed", DurationMS: dur, Error: err.Error()})
 		}
@@ -501,17 +514,18 @@ func (c *Catalog) clearSyncError(ctx context.Context) {
 //
 // Then /changes refreshes stored titles TMDB edited, stored titles whose
 // release date has passed are promoted, and the live release feeds run.
-func (c *Catalog) syncLocked(ctx context.Context) error {
+func (c *Catalog) syncLocked(ctx context.Context, full bool) error {
 	if k, ok := c.tmdb().(interface{ HasKey() bool }); ok && !k.HasKey() {
 		return tmdb.ErrNoKey // before any download: a fresh install waits for setup
 	}
 	cfg := c.config()
 	demand := c.tmdbDemand()
+	var fillErr error
 	for _, tv := range []bool{false, true} {
 		if !demand.of(tv) {
 			// No library draws on this type: drop its queued fill; a
 			// library added later brings the type back with a fresh pass.
-			c.fill.set(tv, nil)
+			c.fill.set(tv, nil, false)
 			continue
 		}
 		typ := "movie"
@@ -529,12 +543,15 @@ func (c *Catalog) syncLocked(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		c.fill.resetMisses(tv, pass.day, full)
 		stored := map[int64]bool{}
 		note := func(t core.Title) { stored[t.IDs.TMDB] = true }
 		if cfg.MinVotes > 0 {
 			w := newSyncWriter(c)
 			w.onStored = note
-			if err := c.walkDiscover(ctx, c.voteWalk(tv), w); err != nil {
+			spec := c.voteWalk(tv)
+			spec.hasExport = true
+			if err := c.walkDiscover(ctx, spec, w); err != nil {
 				return err
 			}
 		}
@@ -542,7 +559,9 @@ func (c *Catalog) syncLocked(ctx context.Context) error {
 		if len(backlog) >= bulkFillGap {
 			w := newSyncWriter(c)
 			w.onStored = note
-			if err := c.walkDiscover(ctx, c.popularityWalk(tv), w); err != nil {
+			spec := c.popularityWalk(tv)
+			spec.hasExport = true
+			if err := c.walkDiscover(ctx, spec, w); err != nil {
 				return err
 			}
 			backlog = dropStored(backlog, stored)
@@ -552,21 +571,28 @@ func (c *Catalog) syncLocked(ctx context.Context) error {
 		if len(now) > 0 {
 			c.log.Info("catalog: fill backlog", "type", typ, "batch", len(now), "remaining", len(backlog)-len(now))
 		}
-		if _, err := c.fillByID(ctx, tv, now, false); err != nil {
-			return err
+		result, err := c.fillByID(ctx, tv, now, false, true)
+		pending := retryableIDs(result, now, fillID)
+		c.fill.set(tv, append(pending, backlog[len(now):]...), len(pending) > 0)
+		if err != nil {
+			return errors.Join(fillErr, err)
 		}
-		c.fill.set(tv, append([]uint64(nil), backlog[len(now):]...))
+		if len(pending) > 0 {
+			fillErr = errors.Join(fillErr, fmt.Errorf("Some titles could not be checked. The server will try again. (%d %s)", len(pending), typ))
+		}
 	}
 	if err := c.syncChanges(ctx); err != nil {
-		return err
+		return errors.Join(fillErr, err)
 	}
-	if _, err := c.promoteReleased(ctx); err != nil {
-		return err
+	promoted, err := c.promoteReleased(ctx)
+	c.setProgress(func(p *SyncProgress) { p.TitlesPromoted += promoted })
+	if err != nil {
+		return errors.Join(fillErr, err)
 	}
 	c.syncNewReleases(ctx)
 	// Promotion is part of sync. An owner save can queue the separate
 	// re-tier when stricter limits should be applied to stored titles.
-	return nil
+	return fillErr
 }
 
 // dropStored removes the ids a walk stored from a fill backlog.

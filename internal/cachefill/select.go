@@ -478,6 +478,28 @@ func sortCandidates(v []candidate) {
 	})
 }
 
+func (m *Manager) showSeasons(ctx context.Context, show core.RatingKey) ([]core.Title, error) {
+	seasons, err := m.deps.Catalog.Children(ctx, show)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(seasons, func(i, j int) bool { return seasons[i].Season < seasons[j].Season })
+	return seasons, nil
+}
+
+func (c cursor) includesSeason(season core.Title, now time.Time) bool {
+	return season.Season > 0 && season.Season >= c.position.season && season.IsReleased(now)
+}
+
+func (c cursor) includesEpisode(ep core.Title, show core.RatingKey, now time.Time) bool {
+	if ep.Type != core.TypeEpisode || ep.Adult || !ep.IsReleased(now) || ep.Season <= 0 || ep.Episode <= 0 ||
+		(ep.ShowKey != 0 && ep.ShowKey != show) {
+		return false
+	}
+	return ep.Season > c.position.season ||
+		ep.Season == c.position.season && (ep.Episode > c.position.episode || ep.Episode == c.position.episode && c.resume)
+}
+
 // episodeWindow merges each viewer's continuation fairly, with a shared
 // per-show ceiling. A new show starts at its first regular aired episode.
 // Fetching season metadata is bounded, and never resolves/downloads media.
@@ -486,11 +508,10 @@ func (m *Manager) episodeWindow(ctx context.Context, show core.Title, positions 
 	if limit <= 0 {
 		limit = 3
 	}
-	seasons, err := m.deps.Catalog.Children(ctx, show.Key)
+	seasons, err := m.showSeasons(ctx, show.Key)
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(seasons, func(i, j int) bool { return seasons[i].Season < seasons[j].Season })
 	now := m.deps.Now()
 	var cursors []cursor
 	for _, p := range positions {
@@ -516,7 +537,7 @@ func (m *Manager) episodeWindow(ctx context.Context, show core.Title, positions 
 	queues := make([][]core.Title, len(cursors))
 	for i, p := range cursors {
 		for _, season := range seasons {
-			if season.Season <= 0 || season.Season < p.position.season || !season.IsReleased(now) {
+			if !p.includesSeason(season, now) {
 				continue
 			}
 			eps, ok := cache[season.Key]
@@ -533,13 +554,7 @@ func (m *Manager) episodeWindow(ctx context.Context, show core.Title, positions 
 				cache[season.Key] = eps
 			}
 			for _, ep := range eps {
-				if ep.Type != core.TypeEpisode || ep.Adult || !ep.IsReleased(now) || ep.Season <= 0 || ep.Episode <= 0 {
-					continue
-				}
-				if p.key != 0 && (ep.Season < p.position.season || ep.Season == p.position.season && (ep.Episode < p.position.episode || ep.Episode == p.position.episode && !p.resume)) {
-					continue
-				}
-				if ep.ShowKey != 0 && ep.ShowKey != show.Key {
+				if !p.includesEpisode(ep, show.Key, now) {
 					continue
 				}
 				ep.ShowKey = show.Key

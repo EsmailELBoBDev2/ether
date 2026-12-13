@@ -38,12 +38,14 @@ type client struct {
 	VideoCodecs      []string                               `json:"videoCodecs"`
 	AudioCodecs      []string                               `json:"audioCodecs"`
 	SubtitleFormats  []string                               `json:"subtitleFormats"`
-	HLS              bool                                   `json:"hls"`
-	MSE              bool                                   `json:"mse"`
-	MaxWidth         int                                    `json:"maxWidth,omitempty"`
-	MaxHeight        int                                    `json:"maxHeight,omitempty"`
-	MaxBitrate       int                                    `json:"maxBitrate,omitempty"`
-	HDR              []string                               `json:"hdr,omitempty"`
+	// Nil uses SubtitleFormats for windows. An empty list disables them.
+	ImageSubtitleWindowFormats []string `json:"imageSubtitleWindowFormats,omitzero"`
+	HLS                        bool     `json:"hls"`
+	MSE                        bool     `json:"mse"`
+	MaxWidth                   int      `json:"maxWidth,omitempty"`
+	MaxHeight                  int      `json:"maxHeight,omitempty"`
+	MaxBitrate                 int      `json:"maxBitrate,omitempty"`
+	HDR                        []string `json:"hdr,omitempty"`
 
 	// Dolby Vision variants shown as Dolby Vision ("5", "8.1", "8.4") and
 	// variants the client reshapes itself. Nil is a client that does not
@@ -84,7 +86,6 @@ type playSession struct {
 	qualityRungs      map[string]string
 	scope             string
 	media             frontend.MediaInfo
-	subtitleFormats   []string
 	canBurn           bool
 	canHandoff        bool
 	mse               bool
@@ -456,7 +457,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	if subtitleSet {
 		selectedSubIndex = options.SubtitleStream
 	}
-	audio, subs, selectedAudio, selectedSub := i.playbackTracks(r.Context(), i.access(r, v), s.ID, plan.Media, plan.Decision, selectedSubIndex, original, b.Client.SubtitleFormats, canBurn)
+	audio, subs, selectedAudio, selectedSub := i.playbackTracks(r.Context(), i.access(r, v), s.ID, plan.Media, plan.Decision, selectedSubIndex, original, b.Client, canBurn)
 	tracksReady := time.Now()
 	p := object{"sessionId": s.ID, "revision": uint64(1), "sourceGeneration": uint64(1), "seekGeneration": uint64(1), "state": "ready", "positionSeconds": pos.Seconds(), "durationSeconds": plan.Media.Duration.Seconds(), "paths": []object{path}, "selectedPathId": "primary", "audioTracks": audio, "subtitleTracks": subs, "selectedSubtitleTrackId": selectedSub, "chapters": chapters(plan.Media), "fallback": object{"state": "unsupported"}}
 	if audioOnly {
@@ -522,7 +523,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		mvGroup = s.Multiview.GroupID
 		mvTile = s.Multiview.Tile
 	}
-	ps := &playSession{id: s.ID, item: item, titleID: b.TitleID, channelID: b.ChannelID, client: b.Client, declaredCaps: clientCaps, active: planActiveVersion(plan, b.Client, b.AllowTranscode), scope: scope, canBurn: canBurn, canHandoff: plan.Transcoding && !plan.VideoTranscodingOff, media: plan.Media, subtitleFormats: append([]string(nil), b.Client.SubtitleFormats...), mse: b.Client.MSE, viewer: v.ID, device: dev.ID, accessViewer: v, accessDevice: dev, plan: p, source: 1, seek: 1, revision: 1, cursor: 1, signal: make(chan struct{}), position: pos, multiviewGroup: mvGroup, multiviewTile: mvTile}
+	ps := &playSession{id: s.ID, item: item, titleID: b.TitleID, channelID: b.ChannelID, client: b.Client, declaredCaps: clientCaps, active: planActiveVersion(plan, b.Client, b.AllowTranscode), scope: scope, canBurn: canBurn, canHandoff: plan.Transcoding && !plan.VideoTranscodingOff, media: plan.Media, mse: b.Client.MSE, viewer: v.ID, device: dev.ID, accessViewer: v, accessDevice: dev, plan: p, source: 1, seek: 1, revision: 1, cursor: 1, signal: make(chan struct{}), position: pos, multiviewGroup: mvGroup, multiviewTile: mvTile}
 	if b.ChannelID != "" && i.host.LiveEventLink != nil {
 		if progKey, ref, err := i.host.LiveEventLink.LiveEventForChannel(r.Context(), v, b.ChannelID); err == nil {
 			ps.liveProgrammeKey = progKey
@@ -1202,9 +1203,9 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 						selected, _ = strconv.Atoi(subID.(string))
 					}
 					var audioTracks, subtitleTracks []object
-					media, formats, burn := s.media, s.subtitleFormats, s.canBurn
+					media, client, burn := s.media, s.client, s.canBurn
 					if !s.port(w, func() {
-						audioTracks, subtitleTracks, _, _ = i.playbackTracks(r.Context(), i.access(r, v), id, media, d, selected, false, formats, burn)
+						audioTracks, subtitleTracks, _, _ = i.playbackTracks(r.Context(), i.access(r, v), id, media, d, selected, false, client, burn)
 					}) {
 						return
 					}
@@ -1347,14 +1348,14 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		}
 		_, trackChanges := i.host.Sessions.(frontend.StreamDecisionReader)
 		canBurn := !audioOnly && trackChanges && plan.Transcoding && !plan.VideoTranscodingOff && plan.HLS && (s.client.HLS || s.client.MSE)
-		formats := append([]string(nil), s.subtitleFormats...)
+		client := s.client
 		var audioTracks, subtitleTracks []object
 		var selectedAudio string
 		var selectedSub any
 		var markers []object
 		markerItem := s.item
 		if !s.port(w, func() {
-			audioTracks, subtitleTracks, selectedAudio, selectedSub = i.playbackTracks(r.Context(), i.access(r, v), id, plan.Media, plan.Decision, plan.SubtitleStream(), original, formats, canBurn)
+			audioTracks, subtitleTracks, selectedAudio, selectedSub = i.playbackTracks(r.Context(), i.access(r, v), id, plan.Media, plan.Decision, plan.SubtitleStream(), original, client, canBurn)
 			if !audioOnly {
 				markers = i.skipMarkers(r.Context(), markerItem, plan.Media, s.client.Features.RecapPreviewMarkers)
 			}

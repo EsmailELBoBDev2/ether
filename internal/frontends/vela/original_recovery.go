@@ -21,7 +21,7 @@ func (i *instance) pollOriginalRecovery(ctx context.Context, v *frontend.Viewer,
 	source, seek, item, caps := s.source, s.seek, s.item, s.declaredCaps
 	recapPreview := s.client.Features.RecapPreviewMarkers
 	active := s.active
-	formats := append([]string(nil), s.subtitleFormats...)
+	client := s.client
 	s.mu.Unlock()
 
 	access := frontend.SessionAccess{Viewer: v, Device: device, Protocol: "vela"}
@@ -58,7 +58,7 @@ func (i *instance) pollOriginalRecovery(ctx context.Context, v *frontend.Viewer,
 			path["originalVideo"] = facts
 		}
 	}
-	audio, subtitles, selectedAudio, selectedSub := i.playbackTracks(ctx, access, id, state.Media, state.Decision, state.Decision.SubtitleStream, original, formats, false)
+	audio, subtitles, selectedAudio, selectedSub := i.playbackTracks(ctx, access, id, state.Media, state.Decision, state.Decision.SubtitleStream, original, client, false)
 	markers := i.skipMarkers(ctx, item, state.Media, recapPreview)
 	if active.autoReason != "" && active.release.ID != state.ReleaseID {
 		active.autoReason = frontend.AutoSourceSelection

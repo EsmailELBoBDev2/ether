@@ -637,7 +637,17 @@ func (c ClientCaps) SupportsImageSubtitleWindow(track StreamInfo) bool {
 	return false
 }
 
+// SupportsEmbeddedImageSubtitle matches a bitmap track against native codecs,
+// accepting the probe and client aliases for PGS and VobSub.
+func SupportsEmbeddedImageSubtitle(track StreamInfo, formats []string) bool {
+	format := ImageSubtitleWindowFormat(track.Codec)
+	return !track.External && format != "" && slices.ContainsFunc(formats, func(declared string) bool {
+		return ImageSubtitleWindowFormat(declared) == format
+	})
+}
+
 type ClientCaps struct {
+	ImageSubtitleWindowsExplicit bool `json:"imageSubtitleWindowsExplicit,omitempty"`
 	// StaticRead scopes a MediaBrowser file fallback to its own playback slot.
 	StaticRead         bool `json:"-"`
 	DVProfilesExplicit bool `json:"dvProfilesExplicit,omitempty"` // preserves an explicit empty profile set

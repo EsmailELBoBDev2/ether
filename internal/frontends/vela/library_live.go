@@ -360,7 +360,7 @@ func (i *instance) libraryLivePlay(w http.ResponseWriter, r *http.Request) {
 	}
 	_, trackChanges := i.host.Sessions.(frontend.StreamDecisionReader)
 	canBurn := trackChanges && plan.Transcoding && !plan.VideoTranscodingOff && plan.HLS && (b.Client.HLS || b.Client.MSE)
-	audio, subs, selectedAudio, selectedSub := i.playbackTracks(r.Context(), i.access(r, v), s.ID, plan.Media, plan.Decision, plan.Decision.SubtitleStream, false, b.Client.SubtitleFormats, canBurn)
+	audio, subs, selectedAudio, selectedSub := i.playbackTracks(r.Context(), i.access(r, v), s.ID, plan.Media, plan.Decision, plan.Decision.SubtitleStream, false, b.Client, canBurn)
 	mode := b.LiveMode
 	if mode == "" {
 		mode = "adaptive"
@@ -391,22 +391,21 @@ func (i *instance) libraryLivePlay(w http.ResponseWriter, r *http.Request) {
 	}
 	dev := requestDevice(r)
 	ps := &playSession{
-		id:              s.ID,
-		scope:           scope,
-		canBurn:         canBurn,
-		media:           plan.Media,
-		subtitleFormats: append([]string(nil), b.Client.SubtitleFormats...),
-		mse:             b.Client.MSE,
-		viewer:          v.ID,
-		device:          dev.ID,
-		accessViewer:    v,
-		accessDevice:    dev,
-		plan:            p,
-		source:          1,
-		seek:            1,
-		revision:        1,
-		cursor:          1,
-		signal:          make(chan struct{}),
+		id:           s.ID,
+		scope:        scope,
+		canBurn:      canBurn,
+		media:        plan.Media,
+		mse:          b.Client.MSE,
+		viewer:       v.ID,
+		device:       dev.ID,
+		accessViewer: v,
+		accessDevice: dev,
+		plan:         p,
+		source:       1,
+		seek:         1,
+		revision:     1,
+		cursor:       1,
+		signal:       make(chan struct{}),
 	}
 	ps.noteActivity()
 	i.refreshTrackDelivery(r.Context(), i.access(r, v), s.ID, ps)

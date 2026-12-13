@@ -130,7 +130,10 @@ func Decide(playback core.Playback, transcoder core.Transcoder, r DecisionReques
 		}
 		videoCopyOK := !(ps.Info.Video() != nil && r.Caps.EffectiveAlwaysEncodeVideo()) && (videoCodec == "" || transcode.SegmentedVideoCopyOK(r.Caps, videoCodec))
 		audioCopyOK := audioCodec == "" || transcode.SegmentedAudioCopyOK(r.Caps, audioCodec)
-		if !videoCopyOK || !audioCopyOK {
+		sub, hasSubtitle := subtitleStream(ps.Info, dec.SubtitleStream)
+		needsBurn := r.Caps.ImageSubtitleWindowsExplicit && hasSubtitle &&
+			core.ImageSubtitleWindowFormat(sub.Codec) != "" && !r.Caps.SupportsImageSubtitleWindow(sub)
+		if !videoCopyOK || !audioCopyOK || needsBurn {
 			opts := r.Options
 			opts.DirectPlay = false
 			if !videoCopyOK {

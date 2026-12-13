@@ -46,7 +46,7 @@ func TestVelaPlaybackOutputInvariants(t *testing.T) {
 		}
 		media := core.MediaInfo{Streams: []core.StreamInfo{{Index: 2, Type: "subtitle", Codec: "subrip", Language: "eng"}}}
 		i := &instance{host: frontend.Host{Sessions: &frontendtest.Sessions{}}}
-		_, tracks, _, _ := i.playbackTracks(context.Background(), frontend.SessionAccess{}, "s", media, core.Decision{}, -1, true, capture.PlaybackDeclaration.Client.SubtitleFormats, false)
+		_, tracks, _, _ := i.playbackTracks(context.Background(), frontend.SessionAccess{}, "s", media, core.Decision{}, -1, true, capture.PlaybackDeclaration.Client, false)
 		if len(tracks) != 1 || tracks[0]["codec"] != "subrip" || tracks[0]["delivery"].(object)["kind"] != "embedded" {
 			t.Fatalf("embedded SubRip offer: %v", tracks)
 		}
@@ -62,7 +62,7 @@ func TestVelaPlaybackOutputInvariants(t *testing.T) {
 		i := &instance{host: frontend.Host{Sessions: sessions}}
 		media := core.MediaInfo{Streams: []core.StreamInfo{{Index: 1, Type: "audio", Codec: "truehd", Channels: 8}, {Index: 7, Type: "audio", Codec: "ac3", Channels: 6}, {Index: 9, Type: "subtitle", Codec: "pgs"}, {Index: 11, Type: "subtitle", Codec: "ass"}}}
 		d := core.Decision{AudioStream: 1, AudioCodec: "aac", SubtitleStream: 9, BurnSubtitles: true}
-		audio, subs, _, selected := i.playbackTracks(context.Background(), frontend.SessionAccess{}, "s", media, d, 9, false, nil, true)
+		audio, subs, _, selected := i.playbackTracks(context.Background(), frontend.SessionAccess{}, "s", media, d, 9, false, client{}, true)
 		if len(audio) != 2 || len(subs) != 2 || selected != "9" || subs[0]["codec"] != "pgs" || subs[0]["delivery"].(object)["kind"] != "burn-in" || subs[0]["url"] != nil {
 			t.Fatal(audio, subs, selected)
 		}
@@ -71,14 +71,14 @@ func TestVelaPlaybackOutputInvariants(t *testing.T) {
 			t.Fatal(subs[1])
 		}
 		media.Estimated = true
-		estimatedAudio, _, estimatedSelected, _ := i.playbackTracks(context.Background(), frontend.SessionAccess{}, "s", media, d, -1, true, []string{"pgs", "ass"}, true)
+		estimatedAudio, _, estimatedSelected, _ := i.playbackTracks(context.Background(), frontend.SessionAccess{}, "s", media, d, -1, true, client{SubtitleFormats: []string{"pgs", "ass"}}, true)
 		if len(estimatedAudio) != 0 || estimatedSelected != "" {
 			t.Fatal(estimatedAudio, estimatedSelected)
 		}
 		media.Estimated = false
 		d.AudioStream = 7
 		d.AudioCopy = true
-		audio, subs, _, selected = i.playbackTracks(context.Background(), frontend.SessionAccess{}, "s", media, d, -1, true, []string{"pgs", "ass"}, true)
+		audio, subs, _, selected = i.playbackTracks(context.Background(), frontend.SessionAccess{}, "s", media, d, -1, true, client{SubtitleFormats: []string{"pgs", "ass"}}, true)
 		if audio[0]["codec"] != "truehd" || audio[0]["channels"] != 8 || selected != nil || subs[0]["streamIndex"] != 9 || subs[0]["delivery"].(object)["kind"] != "external" || subs[0]["delivery"].(object)["format"] != "pgs" {
 			t.Fatal(audio, subs, selected)
 		}

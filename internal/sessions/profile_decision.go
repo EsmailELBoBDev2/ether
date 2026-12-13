@@ -1324,7 +1324,7 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 		return directFileDecision(ps.Info, req.Intent.Options), nil
 	}
 	separateImage := velaImageSubtitleSeparate(ps.Info, req)
-	if !requiresRemux && req.Protocol == "vela" && req.Channel == "" && req.Intent.Options.DirectPlay && (separateImage || !selectedImageSubtitle(ps.Info, req.Intent.Options.SubtitleStream)) && len(b.originalBudgetRejection(ps.Info, req)) == 0 && (req.Intent.OriginalPlayback.Supports(ps.Info, req.Intent.Options.AudioStream) || (b.AudioFallbackAvailable() && req.Intent.OriginalPlayback.SupportsAudio("aac") && (req.Intent.AllowTranscoding == nil || *req.Intent.AllowTranscoding) && req.Intent.OriginalPlayback.SupportsVideo(ps.Info))) {
+	if !requiresRemux && req.Protocol == "vela" && req.Channel == "" && req.Intent.Options.DirectPlay && (separateImage || !selectedImageSubtitleNeedsConversion(ps.Info, req)) && len(b.originalBudgetRejection(ps.Info, req)) == 0 && (req.Intent.OriginalPlayback.Supports(ps.Info, req.Intent.Options.AudioStream) || (b.AudioFallbackAvailable() && req.Intent.OriginalPlayback.SupportsAudio("aac") && (req.Intent.AllowTranscoding == nil || *req.Intent.AllowTranscoding) && req.Intent.OriginalPlayback.SupportsVideo(ps.Info))) {
 		d := directFileDecision(ps.Info, req.Intent.Options)
 		d.Reason = "original_runtime"
 		return d, nil
@@ -1792,15 +1792,13 @@ func velaImageSubtitleSeparate(info core.MediaInfo, req frontend.PlanRequest) bo
 	return ok && req.Caps.SupportsImageSubtitleWindow(track)
 }
 
-// Original-file decoders cannot apply a server-side image subtitle selection.
-// An explicit image track must use the normal burn-in decision instead.
-func selectedImageSubtitle(info core.MediaInfo, index int) bool {
-	for _, track := range info.Streams {
-		if track.Type == "subtitle" && track.Index == index {
-			return transcode.IsImageSubtitle(track.Codec)
-		}
+func selectedImageSubtitleNeedsConversion(info core.MediaInfo, req frontend.PlanRequest) bool {
+	track, ok := subtitleStream(info, req.Intent.Options.SubtitleStream)
+	if !ok || !transcode.IsImageSubtitle(track.Codec) {
+		return false
 	}
-	return false
+	return req.Intent.Options.BurnSubtitles || !req.Caps.ImageSubtitleWindowsExplicit ||
+		!core.SupportsEmbeddedImageSubtitle(track, req.Caps.SubtitleCodecs)
 }
 
 func (b *Broker) originalBudgetRejection(info core.MediaInfo, req frontend.PlanRequest) []string {
@@ -1862,7 +1860,7 @@ func (b *Broker) originalRejection(info core.MediaInfo, req frontend.PlanRequest
 	if req.Channel != "" {
 		reasons = append(reasons, "live originals not supported")
 	}
-	if selectedImageSubtitle(info, req.Intent.Options.SubtitleStream) && !velaImageSubtitleSeparate(info, req) {
+	if selectedImageSubtitleNeedsConversion(info, req) && !velaImageSubtitleSeparate(info, req) {
 		reasons = append(reasons, "selected image subtitle requires conversion")
 	}
 	reasons = append(reasons, b.originalBudgetRejection(info, req)...)

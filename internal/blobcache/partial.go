@@ -1047,12 +1047,9 @@ func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, 
 			return CommitResult{}, err
 		}
 	}
-	if st, statErr := os.Stat(finalPath); indexed && statErr == nil && st.Mode().IsRegular() && st.Size() == hashed {
-		// Keep the existing inode, including its open readers and allocation.
-		err = os.Remove(dataPath)
-	} else {
-		err = os.Rename(dataPath, finalPath)
-	}
+	p.n.mu.Lock()
+	err = p.n.publishBlobLocked(dataPath, digest, hashed)
+	p.n.mu.Unlock()
 	if err != nil {
 		return CommitResult{}, fmt.Errorf("blobcache: publish partial: %w", err)
 	}

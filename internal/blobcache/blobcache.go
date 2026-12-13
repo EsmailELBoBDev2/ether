@@ -901,7 +901,7 @@ func (n *Namespace) loadIndex() {
 			continue
 		}
 		st, err := os.Stat(n.blobPath(h))
-		if err != nil || !st.Mode().IsRegular() || st.Size() != e.Size {
+		if err != nil || !matchesBlobFile(st, e.Size) {
 			delete(doc.Blobs, h)
 			continue
 		}
@@ -1053,11 +1053,13 @@ func (n *Namespace) LookupKey(key string) (Ref, bool) {
 	}
 	if n.isExpiredLocked(e, now) {
 		n.mu.Unlock()
-		n.Sweep(0)
 		return "", false
 	}
+	size := e.Size
 	n.mu.Unlock()
-	if _, err := os.Stat(n.blobPath(h)); err != nil {
+	// Publication rechecks the path under the writer locks. A miss here
+	// must leave a concurrent replacement and its aliases intact.
+	if info, err := os.Stat(n.blobPath(h)); err != nil || !matchesBlobFile(info, size) {
 		return "", false
 	}
 	return Ref("blob:" + h), true
@@ -1215,19 +1217,13 @@ func (n *Namespace) put(ctx context.Context, key string, r io.Reader, size int64
 		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("blobcache: mkdir shard: %w", err)
 	}
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		// Blobs are content-addressed: an existing file at finalPath with the
-		// same size already holds these bytes. Windows refuses to replace a
-		// file another reader has open, so reuse it instead of failing.
-		if st, serr := os.Stat(finalPath); serr != nil || !st.Mode().IsRegular() || st.Size() != written {
-			_ = os.Remove(tmpPath)
-			return "", fmt.Errorf("blobcache: rename blob: %w", err)
-		}
-		_ = os.Remove(tmpPath)
-	}
-
 	nowNs := n.cache.now().UnixNano()
 	n.mu.Lock()
+	if err := n.publishBlobLocked(tmpPath, digest, written); err != nil {
+		n.mu.Unlock()
+		removeTmp()
+		return "", fmt.Errorf("blobcache: publish blob: %w", err)
+	}
 	e, exists := n.blobs[digest]
 	if !exists {
 		e = &blobEntry{
@@ -1268,6 +1264,31 @@ func (n *Namespace) put(ctx context.Context, key string, r io.Reader, size int64
 		n.cache.logger.Debug("blobcache: put", "namespace_hash", blobKeyHash(n.key), "ref", Ref("blob:"+digest), "size", written, "key_hash", blobKeyHash(key))
 	}
 	return Ref("blob:" + digest), nil
+}
+
+func matchesBlobFile(info os.FileInfo, size int64) bool {
+	return info.Mode().IsRegular() && info.Size() == size
+}
+
+// publishBlobLocked requires the namespace lock and, for shared caches, the
+// pool lock. Keep valid content in place and refuse to replace a reader's file.
+func (n *Namespace) publishBlobLocked(staged, hash string, size int64) error {
+	path := n.blobPath(hash)
+	info, err := os.Stat(path)
+	if err == nil && matchesBlobFile(info, size) {
+		return os.Remove(staged)
+	}
+	if n.isOpenLocked(hash) {
+		return ErrFileInUse
+	}
+	// A rename can replace other non-regular files, but cannot replace a
+	// directory with a file. Only remove an empty directory at the blob path.
+	if err == nil && info.IsDir() {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
+	return os.Rename(staged, path)
 }
 
 // SingleFlightPut returns an existing cached blob for key if present, or runs
@@ -1350,10 +1371,11 @@ func (n *Namespace) open(ref Ref, recordAccess bool) (ByteSource, error) {
 		return nil, ErrNotFound
 	}
 	if n.isExpiredLocked(e, now) {
-		isOpen := n.isOpenLocked(hash)
+		if recordAccess {
+			_, _ = n.removeFileLocked(hash)
+		}
 		n.mu.Unlock()
-		if recordAccess && !isOpen {
-			n.evictHash(hash)
+		if recordAccess {
 			n.flushIndex()
 		}
 		if recordAccess && n.cache.debugOn(context.Background()) {
@@ -1370,7 +1392,7 @@ func (n *Namespace) open(ref Ref, recordAccess bool) (ByteSource, error) {
 			n.mu.Unlock()
 			return nil, statErr
 		}
-		if !info.Mode().IsRegular() || info.Size() != e.Size {
+		if !matchesBlobFile(info, e.Size) {
 			f.Close()
 			if recordAccess && !n.isOpenLocked(hash) {
 				_, _ = n.removeFileLocked(hash)

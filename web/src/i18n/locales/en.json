@@ -3836,6 +3836,7 @@
     "one": "Used by {count} channel",
     "other": "Used by {count} channels"
   },
+  "m_09f4437df8d971": "Some online sources did not respond. Results may be incomplete.",
   "m_09f484e8eb8eed": "At home on your network.",
   "m_09f5c0c3a7b66e": "Copy {source}'s settings to {name}?",
   "m_09f5e5f32dba07": "Server owner & Home users",
@@ -12032,6 +12033,7 @@
     "one": "{count} stream is playing",
     "other": "{count} streams are playing"
   },
+  "m_1f5c8af3f88810": "Online search failed. Showing local releases.",
   "m_1f5e0f8763ca10": "Still showing: this server has not been checked yet. The first check runs shortly.",
   "m_1f5edbc594c658": "Stopped at",
   "m_1f5fac4a75fd79": "Full server",

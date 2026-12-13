@@ -312,17 +312,18 @@ type ConsoleRelease struct {
 
 // ConsoleSearch is an interactive search answer.
 type ConsoleSearch struct {
-	TitleKey   core.RatingKey   `json:"titleKey,string"`
-	TitleName  string           `json:"titleName"`
-	Profile    string           `json:"profile"`
-	Cached     bool             `json:"cached"`
-	SearchedAt time.Time        `json:"searchedAt"`
-	Duration   time.Duration    `json:"duration"`
-	Winner     string           `json:"winner,omitempty"`  // release Resolve would try first
-	Routing    string           `json:"routing,omitempty"` // source-routing decision, if any
-	Pin        *Pin             `json:"pin,omitempty"`
-	PinNote    string           `json:"pinNote,omitempty"`
-	Releases   []ConsoleRelease `json:"releases"`
+	TitleKey      core.RatingKey   `json:"titleKey,string"`
+	TitleName     string           `json:"titleName"`
+	Profile       string           `json:"profile"`
+	Cached        bool             `json:"cached"`
+	IndexerStatus string           `json:"indexerStatus,omitempty"` // failed or partial when some answers are missing
+	SearchedAt    time.Time        `json:"searchedAt"`
+	Duration      time.Duration    `json:"duration"`
+	Winner        string           `json:"winner,omitempty"`  // release Resolve would try first
+	Routing       string           `json:"routing,omitempty"` // source-routing decision, if any
+	Pin           *Pin             `json:"pin,omitempty"`
+	PinNote       string           `json:"pinNote,omitempty"`
+	Releases      []ConsoleRelease `json:"releases"`
 }
 
 // SearchReleases runs the indexer search for a title (reusing candidates
@@ -348,30 +349,41 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 		return nil, err
 	}
 	out := &ConsoleSearch{TitleKey: t.Key, TitleName: consoleTitleName(t), Profile: profile.Name,
-		Cached: online.cached, SearchedAt: s.now(), Duration: time.Since(start), Releases: []ConsoleRelease{}}
+		Cached: online.cached, IndexerStatus: online.status(), SearchedAt: s.now(), Duration: time.Since(start), Releases: []ConsoleRelease{}}
 	if online.err == nil && s.searchObserved != nil && len(online.results) > 0 {
 		s.searchObserved(ctx, t, online.results)
 	}
 	s.rememberReleases(t, results)
-	pinID := ""
+	var pinned *core.Release
 	if p, ok := s.PinFor(t.Key); ok {
 		out.Pin = &p
 	}
 	pin, note := s.pinForResolve(req)
 	out.PinNote = note
 	if pin != nil {
-		pinID = pin.Release.ID
-		results = withRelease(results, pin.Release)
+		pinned = &pin.Release
+		if !slices.ContainsFunc(results, func(rel core.Release) bool { return sameConsoleSource(rel, *pinned) }) {
+			results = append(results, withRelease(nil, *pinned)...)
+		}
 	}
 	var trace Trace
-	cands, _, err := s.rankCandidates(ctx, req, sreq, profile, results, &trace, pinID)
+	cands, _, err := s.rankCandidatesWith(ctx, req, sreq, profile, results, &trace, "", rankEnv{
+		consolePin: pinned, allowReleaseTitleSync: releaseTitleLastResortAllowed(ctx, req),
+		allowReleaseTitleWarm: releaseTitleWarmAllowed(ctx, req),
+	})
 	if err != nil {
 		return nil, err
 	}
-	cands = pinFirst(cands, pinID)
-	rank := map[string]int{}
+	// Candidates retain the exact trace row that admitted them, even when
+	// multiple indexers return the same ID or ranking retargets a pack.
+	if i := slices.IndexFunc(cands, func(c candidate) bool { return trace.Candidates[c.trace].Pinned }); i > 0 {
+		pinnedCandidate := cands[i]
+		copy(cands[1:i+1], cands[:i])
+		cands[0] = pinnedCandidate
+	}
+	rank := make([]int, len(trace.Candidates))
 	for i, c := range cands {
-		rank[c.rel.ID] = i + 1
+		rank[c.trace] = i + 1
 	}
 	if len(cands) > 0 {
 		out.Winner = cands[0].rel.ID
@@ -390,7 +402,7 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 		rel := results[i]
 		cr := ConsoleRelease{Preferences: ct.Preferences, Release: rel, Score: ct.Score, CustomFormats: ct.CustomFormats,
 			Compatibility: ct.CompatibilityReason, Rejected: ct.Rejected, Reason: ct.Reason,
-			MinimumFormatScore: ct.MinimumFormatScore, Rank: rank[rel.ID], Winner: rel.ID == out.Winner && !ct.Rejected, Pinned: ct.Pinned, Route: ct.Route}
+			MinimumFormatScore: ct.MinimumFormatScore, Rank: rank[i], Winner: rank[i] == 1, Pinned: ct.Pinned, Route: ct.Route}
 		// Rejected releases are scored too, so the owner can compare.
 		pol := releasepolicy.Result{}
 		if ct.Preferences != nil {
@@ -438,7 +450,9 @@ func (s *Service) consoleCandidates(ctx context.Context, req core.ResolveRequest
 	} else if s.indexer != nil {
 		fresh := opts.Fresh || s.searchNeedsRefresh(ctx, req.Title, *search)
 		searchCtx := withSeasonSplit(ctx, wantedAudio(profile, nil, s.catalogLanguage()), req.Title)
+		searchCtx, coverage := core.WithSearchCoverage(searchCtx)
 		online.results, online.cached, online.err = s.searchConsoleTitle(searchCtx, req, search, profile, fresh, opts.Fresh)
+		online.partial = opts.Fresh && coverage.Incomplete()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, online, err
@@ -458,6 +472,20 @@ func (s *Service) consoleCandidates(ctx context.Context, req core.ResolveRequest
 		return results, online, online.err
 	}
 	return results, online, nil
+}
+
+func (online consoleOnline) status() string {
+	if online.err != nil {
+		return "failed"
+	}
+	if online.partial {
+		return "partial"
+	}
+	return ""
+}
+
+func sameConsoleSource(a, b core.Release) bool {
+	return a.ID == b.ID && cmp.Or(a.IndexerID, a.Indexer) == cmp.Or(b.IndexerID, b.Indexer)
 }
 
 func (s *Service) searchConsoleTitle(ctx context.Context, req core.ResolveRequest, sreq *core.SearchRequest, profile core.QualityProfile, fresh, exhaustive bool) ([]core.Release, bool, error) {

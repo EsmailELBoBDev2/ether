@@ -3834,6 +3834,7 @@
     "one": "Gebruikt door {count} kanaal",
     "other": "Gebruikt door {count} kanalen"
   },
+  "m_09f4437df8d971": "Sommige online bronnen reageerden niet. De resultaten zijn mogelijk onvolledig.",
   "m_09f484e8eb8eed": "Thuis op je netwerk.",
   "m_09f5c0c3a7b66e": "Instellingen van {source} naar {name} kopiëren?",
   "m_09f5e5f32dba07": "Servereigenaar en thuisgebruikers",
@@ -12014,6 +12015,7 @@
     "one": "{count} stream wordt afgespeeld",
     "other": "{count} streams worden afgespeeld"
   },
+  "m_1f5c8af3f88810": "Online zoeken is mislukt. Lokale versies worden getoond.",
   "m_1f5e0f8763ca10": "Nog zichtbaar: deze server is nog niet gecontroleerd. De eerste controle volgt binnenkort.",
   "m_1f5edbc594c658": "Gestopt bij",
   "m_1f5fac4a75fd79": "Volledige server",

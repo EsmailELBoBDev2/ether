@@ -3834,6 +3834,7 @@
     "one": "Von {count} Kanal verwendet",
     "other": "Von {count} Kanälen verwendet"
   },
+  "m_09f4437df8d971": "Einige Online-Quellen haben nicht geantwortet. Die Ergebnisse sind möglicherweise unvollständig.",
   "m_09f484e8eb8eed": "Zu Hause in Ihrem Netzwerk.",
   "m_09f5c0c3a7b66e": "Einstellungen von {source} auf {name} kopieren?",
   "m_09f5e5f32dba07": "Serverbesitzer & Home-Benutzer",
@@ -12014,6 +12015,7 @@
     "one": "{count} Stream läuft",
     "other": "{count} Streams laufen"
   },
+  "m_1f5c8af3f88810": "Die Online-Suche ist fehlgeschlagen. Lokale Veröffentlichungen werden angezeigt.",
   "m_1f5e0f8763ca10": "Weiterhin sichtbar: Dieser Server wurde noch nicht geprüft. Die erste Prüfung läuft in Kürze.",
   "m_1f5edbc594c658": "Beendet bei",
   "m_1f5fac4a75fd79": "Vollständiger Server",

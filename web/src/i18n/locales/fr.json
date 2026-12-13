@@ -3930,6 +3930,7 @@
     "one": "Utilisé par {count} chaîne",
     "other": "Utilisé par {count} chaînes"
   },
+  "m_09f4437df8d971": "Certaines sources en ligne n’ont pas répondu. Les résultats peuvent être incomplets.",
   "m_09f484e8eb8eed": "À la maison, sur votre réseau.",
   "m_09f5c0c3a7b66e": "Copier les paramètres de {source} vers {name} ?",
   "m_09f5e5f32dba07": "Propriétaire du serveur et utilisateurs du foyer",
@@ -12296,6 +12297,7 @@
     "one": "{count} flux en cours de lecture",
     "other": "{count} flux en cours de lecture"
   },
+  "m_1f5c8af3f88810": "La recherche en ligne a échoué. Les versions locales sont affichées.",
   "m_1f5e0f8763ca10": "Toujours affiché : ce serveur n'a pas encore été vérifié. La première vérification aura lieu bientôt.",
   "m_1f5edbc594c658": "Arrêté à",
   "m_1f5fac4a75fd79": "Serveur complet",

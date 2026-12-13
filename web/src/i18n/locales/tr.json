@@ -3834,6 +3834,7 @@
     "one": "{count} kanalda kullanılıyor",
     "other": "{count} kanalda kullanılıyor"
   },
+  "m_09f4437df8d971": "Bazı çevrimiçi kaynaklar yanıt vermedi. Sonuçlar eksik olabilir.",
   "m_09f484e8eb8eed": "Evde, ağınızda.",
   "m_09f5c0c3a7b66e": "{source} adlı izleyicinin ayarları {name} üzerine kopyalansın mı?",
   "m_09f5e5f32dba07": "Sunucu sahibi ve Ev kullanıcıları",
@@ -12002,6 +12003,7 @@
     "one": "{count} akış oynatılıyor",
     "other": "{count} akış oynatılıyor"
   },
+  "m_1f5c8af3f88810": "Çevrimiçi arama başarısız oldu. Yerel sürümler gösteriliyor.",
   "m_1f5e0f8763ca10": "Hâlâ görünüyor: bu sunucu henüz kontrol edilmedi. İlk kontrol kısa süre içinde çalışır.",
   "m_1f5edbc594c658": "Durduğu yer",
   "m_1f5fac4a75fd79": "Tam sunucu",

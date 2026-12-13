@@ -3930,6 +3930,7 @@
     "one": "Usato da {count} canale",
     "other": "Usato da {count} canali"
   },
+  "m_09f4437df8d971": "Alcune fonti online non hanno risposto. I risultati potrebbero essere incompleti.",
   "m_09f484e8eb8eed": "A casa, sulla tua rete.",
   "m_09f5c0c3a7b66e": "Copiare le impostazioni di {source} su {name}?",
   "m_09f5e5f32dba07": "Proprietario del server e utenti Home",
@@ -12300,6 +12301,7 @@
     "one": "{count} stream in riproduzione",
     "other": "{count} stream in riproduzione"
   },
+  "m_1f5c8af3f88810": "La ricerca online non è riuscita. Sono mostrate le versioni locali.",
   "m_1f5e0f8763ca10": "Ancora visibile: questo server non è ancora stato controllato. Il primo controllo avverrà a breve.",
   "m_1f5edbc594c658": "Interrotto a",
   "m_1f5fac4a75fd79": "Server completo",

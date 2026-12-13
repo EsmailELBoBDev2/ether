@@ -298,6 +298,7 @@ export function createLocalFoldersMock(deps: LocalFoldersMockDeps) {
     const key = String((isShow ? 2 : 1) * 1_000_000_000_000_000 + Math.trunc(c.tmdb));
     if (candidateTitles.has(key)) return;
     candidateTitles.set(key, {
+      isReleased: true,
       key,
       type: isShow ? "show" : "movie",
       tmdbId: c.tmdb,

@@ -3834,6 +3834,7 @@
     "one": "Brukes av {count} kanal",
     "other": "Brukes av {count} kanaler"
   },
+  "m_09f4437df8d971": "Noen nettkilder svarte ikke. Resultatene kan være ufullstendige.",
   "m_09f484e8eb8eed": "Hjemme på nettverket ditt.",
   "m_09f5c0c3a7b66e": "Kopiere innstillingene fra {source} til {name}?",
   "m_09f5e5f32dba07": "Servereier og hjemmebrukere",
@@ -12014,6 +12015,7 @@
     "one": "{count} strøm spilles av",
     "other": "{count} strømmer spilles av"
   },
+  "m_1f5c8af3f88810": "Nettsøket mislyktes. Viser lokale utgivelser.",
   "m_1f5e0f8763ca10": "Vises fortsatt: denne serveren er ikke sjekket ennå. Den første sjekken kjører snart.",
   "m_1f5edbc594c658": "Stoppet ved",
   "m_1f5fac4a75fd79": "Fullverdig server",

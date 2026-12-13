@@ -39,6 +39,7 @@ export interface ShowOrderCard extends TitleCard {
 }
 
 export interface TitleDetail extends TitleCard {
+  isReleased: boolean;
   episodeOrder?: EpisodeOrderDetails;
   imdbId?: string;
   cast?: { id: number; name: string; role?: string; image?: string }[];

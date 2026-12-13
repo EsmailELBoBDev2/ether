@@ -9081,6 +9081,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       return json({
         ...card(t),
         releaseDate: t.released,
+        isReleased: t.released ? Date.parse(t.released) <= Date.now() : Boolean(t.manualType),
         episodeOrder: t.type === "show" ? episodeOrder(t.key) : undefined,
         tmdbId: t.manualType ? undefined : Number(t.key) % 1e15,
         cast: t.people.map((id) => PEOPLE.find((p) => p.id === id)).filter(Boolean),

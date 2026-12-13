@@ -28,15 +28,18 @@ def parsed(s):
 
 
 def control_summary(controls):
-    terminal_stop = bool(controls) and controls[-1].get('Kind') == 'stop'
+    def completed(attempt):
+        status = attempt.get('Status')
+        return isinstance(status, int) and 200 <= status < 300 and not attempt.get('Error')
+
     stops = [attempt for attempt in controls if attempt.get('Kind') == 'stop']
     status = stops[-1].get('Status') if stops else None
-    failed = sum(not 200 <= attempt.get('Status', 0) < 300 for attempt in controls)
+    failed = sum(not completed(attempt) for attempt in controls)
     clean = bool(controls) and failed == 0
+    stop_passed = bool(stops) and controls[-1] is stops[-1] and completed(stops[-1])
     return {'stopStatus': status, 'failedRequests': failed, 'requests': len(controls),
-            'stopPassed': terminal_stop and status is not None and 200 <= status < 300,
-            'allRequestsPassed': clean,
-            'passed': clean and terminal_stop and status is not None and 200 <= status < 300}
+            'stopPassed': stop_passed, 'allRequestsPassed': clean,
+            'passed': clean and stop_passed}
 
 
 def media_control_passed(media_passed, action_succeeded, control):

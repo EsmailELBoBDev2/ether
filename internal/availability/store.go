@@ -22,6 +22,17 @@ CREATE TABLE availability_hidden_current (
 );`
 
 func init() {
+	store.Register("availability", 10, `
+CREATE TABLE availability_feed_matches (
+ source_id TEXT NOT NULL,
+ generation TEXT NOT NULL,
+ release_id TEXT NOT NULL,
+ rating_key BIGINT NOT NULL,
+ PRIMARY KEY(source_id,generation,release_id,rating_key)
+);
+-- The previous count recorded processing attempts, so it cannot seed distinct matches.
+UPDATE availability_feeds SET discovered=0;
+`)
 	store.Register("availability", 9, `
 ALTER TABLE availability_feeds ADD COLUMN catchup_bridge TEXT NOT NULL DEFAULT '';
 ALTER TABLE availability_feeds ADD COLUMN catchup_front_tail TEXT NOT NULL DEFAULT '';

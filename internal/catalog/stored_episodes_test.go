@@ -643,7 +643,7 @@ func TestStoredEpisodeWalkKeepsKeySeek(t *testing.T) {
 				c.writeGen.Add(1)
 			case "page cache eviction":
 				c.cacheMu.Lock()
-				clear(c.browseCache)
+				c.browseCache.Clear()
 				c.cacheMu.Unlock()
 			case "different client":
 				ctx = core.WithBrowseScope(ctx, "other|/library/sections/2/allLeaves|")

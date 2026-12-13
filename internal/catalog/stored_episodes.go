@@ -709,24 +709,24 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		}
 	}
 
-	c.cacheMu.RLock()
-	if ent, ok := c.browseCache[bkey]; !uncacheable && !q.SortLastViewed && ok && ent.gen == gen && ent.minute == minBucket {
+	c.cacheMu.Lock()
+	if ent, ok := c.browseCache.Get(bkey); !uncacheable && !q.SortLastViewed && ok && ent.gen == gen && ent.minute == minBucket {
+		c.cacheMu.Unlock()
 		items := make([]core.Title, len(ent.page.Items))
 		for i := range ent.page.Items {
 			items[i] = cloneTitle(ent.page.Items[i])
 		}
-		c.cacheMu.RUnlock()
 		if scopedWalk {
 			c.rememberEpisodeWalk(walkKey, items)
 		}
 		return core.Page{Items: items, Total: ent.page.Total, TotalExact: ent.page.TotalExact}, nil
 	}
 	if offset > 0 && !scopedWalk && !uncacheable && !q.SortLastViewed {
-		if cur, ok := c.browseCache[cursorPrefix+strconv.Itoa(offset)]; ok && pageCursorLive(cur, gen, minBucket) {
+		if cur, ok := c.browseCache.Get(cursorPrefix + strconv.Itoa(offset)); ok && pageCursorLive(cur, gen, minBucket) {
 			afterKey = cur.page.Items[0].Key
 		}
 	}
-	c.cacheMu.RUnlock()
+	c.cacheMu.Unlock()
 
 	var total int
 	var err error
@@ -888,24 +888,21 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	}
 	if !uncacheable && !q.SortLastViewed {
 		c.cacheMu.Lock()
-		if len(c.browseCache) >= 512 {
-			c.browseCache = map[string]cachedBrowse{}
-		}
 		if c.writeGen.Load() == gen {
 			cachedItems := make([]core.Title, len(items))
 			for i := range items {
 				cachedItems[i] = cloneTitle(items[i])
 			}
-			c.browseCache[bkey] = cachedBrowse{page: core.Page{Items: cachedItems, Total: total, TotalExact: !q.NoTotal && published}, gen: gen, minute: minBucket}
+			c.browseCache.Add(bkey, cachedBrowse{page: core.Page{Items: cachedItems, Total: total, TotalExact: !q.NoTotal && published}, gen: gen, minute: minBucket})
 		}
 		// The cursor is stored even when a write landed during the read:
 		// it only names where this sequential walk reached, and losing it
 		// to background writes would break the chain on a busy catalogue.
 		if !scopedWalk && keyOrder && len(items) > 0 {
 			last := items[len(items)-1].Key
-			c.browseCache[cursorPrefix+strconv.Itoa(offset+len(items))] = cachedBrowse{
+			c.browseCache.Add(cursorPrefix+strconv.Itoa(offset+len(items)), cachedBrowse{
 				page: core.Page{Items: []core.Title{{Key: last}}}, gen: gen, minute: minBucket, at: time.Now(),
-			}
+			})
 		}
 		c.cacheMu.Unlock()
 	}
@@ -1238,22 +1235,22 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 	bkey := fmt.Sprintf("%s|%s|%v|%v|%d|%d|%v", ckey, q.Sort, q.Desc, q.SecondarySorts, offset, limit, q.NoTotal)
 	cursorPrefix := fmt.Sprintf("cursor:%s|%s|%v|%v|", ckey, q.Sort, q.Desc, q.SecondarySorts)
 
-	c.cacheMu.RLock()
-	if ent, ok := c.browseCache[bkey]; cacheable && !q.SortLastViewed && ok && ent.gen == gen && ent.minute == minBucket {
+	c.cacheMu.Lock()
+	if ent, ok := c.browseCache.Get(bkey); cacheable && !q.SortLastViewed && ok && ent.gen == gen && ent.minute == minBucket {
+		c.cacheMu.Unlock()
 		items := make([]core.Title, len(ent.page.Items))
 		for i := range ent.page.Items {
 			items[i] = cloneTitle(ent.page.Items[i])
 		}
-		c.cacheMu.RUnlock()
 		return core.Page{Items: items, Total: ent.page.Total}, nil
 	}
 	var afterKey core.RatingKey
 	if offset > 0 && cacheable && !q.SortLastViewed {
-		if cur, ok := c.browseCache[cursorPrefix+strconv.Itoa(offset)]; ok && pageCursorLive(cur, gen, minBucket) {
+		if cur, ok := c.browseCache.Get(cursorPrefix + strconv.Itoa(offset)); ok && pageCursorLive(cur, gen, minBucket) {
 			afterKey = cur.page.Items[0].Key
 		}
 	}
-	c.cacheMu.RUnlock()
+	c.cacheMu.Unlock()
 
 	var total int
 	var err error
@@ -1421,21 +1418,18 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 	}
 	if cacheable && !q.SortLastViewed {
 		c.cacheMu.Lock()
-		if len(c.browseCache) >= 512 {
-			c.browseCache = map[string]cachedBrowse{}
-		}
 		if c.writeGen.Load() == gen {
 			cachedItems := make([]core.Title, len(items))
 			for i := range items {
 				cachedItems[i] = cloneTitle(items[i])
 			}
-			c.browseCache[bkey] = cachedBrowse{page: core.Page{Items: cachedItems, Total: total}, gen: gen, minute: minBucket}
+			c.browseCache.Add(bkey, cachedBrowse{page: core.Page{Items: cachedItems, Total: total}, gen: gen, minute: minBucket})
 		}
 		if keyOrder && len(items) > 0 {
 			last := items[len(items)-1].Key
-			c.browseCache[cursorPrefix+strconv.Itoa(offset+len(items))] = cachedBrowse{
+			c.browseCache.Add(cursorPrefix+strconv.Itoa(offset+len(items)), cachedBrowse{
 				page: core.Page{Items: []core.Title{{Key: last}}}, gen: gen, minute: minBucket, at: time.Now(),
-			}
+			})
 		}
 		c.cacheMu.Unlock()
 	}

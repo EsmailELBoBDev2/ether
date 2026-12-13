@@ -9,9 +9,9 @@ import (
 
 func init() {
 	store.RegisterViewerTable("state", "state_history_events", "user_id", store.ViewerMergeUnion)
-	store.RegisterViewerTable("state", "state_lifetime_events", "user_id", store.ViewerMergeUnion)
-	store.RegisterViewerPurge("state", []string{"state_history_rank"}, func(ctx context.Context, tx *sql.Tx, uid int64) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM state_history_rank WHERE user_id=?`, uid)
+	store.RegisterViewerPurge("state", []string{"state_lifetime_events", "state_history_rank"}, purgeViewerLifetimeHistory)
+	store.RegisterViewerMerge("state", []string{"state_lifetime_events"}, func(ctx context.Context, tx *sql.Tx, from, into int64) error {
+		_, err := tx.ExecContext(ctx, `UPDATE state_lifetime_events SET user_id=? WHERE user_id=?`, into, from)
 		return err
 	})
 	store.RegisterViewerMerge("state", []string{"state_history_rank"}, func(ctx context.Context, tx *sql.Tx, from, into int64) error {
@@ -23,4 +23,26 @@ func init() {
 		_, err = tx.ExecContext(ctx, `DELETE FROM state_history_rank WHERE user_id=?`, from)
 		return err
 	})
+}
+
+func purgeViewerLifetimeHistory(ctx context.Context, tx *sql.Tx, uid int64) error {
+	// The viewer's rank rows identify the affected keys until the purge
+	// finishes. Lock the global rows before counting survivors so concurrent
+	// history inserts cannot overwrite the reconciliation or lose a play.
+	const affected = ` WHERE user_id=0 AND rating_key IN (
+		SELECT rating_key FROM state_history_rank WHERE user_id=? AND lifetime_views>0)`
+	if _, err := tx.ExecContext(ctx, `UPDATE state_history_rank SET lifetime_views=lifetime_views`+affected, uid); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM state_lifetime_events WHERE user_id=?`, uid); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE state_history_rank AS rank
+		SET (lifetime_views,last_lifetime) = (
+			SELECT count(*),coalesce(max(viewed_at),0) FROM state_lifetime_events WHERE rating_key=rank.rating_key
+		)`+affected, uid); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM state_history_rank WHERE user_id=?`, uid)
+	return err
 }

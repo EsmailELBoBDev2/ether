@@ -36,6 +36,8 @@ func init() {
 	backfill += "DELETE FROM state_history_rank;\n" + historyRankInsert("") + ";\n"
 	backfill += `CREATE INDEX state_history_events_kind_time ON state_history_events(
  ` + store.RatingKeyKindSQL("rating_key") + `,(viewed_at/1000000000),rating_key,user_id);
+CREATE INDEX state_history_events_viewer ON state_history_events(user_id);
+CREATE INDEX state_lifetime_events_viewer ON state_lifetime_events(user_id);
 `
 
 	store.Register("state", 20, `

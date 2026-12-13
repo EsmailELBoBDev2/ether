@@ -147,9 +147,9 @@ func (s *Session) ServeTextSubtitleSegment(w http.ResponseWriter, r *http.Reques
 			// moves the playhead. Evaluate the seek at the short deadline
 			// so either arrival order gets the same segment budget.
 			remaining := time.Until(started.Add(budget))
-			if remaining <= 0 || wait == budget ||
-				s.recoverySeekAt.Before(started.Add(-prefetchWait)) ||
-				n < s.lastReq || n > s.lastReq+s.subtitleLeadLimit() {
+			seekWindow := !s.recoverySeekAt.Before(started.Add(-prefetchWait)) &&
+				n >= s.lastReq && n <= s.lastReq+s.subtitleLeadLimit()
+			if remaining <= 0 || wait == budget || (s.inflight[n] == 0 && !seekWindow) {
 				s.mu.Unlock()
 				w.Header().Set("Retry-After", "1")
 				http.Error(w, "subtitle window unavailable", http.StatusServiceUnavailable)

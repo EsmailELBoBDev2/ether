@@ -248,8 +248,7 @@ func packEvidenceReason(r core.Release, sreq core.SearchRequest) string {
 	if sreq.Type != core.TypeEpisode || !r.Info.FullSeason || r.Protocol != core.ProtocolUsenet {
 		return ""
 	}
-	_, episode := releaseNumbers(r.Info, sreq)
-	if !slices.Contains(r.Info.Episodes, episode) {
+	if !packCoversSeasonCour(r.Info, sreq) || len(r.Info.Episodes) == 0 {
 		return "season pack does not list the episode"
 	}
 	return ""

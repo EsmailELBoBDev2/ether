@@ -1425,6 +1425,10 @@ const (
 // StreamRequest describes output, not an upstream URL or credential. The
 // broker owns the input, decision and stream grant.
 type StreamRequest struct {
+	// StartedDecision receives the actual output on successful conversion.
+	// Playback DTOs use it when the stream differs from the advisory plan.
+	StartedDecision *Decision
+
 	// AdaptiveHLS opts into rendition selection by the HLS player.
 	AdaptiveHLS bool
 	// AdaptiveMaxBitrate is the client-requested peak in bits per second.

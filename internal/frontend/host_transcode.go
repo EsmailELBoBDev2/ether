@@ -83,6 +83,20 @@ func HasHDR10Base(v *StreamInfo, caps ClientCaps) bool {
 	return transcode.HasHDR10Base(v, caps)
 }
 
+type SubtitleTarget = transcode.SubtitleTarget
+type SubtitleDelivery = transcode.SubtitleDelivery
+
+const (
+	SubtitleEmbedded  = transcode.SubtitleEmbedded
+	SubtitleExternal  = transcode.SubtitleExternal
+	SubtitleRendition = transcode.SubtitleRendition
+	SubtitleBurn      = transcode.SubtitleBurn
+)
+
+func ResolveSubtitleDelivery(track StreamInfo, caps ClientCaps, target SubtitleTarget) SubtitleDelivery {
+	return transcode.ResolveSubtitleDelivery(track, caps, target)
+}
+
 func BurnsSubtitle(sub StreamInfo, caps ClientCaps, opts DecideOptions) bool {
 	return transcode.BurnsSubtitle(sub, caps, opts)
 }

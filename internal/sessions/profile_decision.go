@@ -83,59 +83,6 @@ func decisionEncodesVideo(d core.Decision, info core.MediaInfo) bool {
 	return !d.VideoCopy
 }
 
-func applySubtitleProfiles(caps *core.ClientCaps) {
-	if caps.Protocol == "vela" || caps.OwnerPlayback.Subtitles || caps.Profiles == nil || caps.Profiles.Subtitles == nil {
-		return
-	}
-	// Vela's synthetic profiles describe the same declarations as the codec
-	// list. Other profiles distinguish embedded decoders from external tracks.
-	// Infuse's captured sparse profile describes subtitles delivered by
-	// the server. Its original-file player also decodes embedded images.
-	if clientreg.InfuseJellyfin(caps.Product) && caps.Profiles.DirectPlay == nil {
-		caps.SubtitleCodecs = slices.Clone(caps.SubtitleCodecs)
-		for _, group := range imageSubtitleProfileNames {
-			caps.SubtitleCodecs = append(caps.SubtitleCodecs, group...)
-		}
-		return
-	}
-	caps.SubtitleCodecs = make([]string, 0)
-	for _, p := range caps.Profiles.Subtitles {
-		if !strings.EqualFold(p.Method, "embed") {
-			continue
-		}
-		for _, format := range strings.Split(strings.ToLower(p.Format), ",") {
-			codec := strings.TrimSpace(format)
-			if codec == "" {
-				continue
-			}
-			names := []string{codec}
-			for _, group := range imageSubtitleProfileNames {
-				if slices.Contains(group, codec) {
-					names = group
-					break
-				}
-			}
-			for _, name := range names {
-				if !slices.Contains(caps.SubtitleCodecs, name) {
-					caps.SubtitleCodecs = append(caps.SubtitleCodecs, name)
-				}
-			}
-		}
-	}
-}
-
-// imageSubtitleProfileNames groups the names a declared subtitle profile can
-// use for one bitmap format. Jellyfin and its clients (Swiftfin, Findroid,
-// Jellyfin for Android TV) declare FFmpeg's short names (pgssub, dvdsub,
-// dvbsub), while the probe reports pgs, vobsub and dvbsub. An Embed
-// declaration must cover the probed name, or a client that renders the
-// track itself gets it burned into a video transcode.
-var imageSubtitleProfileNames = [][]string{
-	{"pgs", "pgssub", "hdmv_pgs_subtitle"},
-	{"vobsub", "dvdsub", "dvd_subtitle"},
-	{"dvbsub", "dvb_subtitle"},
-}
-
 func profileEqualsAny(value, want string) bool {
 	for _, v := range strings.Split(want, "|") {
 		if strings.EqualFold(value, strings.TrimSpace(v)) {
@@ -1370,6 +1317,10 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 	videoOff := req.Channel == "" && b.videoOff(req.Caps)
 	r := DecisionRequest{Session: ps, Caps: req.Caps, Options: req.Intent.Options, PreferRemux: req.Intent.PreferRemux, PreserveSourceOnFailure: true, NoVideoTranscode: videoOff}
 	d, err := Decide(b.deps.Playback, b.deps.Transcoder, r)
+	if err == nil && selectedBitmapNeedsBurn(ps.Info, req.Caps, req.Intent.Options, d) {
+		r.Options.DirectPlay = false
+		d, err = Decide(b.deps.Playback, b.deps.Transcoder, r)
+	}
 	if err == nil && d.Reason == "remux for failover safety: health unverified" && b.deps.Logger != nil {
 		b.deps.Logger.Debug(d.Reason, "session", ps.ID)
 	}
@@ -1479,6 +1430,9 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 			}
 			opts := req.Intent.Options
 			opts.DirectPlay = false
+			if candidate.Delivery == "dash" {
+				opts.Protocol = core.ProtocolDASH
+			}
 			if progressive {
 				opts.Protocol = core.ProtocolHTTP
 				switch {
@@ -1773,12 +1727,24 @@ func (b *Broker) decideAudioProfile(ps *core.PlaySession, baseCaps core.ClientCa
 	return core.Decision{}, false
 }
 
+func selectedBitmapNeedsBurn(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, d core.Decision) bool {
+	track, ok := subtitleStream(info, opts.SubtitleStream)
+	return ok && transcode.IsImageSubtitle(track.Codec) &&
+		(!d.BurnSubtitles || d.SubtitleStream != track.Index || !d.EncodesVideo(info)) &&
+		transcode.ResolveSubtitleDelivery(track, caps, transcode.SubtitleTarget{
+			SourceContainer: info.Container, Container: d.Container, Protocol: opts.Protocol,
+			Original: d.Kind == core.DecisionDirectPlay, Burn: opts.BurnSubtitles,
+		}) == transcode.SubtitleBurn
+}
+
 func velaImageSubtitleSeparate(info core.MediaInfo, req frontend.PlanRequest) bool {
 	if req.Protocol != "vela" || req.Channel != "" || req.Intent.Options.BurnSubtitles {
 		return false
 	}
 	track, ok := subtitleStream(info, req.Intent.Options.SubtitleStream)
-	return ok && req.Caps.SupportsImageSubtitleWindow(track)
+	return ok && transcode.ResolveSubtitleDelivery(track, req.Caps, transcode.SubtitleTarget{
+		SourceContainer: info.Container, Original: true,
+	}) == transcode.SubtitleImageWindow
 }
 
 func selectedImageSubtitleNeedsConversion(info core.MediaInfo, req frontend.PlanRequest) bool {
@@ -1786,8 +1752,9 @@ func selectedImageSubtitleNeedsConversion(info core.MediaInfo, req frontend.Plan
 	if !ok || !transcode.IsImageSubtitle(track.Codec) {
 		return false
 	}
-	return req.Intent.Options.BurnSubtitles || !transcode.UsesVelaImageSubtitleDelivery(req.Caps, track.Codec) ||
-		!core.SupportsEmbeddedImageSubtitle(track, req.Caps.SubtitleCodecs)
+	return transcode.ResolveSubtitleDelivery(track, req.Caps, transcode.SubtitleTarget{
+		SourceContainer: info.Container, Original: true, Burn: req.Intent.Options.BurnSubtitles,
+	}) == transcode.SubtitleBurn
 }
 
 func (b *Broker) originalBudgetRejection(info core.MediaInfo, req frontend.PlanRequest) []string {

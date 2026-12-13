@@ -675,14 +675,12 @@ func applyAudioLimits(d *core.Decision, a *core.StreamInfo, caps core.ClientCaps
 // client cannot draw a soft text track here (BurnTextSubtitles); an image
 // subtitle is burned when asked or when the client cannot draw it.
 func BurnsSubtitle(sub core.StreamInfo, caps core.ClientCaps, opts core.DecideOptions) bool {
-	if IsImageSubtitle(sub.Codec) {
-		if UsesVelaImageSubtitleDelivery(caps, sub.Codec) {
-			return opts.BurnSubtitles || (!caps.SupportsImageSubtitleWindow(sub) &&
-				(!opts.DirectPlay || !core.SupportsEmbeddedImageSubtitle(sub, caps.SubtitleCodecs)))
-		}
-		return opts.BurnSubtitles || !supportsSubtitle(caps, sub.Codec)
-	}
-	return opts.BurnSubtitles && opts.BurnTextSubtitles && IsTextSubtitle(sub.Codec)
+	// Legacy callers ask whether an original-file player needs burn-in
+	// before the output is negotiated.
+	return ResolveSubtitleDelivery(sub, caps, SubtitleTarget{
+		Original: opts.DirectPlay || !UsesVelaImageSubtitleDelivery(caps, sub.Codec),
+		Burn:     opts.BurnSubtitles, BurnText: opts.BurnTextSubtitles,
+	}) == SubtitleBurn
 }
 
 // UsesVelaImageSubtitleDelivery identifies bitmap formats that need a Vela
@@ -834,7 +832,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if opts.MaxWidth > 0 && v != nil && v.Width > opts.MaxWidth && v.Height > 0 {
 		heightCap = minPositive(heightCap, max(2, (v.Height*opts.MaxWidth/v.Width)/2*2))
 	}
-	burn := sub != nil && BurnsSubtitle(*sub, caps, opts)
+	burn := sub != nil && ResolveSubtitleDelivery(*sub, caps, subtitleTarget(info, opts, "", true)) == SubtitleBurn
 	if a != nil && len(opts.AudioFilters) > 0 {
 		d.AudioFilters = append([]string(nil), opts.AudioFilters...)
 	}
@@ -878,12 +876,6 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 			d.Reason += "; text subtitles served separately"
 		}
 		return d
-	}
-
-	// The converted stream cannot carry the original bitmap track.
-	if !burn && sub != nil && UsesVelaImageSubtitleDelivery(caps, sub.Codec) {
-		burn = true
-		otherIssues = append(otherIssues, fmt.Sprintf("%s subtitles must be burned in", sub.Codec))
 	}
 
 	// File decoding support is not necessarily the segmented player's output
@@ -1042,6 +1034,8 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		copyVideo = v.Codec
 	}
 	remuxAudio := segmentedAudioPlan(a, caps, opts, info.Container, copyVideo, audio)
+	copyContainer := outputContainer(caps, opts, copyVideo, remuxAudio.codec)
+	burn = sub != nil && ResolveSubtitleDelivery(*sub, caps, subtitleTarget(info, opts, copyContainer, false)) == SubtitleBurn
 	if opts.DirectStream && videoCopyable && !burn && (bitrateCap == 0 || info.BitrateKbps <= bitrateCap ||
 		// only the audio pushes it over: transcoding audio may fix that
 		(!remuxAudio.copy && info.BitrateKbps-copiedAudioKbps(a)+remuxAudio.kbps <= bitrateCap)) {
@@ -1060,7 +1054,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 			d.VideoCodec = v.Codec
 			d.MaxHeight = v.Height
 		}
-		d.Container = outputContainer(caps, opts, d.VideoCodec, remuxAudio.codec)
+		d.Container = copyContainer
 		d.BitrateKbps = info.BitrateKbps
 		if !remuxAudio.copy && a != nil {
 			d.BitrateKbps = info.BitrateKbps - copiedAudioKbps(a) + remuxAudio.kbps
@@ -1095,7 +1089,6 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 
 	// 3. Full transcode.
 	d.Kind = core.DecisionTranscode
-	d.BurnSubtitles = burn
 
 	srcH := 1080
 	srcRange := rangeSDR
@@ -1184,11 +1177,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	d.MaxHeight = height
 	d.BitrateKbps = videoKbps + audioKbps
 	d.Container = outputContainer(caps, opts, codec, audio.codec)
-	// An encode must burn the selected bitmap track if its output cannot
-	// carry it. Progressive and segmented Matroska both map embedded tracks.
-	if opts.Protocol == core.ProtocolDASH || d.Container != ContainerMatroska {
-		d.BurnSubtitles = burn || sub != nil && IsImageSubtitle(sub.Codec)
-	}
+	d.BurnSubtitles = sub != nil && ResolveSubtitleDelivery(*sub, caps, subtitleTarget(info, opts, d.Container, false)) == SubtitleBurn
 
 	parts := []string{"transcode"}
 	if len(why) > 0 {

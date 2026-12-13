@@ -2496,6 +2496,9 @@ func hdrX265Params(outRange string) string {
 
 // videoBitrate is the video share of a transcode decision's bitrate.
 func videoBitrate(info core.MediaInfo, d core.Decision) int {
+	if info.Video() == nil {
+		return encodedVideoKbps(d, decisionAudioKbps(info, d))
+	}
 	return deliveryRates(info, d).video
 }
 

@@ -1841,10 +1841,7 @@ func (b *Broker) originalBudgetRejection(info core.MediaInfo, req frontend.PlanR
 			}
 		}
 	}
-	sourceKbps := info.BitrateKbps
-	if sourceKbps <= 0 && info.Size > 0 && info.Duration > 0 {
-		sourceKbps = int(float64(info.Size*8) / info.Duration.Seconds() / 1000)
-	}
+	sourceKbps := transcode.SourceBitrateKbps(info)
 	if bitrateCap > 0 && sourceKbps > bitrateCap {
 		reasons = append(reasons, req.Caps.BitrateLimitReason(sourceKbps, bitrateCap))
 	}

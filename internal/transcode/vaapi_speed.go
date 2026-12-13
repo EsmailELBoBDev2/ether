@@ -706,8 +706,7 @@ func stereoVideo(info core.MediaInfo) bool {
 
 // AdmitDecision checks whether a planned delivery decision can be built and
 // admitted in real time by this transcoder without starting a process or
-// reserving a slot. Direct play, video copy/remux, and audio-only decisions
-// are always admitted here.
+// reserving a slot.
 func (m *Manager) AdmitDecision(info core.MediaInfo, d core.Decision) error {
 	return m.AdmitReplacementDecision(info, d, "")
 }
@@ -719,6 +718,9 @@ func (m *Manager) AdmitReplacementDecision(info core.MediaInfo, d core.Decision,
 }
 
 func (m *Manager) admitReplacementDecisionFor(st *hardwareState, info core.MediaInfo, d core.Decision, sessionID string) error {
+	if !d.AudioCopy && d.AudioSampleRate == noCompatibleAudioRate {
+		return &GraphError{Message: "This player requires an audio sample rate the server cannot provide."}
+	}
 	if stereoVideo(info) && d.Kind != core.DecisionDirectPlay && d.EncodesVideo(info) {
 		return core.ErrStereoVideoEncode
 	}

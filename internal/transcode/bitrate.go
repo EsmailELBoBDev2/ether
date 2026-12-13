@@ -1,6 +1,10 @@
 package transcode
 
-import "github.com/braedonsaunders/ether/internal/core"
+import (
+	"fmt"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
 
 // sourceRates keeps the file estimate separate from the video estimate used
 // for a mux that carries only one of the file's audio tracks.
@@ -64,10 +68,8 @@ func deliveryRates(info core.MediaInfo, d core.Decision) streamRates {
 			if r.video <= 0 {
 				r.video = bitrateCeiling(v.Height, v.Codec)
 			}
-		case d.BitrateKbps > 0:
-			r.video = max(minRungVideoKbps, d.BitrateKbps-r.audio)
 		default:
-			r.video = max(minRungVideoKbps, bitrateCeiling(d.MaxHeight, d.VideoCodec))
+			r.video = encodedVideoKbps(d, r.audio)
 		}
 	}
 	r.total = r.video + r.audio
@@ -86,3 +88,14 @@ func encodedAudioKbps(d core.Decision, a *core.StreamInfo) int {
 }
 
 const minRungVideoKbps = 200
+
+func encodedVideoKbps(d core.Decision, audio int) int {
+	if d.BitrateKbps <= 0 {
+		return max(minRungVideoKbps, bitrateCeiling(d.MaxHeight, d.VideoCodec))
+	}
+	return max(minRungVideoKbps, d.BitrateKbps-audio)
+}
+
+func minimumBitrateReason(kbps int) string {
+	return fmt.Sprintf("this stream needs at least %d kbps", kbps)
+}

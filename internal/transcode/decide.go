@@ -474,7 +474,7 @@ type issueContext struct {
 
 // collectIssues lists, in order, what blocks keeping the video, the audio
 // and the stream as they are.
-func collectIssues(info core.MediaInfo, v, a, sub *core.StreamInfo, ctx issueContext, original bool) (videoIssues, audioIssues, otherIssues []string) {
+func collectIssues(v, a, sub *core.StreamInfo, ctx issueContext, original bool) (videoIssues, audioIssues, otherIssues []string) {
 	caps := ctx.caps
 	if v != nil {
 		identity := strings.ToLower(caps.Platform + " " + caps.Product + " " + caps.Device)
@@ -675,12 +675,10 @@ func applyAudioLimits(d *core.Decision, a *core.StreamInfo, caps core.ClientCaps
 			if d.AudioBitrateKbps == 0 || limit.Value < d.AudioBitrateKbps {
 				d.AudioBitrateKbps = limit.Value
 			}
-		case limit.Name == "audio.samplingRate" && limit.Type == "lowerBound":
-			if limit.Value > 48000 {
-				d.AudioSampleRate = limit.Value
-			}
+
 		}
 	}
+	d.AudioSampleRate = constrainedAudioRate(d.AudioCodec, d.AudioSampleRate, caps.AudioLimits)
 }
 
 // BurnsSubtitle reports whether Decide burns sub into the video. Text
@@ -845,8 +843,8 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		caps.QualityRuleMaxBitrateKbps = remoteCap
 	}
 	heightCap := minPositive(caps.MaxHeight, opts.MaxHeight)
-	if opts.MaxWidth > 0 && v != nil && v.Width > opts.MaxWidth && v.Height > 0 {
-		heightCap = minPositive(heightCap, max(2, (v.Height*opts.MaxWidth/v.Width)/2*2))
+	if w, h := displaySize(v); opts.MaxWidth > 0 && even(w) > opts.MaxWidth && h > 0 {
+		heightCap = minPositive(heightCap, even(h*even(opts.MaxWidth)/w))
 	}
 	burn := sub != nil && BurnsSubtitle(*sub, caps, opts)
 	if a != nil && len(opts.AudioFilters) > 0 {
@@ -854,9 +852,14 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	}
 
 	// What blocks keeping the video and audio as they are.
-	videoIssues, audioIssues, otherIssues := collectIssues(info, v, a, sub, issueContext{
+	videoIssues, audioIssues, otherIssues := collectIssues(v, a, sub, issueContext{
 		caps: caps, heightCap: heightCap, bitrateCap: bitrateCap, sourceKbps: sourceKbps, burn: burn, audioFilters: d.AudioFilters,
 	}, opts.DirectPlay)
+	widthIssue := ""
+	if v != nil && opts.MaxWidth > 0 && v.Width > opts.MaxWidth {
+		widthIssue = fmt.Sprintf("video width exceeds the %d pixel limit", opts.MaxWidth)
+		videoIssues = append(videoIssues, widthIssue)
+	}
 	containerOK := len(caps.Containers) == 0 || caps.SupportsContainer(info.Container)
 	name := clientName(caps)
 
@@ -907,15 +910,18 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		caps.VideoCodecs = caps.TranscodeVideoCodecs
 	}
 	if len(caps.TranscodeVideoCodecs) > 0 || (opts.DirectPlay && v != nil && v.DolbyVisionProfile == 7 && velaAndroidTVDeclaresDV7(caps)) {
-		videoIssues, _, _ = collectIssues(info, v, a, sub, issueContext{
+		videoIssues, _, _ = collectIssues(v, a, sub, issueContext{
 			caps: caps, heightCap: heightCap, bitrateCap: bitrateCap, sourceKbps: sourceKbps, burn: burn, audioFilters: d.AudioFilters,
 		}, false)
+		if widthIssue != "" {
+			videoIssues = append(videoIssues, widthIssue)
+		}
 	}
 	if len(caps.TranscodeAudioCodecs) > 0 {
 		caps.AudioCodecs = caps.TranscodeAudioCodecs
 	}
 	if len(caps.TranscodeAudioCodecs) > 0 || (opts.DirectPlay && a != nil && caps.OwnerPlayback.SupportsAudio(a.Codec)) {
-		_, audioIssues, _ = collectIssues(info, v, a, sub, issueContext{
+		_, audioIssues, _ = collectIssues(v, a, sub, issueContext{
 			caps: caps, heightCap: heightCap, bitrateCap: bitrateCap, sourceKbps: sourceKbps, burn: burn, audioFilters: d.AudioFilters,
 		}, false)
 	}
@@ -1153,9 +1159,18 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	// A per-decoder bound limits only the output codec it names.
 	heightCap = minPositive(heightCap, caps.VideoMaxHeights[codec])
 
+	audio = planAudio(a, caps, audioIssues, bitrateCap, matroskaOut, opts.Protocol != core.ProtocolHTTP && !caps.Download)
 	audio = segmentedAudioPlan(a, caps, opts, info.Container, codec, audio)
+	if a != nil && bitrateCap > 0 && audio.kbps > bitrateCap-minRungVideoKbps && audio.copy {
+		audio = encodeAudioPlan(audioTarget(caps, a), a, caps, 0)
+		audio = segmentedAudioPlan(a, caps, opts, info.Container, codec, audio)
+	}
 	audio.apply(&d, a, caps)
-	audioKbps := audio.kbps
+	if !d.AudioCopy && bitrateCap > 0 && audio.kbps > bitrateCap-minRungVideoKbps &&
+		(d.AudioCodec == "aac" || d.AudioCodec == "opus" || d.AudioCodec == "mp3") {
+		d.AudioBitrateKbps = min(audio.kbps, max(32, bitrateCap-minRungVideoKbps))
+	}
+	audioKbps := decisionAudioKbps(info, d)
 
 	videoBudget := 0
 	if bitrateCap > 0 {
@@ -1188,6 +1203,9 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	d.VideoCodec = codec
 	d.MaxHeight = height
 	d.BitrateKbps = videoKbps + audioKbps
+	if bitrateCap > 0 && d.BitrateKbps > bitrateCap {
+		why = append(why, minimumBitrateReason(d.BitrateKbps))
+	}
 	d.Container = outputContainer(caps, opts, codec, audio.codec)
 	// An encode must burn the selected bitmap track if its output cannot
 	// carry it. Progressive and segmented Matroska both map embedded tracks.

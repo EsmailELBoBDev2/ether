@@ -478,6 +478,10 @@ func (s *Session) maybeGovernLocked() {
 	if margin < 1 {
 		margin = 1.25
 	}
+	clamp := max(300, goodput*8/10)
+	if decisionAudioKbps(s.info, s.decision)+minRungVideoKbps > clamp {
+		return
+	}
 	for n := s.lastReq + 1; n <= s.lastReq+maxSegs; n++ {
 		if s.plan.ModeAt(n) != ModeCopy || s.plan.ClampKbps(n) != 0 {
 			continue
@@ -496,10 +500,6 @@ func (s *Session) maybeGovernLocked() {
 		}
 		// Clamp total output below observed goodput; clampDecision retains
 		// the source resolution and audio selection.
-		clamp := goodput * 8 / 10
-		if clamp < 300 {
-			clamp = 300
-		}
 		s.plan.SetClamp(n, clamp)
 		s.playlist = nil
 		// Stop the active primary copy run at the new boundary. The run's

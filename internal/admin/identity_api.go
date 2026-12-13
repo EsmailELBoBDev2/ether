@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -717,16 +718,17 @@ func (h *Handler) handleCreateLocalViewer(w http.ResponseWriter, r *http.Request
 		return
 	}
 	id, err := h.deps.LocalIdentity.CreateViewer(r.Context(), body.Username, body.Password)
-	if err != nil {
+	switch {
+	case errors.Is(err, identity.ErrPasswordTooShort), errors.Is(err, identity.ErrInvalidUsername), errors.Is(err, identity.ErrUsernameExists):
 		writePasswordError(w, err, "could not create viewer")
-		return
+	case err != nil:
+		writeError(w, 500, "unavailable", "could not create viewer")
+	default:
+		h.refreshAfterViewerCreation(r.Context(), id)
+		writeJSON(w, 201, map[string]int64{"id": id})
 	}
-	if err = h.deps.RefreshViewers(r.Context()); err != nil {
-		writeError(w, 500, "unavailable", "could not refresh viewers")
-		return
-	}
-	writeJSON(w, 201, map[string]int64{"id": id})
 }
+
 func (h *Handler) handleCreateInviteViewer(w http.ResponseWriter, r *http.Request) {
 	access, _ := RequestAccess(r.Context())
 	if !access.Owner || h.deps.Invites == nil || h.deps.RefreshViewers == nil {
@@ -740,16 +742,32 @@ func (h *Handler) handleCreateInviteViewer(w http.ResponseWriter, r *http.Reques
 		writeError(w, 400, "invalid", "invalid request")
 		return
 	}
-	id, secret, err := h.deps.Invites.CreateViewer(r.Context(), body.Display)
-	if err != nil {
+	id, secret, err := h.deps.Invites.CreateViewerForRequest(r.Context(), body.Display, r.Header.Get("Idempotency-Key"))
+	switch {
+	case errors.Is(err, identity.ErrInvalidInviteRequest):
 		writeError(w, 400, "invalid", "could not create viewer")
-		return
+	case errors.Is(err, identity.ErrInviteRequestConflict):
+		writeError(w, 409, "conflict", "could not create viewer")
+	case err != nil:
+		writeError(w, 500, "unavailable", "could not create viewer")
+	default:
+		h.refreshAfterViewerCreation(r.Context(), id)
+		writeJSON(w, 201, map[string]any{"id": id, "url": h.inviteURL(secret)})
 	}
-	if err = h.deps.RefreshViewers(r.Context()); err != nil {
-		writeError(w, 500, "unavailable", "could not refresh viewers")
-		return
+}
+
+func (h *Handler) refreshAfterViewerCreation(ctx context.Context, id int64) {
+	// Membership is already committed. Retry the refresh alone and preserve
+	// the creation response even if the cache remains unavailable.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	err := h.deps.RefreshViewers(ctx)
+	if err != nil && ctx.Err() == nil {
+		err = h.deps.RefreshViewers(ctx)
 	}
-	writeJSON(w, 201, map[string]any{"id": id, "url": h.inviteURL(secret)})
+	if err != nil {
+		h.log.WarnContext(ctx, "could not refresh viewers after creation", "viewer_id", id, "err", err)
+	}
 }
 
 // limitIdentityPoll is distinct from sign-in limits: normal two-second PIN

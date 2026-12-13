@@ -4,31 +4,49 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestSeasonEpisodesPageInsteadOfRefusing(t *testing.T) {
-	viewer := &frontend.Viewer{ID: 7}
-	show := frontend.RatingKey(core.ShowKey(91759))
-	var gotLimit, gotOffset int
-	exp := frontendtest.Experience{ChildrenFunc: func(_ context.Context, _ *frontend.Viewer, _ frontend.Device, key frontend.RatingKey, q frontend.ItemQuery) (core.Page, error) {
-		if key != show || q.Season == nil || *q.Season != 1 || !q.Recursive {
-			t.Fatalf("query %+v %s", q, key)
-		}
-		gotLimit, gotOffset = q.Limit, q.Offset
-		start := q.Offset + 1
-		return core.Page{Items: []core.Title{{Key: core.EpisodeKey(91759, 1, start), Type: core.TypeEpisode, Season: 1, Episode: start, Title: "Lo and Behold"}}, Total: 2868}, nil
-	}}
-	inst, err := (Frontend{MachineID: "test"}).Mount(context.Background(), frontend.Host{
+	ctx := context.Background()
+	viewer := &frontend.Viewer{ID: 7, IsOwner: true}
+	show := core.ShowKey(91759)
+	db := store.OpenTest(t)
+	now := time.Now()
+	c, err := catalog.New(db, nil, config.Catalog{}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := core.Title{Key: show, Type: core.TypeShow, Title: "Long-running show"}
+	service := experience.NewDirectService(experience.ServiceDeps{
+		Active: func(context.Context, int64) (*core.User, error) { return viewer, nil },
+		Get:    func(context.Context, *core.User, core.RatingKey) (*core.Title, error) { return &parent, nil },
+		SeasonEpisodes: func(ctx context.Context, _ *core.User, key core.RatingKey, season, offset, limit int) (core.Page, bool, error) {
+			page, err := c.SeasonEpisodePage(ctx, key, season, offset, limit)
+			return page, true, err
+		},
+		Visibility: experience.Visibility{
+			SectionFor: func(core.MediaType) (int, bool) { return 1, true },
+			GetTitle:   func(context.Context, core.RatingKey) (*core.Title, error) { return &parent, nil },
+		},
+	})
+	exp := frontendtest.Experience{ChildrenFunc: service.Children}
+	inst, err := (Frontend{MachineID: "test"}).Mount(ctx, frontend.Host{
 		Identity:   testDeviceIdentity(frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return viewer, nil }}, viewer),
 		Experience: exp,
 	})
@@ -43,29 +61,65 @@ func TestSeasonEpisodesPageInsteadOfRefusing(t *testing.T) {
 		inst.Handler().ServeHTTP(w, r)
 		return w
 	}
-	id := ids.RatingKeyGUID(show)
-	first := call("/api/v2/catalog/series/" + id + "/seasons/1/episodes")
-	var body map[string]any
-	if first.Code != 200 || json.Unmarshal(first.Body.Bytes(), &body) != nil || gotLimit != 50 || gotOffset != 0 {
-		t.Fatalf("first %d limit %d offset %d %s", first.Code, gotLimit, gotOffset, first.Body.String())
+	type collection struct {
+		Items []struct {
+			Season  int `json:"season_number"`
+			Episode int `json:"episode_number"`
+		} `json:"items"`
+		Page *struct {
+			More   bool   `json:"has_more"`
+			Cursor string `json:"next_cursor"`
+		} `json:"page"`
 	}
-	page, _ := body["page"].(map[string]any)
-	if page["has_more"] != true || page["next_cursor"] != "eyJvZmZzZXQiOjUwfQ" || !strings.Contains(first.Body.String(), `"title":"Lo and Behold"`) {
-		t.Fatalf("page %#v %s", page, first.Body.String())
+	read := func(t *testing.T, path string) collection {
+		t.Helper()
+		w := call(path)
+		var body collection
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &body) != nil {
+			t.Fatalf("season response %d: %s", w.Code, w.Body.String())
+		}
+		return body
 	}
-	next := call("/api/v2/catalog/series/" + id + "/seasons/1/episodes?cursor=" + page["next_cursor"].(string) + "&limit=50")
-	if next.Code != 200 || gotOffset != 50 || gotLimit != 50 || !strings.Contains(next.Body.String(), `"has_more":true`) {
-		t.Fatalf("next %d offset %d %s", next.Code, gotOffset, next.Body.String())
-	}
-	decimal := call("/api/v2/catalog/series/" + id + "/seasons/1/episodes?cursor=100&limit=50")
-	if decimal.Code != 200 || gotOffset != 100 {
-		t.Fatalf("decimal %d offset %d", decimal.Code, gotOffset)
-	}
-	if w := call("/api/v2/catalog/series/" + id + "/seasons/1/episodes?limit=1000"); w.Code != 400 {
-		t.Fatalf("limit %d", w.Code)
-	}
-	if w := call("/api/v2/catalog/series/" + id + "/seasons/1/episodes?cursor=nope"); w.Code != 400 {
-		t.Fatalf("cursor %d", w.Code)
+	for i, count := range []int{60, 150, 1100} {
+		season := i + 1
+		for episode := 1; episode <= count; episode++ {
+			_, err := db.Exec(`INSERT INTO catalog_titles(key,type,show_key,show_tmdb,season,episode,title,released_ts,adult,detail,detail_at) VALUES(?,'episode',?,?,?,?,?,?,0,1,?)`,
+				core.EpisodeKey(91759, season, episode), show, 91759, season, episode, "Lo and Behold", now.Add(-time.Hour).Unix(), now.Unix())
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			path := fmt.Sprintf("/api/v2/catalog/series/%s/seasons/%d/episodes", ids.RatingKeyGUID(show), season)
+			first := read(t, path)
+			if len(first.Items) != count || first.Page != nil {
+				t.Errorf("default response contains %d/%d episodes, page %+v", len(first.Items), count, first.Page)
+			}
+			for i, item := range first.Items {
+				if item.Season != season || item.Episode != i+1 {
+					t.Fatalf("unexpected item %+v at %d", item, i)
+				}
+			}
+			paged := read(t, path+"?limit=50")
+			if len(paged.Items) != 50 || paged.Page == nil || !paged.Page.More || paged.Page.Cursor == "" {
+				t.Fatalf("explicit page contains %d items, page %+v", len(paged.Items), paged.Page)
+			}
+			next := read(t, path+"?cursor="+paged.Page.Cursor)
+			if len(next.Items) != min(count-50, 50) || next.Items[0].Episode != 51 {
+				t.Fatalf("incorrect cursor continuation: %+v", next)
+			}
+			if count == 1100 {
+				last := read(t, path+"?cursor=1000&limit=100")
+				if len(last.Items) != 100 || last.Items[99].Episode != 1100 || last.Page == nil || last.Page.More {
+					t.Fatalf("incorrect last page: %+v", last)
+				}
+			}
+			for _, query := range []string{"?limit=1000", "?cursor=nope"} {
+				if w := call(path + query); w.Code != 400 {
+					t.Errorf("%s returned %d", query, w.Code)
+				}
+			}
+		})
 	}
 }
 

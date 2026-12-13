@@ -541,6 +541,16 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	defer rows.Close()
 	credits := map[core.RatingKey][]creditFact{}
 	touched := map[core.RatingKey]bool{}
+	// Share immutable strings within this batch. The map dies with the
+	// batch, so it cannot keep strings from evicted snapshots alive.
+	stringsByValue := make(map[string]string)
+	intern := func(value string) string {
+		if shared, ok := stringsByValue[value]; ok {
+			return shared
+		}
+		stringsByValue[value] = value
+		return value
+	}
 	for rows.Next() {
 		var key int64
 		var tag, a, b, ccol, d, e, f, g, extra string
@@ -568,6 +578,9 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 			if err := json.Unmarshal([]byte(a), &values); err != nil {
 				return err
 			}
+			for i := range values {
+				values[i] = intern(values[i])
+			}
 			for _, i := range idx[k] {
 				switch tag {
 				case "genres":
@@ -591,13 +604,13 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 				pid, _ := strconv.ParseInt(fields[4], 10, 64)
 				ord, _ := strconv.ParseInt(fields[6], 10, 64)
 				credits[k] = append(credits[k], creditFact{kind: fields[0], ord: ord, person: core.Person{
-					TMDB: pid, IMDB: fields[5], ID: fields[7], Name: fields[1], Role: fields[2], ThumbPath: fields[3],
+					TMDB: pid, IMDB: intern(fields[5]), ID: intern(fields[7]), Name: intern(fields[1]), Role: intern(fields[2]), ThumbPath: intern(fields[3]),
 				}})
 			}
 		case "credit":
 			pid, _ := strconv.ParseInt(e, 10, 64)
 			ord, _ := strconv.ParseInt(g, 10, 64)
-			credits[k] = append(credits[k], creditFact{kind: a, ord: ord, person: core.Person{TMDB: pid, IMDB: f, ID: extra, Name: b, Role: ccol, ThumbPath: d}})
+			credits[k] = append(credits[k], creditFact{kind: a, ord: ord, person: core.Person{TMDB: pid, IMDB: intern(f), ID: intern(extra), Name: intern(b), Role: intern(ccol), ThumbPath: intern(d)}})
 		case "home":
 			checked, _ := strconv.Atoi(a)
 			earliest, _ := strconv.ParseInt(b, 10, 64)

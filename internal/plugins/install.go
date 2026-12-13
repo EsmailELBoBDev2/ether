@@ -1623,7 +1623,7 @@ func validateSettingsValues(schema json.RawMessage, values map[string]any) error
 			for k, v := range t {
 				// A rows field's columns describe each row, not top-level
 				// settings.
-				if k == "columns" {
+				if k == "columns" || (k == "visibleWhen" && kind != "") {
 					continue
 				}
 				walk(v)

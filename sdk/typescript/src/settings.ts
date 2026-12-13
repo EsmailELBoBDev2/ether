@@ -74,7 +74,7 @@ export function collectSettingFields(
     }
     for (const [k, v] of Object.entries(obj)) {
       // A rows field's columns describe each row, not top-level settings.
-      if (k === "columns") continue;
+      if (k === "columns" || (k === "visibleWhen" && kind)) continue;
       if (v && typeof v === "object") walk(v);
     }
   };
@@ -124,6 +124,7 @@ export function lintSettingsSchema(
       }
     }
     for (const [k, v] of Object.entries(obj)) {
+      if (k === "visibleWhen" && !path.endsWith(".properties")) continue;
       walk(v, `${path}.${k}`);
     }
   };

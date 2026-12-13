@@ -296,6 +296,7 @@ function SetupSteps({
                     path={`settings.${key}`}
                     errors={fieldErrors}
                     searchOptions={searchOptions}
+                    formValues={values}
                     value={values[key]}
                     error={fieldErrors[key]}
                     onChange={(v) => {

@@ -584,7 +584,7 @@ func (s *Service) knownReferenceCues(title *core.Title, selfID, source string, a
 	relSig := releaseSig(access.Release)
 	seen := map[string]bool{selfID: true}
 	var out [][]Cue
-	add := func(id string, shift *correction, checkDur bool) {
+	add := func(id string, checkDur bool) {
 		if seen[id] || len(out) >= 3 {
 			return
 		}
@@ -592,8 +592,8 @@ func (s *Service) knownReferenceCues(title *core.Title, selfID, source string, a
 		if err != nil || len(cues) < 3 {
 			return
 		}
-		if shift != nil {
-			cues = applyCorrection(cues, *shift)
+		if applied, _, ok := s.loadApplied(id, source); ok {
+			cues = applyCorrection(cues, applied)
 		}
 		if checkDur && !durationFit(cues, access.Duration) {
 			return
@@ -603,7 +603,7 @@ func (s *Service) knownReferenceCues(title *core.Title, selfID, source string, a
 	}
 	for _, e := range all {
 		if e.sig == uploadSig && !e.sel.Forced {
-			add(e.sel.ID, nil, true)
+			add(e.sel.ID, true)
 		}
 	}
 	if source != "" {
@@ -612,7 +612,7 @@ func (s *Service) knownReferenceCues(title *core.Title, selfID, source string, a
 				continue
 			}
 			if c, ok := s.loadCorrection(e.sel.ID, source); ok && c.Measured && (c.Confidence >= timingMinConfidence || c.Method == "embedded_cues") {
-				add(e.sel.ID, &c, false)
+				add(e.sel.ID, false)
 			}
 		}
 	}
@@ -622,7 +622,7 @@ func (s *Service) knownReferenceCues(title *core.Title, selfID, source string, a
 				continue
 			}
 			if releaseSig(e.sel.Release) == relSig {
-				add(e.sel.ID, nil, true)
+				add(e.sel.ID, true)
 			}
 		}
 	}

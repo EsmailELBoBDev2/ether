@@ -9,12 +9,12 @@ import (
 	"fmt"
 	"io"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/container/ebml"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/subtext"
 	"github.com/braedonsaunders/ether/internal/subtitles"
@@ -100,8 +100,8 @@ func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, stream
 	if err != nil {
 		return nil, err
 	}
-	s, segStart, segEnd := layout.source, layout.segmentStart, layout.segmentEnd
-	tracks, cues, targets, scale := layout.tracks, layout.cues, layout.targets, layout.scale
+	s, segStart := layout.source, layout.segmentStart
+	tracks, cues, scale := layout.tracks, layout.cues, layout.scale
 	track, frame, err := indexedSubtitleTrack(tracks, streamIndex, codec)
 	if err != nil {
 		return nil, err
@@ -110,23 +110,12 @@ func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, stream
 	if err != nil {
 		return nil, err
 	}
-	// mkvmerge records each track's block count in its statistics tags. An
-	// index that lists fewer blocks than the track holds would drop lines.
-	if off, ok := targets[mkvTags]; ok {
-		id, start, stop, err := s.header(off, segEnd)
-		if err != nil {
-			return nil, fmt.Errorf("read subtitle statistics header: %w", err)
-		}
-		if id != mkvTags || stop-start > nativeElementLimit {
-			return nil, errNoSubtitleIndex
-		}
-		tags, err := s.read(start, int(stop-start))
-		if err != nil {
-			return nil, fmt.Errorf("read subtitle statistics: %w", err)
-		}
-		if frames, ok := trackFrameCount(tags, track.uid); ok && frames != uint64(len(lines)) {
-			return nil, errNoSubtitleIndex
-		}
+	verdict, err := layout.subtitleIndexVerdict(track.uid, len(lines))
+	if err != nil {
+		return nil, err
+	}
+	if verdict.Fallback != ebml.SubtitleIndexUsable {
+		return nil, errNoSubtitleIndex
 	}
 	r := &blockReader{ctx: ctx, src: src, size: size, head: s.head, segStart: segStart, track: track.number, frame: frame}
 	// Block reads share the budget already charged for header and index reads.
@@ -255,6 +244,8 @@ func readSubtitleLayout(ctx context.Context, src io.ReaderAt, size int64, cueLim
 			if tracks, err = load(start, stop, nativeElementLimit); err != nil {
 				return subtitleIndexLayout{}, err
 			}
+		case mkvTags:
+			targets[mkvTags] = off
 		case mkvCues:
 			if cues, err = load(start, stop, int64(cueLimit)); err != nil {
 				return subtitleIndexLayout{}, err
@@ -772,52 +763,21 @@ func assDialogueText(event string) string {
 	return subtitles.ASSDialogueText(fields[8], true)
 }
 
-// trackFrameCount is the NUMBER_OF_FRAMES statistics tag of the track with
-// uid.
-func trackFrameCount(tags []byte, uid uint64) (uint64, bool) {
-	list, ok := mkvNodes(tags)
-	if !ok || uid == 0 {
-		return 0, false
-	}
-	for _, tag := range list {
-		if tag.id != mkvTag {
-			continue
+func (layout subtitleIndexLayout) subtitleIndexVerdict(uid uint64, indexed int) (ebml.SubtitleIndexVerdict, error) {
+	var tags []byte
+	if off, ok := layout.targets[mkvTags]; ok {
+		s := layout.source
+		id, start, stop, err := s.header(off, layout.segmentEnd)
+		if err != nil {
+			return ebml.SubtitleIndexVerdict{}, fmt.Errorf("read subtitle statistics header: %w", err)
 		}
-		fields, ok := mkvNodes(tag.body)
-		if !ok {
-			continue
+		if id != mkvTags || stop-start > ebml.MatroskaTagsMaxSize {
+			return ebml.SubtitleIndexVerdict{}, errNoSubtitleIndex
 		}
-		target := false
-		var frames string
-		for _, f := range fields {
-			switch f.id {
-			case mkvTargets:
-				ts, _ := mkvNodes(f.body)
-				for _, t := range ts {
-					if t.id == mkvTagTrackUID && mkvUint(t.body) == uid {
-						target = true
-					}
-				}
-			case mkvSimpleTag:
-				st, _ := mkvNodes(f.body)
-				var name, value string
-				for _, x := range st {
-					switch x.id {
-					case mkvTagName:
-						name = string(x.body)
-					case mkvTagString:
-						value = string(x.body)
-					}
-				}
-				if name == "NUMBER_OF_FRAMES" {
-					frames = value
-				}
-			}
-		}
-		if target && frames != "" {
-			n, err := strconv.ParseUint(strings.TrimSpace(frames), 10, 64)
-			return n, err == nil
+		tags, err = s.read(start, int(stop-start))
+		if err != nil {
+			return ebml.SubtitleIndexVerdict{}, fmt.Errorf("read subtitle statistics: %w", err)
 		}
 	}
-	return 0, false
+	return ebml.CheckSubtitleIndex(ebml.TrackFrameCounts(tags), uid, indexed), nil
 }

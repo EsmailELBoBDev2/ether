@@ -27,9 +27,12 @@ type Options struct {
 	// VideoTranscodingOff reports whether movies/shows forbid video encoding.
 	VideoTranscodingOff func() bool
 
-	// ActiveSessions snapshots currently active Ether VOD + Live TV sessions.
+	// ActiveSessions snapshots Ether VOD and Live TV sessions, including paused
+	// and starting sessions. Only playing sessions contribute current demand.
 	ActiveSessions func() []*core.PlaySession
-	// AdaptiveRungs returns a running HLS session's ladder rung bitrates (kbps,
+	// AdaptiveTarget captures the live encoder and an apply function bound to it.
+	AdaptiveTarget func(sessionID string) AdaptiveTarget
+	// AdaptiveInfo returns a running HLS session's ladder rung bitrates (kbps,
 	// high->low) and current budget cap, or ok=false when not an adaptive HLS
 	// session.
 	AdaptiveInfo func(sessionID string) (rungsKbps []int, currentCapKbps int, adaptive bool)
@@ -40,6 +43,16 @@ type Options struct {
 	// Poller optionally queries already-linked sibling PMS servers while Ether
 	// has active remote streams.
 	Poller *PMSPoller
+}
+
+// AdaptiveTarget describes the live encoder at reconciliation time.
+type AdaptiveTarget struct {
+	ID            string
+	Encoder       core.HLSSession
+	RungsKbps     []int
+	CurrentCap    int
+	ClampFloorGap bool
+	Apply         func(capKbps, floorKbps int) (bool, string)
 }
 
 // StatusSnapshot is the live upload budget status exposed to the owner console.
@@ -77,7 +90,9 @@ type Manager struct {
 	hysteresis *HysteresisController
 	poller     *PMSPoller
 
+	admissionMu   sync.Mutex
 	mu            sync.Mutex
+	opening       map[*Reservation]openingDemand
 	capped        map[string]sessionCapRecord
 	lastBufEvents map[string]int
 	lastStallAt   map[string]time.Time
@@ -103,6 +118,7 @@ func NewManager(opts Options) *Manager {
 		hysteresis:    NewHysteresisController(),
 		poller:        opts.Poller,
 		capped:        map[string]sessionCapRecord{},
+		opening:       map[*Reservation]openingDemand{},
 		lastBufEvents: map[string]int{},
 		lastStallAt:   map[string]time.Time{},
 		wake:          make(chan struct{}, 1),
@@ -144,40 +160,74 @@ func (m *Manager) NoteBufferEvents(sessionID string, bufferEvents int) bool {
 // (allowTranscoding == false or VideoTranscodingOff) are never forced to
 // transcode.
 func (m *Manager) RemoteCapForNewStream(ctx context.Context, sessionID string, caps core.ClientCaps, allowTranscoding bool, existingCapKbps int, demandKbps int) (capKbps int, fromBudget bool) {
+	cap, fromBudget, _ := m.admit(ctx, sessionID, caps, allowTranscoding, existingCapKbps, demandKbps, 0)
+	return cap, fromBudget
+}
+
+// ReserveNewStream computes a cap and records its demand atomically with
+// respect to other admissions.
+func (m *Manager) ReserveNewStream(ctx context.Context, sessionID string, caps core.ClientCaps, allowTranscoding bool, existingCapKbps, demandKbps int, ttl time.Duration) (int, bool, *Reservation) {
+	return m.admit(ctx, sessionID, caps, allowTranscoding, existingCapKbps, demandKbps, ttl)
+}
+
+func (m *Manager) admit(ctx context.Context, sessionID string, caps core.ClientCaps, allowTranscoding bool, existingCapKbps, demandKbps int, ttl time.Duration) (int, bool, *Reservation) {
 	if m == nil || !caps.Remote {
-		return existingCapKbps, false
+		return existingCapKbps, false, nil
 	}
-	if !allowTranscoding || (m.opts.VideoTranscodingOff != nil && m.opts.VideoTranscodingOff()) {
-		return existingCapKbps, false
+	allowTranscoding = allowTranscoding && (m.opts.VideoTranscodingOff == nil || !m.opts.VideoTranscodingOff())
+	if !allowTranscoding && ttl == 0 {
+		return existingCapKbps, false, nil
 	}
 
-	// Poll while remote sessions exist so Activity can show the other load
-	// on the connection. Subtract it only from a configured total.
 	m.OnSessionsChanged()
-	override := m.configuredCapacity()
-	usableKbps := UsableBudgetKbps(override)
+	usableKbps := UsableBudgetKbps(m.configuredCapacity())
 	if usableKbps <= 0 {
-		return existingCapKbps, false
+		return existingCapKbps, false, nil
 	}
 
-	active := m.snapshotActiveStreams()
-	congested := m.recentStall(active, m.now())
+	m.admissionMu.Lock()
+	defer m.admissionMu.Unlock()
+
+	sessions := m.sessions()
+	active := m.activeStreams(sessions)
+	now := m.now()
+	congested := m.recentStall(active, now)
 	for i := range active {
 		active[i].MinKbps = streamFloor(active[i].Client, usableKbps, congested)
 	}
-	floor := streamFloor(caps, usableKbps, congested)
 	externalKbps := m.poller.Snapshot().TotalKbps
-	budgetCap := AllocateForNewStream(usableKbps, externalKbps, active, sessionID, demandKbps, existingCapKbps, floor)
-	if budgetCap <= 0 {
-		return existingCapKbps, false
+	capKbps, fromBudget := existingCapKbps, false
+	self, _ := ctx.Value(reservationKey{}).(*Reservation)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pruneOpeningLocked(sessions, now)
+	if allowTranscoding {
+		for r, demand := range m.opening {
+			if r != self {
+				externalKbps += demand.kbps
+			}
+		}
+		floor := streamFloor(caps, usableKbps, congested)
+		budgetCap := AllocateForNewStream(usableKbps, externalKbps, active, sessionID, demandKbps, existingCapKbps, floor)
+		if budgetCap > 0 && (existingCapKbps == 0 || budgetCap < existingCapKbps) {
+			capKbps = budgetCap
+			fromBudget = demandKbps <= 0 || demandKbps > budgetCap
+		}
 	}
-	if existingCapKbps > 0 && existingCapKbps <= budgetCap {
-		return existingCapKbps, false
+	var reservation *Reservation
+	if ttl > 0 {
+		expected := demandKbps
+		if allowTranscoding && capKbps > 0 && (expected <= 0 || capKbps < expected) {
+			expected = capKbps
+		}
+		if expected <= 0 {
+			expected = usableKbps
+		}
+		reservation = &Reservation{manager: m}
+		m.opening[reservation] = openingDemand{kbps: expected, expiresAt: now.Add(ttl)}
 	}
-	// Only attribute the cap to the shared upload budget if it actually
-	// constrains this stream (or source demand isn't known yet).
-	constrained := demandKbps <= 0 || demandKbps > budgetCap
-	return budgetCap, constrained
+	return capKbps, fromBudget, reservation
 }
 
 // RecordSessionCap records or clears whether sessionID's active bitrate cap
@@ -355,34 +405,20 @@ func (m *Manager) ReconcileOnce(ctx context.Context) []Adjustment {
 }
 
 func (m *Manager) reconcile() []Adjustment {
+	m.admissionMu.Lock()
+	sessions := m.sessions()
 	now := m.now()
-	active := m.snapshotActiveStreams()
+	m.reconcileLifecycle(sessions, now)
+	active := m.activeStreams(sessions)
+	m.admissionMu.Unlock()
 
 	remoteCount := 0
-	liveIDs := make(map[string]struct{}, len(active))
 	for _, s := range active {
-		liveIDs[s.ID] = struct{}{}
 		if s.Remote {
 			remoteCount++
 			m.NoteBufferEvents(s.ID, s.BufferEvents)
 		}
 	}
-
-	// Prune cap attribution for ended sessions (keep brief 30s grace for
-	// freshly admitted plans whose playback session is opening).
-	m.mu.Lock()
-	for id, rec := range m.capped {
-		if _, ok := liveIDs[id]; !ok && now.Sub(rec.updatedAt) > 30*time.Second {
-			delete(m.capped, id)
-		}
-	}
-	for id := range m.lastBufEvents {
-		if _, ok := liveIDs[id]; !ok {
-			delete(m.lastBufEvents, id)
-			delete(m.lastStallAt, id)
-		}
-	}
-	m.mu.Unlock()
 
 	if remoteCount == 0 {
 		// Still tick hysteresis with empty active list so state cleans up.
@@ -402,13 +438,30 @@ func (m *Manager) reconcile() []Adjustment {
 		active[i].MinKbps = streamFloor(active[i].Client, usableKbps, allowDownshift)
 	}
 	adjustments := m.hysteresis.Reconcile(now, usableKbps, externalKbps, active, allowDownshift)
-	if len(adjustments) == 0 || m.opts.ApplySessionCap == nil {
+	if len(adjustments) == 0 || (m.opts.AdaptiveTarget == nil && m.opts.ApplySessionCap == nil) {
 		return adjustments
 	}
-
+	targets := make(map[string]ActiveStream, len(active))
+	for _, stream := range active {
+		targets[stream.ID] = stream
+	}
 	applied := make([]Adjustment, 0, len(adjustments))
 	for _, adj := range adjustments {
-		ok, rungID := m.opts.ApplySessionCap(adj.SessionID, adj.CapKbps)
+		stream := targets[adj.SessionID]
+		var ok bool
+		var rungID string
+		if stream.target.Apply != nil {
+			floor := 0
+			if adj.StepDown {
+				floor = stream.MinKbps
+			}
+			ok, rungID = stream.target.Apply(adj.CapKbps, floor)
+		} else if m.opts.ApplySessionCap != nil {
+			ok, rungID = m.opts.ApplySessionCap(adj.SessionID, adj.CapKbps)
+		} else {
+			continue
+		}
+		m.hysteresis.acknowledge(m.now(), adj.SessionID, ok)
 		if !ok {
 			continue
 		}
@@ -474,11 +527,50 @@ func (m *Manager) Status() StatusSnapshot {
 	}
 }
 
-func (m *Manager) snapshotActiveStreams() []ActiveStream {
+func (m *Manager) reconcileLifecycle(sessions []*core.PlaySession, now time.Time) {
+	live := make(map[string]*core.PlaySession, len(sessions))
+	for _, ps := range sessions {
+		switch core.PlaySessionLiveness(ps) {
+		case core.SessionLivenessPlaying, core.SessionLivenessPaused, core.SessionLivenessStarting:
+			live[ps.ID] = ps
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pruneOpeningLocked(sessions, now)
+	for id, rec := range m.capped {
+		if _, ok := live[id]; !ok && now.Sub(rec.updatedAt) > 30*time.Second {
+			delete(m.capped, id)
+		}
+	}
+	for id, ps := range live {
+		if core.SessionPaused(ps) && ps.Experience != nil && !ps.Client.NoPlaybackTelemetry {
+			m.lastBufEvents[id] = max(m.lastBufEvents[id], ps.Experience.BufferEvents)
+		}
+	}
+	for id := range m.lastBufEvents {
+		ps, exists := live[id]
+		if !core.SessionActiveStream(ps) {
+			delete(m.lastStallAt, id)
+		}
+		if !exists {
+			delete(m.lastBufEvents, id)
+		}
+	}
+}
+
+func (m *Manager) sessions() []*core.PlaySession {
 	if m == nil || m.opts.ActiveSessions == nil {
 		return nil
 	}
-	sessions := m.opts.ActiveSessions()
+	return m.opts.ActiveSessions()
+}
+
+func (m *Manager) snapshotActiveStreams() []ActiveStream {
+	return m.activeStreams(m.sessions())
+}
+
+func (m *Manager) activeStreams(sessions []*core.PlaySession) []ActiveStream {
 	if len(sessions) == 0 {
 		return nil
 	}
@@ -494,19 +586,21 @@ func (m *Manager) snapshotActiveStreams() []ActiveStream {
 		var rungsKbps []int
 		var currentCap int
 		adaptive := false
-		if !directPlay && !isLive && m.opts.AdaptiveInfo != nil {
-			rungsKbps, currentCap, adaptive = m.opts.AdaptiveInfo(ps.ID)
+		var target AdaptiveTarget
+		if !directPlay && !isLive {
+			if m.opts.AdaptiveTarget != nil {
+				target = m.opts.AdaptiveTarget(ps.ID)
+				rungsKbps, currentCap, adaptive = target.RungsKbps, target.CurrentCap, target.Apply != nil
+			} else if m.opts.AdaptiveInfo != nil {
+				rungsKbps, currentCap, adaptive = m.opts.AdaptiveInfo(ps.ID)
+			}
 			if len(rungsKbps) > 0 && rungsKbps[0] > 0 {
 				baseKbps = rungsKbps[0]
 			}
 		}
 		admittedCap := 0
 		if currentCap == 0 {
-			if capKbps, ok := m.SessionBudgetCap(ps.ID); ok {
-				admittedCap = capKbps
-			} else if isLive && ps.Client.UploadBudgetCapKbps == ps.Client.MaxBitrateKbps {
-				admittedCap = ps.Client.UploadBudgetCapKbps
-			}
+			admittedCap = m.EffectiveAdmissionCap(ps, target.ID)
 		}
 		if adaptive && currentCap > 0 && curKbps > currentCap {
 			curKbps = currentCap
@@ -523,6 +617,8 @@ func (m *Manager) snapshotActiveStreams() []ActiveStream {
 			Live:            isLive,
 			DirectPlay:      directPlay,
 			Adaptive:        adaptive,
+			ClampFloorGap:   target.ClampFloorGap,
+			target:          target,
 			BitrateKbps:     curKbps,
 			BaseBitrateKbps: baseKbps,
 			CurrentCapKbps:  currentCap,
@@ -531,6 +627,29 @@ func (m *Manager) snapshotActiveStreams() []ActiveStream {
 		})
 	}
 	return out
+}
+
+// EffectiveAdmissionCap is shared by individual and aggregate Activity.
+func (m *Manager) EffectiveAdmissionCap(ps *core.PlaySession, encoderID string) int {
+	if ps == nil || !ps.Client.Remote {
+		return 0
+	}
+	encoderCap, _ := m.SessionBudgetCap(encoderID)
+	playCap, _ := m.SessionBudgetCap(ps.ID)
+	for _, cap := range []int{encoderCap, playCap, ps.Client.UploadBudgetCapKbps} {
+		if cap <= 0 {
+			continue
+		}
+		if ps.Decision == core.DecisionTranscode ||
+			(ps.LiveChannel != nil && ps.Client.MaxBitrateKbps > 0 && ps.Client.MaxBitrateKbps <= cap) {
+			return cap
+		}
+		_, source := sessionBitrates(ps)
+		if source > cap {
+			return cap
+		}
+	}
+	return 0
 }
 
 func sessionBitrates(ps *core.PlaySession) (currentKbps, baseKbps int) {

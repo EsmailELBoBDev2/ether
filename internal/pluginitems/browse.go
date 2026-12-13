@@ -130,6 +130,18 @@ func decodeBrowseCursor(raw string) (browseCursor, error) {
 	return c, nil
 }
 
+var errInvalidPageCursor = errors.New("Invalid page cursor")
+
+func (c browseCursor) matchesSort(col string, desc, phased bool) bool {
+	if c.Sort != col || c.Desc != desc {
+		return false
+	}
+	if phased {
+		return c.Phase >= 0 && c.Phase <= 1 && (!c.StartPhase || c.Phase == 1)
+	}
+	return c.Phase == 0 && !c.StartPhase
+}
+
 // normalizeSortField returns the canonical column name, value kind ("str", "int", "float", "last_viewed"),
 // and default descending flag for a browse sort name.
 func normalizeSortField(sortName string) (col string, kind string, defaultDesc bool) {
@@ -729,15 +741,14 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	}
 	var parsedCursor browseCursor
 	hasCursor := strings.TrimSpace(q.Cursor) != ""
-	if hasCursor && kind != "last_viewed" {
+	if hasCursor {
 		var err error
 		parsedCursor, err = decodeBrowseCursor(q.Cursor)
 		if err != nil {
 			return BrowsePage{}, err
 		}
-		if kind == "field" && (parsedCursor.Sort != col || parsedCursor.Desc != desc ||
-			parsedCursor.Phase < 0 || parsedCursor.Phase > 1 || (parsedCursor.StartPhase && parsedCursor.Phase != 1)) {
-			return BrowsePage{}, fmt.Errorf("pluginitems: invalid cursor for sort %q", col)
+		if !parsedCursor.matchesSort(col, desc, kind == "field" || kind == "last_viewed") {
+			return BrowsePage{}, errInvalidPageCursor
 		}
 	}
 	hasFacets := hasActiveFacets(q.Facets) || hasActiveFacets(q.AllFacets) || hasActiveFacets(q.ExcludeFacets) || hasActiveAnyGroups(q.AnyGroups) || len(q.Empty) > 0 || hasActiveExcludeQuery(q.ExcludeQuery) || !q.Policy.Passive() || !q.TabPolicy.Passive() || q.Hidden || q.PersonID > 0 || len(q.Levels) > 0 || q.AnyLevel || q.Watched != nil || q.MaxContentRating != "" || len(q.ExcludeKeys) > 0 || q.ReleaseFrom != nil

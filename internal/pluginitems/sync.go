@@ -51,8 +51,11 @@ type SyncRunResult struct {
 }
 
 type syncWorker struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	cancel          context.CancelFunc
+	done            chan struct{}
+	reindexDeclHash string
+	reindexLibrary  core.LibraryID
+	reindexContext  context.Context
 }
 
 type syncProgress struct {

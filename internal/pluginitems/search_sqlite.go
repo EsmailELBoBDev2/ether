@@ -185,14 +185,14 @@ func (s *Service) searchSQLite(ctx context.Context, q SearchQuery, tokens []stri
 		rankSQL = "CASE WHEN plugin_search_text(i.title, ?) = 1 THEN 0 ELSE 1 END"
 	}
 
+	order, err := s.resolveSearchOrder(ctx, q, viewerID)
+	if err != nil {
+		return BrowsePage{}, err
+	}
 	exactTitle, exactSort, prefixTitle, prefixSort := searchTitleTierArgs(q.Query)
 	titleEq := store.FoldEqSQL(store.SQLite, "i.title", exactTitle)
 	titleLike := store.FoldLikeSQL(store.SQLite, "i.title", prefixTitle)
-	querySQL := `SELECT ` + prefixedItemCols("i.") + `
-FROM ` + from + `
-WHERE ` + where.String() + `
-ORDER BY
-	CASE
+	relevanceSQL := `	CASE
 		WHEN ` + titleEq + ` OR i.sort_title = ? THEN 0
 		WHEN ` + titleLike + ` OR i.sort_title LIKE ? ESCAPE '\' THEN 1
 		ELSE 2
@@ -204,31 +204,15 @@ ORDER BY
 	` + rankSQL + ` ASC,
 	i.rating DESC,
 	i.sort_title ASC,
-	i.item_ref ASC
-LIMIT ?`
-	qArgs := append(append([]any(nil), args...), exactTitle, exactSort, prefixTitle, prefixSort, exactTitle, exactSort, prefixTitle, prefixSort)
+	i.item_ref ASC`
+	relevanceArgs := []any{exactTitle, exactSort, prefixTitle, prefixSort, exactTitle, exactSort, prefixTitle, prefixSort}
 	if small {
-		qArgs = append(qArgs, q.Query)
+		relevanceArgs = append(relevanceArgs, q.Query)
 	}
-	qArgs = append(qArgs, limit+1)
-	var titleMatch string
+	var titleMatch, otherMatch string
 	if !small && len(tokens) > 1 {
 		titleMatch = "title : (" + matchExpr + ")"
+		otherMatch = "(" + matchExpr + ") NOT (" + titleMatch + ")"
 	}
-	items, err := s.searchItemWindow(ctx, querySQL, qArgs, matchArg, titleMatch, limit)
-	if err != nil {
-		return BrowsePage{}, err
-	}
-	hasMore := len(items) > limit
-	if hasMore {
-		items = items[:limit]
-	}
-
-	total, totalExact, err := s.resolveSearchTotal(ctx, q,
-		`SELECT COUNT(*) FROM `+from+` WHERE `+where.String(),
-		where.String(), args, hasMore, len(items))
-	if err != nil {
-		return BrowsePage{}, err
-	}
-	return BrowsePage{Items: items, Total: total, TotalExact: totalExact && q.CollectionID == 0}, nil
+	return s.pageSearch(ctx, q, limit, order, from, where.String(), args, matchArg, titleMatch, otherMatch, relevanceSQL, relevanceArgs)
 }

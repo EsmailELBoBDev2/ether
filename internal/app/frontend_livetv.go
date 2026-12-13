@@ -226,7 +226,12 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 	s.app.livetv.NoteClientActivity()
 	finishEPG := frontend.MeasureSearch(ctx, "epg")
 	var permitted []livetv.Channel
-	if len(q.Channels) > 0 {
+	if paged {
+		if len(q.Channels) == 0 {
+			q.Channels = nil
+		}
+		permitted, err = s.app.livetv.AllowedGuideChannels(ctx, viewer, q.Channels)
+	} else if len(q.Channels) > 0 {
 		permitted, err = s.app.livetv.AllowedChannelsForIDs(ctx, viewer, q.Channels)
 	} else {
 		permitted, err = s.app.livetv.AllowedChannels(ctx, viewer)
@@ -368,6 +373,7 @@ func rawLiveProgramme(p livetv.Programme, archiveDays int) frontend.LiveProgramm
 
 func fingerprintLiveProgramme(encoder *json.Encoder, item frontend.LiveProgramme, p livetv.Programme) error {
 	item.Start, item.End = item.Start.UTC(), item.End.UTC()
+	item.Images = nil
 	return encoder.Encode([]any{item, p.Item.Thumb, p.Item.Art})
 }
 
@@ -478,9 +484,6 @@ func (s surfaceLiveTV) GuideWindowBatch(ctx context.Context, v *core.Viewer, q f
 		items := make([]frontend.LiveProgramme, len(ch.Programmes))
 		for j, p := range ch.Programmes {
 			item := rawLiveProgramme(p, ch.ArchiveDays)
-			if err := fingerprintLiveProgramme(encoder, item, p); err != nil {
-				return frontend.LiveGuideWindow{}, err
-			}
 			if s.programmeArtwork != nil {
 				item.Images = s.programmeArtwork(viewer, p)
 			}
@@ -510,6 +513,9 @@ func (s surfaceLiveTV) GuideWindowBatch(ctx context.Context, v *core.Viewer, q f
 					}
 					item.Images = images
 				}
+			}
+			if err := fingerprintLiveProgramme(encoder, item, p); err != nil {
+				return frontend.LiveGuideWindow{}, err
 			}
 			items[j] = item
 		}

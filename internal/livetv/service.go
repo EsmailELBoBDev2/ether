@@ -1599,16 +1599,21 @@ func (s *Service) AllowedChannelCached(ctx context.Context, u *core.User, id str
 	return nil
 }
 func (s *Service) AllowedChannels(ctx context.Context, u *core.User) ([]Channel, error) {
-	return s.allowedChannels(ctx, u, nil)
+	return s.allowedChannels(ctx, u, nil, false)
 }
 
 // AllowedChannelsForIDs checks a group's selected channels without waiting for
 // unrelated channels to finish their background preparation.
 func (s *Service) AllowedChannelsForIDs(ctx context.Context, u *core.User, ids []string) ([]Channel, error) {
-	return s.allowedChannels(ctx, u, ids)
+	return s.allowedChannels(ctx, u, ids, false)
 }
 
-func (s *Service) allowedChannels(ctx context.Context, u *core.User, ids []string) ([]Channel, error) {
+// AllowedGuideChannels retains alternate source routing for the guide's policy checks.
+func (s *Service) AllowedGuideChannels(ctx context.Context, u *core.User, ids []string) ([]Channel, error) {
+	return s.allowedChannels(ctx, u, ids, true)
+}
+
+func (s *Service) allowedChannels(ctx context.Context, u *core.User, ids []string, guide bool) ([]Channel, error) {
 	if !s.Enabled() {
 		return nil, nil
 	}
@@ -1636,16 +1641,16 @@ func (s *Service) allowedChannels(ctx context.Context, u *core.User, ids []strin
 	if err != nil {
 		return nil, err
 	}
-	return s.filterAllowedChannels(ctx, u, pol, cs)
+	return s.filterLineup(ctx, u, pol, cs, nil, guide)
 }
 
 func (s *Service) filterAllowedChannels(ctx context.Context, u *core.User, pol Policy, cs []Channel) ([]Channel, error) {
-	return s.filterLineup(ctx, u, pol, cs, nil)
+	return s.filterLineup(ctx, u, pol, cs, nil, false)
 }
 
 // logos, when supplied, records the full current-airing check required for
 // image grants even when the viewer has no channel rating limit.
-func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs []Channel, logos map[string]bool) ([]Channel, error) {
+func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs []Channel, logos map[string]bool, guide bool) ([]Channel, error) {
 	rated := u != nil && (strings.TrimSpace(u.MaxContentRating) != "" || strings.TrimSpace(pol.MaxRating) != "")
 	now := s.o.Now()
 	var guided []Channel
@@ -1702,7 +1707,9 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 			c.Health = s.sweepState(c)
 			c.StreamURL = ""
 			c.redactArchiveSource()
-			c.StreamSources = nil
+			if !guide {
+				c.StreamSources = nil
+			}
 			personal := s.personalChannel(ctx, c, u)
 			if logos != nil && personal.Name != c.Name {
 				delete(logos, c.ID)
@@ -2229,7 +2236,7 @@ func (s *Service) ExportGuide(ctx context.Context, u *core.User, from, until tim
 	if err != nil {
 		return nil, nil, err
 	}
-	allowed, err := s.filterLineup(ctx, u, pol, all, logos)
+	allowed, err := s.filterLineup(ctx, u, pol, all, logos, false)
 	if err != nil {
 		return nil, nil, err
 	}

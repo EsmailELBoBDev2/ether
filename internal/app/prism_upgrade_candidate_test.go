@@ -40,7 +40,7 @@ var prismCandidateMigrations = map[string]int{
 	"plexmeta":                   3,
 	"invites":                    3,
 	"onair":                      6,
-	"pluginitems":                57,
+	"pluginitems":                59,
 	"plugins_catalogue":          3,
 	"catalog_bulk":               3,
 	"problems":                   5,
@@ -84,6 +84,9 @@ func TestPrismUpgradeCandidateMigrationFailures(t *testing.T) {
 			}
 			if component == "personalize" {
 				first = 11
+			}
+			if component == "pluginitems" {
+				first = 57
 			}
 			for version := first; version <= prismCandidateMigrations[component]; version++ {
 				t.Run(fmt.Sprintf("%s/%s/%d", dialect, component, version), func(t *testing.T) {

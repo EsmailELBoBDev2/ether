@@ -614,7 +614,7 @@ func (s *Service) resolveItemsByRefs(ctx context.Context, refs []string, hydrate
 			placeholders[i] = "?"
 			args[i] = r
 		}
-		rows, err := s.db.QueryContext(ctx,
+		rows, err := s.catalogueReader(ctx).QueryContext(ctx,
 			`SELECT `+itemCols+` FROM plugin_items WHERE item_ref IN (`+strings.Join(placeholders, ",")+`)`,
 			args...)
 		if err != nil {
@@ -702,7 +702,7 @@ FROM ranked r
 JOIN plugin_items i ON i.item_ref = r.item_ref
 WHERE r.rn = 1`
 
-		rows, err := s.db.QueryContext(ctx, querySQL, args...)
+		rows, err := s.catalogueReader(ctx).QueryContext(ctx, querySQL, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -750,7 +750,7 @@ SELECT w.bucket_id, ` + prefixedItemCols("i.") + `
 FROM winners w
 JOIN plugin_items i ON i.item_ref = w.item_ref`
 
-			rows, err := s.db.QueryContext(ctx, querySQL, args...)
+			rows, err := s.catalogueReader(ctx).QueryContext(ctx, querySQL, args...)
 			if err != nil {
 				return nil, err
 			}
@@ -888,7 +888,7 @@ JOIN plugin_items i ON i.item_ref = r.item_ref
 WHERE r.rn = 1`
 	}
 
-	rows, err := s.db.QueryContext(ctx, querySQL, args...)
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, querySQL, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -967,7 +967,7 @@ FROM ranked r
 JOIN plugin_items i ON i.item_ref = r.item_ref
 WHERE r.rn = 1`
 
-	rows, err := s.db.QueryContext(ctx, querySQL, args...)
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, querySQL, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1057,7 +1057,7 @@ FROM ranked r
 JOIN plugin_items i ON i.item_ref = r.item_ref
 WHERE r.rn = 1`
 
-		rows, err := s.db.QueryContext(ctx, querySQL, args...)
+		rows, err := s.catalogueReader(ctx).QueryContext(ctx, querySQL, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -1098,7 +1098,7 @@ SELECT w.bucket_pid, ` + prefixedItemCols("i.") + `
 FROM winners w
 JOIN plugin_items i ON i.item_ref = w.item_ref`
 
-			rows, err := s.db.QueryContext(ctx, querySQL, args...)
+			rows, err := s.catalogueReader(ctx).QueryContext(ctx, querySQL, args...)
 			if err != nil {
 				return nil, err
 			}
@@ -1162,7 +1162,7 @@ SELECT w.bucket_idx, ` + prefixedItemCols("i.") + `
 FROM winners w
 JOIN plugin_items i ON i.item_ref = w.item_ref`
 
-	rows, err := s.db.QueryContext(ctx, querySQL, args...)
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, querySQL, args...)
 	if err != nil {
 		return nil, err
 	}

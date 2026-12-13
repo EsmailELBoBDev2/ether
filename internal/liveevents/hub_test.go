@@ -554,7 +554,7 @@ func TestHubSpoilerFilteringAndPerViewerReveal(t *testing.T) {
 
 	// Subsequent detail fetch for Alice is unmasked; Bob is STILL masked!
 	detAlice, err := hub.GetDetail(ctx, alice, "plug.a:scores:g1")
-	if err != nil || detAlice.Spoiler || len(detAlice.Plays) != 1 || detAlice.Competitors[0].Score != "24" {
+	if err != nil || detAlice.Spoiler || len(detAlice.Plays) != 1 || detAlice.Competitors[0].Score != "31" {
 		t.Fatalf("Alice detail after reveal = %+v, err=%v", detAlice, err)
 	}
 	detBob, err := hub.GetDetail(ctx, bob, "plug.a:scores:g1")

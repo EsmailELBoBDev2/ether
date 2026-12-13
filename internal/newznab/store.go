@@ -103,11 +103,14 @@ func (c *Client) missingDefinition() bool {
 }
 
 func (c *Client) indexerID() string {
-	cfg := c.Config()
+	return indexerIDFor(c.Config())
+}
+
+func indexerIDFor(cfg config.Indexer) string {
 	if cfg.ID != "" {
 		return cfg.ID
 	}
-	return c.Name()
+	return indexerName(cfg)
 }
 
 func (c *Client) today() string {
@@ -324,6 +327,27 @@ func (c *Client) reserve(ctx context.Context, kind string) error {
 	if feed && !cfg.UnlimitedDailyLimit {
 		q += ` AND feed_hits<?`
 		args = append(args, maxDailyFeedHits)
+	}
+	if !cfg.UnlimitedDailyLimit {
+		// The local snapshot can lag another client's report. Check the
+		// current learned ceiling in the same statement that spends the hit
+		// or grab. The lookup is by the limits table's primary key.
+		learned := "api_max"
+		if kind == "grab" {
+			learned = "grab_max"
+		}
+		q += ` AND NOT EXISTS (SELECT 1 FROM newznab_api_limits
+			WHERE indexer_id=newznab_budget.indexer_id AND endpoint=? AND (`
+		args = append(args, capsEndpointFor(cfg))
+		if background {
+			pct := 100 - max(20, core.ForegroundReserve(ctx))
+			q += `(api_max>0 AND (hits+grabs>=api_max-2 OR hits+grabs>=api_max*?/100))
+				OR (` + learned + `>0 AND ` + col + `>=` + learned + `*?/100)`
+			args = append(args, pct, pct)
+		} else {
+			q += learned + `>0 AND ` + col + `>=` + learned
+		}
+		q += `))`
 	}
 	// RETURNING uses the same atomic reservation's counters for warnings,
 	// avoiding a separate read per outgoing search or grab.

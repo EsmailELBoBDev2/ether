@@ -229,6 +229,7 @@ type Client struct {
 	nzbStoreFailures map[string]time.Time
 
 	cfgMu            sync.RWMutex
+	quotaGeneration  uint64 // guarded by cfgMu
 	prowlarrURL      string
 	eventMu          sync.RWMutex
 	onEvent          func(Event)
@@ -509,6 +510,9 @@ func (c *Client) Config() config.Indexer {
 func (c *Client) UpdateConfig(cfg config.Indexer) {
 	c.cfgMu.Lock()
 	changed := c.cfg.URL != cfg.URL || c.cfg.APIKey != cfg.APIKey
+	if changed || indexerIDFor(c.cfg) != indexerIDFor(cfg) {
+		c.quotaGeneration++
+	}
 	c.cfg = cfg
 	c.cfgMu.Unlock()
 	c.idMu.Lock()
@@ -850,6 +854,7 @@ func (c *Client) trustedCtx(ctx context.Context, rawURL string) context.Context 
 // get performs a GET and returns the body, mapping HTTP failures to
 // typed API errors. Responses are size-limited.
 func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, limit int64, id config.Identity) ([]byte, error) {
+	ctx = c.withQuotaEndpoint(ctx)
 	hctx, releaseHost, err := c.acquireHost(ctx, rawURL)
 	if err != nil {
 		return nil, err
@@ -890,7 +895,7 @@ func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, li
 	if int64(len(body)) > limit {
 		return nil, fmt.Errorf("newznab: response exceeds %d bytes", limit)
 	}
-	c.noteAPILimit(hctx, body)
+	c.noteResponseLimits(hctx, req, resp, body)
 	// Error documents can arrive with HTTP 200 or with a failure status.
 	// A release-specific refusal takes precedence over account quota backoff.
 	hasErrorDocument := bytes.Contains(bytes.ToLower(body[:min(len(body), 4096)]), []byte("error"))
@@ -937,7 +942,10 @@ func searchIdentity(cfg config.Indexer) string {
 
 // capsEndpoint fingerprints the URL and API key caps are fetched from.
 func (c *Client) capsEndpoint() string {
-	cfg := c.Config()
+	return capsEndpointFor(c.Config())
+}
+
+func capsEndpointFor(cfg config.Indexer) string {
 	sum := sha256.Sum256([]byte(cfg.URL + "\x00" + cfg.APIKey))
 	return hex.EncodeToString(sum[:12])
 }
@@ -1032,6 +1040,7 @@ func (c *Client) capsForEndpoint(ctx context.Context) (*Caps, error) {
 
 func (c *Client) fetchCaps(ctx context.Context) (*Caps, error) {
 	endpoint := c.capsEndpoint()
+	ctx = c.withQuotaEndpoint(ctx)
 	id := c.clientIdentity()
 	usedNewznab := c.newznabPath.Load()
 	u, err := c.apiURLForPath(url.Values{"t": {"caps"}}, id, usedNewznab)
@@ -1066,11 +1075,6 @@ func (c *Client) fetchCaps(ctx context.Context) (*Caps, error) {
 	caps, err := parseCaps(body)
 	if err != nil {
 		return nil, err
-	}
-	if api, _ := reportedLimits(body); api > 0 && !c.Config().UnlimitedDailyLimit {
-		if key := c.requestPaceKey(hctx); key != "" {
-			c.hosts.pacer(key).noteDailyLimit(api)
-		}
 	}
 	if usedNewznab && c.capsEndpoint() == endpoint {
 		c.newznabPath.Store(true)
@@ -1841,6 +1845,7 @@ func (c *Client) doSearch(ctx context.Context, params url.Values, id config.Iden
 }
 
 func (c *Client) requestSearch(ctx context.Context, params url.Values, id config.Identity, media config.IdentityMediaType) ([]core.Release, error) {
+	ctx = c.withQuotaEndpoint(ctx)
 	if err := c.searchPaused(ctx); err != nil {
 		if debuggate.Enabled(ctx, c.logger()) {
 			c.logger().Debug("newznab search skipped", append([]any{"purpose", usagePurpose(ctx), "reason", "paused"}, safeSearchLogAttrs(params)...)...)
@@ -3092,6 +3097,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 	// on the owner-configured indexer origin (relative links resolve
 	// there) may reach a private address; absolute feed URLs to any
 	// other host, and redirects away from the indexer, must be public.
+	ctx = c.withQuotaEndpoint(ctx)
 	var id config.Identity
 	media := c.releaseMediaType(r)
 	rawURL := r.NZBURL

@@ -60,6 +60,7 @@ func (c *Client) SearchWith(ctx context.Context, req core.SearchRequest, arrived
 }
 
 func (c *Client) getSearchStream(ctx context.Context, rawURL string, emit func([]core.Release), id config.Identity) ([]core.Release, error) {
+	ctx = c.withQuotaEndpoint(ctx)
 	forward := emit
 	emit = func(rs []core.Release) {
 		// Each parsed batch counts before it is filtered or forwarded,
@@ -96,7 +97,7 @@ func (c *Client) getSearchStream(ctx context.Context, rawURL string, emit func([
 		return nil, derr
 	}
 	lr := &io.LimitedReader{R: decoded, N: limit + 1}
-	head := &headCapture{r: lr, max: 8192}
+	head := &headCapture{r: lr, max: limitObservationBytes}
 	if resp.StatusCode != http.StatusOK {
 		body, rerr := io.ReadAll(head)
 		if rerr != nil {
@@ -105,7 +106,7 @@ func (c *Client) getSearchStream(ctx context.Context, rawURL string, emit func([
 		if lr.N <= 0 {
 			return nil, fmt.Errorf("newznab: response exceeds %d bytes", limit)
 		}
-		c.noteAPILimit(hctx, head.buf)
+		c.noteResponseLimits(hctx, req, resp, head.buf)
 		if _, perr := parseFeed(body, c.Name()); perr != nil {
 			var ae *APIError
 			if errors.As(perr, &ae) {
@@ -142,10 +143,10 @@ func (c *Client) getSearchStream(ctx context.Context, rawURL string, emit func([
 			rs, err = parseFeed(body, c.Name())
 		}
 	}
-	c.noteAPILimit(hctx, head.buf)
 	if lr.N <= 0 {
 		return nil, fmt.Errorf("newznab: response exceeds %d bytes", limit)
 	}
+	c.noteResponseLimits(hctx, req, resp, head.buf)
 	if err != nil {
 		var ae *APIError
 		if errors.As(err, &ae) && ae.Budget {
@@ -156,7 +157,7 @@ func (c *Client) getSearchStream(ctx context.Context, rawURL string, emit func([
 	return rs, nil
 }
 
-// headCapture records up to max bytes of a streamed body so noteAPILimit can
+// headCapture records up to max bytes of a streamed body so quota learning can
 // inspect <newznab:apilimits> without buffering the whole response.
 type headCapture struct {
 	r   io.Reader

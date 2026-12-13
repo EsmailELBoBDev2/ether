@@ -71,6 +71,7 @@ type cachedEvent struct {
 	feedKey   string
 	hash      string
 	sourceAt  time.Time
+	replicaAt time.Time
 	fetchedAt time.Time
 	touchSeq  int64
 }
@@ -78,7 +79,7 @@ type cachedEvent struct {
 // eventTombstone keeps enough of an evicted event to suppress replayed updates.
 type eventTombstone struct {
 	feedKey, hash, updatedAt string
-	sourceAt                 time.Time
+	sourceAt, replicaAt      time.Time
 	touchSeq                 int64
 }
 
@@ -2049,14 +2050,9 @@ func (h *Hub) callFeedEvents(ctx context.Context, info FeedInfo, q EventQuery) (
 		}
 	}
 	normalized := make([]core.LiveEvent, 0, len(out.Events))
-	now := h.clock.Now().UTC().Format(time.RFC3339)
 	for _, ev := range out.Events {
 		if strings.TrimSpace(ev.ID) == "" {
 			continue
-		}
-		ev = NormalizeEvent(info.PluginID, info.FeedID, ev)
-		if ev.UpdatedAt == "" {
-			ev.UpdatedAt = now
 		}
 		normalized = append(normalized, ev)
 	}
@@ -2091,10 +2087,6 @@ func (h *Hub) callEventDetail(ctx context.Context, info FeedInfo, localID string
 	}
 	if strings.TrimSpace(out.ID) == "" {
 		out.ID = localID
-	}
-	out = NormalizeDetail(info.PluginID, info.FeedID, out)
-	if out.UpdatedAt == "" {
-		out.UpdatedAt = h.clock.Now().UTC().Format(time.RFC3339)
 	}
 	return out, nil
 }
@@ -2134,7 +2126,7 @@ func (h *Hub) ingestEvents(pluginID, feedID string, events []core.LiveEvent, bro
 
 // mergeEvents returns canonical reads for the supplied IDs and publishes only
 // semantic changes. An evicted stale input has no canonical payload to return.
-func (h *Hub) mergeEvents(pluginID, feedID string, events []core.LiveEvent, sourceTimes map[string]time.Time, broadcastCluster bool) (accepted, changed []core.LiveEvent) {
+func (h *Hub) mergeEvents(pluginID, feedID string, events []core.LiveEvent, sourceTimes []time.Time, broadcastCluster bool) (accepted, changed []core.LiveEvent) {
 	if len(events) == 0 {
 		return nil, nil
 	}
@@ -2151,7 +2143,7 @@ func (h *Hub) mergeEvents(pluginID, feedID string, events []core.LiveEvent, sour
 
 	h.mu.Lock()
 	batchStart := h.cacheSeq
-	for _, ev := range events {
+	for i, ev := range events {
 		if strings.TrimSpace(ev.ID) == "" {
 			continue
 		}
@@ -2162,12 +2154,11 @@ func (h *Hub) mergeEvents(pluginID, feedID string, events []core.LiveEvent, sour
 		}
 
 		revision := parseEventTime(ev.UpdatedAt)
-		sourceAt, replicated := sourceTimes[ev.ID]
-		if !replicated {
-			sourceAt = revision
-			if ev.UpdatedAt == "" {
-				sourceAt = now.UTC().Truncate(time.Second)
-			}
+		sourceAt := revision
+		var replicaAt time.Time
+		if sourceTimes != nil {
+			sourceAt = sourceTimes[i]
+			replicaAt = revision
 		}
 		if revision.IsZero() {
 			revision = now.UTC().Truncate(time.Second)
@@ -2176,7 +2167,9 @@ func (h *Hub) mergeEvents(pluginID, feedID string, events []core.LiveEvent, sour
 		prev := h.events[ev.ID]
 		previous := h.eventTombstones[ev.ID]
 		if prev != nil {
-			previous = eventTombstone{hash: prev.hash, updatedAt: prev.event.UpdatedAt, sourceAt: prev.sourceAt}
+			previous = eventTombstone{
+				hash: prev.hash, updatedAt: prev.event.UpdatedAt, sourceAt: prev.sourceAt, replicaAt: prev.replicaAt,
+			}
 			winners[ev.ID] = prev.event
 		}
 		if !sourceAt.IsZero() && sourceAt.Before(previous.sourceAt) {
@@ -2185,11 +2178,20 @@ func (h *Hub) mergeEvents(pluginID, feedID string, events []core.LiveEvent, sour
 		if sourceAt.IsZero() {
 			sourceAt = previous.sourceAt
 		}
+		if sourceAt.Equal(previous.sourceAt) {
+			if !replicaAt.IsZero() && !replicaAt.After(previous.replicaAt) {
+				continue
+			}
+			if replicaAt.IsZero() {
+				replicaAt = previous.replicaAt
+			}
+		}
 		nextHash := ContentHash(ev)
 		unchanged := previous.hash == nextHash
 		h.cacheSeq++
 		if prev != nil && unchanged {
 			prev.sourceAt = sourceAt
+			prev.replicaAt = replicaAt
 			prev.fetchedAt = now
 			prev.touchSeq = h.cacheSeq
 			continue
@@ -2208,7 +2210,7 @@ func (h *Hub) mergeEvents(pluginID, feedID string, events []core.LiveEvent, sour
 		}
 		h.events[ev.ID] = &cachedEvent{
 			event: ev, pluginID: pluginID, feedID: feedID, feedKey: feedKey,
-			hash: nextHash, sourceAt: sourceAt, fetchedAt: now, touchSeq: h.cacheSeq,
+			hash: nextHash, sourceAt: sourceAt, replicaAt: replicaAt, fetchedAt: now, touchSeq: h.cacheSeq,
 		}
 		winners[ev.ID] = ev
 		if unchanged {
@@ -2355,7 +2357,7 @@ func (h *Hub) evictEventsLocked(feedKey string, batchStart int64) {
 		for _, ce := range candidates[:excess] {
 			id := ce.event.ID
 			delete(h.events, id)
-			h.eventTombstones[id] = eventTombstone{ce.feedKey, ce.hash, ce.event.UpdatedAt, ce.sourceAt, ce.touchSeq}
+			h.eventTombstones[id] = eventTombstone{ce.feedKey, ce.hash, ce.event.UpdatedAt, ce.sourceAt, ce.replicaAt, ce.touchSeq}
 			h.feedEventCounts[ce.feedKey]--
 			if h.feedEventCounts[ce.feedKey] == 0 {
 				delete(h.feedEventCounts, ce.feedKey)

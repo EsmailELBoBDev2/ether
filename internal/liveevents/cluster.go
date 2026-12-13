@@ -32,11 +32,11 @@ type clusterInterestMsg struct {
 }
 
 type clusterUpdateMsg struct {
-	PluginID    string               `json:"pluginId"`
-	FeedID      string               `json:"feedId"`
-	Events      []core.LiveEvent     `json:"events"`
-	SourceTimes map[string]time.Time `json:"sourceTimes,omitempty"`
-	Target      string               `json:"target,omitempty"`
+	PluginID    string           `json:"pluginId"`
+	FeedID      string           `json:"feedId"`
+	Events      []core.LiveEvent `json:"events"`
+	SourceTimes []time.Time      `json:"sourceTimes,omitempty"`
+	Target      string           `json:"target,omitempty"`
 }
 
 type clusterEvent struct {
@@ -100,6 +100,9 @@ func (h *Hub) onClusterUpdate(raw []byte) {
 		return
 	}
 	// Merge into local cache and fan out to local subscribers without re-broadcasting.
+	if len(msg.SourceTimes) != len(msg.Events) {
+		msg.SourceTimes = nil
+	}
 	h.mergeEvents(msg.PluginID, msg.FeedID, msg.Events, msg.SourceTimes, false)
 }
 
@@ -288,11 +291,11 @@ func (h *Hub) publishClusterUpdates(pluginID, feedID string, events []clusterEve
 	marshal := func(events []clusterEvent) ([]byte, error) {
 		msg := clusterUpdateMsg{
 			PluginID: pluginID, FeedID: feedID, Target: target,
-			Events: make([]core.LiveEvent, 0, len(events)), SourceTimes: make(map[string]time.Time, len(events)),
+			Events: make([]core.LiveEvent, 0, len(events)), SourceTimes: make([]time.Time, 0, len(events)),
 		}
 		for _, ev := range events {
 			msg.Events = append(msg.Events, ev.event)
-			msg.SourceTimes[ev.event.ID] = ev.sourceAt
+			msg.SourceTimes = append(msg.SourceTimes, ev.sourceAt)
 		}
 		return json.Marshal(msg)
 	}
@@ -309,12 +312,7 @@ func (h *Hub) publishClusterUpdates(pluginID, feedID string, events []clusterEve
 		batch = batch[:0]
 	}
 
-	ids := make(map[string]struct{})
 	for _, ev := range events {
-		if _, repeated := ids[ev.event.ID]; repeated {
-			flush()
-			clear(ids)
-		}
 		candidate := append(batch, ev)
 		raw, err := marshal(candidate)
 		if err != nil {
@@ -322,17 +320,14 @@ func (h *Hub) publishClusterUpdates(pluginID, feedID string, events []clusterEve
 		}
 		if len(raw) <= maxBody {
 			batch = candidate
-			ids[ev.event.ID] = struct{}{}
 			continue
 		}
 		if len(batch) > 0 {
 			flush()
-			clear(ids)
 			// Retry single event on its own.
 			single, err := marshal([]clusterEvent{ev})
 			if err == nil && len(single) <= maxBody {
 				batch = append(batch, ev)
-				ids[ev.event.ID] = struct{}{}
 			}
 		}
 	}

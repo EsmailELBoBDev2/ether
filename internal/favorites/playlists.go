@@ -83,6 +83,45 @@ func (p *Playlists) List(ctx context.Context, uid int64) ([]core.Playlist, error
 	return items, nil
 }
 
+func (p *Playlists) LoadPlaylistMembers(ctx context.Context, uid int64, headers []core.Playlist) ([]core.Playlist, error) {
+	loader, ok := p.Base.(interface {
+		LoadPlaylistMembers(context.Context, int64, []core.Playlist) ([]core.Playlist, error)
+	})
+	if !ok {
+		out := make([]core.Playlist, 0, len(headers))
+		for _, header := range headers {
+			pl, err := p.Get(ctx, uid, header.Key)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, *pl)
+		}
+		return out, nil
+	}
+	out, err := loader.LoadPlaylistMembers(ctx, uid, headers)
+	if err != nil || len(out) == 0 {
+		return out, err
+	}
+	fav, err := p.favorite(ctx, uid)
+	if errors.Is(err, core.ErrNotFound) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Key == fav.Key {
+			pl, err := p.project(ctx, uid, &out[i])
+			if err != nil {
+				return nil, err
+			}
+			out[i] = *pl
+			break
+		}
+	}
+	return out, nil
+}
+
 // ListHeaders lists the viewer's playlists without their items, with the
 // favorites playlist's date as List projects it; Get reads one with its
 // items.

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -134,6 +133,15 @@ func (s *State) List(ctx context.Context, userID int64) ([]core.Playlist, error)
 	if err != nil || len(out) == 0 {
 		return out, err
 	}
+	return s.LoadPlaylistMembers(ctx, userID, out)
+}
+
+// LoadPlaylistMembers fills a selected set of playlist headers in their order.
+func (s *State) LoadPlaylistMembers(ctx context.Context, userID int64, headers []core.Playlist) ([]core.Playlist, error) {
+	if len(headers) == 0 {
+		return headers, nil
+	}
+	out := append([]core.Playlist(nil), headers...)
 	byID := make(map[int64]int, len(out))
 	args := make([]any, 0, len(out))
 	for i := range out {
@@ -148,8 +156,8 @@ func (s *State) List(ctx context.Context, userID int64) ([]core.Playlist, error)
 	array := s.playlistArrayAggregate()
 	for chunk := range store.Chunks(args, 400) {
 		rows, err := s.db.QueryContext(ctx, `SELECT playlist_id,`+array+`(rating_key ORDER BY position),`+
-			array+`(item_id ORDER BY position) FROM state_playlist_items WHERE playlist_id IN (`+
-			store.Placeholders(len(chunk))+`) GROUP BY playlist_id`, chunk...)
+			array+`(item_id ORDER BY position) FROM state_playlist_items WHERE playlist_id IN (SELECT id FROM state_playlists WHERE user_id=? AND id IN (`+
+			store.Placeholders(len(chunk))+`)) GROUP BY playlist_id`, append([]any{userID}, chunk...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -488,6 +496,9 @@ func (v playlistsView) List(ctx context.Context, userID int64) ([]core.Playlist,
 func (v playlistsView) ListHeaders(ctx context.Context, userID int64) ([]core.Playlist, error) {
 	return v.s.ListHeaders(ctx, userID)
 }
+func (v playlistsView) LoadPlaylistMembers(ctx context.Context, userID int64, headers []core.Playlist) ([]core.Playlist, error) {
+	return v.s.LoadPlaylistMembers(ctx, userID, headers)
+}
 func (v playlistsView) GetHeader(ctx context.Context, userID int64, key core.RatingKey) (*core.Playlist, error) {
 	return v.s.GetPlaylistHeader(ctx, userID, key)
 }
@@ -721,7 +732,7 @@ func (v playlistsView) MutatePlaylist(ctx context.Context, userID int64, key cor
 	if n == 0 {
 		return nil, 0, core.ErrNotFound
 	}
-	pl, err := v.s.loadPlaylistFrom(ctx, tx, userID, id)
+	pl, err := loadPlaylistHeader(ctx, tx, userID, id)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -732,78 +743,11 @@ func (v playlistsView) MutatePlaylist(ctx context.Context, userID int64, key cor
 	if err != nil {
 		return nil, 0, err
 	}
-	changed := 0
-	switch m.Operation {
-	case "add":
-		if m.MaxItems > 0 && len(m.Items) > 0 && len(entries)+len(m.Items) > m.MaxItems {
-			return nil, 0, core.ErrPlaylistTooLarge
-		}
-		for _, key := range m.Items {
-			entries = append(entries, playlistEntry{key: key})
-		}
-		changed = len(m.Items)
-	case "clear":
-		entries = nil
-	case "remove":
-		ids := make(map[int64]struct{}, len(m.ItemIDs)+1)
-		for _, id := range m.ItemIDs {
-			ids[id] = struct{}{}
-		}
-		if m.ItemID != 0 {
-			ids[m.ItemID] = struct{}{}
-		}
-		if len(ids) == 0 {
-			return nil, 0, core.ErrNotFound
-		}
-		kept := entries[:0]
-		for _, entry := range entries {
-			if _, remove := ids[entry.id]; remove {
-				changed++
-			} else {
-				kept = append(kept, entry)
-			}
-		}
-		if changed != len(ids) {
-			return nil, 0, core.ErrNotFound
-		}
-		entries = kept
-	case "move":
-		from := slices.IndexFunc(entries, func(e playlistEntry) bool { return e.id == m.ItemID })
-		if from < 0 {
-			return nil, 0, core.ErrNotFound
-		}
-		to := 0
-		if m.AfterID != 0 || m.BeforeID != 0 {
-			anchor := m.AfterID
-			if m.BeforeID != 0 {
-				anchor = m.BeforeID
-			}
-			to = slices.IndexFunc(entries, func(e playlistEntry) bool { return e.id == anchor })
-			if to < 0 {
-				return nil, 0, core.ErrNotFound
-			}
-			if from == to || m.KeepOrder {
-				break
-			}
-			if m.AfterID != 0 {
-				to++
-			}
-			if from < to {
-				to--
-			}
-		}
-		if len(m.VisibleFront) > 0 {
-			visible := make(map[int64]bool, len(m.VisibleFront))
-			for _, id := range m.VisibleFront {
-				visible[id] = true
-			}
-			to = slices.IndexFunc(entries, func(e playlistEntry) bool { return visible[e.id] })
-		}
-		item := entries[from]
-		entries = slices.Delete(entries, from, from+1)
-		entries = slices.Insert(entries, to, item)
-	default:
-		return nil, 0, fmt.Errorf("unsupported playlist operation")
+	entries, changed, err := core.ApplyPlaylistMutation(entries, m,
+		func(e playlistEntry) int64 { return e.id },
+		func(key core.RatingKey) playlistEntry { return playlistEntry{key: key} })
+	if err != nil {
+		return nil, 0, err
 	}
 	if err := rewritePlaylistEntries(ctx, tx, id, entries, now); err != nil {
 		return nil, 0, err

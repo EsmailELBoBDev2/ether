@@ -60,7 +60,12 @@ func (s *Service) Playlists(ctx context.Context, viewer *core.Viewer, q frontend
 	}
 	start, end := playlistPage(len(owned), q.Offset, q.Limit)
 	page := owned[start:end]
-	if paged {
+	if loader, ok := s.d.Playlists.(frontend.PlaylistMemberLoader); paged && ok {
+		page, err = loader.LoadPlaylistMembers(ctx, v.ID, page)
+		if err != nil {
+			return frontend.PlaylistPage{}, err
+		}
+	} else if paged {
 		for i, pl := range page {
 			full, err := s.ownedPlaylist(ctx, v, pl.Key)
 			if err != nil {
@@ -95,18 +100,9 @@ func (s *Service) PlaylistSummary(ctx context.Context, viewer *core.Viewer, key 
 	if err != nil {
 		return nil, err
 	}
-	if s.d.Playlists == nil || key.Kind() != core.KindPlaylist {
-		return nil, core.ErrNotFound
-	}
-	playlist, err := s.d.Playlists.Get(ctx, v.ID, key)
+	playlist, err := s.ownedPlaylist(ctx, v, key)
 	if err != nil {
 		return nil, err
-	}
-	if err != nil {
-		return nil, err
-	}
-	if playlist == nil || playlist.UserID != v.ID || playlist.Key != key {
-		return nil, core.ErrNotFound
 	}
 	visible, err := s.loadPlaylistTitles(ctx, v, playlist.Items, true)
 	if err != nil {
@@ -332,15 +328,12 @@ func (s *Service) AddViewerPlaylistEntries(ctx context.Context, viewer *core.Vie
 }
 
 func (s *Service) RemovePlaylistItem(ctx context.Context, viewer *core.Viewer, key core.RatingKey, index int) error {
-	ctx = core.WithCatalogViewer(ctx, viewer)
-	v, playlist, raw, err := s.visiblePlaylist(ctx, viewer, key)
-	if err != nil {
-		return err
-	}
-	if index < 0 || index >= len(raw) {
-		return frontend.ErrBadPlaylist
-	}
-	return s.d.Playlists.Remove(ctx, v.ID, playlist.Key, raw[index])
+	return s.EditPlaylistEntries(ctx, viewer, key, func(entries []frontend.PlaylistEntry) (core.PlaylistMutation, error) {
+		if index < 0 || index >= len(entries) {
+			return core.PlaylistMutation{}, frontend.ErrBadPlaylist
+		}
+		return core.PlaylistMutation{Operation: "remove", ItemID: entries[index].StorageID}, nil
+	})
 }
 
 // EditPlaylistEntries translates visible entries into an identity-addressed
@@ -384,18 +377,21 @@ func (s *Service) RemoveViewerPlaylistEntry(ctx context.Context, viewer *core.Vi
 }
 
 func (s *Service) MovePlaylistItem(ctx context.Context, viewer *core.Viewer, key core.RatingKey, from, to int) error {
-	ctx = core.WithCatalogViewer(ctx, viewer)
-	v, playlist, raw, err := s.visiblePlaylist(ctx, viewer, key)
-	if err != nil {
-		return err
-	}
-	if from < 0 || to < 0 || from >= len(raw) || to >= len(raw) {
-		return frontend.ErrBadPlaylist
-	}
-	if from == to {
-		return nil
-	}
-	return s.d.Playlists.Move(ctx, v.ID, playlist.Key, raw[from], raw[to])
+	return s.EditPlaylistEntries(ctx, viewer, key, func(entries []frontend.PlaylistEntry) (core.PlaylistMutation, error) {
+		if from < 0 || to < 0 || from >= len(entries) || to >= len(entries) {
+			return core.PlaylistMutation{}, frontend.ErrBadPlaylist
+		}
+		edit := core.PlaylistMutation{Operation: "move", ItemID: entries[from].StorageID}
+		if from > to {
+			edit.BeforeID = entries[to].StorageID
+		} else {
+			edit.AfterID = entries[to].StorageID
+		}
+		if entries[to].StorageID == 0 {
+			return core.PlaylistMutation{}, core.ErrNotFound
+		}
+		return edit, nil
+	})
 }
 
 // MoveViewerPlaylistEntry moves an entry to the visible front or after the
@@ -554,19 +550,6 @@ func (s *Service) mutablePlaylist(ctx context.Context, viewer *core.Viewer, key 
 		return nil, nil, frontend.ErrPlaylistReadOnly
 	}
 	return v, playlist, nil
-}
-
-func (s *Service) visiblePlaylist(ctx context.Context, viewer *core.Viewer, key core.RatingKey) (*core.User, *core.Playlist, []int, error) {
-	ctx = core.WithCatalogViewer(ctx, viewer)
-	v, playlist, err := s.mutablePlaylist(ctx, viewer, key)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	_, raw, err := s.visiblePlaylistIndexes(ctx, v, playlist.Items)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return v, playlist, raw, nil
 }
 
 func (s *Service) ownedPlaylist(ctx context.Context, v *core.User, key core.RatingKey) (*core.Playlist, error) {

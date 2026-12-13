@@ -125,6 +125,7 @@ func (i *instance) playlist(w http.ResponseWriter, r *http.Request) {
 }
 
 func (i *instance) playlistItems(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(frontend.WithoutSynchronousArtworkMetadata(r.Context()))
 	viewer, library, ok := i.playlistLibrary(r)
 	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)

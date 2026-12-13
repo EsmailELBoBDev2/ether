@@ -3,6 +3,7 @@ package plex
 import (
 	"cmp"
 	"context"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -452,9 +453,12 @@ func (s *Server) playlistItemRows(ctx context.Context, pr *Request, pl *frontend
 	}
 	if len(filterQuery) > 0 && len(selected) > 0 {
 		allowed := map[frontend.RatingKey]bool{}
-		groups := map[frontend.MediaType][]frontend.RatingKey{}
+		groups := map[frontend.MediaType]map[frontend.RatingKey]struct{}{}
 		for _, t := range selected {
-			groups[t.Type] = append(groups[t.Type], t.Key)
+			if groups[t.Type] == nil {
+				groups[t.Type] = map[frontend.RatingKey]struct{}{}
+			}
+			groups[t.Type][t.Key] = struct{}{}
 		}
 		for typ, keys := range groups {
 			sec, ok := s.sectionFor(typ)
@@ -462,14 +466,22 @@ func (s *Server) playlistItemRows(ctx context.Context, pr *Request, pl *frontend
 				continue
 			}
 			br := s.parseBrowse(ctx, sec, typ, pr.User, filterQuery, filterQuery.Encode())
-			br.q.Filter.IncludeKeys = keys
-			br.q.Limit = maxExpand
-			page, err := s.catalog().Browse(ctx, br.q)
-			if err != nil {
-				return playlistRows{}, err
+			if br.none {
+				continue
 			}
-			for _, t := range page.Items {
-				allowed[t.Key] = true
+			br.q.Filter = s.browseSelection(pr, br)
+			br.q.SuppressExpand = true
+			br.q.NoTotal = true
+			for chunk := range slices.Chunk(slices.Collect(maps.Keys(keys)), 200) {
+				br.q.Filter.IncludeKeys = chunk
+				br.q.Limit = len(chunk)
+				page, err := s.catalog().Browse(ctx, br.q)
+				if err != nil {
+					return playlistRows{}, err
+				}
+				for _, t := range page.Items {
+					allowed[t.Key] = true
+				}
 			}
 		}
 		kept := selected[:0]

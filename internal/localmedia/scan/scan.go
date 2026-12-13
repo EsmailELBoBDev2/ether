@@ -366,7 +366,6 @@ type scanRun struct {
 	pendingInDir int
 	moves        *moveBuffer
 	now          time.Time
-	emitErr      error
 	offline      bool
 	ignoreStack  []cachedIgnore
 	links        LinkResolver

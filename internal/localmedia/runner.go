@@ -241,6 +241,28 @@ func (a scanStateAdapter) Files(rootID, dirRel string) ([]scan.Entry, error) {
 	return out, nil
 }
 
+func (a scanStateAdapter) FileByKey(rootID string, key scan.FileKey) (scan.Entry, bool, error) {
+	ctx, id, err := a.ctx(rootID)
+	if err != nil {
+		return scan.Entry{}, false, err
+	}
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath, kind FROM local_files
+		WHERE root_id=? AND (key_volume<>0 OR key_index<>0) AND key_volume=? AND key_index=? LIMIT 2`,
+		id, int64(key.Volume), int64(key.Index))
+	if err != nil {
+		return scan.Entry{}, false, err
+	}
+	defer func() { _ = rows.Close() }()
+	e := scan.Entry{RootID: rootID, Key: key}
+	if !rows.Next() {
+		return scan.Entry{}, false, rows.Err()
+	}
+	if err := rows.Scan(&e.RelPath, &e.DiskRelPath, &e.Kind); err != nil {
+		return scan.Entry{}, false, err
+	}
+	return e, !rows.Next(), rows.Err()
+}
+
 func (a scanStateAdapter) Dirs(rootID, parentRel string) ([]string, error) {
 	ctx, id, err := a.ctx(rootID)
 	if err != nil {

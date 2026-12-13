@@ -273,9 +273,10 @@ type selectionPlan struct {
 	Candidates       []candidate
 	Shows            map[core.RatingKey]bool
 	UnavailableShows map[core.RatingKey]bool
+	CompletionError  error
 }
 
-func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTitles int) (selectionPlan, error) {
+func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTitles int, intents ...WarmIntent) (selectionPlan, error) {
 	s, err := m.learn(ctx, cfg)
 	if err != nil {
 		return selectionPlan{}, err
@@ -447,15 +448,13 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 			out = append(out, ec)
 		}
 	}
-	if m.deps.WatchlistIntents != nil {
-		intents, err := m.deps.WatchlistIntents(ctx)
+	var completionErr error
+	if len(intents) > 0 {
+		watchlist, ackErr, err := m.watchlistCandidates(ctx, cfg, intents)
 		if err != nil {
-			return selectionPlan{}, err
+			return selectionPlan{CompletionError: ackErr}, err
 		}
-		watchlist, err := m.watchlistCandidates(ctx, cfg, intents)
-		if err != nil {
-			return selectionPlan{}, err
-		}
+		completionErr = ackErr
 		out = append(out, watchlist...)
 	}
 	sortCandidates(out)
@@ -478,7 +477,7 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 	m.status.Selection = preview
 	m.status.Viewers = s.count
 	m.mu.Unlock()
-	return selectionPlan{Candidates: out, Shows: plannedShows, UnavailableShows: unavailableShows}, nil
+	return selectionPlan{Candidates: out, Shows: plannedShows, UnavailableShows: unavailableShows, CompletionError: completionErr}, nil
 }
 func sortCandidates(v []candidate) {
 	sort.SliceStable(v, func(i, j int) bool {

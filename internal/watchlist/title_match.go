@@ -47,10 +47,14 @@ func RekeyTitle(ctx context.Context, tx *sql.Tx, old, next *core.Title, ranges [
 	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE item_key=?`, int64(old.Key)); err != nil {
 		return err
 	}
-	// The warm consumer reads newest first, so retain the newest intent.
-	if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_warm_intents(user_id,item_key,added)
-		SELECT user_id,?,added FROM watchlist_warm_intents WHERE item_key=?
-		ON CONFLICT(user_id,item_key) DO UPDATE SET added=CASE WHEN watchlist_warm_intents.added>excluded.added THEN watchlist_warm_intents.added ELSE excluded.added END`, next.Key, old.Key); err != nil {
+	// Keep the newest event and earliest due time. A pending receipt for
+	// either input must leave the combined work queued.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_warm_intents(user_id,item_key,added,revision,next_attempt)
+		SELECT user_id,?,added,?,next_attempt FROM watchlist_warm_intents WHERE item_key=?
+		ON CONFLICT(user_id,item_key) DO UPDATE SET
+			added=CASE WHEN watchlist_warm_intents.added>excluded.added THEN watchlist_warm_intents.added ELSE excluded.added END,
+			revision=watchlist_warm_intents.revision+1,
+			next_attempt=CASE WHEN watchlist_warm_intents.next_attempt<excluded.next_attempt THEN watchlist_warm_intents.next_attempt ELSE excluded.next_attempt END`, next.Key, warmRevision(), old.Key); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_warm_intents WHERE item_key=?`, old.Key); err != nil {

@@ -3,6 +3,8 @@ package cachefill
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -13,30 +15,32 @@ import (
 // WarmIntent is created only by a watchlist add or first availability event.
 // Acknowledging an intent never changes watch state or watchlist membership.
 type WarmIntent struct {
-	UserID int64
-	User   core.User
-	Key    core.RatingKey
-	Added  time.Time
+	UserID   int64
+	Revision int64
+	User     core.User
+	Key      core.RatingKey
+	Added    time.Time
 }
 
-func (m *Manager) watchlistCandidates(ctx context.Context, _ config.Cache, intents []WarmIntent) ([]candidate, error) {
+func (m *Manager) watchlistCandidates(ctx context.Context, _ config.Cache, intents []WarmIntent) ([]candidate, error, error) {
 	var out []candidate
+	var ackErr error
 	if m.deps.State == nil {
-		return out, nil
+		return out, nil, nil
 	}
 	now := m.deps.Now()
 	for _, intent := range intents {
 		if intent.User.ID <= 0 {
-			m.finishIntent(ctx, intent)
+			ackErr = errors.Join(ackErr, m.finishIntent(ctx, intent))
 			continue
 		}
 		history, err := m.deps.State.History(ctx, intent.User.ID, time.Time{}, 2000)
 		if err != nil {
-			return nil, err
+			return nil, ackErr, err
 		}
 		progress, err := m.deps.State.InProgress(ctx, intent.User.ID, 200)
 		if err != nil {
-			return nil, err
+			return nil, ackErr, err
 		}
 		root := m.episodePosition(ctx, intent.Key).show
 		if root == 0 {
@@ -73,7 +77,7 @@ func (m *Manager) watchlistCandidates(ctx context.Context, _ config.Cache, inten
 			setCursor(p.Key, at, true)
 		}
 		if !active {
-			m.finishIntent(ctx, intent)
+			ackErr = errors.Join(ackErr, m.finishIntent(ctx, intent))
 			continue
 		}
 		// A primary-key range lookup includes old/imported watch state even when
@@ -81,28 +85,28 @@ func (m *Manager) watchlistCandidates(ctx context.Context, _ config.Cache, inten
 		if root.Kind() == core.KindShow && m.deps.WatchlistPosition != nil {
 			st, err := m.deps.WatchlistPosition(ctx, intent.User.ID, root)
 			if err != nil {
-				return nil, err
+				return nil, ackErr, err
 			}
 			setCursor(st.Key, watchTime(st), st.ViewOffset > 0)
 		}
 		title, err := m.deps.Catalog.CachedTitle(ctx, root)
 		if err != nil || title == nil {
 			if title == nil && (err == nil || errors.Is(err, core.ErrNotFound)) {
-				m.finishIntent(ctx, intent)
+				ackErr = errors.Join(ackErr, m.finishIntent(ctx, intent))
 			}
 			continue
 		}
 		if title.Adult || !title.IsReleased(now) || (m.deps.Allowed != nil && !m.deps.Allowed(&intent.User, title)) {
-			m.finishIntent(ctx, intent)
+			ackErr = errors.Join(ackErr, m.finishIntent(ctx, intent))
 			continue
 		}
 		if title.Type == core.TypeShow {
 			title, err = m.watchlistEpisode(ctx, *title, pos, intent.User.ID, now)
 			if err != nil {
-				return nil, err
+				return nil, ackErr, err
 			}
 			if title == nil {
-				m.finishIntent(ctx, intent)
+				ackErr = errors.Join(ackErr, m.finishIntent(ctx, intent))
 				continue
 			}
 		}
@@ -111,7 +115,7 @@ func (m *Manager) watchlistCandidates(ctx context.Context, _ config.Cache, inten
 		}
 		out = append(out, candidate{Title: *title, priority: 1, intent: &intent, Selection: Selection{Key: title.Key, Title: displayTitle(*title), Type: title.Type, Reason: "Watchlist", ReasonCodes: []string{"watchlist"}}})
 	}
-	return out, nil
+	return out, ackErr, nil
 }
 
 // watchlistEpisode walks the released episodes of this one show. A fully
@@ -168,11 +172,66 @@ func (m *Manager) watchlistEpisode(ctx context.Context, show core.Title, pos cur
 	return nil, ctx.Err()
 }
 
-func (m *Manager) finishIntent(ctx context.Context, intent WarmIntent) {
-	if m.deps.WatchlistDone != nil {
-		_ = m.deps.WatchlistDone(ctx, intent)
-	}
+var errWatchlistCompletion = errors.New("Could not update the watchlist warm queue")
+
+// A receipt carries only the identity needed to acknowledge a processed event.
+type warmReceipt struct {
+	UserID   int64          `json:"userId"`
+	Key      core.RatingKey `json:"key"`
+	Revision int64          `json:"revision"`
 }
+
+func (intent WarmIntent) receipt() warmReceipt {
+	return warmReceipt{UserID: intent.UserID, Key: intent.Key, Revision: intent.Revision}
+}
+
+func (m *Manager) hasReceipt(intent WarmIntent) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Contains(m.receipts, intent.receipt())
+}
+
+func (m *Manager) finishIntent(ctx context.Context, intent WarmIntent) error {
+	if m.deps.WatchlistDone == nil {
+		return nil
+	}
+	if err := m.deps.WatchlistDone(ctx, intent); err != nil {
+		m.mu.Lock()
+		m.receipts = append(m.receipts, intent.receipt())
+		m.mu.Unlock()
+		return errors.Join(fmt.Errorf("%w: %w", errWatchlistCompletion, err), m.save())
+	}
+	return nil
+}
+
+// Retry queue writes before planning, even if the completed download has
+// since left the shelf. A receipt can only consume the revision it handled.
+func (m *Manager) retryReceipts(ctx context.Context) error {
+	if m.deps.WatchlistDone == nil {
+		return nil
+	}
+	m.mu.Lock()
+	receipts := slices.Clone(m.receipts)
+	m.mu.Unlock()
+	var retryErr error
+	remaining := make([]warmReceipt, 0, len(receipts))
+	for _, r := range receipts {
+		if err := m.deps.WatchlistDone(ctx, WarmIntent{UserID: r.UserID, Key: r.Key, Revision: r.Revision}); err != nil {
+			remaining = append(remaining, r)
+			retryErr = errors.Join(retryErr, fmt.Errorf("%w: %w", errWatchlistCompletion, err))
+		}
+	}
+	if len(remaining) != len(receipts) {
+		m.mu.Lock()
+		m.receipts = remaining
+		m.mu.Unlock()
+		if err := m.save(); err != nil {
+			retryErr = errors.Join(retryErr, fmt.Errorf("%w: %w", errWatchlistCompletion, err))
+		}
+	}
+	return retryErr
+}
+
 func (m *Manager) enabled(c config.Cache) bool {
 	m.mu.Lock()
 	pending := m.intentPass

@@ -3,10 +3,11 @@ package ratings
 import (
 	"context"
 	"encoding/json"
-	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/go-chi/chi/v5"
 	"net/http"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/go-chi/chi/v5"
 )
 
 // Router is owner-only; a catalog is supplied for explicit cache warming.
@@ -72,6 +73,9 @@ func (s *Service) Router(cat core.Catalog) http.Handler {
 		if e != nil {
 			http.Error(w, e.Error(), 502)
 			return
+		}
+		if len(v) > 0 {
+			v = CanonicalBadges(v)
 		}
 		reply(w, v)
 	})

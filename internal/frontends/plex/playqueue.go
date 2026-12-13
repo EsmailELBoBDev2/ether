@@ -38,6 +38,10 @@ type playlistQueueWindowReader interface {
 	QueueWindow(context.Context, int64, frontend.RatingKey, frontend.RatingKey, int) (*frontend.Playlist, int, int, error)
 }
 
+type playlistQueueShuffleReader interface {
+	ShuffleQueueWindow(context.Context, int64, frontend.RatingKey, frontend.RatingKey, uint64, int) (*frontend.Playlist, []int, int, error)
+}
+
 func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 	// URI expansion and visibility reads also repeat viewer and show facts.
 	r = r.WithContext(reqmemo.With(r.Context()))
@@ -74,6 +78,8 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 	var plKey frontend.RatingKey
 	var plTitle string
 	var playlistBefore, playlistAfter int
+	var shuffleSeed uint64
+	var shuffleOrder []int
 	uri := q.Get("uri")
 	playlistID := q.Get("playlistID")
 	if playlistID == "" && uri != "" {
@@ -91,7 +97,17 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var pl *frontend.Playlist
-		if load, ok := s.playlists().(playlistQueueWindowReader); ok && k.Kind() == frontend.KindPlaylist {
+		if shuffle && k.Kind() == frontend.KindPlaylist {
+			shuffleSeed = rand.Uint64()
+			if load, ok := s.playlists().(playlistQueueShuffleReader); ok {
+				pl, shuffleOrder, playlistAfter, err = load.ShuffleQueueWindow(ctx, pr.User.ID, k, start, shuffleSeed, maxExpand)
+			} else {
+				pl, err = s.queuePlaylist(ctx, pr, k)
+				if err == nil && pl.SmartURI == "" {
+					pl, shuffleOrder, playlistAfter, err = frontend.ShufflePlaylistWindow(pl, start, shuffleSeed, maxExpand)
+				}
+			}
+		} else if load, ok := s.playlists().(playlistQueueWindowReader); ok && k.Kind() == frontend.KindPlaylist {
 			pl, playlistBefore, playlistAfter, err = load.QueueWindow(ctx, pr.User.ID, k, start, maxExpand)
 		} else {
 			pl, err = s.queuePlaylist(ctx, pr, k)
@@ -236,7 +252,9 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 		if prefixAt >= 0 {
 			p.Selected = prefixAt // playback starts with the first trailer
 		}
-		if shuffle && len(p.Items) > 0 {
+		if len(shuffleOrder) > 1 {
+			p.StartPlaylistShuffle(shuffleSeed, shuffleOrder)
+		} else if shuffle && len(p.Items) > 0 {
 			// Creation chooses a new starting item. The shared shuffle keeps
 			// the selection fixed for shuffling an already playing queue.
 			p.Selected = rand.IntN(len(p.Items))
@@ -646,7 +664,7 @@ func (s *Server) handlePlayQueueMutate(op string) http.HandlerFunc {
 				p.Selected = 0
 				p.BaseOffset = 0
 				p.TailCount = 0
-				p.Original, p.Shuffled = nil, false
+				p.Original, p.Shuffled, p.ShuffleSeed = nil, false, 0
 				p.ReanchorAdded()
 				p.Version++
 			case "remove":

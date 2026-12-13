@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"cmp"
 	"context"
 	crand "crypto/rand"
 	"database/sql"
@@ -11,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -494,6 +496,7 @@ type PlayQueue struct {
 	BaseOffset       int         // items preceding Items[0] when windowed to PlaylistExpandLimit
 	TailCount        int         // items following Items[len-1] when windowed to PlaylistExpandLimit
 	Shuffled         bool
+	ShuffleSeed      uint64 // seed for a stored playlist shuffle
 	SourceURI        string
 	PlaylistID       core.RatingKey
 	PlaylistTitle    string
@@ -524,6 +527,7 @@ type storedQueue struct {
 	BaseOffset    int            `json:"baseOffset,omitempty"`
 	TailCount     int            `json:"tailCount,omitempty"`
 	Shuffled      bool           `json:"shuffled,omitempty"`
+	ShuffleSeed   uint64         `json:"shuffleSeed,omitempty"`
 	SourceURI     string         `json:"sourceURI,omitempty"`
 	PlaylistID    core.RatingKey `json:"playlistID,omitempty"`
 	PlaylistTitle string         `json:"playlistTitle,omitempty"`
@@ -553,7 +557,7 @@ func fromStored(items []storedItem) []QueueItem {
 
 func EncodeQueue(q *PlayQueue) (string, error) {
 	b, err := json.Marshal(storedQueue{ClientID: q.ClientID, Items: toStored(q.Items), Original: toStored(q.Original),
-		Selected: q.Selected, BaseOffset: q.BaseOffset, TailCount: q.TailCount, Shuffled: q.Shuffled, SourceURI: q.SourceURI, PlaylistID: q.PlaylistID,
+		Selected: q.Selected, BaseOffset: q.BaseOffset, TailCount: q.TailCount, Shuffled: q.Shuffled, ShuffleSeed: q.ShuffleSeed, SourceURI: q.SourceURI, PlaylistID: q.PlaylistID,
 		PlaylistTitle: q.PlaylistTitle, Version: q.Version, LastAdded: q.LastAdded, LiveSession: q.LiveSession})
 	return string(b), err
 }
@@ -564,11 +568,82 @@ func DecodeQueue(id, userID, rev, updated int64, data string) (*PlayQueue, error
 		return nil, err
 	}
 	q := &PlayQueue{ID: id, UserID: userID, ClientID: sq.ClientID, Items: fromStored(sq.Items),
-		Original: fromStored(sq.Original), Selected: sq.Selected, BaseOffset: sq.BaseOffset, TailCount: sq.TailCount, Shuffled: sq.Shuffled, SourceURI: sq.SourceURI,
+		Original: fromStored(sq.Original), Selected: sq.Selected, BaseOffset: sq.BaseOffset, TailCount: sq.TailCount, Shuffled: sq.Shuffled, ShuffleSeed: sq.ShuffleSeed, SourceURI: sq.SourceURI,
 		PlaylistID: sq.PlaylistID, PlaylistTitle: sq.PlaylistTitle, Version: sq.Version, LastAdded: sq.LastAdded, LiveSession: sq.LiveSession,
 		UpdatedAt: time.UnixMilli(updated), Rev: rev}
 	q.repairAddedAnchor()
 	return q, nil
+}
+
+// InsertQueueItems uses occurrence IDs so repeated keys can appear in
+// independent positions in both the active queue and the unshuffled order.
+func (p *PlayQueue) InsertQueueItems(items []QueueItem, next bool) {
+	if len(items) == 0 {
+		return
+	}
+	items = slices.Clone(items)
+	for i := range items {
+		items[i].Added = true
+	}
+	selected := p.selectedItemID()
+	p.Items = insertQueueItems(p.Items, selected, items, next)
+	if p.Shuffled {
+		p.Original = insertQueueItems(p.Original, selected, items, next)
+	}
+	if !next {
+		p.LastAdded = items[len(items)-1].ID
+	}
+	p.Version++
+}
+
+func (p *PlayQueue) selectedItemID() int64 {
+	if p.Selected >= 0 && p.Selected < len(p.Items) {
+		return p.Items[p.Selected].ID
+	}
+	return 0
+}
+
+func insertQueueItems(order []QueueItem, selected int64, items []QueueItem, next bool) []QueueItem {
+	at := QueueItemIndex(order, selected) + 1
+	if !next {
+		for at < len(order) && order[at].Added {
+			at++
+		}
+	}
+	return slices.Insert(order, at, items...)
+}
+
+func queuedAfterSelection(p *PlayQueue) []QueueItem {
+	start := min(len(p.Items), max(0, p.Selected+1))
+	end := start
+	for end < len(p.Items) && p.Items[end].Added {
+		end++
+	}
+	return p.Items[start:end]
+}
+
+// ShufflePlaylistWindow handles playlist sources that already provide all
+// their members in memory.
+func ShufflePlaylistWindow(pl *Playlist, start RatingKey, seed uint64, limit int) (*Playlist, []int, int, error) {
+	return core.ShufflePlaylistWindow(pl, start, seed, limit)
+}
+
+// StartPlaylistShuffle records the original order of the materialized
+// occurrences. The visible items are already in seeded playlist order.
+func (p *PlayQueue) StartPlaylistShuffle(seed uint64, ordinals []int) {
+	indices := make([]int, len(ordinals))
+	for i := range indices {
+		indices[i] = i
+	}
+	slices.SortFunc(indices, func(a, b int) int { return cmp.Compare(ordinals[a], ordinals[b]) })
+	p.Original = make([]QueueItem, len(indices))
+	for i, index := range indices {
+		p.Original[i] = p.Items[index]
+	}
+	p.Selected = 0
+	p.ShuffleSeed = seed
+	p.Shuffled = true
+	p.Version++
 }
 
 func ShuffleQueue(p *PlayQueue) {
@@ -577,11 +652,13 @@ func ShuffleQueue(p *PlayQueue) {
 	}
 	p.Original = append([]QueueItem(nil), p.Items...)
 	sel := p.Items[p.Selected]
-	rest := append(append([]QueueItem(nil), p.Items[:p.Selected]...), p.Items[p.Selected+1:]...)
+	queued := queuedAfterSelection(p)
+	rest := append(slices.Clone(p.Items[:p.Selected]), p.Items[p.Selected+1+len(queued):]...)
 	rand.Shuffle(len(rest), func(i, j int) { rest[i], rest[j] = rest[j], rest[i] })
-	p.Items = append([]QueueItem{sel}, rest...)
+	p.Items = append(append([]QueueItem{sel}, queued...), rest...)
 	p.Selected = 0
 	p.Shuffled = true
+	p.ShuffleSeed = 0
 	p.Version++
 }
 
@@ -589,39 +666,32 @@ func UnshuffleQueue(p *PlayQueue) {
 	if !p.Shuffled {
 		return
 	}
-	var sel int64
-	if p.Selected >= 0 && p.Selected < len(p.Items) {
-		// Removing every item leaves no selection to restore.
-		sel = p.Items[p.Selected].ID
-	}
-	present := map[int64]bool{}
+	sel := p.selectedItemID()
+	queued := queuedAfterSelection(p)
+	present := make(map[int64]QueueItem, len(p.Items))
 	for _, it := range p.Items {
-		present[it.ID] = true
+		present[it.ID] = it
 	}
-	var restored []QueueItem
+	for _, it := range queued {
+		delete(present, it.ID)
+	}
+	var original, missing []QueueItem
 	for _, it := range p.Original {
-		if present[it.ID] {
-			restored = append(restored, it)
+		if current, ok := present[it.ID]; ok {
+			original = append(original, current)
 			delete(present, it.ID)
 		}
 	}
 	// Older cleared queues may be missing the playing item from Original.
-	// Keep it before the items subsequently added Up Next.
-	var missing []QueueItem
 	for _, it := range p.Items {
-		if present[it.ID] {
+		if _, ok := present[it.ID]; ok {
 			missing = append(missing, it)
 		}
 	}
-	if len(missing) > 0 {
-		restored = append(missing, restored...)
-	}
-	p.Items, p.Original, p.Shuffled = restored, nil, false
-	for i, it := range p.Items {
-		if it.ID == sel {
-			p.Selected = i
-		}
-	}
+	restored := append(missing, original...)
+	p.Items = insertQueueItems(restored, sel, queued, true)
+	p.Original, p.Shuffled, p.ShuffleSeed = nil, false, 0
+	p.Selected = QueueItemIndex(p.Items, sel)
 	p.Version++
 }
 

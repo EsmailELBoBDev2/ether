@@ -666,14 +666,19 @@ func IsInProgress(ws core.WatchStatus) bool {
 	return ws.ViewOffset > 0 || isReadingInProgress(ws.Reading)
 }
 
+func init() {
+	store.Register("state", 21, `ALTER TABLE state_watch ADD COLUMN listening_completions TEXT NOT NULL DEFAULT '';`)
+}
+
 type row struct {
-	ws       core.WatchStatus
-	counted  bool
-	exists   bool  // a stored row was loaded
-	version  int64 // stored version when loaded
-	watchAt  time.Time
-	ratingAt time.Time
-	skipSave bool
+	ws                   core.WatchStatus
+	counted              bool
+	listeningCompletions string
+	exists               bool  // a stored row was loaded
+	version              int64 // stored version when loaded
+	watchAt              time.Time
+	ratingAt             time.Time
+	skipSave             bool
 }
 
 // errConflict means another writer changed the row since it was loaded.
@@ -700,18 +705,18 @@ func saveTx(ctx context.Context, tx *sql.Tx, userID int64, r row) error {
 	if r.exists {
 		res, err = tx.ExecContext(ctx, `UPDATE state_watch SET view_offset_ns=?, duration_ns=?, view_count=?, counted=?,
 		  last_viewed_at=?, user_rating=?, updated_at=?, watch_at=?, rating_at=?,
-		  reading_locator=?, reading_fraction=?, reading_label=?, reading_observed_at=?, reading_updated_at=?,
+		  reading_locator=?, reading_fraction=?, reading_label=?, reading_observed_at=?, reading_updated_at=?, listening_completions=?,
 		  version=version+1
 		  WHERE user_id=? AND rating_key=? AND version=?`,
 			int64(r.ws.ViewOffset), int64(r.ws.Duration), r.ws.ViewCount, counted, last, r.ws.UserRating, r.ws.UpdatedAt.UnixNano(), watchAt, ratingAt,
-			readLoc, readFrac, readLabel, readObs, readUpd,
+			readLoc, readFrac, readLabel, readObs, readUpd, r.listeningCompletions,
 			userID, int64(r.ws.Key), r.version)
 	} else {
 		res, err = tx.ExecContext(ctx, `INSERT INTO state_watch(user_id, rating_key, view_offset_ns, duration_ns, view_count, counted, last_viewed_at, user_rating, updated_at, watch_at, rating_at,
-		  reading_locator, reading_fraction, reading_label, reading_observed_at, reading_updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id, rating_key) DO NOTHING`,
+		  reading_locator, reading_fraction, reading_label, reading_observed_at, reading_updated_at, listening_completions)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id, rating_key) DO NOTHING`,
 			userID, int64(r.ws.Key), int64(r.ws.ViewOffset), int64(r.ws.Duration), r.ws.ViewCount, counted, last, r.ws.UserRating, r.ws.UpdatedAt.UnixNano(), watchAt, ratingAt,
-			readLoc, readFrac, readLabel, readObs, readUpd)
+			readLoc, readFrac, readLabel, readObs, readUpd, r.listeningCompletions)
 	}
 	if err != nil {
 		return err
@@ -760,8 +765,7 @@ func (s *State) GetMany(ctx context.Context, userID int64, keys []core.RatingKey
 
 func (s *State) getMany(ctx context.Context, userID int64, keys []core.RatingKey, pending map[core.RatingKey]pendingWrite) (map[core.RatingKey]core.WatchStatus, error) {
 	out := make(map[core.RatingKey]core.WatchStatus, len(keys))
-	counted := make(map[core.RatingKey]bool)
-	watchAt := make(map[core.RatingKey]time.Time)
+	saved := make(map[core.RatingKey]row, len(pending))
 	for _, k := range keys {
 		out[k] = core.WatchStatus{Key: k}
 	}
@@ -772,7 +776,7 @@ func (s *State) getMany(ctx context.Context, userID int64, keys []core.RatingKey
 	// without exceeding either driver's parameter limit.
 	{
 		q := `SELECT rating_key, view_offset_ns, duration_ns, view_count, last_viewed_at, user_rating, updated_at, counted, watch_at, rating_at,
-			reading_locator, reading_fraction, reading_label, reading_observed_at, reading_updated_at
+			reading_locator, reading_fraction, reading_label, reading_observed_at, reading_updated_at, listening_completions
 			FROM state_watch WHERE user_id=? AND rating_key IN (`
 		args := []any{userID}
 		if len(keys) > 256 {
@@ -805,17 +809,18 @@ func (s *State) getMany(ctx context.Context, userID int64, keys []core.RatingKey
 			var ws core.WatchStatus
 			var key, off, dur, last, upd, watch, rated int64
 			var wasCounted int
-			var readLoc, readLabel string
+			var readLoc, readLabel, listeningCompletions string
 			var readFrac float64
 			var readObs, readUpd int64
 			if err := rows.Scan(&key, &off, &dur, &ws.ViewCount, &last, &ws.UserRating, &upd, &wasCounted, &watch, &rated,
-				&readLoc, &readFrac, &readLabel, &readObs, &readUpd); err != nil {
+				&readLoc, &readFrac, &readLabel, &readObs, &readUpd, &listeningCompletions); err != nil {
 				rows.Close()
 				return nil, err
 			}
 			ws.Key = core.RatingKey(key)
-			counted[ws.Key] = wasCounted != 0
-			watchAt[ws.Key] = unixTime(watch)
+			if _, ok := pending[ws.Key]; ok {
+				saved[ws.Key] = row{counted: wasCounted != 0, watchAt: unixTime(watch), listeningCompletions: listeningCompletions}
+			}
 			ws.LastRatedAt = unixTime(rated)
 			ws.ViewOffset = time.Duration(off)
 			ws.Duration = time.Duration(dur)
@@ -835,7 +840,9 @@ func (s *State) getMany(ctx context.Context, userID int64, keys []core.RatingKey
 		rows.Close()
 	}
 	for k, w := range pending {
-		out[k] = overlayPending(out[k], w, counted[k], watchAt[k], s.ResumeAfter())
+		cur := saved[k]
+		cur.ws = out[k]
+		out[k] = overlayWatchActions(cur, w, s.ResumeAfter())
 	}
 	if err := s.fillParentViewed(ctx, userID, out); err != nil {
 		return nil, err
@@ -852,8 +859,7 @@ func (s *State) PageUserData(ctx context.Context, userID int64, keys []core.Rati
 		pending = s.pending.snapshot(userID, keys)
 	}
 	out := make(map[core.RatingKey]core.WatchStatus, len(keys))
-	counted := make(map[core.RatingKey]bool)
-	watchAt := make(map[core.RatingKey]time.Time)
+	saved := make(map[core.RatingKey]row, len(pending))
 	for _, key := range keys {
 		out[key] = core.WatchStatus{Key: key}
 	}
@@ -890,13 +896,13 @@ func (s *State) PageUserData(ctx context.Context, userID int64, keys []core.Rati
 			args = append(args, data)
 		}
 
-		writeIn(`SELECT 'w', rating_key, view_offset_ns, duration_ns, view_count, last_viewed_at, user_rating, updated_at, counted, watch_at, rating_at, reading_locator, reading_fraction, reading_label, reading_observed_at, reading_updated_at FROM state_watch WHERE user_id=? AND rating_key IN (`, false, userID)
+		writeIn(`SELECT 'w', rating_key, view_offset_ns, duration_ns, view_count, last_viewed_at, user_rating, updated_at, counted, watch_at, rating_at, reading_locator, reading_fraction, reading_label, reading_observed_at, reading_updated_at, listening_completions FROM state_watch WHERE user_id=? AND rating_key IN (`, false, userID)
 		// Rating keys are kind*10^15 plus a payload, so they do not fit in
 		// PostgreSQL INTEGER (int4). SQLite INTEGER is already 64-bit;
 		// BIGINT keeps both engines on that width.
-		writeIn(` UNION ALL SELECT 'f', CAST(subject_id AS BIGINT), 0, 0, 0, 0, 0, 0, 0, 0, 0, '', 0.0, '', 0, 0 FROM favorites_items WHERE viewer_id=? AND kind=? AND subject_id IN (`, true, userID, "title")
-		writeIn(` UNION ALL SELECT 'n', CAST(title_key AS BIGINT), 0, 0, 0, 0, 0, 0, 0, 0, 0, '', 0.0, '', 0, 0 FROM notinterested_titles WHERE viewer_id=? AND title_key IN (`, true, userID)
-		writeIn(` UNION ALL SELECT 'l', item_key, 0, 0, 0, 0, 0, 0, 0, 0, 0, '', 0.0, '', 0, 0 FROM watchlist_items WHERE user_id=? AND item_key IN (`, false, userID)
+		writeIn(` UNION ALL SELECT 'f', CAST(subject_id AS BIGINT), 0, 0, 0, 0, 0, 0, 0, 0, 0, '', 0.0, '', 0, 0, '' FROM favorites_items WHERE viewer_id=? AND kind=? AND subject_id IN (`, true, userID, "title")
+		writeIn(` UNION ALL SELECT 'n', CAST(title_key AS BIGINT), 0, 0, 0, 0, 0, 0, 0, 0, 0, '', 0.0, '', 0, 0, '' FROM notinterested_titles WHERE viewer_id=? AND title_key IN (`, true, userID)
+		writeIn(` UNION ALL SELECT 'l', item_key, 0, 0, 0, 0, 0, 0, 0, 0, 0, '', 0.0, '', 0, 0, '' FROM watchlist_items WHERE user_id=? AND item_key IN (`, false, userID)
 		rows, err := s.db.QueryContext(ctx, b.String(), args...)
 		if err != nil {
 			return nil, err
@@ -907,11 +913,11 @@ func (s *State) PageUserData(ctx context.Context, userID int64, keys []core.Rati
 			var views int
 			var wasCounted int
 			var rating float64
-			var readLoc, readLabel string
+			var readLoc, readLabel, listeningCompletions string
 			var readFrac float64
 			var readObs, readUpd int64
 			if err := rows.Scan(&kind, &key, &off, &dur, &views, &last, &rating, &upd, &wasCounted, &watch, &rated,
-				&readLoc, &readFrac, &readLabel, &readObs, &readUpd); err != nil {
+				&readLoc, &readFrac, &readLabel, &readObs, &readUpd, &listeningCompletions); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -919,8 +925,9 @@ func (s *State) PageUserData(ctx context.Context, userID int64, keys []core.Rati
 			status.Key = core.RatingKey(key)
 			switch kind {
 			case "w":
-				counted[status.Key] = wasCounted != 0
-				watchAt[status.Key] = unixTime(watch)
+				if _, ok := pending[status.Key]; ok {
+					saved[status.Key] = row{counted: wasCounted != 0, watchAt: unixTime(watch), listeningCompletions: listeningCompletions}
+				}
 				status.LastRatedAt = unixTime(rated)
 				status.ViewOffset = time.Duration(off)
 				status.Duration = time.Duration(dur)
@@ -949,7 +956,9 @@ func (s *State) PageUserData(ctx context.Context, userID int64, keys []core.Rati
 		rows.Close()
 	}
 	for k, w := range pending {
-		out[k] = overlayPending(out[k], w, counted[k], watchAt[k], s.ResumeAfter())
+		cur := saved[k]
+		cur.ws = out[k]
+		out[k] = overlayWatchActions(cur, w, s.ResumeAfter())
 	}
 	return out, nil
 }
@@ -1075,10 +1084,10 @@ func loadTx(ctx context.Context, tx *sql.Tx, userID int64, key core.RatingKey) (
 	var readFrac float64
 	var readObs, readUpd int64
 	err := tx.QueryRowContext(ctx, `SELECT view_offset_ns, duration_ns, view_count, counted, last_viewed_at, user_rating, updated_at, version, watch_at, rating_at,
-		reading_locator, reading_fraction, reading_label, reading_observed_at, reading_updated_at
+		reading_locator, reading_fraction, reading_label, reading_observed_at, reading_updated_at, listening_completions
 		FROM state_watch WHERE user_id=? AND rating_key=?`, userID, int64(key)).
 		Scan(&off, &dur, &r.ws.ViewCount, &counted, &last, &r.ws.UserRating, &upd, &r.version, &watchAt, &ratingAt,
-			&readLoc, &readFrac, &readLabel, &readObs, &readUpd)
+			&readLoc, &readFrac, &readLabel, &readObs, &readUpd, &r.listeningCompletions)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, nil
 	}

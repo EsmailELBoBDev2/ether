@@ -337,6 +337,7 @@ func (s *Service) deleteFileTx(ctx context.Context, tx *sql.Tx, f File, libraryI
 	for _, q := range []string{
 		`DELETE FROM local_candidates WHERE file_id=?`,
 		`DELETE FROM local_sidecars WHERE file_id=?`,
+		`DELETE FROM local_sidecar_ids WHERE file_id=?`,
 		`DELETE FROM local_file_parts WHERE file_id=?`,
 		`DELETE FROM local_file_episodes WHERE file_id=?`,
 		`DELETE FROM local_files WHERE id=?`,
@@ -936,7 +937,16 @@ func (s *Service) replaceSidecarsTx(ctx context.Context, tx *sql.Tx, fileID int6
 			return err
 		}
 	}
-	return nil
+	// Preserve the original path for every issued ID, including paths that
+	// have disappeared. The enclosing video update serializes these writes.
+	_, err := tx.ExecContext(ctx, `INSERT INTO local_sidecar_ids(file_id, relpath, sidecar_id)
+		SELECT sc.file_id, sc.relpath, ROW_NUMBER() OVER (ORDER BY sc.relpath) +
+			COALESCE((SELECT MAX(sidecar_id) FROM local_sidecar_ids WHERE file_id=?), -1)
+		FROM local_sidecars sc
+		WHERE sc.file_id=? AND `+textSidecarSQL+`
+		AND NOT EXISTS (SELECT 1 FROM local_sidecar_ids i WHERE i.file_id=sc.file_id AND i.relpath=sc.relpath)`,
+		fileID, fileID)
+	return err
 }
 
 func (s *Service) replacePartsTx(ctx context.Context, tx *sql.Tx, root Root, f File, parts []string) error {

@@ -366,6 +366,7 @@ func (s *Service) RemoveRoot(ctx context.Context, id int64, confirm bool) error 
 	stmts := []string{
 		`DELETE FROM local_candidates WHERE file_id IN (SELECT id FROM local_files WHERE root_id=?)`,
 		`DELETE FROM local_sidecars WHERE file_id IN (SELECT id FROM local_files WHERE root_id=?)`,
+		`DELETE FROM local_sidecar_ids WHERE file_id IN (SELECT id FROM local_files WHERE root_id=?)`,
 		`DELETE FROM local_file_parts WHERE file_id IN (SELECT id FROM local_files WHERE root_id=?)`,
 		`DELETE FROM local_file_episodes WHERE file_id IN (SELECT id FROM local_files WHERE root_id=?)`,
 		`DELETE FROM local_personal WHERE file_id IN (SELECT id FROM local_files WHERE root_id=?)`,

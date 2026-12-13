@@ -37,11 +37,12 @@ func (s *Service) readEpisodeSidecarBatch(ctx context.Context, batch []EpisodeSi
 		if !ok || (restricted && len(allowed) == 0) {
 			continue
 		}
-		q := cte + `SELECT ` + strconv.Itoa(i) + ` AS episode_index, f.id, f.size, sc.relpath, sc.language, sc.forced, sc.sdh, sc.is_default
+		q := cte + `SELECT ` + strconv.Itoa(i) + ` AS episode_index, f.id, f.size, sc.relpath, sc.language, sc.forced, sc.sdh, sc.is_default, i.sidecar_id
 			FROM matches m
 			JOIN local_files f ON f.id=m.id
 			JOIN local_roots r ON r.id=f.root_id
 			JOIN local_sidecars sc ON sc.file_id=f.id
+			JOIN local_sidecar_ids i ON i.file_id=sc.file_id AND i.relpath=sc.relpath
 			WHERE r.online<>0 AND f.match_state='matched' AND f.missing_since=0 AND f.unreadable=0 AND (f.size>0 OR f.kind=?)
 			AND f.kind IN (?, ?, ?) AND f.match_kind='episode'
 			AND EXISTS (SELECT 1 FROM local_file_episodes e WHERE e.file_id=f.id AND e.season=? AND e.episode=?)`
@@ -65,22 +66,17 @@ func (s *Service) readEpisodeSidecarBatch(ctx context.Context, batch []EpisodeSi
 	}
 	defer rows.Close()
 
-	previousEpisode, previousFile, index := -1, int64(0), 0
 	for rows.Next() {
-		var episode, forced, sdh, def int
+		var episode, forced, sdh, def, id int
 		var fileID, size int64
 		var sc Sidecar
-		if err := rows.Scan(&episode, &fileID, &size, &sc.RelPath, &sc.Language, &forced, &sdh, &def); err != nil {
+		if err := rows.Scan(&episode, &fileID, &size, &sc.RelPath, &sc.Language, &forced, &sdh, &def, &id); err != nil {
 			return err
 		}
-		if episode != previousEpisode || fileID != previousFile {
-			previousEpisode, previousFile, index = episode, fileID, 0
-		}
 		sc.Forced, sc.SDH, sc.Default = forced != 0, sdh != 0, def != 0
-		if stream, ok := textSidecarStream(fileID, index, sc); ok {
+		if stream, ok := textSidecarStream(fileID, id, sc); ok {
 			target := batch[episode]
 			out[target] = append(out[target], stream)
-			index++
 		}
 	}
 	return rows.Err()

@@ -130,6 +130,17 @@ CREATE INDEX local_files_probe_failed_recent ON local_files(updated_at DESC, id)
 	const v14 = `ALTER TABLE local_files ADD COLUMN arr_evidence TEXT NOT NULL DEFAULT '';`
 	store.Register("localmedia", 14, v14)
 	store.RegisterDialect("localmedia", 14, store.Postgres, v14)
+	store.Register("localmedia", sidecarIdentitySchemaVersion, sidecarIdentitySchema)
+	store.RegisterDialect("localmedia", sidecarIdentitySchemaVersion, store.Postgres, sidecarIdentitySchema)
+	store.RegisterRestore("localmedia_sidecar_ids", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return func(ctx context.Context, tx *sql.Tx) error {
+			if store.RestoreSourceVersion(ctx, "localmedia") < sidecarIdentitySchemaVersion {
+				_, err := tx.ExecContext(ctx, backfillSidecarIDs)
+				return err
+			}
+			return nil
+		}, nil
+	})
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

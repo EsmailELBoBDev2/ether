@@ -2,12 +2,14 @@ package localmedia
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -232,43 +234,53 @@ var textSidecarExts = map[string]string{
 
 // SidecarRefPrefix namespaces native local-file sidecar subtitle
 // ids inside the subtitle service's ExternalURL space:
-// "ether-subtitle:localfile-<file id>-<sidecar index>".
+// "ether-subtitle:localfile-<file id>-<sidecar id>".
 const SidecarRefPrefix = "localfile-"
 
 // SidecarRef builds the subtitle-service id for one stored sidecar.
-func SidecarRef(fileID int64, index int) string {
-	return fmt.Sprintf("%s%d-%d", SidecarRefPrefix, fileID, index)
+func SidecarRef(fileID int64, id int) string {
+	return fmt.Sprintf("%s%d-%d", SidecarRefPrefix, fileID, id)
 }
 
 // ParseSidecarRef reads a SidecarRef back.
-func ParseSidecarRef(ref string) (fileID int64, index int, ok bool) {
+func ParseSidecarRef(ref string) (fileID int64, id int, ok bool) {
 	rest, cut := strings.CutPrefix(ref, SidecarRefPrefix)
 	if !cut {
 		return 0, 0, false
 	}
-	_, err := fmt.Sscanf(rest, "%d-%d", &fileID, &index)
-	return fileID, index, err == nil && fileID > 0 && index >= 0
+	file, slot, found := strings.Cut(rest, "-")
+	fileID, fileErr := strconv.ParseInt(file, 10, 64)
+	id, idErr := strconv.Atoi(slot)
+	return fileID, id, found && fileErr == nil && idErr == nil && fileID > 0 && id >= 0
 }
 
 // SidecarStreams returns a file's stored text sidecars as external
 // subtitle streams (spec item 7), with language and forced/SDH
-// flags, in the same shape provider sidecars take. Indexes count
-// only offered (text) sidecars; OpenSidecar uses the same order.
+// flags, in the same shape provider sidecars take.
 func (s *Service) SidecarStreams(ctx context.Context, fileID int64) ([]core.StreamInfo, error) {
-	sidecars, err := s.SidecarsOf(ctx, fileID)
+	rows, err := s.db.QueryContext(ctx, `SELECT sc.relpath, sc.language, sc.forced, sc.sdh, sc.is_default, i.sidecar_id
+		FROM local_sidecars sc JOIN local_sidecar_ids i ON i.file_id=sc.file_id AND i.relpath=sc.relpath
+		WHERE sc.file_id=? ORDER BY sc.relpath`, fileID)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	var out []core.StreamInfo
-	for _, sc := range sidecars {
-		if stream, ok := textSidecarStream(fileID, len(out), sc); ok {
+	for rows.Next() {
+		var sc Sidecar
+		var forced, sdh, def, id int
+		if err := rows.Scan(&sc.RelPath, &sc.Language, &forced, &sdh, &def, &id); err != nil {
+			return nil, err
+		}
+		sc.Forced, sc.SDH, sc.Default = forced != 0, sdh != 0, def != 0
+		if stream, ok := textSidecarStream(fileID, id, sc); ok {
 			out = append(out, stream)
 		}
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
-func textSidecarStream(fileID int64, index int, sc Sidecar) (core.StreamInfo, bool) {
+func textSidecarStream(fileID int64, id int, sc Sidecar) (core.StreamInfo, bool) {
 	codec, ok := textSidecarExts[strings.ToLower(path.Ext(sc.RelPath))]
 	if !ok {
 		return core.StreamInfo{}, false
@@ -276,7 +288,7 @@ func textSidecarStream(fileID int64, index int, sc Sidecar) (core.StreamInfo, bo
 	st := core.StreamInfo{
 		Type: "subtitle", Codec: codec, Language: sc.Language,
 		Title: path.Base(sc.RelPath), Forced: sc.Forced, Default: sc.Default,
-		External: true, ExternalURL: "ether-subtitle:" + SidecarRef(fileID, index),
+		External: true, ExternalURL: "ether-subtitle:" + SidecarRef(fileID, id),
 		ProviderTitle: "Local files",
 	}
 	if sc.SDH {
@@ -286,47 +298,50 @@ func textSidecarStream(fileID int64, index int, sc Sidecar) (core.StreamInfo, bo
 	return st, true
 }
 
-// OpenSidecar opens one offered sidecar's bytes by file id and
-// offered index (see SidecarStreams).
-func (s *Service) OpenSidecar(ctx context.Context, fileID int64, index int) ([]byte, string, error) {
-	sidecars, err := s.SidecarsOf(ctx, fileID)
+// OpenSidecar opens one offered sidecar by its stable id.
+func (s *Service) OpenSidecar(ctx context.Context, fileID int64, id int) ([]byte, string, error) {
+	raw, codec, _, err := s.OpenSidecarWithLanguage(ctx, fileID, id)
+	return raw, codec, err
+}
+
+// OpenSidecarWithLanguage also returns the recorded language for text decoding.
+func (s *Service) OpenSidecarWithLanguage(ctx context.Context, fileID int64, id int) ([]byte, string, string, error) {
+	var sc Sidecar
+	err := s.db.QueryRowContext(ctx, `SELECT sc.relpath, sc.language
+		FROM local_sidecar_ids i JOIN local_sidecars sc ON sc.file_id=i.file_id AND sc.relpath=i.relpath
+		WHERE i.file_id=? AND i.sidecar_id=?`, fileID, id).Scan(&sc.RelPath, &sc.Language)
+	if err == sql.ErrNoRows {
+		return nil, "", "", core.ErrNotFound
+	}
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
+	}
+	codec, ok := textSidecarExts[strings.ToLower(path.Ext(sc.RelPath))]
+	if !ok {
+		return nil, "", "", core.ErrNotFound
 	}
 	f, err := s.GetFile(ctx, fileID)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	root, err := s.GetRoot(ctx, f.RootID)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	if !root.Online || !f.MissingSince.IsZero() {
-		return nil, "", ErrRootOffline
+		return nil, "", "", ErrRootOffline
 	}
-	n := -1
-	for _, sc := range sidecars {
-		codec, ok := textSidecarExts[strings.ToLower(path.Ext(sc.RelPath))]
-		if !ok {
-			continue
-		}
-		n++
-		if n != index {
-			continue
-		}
-		full := filepath.Join(root.Path, filepath.FromSlash(sc.RelPath))
-		file, err := s.fileOpener(ctx, root)(full)
-		if err != nil {
-			return nil, "", core.ErrNotAvailable
-		}
-		defer file.Close()
-		data, err := io.ReadAll(file)
-		if err != nil {
-			return nil, "", core.ErrNotAvailable
-		}
-		return data, codec, nil
+	full := filepath.Join(root.Path, filepath.FromSlash(sc.RelPath))
+	file, err := s.fileOpener(ctx, root)(full)
+	if err != nil {
+		return nil, "", "", core.ErrNotAvailable
 	}
-	return nil, "", ErrNotFound
+	defer file.Close()
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return nil, "", "", core.ErrNotAvailable
+	}
+	return data, codec, sc.Language, nil
 }
 
 // TitleSidecarStreams returns the external subtitle streams of

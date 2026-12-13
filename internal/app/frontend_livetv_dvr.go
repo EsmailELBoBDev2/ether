@@ -139,14 +139,23 @@ func liveRecording(j dvr.Job) frontend.LiveRecording {
 }
 
 func liveRecordingRule(r dvr.Rule) frontend.LiveRecordingRule {
+	opts := frontend.LiveRecordingOptions{PrePad: &r.PrePad, PostPad: &r.PostPad, ChannelID: &r.ChannelID, SlotMinute: &r.SlotMinute, NewOnly: &r.NewOnly}
 	keep := 0
-	if r.Keep.Mode == dvr.KeepLatest {
+	switch r.Keep.Mode {
+	case dvr.KeepUntilWatched:
+		opts.KeepMode = frontend.LiveRecordingUntilWatched
+	case dvr.KeepUntilSpace:
+		opts.KeepMode = frontend.LiveRecordingUntilSpace
+	case dvr.KeepLatest:
 		keep = r.Keep.N
-	} else if r.Keep.Mode == dvr.KeepDays {
+	case dvr.KeepDays:
 		keep = -r.Keep.N
 	}
+	if opts.KeepMode == "" {
+		opts.KeepLatest = &keep
+	}
 	return frontend.LiveRecordingRule{ID: r.ID, Title: r.Title, ChannelID: r.ChannelID, ProgrammeID: r.ProgrammeID, ShowGUID: r.ShowGUID,
-		Options: frontend.LiveRecordingOptions{PrePad: &r.PrePad, PostPad: &r.PostPad, ChannelID: &r.ChannelID, SlotMinute: &r.SlotMinute, NewOnly: &r.NewOnly, KeepLatest: &keep}}
+		Kind: frontend.LiveRecordingRuleKind(r.Kind), Options: opts}
 }
 
 func (s surfaceLiveTV) LiveDVRDefaults(ctx context.Context, v *core.Viewer, change *frontend.LiveRecordingOptions) (frontend.LiveRecordingOptions, error) {

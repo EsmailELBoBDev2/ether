@@ -216,13 +216,18 @@ func (m *Manager) openLiveDecoder(st *hardwareState, ctx context.Context, r Deco
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	cpu := core.HWAccel{Name: AccelNone}
-	reason := "The graphics hardware is busy or cannot decode this video"
+	reason := "This FFmpeg build does not support the graphics hardware for live video input"
+	busy := false
 	if state.FallbackReason() == "" {
 		for _, candidate := range st.devices() {
 			if state.failover.failed[routeFor(candidate.hw)] {
 				continue
 			}
-			route, _ := m.liveDecodeRouteFor(candidate, r.InputVideo)
+			route, unsupported := m.liveDecodeRouteFor(candidate, r.InputVideo)
+			if unsupported != "" {
+				reason = unsupported
+				continue
+			}
 			graph := liveHardwareGraph(candidate.hw, candidate.feat, r, route)
 			if len(graph.input) == 0 {
 				continue
@@ -235,7 +240,9 @@ func (m *Manager) openLiveDecoder(st *hardwareState, ctx context.Context, r Deco
 			if ctx.Err() != nil {
 				return nil, cpu, err
 			}
-			if !errors.Is(err, errHardwareCapacity) && !errors.Is(err, errVAAPIUHDDecodeBusy) {
+			if errors.Is(err, errHardwareCapacity) || errors.Is(err, errVAAPIUHDDecodeBusy) {
+				busy = true
+			} else {
 				reason = "The graphics hardware video reader could not start"
 				state.failover.reject(candidate.hw, reason)
 			}
@@ -243,7 +250,9 @@ func (m *Manager) openLiveDecoder(st *hardwareState, ctx context.Context, r Deco
 		if state.failover.reason != "" {
 			reason = state.failover.reason
 		}
-		m.liveDecodeFallback(r, reason)
+		if !busy {
+			m.liveDecodeFallback(r, reason)
+		}
 		state.failover.emit(m, r.SessionID, st.hw, cpu, "software_decode")
 	}
 	dec, err := m.startRawDecoderFor(st, ctx, r, u, liveDecodeGraph{})

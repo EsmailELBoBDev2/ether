@@ -869,12 +869,16 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			hardwareFailed = true
 		} else if trigger != "" {
-			s.softwareDecode = true
-			s.m.recordDecodeFallback(s.log, spec, s.id, s.req.ReleaseID, reason, trigger)
+			if !s.m.tryAlternateDecode(root, &s.gpuFailover, spec, s.id) {
+				s.softwareDecode = true
+				s.m.recordDecodeFallback(s.log, spec, s.id, s.req.ReleaseID, reason, trigger)
+			}
 			streamFailed = current && r.Context().Err() == nil && !clientWriteFailed
 			hardwareFailed = true
 		} else if hardwareFailed && decodeInitFailure(stderr.String(), spec) {
-			s.softwareDecode = true
+			if !s.m.tryAlternateDecode(root, &s.gpuFailover, spec, s.id) {
+				s.softwareDecode = true
+			}
 			if caps := spec.Features.decode; caps != nil {
 				caps.reject(spec.Accel, spec.Info.Video())
 			}

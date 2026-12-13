@@ -413,14 +413,20 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 		d.log.Info("hardware acceleration disabled by config")
 		return cpu, "Hardware acceleration is turned off in settings."
 	}
-	devices := []string{vaapiDevice}
-	if vaapiDevice == "" {
-		devices = nil
-		if d.goos == "linux" {
-			if d.renderDevices != nil {
-				devices = d.renderDevices()
-			} else {
-				devices, _ = filepath.Glob("/dev/dri/renderD*")
+	var devices []string
+	if vaapiDevice != "" {
+		devices = append(devices, vaapiDevice)
+	}
+	if (vaapiDevice == "" || inventory != nil) && d.goos == "linux" {
+		var nodes []string
+		if d.renderDevices != nil {
+			nodes = d.renderDevices()
+		} else {
+			nodes, _ = filepath.Glob("/dev/dri/renderD*")
+		}
+		for _, node := range nodes {
+			if !contains(devices, node) {
+				devices = append(devices, node)
 			}
 		}
 	}
@@ -469,10 +475,10 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 		if mode != "auto" && mode != c.name {
 			continue
 		}
-		matchedCandidate = true
+		matchedCandidate = matchedCandidate || preferred == "auto" || preferred == c.name
 		if !f.hasEncoder(c.h264) {
-			if mode != "auto" {
-				d.log.Warn("configured hardware encoder not in this ffmpeg build; using CPU", "hwaccel", c.name, "encoder", c.h264)
+			if preferred == c.name {
+				d.log.Warn("configured hardware encoder not in this ffmpeg build", "hwaccel", c.name, "encoder", c.h264)
 				missingEncoder = c.name
 			}
 			continue

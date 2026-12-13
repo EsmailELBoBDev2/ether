@@ -689,7 +689,7 @@ func (s *Session) clientNearLocked(seg int) bool {
 }
 
 // finish records a run's exit and reacts to failures: a hardware encoder
-// that fails is retried on CPU at the first unpublished segment, any other
+// that fails is retried at the first unpublished segment, any other
 // start failure is retried once with a larger probe, and other mid-stream
 // failures are reported to the failure handler.
 func (s *Session) finish(r *run) {
@@ -801,6 +801,12 @@ func (s *Session) finish(r *run) {
 		}
 	}
 	if err != nil && !r.stalled && !s.softwareDecode && (s.liveInput || (s.totalFailures < maxSessionFailures && s.segFailures[r.next()] < maxSegmentFailures)) && decodeInitFailure(r.stderr.String(), r.spec) {
+		if s.m.tryAlternateDecode(s.hardware(), &s.gpuFailover, r.spec, s.id) {
+			if retryErr := s.startRunForLocked(r.next(), r.spec.BigProbe, "hardware decode fallback"); retryErr != nil {
+				s.failErr = retryErr
+			}
+			return
+		}
 		s.softwareDecode = true
 		if caps := r.spec.Features.decode; caps != nil {
 			caps.reject(r.spec.Accel, r.spec.Info.Video())

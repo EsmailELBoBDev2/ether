@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"maps"
 	"path/filepath"
 	"strings"
 	"time"
@@ -125,6 +126,25 @@ func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, faile
 	spec := original
 	spec.Accel = core.HWAccel{Name: AccelNone}
 	return root, spec
+}
+
+// Decode-only failures can keep the existing hardware-encode/software-decode
+// recovery when no other device can read this input.
+func (m *Manager) tryAlternateDecode(root *hardwareState, fallback *hardwareFailover, spec runSpec, session string) bool {
+	if len(root.alternatives) == 0 || !spec.usesHW() {
+		return false
+	}
+	failed := make(map[hardwareRoute]bool, len(fallback.failed)+1)
+	maps.Copy(failed, fallback.failed)
+	failed[routeFor(spec.Accel)] = true
+	_, next := m.selectRunHardware(root, spec, failed, session, func(next *runSpec, _ *hardwareState) {
+		m.guardDecode(next, "")
+	})
+	if !next.usesHW() || next.SoftwareDecode {
+		return false
+	}
+	fallback.reject(spec.Accel, "hardware decoder failed")
+	return true
 }
 
 func hardwareToneGraph(graph string) bool {

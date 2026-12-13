@@ -653,8 +653,8 @@ func (noopAvailFeeds) Recent(context.Context, string, int, int) ([]core.Release,
 
 type noopAvailCatalog struct{}
 
-func (noopAvailCatalog) ReleaseMatches(context.Context, []core.Release) (map[string][]core.Title, error) {
-	return nil, nil
+func (noopAvailCatalog) ReleaseMatches(_ context.Context, releases []core.Release) ([][]core.Title, error) {
+	return make([][]core.Title, len(releases)), nil
 }
 func (noopAvailCatalog) CachedTitle(context.Context, core.RatingKey) (*core.Title, error) {
 	return nil, nil

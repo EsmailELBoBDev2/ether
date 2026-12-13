@@ -285,8 +285,8 @@ func (s arrDownloadSource) Pin(ctx context.Context, connection string, files []a
 	}
 	const note = "Grabbed by Radarr or Sonarr"
 	pinned := map[core.RatingKey]bool{}
-	for _, rel := range candidates {
-		for _, title := range matches[rel.ID] {
+	for i, rel := range candidates {
+		for _, title := range matches[i] {
 			if pinned[title.Key] {
 				continue
 			}

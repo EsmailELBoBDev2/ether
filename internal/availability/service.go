@@ -31,7 +31,7 @@ type Feeds interface {
 	Recent(context.Context, string, int, int) ([]core.Release, error)
 }
 type Catalog interface {
-	ReleaseMatches(context.Context, []core.Release) (map[string][]core.Title, error)
+	ReleaseMatches(context.Context, []core.Release) ([][]core.Title, error)
 	CachedTitle(context.Context, core.RatingKey) (*core.Title, error)
 	CachedTitles(context.Context, []core.RatingKey) ([]core.Title, error)
 }

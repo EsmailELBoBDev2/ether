@@ -40,12 +40,12 @@ func (f *fakeFeeds) Recent(ctx context.Context, id string, offset, limit int) ([
 
 type fakeCatalog struct{ titles map[core.RatingKey]core.Title }
 
-func (c *fakeCatalog) ReleaseMatches(_ context.Context, rs []core.Release) (map[string][]core.Title, error) {
-	out := map[string][]core.Title{}
-	for _, r := range rs {
+func (c *fakeCatalog) ReleaseMatches(_ context.Context, rs []core.Release) ([][]core.Title, error) {
+	out := make([][]core.Title, len(rs))
+	for i, r := range rs {
 		for _, t := range c.titles {
 			if t.Title == r.Name {
-				out[r.ID] = append(out[r.ID], t)
+				out[i] = append(out[i], t)
 			}
 		}
 	}

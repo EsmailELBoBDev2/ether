@@ -15,7 +15,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/archive"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/nzb"
 )
 
 const (
@@ -241,18 +240,8 @@ func (e *Engine) scanArchiveSets(ctx context.Context, nzbData []byte) (map[int]A
 	}
 	defer e.release(rel)
 
-	var archFiles []*nzb.File
-	byFile := make(map[*nzb.File]*postedFile, len(rel.files))
-	fileIdx := make(map[*nzb.File]int, len(rel.files))
 	rel.infoMu.RLock()
-	for i, pf := range rel.files {
-		byFile[pf.file] = pf
-		fileIdx[pf.file] = i
-		if pf.file.Info.Kind.IsArchive() {
-			archFiles = append(archFiles, pf.file)
-		}
-	}
-	sets := nzb.GroupSets(archFiles)
+	sets := rel.archivePlanLocked().sets
 	rel.infoMu.RUnlock()
 	if len(sets) == 0 {
 		return nil, nil
@@ -274,24 +263,20 @@ func (e *Engine) scanArchiveSets(ctx context.Context, nzbData []byte) (map[int]A
 
 	out := make(map[int]ArchiveSetResult, len(sets))
 	for i, set := range sets {
-		first := set.Volumes[0]
-		result := ArchiveSetResult{Path: first.OriginalName()}
+		first := set.files[0]
+		result := ArchiveSetResult{Path: first.file.OriginalName()}
 		switch {
 		case listCtx.Err() != nil:
 			result.Err = listCtx.Err()
 		case i >= archiveListMaxSets || remaining.Load() <= 0:
 			result.Err = errArchiveListBudget
 		default:
-			vols := make([]*postedFile, 0, len(set.Volumes))
-			for _, v := range set.Volumes {
-				vols = append(vols, byFile[v])
-			}
-			result.Members, result.Err = b.listArchiveSetMembers(listCtx, vols, wrap)
+			result.Members, result.Err = b.listArchiveSetMembers(listCtx, set.files, wrap)
 			if result.Err == nil && !set.Complete() {
 				result.Err = errArchiveListIncomplete
 			}
 		}
-		out[fileIdx[first]] = result
+		out[first.idx] = result
 	}
 	return out, nil
 }

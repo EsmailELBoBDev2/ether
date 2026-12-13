@@ -944,10 +944,10 @@ func episodeResumeViewer(g *core.FilterGroup) (int64, bool) {
 	if g == nil {
 		return 0, false
 	}
-	if g.InProgress != nil && *g.InProgress && g.UserID > 0 && !g.ParentOnly {
+	if g.InProgress != nil && *g.InProgress && g.UserID > 0 && !g.ParentOnly && (g.Scope == "" || g.Scope == core.TypeEpisode) {
 		return g.UserID, true
 	}
-	if g.Operator == "and" && !g.ParentOnly {
+	if g.Operator == "and" && !g.ParentOnly && (g.Scope == "" || g.Scope == core.TypeEpisode) {
 		for i := range g.Children {
 			if uid, ok := episodeResumeViewer(&g.Children[i]); ok {
 				return uid, true

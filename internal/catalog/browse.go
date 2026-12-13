@@ -608,9 +608,15 @@ func browseFilterKey(f core.Filter) string {
 		key += "|child:" + browseFilterKey(*childVisibility)
 	}
 	var groupKey func(*core.FilterGroup) string
-	groupKey = func(g *core.FilterGroup) string {
+	groupKey = func(g *core.FilterGroup) (key string) {
 		if g == nil {
 			return ""
+		}
+		if g.MatchNone {
+			return "false"
+		}
+		if g.Scope != "" {
+			defer func() { key = string(g.Scope) + ":" + key }()
 		}
 		if groupHasOwnState(g) {
 			return fmt.Sprintf("state:%d:%v:%v:%v:%v:%v:%v:%d:%d:%v:%s:%s:%d", g.UserID, boolValue(g.Watched), boolValue(g.Unwatched), boolValue(g.InProgress), boolValue(g.History), boolValue(g.Favorite), boolValue(g.Watchlist), g.LastViewedAfter, g.LastViewedBefore, g.ParentOnly, g.StateField, g.StateOperator, g.StateValue) + fmt.Sprintf("|watchlist:%s", boolValue(g.OnWatchlist))
@@ -1652,6 +1658,9 @@ func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) 
 	f = c.viewerPaging(ctx, f)
 	if facet == "firstCharacter" {
 		f.FirstCharacter = ""
+		if !core.TallyOnlyFacetReads(ctx) && (f.Type == core.TypeSeason || f.Type == core.TypeEpisode) {
+			return c.storedChildJump(ctx, f)
+		}
 	}
 	if core.TallyOnlyFacetReads(ctx) {
 		if facet != "firstCharacter" {
@@ -1730,6 +1739,45 @@ func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) 
 		return c.countFacet(ctx, f, facet)
 	})
 	return slices.Clone(vals), err
+}
+
+// storedChildJump uses the same child membership predicate as a stored
+// episode or season page, and returns only the fixed set of name buckets.
+func (c *Catalog) storedChildJump(ctx context.Context, f core.Filter) ([]core.FacetValue, error) {
+	alias := "e"
+	where, args, err := "", []any(nil), error(nil)
+	if f.Type == core.TypeSeason {
+		alias = "s"
+		where, args, err = c.storedSeasonsWhere(f, false)
+	} else {
+		where, args, err = c.storedEpisodesProbeWhere(f)
+	}
+	if err != nil {
+		return nil, err
+	}
+	from := " FROM catalog_titles " + alias
+	if f.Type == core.TypeSeason {
+		from += " JOIN catalog_titles t ON t.key=s.show_key"
+	}
+	bucket := jumpBucketSQL(alias)
+	if store.DialectOf(c.db) == store.Postgres {
+		bucket = "(" + bucket + `) COLLATE "C"`
+	}
+	rows, err := c.db.QueryContext(ctx, "SELECT "+bucket+",COUNT(*)"+from+" WHERE "+where+" GROUP BY 1 ORDER BY 1", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var values []core.FacetValue
+	for rows.Next() {
+		var value core.FacetValue
+		if err := rows.Scan(&value.Key, &value.Count); err != nil {
+			return nil, err
+		}
+		value.Title = value.Key
+		values = append(values, value)
+	}
+	return values, rows.Err()
 }
 
 func (c *Catalog) facetCacheKey(f core.Filter, facet string) string {

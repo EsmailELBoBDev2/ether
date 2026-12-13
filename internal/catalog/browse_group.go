@@ -2,11 +2,18 @@ package catalog
 
 import (
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/core"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 func (c *Catalog) compileBrowseGroup(g *core.FilterGroup, alias string, kind core.KeyKind, rootType core.MediaType) (string, []any, error) {
+	if g.MatchNone {
+		return "1=0", nil, nil
+	}
+	if g.Scope != "" {
+		return c.compileScopedBrowseGroup(g, alias, kind, rootType)
+	}
 	if g.ParentOnly && kind != 0 {
 		copy := *g
 		copy.ParentOnly = false
@@ -227,6 +234,14 @@ func (c *Catalog) compileBrowseGroup(g *core.FilterGroup, alias string, kind cor
 			sql += " AND " + strings.Join(child, " AND ")
 			args = append(args, vals...)
 		}
+		if f.Group != nil {
+			nested, values, err := c.compileBrowseGroup(f.Group, alias, kind, rootType)
+			if err != nil {
+				return "", nil, err
+			}
+			sql += " AND (" + nested + ")"
+			args = append(args, values...)
+		}
 		return sql, args, nil
 	}
 	if g.Operator != "and" && g.Operator != "or" {
@@ -250,4 +265,52 @@ func (c *Catalog) compileBrowseGroup(g *core.FilterGroup, alias string, kind cor
 		op = " OR "
 	}
 	return strings.Join(parts, op), args, nil
+}
+
+// compileScopedBrowseGroup applies the entire subtree to the same hierarchy
+// row. The child lookup follows the catalog's (show_key, season, type) indexes.
+func (c *Catalog) compileScopedBrowseGroup(g *core.FilterGroup, alias string, kind core.KeyKind, rootType core.MediaType) (string, []any, error) {
+	scope := g.Scope
+	leaf := *g
+	leaf.Scope = ""
+	result := rootType
+	switch kind {
+	case core.KindSeason:
+		result = core.TypeSeason
+	case core.KindEpisode:
+		result = core.TypeEpisode
+	}
+	if scope == result {
+		return c.compileBrowseGroup(&leaf, alias, kind, rootType)
+	}
+	if scope == core.TypeShow && kind != 0 {
+		return c.compileBrowseGroup(&leaf, "t", 0, core.TypeShow)
+	}
+	if (result == core.TypeMovie || scope == core.TypeMovie) || (kind == 0 && result != core.TypeShow) {
+		return "1=0", nil, nil
+	}
+	childKind := core.KindEpisode
+	if scope == core.TypeSeason {
+		childKind = core.KindSeason
+	}
+	showKey := alias + ".show_key"
+	if result == core.TypeShow {
+		showKey = alias + ".key"
+	}
+	const child = "scoped_child"
+	match := child + ".show_key=" + showKey
+	if kind != 0 {
+		match += " AND " + child + ".season=" + alias + ".season"
+	}
+	availability := child + ".release_known=1 AND " + child + ".released_ts<=?"
+	if childKind == core.KindSeason {
+		availability = "((" + availability + ") OR " + child + ".season=0)"
+	}
+	predicate, args, err := c.compileBrowseGroup(&leaf, child, childKind, core.TypeShow)
+	if err != nil {
+		return "", nil, err
+	}
+	return "EXISTS (SELECT 1 FROM catalog_titles " + child + " WHERE " + match +
+			" AND " + child + ".type=? AND " + child + ".adult=0 AND " + availability + " AND (" + predicate + "))",
+		append([]any{scope, c.now().Unix()}, args...), nil
 }

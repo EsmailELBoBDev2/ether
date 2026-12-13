@@ -737,7 +737,7 @@ func (s *Session) finish(r *run) {
 		return
 	}
 	if r.decodeFallback != "" {
-		if retryErr := s.startRunForLocked(r.next(), r.spec.BigProbe, r.decodeFallback); retryErr != nil {
+		if retryErr := s.retryRunHardwareLocked(r.next(), r.spec.BigProbe, r.decodeFallback); retryErr != nil {
 			s.failErr = retryErr
 		}
 		return
@@ -805,6 +805,7 @@ func (s *Session) finish(r *run) {
 		}
 	}
 	if err != nil && !r.stalled && !s.softwareDecode && (s.liveInput || (s.totalFailures < maxSessionFailures && s.segFailures[r.next()] < maxSegmentFailures)) && decodeInitFailure(r.stderr.String(), r.spec) {
+		s.releaseContinuationLocked()
 		if s.m.tryAlternateDecode(s.hardware(), &s.gpuFailover, r.spec, s.id) {
 			if retryErr := s.startRunForLocked(r.next(), r.spec.BigProbe, "hardware decode fallback"); retryErr != nil {
 				s.failErr = retryErr
@@ -817,7 +818,7 @@ func (s *Session) finish(r *run) {
 		}
 		s.log.Warn("hardware decode failed; retrying with software decode and hardware encode", "hwaccel", r.spec.Accel.Name)
 		s.emitTranscodeFallback(r.spec.Accel.Name, "software_decode", "hardware decode init failed; retrying with software decode")
-		if retryErr := s.startRunForLocked(r.next(), r.spec.BigProbe, "software decode fallback"); retryErr != nil {
+		if retryErr := s.retryRunHardwareLocked(r.next(), r.spec.BigProbe, "software decode fallback"); retryErr != nil {
 			s.failErr = retryErr
 		}
 		return

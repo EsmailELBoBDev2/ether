@@ -466,10 +466,19 @@ func (s *Session) startRunLocked(seg int, bigProbe bool) error {
 }
 
 func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProbe, demand bool) error {
-	return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, nil, nil)
+	return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, false, nil, nil)
 }
 
-func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, demand bool, busy map[hardwareRoute]bool, capacityBusy map[continuationAttempt]bool) error {
+func (s *Session) retryRunHardwareLocked(seg int, bigProbe bool, reason string) error {
+	s.traceCause = reason
+	err := s.startRunAttemptLocked(context.Background(), seg, bigProbe, false, true, nil, nil)
+	if err == errStartSuperseded {
+		return nil
+	}
+	return err
+}
+
+func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, demand, hardwareRecovery bool, busy map[hardwareRoute]bool, capacityBusy map[continuationAttempt]bool) error {
 	runRequested := time.Now()
 	s.liveRecovering = false
 	cause := s.traceCause
@@ -721,7 +730,11 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		spec.PictureCrop = s.inputCrop
 	}
 	preferredHW := hw
-	if (!s.forceCPU || s.managedContinuation) && !enhancementSelected(spec.Decision) {
+	hardwareRecovery = hardwareRecovery || s.forceCPU || len(s.gpuFailover.failed) != 0
+	if hardwareRecovery {
+		s.releaseContinuationLocked()
+	}
+	if !s.forceCPU && !enhancementSelected(spec.Decision) {
 		failed := maps.Clone(s.gpuFailover.failed)
 		if len(busy) > 0 {
 			if failed == nil {
@@ -743,13 +756,13 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			s.m.guardDecode(spec, s.releaseID)
 		}
 
-		if s.managedContinuation && spec.Decision.EncodesVideo(s.info) {
+		if s.managedContinuation && !hardwareRecovery && spec.Decision.EncodesVideo(s.info) {
 			spec.hardwareReservation = s.continuation
 			// DASH and Matroska clients retain a static representation/header
 			// after publication. Route recovery can keep that format.
 			smaller := !s.isDASH() && s.container != ContainerMatroska
 			var err error
-			hw, spec, err = s.m.reserveContinuation(ctx, hw, spec, failed, capacityBusy, s.id, smaller, prepare)
+			hw, spec, err = s.m.reserveContinuation(ctx, hw, spec, capacityBusy, s.id, smaller, prepare)
 			if err != nil {
 				if errors.Is(err, errNoContinuation) {
 					s.releaseContinuationLocked()
@@ -1195,6 +1208,8 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 		if err != nil && spec.usesHW() && ctx.Err() == nil {
 			switch {
+			case spec.hardwareReservation != nil && errors.Is(err, errHardwareCoolingDown):
+				hardwareRecovery = true
 			case errors.Is(err, errHardwareCapacity), errors.Is(err, ErrVAAPIToneCapacity):
 				if spec.hardwareReservation != nil {
 					if capacityBusy == nil {
@@ -1214,7 +1229,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 				return fmt.Errorf("transcode: start ffmpeg: %w", err)
 			}
 			s.traceCause = "hardware startup fallback"
-			return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, busy, capacityBusy)
+			return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, busy, capacityBusy)
 		}
 		if err != nil {
 			s.noteEncoder(false, args)

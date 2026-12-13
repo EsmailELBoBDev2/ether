@@ -3,7 +3,6 @@ package transcode
 import (
 	"context"
 	"errors"
-	"maps"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -34,7 +33,7 @@ func (m *Manager) managesContinuation(hw *hardwareState, spec runSpec) bool {
 // requested quality is the ceiling. Ordinary CPU-only configurations keep
 // their existing encode path. The VA-API speed cache measures tone mapping
 // paired with hardware encode, so it cannot qualify a software video encoder.
-func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, spec runSpec, failed map[hardwareRoute]bool, busy map[continuationAttempt]bool, session string, smaller bool, prepare func(*runSpec, *hardwareState)) (*hardwareState, runSpec, error) {
+func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, spec runSpec, busy map[continuationAttempt]bool, session string, smaller bool, prepare func(*runSpec, *hardwareState)) (*hardwareState, runSpec, error) {
 	guard := m.runner.(hardwareRunner)
 	_, height := decisionOutputSize(spec.Info.Video(), spec.Decision)
 	if spec.Target != nil {
@@ -51,18 +50,22 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 			spec.Decision.Reason = lowerQualityForCapacity
 			spec.Rate = rateControl{}
 		}
-		skip := maps.Clone(failed)
-		if skip == nil {
-			skip = make(map[hardwareRoute]bool)
-		}
+		skip := make(map[hardwareRoute]bool)
+		contended := false
+		outputHeight := spec.hardwareLoad().height
 		for attempt := range busy {
-			if attempt.height == limit {
+			if attempt.height == outputHeight {
 				skip[attempt.route] = true
+				contended = true
 			}
 		}
 		for {
-			hw, picked := m.selectRunHardware(root, spec, skip, session, prepare)
+			hw, picked := m.pickRunHardware(root, spec, skip, session, prepare, &contended)
 			if !picked.usesHW() {
+				if i == 0 && !contended {
+					picked.hardwareReservation = nil
+					return hw, picked, ctx.Err()
+				}
 				break
 			}
 			encoder, _ := picked.videoEncoder()
@@ -91,6 +94,7 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 			if ctx.Err() != nil {
 				return root, spec, ctx.Err()
 			}
+			contended = contended || errors.Is(err, errHardwareCapacity) && !errors.Is(err, errHardwareCoolingDown)
 			skip[routeFor(picked.Accel)] = true
 		}
 	}

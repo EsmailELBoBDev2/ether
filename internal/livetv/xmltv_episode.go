@@ -15,7 +15,6 @@ func applyXMLTVEpisode(item *Item, p xmlProgramme) {
 	if len(p.SubTitle) > 0 {
 		item.EpisodeTitle = p.SubTitle[0].Value
 	}
-	var structuredEpisode bool
 	for _, n := range p.EpisodeNum {
 		system := strings.ToLower(strings.TrimSpace(n.System))
 		value := strings.TrimSpace(n.Value)
@@ -24,9 +23,8 @@ func applyXMLTVEpisode(item *Item, p xmlProgramme) {
 		}
 		switch {
 		case system == "xmltv_ns":
-			if season, episode, ok := parseXMLTVNS(value); ok && !structuredEpisode {
-				item.Season, item.Episode = season, episode
-				structuredEpisode = true
+			if season, episode, ok := parseXMLTVNS(value); ok {
+				fillXMLTVEpisode(item, season, episode)
 			}
 		case strings.Contains(value, "://"):
 			// Ether's export writes a catalogue GUID with its scheme as the
@@ -34,9 +32,17 @@ func applyXMLTVEpisode(item *Item, p xmlProgramme) {
 			if scheme, _, ok := strings.Cut(value, "://"); ok && strings.EqualFold(scheme, system) && item.GUID == "" {
 				item.GUID = value
 			}
-		case system == "onscreen" || system == "":
-			if season, episode, ok := parseOnscreenEpisode(value); ok && item.Episode == 0 {
-				item.Season, item.Episode = season, episode
+		}
+	}
+	// Use onscreen numbering only for facts the structured numbers lack.
+	for _, n := range p.EpisodeNum {
+		if item.Season > 0 && item.Episode > 0 {
+			break
+		}
+		system := strings.ToLower(strings.TrimSpace(n.System))
+		if (system == "onscreen" || system == "") && !strings.Contains(n.Value, "://") {
+			if season, episode, ok := parseOnscreenEpisode(n.Value); ok {
+				fillXMLTVEpisode(item, season, episode)
 			}
 		}
 	}
@@ -45,6 +51,14 @@ func applyXMLTVEpisode(item *Item, p xmlProgramme) {
 	}
 	if ms, ok := parseXMLTVDate(p.Date); ok {
 		item.ReleasedMS = ms
+	}
+}
+
+func fillXMLTVEpisode(item *Item, season, episode int) {
+	if item.Episode == 0 {
+		item.Season, item.Episode = season, episode
+	} else if item.Season == 0 && item.Episode == episode {
+		item.Season = season
 	}
 }
 

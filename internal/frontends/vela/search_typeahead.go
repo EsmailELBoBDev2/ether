@@ -136,14 +136,19 @@ func (i *instance) typeAheadSearch(w http.ResponseWriter, r *http.Request, v *fr
 		return
 	}
 	offset := 0
+	var cursorID string
 	if b.Cursor != "" {
-		id, rawOffset, ok := strings.Cut(b.Cursor, ".")
+		var rawOffset string
+		cursorID, rawOffset, _ = strings.Cut(b.Cursor, ".")
 		offset, _ = strconv.Atoi(rawOffset)
-		if !ok || turn == nil || id != turn.id || offset <= 0 || offset >= len(turn.ranked) {
-			state.mu.Unlock()
-			problem(w, 409, "conflict", "cursor_expired")
-			return
-		}
+	}
+	validCursor := func(t *typeAheadTurn) bool {
+		return b.Cursor == "" || (t != nil && cursorID == t.id && offset > 0 && offset < len(t.ranked))
+	}
+	if !validCursor(turn) {
+		state.mu.Unlock()
+		problem(w, 409, "conflict", "cursor_expired")
+		return
 	}
 	iq.SearchSupplements = b.Intent == "submitted" && offset == 0 && (turn == nil || (!turn.exact && !turn.submitted))
 	state.mu.Unlock()
@@ -161,12 +166,9 @@ func (i *instance) typeAheadSearch(w http.ResponseWriter, r *http.Request, v *fr
 			return
 		}
 	}
-	keysAt := func(t *typeAheadTurn) []frontend.RatingKey {
-		return t.ranked[offset:min(len(t.ranked), offset+iq.Limit)]
-	}
 	state.mu.Lock()
 	known, current := state.find(client, b.Generation, i.serverNow())
-	if !current || (known != nil && known.scope != scope) || (b.Cursor != "" && known != turn) {
+	if !current || (known != nil && known.scope != scope) || !validCursor(known) {
 		state.mu.Unlock()
 		problem(w, 409, "conflict", "cursor_expired")
 		return
@@ -206,8 +208,13 @@ func (i *instance) typeAheadSearch(w http.ResponseWriter, r *http.Request, v *fr
 	if turn.handle != "" && offset == 0 && b.Intent == "submitted" {
 		out["updates"] = object{"handle": turn.handle, "sources": turn.sources}
 	}
-	if next := offset + iq.Limit; next < len(turn.ranked) {
-		out["nextCursor"] = turn.id + "." + strconv.Itoa(next)
+	end := min(len(turn.ranked), offset+iq.Limit)
+	var keys []frontend.RatingKey
+	if !useFirstRead {
+		keys = slices.Clone(turn.ranked[offset:end])
+	}
+	if end < len(turn.ranked) {
+		out["nextCursor"] = turn.id + "." + strconv.Itoa(end)
 	}
 	state.mu.Unlock()
 	localTime := time.Since(started)
@@ -215,7 +222,7 @@ func (i *instance) typeAheadSearch(w http.ResponseWriter, r *http.Request, v *fr
 	titles := page.Page.Items
 	if !useFirstRead {
 		var err error
-		titles, err = visibleTypeAheadTitles(r.Context(), source, v, keysAt(turn))
+		titles, err = visibleTypeAheadTitles(r.Context(), source, v, keys)
 		if err != nil {
 			failForSearch(w, r, err)
 			return

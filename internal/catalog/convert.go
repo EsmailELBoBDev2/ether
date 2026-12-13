@@ -296,6 +296,7 @@ func (c *Catalog) movieDetailsToTitle(ctx context.Context, d *tmdb.MovieDetails)
 	applyMovieYear(&t, tmdb.ParseDate(d.ReleaseDate), d.ReleaseDates)
 	t.Keywords = keywordNames(d.Keywords)
 	t.Tagline = d.Tagline
+	t.SummaryLanguage, t.TaglineLanguage = d.Translations.DescriptionLanguages(t.Summary, t.Tagline)
 	t.Status = d.Status
 	if d.Runtime > 0 {
 		t.Runtime = time.Duration(d.Runtime) * time.Minute
@@ -348,6 +349,7 @@ func (c *Catalog) tvDetailsToTitle(ctx context.Context, d *tmdb.TVDetails) core.
 	c.applyTranslatedNames(&t, d.Translations, d.AlternativeTitles)
 	t.Keywords = keywordNames(d.Keywords)
 	t.Tagline = d.Tagline
+	t.SummaryLanguage, t.TaglineLanguage = d.Translations.DescriptionLanguages(t.Summary, t.Tagline)
 	t.Status = d.Status
 	t.LastAirDate = tmdb.ParseDate(d.LastAirDate)
 	if len(d.EpisodeRunTime) > 0 && d.EpisodeRunTime[0] > 0 {

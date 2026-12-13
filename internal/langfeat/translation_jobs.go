@@ -22,12 +22,13 @@ const (
 )
 
 type translationJobs struct {
-	mu     sync.Mutex
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
-	slots  chan struct{}
-	active map[string]*translationJob
+	mu        sync.Mutex
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	slots     chan struct{}
+	active    map[string]*translationJob
+	overviews map[string]bool
 }
 
 type translationJob struct {
@@ -53,6 +54,7 @@ func (s *Service) initTranslationJobs() {
 	j.ctx, j.cancel = context.WithCancel(context.Background())
 	j.slots = make(chan struct{}, 1)
 	j.active = make(map[string]*translationJob)
+	j.overviews = make(map[string]bool)
 	if s.o.Dir == "" || s.o.Subtitles == nil || s.o.Translate == nil {
 		return
 	}

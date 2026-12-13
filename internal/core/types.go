@@ -217,6 +217,9 @@ type Title struct {
 	Studios               []string `json:"studios,omitempty"`
 	Countries             []string `json:"countries,omitempty"`
 	Language              string   `json:"language,omitempty"` // ISO 639-1 original language
+	// SummaryLanguage and TaglineLanguage describe the copy when its locale is known.
+	SummaryLanguage string `json:"-"`
+	TaglineLanguage string `json:"-"`
 	// ContentRating is the certification in contentrating's stored form:
 	// bare US labels ("PG", "TV-14"), region-qualified otherwise ("de/6").
 	ContentRating string `json:"contentRating,omitempty"`

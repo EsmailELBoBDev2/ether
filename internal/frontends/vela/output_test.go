@@ -28,9 +28,15 @@ func (f *outputFixture) PlaybackDiagnostics() core.HLSPlaybackDiagnostics {
 
 type sessionFake = frontendtest.Sessions
 
-type trackFixture struct{ sessionFake }
+type trackFixture struct {
+	sessionFake
+	decision *core.Decision
+}
 
-func (*trackFixture) StreamDecision(context.Context, frontend.SessionAccess, string) (core.Decision, error) {
+func (f *trackFixture) StreamDecision(context.Context, frontend.SessionAccess, string) (core.Decision, error) {
+	if f.decision != nil {
+		return *f.decision, nil
+	}
 	return core.Decision{Kind: core.DecisionRemux, AudioCopy: true, AudioStream: 7}, nil
 }
 
@@ -78,7 +84,8 @@ func TestVelaPlaybackOutputInvariants(t *testing.T) {
 		media.Estimated = false
 		d.AudioStream = 7
 		d.AudioCopy = true
-		audio, subs, _, selected = i.playbackTracks(context.Background(), frontend.SessionAccess{}, "s", media, d, -1, true, client{SubtitleFormats: []string{"pgs", "ass"}}, true)
+		windowClient := client{SubtitleFormats: []string{"pgs", "ass"}, ImageSubtitleWindowFormats: []string{"pgs"}}
+		audio, subs, _, selected = i.playbackTracks(context.Background(), frontend.SessionAccess{}, "s", media, d, -1, true, windowClient, true)
 		if audio[0]["codec"] != "truehd" || audio[0]["channels"] != 8 || selected != nil || subs[0]["streamIndex"] != 9 || subs[0]["delivery"].(object)["kind"] != "external" || subs[0]["delivery"].(object)["format"] != "pgs" {
 			t.Fatal(audio, subs, selected)
 		}
@@ -176,6 +183,7 @@ func TestVelaPlaybackOutputInvariants(t *testing.T) {
 				original := object{"id": "primary", "transport": "file", "url": "/file", "original": true}
 				fallback := object{"id": "fallback-hls", "transport": "hls", "readiness": "on-demand"}
 				s := &playSession{scope: "fake-family", viewer: 1, device: "device", source: 1, seek: 1, position: 47 * time.Second,
+					client: client{ImageSubtitleWindowFormats: []string{}},
 					signal: make(chan struct{}), plan: object{
 						"sessionId": "session", "selectedPathId": "primary", "paths": []object{original, fallback},
 						"subtitleTracks": []object{{"id": "2", "codec": "pgs", "delivery": object{"kind": delivery}}},
@@ -340,7 +348,7 @@ func TestVelaImageSubtitleWindowFormats(t *testing.T) {
 	}{
 		{"present with PGS", `"subtitleFormats":["vobsub"],"imageSubtitleWindowFormats":["pgs"]`, "external", "external", true, false},
 		{"present empty", `"subtitleFormats":["pgs","vobsub"],"imageSubtitleWindowFormats":[]`, "embedded", "burn-in", false, false},
-		{"absent", `"subtitleFormats":["pgs","dvdsub"]`, "external", "external", true, true},
+		{"absent", `"subtitleFormats":["pgs","dvdsub"]`, "embedded", "burn-in", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var c client
@@ -360,7 +368,7 @@ func TestVelaImageSubtitleWindowFormats(t *testing.T) {
 			if d.Kind != core.DecisionDirectPlay {
 				t.Fatalf("expected direct play, got %+v", d)
 			}
-			path := object{"kind": "direct", "transport": "file"}
+			path := object{"kind": "direct", "transport": "file", "original": true}
 			_, tracks, _, _ := i.playbackTracks(ctx, frontend.SessionAccess{}, "s", media, d, pgs.Index, c.usesEmbeddedSubtitles(path), c, true)
 			if len(tracks) != 1 || tracks[0]["delivery"].(object)["kind"] != tc.original {
 				t.Fatalf("original: got %v, want %s", tracks, tc.original)
@@ -373,6 +381,66 @@ func TestVelaImageSubtitleWindowFormats(t *testing.T) {
 			_, tracks, _, _ = i.playbackTracks(ctx, frontend.SessionAccess{}, "s", media, d, pgs.Index, false, c, true)
 			if len(tracks) != 1 || tracks[0]["delivery"].(object)["kind"] != tc.converted {
 				t.Fatalf("converted: got %v, want %s", tracks, tc.converted)
+			}
+		})
+	}
+}
+
+func TestVelaPublishedClientBurnsImageSubtitleInSameSession(t *testing.T) {
+	for _, codec := range []string{"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"} {
+		t.Run(codec, func(t *testing.T) {
+			const position = 47 * time.Second
+			const id = "session"
+			var requests []frontend.StreamRequest
+			sessions := &trackFixture{}
+			sessions.StartStreamFunc = func(_ context.Context, _ frontend.SessionAccess, sessionID string, req frontend.StreamRequest) (string, error) {
+				if sessionID != id || req.Position != position || req.Format != frontend.StreamHLS || req.SubtitleStream == nil {
+					t.Fatalf("unexpected restart for %s: %+v", sessionID, req)
+				}
+				requests = append(requests, req)
+				decision := frontend.Decision{Kind: frontend.DecisionRemux, SubtitleStream: *req.SubtitleStream, VideoCopy: true, AudioCopy: true}
+				if req.BurnImageSubtitles {
+					decision.Kind, decision.VideoCopy, decision.BurnSubtitles = frontend.DecisionTranscode, false, true
+				}
+				sessions.decision = &decision
+				return "/sessions/media/session/grant/index.m3u8", nil
+			}
+			s := &playSession{scope: "fake-family", viewer: 1, device: "device", source: 1, seek: 1, position: position,
+				signal: make(chan struct{}), canBurn: true, media: frontend.MediaInfo{Streams: []frontend.StreamInfo{
+					{Index: 2, Type: "subtitle", Codec: codec},
+				}}, plan: object{
+					"sessionId": id, "selectedPathId": "primary",
+					"paths": []object{{"id": "primary", "transport": "file", "kind": "direct", "original": true, "url": "/file"},
+						{"id": "fallback-hls", "transport": "hls", "readiness": "on-demand"}},
+					"subtitleTracks": []object{{"id": "2", "codec": codec, "delivery": object{"kind": "embedded"}}},
+				}}
+			i := &instance{host: frontend.Host{Identity: identityFake{}, Sessions: sessions}, sessions: map[string]*playSession{id: s}}
+			command := func(selection string, generation uint64) {
+				r := httptest.NewRequest("POST", "/vela/v0/sessions/session/commands", nil)
+				r.SetPathValue("id", id)
+				r.Header.Set("Authorization", "Bearer token")
+				r.Header.Set("X-Vela-Device-Id", "device")
+				body := fmt.Sprintf(`{"kind":"tracks","subtitleTrackId":%s,"sourceGeneration":%d,"seekGeneration":%d}`, selection, generation, generation)
+				r = r.WithContext(context.WithValue(r.Context(), bodyKey{}, json.RawMessage(body)))
+				w := httptest.NewRecorder()
+				i.command(w, r)
+				if w.Code != 200 || s.plan["sessionId"] != id || s.position != position || s.source != generation+1 {
+					t.Fatalf("selection %s: %d %s", selection, w.Code, w.Body.String())
+				}
+			}
+			command(`"2"`, 1)
+			if len(requests) != 1 || !requests[0].BurnImageSubtitles || requests[0].SubtitleStream == nil || *requests[0].SubtitleStream != 2 {
+				t.Fatalf("expected burn-in restart: %+v", requests)
+			}
+			if path := selectedPlaybackPath(s.plan, s.plan["paths"].([]object)); path["kind"] != "transcode" || path["timelineOriginSeconds"] != position.Seconds() {
+				t.Fatalf("unexpected burn-in path: %v", path)
+			}
+			command("null", 2)
+			if len(requests) != 2 || requests[1].BurnImageSubtitles || requests[1].SubtitleStream == nil || *requests[1].SubtitleStream != -1 || s.plan["selectedSubtitleTrackId"] != nil {
+				t.Fatalf("expected unburned restart and cleared selection: %+v", requests)
+			}
+			if path := selectedPlaybackPath(s.plan, s.plan["paths"].([]object)); path["kind"] != "remux" || path["timelineOriginSeconds"] != position.Seconds() {
+				t.Fatalf("unexpected path after turning subtitles off: %v", path)
 			}
 		})
 	}

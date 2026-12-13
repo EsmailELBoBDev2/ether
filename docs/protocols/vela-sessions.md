@@ -204,9 +204,11 @@ and sends an empty window array can use the embedded PGS track on Direct Play.
 When Ether converts the stream, it burns the selected PGS track into the video
 if conversion and burn-in are allowed.
 
-If the window field is omitted, Ether uses `client.subtitleFormats` as before.
-The legacy declaration accepts `pgs` for PGS and `vobsub` or `dvdsub` for
-VobSub. DVB subtitles keep their existing delivery.
+Omitting the window field also disables windows. Published apps can use
+embedded bitmaps when their player supports them. When a published app sends
+a `tracks` command to select a bitmap subtitle, Ether burns it into the video
+if burn-in is allowed. DVB subtitles are available for burn-in and have no
+window format.
 
 A supported track is offered separately from the video with the same source
 track ID, language, forced flag and default flag. For example:
@@ -308,8 +310,9 @@ existing fallback:
 The plan then describes the selected track as `kind: "burn-in"`. A burn-in
 delivery with `canRenderExternally: true` can return to window delivery by
 reselecting the same track with `burnImageSubtitles: false` or by omitting the
-field. Include the current command generation fields as usual. A bitmap-only
-selection on a path already playing without burned subtitles changes the
-selected track and seek generation without restarting video.
+field. Include the current command generation fields as usual. Selecting a
+window track on a path playing without burned subtitles changes the selected
+track and seek generation without restarting video. Starting or stopping
+burn-in restarts delivery at the current playback position in the same session.
 
 [Bitmap subtitle OpenAPI](vela-bitmap-subtitles.openapi.yaml)

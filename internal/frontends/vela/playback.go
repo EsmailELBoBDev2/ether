@@ -461,6 +461,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	audio, subs, selectedAudio, selectedSub := i.playbackTracks(r.Context(), i.access(r, v), s.ID, plan.Media, plan.Decision, selectedSubIndex, b.Client.usesEmbeddedSubtitles(path), b.Client, canBurn)
 	tracksReady := time.Now()
 	p := object{"sessionId": s.ID, "revision": uint64(1), "sourceGeneration": uint64(1), "seekGeneration": uint64(1), "state": "ready", "positionSeconds": pos.Seconds(), "durationSeconds": plan.Media.Duration.Seconds(), "paths": []object{path}, "selectedPathId": "primary", "audioTracks": audio, "subtitleTracks": subs, "selectedSubtitleTrackId": selectedSub, "chapters": chapters(plan.Media), "fallback": object{"state": "unsupported"}}
+	logBitmapSubtitleDelivery(r.Context(), s.ID, 1, plan.Media, b.Client, path, p)
 	if audioOnly {
 		p["media"] = "audio"
 		if q := audioQualityWire(plan.Media); q != nil {
@@ -1105,8 +1106,15 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				subID = track
-				delivery := subtitleDelivery(s.plan, track)
+				offered := subtitleTrack(s.plan, track)
+				delivery, _ := offered["delivery"].(object)
 				localSubtitle = delivery["kind"] == "embedded"
+				if localSubtitle && s.canBurn && s.client.ImageSubtitleWindowFormats == nil {
+					// Published apps ask the server to render a bitmap when
+					// they cannot select it in the original player.
+					codec, _ := offered["codec"].(string)
+					localSubtitle = !frontend.IsImageSubtitle(codec)
+				}
 				externalImage = delivery["kind"] == "external" && (delivery["format"] == "pgs" || delivery["format"] == "vobsub")
 				if b.BurnImageSubtitles && (!s.canBurn || (!externalImage && delivery["kind"] != "burn-in")) {
 					problem(w, 400, "request", "invalid_subtitle_track")
@@ -1119,6 +1127,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			} else {
 				subID = nil
 				localSubtitle = true
+				burnImage = false
 			}
 			sub = &n
 		}
@@ -1482,6 +1491,9 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			s.applyTrickplayLocked(key)
 		}
 	}
+	if b.Kind == "tracks" && len(b.SubtitleTrackID) > 0 {
+		logBitmapSubtitleDelivery(r.Context(), id, s.source, s.media, s.client, selectedPlaybackPath(s.plan, s.plan["paths"].([]object)), s.plan)
+	}
 	s.publish(kind)
 	send(w, 200, s.plan)
 }
@@ -1580,10 +1592,11 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 	s.seek++
 	s.resetTrickplayForSourceLocked()
 	s.plan["fallback"] = object{"state": "idle"}
-	if format == frontend.StreamHLS || (s.client.ImageSubtitleWindowFormats != nil && s.client.usesEmbeddedSubtitles(path)) {
+	if format == frontend.StreamHLS || s.client.usesEmbeddedSubtitles(path) {
 		if !s.portSnapshot(w, func(copy *playSession) { i.refreshTrackDelivery(r.Context(), i.access(r, v), id, copy) }) {
 			return false, nil
 		}
+		logBitmapSubtitleDelivery(r.Context(), id, s.source, s.media, s.client, selectedPlaybackPath(s.plan, s.plan["paths"].([]object)), s.plan)
 	}
 	if pathID != adaptivePathID && !i.recheckAdaptiveOffer(w, r, v, s, id) {
 		return false, nil

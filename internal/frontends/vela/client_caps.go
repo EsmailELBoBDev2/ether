@@ -60,7 +60,7 @@ func (i *instance) clientCapabilities(r *http.Request, v *frontend.Viewer, c cli
 		if (c.HLS || c.MSE) && format == "webvtt" {
 			profile.SubtitleProfiles = append(profile.SubtitleProfiles, caps.SubtitleProfile{Format: "ether-vtt-window", Method: "External"})
 		}
-		if c.ImageSubtitleWindowFormats == nil || frontend.ImageSubtitleWindowFormat(format) == "" {
+		if frontend.ImageSubtitleWindowFormat(format) == "" {
 			profile.SubtitleProfiles = append(profile.SubtitleProfiles, caps.SubtitleProfile{Format: format, Method: "External"})
 		}
 	}
@@ -79,7 +79,9 @@ func (i *instance) clientCapabilities(r *http.Request, v *frontend.Viewer, c cli
 		}
 	}
 	result, err := i.host.Capabilities.Build(i.identityContext(r), frontend.CapabilityRequest{Viewer: v, Device: caps.DeviceInfo{Protocol: "vela", Product: "Vela", Platform: c.Device.Platform, Version: c.Device.AppVersion, ClientID: c.Device.ID, DeviceName: c.Device.Name, HDR10: hdr, DolbyVision: dv, VideoCodecs: c.VideoCodecs, AudioCodecs: c.AudioCodecs, Containers: c.Containers, SubtitleCodecs: c.SubtitleFormats, MaxHeight: maxHeight, MaxBitrateKbps: clientBitrateKbps(c.MaxBitrate)}, Profile: profile, UserAgent: r.UserAgent()})
-	result.Client.ImageSubtitleWindowsExplicit = c.ImageSubtitleWindowFormats != nil
+	// Vela always negotiates bitmap windows separately from embedded codecs.
+	// Published clients omit the field and can only render embedded bitmaps.
+	result.Client.ImageSubtitleWindowsExplicit = true
 	result.Client.NativeBrowserLiveHLS = c.HLS && !c.MSE && strings.EqualFold(c.Device.Platform, "web")
 	// Chromium can wait for a cold manifest. Safari and native Apple clients
 	// need a playable response within a fraction of the target duration.

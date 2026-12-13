@@ -2336,6 +2336,13 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 	if gpu := nvencDevice(s.Accel); gpu != "" && hasHardwareDecode(chainInput) {
 		chainInput = append(chainInput, "-hwaccel_device", gpu)
 	}
+	// Look-ahead can retain decoded surfaces when QSV VPP passes them through.
+	// Reserve decoder surfaces before opening the video input.
+	if accel == AccelQSV && hwFrames && qsvMode(s, enc) == qsvLA {
+		if idx := slices.Index(chainInput, "-hwaccel"); idx >= 0 && idx+1 < len(chainInput) && chainInput[idx+1] == "qsv" {
+			chainInput = append(chainInput, "-extra_hw_frames", "64")
+		}
+	}
 	p.inputArgs = append(p.inputArgs, chainInput...)
 
 	var graph string

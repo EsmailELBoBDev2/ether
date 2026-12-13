@@ -16,12 +16,13 @@ import (
 func (m *Manager) SetSeekPreviewTap(previews *Thumbnails) { m.seekPreviews.Store(previews) }
 
 type previewTap struct {
-	store  *Thumbnails
-	source string
-	job    *thumbJob
-	at     time.Duration
-	path   string
-	done   chan struct{}
+	store   *Thumbnails
+	source  string
+	job     *thumbJob
+	current func() bool
+	at      time.Duration
+	path    string
+	done    chan struct{}
 }
 
 func (m *Manager) appendPreviewTap(spec runSpec, args []string, sequence int) ([]string, *previewTap) {
@@ -78,7 +79,7 @@ func (t *Thumbnails) claimPreviewTap(input, dir string, sequence int, at time.Du
 			continue
 		}
 		tap := &previewTap{
-			store: t, source: key, job: job, at: at, done: make(chan struct{}),
+			store: t, source: key, job: job, current: src.Current, at: at, done: make(chan struct{}),
 			path: filepath.Join(dir, fmt.Sprintf("seek-preview-%d.jpg", sequence)),
 		}
 		job.tap = tap
@@ -105,8 +106,7 @@ func (p *previewTap) finish(raw []byte) {
 		_ = os.Remove(p.path)
 	}
 	raw = limitPreviewJPEG(raw)
-	current := p.job.source.Current
-	valid := len(raw) > 0 && (current == nil || current())
+	valid := len(raw) > 0 && (p.current == nil || p.current())
 	t := p.store
 	t.mu.Lock()
 	defer t.mu.Unlock()

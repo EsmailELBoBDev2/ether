@@ -79,11 +79,11 @@ func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 		}
 		ok = ok || offer.Failed
 	}
-	if !ok || offer.Width != width || offer.Columns <= 0 || offer.Rows <= 0 || offer.Count <= 0 {
+	last := lastTrickplaySheet(offer)
+	if !ok || offer.Width != width || last < 0 {
 		http.NotFound(w, r)
 		return
 	}
-	last := lastTrickplaySheet(offer)
 	// Findroid includes one request past the end of its advertised grid.
 	if findroid && index == last+1 {
 		index = last
@@ -103,7 +103,7 @@ func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 			body, err = tiles.TrickplaySheet(ctx, access, key, index)
 		}
 		if err != nil || len(body) == 0 {
-			if current.Failed {
+			if current.Failed || errors.Is(err, frontend.ErrSeekPreviewFailed) {
 				body, err = i.findroidFallbackSheet(r, access, key, title, offer)
 			} else {
 				err = frontend.ErrNotAvailable
@@ -244,7 +244,7 @@ func lastTrickplaySheet(offer frontend.TrickplayOffer) int {
 
 func (i *instance) catalogTrickplayOffer(ctx context.Context, runtime time.Duration) (frontend.TrickplayOffer, bool) {
 	if source, ok := i.host.Sessions.(frontend.SourceTrickplay); ok && source.SourceTrickplay(ctx, nil, false, nil) {
-		return frontend.DescribeTrickplay(runtime, 10*time.Second, 320)
+		return frontend.DescribeTrickplay(runtime, frontend.TrickplayDefaultInterval, frontend.TrickplayDefaultWidth)
 	}
 	return frontend.TrickplayOffer{}, false
 }

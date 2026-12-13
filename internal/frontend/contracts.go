@@ -1783,7 +1783,7 @@ type TrickplayOffer struct {
 
 // SheetCount returns the number of sheets in the advertised preview grid.
 func (o TrickplayOffer) SheetCount() int {
-	return core.PackTrickplayGrid(o.Count, o.Columns, o.Rows).SheetCount
+	return core.NewTrickplayGrid(o.Count, o.Columns, o.Rows).SheetCount
 }
 
 // TrickplaySheetResult is one rendered or revalidated trickplay sheet.
@@ -2008,11 +2008,15 @@ type BackgroundSubtitlePick interface {
 }
 
 const (
-	TrickplayCoarseInterval = core.TrickplayCoarseInterval
-	TrickplayMaxJPEGBytes   = core.TrickplayMaxJPEGBytes
-	TrickplayMaxDuration    = core.TrickplayMaxDuration
-	TrickplayRows           = 2
-	TrickplayColumns        = 5
+	TrickplayCoarseInterval  = core.TrickplayCoarseInterval
+	TrickplayMaxJPEGBytes    = core.TrickplayMaxJPEGBytes
+	TrickplayMaxDuration     = core.TrickplayMaxDuration
+	TrickplayDefaultInterval = core.TrickplayDefaultInterval
+	TrickplayDefaultWidth    = core.TrickplayDefaultWidth
+	TrickplayRows            = 2
+	TrickplayColumns         = 5
+	FindroidTrickplayColumns = 10
+	FindroidTrickplayRows    = 10
 )
 
 // DescribeTrickplay gives clients a sheet shape before any JPEG has arrived.
@@ -2031,7 +2035,7 @@ func DescribeTrickplay(duration, interval time.Duration, width int) (TrickplayOf
 // FindroidSheetOffer keeps the full timestamp grid but packs more cells per
 // response. Findroid 1.2 fetches and crops every sheet before showing any image.
 func FindroidSheetOffer(offer TrickplayOffer) TrickplayOffer {
-	offer.Columns, offer.Rows = 10, 10
+	offer.Columns, offer.Rows = FindroidTrickplayColumns, FindroidTrickplayRows
 	offer.Height = core.TrickplayPreviewHeight
 	return offer
 }

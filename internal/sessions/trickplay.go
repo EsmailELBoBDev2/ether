@@ -30,7 +30,7 @@ type trickplayGeometry interface {
 }
 
 func trickplayShape(p core.TrickplayProvider) (time.Duration, int) {
-	interval, width := 10*time.Second, 320
+	interval, width := core.TrickplayDefaultInterval, core.TrickplayDefaultWidth
 	if g, ok := p.(trickplayGeometry); ok {
 		if g.PreviewInterval() > 0 {
 			interval = g.PreviewInterval()
@@ -80,15 +80,11 @@ func (b *Broker) ensureTrickplay(ctx context.Context, s *brokerSession, until ti
 	}
 	if len(requests) > 0 {
 		interval, _ := trickplayShape(b.deps.Trickplay)
-		count := core.TrickplayCellCount(ps.Info.Duration, interval)
-		req := requests[0]
-		if count == 0 || !req.ValidFor(ps.Info.Duration) {
+		request, ok := core.BoundTrickplayRequest(ps.Info.Duration, interval, requests[0])
+		if !ok {
 			return
 		}
-		if !req.Coarse {
-			req.Slots = min(req.Slots, count-int(req.Start/interval))
-		}
-		src.Request = &req
+		src.Request = &request
 	}
 	if _, leased := b.deps.Trickplay.(core.TrickplayLeaser); !leased {
 		b.deps.Trickplay.EnsureTrickplay(ctx, src)
@@ -185,7 +181,7 @@ func (b *Broker) trickplayReady(ctx context.Context, a frontend.SessionAccess, i
 	if b.deps.Playback.InputURL(best.playID) == "" {
 		return "", core.MediaInfo{}, 0, 0, errTrickplayMissingInput
 	}
-	if req != nil && previewDemandEnabled(b.deps.Trickplay) && req.ValidFor(bestInfo.Duration) {
+	if req != nil && previewDemandEnabled(b.deps.Trickplay) {
 		b.ensureTrickplay(ctx, best, 0, *req)
 	}
 	return bestRelease, bestInfo, interval, width, nil
@@ -241,7 +237,7 @@ func (b *Broker) sessionTrickplayReady(ctx context.Context, a frontend.SessionAc
 	if b.deps.Playback.InputURL(s.playID) == "" {
 		return "", core.MediaInfo{}, 0, 0, errTrickplayMissingInput
 	}
-	if req != nil && previewDemandEnabled(b.deps.Trickplay) && req.ValidFor(ps.Info.Duration) {
+	if req != nil && previewDemandEnabled(b.deps.Trickplay) {
 		b.ensureTrickplay(ctx, &s, 0, *req)
 	}
 	return release, ps.Info, interval, width, nil
@@ -349,7 +345,8 @@ func renderTrickplaySheet(offer frontend.TrickplayOffer, cells [][]byte) ([]byte
 
 func (b *Broker) composeTrickplaySheet(release string, info core.MediaInfo, interval time.Duration, providerWidth, requestedWidth, index int, unchanged func(frontend.TrickplayOffer) bool) (frontend.TrickplaySheetResult, error) {
 	count := core.TrickplayCellCount(info.Duration, interval)
-	startSlot, slotCount := core.PackTrickplayGrid(count, trickplayColumns, trickplayRows).Window(index)
+	grid := core.NewTrickplayGrid(count, trickplayColumns, trickplayRows)
+	startSlot, slotCount := grid.Window(index)
 	if slotCount == 0 {
 		return frontend.TrickplaySheetResult{}, core.ErrNotFound
 	}
@@ -411,12 +408,13 @@ func (b *Broker) sheetTrickplayRequest(width, index int, findroid bool) *core.Tr
 	if width != 0 && width != expectedWidth {
 		return nil
 	}
-	offer := frontend.TrickplayOffer{Columns: trickplayColumns, Rows: trickplayRows}
+	columns, rows := trickplayColumns, trickplayRows
 	if findroid {
-		offer = frontend.FindroidSheetOffer(offer)
+		columns, rows = frontend.FindroidTrickplayColumns, frontend.FindroidTrickplayRows
 	}
-	start, slots := core.PackTrickplayGrid(core.TrickplayMaxCells, offer.Columns, offer.Rows).Window(index)
-	if slots == 0 || time.Duration(start) > (core.TrickplayMaxDuration-1)/interval {
+	grid := core.NewTrickplayGrid(core.TrickplayCellCount(core.TrickplayMaxDuration, interval), columns, rows)
+	start, slots := grid.Window(index)
+	if slots == 0 {
 		return nil
 	}
 	return &core.TrickplayRequest{Start: time.Duration(start) * interval, Slots: slots, EarlyFrame: findroid}
@@ -485,13 +483,14 @@ func (b *Broker) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, i
 func (b *Broker) findroidSheet(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, release string, info core.MediaInfo, index int, interval time.Duration, width int, request *core.TrickplayRequest, ins core.TrickplayInspector) ([]byte, error) {
 	count := core.TrickplayCellCount(info.Duration, interval)
 	offer := frontend.FindroidSheetOffer(frontend.TrickplayOffer{Width: width})
-	per := offer.Columns * offer.Rows
-	start, slots := core.PackTrickplayGrid(count, offer.Columns, offer.Rows).Window(index)
+	grid := core.NewTrickplayGrid(count, offer.Columns, offer.Rows)
+	start, slots := grid.Window(index)
 	if slots == 0 {
 		return nil, core.ErrNotFound
 	}
+	window := core.TrickplayRequest{Start: time.Duration(start) * interval, Slots: slots, EarlyFrame: true}
 	snapshot, ok := waitForFindroidSheet(ctx, ins, release, info.Duration, start, slots)
-	if (!ok || !snapshot.Drawn) && !snapshot.State.Generating && ctx.Err() == nil {
+	if (!ok || !snapshot.Drawn) && !snapshot.State.Generating && ctx.Err() == nil && !b.trickplayFailed(release, &window) {
 		// Findroid prefetches each bitmap once. Retry a completed empty
 		// extraction here before asking the client to retry the HTTP request.
 		current, _, _, _, err := b.trickplayReady(ctx, a, item, request)
@@ -505,11 +504,14 @@ func (b *Broker) findroidSheet(ctx context.Context, a frontend.SessionAccess, it
 		return nil, core.ErrNotFound
 	}
 	if !ok || !snapshot.Drawn {
+		if b.trickplayFailed(release, &window) {
+			return nil, frontend.ErrSeekPreviewFailed
+		}
 		return nil, core.ErrNotAvailable
 	}
 	// Findroid uses the geometry advertised before playback when it crops
 	// each bitmap, including every padding cell on the last sheet.
-	cells := make([][]byte, per)
+	cells := make([][]byte, offer.Columns*offer.Rows)
 	for i := range cells {
 		var closest []byte
 		distance := len(cells)
@@ -592,7 +594,7 @@ func (b *Broker) SourceTrickplay(ctx context.Context, ps *core.PlaySession, requ
 		return false
 	}
 	key := core.TrickplayCacheKey(ps)
-	if key == "" || b.trickplayFailed(key, nil) {
+	if key == "" {
 		return false
 	}
 	input := b.deps.Playback.InputURL(ps.ID)
@@ -600,7 +602,7 @@ func (b *Broker) SourceTrickplay(ctx context.Context, ps *core.PlaySession, requ
 		return false
 	}
 	if !request {
-		return true
+		return !b.trickplayFailed(key, nil)
 	}
 	req := core.TrickplayRequest{Coarse: frame == nil}
 	if frame != nil {
@@ -609,6 +611,10 @@ func (b *Broker) SourceTrickplay(ctx context.Context, ps *core.PlaySession, requ
 		} else {
 			req.Start, req.Slots = max(0, *frame-interval), 3
 		}
+	}
+	req, ok := core.BoundTrickplayRequest(ps.Info.Duration, interval, req)
+	if !ok {
+		return false
 	}
 	demand := b.deps.Trickplay.(core.TrickplayDemand)
 	demand.RequestTrickplay(ctx, core.TrickplaySource{

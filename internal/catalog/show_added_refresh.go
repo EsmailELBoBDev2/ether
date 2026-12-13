@@ -5,10 +5,12 @@ import (
 	"sort"
 	"strconv"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// refreshShowAdded advances a durable episode cursor. Each transaction reads
-// at most 16 index entries, including ties; restarting a leader resumes it.
+// refreshShowAdded advances the durable air-date cursor. Each transaction
+// reads at most 16 entries from either range and applies at most 16 changes.
 func (c *Catalog) refreshShowAdded(ctx context.Context) (bool, error) {
 	const batchSize = 16
 	tx, err := c.db.BeginTx(ctx, nil)
@@ -17,7 +19,11 @@ func (c *Catalog) refreshShowAdded(ctx context.Context) (bool, error) {
 	}
 	defer tx.Rollback()
 	var ts, key int64
-	if err = tx.QueryRowContext(ctx, `SELECT ts,episode_key FROM catalog_show_added_cursor WHERE id=1`).Scan(&ts, &key); err != nil {
+	cursor := `SELECT ts,episode_key FROM catalog_show_added_cursor WHERE id=1`
+	if store.DialectOf(c.db) == store.Postgres {
+		cursor += " FOR UPDATE"
+	}
+	if err = tx.QueryRowContext(ctx, cursor).Scan(&ts, &key); err != nil {
 		return false, err
 	}
 	now := c.now().Unix()

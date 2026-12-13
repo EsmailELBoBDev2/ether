@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"strconv"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -19,39 +18,72 @@ type matched struct {
 	RetryAt  int64
 }
 
-func (s *Service) scan(ctx context.Context, v Server, access serverAccess, previous map[string]matched) (map[string]matched, error) {
-	items := make(map[string]remoteItem, len(previous))
+var errInventoryChanged = errors.New("media server inventory changed during the scan")
+
+func (s *Service) scanItems(ctx context.Context, v Server, access serverAccess, sizeHint int) (map[string]remoteItem, error) {
+	items := make(map[string]remoteItem, sizeHint)
 	kinds := []string{""}
 	if v.Protocol == "silo" {
 		kinds = []string{"movie", "series", "episode"}
 	}
+	var total *int
+	seenIDs := make(map[string]struct{})
 	for _, kind := range kinds {
-		seen := map[string]bool{}
+		seenCursors := map[string]bool{}
 		for offset, cursor := 0, ""; ; {
 			p, err := s.page(ctx, v.Protocol, v.URL, access, kind, offset, cursor, pageSize)
 			if err != nil {
 				return nil, err
 			}
+			more := p.more
+			if v.Protocol != "silo" {
+				if p.total != nil {
+					if total != nil && *total != *p.total {
+						return nil, errInventoryChanged
+					}
+					total = p.total
+				}
+				for _, id := range p.rawIDs {
+					if _, duplicate := seenIDs[id]; duplicate {
+						return nil, ErrConnection
+					}
+					seenIDs[id] = struct{}{}
+				}
+				count := len(p.rawIDs)
+				offset += count
+				more = count >= pageSize
+				if total != nil {
+					if offset > *total || (count == 0 && offset < *total) {
+						return nil, ErrConnection
+					}
+					more = offset < *total
+				}
+			}
 			for _, item := range p.items {
 				items[item.ID] = item
 			}
-			if !p.more {
+			if !more {
 				break
 			}
-			if seen[p.cursor] {
-				return nil, ErrConnection
-			}
-			seen[p.cursor] = true
 			if v.Protocol == "silo" {
-				cursor = p.cursor
-			} else {
-				next, err := strconv.Atoi(p.cursor)
-				if err != nil || next <= offset {
+				if seenCursors[p.cursor] {
 					return nil, ErrConnection
 				}
-				offset = next
+				seenCursors[p.cursor] = true
+				cursor = p.cursor
 			}
 		}
+	}
+	return items, nil
+}
+
+func (s *Service) scan(ctx context.Context, v Server, access serverAccess, previous map[string]matched) (map[string]matched, error) {
+	items, err := s.scanItems(ctx, v, access, len(previous))
+	if errors.Is(err, errInventoryChanged) {
+		items, err = s.scanItems(ctx, v, access, len(previous))
+	}
+	if err != nil {
+		return nil, err
 	}
 	now := time.Now()
 	next := make(map[string]matched, len(items))

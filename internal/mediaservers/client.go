@@ -68,6 +68,8 @@ func coordinate(n *int) int {
 
 type itemPage struct {
 	items  []remoteItem
+	rawIDs []string
+	total  *int
 	more   bool
 	cursor string
 }
@@ -172,6 +174,7 @@ func (s *Service) page(ctx context.Context, protocol core.Protocol, base string,
 	var response struct {
 		Items            []browserItem
 		TotalRecordCount *int
+		StartIndex       *int
 	}
 	err := s.read(ctx, protocol, base, access, "/Items", q, &response)
 	if errors.Is(err, errMissingEndpoint) && protocol == "emby" && !strings.HasSuffix(strings.ToLower(base), "/emby") {
@@ -180,18 +183,19 @@ func (s *Service) page(ctx context.Context, protocol core.Protocol, base string,
 	if err != nil {
 		return itemPage{}, err
 	}
-	if response.Items == nil || (len(response.Items) == 0 && response.TotalRecordCount != nil && offset < *response.TotalRecordCount) {
+	if response.Items == nil || (response.StartIndex != nil && *response.StartIndex != offset) {
 		return itemPage{}, ErrConnection
 	}
-	count := len(response.Items)
-	out := itemPage{more: count == limit, cursor: number(offset + count)}
-	if response.TotalRecordCount != nil {
-		out.more = offset+count < *response.TotalRecordCount
+	if offset == 0 && response.TotalRecordCount != nil &&
+		(len(response.Items) > *response.TotalRecordCount || (len(response.Items) == 0 && *response.TotalRecordCount > 0)) {
+		return itemPage{}, ErrConnection
 	}
+	out := itemPage{total: response.TotalRecordCount, rawIDs: make([]string, 0, len(response.Items))}
 	for _, v := range response.Items {
 		if v.ID == "" {
 			return itemPage{}, ErrConnection
 		}
+		out.rawIDs = append(out.rawIDs, v.ID)
 		if strings.EqualFold(v.LocationType, "Virtual") {
 			continue
 		}

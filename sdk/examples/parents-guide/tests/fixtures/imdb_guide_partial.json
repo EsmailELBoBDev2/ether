@@ -1,0 +1,14 @@
+{
+  "data": {
+    "title": {
+      "id": "tt0000551",
+      "titleText": { "text": "Partial Guide" },
+      "parentsGuide": {
+        "categories": [
+          { "category": { "text": "Violence & Gore" }, "severity": { "text": "Severe" }, "guideItems": { "edges": [{ "node": { "isSpoiler": false, "text": { "plainText": "Several violent scenes." } } }] } },
+          { "category": { "text": "Profanity" }, "severity": { "text": "Moderate" }, "guideItems": { "edges": [] } }
+        ]
+      }
+    }
+  }
+}

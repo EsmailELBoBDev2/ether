@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -80,15 +81,18 @@ func (m *Manager) ReplaceWarmSource(ctx context.Context, user *core.User, key co
 	}
 	if m.resume != nil {
 		rec := resumeRecord{userID: user.ID, key: key, release: res.Release, profile: profileKey(profile), originalLanguage: title.Language, size: g.src.Size(), duration: duration, healthVerified: res.HealthVerified, updatedAt: m.now()}
-		err = m.resume.putWithProbe(ctx, rec, res.NZB, keyframesOf(tm.Points), info)
-		if err != nil {
-			return err
-		}
+		rec.selectionVersion = m.resume.nextSelectionVersion(rec.updatedAt)
 		var probe *probeCache
 		if facts, ok := persistedProbeFacts(info); ok {
 			probe = &probeCache{releaseID: res.Release.ID, info: facts, points: tm.Points, pointsSource: info.KeyframesSource, nzbHash: nzbHash(res.NZB), needsAugment: true}
 		}
 		m.resume.noteLive(rec, res.NZB, probe)
+		if err := m.resume.putWithProbe(ctx, rec, res.NZB, keyframesOf(tm.Points), info); err != nil {
+			if !errors.Is(err, errResumeCommitUnknown) {
+				m.resume.discardLive(rec, nzbHash(res.NZB))
+			}
+			return err
+		}
 	}
 	m.log.Info("resume source replaced before play", "key", key, "old_release", old.ID, "new_release", res.Release.ID, "reason", failure.Error())
 	return nil

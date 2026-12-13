@@ -347,6 +347,8 @@ type sessionAdaptation struct {
 type mkvDelivery struct {
 	segment int
 	seek    bool
+	seq     uint64
+	reset   bool
 }
 
 // run is one ffmpeg process producing segments from startSeg on.

@@ -1,7 +1,6 @@
 package transcode
 
 import (
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -32,7 +31,7 @@ func TestMatroskaPrefetchKeepsEmptyCluster(t *testing.T) {
 	if err := os.WriteFile(alias, emptyCluster(s.segStart(621)+matroskaOrigin), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	paths, av := s.segmentFilesLocked(0, 621, http.MethodGet)
+	paths, av, _ := s.segmentFilesLocked(0, 621)
 	if av != segmentReady {
 		t.Fatalf("availability %d", av)
 	}
@@ -62,7 +61,7 @@ func TestMatroskaResumeServesCoveringGOP(t *testing.T) {
 	if err := os.WriteFile(alias, emptyCluster(s.segStart(621)+matroskaOrigin), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	paths, av := s.segmentFilesLocked(0, 621, http.MethodGet)
+	paths, av, _ := s.segmentFilesLocked(0, 621)
 	if av != segmentReady {
 		t.Fatalf("availability %d", av)
 	}

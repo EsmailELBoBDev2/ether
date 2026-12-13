@@ -33,7 +33,7 @@ func TestSegmentDeliveryHoldsEncoderRetirementUntilFileCloses(t *testing.T) {
 			t.Error("cleanup can proceed while an open file is still being written")
 		}
 	}}
-	if !s.serveFiles(w, r, []string{path}, 0, 71) || rec.Code != http.StatusPartialContent || rec.Body.String() != "segment" {
+	if served, _ := s.serveFiles(w, r, []string{path}, 0, 71); !served || rec.Code != http.StatusPartialContent || rec.Body.String() != "segment" {
 		t.Fatalf("segment delivery: %d %q", rec.Code, rec.Body.String())
 	}
 	if lifetime.work != 0 {
@@ -41,7 +41,7 @@ func TestSegmentDeliveryHoldsEncoderRetirementUntilFileCloses(t *testing.T) {
 	}
 	lifetime.sealed = true
 	late := httptest.NewRecorder()
-	if !s.serveFiles(late, r, []string{path}, 0, 71) || late.Code != http.StatusGone {
+	if served, _ := s.serveFiles(late, r, []string{path}, 0, 71); !served || late.Code != http.StatusGone {
 		t.Fatalf("sealed output still accepted a file read: %d", late.Code)
 	}
 }

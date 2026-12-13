@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -204,7 +206,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			s.serveCounted(w, r, s.segName(n), time.Time{}, bytes.NewReader(data), t, n)
 			return
 		}
-		paths, availability := s.segmentFilesLocked(t, n, r.Method)
+		paths, availability, seek := s.segmentFilesLocked(t, n)
 		if availability == segmentRetry {
 			s.mu.Unlock()
 			continue
@@ -239,7 +241,10 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			s.throttleLocked()
 			s.pruneLocked()
 			s.mu.Unlock()
-			if s.serveFiles(w, r, paths, t, n) {
+			if served, delivery := s.serveFiles(w, r, paths, t, n); served {
+				if delivery == mediaComplete {
+					s.confirmAlias(t, n, seq, seek)
+				}
 				pw.delivered(paths)
 				s.logFirstSegmentSent(timing)
 				return
@@ -994,12 +999,15 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 				// An init GET starts a decoder. Its first media GET needs
 				// a GOP even when it follows the previous decoder's last
 				// segment; metadata-only HEAD probes do not reset it.
-				delete(s.mkvDelivery, t)
+				if s.mkvDelivery == nil {
+					s.mkvDelivery = make(map[int]mkvDelivery)
+				}
+				s.mkvDelivery[t] = mkvDelivery{seq: s.reqSeq, reset: true}
 			}
 			s.mu.Unlock()
 			if err == nil {
 				defer f.Close()
-				if s.serveOpened(w, r, f, t, InitSegment) {
+				if served, _ := s.serveOpened(w, r, f, t, InitSegment); served {
 					return
 				}
 			}
@@ -1129,14 +1137,14 @@ func (s *Session) tailSettledLocked(n int) bool {
 }
 
 // serveFiles writes one segment made of one or more files.
-func (s *Session) serveFiles(w http.ResponseWriter, r *http.Request, paths []string, t, n int) bool {
+func (s *Session) serveFiles(w http.ResponseWriter, r *http.Request, paths []string, t, n int) (bool, mediaDelivery) {
 	// Retirement can delete the output directory only after the response
 	// closes its file handles. On Windows an open segment otherwise turns
 	// routine retirement into a terminal sharing violation.
 	work, err := s.encoder.reserve(1)
 	if err != nil {
 		s.writeFileDeliveryError(w, "segment", t, n, err)
-		return true
+		return true, mediaUndelivered
 	}
 	defer work[0].finish()
 	if len(paths) == 1 {
@@ -1147,7 +1155,7 @@ func (s *Session) serveFiles(w http.ResponseWriter, r *http.Request, paths []str
 	for _, p := range paths {
 		f, err := os.Open(p)
 		if err != nil {
-			return false
+			return false, mediaUndelivered
 		}
 		st, err := f.Stat()
 		if err == nil {
@@ -1162,15 +1170,14 @@ func (s *Session) serveFiles(w http.ResponseWriter, r *http.Request, paths []str
 		}
 		_ = f.Close()
 		if err != nil {
-			return false
+			return false, mediaUndelivered
 		}
 	}
 	work[0].finish() // all files are closed; the response now uses memory
 	s.setSegmentHeaders(w)
 	armSegmentDeadline(w)
 	content := io.ReadSeeker(bytes.NewReader(buf.Bytes()))
-	s.serveCounted(w, r, filepath.Base(paths[0]), mod, content, t, n)
-	return true
+	return true, s.serveCounted(w, r, filepath.Base(paths[0]), mod, content, t, n)
 }
 
 func (s *Session) writeFileDeliveryError(w http.ResponseWriter, resource string, track, segment int, err error) {
@@ -1180,9 +1187,18 @@ func (s *Session) writeFileDeliveryError(w http.ResponseWriter, resource string,
 	s.writeMediaStartError(w, resource, track, segment, err)
 }
 
+type mediaDelivery uint8
+
+const (
+	mediaUndelivered mediaDelivery = iota
+	mediaPartial
+	mediaComplete
+)
+
 // serveCounted is http.ServeContent with delivery goodput measured over
 // the write phase only (the wait for ffmpeg already happened).
-func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name string, mod time.Time, content io.ReadSeeker, t, n int) {
+func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name string, mod time.Time, content io.ReadSeeker, t, n int) mediaDelivery {
+	padding, _ := w.(*paddedSegmentWriter)
 	if s.diagnosticsEnabled {
 		dw := &diagnosticWriter{ResponseWriter: w, session: s, track: t, segment: n, resource: name}
 		defer dw.finish()
@@ -1191,7 +1207,7 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 
 	if r.Method != http.MethodGet || n == InitSegment {
 		http.ServeContent(w, r, name, mod, content)
-		return
+		return mediaUndelivered
 	}
 	// Range requests can prove playback, including when If-Range falls back
 	// to a full body. Keep them out of sequential bitrate sampling.
@@ -1199,25 +1215,29 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 		cw := &countingWriter{ResponseWriter: w}
 		http.ServeContent(cw, r, name, mod, content)
 		if cw.err == nil && r.Context().Err() == nil && core.PlaybackMediaDelivered(r.Method, true, cw.status, cw.bytes) {
-			if cw.status == http.StatusOK {
-				size, err := content.Seek(0, io.SeekEnd)
-				if err != nil || cw.bytes != size {
-					return
-				}
+			length, err := strconv.ParseInt(cw.Header().Get("Content-Length"), 10, 64)
+			if err != nil || length != cw.bytes {
+				return mediaUndelivered
 			}
 			s.mu.Lock()
 			s.playbackDelivered = true
 			s.mu.Unlock()
+			size, err := content.Seek(0, io.SeekEnd)
+			if err == nil && cw.bytes == size && (cw.status == http.StatusOK ||
+				cw.Header().Get("Content-Range") == fmt.Sprintf("bytes 0-%d/%d", size-1, size)) {
+				return mediaComplete
+			}
+			return mediaPartial
 		}
-		return
+		return mediaUndelivered
 	}
 	size, err := content.Seek(0, io.SeekEnd)
 	if err != nil {
 		http.ServeContent(w, r, name, mod, content)
-		return
+		return mediaUndelivered
 	}
 	if _, err = content.Seek(0, io.SeekStart); err != nil {
-		return
+		return mediaUndelivered
 	}
 	cw := &countingWriter{ResponseWriter: w, ctx: r.Context()}
 	cw.beginTCP()
@@ -1226,8 +1246,8 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 	dur := s.goodput.now().Sub(start)
 	backlog, stall := cw.finishTCP()
 	if cw.status != http.StatusOK || cw.err != nil || cw.bytes != size || r.Context().Err() != nil ||
-		!core.PlaybackMediaDelivered(r.Method, true, cw.status, cw.bytes) {
-		return
+		!core.PlaybackMediaDelivered(r.Method, true, cw.status, cw.bytes) || (padding != nil && padding.failed) {
+		return mediaUndelivered
 	}
 	if remoteDelivery(r) {
 		s.goodput.add(cw.bytes, dur)
@@ -1291,7 +1311,7 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 	if s.cur != nil && s.cur.track == t && (!s.isDASH() || t != s.audioTrackLocked()) {
 		if s.deliveredCount == 0 || s.deliveredTrack != t || n != s.deliveredSeg+1 {
 			if s.deliveredCount > 0 && s.deliveredTrack == t && n <= s.deliveredSeg {
-				return
+				return mediaComplete
 			}
 			s.deliveredCount = 0
 		}
@@ -1300,6 +1320,7 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 	}
 	// React to delivery evidence now, even when encoding is paused ahead.
 	s.maybeGovernLocked()
+	return mediaComplete
 }
 
 // initFileLocked is the current init segment file of track t, relative
@@ -1335,20 +1356,20 @@ func (s *Session) setSegmentHeaders(w http.ResponseWriter) {
 }
 
 // serveFile writes a finished segment; false when the file is gone.
-func (s *Session) serveFile(w http.ResponseWriter, r *http.Request, path string, t, n int) bool {
+func (s *Session) serveFile(w http.ResponseWriter, r *http.Request, path string, t, n int) (bool, mediaDelivery) {
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return false, mediaUndelivered
 	}
 	defer f.Close()
 	return s.serveOpened(w, r, f, t, n)
 }
 
 // serveOpened writes segment n (or the init segment) from an open file.
-func (s *Session) serveOpened(w http.ResponseWriter, r *http.Request, f *os.File, t, n int) bool {
+func (s *Session) serveOpened(w http.ResponseWriter, r *http.Request, f *os.File, t, n int) (bool, mediaDelivery) {
 	st, err := f.Stat()
 	if err != nil {
-		return false
+		return false, mediaUndelivered
 	}
 	s.setSegmentHeaders(w)
 	name := filepath.Base(f.Name())
@@ -1365,8 +1386,7 @@ func (s *Session) serveOpened(w http.ResponseWriter, r *http.Request, f *os.File
 			content = bytes.NewReader(data)
 		}
 	}
-	s.serveCounted(w, r, name, st.ModTime(), content, t, n)
-	return true
+	return true, s.serveCounted(w, r, name, st.ModTime(), content, t, n)
 }
 
 // cachedOutput retains completed muxer files for repeated reads. FFmpeg still

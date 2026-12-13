@@ -1916,21 +1916,74 @@ func queueKey(rel core.Release) string {
 	if rel.ScopedQueueKey != "" {
 		return scopedQueuePrefix + rel.ScopedQueueKey
 	}
+	if rel.QueueTitleKey != 0 {
+		return fmt.Sprintf("title|%d", rel.QueueTitleKey)
+	}
+
 	ids := rel.TitleIDs
-	se := ""
+	info := rel.Info
+	title, year := info.Title, info.Year
+	kind, coordinates := "movie", ""
+	switch {
+	case info.FullSeason || len(info.Seasons) > 0 || len(info.Episodes) > 0 ||
+		len(info.AbsoluteEpisodes) > 0 || info.AirDate != "":
+		kind = "series"
+		coordinates = fmt.Sprintf("|s%ve%va%v", queueNumbers(info.Seasons), queueNumbers(info.Episodes), queueNumbers(info.AbsoluteEpisodes))
+		if info.FullSeason {
+			coordinates += "|pack"
+		}
+		if info.CourRelative {
+			coordinates += fmt.Sprintf("|cour%d", info.Cour)
+		}
+		if len(info.Episodes) == 0 && len(info.AbsoluteEpisodes) == 0 && info.AirDate != "" {
+			coordinates += "|date|" + info.AirDate
+		}
+	}
 	if t := rel.Target; t != nil {
 		if t.ExpectedIDs != (core.IDs{}) {
 			ids = t.ExpectedIDs
 		}
-		se = fmt.Sprintf("|s%de%d", t.Season, t.Episode)
+		switch {
+		case t.CanonicalEpisode > 0:
+			kind, coordinates = "series", fmt.Sprintf("|s[%d]e[%d]a[]", t.CanonicalSeason, t.CanonicalEpisode)
+		case t.Episode > 0:
+			kind, coordinates = "series", fmt.Sprintf("|s[%d]e[%d]a[]", t.Season, t.Episode)
+		case t.AbsoluteEpisode > 0:
+			kind, coordinates = "series", fmt.Sprintf("|s[]e[]a[%d]", t.AbsoluteEpisode)
+		case t.MovieYear > 0 || len(t.MovieTitles) > 0:
+			kind, coordinates = "movie", ""
+			if t.MovieYear > 0 {
+				year = t.MovieYear
+			}
+			for _, name := range t.MovieTitles {
+				if strings.TrimSpace(name) != "" {
+					title = name
+					break
+				}
+			}
+		}
+		if kind == "series" && t.ShowYear > 0 {
+			year = t.ShowYear
+		}
 	}
-	if ids != (core.IDs{}) {
-		return fmt.Sprintf("%d|%s|%d%s", ids.TMDB, ids.IMDB, ids.TVDB, se)
+	switch imdb := strings.ToLower(strings.TrimSpace(ids.IMDB)); {
+	case ids.TMDB > 0:
+		return fmt.Sprintf("%s|tmdb|%d%s", kind, ids.TMDB, coordinates)
+	case imdb != "":
+		return kind + "|imdb|" + imdb + coordinates
+	case ids.TVDB > 0:
+		return fmt.Sprintf("%s|tvdb|%d%s", kind, ids.TVDB, coordinates)
 	}
-	if t := strings.ToLower(strings.TrimSpace(rel.Info.Title)); t != "" {
-		return fmt.Sprintf("%s|%v|%v%s", t, rel.Info.Seasons, rel.Info.Episodes, se)
+	if name := strings.ToLower(strings.Join(strings.Fields(title), " ")); name != "" {
+		return fmt.Sprintf("%s|name|%q|%d%s", kind, name, year, coordinates)
 	}
-	return "hash|" + strings.ToLower(rel.InfoHash) // nothing says what it is for
+	return "hash|" + strings.ToLower(strings.TrimSpace(rel.InfoHash))
+}
+
+func queueNumbers(numbers []int) []int {
+	sorted := slices.Clone(numbers)
+	slices.Sort(sorted)
+	return slices.Compact(sorted)
 }
 
 func queuedDownloadError(relName, provider string, activeDownloads int) error {

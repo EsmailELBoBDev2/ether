@@ -83,6 +83,8 @@ type ReleaseInfo struct {
 
 // Release is an indexer search result for a title.
 type Release struct {
+	// QueueTitleKey is the resolved catalogue title or episode for debrid queue deduplication.
+	QueueTitleKey RatingKey `json:"-"`
 	// ScopedQueueKey and ScopedQueueLimit are assigned by the ticket host.
 	ScopedQueueKey   string      `json:"-"`
 	ScopedQueueLimit int64       `json:"-"`

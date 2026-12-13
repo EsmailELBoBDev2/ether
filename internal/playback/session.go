@@ -363,6 +363,7 @@ type session struct {
 	preferenceFailed   bool   // the session tried the preference and fell back; survives unpause
 	alternates         []core.Release
 	altVersionSelector string // slot selector carried by alternates when a slot pick fails over
+	altScreen          core.ScreenSize
 	altQualityFallback string // fallback note carried by alternates when a stepped-down pick fails over
 	failovers          int
 	downFailovers      int
@@ -857,18 +858,18 @@ func (g *generation) noteReadFailure(err error) bool {
 	return !wasPermanent && permanentSourceFailure(err)
 }
 
-func (s *session) setAlternateMeta(versionSelector, qualityFallback string) {
+func (s *session) setAlternateMeta(res *core.Resolution) {
 	s.mu.Lock()
-	s.altVersionSelector = versionSelector
-	s.altQualityFallback = qualityFallback
+	s.altVersionSelector = res.VersionSelector
+	s.altQualityFallback = res.QualityFallback
+	s.altScreen = res.Screen
 	s.mu.Unlock()
 }
 
-func (s *session) alternateMeta() (string, string) {
+func (s *session) alternateMeta() (string, string, core.ScreenSize) {
 	s.mu.Lock()
-	sel, qf := s.altVersionSelector, s.altQualityFallback
-	s.mu.Unlock()
-	return sel, qf
+	defer s.mu.Unlock()
+	return s.altVersionSelector, s.altQualityFallback, s.altScreen
 }
 func (g *generation) sourceFailure() error {
 	g.mu.Lock()

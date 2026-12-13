@@ -91,8 +91,8 @@ type Engine struct {
 	flowsByID    map[string]Flow
 
 	rateMu           sync.Mutex
-	rateWindows      map[string][]time.Time // flowID -> trigger timestamps within last 1m
-	throttleSampleAt map[string]time.Time   // flowID -> last sampled throttled run record
+	rateWindows      map[string][]*rateReservation // flowID -> trigger timestamps within last 1m
+	throttleSampleAt map[string]time.Time          // flowID -> last sampled throttled run record
 
 	cancelMu      sync.Mutex
 	activeCancels map[string]*context.CancelFunc
@@ -178,7 +178,7 @@ func NewEngine(opts EngineOptions) *Engine {
 		logger:           opts.Logger,
 		now:              opts.Now,
 		flowsByID:        map[string]Flow{},
-		rateWindows:      map[string][]time.Time{},
+		rateWindows:      map[string][]*rateReservation{},
 		throttleSampleAt: map[string]time.Time{},
 		activeCancels:    map[string]*context.CancelFunc{},
 		cancelledRuns:    map[string]bool{},
@@ -592,6 +592,14 @@ func (e *Engine) ingestEvent(ctx context.Context, ev events.Envelope, outboxID i
 		return 0, 0, nil
 	}
 
+	reservations := make(map[string]*rateReservation)
+	batch := &admissionBatch{}
+	defer func() {
+		for _, reservation := range reservations {
+			reservation.finish(false)
+		}
+	}()
+
 	var evalCtx EvalContext
 	evalReady := false
 	getEvalCtx := func() (EvalContext, error) {
@@ -640,6 +648,16 @@ func (e *Engine) ingestEvent(ctx context.Context, ev events.Envelope, outboxID i
 				if err != nil {
 					return nil, err
 				}
+				if matchedEv.ID != "" {
+					if matchedEv.ID == st.Event.ID || st.ConsumedWaitEvents[matchedEv.ID] ||
+						(st.WaitResult != nil && st.WaitResult.Event.ID == matchedEv.ID) {
+						return nil, errSkipWake
+					}
+					if st.ConsumedWaitEvents == nil {
+						st.ConsumedWaitEvents = make(map[string]bool)
+					}
+					st.ConsumedWaitEvents[matchedEv.ID] = true
+				}
 				st.WaitResult = &waitResumeResult{Matched: true, Event: matchedEv}
 				return encodeRunState(st)
 			},
@@ -680,31 +698,49 @@ func (e *Engine) ingestEvent(ctx context.Context, ev events.Envelope, outboxID i
 				}
 
 				runID := NewRunID()
+				var admission *eventAdmission
 				if ev.ID != "" {
 					runID = EventRunID(f.ID, n.ID, ev.ID)
 					if ds, ok := e.store.(dedupRunStore); ok {
-						if exists, err := ds.RunExists(ctx, runID); err == nil && exists {
-							// Replay of an already-ingested event: skip without burning rate-limit tokens.
+						exists, err := ds.RunExists(ctx, runID)
+						if err != nil {
+							return 0, 0, err
+						}
+						if exists {
 							continue
 						}
 					}
+					if _, ok := e.store.(outboxCommitStore); ok {
+						admission = &eventAdmission{id: runID}
+					}
 				}
 
-				// Consecutive failure exponential backoff cooldown.
+				var reservation *rateReservation
+				var reason string
 				if backoffUntil := e.failureBackoffUntil(f); !backoffUntil.IsZero() && now.Before(backoffUntil) {
+					reason = fmt.Sprintf("failure backoff active until %s", backoffUntil.Format(time.RFC3339))
+				} else {
+					var rateErr error
+					reservation, rateErr = e.reserveRate(f.ID, runID, limits.RateLimitPerMin, now, batch)
+					if errors.Is(rateErr, errAdmissionPending) {
+						return 0, 0, rateErr
+					}
+					if rateErr != nil {
+						reason = "rate limit exceeded"
+					}
+				}
+				if reason != "" {
 					if e.shouldSampleThrottle(f.ID, now) {
-						runsToCreate = append(runsToCreate, e.buildThrottledRun(f, NodeTriggerEvent, ev, now,
-							fmt.Sprintf("failure backoff active until %s", backoffUntil.Format(time.RFC3339))))
+						run := e.buildThrottledRun(f, NodeTriggerEvent, ev, now, reason)
+						run.admission = admission
+						runsToCreate = append(runsToCreate, run)
+					} else if admission != nil {
+						runsToCreate = append(runsToCreate, Run{FlowID: f.ID, admission: admission})
 					}
 					continue
 				}
-
-				// Per-flow rate limit.
-				if !e.allowRateLimit(f.ID, limits.RateLimitPerMin, now) {
-					if e.shouldSampleThrottle(f.ID, now) {
-						runsToCreate = append(runsToCreate, e.buildThrottledRun(f, NodeTriggerEvent, ev, now, "rate limit exceeded"))
-					}
-					continue
+				if reservation != nil {
+					reservations[runID] = reservation
 				}
 
 				trigMeta := map[string]any{
@@ -721,10 +757,11 @@ func (e *Engine) ingestEvent(ctx context.Context, ev events.Envelope, outboxID i
 					NextSeq: 1,
 				})
 				if encErr != nil {
-					continue
+					return 0, 0, encErr
 				}
 				runsToCreate = append(runsToCreate, Run{
 					ID:             runID,
+					admission:      admission,
 					FlowID:         f.ID,
 					FlowName:       f.Name,
 					FlowVersion:    f.Version,
@@ -747,6 +784,12 @@ func (e *Engine) ingestEvent(ctx context.Context, ev events.Envelope, outboxID i
 	// 3. Commit runs, waiter matches, and outbox ack atomically when backed by SQLStore.
 	if ocs, ok := e.store.(outboxCommitStore); ok && (outboxID > 0 || len(runsToCreate) > 0 || len(waiterCommits) > 0) {
 		runsCreated, waitersMatched, err = ocs.CommitOutboxEvent(ctx, outboxID, now, runsToCreate, waiterCommits)
+		for _, run := range runsToCreate {
+			if reservation := reservations[run.ID]; reservation != nil {
+				created := err == nil && (run.admission == nil || run.admission.inserted)
+				reservation.finish(created || (err != nil && e.runPersisted(ctx, run.ID)))
+			}
+		}
 		if err != nil {
 			return 0, 0, err
 		}
@@ -757,21 +800,20 @@ func (e *Engine) ingestEvent(ctx context.Context, ev events.Envelope, outboxID i
 	}
 
 	for _, run := range runsToCreate {
+		created := true
 		if ds, ok := e.store.(dedupRunStore); ok {
-			created, err := ds.CreateRunIfAbsent(ctx, run)
-			if err != nil {
-				return runsCreated, waitersMatched, err
-			}
-			if created && !run.Status.Terminal() {
-				runsCreated++
-			}
+			created, err = ds.CreateRunIfAbsent(ctx, run)
 		} else {
-			if err := e.store.CreateRun(ctx, run); err != nil {
-				continue
-			}
-			if !run.Status.Terminal() {
-				runsCreated++
-			}
+			err = e.store.CreateRun(ctx, run)
+		}
+		if reservation := reservations[run.ID]; reservation != nil {
+			reservation.finish((err == nil && created) || (err != nil && e.runPersisted(ctx, run.ID)))
+		}
+		if err != nil {
+			return runsCreated, waitersMatched, err
+		}
+		if created && !run.Status.Terminal() {
+			runsCreated++
 		}
 	}
 	for _, wc := range waiterCommits {
@@ -988,14 +1030,18 @@ func (e *Engine) processDueSchedules(ctx context.Context) {
 		}
 
 		var runPtr *Run
-		limits := flow.Limits.Effective()
+		var reservation *rateReservation
+		runID := ScheduleRunID(flow.ID, trigNode.ID, entry.NextRun)
 		backoffUntil := e.failureBackoffUntil(*flow)
-		if !backoffUntil.IsZero() && now.Before(backoffUntil) {
-			// Skip firing during backoff, still advance next_run_ms.
-			runPtr = nil
-		} else if !e.allowRateLimit(flow.ID, limits.RateLimitPerMin, now) {
-			runPtr = nil
+		if backoffUntil.IsZero() || !now.Before(backoffUntil) {
+			reservation, err = e.reserveRate(flow.ID, runID, flow.Limits.Effective().RateLimitPerMin, now, nil)
+			if errors.Is(err, errAdmissionPending) {
+				continue
+			}
 		} else {
+			err = ErrRateLimited
+		}
+		if err == nil {
 			trigMeta := map[string]any{
 				"kind":        string(NodeTriggerSchedule),
 				"nodeId":      trigNode.ID,
@@ -1021,10 +1067,11 @@ func (e *Engine) processDueSchedules(ctx context.Context) {
 				NextSeq: 1,
 			})
 			if err != nil {
+				reservation.finish(false)
 				continue
 			}
 			r := Run{
-				ID:             ScheduleRunID(flow.ID, trigNode.ID, entry.NextRun),
+				ID:             runID,
 				FlowID:         flow.ID,
 				FlowName:       flow.Name,
 				FlowVersion:    flow.Version,
@@ -1042,6 +1089,7 @@ func (e *Engine) processDueSchedules(ctx context.Context) {
 		}
 
 		created, err := schedStore.AdvanceScheduleAndCreateRun(ctx, flow.ID, trigNode.ID, entry.NextRun, now, nextRun, runPtr)
+		reservation.finish(created || (err != nil && e.runPersisted(ctx, runID)))
 		if err != nil {
 			if ctx.Err() == nil {
 				e.logger.Warn("flows: advance schedule failed", "flowId", flow.ID, "nodeId", trigNode.ID, "err", err)
@@ -1091,9 +1139,12 @@ func (e *Engine) TriggerManual(ctx context.Context, flowID string, inputs map[st
 	}
 
 	now := e.now().UTC()
-	if !e.allowRateLimit(flow.ID, flow.Limits.Effective().RateLimitPerMin, now) {
+	runID := NewRunID()
+	reservation, err := e.reserveRate(flow.ID, runID, flow.Limits.Effective().RateLimitPerMin, now, nil)
+	if err != nil {
 		return nil, ErrRateLimited
 	}
+	defer reservation.finish(false)
 
 	cfg, _ := DecodeConfig[ManualTriggerConfig](*trigNode)
 	merged := mergeManualInputs(cfg.Inputs, inputs)
@@ -1121,7 +1172,7 @@ func (e *Engine) TriggerManual(ctx context.Context, flowID string, inputs map[st
 	}
 
 	run := Run{
-		ID:             NewRunID(),
+		ID:             runID,
 		FlowID:         flow.ID,
 		FlowName:       flow.Name,
 		FlowVersion:    flow.Version,
@@ -1136,8 +1187,10 @@ func (e *Engine) TriggerManual(ctx context.Context, flowID string, inputs map[st
 		UpdatedAt:      now,
 	}
 	if err := e.store.CreateRun(ctx, run); err != nil {
+		reservation.finish(e.runPersisted(ctx, runID))
 		return nil, err
 	}
+	reservation.finish(true)
 	e.wakeClusterOrLocal(ctx)
 	return &run, nil
 }
@@ -1171,9 +1224,12 @@ func (e *Engine) TriggerWebhook(ctx context.Context, token string, payload map[s
 	}
 
 	now := e.now().UTC()
-	if !e.allowRateLimit(flow.ID, flow.Limits.Effective().RateLimitPerMin, now) {
+	runID := NewRunID()
+	reservation, err := e.reserveRate(flow.ID, runID, flow.Limits.Effective().RateLimitPerMin, now, nil)
+	if err != nil {
 		return nil, ErrRateLimited
 	}
+	defer reservation.finish(false)
 
 	if payload == nil {
 		payload = map[string]any{}
@@ -1211,7 +1267,7 @@ func (e *Engine) TriggerWebhook(ctx context.Context, token string, payload map[s
 	}
 
 	run := Run{
-		ID:             NewRunID(),
+		ID:             runID,
 		FlowID:         flow.ID,
 		FlowName:       flow.Name,
 		FlowVersion:    flow.Version,
@@ -1226,8 +1282,10 @@ func (e *Engine) TriggerWebhook(ctx context.Context, token string, payload map[s
 		UpdatedAt:      now,
 	}
 	if err := e.store.CreateRun(ctx, run); err != nil {
+		reservation.finish(e.runPersisted(ctx, runID))
 		return nil, err
 	}
+	reservation.finish(true)
 	e.wakeClusterOrLocal(ctx)
 	return &run, nil
 }
@@ -1587,27 +1645,89 @@ func (e *Engine) recordFlowOutcome(ctx context.Context, flow Flow, run Run, fail
 	}
 }
 
-func (e *Engine) allowRateLimit(flowID string, limitPerMin int, now time.Time) bool {
-	if limitPerMin <= 0 {
-		return true
+// A batch can make terminal throttle decisions against its own reservations
+// because SQL commits the entire event together. Other in-flight admissions
+// may roll back, so they can only cause a retry.
+type admissionBatch struct{ _ byte }
+
+var errAdmissionPending = errors.New("flows: admission is still pending")
+
+type rateReservation struct {
+	engine    *Engine
+	flowID    string
+	id        string
+	at        time.Time
+	batch     *admissionBatch
+	committed bool
+	done      bool
+}
+
+func (e *Engine) reserveRate(flowID, id string, limit int, now time.Time, batch *admissionBatch) (*rateReservation, error) {
+	if limit <= 0 {
+		return nil, nil
 	}
-	cutoff := now.Add(-time.Minute)
 	e.rateMu.Lock()
 	defer e.rateMu.Unlock()
-
-	ts := e.rateWindows[flowID]
-	keep := ts[:0]
-	for _, t := range ts {
-		if t.After(cutoff) {
-			keep = append(keep, t)
+	cutoff := now.Add(-time.Minute)
+	window := e.rateWindows[flowID]
+	keep := window[:0]
+	count, pending := 0, 0
+	duplicate := false
+	for _, r := range window {
+		if r.committed && !r.at.After(cutoff) {
+			continue
+		}
+		keep = append(keep, r)
+		if r.id == id {
+			duplicate = true
+		}
+		if r.committed || (batch != nil && r.batch == batch) {
+			count++
+		} else {
+			pending++
 		}
 	}
-	if len(keep) >= limitPerMin {
-		e.rateWindows[flowID] = keep
-		return false
+	clear(window[len(keep):])
+	e.rateWindows[flowID] = keep
+	if duplicate {
+		return nil, errAdmissionPending
 	}
-	e.rateWindows[flowID] = append(keep, now)
-	return true
+	if count >= limit {
+		return nil, ErrRateLimited
+	}
+	if count+pending >= limit {
+		return nil, errAdmissionPending
+	}
+	r := &rateReservation{engine: e, flowID: flowID, id: id, at: now, batch: batch}
+	e.rateWindows[flowID] = append(keep, r)
+	return r, nil
+}
+
+func (r *rateReservation) finish(committed bool) {
+	if r == nil {
+		return
+	}
+	e := r.engine
+	e.rateMu.Lock()
+	defer e.rateMu.Unlock()
+	if r.done {
+		return
+	}
+	r.done = true
+	r.committed = committed
+	if !committed {
+		window := e.rateWindows[r.flowID]
+		e.rateWindows[r.flowID] = slices.DeleteFunc(window, func(other *rateReservation) bool { return other == r })
+	}
+}
+
+func (e *Engine) runPersisted(ctx context.Context, id string) bool {
+	// A commit error can arrive after the write took effect, including when
+	// the caller's context has already expired.
+	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	_, err := e.store.GetRun(checkCtx, id)
+	return err == nil
 }
 
 func (e *Engine) shouldSampleThrottle(flowID string, now time.Time) bool {

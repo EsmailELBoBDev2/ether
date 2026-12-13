@@ -62,7 +62,17 @@ const (
 )
 
 // Run is one durable execution of a Flow.
+// eventAdmission carries the trigger/event disposition through the outbox
+// transaction, independently of whether a history row is sampled.
+type eventAdmission struct {
+	id       string
+	inserted bool
+}
+
 type Run struct {
+	admission      *eventAdmission
+	enqueueSeq     int64
+	deadline       time.Time
 	ID             string          `json:"id"`
 	FlowID         string          `json:"flowId"`
 	FlowName       string          `json:"flowName,omitempty"`

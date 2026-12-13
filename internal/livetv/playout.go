@@ -1468,6 +1468,9 @@ func (s *Service) awaitOwnedStart(ctx context.Context, ss *session) error {
 		// The tune budget passed without one segment from the source.
 		var first error
 		if lease != nil && lease.relay != nil {
+			if lease.relay.openingBusy.Load() && !lease.tl.hasPending() && !lease.tl.started() {
+				return Diagnose("relay_start", transcode.ErrTooManyTranscodes)
+			}
 			first, _ = lease.relay.openingFailure()
 		}
 		return ownedStartError("timeout", err, first)

@@ -37,7 +37,16 @@ func (o *localRelayOrigin) label() string { return o.name }
 
 func (o *localRelayOrigin) media(ctx context.Context) ([]byte, *url.URL, error) {
 	rec := httptest.NewRecorder()
-	o.hls.ServePlaylist(rec, httptest.NewRequest(http.MethodGet, "/index.m3u8", nil).WithContext(ctx))
+	req := httptest.NewRequest(http.MethodGet, "/index.m3u8", nil).WithContext(ctx)
+	if relay, ok := o.hls.(interface {
+		ServeRelayPlaylist(http.ResponseWriter, *http.Request) error
+	}); ok {
+		if err := relay.ServeRelayPlaylist(rec, req); errors.Is(err, transcode.ErrTooManyTranscodes) {
+			return nil, nil, fmt.Errorf("%w: %w", errOriginEnded, err)
+		}
+	} else {
+		o.hls.ServePlaylist(rec, req)
+	}
 	if rec.Code != http.StatusOK {
 		return nil, nil, fmt.Errorf("livetv: relay playlist status %d: %w", rec.Code, errOriginEnded)
 	}
@@ -100,6 +109,8 @@ type relayProducer struct {
 	churnAt   []time.Time
 	slateRuns int
 	producing atomic.Bool
+	// openingBusy lets the tune deadline report local encoder admission.
+	openingBusy atomic.Bool
 	// damaged is set when a copy segment failed its decode check: the
 	// source is delivering damage copy passes straight to the player.
 	damaged atomic.Bool
@@ -633,6 +644,13 @@ func (p *relayProducer) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if errors.Is(err, transcode.ErrTooManyTranscodes) && !p.tl.started() {
+			// Retry admission on this producer within the tune budget.
+			// Replacing its grant would discard the buffered input.
+			p.openingBusy.Store(true)
+			continue
+		}
+		p.openingBusy.Store(false)
 		if err != nil && !p.tl.started() {
 			first, argumentFailure := p.openingFailure()
 			if argumentFailure && errors.Is(err, errOriginEnded) && !p.tl.hasPending() {
@@ -829,7 +847,13 @@ func (p *relayProducer) run(ctx context.Context) {
 			// Copy cannot cut where the source has no keyframe (lost,
 			// or a GOP far longer than the target). Re-encode, which
 			// cuts on its own keyframes.
-			p.noteRelayEscalation("keyframe", max(starvedFor, lastDur))
+			gap := max(starvedFor, lastDur)
+			if h.Kind == "ts" {
+				// Use the tap's media clock for TS. The watchdog's elapsed
+				// time between cuts also includes muxer and delivery delays.
+				gap = h.copyCadence
+			}
+			p.noteRelayEscalation("keyframe", gap)
 			p.wantSteady(ctx, "keyframe")
 			p.escalate(ctx, "copy cannot cut segments from this source")
 		case since > limit:

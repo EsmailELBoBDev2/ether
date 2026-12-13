@@ -14,6 +14,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/safefetch"
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 // StreamSource is one independently replaceable input to a channel. EPG,
@@ -305,7 +306,8 @@ func (s *Service) StreamSourceStatuses(ctx context.Context, channelID string) ([
 
 func (s *Service) recordSourceHealth(channelID string, src StreamSource, err error, played bool) {
 	if src.ID == "" || strings.HasPrefix(channelID, directChannelPrefix) || errors.Is(err, context.Canceled) ||
-		errors.Is(err, core.ErrStreamLimit) || errors.Is(err, ErrProviderPaced) || errors.Is(err, ErrProviderAccountInactive) || errors.Is(err, errStreamDestination) {
+		errors.Is(err, core.ErrStreamLimit) || errors.Is(err, transcode.ErrTooManyTranscodes) ||
+		errors.Is(err, ErrProviderPaced) || errors.Is(err, ErrProviderAccountInactive) || errors.Is(err, errStreamDestination) {
 		return
 	}
 	s.sourceMu.Lock()

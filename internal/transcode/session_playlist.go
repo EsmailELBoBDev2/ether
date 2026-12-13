@@ -20,15 +20,21 @@ func (s *Session) ServePlaylist(w http.ResponseWriter, r *http.Request) {
 	s.servePlaylist(w, r, false)
 }
 
+// ServeRelayPlaylist preserves startup errors for the in-process live relay.
+// The response body still carries only the public playlist or a plain error.
+func (s *Session) ServeRelayPlaylist(w http.ResponseWriter, r *http.Request) error {
+	return s.servePlaylist(w, r, false)
+}
+
 // ServeArchiveEventPlaylist lists the available prefix of a start-over range.
 func (s *Session) ServeArchiveEventPlaylist(w http.ResponseWriter, r *http.Request) {
 	s.servePlaylist(w, r, true)
 }
 
-func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request, growing bool) {
+func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request, growing bool) error {
 	if s.isDASH() {
 		s.ServeManifest(w, r)
-		return
+		return nil
 	}
 	started := time.Now()
 	s.TouchPlaylist()
@@ -38,20 +44,20 @@ func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request, growing 
 			message = http.StatusText(http.StatusServiceUnavailable)
 		}
 		http.Error(w, message, http.StatusServiceUnavailable)
-		return
+		return err
 	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		http.Error(w, "session closed", http.StatusGone)
-		return
+		return nil
 	}
 	var body []byte
 	if s.measuredArchive {
 		if s.inputFailed {
 			s.mu.Unlock()
 			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
-			return
+			return nil
 		}
 		body = s.archivePlaylistLocked()
 	} else if growing && s.archiveInput && s.plan != nil {
@@ -75,9 +81,10 @@ func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request, growing 
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Cache-Control", "no-cache")
 	if r.Method == http.MethodHead {
-		return
+		return nil
 	}
 	_, _ = w.Write(body)
+	return nil
 }
 
 func (s *Session) span() time.Duration {

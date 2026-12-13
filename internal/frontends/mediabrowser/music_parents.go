@@ -198,15 +198,14 @@ func (i *instance) musicParentPage(r *http.Request, v *frontend.Viewer, q fronte
 		items = append(items, title)
 	}
 	frontend.SortBrowseTitles(items, q)
-	total := len(items)
 	if q.AdjacentTo != 0 {
 		anchor := slices.IndexFunc(items, func(t frontend.Title) bool { return t.Key == q.AdjacentTo })
 		if anchor < 0 {
 			return frontend.Page{}, frontend.ErrNotFound
 		}
-		return frontend.Page{Items: items[max(anchor-1, 0):min(anchor+2, total)], Total: total, TotalExact: true}, nil
+		items = items[max(anchor-1, 0):min(anchor+2, len(items))]
 	}
-	return frontend.Page{Items: paging.Slice(items, q.Offset, q.Limit), Total: total, TotalExact: true}, nil
+	return frontend.Page{Items: paging.Slice(items, q.Offset, q.Limit), Total: len(items), TotalExact: true}, nil
 }
 
 func (i *instance) musicPersonID(r *http.Request, v *frontend.Viewer, view, id string) (int64, error) {

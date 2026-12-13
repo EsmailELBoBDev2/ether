@@ -152,7 +152,18 @@ func TestContinueSeriesHistoryViewerBoundedPlan(t *testing.T) {
 		p := plan(s.continueSeriesQuery())
 		t.Logf("after %d other viewers:\n%s", size, p)
 		if store.DialectOf(s.db) == store.Postgres {
-			if !strings.Contains(p, "state_history_continue_series") || !strings.Contains(p, "Index Cond: ((user_id =") || !strings.Contains(p, "state_history_pkey") || strings.Contains(p, "Seq Scan on state_history") {
+			// PostgreSQL can use a bitmap scan of the playback-gate index
+			// instead of reading the covering index. Either must bound the
+			// history read by viewer, completion and packed episode range.
+			bounded := false
+			for line := range strings.SplitSeq(p, "\n") {
+				if strings.Contains(line, "Index Cond:") && strings.Contains(line, "user_id =") &&
+					strings.Contains(line, "completed =") && strings.Contains(line, "rating_key >=") && strings.Contains(line, "rating_key <") {
+					bounded = true
+					break
+				}
+			}
+			if !bounded || !strings.Contains(p, "state_history_pkey") || strings.Contains(p, "Seq Scan on state_history") {
 				t.Fatalf("unbounded plan:\n%s", p)
 			}
 		} else if !strings.Contains(p, "USING COVERING INDEX state_history_continue_series (user_id=? AND completed=? AND rating_key>? AND rating_key<?)") || !strings.Contains(p, "SEARCH h USING INTEGER PRIMARY KEY") || strings.Contains(p, "SCAN h") {

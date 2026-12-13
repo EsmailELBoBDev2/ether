@@ -306,25 +306,25 @@ func (s *Server) handleExtras(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mc := s.titleContainer(ctx, parent)
-	for _, e := range s.extrasFor(ctx, pr, parent, r.URL.Query().Get("extraTypes")) {
+	extraTypes := r.URL.Query().Get("extraTypes")
+	clips := s.extrasFor(ctx, pr, parent, extraTypes)
+	offset, limit := pr.pageOf(0)
+	start := min(offset, len(clips))
+	end := start + min(limit, len(clips)-start)
+	for _, e := range clips[start:end] {
 		mc.Metadata = append(mc.Metadata, s.extraMetadata(ctx, e, parent, true))
 	}
-	want := requestedExtraTypes(r.URL.Query().Get("extraTypes"))
+	total := len(clips)
+	want := requestedExtraTypes(extraTypes)
 	if len(want) == 0 || want[musicVideoExtraType] || want[concertExtraType] {
-		offset, limit := pr.pageOf(0)
-		providerCount := len(mc.Metadata)
-		providerStart := min(offset, providerCount)
-		providerEnd := min(providerStart+limit, providerCount)
-		videoLimit := limit - (providerEnd - providerStart)
-		page := s.artistMusicVideos(ctx, pr, parent, max(offset-providerCount, 0), max(videoLimit, 1), want)
-		if page.Total > 0 {
-			mc.Metadata = mc.Metadata[providerStart:providerEnd]
-			if videoLimit > 0 {
-				mc.Metadata = append(mc.Metadata, page.Items...)
-			}
-			mc.SetPage(offset, providerCount+page.Total)
+		videoLimit := limit - (end - start)
+		page := s.artistMusicVideos(ctx, pr, parent, max(offset-len(clips), 0), max(videoLimit, 1), want)
+		total += page.Total
+		if videoLimit > 0 {
+			mc.Metadata = append(mc.Metadata, page.Items...)
 		}
 	}
+	mc.SetPage(offset, total)
 	mc.Size = len(mc.Metadata)
 	s.write(w, r, mc)
 }

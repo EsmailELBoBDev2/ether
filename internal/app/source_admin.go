@@ -157,13 +157,22 @@ func (a *App) sourceAdminServices() sourceadmin.Services {
 			if err != nil {
 				return d, err
 			}
-			for _, ix := range remaining {
-				for slot, v := range cfg.Indexers {
-					if (ix.Indexer == v.ID || v.ID == "" && ix.Indexer == v.Name) && len(d.Indexers) < limit {
-						d.Indexers = append(d.Indexers, sourceadmin.Indexer{Slot: slot, HitsUsed: ix.HitsUsed, HitsRemaining: ix.HitsRemaining, GrabsUsed: ix.GrabsUsed, GrabsRemaining: ix.GrabsRemaining, RetryAt: ix.RetryAt, PausedUntil: ix.PausedUntil, MissingDefinition: ix.MissingDefinition, Enabled: ix.Enabled, Torrent: ix.Torrent})
-						break
-					}
+			configured := make(map[string]struct{}, len(cfg.Indexers))
+			for _, ix := range cfg.Indexers {
+				if ix.ID != "" {
+					configured[ix.ID] = struct{}{}
 				}
+			}
+			for _, ix := range remaining {
+				if len(d.Indexers) == limit {
+					break
+				}
+				if _, ok := configured[ix.ID]; !ok {
+					continue
+				}
+				// The owner console resolves labels from its configuration.
+				ix.Indexer = ""
+				d.Indexers = append(d.Indexers, ix)
 			}
 			used, budget := a.cache.Usage()
 			stats := a.engine.Stats()

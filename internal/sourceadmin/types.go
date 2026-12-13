@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nodewire"
 	"github.com/braedonsaunders/ether/internal/speedtest"
 )
@@ -52,8 +53,8 @@ type Request struct {
 	Payload    *Query    `json:"payload,omitempty"`
 }
 
-// Status and every other textual response field are closed enums. Real service
-// adapters must project existing diagnostics, never copy raw errors/config/logs.
+// Status values are closed enums. Real service adapters must project existing
+// diagnostics, never copy raw errors, credentials, endpoint URLs or logs.
 type Status string
 
 const (
@@ -71,18 +72,6 @@ type Provider struct {
 	LiveConnections   int    `json:"liveConnections"`
 	ActiveConnections int    `json:"activeConnections"`
 	NodeShare         int    `json:"nodeShare"`
-}
-type Indexer struct {
-	Slot              int   `json:"slot"`
-	HitsUsed          int   `json:"hitsUsed"`
-	HitsRemaining     int   `json:"hitsRemaining"`
-	GrabsUsed         int   `json:"grabsUsed"`
-	GrabsRemaining    int   `json:"grabsRemaining"`
-	RetryAt           int64 `json:"retryAt"`
-	PausedUntil       int64 `json:"pausedUntil,omitempty"`
-	MissingDefinition bool  `json:"missingDefinition,omitempty"`
-	Enabled           bool  `json:"enabled"`
-	Torrent           bool  `json:"torrent"`
 }
 type Cache struct {
 	Used     int64 `json:"used"`
@@ -111,11 +100,11 @@ type SourceStartup struct {
 	Samples       int64    `json:"samples"`
 }
 type Diagnostics struct {
-	Providers []Provider      `json:"providers"`
-	Indexers  []Indexer       `json:"indexers"`
-	Cache     *Cache          `json:"cache,omitempty"`
-	Stream    *Stream         `json:"stream,omitempty"`
-	Sources   []SourceStartup `json:"sources,omitempty"`
+	Providers []Provider           `json:"providers"`
+	Indexers  []core.IndexerStatus `json:"indexers"`
+	Cache     *Cache               `json:"cache,omitempty"`
+	Stream    *Stream              `json:"stream,omitempty"`
+	Sources   []SourceStartup      `json:"sources,omitempty"`
 }
 
 // Trace excludes raw candidate names, URLs, routing descriptions and errors.

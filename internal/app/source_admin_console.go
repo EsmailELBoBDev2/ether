@@ -6,7 +6,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/config"
-	"github.com/braedonsaunders/ether/internal/newznab"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/sourceadmin"
 	"github.com/braedonsaunders/ether/internal/speedtest"
 	"github.com/braedonsaunders/ether/internal/usenet"
@@ -53,14 +53,24 @@ func (a *App) remoteSourceAdminDeps(d *admin.Deps) {
 		if err != nil || response == nil {
 			return failure(err)
 		}
-		cfg := a.cfg.Get()
-		out := []newznab.Remaining{}
+		configured := a.cfg.Get().Indexers
+		labels := make(map[string]string, len(configured))
+		for _, ix := range configured {
+			if ix.ID != "" {
+				labels[ix.ID] = ix.Name
+			}
+		}
+		out := make([]core.IndexerStatus, 0, len(response.Indexers))
 		for _, ix := range response.Indexers {
-			if ix.Slot < 0 || ix.Slot >= len(cfg.Indexers) {
+			label, ok := labels[ix.ID]
+			if !ok {
 				continue
 			}
-			v := cfg.Indexers[ix.Slot]
-			out = append(out, newznab.Remaining{Indexer: v.ID, HitsUsed: ix.HitsUsed, HitsRemaining: ix.HitsRemaining, GrabsUsed: ix.GrabsUsed, GrabsRemaining: ix.GrabsRemaining, RetryAt: ix.RetryAt, PausedUntil: ix.PausedUntil, MissingDefinition: ix.MissingDefinition, Enabled: ix.Enabled, Torrent: ix.Torrent})
+			if label == "" {
+				label = ix.ID
+			}
+			ix.Indexer = label
+			out = append(out, ix)
 		}
 		return out
 	}

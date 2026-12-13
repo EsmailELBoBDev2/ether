@@ -64,26 +64,8 @@ CREATE TABLE newznab_caps (
 // installed on the server.
 var ErrMissingDefinition = fmt.Errorf("indexer definition is not installed: %w", core.ErrSourceUnavailable)
 
-// Remaining reports one indexer's budget state for today (UTC).
-// A remaining value of -1 means there is no personal cap; service limits still apply.
-type Remaining struct {
-	Indexer             string `json:"indexer"`
-	Day                 string `json:"day"`
-	HitsUsed            int    `json:"hitsUsed"`
-	HitsLimit           int    `json:"hitsLimit"`
-	HitsRemaining       int    `json:"hitsRemaining"`
-	UnlimitedDailyLimit bool   `json:"unlimitedDailyLimit,omitempty"`
-	GrabsUsed           int    `json:"grabsUsed"`
-	GrabsLimit          int    `json:"grabsLimit"`
-	GrabsRemaining      int    `json:"grabsRemaining"`
-	RetryAt             int64  `json:"retryAt,omitempty"`     // service-reported throttling; automatic retry (Unix seconds)
-	PausedUntil         int64  `json:"pausedUntil,omitempty"` // circuit-breaker pause after repeated failures (Unix seconds)
-	MissingDefinition   bool   `json:"missingDefinition,omitempty"`
-	// Enabled and Torrent let the dashboard warn when nothing can be
-	// searched, or when debrid has no torrent indexer to search.
-	Enabled bool `json:"enabled"`
-	Torrent bool `json:"torrent"` // Torznab, a Stremio addon or a torrent built-in site
-}
+// Remaining is the shared indexer status returned by the budget store.
+type Remaining = core.IndexerStatus
 
 func (c *Client) missingDefinition() bool {
 	cfg := c.Config()
@@ -348,7 +330,7 @@ func (c *Client) Remaining(ctx context.Context) (Remaining, error) {
 	cfg := c.Config()
 	now := c.now()
 	r := Remaining{
-		Indexer: c.Name(), Day: c.today(),
+		ID: cfg.ID, Indexer: indexerName(cfg), Day: c.today(),
 		HitsUsed: hits, HitsLimit: c.DailyAPILimit(), HitsRemaining: -1,
 		UnlimitedDailyLimit: cfg.UnlimitedDailyLimit,
 		GrabsUsed:           grabs, GrabsLimit: c.dailyGrabLimit(), GrabsRemaining: -1,

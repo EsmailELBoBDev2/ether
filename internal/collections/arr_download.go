@@ -6,7 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/arrdownload"
 
 	"github.com/braedonsaunders/ether/internal/config"
 )
@@ -79,16 +82,20 @@ func SyncArrDownloadClients(ctx context.Context, row config.ArrIntegration, mana
 // TestArrDownloadClients makes the arr connect back to Ether before registration.
 // Servarr validates name uniqueness even for tests. Include the existing ID
 // when testing an update to a client we already registered.
-func TestArrDownloadClients(ctx context.Context, row config.ArrIntegration, clients []ArrDownloadClient, useUsenet bool) error {
+func TestArrDownloadClients(ctx context.Context, row config.ArrIntegration, clients []ArrDownloadClient, useUsenet bool, trackedIDs ...int) error {
 	existing, err := listArrDownloadClients(ctx, row)
 	if err != nil {
 		return err
 	}
-	for _, client := range clients {
+	for i, client := range clients {
 		if client.Implementation == "Sabnzbd" && !useUsenet {
 			continue
 		}
-		client.ID, err = arrDownloadClientID(existing, client, 0)
+		trackedID := 0
+		if i < len(trackedIDs) {
+			trackedID = trackedIDs[i]
+		}
+		client.ID, err = arrDownloadClientID(existing, client, trackedID)
 		if err != nil {
 			return err
 		}
@@ -131,15 +138,20 @@ func ownsArrDownloadClient(found, want ArrDownloadClient, id int) bool {
 	if id <= 0 || found.ID != id {
 		return false
 	}
-	for _, actual := range found.Fields {
-		if actual.Name != "urlBase" {
+	foundRoute := arrDownloadRoute(found)
+	return foundRoute != "" && foundRoute == arrDownloadRoute(want)
+}
+
+// Match the connection and protocol across changes to a reverse proxy's path.
+func arrDownloadRoute(client ArrDownloadClient) string {
+	for _, field := range client.Fields {
+		if field.Name != "urlBase" {
 			continue
 		}
-		for _, expected := range want.Fields {
-			if expected.Name == "urlBase" {
-				return actual.Value == expected.Value
-			}
+		base, _ := field.Value.(string)
+		if _, route, ok := strings.Cut(base, arrdownload.Prefix); ok {
+			return strings.TrimSuffix(route, "/")
 		}
 	}
-	return false
+	return ""
 }

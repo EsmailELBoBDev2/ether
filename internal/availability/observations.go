@@ -18,13 +18,7 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 	if t == nil || !s.discoverySnapshot().needsEvidence(*t) || !t.IsReleased(s.now()) {
 		return
 	}
-	feeds := map[string]core.ReleaseFeed{}
-	for _, f := range s.d.Feeds.FeedSources() {
-		feeds[f.Name] = f
-		if f.ID != "" {
-			feeds[f.ID] = f
-		}
-	}
+	feeds := snapshotSources(s.d.Feeds.FeedSources())
 	policy := s.policy()
 	recorded := false
 	for _, r := range rs {
@@ -34,9 +28,9 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 		if r.ID == "" {
 			continue
 		}
-		f, ok := feeds[r.Indexer]
-		if !ok {
-			if r.Indexer == "" {
+		f := feeds.origin(r)
+		if f.ID == "" {
+			if r.Indexer == "" || !feeds.canUseProbeOrigin(r) {
 				continue
 			}
 			f = core.ReleaseFeed{ID: "probe", Name: r.Indexer, Generation: "probe", Protocol: r.Protocol, Supported: true}
@@ -71,19 +65,16 @@ func (s *Service) seedCached(ctx context.Context) error {
 	for i := range rs {
 		rs[i].Info = releaseparse.Parse(rs[i].Name)
 	}
-	feeds := map[string]core.ReleaseFeed{}
-	for _, f := range s.d.Feeds.FeedSources() {
-		feeds[f.Name] = f
-	}
+	feeds := snapshotSources(s.d.Feeds.FeedSources())
 	bySource := map[string][]core.Release{}
 	for _, r := range rs {
-		bySource[r.Indexer] = append(bySource[r.Indexer], r)
+		if f := feeds.origin(r); f.ID != "" {
+			bySource[f.ID] = append(bySource[f.ID], r)
+		}
 	}
-	for name, batch := range bySource {
-		if f, ok := feeds[name]; ok {
-			if err := s.retainFeed(ctx, f, batch); err != nil {
-				return err
-			}
+	for id, batch := range bySource {
+		if err := s.retainFeed(ctx, feeds.byID[id], batch); err != nil {
+			return err
 		}
 	}
 	matches, err := s.d.Catalog.ReleaseMatches(ctx, rs)

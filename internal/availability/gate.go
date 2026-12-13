@@ -156,25 +156,21 @@ func (s *Service) openGate(ctx context.Context, policy string, key core.RatingKe
 
 // recordVerifiedRelease marks a remembered release observation verified and
 // opens availability_gate through the single shared rule for movies and episodes.
-func (s *Service) recordVerifiedRelease(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, policy, reason string, consoleVerified int, gatePolicy string) {
+func (s *Service) recordVerifiedRelease(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, revision int64, policy, reason string, consoleVerified int, gatePolicy string) bool {
 	now := s.now()
 	if t.Adult || (!t.IsReleased(now) && t.Type != core.TypeEpisode) {
-		return
+		return false
 	}
-	nowTS := now.Unix()
-	retry := now.Add(6 * time.Hour).Unix()
-	res, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET state='verified',reason=?,verified_at=?,checked_id=?,
- first_verified=CASE WHEN first_verified=0 THEN ? ELSE first_verified END,
- policy=?,next_check=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND NOT (state='unknown' AND revision>0)`,
-		reason, nowTS, r.ID, nowTS, policy, retry, r.ID, t.Key, f.ID, f.Generation)
+	q := queued{id: r.ID, key: t.Key, source: f.ID, generation: f.Generation, revision: revision}
+	applied, err := s.completeObservation(ctx, q, "verified", reason, r.ID, policy, now.Unix(), now.Add(6*time.Hour).Unix(), 0)
 	if err != nil {
 		s.log.Debug("availability verified observation could not be saved", "error", err)
-		return
 	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		_ = s.openGate(ctx, gatePolicy, t.Key, f.ID, nowTS)
+	if applied {
+		_ = s.openGate(ctx, gatePolicy, t.Key, f.ID, now.Unix())
+		s.publishConsoleEvidence(ctx, t.Key, r, f.ID, policy, consoleVerified)
 	}
-	s.publishConsoleEvidence(ctx, t.Key, r, f.ID, policy, consoleVerified)
+	return applied
 }
 
 func (s *Service) gateChanged() {
@@ -408,8 +404,11 @@ func (s *Service) reopenRetainedGates(ctx context.Context, titles map[core.Ratin
 }
 
 type storedObsState struct {
-	gen   string
-	state string
+	gen      string
+	state    string
+	digest   string
+	seen     int64
+	revision int64
 }
 
 func (s *Service) storedObservationStates(ctx context.Context, titles map[core.RatingKey]*core.Title) map[string]storedObsState {
@@ -420,15 +419,15 @@ func (s *Service) storedObservationStates(ctx context.Context, titles map[core.R
 	out := map[string]storedObsState{}
 	for start := 0; start < len(keys); start += 500 {
 		batch := keys[start:min(start+500, len(keys))]
-		rows, err := s.db.QueryContext(ctx, `SELECT id,rating_key,source_id,generation,state FROM availability_releases WHERE rating_key IN (`+store.Placeholders(len(batch))+`)`, batch...)
+		rows, err := s.db.QueryContext(ctx, `SELECT id,rating_key,source_id,generation,state,policy_digest,last_seen,revision FROM availability_releases WHERE rating_key IN (`+store.Placeholders(len(batch))+`)`, batch...)
 		if err != nil {
 			continue
 		}
 		for rows.Next() {
-			var id, src, gen, state string
-			var key int64
-			if rows.Scan(&id, &key, &src, &gen, &state) == nil {
-				out[observationKey(id, core.RatingKey(key), src)] = storedObsState{gen: gen, state: state}
+			var id, src, gen, state, digest string
+			var key, seen, revision int64
+			if rows.Scan(&id, &key, &src, &gen, &state, &digest, &seen, &revision) == nil {
+				out[observationKey(id, core.RatingKey(key), src)] = storedObsState{gen: gen, state: state, digest: digest, seen: seen, revision: revision}
 			}
 		}
 		rows.Close()
@@ -557,8 +556,11 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 		okKey := observationKey(o.r.ID, o.t.Key, o.feed.ID)
 		st, hasStored := stored[okKey]
 		sameGen := hasStored && st.gen == o.feed.Generation
-		if !sameGen {
-			toInsert = append(toInsert, o)
+		digest := observationDigest(o.r)
+		if !sameGen || (st.digest != digest && st.digest != digest[65:]) {
+			if !sameGen || o.p.seen >= st.seen {
+				toInsert = append(toInsert, o)
+			}
 			continue
 		}
 		if st.state != "verified" || unverifiableHTTPStream(o.r, cmp.Or(o.r.Protocol, o.feed.Protocol)) || o.t.Adult || (!o.t.IsReleased(input.now) && o.t.Type != core.TypeEpisode) {
@@ -604,16 +606,16 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 		for chunk := range store.Chunks(dedup, relBatch) {
 			var sb strings.Builder
 			sb.Grow(256 + len(chunk)*28)
-			sb.WriteString(`INSERT INTO availability_releases(id,rating_key,source_id,generation,payload,title,name,protocol,first_seen,last_seen,priority,policy,policy_digest) VALUES `)
+			sb.WriteString(observationColumns)
 			args := make([]any, 0, len(chunk)*13)
 			for i, o := range chunk {
 				if i > 0 {
 					sb.WriteByte(',')
 				}
 				sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?)")
-				args = append(args, o.r.ID, o.t.Key, o.feed.ID, o.feed.Generation, o.p.raw, o.t.Title, o.r.Name, cmp.Or(o.r.Protocol, o.feed.Protocol), o.p.seen, o.p.seen, o.t.Popularity, input.policy, releasePolicyDigest(o.r))
+				args = append(args, o.r.ID, o.t.Key, o.feed.ID, o.feed.Generation, o.p.raw, o.t.Title, o.r.Name, cmp.Or(o.r.Protocol, o.feed.Protocol), o.p.seen, o.p.seen, o.t.Popularity, input.policy, observationDigest(o.r))
 			}
-			sb.WriteString(` ON CONFLICT(id,rating_key,source_id) DO UPDATE SET generation=excluded.generation,payload=excluded.payload,policy_digest=excluded.policy_digest,first_seen=excluded.first_seen,last_seen=excluded.last_seen,state='observed',verified_at=0,first_verified=0,next_check=0,revision=availability_releases.revision+1 WHERE availability_releases.generation<>excluded.generation`)
+			sb.WriteString(observationConflict + ` WHERE availability_releases.generation<>excluded.generation OR availability_releases.last_seen<=excluded.last_seen`)
 			if _, err := tx.ExecContext(ctx, sb.String(), args...); err != nil {
 				return
 			}
@@ -668,7 +670,8 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 	if !moviePlayable && !showPlayable {
 		return nil
 	}
-	gp := s.currentGatePolicy()
+	input := s.discoverySnapshot()
+	gp := input.gatePolicy
 	var catGen uint64
 	hasWriteGen := false
 	if wg, ok := s.d.Catalog.(interface{ WriteGeneration() uint64 }); ok {
@@ -689,7 +692,7 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 	}
 
 	nowTS := now.Unix()
-	searchOnly := len(s.d.Feeds.FeedSources()) == 0
+	episodeFeed := input.hasRecentFeed(core.TypeEpisode, false)
 	movieWindow := time.Duration(cfg.EffectiveMovieEvidenceDays()) * 24 * time.Hour
 	var movieSince, epSince time.Time
 	if moviePlayable {
@@ -697,7 +700,7 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 	}
 	if showPlayable {
 		epSince = s.episodeGateCutoff
-		if !searchOnly {
+		if episodeFeed {
 			// Feeds supply late uploads. Only seed targeted first looks
 			// for recent and upcoming episodes on these installations.
 			recent := now.Add(-48 * time.Hour)
@@ -839,11 +842,15 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 		ex, seen := existing[t.Key]
 		// Checks from the former first-day gate must get one new first
 		// look on installs that cannot discover late releases from feeds.
-		if t.Type == core.TypeEpisode && ex.state != "found" && ex.windowEnd > 0 && searchOnly {
+		if t.Type == core.TypeEpisode && ex.state != "found" && ex.windowEnd > 0 && !input.hasRecentFeed(t.Type, t.IsAnime()) {
 			ex.checked, ex.next = 0, 0
 		}
-		if ex.state == "found" || (ex.checked > 0 && ex.state != "retry") {
+		rearm := t.Type == core.TypeEpisode && seen && ex.anchor != anchorTS && ex.checked > 0 && ex.checked < anchorTS
+		if ex.state == "found" || (ex.checked > 0 && ex.state != "retry" && !rearm) {
 			continue
+		}
+		if rearm {
+			ex.checked, ex.next, ex.state = 0, 0, ""
 		}
 		firstAt := max(nowTS, anchorTS)
 		wantPrio := basePrio
@@ -898,9 +905,11 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 				args = append(args, int64(u.key), u.kind, u.checked, u.next, u.anchor, u.windowEnd, u.priority, u.state, gp)
 			}
 			sb.WriteString(` ON CONFLICT(rating_key) DO UPDATE SET kind=excluded.kind,next_check=excluded.next_check,anchor_ts=excluded.anchor_ts,window_end_ts=excluded.window_end_ts,priority=excluded.priority,state=excluded.state,gate_policy=excluded.gate_policy,
- checked_at=excluded.checked_at,reason=CASE WHEN availability_title_checks.gate_policy<>excluded.gate_policy THEN '' ELSE availability_title_checks.reason END
+ checked_at=excluded.checked_at,reason=CASE WHEN availability_title_checks.gate_policy<>excluded.gate_policy OR excluded.checked_at=0 AND availability_title_checks.anchor_ts<>excluded.anchor_ts THEN '' ELSE availability_title_checks.reason END
  WHERE availability_title_checks.gate_policy<>excluded.gate_policy OR
- (availability_title_checks.checked_at=excluded.checked_at AND availability_title_checks.state<>'found')`)
+ (availability_title_checks.state<>'found' AND (
+  availability_title_checks.checked_at=excluded.checked_at OR
+  (excluded.kind='episode' AND excluded.checked_at=0 AND availability_title_checks.anchor_ts<>excluded.anchor_ts AND availability_title_checks.checked_at<excluded.anchor_ts)))`)
 			if _, err := tx.ExecContext(ctx, sb.String(), args...); err != nil {
 				return err
 			}

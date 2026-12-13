@@ -354,20 +354,36 @@ func buildFile(xf xmlFile) (*File, bool) {
 	// the numbering base. Positions are in XML order, including skipped IDs.
 	type omittedPart struct{ segment, position int }
 	var omitted []omittedPart
-	previousExplicit := -1
+	previousPosition, previousNumber := -1, 0
 	hasZero := false
 	corrected := false
-	fillOmitted := func(nextExplicit, nextNumber int) {
-		// A zero-based run has explicit numbers equal to their XML positions.
-		// Preserve the legacy positional fallback for ambiguous runs.
-		zeroBased := hasZero && (previousExplicit >= 0 || nextExplicit >= 0) &&
-			(previousExplicit < 0 || segs[omitted[0].segment-1].Number == previousExplicit) &&
-			(nextExplicit < 0 || nextNumber == nextExplicit)
-		if zeroBased {
-			for _, part := range omitted {
-				segs[part.segment].Number = part.position
+	fillOmitted := func(nextPosition, nextNumber int) {
+		// For an interior run, its explicit neighbors can locate the missing
+		// numbers even if earlier repost entries shifted the XML positions.
+		first := omitted[0].position
+		switch {
+		case !hasZero:
+			first = -1
+		case previousPosition >= 0 && nextPosition >= 0:
+			if previousNumber < 0 || nextNumber-previousNumber != len(omitted)+1 {
+				first = -1
+			} else {
+				first = previousNumber + 1
 			}
-			corrected = true
+		case previousPosition < 0 || previousNumber != previousPosition:
+			first = -1
+		}
+		if first >= 0 {
+			for i, part := range omitted {
+				number := first + i
+				if nextPosition < 0 {
+					number = part.position
+				}
+				if segs[part.segment].Number != number {
+					segs[part.segment].Number = number
+					corrected = true
+				}
+			}
 		}
 		omitted = omitted[:0]
 	}
@@ -392,7 +408,7 @@ func buildFile(xf xmlFile) (*File, bool) {
 			if len(omitted) > 0 {
 				fillOmitted(i, num)
 			}
-			previousExplicit = i
+			previousPosition, previousNumber = i, num
 		}
 		b, _ := strconv.ParseInt(strings.TrimSpace(xs.Bytes), 10, 64)
 		// A valid file's maximum number of segments must fit in int64.

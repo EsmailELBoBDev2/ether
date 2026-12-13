@@ -927,8 +927,6 @@ func (c *boundedSearchCache) Search(ctx context.Context, query string, year int,
 	return out, nil
 }
 
-// materializeAcc accumulates matched titles across identify windows,
-// de-duplicated within a bounded window.
 // identifyOptions builds the identifier callbacks for one root: the
 // injected searcher and checker, Arr identities when an Arr is
 // configured, and a bounded NFO reader that stays inside the root.

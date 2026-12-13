@@ -819,8 +819,10 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 		p.NeedsLook = true
 		evidence = "review:" + evidence
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_evidence=? WHERE id=?`, evidence, f.ID); err != nil {
-		return err
+	if evidence != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_evidence=? WHERE id=?`, evidence, f.ID); err != nil {
+			return err
+		}
 	}
 
 	// Candidates: top 3, stored whatever the outcome.

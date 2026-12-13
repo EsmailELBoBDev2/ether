@@ -968,27 +968,24 @@ func (s *Server) cinemaTrailerKeys(ctx context.Context, pr *Request, feature fro
 	availability, _ := s.extrasSource().(frontend.CinemaReadiness)
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	var out []frontend.RatingKey
-	checked := 0
-	for i := range candidates {
-		c := candidates[i]
-		if len(out) >= n || checked >= 12 || ctx.Err() != nil {
-			break
-		}
-		if frontend.SameTrailerTitle(featureTitle, c) || c.Type != frontend.TypeMovie || state[c.Key].ViewCount > 0 {
-			continue
-		}
-		checked++
-		list, err := s.extrasList(ctx, &c, lang)
-		if err != nil {
-			continue
-		}
-		for _, e := range list {
-			if e.IsTrailer() && e.ParentKey != feature && (availability == nil || availability.CinemaReady(ctx, e.Key)) {
-				out = append(out, e.Key)
-				break
+	selected := frontend.SelectCinemaTrailers(ctx, featureTitle, candidates, n,
+		func(_ int, title frontend.Title) bool { return state[title.Key].ViewCount > 0 },
+		func(_ int, title frontend.Title) []frontend.Extra {
+			list, err := s.extrasList(ctx, &title, lang)
+			if err != nil {
+				return nil
 			}
-		}
+			clips := make([]frontend.Extra, 0, len(list))
+			for _, clip := range list {
+				clips = append(clips, frontend.Extra{Key: clip.Key, ParentKey: clip.ParentKey, Kind: clip.Subtype})
+			}
+			return clips
+		},
+		func(key frontend.RatingKey) bool { return availability == nil || availability.CinemaReady(ctx, key) },
+	)
+	var out []frontend.RatingKey
+	for _, clip := range selected {
+		out = append(out, clip.Key)
 	}
 	return out
 }

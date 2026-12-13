@@ -79,8 +79,8 @@ func (c *stmtConn) endTx() {
 
 // admitWrite takes the gate for one statement outside a transaction. The
 // returned release must be called when the statement is done.
-func (c *stmtConn) admitWrite(ctx context.Context, query string) (func(), error) {
-	if c.gate == nil || c.inTx || !writes(query) {
+func (c *stmtConn) admitWrite(ctx context.Context, kind statementKind) (func(), error) {
+	if c.gate == nil || c.inTx || kind&sqliteWriter == 0 {
 		return func() {}, nil
 	}
 	if err := c.gate.acquire(ctx); err != nil {
@@ -347,7 +347,8 @@ func (s stmtHold) Query(args []driver.Value) (driver.Rows, error) {
 
 func (s stmtHold) ExecContext(ctx context.Context, args []driver.NamedValue) (_ driver.Result, err error) {
 	defer func() { s.owner.gate.observeIO(err) }()
-	release, err := s.owner.admitWrite(ctx, s.query)
+	kind := classifySQL(s.query, false)
+	release, err := s.owner.admitWrite(ctx, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -382,8 +383,9 @@ func (s stmtHold) exec(ctx context.Context, args []driver.NamedValue) (driver.Re
 }
 
 func (s stmtHold) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
-	gated := s.owner.gate != nil && !s.owner.inTx && writes(s.query)
-	release, err := s.owner.admitWrite(ctx, s.query)
+	kind := classifySQL(s.query, false)
+	gated := s.owner.gate != nil && !s.owner.inTx && kind&sqliteWriter != 0
+	release, err := s.owner.admitWrite(ctx, kind)
 	if err != nil {
 		return nil, err
 	}

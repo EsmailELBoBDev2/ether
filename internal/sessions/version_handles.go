@@ -480,14 +480,16 @@ func (v *versionHandles) resolveRecord(ctx context.Context, scope frontend.Versi
 	if err != nil {
 		return 0, "", err
 	}
-	// A previously issued concrete Vela handle can be reopened on the issuing
-	// device after its session stops. Source admission still checks policy.
+	// A concrete offer from a server-projected menu can be reopened on its
+	// issuing device. Source admission still checks policy.
 	shown := v.broker.shownVersionOffer(v.protocol, scope.Viewer.ID, scope.Device.ID, normalizeVersionHandle(handle))
-	knownExact := v.protocol == "vela" && shown.Release.ID == release
-	// A language slot issued before discovery can disappear from the new
-	// menu while the client still holds it.
-	knownLanguageSlot := shown.ID == release && shown.Release.ID == "" && core.VersionSlotLanguage(release) != ""
-	if release == "" || len(release) > 512 || (!offered[release] && !knownExact && !knownLanguageSlot) {
+	mediaBrowser := v.protocol == "jellyfin" || v.protocol == "emby"
+	knownExact := (v.protocol == "vela" || mediaBrowser) && shown.Release.ID == release
+	// A configured slot issued before discovery can disappear from the
+	// current offer set while the client still holds its handle.
+	knownSlot := shown.ID == release && shown.Release.ID == "" &&
+		(core.VersionSlotLanguage(release) != "" || mediaBrowser && core.IsExplicitVersionSlotSelector(release))
+	if release == "" || len(release) > 512 || (!offered[release] && !knownExact && !knownSlot) {
 		return 0, "", core.ErrNotFound
 	}
 

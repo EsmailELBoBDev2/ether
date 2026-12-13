@@ -45,6 +45,15 @@ type detailWarm struct {
 }
 
 type releaseBoundaryKey struct{}
+type changingVersionMenuKey struct{}
+
+// An indexer search can change the version menu without changing any of the
+// catalogue revisions in the browse cache key.
+func noteChangingVersionMenu(r *http.Request) {
+	if changing, ok := r.Context().Value(changingVersionMenuKey{}).(*bool); ok {
+		*changing = true
+	}
+}
 
 // detailWarmKey carries a *detailWarm the detail handler sets when it starts
 // an item's play warm-up, so the cached page can repeat it.
@@ -101,10 +110,12 @@ func (c *browseCache) wrap(next http.Handler, fresh func() frontend.PageFreshnes
 		// finished stays on the background worker; the cache must not wait for it.
 		var until time.Time
 		var warmed detailWarm
+		var changingVersionMenu bool
 		ctx := context.WithValue(frontend.WithoutSynchronousArtworkMetadata(r.Context()), releaseBoundaryKey{}, &until)
 		ctx = context.WithValue(ctx, detailWarmKey{}, &warmed)
+		ctx = context.WithValue(ctx, changingVersionMenuKey{}, &changingVersionMenu)
 		next.ServeHTTP(cap, r.WithContext(ctx))
-		if cap.code == http.StatusOK && cap.buf.Len() > 0 && cap.buf.Len() <= browseCacheMaxBody {
+		if !changingVersionMenu && cap.code == http.StatusOK && cap.buf.Len() > 0 && cap.buf.Len() <= browseCacheMaxBody {
 			c.put(key, cachedBody{code: cap.code, ctype: cap.Header().Get("Content-Type"), body: append([]byte(nil), cap.buf.Bytes()...), at: time.Now(), until: until, warm: warmed})
 		}
 	})

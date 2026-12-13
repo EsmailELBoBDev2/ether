@@ -2,6 +2,7 @@ package events
 
 import (
 	"bytes"
+	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,7 @@ const (
 	FieldTimestamp  FieldType = "timestamp"
 	FieldEnum       FieldType = "enum"
 	FieldStringList FieldType = "string_list"
+	FieldArray      FieldType = "array"
 	FieldObject     FieldType = "object"
 )
 
@@ -34,7 +36,7 @@ const (
 func (t FieldType) Valid() bool {
 	switch t {
 	case FieldString, FieldInt, FieldFloat, FieldBool, FieldDurationMS,
-		FieldTimestamp, FieldEnum, FieldStringList, FieldObject:
+		FieldTimestamp, FieldEnum, FieldStringList, FieldArray, FieldObject:
 		return true
 	default:
 		return false
@@ -495,6 +497,10 @@ func validateFieldValue(f FieldSchema, val any) error {
 				return fmt.Errorf("expected string element in list, got %T", item)
 			}
 		}
+	case FieldArray:
+		if _, ok := val.([]any); !ok {
+			return fmt.Errorf("expected an array")
+		}
 	case FieldObject:
 		if _, ok := val.(map[string]any); !ok {
 			return fmt.Errorf("expected object, got %T", val)
@@ -573,20 +579,20 @@ func fieldsFromStruct(rt reflect.Type, prefix string) []FieldSchema {
 		if label == "" {
 			label = humanizeFieldName(jsonName)
 		}
-		filterable := fieldType != FieldObject
-		if tag.noFilter {
-			filterable = false
+		unit := tag.unit
+		if ft == durationType && fieldType == FieldInt {
+			unit = "ns"
 		}
 		fs := FieldSchema{
 			Name:        fullName,
 			Type:        fieldType,
 			Label:       label,
 			Description: tag.desc,
-			Unit:        tag.unit,
+			Unit:        unit,
 			Enum:        tag.enum,
 			PII:         tag.pii,
 			Secret:      tag.secret,
-			Filterable:  filterable,
+			Filterable:  fieldType != FieldObject && fieldType != FieldArray && !tag.noFilter,
 			Example:     parseExample(fieldType, tag.example),
 		}
 		out = append(out, fs)
@@ -681,14 +687,16 @@ func inferFieldType(ft reflect.Type, tag parsedEventTag) FieldType {
 	if len(tag.enum) > 0 {
 		return FieldEnum
 	}
+	// encoding/json writes time.Duration as an integer count of nanoseconds.
+	// A millisecond field must use a value already converted to milliseconds.
+	if ft == durationType {
+		return FieldInt
+	}
 	if tag.durationMS {
 		return FieldDurationMS
 	}
 	if ft == timeType {
 		return FieldTimestamp
-	}
-	if ft == durationType {
-		return FieldDurationMS
 	}
 	if ft == rawMsgType {
 		return FieldObject
@@ -704,10 +712,16 @@ func inferFieldType(ft reflect.Type, tag parsedEventTag) FieldType {
 	case reflect.Float32, reflect.Float64:
 		return FieldFloat
 	case reflect.Slice, reflect.Array:
+		if ft.Kind() == reflect.Slice && ft.Elem().Kind() == reflect.Uint8 {
+			p := reflect.PointerTo(ft.Elem())
+			if !p.Implements(reflect.TypeFor[json.Marshaler]()) && !p.Implements(reflect.TypeFor[encoding.TextMarshaler]()) {
+				return FieldString // encoding/json encodes byte slices as base64.
+			}
+		}
 		if ft.Elem().Kind() == reflect.String {
 			return FieldStringList
 		}
-		return FieldObject
+		return FieldArray
 	case reflect.Map, reflect.Struct, reflect.Interface:
 		return FieldObject
 	default:
@@ -731,6 +745,13 @@ func parseExample(ft FieldType, raw string) any {
 	case FieldBool:
 		if b, err := strconv.ParseBool(raw); err == nil {
 			return b
+		}
+	case FieldArray:
+		var items []any
+		dec := json.NewDecoder(strings.NewReader(raw))
+		dec.UseNumber()
+		if json.Valid([]byte(raw)) && dec.Decode(&items) == nil {
+			return items
 		}
 	case FieldStringList:
 		parts := strings.Split(raw, ",")
@@ -814,6 +835,8 @@ func sampleFromFields(fields []FieldSchema) map[string]any {
 			v = "2026-01-01T00:00:00Z"
 		case f.Type == FieldStringList:
 			v = []string{}
+		case f.Type == FieldArray:
+			v = []any{}
 		case f.Type == FieldObject:
 			v = map[string]any{}
 		}

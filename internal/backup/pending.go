@@ -88,6 +88,9 @@ type Pending struct {
 	Moved     []string `json:"moved,omitempty"`
 	Installed []string `json:"installed,omitempty"`
 	Step      string   `json:"step,omitempty"`
+	// VaultRoot is the destination of any pack replacements saved in the
+	// rollback folder. Keep it even if startup changes the settings.
+	VaultRoot string `json:"vaultRoot,omitempty"`
 	// Applied is set once every file is in place: the restored server is
 	// starting and the restore is confirmed when it is ready.
 	Applied bool `json:"applied,omitempty"`
@@ -171,6 +174,7 @@ func RequestRestore(dataDir string, p Pending) error {
 		return ErrRestoreInProgress
 	}
 	p.Rollback, p.Moved, p.Installed, p.Step, p.Applied, p.Failure = "", nil, nil, "", false, ""
+	p.VaultRoot = ""
 	if p.Requested.IsZero() {
 		p.Requested = time.Now().UTC()
 	}
@@ -292,7 +296,7 @@ func applyPending(dataDir string, now func() time.Time, ops fsOps) (*Report, err
 		rep.Status, rep.Error = "failed", swapErr.Error()
 		return rep, saveReport(dataDir, rep)
 	}
-	if mergeErr := mergeMedia(j.staged(), dataDir); mergeErr != nil {
+	if mergeErr := j.mergeMedia(); mergeErr != nil {
 		if err := j.undo(); err != nil {
 			return rep, fmt.Errorf("restore failed (%v) and the original files could not be put back; they are in %s: %w", mergeErr, j.rollback(), err)
 		}
@@ -528,6 +532,9 @@ func (j *journal) undo() error {
 	if err := j.save(); err != nil {
 		return err
 	}
+	if err := j.undoVault(); err != nil {
+		return fmt.Errorf("put back vault packs: %w", err)
+	}
 	if len(j.p.Installed) > 0 {
 		if err := os.MkdirAll(j.staged(), 0o700); err != nil {
 			return err
@@ -673,11 +680,12 @@ func WriteJSONDurable(path string, v any) error { return writeJSON(path, v) }
 // mergeMedia adds the staged backup's assets and repairs damaged copies.
 // On Air names assets by content, so a repair is valid for both the old
 // and new database. Unreferenced assets are left to On Air's sweep.
-func mergeMedia(staged, dataDir string) error {
-	if err := installVault(staged, dataDir); err != nil {
+func (j *journal) mergeMedia() error {
+	if err := j.installVault(); err != nil {
 		return err
 	}
-	src := filepath.Join(staged, OnAirAssetDir)
+	dataDir := j.dataDir
+	src := filepath.Join(j.staged(), OnAirAssetDir)
 	shards, err := os.ReadDir(src)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil

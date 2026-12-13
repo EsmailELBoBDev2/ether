@@ -19,19 +19,32 @@ func ImportTitlesTx(ctx context.Context, tx *sql.Tx, id, userID int64, name stri
 		return 0, errors.New("invalid imported collection")
 	}
 	now := at.Unix() // collections_specs stamps are unix seconds
+	if id != 0 {
+		// Lock the owned target through the replacement so a concurrent delete
+		// cannot make the upsert reuse a deleted ID.
+		res, err := tx.ExecContext(ctx, `UPDATE collections_specs SET updated_at=? WHERE id=? AND owner_user_id=? AND builtin=0`, now, id, userID)
+		if err != nil {
+			return 0, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		if n == 0 {
+			var exists bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM collections_specs WHERE id=?)`, id).Scan(&exists); err != nil {
+				return 0, err
+			}
+			if exists {
+				return 0, core.ErrUnauthorized
+			}
+			id = 0
+		}
+	}
 	if id == 0 {
 		var err error
 		if id, err = nextSpecID(ctx, tx); err != nil {
 			return 0, err
-		}
-	} else {
-		var owner int64
-		var builtin bool
-		if err := tx.QueryRowContext(ctx, `SELECT owner_user_id,builtin FROM collections_specs WHERE id=?`, id).Scan(&owner, &builtin); err != nil {
-			return 0, err
-		}
-		if builtin || owner != userID {
-			return 0, core.ErrUnauthorized
 		}
 	}
 	ks := []string{}

@@ -114,11 +114,13 @@ type Item struct {
 	Watchlist bool           `json:"watchlist,omitempty"`
 }
 type List struct {
-	External string           `json:"external"`
-	Name     string           `json:"name"`
-	Kind     string           `json:"kind"`
-	Viewer   int64            `json:"viewer"`
-	Keys     []core.RatingKey `json:"keys"`
+	External  string           `json:"external"`
+	Name      string           `json:"name"`
+	Kind      string           `json:"kind"`
+	Viewer    int64            `json:"viewer"`
+	Keys      []core.RatingKey `json:"keys"`
+	Unmatched int              `json:"unmatched,omitempty"`
+	Clear     bool             `json:"clear,omitempty"`
 }
 type Plan struct {
 	ID       string   `json:"id"`
@@ -654,11 +656,8 @@ func (s *Service) Preview(ctx context.Context, q Request) (Plan, error) {
 				p.Warnings = append(p.Warnings, "Collections unavailable for section "+section.Title)
 			} else {
 				for _, c := range cs {
-					list, e := s.readList(ctx, &mapper, c, "collection", v.LocalUserID)
-					if e != nil {
-						p.Warnings = append(p.Warnings, "Collection unavailable: "+c.Title)
-					} else if len(list.Keys) > 0 {
-						p.Lists = append(p.Lists, list)
+					if err := s.previewList(ctx, &p, &mapper, c, "collection", v.LocalUserID); err != nil {
+						return p, err
 					}
 				}
 			}
@@ -733,11 +732,8 @@ func (s *Service) Preview(ctx context.Context, q Request) (Plan, error) {
 			p.Warnings = append(p.Warnings, "Playlists unavailable for "+v.Name)
 		} else {
 			for _, pl := range pls {
-				l, e := s.readList(ctx, &mapper, pl, "playlist", v.LocalUserID)
-				if e != nil {
-					p.Warnings = append(p.Warnings, "Playlist unavailable: "+pl.Title)
-				} else if len(l.Keys) > 0 {
-					p.Lists = append(p.Lists, l)
+				if err := s.previewList(ctx, &p, &mapper, pl, "playlist", v.LocalUserID); err != nil {
+					return p, err
 				}
 			}
 		}
@@ -746,6 +742,37 @@ func (s *Service) Preview(ctx context.Context, q Request) (Plan, error) {
 	addProgress(ctx, func(pr *PreviewProgress) { pr.Phase = "saving" })
 	return s.savePlan(ctx, p)
 }
+
+const listMappingQuery = `SELECT local_id FROM migrate_objects WHERE source=? AND viewer=? AND kind=? AND external=?`
+
+func (s *Service) previewList(ctx context.Context, p *Plan, mapper *sourceMapper, m media, kind string, viewer int64) error {
+	list, err := s.readList(ctx, mapper, m, kind, viewer)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		label := "Playlist unavailable: "
+		if kind == "collection" {
+			label = "Collection unavailable: "
+		}
+		p.Warnings = append(p.Warnings, label+m.Title)
+		return nil
+	}
+	if len(list.Keys) == 0 && list.Unmatched == 0 {
+		var id int64
+		err := s.db.QueryRowContext(ctx, listMappingQuery, p.Source, viewer, kind, m.Key).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // A new empty list has nothing to import.
+		}
+		if err != nil {
+			return err
+		}
+		list.Clear = true
+	}
+	p.Lists = append(p.Lists, list)
+	return nil
+}
+
 func (s *Service) readList(ctx context.Context, mapper *sourceMapper, m media, kind string, viewer int64) (List, error) {
 	path := "/library/collections/" + url.PathEscape(m.Key) + "/children"
 	if kind == "playlist" {
@@ -758,12 +785,18 @@ func (s *Service) readList(ctx context.Context, mapper *sourceMapper, m media, k
 	}
 	for _, item := range items {
 		k := mapper.cached(item.Key)
+		var err error
 		if k == 0 {
-			k, _ = mapper.resolve(ctx, item, false)
+			k, err = mapper.resolve(ctx, item, false)
+			if ctx.Err() != nil {
+				return l, ctx.Err()
+			}
 		}
-		if k != 0 {
-			l.Keys = append(l.Keys, k)
+		if err != nil || k == 0 {
+			l.Unmatched++
+			continue
 		}
+		l.Keys = append(l.Keys, k)
 	}
 	return l, nil
 }
@@ -861,12 +894,15 @@ func importList(ctx context.Context, tx *sql.Tx, source string, l List, now time
 	if l.Kind != "playlist" && l.Kind != "collection" {
 		return errors.New("invalid imported list kind")
 	}
+	if l.Unmatched > 0 || (len(l.Keys) == 0 && !l.Clear) {
+		return nil
+	}
 	var id int64
-	err := tx.QueryRowContext(ctx, `SELECT local_id FROM migrate_objects WHERE source=? AND viewer=? AND kind=? AND external=?`, source, l.Viewer, l.Kind, l.External).Scan(&id)
+	err := tx.QueryRowContext(ctx, listMappingQuery, source, l.Viewer, l.Kind, l.External).Scan(&id)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if len(l.Keys) == 0 {
+	if id == 0 && l.Clear {
 		return nil
 	}
 	switch l.Kind {
@@ -874,8 +910,6 @@ func importList(ctx context.Context, tx *sql.Tx, source string, l List, now time
 		id, err = state.ImportPlaylistTx(ctx, tx, id, l.Viewer, l.Name, l.Keys, now)
 	case "collection":
 		id, err = collections.ImportTitlesTx(ctx, tx, id, l.Viewer, l.Name, l.Keys, now)
-	default:
-		return errors.New("invalid imported list kind")
 	}
 	if err != nil {
 		return err

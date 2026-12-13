@@ -196,7 +196,7 @@ func (s *Service) checkHealthCachedKeys(ctx context.Context, releaseID string, v
 	keys := appendUniqueKey(slices.Clone(verifyKeys), exactPlaybackHealthKey(releaseID, nzb))
 	snapshot := s.captureVerification(keys)
 	ok, err = s.runHealthCheck(ctx, releaseID, nzb, snapshot[releaseID])
-	if ok && err == nil && ctx.Value(speculativeHealthKey{}) == nil {
+	if ok && err == nil && !core.StagedHealthFrom(ctx).Started() && ctx.Value(speculativeHealthKey{}) == nil {
 		s.markVerifiedSnapshot(ctx, keys, snapshot)
 	}
 	return ok, false, err
@@ -427,6 +427,7 @@ func (s *Service) verifiedAmongAt(ctx context.Context, ids []string, now time.Ti
 	}
 	out := make(map[string]time.Time, len(ids))
 	var missing []string
+	hits := make(map[string]*verificationGeneration)
 	s.mu.RLock()
 	epoch := s.verificationEpoch
 	for _, id := range ids {
@@ -440,6 +441,7 @@ func (s *Service) verifiedAmongAt(ctx context.Context, ids []string, now time.Ti
 		}
 		if classifyVerification(now, entry.at, window) == verificationFresh {
 			out[id] = entry.at
+			hits[id] = entry.scope
 		} else if classifyVerification(now, entry.miss, verifiedMissTTL) != verificationFresh {
 			missing = append(missing, id)
 		}
@@ -509,6 +511,7 @@ LEFT JOIN resolver_verified v ON v.release_id=wanted.id AND v.sample_version=1 A
 			}
 			if classifyVerification(now, entry.at, window) == verificationFresh {
 				out[r.id] = entry.at
+				hits[r.id] = current
 			}
 			if classifyVerification(now, entry.at, s.healthTTL) == verificationFresh {
 				entry.miss = time.Time{}
@@ -520,6 +523,13 @@ LEFT JOIN resolver_verified v ON v.release_id=wanted.id AND v.sample_version=1 A
 		}
 		s.mu.Unlock()
 	}
+	s.mu.RLock()
+	for id, generation := range hits {
+		if s.verificationScopes[verificationScope(id)] != generation {
+			delete(out, id)
+		}
+	}
+	s.mu.RUnlock()
 	return out
 }
 

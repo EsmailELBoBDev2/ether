@@ -213,6 +213,20 @@ type overlayShowStatus struct {
 	newSeason  bool
 }
 
+func recentEpisodeStatus(episodes []core.Title, watched map[core.RatingKey]core.WatchStatus) overlayShowStatus {
+	var status overlayShowStatus
+	for _, ep := range episodes {
+		if watched[ep.Key].ViewCount == 0 {
+			status.newEpisode = true
+			if ep.Season > 0 && ep.Episode == 1 {
+				status.newSeason = true
+				break
+			}
+		}
+	}
+	return status
+}
+
 type overlayPageFacts struct {
 	showChecked    map[core.RatingKey]bool
 	showStatus     map[core.RatingKey]overlayShowStatus
@@ -277,15 +291,7 @@ func (a *App) prepareOverlayPage(ctx context.Context, u *core.User, titles []cor
 				if err == nil {
 					for _, sk := range shows {
 						next.showChecked[sk] = true
-						var st overlayShowStatus
-						for _, ep := range epByShow[sk] {
-							if watched[ep.Key].ViewCount == 0 {
-								st.newEpisode = true
-								if ep.Episode == 1 {
-									st.newSeason = true
-								}
-							}
-						}
+						st := recentEpisodeStatus(epByShow[sk], watched)
 						if st.newEpisode || st.newSeason {
 							next.showStatus[sk] = st
 						}
@@ -362,14 +368,9 @@ func (a *App) overlayFacts(ctx context.Context, u *core.User, t *core.Title, sta
 					keys[i] = ep.Key
 				}
 				if watched, err := a.state.GetMany(ctx, u.ID, keys); err == nil {
-					for _, ep := range episodes {
-						if watched[ep.Key].ViewCount == 0 {
-							f.NewEpisode = true
-							if ep.Episode == 1 {
-								f.NewSeason = true
-							}
-						}
-					}
+					st := recentEpisodeStatus(episodes, watched)
+					f.NewEpisode = st.newEpisode
+					f.NewSeason = st.newSeason
 				}
 			}
 		}

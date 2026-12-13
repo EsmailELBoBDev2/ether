@@ -168,7 +168,7 @@ describe("Local folders console UI", () => {
 
     const queue = await screen.findByRole("list", { name: "Files needing a look" }, wait);
     let items = within(queue).getAllByRole("listitem");
-    expect(items).toHaveLength(3);
+    expect(items).toHaveLength(4);
 
     // First item: Solaris.mkv — click the 1972 Solaris candidate poster card
     expect(items[0]).toHaveTextContent("Solaris.mkv");
@@ -183,7 +183,7 @@ describe("Local folders console UI", () => {
       });
       expect(
         within(screen.getByRole("list", { name: "Files needing a look" })).getAllByRole("listitem"),
-      ).toHaveLength(2);
+      ).toHaveLength(3);
     });
 
     // Second item: use "Search for it" with reused TitleSearch
@@ -207,7 +207,7 @@ describe("Local folders console UI", () => {
       expect(calls(fake, "POST", "/local-folders/needs-look/502")).toHaveLength(1);
       expect(
         within(screen.getByRole("list", { name: "Files needing a look" })).getAllByRole("listitem"),
-      ).toHaveLength(1);
+      ).toHaveLength(2);
     });
 
     // Third item: mark as "It's a home video"
@@ -219,6 +219,29 @@ describe("Local folders console UI", () => {
     await settleUi(() => {
       expect(calls(fake, "POST", "/local-folders/needs-look/503").at(-1)?.body).toEqual({
         kind: "personal",
+      });
+      expect(
+        within(screen.getByRole("list", { name: "Files needing a look" })).getAllByRole("listitem"),
+      ).toHaveLength(1);
+    });
+
+    // Fourth item: no episode numbers in the name, so the server asks for them
+    items = within(screen.getByRole("list", { name: "Files needing a look" })).getAllByRole(
+      "listitem",
+    );
+    expect(items[0]).toHaveTextContent("The.Office.Pilot.mkv");
+    fireEvent.click(within(items[0]!).getAllByRole("button", { name: /The Office/ })[0]!);
+    const season = await within(items[0]!).findByLabelText("Season", {}, wait);
+    expect(calls(fake, "POST", "/local-folders/needs-look/504")).toHaveLength(1);
+    fireEvent.change(season, { target: { value: "1" } });
+    fireEvent.change(within(items[0]!).getByLabelText("Episodes"), { target: { value: "1, 2" } });
+    fireEvent.click(within(items[0]!).getAllByRole("button", { name: /The Office/ })[0]!);
+
+    await settleUi(() => {
+      expect(calls(fake, "POST", "/local-folders/needs-look/504").at(-1)?.body).toMatchObject({
+        kind: "episode",
+        season: 1,
+        episodes: [1, 2],
       });
     });
 

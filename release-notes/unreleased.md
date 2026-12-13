@@ -41,9 +41,13 @@
 - A short database hiccup no longer signs Jellyfin and Emby apps out: the server asks them to retry instead. Wrong or revoked logins are still refused (thanks paustin316-cell, Refs #1448).
 - Jellyfin Web on TVs reconnects with its saved login after the server restarts instead of asking you to sign in again (thanks paustin316-cell, Refs #1448).
 - The version picker keeps the Auto or quality label on the default version (thanks paustin316-cell, Refs #1448).
-- The Live TV guide in Jellyfin for Android TV shows programs again: a channel the server can't match is skipped instead of emptying the whole guide, and the "on now" row answers straight away on large lineups.
+- The Live TV guide in Jellyfin for Android TV shows programs again: the app's first guide request (sent before it has loaded its channels) gets the first page of channels, a channel the server can't match is skipped instead of emptying the whole guide, and the "on now" row answers straight away on large lineups. Guide dates without a time zone are read as UTC, and the airing, aired and genre filters work.
 - The Live TV guide returns every program on large lineups, honours start and end date filters separately, honours StartIndex without a Limit, and serves the full 14-day range it advertises. "Not airing" now means shows that haven't started.
 - Playlist routes only accept playlist IDs.
+
+- Watched states stay right when you switch devices mid-title: a finish isn't lost or counted twice, a rewatch counts, a newer resume from another device is kept, and a Plex report without a duration no longer undoes a finish.
+- Marking a season or show watched uses every episode, and reports an error instead of success when the episode list can't be read.
+- Next Up resumes a paused rewatch instead of skipping ahead, and works past episode 1,000. Continue Watching keeps a show when you unmark its latest episode, isn't crowded out by finished shows, and still offers more after you remove an item.
 
 ## Live TV and DVR
 
@@ -57,14 +61,22 @@
 
 ## Libraries and calendars
 
+- Files from Sonarr follow Sonarr's corrections, a file that covers two seasons goes to Needs a look instead of claiming the wrong episode, a failed Sonarr refresh can no longer attach a show's files to another title, and two same-named copies of a movie keep the version you chose.
 - Specials keep distinct episode numbers under a different episode order (for example the TVDB DVD order), and the Specials season counts every special it lists.
 - The calendar shows an episode on the date its chosen episode order gives it, keeps watchlisted titles on busy days, and rolls over to the new day at midnight.
 - Vela filmography, release and season pages stay in release order across pages, with undated titles at the end.
 - Vela playlists keep every playlist past 500, and editing one while another device changes it no longer removes or moves the wrong entry.
+- Plugin libraries page through every stored part, every episode of very long seasons and every album of an artist, newest first. "Last viewed" and "Recently updated" sorts work, and hand-made lists honour the level you browse and page without gaps.
 - Collections open picked chapters in the item drawer.
 - A local file that comes back after briefly going missing keeps its manual match, a file replaced by another of the same size and date is noticed, and a rewritten file has its runtime checked again, including after a single-folder rescan or a first play.
 - A trailer in a folder you match by hand stays a trailer instead of becoming the movie, a file named for two episodes (S01E01-E02) plays as both, and an episode file's own name beats its folder's name. A manual episode match without a season and episode number is refused instead of removing the file from its show.
 - A local file that can't be read is tried again only when it changes or you rescan, instead of every minute, so it no longer floods the log. It is listed under Needs a look (thanks lordbeavis, Refs #1452).
+
+## Downloads and Arr
+
+- Grabbing a pack again keeps every link you already imported pointing at the same episode.
+- Season monitoring and webhook cleanup no longer report success when Sonarr or Radarr returns an unusable answer, and a season whose episodes couldn't be updated says so.
+- Download history past the newest 2,000 jobs can be paged and filtered by category.
 
 ## Notifications and stats
 

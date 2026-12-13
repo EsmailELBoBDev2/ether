@@ -718,8 +718,19 @@ func (e *Engine) recoveryPackets(ctx context.Context, r *release, s *repairSessi
 	// loses only packets crossing that gap, not every earlier valid packet.
 	scan := par2.RecoveryScanner{ID: s.layout.ID, SliceSize: s.layout.SliceSize}
 	bulk := &bulkReader{e: e, r: r, prio: prio, fo: fo}
+	collect := func(packets []par2.Recovery) bool {
+		for _, p := range packets {
+			if !seen[p.Exponent%65535] {
+				seen[p.Exponent%65535] = true
+				out = append(out, p)
+				if len(out) >= limit {
+					return false
+				}
+			}
+		}
+		return true
+	}
 	for _, pf := range files {
-		scan.Reset()
 		var nextOffset int64
 		stop := false
 		bulk.articles(ctx, pf, func(seg *segData, err error) bool {
@@ -727,36 +738,31 @@ func (e *Engine) recoveryPackets(ctx context.Context, r *release, s *repairSessi
 				stop = true
 				return false
 			}
+			if err != nil || !seg.rangeExact || (nextOffset >= 0 && seg.begin != nextOffset) {
+				// Finish returns distinct equations. Allow room for ones we
+				// already collected, so they cannot hide new ones.
+				if !collect(scan.Finish(limit)) {
+					stop = true
+					return false
+				}
+			}
 			if err != nil || !seg.rangeExact {
-				scan.Reset()
 				nextOffset = -1
 				return true
 			}
-			if nextOffset >= 0 && seg.begin != nextOffset {
-				scan.Reset()
-			}
 			nextOffset = seg.end()
-			// Duplicate equations consume scanner output slots, not useful
-			// parity slots. Drain buffered packets even at the final article.
 			for data := seg.data; ; data = nil {
 				packets := scan.Push(data, limit-len(out))
 				if len(packets) == 0 {
-					break
+					return true
 				}
-				for _, p := range packets {
-					if !seen[p.Exponent%65535] {
-						seen[p.Exponent%65535] = true
-						out = append(out, p)
-						if len(out) >= limit {
-							stop = true
-							return false
-						}
-					}
+				if !collect(packets) {
+					stop = true
+					return false
 				}
 			}
-			return true
 		})
-		if stop {
+		if stop || ctx.Err() != nil || !collect(scan.Finish(limit)) {
 			return out
 		}
 	}

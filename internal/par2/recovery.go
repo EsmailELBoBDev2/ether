@@ -88,21 +88,54 @@ type Recovery struct {
 
 // RecoveryPackets tolerates lost packets, but never returns unverified payloads.
 func RecoveryPackets(data []byte, id ID, size int64, limit int) []Recovery {
+	out, _ := scanRecoveryPackets(data, id, size, limit, ^uint64(0), true)
+	return out
+}
+
+// nextCheckedPacket returns a verified packet and the remaining bytes. A nil
+// packet with a nonempty remainder waits for more data. At the end of a span,
+// an incomplete candidate is skipped so later packets can still be verified.
+func nextCheckedPacket(data []byte, maxPacket uint64, endOfSpan bool) (packet, rest []byte) {
+	for {
+		at := bytes.Index(data, []byte(Magic))
+		if at < 0 {
+			if endOfSpan {
+				return nil, nil
+			}
+			return nil, bytes.Clone(data[max(0, len(data)-len(Magic)+1):])
+		}
+		data = data[at:]
+		if len(data) < HeaderSize {
+			if endOfSpan {
+				return nil, nil
+			}
+			return nil, data
+		}
+		n := binary.LittleEndian.Uint64(data[8:16])
+		if n >= HeaderSize && n%4 == 0 && n <= maxPacket {
+			if n > uint64(len(data)) {
+				if !endOfSpan {
+					return nil, data
+				}
+			} else if p := data[:int(n)]; validPacketHash(p) {
+				return p, data[int(n):]
+			}
+		}
+		data = data[1:]
+	}
+}
+
+func scanRecoveryPackets(data []byte, id ID, size int64, limit int, maxPacket uint64, endOfSpan bool) ([]Recovery, []byte) {
 	var out []Recovery
 	seen := map[uint32]bool{}
-	for pos := 0; pos < len(data) && len(out) < limit; {
-		k := bytes.Index(data[pos:], []byte(Magic))
-		if k < 0 {
+	for len(data) > 0 && len(out) < limit {
+		var p []byte
+		p, data = nextCheckedPacket(data, maxPacket, endOfSpan)
+		if p == nil {
 			break
 		}
-		at := pos + k
-		p, ok := packetAt(data, at)
-		if !ok {
-			pos = at + 1
-			continue
-		}
-		pos = at + len(p)
-		if string(p[48:64]) != TypeRecovery || !bytes.Equal(p[32:48], id[:]) || int64(len(p)) != HeaderSize+4+size {
+		if len(p) < HeaderSize+4 || int64(len(p)-HeaderSize-4) != size ||
+			string(p[48:64]) != TypeRecovery || !bytes.Equal(p[32:48], id[:]) {
 			continue
 		}
 		exp := binary.LittleEndian.Uint32(p[64:68])
@@ -112,7 +145,10 @@ func RecoveryPackets(data []byte, id ID, size int64, limit int) []Recovery {
 		seen[exp%65535] = true
 		out = append(out, Recovery{exp, bytes.Clone(p[68:])})
 	}
-	return out
+	if len(data) == 0 {
+		data = nil
+	}
+	return out, data
 }
 
 // Field is PAR2's GF(2^16), constructed explicitly (no mutable global tables).
@@ -514,8 +550,7 @@ func parallelRanges(parent context.Context, skip []bool, n int, read func(contex
 }
 
 // RecoveryScanner accepts consecutive decoded article bytes and releases valid
-// recovery packets incrementally. Reset at every unavailable/nonconsecutive
-// article; complete packets on either side of a hole remain usable.
+// recovery packets incrementally. Finish at a gap or at the end of a volume.
 type RecoveryScanner struct {
 	ID        ID
 	SliceSize int64
@@ -523,35 +558,22 @@ type RecoveryScanner struct {
 }
 
 func (s *RecoveryScanner) Reset() { s.buffer = nil }
+
 func (s *RecoveryScanner) Push(data []byte, limit int) []Recovery {
 	s.buffer = append(s.buffer, data...)
-	var out []Recovery
-	for len(s.buffer) > 0 && len(out) < limit {
-		at := bytes.Index(s.buffer, []byte(Magic))
-		if at < 0 {
-			if len(s.buffer) > 7 {
-				s.buffer = append([]byte(nil), s.buffer[len(s.buffer)-7:]...)
-			}
-			break
-		}
-		s.buffer = s.buffer[at:]
-		if len(s.buffer) < HeaderSize {
-			break
-		}
-		n := binary.LittleEndian.Uint64(s.buffer[8:16])
-		if n < HeaderSize || n%4 != 0 || n > uint64(max(s.SliceSize+68, 4<<20)) {
-			s.buffer = s.buffer[1:]
-			continue
-		}
-		if n > uint64(len(s.buffer)) {
-			break
-		}
-		if _, ok := packetAt(s.buffer, 0); !ok {
-			s.buffer = s.buffer[1:]
-			continue
-		}
-		out = append(out, RecoveryPackets(s.buffer[:n], s.ID, s.SliceSize, limit-len(out))...)
-		s.buffer = s.buffer[n:]
-	}
+	return s.scan(limit, false)
+}
+
+// Finish returns remaining verified packets and clears the contiguous span.
+func (s *RecoveryScanner) Finish(limit int) []Recovery {
+	out := s.scan(limit, true)
+	s.Reset()
+	return out
+}
+
+func (s *RecoveryScanner) scan(limit int, endOfSpan bool) []Recovery {
+	maxPacket := uint64(max(s.SliceSize+HeaderSize+4, 4<<20))
+	out, rest := scanRecoveryPackets(s.buffer, s.ID, s.SliceSize, limit, maxPacket, endOfSpan)
+	s.buffer = rest
 	return out
 }

@@ -528,13 +528,7 @@ func cardPersonalRules(spec core.CollectionSpec, viewer int64) (required, anyPer
 				g = watched
 			}
 			if rule.field == "inProgress" {
-				offset := core.FilterGroup{UserID: viewer, StateField: "viewOffset", StateOperator: ">"}
-				if match {
-					g = core.FilterGroup{Operator: "and", Children: []core.FilterGroup{offset, unwatched}}
-				} else {
-					offset.StateOperator = "<="
-					g = core.FilterGroup{Operator: "or", Children: []core.FilterGroup{offset, watched}}
-				}
+				g = core.FilterGroup{UserID: viewer, InProgress: &match}
 			}
 			if spec.Match == MatchAny && !rules.exclude {
 				any = append(any, g)

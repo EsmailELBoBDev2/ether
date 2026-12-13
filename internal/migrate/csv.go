@@ -76,13 +76,24 @@ func (s *Service) PreviewCSV(ctx context.Context, viewer int64, format, kind str
 		case "series", "tv":
 			typ = "show"
 		}
-		season, _ := strconv.Atoi(get(row, "season", "season_number", "season number"))
-		episode, _ := strconv.Atoi(get(row, "episode", "episode_number", "episode number"))
+		season, seasonErr := strconv.Atoi(get(row, "season", "season_number", "season number"))
+		episode, episodeErr := strconv.Atoi(get(row, "episode", "episode_number", "episode number"))
 		epTitle := get(row, "episode_title", "episode title")
 		if typ == "movie" && (season > 0 || episode > 0) {
 			typ = "episode"
 		}
-		key := s.resolveCSVRow(ctx, row, get, typ, title, year, season, episode)
+		identity := media{
+			Type: typ, Title: title, Year: year, Season: season, Episode: episode,
+			seasonPresent: seasonErr == nil, episodePresent: episodeErr == nil,
+		}
+		// Atoi can return a nonzero saturated value on overflow.
+		if seasonErr != nil {
+			identity.Season = 0
+		}
+		if episodeErr != nil {
+			identity.Episode = 0
+		}
+		key := s.resolveCSVRow(ctx, row, get, identity, format)
 		if key == 0 {
 			p.Warnings = append(p.Warnings, fmt.Sprintf("Row %d unmatched: %s (%d)", line, title, year))
 			continue
@@ -127,7 +138,8 @@ type guid = struct {
 	ID string `xml:"id,attr"`
 }
 
-func (s *Service) resolveCSVRow(ctx context.Context, row []string, get func([]string, ...string) string, typ, title string, year, season, episode int) core.RatingKey {
+func (s *Service) resolveCSVRow(ctx context.Context, row []string, get func([]string, ...string) string, m media, format string) core.RatingKey {
+	typ, title, year, season, episode := m.Type, m.Title, m.Year, m.Season, m.Episode
 	tmdbID := get(row, "tmdb id", "tmdb_id", "tmdb")
 	imdbID := get(row, "imdb id", "imdb_id", "imdb")
 	tvdbID := get(row, "tvdb id", "tvdb_id", "tvdb")
@@ -137,10 +149,10 @@ func (s *Service) resolveCSVRow(ctx context.Context, row []string, get func([]st
 	showTitle := get(row, "show_title", "show title")
 
 	if typ == "episode" {
-		if episodeKeyFits(season, episode) {
+		if m.hasEpisodeCoordinates() {
 			for _, id := range []string{showTMDB, tmdbID} {
-				if n, err := strconv.ParseInt(id, 10, 64); err == nil && n > 0 && n < 100_000_000 {
-					k := core.EpisodeKey(n, season, episode)
+				if n, err := strconv.ParseInt(id, 10, 64); err == nil && n > 0 && n < pmsTMDBIDLimit {
+					k := pmsEpisodeKey(core.ShowKey(n), season, episode)
 					if s.catalog == nil {
 						return k
 					}
@@ -164,12 +176,17 @@ func (s *Service) resolveCSVRow(ctx context.Context, row []string, get func([]st
 				}
 			}
 			if len(showGUIDs) > 0 {
-				if showKey, err := s.mapMediaGUIDs(ctx, "", "", media{Type: "show", GUIDs: showGUIDs}); err == nil && showKey.Kind() == core.KindShow && showKey.TMDB() > 0 && showKey.TMDB() < 100_000_000 {
-					return core.EpisodeKey(showKey.TMDB(), season, episode)
+				if showKey, err := s.mapMediaGUIDs(ctx, "", "", media{Type: "show", GUIDs: showGUIDs}); err == nil {
+					if key := pmsEpisodeKey(showKey, season, episode); key != 0 {
+						return key
+					}
 				}
 			}
 		}
 		var epGUIDs []guid
+		if strings.Contains(tmdbID, "/") {
+			epGUIDs = append(epGUIDs, guid{ID: "tmdb://" + tmdbID})
+		}
 		if imdbID != "" {
 			epGUIDs = append(epGUIDs, guid{ID: "imdb://" + imdbID})
 		}
@@ -177,24 +194,26 @@ func (s *Service) resolveCSVRow(ctx context.Context, row []string, get func([]st
 			epGUIDs = append(epGUIDs, guid{ID: "tvdb://" + tvdbID})
 		}
 		if len(epGUIDs) > 0 {
-			if k, err := s.mapMediaGUIDs(ctx, "", "", media{Type: "episode", GUIDs: epGUIDs, Season: season, Episode: episode}); err == nil && k != 0 {
+			m.GUIDs = epGUIDs
+			if k, err := s.mapMediaGUIDs(ctx, "", "", m); err == nil && k != 0 {
 				return k
 			}
 		}
-		if episodeKeyFits(season, episode) && s.catalog != nil {
+		if m.hasEpisodeCoordinates() && s.catalog != nil {
 			for _, st := range []string{showTitle, title} {
 				if st == "" {
 					continue
 				}
-				if t, err := s.searchShow(ctx, st, year, season); err == nil && t != nil && t.Key.Kind() == core.KindShow && t.Key.TMDB() > 0 && t.Key.TMDB() < 100_000_000 {
-					return core.EpisodeKey(t.Key.TMDB(), season, episode)
+				if t, err := s.searchShow(ctx, st, year, season); err == nil && t != nil {
+					if key := pmsEpisodeKey(t.Key, season, episode); key != 0 {
+						return key
+					}
 				}
 			}
 		}
 		return 0
 	}
 
-	m := media{Title: title, Year: year, Type: typ}
 	if tmdbID != "" {
 		m.GUIDs = append(m.GUIDs, guid{ID: "tmdb://" + tmdbID})
 	}
@@ -204,21 +223,13 @@ func (s *Service) resolveCSVRow(ctx context.Context, row []string, get func([]st
 	if tvdbID != "" {
 		m.GUIDs = append(m.GUIDs, guid{ID: "tvdb://" + tvdbID})
 	}
-	key, _ := s.mapMedia(ctx, "", "", m)
-	if key == 0 && s.catalog != nil && title != "" && year > 0 {
-		ts, se := s.catalogSearch(ctx, title, []core.MediaType{core.MediaType(typ)}, 20)
-		if se == nil {
-			for _, t := range ts {
-				if strings.EqualFold(t.Title, title) && t.Year == year {
-					if key != 0 {
-						key = 0
-						break
-					}
-					key = t.Key
-				}
-			}
+	if format == "letterboxd" && len(m.GUIDs) == 0 {
+		if t, err := s.searchTitle(ctx, typ, title, year, exactTitleYear); err == nil {
+			return t.Key
 		}
+		return 0
 	}
+	key, _ := s.mapMedia(ctx, "", "", m)
 	return key
 }
 
@@ -320,10 +331,10 @@ func (s *Service) ExportCSV(ctx context.Context, viewer int64, format, kind stri
 				if ep <= 0 {
 					ep = v.k.Episode()
 				}
-				if season > 0 {
+				if season >= 0 && (ep > 0 || v.k.TMDB() > 0) {
 					seasonStr = strconv.Itoa(season)
 				}
-				if ep > 0 {
+				if ep >= 0 && (ep > 0 || v.k.TMDB() > 0) {
 					episodeStr = strconv.Itoa(ep)
 				}
 			}

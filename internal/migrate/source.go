@@ -49,13 +49,12 @@ type sourceMapper struct {
 	base, token         string
 	mu                  sync.Mutex
 	keys, parents       map[string]core.RatingKey
-	showsByTitle        map[string]core.RatingKey
 	titleToGrandparents map[string][]string
 	libraryByKey        map[string]media
 	moviesByTitleYear   map[string][]media
 	moviesByTitle       map[string][]media
-	missing             map[string]bool
 	flights             flight.Group[string, core.RatingKey]
+	itemFlights         flight.Group[itemEvidence, core.RatingKey]
 }
 
 func foldTitle(s string) string {
@@ -117,18 +116,6 @@ func (m *sourceMapper) indexHistory(items []media, accountID int64) {
 	}
 }
 
-func (m *sourceMapper) noteShowParent(title, gp string) {
-	if title == "" || gp == "" {
-		return
-	}
-	m.mu.Lock()
-	if m.titleToGrandparents == nil {
-		m.titleToGrandparents = map[string][]string{}
-	}
-	m.noteShowParentLocked(title, gp)
-	m.mu.Unlock()
-}
-
 func (m *sourceMapper) noteShowParentLocked(title, gp string) {
 	ft := foldTitle(title)
 	if ft == "" || gp == "" {
@@ -140,21 +127,6 @@ func (m *sourceMapper) noteShowParentLocked(title, gp string) {
 		}
 	}
 	m.titleToGrandparents[ft] = append(m.titleToGrandparents[ft], gp)
-}
-
-func (m *sourceMapper) cacheShowTitle(title string, show core.RatingKey) {
-	ft := foldTitle(title)
-	if ft == "" || show == 0 {
-		return
-	}
-	m.mu.Lock()
-	if m.showsByTitle == nil {
-		m.showsByTitle = map[string]core.RatingKey{}
-	}
-	if m.showsByTitle[ft] == 0 {
-		m.showsByTitle[ft] = show
-	}
-	m.mu.Unlock()
 }
 
 func (m *sourceMapper) enrichFromLibrary(item media) media {
@@ -204,11 +176,11 @@ func mergeMedia(dst, src media) media {
 	if dst.ParentKey == "" {
 		dst.ParentKey = src.ParentKey
 	}
-	if dst.Season == 0 {
-		dst.Season = src.Season
+	if !dst.hasSeason() {
+		dst.Season, dst.seasonPresent = src.Season, src.seasonPresent
 	}
-	if dst.Episode == 0 {
-		dst.Episode = src.Episode
+	if !dst.hasEpisode() {
+		dst.Episode, dst.episodePresent = src.Episode, src.episodePresent
 	}
 	return dst
 }
@@ -222,28 +194,42 @@ func (m *sourceMapper) cached(source string) core.RatingKey {
 	return m.keys[source]
 }
 
+// Only concurrent attempts with the same identity evidence share an unresolved
+// result. Preview's HTTP and catalogue memo still amortize repeated lookups.
+type itemEvidence struct {
+	key, typ, title, originalTitle   string
+	guid, guids, parent, parentTitle string
+	year, season, episode            int
+	hasSeason, hasEpisode, fetched   bool
+}
+
 func (m *sourceMapper) resolve(ctx context.Context, item media, fetched bool) (core.RatingKey, error) {
 	if item.Key == "" {
 		return m.resolveBody(ctx, item, fetched)
 	}
-	m.mu.Lock()
-	if key := m.keys[item.Key]; key != 0 {
-		m.mu.Unlock()
+	if key := m.cached(item.Key); key != 0 {
 		return key, nil
 	}
-	if m.missing[item.Key] {
-		m.mu.Unlock()
-		return 0, core.ErrNotFound
+	item = m.enrichFromLibrary(item)
+	var guids strings.Builder
+	for _, g := range item.GUIDs {
+		guids.WriteString(strconv.Quote(g.ID))
 	}
-	m.mu.Unlock()
-	return m.flights.Do(ctx, "item\x00"+item.Key, func(ctx context.Context) (core.RatingKey, error) {
+	evidence := itemEvidence{
+		key: item.Key, typ: item.Type, title: item.Title, originalTitle: item.OrigTitle,
+		guid: item.GUID, guids: guids.String(), parent: item.grandparentID(), parentTitle: item.GrandparentTitle,
+		year: item.effectiveYear(), season: item.Season, episode: item.Episode,
+		hasSeason: item.hasSeason(), hasEpisode: item.hasEpisode(), fetched: fetched,
+	}
+	return m.itemFlights.Do(ctx, evidence, func(ctx context.Context) (core.RatingKey, error) {
 		key, err := m.resolveBody(ctx, item, fetched)
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if err == nil {
+		if err == nil && key != 0 {
+			m.mu.Lock()
+			if m.keys == nil {
+				m.keys = map[string]core.RatingKey{}
+			}
 			m.keys[item.Key] = key
-		} else if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			m.missing[item.Key] = true
+			m.mu.Unlock()
 		}
 		return key, err
 	})
@@ -251,28 +237,22 @@ func (m *sourceMapper) resolve(ctx context.Context, item media, fetched bool) (c
 
 func (m *sourceMapper) resolveBody(ctx context.Context, item media, fetched bool) (core.RatingKey, error) {
 	item = m.enrichFromLibrary(item)
-	if item.Type == "episode" {
-		if gp := item.grandparentID(); gp != "" && episodeKeyFits(item.Season, item.Episode) {
-			m.noteShowParent(item.GrandparentTitle, gp)
-			show, ok := m.showFor(ctx, gp)
-			if !ok && ctx.Err() != nil {
-				return 0, ctx.Err()
-			}
-			if key := pmsEpisodeKey(show, item.Season, item.Episode); ok && key != 0 {
-				m.cacheShowTitle(item.GrandparentTitle, show)
-				return key, nil
-			}
-		}
-	}
-	key, err := m.service.mapMediaGUIDs(ctx, m.base, m.token, item)
+	// Resolve episode GUIDs before deriving an episode from the PMS parent.
+	key, err := m.service.mapMediaGUIDs(ctx, "", "", item)
 	if err == nil && key != 0 {
-		if item.Type == "episode" && item.GrandparentTitle != "" && key.Kind() == core.KindEpisode {
-			m.cacheShowTitle(item.GrandparentTitle, core.ShowKey(key.TMDB()))
-		}
 		return key, nil
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return 0, err
+	}
+	if gp := item.grandparentID(); item.Type == "episode" && gp != "" && item.hasEpisodeCoordinates() {
+		show, ok := m.showFor(ctx, gp)
+		if !ok && ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		if key := pmsEpisodeKey(show, item.Season, item.Episode); key != 0 {
+			return key, nil
+		}
 	}
 	if !fetched && item.Key != "" {
 		c, e := m.service.get(ctx, m.base, m.token, "/library/metadata/"+url.PathEscape(item.Key)+"?includeGuids=1")
@@ -285,9 +265,6 @@ func (m *sourceMapper) resolveBody(ctx context.Context, item media, fetched bool
 					continue
 				}
 				detail := mergeMedia(itemDetail, item)
-				if detail.Type == "episode" {
-					m.noteShowParent(detail.GrandparentTitle, detail.grandparentID())
-				}
 				// Resolve the fetched record directly so this worker never waits
 				// on an in-flight key (even if PMS aliases two ratingKeys).
 				key, err = m.resolveBody(ctx, detail, true)
@@ -303,7 +280,7 @@ func (m *sourceMapper) resolveBody(ctx context.Context, item media, fetched bool
 	}
 	switch item.Type {
 	case "episode":
-		if validEpisodeNumbers(item.Season, item.Episode) && item.GrandparentTitle != "" {
+		if item.hasEpisodeCoordinates() && item.GrandparentTitle != "" {
 			show, ok := m.showForTitle(ctx, item.GrandparentTitle, item.effectiveYear(), item.Season)
 			if !ok && ctx.Err() != nil {
 				return 0, ctx.Err()
@@ -382,49 +359,46 @@ func (m *sourceMapper) showForTitle(ctx context.Context, title string, maxAirYea
 	if ft == "" {
 		return 0, false
 	}
-	const prefix = "gpt\x00"
-	id := prefix + ft
+	// searchShow's preview memo includes both constraints. A parent resolved
+	// for another episode supplies no title-only decision for this row.
+	t, err := m.service.searchShow(ctx, title, maxAirYear, season)
+	if err == nil && t != nil && t.Key != 0 {
+		return t.Key, true
+	}
+	if ctx.Err() != nil {
+		return 0, false
+	}
+
+	// Stripped history can still use a show indexed from the PMS library,
+	// including shows absent from catalogue search.
 	m.mu.Lock()
-	if m.showsByTitle == nil {
-		m.showsByTitle = map[string]core.RatingKey{}
-	}
-	if show, seen := m.showsByTitle[ft]; seen {
-		m.mu.Unlock()
-		return show, show != 0
-	}
 	gps := append([]string(nil), m.titleToGrandparents[ft]...)
 	m.mu.Unlock()
-	show, err := m.flights.Do(ctx, id, func(ctx context.Context) (core.RatingKey, error) {
-		var show core.RatingKey
-		for _, gp := range gps {
-			cand, ok := m.showFor(ctx, gp)
-			if !ok {
-				if ctx.Err() != nil {
-					break
-				}
+	var show core.RatingKey
+	for _, gp := range gps {
+		cand, ok := m.showFor(ctx, gp)
+		if !ok {
+			if ctx.Err() != nil {
+				return 0, false
+			}
+			continue
+		}
+		if m.service.catalog != nil {
+			t, err := m.service.catalogGet(ctx, cand)
+			if err == nil && t != nil && ((maxAirYear > 0 && t.Year > maxAirYear+1) ||
+				(t.ChildCount > 0 && t.ChildCount < season)) {
 				continue
 			}
-			if show != 0 && show != cand {
-				show = 0
-				break
-			}
-			show = cand
-		}
-		if show == 0 && ctx.Err() == nil {
-			if t, err := m.service.searchShow(ctx, title, maxAirYear, season); err == nil && t != nil && t.Key != 0 {
-				show = t.Key
+			if ctx.Err() != nil {
+				return 0, false
 			}
 		}
-
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if ctx.Err() != nil && show == 0 {
-			return 0, ctx.Err()
+		if show != 0 && show != cand {
+			return 0, false
 		}
-		m.showsByTitle[ft] = show
-		return show, nil
-	})
-	return show, err == nil && show != 0
+		show = cand
+	}
+	return show, show != 0
 }
 
 func (m *sourceMapper) showFor(ctx context.Context, grandparent string) (core.RatingKey, bool) {
@@ -438,7 +412,6 @@ func (m *sourceMapper) showFor(ctx context.Context, grandparent string) (core.Ra
 	m.mu.Unlock()
 	show, err := m.flights.Do(ctx, id, func(ctx context.Context) (core.RatingKey, error) {
 		var show core.RatingKey
-		var showTitle string
 		c, e := m.service.get(ctx, m.base, m.token, "/library/metadata/"+url.PathEscape(grandparent)+"?includeGuids=1")
 		if e == nil {
 			for _, item := range c.Items {
@@ -448,7 +421,6 @@ func (m *sourceMapper) showFor(ctx context.Context, grandparent string) (core.Ra
 				item.Type = "show"
 				show, _ = m.service.mapMedia(ctx, m.base, m.token, item)
 				if show != 0 {
-					showTitle = item.Title
 					break
 				}
 			}
@@ -459,14 +431,6 @@ func (m *sourceMapper) showFor(ctx context.Context, grandparent string) (core.Ra
 			return 0, ctx.Err()
 		}
 		m.parents[grandparent] = show
-		if show != 0 && showTitle != "" {
-			if m.showsByTitle == nil {
-				m.showsByTitle = map[string]core.RatingKey{}
-			}
-			if ft := foldTitle(showTitle); ft != "" && m.showsByTitle[ft] == 0 {
-				m.showsByTitle[ft] = show
-			}
-		}
 		return show, nil
 	})
 	return show, err == nil && show != 0

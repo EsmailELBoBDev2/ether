@@ -261,6 +261,20 @@ func (d *dvrRuntime) startJob(ctx context.Context, id string) {
 			if err != nil || !rule.Enabled || !rule.Eligible(job.Programme, d.planner.Location) {
 				break
 			}
+			if !rule.RecordAgain {
+				recorded, err := d.store.HasProgrammeRecording(ctx, job.UserID, job.Programme)
+				if err != nil {
+					d.s.logger().Warn("dvr recording history unavailable", "error", err)
+					break
+				}
+				if recorded {
+					rec.job.Status, rec.job.Reason = dvr.JobSkipped, dvr.ReasonAlreadyRecorded
+					if err := rec.updateJob(ctx); err != nil {
+						d.s.logger().Warn("dvr job update failed", "error", err)
+					}
+					break
+				}
+			}
 		}
 		d.s.wg.Add(1)
 		go func() {

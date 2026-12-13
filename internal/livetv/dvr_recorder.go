@@ -248,7 +248,7 @@ func (r *dvrRecorder) open(ctx context.Context) (dvr.Recording, *os.File, error)
 		// Persist the reservation before creating anything on disk. The
 		// unique name lets recovery distinguish this job's file from others.
 		name = strings.TrimSuffix(name, ext) + " (" + id[:12] + ")" + ext
-		rec = dvr.Recording{ID: id, UserID: r.job.UserID, JobID: r.job.ID, RuleID: r.job.RuleID, MatchKey: r.job.MatchKey, Path: filepath.Join(dir, name), Programme: r.job.Programme, Status: dvr.JobRecording}
+		rec = dvr.Recording{ID: id, UserID: r.job.UserID, JobID: r.job.ID, RuleID: r.job.RuleID, MatchKey: dvr.EpisodeKey(r.job.Programme), Path: filepath.Join(dir, name), Programme: r.job.Programme, Status: dvr.JobRecording}
 	}
 	if !dvrInside(dir, rec.Path) {
 		return dvr.Recording{}, nil, os.ErrPermission

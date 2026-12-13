@@ -261,6 +261,15 @@ func (s *Store) ProtectRecording(ctx context.Context, id string, protect bool) (
 	return s.Recording(ctx, id)
 }
 
+// HasProgrammeRecording checks successful copies of content identified by the guide.
+func (s *Store) HasProgrammeRecording(ctx context.Context, userID int64, p Programme) (bool, error) {
+	key := EpisodeKey(p)
+	if isAiringKey(key) {
+		return false, nil
+	}
+	return s.HasRecording(ctx, userID, key)
+}
+
 func (s *Store) HasRecording(ctx context.Context, userID int64, key string) (bool, error) {
 	var found int
 	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM livetv_dvr_recordings WHERE user_id=? AND match_key=? AND status='completed' LIMIT 1`, userID, key).Scan(&found)

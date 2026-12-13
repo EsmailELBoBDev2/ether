@@ -84,6 +84,7 @@ type Request struct {
 	versionFlowKey  frontend.RatingKey // selected pre-play/queue item only
 	configuredSlots bool               // configured identities, independent of discovery
 	versionErr      error
+	supportSession  string // diagnostics-only transcode session correlation
 	supportAttempt  string // diagnostics-only request correlation; never sent to clients
 
 	// diag is the identity the client actually sent, captured at parse time and

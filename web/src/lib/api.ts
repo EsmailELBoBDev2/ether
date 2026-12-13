@@ -115,7 +115,7 @@ export interface SupportCapture {
   device?: SupportDevice;
   discovery?: SupportDevice[];
   observations: { at: string; kind: string; count?: number; status?: number; route?: string }[];
-  hypotheses: { code: string; text: string }[];
+  hypotheses: { code: string; text: string; at?: string }[];
   coverage: { collector: string; status: string; detail: string }[];
   preview?: {
     files?: string[];

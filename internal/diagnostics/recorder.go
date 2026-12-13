@@ -887,42 +887,6 @@ func observations(events []Event) []Observation {
 	return out
 }
 
-func hypotheses(events []Event, confirmed bool) []Hypothesis {
-	var hasPlay, hasPoll, hasEncoderFail, hasBytes, hasEncoder, hasStream bool
-	for _, e := range events {
-		switch e.Kind {
-		case KindPlaybackRequested:
-			hasPlay = true
-		case KindPoll:
-			hasPoll = true
-		case KindEncoderFailed:
-			hasEncoderFail = true
-		case KindMediaBytes:
-			if e.Bytes > 0 {
-				hasBytes = true
-			}
-		case KindEncoderStarted:
-			hasEncoder = true
-		case KindStreamRequested:
-			hasStream = true
-		}
-	}
-	var out []Hypothesis
-	if !confirmed {
-		out = append(out, Hypothesis{Code: "device_unconfirmed", Text: "Device not identified. Device-specific playback evidence was omitted."})
-	}
-	if hasPoll && !hasPlay {
-		out = append(out, Hypothesis{Code: "companion_poll_only", Text: "No playback request was observed in this capture. Poll responses, including HTTP 404, are not a playback failure."})
-	}
-	if hasEncoderFail {
-		out = append(out, Hypothesis{Code: "encoder_failed", Text: "The encoder reported a startup failure."})
-	}
-	if hasStream && !hasEncoder && !hasBytes {
-		out = append(out, Hypothesis{Code: "playlist_without_delivery", Text: "A playlist was requested. No encoder start and no media bytes were observed, so this is not recorded as playback success."})
-	}
-	return out
-}
-
 func identityPreview(events []Event, titles, users, addrs bool) IdentityPreview {
 	p := IdentityPreview{
 		UsernamesIncluded: users,

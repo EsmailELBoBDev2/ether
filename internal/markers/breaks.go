@@ -21,7 +21,11 @@ func init() {
 }
 
 const BreakConfidence = 0.90
-const breakVersion = 2
+
+// Version 3 stores evidence before channel-specific selection. Older reduced
+// results are rebuilt on demand by the existing analysis worker.
+const breakVersion = 3
+const breakEdgeMS = 60000
 
 type BreakPoint struct {
 	AtMS       int64   `json:"atMs"`
@@ -191,11 +195,11 @@ var actLabel = regexp.MustCompile(`(?i)^(act\s*[0-9ivx]+|act[ -]?break\s*[0-9]*|
 func ChapterBreaks(info core.MediaInfo) []BreakPoint {
 	var out []BreakPoint
 	for _, ch := range info.Chapters {
-		if actLabel.MatchString(strings.TrimSpace(ch.Title)) && ch.Start >= 60*time.Second && ch.Start < info.Duration-60*time.Second {
+		if actLabel.MatchString(strings.TrimSpace(ch.Title)) {
 			out = append(out, BreakPoint{ch.Start.Milliseconds(), "chapters", 0.99})
 		}
 	}
-	return SelectBreaks(out, info.Duration.Milliseconds(), 256, 60000)
+	return normalizeBreakPoints(out, info.Duration.Milliseconds())
 }
 
 type breakRun struct{ start, end float64 }
@@ -232,7 +236,31 @@ func combineBreakSignals(s breakSignals, duration time.Duration) []BreakPoint {
 			break
 		}
 	}
-	return SelectBreaks(out, duration.Milliseconds(), 256, 60000)
+	return normalizeBreakPoints(out, duration.Milliseconds())
+}
+
+// normalizeBreakPoints keeps the strongest observation at each timestamp.
+func normalizeBreakPoints(points []BreakPoint, duration int64) []BreakPoint {
+	var valid []BreakPoint
+	for _, point := range points {
+		if point.Confidence >= BreakConfidence && point.Confidence <= 1 &&
+			duration >= 2*breakEdgeMS && point.AtMS >= breakEdgeMS && point.AtMS <= duration-breakEdgeMS {
+			valid = append(valid, point)
+		}
+	}
+	sort.SliceStable(valid, func(i, j int) bool {
+		if valid[i].AtMS == valid[j].AtMS {
+			return valid[i].Confidence > valid[j].Confidence
+		}
+		return valid[i].AtMS < valid[j].AtMS
+	})
+	unique := valid[:0]
+	for _, point := range valid {
+		if len(unique) == 0 || point.AtMS != unique[len(unique)-1].AtMS {
+			unique = append(unique, point)
+		}
+	}
+	return unique
 }
 
 // SelectBreaks solves the ordered K-point spacing problem with dynamic
@@ -244,13 +272,7 @@ func SelectBreaks(points []BreakPoint, duration int64, k int, spacing int64) []B
 	}
 	k = min(k, 256)
 	spacing = max(spacing, 60000)
-	ps := make([]BreakPoint, 0, len(points))
-	for _, p := range points {
-		if p.Confidence >= BreakConfidence && p.Confidence <= 1 && p.AtMS >= 60000 && p.AtMS <= duration-60000 {
-			ps = append(ps, p)
-		}
-	}
-	sort.Slice(ps, func(i, j int) bool { return ps[i].AtMS < ps[j].AtMS })
+	ps := normalizeBreakPoints(points, duration)
 	if len(ps) > 256 {
 		ps = ps[:256]
 	}

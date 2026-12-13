@@ -130,7 +130,7 @@ func (a *BreakAnalyzer) ObservePoints(ctx context.Context, in BreakInput, points
 	if err = json.Unmarshal([]byte(raw), &prior); err != nil {
 		return err
 	}
-	merged := SelectBreaks(append(prior, points...), in.Info.Duration.Milliseconds(), 256, 60000)
+	merged := normalizeBreakPoints(append(prior, points...), in.Info.Duration.Milliseconds())
 	b, err := json.Marshal(merged)
 	if err != nil {
 		return err
@@ -178,5 +178,8 @@ func (a *BreakAnalyzer) cachedBreakFacts(ctx context.Context, in BreakInput) ([]
 	if err = rows.Err(); err != nil {
 		return nil, false, false, err
 	}
-	return SelectBreaks(points, in.Info.Duration.Milliseconds(), 256, 60000), found, full, nil
+	if found && !full {
+		points = append(points, ChapterBreaks(in.Info)...)
+	}
+	return normalizeBreakPoints(points, in.Info.Duration.Milliseconds()), found, full, nil
 }

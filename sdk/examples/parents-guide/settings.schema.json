@@ -1,0 +1,63 @@
+{
+  "fields": [
+    {
+      "key": "enabled",
+      "kind": "bool",
+      "label": "$t:enabled_label",
+      "hint": "$t:enabled_hint",
+      "default": false
+    },
+    {
+      "key": "refreshDays",
+      "kind": "select",
+      "label": "$t:refresh_label",
+      "hint": "$t:refresh_hint",
+      "default": "30",
+      "options": [
+        { "value": "7", "label": "$t:refresh_7" },
+        { "value": "14", "label": "$t:refresh_14" },
+        { "value": "30", "label": "$t:refresh_30" },
+        { "value": "90", "label": "$t:refresh_90" }
+      ]
+    },
+    {
+      "key": "posterBadges",
+      "kind": "bool",
+      "label": "$t:badges_enabled_label",
+      "hint": "$t:badges_enabled_hint",
+      "default": false
+    },
+    {
+      "key": "badgeMinimum",
+      "kind": "select",
+      "label": "$t:badge_min_label",
+      "hint": "$t:badge_min_hint",
+      "default": "moderate",
+      "options": [
+        { "value": "mild", "label": "$t:band_mild" },
+        { "value": "moderate", "label": "$t:band_moderate" },
+        { "value": "severe", "label": "$t:band_severe" },
+        { "value": "off", "label": "$t:badges_off" }
+      ]
+    },
+    {
+      "key": "requestsPerMinute",
+      "kind": "select",
+      "label": "$t:rate_label",
+      "hint": "$t:rate_hint",
+      "default": "20",
+      "options": [
+        { "value": "10", "label": "10" },
+        { "value": "20", "label": "20" },
+        { "value": "40", "label": "40" }
+      ]
+    },
+    {
+      "key": "hideAllDescriptions",
+      "kind": "bool",
+      "label": "$t:hide_all_label",
+      "hint": "$t:hide_all_hint",
+      "default": false
+    }
+  ]
+}

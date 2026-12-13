@@ -1493,7 +1493,8 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 		})
 		// Keep Plex's existing display of Matroska's language default.
 		// Selection and stream bindings above only use the observed language.
-		st.Language = cmp.Or(st.Language, st.ImplicitLanguage)
+		effective := frontend.DescribeTrack(st)
+		st.Language = cmp.Or(effective.Language(), st.Language, st.ImplicitLanguage)
 		ps := model.Stream{
 			ID:               id,
 			Codec:            plexCodec(st.Codec),
@@ -1501,7 +1502,7 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 			Title:            st.Title,
 			StreamIdentifier: st.StreamIdentifier,
 			Default:          boolPtrIf(st.Default),
-			Forced:           boolPtrIf(st.Forced),
+			Forced:           boolPtrIf(effective.Partial),
 			Original:         trueDisposition(st.Original),
 			Dub:              trueDisposition(st.Dub),
 			Language:         languageName(st.Language),

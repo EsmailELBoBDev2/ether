@@ -150,46 +150,8 @@ func matchRecoveryTrack(old, next core.MediaInfo, kind string, index int) (int, 
 	if want == nil {
 		return -1, 1
 	}
-	best, bestScore := -1, -1
-	var fit float64
-	for _, track := range next.Streams {
-		if track.Type != kind {
-			continue
-		}
-		confidence, incompatible := trackmatch.Compatibility(*want, track)
-		if incompatible || (kind == "subtitle" && confidence == 0) {
-			continue
-		}
-		// Keep reported dub and hearing-impaired differences as preferences.
-		// A missing disposition cannot establish a difference.
-		sameDispositions := !dispositionConflict(track.Dub, want.Dub) &&
-			!dispositionConflict(track.HearingImpaired, want.HearingImpaired) &&
-			(kind != "audio" || !dispositionConflict(track.ForcedDisposition, want.ForcedDisposition))
-		score := confidence * 8
-		fitPoints := 0
-		if confidence > 0 {
-			fitPoints += 8
-		}
-		if sameDispositions {
-			score += 4
-			fitPoints += 4
-		}
-		if track.Codec == want.Codec {
-			score += 2
-		}
-		if track.Default {
-			score++
-		}
-		if score > bestScore {
-			best, bestScore = track.Index, score
-			fit = float64(fitPoints) / 12
-		}
-	}
-	return best, fit
-}
-
-func dispositionConflict(a, b *bool) bool {
-	return a != nil && b != nil && *a != *b
+	match := trackmatch.Best(next.Streams, *want, trackmatch.Options{Position: -1, AllowAudioFallback: true})
+	return match.Index, match.Quality
 }
 
 func (b *Broker) OriginalPlaybackState(ctx context.Context, a frontend.SessionAccess, id string) (frontend.OriginalPlaybackState, error) {

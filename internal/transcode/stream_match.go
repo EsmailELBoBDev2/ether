@@ -1,8 +1,6 @@
 package transcode
 
 import (
-	"strings"
-
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/trackmatch"
@@ -62,63 +60,9 @@ func matchReplacementStream(info core.MediaInfo, prev *core.StreamInfo, typ stri
 		return first
 	}
 
-	var best *core.StreamInfo
-	bestScore := -1
-
-	for i := range info.Streams {
-		s := &info.Streams[i]
-		if s.Type != typ || s.External {
-			continue
-		}
-		langRank, incompatible := trackmatch.Compatibility(*prev, *s)
-		if incompatible || langRank <= 0 {
-			continue
-		}
-
-		if typ == "subtitle" {
-			score := langRank * 1000
-			if prev.Title != "" && strings.EqualFold(strings.TrimSpace(prev.Title), strings.TrimSpace(s.Title)) {
-				score += 100
-			}
-			if s.Codec == prev.Codec {
-				score += 200
-			}
-			if isSDHTitle(s.Title) == isSDHTitle(prev.Title) {
-				score += 50
-			}
-			if s.Default {
-				score += 5
-			}
-			if score > bestScore {
-				best, bestScore = s, score
-			}
-			continue
-		}
-
-		score := 10000 + langRank*1000
-		if s.Codec == prev.Codec && s.Forced == prev.Forced {
-			score += 250
-		}
-		if prev.Channels > 0 && s.Channels > 0 {
-			diff := s.Channels - prev.Channels
-			if diff < 0 {
-				diff = -diff
-			}
-			score += max(0, 10-diff) * 20
-		}
-		if prev.ChannelLayout != "" && s.ChannelLayout == prev.ChannelLayout {
-			score += 25
-		}
-		if s.Default {
-			score += 5
-		}
-		if score > bestScore {
-			best, bestScore = s, score
-		}
-	}
-
-	if best != nil {
-		return best
+	match := trackmatch.Best(info.Streams, *prev, trackmatch.Options{Position: -1, EmbeddedOnly: true})
+	if match.Position >= 0 {
+		return &info.Streams[match.Position]
 	}
 	if typ == "subtitle" {
 		return nil // never invent subtitles the user did not pick
@@ -135,9 +79,4 @@ func matchReplacementStream(info core.MediaInfo, prev *core.StreamInfo, typ stri
 		return defMain
 	}
 	return firstMain
-}
-
-func isSDHTitle(title string) bool {
-	v := strings.ToLower(title)
-	return strings.Contains(v, "sdh") || strings.Contains(v, "hearing impaired") || strings.Contains(v, "[cc]") || v == "cc"
 }

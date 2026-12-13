@@ -35,6 +35,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/retryafter"
 	"github.com/braedonsaunders/ether/internal/textclip"
+	"github.com/braedonsaunders/ether/internal/trackmatch"
 )
 
 // URLPrefix prefixes the ExternalURL of sidecar streams from this package.
@@ -1156,13 +1157,24 @@ func queryLang(l string) string {
 // MissingLanguages returns the user's preferred languages (in preference
 // order) that no embedded subtitle track provides.
 func MissingLanguages(user *core.User, embedded []core.StreamInfo) []string {
+	return missingForPreferences(user, embedded, Preferences{})
+}
+
+// Embedded tracks cover a language only when their purpose matches the preference.
+func missingForPreferences(user *core.User, embedded []core.StreamInfo, p Preferences) []string {
 	if user == nil {
 		return nil
 	}
 	var have []string
 	for _, st := range embedded {
-		if st.Type == "subtitle" && st.Language != "" {
-			have = append(have, langtag.Normalize(st.Language))
+		if st.Type != "subtitle" {
+			continue
+		}
+		effective := trackmatch.Describe(st)
+		if selectionSatisfies(selection{Forced: effective.Partial, SDH: effective.SDH}, p) {
+			for _, language := range effective.Languages {
+				have = append(have, langtag.Normalize(language))
+			}
 		}
 	}
 	var out []string
@@ -1223,21 +1235,6 @@ func selectionSatisfies(sel selection, p Preferences) bool {
 		return !sel.Forced && !sel.SDH
 	}
 	return true
-}
-
-// Embedded tracks cover a preference only when their kind is suitable.
-// Keep language coverage in MissingLanguages so shared language matching remains
-// authoritative. SDH is represented in StreamInfo by its title, as in trackprefs.
-func missingForPreferences(user *core.User, embedded []core.StreamInfo, p Preferences) []string {
-	var suitable []core.StreamInfo
-	for _, st := range embedded {
-		title := strings.ToLower(st.Title)
-		hi := strings.Contains(title, "sdh") || strings.Contains(title, "hearing impaired") || strings.Contains(title, "[cc]") || title == "cc"
-		if selectionSatisfies(selection{Forced: st.Forced || langtag.ForcedSubtitleTitle(st.Title), SDH: hi}, p) {
-			suitable = append(suitable, st)
-		}
-	}
-	return MissingLanguages(user, suitable)
 }
 
 // Sidecars returns external subtitle streams already cached for the

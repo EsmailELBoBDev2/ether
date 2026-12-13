@@ -199,6 +199,7 @@ func (s *Server) burnOnlyShownSubtitle(pr *Request, p *playRequest, info fronten
 		return
 	}
 	shown, _ := s.playIDs.shownSubtitles(ik, s.now())
+	effective := frontend.DescribeTrack(st)
 	for i := range shown {
 		want := shown[i]
 		if want.External == st.External && frontend.IsImageSubtitle(want.Codec) == frontend.IsImageSubtitle(st.Codec) {
@@ -215,9 +216,11 @@ func (s *Server) burnOnlyShownSubtitle(pr *Request, p *playRequest, info fronten
 		// the probe found the same language embedded (cached sidecars omit
 		// it then). Burning that track is what the client shows: English
 		// selected, not None.
-		if want.External && !slices.ContainsFunc(info.Streams, func(x frontend.StreamInfo) bool { return x.External && x.ExternalURL == want.ExternalURL }) &&
-			sameLanguage(want.Language, st.Language) && want.Forced == st.Forced {
-			return
+		if want.External && !slices.ContainsFunc(info.Streams, func(x frontend.StreamInfo) bool { return x.External && x.ExternalURL == want.ExternalURL }) {
+			shownTrack := frontend.DescribeTrack(want)
+			if effective.LanguageRank(shownTrack.Language()) > 0 && shownTrack.Partial == effective.Partial && shownTrack.SDH == effective.SDH {
+				return
+			}
 		}
 	}
 	s.log.Debug("subtitle not burned: the client was not shown it selected", "key", p.key, "client", pr.ClientID,

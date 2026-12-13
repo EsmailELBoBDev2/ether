@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/trackmatch"
 )
 
 func init() {
@@ -295,19 +296,6 @@ func memoryTarget(key core.RatingKey) (int64, bool) {
 	}
 }
 
-func rememberedTrackLanguage(track core.StreamInfo) string {
-	if n := langtag.Normalize(track.Language); n != "" {
-		return n
-	}
-	if eff := langtag.EffectiveLanguages(track.Language, track.Title); len(eff) > 0 {
-		if n := langtag.Normalize(eff[0]); n != "" {
-			return n
-		}
-		return strings.ToLower(eff[0])
-	}
-	return ""
-}
-
 func (s *Service) Remember(ctx context.Context, user int64, key core.RatingKey, kind string, track *core.StreamInfo) error {
 	target, ok := memoryTarget(key)
 	if !ok {
@@ -324,9 +312,10 @@ func (s *Service) Remember(ctx context.Context, user int64, key core.RatingKey, 
 		if track.Type != kind {
 			return errors.New("stream type does not match")
 		}
-		c.Language = rememberedTrackLanguage(*track)
-		c.Forced = Forced(*track)
-		c.SDH = sdh(*track)
+		effective := trackmatch.Describe(*track)
+		c.Language = effective.Language()
+		c.Forced = effective.Partial
+		c.SDH = effective.SDH
 	}
 	b, _ := json.Marshal(c)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO trackprefs_memory VALUES(?,?,?,?,?) ON CONFLICT(user_id,show_id,kind) DO UPDATE SET choice=excluded.choice,updated_at=excluded.updated_at`, user, target, kind, string(b), time.Now().Unix())
@@ -440,19 +429,11 @@ func (s *Service) choice(ctx context.Context, user int64, key core.RatingKey, ki
 	return c, err == nil, err
 }
 
-// SDH reports whether a subtitle track is for the hearing impaired (by its
-// title, as pick ranks it).
-func SDH(t core.StreamInfo) bool { return sdh(t) }
+// SDH reports whether a subtitle track is for the hearing impaired.
+func SDH(t core.StreamInfo) bool { return trackmatch.SDH(t) }
 
 // Forced reports whether a track is marked forced or labeled as signs or songs.
-func Forced(t core.StreamInfo) bool {
-	return t.Forced || (t.Type == "subtitle" && langtag.ForcedSubtitleTitle(t.Title))
-}
-
-func sdh(t core.StreamInfo) bool {
-	v := strings.ToLower(t.Title)
-	return strings.Contains(v, "sdh") || strings.Contains(v, "hearing impaired") || strings.Contains(v, "[cc]") || v == "cc"
-}
+func Forced(t core.StreamInfo) bool { return trackmatch.Partial(t) }
 
 // rankLanguage orders configured language preferences first, extended BCP-47
 // match rank second, and leaves space for pick's style/default bonuses last.
@@ -467,9 +448,9 @@ func rankLanguage(code string, want []string) int {
 	return 0
 }
 
-func rankStreamLanguage(t core.StreamInfo, want []string) int {
+func rankStreamLanguage(t trackmatch.EffectiveTrack, want []string) int {
 	for i, v := range want {
-		if rank := langtag.BestStreamMatchRank(v, t.Language, t.Title); rank > 0 {
+		if rank := t.LanguageRank(v); rank > 0 {
 			return (len(want)-i)*300 + rank*40
 		}
 	}
@@ -480,30 +461,44 @@ func rankStreamLanguage(t core.StreamInfo, want []string) int {
 // default flag, remembered choice), so a main audio track always wins.
 const nonMainAudioPenalty = 1_000_000
 
-func matchesChoice(t core.StreamInfo, memory *Choice) bool {
-	return memory != nil && rememberedTrackLanguage(t) == langtag.Normalize(memory.Language) &&
-		Forced(t) == memory.Forced && sdh(t) == memory.SDH
+func memoryRank(t trackmatch.EffectiveTrack, memory *Choice) int {
+	if memory == nil || memory.Off || t.Partial != memory.Forced || t.SDH != memory.SDH {
+		return 0
+	}
+	if memory.Language == "" && t.Language() == "" {
+		return langtag.RankExact
+	}
+	rank := t.LanguageRank(memory.Language)
+	if tag, ok := langtag.ParseCompatible(memory.Language); ok && tag.Script == "" && tag.Region == "" && rank > 0 {
+		// Existing base-only memories express no preference among regions.
+		return langtag.RankExact
+	}
+	return rank
 }
 
 func pick(streams []core.StreamInfo, kind string, want []string, style string, forcedOnly bool, memory *Choice, original string) int {
 	best, score := -1, math.MinInt
 	for i, t := range streams {
-		if t.Type != kind || (forcedOnly && !Forced(t)) {
+		if t.Type != kind {
+			continue
+		}
+		effective := trackmatch.Describe(t)
+		if forcedOnly && !effective.Partial {
 			continue
 		}
 		matched := 0
 		// zxx identifies no dialogue language, even if requested by code.
-		if kind == "subtitle" && langtag.Normalize(t.Language) == "zxx" {
-			if !Forced(t) {
+		if kind == "subtitle" && effective.Language() == "zxx" {
+			if !effective.Partial {
 				continue
 			}
 		} else {
-			matched = rankStreamLanguage(t, want)
+			matched = rankStreamLanguage(effective, want)
 		}
 		// A release's default flag cannot make an unrelated language a
 		// viewer preference. Audio may fall back; unwanted subtitles stay off.
-		remembered := matchesChoice(t, memory)
-		if kind == "subtitle" && matched == 0 && !remembered {
+		remembered := memoryRank(effective, memory)
+		if kind == "subtitle" && matched == 0 && remembered == 0 {
 			continue
 		}
 		n := matched
@@ -514,7 +509,7 @@ func pick(streams []core.StreamInfo, kind string, want []string, style string, f
 		if isDefault {
 			n += 5
 		}
-		if kind == "audio" && matched == 0 && rankStreamLanguage(t, []string{original}) > 0 {
+		if kind == "audio" && matched == 0 && effective.LanguageRank(original) > 0 {
 			// No preference matched this stream: the title's original
 			// language outranks an arbitrary first stream. A viewer who
 			// asked for languages this file lacks gets the original over the
@@ -526,22 +521,22 @@ func pick(streams []core.StreamInfo, kind string, want []string, style string, f
 				n += 2
 			}
 		}
-		if kind == "audio" && langtag.TrackRole(t.Title, t.Commentary, t.VisualImpaired) != langtag.RoleMain {
+		if kind == "audio" && effective.Role != langtag.RoleMain {
 			// Commentary and audio description play only when the file
 			// has no main audio track: a wanted language, a remembered
 			// choice or the default flag never lifts them above one.
 			n -= nonMainAudioPenalty
 		}
 		if kind == "subtitle" {
-			if (style == "sdh") == sdh(t) {
+			if (style == "sdh") == effective.SDH {
 				n += 10
 			}
-			if (style == "forced") == Forced(t) {
+			if (style == "forced") == effective.Partial {
 				n += 10
 			}
 		}
-		if remembered {
-			n += 10000
+		if remembered > 0 {
+			n += 10000 + remembered*10000
 		}
 		if n > score {
 			best, score = i, n
@@ -557,13 +552,21 @@ func pick(streams []core.StreamInfo, kind string, want []string, style string, f
 func signsFallback(streams []core.StreamInfo, want []string) int {
 	fullByCodec := map[string]bool{}
 	for _, t := range streams {
-		if t.Type == "subtitle" && !Forced(t) && !nonSpecificSubtitleLanguage(t.Language) && rankStreamLanguage(t, want) > 0 {
+		if t.Type != "subtitle" {
+			continue
+		}
+		effective := trackmatch.Describe(t)
+		if !effective.Partial && !nonSpecificSubtitleLanguage(effective.Language()) && rankStreamLanguage(effective, want) > 0 {
 			fullByCodec[t.Codec] = true
 		}
 	}
 	best, score := -1, -1
 	for i, t := range streams {
-		if t.Type != "subtitle" || !Forced(t) || !nonSpecificSubtitleLanguage(t.Language) {
+		if t.Type != "subtitle" {
+			continue
+		}
+		effective := trackmatch.Describe(t)
+		if !effective.Partial || !nonSpecificSubtitleLanguage(effective.Language()) {
 			continue
 		}
 		n := 0
@@ -591,7 +594,7 @@ func nonSpecificSubtitleLanguage(code string) bool {
 
 func pickSubtitle(streams []core.StreamInfo, want []string, style string, forcedOnly bool, memory *Choice) int {
 	chosen := pick(streams, "subtitle", want, style, forcedOnly, memory, "")
-	if (!forcedOnly && style != "forced") || (chosen >= 0 && matchesChoice(streams[chosen], memory)) {
+	if (!forcedOnly && style != "forced") || (chosen >= 0 && memoryRank(trackmatch.Describe(streams[chosen]), memory) > 0) {
 		return chosen
 	}
 	fallback := signsFallback(streams, want)
@@ -664,7 +667,7 @@ func (s *Service) selectRules(ctx context.Context, user int64, key core.RatingKe
 		return out, nil
 	}
 	understood := viewerLanguages(r.AudioLanguages, server)
-	foreign := out.Audio >= 0 && len(understood) > 0 && rankStreamLanguage(info.Streams[out.Audio], understood) == 0
+	foreign := out.Audio >= 0 && len(understood) > 0 && rankStreamLanguage(trackmatch.Describe(info.Streams[out.Audio]), understood) == 0
 	if !hasB && r.SubtitleMode == "off" && !foreign {
 		return out, nil
 	}
@@ -674,7 +677,7 @@ func (s *Service) selectRules(ctx context.Context, user int64, key core.RatingKe
 		if len(known) == 0 {
 			return out, nil
 		}
-		foreignUnderstood = out.Audio >= 0 && rankStreamLanguage(info.Streams[out.Audio], known) > 0
+		foreignUnderstood = out.Audio >= 0 && rankStreamLanguage(trackmatch.Describe(info.Streams[out.Audio]), known) > 0
 	}
 	var bm *Choice
 	if hasB {

@@ -63,7 +63,7 @@ func (s *playSession) outputSnapshot() *playSession {
 	}
 	return &playSession{archive: archive, client: s.client, channelID: s.channelID, accessDevice: s.accessDevice, position: s.position, plan: copyPlanValue(s.plan).(object), source: s.source, seek: s.seek,
 		qualityRungs: s.qualityRungs, media: s.media,
-		canBurn: s.canBurn, adaptiveUnavailable: s.adaptiveUnavailable, preparation: s.preparation, diagnostics: s.diagnostics}
+		unavailableSubtitleID: s.unavailableSubtitleID, canBurn: s.canBurn, adaptiveUnavailable: s.adaptiveUnavailable, preparation: s.preparation, diagnostics: s.diagnostics}
 }
 func (s *playSession) applyOutput(copy *playSession) {
 	// Output refresh changes evidence on existing paths. Keep those maps in
@@ -91,11 +91,12 @@ func (s *playSession) applyOutput(copy *playSession) {
 			s.plan["paths"] = paths
 		}
 	}
-	for _, key := range []string{"audioTracks", "subtitleTracks", "selectedAudioTrackId", "preparation", "live"} {
+	for _, key := range []string{"audioTracks", "subtitleTracks", "selectedAudioTrackId", "selectedSubtitleTrackId", "preparation", "live"} {
 		if value, ok := copy.plan[key]; ok {
 			s.plan[key] = value
 		}
 	}
+	s.unavailableSubtitleID = copy.unavailableSubtitleID
 	if copy.archive != nil {
 		s.archive = copy.archive
 		for _, key := range []string{"catchUp", "durationSeconds"} {

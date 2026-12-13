@@ -131,7 +131,7 @@ func (s *Service) eligibleReleaseIDs(ctx context.Context, id TitleIdentity, seas
 }
 
 // LocalReleases offers the matched local files for a movie (season < 0) or
-// an episode. The query hydrates the eligible files’ coordinates in the requested season.
+// an episode. The query hydrates the requested season’s coordinates for each eligible file.
 func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, episode int) ([]core.Release, error) {
 	cte, args, ok := s.eligibleReleaseIDs(ctx, id, season, episode)
 	if !ok {
@@ -141,8 +141,8 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 	const files = ` FROM eligible e JOIN local_files f ON f.id=e.id`
 	q := cte + fields + `0, 0` + files + ` ORDER BY f.size DESC, f.id`
 	if season >= 0 {
-		q = cte + fields + `ep.episode, ep.absolute` + files + `
-			JOIN local_file_episodes ep ON ep.file_id=f.id AND ep.season=?
+		q = cte + fields + `COALESCE(ep.episode, 0), COALESCE(ep.absolute, 0)` + files + `
+			LEFT JOIN local_file_episodes ep ON ep.file_id=f.id AND ep.season=?
 			ORDER BY f.size DESC, f.id, ep.episode`
 		args = append(args, season)
 	}

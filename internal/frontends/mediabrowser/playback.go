@@ -312,33 +312,51 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		i.themePlaybackInfo(w, r)
 		return
 	}
+	wireID := r.PathValue("id")
+	catchUp := frontend.IsCatchUpGUID(wireID)
+	dev := device(r)
+	playback, _, _ := playbackInfoIntent(r, playbackRequest{})
+	recordFailure := func(err error) {
+		if catchUp && playback {
+			client := frontend.ClientCaps{Protocol: i.protocol, ClientID: dev.ID, Product: dev.Client, Platform: dev.Platform, DeviceName: dev.DeviceName, Version: dev.Version}
+			frontend.RecordCatchUpPlaybackFailure(r.Context(), i.host.LiveTV, v, client, "", err)
+		}
+	}
 	if i.host.Sessions == nil || i.host.Capabilities == nil {
+		recordFailure(frontend.ErrNotAvailable)
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	wireID := r.PathValue("id")
 	key, err := ids.ParseRatingKeyGUID(wireID)
 	channel := ""
 	channelName := ""
 	itemIDError := err
 	var body playbackRequest
 	if r.Body != nil && r.ContentLength != 0 {
-		if decode(r, &body) != nil {
+		if err := decode(r, &body); err != nil {
+			recordFailure(err)
 			http.Error(w, "Bad Request", 400)
 			return
 		}
 	}
 	r = tracePlaybackInfoBody(r, body)
-	playback, explicitPlayback, ok := playbackInfoIntent(r, body)
-	delivery, valid := readPlaybackDelivery(r, body)
-	if !ok || !valid {
+	requestedPlayback, explicitPlayback, ok := playbackInfoIntent(r, body)
+	if !ok {
+		recordFailure(errors.New("invalid playback request"))
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
-	dev := device(r)
+	playback = requestedPlayback
+	delivery, valid := readPlaybackDelivery(r, body)
+	if !valid {
+		recordFailure(frontend.ErrInvalidCatchUpRange)
+		http.Error(w, "Bad Request", http.StatusBadRequest)
+		return
+	}
 	if values := route.Query(r.URL.Query(), "MaxStreamingBitrate"); len(values) == 1 {
 		n, e := strconv.Atoi(values[0])
 		if e != nil || n < 0 {
+			recordFailure(errors.New("invalid streaming bitrate"))
 			http.Error(w, "Bad Request", 400)
 			return
 		}
@@ -351,10 +369,11 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	capability, err := i.host.Capabilities.Build(i.identityContext(r), frontend.CapabilityRequest{Viewer: v, Device: caps.DeviceInfo{Protocol: i.protocol, ClientID: dev.ID, Product: dev.Client, Platform: dev.Platform, DeviceName: dev.DeviceName, Version: dev.Version}, Profile: body.DeviceProfile, UserAgent: r.UserAgent()})
 	if err != nil {
+		recordFailure(err)
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	if frontend.IsCatchUpGUID(wireID) {
+	if catchUp {
 		i.catchUpPlaybackInfo(w, r, v, credential, wireID, body.PlaySessionId, capability.Client, delivery, playback)
 		return
 	}

@@ -809,8 +809,15 @@ func (s surfaceLiveTV) FilterDiscovery(ctx context.Context, u *frontend.User, ps
 	return nil, nil, frontend.ErrNotAvailable
 }
 
+func (s surfaceLiveTV) RecordCatchUpPlaybackFailure(ctx context.Context, viewer *frontend.Viewer, caps frontend.ClientCaps, title string, err error) {
+	if s.app != nil && s.app.livetv != nil {
+		s.app.livetv.RecordCatchUpPlaybackFailure(ctx, viewer, caps, title, err)
+	}
+}
+
 func (s surfaceLiveTV) StartCatchUp(ctx context.Context, v *frontend.User, req frontend.CatchUpRequest, caps frontend.ClientCaps, sessionID string) (frontend.CatchUpInfo, error) {
 	if !s.Enabled() {
+		s.RecordCatchUpPlaybackFailure(ctx, v, caps, "", core.ErrNotAvailable)
 		return frontend.CatchUpInfo{}, core.ErrNotAvailable
 	}
 	if sessionID == "" {
@@ -818,6 +825,7 @@ func (s surfaceLiveTV) StartCatchUp(ctx context.Context, v *frontend.User, req f
 	}
 	viewer, err := s.viewer(ctx, v)
 	if err != nil {
+		s.RecordCatchUpPlaybackFailure(ctx, v, caps, "", err)
 		return frontend.CatchUpInfo{}, err
 	}
 	return s.app.livetv.StartCatchUp(s.withApp(ctx), viewer, req, liveTVClientCaps(caps), sessionID)

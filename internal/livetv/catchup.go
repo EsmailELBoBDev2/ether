@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
@@ -113,11 +115,43 @@ func (s *Service) catchUpSelection(ctx context.Context, u *core.User, c Channel,
 
 // StartCatchUp opens a provider archive through the IPTV input relay and
 // returns a session ID for ServePlaylist, ServeRelaySegment, SeekCatchUp and Stop.
+func (s *Service) RecordCatchUpPlaybackFailure(ctx context.Context, viewer *core.Viewer, caps core.ClientCaps, title string, err error) {
+	if viewer == nil {
+		return
+	}
+	id := liveSessionID()
+	s.recordCatchUpPlaybackFailure(ctx, core.PlaySession{
+		ID: id, PlaybackGroup: id, UserID: viewer.ID, Username: viewer.Username,
+		ClientID: caps.ClientID, Client: caps, TitleName: title, StartedAt: s.clockNow(), Origin: "Catch-up",
+	}, err)
+}
+
+func (s *Service) recordCatchUpPlaybackFailure(ctx context.Context, view core.PlaySession, err error) {
+	if err == nil || view.Client.NoPlaybackTelemetry || core.IsBackgroundAnalysis(ctx) || core.IsPlaybackProbe(ctx) {
+		return
+	}
+	view.TitleName = cmp.Or(view.TitleName, view.Origin)
+	view.Experience = &core.PlayExperience{Requested: true, RequestedAt: view.StartedAt, StartFailure: logredact.String(err.Error())}
+	s.observeSession(&view, true, "")
+}
+
 func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpRequest, caps core.ClientCaps, clientSessionID string) (_ CatchUpInfo, resultErr error) {
+	now := s.clockNow()
+	var view core.PlaySession
+	attemptViewer := u
+	defer func() {
+		if resultErr == nil {
+			return
+		}
+		if view.ID == "" {
+			s.RecordCatchUpPlaybackFailure(ctx, attemptViewer, caps, "", resultErr)
+		} else {
+			s.recordCatchUpPlaybackFailure(ctx, view, resultErr)
+		}
+	}()
 	if !s.Enabled() {
 		return CatchUpInfo{}, core.ErrNotAvailable
 	}
-	now := s.clockNow()
 	if u == nil || s.o.CanPlay != nil && !s.o.CanPlay(u, caps.Remote, now) {
 		return CatchUpInfo{}, core.ErrUnauthorized
 	}
@@ -153,18 +187,10 @@ func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpReq
 	}
 	c.Transcode = c.Transcode || policy.Transcode
 	info.ID = liveSessionID()
-	view := core.PlaySession{
+	view = core.PlaySession{
 		ID: info.ID, PlaybackGroup: info.ID, UserID: u.ID, Username: u.Username,
 		ClientID: caps.ClientID, Client: caps, TitleName: info.Title, StartedAt: now, Origin: "Catch-up",
 	}
-	defer func() {
-		if resultErr == nil || caps.NoPlaybackTelemetry || core.IsBackgroundAnalysis(ctx) || core.IsPlaybackProbe(ctx) {
-			return
-		}
-		reason := frontend.DiagnoseLiveTV("tune", resultErr).Message
-		view.Experience = &core.PlayExperience{Requested: true, RequestedAt: now, StartFailure: reason}
-		s.observeSession(&view, true, "")
-	}()
 	if caps.Remote && s.o.RemoteUploadCap != nil {
 		if limit, fromBudget := s.o.RemoteUploadCap(ctx, info.ID, caps, true, caps.MaxBitrateKbps, 0); fromBudget && limit > 0 && (caps.MaxBitrateKbps == 0 || limit < caps.MaxBitrateKbps) {
 			caps.MaxBitrateKbps = limit

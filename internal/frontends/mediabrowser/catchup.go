@@ -161,28 +161,41 @@ func (i *instance) catchUpWatchState() (frontend.CatchUpWatchState, bool) {
 
 func (i *instance) catchUpPlaybackInfo(w http.ResponseWriter, r *http.Request, viewer *frontend.Viewer, token, wireID, session string, caps frontend.ClientCaps, delivery playbackDelivery, playback bool) {
 	live := i.host.LiveTV
+	caps.Protocol = i.protocol
+	title := ""
+	recordFailure := func(err error) {
+		if playback {
+			frontend.RecordCatchUpPlaybackFailure(r.Context(), live, viewer, caps, title, err)
+		}
+	}
 	lib, ok := live.(frontend.CatchUpLibrary)
 	archive, playable := live.(frontend.LiveCatchUp)
 	if !ok || !playable || !live.Enabled() {
+		recordFailure(errors.New("catch-up playback is disabled"))
 		http.NotFound(w, r)
 		return
 	}
 	item, err := lib.CatchUpItem(r.Context(), viewer, wireID)
 	if err != nil {
+		recordFailure(err)
 		writeUserDataError(w, r, err)
 		return
 	}
 	if item.Type != frontend.TypeEpisode {
+		recordFailure(frontend.ErrNotFound)
 		http.NotFound(w, r)
 		return
 	}
 	req, ok := frontend.CatchUpEpisodeRequest(item.ID)
 	if !ok {
+		recordFailure(frontend.ErrNotFound)
 		http.NotFound(w, r)
 		return
 	}
 	p := item.Programme
+	title = p.Item.Title
 	if delivery.position >= p.End.Sub(p.Start) {
+		recordFailure(frontend.ErrInvalidCatchUpRange)
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
@@ -190,10 +203,10 @@ func (i *instance) catchUpPlaybackInfo(w http.ResponseWriter, r *http.Request, v
 		err := &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{
 			{Path: "hls", Reasons: []string{"all delivery modes disabled by client"}},
 		}}
+		recordFailure(err)
 		i.playbackInfoFailure(w, r, viewer, "plan", err)
 		return
 	}
-	caps.Protocol = i.protocol
 	if !playback {
 		jsonReply(w, map[string]any{"MediaSources": []any{catchUpMediaSource(wireID, p)}, "PlaySessionId": ""})
 		return

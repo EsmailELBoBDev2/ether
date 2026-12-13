@@ -163,7 +163,9 @@ jobs:
           - os: ubuntu-latest
             shard: transcode-matroska
           - os: ubuntu-latest
-            shard: transcode-integration
+            shard: transcode-integration-a-f
+          - os: ubuntu-latest
+            shard: transcode-integration-g-z
           - os: ubuntu-latest
             shard: transcode-playback
           - os: ubuntu-latest
@@ -387,14 +389,17 @@ jobs:
             app-3)
               go test -race -timeout 20m ./internal/app -run '^Test[^A-P]'
               ;;
-            # internal/transcode alone outgrew one 20-minute -race budget
-            # (real-ffmpeg integration tests are most of it): three shards
-            # by test name, no cases dropped and no timeout raised.
+            # The non-Matroska integration shard took 19m31s in run
+            # 49096053303 and hit the 20-minute cap in run 49102723825.
+            # Run both groups on separate runners with the same timeout.
             transcode-matroska)
               go test -race -timeout 20m ./internal/transcode -run '^TestIntegrationMatroska'
               ;;
-            transcode-integration)
-              go test -race -timeout 20m ./internal/transcode -run '^TestIntegration' -skip '^TestIntegrationMatroska'
+            transcode-integration-a-f)
+              go test -race -timeout 20m ./internal/transcode -run '^TestIntegration[A-F]'
+              ;;
+            transcode-integration-g-z)
+              go test -race -timeout 20m ./internal/transcode -run '^TestIntegration' -skip '^TestIntegration([A-F]|Matroska)'
               ;;
             transcode-playback)
               go test -race -timeout 20m ./internal/transcode -skip '^TestIntegration'

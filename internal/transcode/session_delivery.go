@@ -1273,17 +1273,7 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 
 	if r.Method != http.MethodGet {
 		http.ServeContent(w, contentRequest, name, mod, content)
-		return mediaUndelivered
-	}
-	if n == InitSegment {
-		cw := &countingWriter{ResponseWriter: w}
-		http.ServeContent(cw, contentRequest, name, mod, content)
-		if cw.status == http.StatusOK && cw.err == nil && cw.bytes > 0 && r.Context().Err() == nil {
-			if length, err := strconv.ParseInt(cw.Header().Get("Content-Length"), 10, 64); err == nil && length == cw.bytes {
-				return mediaComplete
-			}
-		}
-		return mediaUndelivered
+		return
 	}
 	// Range requests can prove playback, including when If-Range falls back
 	// to a full body. Keep them out of sequential bitrate sampling.
@@ -1294,7 +1284,7 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 	}
 	if err != nil {
 		http.ServeContent(w, contentRequest, name, mod, content)
-		return mediaUndelivered
+		return
 	}
 	cw := &countingWriter{ResponseWriter: w}
 	var start time.Time
@@ -1442,7 +1432,7 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 	if s.cur != nil && s.cur.track == t && (!s.isDASH() || t != s.audioTrackLocked()) {
 		if s.deliveredCount == 0 || s.deliveredTrack != t || n != s.deliveredSeg+1 {
 			if s.deliveredCount > 0 && s.deliveredTrack == t && n <= s.deliveredSeg {
-				return mediaComplete
+				return
 			}
 			s.deliveredCount = 0
 		}
@@ -1451,7 +1441,6 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 	}
 	// React to delivery evidence now, even when encoding is paused ahead.
 	s.maybeGovernLocked()
-	return mediaComplete
 }
 
 // initFileLocked is the current init segment file of track t, relative

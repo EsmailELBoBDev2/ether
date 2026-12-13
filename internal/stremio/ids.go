@@ -137,18 +137,17 @@ func LookupStreams(ctx context.Context, m Manifest, req core.SearchRequest, anim
 		return Lookup{Type: typ, ID: fmt.Sprintf("%s:%d:%d", base, req.Season, ep), Season: req.Season, Episode: ep, Packs: packs}
 	}
 	if imdb := IMDbID(req.IDs.IMDB); imdb != "" && m.takesPrefix(ResourceStream, "tt") {
-		if req.Season == 0 && !movie {
-			if specials == nil {
-				return Lookup{}, false
-			}
-			mapped, ok := specials.LookupSpecial(ctx, req)
-			if !ok || mapped <= 0 {
-				return Lookup{}, false
-			}
-			look := Lookup{Type: typ, ID: fmt.Sprintf("%s:0:%d", imdb, mapped), Episode: mapped, SpecialEpisode: mapped}
-			return look, true
+		if movie || req.Season > 0 {
+			return ask(imdb), true
 		}
-		return ask(imdb), true
+		if specials != nil {
+			if mapped, ok := specials.LookupSpecial(ctx, req); ok && mapped > 0 {
+				ep = mapped
+				look := ask(imdb)
+				look.SpecialEpisode = mapped
+				return look, true
+			}
+		}
 	}
 	if req.IDs.TMDB > 0 && m.takesPrefix(ResourceStream, "tmdb") {
 		return ask(fmt.Sprintf("tmdb:%d", req.IDs.TMDB)), true

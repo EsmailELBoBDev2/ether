@@ -719,7 +719,7 @@ func searchHints(req core.SearchRequest) map[string]string {
 
 func searchHintsForLookup(req core.SearchRequest, look stremio.Lookup) map[string]string {
 	q := searchHints(req)
-	if req.Type == core.TypeEpisode && look.Season > 0 && look.Episode > 0 && !look.Packs {
+	if req.Type == core.TypeEpisode && look.Season >= 0 && look.Episode > 0 && !look.Packs {
 		q["season"] = strconv.Itoa(look.Season)
 		q["episode"] = strconv.Itoa(look.Episode)
 	}

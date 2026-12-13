@@ -935,11 +935,12 @@ func (m *mbClient) do(ctx context.Context, client, kind string) (string, error) 
 		return transport, err
 	}
 	q := url.Values{"static": {"true"}, "PlaySessionId": {session}, "MediaSourceId": {m.source}}
-	data, status, err := m.req(ctx, http.MethodGet, "/Videos/"+url.PathEscape(m.item)+"/stream?"+q.Encode(), nil, client, "bytes=0-1048575")
+	path := "/Videos/" + url.PathEscape(m.item) + "/stream?" + q.Encode()
+	data, status, err := m.req(ctx, http.MethodGet, path, nil, client, "bytes=0-1048575")
 	if err != nil {
 		return "", err
 	}
-	return verifyMedia(ctx, m.base+"/Videos/"+url.PathEscape(m.item)+"/stream?"+q.Encode(), status, data, func(next string) ([]byte, int, error) {
+	return verifyMedia(ctx, m.base+path, status, data, func(next string) ([]byte, int, error) {
 		return m.req(ctx, http.MethodGet, next, nil, client, "")
 	})
 }

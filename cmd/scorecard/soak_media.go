@@ -22,7 +22,7 @@ func isPlaylist(body []byte) bool {
 
 // mediaDelivery reports the transport and whether the response itself contains
 // media. A playlist has to be followed before its payload can be verified.
-func mediaDelivery(_ string, status int, body []byte) (string, bool) {
+func mediaDelivery(status int, body []byte) (string, bool) {
 	if !mediaResponse(status) {
 		return "", false
 	}
@@ -36,7 +36,7 @@ func mediaDelivery(_ string, status int, body []byte) (string, bool) {
 }
 
 func verifyMedia(ctx context.Context, current string, status int, body []byte, get func(string) ([]byte, int, error)) (string, error) {
-	delivery, ok := mediaDelivery("", status, body)
+	delivery, ok := mediaDelivery(status, body)
 	if ok {
 		return delivery, nil
 	}
@@ -122,8 +122,30 @@ func validMP4Fragment(body []byte) bool {
 		if size < 8 || size > len(body) {
 			return false
 		}
-		if string(body[4:8]) == "traf" && size > 16 {
+		if string(body[4:8]) == "traf" && fragmentHasSamples(body[8:size]) {
 			return true
+		}
+		body = body[size:]
+	}
+	return false
+}
+
+func fragmentHasSamples(body []byte) bool {
+	track := false
+	for len(body) >= 8 {
+		size := int(binary.BigEndian.Uint32(body[:4]))
+		if size < 8 || size > len(body) {
+			return false
+		}
+		if size >= 16 {
+			switch string(body[4:8]) {
+			case "tfhd":
+				track = binary.BigEndian.Uint32(body[12:16]) != 0
+			case "trun":
+				if track && binary.BigEndian.Uint32(body[12:16]) > 0 {
+					return true
+				}
+			}
 		}
 		body = body[size:]
 	}
@@ -140,41 +162,24 @@ func matroskaSample(body []byte) bool {
 	if id != 0x18538067 {
 		return false
 	}
-	return matroskaBlocks(body[header:header+int(min(size, uint64(len(body)-header)))], false)
+	return matroskaBlocks(body[header:header+int(min(size, uint64(len(body)-header)))], 0)
 }
 
-func matroskaBlocks(body []byte, inCluster bool) bool {
+func matroskaBlocks(body []byte, depth int) bool {
 	for len(body) > 0 {
 		id, size, header := ebmlHeader(body)
 		if header == 0 {
 			return false
 		}
 		payload := body[header : header+int(min(size, uint64(len(body)-header)))]
-		if inCluster && (id == 0xa3 || id == 0xa1) && len(payload) > 4 {
+		if (depth == 1 && id == 0xa3 || depth == 2 && id == 0xa1) && len(payload) > 4 {
 			return true
 		}
-		if !inCluster && id == 0x1f43b675 && matroskaBlocks(payload, true) {
-			return true
-		}
-		if inCluster && id == 0xa0 && matroskaBlockGroup(payload) {
+		if (depth == 0 && id == 0x1f43b675 || depth == 1 && id == 0xa0) && matroskaBlocks(payload, depth+1) {
 			return true
 		}
 		if size > uint64(len(body)-header) {
 			return false
-		}
-		body = body[header+int(size):]
-	}
-	return false
-}
-
-func matroskaBlockGroup(body []byte) bool {
-	for len(body) > 0 {
-		id, size, header := ebmlHeader(body)
-		if header == 0 || size > uint64(len(body)-header) {
-			return false
-		}
-		if id == 0xa1 && size > 4 {
-			return true
 		}
 		body = body[header+int(size):]
 	}
@@ -216,7 +221,7 @@ func readPlaylist(ctx context.Context, current, already string, get func(string)
 			var status int
 			var err error
 			data, status, err = get(current)
-			if err != nil || status != http.StatusOK || len(data) == 0 {
+			if err != nil || !mediaResponse(status) || len(data) == 0 {
 				return fmt.Errorf("hls %d %v", status, err)
 			}
 		}
@@ -246,7 +251,7 @@ func readPlaylist(ctx context.Context, current, already string, get func(string)
 			return err
 		}
 		resolved := base.ResolveReference(ref)
-		if resolved.Host != base.Host {
+		if resolved.Host != base.Host || resolved.Scheme != base.Scheme {
 			return fmt.Errorf("segment left the server")
 		}
 		current = resolved.String()

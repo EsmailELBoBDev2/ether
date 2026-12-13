@@ -148,9 +148,9 @@ func (m *Manager) applyInstalledSnapshot(ctx context.Context, refresh installedR
 		force := refresh.all || refresh.owners[r.ID]
 		recovered := false
 		if refresh.peer {
-			// Settings delivery may hold a notification lock while a plugin
-			// publishes an invalidation. Automatic recovery retries busy owners.
-			_, recovered = m.retryPluginSettings(ctx, r.ID, true)
+			// Retry even damaged settings after an explicit peer change, but
+			// leave a busy owner's notification delivery free to finish.
+			_, recovered = m.retryPluginSettingsWithLock(ctx, r.ID, false, true)
 		}
 		if !known || !sameInstalledRecord(old, r) || force || recovered {
 			m.applyInstalledOwner(ctx, r, !known || runtimeRecordFor(old) != runtimeRecordFor(r) || force && refresh.peer)
@@ -299,7 +299,7 @@ func (m *Manager) SubscribeInvalidations() func() {
 // run by the uninstalling node, so replay cannot delete a later installation.
 func (m *Manager) removeInstalledOwner(ctx context.Context, id string) {
 	m.closeRuntime(id)
-	m.projectDescriptors(ctx, Record{ID: id})
+	m.syncDescriptors(ctx, Record{ID: id, Removed: true})
 	m.jobs.Range(func(key, value any) bool {
 		if strings.HasPrefix(key.(string), id+"|") {
 			m.jobs.Delete(key)
@@ -366,7 +366,13 @@ func (m *Manager) runtimeAtRecord(ctx context.Context, r Record, key string) (Ru
 	rt := m.runtimes[key]
 	opened, tracked := m.runtimeRecords[key]
 	m.mu.Unlock()
-	if rt != nil && (!tracked || opened == want) {
+	samePackage := opened == want
+	if want.packageRevision != "" {
+		// Manifest-only edits can change the routes and permissions exposed
+		// by the record. A package replacement changes the code underneath.
+		samePackage = opened.packageRevision == want.packageRevision
+	}
+	if rt != nil && (!tracked || samePackage) {
 		return rt, epoch, nil
 	}
 	if len(r.ManifestRaw) != 0 {

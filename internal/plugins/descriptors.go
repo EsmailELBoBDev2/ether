@@ -178,17 +178,6 @@ func ToolName(plugin, name string) string {
 // match its record: none while disabled.
 func (m *Manager) syncDescriptors(ctx context.Context, r Record) {
 	r = m.effectiveRecord(r)
-	m.projectDescriptors(ctx, r)
-	m.mu.Lock()
-	hooks := append([]func(context.Context, Record){}, m.syncHooks...)
-	m.mu.Unlock()
-	for _, fn := range hooks {
-		fn(ctx, r)
-	}
-	m.prewarmHot(r)
-}
-
-func (m *Manager) projectDescriptors(ctx context.Context, r Record) {
 	if !r.Enabled {
 		m.deps.OnAirContent.RemovePlugin(r.ID)
 	} else {
@@ -223,7 +212,13 @@ func (m *Manager) projectDescriptors(ctx context.Context, r Record) {
 			m.log.Warn("plugins: tool sync", "plugin", r.ID, "err", err)
 		}
 	}
-
+	m.mu.Lock()
+	hooks := append([]func(context.Context, Record){}, m.syncHooks...)
+	m.mu.Unlock()
+	for _, fn := range hooks {
+		fn(ctx, r)
+	}
+	m.prewarmHot(r)
 }
 
 // pluginTool adapts one contributed tool to the catalogue. Read-only tools

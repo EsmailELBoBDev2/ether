@@ -228,7 +228,7 @@ func (c *KindCatalog) deleteQuota(pluginID, libraryKey string) {
 func (c *KindCatalog) RefreshPlugin(ctx context.Context, r plugins.Record) { c.syncPlugin(ctx, r) }
 
 func (c *KindCatalog) syncPlugin(ctx context.Context, r plugins.Record) {
-	if c == nil || c.items == nil || c.libs == nil {
+	if c == nil || c.items == nil || c.libs == nil || r.Removed {
 		return
 	}
 	var declared []plugins.MediaKindMeta

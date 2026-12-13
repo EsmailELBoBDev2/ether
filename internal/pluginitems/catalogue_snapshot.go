@@ -9,7 +9,14 @@ import (
 )
 
 func init() {
-	store.Register("pluginitems", 56, `ALTER TABLE plugin_catalogue_revision ADD COLUMN schema_revision BIGINT NOT NULL DEFAULT 0;`)
+	store.Register("pluginitems", 56, `
+CREATE TABLE IF NOT EXISTS plugin_catalogue_schema_revision (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	revision BIGINT NOT NULL
+);
+INSERT INTO plugin_catalogue_schema_revision (id, revision) VALUES (1, 0) ON CONFLICT(id) DO NOTHING;
+`)
+	store.RegisterLocalTable("plugin_catalogue_schema_revision")
 }
 
 // Data identifies committed item, index and declaration changes. Schema
@@ -43,7 +50,7 @@ func (s *Service) catalogueReader(ctx context.Context) queryer {
 
 func readCatalogueRevision(ctx context.Context, q queryer) (catalogueRevision, error) {
 	var rev catalogueRevision
-	err := q.QueryRowContext(ctx, `SELECT revision, schema_revision FROM plugin_catalogue_revision WHERE id = 1`).Scan(&rev.data, &rev.schema)
+	err := q.QueryRowContext(ctx, `SELECT d.revision, s.revision FROM plugin_catalogue_revision d CROSS JOIN plugin_catalogue_schema_revision s WHERE d.id = 1 AND s.id = 1`).Scan(&rev.data, &rev.schema)
 	return rev, err
 }
 
@@ -84,14 +91,17 @@ func (s *Service) CommittedCatalogueRevision(ctx context.Context) (uint64, bool)
 func advanceCatalogueRevision(ctx context.Context, tx *sql.Tx, schemaChanged bool) error {
 	// Fresh identities prevent cache reuse after restoring an earlier image.
 	rev := rand.Int64()
-	if schemaChanged {
-		_, err := tx.ExecContext(ctx, `INSERT INTO plugin_catalogue_revision (id, revision, schema_revision) VALUES (1, ?, ?)
-ON CONFLICT(id) DO UPDATE SET revision = excluded.revision, schema_revision = excluded.schema_revision`, rev, rev)
+	const upsertData = `INSERT INTO plugin_catalogue_revision (id, revision) VALUES (1, ?)
+ON CONFLICT(id) DO UPDATE SET revision = excluded.revision`
+	if _, err := tx.ExecContext(ctx, upsertData, rev); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_catalogue_revision (id, revision) VALUES (1, ?)
+	if schemaChanged {
+		_, err := tx.ExecContext(ctx, `INSERT INTO plugin_catalogue_schema_revision (id, revision) VALUES (1, ?)
 ON CONFLICT(id) DO UPDATE SET revision = excluded.revision`, rev)
-	return err
+		return err
+	}
+	return nil
 }
 
 func (s *Service) commitCatalogueWrite(ctx context.Context, tx *sql.Tx) error {

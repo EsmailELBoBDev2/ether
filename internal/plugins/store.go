@@ -212,6 +212,7 @@ type Record struct {
 	// them: EffectiveEther leaves them out.
 	RolesOff         []Capability
 	ReplaceLibraries bool `json:"-"`
+	Removed          bool `json:"-"` // set on the final disabled projection after uninstall
 }
 
 // Health is one plugin's health and impact record.

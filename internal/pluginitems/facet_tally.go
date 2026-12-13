@@ -1863,17 +1863,18 @@ func (st libraryTallyState) isSingleLevel(level string) bool {
 }
 
 // libraryTally returns the cached per-request plugin_item_tally summary for
-// libraryID. Results are memoized on ctx keyed by the committed revision so repeated calls
+// libraryID. Within a catalogue snapshot the memo uses the committed revision,
+// so repeated calls
 // in the same request (e.g. across declared shelves) issue one query total.
 func (s *Service) libraryTally(ctx context.Context, libraryID core.LibraryID) (libraryTallyState, error) {
 	if s == nil || s.db == nil || libraryID <= 0 {
 		return libraryTallyState{}, nil
 	}
-	rev, err := s.catalogueRevision(ctx)
-	if err != nil {
-		return libraryTallyState{}, err
+	gen := s.writeGen.Load()
+	if snapshot := s.snapshot(ctx); snapshot != nil {
+		gen = snapshot.revision.data
 	}
-	key := fmt.Sprintf("pluginitems:libtally:%p:%d:%d", s, rev.data, libraryID)
+	key := fmt.Sprintf("pluginitems:libtally:%p:%t:%d:%d", s, s.snapshot(ctx) != nil, gen, libraryID)
 	return reqmemo.Do(ctx, key, func() (libraryTallyState, error) {
 		rows, err := s.catalogueReader(ctx).QueryContext(ctx,
 			`SELECT level, n FROM plugin_item_tally WHERE library_id = ?`,

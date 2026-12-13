@@ -372,7 +372,14 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 		}
 	}
 
-	if err := commitCatalogueChange(ctx, tx, oldLibID != int64(libraryID) || oldHash != declHash || rebuilt); err != nil {
+	if err := advanceCatalogueRevision(ctx, tx, oldLibID != int64(libraryID) || oldHash != declHash || rebuilt); err != nil {
+		return KindRecord{}, err
+	}
+	revision, err := readCatalogueRevision(ctx, tx)
+	if err != nil {
+		return KindRecord{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return KindRecord{}, err
 	}
 	rec := KindRecord{
@@ -386,6 +393,7 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 	if oldLibID > 0 && core.LibraryID(oldLibID) != libraryID {
 		s.invalidateKindCache(pluginID, decl.Key, core.LibraryID(oldLibID))
 	}
+	s.cacheKindRecord(rec, revision.schema)
 	if rebuilt {
 		s.partsState.Store(0)
 		s.noteWrite()

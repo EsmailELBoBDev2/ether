@@ -5853,6 +5853,7 @@
   "m_0f5fd9818915ff": "Use the matched title instead",
   "m_0f5fe94677f742": "Weekly",
   "m_0f6022a8c42bcf": "Plex Home",
+  "m_0f604bdd5eb60f": "This schedule has no upcoming run. Choose a different day or time.",
   "m_0f6155f552616f": "Channel name",
   "m_0f61a8c6398546": "Capability checks",
   "m_0f61b8d8fe5d4d": "Read from {host}'s own settings page. A few of its settings are only on that page.",
@@ -7120,6 +7121,7 @@
     "other": "{count} connections"
   },
   "m_1280bba92dfd96": "Apply style",
+  "m_1281f01012ad62": "The next run could not be found. Try a different day or time.",
   "m_1283da4b0e20fd": "Stroke",
   "m_12844e69d92e8d": "pre-roll preroll intro video before feature trailers cinema yt-dlp",
   "m_1284a900b32fc4": "Picked copy unavailable; playing another copy of the same version",

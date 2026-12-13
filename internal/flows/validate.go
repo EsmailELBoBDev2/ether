@@ -7,7 +7,6 @@ import (
 	"math"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -50,6 +49,7 @@ type ValidateOptions struct {
 	MaxNodes int
 	MaxEdges int
 	MaxBytes int
+	Now      time.Time
 }
 
 var nodeIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
@@ -107,6 +107,10 @@ func ValidateGraph(g Graph, opts ValidateOptions) ValidationResult {
 	}
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = DefaultMaxGraphBytes
+	}
+
+	if opts.Now.IsZero() {
+		opts.Now = time.Now()
 	}
 
 	var res ValidationResult
@@ -203,31 +207,8 @@ func ValidateGraph(g Graph, opts ValidateOptions) ValidationResult {
 			}
 
 		case NodeTriggerSchedule:
-			cfg, err := DecodeConfig[ScheduleTriggerConfig](n)
-			if err != nil {
-				addErr("invalid_config", path, n.ID, "", err.Error())
-				continue
-			}
-			hasCron := strings.TrimSpace(cfg.Cron) != ""
-			hasEvery := strings.TrimSpace(cfg.Every) != ""
-			if hasCron == hasEvery {
-				addErr("invalid_schedule", path, n.ID, "", "schedule trigger requires exactly one of cron or every")
-			} else if hasCron {
-				if err := validateCron(cfg.Cron); err != nil {
-					addErr("invalid_cron", path+".cron", n.ID, "", err.Error())
-				}
-			} else if hasEvery {
-				if d, err := ParseDuration(cfg.Every); err != nil {
-					addErr("invalid_interval", path+".every", n.ID, "", durationIssue(cfg.Every, "schedule interval", time.Minute, time.Duration(1<<63-1)))
-				} else if d < time.Minute {
-					addErr("invalid_interval", path+".every", n.ID, "", "schedule interval must be at least 1m")
-				}
-			}
-			if cfg.Timezone != "" {
-				if _, err := time.LoadLocation(cfg.Timezone); err != nil {
-					addErr("invalid_timezone", path+".timezone", n.ID, "", fmt.Sprintf("unknown timezone %q", cfg.Timezone))
-				}
-			}
+			_, scheduleValidation := scheduleNodeNext(n, i, opts.Now, true)
+			res.Errors = append(res.Errors, scheduleValidation.Errors...)
 
 		case NodeTriggerWebhook:
 			cfg, err := DecodeConfig[WebhookTriggerConfig](n)
@@ -984,64 +965,6 @@ func appendUnique(dst []string, items ...string) []string {
 		}
 	}
 	return dst
-}
-
-// validateCron checks standard 5-field cron ("min hour dom month dow") and
-// standard descriptor aliases (@hourly, @daily, @midnight, @weekly, @monthly).
-func validateCron(expr string) error {
-	expr = strings.TrimSpace(expr)
-	switch expr {
-	case "@hourly", "@daily", "@midnight", "@weekly", "@monthly":
-		return nil
-	}
-	fields := strings.Fields(expr)
-	if len(fields) != 5 {
-		return fmt.Errorf("cron expression must have 5 fields (min hour dom month dow)")
-	}
-	bounds := [5][2]int{
-		{0, 59}, // minute
-		{0, 23}, // hour
-		{1, 31}, // day of month
-		{1, 12}, // month
-		{0, 7},  // day of week (0 and 7 both Sunday)
-	}
-	for i, field := range fields {
-		if err := validateCronField(field, bounds[i][0], bounds[i][1]); err != nil {
-			return fmt.Errorf("cron field %d (%q): %w", i+1, field, err)
-		}
-	}
-	return nil
-}
-
-func validateCronField(field string, minVal, maxVal int) error {
-	for _, seg := range strings.Split(field, ",") {
-		if seg == "" {
-			return fmt.Errorf("empty list segment")
-		}
-		base, stepStr, hasStep := strings.Cut(seg, "/")
-		if hasStep {
-			step, err := strconv.Atoi(stepStr)
-			if err != nil || step <= 0 || step > maxVal {
-				return fmt.Errorf("invalid step %q", stepStr)
-			}
-		}
-		if base == "*" {
-			continue
-		}
-		if loStr, hiStr, isRange := strings.Cut(base, "-"); isRange {
-			lo, err1 := strconv.Atoi(loStr)
-			hi, err2 := strconv.Atoi(hiStr)
-			if err1 != nil || err2 != nil || lo < minVal || hi > maxVal || lo > hi {
-				return fmt.Errorf("invalid range %q", base)
-			}
-			continue
-		}
-		n, err := strconv.Atoi(base)
-		if err != nil || n < minVal || n > maxVal {
-			return fmt.Errorf("value %q out of range [%d..%d]", base, minVal, maxVal)
-		}
-	}
-	return nil
 }
 
 // templateParamRe matches a template-gallery placeholder ({{ param.key }}).

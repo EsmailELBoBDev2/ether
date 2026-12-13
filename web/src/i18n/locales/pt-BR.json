@@ -5987,6 +5987,7 @@
   "m_0f5fd9818915ff": "Usar o título correspondente",
   "m_0f5fe94677f742": "Semanalmente",
   "m_0f6022a8c42bcf": "Plex Home",
+  "m_0f604bdd5eb60f": "Este agendamento não tem nenhuma execução prevista. Escolha outro dia ou horário.",
   "m_0f6155f552616f": "Nome do canal",
   "m_0f61a8c6398546": "Verificações de recursos",
   "m_0f61b8d8fe5d4d": "Lido da página de configurações do próprio {host}. Algumas configurações dele só existem nessa página.",
@@ -7291,6 +7292,7 @@
     "other": "{count} conexões"
   },
   "m_1280bba92dfd96": "Aplicar visual",
+  "m_1281f01012ad62": "Não foi possível encontrar a próxima execução. Tente outro dia ou horário.",
   "m_1283da4b0e20fd": "Contorno",
   "m_12844e69d92e8d": "pre-roll preroll vinheta introdução vídeo antes filme trailers cinema yt-dlp",
   "m_1284a900b32fc4": "A cópia escolhida não está disponível. Reproduzindo outra cópia da mesma versão.",

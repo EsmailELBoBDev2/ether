@@ -6130,6 +6130,7 @@
   "m_0f5fd9818915ff": "Użyj dopasowanego tytułu",
   "m_0f5fe94677f742": "Co tydzień",
   "m_0f6022a8c42bcf": "Plex Home",
+  "m_0f604bdd5eb60f": "Ten harmonogram nie ma zaplanowanego uruchomienia. Wybierz inny dzień lub godzinę.",
   "m_0f6155f552616f": "Nazwa kanału",
   "m_0f61a8c6398546": "Sprawdzanie możliwości",
   "m_0f61b8d8fe5d4d": "Odczytano ze strony ustawień {host}. Kilka jego ustawień jest tylko na tej stronie.",
@@ -7471,6 +7472,7 @@
     "other": "{count} połączenia"
   },
   "m_1280bba92dfd96": "Zastosuj oprawę",
+  "m_1281f01012ad62": "Nie udało się znaleźć następnego uruchomienia. Spróbuj wybrać inny dzień lub godzinę.",
   "m_1283da4b0e20fd": "Obrys",
   "m_12844e69d92e8d": "pre-roll preroll intro wideo przed filmem seans zwiastuny kino yt-dlp",
   "m_1284a900b32fc4": "Wybrana kopia jest niedostępna. Odtwarzana jest inna kopia tej samej wersji.",

@@ -5846,6 +5846,7 @@
   "m_0f5fd9818915ff": "Brug den fundne titel i stedet",
   "m_0f5fe94677f742": "Ugentligt",
   "m_0f6022a8c42bcf": "Plex Home",
+  "m_0f604bdd5eb60f": "Planen har ingen kommende kørsel. Vælg en anden dag eller et andet tidspunkt.",
   "m_0f6155f552616f": "Kanalnavn",
   "m_0f61a8c6398546": "Funktionstjek",
   "m_0f61b8d8fe5d4d": "Læst fra {host}s egen indstillingsside. Nogle få af dets indstillinger findes kun på den side.",
@@ -7113,6 +7114,7 @@
     "other": "{count} forbindelser"
   },
   "m_1280bba92dfd96": "Anvend udseende",
+  "m_1281f01012ad62": "Den næste kørsel kunne ikke findes. Prøv en anden dag eller et andet tidspunkt.",
   "m_1283da4b0e20fd": "Streg",
   "m_12844e69d92e8d": "pre-roll preroll intro video før filmen trailere biograf yt-dlp",
   "m_1284a900b32fc4": "Den valgte kopi er ikke tilgængelig. Afspiller en anden kopi af samme version.",

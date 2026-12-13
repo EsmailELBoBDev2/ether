@@ -5837,6 +5837,7 @@
   "m_0f5fd9818915ff": "Eşleşen yapımı kullan",
   "m_0f5fe94677f742": "Haftalık",
   "m_0f6022a8c42bcf": "Plex Home",
+  "m_0f604bdd5eb60f": "Bu zamanlamada yaklaşan bir çalıştırma yok. Başka bir gün veya saat seçin.",
   "m_0f6155f552616f": "Kanal adı",
   "m_0f61a8c6398546": "Yetenek denetimleri",
   "m_0f61b8d8fe5d4d": "{host} sitesinin kendi ayarlar sayfasından okundu. Ayarlarından birkaçı yalnızca o sayfada bulunur.",
@@ -7104,6 +7105,7 @@
     "other": "{count} bağlantı"
   },
   "m_1280bba92dfd96": "Görünümü uygula",
+  "m_1281f01012ad62": "Bir sonraki çalıştırma bulunamadı. Başka bir gün veya saat deneyin.",
   "m_1283da4b0e20fd": "Çizgi",
   "m_12844e69d92e8d": "pre-roll preroll intro video film öncesi fragmanlar sinema yt-dlp",
   "m_1284a900b32fc4": "Seçilen kopya kullanılamıyor. Aynı sürümün başka bir kopyası oynatılıyor.",

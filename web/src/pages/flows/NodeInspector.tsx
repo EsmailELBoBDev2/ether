@@ -565,12 +565,14 @@ export function NodeInspector({
   catalogue,
   fieldGroups,
   sample,
+  scheduleError,
 }: {
   node: FlowNode;
   onChange: (next: FlowNode) => void;
   catalogue: Catalogue;
   fieldGroups: PickerFieldGroup[];
   sample?: Record<string, unknown>;
+  scheduleError?: string;
 }) {
   const cfg = (node.config ?? {}) as Record<string, unknown>;
   const setCfg = (patch: Record<string, unknown>) =>
@@ -645,7 +647,7 @@ export function NodeInspector({
             }
           />
           {cfg.cron ? (
-            <Field label={t("When")} hint={describeCron(String(cfg.cron))}>
+            <Field label={t("When")} hint={describeCron(String(cfg.cron))} error={scheduleError}>
               <div className="space-y-1.5">
                 <div className="flex flex-wrap gap-1">
                   {SCHEDULE_PRESETS.map((p) => (
@@ -667,6 +669,7 @@ export function NodeInspector({
                 </div>
                 <Input
                   aria-label={t("Cron expression")}
+                  aria-invalid={Boolean(scheduleError)}
                   value={String(cfg.cron)}
                   onChange={(e) => setCfg({ cron: e.target.value })}
                   className="w-44 font-mono text-[13px]"

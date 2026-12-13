@@ -5846,6 +5846,7 @@
   "m_0f5fd9818915ff": "Gebruik de gevonden titel",
   "m_0f5fe94677f742": "Wekelijks",
   "m_0f6022a8c42bcf": "Plex Home",
+  "m_0f604bdd5eb60f": "Dit schema heeft geen geplande uitvoering. Kies een andere dag of tijd.",
   "m_0f6155f552616f": "Kanaalnaam",
   "m_0f61a8c6398546": "Mogelijkhedencontroles",
   "m_0f61b8d8fe5d4d": "Gelezen van de eigen instellingenpagina van {host}. Enkele instellingen staan alleen op die pagina.",
@@ -7113,6 +7114,7 @@
     "other": "{count} verbindingen"
   },
   "m_1280bba92dfd96": "Vormgeving toepassen",
+  "m_1281f01012ad62": "De volgende uitvoering kon niet worden gevonden. Probeer een andere dag of tijd.",
   "m_1283da4b0e20fd": "Lijn",
   "m_12844e69d92e8d": "pre-roll preroll intro video vooraf film trailers bioscoop yt-dlp",
   "m_1284a900b32fc4": "De gekozen kopie is niet beschikbaar. Er wordt een andere kopie van dezelfde versie afgespeeld.",

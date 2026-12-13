@@ -5846,6 +5846,7 @@
   "m_0f5fd9818915ff": "Käytä löytynyttä nimikettä",
   "m_0f5fe94677f742": "Viikoittain",
   "m_0f6022a8c42bcf": "Plex Home",
+  "m_0f604bdd5eb60f": "Tällä aikataululla ei ole tulevia suorituksia. Valitse toinen päivä tai kellonaika.",
   "m_0f6155f552616f": "Kanavan nimi",
   "m_0f61a8c6398546": "Ominaisuustarkistukset",
   "m_0f61b8d8fe5d4d": "Luettu kohteen {host} omalta asetussivulta. Muutama sen asetuksista on vain sillä sivulla.",
@@ -7113,6 +7114,7 @@
     "other": "{count} yhteyttä"
   },
   "m_1280bba92dfd96": "Ota ulkoasu käyttöön",
+  "m_1281f01012ad62": "Seuraavaa suoritusta ei löytynyt. Kokeile toista päivää tai kellonaikaa.",
   "m_1283da4b0e20fd": "Reunaviiva",
   "m_12844e69d92e8d": "pre-roll preroll alkuvideo intro video ennen elokuvaa trailerit elokuvateatteri yt-dlp",
   "m_1284a900b32fc4": "Valittua kopiota ei ole saatavilla. Toistetaan saman version toista kopiota.",

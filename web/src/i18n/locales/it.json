@@ -5987,6 +5987,7 @@
   "m_0f5fd9818915ff": "Usa il titolo corrispondente",
   "m_0f5fe94677f742": "Ogni settimana",
   "m_0f6022a8c42bcf": "Plex Home",
+  "m_0f604bdd5eb60f": "Non ci sono esecuzioni in programma. Scegli un altro giorno o orario.",
   "m_0f6155f552616f": "Nome del canale",
   "m_0f61a8c6398546": "Controlli delle funzionalità",
   "m_0f61b8d8fe5d4d": "Letto dalla pagina delle impostazioni di {host}. Alcune sue impostazioni si trovano solo in quella pagina.",
@@ -7291,6 +7292,7 @@
     "other": "{count} connessioni"
   },
   "m_1280bba92dfd96": "Applica stile",
+  "m_1281f01012ad62": "Non è stato possibile trovare la prossima esecuzione. Prova un altro giorno o orario.",
   "m_1283da4b0e20fd": "Contorno",
   "m_12844e69d92e8d": "pre-roll preroll intro video prima film trailer cinema yt-dlp",
   "m_1284a900b32fc4": "La copia scelta non è disponibile. È in riproduzione un’altra copia della stessa versione.",

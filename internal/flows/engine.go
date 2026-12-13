@@ -963,17 +963,25 @@ func (e *Engine) processDueSchedules(ctx context.Context) {
 				break
 			}
 		}
-		if trigNode == nil {
-			continue
+		var nextRun time.Time
+		if trigNode != nil {
+			var cfg ScheduleTriggerConfig
+			cfg, err = DecodeConfig[ScheduleTriggerConfig](*trigNode)
+			if err == nil {
+				// Compute from now so sleep/resume coalesces missed ticks.
+				nextRun, err = NextScheduleTime(cfg, now)
+			}
 		}
-		cfg, err := DecodeConfig[ScheduleTriggerConfig](*trigNode)
-		if err != nil {
-			continue
-		}
-		// Wall-clock semantics: compute next run strictly after now so sleep/resume
-		// coalesces missed ticks instead of creating a backlog storm.
-		nextRun, err := NextScheduleTime(cfg, now)
-		if err != nil {
+		if nextRun.IsZero() {
+			// Reconcile against the saved definition so a stale cached
+			// graph cannot quarantine a schedule that was just fixed.
+			current, syncErr := e.store.GetFlow(ctx, entry.FlowID)
+			if syncErr == nil {
+				syncErr = schedStore.SyncFlowSchedules(ctx, *current, now)
+			}
+			if syncErr != nil && !errors.Is(syncErr, ErrNotFound) && ctx.Err() == nil {
+				e.logger.Warn("flows: reconcile due schedule failed", "flowId", entry.FlowID, "nodeId", entry.NodeID, "err", syncErr)
+			}
 			continue
 		}
 

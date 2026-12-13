@@ -5987,6 +5987,7 @@
   "m_0f5fd9818915ff": "Usar el título coincidente",
   "m_0f5fe94677f742": "Semanal",
   "m_0f6022a8c42bcf": "Plex Home",
+  "m_0f604bdd5eb60f": "Este horario no tiene próximas ejecuciones. Elige otro día u otra hora.",
   "m_0f6155f552616f": "Nombre del canal",
   "m_0f61a8c6398546": "Comprobaciones de capacidades",
   "m_0f61b8d8fe5d4d": "Leídos de la página de ajustes de {host}. Algunos de sus ajustes solo están en esa página.",
@@ -7291,6 +7292,7 @@
     "other": "{count} conexiones"
   },
   "m_1280bba92dfd96": "Aplicar estilo",
+  "m_1281f01012ad62": "No se pudo encontrar la próxima ejecución. Prueba con otro día u otra hora.",
   "m_1283da4b0e20fd": "Trazo",
   "m_12844e69d92e8d": "pre-roll preroll intro vídeo antes película tráileres cine yt-dlp",
   "m_1284a900b32fc4": "La copia elegida no está disponible. Se reproduce otra copia de la misma versión.",

@@ -5846,6 +5846,7 @@
   "m_0f5fd9818915ff": "Bruk den samsvarende tittelen",
   "m_0f5fe94677f742": "Ukentlig",
   "m_0f6022a8c42bcf": "Plex Home",
+  "m_0f604bdd5eb60f": "Denne tidsplanen har ingen kommende kjøring. Velg en annen dag eller et annet tidspunkt.",
   "m_0f6155f552616f": "Kanalnavn",
   "m_0f61a8c6398546": "Funksjonssjekker",
   "m_0f61b8d8fe5d4d": "Lest fra {host} sin egen innstillingsside. Noen få av innstillingene finnes bare på den siden.",
@@ -7113,6 +7114,7 @@
     "other": "{count} tilkoblinger"
   },
   "m_1280bba92dfd96": "Bruk utseende",
+  "m_1281f01012ad62": "Fant ikke neste kjøring. Prøv en annen dag eller et annet tidspunkt.",
   "m_1283da4b0e20fd": "Strek",
   "m_12844e69d92e8d": "pre-roll preroll intro video før filmen trailere kino yt-dlp",
   "m_1284a900b32fc4": "Den valgte kopien er ikke tilgjengelig. Spiller av en annen kopi av samme versjon.",

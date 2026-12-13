@@ -9179,6 +9179,7 @@
   "m_17e51fdd80bcb0": "Haushaltskalender",
   "m_17e5259095c084": "Auf Sendung",
   "m_17e5caac8c4297": "Downloads erlauben",
+  "m_17e5e00c900e2a": "Nur der Ton wurde umgewandelt",
   "m_17e5ebd91b9a4f": "Kopieren",
   "m_17e696320c2338": "Gib eine Webadresse ein, die mit http:// oder https:// beginnt.",
   "m_17e804ef18a11f": "Prowlarr ist nicht erreichbar",
@@ -11040,6 +11041,7 @@
     "other": "{count} Folgen angeheftet"
   },
   "m_1cdc1c0cf82e91": "Schrittpalette",
+  "m_1cdc3bd4ba94c8": "Das Video wurde umgewandelt",
   "m_1cdcd924949546": "Alles in Ordnung. Dieser Flow ist startbereit.",
   "m_1cdda5bceb0f2d": "Ältere Segmente werden automatisch entfernt, sobald das Budget erreicht ist.",
   "m_1cde57ea0328d3": "Die gewählte Version ist nicht verfügbar",

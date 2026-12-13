@@ -1038,7 +1038,7 @@ func (s *Service) Summary(ctx context.Context, since, until time.Time, user int6
 		dst   *[]Bucket
 		order string
 		label func(int64) string // set when expr is numeric
-	}{{fmt.Sprintf(`(started+%d)/86400`, shift), &out.Daily, "1", day}, {fmt.Sprintf(`((started+%d)/3600)%%24`, shift), &out.Hourly, "1", hour}, {deliveryKind, &out.Decisions, "2 DESC", nil}, {`CASE WHEN origin='' THEN 'Other' ELSE origin END`, &out.Origins, "2 DESC", nil}, {`CASE WHEN uhd<>0 AND hdr<>0 THEN '4K HDR' WHEN uhd<>0 THEN '4K' WHEN hdr<>0 THEN 'HDR' ELSE 'HD/SD' END`, &out.Qualities, "2 DESC", nil}, {`CASE WHEN remote<>0 THEN 'away' ELSE 'home' END`, &out.Places, "2 DESC", nil}, {`CASE WHEN channel_id<>'' THEN 'live' WHEN origin='Catch-up' THEN 'catch-up' WHEN rating_key/1000000000000000=1 THEN 'movie' WHEN rating_key/1000000000000000=4 THEN 'episode' ELSE 'unknown' END`, &out.Kinds, "2 DESC", nil}, {`platform`, &out.Platforms, "2 DESC", nil}, {`username || ' (' || user_id || ')'`, &out.Users, "2 DESC", nil}}
+	}{{fmt.Sprintf(`(started+%d)/86400`, shift), &out.Daily, "1", day}, {fmt.Sprintf(`((started+%d)/3600)%%24`, shift), &out.Hourly, "1", hour}, {deliveryKind, &out.Decisions, "2 DESC", nil}, {`CASE WHEN origin='' THEN 'Other' ELSE origin END`, &out.Origins, "2 DESC", nil}, {`CASE WHEN uhd<>0 AND hdr<>0 THEN '4K HDR' WHEN uhd<>0 THEN '4K' WHEN hdr<>0 THEN 'HDR' ELSE 'HD/SD' END`, &out.Qualities, "2 DESC", nil}, {`CASE WHEN remote<>0 THEN 'away' ELSE 'home' END`, &out.Places, "2 DESC", nil}, {`CASE WHEN channel_id<>'' OR origin='Catch-up' THEN 'live' WHEN rating_key/1000000000000000=1 THEN 'movie' WHEN rating_key/1000000000000000=4 THEN 'episode' ELSE 'unknown' END`, &out.Kinds, "2 DESC", nil}, {`platform`, &out.Platforms, "2 DESC", nil}, {`username || ' (' || user_id || ')'`, &out.Users, "2 DESC", nil}}
 	for _, g := range groups {
 		*g.dst = []Bucket{}
 		limit := " LIMIT 366"
@@ -1173,7 +1173,7 @@ func (s *Service) dailyKinds(ctx context.Context, out *Summary, where string, ar
 	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT (started+%d)/86400,`+
 		`CAST(COALESCE(SUM(CASE WHEN channel_id='' AND rating_key/1000000000000000=1 THEN watched_ms ELSE 0 END),0) AS BIGINT),`+
 		`CAST(COALESCE(SUM(CASE WHEN channel_id='' AND rating_key/1000000000000000=4 THEN watched_ms ELSE 0 END),0) AS BIGINT),`+
-		`CAST(COALESCE(SUM(CASE WHEN channel_id<>'' THEN watched_ms ELSE 0 END),0) AS BIGINT)`, shift)+
+		`CAST(COALESCE(SUM(CASE WHEN channel_id<>'' OR origin='Catch-up' THEN watched_ms ELSE 0 END),0) AS BIGINT)`, shift)+
 		where+` GROUP BY 1 ORDER BY 1`, args...)
 	if err != nil {
 		return err

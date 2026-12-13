@@ -9179,6 +9179,7 @@
   "m_17e51fdd80bcb0": "Husholdningskalender",
   "m_17e5259095c084": "På lufta",
   "m_17e5caac8c4297": "Tillat nedlastinger",
+  "m_17e5e00c900e2a": "Bare lyden ble konvertert",
   "m_17e5ebd91b9a4f": "Kopier",
   "m_17e696320c2338": "Skriv inn en nettadresse som starter med http:// eller https://.",
   "m_17e804ef18a11f": "Prowlarr svarer ikke",
@@ -11040,6 +11041,7 @@
     "other": "Festet {count} episoder"
   },
   "m_1cdc1c0cf82e91": "Stegpalett",
+  "m_1cdc3bd4ba94c8": "Videoen ble konvertert",
   "m_1cdcd924949546": "Alt ser bra ut. Denne flow-en er klar til å kjøre.",
   "m_1cdda5bceb0f2d": "Eldre segmenter fjernes automatisk når budsjettet er nådd.",
   "m_1cde57ea0328d3": "Den valgte versjonen er ikke tilgjengelig",

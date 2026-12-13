@@ -9179,6 +9179,7 @@
   "m_17e51fdd80bcb0": "Huishoudkalender",
   "m_17e5259095c084": "In de lucht",
   "m_17e5caac8c4297": "Downloads toestaan",
+  "m_17e5e00c900e2a": "Alleen het geluid is omgezet",
   "m_17e5ebd91b9a4f": "Kopiëren",
   "m_17e696320c2338": "Voer een webadres in dat begint met http:// of https://.",
   "m_17e804ef18a11f": "Prowlarr is niet bereikbaar",
@@ -11040,6 +11041,7 @@
     "other": "{count} afleveringen vastgepind"
   },
   "m_1cdc1c0cf82e91": "Stappenpalet",
+  "m_1cdc3bd4ba94c8": "De video is omgezet",
   "m_1cdcd924949546": "Alles in orde. Deze Flow is klaar voor uitvoering.",
   "m_1cdda5bceb0f2d": "Oudere segmenten worden automatisch verwijderd wanneer het budget is bereikt.",
   "m_1cde57ea0328d3": "De gekozen versie is niet beschikbaar",

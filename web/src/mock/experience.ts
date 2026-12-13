@@ -389,6 +389,14 @@ export function createExperienceMock(
   function historyPlay(p: MockPlay) {
     return {
       ...publicPlay(p),
+      deliveryKind:
+        p.decision === "copy"
+          ? p.userId % 2 === 0
+            ? "audio-transcode"
+            : "direct-stream"
+          : p.decision === "directplay"
+            ? "direct-play"
+            : p.decision,
       userId: p.userId,
       username: p.username,
       ratingKey: 0,

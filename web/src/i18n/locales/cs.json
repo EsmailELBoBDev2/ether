@@ -9631,6 +9631,7 @@
   "m_17e51fdd80bcb0": "Domácí kalendář",
   "m_17e5259095c084": "Vysílá se",
   "m_17e5caac8c4297": "Povolit stahování",
+  "m_17e5e00c900e2a": "Převeden byl jen zvuk",
   "m_17e5ebd91b9a4f": "Kopírovat",
   "m_17e696320c2338": "Zadejte webovou adresu, která začíná http:// nebo https://.",
   "m_17e804ef18a11f": "Prowlarr není dostupný",
@@ -11571,6 +11572,7 @@
     "other": "Připnuto {count} epizod"
   },
   "m_1cdc1c0cf82e91": "Paleta kroků",
+  "m_1cdc3bd4ba94c8": "Video bylo převedeno",
   "m_1cdcd924949546": "Vše je v pořádku. Toto flow je připravené ke spuštění.",
   "m_1cdda5bceb0f2d": "Po dosažení rozpočtu se starší segmenty automaticky odstraní.",
   "m_1cde57ea0328d3": "Vybraná verze není k dispozici",

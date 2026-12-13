@@ -9179,6 +9179,7 @@
   "m_17e51fdd80bcb0": "Hushållskalender",
   "m_17e5259095c084": "I sändning",
   "m_17e5caac8c4297": "Tillåt nedladdningar",
+  "m_17e5e00c900e2a": "Bara ljudet konverterades",
   "m_17e5ebd91b9a4f": "Kopiera",
   "m_17e696320c2338": "Ange en webbadress som börjar med http:// eller https://.",
   "m_17e804ef18a11f": "Prowlarr går inte att nå",
@@ -11040,6 +11041,7 @@
     "other": "Fäste {count} avsnitt"
   },
   "m_1cdc1c0cf82e91": "Stegpalett",
+  "m_1cdc3bd4ba94c8": "Videon konverterades",
   "m_1cdcd924949546": "Allt ser bra ut. Detta Flow är redo att köra.",
   "m_1cdda5bceb0f2d": "Äldre segment tas bort automatiskt när budgeten nås.",
   "m_1cde57ea0328d3": "Den valda versionen är inte tillgänglig",

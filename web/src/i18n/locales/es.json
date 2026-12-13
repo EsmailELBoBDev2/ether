@@ -9404,6 +9404,7 @@
   "m_17e51fdd80bcb0": "Calendario del hogar",
   "m_17e5259095c084": "En emisión",
   "m_17e5caac8c4297": "Permitir descargas",
+  "m_17e5e00c900e2a": "Solo se convirtió el audio",
   "m_17e5ebd91b9a4f": "Copiar",
   "m_17e696320c2338": "Introduce una dirección web que empiece por http:// o https://.",
   "m_17e804ef18a11f": "Prowlarr no responde",
@@ -11300,6 +11301,7 @@
     "other": "{count} episodios fijados"
   },
   "m_1cdc1c0cf82e91": "Paleta de pasos",
+  "m_1cdc3bd4ba94c8": "Se convirtió el vídeo",
   "m_1cdcd924949546": "Todo correcto. Este Flow está listo para ejecutarse.",
   "m_1cdda5bceb0f2d": "Los segmentos más antiguos se eliminan automáticamente al alcanzar el presupuesto.",
   "m_1cde57ea0328d3": "La versión elegida no está disponible",

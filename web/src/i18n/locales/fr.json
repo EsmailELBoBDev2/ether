@@ -9404,6 +9404,7 @@
   "m_17e51fdd80bcb0": "Calendrier du foyer",
   "m_17e5259095c084": "À l’antenne",
   "m_17e5caac8c4297": "Autoriser les téléchargements",
+  "m_17e5e00c900e2a": "Seul le son a été converti",
   "m_17e5ebd91b9a4f": "Copier",
   "m_17e696320c2338": "Saisissez une adresse web qui commence par http:// ou https://.",
   "m_17e804ef18a11f": "Prowlarr est injoignable",
@@ -11300,6 +11301,7 @@
     "other": "{count} épisodes épinglés"
   },
   "m_1cdc1c0cf82e91": "Palette d'étapes",
+  "m_1cdc3bd4ba94c8": "La vidéo a été convertie",
   "m_1cdcd924949546": "Tout est en ordre. Ce Flow est prêt à s'exécuter.",
   "m_1cdda5bceb0f2d": "Les segments les plus anciens sont supprimés automatiquement lorsque le budget est atteint.",
   "m_1cde57ea0328d3": "La version choisie n'est pas disponible",

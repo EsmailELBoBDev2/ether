@@ -73,8 +73,13 @@ func liveWatchedMS(p core.PlaySession, end time.Time) int64 {
 		return 0
 	}
 	start := p.StartedAt
-	if e := p.Experience; e != nil && e.Pictured && !e.PicturedAt.IsZero() && (start.IsZero() || e.PicturedAt.After(start)) {
-		start = e.PicturedAt
+	if e := p.Experience; e != nil {
+		if !e.Pictured && e.StartFailure != "" {
+			return 0
+		}
+		if e.Pictured && e.PicturedAt.After(start) {
+			start = e.PicturedAt
+		}
 	}
 	if start.IsZero() {
 		return 0
@@ -360,7 +365,9 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	part := v.live[p.ID]
 	part.bytes = max(part.bytes, p.BytesServed)
 	if isLive {
-		part.watchedMS = max(part.watchedMS, liveWatchedMS(p, at))
+		if problem == "" || p.Experience != nil && p.Experience.Pictured {
+			part.watchedMS = max(part.watchedMS, liveWatchedMS(p, at))
+		}
 	} else {
 		part.watchedMS = max(part.watchedMS, vodWatchedMS(p))
 		part.completed = part.completed || vodCompleted(p)

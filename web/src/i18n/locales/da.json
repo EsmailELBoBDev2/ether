@@ -9179,6 +9179,7 @@
   "m_17e51fdd80bcb0": "Husstandskalender",
   "m_17e5259095c084": "I luften",
   "m_17e5caac8c4297": "Tillad downloads",
+  "m_17e5e00c900e2a": "Kun lyden blev konverteret",
   "m_17e5ebd91b9a4f": "Kopier",
   "m_17e696320c2338": "Indtast en webadresse, der starter med http:// eller https://.",
   "m_17e804ef18a11f": "Prowlarr svarer ikke",
@@ -11040,6 +11041,7 @@
     "other": "Fastgjorde {count} afsnit"
   },
   "m_1cdc1c0cf82e91": "Trinpalette",
+  "m_1cdc3bd4ba94c8": "Videoen blev konverteret",
   "m_1cdcd924949546": "Alt er i orden. Dette flow er klar til at køre.",
   "m_1cdda5bceb0f2d": "Ældre segmenter fjernes automatisk, når budgettet er nået.",
   "m_1cde57ea0328d3": "Den valgte version er ikke tilgængelig",

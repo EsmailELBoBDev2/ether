@@ -125,6 +125,9 @@ func (h liveTVHost) CatchUpProgress(ctx context.Context, u *frontend.Viewer, id 
 	defer cancel()
 	a, err := h.catchUpAiring(ctx, u, id)
 	if err != nil {
+		if st == "buffering" {
+			return nil
+		}
 		return err
 	}
 	// The airing's guide length is the duration; a client's figure can be a

@@ -19,13 +19,43 @@ const (
 	// the existing History stall indicator. Archive clients can deliver
 	// successfully without reporting a timeline.
 	historyFailedStart = "(" + failedStart + " OR (ended<>0 AND played=1 AND channel_id='' AND origin<>'Catch-up' AND watched_ms=0 AND completed=0))"
-
-	// Legacy copy rows did not record audio_copy and imply a direct stream.
-	deliveryKind = `CASE WHEN decision='directplay' THEN 'direct-play'
-		WHEN decision='copy' AND audio_copy=0 THEN 'audio-transcode'
-		WHEN decision='copy' THEN 'direct-stream'
-		WHEN decision='transcode' THEN 'transcode' ELSE 'unknown' END`
 )
+
+// Match the audio-specific copy rule first. Legacy copy rows have no
+// audio_copy value and fall through to direct stream.
+var deliveryRules = [...]struct {
+	decision     core.DecisionKind
+	convertAudio bool
+	label        string
+}{
+	{core.DecisionDirectPlay, false, "direct-play"},
+	{core.DecisionRemux, true, "audio-transcode"},
+	{core.DecisionRemux, false, "direct-stream"},
+	{core.DecisionTranscode, false, "transcode"},
+}
+
+var deliveryKind = func() string {
+	var sql strings.Builder
+	sql.WriteString("CASE")
+	for _, rule := range deliveryRules {
+		sql.WriteString(" WHEN decision='" + string(rule.decision) + "'")
+		if rule.convertAudio {
+			sql.WriteString(" AND audio_copy=0")
+		}
+		sql.WriteString(" THEN '" + rule.label + "'")
+	}
+	sql.WriteString(" ELSE 'unknown' END")
+	return sql.String()
+}()
+
+func sessionDeliveryKind(p *core.PlaySession) string {
+	for _, rule := range deliveryRules {
+		if p.Decision == rule.decision && (!rule.convertAudio || !p.DecisionAudioCopy) {
+			return rule.label
+		}
+	}
+	return "unknown"
+}
 
 // Prefer an actionable cause over a generic stop. For equally informative
 // reasons retain the first observation for the attempt.

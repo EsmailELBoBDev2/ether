@@ -75,6 +75,23 @@ func (h *Handler) handleSupportDevice(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, view)
 }
 
+func (h *Handler) handleSupportFlags(w http.ResponseWriter, r *http.Request) {
+	rec, id, ok := h.supportCapture(w, r)
+	if !ok {
+		return
+	}
+	var in diagnostics.FinishIn
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_json", "the request body must be a JSON object")
+		return
+	}
+	if err := rec.SetFlags(tokenFromRequest(r), id, in); err != nil {
+		writeSupportErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (h *Handler) handleSupportFinish(w http.ResponseWriter, r *http.Request) {
 	rec, id, ok := h.supportCapture(w, r)
 	if !ok {
@@ -140,7 +157,7 @@ func (h *Handler) supportCapture(w http.ResponseWriter, r *http.Request) (*diagn
 	}
 	id := r.PathValue("id")
 	if !supportID.MatchString(id) {
-		writeError(w, http.StatusNotFound, "not_found", "not found")
+		writeSupportErr(w, diagnostics.ErrNotFound)
 		return nil, "", false
 	}
 	return rec, id, true
@@ -154,7 +171,9 @@ func writeSupportErr(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusTooManyRequests, "too_many", "too many support captures are already open")
 	case errors.Is(err, diagnostics.ErrNotRecording):
 		writeError(w, http.StatusConflict, "not_recording", "that capture is not recording")
+	case errors.Is(err, diagnostics.ErrNotFound):
+		writeError(w, http.StatusNotFound, "recording_unavailable", "This recording is no longer available. Start a new one.")
 	default:
-		writeError(w, http.StatusNotFound, "not_found", "not found")
+		writeError(w, http.StatusInternalServerError, "support_failed", "Ether could not complete the recording request. Try again.")
 	}
 }

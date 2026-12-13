@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -47,39 +46,64 @@ type manifestDoc struct {
 // exact usernames and addresses that were written, when those flags are on.
 func (r *Recorder) Finish(token, id string, in FinishIn) (CaptureView, error) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	c, err := r.ownedLocked(token, id)
 	if err != nil {
-		r.mu.Unlock()
 		return CaptureView{}, err
 	}
 	if c.building {
-		r.mu.Unlock()
 		return CaptureView{}, ErrNotRecording
 	}
-	if in.SetFlags && len(c.zip) == 0 {
-		c.titles, c.users, c.addrs = in.IncludeTitles, in.IncludeUsernames, in.IncludeAddresses
+	r.finishLocked(c, r.now())
+	flags := captureFlags(c)
+	if in.SetFlags && (len(c.zip) == 0 || c.autoFinished) {
+		flags = inputFlags(in)
 	}
-	if c.state == "recording" {
-		r.finishLocked(c, r.now())
-	}
-	if c.state != "finished" {
-		r.mu.Unlock()
-		return CaptureView{}, ErrNotFound
+	if len(c.zip) == 0 || flags != captureFlags(c) {
+		if err := r.sealLocked(c, flags); err != nil {
+			return CaptureView{}, err
+		}
 	}
 	if len(c.zip) > 0 {
-		view := r.viewLocked(c)
-		r.mu.Unlock()
-		return view, nil
+		c.autoFinished = false
 	}
+	return r.viewLocked(c), nil
+}
+
+func captureFlags(c *capture) [3]bool {
+	return [3]bool{c.titles, c.users, c.addrs}
+}
+
+func inputFlags(in FinishIn) [3]bool {
+	return [3]bool{in.IncludeTitles, in.IncludeUsernames, in.IncludeAddresses}
+}
+
+// SetFlags saves the current ZIP choices while the recording is open.
+func (r *Recorder) SetFlags(token, id string, in FinishIn) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, err := r.ownedLocked(token, id)
+	if err != nil {
+		return err
+	}
+	if c.state != "recording" {
+		return ErrNotRecording
+	}
+	c.titles, c.users, c.addrs = in.IncludeTitles, in.IncludeUsernames, in.IncludeAddresses
+	return nil
+}
+
+// sealLocked returns with the recorder lock held, releasing it during collection
+// and compression. The previous ZIP stays intact until its replacement is ready.
+func (r *Recorder) sealLocked(c *capture, flags [3]bool) error {
 	c.building = true
-	c.gen++
-	gen := c.gen
 	snap := finishSnap{
 		id: c.id, started: c.started, finished: c.finished, note: c.note,
-		deviceKey: c.deviceKey, flags: [3]bool{c.titles, c.users, c.addrs},
+		deviceKey: c.deviceKey, flags: flags,
 		events: c.evidenceCopy(c.started.Add(-preRoll), c.finished), uncorr: c.uncorrelated,
 		view: r.viewLocked(c), limit: r.testArchiveLimit,
 	}
+	snap.view.Coverage = r.coverageLocked(c)
 	for _, e := range snap.events {
 		if e.Kind != KindRequest || e.ViewerID == 0 {
 			continue
@@ -99,21 +123,21 @@ func (r *Recorder) Finish(token, id string, in FinishIn) (CaptureView, error) {
 	gaps = append(gaps, built...)
 
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	c = r.captures[id]
-	sum := ownerHash(token)
-	if c == nil || subtle.ConstantTimeCompare(c.owner[:], sum[:]) != 1 || c.gen != gen {
-		return CaptureView{}, ErrNotFound
+	if r.captures[c.id] != c {
+		return ErrNotFound
 	}
 	c.building = false
-	c.gaps = append(c.gaps, gaps...)
+	if len(blob) == 0 && len(c.zip) > 0 {
+		return errArchiveLimit
+	}
+	c.gaps = gaps
 	if len(blob) > 0 {
-		frozen := ident
+		c.titles, c.users, c.addrs = flags[0], flags[1], flags[2]
 		c.zip = blob
 		c.sealedFiles = names
-		c.sealedIdentity = &frozen
+		c.sealedIdentity = &ident
 	}
-	return r.viewLocked(c), nil
+	return nil
 }
 
 // Archive returns the ZIP for the capture that created it. Any other
@@ -124,6 +148,11 @@ func (r *Recorder) Archive(token, id string) ([]byte, error) {
 	c, err := r.ownedLocked(token, id)
 	if err != nil {
 		return nil, err
+	}
+	if c.autoFinished && len(c.zip) == 0 && !c.building {
+		if err := r.sealLocked(c, captureFlags(c)); err != nil {
+			return nil, err
+		}
 	}
 	if c.state != "finished" || len(c.zip) == 0 {
 		return nil, ErrNotRecording

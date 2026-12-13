@@ -25,9 +25,8 @@ const (
 	maxNoteRunes          = 500
 	maxCandidates         = 8
 	maxPlaybackCandidates = 24
-	maxDuration           = 10 * time.Minute
+	maxDuration           = 60 * time.Minute
 	preRoll               = 90 * time.Second
-	retainFor             = 15 * time.Minute
 	coalesceWindow        = 2 * time.Second
 	// deviceRecent is how long a sighting stays on the recent-device list.
 	// Older ids are stale: they are not offered, and starting a capture

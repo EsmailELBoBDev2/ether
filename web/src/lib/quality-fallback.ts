@@ -2,13 +2,13 @@ import { getLocale, t, tn } from "../i18n";
 
 export function viewerConnectionFallback(reason?: string): string {
   const match =
-    /^The viewer's connection couldn't keep up \(about ([\d.]+) Mbps for a ([\d.]+) Mbps stream\), so Ether lowered the quality\.$/.exec(
+    /^The viewer's connection couldn't keep up \(about ([\d.]+) Mbps available, ([\d.]+) Mbps needed\), so Ether lowered the quality\.$/.exec(
       reason ?? "",
     );
   if (!match) return "";
   const number = new Intl.NumberFormat(getLocale(), { maximumFractionDigits: 1 });
   return t(
-    "The viewer's connection couldn't keep up (about {connection} Mbps for a {stream} Mbps stream), so Ether lowered the quality.",
+    "The viewer's connection couldn't keep up (about {connection} Mbps available, {stream} Mbps needed), so Ether lowered the quality.",
     { connection: number.format(Number(match[1])), stream: number.format(Number(match[2])) },
   );
 }

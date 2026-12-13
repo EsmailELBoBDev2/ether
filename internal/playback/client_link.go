@@ -51,7 +51,7 @@ func (m *Manager) observeClientLinkStall(s *session, g *generation, hls core.HLS
 	if err != nil {
 		return
 	}
-	reason := fmt.Sprintf("%s (about %.1f Mbps for a %.1f Mbps stream), so Ether lowered the quality.",
+	reason := fmt.Sprintf("%s (about %.1f Mbps available, %.1f Mbps needed), so Ether lowered the quality.",
 		core.ClientLinkQualityPrefix, float64(pull.PullKbps)/1000, float64(pull.MediaKbps)/1000)
 	s.mu.Lock()
 	s.clientLinkQuality = reason

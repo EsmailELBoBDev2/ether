@@ -3608,7 +3608,6 @@
   "m_08e6c67eda9148": "Kodeki zgłaszane przez samą aplikację Plex są nadal dodawane.",
   "m_08e6c886ef4092": "Gotowe animacje",
   "m_08e7323fa364a0": "Włączone jest losowanie, więc priorytet zacznie się liczyć dopiero, gdy je wyłączysz.",
-  "m_08e86496256df8": "Połączenie widza było za wolne (około {connection} Mb/s przy filmie o szybkości {stream} Mb/s), więc Ether obniżył jakość.",
   "m_08e8e12cce7034": "Dostawca zapisany",
   "m_08e8eac19fceff": "Znaleziono: {percent}",
   "m_08e8f29e9628de": "Waluta: {name}",
@@ -8145,7 +8144,6 @@
   "m_1438e945baf94e": "Wybrano do lokalnej półki",
   "m_1439c81a7276c7": "Kopiuj polecenie",
   "m_143b6b6831a54a": "Dodaj co najmniej jeden indeksator.",
-  "m_143cf9bd6bbc9c": "Rozdział",
   "m_143df1590001ae": "Szukaj przypięć",
   "m_143e42d7030e08": {
     "few": "{count} konta sprawne",
@@ -12123,6 +12121,7 @@
   "m_1e4771958aa129": "Na stronie głównej pojawią się tylko zaznaczone wiersze.",
   "m_1e47ed296567ab": "Adres panelu (np. {example}) lub wklej pełny link Xtream, aby uzupełnić dane logowania.",
   "m_1e47fcbd207e1f": "Adres źródeł",
+  "m_1e481ed334a8e1": "Połączenie widza było za wolne (około {connection} Mb/s przy filmie o szybkości {stream} Mb/s), więc Ether obniżył jakość.",
   "m_1e48e718ec7a3c": "Aktualizuj {name}",
   "m_1e4974516b8c31": "Wybrane dla widza",
   "m_1e49b0250ae0a5": "Ustawienia synchronizacji zostały zapisane",
@@ -12839,5 +12838,6 @@
     "many": "{count} szablonów",
     "one": "{count} szablon",
     "other": "{count} szablonów"
-  }
+  },
+  "m_143cf9bd6bbc9c": "Rozdział"
 }

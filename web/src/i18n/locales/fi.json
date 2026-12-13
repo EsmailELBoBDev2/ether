@@ -3442,7 +3442,6 @@
   "m_08e6c67eda9148": "Plex-sovelluksen itse ilmoittamat koodekit lisätään edelleen.",
   "m_08e6c886ef4092": "Animaation esiasetukset",
   "m_08e7323fa364a0": "Sekoitus on käytössä, joten prioriteetilla on merkitystä vain, jos vaihdat takaisin.",
-  "m_08e86496256df8": "Katsojan yhteys ei pysynyt mukana (noin {connection} Mbit/s, kun video vaati {stream} Mbit/s), joten Ether heikensi kuvanlaatua.",
   "m_08e8e12cce7034": "Palveluntarjoaja tallennettu",
   "m_08e8eac19fceff": "{percent} löytyi",
   "m_08e8f29e9628de": "Valuutta: {name}",
@@ -7759,7 +7758,6 @@
   "m_1438e945baf94e": "Valittu paikalliselle hyllylle",
   "m_1439c81a7276c7": "Kopioi komento",
   "m_143b6b6831a54a": "Lisää vähintään yksi indeksoija.",
-  "m_143cf9bd6bbc9c": "Luku",
   "m_143df1590001ae": "Hae kiinnityksiä",
   "m_143e42d7030e08": {
     "one": "{count} tili kunnossa",
@@ -11572,6 +11570,7 @@
   "m_1e4771958aa129": "Katsojan aloituksessa näkyvät vain valitsemasi rivit.",
   "m_1e47ed296567ab": "Paneelin osoite (esim. {example}), tai liitä koko Xtream-linkki kirjautumistietojen täyttämiseksi.",
   "m_1e47fcbd207e1f": "Lähdeosoite",
+  "m_1e481ed334a8e1": "Katsojan yhteys ei pysynyt mukana (noin {connection} Mbit/s, kun video vaati {stream} Mbit/s), joten Ether heikensi kuvanlaatua.",
   "m_1e48e718ec7a3c": "Päivitä {name}",
   "m_1e4974516b8c31": "Heille valittua",
   "m_1e49b0250ae0a5": "Synkronointiasetukset tallennettu",
@@ -12239,5 +12238,6 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} malli",
     "other": "{count} mallia"
-  }
+  },
+  "m_143cf9bd6bbc9c": "Luku"
 }

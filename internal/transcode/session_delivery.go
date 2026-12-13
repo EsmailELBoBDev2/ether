@@ -63,7 +63,7 @@ func (s *Session) ServeSegment(w http.ResponseWriter, r *http.Request, n int) {
 func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int) {
 	requested := time.Now()
 	s.mu.Lock()
-	pull := pullRequest{at: requested, seek: s.recoverySeekAt, input: s.input}
+	pull := pullRequest{at: requested, seek: s.recoverySeekAt, input: s.input, epoch: s.clientPullEpoch}
 	readyAtRequest := t >= 0 && t < len(s.done) && s.done[t][n]
 	// An EVENT client can prefetch a little past the measured prefix while
 	// a replacement run is rebuilding it. Bound how far it can wait ahead.

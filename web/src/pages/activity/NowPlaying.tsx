@@ -33,7 +33,7 @@ import {
   type NowPlaying as Stream,
 } from "../../lib/health";
 import type { AsyncState } from "../../lib/hooks";
-import { qualityFallback } from "../../lib/quality-fallback";
+import { qualityFallback, viewerConnectionFallback } from "../../lib/quality-fallback";
 import { useLiveSessionProgress } from "../../lib/sessions";
 import { useTitle } from "../../lib/titles";
 import { decisionReasonLabel, networkReasonLabel } from "./types";
@@ -100,7 +100,9 @@ function StreamCard({
   const title = useTitle(s.ratingKey ? String(s.ratingKey) : s.key || undefined);
   const converting = isTranscoding(s);
   const networkReason = networkReasonLabel(s.networkReason);
-  const decisionReason = s.decision === "directplay" ? "" : decisionReasonLabel(s.decisionReason);
+  const connection = viewerConnectionFallback(s.qualityFallback);
+  const decisionReason =
+    connection || (s.decision === "directplay" ? "" : decisionReasonLabel(s.decisionReason));
   const elapsed = s.progress !== null && s.durationMs ? s.progress * s.durationMs : null;
   const displayTitle = title?.title || s.title;
   const subtitle =
@@ -304,7 +306,9 @@ function StreamRow({
   const title = useTitle(s.ratingKey ? String(s.ratingKey) : s.key || undefined);
   const converting = isTranscoding(s);
   const networkReason = networkReasonLabel(s.networkReason);
-  const decisionReason = s.decision === "directplay" ? "" : decisionReasonLabel(s.decisionReason);
+  const connection = viewerConnectionFallback(s.qualityFallback);
+  const decisionReason =
+    connection || (s.decision === "directplay" ? "" : decisionReasonLabel(s.decisionReason));
   const elapsed = s.progress !== null && s.durationMs ? s.progress * s.durationMs : null;
   const displayTitle = title?.title || s.title;
   const subtitle =
@@ -377,7 +381,7 @@ function StreamRow({
                 .map((v) => ` · ${v}`)}
             </span>
           </p>
-          {s.qualityFallback ? (
+          {s.qualityFallback && !connection ? (
             <p className="truncate text-xs text-fg-muted">{qualityFallback(s.qualityFallback)}</p>
           ) : null}
           {decisionReason ? <p className="text-xs text-fg-muted">{decisionReason}</p> : null}

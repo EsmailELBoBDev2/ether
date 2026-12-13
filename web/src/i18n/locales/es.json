@@ -3525,7 +3525,6 @@
   "m_08e6c67eda9148": "Los códecs que declara la aplicación Plex se siguen añadiendo.",
   "m_08e6c886ef4092": "Animaciones predefinidas",
   "m_08e7323fa364a0": "El modo aleatorio está activado, así que la prioridad solo cuenta si lo desactivas.",
-  "m_08e86496256df8": "La conexión del espectador no daba abasto (unos {connection} Mbps para un vídeo de {stream} Mbps), así que Ether redujo la calidad.",
   "m_08e8e12cce7034": "Proveedor guardado",
   "m_08e8eac19fceff": "{percent} encontrado",
   "m_08e8f29e9628de": "Moneda de {name}",
@@ -7951,7 +7950,6 @@
   "m_1438e945baf94e": "Seleccionado para el estante local",
   "m_1439c81a7276c7": "Copiar comando",
   "m_143b6b6831a54a": "Añade al menos un indexador.",
-  "m_143cf9bd6bbc9c": "Capítulo",
   "m_143df1590001ae": "Buscar fijados",
   "m_143e42d7030e08": {
     "many": "{count} de cuentas correctas",
@@ -11842,6 +11840,7 @@
   "m_1e4771958aa129": "En su Inicio solo aparecerán las filas que marques.",
   "m_1e47ed296567ab": "La dirección del panel (p. ej., {example}), o pega un enlace completo de Xtream para rellenar tu inicio de sesión.",
   "m_1e47fcbd207e1f": "Dirección de las fuentes",
+  "m_1e481ed334a8e1": "La conexión del espectador no daba abasto (unos {connection} Mbps para un vídeo de {stream} Mbps), así que Ether redujo la calidad.",
   "m_1e48e718ec7a3c": "Actualizar {name}",
   "m_1e4974516b8c31": "Elegido para este espectador",
   "m_1e49b0250ae0a5": "Configuración de sincronización guardada",
@@ -12532,5 +12531,6 @@
     "many": "{count} plantillas",
     "one": "{count} plantilla",
     "other": "{count} plantillas"
-  }
+  },
+  "m_143cf9bd6bbc9c": "Capítulo"
 }

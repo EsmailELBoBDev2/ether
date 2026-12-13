@@ -209,6 +209,7 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 		}
 	}
 	if s.input != inputURL {
+		s.resetClientPullLocked()
 		s.sourceLimitKbps, s.sourceLimitPicture = 0, nil
 		s.textSubtitleStreams = nil // The durable source identity belongs to the original input.
 		s.textSubtitleSource = ""
@@ -375,7 +376,7 @@ func (s *Session) reduceOutputBitrate(ctx context.Context, input string, limitKb
 		}
 	}
 	if clientSeek != nil {
-		s.clientPull = [4]pullSegment{}
+		s.resetClientPullLocked()
 	}
 	prevLimit, prevPicture := s.sourceLimitKbps, s.sourceLimitPicture
 	s.sourceLimitKbps, s.sourceLimitPicture = limitKbps, &contract

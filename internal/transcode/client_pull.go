@@ -12,6 +12,7 @@ type pullRequestKey struct{}
 type pullRequest struct {
 	at, seek time.Time
 	input    string
+	epoch    uint64
 }
 
 type pullSegment struct {
@@ -26,7 +27,7 @@ type pullSegment struct {
 // at request time. Partial ranges and internal preparation reads never enter
 // this window. The active video track (or muxed track) supplies the samples.
 func (s *Session) recordClientPullLocked(req pullRequest, end time.Time, t, n int, bytes int64) {
-	if req.at.IsZero() || req.seek != s.recoverySeekAt || req.input != s.input ||
+	if req.epoch != s.clientPullEpoch || req.at.IsZero() || req.seek != s.recoverySeekAt || req.input != s.input ||
 		t != s.wantTrack || (s.isDASH() && t == s.audioTrackLocked()) {
 		return
 	}
@@ -77,6 +78,11 @@ func (s *Session) ClientPull(position time.Duration) core.ClientPull {
 	out.PullKbps = int(float64(bytes) * 8 / 1000 / span.Seconds())
 	out.MediaKbps = int(float64(bytes) * 8 / 1000 / media.Seconds())
 	return out
+}
+
+func (s *Session) resetClientPullLocked() {
+	s.clientPull = [4]pullSegment{}
+	s.clientPullEpoch++
 }
 
 func withPullRequest(ctx context.Context, req pullRequest) context.Context {

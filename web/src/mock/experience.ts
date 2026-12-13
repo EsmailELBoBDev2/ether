@@ -30,7 +30,7 @@ type MockPlay = ExperiencePlay & {
 };
 
 export const mockViewerConnectionFallback =
-  "The viewer's connection couldn't keep up (about 18.0 Mbps for a 80.0 Mbps stream), so Ether lowered the quality.";
+  "The viewer's connection couldn't keep up (about 18.0 Mbps available, 80.0 Mbps needed), so Ether lowered the quality.";
 
 const DAY = 86_400;
 

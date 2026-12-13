@@ -100,22 +100,16 @@ func (s *Session) demandSubtitleLocked(n int) {
 // ServeTextSubtitleSegment waits for the matching video window. A subtitle
 // request never seeks the encoder: only video requests move playback. It
 // does keep the encoder going toward its window (demandSubtitleLocked).
-// Speculative requests have a short wait because AVPlayer can stall on
-// them. Around a video seek, the new encoder run can take longer to publish
-// its first segment, so use the video segment timeout.
+// Use the video segment timeout so subtitle prefetch can survive an encoder
+// restart even if the matching video GET has yet to arrive.
 func (s *Session) ServeTextSubtitleSegment(w http.ResponseWriter, r *http.Request, index, n int) {
 	if !s.HasTextSubtitle(index) || n < 0 {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	const prefetchWait = 4 * time.Second
-	started := time.Now()
-	budget := s.m.opts.segmentTimeout
-	wait := min(budget, prefetchWait)
-	timer := time.NewTimer(wait)
+	timer := time.NewTimer(s.m.opts.segmentTimeout)
 	defer timer.Stop()
-	expired := false
 	var from, to time.Duration
 	for {
 		s.mu.Lock()
@@ -142,23 +136,6 @@ func (s *Session) ServeTextSubtitleSegment(w http.ResponseWriter, r *http.Reques
 			s.mu.Unlock()
 			break
 		}
-		if expired {
-			// A subtitle GET can arrive just before the video GET that
-			// moves the playhead. Evaluate the seek at the short deadline
-			// so either arrival order gets the same segment budget.
-			remaining := time.Until(started.Add(budget))
-			seekWindow := !s.recoverySeekAt.Before(started.Add(-prefetchWait)) &&
-				n >= s.lastReq && n <= s.lastReq+s.subtitleLeadLimit()
-			if remaining <= 0 || wait == budget || (s.inflight[n] == 0 && !seekWindow) {
-				s.mu.Unlock()
-				w.Header().Set("Retry-After", "1")
-				http.Error(w, "subtitle window unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			wait = budget
-			expired = false
-			timer.Reset(remaining)
-		}
 		s.demandSubtitleLocked(n)
 		changed := s.changed
 		s.mu.Unlock()
@@ -166,7 +143,8 @@ func (s *Session) ServeTextSubtitleSegment(w http.ResponseWriter, r *http.Reques
 		case <-r.Context().Done():
 			return
 		case <-timer.C:
-			expired = true
+			http.Error(w, "subtitle window timed out", http.StatusGatewayTimeout)
+			return
 		case <-changed:
 		}
 	}

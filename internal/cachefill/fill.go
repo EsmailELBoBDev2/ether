@@ -5,6 +5,7 @@ package cachefill
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,6 +46,7 @@ type Deps struct {
 	Allowed           func(*core.User, *core.Title) bool
 	WatchlistIntents  func(context.Context) ([]WarmIntent, error)
 	WatchlistDone     func(context.Context, WarmIntent) error
+	WatchlistDefer    func(context.Context, []WarmIntent) error
 	Shared            *SharedStore // nil for a node-local shelf
 	// Household returns active members of the configured household scope.
 	Household func(context.Context, string) ([]core.User, error)
@@ -121,15 +123,16 @@ type Manager struct {
 	settings   string
 	intentPass bool
 	// failed holds titles waiting out failureBackoff (guarded by mu).
-	failed map[core.RatingKey]failure
+	failed   map[core.RatingKey]failure
+	receipts []warmReceipt
 }
 
 // failure is a title's consecutive failed fills and the last one's time.
 type failure struct {
-	count     int
-	at        time.Time
-	need      int64 // reservation that did not fit below higher-ranked titles
-	watchlist bool  // watchlist fills reserve only a prefix, not the full source
+	Count     int       `json:"count"`
+	At        time.Time `json:"at"`
+	Need      int64     `json:"need,omitempty"`      // reservation that did not fit below higher-ranked titles
+	Watchlist bool      `json:"watchlist,omitempty"` // watchlist fills reserve only a prefix, not the full source
 }
 
 // minOverhead is the least a reservation adds to its source size.
@@ -178,8 +181,11 @@ func New(dir string, d Deps) (*Manager, error) {
 }
 
 type manifest struct {
-	Items  []Item `json:"items"`
-	Paused bool   `json:"paused"`
+	Items    []Item                     `json:"items"`
+	Paused   bool                       `json:"paused"`
+	Settings string                     `json:"settings,omitempty"`
+	Failed   map[core.RatingKey]failure `json:"failed,omitempty"`
+	Receipts []warmReceipt              `json:"watchlistReceipts,omitempty"`
 }
 
 func wantsPrefix(reasons []string) bool { return slices.Contains(reasons, "watchlist") }
@@ -317,9 +323,15 @@ func (m *Manager) Pause(v bool) error {
 func (m *Manager) state(state, message string) {
 	m.mu.Lock()
 	m.status.State, m.status.Message = state, message
-	st := m.status
 	m.mu.Unlock()
+	m.publishStatus()
+}
+
+func (m *Manager) publishStatus() {
 	if m.deps.Shared != nil {
+		m.mu.Lock()
+		st := m.status
+		m.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := m.deps.Shared.save(ctx, nil, st); err != nil {
@@ -410,7 +422,9 @@ func (m *Manager) save() error {
 	m.saveMu.Lock()
 	defer m.saveMu.Unlock()
 	st, items := m.localSnapshot()
-	b, err := json.Marshal(manifest{Items: items, Paused: st.Paused})
+	m.mu.Lock()
+	b, err := json.Marshal(manifest{Items: items, Paused: st.Paused, Settings: m.settings, Failed: m.failed, Receipts: m.receipts})
+	m.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -457,17 +471,17 @@ func (m *Manager) fail(key core.RatingKey, c candidate, cause error) error {
 	if m.failed == nil {
 		m.failed = map[core.RatingKey]failure{}
 	}
-	f := failure{count: m.failed[key].count + 1, at: m.deps.Now()}
+	f := failure{Count: m.failed[key].Count + 1, At: m.deps.Now()}
 	var room roomError
 	if errors.As(cause, &room) {
-		f.need = room.need
-		f.watchlist = wantsPrefix(c.ReasonCodes)
+		f.Need = room.need
+		f.Watchlist = wantsPrefix(c.ReasonCodes)
 	}
 	m.failed[key] = f
-	if f.need > 0 && !f.watchlist && it.Complete && it.RequestedBytes > 0 && it.RequestedBytes < it.SourceBytes {
+	if f.Need > 0 && !f.Watchlist && it.Complete && it.RequestedBytes > 0 && it.RequestedBytes < it.SourceBytes {
 		// The larger reservation was rejected before replacing the prefix.
 		m.mu.Unlock()
-		return nil
+		return m.save()
 	}
 	it.Key = key
 	it.Title = displayTitle(c.Title)
@@ -491,7 +505,7 @@ func (m *Manager) forget(key core.RatingKey) error {
 	it := m.items[key]
 	if it.ReleaseID == "" {
 		// A title that failed before choosing a source holds no pin or bytes.
-		// The manifest load drops it too, so no write is needed here.
+		// Its durable backoff is tracked separately from the shelf entry.
 		delete(m.items, key)
 		m.mu.Unlock()
 		return nil
@@ -503,13 +517,29 @@ func (m *Manager) forget(key core.RatingKey) error {
 	}
 	return m.save()
 }
-func (m *Manager) pass(ctx context.Context) error {
+func (m *Manager) pass(ctx context.Context) (passErr error) {
 	cfg := m.deps.Config()
-	if m.deps.WatchlistIntents != nil {
-		intents, err := m.deps.WatchlistIntents(ctx)
+	m.mu.Lock()
+	m.status.Failed = 0
+	m.mu.Unlock()
+
+	ackErr := m.retryReceipts(ctx)
+	defer func() {
+		if ackErr != nil {
+			m.state("waiting", "Waiting for the next pass")
+			passErr = errors.Join(passErr, ackErr)
+		} else if passErr != nil && ctx.Err() == nil {
+			m.publishStatus()
+		}
+	}()
+	var intents []WarmIntent
+	if m.deps.WatchlistIntents != nil && cfg.Mode != "off" && !cfg.DisableSpeculation {
+		var err error
+		intents, err = m.deps.WatchlistIntents(ctx)
 		if err != nil {
 			return err
 		}
+		intents = slices.DeleteFunc(slices.Clone(intents), m.hasReceipt)
 		m.mu.Lock()
 		m.intentPass = len(intents) > 0
 		m.mu.Unlock()
@@ -530,22 +560,29 @@ func (m *Manager) pass(ctx context.Context) error {
 		maxTitles = 200
 	}
 	raw, _ := json.Marshal(cfg) // values, not pointer addresses
-	settings := string(raw)
+	settings := fmt.Sprintf("%x", sha256.Sum256(raw))
 	m.mu.Lock()
+	retryChanged := m.settings != settings && len(m.failed) > 0
 	if m.settings != settings {
 		m.failed = nil
 	}
 	for k, f := range m.failed {
-		keep := 2 * failureBackoff(f.count)
-		if f.need > 0 {
+		keep := 2 * failureBackoff(f.Count)
+		if f.Need > 0 {
 			keep = 48 * time.Hour // a pass can wait hours behind one long fill
 		}
-		if m.deps.Now().Sub(f.at) > keep {
+		if m.deps.Now().Sub(f.At) > keep {
 			delete(m.failed, k) // no longer a candidate: keep the map bounded
+			retryChanged = true
 		}
 	}
 	m.settings = settings
 	m.mu.Unlock()
+	defer func() {
+		if retryChanged {
+			passErr = errors.Join(passErr, m.save())
+		}
+	}()
 	// Retire excess reservations first, even while disabled/paused. Cached bytes
 	// become ordinary retention candidates, never a forced deletion.
 	snapshot := m.localStatus()
@@ -594,7 +631,13 @@ func (m *Manager) pass(ctx context.Context) error {
 		return errors.New("Waiting for a signed-in server owner")
 	}
 	m.state("selecting", "Blending catalogue demand with household viewing")
-	plan, err := m.selectCandidates(ctx, cfg, maxTitles)
+	if len(intents) > 0 && m.deps.WatchlistDefer != nil {
+		if err := m.deps.WatchlistDefer(ctx, intents); err != nil {
+			return err
+		}
+	}
+	plan, err := m.selectCandidates(ctx, cfg, maxTitles, intents...)
+	ackErr = errors.Join(ackErr, plan.CompletionError)
 	if err != nil {
 		return err
 	}
@@ -642,32 +685,33 @@ func (m *Manager) pass(ctx context.Context) error {
 		if ok && existing.ReleaseID != "" && existing.covers(prefix, m.deps.Cache.ReleaseBytes(existing.ReleaseID)) {
 			if candidate.intent != nil {
 				warmedByWatchlist[title.Key] = true
-				m.finishIntent(ctx, *candidate.intent)
+				ackErr = errors.Join(ackErr, m.finishIntent(ctx, *candidate.intent))
 			}
 			continue
 		}
 		m.mu.Lock()
 		f, waiting := m.failed[title.Key]
 		m.mu.Unlock()
-		if waiting && m.deps.Now().Before(f.at.Add(failureBackoff(f.count))) {
+		if waiting && m.deps.Now().Before(f.At.Add(failureBackoff(f.Count))) {
 			continue
 		}
 		// A reservation failure only applies to the coverage it was sized for.
-		if f.watchlist != prefix {
-			f.need = 0
+		if f.Watchlist != prefix {
+			f.Need = 0
 		}
 		// Resolving searches indexers and may grab an NZB. Skip a title that
 		// cannot be admitted even after evicting every lower-ranked entry:
 		// no source fits in its bare overhead, nor in less than the
 		// reservation its last source needed.
-		if _, err := m.victims(title.Key, max(minOverhead+1, f.need), limit, maxTitles, ranks); err != nil {
+		if _, err := m.victims(title.Key, max(minOverhead+1, f.Need), limit, maxTitles, ranks); err != nil {
 			if waiting {
 				m.mu.Lock()
-				f.at = m.deps.Now() // still waiting for room, not a new failure
+				f.At = m.deps.Now() // still waiting for room, not a new failure
 				m.failed[title.Key] = f
 				m.mu.Unlock()
+				retryChanged = true
 			}
-			m.deps.Logger.Debug("preload deferred until higher-ranked sources leave room", "key", title.Key, "need", max(minOverhead+1, f.need))
+			m.deps.Logger.Debug("preload deferred until higher-ranked sources leave room", "key", title.Key, "need", max(minOverhead+1, f.Need))
 			continue
 		}
 		if err := m.allowed(); err != nil {
@@ -694,7 +738,7 @@ func (m *Manager) pass(ctx context.Context) error {
 			err = m.save()
 			if err == nil && candidate.intent != nil {
 				warmedByWatchlist[title.Key] = true
-				m.finishIntent(ctx, *candidate.intent)
+				ackErr = errors.Join(ackErr, m.finishIntent(ctx, *candidate.intent))
 			}
 		}
 		cancel()
@@ -715,7 +759,9 @@ func (m *Manager) pass(ctx context.Context) error {
 			}
 		}
 	}
-	m.state("ready", "Catalogue pass finished; checking again in 15 minutes")
+	if ackErr == nil {
+		m.state("ready", "Catalogue pass finished; checking again in 15 minutes")
+	}
 	return nil
 }
 func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title, limit int64, maxTitles int, ranks map[core.RatingKey]int, shelf core.CacheShelfDetail) error {
@@ -926,6 +972,7 @@ func (m *Manager) loadDocument(b []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.items = map[core.RatingKey]Item{}
+	m.settings, m.failed, m.receipts = doc.Settings, doc.Failed, doc.Receipts
 	for _, it := range doc.Items {
 		if it.ReleaseID != "" && it.Size > 0 {
 			m.items[it.Key] = it

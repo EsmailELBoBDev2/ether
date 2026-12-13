@@ -3,6 +3,8 @@ package cachefill
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -21,13 +23,14 @@ type WarmIntent struct {
 
 func (m *Manager) watchlistCandidates(ctx context.Context, cfg config.Cache, intents []WarmIntent) ([]candidate, error) {
 	var out []candidate
+	var ackErr error
 	if m.deps.State == nil {
 		return out, nil
 	}
 	now := m.deps.Now()
 	for _, intent := range intents {
 		if intent.User.ID <= 0 {
-			m.finishIntent(ctx, intent)
+			ackErr = errors.Join(ackErr, m.finishIntent(ctx, intent))
 			continue
 		}
 		history, err := m.deps.State.History(ctx, intent.User.ID, time.Time{}, 2000)
@@ -72,18 +75,18 @@ func (m *Manager) watchlistCandidates(ctx context.Context, cfg config.Cache, int
 			}
 		}
 		if !active {
-			m.finishIntent(ctx, intent)
+			ackErr = errors.Join(ackErr, m.finishIntent(ctx, intent))
 			continue
 		}
 		title, err := m.deps.Catalog.CachedTitle(ctx, rootKey(intent.Key))
 		if err != nil || title == nil {
 			if title == nil && (err == nil || errors.Is(err, core.ErrNotFound)) {
-				m.finishIntent(ctx, intent)
+				ackErr = errors.Join(ackErr, m.finishIntent(ctx, intent))
 			}
 			continue
 		}
 		if title.Adult || !title.IsReleased(now) || (m.deps.Allowed != nil && !m.deps.Allowed(&intent.User, title)) {
-			m.finishIntent(ctx, intent)
+			ackErr = errors.Join(ackErr, m.finishIntent(ctx, intent))
 			continue
 		}
 		if title.Type == core.TypeShow {
@@ -98,7 +101,7 @@ func (m *Manager) watchlistCandidates(ctx context.Context, cfg config.Cache, int
 				return nil, err
 			}
 			if len(episodes) == 0 {
-				m.finishIntent(ctx, intent)
+				ackErr = errors.Join(ackErr, m.finishIntent(ctx, intent))
 				continue
 			}
 			if state, ok := m.deps.State.(interface {
@@ -120,7 +123,7 @@ func (m *Manager) watchlistCandidates(ctx context.Context, cfg config.Cache, int
 				}
 				episodes = unwatched
 				if len(episodes) == 0 {
-					m.finishIntent(ctx, intent)
+					ackErr = errors.Join(ackErr, m.finishIntent(ctx, intent))
 					continue
 				}
 			}
@@ -131,13 +134,67 @@ func (m *Manager) watchlistCandidates(ctx context.Context, cfg config.Cache, int
 		}
 		out = append(out, candidate{Title: *title, priority: 1, intent: &intent, Selection: Selection{Key: title.Key, Title: displayTitle(*title), Type: title.Type, Reason: "Watchlist", ReasonCodes: []string{"watchlist"}}})
 	}
-	return out, nil
+	return out, ackErr
 }
-func (m *Manager) finishIntent(ctx context.Context, intent WarmIntent) {
-	if m.deps.WatchlistDone != nil {
-		_ = m.deps.WatchlistDone(ctx, intent)
+
+var errWatchlistCompletion = errors.New("Could not update the watchlist warm queue")
+
+// A receipt carries only the identity needed to acknowledge a processed event.
+type warmReceipt struct {
+	UserID   int64          `json:"userId"`
+	Key      core.RatingKey `json:"key"`
+	Revision int64          `json:"revision"`
+}
+
+func (intent WarmIntent) receipt() warmReceipt {
+	return warmReceipt{UserID: intent.UserID, Key: intent.Key, Revision: intent.Revision}
+}
+
+func (m *Manager) hasReceipt(intent WarmIntent) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Contains(m.receipts, intent.receipt())
+}
+
+func (m *Manager) finishIntent(ctx context.Context, intent WarmIntent) error {
+	if m.deps.WatchlistDone == nil {
+		return nil
 	}
+	if err := m.deps.WatchlistDone(ctx, intent); err != nil {
+		m.mu.Lock()
+		m.receipts = append(m.receipts, intent.receipt())
+		m.mu.Unlock()
+		return errors.Join(fmt.Errorf("%w: %w", errWatchlistCompletion, err), m.save())
+	}
+	return nil
 }
+
+// Retry queue writes before planning, even if the completed download has
+// since left the shelf. A receipt can only consume the revision it handled.
+func (m *Manager) retryReceipts(ctx context.Context) error {
+	if m.deps.WatchlistDone == nil {
+		return nil
+	}
+	m.mu.Lock()
+	receipts := slices.Clone(m.receipts)
+	m.mu.Unlock()
+	var retryErr error
+	remaining := make([]warmReceipt, 0, len(receipts))
+	for _, r := range receipts {
+		if err := m.deps.WatchlistDone(ctx, WarmIntent{UserID: r.UserID, Key: r.Key, Revision: r.Revision}); err != nil {
+			remaining = append(remaining, r)
+			retryErr = errors.Join(retryErr, fmt.Errorf("%w: %w", errWatchlistCompletion, err))
+		}
+	}
+	if len(remaining) != len(receipts) {
+		m.mu.Lock()
+		m.receipts = remaining
+		m.mu.Unlock()
+		retryErr = errors.Join(retryErr, m.save())
+	}
+	return retryErr
+}
+
 func (m *Manager) enabled(c config.Cache) bool {
 	m.mu.Lock()
 	pending := m.intentPass

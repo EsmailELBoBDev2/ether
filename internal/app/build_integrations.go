@@ -29,7 +29,7 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 		Shared:            sharedShelf,
 		Allowed:           a.safety.Allowed,
 		WatchlistPosition: a.cacheWatchlistPosition,
-		WatchlistIntents:  a.cacheWatchlistIntents, WatchlistDone: a.cacheWatchlistDone,
+		WatchlistIntents:  a.cacheWatchlistIntents, WatchlistDone: a.cacheWatchlistDone, WatchlistDefer: a.cacheWatchlistDefer,
 		Catalog: a.catalog, Resolver: a.resolver, Engine: a.media, Cache: a.cache,
 		State: a.state, Household: a.cacheHousehold,
 		Config: a.runningCacheConfig, Owner: a.users.Owner,

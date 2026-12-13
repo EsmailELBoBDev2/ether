@@ -341,7 +341,7 @@ func TestWarmPriorityUnderTightBudget(t *testing.T) {
 		}
 		return nil
 	}
-	plan, err = m.selectCandidates(context.Background(), *c, 10)
+	plan, err = m.selectCandidates(context.Background(), *c, 10, intents...)
 	watchNext := core.EpisodeKey(20, 1, 3)
 	if err != nil || len(plan.Candidates) < 5 || plan.Candidates[0].Key != next || plan.Candidates[1].Key != pinned.Key || plan.Candidates[2].Key != watchNext || plan.Candidates[3].Key != older.Key {
 		t.Fatalf("watchlist priority/continuation: %+v %v", plan, err)

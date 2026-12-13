@@ -3,6 +3,7 @@ package cachefill
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -254,11 +255,11 @@ func TestFailedTitlesWithoutSourceDoNotFillTitleCap(t *testing.T) {
 	now := time.Now()
 	raw, _ := json.Marshal(*cfg)
 	m.mu.Lock()
-	m.settings = string(raw) // unchanged settings keep the failure backoff
+	m.settings = fmt.Sprintf("%x", sha256.Sum256(raw)) // unchanged settings keep the failure backoff
 	m.failed = map[core.RatingKey]failure{}
 	for _, k := range []core.RatingKey{core.MovieKey(1), core.MovieKey(2), core.MovieKey(3), core.MovieKey(50)} {
 		m.items[k] = Item{Key: k, Title: fmt.Sprint(k), State: "failed", Updated: now}
-		m.failed[k] = failure{count: 1, at: now} // still backing off
+		m.failed[k] = failure{Count: 1, At: now} // still backing off
 	}
 	m.mu.Unlock()
 	if err := m.pass(context.Background()); err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -562,7 +563,7 @@ func (e *Engine) executeRun(
 				"matched":   true,
 			}
 			step.Input = marshalJSONRaw(redactedEv)
-			if mode != modeDurable && cfg.Filter != nil && !cfg.Filter.IsEmpty() {
+			if mode != modeDurable && cfg.Filter != nil {
 				matched, trace, evalErr := EvalConditionGroup(*cfg.Filter, evalCtx)
 				if evalErr != nil {
 					return e.failStepOrRun(ctx, run, flow, st, &step, memSteps, node, evalErr, mode, persist)
@@ -766,7 +767,7 @@ func (e *Engine) executeRun(
 			}
 
 			var filterRaw json.RawMessage
-			if cfg.Filter != nil && !cfg.Filter.IsEmpty() {
+			if cfg.Filter != nil {
 				filterRaw, err = json.Marshal(cfg.Filter)
 				if err != nil {
 					return e.failStepOrRun(ctx, run, flow, st, &step, memSteps, node, err, mode, persist)
@@ -1226,10 +1227,13 @@ func computeDelayWakeAt(cfg DelayNodeConfig, ctx EvalContext, now time.Time) (ti
 			d = parsed
 		default:
 			ms, ok := asFloat(val)
-			if !ok {
+			if !ok || math.IsNaN(ms) {
 				return time.Time{}, 0, fmt.Errorf("flows: durationField %q must be a duration string or milliseconds", cfg.DurationField)
 			}
-			d = time.Duration(ms) * time.Millisecond
+			if ms > float64(MaxDelayDuration.Milliseconds()) {
+				return time.Time{}, 0, fmt.Errorf("flows: durationField exceeds maximum duration %s", MaxDelayDuration)
+			}
+			d = time.Duration(max(ms, 0)) * time.Millisecond
 		}
 		if d < 0 {
 			d = 0

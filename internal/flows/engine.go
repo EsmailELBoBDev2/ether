@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/jsonvalue"
 )
 
 const (
@@ -614,21 +615,14 @@ func (e *Engine) ingestEvent(ctx context.Context, ev events.Envelope, outboxID i
 		return 0, 0, err
 	}
 	for _, w := range waiters {
+		var filter *ConditionGroup
 		if len(strings.TrimSpace(string(w.Filter))) > 0 {
-			var fg ConditionGroup
-			if uErr := json.Unmarshal(w.Filter, &fg); uErr != nil {
+			if err := jsonvalue.Unmarshal(w.Filter, &filter); err != nil {
 				continue
 			}
-			if !fg.IsEmpty() {
-				ec, ecErr := getEvalCtx()
-				if ecErr != nil {
-					continue
-				}
-				ok, _, evalErr := EvalConditionGroup(fg, ec)
-				if evalErr != nil || !ok {
-					continue
-				}
-			}
+		}
+		if matched, _, err := evalOptionalFilter(filter, getEvalCtx); err != nil || !matched {
+			continue
 		}
 		matchedEv := ev
 		waiterCommits = append(waiterCommits, WaiterMatchCommit{
@@ -668,15 +662,8 @@ func (e *Engine) ingestEvent(ctx context.Context, ev events.Envelope, outboxID i
 					continue
 				}
 				// Trigger pre-filter: evaluate before touching DB or rate-limit tokens.
-				if cfg.Filter != nil && !cfg.Filter.IsEmpty() {
-					ec, ecErr := getEvalCtx()
-					if ecErr != nil {
-						continue
-					}
-					ok, _, evalErr := EvalConditionGroup(*cfg.Filter, ec)
-					if evalErr != nil || !ok {
-						continue
-					}
+				if matched, _, err := evalOptionalFilter(cfg.Filter, getEvalCtx); err != nil || !matched {
+					continue
 				}
 
 				runID := NewRunID()

@@ -181,6 +181,18 @@ type ConditionTrace struct {
 	Groups  []ConditionTrace `json:"groups,omitempty"`
 }
 
+// evalOptionalFilter matches a missing filter without building an evaluation context.
+func evalOptionalFilter(filter *ConditionGroup, context func() (EvalContext, error)) (bool, ConditionTrace, error) {
+	if filter == nil {
+		return true, ConditionTrace{}, nil
+	}
+	ec, err := context()
+	if err != nil {
+		return false, ConditionTrace{}, err
+	}
+	return EvalConditionGroup(*filter, ec)
+}
+
 // EvalConditionGroup evaluates g against ctx and returns the boolean verdict
 // along with a structured trace of every rule and nested group.
 func EvalConditionGroup(g ConditionGroup, ctx EvalContext) (bool, ConditionTrace, error) {
@@ -238,6 +250,7 @@ func EvalConditionGroup(g ConditionGroup, ctx EvalContext) (bool, ConditionTrace
 //   - "correlation.<path>" -> ctx.Correlation
 //   - "vars.<path>" -> ctx.Vars
 //   - "steps.<nodeId>.<path>" -> ctx.Steps[nodeId]
+//   - `steps."foo.bar".<path>` -> ctx.Steps["foo.bar"]
 //   - "trigger.<path>" -> ctx.Trigger
 //   - bare "<path>" (no recognized root) -> ctx.Payload
 func ResolvePath(path string, ctx EvalContext) (any, bool) {
@@ -282,17 +295,45 @@ func ResolvePath(path string, ctx EvalContext) (any, bool) {
 		if !hasRest || ctx.Steps == nil {
 			return nil, false
 		}
-		nodeID, sub, hasSub := strings.Cut(rest, ".")
-		stepMap, ok := ctx.Steps[nodeID]
-		if !ok {
-			return nil, false
-		}
-		if !hasSub {
-			return stepMap, true
-		}
-		return walkPath(stepMap, sub)
+		return resolveStepPath(ctx.Steps, rest)
 	default:
 		return walkPath(ctx.Payload, path)
+	}
+}
+
+func resolveStepPath(steps map[string]map[string]any, path string) (any, bool) {
+	if quoted, ok := strings.CutPrefix(path, `"`); ok {
+		nodeID, suffix, closed := strings.Cut(quoted, `"`)
+		step, exists := steps[nodeID]
+		if !closed || !exists {
+			return nil, false
+		}
+		if suffix == "" {
+			return step, true
+		}
+		if sub, dotted := strings.CutPrefix(suffix, "."); dotted {
+			return walkPath(step, sub)
+		}
+		return nil, false
+	}
+
+	// Give existing short-name paths priority. When they do not resolve,
+	// try longer node names at subsequent dots.
+	for end := 0; ; {
+		offset := strings.IndexByte(path[end:], '.')
+		if offset < 0 {
+			if step, ok := steps[path]; ok {
+				return step, true
+			}
+			return nil, false
+		}
+		dot := end + offset
+		if step, ok := steps[path[:dot]]; ok {
+			if value, found := walkPath(step, path[dot+1:]); found {
+				return value, true
+			}
+		}
+		end = dot + 1
 	}
 }
 

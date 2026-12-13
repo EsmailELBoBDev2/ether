@@ -289,6 +289,13 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 				return
 			}
 		}
+		// A supplied Cast token must authenticate on media reads just as it
+		// does on timeline and scrobble. Native loaders that omit it can still
+		// authenticate with a separate playback credential.
+		if frontend.IsDelegationCredential(strings.TrimSpace(pr.Token)) {
+			writeHTTPError(w, http.StatusUnauthorized)
+			return
+		}
 		authorized := s.authenticateStreamGrant(r, pr) || s.authenticateSessionRead(r, pr) || s.authenticateLiveGrant(r, pr) || s.authenticateDeliveryGrant(r, pr)
 		if !authorized {
 			if refetch, ok := s.authenticateManifestRefetch(r, pr); ok {

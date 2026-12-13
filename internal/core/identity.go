@@ -37,3 +37,9 @@ const APIKeyCredentialPrefix = "ek1_"
 
 // IsAPIKeyCredential reports whether a credential uses Ether's reserved API key prefix.
 func IsAPIKeyCredential(s string) bool { return strings.HasPrefix(s, APIKeyCredentialPrefix) }
+
+// DelegationCredentialPrefix reserves Ether-issued Plex transient tokens.
+const DelegationCredentialPrefix = "ether-cast-"
+
+// IsDelegationCredential reports whether a credential uses the Plex transient token prefix.
+func IsDelegationCredential(s string) bool { return strings.HasPrefix(s, DelegationCredentialPrefix) }

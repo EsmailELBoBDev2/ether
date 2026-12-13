@@ -11,8 +11,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-const delegationPrefix = "ether-cast-"
-
 // Plex cast receivers reuse the transient token for the whole playback session.
 const delegationTTL = 48 * time.Hour
 
@@ -34,7 +32,7 @@ var _ core.DelegationAuth = (*Service)(nil)
 // including when another cluster node receives the credential.
 func (s *Service) IssueDelegation(ctx context.Context, userID int64) (string, error) {
 	now := s.o.Now()
-	token := delegationPrefix + rand.Text()
+	token := core.DelegationCredentialPrefix + rand.Text()
 	result, err := s.db.ExecContext(ctx, `INSERT INTO auth_delegations(token_hash,user_id,expires_at)
  SELECT ?,id,? FROM auth_users WHERE id=? AND active=1 AND origin<>'dlna_guest'
  AND (SELECT COUNT(*) FROM auth_delegations WHERE user_id=? AND expires_at>?)<64`, HashToken(token), now.Add(delegationTTL).Unix(), userID, userID, now.Unix())

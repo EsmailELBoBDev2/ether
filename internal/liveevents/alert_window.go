@@ -28,6 +28,7 @@ const (
 type FeedPollResult struct {
 	Events      []core.LiveEvent
 	NextPollSec int
+	NextPollAt  time.Time
 }
 
 // AlertFeedPoller fetches schedule and active-window event updates from a
@@ -54,7 +55,7 @@ type trackedAlertWindow struct {
 type feedScheduleState struct {
 	schedule          []core.LiveEvent
 	matchedFavorites  []ParsedEntityKey
-	lastScheduleFetch time.Time
+	nextScheduleAt    time.Time
 	lastPoll          time.Time
 	nextPollAt        time.Time
 	consecutiveErrors int
@@ -249,9 +250,12 @@ func (s *AlertScheduler) Step(ctx context.Context) (nextWake time.Time, hasWake 
 
 		// 1. Schedule discovery: at most 1 fetch per feed per scheduleInterval (1h).
 		refreshed := false
-		if st.lastScheduleFetch.IsZero() || !now.Before(st.lastScheduleFetch.Add(s.scheduleInterval)) {
+		if !now.Before(st.nextScheduleAt) {
 			res, fetchErr := s.poller.FetchSchedule(ctx, fk.pluginID, fk.feedID, now.Add(-scheduleLookbackWindow), now.Add(scheduleLookaheadWindow))
-			st.lastScheduleFetch = now
+			st.nextScheduleAt = now.Add(s.scheduleInterval)
+			if fetchErr != nil && res.NextPollAt.After(now) {
+				st.nextScheduleAt = res.NextPollAt
+			}
 			if fetchErr == nil {
 				st.schedule = slices.Clone(res.Events)
 				refreshed = true
@@ -263,7 +267,7 @@ func (s *AlertScheduler) Step(ctx context.Context) (nextWake time.Time, hasWake 
 			s.ingestSchedule(ctx, fk, feedFavs, favs, st.schedule, now)
 			st.matchedFavorites = feedFavs
 		}
-		considerWake(st.lastScheduleFetch.Add(s.scheduleInterval))
+		considerWake(st.nextScheduleAt)
 
 		// 2. Active window check: poll ONLY events inside [start - 15m, final].
 		openIDs, earliestUpcoming := s.openAndUpcomingForFeed(fk, now)
@@ -285,7 +289,7 @@ func (s *AlertScheduler) Step(ctx context.Context) (nextWake time.Time, hasWake 
 		}
 
 		res, pollErr := s.poller.PollEvents(ctx, fk.pluginID, fk.feedID, openIDs)
-		pollInterval := s.effectivePollInterval(res.NextPollSec)
+		pollInterval := max(s.minPollInterval, effectivePollInterval(FeedInfo{}, res.NextPollSec))
 		s.mu.Lock()
 		if pollErr != nil {
 			st.consecutiveErrors++
@@ -294,7 +298,10 @@ func (s *AlertScheduler) Step(ctx context.Context) (nextWake time.Time, hasWake 
 			st.consecutiveErrors = 0
 		}
 		st.lastPoll = now
-		st.nextPollAt = s.now().Add(pollInterval)
+		st.nextPollAt = res.NextPollAt
+		if st.nextPollAt.IsZero() {
+			st.nextPollAt = s.now().Add(pollInterval)
+		}
 		scheduledNext = st.nextPollAt
 		s.mu.Unlock()
 
@@ -430,14 +437,6 @@ func (s *AlertScheduler) openAndUpcomingForFeed(fk feedKey, now time.Time) (open
 	}
 	sort.Strings(openIDs)
 	return openIDs, earliestUpcoming
-}
-
-func (s *AlertScheduler) effectivePollInterval(nextPollSec int) time.Duration {
-	d := time.Duration(nextPollSec) * time.Second
-	if d < s.minPollInterval {
-		return s.minPollInterval
-	}
-	return d
 }
 
 // ActiveWindowCount reports the number of currently tracked upcoming or open

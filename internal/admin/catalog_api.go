@@ -530,6 +530,7 @@ type titleDetail struct {
 	Status                 string   `json:"status,omitempty"`
 	Studios                []string `json:"studios,omitempty"`
 	Countries              []string `json:"countries,omitempty"`
+	IsReleased             bool     `json:"isReleased"`
 	ReleaseDate            string   `json:"releaseDate,omitempty"`
 	HomeRelease            string   `json:"homeReleaseDate,omitempty"`
 	HomeReleaseAgeAdmitted bool     `json:"homeReleaseAgeAdmitted,omitempty"`
@@ -583,13 +584,13 @@ func (h *Handler) handleCatalogTitle(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such title")
 		return
 	}
+	now := time.Now()
 	d := titleDetail{IMDBID: t.IDs.IMDB, TitleCard: CardFor(*t), Cast: people(t.Cast, 20), Directors: people(t.Directors, 5), Keywords: t.Keywords,
 		Tagline: t.Tagline, Language: t.Language, Status: t.Status, Studios: t.Studios, Countries: t.Countries,
-		ReleaseDate: airDate(t.Released), HomeRelease: airDate(t.HomeReleased), LastAirDate: airDate(t.LastAirDate),
+		IsReleased: t.IsReleased(now), ReleaseDate: airDate(t.Released), HomeRelease: airDate(t.HomeReleased), LastAirDate: airDate(t.LastAirDate),
 		Seasons: t.ChildCount, Episodes: t.LeafCount}
 	if !key.IsPluginKey() {
 		av := h.deps.Config.Get().Availability
-		now := time.Now()
 		d.HomeReleaseAgeAdmitted = av.ModeFor(string(t.Type)) == config.ModeDigital && catalog.HomeReleaseAgeAdmitted(t, now) && (!t.HomeReleaseChecked || t.HomeReleased.IsZero() || catalog.HomeReleaseAdmission(t.HomeReleased, av.HomeReleaseOffsetDays).After(now))
 	}
 	if t.OriginalTitle != t.Title {

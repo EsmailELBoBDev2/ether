@@ -29,9 +29,17 @@ type Recording struct {
 	Protect    bool      `json:"protect,omitempty"`
 	Programme  Programme `json:"programme"`
 	// Gaps counts interruptions during capture.
-	Gaps    int       `json:"gaps,omitempty"`
-	Created time.Time `json:"created"`
-	Updated time.Time `json:"updated"`
+	Gaps int `json:"gaps,omitempty"`
+	// MediaPrefix identifies the first bytes committed to this file across
+	// mounts where filesystem device and inode numbers may differ.
+	MediaPrefix *MediaPrefix `json:"mediaPrefix,omitempty"`
+	Created     time.Time    `json:"created"`
+	Updated     time.Time    `json:"updated"`
+}
+
+type MediaPrefix struct {
+	Size int    `json:"size"`
+	Hash string `json:"hash"`
 }
 
 // SaveRecording inserts or replaces a recording.
@@ -241,14 +249,29 @@ func deleteRecording(ctx context.Context, db execer, id string) error {
 // extends a lease the holder already has. Nodes sharing a database never
 // record the same job twice.
 func (s *Store) AcquireLease(ctx context.Context, jobID, holder string, until time.Time) (bool, error) {
-	now := s.now().UnixMilli()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO livetv_dvr_leases(job_id,holder,until_ms) VALUES(?,?,?)
-ON CONFLICT(job_id) DO UPDATE SET holder=excluded.holder,until_ms=excluded.until_ms,generation='' WHERE (livetv_dvr_leases.holder=excluded.holder AND livetv_dvr_leases.generation='') OR livetv_dvr_leases.until_ms<=?`, jobID, holder, until.UnixMilli(), now)
+	duration := until.Sub(s.now())
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err := s.lockJobLease(ctx, tx, jobID); err != nil {
+		return false, err
+	}
+	now, err := store.ClockMillis(ctx, store.DialectOf(s.db), tx)
+	if err != nil {
+		return false, err
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO livetv_dvr_leases(job_id,holder,until_ms) VALUES(?,?,?)
+ON CONFLICT(job_id) DO UPDATE SET holder=excluded.holder,until_ms=excluded.until_ms,generation='' WHERE (livetv_dvr_leases.holder=excluded.holder AND livetv_dvr_leases.generation='') OR livetv_dvr_leases.until_ms<=?`, jobID, holder, now+duration.Milliseconds(), now)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil {
+		return false, err
+	}
+	return n > 0, tx.Commit()
 }
 
 func (s *Store) ReleaseLease(ctx context.Context, jobID, holder string) error {

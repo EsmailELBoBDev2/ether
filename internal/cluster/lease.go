@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // DefaultUpdateLeaseTTL bounds how long a node may hold the update lease
@@ -19,18 +21,15 @@ var ErrVersionFailed = errors.New("cluster: this release was rolled back on anot
 
 // UpdateLease serialises self-updates across a cluster: a node installs a
 // release only while it holds the lease, so nodes restart one at a time.
-// The lease is one row (cluster_update_lease) taken with a conditional
-// upsert — free, expired or already ours — and renewed by the holder while
-// it drains, installs, restarts and confirms the new version. Times are
-// Unix milliseconds from the caller's clock (see Postgres for the clock
-// policy).
+// The lease is one row (cluster_update_lease). A node locks that row before
+// acquiring or renewing the lease. Times are Unix milliseconds from the
+// database clock.
 type UpdateLease struct {
 	DB     *sql.DB
 	NodeID string
 	// TTL is the lease lifetime from each acquisition or renewal
 	// (DefaultUpdateLeaseTTL).
 	TTL time.Duration
-	Now func() time.Time
 }
 
 // LeaseHolder describes the current lease.
@@ -39,13 +38,6 @@ type LeaseHolder struct {
 	Version    string    `json:"version"`
 	AcquiredAt time.Time `json:"acquiredAt"`
 	ExpiresAt  time.Time `json:"expiresAt"`
-}
-
-func (l *UpdateLease) now() time.Time {
-	if l.Now == nil {
-		return time.Now()
-	}
-	return l.Now()
 }
 
 func (l *UpdateLease) ttl() time.Duration {
@@ -60,27 +52,47 @@ func (l *UpdateLease) ttl() time.Duration {
 // unexpired lease, and ErrVersionFailed when version rolled back on some
 // node.
 func (l *UpdateLease) Acquire(ctx context.Context, version string) (bool, error) {
-	now := l.now()
-	nowMS, exp := now.UnixMilli(), now.Add(l.ttl()).UnixMilli()
-	res, err := l.DB.ExecContext(ctx, `INSERT INTO cluster_update_lease(id, node_id, version, acquired_at, expires_at, failed_version)
-VALUES (1, ?, ?, ?, ?, '')
-ON CONFLICT(id) DO UPDATE SET
-	acquired_at = CASE WHEN cluster_update_lease.node_id = excluded.node_id THEN cluster_update_lease.acquired_at ELSE excluded.acquired_at END,
-	node_id = excluded.node_id, version = excluded.version, expires_at = excluded.expires_at
-WHERE (cluster_update_lease.node_id = excluded.node_id OR cluster_update_lease.node_id = '' OR cluster_update_lease.expires_at < ?)
-	AND cluster_update_lease.failed_version <> excluded.version`,
-		l.NodeID, version, nowMS, exp, nowMS)
+	dialect := store.DialectOf(l.DB)
+	tx, err := l.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
-	if n, err := res.RowsAffected(); err != nil || n == 1 {
-		return n == 1, err
+	defer tx.Rollback()
+	// Ensure the singleton exists, then lock it before sampling time.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO cluster_update_lease(id) VALUES (1) ON CONFLICT(id) DO NOTHING`); err != nil {
+		return false, err
 	}
-	var failed string
-	if err := l.DB.QueryRowContext(ctx, `SELECT failed_version FROM cluster_update_lease WHERE id=1`).Scan(&failed); err == nil && failed != "" && failed == version {
-		return false, ErrVersionFailed
+	var node, failed string
+	var expires int64
+	err = tx.QueryRowContext(ctx, `SELECT node_id, failed_version, expires_at FROM cluster_update_lease WHERE id=1`+store.ForUpdate(dialect)).
+		Scan(&node, &failed, &expires)
+	if err != nil {
+		return false, err
 	}
-	return false, nil
+	if failed == version {
+		if failed != "" {
+			return false, ErrVersionFailed
+		}
+		return false, nil
+	}
+	now, err := store.ClockMillis(ctx, dialect, tx)
+	if err != nil {
+		return false, err
+	}
+	if node != l.NodeID && node != "" && expires > now {
+		return false, nil
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE cluster_update_lease SET
+	acquired_at=CASE WHEN node_id=? THEN acquired_at ELSE ? END,
+	node_id=?, version=?, expires_at=? WHERE id=1`,
+		l.NodeID, now, l.NodeID, version, now+l.ttl().Milliseconds())
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Release gives the lease back if this node holds it.
@@ -106,16 +118,13 @@ ON CONFLICT(id) DO UPDATE SET failed_version = excluded.failed_version,
 func (l *UpdateLease) Holder(ctx context.Context) (*LeaseHolder, error) {
 	var h LeaseHolder
 	var acq, exp int64
-	err := l.DB.QueryRowContext(ctx, `SELECT node_id, version, acquired_at, expires_at FROM cluster_update_lease WHERE id=1`).
+	err := l.DB.QueryRowContext(ctx, `SELECT node_id, version, acquired_at, expires_at FROM cluster_update_lease WHERE id=1 AND node_id<>'' AND expires_at > `+store.ClockMillisSQL(store.DialectOf(l.DB))).
 		Scan(&h.NodeID, &h.Version, &acq, &exp)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
-	}
-	if h.NodeID == "" || exp < l.now().UnixMilli() {
-		return nil, nil
 	}
 	h.AcquiredAt, h.ExpiresAt = time.UnixMilli(acq), time.UnixMilli(exp)
 	return &h, nil

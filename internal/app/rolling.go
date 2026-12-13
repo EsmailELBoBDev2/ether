@@ -58,7 +58,7 @@ func (c *clusterUpdates) AcquireUpdate(ctx context.Context, version string) (boo
 	// Another node's turn: report it. Otherwise only take the turn if a
 	// peer stays in service while this node restarts.
 	if h, err := c.lease.Holder(ctx); err == nil && h != nil && h.NodeID != "" &&
-		h.NodeID != c.a.cluster.Self().ID && time.Now().Before(h.ExpiresAt) {
+		h.NodeID != c.a.cluster.Self().ID {
 		return false, c.a.nodeName(ctx, h.NodeID), nil
 	}
 	if c.mustKeepServing(ctx) {
@@ -187,7 +187,7 @@ WHERE table_schema = current_schema() AND table_name = 'cluster_nodes' AND colum
 		if hasReport {
 			cols = `name, version, migrations`
 		}
-		rows, err := q.QueryContext(ctx, `SELECT `+cols+` FROM cluster_nodes WHERE id <> ? AND last_seen >= (CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000) AS BIGINT) - ?)`,
+		rows, err := q.QueryContext(ctx, `SELECT `+cols+` FROM cluster_nodes WHERE id <> ? AND last_seen >= (`+store.ClockMillisSQL(store.Postgres)+` - ?)`,
 			selfID, liveAfter.Milliseconds())
 		if err != nil {
 			return err

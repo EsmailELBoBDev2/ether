@@ -428,7 +428,7 @@ func insertJob(ctx context.Context, db execer, now time.Time, j *Job, planned bo
 
 // UpdateJob replaces a stored job.
 func (s *Store) UpdateJob(ctx context.Context, j *Job) error {
-	return updateJob(ctx, s.db, s.now(), j, false, "")
+	return updateJob(ctx, s.db, s.now(), j, "", "")
 }
 
 func (s *Store) updateUnleasedJob(ctx context.Context, j *Job, expected Job) error {
@@ -447,13 +447,13 @@ func (s *Store) updateUnleasedJob(ctx context.Context, j *Job, expected Job) err
 	if !sameScheduleRevision(current, expected) {
 		return core.ErrNotFound
 	}
-	if err := updateJob(ctx, tx, s.now(), j, true, expected.Status); err != nil {
+	if err := updateJob(ctx, tx, s.now(), j, store.ClockMillisSQL(store.DialectOf(s.db)), expected.Status); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func updateJob(ctx context.Context, db execer, now time.Time, j *Job, unleased bool, expected JobStatus) error {
+func updateJob(ctx context.Context, db execer, now time.Time, j *Job, leaseClockSQL string, expected JobStatus) error {
 	j.Updated = now.UTC()
 	data, err := json.Marshal(j)
 	if err != nil {
@@ -461,9 +461,9 @@ func updateJob(ctx context.Context, db execer, now time.Time, j *Job, unleased b
 	}
 	q := `UPDATE livetv_dvr_jobs SET rule_id=?,match_key=?,channel_id=?,start_ms=?,end_ms=?,status=?,data=?,updated_ms=? WHERE id=?`
 	args := []any{j.RuleID, j.MatchKey, j.Programme.ChannelID, j.Programme.Start.UnixMilli(), j.Programme.End.UnixMilli(), string(j.Status), string(data), j.Updated.UnixMilli(), j.ID}
-	if unleased {
-		q += ` AND status=? AND NOT EXISTS (SELECT 1 FROM livetv_dvr_leases WHERE job_id=livetv_dvr_jobs.id AND until_ms>?)`
-		args = append(args, expected, now.UnixMilli())
+	if leaseClockSQL != "" {
+		q += ` AND status=? AND NOT EXISTS (SELECT 1 FROM livetv_dvr_leases WHERE job_id=livetv_dvr_jobs.id AND until_ms>` + leaseClockSQL + `)`
+		args = append(args, expected)
 	}
 	res, err := db.ExecContext(ctx, q, args...)
 	if err != nil {
@@ -539,7 +539,7 @@ func (s *Store) CancelJob(ctx context.Context, id string) (Job, error) {
 			return j, err
 		}
 		var leased int
-		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_dvr_leases WHERE job_id=? AND until_ms>?`, id, s.now().UnixMilli()).Scan(&leased)
+		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_dvr_leases WHERE job_id=? AND until_ms>`+store.ClockMillisSQL(store.DialectOf(s.db)), id).Scan(&leased)
 		if err != nil {
 			return Job{}, err
 		}
@@ -587,7 +587,7 @@ func (s *Store) SetOneOffPadding(ctx context.Context, j Job) error {
 			return err
 		}
 		var leased int
-		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_dvr_leases WHERE job_id=? AND until_ms>?`, j.ID, s.now().UnixMilli()).Scan(&leased)
+		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_dvr_leases WHERE job_id=? AND until_ms>`+store.ClockMillisSQL(store.DialectOf(s.db)), j.ID).Scan(&leased)
 		if err != nil {
 			return err
 		}

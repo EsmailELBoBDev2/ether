@@ -207,7 +207,7 @@ WHERE id=? AND user_id=? AND NOT EXISTS
 	}
 	for i := range update {
 		j := &update[i]
-		if err := updateJob(ctx, tx, s.now(), j, true, currentStatus[j.ID]); err != nil {
+		if err := updateJob(ctx, tx, s.now(), j, store.ClockMillisSQL(store.DialectOf(s.db)), currentStatus[j.ID]); err != nil {
 			if errors.Is(err, core.ErrNotFound) {
 				return stale()
 			}

@@ -355,6 +355,7 @@ export function DebridSources({
     setError(null);
     try {
       await commit(list, index < providers.length ? t("Provider saved") : t("Provider added"));
+      if (savedProvider?.apiKey !== draft.apiKey) speedTest.forget();
       setEditing(null);
     } catch (e) {
       setError(e);
@@ -405,7 +406,18 @@ export function DebridSources({
   }
 
   const savedProvider = editing ? providers.find((p) => p.id === editing.draft.id) : undefined;
-  const speedTest = useProviderSpeed("debrid", savedProvider?.id);
+  const speedTest = useProviderSpeed(
+    "debrid",
+    savedProvider?.id,
+    JSON.stringify([
+      savedProvider?.id,
+      savedProvider?.kind,
+      savedProvider?.baseUrl,
+      savedProvider?.enabled,
+      debrid?.maxConnections,
+      debrid?.chunkBytes,
+    ]),
+  );
 
   if (config.error) return <ErrorPanel error={config.error} onRetry={() => void config.reload()} />;
   if (!cfg || !debrid) return <LoadingRows rows={3} />;

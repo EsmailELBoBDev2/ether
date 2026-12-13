@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,7 +46,7 @@ type Config struct {
 	Input       string        // local fixture path (required)
 	FFmpeg      string        // ffmpeg path/lookup hint; empty = Manager discovery
 	FFprobe     string        // ffprobe path/lookup hint
-	HWAccel     string        // none|auto|videotoolbox|nvenc|qsv|vaapi (default none)
+	HWAccel     string        // transcode.AccelModes() (default none)
 	Mode        string        // transcode|remux (default transcode)
 	Codec       string        // target video codec for transcode: h264|hevc (default h264)
 	MaxHeight   int           // 0 = source height
@@ -74,13 +75,13 @@ func (c Config) Normalized() Config {
 		c.Codec = "h264"
 	}
 	c.Codec = strings.ToLower(strings.TrimSpace(c.Codec))
-	if c.Concurrency <= 0 {
+	if c.Concurrency == 0 {
 		c.Concurrency = 1
 	}
-	if c.SegmentDur <= 0 {
+	if c.SegmentDur == 0 {
 		c.SegmentDur = 4 * time.Second
 	}
-	if c.Timeout <= 0 {
+	if c.Timeout == 0 {
 		c.Timeout = 10 * time.Minute
 	}
 	return c
@@ -88,14 +89,20 @@ func (c Config) Normalized() Config {
 
 // Validate reports configuration errors without touching any service.
 func (c Config) Validate() error {
+	if c.Concurrency != 0 && (c.Concurrency < 1 || c.Concurrency > 64) {
+		return fmt.Errorf("transcodebench: -concurrency %d out of range 1..64", c.Concurrency)
+	}
+	if c.SegmentDur != 0 && (c.SegmentDur < 500*time.Millisecond || c.SegmentDur > time.Minute) {
+		return fmt.Errorf("transcodebench: -segment-duration %s out of range 500ms..1m", c.SegmentDur)
+	}
+	if c.Timeout < 0 {
+		return errors.New("transcodebench: -timeout must be positive")
+	}
 	c = c.Normalized()
 	if strings.TrimSpace(c.Input) == "" {
 		return errors.New("transcodebench: -input is required")
 	}
-	switch c.HWAccel {
-	case transcode.AccelNone, "auto", "cpu", "software",
-		transcode.AccelVideoToolbox, transcode.AccelNVENC, transcode.AccelQSV, transcode.AccelVAAPI:
-	default:
+	if !slices.Contains(transcode.AccelModes(), c.HWAccel) {
 		return fmt.Errorf("transcodebench: unsupported -hwaccel %q", c.HWAccel)
 	}
 	switch c.Mode {
@@ -110,14 +117,8 @@ func (c Config) Validate() error {
 			return fmt.Errorf("transcodebench: unsupported -codec %q (want h264|hevc)", c.Codec)
 		}
 	}
-	if c.Concurrency < 1 || c.Concurrency > 64 {
-		return fmt.Errorf("transcodebench: -concurrency %d out of range 1..64", c.Concurrency)
-	}
 	if c.Duration <= 0 {
 		return errors.New("transcodebench: -duration must be > 0")
-	}
-	if c.SegmentDur < 500*time.Millisecond || c.SegmentDur > time.Minute {
-		return fmt.Errorf("transcodebench: -segment-duration %s out of range 500ms..1m", c.SegmentDur)
 	}
 	if c.MaxHeight < 0 || c.MaxHeight > 4320 {
 		return fmt.Errorf("transcodebench: -max-height %d out of range", c.MaxHeight)
@@ -381,6 +382,7 @@ func explicitDecision(mgr *transcode.Manager, info core.MediaInfo, cfg Config) (
 // happened; a non-nil error (and Result.Success == false) means the run
 // failed. The caller should exit nonzero whenever Success is false.
 func Run(ctx context.Context, cfg Config, log *slog.Logger) (*Result, error) {
+	validationErr := cfg.Validate()
 	cfg = cfg.Normalized()
 	res := &Result{SchemaVersion: SchemaVersion, Kind: "ether-transcodebench/result", StartedAt: time.Now()}
 	res.Config.Mode = cfg.Mode
@@ -409,8 +411,8 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) (*Result, error) {
 		return res, err
 	}
 
-	if err := cfg.Validate(); err != nil {
-		return fail(err)
+	if validationErr != nil {
+		return fail(validationErr)
 	}
 	fi, err := os.Stat(cfg.Input)
 	if err != nil || fi.IsDir() {
@@ -627,11 +629,7 @@ func firstSessionError(ss []SessionResult) string {
 }
 
 func isExplicitHW(hw string) bool {
-	switch strings.ToLower(hw) {
-	case transcode.AccelVideoToolbox, transcode.AccelNVENC, transcode.AccelQSV, transcode.AccelVAAPI:
-		return true
-	}
-	return false
+	return transcode.IsHardwareAccel(strings.ToLower(hw))
 }
 
 // runSession starts one HLS session and consumes segments through the real
@@ -739,15 +737,24 @@ func truncate(s string, n int) string {
 }
 
 // WriteResult writes res as indented JSON to path (atomically via rename).
-func WriteResult(path string, res *Result) error {
+func WriteResult(path string, res *Result) (err error) {
 	b, err := json.MarshalIndent(res, "", "  ")
 	if err != nil {
 		return err
 	}
 	b = append(b, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".transcodebench-result-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	_, writeErr := tmp.Write(b)
+	if err := errors.Join(writeErr, tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }

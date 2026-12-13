@@ -28,6 +28,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/subtext"
 	"github.com/braedonsaunders/ether/internal/ramcache"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // ErrTooManyTranscodes is returned by StartHLS when config MaxTranscodes
@@ -2503,24 +2504,11 @@ func (m *Manager) extractSubtitle(ctx context.Context, inputURL string, streamIn
 
 // tailWriter keeps the last 4 KiB written.
 type tailWriter struct {
-	mu  sync.Mutex
-	buf []byte
+	textclip.ByteTail
 }
 
 func (t *tailWriter) Write(b []byte) (int, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.buf = append(t.buf, b...)
-	if len(t.buf) > 4096 {
-		t.buf = t.buf[len(t.buf)-4096:]
-	}
-	return len(b), nil
-}
-
-func (t *tailWriter) String() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return string(t.buf)
+	return t.ByteTail.Write(b, 4<<10)
 }
 
 // AudioFallbackAvailable requires the actual AAC encoder and fragmented MP4

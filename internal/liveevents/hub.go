@@ -70,6 +70,7 @@ type cachedEvent struct {
 	feedID    string
 	feedKey   string
 	hash      string
+	revision  int64
 	fetchedAt time.Time
 	touchSeq  int64
 }
@@ -126,8 +127,13 @@ type Subscription struct {
 
 	sendMu       sync.Mutex
 	closed       bool
-	lastSentHash map[string]string
+	lastSentHash map[string]sentEvent
 	closeOnce    sync.Once
+}
+
+type sentEvent struct {
+	hash     string
+	revision int64
 }
 
 // Updates returns a channel delivering batches of changed live events.
@@ -169,13 +175,10 @@ func (s *Subscription) matches(feedKey, eventID string) bool {
 	return ok
 }
 
-func (s *Subscription) enqueueUpdates(batch []core.LiveEvent) {
-	if len(batch) == 0 {
-		return
-	}
-	s.sendMu.Lock()
-	defer s.sendMu.Unlock()
-	if s.closed {
+// enqueueUpdatesLocked queues an ordered batch without blocking the hub.
+// When the channel fills, keep the last accepted update for each pending ID.
+func (s *Subscription) enqueueUpdatesLocked(batch []core.LiveEvent) {
+	if s.closed || len(batch) == 0 {
 		return
 	}
 	select {
@@ -183,37 +186,40 @@ func (s *Subscription) enqueueUpdates(batch []core.LiveEvent) {
 		return
 	default:
 	}
-	// Channel full: coalesce oldest pending batch with the newest batch so the
-	// subscriber never stalls the hub and never drops the latest event state.
-	var merged []core.LiveEvent
-	select {
-	case prev := <-s.updates:
-		merged = mergeEventBatches(prev, batch)
-	default:
-		merged = batch
+	var pending eventBatch
+	pending.drain(s.updates)
+	pending.add(batch)
+	s.updates <- pending.events
+}
+
+type eventBatch struct {
+	events []core.LiveEvent
+	index  map[string]int
+}
+
+func (b *eventBatch) add(events []core.LiveEvent) {
+	if b.index == nil {
+		b.index = make(map[string]int, len(events))
 	}
-	select {
-	case s.updates <- merged:
-	default:
+	for _, ev := range events {
+		if idx, ok := b.index[ev.ID]; ok {
+			b.events[idx] = ev
+		} else {
+			b.index[ev.ID] = len(b.events)
+			b.events = append(b.events, ev)
+		}
 	}
 }
 
-func mergeEventBatches(older, newer []core.LiveEvent) []core.LiveEvent {
-	index := make(map[string]int, len(older)+len(newer))
-	out := make([]core.LiveEvent, 0, len(older)+len(newer))
-	for _, ev := range older {
-		index[ev.ID] = len(out)
-		out = append(out, ev)
-	}
-	for _, ev := range newer {
-		if idx, ok := index[ev.ID]; ok {
-			out[idx] = ev
-		} else {
-			index[ev.ID] = len(out)
-			out = append(out, ev)
+func (b *eventBatch) drain(updates <-chan []core.LiveEvent) {
+	for {
+		select {
+		case pending := <-updates:
+			b.add(pending)
+		default:
+			return
 		}
 	}
-	return out
 }
 
 // Hub caches live events from plugins, polls active feeds only while subscribed,
@@ -272,6 +278,7 @@ type Hub struct {
 	batchHooks          map[int64]func([]core.LiveEvent)
 	nextPollHookID      int64
 	pollHooks           map[int64]FeedPollHandler
+	publications        map[string][]func()
 	watchEnricher       WatchEnricher
 	detailWatchEnricher DetailWatchEnricher
 }
@@ -334,6 +341,7 @@ func NewHub(opts Options) *Hub {
 		runCancel:           runCancel,
 		leading:             opts.Cluster == nil,
 		feeds:               make(map[string]FeedInfo),
+		publications:        make(map[string][]func()),
 		events:              make(map[string]*cachedEvent),
 		eventTombstones:     make(map[string]eventTombstone),
 		feedEventCounts:     make(map[string]int),
@@ -863,8 +871,12 @@ func (h *Hub) GetEvents(ctx context.Context, viewer *core.Viewer, ids []string) 
 	if h == nil || h.source == nil {
 		return nil, ErrUnavailable
 	}
+	return h.prepareEventsForViewer(ctx, viewer, h.getRawEvents(ctx, ids)), nil
+}
+
+func (h *Hub) getRawEvents(ctx context.Context, ids []string) []core.LiveEvent {
 	if len(ids) == 0 {
-		return []core.LiveEvent{}, nil
+		return []core.LiveEvent{}
 	}
 	h.ensureFeedsLoaded(ctx)
 
@@ -943,7 +955,7 @@ func (h *Hub) GetEvents(ctx context.Context, viewer *core.Viewer, ids []string) 
 			out = append(out, ev)
 		}
 	}
-	return h.prepareEventsForViewer(ctx, viewer, out), nil
+	return out
 }
 
 // GetDetail returns the viewer-scoped, spoiler-filtered, watch-enriched detail
@@ -1257,7 +1269,7 @@ func (h *Hub) Subscribe(ctx context.Context, req SubscribeRequest) (*Subscriptio
 		feeds:          feeds,
 		eventIDs:       eventIDs,
 		updates:        make(chan []core.LiveEvent, defaultSubBuffer),
-		lastSentHash:   make(map[string]string),
+		lastSentHash:   make(map[string]sentEvent),
 	}
 
 	h.mu.Lock()
@@ -1311,97 +1323,70 @@ func (h *Hub) SubscriptionSnapshot(ctx context.Context, sub *Subscription) ([]co
 	}
 	sort.Strings(eventIDs)
 
-	seen := make(map[string]struct{})
-	var raw []core.LiveEvent
-
+	var raw eventBatch
 	for _, ref := range feedRefs {
-		fk := ref.String()
-		cached := h.cachedEventsForFeed(fk)
-		if len(cached) == 0 && h.source != nil {
-			if resp, err := h.FetchEvents(ctx, ref.PluginID, ref.FeedID, EventQuery{}); err == nil {
-				cached = resp.Events
-			}
+		resp, err := h.FetchEvents(ctx, ref.PluginID, ref.FeedID, EventQuery{})
+		if err != nil {
+			resp.Events = h.cachedEventsForFeed(ref.String())
 		}
-		for _, ev := range cached {
-			if _, dup := seen[ev.ID]; dup {
-				continue
-			}
-			seen[ev.ID] = struct{}{}
-			raw = append(raw, ev.Clone())
-		}
+		raw.add(resp.Events)
 	}
 
-	if len(eventIDs) > 0 {
-		var missing []string
-		h.mu.Lock()
-		for _, eid := range eventIDs {
-			if _, dup := seen[eid]; dup {
-				continue
-			}
-			if ce, ok := h.events[eid]; ok {
-				seen[eid] = struct{}{}
-				raw = append(raw, ce.event.Clone())
-			} else {
-				missing = append(missing, eid)
-			}
-		}
-		h.mu.Unlock()
-
-		if len(missing) > 0 && h.source != nil {
-			byFeed := make(map[FeedRef][]string)
-			for _, eid := range missing {
-				if p, f, lid, ok := core.ParseLiveEventID(eid); ok {
-					ref := FeedRef{PluginID: p, FeedID: f}
-					byFeed[ref] = append(byFeed[ref], lid)
-				}
-			}
-			for ref, lids := range byFeed {
-				if resp, err := h.FetchEvents(ctx, ref.PluginID, ref.FeedID, EventQuery{IDs: lids}); err == nil {
-					for _, ev := range resp.Events {
-						if _, dup := seen[ev.ID]; !dup {
-							seen[ev.ID] = struct{}{}
-							raw = append(raw, ev.Clone())
-						}
-					}
-				}
-			}
+	missing := make([]string, 0, len(eventIDs))
+	for _, id := range eventIDs {
+		if _, covered := raw.index[id]; !covered {
+			missing = append(missing, id)
 		}
 	}
+	raw.add(h.getRawEvents(ctx, missing))
 
-	sort.Slice(raw, func(i, j int) bool { return raw[i].ID < raw[j].ID })
-	if len(raw) == 0 {
-		return []core.LiveEvent{}, nil
+	revisions := make(map[string]int64, len(raw.events))
+	h.mu.Lock()
+	for i, ev := range raw.events {
+		if current := h.events[ev.ID]; current != nil {
+			raw.events[i] = current.event.Clone()
+			revisions[ev.ID] = current.revision
+		}
 	}
+	h.mu.Unlock()
 
-	var out []core.LiveEvent
+	out := raw.events
 	if sub.filterSpoilers && sub.invalidateOnly {
-		out = h.ApplySpoilers(ctx, sub.viewerWithID(), raw)
+		out = h.ApplySpoilers(ctx, sub.viewerWithID(), out)
 	} else if sub.filterSpoilers {
-		out = h.prepareEventsForViewer(ctx, sub.viewerWithID(), raw)
-	} else {
-		out = raw
+		out = h.prepareEventsForViewer(ctx, sub.viewerWithID(), out)
 	}
 
 	sub.sendMu.Lock()
-	// Merge any concurrent updates that raced with snapshot collection so the
-	// initial update frame carries the newest state without duplicate frames.
-	for {
-		select {
-		case pending := <-sub.updates:
-			out = mergeEventBatches(out, pending)
-		default:
-			goto drained
+	// A snapshot can see a committed revision before its queued publication.
+	// Preserve it when draining pending updates from before that commit.
+	var pending, merged eventBatch
+	pending.drain(sub.updates)
+	merged.add(out)
+	for _, ev := range pending.events {
+		sent := sub.lastSentHash[ev.ID]
+		if idx, included := merged.index[ev.ID]; included {
+			revision := revisions[ev.ID]
+			if revision != 0 && sent.revision != 0 {
+				if sent.revision < revision {
+					continue
+				}
+			} else if IsStaleUpdate(merged.events[idx].UpdatedAt, ev.UpdatedAt) {
+				continue
+			}
 		}
+		merged.add([]core.LiveEvent{ev})
+		revisions[ev.ID] = sent.revision
 	}
-drained:
+	out = merged.events
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	for _, ev := range out {
-		if len(sub.lastSentHash) >= maxSubSentHashes {
-			sub.lastSentHash = make(map[string]string)
-		}
-		sub.lastSentHash[ev.ID] = VisibleHash(ev)
+		sub.recordSentLocked(ev.ID, VisibleHash(ev), revisions[ev.ID])
 	}
 	sub.sendMu.Unlock()
+	if out == nil {
+		out = []core.LiveEvent{}
+	}
 	return out, nil
 }
 
@@ -1523,8 +1508,10 @@ func (h *Hub) RevealEvent(ctx context.Context, viewer *core.Viewer, eventID stri
 	feedKey := p + ":" + f
 
 	var cached *core.LiveEvent
+	var revision int64
 	h.mu.Lock()
 	if ce, exists := h.events[eventID]; exists {
+		revision = ce.revision
 		cp := ce.event.Clone()
 		// Advance updatedAt on the viewer's revealed copy so clients merging by
 		// updatedAt replace the previously spoiler-masked event immediately.
@@ -1547,17 +1534,8 @@ func (h *Hub) RevealEvent(ctx context.Context, viewer *core.Viewer, eventID stri
 		return nil, nil
 	}
 	ev := prepared[0]
-	visHash := VisibleHash(ev)
 	for _, sub := range targets {
-		sub.sendMu.Lock()
-		alreadySent := sub.lastSentHash[ev.ID] == visHash
-		if !alreadySent {
-			sub.lastSentHash[ev.ID] = visHash
-		}
-		sub.sendMu.Unlock()
-		if !alreadySent {
-			sub.enqueueUpdates([]core.LiveEvent{ev.Clone()})
-		}
+		h.deliverSubscription(sub, []core.LiveEvent{ev}, map[string]int64{ev.ID: revision})
 	}
 	return &ev, nil
 }
@@ -1573,7 +1551,7 @@ func (h *Hub) clearViewerSentHashes(viewerID int64) {
 	h.mu.Unlock()
 	for _, sub := range targets {
 		sub.sendMu.Lock()
-		sub.lastSentHash = make(map[string]string)
+		sub.lastSentHash = make(map[string]sentEvent)
 		sub.sendMu.Unlock()
 	}
 }
@@ -2140,6 +2118,12 @@ func (h *Hub) callFeedEvents(ctx context.Context, info FeedInfo, q EventQuery) (
 			return core.LiveEventsResponse{}, 0, fmt.Errorf("%w: invalid events payload: %v", ErrUnavailable, err)
 		}
 	}
+	wanted := make(map[string]struct{}, len(q.IDs))
+	for _, id := range q.IDs {
+		if id = strings.TrimSpace(id); id != "" {
+			wanted[core.NamespaceLiveEventID(info.PluginID, info.FeedID, id)] = struct{}{}
+		}
+	}
 	normalized := make([]core.LiveEvent, 0, len(out.Events))
 	now := h.clock.Now().UTC().Format(time.RFC3339)
 	for _, ev := range out.Events {
@@ -2147,6 +2131,9 @@ func (h *Hub) callFeedEvents(ctx context.Context, info FeedInfo, q EventQuery) (
 			continue
 		}
 		ev = NormalizeEvent(info.PluginID, info.FeedID, ev)
+		if _, match := wanted[ev.ID]; len(wanted) > 0 && !match {
+			continue
+		}
 		if ev.UpdatedAt == "" {
 			ev.UpdatedAt = now
 		}
@@ -2253,6 +2240,7 @@ func (h *Hub) commitEvents(pluginID, feedID string, events []core.LiveEvent, bro
 	now := h.clock.Now()
 
 	var changed []core.LiveEvent
+	revisions := make(map[string]int64)
 	var deltas []eventDelta
 	var hooks []ChangeHandler
 	var batchHooks []func([]core.LiveEvent)
@@ -2296,6 +2284,8 @@ func (h *Hub) commitEvents(pluginID, feedID string, events []core.LiveEvent, bro
 			}
 			prev.event = ev.Clone()
 			prev.hash = nextHash
+			prev.revision = h.cacheSeq
+			revisions[ev.ID] = h.cacheSeq
 			changed = append(changed, ev.Clone())
 		} else {
 			tombstone, evicted := h.eventTombstones[ev.ID]
@@ -2313,6 +2303,7 @@ func (h *Hub) commitEvents(pluginID, feedID string, events []core.LiveEvent, bro
 				feedID:    feedID,
 				feedKey:   feedKey,
 				hash:      nextHash,
+				revision:  h.cacheSeq,
 				fetchedAt: now,
 				touchSeq:  h.cacheSeq,
 			}
@@ -2320,6 +2311,7 @@ func (h *Hub) commitEvents(pluginID, feedID string, events []core.LiveEvent, bro
 			if unchanged {
 				continue
 			}
+			revisions[ev.ID] = h.cacheSeq
 			changed = append(changed, ev.Clone())
 			if len(h.changeHooks) != 0 {
 				deltas = append(deltas, eventDelta{next: ev})
@@ -2349,11 +2341,46 @@ func (h *Hub) commitEvents(pluginID, feedID string, events []core.LiveEvent, bro
 				}
 			}
 		}
+		pending, publishing := h.publications[feedKey]
+		h.publications[feedKey] = append(pending, func() {
+			h.publishEvents(pluginID, feedID, generation, broadcastCluster, changed, revisions, deltas, hooks, batchHooks, matchingSubs)
+		})
+		h.mu.Unlock()
+		if !publishing {
+			h.drainPublications(feedKey)
+		}
+	} else {
+		h.mu.Unlock()
 	}
-	h.mu.Unlock()
+	return changed, true
+}
 
-	if len(changed) == 0 {
-		return nil, true
+// Drain each feed in commit order without holding the cache lock across
+// callbacks. Ingestion can proceed even when an observer is still running.
+func (h *Hub) drainPublications(feedKey string) {
+	for {
+		h.mu.Lock()
+		pending := h.publications[feedKey]
+		if len(pending) == 0 {
+			delete(h.publications, feedKey)
+			h.mu.Unlock()
+			return
+		}
+		publish := pending[0]
+		pending[0] = nil
+		h.publications[feedKey] = pending[1:]
+		h.mu.Unlock()
+		publish()
+	}
+}
+
+func (h *Hub) publishEvents(pluginID, feedID string, generation uint64, broadcastCluster bool, changed []core.LiveEvent, revisions map[string]int64, deltas []eventDelta, hooks []ChangeHandler, batchHooks []func([]core.LiveEvent), matchingSubs []*Subscription) {
+	feedKey := pluginID + ":" + feedID
+	h.mu.Lock()
+	obsolete := generation != 0 && h.feeds[feedKey].generation != generation
+	h.mu.Unlock()
+	if obsolete {
+		return
 	}
 
 	// Notify raw transition observers.
@@ -2379,25 +2406,7 @@ func (h *Hub) commitEvents(pluginID, feedID string, events []core.LiveEvent, bro
 		} else if sub.filterSpoilers {
 			matched = h.prepareEventsForViewer(h.runCtx, sub.viewerWithID(), matched)
 		}
-		// Deduplicate against what this subscriber already saw (suppresses
-		// hidden-only changes for spoiler-free viewers).
-		var visible []core.LiveEvent
-		sub.sendMu.Lock()
-		for _, ev := range matched {
-			vh := VisibleHash(ev)
-			if prevHash, ok := sub.lastSentHash[ev.ID]; ok && prevHash == vh {
-				continue
-			}
-			if len(sub.lastSentHash) >= maxSubSentHashes {
-				sub.lastSentHash = make(map[string]string)
-			}
-			sub.lastSentHash[ev.ID] = vh
-			visible = append(visible, ev)
-		}
-		sub.sendMu.Unlock()
-		if len(visible) > 0 {
-			sub.enqueueUpdates(visible)
-		}
+		h.deliverSubscription(sub, matched, revisions)
 	}
 
 	if broadcastCluster {
@@ -2410,7 +2419,43 @@ func (h *Hub) commitEvents(pluginID, feedID string, events []core.LiveEvent, bro
 		}
 		fn(batch)
 	}
-	return changed, true
+}
+
+func (h *Hub) deliverSubscription(sub *Subscription, events []core.LiveEvent, revisions map[string]int64) {
+	hashes := make([]string, len(events))
+	for i, ev := range events {
+		hashes[i] = VisibleHash(ev)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	sub.sendMu.Lock()
+	defer sub.sendMu.Unlock()
+	if sub.closed {
+		return
+	}
+	var visible []core.LiveEvent
+	for i, ev := range events {
+		// An observer or viewer enrichment can finish after a newer commit.
+		// Reject the superseded payload before mutating the subscriber's hashes.
+		if current := h.events[ev.ID]; current != nil && current.revision > revisions[ev.ID] {
+			continue
+		}
+		sent := sub.lastSentHash[ev.ID]
+		revision := revisions[ev.ID]
+		if sent.revision > revision || sent.hash == hashes[i] {
+			continue
+		}
+		sub.recordSentLocked(ev.ID, hashes[i], revision)
+		visible = append(visible, ev)
+	}
+	sub.enqueueUpdatesLocked(visible)
+}
+
+func (s *Subscription) recordSentLocked(id, hash string, revision int64) {
+	if s.lastSentHash == nil || len(s.lastSentHash) >= maxSubSentHashes {
+		s.lastSentHash = make(map[string]sentEvent)
+	}
+	s.lastSentHash[id] = sentEvent{hash: hash, revision: revision}
 }
 
 func (h *Hub) cachedEventsForFeed(feedKey string) []core.LiveEvent {

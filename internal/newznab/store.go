@@ -374,6 +374,7 @@ func (c *Client) reserve(ctx context.Context, kind string) error {
 			return err
 		}
 	}
+	reserved = true
 	c.recordUsage(ctx, kind)
 	if !background && c.events != nil {
 		for _, bound := range ceilings {

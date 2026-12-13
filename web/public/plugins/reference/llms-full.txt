@@ -8815,7 +8815,7 @@ type PageMeta struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
-| `slot` | `string` | emitted (validation may require a value) | title.panel\|viewer.tab\|dashboard.panel\|actionMenu.* |
+| `slot` | `string` | emitted (validation may require a value) | title.panel\|title.detail\|viewer.tab\|dashboard.panel\|actionMenu.* |
 | `key` | `string` | emitted (validation may require a value) |  |
 | `label` | `string` | emitted (validation may require a value) |  |
 | `route` | `string` | may be omitted (see validation for conditions) |  |
@@ -8827,7 +8827,7 @@ type PageMeta struct {
 ``````
 // SlotMeta is one contributed console slot.
 type SlotMeta struct {
-	Slot   string `json:"slot"` // title.panel|viewer.tab|dashboard.panel|actionMenu.*
+	Slot   string `json:"slot"` // title.panel|title.detail|viewer.tab|dashboard.panel|actionMenu.*
 	Key    string `json:"key"`
 	Label  string `json:"label"`
 	Route  string `json:"route,omitempty"`
@@ -26235,7 +26235,8 @@ func checkRoutes(ctx context.Context, rep *Report, man plugins.Manifest, plug *w
 		})
 	}
 	for _, sl := range man.Ether.Contributes.Slots {
-		if strings.HasPrefix(sl.Slot, "actionMenu.") || sl.Slot == "command" {
+		// title.detail answers {"detail": ...} data for item pages, not a view.
+		if strings.HasPrefix(sl.Slot, "actionMenu.") || sl.Slot == "command" || sl.Slot == "title.detail" {
 			continue
 		}
 		route := sl.Route
@@ -30339,7 +30340,7 @@ func validateContributes(m Manifest, add func(string, string)) {
 
 ``````
 var knownSlots = map[string]bool{
-	"page": true, "title.panel": true, "viewer.tab": true,
+	"page": true, "title.panel": true, "title.detail": true, "viewer.tab": true,
 	"dashboard.panel": true, "actionMenu.title": true,
 	"actionMenu.viewer": true, "actionMenu.collection": true,
 	"actionMenu.release": true, "command": true,
@@ -86829,6 +86830,7 @@ export interface PageMeta {
 export type SlotKind =
   | "page"
   | "title.panel"
+  | "title.detail"
   | "viewer.tab"
   | "dashboard.panel"
   | "actionMenu.title"

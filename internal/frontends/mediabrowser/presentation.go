@@ -67,11 +67,22 @@ func (i *instance) applyListedRatings(item map[string]any, facts map[frontend.Ra
 }
 
 func (i *instance) applyOpenedDetail(r *http.Request, viewer *frontend.Viewer, item map[string]any, title frontend.Title) {
-	source, ok := i.host.Experience.(frontend.DetailFactsSource)
-	if !ok || r == nil || viewer == nil {
+	if r == nil || viewer == nil {
 		return
 	}
-	facts := source.DetailFacts(r.Context(), viewer, title)
-	applyDetailHeader(item, facts.Header)
-	applyRatingFacts(item, facts)
+	if source, ok := i.host.Experience.(frontend.DetailFactsSource); ok {
+		facts := source.DetailFacts(r.Context(), viewer, title)
+		applyDetailHeader(item, facts.Header)
+		applyRatingFacts(item, facts)
+	}
+	if i.host.TitleDetails != nil {
+		if details := i.host.TitleDetails.TitleDetails(r.Context(), viewer, title); len(details) > 0 {
+			item["Overview"] = frontend.AppendTitleDetailOverview(stringValue(item["Overview"]), details)
+		}
+	}
+}
+
+func stringValue(value any) string {
+	text, _ := value.(string)
+	return text
 }

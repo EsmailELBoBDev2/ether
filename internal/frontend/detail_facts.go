@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"context"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -33,4 +34,83 @@ type DetailFacts struct {
 type DetailFactsSource interface {
 	DetailFacts(context.Context, *core.Viewer, core.Title) DetailFacts
 	PageRatings(context.Context, *core.Viewer, []core.Title) map[core.RatingKey]DetailFacts
+}
+
+// TitleDetail is read-only, title-scoped enrichment supplied by an installed
+// plugin. It is requested only while rendering an item detail page; callers
+// may render its categories and descriptions in an overview or as structured
+// client data without changing the media server's stored metadata.
+type TitleDetail struct {
+	Key        string                `json:"key"`
+	Title      string                `json:"title"`
+	Summary    string                `json:"summary,omitempty"`
+	Source     string                `json:"source,omitempty"`
+	UpdatedAt  string                `json:"updatedAt,omitempty"`
+	Categories []TitleDetailCategory `json:"categories,omitempty"`
+}
+
+type TitleDetailCategory struct {
+	Key      string            `json:"key"`
+	Name     string            `json:"name"`
+	Severity string            `json:"severity,omitempty"`
+	Items    []TitleDetailItem `json:"items,omitempty"`
+}
+
+type TitleDetailItem struct {
+	Text    string `json:"text"`
+	Spoiler bool   `json:"spoiler,omitempty"`
+}
+
+// TitleDetailSource is optional and is consulted only for single-title detail
+// responses. Implementations should return cached data quickly.
+type TitleDetailSource interface {
+	TitleDetails(context.Context, *core.Viewer, core.Title) []TitleDetail
+}
+
+// TitleDetailOverview formats plugin detail data as one short line per
+// detail for media server clients that render the Overview field as plain
+// text: the detail's title and each category's level, e.g.
+// "Parents Guide: Severe violence & gore · Moderate sex & nudity".
+// Individual items are never included: plain-text clients cannot hide
+// spoilers, and the full list belongs in clients that render it (Vela).
+func TitleDetailOverview(details []TitleDetail) string {
+	const maxLine = 300
+	lines := make([]string, 0, len(details))
+	for _, detail := range details {
+		title := strings.TrimSpace(detail.Title)
+		if title == "" {
+			continue
+		}
+		parts := make([]string, 0, len(detail.Categories))
+		for _, category := range detail.Categories {
+			name := strings.TrimSpace(category.Name)
+			severity := strings.TrimSpace(category.Severity)
+			if name == "" || severity == "" || strings.EqualFold(severity, "none") || strings.EqualFold(severity, "unknown") {
+				continue
+			}
+			parts = append(parts, severity+" "+strings.ToLower(name))
+		}
+		if len(parts) == 0 {
+			continue
+		}
+		line := title + ": " + strings.Join(parts, " · ")
+		if r := []rune(line); len(r) > maxLine {
+			line = string(r[:maxLine-1]) + "…"
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// AppendTitleDetailOverview adds the compact guide block after existing
+// overview text and leaves the source string untouched when no detail exists.
+func AppendTitleDetailOverview(overview string, details []TitleDetail) string {
+	block := TitleDetailOverview(details)
+	if block == "" {
+		return overview
+	}
+	if strings.TrimSpace(overview) == "" {
+		return block
+	}
+	return strings.TrimRight(overview, "\r\n ") + "\n\n" + block
 }

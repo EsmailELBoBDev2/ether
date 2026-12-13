@@ -25,6 +25,24 @@ const (
 	vaapiRetryMax      = 2 * time.Minute
 )
 
+var errCalibrationDeferred = errors.New("hardware capacity unavailable for calibration")
+
+type calibrationCommands struct {
+	load     hardwareLoad
+	device   string
+	deferred bool
+}
+
+// Release the idle analysis slot before retrying so other analysis can run.
+func waitCalibrationRetry(ctx context.Context) {
+	timer := time.NewTimer(vaapiRetryMin)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+}
+
 type vaapiSpeedKey struct {
 	vaapiToneKey
 	input, output int
@@ -258,6 +276,10 @@ func (c *vaapiSpeedCache) demandLocked(key vaapiSpeedKey, sessionDemand bool) (v
 				// Retry this same pending entry on the next idle interval.
 				continue
 			}
+			if errors.Is(failure, errCalibrationDeferred) {
+				waitCalibrationRetry(c.ctx)
+				continue
+			}
 			c.mu.Lock()
 			entry.result = result
 			if result.incomplete {
@@ -340,7 +362,12 @@ func (c *vaapiSpeedCache) benchmark(ctx context.Context, key vaapiSpeedKey, meth
 
 func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey, method vaapiToneMethod, revision uint64, liveCalibration bool) (result vaapiSpeedResult, err error) {
 	var timeout error
+	var commands *calibrationCommands
 	defer func() {
+		if commands != nil && commands.deferred {
+			result, err = vaapiSpeedResult{}, errCalibrationDeferred
+			return
+		}
 		result.incomplete = timeout != nil || errors.Is(err, context.DeadlineExceeded)
 		if timeout != nil && !errors.Is(err, context.DeadlineExceeded) {
 			err = errors.Join(err, timeout)
@@ -372,6 +399,11 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 	}
 
 	w, h := (key.output*16+8)/9, key.output
+	// Both routes encode on the device. Charge the output being measured.
+	commands = &calibrationCommands{
+		load: hardwareLoad{width: w, height: h, tenBit: key.tenBit}, device: st.hw.Device,
+	}
+	d.calibration = commands
 	pic := picturePlan{w: w, h: h, tenBit: key.tenBit}
 	spec := runSpec{Accel: st.hw, Rate: rateControl{TargetKbps: 5000}}
 	codec := strings.TrimSuffix(key.encoder, "_"+st.hw.Name)
@@ -390,9 +422,6 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 		}
 		args = append(args, "-i", sample, "-vf", chain, "-an")
 		args = append(args, encode...)
-		routeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		start := time.Now()
 		parser := progressParser{}
 		var final Progress
 		progress := &lineWriter{fn: func(line string) {
@@ -400,9 +429,8 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 				final = report
 			}
 		}}
-		err := d.testRunWithOutput(routeCtx, append(args, "-progress", "pipe:1", "-f", "null", "-"), progress)
-		elapsed := time.Since(start)
-		if routeCtx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded) {
+		elapsed, err := d.testRunTimed(ctx, append(args, "-progress", "pipe:1", "-f", "null", "-"), progress, 5*time.Second)
+		if errors.Is(err, context.DeadlineExceeded) {
 			timeout = fmt.Errorf("measure tone-map route: %w", context.DeadlineExceeded)
 			return 0, errors.Join(err, timeout)
 		}

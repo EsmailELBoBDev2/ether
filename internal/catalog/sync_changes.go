@@ -107,12 +107,7 @@ func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv boo
 		}
 	}
 	result, refreshErr := c.refreshChanged(ctx, tv, work)
-	state.Deferred = state.Deferred[:0]
-	for _, id := range work {
-		if result[id] == refreshDeferred {
-			state.Deferred = append(state.Deferred, id)
-		}
-	}
+	state.Deferred = retryableIDs(result, work, func(id int64) int64 { return id })
 	rawState, err := json.Marshal(state)
 	if err != nil {
 		return err

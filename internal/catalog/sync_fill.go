@@ -47,18 +47,28 @@ const bulkFillGap = 2000
 
 // fillState is the backlog left for fillLoop.
 type fillState struct {
+	batch   sync.Mutex // separates a background batch from a foreground pass
 	mu      sync.Mutex
 	backlog map[bool][]uint64 // by tv; packFill, most popular first
-	missed  map[core.RatingKey]bool
+	retryAt map[bool]time.Time
+	day     map[bool]time.Time
+	missed  map[bool]map[int64]bool
 	wake    chan struct{}
 }
 
-func (f *fillState) set(tv bool, v []uint64) {
+const fillRetryDelay = time.Minute
+
+func (f *fillState) set(tv bool, v []uint64, retry bool) {
 	f.mu.Lock()
 	if f.backlog == nil {
 		f.backlog = map[bool][]uint64{}
+		f.retryAt = map[bool]time.Time{}
 	}
 	f.backlog[tv] = v
+	delete(f.retryAt, tv)
+	if retry {
+		f.retryAt[tv] = time.Now().Add(fillRetryDelay)
+	}
 	wake := f.wake
 	f.mu.Unlock()
 	if wake != nil && len(v) > 0 {
@@ -69,21 +79,28 @@ func (f *fillState) set(tv bool, v []uint64) {
 	}
 }
 
-// take removes up to n ids of one type, movies first.
-func (f *fillState) take(n int) (bool, []uint64) {
+// take removes up to n ready IDs, or returns the delay until one type is ready.
+func (f *fillState) take(n int) (bool, []uint64, time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	var wait time.Duration
 	for _, tv := range []bool{false, true} {
 		v := f.backlog[tv]
 		if len(v) == 0 {
 			continue
 		}
+		if delay := time.Until(f.retryAt[tv]); delay > 0 {
+			if wait == 0 || delay < wait {
+				wait = delay
+			}
+			continue
+		}
 		n = min(n, len(v))
 		out := append([]uint64(nil), v[:n]...)
 		f.backlog[tv] = v[n:]
-		return tv, out
+		return tv, out, 0
 	}
-	return false, nil
+	return false, nil, wait
 }
 
 func (f *fillState) pending() int {
@@ -92,19 +109,35 @@ func (f *fillState) pending() int {
 	return len(f.backlog[false]) + len(f.backlog[true])
 }
 
-func (f *fillState) miss(k core.RatingKey) {
+func (f *fillState) resetMisses(tv bool, day time.Time, full bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.missed == nil || len(f.missed) >= 100000 {
-		f.missed = map[core.RatingKey]bool{}
+	if f.day == nil {
+		f.day = map[bool]time.Time{}
+		f.missed = map[bool]map[int64]bool{}
 	}
-	f.missed[k] = true
+	if full || !day.Equal(f.day[tv]) {
+		delete(f.missed, tv)
+		f.day[tv] = day
+	}
 }
 
-func (f *fillState) wasMissed(k core.RatingKey) bool {
+func (f *fillState) miss(tv bool, id int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.missed[k]
+	if f.missed == nil {
+		f.missed = map[bool]map[int64]bool{}
+	}
+	if f.missed[tv] == nil || len(f.missed[tv]) >= 50000 {
+		f.missed[tv] = map[int64]bool{}
+	}
+	f.missed[tv][id] = true
+}
+
+func (f *fillState) wasMissed(tv bool, id int64) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.missed[tv][id]
 }
 
 // FillPending is how many export ids the mirror still has to fetch.
@@ -119,38 +152,53 @@ func (c *Catalog) fillLoop(ctx context.Context) {
 	wake := c.fill.wake
 	c.fill.mu.Unlock()
 	for ctx.Err() == nil {
+		c.fill.batch.Lock()
 		if c.syncing.Load() {
+			c.fill.batch.Unlock()
 			if !sleepCtx(ctx, 5*time.Second) {
 				return
 			}
 			continue
 		}
-		tv, chunk := c.fill.take(500)
-		if len(chunk) == 0 {
-			select {
-			case <-ctx.Done():
-				return
-			case <-wake:
-			}
+		tv, chunk, delay := c.fill.take(500)
+		if len(chunk) > 0 {
+			c.fillBatch(ctx, tv, chunk)
+			c.fill.batch.Unlock()
 			continue
 		}
-		if !c.demanded(tv) {
-			c.fill.set(tv, nil) // the last library for this type is gone
-			continue
+		c.fill.batch.Unlock()
+		var retry <-chan time.Time
+		var timer *time.Timer
+		if delay > 0 {
+			timer = time.NewTimer(delay)
+			retry = timer.C
 		}
-		result, err := c.fillByID(ctx, tv, chunk, false)
-		if err != nil && ctx.Err() == nil {
-			c.log.Warn("catalog: fill titles from the TMDB export", "tv", tv, "err", err)
-			// Put unfinished work back and wait: TMDB is down or the disk is full.
-			chunk = deferredFill(chunk, result)
-			c.fill.mu.Lock()
-			c.fill.backlog[tv] = append(chunk, c.fill.backlog[tv]...)
-			c.fill.mu.Unlock()
-			if !sleepCtx(ctx, time.Minute) {
-				return
-			}
+		select {
+		case <-ctx.Done():
+		case <-wake:
+		case <-retry:
+		}
+		if timer != nil {
+			timer.Stop()
 		}
 	}
+}
+
+func (c *Catalog) fillBatch(ctx context.Context, tv bool, chunk []uint64) {
+	if !c.demanded(tv) {
+		c.fill.set(tv, nil, false)
+		return
+	}
+	result, err := c.fillByID(ctx, tv, chunk, false)
+	pending := retryableIDs(result, chunk, fillID)
+	if len(pending) == 0 {
+		return
+	}
+	c.log.Warn("catalog: titles still needed from the TMDB export", "tv", tv, "pending", len(pending), "err", err)
+	c.fill.mu.Lock()
+	defer c.fill.mu.Unlock()
+	c.fill.backlog[tv] = append(pending, c.fill.backlog[tv]...)
+	c.fill.retryAt[tv] = time.Now().Add(fillRetryDelay)
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {
@@ -164,20 +212,9 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// deferredFill keeps deferred export IDs in their original priority order.
-func deferredFill(ids []uint64, result refreshResult) []uint64 {
-	out := ids[:0]
-	for _, v := range ids {
-		if result[fillID(v)] == refreshDeferred {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
 // fillByID fetches and stores IDs (packFill values), overlapping fetching with
-// batched writes. Export fills remember 404s for the life of the process. A
-// change event checks the provider again because the title may have returned.
+// batched writes. Export fills remember 404s for the current export day.
+// Change events always check the provider again.
 func (c *Catalog) fillByID(ctx context.Context, tv bool, ids []uint64, changed bool) (refreshResult, error) {
 	if len(ids) == 0 || !c.TMDBConfigured() || !c.demanded(tv) {
 		return nil, ctx.Err()
@@ -200,7 +237,7 @@ func (c *Catalog) fillByID(ctx context.Context, tv bool, ids []uint64, changed b
 			for id := range jobs {
 				var t core.Title
 				var err error
-				if !changed && c.fill.wasMissed(titleKey(tv, id)) {
+				if !changed && c.fill.wasMissed(tv, id) {
 					err = core.ErrNotFound
 				} else {
 					t, err = c.fetchSummary(ctx, tv, id)
@@ -235,8 +272,8 @@ func (c *Catalog) fillByID(ctx context.Context, tv bool, ids []uint64, changed b
 		}
 		switch {
 		case errors.Is(r.err, core.ErrNotFound):
-			if !changed && !c.fill.wasMissed(titleKey(tv, r.id)) {
-				c.fill.miss(titleKey(tv, r.id))
+			if !changed && !c.fill.wasMissed(tv, r.id) {
+				c.fill.miss(tv, r.id)
 			}
 			result[r.id] = refreshRemoved
 		case r.err != nil:
@@ -279,11 +316,8 @@ func (c *Catalog) fetchSummary(ctx context.Context, tv bool, id int64) (core.Tit
 		if err != nil {
 			return core.Title{}, err
 		}
-		if core.MetadataRefreshRequested(ctx) && (d == nil || d.ID != id) {
+		if d == nil || d.ID != id {
 			return core.Title{}, fmt.Errorf("catalog: invalid TV summary for %d", id)
-		}
-		if d.ID == 0 {
-			return core.Title{}, fmt.Errorf("%w: tv %d", core.ErrNotFound, id)
 		}
 		return c.tvSummaryToTitle(ctx, d), nil
 	}
@@ -297,11 +331,8 @@ func (c *Catalog) fetchSummary(ctx context.Context, tv bool, id int64) (core.Tit
 	if err != nil {
 		return core.Title{}, err
 	}
-	if core.MetadataRefreshRequested(ctx) && (d == nil || d.ID != id) {
+	if d == nil || d.ID != id {
 		return core.Title{}, fmt.Errorf("catalog: invalid movie summary for %d", id)
-	}
-	if d.ID == 0 {
-		return core.Title{}, fmt.Errorf("%w: movie %d", core.ErrNotFound, id)
 	}
 	return c.movieSummaryToTitle(ctx, d), nil
 }

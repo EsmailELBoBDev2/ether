@@ -18,6 +18,17 @@ const (
 // This also covers work the batch never started after cancellation.
 type refreshResult map[int64]refreshOutcome
 
+// retryableIDs preserves the input order, including work the batch could not start.
+func retryableIDs[T any](result refreshResult, work []T, id func(T) int64) []T {
+	var pending []T
+	for _, item := range work {
+		if result[id(item)] == refreshDeferred {
+			pending = append(pending, item)
+		}
+	}
+	return pending
+}
+
 type refreshFailures struct {
 	count int
 }

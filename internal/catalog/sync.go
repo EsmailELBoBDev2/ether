@@ -365,6 +365,8 @@ func (c *Catalog) reserveSync(ctx context.Context) (func(), error) {
 }
 
 func (c *Catalog) runSync(ctx context.Context, full bool) error {
+	c.fill.batch.Lock()
+	defer c.fill.batch.Unlock()
 	ctx = tmdb.Background(ctx)
 	trigger := "scheduled"
 	if full {
@@ -386,7 +388,7 @@ func (c *Catalog) runSync(ctx context.Context, full bool) error {
 		var resumeCtx context.Context
 		resumeCtx, err = c.resumeSync(ctx)
 		if err == nil {
-			err = c.syncLocked(resumeCtx)
+			err = c.syncLocked(resumeCtx, full)
 		}
 	}
 	if err == nil {
@@ -500,17 +502,18 @@ func (c *Catalog) clearSyncError(ctx context.Context) {
 //
 // Then /changes refreshes stored titles TMDB edited, stored titles whose
 // release date has passed are promoted, and the live release feeds run.
-func (c *Catalog) syncLocked(ctx context.Context) error {
+func (c *Catalog) syncLocked(ctx context.Context, full bool) error {
 	if k, ok := c.tmdb().(interface{ HasKey() bool }); ok && !k.HasKey() {
 		return tmdb.ErrNoKey // before any download: a fresh install waits for setup
 	}
 	cfg := c.config()
 	demand := c.tmdbDemand()
+	var fillErr error
 	for _, tv := range []bool{false, true} {
 		if !demand.of(tv) {
 			// No library draws on this type: drop its queued fill; a
 			// library added later brings the type back with a fresh pass.
-			c.fill.set(tv, nil)
+			c.fill.set(tv, nil, false)
 			continue
 		}
 		typ := "movie"
@@ -528,6 +531,7 @@ func (c *Catalog) syncLocked(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		c.fill.resetMisses(tv, pass.day, full)
 		stored := map[int64]bool{}
 		note := func(t core.Title) { stored[t.IDs.TMDB] = true }
 		if cfg.MinVotes > 0 {
@@ -551,21 +555,26 @@ func (c *Catalog) syncLocked(ctx context.Context) error {
 		if len(now) > 0 {
 			c.log.Info("catalog: fill backlog", "type", typ, "batch", len(now), "remaining", len(backlog)-len(now))
 		}
-		if _, err := c.fillByID(ctx, tv, now, false); err != nil {
-			return err
+		result, err := c.fillByID(ctx, tv, now, false)
+		pending := retryableIDs(result, now, fillID)
+		c.fill.set(tv, append(pending, backlog[len(now):]...), len(pending) > 0)
+		if err != nil {
+			return errors.Join(fillErr, err)
 		}
-		c.fill.set(tv, append([]uint64(nil), backlog[len(now):]...))
+		if len(pending) > 0 {
+			fillErr = errors.Join(fillErr, fmt.Errorf("Some titles could not be checked. The server will try again. (%d %s)", len(pending), typ))
+		}
 	}
 	if err := c.syncChanges(ctx); err != nil {
-		return err
+		return errors.Join(fillErr, err)
 	}
 	if _, err := c.promoteReleased(ctx); err != nil {
-		return err
+		return errors.Join(fillErr, err)
 	}
 	c.syncNewReleases(ctx)
 	// Promotion is part of sync. An owner save can queue the separate
 	// re-tier when stricter limits should be applied to stored titles.
-	return nil
+	return fillErr
 }
 
 // dropStored removes the ids a walk stored from a fill backlog.

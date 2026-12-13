@@ -39,6 +39,15 @@ func (a *App) buildExtras() {
 		HTTP:     a.opts.plextvHTTP,
 		Token:    plexToken,
 		ClientID: clientID,
+		CachedGUID: func(ctx context.Context, key core.RatingKey) string {
+			a.plexMetaMu.Lock()
+			pg := a.plexGUID
+			a.plexMetaMu.Unlock()
+			if pg == nil {
+				return ""
+			}
+			return pg.PeekCached(ctx, key)
+		},
 		ResolveGUID: func(ctx context.Context, key core.RatingKey) (string, error) {
 			if plexToken() == "" {
 				return "", nil

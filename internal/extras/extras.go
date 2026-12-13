@@ -366,10 +366,15 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 	}
 	cacheKey := fmt.Sprintf("v2|%s|%s|%t|%t|%s|%d|%d|%d",
 		parent.Key.String(), iso, discoverOn, cmdOn, parent.Type, tmdbID, parent.Season, parent.Episode)
+	discoverHex := ""
 	if discoverOn {
 		// Discover resolves the parent rating key against these catalogue IDs.
 		ids, _ := json.Marshal([]core.IDs{parent.IDs, parent.ShowIDs})
 		cacheKey += "|" + string(ids)
+		if discover, ok := s.discover.(*PlexDiscover); ok && discover.cachedGUID != nil {
+			discoverHex = extractDiscoverHex(discover.cachedGUID(ctx, parent.Key))
+			cacheKey += "|plex=" + discoverHex
+		}
 	}
 	if includeClientYouTube {
 		cacheKey += fmt.Sprintf("|client-youtube=%t", clientOnly)
@@ -418,7 +423,7 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 				defer s.listWG.Done()
 				bg, cancel := context.WithTimeout(s.themeCtx, listFetchTimeout)
 				defer cancel()
-				flight.extras, flight.err = s.fetchAndStoreList(bg, &owned, lang, iso, discoverOn, cmdOn, clientOnly, cacheKey, publication, generation)
+				flight.extras, flight.err = s.fetchAndStoreList(bg, &owned, lang, iso, discoverOn, cmdOn, clientOnly, cacheKey, discoverHex, publication, generation)
 				s.mu.Lock()
 				delete(s.listFlights, cacheKey)
 				s.mu.Unlock()
@@ -448,7 +453,7 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 
 	publication, generation := s.beginListFetchLocked(cacheKey)
 	s.mu.Unlock()
-	return s.fetchAndStoreList(ctx, parent, lang, iso, discoverOn, cmdOn, clientOnly, cacheKey, publication, generation)
+	return s.fetchAndStoreList(ctx, parent, lang, iso, discoverOn, cmdOn, clientOnly, cacheKey, discoverHex, publication, generation)
 }
 
 func (s *Service) beginListFetchLocked(key string) (*listPublication, uint64) {
@@ -465,7 +470,7 @@ func (s *Service) beginListFetchLocked(key string) (*listPublication, uint64) {
 	return p, p.latest
 }
 
-func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lang, iso string, discoverOn, cmdOn, clientOnly bool, cacheKey string, publication *listPublication, generation uint64) ([]Extra, error) {
+func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lang, iso string, discoverOn, cmdOn, clientOnly bool, cacheKey, discoverHex string, publication *listPublication, generation uint64) ([]Extra, error) {
 	defer func() {
 		s.mu.Lock()
 		publication.active--
@@ -478,9 +483,21 @@ func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lan
 	var out []Extra
 	sourcesTried := 0
 	sourcesFailed := 0
+	cacheResult := true
 	if discoverOn {
 		sourcesTried++
-		ds, err := s.discover.List(ctx, parent)
+		var ds []Extra
+		var err error
+		if discover, ok := s.discover.(*PlexDiscover); ok {
+			ds, err = discover.list(ctx, parent, discoverHex)
+			if discover.cachedGUID != nil && discoverHex == "" && len(ds) != 0 {
+				// The first resolution moved this title to a mapped cache key.
+				// Keep its playable item keys, leaving the mapped list to its own fetch.
+				cacheResult = false
+			}
+		} else {
+			ds, err = s.discover.List(ctx, parent)
+		}
 		if err != nil {
 			sourcesFailed++
 			s.log.Debug("plex discover extras", "key", parent.Key, "err", err)
@@ -537,10 +554,14 @@ func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lan
 		ttl = s.emptyTTL
 	}
 	expires := now.Add(ttl)
-	s.putListLocked(cacheKey, out, expires)
+	storeKey := ""
+	if cacheResult {
+		s.putListLocked(cacheKey, out, expires)
+		storeKey = cacheKey
+	}
 	s.mu.Unlock()
 
-	s.saveListDB(ctx, cacheKey, parent.Key, out, now, expires)
+	s.saveListDB(ctx, storeKey, parent.Key, out, now, expires)
 	return out, nil
 }
 

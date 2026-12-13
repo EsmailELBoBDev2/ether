@@ -160,12 +160,14 @@ func (s *Service) saveListDB(ctx context.Context, cacheKey string, parentKey cor
 		return
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO extras_lists(cache_key, parent_key, payload, updated_at, expires_at) VALUES(?,?,?,?,?)
-		 ON CONFLICT(cache_key) DO UPDATE SET parent_key=excluded.parent_key, payload=excluded.payload, updated_at=excluded.updated_at, expires_at=excluded.expires_at`,
-		cacheKey, int64(parentKey), string(payload), now.Unix(), expires.Unix(),
-	); err != nil {
-		return
+	if cacheKey != "" {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO extras_lists(cache_key, parent_key, payload, updated_at, expires_at) VALUES(?,?,?,?,?)
+			 ON CONFLICT(cache_key) DO UPDATE SET parent_key=excluded.parent_key, payload=excluded.payload, updated_at=excluded.updated_at, expires_at=excluded.expires_at`,
+			cacheKey, int64(parentKey), string(payload), now.Unix(), expires.Unix(),
+		); err != nil {
+			return
+		}
 	}
 	for _, item := range stored {
 		if item.Key == 0 || item.Source == SourceClientYouTube {

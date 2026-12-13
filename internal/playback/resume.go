@@ -264,6 +264,7 @@ type resumeLive struct {
 	duration         time.Duration
 	res              *core.Resolution
 	probe            *probeCache
+	probeSelection   viewerProbeSelection
 }
 
 type resumeFresh struct {
@@ -614,9 +615,11 @@ func (s *resumeStore) storeLiveLocked(rec resumeRecord, nzb []byte, probe ...*pr
 	}
 	k := resumeKey{rec.userID, rec.key}
 	var pc *probeCache
+	var selection viewerProbeSelection
 	prev, hasPrev := s.live[k]
 	if len(probe) > 0 && probe[0] != nil {
 		pc = probe[0]
+		selection = selectedViewerProbe(rec.release)
 		if len(pc.points) == 0 && hasPrev && prev.releaseID == rec.release.ID && prev.probe != nil && len(prev.probe.points) > 0 {
 			cp := cloneProbeCache(pc)
 			cp.points = append([]IndexPoint(nil), prev.probe.points...)
@@ -625,12 +628,13 @@ func (s *resumeStore) storeLiveLocked(rec resumeRecord, nzb []byte, probe ...*pr
 		}
 	} else if hasPrev && prev.releaseID == rec.release.ID {
 		pc = prev.probe
+		selection = prev.probeSelection
 	}
 	s.live[k] = resumeLive{
 		gen:     s.liveGen[k],
 		order:   rec.order(nzbHash(nzb)),
 		profile: rec.profile, originalLanguage: rec.originalLanguage, versionSelector: rec.versionSelector, releaseID: rec.release.ID,
-		size: rec.size, duration: rec.duration, res: res, probe: pc,
+		size: rec.size, duration: rec.duration, res: res, probe: pc, probeSelection: selection,
 	}
 }
 
@@ -655,11 +659,17 @@ func (s *resumeStore) refreshLiveTarget(gen uint64, rec resumeRecord, nzb []byte
 	if gen == 0 || s.liveGen[k] != gen || !rec.supersedes(nzbHash(nzb), s.live[k].order) {
 		return false
 	}
+	selection := s.live[k].probeSelection
 	probe := cloneProbeCache(s.live[k].probe)
 	if probe != nil {
 		probe.nzbHash = nzbHash(nzb)
 	}
 	s.storeLiveLocked(rec, nzb, probe)
+	if probe != nil {
+		live := s.live[k]
+		live.probeSelection = selection
+		s.live[k] = live
+	}
 	return true
 }
 

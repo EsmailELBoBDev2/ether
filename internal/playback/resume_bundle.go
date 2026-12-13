@@ -65,7 +65,7 @@ func (s *resumeStore) writeBundle(ctx context.Context, rec resumeRecord, lease *
 	if err := saveIndexWith(ctx, tx, rec.userID, rec.key, rec.release.ID, points, probe.KeyframesSource); err != nil {
 		return false, err
 	}
-	if err := saveProbeWith(ctx, tx, rec.userID, rec.key, rec.release.ID, nzb, probe, rec.updatedAt); err != nil {
+	if err := saveProbeWith(ctx, tx, rec.userID, rec.key, rec.release.ID, nzb, probe, rec.updatedAt, selectedViewerProbe(rec.release)); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {

@@ -44,6 +44,7 @@ type versionProbeState struct {
 }
 
 func releaseProbeContentKeys(rel core.Release, rawPayload []byte, contentIDOf func(string) string) []string {
+	rel.InfoHash = rel.TorrentInfoHash()
 	if rel.Info.FullSeason && !rel.HasFileOrEpisodeScope() {
 		return nil
 	}
@@ -87,8 +88,7 @@ func releaseProbeContentKeys(rel core.Release, rawPayload []byte, contentIDOf fu
 
 // A resolver link or release alias is a hint indexed by release ID alone.
 func hasReleaseProbeBinding(rel core.Release) bool {
-	return rel.InfoHash != "" || rel.ContentID != "" || vault.KeyOf(rel) != "" ||
-		strings.HasPrefix(strings.ToLower(strings.TrimSpace(rel.GUID)), "btih:")
+	return rel.TorrentInfoHash() != "" || rel.ContentID != "" || vault.KeyOf(rel) != ""
 }
 
 func vaultTrackTarget(rel core.Release, rawPayload []byte, contentIDOf func(string) string) (vault.Key, int, int) {
@@ -105,9 +105,9 @@ func vaultTrackTarget(rel core.Release, rawPayload []byte, contentIDOf func(stri
 		if cid := nzb.ContentID(rawPayload); cid != "" {
 			vk = vault.Key(cid)
 		}
-	case strings.TrimSpace(rel.InfoHash) != "":
-		vk = vault.TorrentKey(strings.ToLower(strings.TrimSpace(rel.InfoHash)))
-	case contentIDOf != nil && rel.ID != "":
+	case rel.TorrentInfoHash() != "":
+		vk = vault.TorrentKey(rel.TorrentInfoHash())
+	case contentIDOf != nil && rel.ID != "" && !hasReleaseProbeBinding(rel):
 		if cid := contentIDOf(rel.ID); strings.HasPrefix(cid, nzb.ContentIDPrefix) {
 			vk = vault.Key(cid)
 		}

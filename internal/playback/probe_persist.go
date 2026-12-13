@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/vault"
 )
 
 func init() {
@@ -34,8 +35,9 @@ func init() {
 // Rows written before facts were versioned do not carry FactsVersion and
 // are treated as misses so the next open probes again.
 type probeFactsRecord struct {
-	FactsVersion int            `json:"factsVersion"`
-	Info         core.MediaInfo `json:"info"`
+	FactsVersion int                   `json:"factsVersion"`
+	Info         core.MediaInfo        `json:"info"`
+	Selection    *viewerProbeSelection `json:"selection,omitempty"`
 }
 
 func decodePersistedProbe(raw string) (core.MediaInfo, bool) {
@@ -129,13 +131,17 @@ func cloneProbeCache(src *probeCache) *probeCache {
 	}
 }
 
-func saveProbeWith(ctx context.Context, exec resumeExecer, userID int64, key core.RatingKey, releaseID string, nzb []byte, info core.MediaInfo, at time.Time) error {
+func saveProbeWith(ctx context.Context, exec resumeExecer, userID int64, key core.RatingKey, releaseID string, nzb []byte, info core.MediaInfo, at time.Time, selection ...viewerProbeSelection) error {
 	reqmemo.ForgetPrefix(ctx, resumeMemoKey(userID, key)+":probe:")
 	facts, ok := persistedProbeFacts(info)
 	if !ok || releaseID == "" || len(nzb) == 0 {
 		return nil
 	}
-	b, err := json.Marshal(probeFactsRecord{FactsVersion: core.ProbeFactsVersion, Info: facts})
+	record := probeFactsRecord{FactsVersion: core.ProbeFactsVersion, Info: facts}
+	if len(selection) > 0 {
+		record.Selection = &selection[0]
+	}
+	b, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
@@ -337,28 +343,92 @@ func (m *Manager) CachedVariantInfo(ctx context.Context, userID int64, key core.
 	return persistedProbeFacts(info)
 }
 
+// viewerProbeSelection uses the same selected-file and episode scope as
+// release probes. A binding supplied by the offer must also be known to match.
+type viewerProbeSelection struct {
+	ScopedID string `json:"scope"`
+	Content  string `json:"content,omitempty"`
+}
+
+func selectedViewerProbe(rel core.Release) viewerProbeSelection {
+	sel := viewerProbeSelection{ScopedID: rel.ScopedContentID(rel.ID)}
+	if hash := rel.TorrentInfoHash(); hash != "" {
+		sel.Content = "bt:" + hash
+	} else if key := vault.KeyOf(rel); key != "" {
+		sel.Content = string(key)
+	} else {
+		sel.Content = rel.ContentID
+	}
+	return sel
+}
+
+func (want viewerProbeSelection) matches(stored viewerProbeSelection) bool {
+	return want.ScopedID == stored.ScopedID && (want.Content == "" || want.Content == stored.Content)
+}
+
+type viewerProbe struct {
+	info      core.MediaInfo
+	selection viewerProbeSelection
+}
+
+func (s *resumeStore) liveVariantProbe(userID int64, key core.RatingKey, rel core.Release) (core.MediaInfo, bool) {
+	s.freshMu.Lock()
+	defer s.freshMu.Unlock()
+	live := s.live[resumeKey{userID, key}]
+	if live.probe != nil && live.releaseID == rel.ID &&
+		selectedViewerProbe(rel).matches(live.probeSelection) {
+		return core.CloneMediaInfo(live.probe.info), true
+	}
+	return core.MediaInfo{}, false
+}
+
+func (m *Manager) cachedSelectedVariantInfo(ctx context.Context, userID int64, key core.RatingKey, rel core.Release) (core.MediaInfo, bool) {
+	if m.resume == nil || userID <= 0 || rel.ID == "" {
+		return core.MediaInfo{}, false
+	}
+	if info, ok := m.resume.liveVariantProbe(userID, key, rel); ok {
+		return info, true
+	}
+	return cachedViewerProbe(m.cachedVariantProbes(ctx, userID, key), rel)
+}
+
+func cachedViewerProbe(probes map[string]viewerProbe, rel core.Release) (core.MediaInfo, bool) {
+	if probe, ok := probes[rel.ID]; ok && selectedViewerProbe(rel).matches(probe.selection) {
+		return core.CloneMediaInfo(probe.info), true
+	}
+	return core.MediaInfo{}, false
+}
+
 // cachedVariantProbes loads the bounded per-viewer playback_probe set (up to 4
 // releases per title) in a single request-memoized query.
-func (m *Manager) cachedVariantProbes(ctx context.Context, userID int64, key core.RatingKey) map[string]core.MediaInfo {
+func (m *Manager) cachedVariantProbes(ctx context.Context, userID int64, key core.RatingKey) map[string]viewerProbe {
 	if m.resume == nil || userID <= 0 || key == 0 {
 		return nil
 	}
-	got, err := reqmemo.Do(ctx, resumeMemoKey(userID, key)+":probe:all", func() (map[string]core.MediaInfo, error) {
+	got, err := reqmemo.Do(ctx, resumeMemoKey(userID, key)+":probe:all", func() (map[string]viewerProbe, error) {
 		rows, err := m.resume.db.QueryContext(ctx, `SELECT release_id, info_json FROM playback_probe WHERE user_id=? AND rating_key=?`, userID, int64(key))
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
-		out := map[string]core.MediaInfo{}
+		out := map[string]viewerProbe{}
 		for rows.Next() {
 			var relID, raw string
 			if err := rows.Scan(&relID, &raw); err != nil || relID == "" || len(raw) > maxPersistedProbeBytes {
 				continue
 			}
-			if info, ok := decodePersistedProbe(raw); ok {
-				if facts, ok := persistedProbeFacts(info); ok {
-					out[relID] = facts
+			var record probeFactsRecord
+			if json.Unmarshal([]byte(raw), &record) != nil || record.FactsVersion != core.ProbeFactsVersion {
+				continue
+			}
+			if facts, ok := persistedProbeFacts(record.Info); ok {
+				// Older rows can still serve bare offers. They carry no proof
+				// of a selected file, episode, or known content binding.
+				selection := viewerProbeSelection{ScopedID: relID}
+				if record.Selection != nil {
+					selection = *record.Selection
 				}
+				out[relID] = viewerProbe{info: facts, selection: selection}
 			}
 		}
 		return out, rows.Err()
@@ -373,7 +443,7 @@ func probeReleaseForTitle(rel core.Release, title *core.Title) core.Release {
 	if title == nil || title.Type != core.TypeEpisode || title.Episode <= 0 {
 		return rel
 	}
-	if rel.Protocol != core.ProtocolTorrent && strings.TrimSpace(rel.InfoHash) == "" {
+	if rel.Protocol != core.ProtocolTorrent && rel.TorrentInfoHash() == "" {
 		return rel
 	}
 	if rel.HasFileOrEpisodeScope() {
@@ -397,7 +467,7 @@ func (m *Manager) WithCachedVariantInfo(ctx context.Context, user *core.User, ti
 		return variants
 	}
 	out := append([]core.ReleaseVariant(nil), variants...)
-	var viewerProbes map[string]core.MediaInfo
+	var viewerProbes map[string]viewerProbe
 	viewerProbesLoaded := false
 	for i := range out {
 		// Menu identity may be a logical slot; probes belong to its concrete source.
@@ -408,6 +478,7 @@ func (m *Manager) WithCachedVariantInfo(ctx context.Context, user *core.User, ti
 		placeholder := release == "" || strings.HasPrefix(release, core.VersionSelectorPrefix)
 		if !placeholder {
 			probeRel := probeReleaseForTitle(out[i].Release, title)
+			probeRel.ID = release
 			// Content-ID probe cache and vault tracks work across viewers and
 			// indexers in O(1) memory without touching the database.
 			if info, ok := m.CachedReleaseProbe(probeRel); ok {
@@ -415,8 +486,8 @@ func (m *Manager) WithCachedVariantInfo(ctx context.Context, user *core.User, ti
 			} else if user != nil && user.ID > 0 {
 				var found bool
 				if m.resume != nil {
-					if live := m.resume.liveProbeHash(user.ID, title.Key, release, ""); live != nil {
-						out[i].Info = core.CloneMediaInfo(live.info)
+					if info, ok := m.resume.liveVariantProbe(user.ID, title.Key, probeRel); ok {
+						out[i].Info = info
 						found = true
 					}
 				}
@@ -425,8 +496,8 @@ func (m *Manager) WithCachedVariantInfo(ctx context.Context, user *core.User, ti
 						viewerProbes = m.cachedVariantProbes(ctx, user.ID, title.Key)
 						viewerProbesLoaded = true
 					}
-					if info, ok := viewerProbes[release]; ok {
-						out[i].Info = core.CloneMediaInfo(info)
+					if info, ok := cachedViewerProbe(viewerProbes, probeRel); ok {
+						out[i].Info = info
 						found = true
 					}
 				}

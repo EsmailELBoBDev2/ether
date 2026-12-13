@@ -154,6 +154,7 @@ waitForWindow:
 		}
 		if ready {
 			s.mu.Unlock()
+			cancel()
 			var err error
 			cues, err = s.TextSubtitleCues(index, from, to)
 			if err != nil {

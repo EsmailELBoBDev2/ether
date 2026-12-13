@@ -527,9 +527,8 @@ var _ core.SessionActivity = (*Session)(nil)
 func (s *Session) PlaybackState(state string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Timeline reports can arrive out of order. A new playback gets its own
-	// session, so reports for this generation cannot undo its stop.
-	if s.closed || s.stoppedAt.Load() != 0 {
+	// A delayed pause must preserve the stop. Playing can resume the session.
+	if s.closed || (s.stoppedAt.Load() != 0 && state != "playing") {
 		return
 	}
 	now := s.m.now()
@@ -542,6 +541,7 @@ func (s *Session) PlaybackState(state string) {
 		}
 		s.lastAccess.Store(now.UnixNano())
 	case "playing":
+		s.stoppedAt.Store(0)
 		s.lastAccess.Store(now.UnixNano())
 		if s.pausedAt.Swap(0) != 0 {
 			s.log.Info("player resumed")

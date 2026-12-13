@@ -37,9 +37,10 @@ const (
 type Difference struct {
 	// Client, Format and Endpoint identify the request (filled by the
 	// caller that ran it; Compare leaves them empty).
-	Client   string `json:"client,omitempty"`
-	Format   string `json:"format,omitempty"`
-	Endpoint string `json:"endpoint,omitempty"`
+	Client    string `json:"client,omitempty"`
+	Format    string `json:"format,omitempty"`
+	Endpoint  string `json:"endpoint,omitempty"`
+	RequestID string `json:"requestId,omitempty"`
 
 	Path      string `json:"path"`
 	Kind      string `json:"kind"`

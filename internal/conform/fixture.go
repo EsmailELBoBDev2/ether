@@ -12,6 +12,9 @@ import (
 	"strings"
 )
 
+// FixtureListLimit is the number of entries retained per repeated child list.
+const FixtureListLimit = 50
+
 // Response is a captured HTTP response.
 type Response struct {
 	Status          int              `json:"status"`
@@ -23,6 +26,7 @@ type Response struct {
 	SHA256          string           `json:"sha256,omitempty"`
 	Truncated       bool             `json:"truncated,omitempty"`
 	ReferenceDefect *ReferenceDefect `json:"reference_defect,omitempty"`
+	Sampled         bool             `json:"sampled,omitempty"`
 	RequestRange    string           `json:"requestRange,omitempty"`
 }
 
@@ -60,7 +64,9 @@ func SaveFixtureTrimmed(dir, name string, r Response) (int, error) {
 		return 0, err
 	}
 	var trimmed bool
-	r.Body, trimmed = TrimBody(r.Body)
+	if body, shortened := TrimBody(r.Body); shortened {
+		r.Body, r.Sampled, trimmed = body, true, true
+	}
 	r.Body = Redact(r.Body)
 	for k, values := range r.Headers {
 		if strings.EqualFold(k, "Set-Cookie") || strings.EqualFold(k, "Authorization") {
@@ -131,7 +137,7 @@ func TrimBody(body []byte) ([]byte, bool) {
 		case xml.StartElement:
 			if len(stack) > 0 {
 				p := &stack[len(stack)-1]
-				if p.counts[x.Name.Local] >= 50 {
+				if p.counts[x.Name.Local] >= FixtureListLimit {
 					skip = 1
 					trimmed = true
 					continue
@@ -172,9 +178,9 @@ func trimJSON(v any) trimResult {
 		}
 		return trimResult{x, was}
 	case []any:
-		was := len(x) > 50
+		was := len(x) > FixtureListLimit
 		if was {
-			x = x[:50]
+			x = x[:FixtureListLimit]
 		}
 		for i, val := range x {
 			r := trimJSON(val)

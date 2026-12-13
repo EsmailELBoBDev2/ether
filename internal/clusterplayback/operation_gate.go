@@ -65,11 +65,10 @@ type armAssociation struct {
 	Payload       []byte
 }
 type operationGate struct {
-	Binding     operationBinding
-	Seal        *operationSeal
-	Accepted    *acceptedAttempt
-	Arm         *armAssociation
-	Coordinator *maintenanceCandidate
+	Binding  operationBinding
+	Seal     *operationSeal
+	Accepted *acceptedAttempt
+	Arm      *armAssociation
 }
 type operationGateState uint8
 
@@ -195,9 +194,10 @@ func (r *Runtime) readOperationGate(ctx context.Context, key operationKey) (oper
 }
 
 type gateMutation struct {
-	Accepted *acceptedAttempt
-	Seal     *operationSeal
-	Arm      *armAssociation
+	Coordinator *maintenanceCandidate
+	Accepted    *acceptedAttempt
+	Seal        *operationSeal
+	Arm         *armAssociation
 }
 
 // These private methods return only historical state, including on exact retries

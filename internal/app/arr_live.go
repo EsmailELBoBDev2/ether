@@ -88,6 +88,10 @@ func (a *App) registerArrWebhook(ctx context.Context, row config.ArrIntegration)
 }
 
 func (a *App) removeArrWebhook(ctx context.Context, row config.ArrIntegration) error {
+	return a.removeArrWebhookAt(ctx, row, row)
+}
+
+func (a *App) removeArrWebhookAt(ctx context.Context, row, destination config.ArrIntegration) error {
 	if a.db == nil {
 		return nil
 	}
@@ -103,7 +107,10 @@ func (a *App) removeArrWebhook(ctx context.Context, row config.ArrIntegration) e
 	if arrURL != row.URL {
 		return errors.New("Restore the previous Arr address to remove its live update notification")
 	}
-	if err := collections.RemoveArrWebhook(ctx, row, callback, secret, id); err != nil {
+	if destination.URL != row.URL {
+		id = 0
+	}
+	if err := collections.RemoveArrWebhook(ctx, destination, callback, secret, id); err != nil {
 		return err
 	}
 	storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

@@ -100,7 +100,7 @@ func TestPlexDecisionRetriesMissingCopyOnlyForQualitySlot(t *testing.T) {
 				t.Fatalf("opens %v, want %v", pb.attempts, tc.wantAttempts)
 			}
 			ik := playIdentityKey{userID: ownerUser.ID, clientID: "client-1", key: fightClub.Key}
-			got, ok := f.srv.playIDs.admittedPartRelease(ik, media[1].ID)
+			got, ok := f.srv.playIDs.admittedPartRelease(ik, int64(media[1].ID))
 			if got != tc.wantRelease || ok != (tc.wantRelease != "") {
 				t.Fatalf("admitted release (%q, %t), want %q", got, ok, tc.wantRelease)
 			}

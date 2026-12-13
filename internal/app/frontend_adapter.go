@@ -710,7 +710,7 @@ var errAdapterUnknownSize = errors.New("adapter ticket source has unknown size")
 
 // prepareAdapterTicket shares playback's source generations and range recovery
 // for playable media. The ticket remains the credential on every request.
-func (a *App) prepareAdapterTicket(ctx context.Context, viewer *core.Viewer, grant frontendadapter.StreamGrant, token string, accept []string) (http.Handler, error) {
+func (a *App) prepareAdapterTicket(ctx context.Context, viewer *core.Viewer, grant frontendadapter.StreamGrant, token string, accept []string) (*frontendadapter.PreparedTicket, error) {
 	if a.playback == nil || a.pluginsRT.kindCatalog == nil {
 		return nil, nil
 	}
@@ -775,11 +775,12 @@ func (a *App) prepareAdapterTicket(ctx context.Context, viewer *core.Viewer, gra
 	return play, err
 }
 
-func (a *App) prepareAdapterTicketRange(ctx context.Context, viewer *core.Viewer, adapter, token string, part int, accept []string, in core.KindInput) (http.Handler, error) {
+func (a *App) prepareAdapterTicketRange(ctx context.Context, viewer *core.Viewer, adapter, token string, part int, accept []string, in core.KindInput) (*frontendadapter.PreparedTicket, error) {
 	// Keep part and Accept variants isolated. Never put the bearer token in
 	// playback IDs, logs, or Activity.
-	scope := fmt.Sprintf("%s/%d/%s", token, part, strings.Join(accept, ","))
-	client := fmt.Sprintf("adapter-ticket/%x", sha256.Sum256([]byte(scope)))
+	clientPrefix := frontendadapter.TicketPlaybackClientPrefix(token)
+	scope := fmt.Sprintf("%d/%s", part, strings.Join(accept, ","))
+	client := fmt.Sprintf("%s%x", clientPrefix, sha256.Sum256([]byte(scope)))
 	caps := core.ClientCaps{Protocol: core.Protocol("plugin:" + adapter), ClientID: client, Product: adapter}
 	ps, ok := a.playback.SessionForSurfaceClient(string(caps.Protocol), viewer.ID, client, in.Title.Key)
 	if !ok {
@@ -789,9 +790,14 @@ func (a *App) prepareAdapterTicketRange(ctx context.Context, viewer *core.Viewer
 			return nil, err
 		}
 	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		a.playback.ServeRange(w, r, ps.ID)
-	}), nil
+	return &frontendadapter.PreparedTicket{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			a.playback.ServeRange(w, r, ps.ID)
+		}),
+		Live: func() bool {
+			return a.playback.HasLiveSessionWithClientPrefix(clientPrefix)
+		},
+	}, nil
 }
 
 // adapterRegistry keeps listener ownership and registry ownership in step during

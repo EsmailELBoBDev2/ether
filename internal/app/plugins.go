@@ -747,6 +747,9 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	stopPlayback := func() {}
 	if a.playback != nil {
 		stopPlayback = a.playback.Subscribe(func(ev playback.Event) {
+			if ev.Kind == "stop" && ev.Session != nil {
+				adapterTickets.PlaybackStopped(ev.Session.ClientID)
+			}
 			if ev.Session != nil && !ev.Session.PreparedOnly && !ev.Session.Info.Estimated {
 				switch ev.Kind {
 				case "start", "surface", "failover", "downfailover":

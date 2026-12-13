@@ -91,30 +91,21 @@ func weeklySchedule(c Channel, from, until time.Time) []Programme {
 		emitCycle(&out, c, c.Items, nil, c.Shuffle, c.Epoch, until.Add(24*time.Hour), from, until, 0, "")
 		return out
 	}
-	loc := zoneOf(c.Timezone)
-	var out []Programme
-	// Repeat gaps remember what aired before the query window. Simulating
-	// that lookback (and no further) keeps two overlapping queries equal.
-	// Shipped showcase reels carry updated_at=0; only reels with a real post-epoch
-	// revision timestamp anchor the schedule before the bounded repeat lookback.
-	origin := from.Add(-lookback(c))
-	if c.reel != nil && !c.reel.Anchor.IsZero() && c.reel.Anchor.Unix() > 0 && c.reel.Anchor.Before(from) {
-		origin = c.reel.Anchor.Add(-lookback(c))
-		if origin.Unix() < 0 {
-			origin = c.reel.Anchor
+	return scheduleCalendar(c, from, until, zoneOf(c.Timezone))
+}
+
+func scheduleDays(out []Programme, c Channel, date, from, until time.Time, loc *time.Location, recent programmeHistory) []Programme {
+	for day := broadcastDay(date, loc); day.Before(until) && len(out) < 20000; {
+		next := date.AddDate(0, 0, 1)
+		dayEnd := broadcastDay(next, loc)
+		if !dayEnd.After(day) {
+			date, day = next, dayEnd
+			continue
 		}
-	}
-	day := dayStart(origin, loc)
-	if day.After(origin) {
-		day = day.AddDate(0, 0, -1)
-	}
-	recent := map[core.RatingKey]time.Time{}
-	for ; day.Before(until); day = day.AddDate(0, 0, 1) {
 		if c.momentHistory != nil && c.Look != nil && c.Look.BreakPattern == nil {
 			c.momentHistory.lastBreak = day
 		}
 		var daily []Programme
-		dayEnd := day.AddDate(0, 0, 1)
 		emit := func(cc Channel, seg segment, start, end int, salt int64, pin bool) {
 			at := atMinute(day, start, loc)
 			if pin {
@@ -186,14 +177,12 @@ func weeklySchedule(c Channel, from, until time.Time) []Programme {
 				out = append(out, p)
 			}
 		}
-		if len(out) >= 20000 {
-			return out
-		}
+		date, day = next, dayEnd
 	}
 	return out
 }
 
-func lookback(c Channel) time.Duration {
+func programmeRepeatGap(c Channel) time.Duration {
 	d := c.RepeatDays
 	for _, b := range c.Blocks {
 		if b.RepeatDays > d {
@@ -205,13 +194,7 @@ func lookback(c Channel) time.Duration {
 			d = p.RepeatDays
 		}
 	}
-	if d < 0 {
-		d = 0
-	}
-	if d > 30 {
-		d = 30
-	}
-	return time.Duration(d) * 24 * time.Hour
+	return time.Duration(min(max(d, 0), 30)) * 24 * time.Hour
 }
 
 type segment struct {
@@ -223,13 +206,16 @@ type segment struct {
 	offAir                  bool
 }
 
-func emitSegment(out *[]Programme, c Channel, seg segment, day time.Time, startMin, endMin int, from, until time.Time, loc *time.Location, salt int64, recent map[core.RatingKey]time.Time) {
+func emitSegment(out *[]Programme, c Channel, seg segment, day time.Time, startMin, endMin int, from, until time.Time, loc *time.Location, salt int64, recent programmeHistory) {
 	c.programmingFill = seg.mode == "sources"
 	anchor := atMinute(day, startMin, loc)
 	if c.programmingNotBefore.After(anchor) {
 		anchor = c.programmingNotBefore
 	}
-	end := atMinute(day, endMin, loc)
+	end := until
+	if endMin < 1440 {
+		end = atMinute(day, endMin, loc)
+	}
 	items := seg.items
 	if len(items) == 0 {
 		items = seg.fallback
@@ -262,9 +248,7 @@ const (
 	maxWalk     = 8_000_000
 )
 
-func emitWalk(out *[]Programme, c Channel, items []Item, seg segment, anchor, end, from, until time.Time, loc *time.Location, salt int64, recent map[core.RatingKey]time.Time) {
-	// Lookback days end before `from`. They still have to run so a repeat
-	// gap remembers them; appendProgramme drops them from the result.
+func emitWalk(out *[]Programme, c Channel, items []Item, seg segment, anchor, end, from, until time.Time, loc *time.Location, salt int64, recent programmeHistory) {
 	if !end.After(anchor) || !until.After(anchor) {
 		return
 	}
@@ -311,7 +295,7 @@ func emitWalk(out *[]Programme, c Channel, items []Item, seg segment, anchor, en
 			item, seqAt, ok = takeSequence(seq, seqAt, cursor, recent, gap)
 			if !ok {
 				for _, candidate := range seq {
-					ready = nextRepeat(ready, recent[candidate.Key].Add(gap), cursor)
+					ready = nextRepeat(ready, recent.ready(candidate.Key, cursor, gap), cursor)
 				}
 			}
 		}
@@ -352,7 +336,8 @@ func emitWalk(out *[]Programme, c Channel, items []Item, seg segment, anchor, en
 			podEnd = finish
 		}
 		finish = emitProgrammeWithPods(out, c, item, cursor, finish, from, until, podEnd)
-		recent[item.Key] = cursor
+		recent.last[item.Key] = cursor
+		recent.limits.record(item.Key, cursor, gap)
 		last = item.Key
 		cursor = finish
 		step++
@@ -381,24 +366,22 @@ func emitWalk(out *[]Programme, c Channel, items []Item, seg segment, anchor, en
 	}
 }
 
-func takeSequence(seq []Item, at int, cursor time.Time, recent map[core.RatingKey]time.Time, gap time.Duration) (Item, int, bool) {
+func takeSequence(seq []Item, at int, cursor time.Time, recent programmeHistory, gap time.Duration) (Item, int, bool) {
 	if len(seq) == 0 {
 		return Item{}, at, false
 	}
 	for k := 0; k < len(seq); k++ {
 		j := (at + k) % len(seq)
 		it := seq[j]
-		if gap > 0 {
-			if played, ok := recent[it.Key]; ok && cursor.Sub(played) < gap {
-				continue
-			}
+		if !recent.eligible(it.Key, cursor, gap) {
+			continue
 		}
 		return it, (j + 1) % len(seq), true
 	}
 	return Item{}, at, false
 }
 
-func takeRandom(units [][]Item, pos []int, seed, salt, step int64, cursor time.Time, recent map[core.RatingKey]time.Time, gap time.Duration, last core.RatingKey) (Item, time.Time, bool) {
+func takeRandom(units [][]Item, pos []int, seed, salt, step int64, cursor time.Time, recent programmeHistory, gap time.Duration, last core.RatingKey) (Item, time.Time, bool) {
 	open := openUnits(units, pos)
 	if len(open) == 0 {
 		clear(pos)
@@ -415,8 +398,8 @@ func takeRandom(units [][]Item, pos []int, seed, salt, step int64, cursor time.T
 	for k := range open {
 		u := open[(start+k)%len(open)]
 		it := units[u][pos[u]]
-		if next := recent[it.Key].Add(gap); gap > 0 && next.After(cursor) {
-			ready = nextRepeat(ready, next, cursor)
+		if !recent.eligible(it.Key, cursor, gap) {
+			ready = nextRepeat(ready, recent.ready(it.Key, cursor, gap), cursor)
 			continue
 		}
 		pos[u]++
@@ -670,11 +653,8 @@ func dayStart(t time.Time, loc *time.Location) time.Time {
 }
 
 func atMinute(day time.Time, minute int, loc *time.Location) time.Time {
-	if minute >= 1440 {
-		if loc == time.UTC {
-			return day.Add(24 * time.Hour)
-		}
-		return day.AddDate(0, 0, 1)
+	if minute == 0 {
+		return day
 	}
 	return time.Date(day.Year(), day.Month(), day.Day(), minute/60, minute%60, 0, 0, loc)
 }

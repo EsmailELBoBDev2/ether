@@ -49,6 +49,23 @@ function detectedBreaks(channel: Channel): number {
   }
   return [...counts.values()].reduce((n, count) => n + count, 0);
 }
+function channelDate(timezone?: string): string {
+  const now = new Date();
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone || "UTC",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(now);
+    const part = (type: string) => parts.find((entry) => entry.type === type)?.value;
+    return `${part("year")}-${part("month")}-${part("day")}`;
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return now.toISOString().slice(0, 10);
+  }
+}
+
 const id = () => uuid();
 const weekdays = [1, 2, 3, 4, 5];
 const lookDefault = (): ChannelLook => ({ lookId: "", ident: false, upNext: false, offAir: true });
@@ -193,7 +210,7 @@ export function ProgrammingEditor({
           start: 1200,
           end: 1230,
           days: weekdays,
-          date: kind === "special" ? new Date().toISOString().slice(0, 10) : undefined,
+          date: kind === "special" ? channelDate(c.timezone) : undefined,
           sources: [
             {
               ...newSource(),
@@ -503,9 +520,7 @@ export function ProgrammingEditor({
                     checked={!!editing.value.date}
                     onChange={(e) =>
                       update({
-                        date: e.currentTarget.checked
-                          ? new Date().toISOString().slice(0, 10)
-                          : undefined,
+                        date: e.currentTarget.checked ? channelDate(c.timezone) : undefined,
                       })
                     }
                   />

@@ -112,10 +112,11 @@ func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.D
 		}
 		// A change during a cursor read would pair the old revision with a
 		// page that might have been read in the new order.
-		if q.NoTotal && revision != "" {
+		if (q.NoTotal || q.Revision != "") && revision != "" {
 			var current string
-			_, current, err = s.collectionTabState(ctx)
-			if err == nil && current != revision {
+			var currentMode core.CollectionTabOrder
+			currentMode, current, err = s.collectionTabState(ctx)
+			if err == nil && (current != revision || currentMode != mode) {
 				err = frontend.ErrRowViewStale
 			}
 			if err != nil {

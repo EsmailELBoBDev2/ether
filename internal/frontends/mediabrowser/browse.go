@@ -616,7 +616,6 @@ func (i *instance) browseRoutes() error {
 				if fieldSet(r)["mediasources"] && !mbIsBookItem(title) {
 					editions := i.jellyfinEditions(r, v, title)
 					if len(editions) == 1 {
-						setSourcePath(editions[0].source, paths[title.Key])
 						item["MediaSources"] = []any{editions[0].source}
 						applyJellyfinEditionFacts(item, editions[0].media)
 					}
@@ -750,7 +749,7 @@ func (i *instance) browseRoutes() error {
 		if versionID != "" {
 			dto["Id"] = versionID
 		}
-		if !mbIsBookItem(d.Title) {
+		if versionID == "" && !mbIsBookItem(d.Title) {
 			if p := i.virtualPaths(r, v, []frontend.RatingKey{d.Title.Key})[d.Title.Key]; p != "" {
 				dto["Path"] = p
 			}
@@ -1256,9 +1255,6 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 				item["Id"] = edition.handle
 				item["MediaSources"] = []any{edition.source}
 				applyJellyfinEditionFacts(item, edition.media)
-				if p := paths[title.Key]; p != "" {
-					item["Path"] = p
-				}
 				for key, value := range images[title.Key] {
 					item[key] = value
 				}
@@ -1282,11 +1278,8 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 			item["MediaSources"] = []any{editions[0].source}
 			applyJellyfinEditionFacts(item, editions[0].media)
 		}
-		if p := paths[title.Key]; p != "" {
+		if p := paths[title.Key]; p != "" && (version == "" || title.Key != anchor) {
 			item["Path"] = p
-			if len(editions) == 1 {
-				setSourcePath(editions[0].source, p)
-			}
 		}
 		for key, value := range images[title.Key] {
 			item[key] = value

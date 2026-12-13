@@ -646,6 +646,8 @@ type Host struct {
 	LineupBoundary     func(context.Context, time.Time) (time.Time, error)
 	ObserveLineupBuild func(context.Context, func(context.Context) error) error
 	PageFreshness      func() PageFreshness
+	// CollectionRevision changes independently of the catalogue generation.
+	CollectionRevision func(context.Context) (string, error)
 	ProfileRowPages    ProfileRowPages
 	// CacheDir is a node-local directory this frontend alone may fill with
 	// files it can regenerate. It may be emptied between mounts. Empty
@@ -688,6 +690,14 @@ type PersonalHomeStore interface {
 type PageFreshness struct {
 	Catalog, Config, Layout, Watch, Favorite, Hidden, Listed, Images, Grants, Accounts, Safety, Libraries, KindSync, Screens uint64
 	Availability, EpisodeOrder                                                                                               uint64
+}
+
+// VirtualPathGeneration selects the inputs shared by both virtual path indexes.
+func (f PageFreshness) VirtualPathGeneration() PageFreshness {
+	return PageFreshness{
+		Catalog: f.Catalog, Config: f.Config, Hidden: f.Hidden, Grants: f.Grants, Accounts: f.Accounts,
+		Safety: f.Safety, Libraries: f.Libraries, KindSync: f.KindSync, Availability: f.Availability, EpisodeOrder: f.EpisodeOrder,
+	}
 }
 
 var ErrNotRegistered = errors.New("frontend not registered")

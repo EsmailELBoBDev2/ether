@@ -15,7 +15,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/libpath"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
 
@@ -206,36 +205,13 @@ func (i *instance) presentJellyfinFile(r *http.Request, item, source map[string]
 		return
 	}
 	path, _ := item["Path"].(string)
-	i.completeFileSource(r, source, title, path)
-	if path == "" {
+	filePath := defaultFilePath(source, title.Key, path)
+	i.completeFileSource(r, source, title, filePath)
+	if item["Id"] == source["Id"] && filePath == "" {
 		item["Path"] = source["Path"]
 	}
 	item["Container"] = source["Container"]
 	source["VideoType"] = "VideoFile"
-}
-
-func jellyfinLibraryPath(title frontend.Title, container string) string {
-	ext := container
-	if ext == "" || strings.ContainsAny(ext, `/\.`) {
-		ext = "mkv"
-	}
-	switch title.Type {
-	case "movie":
-		name := libpath.Safe(title.Title)
-		if title.Year > 0 {
-			name = fmt.Sprintf("%s (%d)", name, title.Year)
-		}
-		return "/Movies/" + name + "/" + name + "." + ext
-	case "episode":
-		show := libpath.Safe(title.ShowTitle)
-		if title.ShowTitle == "" {
-			show = "Show"
-		}
-		file := fmt.Sprintf("%s - S%02dE%02d.%s", show, title.Season, title.Episode, ext)
-		return "/TV/" + show + "/" + fmt.Sprintf("Season %02d", title.Season) + "/" + file
-	default:
-		return ""
-	}
 }
 
 func jellyfinMediaSourceShape(source map[string]any, name string) {
@@ -276,7 +252,12 @@ func (i *instance) shapeJellyfinItem(r *http.Request, viewer *frontend.Viewer, i
 		if sources, ok := item["MediaSources"].([]any); ok {
 			path, _ := item["Path"].(string)
 			for _, raw := range sources {
-				i.completeFileSource(r, raw.(map[string]any), title, path)
+				source := raw.(map[string]any)
+				filePath := defaultFilePath(source, title.Key, path)
+				i.completeFileSource(r, source, title, filePath)
+				if item["Id"] == source["Id"] && filePath == "" {
+					item["Path"] = source["Path"]
+				}
 			}
 		}
 		if i.protocol == "emby" {
@@ -1386,16 +1367,6 @@ func (i *instance) jellyfinEditions(r *http.Request, viewer *frontend.Viewer, ti
 		out = append(out, jellyfinEdition{handle: id, source: source, media: version.Media})
 	}
 	return out
-}
-
-func setSourcePath(source map[string]any, itemPath string) {
-	if source == nil || itemPath == "" {
-		return
-	}
-	if _, ok := source["Path"]; ok {
-		return
-	}
-	source["Path"] = itemPath
 }
 
 func applyJellyfinEditionFacts(item map[string]any, media frontend.MediaInfo) {

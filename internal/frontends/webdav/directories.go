@@ -7,14 +7,16 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/libpath"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/lru"
 )
 
 type directoryKey struct {
-	viewer       int64
-	device, kind string
-	parent       frontend.RatingKey
-	fresh        frontend.PageFreshness
+	viewer             int64
+	device, kind       string
+	parent             frontend.RatingKey
+	fresh              frontend.PageFreshness
+	collectionRevision string
 }
 
 type directoryIndex struct {
@@ -37,18 +39,21 @@ type directoryCache struct {
 	building map[directoryKey]*directoryBuild
 }
 
-func (i *instance) directoryKey(viewer *frontend.Viewer, device frontend.Device, node resource) directoryKey {
+func (i *instance) directoryKey(ctx context.Context, viewer *frontend.Viewer, device frontend.Device, node resource) (directoryKey, error) {
 	key := directoryKey{viewer: viewer.ID, device: device.ID, kind: node.kind, parent: node.key}
 	if i.host.PageFreshness != nil {
-		f := i.host.PageFreshness()
-		key.fresh = frontend.PageFreshness{
-			Catalog: f.Catalog, Config: f.Config, Hidden: f.Hidden, Grants: f.Grants, Accounts: f.Accounts,
-			Safety: f.Safety, Libraries: f.Libraries, KindSync: f.KindSync, Availability: f.Availability, EpisodeOrder: f.EpisodeOrder,
-		}
+		key.fresh = i.host.PageFreshness().VirtualPathGeneration()
 	} else {
 		key.fresh.Catalog = uint64(time.Now().Unix() / 30)
 	}
-	return key
+	if i.host.CollectionRevision != nil && (node.kind == "collection" || node.kind == "collections") {
+		revision, err := i.host.CollectionRevision(ctx)
+		if err != nil {
+			return directoryKey{}, err
+		}
+		key.collectionRevision = revision
+	}
+	return key, nil
 }
 
 func (i *instance) buildDirectory(r *http.Request, viewer *frontend.Viewer, device frontend.Device, node resource) (*directoryIndex, error) {
@@ -58,10 +63,11 @@ func (i *instance) buildDirectory(r *http.Request, viewer *frontend.Viewer, devi
 	}
 	index := &directoryIndex{entries: entries, byName: make(map[string]resource, len(entries))}
 	for _, child := range entries {
-		// Preserve the first match from the sorted directory listing.
-		if _, exists := index.byName[child.name]; !exists {
-			index.byName[child.name] = child
+		name := libpath.ComparisonKey(child.name)
+		if _, exists := index.byName[name]; exists {
+			return nil, frontend.ErrNotAvailable
 		}
+		index.byName[name] = child
 	}
 	return index, nil
 }
@@ -73,8 +79,11 @@ func (i *instance) directory(r *http.Request, viewer *frontend.Viewer, device fr
 		return i.buildDirectory(r, viewer, device, node)
 	}
 	c := &i.directories
-	for {
-		key := i.directoryKey(viewer, device, node)
+	for range 2 {
+		key, err := i.directoryKey(r.Context(), viewer, device, node)
+		if err != nil {
+			return nil, err
+		}
 		c.mu.Lock()
 		if c.ctx.Err() != nil {
 			c.mu.Unlock()
@@ -104,9 +113,12 @@ func (i *instance) directory(r *http.Request, viewer *frontend.Viewer, device fr
 				ctx, cancel := context.WithTimeout(c.ctx, 2*time.Minute)
 				defer cancel()
 				build.index, build.err = i.buildDirectory(r.WithContext(ctx), viewer, device, node)
-				current := key == i.directoryKey(viewer, device, node)
+				current, err := i.directoryKey(ctx, viewer, device, node)
+				if build.err == nil {
+					build.err = err
+				}
 				c.mu.Lock()
-				if build.err == nil && current {
+				if build.err == nil && current == key {
 					c.ready.Add(key, build.index)
 				}
 				delete(c.building, key)
@@ -119,9 +131,14 @@ func (i *instance) directory(r *http.Request, viewer *frontend.Viewer, device fr
 		case <-r.Context().Done():
 			return nil, r.Context().Err()
 		case <-build.done:
-			if key == i.directoryKey(viewer, device, node) {
+			current, err := i.directoryKey(r.Context(), viewer, device, node)
+			if err != nil {
+				return nil, err
+			}
+			if key == current {
 				return build.index, build.err
 			}
 		}
 	}
+	return nil, frontend.ErrNotAvailable
 }

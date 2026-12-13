@@ -12,10 +12,11 @@ import (
 // WarmIntent is created only by a watchlist add or first availability event.
 // Acknowledging an intent never changes watch state or watchlist membership.
 type WarmIntent struct {
-	UserID int64
-	User   core.User
-	Key    core.RatingKey
-	Added  time.Time
+	UserID   int64
+	Revision int64
+	User     core.User
+	Key      core.RatingKey
+	Added    time.Time
 }
 
 func (m *Manager) watchlistCandidates(ctx context.Context, cfg config.Cache, intents []WarmIntent) ([]candidate, error) {

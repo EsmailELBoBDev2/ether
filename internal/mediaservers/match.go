@@ -4,18 +4,20 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
 type matched struct {
-	Input    remoteItem
-	Detail   providerIDs      `json:",omitempty"`
-	DetailAt int64            `json:",omitempty"`
-	Show     core.RatingKey   `json:",omitempty"`
-	Keys     []core.RatingKey `json:",omitempty"`
-	RetryAt  int64
+	Input          remoteItem
+	Detail         providerIDs      `json:",omitempty"`
+	DetailAt       int64            `json:",omitempty"`
+	DetailVerified bool             `json:",omitempty"`
+	Show           core.RatingKey   `json:",omitempty"`
+	Keys           []core.RatingKey `json:",omitempty"`
+	RetryAt        int64
 }
 
 var errInventoryChanged = errors.New("media server inventory changed during the scan")
@@ -131,22 +133,30 @@ func (s *Service) matchItem(ctx context.Context, v Server, access serverAccess, 
 	if err := ctx.Err(); err != nil {
 		return matched{}, err
 	}
-	if old.Input == item && (item.Kind != "episode" || old.Show == show) && old.RetryAt > now.Unix() {
+	needsDetail := v.Protocol == "silo" && item.Kind != "episode" && item.IDs == (providerIDs{})
+	// Snapshots written before detail verification may contain another item's IDs.
+	unverified := needsDetail && old.Detail != (providerIDs{}) && !old.DetailVerified
+	if old.Input == item && (item.Kind != "episode" || old.Show == show) && old.RetryAt > now.Unix() && !unverified {
 		return old, nil
 	}
 	m := matched{Input: item, Show: show}
 	ids := item.IDs
 	// Silo v2's catalog cards may omit provider IDs. Fetch details for movies
 	// and series only, and reuse those details on subsequent scans.
-	if v.Protocol == "silo" && item.Kind != "episode" && ids == (providerIDs{}) {
-		m.Detail, m.DetailAt = old.Detail, old.DetailAt
-		if old.Input != item || m.DetailAt <= now.Unix() {
+	if needsDetail {
+		if old.Input == item && old.DetailVerified && old.DetailAt > now.Unix() {
+			m.Detail, m.DetailVerified = old.Detail, true
+		} else {
 			var detail siloItem
 			err := s.read(ctx, v.Protocol, v.URL, access, "/api/v2/catalog/items/"+url.PathEscape(item.ID), nil, &detail)
 			if err != nil && !errors.Is(err, errMissingEndpoint) {
 				return matched{}, err
 			}
-			m.Detail, m.DetailAt = detail.ids(), now.Add(24*time.Hour).Unix()
+			if err == nil && (detail.ID == "" || detail.ID == item.ID) &&
+				(detail.Type == "" || strings.EqualFold(detail.Type, item.Kind)) {
+				m.Detail = detail.ids()
+				m.DetailVerified = m.Detail != (providerIDs{})
+			}
 		}
 		ids = m.Detail
 	}
@@ -185,6 +195,9 @@ func (s *Service) matchItem(ctx context.Context, v Server, access serverAccess, 
 		retry = 24 * time.Hour
 	}
 	m.RetryAt = now.Add(retry).Unix()
+	if m.DetailVerified {
+		m.DetailAt = m.RetryAt
+	}
 	return m, nil
 }
 

@@ -541,7 +541,9 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 			if already, aok, err := s.getFileByPathTx(ctx, tx, root.ID, rel); err != nil {
 				return err
 			} else if aok && !scan.FileKey(already.Key).ReplacedBy(scan.FileKey(e.Key)) {
-				return s.updateScannedFileTx(ctx, tx, already, rel, diskRel, e, true)
+				_, err := tx.ExecContext(ctx, `UPDATE local_files SET disk_relpath=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
+					diskRel, now, already.ID)
+				return err
 			}
 			f, ok, err = s.getStruckFileByKeyTx(ctx, tx, root.ID, e.Key)
 			if err != nil {
@@ -571,7 +573,7 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 				}
 			}
 		}
-		if err := s.updateScannedFileTx(ctx, tx, f, rel, diskRel, e, true); err != nil {
+		if err := s.updateScannedFileTx(ctx, tx, f, rel, diskRel, e); err != nil {
 			return err
 		}
 		if f.MatchState == StatePersonal {
@@ -597,7 +599,7 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 			}
 			return s.insertFileTx(ctx, tx, root.ID, rel, diskRel, e)
 		}
-		if err := s.updateScannedFileTx(ctx, tx, f, rel, diskRel, e, false); err != nil {
+		if err := s.updateScannedFileTx(ctx, tx, f, rel, diskRel, e); err != nil {
 			return err
 		}
 		replaced := scan.FileKey(f.Key).ReplacedBy(scan.FileKey(e.Key))
@@ -623,13 +625,13 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 // Reset the derived facts that describe a specific version of a file together.
 const resetFileVersion = `probe=NULL, probe_failed=0, personal_runtime=0, runtime_reviewed=0, `
 
-func (s *Service) updateScannedFileTx(ctx context.Context, tx *sql.Tx, f File, rel, diskRel string, e Entry, moved bool) error {
+func (s *Service) updateScannedFileTx(ctx context.Context, tx *sql.Tx, f File, rel, diskRel string, e Entry) error {
 	before := scan.FileVersion{Size: f.Size, ModTime: f.ModTime, Key: scan.FileKey(f.Key)}
 	after := scan.FileVersion{Size: e.Size, ModTime: e.ModTime, Key: scan.FileKey(e.Key)}
 	q := `UPDATE local_files SET `
 	if before.Changed(after) {
 		q += resetFileVersion
-	} else if moved {
+	} else if f.RelPath != rel {
 		// A move can make a formerly inaccessible file readable again.
 		q += `probe_failed=0, `
 	}

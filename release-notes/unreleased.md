@@ -14,3 +14,4 @@
 - Source health in the AI assistant and MCP matches the console, and checking a Stremio connection no longer rewrites its saved link.
 - Support recordings are kept until their deadline and sealed then, and finished support ZIPs are listed in the console.
 - Activity › Now playing keeps the progress bar visible on streams with several status badges.
+- Opening an artist or album from a plugin such as Music no longer fails with a timeout while the plugin runs background work: viewer requests get their own slots, the app shows loading until the tracks are ready, and refused background expansions stop retrying in a loop.

@@ -752,7 +752,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		if err != nil {
 			return core.Page{}, err
 		}
-		items, err := c.browseSortTermPage(ctx, q, "e", "catalog_titles e"+c.arrIndexHint(q.Filter)+" JOIN catalog_titles t ON t.key=e.show_key", where, args, sortCandidateTotal(q.NoTotal, total), offset, limit)
+		items, err := c.browseSortTermPage(ctx, q, "e", "catalog_titles e"+c.arrIndexHint(q.Filter)+" JOIN catalog_titles t ON t.key=e.show_key", where, args, offset, limit)
 		if q.NoTotal {
 			total = offset + len(items)
 		}
@@ -1236,7 +1236,7 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		if err != nil {
 			return core.Page{}, err
 		}
-		items, err := c.browseSortTermPage(ctx, q, "s", "catalog_titles s"+c.arrIndexHint(q.Filter)+" JOIN catalog_titles t ON t.key=s.show_key", where, args, sortCandidateTotal(q.NoTotal, total), offset, limit)
+		items, err := c.browseSortTermPage(ctx, q, "s", "catalog_titles s"+c.arrIndexHint(q.Filter)+" JOIN catalog_titles t ON t.key=s.show_key", where, args, offset, limit)
 		if q.NoTotal {
 			total = offset + len(items)
 		}

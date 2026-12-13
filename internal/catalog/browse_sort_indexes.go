@@ -12,7 +12,6 @@ CREATE INDEX catalog_episode_number_asc ON catalog_titles(episode,key) WHERE typ
 CREATE INDEX catalog_episode_number_desc ON catalog_titles(episode DESC,key) WHERE type='episode' AND adult=0;
 CREATE INDEX catalog_season_number_asc ON catalog_titles(season,key) WHERE type='season' AND adult=0;
 CREATE INDEX catalog_season_number_desc ON catalog_titles(season DESC,key) WHERE type='season' AND adult=0;
-CREATE INDEX catalog_browse_mixed_title ON catalog_titles(type,adult,sort_title,key);
 CREATE INDEX catalog_browse_mixed_year ON catalog_titles(type,adult,year,sort_title,key);
 `)
 }

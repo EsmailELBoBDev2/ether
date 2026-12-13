@@ -42,7 +42,7 @@ func TestSectionBrowseSortQueryPlan(t *testing.T) {
 				t.Fatal(err)
 			}
 			from := c.sortPageFrom(tc.alias, "")
-			if _, err := c.browseSortTermPage(ctx, q, tc.alias, from, predicate, args, 50000, 0, 10); err != nil {
+			if _, err := c.browseSortTermPage(ctx, q, tc.alias, from, predicate, args, 0, 10); err != nil {
 				t.Fatal(err)
 			}
 			for _, stmt := range stats.Statements() {

@@ -191,7 +191,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		return page, nil
 	}
 	if len(q.SortTerms) != 0 {
-		items, err := c.browseSortTermPage(ctx, q, "t", "catalog_titles t"+c.browseIndexHint(q.Filter), where, args, sortCandidateTotal(!totalExact, total), offset, limit)
+		items, err := c.browseSortTermPage(ctx, q, "t", "catalog_titles t"+c.browseIndexHint(q.Filter), where, args, offset, limit)
 		if q.NoTotal && !totalExact {
 			total = offset + len(items)
 		}

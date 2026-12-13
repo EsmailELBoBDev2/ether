@@ -1,0 +1,61 @@
+package catalog
+
+import "github.com/braedonsaunders/ether/internal/store"
+
+const episodeShowSortSchema = `
+ALTER TABLE catalog_titles ADD COLUMN episode_show_sort_title TEXT NOT NULL DEFAULT '';
+UPDATE catalog_titles AS e SET episode_show_sort_title=s.sort_title
+ FROM catalog_titles s WHERE e.type='episode' AND s.type='show' AND s.key=e.show_key AND s.sort_title<>'';
+CREATE INDEX catalog_episode_show_title_asc ON catalog_titles(episode_show_sort_title,key) WHERE type='episode' AND adult=0;
+CREATE INDEX catalog_episode_show_title_desc ON catalog_titles(episode_show_sort_title DESC,key) WHERE type='episode' AND adult=0;
+`
+
+func init() {
+	const component = "catalog_episode_show_sort"
+	store.RegisterAfter(component, "catalog")
+	const refreshEpisode = `
+ UPDATE catalog_titles SET episode_show_sort_title=COALESCE(
+  (SELECT sort_title FROM catalog_titles WHERE key=NEW.show_key AND type='show'),'')
+ WHERE key=NEW.key AND NEW.type='episode';
+`
+	const refreshShow = `
+ UPDATE catalog_titles SET episode_show_sort_title=NEW.sort_title
+ WHERE type='episode' AND show_key=NEW.key AND episode_show_sort_title<>NEW.sort_title;
+`
+	store.Register(component, 1, episodeShowSortSchema+`
+CREATE TRIGGER catalog_episode_show_sort_insert AFTER INSERT ON catalog_titles WHEN NEW.type='episode'
+ BEGIN `+refreshEpisode+` END;
+CREATE TRIGGER catalog_episode_show_sort_reparent AFTER UPDATE OF show_key,type ON catalog_titles
+ WHEN NEW.type='episode' AND (OLD.show_key<>NEW.show_key OR OLD.type<>NEW.type)
+ BEGIN `+refreshEpisode+` END;
+CREATE TRIGGER catalog_episode_show_sort_parent_insert AFTER INSERT ON catalog_titles WHEN NEW.type='show'
+ BEGIN `+refreshShow+` END;
+CREATE TRIGGER catalog_episode_show_sort_parent_update AFTER UPDATE OF sort_title,type ON catalog_titles
+ WHEN NEW.type='show' AND (OLD.sort_title<>NEW.sort_title OR OLD.type<>NEW.type)
+ BEGIN `+refreshShow+` END;
+`)
+	store.RegisterDialect(component, 1, store.Postgres, episodeShowSortSchema+`
+CREATE FUNCTION catalog_episode_show_sort_child() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.type='episode' THEN
+  IF TG_OP='UPDATE' AND OLD.type=NEW.type AND OLD.show_key=NEW.show_key THEN RETURN NEW; END IF;
+  SELECT sort_title INTO NEW.episode_show_sort_title FROM catalog_titles
+   WHERE key=NEW.show_key AND type='show' FOR SHARE;
+  NEW.episode_show_sort_title := COALESCE(NEW.episode_show_sort_title,'');
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE FUNCTION catalog_episode_show_sort_parent() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.type='show' THEN
+  IF TG_OP='UPDATE' AND OLD.type=NEW.type AND OLD.sort_title=NEW.sort_title THEN RETURN NULL; END IF;
+  `+refreshShow+`
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE TRIGGER catalog_episode_show_sort_child BEFORE INSERT OR UPDATE OF show_key,type ON catalog_titles
+ FOR EACH ROW EXECUTE FUNCTION catalog_episode_show_sort_child();
+CREATE TRIGGER catalog_episode_show_sort_parent AFTER INSERT OR UPDATE OF sort_title,type ON catalog_titles
+ FOR EACH ROW EXECUTE FUNCTION catalog_episode_show_sort_parent();
+`)
+}

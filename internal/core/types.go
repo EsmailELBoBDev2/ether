@@ -805,6 +805,10 @@ type ClientCaps struct {
 	// Direct play of the original file is unaffected (additive).
 	SegmentedSurroundOff bool `json:"segmentedSurroundOff,omitempty"`
 
+	// SegmentedDTSOff flags a streaming profile that advertises DTS as an
+	// output target without declaring that it can play DTS audio.
+	SegmentedDTSOff bool `json:"segmentedDTSOff,omitempty"`
+
 	// AlwaysEncodeVideo forces every transcoded or remuxed video stream for
 	// this client onto the encoded path (keyframes on segment boundaries)
 	// instead of stream-copying video. Direct play of the original file is

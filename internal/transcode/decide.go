@@ -993,8 +993,9 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if v != nil && opts.Protocol == core.ProtocolHLS && rokuRejectsHLSVideo(caps, v.Codec) {
 		videoIssues = append(videoIssues, "Roku HLS does not support AV1")
 	}
-	// Segmented Matroska cannot copy TrueHD/MLP. Some players also stall
-	// on other audio their streaming target lists:
+	// Segmented Matroska cannot copy TrueHD/MLP. A streaming target can
+	// advertise DTS without a playable decoder or passthrough path. Some
+	// players also stall on other audio their streaming target lists:
 	// Plex for Android phones on copied E-AC-3, Google TV sticks on DTS
 	// (clientreg segmented-audio), or any client after a remembered stall.
 	// Progressive Matroska and downloads keep the file's audio.
@@ -1383,6 +1384,12 @@ func SegmentedAudioCopyOK(caps core.ClientCaps, codec string) bool {
 func segmentedAudioRefused(caps core.ClientCaps, codec string) bool {
 	if codec == "truehd" || codec == "mlp" {
 		return true
+	}
+	if caps.SegmentedDTSOff && !caps.OwnerPlayback.SupportsAudio(codec) {
+		switch codec {
+		case "dts", "dca", "dtshd", "dts-hd", "dca-ma", "dtshd_ma":
+			return true
+		}
 	}
 	if HLSContainer(caps, "", codec) == ContainerMatroska && !matroskaAudioOK(codec, true) {
 		return true

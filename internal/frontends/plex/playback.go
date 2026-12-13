@@ -2650,6 +2650,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 			dec.Container = frontend.HLSContainer(caps, dec.VideoCodec, dec.AudioCodec)
 			if androidImageSubtitle(startPR, ps.Info, entry.opts) {
 				opts := entry.opts
+				opts.Protocol = frontend.ProtocolHLS
 				opts.DirectPlay, opts.BurnSubtitles = false, true
 				return s.transcoder().Decide(ps.Info, caps, opts)
 			}

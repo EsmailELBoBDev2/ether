@@ -91,6 +91,17 @@ func (pr *Request) ClientCapsWith(remoteMaxKbps int, overrides []frontend.Client
 		ev := applyProfileExtra(&c, pr.ProfileExtra, decoders)
 		promoteWebHDRFromProfile(&c, pr.Product, ev)
 	}
+	if plexAndroidClient(pr) && len(streamingAudioTarget(pr.ProfileExtra, frontend.ProtocolHLS)) > 0 {
+		// Android's HLS target can advertise a DTS bitstream without
+		// establishing that its decoder or HDMI sink can play it.
+		declared := frontend.ClientCaps{AudioCodecs: legacyAudioDecoders(pr.ClientCapabilities)}
+		for _, d := range ParseProfileExtra(pr.ProfileExtra) {
+			if t := d.Args["type"]; d.Verb == "add-direct-play-profile" && (t == "" || t == "videoProfile") {
+				declared.AudioCodecs = addUnique(declared.AudioCodecs, splitList(d.Args["audioCodec"])...)
+			}
+		}
+		c.SegmentedDTSOff = !declared.SupportsAudio("dts")
+	}
 	c = frontend.ApplyForcedOverrides(c, pr.Model, overrides)
 	if pr.ClientCapabilities == "" && pr.ProfileExtra == "" {
 		c.ForcedOverrideApplied = false
@@ -995,6 +1006,20 @@ func applyLegacyCapabilities(c *frontend.ClientCaps, s string) []string {
 		}
 	}
 	return decoders
+}
+
+func legacyAudioDecoders(capabilities string) []string {
+	var codecs []string
+	for _, part := range strings.Split(capabilities, ";") {
+		key, value, ok := strings.Cut(part, "=")
+		if !ok || strings.TrimSpace(key) != "audioDecoders" {
+			continue
+		}
+		for _, d := range splitDecoders(value) {
+			codecs = addUnique(codecs, normalizeCodec(d.name))
+		}
+	}
+	return codecs
 }
 
 // decoderCeiling is the tallest per-decoder bound across the client's video

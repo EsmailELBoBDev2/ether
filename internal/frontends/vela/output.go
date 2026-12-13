@@ -71,7 +71,8 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 			continue
 		}
 		handoff := master && path["id"] == adaptivePathID && s.plan["selectedPathId"] == adaptivePathID && s.plan["serverHandoff"] == "completed"
-		if handoff {
+		// A primed burn-in handoff already has an opening rendition.
+		if handoff && query != "start=opening" {
 			path["url"] = masterURL + "?start=low"
 		}
 		if s.client.Features.AdaptiveHLS && (hls || path["id"] == s.plan["selectedPathId"]) &&

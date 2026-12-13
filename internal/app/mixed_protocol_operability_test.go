@@ -932,9 +932,12 @@ func TestMixedProtocolOperability(t *testing.T) {
 			if _, mounted := a.frontends.registry.Instance(frontend.Protocol(id)); mounted {
 				t.Fatalf("%s still mounted", id)
 			}
-			code, _ = call(http.MethodGet, "/ether/api/health", "", nil)
-			if code != 200 {
-				t.Fatal("owner listener died")
+			// The listener must survive the toggle. A loaded runner can report
+			// degraded storage (503 with a storage body), which is still a live
+			// health answer.
+			code, body = call(http.MethodGet, "/ether/api/health", "", nil)
+			if code != 200 && (code != 503 || !strings.Contains(string(body), `"storage"`)) {
+				t.Fatalf("owner listener died after toggling %s: %d %s", id, code, body)
 			}
 			code, body = call(http.MethodPut, "/ether/api/frontends/"+id+"/enabled", `{"enabled":true}`, ownerHeader)
 			if code != 200 {

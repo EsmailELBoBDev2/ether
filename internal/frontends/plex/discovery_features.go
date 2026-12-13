@@ -11,6 +11,7 @@ import (
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -163,12 +164,21 @@ func (s *Server) decorateDiscoveryMetadata(ctx context.Context, pr *Request, t, 
 		m.Tagline = localized.Tagline
 	}
 	if d.OverviewTranslate != nil && pr.Language != "" {
-		if summary, tagline, ok := d.OverviewTranslate(ctx, t, pr.Language, allowTranslation); ok {
-			if summary != "" {
-				m.Summary = summary
-			}
-			if tagline != "" {
-				m.Tagline = tagline
+		description := t
+		if localized != nil {
+			description = localized
+		}
+		lang := langtag.Normalize(pr.Language)
+		summaryLocalized := lang != "" && lang == langtag.Normalize(description.SummaryLanguage)
+		taglineLocalized := lang != "" && lang == langtag.Normalize(description.TaglineLanguage)
+		if (!summaryLocalized && t.Summary != "") || (!taglineLocalized && t.Tagline != "") {
+			if summary, tagline, ok := d.OverviewTranslate(ctx, t, pr.Language, allowTranslation); ok {
+				if summary != "" && !summaryLocalized {
+					m.Summary = summary
+				}
+				if tagline != "" && !taglineLocalized {
+					m.Tagline = tagline
+				}
 			}
 		}
 	}

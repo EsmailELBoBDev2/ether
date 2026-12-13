@@ -635,11 +635,16 @@ func (s *Server) handleSubtitlePick(w http.ResponseWriter, r *http.Request) {
 		partID = pin.selected
 	}
 	activity := rand.Text()
-	// Register the pick before answering, so a metadata re-read racing
-	// this response waits for the download instead of missing the track.
-	finishPick := sync.OnceFunc(s.subtitlePicks.begin(subtitlePickKey{
-		user: pr.User.ID, key: t.Key, client: pr.ClientID, session: pr.SessionID, part: partID,
-	}))
+	jobs, supportsBackgroundPick := searcher.(frontend.BackgroundSubtitlePick)
+	background := supportsBackgroundPick && jobs.BackgroundSubtitlePick(providerID)
+	finishPick := func() {}
+	if !background {
+		// Join regular downloads on a racing metadata read. Model-backed
+		// picks publish through the activity when their track is ready.
+		finishPick = sync.OnceFunc(s.subtitlePicks.begin(subtitlePickKey{
+			user: pr.User.ID, key: t.Key, client: pr.ClientID, session: pr.SessionID, part: partID,
+		}))
+	}
 	w.Header().Set("X-Plex-Activity", activity)
 	w.WriteHeader(http.StatusOK)
 	accountID := s.plexAccountIDFor(ctx, pr.User)
@@ -651,7 +656,7 @@ func (s *Server) handleSubtitlePick(w http.ResponseWriter, r *http.Request) {
 		// find this playback session, while surviving the PUT disconnect.
 		ctx := context.WithoutCancel(ctx)
 		var cancel context.CancelFunc
-		if jobs, ok := searcher.(frontend.BackgroundSubtitlePick); ok && jobs.BackgroundSubtitlePick(providerID) {
+		if background {
 			ctx, cancel = context.WithCancel(ctx)
 		} else {
 			ctx, cancel = context.WithTimeout(ctx, 2*time.Minute)

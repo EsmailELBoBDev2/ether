@@ -21,7 +21,10 @@ type Cue struct {
 
 var (
 	srtTimeRe = regexp.MustCompile(`^[ \t]*(\d+):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d+):(\d{2}):(\d{2})[,.](\d{1,3})(?:[ \t]|$)`)
-	vttTimeRe = regexp.MustCompile(`^[ \t]*(?:(\d+):)?(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(?:(\d+):)?(\d{2}):(\d{2})[,.](\d{1,3})(?:[ \t]|$)`)
+	// Speech providers can omit the hours and fraction. Bound the numeric
+	// fields before converting them to durations.
+	vttStamp  = `(?:(\d{1,6}):)?(\d{1,6}):(\d{1,2})(?:[,.](\d+))?`
+	vttTimeRe = regexp.MustCompile(`^[ \t]*` + vttStamp + `[ \t]*-->[ \t]*` + vttStamp + `(?:[ \t].*)?$`)
 	tagRe     = regexp.MustCompile(`\{\\[^}]*\}`)
 	// blankLineRe matches the horizontal whitespace of a whitespace-only line.
 	blankLineRe = regexp.MustCompile(`(?m)^[ \t\x{00a0}\x{feff}]+$`)
@@ -136,10 +139,8 @@ func ts(h, m, s, ms string) time.Duration {
 	}
 	minutes, _ := strconv.Atoi(m)
 	seconds, _ := strconv.Atoi(s)
-	for len(ms) < 3 {
-		ms += "0"
-	}
-	millis, _ := strconv.Atoi(ms)
+	ms = ms[:min(len(ms), 3)]
+	millis, _ := strconv.Atoi((ms + "000")[:3])
 	return durationAt(hours, time.Duration(minutes)*time.Minute+time.Duration(seconds)*time.Second+time.Duration(millis)*time.Millisecond)
 }
 
@@ -155,27 +156,58 @@ func hasVTTHeader(text string) bool {
 
 // ParseCues parses SRT or WebVTT text (already UTF-8) into cues.
 func ParseCues(text string) ([]Cue, error) {
+	return requireCues(ParseCueDocument(text))
+}
+
+// ParseCueDocument parses SRT or WebVTT. A WebVTT document with a valid
+// header and no cue blocks returns no cues and no error.
+func ParseCueDocument(text string) ([]Cue, error) {
 	text = normalizeText(text)
 	if hasVTTHeader(text) {
-		return parseVTT(text)
+		return parseTimedBlocks(text, vttTimeRe, true)
 	}
 	return parseSRT(text)
 }
 
-func parseVTT(text string) ([]Cue, error) { return parseTimedBlocks(text, vttTimeRe, true) }
+func requireCues(cues []Cue, err error) ([]Cue, error) {
+	if err == nil && len(cues) == 0 {
+		return nil, errNoCues
+	}
+	return cues, err
+}
+
+func parseVTT(text string) ([]Cue, error) {
+	return requireCues(parseTimedBlocks(text, vttTimeRe, true))
+}
+
 func parseSRT(text string) ([]Cue, error) { return parseTimedBlocks(text, srtTimeRe, false) }
 
 func parseTimedBlocks(text string, timing *regexp.Regexp, isVTT bool) ([]Cue, error) {
 	// Whitespace-only separators still end a cue.
 	text = blankLineRe.ReplaceAllString(text, "")
+	emptyVTT := false
+	if isVTT {
+		header, rest, _ := strings.Cut(text, "\n\n")
+		if firstWord(header) == "WEBVTT" && !strings.Contains(header, "\n") && !strings.Contains(header, "-->") {
+			emptyVTT = true
+			text = rest
+		}
+	}
 	var cues []Cue
 	for block := range strings.SplitSeq(text, "\n\n") {
 		line, rest, _ := strings.Cut(strings.Trim(block, "\n"), "\n")
+		if line == "" {
+			continue
+		}
 		if isVTT {
 			switch firstWord(line) {
-			case "WEBVTT", "NOTE", "STYLE", "REGION":
+			case "WEBVTT":
+				emptyVTT = false
+				continue
+			case "NOTE", "STYLE", "REGION":
 				continue
 			}
+			emptyVTT = false
 		}
 		// A cue may have an identifier before its timing line.
 		if !strings.Contains(line, "-->") {
@@ -198,7 +230,7 @@ func parseTimedBlocks(text string, timing *regexp.Regexp, isVTT bool) ([]Cue, er
 		}
 		cues = append(cues, Cue{Start: start, End: end, Text: body})
 	}
-	if len(cues) == 0 {
+	if len(cues) == 0 && !emptyVTT {
 		return nil, errNoCues
 	}
 	return cues, nil

@@ -18,15 +18,19 @@ import (
 
 // TranslatedSubtitleLabel identifies tracks produced by the configured model.
 const TranslatedSubtitleLabel = subtitles.TranslatedSubtitleLabel
-const maxTranslationJobs = 16
+const (
+	maxTranslationJobs     = 16
+	maxTranslationAttempts = 3
+)
 
 type translationJobs struct {
-	mu     sync.Mutex
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
-	slots  chan struct{}
-	active map[string]*translationJob
+	mu        sync.Mutex
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	slots     chan struct{}
+	active    map[string]*translationJob
+	overviews map[string]bool
 }
 
 type translationJob struct {
@@ -38,11 +42,12 @@ type translationJob struct {
 // Translation input is checkpointed before the first model call, so restart
 // does not depend on the original playback session still existing.
 type translationInput struct {
-	Title   core.Title
-	Request subtitleRequest
-	Source  string
-	Text    string
-	Binding *subtitles.TranslationSourceBinding
+	Title    core.Title
+	Request  subtitleRequest
+	Source   string
+	Text     string
+	Binding  *subtitles.TranslationSourceBinding
+	Attempts int `json:",omitempty"`
 
 	// Older checkpoints kept the unbound request in these fields.
 	Language string `json:",omitempty"`
@@ -55,6 +60,7 @@ func (s *Service) initTranslationJobs() {
 	j.ctx, j.cancel = context.WithCancel(context.Background())
 	j.slots = make(chan struct{}, 1)
 	j.active = make(map[string]*translationJob)
+	j.overviews = make(map[string]bool)
 	if s.o.Dir == "" || s.o.Subtitles == nil || s.o.Translate == nil {
 		return
 	}
@@ -67,9 +73,8 @@ func (s *Service) initTranslationJobs() {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
-		raw, err := os.ReadFile(path)
-		var in translationInput
-		if err == nil && json.Unmarshal(raw, &in) == nil {
+		in, err := readTranslationInput(path)
+		if err == nil && in.Attempts < maxTranslationAttempts {
 			s.startTranslation(path, in)
 		}
 	}
@@ -108,6 +113,11 @@ func (s *Service) waitTranslation(ctx context.Context, user *core.User, title *c
 			j.mu.Unlock()
 			return core.StreamInfo{}, core.ErrNotAvailable
 		}
+		// Picking the track again retries the saved source, even if its
+		// playback session has ended.
+		if saved, err := readTranslationInput(path); err == nil {
+			in.Source, in.Text = saved.Source, saved.Text
+		}
 		if err := saveTranslationInput(path, in); err != nil {
 			j.mu.Unlock()
 			return core.StreamInfo{}, err
@@ -123,15 +133,29 @@ func (s *Service) waitTranslation(ctx context.Context, user *core.User, title *c
 	}
 }
 
+func readTranslationInput(path string) (translationInput, error) {
+	var in translationInput
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return in, err
+	}
+	err = json.Unmarshal(raw, &in)
+	return in, err
+}
+
 func saveTranslationInput(path string, in translationInput) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	return writeJSON(path, in, 0o700, 0o600)
+}
+
+func writeJSON(path string, value any, dirMode, fileMode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), dirMode); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(in)
+	raw, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	return atomicfile.Write(path, raw, 0o600)
+	return atomicfile.Write(path, raw, fileMode)
 }
 
 // startTranslation requires jobs.mu, or a service that has yet to be published.
@@ -145,7 +169,7 @@ func (s *Service) startTranslation(path string, in translationInput) *translatio
 		job.st, job.err = s.runTranslation(j.ctx, path, in)
 		j.mu.Lock()
 		defer j.mu.Unlock()
-		if j.ctx.Err() == nil {
+		if job.err == nil {
 			_ = os.Remove(path)
 		}
 		delete(j.active, path)
@@ -193,21 +217,31 @@ func (s *Service) runTranslation(ctx context.Context, path string, in translatio
 		return core.StreamInfo{}, err
 	}
 	defer s.releaseTranslationSlot()
-	if in.Request.Revision == "" {
+	legacy := in.Request.Revision == ""
+	if !legacy {
+		if _, ok := s.o.Subtitles.GeneratedText(&in.Title, in.Request.Language, TranslatedSubtitleLabel, in.Request.fileID()); ok {
+			return s.storeTranslation(in, "")
+		}
+	}
+	g := s.gates()
+	if !g.SubtitleTranslate || !g.TextReady || in.Attempts >= maxTranslationAttempts {
+		return core.StreamInfo{}, core.ErrNotAvailable
+	}
+	in.Attempts++
+	if err := saveTranslationInput(path, in); err != nil {
+		return core.StreamInfo{}, err
+	}
+	if legacy {
 		in.Request = newSubtitleRequest(translateSubtitle, in.Title.Key, "", in.Language, "")
 		if err := s.bindTranslation(ctx, &core.User{ID: in.Viewer}, &in.Title, in.ClientID, &in); err != nil {
 			return core.StreamInfo{}, err
 		}
+		if _, ok := s.o.Subtitles.GeneratedText(&in.Title, in.Request.Language, TranslatedSubtitleLabel, in.Request.fileID()); ok {
+			return s.storeTranslation(in, "")
+		}
 		if err := saveTranslationInput(path, in); err != nil {
 			return core.StreamInfo{}, err
 		}
-	}
-	if _, ok := s.o.Subtitles.GeneratedText(&in.Title, in.Request.Language, TranslatedSubtitleLabel, in.Request.fileID()); ok {
-		return s.storeTranslation(in, "")
-	}
-	g := s.gates()
-	if !g.SubtitleTranslate || !g.TextReady {
-		return core.StreamInfo{}, core.ErrNotAvailable
 	}
 	out, err := s.translateText(ctx, in.Source, in.Request.Language, in.Text)
 	if err != nil {

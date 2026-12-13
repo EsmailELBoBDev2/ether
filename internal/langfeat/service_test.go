@@ -116,11 +116,15 @@ func TestTranscriptRunsOnlyWhenPicked(t *testing.T) {
 
 func TestOverviewWaitsForDetailOrQueue(t *testing.T) {
 	s, chats, _ := testService(t, Gates{OverviewTranslate: true, TextReady: true})
-	title := &core.Title{Key: core.MovieKey(10), Type: core.TypeMovie, Language: "en", Summary: "An insomniac.", Tagline: "Quiet waters."}
+	title := &core.Title{Key: core.MovieKey(10), Type: core.TypeMovie, Language: "en", SummaryLanguage: "en", TaglineLanguage: "en", Summary: "An insomniac.", Tagline: "Quiet waters."}
 	if summary, tagline, ok := s.Overview(context.Background(), title, "fr", false); ok || summary != "" || tagline != "" || chats.Load() != 0 {
 		t.Fatalf("list row translated %q %q calls %d", summary, tagline, chats.Load())
 	}
-	summary, tagline, ok := s.Overview(context.Background(), title, "fr", true)
+	if _, _, ok := s.Overview(context.Background(), title, "fr", true); ok {
+		t.Fatal("first detail should return before translation is available")
+	}
+	s.jobs.wg.Wait()
+	summary, tagline, ok := s.Overview(context.Background(), title, "fr", false)
 	if !ok || summary != "Un insomniaque." || tagline != "Les eaux calmes." || chats.Load() != 1 {
 		t.Fatalf("%q %q %v calls %d", summary, tagline, ok, chats.Load())
 	}
@@ -130,7 +134,9 @@ func TestOverviewWaitsForDetailOrQueue(t *testing.T) {
 	if _, err := s.Queue(context.Background(), title, "fr"); err != nil || chats.Load() != 1 {
 		t.Fatal(err, chats.Load())
 	}
-	if _, _, ok := s.Overview(context.Background(), title, "en", true); ok || chats.Load() != 1 {
+	_, _, sameLanguage := s.Overview(context.Background(), title, "en", true)
+	s.jobs.wg.Wait()
+	if sameLanguage || chats.Load() != 1 {
 		t.Fatal("translated into the title's own language")
 	}
 }

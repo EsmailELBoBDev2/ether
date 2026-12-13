@@ -190,7 +190,9 @@ func (m *Manager) retryReceipts(ctx context.Context) error {
 		m.mu.Lock()
 		m.receipts = remaining
 		m.mu.Unlock()
-		retryErr = errors.Join(retryErr, m.save())
+		if err := m.save(); err != nil {
+			retryErr = errors.Join(retryErr, fmt.Errorf("%w: %w", errWatchlistCompletion, err))
+		}
 	}
 	return retryErr
 }

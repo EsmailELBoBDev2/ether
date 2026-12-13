@@ -183,7 +183,7 @@ func (m *Manager) runPass(ctx context.Context) (err error) {
 	// Only an admitted pass can publish its outcome. The shared write must
 	// still hold the lease, even if the pass context has already expired.
 	defer func() {
-		if reportPassError(ctx, err) {
+		if reportPassError(ctx, err) && !errors.Is(err, errWatchlistCompletion) {
 			m.state("waiting", err.Error())
 		}
 	}()

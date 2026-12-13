@@ -80,10 +80,8 @@ func (v *VODIndexer) searchInner(ctx context.Context, req core.SearchRequest, ar
 }
 
 func (v *VODIndexer) SearchWith(ctx context.Context, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
-	s := v.vodForSearch(ctx, req, core.IndexerSearchOptions{})
-	if s == nil {
-		return v.searchInner(ctx, req, arrived)
-	}
+	// Preserve the wrapper's callback and cancellation contract even when
+	// this request has no eligible VOD target.
 	if arrived != nil {
 		callback := arrived
 		var mu sync.Mutex
@@ -92,6 +90,14 @@ func (v *VODIndexer) SearchWith(ctx context.Context, req core.SearchRequest, arr
 			defer mu.Unlock()
 			callback(batch)
 		}
+	}
+	s := v.vodForSearch(ctx, req, core.IndexerSearchOptions{})
+	if s == nil {
+		releases, err := v.searchInner(ctx, req, arrived)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return releases, err
 	}
 	done := make(chan vodSearchAnswer, 1)
 	go func() {

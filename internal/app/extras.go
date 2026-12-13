@@ -65,6 +65,12 @@ func (a *App) buildExtras() {
 	a.extras = extras.New(extras.Options{
 		OperatorPolicy: a.cfg.OperatorPolicy(),
 		DB:             a.db,
+		ThemeShow: func(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+			if a.catalog == nil {
+				return nil, core.ErrNotFound
+			}
+			return a.catalog.CachedTitle(ctx, key)
+		},
 		ThemeFFmpeg: func() string {
 			if a.transcoder != nil {
 				return a.transcoder.FFmpegPath()

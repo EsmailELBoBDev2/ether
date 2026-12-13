@@ -210,7 +210,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		c.kickBrowseMovieYears(ctx, items)
 		return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
 	}
-	if q.Filter.CollectionMembers != 0 {
+	if q.Sort != core.SortReleased && q.Filter.CollectionMembers != 0 {
 		// A collection library reads its page straight from the semi-join:
 		// the cached page keys cannot promise to follow a rebuild, and the
 		// count always comes from the predicates above.
@@ -331,6 +331,11 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	var items []core.Title
 	years, byYear := yearMergeable(q, offset, limit)
 	switch {
+	case q.Sort == core.SortReleased:
+		items, err = c.releasePage(ctx, q, "t", "", pageWhere, pageArgs, nil, offset, limit)
+		if err != nil {
+			return core.Page{}, err
+		}
 	case byYear:
 		keys, err := c.yearMergedKeys(ctx, pageWhere, pageArgs, q, years, offset, limit)
 		if err != nil {

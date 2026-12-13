@@ -2,7 +2,7 @@ package core
 
 import "cmp"
 
-// ReleaseDateOrderSQL orders the indexed timestamp, treating stored zero as
+// ReleaseDateOrderSQL orders a timestamp expression, treating stored zero as
 // missing. A nonzero timestamp, including the year-one sentinel, is dated.
 func ReleaseDateOrderSQL(column string, desc bool) string {
 	direction := " ASC"
@@ -14,14 +14,6 @@ func ReleaseDateOrderSQL(column string, desc bool) string {
 
 func ReleaseDateSQL(column string) string {
 	return "NULLIF(" + column + ",0)"
-}
-
-// ReleaseDateRangeSQL applies a release segment to the nullable index key.
-func ReleaseDateRangeSQL(column, segment string) string {
-	if segment == "=0" {
-		return column + " IS NULL"
-	}
-	return column + segment
 }
 
 // ReleaseDateRanges walks the existing timestamp index in release order.
@@ -68,8 +60,27 @@ func CompareTitleRelease(a, b Title, desc bool) int {
 		}
 		return string(t.ItemRef)
 	}
-	if order := cmp.Compare(ref(a), ref(b)); order != 0 {
-		return order
+	aPlugin, bPlugin := a.Key.IsPluginKey(), b.Key.IsPluginKey()
+	if aPlugin != bPlugin {
+		if aPlugin {
+			return 1
+		}
+		return -1
 	}
-	return cmp.Compare(a.Key, b.Key)
+	if aPlugin {
+		if order := cmp.Compare(ref(a), ref(b)); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.Key, b.Key)
+	}
+	return CompareReleaseKeys(a.Key, b.Key, desc)
+}
+
+// CompareReleaseKeys matches a forward (newest) or backward (oldest)
+// scan of the catalogue release index, including the undated segment.
+func CompareReleaseKeys(a, b RatingKey, desc bool) int {
+	if desc {
+		return cmp.Compare(a, b)
+	}
+	return cmp.Compare(b, a)
 }

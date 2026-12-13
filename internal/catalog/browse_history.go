@@ -83,7 +83,7 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 			a = append(a, q.SortViewerID)
 		}
 		a = append(a, limit-len(items), skip)
-		rows, err := read(ctx, "SELECT "+prefixedCols(alias)+" FROM "+from+" WHERE "+where+predicate+" ORDER BY "+order+", "+alias+".key ASC LIMIT ? OFFSET ?", a...)
+		rows, err := read(ctx, "SELECT "+prefixedCols(alias)+" FROM "+from+" WHERE "+where+predicate+" ORDER BY "+order+browseKeyOrder(alias, q)+" LIMIT ? OFFSET ?", a...)
 		if err != nil {
 			return nil, err
 		}

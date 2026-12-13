@@ -1,18 +1,162 @@
 package catalog
 
-import "github.com/braedonsaunders/ether/internal/store"
+import (
+	"cmp"
+	"context"
+	"math"
+	"slices"
+	"strings"
 
-func init() {
-	// SQLite indexes can place NULL last at read time. PostgreSQL needs the
-	// NULL placement specified in the index for the requested direction.
-	store.Register("catalog_release_order", 1, `
-CREATE INDEX IF NOT EXISTS catalog_release_order_type_asc ON catalog_titles(type, NULLIF(released_ts,0) ASC, key ASC);
-CREATE INDEX IF NOT EXISTS catalog_release_order_type_desc ON catalog_titles(type, NULLIF(released_ts,0) DESC, key ASC);
-CREATE INDEX IF NOT EXISTS catalog_release_order_all_asc ON catalog_titles(NULLIF(released_ts,0) ASC, key ASC);
-CREATE INDEX IF NOT EXISTS catalog_release_order_all_desc ON catalog_titles(NULLIF(released_ts,0) DESC, key ASC);`)
-	store.RegisterDialect("catalog_release_order", 1, store.Postgres, `
-CREATE INDEX IF NOT EXISTS catalog_release_order_type_asc ON catalog_titles(type, (NULLIF(released_ts,0)) ASC NULLS LAST, key ASC);
-CREATE INDEX IF NOT EXISTS catalog_release_order_type_desc ON catalog_titles(type, (NULLIF(released_ts,0)) DESC NULLS LAST, key ASC);
-CREATE INDEX IF NOT EXISTS catalog_release_order_all_asc ON catalog_titles((NULLIF(released_ts,0)) ASC NULLS LAST, key ASC);
-CREATE INDEX IF NOT EXISTS catalog_release_order_all_desc ON catalog_titles((NULLIF(released_ts,0)) DESC NULLS LAST, key ASC);`)
+	"github.com/braedonsaunders/ether/internal/core"
+)
+
+type browseSortRow struct {
+	key    core.RatingKey
+	values []any
+}
+
+func compareBrowseSortRows(a, b browseSortRow, specs []core.SortSpec) int {
+	for i, spec := range specs {
+		if i == 0 {
+			if n := compareBrowseValue(a.values[i], b.values[i], spec); n != 0 {
+				return n
+			}
+		} else if n := compareSQL(a.values[i], b.values[i]); n != 0 {
+			if spec.Desc {
+				return -n
+			}
+			return n
+		}
+	}
+	if specs[0].Sort == core.SortReleased {
+		return core.CompareReleaseKeys(a.key, b.key, specs[0].Desc)
+	}
+	return cmp.Compare(a.key, b.key)
+}
+
+func browseKeyOrder(alias string, q core.BrowseQuery) string {
+	if q.Sort == core.SortReleased && !q.Desc {
+		return ", " + alias + ".key DESC"
+	}
+	return ", " + alias + ".key ASC"
+}
+
+// releasePage reads only a bounded prefix from each media type. Mixed browse
+// admits movies and shows, each with its own run of the existing type index.
+func (c *Catalog) releasePage(ctx context.Context, q core.BrowseQuery, alias, joins, where string, args, after []any, offset, limit int) ([]core.Title, error) {
+	specs := append([]core.SortSpec{{Sort: core.SortReleased, Desc: q.Desc}}, q.SecondarySorts...)
+	types := []core.MediaType{q.Filter.Type}
+	if q.Filter.Type == "" {
+		types = []core.MediaType{core.TypeMovie, core.TypeShow}
+	}
+	var all []browseSortRow
+	for _, typ := range types {
+		rows, err := c.releaseKeys(ctx, alias, joins, where, args, typ, specs, after, q.AfterKey, min(offset, math.MaxInt-limit)+limit)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, rows...)
+	}
+	if offset >= len(all) {
+		return []core.Title{}, nil
+	}
+	if len(types) > 1 {
+		slices.SortFunc(all, func(a, b browseSortRow) int { return compareBrowseSortRows(a, b, specs) })
+	}
+	keys := make([]core.RatingKey, 0, min(limit, len(all)-offset))
+	for _, row := range all[offset : offset+cap(keys)] {
+		keys = append(keys, row.key)
+	}
+	return c.titlesInKeyOrder(ctx, keys)
+}
+
+type releaseRange struct {
+	consoleSeekRange
+	fixedDate bool
+}
+
+// releaseRanges returns disjoint spans in page order. Negative Unix times
+// are valid dates, so a dated scan has a range on either side of zero.
+func releaseRanges(columns []string, specs []core.SortSpec, after []any, keyColumn string, key core.RatingKey) []releaseRange {
+	date := columns[0]
+	segments := core.ReleaseDateRanges(specs[0].Desc)
+	segment := func(op string) releaseRange {
+		return releaseRange{consoleSeekRange: consoleSeekRange{predicate: " AND " + date + op}, fixedDate: op == "=0"}
+	}
+	if len(after) == 0 {
+		return []releaseRange{segment(segments[0]), segment(segments[1]), segment(segments[2])}
+	}
+
+	// Lexicographic continuation starts with the narrowest equality
+	// prefix (the key tie) and ends at the first different release date.
+	seeks := browseSeekRanges(columns, specs, after, keyColumn, !specs[0].Desc, key)
+	timestamp := after[0].(int64)
+	var spans []releaseRange
+	for i := len(seeks) - 1; i > 0; i-- {
+		spans = append(spans, releaseRange{consoleSeekRange: seeks[i], fixedDate: true})
+	}
+	if timestamp == 0 {
+		return spans
+	}
+	sign := ">0"
+	if timestamp < 0 {
+		sign = "<0"
+	}
+	seeks[0].predicate += " AND " + date + sign
+	spans = append(spans, releaseRange{consoleSeekRange: seeks[0]})
+	if sign == segments[0] {
+		spans = append(spans, segment(segments[1]))
+	}
+	return append(spans, segment("=0"))
+}
+
+func (c *Catalog) releaseKeys(ctx context.Context, alias, joins, where string, args []any, typ core.MediaType, specs []core.SortSpec, after []any, key core.RatingKey, limit int) ([]browseSortRow, error) {
+	columns := make([]string, len(specs))
+	for i, spec := range specs {
+		columns[i] = sortColumn(alias, spec.Sort)
+	}
+	keyColumn := alias + ".key"
+	dateOrder := columns[0] + " ASC"
+	if specs[0].Desc {
+		dateOrder = columns[0] + " DESC"
+	}
+	ties := browseSecondaryOrder(alias, specs[1:]) + browseKeyOrder(alias, core.BrowseQuery{Sort: core.SortReleased, Desc: specs[0].Desc})
+	from := "catalog_titles " + alias + c.indexedBy("catalog_plex_shelf_order") + joins
+	var result []browseSortRow
+	for _, span := range releaseRanges(columns, specs, after, keyColumn, key) {
+		order := dateOrder + ties
+		if span.fixedDate {
+			// The date equality lets either direction order directly by key.
+			order = strings.TrimPrefix(ties, ", ")
+		}
+		a := append(append([]any{}, args...), string(typ))
+		a = append(a, span.args...)
+		a = append(a, limit-len(result))
+		rows, err := c.db.QueryContext(ctx, "SELECT "+keyColumn+","+strings.Join(columns, ",")+" FROM "+from+
+			" WHERE "+where+" AND "+alias+".type=?"+span.predicate+" ORDER BY "+order+" LIMIT ?", a...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			r := browseSortRow{values: make([]any, len(specs))}
+			dest := []any{&r.key}
+			for i := range r.values {
+				dest = append(dest, &r.values[i])
+			}
+			if err := rows.Scan(dest...); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			result = append(result, r)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		if len(result) == limit {
+			break
+		}
+	}
+	return result, nil
 }

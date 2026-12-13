@@ -979,8 +979,7 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 		return nil, e
 	}
 	byID := map[string]object{}
-	for index, t := range converted {
-		applyRowEpisodeCount(row.Layout.Present, t, ts[index])
+	for _, t := range converted {
 		if !rowTitleExcluded(t) {
 			byID[t["id"].(string)] = t
 		}
@@ -1017,7 +1016,7 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 			}
 			base["id"] = id
 			base["kind"] = "title"
-			base["title"] = title
+			base["title"] = rowTitleWire(row.Layout.Present, title, *e.Title)
 			if e.Badge != "" {
 				base["badge"] = e.Badge
 			}
@@ -1078,11 +1077,11 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 		entries = append(entries, base)
 	}
 	if len(row.Entries) == 0 {
-		for _, t := range converted {
+		for n, t := range converted {
 			if rowTitleExcluded(t) {
 				continue
 			}
-			entries = append(entries, object{"id": t["id"], "kind": "title", "title": t, "receiptToken": ""})
+			entries = append(entries, object{"id": t["id"], "kind": "title", "title": rowTitleWire(row.Layout.Present, t, ts[n]), "receiptToken": ""})
 		}
 	}
 
@@ -1129,6 +1128,14 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 	return wire, nil
 }
 
+// Row occurrences share fetched card data but own their presentation.
+func rowTitleWire(presentation frontend.RowPresentation, card object, title frontend.Title) object {
+	wire := maps.Clone(card)
+	wire["name"] = title.Title
+	applyRowEpisodeCount(presentation, wire, title)
+	return wire
+}
+
 func applyRowEpisodeCount(presentation frontend.RowPresentation, wire object, title frontend.Title) {
 	if title.MediaClass != "" && title.MediaClass != frontend.MediaClassVideo {
 		return
@@ -1137,6 +1144,8 @@ func applyRowEpisodeCount(presentation frontend.RowPresentation, wire object, ti
 	if presentation.HidesEpisodeCount(frontend.MediaType(kind)) {
 		delete(wire, "episodeCount")
 		if media, ok := wire["media"].(object); ok {
+			media = maps.Clone(media)
+			wire["media"] = media
 			delete(media, "childCount")
 			if counts, ok := media["childCounts"].(map[string]int); ok {
 				counts = maps.Clone(counts)

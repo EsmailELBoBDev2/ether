@@ -481,7 +481,7 @@ func (i *instance) browseRoutes() error {
 			titles := []frontend.Title{}
 			rowCounts := map[int]frontend.RowPresentation{}
 			var series frontend.RatingKey
-			var scoped, ordered bool
+			var scoped, ordered, activityScoped bool
 			if purpose == frontend.RowNextUp {
 				series, scoped = i.nextUpSeries(r, v)
 				titles, ordered = i.watchOrderNextUp(r, v)
@@ -507,7 +507,12 @@ func (i *instance) browseRoutes() error {
 				}
 				view, isView, viewErr := activityView(r)
 				if limit != 0 && viewErr == nil && isView {
-					titles, err = activity.NextUp(r.Context(), v, device(r), view, offset+limit)
+					ctx := r.Context()
+					if queryBool(r, "EnableResumable", false) {
+						ctx = frontend.WithNextUpResumable(ctx)
+					}
+					titles, err = activity.NextUp(ctx, v, device(r), view, 0)
+					activityScoped = true
 					if err != nil {
 						i.logRowFailure(purpose, err)
 						titles = nil
@@ -551,35 +556,8 @@ func (i *instance) browseRoutes() error {
 						spans = append(spans, rowSpan{start, len(titles), row.Handle})
 					}
 				}
-				// Jellyfin Next Up is the next episode after something the viewer
-				// watched. That episode is carried on the continue row when no
-				// home row is labeled next-up.
-				if purpose == frontend.RowNextUp && len(titles) == 0 && !ordered {
-					for _, row := range rows {
-						if row.Purpose != frontend.RowContinue {
-							continue
-						}
-						start := len(titles)
-						if len(row.Entries) > 0 {
-							for _, entry := range row.Entries {
-								if entry.Kind == frontend.RowEntryTitle && entry.Title != nil && entry.Title.Type == "episode" {
-									titles = append(titles, *entry.Title)
-								}
-							}
-						} else {
-							for _, title := range row.Items {
-								if title.Type == "episode" {
-									titles = append(titles, title)
-								}
-							}
-						}
-						if row.Handle != "" && len(titles) > start {
-							spans = append(spans, rowSpan{start, len(titles), row.Handle})
-						}
-					}
-				}
 			}
-			if viewID := facetView(r); purpose == frontend.RowNextUp && viewID != "" && (viewID != "invalid" || !scoped) {
+			if viewID := facetView(r); purpose == frontend.RowNextUp && !activityScoped && viewID != "" && (viewID != "invalid" || !scoped) {
 				titles = i.libraryTitleFilter(r, v, viewID, titles)
 				spans = nil
 				rowCounts = nil

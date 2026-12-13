@@ -44,8 +44,8 @@ type ServiceDeps struct {
 	CollectionLayout    CollectionLayoutDesigner
 	WatchOrderEdge      func(context.Context, core.RatingKey) (core.RatingKey, bool, error)
 	WatchOrderAvailable func(context.Context, core.RatingKey) (bool, bool)
-	// NextUp returns episodes authorized for the supplied active viewer.
-	NextUp func(context.Context, *core.User, int) ([]core.Title, error)
+	// ContinueCandidates returns the bounded TV continuation selection for the viewer.
+	ContinueCandidates func(context.Context, *core.User) ([]ContinueCandidate, error)
 	// LibraryPresentation and BuiltinNative are supplied by the surface wiring.
 	LibraryPresentation func(core.Presentations, core.MediaType) (core.MediaType, string, bool)
 	BuiltinNative       func(core.MediaType) string

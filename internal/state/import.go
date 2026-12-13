@@ -27,7 +27,14 @@ type ImportBatch struct{ Records, History []ImportRecord }
 // and list writes. State owns every watch/history write and emits ordinary state
 // events only after the complete transaction succeeds. Repeated history is inert.
 func (s *State) ImportTransaction(ctx context.Context, prepare func(*sql.Tx) (ImportBatch, error)) error {
-	var events []Event
+	_, err := s.ImportTransactionWithCount(ctx, prepare)
+	return err
+}
+
+// ImportTransactionWithCount also reports how many Records added history or
+// changed watch state. History-only entries are outside this count.
+func (s *State) ImportTransactionWithCount(ctx context.Context, prepare func(*sql.Tx) (ImportBatch, error)) (int, error) {
+	var result importResult
 	err := func() error {
 		if err := s.lockWrites(ctx); err != nil {
 			return err
@@ -42,25 +49,31 @@ func (s *State) ImportTransaction(ctx context.Context, prepare func(*sql.Tx) (Im
 		if err != nil {
 			return err
 		}
-		events, err = s.importTx(ctx, tx, batch)
+		result, err = s.importTx(ctx, tx, batch)
 		if err != nil {
 			return err
 		}
 		return tx.Commit()
 	}()
-	if err == nil {
-		s.gen.Add(1)
-		for _, ev := range events {
-			ev.Imported = true
-			s.emit(ev)
-		}
+	if err != nil {
+		return 0, err
 	}
-	return err
+	s.gen.Add(1)
+	for _, ev := range result.events {
+		ev.Imported = true
+		s.emit(ev)
+	}
+	return result.changedRecords, nil
 }
 
-func (s *State) importTx(ctx context.Context, tx *sql.Tx, b ImportBatch) ([]Event, error) {
+type importResult struct {
+	events         []Event
+	changedRecords int
+}
+
+func (s *State) importTx(ctx context.Context, tx *sql.Tx, b ImportBatch) (importResult, error) {
 	now := s.now().UTC()
-	var events []Event
+	var result importResult
 	addHistory := func(r ImportRecord) error {
 		at := int64(0)
 		if !r.ViewedAt.IsZero() {
@@ -75,74 +88,25 @@ func (s *State) importTx(ctx context.Context, tx *sql.Tx, b ImportBatch) ([]Even
 			return err
 		}
 		if n > 0 {
-			events = append(events, Event{Kind: EventScrobble, UserID: r.UserID, Key: r.Key, Completed: true, At: r.ViewedAt})
+			result.events = append(result.events, Event{Kind: EventScrobble, UserID: r.UserID, Key: r.Key, Completed: true, At: r.ViewedAt})
 		}
 		return nil
 	}
 	for _, r := range b.Records {
 		if !r.Key.Valid() || r.UserID <= 0 || r.Views < 0 || r.Offset < 0 || r.Duration < 0 || r.Rating < 0 || r.Rating > 10 {
-			return nil, errors.New("invalid imported watch state")
+			return importResult{}, errors.New("invalid imported watch state")
 		}
+		before := len(result.events)
 		if !r.RatingsOnly && r.Views > 0 {
 			if err := addHistory(r); err != nil {
-				return nil, err
+				return importResult{}, err
 			}
 		}
-		cur, err := loadTx(ctx, tx, r.UserID, r.Key)
-		if err != nil {
-			return nil, err
+		if err := s.mergeImportRecord(ctx, tx, r, now, &result.events); err != nil {
+			return importResult{}, err
 		}
-		before := cur
-		watchChanged := false
-		if !r.RatingsOnly {
-			// Imports without a source time can still restore state. A dated
-			// snapshot can enrich a row with an equal source time.
-			watchAt := cur.watchAt
-			if watchAt.IsZero() {
-				watchAt = cur.ws.LastViewedAt // includes rows restored from history alone
-			}
-			local := s.remoteWatchClock(r.UserID, r.Key, watchAt)
-			if !r.ViewedAt.IsZero() && !local.Equal(r.ViewedAt) && remoteOlder(local, r.ViewedAt) {
-				continue
-			}
-			cur.ws.ViewOffset = r.Offset
-			cur.mergeDuration(r.Duration)
-			cur.ws.ViewCount = max(cur.ws.ViewCount, r.Views)
-			cur.counted = r.Views > 0 && r.Offset == 0
-			if r.ViewedAt.After(cur.ws.LastViewedAt) && r.ViewedAt.UnixNano() > 0 {
-				cur.ws.LastViewedAt = r.ViewedAt.UTC()
-			}
-			at := r.ViewedAt.UTC()
-			if at.IsZero() {
-				at = now
-			}
-			if at.After(cur.watchAt) {
-				cur.watchAt = at
-			}
-			watchChanged = cur.ws.ViewOffset != before.ws.ViewOffset ||
-				cur.ws.Duration != before.ws.Duration || cur.ws.ViewCount != before.ws.ViewCount ||
-				cur.counted != before.counted || !cur.ws.LastViewedAt.Equal(before.ws.LastViewedAt) ||
-				!cur.watchAt.Equal(before.watchAt)
-		}
-		ratingChanged := (r.RatingsOnly || r.Rating > 0) && r.Rating != before.ws.UserRating
-		if ratingChanged || r.RatingsOnly {
-			cur.ws.UserRating = r.Rating
-			if now.After(cur.ratingAt) {
-				cur.ratingAt = now
-			}
-		}
-		if !watchChanged && !ratingChanged && !r.RatingsOnly {
-			continue
-		}
-		cur.ws.UpdatedAt = now
-		if err := saveTx(ctx, tx, r.UserID, cur); err != nil {
-			return nil, err
-		}
-		if watchChanged {
-			events = append(events, Event{Kind: EventProgress, UserID: r.UserID, Key: r.Key, Offset: cur.ws.ViewOffset, Duration: cur.ws.Duration, State: "stopped", At: now})
-		}
-		if ratingChanged {
-			events = append(events, Event{Kind: EventRated, UserID: r.UserID, Key: r.Key, Rating: r.Rating, At: now})
+		if len(result.events) > before {
+			result.changedRecords++
 		}
 	}
 	type histAgg struct {
@@ -155,10 +119,10 @@ func (s *State) importTx(ctx context.Context, tx *sql.Tx, b ImportBatch) ([]Even
 	histByIdent := map[[2]int64]*histAgg{}
 	for _, r := range b.History {
 		if !r.Key.Valid() || r.UserID <= 0 || r.ViewedAt.IsZero() {
-			return nil, errors.New("invalid imported history event")
+			return importResult{}, errors.New("invalid imported history event")
 		}
 		if err := addHistory(r); err != nil {
-			return nil, err
+			return importResult{}, err
 		}
 		ident := [2]int64{r.UserID, int64(r.Key)}
 		agg := histByIdent[ident]
@@ -175,10 +139,70 @@ func (s *State) importTx(ctx context.Context, tx *sql.Tx, b ImportBatch) ([]Even
 	for _, ident := range histOrder {
 		agg := histByIdent[ident]
 		if _, err := tx.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_offset_ns,duration_ns,view_count,counted,last_viewed_at,user_rating,updated_at) VALUES(?,?,0,0,?,1,?,0,?) ON CONFLICT(user_id,rating_key) DO UPDATE SET counted=CASE WHEN state_watch.view_offset_ns=0 THEN 1 ELSE state_watch.counted END,view_count=CASE WHEN excluded.view_count>state_watch.view_count THEN excluded.view_count ELSE state_watch.view_count END,last_viewed_at=CASE WHEN excluded.last_viewed_at>state_watch.last_viewed_at THEN excluded.last_viewed_at ELSE state_watch.last_viewed_at END,updated_at=excluded.updated_at,version=state_watch.version+1`, agg.userID, agg.key, agg.views, agg.latest, now.UnixNano()); err != nil {
-			return nil, err
+			return importResult{}, err
 		}
 	}
-	return events, nil
+	return result, nil
+}
+
+func (s *State) mergeImportRecord(ctx context.Context, tx *sql.Tx, r ImportRecord, now time.Time, events *[]Event) error {
+	cur, err := loadTx(ctx, tx, r.UserID, r.Key)
+	if err != nil {
+		return err
+	}
+	before := cur
+	watchChanged := false
+	if !r.RatingsOnly {
+		// Imports without a source time can still restore state. A dated
+		// snapshot can enrich a row with an equal source time.
+		watchAt := cur.watchAt
+		if watchAt.IsZero() {
+			watchAt = cur.ws.LastViewedAt // includes rows restored from history alone
+		}
+		local := s.remoteWatchClock(r.UserID, r.Key, watchAt)
+		if !r.ViewedAt.IsZero() && !local.Equal(r.ViewedAt) && remoteOlder(local, r.ViewedAt) {
+			return nil
+		}
+		cur.ws.ViewOffset = r.Offset
+		cur.mergeDuration(r.Duration)
+		cur.ws.ViewCount = max(cur.ws.ViewCount, r.Views)
+		cur.counted = r.Views > 0 && r.Offset == 0
+		if r.ViewedAt.After(cur.ws.LastViewedAt) && r.ViewedAt.UnixNano() > 0 {
+			cur.ws.LastViewedAt = r.ViewedAt.UTC()
+		}
+		at := r.ViewedAt.UTC()
+		if at.IsZero() {
+			at = now
+		}
+		if at.After(cur.watchAt) {
+			cur.watchAt = at
+		}
+		watchChanged = cur.ws.ViewOffset != before.ws.ViewOffset ||
+			cur.ws.Duration != before.ws.Duration || cur.ws.ViewCount != before.ws.ViewCount ||
+			cur.counted != before.counted || !cur.ws.LastViewedAt.Equal(before.ws.LastViewedAt) ||
+			!cur.watchAt.Equal(before.watchAt)
+	}
+	ratingChanged := (r.RatingsOnly || r.Rating > 0) && r.Rating != before.ws.UserRating
+	if ratingChanged || r.RatingsOnly {
+		cur.ws.UserRating = r.Rating
+		if now.After(cur.ratingAt) {
+			cur.ratingAt = now
+		}
+	}
+	if !watchChanged && !ratingChanged && !r.RatingsOnly {
+		return nil
+	}
+	cur.ws.UpdatedAt = now
+	if err := saveTx(ctx, tx, r.UserID, cur); err != nil {
+		return err
+	}
+	if watchChanged {
+		*events = append(*events, Event{Kind: EventProgress, UserID: r.UserID, Key: r.Key, Offset: cur.ws.ViewOffset, Duration: cur.ws.Duration, State: "stopped", At: now})
+	}
+	if ratingChanged {
+		*events = append(*events, Event{Kind: EventRated, UserID: r.UserID, Key: r.Key, Rating: r.Rating, At: now})
+	}
+	return nil
 }
 
 // ImportPlaylistTx preserves imported playlist IDs while enforcing ownership.

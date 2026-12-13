@@ -3924,6 +3924,7 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 				m.persistItemProbe(ctx, rec.key, info)
 			}
 		}()
+		liveHash := nzbHash(nzb)
 		for addonChanged != nil && g.ctx != nil {
 			select {
 			case <-g.ctx.Done():
@@ -3946,11 +3947,13 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 			}
 			m.beginResumeSave()
 			m.mu.Unlock()
-			rec.previousHash = nzbHash(nzb)
+			rec.previousHash = liveHash
 			if !m.resume.refreshLiveTarget(liveGen, rec, next) {
 				m.endResumeSave()
 				return
 			}
+			liveHash = nzbHash(next)
+			rec.previousHash = nzbHash(nzb)
 			info := g.infoSnapshot()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			err := m.resume.putWithProbe(ctx, rec, next, info.Keyframes, info)

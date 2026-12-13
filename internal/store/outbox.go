@@ -188,6 +188,9 @@ func (ob *Outbox[K, V]) Write(ctx context.Context, key K, v V) (queued bool, err
 	// flight; enqueueLocked keeps that newer value on top. If it was
 	// already replayed or applied (no entry left), this value is obsolete.
 	if _, pending := ob.entries[key]; newer && !pending && !ob.o.MergeByValue {
+		if ob.o.Discard != nil {
+			discarded = []V{v}
+		}
 		return true, nil
 	}
 	discarded = ob.enqueueLocked(key, v, seq)

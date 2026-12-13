@@ -294,8 +294,9 @@ type resumeWrite struct {
 	// probe travels in the same write as the record, so the persisted
 	// probe can never land before (or outlive a queued replacement of)
 	// the resume row it describes.
-	probe core.MediaInfo
-	nzb   []byte
+	probe    core.MediaInfo
+	nzb      []byte
+	keepLive bool // a coalesced write still owns the same live selection
 }
 
 // maxHeldResumes bounds resume records held through an outage (each may
@@ -319,10 +320,13 @@ func (s *resumeStore) hold(avail *store.Availability, log *slog.Logger) {
 				new.rec.mergedPredecessors = append(slices.Clone(old.rec.mergedPredecessors), old.lease.hash)
 				new.rec.previousHash = old.rec.previousHash
 			}
+			old.keepLive = old.rec.order(old.lease.hash) == new.rec.order(new.lease.hash)
 			return new, old
 		},
 		Discard: func(w resumeWrite, err error) {
-			s.discardLive(w.rec, w.lease.hash)
+			if !w.keepLive {
+				s.discardLive(w.rec, w.lease.hash)
+			}
 			if w.lease.commitUnknown.Load() {
 				return
 			}

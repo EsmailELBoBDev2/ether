@@ -548,7 +548,7 @@ func (s *Service) PersonalRelease(ctx context.Context, item PersonalItem, file F
 			media.Chapters, media.ChaptersProbed = nil, false
 		}
 	}
-	guid := file.ReleaseGUID()
+	guid := stack.releaseGUID(file)
 	return PersonalPlayback{
 		Media:     media,
 		PartCount: len(stack.members),

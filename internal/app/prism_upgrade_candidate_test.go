@@ -79,6 +79,9 @@ func TestPrismUpgradeCandidateMigrationFailures(t *testing.T) {
 			if component == "newznab" {
 				first = 9
 			}
+			if component == "localmedia" {
+				first = 17
+			}
 			if component == "personalize" {
 				first = 11
 			}

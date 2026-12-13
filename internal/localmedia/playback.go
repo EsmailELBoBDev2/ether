@@ -163,8 +163,12 @@ func (s *Service) openSource(ctx context.Context, fileID int64, guid, releaseID 
 	if err != nil {
 		return nil, err
 	}
+	stack, err := s.stackManifest(ctx, fileID)
+	if err != nil {
+		return nil, core.ErrNotAvailable
+	}
 	if guid != "" || strings.HasPrefix(releaseID, "local:") {
-		if err := s.validateRelease(ctx, f, guid, releaseID); err != nil {
+		if err := s.validateRelease(ctx, f, stack, guid, releaseID); err != nil {
 			return nil, err
 		}
 	}
@@ -173,10 +177,6 @@ func (s *Service) openSource(ctx context.Context, fileID int64, guid, releaseID 
 	}
 	hook := s.failHook(root, fileID)
 	open := s.fileOpener(ctx, root)
-	stack, err := s.stackManifest(ctx, fileID)
-	if err != nil {
-		return nil, core.ErrNotAvailable
-	}
 	if len(stack.members) > 0 {
 		return stack.open(root.Path, path.Base(f.RelPath), releaseID, hook, open)
 	}

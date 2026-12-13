@@ -2,7 +2,9 @@ package localmedia
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"fmt"
 	"math"
 	"slices"
 	"time"
@@ -76,6 +78,20 @@ func (s *Service) stackManifest(ctx context.Context, fileID int64) (stackManifes
 		manifest.members = append(manifest.members, m)
 	}
 	return manifest, rows.Err()
+}
+
+// releaseGUID binds a selected stack to the ordered file versions it offered.
+func (m stackManifest) releaseGUID(f File) string {
+	guid := f.ReleaseGUID()
+	if len(m.members) == 0 {
+		return guid
+	}
+	h := sha256.New()
+	for _, member := range m.members {
+		fmt.Fprintf(h, "%d/%d/%d/%d/%d/", member.id, member.version.Size,
+			timeNano(member.version.ModTime), member.version.Key.Volume, member.version.Key.Index)
+	}
+	return fmt.Sprintf("%s:%x", guid, h.Sum(nil))
 }
 
 func (m stackManifest) mediaInfo() (core.MediaInfo, bool) {

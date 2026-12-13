@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/localmedia/scan"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -169,7 +168,7 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 	type physicalRelease struct {
 		library             core.LibraryID
 		device, path, parts string
-		key                 scan.FileKey
+		key                 FileKey
 		size, mtime         int64
 		kind                Kind
 	}
@@ -270,7 +269,7 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 			}
 			info.FullSeason, info.AirDate = false, ""
 		}
-		guid := h.ReleaseGUID()
+		guid := stack.releaseGUID(h.File)
 		out = append(out, core.Release{
 			ID:   ReleaseIDFor(guid),
 			GUID: guid, Name: name, Indexer: "Local files", Protocol: "direct",
@@ -405,7 +404,7 @@ func (s *Service) libraryFilePath(ctx context.Context, fileID int64) (string, Ro
 }
 
 // validateRelease checks the same file observation used to resolve the path.
-func (s *Service) validateRelease(ctx context.Context, f File, guid, releaseID string) error {
+func (s *Service) validateRelease(ctx context.Context, f File, stack stackManifest, guid, releaseID string) error {
 	if f.Unreadable || (f.MatchState != StateMatched && f.MatchState != StatePersonal) {
 		return core.ErrNotAvailable
 	}
@@ -416,7 +415,7 @@ func (s *Service) validateRelease(ctx context.Context, f File, guid, releaseID s
 		}
 		f.Episodes = episodes
 	}
-	current := f.ReleaseGUID()
+	current := stack.releaseGUID(f)
 	if guid != "" && guid != current || releaseID != "" && releaseID != ReleaseIDFor(current) {
 		return core.ErrNotAvailable
 	}
@@ -454,7 +453,7 @@ func (s *Service) openRootRegularFile(ctx context.Context, fileID int64, guid st
 		return nil, core.ErrNotAvailable
 	}
 	if guid != "" {
-		if err := s.validateRelease(ctx, f, guid, ""); err != nil {
+		if err := s.validateRelease(ctx, f, stackManifest{}, guid, ""); err != nil {
 			return nil, err
 		}
 	}

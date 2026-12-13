@@ -687,7 +687,9 @@ func (s *resumeStore) forgetFreshLocked(k resumeKey) {
 	delete(s.live, k)
 }
 
-func (s *resumeStore) forgetFreshTitle(key core.RatingKey) {
+// invalidateLocalTitle evicts cached source choices. A zero key evicts all titles.
+func (s *resumeStore) invalidateLocalTitle(ctx context.Context, key core.RatingKey) {
+	reqmemo.ForgetPrefix(ctx, "playback:resume:")
 	s.freshMu.Lock()
 	defer s.freshMu.Unlock()
 	for id := range s.fresh {
@@ -1032,8 +1034,7 @@ func (s *resumeStore) deleteRows(ctx context.Context, userID int64, key core.Rat
 // playing release reads them; the orphan sweep collects them after it ends),
 // and payloads no row references any more are collected.
 func (s *resumeStore) invalidateTitle(ctx context.Context, key core.RatingKey, sessions map[resumeKey]bool) error {
-	reqmemo.ForgetPrefix(ctx, "playback:resume:")
-	defer s.forgetFreshTitle(key)
+	defer s.invalidateLocalTitle(ctx, key)
 	var drop []resumeRecord
 	single := key.Kind() != core.KindShow && key.Kind() != core.KindSeason
 	if single {

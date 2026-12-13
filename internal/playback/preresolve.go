@@ -2098,17 +2098,7 @@ func (m *Manager) InvalidateTitle(key core.RatingKey) int {
 	if key == 0 {
 		return 0
 	}
-	m.mu.Lock()
-	m.forgetStalePrefersLocked(key)
-	n := 0
-	for id, e := range m.warm {
-		if titleIncludes(key, id.key) {
-			delete(m.warm, id)
-			e.abort()
-			n++
-		}
-	}
-	m.mu.Unlock()
+	n := m.invalidateWarmAndPreferences(key)
 	if m.resume != nil {
 		ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
 		defer cancel()
@@ -2125,9 +2115,28 @@ func (m *Manager) InvalidateTitle(key core.RatingKey) int {
 	return n
 }
 
+// invalidateWarmAndPreferences clears local warm entries and stale picks.
+// A zero key matches all titles during a cluster resync.
+func (m *Manager) invalidateWarmAndPreferences(key core.RatingKey) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.forgetStalePrefersLocked(key)
+	n := 0
+	for id, e := range m.warm {
+		if titleIncludes(key, id.key) {
+			delete(m.warm, id)
+			e.abort()
+			n++
+		}
+	}
+	return n
+}
+
+// titleIncludes matches a title, its episodes if applicable, or all titles
+// when parent is zero for a full local cache invalidation.
 func titleIncludes(parent, key core.RatingKey) bool {
 	switch {
-	case key == parent:
+	case parent == 0 || key == parent:
 		return true
 	case key.Kind() != core.KindEpisode:
 		return false

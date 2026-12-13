@@ -69,8 +69,8 @@ func (a *App) cachedPlaybackMarkers(key core.RatingKey, info core.MediaInfo) []p
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	list, err := a.markers.CachedMarkers(ctx, key, info)
-	if err != nil || len(list) == 0 {
+	list, _ := a.markers.CachedMarkers(ctx, key, info)
+	if len(list) == 0 {
 		return nil
 	}
 	out := make([]playback.MarkerSpan, 0, len(list))

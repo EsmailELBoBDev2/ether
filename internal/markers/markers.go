@@ -175,7 +175,7 @@ func (s *Service) Warm(key core.RatingKey, info core.MediaInfo) <-chan struct{} 
 
 func (s *Service) warmIntroDB(key core.RatingKey, info core.MediaInfo, target introDBTarget) <-chan struct{} {
 	return s.warm(key, info.Duration, "theintrodb", func(ctx context.Context) {
-		_, _ = s.rawMarkers(ctx, key, info, target)
+		_, _ = s.introDBMarkers(ctx, key, info, target)
 	})
 }
 
@@ -349,6 +349,33 @@ func FromChapters(info core.MediaInfo) []Marker {
 	}
 	return out
 }
+
+var errPartialIntroDB = errors.New("theintrodb cache has incomplete ranges")
+
+// Partial responses keep their usable ranges for cached readers while allowing
+// live lookups to retry. Complete responses retain the plain array format.
+type partialIntroDBCache struct {
+	Ranges []Marker `json:"partial"`
+}
+
+func decodeIntroDBCache(raw string) ([]Marker, error) {
+	if strings.HasPrefix(strings.TrimSpace(raw), "{") {
+		var row partialIntroDBCache
+		if err := json.Unmarshal([]byte(raw), &row); err != nil {
+			return nil, err
+		}
+		if len(row.Ranges) == 0 {
+			return nil, errors.New("invalid partial theintrodb cache row")
+		}
+		return row.Ranges, errPartialIntroDB
+	}
+	var ranges []Marker
+	if err := json.Unmarshal([]byte(raw), &ranges); err != nil {
+		return nil, err
+	}
+	return ranges, nil
+}
+
 func (s *Service) cached(ctx context.Context, key core.RatingKey, d time.Duration) ([]Marker, bool, error) {
 	if s.o.DB == nil {
 		return nil, false, nil
@@ -365,11 +392,14 @@ func (s *Service) cached(ctx context.Context, key core.RatingKey, d time.Duratio
 	if exp <= s.o.Now().Unix() {
 		return nil, false, nil
 	}
-	var out []Marker
-	err = json.Unmarshal([]byte(raw), &out)
+	out, err := decodeIntroDBCache(raw)
 	return out, err == nil, err
 }
 func (s *Service) Put(ctx context.Context, key core.RatingKey, d time.Duration, ranges []Marker) error {
+	return s.putIntroDB(ctx, key, d, ranges, false)
+}
+
+func (s *Service) putIntroDB(ctx context.Context, key core.RatingKey, d time.Duration, ranges []Marker, partial bool) error {
 	if s.o.DB == nil {
 		return errors.New("marker cache requires database")
 	}
@@ -378,7 +408,11 @@ func (s *Service) Put(ctx context.Context, key core.RatingKey, d time.Duration, 
 			return errors.New("invalid marker range")
 		}
 	}
-	b, err := json.Marshal(ranges)
+	var payload any = ranges
+	if partial {
+		payload = partialIntroDBCache{Ranges: ranges}
+	}
+	b, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
@@ -391,9 +425,11 @@ func (s *Service) Put(ctx context.Context, key core.RatingKey, d time.Duration, 
 // submitted against a different cut), with stinger scenes cut out of the
 // credits ranges.
 func (s *Service) Markers(ctx context.Context, key core.RatingKey, info core.MediaInfo) ([]Marker, error) {
-	out, err := s.rawMarkers(ctx, key, info, introDBTargetForKey(key))
-	_, _, intro, credits := s.lookup()
-	return offer(s.applyStingers(ctx, key, info, dropMovieBumpers(key, out)), intro, credits), err
+	if info.Estimated || info.Duration <= 0 {
+		return nil, nil
+	}
+	remote, err := s.introDBMarkers(ctx, key, info, introDBTargetForKey(key))
+	return s.reduceMarkers(ctx, key, info, remote, err)
 }
 
 // CachedMarkers uses chapters and locally cached ranges only. It never fetches
@@ -402,17 +438,18 @@ func (s *Service) CachedMarkers(ctx context.Context, key core.RatingKey, info co
 	if info.Estimated || info.Duration <= 0 {
 		return nil, nil
 	}
-	out := FromChapters(info)
-	var cached []Marker
+	var remote []Marker
 	var err error
 	if enabled, _, _, _ := s.lookup(); enabled {
-		cached, _, err = s.cached(ctx, key, info.Duration)
+		remote, _, err = s.cached(ctx, key, info.Duration)
 	}
-	if err == nil {
-		out = s.mergeSources(ctx, key, info.Duration, out, cached)
-	}
+	return s.reduceMarkers(ctx, key, info, remote, err)
+}
+
+func (s *Service) reduceMarkers(ctx context.Context, key core.RatingKey, info core.MediaInfo, remote []Marker, remoteErr error) ([]Marker, error) {
+	out, err := s.mergeSources(ctx, key, info.Duration, FromChapters(info), remote)
 	_, _, intro, credits := s.lookup()
-	return offer(s.applyStingers(ctx, key, info, dropMovieBumpers(key, out)), intro, credits), err
+	return offer(s.applyStingers(ctx, key, info, out), intro, credits), errors.Join(remoteErr, err)
 }
 
 // applyStingers detects mid-/post-credits scenes (chapters first, then
@@ -439,72 +476,45 @@ func (s *Service) applyStingers(ctx context.Context, key core.RatingKey, info co
 	return ApplyStingers(out, stingers, info.Duration)
 }
 
-func (s *Service) rawMarkers(ctx context.Context, key core.RatingKey, info core.MediaInfo, target introDBTarget) ([]Marker, error) {
-	if info.Estimated {
+func (s *Service) introDBMarkers(ctx context.Context, key core.RatingKey, info core.MediaInfo, target introDBTarget) ([]Marker, error) {
+	enabled, apiKey, _, _ := s.lookup()
+	if !enabled || (key.Kind() != core.KindEpisode && key.Kind() != core.KindMovie) {
 		return nil, nil
 	}
-	out := FromChapters(info)
-	enabled, apiKey, _, _ := s.lookup()
-	if !enabled || info.Duration <= 0 || (key.Kind() != core.KindEpisode && key.Kind() != core.KindMovie) {
-		return s.mergeSources(ctx, key, info.Duration, out, nil), nil
-	}
 	cached, ok, err := s.cached(ctx, key, info.Duration)
-	if err != nil {
-		return out, err
-	}
-	if ok {
-		return s.mergeSources(ctx, key, info.Duration, out, cached), nil
-	}
-	if target.tmdb <= 0 {
-		return s.mergeSources(ctx, key, info.Duration, out, nil), nil
+	if ok || (err != nil && !errors.Is(err, errPartialIntroDB)) || target.tmdb <= 0 {
+		return cached, err
 	}
 	ck := markerCacheKey{key: key, runtimeMS: info.Duration.Milliseconds()}
 	remote, err := s.fetchFlight.Do(ctx, ck, func(fctx context.Context) ([]Marker, error) {
-		if cached, ok, cerr := s.cached(fctx, key, info.Duration); cerr != nil {
-			return nil, cerr
-		} else if ok {
-			return cached, nil
+		previous, ok, cerr := s.cached(fctx, key, info.Duration)
+		if ok || (cerr != nil && !errors.Is(cerr, errPartialIntroDB)) {
+			return previous, cerr
 		}
 		fetched, refDuration, ferr := s.fetch(fctx, target, info.Duration, apiKey)
+		fetched = s.shiftToPlayed(fctx, key, fetched, refDuration, info.Duration)
 		if ferr != nil {
 			s.logOnce(slog.LevelInfo, key, "theintrodb-err", "theintrodb marker fetch failed", "key", key, "tmdb_id", key.TMDB(), "duration_ms", ck.runtimeMS, "err", ferr)
-			return nil, ferr
-		}
-		fetched = s.shiftToPlayed(fctx, key, fetched, refDuration, info.Duration)
-		if len(fetched) == 0 {
+			if len(fetched) == 0 {
+				return previous, ferr
+			}
+		} else if len(fetched) == 0 {
 			s.logOnce(slog.LevelDebug, key, "theintrodb-empty", "theintrodb returned no markers", "key", key, "tmdb_id", key.TMDB(), "duration_ms", ck.runtimeMS)
 		} else if s.o.Logger != nil {
 			s.o.Logger.Debug("theintrodb markers fetched", "key", key, "tmdb_id", key.TMDB(), "duration_ms", ck.runtimeMS, "count", len(fetched))
 		}
 		if s.o.DB != nil {
-			if perr := s.Put(fctx, key, info.Duration, fetched); perr != nil {
+			if perr := s.putIntroDB(fctx, key, info.Duration, fetched, ferr != nil); perr != nil {
 				s.logOnce(slog.LevelWarn, key, "cache-put-err", "marker cache write failed", "key", key, "duration_ms", ck.runtimeMS, "err", perr)
-				return fetched, perr
+				return fetched, errors.Join(ferr, perr)
 			}
 		}
-		return fetched, nil
+		return fetched, ferr
 	})
-	if err != nil {
-		if enabled, _, _, _ := s.lookup(); enabled && len(remote) > 0 {
-			return merge(out, remote), err
-		}
-		return s.mergeSources(ctx, key, info.Duration, out, nil), err
+	if err != nil && len(remote) == 0 {
+		return cached, err
 	}
-	return s.mergeSources(ctx, key, info.Duration, out, remote), nil
-}
-func merge(a, b []Marker) []Marker {
-	// Existing sources win for each kind, while retaining every range from
-	// the chosen source (TheIntroDB may supply several intros/credit ranges).
-	blocked := map[string]bool{}
-	for _, m := range a {
-		blocked[m.Type] = true
-	}
-	for _, m := range b {
-		if !blocked[m.Type] {
-			a = append(a, m)
-		}
-	}
-	return a
+	return remote, err
 }
 
 // fetch reads TheIntroDB markers. The second result is the reference

@@ -275,7 +275,9 @@ export function FlowEditorDrawer({
           warnings: [...(map.get(i.nodeId)?.warnings ?? []), i.message],
         });
     return map;
-  }, [validation]);
+    // `locale` re-runs the memo so issue messages follow a language switch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [validation, locale]);
 
   const toGraphCoords = useCallback(
     (clientX: number, clientY: number) => {

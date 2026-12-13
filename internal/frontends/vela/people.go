@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -405,7 +404,7 @@ func (i *instance) personTitles(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		slices.SortFunc(merged, func(a, b frontend.Title) int {
-			return core.CompareTitleRelease(a, b, true)
+			return frontend.CompareTitleRelease(a, b, true)
 		})
 		start := min(c.Offset, len(merged))
 		end := min(start+pageLimit, len(merged))

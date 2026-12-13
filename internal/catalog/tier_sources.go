@@ -181,7 +181,10 @@ var tierTouchSources = []touchSource{
 // the titles behind them would keep every title an Xtream client ever
 // listed, which is the whole mirror.
 var tierUntouchedTables = []string{
-	"arr_downloaded_",       // Rebuilt from arr_titles, which already pins the parent keys.
+	"arr_downloaded_", // Rebuilt from arr_titles, which already pins the parent keys.
+	// Pending favourite-episode alert totals carry their own show and episode
+	// text, so delivering them never reads the catalogue row.
+	"favorite_episode_outbox",
 	"maintenance_task",      // Maintenance task scheduling and status.
 	"transcode_decode_caps", // Device capabilities hold no title references.
 	"state_watch_listing",   // Per-viewer Home revision clock: timestamps only, no titles.

@@ -811,7 +811,7 @@ func (s *Service) serveMembersWithStatuses(ctx context.Context, row *specRow, us
 	now := s.now()
 	keys := s.membersBeforeRotation(ctx, row, user, ms, snap, statuses, preloaded, now)
 	sp := ms.spec
-	if sp.Rotate != nil && sp.Rotate.Size > 0 {
+	if rotatingCollection(sp) {
 		keys = rotate(keys, sp.Rotate.Size, sp.Rotate.Every, row.publicID(), now)
 	}
 	return keys
@@ -850,9 +850,12 @@ func (s *Service) membersBeforeRotation(ctx context.Context, row *specRow, user 
 		}
 		keys = filtered
 	}
-	sp := ms.spec
+	return s.orderAndLimitMembers(ctx, row.id, ms.hash, ms.spec, user, keys)
+}
+
+func (s *Service) orderAndLimitMembers(ctx context.Context, id int64, hash string, sp core.CollectionSpec, user *core.User, keys []core.RatingKey) []core.RatingKey {
 	if sp.Sort == "personal" && user != nil {
-		keys = s.personalOrder(ctx, row.id, ms.hash, user, keys)
+		keys = s.personalOrder(ctx, id, hash, user, keys, includesFuture(sp))
 	}
 	if sp.Limit > 0 && len(keys) > sp.Limit {
 		keys = keys[:sp.Limit]
@@ -863,7 +866,7 @@ func (s *Service) membersBeforeRotation(ctx context.Context, row *specRow, user 
 const personalTTL = 10 * time.Minute
 
 // personalOrder re-ranks members by the user's taste model.
-func (s *Service) personalOrder(ctx context.Context, id int64, hash string, user *core.User, keys []core.RatingKey) []core.RatingKey {
+func (s *Service) personalOrder(ctx context.Context, id int64, hash string, user *core.User, keys []core.RatingKey, includeFuture bool) []core.RatingKey {
 	sc := s.personalScorer()
 	if sc == nil || len(keys) < 2 {
 		return keys
@@ -880,7 +883,7 @@ func (s *Service) personalOrder(ctx context.Context, id int64, hash string, user
 	if len(head) > maxScored {
 		head = keys[:maxScored]
 	}
-	titles, err := s.snapshotMemberTitles(ctx, head, false)
+	titles, err := s.snapshotMemberTitles(ctx, head, includeFuture)
 	if err != nil {
 		return keys
 	}

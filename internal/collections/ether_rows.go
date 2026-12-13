@@ -409,7 +409,7 @@ func (s *Service) FilterEtherRow(ctx context.Context, sp core.CollectionSpec, vi
 		byKey[c.e.key] = titles[c.order]
 	}
 	if sp.Sort == "personal" && viewer != nil {
-		keys = s.personalOrder(ctx, 0, sp.ID, viewer, keys)
+		keys = s.personalOrder(ctx, 0, sp.ID, viewer, keys, false)
 	}
 	if sp.Limit > 0 && len(keys) > sp.Limit {
 		keys = keys[:sp.Limit]

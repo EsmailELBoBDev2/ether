@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/snapshotcache"
 )
 
 type Key struct {
@@ -46,12 +47,18 @@ type snapshot struct {
 }
 
 type slot struct {
-	ready  *snapshot
-	used   time.Time
-	retry  time.Time
-	urgent bool
-	wait   context.Context
-	err    error
+	ready    *snapshot
+	used     time.Time
+	retry    time.Time
+	urgent   bool
+	wait     context.Context
+	err      error
+	waiters  int
+	building bool
+}
+
+func (e *slot) active() bool {
+	return e.waiters != 0 || e.building || e.ready != nil && e.ready.refs != 0
 }
 
 // Store uses one builder and atomically swaps complete, private files. All
@@ -150,6 +157,14 @@ func (s *Store) Open(ctx context.Context, key Key) (io.ReadCloser, error) {
 	if s == nil {
 		return nil, os.ErrNotExist
 	}
+	var waiting *slot
+	defer func() {
+		if waiting != nil {
+			s.mu.Lock()
+			waiting.waiters--
+			s.mu.Unlock()
+		}
+	}()
 	for {
 		rev := s.opt.Revision(key)
 		s.mu.Lock()
@@ -163,26 +178,28 @@ func (s *Store) Open(ctx context.Context, key Key) (io.ReadCloser, error) {
 			}
 			e.wait = ctx
 		}
-		if e != nil {
-			e.used = now
-			if e.ready != nil && e.ready.rev.Policy == rev.Policy {
-				current := e.ready
-				f, err := os.Open(current.path)
-				if err == nil {
-					current.refs++
-					s.mu.Unlock()
-					s.signal()
-					return &snapshotReader{File: f, store: s, snapshot: current}, nil
-				}
-				s.retireLocked(e)
-			}
-			if e.err != nil && now.Before(e.retry) {
-				err := e.err
+		e.used = now
+		if e.ready != nil && e.ready.rev.Policy == rev.Policy {
+			current := e.ready
+			f, err := os.Open(current.path)
+			if err == nil {
+				current.refs++
 				s.mu.Unlock()
-				return nil, err
+				s.signal()
+				return &snapshotReader{File: f, store: s, snapshot: current}, nil
 			}
-			e.urgent = true
+			s.retireLocked(e)
 		}
+		if e.err != nil && now.Before(e.retry) {
+			err := e.err
+			s.mu.Unlock()
+			return nil, err
+		}
+		if waiting == nil {
+			e.waiters++
+			waiting = e
+		}
+		e.urgent = true
 		changed := s.changed
 		s.mu.Unlock()
 		s.signal()
@@ -200,7 +217,7 @@ func (s *Store) trackLocked(key Key, now time.Time) *slot {
 	if e := s.slots[key]; e != nil {
 		return e
 	}
-	if len(s.slots) >= maxSlots {
+	if !s.evictLocked(len(s.slots)+1-maxSlots, 0, nil) {
 		return nil
 	}
 	e := &slot{used: now}
@@ -236,11 +253,14 @@ func (s *Store) run() {
 func (s *Store) next(now time.Time) (Key, *slot, Revision) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.busy {
+		return Key{}, nil, Revision{}
+	}
 	var key Key
 	var best *slot
 	var revision Revision
 	for k, e := range s.slots {
-		if now.Sub(e.used) >= idle {
+		if !e.active() && now.Sub(e.used) >= idle {
 			s.retireLocked(e)
 			delete(s.slots, k)
 			continue
@@ -262,7 +282,9 @@ func (s *Store) next(now time.Time) (Key, *slot, Revision) {
 			key, best, revision = k, e, rev
 		}
 	}
-	s.busy = best != nil
+	if best != nil {
+		best.building, s.busy = true, true
+	}
 	return key, best, revision
 }
 
@@ -307,14 +329,14 @@ func (s *Store) build(key Key, e *slot, rev Revision) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e.wait, e.urgent, s.busy = nil, false, false
+	e.building = false
 	e.err, e.retry = err, time.Time{}
 	if err != nil {
 		e.retry = time.Now().Add(debounce)
 	}
 	if out != nil {
 		if err == nil && rev.Policy == current.Policy && ctx.Err() == nil {
-			s.makeRoomLocked(e, size)
-			if s.usage+size <= maxDisk {
+			if s.makeRoomLocked(e, size) {
 				s.retireLocked(e)
 				e.ready = &snapshot{path: out.Name(), rev: rev, at: time.Now(), bytes: size}
 				s.usage += size
@@ -340,31 +362,40 @@ func (s *Store) encode(ctx context.Context, key Key, out io.Writer) (err error) 
 	return s.opt.Build(ctx, key, out)
 }
 
-func (s *Store) makeRoomLocked(replacement *slot, size int64) {
+func (s *Store) makeRoomLocked(replacement *slot, size int64) bool {
 	reclaim := int64(0)
 	if replacement.ready != nil && replacement.ready.refs == 0 {
 		reclaim = replacement.ready.bytes
 	}
-	for s.usage+size-reclaim > maxDisk {
-		var oldestKey Key
-		var oldest *slot
-		for k, e := range s.slots {
-			if e == replacement || e.ready == nil || e.ready.refs != 0 || e.urgent {
-				continue
-			}
-			if oldest == nil || e.used.Before(oldest.used) {
-				oldestKey, oldest = k, e
-			}
-		}
-		if oldest == nil {
-			return
-		}
-		s.retireLocked(oldest)
-		delete(s.slots, oldestKey)
+	return s.evictLocked(0, s.usage+size-reclaim-maxDisk, replacement)
+}
+
+func (s *Store) evictLocked(slotsNeeded int, bytesNeeded int64, replacement *slot) bool {
+	if slotsNeeded <= 0 && bytesNeeded <= 0 {
+		return true
 	}
-	if reclaim > 0 {
-		s.retireLocked(replacement)
+	candidates := make([]snapshotcache.Candidate[Key], 0, len(s.slots))
+	for key, e := range s.slots {
+		if e == replacement {
+			continue
+		}
+		var reclaimable int64
+		if e.ready != nil && e.ready.refs == 0 {
+			reclaimable = e.ready.bytes
+		}
+		candidates = append(candidates, snapshotcache.Candidate[Key]{
+			Key: key, Used: e.used, Reclaimable: reclaimable, Active: e.active(),
+		})
 	}
+	victims, ok := snapshotcache.PlanEviction(slotsNeeded, bytesNeeded, candidates)
+	if !ok {
+		return false
+	}
+	for _, key := range victims {
+		s.retireLocked(s.slots[key])
+		delete(s.slots, key)
+	}
+	return true
 }
 
 func (s *Store) retireLocked(e *slot) {

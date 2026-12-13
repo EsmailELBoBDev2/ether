@@ -204,7 +204,7 @@ func (b *builder) expandBluRayFolder(ctx context.Context, d *disc) (*plan, error
 		return nil, fmt.Errorf("%w: Blu-ray folder has no resolvable main feature playlist", ErrNoPlayableFile)
 	}
 	b.e.log.Info("Blu-ray main feature playlist resolved", "playlist", best.Path, "source_kind", best.Family, "unique_clips", best.UniqueClips, "unique_clip_bytes", best.UniqueBytes, "duration_seconds", best.Ticks/45000)
-	group, mapped := mapDiscSelection(bluRaySelection(best, members))
+	group, mapped := mapDiscSelection(media.bluRaySelection(ctx, best, members))
 	p, err := b.isoPlan(group, bluRayFeatureName(best.Path), mapped)
 	if err != nil {
 		return nil, err

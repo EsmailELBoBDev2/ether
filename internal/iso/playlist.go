@@ -72,3 +72,20 @@ func ResolveBluRayPlaylist(ctx context.Context, name string, items []MPLSPlayIte
 	}
 	return BluRayPlaylist{}, false
 }
+
+// CoalesceBluRayIntervals joins adjacent ranges of the same clip and clock
+// sequence. Overlaps and repeats keep their separate playback occurrences.
+func CoalesceBluRayIntervals(items []BluRayInterval) []BluRayInterval {
+	out := make([]BluRayInterval, 0, len(items))
+	for _, item := range items {
+		if n := len(out); n > 0 {
+			last := &out[n-1]
+			if last.Path == item.Path && last.STCID == item.STCID && last.OutTime == item.InTime {
+				last.OutTime = item.OutTime
+				continue
+			}
+		}
+		out = append(out, item)
+	}
+	return out
+}

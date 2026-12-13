@@ -383,7 +383,7 @@ func (e *Engine) publish(ctx context.Context) (disc.DiscState, error) {
 			Menu: background,
 		}
 		for _, item := range e.timeline.playlist.PlayItems {
-			target.BluRayPlayItems = append(target.BluRayPlayItems, disc.BluRayPlayItem{Clip: item.ClipName, InTime: item.InTime, OutTime: item.OutTime})
+			target.BluRayPlayItems = append(target.BluRayPlayItems, disc.BluRayPlayItem{Clip: item.ClipName, STCID: item.STCID, InTime: item.InTime, OutTime: item.OutTime})
 		}
 		plan, err := e.disc.Playback(ctx, target)
 		if err != nil {

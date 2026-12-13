@@ -449,7 +449,7 @@ func (d *discImage) playlistFiles(ctx context.Context, n int) (string, []discSel
 		return "", nil, 0, discapi.ErrInvalid
 	}
 	resolved, members, err := d.resolveBluRay(ctx, name, pl.PlayItems, nil)
-	return bluRayFeatureName(base), bluRaySelection(resolved, members), resolved.Ticks, err
+	return bluRayFeatureName(base), d.bluRaySelection(ctx, resolved, members), resolved.Ticks, err
 }
 
 func (d *discImage) playItemFiles(ctx context.Context, n int, items []discapi.BluRayPlayItem) (string, []discSelectionFile, int64, error) {
@@ -458,10 +458,10 @@ func (d *discImage) playItemFiles(ctx context.Context, n int, items []discapi.Bl
 	}
 	intervals := make([]iso.MPLSPlayItem, 0, len(items))
 	for _, item := range items {
-		intervals = append(intervals, iso.MPLSPlayItem{ClipName: item.Clip, InTime: item.InTime, OutTime: item.OutTime})
+		intervals = append(intervals, iso.MPLSPlayItem{ClipName: item.Clip, STCID: item.STCID, InTime: item.InTime, OutTime: item.OutTime})
 	}
 	resolved, members, err := d.resolveBluRay(ctx, "", intervals, nil)
-	return bluRayFeatureName(fmt.Sprintf("%05d", n)), bluRaySelection(resolved, members), resolved.Ticks, err
+	return bluRayFeatureName(fmt.Sprintf("%05d", n)), d.bluRaySelection(ctx, resolved, members), resolved.Ticks, err
 }
 
 func (d *discImage) resolveBluRay(ctx context.Context, name string, items []iso.MPLSPlayItem, members map[string]discSelectionFile) (iso.BluRayPlaylist, map[string]discSelectionFile, error) {
@@ -488,10 +488,23 @@ func (d *discImage) resolveBluRay(ctx context.Context, name string, items []iso.
 	return resolved, members, nil
 }
 
-func bluRaySelection(playlist iso.BluRayPlaylist, members map[string]discSelectionFile) []discSelectionFile {
+func (d *discImage) bluRaySelection(ctx context.Context, playlist iso.BluRayPlaylist, members map[string]discSelectionFile) []discSelectionFile {
 	files := make([]discSelectionFile, 0, len(playlist.Items))
-	for _, item := range playlist.Items {
+	bounds := iso.BluRayByteRanges(func(name string) []byte {
+		f, p, err := d.member(ctx, name)
+		if err != nil || f.Size <= 0 || f.Size > iso.MaxCLPIBytes {
+			return nil
+		}
+		data := make([]byte, f.Size)
+		if _, err := f.ReadAt(d.reader(ctx, p), data, 0); err != nil {
+			return nil
+		}
+		return data
+	})
+	for _, item := range iso.CoalesceBluRayIntervals(playlist.Items) {
 		f := members[item.Path]
+		off, size := bounds(item, f.Size)
+		f.File = iso.SliceBluRayFile(f.File, off, size)
 		f.inTicks, f.durationTicks, f.timed = int64(item.InTime), int64(item.OutTime-item.InTime), true
 		files = append(files, f)
 	}

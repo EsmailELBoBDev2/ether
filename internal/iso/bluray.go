@@ -18,6 +18,7 @@ import (
 // form the main feature; the slice is empty if no parseable playlist
 // was found.
 type MainFeaturePlaylist struct {
+	resolved        BluRayPlaylist
 	PlaylistName    string         // e.g. "00800.MPLS" — for logging only
 	SourceKind      string         // "m2ts" or "ssif" — selected source family
 	DurationTicks   int64          // sum of (OUT-IN) at 45 kHz — informational, not used for selection
@@ -162,7 +163,7 @@ func resolveMainFeature(ctx context.Context, rs io.ReadSeeker, files []isoFileEn
 			continue
 		}
 		cand := &MainFeaturePlaylist{
-			PlaylistName: resolved.Path, SourceKind: resolved.Family, DurationTicks: resolved.Ticks,
+			resolved: resolved, PlaylistName: resolved.Path, SourceKind: resolved.Family, DurationTicks: resolved.Ticks,
 			UniqueClipBytes: resolved.UniqueBytes, UniqueClipCount: resolved.UniqueClips,
 		}
 		for _, item := range resolved.Items {

@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"path"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +25,7 @@ const (
 // PlaylistInfo holds the parsed Blu-ray MPLS metadata for one playlist.
 type PlaylistInfo struct {
 	Number          int
+	Path            string
 	Version         string
 	ClipNames       []string
 	PlayItems       []disc.BluRayPlayItem
@@ -56,11 +59,13 @@ func ProbePlaylist(ctx context.Context, src disc.Source, playlistNum int) (*Play
 	if playlistNum < 0 || playlistNum > 99999 {
 		return nil, fmt.Errorf("bdj/stream: invalid playlist number %d", playlistNum)
 	}
-	f, err := openDiscPath(ctx, src,
-		fmt.Sprintf("BDMV/PLAYLIST/%05d.mpls", playlistNum),
-		fmt.Sprintf("BDMV/PLAYLIST/%05d.MPLS", playlistNum),
-		fmt.Sprintf("bdmv/playlist/%05d.mpls", playlistNum),
-	)
+	name := fmt.Sprintf("%05d.MPLS", playlistNum)
+	metadata := "BDMV/PLAYLIST/" + name
+	f, err := openBluRayMember(ctx, src, metadata)
+	if err != nil && ctx.Err() == nil {
+		metadata = "BDMV/BACKUP/PLAYLIST/" + name
+		f, err = openBluRayMember(ctx, src, metadata)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("bdj/stream: open playlist %05d: %w", playlistNum, err)
 	}
@@ -84,17 +89,23 @@ func ProbePlaylist(ctx context.Context, src disc.Source, playlistNum int) (*Play
 		if item.ClipName != "" {
 			clips = append(clips, item.ClipName)
 		}
-		items = append(items, disc.BluRayPlayItem{Clip: item.ClipName, InTime: item.InTime, OutTime: item.OutTime})
+		items = append(items, disc.BluRayPlayItem{Clip: item.ClipName, STCID: item.STCID, InTime: item.InTime, OutTime: item.OutTime})
 		repeatedLoop = repeatedLoop && item == pl.PlayItems[0]
 	}
 	return &PlaylistInfo{
 		Number:          playlistNum,
+		Path:            metadata,
 		Version:         pl.Version,
 		ClipNames:       clips,
 		PlayItems:       items,
 		DurationSeconds: float64(pl.DurationTicks()) / mplsClockHz,
 		RepeatedLoop:    repeatedLoop,
 	}, nil
+}
+
+func openBluRayMember(ctx context.Context, src disc.Source, name string) (disc.File, error) {
+	ext := path.Ext(name)
+	return openDiscPath(ctx, src, strings.TrimSuffix(name, ext)+strings.ToLower(ext), name, strings.ToLower(name))
 }
 
 // openClip opens BDMV/STREAM/<clip>.m2ts from disc.Source.
@@ -125,7 +136,8 @@ func startPlaylistFeeder(ctx context.Context, src disc.Source, info *PlaylistInf
 	// against it, and read its PMT (a few packets at the start of the clip)
 	// to learn whether it carries audio. Every encoder run must emit the same
 	// track set, so a clip without audio gets a silent track instead.
-	first, err := openClip(ctx, src, info.ClipNames[0])
+	intervals := feederIntervals(ctx, src, info)
+	first, err := openBluRayMember(ctx, src, intervals[0].Path)
 	if err != nil {
 		return nil, fmt.Errorf("bdj/stream: open first clip %s: %w", info.ClipNames[0], err)
 	}
@@ -135,7 +147,7 @@ func startPlaylistFeeder(ctx context.Context, src disc.Source, info *PlaylistInf
 	return listenVideoFeeder(
 		fmt.Sprintf("/playlist-%05d.m2ts", info.Number),
 		videoSpec{Loop: loop, Audio: hasAudio},
-		servePlaylist(src, info.ClipNames, loop),
+		servePlaylist(src, intervals, loop),
 	)
 }
 
@@ -211,7 +223,35 @@ func (pf *playlistFeeder) Close() error {
 	return err
 }
 
-func servePlaylist(src disc.Source, clips []string, loop bool) http.HandlerFunc {
+func feederIntervals(ctx context.Context, src disc.Source, info *PlaylistInfo) []iso.BluRayInterval {
+	items := make([]iso.MPLSPlayItem, 0, len(info.PlayItems))
+	legacy := make([]iso.BluRayInterval, 0, len(info.ClipNames))
+	for _, item := range info.PlayItems {
+		items = append(items, iso.MPLSPlayItem{ClipName: item.Clip, STCID: item.STCID, InTime: item.InTime, OutTime: item.OutTime})
+	}
+	if resolved, ok := iso.ResolveBluRayPlaylist(ctx, info.Path, items, func(name string) (uint64, int) {
+		f, err := openBluRayMember(ctx, src, name)
+		if err != nil {
+			return 0, 0
+		}
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil {
+			return 0, 0
+		}
+		return uint64(max(0, st.Size())), 1
+	}); ok {
+		return iso.CoalesceBluRayIntervals(resolved.Items)
+	}
+	// Preserve read-time failure handling for a missing clip and support
+	// callers that only supply a legacy list of clip names.
+	for _, clip := range info.ClipNames {
+		legacy = append(legacy, iso.BluRayInterval{Path: "BDMV/STREAM/" + clip + ".M2TS"})
+	}
+	return legacy
+}
+
+func servePlaylist(src disc.Source, clips []iso.BluRayInterval, loop bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		w.Header().Set("Content-Type", "video/mp2t")
@@ -220,17 +260,34 @@ func servePlaylist(src disc.Source, clips []string, loop bool) http.HandlerFunc 
 
 		flusher, _ := w.(http.Flusher)
 		buf := make([]byte, playlistBufLen)
+		bounds := iso.BluRayByteRanges(func(name string) []byte {
+			f, err := openBluRayMember(ctx, src, name)
+			if err != nil {
+				return nil
+			}
+			defer f.Close()
+			data, err := io.ReadAll(io.LimitReader(f, iso.MaxCLPIBytes+1))
+			if err != nil {
+				return nil
+			}
+			return data
+		})
 
 		for {
 			for _, clip := range clips {
 				if ctx.Err() != nil {
 					return
 				}
-				f, err := openClip(ctx, src, clip)
+				f, err := openBluRayMember(ctx, src, clip.Path)
 				if err != nil {
 					return
 				}
-				err = copyContext(ctx, w, f, buf, flusher)
+				var reader io.Reader = f
+				if st, statErr := f.Stat(); statErr == nil && clip.OutTime > clip.InTime {
+					off, n := bounds(clip, st.Size())
+					reader = io.NewSectionReader(f, off, n)
+				}
+				err = copyContext(ctx, w, reader, buf, flusher)
 				_ = f.Close()
 				if err != nil {
 					return

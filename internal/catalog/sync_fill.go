@@ -370,6 +370,7 @@ type syncWriter struct {
 	show        []core.Title
 	hide        []core.Title
 	onFlush     func(context.Context) error
+	onStored    func(core.Title)
 	onCommitted func(core.Title, refreshOutcome)
 	report      bool
 }
@@ -419,6 +420,9 @@ func (w *syncWriter) flush(ctx context.Context) error {
 				if w.c.onTitlesAdded != nil {
 					addedTitles = append(addedTitles, t)
 				}
+			}
+			if w.onStored != nil {
+				w.onStored(t)
 			}
 			if w.onCommitted != nil {
 				w.onCommitted(t, outcome)

@@ -448,6 +448,7 @@ func (c *Catalog) runSync(ctx context.Context, full bool) error {
 		c.log.Info("catalog: sync completed",
 			"trigger", trigger,
 			"pages_done", finished.PagesDone,
+			"titles_seen", finished.TitlesSeen,
 			"export_rows", finished.ExportRows,
 			"discover_rows", finished.DiscoverRows,
 			"summaries_checked", finished.SummariesChecked,
@@ -459,6 +460,7 @@ func (c *Catalog) runSync(ctx context.Context, full bool) error {
 			"trigger", trigger,
 			"transient", transient,
 			"pages_done", finished.PagesDone,
+			"titles_seen", finished.TitlesSeen,
 			"export_rows", finished.ExportRows,
 			"discover_rows", finished.DiscoverRows,
 			"summaries_checked", finished.SummariesChecked,
@@ -542,10 +544,10 @@ func (c *Catalog) syncLocked(ctx context.Context, full bool) error {
 		}
 		c.fill.resetMisses(tv, pass.day, full)
 		stored := map[int64]bool{}
-		note := func(t core.Title, _ refreshOutcome) { stored[t.IDs.TMDB] = true }
+		note := func(t core.Title) { stored[t.IDs.TMDB] = true }
 		if cfg.MinVotes > 0 {
 			w := newSyncWriter(c)
-			w.onCommitted = note
+			w.onStored = note
 			spec := c.voteWalk(tv)
 			spec.hasExport = true
 			if err := c.walkDiscover(ctx, spec, w); err != nil {
@@ -555,7 +557,7 @@ func (c *Catalog) syncLocked(ctx context.Context, full bool) error {
 		backlog := dropStored(pass.backlog, stored)
 		if len(backlog) >= bulkFillGap {
 			w := newSyncWriter(c)
-			w.onCommitted = note
+			w.onStored = note
 			spec := c.popularityWalk(tv)
 			spec.hasExport = true
 			if err := c.walkDiscover(ctx, spec, w); err != nil {

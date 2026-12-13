@@ -55,25 +55,10 @@ func dynamicRange(v *core.StreamInfo) string {
 	return rangeSDR
 }
 
-// dvBaseLayer is the dynamic range a non-DV client sees when it plays a DV
-// stream's base layer: profile 7/8 carry an HDR10/HLG/SDR compatible base;
-// profile 5 (IPTPQc2) has none. ok is false when no usable base exists.
+// dvBaseLayer reports the picture a non-DV decoder can render.
 func dvBaseLayer(v *core.StreamInfo) (string, bool) {
-	if v.DolbyVisionProfile == 5 {
-		return "", false
-	}
-	switch v.ColorTransfer {
-	case "smpte2084":
-		return rangeHDR10, true
-	case "arib-std-b67":
-		return rangeHLG, true
-	case "bt709", "bt470bg", "smpte170m", "bt2020-10", "bt2020-12", "iec61966-2-1", "gamma22", "gamma28":
-		return rangeSDR, true
-	}
-	if v.DolbyVisionProfile == 7 || v.DolbyVisionProfile == 8 {
-		return rangeHDR10, true // most common: 7.6 / 8.1 with HDR10 base
-	}
-	return "", false
+	base := core.DolbyVisionBaseRange(v)
+	return base, base != ""
 }
 
 // isHDR reports whether the stream needs an HDR display (or tone mapping).
@@ -1333,10 +1318,8 @@ func DirectPlayDolbyVisionRejection(v *core.StreamInfo, caps core.ClientCaps, op
 // base layer an HDR10 client can show unchanged. Profile 5 has no HDR10 base
 // and must not be stripped.
 func hasHDR10Base(v *core.StreamInfo, caps core.ClientCaps) bool {
-	if v == nil || v.Codec != "hevc" || !v.DolbyVision || v.ColorTransfer != "smpte2084" || !caps.HDR10 {
-		return false
-	}
-	if v.DolbyVisionBLPresent != nil && !*v.DolbyVisionBLPresent {
+	if v == nil || v.Codec != "hevc" || !v.DolbyVision || !caps.HDR10 ||
+		core.DolbyVisionBaseRange(v) != rangeHDR10 || v.ColorTransfer != "smpte2084" {
 		return false
 	}
 	switch v.DolbyVisionProfile {

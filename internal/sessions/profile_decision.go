@@ -314,8 +314,10 @@ func dolbyVisionRangeType(stream *core.StreamInfo) string {
 	if stream.ProbedDolbyVisionProfile != nil && *stream.ProbedDolbyVisionProfile > 0 {
 		profile = *stream.ProbedDolbyVisionProfile
 	}
-	compat := stream.DolbyVisionCompatibilityID
 	hdr10Plus := stream.HDR10Plus != nil && *stream.HDR10Plus
+	if stream.DolbyVisionBLPresent != nil && !*stream.DolbyVisionBLPresent {
+		return "DOVI"
+	}
 	switch profile {
 	case 5:
 		return "DOVI"
@@ -324,32 +326,19 @@ func dolbyVisionRangeType(stream *core.StreamInfo) string {
 			return "DOVIWithELHDR10Plus"
 		}
 		return "DOVIWithEL"
-	case 8:
-		switch compat {
-		case 1:
-			if hdr10Plus {
-				return "DOVIWithHDR10Plus"
-			}
-			return "DOVIWithHDR10"
-		case 2:
-			return "DOVIWithSDR"
-		case 4:
-			return "DOVIWithHLG"
-		default:
-			return "DOVIInvalid"
-		}
-	case 10:
-		switch compat {
-		case 0:
+	case 8, 10:
+		if profile == 10 && stream.DolbyVisionCompatibilityID == 0 {
 			return "DOVI"
-		case 1:
+		}
+		switch core.DolbyVisionBaseRange(stream) {
+		case "hdr10":
 			if hdr10Plus {
 				return "DOVIWithHDR10Plus"
 			}
 			return "DOVIWithHDR10"
-		case 2:
+		case "sdr":
 			return "DOVIWithSDR"
-		case 4:
+		case "hlg":
 			return "DOVIWithHLG"
 		default:
 			return "DOVIInvalid"

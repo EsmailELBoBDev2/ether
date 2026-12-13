@@ -357,11 +357,7 @@ func (s *Service) Reload(ctx context.Context) error {
 					}
 					if parent != 0 {
 						h.EpisodeShows[key] = parent
-						special := m.Input.Season == 0
-						if !key.Allocated() {
-							special = key.Season() == 0
-						}
-						core.AddStepAsideEpisode(h.ShowCopies, id, parent, key, special)
+						core.AddStepAsideEpisode(h.ShowCopies, id, parent, key)
 						shows[v.protocol][parent] = struct{}{}
 					}
 				}

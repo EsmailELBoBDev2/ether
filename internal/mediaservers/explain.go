@@ -8,9 +8,10 @@ import (
 )
 
 type Explanation struct {
-	Cause string `json:"cause"`
-	Aired int    `json:"aired"`
-	Held  int    `json:"held"`
+	Cause    string `json:"cause"`
+	ServerID int64  `json:"serverId,omitempty"`
+	Aired    int    `json:"aired"`
+	Held     int    `json:"held"`
 }
 
 // Explain checks the same combined library that the matching client sees.
@@ -42,14 +43,16 @@ func (s *Service) Explain(ctx context.Context, id int64, key core.RatingKey) (Ex
 	if err != nil && !errors.Is(err, core.ErrNotFound) {
 		return Explanation{}, err
 	}
-	aired := schedules[key].Aired
+	schedule := schedules[key]
 	copies := held.ShowCopies[key]
-	for _, copy := range copies {
-		if counts := aired.Counts(copy); counts.Complete() {
-			return Explanation{Cause: "held", Aired: counts.Aired, Held: counts.Held}, nil
-		}
+	if serverID, counts := schedule.BestCopy(copies, id); counts.Complete() {
+		return Explanation{Cause: "held", ServerID: serverID, Aired: counts.Aired, Held: counts.Held}, nil
 	}
-	counts := aired.Counts(copies[id])
+	copy, ok := copies[id]
+	if ok {
+		out.ServerID = id
+	}
+	counts := schedule.Counts(copy)
 	out.Aired, out.Held = counts.Aired, counts.Held
 	switch {
 	case out.Held > 0:

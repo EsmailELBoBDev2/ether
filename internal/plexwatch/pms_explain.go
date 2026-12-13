@@ -178,23 +178,15 @@ func (s *Servers) explainShow(ctx context.Context, out StepAsideExplanation, key
 		return out, nil
 	}
 
-	episodes, err := s.stepAsideAiredForExplanation(ctx, key)
+	schedule, err := s.stepAsideAiredForExplanation(ctx, key)
 	if err != nil {
 		return out, err
 	}
-	var best core.StepAsideCounts
-	var held core.StepAsideShowCopy
+	serverID, best := schedule.BestCopy(copies, 0)
+	held := copies[serverID]
 	for _, server := range servers {
-		copy, ok := copies[server.id]
-		if !ok {
-			continue
-		}
-		counts := episodes.Counts(copy)
-		if len(out.Servers) == 0 || counts.Complete() || (best.Aired == 0 && counts.Aired > 0) || counts.Held*best.Aired > best.Held*counts.Aired {
-			best, held = counts, copy
+		if server.id == serverID {
 			out.Servers = []string{server.name}
-		}
-		if best.Complete() {
 			break
 		}
 	}
@@ -205,8 +197,9 @@ func (s *Servers) explainShow(ctx context.Context, out StepAsideExplanation, key
 	}
 
 	aired := make([]airedEpisode, 0, best.Aired)
-	for key, coord := range episodes {
-		if coord.Season != 0 || held.Specials {
+	specials := schedule.UsesSpecials(held)
+	for key, coord := range schedule.Aired {
+		if coord.Season != 0 || specials {
 			aired = append(aired, airedEpisode{key: key, season: coord.Season, episode: coord.Episode})
 		}
 	}
@@ -255,17 +248,17 @@ func (s *Servers) movieHolders(ctx context.Context, key core.RatingKey) (map[int
 	return out, rows.Err()
 }
 
-func (s *Servers) stepAsideAiredForExplanation(ctx context.Context, show core.RatingKey) (core.StepAsideAired, error) {
+func (s *Servers) stepAsideAiredForExplanation(ctx context.Context, show core.RatingKey) (core.StepAsideSchedule, error) {
 	if cat, ok := s.catalog.(core.StepAsideCatalogue); ok {
 		schedules, err := cat.StepAsideAiredEpisodes(ctx, []core.RatingKey{show})
-		return schedules[show].Aired, err
+		return schedules[show], err
 	}
 	episodes, err := s.regularAiredEpisodes(ctx, []core.RatingKey{show})
 	out := make(core.StepAsideAired, len(episodes[show]))
 	for _, ep := range episodes[show] {
 		out[ep.key] = core.EpisodeCoordinate{Season: ep.season, Episode: ep.episode}
 	}
-	return out, err
+	return core.StepAsideSchedule{Aired: out}, err
 }
 
 // titleOf reads a key's display title from the catalogue, best-effort.

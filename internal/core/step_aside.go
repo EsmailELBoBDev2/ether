@@ -17,10 +17,9 @@ type StepAsideHeld struct {
 
 type StepAsideShowCopy struct {
 	Episodes map[RatingKey]struct{}
-	Specials bool
 }
 
-func AddStepAsideEpisode(copies map[RatingKey]map[int64]StepAsideShowCopy, server int64, show, episode RatingKey, special bool) {
+func AddStepAsideEpisode(copies map[RatingKey]map[int64]StepAsideShowCopy, server int64, show, episode RatingKey) {
 	servers := copies[show]
 	if servers == nil {
 		servers = make(map[int64]StepAsideShowCopy)
@@ -31,7 +30,6 @@ func AddStepAsideEpisode(copies map[RatingKey]map[int64]StepAsideShowCopy, serve
 		copy.Episodes = make(map[RatingKey]struct{})
 	}
 	copy.Episodes[episode] = struct{}{}
-	copy.Specials = copy.Specials || special
 	servers[server] = copy
 }
 
@@ -50,10 +48,30 @@ type StepAsideCounts struct {
 
 func (c StepAsideCounts) Complete() bool { return c.Aired > 0 && c.Aired == c.Held }
 
-func (aired StepAsideAired) Counts(copy StepAsideShowCopy) StepAsideCounts {
+type StepAsideSchedule struct {
+	Aired StepAsideAired
+	Next  int64
+	// Specials holds selected season-zero keys, including episodes without an air date.
+	Specials map[RatingKey]struct{}
+}
+
+func (s StepAsideSchedule) UsesSpecials(copy StepAsideShowCopy) bool {
+	for key := range copy.Episodes {
+		if _, ok := s.Specials[key]; ok {
+			return true
+		}
+		if coord, ok := s.Aired[key]; ok && coord.Season == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s StepAsideSchedule) Counts(copy StepAsideShowCopy) StepAsideCounts {
 	var counts StepAsideCounts
-	for key, coord := range aired {
-		if coord.Season == 0 && !copy.Specials {
+	specials := s.UsesSpecials(copy)
+	for key, coord := range s.Aired {
+		if coord.Season == 0 && !specials {
 			continue
 		}
 		counts.Aired++
@@ -64,9 +82,34 @@ func (aired StepAsideAired) Counts(copy StepAsideShowCopy) StepAsideCounts {
 	return counts
 }
 
-type StepAsideSchedule struct {
-	Aired StepAsideAired
-	Next  int64
+// BestCopy ranks complete copies first. It prefers the requested complete
+// copy and otherwise uses the held fraction and server ID to break ties.
+func (s StepAsideSchedule) BestCopy(copies map[int64]StepAsideShowCopy, preferred int64) (int64, StepAsideCounts) {
+	var bestID int64
+	var best StepAsideCounts
+	for id, copy := range copies {
+		counts := s.Counts(copy)
+		if bestID == 0 || betterStepAsideCopy(id, counts, bestID, best, preferred) {
+			bestID, best = id, counts
+		}
+	}
+	return bestID, best
+}
+
+func betterStepAsideCopy(id int64, counts StepAsideCounts, bestID int64, best StepAsideCounts, preferred int64) bool {
+	if counts.Complete() != best.Complete() {
+		return counts.Complete()
+	}
+	if counts.Complete() && (id == preferred || bestID == preferred) {
+		return id == preferred
+	}
+	if (counts.Aired == 0) != (best.Aired == 0) {
+		return counts.Aired != 0
+	}
+	if a, b := int64(counts.Held)*int64(best.Aired), int64(best.Held)*int64(counts.Aired); a != b {
+		return a > b
+	}
+	return id < bestID
 }
 
 type StepAsideCatalogue interface {
@@ -126,7 +169,7 @@ func (i *StepAsideTVIndex) Refresh(ctx context.Context, cat StepAsideCatalogue, 
 		if entry.counts == nil || (i.rev != held.Rev && !maps.EqualFunc(entry.copies, copies, equalStepAsideCopy)) {
 			entry.counts = make(map[int64]StepAsideCounts, len(copies))
 			for id, copy := range copies {
-				entry.counts[id] = entry.schedule.Aired.Counts(copy)
+				entry.counts[id] = entry.schedule.Counts(copy)
 			}
 		}
 		entry.copies = copies
@@ -143,5 +186,5 @@ func (i *StepAsideTVIndex) Refresh(ctx context.Context, cat StepAsideCatalogue, 
 }
 
 func equalStepAsideCopy(a, b StepAsideShowCopy) bool {
-	return a.Specials == b.Specials && maps.Equal(a.Episodes, b.Episodes)
+	return maps.Equal(a.Episodes, b.Episodes)
 }

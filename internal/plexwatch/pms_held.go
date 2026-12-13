@@ -689,7 +689,7 @@ func (s *Servers) reloadHeldSnapshot(ctx context.Context) error {
 				showKey = core.ShowKey(key.TMDB())
 			}
 			episodeShows[key] = showKey
-			core.AddStepAsideEpisode(copies, server, showKey, key, season == 0)
+			core.AddStepAsideEpisode(copies, server, showKey, key)
 			if _, dup := episodes[key]; !dup {
 				episodes[key] = struct{}{}
 				hs := shows[showKey]

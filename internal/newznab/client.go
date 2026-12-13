@@ -1003,7 +1003,10 @@ func (c *Client) capsForEndpoint(ctx context.Context) (*Caps, error) {
 	c.capsMu.Lock()
 	current := c.capsEndpoint() == ep // the config did not change meanwhile
 	if err != nil {
-		if current && (background || !errors.Is(err, errInvalidCaps)) && !callerLeft(ctx) && !errors.Is(err, core.ErrBudgetExhausted) && !errors.Is(err, core.ErrIndexerHostBusy) {
+		// An invalid document can be a short maintenance response. Keep
+		// background backoff but let the next foreground request retry.
+		backoff := background || !errors.Is(err, errInvalidCaps)
+		if current && backoff && !callerLeft(ctx) && !errors.Is(err, core.ErrBudgetExhausted) && !errors.Is(err, core.ErrIndexerHostBusy) {
 			if background {
 				c.capsBackgroundFailAt = c.now()
 			} else {
@@ -1025,6 +1028,7 @@ func (c *Client) capsForEndpoint(ctx context.Context) (*Caps, error) {
 }
 
 func (c *Client) fetchCaps(ctx context.Context) (*Caps, error) {
+	endpoint := c.capsEndpoint()
 	id := c.clientIdentity()
 	usedNewznab := c.newznabPath.Load()
 	u, err := c.apiURLForPath(url.Values{"t": {"caps"}}, id, usedNewznab)
@@ -1051,7 +1055,6 @@ func (c *Client) fetchCaps(ctx context.Context) (*Caps, error) {
 		}
 		if body, err = c.get(pctx, c.searchClient(pctx), alt, 5<<20, id); err == nil {
 			usedNewznab = true
-			c.newznabPath.Store(true)
 		}
 	}
 	if err != nil {
@@ -1065,6 +1068,9 @@ func (c *Client) fetchCaps(ctx context.Context) (*Caps, error) {
 		if key := c.requestPaceKey(hctx); key != "" {
 			c.hosts.pacer(key).noteDailyLimit(api)
 		}
+	}
+	if usedNewznab && c.capsEndpoint() == endpoint {
+		c.newznabPath.Store(true)
 	}
 	caps.NewznabPath = usedNewznab
 	return caps, nil
@@ -1089,6 +1095,7 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 	// v6: anime absolute numbers followed by language/edition tags ("- 750 - ENG UNCUT 1080p").
 	// v7: Usenet poster and upload date preserved for cross-indexer content identity.
 	// v8: Brazilian/Portuguese release language variants (PT.BR, PTBR, Dublado/Legendado, slash/plus delimiters).
+	// v9: discard misses accepted from invalid feeds and separate typed lookup keys.
 	fmt.Fprint(h, "release-parse-v9|")
 	if mode := c.currentSearchCatMode(); mode != searchCatDefault {
 		fmt.Fprintf(h, "catmode:%d|", mode)
@@ -1449,6 +1456,9 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 	}
 	cfg := c.Config()
 	if req.Category != "" {
+		if !caps.allowsMode("search") {
+			return nil, nil
+		}
 		cats, err := core.SearchCategories(req.Category)
 		if err != nil {
 			return nil, nil
@@ -1467,6 +1477,9 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 		return v
 	}
 	if req.ManualQuery != "" {
+		if !caps.allowsMode("search") {
+			return nil, nil
+		}
 		v := base()
 		v.Set("t", "search")
 		v.Set("q", req.ManualQuery)

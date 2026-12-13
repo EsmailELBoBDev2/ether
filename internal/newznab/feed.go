@@ -45,7 +45,7 @@ func (m *Manager) FeedSources() []core.ReleaseFeed {
 		}
 		f := core.ReleaseFeed{
 			ID: c.indexerID(), Name: c.Name(), Generation: hex.EncodeToString(sum[:]), Protocol: cfg.Protocol,
-			Categories: categories, Supported: hasRecentFeed(cfg) && !anime && len(categories) > 0,
+			Categories: categories, Supported: hasRecentFeed(cfg) && caps.allowsMode("search") && !anime && len(categories) > 0,
 			DailyLimit: c.DailyAPILimit(), UnlimitedDailyLimit: cfg.UnlimitedDailyLimit,
 			PageMax: page, DailyFeedLimit: feedLimit,
 			SinglePage: cfg.UsesBackend(), AnimeOnly: anime,

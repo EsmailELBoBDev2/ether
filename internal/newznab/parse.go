@@ -458,7 +458,7 @@ func explicitEmptyJSONFeed(value any) bool {
 		}
 		if item, ok := node["item"]; ok {
 			list, ok := item.([]any)
-			return ok && len(list) == 0
+			return item == nil || (ok && len(list) == 0)
 		}
 		if channel, ok := node["channel"].(map[string]any); ok {
 			// XML-to-JSON converters can omit item entirely on an empty channel.
@@ -467,7 +467,7 @@ func explicitEmptyJSONFeed(value any) bool {
 			return !failed && (!hasItems || explicitEmptyJSONFeed(channel))
 		}
 		if rss, ok := node["rss"].(map[string]any); ok {
-			return explicitEmptyJSONFeed(rss)
+			return len(rss) == 0 || explicitEmptyJSONFeed(rss)
 		}
 		for _, key := range []string{"items", "releases", "results"} {
 			if list, ok := node[key].([]any); ok && len(list) == 0 {

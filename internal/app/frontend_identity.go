@@ -38,7 +38,7 @@ func (s surfaceIdentity) Resolve(ctx context.Context, credential string) (*core.
 	}
 	viewer, err := s.resolver.Resolve(ctx, string(s.surface), credential)
 	s.observeTraktUse(ctx, viewer, err)
-	return viewer, err
+	return viewer, identityLookupErr(err)
 }
 
 func (s surfaceIdentity) observeTraktUse(ctx context.Context, viewer *core.Viewer, err error) {
@@ -165,14 +165,15 @@ func (s surfaceIdentity) ResolveDevice(ctx context.Context, credential string, d
 	}
 	viewer, expires, err := s.grants.ResolveDevice(ctx, string(s.surface), credential, device)
 	s.observeTraktUse(ctx, viewer, err)
-	return viewer, expires, err
+	return viewer, expires, identityLookupErr(err)
 }
 
 func (s surfaceIdentity) ResolveGrantDevice(ctx context.Context, credential, claim string) (*core.Viewer, core.Device, time.Time, error) {
 	if s.surface == "" || s.policy.ExternalIdentity || s.grants == nil {
 		return nil, core.Device{}, time.Time{}, core.ErrUnauthorized
 	}
-	return s.grants.ResolveGrantDevice(ctx, string(s.surface), credential, claim)
+	viewer, device, expires, err := s.grants.ResolveGrantDevice(ctx, string(s.surface), credential, claim)
+	return viewer, device, expires, identityLookupErr(err)
 }
 
 func (s surfaceIdentity) surfaceAppName(device core.Device) string {

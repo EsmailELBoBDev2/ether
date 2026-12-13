@@ -361,7 +361,7 @@ func parseItemName(rel string, disc, stacked bool, hasTVShowNFO func(string) boo
 
 	parsed := parseStem(nameForParse, fc.titleName, fc.titleYear, fc.season)
 	if len(parsed.Episodes) == 0 && parsed.AirDate == "" && len(parsed.Absolute) == 0 &&
-		fc.extraType == "" && extraFromSuffix(nameForParse) == "" {
+		fc.extraType == "" && extraFromSuffix(nameForParse) == "" && !reSE.MatchString(nameForParse) {
 		// A single episode marker in the directory chain can name the
 		// episode when the file has none. A contradictory folder chain
 		// cannot supply coordinates.

@@ -514,20 +514,23 @@ func (s *Service) ResolveNeedsLook(ctx context.Context, fileID int64, m ManualMa
 	if m.Kind == "episode" && !validEpisodeMapping(m.Season, m.Episodes) {
 		return fmt.Errorf("%w: %w", ErrInvalid, errEpisodeMapping)
 	}
-	f, err := s.GetFile(ctx, fileID)
-	if err != nil {
-		return err
-	}
-	root, err := s.GetRoot(ctx, f.RootID)
-	if err != nil {
-		return err
-	}
-	now := s.now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	f, found, err := s.getFileByIDTx(ctx, tx, fileID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return ErrNotFound
+	}
+	var libraryID core.LibraryID
+	if err := tx.QueryRowContext(ctx, `SELECT library_id FROM local_roots WHERE id=?`, f.RootID).Scan(&libraryID); err != nil {
+		return err
+	}
+	now := s.now().Unix()
 	var newKey core.RatingKey
 	switch m.Kind {
 	case "ignored":
@@ -540,7 +543,7 @@ func (s *Service) ResolveNeedsLook(ctx context.Context, fileID int64, m ManualMa
 		if _, err := tx.ExecContext(ctx, `DELETE FROM local_file_episodes WHERE file_id=?`, fileID); err != nil {
 			return err
 		}
-		if err := s.deletePersonalTx(ctx, tx, root.LibraryID, fileID); err != nil {
+		if err := s.deletePersonalTx(ctx, tx, libraryID, fileID); err != nil {
 			return err
 		}
 	case "personal":
@@ -553,7 +556,7 @@ func (s *Service) ResolveNeedsLook(ctx context.Context, fileID int64, m ManualMa
 		if _, err := tx.ExecContext(ctx, `DELETE FROM local_file_episodes WHERE file_id=?`, fileID); err != nil {
 			return err
 		}
-		if err := s.upsertPersonalTx(ctx, tx, root.LibraryID, fileID, timeNano(f.ModTime), personalChain(f.RelPath), personalTitle(f.RelPath)); err != nil {
+		if err := s.upsertPersonalTx(ctx, tx, libraryID, fileID, timeNano(f.ModTime), personalChain(f.RelPath), personalTitle(f.RelPath)); err != nil {
 			return err
 		}
 	case "movie", "episode", "extra":
@@ -576,7 +579,7 @@ func (s *Service) ResolveNeedsLook(ctx context.Context, fileID int64, m ManualMa
 			m.Kind, int64(newKey), c.TMDB, c.IMDB, c.TVDB, c.AniDB, season, m.Edition, extraType, extraOf, now, fileID); err != nil {
 			return err
 		}
-		if err := s.deletePersonalTx(ctx, tx, root.LibraryID, fileID); err != nil {
+		if err := s.deletePersonalTx(ctx, tx, libraryID, fileID); err != nil {
 			return err
 		}
 		epProp := Proposal{Season: m.Season}
@@ -586,24 +589,42 @@ func (s *Service) ResolveNeedsLook(ctx context.Context, fileID int64, m ManualMa
 		if err := s.replaceEpisodesTx(ctx, tx, fileID, epProp); err != nil {
 			return err
 		}
-		if err := s.addMembershipTx(ctx, tx, root.LibraryID, newKey); err != nil {
+		if err := s.addMembershipTx(ctx, tx, libraryID, newKey); err != nil {
 			return err
 		}
 	default:
 		return fmt.Errorf("%w: unknown match kind %q", ErrInvalid, m.Kind)
 	}
 	if f.TitleKey != 0 && f.TitleKey != newKey {
-		if err := s.dropMembershipIfLastTx(ctx, tx, root.LibraryID, f.TitleKey, fileID); err != nil {
+		if err := s.dropMembershipIfLastTx(ctx, tx, libraryID, f.TitleKey, fileID); err != nil {
 			return err
 		}
+	}
+	if err := s.updateReviewCountTx(ctx, tx, f, m.Kind != "ignored" && f.probeFailed && f.MissingSince.IsZero()); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	if f.TitleKey != 0 || newKey != 0 {
-		s.notifyMembershipChanged(root.LibraryID)
+		s.notifyMembershipChanged(libraryID)
 	}
-	return s.refreshCounts(ctx, f.RootID)
+	return nil
+}
+
+// updateReviewCountTx adjusts only the file's contribution. The scan's
+// regular recount still reconciles health counts after bulk changes.
+func (s *Service) updateReviewCountTx(ctx context.Context, tx *sql.Tx, before File, needsLook bool) error {
+	wasInReview := before.MatchState == StateNeedsLook ||
+		(before.probeFailed && before.MissingSince.IsZero() && before.MatchState != StateIgnored)
+	if wasInReview == needsLook {
+		return nil
+	}
+	delta := b2i(needsLook) - b2i(wasInReview)
+	_, err := tx.ExecContext(ctx, `UPDATE local_roots SET
+		needs_look_count=CASE WHEN needs_look_count+?>=0 THEN needs_look_count+? ELSE 0 END,
+		updated_at=? WHERE id=?`, delta, delta, s.now().Unix(), before.RootID)
+	return err
 }
 
 // Unmatch clears a file's match back to unmatched (owner undo), including a

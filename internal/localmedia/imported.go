@@ -208,11 +208,14 @@ func (s *Service) reviewImportedEpisode(ctx context.Context, f File) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='needs_look', match_kind='episode' WHERE id=?`, f.ID); err != nil {
 		return err
 	}
+	if err := s.updateReviewCountTx(ctx, tx, current, true); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	if current.TitleKey != 0 {
 		s.notifyMembershipChanged(root.LibraryID)
 	}
-	return s.refreshCounts(ctx, f.RootID)
+	return nil
 }

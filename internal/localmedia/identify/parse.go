@@ -216,7 +216,13 @@ func isPlausibleAbsoluteNumber(n int, animeStyle bool, folderSeason int, hasPare
 // date forms from a spaced stem. It returns the text before the match
 // (the show title candidate) too.
 func parseEpisodeMarker(stem string, folderSeason int) (season int, episodes []int, airDate, before string, ok bool) {
-	if loc := reSE.FindStringSubmatchIndex(stem); loc != nil {
+	if matches := reSE.FindAllStringSubmatchIndex(stem, 2); len(matches) > 0 {
+		loc := matches[0]
+		if len(matches) > 1 {
+			// Separate season/episode markers cannot be represented by
+			// the single-season mapping. Keep the title for review.
+			return -1, nil, "", stem[:loc[0]], true
+		}
 		season, _ = strconv.Atoi(stem[loc[2]:loc[3]])
 		first, _ := strconv.Atoi(stem[loc[4]:loc[5]])
 		episodes = []int{first}

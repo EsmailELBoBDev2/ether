@@ -588,6 +588,12 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 				opts = append(opts, extras.IncludeClientYouTube)
 			}
 			clips, err := a.extras.List(ctx, title, device.Language, opts...)
+			if errors.Is(err, extras.ErrListBusy) {
+				return frontend.ItemDetail{}, frontend.ErrJobsBusy
+			}
+			if errors.Is(err, extras.ErrListUnavailable) {
+				return frontend.ItemDetail{}, frontend.ErrSourceUnavailable
+			}
 			if err != nil {
 				return frontend.ItemDetail{}, err
 			}

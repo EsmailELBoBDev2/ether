@@ -11,6 +11,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"log/slog"
@@ -119,6 +120,13 @@ type listEntry struct {
 type listFlight struct {
 	done   chan struct{}
 	extras []Extra
+	err    error
+}
+
+type listPublication struct {
+	mu     sync.Mutex // serializes publication of this key to both cache tiers
+	active int
+	latest uint64 // guarded by Service.mu
 }
 
 // Service lists, registers and resolves extras. Safe for concurrent use.
@@ -159,13 +167,14 @@ type Service struct {
 	look             func(string) (string, error)
 	downloader       *Downloader
 
-	listWG      sync.WaitGroup
-	listClosed  bool
-	listFlights map[string]*listFlight
-	mu          sync.Mutex
-	registry    map[core.RatingKey]Extra
-	lists       map[string]listEntry
-	resolved    map[string]Resolved
+	listWG           sync.WaitGroup
+	listClosed       bool
+	listFlights      map[string]*listFlight
+	listPublications map[string]*listPublication
+	mu               sync.Mutex
+	registry         map[core.RatingKey]Extra
+	lists            map[string]listEntry
+	resolved         map[string]Resolved
 }
 
 const (
@@ -332,6 +341,12 @@ type ListOption uint8
 // IncludeClientYouTube includes YouTube trailers and teasers when no resolver is available.
 const IncludeClientYouTube ListOption = 1
 
+// ErrListBusy reports temporary refusal at the local listing limit.
+var ErrListBusy = errors.New("trailers are busy")
+
+// ErrListUnavailable reports a source failure with no usable list.
+var ErrListUnavailable = errors.New("trailers are unavailable")
+
 // List returns a title's extras, best first. By default it lists server-playable
 // sources. Extras must be enabled even for callers that opt into client playback.
 func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opts ...ListOption) ([]Extra, error) {
@@ -367,9 +382,14 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 	}
 	s.mu.Unlock()
 
-	if items, expires, ok := s.loadListDB(ctx, cacheKey); ok {
-		s.mu.Lock()
-		s.pruneLocked()
+	items, expires, stored := s.loadListDB(ctx, cacheKey)
+	s.mu.Lock()
+	if e, ok := s.lists[cacheKey]; ok && s.now().Before(e.expires) {
+		out := s.cloneAndRegisterLocked(e.extras, parent.Title)
+		s.mu.Unlock()
+		return out, nil
+	}
+	if stored && s.now().Before(expires) {
 		out := s.cloneAndRegisterLocked(items, parent.Title)
 		s.putListLocked(cacheKey, out, expires)
 		s.mu.Unlock()
@@ -382,12 +402,6 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 		if cold {
 			limit = maxColdListFlights
 		}
-		s.mu.Lock()
-		if e, ok := s.lists[cacheKey]; ok && s.now().Before(e.expires) {
-			out := s.cloneAndRegisterLocked(e.extras, parent.Title)
-			s.mu.Unlock()
-			return out, nil
-		}
 		flight := s.listFlights[cacheKey]
 		if flight == nil && !s.listClosed && len(s.listFlights) < limit {
 			if s.listFlights == nil {
@@ -396,14 +410,14 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 			flight = &listFlight{done: make(chan struct{})}
 			s.listFlights[cacheKey] = flight
 			s.listWG.Add(1)
+			publication, generation := s.beginListFetchLocked(cacheKey)
 			// Video lookup reads only this immutable identity snapshot.
 			owned := *parent
 			go func() {
 				defer s.listWG.Done()
 				bg, cancel := context.WithTimeout(s.themeCtx, listFetchTimeout)
 				defer cancel()
-				out := s.fetchAndStoreList(bg, &owned, lang, iso, discoverOn, cmdOn, clientOnly, cacheKey)
-				flight.extras = out
+				flight.extras, flight.err = s.fetchAndStoreList(bg, &owned, lang, iso, discoverOn, cmdOn, clientOnly, cacheKey, publication, generation)
 				s.mu.Lock()
 				delete(s.listFlights, cacheKey)
 				s.mu.Unlock()
@@ -412,7 +426,7 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 		}
 		s.mu.Unlock()
 		if flight == nil {
-			return nil, nil
+			return nil, ErrListBusy
 		}
 		if !cold || s.coldWait <= 0 {
 			core.ReportDetailPending(ctx, parent.Key, "extras")
@@ -422,22 +436,48 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 		defer timer.Stop()
 		select {
 		case <-flight.done:
-			s.mu.Lock()
-			out := s.cloneAndRegisterLocked(flight.extras, parent.Title)
-			s.mu.Unlock()
-			return out, nil
+			out := slices.Clone(flight.extras)
+			for i := range out {
+				out[i].ParentTitle = parent.Title
+			}
+			return out, flight.err
 		case <-timer.C:
 			core.ReportDetailPending(ctx, parent.Key, "extras")
 			return nil, nil
 		case <-ctx.Done():
-			return nil, nil
+			return nil, ctx.Err()
 		}
 	}
 
-	return s.fetchAndStoreList(ctx, parent, lang, iso, discoverOn, cmdOn, clientOnly, cacheKey), nil
+	publication, generation := s.beginListFetchLocked(cacheKey)
+	s.mu.Unlock()
+	return s.fetchAndStoreList(ctx, parent, lang, iso, discoverOn, cmdOn, clientOnly, cacheKey, publication, generation)
 }
 
-func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lang, iso string, discoverOn, cmdOn, clientOnly bool, cacheKey string) []Extra {
+func (s *Service) beginListFetchLocked(key string) (*listPublication, uint64) {
+	if s.listPublications == nil {
+		s.listPublications = make(map[string]*listPublication)
+	}
+	p := s.listPublications[key]
+	if p == nil {
+		p = &listPublication{}
+		s.listPublications[key] = p
+	}
+	p.active++
+	p.latest++
+	return p, p.latest
+}
+
+func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lang, iso string, discoverOn, cmdOn, clientOnly bool, cacheKey string, publication *listPublication, generation uint64) ([]Extra, error) {
+	defer func() {
+		s.mu.Lock()
+		publication.active--
+		if publication.active == 0 {
+			delete(s.listPublications, cacheKey)
+		}
+		s.mu.Unlock()
+	}()
+
 	var out []Extra
 	sourcesTried := 0
 	sourcesFailed := 0
@@ -464,37 +504,42 @@ func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lan
 	if len(out) > MaxExtras {
 		out = out[:MaxExtras]
 	}
-	var (
-		save      bool
-		saveNow   time.Time
-		saveUntil time.Time
-		toSave    []Extra
-	)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if sourcesFailed > 0 && (len(out) == 0 || sourcesFailed == sourcesTried) {
+		return nil, ErrListUnavailable
+	}
+
+	publication.mu.Lock()
+	defer publication.mu.Unlock()
 	s.mu.Lock()
+	if generation != publication.latest {
+		if current, ok := s.lists[cacheKey]; ok && s.now().Before(current.expires) {
+			out := s.cloneAndRegisterLocked(current.extras, parent.Title)
+			s.mu.Unlock()
+			return out, nil
+		}
+		s.mu.Unlock()
+		return nil, ErrListBusy
+	}
 	s.pruneLocked()
 	for i := range out {
 		out[i] = s.registerLocked(out[i])
 	}
-	// Do not cache an empty result when an active source failed, or a
-	// transient error would hide trailers for the whole TTL.
-	if sourcesFailed == 0 || (len(out) > 0 && sourcesFailed < sourcesTried) {
-		saveNow = s.now()
-		ttl := s.ttl
-		if sourcesFailed > 0 {
-			ttl = min(ttl, 5*time.Minute)
-		} else if len(out) == 0 && s.emptyTTL > 0 && s.emptyTTL < ttl {
-			ttl = s.emptyTTL
-		}
-		saveUntil = saveNow.Add(ttl)
-		s.putListLocked(cacheKey, out, saveUntil)
-		toSave = append([]Extra(nil), out...)
-		save = true
+	now := s.now()
+	ttl := s.ttl
+	if sourcesFailed > 0 {
+		ttl = min(ttl, 5*time.Minute)
+	} else if len(out) == 0 {
+		ttl = s.emptyTTL
 	}
+	expires := now.Add(ttl)
+	s.putListLocked(cacheKey, out, expires)
 	s.mu.Unlock()
-	if save {
-		s.saveListDB(ctx, cacheKey, parent.Key, toSave, saveNow, saveUntil)
-	}
-	return out
+
+	s.saveListDB(ctx, cacheKey, parent.Key, out, now, expires)
+	return out, nil
 }
 
 func (s *Service) cloneAndRegisterLocked(in []Extra, parentTitle string) []Extra {

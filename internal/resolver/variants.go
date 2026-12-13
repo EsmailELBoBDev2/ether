@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 var _ core.VariantResolver = (*Service)(nil)
@@ -591,11 +592,12 @@ func bestCompat(pool []candidate, caps core.ClientCaps, skip func(core.Release) 
 			video = 1
 		}
 		audio := c.audio
-		if audio == audioUnknown && rel.Info.AudioCodec != "" && (len(caps.AudioCodecs) > 0 || caps.ConvertSurroundAudio) {
-			if caps.SupportsAudio(rel.Info.AudioCodec) {
-				audio = audioCopies
-			} else {
+		if codec := rel.Info.AudioCodec; audio == audioUnknown && codec != "" {
+			switch {
+			case transcode.AudioNeedsConversion(core.StreamInfo{Codec: codec}, caps):
 				audio = audioConverts
+			case caps.SupportsAudio(codec):
+				audio = audioCopies
 			}
 		}
 		audioScore := 0

@@ -281,34 +281,80 @@ func (m *Manager) OnSessionsChanged() {
 	}
 }
 
-// Run keeps sibling PMS polling (strictly while Ether has remote streams) and
-// adaptive HLS rung adjustments synchronized until ctx is cancelled.
+// Run refreshes linked PMS usage and reconciles adaptive HLS rungs until ctx
+// is cancelled. Network requests run separately from the controller.
 func (m *Manager) Run(ctx context.Context) {
 	if m == nil {
 		return
 	}
 	ticker := time.NewTicker(reconcileTick)
 	defer ticker.Stop()
+	var poll, refreshed chan struct{}
+	if m.poller != nil {
+		poll = make(chan struct{}, 1)
+		refreshed = make(chan struct{}, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-poll:
+					if m.hasActiveRemoteStream() && m.poller.pollIfDue(ctx, false) {
+						select {
+						case refreshed <- struct{}{}:
+						default:
+						}
+					}
+				}
+			}
+		}()
+		defer func() { <-done }()
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-m.wake:
-			m.ReconcileOnce(ctx)
 		case <-ticker.C:
-			m.ReconcileOnce(ctx)
+		case <-refreshed:
+			m.reconcile()
+			continue
 		}
+		select {
+		case poll <- struct{}{}:
+		default:
+		}
+		m.reconcile()
 	}
 }
 
-// ReconcileOnce performs one synchronous pass: polls linked PMS servers ONLY
-// when Ether currently has active remote streams, prunes ended cap records,
-// and applies hysteresis-guarded step-down / step-up adjustments to running
-// adaptive remote HLS streams.
+func (m *Manager) hasActiveRemoteStream() bool {
+	if m.opts.ActiveSessions == nil {
+		return false
+	}
+	for _, ps := range m.opts.ActiveSessions() {
+		if core.SessionActiveStream(ps) && ps.Client.Remote {
+			return true
+		}
+	}
+	return false
+}
+
+// ReconcileOnce refreshes linked PMS usage before running a synchronous
+// controller pass. Run uses the same controller with cached usage.
 func (m *Manager) ReconcileOnce(ctx context.Context) []Adjustment {
 	if m == nil {
 		return nil
 	}
+	if m.poller != nil && m.hasActiveRemoteStream() {
+		m.poller.pollIfDue(ctx, false)
+	}
+	return m.reconcile()
+}
+
+func (m *Manager) reconcile() []Adjustment {
 	now := m.now()
 	active := m.snapshotActiveStreams()
 
@@ -338,16 +384,6 @@ func (m *Manager) ReconcileOnce(ctx context.Context) []Adjustment {
 	}
 	m.mu.Unlock()
 
-	externalKbps := 0
-	if m.poller != nil {
-		if remoteCount > 0 {
-			externalKbps = m.poller.PollIfDue(ctx, false).TotalKbps
-		} else {
-			// Requirement: never poll sibling PMS while Ether has no remote streams.
-			m.poller.ClearIdle()
-		}
-	}
-
 	if remoteCount == 0 {
 		// Still tick hysteresis with empty active list so state cleans up.
 		_ = m.hysteresis.Reconcile(now, 0, 0, nil, false)
@@ -360,6 +396,7 @@ func (m *Manager) ReconcileOnce(ctx context.Context) []Adjustment {
 
 	override := m.configuredCapacity()
 	usableKbps := UsableBudgetKbps(override)
+	externalKbps := m.poller.Snapshot().TotalKbps
 	allowDownshift := m.recentStall(active, now)
 	for i := range active {
 		active[i].MinKbps = streamFloor(active[i].Client, usableKbps, allowDownshift)

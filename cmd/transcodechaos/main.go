@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -118,9 +120,44 @@ func command(ctx context.Context, exe string, args ...string) error {
 	}
 	return nil
 }
+
+var errNoScenarioMatch = errors.New("no scenarios match")
+
+func resolveExecutable(name string) (string, error) {
+	path, err := exec.LookPath(name)
+	if err != nil {
+		return "", fmt.Errorf("find executable %q: %w", name, err)
+	}
+	return filepath.Abs(path)
+}
+
 func run(ff, fp, report, only, fixtures, cache, mode string, useCorpus bool, serverURL, mediaKey string) error {
 	if mode != "short" && mode != "full" {
 		return fmt.Errorf("-mode must be short or full")
+	}
+	cases := []scenario{{"healthy", "mpegts", "none", "", true}, {"healthy", "mpegts", "none", "", false}, {"healthy", "fmp4", "none", "", false}, {"seek", "mpegts", "none", "", false}, {"corrupt-ts", "mpegts", "none", "corrupt", false}, {"truncated", "mpegts", "none", "truncate", false}, {"source-503", "mpegts", "none", "503", false}, {"transient-503", "mpegts", "none", "once-503", false}, {"transient-416", "mpegts", "none", "once-416", false}, {"slow-first-byte", "mpegts", "none", "slow-first", false}, {"midrange-stall", "mpegts", "none", "stall", false}, {"persistent-stall-then-recover", "mpegts", "none", "long-stall", false}, {"connection-drop", "mpegts", "none", "drop", false}, {"short-reads", "mpegts", "none", "short-writes", false}, {"changing-source", "mpegts", "none", "changing", false}, {"live-corrupt", "mpegts", "none", "corrupt", false}, {"hardware-failure", "mpegts", "videotoolbox", "hwfail", false}, {"hardware-failure-fmp4", "fmp4", "videotoolbox", "hwfail", false}, {"hardware-failure-dash", "dash", "videotoolbox", "hwfail", false}, {"healthy", "mpegts", "videotoolbox", "", false}}
+	for _, name := range []string{"input-backward-dts", "input-timestamp-jump", "input-corrupt-mkv", "input-corrupt-mp4", "input-text-subtitle", "input-ass-subtitle", "input-broken-text", "input-broken-ass", "input-pgs", "input-dolby-vision", "input-missing-keyframe", "input-open-gop", "input-long-gop", "input-pts-wrap", "input-resolution-change", "input-samplerate-change", "input-audio-late", "input-audio-early-end", "input-vfr", "input-interlaced", "input-hevc10-hdr", "input-multi-audio"} {
+		cases = append(cases, scenario{name, "mpegts", "none", "", false})
+	}
+	if only != "" {
+		selected := cases[:0]
+		for _, sc := range cases {
+			if strings.Contains(sc.Name, only) {
+				selected = append(selected, sc)
+			}
+		}
+		if len(selected) == 0 {
+			return fmt.Errorf("%w %q", errNoScenarioMatch, only)
+		}
+		cases = selected
+	}
+	ff, err := resolveExecutable(ff)
+	if err != nil {
+		return err
+	}
+	fp, err = resolveExecutable(fp)
+	if err != nil {
+		return err
 	}
 	root, err := os.MkdirTemp("", "ether-chaos-")
 	if err != nil {
@@ -145,10 +182,6 @@ func run(ff, fp, report, only, fixtures, cache, mode string, useCorpus bool, ser
 	if err != nil {
 		return err
 	}
-	cases := []scenario{{"healthy", "mpegts", "none", "", true}, {"healthy", "mpegts", "none", "", false}, {"healthy", "fmp4", "none", "", false}, {"seek", "mpegts", "none", "", false}, {"corrupt-ts", "mpegts", "none", "corrupt", false}, {"truncated", "mpegts", "none", "truncate", false}, {"source-503", "mpegts", "none", "503", false}, {"transient-503", "mpegts", "none", "once-503", false}, {"transient-416", "mpegts", "none", "once-416", false}, {"slow-first-byte", "mpegts", "none", "slow-first", false}, {"midrange-stall", "mpegts", "none", "stall", false}, {"persistent-stall-then-recover", "mpegts", "none", "long-stall", false}, {"connection-drop", "mpegts", "none", "drop", false}, {"short-reads", "mpegts", "none", "short-writes", false}, {"changing-source", "mpegts", "none", "changing", false}, {"live-corrupt", "mpegts", "none", "corrupt", false}, {"hardware-failure", "mpegts", "videotoolbox", "hwfail", false}, {"hardware-failure-fmp4", "fmp4", "videotoolbox", "hwfail", false}, {"hardware-failure-dash", "dash", "videotoolbox", "hwfail", false}, {"healthy", "mpegts", "videotoolbox", "", false}}
-	for _, name := range []string{"input-backward-dts", "input-timestamp-jump", "input-corrupt-mkv", "input-corrupt-mp4", "input-text-subtitle", "input-ass-subtitle", "input-broken-text", "input-broken-ass", "input-pgs", "input-dolby-vision", "input-missing-keyframe", "input-open-gop", "input-long-gop", "input-pts-wrap", "input-resolution-change", "input-samplerate-change", "input-audio-late", "input-audio-early-end", "input-vfr", "input-interlaced", "input-hevc10-hdr", "input-multi-audio"} {
-		cases = append(cases, scenario{name, "mpegts", "none", "", false})
-	}
 	if fixtures != "" {
 		if err := os.MkdirAll(fixtures, 0700); err != nil {
 			return err
@@ -157,9 +190,6 @@ func run(ff, fp, report, only, fixtures, cache, mode string, useCorpus bool, ser
 	results := make([]result, 0, len(cases))
 	failures := 0
 	for _, sc := range cases {
-		if only != "" && !strings.Contains(sc.Name, only) {
-			continue
-		}
 		if only == "" && mode == "short" && sc.Name != "healthy" && sc.Name != "seek" && sc.Name != "corrupt-ts" && sc.Name != "input-multi-audio" {
 			continue
 		}

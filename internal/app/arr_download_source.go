@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/archive"
 	"github.com/braedonsaunders/ether/internal/arrdownload"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
@@ -218,7 +219,7 @@ func (s arrDownloadSource) usenetFiles(ctx context.Context, rel core.Release) ([
 			}
 			if set.Err != nil {
 				message := "Ether could not read all the files in the NZB archives"
-				if errors.Is(set.Err, core.ErrArticleMissing) {
+				if errors.Is(set.Err, core.ErrArticleMissing) || errors.Is(set.Err, archive.ErrMissingVolume) {
 					message = "The NZB is missing playable Usenet articles"
 				}
 				return nil, arrReadError{message, set.Err}

@@ -338,23 +338,29 @@ func (b *builder) listRARSetMembers(ctx context.Context, vols []*postedFile, wra
 	} else {
 		parsed, scanErr = b.readRARVolumesSerial(ctx, vols[:limit], wrap)
 	}
-	if scanErr != nil {
-		return partialRARMembers(parsed), scanErr
+	if scanErr == nil && len(parsed) < len(vols) {
+		scanErr = errArchiveListBudget
 	}
-	if len(parsed) < len(vols) {
-		return partialRARMembers(parsed), errArchiveListBudget
-	}
-	for _, v := range parsed {
-		if len(v.Files) >= archiveListMaxMembers {
-			return partialRARMembers(parsed), errArchiveListBudget
+	if scanErr == nil {
+		for _, v := range parsed {
+			if len(v.Files) >= archiveListMaxMembers {
+				scanErr = errArchiveListBudget
+				break
+			}
+		}
+		if parsed[0].Number > 0 || parsed[len(parsed)-1].MoreVolumes {
+			scanErr = archive.ErrMissingVolume
 		}
 	}
 	members, err := archive.ComposeRAR(parsed)
 	if err != nil {
-		return partialRARMembers(parsed), err
+		return partialRARMembers(parsed), errors.Join(scanErr, err)
 	}
-	b.keepArchiveScan(vols, parsed)
-	return listedMembers(members)
+	if scanErr == nil {
+		b.keepArchiveScan(vols, parsed)
+	}
+	out, err := listedMembers(members)
+	return out, errors.Join(scanErr, err)
 }
 
 // readRARVolumesSerial is the original scan: volume heads are prefetched in
@@ -559,6 +565,9 @@ func (b *builder) listConcatRARMembers(ctx context.Context, vols []*postedFile, 
 	v, err := archive.ReadRARVolume(archive.NewMultiReader(av), total, b.rarOptionsFor(ctx, vols[0], archiveListMaxMembers))
 	if err != nil {
 		return nil, err
+	}
+	if v.MoreVolumes || v.Number > 0 {
+		return partialRARMembers([]*archive.RARVolume{v}), archive.ErrMissingVolume
 	}
 	if len(v.Files) >= archiveListMaxMembers {
 		return partialRARMembers([]*archive.RARVolume{v}), errArchiveListBudget

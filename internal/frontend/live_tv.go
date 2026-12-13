@@ -494,6 +494,12 @@ type LiveRecordingOptions struct {
 	SlotMinute      *int
 }
 
+// LiveRecordingCatalogue locates the existing libraries for finished recordings.
+// The experience still checks library and item access when reading a page.
+type LiveRecordingCatalogue interface {
+	LiveRecordingLibrary(context.Context, *Viewer, bool) (View, error)
+}
+
 // LiveDVR extends recording for clients with editable subscription settings.
 type LiveDVR interface {
 	LiveRecorder

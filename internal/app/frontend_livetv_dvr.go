@@ -13,7 +13,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 )
 
-var _ frontend.LiveDVR = surfaceLiveTV{}
+var (
+	_ frontend.LiveDVR                = surfaceLiveTV{}
+	_ frontend.LiveRecordingCatalogue = surfaceLiveTV{}
+)
 
 type liveRecordInvalidError string
 
@@ -196,15 +199,29 @@ func (s surfaceLiveTV) LiveDVRLibrary(ctx context.Context, v *core.Viewer, movie
 			return 0, err
 		}
 	}
+	lib, err := s.LiveRecordingLibrary(ctx, v, movie)
+	return lib.LibraryID, err
+}
+
+func (s surfaceLiveTV) LiveRecordingLibrary(ctx context.Context, v *core.Viewer, movie bool) (frontend.View, error) {
+	if _, err := s.viewer(ctx, v); err != nil {
+		return frontend.View{}, err
+	}
+	if s.app.libraries == nil {
+		return frontend.View{}, core.ErrNotAvailable
+	}
 	kind := dvrTVKind
 	if movie {
 		kind = dvrMoviesKind
 	}
-	lib, err := l.libs.ByPluginKind(ctx, dvrLibraryPlugin, kind)
+	lib, err := s.app.libraries.ByPluginKind(ctx, dvrLibraryPlugin, kind)
 	if errors.Is(err, libraries.ErrDeleted) {
-		return 0, core.ErrNotFound
+		return frontend.View{}, core.ErrNotFound
 	}
-	return lib.ID, err
+	if err != nil {
+		return frontend.View{}, err
+	}
+	return frontend.View{LibraryID: lib.ID, Name: lib.Name}, nil
 }
 
 func (s surfaceLiveTV) CreateLiveSubscription(ctx context.Context, v *core.Viewer, id string, series bool, opts frontend.LiveRecordingOptions) (frontend.LiveRecording, frontend.LiveRecordingRule, bool, error) {

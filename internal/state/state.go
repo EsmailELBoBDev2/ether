@@ -189,6 +189,8 @@ type Options struct {
 	Availability *store.Availability
 	// PendingSQLite keeps watch changes in memory while the SQLite writer is busy.
 	PendingSQLite bool
+	// RequireViewer guards writes against a viewer retired on another node.
+	RequireViewer bool
 	// SkipResume, when set, reports whether timeline progress for key must not
 	// persist a resume offset (for example music tracks). LastViewedAt and
 	// completion are still recorded.
@@ -199,6 +201,9 @@ type Options struct {
 	// kept from, for every frontend. 0 keeps the default (StartedThreshold).
 	ResumeAfterSeconds int
 }
+
+// InvalidateViewerState invalidates cached watch projections after a viewer change.
+func (s *State) InvalidateViewerState() { s.gen.Add(1) }
 
 // State implements core.State and core.Playlists.
 type State struct {
@@ -225,9 +230,10 @@ type State struct {
 
 	// progress holds timeline writes through a database outage (nil when
 	// Options.Availability is nil).
-	progress *store.Outbox[progressKey, progressWrite]
-	pending  *pendingWrites
-	gen      atomic.Uint64
+	progress      *store.Outbox[progressKey, progressWrite]
+	pending       *pendingWrites
+	requireViewer bool
+	gen           atomic.Uint64
 
 	// journalGate, when set, decides whether a watch commit also records an
 	// account-sync intent. Nil records every viewer. journalFault, when set,
@@ -286,7 +292,7 @@ func New(db *sql.DB, opts Options) *State {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	s := &State{db: db, log: opts.Logger, now: opts.Now, subs: map[int]*subscription{}, draining: map[*subscription]struct{}{}, wmu: make(chan struct{}, 1), skipResume: opts.SkipResume, ancestry: opts.Ancestry}
+	s := &State{db: db, log: opts.Logger, now: opts.Now, subs: map[int]*subscription{}, draining: map[*subscription]struct{}{}, wmu: make(chan struct{}, 1), skipResume: opts.SkipResume, ancestry: opts.Ancestry, requireViewer: opts.RequireViewer}
 	s.SetResumeAfter(opts.ResumeAfterSeconds)
 	if opts.PendingSQLite {
 		s.pending = newPendingWrites(s)
@@ -1026,6 +1032,21 @@ func (s *State) updateTx(ctx context.Context, userID int64, keys []core.RatingKe
 		return nil, err
 	}
 	defer tx.Rollback()
+	if s.requireViewer {
+		query := `SELECT id FROM auth_users WHERE id=?`
+		if store.DialectOf(s.db) == store.Postgres {
+			// Lifecycle takes an exclusive lock before moving/deleting data.
+			query += ` FOR KEY SHARE`
+		}
+		var id int64
+		err := tx.QueryRowContext(ctx, query, userID).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, core.ErrUnauthorized
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 	if receipt, ok := ctx.Value(progressReceiptKey{}).(func(*sql.Tx) error); ok {
 		if err := receipt(tx); err != nil {
 			return nil, err

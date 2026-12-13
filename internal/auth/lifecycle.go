@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -105,6 +108,56 @@ func (s *Service) RevokeViewerSessions(ctx context.Context, viewerID int64) (int
 	return int(total), nil
 }
 
+// ViewerChange describes a committed membership change. A zero value is a
+// peer resync, where individual changes may have been missed.
+type ViewerChange struct {
+	FromID, IntoID int64
+	Generation     int64
+}
+
+// ViewerParticipant coordinates live component state around a viewer change.
+// Fence holds admission until its release function receives the outcome.
+// Committed is also called on peers and on cluster resync.
+type ViewerParticipant struct {
+	Fence     func(context.Context, int64, int64) (release func(committed bool), err error)
+	Committed func(context.Context, ViewerChange)
+}
+
+func (s *Service) AddViewerParticipant(p ViewerParticipant) {
+	s.viewerParticipantsMu.Lock()
+	defer s.viewerParticipantsMu.Unlock()
+	s.viewerParticipants = append(s.viewerParticipants, p)
+}
+
+func (s *Service) lifecycleParticipants() []ViewerParticipant {
+	s.viewerParticipantsMu.Lock()
+	defer s.viewerParticipantsMu.Unlock()
+	return append([]ViewerParticipant(nil), s.viewerParticipants...)
+}
+
+func notifyViewerParticipants(ctx context.Context, participants []ViewerParticipant, change ViewerChange) {
+	for _, p := range participants {
+		if p.Committed != nil {
+			p.Committed(ctx, change)
+		}
+	}
+}
+
+func (c ViewerChange) hint() string {
+	return fmt.Sprintf("viewer:%d:%d:%d", c.FromID, c.IntoID, c.Generation)
+}
+
+func parseViewerChange(hint string) (ViewerChange, bool) {
+	parts := strings.Split(hint, ":")
+	if len(parts) != 4 || parts[0] != "viewer" {
+		return ViewerChange{}, false
+	}
+	from, e1 := strconv.ParseInt(parts[1], 10, 64)
+	into, e2 := strconv.ParseInt(parts[2], 10, 64)
+	gen, e3 := strconv.ParseInt(parts[3], 10, 64)
+	return ViewerChange{FromID: from, IntoID: into, Generation: gen}, e1 == nil && e2 == nil && e3 == nil && from > 0 && into >= 0 && gen > 0
+}
+
 // RemoveViewer deletes a viewer and all of their data in one transaction:
 // every registered per-viewer purge (store.PurgeViewer), then the
 // auth_users row itself, whose ON DELETE CASCADE children are a backstop.
@@ -118,7 +171,7 @@ func (s *Service) RemoveViewerWithRules(ctx context.Context, viewerID int64, cfg
 	defer s.membershipMu.Unlock()
 	var name string
 	committed, err := s.changeViewer(ctx, cfg, viewerID, 0, func(tx *sql.Tx) error {
-		r, err := loadRow(ctx, tx, viewerID)
+		r, err := loadLifecycleRow(ctx, tx, viewerID, s.db)
 		if err != nil {
 			return err
 		}
@@ -132,20 +185,11 @@ func (s *Service) RemoveViewerWithRules(ctx context.Context, viewerID int64, cfg
 		if err := store.PurgeViewer(ctx, tx, viewerID); err != nil {
 			return err
 		}
-		if err := deleteViewerRow(ctx, tx, viewerID); err != nil {
-			return err
-		}
 		return nil
 	})
 	if !committed {
 		return err
 	}
-	s.forgetViewer(viewerID)
-	if reloadErr := s.reload(ctx); reloadErr != nil {
-		return errors.Join(err, reloadErr)
-	}
-	s.gen.Add(1)
-	s.notify("")
 	s.emitViewerEvent(ViewerEvent{
 		Kind:     "deactivated",
 		ViewerID: viewerID,
@@ -172,14 +216,14 @@ func (s *Service) MergeViewersWithRules(ctx context.Context, fromID, intoID int6
 	s.membershipMu.Lock()
 	defer s.membershipMu.Unlock()
 	committed, err := s.changeViewer(ctx, cfg, fromID, intoID, func(tx *sql.Tx) error {
-		from, err := loadRow(ctx, tx, fromID)
+		from, err := loadLifecycleRow(ctx, tx, fromID, s.db)
 		if err != nil {
 			return err
 		}
 		if err := checkLifecycleAllowed(from); err != nil {
 			return err
 		}
-		into, err := loadRow(ctx, tx, intoID)
+		into, err := loadLifecycleRow(ctx, tx, intoID, s.db)
 		if err != nil {
 			return err
 		}
@@ -197,20 +241,11 @@ func (s *Service) MergeViewersWithRules(ctx context.Context, fromID, intoID int6
 		if err := store.PurgeViewer(ctx, tx, fromID); err != nil {
 			return err
 		}
-		if err := deleteViewerRow(ctx, tx, fromID); err != nil {
-			return err
-		}
 		return nil
 	})
 	if !committed {
 		return err
 	}
-	s.forgetViewer(fromID)
-	if reloadErr := s.reload(ctx); reloadErr != nil {
-		return errors.Join(err, reloadErr)
-	}
-	s.gen.Add(1)
-	s.notify("")
 	s.emitViewerEvent(ViewerEvent{
 		Kind:         "merged",
 		ViewerID:     intoID,
@@ -221,13 +256,54 @@ func (s *Service) MergeViewersWithRules(ctx context.Context, fromID, intoID int6
 	return err
 }
 
-func (s *Service) changeViewer(ctx context.Context, cfg *config.Store, fromID, intoID int64, mutate func(*sql.Tx) error) (bool, error) {
+func (s *Service) changeViewer(ctx context.Context, cfg *config.Store, fromID, intoID int64, mutate func(*sql.Tx) error) (committed bool, err error) {
+	participants := s.lifecycleParticipants()
+	for _, p := range participants {
+		if p.Fence == nil {
+			continue
+		}
+		release, err := p.Fence(ctx, fromID, intoID)
+		if err != nil {
+			return false, err
+		}
+		defer func() { release(committed) }()
+	}
+
+	change := ViewerChange{FromID: fromID, IntoID: intoID}
+	apply := func(tx *sql.Tx) error {
+		// Take the shared membership lock before touching viewer-owned rows.
+		if err := tx.QueryRowContext(ctx, `UPDATE auth_membership_epoch SET epoch=epoch+1 WHERE id=1 RETURNING epoch`).Scan(&change.Generation); err != nil {
+			return fmt.Errorf("auth: bump membership epoch: %w", err)
+		}
+		if err := mutate(tx); err != nil {
+			return err
+		}
+		return deleteViewerRowAfterEpoch(ctx, tx, fromID)
+	}
+	committed, err = s.commitViewerChange(ctx, cfg, change, apply)
+	if !committed {
+		return false, err
+	}
+
+	// The caller can disconnect after commit. Publish the durable change
+	// even when a subsequent local reload fails.
+	postCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	s.forgetViewer(fromID)
+	reloadErr := s.reload(postCtx)
+	s.gen.Add(1)
+	notifyViewerParticipants(postCtx, participants, change)
+	s.notify(change.hint())
+	return true, errors.Join(err, reloadErr)
+}
+
+func (s *Service) commitViewerChange(ctx context.Context, cfg *config.Store, change ViewerChange, mutate func(*sql.Tx) error) (bool, error) {
 	if cfg != nil {
 		return cfg.UpdateInTransaction(ctx, s.db, func(c *config.Config) error {
-			if intoID == 0 {
-				config.RemoveViewerFromRules(&c.Quality, fromID)
+			if change.IntoID == 0 {
+				config.RemoveViewerFromRules(&c.Quality, change.FromID)
 			} else {
-				config.ReplaceViewerInRules(&c.Quality, fromID, intoID)
+				config.ReplaceViewerInRules(&c.Quality, change.FromID, change.IntoID)
 			}
 			return nil
 		}, mutate)
@@ -244,10 +320,22 @@ func (s *Service) changeViewer(ctx context.Context, cfg *config.Store, fromID, i
 	return err == nil, err
 }
 
+func loadLifecycleRow(ctx context.Context, tx *sql.Tx, id int64, db *sql.DB) (*row, error) {
+	r, err := scanRow(tx.QueryRowContext(ctx, `SELECT `+userCols+` FROM auth_users WHERE id=?`+store.ForUpdate(store.DialectOf(db)), id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, core.ErrNotFound
+	}
+	return r, err
+}
+
 func deleteViewerRow(ctx context.Context, tx *sql.Tx, viewerID int64) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE auth_membership_epoch SET epoch=epoch+1 WHERE id=1`); err != nil {
 		return fmt.Errorf("auth: bump membership epoch: %w", err)
 	}
+	return deleteViewerRowAfterEpoch(ctx, tx, viewerID)
+}
+
+func deleteViewerRowAfterEpoch(ctx context.Context, tx *sql.Tx, viewerID int64) error {
 	res, err := tx.ExecContext(ctx, `DELETE FROM auth_users WHERE id=? AND is_owner=0`, viewerID)
 	if err != nil {
 		return err

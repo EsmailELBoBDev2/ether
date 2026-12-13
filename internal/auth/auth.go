@@ -393,10 +393,12 @@ type Service struct {
 	idsByHash   map[string][]uint64
 	tokenGen    map[string]uint64
 
-	membershipMu sync.Mutex // serializes validation writes with authoritative revocation
-	reloadMu     sync.Mutex // orders database snapshots through publication; acquired before mu
-	seenMu       sync.Mutex
-	seen         map[int64]time.Time // pending last_seen_at writes
+	membershipMu         sync.Mutex // serializes validation writes with authoritative revocation
+	viewerParticipantsMu sync.Mutex
+	viewerParticipants   []ViewerParticipant
+	reloadMu             sync.Mutex // orders database snapshots through publication; acquired before mu
+	seenMu               sync.Mutex
+	seen                 map[int64]time.Time // pending last_seen_at writes
 
 	refreshMu   sync.RWMutex
 	refreshFunc func(context.Context) error
@@ -608,6 +610,16 @@ func (s *Service) notify(hint string) {
 func (s *Service) applyRemote(ctx context.Context, hints []string, all bool) {
 	if err := s.reload(ctx); err != nil {
 		s.log.Warn("auth: reload after another node's change", "err", err)
+	}
+	participants := s.lifecycleParticipants()
+	if all {
+		notifyViewerParticipants(ctx, participants, ViewerChange{})
+	} else {
+		for _, hint := range hints {
+			if change, ok := parseViewerChange(hint); ok {
+				notifyViewerParticipants(ctx, participants, change)
+			}
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

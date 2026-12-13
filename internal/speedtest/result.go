@@ -54,23 +54,6 @@ func (r *Result) FinishTransfer(status string, bytes int64, elapsed time.Duratio
 	r.StreamMbps = r.MBps * 8 * 0.8
 }
 
-func (r *Result) Measure(start time.Time) {
-	r.MeasureTransfer(time.Since(start))
-}
-
-// MeasureTransfer records a rate over the supplied transfer interval.
-func (r *Result) MeasureTransfer(elapsed time.Duration) {
-	r.Seconds = elapsed.Seconds()
-	if r.Bytes <= 0 || r.Connections <= 0 || r.Seconds <= 0 {
-		return
-	}
-	r.MBps = float64(r.Bytes) / (1e6 * r.Seconds)
-	r.MBpsPerConnection = r.MBps / float64(r.Connections)
-	// Leave 20% headroom for variable bitrate, protocol overhead and bursts.
-	r.StreamMbps = r.MBps * 8 * 0.8
-	r.Status = "ok"
-}
-
 // Observation is a playback sample with no viewer or release identity.
 type Observation struct {
 	At            time.Time `json:"at"`

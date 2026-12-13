@@ -57,7 +57,10 @@ func (c *KindCatalog) IdentifyTracks(ctx context.Context, lib core.Library, trac
 	if err != nil || rec.Decl.Import == nil || !rec.Decl.Import.Identify || c.mgr == nil {
 		return nil, core.ErrNotAvailable
 	}
-	body, _ := json.Marshal(core.KindIdentifyRequest{Tracks: tracks})
+	body, err := json.Marshal(core.KindIdentifyRequest{Tracks: tracks})
+	if err != nil {
+		return nil, err
+	}
 	resp, err := c.mgr.Call(ctx, rec.PluginID, plugins.Request{Method: "POST", Path: "/ether/v1/kinds/" + rec.KindKey + "/identify", Body: body})
 	if err != nil {
 		return nil, err

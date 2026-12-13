@@ -13,7 +13,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/plugins"
-	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/stremio"
 )
 
@@ -77,10 +76,7 @@ func (b *addonBackend) categorySearch(ctx context.Context, mgr *plugins.Manager,
 		b.s.noteFailure(rec.ID)
 		return nil, errors.New("the source plugin answered its search with invalid JSON")
 	}
-	if answer.Partial() {
-		core.NoteSearchIncomplete(ctx)
-		core.NoteSourcePartial(ctx)
-	}
+	answer.NotePartial(ctx)
 	return b.convertCategory(ctx, rec, req, cats[0], answer.Streams), nil
 }
 
@@ -123,20 +119,17 @@ func (b *addonBackend) convertCategory(ctx context.Context, rec plugins.Record, 
 	out := make(map[int]core.Release, len(streams))
 	var ordinary []stremio.Stream
 	var ordinaryAt []int
-	var ordinaryExtra []etherStream
 	skipped := 0
 	for i := range streams {
 		st := streams[i]
-		var eb etherStream
-		if len(st.Ether) > 0 {
-			_ = json.Unmarshal(st.Ether, &eb)
-		}
+		eb := st.PluginMetadata()
 		if eb.Lazy {
-			eb.ID = strings.TrimSpace(eb.ID)
-			eb.Size = max(eb.Size, 0)
-			rel, ok := eb.withLazyName(st).lazyRelease(rec.ID, cat)
-			if ok && len(eb.ID) <= maxPluginReleaseIDBytes {
-				out[i] = rel
+			id := strings.TrimSpace(eb.ID)
+			eb.File = "" // The category route gives lazy entries priority.
+			name := directStreamName(st, eb)
+			if id != "" && name != "" && len(id) <= maxPluginReleaseIDBytes {
+				guid := fmt.Sprintf("plugin:%s:lazy:%s", rec.ID, id)
+				out[i] = directAddonRelease(name, max(eb.Size, 0), cat, guid, eb.Languages)
 			} else {
 				skipped++
 			}
@@ -150,8 +143,7 @@ func (b *addonBackend) convertCategory(ctx context.Context, rec plugins.Record, 
 			}
 			continue
 		}
-		ordinary = append(ordinary, prepareAddonStream(st, eb))
-		ordinaryExtra = append(ordinaryExtra, eb)
+		ordinary = append(ordinary, st)
 		ordinaryAt = append(ordinaryAt, i)
 	}
 	if len(ordinary) > 0 {
@@ -161,11 +153,10 @@ func (b *addonBackend) convertCategory(ctx context.Context, rec plugins.Record, 
 		if req.Type == core.TypeMovie || cat/1000 == 2 {
 			query.Type = core.TypeMovie
 		}
-		conv := stremio.Convert(ordinary, query, stremio.Lookup{}, stremio.ConvertOptions{Origin: origin, Instance: b.instance, DownloadsOnly: true})
+		conv := stremio.Convert(ordinary, query, stremio.Lookup{}, stremio.ConvertOptions{Origin: origin, Instance: b.instance, DownloadsOnly: true, PluginMetadata: true})
 		skipped += conv.SkippedNoHash + conv.SkippedAmbiguous
 		for j, rel := range conv.Releases {
 			src := conv.Source[j]
-			ordinaryExtra[src].addLanguages(&rel)
 			rel.Category = cat
 			rel.StreamURL, rel.StreamHeaders, rel.StreamOrigin = "", nil, ""
 			out[ordinaryAt[src]] = rel
@@ -208,44 +199,21 @@ func (b *addonBackend) pluginCategoryFileRelease(ctx context.Context, rec plugin
 	if file == "" || len(file) > maxPluginReleaseFileBytes {
 		return core.Release{}, false
 	}
-	var resolved string
+	resolved, fileSize, err := b.s.addonFileIdentity(ctx, rec, file)
+	if err != nil {
+		return core.Release{}, false
+	}
 	size := max(eb.Size, 0)
-	if rec.Manifest.RuntimeKind() == "remote" {
-		f, err := b.s.validateRemoteFile(ctx, rec.ID, file)
-		if err != nil {
-			return core.Release{}, false
-		}
-		resolved = f.full
-	} else {
-		checked, info, err := b.s.validateLocalFile(ctx, rec.ID, file)
-		if err != nil {
-			return core.Release{}, false
-		}
-		resolved = checked
-		if size == 0 {
-			size = info.Size()
-		}
+	if size == 0 {
+		size = fileSize
 	}
-	name := strings.TrimSpace(eb.ReleaseName)
-	if name == "" {
-		name = strings.TrimSpace(st.Title)
-	}
-	if name == "" {
-		name = resolved[strings.LastIndexAny(resolved, `/\`)+1:]
-	}
+	eb.File = resolved
+	name := directStreamName(st, eb)
 	if name == "" {
 		return core.Release{}, false
 	}
-	rel := core.Release{
-		Name:     name,
-		Size:     size,
-		Category: cat,
-		Info:     releaseparse.Parse(name),
-		Protocol: "direct",
-		GUID:     fmt.Sprintf("plugin:%s:file:%s", rec.ID, resolved),
-	}
-	eb.addLanguages(&rel)
-	return rel, true
+	guid := fmt.Sprintf("plugin:%s:file:%s", rec.ID, resolved)
+	return directAddonRelease(name, size, cat, guid, eb.Languages), true
 }
 
 // maxPluginReleaseIDBytes bounds a lazy id a caller can hand back.

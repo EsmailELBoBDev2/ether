@@ -274,12 +274,12 @@ func (b *LogBuffer) query(limit int, filter logFilter) []LogEntry {
 	if limit > 0 && len(out) > limit {
 		out = out[len(out)-limit:]
 	}
-	return out
+	return cloneLogEntries(out)
 }
 
 // Window returns the retained entries logged between from and to (inclusive),
 // oldest first, that keep returns true for, at most limit of them (the most
-// recent win). It copies only the matches and never blocks writers for long.
+// recent win). The callback receives a detached copy of any entry it checks.
 func (b *LogBuffer) Window(from, to time.Time, limit int, keep func(LogEntry) bool) []LogEntry {
 	if limit <= 0 {
 		return nil

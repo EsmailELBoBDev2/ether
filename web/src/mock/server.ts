@@ -7763,7 +7763,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
         const components = values("component");
         const matching = state.logs.filter(
           (e) =>
-            (!lvl || (e.severity ?? 0) >= (logSeverity[lvl] ?? 0)) &&
+            (!lvl ||
+              (e.severity ?? logSeverity[e.level.toUpperCase()] ?? 0) >= (logSeverity[lvl] ?? 0)) &&
             (!needle ||
               e.message.toLowerCase().includes(needle) ||
               Object.entries(e.attrs ?? {}).some(([key, value]) =>
@@ -7787,7 +7788,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           entries: entries.slice(-Number(q.get("limit") ?? 1000)),
           total: state.logs.length,
           oldestId: state.logs[0]?.id ?? lastLogId + 1,
-          newestId: lastLogId,
+          newestId: state.logs.at(-1)?.id ?? lastLogId,
           components: [...new Set(state.logs.flatMap((e) => e.attrs?.component || []))].sort(),
           categoryCounts,
           componentCounts,
@@ -7800,6 +7801,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return json(result);
       }
       case "DELETE /logs":
+        lastLogId = Math.max(lastLogId, state.logs.at(-1)?.id ?? 0);
         state.logs = [];
         return json({ ok: true, oldestId: lastLogId + 1 });
       case "GET /admins":

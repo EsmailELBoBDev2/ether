@@ -122,12 +122,20 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		return slots, err
 	}
 	if labels && core.LocalResponse(ctx) {
-		versions, err := s.detailVariantRead(req, limit, true)
+		if req.Title == nil {
+			return nil, fmt.Errorf("resolver: nil title")
+		}
+		key, err := s.detailVariantKey(req, limit, true)
+		if err != nil {
+			return nil, err
+		}
+		searchExpires := s.detailSearchExpiry(req)
+		versions, fresh, err := s.detailVariantRead(req, limit, key, searchExpires)
 		if err != nil {
 			return versions, err
 		}
 		versions = s.filterCachedLocalVariants(ctx, req, versions)
-		if (len(versions) == 0 || versions[0].Release.ID == versions[0].ID) && req.Title != nil && core.ColdDetail(ctx, req.Title.Key) {
+		if (!fresh || len(versions) == 0 || versions[0].Release.ID == versions[0].ID) && core.ColdDetail(ctx, req.Title.Key) {
 			// The already-cached search or a native local file can supply tracks
 			// before a background version snapshot exists. Plugin ranking remains
 			// off the read path.
@@ -144,7 +152,10 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
 				if !usesPluginRanking(dec.profile) {
 					if cached, err := s.versionSlotsWithResults(ctx, req, limit, true, results, searchWarm); err == nil && len(cached) > 0 {
-						versions = cached
+						if searchWarm {
+							cached = s.cacheDetailVariantsAt(key, req, cached, searchExpires)
+						}
+						versions = s.filterCachedLocalVariants(ctx, req, cached)
 					}
 				}
 			}
@@ -367,6 +378,7 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 	partialLive := false
 	var menuKey [32]byte
 	var keyErr error
+	var searchExpires time.Time
 	if labels {
 		search := s.titleSearchRequest(req.Title)
 		if allowLive {
@@ -377,6 +389,9 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 		if ok {
 			results = slices.Clone(entry.results)
 			searchWarm = !entry.incomplete
+			if searchWarm {
+				searchExpires = entry.expires
+			}
 			if entry.incomplete {
 				partialLive = true
 			}
@@ -395,7 +410,7 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 	}
 	versions, err := s.versionSlotsWithResults(ctx, req, limit, labels, results, searchWarm)
 	if allowLive && labels && keyErr == nil && err == nil && len(versions) > 0 && !partialLive {
-		versions = s.cacheDetailVariantsAt(menuKey, req, versions)
+		versions = s.cacheDetailVariantsAt(menuKey, req, versions, searchExpires)
 	}
 	return versions, partialLive, err
 }
@@ -482,9 +497,10 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 	slots, picks := s.menuSlotPicks(profile, req, limit, langVersions, candidates, auto, titleVC)
 	out := make([]core.ReleaseVariant, 0, len(slots))
 	wanted := wantedAudio(profile, req.User, s.catalogLanguage())
+	hasPick := slices.ContainsFunc(picks, func(r core.Release) bool { return r.ID != "" })
 	for i, slot := range slots {
 		placeholder := i >= len(picks) || picks[i].ID == ""
-		if i != 0 && placeholder && searchWarm {
+		if i != 0 && placeholder && searchWarm && hasPick {
 			continue
 		}
 		height := slot.placeholderHeight(profile)

@@ -630,7 +630,7 @@ FROM newznab_request_usage WHERE at>? GROUP BY indexer_id`, t.Add(-24*time.Hour)
 			Days:              []UsageDay{},
 		}
 		if until, err := cl.rateLimitUntil(ctx); err == nil && clNow.Before(until) {
-			u.RetryAt = until.Unix()
+			u.RetryAt = deadlineSeconds(until)
 		}
 		u.Health = indexerHealth(u.Enabled, u.MissingDefinition, u.PausedUntil, u.RetryAt, clNow.Unix())
 		today, week, month := map[string][2]int64{}, map[string][2]int64{}, map[string][2]int64{}

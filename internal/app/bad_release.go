@@ -123,7 +123,7 @@ func (a *App) runBadReleaseCleanups(ctx context.Context) {
 func (a *App) runBadReleaseCleanup(ctx context.Context, node string, job resolver.BadReleaseCleanup) {
 	blocked, err := a.resolver.OwnerReleaseBlocked(ctx, job.ReleaseID)
 	var retryAt time.Time
-	if err != nil || blocked && !a.tryBadReleaseCleanup(ctx, job) {
+	if err != nil || blocked && !a.tryBadReleaseCleanup(ctx, node, job) {
 		backoff := min(time.Minute, 5*time.Second<<job.Attempts)
 		retryAt = time.Now().Add(backoff)
 	}
@@ -135,8 +135,12 @@ func (a *App) runBadReleaseCleanup(ctx context.Context, node string, job resolve
 	}
 }
 
-func (a *App) tryBadReleaseCleanup(ctx context.Context, job resolver.BadReleaseCleanup) bool {
-	if job.Attempts == 0 && a.playback != nil {
+func (a *App) tryBadReleaseCleanup(ctx context.Context, node string, job resolver.BadReleaseCleanup) bool {
+	if !job.SwitchAttempted && a.playback != nil {
+		claimed, err := a.resolver.BeginBadReleaseSwitch(ctx, node, job)
+		if err != nil || !claimed {
+			return false
+		}
 		switchCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		a.playback.SwitchOffRelease(switchCtx, job.ReleaseID)
 		cancel()

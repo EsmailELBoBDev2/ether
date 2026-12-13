@@ -1663,7 +1663,6 @@ func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) 
 	f = c.viewerPaging(ctx, f)
 	if facet == "firstCharacter" {
 		f.FirstCharacter = ""
-
 	}
 	if core.TallyOnlyFacetReads(ctx) {
 		if facet != "firstCharacter" {

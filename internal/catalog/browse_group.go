@@ -332,7 +332,16 @@ func (c *Catalog) compileScopedBrowseGroup(g *core.FilterGroup, alias string, ki
 	if err != nil {
 		return "", nil, err
 	}
-	return "EXISTS (SELECT 1 FROM catalog_titles " + child + " WHERE " + match +
-			" AND " + child + ".type=? AND " + child + ".adult=0 AND " + availability + " AND (" + predicate + "))",
-		append([]any{scope, c.now().Unix()}, args...), nil
+	where := child + ".type=? AND " + child + ".adult=0 AND " + availability + " AND (" + predicate + ")"
+	args = append([]any{scope, c.now().Unix()}, args...)
+	if result == core.TypeShow && scope == core.TypeEpisode {
+		if uid, ok := episodeResumeViewer(&leaf); ok {
+			// A positive progress constraint can start from this viewer's
+			// resume index and resolve each episode by its primary key.
+			return alias + ".key IN (SELECT " + child + ".show_key FROM state_watch resume CROSS JOIN catalog_titles " +
+					child + " WHERE resume.user_id=? AND resume.view_offset_ns>0 AND " + child + ".key=resume.rating_key AND " + where + ")",
+				append([]any{uid}, args...), nil
+		}
+	}
+	return "EXISTS (SELECT 1 FROM catalog_titles " + child + " WHERE " + match + " AND " + where + ")", args, nil
 }

@@ -705,6 +705,9 @@ func (s *Server) parseBrowse(ctx context.Context, sec Section, t frontend.MediaT
 		}
 		sort.Strings(rawKeys)
 		for _, rawKey := range rawKeys {
+			if rawKey == "type" || rawKey == "sort" || queryParamIgnored(rawKey) {
+				continue
+			}
 			for _, rawVal := range q[rawKey] {
 				key, op, value := decodeFilterKeyOp(rawKey, rawVal)
 				scope, field := browseFieldScope(key, defaultScope)
@@ -808,7 +811,7 @@ func (s *Server) browseFilterLeaf(ctx context.Context, result, scope frontend.Me
 	}
 	state := s.browseState(u, leaf)
 	// Keep the entire predicate on one hierarchy row, including its state.
-	if state != nil && f.Group == nil {
+	if state != nil && len(filters) == 1 {
 		state.Scope = scope
 		return state
 	}

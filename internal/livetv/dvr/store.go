@@ -32,6 +32,7 @@ CREATE TABLE livetv_dvr_leases(job_id TEXT PRIMARY KEY, holder TEXT NOT NULL, un
 	store.Register(component, 2, `CREATE INDEX livetv_dvr_recordings_created ON livetv_dvr_recordings(created_ms, id);`)
 	// Serialize recording requests from the same viewer across nodes.
 	store.Register(component, 5, `CREATE TABLE livetv_dvr_requests(user_id BIGINT PRIMARY KEY);`)
+	store.Register(component, 6, `ALTER TABLE livetv_dvr_leases ADD COLUMN generation TEXT NOT NULL DEFAULT '';`)
 	store.RegisterViewerTable(component, "livetv_dvr_requests", "user_id", store.ViewerMergeDrop)
 	// DVR IDs are unique across viewers. Keep both viewers' rows and update
 	// the owner in the stored payload as well as the indexed column.

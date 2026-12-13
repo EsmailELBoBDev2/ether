@@ -15,6 +15,7 @@ import (
 )
 
 func init() {
+	store.RegisterViewerRevision("state", 20, "state_playlists", "state_playlists_revision", "")
 	// Some older databases recorded state/1 without the optional member
 	// table. Ensure that legacy shape exists before copying its entries.
 	store.Register("state", 7, `

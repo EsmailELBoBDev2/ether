@@ -187,9 +187,10 @@ var tierUntouchedTables = []string{
 	"favorite_episode_outbox",
 	"maintenance_task",      // Maintenance task scheduling and status.
 	"transcode_decode_caps", // Device capabilities hold no title references.
-	"state_watch_listing",   // Per-viewer Home revision clock: timestamps only, no titles.
-	"loudness_",             // Measured loudness, rebuilt on the next play-through.
-	"personalize_meta",      // One-time migration markers, no titles.
+	// Per-viewer Home generations hold no title references.
+	"state_watch_listing", "state_continue_hidden_revision", "state_playlists_revision", "watchlist_items_revision",
+	"loudness_",        // Measured loudness, rebuilt on the next play-through.
+	"personalize_meta", // One-time migration markers, no titles.
 	// Release identity memory (blocklist links, failed grabs) names releases, not titles.
 	"resolver_content_links",
 	"resolver_failed_grabs",

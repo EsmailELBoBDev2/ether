@@ -382,7 +382,10 @@ type EventStreamRef struct {
 type Programme struct {
 	guideArtworkSource string // set from the stored guide row, never from feed data
 
-	xmltvFacts       *xmlProgrammeFacts
+	xmltvFacts        *xmlProgrammeFacts
+	guideInferredStop bool
+	// GuideRepeat distinguishes an explicit repeat from unspecified premiere status.
+	GuideRepeat      bool   `json:"guideRepeat,omitempty"`
 	BlockID          string `json:"blockId,omitempty"`
 	SourceID         string `json:"sourceId,omitempty"`
 	Pinned           bool   `json:"pinned,omitempty"`

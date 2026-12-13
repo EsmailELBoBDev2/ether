@@ -720,6 +720,8 @@ func (s *Service) ServeXMLTV(w http.ResponseWriter, r *http.Request, u *core.Use
 		}
 		if p.Item.Premiere {
 			v.New = &struct{}{}
+		} else if p.GuideRepeat {
+			v.PreviouslyShown = &xmlPreviouslyShown{}
 		}
 		if p.Item.Rating != "" {
 			v.Rating = append(v.Rating, struct {

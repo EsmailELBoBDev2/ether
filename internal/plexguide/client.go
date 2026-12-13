@@ -116,7 +116,7 @@ type plexGuideMetadata struct {
 	Media []struct {
 		Begins   int64 `json:"beginsAt"`
 		Ends     int64 `json:"endsAt"`
-		Premiere bool  `json:"premiere"`
+		Premiere *bool `json:"premiere"`
 		Live     bool  `json:"live"`
 	} `json:"Media"`
 }
@@ -288,7 +288,7 @@ func (s *Client) Grid(ctx context.Context, key string, date time.Time, budget *i
 			if m.Episode == 0 && season >= 1900 && season <= 2100 {
 				season = 0
 			}
-			out = append(out, guideprovider.Programme{ChannelID: key, Start: time.Unix(air.Begins, 0).UTC(), End: time.Unix(air.Ends, 0).UTC(), Item: guideprovider.Item{Title: title, EpisodeTitle: episode, ShowTitle: m.Show, Summary: m.Summary, Thumb: thumb, Art: art, Genres: genres, Season: season, Episode: m.Episode, ReleasedMS: released, DurationMS: m.Duration, GUID: m.GUID, ShowGUID: m.ShowGUID, MediaType: m.Type, Premiere: air.Premiere, Live: air.Live}})
+			out = append(out, guideprovider.Programme{ChannelID: key, Start: time.Unix(air.Begins, 0).UTC(), End: time.Unix(air.Ends, 0).UTC(), Repeat: air.Premiere != nil && !*air.Premiere, Item: guideprovider.Item{Title: title, EpisodeTitle: episode, ShowTitle: m.Show, Summary: m.Summary, Thumb: thumb, Art: art, Genres: genres, Season: season, Episode: m.Episode, ReleasedMS: released, DurationMS: m.Duration, GUID: m.GUID, ShowGUID: m.ShowGUID, MediaType: m.Type, Premiere: air.Premiere != nil && *air.Premiere, Live: air.Live}})
 		}
 	}
 	return out, nil

@@ -309,10 +309,16 @@ type xmlEpisodeNum struct {
 
 // xmlProgrammeFacts retains the source representation for stored uploads.
 type xmlProgrammeFacts struct {
-	Date       string          `xml:"date,omitempty"`
-	EpisodeNum []xmlEpisodeNum `xml:"episode-num,omitempty"`
-	New        *struct{}       `xml:"new,omitempty"`
-	Premiere   *xmlText        `xml:"premiere,omitempty"`
+	Date            string              `xml:"date,omitempty"`
+	EpisodeNum      []xmlEpisodeNum     `xml:"episode-num,omitempty"`
+	New             *struct{}           `xml:"new,omitempty"`
+	Premiere        *xmlText            `xml:"premiere,omitempty"`
+	PreviouslyShown *xmlPreviouslyShown `xml:"previously-shown,omitempty"`
+}
+
+type xmlPreviouslyShown struct {
+	Start   string `xml:"start,attr,omitempty"`
+	Channel string `xml:"channel,attr,omitempty"`
 }
 
 type xmlProgramme struct {
@@ -631,7 +637,8 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 				item.Rating = p.Rating[0].Value
 			}
 			applyXMLTVEpisode(&item, p)
-			programme := Programme{ID: stableID(p.Channel, p.Start), ChannelID: p.Channel, Start: start, End: end, Item: item}
+			programme := Programme{ID: stableID(p.Channel, p.Start), ChannelID: p.Channel, Start: start, End: end, Item: item,
+				GuideRepeat: p.PreviouslyShown != nil && !item.Premiere}
 			if f.keepUploadFacts {
 				facts := p.xmlProgrammeFacts
 				programme.xmltvFacts = &facts
@@ -647,7 +654,7 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 	}
 	// A guide with no programmes still prunes its channels at EOF.
 	resolve()
-	g.Programmes = inferMissingStops(g.Programmes, boundaryStarts)
+	g.Programmes = inferMissingStops(dedupeProgrammes(g.Programmes), boundaryStarts)
 	if f.timed() {
 		kept := g.Programmes[:0]
 		for _, p := range g.Programmes {
@@ -767,6 +774,11 @@ func formatXMLTV(g XMLGuide) (string, error) {
 			if facts.New != nil {
 				b.WriteString("<new/>")
 			}
+			if facts.PreviouslyShown != nil {
+				if err := enc.EncodeElement(facts.PreviouslyShown, xml.StartElement{Name: xml.Name{Local: "previously-shown"}}); err != nil {
+					return "", err
+				}
+			}
 		}
 		if p.Item.Rating != "" {
 			b.WriteString("<rating><value>")
@@ -783,24 +795,6 @@ func formatXMLTV(g XMLGuide) (string, error) {
 
 func xmlEscape(b *strings.Builder, s string) error {
 	return xml.EscapeText(b, []byte(s))
-}
-
-// dedupeProgrammes keeps the last entry for each channel and start time, the
-// same result one-row ON CONFLICT DO UPDATE produced. Provider guides repeat
-// entries, and a multi-row ON CONFLICT cannot touch one row twice.
-func dedupeProgrammes(ps []Programme) []Programme {
-	seen := make(map[string]int, len(ps))
-	out := ps[:0]
-	for _, p := range ps {
-		key := p.ChannelID + "\x00" + strconv.FormatInt(p.Start.UnixMilli(), 10)
-		if i, ok := seen[key]; ok {
-			out[i] = p
-			continue
-		}
-		seen[key] = len(out)
-		out = append(out, p)
-	}
-	return out
 }
 
 // inferMissingStops ends each programme without a stop time at the start
@@ -838,6 +832,7 @@ func inferMissingStops(ps []Programme, boundaryStarts map[string]time.Time) []Pr
 				continue
 			}
 			p.End = ts[i]
+			p.guideInferredStop = true
 			p.Item.DurationMS = p.End.Sub(p.Start).Milliseconds()
 		}
 		out = append(out, p)

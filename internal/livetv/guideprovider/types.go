@@ -64,6 +64,7 @@ type Channel struct {
 type Programme struct {
 	ChannelID  string
 	Start, End time.Time
+	Repeat     bool // the provider explicitly marked the airing as a repeat
 	Item       Item
 }
 type Provider interface {

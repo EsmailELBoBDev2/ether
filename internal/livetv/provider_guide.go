@@ -53,47 +53,41 @@ func guideGridDates(now, from, until time.Time) []time.Time {
 	return out
 }
 
-// Later entries replace earlier ones for the same channel and start. Sort
-// before presentation as upstream groups airings by metadata, not by time.
-func uniqueGuideProgrammes(ps []Programme) []Programme {
-	type key struct {
-		channel string
-		start   int64
-	}
-	seen := make(map[key]Programme, len(ps))
-	for _, p := range ps {
-		seen[key{p.ChannelID, p.Start.UnixMilli()}] = p
-	}
-	out := make([]Programme, 0, len(seen))
-	for _, p := range seen {
-		out = append(out, p)
-	}
+// Provider grids group airings by metadata, so present resolved slots in time order.
+func sortGuideProgrammes(out []Programme) {
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Start.Equal(out[j].Start) {
 			return out[i].ChannelID < out[j].ChannelID
 		}
 		return out[i].Start.Before(out[j].Start)
 	})
-	return out
 }
 
 func (s *Service) guideGrids(ctx context.Context, key string, dates []time.Time, budget *int) ([]Programme, error) {
+	programmes, err := s.fetchGuideGrids(ctx, key, dates, budget)
+	if err != nil {
+		return nil, err
+	}
+	programmes = dedupeProgrammes(programmes)
+	sortGuideProgrammes(programmes)
+	return programmes, nil
+}
+
+func (s *Service) fetchGuideGrids(ctx context.Context, key string, dates []time.Time, budget *int) ([]Programme, error) {
 	if s.o.GuideProvider == nil {
 		return nil, fmt.Errorf("guide provider is unavailable")
 	}
 	var programmes []Programme
 	for _, date := range dates {
 		raw, err := s.o.GuideProvider.Grid(ctx, key, date, budget)
-		var ps []Programme
-		for _, p := range raw {
-			ps = append(ps, Programme{ChannelID: p.ChannelID, Start: p.Start, End: p.End, Item: p.Item})
-		}
 		if err != nil {
 			return nil, err
 		}
-		programmes = append(programmes, ps...)
+		for _, p := range raw {
+			programmes = append(programmes, Programme{ChannelID: p.ChannelID, Start: p.Start, End: p.End, Item: p.Item, GuideRepeat: p.Repeat})
+		}
 	}
-	return uniqueGuideProgrammes(programmes), nil
+	return programmes, nil
 }
 
 type providerGuideKind struct{}
@@ -164,7 +158,7 @@ func (providerGuideKind) Fetch(ctx context.Context, s *Service, src *Source) (Fe
 		n := min(len(keys), budget/len(dates))
 		for i := 0; i < n; i++ {
 			k := keys[(start+i)%len(keys)]
-			ps, e := s.guideGrids(ctx, k, dates, &budget)
+			ps, e := s.fetchGuideGrids(ctx, k, dates, &budget)
 			if e != nil {
 				return Fetched{}, e
 			}
@@ -172,7 +166,8 @@ func (providerGuideKind) Fetch(ctx context.Context, s *Service, src *Source) (Fe
 		}
 		src.PlexCursor = (start + n) % len(keys)
 	}
-	g.Programmes = uniqueGuideProgrammes(g.Programmes)
+	g.Programmes = dedupeProgrammes(g.Programmes)
+	sortGuideProgrammes(g.Programmes)
 	return Fetched{Guide: g}, nil
 }
 

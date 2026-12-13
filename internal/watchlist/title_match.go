@@ -32,12 +32,21 @@ func RekeyTitle(ctx context.Context, tx *sql.Tx, old, next *core.Title, ranges [
 		return err
 	}
 	if old.Type == core.TypeShow {
+		if _, err := tx.ExecContext(ctx, `UPDATE watchlist_episodes SET item_key=?
+			WHERE item_key=? AND episode_key=0 AND NOT EXISTS (
+				SELECT 1 FROM watchlist_episodes target WHERE target.user_id=watchlist_episodes.user_id AND target.item_key=? AND target.episode_key=0
+			)`, next.Key, old.Key, next.Key); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_episodes WHERE item_key=? AND episode_key=0`, old.Key); err != nil {
+			return err
+		}
 		for _, r := range ranges {
 			if core.RatingKey(r.First).Kind() != core.KindEpisode {
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_episodes(user_id,item_key,episode_key,at)
-				SELECT user_id,?,episode_key+?,at FROM watchlist_episodes WHERE item_key=? AND episode_key BETWEEN ? AND ?
+			if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_episodes(user_id,item_key,episode_key,at,last_checked)
+				SELECT user_id,?,episode_key+?,at,last_checked FROM watchlist_episodes WHERE item_key=? AND episode_key BETWEEN ? AND ?
 				ON CONFLICT(user_id,item_key,episode_key) DO NOTHING`, int64(next.Key), r.Delta, int64(old.Key), r.First, r.Last); err != nil {
 				return err
 			}

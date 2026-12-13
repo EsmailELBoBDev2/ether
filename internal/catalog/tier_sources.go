@@ -267,7 +267,7 @@ var tierUntouchedTables = []string{
 	"collections_plugin_members", // durable plugin references, with no catalogue tier key
 	// Arr download jobs store release files. Connections, categories and
 	// webhook registrations store integration state.
-	"arr_download_categories", "arr_download_connections", "arr_download_jobs", "arr_download_streams", "arr_webhooks", "arr_local_roots",
+	"arr_download_categories", "arr_download_connections", "arr_download_jobs", "arr_download_streams", "arr_webhooks", "arr_local_roots", "arr_node_roots",
 	// Local candidates are rebuildable suggestions. The other local tables
 	// here record paths, file details, personal labels or scan bookkeeping.
 	"local_candidates", "local_dirs", "local_file_episodes", "local_file_parts", "local_import_state",

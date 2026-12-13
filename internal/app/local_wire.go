@@ -273,7 +273,7 @@ func (a *App) resolveLocalNFO(ctx context.Context, ids identify.IDs, kind string
 // root. It reads the stored Arr snapshots (no Arr round trips) and
 // translates paths with the connection's mappings: the owner's
 // manual mapping first, then the ones discovery worked out from
-// real files (arr_local_roots). With no Arr configured, or no
+// real files on this node. With no Arr configured, or no
 // mapping, every file takes Ether's own matching path.
 func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[string]identify.ArrInfo, error) {
 	if a.cfg == nil || a.db == nil || strings.TrimSpace(root.Path) == "" {

@@ -32,6 +32,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/flight"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
+	"github.com/braedonsaunders/ether/internal/hostbackoff"
 	"github.com/braedonsaunders/ether/internal/httpclient"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/safefetch"
@@ -145,8 +146,7 @@ type Images struct {
 	mu           sync.Mutex
 	items        *lru.Cache[string, *memImage]
 	negCache     *lru.Cache[string, *negEntry]
-	hostBackoff  *lru.Cache[string, *hostEntry]
-	hostSeq      uint64 // bumped on every recorded host pause
+	hostBackoff  *hostbackoff.Tracker
 	hostHealth   originHealth
 	revalidating map[string]bool
 	revalCond    *sync.Cond
@@ -208,12 +208,6 @@ type negEntry struct {
 	revalOnly bool
 }
 
-type hostEntry struct {
-	until    time.Time
-	failures int
-	seq      uint64 // hostSeq when recorded; a later success must not clear it
-}
-
 type diskImageMeta struct {
 	ContentType  string    `json:"contentType,omitempty"`
 	ETag         string    `json:"etag,omitempty"`
@@ -259,7 +253,7 @@ func NewImages(o ImagesOptions) *Images {
 			return int64(len(img.data))
 		}}),
 		negCache:     lru.New(lru.Options[string, *negEntry]{MaxEntries: maxNegEntries}),
-		hostBackoff:  lru.New(lru.Options[string, *hostEntry]{MaxEntries: maxHostEntries}),
+		hostBackoff:  hostbackoff.New(maxHostEntries, negInitialTTL, negMaxTTL, 6),
 		revalidating: make(map[string]bool),
 		diskIdx:      make(map[string]*diskEntry),
 		diskLRU:      list.New(),
@@ -861,11 +855,11 @@ type fetchResult struct {
 func (im *Images) fetchURL(ctx context.Context, client *http.Client, rawURL string, old *memImage, withValidators bool) fetchResult {
 	host := urlHost(rawURL)
 	now := im.now()
-	startSeq := im.hostSeqNow()
-	if until, paused := im.hostPausedUntil(host, now); paused {
+	startSeq, pausedUntil := im.hostBackoff.Admit(host, now)
+	if !pausedUntil.IsZero() {
 		return fetchResult{
 			hostPaused: true,
-			err:        fmt.Errorf("artwork: host %s paused until %s", host, until.Format(time.RFC3339)),
+			err:        fmt.Errorf("artwork: host %s paused until %s", host, pausedUntil.Format(time.RFC3339)),
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -904,26 +898,25 @@ func (im *Images) fetchURL(ctx context.Context, client *http.Client, rawURL stri
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable:
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		retryUntil, hasRetry := parseRetryAfter(resp.Header, now, hostMaxBackoff)
-		if !withValidators && !hasRetry {
-			retryUntil = now.Add(immutableHostBackoffDefault)
-			hasRetry = true
+		retryDelay := parseRetryAfter(resp.Header, now, hostMaxBackoff)
+		if !withValidators && retryDelay == 0 {
+			retryDelay = immutableHostBackoffDefault
 		}
-		until := im.recordHostBackoff(host, retryUntil, hasRetry, now)
+		until := im.hostBackoff.Pause(host, now, retryDelay)
 		if resp.Request != nil && resp.Request.URL != nil {
 			if finalHost := urlHost(resp.Request.URL.String()); finalHost != "" && finalHost != host {
-				im.recordHostBackoff(finalHost, retryUntil, hasRetry, now)
+				im.hostBackoff.Pause(finalHost, now, retryDelay)
 			}
 		}
 		return fetchResult{
 			status:     resp.StatusCode,
-			hasRetry:   hasRetry,
+			hasRetry:   retryDelay > 0,
 			retryAfter: until,
 			err:        fmt.Errorf("artwork: fetch %s: %s", rawURL, resp.Status),
 		}
 	case resp.StatusCode == http.StatusNotModified && withValidators && old != nil:
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		im.clearHostBackoff(host, startSeq)
+		im.hostBackoff.Success(host, startSeq)
 		etag, lastMod, cc, expires, _ := parseCacheHeaders(
 			resp.Header, http.StatusNotModified, old.etag, old.lastModified, old.cacheControl, now, im.urlCachePolicy(),
 		)
@@ -956,7 +949,7 @@ func (im *Images) fetchURL(ctx context.Context, client *http.Client, rawURL stri
 	if len(data) == 0 || !strings.HasPrefix(ct, "image/") {
 		return fetchResult{status: http.StatusOK, permanent: true, err: fmt.Errorf("artwork: %s is not an image", rawURL)}
 	}
-	im.clearHostBackoff(host, startSeq)
+	im.hostBackoff.Success(host, startSeq)
 	res := fetchResult{status: http.StatusOK, data: data, ct: ct}
 	if withValidators {
 		res.etag, res.lastModified, res.cacheControl, res.expires, _ = parseCacheHeaders(
@@ -976,7 +969,7 @@ func (im *Images) negErrorLocked(key string, now time.Time) (error, bool) {
 }
 
 func (im *Images) backoffActiveLocked(key, host string, now time.Time) bool {
-	if _, paused := im.hostPausedLocked(host, now); paused {
+	if _, paused := im.hostPausedUntil(host, now); paused {
 		return true
 	}
 	if e, ok := im.negCache.Peek(key); ok && now.Before(e.until) {
@@ -1024,68 +1017,9 @@ func (im *Images) clearNeg(key string) {
 	im.mu.Unlock()
 }
 
-func (im *Images) hostPausedLocked(host string, now time.Time) (time.Time, bool) {
-	if host == "" {
-		return time.Time{}, false
-	}
-	e, ok := im.hostBackoff.Peek(host)
-	if !ok || !now.Before(e.until) {
-		return time.Time{}, false
-	}
-	im.hostBackoff.Get(host)
-	return e.until, true
-}
-
 func (im *Images) hostPausedUntil(host string, now time.Time) (time.Time, bool) {
-	im.mu.Lock()
-	defer im.mu.Unlock()
-	return im.hostPausedLocked(host, now)
-}
-
-func (im *Images) recordHostBackoff(host string, retryUntil time.Time, hasRetry bool, now time.Time) time.Time {
-	if host == "" {
-		return retryUntil
-	}
-	im.mu.Lock()
-	defer im.mu.Unlock()
-	failures := 1
-	var prevUntil time.Time
-	if prev, ok := im.hostBackoff.Peek(host); ok {
-		failures = prev.failures + 1
-		prevUntil = prev.until
-	}
-	until := retryUntil
-	if !hasRetry {
-		shift := min(failures-1, 6)
-		d := min(negInitialTTL<<shift, negMaxTTL)
-		until = now.Add(d)
-	}
-	if prevUntil.After(until) {
-		until = prevUntil
-	}
-	im.hostSeq++
-	im.hostBackoff.Add(host, &hostEntry{until: until, failures: failures, seq: im.hostSeq})
-	return until
-}
-
-func (im *Images) hostSeqNow() uint64 {
-	im.mu.Lock()
-	defer im.mu.Unlock()
-	return im.hostSeq
-}
-
-// clearHostBackoff lifts a host pause after a success of a request that began
-// at startSeq. A pause recorded since (a 429 that landed while this request
-// was slow) is newer than the success and stays.
-func (im *Images) clearHostBackoff(host string, startSeq uint64) {
-	if host == "" {
-		return
-	}
-	im.mu.Lock()
-	if e, ok := im.hostBackoff.Peek(host); ok && e.seq <= startSeq {
-		im.hostBackoff.Remove(host)
-	}
-	im.mu.Unlock()
+	_, until := im.hostBackoff.Admit(host, now)
+	return until, !until.IsZero()
 }
 
 func urlHost(rawURL string) string {

@@ -68,126 +68,6 @@ func (e *noRangeSupportError) closeBody() {
 	}
 }
 
-// HostBackoff tracks per-host exponential backoff and Retry-After windows on
-// 429 and 503 responses.
-type HostBackoff struct {
-	mu    sync.Mutex
-	hosts map[string]hostBackoffEntry
-}
-
-type hostBackoffEntry struct {
-	failures int
-	until    time.Time
-}
-
-// NewHostBackoff creates a per-host backoff tracker.
-func NewHostBackoff() *HostBackoff {
-	return &HostBackoff{hosts: make(map[string]hostBackoffEntry)}
-}
-
-var defaultBackoff = NewHostBackoff()
-
-// IsBackingOff reports whether rawURL's host currently has an active rate-limit
-// or service-unavailable backoff window.
-func (b *HostBackoff) IsBackingOff(rawURL string) bool {
-	if b == nil {
-		return false
-	}
-	host := extractHost(rawURL)
-	if host == "" {
-		return false
-	}
-	b.mu.Lock()
-	entry, ok := b.hosts[host]
-	b.mu.Unlock()
-	return ok && time.Until(entry.until) > 0
-}
-
-func (b *HostBackoff) wait(ctx context.Context, rawURL string) error {
-	if b == nil {
-		return nil
-	}
-	host := extractHost(rawURL)
-	if host == "" {
-		return nil
-	}
-	b.mu.Lock()
-	entry, ok := b.hosts[host]
-	b.mu.Unlock()
-	if !ok {
-		return nil
-	}
-	waitDur := time.Until(entry.until)
-	if waitDur <= 0 {
-		return nil
-	}
-	t := time.NewTimer(waitDur)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
-}
-
-func (b *HostBackoff) onSuccess(rawURL string) {
-	if b == nil {
-		return
-	}
-	host := extractHost(rawURL)
-	if host == "" {
-		return
-	}
-	b.mu.Lock()
-	delete(b.hosts, host)
-	b.mu.Unlock()
-}
-
-func (b *HostBackoff) onRateLimit(rawURL string, retryAfterHeader string) {
-	if b == nil {
-		return
-	}
-	host := extractHost(rawURL)
-	if host == "" {
-		return
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	e := b.hosts[host]
-	e.failures++
-	delay := time.Duration(100<<min(e.failures-1, 5)) * time.Millisecond // 100ms .. 3.2s
-	if ra := parseRetryAfter(retryAfterHeader); ra > 0 {
-		delay = min(ra, 10*time.Second)
-	}
-	e.until = time.Now().Add(delay)
-	b.hosts[host] = e
-}
-
-func parseRetryAfter(v string) time.Duration {
-	v = strings.TrimSpace(v)
-	if v == "" {
-		return 0
-	}
-	if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
-		return time.Duration(secs) * time.Second
-	}
-	if t, err := http.ParseTime(v); err == nil {
-		if d := time.Until(t); d > 0 {
-			return d
-		}
-	}
-	return 0
-}
-
-func extractHost(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return ""
-	}
-	return strings.ToLower(u.Hostname())
-}
-
 type httpReaderConfig struct {
 	Connections           int
 	Template              *URLTemplate
@@ -237,7 +117,7 @@ func newHTTPReaderAt(ctx context.Context, cfg httpReaderConfig) (*HTTPReaderAt, 
 		client = defaultStreamingHTTPClient()
 	}
 	backoff := cfg.Backoff
-	if backoff == nil {
+	if backoff == nil || backoff.tracker == nil {
 		backoff = defaultBackoff
 	}
 	r := &HTTPReaderAt{
@@ -286,20 +166,12 @@ func (r *HTTPReaderAt) probe(ctx context.Context) error {
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
 		defer resp.Body.Close()
-		totalSize, err := parseContentRangeTotal(resp.Header.Get("Content-Range"))
-		if err == nil && totalSize > 0 {
-			if r.size > 0 && r.size != totalSize {
-				return fmt.Errorf("kindstream: size mismatch on probe: upstream reported %d, source declared %d", totalSize, r.size)
-			}
-			r.size = totalSize
-		} else if r.size <= 0 {
-			return errors.New("kindstream: 206 response missing total size in Content-Range and source Size is unset")
+		totalSize, err := r.validatePartialRange(resp, 0, probeEnd, true)
+		if err != nil {
+			return fmt.Errorf("kindstream: probe: %w", err)
 		}
-		if r.connections > 1 && !r.tmpl.UsesRangePlaceholders() && err == nil {
-			end := min(probeEnd, r.size-1)
-			if !exactRange(resp, 0, end, r.size) {
-				return errors.New("kindstream: incorrect probe range")
-			}
+		r.size = totalSize
+		if r.connections > 1 && !r.tmpl.UsesRangePlaceholders() {
 			r.validatorHeader, r.validator = safefetch.RangeValidator(resp.Header)
 			if resp.Request != nil && resp.Request.URL != nil {
 				r.resourceURL = resp.Request.URL.String()
@@ -310,8 +182,8 @@ func (r *HTTPReaderAt) probe(ctx context.Context) error {
 				}
 			}
 		}
-		head, err := io.ReadAll(io.LimitReader(resp.Body, probeHeadBytes))
-		if err != nil {
+		head := make([]byte, min(probeEnd+1, r.size))
+		if _, err := io.ReadFull(resp.Body, head); err != nil {
 			return fmt.Errorf("kindstream: read probe body: %w", err)
 		}
 		r.head = head
@@ -400,9 +272,6 @@ func (r *HTTPReaderAt) doRangeRequest(ctx context.Context, start, end int64) (*h
 
 	var lastErr error
 	for attempt := 0; attempt <= maxRangeRetries; attempt++ {
-		if err := r.backoff.wait(ctx, requestURL); err != nil {
-			return nil, targetURL, err
-		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 		if err != nil {
 			return nil, targetURL, err
@@ -434,6 +303,11 @@ func (r *HTTPReaderAt) doRangeRequest(ctx context.Context, start, end int64) (*h
 		if err := authorizeRequest(req, r.authorizeURL); err != nil {
 			return nil, targetURL, err
 		}
+		host := strings.ToLower(req.URL.Hostname())
+		stamp, err := r.backoff.tracker.Wait(req.Context(), host)
+		if err != nil {
+			return nil, targetURL, err
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			if errors.Is(err, ErrHostNotAllowed) || errors.Is(err, ErrInvalidTemplate) || errors.Is(err, safefetch.ErrBlocked) {
@@ -443,13 +317,12 @@ func (r *HTTPReaderAt) doRangeRequest(ctx context.Context, start, end int64) (*h
 			continue
 		}
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
-			ra := resp.Header.Get("Retry-After")
+			r.backoff.pause(host, resp.Header.Get("Retry-After"))
 			_ = resp.Body.Close()
-			r.backoff.onRateLimit(requestURL, ra)
 			lastErr = fmt.Errorf("kindstream: upstream HTTP %d", resp.StatusCode)
 			continue
 		}
-		r.backoff.onSuccess(requestURL)
+		r.backoff.tracker.Success(host, stamp)
 		return resp, targetURL, nil
 	}
 	return nil, targetURL, lastErr
@@ -532,13 +405,51 @@ func (r *HTTPReaderAt) readAtCtx(ctx context.Context, p []byte, off int64, paral
 	return int(want), nil
 }
 
-func exactRange(resp *http.Response, start, end, size int64) bool {
+// validatePartialRange checks the actual bytes described by a 206 independently
+// of any validator used to identify the same resource across requests.
+func (r *HTTPReaderAt) validatePartialRange(resp *http.Response, start, end int64, probe bool) (int64, error) {
+	badRange := errors.New("incorrect range interval, size, or encoding")
 	encoding := resp.Header.Get("Content-Encoding")
 	if resp.Uncompressed || (encoding != "" && !strings.EqualFold(encoding, "identity")) {
-		return false
+		return 0, badRange
 	}
-	return strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Range")), fmt.Sprintf("bytes %d-%d/%d", start, end, size)) &&
-		(resp.ContentLength < 0 || resp.ContentLength == end-start+1)
+	unit, value, ok := strings.Cut(strings.TrimSpace(resp.Header.Get("Content-Range")), " ")
+	if !ok || !strings.EqualFold(unit, "bytes") {
+		return 0, badRange
+	}
+	interval, total, ok := strings.Cut(value, "/")
+	if !ok {
+		return 0, badRange
+	}
+	size := r.size
+	if total != "*" {
+		reported, err := strconv.ParseInt(total, 10, 64)
+		if err != nil || reported <= 0 || (size > 0 && reported != size) {
+			return 0, badRange
+		}
+		size = reported
+	}
+	if size <= 0 {
+		return 0, errors.New("206 response has an unknown total and source size is unset")
+	}
+	if probe {
+		end = min(end, size-1)
+	}
+	first, last, ok := strings.Cut(interval, "-")
+	actualStart, startErr := strconv.ParseInt(first, 10, 64)
+	actualEnd, endErr := strconv.ParseInt(last, 10, 64)
+	if !ok || startErr != nil || endErr != nil || actualStart != start || actualEnd >= size || actualEnd < end {
+		return 0, badRange
+	}
+	// A start-only template requests a suffix and can return more bytes
+	// than this read needs. Closed ranges must match both endpoints.
+	if actualEnd != end && !r.tmpl.HasByteStartOnly() {
+		return 0, badRange
+	}
+	if resp.ContentLength >= 0 && resp.ContentLength != actualEnd-actualStart+1 {
+		return 0, badRange
+	}
+	return size, nil
 }
 
 func (r *HTTPReaderAt) readRange(ctx context.Context, p []byte, start int64) (int, error) {
@@ -554,10 +465,12 @@ func (r *HTTPReaderAt) readRange(ctx context.Context, p []byte, start int64) (in
 		return 0, fmt.Errorf("kindstream: range read [%d-%d] unexpected HTTP %d", start, end, resp.StatusCode)
 	}
 
-	if r.validator != "" {
-		if !exactRange(resp, start, end, r.size) {
-			return 0, errors.New("kindstream: incorrect range interval, size, or encoding")
+	if resp.StatusCode == http.StatusPartialContent {
+		if _, err := r.validatePartialRange(resp, start, end, false); err != nil {
+			return 0, fmt.Errorf("kindstream: %w", err)
 		}
+	}
+	if r.validator != "" {
 		if strings.TrimSpace(resp.Header.Get(r.validatorHeader)) != r.validator {
 			return 0, errors.New("kindstream: range validator changed")
 		}

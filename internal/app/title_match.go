@@ -297,9 +297,6 @@ func (a *App) rekeyTitleBindings(ctx context.Context, tx *sql.Tx, old, next *cor
 	if err := simkl.RekeyTitle(ctx, tx, ranges); err != nil {
 		return nil, err
 	}
-	if err := trakt.InvalidateTitleBindings(ctx, tx, ranges); err != nil {
-		return nil, err
-	}
 	if err := a.favorites.RekeyTitle(ctx, tx, ranges); err != nil {
 		return nil, err
 	}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -65,7 +66,10 @@ func (s *Service) RekeyTitle(ctx context.Context, tx *sql.Tx, ranges []core.Titl
 			viewers[row.viewer] = true
 		}
 	}
-	now := s.o.Now()
+	now := time.Now()
+	if s != nil {
+		now = s.o.Now()
+	}
 	for _, viewer := range slices.Sorted(maps.Keys(viewers)) {
 		if err := advanceRevision(ctx, tx, viewer, KindTitle, now); err != nil {
 			return err

@@ -562,6 +562,7 @@ type seqBufferedReaderAt struct {
 	mu       sync.Mutex
 	buf      []byte
 	bufOff   int64
+	bufShort bool
 	window   int
 	minWin   int // first and post-seek window; seqBufMinWindow unless raised
 	maxWin   int // window growth cap; seqBufMaxWindow unless lowered
@@ -588,7 +589,15 @@ type seqReadAheadResult struct {
 // serializes them) but a shared reader has one buffer, so concurrent consumers
 // at different offsets would thrash it.
 func ReadAhead(ctx context.Context, r io.ReaderAt, size int64) io.ReaderAt {
-	if _, ok := r.(*seqBufferedReaderAt); ok || size <= 0 {
+	if _, ok := r.(*seqBufferedReaderAt); ok {
+		return r
+	}
+	if size <= 0 {
+		if ctx != nil {
+			if _, ok := r.(core.ContextReaderAt); ok {
+				return digestReaderAt{ReaderAt: r, ctx: ctx}
+			}
+		}
 		return r
 	}
 	return newSeqBufferedReaderAt(ctx, r, size)
@@ -643,7 +652,15 @@ func (b *seqBufferedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 		b.mu.Lock()
 		b.stopPrefetch()
 		b.mu.Unlock()
-		return b.rawReadAt(p, off)
+		want := int(min(int64(len(p)), b.size-off))
+		n, err := b.rawReadAtContext(b.ctx, p[:want], off)
+		if err := readWindowError(n, want, want, err); err != nil {
+			return n, err
+		}
+		if n < len(p) {
+			return n, io.EOF
+		}
+		return n, nil
 	}
 
 	b.mu.Lock()
@@ -668,18 +685,21 @@ func (b *seqBufferedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 				result := <-pending.done
 				pending.cancel()
 				b.prefetch = nil
+				want := min(int64(len(p)-total), b.size-off)
+				fetchLen := len(pending.buf)
 				if result.n > 0 {
 					b.buf = pending.buf[:result.n]
+					b.bufShort = result.n < fetchLen
 					b.bufOff = pending.off
 					b.window = pending.window
 					copied := copy(p[total:], b.buf)
 					total += copied
 					off += int64(copied)
-					b.startPrefetch()
 				}
-				if result.err != nil {
-					return total, result.err
+				if err := readWindowError(result.n, fetchLen, int(want), result.err); err != nil {
+					return total, err
 				}
+				b.startPrefetch()
 				continue
 			}
 			b.stopPrefetch()
@@ -702,7 +722,9 @@ func (b *seqBufferedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 		} else {
 			b.buf = b.buf[:fetchLen]
 		}
-		n, err := b.readWindow(b.ctx, b.buf, off)
+		want := min(int64(len(p)-total), b.size-off)
+		n, err := b.rawReadAtContext(b.ctx, b.buf, off)
+		b.bufShort = n < fetchLen
 		if n > 0 {
 			b.buf = b.buf[:n]
 			b.bufOff = off
@@ -713,7 +735,7 @@ func (b *seqBufferedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 			b.buf = b.buf[:0]
 			b.bufOff = -1
 		}
-		if err != nil {
+		if err := readWindowError(n, fetchLen, int(want), err); err != nil {
 			return total, err
 		}
 		if sequential {
@@ -730,7 +752,7 @@ func (b *seqBufferedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 // HTTP sources. At most the current 4 MiB buffer plus one 4 MiB read-ahead
 // buffer is retained, and a seek cancels the speculative request.
 func (b *seqBufferedReaderAt) startPrefetch() {
-	if b.prefetch != nil || b.hr == nil || b.hr.connections <= 1 || b.hr.validator == "" || len(b.buf) == 0 {
+	if b.prefetch != nil || b.hr == nil || b.hr.connections <= 1 || b.hr.validator == "" || len(b.buf) == 0 || b.bufShort {
 		return
 	}
 	off := b.bufOff + int64(len(b.buf))
@@ -749,7 +771,7 @@ func (b *seqBufferedReaderAt) startPrefetch() {
 	}
 	b.prefetch = pending
 	go func() {
-		n, err := b.readWindow(ctx, pending.buf, pending.off)
+		n, err := b.rawReadAtContext(ctx, pending.buf, pending.off)
 		pending.done <- seqReadAheadResult{n: n, err: err}
 	}()
 }
@@ -764,19 +786,21 @@ func (b *seqBufferedReaderAt) stopPrefetch() {
 	b.prefetch = nil
 }
 
-func (b *seqBufferedReaderAt) readWindow(ctx context.Context, p []byte, off int64) (int, error) {
-	n, err := b.rawReadAtContext(ctx, p, off)
-	if errors.Is(err, io.EOF) {
-		if n == len(p) {
-			return n, nil
+// readWindowError reports the first unavailable byte only when demand reaches
+// it. A complete fetch can also end before the current request, which can then
+// continue with another fetch.
+func readWindowError(available, fetched, want int, err error) error {
+	if available < fetched {
+		if want <= available {
+			return nil
 		}
-		return n, io.ErrUnexpectedEOF
+		if err == nil || errors.Is(err, io.EOF) {
+			return io.ErrUnexpectedEOF
+		}
+	} else if errors.Is(err, io.EOF) {
+		return nil
 	}
-	return n, err
-}
-
-func (b *seqBufferedReaderAt) rawReadAt(p []byte, off int64) (int, error) {
-	return b.rawReadAtContext(b.ctx, p, off)
+	return err
 }
 
 func (b *seqBufferedReaderAt) rawReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {

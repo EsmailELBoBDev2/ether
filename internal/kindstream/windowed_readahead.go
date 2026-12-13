@@ -197,8 +197,8 @@ func (w *windowedReadAhead) ReadAtContext(ctx context.Context, p []byte, off int
 			n, err := w.inner(ctx, p[total:total+want], off)
 			total += n
 			off += int64(n)
-			if err != nil && !(errors.Is(err, io.EOF) && n == want) {
-				return total, w.fail(err, off)
+			if err := readWindowError(n, want, want, err); err != nil {
+				return total, err
 			}
 			continue
 		}
@@ -273,35 +273,17 @@ func (w *windowedReadAhead) waitForFetch(ctx context.Context, f *windowedFetch, 
 		w.mu.Unlock()
 		return 0, ctx.Err()
 	}
+	if f.buf == nil {
+		return 0, errors.New("kindstream: source closed")
+	}
+	offset := int(off - f.off)
+	available := max(0, f.n-offset)
 	copied := 0
-	if f.buf != nil && off >= f.off && off < f.off+int64(f.n) {
-		copied = copy(dst, f.buf[off-f.off:f.n])
+	if available > 0 {
+		copied = copy(dst, f.buf[offset:f.n])
 	}
-	if f.err != nil {
-		if errors.Is(f.err, io.EOF) && f.n == int(f.end-f.off) {
-			return copied, nil
-		}
-		if copied == 0 || (copied < len(dst) && off+int64(copied) < w.size) {
-			return copied, w.fail(f.err, off+int64(copied))
-		}
-	}
-	if copied == 0 {
-		w.mu.Lock()
-		closed := w.closed
-		w.mu.Unlock()
-		if closed {
-			return 0, errors.New("kindstream: source closed")
-		}
-		return 0, io.ErrUnexpectedEOF
-	}
-	return copied, nil
-}
-
-func (w *windowedReadAhead) fail(err error, off int64) error {
-	if errors.Is(err, io.EOF) && off < w.size {
-		return io.ErrUnexpectedEOF
-	}
-	return err
+	want := int(min(int64(len(dst)), w.size-off))
+	return copied, readWindowError(available, int(f.end-off), want, f.err)
 }
 
 func (w *windowedReadAhead) coveringLocked(off int64) *windowedSlot {

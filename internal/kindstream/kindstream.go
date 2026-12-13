@@ -1146,6 +1146,9 @@ type DirectSource struct {
 
 	mu       sync.Mutex
 	delegate ByteSource
+	opening  chan struct{}
+	cancel   context.CancelFunc
+	closed   bool
 }
 
 // DirectURL returns the validated, template-expanded target URL for a 307 redirect.
@@ -1211,41 +1214,101 @@ func openDirectSource(ctx context.Context, src core.PlayableSource, deps Deps) (
 	}, nil
 }
 
-func (d *DirectSource) ensureDelegate() (ByteSource, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.delegate != nil {
-		return d.delegate, nil
+func (d *DirectSource) ensureDelegate(ctx context.Context) (ByteSource, error) {
+	for {
+		d.mu.Lock()
+		if d.closed {
+			d.mu.Unlock()
+			return nil, io.ErrClosedPipe
+		}
+		if err := ctx.Err(); err != nil {
+			d.mu.Unlock()
+			return nil, err
+		}
+		if d.delegate != nil {
+			bs := d.delegate
+			d.mu.Unlock()
+			return bs, nil
+		}
+		if opening := d.opening; opening != nil {
+			d.mu.Unlock()
+			select {
+			case <-opening:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+
+		openCtx, cancel := context.WithTimeout(ctx, defaultHTTPTimeout)
+		d.opening = make(chan struct{})
+		d.cancel = cancel
+		d.mu.Unlock()
+
+		bs, err := d.openDelegate(openCtx)
+		if err == nil {
+			err = openCtx.Err()
+		}
+		cancel()
+
+		d.mu.Lock()
+		if d.closed {
+			err = io.ErrClosedPipe
+		} else {
+			close(d.opening)
+			d.opening = nil
+			d.cancel = nil
+			if err == nil {
+				err = ctx.Err()
+			}
+			if err == nil {
+				d.delegate = bs
+			}
+		}
+		d.mu.Unlock()
+		if err != nil && bs != nil {
+			_ = bs.Close()
+			bs = nil
+		}
+		return bs, err
 	}
+}
+
+func (d *DirectSource) openDelegate(ctx context.Context) (ByteSource, error) {
 	cp := d.src
 	cp.Pattern = PatternRange
-	openCtx, cancel := context.WithTimeout(d.ctx, 30*time.Second)
-	defer cancel()
 	digests, err := digestsOf(cp)
 	if err != nil {
 		return nil, err
 	}
-	bs, err := openRangeSource(openCtx, cp, digests, d.deps)
-	if err != nil {
-		return nil, err
-	}
-	d.delegate = bs
-	return bs, nil
+	return openRangeSource(ctx, cp, digests, d.deps)
 }
 
 func (d *DirectSource) ReadAt(p []byte, off int64) (int, error) {
-	bs, err := d.ensureDelegate()
+	return d.ReadAtContext(d.ctx, p, off)
+}
+
+func (d *DirectSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	bs, err := d.ensureDelegate(ctx)
 	if err != nil {
+		return 0, err
+	}
+	if cr, ok := bs.(core.ContextReaderAt); ok {
+		return cr.ReadAtContext(ctx, p, off)
+	}
+	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 	return bs.ReadAt(p, off)
 }
 
-func (d *DirectSource) Size() int64 {
+func (d *DirectSource) Size() int64 { return d.sizeContext(d.ctx) }
+
+func (d *DirectSource) sizeContext(ctx context.Context) int64 {
 	if d.src.Size > 0 && !d.src.SizeApproximate {
 		return d.src.Size
 	}
-	if bs, err := d.ensureDelegate(); err == nil {
+	if bs, err := d.ensureDelegate(ctx); err == nil {
 		return bs.Size()
 	}
 	return 0
@@ -1256,8 +1319,15 @@ func (d *DirectSource) MIME() string { return d.mime }
 
 func (d *DirectSource) Close() error {
 	d.mu.Lock()
+	d.closed = true
 	del := d.delegate
 	d.delegate = nil
+	if d.opening != nil {
+		d.cancel()
+		close(d.opening)
+		d.opening = nil
+		d.cancel = nil
+	}
 	d.mu.Unlock()
 	if del != nil {
 		return del.Close()
@@ -1845,7 +1915,13 @@ func Handler(src ByteSource) http.Handler {
 			m = "application/octet-stream"
 		}
 		w.Header().Set("Content-Type", m)
-		sr := io.NewSectionReader(ReadAhead(r.Context(), src, src.Size()), 0, src.Size())
+		var size int64
+		if direct, ok := AsDirectSource(src); ok {
+			size = direct.sizeContext(r.Context())
+		} else {
+			size = src.Size()
+		}
+		sr := io.NewSectionReader(ReadAhead(r.Context(), src, size), 0, size)
 		http.ServeContent(w, r, src.Name(), time.Time{}, sr)
 	})
 }

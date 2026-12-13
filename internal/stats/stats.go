@@ -114,7 +114,7 @@ type Options struct {
 	// use the viewing ID as its idempotency key.
 	DeliveredVOD func(id string, viewerID int64, key core.RatingKey, app core.Protocol, started time.Time)
 
-	Newsletter     func(context.Context, string) error
+	Newsletter     func(context.Context, NewsletterReport) error
 	StopSession    func(string) error
 	SessionExists  func(string) bool
 	Session        func(string) (*core.PlaySession, bool)

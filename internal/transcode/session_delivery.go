@@ -238,6 +238,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			// here so the encoder continues ahead of this playhead.
 			s.throttleLocked()
 			s.pruneLocked()
+			generation := s.budgetGeneration
 			s.mu.Unlock()
 			if s.serveFiles(w, r, paths, t, n) {
 				pw.delivered(paths)
@@ -245,7 +246,9 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 				return
 			}
 			s.mu.Lock()
-			delete(s.done[t], n) // pruned during delivery: produce again
+			if generation == s.budgetGeneration {
+				delete(s.done[t], n) // pruned during delivery: produce again
+			}
 			s.mu.Unlock()
 			continue
 		}

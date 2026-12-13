@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,7 +19,7 @@ type GrabRefusal struct {
 func (e *GrabRefusal) Error() string { return "indexer temporarily refused this NZB grab" }
 func (e *GrabRefusal) Unwrap() error { return core.ErrNotAvailable }
 
-var grabWindow = regexp.MustCompile(`(?i)\b(?:within|in|after)\s+(?:(?:the\s+)?(?:last|past)\s+)?(\d+)\s*[- ]?\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)\b`)
+var grabWindow = regexp.MustCompile(`(?i)\b(?:within|in|after)\s+(?:(?:the\s+)?(?:last|past)\s+)?(?:(\d+|an?)\s*[- ]?\s*)?(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)\b`)
 
 // ClassifyGrabRefusal recognizes duplicate-grab responses and release grab
 // limits. Account-wide quota errors and unrelated conflicts remain distinct.
@@ -41,26 +40,37 @@ func ClassifyGrabRefusal(err error, now time.Time) *GrabRefusal {
 		return nil
 	}
 
-	pause := defaultRateLimitPause
-	if parts := grabWindow.FindStringSubmatch(desc); parts != nil {
-		if n, err := strconv.Atoi(parts[1]); err == nil && n > 0 {
-			unit := time.Second
-			switch parts[2][0] {
-			case 'm':
-				unit = time.Minute
-			case 'h':
-				unit = time.Hour
-			case 'd':
-				unit = 24 * time.Hour
-			}
-			pause = time.Duration(min(n, int(maxRateLimitPause/unit))) * unit
-		}
+	pause := windowDuration(grabWindow.FindStringSubmatch(desc))
+	if pause == 0 {
+		pause = defaultRateLimitPause
 	}
 	return &GrabRefusal{RetryAt: now.Add(pause)}
 }
 
+// windowDuration converts a matched count and unit up to the account pause cap.
+func windowDuration(parts []string) time.Duration {
+	if parts == nil {
+		return 0
+	}
+	unit := time.Second
+	switch strings.ToLower(parts[2])[0] {
+	case 'm':
+		unit = time.Minute
+	case 'h':
+		unit = time.Hour
+	case 'd':
+		unit = 24 * time.Hour
+	}
+	count := parts[1]
+	if count == "" || strings.EqualFold(count, "a") || strings.EqualFold(count, "an") {
+		count = "1"
+	}
+	d, _ := retryafter.Parse(count, time.Time{}, maxRateLimitPause/unit*time.Second)
+	return d / time.Second * unit
+}
+
 func (e *GrabRefusal) setRetryAfter(header string, now time.Time) {
 	if d, ok := retryafter.Parse(header, now, maxRateLimitPause); ok {
-		e.RetryAt = now.Add(max(time.Second, d))
+		e.RetryAt = retryDeadline(now, d)
 	}
 }

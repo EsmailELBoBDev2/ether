@@ -376,7 +376,7 @@ func (c *Client) Remaining(ctx context.Context) (Remaining, error) {
 	if until, rateErr := c.rateLimitUntil(ctx); rateErr != nil && err == nil {
 		err = rateErr
 	} else if now.Before(until) {
-		r.RetryAt = until.Unix()
+		r.RetryAt = deadlineSeconds(until)
 	}
 	return r, err
 }

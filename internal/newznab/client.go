@@ -933,7 +933,10 @@ func searchIdentity(cfg config.Indexer) string {
 
 // capsEndpoint fingerprints the URL and API key caps are fetched from.
 func (c *Client) capsEndpoint() string {
-	cfg := c.Config()
+	return capsEndpointFor(c.Config())
+}
+
+func capsEndpointFor(cfg config.Indexer) string {
 	sum := sha256.Sum256([]byte(cfg.URL + "\x00" + cfg.APIKey))
 	return hex.EncodeToString(sum[:12])
 }
@@ -3073,14 +3076,14 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 			}
 			fetchRel.NZBURL = authURL
 		}
-		hctx := ctx
+		hctx := c.withCooldownAccount(ctx)
 		if cfg.IsStremio() {
 			target := fetchRel.NZBURL
 			if target == "" {
 				target = cfg.URL
 			}
 			var releaseHost func()
-			hctx, releaseHost, err = c.acquireHost(ctx, target)
+			hctx, releaseHost, err = c.acquireHost(hctx, target)
 			if err != nil {
 				return nil, false, err
 			}
@@ -3376,6 +3379,7 @@ func (c *Client) stampBackend(ctx context.Context, kind string, seasonRow bool, 
 		hostURL = c.Config().URL
 	}
 	prl := &partialRateLimit{}
+	ctx = c.withCooldownAccount(ctx)
 	runCtx := context.WithValue(ctx, partialRateLimitKey{}, prl)
 	guard := func(ctx context.Context, do func(context.Context) ([]core.Release, error)) ([]core.Release, error) {
 		return c.guardSearch(ctx, hostURL, false, 0, func(ctx context.Context) ([]core.Release, error) {

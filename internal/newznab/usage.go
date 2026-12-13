@@ -629,7 +629,7 @@ FROM newznab_request_usage WHERE at>? GROUP BY indexer_id`, t.Add(-24*time.Hour)
 			Days:              []UsageDay{},
 		}
 		if until, err := cl.rateLimitUntil(ctx); err == nil && clNow.Before(until) {
-			u.RetryAt = until.Unix()
+			u.RetryAt = deadlineSeconds(until)
 		}
 		today, week, month := map[string][2]int64{}, map[string][2]int64{}, map[string][2]int64{}
 		todayID, weekID, monthID := map[identityReqKey]int64{}, map[identityReqKey]int64{}, map[identityReqKey]int64{}

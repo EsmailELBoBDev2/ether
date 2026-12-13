@@ -142,6 +142,9 @@ func (s *Service) UpdateSpec(ctx context.Context, id string, sp core.CollectionS
 	if err := s.prepareUpdate(ctx, row, &sp); err != nil {
 		return nil, err
 	}
+	if _, dynamic := etherSource(sp); dynamic {
+		s.resolveEtherRowRuleNames(ctx, &sp)
+	}
 	keepBuild := row.buildHash != "" && !row.lastBuilt.IsZero() && membershipSpecEqual(row.spec, sp)
 	if err := s.updateRow(ctx, row.id, sp, keepBuild); err != nil {
 		return nil, err
@@ -363,6 +366,14 @@ func (s *Service) Rebuild(ctx context.Context, id string) (*core.CollectionSpec,
 		return nil, err
 	}
 	if _, dynamic := etherSource(row.spec); dynamic {
+		sp := row.view()
+		if s.resolveEtherRowRuleNames(ctx, &sp) {
+			if err := s.writeSpecUpdateOn(ctx, s.db, row.id, sp, true, nil, false, row); err != nil {
+				return nil, err
+			}
+			s.forgetRowMemo(ctx)
+			s.changed(row.id)
+		}
 		return s.GetSpec(ctx, row.publicID())
 	}
 	s.invalidate(row.id)

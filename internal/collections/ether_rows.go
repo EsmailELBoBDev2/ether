@@ -255,6 +255,53 @@ func (s *Service) etherRowSpecs(ctx context.Context) (map[string]*core.Collectio
 	})
 }
 
+// resolveEtherRowRuleNames stores the names needed for local matching at
+// save or explicit rebuild time. Serving can evaluate the saved rules offline.
+func (s *Service) resolveEtherRowRuleNames(ctx context.Context, sp *core.CollectionSpec) bool {
+	changed := false
+	for _, group := range []*[]core.CollectionRule{&sp.Rules, &sp.Exclude} {
+		rules := slices.Clone(*group)
+		for i := range rules {
+			var kind string
+			switch rules[i].Field {
+			case "keyword":
+				kind = "keyword"
+			case "studio":
+				kind = "company"
+			case "network":
+				kind = "network"
+			default:
+				continue
+			}
+			r, err := compileRule(rules[i])
+			if err != nil {
+				continue // Older saved rules may no longer validate.
+			}
+			resolved := false
+			for j, rf := range r.refs {
+				if rf.ID <= 0 || rf.Name != "" {
+					continue
+				}
+				got, err := s.names.resolve(ctx, kind, rf, "")
+				if err == nil && got.Name != "" {
+					r.refs[j] = got
+					resolved = true
+				}
+			}
+			if resolved {
+				var value any = r.refs
+				if len(r.refs) == 1 {
+					value = r.refs[0]
+				}
+				rules[i].Value, _ = json.Marshal(value)
+				changed = true
+			}
+		}
+		*group = rules
+	}
+	return changed
+}
+
 // FilterEtherRow applies the collection's rules to one already eligible row.
 // It reads only these candidates, preserving episodes, source metadata and
 // source order. Each generated shelf is filtered and limited independently.

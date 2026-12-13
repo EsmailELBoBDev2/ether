@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -105,33 +106,51 @@ func (s *Service) StreamByFileID(title *core.Title, fileID int64) (core.StreamIn
 	return core.StreamInfo{}, false
 }
 
-// SourceText returns one cached subtitle in a language other than except,
-// preferring English. It reads only files already on disk.
+// SourceText selects a full cached subtitle and reads its effective cues.
 func (s *Service) SourceText(key core.RatingKey, except string) (lang, text string, ok bool) {
+	return s.SourceTextForRelease(context.Background(), key, except, "")
+}
+
+func (s *Service) SourceTextForRelease(ctx context.Context, key core.RatingKey, except, source string) (lang, text string, ok bool) {
 	if s == nil || s.dir == "" {
 		return "", "", false
 	}
-	except = langtag.Normalize(except)
-	var fallbackLang, fallback string
+	var candidates []TranslationCandidate
 	for _, e := range s.titleSelections(key) {
-		if langtag.MatchTier(e.lang, except) > 0 || e.sel.Release == "Translated (AI)" || e.sel.Release == "Translated from the existing subtitles" {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(s.dir, e.sel.ID+".srt"))
-		if err != nil || len(b) == 0 || len(b) > 2<<20 {
-			continue
-		}
-		if e.lang == "en" {
-			return "en", string(b), true
-		}
-		if fallback == "" {
-			fallbackLang, fallback = e.lang, string(b)
-		}
+		st := sidecarStream(0, e.sel.languageOr(e.lang), e.sel)
+		candidates = append(candidates, TranslationCandidate{Stream: st, Read: func(context.Context) string {
+			return s.EffectiveSourceText(st.ExternalURL, source)
+		}})
 	}
-	if fallback == "" {
-		return "", "", false
+	return SelectTranslationSource(ctx, candidates, except, "")
+}
+
+// EffectiveSourceText reads a cached sidecar using the playback timing rules.
+func (s *Service) EffectiveSourceText(url, source string) string {
+	id, ok := strings.CutPrefix(url, URLPrefix)
+	if !ok || len(id) != 20 || strings.Trim(id, "0123456789abcdef") != "" {
+		return ""
 	}
-	return fallbackLang, fallback, true
+	return s.readEffectiveSourceText(id, source)
+}
+
+func (s *Service) readEffectiveSourceText(id, source string) string {
+	const max = 2 << 20
+	path := filepath.Join(s.dir, id+".srt")
+	st, err := os.Stat(path)
+	if err != nil || st.Size() > max {
+		return ""
+	}
+	r, _, err := s.OpenFormatAtStart(id, "srt", source)
+	if err != nil {
+		return ""
+	}
+	defer r.Close()
+	b, err := io.ReadAll(io.LimitReader(r, max+1))
+	if err != nil || len(b) > max {
+		return ""
+	}
+	return string(b)
 }
 
 // ManualSidecars lists viewer-picked and uploaded tracks already on disk,

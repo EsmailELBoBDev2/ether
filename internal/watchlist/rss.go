@@ -63,9 +63,10 @@ type rssMeta struct {
 
 type rssFeedXML struct {
 	XMLName xml.Name     `xml:""`
-	Channel rssChannel   `xml:"channel"`
+	Channel *rssChannel  `xml:"channel"`
 	Items   []rssXMLItem `xml:"item"`
 	Entries []rssAtom    `xml:"entry"`
+	Error   *struct{}    `xml:"error"`
 }
 
 type rssChannel struct {
@@ -81,6 +82,9 @@ type rssXMLItem struct {
 }
 
 type rssAtom struct {
+	Author struct {
+		Name string `xml:"name"`
+	} `xml:"author"`
 	Title      string        `xml:"title"`
 	ID         string        `xml:"id"`
 	Links      []rssLink     `xml:"link"`
@@ -235,7 +239,7 @@ func (s *Service) pollRSSFeed(ctx context.Context, feedURL, metaKey, source stri
 	req.Header.Set("Accept", "application/rss+xml, application/xml, text/xml;q=0.9, application/json;q=0.5, */*;q=0.1")
 	req.Header.Set("User-Agent", "Ether")
 	canConditional := friendsFeed || (ownerID > 0 && meta.OwnerID == ownerID)
-	if canConditional {
+	if canConditional && meta.UnmatchedTitles == 0 && meta.Problem != rssProblemMetadata {
 		if meta.ETag != "" {
 			req.Header.Set("If-None-Match", meta.ETag)
 		}
@@ -367,12 +371,14 @@ func parseRSSItems(data []byte) ([]rssItem, error) {
 		return nil, fmt.Errorf("Plex watchlist RSS XML: %w", err)
 	}
 	local := strings.ToLower(doc.XMLName.Local)
-	if local != "rss" && local != "rdf" && local != "feed" {
+	if doc.Error != nil ||
+		(local != "rss" && local != "rdf" && local != "feed") ||
+		(local != "feed" && doc.Channel == nil && len(doc.Items) == 0) {
 		return nil, errors.New("Plex watchlist RSS response invalid")
 	}
-	xmlItems := doc.Channel.Items
-	if len(xmlItems) == 0 && len(doc.Items) > 0 {
-		xmlItems = doc.Items
+	xmlItems := doc.Items
+	if doc.Channel != nil && len(doc.Channel.Items) > 0 {
+		xmlItems = doc.Channel.Items
 	}
 	if len(xmlItems)+len(doc.Entries) > 2000 {
 		return nil, errors.New("Plex watchlist RSS exceeds 2000-item safety limit; previous snapshot preserved")
@@ -400,6 +406,7 @@ func parseRSSItems(data []byte) ([]rssItem, error) {
 	}
 	for _, e := range doc.Entries {
 		it := rssItem{
+			Author:     strings.TrimSpace(e.Author.Name),
 			Title:      strings.TrimSpace(e.Title),
 			Categories: e.Categories,
 		}
@@ -421,10 +428,11 @@ func parseRSSItems(data []byte) ([]rssItem, error) {
 func parsePlexRSSJSON(data []byte) ([]rssItem, error) {
 	var envelope struct {
 		Items []struct {
-			Title    string   `json:"title"`
-			Link     string   `json:"link"`
-			Guids    []string `json:"guids"`
-			Category string   `json:"category"`
+			Author   json.RawMessage `json:"author"`
+			Title    string          `json:"title"`
+			Link     string          `json:"link"`
+			Guids    []string        `json:"guids"`
+			Category string          `json:"category"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(data, &envelope); err != nil || envelope.Items == nil {
@@ -436,8 +444,9 @@ func parsePlexRSSJSON(data []byte) ([]rssItem, error) {
 	out := make([]rssItem, 0, len(envelope.Items))
 	for _, x := range envelope.Items {
 		it := rssItem{
-			Title: strings.TrimSpace(x.Title),
-			Guids: x.Guids,
+			Author: jsonRSSAuthor(x.Author),
+			Title:  strings.TrimSpace(x.Title),
+			Guids:  x.Guids,
 		}
 		if l := strings.TrimSpace(x.Link); l != "" {
 			it.Links = append(it.Links, l)
@@ -448,6 +457,20 @@ func parsePlexRSSJSON(data []byte) ([]rssItem, error) {
 		out = append(out, it)
 	}
 	return out, nil
+}
+
+func jsonRSSAuthor(raw json.RawMessage) string {
+	var name string
+	if json.Unmarshal(raw, &name) == nil {
+		return strings.TrimSpace(name)
+	}
+	var author struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(raw, &author) == nil {
+		return strings.TrimSpace(author.Name)
+	}
+	return ""
 }
 
 func (s *Service) attributeFriendsRSSItems(ctx context.Context, byAuthor map[string][]core.Title, us []core.User) error {

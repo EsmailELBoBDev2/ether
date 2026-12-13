@@ -3,6 +3,7 @@ package playback
 import (
 	"context"
 	"crypto/rand"
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -22,8 +23,10 @@ type previewInput struct {
 	path      string
 	header    []byte
 	cluster   int64
+	subtitle  bool
 	remaining atomic.Int64
 	reserved  atomic.Int64
+	exhausted atomic.Bool
 }
 
 // PreviewInput issues a bounded, expiring reader for a current loopback URL.
@@ -66,33 +69,65 @@ func (m *Manager) ImageSubtitleInput(ctx context.Context, input string) (string,
 		// Blu-ray transport stream can spend most of a GiB on that span.
 		budget = 1152 << 20
 	}
-	url, job, release, err := m.scopedBackgroundInput(ctx, input, nil, 0, budget)
+	url, job, release, err := m.scopedBackgroundInput(ctx, input, nil, 0, budget, true)
 	if err != nil {
 		return "", nil, err
 	}
 	return url, func() bool {
 		release()
-		return job.remaining.Load() > 0
+		return !job.exhausted.Load() && job.remaining.Load() > 0
 	}, nil
 }
 
 func (m *Manager) newPreviewInput(ctx context.Context, input string, header []byte, cluster int64) (string, func(), error) {
-	url, _, release, err := m.scopedBackgroundInput(ctx, input, header, cluster, previewReadBudget)
+	url, _, release, err := m.scopedBackgroundInput(ctx, input, header, cluster, previewReadBudget, false)
 	return url, release, err
 }
 
-func (m *Manager) scopedBackgroundInput(ctx context.Context, input string, header []byte, cluster, budget int64) (string, *previewInput, func(), error) {
+func (m *Manager) scopedBackgroundInput(ctx context.Context, input string, header []byte, cluster, budget int64, subtitle bool) (string, *previewInput, func(), error) {
 	path, ok := strings.CutPrefix(input, m.baseURL)
 	if !ok || !strings.HasPrefix(path, "/src/") || strings.ContainsAny(path, "?#") {
 		return "", nil, nil, core.ErrNotAvailable
 	}
 	token := rand.Text()
-	job := &previewInput{ctx: ctx, path: path, header: header, cluster: cluster}
+	ctx, cancel := context.WithCancel(ctx)
+	job := &previewInput{ctx: ctx, path: path, header: header, cluster: cluster, subtitle: subtitle}
 	job.remaining.Store(budget)
 	m.previewInputs.Store(token, job)
 	return input + "?background=1&preview=" + token, job, func() {
 		m.previewInputs.Delete(token)
+		cancel()
 	}, nil
+}
+
+type subtitleBudgetWriter struct {
+	io.Writer
+	job *previewInput
+}
+
+func (w subtitleBudgetWriter) Write(p []byte) (int, error) {
+	// A demuxer can open a new range before the old response closes.
+	// Reserve only this chunk so an open-ended range leaves room to seek.
+	var allowed int64
+	for {
+		remaining := w.job.remaining.Load()
+		allowed = min(remaining, int64(len(p)))
+		if w.job.remaining.CompareAndSwap(remaining, remaining-allowed) {
+			break
+		}
+	}
+	if allowed < int64(len(p)) {
+		w.job.exhausted.Store(true)
+	}
+	if allowed == 0 {
+		return 0, io.ErrUnexpectedEOF
+	}
+	n, err := w.Writer.Write(p[:allowed])
+	w.job.remaining.Add(allowed - int64(n))
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	return n, err
 }
 
 func (m *Manager) previewRead(r *http.Request) (*previewInput, bool) {

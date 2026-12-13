@@ -153,6 +153,13 @@ func (c *Catalog) fetchSourceTitleDetails(ctx context.Context, t *core.Title, sr
 		}
 		return nil, core.ErrNotFound
 	}
+	fresh.IDs, err = sourceReferenceIDs(ref, fresh.IDs)
+	if err != nil || !matchIdentity(t.IDs, fresh.IDs).compatible() {
+		if !force {
+			return t, nil
+		}
+		return nil, core.ErrMetadataIdentity
+	}
 	fresh.Key, fresh.IDs = t.Key, mergeSourceIDs(fresh.IDs, t.IDs)
 	if err := c.reconcileTitleIdentity(ctx, fresh); err != nil {
 		return nil, err

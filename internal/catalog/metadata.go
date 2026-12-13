@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -57,7 +56,12 @@ func (c *Catalog) CachedMetadataMatch(ctx context.Context, typ core.MediaType, i
 			key = core.ShowKey(ids.TMDB)
 		}
 	} else {
-		key = c.LocalExternalKey(ctx, ids.IMDB, ids.TVDB, typ)
+		var match identityMatch
+		var err error
+		key, match, err = findTitleIdentity(ctx, c.db, typ, ids, 0)
+		if err != nil || !match.compatible() {
+			return 0
+		}
 	}
 	if key == 0 {
 		return 0
@@ -151,8 +155,8 @@ func (c *Catalog) MaterializeMetadata(ctx context.Context, provider string, req 
 		}
 		existing, err := c.StoredTitle(ctx, canonical)
 		if err == nil {
-			if (existing.IDs.IMDB != "" && record.IDs.IMDB != "" && existing.IDs.IMDB != record.IDs.IMDB) || (existing.IDs.TVDB > 0 && record.IDs.TVDB > 0 && existing.IDs.TVDB != record.IDs.TVDB) {
-				return nil, fmt.Errorf("metadata: provider conflicts with existing catalogue identity")
+			if !matchIdentity(existing.IDs, record.IDs).compatible() {
+				return nil, core.ErrMetadataIdentity
 			}
 			if (existing.Released.IsZero() && !record.Released.IsZero()) || (!existing.HomeReleaseChecked && releaseDates != nil) {
 				browsable := false
@@ -275,24 +279,36 @@ func (c *Catalog) hydrateMaterializedRelease(ctx context.Context, key core.Ratin
 // adoptCanonicalTMDB fills a provider title's TMDB ID from its IMDb or TVDB
 // ID through the catalogue's external-ID lookup (local first, then TMDB).
 func (c *Catalog) adoptCanonicalTMDB(ctx context.Context, title *core.Title) {
-	lookups := [][2]string{}
-	if title.IDs.IMDB != "" {
-		lookups = append(lookups, [2]string{"imdb", title.IDs.IMDB})
+	key, match, err := findTitleIdentity(ctx, c.db, title.Type, title.IDs, 0)
+	if err != nil || !match.compatible() {
+		return
 	}
-	if title.IDs.TVDB > 0 {
-		lookups = append(lookups, [2]string{"tvdb", strconv.FormatInt(title.IDs.TVDB, 10)})
-	}
-	for _, l := range lookups {
-		found, err := c.byExternalID(ctx, l[0], l[1], title.Type, true)
-		if err == nil && found != nil && found.Type == title.Type && found.IDs.TMDB > 0 {
-			title.IDs.TMDB = found.IDs.TMDB
+	if key != 0 {
+		ids, match, err := titleIdentityAt(ctx, c.db, key, title.Type, title.IDs)
+		if err != nil || !match.compatible() {
 			return
 		}
+		if ids.TMDB > 0 {
+			title.IDs.TMDB = ids.TMDB
+			return
+		}
+	}
+	source := c.metadataSources.Get(core.MetadataTMDB)
+	if source == nil || !source.Configured() {
+		return
+	}
+	refs, err := source.FindByExternal(ctx, title.IDs, title.Type)
+	if err != nil || len(refs) != 1 {
+		return
+	}
+	found, err := source.Lookup(ctx, refs[0])
+	if err == nil && found != nil && found.Type == title.Type && matchIdentity(found.IDs, title.IDs).compatible() {
+		title.IDs.TMDB = found.IDs.TMDB
 	}
 }
 
 func metadataMatches(t *core.Title, ids core.IDs) bool {
-	return t != nil && (ids.TMDB == 0 || ids.TMDB == t.IDs.TMDB) && (ids.IMDB == "" || ids.IMDB == t.IDs.IMDB) && (ids.TVDB == 0 || ids.TVDB == t.IDs.TVDB)
+	return t != nil && matchIdentity(t.IDs, ids) == identityExact
 }
 func (c *Catalog) visibleMetadata(t *core.Title) (*core.Title, error) {
 	if !c.visibleTitle(t) {

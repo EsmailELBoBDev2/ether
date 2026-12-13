@@ -7950,7 +7950,6 @@
   "m_1438e945baf94e": "Selecionado para a estante local",
   "m_1439c81a7276c7": "Copiar comando",
   "m_143b6b6831a54a": "Adicione pelo menos um indexador.",
-  "m_143cf9bd6bbc9c": "Capítulo",
   "m_143df1590001ae": "Pesquisar fixações",
   "m_143e42d7030e08": {
     "many": "{count} de contas saudáveis",
@@ -12535,5 +12534,6 @@
     "many": "{count} modelos",
     "one": "{count} modelo",
     "other": "{count} modelos"
-  }
+  },
+  "m_143cf9bd6bbc9c": "Capítulo"
 }

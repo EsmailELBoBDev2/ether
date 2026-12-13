@@ -7950,7 +7950,6 @@
   "m_1438e945baf94e": "Seleccionado para el estante local",
   "m_1439c81a7276c7": "Copiar comando",
   "m_143b6b6831a54a": "Añade al menos un indexador.",
-  "m_143cf9bd6bbc9c": "Capítulo",
   "m_143df1590001ae": "Buscar fijados",
   "m_143e42d7030e08": {
     "many": "{count} de cuentas correctas",
@@ -12531,5 +12530,6 @@
     "many": "{count} plantillas",
     "one": "{count} plantilla",
     "other": "{count} plantillas"
-  }
+  },
+  "m_143cf9bd6bbc9c": "Capítulo"
 }

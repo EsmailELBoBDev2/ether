@@ -14,7 +14,7 @@ func playbackScreen(r *http.Request, product, platform, resolution, ratio string
 	// An embedded browser still identifies itself as a TV or console in
 	// its runtime facts. Inspect the current request even for saved devices.
 	identity := strings.ToLower(product + " " + platform + " " + r.UserAgent())
-	for _, tv := range [...]string{"android", "apple tv", "appletv", "tvos", "fire tv", "aft", "roku", "tizen", "webos", "smart-tv", "smarttv", "hbbtv", "google tv", "chromecast", "xbox", "playstation", "nintendo"} {
+	for _, tv := range [...]string{"android", "apple tv", "appletv", "tvos", "fire tv", " aft", "roku", "tizen", "webos", "smart-tv", "smarttv", "hbbtv", "google tv", "chromecast", "xbox", "playstation", "nintendo"} {
 		if strings.Contains(identity, tv) {
 			return core.ScreenSize{}
 		}

@@ -129,7 +129,7 @@ func (pr *Request) hasDisplayScreen() bool {
 		}
 	case "plex for windows", "plex for mac", "plex for linux", "plex desktop":
 		switch platform {
-		case "windows", "macos", "mac os x", "linux", "desktop":
+		case "windows", "macos", "mac os x", "osx", "linux", "desktop":
 			return true
 		}
 	}

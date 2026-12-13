@@ -7758,7 +7758,6 @@
   "m_1438e945baf94e": "Valgt til den lokale hylde",
   "m_1439c81a7276c7": "Kopiér kommando",
   "m_143b6b6831a54a": "Tilføj mindst én indexer.",
-  "m_143cf9bd6bbc9c": "Kapitel",
   "m_143df1590001ae": "Søg i fastgørelser",
   "m_143e42d7030e08": {
     "one": "{count} konto sund",
@@ -12238,5 +12237,6 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} skabelon",
     "other": "{count} skabeloner"
-  }
+  },
+  "m_143cf9bd6bbc9c": "Kapitel"
 }

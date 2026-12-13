@@ -565,7 +565,7 @@ func decideProfile(q config.Quality, caps core.ClientCaps, user *core.User, targ
 		caps.MaxHeight = caps.DownloadSourceMaxHeight
 	}
 	caps, eff := applyClientRules(q, caps, user, target)
-	if eff.choice.source == ProfileFromRule || caps.QualityRuleMaxHeight > 0 {
+	if eff.choice.source == ProfileFromRule || caps.QualityRuleMaxHeight > 0 || caps.QualityRuleMaxBitrateKbps > 0 {
 		caps.Screen = core.ScreenSize{}
 	}
 	prof := eff.choice.profile

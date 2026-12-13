@@ -1899,6 +1899,7 @@ func warmSelectionMatches(e *warmEntry, profile core.QualityProfile, caps core.C
 		slices.Equal(e.caps.VideoCodecs, caps.VideoCodecs) &&
 		e.caps.MaxHeight == caps.MaxHeight && e.caps.MaxBitrateKbps == caps.MaxBitrateKbps &&
 		e.caps.ExplicitMaxBitrate == caps.ExplicitMaxBitrate &&
+		e.caps.Screen.ReleaseCeiling() == caps.Screen.ReleaseCeiling() &&
 		e.caps.HDR10 == caps.HDR10 && e.caps.DolbyVision == caps.DolbyVision
 }
 

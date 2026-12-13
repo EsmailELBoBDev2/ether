@@ -7950,7 +7950,6 @@
   "m_1438e945baf94e": "Sélectionné pour l’étagère locale",
   "m_1439c81a7276c7": "Copier la commande",
   "m_143b6b6831a54a": "Ajoutez au moins un indexeur.",
-  "m_143cf9bd6bbc9c": "Chapitre",
   "m_143df1590001ae": "Rechercher dans les épingles",
   "m_143e42d7030e08": {
     "many": "{count} de comptes en bonne santé",
@@ -12531,5 +12530,6 @@
     "many": "{count} modèles",
     "one": "{count} modèle",
     "other": "{count} modèles"
-  }
+  },
+  "m_143cf9bd6bbc9c": "Chapitre"
 }

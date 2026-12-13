@@ -296,7 +296,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 			dir = "DESC"
 		}
 		secOrder := browseSecondaryOrder("t", q.Filter.Type, q.SecondarySorts)
-		query = `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t JOIN (SELECT t.key AS page_key, ` + airAddedSQL + ` AS page_added FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere +
+		query = `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t JOIN (SELECT t.key AS page_key, COALESCE(` + airAddedSQL + `,0) AS page_added FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere +
 			` ORDER BY page_added ` + dir + secOrder + `, t.key ASC LIMIT ? OFFSET ?) p ON t.key=p.page_key ORDER BY p.page_added ` + dir + secOrder + `, p.page_key ASC`
 	}
 	queryArgs := append([]any{}, pageArgs...)
@@ -856,7 +856,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		}
 	}
 	if f.KnownAddedDate {
-		// Same membership as airAddedSQL<>0. Browse already requires the
+		// Same membership as airAddedSQL IS NOT NULL. Browse already requires the
 		// title's own premiere to be known and not in the future, and that
 		// premiere is the date-added fallback, so the filter does not walk
 		// episodes. The sort still uses airAddedSQL. released_ts>0 would drop

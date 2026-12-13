@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
 // ID tags Radarr, Sonarr, Jellyfin and tinyMediaManager write into
@@ -15,10 +17,8 @@ var (
 	reTVDBTag  = regexp.MustCompile(`(?i)[{\[]\s*tvdb(?:id)?\s*[-=_]\s*(\d+)\s*[}\]]`)
 	reAniDBTag = regexp.MustCompile(`(?i)[{\[]\s*anidb(?:id)?\s*[-=_]\s*(\d+)\s*[}\]]`)
 	// A bare [tt0133093] is also common in the wild.
-	reIMDBBare    = regexp.MustCompile(`(?i)[{\[(](tt\d{7,})[}\])]`)
-	reEditionTag  = regexp.MustCompile(`(?i)[{\[]\s*edition\s*[-=_]\s*([^\]}]+?)\s*[}\]]`)
-	reAnyTagStrip = regexp.MustCompile(`(?i)[{\[]\s*(?:tmdb|imdb|tvdb|anidb)(?:id)?\s*[-=_][^\]}]*[}\]]` +
-		`|(?i)[{\[]\s*edition\s*[-=_][^\]}]*[}\]]` +
+	reIMDBBare   = regexp.MustCompile(`(?i)[{\[(](tt\d{7,})[}\])]`)
+	reIDTagStrip = regexp.MustCompile(`(?i)[{\[]\s*(?:tmdb|imdb|tvdb|anidb)(?:id)?\s*[-=_][^\]}]*[}\]]` +
 		`|(?i)[{\[(]tt\d{7,}[}\])]`)
 )
 
@@ -42,15 +42,11 @@ func parseIDTags(name string) IDs {
 	return ids
 }
 
-// parseEditionTag returns the {edition-…} value, or "".
-func parseEditionTag(name string) string {
-	if m := reEditionTag.FindStringSubmatch(name); m != nil {
-		return strings.TrimSpace(m[1])
-	}
-	return ""
+func stripIDTags(name string) string {
+	return strings.TrimSpace(reIDTagStrip.ReplaceAllString(name, " "))
 }
 
-// stripTags removes ID and edition tags so title parsing sees clean text.
+// stripTags removes ID and edition tags so local title parsing sees clean text.
 func stripTags(name string) string {
-	return strings.TrimSpace(reAnyTagStrip.ReplaceAllString(name, " "))
+	return releaseparse.StripEditionTag(stripIDTags(name))
 }

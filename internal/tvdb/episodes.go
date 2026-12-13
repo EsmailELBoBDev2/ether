@@ -105,13 +105,12 @@ func (c *Client) Episodes(ctx context.Context, show core.ProviderRef, order core
 	var records []record
 	seen := make(map[int64]bool)
 	var original string
-	var total int
-	var expected bool
+	var progress pageProgress
 	for page := 0; ; page++ {
 		path := prefix + "&page=" + strconv.Itoa(page)
 		data, links, err := get[episodePage](ctx, c, path, policy)
 		if errors.Is(err, core.ErrNotFound) && page > 0 {
-			if expected {
+			if progress.expected {
 				return nil, ErrInvalidResponse
 			}
 			break
@@ -133,17 +132,11 @@ func (c *Client) Episodes(ctx context.Context, show core.ProviderRef, order core
 				records = append(records, ep)
 			}
 		}
-		if links.Total != nil {
-			total = max(total, *links.Total)
+		more, err := progress.advance(links, len(data.Episodes), before, len(seen), 500)
+		if err != nil {
+			return nil, err
 		}
-		if len(seen) == before && (len(data.Episodes) > 0 || expected || total > len(seen) || links.Next != "") {
-			// A repeated page cannot establish completeness.
-			return nil, ErrInvalidResponse
-		}
-		// The endpoint has a 500-record page size. Some successful responses
-		// omit links, so a full unmarked page also needs a following probe.
-		expected = links.Next != "" || total > len(seen)
-		if !expected && (links.Total != nil || len(data.Episodes) < 500) {
+		if !more {
 			break
 		}
 	}

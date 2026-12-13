@@ -85,7 +85,7 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem) error 
 	}
 	membership, args := c.keyMembership("catalog_titles.key", false, keys)
 	released := map[core.RatingKey]time.Time{}
-	rows, err := tx.QueryContext(ctx, `UPDATE catalog_titles SET released_ts=(SELECT earliest_ts FROM catalog_episode_release WHERE key=catalog_titles.key),browsable=1 WHERE `+membership+` AND EXISTS(SELECT 1 FROM catalog_episode_release e WHERE e.key=catalog_titles.key AND (catalog_titles.released_ts=0 OR e.earliest_ts<catalog_titles.released_ts)) RETURNING key,released_ts`, args...)
+	rows, err := tx.QueryContext(ctx, `UPDATE catalog_titles SET released_ts=(SELECT earliest_ts FROM catalog_episode_release WHERE key=catalog_titles.key),release_epoch=CASE WHEN (SELECT earliest_ts FROM catalog_episode_release WHERE key=catalog_titles.key)=0 THEN 1 ELSE 0 END,browsable=1 WHERE `+membership+` AND EXISTS(SELECT 1 FROM catalog_episode_release e WHERE e.key=catalog_titles.key AND (catalog_titles.release_known=0 OR e.earliest_ts<catalog_titles.released_ts)) RETURNING key,released_ts`, args...)
 	if err != nil {
 		return err
 	}

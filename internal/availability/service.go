@@ -917,13 +917,7 @@ func (s *Service) Observe(ctx context.Context, t *core.Title, r core.Release) {
 	if err != nil || reason != "" {
 		return
 	}
-	var f core.ReleaseFeed
-	for _, src := range s.d.Feeds.FeedSources() {
-		if src.Name == r.Indexer || src.ID == r.Indexer {
-			f = src
-			break
-		}
-	}
+	f := feedFor(s.d.Feeds.FeedSources(), r)
 	if f.ID == "" {
 		f = core.ReleaseFeed{ID: "probe", Name: cmp.Or(r.Indexer, "playback"), Generation: "probe", Protocol: r.Protocol, Supported: true}
 	}
@@ -941,22 +935,21 @@ func (s *Service) Observe(ctx context.Context, t *core.Title, r core.Release) {
 // Candidates serves remembered descriptors locally; playback still applies its
 // exact viewer/device policy and validates the selected source.
 func (s *Service) Candidates(ctx context.Context, t *core.Title) []core.Release {
-	rows, err := s.db.QueryContext(ctx, `SELECT source_id,generation,payload FROM availability_releases WHERE rating_key=? ORDER BY verified_at DESC,last_seen DESC LIMIT 24`, t.Key)
+	args := []any{t.Key}
+	allowed := []string{"(source_id='probe' AND generation='probe')"}
+	for _, feed := range s.d.Feeds.FeedSources() {
+		allowed = append(allowed, "(source_id=? AND generation=?)")
+		args = append(args, feed.ID, feed.Generation)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM availability_releases WHERE rating_key=? AND (`+strings.Join(allowed, " OR ")+`) ORDER BY verified_at DESC,last_seen DESC LIMIT 24`, args...)
 	if err != nil {
 		return nil
 	}
 	defer rows.Close()
-	current := map[string]string{}
-	for _, f := range s.d.Feeds.FeedSources() {
-		current[f.ID] = f.Generation
-	}
 	var out []core.Release
 	for rows.Next() {
-		var id, gen, raw string
-		if rows.Scan(&id, &gen, &raw) != nil {
-			continue
-		}
-		if !(id == "probe" && gen == "probe") && current[id] != gen {
+		var raw string
+		if rows.Scan(&raw) != nil {
 			continue
 		}
 		if r, e := s.decode(raw); e == nil {

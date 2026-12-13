@@ -18,13 +18,7 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 	if t == nil || !s.discoverySnapshot().needsEvidence(*t) || !t.IsReleased(s.now()) {
 		return
 	}
-	feeds := map[string]core.ReleaseFeed{}
-	for _, f := range s.d.Feeds.FeedSources() {
-		feeds[f.Name] = f
-		if f.ID != "" {
-			feeds[f.ID] = f
-		}
-	}
+	feeds := s.d.Feeds.FeedSources()
 	policy := s.policy()
 	recorded := false
 	for _, r := range rs {
@@ -34,9 +28,9 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 		if r.ID == "" {
 			continue
 		}
-		f, ok := feeds[r.Indexer]
-		if !ok {
-			if r.Indexer == "" {
+		f := feedFor(feeds, r)
+		if f.ID == "" {
+			if r.Indexer == "" && r.IndexerID == "" {
 				continue
 			}
 			f = core.ReleaseFeed{ID: "probe", Name: r.Indexer, Generation: "probe", Protocol: r.Protocol, Supported: true}
@@ -71,16 +65,15 @@ func (s *Service) seedCached(ctx context.Context) error {
 	for i := range rs {
 		rs[i].Info = releaseparse.Parse(rs[i].Name)
 	}
-	feeds := map[string]core.ReleaseFeed{}
-	for _, f := range s.d.Feeds.FeedSources() {
-		feeds[f.Name] = f
-	}
+	feeds := s.d.Feeds.FeedSources()
 	bySource := map[string][]core.Release{}
 	for _, r := range rs {
-		bySource[r.Indexer] = append(bySource[r.Indexer], r)
+		if f := feedFor(feeds, r); f.ID != "" {
+			bySource[f.ID] = append(bySource[f.ID], r)
+		}
 	}
-	for name, batch := range bySource {
-		if f, ok := feeds[name]; ok {
+	for _, f := range feeds {
+		if batch := bySource[f.ID]; len(batch) > 0 {
 			if err := s.retainFeed(ctx, f, batch); err != nil {
 				return err
 			}
@@ -97,6 +90,29 @@ func (s *Service) seedCached(ctx context.Context) error {
 		}
 	}
 	return ctx.Err()
+}
+
+// feedFor uses the configured origin when the descriptor carries one.
+// Older descriptors can use a display label if it identifies one source.
+func feedFor(feeds []core.ReleaseFeed, r core.Release) core.ReleaseFeed {
+	if r.IndexerID != "" {
+		f, _ := sourceByID(feeds, r.IndexerID)
+		return f
+	}
+	if r.Indexer == "" {
+		return core.ReleaseFeed{}
+	}
+	var match core.ReleaseFeed
+	for _, f := range feeds {
+		if f.ID == "" || (f.ID != r.Indexer && f.Name != r.Indexer) {
+			continue
+		}
+		if match.ID != "" {
+			return core.ReleaseFeed{}
+		}
+		match = f
+	}
+	return match
 }
 
 // Preserve unmatched names as well: an episode may enter the local catalogue

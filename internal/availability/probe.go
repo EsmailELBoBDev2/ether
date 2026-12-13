@@ -381,15 +381,6 @@ func (s *Service) probeTorrentCache(ctx context.Context, rs []core.Release) (map
 	return verified, definitive
 }
 
-func feedFor(feeds []core.ReleaseFeed, r core.Release) core.ReleaseFeed {
-	for _, f := range feeds {
-		if f.Name == r.Indexer || f.ID == r.Indexer {
-			return f
-		}
-	}
-	return core.ReleaseFeed{}
-}
-
 // titleCheck is a title's last probe: when, what it found, and when the next
 // scheduled retry runs (zero: nothing pending).
 type titleCheck struct {

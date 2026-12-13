@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/localmedia"
+	"github.com/braedonsaunders/ether/internal/plugins"
 )
 
 // One-time import from the retired Local folders plugin (0.4). The
@@ -144,7 +145,7 @@ func (a *App) importRetiredPlugin(ctx context.Context, svc *localmedia.Service, 
 		if err := mgr.SetEnabled(ctx, pluginID, false); err != nil && a.log != nil {
 			a.log.Warn("could not turn off the old Local folders plugin", "plugin", pluginID, "err", err)
 		}
-	} else if _, err := a.db.ExecContext(ctx, `UPDATE plugins_installed SET enabled=0 WHERE id=?`, pluginID); err != nil {
+	} else if err := plugins.DisableRetiredPlugin(ctx, a.db, a.clusterNode(), pluginID); err != nil {
 		return hasOffline, err
 	}
 	if a.log != nil && (len(rootByPath) > 0 || hasOffline) {

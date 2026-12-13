@@ -260,16 +260,19 @@ type CallRecord struct {
 }
 
 type storage struct {
-	db                    *sql.DB
-	sealer                config.FieldSealer
-	now                   func() time.Time
-	settingsRevision      atomic.Uint64
-	settingsCache         sync.Map // plugin ID -> cachedSettings
-	settingsCacheTTL      time.Duration
-	publishSettingsChange func(context.Context)
-	hostAccessMu          sync.Mutex
-	hostAccessRevision    int64
-	hostAccessCache       map[string]hostAccessSnapshot
+	db                      *sql.DB
+	sealer                  config.FieldSealer
+	now                     func() time.Time
+	settingsRevision        atomic.Uint64
+	settingsCache           sync.Map // plugin ID -> cachedSettings
+	settingsCacheTTL        time.Duration
+	publishSettingsChange   func(context.Context)
+	hostAccessMu            sync.Mutex
+	hostAccessRevision      atomic.Uint64
+	hostAccessCacheTTL      time.Duration
+	hostAccessExpires       time.Time
+	publishHostAccessChange func(context.Context)
+	hostAccessCache         map[string]hostAccessSnapshot
 }
 
 const pluginRecordCols = `id,name,version,kind,manifest,source_kind,source_url,enabled,verified,shadow,auto_update,update_version,update_manifest,update_files,prev_version,installed_at,updated_at,roles_off,replace_libraries`
@@ -304,7 +307,7 @@ func (s *storage) finalizeRecord(ctx context.Context, row rawPluginRow) (Record,
 				return Record{}, err
 			}
 			if sealed != r.SourceURL {
-				if _, err = s.db.ExecContext(ctx, `UPDATE plugins_installed SET source_url=? WHERE id=? AND source_url=?`, sealed, r.ID, r.SourceURL); err != nil {
+				if err = s.writeHostAccess(ctx, `UPDATE plugins_installed SET source_url=? WHERE id=? AND source_url=?`, sealed, r.ID, r.SourceURL); err != nil {
 					return Record{}, err
 				}
 			}
@@ -340,70 +343,6 @@ func (s *storage) record(ctx context.Context, id string) (Record, error) {
 		return Record{}, err
 	}
 	return s.finalizeRecord(ctx, row)
-}
-
-type hostAccessSnapshot struct {
-	record Record
-	grants Grants
-}
-
-// hostAccess returns a read-only snapshot. Even on a cache hit, check the
-// shared revision so a committed disable or grant change on any node is
-// visible on the next call.
-func (s *storage) hostAccess(ctx context.Context, id string) (Record, Grants, error) {
-	var revision int64
-	if err := s.db.QueryRowContext(ctx, `SELECT revision FROM plugin_host_access_revision WHERE id=1`).Scan(&revision); err != nil {
-		return Record{}, Grants{}, err
-	}
-
-	s.hostAccessMu.Lock()
-	defer s.hostAccessMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return Record{}, Grants{}, err
-	}
-	if revision == s.hostAccessRevision {
-		if cached, ok := s.hostAccessCache[id]; ok {
-			return cached.record, cached.grants, nil
-		}
-	} else if revision > s.hostAccessRevision {
-		s.hostAccessCache = nil
-		s.hostAccessRevision = revision
-	}
-
-	// Read the record, grants and their revision in one statement. A writer
-	// may commit after the revision check above, so tag the fill with the
-	// revision observed by this statement.
-	var raw string
-	row, err := scanRawPluginRow(s.db.QueryRowContext(ctx, `SELECT `+pluginRecordCols+`, COALESCE(
-   (SELECT grants FROM plugins_grants WHERE plugin=plugins_installed.id), '{}'),
-   (SELECT revision FROM plugin_host_access_revision WHERE id=1)
-   FROM plugins_installed WHERE id=?`, id), &raw, &revision)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Record{}, Grants{}, ErrNotFound
-	}
-	if err != nil {
-		return Record{}, Grants{}, err
-	}
-	if revision != s.hostAccessRevision {
-		s.hostAccessCache = nil
-		s.hostAccessRevision = revision
-	}
-	r, err := s.finalizeRecord(ctx, row)
-	if err != nil {
-		return Record{}, Grants{}, err
-	}
-	if !r.Enabled {
-		return Record{}, Grants{}, ErrDisabled
-	}
-	var g Grants
-	if err := json.Unmarshal([]byte(raw), &g); err != nil {
-		return Record{}, Grants{}, err
-	}
-	if s.hostAccessCache == nil {
-		s.hostAccessCache = make(map[string]hostAccessSnapshot)
-	}
-	s.hostAccessCache[id] = hostAccessSnapshot{record: r, grants: g}
-	return r, g, nil
 }
 
 func (s *storage) list(ctx context.Context) ([]Record, error) {
@@ -443,9 +382,14 @@ type sqlExecutor interface {
 }
 
 func (s *storage) upsert(ctx context.Context, r Record) error {
-	return s.upsertRecord(ctx, s.db, r)
+	if err := s.upsertRecord(ctx, s.db, r); err != nil {
+		return err
+	}
+	s.hostAccessChanged(ctx)
+	return nil
 }
 
+// Transactional upserts run inside saveGrants, which invalidates after commit.
 func (s *storage) upsertRecord(ctx context.Context, db sqlExecutor, r Record) error {
 	now := s.now().Unix()
 	sealedURL, err := config.SealWith(s.sealer, r.SourceURL, "plugins_installed", "source_url", r.ID)
@@ -472,6 +416,7 @@ func (s *storage) setRolesOff(ctx context.Context, id string, off []Capability) 
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	s.hostAccessChanged(ctx)
 	return nil
 }
 
@@ -603,7 +548,11 @@ func (s *storage) saveGrants(ctx context.Context, r Record, g *Grants, previous 
 			return 0, err
 		}
 	}
-	return dropped, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	s.hostAccessChanged(ctx)
+	return dropped, nil
 }
 
 type settingsRow struct {
@@ -640,6 +589,7 @@ func (s *storage) invalidateSettings() {
 
 func (s *storage) settingsChanged(ctx context.Context) {
 	s.invalidateSettings()
+	s.invalidateHostAccess()
 	if s.publishSettingsChange != nil {
 		s.publishSettingsChange(ctx)
 	}
@@ -1595,12 +1545,16 @@ func (s *storage) logEvent(ctx context.Context, ev Event) {
 
 // purge removes every row a plugin owns.
 func (s *storage) purge(ctx context.Context, plugin string) error {
-	const deleteSettings = `DELETE FROM plugins_settings WHERE plugin=?`
+	const (
+		deleteInstalled = `DELETE FROM plugins_installed WHERE id=?`
+		deleteGrants    = `DELETE FROM plugins_grants WHERE plugin=?`
+		deleteSettings  = `DELETE FROM plugins_settings WHERE plugin=?`
+	)
 	for _, q := range []string{
-		`DELETE FROM plugins_installed WHERE id=?`,
+		deleteInstalled,
 		`DELETE FROM plugins_artifacts WHERE plugin=?`,
 		`DELETE FROM onair_feed_values WHERE plugin=?`,
-		`DELETE FROM plugins_grants WHERE plugin=?`,
+		deleteGrants,
 		deleteSettings,
 		`DELETE FROM plugins_derived_secrets WHERE plugin=?`,
 		`DELETE FROM plugins_setup WHERE plugin=?`,
@@ -1621,7 +1575,12 @@ func (s *storage) purge(ctx context.Context, plugin string) error {
 		if _, err := s.db.ExecContext(ctx, q, plugin); err != nil {
 			return err
 		}
-		if q == deleteSettings {
+		switch q {
+		case deleteInstalled, deleteGrants:
+			// Each delete commits independently. Invalidate even if a later
+			// cleanup step fails.
+			s.hostAccessChanged(ctx)
+		case deleteSettings:
 			defer s.settingsChanged(ctx)
 		}
 	}

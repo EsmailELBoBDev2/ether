@@ -1205,6 +1205,7 @@ WHERE id = ? AND manifest = ?`, p.Manifest.Version, string(p.manifestRaw), strin
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return p, false, err
 	}
+	m.store.hostAccessChanged(ctx)
 	return p, true, nil
 }
 

@@ -79,7 +79,7 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 				if table == "catalog_facet_ids" || table == "catalog_facet_id_queue" {
 					continue
 				}
-				if table != "viewer_policy_epoch" && table != "livetv_channel_epoch" && table != "plugin_host_access_revision" && got[table] != rows {
+				if table != "viewer_policy_epoch" && table != "livetv_channel_epoch" && got[table] != rows {
 					t.Errorf("%s:\n got %q\nwant %q", table, got[table], rows)
 				}
 			}

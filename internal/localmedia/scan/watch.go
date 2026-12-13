@@ -96,52 +96,65 @@ func (w *Watcher) Status(rootID string) RootStatus {
 // scanner Sink.
 func (w *Watcher) Start(ctx context.Context) error {
 	ctx, w.cancel = context.WithCancel(ctx)
-	for _, root := range w.scanner.roots {
-		var rec RootRecord
-		var have bool
-		if w.scanner.State != nil {
-			rec, have, _ = w.scanner.State.RootRecord(root.ID)
-		}
-		st, online := w.scanner.rootOnline(root, rec, have)
-		if !online {
-			continue
-		}
-		if st.Network {
-			st.Polling = true
-			w.setStatus(st)
-			continue
-		}
-		fw, err := fsnotify.NewWatcher()
-		if err != nil {
-			st.Polling = true
-			st.Reason = "file watching is not available, so the folder is checked on a timer"
-			w.setStatus(st)
-			continue
-		}
-		src := fsnotifySource{fw}
-		if err := w.addTree(src, root); err != nil {
-			_ = src.Close()
-			st.Polling = true
-			if isWatchLimit(err) {
-				st.Reason = "the system watch limit was reached, so the folder is checked on a timer"
-			} else {
-				st.Reason = "file watching could not start, so the folder is checked on a timer"
-			}
-			w.setStatus(st)
-			continue
-		}
-		st.Watching = true
-		w.setStatus(st)
-		w.mu.Lock()
-		w.sources[root.ID] = src
-		w.mu.Unlock()
-		w.wg.Add(1)
-		go func() {
-			defer w.wg.Done()
-			w.run(ctx, root, src)
-		}()
+	for _, root := range w.scanner.Roots() {
+		w.startRoot(ctx, root)
 	}
 	return nil
+}
+
+// StartRoot installs an observer for one binding. The caller owns its lifetime.
+func (w *Watcher) StartRoot(ctx context.Context, root Root) {
+	ctx, w.cancel = context.WithCancel(ctx)
+	w.startRoot(ctx, root)
+}
+
+func (w *Watcher) startRoot(ctx context.Context, root Root) {
+	var rec RootRecord
+	var have bool
+	if w.scanner.State != nil {
+		rec, have, _ = w.scanner.State.RootRecord(root.ID)
+	}
+	st, online := w.scanner.rootOnline(root, rec, have)
+	if !online {
+		st.Polling = true
+		w.setStatus(st)
+		return
+	}
+	if st.Network {
+		st.Polling = true
+		w.setStatus(st)
+		return
+	}
+	fw, err := fsnotify.NewWatcher()
+	if err != nil {
+		st.Polling = true
+		st.Reason = "file watching is not available, so the folder is checked on a timer"
+		w.setStatus(st)
+		return
+	}
+	src := fsnotifySource{fw}
+	if err := w.addTree(src, root); err != nil {
+		_ = src.Close()
+		st.Polling = true
+		if isWatchLimit(err) {
+			st.Reason = "the system watch limit was reached, so the folder is checked on a timer"
+		} else {
+			st.Reason = "file watching could not start, so the folder is checked on a timer"
+		}
+		w.setStatus(st)
+		return
+	}
+	st.Watching = true
+	w.setStatus(st)
+	w.mu.Lock()
+	w.sources[root.ID] = src
+	w.mu.Unlock()
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		defer src.Close()
+		w.run(ctx, root, src)
+	}()
 }
 
 func (w *Watcher) setStatus(st RootStatus) {
@@ -171,9 +184,12 @@ func (w *Watcher) Close() {
 func (w *Watcher) addTree(src eventSource, root Root) error {
 	return filepath.WalkDir(root.Path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return err
 		}
 		if !d.IsDir() {
+			if p == root.Path {
+				return errors.New("watch root is not a directory")
+			}
 			return nil
 		}
 		if p != root.Path && (isClutter(d.Name()) || isDiscDir(p)) {
@@ -194,6 +210,22 @@ func (w *Watcher) run(ctx context.Context, root Root, src eventSource) {
 	pending := make(map[string]bool)
 	var timer *time.Timer
 	var timerC <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	fallback := func() {
+		if ctx.Err() != nil {
+			return
+		}
+		st := w.Status(root.ID)
+		st.Watching = false
+		st.Polling = true
+		st.Reason = "file watching hit a problem, so the folder is checked on a timer"
+		w.setStatus(st)
+		_ = w.rescan(ctx, root.ID, "")
+	}
 	arm := func() {
 		if timer == nil {
 			timer = time.NewTimer(w.debounce)
@@ -211,12 +243,10 @@ func (w *Watcher) run(ctx context.Context, root Root, src eventSource) {
 	for {
 		select {
 		case <-ctx.Done():
-			if timer != nil {
-				timer.Stop()
-			}
 			return
 		case ev, ok := <-src.Events():
-			if !ok {
+			if !ok || (filepath.Clean(ev.Name) == filepath.Clean(root.Path) && ev.Op&(fsnotify.Remove|fsnotify.Rename) != 0) {
+				fallback()
 				return
 			}
 			dirAbs := ev.Name
@@ -224,12 +254,9 @@ func (w *Watcher) run(ctx context.Context, root Root, src eventSource) {
 				// New directory: watch it (and any already-present subdirs)
 				// and rescan its parent so new subtrees and disc dirs are seen.
 				if !isClutter(filepath.Base(ev.Name)) && !isDiscDir(ev.Name) {
-					if err := w.addTree(src, Root{ID: root.ID, Path: ev.Name}); err != nil && isWatchLimit(err) {
-						st := w.Status(root.ID)
-						st.Watching = false
-						st.Polling = true
-						st.Reason = "the system watch limit was reached, so the folder is checked on a timer"
-						w.setStatus(st)
+					if err := w.addTree(src, Root{ID: root.ID, Path: ev.Name}); err != nil {
+						fallback()
+						return
 					}
 				}
 				if filepath.Clean(ev.Name) != filepath.Clean(root.Path) {
@@ -244,16 +271,9 @@ func (w *Watcher) run(ctx context.Context, root Root, src eventSource) {
 			}
 			pending[normName(slashClean(filepath.ToSlash(rel)))] = true
 			arm()
-		case _, ok := <-src.Errors():
-			if !ok {
-				return
-			}
-			// Watch errors surface as a fallback to polling.
-			st := w.Status(root.ID)
-			st.Watching = false
-			st.Polling = true
-			st.Reason = "file watching hit a problem, so the folder is checked on a timer"
-			w.setStatus(st)
+		case <-src.Errors():
+			fallback()
+			return
 		case <-timerC:
 			dirs := pending
 			pending = make(map[string]bool)

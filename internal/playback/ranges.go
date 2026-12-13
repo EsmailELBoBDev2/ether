@@ -168,6 +168,9 @@ func (l *lazyHeaderWriter) Flush() {
 }
 
 func (l *lazyHeaderWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
 	if !l.wrote {
 		l.wrote = true
 		l.w.WriteHeader(l.status)
@@ -186,63 +189,80 @@ func serveSingleRangeBody(w http.ResponseWriter, r *http.Request, status int, st
 	}
 	lw := &lazyHeaderWriter{w: w, status: status}
 	err := body(lw, start, length)
-	if !lw.wrote {
-		if err == nil {
+	if lw.wrote || err == nil || errors.Is(err, context.Canceled) && r.Context().Err() == nil {
+		if !lw.wrote {
+			// A superseded single read ends the advertised representation early.
 			w.WriteHeader(status)
-			return nil
 		}
-		if r.Context().Err() != nil {
-			if r.Header.Get("Range") != "" {
-				h := w.Header()
-				h.Del("Content-Range")
-				h.Del("Content-Length")
-				h.Set("Cache-Control", "no-store")
-				w.WriteHeader(http.StatusServiceUnavailable)
-			}
-			return err
-		}
-		if errors.Is(err, context.Canceled) {
-			// A superseded read ends its already-advertised representation
-			// early without reporting that the source itself failed.
-			w.WriteHeader(status)
-			return err
-		}
-		h := w.Header()
-		h.Del("Content-Range")
-		h.Del("Content-Length")
-		h.Set("Cache-Control", "no-store")
-		if code, status, message := frontend.PlaybackSourceProblem(err, r.Header.Get("Accept-Language")); code == frontend.PlaybackCapacityCode {
-			h.Set("X-Ether-Media-Error", code)
-			h.Set("Retry-After", "5")
-			http.Error(w, message, status)
-			return err
-		}
-		if until := core.SourceRetryAt(err); until.After(time.Now()) {
-			seconds := (time.Until(until) + time.Second - 1) / time.Second
-			h.Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
-			if !frontend.WritePlaybackSourceProblem(w, err, r.Header.Get("Accept-Language")) {
-				http.Error(w, frontend.PlaybackUnavailableMessage(r.Header.Get("Accept-Language")), http.StatusServiceUnavailable)
-			}
-			return err
-		}
-		if errors.Is(err, errStartupSourceUnavailable) {
-			http.Error(w, errStartupSourceUnavailable.Error(), http.StatusBadGateway)
-			return err
-		}
-		if errors.Is(err, errEndResponse) {
-			http.Error(w, "source changed; restart playback", http.StatusConflict)
-			return err
-		}
-		if errors.Is(err, core.ErrOriginalLost) {
-			h.Set("X-Ether-Playback-Error", "original_lost")
-			w.WriteHeader(http.StatusConflict)
-			return err
-		}
-		h.Set("Retry-After", "2")
-		http.Error(w, "media source temporarily unavailable", http.StatusServiceUnavailable)
 		return err
 	}
+	writeUncommittedRangeError(w, r, err)
 	return err
+}
+
+func writeUncommittedRangeError(w http.ResponseWriter, r *http.Request, err error) {
+	h := w.Header()
+	h.Del("Content-Range")
+	h.Del("Content-Length")
+	h.Del("Content-Type")
+	h.Set("Cache-Control", "no-store")
+	if r.Context().Err() != nil {
+		if r.Header.Get("Range") != "" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		return
+	}
+	language := r.Header.Get("Accept-Language")
+	if code, status, message := frontend.PlaybackSourceProblem(err, language); code == frontend.PlaybackCapacityCode {
+		h.Set("X-Ether-Media-Error", code)
+		h.Set("Retry-After", "5")
+		http.Error(w, message, status)
+		return
+	}
+	if until := core.SourceRetryAt(err); until.After(time.Now()) {
+		seconds := (time.Until(until) + time.Second - 1) / time.Second
+		h.Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
+		if !frontend.WritePlaybackSourceProblem(w, err, language) {
+			http.Error(w, frontend.PlaybackUnavailableMessage(language), http.StatusServiceUnavailable)
+		}
+		return
+	}
+	switch {
+	case errors.Is(err, errStartupSourceUnavailable):
+		http.Error(w, errStartupSourceUnavailable.Error(), http.StatusBadGateway)
+	case errors.Is(err, errEndResponse):
+		http.Error(w, "source changed; restart playback", http.StatusConflict)
+	case errors.Is(err, core.ErrOriginalLost):
+		h.Set("X-Ether-Playback-Error", "original_lost")
+		w.WriteHeader(http.StatusConflict)
+	default:
+		h.Set("Retry-After", "2")
+		http.Error(w, "media source temporarily unavailable", http.StatusServiceUnavailable)
+	}
+}
+
+// multipartRangeWriter starts a MIME part only when media is ready to write.
+type multipartRangeWriter struct {
+	multipart *multipart.Writer
+	header    textproto.MIMEHeader
+	part      io.Writer
+	remaining int64
+}
+
+func (p *multipartRangeWriter) Write(b []byte) (int, error) {
+	if len(b) == 0 {
+		return 0, nil
+	}
+	if p.part == nil {
+		part, err := p.multipart.CreatePart(p.header)
+		if err != nil {
+			return 0, err
+		}
+		p.part = part
+	}
+	n, err := p.part.Write(b)
+	p.remaining -= int64(n)
+	return n, err
 }
 
 // serveRepresentation answers GET and HEAD with full Range and If-Range
@@ -299,26 +319,39 @@ func serveRepresentation(w http.ResponseWriter, r *http.Request, rep representat
 		return serveSingleRangeBody(w, r, http.StatusPartialContent, br.start, br.length, rep.deferStatusOnZeroRead, rep.body)
 	}
 
-	mw := multipart.NewWriter(w)
+	lw := &lazyHeaderWriter{w: w, status: http.StatusPartialContent}
+	mw := multipart.NewWriter(lw)
 	h.Set("Content-Type", "multipart/byteranges; boundary="+mw.Boundary())
 	h.Del("Content-Length")
-	w.WriteHeader(http.StatusPartialContent)
 	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusPartialContent)
 		return nil
 	}
 	for _, br := range ranges {
-		pw, err := mw.CreatePart(textproto.MIMEHeader{
-			"Content-Type":  {ctype},
-			"Content-Range": {br.contentRange(rep.size)},
-		})
-		if err != nil {
-			return err
+		part := &multipartRangeWriter{
+			multipart: mw,
+			header: textproto.MIMEHeader{
+				"Content-Type":  {ctype},
+				"Content-Range": {br.contentRange(rep.size)},
+			},
+			remaining: br.length,
 		}
-		if err := rep.body(pw, br.start, br.length); err != nil {
+		err := rep.body(part, br.start, br.length)
+		if err == nil && part.remaining != 0 {
+			err = io.ErrUnexpectedEOF
+		}
+		if err != nil {
+			if lw.wrote {
+				panic(http.ErrAbortHandler)
+			}
+			writeUncommittedRangeError(w, r, err)
 			return err
 		}
 	}
-	return mw.Close()
+	if err := mw.Close(); err != nil {
+		panic(http.ErrAbortHandler)
+	}
+	return nil
 }
 
 // sourceMIME returns a MediaSource's declared MIME type when it implements

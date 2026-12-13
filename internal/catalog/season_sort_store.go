@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"context"
+	"database/sql"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -32,6 +34,19 @@ func init() {
 	const sqliteNow = "CAST(strftime('%s','now') AS INTEGER)"
 	const pgNow = "EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)"
 	const cols = "type,show_key,season,released_ts,adult"
+	store.RegisterRestore(component, func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		if store.RestoreSourceVersion(ctx, component) >= 1 {
+			return nil, nil
+		}
+		return func(ctx context.Context, tx *sql.Tx) error {
+			asOf := sqliteNow
+			if store.RestoreDialect(ctx) == store.Postgres {
+				asOf = pgNow
+			}
+			_, err := tx.ExecContext(ctx, seasonSortRebuild(asOf))
+			return err
+		}, nil
+	})
 	sqliteRefresh := func(row string) string {
 		return "UPDATE catalog_titles SET " + seasonSortValues(sqliteNow) +
 			" WHERE type='season' AND show_key=" + row + ".show_key AND season=" + row +
@@ -68,13 +83,17 @@ CREATE TRIGGER catalog_season_sort_change AFTER INSERT OR DELETE OR UPDATE OF `+
 `)
 }
 
-// Group the backfill once. On a new index without statistics a correlated
-// lookup can otherwise choose to read all episodes for every season.
 func seasonSortBackfill(integer, asOf string) string {
 	return `
 ALTER TABLE catalog_titles ADD COLUMN season_added_ts ` + integer + ` NOT NULL DEFAULT 0;
 ALTER TABLE catalog_titles ADD COLUMN season_premiere_ts ` + integer + ` NOT NULL DEFAULT 0;
-WITH aired AS (
+` + seasonSortRebuild(asOf) + seasonSortIndexes
+}
+
+// Group the backfill once. On a new index without statistics a correlated
+// lookup can otherwise choose to read all episodes for every season.
+func seasonSortRebuild(asOf string) string {
+	return `WITH aired AS (
  SELECT show_key,season,MAX(released_ts) AS latest,MIN(CASE WHEN adult=0 THEN released_ts END) AS earliest
  FROM catalog_titles WHERE type='episode' AND release_known=1 AND released_ts<=` + asOf + `
  GROUP BY show_key,season
@@ -85,5 +104,5 @@ WITH aired AS (
 )
 UPDATE catalog_titles SET season_added_ts=dates.added,season_premiere_ts=dates.premiere
  FROM dates WHERE catalog_titles.key=dates.key AND (dates.added<>0 OR dates.premiere<>0);
-` + seasonSortIndexes
+`
 }

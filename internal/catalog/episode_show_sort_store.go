@@ -1,18 +1,38 @@
 package catalog
 
-import "github.com/braedonsaunders/ether/internal/store"
+import (
+	"context"
+	"database/sql"
+
+	"github.com/braedonsaunders/ether/internal/store"
+)
 
 const episodeShowSortSchema = `
 ALTER TABLE catalog_titles ADD COLUMN episode_show_sort_title TEXT NOT NULL DEFAULT '';
-UPDATE catalog_titles AS e SET episode_show_sort_title=s.sort_title
- FROM catalog_titles s WHERE e.type='episode' AND s.type='show' AND s.key=e.show_key AND s.sort_title<>'';
+` + episodeShowSortBackfill + `
 CREATE INDEX catalog_episode_show_title_asc ON catalog_titles(episode_show_sort_title,key) WHERE type='episode' AND adult=0;
 CREATE INDEX catalog_episode_show_title_desc ON catalog_titles(episode_show_sort_title DESC,key) WHERE type='episode' AND adult=0;
+`
+
+const episodeShowSortBackfill = `
+UPDATE catalog_titles AS e SET episode_show_sort_title=s.sort_title
+ FROM catalog_titles s WHERE e.type='episode' AND s.type='show' AND s.key=e.show_key AND s.sort_title<>'';
 `
 
 func init() {
 	const component = "catalog_episode_show_sort"
 	store.RegisterAfter(component, "catalog")
+	store.RegisterRestore(component, func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		if store.RestoreSourceVersion(ctx, component) >= 1 {
+			return nil, nil
+		}
+		// Logical imports suspend triggers, so old rows need the same
+		// backfill as an in-place upgrade.
+		return func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, episodeShowSortBackfill)
+			return err
+		}, nil
+	})
 	const refreshEpisode = `
  UPDATE catalog_titles SET episode_show_sort_title=COALESCE(
   (SELECT sort_title FROM catalog_titles WHERE key=NEW.show_key AND type='show'),'')

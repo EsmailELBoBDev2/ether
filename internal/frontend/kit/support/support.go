@@ -143,11 +143,11 @@ func sampleable(protocol string, r *http.Request) bool {
 
 func summarize(raw []byte, truncated bool, encoding string) *diagnostics.ResponseSummary {
 	if truncated {
-		return &diagnostics.ResponseSummary{Truncated: true}
+		return &diagnostics.ResponseSummary{BodyIncomplete: true, Truncated: true}
 	}
 	raw, ok := DecodeResponseBody(raw, encoding)
 	if !ok {
-		return &diagnostics.ResponseSummary{Truncated: true}
+		return &diagnostics.ResponseSummary{BodyIncomplete: true, Truncated: true}
 	}
 	var doc map[string]json.RawMessage
 	if json.Unmarshal(raw, &doc) != nil {
@@ -156,7 +156,7 @@ func summarize(raw []byte, truncated bool, encoding string) *diagnostics.Respons
 			return &diagnostics.ResponseSummary{Decision: "failed", ErrorCode: strings.TrimSpace(string(raw))}
 		}
 		var list []json.RawMessage
-		if json.Unmarshal(raw, &list) != nil {
+		if json.Unmarshal(raw, &list) != nil || list == nil {
 			return nil
 		}
 		doc = map[string]json.RawMessage{"items": raw}
@@ -191,10 +191,10 @@ func summarize(raw []byte, truncated bool, encoding string) *diagnostics.Respons
 			DirectStream bool `json:"SupportsDirectStream"`
 			Transcode    bool `json:"SupportsTranscoding"`
 		}
-		if json.Unmarshal(raw, &sources) == nil {
+		if json.Unmarshal(raw, &sources) == nil && sources != nil {
 			matched = true
-			out.Size = len(sources)
-			out.ItemCount = len(sources)
+			out.Size = new(len(sources))
+			out.ItemCount = new(len(sources))
 			if len(sources) > 0 {
 				switch {
 				case sources[0].DirectPlay:
@@ -221,17 +221,14 @@ func summarize(raw []byte, truncated bool, encoding string) *diagnostics.Respons
 	}
 	var list []json.RawMessage
 	for _, key := range []string{"Items", "items", "metas", "streams", "results", "playlists"} {
-		if v, ok := doc[key]; ok && json.Unmarshal(v, &list) == nil {
-			break
+		if v, ok := doc[key]; ok {
+			var items []json.RawMessage
+			if json.Unmarshal(v, &items) == nil && items != nil {
+				list = items
+				break
+			}
 		}
 	}
-	if list == nil {
-		if matched {
-			return out
-		}
-		return nil
-	}
-	out.Size, out.ItemCount = len(list), len(list)
 	if raw, ok := doc["page"]; ok {
 		var page struct {
 			HasMore *bool `json:"has_more"`
@@ -242,13 +239,20 @@ func summarize(raw []byte, truncated bool, encoding string) *diagnostics.Respons
 	}
 	for _, key := range []string{"TotalRecordCount", "totalRecordCount", "total"} {
 		if raw, ok := doc[key]; ok {
-			var n int
-			if json.Unmarshal(raw, &n) == nil {
-				out.TotalSize = &n
+			var n *int
+			if json.Unmarshal(raw, &n) == nil && n != nil {
+				out.TotalSize = n
 				break
 			}
 		}
 	}
+	if list == nil {
+		if matched || out.TotalSize != nil || out.More != nil {
+			return out
+		}
+		return nil
+	}
+	out.Size, out.ItemCount = new(len(list)), new(len(list))
 	for _, raw := range list {
 		var item struct {
 			Name  string            `json:"Name"`
@@ -265,8 +269,8 @@ func summarize(raw []byte, truncated bool, encoding string) *diagnostics.Respons
 			if title != "" {
 				out.Items = append(out.Items, title)
 			}
-			if item.Items != nil && len(out.Hubs) < 64 {
-				hub := diagnostics.HubSummary{Identifier: item.ID, Title: title, Type: item.Type, Size: len(item.Items), ItemCount: len(item.Items)}
+			if item.Items != nil {
+				hub := diagnostics.HubSummary{Identifier: item.ID, Title: title, Type: item.Type, Size: new(len(item.Items)), ItemCount: new(len(item.Items))}
 				for _, child := range item.Items {
 					var c struct {
 						Name  string `json:"name"`
@@ -279,21 +283,13 @@ func summarize(raw []byte, truncated bool, encoding string) *diagnostics.Respons
 							hub.Items = append(hub.Items, c.Name)
 						}
 					}
-					if len(hub.Items) >= 64 {
-						break
-					}
 				}
 				out.Hubs = append(out.Hubs, hub)
 			}
 		}
-		if len(out.Items) >= 64 {
-			if len(list) > 64 {
-				out.Truncated = true
-			}
-			break
-		}
 	}
-	return out
+	projected := out.LimitSamples()
+	return &projected
 }
 
 // DecodeResponseBody decodes a captured response, bounding decompressed gzip

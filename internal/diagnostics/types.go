@@ -122,29 +122,40 @@ type Event struct {
 
 type ResponseSummary struct {
 	// Manifest contains bounded, allowlisted DASH facts; never raw URLs or tokens.
-	Manifest     []string     `json:"manifest,omitempty"`
-	Size         int          `json:"size"`
-	ItemCount    int          `json:"itemCount,omitempty"`
-	ChapterCount *int         `json:"chapterCount,omitempty"`
-	Decision     string       `json:"decision,omitempty"`
-	ErrorCode    string       `json:"errorCode,omitempty"`
-	Error        string       `json:"error,omitempty"`
-	TotalSize    *int         `json:"totalSize,omitempty"`
-	More         *bool        `json:"more,omitempty"`
-	Items        []string     `json:"items,omitempty"`
-	Hubs         []HubSummary `json:"hubs,omitempty"`
-	Truncated    bool         `json:"truncated,omitempty"`
+	Manifest []string `json:"manifest,omitempty"`
+	// Nil counts mean the response did not establish a count.
+	Size            *int         `json:"size,omitempty"`
+	ItemCount       *int         `json:"itemCount,omitempty"`
+	HubCount        *int         `json:"hubCount,omitempty"`
+	ChapterCount    *int         `json:"chapterCount,omitempty"`
+	Decision        string       `json:"decision,omitempty"`
+	ErrorCode       string       `json:"errorCode,omitempty"`
+	Error           string       `json:"error,omitempty"`
+	TotalSize       *int         `json:"totalSize,omitempty"`
+	More            *bool        `json:"more,omitempty"`
+	Items           []string     `json:"items,omitempty"`
+	Hubs            []HubSummary `json:"hubs,omitempty"`
+	BodyIncomplete  bool         `json:"bodyIncomplete,omitempty"`
+	HubsTruncated   bool         `json:"hubsTruncated,omitempty"`
+	TitlesTruncated bool         `json:"titlesTruncated,omitempty"`
+	// Truncated summarizes all limits for archive readers of the original flag.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 type HubSummary struct {
-	Identifier string   `json:"identifier"`
-	Title      string   `json:"title,omitempty"`
-	Style      string   `json:"style,omitempty"`
-	Type       string   `json:"type,omitempty"`
-	Size       int      `json:"size"`
-	More       bool     `json:"more"`
-	ItemCount  int      `json:"itemCount"`
-	Items      []string `json:"items,omitempty"`
+	Identifier      string   `json:"identifier"`
+	Title           string   `json:"title,omitempty"`
+	Style           string   `json:"style,omitempty"`
+	Type            string   `json:"type,omitempty"`
+	Size            *int     `json:"size,omitempty"`
+	More            bool     `json:"more"`
+	ItemCount       *int     `json:"itemCount,omitempty"`
+	Items           []string `json:"items,omitempty"`
+	TitlesTruncated bool     `json:"titlesTruncated,omitempty"`
+}
+
+func (r ResponseSummary) incompleteBody() bool {
+	return r.BodyIncomplete || (r.Truncated && !r.HubsTruncated && !r.TitlesTruncated)
 }
 
 // Candidate is a bounded, URL-free source fact.

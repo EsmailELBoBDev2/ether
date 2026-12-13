@@ -114,41 +114,79 @@ func reportResponse(e exportEvent) string {
 	if len(r.Manifest) > 0 {
 		return "DASH: " + strings.Join(r.Manifest, "; ")
 	}
-	if len(r.Hubs) > 0 {
+	if r.Decision != "" {
+		parts = append(parts, r.Decision)
+	}
+	if r.HubCount != nil || len(r.Hubs) > 0 {
+		rows := len(r.Hubs)
+		if r.HubCount != nil {
+			rows = *r.HubCount
+		}
+		label := "rows"
+		if rows == 1 {
+			label = "row"
+		}
+		if e.Route == "/hubs/promoted" {
+			label = "promoted " + label
+		}
+		parts = append(parts, fmt.Sprintf("%d %s", rows, label))
 		heroes := 0
 		for _, h := range r.Hubs {
 			if strings.EqualFold(h.Style, "hero") {
 				heroes++
 			}
 		}
-		label := "rows"
-		if len(r.Hubs) == 1 {
-			label = "row"
-		}
-		if e.Route == "/hubs/promoted" {
-			label = "promoted " + label
-		}
 		heroLabel := "heroes"
 		if heroes == 1 {
 			heroLabel = "hero"
 		}
-		parts = append(parts, fmt.Sprintf("%d %s, %d %s", len(r.Hubs), label, heroes, heroLabel))
-	} else if r.Decision != "" {
-		parts = append(parts, r.Decision)
-	} else {
-		itemLabel := "items"
-		if r.ItemCount == 1 {
-			itemLabel = "item"
+		qualifier := ""
+		if r.HubsTruncated {
+			qualifier = " in the sample"
 		}
-		parts = append(parts, fmt.Sprintf("container size %d, %d direct %s", r.Size, r.ItemCount, itemLabel))
+		parts = append(parts, fmt.Sprintf("%d %s%s", heroes, heroLabel, qualifier))
 	}
+	parts = append(parts, reportResponseCounts(r)...)
 	if r.ErrorCode != "" {
 		parts = append(parts, "error "+r.ErrorCode)
 	}
-	if r.Truncated {
-		parts = append(parts, "summary truncated")
+	parts = append(parts, reportSampleLimits(r)...)
+	if len(parts) == 0 {
+		return "No response counts were recorded"
 	}
 	return strings.Join(parts, "; ")
+}
+
+func appendReportCount(parts []string, count *int, format string) []string {
+	if count != nil {
+		parts = append(parts, fmt.Sprintf(format, *count))
+	}
+	return parts
+}
+
+func reportResponseCounts(r *ResponseSummary) []string {
+	parts := appendReportCount(nil, r.Size, "container size %d")
+	parts = appendReportCount(parts, r.ItemCount, "%d direct items")
+	parts = appendReportCount(parts, r.ChapterCount, "%d chapters")
+	parts = appendReportCount(parts, r.TotalSize, "total %d")
+	if r.More != nil {
+		parts = append(parts, fmt.Sprintf("more %t", *r.More))
+	}
+	return parts
+}
+
+func reportSampleLimits(r *ResponseSummary) []string {
+	var parts []string
+	if r.incompleteBody() {
+		parts = append(parts, "response body was incomplete")
+	}
+	if r.HubsTruncated {
+		parts = append(parts, "some rows were omitted")
+	}
+	if r.TitlesTruncated {
+		parts = append(parts, "some item titles were omitted")
+	}
+	return parts
 }
 
 func reportBudget(e exportEvent) string {
@@ -207,10 +245,10 @@ func reportOverview(rows []reportRow, findings []Finding) []string {
 		}
 		for _, hub := range row.event.Response.Hubs {
 			if strings.Contains(strings.ToLower(hub.Identifier), "continue") {
-				if row.event.Response.Truncated {
+				if row.event.Response.incompleteBody() || hub.ItemCount == nil {
 					sentences = append(sentences, fmt.Sprintf("Continue Watching appeared in request #%d, but its response summary was truncated.", row.line))
 				} else {
-					sentences = append(sentences, fmt.Sprintf("Continue Watching returned %d items in request #%d.", hub.ItemCount, row.line))
+					sentences = append(sentences, fmt.Sprintf("Continue Watching returned %d items in request #%d.", *hub.ItemCount, row.line))
 				}
 				foundContinue = true
 				break

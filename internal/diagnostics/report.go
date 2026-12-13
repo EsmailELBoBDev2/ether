@@ -79,7 +79,7 @@ func analyzeJournal(body string) ([]reportRow, []Finding) {
 		q, _ := url.ParseQuery(e.Query)
 		for _, h := range e.Response.Hubs {
 			id := strings.ToLower(h.Identifier)
-			if strings.Contains(id, "continue") && h.ItemCount == 0 && !e.Response.Truncated {
+			if strings.Contains(id, "continue") && h.ItemCount != nil && *h.ItemCount == 0 && !e.Response.incompleteBody() {
 				empty = append(empty, row.line)
 			}
 			if strings.EqualFold(h.Style, "hero") && !strings.Contains(id, "continue") {
@@ -273,22 +273,19 @@ func reportMarkdown(rows []reportRow, findings []Finding, extra []archived) []by
 		if e.Response.Error != "" {
 			fmt.Fprintf(&b, "  - Error: %s.\n", strconv.Quote(e.Response.Error))
 		}
-		fmt.Fprintf(&b, "  - Container size %d", e.Response.Size)
-		if e.Response.ItemCount > 0 || len(e.Response.Hubs) == 0 {
-			fmt.Fprintf(&b, ", %d direct items", e.Response.ItemCount)
+		details := append(reportResponseCounts(e.Response), reportSampleLimits(e.Response)...)
+		if len(details) > 0 {
+			fmt.Fprintf(&b, "  - %s.\n", strings.Join(details, ", "))
 		}
-		if e.Response.TotalSize != nil {
-			fmt.Fprintf(&b, ", total %d", *e.Response.TotalSize)
-		}
-		if e.Response.More != nil {
-			fmt.Fprintf(&b, ", more %t", *e.Response.More)
-		}
-		if e.Response.Truncated {
-			b.WriteString(" (summary truncated)")
-		}
-		b.WriteString(".\n")
 		for _, h := range e.Response.Hubs {
-			fmt.Fprintf(&b, "  - Hub %s: style %s, type %s, size %d, %d items, more %t.\n", strconv.Quote(h.Identifier), strconv.Quote(h.Style), strconv.Quote(h.Type), h.Size, h.ItemCount, h.More)
+			fields := []string{fmt.Sprintf("style %q", h.Style), fmt.Sprintf("type %q", h.Type)}
+			fields = appendReportCount(fields, h.Size, "size %d")
+			fields = appendReportCount(fields, h.ItemCount, "%d items")
+			fields = append(fields, fmt.Sprintf("more %t", h.More))
+			if h.TitlesTruncated {
+				fields = append(fields, "some item titles were omitted")
+			}
+			fmt.Fprintf(&b, "  - Hub %q: %s.\n", h.Identifier, strings.Join(fields, ", "))
 			for _, title := range h.Items {
 				fmt.Fprintf(&b, "  - item: %s\n", strconv.Quote(title))
 			}

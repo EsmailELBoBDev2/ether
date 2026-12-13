@@ -799,10 +799,7 @@ func (s *sharedCache) evictTarget(id string, expire, watermarked bool, need int6
 	if closed {
 		return false, 0, ErrClosed
 	}
-	var prot map[string]bool
-	if id == "" {
-		prot, _ = s.c.protected()
-	}
+	prot, _ := s.c.protected()
 	s.c.evictMu.Lock()
 	defer s.c.evictMu.Unlock()
 	var floorCap int64
@@ -812,9 +809,6 @@ func (s *sharedCache) evictTarget(id string, expire, watermarked bool, need int6
 	}
 	if !blocked {
 		s.flushPendingTouches()
-	}
-	if id != "" {
-		prot = s.c.refreshProtection()
 	}
 	ctx, cancel := s.context()
 	defer cancel()

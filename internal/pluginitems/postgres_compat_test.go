@@ -106,20 +106,20 @@ func TestPostgresCompatQueries(t *testing.T) {
 		t.Fatalf("libraryHasAtMostItems = (%v, %v), want (true, nil)", small, err)
 	}
 
-	// Exercise all 6 WITH RECURSIVE large-library helpers (smallLib=false).
+	// Exercise scoped numeric aggregation and the large-library text and people helpers.
 	itemWhere := `i.library_id = ? AND i.level = ?`
 	itemArgs := []any{int64(libID), "movie"}
-	if yrs, err := s.scanEnvelopeYearCounts(ctx, libID, itemWhere, itemArgs, false); err != nil || len(yrs) != 2 {
-		t.Fatalf("scanEnvelopeYearCounts(large) = (%d, %v), want 2", len(yrs), err)
+	if yrs, err := s.scanEnvelopeYearCounts(ctx, itemWhere, itemArgs); err != nil || len(yrs) != 2 {
+		t.Fatalf("scanEnvelopeYearCounts = (%d, %v), want 2", len(yrs), err)
 	}
-	if rats, err := s.scanEnvelopeRatingCounts(ctx, libID, itemWhere, itemArgs, false); err != nil || len(rats) != 2 {
-		t.Fatalf("scanEnvelopeRatingCounts(large) = (%d, %v), want 2", len(rats), err)
+	if rats, err := numericFacetSummary(ctx, s.db, envelopeNumericFacet("i.rating", "i.rating > 0", itemWhere, itemArgs), false, floatFacetRanges); err != nil || len(rats) != 2 {
+		t.Fatalf("numericFacetSummary(rating) = (%d, %v), want 2", len(rats), err)
 	}
-	if ints, err := s.scanFieldIntCounts(ctx, "runtime", itemWhere, itemWhere, itemArgs, false); err != nil || len(ints) != 2 {
-		t.Fatalf("scanFieldIntCounts(large) = (%d, %v), want 2", len(ints), err)
+	if ints, _, err := numericFacetPage[int64](ctx, s.db, declaredNumericFacet("runtime", "int", itemWhere, itemArgs), nil, true, 0, 3); err != nil || len(ints) != 2 {
+		t.Fatalf("numericFacetPage(runtime) = (%d, %v), want 2", len(ints), err)
 	}
-	if flts, err := s.scanFieldFloatCounts(ctx, "score", itemWhere, itemWhere, itemArgs, false); err != nil || len(flts) != 2 {
-		t.Fatalf("scanFieldFloatCounts(large) = (%d, %v), want 2", len(flts), err)
+	if flts, _, err := numericFacetPage[float64](ctx, s.db, declaredNumericFacet("score", "float", itemWhere, itemArgs), nil, true, 0, 3); err != nil || len(flts) != 2 {
+		t.Fatalf("numericFacetPage(score) = (%d, %v), want 2", len(flts), err)
 	}
 	if txts, err := s.scanFieldTextCountsLarge(ctx, "genre", itemWhere, itemArgs, 2001); err != nil || len(txts) != 2 {
 		t.Fatalf("scanFieldTextCountsLarge = (%d, %v), want 2", len(txts), err)
@@ -318,9 +318,9 @@ func TestPostgresCompatQueries(t *testing.T) {
 		}
 		tWhere := `i.library_id = ? AND i.level = ?`
 		tArgs := []any{int64(tallyLibID), "film"}
-		relBuckets, err := s.scanEnvelopeReleasedBuckets(ctx, tallyLibID, tWhere, tArgs, false)
+		relBuckets, err := s.scanEnvelopeReleasedBuckets(ctx, tWhere, tArgs)
 		if err != nil || len(relBuckets) != 3 {
-			t.Fatalf("scanEnvelopeReleasedBuckets(large) = (%+v, %v), want 3 year buckets", relBuckets, err)
+			t.Fatalf("scanEnvelopeReleasedBuckets = (%+v, %v), want 3 year buckets", relBuckets, err)
 		}
 		spanDefs := []intSpanDef{
 			{id: "0..100", label: "Short", lo: 0, hi: 100},

@@ -1732,7 +1732,7 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 
 	if fieldKey == "decade" {
 		if _, hasDeclared := fieldsByKey["decade"]; !hasDeclared {
-			years, err := s.scanEnvelopeYearCounts(ctx, libraryID, itemWhere, itemArgs, smallLib)
+			years, err := s.scanEnvelopeYearCounts(ctx, itemWhere, itemArgs)
 			if err != nil {
 				return nil, err
 			}
@@ -1742,25 +1742,19 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 
 	if base, ok := libraryfilter.SplitDateDecadeFacet(fieldKey); ok {
 		if fd, exists := fieldsByKey[base]; exists && fd.typ == "date" {
-			return s.scanDateFieldBuckets(ctx, base, itemWhere, itemArgs, true)
+			return s.scanDateFieldBuckets(ctx, base, numericFieldItemWhere(smallLib, itemWhere, fieldDrivenWhere), itemArgs, true)
 		}
 	}
 
 	switch fieldKey {
 	case "year":
-		vals, err := s.scanEnvelopeYearCounts(ctx, libraryID, itemWhere, itemArgs, smallLib)
-		if err != nil {
-			return nil, err
-		}
-		return bucketIntValues(vals, true), nil
+		scope := envelopeNumericFacet("i.year", "i.year > 0", itemWhere, itemArgs)
+		return numericFacetSummary(ctx, s.db, scope, true, intFacetRanges)
 	case "released":
-		return s.scanEnvelopeReleasedBuckets(ctx, libraryID, itemWhere, itemArgs, smallLib)
+		return s.scanEnvelopeReleasedBuckets(ctx, itemWhere, itemArgs)
 	case "rating":
-		vals, err := s.scanEnvelopeRatingCounts(ctx, libraryID, itemWhere, itemArgs, smallLib)
-		if err != nil {
-			return nil, err
-		}
-		return bucketFloatValues(vals), nil
+		scope := envelopeNumericFacet("i.rating", "i.rating > 0", itemWhere, itemArgs)
+		return numericFacetSummary(ctx, s.db, scope, false, floatFacetRanges)
 	}
 
 	fd, found := fieldsByKey[fieldKey]
@@ -1773,7 +1767,7 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 	args := append(append([]any(nil), itemArgs...), fieldKey)
 	switch fieldType {
 	case "date":
-		return s.scanDateFieldBuckets(ctx, fieldKey, itemWhere, itemArgs, false)
+		return s.scanDateFieldBuckets(ctx, fieldKey, numericFieldItemWhere(smallLib, itemWhere, fieldDrivenWhere), itemArgs, false)
 	case "duration":
 		if smallLib {
 			vals, err := s.scanIntFacetCounts(ctx, `SELECT f.v_int, COUNT(*) FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref = f.item_ref WHERE `+itemWhere+` AND f.field = ? AND (f.v_text = '' OR f.v_int <> 0) AND f.v_int >= 0 GROUP BY f.v_int`, args)
@@ -1784,17 +1778,11 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 		}
 		return s.scanDurationBucketsLarge(ctx, fieldKey, fieldDrivenWhere, itemArgs)
 	case "int":
-		vals, err := s.scanFieldIntCounts(ctx, fieldKey, itemWhere, fieldDrivenWhere, itemArgs, smallLib)
-		if err != nil {
-			return nil, err
-		}
-		return bucketIntValues(vals, false), nil
+		scope := declaredNumericFacet(fieldKey, fieldType, numericFieldItemWhere(smallLib, itemWhere, fieldDrivenWhere), itemArgs)
+		return numericFacetSummary(ctx, s.db, scope, false, intFacetRanges)
 	case "float":
-		vals, err := s.scanFieldFloatCounts(ctx, fieldKey, itemWhere, fieldDrivenWhere, itemArgs, smallLib)
-		if err != nil {
-			return nil, err
-		}
-		return bucketFloatValues(vals), nil
+		scope := declaredNumericFacet(fieldKey, fieldType, numericFieldItemWhere(smallLib, itemWhere, fieldDrivenWhere), itemArgs)
+		return numericFacetSummary(ctx, s.db, scope, false, floatFacetRanges)
 	case "people":
 		if policy.Passive() && libTally.active {
 			if err := s.requirePersonTallies(ctx, libraryID); err != nil {
@@ -1945,31 +1933,9 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 	}
 }
 
-func (s *Service) scanEnvelopeYearCounts(ctx context.Context, libraryID core.LibraryID, itemWhere string, itemArgs []any, smallLib bool) ([]intFacetPair, error) {
-	if smallLib {
-		return s.scanIntFacetCounts(ctx, `SELECT i.year, COUNT(*) FROM plugin_items i WHERE `+itemWhere+` AND i.year > 0 GROUP BY i.year ORDER BY i.year ASC`, itemArgs)
-	}
-	qArgs := make([]any, 0, 2+len(itemArgs))
-	qArgs = append(qArgs, int64(libraryID), int64(libraryID))
-	qArgs = append(qArgs, itemArgs...)
-	return s.scanIntFacetCounts(ctx, `
-WITH RECURSIVE distinct_years(y, n) AS (
-	SELECT (SELECT i.year FROM plugin_items i WHERE i.library_id = ? AND i.year > 0 ORDER BY i.year DESC LIMIT 1), 1
-	UNION ALL
-	SELECT (SELECT i.year FROM plugin_items i WHERE i.library_id = ? AND i.year > 0 AND i.year < distinct_years.y ORDER BY i.year DESC LIMIT 1), distinct_years.n + 1
-	FROM distinct_years
-	WHERE distinct_years.y IS NOT NULL AND distinct_years.n < 300
-)
-SELECT y, (
-	SELECT COUNT(*) FROM (
-		SELECT 1 FROM plugin_items i
-		WHERE `+itemWhere+` AND i.year = distinct_years.y
-		LIMIT 25001
-	) s
-)
-FROM distinct_years
-WHERE y IS NOT NULL
-ORDER BY y ASC`, qArgs)
+func (s *Service) scanEnvelopeYearCounts(ctx context.Context, itemWhere string, itemArgs []any) ([]intFacetPair, error) {
+	return s.scanIntFacetCounts(ctx, `SELECT i.year, COUNT(*) FROM plugin_items i WHERE `+itemWhere+
+		` AND i.year BETWEEN 1000 AND 9999 GROUP BY i.year ORDER BY i.year ASC`, itemArgs)
 }
 
 type intSpanDef struct {
@@ -1979,7 +1945,7 @@ type intSpanDef struct {
 	hi    int64
 }
 
-func (s *Service) scanEnvelopeReleasedBuckets(ctx context.Context, _ core.LibraryID, itemWhere string, itemArgs []any, _ bool) ([]FacetBucket, error) {
+func (s *Service) scanEnvelopeReleasedBuckets(ctx context.Context, itemWhere string, itemArgs []any) ([]FacetBucket, error) {
 	return s.scanDateBuckets(ctx, "i.released", "plugin_items i", itemWhere, itemArgs, false)
 }
 
@@ -2012,33 +1978,6 @@ func (s *Service) scanDateBuckets(ctx context.Context, column, source, where str
 		out = append(out, FacetBucket{ID: id, Label: label, Count: pair.count})
 	}
 	return out, nil
-}
-
-func (s *Service) scanEnvelopeRatingCounts(ctx context.Context, libraryID core.LibraryID, itemWhere string, itemArgs []any, smallLib bool) ([]floatFacetPair, error) {
-	if smallLib {
-		return s.scanFloatFacetCounts(ctx, `SELECT i.rating, COUNT(*) FROM plugin_items i WHERE `+itemWhere+` AND i.rating > 0 GROUP BY i.rating ORDER BY i.rating ASC`, itemArgs)
-	}
-	qArgs := make([]any, 0, 2+len(itemArgs))
-	qArgs = append(qArgs, int64(libraryID), int64(libraryID))
-	qArgs = append(qArgs, itemArgs...)
-	return s.scanFloatFacetCounts(ctx, `
-WITH RECURSIVE distinct_ratings(r, n) AS (
-	SELECT (SELECT i.rating FROM plugin_items i WHERE i.library_id = ? AND i.rating > 0 ORDER BY i.rating DESC LIMIT 1), 1
-	UNION ALL
-	SELECT (SELECT i.rating FROM plugin_items i WHERE i.library_id = ? AND i.rating > 0 AND i.rating < distinct_ratings.r ORDER BY i.rating DESC LIMIT 1), distinct_ratings.n + 1
-	FROM distinct_ratings
-	WHERE distinct_ratings.r IS NOT NULL AND distinct_ratings.n < 200
-)
-SELECT r, (
-	SELECT COUNT(*) FROM (
-		SELECT 1 FROM plugin_items i
-		WHERE `+itemWhere+` AND i.rating = distinct_ratings.r
-		LIMIT 2001
-	) s
-)
-FROM distinct_ratings
-WHERE r IS NOT NULL
-ORDER BY r ASC`, qArgs)
 }
 
 func (s *Service) scanFieldIntSpanBuckets(ctx context.Context, fieldKey, fieldDrivenWhere string, itemArgs []any, defs []intSpanDef, includeZero bool) ([]FacetBucket, error) {
@@ -2131,62 +2070,11 @@ func (s *Service) scanDurationBucketsLarge(ctx context.Context, fieldKey, fieldD
 	return s.scanFieldIntSpanBuckets(ctx, fieldKey, fieldDrivenWhere, itemArgs, defs, true)
 }
 
-func (s *Service) scanFieldIntCounts(ctx context.Context, fieldKey, itemWhere, fieldDrivenWhere string, itemArgs []any, smallLib bool) ([]intFacetPair, error) {
+func numericFieldItemWhere(smallLib bool, itemWhere, fieldDrivenWhere string) string {
 	if smallLib {
-		args := append(append([]any(nil), itemArgs...), fieldKey)
-		return s.scanIntFacetCounts(ctx, `SELECT f.v_int, COUNT(*) FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref = f.item_ref WHERE `+itemWhere+` AND f.field = ? AND (f.v_text = '' OR f.v_int <> 0) GROUP BY f.v_int ORDER BY f.v_int ASC`, args)
+		return itemWhere
 	}
-	qArgs := make([]any, 0, 3+len(itemArgs))
-	qArgs = append(qArgs, fieldKey, fieldKey, fieldKey)
-	qArgs = append(qArgs, itemArgs...)
-	return s.scanIntFacetCounts(ctx, `
-WITH RECURSIVE distinct_ints(v, n) AS (
-	SELECT (SELECT f.v_int FROM plugin_item_fields f WHERE f.field = ? AND (f.v_text = '' OR f.v_int <> 0) ORDER BY f.v_int ASC LIMIT 1), 1
-	UNION ALL
-	SELECT (SELECT f.v_int FROM plugin_item_fields f WHERE f.field = ? AND (f.v_text = '' OR f.v_int <> 0) AND f.v_int > distinct_ints.v ORDER BY f.v_int ASC LIMIT 1), distinct_ints.n + 1
-	FROM distinct_ints
-	WHERE distinct_ints.v IS NOT NULL AND distinct_ints.n < 400
-)
-SELECT v, (
-	SELECT COUNT(*) FROM (
-		SELECT 1 FROM plugin_item_fields f
-		JOIN plugin_items i ON i.item_ref = f.item_ref
-		WHERE f.field = ? AND (f.v_text = '' OR f.v_int <> 0) AND f.v_int = distinct_ints.v AND `+fieldDrivenWhere+`
-		LIMIT 2001
-	) s
-)
-FROM distinct_ints
-WHERE v IS NOT NULL
-ORDER BY v ASC`, qArgs)
-}
-
-func (s *Service) scanFieldFloatCounts(ctx context.Context, fieldKey, itemWhere, fieldDrivenWhere string, itemArgs []any, smallLib bool) ([]floatFacetPair, error) {
-	if smallLib {
-		args := append(append([]any(nil), itemArgs...), fieldKey)
-		return s.scanFloatFacetCounts(ctx, `SELECT f.v_real, COUNT(*) FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref = f.item_ref WHERE `+itemWhere+` AND f.field = ? AND f.v_text = '' GROUP BY f.v_real ORDER BY f.v_real ASC`, args)
-	}
-	qArgs := make([]any, 0, 3+len(itemArgs))
-	qArgs = append(qArgs, fieldKey, fieldKey, fieldKey)
-	qArgs = append(qArgs, itemArgs...)
-	return s.scanFloatFacetCounts(ctx, `
-WITH RECURSIVE distinct_reals(v, n) AS (
-	SELECT (SELECT f.v_real FROM plugin_item_fields f WHERE f.field = ? AND f.v_text = '' ORDER BY f.v_real ASC LIMIT 1), 1
-	UNION ALL
-	SELECT (SELECT f.v_real FROM plugin_item_fields f WHERE f.field = ? AND f.v_text = '' AND f.v_real > distinct_reals.v ORDER BY f.v_real ASC LIMIT 1), distinct_reals.n + 1
-	FROM distinct_reals
-	WHERE distinct_reals.v IS NOT NULL AND distinct_reals.n < 400
-)
-SELECT v, (
-	SELECT COUNT(*) FROM (
-		SELECT 1 FROM plugin_item_fields f
-		JOIN plugin_items i ON i.item_ref = f.item_ref
-		WHERE f.field = ? AND f.v_text = '' AND f.v_real = distinct_reals.v AND `+fieldDrivenWhere+`
-		LIMIT 2001
-	) s
-)
-FROM distinct_reals
-WHERE v IS NOT NULL
-ORDER BY v ASC`, qArgs)
+	return fieldDrivenWhere
 }
 
 func (s *Service) scanFieldTextCountsLarge(ctx context.Context, fieldKey, fieldDrivenWhere string, itemArgs []any, countCap int) ([]FacetCount, error) {
@@ -2340,11 +2228,6 @@ type intFacetPair struct {
 	count int
 }
 
-type floatFacetPair struct {
-	val   float64
-	count int
-}
-
 func (s *Service) scanIntFacetCounts(ctx context.Context, query string, args []any) ([]intFacetPair, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -2354,25 +2237,6 @@ func (s *Service) scanIntFacetCounts(ctx context.Context, query string, args []a
 	var out []intFacetPair
 	for rows.Next() {
 		var p intFacetPair
-		if err := rows.Scan(&p.val, &p.count); err != nil {
-			return nil, err
-		}
-		if p.count > 0 {
-			out = append(out, p)
-		}
-	}
-	return out, rows.Err()
-}
-
-func (s *Service) scanFloatFacetCounts(ctx context.Context, query string, args []any) ([]floatFacetPair, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []floatFacetPair
-	for rows.Next() {
-		var p floatFacetPair
 		if err := rows.Scan(&p.val, &p.count); err != nil {
 			return nil, err
 		}
@@ -2433,117 +2297,11 @@ func bucketDurationValues(vals []intFacetPair) []FacetBucket {
 	return out
 }
 
-func bucketIntValues(vals []intFacetPair, descDistinct bool) []FacetBucket {
-	if len(vals) == 0 {
-		return []FacetBucket{}
-	}
-	if len(vals) <= 50 {
-		out := make([]FacetBucket, len(vals))
-		for i, p := range vals {
-			idx := i
-			if descDistinct {
-				idx = len(vals) - 1 - i
-			}
-			s := strconv.FormatInt(p.val, 10)
-			out[idx] = FacetBucket{ID: s, Label: s, Count: p.count}
-		}
-		return out
-	}
-	minVal, maxVal := vals[0].val, vals[len(vals)-1].val
-	step := niceIntBucketStep(minVal, maxVal, 10)
-	firstLo := floorDivInt64(minVal, step) * step
-	type rangeAccum struct {
-		lo, hi int64
-		count  int
-	}
-	byIdx := make(map[int64]*rangeAccum)
-	var order []int64
-	for _, p := range vals {
-		bIdx := floorDivInt64(p.val-firstLo, step)
-		acc := byIdx[bIdx]
-		if acc == nil {
-			lo := firstLo + bIdx*step
-			acc = &rangeAccum{lo: lo, hi: lo + step - 1}
-			byIdx[bIdx] = acc
-			order = append(order, bIdx)
-		}
-		acc.count += p.count
-	}
-	sort.Slice(order, func(i, j int) bool { return order[i] < order[j] })
-	out := make([]FacetBucket, 0, len(order))
-	for _, bIdx := range order {
-		acc := byIdx[bIdx]
-		if acc.count <= 0 {
-			continue
-		}
-		id := fmt.Sprintf("%d..%d", acc.lo, acc.hi)
-		label := fmt.Sprintf("%d-%d", acc.lo, acc.hi)
-		if acc.lo == acc.hi {
-			label = strconv.FormatInt(acc.lo, 10)
-		} else if acc.lo < 0 {
-			label = fmt.Sprintf("%d to %d", acc.lo, acc.hi)
-		}
-		out = append(out, FacetBucket{ID: id, Label: label, Count: acc.count})
-	}
-	return out
-}
-
-func bucketFloatValues(vals []floatFacetPair) []FacetBucket {
-	if len(vals) == 0 {
-		return []FacetBucket{}
-	}
-	if len(vals) <= 50 {
-		out := make([]FacetBucket, len(vals))
-		for i, p := range vals {
-			s := strconv.FormatFloat(p.val, 'f', -1, 64)
-			out[i] = FacetBucket{ID: s, Label: s, Count: p.count}
-		}
-		return out
-	}
-	minInt := int64(math.Floor(vals[0].val))
-	maxInt := int64(math.Ceil(vals[len(vals)-1].val))
-	step := niceIntBucketStep(minInt, maxInt, 10)
-	firstLo := floorDivInt64(minInt, step) * step
-	type rangeAccum struct {
-		lo, hi int64
-		count  int
-	}
-	byIdx := make(map[int64]*rangeAccum)
-	var order []int64
-	for _, p := range vals {
-		iv := int64(math.Floor(p.val))
-		bIdx := floorDivInt64(iv-firstLo, step)
-		acc := byIdx[bIdx]
-		if acc == nil {
-			lo := firstLo + bIdx*step
-			acc = &rangeAccum{lo: lo, hi: lo + step}
-			byIdx[bIdx] = acc
-			order = append(order, bIdx)
-		}
-		acc.count += p.count
-	}
-	sort.Slice(order, func(i, j int) bool { return order[i] < order[j] })
-	out := make([]FacetBucket, 0, len(order))
-	for _, bIdx := range order {
-		acc := byIdx[bIdx]
-		if acc.count <= 0 {
-			continue
-		}
-		id := fmt.Sprintf("%d..%d", acc.lo, acc.hi)
-		label := fmt.Sprintf("%d-%d", acc.lo, acc.hi)
-		if acc.lo < 0 {
-			label = fmt.Sprintf("%d to %d", acc.lo, acc.hi)
-		}
-		out = append(out, FacetBucket{ID: id, Label: label, Count: acc.count})
-	}
-	return out
-}
-
 func niceIntBucketStep(minVal, maxVal int64, targetBuckets int64) int64 {
 	if targetBuckets <= 0 {
 		targetBuckets = 10
 	}
-	span := float64(maxVal-minVal) + 1
+	span := float64(uint64(maxVal)-uint64(minVal)) + 1
 	if span <= float64(targetBuckets) {
 		return 1
 	}
@@ -2566,15 +2324,6 @@ func niceIntBucketStep(minVal, maxVal int64, targetBuckets int64) int64 {
 		}
 	}
 	return 1
-}
-
-func floorDivInt64(a, b int64) int64 {
-	q := a / b
-	r := a % b
-	if r != 0 && ((r < 0) != (b < 0)) {
-		q--
-	}
-	return q
 }
 
 // orderFacetValues orders a facet page for reading. Numbers keep the most
@@ -3993,74 +3742,19 @@ SELECT idx, (
 			more = true
 		}
 
-	case !isEnv && !isDateDecade && fieldType == "int":
-		vals, err := s.scanFieldIntCounts(ctx, fieldKey, itemWhere, fieldDrivenWhere, itemArgs, smallLib)
+	case !isEnv && !isDateDecade && (fieldType == "int" || fieldType == "float"):
+		scope := declaredNumericFacet(fieldKey, fieldType, numericFieldItemWhere(smallLib, itemWhere, fieldDrivenWhere), itemArgs)
+		if fieldType == "int" {
+			pageBuckets, _, err = numericFacetPage[int64](ctx, s.db, scope, terms, orderByName, offset, limit+1)
+		} else {
+			pageBuckets, _, err = numericFacetPage[float64](ctx, s.db, scope, terms, orderByName, offset, limit+1)
+		}
 		if err != nil {
 			return FacetCollectionsPage{}, err
 		}
-		all := make([]FacetBucket, 0, len(vals))
-		for _, p := range vals {
-			lbl := strconv.FormatInt(p.val, 10)
-			if len(terms) > 0 && !foldedWordsMatch(lbl, terms) {
-				continue
-			}
-			all = append(all, FacetBucket{ID: lbl, Label: lbl, Count: p.count})
-		}
-		if orderByName {
-			sort.SliceStable(all, func(i, j int) bool {
-				vi, _ := strconv.ParseInt(all[i].ID, 10, 64)
-				vj, _ := strconv.ParseInt(all[j].ID, 10, 64)
-				return vi < vj
-			})
-		} else {
-			sort.SliceStable(all, func(i, j int) bool {
-				if all[i].Count != all[j].Count {
-					return all[i].Count > all[j].Count
-				}
-				vi, _ := strconv.ParseInt(all[i].ID, 10, 64)
-				vj, _ := strconv.ParseInt(all[j].ID, 10, 64)
-				return vi < vj
-			})
-		}
-		if offset < len(all) {
-			end := min(offset+limit, len(all))
-			pageBuckets = all[offset:end]
-			more = end < len(all)
-		}
-
-	case !isEnv && !isDateDecade && fieldType == "float":
-		vals, err := s.scanFieldFloatCounts(ctx, fieldKey, itemWhere, fieldDrivenWhere, itemArgs, smallLib)
-		if err != nil {
-			return FacetCollectionsPage{}, err
-		}
-		all := make([]FacetBucket, 0, len(vals))
-		for _, p := range vals {
-			lbl := strconv.FormatFloat(p.val, 'f', -1, 64)
-			if len(terms) > 0 && !foldedWordsMatch(lbl, terms) {
-				continue
-			}
-			all = append(all, FacetBucket{ID: lbl, Label: lbl, Count: p.count})
-		}
-		if orderByName {
-			sort.SliceStable(all, func(i, j int) bool {
-				vi, _ := strconv.ParseFloat(all[i].ID, 64)
-				vj, _ := strconv.ParseFloat(all[j].ID, 64)
-				return vi < vj
-			})
-		} else {
-			sort.SliceStable(all, func(i, j int) bool {
-				if all[i].Count != all[j].Count {
-					return all[i].Count > all[j].Count
-				}
-				vi, _ := strconv.ParseFloat(all[i].ID, 64)
-				vj, _ := strconv.ParseFloat(all[j].ID, 64)
-				return vi < vj
-			})
-		}
-		if offset < len(all) {
-			end := min(offset+limit, len(all))
-			pageBuckets = all[offset:end]
-			more = end < len(all)
+		if len(pageBuckets) > limit {
+			pageBuckets = pageBuckets[:limit]
+			more = true
 		}
 
 	default:

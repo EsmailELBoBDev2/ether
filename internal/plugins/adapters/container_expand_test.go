@@ -1531,6 +1531,15 @@ func TestPlexAudioPlayQueueExpandsNeverOpenedArtist(t *testing.T) {
 func TestDeferredContainerExpansionStartsWhenSlotFrees(t *testing.T) {
 	h := newContainerExpandHarness(t, "community.example.deferred", 24, nil)
 	ctx := context.Background()
+	// Named searches schedule background fills only on live-search kinds.
+	rec, err := h.items.GetKind(ctx, h.plugin, "music")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Decl.Browse.LiveSearch = true
+	if _, err := h.items.UpsertKind(ctx, h.plugin, h.lib.ID, rec.Decl, false); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.items.KindUpsert(ctx, h.plugin, "music", []core.KindItem{
 		{ID: "active", Level: "artist", Title: "Active"},
 		{ID: "queued", Level: "artist", Title: "Queued"},

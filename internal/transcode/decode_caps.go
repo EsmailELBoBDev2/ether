@@ -93,6 +93,7 @@ type decodeProbeCache struct {
 	retries              map[decodeKey]capabilityRetry
 	lastConfirmation     map[decodeKey]time.Time
 	toneRevision         uint64
+	freshToneRevision    uint64
 	force                map[decodeKey]bool
 	retestAll            bool
 	skipStored           map[decodeKey]bool
@@ -303,7 +304,7 @@ func (c *decodeProbeCache) work() {
 		c.queue = c.queue[1:]
 		force, probe := c.force[k], c.probes[k]
 		c.mu.Unlock()
-		c.buildOnce.Do(c.identifyBuild)
+		c.buildOnce.Do(func() { c.identifyBuild(c.ctx) })
 		var ok, known bool
 		var reason string
 		var retry capabilityRetry
@@ -340,6 +341,9 @@ func (c *decodeProbeCache) work() {
 		if published {
 			if k.operation != "" && (c.results[k] != ok || (ok && capabilityMethod(c.reasons[k]) != capabilityMethod(reason))) {
 				c.toneRevision++
+				if _, previouslyKnown := c.results[k]; !known || previouslyKnown {
+					c.freshToneRevision++
+				}
 			}
 			c.results[k], c.reasons[k] = ok, reason
 			if ok {

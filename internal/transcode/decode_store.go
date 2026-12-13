@@ -29,12 +29,12 @@ type capabilityRetry struct {
 
 // Hash on first demand. Build bytes distinguish differently patched FFmpeg
 // binaries with the same version.
-func (c *decodeProbeCache) identifyBuild() {
+func (c *decodeProbeCache) identifyBuild(ctx context.Context) {
 	if c.db == nil {
 		return
 	}
 	if c.identity != nil {
-		c.deviceIdentity = c.identity(c.ctx)
+		c.deviceIdentity = c.identity(ctx)
 		if c.deviceIdentity == "" {
 			return // Never persist against an unverified device identity.
 		}

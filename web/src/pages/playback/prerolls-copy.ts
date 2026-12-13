@@ -267,6 +267,8 @@ export function reasonSentence(code: string, ok: boolean): string {
         : t("It doesn't play on this kind of device.");
     case "frequency":
       return ok ? t("The viewer is due to see it.") : t("The viewer saw it too recently.");
+    case "history_unavailable":
+      return t("Ether couldn’t check what the viewer has played, so it skipped this pre-roll.");
     case "lower_priority":
       return t("Another matching pre-roll has a higher priority.");
     case "shuffled_out":

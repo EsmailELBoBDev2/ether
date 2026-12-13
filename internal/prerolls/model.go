@@ -4,7 +4,7 @@
 // to Cinema Trailers; Jellyfin and Emby list it as an intro.
 //
 // Selection never scans the library: per-play work is one cached list of
-// pre-rolls, one bounded query of the viewer's recent pre-roll plays and
+// pre-rolls, indexed frequency lookups for eligible pre-rolls and
 // checks of the single feature title.
 package prerolls
 
@@ -190,7 +190,10 @@ func normalize(in *Input) error {
 		return invalid("rules.dateFrom", "set both dates or neither")
 	}
 	for field, v := range map[string]string{"rules.dateFrom": r.DateFrom, "rules.dateTo": r.DateTo} {
-		if v != "" && !monthDay.MatchString(v) {
+		if v == "" {
+			continue
+		}
+		if _, err := time.Parse("2006-01-02", "2000-"+v); !monthDay.MatchString(v) || err != nil {
 			return invalid(field, "use MM-DD")
 		}
 	}

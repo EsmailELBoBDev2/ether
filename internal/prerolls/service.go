@@ -23,12 +23,9 @@ const (
 	DefaultMaxTotalBytes int64 = 5 << 30
 )
 
-// Activity is the part of watch state the binge rule reads: the viewer's
-// most recent finished play and most recent stopped (resumable) play. Both
-// are single indexed rows.
+// Activity reads the viewer's latest eligible viewing activity in a time window.
 type Activity interface {
-	History(ctx context.Context, userID int64, since time.Time, limit int) ([]core.HistoryEntry, error)
-	InProgress(ctx context.Context, userID int64, limit int) ([]core.WatchStatus, error)
+	LatestActivity(ctx context.Context, userID int64, since, at time.Time) (time.Time, error)
 }
 
 // Options are the service dependencies.
@@ -387,8 +384,7 @@ func (s *Service) Prune(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `DELETE FROM prerolls_plays WHERE at<?`, s.now().Add(-retention(all)).UnixNano())
-	return err
+	return s.prunePlays(ctx, s.now().Add(-retention(all)))
 }
 
 // Run converts queued clips until ctx ends.

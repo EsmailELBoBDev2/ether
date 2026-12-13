@@ -410,45 +410,54 @@ func ReadArrFiles(ctx context.Context, a config.ArrIntegration, item *ArrItem) e
 		item.EpisodePaths = nil
 		return nil
 	}
-	episodes, err := ReadArrEpisodes(ctx, a, item.ID)
-	if err != nil {
-		return err
-	}
-	if episodes == nil {
-		return fmt.Errorf("%s returned an invalid response", a.Brand())
-	}
-	var episodePaths []ArrEpisodePath
-	for _, episode := range episodes {
-		if episode.FileID > 0 {
-			episodePaths = append(episodePaths, ArrEpisodePath{TVDB: episode.TVDB, Season: episode.Season, Episode: episode.Number})
-		}
-	}
-	files, err := ReadArrEpisodeFiles(ctx, a, item.ID)
-	if err != nil || files == nil {
-		// A new show can still use the episode list for membership.
-		if item.EpisodePaths == nil {
-			item.EpisodePaths = episodePaths
-		}
+	// An import can replace a file between these requests. Publish only
+	// a complete join, and retry both reads if an episode's file is missing.
+	item.EpisodePaths = nil
+	for range 2 {
+		episodes, err := ReadArrEpisodes(ctx, a, item.ID)
 		if err != nil {
 			return err
 		}
-		return fmt.Errorf("%s returned an invalid response", a.Brand())
-	}
-	paths := make(map[int]ArrFile, len(files))
-	for _, file := range files {
-		paths[file.ID] = file
-	}
-	i := 0
-	for _, episode := range episodes {
-		if episode.FileID > 0 {
-			file := paths[episode.FileID]
-			episodePaths[i].Path = ArrFilePath(item.Path, file)
-			episodePaths[i].Size = file.Size
-			i++
+		if episodes == nil {
+			return fmt.Errorf("%s returned an invalid response", a.Brand())
+		}
+		var coordinates []ArrEpisodePath
+		for _, ep := range episodes {
+			if ep.FileID > 0 {
+				coordinates = append(coordinates, ArrEpisodePath{TVDB: ep.TVDB, Season: ep.Season, Episode: ep.Number})
+			}
+		}
+		// Keep coordinates for catalogue membership if file discovery fails.
+		item.EpisodePaths = coordinates
+		files, err := ReadArrEpisodeFiles(ctx, a, item.ID)
+		if err != nil {
+			return err
+		}
+		if files == nil {
+			return fmt.Errorf("%s returned an invalid response", a.Brand())
+		}
+		paths := make(map[int]ArrFile, len(files))
+		for _, file := range files {
+			paths[file.ID] = file
+		}
+		var joined []ArrEpisodePath
+		for _, ep := range episodes {
+			if ep.FileID <= 0 {
+				continue
+			}
+			file, ok := paths[ep.FileID]
+			path := ArrFilePath(item.Path, file)
+			if !ok || path == "" {
+				break
+			}
+			joined = append(joined, ArrEpisodePath{TVDB: ep.TVDB, Season: ep.Season, Episode: ep.Number, Path: path, Size: file.Size})
+		}
+		if len(joined) == len(coordinates) {
+			item.EpisodePaths = joined
+			return nil
 		}
 	}
-	item.EpisodePaths = episodePaths
-	return nil
+	return fmt.Errorf("%s could not confirm the episode files", a.Brand())
 }
 
 func ArrFilePath(folder string, file ArrFile) string {

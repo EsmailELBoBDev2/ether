@@ -483,10 +483,12 @@ func (v *versionHandles) resolveRecord(ctx context.Context, scope frontend.Versi
 	// A concrete offer from a server-projected menu can be reopened on its
 	// issuing device. Source admission still checks policy.
 	shown := v.broker.shownVersionOffer(v.protocol, scope.Viewer.ID, scope.Device.ID, normalizeVersionHandle(handle))
-	knownExact := (v.protocol == "vela" || v.protocol == "jellyfin" || v.protocol == "emby") && shown.Release.ID == release
+	mediaBrowser := v.protocol == "jellyfin" || v.protocol == "emby"
+	knownExact := (v.protocol == "vela" || mediaBrowser) && shown.Release.ID == release
 	// A configured slot issued before discovery can disappear from the
 	// current offer set while the client still holds its handle.
-	knownSlot := shown.ID == release && shown.Release.ID == "" && core.IsExplicitVersionSlotSelector(release)
+	knownSlot := shown.ID == release && shown.Release.ID == "" &&
+		(core.VersionSlotLanguage(release) != "" || mediaBrowser && core.IsExplicitVersionSlotSelector(release))
 	if release == "" || len(release) > 512 || (!offered[release] && !knownExact && !knownSlot) {
 		return 0, "", core.ErrNotFound
 	}

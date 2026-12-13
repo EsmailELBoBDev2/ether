@@ -7,6 +7,7 @@
 - Vela keeps picture subtitles burned in when it switches quality, instead of restarting the stream or losing them.
 - A direct-play stream that has to move to another copy restarts cleanly when the new copy can't continue at the same byte position, instead of stalling.
 - Seeking in a debrid or add-on title can no longer return bytes from the wrong place in the file: a reply that doesn't say which bytes it holds is refused and the next route is tried. Edge probing and playback now read byte ranges the same way.
+- After a seek restarts a transcode, copied Dolby (AC3 and E-AC3) audio no longer drops up to a quarter of a second at the restart point on encoders such as HEVC and Intel Quick Sync (thanks paustin316-cell for the report, Refs #1448).
 - Intel Quick Sync transcodes that use look-ahead keep enough decoder memory, so busy scenes no longer come out corrupted (thanks paustin316-cell, Refs #1448).
 - Clearing a release's cache, Clear all and blocking a release now also empty the decoded and in-memory copies, so a bad copy can't be replayed from memory. Usenet memory is cleared under the right identity.
 - A truncated cached file is refilled instead of failing to open, and a deleted cache entry no longer comes back after a restart.

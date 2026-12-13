@@ -90,7 +90,13 @@ func serverIsStale(trayVersion string, st Status) bool {
 // restartStaleServer makes at most one restart request per tray start.
 // Inconclusive service lookups are retried on the next scheduled poll.
 func (a *app) restartStaleServer(st Status) (restarted bool, err error) {
-	if a.svc == nil || a.staleChecked.Load() || !serverIsStale(a.trayVersion(), st) {
+	if a.svc == nil || a.staleChecked.Load() || !st.Running || st.VersionIsPMS {
+		return false, nil
+	}
+	if !serverIsStale(a.trayVersion(), st) {
+		if _, err := updater.CompareVersions(a.trayVersion(), st.Version); err == nil {
+			a.staleChecked.Store(true)
+		}
 		return false, nil
 	}
 	if svcSt, err := a.svc.Status(); err != nil || svcSt != service.StatusRunning {

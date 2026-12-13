@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Status is what the tray displays about the local server.
@@ -79,8 +80,10 @@ func (c *StatusClient) bootstrap(ctx context.Context) (bootstrapStatus, error) {
 // omits setup state. A separate Plex listener can still report liveness.
 func (c *StatusClient) Poll(ctx context.Context) (Status, error) {
 	st := Status{Streams: -1}
+	consoleCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	var api apiStatus
-	if body, err := c.get(ctx, c.baseURL, "/ether/api/status"); err == nil && json.Unmarshal(body, &api) == nil {
+	if body, err := c.get(consoleCtx, c.baseURL, "/ether/api/status"); err == nil && json.Unmarshal(body, &api) == nil {
 		st.Running = api.Version != "" || api.SetupComplete != nil
 		st.FriendlyName = api.FriendlyName
 		if st.FriendlyName == "" {
@@ -96,7 +99,7 @@ func (c *StatusClient) Poll(ctx context.Context) (Status, error) {
 		}
 	}
 	if !st.Running || st.SetupComplete == nil || st.Version == "" {
-		if boot, err := c.bootstrap(ctx); err == nil {
+		if boot, err := c.bootstrap(consoleCtx); err == nil {
 			st.Running = true
 			if st.Version == "" {
 				st.Version = strings.TrimPrefix(boot.Version, "v")

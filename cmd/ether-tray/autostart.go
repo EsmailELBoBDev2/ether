@@ -37,9 +37,8 @@ func DefaultAutostart() *Autostart {
 				return "", false
 			}
 			for _, line := range strings.Split(string(out), "\n") {
-				name, rest, _ := strings.Cut(strings.TrimSpace(line), " ")
-				kind, command, _ := strings.Cut(strings.TrimSpace(rest), " ")
-				if strings.EqualFold(name, "EtherTray") && kind == "REG_SZ" {
+				name, command, found := strings.Cut(line, "REG_SZ")
+				if found && strings.EqualFold(strings.TrimSpace(name), "EtherTray") {
 					return strings.TrimSpace(command), true
 				}
 			}

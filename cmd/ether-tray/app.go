@@ -24,6 +24,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/service"
+	"github.com/braedonsaunders/ether/internal/updater"
 )
 
 // Tray icons (regenerate: go run scripts/generate-tray-icons.go cmd/ether-tray/assets).
@@ -54,20 +55,21 @@ type ServiceController interface {
 }
 
 type app struct {
-	baseURL      string
-	overrideURL  string
-	resolveLocal func(context.Context) service.LocalEndpoints
-	status       *StatusClient
-	svc          ServiceController // nil when the service manager is unavailable
-	updates      UpdateChecker     // nil when no release key is compiled in (dev builds)
-	installer    InstallerLauncher // macOS installer releases; nil like updates
-	goos         string            // empty: runtime.GOOS (tests override)
-	cfg          config.Updates
-	dataDir      string
-	autostart    *Autostart
-	openURL      func(string) error
-	log          *slog.Logger
-	version      string // empty: updater.Version (tests override)
+	overrideStatus *StatusClient
+	baseURL        string
+	overrideURL    string
+	resolveLocal   func(context.Context) service.LocalEndpoints
+	status         *StatusClient
+	svc            ServiceController // nil when the service manager is unavailable
+	updates        UpdateChecker     // nil when no release key is compiled in (dev builds)
+	installer      InstallerLauncher // macOS installer releases; nil like updates
+	goos           string            // empty: runtime.GOOS (tests override)
+	cfg            config.Updates
+	dataDir        string
+	autostart      *Autostart
+	openURL        func(string) error
+	log            *slog.Logger
+	version        string // empty: updater.Version (tests override)
 	// staleChecked is set once the restart-after-upgrade decision has been
 	// made for this tray start (see restartStaleServer).
 	staleChecked atomic.Bool
@@ -107,13 +109,16 @@ func newApp(log *slog.Logger) *app {
 			if endpoints, err := service.ReadLocalEndpoints(dataDir); err == nil {
 				return endpoints
 			}
-			return discoverLocalEndpoints(ctx, dataDir, hc, service.ReadLocalURL)
+			return discoverLocalEndpoints(ctx, dataDir, localHTTP, service.ReadLocalURL)
 		},
-		status:    NewStatusClient("", hc),
+		status:    NewStatusClient("", localHTTP),
 		cfg:       cfg,
 		dataDir:   dataDir,
 		autostart: DefaultAutostart(),
 		log:       log,
+	}
+	if override != "" {
+		a.overrideStatus = NewStatusClient(override, hc)
 	}
 	a.openURL = func(u string) error { return OpenBrowser(u) }
 
@@ -188,6 +193,9 @@ func (a *app) currentBaseURL() string {
 }
 
 func (a *app) pollStatus(ctx context.Context) (Status, error) {
+	if a.overrideStatus != nil {
+		return a.overrideStatus.Poll(ctx)
+	}
 	if a.overrideURL != "" {
 		return NewStatusClient(a.overrideURL, a.status.http).Poll(ctx)
 	}
@@ -290,17 +298,21 @@ func (a *app) openPlex() {
 // The first status that names the server's release also settles whether
 // the server must be restarted onto the binary this install ships.
 func (a *app) pollOnce(ctx context.Context) Status {
-	var st Status
-	if a.overrideURL == "" || (a.resolveLocal != nil && a.svc != nil && !a.staleChecked.Load()) {
-		st, _ = a.pollLocalStatus(ctx)
+	st, _ := a.pollStatus(ctx)
+	localStatus := st
+	if a.overrideURL != "" {
+		if a.resolveLocal == nil || a.svc == nil || a.staleChecked.Load() {
+			return st
+		}
+		if _, err := updater.ParseVersion(a.trayVersion()); err != nil {
+			return st
+		}
+		localStatus, _ = a.pollLocalStatus(ctx)
 	}
-	if restarted, err := a.restartStaleServer(st); err != nil && a.log != nil {
+	if restarted, err := a.restartStaleServer(localStatus); err != nil && a.log != nil {
 		a.log.Warn("tray: restart server after upgrade", "err", err)
 	} else if restarted && a.overrideURL == "" {
 		st, _ = a.pollLocalStatus(ctx)
-	}
-	if a.overrideURL != "" {
-		st, _ = a.pollStatus(ctx)
 	}
 	return st
 }

@@ -534,9 +534,17 @@ func (s *Server) scrobble(w http.ResponseWriter, r *http.Request, watched bool) 
 	// Containers mark every episode.
 	keys := []frontend.RatingKey{key}
 	if key.Kind() == frontend.KindShow || key.Kind() == frontend.KindSeason || (s.isExpKindKey(key) && title != nil && (title.Type == frontend.TypeShow || title.Type == frontend.TypeSeason)) {
-		if ks, err := s.expandKey(noExpandCtx, pr, key); err == nil && len(ks) > 0 {
-			keys = ks
+		episodes, err := s.expandKey(noExpandCtx, pr, key)
+		if err != nil {
+			s.log.Warn("could not load episodes for watch state change", "key", key, "err", err)
+			writeHTTPError(w, http.StatusInternalServerError)
+			return
 		}
+		if len(episodes) == 0 {
+			writeStateMutationOK(w)
+			return
+		}
+		keys = episodes
 	}
 	if native, ok := s.state().(frontend.TreeScrobbler); ok {
 		if err := native.ScrobbleTree(ctx, pr.User.ID, key, keys, watched); err != nil {

@@ -286,7 +286,7 @@ func (s *Service) rules(pc *playContext, p *Preroll, window, bingeGap time.Durat
 	r := p.Rules
 	episode := pc.kind == "episode"
 	check(ReasonDisabled, func() bool { return p.Enabled })
-	check(ReasonNotReady, func() bool { return s.localReady(p) })
+	check(ReasonNotReady, func() bool { return s.localReady(*p) })
 	check(ReasonUnsupportedApp, func() bool { return !unsupportedApp(req.Client) })
 	check(ReasonResumed, func() bool { return !req.Resume })
 	check(ReasonKind, func() bool { return pc.kind != "" && slices.Contains(r.Kinds, pc.kind) })

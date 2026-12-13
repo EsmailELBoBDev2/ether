@@ -971,24 +971,13 @@ func downloadFromNoRangeResponse(
 	}
 
 	combined := io.MultiReader(bytes.NewReader(noRange.head), noRange.resp.Body)
-	if limit > 0 {
-		combined = &limitEnforcingReader{r: combined, max: limit}
-	}
-
 	cacheKey := digests.cacheKey(downloadCacheKey(rawURL, deps.ItemIndex))
 	if deps.Cache != nil {
-		expectedSize := int64(-1)
-		if noRange.size > 0 {
-			expectedSize = noRange.size
-		}
-		ref, err := digests.put(ctx, deps.Cache, cacheKey, combined, expectedSize, resolvedMIME)
+		ref, err := cacheDownload(ctx, deps.Cache, cacheKey, combined, limit, noRange.size, digests, resolvedMIME)
 		if err != nil {
-			if errors.Is(err, blobcache.ErrTooLarge) {
-				return nil, fmt.Errorf("%w: %v", ErrSizeLimitExceeded, err)
-			}
 			return nil, err
 		}
-		cached, err := deps.Cache.Open(ref)
+		cached, err := openCachedDownload(deps.Cache, ref, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -1079,33 +1068,16 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 			}
 			defer resp.Body.Close()
 
-			expectedSize := int64(-1)
-			if src.Size > 0 && !src.SizeApproximate {
-				expectedSize = src.Size
-			} else if resp.ContentLength > 0 {
-				expectedSize = resp.ContentLength
-			}
-			if limit > 0 && expectedSize > limit {
-				return "", fmt.Errorf("%w: Content-Length %d exceeds limit %d", ErrSizeLimitExceeded, expectedSize, limit)
-			}
-
-			var r io.Reader = resp.Body
-			if limit > 0 {
-				r = &limitEnforcingReader{r: resp.Body, max: limit}
-			}
-			ref, err := digests.put(ctx, deps.Cache, cacheKey, r, expectedSize, src.MIME)
+			expectedSize, err := downloadResponseSize(resp, src)
 			if err != nil {
-				if errors.Is(err, blobcache.ErrTooLarge) {
-					return "", fmt.Errorf("%w: %v", ErrSizeLimitExceeded, err)
-				}
 				return "", err
 			}
-			return ref, nil
+			return cacheDownload(ctx, deps.Cache, cacheKey, resp.Body, limit, expectedSize, digests, src.MIME)
 		})
 		if err != nil {
 			return nil, err
 		}
-		cached, err := deps.Cache.Open(ref)
+		cached, err := openCachedDownload(deps.Cache, ref, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -1121,13 +1093,66 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 		return nil, err
 	}
 	defer resp.Body.Close()
-	expectedSize := int64(0)
-	if src.Size > 0 && !src.SizeApproximate {
-		expectedSize = src.Size
-	} else if resp.ContentLength > 0 {
-		expectedSize = resp.ContentLength
+	expectedSize, err := downloadResponseSize(resp, src)
+	if err != nil {
+		return nil, err
 	}
 	return readIntoMemoryByteSource(resp.Body, limit, expectedSize, digests, name, src.MIME)
+}
+
+// A whole-file GET can only use a partial response if it covers every byte.
+func downloadResponseSize(resp *http.Response, src core.PlayableSource) (int64, error) {
+	size := resp.ContentLength
+	if resp.StatusCode == http.StatusPartialContent || resp.Header.Get("Content-Range") != "" {
+		hdr := resp.Header.Get("Content-Range")
+		total, err := parseContentRangeTotal(hdr)
+		if err != nil || total <= 0 || !strings.EqualFold(strings.TrimSpace(hdr), fmt.Sprintf("bytes 0-%d/%d", total-1, total)) {
+			return 0, errors.New("kindstream: download is incomplete")
+		}
+		encoding := resp.Header.Get("Content-Encoding")
+		if resp.Uncompressed || (encoding != "" && !strings.EqualFold(encoding, "identity")) ||
+			(size >= 0 && size != total) {
+			return 0, errors.New("kindstream: download is incomplete")
+		}
+		size = total
+	}
+	if src.Size > 0 && !src.SizeApproximate {
+		if size > 0 && size != src.Size {
+			return 0, fmt.Errorf("kindstream: size mismatch: got %d bytes, want %d", size, src.Size)
+		}
+		size = src.Size
+	}
+	return size, nil
+}
+
+func cacheDownload(ctx context.Context, cache *blobcache.Namespace, key string, r io.Reader, limit, size int64, digests expectedDigests, mime string) (blobcache.Ref, error) {
+	if limit > 0 && size > limit {
+		return "", fmt.Errorf("%w: source size %d exceeds limit %d", ErrSizeLimitExceeded, size, limit)
+	}
+	if size <= 0 {
+		size = -1
+	}
+	ref, err := digests.put(ctx, cache, key, &downloadBodyReader{limitEnforcingReader: limitEnforcingReader{r: r, max: limit}}, size, mime)
+	if errors.Is(err, blobcache.ErrTooLarge) {
+		return "", fmt.Errorf("%w: %v", ErrSizeLimitExceeded, err)
+	}
+	return ref, err
+}
+
+func openCachedDownload(cache *blobcache.Namespace, ref blobcache.Ref, limit int64) (ByteSource, error) {
+	cached, err := cache.Open(ref)
+	if err != nil {
+		return nil, err
+	}
+	if cached.Size() <= 0 {
+		_ = cached.Close()
+		return nil, errEmptyDownload
+	}
+	if limit > 0 && cached.Size() > limit {
+		_ = cached.Close()
+		return nil, fmt.Errorf("%w: source size %d exceeds limit %d", ErrSizeLimitExceeded, cached.Size(), limit)
+	}
+	return cached, nil
 }
 
 // DirectSource represents a validated "direct" core.PlayableSource. Callers that
@@ -1975,17 +2000,32 @@ func (l *limitEnforcingReader) Read(p []byte) (int, error) {
 	n, err := l.r.Read(p)
 	if n > 0 {
 		l.read += int64(n)
-		if l.read > l.max {
+		if l.max > 0 && l.read > l.max {
 			return n, fmt.Errorf("%w: stream exceeded %d bytes", ErrSizeLimitExceeded, l.max)
 		}
 	}
 	return n, err
 }
 
-func readIntoMemoryByteSource(r io.Reader, limit, expectedSize int64, digests expectedDigests, name, declaredMIME string) (ByteSource, error) {
-	if limit > 0 {
-		r = &limitEnforcingReader{r: r, max: limit}
+var errEmptyDownload = errors.New("kindstream: download is empty")
+
+type downloadBodyReader struct {
+	limitEnforcingReader
+}
+
+func (r *downloadBodyReader) Read(p []byte) (int, error) {
+	n, err := r.limitEnforcingReader.Read(p)
+	if err == io.EOF && r.read == 0 {
+		return n, errEmptyDownload
 	}
+	return n, err
+}
+
+func readIntoMemoryByteSource(r io.Reader, limit, expectedSize int64, digests expectedDigests, name, declaredMIME string) (ByteSource, error) {
+	if limit > 0 && expectedSize > limit {
+		return nil, fmt.Errorf("%w: source size %d exceeds limit %d", ErrSizeLimitExceeded, expectedSize, limit)
+	}
+	r = &downloadBodyReader{limitEnforcingReader: limitEnforcingReader{r: r, max: limit}}
 	if digests.size <= 0 {
 		digests.size = expectedSize
 	}

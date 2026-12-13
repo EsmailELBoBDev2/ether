@@ -1408,13 +1408,13 @@ func (i *instance) search(w http.ResponseWriter, r *http.Request) {
 		var hints []any
 		total := 0
 		if lib, ok := i.host.LiveTV.(frontend.CatchUpLibrary); ok && strings.TrimSpace(terms[0]) != "" {
-			page, err := lib.CatchUpItems(r.Context(), v, frontend.CatchUpQuery{Search: terms[0], Offset: q.Offset, Limit: q.Limit})
+			page, err := lib.CatchUpItems(r.Context(), v, frontend.CatchUpQuery{Search: terms[0], Offset: q.Offset, Limit: max(q.Limit, 1)})
 			if err != nil {
 				http.Error(w, "Unavailable", 503)
 				return
 			}
 			total = page.Total
-			for _, item := range page.Items {
+			for _, item := range paging.Slice(page.Items, 0, q.Limit) {
 				dto := i.catchUpDTO(r, item, token)
 				dto["ItemId"] = dto["Id"]
 				hints = append(hints, dto)

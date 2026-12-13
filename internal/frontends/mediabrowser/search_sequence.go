@@ -102,9 +102,10 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 			return page, err
 		}
 	}
-	if !includeMedia {
-		page.people = paging.Slice(people, q.Offset, q.Limit)
-		page.total = len(people)
+	if !includeMedia || liveSearchTypesOnly(r) {
+		page.live = paging.Slice(live, q.Offset, q.Limit)
+		page.people = paging.Slice(people, max(0, q.Offset-len(live)), q.Limit-len(page.live))
+		page.total = len(live) + len(people)
 		return page, nil
 	}
 
@@ -119,26 +120,20 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 
 	exact := 0
 	if len(people) > 0 && q.Limit > 0 {
-		// Find where to insert people, independently of the requested page.
-		// The common prefix starts with a single row and grows only for exact hits.
+		// Find the insertion point in the same authorized rank order on every
+		// page, using summary facts for the single-row read.
 		probe := q
 		probe.Offset, probe.Limit = 0, 1
 		request := r.WithContext(frontend.WithSearchSummaryFacts(r.Context()))
-		for exact < searchTitleWindow {
-			head, err := read(probe, request)
-			if err != nil {
-				return page, err
-			}
-			for _, title := range head.Page.Items[:min(probe.Limit, len(head.Page.Items))] {
-				if title.SearchScore < 0.96 {
-					break
-				}
-				exact++
-			}
-			if exact < probe.Offset+probe.Limit || exact >= head.Page.Total {
+		head, err := read(probe, request)
+		if err != nil {
+			return page, err
+		}
+		for _, match := range head.Rank {
+			if !match.ExactTitle {
 				break
 			}
-			probe.Offset, probe.Limit = exact, min(probe.Limit*2, searchTitleWindow-exact)
+			exact++
 		}
 	}
 

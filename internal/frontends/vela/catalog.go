@@ -1567,59 +1567,29 @@ func (i *instance) search(w http.ResponseWriter, r *http.Request) {
 	}
 	n = min(n, 100)
 	iq.Limit = n
-	if b.Mode == "auto" {
-		i.autoSearch(w, r, v, t, unified, b, iq, targetView, kindLibrary)
-		return
-	}
-
 	incompatible := false
 	if targetView != nil {
-		if kindLibrary != 0 {
-			if (targetView.PluginID == "" && targetView.KindKey == "") || (targetView.LibraryID != 0 && targetView.LibraryID != kindLibrary) {
-				incompatible = true
-			}
+		iq.SearchView = targetView.ID
+		if kindLibrary != 0 && ((targetView.PluginID == "" && targetView.KindKey == "") || (targetView.LibraryID != 0 && targetView.LibraryID != kindLibrary)) {
+			incompatible = true
 		}
 		if len(iq.Types) > 0 && targetView.Type != "" && !slices.Contains(iq.Types, targetView.Type) {
 			incompatible = true
 		}
+	} else if kindLibrary != 0 {
+		iq.SearchView = i.viewForLibrary(r, v, kindLibrary)
+		if iq.SearchView == "" && b.Mode != "descriptive" {
+			problem(w, 400, "request", "invalid_kind")
+			return
+		}
+	}
+	req := frontend.SearchRequest{Term: b.Query, Options: iq}
+	if b.Mode == "auto" {
+		i.autoSearch(w, r, v, t, unified, b, req, targetView, incompatible)
+		return
 	}
 
 	var p frontend.SearchPage
-	scoped := false
-	if incompatible && b.Mode == "fast" {
-		p.Page = frontend.Page{Items: []frontend.Title{}}
-		p.Continuation = frontend.ContinuationExhausted
-		kindLibrary, scoped = 0, true
-	} else if (targetView != nil || kindLibrary != 0) && b.Mode == "fast" {
-		// Scoped search queries inside the target library directly, so sorting
-		// and the page limit apply to that library's matches only.
-		viewID := ""
-		if targetView != nil {
-			viewID = targetView.ID
-		} else {
-			viewID = i.viewForLibrary(r, v, kindLibrary)
-			if viewID == "" {
-				problem(w, 400, "request", "invalid_kind")
-				return
-			}
-		}
-		lq := iq
-		lq.Filter.Query = b.Query
-		page, err := i.host.Experience.LibraryItems(i.host.Experience.NoProviderWait(r.Context()), v, requestDevice(r), viewID, lq)
-		if err != nil {
-			fail(w, err, r)
-			return
-		}
-		if len(page.Items) > n {
-			page.Items = page.Items[:n]
-		}
-		if targetView != nil {
-			markLandscapeTitles(page.Items, *targetView)
-		}
-		p.Page = page
-		p.Continuation = frontend.ContinuationUnknown
-		kindLibrary, scoped = 0, true
-	}
 	switch b.Mode {
 	case "descriptive":
 		source, ok := i.host.Experience.(frontend.DescriptiveSearcher)
@@ -1627,15 +1597,16 @@ func (i *instance) search(w http.ResponseWriter, r *http.Request) {
 			problem(w, http.StatusServiceUnavailable, "policy", "feature_unavailable")
 			return
 		}
-		if targetView != nil {
-			iq.SearchView = targetView.ID
-		} else if kindLibrary != 0 {
-			iq.SearchView = i.viewForLibrary(r, v, kindLibrary)
-		}
 		p, e = source.DescriptiveSearch(r.Context(), v, requestDevice(r), b.Query, iq)
 	case "fast":
-		if !scoped {
-			p, e = i.host.Experience.Search(i.host.Experience.NoProviderWait(r.Context()), v, requestDevice(r), b.Query, iq)
+		if incompatible {
+			p.Continuation = frontend.ContinuationExhausted
+		} else {
+			p, e = req.Read(i.host.Experience.NoProviderWait(r.Context()), i.host.Experience, v, requestDevice(r))
+		}
+		p.Page.Items = p.Page.Items[:min(len(p.Page.Items), iq.Limit)]
+		if targetView != nil {
+			markLandscapeTitles(p.Page.Items, *targetView)
 		}
 	default:
 		problem(w, 400, "request", "invalid_search_mode")
@@ -1681,7 +1652,7 @@ func (i *instance) search(w http.ResponseWriter, r *http.Request) {
 		}
 		p.Page.Items = kept
 		markLandscapeTitles(p.Page.Items, *targetView)
-	} else if kindLibrary != 0 {
+	} else if b.Mode == "descriptive" && kindLibrary != 0 {
 		// Descriptive search for a plugin kind keeps only that library.
 		kept := p.Page.Items[:0]
 		for _, item := range p.Page.Items {

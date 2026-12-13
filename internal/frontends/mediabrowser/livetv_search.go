@@ -60,3 +60,17 @@ func (i *instance) liveSearchItems(r *http.Request, viewer *frontend.Viewer, tok
 	}
 	return out, nil
 }
+
+func liveSearchTypesOnly(r *http.Request) bool {
+	include := route.Query(r.URL.Query(), "IncludeItemTypes")
+	for _, value := range include {
+		for _, kind := range splitCSV(value) {
+			switch strings.ToLower(kind) {
+			case "livetvchannel", "tvchannel", "livetvprogram", "program":
+			default:
+				return false
+			}
+		}
+	}
+	return len(include) > 0 && len(splitCSV(strings.Join(include, ","))) > 0
+}

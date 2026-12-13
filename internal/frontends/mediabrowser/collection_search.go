@@ -59,7 +59,8 @@ func (i *instance) searchPage(r *http.Request, v *frontend.Viewer, term string, 
 			page, err := i.host.Experience.Children(r.Context(), v, device(r), key, q)
 			return frontend.SearchPage{Page: page}, err
 		}
-		return i.host.Experience.Search(r.Context(), v, device(r), term, q)
+		req := frontend.SearchRequest{Term: term, Options: q}
+		return req.Read(r.Context(), i.host.Experience, v, device(r))
 	}
 	offset, limit := max(q.Offset, 0), q.Limit
 	if limit <= 0 {
@@ -73,12 +74,14 @@ func (i *instance) searchPage(r *http.Request, v *frontend.Viewer, term string, 
 	view := collectionView(r)
 	if len(q.Types) > 0 && view != "" {
 		titleQuery.SearchView = view
-		result, err = i.host.Experience.Search(r.Context(), v, device(r), term, titleQuery)
+		req := frontend.SearchRequest{Term: term, Options: titleQuery}
+		result, err = req.Read(r.Context(), i.host.Experience, v, device(r))
 		if err != nil && err != frontend.ErrNotFound {
 			return result, err
 		}
 	} else if len(q.Types) > 0 && unscopedLibraryRequest(r) {
-		result, err = i.host.Experience.Search(r.Context(), v, device(r), term, titleQuery)
+		req := frontend.SearchRequest{Term: term, Options: titleQuery}
+		result, err = req.Read(r.Context(), i.host.Experience, v, device(r))
 		if err != nil {
 			return result, err
 		}

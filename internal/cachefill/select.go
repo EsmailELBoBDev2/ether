@@ -451,11 +451,20 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 		out = append(out, watchlist...)
 	}
 	sortCandidates(out)
-	// Status is an owner-only explanation of the next selection, not a second
-	// manifest and not individual users' history. No names or account IDs leave.
-	preview := make([]Selection, 0, min(12, len(out)))
-	for _, c := range out[:min(12, len(out))] {
+	// Preview the highest-ranked entry for each title. Keep the full plan
+	// so coverage requests and each viewer's intent still reach the fill pass.
+	const previewLimit = 12
+	preview := make([]Selection, 0, min(previewLimit, len(out)))
+	seen := make(map[core.RatingKey]bool, cap(preview))
+	for _, c := range out {
+		if seen[c.Key] {
+			continue
+		}
+		seen[c.Key] = true
 		preview = append(preview, c.Selection)
+		if len(preview) == previewLimit {
+			break
+		}
 	}
 	m.mu.Lock()
 	m.status.Selection = preview

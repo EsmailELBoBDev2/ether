@@ -126,14 +126,12 @@ func (e *Engine) handleEvent(ctx context.Context, ev state.Event) {
 	if ev.At.IsZero() {
 		ev.At = e.now()
 	}
-	completed, stopped, observed := ev.PlaybackOutcome()
-	if observed {
-		e.trackProgress(ctx, ev)
-	}
-	if completed || stopped || ev.Imported || ev.Account || ev.Offline || ev.State == "progress" {
-		e.scheduleRebuild(ev.UserID)
-	}
 	switch ev.Kind {
+	case state.EventProgress, state.EventPlayback, state.EventCompleted:
+		e.trackProgress(ctx, ev)
+		if ev.Completed || ev.Kind == state.EventCompleted || ev.State == "stopped" || ev.Imported || ev.Account {
+			e.scheduleRebuild(ev.UserID)
+		}
 	case state.EventScrobble, state.EventUnscrobble, state.EventRated:
 		e.scheduleRebuild(ev.UserID)
 	}
@@ -149,7 +147,7 @@ func (e *Engine) trackProgress(ctx context.Context, ev state.Event) {
 		fraction = float64(ev.Offset) / float64(ev.Duration)
 	}
 	fraction = clamp(fraction, 0, 1)
-	if completed {
+	if completed && fraction == 0 {
 		fraction = 1
 	}
 	o := ev.Origin
@@ -169,14 +167,32 @@ func (e *Engine) trackProgress(ctx context.Context, ev state.Event) {
 			delete(e.closedPlays, k)
 		}
 	}
-	pk = matchingPlayKey(e.active, pk)
-	ap := e.active[pk]
+	previousKey := matchingPlayKey(e.active, pk)
+	ap := e.active[previousKey]
 	if ap != nil && (ev.At.Before(ap.last) || ev.At.Sub(ap.last) > playGap) {
 		if ev.At.Before(ap.last) {
 			return
 		}
-		delete(e.active, pk)
+		delete(e.active, previousKey)
 		ap = nil
+	}
+	if ap != nil && previousKey != pk {
+		// Keep identifiers learned from subsequent reports. A second
+		// session from the same client must then open its own play.
+		if pk.app == "" {
+			pk.app = previousKey.app
+		}
+		if pk.session == "" {
+			pk.session = previousKey.session
+		}
+		if pk.client == "" {
+			pk.client = previousKey.client
+		}
+		if pk.device == 0 {
+			pk.device = previousKey.device
+		}
+		delete(e.active, previousKey)
+		e.active[pk] = ap
 	}
 	if ap == nil {
 		closedKey := matchingPlayKey(e.closedPlays, pk)
@@ -217,7 +233,6 @@ func (e *Engine) trackProgress(ctx context.Context, ev state.Event) {
 		}
 		local := ev.At.In(e.loc)
 		rec.daypart, rec.weekend = core.DaypartAt(local), core.IsWeekend(local)
-
 		if err := e.store.insertPlay(ctx, &rec, keys, ev.Origin.Surface); err != nil {
 			e.log.Warn("personalize: recording play failed", "err", err)
 			return

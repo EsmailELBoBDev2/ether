@@ -100,16 +100,12 @@ func identifiedViewing(o Origin) bool {
 	return o.ClientID != "" || o.DeviceID != 0 || o.SessionID != ""
 }
 
-func sameViewing(a, b Origin) bool {
+// SameViewing identifies reports with a shared playback identifier and no
+// conflicting known identifiers.
+func SameViewing(a, b Origin) bool {
 	return !differentViewing(a, b) && (a.SessionID != "" && a.SessionID == b.SessionID ||
 		a.ClientID != "" && a.ClientID == b.ClientID ||
 		a.DeviceID != 0 && a.DeviceID == b.DeviceID)
-}
-
-// SameViewing identifies reports that share a known playback identity
-// without conflicting on any other known identifier.
-func SameViewing(a, b Origin) bool {
-	return sameViewing(a, b)
 }
 
 // PlaybackOutcome classifies live reports and offline playback observations
@@ -166,7 +162,7 @@ func mergePendingWatch(old, w progressWrite, resumeAfter time.Duration) (progres
 			for p := old.before; p != nil; p = p.before {
 				if p.terminal() {
 					previousOrigin := terminalOrigin(*p)
-					if sameViewing(previousOrigin, w.origin) {
+					if SameViewing(previousOrigin, w.origin) {
 						return old, false
 					}
 				}

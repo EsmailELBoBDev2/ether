@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/braedonsaunders/ether/internal/httprange"
 	"io"
 	"net/http"
 	"net/url"
@@ -567,7 +568,7 @@ func (s *Service) resolveDiscoverVariants(ctx context.Context, e Extra) ([]disco
 }
 
 func (s *Service) downloadHTTPMP4(ctx context.Context, resolved Resolved, stage string, entryLimit, cap int64, files *[]os.FileInfo, used *int64) error {
-	response, err := s.openTrailerHTTP(ctx, resolved, http.MethodGet, "", nil)
+	response, err := s.openTrailerHTTP(ctx, resolved, http.MethodGet, httprange.Request{}, nil)
 	if err != nil {
 		return scrubProxyErr(err, egress.Current().Proxy)
 	}

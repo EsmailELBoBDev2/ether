@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"github.com/braedonsaunders/ether/internal/httprange"
 	"io"
 	"net"
 	"net/http"
@@ -259,8 +260,7 @@ func (s *Service) runTrailerMux(ctx context.Context, r Resolved, output io.Write
 }
 
 func (s *Service) serveDirectSplit(w http.ResponseWriter, r *http.Request, source Resolved) error {
-	if r.Method == http.MethodGet && (r.Header.Get("Range") == "" || r.Header.Get("Range") == "bytes=0-") &&
-		r.Header.Get("If-Range") == "" {
+	if httprange.Classify(r.Header).CanStream(r.Method) {
 		rc := http.NewResponseController(w)
 		defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
 		output := &directTrailerOutput{w: w, rc: rc}

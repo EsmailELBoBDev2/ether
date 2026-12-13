@@ -78,4 +78,5 @@
 
 ## Plugins
 
+- A plugin catalogue sync that ends early (an empty page with more to come, a repeated page, or too many pages) now fails instead of counting as finished, so titles on the pages it missed are no longer removed. Syncing the same catalogue twice gives the same result even when the plugin lists an item twice.
 - A plugin game's saved progress can't be replaced by a save too large for it, and a damaged save reports an error instead of looking empty.

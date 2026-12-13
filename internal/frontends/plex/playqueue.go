@@ -6,13 +6,11 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -106,16 +104,7 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 			} else {
 				pl, err = s.queuePlaylist(ctx, pr, k)
 				if err == nil && pl.SmartURI == "" {
-					selected := -1
-					if start != 0 {
-						selected = slices.Index(pl.Items, start)
-						if selected < 0 {
-							err = frontend.ErrNotFound
-						}
-					}
-					if err == nil {
-						pl, shuffleOrder, playlistAfter = core.ShufflePlaylistWindow(pl, shuffleSeed, selected, maxExpand)
-					}
+					pl, shuffleOrder, playlistAfter, err = frontend.ShufflePlaylistWindow(pl, start, shuffleSeed, maxExpand)
 				}
 			}
 		} else if load, ok := s.playlists().(playlistQueueWindowReader); ok && k.Kind() == frontend.KindPlaylist {

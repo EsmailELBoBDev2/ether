@@ -1,6 +1,9 @@
 package core
 
-import "math/bits"
+import (
+	"math/bits"
+	"slices"
+)
 
 // PlaylistShufflePage maps a bounded range in the shuffled order to original
 // playlist ordinals. A selected occurrence, if any, is swapped into slot zero.
@@ -45,12 +48,19 @@ func PlaylistShufflePage(total int, seed uint64, selected, offset, limit int) []
 }
 
 // ShufflePlaylistWindow selects a page from an already loaded playlist.
-func ShufflePlaylistWindow(pl *Playlist, seed uint64, selected, limit int) (*Playlist, []int, int) {
+func ShufflePlaylistWindow(pl *Playlist, start RatingKey, seed uint64, limit int) (*Playlist, []int, int, error) {
+	selected := -1
+	if start != 0 {
+		selected = slices.Index(pl.Items, start)
+		if selected < 0 {
+			return nil, nil, 0, ErrNotFound
+		}
+	}
 	order := PlaylistShufflePage(len(pl.Items), seed, selected, 0, limit)
 	window := *pl
 	window.Items = make([]RatingKey, len(order))
 	for i, index := range order {
 		window.Items[i] = pl.Items[index]
 	}
-	return &window, order, len(pl.Items) - len(order)
+	return &window, order, len(pl.Items) - len(order), nil
 }

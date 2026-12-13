@@ -622,6 +622,12 @@ func queuedAfterSelection(p *PlayQueue) []QueueItem {
 	return p.Items[start:end]
 }
 
+// ShufflePlaylistWindow handles playlist sources that already provide all
+// their members in memory.
+func ShufflePlaylistWindow(pl *Playlist, start RatingKey, seed uint64, limit int) (*Playlist, []int, int, error) {
+	return core.ShufflePlaylistWindow(pl, start, seed, limit)
+}
+
 // StartPlaylistShuffle records the original order of the materialized
 // occurrences. The visible items are already in seeded playlist order.
 func (p *PlayQueue) StartPlaylistShuffle(seed uint64, ordinals []int) {

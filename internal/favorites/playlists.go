@@ -351,15 +351,7 @@ func (p *Playlists) ShuffleQueueWindow(ctx context.Context, uid int64, key, star
 	if err != nil || fav.SmartURI != "" {
 		return fav, nil, 0, err
 	}
-	selected := -1
-	if start != 0 {
-		selected = slices.Index(fav.Items, start)
-		if selected < 0 {
-			return nil, nil, 0, core.ErrNotFound
-		}
-	}
-	window, order, tail := core.ShufflePlaylistWindow(fav, seed, selected, limit)
-	return window, order, tail, nil
+	return core.ShufflePlaylistWindow(fav, start, seed, limit)
 }
 
 // Exists reports whether the viewer owns a playlist with key without reading

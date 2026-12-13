@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"reflect"
 	"strconv"
 	"sync"
 	"time"
@@ -86,9 +87,22 @@ func (st *DownloadQueueStore) QueueByID(ID, UserID int64, ClientID string) *Down
 	return q
 }
 
+// Download decisions depend on profile restrictions and ordered encoder
+// preferences as well as the requested quality. Ignore transport and display
+// fields that can change while the same device polls its queue.
+func sameDownloadRequest(it *DownloadItem, key core.RatingKey, caps core.ClientCaps, burn bool) bool {
+	if it.Key != key || it.Burn != burn {
+		return false
+	}
+	previous := it.Caps
+	previous.ClientIP, caps.ClientIP = "", ""
+	previous.DeviceName, caps.DeviceName = "", ""
+	return reflect.DeepEqual(previous, caps)
+}
+
 // Add checks for duplicates and admits a new item before publishing it to
 // the queue. The queue admission lock keeps duplicates from reserving quota twice.
-func (st *DownloadQueueStore) Add(q *DownloadQueue, u *core.User, t core.Title, caps core.ClientCaps, burn bool, admit func() (reserved bool, refusal string)) *DownloadItem {
+func (st *DownloadQueueStore) Add(q *DownloadQueue, u *core.User, t core.Title, caps core.ClientCaps, burn bool, admit func() (booking core.DownloadBooking, refusal string)) *DownloadItem {
 	q.Admission.Lock()
 	defer q.Admission.Unlock()
 	st.Mu.Lock()
@@ -99,8 +113,7 @@ func (st *DownloadQueueStore) Add(q *DownloadQueue, u *core.User, t core.Title, 
 	// Keep this queue indexed while quota admission runs without st.Mu.
 	st.empty.Remove(q.ID)
 	for _, it := range q.Items {
-		if it.Key == t.Key && it.Caps.MaxHeight == caps.MaxHeight &&
-			it.Caps.MaxBitrateKbps == caps.MaxBitrateKbps && it.Burn == burn &&
+		if sameDownloadRequest(it, t.Key, caps, burn) &&
 			it.Status != downloadError && it.Status != downloadExpired {
 			st.Mu.Unlock()
 			return it
@@ -113,7 +126,7 @@ func (st *DownloadQueueStore) Add(q *DownloadQueue, u *core.User, t core.Title, 
 		Burn: burn,
 	}
 	st.Mu.Unlock()
-	it.LimitReserved, it.Error = admit()
+	it.Booking, it.Error = admit()
 	if it.Error != "" {
 		it.Status = downloadError
 	}
@@ -247,9 +260,27 @@ func (st *DownloadQueueStore) Remove(q *DownloadQueue, ids []int64) []*DownloadI
 
 // BeginRestart cancels current runs and keeps the items out of scheduling until
 // the caller finishes checking quota. The caller holds q.Admission.
-func (st *DownloadQueueStore) BeginRestart(q *DownloadQueue, ids []int64) (items []*DownloadItem, paths []string) {
+func (st *DownloadQueueStore) BeginRestart(q *DownloadQueue, ids []int64) (items []*DownloadItem, paths []string, conflict bool) {
 	st.Mu.Lock()
 	defer st.Mu.Unlock()
+	selected := make(map[*DownloadItem]struct{}, len(ids))
+	for _, id := range ids {
+		it := q.Item(id)
+		if it == nil {
+			continue
+		}
+		for _, other := range q.Items {
+			if other == it || !sameDownloadRequest(other, it.Key, it.Caps, it.Burn) {
+				continue
+			}
+			_, running := st.workers[other]
+			_, restarting := selected[other]
+			if running || restarting || (other.Status != downloadError && other.Status != downloadExpired) {
+				return nil, nil, true
+			}
+		}
+		selected[it] = struct{}{}
+	}
 	for _, id := range ids {
 		it := q.Item(id)
 		if it == nil {
@@ -268,16 +299,17 @@ func (st *DownloadQueueStore) BeginRestart(q *DownloadQueue, ids []int64) (items
 			paths = append(paths, it.Path)
 		}
 		it.Path, it.Size, it.ReadyAt = "", 0, time.Time{}
+		it.VideoCodec, it.AudioCodec, it.Duration = "", "", 0
 		it.Error, it.Progress, it.Started = "", 0, false
 		it.Status = downloadDeciding
 	}
-	return items, paths
+	return items, paths, false
 }
 
-func (st *DownloadQueueStore) FinishRestart(it *DownloadItem, reserved bool, refusal string) {
+func (st *DownloadQueueStore) FinishRestart(it *DownloadItem, booking core.DownloadBooking, refusal string) {
 	st.Mu.Lock()
 	defer st.Mu.Unlock()
-	it.LimitReserved, it.Error = reserved, refusal
+	it.Booking, it.Error = booking, refusal
 	if refusal != "" {
 		it.Status = downloadError
 	}

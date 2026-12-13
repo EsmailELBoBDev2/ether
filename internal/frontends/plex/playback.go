@@ -3890,9 +3890,10 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var (
-		dlPolicy         frontend.DownloadLimitPolicy
-		downloadReserved bool
-		downloadServed   bool
+		dlPolicy        frontend.DownloadLimitPolicy
+		downloadBooking frontend.DownloadBooking
+		downloadBytes   int64
+		downloadServed  bool
 	)
 	if download {
 		// Plex Web's Download button is a plain part read; only the viewer
@@ -3913,7 +3914,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 				if mh := p.DownloadAllowance(pr.User).MaxHeight; mh > 0 && (estCaps.MaxHeight == 0 || estCaps.MaxHeight > mh) {
 					estCaps.MaxHeight = mh
 				}
-				est := s.estimateDownloadBytes(ctx, title, estCaps)
+				est := s.estimateDownloadBytes(ctx, title, estCaps, frontend.DownloadSourceSize)
 				dec := p.AdmitDownload(ctx, pr.User, key, est)
 				if !dec.Allowed {
 					if wait := int(time.Until(dec.ResetAt).Seconds()); wait > 0 {
@@ -3922,10 +3923,10 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 					http.Error(w, frontend.DownloadLimitMessage(dec), http.StatusTooManyRequests)
 					return
 				}
-				downloadReserved = dec.Reserved
+				downloadBooking = dec.Booking
 				defer func() {
-					if downloadReserved && !downloadServed {
-						dlPolicy.ReleaseDownloadReservation(context.Background(), pr.User, key)
+					if downloadBooking.ID != "" && !downloadServed {
+						dlPolicy.ReleaseDownloadReservation(context.Background(), pr.User, key, downloadBooking)
 					}
 				}()
 			}
@@ -4179,8 +4180,9 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 	ctx = r.Context()
 	if download {
 		if dlPolicy != nil && pr.User != nil && r.Method != http.MethodHead {
-			if actual := preparedDownloadBytes(ps.Info, frontend.DecideOptions{}); actual > 0 {
-				if rec := dlPolicy.ReconcileDownloadBytes(ctx, pr.User, key, actual); !rec.Allowed {
+			downloadBytes = frontend.EstimateDownloadBytes(ps.Info, frontend.DownloadSourceSize, 0)
+			if actual := downloadBytes; actual > 0 {
+				if rec := dlPolicy.ReconcileDownloadBytes(ctx, pr.User, key, downloadBooking, actual); !rec.Allowed {
 					if wait := int(time.Until(rec.ResetAt).Seconds()); wait > 0 {
 						w.Header().Set("Retry-After", strconv.Itoa(wait))
 					}
@@ -4202,6 +4204,9 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 	// session that knows the container.
 	if !download && r.Method == http.MethodGet && s.partDirectDelivery(w, r, ps.ID) {
 		return
+	}
+	if dlPolicy != nil {
+		dlPolicy.RecordDownloadBytes(context.WithoutCancel(ctx), pr.User, key, downloadBooking, downloadBytes)
 	}
 	downloadServed = true
 	cw := s.newCountWriter(w, r)

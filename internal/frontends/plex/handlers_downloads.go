@@ -388,8 +388,8 @@ func (s *Server) handleDownloadQueueAdd(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		for _, t := range titles {
-			it := s.downloads.Add(q, pr.User, t, caps, burn, func() (bool, string) {
-				return s.admitDownload(context.WithoutCancel(ctx), pr.User, t.Key, s.estimateDownloadBytes(ctx, &t, caps))
+			it := s.downloads.Add(q, pr.User, t, caps, burn, func() (frontend.DownloadBooking, string) {
+				return s.admitDownload(context.WithoutCancel(ctx), pr.User, t.Key, s.estimateDownloadBytes(ctx, &t, caps, frontend.DownloadOutputSize))
 			})
 			if it == nil {
 				writeHTTPError(w, http.StatusNotFound)
@@ -411,50 +411,25 @@ func (e *downloadLimitError) Error() string {
 
 // estimateDownloadBytes returns a conservative size estimate for reserving GB
 // quota before the title has been resolved and probed.
-func (s *Server) estimateDownloadBytes(ctx context.Context, t *frontend.Title, caps frontend.ClientCaps) int64 {
+func (s *Server) estimateDownloadBytes(ctx context.Context, t *frontend.Title, caps frontend.ClientCaps, mode frontend.DownloadSizeMode) int64 {
 	if s.playback() == nil || t == nil {
 		return 0
 	}
-	info := s.playback().Estimate(ctx, t, caps)
-	if caps.MaxBitrateKbps > 0 && info.Duration > 0 && (info.BitrateKbps == 0 || caps.MaxBitrateKbps < info.BitrateKbps) {
-		return int64(caps.MaxBitrateKbps) * 1000 / 8 * int64(info.Duration.Seconds())
-	}
-	if info.Size > 0 {
-		return info.Size
-	}
-	if info.BitrateKbps > 0 && info.Duration > 0 {
-		return int64(info.BitrateKbps) * 1000 / 8 * int64(info.Duration.Seconds())
-	}
-	return 0
-}
-
-// preparedDownloadBytes estimates the download output size once the source
-// media has been probed, honoring an explicit bitrate cap when lower.
-func preparedDownloadBytes(info frontend.MediaInfo, opts frontend.DecideOptions) int64 {
-	if opts.MaxBitrateKbps > 0 && info.Duration > 0 && (info.BitrateKbps == 0 || opts.MaxBitrateKbps < info.BitrateKbps) {
-		return int64(opts.MaxBitrateKbps) * 1000 / 8 * int64(info.Duration.Seconds())
-	}
-	if info.Size > 0 {
-		return info.Size
-	}
-	if info.BitrateKbps > 0 && info.Duration > 0 {
-		return int64(info.BitrateKbps) * 1000 / 8 * int64(info.Duration.Seconds())
-	}
-	return 0
+	return frontend.EstimateDownloadBytes(s.playback().Estimate(ctx, t, caps), mode, caps.MaxBitrateKbps)
 }
 
 // admitDownload reserves estimatedBytes against it.User's download quota and
 // returns the message to show when over limit, or "" when admitted.
-func (s *Server) admitDownload(ctx context.Context, u *frontend.User, key frontend.RatingKey, estimatedBytes int64) (bool, string) {
+func (s *Server) admitDownload(ctx context.Context, u *frontend.User, key frontend.RatingKey, estimatedBytes int64) (frontend.DownloadBooking, string) {
 	policy, ok := s.policy().(frontend.DownloadLimitPolicy)
 	if !ok || u == nil {
-		return false, ""
+		return frontend.DownloadBooking{}, ""
 	}
 	dec := policy.AdmitDownload(ctx, u, key, estimatedBytes)
 	if !dec.Allowed {
-		return false, frontend.DownloadLimitMessage(dec)
+		return frontend.DownloadBooking{}, frontend.DownloadLimitMessage(dec)
 	}
-	return dec.Reserved, ""
+	return dec.Booking, ""
 }
 
 // releaseDownloadLimit frees an uncompleted item's fresh usage reservation.
@@ -463,14 +438,14 @@ func (s *Server) releaseDownloadLimit(ctx context.Context, it *downloadItem) {
 		return
 	}
 	s.downloads.Lock()
-	reserved := it.LimitReserved
-	it.LimitReserved = false
+	booking := it.Booking
+	it.Booking = frontend.DownloadBooking{}
 	s.downloads.Unlock()
-	if !reserved {
+	if booking.ID == "" {
 		return
 	}
 	if policy, ok := s.policy().(frontend.DownloadLimitPolicy); ok {
-		policy.ReleaseDownloadReservation(ctx, it.User, it.Key)
+		policy.ReleaseDownloadReservation(ctx, it.User, it.Key, booking)
 	}
 }
 
@@ -585,8 +560,12 @@ func (s *Server) handleDownloadQueueItemRestart(w http.ResponseWriter, r *http.R
 	q.Admission.Lock()
 	defer q.Admission.Unlock()
 	s.downloadMu.Lock()
-	items, paths := s.downloads.BeginRestart(q, ids)
+	items, paths, conflict := s.downloads.BeginRestart(q, ids)
 	s.downloadMu.Unlock()
+	if conflict {
+		writeHTTPError(w, http.StatusConflict)
+		return
+	}
 	for _, path := range paths {
 		s.sessionRuntime().Downloads().ReleaseDownload(path)
 	}
@@ -596,10 +575,10 @@ func (s *Server) handleDownloadQueueItemRestart(w http.ResponseWriter, r *http.R
 		s.releaseDownloadLimit(ctx, it)
 		var est int64
 		if t, err := s.catalog().Get(ctx, it.Key); err == nil && t != nil {
-			est = s.estimateDownloadBytes(ctx, t, it.Caps)
+			est = s.estimateDownloadBytes(ctx, t, it.Caps, frontend.DownloadOutputSize)
 		}
-		reserved, msg := s.admitDownload(ctx, it.User, it.Key, est)
-		s.downloads.FinishRestart(it, reserved, msg)
+		booking, msg := s.admitDownload(ctx, it.User, it.Key, est)
+		s.downloads.FinishRestart(it, booking, msg)
 	}
 	w.WriteHeader(http.StatusOK)
 }
@@ -950,13 +929,13 @@ func (s *Server) processDownloadItem(ctx context.Context, it *downloadItem, run 
 				BurnSubtitles: it.Burn,
 			}
 			if policy, ok := s.policy().(frontend.DownloadLimitPolicy); ok && it.User != nil {
-				if est := preparedDownloadBytes(ps.Info, opts); est > 0 {
+				if est := frontend.EstimateDownloadBytes(ps.Info, frontend.DownloadOutputSize, opts.MaxBitrateKbps); est > 0 {
 					s.downloadMu.Lock()
 					defer s.downloadMu.Unlock()
 					if err := ctx.Err(); err != nil {
 						return frontend.DecideOptions{}, err
 					}
-					if dec := policy.ReconcileDownloadBytes(ctx, it.User, it.Key, est); !dec.Allowed {
+					if dec := policy.ReconcileDownloadBytes(ctx, it.User, it.Key, it.Booking, est); !dec.Allowed {
 						return frontend.DecideOptions{}, &downloadLimitError{Decision: dec}
 					}
 				}
@@ -1017,17 +996,26 @@ func (s *Server) processDownloadItem(ctx context.Context, it *downloadItem, run 
 		}
 		return
 	}
+	policy, limited := s.policy().(frontend.DownloadLimitPolicy)
+	if limited {
+		if decision := policy.ReconcileDownloadBytes(ctx, it.User, it.Key, it.Booking, size); !decision.Allowed {
+			rt.Downloads().ReleaseDownload(p)
+			s.releaseDownloadLimit(context.Background(), it)
+			fail(frontend.DownloadLimitMessage(decision))
+			return
+		}
+	}
 	ready := s.now()
 	if !s.downloads.Complete(ctx, it, p, size, ready) {
 		rt.Downloads().ReleaseDownload(p)
 		return
 	}
-	s.downloads.Lock()
-	it.LimitReserved = false
-	s.downloads.Unlock()
-	if policy, ok := s.policy().(frontend.DownloadLimitPolicy); ok {
-		policy.RecordDownloadBytes(ctx, it.User, it.Key, size)
+	if limited {
+		policy.RecordDownloadBytes(context.WithoutCancel(ctx), it.User, it.Key, it.Booking, size)
 	}
+	s.downloads.Lock()
+	it.Booking = frontend.DownloadBooking{}
+	s.downloads.Unlock()
 	s.retainDownload(p, ready)
 }
 

@@ -5,6 +5,7 @@
 // One drawer adds and edits rows. Every edit goes into one page draft, kept
 // in local storage until Save or Discard.
 import {
+  Select,
   Badge,
   Button,
   Checkbox,
@@ -485,6 +486,9 @@ function PageRowView({
       {showPositionPicker ? (
         <form
           data-ui-overlay
+          ref={(form) => {
+            form?.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')?.focus();
+          }}
           className="mt-2 flex flex-wrap items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault();
@@ -498,19 +502,19 @@ function PageRowView({
             closePositionPicker();
           }}
         >
-          <select
-            autoFocus
+          <Select
+            sheetTitle={t("Move to position…")}
+            className="min-w-0 max-w-64"
             aria-label={t("Move to position…")}
             value={target}
             onChange={(event) => setTarget(Number(event.currentTarget.value))}
-            className="h-8 min-w-0 max-w-full rounded-md border border-border bg-elevated px-2 text-sm text-fg"
           >
             {movePositions.map(({ key, title }, index) => (
               <option key={key} value={index}>
                 {t("#{n}: {title}", { n: index + 1, title })}
               </option>
             ))}
-          </select>
+          </Select>
           <Button size="sm" type="submit" disabled={target === currentPosition}>
             {t("Move")}
           </Button>

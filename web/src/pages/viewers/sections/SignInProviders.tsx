@@ -1,4 +1,4 @@
-import { Button, SettingsSection } from "@braedonsaunders/appkit-ui";
+import { Select, Button, SettingsSection } from "@braedonsaunders/appkit-ui";
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { ErrorPanel } from "../../../components/feedback";
@@ -77,13 +77,19 @@ export function SignInProviders() {
           <fieldset disabled={locked || saving} className="provider-access">
             <label>
               {t("Sign-in provider")}
-              <select value={pluginId} onChange={(event) => setSelection(event.target.value)}>
+              <Select
+                sheetTitle={t("Sign-in provider")}
+                aria-label={t("Sign-in provider")}
+                disabled={locked || saving}
+                value={pluginId}
+                onChange={(event) => setSelection(event.target.value)}
+              >
                 {choices.map(({ id, name }) => (
                   <option key={id} value={id}>
                     {name}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
             <label className="provider-access-check">
               <input
@@ -124,7 +130,10 @@ export function SignInProviders() {
                       </label>
                       <label>
                         {t("Copy access from")}
-                        <select
+                        <Select
+                          sheetTitle={t("Copy access from")}
+                          aria-label={t("Copy access from")}
+                          disabled={locked || saving}
                           value={group.viewerId}
                           onChange={(event) =>
                             changeGroup(index, { viewerId: Number(event.target.value) })
@@ -136,11 +145,14 @@ export function SignInProviders() {
                               {name}
                             </option>
                           ))}
-                        </select>
+                        </Select>
                       </label>
                       <label>
                         {t("Console role")}
-                        <select
+                        <Select
+                          sheetTitle={t("Console role")}
+                          aria-label={t("Console role")}
+                          disabled={locked || saving}
                           value={group.roleId ?? 0}
                           onChange={(event) =>
                             changeGroup(index, { roleId: Number(event.target.value) })
@@ -152,7 +164,7 @@ export function SignInProviders() {
                               {name}
                             </option>
                           ))}
-                        </select>
+                        </Select>
                       </label>
                       <div className="provider-access-actions">
                         <Button

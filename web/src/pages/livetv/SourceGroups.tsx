@@ -1,4 +1,4 @@
-import { Badge, Button, Checkbox, Input, Switch, cn } from "@braedonsaunders/appkit-ui";
+import { Select, Badge, Button, Checkbox, Input, Switch, cn } from "@braedonsaunders/appkit-ui";
 import { ArrowDown, ArrowUp, ArrowUpToLine, Search, ShieldCheck } from "lucide-react";
 import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { DragHandle, SortableList } from "../../components/Sortable";
@@ -530,17 +530,18 @@ export function GuideTabsDrawer({
       <div className="space-y-4">
         <label className="block space-y-1 text-sm font-medium">
           <span>{t("Playlist source")}</span>
-          <select
+          <Select
+            sheetTitle={t("Playlist source")}
+            aria-label={t("Playlist source")}
             value={source.id}
             onChange={(e) => onSource(e.currentTarget.value)}
-            className="block h-9 w-full rounded-lg border border-border bg-surface px-2 text-fg"
           >
             {sources.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <div className="flex flex-wrap items-center gap-2">
           <Input

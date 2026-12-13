@@ -1,4 +1,4 @@
-import { Button, Input } from "@braedonsaunders/appkit-ui";
+import { Select, Button, Input } from "@braedonsaunders/appkit-ui";
 import { Plus, Sparkles, Undo2, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../../../i18n";
@@ -323,7 +323,9 @@ export function CatalogFilterBar({
       {state.chips.length || legacy.length || undo !== null ? (
         <div className="catalog-query-chips">
           {state.chips.length > 1 ? (
-            <select
+            <Select
+              sheetTitle={t("Match filters")}
+              className="w-auto max-w-full"
               aria-label={t("Match filters")}
               value={state.mode}
               onChange={(e) =>
@@ -332,10 +334,12 @@ export function CatalogFilterBar({
             >
               <option value="and">{t("Match all")}</option>
               <option value="or">{t("Match any")}</option>
-            </select>
+            </Select>
           ) : null}
           {state.chips.some((c) => c.group) ? (
-            <select
+            <Select
+              sheetTitle={t("Match within groups")}
+              className="w-auto max-w-full"
               aria-label={t("Match within groups")}
               value={state.groupMode || "and"}
               onChange={(e) =>
@@ -344,7 +348,7 @@ export function CatalogFilterBar({
             >
               <option value="and">{t("All in each group")}</option>
               <option value="or">{t("Any in each group")}</option>
-            </select>
+            </Select>
           ) : null}
           {state.chips.map((chip, index) => (
             <div className="catalog-query-chip" key={index}>
@@ -477,7 +481,9 @@ export function CatalogFilterBar({
         >
           <label>
             {t("Field")}
-            <select
+            <Select
+              sheetTitle={t("Field")}
+              aria-label={t("Field")}
               value={draft.field}
               onChange={(e) =>
                 setDraft({ ...draft, field: e.target.value, value: "", label: undefined })
@@ -488,11 +494,16 @@ export function CatalogFilterBar({
                   {f.label}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           <label>
             {t("Operator")}
-            <select value={draft.op} onChange={(e) => setDraft({ ...draft, op: e.target.value })}>
+            <Select
+              sheetTitle={t("Operator")}
+              aria-label={t("Operator")}
+              value={draft.op}
+              onChange={(e) => setDraft({ ...draft, op: e.target.value })}
+            >
               <option value="is">{t("is")}</option>
               {field.kind === "number" || field.kind === "date" ? (
                 <>
@@ -500,12 +511,14 @@ export function CatalogFilterBar({
                   <option value="max">{t("at most / before")}</option>
                 </>
               ) : null}
-            </select>
+            </Select>
           </label>
           <label className="catalog-chip-value">
             {t("Value")}
             {field.values ? (
-              <select
+              <Select
+                sheetTitle={t("Value")}
+                aria-label={t("Value")}
                 value={draft.value}
                 onChange={(e) => setDraft({ ...draft, value: e.target.value })}
               >
@@ -514,7 +527,7 @@ export function CatalogFilterBar({
                     {catalogValueLabel(field.key, v)}
                   </option>
                 ))}
-              </select>
+              </Select>
             ) : (
               <Input
                 autoFocus
@@ -534,7 +547,9 @@ export function CatalogFilterBar({
           </label>
           <label>
             {t("Group")}
-            <select
+            <Select
+              sheetTitle={t("Group")}
+              aria-label={t("Group")}
               value={draft.group || 0}
               onChange={(e) => setDraft({ ...draft, group: Number(e.target.value) })}
             >
@@ -543,7 +558,7 @@ export function CatalogFilterBar({
                   {n || t("Default")}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           <Button size="sm" disabled={!valid}>
             {t("Apply")}
@@ -585,7 +600,9 @@ export function CatalogFilterBar({
       {hasActivity ? (
         <label className="catalog-viewer-filter">
           {t("Viewer")}
-          <select
+          <Select
+            sheetTitle={t("Viewer")}
+            className="w-auto max-w-full"
             aria-label={t("Viewer")}
             value={params.get("viewer") || ""}
             onChange={(e) => {
@@ -601,7 +618,7 @@ export function CatalogFilterBar({
                 {v.title || v.username}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
       ) : null}
     </section>

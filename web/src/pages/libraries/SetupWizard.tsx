@@ -1,4 +1,4 @@
-import { Badge, Button, toast } from "@braedonsaunders/appkit-ui";
+import { Select, Badge, Button, toast } from "@braedonsaunders/appkit-ui";
 import { CheckCircle2, CircleAlert, CircleDashed, SkipForward } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
@@ -521,8 +521,9 @@ function SetupAppToken({
         )
       ) : (
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            className="rounded-md border border-border bg-surface px-2 py-1.5 text-sm"
+          <Select
+            sheetTitle={t("Choose a viewer")}
+            className="w-auto max-w-full"
             aria-label={t("Choose a viewer")}
             value={viewer}
             onChange={(event) => setViewer(event.target.value)}
@@ -534,7 +535,7 @@ function SetupAppToken({
                 {viewerName(person)}
               </option>
             ))}
-          </select>
+          </Select>
           <Button size="sm" disabled={busy || !viewer} onClick={() => void create()}>
             {t("Create app sign-in")}
           </Button>

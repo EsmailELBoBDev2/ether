@@ -3,7 +3,16 @@ import { useCollectionLibraries } from "../collections/ContentScope";
 // picking a source turns it into that row's settings, and clicking a row
 // opens the same drawer to edit it. Every change goes straight into the page
 // draft, so the page behind it previews it as you go.
-import { Badge, Button, Input, Spinner, Switch, cn, toast } from "@braedonsaunders/appkit-ui";
+import {
+  Select,
+  Badge,
+  Button,
+  Input,
+  Spinner,
+  Switch,
+  cn,
+  toast,
+} from "@braedonsaunders/appkit-ui";
 import {
   ArrowDown,
   ArrowUp,
@@ -1564,9 +1573,10 @@ function SeasonalHolidays({
                         />
                         {holiday.label}
                       </label>
-                      <select
+                      <Select
+                        sheetTitle={`${holiday.label} · ${t("Collection")}`}
+                        className="max-w-56"
                         aria-label={`${holiday.label} · ${t("Collection")}`}
-                        className="h-8 max-w-56 rounded-md border border-line bg-surface px-2 text-sm"
                         value={exists ? choice.collectionId : ""}
                         disabled={disabled}
                         onChange={(e) => {
@@ -1586,7 +1596,7 @@ function SeasonalHolidays({
                             {c.label}
                           </option>
                         ))}
-                      </select>
+                      </Select>
                     </div>
                     {choice.enabled && hasSource ? (
                       <div className="flex flex-wrap gap-x-4 gap-y-2 ps-5 text-xs text-fg-muted">

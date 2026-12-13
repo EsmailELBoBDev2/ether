@@ -3,11 +3,13 @@ package openapi
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -51,21 +53,81 @@ func (d *Document) resolve(v any) (map[string]any, error) {
 	}
 	return m, nil
 }
-func pathMatches(pattern, path string) bool {
-	a, b := strings.Split(strings.Trim(pattern, "/"), "/"), strings.Split(strings.Trim(path, "/"), "/")
-	if len(a) != len(b) {
-		return false
+
+var pathVariable = regexp.MustCompile(`\{[^{}]+\}`)
+
+// segmentMatch ranks literal segments above mixed segments and bare variables.
+func segmentMatch(pattern, segment string) (int, bool) {
+	variables := pathVariable.FindAllStringIndex(pattern, -1)
+	if len(variables) == 0 {
+		return 2, pattern == segment
 	}
+	var expression strings.Builder
+	expression.WriteByte('^')
+	start, literalBytes := 0, 0
+	for _, variable := range variables {
+		expression.WriteString(regexp.QuoteMeta(pattern[start:variable[0]]))
+		literalBytes += variable[0] - start
+		expression.WriteString(".+")
+		start = variable[1]
+	}
+	expression.WriteString(regexp.QuoteMeta(pattern[start:]))
+	expression.WriteByte('$')
+	if !regexp.MustCompile("(?s)" + expression.String()).MatchString(segment) {
+		return 0, false
+	}
+	if literalBytes+len(pattern)-start > 0 {
+		return 1, true
+	}
+	return 0, true
+}
+
+func pathSpecificity(pattern, path string) ([]int, bool) {
+	a := strings.Split(strings.Trim(pattern, "/"), "/")
+	b := strings.Split(strings.Trim(path, "/"), "/")
+	if len(a) != len(b) {
+		return nil, false
+	}
+	ranks := make([]int, len(a))
 	for i := range a {
-		if strings.HasPrefix(a[i], "{") && strings.HasSuffix(a[i], "}") {
-			if b[i] == "" {
-				return false
+		rank, matches := segmentMatch(a[i], b[i])
+		if !matches {
+			return nil, false
+		}
+		ranks[i] = rank
+	}
+	return ranks, true
+}
+
+func mediaType(value string) string {
+	name, _, _ := strings.Cut(value, ";")
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
+func contentEntry(content map[string]any, media string) map[string]any {
+	candidates := []string{media}
+	if typ, _, ok := strings.Cut(media, "/"); ok {
+		candidates = append(candidates, typ+"/*")
+	}
+	candidates = append(candidates, "*/*")
+	for _, candidate := range candidates {
+		if entry := obj(content[candidate]); entry != nil {
+			return entry
+		}
+		var entry map[string]any
+		for name, value := range content {
+			if mediaType(name) == candidate && obj(value) != nil {
+				if entry != nil {
+					return nil
+				}
+				entry = obj(value)
 			}
-		} else if a[i] != b[i] {
-			return false
+		}
+		if entry != nil {
+			return entry
 		}
 	}
-	return true
+	return nil
 }
 
 // Validate checks status and JSON schema. HLS routes are deliberately excluded.
@@ -98,41 +160,32 @@ func (d *Document) responseSchema(method, requestPath string, status int, conten
 	}
 	paths := obj(d.root["paths"])
 	var selected map[string]any
-	var best []bool
-	bestCount := -1
+	var best []int
+	bestLiteral, bestMixed := -1, -1
 	ambiguous := false
 	for pattern, entry := range paths {
-		if !pathMatches(pattern, path) {
+		ranks, matches := pathSpecificity(pattern, path)
+		if !matches {
 			continue
 		}
-		parts := strings.Split(strings.Trim(pattern, "/"), "/")
-		literals := make([]bool, len(parts))
-		count := 0
-		for i, part := range parts {
-			literals[i] = !(strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}"))
-			if literals[i] {
-				count++
+		literal, mixed := 0, 0
+		for _, rank := range ranks {
+			switch rank {
+			case 2:
+				literal++
+			case 1:
+				mixed++
 			}
 		}
-		comparison := 0
-		if count > bestCount {
-			comparison = 1
-		} else if count < bestCount {
-			comparison = -1
-		} else {
-			for i := range literals {
-				if literals[i] != best[i] {
-					if literals[i] {
-						comparison = 1
-					} else {
-						comparison = -1
-					}
-					break
-				}
-			}
+		comparison := cmp.Compare(literal, bestLiteral)
+		if comparison == 0 {
+			comparison = cmp.Compare(mixed, bestMixed)
+		}
+		if comparison == 0 {
+			comparison = slices.Compare(ranks, best)
 		}
 		if comparison > 0 {
-			selected, best, bestCount, ambiguous = obj(entry), literals, count, false
+			selected, best, bestLiteral, bestMixed, ambiguous = obj(entry), ranks, literal, mixed, false
 		} else if comparison == 0 {
 			ambiguous = true
 		}
@@ -161,11 +214,8 @@ func (d *Document) responseSchema(method, requestPath string, status int, conten
 	}
 	schema := response["schema"]
 	if content := obj(response["content"]); content != nil {
-		media := strings.TrimSpace(strings.Split(contentType, ";")[0])
-		entry := obj(content[media])
-		if entry == nil {
-			entry = obj(content["*/*"])
-		}
+		media := mediaType(contentType)
+		entry := contentEntry(content, media)
 		if entry == nil {
 			if len(body) == 0 {
 				return nil, nil

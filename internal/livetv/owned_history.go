@@ -21,8 +21,7 @@ const (
 	// segments, transport errors at the tap) at which a source's next relay
 	// starts re-encoded: copy hands damage straight to the player.
 	historyDamagePerHour = 1.0
-	// historyKeyframeGap is the longest keyframe gap at which copy cannot
-	// cut segments inside the tune budget.
+	// historyKeyframeGap marks long GOPs in source reports.
 	historyKeyframeGap = 4 * time.Second
 
 	// A session escalates to Steady after this many slate episodes or
@@ -56,17 +55,12 @@ func (s *Service) historyDecision(ss *session, info core.MediaInfo, dec core.Dec
 		return dec, ""
 	}
 	ev := s.historyStart(ss.info.Channel.ID, ss.inputSource)
-	if ev == "keyframe" && info.Container == "mpegts" {
-		// Older history could record elapsed time between muxer cuts as
-		// a keyframe gap. Prefer the current tap's measured media cadence.
-		if gop := s.tuneSourceGOP(ss); gop > 0 && gop < historyKeyframeGap {
-			ev = ""
-		}
-	}
-	if ev == "" && ss.caps.Protocol == "vela" && dec.Container == transcode.ContainerFMP4 && info.Container == "mpegts" {
+	if ev == "keyframe" && keyframeRelayOpening(info) {
+		// A measured gap within the copy budget can use a larger fixed target.
+		// Old history sometimes measured elapsed wall time between muxer cuts.
 		gop := s.relayCopyGOP(ss, info)
-		if gop >= historyKeyframeGap && segmentHLSTarget(gop) > relayTargetFloor(cut) {
-			ev = "keyframe"
+		if gop > 0 && gop+cut <= relayCopyTargetLimit {
+			ev = ""
 		}
 	}
 	if ev == "" {
@@ -90,6 +84,23 @@ func (s *Service) relayCopyGOP(ss *session, info core.MediaInfo) time.Duration {
 		return facts.GOP
 	}
 	return 0
+}
+
+const relayCopyTargetLimit = 12 * time.Second
+
+func (s *Service) relayCopyTarget(ss *session, info core.MediaInfo, cut time.Duration) time.Duration {
+	target := cut
+	if gop := s.relayCopyGOP(ss, info); gop > cut {
+		// The muxer waits until the first keyframe after its requested cut.
+		target = max(target, min(gop+cut, relayCopyTargetLimit))
+	}
+	v := info.Video()
+	if v != nil && v.Codec == "hevc" && (v.Height >= 2160 || v.Width >= 3840) {
+		// A short UHD probe can see only a regular part of a variable GOP
+		// sequence. Leave room for irregular cuts such as 8.008 or 10.01 s.
+		target = max(target, 11*time.Second)
+	}
+	return ((target + time.Second - 1) / time.Second) * time.Second
 }
 
 // LearnedSourceHealth is the owner-facing summary of a source's history: the

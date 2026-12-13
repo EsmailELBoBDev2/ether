@@ -33,10 +33,10 @@ const episodic = "(season<>0 OR episode<>0 OR EXISTS (SELECT 1 FROM vault_member
 // populated catalogue key takes precedence. Legacy rows fall back to provider
 // IDs, then to compatible names and years where the caller permits it.
 func matchBinding(b TitleBinding, name string, year int, rematch bool) (string, []any) {
-	var ids, matches, compatible []string
-	var idArgs, args, compatibilityArgs []any
+	var lookups, compatible []string
+	var args, compatibilityArgs []any
 	if b.Key != 0 {
-		matches = append(matches, "(catalog_key=?)")
+		lookups = append(lookups, "SELECT key FROM vault_releases WHERE catalog_key=?")
 		args = append(args, b.Key)
 	}
 	for _, id := range []struct {
@@ -51,14 +51,14 @@ func matchBinding(b TitleBinding, name string, year int, rematch bool) (string, 
 		if id.value == id.empty {
 			continue
 		}
-		ids = append(ids, id.col+"=?")
-		idArgs = append(idArgs, id.value)
+		lookups = append(lookups, "SELECT key FROM vault_releases WHERE "+id.col+"=?")
+		args = append(args, id.value)
 		compatible = append(compatible, "("+id.col+"=? OR "+id.col+"=?)")
 		compatibilityArgs = append(compatibilityArgs, id.empty, id.value)
 	}
 	if name != "" && (!rematch || (b.IDs.TMDB == 0 && year > 0)) {
-		text := "title_key=?"
-		idArgs = append(idArgs, name)
+		text := "SELECT key FROM vault_releases WHERE title_key=?"
+		args = append(args, name)
 		if rematch {
 			text += " AND owner_match=1 AND tmdb=0 AND tvdb=0 AND imdb=''"
 		}
@@ -68,31 +68,28 @@ func matchBinding(b TitleBinding, name string, year int, rematch bool) (string, 
 			} else {
 				text += " AND year=?"
 			}
-			idArgs = append(idArgs, year)
+			args = append(args, year)
 		}
-		ids = append(ids, "("+text+")")
+		lookups = append(lookups, text)
 	}
-	if len(ids) > 0 {
-		external := "(" + strings.Join(ids, " OR ") + ")"
-		args = append(args, idArgs...)
-		if b.Key != 0 {
-			external += " AND catalog_key=0"
-		}
-		if len(compatible) > 0 {
-			external += " AND " + strings.Join(compatible, " AND ")
-			args = append(args, compatibilityArgs...)
-		}
-		matches = append(matches, "("+external+")")
-	}
-	if len(matches) == 0 {
+	if len(lookups) == 0 {
 		return "1=0", nil
 	}
+	where := "key IN (" + strings.Join(lookups, " UNION ALL ") + ")"
+	if b.Key != 0 {
+		compatible = append([]string{"catalog_key=0"}, compatible...)
+		where += " AND (catalog_key=? OR (" + strings.Join(compatible, " AND ") + "))"
+		args = append(args, b.Key)
+	} else if len(compatible) > 0 {
+		where += " AND " + strings.Join(compatible, " AND ")
+	}
+	args = append(args, compatibilityArgs...)
 	numbering := "NOT " + episodic
 	if b.Type == core.TypeShow {
 		numbering = episodic
 	}
 	args = append(args, b.Type)
-	return "(" + strings.Join(matches, " OR ") + ") AND (title_type=? OR (title_type='' AND " + numbering + "))", args
+	return where + " AND (title_type=? OR (title_type='' AND " + numbering + "))", args
 }
 
 // RekeyTitle changes bindings in the caller's transaction. Automatic

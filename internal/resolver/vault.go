@@ -155,6 +155,10 @@ func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest
 
 func vaultSearchRelease(e vault.Entry) core.Release {
 	r := vault.ReleaseFor(e)
+	if e.OwnerMatch {
+		r.OwnerMatch = true
+		r.TitleIDs = e.Binding.IDs
+	}
 	r.Private = e.Private
 	r.PubDate = time.Time{}
 	return r

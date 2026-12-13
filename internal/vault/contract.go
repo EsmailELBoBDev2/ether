@@ -215,10 +215,6 @@ func ReleaseFor(e Entry) core.Release {
 	r := core.Release{
 		ID: "vault-" + string(e.Key), GUID: "vault:" + string(e.Key), Indexer: "Library", IndexerID: IndexerID,
 		Name: e.Name, Size: e.Size, PubDate: e.Added, Info: e.Info,
-		OwnerMatch: e.OwnerMatch,
-	}
-	if e.OwnerMatch {
-		r.TitleIDs = e.Binding.IDs
 	}
 	if e.Kind == KindUsenet && e.CacheID != "" {
 		r.ID = e.CacheID

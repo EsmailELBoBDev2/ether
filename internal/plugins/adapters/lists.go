@@ -396,7 +396,7 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 			total++
 			canMeta := metadata
 			if canMeta && foreignStremio && m.ID != "" {
-				canMeta = stremioManifest.TakesID(stremio.ResourceMeta, catalogItemType(m.Type, cat.Type), m.ID)
+				canMeta = stremioManifest.TakesID(stremio.ResourceMeta, catalogMetaType(stremio.MetadataType(m.Type), cat.Type), m.ID)
 			}
 			if ref, ok := catalogRef(m, cat.Type, canMeta, rec.ID); ok {
 				refs = append(refs, ref)
@@ -423,22 +423,19 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 	g.ResolveExternal(k.label(), refs, unidentified)
 }
 
-func catalogItemType(typ, fallback string) string {
-	switch strings.ToLower(strings.TrimSpace(typ)) {
-	case stremio.TypeSeries, "show", "tv":
-		return stremio.TypeSeries
-	case stremio.TypeMovie:
-		return stremio.TypeMovie
-	default:
-		return fallback
+func catalogMetaType(typ, fallback string) string {
+	if typ == "" {
+		return stremio.MetadataType(fallback)
 	}
+	return typ
 }
 
 // catalogRef is a catalog item's identity: its IMDb, TMDB or TVDB id, or,
 // when the add-on also provides title details, the add-on's own id.
 func catalogRef(m stremio.MetaPreview, catType string, metadata bool, pluginID string) (collections.ExternalRef, bool) {
+	id := m.Identity()
 	ref := collections.ExternalRef{Type: "movie"}
-	if catalogItemType(m.Type, catType) == stremio.TypeSeries {
+	if catalogMetaType(id.Type, catType) == stremio.TypeSeries {
 		ref.Type = "show"
 	}
 	ref.IMDB, ref.TMDB, ref.TVDB = id.IMDb, id.TMDB, id.TVDB

@@ -186,16 +186,16 @@ func (ix *index) collectItems() []item {
 		case KindDisc:
 			add("disc\x00"+e.RelPath, e, 0, true, false)
 		case KindVideo, KindStrm:
-			stem := stemOf(baseOf(e.RelPath))
-			base, num, isPart := splitPart(stem)
-			if isPart && base != "" {
-				add("part\x00"+dirOf(e.RelPath)+"\x00"+strings.ToLower(base), e, num, false, true)
+			if key, num, ok := StackPart(e.RelPath); ok {
+				add("part\x00"+key, e, num, false, true)
 			} else {
 				add("one\x00"+e.RelPath, e, 0, false, false)
 			}
 		}
 	}
-	canStack := func(parts []partEntry) bool {
+	// Keep candidate groups with gaps or mixed kinds together so playback can
+	// withhold them until all parts are available.
+	canGroup := func(parts []partEntry) bool {
 		if len(parts) < 2 || parts[0].num != 1 {
 			return false
 		}
@@ -224,7 +224,7 @@ func (ix *index) collectItems() []item {
 			return g.parts[i].rel < g.parts[j].rel
 		})
 		if g.isPart && len(g.parts) > 1 {
-			if !canStack(g.parts) {
+			if !canGroup(g.parts) {
 				for _, p := range g.parts {
 					items = append(items, item{rel: p.rel, disc: g.disc, modTime: p.mt})
 				}

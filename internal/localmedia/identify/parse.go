@@ -121,6 +121,15 @@ func extraFromSuffix(stem string) string {
 	return ""
 }
 
+// StackPart returns the directory and shared stem key for a numbered part.
+func StackPart(rel string) (string, int, bool) {
+	base, num, ok := splitPart(stemOf(baseOf(rel)))
+	if !ok || base == "" {
+		return "", 0, false
+	}
+	return dirOf(rel) + "\x00" + strings.ToLower(base), num, true
+}
+
 // splitPart splits a stacked-part suffix (cd1, disc2, pt1, .part1) off a stem,
 // returning the shared base and the part number. Spaced "Part 1" only matches
 // when the base already carries a release year or quality tag so distinct films

@@ -210,10 +210,15 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 				size = p.Info.Size // disc folder: probed feature size
 			}
 		}
-		if parts, perr := s.PartsOf(ctx, h.fileID); perr == nil && len(parts) > 1 {
-			if total, terr := s.partsTotalSize(ctx, h.fileID, parts); terr == nil && total > size {
-				size = total
-			}
+		stack, err := s.stackManifest(ctx, h.fileID)
+		if errors.Is(err, core.ErrNotAvailable) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(stack.members) > 0 {
+			size = stack.size
 		}
 		category := 2000
 		if h.kind == "episode" {
@@ -240,35 +245,35 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 	return out, nil
 }
 
-// partsTotalSize sums the stored sizes of a file's stacked parts in
-// its own root (one indexed read per part; parts are few).
-func (s *Service) partsTotalSize(ctx context.Context, fileID int64, parts []string) (int64, error) {
-	f, err := s.GetFile(ctx, fileID)
-	if err != nil {
-		return 0, err
-	}
-	var total int64
-	for _, rel := range parts {
-		var size int64
-		err := s.db.QueryRowContext(ctx, `SELECT size FROM local_files WHERE root_id=? AND relpath=? AND missing_since=0`,
-			f.RootID, rel).Scan(&size)
-		if err != nil {
-			return total, err
-		}
-		total += size
-	}
-	return total, nil
-}
-
-// HasLocalFile is the presence check: one indexed query, no filesystem I/O.
+// HasLocalFile checks whether the title has a ready indexed release.
 func (s *Service) HasLocalFile(ctx context.Context, id TitleIdentity, season, episode int) bool {
 	cte, args, ok := s.eligibleReleaseIDs(ctx, id, season, episode)
 	if !ok {
 		return false
 	}
-	var one int
-	err := s.db.QueryRowContext(ctx, cte+`SELECT 1 FROM eligible LIMIT 1`, args...).Scan(&one)
-	return err == nil && one == 1
+	rows, err := s.db.QueryContext(ctx, cte+`SELECT id FROM eligible`, args...)
+	if err != nil {
+		return false
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return false
+		}
+		ids = append(ids, id)
+	}
+	_ = rows.Close()
+	if rows.Err() != nil {
+		return false
+	}
+	for _, id := range ids {
+		if _, err := s.stackManifest(ctx, id); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func identityForSearch(req core.SearchRequest) (TitleIdentity, int, int, bool) {
@@ -370,6 +375,9 @@ func (s *Service) OpenFile(ctx context.Context, fileID int64) (*os.File, error) 
 // URL resolution, enforcing viewer permissions, online root status, and
 // symlink containment within library folders and approved mounts.
 func (s *Service) OpenSTRM(ctx context.Context, fileID int64) (*os.File, error) {
+	if _, err := s.stackManifest(ctx, fileID); err != nil {
+		return nil, core.ErrNotAvailable
+	}
 	return s.openRootRegularFile(ctx, fileID, func(k Kind) bool {
 		return k == KindStrm
 	})

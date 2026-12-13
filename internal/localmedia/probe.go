@@ -258,6 +258,14 @@ func (s *Service) FileProbe(ctx context.Context, fileID int64) (Probe, bool, err
 // MediaInfoOf returns a file's probed MediaInfo for frontend media
 // info, ok=false when the file has not been probed.
 func (s *Service) MediaInfoOf(ctx context.Context, fileID int64) (core.MediaInfo, bool, error) {
+	stack, err := s.stackManifest(ctx, fileID)
+	if err != nil {
+		return core.MediaInfo{}, false, err
+	}
+	if len(stack.members) > 0 {
+		info, ok := stack.mediaInfo()
+		return info, ok, nil
+	}
 	f, err := s.GetFile(ctx, fileID)
 	if err != nil {
 		return core.MediaInfo{}, false, err
@@ -271,7 +279,7 @@ func (s *Service) MediaInfoOf(ctx context.Context, fileID int64) (core.MediaInfo
 
 // ReleaseMediaInfo returns the stored MediaInfo for a native local-file
 // release ("local-file:<id>"), ok=false when rel is not a local file or has no
-// stored probe. One primary-key read, zero ffprobe calls.
+// stored probe. Reads indexed metadata only.
 func (s *Service) ReleaseMediaInfo(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
 	if s == nil {
 		return core.MediaInfo{}, false

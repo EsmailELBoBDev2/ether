@@ -161,6 +161,7 @@ type Proposal struct {
 	// the identifier could not break with evidence).
 	NeedsLook       bool
 	runtimeReviewed bool
+	stackFactsOnly  bool
 	arrEvidence     string
 }
 

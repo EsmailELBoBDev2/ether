@@ -748,7 +748,7 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 		}
 		for _, f := range need {
 			batch = append(batch, identify.Entry{RelPath: f.relPath, Size: f.size, Kind: identify.Kind(f.kind), ModTime: nanoOrZero(f.mtime)})
-			if f.partContext || (r.opts.ExpectedRuntime != nil && f.kind == KindVideo) {
+			if f.stackPart || (r.opts.ExpectedRuntime != nil && f.kind == KindVideo) {
 				if files == nil {
 					files = make(map[string]identifyFile)
 				}
@@ -797,15 +797,18 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 	local := make([]Proposal, 0, len(props))
 	for _, p := range props {
 		f, ok := files[p.RelPath]
-		if f.partContext {
+		if f.secondary && len(p.Parts) == 0 {
 			continue // secondary parts are context, not independent matches
 		}
 		if p.Source == "nfo" && len(p.Candidates) > 0 && p.Candidates[0].IDs.TMDB == 0 && r.opts.ResolveNFO != nil {
 			p.Candidates[0].IDs.TMDB = r.opts.ResolveNFO(ctx, p.Candidates[0].IDs, string(p.Kind))
 		}
 		proposal := identifyProposalToLocal(p)
-		r.resolveEpisodeCoordinates(ctx, p, &proposal)
-		if ok && !f.partContext {
+		proposal.stackFactsOnly = f.factsOnly && !f.secondary
+		if !proposal.stackFactsOnly {
+			r.resolveEpisodeCoordinates(ctx, p, &proposal)
+		}
+		if ok && !proposal.stackFactsOnly && !f.secondary {
 			r.reviewShortMatch(ctx, root, File{ID: f.id, Probe: f.probe}, &proposal)
 		}
 		local = append(local, proposal)
@@ -934,7 +937,7 @@ type materializeAcc struct {
 
 func (a *materializeAcc) add(props []Proposal) {
 	for _, p := range props {
-		if p.NeedsLook || len(p.Candidates) == 0 || (p.Kind != "movie" && p.Kind != "episode") {
+		if p.stackFactsOnly || p.NeedsLook || len(p.Candidates) == 0 || (p.Kind != "movie" && p.Kind != "episode") {
 			continue
 		}
 		if p.Source != "arr" && p.Confidence < MatchThreshold {

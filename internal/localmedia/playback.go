@@ -9,19 +9,20 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/localmedia/scan"
 )
 
 // multiFileSource is a core.MediaSource over several files read as
 // one byte stream: stacked parts (cd1/cd2) and disc-folder features
 // play as one item in every frontend, concatenated at the stream
 // layer. Byte concatenation is exact for MPEG-TS/PS parts and disc
-// clips; for other containers the session probe still describes the
-// first part and playback of later parts depends on the demuxer.
+// clips; for other containers playback of later parts depends on the demuxer.
 type multiFileSource struct {
 	files     []*os.File
 	ends      []int64 // cumulative end offset per file
@@ -79,42 +80,31 @@ func (s *multiFileSource) ReadAt(p []byte, off int64) (int, error) {
 	if off >= s.size {
 		return 0, io.EOF
 	}
-	// Binary search for the file holding off.
-	lo, hi := 0, len(s.ends)
-	for lo < hi {
-		mid := (lo + hi) / 2
-		if off < s.ends[mid] {
-			hi = mid
-		} else {
-			lo = mid + 1
+	idx := sort.Search(len(s.ends), func(i int) bool { return off < s.ends[i] })
+	var total int
+	for total < len(p) && idx < len(s.ends) {
+		end := s.ends[idx]
+		if off == end {
+			idx++
+			continue
+		}
+		var start int64
+		if idx > 0 {
+			start = s.ends[idx-1]
+		}
+		want := int(min(int64(len(p)-total), end-off))
+		n, err := s.files[idx].ReadAt(p[total:total+want], off-start)
+		total += n
+		off += int64(n)
+		if n != want || (err != nil && !errors.Is(err, io.EOF)) {
+			s.noteFail()
+			return total, fmt.Errorf("%w: local file read failed", core.ErrSourceUnavailable)
 		}
 	}
-	idx := lo
-	var start int64
-	if idx > 0 {
-		start = s.ends[idx-1]
+	if total < len(p) {
+		return total, io.EOF
 	}
-	n, err := s.files[idx].ReadAt(p, off-start)
-	if err != nil && !errors.Is(err, io.EOF) {
-		s.noteFail()
-		return n, fmt.Errorf("%w: local file read failed", core.ErrSourceUnavailable)
-	}
-	if int64(n) < int64(len(p)) && off+int64(n) < s.size {
-		// Spill into the next part.
-		m, rerr := s.ReadAt(p[n:], off+int64(n))
-		if rerr != nil && !errors.Is(rerr, io.EOF) {
-			return n + m, rerr
-		}
-		n += m
-		if int64(n) < int64(len(p)) {
-			return n, io.EOF
-		}
-		return n, nil
-	}
-	if off+int64(n) >= s.size && int64(n) < int64(len(p)) {
-		return n, io.EOF
-	}
-	return n, nil
+	return total, nil
 }
 
 func (s *multiFileSource) Size() int64       { return s.size }
@@ -170,11 +160,18 @@ func (s *Service) OpenSource(ctx context.Context, fileID int64, releaseID string
 	if err != nil {
 		return nil, err
 	}
-	if f.Kind == KindStrm {
+	if f.Kind == KindStrm || f.Unreadable || f.MatchState == StateIgnored {
 		return nil, core.ErrNotAvailable
 	}
 	hook := s.failHook(fileID)
 	open := s.fileOpener(ctx, root)
+	stack, err := s.stackManifest(ctx, fileID)
+	if err != nil {
+		return nil, core.ErrNotAvailable
+	}
+	if len(stack.members) > 0 {
+		return stack.open(root.Path, path.Base(f.RelPath), releaseID, hook, open)
+	}
 	if f.Kind == KindDisc && isDiscFolderPath(full, open) {
 		files, name, err := discFeatureFiles(full, open)
 		if err != nil {
@@ -182,14 +179,6 @@ func (s *Service) OpenSource(ctx context.Context, fileID int64, releaseID string
 			return nil, err
 		}
 		return openMultiFileSource(files, name, releaseID, hook, open)
-	}
-	parts, err := s.PartsOf(ctx, fileID)
-	if err == nil && len(parts) > 1 {
-		paths := make([]string, 0, len(parts))
-		for _, rel := range parts {
-			paths = append(paths, filepath.Join(root.Path, filepath.FromSlash(rel)))
-		}
-		return openMultiFileSource(paths, path.Base(f.RelPath), releaseID, hook, open)
 	}
 	file, err := open(full)
 	if err != nil {
@@ -206,6 +195,33 @@ func (s *Service) OpenSource(ctx context.Context, fileID int64, releaseID string
 		files: []*os.File{file}, ends: []int64{fi.Size()}, size: fi.Size(),
 		name: path.Base(f.RelPath), releaseID: releaseID, onFail: hook,
 	}, file: file}, nil
+}
+
+func (m stackManifest) open(rootPath, name, releaseID string, hook func(), open func(string) (*os.File, error)) (*multiFileSource, error) {
+	source := &multiFileSource{name: name, releaseID: releaseID, size: m.size, onFail: hook}
+	for _, member := range m.members {
+		file, err := open(filepath.Join(rootPath, filepath.FromSlash(member.diskPath)))
+		if err != nil {
+			_ = source.Close()
+			return nil, core.ErrNotAvailable
+		}
+		source.files = append(source.files, file)
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() != member.version.Size {
+			_ = source.Close()
+			return nil, core.ErrNotAvailable
+		}
+		if !member.version.Key.IsZero() {
+			dev, ino, _ := core.OpenFileID(file, info)
+			current := scan.FileVersion{Size: info.Size(), ModTime: info.ModTime(), Key: scan.FileKey{Volume: dev, Index: ino}}
+			if member.version.Changed(current) {
+				_ = source.Close()
+				return nil, core.ErrNotAvailable
+			}
+		}
+		source.ends = append(source.ends, member.end)
+	}
+	return source, nil
 }
 
 // singleFileSource also satisfies core.LocalFileSource, which the

@@ -1,6 +1,10 @@
 package speedtest
 
-import "time"
+import (
+	"context"
+	"errors"
+	"time"
+)
 
 // Duration caps the measurement window, including opening its connections.
 const Duration = 10 * time.Second
@@ -22,6 +26,32 @@ type Result struct {
 	Misses            int       `json:"misses"`
 	StreamsPlaying    int       `json:"streamsPlaying,omitempty"`
 	SpareOnly         bool      `json:"spareOnly"`
+}
+
+// ReachedDeadline distinguishes a bounded sample from an interrupted transfer.
+func ReachedDeadline(ctx context.Context, deadline time.Time, err error) bool {
+	effective, ok := ctx.Deadline()
+	return ok && effective.Equal(deadline) && !time.Now().Before(deadline) &&
+		ctx.Err() != context.Canceled && errors.Is(err, context.DeadlineExceeded)
+}
+
+// FinishTransfer publishes rates only for a usable sample. The caller classifies
+// the transfer outcome before passing its evidence here.
+func (r *Result) FinishTransfer(status string, bytes int64, elapsed time.Duration, readers int) {
+	r.Status = status
+	r.Seconds = elapsed.Seconds()
+	if status != "ok" {
+		return
+	}
+	if bytes <= 0 || readers <= 0 || elapsed <= 0 {
+		r.Status = "unavailable"
+		return
+	}
+	r.Bytes, r.Connections = bytes, readers
+	r.MBps = float64(bytes) / (1e6 * r.Seconds)
+	r.MBpsPerConnection = r.MBps / float64(readers)
+	// Leave 20% headroom for variable bitrate, protocol overhead and bursts.
+	r.StreamMbps = r.MBps * 8 * 0.8
 }
 
 func (r *Result) Measure(start time.Time) {

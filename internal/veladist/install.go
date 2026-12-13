@@ -196,6 +196,7 @@ func (m *Manager) Check(ctx context.Context) (err error) {
 	defer m.mu.Unlock()
 	m.release = nil
 	m.state.AvailableVersion = ""
+	defer m.pruneNotesLocked(installed)
 	if installed != "" {
 		n, e := compare(r.Version, installed)
 		if e != nil {
@@ -382,6 +383,7 @@ func (m *Manager) Install(ctx context.Context) (err error) {
 	m.mu.Lock()
 	m.release = nil
 	m.state.AvailableVersion = ""
+	m.pruneNotesLocked(r.Version)
 	m.mu.Unlock()
 	return nil
 }
@@ -583,6 +585,7 @@ func (m *Manager) Rollback(ctx context.Context) (err error) {
 		m.mu.Lock()
 		m.release = nil
 		m.state.AvailableVersion = ""
+		m.pruneNotesLocked(m.installedVersion())
 		m.mu.Unlock()
 	}
 	return

@@ -944,7 +944,7 @@ func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string,
 		out = append(out, wire)
 		wireSources = append(wireSources, row)
 	}
-	errorsByShelf := i.backfillShelves(r, v, token, out, itemLimit)
+	errorsByShelf := i.backfillShelves(r, v, token, out, itemLimit, view)
 	kept := out[:0]
 	for n, wire := range out {
 		if err := errorsByShelf[n]; err != nil {

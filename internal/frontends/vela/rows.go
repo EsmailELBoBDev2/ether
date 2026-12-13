@@ -78,7 +78,7 @@ func rowFromPage(view frontend.RowView, page frontend.RowViewPage) frontend.Row 
 		view, collection = description.RowView, description.Collection
 	}
 	return frontend.Row{
-		ID: view.ID, Key: view.Key, Title: view.Title, Kind: view.Kind, Purpose: view.Purpose,
+		ID: view.ID, Key: view.Key, Title: view.Title, Kind: view.Kind, Purpose: view.Purpose, Rank: view.Rank,
 		Layout: view.Layout, Style: view.Layout.Style, PreviewOnFocus: view.Layout.PreviewOnFocus,
 		RankedTop10: page.RankedTop10 || view.Layout.RankedTop10, Collection: collection,
 		Entries: page.Entries, Handle: page.ImpressionHandle, More: page.More, ScanTruncated: page.Truncated,
@@ -120,7 +120,7 @@ func (i *instance) readRowToken(r *http.Request, v *frontend.Viewer, token strin
 // backfillShelves consumes only the missing slots from the same immutable
 // visit. Each round batches independent shelves so they can share one
 // authorization check and receipt transaction.
-func (i *instance) backfillShelves(r *http.Request, v *frontend.Viewer, token string, shelves []object, wanted int) []error {
+func (i *instance) backfillShelves(r *http.Request, v *frontend.Viewer, token string, shelves []object, wanted int, view *frontend.View) []error {
 	errs := make([]error, len(shelves))
 	done := make([]bool, len(shelves))
 	for attempt := 0; attempt < 6; attempt++ {
@@ -199,6 +199,9 @@ func (i *instance) backfillShelves(r *http.Request, v *frontend.Viewer, token st
 				}
 			}
 			row.Key = cursor.Key
+			if view != nil {
+				markLandscapeRows([]frontend.Row{row}, *view)
+			}
 			page, err := i.rowWire(r, v, token, row, cursor.Offset, cursor.Exclude, true)
 			if err != nil {
 				errs[n] = err

@@ -216,7 +216,7 @@ func TestVelaRowFeaturedBackfill(t *testing.T) {
 	if len(shelf["items"].([]object)) != 17 {
 		t.Fatal("fixture did not exclude three featured titles")
 	}
-	if err := i.backfillShelves(r, viewer, "token", []object{shelf}, 20)[0]; err != nil {
+	if err := i.backfillShelves(r, viewer, "token", []object{shelf}, 20, nil)[0]; err != nil {
 		t.Fatal(err)
 	}
 	if len(source.pages) != 2 || source.pages[1].Offset != 20 || source.pages[1].Limit != 3 {
@@ -387,7 +387,7 @@ func TestVelaFeaturedBackfillBatchesShelves(t *testing.T) {
 		shelves = append(shelves, shelf)
 	}
 	source.batches = nil
-	for _, err := range i.backfillShelves(r, viewer, "token", shelves, DefaultRowItemLimit) {
+	for _, err := range i.backfillShelves(r, viewer, "token", shelves, DefaultRowItemLimit, nil) {
 		if err != nil {
 			t.Fatal(err)
 		}

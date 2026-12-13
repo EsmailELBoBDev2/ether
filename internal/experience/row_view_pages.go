@@ -99,6 +99,20 @@ func (s *RowViewService) resolveRowViews(ctx context.Context, reqs []frontend.Ro
 	if err != nil {
 		return nil, err
 	}
+	if s.o.ScopePlacement != nil {
+		snap := records[ids[0].(string)].snapshot
+		samePlacement := true
+		for _, id := range ids[1:] {
+			other := records[id.(string)].snapshot
+			if other.Placement != snap.Placement || other.ViewID != snap.ViewID {
+				samePlacement = false
+				break
+			}
+		}
+		if samePlacement {
+			ctx = s.o.ScopePlacement(ctx, u, snap.Placement, snap.ViewID)
+		}
+	}
 	var refs []core.NeutralEntryRef
 	spans := make([]int, len(reqs)+1)
 	for n, id := range ids {

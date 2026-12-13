@@ -2967,6 +2967,7 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 	{
 		for _, c := range cs {
 			if !fetched.cachedLineup {
+				c.GuideID = g.canonicalIDs.canonical(c.GuideID)
 				c.ProviderGuideID = c.GuideID
 				if err := s.sealArchive(&c, oldByID[c.ID]); err != nil {
 					return src, err
@@ -2985,6 +2986,9 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 				if guidePinned(previous) {
 					c.GuideID = previous.GuideID
 					c.GuideSourceID = previous.GuideSourceID
+					if guideSource(c) == src.ID {
+						c.GuideID = g.canonicalIDs.canonical(c.GuideID)
+					}
 				}
 				c.Transcode = previous.Transcode
 				c.Stability = previous.Stability
@@ -3265,13 +3269,13 @@ func nameCandidates(cs []Channel, channels map[string]Channel, names map[string]
 			byName[k] = append(byName[k], id)
 		}
 	}
-	channelIDs := make(map[string]bool, len(channels))
+	channelIDs := make(xmltvGuideIDs, len(channels))
 	for id := range channels {
-		channelIDs[strings.ToLower(strings.TrimSpace(id))] = true
+		channelIDs.add(id)
 	}
 	out := map[string]struct{}{}
 	for _, c := range cs {
-		if channelIDs[strings.ToLower(strings.TrimSpace(c.GuideID))] {
+		if _, matched := channels[channelIDs.canonical(c.GuideID)]; matched {
 			continue
 		}
 		seen := map[string]bool{}

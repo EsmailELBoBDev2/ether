@@ -340,6 +340,30 @@ type XMLGuide struct {
 	// <programme>. A valid guide has none; they are skipped rather than
 	// buffered, so name candidates they declare are missed.
 	LateChannels int
+	canonicalIDs xmltvGuideIDs
+}
+
+// xmltvGuideIDs records spellings that identify exactly one guide key.
+// An empty value marks a collision and leaves the requested spelling intact.
+type xmltvGuideIDs map[string]string
+
+func (ids xmltvGuideIDs) add(id string) {
+	key := strings.ToLower(strings.TrimSpace(id))
+	if key == "" {
+		return
+	}
+	if previous, ok := ids[key]; !ok {
+		ids[key] = id
+	} else if previous != id {
+		ids[key] = ""
+	}
+}
+
+func (ids xmltvGuideIDs) canonical(id string) string {
+	if canonical := ids[strings.ToLower(strings.TrimSpace(id))]; canonical != "" {
+		return canonical
+	}
+	return id
 }
 
 // mergeXMLGuide folds src into dst when a playlist advertises several XMLTV

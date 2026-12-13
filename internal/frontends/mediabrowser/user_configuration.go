@@ -15,7 +15,8 @@ import (
 type userConfigurationPatch struct {
 	orderedViews, latestItemsExcludes, myMediaExcludes *[]string
 	hidePlayedInLatest                                 *bool
-	subtitle                                           frontend.SubtitlePreferenceUpdate
+	subtitleMode                                       *string
+	subtitleLanguages                                  []string
 }
 
 func parseUserConfiguration(object map[string]any) (userConfigurationPatch, error) {

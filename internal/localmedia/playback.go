@@ -130,19 +130,18 @@ func (s *Service) NoteFileUnreadable(ctx context.Context, fileID int64) error {
 	if err != nil {
 		return err
 	}
-	if s.nodeID != "" {
-		return s.ApplyRootStatus(ctx, RootStatus{RootID: strconv.FormatInt(f.RootID, 10), Reason: "drive offline"})
+	root, err := s.GetRoot(ctx, f.RootID)
+	if err != nil {
+		return err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE local_roots
-		SET online=0, offline_reason='drive offline', updated_at=?
-		WHERE id=? AND online<>0`, s.now().Unix(), f.RootID)
+	_, err = s.applyRootStatus(ctx, root, RootStatus{Reason: "drive offline"}, false, 0)
 	return err
 }
 
-func (s *Service) failHook(fileID int64) func() {
+func (s *Service) failHook(root Root, fileID int64) func() {
 	return func() {
 		ctx := context.Background()
-		if err := s.NoteFileUnreadable(ctx, fileID); err != nil {
+		if _, err := s.applyRootStatus(ctx, root, RootStatus{Reason: "drive offline"}, false, 0); err != nil {
 			s.log.DebugContext(ctx, "could not mark local root offline", "file", fileID, "err", err)
 		}
 	}
@@ -172,7 +171,7 @@ func (s *Service) openSource(ctx context.Context, fileID int64, guid, releaseID 
 	if f.Kind == KindStrm || f.Unreadable || f.MatchState == StateIgnored {
 		return nil, core.ErrNotAvailable
 	}
-	hook := s.failHook(fileID)
+	hook := s.failHook(root, fileID)
 	open := s.fileOpener(ctx, root)
 	stack, err := s.stackManifest(ctx, fileID)
 	if err != nil {

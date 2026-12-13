@@ -44,6 +44,7 @@ var prismCandidateMigrations = map[string]int{
 	"plugins_catalogue":          3,
 	"catalog_bulk":               3,
 	"problems":                   5,
+	"localmedia":                 21,
 }
 
 func assertPrismCandidateBoundary(t *testing.T) {
@@ -124,6 +125,9 @@ func assertPrismCandidateArtifacts(t *testing.T, db *sql.DB) {
 		`SELECT at,kind,background,count FROM newznab_request_usage`,
 		`SELECT user_id,spec_id FROM collections_console_favorites`,
 		`SELECT app_position FROM collections_specs`,
+		`SELECT binding_generation, binding_pending, scan_epoch FROM local_roots`,
+		`SELECT root_id, node_id, scan_epoch FROM local_node_roots`,
+		`SELECT match_evidence, catalogue_pending FROM local_files`,
 	} {
 		rows, err := db.Query(query)
 		if err != nil {

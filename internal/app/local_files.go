@@ -30,8 +30,13 @@ func (a *App) localMediaService() *localmedia.Service {
 		return a.localMedia
 	}
 	svc, err := localmedia.New(a.db, localmedia.Options{
-		Logger:                 a.log,
-		NodeID:                 a.clusterNodeID(),
+		Logger: a.log,
+		NodeID: a.clusterNodeID(),
+		OnAvailabilityChanged: func(core.LibraryID) {
+			if a.resolver != nil {
+				a.resolver.InvalidateDetailVariants()
+			}
+		},
 		ExpandAllowedLibraries: a.expandLocalAllowedLibraries,
 		LinkPaths:              a.localLinkPaths,
 		OnMembershipChanged: func(id core.LibraryID) {

@@ -204,6 +204,7 @@ const (
 
 // Root is one owner folder under a Local folders library.
 type Root struct {
+	generation         int64
 	ID                 int64          `json:"id"`
 	LibraryID          core.LibraryID `json:"libraryId"`
 	Path               string         `json:"path"` // as entered by the owner

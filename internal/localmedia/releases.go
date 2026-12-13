@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/localmedia/scan"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -151,10 +152,12 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 	if !ok {
 		return nil, nil
 	}
-	const files = ` FROM eligible e JOIN (SELECT ` + fileCols + ` FROM local_files) f ON f.id=e.id`
-	q := cte + `SELECT f.*, -1, 0, 0` + files + ` ORDER BY f.size DESC, f.id`
+	const files = ` FROM eligible e JOIN (SELECT ` + fileCols + ` FROM local_files) f ON f.id=e.id
+        JOIN local_roots r ON r.id=f.root_id`
+	const physicalFields = `r.library_id, r.path, r.device_id, `
+	q := cte + `SELECT f.*, ` + physicalFields + `-1, 0, 0` + files + ` ORDER BY f.size DESC, f.id`
 	if season >= 0 {
-		q = cte + `SELECT f.*, COALESCE(ep.season, -1), COALESCE(ep.episode, 0), COALESCE(ep.absolute, 0)` + files + `
+		q = cte + `SELECT f.*, ` + physicalFields + `COALESCE(ep.season, -1), COALESCE(ep.episode, 0), COALESCE(ep.absolute, 0)` + files + `
 			LEFT JOIN local_file_episodes ep ON ep.file_id=f.id
 			ORDER BY f.size DESC, f.id, ep.season, ep.episode`
 	}
@@ -163,15 +166,37 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var hits []File
+	type physicalRelease struct {
+		library             core.LibraryID
+		device, path, parts string
+		key                 scan.FileKey
+		size, mtime         int64
+		kind                Kind
+	}
+	type hit struct {
+		File
+		physical physicalRelease
+		rootPath string
+	}
+	var hits []hit
 	for rows.Next() {
 		var ep EpisodeRef
-		f, err := scanFile(rows, &ep.Season, &ep.Episode, &ep.Absolute)
+		var physical physicalRelease
+		var rootPath string
+		f, err := scanFile(rows, &physical.library, &rootPath, &physical.device, &ep.Season, &ep.Episode, &ep.Absolute)
 		if err != nil {
 			return nil, err
 		}
 		if len(hits) == 0 || hits[len(hits)-1].ID != f.ID {
-			hits = append(hits, f)
+			physical.key, physical.size, physical.mtime, physical.kind = f.Key, f.Size, timeNano(f.ModTime), f.Kind
+			if f.Key.Index == 0 {
+				disk := f.DiskRelPath
+				if disk == "" {
+					disk = f.RelPath
+				}
+				physical.path = filepath.Join(rootPath, filepath.FromSlash(disk))
+			}
+			hits = append(hits, hit{File: f, physical: physical, rootPath: rootPath})
 		}
 		if ep.Season >= 0 {
 			hit := &hits[len(hits)-1]
@@ -183,6 +208,7 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 	}
 	_ = rows.Close()
 	var out []core.Release
+	seen := make(map[physicalRelease]bool, len(hits))
 	for _, h := range hits {
 		name := path.Base(h.RelPath)
 		info := releaseparse.Parse(name)
@@ -210,7 +236,16 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 		}
 		if len(stack.members) > 0 {
 			size = stack.size
+			var paths []string
+			for _, member := range stack.members {
+				paths = append(paths, filepath.Join(h.rootPath, filepath.FromSlash(member.diskPath)))
+			}
+			h.physical.parts = strings.Join(paths, "\x00")
 		}
+		if seen[h.physical] {
+			continue
+		}
+		seen[h.physical] = true
 		category := 2000
 		if h.MatchKind == "episode" {
 			category = 5000

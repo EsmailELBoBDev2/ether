@@ -295,6 +295,18 @@ func (s *Scanner) SetRoot(r Root) {
 	s.roots = append(s.roots, r)
 }
 
+// RemoveRoot forgets a deleted binding.
+func (s *Scanner) RemoveRoot(id string) {
+	s.rootsMu.Lock()
+	defer s.rootsMu.Unlock()
+	for i, root := range s.roots {
+		if root.ID == id {
+			s.roots = append(s.roots[:i], s.roots[i+1:]...)
+			return
+		}
+	}
+}
+
 func (s *Scanner) root(id string) (Root, bool) {
 	s.rootsMu.RLock()
 	defer s.rootsMu.RUnlock()
@@ -632,7 +644,9 @@ func (run *scanRun) finish(ctx context.Context) (Summary, error) {
 	if run.offline {
 		return run.sum, nil
 	}
-	if run.moves.hasMissing() {
+	// Previously struck files may be confirmed even when this walk
+	// found no new missing files. Recheck the mount in both cases.
+	if run.moves.hasMissing() || run.haveRec {
 		if offline, oerr := run.checkOffline(); oerr != nil {
 			return run.sum, oerr
 		} else if offline {

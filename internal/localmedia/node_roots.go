@@ -2,10 +2,10 @@ package localmedia
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 
 	"github.com/braedonsaunders/ether/internal/localmedia/rootsql"
-
-	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // RootNodeJoinSQL and RootOnlineSQL read a root's mount state for this node.
@@ -14,36 +14,52 @@ const (
 	RootOnlineSQL   = rootsql.Online
 )
 
-func (s *Service) applyNodeRootStatus(ctx context.Context, id int64, path string, st RootStatus, start bool) error {
+func (s *Service) applyNodeRootStatus(ctx context.Context, root Root, st RootStatus, start bool, epoch int64) (int64, error) {
 	now := s.now().Unix()
-	var started int64
-	if start && st.Online {
-		started = now
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	defer func() { _ = tx.Rollback() }()
-	// Retain the shared device check when another node starts scanning.
-	// Capture the first observed device atomically with the node status.
-	if st.Online && st.Device != "" {
-		res, err := tx.ExecContext(ctx, `UPDATE local_roots SET device_id=?
-			WHERE id=? AND path=? AND (device_id='' OR device_id=?)`, st.Device, id, path, st.Device)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return ErrRootOffline
-		}
+	defer tx.Rollback()
+	// Lock the binding and retain the shared device check across nodes.
+	var allocated int64
+	device := ""
+	if st.Online {
+		device = st.Device
+	}
+	err = tx.QueryRowContext(ctx, `UPDATE local_roots SET scan_epoch=scan_epoch+?,
+        device_id=CASE WHEN ?<>'' THEN ? ELSE device_id END
+        WHERE id=? AND binding_generation=? AND binding_pending=0
+        AND (?='' OR device_id='' OR device_id=?)
+        RETURNING scan_epoch`, b2i(start), device, device, root.ID, root.generation, device, device).Scan(&allocated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrRootOffline
+	}
+	if err != nil {
+		return 0, err
+	}
+	var online, interrupted int
+	var previousEpoch int64
+	err = tx.QueryRowContext(ctx, `SELECT `+RootOnlineSQL+`, COALESCE(nr.scan_interrupted,0),
+        COALESCE(nr.scan_epoch,0) FROM local_roots r`+RootNodeJoinSQL+` WHERE r.id=?`,
+		s.nodeID, root.ID).Scan(&online, &interrupted, &previousEpoch)
+	if err != nil {
+		return 0, err
+	}
+	if epoch != 0 && (epoch != previousEpoch || (st.Online && interrupted != 0)) {
+		return 0, ErrRootOffline
+	}
+	var started int64
+	if start {
+		epoch, started = allocated, now
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO local_node_roots
 		(root_id, node_id, path, online, offline_reason, network,
-		 dir_times_unreliable, scan_interrupted, last_scan_started)
+		 dir_times_unreliable, scan_interrupted, last_scan_started, scan_epoch)
 		SELECT id, ?, path, ?, ?,
 			CASE WHEN ?<>0 THEN ? ELSE network END,
-			CASE WHEN ?<>0 THEN 1 ELSE dir_times_unreliable END, ?, ?
-		FROM local_roots WHERE id=? AND path=?`+store.ForUpdate(store.DialectOf(s.db))+`
+			CASE WHEN ?<>0 THEN 1 ELSE dir_times_unreliable END, ?, ?, ?
+		FROM local_roots WHERE id=? AND path=?
 		ON CONFLICT(root_id, node_id) DO UPDATE SET
 			path=excluded.path, online=excluded.online, offline_reason=excluded.offline_reason,
 			network=CASE WHEN local_node_roots.path<>excluded.path OR excluded.online<>0
@@ -54,15 +70,22 @@ func (s *Service) applyNodeRootStatus(ctx context.Context, id int64, path string
 				WHEN excluded.last_scan_started<>0 THEN 0 ELSE local_node_roots.scan_interrupted END,
 			last_scan_started=CASE WHEN local_node_roots.path<>excluded.path OR excluded.last_scan_started<>0
 				THEN excluded.last_scan_started ELSE local_node_roots.last_scan_started END,
-			last_scan_finished=CASE WHEN local_node_roots.path<>excluded.path
+			scan_epoch=CASE WHEN excluded.scan_epoch<>0 THEN excluded.scan_epoch ELSE local_node_roots.scan_epoch END,
+            last_scan_finished=CASE WHEN local_node_roots.path<>excluded.path
 				THEN 0 ELSE local_node_roots.last_scan_finished END`,
 		s.nodeID, b2i(st.Online), st.Reason, b2i(st.Online), b2i(st.Network),
-		b2i(st.DirTimesUnreliable), b2i(!st.Online), started, id, path)
+		b2i(st.DirTimesUnreliable), b2i(!st.Online), started, epoch, root.ID, root.Path)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+		return 0, ErrNotFound
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if (online != 0) != st.Online {
+		s.notifyAvailabilityChanged(root.LibraryID)
+	}
+	return epoch, nil
 }

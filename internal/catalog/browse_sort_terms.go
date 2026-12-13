@@ -85,10 +85,11 @@ func (c *Catalog) browseShuffleSeed(ctx context.Context, q core.BrowseQuery) int
 }
 
 type browseSortSQL struct {
-	from    string
-	values  []string
-	order   []string
-	history string
+	from        string
+	values      []string
+	order       []string
+	expressions []string
+	history     string
 }
 
 func (c *Catalog) compileBrowseSort(ctx context.Context, q core.BrowseQuery, alias, from string) browseSortSQL {
@@ -114,6 +115,7 @@ func (c *Catalog) compileBrowseSort(ctx context.Context, q core.BrowseQuery, ali
 			}
 		}
 		value := sortColumn(target, term.Sort)
+		desc := term.Desc
 		switch term.Sort {
 		case core.SortLastViewed:
 			value = fmt.Sprintf("(SELECT w.last_viewed_at FROM state_watch w WHERE w.user_id=%d AND w.rating_key=%s.key AND w.last_viewed_at>0)", viewer, target)
@@ -134,8 +136,9 @@ func (c *Catalog) compileBrowseSort(ctx context.Context, q core.BrowseQuery, ali
 				randomSeed = seed
 			}
 			rank := shuffleRank(target)
-			pivot := shufflePivot(randomSeed)
-			if term.Desc {
+			pivot, reverse := shuffleStart(randomSeed, term.Desc)
+			desc = reverse
+			if desc {
 				value = fmt.Sprintf("((%s)-%d+%d)%%%d", rank, pivot+1, shuffleRange, shuffleRange)
 			} else {
 				value = fmt.Sprintf("((%s)-%d+%d)%%%d", rank, pivot, shuffleRange, shuffleRange)
@@ -162,19 +165,35 @@ func (c *Catalog) compileBrowseSort(ctx context.Context, q core.BrowseQuery, ali
 		if term.Sort.IsLastViewed() && result.history == "" {
 			result.history = name
 		}
-		if term.Desc {
-			name += " DESC"
-		} else {
-			name += " ASC"
+		direction := " ASC NULLS LAST"
+		if desc {
+			direction = " DESC NULLS LAST"
 		}
 		// Both engines must agree about missing parents and dates.
-		result.order = append(result.order, name+" NULLS LAST")
+		result.order = append(result.order, name+direction)
+		result.expressions = append(result.expressions, value+direction)
 	}
-	keyOrder := "page_key ASC"
-	if first := q.SortTerms[0]; first.Sort == core.SortReleased && !first.Desc {
-		keyOrder = "page_key DESC"
+	tie := " ASC"
+	first := q.SortTerms[0]
+	if first.Sort == core.SortReleased && !first.Desc {
+		tie = " DESC"
 	}
-	result.order = append(result.order, keyOrder)
+	if len(q.SortTerms) == 1 {
+		switch first.Sort {
+		case core.SortRandom:
+			if strings.Contains(result.order[0], " DESC ") {
+				tie = " DESC"
+			}
+		case core.SortLastViewed:
+			if alias == "t" {
+				result.values = append(result.values, "t.sort_title AS history_title")
+				result.order = append(result.order, "history_title ASC")
+				result.expressions = append(result.expressions, "t.sort_title ASC")
+			}
+		}
+	}
+	result.order = append(result.order, "page_key"+tie)
+	result.expressions = append(result.expressions, alias+".key"+tie)
 	return result
 }
 

@@ -11,7 +11,7 @@ import (
 // playlistSelectionSQL builds only identities and their source rank. The
 // saved limit applies before parent deduplication and request filters; no
 // source title is hydrated until its final page has been selected.
-func (c *Catalog) playlistSelectionSQL(source core.BrowseQuery, cap int) (string, []any, error) {
+func (c *Catalog) playlistSelectionSQL(ctx context.Context, source core.BrowseQuery, cap int) (string, []any, error) {
 	alias, from := "t", "catalog_titles t"
 	var where string
 	var args []any
@@ -31,18 +31,25 @@ func (c *Catalog) playlistSelectionSQL(source core.BrowseQuery, cap int) (string
 	if err != nil {
 		return "", nil, err
 	}
-	order := browseOrder(source)
-	if alias != "t" {
-		order = storedChildOrder(alias, source)
-	}
-	if source.SortLastViewed {
-		dir := "ASC"
-		if source.Desc {
-			dir = "DESC"
+	var order string
+	if len(source.SortTerms) != 0 {
+		compiled := c.compileBrowseSort(ctx, source, alias, from)
+		from, order = compiled.from, strings.Join(compiled.expressions, ", ")
+	} else {
+		order = browseOrder(source)
+		if alias != "t" {
+			order = storedChildOrder(alias, source)
 		}
-		order = fmt.Sprintf("CASE WHEN EXISTS(SELECT 1 FROM state_watch w WHERE w.user_id=%d AND w.rating_key=%s.key AND w.last_viewed_at>0) THEN 0 ELSE 1 END, (SELECT w.last_viewed_at FROM state_watch w WHERE w.user_id=%d AND w.rating_key=%s.key) %s, ", source.SortViewerID, alias, source.SortViewerID, alias, dir) + order
+		if source.SortLastViewed {
+			dir := "ASC"
+			if source.Desc {
+				dir = "DESC"
+			}
+			order = fmt.Sprintf("CASE WHEN EXISTS(SELECT 1 FROM state_watch w WHERE w.user_id=%d AND w.rating_key=%s.key AND w.last_viewed_at>0) THEN 0 ELSE 1 END, (SELECT w.last_viewed_at FROM state_watch w WHERE w.user_id=%d AND w.rating_key=%s.key) %s, ", source.SortViewerID, alias, source.SortViewerID, alias, dir) + order
+		}
+		order += browseKeyOrder(alias, source)
 	}
-	selectSQL := "SELECT " + alias + ".key, " + alias + ".show_key, " + alias + ".season, ROW_NUMBER() OVER(ORDER BY " + order + browseKeyOrder(alias, source) + ") AS ordinal FROM " + from + " WHERE " + where + " ORDER BY " + order + browseKeyOrder(alias, source)
+	selectSQL := "SELECT " + alias + ".key, " + alias + ".show_key, " + alias + ".season, ROW_NUMBER() OVER(ORDER BY " + order + ") AS ordinal FROM " + from + " WHERE " + where + " ORDER BY " + order
 	if cap > 0 {
 		selectSQL += " LIMIT ?"
 		args = append(args, cap)
@@ -55,7 +62,8 @@ func (*Catalog) BrowsePlaylistInSQL() bool { return true }
 func (c *Catalog) browsePlaylist(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
 	source := *q.PlaylistSource
 	source.Filter = c.viewerPaging(ctx, source.Filter)
-	sql, args, err := c.playlistSelectionSQL(source, q.PlaylistSourceLimit)
+	source.Offset = q.Offset
+	sql, args, err := c.playlistSelectionSQL(ctx, source, q.PlaylistSourceLimit)
 	if err != nil {
 		return core.Page{}, err
 	}

@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -12,7 +11,7 @@ const shuffleRange = 2147483647
 const shuffleIndex = "catalog_titles_shuffle_order"
 
 // The fixed permutation lets a seeded shuffle make two index range walks.
-// Each seed chooses where to start within that permutation.
+// Each seed chooses where to start and which direction to walk.
 func shuffleRank(alias string) string {
 	key := "key"
 	if alias != "" {
@@ -25,11 +24,12 @@ func init() {
 	store.Register("catalog_browse_shuffle", 1, "CREATE INDEX "+shuffleIndex+" ON catalog_titles (("+shuffleRank("")+"),key);")
 }
 
-func shufflePivot(seed int64) int64 {
+func shuffleStart(seed int64, desc bool) (int64, bool) {
 	mixed := uint64(seed) + 0x9e3779b97f4a7c15
 	mixed = (mixed ^ mixed>>30) * 0xbf58476d1ce4e5b9
 	mixed = (mixed ^ mixed>>27) * 0x94d049bb133111eb
-	return int64((mixed ^ mixed>>31) % shuffleRange)
+	mixed ^= mixed >> 31
+	return int64(mixed % shuffleRange), desc != (mixed>>63 != 0)
 }
 
 func (c *Catalog) browseShufflePage(ctx context.Context, q core.BrowseQuery, alias, from, where string, args []any, offset, limit int) ([]core.Title, error) {
@@ -38,15 +38,10 @@ func (c *Catalog) browseShufflePage(ctx context.Context, q core.BrowseQuery, ali
 	if !term.Seeded {
 		seed = c.browseShuffleSeed(ctx, q)
 	}
-	pivot := shufflePivot(seed)
+	pivot, desc := shuffleStart(seed, term.Desc)
 	rank := shuffleRank(alias)
-	// Let SQLite use the shuffle index for its ordered walk. When an
-	// existing source constraint supplies its own index, keep that plan.
-	if !strings.Contains(from, " INDEXED BY ") {
-		from = strings.Replace(from, "catalog_titles "+alias, "catalog_titles "+alias+c.indexedBy(shuffleIndex), 1)
-	}
 	first, second, dir := ">=", "<", " ASC"
-	if term.Desc {
+	if desc {
 		first, second, dir = "<=", ">", " DESC"
 	}
 	vals := append(append([]any{}, args...), pivot)

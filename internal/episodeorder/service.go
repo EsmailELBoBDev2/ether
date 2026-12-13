@@ -45,14 +45,14 @@ type Service struct {
 	catalog    core.Catalog
 	mu         sync.Mutex
 	cache      map[string]cachedLayout
-	generation uint64 // changes whenever preferences invalidate in-flight layouts
+	generation uint64 // changes whenever preferences or groups invalidate in-flight layouts
 
 	invalMu sync.Mutex
 	inval   *clusterbus.Invalidator // nil on a standalone server
 }
 
 // SetBus connects the cluster bus (nil disconnects): preference changes on
-// any node drop every node's cached episode layouts.
+// any node and changed group bodies drop every node's cached episode layouts.
 func (s *Service) SetBus(bus clusterbus.Bus) {
 	iv := clusterbus.NewInvalidator(bus, "episodeorder", nil, func(context.Context, []string, bool) { s.invalidate() })
 	s.invalMu.Lock()
@@ -385,7 +385,20 @@ func (s *Service) group(ctx context.Context, id string) (*tmdb.EpisodeGroup, err
 	if e != nil {
 		return nil, e
 	}
-	_, e = s.db.ExecContext(ctx, `INSERT INTO episodeorder_groups(id,body,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,updated_at=excluded.updated_at`, id, string(b), time.Now().Unix())
+	now := time.Now().Unix()
+	result, e := s.db.ExecContext(ctx, `INSERT INTO episodeorder_groups(id,body,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,updated_at=excluded.updated_at WHERE episodeorder_groups.body<>excluded.body`, id, string(b), now)
+	if e != nil {
+		return nil, e
+	}
+	changed, e := result.RowsAffected()
+	if e != nil {
+		return nil, e
+	}
+	if changed > 0 {
+		s.changed()
+	} else {
+		_, e = s.db.ExecContext(ctx, `UPDATE episodeorder_groups SET updated_at=? WHERE id=? AND body=?`, now, id, string(b))
+	}
 	return g, e
 }
 
@@ -775,7 +788,7 @@ func (s *Service) SearchNumbering(ctx context.Context, show core.RatingKey, seas
 	return sn, en, nil
 }
 
-// Generation changes when episode layout preferences are invalidated.
+// Generation changes when episode layouts are invalidated.
 func (s *Service) Generation() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()

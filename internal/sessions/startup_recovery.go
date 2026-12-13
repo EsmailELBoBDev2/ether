@@ -51,18 +51,46 @@ func (b *Broker) observeStartupVideoFailure(ctx context.Context, s *brokerSessio
 	if !explicit && (ps.Experience == nil || !ps.Experience.Requested || (ps.ViewOffset == nil && ps.BytesServed == 0)) {
 		return
 	}
-	d := s.decision
+	codec, height := deliveredStartupVideo(ps, s.decision)
+	if codec != "" && height > 0 {
+		b.rememberStartupVideoFailure(ctx, s, codec, height)
+	}
+}
+
+func deliveredStartupVideo(ps *core.PlaySession, d core.Decision) (string, int) {
 	if ps.DeliveryDecision != nil {
 		d = *ps.DeliveryDecision
 	}
 	codec, height := startupVideo(ps.Info, d)
-	if codec == "" || height <= 0 {
-		return
-	}
 	if codec == "h264" && d.Kind == core.DecisionTranscode && !d.VideoCopy {
 		codec = startupAVCEncode
 	}
-	b.rememberStartupVideoFailure(ctx, s, codec, height)
+	return codec, height
+}
+
+func (b *Broker) noteStartupVideoSuccess(ctx context.Context, s *brokerSession) {
+	if s.live || s.discAuthored || s.queued || s.outgoing || s.caps.NoPlaybackTelemetry ||
+		!startupRecoverySurface(s.public.Protocol) {
+		return
+	}
+	ps, ok := b.deps.Playback.Session(s.playID)
+	if !ok || ps == nil || ps.Experience == nil || !ps.Experience.Pictured || ps.Experience.PicturedAt.IsZero() {
+		return
+	}
+	codec, height := deliveredStartupVideo(ps, s.decision)
+	if codec == "" || height <= 0 {
+		return
+	}
+	pictured := ps.Experience.PicturedAt
+	b.mu.Lock()
+	current := b.sessions[s.public.ID]
+	if current == nil || current.playID != s.playID || !pictured.After(current.startupSuccessAt) {
+		b.mu.Unlock()
+		return
+	}
+	current.startupSuccessAt = pictured
+	b.mu.Unlock()
+	b.clearStartupVideoFailure(ctx, s, codec, height, pictured)
 }
 
 func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanRequest, info core.MediaInfo, decision core.Decision) bool {
@@ -84,9 +112,10 @@ func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanReq
 	if encodedFailure > 0 && encodedFailure <= startupAVCMaxHeight {
 		ceiling = startupAVCLowerHeight
 	}
+	matchedCodec := codec
 	failed := failures[codec]
 	if codec == "h264" && (failed == 0 || encodedFailure > 0 && encodedFailure < failed) {
-		failed = encodedFailure
+		matchedCodec, failed = startupAVCEncode, encodedFailure
 	}
 	if req.Caps.StartupAVC {
 		if height <= ceiling {
@@ -103,6 +132,12 @@ func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanReq
 		req.Intent.Options.MaxWidth = stricterLimit(req.Intent.Options.MaxWidth, 1280)
 		req.Caps.MaxBitrateKbps = stricterLimit(req.Caps.MaxBitrateKbps, 4000)
 	}
+	if failed == 0 || height < failed {
+		matchedCodec, failed = "", 0
+	}
+	b.playCapsLog().Info("Startup recovery overrode playback capabilities", "protocol", req.Protocol,
+		"viewer", req.Viewer.ID, "device", req.Device.ID, "codec", codec, "height", height,
+		"matchedCodec", matchedCodec, "failedHeight", failed, "storedFailures", failures, "recoveryMaxHeight", ceiling)
 	return true
 }
 
@@ -152,6 +187,7 @@ func (b *Broker) decideStartupAVC(ps *core.PlaySession, req frontend.PlanRequest
 		}
 		if d, ok := constrainedH264(d, ps.Info, attempt.Caps, true); ok {
 			d.StartupAVC = true
+			d.Reason = "Startup recovery overrode playback capabilities; " + d.Reason
 			return d, nil
 		}
 	}

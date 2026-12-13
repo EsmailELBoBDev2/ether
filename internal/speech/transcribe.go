@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/frontend/kit/subtext"
 	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
@@ -132,15 +133,7 @@ func (c Client) TranscribeFile(ctx context.Context, wavPath, language string) (s
 		return "", err
 	}
 	defer cleanup()
-	if len(chunks) == 1 {
-		f, err := os.Open(chunks[0].path)
-		if err != nil {
-			return "", err
-		}
-		defer f.Close()
-		return c.Transcribe(ctx, f, "audio.wav", language)
-	}
-	var cues []cue
+	var cues []subtext.Cue
 	for _, ch := range chunks {
 		f, err := os.Open(ch.path)
 		if err != nil {
@@ -151,15 +144,14 @@ func (c Client) TranscribeFile(ctx context.Context, wavPath, language string) (s
 		if err != nil {
 			return "", err
 		}
-		part, err := parseCues(text)
+		part, err := subtext.ParseCueDocument(text)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("speech-to-text returned invalid subtitles: %w", err)
 		}
-		for i := range part {
-			part[i].start += ch.offset
-			part[i].end += ch.offset
-		}
-		cues = append(cues, part...)
+		cues = append(cues, cuesOnPlaybackClock(part, ch)...)
 	}
-	return renderVTT(cues), nil
+	if len(cues) == 0 {
+		return "", fmt.Errorf("speech-to-text returned no timed cues")
+	}
+	return subtext.RenderVTT(cues), nil
 }

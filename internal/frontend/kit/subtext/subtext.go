@@ -29,7 +29,10 @@ func AcceptsUploadFormat(format string) bool {
 
 var (
 	srtTimeRe = regexp.MustCompile(`(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})`)
-	vttTimeRe = regexp.MustCompile(`(?:(\d{1,2}):)?(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[,.](\d{1,3})`)
+	// Accept the shorter clock forms used by speech providers, with bounded
+	// numeric fields so timestamp arithmetic cannot overflow.
+	vttStamp  = `(?:(\d{1,6}):)?(\d{1,6}):(\d{1,2})(?:[,.](\d+))?`
+	vttTimeRe = regexp.MustCompile(`^[ \t]*` + vttStamp + `[ \t]*-->[ \t]*` + vttStamp + `(?:[ \t].*)?$`)
 	tagRe     = regexp.MustCompile(`\{\\[^}]*\}`)
 	// blankLineRe matches the horizontal whitespace of a whitespace-only line.
 	blankLineRe = regexp.MustCompile(`(?m)^[ \t\x{00a0}\x{feff}]+$`)
@@ -139,24 +142,46 @@ func ts(h, m, s, ms string) time.Duration {
 
 // ParseCues parses SRT or WebVTT text (already UTF-8) into cues.
 func ParseCues(text string) ([]Cue, error) {
+	cues, err := ParseCueDocument(text)
+	if err == nil && len(cues) == 0 {
+		return nil, fmt.Errorf("no subtitle cues found")
+	}
+	return cues, err
+}
+
+// ParseCueDocument parses SRT or WebVTT. A WebVTT document with a valid
+// header and no cue blocks returns no cues and no error.
+func ParseCueDocument(text string) ([]Cue, error) {
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	// A separator line holding only spaces/tabs still ends a cue; without
 	// this the next cue's number and timing would be read as body text.
 	text = blankLineRe.ReplaceAllString(text, "")
-	text = strings.TrimPrefix(text, "\ufeff")
-	isVTT := strings.HasPrefix(strings.TrimSpace(text), "WEBVTT")
+	text = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "\ufeff"))
+	isVTT := strings.HasPrefix(text, "WEBVTT")
 	blocks := strings.Split(text, "\n\n")
+	emptyVTT := false
 	var cues []Cue
-	for _, blk := range blocks {
+	for i, blk := range blocks {
 		lines := strings.Split(strings.Trim(blk, "\n"), "\n")
+		if lines[0] == "" {
+			continue
+		}
 		timeIdx := -1
 		var start, end time.Duration
 		if isVTT {
 			head, _, _ := strings.Cut(strings.ReplaceAll(lines[0], "\t", " "), " ")
 			switch head {
-			case "WEBVTT", "NOTE", "STYLE", "REGION":
+			case "WEBVTT":
+				if i == 0 {
+					emptyVTT = len(lines) == 1 && !strings.Contains(lines[0], "-->")
+				} else {
+					emptyVTT = false
+				}
+				continue
+			case "NOTE", "STYLE", "REGION":
 				continue
 			}
+			emptyVTT = false
 			if m := vttTimeRe.FindStringSubmatch(lines[0]); m != nil {
 				start, end, timeIdx = ts(m[1], m[2], m[3], m[4]), ts(m[5], m[6], m[7], m[8]), 0
 			} else if len(lines) > 1 && !strings.Contains(lines[0], "-->") {
@@ -187,7 +212,7 @@ func ParseCues(text string) ([]Cue, error) {
 		}
 		cues = append(cues, Cue{Start: start, End: end, Text: body})
 	}
-	if len(cues) == 0 {
+	if len(cues) == 0 && !emptyVTT {
 		return nil, fmt.Errorf("no subtitle cues found")
 	}
 	return cues, nil

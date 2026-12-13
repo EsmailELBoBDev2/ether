@@ -829,7 +829,10 @@ func (p *relayProducer) run(ctx context.Context) {
 			// Copy cannot cut where the source has no keyframe (lost,
 			// or a GOP far longer than the target). Re-encode, which
 			// cuts on its own keyframes.
-			p.noteRelayEscalation("keyframe", max(starvedFor, lastDur))
+			// The watchdog measures elapsed wall time, which also includes
+			// muxer and transport delays. Persist only measured keyframe
+			// cadence so an old stall cannot force the next tune to encode.
+			p.noteRelayEscalation("keyframe", p.s.tuneSourceGOP(ss))
 			p.wantSteady(ctx, "keyframe")
 			p.escalate(ctx, "copy cannot cut segments from this source")
 		case since > limit:

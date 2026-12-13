@@ -39,7 +39,8 @@ func transition(state pendingSignals, r *record, failure Occurrence, recovery ti
 		return d
 	}
 
-	if failure.At.Before(d.pending.recovered) {
+	// Viewer reports are explicit submissions, independent of event ordering.
+	if failure.Type != TypeViewerRelease && failure.At.Before(d.pending.recovered) {
 		return d
 	}
 	d.credit = max(1, failure.Tally)

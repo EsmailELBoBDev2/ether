@@ -116,7 +116,7 @@ it("puts discoveries first and remembers dismissal for just that playlist across
   renderChannels();
   const refreshed = await openImport(user, 3);
   expect(refreshed.getByRole("button", { name: "Playlist source" })).toHaveTextContent(
-    "Regional listings",
+    "Regional IPTV playlist",
   );
   expect(refreshed.getByRole("checkbox", { name: /Live Concerts.*New/ })).toBeInTheDocument();
   expect(refreshed.getByRole("button", { name: "Don't add these" })).toBeVisible();

@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from "vitest";
 import { CatalogFilterBar } from "./CatalogFilterBar";
 import { readQuery } from "./catalogQuery";
 describe("catalogue filter URL transactions", () => {
-  it("retains a just-applied chip when group matching changes before the router commits", () => {
+  it("retains a just-applied chip when group matching changes before the router commits", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(
@@ -32,12 +32,11 @@ describe("catalogue filter URL transactions", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     fireEvent.click(screen.getByRole("button", { name: "Genre" }));
-    fireEvent.click(screen.getByRole("button", { name: "Value", exact: true }));
-    fireEvent.click(await screen.findByRole("option", { name: "Comedy" }));
-    fireEvent.click(screen.getByRole("button", { name: "Group", exact: true }));
+    fireEvent.change(screen.getByLabelText("Value"), { target: { value: "Comedy" } });
+    fireEvent.click(screen.getByRole("button", { name: "Group" }));
     fireEvent.click(await screen.findByRole("option", { name: "1" }));
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-    fireEvent.click(screen.getByRole("button", { name: "Match within groups", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Match within groups" }));
     fireEvent.click(await screen.findByRole("option", { name: "Any in each group" }));
     const final = changes.at(-1)!;
     expect(readQuery(final.get("filters"))).toMatchObject({

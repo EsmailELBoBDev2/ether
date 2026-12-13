@@ -844,7 +844,7 @@ describe("Recommendations designer", () => {
     it("keeps the selected row at the saved position", async () => {
       const { fake } = await open();
       await rowAction("Popular", "Move to position…");
-      fireEvent.click(screen.getByRole("button", { name: "Move to position…", exact: true }));
+      fireEvent.click(screen.getByRole("button", { name: "Move to position…" }));
       fireEvent.click(await screen.findByRole("option", { name: /^#1:/ }));
       fireEvent.click(screen.getByRole("button", { name: "Move" }));
       await save(fake);

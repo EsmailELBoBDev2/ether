@@ -1,12 +1,10 @@
-// @vitest-environment node
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
 import ts from "typescript-api";
 import { expect, it } from "vitest";
 
 it("uses AppKit Select for console dropdowns", () => {
-  const src = fileURLToPath(new URL("..", import.meta.url));
+  const src = resolve("src");
   const violations: string[] = [];
   for (const file of readdirSync(src, { recursive: true, encoding: "utf8" })) {
     if (!file.endsWith(".tsx")) continue;

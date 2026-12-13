@@ -44,7 +44,7 @@ type Options struct {
 	MaxSteps int
 	// TurnTimeout bounds one turn; default 5 minutes.
 	TurnTimeout time.Duration
-	// TokenBudget bounds summed provider tokens per turn; default 200k.
+	// TokenBudget bounds reported usage plus estimated missing output; default 200k.
 	TokenBudget int
 	// Heartbeat is how often a quiet turn stream sends a keep-alive
 	// comment; default 15 seconds.
@@ -411,39 +411,59 @@ func (s *Service) runAssistant(ctx context.Context, p tools.Principal, threadID,
 	s.registerTurn(turnID, cancel)
 	defer s.unregisterTurn(turnID)
 
-	if err := emit(chunkStart(turnID)); err != nil {
-		return turnID, err
+	outcome := turnOutcome{err: emit(chunkStart(turnID))}
+	if outcome.err == nil {
+		outcome = s.loop(ctx, p, threadID, turnID, ownerPrompt, tc, extra, emit)
 	}
-	finishReason, runErr := s.loop(ctx, p, threadID, turnID, ownerPrompt, tc, extra, emit)
-	if errors.Is(runErr, errTurnDeadline) {
-		// The loop has already told the owner, in the transcript.
-		_ = emit(chunkFinish(finishReason))
-		return turnID, nil
-	}
-	if runErr != nil {
-		if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
-			_ = emit(chunkError("The turn was stopped."))
-			_ = emit(chunkFinish("error"))
-			return turnID, nil
+	return turnID, s.finalizeTurn(ctx, threadID, turnID, tc, outcome, emit)
+}
+
+// Checkpoints and terminal writes must survive cancellation so a later
+// conversation load can show what happened.
+func (s *Service) saveTurnParts(ctx context.Context, turnID string, parts []part) error {
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return s.store.UpdateParts(saveCtx, turnID, marshalParts(parts))
+}
+
+func (s *Service) finalizeTurn(ctx context.Context, threadID, turnID string, tc TurnContext, outcome turnOutcome, emit func(Chunk) error) error {
+	const failureNote = "The turn failed. Details are in the server log."
+	reason, note, runErr := outcome.reason, outcome.note, outcome.err
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		reason, note = "other", deadlineNote(s.turnTimeout(tc))
+	case errors.Is(ctx.Err(), context.Canceled), errors.Is(runErr, context.Canceled), errors.Is(runErr, context.DeadlineExceeded):
+		reason, note = "error", "The turn was stopped."
+	case runErr != nil:
+		reason, note = "error", failureNote
+		switch {
+		case errors.Is(runErr, errMissingToolCall):
+			note = missingToolNote
+		case errors.Is(runErr, llm.ErrToolsUnsupported):
+			note = toolsRefusalMessage(s.model, runErr)
+		case errors.Is(runErr, llm.ErrStreamIdle):
+			note = "The language model stopped answering for 2 minutes, so Ether ended this turn. Send your message again to retry."
 		}
-		msg := "The turn failed. Details are in the server log."
-		if errors.Is(runErr, errMissingToolCall) {
-			msg = missingToolNote
-		} else if errors.Is(runErr, llm.ErrToolsUnsupported) {
-			msg = toolsRefusalMessage(s.model, runErr)
-			s.log.Warn("agent model refused tools", "thread", threadID, "provider", providerLabel(s.model), "err", runErr)
-		} else if errors.Is(runErr, llm.ErrStreamIdle) {
-			msg = "The language model stopped answering for 2 minutes, so Ether ended this turn. Send your message again to retry."
-		}
-		s.log.Warn("agent turn failed", "thread", threadID, "err", runErr)
-		_ = emit(chunkError(msg))
-		_ = emit(chunkFinish("error"))
-		return turnID, nil
+		s.log.Warn("agent turn failed", "thread", threadID, "provider", providerLabel(s.model), "err", runErr)
 	}
-	if err := emit(chunkFinish(finishReason)); err != nil {
-		return turnID, err
+
+	if note != "" {
+		outcome.parts = append(outcome.parts, part{"type": "text", "text": note})
 	}
-	return turnID, nil
+	if err := s.saveTurnParts(ctx, turnID, outcome.parts); err != nil {
+		s.log.Warn("agent turn save failed", "thread", threadID, "turn", turnID, "err", err)
+		reason, note = "error", failureNote
+	}
+
+	if reason == "error" {
+		_ = emit(chunkError(note))
+	} else if note != "" {
+		const id = "txt_stop"
+		_ = emit(chunkTextStart(id))
+		_ = emit(chunkTextDelta(id, note))
+		_ = emit(chunkTextEnd(id))
+	}
+	return emit(chunkFinish(reason))
 }
 
 // toolsRefusalMessage turns a provider's tools-unsupported error into the

@@ -141,10 +141,13 @@ func RetryVersionCopy(ctx context.Context, variant ReleaseVariant, audio string,
 	return nil, failure
 }
 
-// PickedVersionError carries the displayed name through shared playback errors.
+// PickedVersionError carries the displayed name and the source failure.
 type PickedVersionError struct {
 	Label    string
 	Uncached bool
+	// Cause is used in playback diagnostics. The viewer can still pick
+	// another version using the existing version-unavailable response.
+	Cause error
 }
 
 func (e *PickedVersionError) Error() string {
@@ -160,7 +163,7 @@ func (e *PickedVersionError) Error() string {
 
 func (e *PickedVersionError) Unwrap() error { return ErrVersionUnavailable }
 
-func (o VersionOffer) Unavailable() error {
+func (o VersionOffer) Unavailable() *PickedVersionError {
 	label := o.Label
 	if label == "" && o.Release.Info.Height > 0 {
 		label = ResolutionLabel(0, o.Release.Info.Height)

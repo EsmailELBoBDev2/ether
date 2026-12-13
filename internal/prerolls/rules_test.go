@@ -188,7 +188,7 @@ func TestRulesEngineSelectsOneInFixedOrder(t *testing.T) {
 		t.Fatalf("selection recorded %d plays", n)
 	}
 	for range 3 {
-		env.s.Started(bg, core.PrerollPlay{Viewer: viewer12, Key: clip.Key, Client: "Jellyfin Web"})
+		env.s.Started(bg, core.PrerollPlay{Viewer: viewer12, Key: clip.PlaybackKey(), Client: "Jellyfin Web"})
 	}
 	if n := countPlays(t, env.s); n != 1 {
 		t.Fatalf("started recorded %d plays, want 1", n)

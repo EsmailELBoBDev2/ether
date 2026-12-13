@@ -81,14 +81,6 @@ type Service struct {
 	cacheSel string
 	cacheAt  time.Time
 	cacheGen uint64
-	started  map[string]time.Time
-	pending  map[string]pendingPlay
-}
-
-type pendingPlay struct {
-	feature core.RatingKey
-	title   string
-	at      time.Time
 }
 
 var _ core.Prerolls = (*Service)(nil)
@@ -121,7 +113,6 @@ func New(o Options) (*Service, error) {
 		db: o.DB, dir: dir, maxFile: o.MaxFileBytes, maxTotal: o.MaxTotalBytes, conv: o.Converter,
 		activity: o.Activity, title: o.Title, inColl: o.InCollection, viewer: o.Viewer,
 		log: o.Logger, now: o.Now, rand: o.Rand, owner: owner, wake: make(chan struct{}, 1),
-		started: map[string]time.Time{}, pending: map[string]pendingPlay{},
 	}
 	if s.maxFile <= 0 {
 		s.maxFile = DefaultMaxFileBytes
@@ -405,7 +396,10 @@ func (s *Service) Prune(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.prunePlays(ctx, s.now().Add(-retention(all)))
+	if err := s.prunePlays(ctx, s.now().Add(-retention(all))); err != nil {
+		return err
+	}
+	return s.pruneAttempts(ctx)
 }
 
 func (s *Service) path(seq int64, ext string) string {

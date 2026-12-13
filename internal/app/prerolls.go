@@ -63,7 +63,7 @@ type prerollSurface struct {
 }
 
 func prerollExtra(clip core.PrerollClip) frontend.Extra {
-	return frontend.Extra{Key: clip.Key, Title: clip.Name, Kind: "trailer", Official: true, Duration: clip.Duration, Height: clip.Height, PublishedAt: clip.UpdatedAt}
+	return frontend.Extra{Key: clip.PlaybackKey(), Title: clip.Name, Kind: "trailer", Official: true, Duration: clip.Duration, Height: clip.Height, PublishedAt: clip.UpdatedAt, Preroll: &clip}
 }
 
 func (s prerollSurface) Intro(ctx context.Context, viewer *core.Viewer, device core.Device, detail frontend.ItemDetail, away bool) (frontend.Extra, string, bool, error) {

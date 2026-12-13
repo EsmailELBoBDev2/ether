@@ -833,13 +833,24 @@ type PrerollRequest = core.PrerollRequest
 type PrerollClip = core.PrerollClip
 type PrerollPlay = core.PrerollPlay
 
+// PrerollMediaInfo is the converted clip's media info (H.264 High, AAC stereo,
+// faststart MP4).
+func PrerollMediaInfo(clip PrerollClip) MediaInfo {
+	return MediaInfo{
+		Container: "mp4", Duration: clip.Duration, Size: clip.Size, BitrateKbps: clip.BitrateKbps,
+		Streams: []StreamInfo{
+			{Index: 0, Type: "video", Codec: "h264", Profile: "high", Width: clip.Width, Height: clip.Height, PixelFormat: "yuv420p", Default: true},
+			{Index: 1, Type: "audio", Codec: "aac", Profile: "lc", Channels: 2, SampleRate: 48000, Default: true},
+		},
+	}
+}
+
 // Prerolls are the owner's pre-rolls (#298), served as the first intro of
 // a fresh movie or episode play. Intro reports the pre-roll before an item
 // the front end already authorized (with its placement,
 // PrerollBeforeTrailers or PrerollAfterTrailers), or false. Lookup and
 // Open serve a ready pre-roll; it has no parent, and any signed-in viewer
-// may play it. Started records a play once per viewer, pre-roll and
-// feature.
+// may play it. Started records a play once per selected attempt.
 type Prerolls interface {
 	Intro(ctx context.Context, viewer *Viewer, device Device, item ItemDetail, away bool) (Extra, string, bool, error)
 	Lookup(ctx context.Context, key RatingKey) (Extra, bool)
@@ -947,6 +958,7 @@ type Extra struct {
 	PublishedAt                             time.Time
 	Duration                                time.Duration
 	Height                                  int
+	Preroll                                 *PrerollClip
 	ClientOnly                              bool // playback requires the viewer's device
 	ActivePicture                           *ActivePicture
 }

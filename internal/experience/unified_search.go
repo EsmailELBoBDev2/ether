@@ -262,7 +262,9 @@ func (s *Service) UnifiedSearch(ctx context.Context, viewer *core.Viewer, device
 	if len(merged) > limit {
 		merged = merged[:limit]
 	}
-	out.Page.Items = merged
+	q.Limit = limit
+	out.SearchPage = searchWindowPage(query, merged, q, out.Pending, false)
+	out.Descriptive = described.Descriptive
 	out.Match = frontend.SearchMatchDescription
 	for _, t := range merged {
 		if !out.Described[t.Key] {

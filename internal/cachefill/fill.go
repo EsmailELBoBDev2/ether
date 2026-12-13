@@ -493,9 +493,7 @@ func (m *Manager) fail(key core.RatingKey, c candidate, cause error) error {
 	m.items[key] = it
 	m.mu.Unlock()
 	if it.ReleaseID != "" {
-		if err := m.pin(it.ReleaseID, false); err != nil {
-			return err
-		}
+		return errors.Join(m.pin(it.ReleaseID, false), m.save())
 	}
 	return m.save()
 }
@@ -696,14 +694,15 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 			continue
 		}
 		// A reservation failure only applies to the coverage it was sized for.
+		needed := f.Need
 		if f.Watchlist != prefix {
-			f.Need = 0
+			needed = 0
 		}
 		// Resolving searches indexers and may grab an NZB. Skip a title that
 		// cannot be admitted even after evicting every lower-ranked entry:
 		// no source fits in its bare overhead, nor in less than the
 		// reservation its last source needed.
-		if _, err := m.victims(title.Key, max(minOverhead+1, f.Need), limit, maxTitles, ranks); err != nil {
+		if _, err := m.victims(title.Key, max(minOverhead+1, needed), limit, maxTitles, ranks); err != nil {
 			if waiting {
 				m.mu.Lock()
 				f.At = m.deps.Now() // still waiting for room, not a new failure
@@ -711,7 +710,7 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 				m.mu.Unlock()
 				retryChanged = true
 			}
-			m.deps.Logger.Debug("preload deferred until higher-ranked sources leave room", "key", title.Key, "need", max(minOverhead+1, f.Need))
+			m.deps.Logger.Debug("preload deferred until higher-ranked sources leave room", "key", title.Key, "need", max(minOverhead+1, needed))
 			continue
 		}
 		if err := m.allowed(); err != nil {

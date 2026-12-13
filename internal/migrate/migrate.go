@@ -141,20 +141,56 @@ type media struct {
 	GUIDs     []struct {
 		ID string `xml:"id,attr"`
 	} `xml:"Guid"`
-	Views            int     `xml:"viewCount,attr"`
-	Offset           int64   `xml:"viewOffset,attr"`
-	Duration         int64   `xml:"duration,attr"`
-	Rating           float64 `xml:"userRating,attr"`
-	ViewedAt         int64   `xml:"lastViewedAt,attr"`
-	HistoryAt        int64   `xml:"viewedAt,attr"`
-	AccountID        int64   `xml:"accountID,attr"`
-	Grandparent      string  `xml:"grandparentRatingKey,attr"`
-	GrandparentKey   string  `xml:"grandparentKey,attr"`
-	GrandparentTitle string  `xml:"grandparentTitle,attr"`
-	ParentKey        string  `xml:"parentKey,attr"`
-	Season           int     `xml:"parentIndex,attr"`
-	Episode          int     `xml:"index,attr"`
+	Views                         int     `xml:"viewCount,attr"`
+	Offset                        int64   `xml:"viewOffset,attr"`
+	Duration                      int64   `xml:"duration,attr"`
+	Rating                        float64 `xml:"userRating,attr"`
+	ViewedAt                      int64   `xml:"lastViewedAt,attr"`
+	HistoryAt                     int64   `xml:"viewedAt,attr"`
+	AccountID                     int64   `xml:"accountID,attr"`
+	Grandparent                   string  `xml:"grandparentRatingKey,attr"`
+	GrandparentKey                string  `xml:"grandparentKey,attr"`
+	GrandparentTitle              string  `xml:"grandparentTitle,attr"`
+	ParentKey                     string  `xml:"parentKey,attr"`
+	Season                        int     `xml:"-"`
+	Episode                       int     `xml:"-"`
+	seasonPresent, episodePresent bool
 }
+
+// PMS can omit either index. Keep explicit zeroes, including season-zero specials.
+func (m *media) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type fields media
+	row := struct {
+		*fields
+		Season  *int `xml:"parentIndex,attr"`
+		Episode *int `xml:"index,attr"`
+	}{fields: (*fields)(m)}
+	if err := d.DecodeElement(&row, &start); err != nil {
+		return err
+	}
+	if row.Season != nil {
+		m.Season, m.seasonPresent = *row.Season, true
+	}
+	if row.Episode != nil {
+		m.Episode, m.episodePresent = *row.Episode, true
+	}
+	return nil
+}
+
+func (m media) hasSeason() bool  { return m.seasonPresent || m.Season != 0 }
+func (m media) hasEpisode() bool { return m.episodePresent || m.Episode != 0 }
+
+func (m media) hasEpisodeCoordinates() bool {
+	return m.hasSeason() && m.hasEpisode() && episodeKeyFits(m.Season, m.Episode)
+}
+
+func (m media) episodeCoordinates(guidSeason, guidEpisode int) (int, int) {
+	if m.hasEpisodeCoordinates() {
+		return m.Season, m.Episode
+	}
+	return guidSeason, guidEpisode
+}
+
 type container struct {
 	Accounts []struct {
 		ID   int64  `xml:"id,attr"`
@@ -237,10 +273,6 @@ func pmsEpisodeKey(show core.RatingKey, season, episode int) core.RatingKey {
 // the same TMDB ID bound to every identifier received from PMS.
 const pmsTMDBIDLimit = 100_000_000
 
-func validEpisodeNumbers(season, episode int) bool {
-	return season >= 0 && season < 1000 && episode > 0 && episode < 10_000
-}
-
 func (s *Service) get(ctx context.Context, base, token, path string) (container, error) {
 	load := func() (container, error) { return s.getOnce(ctx, base, token, path) }
 	if m := memoFrom(ctx); m != nil {
@@ -319,10 +351,7 @@ func (s *Service) mapMediaGUIDs(ctx context.Context, base, token string, m media
 					sNum, e2 := strconv.Atoi(parts[1])
 					eNum, e3 := strconv.Atoi(parts[2])
 					if e1 == nil && showID > 0 && showID < pmsTMDBIDLimit && e2 == nil && e3 == nil {
-						season, ep := m.Season, m.Episode
-						if !validEpisodeNumbers(season, ep) {
-							season, ep = sNum, eNum
-						}
+						season, ep := m.episodeCoordinates(sNum, eNum)
 						if episodeKeyFits(season, ep) {
 							showKey := core.ShowKey(showID)
 							if s.catalog != nil {
@@ -369,10 +398,7 @@ func (s *Service) mapMediaGUIDs(ctx context.Context, base, token string, m media
 					sNum, e1 := strconv.Atoi(parts[1])
 					eNum, e2 := strconv.Atoi(parts[2])
 					if e1 == nil && e2 == nil {
-						season, ep := m.Season, m.Episode
-						if !validEpisodeNumbers(season, ep) {
-							season, ep = sNum, eNum
-						}
+						season, ep := m.episodeCoordinates(sNum, eNum)
 						if episodeKeyFits(season, ep) {
 							t, e := s.externalTitleForType(ctx, "tvdb", parts[0], "show")
 							if errors.Is(e, context.Canceled) {
@@ -398,7 +424,7 @@ func (s *Service) mapMediaGUIDs(ctx context.Context, base, token string, m media
 		}
 	}
 	gp := m.grandparentID()
-	if m.Type == "episode" && gp != "" && base != "" && episodeKeyFits(m.Season, m.Episode) {
+	if m.Type == "episode" && gp != "" && base != "" && m.hasEpisodeCoordinates() {
 		c, e := s.get(ctx, base, token, "/library/metadata/"+url.PathEscape(gp)+"?includeGuids=1")
 		if errors.Is(e, context.Canceled) {
 			return 0, e

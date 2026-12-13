@@ -204,11 +204,11 @@ func mergeMedia(dst, src media) media {
 	if dst.ParentKey == "" {
 		dst.ParentKey = src.ParentKey
 	}
-	if dst.Season == 0 {
-		dst.Season = src.Season
+	if !dst.hasSeason() {
+		dst.Season, dst.seasonPresent = src.Season, src.seasonPresent
 	}
-	if dst.Episode == 0 {
-		dst.Episode = src.Episode
+	if !dst.hasEpisode() {
+		dst.Episode, dst.episodePresent = src.Episode, src.episodePresent
 	}
 	return dst
 }
@@ -251,28 +251,23 @@ func (m *sourceMapper) resolve(ctx context.Context, item media, fetched bool) (c
 
 func (m *sourceMapper) resolveBody(ctx context.Context, item media, fetched bool) (core.RatingKey, error) {
 	item = m.enrichFromLibrary(item)
-	if item.Type == "episode" {
-		if gp := item.grandparentID(); gp != "" && episodeKeyFits(item.Season, item.Episode) {
-			m.noteShowParent(item.GrandparentTitle, gp)
-			show, ok := m.showFor(ctx, gp)
-			if !ok && ctx.Err() != nil {
-				return 0, ctx.Err()
-			}
-			if key := pmsEpisodeKey(show, item.Season, item.Episode); ok && key != 0 {
-				m.cacheShowTitle(item.GrandparentTitle, show)
-				return key, nil
-			}
-		}
-	}
-	key, err := m.service.mapMediaGUIDs(ctx, m.base, m.token, item)
+	// Resolve episode GUIDs before deriving an episode from the PMS parent.
+	key, err := m.service.mapMediaGUIDs(ctx, "", "", item)
 	if err == nil && key != 0 {
-		if item.Type == "episode" && item.GrandparentTitle != "" && key.Kind() == core.KindEpisode {
-			m.cacheShowTitle(item.GrandparentTitle, core.ShowKey(key.TMDB()))
-		}
 		return key, nil
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return 0, err
+	}
+	if gp := item.grandparentID(); item.Type == "episode" && gp != "" && item.hasEpisodeCoordinates() {
+		m.noteShowParent(item.GrandparentTitle, gp)
+		show, ok := m.showFor(ctx, gp)
+		if !ok && ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		if key := pmsEpisodeKey(show, item.Season, item.Episode); key != 0 {
+			return key, nil
+		}
 	}
 	if !fetched && item.Key != "" {
 		c, e := m.service.get(ctx, m.base, m.token, "/library/metadata/"+url.PathEscape(item.Key)+"?includeGuids=1")
@@ -307,7 +302,7 @@ func (m *sourceMapper) resolveBody(ctx context.Context, item media, fetched bool
 	}
 	switch item.Type {
 	case "episode":
-		if validEpisodeNumbers(item.Season, item.Episode) && item.GrandparentTitle != "" {
+		if item.hasEpisodeCoordinates() && item.GrandparentTitle != "" {
 			show, ok := m.showForTitle(ctx, item.GrandparentTitle, item.effectiveYear(), item.Season)
 			if !ok && ctx.Err() != nil {
 				return 0, ctx.Err()

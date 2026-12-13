@@ -1074,8 +1074,10 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			}
 			if err == nil && flushFirst {
 				flushFirst = false
-				if f, ok := w.(http.Flusher); ok {
-					f.Flush()
+				if written < length {
+					if f, ok := w.(http.Flusher); ok {
+						f.Flush()
+					}
 				}
 			}
 			if err != nil {

@@ -2,6 +2,7 @@ package stats
 
 import (
 	"hash/maphash"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -87,6 +88,10 @@ type mediaBucket struct {
 	at   int64
 	rows map[mediaSeriesKey]mediaVal
 }
+
+func bwSecond(b bwBucket) int64 { return b.at }
+
+func mediaSecond(b mediaBucket) int64 { return b.at }
 
 type bwTier struct {
 	span    int
@@ -308,15 +313,13 @@ func (d *Dashboard) addBWLocked(span int, now time.Time, key bwSeriesKey, n int6
 	if tier == nil {
 		return
 	}
-	at := hoststat.BucketStart(now.In(d.loc), span, d.loc).Unix()
-	i := sort.Search(len(tier.buckets), func(i int) bool { return tier.buckets[i].at >= at })
-	if i < len(tier.buckets) && tier.buckets[i].at == at {
+	at := hoststat.BucketStart(now, span, d.loc).Unix()
+	i, found := hoststat.BucketIndex(tier.buckets, at, bwSecond)
+	if found {
 		tier.buckets[i].rows[key] += n
 	} else {
 		b := bwBucket{at: at, rows: map[bwSeriesKey]int64{key: n}}
-		tier.buckets = append(tier.buckets, bwBucket{})
-		copy(tier.buckets[i+1:], tier.buckets[i:])
-		tier.buckets[i] = b
+		tier.buckets = slices.Insert(tier.buckets, i, b)
 	}
 	d.dropOldBWLocked(span)
 }
@@ -324,10 +327,7 @@ func (d *Dashboard) addBWLocked(span int, now time.Time, key bwSeriesKey, n int6
 func (d *Dashboard) dropOldBWLocked(span int) {
 	tier := d.bandwidth[span]
 	if span == hoststat.SpanSec {
-		cutoff := d.now().Add(-time.Hour).Unix()
-		for len(tier.buckets) > 0 && tier.buckets[0].at < cutoff {
-			tier.buckets = tier.buckets[1:]
-		}
+		tier.buckets = hoststat.RetainSecondBuckets(tier.buckets, d.now(), bwSecond)
 		return
 	}
 	capN := dashCaps[span]
@@ -341,18 +341,16 @@ func (d *Dashboard) addMediaLocked(span int, now time.Time, key mediaSeriesKey, 
 	if tier == nil {
 		return
 	}
-	at := hoststat.BucketStart(now.In(d.loc), span, d.loc).Unix()
-	i := sort.Search(len(tier.buckets), func(i int) bool { return tier.buckets[i].at >= at })
-	if i < len(tier.buckets) && tier.buckets[i].at == at {
+	at := hoststat.BucketStart(now, span, d.loc).Unix()
+	i, found := hoststat.BucketIndex(tier.buckets, at, mediaSecond)
+	if found {
 		v := tier.buckets[i].rows[key]
 		v.count++
 		v.duration += durationSec
 		tier.buckets[i].rows[key] = v
 	} else {
 		b := mediaBucket{at: at, rows: map[mediaSeriesKey]mediaVal{key: {count: 1, duration: durationSec}}}
-		tier.buckets = append(tier.buckets, mediaBucket{})
-		copy(tier.buckets[i+1:], tier.buckets[i:])
-		tier.buckets[i] = b
+		tier.buckets = slices.Insert(tier.buckets, i, b)
 	}
 	d.dropOldMediaLocked(span)
 }
@@ -373,6 +371,9 @@ func (d *Dashboard) Bandwidth(q Query) Page {
 		tier := d.bandwidth[span]
 		if tier == nil {
 			continue
+		}
+		if span == hoststat.SpanSec {
+			tier.buckets = hoststat.RetainSecondBuckets(tier.buckets, d.now(), bwSecond)
 		}
 		lo, hi := bwBucketRange(tier.buckets, q)
 		for _, b := range tier.buckets[lo:hi] {
@@ -583,7 +584,10 @@ func sortBandwidth(rows []BandwidthRow, key string, desc bool) {
 			cmp = cmpI64(a.At, b.At)
 		}
 		if cmp == 0 {
-			cmp = cmpI64(a.At, b.At)
+			cmp = compareBucketIdentity(
+				[5]int64{a.At, a.AccountID, a.DeviceID, int64(a.Timespan), int64(a.Lan)},
+				[5]int64{b.At, b.AccountID, b.DeviceID, int64(b.Timespan), int64(b.Lan)},
+			)
 		}
 		if desc {
 			return cmp > 0
@@ -612,7 +616,10 @@ func sortMedia(rows []MediaRow, key string, desc bool) {
 			cmp = cmpI64(a.At, b.At)
 		}
 		if cmp == 0 {
-			cmp = cmpI64(a.At, b.At)
+			cmp = compareBucketIdentity(
+				[5]int64{a.At, a.AccountID, a.DeviceID, int64(a.Timespan), int64(a.MetadataType)},
+				[5]int64{b.At, b.AccountID, b.DeviceID, int64(b.Timespan), int64(b.MetadataType)},
+			)
 		}
 		if desc {
 			return cmp > 0
@@ -620,6 +627,10 @@ func sortMedia(rows []MediaRow, key string, desc bool) {
 		return cmp < 0
 	}
 	sort.SliceStable(rows, less)
+}
+
+func compareBucketIdentity(a, b [5]int64) int {
+	return slices.Compare(a[:], b[:])
 }
 
 func cmpI64(a, b int64) int {

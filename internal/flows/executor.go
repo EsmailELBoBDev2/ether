@@ -1006,7 +1006,7 @@ func (e *Engine) executeRun(
 			runCancel()
 
 			now = e.now().UTC()
-			if ctx.Err() == nil && (deadlineReached(now) || budgetExpired) {
+			if ctx.Err() == nil && (budgetExpired || (actErr != nil && deadlineReached(now))) {
 				return cancelExpired(now)
 			}
 

@@ -1477,8 +1477,9 @@ func (s *SQLStore) ResolveWaiterAndWakeRun(ctx context.Context, commit WaiterMat
 func resolveWaiterInTx(ctx context.Context, tx *sql.Tx, dialect store.Dialect, commit WaiterMatchCommit, now time.Time) (bool, error) {
 	var active int
 	err := tx.QueryRowContext(ctx,
-		`SELECT 1 FROM flows_waiters WHERE id=? AND run_id=? AND node_id=? AND status='waiting' AND timeout_at_ms>?`+store.ForUpdate(dialect),
-		commit.WaiterID, commit.RunID, commit.NodeID, timeToMS(now),
+		`SELECT 1 FROM flows_waiters w WHERE id=? AND run_id=? AND node_id=? AND status='waiting' AND timeout_at_ms>?
+		 AND NOT EXISTS (SELECT 1 FROM flows_runs r WHERE r.id=w.run_id AND r.deadline_at_ms>0 AND r.deadline_at_ms<=?)`+store.ForUpdate(dialect),
+		commit.WaiterID, commit.RunID, commit.NodeID, timeToMS(now), timeToMS(now),
 	).Scan(&active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil

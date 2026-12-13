@@ -25,8 +25,8 @@ import (
 // Reads are lock-free (a sync.Map of immutable entries). Writes update memory
 // at once and reach the database write-behind: one transaction per flush
 // every historyFlushEvery, never per event, and a synchronous flush on Close.
-// Under PostgreSQL (a cluster), each node also merges a bounded snapshot
-// of the newest rows every historyRefreshEvery.
+// Under PostgreSQL (a cluster), each node also merges recent changes
+// from other nodes every historyRefreshEvery.
 
 func init() {
 	store.Register("livetv", 13, `CREATE TABLE livetv_source_history(key TEXT PRIMARY KEY, updated_ms BIGINT NOT NULL, data TEXT NOT NULL); CREATE INDEX livetv_source_history_updated ON livetv_source_history(updated_ms);`)
@@ -36,10 +36,13 @@ DROP INDEX livetv_source_history_updated;`)
 }
 
 const (
-	historyLimit        = 4096 // entries kept, in memory and in the table
-	historyFlushEvery   = 5 * time.Second
-	historyRefreshEvery = 30 * time.Second
-	historyRetention    = 30 * 24 * time.Hour
+	historyLimit           = 4096 // entries kept, in memory and in the table
+	historyFlushEvery      = 5 * time.Second
+	historyRefreshEvery    = 30 * time.Second
+	historyRefreshOverlap  = time.Minute
+	historyRefreshPageSize = 1024
+	historyRefreshMaxPages = 5
+	historyRetention       = 30 * 24 * time.Hour
 	// historyWindow is the media span the rates cover: counters halve when
 	// MediaSeconds passes it, so a recovered source stops looking bad.
 	historyWindow = 6 * time.Hour
@@ -140,6 +143,15 @@ type sourceHistoryStore struct {
 	flushMu sync.Mutex // one flush at a time
 	pg      bool
 	wake    chan struct{}
+
+	// Startup and the refresh loop own these positions.
+	cursor historyPosition
+	resume *historyPosition // last completed page of an unfinished refresh
+}
+
+type historyPosition struct {
+	updatedMS int64
+	key       string
 }
 
 // sourceHistory reads a source's history without taking any lock.
@@ -348,35 +360,67 @@ func (h *sourceHistoryStore) start(s *Service) {
 
 // load merges the newest snapshot into memory, keeping newer local evidence.
 func (h *sourceHistoryStore) load(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `
-SELECT key, data FROM livetv_source_history ORDER BY updated_ms DESC, key DESC LIMIT ?`, historyLimit)
+	page, err := readHistoryPage(ctx, db, `
+SELECT updated_ms, key, data FROM livetv_source_history ORDER BY updated_ms DESC, key DESC LIMIT ?`, historyLimit)
 	if err != nil {
 		return err
 	}
+	h.merge(page.entries)
+	if page.count > 0 {
+		h.cursor = page.first
+	}
+	return nil
+}
+
+type historyPage struct {
+	entries     []*SourceHistory
+	first, last historyPosition
+	count       int
+}
+
+func readHistoryPage(ctx context.Context, db *sql.DB, query string, args ...any) (historyPage, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return historyPage{}, err
+	}
 	defer rows.Close()
-	var snapshot []*SourceHistory
+	var page historyPage
 	for rows.Next() {
-		var key, data string
-		if err := rows.Scan(&key, &data); err != nil {
-			return err
+		var pos historyPosition
+		var data string
+		if err := rows.Scan(&pos.updatedMS, &pos.key, &data); err != nil {
+			return historyPage{}, err
 		}
+		// Even an invalid payload occupies a position in the query order.
+		if page.count == 0 {
+			page.first = pos
+		}
+		page.last = pos
+		page.count++
 		var e SourceHistory
-		if json.Unmarshal([]byte(data), &e) != nil || e.Key != key {
+		if json.Unmarshal([]byte(data), &e) != nil || e.Key != pos.key {
 			continue
 		}
-		snapshot = append(snapshot, &e)
+		page.entries = append(page.entries, &e)
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return historyPage{}, err
 	}
+	return page, nil
+}
 
+// merge keeps newer local evidence and caps the in-memory history.
+func (h *sourceHistoryStore) merge(entries []*SourceHistory) {
+	if len(entries) == 0 {
+		return
+	}
 	var healthChanged bool
 	var now time.Time
 	if h.s != nil {
 		now = h.s.o.Now()
 	}
 	h.mu.Lock()
-	for _, e := range snapshot {
+	for _, e := range entries {
 		var prev SourceHistory
 		prevOK := false
 		if v, ok := h.entries.Load(e.Key); ok {
@@ -403,7 +447,6 @@ SELECT key, data FROM livetv_source_history ORDER BY updated_ms DESC, key DESC L
 	if healthChanged && h.s != nil {
 		h.s.bumpHealthRevision()
 	}
-	return nil
 }
 
 // seedHealth restores cooldowns and failure counts into the in-memory source
@@ -485,12 +528,38 @@ func (h *sourceHistoryStore) loop(db *sql.DB) {
 	}
 }
 
-// refresh merges the newest bounded snapshot, even when many rows share a timestamp.
+// refresh reads recent changes with an overlap for clock skew. If a scan
+// runs out of pages, the next tick finishes it before starting a new overlap.
 func (h *sourceHistoryStore) refresh(db *sql.DB) {
 	ctx, cancel := context.WithTimeout(h.s.serviceContext(), 10*time.Second)
 	defer cancel()
-	if err := h.load(ctx, db); err != nil && ctx.Err() == nil {
-		h.s.o.Logger.Debug("source history refresh failed", "err", err)
+
+	pos := historyPosition{updatedMS: h.cursor.updatedMS - historyRefreshOverlap.Milliseconds()}
+	if h.resume != nil {
+		pos = *h.resume
+	}
+	for range historyRefreshMaxPages {
+		page, err := readHistoryPage(ctx, db, `
+SELECT updated_ms, key, data FROM livetv_source_history
+WHERE (updated_ms, key) > (?, ?) ORDER BY updated_ms, key LIMIT ?`, pos.updatedMS, pos.key, historyRefreshPageSize)
+		if err != nil {
+			if ctx.Err() == nil {
+				h.s.o.Logger.Debug("source history refresh failed", "err", err)
+			}
+			return
+		}
+		h.merge(page.entries)
+		if page.count > 0 {
+			pos = page.last
+			if pos.updatedMS > h.cursor.updatedMS || (pos.updatedMS == h.cursor.updatedMS && pos.key > h.cursor.key) {
+				h.cursor = pos
+			}
+		}
+		if page.count < historyRefreshPageSize {
+			h.resume = nil
+			return
+		}
+		h.resume = &pos
 	}
 }
 

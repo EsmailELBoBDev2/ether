@@ -27,6 +27,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/schedule"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/google/uuid"
 )
 
 const Redacted = "••••"
@@ -214,20 +215,29 @@ func (s *Service) memoKey() string { return fmt.Sprintf("watchlist:settings:%p",
 func friendsRSSContext() []string { return []string{"watchlist_settings", "plexFriendsRssUrl", "1"} }
 func ownerRSSContext() []string   { return []string{"watchlist_settings", "plexOwnerRssUrl", "1"} }
 
+func (s *Service) readSettingsRow(ctx context.Context) (*string, error) {
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM watchlist_settings WHERE id=1`).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &raw, err
+}
+
 func (s *Service) settings(ctx context.Context) (Settings, error) {
-	v := Settings{Plex: true, Trakt: true, CheckHours: 6}
 	// Every item of a list asks: read the row once per request.
 	row, err := reqmemo.Do(ctx, s.memoKey(), func() (*string, error) {
-		var raw string
-		err := s.db.QueryRowContext(ctx, `SELECT value FROM watchlist_settings WHERE id=1`).Scan(&raw)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
-		}
-		return &raw, err
+		return s.readSettingsRow(ctx)
 	})
 	if err != nil {
-		return v, err
+		return Settings{}, err
 	}
+	return s.decodeSettings(row)
+}
+
+func (s *Service) decodeSettings(row *string) (Settings, error) {
+	v := Settings{Plex: true, Trakt: true, CheckHours: 6}
+	var err error
 	if row == nil {
 		return v, nil
 	}
@@ -257,7 +267,12 @@ func (s *Service) encodeSettings(v Settings) (string, error) {
 	if v.PlexOwnerRSSURL, err = config.SealWith(s.o.Sealer, v.PlexOwnerRSSURL, ownerRSSContext()...); err != nil {
 		return "", fmt.Errorf("watchlist: seal owner RSS URL: %w", err)
 	}
-	raw, err := json.Marshal(v)
+	// Give each saved configuration a distinct revision, even when switching
+	// back to a previous URL or running without credential sealing.
+	raw, err := json.Marshal(struct {
+		Settings
+		Revision string `json:"revision"`
+	}{v, uuid.NewString()})
 	return string(raw), err
 }
 
@@ -349,7 +364,11 @@ func (s *Service) SaveSettings(ctx context.Context, v Settings) error {
 	if v.CheckHours < 1 || v.CheckHours > 168 {
 		return errors.New("check interval must be between 1 and 168 hours")
 	}
-	old, err := s.settings(ctx)
+	row, err := s.readSettingsRow(ctx)
+	if err != nil {
+		return err
+	}
+	old, err := s.decodeSettings(row)
 	if err != nil {
 		return err
 	}
@@ -379,10 +398,55 @@ func (s *Service) SaveSettings(ctx context.Context, v Settings) error {
 	if err != nil {
 		return err
 	}
-	if _, err = s.db.ExecContext(ctx, `INSERT INTO watchlist_settings(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value`, raw); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var previous string
+	if row != nil {
+		previous = *row
+	}
+	result, err := tx.ExecContext(ctx, `INSERT INTO watchlist_settings(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value WHERE watchlist_settings.value=?`, raw, previous)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return errors.New("Settings unavailable")
+	}
+	friendsCleared := v.PlexFriendsRSSURL == "" && old.PlexFriendsRSSURL != ""
+	removed := 0
+	for _, feed := range []struct {
+		source, metaKey, before, after string
+	}{
+		{sourcePlexFriendsRSS, metaKeyFriendsRSS, old.PlexFriendsRSSURL, v.PlexFriendsRSSURL},
+		{sourcePlexOwnerRSS, metaKeyOwnerRSS, old.PlexOwnerRSSURL, v.PlexOwnerRSSURL},
+	} {
+		if feed.before == feed.after {
+			continue
+		}
+		if feed.after == "" {
+			count, err := s.clearFeedSourceTx(ctx, tx, feed.source, feed.metaKey)
+			if err != nil {
+				return err
+			}
+			removed += count
+		} else if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_meta WHERE k=?`, feed.metaKey); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	reqmemo.Forget(ctx, s.memoKey())
+	if removed > 0 {
+		s.gen.Add(1)
+	}
+	if friendsCleared {
+		s.notifyFriendsRSSChanged(ctx)
+	}
 	if v.Prewarm && !old.Prewarm {
 		// Warm intents are queued when a title is added. Turning Prewarm on
 		// also covers titles already on watchlists, newest first and bounded.
@@ -391,24 +455,6 @@ func (s *Service) SaveSettings(ctx context.Context, v Settings) error {
 		}
 		if s.o.OnAdded != nil {
 			s.o.OnAdded()
-		}
-	}
-	if v.PlexFriendsRSSURL != old.PlexFriendsRSSURL {
-		if v.PlexFriendsRSSURL == "" {
-			if err := s.clearFeedSource(ctx, sourcePlexFriendsRSS, metaKeyFriendsRSS); err != nil {
-				return err
-			}
-		} else {
-			s.resetFeedMeta(ctx, metaKeyFriendsRSS)
-		}
-	}
-	if v.PlexOwnerRSSURL != old.PlexOwnerRSSURL {
-		if v.PlexOwnerRSSURL == "" {
-			if err := s.clearFeedSource(ctx, sourcePlexOwnerRSS, metaKeyOwnerRSS); err != nil {
-				return err
-			}
-		} else {
-			s.resetFeedMeta(ctx, metaKeyOwnerRSS)
 		}
 	}
 	return nil
@@ -546,15 +592,18 @@ func (s *Service) upsert(ctx context.Context, uid int64, source string, t core.T
 }
 
 func (s *Service) storeAdd(ctx context.Context, tx *sql.Tx, uid int64, source string, key core.RatingKey, title string) (bool, error) {
+	return storeAddAt(ctx, tx, uid, source, key, title, s.o.Now().Unix())
+}
+
+func storeAddAt(ctx context.Context, tx *sql.Tx, uid int64, source string, key core.RatingKey, title string, addedAt int64) (bool, error) {
 	var present bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM watchlist_items WHERE user_id=? AND item_key=?)`, uid, key).Scan(&present); err != nil {
 		return false, err
 	}
-	now := s.o.Now().Unix()
-	if err := queueWarmAdd(ctx, tx, uid, key, now); err != nil {
+	if err := queueWarmAdd(ctx, tx, uid, key, addedAt); err != nil {
 		return false, err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO watchlist_items(user_id,item_key,source,title,added) VALUES(?,?,?,?,?) ON CONFLICT(user_id,item_key,source) DO UPDATE SET title=excluded.title`, uid, key, source, title, now)
+	_, err := tx.ExecContext(ctx, `INSERT INTO watchlist_items(user_id,item_key,source,title,added) VALUES(?,?,?,?,?) ON CONFLICT(user_id,item_key,source) DO UPDATE SET title=excluded.title`, uid, key, source, title, addedAt)
 	return !present, err
 }
 
@@ -565,84 +614,20 @@ func (s *Service) replace(ctx context.Context, u *core.User, source string, ts [
 		return err
 	}
 	defer tx.Rollback()
-	existing := map[core.RatingKey]bool{}
-	if s.o.OnSynced != nil {
-		erows, err := tx.QueryContext(ctx, `SELECT item_key FROM watchlist_items WHERE user_id=? AND source=?`, u.ID, source)
-		if err != nil {
-			return err
-		}
-		for erows.Next() {
-			var k core.RatingKey
-			if err = erows.Scan(&k); err != nil {
-				erows.Close()
-				return err
-			}
-			existing[k] = true
-		}
-		if err = erows.Err(); err != nil {
-			erows.Close()
-			return err
-		}
-		erows.Close()
-	}
-	keys := map[core.RatingKey]bool{}
-	addedCount := 0
-	scheduled := ctx.Value(communityScheduledKey{}) == true
-	var addedKeys []core.RatingKey
-	for _, t := range ts {
-		if !s.allowed(u, &t) {
-			continue
-		}
-		if !keys[t.Key] && !existing[t.Key] {
-			addedCount++
-		}
-		keys[t.Key] = true
-		raw, err := json.Marshal(t)
-		if err != nil {
-			return err
-		}
-		added, err := s.storeAdd(ctx, tx, u.ID, source, t.Key, string(raw))
-		if err != nil {
-			return err
-		}
-		if added && !scheduled {
-			addedKeys = append(addedKeys, t.Key)
-		}
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT item_key FROM watchlist_items WHERE user_id=? AND source=?`, u.ID, source)
+	diff, err := s.reconcileSource(ctx, tx, sourceScope{source: source, viewer: u.ID}, ts, func(t *core.Title) bool {
+		return s.allowed(u, t)
+	}, false)
 	if err != nil {
 		return err
-	}
-	var removed []core.RatingKey
-	for rows.Next() {
-		var k core.RatingKey
-		if err = rows.Scan(&k); err != nil {
-			rows.Close()
-			return err
-		}
-		if !keys[k] {
-			removed = append(removed, k)
-		}
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, k := range removed {
-		if _, err = tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE user_id=? AND source=? AND item_key=?`, u.ID, source, k); err != nil {
-			return err
-		}
-		if err = forgetItemChecks(ctx, tx, u.ID, k); err != nil {
-			return err
-		}
 	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
 	s.gen.Add(1)
-	for _, key := range addedKeys {
-		s.queueAdded(u.ID, key)
+	if ctx.Value(communityScheduledKey{}) != true {
+		for _, title := range diff.newTitles {
+			s.queueAdded(u.ID, title.Key)
+		}
 	}
 	if s.o.OnAdded != nil {
 		s.o.OnAdded()
@@ -652,9 +637,9 @@ func (s *Service) replace(ctx context.Context, u *core.User, source string, ts [
 		s.o.OnSynced(SyncEvent{
 			Provider:   source,
 			ViewerID:   u.ID,
-			Added:      addedCount,
-			Removed:    len(removed),
-			TotalItems: len(keys),
+			Added:      diff.added,
+			Removed:    diff.removed,
+			TotalItems: len(diff.keys),
 			DurationMS: durMS,
 		})
 	}

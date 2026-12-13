@@ -164,7 +164,8 @@ type pmsPair struct {
 	inBackfillRead    int
 	inBackfillTotal   int
 	inBackfillDone    int64
-	outCursor, outKey int64
+	outCursor, outKey int64 // legacy timestamp cursor
+	outSeq            int64
 	outBaseline       int64
 	outBackfill       int
 	outBackfillKey    int64
@@ -222,12 +223,12 @@ func (s *Servers) loadPair(ctx context.Context, serverID, accountID, lease int64
 	var token string
 	err = s.db.QueryRowContext(ctx, `SELECT user_id,owner,token,direction,interval_min,failures,in_cursor,in_skip,in_boundary,
 		in_backfill,in_backfill_read,in_backfill_total,in_backfill_done,
-		out_cursor,out_key,out_baseline,
+		out_cursor,out_key,out_seq,out_baseline,
 		out_backfill,out_backfill_key,out_backfill_sent,out_backfill_total,out_backfill_done
 		FROM plexwatch_pms_viewer WHERE server_id=? AND account_id=? AND lease=?`, serverID, accountID, lease).
 		Scan(&p.userID, &owner, &token, &p.direction, &p.interval, &p.failures, &p.inCursor, &p.inSkip, &p.inBoundary,
 			&p.inBackfill, &p.inBackfillRead, &p.inBackfillTotal, &p.inBackfillDone,
-			&p.outCursor, &p.outKey, &p.outBaseline,
+			&p.outCursor, &p.outKey, &p.outSeq, &p.outBaseline,
 			&p.outBackfill, &p.outBackfillKey, &p.outBackfillSent, &p.outBackfillTotal, &p.outBackfillDone)
 	if err != nil {
 		return nil, err
@@ -560,57 +561,74 @@ type pmsLocalRow struct {
 	watchAt   int64
 	viewed    int64
 	updatedAt int64
+	exportSeq int64
 }
 
-// push sends Ether changes after the cursor. Only rows whose updated_at
-// moved are read (state_watch_updated index), never the viewer's library.
+// push reads at most one batch of committed changes. Rows from before the
+// sequence migration finish using the saved timestamp cursor.
 func (s *Servers) push(ctx context.Context, p *pmsPair) (int, error) {
 	writes, err := s.retryRetiredMatches(ctx, p)
 	if err != nil || writes >= pmsOutWrites {
 		return writes, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT rating_key,view_count,view_offset_ns,watch_at,last_viewed_at,updated_at FROM state_watch
-		WHERE user_id=? AND updated_at>=? AND (updated_at>? OR rating_key>?) ORDER BY updated_at,rating_key LIMIT ?`,
-		p.userID, p.outCursor, p.outCursor, p.outKey, pmsOutRows)
+	const columns = `SELECT rating_key,view_count,view_offset_ns,watch_at,last_viewed_at,updated_at,pms_export_seq FROM state_watch WHERE user_id=? AND `
+	batch, err := s.outboundRows(ctx, columns+`pms_export_seq=0 AND (updated_at,rating_key)>(?,?)
+		ORDER BY updated_at,rating_key LIMIT ?`, p.userID, p.outCursor, p.outKey, pmsOutRows)
 	if err != nil {
 		return writes, err
 	}
-	var batch []pmsLocalRow
-	for rows.Next() {
-		var r pmsLocalRow
-		var key, offset int64
-		if err := rows.Scan(&key, &r.count, &offset, &r.watchAt, &r.viewed, &r.updatedAt); err != nil {
-			rows.Close()
+	if len(batch) < pmsOutRows {
+		changed, err := s.outboundRows(ctx, columns+`pms_export_seq>0 AND pms_export_seq>?
+			ORDER BY pms_export_seq LIMIT ?`, p.userID, p.outSeq, pmsOutRows-len(batch))
+		if err != nil {
 			return writes, err
 		}
-		r.key, r.offset = core.RatingKey(key), time.Duration(offset)
-		batch = append(batch, r)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return writes, err
+		batch = append(batch, changed...)
 	}
 	var cause error
 	for _, r := range batch {
 		if r.key.Kind() == core.KindMovie || r.key.Kind() == core.KindEpisode {
 			n, err := s.pushRow(ctx, p, r)
+			writes += n
 			if err != nil {
 				cause = err
 				break
 			}
-			writes += n
 		}
-		p.outCursor, p.outKey = r.updatedAt, int64(r.key)
+		if r.exportSeq > 0 {
+			p.outSeq = r.exportSeq
+		} else {
+			p.outCursor, p.outKey = r.updatedAt, int64(r.key)
+		}
 		if writes >= pmsOutWrites {
 			break
 		}
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE plexwatch_pms_viewer SET out_cursor=?,out_key=? WHERE server_id=? AND account_id=? AND lease=?`,
-		p.outCursor, p.outKey, p.serverID, p.accountID, p.lease)
+	_, err = s.db.ExecContext(ctx, `UPDATE plexwatch_pms_viewer SET out_cursor=?,out_key=?,out_seq=? WHERE server_id=? AND account_id=? AND lease=?`,
+		p.outCursor, p.outKey, p.outSeq, p.serverID, p.accountID, p.lease)
 	if cause != nil {
 		return writes, cause
 	}
 	return writes, err
+}
+
+func (s *Servers) outboundRows(ctx context.Context, query string, args ...any) ([]pmsLocalRow, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var batch []pmsLocalRow
+	for rows.Next() {
+		var r pmsLocalRow
+		var offset int64
+		if err := rows.Scan(&r.key, &r.count, &offset, &r.watchAt, &r.viewed, &r.updatedAt, &r.exportSeq); err != nil {
+			return nil, err
+		}
+		r.offset = time.Duration(offset)
+		batch = append(batch, r)
+	}
+	return batch, rows.Err()
 }
 
 // pushBackfill walks this viewer's watched and in-progress movies and episodes

@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/httprange"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/httprange"
 	"github.com/braedonsaunders/ether/internal/mediaproc"
 )
 

@@ -417,10 +417,7 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 		defer timer.Stop()
 		select {
 		case <-flight.done:
-			s.mu.Lock()
-			out := append([]Extra(nil), flight.extras...)
-			s.mu.Unlock()
-			return out, nil
+			return append([]Extra(nil), flight.extras...), nil
 		case <-timer.C:
 			core.ReportDetailPending(ctx, parent.Key, "extras")
 			return nil, nil
@@ -596,7 +593,7 @@ func (s *Service) registerLocked(e Extra, expires time.Time) Extra {
 		if key.IsPreroll() {
 			continue // reserved for owner pre-rolls
 		}
-		if prev, ok := s.registry[key]; ok && s.now().Before(prev.lookupExpires) {
+		if prev, ok := s.registry[key]; ok {
 			if prev.identity != e.identity {
 				continue
 			}

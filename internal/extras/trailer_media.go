@@ -13,7 +13,7 @@ const trailerSizeSuffix = ".size"
 var errInvalidTrailerMP4 = errors.New("trailer is not a bounded MP4 file")
 
 // Inspect MP4 box boundaries without reading the sample payload.
-func validateTrailerMP4(f *os.File, size int64) error {
+func validateTrailerMP4(f io.ReaderAt, size int64) error {
 	var header [8]byte
 	var movie, samples bool
 	for offset := int64(0); offset < size; {
@@ -116,6 +116,10 @@ func (s *Service) openTrailerFile(path string, cap int64) (*os.File, error) {
 			_ = os.WriteFile(path+trailerSizeSuffix, []byte(strconv.FormatInt(info.Size(), 10)), 0600)
 			return f, nil
 		}
+	}
+	if err != nil && !os.IsNotExist(err) {
+		_ = f.Close()
+		return nil, err
 	}
 	if size, parseErr := strconv.ParseInt(string(data), 10, 64); err == nil && parseErr == nil && size == info.Size() {
 		return f, nil

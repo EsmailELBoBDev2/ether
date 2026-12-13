@@ -1,6 +1,7 @@
 package extras
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -177,10 +178,14 @@ func (s *Service) probeTrailer(ctx context.Context, source Resolved) bool {
 	if n == 0 || (err != nil && err != io.ErrUnexpectedEOF) {
 		return false
 	}
-	if source.Container == "mp4" && (n < 33 || string(prefix[4:8]) != "ftyp") {
-		return false
+	if source.Container == "mp4" {
+		if err == io.ErrUnexpectedEOF {
+			return validateTrailerMP4(bytes.NewReader(prefix[:n]), int64(n)) == nil
+		}
+		return string(prefix[4:8]) == "ftyp"
 	}
-	return !nonMediaTrailerType(http.DetectContentType(prefix[:n]))
+	sniffed := http.DetectContentType(prefix[:n])
+	return !strings.HasPrefix(sniffed, "text/") && !nonMediaTrailerType(sniffed)
 }
 
 type trailerHTTPStatus int
@@ -244,7 +249,7 @@ func (s *Service) openTrailerHTTP(ctx context.Context, source Resolved, method s
 
 func nonMediaTrailerType(value string) bool {
 	mediaType, _, _ := mime.ParseMediaType(value)
-	return strings.HasPrefix(mediaType, "text/") || mediaType == "application/json" ||
+	return (strings.HasPrefix(mediaType, "text/") && mediaType != "text/plain") || mediaType == "application/json" ||
 		mediaType == "application/xml" || mediaType == "application/xhtml+xml" ||
 		strings.HasSuffix(mediaType, "+json") || strings.HasSuffix(mediaType, "+xml")
 }

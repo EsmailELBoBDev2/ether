@@ -64,7 +64,7 @@ func (s *Service) playbackAlternates(ctx context.Context, req core.ResolveReques
 					return
 				}
 				if r.ID == "" || seen[r.ID] || slices.Contains(req.Exclude, r.ID) ||
-					(betterOnly && r.Info.Edition != primary.Release.Info.Edition) ||
+					!core.SameReleaseCut(r.Info, primary.Release.Info) ||
 					(include != nil && !include(r)) {
 					continue
 				}

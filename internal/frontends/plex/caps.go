@@ -64,6 +64,9 @@ func (pr *Request) ClientCapsWith(remoteMaxKbps int, overrides []frontend.Client
 		Containers:                 slices.Clone(b.containers),
 		Remote:                     pr.Remote,
 	}
+	if pr.hasDisplayScreen() {
+		c.Screen = clientcaps.ParseScreenResolution(pr.ScreenResolution, pr.DevicePixelRatio)
+	}
 	if pr.RemoteIP.IsValid() {
 		c.ClientIP = pr.RemoteIP.String()
 	}
@@ -111,6 +114,26 @@ func (pr *Request) ClientCapsWith(remoteMaxKbps int, overrides []frontend.Client
 		c.MaxBitrateKbps = remoteMaxKbps
 	}
 	return c
+}
+
+// hasDisplayScreen uses the app and runtime platform. TV apps can report
+// their interface resolution even when the connected panel is 4K.
+func (pr *Request) hasDisplayScreen() bool {
+	product := strings.ToLower(strings.TrimSpace(pr.Product))
+	platform := strings.ToLower(strings.TrimSpace(pr.Platform))
+	switch product {
+	case "plex web":
+		switch platform {
+		case "chrome", "chromium", "firefox", "safari", "edge", "microsoft edge", "opera", "brave", "vivaldi", "windows", "macos", "mac os x", "linux", "web":
+			return true
+		}
+	case "plex for windows", "plex for mac", "plex for linux", "plex desktop":
+		switch platform {
+		case "windows", "macos", "mac os x", "linux", "desktop":
+			return true
+		}
+	}
+	return false
 }
 
 func playbackCaps(pr *Request, overrides []frontend.ClientCapabilityOverride) baseCaps {

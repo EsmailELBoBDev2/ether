@@ -705,7 +705,8 @@ func embeddedImageSubtitleFormat(codec string) string {
 }
 
 type ClientCaps struct {
-	ImageSubtitleWindowsExplicit bool `json:"imageSubtitleWindowsExplicit,omitempty"`
+	Screen                       ScreenSize `json:"screen,omitzero"`
+	ImageSubtitleWindowsExplicit bool       `json:"imageSubtitleWindowsExplicit,omitempty"`
 	// StaticRead scopes a MediaBrowser file fallback to its own playback slot.
 	StaticRead         bool `json:"-"`
 	DVProfilesExplicit bool `json:"dvProfilesExplicit,omitempty"` // preserves an explicit empty profile set

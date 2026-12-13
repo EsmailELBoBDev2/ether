@@ -97,12 +97,14 @@ func (i *instance) registerRoutes() error {
 		}
 	}
 	for _, svc := range services {
-		if err := i.router.Handle(http.MethodGet, svc.path()+"/description.xml", func(w http.ResponseWriter, _ *http.Request) {
+		if err := i.router.Handle(http.MethodGet, svc.path()+"/description.xml", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			writeService(w, svc.description())
-		}); err != nil {
+		})); err != nil {
 			return err
 		}
-		if err := i.router.Handle(http.MethodPost, svc.path()+"/control", func(w http.ResponseWriter, r *http.Request) { svc.control(i, w, r) }); err != nil {
+		if err := i.router.Handle(http.MethodPost, svc.path()+"/control", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			svc.control(i, w, r)
+		})); err != nil {
 			return err
 		}
 	}

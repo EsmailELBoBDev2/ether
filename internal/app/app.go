@@ -1048,29 +1048,38 @@ func (a *App) Run(ctx context.Context) error {
 	front.setTLS(a.certs.TLSConfig)
 	front.setProxies(a.cfg.TrustedProxyCIDRs)
 	front.setRemote(a.cfg.AllowRemoteConsole)
-	front.reconcileConsole(cfg.Server)
-	a.frontends.setConsoleAddr(front.consoleAddr(), front.consoleOnMain.Load())
-	var consoleLiveStopped atomic.Bool
-	defer consoleLiveStopped.Store(true)
-	a.cfg.Subscribe(func(c config.Config) {
-		if consoleLiveStopped.Load() {
+	var consoleLiveMu sync.Mutex
+	var consoleLiveStopped bool
+	var published service.LocalEndpoints
+	defer func() {
+		consoleLiveMu.Lock()
+		consoleLiveStopped = true
+		consoleLiveMu.Unlock()
+	}()
+	refreshConsole := func() {
+		consoleLiveMu.Lock()
+		defer consoleLiveMu.Unlock()
+		if consoleLiveStopped {
 			return
 		}
-		front.reconcileConsole(c.Server)
+		// Config callbacks can overlap. Reconcile the latest config and
+		// publish its listeners as one snapshot for the desktop user.
+		front.reconcileConsole(a.cfg.Read().Server)
 		a.frontends.setConsoleAddr(front.consoleAddr(), front.consoleOnMain.Load())
-		if activeAddr := front.activeConsoleAddr(); activeAddr != nil {
-			_ = service.PublishLocalURL(a.opts.DataDir, strings.TrimSuffix(probeURL(activeAddr), "/identity"))
+		endpoints := service.LocalEndpoints{
+			MainURL: listenerBaseURL(addr), ConsoleURL: listenerBaseURL(front.activeConsoleAddr()),
 		}
-	})
-	// Publish the actual listener, including automatic port fallback, without
-	// exposing the service's protected configuration to the desktop user.
-	publishAddr := front.activeConsoleAddr()
-	if publishAddr == nil {
-		publishAddr = addr
+		if endpoints == published {
+			return
+		}
+		if err := service.PublishLocalEndpoints(a.opts.DataDir, endpoints); err != nil {
+			a.log.Warn("publish local tray endpoints", "err", err)
+			return
+		}
+		published = endpoints
 	}
-	if err := service.PublishLocalURL(a.opts.DataDir, strings.TrimSuffix(probeURL(publishAddr), "/identity")); err != nil {
-		a.log.Warn("publish local tray endpoint", "err", err)
-	}
+	a.cfg.Subscribe(func(config.Config) { refreshConsole() })
+	refreshConsole()
 	// A restore applied at this start counts from here: the server is
 	// about to serve on it. If it cannot be recorded, nothing is served
 	// and Serve puts the original data back.

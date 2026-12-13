@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/jsonvalue"
 )
 
 type execMode uint8
@@ -46,7 +47,7 @@ type waitResumeResult struct {
 func decodeRunState(raw json.RawMessage) (runState, error) {
 	var st runState
 	if len(strings.TrimSpace(string(raw))) > 0 {
-		if err := json.Unmarshal(raw, &st); err != nil {
+		if err := jsonvalue.Unmarshal(raw, &st); err != nil {
 			return runState{}, fmt.Errorf("flows: decode run context: %w", err)
 		}
 	}

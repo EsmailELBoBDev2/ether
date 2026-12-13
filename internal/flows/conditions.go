@@ -1,9 +1,11 @@
 package flows
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -502,14 +504,13 @@ func valuesEqual(a, b any, caseSensitive bool) bool {
 			return ba == bb
 		}
 	}
-	if ia, okA := asInt64(a); okA {
-		if ib, okB := asInt64(b); okB {
-			return ia == ib
-		}
-	}
-	if fa, okA := asFloat(a); okA {
-		if fb, okB := asFloat(b); okB {
-			return fa == fb
+	// Compare text IDs as text. Mixed text/number comparisons still
+	// support numeric coercion.
+	_, aIsText := a.(string)
+	_, bIsText := b.(string)
+	if !aIsText || !bIsText {
+		if order, ok := compareNumbers(a, b); ok {
+			return order == 0
 		}
 	}
 	if ta, okA := asTime(a); okA {
@@ -529,32 +530,8 @@ func valuesEqual(a, b any, caseSensitive bool) bool {
 }
 
 func compareOrdered(a, b any) (int, bool) {
-	if ia, okA := asInt64(a); okA {
-		if ib, okB := asInt64(b); okB {
-			switch {
-			case ia < ib:
-				return -1, true
-			case ia > ib:
-				return 1, true
-			default:
-				return 0, true
-			}
-		}
-	}
-	if fa, okA := asFloat(a); okA {
-		if fb, okB := asFloat(b); okB {
-			if math.IsNaN(fa) || math.IsNaN(fb) {
-				return 0, false
-			}
-			switch {
-			case fa < fb:
-				return -1, true
-			case fa > fb:
-				return 1, true
-			default:
-				return 0, true
-			}
-		}
+	if order, ok := compareNumbers(a, b); ok {
+		return order, true
 	}
 	if ta, okA := asTime(a); okA {
 		if tb, okB := asTime(b); okB {
@@ -569,6 +546,63 @@ func compareOrdered(a, b any) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+func compareNumbers(a, b any) (int, bool) {
+	if ia, okA := asInt64(a); okA {
+		if ib, okB := asInt64(b); okB {
+			return cmp.Compare(ia, ib), true
+		}
+	}
+	ra, okA := numberAsRat(a)
+	rb, okB := numberAsRat(b)
+	if okA && okB {
+		return ra.Cmp(rb), true
+	}
+	// Keep ordering for explicit infinities. Finite numbers must never
+	// fall back to rounded float comparisons.
+	if fa, floatA := asFloat(a); floatA && math.IsInf(fa, 0) {
+		if fb, floatB := asFloat(b); floatB && math.IsInf(fb, 0) {
+			return cmp.Compare(fa, fb), true
+		}
+		if okB {
+			return cmp.Compare(fa, 0), true
+		}
+	}
+	if fb, floatB := asFloat(b); floatB && math.IsInf(fb, 0) && okA {
+		return cmp.Compare(0, fb), true
+	}
+	return 0, false
+}
+
+func numberAsRat(v any) (*big.Rat, bool) {
+	if i, ok := asInt64(v); ok {
+		return new(big.Rat).SetInt64(i), true
+	}
+	var text string
+	switch n := v.(type) {
+	case uint:
+		return new(big.Rat).SetUint64(uint64(n)), true
+	case uint64:
+		return new(big.Rat).SetUint64(n), true
+	case json.Number:
+		text = n.String()
+	case string:
+		text = strings.TrimSpace(n)
+		// Keep the same accepted syntax as the numeric string coercion.
+		if _, err := strconv.ParseFloat(text, 64); err != nil {
+			return nil, false
+		}
+	case float32, float64:
+		f, _ := asFloat(n)
+		if math.Trunc(f) == f && !math.IsInf(f, 0) {
+			return new(big.Rat).SetFloat64(f), true
+		}
+		text = strconv.FormatFloat(f, 'g', -1, 64)
+	default:
+		return nil, false
+	}
+	return new(big.Rat).SetString(text)
 }
 
 func asBool(v any) (bool, bool) {

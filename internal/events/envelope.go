@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/jsonvalue"
 )
 
 const (
@@ -239,10 +241,8 @@ func (e Envelope) PayloadMap() (map[string]any, error) {
 	if len(bytes.TrimSpace(e.Payload)) == 0 {
 		return map[string]any{}, nil
 	}
-	dec := json.NewDecoder(bytes.NewReader(e.Payload))
-	dec.UseNumber()
 	var m map[string]any
-	if err := dec.Decode(&m); err != nil {
+	if err := jsonvalue.Unmarshal(e.Payload, &m); err != nil {
 		return nil, fmt.Errorf("events: decode payload: %w", err)
 	}
 	if m == nil {

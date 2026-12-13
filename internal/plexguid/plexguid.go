@@ -117,8 +117,8 @@ type Service struct {
 	priority        chan core.RatingKey
 	prioQueued      map[core.RatingKey]bool
 	flights         map[core.RatingKey]*resolveFlight
-	creditFlights   map[core.RatingKey]*creditFlight
-	creditFails     map[core.RatingKey]time.Time
+	creditFlights   map[creditRevision]*creditFlight
+	creditFails     map[core.RatingKey]creditFailure
 	recordedPersons map[string]recordedPerson
 }
 

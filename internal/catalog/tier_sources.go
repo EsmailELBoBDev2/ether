@@ -70,6 +70,7 @@ var tierTouchSources = []touchSource{
 	{table: "watchlist_episodes", column: "item_key", tierA: true},
 	{table: "watchlist_episodes", column: "episode_key", tierA: true},
 	{table: "watchlist_episodes_alerts", column: "episode_key"},
+	{table: "watchlist_title_alerts", column: "item_key"},
 	{table: "favorites_items", column: "subject_id", form: touchKeyText, tierA: true},
 	{table: "notinterested_titles", column: "title_key", form: touchKeyText, tierA: true},
 	{table: "state_playlist_items", column: "rating_key", tierA: true},

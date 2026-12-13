@@ -6,12 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // MovieHash reads exactly the first and last 64 KiB. Call only on cached
@@ -230,6 +233,10 @@ func (s *Service) handleManualAdjust(w http.ResponseWriter, r *http.Request) {
 		Confidence: 1, Inliers: 1, At: s.now().UTC(),
 	}
 	cues, err := s.cuesByCachedID(id)
+	if errors.Is(err, core.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
+		writeSubtitleTimingError(w, http.StatusNotFound, "subtitle_not_found", "Subtitles not found.")
+		return
+	}
 	if body.Reference != "" {
 		ref, rerr := parseReference(body.Reference)
 		if rerr != nil {

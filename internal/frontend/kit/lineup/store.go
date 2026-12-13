@@ -181,12 +181,12 @@ func (s *Store) Open(ctx context.Context, key Key) (io.ReadCloser, error) {
 		e.used = now
 		if e.ready != nil && e.ready.rev.Policy == rev.Policy {
 			current := e.ready
-			f, err := os.Open(current.path)
+			f, err := snapshotcache.OpenChecked(current.path, current.bytes)
 			if err == nil {
 				current.refs++
 				s.mu.Unlock()
 				s.signal()
-				return &snapshotReader{File: f, store: s, snapshot: current}, nil
+				return &snapshotReader{file: f, store: s, slot: e, snapshot: current, remaining: current.bytes}, nil
 			}
 			s.retireLocked(e)
 		}
@@ -414,14 +414,33 @@ func (s *Store) removeLocked(current *snapshot) {
 }
 
 type snapshotReader struct {
-	*os.File
-	store    *Store
-	snapshot *snapshot
-	once     sync.Once
+	file      *os.File
+	store     *Store
+	slot      *slot
+	snapshot  *snapshot
+	remaining int64
+	once      sync.Once
+}
+
+func (r *snapshotReader) Read(p []byte) (int, error) {
+	if r.remaining == 0 {
+		return 0, io.EOF
+	}
+	n, err := r.file.Read(p[:min(int64(len(p)), r.remaining)])
+	r.remaining -= int64(n)
+	if err == io.EOF && r.remaining > 0 {
+		r.store.mu.Lock()
+		if r.slot.ready == r.snapshot {
+			r.store.retireLocked(r.slot)
+		}
+		r.store.mu.Unlock()
+		return n, io.ErrUnexpectedEOF
+	}
+	return n, err
 }
 
 func (r *snapshotReader) Close() error {
-	err := r.File.Close()
+	err := r.file.Close()
 	r.once.Do(func() {
 		r.store.mu.Lock()
 		defer r.store.mu.Unlock()

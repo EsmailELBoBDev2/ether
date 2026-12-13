@@ -79,6 +79,7 @@ func (r *Recorder) Finish(token, id string, in FinishIn) (CaptureView, error) {
 		deviceKey: c.deviceKey, flags: [3]bool{c.titles, c.users, c.addrs},
 		events: events, uncorr: c.uncorrelated,
 		view: r.viewWithEventsLocked(c, events), limit: r.testArchiveLimit,
+		discoveryTruncated: c.discoveryTruncated,
 	}
 	for _, e := range snap.events {
 		if e.Kind != KindRequest || e.ViewerID == 0 {
@@ -131,19 +132,20 @@ func (r *Recorder) Archive(token, id string) ([]byte, error) {
 }
 
 type finishSnap struct {
-	id              string
-	started         time.Time
-	finished        time.Time
-	note            string
-	deviceKey       string
-	flags           [3]bool
-	events          []Event
-	uncorr          int
-	view            CaptureView
-	limit           int
-	viewerID        int64
-	viewerAmbiguous bool
-	findings        []Finding
+	id                 string
+	started            time.Time
+	finished           time.Time
+	note               string
+	deviceKey          string
+	flags              [3]bool
+	events             []Event
+	uncorr             int
+	view               CaptureView
+	limit              int
+	viewerID           int64
+	viewerAmbiguous    bool
+	discoveryTruncated bool
+	findings           []Finding
 }
 
 func buildZip(snap finishSnap, extra []archived, coverage []Gap, uses []secretUse) ([]byte, []string, IdentityPreview, []Gap) {
@@ -178,9 +180,9 @@ func buildZip(snap finishSnap, extra []archived, coverage []Gap, uses []secretUs
 		pre = append(pre, Gap{Collector: "events.jsonl", Status: "omitted", Detail: "Some events were omitted because the redaction check did not accept them."})
 	}
 	if eventsBody == "" && skipped == 0 {
-		// Nothing was recorded (browsing, not playing): say so instead of
-		// reporting a redaction failure.
-		pre = append(pre, Gap{Collector: "events.jsonl", Status: "empty", Detail: "No playback events were recorded during the capture."})
+		if !snap.discoveryTruncated {
+			pre = append(pre, Gap{Collector: "events.jsonl", Status: "empty", Detail: "No playback events were recorded during the capture."})
+		}
 	} else {
 		add("events.jsonl", []byte(eventsBody))
 	}

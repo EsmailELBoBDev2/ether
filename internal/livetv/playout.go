@@ -1036,15 +1036,16 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 		ss.mu.Unlock()
 		return nil, core.ErrNotAvailable
 	}
-	owned := ss.owned
-	ss.user = *u
-	ss.mu.Unlock()
-	if owned != nil {
-		if failure := owned.tl.relayFailure(); failure != nil {
-			ss.close(s)
+	if ss.owned != nil {
+		if failure := ss.owned.tl.relayFailure(); failure != nil {
+			ss.closed = true
+			ss.releaseClosedLocked(s, false)
+			ss.cancelWork()
 			return nil, failure
 		}
 	}
+	ss.user = *u
+	ss.mu.Unlock()
 	return ss, nil
 }
 
@@ -1221,7 +1222,7 @@ func writeStreamError(w http.ResponseWriter, err error) {
 		return
 	}
 	var failure *TuneError
-	if errors.As(err, &failure) {
+	if errors.As(err, &failure) && failure.Stage == "owned_start" {
 		http.Error(w, failure.Error(), http.StatusBadGateway)
 		return
 	}

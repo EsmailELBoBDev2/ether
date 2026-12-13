@@ -1002,7 +1002,7 @@ func (c *Client) capsForEndpoint(ctx context.Context) (*Caps, error) {
 	c.capsMu.Lock()
 	current := c.capsEndpoint() == ep // the config did not change meanwhile
 	if err != nil {
-		if current && !callerLeft(ctx) && !errors.Is(err, core.ErrBudgetExhausted) && !errors.Is(err, core.ErrIndexerHostBusy) {
+		if current && (background || !errors.Is(err, errInvalidCaps)) && !callerLeft(ctx) && !errors.Is(err, core.ErrBudgetExhausted) && !errors.Is(err, core.ErrIndexerHostBusy) {
 			if background {
 				c.capsBackgroundFailAt = c.now()
 			} else {
@@ -1056,15 +1056,9 @@ func (c *Client) fetchCaps(ctx context.Context) (*Caps, error) {
 	if err != nil {
 		return nil, err
 	}
-	if trimmed := bytes.TrimSpace(body); len(trimmed) > 0 && trimmed[0] != '{' {
-		// Error documents reach here with HTTP 200.
-		if _, perr := parseFeed(body, c.Name()); perr != nil {
-			return nil, perr
-		}
-	}
 	caps, err := parseCaps(body)
 	if err != nil {
-		return nil, fmt.Errorf("newznab: parse caps: %w", err)
+		return nil, err
 	}
 	if api, _ := reportedLimits(body); api > 0 && !c.Config().UnlimitedDailyLimit {
 		if key := c.requestPaceKey(hctx); key != "" {
@@ -1094,7 +1088,7 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 	// v6: anime absolute numbers followed by language/edition tags ("- 750 - ENG UNCUT 1080p").
 	// v7: Usenet poster and upload date preserved for cross-indexer content identity.
 	// v8: Brazilian/Portuguese release language variants (PT.BR, PTBR, Dublado/Legendado, slash/plus delimiters).
-	fmt.Fprint(h, "release-parse-v8|")
+	fmt.Fprint(h, "release-parse-v9|")
 	if mode := c.currentSearchCatMode(); mode != searchCatDefault {
 		fmt.Fprintf(h, "catmode:%d|", mode)
 	}
@@ -1790,7 +1784,7 @@ func (c *Client) doSearch(ctx context.Context, params url.Values, id config.Iden
 	}
 	hash := sha256.New()
 	fmt.Fprintf(hash, "%s|%s|%s|%v|%s", c.indexerID(), searchIdentity(c.Config()), id.Fingerprint(), media, params.Encode())
-	key := "query:" + hex.EncodeToString(hash.Sum(nil))
+	key := "query:v2:" + hex.EncodeToString(hash.Sum(nil))
 	emit, _ := ctx.Value(searchArrivalKey{}).(func([]core.Release))
 	flight := key
 	fresh := ctx.Value(freshSearchKey{}) != nil

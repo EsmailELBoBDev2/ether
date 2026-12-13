@@ -2,6 +2,7 @@ package newznab
 
 import (
 	"encoding/xml"
+	"errors"
 	"strconv"
 	"strings"
 )
@@ -23,8 +24,11 @@ type Caps struct {
 	NewznabPath     bool     `json:"newznabPath,omitempty"`
 }
 
+var errInvalidCaps = errors.New("newznab: invalid capabilities response")
+
 type capsXML struct {
-	Server struct {
+	XMLName xml.Name `xml:"caps"`
+	Server  struct {
 		Title string `xml:"title,attr"`
 		Type  string `xml:"type,attr"`
 	} `xml:"server"`
@@ -61,7 +65,7 @@ type capsXML struct {
 func parseCaps(body []byte) (*Caps, error) {
 	var x capsXML
 	if err := xml.Unmarshal(body, &x); err != nil {
-		return nil, err
+		return nil, errInvalidCaps
 	}
 	yes := func(s string) bool { return strings.EqualFold(s, "yes") || s == "1" }
 	split := func(s string) []string {

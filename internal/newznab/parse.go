@@ -168,6 +168,8 @@ func parseXMLStream(reader io.Reader, indexer string, arrived func([]core.Releas
 	var out []core.Release
 	var cur *rawItem
 	var field string
+	depth := 0
+	seenRoot := false
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -178,6 +180,13 @@ func parseXMLStream(reader io.Reader, indexer string, arrived func([]core.Releas
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			if depth == 0 {
+				if seenRoot || (t.Name.Local != "rss" && t.Name.Local != "error") {
+					return nil, fmt.Errorf("newznab: invalid search response")
+				}
+				seenRoot = true
+			}
+			depth++
 			switch t.Name.Local {
 			case "error":
 				code, desc := 0, ""
@@ -261,6 +270,7 @@ func parseXMLStream(reader io.Reader, indexer string, arrived func([]core.Releas
 				}
 			}
 		case xml.EndElement:
+			depth--
 			if t.Name.Local == "item" && cur != nil {
 				out = append(out, cur.toRelease(indexer))
 				if arrived != nil {
@@ -272,6 +282,9 @@ func parseXMLStream(reader io.Reader, indexer string, arrived func([]core.Releas
 		}
 	}
 
+	if !seenRoot {
+		return nil, fmt.Errorf("newznab: invalid search response")
+	}
 	return out, nil
 }
 
@@ -420,9 +433,49 @@ func parseJSONFeed(body []byte, indexer string) ([]core.Release, error) {
 				code, _ = strconv.Atoi(asString(em["code"]))
 				return nil, documentError(code, asString(em["description"]))
 			}
+			return nil, documentError(0, "Indexer returned an error")
 		}
 	}
-	return jsonItemReleases(findItems(root), indexer), nil
+	items := findItems(root)
+	if len(items) == 0 && !explicitEmptyJSONFeed(root) {
+		return nil, fmt.Errorf("newznab: invalid search response")
+	}
+	return jsonItemReleases(items, indexer), nil
+}
+
+func explicitEmptyJSONFeed(value any) bool {
+	switch node := value.(type) {
+	case []any:
+		for _, element := range node {
+			if !explicitEmptyJSONFeed(element) {
+				return false
+			}
+		}
+		return true
+	case map[string]any:
+		if _, failed := node["error"]; failed {
+			return false
+		}
+		if item, ok := node["item"]; ok {
+			list, ok := item.([]any)
+			return ok && len(list) == 0
+		}
+		if channel, ok := node["channel"].(map[string]any); ok {
+			// XML-to-JSON converters can omit item entirely on an empty channel.
+			_, hasItems := channel["item"]
+			_, failed := channel["error"]
+			return !failed && (!hasItems || explicitEmptyJSONFeed(channel))
+		}
+		if rss, ok := node["rss"].(map[string]any); ok {
+			return explicitEmptyJSONFeed(rss)
+		}
+		for _, key := range []string{"items", "releases", "results"} {
+			if list, ok := node[key].([]any); ok && len(list) == 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func jsonItemReleases(items []map[string]any, indexer string) []core.Release {

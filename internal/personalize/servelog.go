@@ -5,10 +5,13 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -410,18 +413,26 @@ func (e *Engine) rankerRecordServeNeutral(user *core.User, hc core.HubContext, h
 		return
 	}
 	surface := e.surfaceOf(hc, hubs)
-	snaps := rs.snapshots(user.ID, surface, hc.Bucket())
-	if snaps == nil {
+	pass := rs.snapshotPass(user.ID, surface, hc.Bucket())
+	if pass == nil {
 		return
 	}
 	rec := &serveRec{userID: user.ID, at: at, surface: surface, app: app, hc: hc}
 	sig := fnv.New64a()
-	sig.Write([]byte(hc.Bucket()))
-	sig.Write([]byte{0})
-	sig.Write([]byte(app))
-	sig.Write([]byte{0})
-	sig.Write([]byte(hc.SessionID))
-	sig.Write([]byte{0})
+	var b [8]byte
+	hashNumber := func(n uint64) {
+		binary.LittleEndian.PutUint64(b[:], n)
+		sig.Write(b[:])
+	}
+	hashString := func(s string) {
+		hashNumber(uint64(len(s)))
+		sig.Write([]byte(s))
+	}
+	hashString(hc.Bucket())
+	hashString(app)
+	hashString(hc.SessionID)
+	hashNumber(pass.generation)
+	hashNumber(rawFeatureVersion)
 	for rowIndex, h := range hubs {
 		rowPos := rowIndex + positionOffset
 		if rowPos >= rs.opts.LogRows {
@@ -438,15 +449,16 @@ func (e *Engine) rankerRecordServeNeutral(user *core.User, hc core.HubContext, h
 			if itemPos >= rs.opts.LogItems {
 				break
 			}
-			sn, ok := snaps[featKey{h.ID, t.Key}]
+			sn, ok := pass.snaps[featKey{h.ID, t.Key}]
 			if !ok {
 				continue
 			}
 			rec.items = append(rec.items, serveItem{key: t.Key, hubID: h.ID, kind: kind, rowPos: rowPos, itemPos: itemPos, snap: *sn})
-			var b [8]byte
-			binary.LittleEndian.PutUint64(b[:], uint64(t.Key))
-			sig.Write([]byte(h.ID))
-			sig.Write(b[:])
+			hashString(h.ID)
+			hashString(kind)
+			hashNumber(uint64(rowPos))
+			hashNumber(uint64(itemPos))
+			hashNumber(uint64(t.Key))
 		}
 	}
 	if len(rec.items) == 0 {
@@ -457,18 +469,33 @@ func (e *Engine) rankerRecordServeNeutral(user *core.User, hc core.HubContext, h
 
 // logServe dedupes repeats and enforces the daily cap, then queues.
 func (rs *rankerState) logServe(rec *serveRec, sig uint64, day int) {
-	sk := sigKey{rec.userID, rec.surface}
+	sk := sigKey{rec.userID, rec.surface, sig}
 	rs.mu.Lock()
-	if last, ok := rs.lastSig[sk]; ok && last.sig == sig && rec.at.Sub(last.at) < serveRepeatWindow && !rec.at.Before(last.at) {
-		last.at = rec.at
-		rs.lastSig[sk] = last
-		rs.mu.Unlock()
-		rs.writer.enqueue(serveOp{touch: last.id, at: rec.at})
+	defer rs.mu.Unlock()
+	if last, ok := rs.lastSig[sk]; ok && rec.at.Sub(last.at) < serveRepeatWindow && !rec.at.Before(last.at) {
+		if rs.writer.enqueue(serveOp{touch: last.id, at: rec.at}) {
+			last.at = rec.at
+			rs.lastSig[sk] = last
+		}
 		return
 	}
 	dk := dailyKey{rec.userID, day}
 	if rs.daily[dk] >= rs.opts.MaxServesPerDay {
-		rs.mu.Unlock()
+		return
+	}
+	// Exposure describes the page delivered to the viewer, even when the
+	// training queue is full. Update only the items on this page.
+	ux := rs.expo[rec.userID]
+	if ux == nil {
+		ux = &userExpo{items: map[core.RatingKey]expo{}}
+		rs.expo[rec.userID] = ux
+	}
+	ux.record(rec)
+
+	// Admission and charging share the lock with repeat detection. The
+	// nonblocking send succeeds before a slot or repeat entry is committed.
+	rec.id = rs.nextID.Add(1)
+	if !rs.writer.enqueue(serveOp{rec: rec}) {
 		return
 	}
 	if len(rs.daily) > 4096 {
@@ -479,36 +506,13 @@ func (rs *rankerState) logServe(rec *serveRec, sig uint64, day int) {
 		}
 	}
 	rs.daily[dk]++
-	rec.id = rs.nextID.Add(1)
-	if len(rs.lastSig) > 4096 {
-		rs.lastSig = map[sigKey]lastServe{}
-	}
-	rs.lastSig[sk] = lastServe{id: rec.id, sig: sig, at: rec.at}
-	// Exposure counts move immediately (exploration, fatigue features).
-	// Copy on write: assemblies read the previous value without the lock.
-	old := rs.expo[rec.userID]
-	ux := &userExpo{items: map[core.RatingKey]expo{}}
-	if old != nil {
-		ux.serves = old.serves
-		ux.items = make(map[core.RatingKey]expo, len(old.items)+len(rec.items))
-		for k, v := range old.items {
-			ux.items[k] = v
+	if len(rs.lastSig) >= 4096 {
+		for k := range rs.lastSig {
+			delete(rs.lastSig, k)
+			break
 		}
 	}
-	rs.expo[rec.userID] = ux
-	ux.serves++
-	for _, it := range rec.items {
-		x := ux.items[it.key]
-		x.n++
-		x.last = rec.at
-		ux.items[it.key] = x
-	}
-	rs.mu.Unlock()
-	if !rs.writer.enqueue(serveOp{rec: rec}) {
-		rs.mu.Lock()
-		delete(rs.lastSig, sk)
-		rs.mu.Unlock()
-	}
+	rs.lastSig[sk] = lastServe{id: rec.id, at: rec.at}
 }
 
 // ---- labels (trackProgress hook) -----------------------------------------------
@@ -540,16 +544,26 @@ func labelServe(ctx context.Context, db *sql.DB, userID int64, tk core.RatingKey
 
 func labelMatchedServe(ctx context.Context, db *sql.DB, userID int64, tk core.RatingKey, from, to time.Time,
 	hubID string, playID int64, match recommendationMatch) (bool, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err := store.LockKey(ctx, store.DialectOf(db), tx, fmt.Sprintf("ranker-label:%d:%d", userID, tk)); err != nil {
+		return false, err
+	}
 	query := `SELECT i.serve_id, i.row_pos, i.item_pos, i.hub_id, s.surface,
-   s.first_at, s.last_at, i.item_key, s.session_id, i.label
+   s.first_at, s.last_at, i.item_key, s.session_id, i.label, i.play_id,
+   COALESCE(NULLIF(i.play_started_at, 0), p.started_at, s.first_at)
   FROM personalize_serve_items i JOIN personalize_serves s ON s.id = i.serve_id
+  LEFT JOIN personalize_plays p ON p.id = i.play_id
   WHERE i.user_id = ? AND i.taste_key = ? AND s.last_at >= ? AND s.first_at <= ? AND i.label IN (?,?,?)`
 	args := []any{userID, int64(tk), ms(from), ms(to), labelPending, labelNegative, labelPlayed}
 	if match.hub != "" {
 		query += ` AND s.app = ?`
 		args = append(args, match.app)
 	}
-	rows, err := db.QueryContext(ctx, query, args...)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return false, err
 	}
@@ -559,28 +573,41 @@ func labelMatchedServe(ctx context.Context, db *sql.DB, userID int64, tk core.Ra
 		hub, surface     string
 		first, last, key int64
 		session          string
-		label            int
 	}
 	var cs []cand
+	var latestPlay sql.NullInt64
+	alreadyLabelled := false
 	for rows.Next() {
 		var c cand
-		if err := rows.Scan(&c.serve, &c.row, &c.item, &c.hub, &c.surface, &c.first, &c.last, &c.key, &c.session, &c.label); err != nil {
+		var label int
+		var pid, started int64
+		if err := rows.Scan(&c.serve, &c.row, &c.item, &c.hub, &c.surface, &c.first, &c.last, &c.key, &c.session, &label, &pid, &started); err != nil {
 			rows.Close()
 			return false, err
 		}
-		cs = append(cs, c)
+		if label != labelPlayed {
+			cs = append(cs, c)
+			continue
+		}
+		alreadyLabelled = alreadyLabelled || pid == playID
+		if !latestPlay.Valid || started > latestPlay.Int64 {
+			latestPlay = sql.NullInt64{Int64: started, Valid: true}
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return false, err
 	}
-	if len(cs) == 0 {
+	if alreadyLabelled {
 		return false, nil
 	}
-	for _, c := range cs {
-		if c.label == labelPlayed {
-			return false, nil // a resumed play: the first one already labelled its serve
-		}
+	// A distinct play can credit a fresh exposure after the previous play.
+	// A previously credited play already accounts for earlier exposures.
+	if latestPlay.Valid {
+		cs = slices.DeleteFunc(cs, func(c cand) bool { return c.first <= latestPlay.Int64 })
+	}
+	if len(cs) == 0 {
+		return false, nil
 	}
 	wantSurface := surfaceOfHub(hubID)
 	rank := func(c cand) int {
@@ -630,19 +657,22 @@ func labelMatchedServe(ctx context.Context, db *sql.DB, userID int64, tk core.Ra
 	if best == -1 {
 		return false, nil
 	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
 	for i, c := range cs {
-		label, pid := labelSuperseded, int64(0)
+		label, pid, started := labelSuperseded, int64(0), int64(0)
 		if i == best {
-			label, pid = labelPlayed, playID
+			label, pid, started = labelPlayed, playID, ms(to)
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE personalize_serve_items SET label = ?, play_id = ? WHERE serve_id = ? AND row_pos = ? AND item_pos = ?`,
-			label, pid, c.serve, c.row, c.item); err != nil {
+		result, err := tx.ExecContext(ctx, `UPDATE personalize_serve_items SET label = ?, play_id = ?, play_started_at = ?
+			WHERE serve_id = ? AND row_pos = ? AND item_pos = ? AND label IN (?, ?)`,
+			label, pid, started, c.serve, c.row, c.item, labelPending, labelNegative)
+		if err != nil {
 			return false, err
+		}
+		if i == best {
+			n, err := result.RowsAffected()
+			if err != nil || n == 0 {
+				return false, err
+			}
 		}
 	}
 	return true, tx.Commit()
@@ -750,8 +780,29 @@ type expo struct {
 }
 
 type userExpo struct {
+	mu     sync.RWMutex
 	serves int
 	items  map[core.RatingKey]expo
+}
+
+func (ux *userExpo) forTitle(key core.RatingKey) (int, expo) {
+	ux.mu.RLock()
+	defer ux.mu.RUnlock()
+	return ux.serves, ux.items[key]
+}
+
+func (ux *userExpo) record(rec *serveRec) {
+	ux.mu.Lock()
+	defer ux.mu.Unlock()
+	ux.serves++
+	for _, it := range rec.items {
+		x := ux.items[it.key]
+		x.n++
+		if rec.at.After(x.last) {
+			x.last = rec.at
+		}
+		ux.items[it.key] = x
+	}
 }
 
 // loadExposure reads per-viewer serve counts and per-title server-wide

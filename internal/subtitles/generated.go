@@ -134,9 +134,8 @@ func (s *Service) SourceText(key core.RatingKey, except string) (lang, text stri
 	return fallbackLang, fallback, true
 }
 
-// ManualSidecars lists viewer-picked tracks already on disk. Unlike
-// CachedSidecars it does not require OpenSubtitles to be configured, so a
-// translated or transcribed track still appears when that account is off.
+// ManualSidecars lists viewer-picked and uploaded tracks already on disk,
+// including translations and transcriptions. No provider is required.
 func (s *Service) ManualSidecars(title *core.Title, embedded []core.StreamInfo) []core.StreamInfo {
 	if s == nil || title == nil || s.dir == "" {
 		return nil

@@ -1240,11 +1240,9 @@ func missingForPreferences(user *core.User, embedded []core.StreamInfo, p Prefer
 	return MissingLanguages(user, suitable)
 }
 
-// Sidecars returns external subtitle streams already cached for the
+// Sidecars returns explicit tracks and cached automatic tracks for the
 // user's preferred languages missing from the embedded tracks. It never
-// searches or downloads; a file is fetched only when the viewer picks
-// one (DownloadOnDemand). It returns (nil, nil) when the service is
-// disabled or nothing cached is missing.
+// searches or downloads.
 func (s *Service) Sidecars(ctx context.Context, title *core.Title, user *core.User, embedded []core.StreamInfo, prefs ...Preferences) ([]core.StreamInfo, error) {
 	return s.SidecarsForRelease(ctx, title, user, embedded, "", prefs...)
 }

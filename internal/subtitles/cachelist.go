@@ -89,7 +89,8 @@ func (s *Service) CachedSubtitles() ([]CachedSubtitle, error) {
 
 func (s *Service) cachedSubtitleRow(filename string) (CachedSubtitle, bool) {
 	id := strings.TrimSuffix(filename, ".json")
-	if !s.cached(id, "srt") {
+	info, err := os.Stat(filepath.Join(s.dir, id+".srt"))
+	if err != nil || !info.Mode().IsRegular() {
 		return CachedSubtitle{}, false
 	}
 	file, err := os.Open(filepath.Join(s.dir, filename))
@@ -113,9 +114,7 @@ func (s *Service) cachedSubtitleRow(filename string) (CachedSubtitle, bool) {
 	row.Key = meta.TitleKey
 	row.ID = id
 	if row.FetchedAt.IsZero() {
-		if info, err := os.Stat(filepath.Join(s.dir, id+".srt")); err == nil {
-			row.FetchedAt = info.ModTime().UTC()
-		}
+		row.FetchedAt = info.ModTime().UTC()
 	}
 	return row, true
 }

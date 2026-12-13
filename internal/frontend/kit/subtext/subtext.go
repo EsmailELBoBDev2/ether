@@ -18,10 +18,9 @@ type Cue struct {
 }
 
 var (
-	srtTimeRe  = regexp.MustCompile(`^[ \t]*(\d+):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d+):(\d{2}):(\d{2})[,.](\d{1,3})(?:[ \t]|$)`)
-	vttTimeRe  = regexp.MustCompile(`^[ \t]*(?:(\d+):)?(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(?:(\d+):)?(\d{2}):(\d{2})[,.](\d{1,3})(?:[ \t]|$)`)
-	srtIndexRe = regexp.MustCompile(`^[0-9]+$`)
-	tagRe      = regexp.MustCompile(`\{\\[^}]*\}`)
+	srtTimeRe = regexp.MustCompile(`^[ \t]*(\d+):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d+):(\d{2}):(\d{2})[,.](\d{1,3})(?:[ \t]|$)`)
+	vttTimeRe = regexp.MustCompile(`^[ \t]*(?:(\d+):)?(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(?:(\d+):)?(\d{2}):(\d{2})[,.](\d{1,3})(?:[ \t]|$)`)
+	tagRe     = regexp.MustCompile(`\{\\[^}]*\}`)
 	// blankLineRe matches the horizontal whitespace of a whitespace-only line.
 	blankLineRe = regexp.MustCompile(`(?m)^[ \t\x{00a0}\x{feff}]+$`)
 	htmlTagRe   = regexp.MustCompile(`</?([a-zA-Z]+)[^>]*>`)
@@ -169,27 +168,23 @@ func parseTimedBlocks(text string, timing *regexp.Regexp, isVTT bool) ([]Cue, er
 	text = blankLineRe.ReplaceAllString(text, "")
 	var cues []Cue
 	for block := range strings.SplitSeq(text, "\n\n") {
-		lines := strings.Split(strings.Trim(block, "\n"), "\n")
+		line, rest, _ := strings.Cut(strings.Trim(block, "\n"), "\n")
 		if isVTT {
-			switch firstWord(lines[0]) {
+			switch firstWord(line) {
 			case "WEBVTT", "NOTE", "STYLE", "REGION":
 				continue
 			}
 		}
-		timeIdx := 0
-		if srtIndexRe.MatchString(strings.TrimSpace(lines[0])) ||
-			(isVTT && !strings.Contains(lines[0], "-->")) {
-			timeIdx = 1
+		// A cue may have an identifier before its timing line.
+		if !strings.Contains(line, "-->") {
+			line, rest, _ = strings.Cut(rest, "\n")
 		}
-		if timeIdx+1 >= len(lines) {
-			continue
-		}
-		m := timing.FindStringSubmatch(lines[timeIdx])
+		m := timing.FindStringSubmatch(line)
 		if m == nil {
 			continue
 		}
 		start, end := ts(m[1], m[2], m[3], m[4]), ts(m[5], m[6], m[7], m[8])
-		body := strings.TrimSpace(CleanCueText(strings.Join(lines[timeIdx+1:], "\n")))
+		body := strings.TrimSpace(CleanCueText(rest))
 		if body == "" || start < 0 || end <= start {
 			continue
 		}

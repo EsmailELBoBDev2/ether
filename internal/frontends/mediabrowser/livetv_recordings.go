@@ -42,6 +42,8 @@ func (i *instance) recordings(w http.ResponseWriter, r *http.Request) {
 	ctx := i.host.Experience.NoProviderWait(r.Context())
 	r = r.WithContext(ctx)
 	limit := min(max(q.Limit, 0), 200)
+	// Prefer the catalogue's indexed counts and bound its policy fallback.
+	q.NoTotal, q.CheapTotal = true, true
 	q.SuppressExpand = true
 	q.PluginScanLimit = 500
 	if q.Sort == "" {
@@ -86,18 +88,22 @@ func (i *instance) recordings(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, frontend.ErrNotFound) || errors.Is(err, frontend.ErrForbidden) {
 			continue
 		}
-		if err != nil || part.ScanTruncated || !part.TotalExact {
+		if err != nil || !groups && (part.ScanTruncated || !part.TotalExact) {
 			http.Error(w, "Recordings are unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		if groups {
-			if part.Total > 0 {
+			if len(part.Items) > 0 {
 				kind := "tvshows"
 				if movie {
 					kind = "movies"
 				}
-				folders = append(folders, map[string]any{"Id": viewID, "Name": lib.Name, "Type": "CollectionFolder",
-					"CollectionType": kind, "ServerId": i.info.ID, "IsFolder": true, "ChildCount": part.Total})
+				folder := map[string]any{"Id": viewID, "Name": lib.Name, "Type": "CollectionFolder",
+					"CollectionType": kind, "ServerId": i.info.ID, "IsFolder": true}
+				if part.TotalExact {
+					folder["ChildCount"] = part.Total
+				}
+				folders = append(folders, folder)
 			}
 			continue
 		}

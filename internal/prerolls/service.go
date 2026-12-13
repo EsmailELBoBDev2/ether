@@ -220,35 +220,71 @@ func (s *Service) SetSelection(ctx context.Context, mode string) error {
 
 // Create stores a new pre-roll (without a video yet).
 func (s *Service) Create(ctx context.Context, in Input) (Preroll, error) {
-	if err := normalize(&in); err != nil {
+	created, err := s.createBatch(ctx, []prerollDraft{{input: in}})
+	if err != nil {
 		return Preroll{}, err
+	}
+	return created[0], nil
+}
+
+type prerollDraft struct {
+	input Input
+	path  string // validated server file to attach, if supplied
+}
+
+// createBatch commits definitions and any pending path attachments together.
+func (s *Service) createBatch(ctx context.Context, drafts []prerollDraft) ([]Preroll, error) {
+	for i := range drafts {
+		if err := normalize(&drafts[i].input); err != nil {
+			return nil, err
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := store.LockKey(ctx, store.DialectOf(s.db), tx, "prerolls:create"); err != nil {
+		return nil, err
 	}
 	var n int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM prerolls`).Scan(&n); err != nil {
-		return Preroll{}, err
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM prerolls`).Scan(&n); err != nil {
+		return nil, err
 	}
-	if n >= maxPrerolls {
-		return Preroll{}, invalid("name", "Ether keeps at most %d pre-rolls", maxPrerolls)
+	if n+len(drafts) > maxPrerolls {
+		return nil, invalid("name", "Ether keeps at most %d pre-rolls", maxPrerolls)
 	}
-	rules, _ := json.Marshal(in.Rules)
-	freq, _ := json.Marshal(in.Frequency)
-	enabled := 1
-	if in.Enabled != nil && !*in.Enabled {
-		enabled = 0
+
+	created := make([]Preroll, 0, len(drafts))
+	for _, draft := range drafts {
+		in := draft.input
+		rules, _ := json.Marshal(in.Rules)
+		freq, _ := json.Marshal(in.Frequency)
+		enabled := in.Enabled == nil || *in.Enabled
+		state, source := "", ""
+		if draft.path != "" {
+			state, source = StateProcessing, SourcePath
+		}
+		now := s.now().UnixNano()
+		row := tx.QueryRowContext(ctx, `INSERT INTO prerolls
+			(id,name,enabled,rules_json,frequency_json,priority,play_order,video_state,video_source,source_path,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING `+prerollCols,
+			newPublicID(), in.Name, store.BoolInt(enabled), string(rules), string(freq), in.Priority, in.Order,
+			state, source, draft.path, now, now)
+		p, err := scanPreroll(row)
+		if err != nil {
+			return nil, err
+		}
+		if p.seq > core.MaxPrerollID {
+			return nil, errors.New("prerolls: id space exhausted")
+		}
+		created = append(created, p)
 	}
-	id := newPublicID()
-	now := s.now().UnixNano()
-	var seq int64
-	if err := s.db.QueryRowContext(ctx, `INSERT INTO prerolls(id,name,enabled,rules_json,frequency_json,priority,play_order,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?) RETURNING seq`, id, in.Name, enabled, string(rules), string(freq), in.Priority, in.Order, now, now).Scan(&seq); err != nil {
-		return Preroll{}, err
-	}
-	if seq > core.MaxPrerollID {
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM prerolls WHERE seq=?`, seq)
-		return Preroll{}, errors.New("prerolls: id space exhausted")
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	s.invalidate()
-	return s.Get(ctx, id)
+	return created, nil
 }
 
 // Update replaces a pre-roll's settings. An omitted enabled keeps the

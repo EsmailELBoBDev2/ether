@@ -50,17 +50,23 @@ func (s *Service) ImportPMS(ctx context.Context, value string) ([]Preroll, error
 	if len(items) > 100 {
 		return nil, invalid("paths", "import at most 100 videos at once")
 	}
-	created := make([]Preroll, 0, len(items))
+	if s.usedBytes() >= s.maxTotal {
+		return nil, ErrStorageFull
+	}
+	drafts := make([]prerollDraft, 0, len(items))
 	for _, it := range items {
 		name := strings.TrimSuffix(filepath.Base(it.path), filepath.Ext(it.path))
-		p, err := s.Create(ctx, Input{Name: clip(name, maxNameLen), Priority: (groupCount - it.group) * 10, Order: core.PrerollBeforeTrailers})
-		if err != nil {
-			return created, err
-		}
-		if p, err = s.AttachPath(ctx, p.ID, it.path); err != nil {
-			return created, err
-		}
-		created = append(created, p)
+		drafts = append(drafts, prerollDraft{
+			input: Input{Name: clip(name, maxNameLen), Priority: (groupCount - it.group) * 10, Order: core.PrerollBeforeTrailers},
+			path:  it.path,
+		})
+	}
+	created, err := s.createBatch(ctx, drafts)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range created {
+		s.enqueue(job{seq: p.seq, input: p.sourcePath})
 	}
 	return created, nil
 }

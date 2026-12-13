@@ -44,7 +44,11 @@ func (s *State) ApplyWatchMutation(ctx context.Context, user int64, key core.Rat
 	default:
 		return core.ErrNotAvailable
 	}
-	return s.Progress(frontend.WithTimelineStatus(ctx, m.ReportedState), user, key, m.Offset, m.Duration, "explicit-"+m.Kind)
+	accepted, err := s.submitProgress(frontend.WithTimelineStatus(ctx, m.ReportedState), user, key, m.Offset, m.Duration, "explicit-"+m.Kind)
+	if m.Rejected != nil {
+		*m.Rejected = !accepted && err == nil
+	}
+	return err
 }
 
 // ObservePlayback publishes a live report without writing resume or history.

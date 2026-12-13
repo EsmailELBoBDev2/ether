@@ -48,53 +48,104 @@ func (w progressWrite) completes() bool {
 	return w.state != "progress" && ReachedWatchedThreshold(w.offset, w.duration)
 }
 
-func mergeProgress(old, w progressWrite) progressWrite {
-	switch {
-	case w.kind == watchScrobble || w.kind == watchUnscrobble:
-		w.before = &old
-	case old.explicit():
-		w.before = old.before
-		if old.completes() || old.state == "explicit-offline-clear" {
-			w.before = &old
-		}
-	case !w.completes():
-		w.before = old.before
-		if old.completes() {
-			w.before = &old
-		}
-	default:
-		// A newer legacy completion replaces the previous legacy completion
-		// for this viewing. Keep any older explicit actions.
-		w.before = old.before
-		if w.before != nil && !w.before.explicit() {
-			w.before = w.before.before
-		}
+func (w progressWrite) resumes(resumeAfter time.Duration) bool {
+	if w.explicit() {
+		return w.state == "explicit-resume"
 	}
-	return w
+	return w.state != "progress" && !w.completes() && !notStartedWith(w.offset, w.duration, resumeAfter)
 }
 
-// SQLite keeps the terminal head when a late legacy position arrives.
-// Explicit actions already carry a decision made by the playback policy.
-func mergePendingWatch(old, w progressWrite) (progressWrite, bool) {
-	if w.kind == watchProgress {
-		if old.kind != watchProgress ||
-			(!old.explicit() || !w.explicit()) && old.completes() && !w.completes() ||
-			old.state == "stopped" && w.state != "stopped" && !w.completes() {
-			return w, false
-		}
-		if old.explicit() || w.explicit() {
-			w = mergeProgress(old, w)
-		} else {
-			w.before = old.before
-		}
-	} else {
-		w = mergeProgress(old, w)
+func mergeProgress(old, w progressWrite, resumeAfter time.Duration) progressWrite {
+	w.before = old.before
+	// Keep the last active position before a completion. Replaying only the
+	// completion would see the preceding viewing's counted latch.
+	if old.manual() || w.manual() ||
+		old.completes() && (!w.completes() || w.state == "explicit-offline-complete") ||
+		old.resumes(resumeAfter) && !w.resumes(resumeAfter) {
+		w.before = &old
 	}
 	if !w.at.After(old.at) {
 		// Distinguish actions received in the same clock tick for replay.
 		w.at = old.at.Add(time.Nanosecond)
 	}
-	return w, true
+	return w
+}
+
+func (w progressWrite) stopped() bool {
+	return w.state == "stopped" || w.timelineState == "stopped"
+}
+
+func (w progressWrite) manual() bool {
+	return w.kind == watchScrobble || w.kind == watchUnscrobble ||
+		w.state == "explicit-offline-complete" || w.state == "explicit-offline-clear"
+}
+
+func (w progressWrite) terminal() bool {
+	return w.manual() || w.completes() || w.stopped()
+}
+
+// Different known surfaces, devices, clients or sessions identify a handoff.
+// Missing IDs alone cannot establish a new viewing after a playback stop.
+func differentViewing(a, b Origin) bool {
+	return a.Surface != "" && b.Surface != "" && a.Surface != b.Surface ||
+		a.DeviceID != 0 && b.DeviceID != 0 && a.DeviceID != b.DeviceID ||
+		a.ClientID != "" && b.ClientID != "" && a.ClientID != b.ClientID ||
+		a.SessionID != "" && b.SessionID != "" && a.SessionID != b.SessionID
+}
+
+func identifiedViewing(o Origin) bool {
+	return o.ClientID != "" || o.DeviceID != 0 || o.SessionID != ""
+}
+
+func terminalOrigin(w progressWrite) Origin {
+	if !w.manual() || identifiedViewing(w.origin) {
+		return w.origin
+	}
+	for p := w.before; p != nil; p = p.before {
+		if !p.manual() && identifiedViewing(p.origin) {
+			return p.origin
+		}
+	}
+	return w.origin
+}
+
+func mergePendingWatch(old, w progressWrite, resumeAfter time.Duration) (progressWrite, bool) {
+	if w.at.Before(old.at) {
+		return old, false
+	}
+	if !w.manual() {
+		previousOrigin := terminalOrigin(old)
+		newViewing := differentViewing(previousOrigin, w.origin)
+		if old.terminal() && !newViewing {
+			// A manual action with no playback identity can be followed by
+			// a report from an identified client.
+			anonymousMark := old.manual() && !identifiedViewing(previousOrigin) && identifiedViewing(w.origin)
+			// Plex's session-local crossing policy recognizes rewatches even
+			// when a client reuses its playback ID without sending a stop.
+			plexRewatch := old.explicit() && w.explicit() && !old.manual() && !old.stopped()
+			if !anonymousMark && !plexRewatch &&
+				(old.manual() || !w.completes() && (old.completes() || !w.stopped())) {
+				return old, false
+			}
+		}
+		// Once a handoff is queued, suppress late beats from an earlier
+		// terminal viewing even though the head is now active.
+		if differentViewing(old.origin, w.origin) {
+			for p := old.before; p != nil; p = p.before {
+				if p.terminal() {
+					previousOrigin := terminalOrigin(*p)
+					if identifiedViewing(previousOrigin) && !differentViewing(previousOrigin, w.origin) {
+						return old, false
+					}
+				}
+			}
+		}
+	}
+	merged := mergeProgress(old, w, resumeAfter)
+	if old.terminal() && !w.manual() && differentViewing(terminalOrigin(old), w.origin) {
+		merged.before = &old
+	}
+	return merged, true
 }
 
 // watchActions returns the uncommitted suffix, newest first. Callers walk it

@@ -128,6 +128,8 @@ type WatchMutation struct {
 	Kind             string
 	Offset, Duration time.Duration
 	ReportedState    string
+	// Rejected optionally reports that a pending action took precedence.
+	Rejected *bool
 }
 type WatchMutationWriter interface {
 	ApplyWatchMutation(context.Context, int64, RatingKey, WatchMutation) error

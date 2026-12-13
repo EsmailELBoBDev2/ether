@@ -294,7 +294,9 @@ func New(db *sql.DB, opts Options) *State {
 	if opts.Availability != nil {
 		s.progress = store.NewOutbox(store.OutboxOptions[progressKey, progressWrite]{
 			Name: "watch progress", Availability: opts.Availability, Logger: opts.Logger,
-			Merge: mergeProgress,
+			Merge: func(old, next progressWrite) progressWrite {
+				return mergeProgress(old, next, s.ResumeAfter())
+			},
 			Apply: func(ctx context.Context, k progressKey, w progressWrite) error {
 				return s.applyWatchChain(ctx, k, w, false)
 			},
@@ -1124,24 +1126,27 @@ func unixTime(ns int64) time.Time {
 // timeout is held and written later (see Options.Availability); it then
 // returns nil.
 func (s *State) Progress(ctx context.Context, userID int64, key core.RatingKey, offset, duration time.Duration, state string) error {
-	if skip := frontend.TimelineStored(ctx); skip {
-		return nil
+	_, err := s.submitProgress(ctx, userID, key, offset, duration, state)
+	return err
+}
+
+func (s *State) submitProgress(ctx context.Context, userID int64, key core.RatingKey, offset, duration time.Duration, state string) (bool, error) {
+	if frontend.TimelineStored(ctx) {
+		return false, nil
 	}
-	if offset < 0 {
-		offset = 0
-	}
-	w := progressWrite{offset: offset, duration: duration, state: state, origin: originFrom(ctx), skipResume: s.shouldSkipResume(ctx, key), discAuthored: core.DiscNavigation(ctx)}
+	w := progressWrite{offset: max(0, offset), duration: duration, state: state, origin: originFrom(ctx), skipResume: s.shouldSkipResume(ctx, key), discAuthored: core.DiscNavigation(ctx)}
 	w.timelineState = frontend.TimelineStatus(ctx)
 	if s.pending != nil {
 		w.at = s.now().UTC()
 		return s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchProgress, progress: w})
 	}
 	if s.progress == nil {
-		return s.progressAt(ctx, userID, key, w)
+		err := s.progressAt(ctx, userID, key, w)
+		return err == nil, err
 	}
 	w.at = s.now()
 	_, err := s.progress.Write(ctx, progressKey{userID, key}, w)
-	return err
+	return err == nil, err
 }
 
 // LegacyProgress stores the position reported by Plex's /:/progress endpoint.
@@ -1215,7 +1220,8 @@ func (s *State) progressAt(ctx context.Context, userID int64, key core.RatingKey
 // Scrobble marks an item watched: view count increments, offset clears.
 func (s *State) Scrobble(ctx context.Context, userID int64, key core.RatingKey) error {
 	if s.pending != nil {
-		return s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchScrobble, progress: progressWrite{at: s.now().UTC(), origin: originFrom(ctx)}})
+		_, err := s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchScrobble, progress: progressWrite{at: s.now().UTC(), origin: originFrom(ctx)}})
+		return err
 	}
 	return s.ScrobbleMany(ctx, userID, []core.RatingKey{key})
 }
@@ -1247,7 +1253,8 @@ func (s *State) scrobbleManyAt(ctx context.Context, userID int64, keys []core.Ra
 // user's rating and history log are kept (history is a log, not status).
 func (s *State) Unscrobble(ctx context.Context, userID int64, key core.RatingKey) error {
 	if s.pending != nil {
-		return s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchUnscrobble, progress: progressWrite{at: s.now().UTC(), origin: originFrom(ctx)}})
+		_, err := s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchUnscrobble, progress: progressWrite{at: s.now().UTC(), origin: originFrom(ctx)}})
+		return err
 	}
 	return s.UnscrobbleMany(ctx, userID, []core.RatingKey{key})
 }

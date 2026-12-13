@@ -171,9 +171,12 @@ const (
 	bdavPacket = 192
 )
 
-// tsPacketSize is the packet size of a spliceable source. Probes report
-// BDAV streams as "mpegts" too, so the file name decides.
+// tsPacketSize is zero for containers that cannot be spliced. Probes report
+// BDAV streams as "mpegts" too, so the file name can identify their framing.
 func tsPacketSize(container, name string) int64 {
+	if !spliceable(container, name) {
+		return 0
+	}
 	switch strings.ToLower(path.Ext(name)) {
 	case ".m2ts", ".mts":
 		return bdavPacket
@@ -182,6 +185,16 @@ func tsPacketSize(container, name string) int64 {
 		return bdavPacket
 	}
 	return tsPacket
+}
+
+func (g *generation) splicePacketSize() int64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.info.Estimated {
+		// A failed probe may have inherited the previous source's container.
+		return 0
+	}
+	return tsPacketSize(g.info.Container, g.src.Name())
 }
 
 // alignPacket rounds an offset down to a transport stream packet boundary so

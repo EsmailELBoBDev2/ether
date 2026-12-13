@@ -430,27 +430,9 @@ func (m *Manager) WithCachedVariantInfo(ctx context.Context, user *core.User, ti
 						found = true
 					}
 				}
-				if !found && m.deps.DebridFileMeta != nil {
-					if filePath, size, ok := m.deps.DebridFileMeta(probeRel); ok {
-						enrichEstimatedFromDebridMeta(&out[i], title, filePath, size)
-					}
-				}
-			} else if m.deps.DebridFileMeta != nil {
-				if filePath, size, ok := m.deps.DebridFileMeta(probeRel); ok {
-					enrichEstimatedFromDebridMeta(&out[i], title, filePath, size)
-				}
 			}
-			if out[i].Info.Estimated && m.deps.ExternalMediaInfo != nil {
-				var filePath string
-				if m.deps.DebridFileMeta != nil {
-					filePath, _, _ = m.deps.DebridFileMeta(probeRel)
-				}
-				if info, ok := m.deps.ExternalMediaInfo(title, probeRel, filePath); ok {
-					if info.FileSize <= 0 {
-						info.FileSize = out[i].Info.FileSize
-					}
-					out[i].Info = info
-				}
+			if out[i].Info.Estimated {
+				m.enrichVariantEstimate(&out[i], title, probeRel)
 			}
 			if !out[i].Info.Estimated && out[i].Info.Size > 0 && out[i].Release.Size <= 0 {
 				out[i].Release.Size = out[i].Info.Size
@@ -476,6 +458,62 @@ func (m *Manager) WithCachedVariantInfo(ctx context.Context, user *core.User, ti
 		}
 	}
 	return out
+}
+
+// enrichVariantEstimate uses one selected-file snapshot for debrid facts and
+// for checking whether external facts belong to that same file.
+func (m *Manager) enrichVariantEstimate(v *core.ReleaseVariant, title *core.Title, rel core.Release) {
+	var filePath string
+	size := v.Info.FileSize
+	if m.deps.DebridFileMeta != nil {
+		if path, bytes, ok := m.deps.DebridFileMeta(rel); ok {
+			filePath = path
+			if bytes > 0 {
+				size = bytes
+			}
+		}
+	}
+	file, consistent := rel.ResolveSelectedFile(filePath, size)
+	if !consistent {
+		return
+	}
+	enrichEstimatedFromDebridMeta(v, title, filePath, size)
+	if m.deps.ExternalMediaInfo == nil {
+		return
+	}
+	info, ok := m.deps.ExternalMediaInfo(title, rel, filePath)
+	if !ok || !file.MatchesSize(info.Size) || !file.MatchesSize(info.FileSize) {
+		return
+	}
+	if info.FileSize <= 0 {
+		info.FileSize = v.Info.FileSize
+	}
+	if !info.Estimated {
+		v.Info = info
+		return
+	}
+
+	// External estimates may only describe part of the file or its streams.
+	if info.Container != "" {
+		v.Info.Container = info.Container
+	}
+	if info.Duration > 0 {
+		v.Info.Duration = info.Duration
+		v.Info.DurationEstimated = info.DurationEstimated
+	}
+	if info.Size > 0 {
+		v.Info.Size = info.Size
+	}
+	if info.FileSize > 0 {
+		v.Info.FileSize = info.FileSize
+	}
+	if info.BitrateKbps > 0 {
+		v.Info.BitrateKbps = info.BitrateKbps
+	}
+	if len(info.Streams) > 0 {
+		v.Info.Streams = info.Streams
+		v.Info.StreamListIncomplete = info.StreamListIncomplete
+	}
 }
 
 // torrentProbeIdentity deliberately excludes transport URLs, expiry and account

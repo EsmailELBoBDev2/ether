@@ -593,6 +593,13 @@ func (s surface) ReportSample(ctx context.Context, a frontend.SessionAccess, id 
 	return reporter.ReportSample(ctx, a, id, sample)
 }
 
+func (s surface) BeginAuthorizedSubtitleDownload(ctx context.Context, viewer int64, key core.RatingKey) (frontend.CommitSubtitleDownload, error) {
+	if rt, ok := s.broker.(frontend.SubtitleDownloadIntent); ok {
+		return rt.BeginAuthorizedSubtitleDownload(ctx, viewer, key)
+	}
+	return nil, core.ErrNotAvailable
+}
+
 // RecordAuthorizedSubtitleIntent forwards to the underlying broker.
 func (s surface) RecordAuthorizedSubtitleIntent(ctx context.Context, viewer int64, key core.RatingKey, manual bool) error {
 	if rt := s.runtime(); rt != nil {

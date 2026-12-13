@@ -6,6 +6,7 @@ package subtitles
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -22,6 +23,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,6 +35,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/langtag"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/retryafter"
 	"github.com/braedonsaunders/ether/internal/textclip"
 	"github.com/braedonsaunders/ether/internal/trackmatch"
@@ -287,19 +290,21 @@ func (s *Service) Enabled() bool {
 
 // Candidate is one OpenSubtitles search result.
 type Candidate struct {
-	FileID        int64
-	FileName      string
-	Language      string
-	Releases      []string // provider-declared compatible releases
-	Release       string
-	FPS           float64
-	DownloadCount int
-	Ratings       float64
-	Uploader      string
-	UploaderRank  string
-	HearingImp    bool
-	AITranslated  bool
-	HashMatch     bool
+	archiveEpisode subtitleEpisode
+	languageMatch  providerLanguageMatch
+	FileID         int64
+	FileName       string
+	Language       string
+	Releases       []string // provider-declared compatible releases
+	Release        string
+	FPS            float64
+	DownloadCount  int
+	Ratings        float64
+	Uploader       string
+	UploaderRank   string
+	HearingImp     bool
+	AITranslated   bool
+	HashMatch      bool
 	// Forced marks a real forced track: OpenSubtitles'
 	// foreign_parts_only and NOT hearing_impaired (a HI
 	// foreign-parts track is SDH, not forced; HearingImp
@@ -928,8 +933,56 @@ done:
 	return languageRank, styleRank, true
 }
 
+type subtitleEpisode struct {
+	season, episode int
+}
+
+func subtitleEpisodeForTitle(title *core.Title) subtitleEpisode {
+	if title.Episode > 0 && (title.Type == core.TypeEpisode || title.Key.Kind() == core.KindEpisode) {
+		return subtitleEpisode{title.Season, title.Episode}
+	}
+	return subtitleEpisode{title.Key.Season(), title.Key.Episode()}
+}
+
+// zipEpisodeRank prefers a single matching episode over an explicit range
+// that includes it. A conflicting marker rules out the entry.
+func zipEpisodeRank(name string, target subtitleEpisode) int {
+	if target.episode <= 0 {
+		return 0
+	}
+	rank := 0
+	name = strings.ReplaceAll(name, "\\", "/")
+	name = strings.TrimSuffix(name, path.Ext(name))
+	for _, part := range strings.Split(name, "/") {
+		parsed := releaseparse.Parse(part)
+		if len(parsed.Seasons) > 0 && !slices.Contains(parsed.Seasons, target.season) {
+			return -1
+		}
+		if len(parsed.Episodes) == 0 || parsed.CourRelative {
+			continue
+		}
+		if !slices.Contains(parsed.Episodes, target.episode) {
+			return -1
+		}
+		if len(parsed.Episodes) == 1 {
+			rank = 2
+		} else {
+			rank = max(rank, 1)
+		}
+	}
+	return rank
+}
+
+type zipSubtitleRank struct {
+	episode, language, style int
+}
+
+func (r zipSubtitleRank) compare(other zipSubtitleRank) int {
+	return cmp.Or(cmp.Compare(r.episode, other.episode), cmp.Compare(r.language, other.language), cmp.Compare(r.style, other.style))
+}
+
 // unzipSubtitleCandidate chooses only entries compatible with known filename
-// labels, preferring explicit language and style matches before cue count.
+// labels, preferring explicit episode, language and style matches before cue count.
 // Expansion and parsing are bounded even when an entry is corrupt.
 func unzipSubtitleCandidate(raw []byte, candidate Candidate) ([]byte, error) {
 	lang := candidate.Language
@@ -941,9 +994,9 @@ func unzipSubtitleCandidate(raw []byte, candidate Candidate) ([]byte, error) {
 		return nil, err
 	}
 	type entry struct {
-		f                       *zip.File
-		prio                    int // 0: srt/vtt, 1: ass/ssa
-		languageRank, styleRank int
+		f    *zip.File
+		prio int // 0: srt/vtt, 1: ass/ssa
+		rank zipSubtitleRank
 	}
 	var entries []entry
 	for _, f := range zr.File {
@@ -959,24 +1012,21 @@ func unzipSubtitleCandidate(raw []byte, candidate Candidate) ([]byte, error) {
 		}
 		if prio >= 0 {
 			lr, sr, ok := zipEntryHints(f.Name, candidate)
-			if ok {
-				entries = append(entries, entry{f: f, prio: prio, languageRank: lr, styleRank: sr})
+			if er := zipEpisodeRank(f.Name, candidate.archiveEpisode); ok && er >= 0 {
+				entries = append(entries, entry{f: f, prio: prio, rank: zipSubtitleRank{er, lr, sr}})
 			}
 		}
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
-		if entries[i].languageRank != entries[j].languageRank {
-			return entries[i].languageRank > entries[j].languageRank
-		}
-		if entries[i].styleRank != entries[j].styleRank {
-			return entries[i].styleRank > entries[j].styleRank
+		if order := entries[i].rank.compare(entries[j].rank); order != 0 {
+			return order > 0
 		}
 		return entries[i].prio < entries[j].prio
 	})
 	type usable struct {
-		data                    []byte
-		cues                    int
-		languageRank, styleRank int
+		data []byte
+		cues int
+		rank zipSubtitleRank
 	}
 	var best *usable
 	var tooLarge, lastErr error
@@ -1025,11 +1075,9 @@ func unzipSubtitleCandidate(raw []byte, candidate Candidate) ([]byte, error) {
 			lastErr = perr
 		} else if len(parsed) == 0 {
 			lastErr = fmt.Errorf("zip subtitle %q has no cues", e.f.Name)
-		} else if cand := (&usable{data, len(parsed), e.languageRank, e.styleRank}); best == nil ||
-			(cand.languageRank > best.languageRank) ||
-			(cand.languageRank == best.languageRank && cand.styleRank > best.styleRank) ||
-			(cand.languageRank == best.languageRank && cand.styleRank == best.styleRank && cand.cues > best.cues) {
-			best = cand
+		} else if best == nil || e.rank.compare(best.rank) > 0 ||
+			(e.rank == best.rank && len(parsed) > best.cues) {
+			best = &usable{data, len(parsed), e.rank}
 		}
 		if expanded >= maxZipExpandedBytes {
 			budgetExhausted = true
@@ -1249,12 +1297,13 @@ func (s *Service) Sidecars(ctx context.Context, title *core.Title, user *core.Us
 // selection is the persisted choice for one title+language+release+preference, so
 // later playbacks skip the search and download entirely.
 type selection struct {
-	ProviderTitle string    `json:"providerTitle,omitempty"`
-	ID            string    `json:"id"`
-	FileID        int64     `json:"fileId"`
-	Language      string    `json:"language"`
-	Release       string    `json:"release"`
-	At            time.Time `json:"at"`
+	ProviderTitle  string    `json:"providerTitle,omitempty"`
+	ID             string    `json:"id"`
+	FileID         int64     `json:"fileId"`
+	Language       string    `json:"language"`
+	Release        string    `json:"release"`
+	At             time.Time `json:"at"`
+	LookupLanguage string    `json:"lookupLanguage,omitempty"`
 	// Forced is set for a real forced track (foreign-parts-only, not HI).
 	Forced bool `json:"forced,omitempty"`
 	// SDH marks a hearing-impaired track; it is surfaced in the sidecar
@@ -1264,6 +1313,26 @@ type selection struct {
 	// from a release name.
 	SDH        bool   `json:"sdh,omitempty"`
 	Preference string `json:"preference,omitempty"`
+}
+
+func (sel selection) languageOr(lookup string) string {
+	if sel.Language != "" {
+		return sel.Language
+	}
+	return lookup
+}
+
+// Older automatic indexes wrote the requested Portuguese or Chinese tag
+// into Language. The downloaded file's metadata still has the provider tag.
+func (s *Service) restoreProviderLanguage(sel selection, lookup string) selection {
+	base, _, _ := strings.Cut(lookup, "-")
+	if sel.LookupLanguage == "" && (base == "pt" || base == "zh") {
+		actual := searchLanguage(s.loadSidecarMeta(sel.ID).Language)
+		if langtag.MatchTier(lookup, actual) > 0 {
+			sel.Language = actual
+		}
+	}
+	return sel
 }
 
 func releaseSig(release string) string {
@@ -1301,7 +1370,7 @@ func (s *Service) loadSelection(title *core.Title, lang, release string, prefs .
 	if json.Unmarshal(b, &sel) != nil || sel.ID == "" || !s.cached(sel.ID, "srt") || !s.cached(sel.ID, "vtt") {
 		return selection{}, false
 	}
-	return sel, true
+	return s.restoreProviderLanguage(sel, lang), true
 }
 
 func writeFileAtomic(path string, data []byte) error {

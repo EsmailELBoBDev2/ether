@@ -35,18 +35,18 @@ func mergeSidecars(ctx context.Context, user *core.User, existing, source []core
 				return core.MergeSidecars(existing, source, candidates), err
 			}
 			if sel, ok := manual[lang]; ok {
-				candidates = append(candidates, sidecarStream(0, lang, sel))
+				candidates = append(candidates, sidecarStream(0, sel.languageOr(lang), sel))
 				delete(manual, lang)
 			} else if sel, ok := automatic(lang); ok {
-				candidates = append(candidates, sidecarStream(0, lang, sel))
+				candidates = append(candidates, sidecarStream(0, sel.languageOr(lang), sel))
 			}
 		}
 	}
 	for _, lang := range sortedLanguages(manual) {
-		candidates = append(candidates, sidecarStream(0, lang, manual[lang]))
+		candidates = append(candidates, sidecarStream(0, manual[lang].languageOr(lang), manual[lang]))
 	}
 	for _, lang := range sortedLanguages(uploads) {
-		candidates = append(candidates, sidecarStream(0, lang, uploads[lang]))
+		candidates = append(candidates, sidecarStream(0, uploads[lang].languageOr(lang), uploads[lang]))
 	}
 	return core.MergeSidecars(existing, source, candidates), nil
 }

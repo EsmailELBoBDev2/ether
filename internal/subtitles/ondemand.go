@@ -274,6 +274,9 @@ func (s *Service) readTitleSelections(key core.RatingKey, explicitOnly bool) []i
 		if json.Unmarshal(b, &sel) != nil || sel.ID == "" || !s.cached(sel.ID, "srt") || !s.cached(sel.ID, "vtt") {
 			continue
 		}
+		if parts[1] != manualSig && parts[1] != uploadSig {
+			sel = s.restoreProviderLanguage(sel, parts[0])
+		}
 		out = append(out, indexedSelection{lang: parts[0], sig: parts[1], sel: sel})
 	}
 	return out
@@ -361,7 +364,7 @@ func (s *Service) SearchOnDemandWithHash(ctx context.Context, title *core.Title,
 		s.offers = kept
 	}
 	for _, c := range cands {
-		s.offers[offerKey{title.Key, c.FileID}] = offer{cand: c, lang: searchLanguage(c.Language), at: now}
+		s.offers[offerKey{title.Key, c.FileID}] = offer{cand: c, lang: c.languageMatch.actual, at: now}
 	}
 	s.offersMu.Unlock()
 	return cands, nil

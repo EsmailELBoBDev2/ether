@@ -99,7 +99,7 @@ func (s *Service) StreamByFileID(title *core.Title, fileID int64) (core.StreamIn
 	}
 	for _, e := range s.titleSelections(title.Key) {
 		if e.sel.FileID == fileID {
-			return sidecarStream(0, e.lang, e.sel), true
+			return sidecarStream(0, e.sel.languageOr(e.lang), e.sel), true
 		}
 	}
 	return core.StreamInfo{}, false

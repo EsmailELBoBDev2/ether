@@ -242,9 +242,13 @@ func (s *Service) searchProviders(ctx context.Context, title *core.Title, lang, 
 	}
 	filtered := all[:0]
 	seen := map[offerKey]bool{}
+	episode := subtitleEpisodeForTitle(title)
+	preferences := searchLanguages(lang)
 	for _, c := range all {
+		c.archiveEpisode = episode
+		c.languageMatch = matchProviderLanguage(preferences, c.Language)
 		k := offerKey{title.Key, c.FileID}
-		if matchesSearchLanguages(lang, c.Language) && !seen[k] {
+		if c.languageMatch.tier > 0 && !seen[k] {
 			filtered = append(filtered, c)
 			seen[k] = true
 		}
@@ -259,9 +263,8 @@ func (s *Service) searchProviders(ctx context.Context, title *core.Title, lang, 
 		if ri != rj {
 			return ri > rj
 		}
-		li, lj := languagePreference(lang, all[i].Language), languagePreference(lang, all[j].Language)
-		if li != lj {
-			return li < lj
+		if order := all[i].languageMatch.compare(all[j].languageMatch); order != 0 {
+			return order < 0
 		}
 		if all[i].Score != all[j].Score {
 			return all[i].Score > all[j].Score
@@ -281,10 +284,7 @@ func searchPluginLanguages(ctx context.Context, p PluginProvider, title *core.Ti
 	var firstErr error
 	seen := map[string]bool{}
 	for _, l := range searchLanguages(langs) {
-		query := l
-		if query == "nb" {
-			query = "no"
-		}
+		query := providerLanguageAlias(l)
 		if seen[query] {
 			continue
 		}
@@ -336,15 +336,6 @@ func cleanReleaseName(name string) string {
 		name = strings.TrimSuffix(name, ext)
 	}
 	return name
-}
-
-func languagePreference(langs, actual string) int {
-	for i, l := range searchLanguages(langs) {
-		if matchesSearchLanguages(l, actual) {
-			return i
-		}
-	}
-	return len(searchLanguages(langs))
 }
 
 // CachedVideoHash checks the exact title/version cache without reading media.

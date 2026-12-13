@@ -15,6 +15,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -79,7 +80,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: etherperf real -source DATA_DIR [flags] | etherperf audit -trace FILE (-db FILE | -pg URL) | etherperf fixture -scale NAME -out DIR | etherperf longtail (-out FILE | -pg URL) [-titles N] [-hide-obscure] | etherperf sizes (-db FILE | -pg URL) | etherperf syncbench (-db FILE | -pg URL) [-titles N] [-details N] | etherperf localbench -out DIR [-scales 1000,100000,1000000] [-keep] | etherperf pgcopy -db FILE -pg URL")
+	fmt.Fprintln(os.Stderr, "usage: etherperf real -source DATA_DIR [flags] | etherperf audit -trace FILE (-db FILE | -pg URL) [-allow-partial-trace] | etherperf fixture -scale NAME -out DIR | etherperf longtail (-out FILE | -pg URL) [-titles N] [-hide-obscure] | etherperf sizes (-db FILE | -pg URL) | etherperf syncbench (-db FILE | -pg URL) [-titles N] [-details N] | etherperf localbench -out DIR [-scales 1000,100000,1000000] [-keep] | etherperf pgcopy -db FILE -pg URL")
 	fmt.Fprintln(os.Stderr, "       etherperf episodes -data DIR [-seed] [-repeat N] [-cpuprofile FILE]")
 	fmt.Fprintln(os.Stderr, "       etherperf baseline-fixture -scale small|large -out DIR [-from DATA_DIR] | etherperf baseline -url URL -container NAME -out DIR [flags] | etherperf compare [-client NAME] baseline.json... | etherperf dropcache PATH...")
 
@@ -100,7 +101,8 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	only := f.String("clients", "", "comma-separated client names (default all)")
 	stepNames := f.String("steps", "", "comma-separated substrings of step names to replay (default all)")
 	casesFile := f.String("plex-cases", "", "JSON file of named local Plex metadata/postplay paths to replay")
-	strict := f.Bool("strict", false, "exit 1 when any gated endpoint misses its budget or errors")
+	allowPartialTrace := f.Bool("allow-partial-trace", false, "report available measurements with a warning if trace records are missing or damaged")
+	strict := f.Bool("strict", false, "fail if a gated endpoint misses its budget or errors, the trace is incomplete, or the writer did no work")
 	pgURL := f.String("pg", "", "run the copy on this empty PostgreSQL database (copied in as `ether cluster init` does); implies -background=false")
 	bodies := f.Bool("bodies", false, "save the last warm response of each viewer, client and step under OUT/bodies")
 	keepProviders := f.Bool("keep-providers", false, "keep the copy's Usenet, debrid and indexer settings (outbound stays blocked), so availability work runs as in production")
@@ -266,6 +268,7 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	start := time.Now()
 	r.Concurrent(ctx, "concurrent", *conc, *concRounds, consoleOnlyOwner(cs))
 	meta = append(meta, fmt.Sprintf("concurrent phase: %d workers × %d rounds in %s", *conc, *concRounds, time.Since(start).Round(time.Millisecond)))
+	var noWriterLoad bool
 	if *background {
 		log("background: warm rounds beside a catalogue writer")
 		w, err := perfharness.StartBackgroundWriter(filepath.Join(data, "ether.db"))
@@ -275,14 +278,29 @@ func runReal(ctx context.Context, args []string) (int, error) {
 		for range 2 {
 			r.Sequential(ctx, "background", viewers, consoleOnlyOwner(cs))
 		}
-		meta = append(meta, "busy-writer phase: "+w.Close())
+		writer := w.Close()
+		meta = append(meta, "busy-writer phase: "+writer.String())
+		noWriterLoad = writer.Rows == 0
+		if noWriterLoad {
+			log("busy-writer phase delivered no writer load")
+		}
 	}
 	srv.stop()
-	byTag, _, err := perfharness.ReadTrace(trace)
-	if err != nil {
-		return 2, fmt.Errorf("trace: %w", err)
+	byTag, _, readErr := perfharness.ReadTrace(trace)
+	if readErr != nil && !canUsePartialTrace(readErr, *allowPartialTrace) {
+		return 2, fmt.Errorf("trace: %w", readErr)
 	}
-	rows := perfharness.Summarize(r.Results(), byTag, cs)
+	results := r.Results()
+	missingErr := perfharness.MissingTrace(results, byTag)
+	if missingErr != nil && !*allowPartialTrace {
+		return 2, missingErr
+	}
+	traceIssue := errors.Join(readErr, missingErr)
+	if traceIssue != nil {
+		log("measurement incomplete: %v", traceIssue)
+		meta = append(meta, "Measurement incomplete. Trace-based totals use the available records only.", strings.ReplaceAll(traceIssue.Error(), "\n", "; "))
+	}
+	rows := perfharness.Summarize(results, byTag, cs)
 	report, err := os.Create(filepath.Join(dir, "report.md"))
 	if err != nil {
 		return 2, err
@@ -299,6 +317,9 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 2, err
 	}
+	if traceIssue != nil {
+		fmt.Fprintf(auditFile, "> Incomplete measurement. This audit uses the available trace records only.\n> %s\n\n", strings.ReplaceAll(traceIssue.Error(), "\n", "\n> "))
+	}
 	var auditErr error
 	if *pgURL != "" {
 		auditErr = perfharness.AuditPostgres(ctx, *pgURL, byTag, auditFile)
@@ -312,7 +333,7 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	log("report: %s", filepath.Join(dir, "report.md"))
 	log("audit:  %s", filepath.Join(dir, "audit.md"))
 	log("%d endpoints over budget or failing", failed)
-	if *strict && (failed > 0 || ctx.Err() != nil) {
+	if *strict && (failed > 0 || ctx.Err() != nil || traceIssue != nil || noWriterLoad) {
 		return 1, nil
 	}
 	return 0, nil
@@ -323,15 +344,24 @@ func runAudit(ctx context.Context, args []string) error {
 	trace := f.String("trace", "", "trace.jsonl from a run")
 	db := f.String("db", "", "the run's copied ether.db")
 	pg := f.String("pg", "", "audit against this PostgreSQL URL instead (EXPLAIN (GENERIC_PLAN), PostgreSQL 16+)")
+	allowPartialTrace := f.Bool("allow-partial-trace", false, "audit available trace records and show any trace problems")
 	_ = f.Parse(args)
 	byTag, _, err := perfharness.ReadTrace(*trace)
 	if err != nil {
-		return err
+		if !canUsePartialTrace(err, *allowPartialTrace) {
+			return err
+		}
+		fmt.Fprintf(os.Stdout, "> Incomplete trace. This audit uses the available records only.\n> %s\n\n", strings.ReplaceAll(err.Error(), "\n", "\n> "))
 	}
 	if *pg != "" {
 		return perfharness.AuditPostgres(ctx, *pg, byTag, os.Stdout)
 	}
 	return perfharness.Audit(ctx, *db, byTag, os.Stdout)
+}
+
+func canUsePartialTrace(err error, allow bool) bool {
+	var incomplete *perfharness.IncompleteTraceError
+	return allow && errors.As(err, &incomplete)
 }
 
 func databaseLabel(pg string, copied time.Duration) string {

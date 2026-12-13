@@ -3,6 +3,7 @@ package perfharness
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -61,6 +62,33 @@ type statementStat struct {
 	Time  time.Duration `json:"time"`
 }
 
+// IncompleteTraceError describes problems found while reading a trace.
+type IncompleteTraceError struct {
+	Diagnostics []error
+}
+
+func (e *IncompleteTraceError) Error() string {
+	return "incomplete trace: " + errors.Join(e.Diagnostics...).Error()
+}
+
+// MissingTrace checks coverage against the replay, which has the list of
+// requests that received a response. Standalone audits have only the trace.
+func MissingTrace(results []Result, trace map[string]TraceRecord) error {
+	var missing []error
+	for _, result := range results {
+		if result.Tag == "" || result.Skipped != "" || result.Status == 0 {
+			continue
+		}
+		if _, ok := trace[result.Tag]; !ok {
+			missing = append(missing, fmt.Errorf("no trace record for request %q", result.Tag))
+		}
+	}
+	if len(missing) > 0 {
+		return &IncompleteTraceError{Diagnostics: missing}
+	}
+	return nil
+}
+
 func ReadTrace(path string) (map[string]TraceRecord, []TraceRecord, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -71,18 +99,38 @@ func ReadTrace(path string) (map[string]TraceRecord, []TraceRecord, error) {
 	var untagged []TraceRecord
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
+	var diagnostics []error
+	firstLine := map[string]int{}
+	line := 0
 	for sc.Scan() {
-		var rec TraceRecord
-		if json.Unmarshal(sc.Bytes(), &rec) != nil {
+		line++
+		var rec *TraceRecord
+		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil {
+			diagnostics = append(diagnostics, fmt.Errorf("line %d: malformed trace record: %w", line, err))
+			continue
+		}
+		if rec == nil {
+			diagnostics = append(diagnostics, fmt.Errorf("line %d: expected a trace record", line))
 			continue
 		}
 		if rec.Tag == "" {
-			untagged = append(untagged, rec)
+			untagged = append(untagged, *rec)
 			continue
 		}
-		byTag[rec.Tag] = rec
+		if first, ok := firstLine[rec.Tag]; ok {
+			diagnostics = append(diagnostics, fmt.Errorf("line %d: duplicate tag %q (first seen on line %d)", line, rec.Tag, first))
+			continue
+		}
+		firstLine[rec.Tag] = line
+		byTag[rec.Tag] = *rec
 	}
-	return byTag, untagged, sc.Err()
+	if err := sc.Err(); err != nil {
+		diagnostics = append(diagnostics, fmt.Errorf("line %d: cannot read trace: %w", line+1, err))
+	}
+	if len(diagnostics) > 0 {
+		return byTag, untagged, &IncompleteTraceError{Diagnostics: diagnostics}
+	}
+	return byTag, untagged, nil
 }
 
 // row is one endpoint's line in the report.

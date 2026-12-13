@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -502,14 +503,14 @@ func (r *Runner) Concurrent(ctx context.Context, phase string, n, rounds int, cs
 	wg.Wait()
 }
 
-// backgroundWriter imitates a catalogue refresh against the same database:
-// write transactions of 500 title rows, back to back with a short pause, so
-// request paths meet a busy writer the way they do while the mirror syncs.
+// BackgroundWriter imitates a catalogue refresh against the same database:
+// write batches of up to 500 titles, back to back with a short pause.
 type BackgroundWriter struct {
 	db     *sql.DB
 	stop   chan struct{}
 	done   chan struct{}
 	txs    atomic.Int64
+	rows   atomic.Int64
 	maxTx  atomic.Int64
 	errors atomic.Int64
 }
@@ -520,48 +521,95 @@ func StartBackgroundWriter(dbPath string) (*BackgroundWriter, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	var maxRowID int64
-	if err := db.QueryRow(`SELECT COALESCE(MAX(rowid),0) FROM catalog_titles`).Scan(&maxRowID); err != nil {
+	var first int64
+	if err := db.QueryRow(`SELECT COALESCE(MIN(rowid), 0) FROM catalog_titles`).Scan(&first); err != nil {
 		db.Close()
 		return nil, err
 	}
 	w := &BackgroundWriter{db: db, stop: make(chan struct{}), done: make(chan struct{})}
 	go func() {
 		defer close(w.done)
-		rng := rand.New(rand.NewPCG(1, 2))
+		from := first
 		for {
 			select {
 			case <-w.stop:
 				return
 			case <-time.After(50 * time.Millisecond):
 			}
-			from := rng.Int64N(max(maxRowID-500, 1))
-			start := time.Now()
-			tx, err := db.Begin()
-			if err == nil {
-				_, err = tx.Exec(`UPDATE catalog_titles SET popularity=popularity WHERE rowid BETWEEN ? AND ?`, from, from+499)
-				if err == nil {
-					err = tx.Commit()
-				} else {
-					_ = tx.Rollback()
-				}
-			}
-			if err != nil {
-				w.errors.Add(1)
-				continue
-			}
-			w.txs.Add(1)
-			if d := int64(time.Since(start)); d > w.maxTx.Load() {
-				w.maxTx.Store(d)
-			}
+			from = w.writeBatch(from)
 		}
 	}()
 	return w, nil
 }
 
-func (w *BackgroundWriter) Close() string {
+func (w *BackgroundWriter) writeBatch(from int64) int64 {
+	start := time.Now()
+	count, last, err := writeCatalogueBatch(w.db, from)
+	if err != nil {
+		w.errors.Add(1)
+		return from
+	}
+	w.txs.Add(1)
+	w.rows.Add(count)
+	if d := int64(time.Since(start)); d > w.maxTx.Load() {
+		w.maxTx.Store(d)
+	}
+	if count == 500 && last < math.MaxInt64 {
+		return last + 1
+	}
+	return math.MinInt64
+}
+
+// Walk the rowid index in bounded batches. RETURNING counts the rows the
+// update actually matched and supplies a cursor even when rowids have gaps.
+func writeCatalogueBatch(db *sql.DB, from int64) (count, last int64, err error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`UPDATE catalog_titles SET popularity=popularity
+		WHERE rowid IN (SELECT rowid FROM catalog_titles WHERE rowid >= ? ORDER BY rowid LIMIT 500)
+		RETURNING rowid`, from)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return 0, 0, err
+		}
+		if count == 0 || id > last {
+			last = id
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	return count, last, nil
+}
+
+type BackgroundWriterReport struct {
+	Transactions, Rows, Failed int64
+	Longest                    time.Duration
+}
+
+func (r BackgroundWriterReport) String() string {
+	s := fmt.Sprintf("%d write transactions matched %d rows (longest %s, %d failed)", r.Transactions, r.Rows, r.Longest.Round(time.Millisecond), r.Failed)
+	if r.Rows == 0 {
+		s += "; no writer load was delivered"
+	}
+	return s
+}
+
+func (w *BackgroundWriter) Close() BackgroundWriterReport {
 	close(w.stop)
 	<-w.done
 	w.db.Close()
-	return fmt.Sprintf("%d write transactions of 500 rows (longest %s, %d failed)", w.txs.Load(), time.Duration(w.maxTx.Load()).Round(time.Millisecond), w.errors.Load())
+	return BackgroundWriterReport{Transactions: w.txs.Load(), Rows: w.rows.Load(), Failed: w.errors.Load(), Longest: time.Duration(w.maxTx.Load())}
 }

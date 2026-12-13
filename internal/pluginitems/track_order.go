@@ -22,15 +22,15 @@ func init() {
 	const version = 56
 	store.Register("pluginitems", version, "SELECT 1;")
 	store.RegisterSQLiteApply("pluginitems", version, installTrackOrder(store.SQLite, "", `
-CREATE TRIGGER plugin_collection_track_order_insert AFTER INSERT ON plugin_items
+CREATE TRIGGER IF NOT EXISTS plugin_collection_track_order_insert AFTER INSERT ON plugin_items
 WHEN EXISTS (SELECT 1 FROM plugin_collection_items WHERE source_ref=NEW.item_ref)
 BEGIN `+refreshCollectionTrackOrder+` END;
-CREATE TRIGGER plugin_collection_track_order_change AFTER UPDATE OF track_order ON plugin_items
+CREATE TRIGGER IF NOT EXISTS plugin_collection_track_order_change AFTER UPDATE OF track_order ON plugin_items
 WHEN OLD.track_order<>NEW.track_order
 BEGIN `+refreshCollectionTrackOrder+` END;
 `))
 	store.RegisterPostgresApply("pluginitems", version, installTrackOrder(store.Postgres, ` COLLATE "C"`, `
-CREATE FUNCTION plugin_sync_collection_track_order() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION plugin_sync_collection_track_order() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP='INSERT' OR OLD.track_order<>NEW.track_order THEN
         `+refreshCollectionTrackOrder+`
@@ -38,6 +38,7 @@ BEGIN
     RETURN NULL;
 END;
 $$;
+DROP TRIGGER IF EXISTS plugin_collection_track_order_sync ON plugin_items;
 CREATE TRIGGER plugin_collection_track_order_sync AFTER INSERT OR UPDATE OF track_order ON plugin_items
 FOR EACH ROW EXECUTE FUNCTION plugin_sync_collection_track_order();
 `))
@@ -64,7 +65,7 @@ func installTrackOrder(dialect store.Dialect, collation, triggers string) func(c
 				{"plugin_items_level", "library_id,level"},
 				{"plugin_items_children", "library_id,parent_ref"},
 			} {
-				if _, err := tx.ExecContext(ctx, fmt.Sprintf("CREATE INDEX %s_track_order_%s ON plugin_items(%s,track_order %s,item_ref)",
+				if _, err := tx.ExecContext(ctx, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s_track_order_%s ON plugin_items(%s,track_order %s,item_ref)",
 					scope.name, dir, scope.columns, dir)); err != nil {
 					return err
 				}
@@ -74,7 +75,7 @@ func installTrackOrder(dialect store.Dialect, collation, triggers string) func(c
 				{"plugin_collection_rating", "collection_id,library_id,rating_level"},
 				{"plugin_collection_score", "collection_id,library_id,score_band"},
 			} {
-				if _, err := tx.ExecContext(ctx, fmt.Sprintf("CREATE INDEX %s_track_order_%s ON plugin_collection_items(%s,track_order %s,item_ref) WHERE live=1",
+				if _, err := tx.ExecContext(ctx, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s_track_order_%s ON plugin_collection_items(%s,track_order %s,item_ref) WHERE live=1",
 					scope.name, dir, scope.columns, dir)); err != nil {
 					return err
 				}

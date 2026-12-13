@@ -728,6 +728,27 @@ func (s *storage) putSettings(ctx context.Context, plugin string, row settingsRo
 	return nil
 }
 
+func (s *storage) commitSettingsEdit(ctx context.Context, plugin string, row settingsRow) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.writeSettings(ctx, tx, plugin, row); err != nil {
+		return err
+	}
+	for name := range row.Secrets {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM plugins_derived_secrets WHERE plugin=? AND name=?`, plugin, name); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.settingsChanged(ctx)
+	return nil
+}
+
 func (s *storage) writeSettings(ctx context.Context, db sqlExecutor, plugin string, row settingsRow) error {
 	set, err := json.Marshal(row.Settings)
 	if err != nil {

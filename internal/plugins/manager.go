@@ -742,14 +742,22 @@ func (m *Manager) deliverSettings(ctx context.Context, pluginID string, rt Runti
 	if err != nil || len(settings) == 0 {
 		return
 	}
-	body, err := json.Marshal(settings)
+	req, err := settingsDeliveryRequest(pluginID, settings)
 	if err != nil {
 		return
 	}
-	cctx, cancel := context.WithTimeout(ctx, DeadlineFor("/ether/configure"))
+	cctx, cancel := context.WithTimeout(ctx, DeadlineFor(req.Path))
 	defer cancel()
-	if _, err := rt.Call(cctx, Request{PluginID: pluginID, Method: "POST", Path: "/ether/configure", Body: body}); err != nil {
-		m.log.Warn("plugins: deliver settings to new runtime", "plugin", pluginID, "err", err)
+	resp, err := rt.Call(cctx, req)
+	if err == nil {
+		var fields map[string]string
+		fields, err = configureResponse(resp)
+		if len(fields) != 0 {
+			err = errors.New("plugin rejected stored settings")
+		}
+	}
+	if err != nil {
+		m.log.Warn("plugins: deliver settings to new runtime", "plugin", pluginID)
 	}
 }
 

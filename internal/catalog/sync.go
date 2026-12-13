@@ -551,7 +551,7 @@ func (c *Catalog) syncLocked(ctx context.Context) error {
 		if len(now) > 0 {
 			c.log.Info("catalog: fill backlog", "type", typ, "batch", len(now), "remaining", len(backlog)-len(now))
 		}
-		if _, err := c.fillByID(ctx, tv, now); err != nil {
+		if _, err := c.fillByID(ctx, tv, now, false); err != nil {
 			return err
 		}
 		c.fill.set(tv, append([]uint64(nil), backlog[len(now):]...))

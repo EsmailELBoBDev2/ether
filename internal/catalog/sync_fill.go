@@ -138,9 +138,11 @@ func (c *Catalog) fillLoop(ctx context.Context) {
 			c.fill.set(tv, nil) // the last library for this type is gone
 			continue
 		}
-		if _, err := c.fillByID(ctx, tv, chunk); err != nil && ctx.Err() == nil {
+		result, err := c.fillByID(ctx, tv, chunk, false)
+		if err != nil && ctx.Err() == nil {
 			c.log.Warn("catalog: fill titles from the TMDB export", "tv", tv, "err", err)
-			// Put the chunk back and wait: TMDB is down or the disk is full.
+			// Put unfinished work back and wait: TMDB is down or the disk is full.
+			chunk = deferredFill(chunk, result)
 			c.fill.mu.Lock()
 			c.fill.backlog[tv] = append(chunk, c.fill.backlog[tv]...)
 			c.fill.mu.Unlock()
@@ -162,32 +164,49 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// fillByID fetches and stores ids (packFill values) of one type, with
-// fillWorkers requests in flight and one writer, so fetching and writing
-// overlap. A 404 is remembered and skipped for the life of the process.
-// It returns how many titles it stored.
-func (c *Catalog) fillByID(ctx context.Context, tv bool, ids []uint64) (int, error) {
-	if len(ids) == 0 || !c.TMDBConfigured() || !c.demanded(tv) {
-		return 0, nil
+// deferredFill keeps deferred export IDs in their original priority order.
+func deferredFill(ids []uint64, result refreshResult) []uint64 {
+	out := ids[:0]
+	for _, v := range ids {
+		if result[fillID(v)] == refreshDeferred {
+			out = append(out, v)
+		}
 	}
+	return out
+}
+
+// fillByID fetches and stores IDs (packFill values), overlapping fetching with
+// batched writes. Export fills remember 404s for the life of the process. A
+// change event checks the provider again because the title may have returned.
+func (c *Catalog) fillByID(ctx context.Context, tv bool, ids []uint64, changed bool) (refreshResult, error) {
+	if len(ids) == 0 || !c.TMDBConfigured() || !c.demanded(tv) {
+		return nil, ctx.Err()
+	}
+	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	jobs := make(chan int64)
-	type result struct {
+	type fetched struct {
+		id  int64
 		t   core.Title
 		err error
-		key core.RatingKey
 	}
-	results := make(chan result, fillWorkers*2)
+	results := make(chan fetched, fillWorkers*2)
 	var wg sync.WaitGroup
 	for range fillWorkers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for id := range jobs {
-				t, err := c.fetchSummary(ctx, tv, id)
+				var t core.Title
+				var err error
+				if !changed && c.fill.wasMissed(titleKey(tv, id)) {
+					err = core.ErrNotFound
+				} else {
+					t, err = c.fetchSummary(ctx, tv, id)
+				}
 				select {
-				case results <- result{t: t, err: err, key: titleKey(tv, id)}:
+				case results <- fetched{id: id, t: t, err: err}:
 				case <-ctx.Done():
 					return
 				}
@@ -197,10 +216,6 @@ func (c *Catalog) fillByID(ctx context.Context, tv bool, ids []uint64) (int, err
 	go func() {
 		defer close(jobs)
 		for _, v := range ids {
-			k := titleKey(tv, fillID(v))
-			if c.fill.wasMissed(k) {
-				continue
-			}
 			select {
 			case jobs <- fillID(v):
 			case <-ctx.Done():
@@ -209,44 +224,44 @@ func (c *Catalog) fillByID(ctx context.Context, tv bool, ids []uint64) (int, err
 		}
 	}()
 	go func() { wg.Wait(); close(results) }()
+	result := make(refreshResult, len(ids))
 	w := newSyncWriter(c)
-	stored, failures := 0, 0
-	var firstErr error
+	w.onStored = func(t core.Title) { result[t.IDs.TMDB] = refreshProcessed }
+	var failures refreshFailures
+	var stopErr error
 	for r := range results {
-		if r.err != nil {
-			if errors.Is(r.err, core.ErrNotFound) {
-				c.fill.miss(r.key)
-				continue
-			}
-			failures++
-			if firstErr == nil {
-				firstErr = r.err
-			}
-			// TMDB unavailable (breaker open, quota): stop and retry later.
-			if failures >= 20 || errors.Is(r.err, tmdb.ErrUnavailable) || errors.Is(r.err, tmdb.ErrNoKey) {
-				cancel()
-				for range results {
-				}
-				break
-			}
+		if stopErr != nil || parent.Err() != nil {
 			continue
 		}
-		if err := w.add(ctx, r.t, c.meetsThreshold(r.t)); err != nil {
-			cancel()
-			for range results {
+		switch {
+		case errors.Is(r.err, core.ErrNotFound):
+			if !changed && !c.fill.wasMissed(titleKey(tv, r.id)) {
+				c.fill.miss(titleKey(tv, r.id))
 			}
-			return stored, err
+			result[r.id] = refreshRemoved
+		case r.err != nil:
+			if failures.stop(r.err) {
+				stopErr = fmt.Errorf("catalog: fill by id: %w", r.err)
+				cancel()
+			}
+		default:
+			if err := w.add(ctx, r.t, c.meetsThreshold(r.t)); err != nil {
+				stopErr = err
+				cancel()
+			}
 		}
-		stored++
-		c.setProgress(func(p *SyncProgress) { p.TitlesSeen++ })
 	}
-	if err := w.flush(context.WithoutCancel(ctx)); err != nil {
-		return stored, err
+	if err := w.flush(parent); err != nil {
+		stopErr = errors.Join(stopErr, err)
 	}
-	if failures >= 20 || errors.Is(firstErr, tmdb.ErrUnavailable) || errors.Is(firstErr, tmdb.ErrNoKey) {
-		return stored, fmt.Errorf("catalog: fill by id: %w", firstErr)
-	}
-	return stored, nil
+	c.setProgress(func(p *SyncProgress) {
+		for _, outcome := range result {
+			if outcome == refreshProcessed {
+				p.TitlesSeen++
+			}
+		}
+	})
+	return result, errors.Join(stopErr, parent.Err())
 }
 
 // fetchSummary is the lean fetch of one title as a summary row.
@@ -264,6 +279,9 @@ func (c *Catalog) fetchSummary(ctx context.Context, tv bool, id int64) (core.Tit
 		if err != nil {
 			return core.Title{}, err
 		}
+		if core.MetadataRefreshRequested(ctx) && (d == nil || d.ID != id) {
+			return core.Title{}, fmt.Errorf("catalog: invalid TV summary for %d", id)
+		}
 		if d.ID == 0 {
 			return core.Title{}, fmt.Errorf("%w: tv %d", core.ErrNotFound, id)
 		}
@@ -278,6 +296,9 @@ func (c *Catalog) fetchSummary(ctx context.Context, tv bool, id int64) (core.Tit
 	}
 	if err != nil {
 		return core.Title{}, err
+	}
+	if core.MetadataRefreshRequested(ctx) && (d == nil || d.ID != id) {
+		return core.Title{}, fmt.Errorf("catalog: invalid movie summary for %d", id)
 	}
 	if d.ID == 0 {
 		return core.Title{}, fmt.Errorf("%w: movie %d", core.ErrNotFound, id)

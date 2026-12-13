@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -41,48 +43,103 @@ func (c *Catalog) syncChanges(ctx context.Context) error {
 	// Progress is kept per type: a type with no library stops advancing, so
 	// when a library brings it back the feed resumes from where it stopped
 	// and the edits made meanwhile are read.
+	var syncErr error
 	for _, tv := range []bool{false, true} {
 		if !demand.of(tv) {
 			continue
 		}
-		since, ok := c.changesSince(ctx, tv)
-		if !ok || since.After(today) {
-			// The first pass only records today: the type's mirror was
-			// just filled.
-			if err := c.setMeta(ctx, changesKey(tv), today.Format("2006-01-02")); err != nil {
-				return err
-			}
-			continue
-		}
-		c.setProgress(func(p *SyncProgress) { p.Phase = "changes" })
-		ids, err := c.changedIDs(ctx, src, tv, since, today)
-		if err != nil {
-			return err
-		}
-		if err := c.refreshChanged(ctx, tv, ids); err != nil {
-			return err
-		}
-		// The start day is read again next time: its later edits are not
-		// missed, at the cost of re-reading one day's ids.
-		if err := c.setMeta(ctx, changesKey(tv), today.Format("2006-01-02")); err != nil {
-			return err
+		syncErr = errors.Join(syncErr, c.syncChangesType(ctx, src, tv, today))
+		if ctx.Err() != nil {
+			break
 		}
 	}
-	return nil
+	return errors.Join(syncErr, ctx.Err())
 }
 
 // changesKey is the meta key holding one type's change-feed progress.
 func changesKey(tv bool) string { return "changes_since_" + demandKey(tv) }
 
-// changesSince is where one type's change feed resumes. A type with no
-// progress of its own inherits the single shared day older versions kept.
-func (c *Catalog) changesSince(ctx context.Context, tv bool) (time.Time, bool) {
-	for _, key := range []string{changesKey(tv), "changes_since"} {
-		if day, err := time.Parse("2006-01-02", c.getMeta(ctx, key)); err == nil {
-			return day, true
+func changesStateKey(tv bool) string { return "changes_state_" + demandKey(tv) }
+
+type changesState struct {
+	Deferred []int64 `json:"deferred,omitempty"`
+}
+
+func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv bool, today time.Time) error {
+	var state changesState
+	var raw string
+	err := c.db.QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, changesStateKey(tv)).Scan(&raw)
+	if err == nil {
+		if err := json.Unmarshal([]byte(raw), &state); err != nil {
+			return fmt.Errorf("catalog: read TMDB changes state: %w", err)
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	since, err := c.changesSince(ctx, tv)
+	if err != nil {
+		return err
+	}
+	c.setProgress(func(p *SyncProgress) { p.Phase = "changes" })
+	var ids []int64
+	var feedErr error
+	if !since.IsZero() && !since.After(today) {
+		ids, feedErr = c.changedIDs(ctx, src, tv, since, today)
+	}
+	// Retry older failures even if the feed fails. Check each ID only once
+	// when it also reappears in the current feed window.
+	seen := make(map[int64]bool, len(ids)+len(state.Deferred))
+	work := make([]int64, 0, len(ids)+len(state.Deferred))
+	for _, list := range [][]int64{state.Deferred, ids} {
+		for _, id := range list {
+			if !seen[id] {
+				seen[id] = true
+				work = append(work, id)
+			}
 		}
 	}
-	return time.Time{}, false
+	result, refreshErr := c.refreshChanged(ctx, tv, work)
+	state.Deferred = state.Deferred[:0]
+	for _, id := range work {
+		if result[id] == refreshDeferred {
+			state.Deferred = append(state.Deferred, id)
+		}
+	}
+	rawState, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	var saveErr error
+	if feedErr == nil {
+		// Commit the day and outstanding work together. Read the start day
+		// again next time to pick up edits made later that day.
+		_, saveErr = c.db.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES (?,?), (?,?)
+			ON CONFLICT(k) DO UPDATE SET v=excluded.v`, changesStateKey(tv), string(rawState), changesKey(tv), today.Format(time.DateOnly))
+	} else {
+		saveErr = c.setMeta(ctx, changesStateKey(tv), string(rawState))
+	}
+	if len(state.Deferred) != 0 {
+		c.log.Warn("catalog: TMDB changes deferred", "tv", tv, "count", len(state.Deferred))
+	}
+	return errors.Join(feedErr, refreshErr, saveErr)
+}
+
+// A type with no progress of its own inherits the day older versions shared.
+func (c *Catalog) changesSince(ctx context.Context, tv bool) (time.Time, error) {
+	for _, key := range []string{changesKey(tv), "changes_since"} {
+		var value string
+		err := c.db.QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, key).Scan(&value)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return time.Time{}, err
+		}
+		if day, err := time.Parse(time.DateOnly, value); err == nil {
+			return day, nil
+		}
+	}
+	return time.Time{}, nil
 }
 
 // changedIDs pages /changes over [since, today] in windows of at most 14
@@ -116,7 +173,11 @@ func (c *Catalog) changedIDs(ctx context.Context, src changesSource, tv bool, si
 }
 
 // refreshChanged refetches the changed ids the mirror holds.
-func (c *Catalog) refreshChanged(ctx context.Context, tv bool, ids []int64) error {
+func (c *Catalog) refreshChanged(ctx context.Context, tv bool, ids []int64) (refreshResult, error) {
+	if len(ids) == 0 {
+		return nil, ctx.Err()
+	}
+	result := make(refreshResult, len(ids))
 	var detailed []int64
 	var lean []uint64
 	for start := 0; start < len(ids); start += 500 {
@@ -124,19 +185,21 @@ func (c *Catalog) refreshChanged(ctx context.Context, tv bool, ids []int64) erro
 		args := make([]any, len(chunk))
 		for i, id := range chunk {
 			args[i] = int64(titleKey(tv, id))
+			result[id] = refreshRemoved
 		}
 		rows, err := c.db.QueryContext(ctx, `SELECT key, detail FROM catalog_titles WHERE key IN (`+placeholders(len(chunk))+`)`, args...)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for rows.Next() {
 			var key int64
 			var detail int
 			if err := rows.Scan(&key, &detail); err != nil {
 				rows.Close()
-				return err
+				return nil, err
 			}
 			id := core.RatingKey(key).TMDB()
+			delete(result, id)
 			if detail != 0 {
 				detailed = append(detailed, id)
 			} else {
@@ -145,69 +208,81 @@ func (c *Catalog) refreshChanged(ctx context.Context, tv bool, ids []int64) erro
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	c.log.Info("catalog: TMDB changes", "tv", tv, "changed", len(ids), "stored_detailed", len(detailed), "stored_summary", len(lean))
-	if _, err := c.fillByID(ctx, tv, lean); err != nil {
-		return err
+	summary, err := c.fillByID(core.WithMetadataRefresh(ctx), tv, lean, true)
+	for id, outcome := range summary {
+		result[id] = outcome
 	}
-	return c.refreshDetails(ctx, tv, detailed)
+	if err != nil {
+		return result, err
+	}
+	details, err := c.refreshDetails(ctx, tv, detailed)
+	for id, outcome := range details {
+		result[id] = outcome
+	}
+	return result, err
 }
 
 // refreshDetails refetches full details, fillWorkers at a time. A title
 // gone from TMDB keeps its stored row.
-func (c *Catalog) refreshDetails(ctx context.Context, tv bool, ids []int64) error {
+func (c *Catalog) refreshDetails(ctx context.Context, tv bool, ids []int64) (refreshResult, error) {
+	if len(ids) == 0 || !c.TMDBConfigured() || !c.demanded(tv) {
+		return nil, ctx.Err()
+	}
 	start := debuggate.Start(ctx, c.log)
+	parent := ctx
 	ctx, cancel := context.WithCancel(core.WithMetadataRefresh(ctx))
 	defer cancel()
 	jobs := make(chan int64)
+	result := make(refreshResult, len(ids))
 	var mu sync.Mutex
-	var firstErr error
-	failures := 0
+	var stopErr error
+	var failures refreshFailures
 	var wg sync.WaitGroup
 	for range fillWorkers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for id := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
 				var err error
 				if tv {
 					err = c.fetchShowDetails(ctx, id)
 				} else {
 					err = c.fetchMovieDetails(ctx, id)
 				}
-				if err == nil || errors.Is(err, core.ErrNotFound) || ctx.Err() != nil {
-					continue
-				}
 				mu.Lock()
-				failures++
-				if firstErr == nil {
-					firstErr = err
-				}
-				if failures >= 20 || errors.Is(err, tmdb.ErrUnavailable) {
+				switch {
+				case err == nil:
+					result[id] = refreshProcessed
+				case errors.Is(err, core.ErrNotFound):
+					result[id] = refreshRemoved
+				case ctx.Err() == nil && failures.stop(err):
+					stopErr = fmt.Errorf("catalog: refresh changed details: %w", err)
 					cancel()
 				}
 				mu.Unlock()
 			}
 		}()
 	}
+send:
 	for _, id := range ids {
 		select {
 		case jobs <- id:
 		case <-ctx.Done():
-		}
-		if ctx.Err() != nil {
-			break
+			break send
 		}
 	}
 	close(jobs)
 	wg.Wait()
+	err := errors.Join(stopErr, parent.Err())
 	if !start.IsZero() {
-		c.log.DebugContext(ctx, "catalog: detail refresh batch", "tv", tv, "requested", len(ids), "failures", failures, "took", time.Since(start), "outcome", logredact.ErrorKind(firstErr))
+		c.log.DebugContext(ctx, "catalog: detail refresh batch", "tv", tv, "requested", len(ids), "failures", failures.count, "took", time.Since(start), "outcome", logredact.ErrorKind(err))
 	}
-	if failures >= 20 || errors.Is(firstErr, tmdb.ErrUnavailable) {
-		return fmt.Errorf("catalog: refresh changed details: %w", firstErr)
-	}
-	return nil
+	return result, err
 }

@@ -111,7 +111,7 @@ func SameViewing(a, b Origin) bool {
 // PlaybackOutcome classifies live reports and offline playback observations
 // independently of whether they changed the stored watch state.
 func (ev Event) PlaybackOutcome() (completed, stopped, observed bool) {
-	if ev.Imported || ev.Account || (ev.Key.Kind() != core.KindMovie && ev.Key.Kind() != core.KindEpisode) {
+	if ev.Imported || ev.Account || !ev.Key.Valid() {
 		return false, false, false
 	}
 	switch ev.Kind {
@@ -121,7 +121,11 @@ func (ev Event) PlaybackOutcome() (completed, stopped, observed bool) {
 	}
 	completed = ev.Completed || ev.Kind == EventCompleted
 	stopped = ev.State == "stopped"
-	observed = completed || stopped || ev.State == "playing" || ev.State == "paused" || ev.State == "buffering"
+	// Reading providers report a fractional position without a media
+	// offset, duration, or timeline status.
+	reading := ev.Kind == EventProgress && ev.Key.Kind() == core.KindLocal &&
+		ev.State == "" && !ev.HasOffset && ev.Duration == 0 && ev.Fraction > 0
+	observed = completed || stopped || ev.State == "playing" || ev.State == "paused" || ev.State == "buffering" || reading
 	return
 }
 

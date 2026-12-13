@@ -33,6 +33,9 @@ func viewingsFrom(in tasteInput) []viewing {
 	byTitle := map[core.RatingKey][]playRecord{}
 	out := make([]viewing, 0, len(in.plays))
 	for _, p := range in.plays {
+		if !p.key.Valid() || p.started.IsZero() {
+			continue
+		}
 		out = append(out, viewing{p.key, tasteKey(p.key), p.started.In(in.loc), p.completed, p.watched().Minutes()})
 		byTitle[p.key] = append(byTitle[p.key], p)
 		if p.completed && !p.updated.IsZero() {
@@ -49,7 +52,7 @@ func viewingsFrom(in tasteInput) []viewing {
 		matched := false
 		for _, p := range byTitle[h.Key] {
 			if h.Completed {
-				// Older fixtures or records may lack a finish timestamp.
+				// A completed record can lack a finish timestamp.
 				matched = p.completed && p.updated.IsZero() && dayOf(p.started, in.loc) == k.day
 			} else {
 				matched = ms(at) == ms(p.started) || at.After(p.started) && ms(at) <= ms(p.updated)

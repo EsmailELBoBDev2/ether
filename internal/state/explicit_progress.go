@@ -16,7 +16,7 @@ func (s *State) explicitProgressAt(ctx context.Context, user int64, key core.Rat
 		}
 		before := cur.ws.ViewOffset
 		complete := reduceWatchAction(cur, w, now, s.ResumeAfter()).completed
-		ev := Event{Kind: EventProgress, UserID: user, Key: key, Offset: w.offset, HasOffset: !w.origin.TimelinePositionOmitted, Duration: cur.ws.Duration, Completed: complete, State: w.timelineState, At: now}
+		ev := Event{Kind: EventProgress, UserID: user, Key: key, Offset: w.offset, HasOffset: !w.origin.TimelinePositionOmitted, Duration: cur.ws.Duration, Completed: complete, Offline: w.state == "explicit-offline-complete" || w.state == "explicit-offline-clear", State: w.timelineState, At: now}
 		if complete {
 			ev.Fraction = 1
 			completion := ev

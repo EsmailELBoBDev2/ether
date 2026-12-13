@@ -129,7 +129,7 @@ func (e *Engine) handleEvent(ctx context.Context, ev state.Event) {
 	switch ev.Kind {
 	case state.EventProgress, state.EventPlayback, state.EventCompleted:
 		e.trackProgress(ctx, ev)
-		if ev.Completed || ev.Kind == state.EventCompleted || ev.State == "stopped" || ev.Imported || ev.Account {
+		if ev.Completed || ev.Kind == state.EventCompleted || ev.State == "stopped" || ev.Imported || ev.Account || ev.Offline {
 			e.scheduleRebuild(ev.UserID)
 		}
 	case state.EventScrobble, state.EventUnscrobble, state.EventRated:
@@ -154,16 +154,19 @@ func (e *Engine) trackProgress(ctx context.Context, ev state.Event) {
 	pk := playKey{user: ev.UserID, key: ev.Key, app: o.Surface, session: o.SessionID, client: o.ClientID, device: o.DeviceID, offline: ev.Offline}
 	e.playMu.Lock()
 	defer e.playMu.Unlock()
-	// Expire quiet sessions against the local clock. Historical deliveries
-	// cannot age out a live session.
-	now := e.now()
+	// Expire quiet sessions relative to the report being reduced, capped
+	// at the local clock. A delayed delivery can still join its own play.
+	now := ev.At
+	if wall := e.now(); wall.Before(now) {
+		now = wall
+	}
 	for k, ap := range e.active {
 		if now.Sub(ap.last) > playGap {
 			delete(e.active, k)
 		}
 	}
 	for k, p := range e.closedPlays {
-		if now.Sub(p.at) > playGap && !p.at.Equal(ev.At) {
+		if now.Sub(p.at) > playGap {
 			delete(e.closedPlays, k)
 		}
 	}

@@ -49,7 +49,7 @@ type Taste struct {
 
 	Overrides []core.TasteOverride
 
-	playbackByKey map[core.RatingKey]Evidence
+	playbackByKey map[core.RatingKey]*Evidence
 	evidenceByKey map[core.RatingKey]*Evidence
 }
 
@@ -268,7 +268,7 @@ func buildTaste(in tasteInput) *Taste {
 	}
 
 	var evs []Evidence
-	playback := make(map[core.RatingKey]Evidence, len(accs))
+	playback := make(map[core.RatingKey]*Evidence, len(accs))
 	for tk, a := range accs {
 		e := Evidence{Key: tk, At: a.at, Progress: a.progress}
 		isShow := tk.Kind() == core.KindShow
@@ -335,7 +335,7 @@ func buildTaste(in tasteInput) *Taste {
 		}
 		e.Weight = clamp(w, -2, 2)
 		e.Title = in.titles[tk]
-		playback[tk] = e
+		playback[tk] = &e
 		if e.Weight == 0 {
 			continue
 		}
@@ -605,7 +605,7 @@ func (ts *Taste) evidenceFor(k core.RatingKey) *Evidence {
 	}
 	tk := tasteKey(k)
 	if playback, ok := ts.playbackByKey[tk]; ok {
-		return &playback
+		return playback
 	}
 	return ts.evidenceByKey[tk]
 }

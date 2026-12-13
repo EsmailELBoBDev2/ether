@@ -26,6 +26,8 @@ import (
 // CollectionType livetv.
 const liveTVViewNumber int64 = 1 << 61
 
+const defaultLiveChannelPageSize = 50
+
 func (i *instance) liveTVEnabled(ctx context.Context, viewer *frontend.Viewer) bool {
 	return i.host.LiveTV != nil && viewer != nil && i.host.LiveTV.VisibleTo(ctx, viewer)
 }
@@ -217,7 +219,7 @@ func (i *instance) channels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	offset := queryInt(r, "StartIndex", 0)
-	limit := queryInt(r, "Limit", 50)
+	limit := queryInt(r, "Limit", defaultLiveChannelPageSize)
 	items := i.channelPageDTO(r, token, paging.Slice(channels, offset, limit))
 	jsonReply(w, i.queryResult(items, len(channels), offset))
 }
@@ -550,22 +552,27 @@ func (i *instance) programmes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	channelGUIDs := programmeQueryList(r, "ChannelIds")
-	// Android TV 0.20.1 leaves its UUID array uninitialized until a channel
-	// has been played. Its SDK sends an explicit "null" for every entry.
-	// Treat that array as an omitted filter, but keep explicit IDs scoped.
-	if i.protocol == "jellyfin" && !slices.ContainsFunc(channelGUIDs, func(id string) bool { return id != "null" }) {
-		channelGUIDs = nil
-	}
-	if len(channelGUIDs) > 0 {
+	switch {
+	case len(channelGUIDs) == 0:
+	case i.protocol == "jellyfin" && !slices.ContainsFunc(channelGUIDs, func(id string) bool { return id != "null" }):
+		// Before the first tune, Android TV 0.20.1 sends one "null" per
+		// channel on its first guide page. Use the same viewer lineup and
+		// page size as its unpaged Channels request.
+		var channels []frontend.LiveChannel
+		channels, err = i.host.LiveTV.Channels(r.Context(), viewer)
+		for _, channel := range channels[:min(len(channels), len(channelGUIDs), defaultLiveChannelPageSize)] {
+			q.Channels = append(q.Channels, channel.ID)
+		}
+	default:
 		q.Channels, err = i.guideChannelIDs(r.Context(), viewer, channelGUIDs)
-		if err != nil {
-			writeGuideQueryError(w, err)
-			return
-		}
-		if len(q.Channels) == 0 {
-			jsonReply(w, i.queryResult([]any{}, 0, programmeStartIndex(r)))
-			return
-		}
+	}
+	if err != nil {
+		writeGuideQueryError(w, err)
+		return
+	}
+	if len(channelGUIDs) > 0 && len(q.Channels) == 0 {
+		jsonReply(w, i.queryResult([]any{}, 0, programmeStartIndex(r)))
+		return
 	}
 	limit, count := queryInt(r, "Limit", -1), true
 	if limit == 0 {

@@ -48,7 +48,7 @@ func ParseASS(text string) ([]Cue, error) {
 	var out []Cue
 	var fields []string
 	events := false
-	for _, line := range strings.SplitSeq(normalizeText(text), "\n") {
+	for line := range strings.SplitSeq(normalizeText(text), "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "[") {
 			events = strings.EqualFold(line, "[Events]")

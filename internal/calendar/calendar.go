@@ -97,10 +97,14 @@ const (
 type Service struct {
 	o Options
 
-	mu    sync.Mutex
-	cache map[string]cached
-	// lastPass is when the last background pass finished (zero: never).
-	lastPass time.Time
+	mu              sync.Mutex
+	cache           map[string]cached
+	cacheGeneration uint64
+	mirror          catalog.CalendarRefreshStatus
+
+	refreshMu    sync.Mutex
+	lastAttempts map[core.RatingKey]time.Time
+	failedShows  map[core.RatingKey]bool
 }
 
 type cached struct {
@@ -119,7 +123,11 @@ func New(o Options) *Service {
 	if o.Image == nil {
 		o.Image = func(path string, _ int) string { return path }
 	}
-	return &Service{o: o, cache: map[string]cached{}}
+	return &Service{
+		o: o, cache: map[string]cached{},
+		lastAttempts: make(map[core.RatingKey]time.Time),
+		failedShows:  make(map[core.RatingKey]bool),
+	}
 }
 
 // Query selects a calendar.
@@ -151,7 +159,8 @@ type Response struct {
 	GeneratedAt time.Time `json:"generatedAt"`
 	// Warming is set until the first background pass has mirrored followed
 	// shows' seasons, so the owner knows more episodes are on the way.
-	Warming bool `json:"warming,omitempty"`
+	Warming bool                           `json:"warming,omitempty"`
+	Mirror  *catalog.CalendarRefreshStatus `json:"mirror,omitempty"`
 }
 
 // Viewer is a household member as the calendar shows them.
@@ -242,12 +251,40 @@ func (s *Service) Calendar(ctx context.Context, q Query) (*Response, error) {
 		s.mu.Unlock()
 		return c.resp, nil
 	}
+	generation, mirror := s.cacheGeneration, s.mirror
 	s.mu.Unlock()
+
+	if store, ok := s.o.Catalog.(refreshStatusStore); ok {
+		shared, err := store.CalendarRefreshStatus(ctx)
+		if err != nil {
+			s.o.Logger.Debug("calendar: read mirror status", "err", err)
+		} else {
+			s.mu.Lock()
+			// Refresh or another reader may have published a newer status
+			// while this read was in flight.
+			if generation == s.cacheGeneration && shared.Generation != "" && shared.Generation != s.mirror.Generation {
+				s.mirror = shared
+				s.invalidateLocked()
+			}
+			generation, mirror = s.cacheGeneration, s.mirror
+			s.mu.Unlock()
+		}
+	}
+
 	resp, err := s.build(ctx, q, now)
 	if err != nil {
 		return nil, err
 	}
+	resp.Warming = mirror.LastSuccess.IsZero()
+	if mirror.Generation != "" {
+		resp.Mirror = &mirror
+	}
+
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if generation != s.cacheGeneration {
+		return resp, nil
+	}
 	if len(s.cache) >= cacheSize {
 		for k, c := range s.cache {
 			if now.Sub(c.at) >= cacheTTL || len(s.cache) >= cacheSize {
@@ -256,15 +293,19 @@ func (s *Service) Calendar(ctx context.Context, q Query) (*Response, error) {
 		}
 	}
 	s.cache[key] = cached{at: now, resp: resp}
-	s.mu.Unlock()
 	return resp, nil
 }
 
 // Invalidate drops cached calendars.
 func (s *Service) Invalidate() {
 	s.mu.Lock()
-	s.cache = map[string]cached{}
+	s.invalidateLocked()
 	s.mu.Unlock()
+}
+
+func (s *Service) invalidateLocked() {
+	clear(s.cache)
+	s.cacheGeneration++
 }
 
 func normalize(q Query, now time.Time) Query {
@@ -336,9 +377,6 @@ func (s *Service) build(ctx context.Context, q Query, now time.Time) (*Response,
 		From: q.From.Format(time.DateOnly), To: q.To.Format(time.DateOnly),
 		Today: dateOf(now.In(q.Location)).Format(time.DateOnly), Viewers: []Viewer{}, Entries: []Entry{}, GeneratedAt: now.UTC(),
 	}
-	s.mu.Lock()
-	resp.Warming = s.lastPass.IsZero()
-	s.mu.Unlock()
 	scope := map[int64]*core.User{}
 	for i := range users {
 		u := users[i]

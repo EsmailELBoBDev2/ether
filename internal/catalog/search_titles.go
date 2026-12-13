@@ -129,9 +129,10 @@ type searchIndexState struct {
 	ix atomic.Pointer[titleIndex]
 	// fresh holds movies and shows written since the index's build began,
 	// newest last, so a title is searchable as soon as it is stored.
-	freshMu  sync.Mutex
+	freshMu  sync.RWMutex
 	fresh    []freshTitle
 	freshSeq uint64
+	latest   map[int64]uint64 // includes keys no longer in the bounded scoring window
 	mu       sync.Mutex
 	gen      uint64    // catalogue write generation the index reflects
 	at       time.Time // when the last build finished
@@ -228,9 +229,14 @@ func (c *Catalog) rebuildSearchIndex(gen uint64, done chan struct{}) {
 		c.log.Warn("catalog: build title search index", "err", err)
 		return
 	}
-	st.ix.Store(ix)
-	// Titles written before the build began are in it now.
+	// Publish the new index and retire its overlay as one snapshot.
 	st.freshMu.Lock()
+	st.ix.Store(ix)
+	for key, seq := range st.latest {
+		if seq <= from {
+			delete(st.latest, key)
+		}
+	}
 	st.fresh = slices.DeleteFunc(st.fresh, func(f freshTitle) bool { return f.seq <= from })
 	st.freshMu.Unlock()
 	st.gen, st.at = gen, c.now()
@@ -254,12 +260,19 @@ func (c *Catalog) noteSearchWrites(titles []core.Title) {
 	st := &c.searchIx
 	st.freshMu.Lock()
 	defer st.freshMu.Unlock()
+	if st.latest == nil {
+		st.latest = make(map[int64]uint64)
+	}
 	for i := range titles {
 		t := &titles[i]
-		if (t.Type != core.TypeMovie && t.Type != core.TypeShow) || t.Adult {
+		if t.Type != core.TypeMovie && t.Type != core.TypeShow {
 			continue
 		}
 		st.freshSeq++
+		st.latest[int64(t.Key)] = st.freshSeq
+		if t.Adult {
+			continue
+		}
 		f := freshTitle{seq: st.freshSeq, key: int64(t.Key), pop: t.Popularity, votes: t.VoteCount, year: t.Year}
 		if t.Type == core.TypeShow {
 			f.kind = titleKindShow
@@ -277,18 +290,26 @@ func (c *Catalog) noteSearchWrites(titles []core.Title) {
 }
 
 // searchKeys is the index's (and the fresh titles') best n matches for q.
-func (c *Catalog) searchKeys(ix *titleIndex, q searchQuery, wantMovie, wantShow bool, n int) ([]core.RatingKey, map[core.RatingKey]float64) {
-	scores := map[core.RatingKey]float64{}
-	var keys []core.RatingKey
-	for _, h := range ix.search(q, wantMovie, wantShow, n) {
+func (c *Catalog) searchKeys(q searchQuery, wantMovie, wantShow bool, n int) ([]core.RatingKey, map[core.RatingKey]float64) {
+	st := &c.searchIx
+	st.freshMu.RLock()
+	ix := st.ix.Load()
+	hits := ix.searchExcept(q, wantMovie, wantShow, n, st.latest)
+	fresh := make([]freshTitle, 0, len(st.fresh))
+	for _, f := range st.fresh {
+		if st.latest[f.key] == f.seq {
+			fresh = append(fresh, f)
+		}
+	}
+	st.freshMu.RUnlock()
+
+	scores := make(map[core.RatingKey]float64, len(hits))
+	keys := make([]core.RatingKey, 0, len(hits))
+	for _, h := range hits {
 		k := core.RatingKey(ix.keys[h.title])
 		scores[k] = h.score
 		keys = append(keys, k)
 	}
-	st := &c.searchIx
-	st.freshMu.Lock()
-	fresh := st.fresh
-	st.freshMu.Unlock()
 	var scratch []int
 	for i := range fresh {
 		f := &fresh[i]
@@ -833,6 +854,10 @@ type indexHit struct {
 
 // search returns up to n titles of the wanted kinds, best match first.
 func (ix *titleIndex) search(q searchQuery, wantMovie, wantShow bool, n int) []indexHit {
+	return ix.searchExcept(q, wantMovie, wantShow, n, nil)
+}
+
+func (ix *titleIndex) searchExcept(q searchQuery, wantMovie, wantShow bool, n int, overwritten map[int64]uint64) []indexHit {
 	if len(q.words) == 0 || n <= 0 || (!wantMovie && !wantShow) {
 		return nil
 	}
@@ -843,6 +868,9 @@ func (ix *titleIndex) search(q searchQuery, wantMovie, wantShow bool, n int) []i
 	var scratch []int
 	hits := make([]indexHit, 0, len(cands))
 	for t := range cands {
+		if overwritten[ix.keys[t]] != 0 {
+			continue
+		}
 		if k := ix.kinds[t]; (k == titleKindMovie && !wantMovie) || (k == titleKindShow && !wantShow) {
 			continue
 		}
@@ -871,7 +899,7 @@ func (ix *titleIndex) search(q searchQuery, wantMovie, wantShow bool, n int) []i
 	}
 	if len(hits) == 0 {
 		if r := q.relax(); r != nil {
-			return ix.search(*r, wantMovie, wantShow, n)
+			return ix.searchExcept(*r, wantMovie, wantShow, n, overwritten)
 		}
 	}
 	ix.liftFranchise(q, hits, &scratch)

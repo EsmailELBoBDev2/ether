@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/speedtest"
 )
 
@@ -30,10 +31,10 @@ func (e *entry) rememberSpeedSample(at time.Time, id string, p Payload) {
 
 // SpeedTest reads one range from a previously played file through the
 // existing CDN transport and admission gate. It never adds a torrent.
-func (e *Engine) SpeedTest(ctx context.Context, id string, playback bool) speedtest.Result {
+func (e *Engine) SpeedTest(ctx context.Context, id string, playback bool, expected ...config.DebridProvider) speedtest.Result {
 	r := speedtest.Result{Status: "unavailable", SpareOnly: playback}
 	account := e.svc.entryByID(id)
-	if account == nil {
+	if account == nil || (len(expected) > 0 && account.config() != expected[0]) {
 		return r
 	}
 	if account.blocked(e.now()) != nil {

@@ -76,9 +76,11 @@ func (a *App) remoteSourceAdminDeps(d *admin.Deps) {
 		if kind == "debrid" {
 			operation = sourceadmin.SpeedDebrid
 		}
+		revision := a.speedRevision(providerSpeedSettingsFor(a.cfg.Get(), kind, id))
 		playing, _ := a.providerSpeedPlayback()
 		response, err := a.callSourceAdmin(ctx, sourceadmin.Request{Operation: operation, ResourceID: id})
-		if err != nil || response.Speed == nil {
+		if err != nil || response.Speed == nil || revision == "" ||
+			revision != a.speedRevision(providerSpeedSettingsFor(a.cfg.Get(), kind, id)) {
 			return speedtest.Result{Status: "unavailable"}
 		}
 		result := *response.Speed
@@ -90,7 +92,7 @@ func (a *App) remoteSourceAdminDeps(d *admin.Deps) {
 			if typical, _ := a.playback.ProviderSpeedEvidence(); typical > 0 {
 				result.TypicalMbps = typical
 			}
-			a.saveSpeedResult(ctx, kind, id, result)
+			a.enrichSpeedResult(ctx, kind, id, revision, *response.Speed, result)
 		}
 		return result
 	}

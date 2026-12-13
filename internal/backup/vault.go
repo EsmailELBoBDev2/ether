@@ -305,6 +305,15 @@ func snapshotPacks(ctx context.Context, src, stage, dir string, shared bool, ind
 			st, err := os.Lstat(from)
 			reused = err == nil && st.Mode().IsRegular() &&
 				st.Size() == size+packOverhead && os.Link(from, dst) == nil
+			if reused {
+				// Verify the exact inode this snapshot would publish.
+				if _, err := unsealPack(dst, ref); err != nil {
+					if err := os.Remove(dst); err != nil {
+						return err
+					}
+					reused = false
+				}
+			}
 		}
 		if !reused {
 			f, err := os.Open(path)

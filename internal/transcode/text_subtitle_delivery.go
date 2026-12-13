@@ -173,7 +173,9 @@ waitForWindow:
 			// its separate subtitle output, especially on the first segment
 			// after a seek. Prefer the packet probe for an empty window where
 			// it can stop at the video clock even during long stretches of silence.
-			if len(collected) > 0 {
+			// If that probe already ended without cues, the collected window is
+			// the best answer; waiting would only hold the player until timeout.
+			if len(collected) > 0 || (attempted && extraction == nil) {
 				cues = collected
 				break
 			}

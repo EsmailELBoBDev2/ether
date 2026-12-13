@@ -20,7 +20,7 @@ import (
 )
 
 // Title search answers from an in-memory index of every movie and show name
-// (title, original title and alternative titles), so a search never ranks
+// (title, original title, English title and alternative titles), so a search never ranks
 // the catalogue in SQL. The index finds candidates by word, by whole-title
 // prefix and by spelling correction, and scores each one by relevance:
 //
@@ -277,7 +277,7 @@ func (c *Catalog) noteSearchWrites(titles []core.Title) {
 		if t.Type == core.TypeShow {
 			f.kind = titleKindShow
 		}
-		for _, name := range append([]string{t.Title, t.OriginalTitle}, t.AlternativeTitles...) {
+		for _, name := range searchNames(t.Title, t.OriginalTitle, t.EnglishTitle, t.AlternativeTitles) {
 			if w := searchWords(name); len(w) > 0 && len(f.names) < searchMaxNames {
 				f.names = append(f.names, w)
 			}
@@ -426,17 +426,17 @@ func (c *Catalog) loadTitleIndex(ctx context.Context) (*titleIndex, error) {
 		if err != nil {
 			return nil, err
 		}
-		rows, err := c.db.QueryContext(ctx, `SELECT key, type, title, original_title, popularity, vote_count, year, collection_id, collection_name FROM catalog_titles
+		rows, err := c.db.QueryContext(ctx, `SELECT key, type, title, original_title, english_title, popularity, vote_count, year, collection_id, collection_name FROM catalog_titles
 			WHERE type IN ('movie','show') AND adult=0 AND key>? AND key<=? ORDER BY key`, lo, hi)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
 			e := &entry{}
-			var typ, title, original string
+			var typ, title, original, english string
 			var collection sql.NullInt64
 			var collectionName sql.NullString
-			if err := rows.Scan(&e.key, &typ, &title, &original, &e.pop, &e.votes, &e.year, &collection, &collectionName); err != nil {
+			if err := rows.Scan(&e.key, &typ, &title, &original, &english, &e.pop, &e.votes, &e.year, &collection, &collectionName); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -445,10 +445,7 @@ func (c *Catalog) loadTitleIndex(ctx context.Context) (*titleIndex, error) {
 			} else if collection.Int64 > 0 {
 				e.collection, e.franchise = collection.Int64, collectionName.String
 			}
-			e.names = []string{title}
-			if original != "" && original != title {
-				e.names = append(e.names, original)
-			}
+			e.names = searchNames(title, original, english, nil)
 			at[e.key] = e
 			titles = append(titles, e)
 		}
@@ -475,7 +472,7 @@ func (c *Catalog) loadTitleIndex(ctx context.Context) (*titleIndex, error) {
 				return nil, err
 			}
 			if e, ok := at[key]; ok && len(e.names) < searchMaxNames {
-				e.names = append(e.names, title)
+				e.names = appendSearchName(e.names, title)
 			}
 		}
 		err = alts.Err()
@@ -713,6 +710,34 @@ func (b *titleIndexBuilder) finish(ix *titleIndex) {
 	}
 	ix.joinOff = append(ix.joinOff, uint32(jb.Len()))
 	ix.joinBlob = jb.String()
+}
+
+// searchNames keeps the display name first and gives original and English
+// names priority over alternates when the name budget is full.
+func searchNames(title, original, english string, alternatives []string) []string {
+	names := []string{title}
+	names = appendSearchName(names, original)
+	names = appendSearchName(names, english)
+	for _, name := range alternatives {
+		if len(names) >= searchMaxNames {
+			break
+		}
+		names = appendSearchName(names, name)
+	}
+	return names
+}
+
+func appendSearchName(names []string, name string) []string {
+	if name == "" {
+		return names
+	}
+	fold := strings.Join(searchWords(name), " ")
+	if fold == "" || slices.ContainsFunc(names, func(existing string) bool {
+		return strings.Join(searchWords(existing), " ") == fold
+	}) {
+		return names
+	}
+	return append(names, name)
 }
 
 // searchWords is a name's or query's words as folds, joined words whole
@@ -1273,6 +1298,19 @@ func scoreName(q searchQuery, words []string, scratch *[]int) float64 {
 	case noArticle != "" && strings.HasPrefix(noArticle, q.join):
 		best = prefixScore(words[1:], len(q.join)-len(last), last, 0.84, len(q.runes))
 	}
+	// A sequel number can be typed as a numeric prefix, but spelling
+	// correction must never change or drop it. Roman numerals are literal.
+	for i, word := range q.words {
+		if !isSequelWord(word) {
+			continue
+		}
+		numeric := strings.IndexFunc(word, func(r rune) bool { return !unicode.IsDigit(r) }) < 0
+		if !slices.ContainsFunc(words, func(nameWord string) bool {
+			return word == nameWord || (numeric && i == len(q.words)-1 && strings.HasPrefix(nameWord, word))
+		}) {
+			return 0
+		}
+	}
 	// Misspelt whole titles and title beginnings.
 	if d := spellDistance(q.join); d > 0 {
 		jr := []rune(join)
@@ -1370,7 +1408,7 @@ func scoreWords(q searchQuery, words []string, scratch *[]int) float64 {
 			switch {
 			case x == w:
 				c = 0
-			case strings.HasPrefix(x, w):
+			case strings.HasPrefix(x, w) && (!isSequelWord(w) || (last && unicode.IsDigit(wr[0]))):
 				c = 0.03
 				if last {
 					c = 0

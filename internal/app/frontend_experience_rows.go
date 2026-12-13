@@ -187,11 +187,21 @@ func (a *App) experienceContinueKind(ctx context.Context, viewer *core.User, lib
 		}
 		return v.t, v.err
 	}
+	policy := surfaceVis.Policy
+	if policy == nil {
+		policy = a.safety
+	}
+	visibility := experienceVisibility(policy, cachedGet, filter, sessions, libraries)
+	visibility.JudgedOnFacts = surfaceVis.JudgedOnFacts
+	if surfaceVis.FilterAvailable == nil && a.availability != nil {
+		visibility.JudgedOnFacts = a.availability.JudgedOnFacts
+	}
 	prefetch := func(ctx context.Context, keys []core.RatingKey) {
 		if len(keys) == 0 {
 			return
 		}
-		found, err := a.catalog.CachedGetMany(ctx, keys)
+		// These parent shows only participate in inherited access checks.
+		found, err := a.catalog.CachedVisibilityRows(ctx, keys, core.VisibilityFacts)
 		if err != nil {
 			return
 		}
@@ -215,11 +225,6 @@ func (a *App) experienceContinueKind(ctx context.Context, viewer *core.User, lib
 			_, _ = reqmemo.Do(ctx, memoKey(key), func() (visibleTitle, error) { return v, nil })
 		}
 	}
-	policy := surfaceVis.Policy
-	if policy == nil {
-		policy = a.safety
-	}
-	visibility := experienceVisibility(policy, cachedGet, filter, sessions, libraries)
 	getTitles := func(ctx context.Context, keys []core.RatingKey) []core.Title {
 		if len(keys) == 0 {
 			return nil
@@ -255,14 +260,23 @@ func (a *App) experienceContinueKind(ctx context.Context, viewer *core.User, lib
 	if sit, ok := ctx.Value(experienceSituationKey{}).(core.HomeSituation); ok && !sit.Now.IsZero() {
 		now = func() time.Time { return sit.Now }
 	}
-	c := experience.Continue{State: a.state, Now: now, FavoriteShows: a.favoriteShows, GetTitles: getTitles, PrefetchTitles: prefetch, Grandchildren: grandchildren, NextEpisode: a.catalog.NextStoredEpisode, NextEpisodes: func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]*core.Title, error) {
+	partial := make(map[core.RatingKey]bool)
+	nextEpisodes := func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]*core.Title, error) {
+		var skipWatchedFor *int64
 		// Pending SQLite edits overlay persisted flags. Retain the state-aware
 		// walk until those bounded edits have drained, without flushing here.
-		if a.state.HasPendingEpisodeWatch(viewer.ID) {
+		if !a.state.HasPendingEpisodeWatch(viewer.ID) {
+			skipWatchedFor = &viewer.ID
+		}
+		if needsDetails, known := visibility.FactJudge(ctx); known {
+			return a.catalog.ContinueSuccessorRows(ctx, keys, skipWatchedFor, needsDetails, partial)
+		}
+		if skipWatchedFor == nil {
 			return a.catalog.NextStoredEpisodes(ctx, keys)
 		}
 		return a.catalog.NextUnwatchedStoredEpisodes(ctx, viewer.ID, keys)
-	}, Visible: visibility.Visible,
+	}
+	c := experience.Continue{State: a.state, Now: now, FavoriteShows: a.favoriteShows, GetTitles: getTitles, PrefetchTitles: prefetch, Grandchildren: grandchildren, NextEpisode: a.catalog.NextStoredEpisode, NextEpisodes: nextEpisodes, Visible: visibility.Visible,
 		SameDayUnavailable: func(ctx context.Context, title *core.Title) bool {
 			var source core.AvailabilitySource
 			if a.resolver != nil {
@@ -286,7 +300,10 @@ func (a *App) experienceContinueKind(ctx context.Context, viewer *core.User, lib
 	}
 	c.Filter = experience.ContinueFilter(c.State, c.Filter)
 	items, _ := c.Row(ctx, viewer, kind, limit)
-	return items, loadErr
+	if loadErr != nil {
+		return items, loadErr
+	}
+	return a.catalog.CompleteContinueSuccessors(core.WithCatalogViewer(ctx, viewer), items, partial)
 }
 
 // hubDiscoverySource translates existing engine hubs at the dependency boundary;

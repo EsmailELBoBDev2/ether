@@ -1362,14 +1362,15 @@ type Store struct {
 	// Cluster mode (see shared.go). shared is nil on a standalone server,
 	// where config.json is the only source. writeMu sequences writers
 	// (Update, refresh) so mu is never held across disk or database writes.
-	writeMu    sync.Mutex
-	shared     SharedBackend
-	sharedVer  int64
-	sharedOpts SharedOptions
-	notifier   Notifier
-	unsubs     []func()
-	kick       chan struct{}
-	stopWatch  func()
+	writeMu     sync.Mutex
+	shared      SharedBackend
+	sharedVer   int64
+	mirrorDirty bool // guarded by writeMu
+	sharedOpts  SharedOptions
+	notifier    Notifier
+	unsubs      []func()
+	kick        chan struct{}
+	stopWatch   func()
 }
 
 // EnsureDataDir creates dataDir owner-only (0700) when it does not exist:

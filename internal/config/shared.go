@@ -273,7 +273,7 @@ func (s *Store) attachShared(ctx context.Context, b SharedBackend, o SharedOptio
 	s.sharedVer = doc.Version
 	s.generation++
 	s.shared, s.sharedOpts = b, o
-	saveErr := s.save()
+	saveErr := s.saveSharedMirror()
 	subs := append([]func(Config){}, s.subs...)
 	s.mu.Unlock()
 	s.writeMu.Unlock()
@@ -393,6 +393,9 @@ func (s *Store) refreshShared(ctx context.Context) error {
 	}
 	v, err := b.SharedVersion(ctx)
 	if err != nil || v == have {
+		if err == nil && s.mirrorDirty {
+			err = s.saveSharedMirror()
+		}
 		s.writeMu.Unlock()
 		return err
 	}
@@ -422,8 +425,8 @@ func (s *Store) refreshShared(ctx context.Context) error {
 	s.generation++
 	changed := !sameConfig(before, next)
 	var saveErr error
-	if changed {
-		saveErr = s.save()
+	if changed || s.mirrorDirty {
+		saveErr = s.saveSharedMirror()
 	}
 	subs := append([]func(Config){}, s.subs...)
 	s.mu.Unlock()
@@ -433,8 +436,16 @@ func (s *Store) refreshShared(ctx context.Context) error {
 			f(clone(effective))
 		}
 	}
-	if saveErr != nil {
-		return fmt.Errorf("config: write local mirror: %w", saveErr)
+	return saveErr
+}
+
+// saveSharedMirror is called with writeMu held. The live version may advance
+// even when persisting the local copy fails.
+func (s *Store) saveSharedMirror() error {
+	err := s.save()
+	s.mirrorDirty = err != nil
+	if err != nil {
+		return fmt.Errorf("config: write local mirror: %w", err)
 	}
 	return nil
 }
@@ -494,7 +505,7 @@ func (s *Store) updateClustered(fn func(*Config) error) error {
 	effective := s.Read()
 	s.sharedVer = ver
 	s.generation++
-	saveErr := s.save()
+	saveErr := s.saveSharedMirror()
 	subs := append([]func(Config){}, s.subs...)
 	n := s.notifier
 	s.mu.Unlock()

@@ -732,7 +732,7 @@ func TestProbeVersionHeadersStartsAsSlotsFillAndRetriesOnCacheConfirmation(t *te
 			return config.DefaultQuality().Profiles[1]
 		},
 		DB: db,
-		OpenCachedDebrid: func(probeCtx context.Context, rel core.Release) (core.MediaSource, error) {
+		OpenCachedDebrid: func(_ context.Context, rel core.Release) (core.MediaSource, error) {
 			switch rel.ID {
 			case autoRel.ID:
 				autoOpened.Add(1)
@@ -745,8 +745,8 @@ func TestProbeVersionHeadersStartsAsSlotsFillAndRetriesOnCacheConfirmation(t *te
 					select {
 					case <-cacheConfirmationScheduled:
 						return nil, core.ErrNotFound
-					case <-probeCtx.Done():
-						return nil, probeCtx.Err()
+					case <-ctx.Done():
+						return nil, ctx.Err()
 					}
 				}
 				return &fixtureMediaSource{id: rel.ID, name: rel.Name + ".mkv", data: mkvBytes}, nil

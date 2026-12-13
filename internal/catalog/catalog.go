@@ -239,6 +239,7 @@ type tmdbRef struct{ client TMDB }
 
 // Catalog implements core.Catalog.
 type Catalog struct {
+	localMediaNodeID      string
 	ownerCollectionLabels bool
 	libraryMembership     libraryMembershipCache
 	playbackPins          atomic.Pointer[func(core.RatingKey) bool]
@@ -562,6 +563,11 @@ func (c *Catalog) SetLibraryPolicies(p LibraryPolicies) error {
 // WithStartupContext carries cancellation and upgrade progress into constructor backfills.
 func WithStartupContext(ctx context.Context) Option {
 	return func(c *Catalog) { c.startupContext = ctx }
+}
+
+// WithLocalMediaNode scopes playable local resolutions to this cluster node.
+func WithLocalMediaNode(nodeID string) Option {
+	return func(c *Catalog) { c.localMediaNodeID = nodeID }
 }
 
 func WithNow(fn func() time.Time) Option {

@@ -838,10 +838,10 @@ func (a *App) hasAnyLocalEpisode(ctx context.Context, id localmedia.TitleIdentit
 	}
 	var one int
 	err := a.db.QueryRowContext(ctx, `SELECT 1 FROM local_files f
-		JOIN local_roots r ON r.id=f.root_id
+		JOIN local_roots r ON r.id=f.root_id`+localmedia.RootNodeJoinSQL+`
 		WHERE f.match_state='matched' AND f.match_kind='episode' AND f.tmdb=?
-		AND f.missing_since=0 AND f.unreadable=0 AND r.online<>0
-		LIMIT 1`, id.TMDB).Scan(&one)
+		AND f.missing_since=0 AND f.unreadable=0 AND `+localmedia.RootOnlineSQL+`<>0
+		LIMIT 1`, a.clusterNodeID(), id.TMDB).Scan(&one)
 	return err == nil && one == 1
 }
 

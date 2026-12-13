@@ -217,7 +217,7 @@ func nextSeq(ctx context.Context, tx *sql.Tx, id int64) (int64, error) {
 }
 
 const rootCols = `r.id, r.library_id, r.path,
-	COALESCE(nr.device_id, r.device_id), COALESCE(nr.network, r.network), ` + rootOnlineSQL + `,
+	COALESCE(nr.device_id, r.device_id), COALESCE(nr.network, r.network), ` + RootOnlineSQL + `,
 	COALESCE(nr.offline_reason, r.offline_reason), COALESCE(nr.dir_times_unreliable, r.dir_times_unreliable),
 	COALESCE(nr.last_scan_started, r.last_scan_started), COALESCE(nr.last_scan_finished, r.last_scan_finished),
 	r.file_count, r.needs_look_count, r.unreadable_count, r.created_at, r.updated_at`
@@ -297,7 +297,7 @@ func (s *Service) CreateRoot(ctx context.Context, libraryID core.LibraryID, root
 }
 
 func (s *Service) GetRoot(ctx context.Context, id int64) (Root, error) {
-	r, err := scanRoot(s.db.QueryRowContext(ctx, `SELECT `+rootCols+` FROM local_roots r`+nodeRootJoin+` WHERE r.id=?`, s.nodeID, id))
+	r, err := scanRoot(s.db.QueryRowContext(ctx, `SELECT `+rootCols+` FROM local_roots r`+RootNodeJoinSQL+` WHERE r.id=?`, s.nodeID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Root{}, ErrNotFound
 	}
@@ -306,7 +306,7 @@ func (s *Service) GetRoot(ctx context.Context, id int64) (Root, error) {
 
 // ListRoots lists roots, optionally for one library (0 = all).
 func (s *Service) ListRoots(ctx context.Context, libraryID core.LibraryID) ([]Root, error) {
-	q := `SELECT ` + rootCols + ` FROM local_roots r` + nodeRootJoin
+	q := `SELECT ` + rootCols + ` FROM local_roots r` + RootNodeJoinSQL
 	args := []any{s.nodeID}
 	if libraryID != 0 {
 		q += ` WHERE r.library_id=?`

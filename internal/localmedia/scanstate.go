@@ -174,7 +174,7 @@ func (s *Service) ConfirmMissing(ctx context.Context, rootID int64, dirPrefix st
 }
 
 // An unobserved cluster node has no completed or interrupted scan to inherit.
-const scanStatusCols = rootOnlineSQL + `,
+const scanStatusCols = RootOnlineSQL + `,
 	COALESCE(nr.scan_interrupted, r.scan_interrupted),
 	COALESCE(nr.last_scan_started, CASE WHEN ?='' THEN r.last_scan_started ELSE 0 END)`
 
@@ -186,7 +186,7 @@ func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix st
 	var online, interrupted int
 	var started, libID int64
 	err = s.db.QueryRowContext(ctx, `SELECT `+scanStatusCols+`, r.library_id
-		FROM local_roots r`+nodeRootJoin+` WHERE r.id=?`, s.nodeID, s.nodeID, rootID).Scan(&online, &interrupted, &started, &libID)
+		FROM local_roots r`+RootNodeJoinSQL+` WHERE r.id=?`, s.nodeID, s.nodeID, rootID).Scan(&online, &interrupted, &started, &libID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -241,7 +241,7 @@ func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix st
 		var txOnline, txInterrupted int
 		var txStarted int64
 		if err := tx.QueryRowContext(ctx, `SELECT `+scanStatusCols+`
-			FROM local_roots r`+nodeRootJoin+` WHERE r.id=?`, s.nodeID, s.nodeID, rootID).Scan(&txOnline, &txInterrupted, &txStarted); err != nil {
+			FROM local_roots r`+RootNodeJoinSQL+` WHERE r.id=?`, s.nodeID, s.nodeID, rootID).Scan(&txOnline, &txInterrupted, &txStarted); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				aborted = true
 				return nil

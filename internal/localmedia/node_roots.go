@@ -6,13 +6,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// Join by the root and node primary key so playback only checks mounts
-// belonging to its candidate files. The root row supplies pre-upgrade state
-// until this node reports on the mount.
-const nodeRootJoin = ` LEFT JOIN local_node_roots nr
+// RootNodeJoinSQL joins observations to local_roots (aliased r) by primary
+// key. The query binds the current node ID, or an empty string on standalone.
+const RootNodeJoinSQL = ` LEFT JOIN local_node_roots nr
 	ON nr.root_id=r.id AND nr.node_id=? AND nr.path=r.path`
 
-const rootOnlineSQL = `COALESCE(nr.online, r.online)`
+// RootOnlineSQL uses pre-upgrade state until this node reports on the mount.
+const RootOnlineSQL = `COALESCE(nr.online, r.online)`
 
 func (s *Service) applyNodeRootStatus(ctx context.Context, id int64, path string, st RootStatus, start bool) error {
 	now := s.now().Unix()

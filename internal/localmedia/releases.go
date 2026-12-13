@@ -114,8 +114,8 @@ func (s *Service) eligibleReleaseIDs(ctx context.Context, id TitleIdentity, seas
 	q := cte + `, eligible(id) AS (
 		SELECT f.id FROM matches m
 		JOIN local_files f ON f.id=m.id
-		JOIN local_roots r ON r.id=f.root_id` + nodeRootJoin + `
-		WHERE ` + rootOnlineSQL + `<>0 AND f.match_state='matched' AND f.missing_since=0 AND f.unreadable=0 AND (f.size>0 OR f.kind=?)
+		JOIN local_roots r ON r.id=f.root_id` + RootNodeJoinSQL + `
+		WHERE ` + RootOnlineSQL + `<>0 AND f.match_state='matched' AND f.missing_since=0 AND f.unreadable=0 AND (f.size>0 OR f.kind=?)
 		AND f.kind IN (?, ?, ?) AND f.extra_type='' AND f.match_kind=?`
 	matchKind := "movie"
 	if season >= 0 {

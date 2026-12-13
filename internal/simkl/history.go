@@ -9,10 +9,12 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/httpclient"
+	"github.com/braedonsaunders/ether/internal/lru"
 )
 
 var ErrIdentityNotFound = errors.New("simkl: history identity not found")
@@ -76,6 +78,21 @@ func (c AuthClient) PushHistory(ctx context.Context, token string, key core.Rati
 	return nil
 }
 
+type seriesLookup struct {
+	base, clientID string
+	tmdb           int64
+}
+
+type seriesClassification struct {
+	ordinary bool
+	expires  time.Time
+}
+
+var seriesCache = struct {
+	sync.Mutex
+	*lru.Cache[seriesLookup, seriesClassification]
+}{Cache: lru.New(lru.Options[seriesLookup, seriesClassification]{MaxEntries: 1024})}
+
 // IsOrdinaryTV uses Simkl's documented redirect classification without
 // following it. Anime is intentionally not assigned TMDB episode numbers.
 // https://api.simkl.org/api-reference/simkl/redirect
@@ -87,6 +104,23 @@ func (c AuthClient) IsOrdinaryTV(ctx context.Context, tmdb int64) (bool, error) 
 	if base == "" {
 		base = "https://api.simkl.com"
 	}
+	key := seriesLookup{base: base, clientID: c.ClientID, tmdb: tmdb}
+	seriesCache.Lock()
+	classification, cached := seriesCache.Get(key)
+	seriesCache.Unlock()
+	if cached && time.Now().Before(classification.expires) {
+		return classification.ordinary, nil
+	}
+	ordinary, err := c.lookupOrdinaryTV(ctx, base, tmdb)
+	if err == nil {
+		seriesCache.Lock()
+		seriesCache.Add(key, seriesClassification{ordinary: ordinary, expires: time.Now().Add(time.Hour)})
+		seriesCache.Unlock()
+	}
+	return ordinary, err
+}
+
+func (c AuthClient) lookupOrdinaryTV(ctx context.Context, base string, tmdb int64) (bool, error) {
 	q := url.Values{"to": {"simkl"}, "tmdb": {strconv.FormatInt(tmdb, 10)}, "type": {"tv"}, "client_id": {c.ClientID}, "app-name": {"ether"}, "app-version": {"1.0"}}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()

@@ -587,6 +587,19 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	protocol := string(s.public.Protocol)
 	request.TextSubtitleStreams = textSubtitleStreams(protocol, s.caps, ps.Info)
+	remote := b.deps.DistributedHLS
+	distributed := remote != nil && !request.QualityRungs && len(request.TextSubtitleStreams) == 0 && remote.Supports(request)
+	var revision string
+	if distributed {
+		revision = sourceRevision(ps)
+		if checker, ok := remote.(interface {
+			CheckDistributedHLSSource(int64, string, string, core.HLSRequest) error
+		}); ok {
+			if err := checker.CheckDistributedHLSSource(viewer.ID, s.playID, revision, request); err != nil {
+				return "", err
+			}
+		}
+	}
 	// The encoder registry has a gap between stopping an HLS producer and
 	// installing its replacement. Requests from the outgoing playlist can
 	// arrive during this gap, even though the public media grant stays valid.
@@ -601,14 +614,14 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	if req.NoEncoderWait && b.deps.Logger != nil {
 		b.deps.Logger.Debug("starting version switch delivery", "session", id, "playback", s.playID, "format", req.Format, "decision", dec.Kind)
 	}
-	if remote := b.deps.DistributedHLS; remote != nil && !request.QualityRungs && len(request.TextSubtitleStreams) == 0 && remote.Supports(request) {
+	if distributed {
 		startCtx := ctx
 		if !req.NoEncoderWait {
 			startCtx = context.WithoutCancel(ctx)
 		}
-		hs, err = remote.StartDistributedHLS(startCtx, viewer.ID, s.playID, sourceRevision(ps), request)
+		hs, err = remote.StartDistributedHLS(startCtx, viewer.ID, s.playID, revision, request)
 	} else {
-		if remote := b.deps.DistributedHLS; remote != nil && remote.Allocated(id) {
+		if remote != nil && remote.Allocated(id) {
 			return "", core.ErrNotAvailable
 		}
 		// The distributed and native RTX encoders do not expose the text

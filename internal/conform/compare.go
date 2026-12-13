@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/conform/jsonvalue"
 	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
@@ -343,17 +344,7 @@ func repairRedactedJSON(b []byte) []byte {
 
 // DecodeJSON parses one complete JSON value and preserves number precision.
 func DecodeJSON(b []byte) (any, error) {
-	var v any
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.UseNumber()
-	if err := dec.Decode(&v); err != nil {
-		return nil, err
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return nil, fmt.Errorf("unexpected data after JSON value at byte %d", dec.InputOffset())
-	}
-	return v, nil
+	return jsonvalue.DecodeJSON(b)
 }
 
 func truncate(s string, n int) string {
@@ -368,12 +359,12 @@ func walkJSON(s *schema, p string, v any) {
 	case map[string]any:
 		s.add(p, "object", "")
 		for k, val := range x {
-			walkJSON(s, p+"/"+k, val)
+			walkJSON(s, jsonvalue.AppendKey(p, k), val)
 		}
 	case []any:
 		s.add(p, "array", "")
 		for _, val := range x {
-			walkJSON(s, p+"[]", val)
+			walkJSON(s, jsonvalue.AppendArray(p), val)
 		}
 	case nil:
 		s.add(p, "null", "null")

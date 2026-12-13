@@ -44,6 +44,8 @@ CREATE INDEX watchlist_viewer ON watchlist_items(user_id,available,added);
 	store.Register("watchlist", 5, `CREATE TABLE watchlist_community_locks(user_id TEXT PRIMARY KEY,touched INTEGER NOT NULL);`)
 	store.Register("watchlist", 7, `CREATE TABLE watchlist_rss_authors(friend_id TEXT NOT NULL,item_key INTEGER NOT NULL,PRIMARY KEY(friend_id,item_key));`)
 	store.Register("watchlist", 10, `CREATE INDEX watchlist_checked ON watchlist_items(user_id,checked);`)
+	store.RegisterViewerRevision("watchlist", 11, "watchlist_items", "watchlist_items_revision",
+		"NEW.item_key<>OLD.item_key OR NEW.source<>OLD.source OR NEW.title<>OLD.title OR NEW.added<>OLD.added OR NEW.checked<>OLD.checked OR NEW.available<>OLD.available")
 }
 
 type Source interface {

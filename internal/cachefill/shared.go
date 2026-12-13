@@ -194,12 +194,9 @@ func (m *Manager) runPass(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	if err = m.loadDocument(b); err != nil {
+	if err = m.initialize(b, st); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	m.status = st
-	m.mu.Unlock()
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{})

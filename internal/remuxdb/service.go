@@ -140,14 +140,11 @@ func (s *Service) Lookup(title *core.Title, rel core.Release, filePath string) (
 	if !ok {
 		return core.MediaInfo{}, false
 	}
-	var fileIdx *int
-	if rel.Target != nil {
-		fileIdx = rel.Target.FileIndex
-		if filePath == "" {
-			filePath = rel.Target.ExactFile
-		}
+	file, consistent := rel.ResolveSelectedFile(filePath, 0)
+	if !consistent {
+		return core.MediaInfo{}, false
 	}
-	v, ok := Match(e.versions, rel.InfoHash, fileIdx, filePath)
+	v, ok := matchSelectedFile(e.versions, file)
 	if !ok {
 		return core.MediaInfo{}, false
 	}

@@ -525,7 +525,11 @@ func (h *sourceHistoryStore) write(ctx context.Context, db *sql.DB, batch []Sour
 		}
 		ms := e.Updated.UnixMilli()
 		newest = max(newest, ms)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO livetv_source_history(key, updated_ms, data) VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET updated_ms = excluded.updated_ms, data = excluded.data`, e.Key, ms, string(b)); err != nil {
+		// Equal milliseconds keep the stored evidence, including on retries.
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO livetv_source_history(key, updated_ms, data) VALUES(?, ?, ?)
+ON CONFLICT(key) DO UPDATE SET updated_ms = excluded.updated_ms, data = excluded.data
+WHERE excluded.updated_ms > livetv_source_history.updated_ms`, e.Key, ms, string(b)); err != nil {
 			return err
 		}
 	}

@@ -169,8 +169,15 @@ func TestVelaPlaybackOutputInvariants(t *testing.T) {
 		}
 	})
 	t.Run("image subtitle changes preserve original or use burn-in as offered", func(t *testing.T) {
-		for _, delivery := range []string{"embedded", "burn-in"} {
-			t.Run(delivery, func(t *testing.T) {
+		for _, tc := range []struct {
+			name, delivery string
+			windowFormats  []string
+		}{
+			{"omitted", "embedded", nil},
+			{"empty", "embedded", []string{}},
+			{"unsupported", "burn-in", nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
 				starts := 0
 				sessions := &trackFixture{}
 				sessions.StartStreamFunc = func(_ context.Context, _ frontend.SessionAccess, _ string, req frontend.StreamRequest) (string, error) {
@@ -183,10 +190,10 @@ func TestVelaPlaybackOutputInvariants(t *testing.T) {
 				original := object{"id": "primary", "transport": "file", "url": "/file", "original": true}
 				fallback := object{"id": "fallback-hls", "transport": "hls", "readiness": "on-demand"}
 				s := &playSession{scope: "fake-family", viewer: 1, device: "device", source: 1, seek: 1, position: 47 * time.Second,
-					client: client{ImageSubtitleWindowFormats: []string{}},
+					client: client{ImageSubtitleWindowFormats: tc.windowFormats},
 					signal: make(chan struct{}), plan: object{
 						"sessionId": "session", "selectedPathId": "primary", "paths": []object{original, fallback},
-						"subtitleTracks": []object{{"id": "2", "codec": "pgs", "delivery": object{"kind": delivery}}},
+						"subtitleTracks": []object{{"id": "2", "codec": "pgs", "delivery": object{"kind": tc.delivery}}},
 					}}
 				i := &instance{host: frontend.Host{Identity: identityFake{}, Sessions: sessions}, sessions: map[string]*playSession{"session": s}}
 				command := func(request json.RawMessage) *httptest.ResponseRecorder {
@@ -204,7 +211,7 @@ func TestVelaPlaybackOutputInvariants(t *testing.T) {
 				if w := command(request); w.Code != 200 || s.plan["selectedSubtitleTrackId"] != "2" || s.position != 47*time.Second {
 					t.Fatalf("selection = %d %s", w.Code, w.Body.String())
 				}
-				if delivery == "burn-in" {
+				if tc.delivery == "burn-in" {
 					if starts != 1 || s.plan["selectedPathId"] != "fallback-hls" || s.source != 2 {
 						t.Fatalf("burn-in route = %v, starts = %d", s.plan, starts)
 					}

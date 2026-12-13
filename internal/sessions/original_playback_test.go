@@ -99,20 +99,30 @@ func TestOriginalPlaybackNegotiationAndGeneration(t *testing.T) {
 	}
 	// Original decoder admission uses observed codecs and the selected/default
 	// track. HEVC Main10 plus DTS remains playable with conversion disabled,
-	// even when an unselected commentary track uses another codec.
+	// even when an unselected commentary track uses another codec and a
+	// client that omits window formats selects an embedded PGS track.
 	for _, selected := range []int{-1, 4} {
 		req := request
 		c := *runtime
 		c.AudioDecoders = []string{"dts"}
 		req.Intent.OriginalPlayback = &c
 		req.Intent.Options.AudioStream = selected
+		req.Intent.Options.SubtitleStream = 6
+		req.Caps.Protocol = "vela"
+		req.Caps.SubtitleCodecs = []string{"pgs"}
 		no := false
 		req.Intent.AllowTranscoding = &no
 		media := info
-		media.Streams = []core.StreamInfo{{Type: "video", Index: 0, Codec: "hevc", Profile: "Main 10", BitDepth: 10}, {Type: "audio", Index: 4, Codec: "dts"}, {Type: "audio", Index: 5, Codec: "aac"}}
+		media.Streams = []core.StreamInfo{
+			{Type: "video", Index: 0, Codec: "hevc", Profile: "Main 10", BitDepth: 10},
+			{Type: "audio", Index: 4, Codec: "dts"},
+			{Type: "audio", Index: 5, Codec: "aac"},
+			{Type: "subtitle", Index: 6, Codec: "hdmv_pgs_subtitle"},
+		}
 		d, err := b.decideProfile(&core.PlaySession{Info: media}, req)
-		if err != nil || d.Reason != "original_runtime" || d.AudioStream != 4 || d.AudioCodec != "dts" {
-			t.Fatalf("original DTS admission: %+v %v", d, err)
+		if err != nil || d.Kind != core.DecisionDirectPlay || d.Reason != "original_runtime" ||
+			d.AudioStream != 4 || d.AudioCodec != "dts" || d.SubtitleStream != 6 || d.BurnSubtitles {
+			t.Fatalf("original DTS and embedded PGS: %+v %v", d, err)
 		}
 	}
 	for _, change := range []func(*frontend.PlanRequest){

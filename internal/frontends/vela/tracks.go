@@ -188,7 +188,8 @@ func (s *playSession) selectedEmbeddedImageSubtitle(path object) *int {
 		delivery, _ := track["delivery"].(object)
 		codec, _ := track["codec"].(string)
 		index, _ := track["streamIndex"].(int)
-		if delivery["kind"] == "embedded" && frontend.IsImageSubtitle(codec) {
+		if delivery["kind"] == "embedded" && frontend.IsImageSubtitle(codec) &&
+			(s.client.ImageSubtitleWindowFormats == nil || frontend.ImageSubtitleWindowFormat(codec) != "") {
 			return &index
 		}
 	}

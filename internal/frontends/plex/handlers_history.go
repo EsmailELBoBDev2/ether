@@ -180,6 +180,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		it.position = s.historyBoundary(cacheKey, pageStart)
 	}
 	end := pageStart + maxRows
+	var boundary historyPosition
 	for !it.exhausted {
 		hist, err := it.next(ctx)
 		if err != nil {
@@ -193,12 +194,15 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 			}
 			mc.History = append(mc.History, row.metadata)
 			if it.position.visible == end {
-				s.rememberHistoryBoundary(cacheKey, historyPosition{raw: row.raw, visible: end})
+				boundary = historyPosition{raw: row.raw, visible: end}
 			}
 		}
 		if it.position.visible > end {
 			break // at least one more visible result is available
 		}
+	}
+	if boundary.visible != 0 {
+		s.rememberHistoryBoundary(cacheKey, boundary)
 	}
 	mc.Size = len(mc.History)
 	mc.TotalSize = model.Ptr(it.position.visible)

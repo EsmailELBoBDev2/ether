@@ -60,7 +60,6 @@ CREATE INDEX state_history_all_desc ON state_history((viewed_at/1000000000) DESC
 CREATE INDEX state_history_user_type_desc ON state_history(user_id,view_type,(viewed_at/1000000000) DESC,id);
 CREATE INDEX state_history_all_type_desc ON state_history(view_type,(viewed_at/1000000000) DESC,id);
 `)
-
 }
 
 type historyScrobbleKey struct{}

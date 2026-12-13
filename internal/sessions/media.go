@@ -502,6 +502,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		}}
 	}
 	request := core.HLSRequest{WaitForEncoder: !req.PrepareOnly && !req.NoEncoderWait, EncoderViewer: viewer.Username, FirstSegmentAt: firstSegmentAt, LazyStart: req.LazyStart, Diagnostics: req.Continuous, Continuous: req.Continuous, RequireIndependentProof: b.policy(s.public.Protocol).DistributedBindings, SessionID: id, ReleaseID: ps.SourceReleaseID(), InputURL: b.deps.Playback.InputURL(s.playID), NoVideoTranscode: !s.live && b.videoOff(s.caps), Info: ps.Info, Decision: dec, StartOffset: startAt, SegmentDuration: req.SegmentDuration, Protocol: proto}
+	// MediaBrowser profiles describe supported formats, but do not declare
+	// that a decoder can reconfigure inside a media playlist.
+	request.CopyOnlyOpening = s.public.Protocol == "jellyfin" || s.public.Protocol == "emby"
 	if req.Continuous && s.public.Protocol == "vela" && !adaptive {
 		if err := b.addVelaQualityRungs(ctx, &request, s, viewer); err != nil {
 			return "", err

@@ -266,14 +266,14 @@ func (s *Session) rampTranscodesLocked() bool {
 // discontBeforeLocked: a discontinuity is needed exactly where the encode
 // parameters the decoder sees change — ramp encode -> copy, and in/out of
 // governor-clamped segments. Same-codec/same-resolution preset changes
-// (transcode ramp) need none, matching ordinary seek restarts. Rung
-// tracks (t > 0) are steady transcodes of one shape, so only the primary
-// track can have discontinuities.
+// (transcode ramp) need none, matching ordinary seek restarts. Planned
+// TS discontinuities appear at the same media sequence on every rung so
+// the discontinuity sequence still locates the same media after a switch.
 func (s *Session) discontBeforeLocked(t, n int) bool {
 	if s.fmp4Inits[clockScope{t, n}].reset || s.rtxDiscontinuities[n] || s.liveDiscontinuities[n] || (t == 0 && s.copyDiscontinuities[n]) {
 		return true
 	}
-	if s.plan == nil || t != 0 || n <= 0 {
+	if s.plan == nil || n <= 0 || (t != 0 && s.container != ContainerMPEGTS) {
 		return false
 	}
 	prev, cur := s.plan.ModeAt(n-1), s.plan.ModeAt(n)

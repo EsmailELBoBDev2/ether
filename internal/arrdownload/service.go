@@ -63,7 +63,7 @@ type Source interface {
 type Prepared struct {
 	ID, Name    string
 	Release     core.Release
-	ReleaseHold func()
+	ReleaseHold func() // optional vault hold, released after publication or failure
 }
 
 type Service struct {
@@ -386,15 +386,19 @@ func (s *Service) complete(ctx context.Context, root string, c Connection, proto
 			return err
 		}
 	}
-	if _, err := dir.Lstat(job.ID); !errors.Is(err, os.ErrNotExist) {
+	// Reserve the final directory without replacing an existing path. The
+	// populated release folder becomes visible with one rename into it.
+	if err := dir.Mkdir(job.ID, 0o750); err != nil {
 		return errReleaseFolderExists
 	}
-	if err := dir.Rename(staging, job.ID); err != nil {
+	if err := dir.Rename(folder, filepath.Join(job.ID, job.Name)); err != nil {
+		_ = dir.Remove(job.ID)
 		return errReleaseFolderExists
 	}
 	job.Path = remoteJoin(c.Path, job.ID, job.Name)
 	if err := s.saveCompleted(ctx, c.ID, protocol, root, *job, firstIndex); err != nil {
-		_ = dir.RemoveAll(job.ID)
+		_ = dir.RemoveAll(filepath.Join(job.ID, job.Name))
+		_ = dir.Remove(job.ID)
 		slog.Warn("Could not commit Arr download", "connection", c.ID, "err", err)
 		return errSaveCompleted
 	}

@@ -370,11 +370,6 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 				return err
 			}
 		}
-		if enforceCap {
-			if err := v.expireArrRetries(ctx, tx, k); err != nil {
-				return err
-			}
-		}
 		if write {
 			if enforceCap {
 				if err := v.evict(ctx, tx, k); err != nil {
@@ -463,18 +458,18 @@ func (v *library) evict(ctx context.Context, tx *sql.Tx, keep ...Key) error {
 	return e
 }
 
-// Expire pending-only NZBs opportunistically during existing vault writes.
-// Check an indexed window and leave live holds and other durable references alone.
-func (v *library) expireArrRetries(ctx context.Context, tx *sql.Tx, keep Key) error {
+// Retire expired retry payloads during scheduled vault compaction. Active
+// validation, pins and other indexed identities can still need these records.
+func (v *library) expireArrRetries(ctx context.Context, tx *sql.Tx) error {
 	cutoff := v.Now().Add(-arrRetryLifetime).Unix()
 	const candidates = `SELECT key FROM vault_releases
  WHERE source='import:arr-pending' AND dead=0 AND owner_match=0 AND last_used<=?
- ORDER BY last_used,key LIMIT 64`
+ `
 	var expired bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (`+candidates+`)`, cutoff).Scan(&expired); err != nil || !expired {
 		return err
 	}
-	ids, err := v.retainedIDs(ctx, tx, keep)
+	ids, err := v.retainedIDs(ctx, tx)
 	if err != nil {
 		return err
 	}

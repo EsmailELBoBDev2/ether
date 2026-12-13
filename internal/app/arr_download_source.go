@@ -156,8 +156,10 @@ func arrVideo(name string) bool {
 	return info.Kind == nzb.KindVideo && !arrBonus(name, info.SetName)
 }
 
-var arrBonusDir = regexp.MustCompile(`(?i)^(?:samples?|proofs?|trailers?|featurettes?|extras?|behind[ ._-]the[ ._-]scenes|deleted[ ._-]scenes?|bonus(?:[ ._-]features?)?|interviews?|making[ ._-]of)$`)
-var arrBonusSuffix = regexp.MustCompile(`(?i)(?:^|[ ._-])(?:samples?|proofs?|trailers?|featurettes?|extras?|behind[ ._-]the[ ._-]scenes|deleted[ ._-]scenes?|bonus(?:[ ._-]features?)?|interviews?|making[ ._-]of)$`)
+const arrBonusTag = `(?:samples?|proofs?|trailers?|featurettes?|extras?|behind[ ._-]the[ ._-]scenes|deleted[ ._-]scenes?|bonus(?:[ ._-]features?)?|interviews?|making[ ._-]of)`
+
+var arrBonusDir = regexp.MustCompile(`(?i)^` + arrBonusTag + `$`)
+var arrBonusSuffix = regexp.MustCompile(`(?i)(?:^|[ ._-])` + arrBonusTag + `$`)
 
 func arrBonus(name, stem string) bool {
 	for dir := path.Dir(strings.ReplaceAll(name, "\\", "/")); dir != "." && dir != "/"; dir = path.Dir(dir) {

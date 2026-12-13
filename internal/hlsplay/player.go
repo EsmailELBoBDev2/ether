@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -97,6 +98,7 @@ type Report struct {
 	Session                                      string
 	StartedAt                                    time.Time
 	StartupSeconds, ElapsedSeconds               float64
+	StartedCallbackSeconds                       float64 `json:",omitempty"`
 	Outcome, Error                               string
 	WindowComplete, IndicesExact, PlaybackPassed bool
 	Segments                                     []Segment
@@ -318,9 +320,7 @@ func Run(ctx context.Context, c Config) (r Report, err error) {
 		if p.control.Session() != "" {
 			r.Session = p.control.Session()
 		}
-		b.Advance(min(p.elapsed(), c.Window.Seconds()))
 		r.Stalls = b.Stalls
-		r.ElapsedSeconds = min(p.elapsed(), c.Window.Seconds())
 		p.mu.Lock()
 		r.Attempts = append([]Attempt(nil), p.attempts...)
 		p.mu.Unlock()
@@ -362,10 +362,7 @@ func Run(ctx context.Context, c Config) (r Report, err error) {
 		if len(segs) > 0 {
 			checkCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			defer cancel()
-			expectedTimeline := c.ReferenceTimeline
-			if len(expectedTimeline) == 0 {
-				expectedTimeline = r.InitialTimeline
-			}
+			expectedTimeline := p.expectedTimeline(&r)
 			cr, ce := splicecheck.Check(checkCtx, segs, splicecheck.Options{ReencodedAudio: c.ReencodedAudio, Timeline: expectedTimeline, SegmentDuration: c.SegmentDuration, Reference: matchingReference(c.Reference, segs), FFprobe: c.FFprobe, FFmpeg: c.FFmpeg})
 			r.Continuity.Report = cr
 			if ce != nil {
@@ -402,6 +399,8 @@ func Run(ctx context.Context, c Config) (r Report, err error) {
 	runCtx, cancel := context.WithTimeout(ctx, c.Window)
 	defer cancel()
 	defer func() {
+		r.ElapsedSeconds = min(p.elapsed(), c.Window.Seconds())
+		b.Advance(r.ElapsedSeconds)
 		cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		p.control.Finish(cleanup, b.Played)
@@ -417,7 +416,7 @@ func Run(ctx context.Context, c Config) (r Report, err error) {
 		return
 	}
 	if pl.variant == "" {
-		if err = p.captureInitial(&r, pl, data); err != nil {
+		if err = p.inspectPlaylist(&r, pl, data); err != nil {
 			return
 		}
 	}
@@ -431,7 +430,7 @@ func Run(ctx context.Context, c Config) (r Report, err error) {
 	nextTimeline := 0.0
 	ended := false
 	for runCtx.Err() == nil {
-		now := p.elapsed()
+		now := min(p.elapsed(), c.Window.Seconds())
 		b.Advance(now)
 		sample := Sample{now, b.Level, b.Played}
 		r.Buffer = append(r.Buffer, sample)
@@ -445,7 +444,7 @@ func Run(ctx context.Context, c Config) (r Report, err error) {
 				state = "buffering"
 			}
 			_ = p.control.Progress(runCtx, state, b.Played, false)
-
+			b.Advance(min(p.elapsed(), c.Window.Seconds()))
 		}
 		if b.Started && b.Level >= c.ForwardBuffer.Seconds() {
 			sleep(runCtx, 100*time.Millisecond)
@@ -466,13 +465,13 @@ func Run(ctx context.Context, c Config) (r Report, err error) {
 			}
 			pl, err = parsePlaylist(variant, data)
 			if err != nil {
-				break
+				return
 			}
 			if pl.variant != "" {
 				err = fmt.Errorf("nested master unsupported")
-				break
+				return
 			}
-			if err = p.captureInitial(&r, pl, data); err != nil {
+			if err = p.inspectPlaylist(&r, pl, data); err != nil {
 				return
 			}
 		}
@@ -515,15 +514,19 @@ func Run(ctx context.Context, c Config) (r Report, err error) {
 			seen[en.index] = true
 			n := en.index + 1
 			next = &n
-			b.Add(p.elapsed(), en.duration)
+			span, spanErr := splicecheck.VideoSpan(runCtx, filepath.Join(c.Output, path), c.FFprobe)
+			if runCtx.Err() != nil {
+				break
+			}
+			if spanErr != nil {
+				err = fmt.Errorf("cannot measure video in segment %d: %w", en.index, spanErr)
+				return
+			}
+			expected := p.expectedTimeline(&r)
+			b.Add(min(p.elapsed(), c.Window.Seconds()), min(en.duration, span, interval(expected, en.index)))
 			progressed = true
-			if !b.Started && b.Level >= c.ForwardBuffer.Seconds() {
-				b.Started = true
-				if c.ReportStarted {
-					_ = p.control.Progress(runCtx, "playing", b.Played, true)
-				}
-				r.StartupSeconds = p.elapsed()
-				p.event(map[string]any{"kind": "playing", "elapsedSeconds": r.StartupSeconds, "wallTime": time.Now().UTC(), "session": p.control.Session()})
+			if b.Level >= c.ForwardBuffer.Seconds() {
+				p.startPlayback(runCtx, &b, &r)
 			}
 		}
 		if err != nil {
@@ -538,13 +541,7 @@ func Run(ctx context.Context, c Config) (r Report, err error) {
 		}
 		if all && pl.end {
 			ended = true
-			if !b.Started {
-				b.Started = true
-				if c.ReportStarted {
-					_ = p.control.Progress(runCtx, "playing", b.Played, true)
-				}
-				r.StartupSeconds = p.elapsed()
-			}
+			p.startPlayback(runCtx, &b, &r)
 		}
 		if all {
 			pl.entries = nil
@@ -556,16 +553,69 @@ func Run(ctx context.Context, c Config) (r Report, err error) {
 	// Continue consuming the forward buffer after terminal fetch exhaustion so the
 	// report measures whether an outage actually reaches the client's playhead.
 	for err != nil && b.Started && runCtx.Err() == nil {
-		b.Advance(min(p.elapsed(), c.Window.Seconds()))
-		r.Buffer = append(r.Buffer, Sample{p.elapsed(), b.Level, b.Played})
+		now := min(p.elapsed(), c.Window.Seconds())
+		b.Advance(now)
+		r.Buffer = append(r.Buffer, Sample{now, b.Level, b.Played})
 		sleep(runCtx, 100*time.Millisecond)
 	}
-	b.Advance(min(p.elapsed(), c.Window.Seconds()))
 	r.WindowComplete = ctx.Err() == nil && b.Started && p.elapsed() >= c.Window.Seconds()
 	if r.WindowComplete {
 		err = nil
 	}
 	return
+}
+
+// The clock and playing event describe the transition, even if the frontend
+// notification blocks while playback is already consuming the buffer.
+func (p *player) startPlayback(ctx context.Context, b *Buffer, r *Report) {
+	now := time.Now()
+	elapsed := now.Sub(p.start).Seconds()
+	if b.Started || b.Level <= 0 || ctx.Err() != nil || elapsed >= p.c.Window.Seconds() {
+		return
+	}
+	b.Advance(elapsed)
+	b.Started = true
+	r.StartupSeconds = elapsed
+	p.event(map[string]any{"kind": "playing", "elapsedSeconds": elapsed, "wallTime": now.UTC(), "session": p.control.Session()})
+	if p.c.ReportStarted {
+		before := time.Now()
+		_ = p.control.Progress(ctx, "playing", b.Played, true)
+		r.StartedCallbackSeconds = time.Since(before).Seconds()
+	}
+}
+
+func (p *player) expectedTimeline(r *Report) []time.Duration {
+	if len(p.c.ReferenceTimeline) > 0 {
+		return p.c.ReferenceTimeline
+	}
+	return r.InitialTimeline
+}
+
+func interval(timeline []time.Duration, index int) float64 {
+	return (timeline[index+1] - timeline[index]).Seconds()
+}
+
+func (p *player) inspectPlaylist(r *Report, pl playlist, data []byte) error {
+	if err := p.captureInitial(r, pl, data); err != nil {
+		return err
+	}
+	expected := p.expectedTimeline(r)
+	for _, en := range pl.entries {
+		if en.index < 0 || en.index >= len(expected)-1 {
+			return fmt.Errorf("missing independent timing for segment %d", en.index)
+		}
+		want := interval(expected, en.index)
+		if want <= 0 || math.Abs(en.duration-want) > time.Microsecond.Seconds() {
+			return fmt.Errorf("playlist duration for segment %d differs from expected timing", en.index)
+		}
+		// A complete independent timeline can supply future intervals. It
+		// cannot authorize rewriting any of the initially advertised prefix.
+		if en.index < len(r.InitialTimeline)-1 &&
+			math.Abs(en.duration-interval(r.InitialTimeline, en.index)) > time.Microsecond.Seconds() {
+			return fmt.Errorf("playlist changed initial duration for segment %d", en.index)
+		}
+	}
+	return nil
 }
 
 // LoadReference reads a prior hlsplay report and resolves its artifact paths.
@@ -618,7 +668,7 @@ func (p *player) captureInitial(r *Report, pl playlist, data []byte) error {
 		if en.index != i {
 			return fmt.Errorf("initial playlist index gap")
 		}
-		at += time.Duration(en.duration * float64(time.Second))
+		at += time.Duration(math.Round(en.duration * float64(time.Second)))
 		timeline = append(timeline, at)
 	}
 	if e := os.WriteFile(filepath.Join(p.c.Output, "initial-variant.private.m3u8"), data, 0600); e != nil {

@@ -92,6 +92,9 @@ func (s *Service) describeSearch(ctx context.Context, v *core.Viewer, d core.Dev
 			items = append(items, title)
 		}
 	}
+	if err := s.sortTitles(ctx, items, q); err != nil {
+		return frontend.SearchPage{}, err
+	}
 	offset := max(q.Offset, 0)
 	limit := q.Limit
 	if limit <= 0 {

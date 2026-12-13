@@ -29,3 +29,4 @@
 - Anime releases with dotted names, such as `Show.S01E01.1080p.BluRay`, are no longer rejected as a different episode; the half-episode check now only matches real halves like `01.5` (#1472, thanks natedoggio).
 - Every dropdown in the console now uses the same searchable picker, with a proper sheet on phones; the last plain browser dropdowns (library filters, Live TV drawers, Cluster setup, sign-in providers and more) are gone.
 - Local folders whose files are symlinks into an approved mount (for example an rclone mount used by Radarr or Sonarr) match Arr's titles again, so those files no longer fall back to slow, one-by-one probing over the mount (#1475, thanks drondeseries).
+- A plugin's integration now opens with its own description, the same way MDBList does, so an integration with no settings no longer opens to a bare switch. (#1478)

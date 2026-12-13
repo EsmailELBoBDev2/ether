@@ -1102,27 +1102,18 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 
 // A whole-file GET can only use a partial response if it covers every byte.
 func downloadResponseSize(resp *http.Response, src core.PlayableSource) (int64, error) {
-	size := resp.ContentLength
-	if resp.StatusCode == http.StatusPartialContent || resp.Header.Get("Content-Range") != "" {
-		hdr := resp.Header.Get("Content-Range")
-		total, err := parseContentRangeTotal(hdr)
-		if err != nil || total <= 0 || !strings.EqualFold(strings.TrimSpace(hdr), fmt.Sprintf("bytes 0-%d/%d", total-1, total)) {
-			return 0, errors.New("kindstream: download is incomplete")
-		}
-		encoding := resp.Header.Get("Content-Encoding")
-		if resp.Uncompressed || (encoding != "" && !strings.EqualFold(encoding, "identity")) ||
-			(size >= 0 && size != total) {
-			return 0, errors.New("kindstream: download is incomplete")
-		}
-		size = total
+	var knownSize int64
+	if !src.SizeApproximate {
+		knownSize = src.Size
 	}
-	if src.Size > 0 && !src.SizeApproximate {
-		if size > 0 && size != src.Size {
-			return 0, fmt.Errorf("kindstream: size mismatch: got %d bytes, want %d", size, src.Size)
+	plan, err := planHTTPResponse(resp, knownSize, 0, 0, completeResponse)
+	if err != nil {
+		if resp.ContentLength == 0 {
+			return 0, errEmptyDownload
 		}
-		size = src.Size
+		return 0, errors.New("kindstream: download is incomplete")
 	}
-	return size, nil
+	return plan.length, nil
 }
 
 func cacheDownload(ctx context.Context, cache *blobcache.Namespace, key string, r io.Reader, limit, size int64, digests expectedDigests, mime string) (blobcache.Ref, error) {

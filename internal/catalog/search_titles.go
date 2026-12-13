@@ -495,13 +495,7 @@ func searchNames(title, original, english string, alternatives []string) []strin
 }
 
 func appendSearchName(names []string, name string) []string {
-	if name == "" {
-		return names
-	}
-	fold := strings.Join(searchWords(name), " ")
-	if fold == "" || slices.ContainsFunc(names, func(existing string) bool {
-		return strings.Join(searchWords(existing), " ") == fold
-	}) {
+	if name == "" || slices.Contains(names, name) {
 		return names
 	}
 	return append(names, name)
@@ -1123,6 +1117,9 @@ func scoreName(q searchQuery, words []string, scratch *[]int) float64 {
 			continue
 		}
 		numeric := strings.IndexFunc(word, func(r rune) bool { return !unicode.IsDigit(r) }) < 0
+		if !numeric && len(q.words) == 1 {
+			continue
+		}
 		if !slices.ContainsFunc(words, func(nameWord string) bool {
 			return word == nameWord || (numeric && i == len(q.words)-1 && strings.HasPrefix(nameWord, word))
 		}) {
@@ -1226,7 +1223,7 @@ func scoreWords(q searchQuery, words []string, scratch *[]int) float64 {
 			switch {
 			case x == w:
 				c = 0
-			case strings.HasPrefix(x, w) && (!isSequelWord(w) || (last && unicode.IsDigit(wr[0]))):
+			case strings.HasPrefix(x, w) && (!isSequelWord(w) || len(qw) == 1 || (last && unicode.IsDigit(wr[0]))):
 				c = 0.03
 				if last {
 					c = 0

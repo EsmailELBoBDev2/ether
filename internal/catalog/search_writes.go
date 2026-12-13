@@ -230,11 +230,12 @@ func (c *Catalog) searchKeys(q searchQuery, wantMovie, wantShow bool, n int, sco
 		}
 	}
 	if scoped {
-		keys = ix.appendSubstringKeys(q, wantMovie, wantShow, keys, scores, baseVisible)
+		limit := len(keys) + searchMaxCandidates
+		keys = ix.appendSubstringKeys(q, wantMovie, wantShow, keys, scores, baseVisible, limit)
 		for _, segment := range st.fresh {
 			keys = segment.ix.appendSubstringKeys(q, wantMovie, wantShow, keys, scores, func(t uint32) bool {
 				return segmentVisible(segment, t)
-			})
+			}, limit)
 		}
 	}
 	return keys, scores, exact

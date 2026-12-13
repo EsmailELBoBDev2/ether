@@ -3,9 +3,11 @@ package transcode
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -128,7 +130,6 @@ func (m *Manager) probeSubRipWindow(ctx context.Context, input runSpec, index in
 		Duration string `json:"duration_time"`
 		Size     int    `json:"size,string"`
 		Pos      string `json:"pos"`
-		Data     string `json:"data"`
 	}
 	type result struct {
 		Packets []packet
@@ -140,33 +141,27 @@ func (m *Manager) probeSubRipWindow(ctx context.Context, input runSpec, index in
 			Start string `json:"start_time"`
 		}
 	}
-	probe := func(interval string, payload bool) (result, error) {
-		args := []string{"-v", "error", "-of", "json=compact=1", "-read_intervals", interval,
-			"-probesize", "5000000", "-analyzeduration", "2000000"}
-		entries := "packet=stream_index,pts_time,duration_time,size,pos"
-		if payload {
-			args = append(args, "-select_streams", strconv.Itoa(index), "-show_data")
-			entries += ",data"
-		}
-		args = append(args, "-show_entries", entries+":stream=index,codec_name:format=start_time")
+	probeArgs := func(args []string) []string {
+		args = append(args, "-probesize", "5000000", "-analyzeduration", "2000000")
 		args = append(args, inputSafetyArgs(input.Input, false)...)
 		args = append(args, httpInputArgs(input.Input, false)...)
 		args = appendInputHeaders(args, input.commandHeaders())
-		args = append(args, "-i", input.Input)
-
-		var data result
-		var stdout bytes.Buffer
-		var stderr tailWriter
-		if err := m.runner.Run(ctx, Command{Path: m.hardware().ffprobe, Args: args, Stdout: &boundedImageSubtitle{buf: &stdout}, Stderr: &stderr}); err != nil {
-			return data, err
-		}
-		if stderr.String() != "" {
-			return data, errors.New("subtitle probe reported an input error")
-		}
-		err := json.Unmarshal(stdout.Bytes(), &data)
-		return data, err
+		return append(args, "-i", input.Input)
 	}
-	timing, err := probe(startPoint+"%"+subtitleWindowSeconds(end+origin+padding), false)
+	const packetFields = "packet=stream_index,pts_time,duration_time,size,pos"
+	args := probeArgs([]string{"-v", "error", "-of", "json=compact=1",
+		"-read_intervals", startPoint + "%" + subtitleWindowSeconds(end+origin+padding),
+		"-show_entries", packetFields + ":stream=index,codec_name:format=start_time"})
+	var timing result
+	var stdout bytes.Buffer
+	var stderr tailWriter
+	if err := m.runner.Run(ctx, Command{Path: m.hardware().ffprobe, Args: args, Stdout: &boundedImageSubtitle{buf: &stdout}, Stderr: &stderr}); err != nil {
+		return nil, err
+	}
+	if stderr.String() != "" {
+		return nil, errors.New("subtitle probe reported an input error")
+	}
+	err := json.Unmarshal(stdout.Bytes(), &timing)
 	if err != nil {
 		return nil, err
 	}
@@ -194,38 +189,66 @@ func (m *Manager) probeSubRipWindow(ctx context.Context, input runSpec, index in
 	if len(expected) == 0 {
 		return nil, nil
 	}
-	payload, err := probe(startPoint+"%+#"+strconv.Itoa(len(expected)), true)
-	if err != nil {
+	// FFprobe reads the next selected packet before applying its packet
+	// count limit. Consume the flushed rows and cancel as soon as the last
+	// expected packet arrives, before a long subtitle gap can stall the read.
+	payloadCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	reader, writer := io.Pipe()
+	rows := csv.NewReader(io.LimitReader(reader, subtitleEntryMax))
+	rows.FieldsPerRecord = 6
+	done := make(chan error, 1)
+	var cues []subtitles.Cue
+	go func() {
+		defer reader.Close()
+		readPackets := func() error {
+			for _, want := range expected {
+				row, err := rows.Read()
+				if err != nil {
+					return err
+				}
+				if row[0] != strconv.Itoa(want.Index) || row[1] != want.PTS || row[2] != want.Duration ||
+					row[3] != strconv.Itoa(want.Size) || row[4] != want.Pos {
+					return errors.New("subtitle packet changed between reads")
+				}
+				start := parseSignedSeconds(want.PTS)
+				duration := parseSignedSeconds(want.Duration)
+				if start == nil || duration == nil || *duration <= 0 {
+					return errors.New("subtitle packet has no usable timing")
+				}
+				at := *start - origin
+				if at >= end || at+*duration <= seek {
+					continue
+				}
+				raw := probeExtradata(row[5])
+				if len(raw) != want.Size {
+					return errors.New("subtitle packet payload is incomplete")
+				}
+				body := strings.TrimSpace(subtitles.CleanCueText(strings.ReplaceAll(string(raw), "\r\n", "\n")))
+				if body != "" {
+					cues = append(cues, subtitles.Cue{Start: at, End: at + *duration, Text: body})
+				}
+			}
+			return nil
+		}
+		err := readPackets()
+		cancel()
+		done <- err
+	}()
+	args = probeArgs([]string{"-v", "error", "-of", "csv=p=0", "-select_streams", strconv.Itoa(index),
+		"-show_data", "-show_entries", packetFields + ",data",
+		"-read_intervals", startPoint + "%+#" + strconv.Itoa(len(expected))})
+	stderr = tailWriter{}
+	runErr := m.runner.Run(payloadCtx, Command{Path: m.hardware().ffprobe, Args: args, Stdout: writer, Stderr: &stderr})
+	writer.Close()
+	if err := <-done; err != nil {
+		return nil, errors.Join(err, runErr)
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if payload.Format.Start != timing.Format.Start || len(payload.Packets) != len(expected) ||
-		len(payload.Streams) != 1 || payload.Streams[0].Index != index || payload.Streams[0].Codec != "subrip" {
-		return nil, errors.New("subtitle probe changed between reads")
-	}
-	var cues []subtitles.Cue
-	for i, packet := range payload.Packets {
-		want := expected[i]
-		if packet.Index != want.Index || packet.Pos != want.Pos || packet.PTS != want.PTS ||
-			packet.Duration != want.Duration || packet.Size != want.Size {
-			return nil, errors.New("subtitle packet changed between reads")
-		}
-		start := parseSignedSeconds(packet.PTS)
-		duration := parseSignedSeconds(packet.Duration)
-		if start == nil || duration == nil || *duration <= 0 {
-			return nil, errors.New("subtitle packet has no usable timing")
-		}
-		at := *start - origin
-		if at >= end || at+*duration <= seek {
-			continue
-		}
-		raw := probeExtradata(packet.Data)
-		if len(raw) != packet.Size {
-			return nil, errors.New("subtitle packet payload is incomplete")
-		}
-		body := strings.TrimSpace(subtitles.CleanCueText(strings.ReplaceAll(string(raw), "\r\n", "\n")))
-		if body != "" {
-			cues = append(cues, subtitles.Cue{Start: at, End: at + *duration, Text: body})
-		}
+	if runErr != nil && !errors.Is(runErr, context.Canceled) || stderr.String() != "" {
+		return nil, errors.Join(errors.New("subtitle payload probe failed"), runErr)
 	}
 	return cues, nil
 }

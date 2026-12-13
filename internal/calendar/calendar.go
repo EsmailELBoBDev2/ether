@@ -307,8 +307,9 @@ func dateOf(t time.Time) time.Time {
 }
 
 type interest struct {
-	reasons map[string]bool
-	viewers map[int64]bool
+	reasons   map[string]bool
+	viewers   map[int64]bool
+	household bool
 	// collections is the Look Ahead collections listing a movie.
 	collections []string
 }
@@ -319,7 +320,9 @@ func (in *interest) add(viewer int64, reason string) {
 		in.viewers = map[int64]bool{}
 	}
 	in.reasons[reason] = true
-	if viewer != 0 {
+	if viewer == 0 {
+		in.household = true
+	} else {
 		in.viewers[viewer] = true
 	}
 }
@@ -526,7 +529,8 @@ type pick struct {
 // must share a genre with what the household follows and must not already
 // be on the calendar; "popular" takes the most popular regardless.
 func (s *Service) discoverMovies(ctx context.Context, q Query, from, until time.Time, shows, movies map[core.RatingKey]*interest) ([]pick, error) {
-	weeks := int(until.Sub(from).Hours()/(24*7)) + 1
+	const week = 7 * 24 * time.Hour
+	weeks := int((until.Sub(from) + week - 1) / week)
 	limit := weeks * 6
 	if q.Movies == "foryou" {
 		limit = weeks * 3
@@ -647,8 +651,8 @@ func (s *Service) taste(ctx context.Context, shows, movies map[core.RatingKey]*i
 }
 
 // entry turns a mirrored title into a calendar entry for the viewers in
-// scope it is for and allowed to see. Interest without viewers (Look Ahead,
-// taste, popular) is for everyone in scope.
+// scope it is for and allowed to see. Household interest includes everyone
+// in scope who is allowed to see the title.
 func (s *Service) entry(ctx context.Context, e catalog.ScheduleEntry, in *interest, scope map[int64]*core.User, q Query, now time.Time) (Entry, bool) {
 	if in == nil {
 		return Entry{}, false
@@ -656,7 +660,7 @@ func (s *Service) entry(ctx context.Context, e catalog.ScheduleEntry, in *intere
 	t := e.Title
 	var viewers []int64
 	for id, u := range scope {
-		if len(in.viewers) > 0 && !in.viewers[id] {
+		if !in.household && !in.viewers[id] {
 			continue
 		}
 		if s.o.Allowed(ctx, u, &t) {

@@ -122,7 +122,7 @@ func sameSeason(a, b map[int]core.EpisodeNumber, season int) bool {
 func (m *mapping) lookup(req core.SearchRequest, layout core.EpisodeLayout) core.ReleaseNumbering {
 	absolute := absoluteNumber(req)
 	canonical := core.EpisodeNumber{Season: req.Season, Episode: req.Episode}
-	out := core.ReleaseNumbering{}
+	out := core.ReleaseNumbering{PackTargetsKnown: len(m.packVeto[absolute]) > 0}
 	for _, scheme := range m.schemes {
 		n, ok := scheme[absolute]
 		if !ok || n == canonical || m.owners[n] != absolute {

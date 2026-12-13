@@ -43,6 +43,7 @@
 ## Live TV and DVR
 
 - A recording whose server lost its claim can no longer overwrite the copy another server is now recording, a recording whose airing was extended keeps going, and a brief account lookup error no longer cancels a recording.
+- Live TV playlists are answered straight away, with an empty live playlist while the first segment is still on its way, instead of making the player wait or returning an error.
 - A busy encoder is reported as busy without marking the channel's source as bad, and tuning retries on the buffered input.
 - Virtual channel schedules repeat on the channel's own calendar, and dated specials land on the right day.
 - The Vela guide never repeats a program when a channel is asked for twice, and notices when an episode title changes.

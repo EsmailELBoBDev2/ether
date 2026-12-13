@@ -2,7 +2,6 @@ package state
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -10,37 +9,13 @@ import (
 )
 
 func (s *State) explicitProgressAt(ctx context.Context, user int64, key core.RatingKey, w progressWrite) error {
-	skipResume := w.skipResume || s.shouldSkipResume(ctx, key)
 	return s.updateAt(ctx, user, []core.RatingKey{key}, w.at, func(cur *row, now time.Time) (bool, bool, []Event) {
-		if !w.at.IsZero() && now.Before(cur.watchAt) {
+		if !w.at.IsZero() && watchWriteStale(ctx, now, cur.watchAt) {
 			cur.skipSave = true
 			return false, false, nil
 		}
-		complete := w.state == "explicit-complete"
 		before := cur.ws.ViewOffset
-		if w.duration > 0 {
-			cur.ws.Duration = w.duration
-		}
-		switch w.state {
-		case "explicit-resume":
-			if skipResume {
-				cur.ws.ViewOffset = 0
-			} else {
-				cur.ws.ViewOffset = w.offset
-			}
-			cur.ws.LastViewedAt = now
-		case "explicit-complete":
-			cur.ws.ViewOffset = 0
-			cur.ws.ViewCount++
-			cur.ws.LastViewedAt = now
-		case "explicit-clear":
-			cur.ws.ViewOffset = 0
-		case "explicit-offline-clear":
-			cur.ws.ViewOffset = 0
-			cur.ws.ViewCount = 0
-		}
-		cur.ws.UpdatedAt = now
-		cur.watchAt = now
+		complete := reduceWatchAction(cur, w, now, s.ResumeAfter()).completed
 		ev := Event{Kind: EventProgress, UserID: user, Key: key, Offset: w.offset, HasOffset: !w.origin.TimelinePositionOmitted, Duration: cur.ws.Duration, Completed: complete, State: w.timelineState, At: now}
 		if complete {
 			ev.Fraction = 1
@@ -57,27 +32,9 @@ func (s *State) explicitProgressAt(ctx context.Context, user int64, key core.Rat
 		if ev.Duration > 0 {
 			ev.Fraction = min(float64(ev.Offset)/float64(ev.Duration), 1)
 		}
-		ev.ResumeSet, ev.Resume = !skipResume && cur.ws.ViewOffset != before, cur.ws.ViewOffset
+		ev.ResumeSet, ev.Resume = !w.skipResume && cur.ws.ViewOffset != before, cur.ws.ViewOffset
 		return false, false, []Event{ev}
 	})
-}
-
-// applyProgressChain retains completion events while coalescing held positions.
-func (s *State) applyProgressChain(ctx context.Context, k progressKey, w progressWrite) error {
-	if w.before != nil {
-		if err := s.applyProgressChain(ctx, k, *w.before); err != nil {
-			return err
-		}
-	}
-	// Retrying a partially flushed chain must not append the same history again.
-	if !w.at.IsZero() && strings.HasPrefix(w.state, "explicit-") {
-		var at int64
-		err := s.db.QueryRowContext(ctx, `SELECT watch_at FROM state_watch WHERE user_id=? AND rating_key=?`, k.user, int64(k.key)).Scan(&at)
-		if err == nil && !unixTime(at).Before(w.at) {
-			return nil
-		}
-	}
-	return s.progressAt(ctx, k.user, k.key, w)
 }
 
 // ApplyWatchMutation persists a decision already made by the caller's policy.

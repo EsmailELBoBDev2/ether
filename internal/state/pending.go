@@ -2,10 +2,8 @@ package state
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -20,7 +18,7 @@ const pendingCapacity = 4096
 
 type pendingWrite struct {
 	progress progressWrite
-	kind     string // progress, scrobble or unscrobble
+	kind     watchActionKind
 	seq      uint64
 }
 type pendingWrites struct {
@@ -52,26 +50,13 @@ func (p *pendingWrites) put(k progressKey, w pendingWrite) error {
 		p.s.log.Warn("state: pending watch writes full", "capacity", pendingCapacity)
 		return errors.New("state: pending watch writes full")
 	}
-	// A stale progress report cannot undo an outstanding terminal report.
-	if ok && w.kind == "progress" {
-		if old.kind != "progress" {
+	w.progress.kind = w.kind
+	if ok {
+		var keep bool
+		w.progress, keep = mergePendingWatch(old.progress, w.progress)
+		if !keep {
 			return nil
 		}
-		if strings.HasPrefix(w.progress.state, "explicit-") && strings.HasPrefix(old.progress.state, "explicit-") {
-			// Preserve committed intentions when a new play starts before the
-			// held completion reaches SQLite. Ordinary progress still coalesces.
-			w.progress = mergeProgress(old.progress, w.progress)
-		} else if old.progress.completes() && !w.progress.completes() {
-			return nil
-		}
-		if old.progress.state == "stopped" && w.progress.state != "stopped" && !w.progress.completes() {
-			return nil
-		}
-	}
-	if ok && w.kind != "progress" && old.kind == "progress" {
-		before := old.progress
-		before.before = nil
-		w.progress.before = &before
 	}
 	p.seq++
 	w.seq = p.seq
@@ -125,27 +110,7 @@ func (p *pendingWrites) next() (progressKey, pendingWrite, bool) {
 	return key, w, found
 }
 func (p *pendingWrites) apply(ctx context.Context, k progressKey, w pendingWrite) error {
-	ctx = WithOrigin(ctx, w.progress.origin)
-	if w.progress.before != nil {
-		var watchAt int64
-		err := p.s.db.QueryRowContext(ctx, `SELECT watch_at FROM state_watch WHERE user_id=? AND rating_key=?`, k.user, int64(k.key)).Scan(&watchAt)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if errors.Is(err, sql.ErrNoRows) || unixTime(watchAt).Before(w.progress.before.at) {
-			if err := p.s.applyProgressChain(ctx, k, *w.progress.before); err != nil {
-				return err
-			}
-		}
-	}
-	switch w.kind {
-	case "scrobble":
-		return p.s.scrobbleAt(ctx, k.user, k.key, w.progress.at)
-	case "unscrobble":
-		return p.s.unscrobbleAt(ctx, k.user, k.key, w.progress.at)
-	default:
-		return p.s.progressAt(ctx, k.user, k.key, w.progress)
-	}
+	return p.s.applyWatchChain(ctx, k, w.progress, true)
 }
 func (p *pendingWrites) remove(k progressKey, seq uint64) {
 	p.mu.Lock()
@@ -154,6 +119,31 @@ func (p *pendingWrites) remove(k progressKey, seq uint64) {
 		delete(p.entries, k)
 	}
 }
+
+// A producer can extend the chain while its former head is flushing.
+// Keep only the newer actions in the queue, leaving read snapshots intact.
+func (p *pendingWrites) acknowledge(k progressKey, applied pendingWrite) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	w, ok := p.entries[k]
+	if !ok {
+		return
+	}
+	if w.seq == applied.seq {
+		delete(p.entries, k)
+		return
+	}
+	actions := watchActions(w.progress.before, applied.progress.at)
+	var before *progressWrite
+	for i := len(actions) - 1; i >= 0; i-- {
+		action := *actions[i]
+		action.before = before
+		before = &action
+	}
+	w.progress.before = before
+	p.entries[k] = w
+}
+
 func (p *pendingWrites) run() {
 	defer close(p.done)
 	for {
@@ -170,7 +160,7 @@ func (p *pendingWrites) run() {
 		err := p.apply(ctx, k, w)
 		cancel()
 		if err == nil {
-			p.remove(k, w.seq)
+			p.acknowledge(k, w)
 			continue
 		}
 		if !store.IsWriteContention(err) {
@@ -216,82 +206,6 @@ func (p *pendingWrites) close(ctx context.Context) error {
 		}
 		p.remove(k, w.seq)
 	}
-}
-func overlayPending(ws core.WatchStatus, w pendingWrite, counted bool, watchAt time.Time, resumeAfter time.Duration) core.WatchStatus {
-	// A read racing a just-committed entry must not apply it twice.
-	if !watchAt.Before(w.progress.at) {
-		return ws
-	}
-	if w.progress.before != nil {
-		ws = overlayPending(ws, pendingWrite{kind: "progress", progress: *w.progress.before}, counted, watchAt, resumeAfter)
-	}
-	switch w.kind {
-	case "scrobble":
-		ws.ViewCount++
-		ws.ViewOffset = 0
-	case "unscrobble":
-		ws.ViewCount = 0
-		ws.ViewOffset = 0
-		ws.Reading = nil
-	default:
-		if strings.HasPrefix(w.progress.state, "explicit-") {
-			if w.progress.duration > 0 {
-				ws.Duration = w.progress.duration
-			}
-			switch w.progress.state {
-			case "explicit-resume":
-				if w.progress.skipResume {
-					ws.ViewOffset = 0
-				} else {
-					ws.ViewOffset = w.progress.offset
-				}
-				ws.LastViewedAt = w.progress.at
-			case "explicit-complete":
-				ws.ViewOffset = 0
-				ws.ViewCount++
-				ws.LastViewedAt = w.progress.at
-			case "explicit-clear":
-				ws.ViewOffset = 0
-			case "explicit-offline-clear":
-				ws.ViewOffset = 0
-				ws.ViewCount = 0
-			}
-			ws.UpdatedAt = w.progress.at
-			return ws
-		}
-		if w.progress.state == "progress" {
-			if !core.ResumeEligible(w.progress.offset, 0, resumeAfter, true) {
-				return ws
-			}
-			if w.progress.skipResume {
-				ws.ViewOffset = 0
-			} else {
-				ws.ViewOffset = w.progress.offset
-			}
-			break
-		}
-		if w.progress.duration > 0 {
-			ws.Duration = w.progress.duration
-		}
-		offset := max(w.progress.offset, 0)
-		switch {
-		case ws.Duration > 0 && offset >= time.Duration(WatchedThreshold*float64(ws.Duration)):
-			if !counted {
-				ws.ViewCount++
-			}
-			ws.ViewOffset = 0
-		case !w.progress.skipResume && w.progress.keepsEarlyResume(offset, ws.Duration, resumeAfter):
-		case w.progress.skipResume || notStartedWith(offset, ws.Duration, resumeAfter):
-			ws.ViewOffset = 0
-		default:
-			ws.ViewOffset = offset
-		}
-	}
-	ws.UpdatedAt = w.progress.at
-	if w.kind != "unscrobble" {
-		ws.LastViewedAt = w.progress.at
-	}
-	return ws
 }
 func sortPendingStatuses(statuses []core.WatchStatus) {
 	sort.SliceStable(statuses, func(i, j int) bool {

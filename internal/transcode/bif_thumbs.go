@@ -230,11 +230,11 @@ func (t *Thumbnails) ffmpegPath() string {
 
 // EnsureTrickplay implements core.TrickplayProvider.
 func (t *Thumbnails) EnsureTrickplay(_ context.Context, src core.TrickplaySource) {
-	if src.Info.Duration > core.TrickplayMaxDuration || src.Request != nil &&
-		(core.TrickplayCellCount(src.Info.Duration, t.interval) == 0 || !src.Request.ValidFor(src.Info.Duration)) {
+	if src.ReleaseID == "" || src.InputURL == "" || t.ffmpegPath() == "" || (len(src.Info.Streams) > 0 && src.Info.Video() == nil) {
 		return
 	}
-	if src.ReleaseID == "" || src.InputURL == "" || t.ffmpegPath() == "" || (len(src.Info.Streams) > 0 && src.Info.Video() == nil) {
+	if src.Info.Duration > core.TrickplayMaxDuration || src.Request != nil &&
+		(core.TrickplayCellCount(src.Info.Duration, t.interval) == 0 || !src.Request.ValidFor(src.Info.Duration)) {
 		return
 	}
 	t.mu.Lock()

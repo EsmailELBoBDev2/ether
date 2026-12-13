@@ -120,6 +120,9 @@ func (s *SharedStore) load(ctx context.Context) ([]byte, Status, error) {
 	if err = json.Unmarshal([]byte(status), &st); err != nil {
 		return nil, st, err
 	}
+	if st.State == "" {
+		st.State = "idle"
+	}
 	st.Paused = paused != 0
 	return []byte(doc), st, nil
 }

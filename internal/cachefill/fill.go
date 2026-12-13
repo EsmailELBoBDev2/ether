@@ -8,14 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/atomicfile"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/atomicfile"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -61,16 +62,18 @@ type Deps struct {
 	Logger    *slog.Logger
 }
 type Item struct {
-	Key         core.RatingKey `json:"key"`
-	Title       string         `json:"title"`
-	ReleaseID   string         `json:"releaseId"`
-	Size        int64          `json:"size"`
-	Complete    bool           `json:"complete"`
-	Reason      string         `json:"reason,omitempty"`
-	Score       float64        `json:"score,omitempty"`
-	StoredBytes int64          `json:"storedBytes"`
-	Updated     time.Time      `json:"updated"`
-	State       string         `json:"state,omitempty"` // cached | queued | failed
+	Key            core.RatingKey `json:"key"`
+	Title          string         `json:"title"`
+	ReleaseID      string         `json:"releaseId"`
+	Size           int64          `json:"size"`
+	Complete       bool           `json:"complete"`
+	Reason         string         `json:"reason,omitempty"`
+	Score          float64        `json:"score,omitempty"`
+	StoredBytes    int64          `json:"storedBytes"`
+	RequestedBytes int64          `json:"requestedBytes,omitempty"`
+	SourceBytes    int64          `json:"sourceBytes,omitempty"`
+	Updated        time.Time      `json:"updated"`
+	State          string         `json:"state,omitempty"` // cached | queued | failed
 }
 
 // failureBackoff is how long a title waits after its nth consecutive failed
@@ -173,83 +176,115 @@ func New(dir string, d Deps) (*Manager, error) {
 
 	return m, nil
 }
+
+type manifest struct {
+	Items  []Item `json:"items"`
+	Paused bool   `json:"paused"`
+}
+
+func wantsPrefix(reasons []string) bool { return slices.Contains(reasons, "watchlist") }
+
+func coverageBytes(sourceBytes int64, prefix bool) int64 {
+	if prefix {
+		return min(sourceBytes, 8<<20)
+	}
+	return sourceBytes
+}
+
+func (it Item) covers(prefix bool, stored int64) bool {
+	// Legacy manifests omit the source length and need a fresh coverage check.
+	return it.Complete && it.SourceBytes > 0 &&
+		it.RequestedBytes >= coverageBytes(it.SourceBytes, prefix) &&
+		it.StoredBytes > 0 && stored >= it.StoredBytes
+}
+
 func (m *Manager) Status() Status {
-	if m.deps.Shared != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		b, st, err := m.deps.Shared.load(ctx)
-		if err != nil {
-			return Status{State: "waiting", Message: "Shared preload database is unavailable"}
-		}
-		var doc struct {
-			Items []Item `json:"items"`
-		}
-		if json.Unmarshal(b, &doc) == nil {
-			st.Items = doc.Items
-		}
-		st.Ready, st.Allocated = 0, 0
-		sizes := m.releaseSizes()
-		for i := range st.Items {
-			it := &st.Items[i]
-			n := sizes(it.ReleaseID)
-			it.Complete = it.Complete && it.StoredBytes > 0 && n >= it.StoredBytes
-			st.Allocated += max(it.Size, n)
-			if it.Complete {
-				st.Ready++
-			}
-		}
-		applySelectionStates(st.Selection, itemStates(st.Items))
-		return st
+	if m.deps.Shared == nil {
+		return m.localStatus()
 	}
-	return m.localStatus()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	b, st, err := m.deps.Shared.load(ctx)
+	var doc manifest
+	if err != nil || (len(b) > 0 && json.Unmarshal(b, &doc) != nil) {
+		return Status{State: "waiting", Message: "Shared preload database is unavailable"}
+	}
+	return m.shelfStatus(st, doc.Items)
 }
 
-// itemStates normalizes each manifest entry and returns its state by title.
-func itemStates(items []Item) map[core.RatingKey]string {
-	states := make(map[core.RatingKey]string, len(items))
-	for i := range items {
-		it := &items[i]
-		switch {
-		case it.State == "failed":
-		case it.Complete:
-			it.State = "cached"
-		default:
-			it.State = "queued"
-		}
-		states[it.Key] = it.State
-	}
-	return states
-}
-
-func applySelectionStates(selection []Selection, states map[core.RatingKey]string) {
-	for i := range selection {
-		if state := states[selection[i].Key]; state != "" {
-			selection[i].State = state
-		} else {
-			selection[i].State = "queued"
-		}
-	}
-}
 func (m *Manager) localStatus() Status {
-	sizes := m.releaseSizes()
+	st, items := m.localSnapshot()
+	return m.shelfStatus(st, items)
+}
+
+func (m *Manager) localSnapshot() (Status, []Item) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s := m.status
-	s.Selection = append([]Selection(nil), s.Selection...)
-	s.Items = make([]Item, 0, len(m.items))
-	s.Ready = 0
-	s.Allocated = 0
+	items := make([]Item, 0, len(m.items))
 	for _, it := range m.items {
-		it.Complete = it.Complete && it.StoredBytes > 0 && sizes(it.ReleaseID) >= it.StoredBytes
-		s.Items = append(s.Items, it)
-		s.Allocated += max(it.Size, sizes(it.ReleaseID))
-		if it.Complete {
-			s.Ready++
+		items = append(items, it)
+	}
+	return m.status, items
+}
+
+func (m *Manager) shelfStatus(st Status, items []Item) Status {
+	// Only look up releases on the shelf. The cache can contain unrelated
+	// releases of any size, and status is read by the console on demand.
+	stored := make(map[string]int64, len(items))
+	for _, it := range items {
+		if _, seen := stored[it.ReleaseID]; !seen && it.ReleaseID != "" {
+			stored[it.ReleaseID] = m.deps.Cache.ReleaseBytes(it.ReleaseID)
 		}
 	}
-	sort.Slice(s.Items, func(i, j int) bool { return s.Items[i].Title < s.Items[j].Title })
-	applySelectionStates(s.Selection, itemStates(s.Items))
-	return s
+	return buildStatus(st, items, stored, m.deps.Config().KeepWarmTitles)
+}
+
+func buildStatus(st Status, items []Item, stored map[string]int64, keepWarm []core.RatingKey) Status {
+	pins := make(map[core.RatingKey]bool, len(keepWarm))
+	for _, key := range keepWarm {
+		pins[key] = true
+	}
+	st.Items = items
+	st.Ready, st.Allocated = 0, 0
+	st.Selection = append([]Selection(nil), st.Selection...)
+	byKey := make(map[core.RatingKey]Item, len(items))
+	for i := range items {
+		it := &items[i]
+		n := stored[it.ReleaseID]
+		byKey[it.Key] = *it
+		// Keep watchlist prefixes ready after their intent is acknowledged,
+		// unless the owner now requires the whole source.
+		prefix := it.RequestedBytes < it.SourceBytes && !pins[rootKey(it.Key)]
+		it.Complete = it.covers(prefix, n)
+		it.State = it.fillState(it.Complete)
+		st.Allocated += max(it.Size, n)
+		if it.Complete {
+			st.Ready++
+		}
+	}
+	for i := range st.Selection {
+		sel := &st.Selection[i]
+		it := byKey[sel.Key]
+		prefix := wantsPrefix(sel.ReasonCodes) && !pins[rootKey(sel.Key)]
+		sel.State = it.fillState(it.covers(prefix, stored[it.ReleaseID]))
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Title == items[j].Title {
+			return items[i].Key < items[j].Key
+		}
+		return items[i].Title < items[j].Title
+	})
+	return st
+}
+
+func (it Item) fillState(complete bool) string {
+	if it.State == "failed" {
+		return "failed"
+	}
+	if complete {
+		return "cached"
+	}
+	return "queued"
 }
 
 // Wake cancels an old-policy job before scheduling a pass with current settings.
@@ -374,24 +409,15 @@ func (m *Manager) allowed() error {
 func (m *Manager) save() error {
 	m.saveMu.Lock()
 	defer m.saveMu.Unlock()
-	m.mu.Lock()
-	items := make([]Item, 0, len(m.items))
-	for _, it := range m.items {
-		items = append(items, it)
-	}
-	paused := m.status.Paused
-	m.mu.Unlock()
-	b, err := json.Marshal(struct {
-		Items  []Item `json:"items"`
-		Paused bool   `json:"paused"`
-	}{items, paused})
+	st, items := m.localSnapshot()
+	b, err := json.Marshal(manifest{Items: items, Paused: st.Paused})
 	if err != nil {
 		return err
 	}
 	if m.deps.Shared != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return m.deps.Shared.save(ctx, b, m.localStatus())
+		return m.deps.Shared.save(ctx, b, st)
 	}
 	return atomicfile.Write(m.path, b, 0600)
 }
@@ -433,6 +459,7 @@ func (m *Manager) fail(key core.RatingKey, c candidate, cause error) error {
 	it.Reason = c.Reason
 	it.Score = c.Score
 	it.State = "failed"
+	it.Complete = false
 	it.Updated = time.Now()
 	if m.failed == nil {
 		m.failed = map[core.RatingKey]failure{}
@@ -441,7 +468,7 @@ func (m *Manager) fail(key core.RatingKey, c candidate, cause error) error {
 	var room roomError
 	if errors.As(cause, &room) {
 		f.need = room.need
-		f.watchlist = c.intent != nil
+		f.watchlist = wantsPrefix(c.ReasonCodes)
 	}
 	m.failed[key] = f
 	m.items[key] = it
@@ -594,13 +621,14 @@ func (m *Manager) pass(ctx context.Context) error {
 	attempts := 0
 	for _, candidate := range candidates {
 		title := candidate.Title
+		prefix := wantsPrefix(candidate.ReasonCodes)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		m.mu.Lock()
 		existing, ok := m.items[title.Key]
 		m.mu.Unlock()
-		if ok && existing.Complete && existing.StoredBytes > 0 && m.deps.Cache.ReleaseBytes(existing.ReleaseID) >= existing.StoredBytes {
+		if ok && existing.ReleaseID != "" && existing.covers(prefix, m.deps.Cache.ReleaseBytes(existing.ReleaseID)) {
 			if candidate.intent != nil {
 				m.finishIntent(ctx, *candidate.intent)
 			}
@@ -612,9 +640,8 @@ func (m *Manager) pass(ctx context.Context) error {
 		if waiting && m.deps.Now().Before(f.at.Add(failureBackoff(f.count))) {
 			continue
 		}
-		// A watchlist event changes a full-source fill into a small prefix fill.
-		// Its old reservation is not evidence that the new job cannot fit.
-		if f.watchlist != (candidate.intent != nil) {
+		// A reservation failure only applies to the coverage it was sized for.
+		if f.watchlist != prefix {
 			f.need = 0
 		}
 		// Resolving searches indexers and may grab an NZB. Skip a title that
@@ -715,13 +742,9 @@ func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title,
 	if err != nil {
 		return err
 	}
-	size := src.Size()
 	defer src.Close()
-	for _, reason := range shelf.ReasonCodes {
-		if reason == "watchlist" {
-			size = min(size, int64(8<<20))
-		}
-	}
+	sourceBytes := src.Size()
+	size := coverageBytes(sourceBytes, wantsPrefix(shelf.ReasonCodes))
 	if size <= 0 {
 		return errors.New("source size unknown")
 	}
@@ -748,7 +771,7 @@ func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title,
 	if err := m.pin(res.Release.ID, true); err != nil {
 		return err
 	}
-	it := Item{Key: title.Key, Title: displayTitle(*title), ReleaseID: res.Release.ID, Size: reservation, Updated: time.Now(), State: "queued"}
+	it := Item{Key: title.Key, Title: displayTitle(*title), ReleaseID: res.Release.ID, Size: reservation, RequestedBytes: size, SourceBytes: sourceBytes, Updated: time.Now(), State: "queued"}
 	m.mu.Lock()
 	m.items[title.Key] = it
 	m.status.Size = size
@@ -883,10 +906,7 @@ func (m *Manager) loadDocument(b []byte) error {
 	if len(b) == 0 {
 		return nil
 	}
-	var doc struct {
-		Items  []Item `json:"items"`
-		Paused bool   `json:"paused"`
-	}
+	var doc manifest
 	if err := json.Unmarshal(b, &doc); err != nil {
 		return fmt.Errorf("invalid preload manifest: %w", err)
 	}
@@ -902,14 +922,6 @@ func (m *Manager) loadDocument(b []byte) error {
 		m.status.Paused = doc.Paused
 	}
 	return nil
-}
-
-func (m *Manager) releaseSizes() func(string) int64 {
-	if c, ok := m.deps.Cache.(core.ReleaseSizeSource); ok {
-		sizes := c.ReleaseSizes()
-		return func(id string) int64 { return sizes[id] }
-	}
-	return m.deps.Cache.ReleaseBytes
 }
 
 func keptWarm(cfg config.Cache, k core.RatingKey) bool {

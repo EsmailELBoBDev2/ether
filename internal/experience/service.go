@@ -2435,7 +2435,7 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 			sub := s.sanitizePluginLibraryQuery(ctx, scope, q)
 			return s.searchPluginLibraryPage(ctx, v, scope, query, sub)
 		}
-		ctx = s.withArrLibraryScope(ctx, v, q.SearchView)
+		ctx = core.WithScopedSearch(s.withArrLibraryScope(ctx, v, q.SearchView))
 	}
 	var types []core.MediaType
 	show := false

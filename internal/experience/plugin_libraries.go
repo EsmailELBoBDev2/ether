@@ -1893,6 +1893,7 @@ func (s *Service) searchPluginLibraryPage(ctx context.Context, v *core.User, lib
 		}
 	}
 	filtered = mergeRankedSearchTitles(filtered, peopleTitles)
+	confident := namesTitle(query, filtered) || (len(filtered) > 0 && filtered[0].SearchScore >= pluginNamedScore)
 	if q.Sort.IsLastViewed() {
 		s.sortTitlesByLastViewed(ctx, v, filtered, q.Desc)
 	} else if err := s.sortTitles(ctx, filtered, q); err != nil {
@@ -1905,7 +1906,7 @@ func (s *Service) searchPluginLibraryPage(ctx context.Context, v *core.User, lib
 	if q.AdjacentTo != 0 || q.StartAt != 0 {
 		page.Page, err = slicePluginTitles(filtered, q)
 	}
-	return page, namesTitle(query, filtered) || (len(filtered) > 0 && filtered[0].SearchScore >= pluginNamedScore), err
+	return page, confident, err
 }
 
 func (s *Service) filterPluginTitles(ctx context.Context, v *core.User, items []core.Title, q frontend.ItemQuery) ([]core.Title, error) {

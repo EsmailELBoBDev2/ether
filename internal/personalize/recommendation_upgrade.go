@@ -75,7 +75,7 @@ func (o Options) UpgradeRecommendationHistory(ctx context.Context) error {
 		}
 	case errors.Is(err, sql.ErrNoRows):
 		now := o.Now().In(s.loc)
-		cursor.From = max(dayOf(now.AddDate(0, 0, -89), s.loc), dayOf(now.Add(-o.Retention), s.loc))
+		cursor.From = max(shiftCalendarDay(dayOf(now, s.loc), -89), dayOf(now.Add(-o.Retention), s.loc))
 		cursor.Until, cursor.End = dayOf(now, s.loc), ms(now)
 		// An already recording installation has authoritative counters from
 		// its earliest recorded day onward, including on an imported image.
@@ -87,8 +87,8 @@ func (o Options) UpgradeRecommendationHistory(ctx context.Context) error {
 			return err
 		}
 		if first.Valid && int(first.Int64) <= cursor.Until {
-			before := dayTime(int(first.Int64), s.loc)
-			cursor.Until, cursor.End = dayOf(before.AddDate(0, 0, -1), s.loc), ms(before)-1
+			firstDay := int(first.Int64)
+			cursor.Until, cursor.End = shiftCalendarDay(firstDay, -1), ms(calendarDayStart(firstDay, s.loc))-1
 		}
 	default:
 		return err
@@ -244,7 +244,7 @@ func backfillRecommendationTitles(ctx context.Context, tx *sql.Tx, c *recommenda
 
 func (s *sqlStore) backfillRecommendationPlays(ctx context.Context, tx *sql.Tx, c *recommendationHistoryCursor) (int, error) {
 	at, id := c.At, c.ID
-	if from := ms(dayTime(c.From, s.loc)); at < from {
+	if from := ms(calendarDayStart(c.From, s.loc)); at < from {
 		at, id = from-1, math.MaxInt64
 	}
 	page, err := recommendationHistoryPage(ctx, tx, `SELECT id,user_id,item_key,hub_id,kind,started_at,duration_ms,start_fraction,max_fraction,completed

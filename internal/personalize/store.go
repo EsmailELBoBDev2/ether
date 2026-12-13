@@ -117,6 +117,28 @@ func dayTime(d int, loc *time.Location) time.Time {
 	return time.Date(d/10000, time.Month(d/100%100), d%100, 0, 0, 0, 0, loc)
 }
 
+func shiftCalendarDay(day, delta int) int {
+	return dayOf(dayTime(day, time.UTC).AddDate(0, 0, delta), time.UTC)
+}
+
+// calendarDayStart finds the first instant of a civil date, or the next
+// representable date if the entire day was skipped.
+func calendarDayStart(day int, loc *time.Location) time.Time {
+	date := dayTime(day, time.UTC)
+	for t := date.Add(-48 * time.Hour).In(loc); ; {
+		_, offset := t.Zone()
+		candidate := date.Add(-time.Duration(offset) * time.Second)
+		if candidate.Before(t) {
+			candidate = t
+		}
+		_, next := t.ZoneBounds()
+		if next.IsZero() || candidate.Before(next) {
+			return candidate
+		}
+		t = next
+	}
+}
+
 // ---- impressions -----------------------------------------------------------
 
 type rowAgg struct {

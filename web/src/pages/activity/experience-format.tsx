@@ -164,6 +164,9 @@ export function decisionLabel(decision: string): string {
  */
 export function failedReason(reason: string): string {
   if (!reason.trim()) return t("Left before the picture appeared");
+  if (reason.includes("The graphics processor cannot keep this video playing right now.")) {
+    return t("The graphics processor cannot keep this video playing right now.");
+  }
   const noVersion = /^No playable version found(?:\. Search results \((\d+)\))?(?=\.|$)/.exec(
     reason,
   );

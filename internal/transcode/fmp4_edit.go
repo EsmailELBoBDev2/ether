@@ -527,12 +527,13 @@ type clockScope struct{ track, from int }
 type fmp4Init struct {
 	path, input string
 	seq         int
+	height      int
 	reset       bool // a replacement required a new clock
 }
 
 func (s *Session) canChangeClockLocked(r *run, c clockScope) bool {
 	init := s.fmp4Inits[c]
-	if init.path == "" || init.input == r.spec.Input {
+	if init.path == "" || (init.input == r.spec.Input && !s.capacityClockChangeLocked(r, c)) {
 		return false
 	}
 	// A seek may restart before media the player already holds. Only adopt a
@@ -545,10 +546,19 @@ func (s *Session) canChangeClockLocked(r *run, c clockScope) bool {
 	return true
 }
 
-func prepareRunClock(r *run, retained map[string]trackEdit, path string, canChange bool) error {
-	err := prepareRunEditsForPath(r, retained, path)
-	if !canChange || !errors.Is(err, errFMP4Timescale) {
-		return err
+func (s *Session) capacityClockChangeLocked(r *run, c clockScope) bool {
+	init := s.fmp4Inits[c]
+	return init.path != "" && init.height > 0 && r.spec.Decision.Reason == lowerQualityForCapacity &&
+		init.height != r.spec.hardwareLoad().height
+}
+
+func prepareRunClock(r *run, retained map[string]trackEdit, path string, canChange, qualityChanged bool) error {
+	var err error
+	if !canChange || !qualityChanged {
+		err = prepareRunEditsForPath(r, retained, path)
+		if !canChange || !errors.Is(err, errFMP4Timescale) {
+			return err
+		}
 	}
 	if err := prepareRunEditsForPath(r, nil, path); err != nil {
 		return err
@@ -556,7 +566,10 @@ func prepareRunClock(r *run, retained map[string]trackEdit, path string, canChan
 	for handler := range retained {
 		if _, ok := r.edits.own[handler]; !ok {
 			r.edits = nil
-			return err
+			if err != nil {
+				return err
+			}
+			return errors.New("fmp4: a quality change requires a complete init")
 		}
 	}
 	r.edits.newClock = true
@@ -597,8 +610,9 @@ func (s *Session) moveOntoRetained(r *run, path string) error {
 		s.mu.Lock()
 		scope, retained := s.clockLocked(r.startSeg, runTrack(s, r))
 		canChange := s.canChangeClockLocked(r, scope)
+		qualityChanged := s.capacityClockChangeLocked(r, scope)
 		s.mu.Unlock()
-		if err := prepareRunClock(r, retained, path, canChange); err != nil {
+		if err := prepareRunClock(r, retained, path, canChange, qualityChanged); err != nil {
 			return err
 		}
 	}
@@ -612,7 +626,7 @@ func (s *Session) moveOntoRetainedLocked(r *run, t int, path string) error {
 	}
 	if r.edits == nil || !r.edits.ready {
 		scope, retained := s.clockLocked(r.startSeg, t)
-		if err := prepareRunClock(r, retained, path, s.canChangeClockLocked(r, scope)); err != nil {
+		if err := prepareRunClock(r, retained, path, s.canChangeClockLocked(r, scope), s.capacityClockChangeLocked(r, scope)); err != nil {
 			return err
 		}
 	}
@@ -684,7 +698,7 @@ func (s *Session) holdInitEditsLocked(r *run, t int, rel string) error {
 		s.fmp4Inits = map[clockScope]fmp4Init{}
 	}
 	if s.fmp4Inits[c].path == "" || newClock {
-		s.fmp4Inits[c] = fmp4Init{path: rel, input: r.spec.Input, seq: r.seq, reset: newClock}
+		s.fmp4Inits[c] = fmp4Init{path: rel, input: r.spec.Input, seq: r.seq, height: r.spec.hardwareLoad().height, reset: newClock}
 		if s.fmp4InitVersions == nil {
 			s.fmp4InitVersions = map[clockScope]string{}
 		}

@@ -188,7 +188,7 @@ func (s *Session) retryQSVLocked(r *run) bool {
 	}
 	s.qsvRetries[key] = qsvRetry{codec: r.spec.Decision.VideoCodec, quality: r.spec.Rate.Quality, mode: next}
 	s.log.Warn("QSV parameter failure; retrying rate control", "encoder", enc, "from", current, "mode", next)
-	if err := s.startRunForLocked(r.startSeg, r.spec.BigProbe, "QSV rate control retry"); err != nil {
+	if err := s.retryRunHardwareLocked(r.startSeg, r.spec.BigProbe, "QSV rate control retry"); err != nil {
 		s.failErr = err
 	}
 	return true

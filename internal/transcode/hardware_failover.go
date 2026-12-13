@@ -1,8 +1,10 @@
 package transcode
 
 import (
+	"errors"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,11 +79,22 @@ func (m *Manager) hardwareAvailable(c Command) bool {
 }
 
 func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, failed map[hardwareRoute]bool, session string, prepare func(*runSpec, *hardwareState)) (*hardwareState, runSpec) {
+	return m.pickRunHardware(root, original, failed, session, prepare, nil)
+}
+
+func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed map[hardwareRoute]bool, session string, prepare func(*runSpec, *hardwareState), contended *bool) (*hardwareState, runSpec) {
 	if !original.Decision.EncodesVideo(original.Info) {
 		return root, original
 	}
 	var hybrid *runSpec
-	for i, st := range root.devices() {
+	devices := root.devices()
+	if held := original.hardwareReservation; held != nil {
+		if i := slices.IndexFunc(devices, func(st *hardwareState) bool { return routeFor(st.hw) == held.route }); i > 0 {
+			copy(devices[1:i+1], devices[:i])
+			devices[0] = root.alternatives[i-1]
+		}
+	}
+	for _, st := range devices {
 		if failed[routeFor(st.hw)] {
 			continue
 		}
@@ -97,12 +110,12 @@ func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, faile
 		}
 		encoder, _ := spec.videoEncoder()
 		load := spec.hardwareLoad()
-		cmd := Command{Args: []string{"-c:v", encoder}, hardwareDevice: spec.Accel.Device, hardwareLoad: load}
+		cmd := Command{Args: []string{"-c:v", encoder}, hardwareDevice: spec.Accel.Device, hardwareLoad: load, hardwareReservation: spec.hardwareReservation}
 		// Check encode capacity before queuing source-specific decode probes.
-		if !m.hardwareAvailable(cmd) {
+		if !m.hardwareAvailable(cmd) && contended == nil {
 			continue
 		}
-		alternate := i != 0 || len(failed) != 0
+		alternate := st != root || len(failed) != 0
 		if alternate && !spec.SoftwareDecode {
 			if cache, ok := spec.Features.decode.(*decodeProbeCache); ok {
 				cache.supportsWithin(spec.Accel, spec.Info.Video(), 300*time.Millisecond)
@@ -117,13 +130,25 @@ func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, faile
 			continue
 		}
 		cmd.Args = append(plan.inputArgs, cmd.Args...)
-		if m.checkVAAPIToneFor(st, spec, session) != nil {
+		if err := m.checkVAAPIToneFor(st, spec, session); err != nil {
+			if contended != nil && errors.Is(err, ErrVAAPIToneCapacity) {
+				available, full := m.runner.(hardwareRunner).gate.availability(cmd)
+				*contended = *contended || available || full
+			}
 			continue
 		}
-		if m.hardwareAvailable(cmd) {
+		var available bool
+		if contended != nil {
+			var full bool
+			available, full = m.runner.(hardwareRunner).gate.availability(cmd)
+			*contended = *contended || full
+		} else {
+			available = m.hardwareAvailable(cmd)
+		}
+		if available {
 			return st, spec
 		}
-		if i == 0 && cmd.hardwareLoad.amdUHDDecode {
+		if st == root && cmd.hardwareLoad.amdUHDDecode {
 			cmd.hardwareLoad.amdUHDDecode = false
 			spec.SoftwareDecode = true
 			if m.hardwareAvailable(cmd) && graphFailure(spec) == nil {

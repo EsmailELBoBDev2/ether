@@ -466,10 +466,19 @@ func (s *Session) startRunLocked(seg int, bigProbe bool) error {
 }
 
 func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProbe, demand bool) error {
-	return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, nil)
+	return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, false, nil, nil)
 }
 
-func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, demand bool, busy map[hardwareRoute]bool) error {
+func (s *Session) retryRunHardwareLocked(seg int, bigProbe bool, reason string) error {
+	s.traceCause = reason
+	err := s.startRunAttemptLocked(context.Background(), seg, bigProbe, false, true, nil, nil)
+	if err == errStartSuperseded {
+		return nil
+	}
+	return err
+}
+
+func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, demand, hardwareRecovery bool, busy map[hardwareRoute]bool, capacityBusy map[continuationAttempt]bool) error {
 	runRequested := time.Now()
 	s.liveRecovering = false
 	cause := s.traceCause
@@ -491,7 +500,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		s.inputFailed = true
 		return errSessionExhausted
 	}
-	if errors.Is(s.failErr, errHardwareDevice) {
+	if errors.Is(s.failErr, errHardwareDevice) || errors.Is(s.failErr, errNoContinuation) {
 		return s.failErr
 	}
 	if s.inputFailed {
@@ -597,6 +606,11 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		accel = core.HWAccel{Name: AccelNone}
 	}
 	rp := s.runPlanLocked(seg)
+	if d, ok := s.capacityDecisions[s.wantTrack]; ok && rp.decision.EncodesVideo(s.info) {
+		rp.decision.MaxHeight = minPositive(rp.decision.MaxHeight, d.MaxHeight)
+		rp.decision.BitrateKbps = minPositive(rp.decision.BitrateKbps, d.BitrateKbps)
+		rp.decision.Reason, rp.rate = d.Reason, rateControl{}
+	}
 	s.prepareRTXRunLocked(&rp, seg)
 	if (s.softSubtitleStream != nil || len(s.textSubtitleStreams) > 0) && enhancementSelected(rp.decision) {
 		// The native enhancement process cannot expose a second output from
@@ -716,6 +730,10 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		spec.PictureCrop = s.inputCrop
 	}
 	preferredHW := hw
+	hardwareRecovery = hardwareRecovery || s.forceCPU || len(s.gpuFailover.failed) != 0
+	if hardwareRecovery {
+		s.releaseContinuationLocked()
+	}
 	if !s.forceCPU && !enhancementSelected(spec.Decision) {
 		failed := maps.Clone(s.gpuFailover.failed)
 		if len(busy) > 0 {
@@ -724,7 +742,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			}
 			maps.Copy(failed, busy)
 		}
-		hw, spec = s.m.selectRunHardware(hw, spec, failed, s.id, func(spec *runSpec, st *hardwareState) {
+		prepare := func(spec *runSpec, st *hardwareState) {
 			spec.Features = s.featuresForLocked(st)
 			if retry := s.qsvRetries[routeFor(st.hw)]; spec.Decision.VideoCodec == retry.codec && spec.Rate.Quality == retry.quality {
 				spec.QSVMode = retry.mode
@@ -736,7 +754,32 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 				spec.SoftwareDecode = true
 			}
 			s.m.guardDecode(spec, s.releaseID)
-		})
+		}
+
+		if s.managedContinuation && !hardwareRecovery && spec.Decision.EncodesVideo(s.info) {
+			spec.hardwareReservation = s.continuation
+			// DASH and Matroska clients retain a static representation/header
+			// after publication. Route recovery can keep that format.
+			smaller := !s.isDASH() && s.container != ContainerMatroska
+			var err error
+			hw, spec, err = s.m.reserveContinuation(ctx, hw, spec, capacityBusy, s.id, smaller, prepare)
+			if err != nil {
+				if errors.Is(err, errNoContinuation) {
+					s.releaseContinuationLocked()
+					s.failErr = err
+					if s.playbackDelivered {
+						s.notifyCapacityFailureLocked(seg, err)
+					}
+				}
+				return err
+			}
+			if s.continuation != spec.hardwareReservation {
+				s.releaseContinuationLocked()
+				s.continuation = spec.hardwareReservation
+			}
+		} else {
+			hw, spec = s.m.selectRunHardware(hw, spec, failed, s.id, prepare)
+		}
 		if spec.Accel.Name == AccelNone && s.gpuFailover.softwareToneOnly {
 			spec.Features.softwareToneMapOnly = true
 		}
@@ -1108,7 +1151,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}()
 		start := func() (Process, error) {
 			return startHardwareCommand(launchCtx, s.m.runner, Command{Path: runHW.ffmpeg, Args: args, Dir: runDir, Stdout: stdout,
-				hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device, hardwareTry: true, hardwareWait: &hardwareWait,
+				hardwareReservation: spec.hardwareReservation, hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device, hardwareTry: true, hardwareWait: &hardwareWait,
 				hardwareRejectedParameters: func() bool { return safeHardwareParameterRetry(spec, r.stderr.String()) },
 				Stderr:                     spec.Features.vaapiVulkan.watch(args, stderr), Background: !s.liveInput && !spec.Decision.EncodesVideo(s.info)})
 		}
@@ -1165,11 +1208,20 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 		if err != nil && spec.usesHW() && ctx.Err() == nil {
 			switch {
+			case spec.hardwareReservation != nil && errors.Is(err, errHardwareCoolingDown):
+				hardwareRecovery = true
 			case errors.Is(err, errHardwareCapacity), errors.Is(err, ErrVAAPIToneCapacity):
-				if busy == nil {
-					busy = make(map[hardwareRoute]bool)
+				if spec.hardwareReservation != nil {
+					if capacityBusy == nil {
+						capacityBusy = make(map[continuationAttempt]bool)
+					}
+					capacityBusy[continuationAttempt{routeFor(spec.Accel), spec.hardwareLoad().height}] = true
+				} else {
+					if busy == nil {
+						busy = make(map[hardwareRoute]bool)
+					}
+					busy[routeFor(spec.Accel)] = true
 				}
-				busy[routeFor(spec.Accel)] = true
 			case launchAttempted:
 				s.gpuFailover.reject(spec.Accel, "graphics processor could not start")
 			default:
@@ -1177,13 +1229,27 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 				return fmt.Errorf("transcode: start ffmpeg: %w", err)
 			}
 			s.traceCause = "hardware startup fallback"
-			return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, busy)
+			return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, busy, capacityBusy)
 		}
 		if err != nil {
 			s.noteEncoder(false, args)
 			return fmt.Errorf("transcode: start ffmpeg: %w", err)
 		}
 		return errors.New("transcode: runner returned no process")
+	}
+	if spec.Decision.MaxHeight != rp.decision.MaxHeight && spec.Decision.Reason == lowerQualityForCapacity {
+		if s.capacityDecisions == nil {
+			s.capacityDecisions = make(map[int]core.Decision)
+		}
+		s.capacityDecisions[s.wantTrack] = spec.Decision
+		if seg > 0 && s.container == ContainerMPEGTS {
+			if s.liveDiscontinuities == nil {
+				s.liveDiscontinuities = make(map[int]bool)
+			}
+			s.liveDiscontinuities[seg] = true
+			s.playlist = nil
+		}
+		s.log.Info(lowerQualityForCapacity, "segment", seg, "height", spec.Decision.MaxHeight)
 	}
 	if r.rtx {
 		s.decision.Enhancement = spec.Decision.Enhancement

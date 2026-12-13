@@ -83,6 +83,14 @@ type remoteDeliveryMeter struct {
 	lastBufEv    int
 }
 
+// Flush forwards an HTTP flush to the response. It does not close the
+// meter window; flush(now) does that.
+func (rm *remoteDeliveryMeter) Flush() {
+	if f, ok := rm.w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
 func (rm *remoteDeliveryMeter) Write(p []byte) (int, error) {
 	rm.tcp.Begin(rm.ctx)
 	if rm.windowB > 0 && (rm.lastWriteDur >= 5*time.Millisecond || rm.sinceSample >= directSampleBytes) {
@@ -1066,8 +1074,10 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			}
 			if err == nil && flushFirst {
 				flushFirst = false
-				if f, ok := w.(http.Flusher); ok {
-					f.Flush()
+				if written < length {
+					if f, ok := w.(http.Flusher); ok {
+						f.Flush()
+					}
 				}
 			}
 			if err != nil {

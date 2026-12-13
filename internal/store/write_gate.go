@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -155,12 +157,26 @@ var (
 // DSN names. In-memory databases are private to their connection and
 // ungated.
 func gateFor(dsn string) *writeGate {
-	if strings.Contains(dsn, ":memory:") || strings.Contains(dsn, "mode=memory") {
+	path, params, _ := strings.Cut(dsn, "?")
+	if uri, ok := strings.CutPrefix(path, "file:"); ok {
+		options, _ := url.ParseQuery(params)
+		if options.Get("mode") == "memory" {
+			return nil
+		}
+		// SQLite decodes the path in a file URI and accepts localhost.
+		if strings.HasPrefix(uri, "//localhost/") {
+			uri = strings.TrimPrefix(uri, "//localhost")
+		}
+		if decoded, err := url.PathUnescape(uri); err == nil {
+			uri = decoded
+		}
+		path = uri
+	}
+	if path == "" || path == ":memory:" {
 		return nil
 	}
-	path := strings.TrimPrefix(dsn, "file:")
-	if i := strings.IndexByte(path, '?'); i >= 0 {
-		path = path[:i]
+	if abs, err := filepath.Abs(filepath.FromSlash(path)); err == nil {
+		path = abs
 	}
 	gatesMu.Lock()
 	defer gatesMu.Unlock()
@@ -459,31 +475,9 @@ func ReadWriteGateHolds() WriteGateHolds {
 	return writeGateHolds.s
 }
 
-// writes reports whether a statement modifies the database (and so takes
-// SQLite's write lock outside a transaction). PASSIVE checkpoints run beside
-// writers. Our canonical TRUNCATE statement takes SQLite's writer lock, so it
-// must use the same admission as writers; otherwise a writer can hold the Go
-// gate while its underlying BEGIN fails behind an untracked checkpoint.
+// writes reports whether SQL takes SQLite's writer gate.
 func writes(query string) bool {
-	q := strings.TrimLeft(query, " \t\r\n(")
-	if len(q) < 6 {
-		return false
-	}
-	if strings.HasPrefix(strings.ToUpper(q[:5]), "DROP ") {
-		return true
-	}
-	switch strings.ToUpper(q[:6]) {
-	case "INSERT", "UPDATE", "DELETE", "REPLAC", "CREATE", "ANALYZ", "ALTER ":
-		return true
-	case "PRAGMA":
-		return strings.EqualFold(strings.TrimSuffix(strings.Join(strings.Fields(q), " "), ";"), "PRAGMA wal_checkpoint(TRUNCATE)")
-	}
-	// WITH ... INSERT/UPDATE/DELETE and the like.
-	if strings.EqualFold(q[:4], "WITH") {
-		u := strings.ToUpper(q)
-		return strings.Contains(u, "INSERT ") || strings.Contains(u, "UPDATE ") || strings.Contains(u, "DELETE ")
-	}
-	return false
+	return classifySQL(query, false)&sqliteWriter != 0
 }
 
 // gatedTx releases the gate when its transaction ends.

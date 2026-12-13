@@ -21,9 +21,12 @@ type Continue struct {
 	// walk's shows) in one batch for the rest of the request.
 	PrefetchTitles func(context.Context, []core.RatingKey)
 
-	Filter       func(context.Context, *core.User, []core.Title) []core.Title
-	State        core.State
-	EpisodeOrder interface {
+	Filter func(context.Context, *core.User, []core.Title) []core.Title
+	// libraryScoped marks the library-scoped shelf (WithoutFilter): it shows
+	// every resume, including titles removed from the personal row.
+	libraryScoped bool
+	State         core.State
+	EpisodeOrder  interface {
 		Grouped(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
 	}
 	Now           func() time.Time
@@ -483,7 +486,7 @@ func (c Continue) finishCandidates(ctx context.Context, viewer *core.User, t cor
 	if filtered {
 		if c.Filter != nil {
 			out = c.Filter(ctx, viewer, out)
-		} else {
+		} else if !c.libraryScoped {
 			out, _ = c.filterHidden(ctx, viewer, out)
 		}
 	}
@@ -518,8 +521,10 @@ func (c Continue) Shelf(ctx context.Context, viewer *core.User, kind core.MediaT
 }
 
 // WithoutFilter returns a copy with the personal filter disabled (the
-// library-scoped shelf path). Persisted removals still apply.
+// library-scoped shelf path). Titles removed from the personal row stay on
+// this shelf.
 func (c Continue) WithoutFilter() frontend.Continue {
 	c.Filter = nil
+	c.libraryScoped = true
 	return c
 }

@@ -18,6 +18,7 @@ const pendingCapacity = 4096
 
 type pendingWrite struct {
 	progress progressWrite
+	received time.Time
 	kind     watchActionKind
 	seq      uint64
 }
@@ -39,23 +40,27 @@ func newPendingWrites(s *State) *pendingWrites {
 	go p.run()
 	return p
 }
-func (p *pendingWrites) put(k progressKey, w pendingWrite) error {
+func (p *pendingWrites) put(k progressKey, w pendingWrite) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
-		return errors.New("state: pending writes closed")
+		return false, errors.New("state: pending writes closed")
 	}
 	old, ok := p.entries[k]
 	if !ok && len(p.entries) >= pendingCapacity {
 		p.s.log.Warn("state: pending watch writes full", "capacity", pendingCapacity)
-		return errors.New("state: pending watch writes full")
+		return false, errors.New("state: pending watch writes full")
 	}
 	w.progress.kind = w.kind
+	w.received = w.progress.at
 	if ok {
+		if w.received.Before(old.received) {
+			return false, nil
+		}
 		var keep bool
-		w.progress, keep = mergePendingWatch(old.progress, w.progress)
+		w.progress, keep = mergePendingWatch(old.progress, w.progress, p.s.ResumeAfter())
 		if !keep {
-			return nil
+			return false, nil
 		}
 	}
 	p.seq++
@@ -66,7 +71,7 @@ func (p *pendingWrites) put(k progressKey, w pendingWrite) error {
 	case p.wake <- struct{}{}:
 	default:
 	}
-	return nil
+	return true, nil
 }
 func (p *pendingWrites) latestAt(k progressKey) time.Time {
 	p.mu.Lock()

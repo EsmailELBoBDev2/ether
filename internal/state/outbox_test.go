@@ -62,16 +62,16 @@ func TestMergeProgressKeepsCompletion(t *testing.T) {
 	dur := 100 * time.Minute
 	done := progressWrite{offset: 95 * time.Minute, duration: dur, state: "stopped"}
 	rewind := progressWrite{offset: 5 * time.Minute, duration: dur, state: "playing"}
-	m := mergeProgress(done, rewind)
+	m := mergeProgress(done, rewind, 0)
 	if m.offset != rewind.offset || m.before == nil || m.before.offset != done.offset {
 		t.Fatalf("merge %+v", m)
 	}
-	m2 := mergeProgress(m, progressWrite{offset: 6 * time.Minute, duration: dur})
+	m2 := mergeProgress(m, progressWrite{offset: 6 * time.Minute, duration: dur}, 0)
 	if m2.before == nil || m2.before.offset != done.offset {
 		t.Fatal("completion lost on a further merge")
 	}
-	if m3 := mergeProgress(m2, progressWrite{offset: 99 * time.Minute, duration: dur}); m3.before != nil {
-		t.Fatal("a completing write needs no carried completion")
+	if m3 := mergeProgress(m2, progressWrite{offset: 99 * time.Minute, duration: dur}, 0); m3.before == nil || m3.before.offset != m2.offset {
+		t.Fatal("a completing write needs the preceding resume")
 	}
 
 	// Applying the merged write counts the viewing and keeps the rewind.

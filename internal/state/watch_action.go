@@ -43,58 +43,123 @@ func (w progressWrite) explicit() bool {
 
 func (w progressWrite) completes() bool {
 	if w.explicit() {
-		return w.state == "explicit-complete"
+		return w.state == "explicit-complete" || w.state == "explicit-offline-complete"
 	}
 	return w.state != "progress" && ReachedWatchedThreshold(w.offset, w.duration)
 }
 
-func mergeProgress(old, w progressWrite) progressWrite {
-	switch {
-	case w.kind == watchScrobble || w.kind == watchUnscrobble:
+func (w progressWrite) resumes(resumeAfter time.Duration) bool {
+	if w.explicit() {
+		return w.state == "explicit-resume" || w.state == "explicit-begin"
+	}
+	return w.state != "progress" && !w.completes() && !notStartedWith(w.offset, w.duration, resumeAfter)
+}
+
+func mergeProgress(old, w progressWrite, resumeAfter time.Duration) progressWrite {
+	w.before = old.before
+	if !w.manual() && w.state != "progress" && w.duration <= 0 {
+		w.duration = old.duration
+	}
+	// Keep the last active position before a completion. Replaying only the
+	// completion would see the preceding viewing's counted latch.
+	if old.manual() || w.manual() ||
+		old.completes() && (!w.completes() || w.state == "explicit-offline-complete") ||
+		old.resumes(resumeAfter) && !w.resumes(resumeAfter) {
 		w.before = &old
-	case old.explicit():
-		w.before = old.before
-		if old.completes() || old.state == "explicit-offline-clear" {
-			w.before = &old
-		}
-	case !w.completes():
-		w.before = old.before
-		if old.completes() {
-			w.before = &old
-		}
-	default:
-		// A newer legacy completion replaces the previous legacy completion
-		// for this viewing. Keep any older explicit actions.
-		w.before = old.before
-		if w.before != nil && !w.before.explicit() {
-			w.before = w.before.before
-		}
+	}
+	if w.before != nil && !w.at.After(w.before.at) {
+		// Retained actions need distinct timestamps for replay.
+		w.at = w.before.at.Add(time.Nanosecond)
 	}
 	return w
 }
 
-// SQLite keeps the terminal head when a late legacy position arrives.
-// Explicit actions already carry a decision made by the playback policy.
-func mergePendingWatch(old, w progressWrite) (progressWrite, bool) {
-	if w.kind == watchProgress {
-		if old.kind != watchProgress ||
-			(!old.explicit() || !w.explicit()) && old.completes() && !w.completes() ||
-			old.state == "stopped" && w.state != "stopped" && !w.completes() {
-			return w, false
-		}
-		if old.explicit() || w.explicit() {
-			w = mergeProgress(old, w)
-		} else {
-			w.before = old.before
-		}
-	} else {
-		w = mergeProgress(old, w)
+func (w progressWrite) stopped() bool {
+	return w.state == "stopped" || w.timelineState == "stopped"
+}
+
+func (w progressWrite) manual() bool {
+	return w.kind == watchScrobble || w.kind == watchUnscrobble ||
+		w.state == "explicit-offline-complete" || w.state == "explicit-offline-clear"
+}
+
+func (w progressWrite) terminal() bool {
+	return w.manual() || w.completes() || w.stopped()
+}
+
+// Different known surfaces, devices, clients or sessions identify a handoff.
+// Missing IDs alone cannot establish a new viewing after a playback stop.
+func differentViewing(a, b Origin) bool {
+	return a.Surface != "" && b.Surface != "" && a.Surface != b.Surface ||
+		a.DeviceID != 0 && b.DeviceID != 0 && a.DeviceID != b.DeviceID ||
+		a.ClientID != "" && b.ClientID != "" && a.ClientID != b.ClientID ||
+		a.SessionID != "" && b.SessionID != "" && a.SessionID != b.SessionID
+}
+
+func identifiedViewing(o Origin) bool {
+	return o.ClientID != "" || o.DeviceID != 0 || o.SessionID != ""
+}
+
+func sameViewing(a, b Origin) bool {
+	return !differentViewing(a, b) && (a.SessionID != "" && a.SessionID == b.SessionID ||
+		a.ClientID != "" && a.ClientID == b.ClientID ||
+		a.DeviceID != 0 && a.DeviceID == b.DeviceID)
+}
+
+func terminalOrigin(w progressWrite) Origin {
+	if !w.manual() || w.origin.SessionID != "" {
+		return w.origin
 	}
-	if !w.at.After(old.at) {
-		// Distinguish actions received in the same clock tick for replay.
-		w.at = old.at.Add(time.Nanosecond)
+	for p := w.before; p != nil; p = p.before {
+		if !p.manual() && identifiedViewing(p.origin) && !differentViewing(w.origin, p.origin) {
+			return p.origin
+		}
 	}
-	return w, true
+	return w.origin
+}
+
+func mergePendingWatch(old, w progressWrite, resumeAfter time.Duration) (progressWrite, bool) {
+	if !w.manual() && w.state != "progress" && w.duration <= 0 {
+		w.duration = old.duration
+	}
+	if !w.manual() {
+		previousOrigin := terminalOrigin(old)
+		newViewing := differentViewing(previousOrigin, w.origin)
+		if old.terminal() && !newViewing {
+			// A manual action with no playback identity can be followed by
+			// a report from an identified client.
+			anonymousMark := old.manual() && !identifiedViewing(previousOrigin) && identifiedViewing(w.origin)
+			// Plex's session-local crossing policy recognizes rewatches even
+			// when a client reuses its playback ID without sending a stop.
+			plexRewatch := old.explicit() && w.explicit() && !old.manual() && !old.stopped()
+			if !anonymousMark && !plexRewatch &&
+				(old.manual() || !w.completes() && (old.completes() || !w.stopped())) {
+				return old, false
+			}
+		}
+		// Once a handoff is queued, suppress late beats from an earlier
+		// terminal viewing even though the head is now active.
+		if differentViewing(old.origin, w.origin) {
+			for p := old.before; p != nil; p = p.before {
+				if p.terminal() {
+					previousOrigin := terminalOrigin(*p)
+					if sameViewing(previousOrigin, w.origin) {
+						return old, false
+					}
+				}
+			}
+		}
+	}
+	merged := mergeProgress(old, w, resumeAfter)
+	// The previous pending head may already be flushing, even if it was
+	// coalesced away. Give the new head a distinct replay timestamp.
+	if !merged.at.After(old.at) {
+		merged.at = old.at.Add(time.Nanosecond)
+	}
+	if old.terminal() && !w.manual() && differentViewing(terminalOrigin(old), w.origin) {
+		merged.before = &old
+	}
+	return merged, true
 }
 
 // watchActions returns the uncommitted suffix, newest first. Callers walk it
@@ -126,20 +191,43 @@ type watchEffect struct {
 	fraction  float64
 }
 
+type watchTransition uint8
+
+const (
+	beginWatch watchTransition = iota
+	completeWatch
+	unwatch
+)
+
+// applyWatchTransition keeps the saved position, count and completion latch
+// together. Callers choose the transition, count and history policy.
+func applyWatchTransition(cur *row, transition watchTransition, offset time.Duration, count int) {
+	switch transition {
+	case beginWatch:
+		cur.counted = false
+		cur.ws.ViewOffset = offset
+	case completeWatch:
+		cur.counted = true
+		cur.ws.ViewOffset = 0
+		cur.ws.ViewCount = count
+	case unwatch:
+		cur.counted = false
+		cur.ws.ViewOffset = 0
+		cur.ws.ViewCount = 0
+	}
+}
+
 // reduceWatchAction changes the watch row only. Persistence owns history,
 // receipts, and events.
 func reduceWatchAction(cur *row, w progressWrite, now time.Time, resumeAfter time.Duration) watchEffect {
+	completed := false
 	switch w.kind {
 	case watchScrobble:
-		cur.ws.ViewCount++
-		cur.ws.ViewOffset = 0
-		cur.counted = true
+		applyWatchTransition(cur, completeWatch, 0, cur.ws.ViewCount+1)
 		cur.ws.LastViewedAt = now
 	case watchUnscrobble:
-		cur.ws.ViewCount = 0
-		cur.ws.ViewOffset = 0
+		applyWatchTransition(cur, unwatch, 0, 0)
 		cur.ws.Reading = nil
-		cur.counted = false
 	default:
 		if !w.explicit() && w.state != "progress" {
 			return reduceTimelineAction(cur, w, now, resumeAfter)
@@ -155,24 +243,29 @@ func reduceWatchAction(cur *row, w progressWrite, now time.Time, resumeAfter tim
 				cur.ws.Duration = w.duration
 			}
 			switch w.state {
+			case "explicit-begin":
+				applyWatchTransition(cur, beginWatch, cur.ws.ViewOffset, 0)
 			case "explicit-resume":
-				cur.ws.ViewOffset = resumeOffset(w)
+				applyWatchTransition(cur, beginWatch, resumeOffset(w), 0)
 				cur.ws.LastViewedAt = now
-			case "explicit-complete":
-				cur.ws.ViewOffset = 0
-				cur.ws.ViewCount++
+			case "explicit-complete", "explicit-offline-complete":
+				completed = !cur.counted || w.state == "explicit-offline-complete"
+				count := cur.ws.ViewCount
+				if completed {
+					count++
+				}
+				applyWatchTransition(cur, completeWatch, 0, count)
 				cur.ws.LastViewedAt = now
 			case "explicit-clear":
 				cur.ws.ViewOffset = 0
 			case "explicit-offline-clear":
-				cur.ws.ViewOffset = 0
-				cur.ws.ViewCount = 0
+				applyWatchTransition(cur, unwatch, 0, 0)
 			}
 		}
 	}
 	cur.ws.UpdatedAt = now
 	cur.watchAt = now
-	return watchEffect{applied: true, completed: w.state == "explicit-complete", offset: w.offset}
+	return watchEffect{applied: true, completed: completed, offset: w.offset}
 }
 
 func resumeOffset(w progressWrite) time.Duration {
@@ -197,12 +290,12 @@ func reduceTimelineAction(cur *row, w progressWrite, now time.Time, resumeAfter 
 	completed, started := false, false
 	switch {
 	case (w.offline != nil && w.offline.Played) || ReachedWatchedThreshold(offset, cur.ws.Duration):
-		if (w.offline != nil && cur.ws.ViewCount == 0) || (w.offline == nil && !cur.counted) {
-			cur.ws.ViewCount++
-			completed = true
+		completed = (w.offline != nil && cur.ws.ViewCount == 0) || (w.offline == nil && !cur.counted)
+		count := cur.ws.ViewCount
+		if completed {
+			count++
 		}
-		cur.counted = true
-		cur.ws.ViewOffset = 0
+		applyWatchTransition(cur, completeWatch, 0, count)
 	case w.offline != nil && cur.ws.ViewCount > 0:
 		// A delayed partial viewing cannot undo a completed viewing.
 	case !w.skipResume && w.keepsEarlyResume(offset, cur.ws.Duration, resumeAfter):
@@ -214,16 +307,12 @@ func reduceTimelineAction(cur *row, w progressWrite, now time.Time, resumeAfter 
 		// over the end of one viewing cannot inflate the view count.
 		cur.ws.ViewOffset = 0
 	default:
+		started = !w.skipResume && cur.ws.ViewOffset == 0 && !cur.counted && w.state != "stopped"
+		resume := offset
 		if w.skipResume {
-			// Record playback recency (and allow completion at >=90%) but
-			// never save a resume offset for non-resumable media (e.g. music tracks).
-			cur.counted = false
-			cur.ws.ViewOffset = 0
-		} else {
-			started = cur.ws.ViewOffset == 0 && !cur.counted && w.state != "stopped"
-			cur.counted = false // a (re)viewing in progress
-			cur.ws.ViewOffset = offset
+			resume = 0
 		}
+		applyWatchTransition(cur, beginWatch, resume, 0)
 	}
 	cur.ws.LastViewedAt = now
 	if w.offline == nil || now.After(cur.ws.UpdatedAt) {

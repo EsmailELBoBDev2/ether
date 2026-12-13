@@ -1,0 +1,72 @@
+{
+  "id": "community.parentsguide",
+  "name": "Parents Guide",
+  "version": "0.2.3",
+  "description": "Cached IMDb Parents Guide details on opened title pages, with optional poster severity badges.",
+  "ether": {
+    "protocol": 1,
+    "kind": "extension",
+    "capabilities": [
+      "ui",
+      "poster_badges"
+    ],
+    "summary": "$t:summary",
+    "author": {
+      "name": "Ether community"
+    },
+    "license": "MIT",
+    "icon": "assets/icon.svg",
+    "runtime": {
+      "kind": "hosted",
+      "entry": "dist/plugin.js"
+    },
+    "permissions": {
+      "network": [
+        "api.graphql.imdb.com",
+        "www.commonsensemedia.org"
+      ]
+    },
+    "settings": {
+      "$ref": "settings.schema.json"
+    },
+    "strings": {
+      "en": "i18n/en.json"
+    },
+    "contributes": {
+      "slots": [
+        {
+          "slot": "title.panel",
+          "key": "guide",
+          "label": "$t:panel_label",
+          "route": "/ether/view/guide"
+        },
+        {
+          "slot": "title.detail",
+          "key": "parents-guide",
+          "label": "$t:panel_label",
+          "route": "/ether/title/guide"
+        }
+      ],
+      "pages": [
+        {
+          "key": "status",
+          "label": "$t:status_page",
+          "route": "/ether/view/status"
+        }
+      ],
+      "posterBadges": [
+        {
+          "key": "content",
+          "label": "$t:badge_set_label",
+          "description": "$t:badge_set_description"
+        }
+      ]
+    },
+    "schedule": [
+      {
+        "every": "30m",
+        "call": "/ether/job/refresh"
+      }
+    ]
+  }
+}

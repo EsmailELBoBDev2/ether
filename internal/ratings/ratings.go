@@ -99,29 +99,23 @@ type Options struct {
 	Unrated func(ctx context.Context, after core.RatingKey, limit int) ([]core.Title, error)
 }
 
-type refreshKey struct {
-	generation uint64
-	key        core.RatingKey
-	settings   Settings
-	imdb       string
-	tmdb       int64
-	titleType  core.MediaType
-}
-
 type Service struct {
-	db      *sql.DB
-	o       Options
-	flights flight.Group[refreshKey, []Badge]
-	queue   chan core.Title
-	qmu     sync.Mutex
-	queued  map[core.RatingKey]bool
-	retryAt map[core.RatingKey]time.Time
-	// retryGeneration prevents a pre-save lookup from restoring an obsolete delay.
-	retryGeneration uint64
-	// pausedUntil stops all lookups after the provider refuses the key or
-	// reports its quota spent, so a large library does not keep asking.
-	pausedUntil time.Time
-	// backfillAfter is Backfill's position in the catalogue (by key).
+	db *sql.DB
+	o  Options
+
+	flights flight.Group[refreshKey, lookupResult]
+	// Publication serializes cache and catalogue writes with settings saves.
+	// Queue admission uses only qmu and never waits on database or network I/O.
+	publication sync.Mutex
+	qmu         sync.Mutex
+	generation  uint64
+	active      map[core.RatingKey]*refreshState
+	cooldown    map[string]time.Time
+	queue       chan core.Title
+	queued      map[core.RatingKey]core.Title
+	retryAt     map[core.RatingKey]queueRetry
+
+	backfillMu    sync.Mutex
 	backfillAfter core.RatingKey
 }
 
@@ -139,7 +133,11 @@ func New(db *sql.DB, o Options) *Service {
 	if o.MDBListBaseURL == "" {
 		o.MDBListBaseURL = config.EffectiveMetadataBaseURL(config.MDBListBaseURLEnv, "https://api.mdblist.com")
 	}
-	return &Service{db: db, o: o, queue: make(chan core.Title, 128), queued: map[core.RatingKey]bool{}, retryAt: map[core.RatingKey]time.Time{}}
+	return &Service{
+		db: db, o: o, queue: make(chan core.Title, 128),
+		queued: make(map[core.RatingKey]core.Title), retryAt: make(map[core.RatingKey]queueRetry),
+		active: make(map[core.RatingKey]*refreshState), cooldown: make(map[string]time.Time),
+	}
 }
 func (s *Service) settings(ctx context.Context) (Settings, error) {
 	if snap, ok := ctx.Value(settingsSnapshotKey{s}).(settingsSnapshot); ok {
@@ -338,12 +336,14 @@ func (s *Service) SaveSettings(ctx context.Context, v Settings) error {
 	if e != nil {
 		return e
 	}
+	s.publication.Lock()
+	defer s.publication.Unlock()
 	_, e = s.db.ExecContext(ctx, `INSERT INTO ratings_settings(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value`, raw)
 	if e == nil {
 		s.qmu.Lock()
-		s.retryGeneration++
-		s.pausedUntil = time.Time{}
-		s.retryAt = map[core.RatingKey]time.Time{}
+		s.generation++
+		clear(s.cooldown)
+		clear(s.retryAt)
 		s.qmu.Unlock()
 	}
 	return e
@@ -436,81 +436,6 @@ func (s *Service) CachedMany(ctx context.Context, titles []core.Title) (map[core
 		}
 	}
 	return out, nil
-}
-
-// Refresh returns fresh-or-cached badges for t.
-//
-// Concurrent refreshes share work without inheriting another caller's cancellation.
-func (s *Service) Refresh(ctx context.Context, t *core.Title) ([]Badge, error) {
-	if t == nil {
-		return s.refresh(ctx, t)
-	}
-	// A successful save also separates identical settings from older flights.
-	s.qmu.Lock()
-	generation := s.retryGeneration
-	s.qmu.Unlock()
-	ctx = s.WithSettingsSnapshot(ctx)
-	cfg, err := s.settings(ctx)
-	if err != nil {
-		return nil, err
-	}
-	key := refreshKey{generation: generation, key: t.Key, settings: cfg, imdb: t.IDs.IMDB, tmdb: t.IDs.TMDB, titleType: t.Type}
-	return s.flights.Do(ctx, key, func(ctx context.Context) ([]Badge, error) { return s.refresh(ctx, t) })
-}
-
-// refresh faz cache-check + HTTP + grava cache, sem segurar lock algum.
-func (s *Service) refresh(ctx context.Context, t *core.Title) ([]Badge, error) {
-	cfg, e := s.settings(ctx)
-	if e != nil || !cfg.Enabled || t == nil {
-		return nil, e
-	}
-	source := sourceOf(t)
-	row, e := s.readCache(ctx, t.Key, cacheProvider(cfg))
-	if e != nil {
-		return nil, e
-	}
-	if row.fresh(cfg, source, s.o.Now()) {
-		return row.entry.Badges, nil
-	}
-	if !eligible(t, cfg.Provider) && !eligible(t, cfg.BackupProvider) {
-		return nil, nil
-	}
-	badges, certification, e := s.fetchProvider(ctx, t, cfg.Provider, cfg.APIKey)
-	if e != nil {
-		return nil, e
-	}
-	if cfg.BackupProvider != "" {
-		have := map[string]bool{}
-		for _, b := range badges {
-			have[b.Source] = true
-		}
-		needed := false
-		for _, source := range []string{cfg.Critic, cfg.Audience} {
-			if source != "" && source != "none" && !have[source] {
-				needed = true
-			}
-		}
-		if needed {
-			extra, _, err := s.fetchProvider(ctx, t, cfg.BackupProvider, cfg.BackupAPIKey)
-			if err != nil {
-				return nil, err
-			}
-			for _, b := range extra {
-				if !have[b.Source] {
-					badges = append(badges, b)
-					have[b.Source] = true
-				}
-			}
-		}
-	}
-	if badges == nil {
-		badges = []Badge{}
-	}
-	_, e = s.writeCache(ctx, t.Key, cacheProvider(cfg), row, cacheEntry{Source: &source, Badges: badges}, s.o.Now().Unix())
-	if e == nil && certification != "" && s.o.Certification != nil && (t.Type == core.TypeMovie || t.Type == core.TypeShow) {
-		e = s.o.Certification(ctx, t.Key, certification, cfg.Provider)
-	}
-	return badges, e
 }
 
 // parseOMDb returns the badges and OMDb's "Rated" (IMDb's US certificate;
@@ -625,143 +550,6 @@ func parseMDBList(data []byte) ([]Badge, string, error) {
 		}
 	}
 	return out, response.Certification, nil
-}
-
-// Backfill pacing: a few unrated titles per cycle keeps the owner's
-// provider quota (OMDb and MDBList free tiers allow about 1,000 calls a
-// day) mostly for badges people look at: at most ~580 lookups a day.
-const (
-	backfillEvery = 10 * time.Minute
-	backfillBatch = 4
-)
-
-// Backfill queues the next few catalogue titles without a rating that the
-// provider has not answered within the cache interval, so their
-// certification (Options.Certification) reaches titles nobody opens, such
-// as ones a library rule hides. It walks the catalogue by key and wraps.
-func (s *Service) Backfill(ctx context.Context) {
-	s.backfill(ctx, s.Queue)
-}
-
-// RefreshMissing refreshes one batch within the caller's maintenance context.
-func (s *Service) RefreshMissing(ctx context.Context) error {
-	var refreshErr error
-	s.backfill(ctx, func(t core.Title) {
-		if refreshErr != nil || ctx.Err() != nil {
-			return
-		}
-		_, refreshErr = s.refresh(s.WithSettingsSnapshot(ctx), &t)
-	})
-	return errors.Join(ctx.Err(), refreshErr)
-}
-
-func (s *Service) backfill(ctx context.Context, refresh func(core.Title)) {
-	if s.o.Unrated == nil {
-		return
-	}
-	s.qmu.Lock()
-	paused := s.o.Now().Before(s.pausedUntil)
-	s.qmu.Unlock()
-	if paused {
-		return
-	}
-	cfg, err := s.settings(ctx)
-	if err != nil || !cfg.Enabled {
-		return
-	}
-	queued := 0
-	for scanned := 0; ctx.Err() == nil && queued < backfillBatch && scanned < 200; {
-		s.qmu.Lock()
-		after := s.backfillAfter
-		s.qmu.Unlock()
-		titles, err := s.o.Unrated(ctx, after, 50)
-		if err != nil {
-			return
-		}
-		if len(titles) == 0 {
-			s.qmu.Lock()
-			s.backfillAfter = 0
-			s.qmu.Unlock()
-			if after == 0 {
-				return
-			}
-			continue
-		}
-		for _, t := range titles {
-			scanned++
-			s.qmu.Lock()
-			s.backfillAfter = t.Key
-			s.qmu.Unlock()
-			if bs, e := s.Cached(ctx, &t); e != nil || bs != nil {
-				continue // answered within the cache interval
-			}
-			refresh(t)
-			if queued++; queued == backfillBatch {
-				return
-			}
-		}
-	}
-}
-
-// Queue is bounded, deduplicated and nonblocking; Run owns the network worker.
-func (s *Service) Queue(t core.Title) {
-	s.qmu.Lock()
-	defer s.qmu.Unlock()
-	if s.queued[t.Key] || s.o.Now().Before(s.retryAt[t.Key]) || s.o.Now().Before(s.pausedUntil) {
-		return
-	}
-	select {
-	case s.queue <- t:
-		s.queued[t.Key] = true
-	default:
-	}
-}
-func (s *Service) Run(ctx context.Context) {
-	backfill := time.NewTicker(backfillEvery)
-	defer backfill.Stop()
-	s.run(ctx, backfill.C)
-}
-
-// RunQueue serves title-specific requests. Bulk backfill is scheduled separately.
-func (s *Service) RunQueue(ctx context.Context) { s.run(ctx, nil) }
-
-func (s *Service) run(ctx context.Context, backfill <-chan time.Time) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-backfill:
-			s.Backfill(ctx)
-		case t := <-s.queue:
-			s.qmu.Lock()
-			generation := s.retryGeneration
-			paused := s.o.Now().Before(s.pausedUntil)
-			if paused {
-				delete(s.queued, t.Key)
-			}
-			s.qmu.Unlock()
-			if paused {
-				continue
-			}
-			job, cancel := context.WithTimeout(ctx, 20*time.Second)
-			_, err := s.Refresh(job, &t)
-			cancel()
-			s.qmu.Lock()
-			delete(s.queued, t.Key)
-			if errors.Is(err, errProviderRefused) && generation == s.retryGeneration {
-				s.pausedUntil = s.o.Now().Add(time.Hour)
-			}
-			if err != nil && generation == s.retryGeneration {
-				if len(s.retryAt) > 2048 {
-					s.retryAt = map[core.RatingKey]time.Time{}
-				}
-				s.retryAt[t.Key] = s.o.Now().Add(15 * time.Minute)
-			} else {
-				delete(s.retryAt, t.Key)
-			}
-			s.qmu.Unlock()
-		}
-	}
 }
 
 // errProviderRefused is a rejected key or a spent quota: asking again for

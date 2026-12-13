@@ -3,6 +3,7 @@ package ratings
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/go-chi/chi/v5"
 	"net/http"
@@ -68,9 +69,13 @@ func (s *Service) Router(cat core.Catalog) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
-		v, e := s.Refresh(ctx, t)
+		v, e := s.refresh(ctx, t, true)
 		if e != nil {
-			http.Error(w, e.Error(), 502)
+			if errors.Is(e, errProviderRefused) {
+				http.Error(w, "The ratings provider is unavailable. Try again later.", http.StatusTooManyRequests)
+				return
+			}
+			http.Error(w, "Could not refresh ratings", http.StatusBadGateway)
 			return
 		}
 		reply(w, v)

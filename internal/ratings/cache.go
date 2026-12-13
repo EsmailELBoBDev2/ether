@@ -34,6 +34,15 @@ func eligible(t *core.Title, provider string) bool {
 type cacheEntry struct {
 	Source *sourceFingerprint `json:"source"`
 	Badges []Badge            `json:"badges"`
+
+	BackupRetryAt int64          `json:"backupRetryAt,omitempty"`
+	Certification *certification `json:"certification,omitempty"`
+	Pending       bool           `json:"pending,omitempty"`
+}
+
+type certification struct {
+	Label    string `json:"label"`
+	Provider string `json:"provider"`
 }
 
 type cacheRow struct {

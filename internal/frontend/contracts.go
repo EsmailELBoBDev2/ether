@@ -895,6 +895,11 @@ type SubtitleSidecarCatalog interface {
 	CachedSidecars(ctx context.Context, t *Title, u *User, embedded []StreamInfo) []StreamInfo
 }
 
+// CachedReleaseSidecarCatalog tops up media already bound to a concrete release.
+type CachedReleaseSidecarCatalog interface {
+	CachedReleaseSidecars(context.Context, *Title, *User, MediaInfo, core.Release) []StreamInfo
+}
+
 // SubtitleSearchOffer is one subtitle search result.
 type SubtitleSearchOffer struct {
 	ID              int64  // provider file id, passed back to DownloadSubtitle

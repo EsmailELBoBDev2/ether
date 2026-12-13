@@ -913,9 +913,9 @@
   "m_0250d01435528a": "Režie",
   "m_025192c86344ba": "Připnout plakát ({language})",
   "m_0251969e1beee5": {
+    "one": "Tituly na {name} dlouho nezobrazovaly obraz. Jednou to divák vzdal dřív, než se objevil.",
     "few": "Tituly na {name} dlouho nezobrazovaly obraz. Diváci to {count}krát vzdali dřív, než se objevil.",
     "many": "Tituly na {name} dlouho nezobrazovaly obraz. Diváci to {count}krát vzdali dřív, než se objevil.",
-    "one": "Tituly na {name} dlouho nezobrazovaly obraz. Jednou to divák vzdal dřív, než se objevil.",
     "other": "Tituly na {name} dlouho nezobrazovaly obraz. Diváci to {count}krát vzdali dřív, než se objevil."
   },
   "m_0252376271ce67": "Jednotky práce",
@@ -3117,9 +3117,9 @@
   "m_07b87283be36d8": "Denní míra přehrání",
   "m_07b8f7e9728519": "Přihlaste se účtem Plex, který tento server vlastní.",
   "m_07b906febc1566": {
+    "one": "Ether našel verze {name}, ale žádná neodpovídala, takže {count} přehrání nemohlo začít.",
     "few": "Ether našel verze {name}, ale žádná neodpovídala, takže {count} přehrání nemohla začít.",
     "many": "Ether našel verze {name}, ale žádná neodpovídala, takže {count} přehrání nemohlo začít.",
-    "one": "Ether našel verze {name}, ale žádná neodpovídala, takže {count} přehrání nemohlo začít.",
     "other": "Ether našel verze {name}, ale žádná neodpovídala, takže {count} přehrání nemohlo začít."
   },
   "m_07b9f28c339c85": "Zálohy na tomto serveru",
@@ -8146,7 +8146,6 @@
   "m_1438e945baf94e": "Vybráno pro místní polici",
   "m_1439c81a7276c7": "Kopírovat příkaz",
   "m_143b6b6831a54a": "Přidejte alespoň jeden indexer.",
-  "m_143cf9bd6bbc9c": "Kapitola",
   "m_143df1590001ae": "Hledat připnutí",
   "m_143e42d7030e08": {
     "few": "{count} účty v pořádku",
@@ -9434,9 +9433,9 @@
   "m_17712c79c8ddcd": "{used} z {limit}",
   "m_17716059fc23b8": "Stažení NZB za den",
   "m_177250b84549aa": {
+    "one": "Ether zaznamenal tuto chybu {count}krát: {message}",
     "few": "Ether zaznamenal tuto chybu {count}krát: {message}",
     "many": "Ether zaznamenal tuto chybu {count}krát: {message}",
-    "one": "Ether zaznamenal tuto chybu {count}krát: {message}",
     "other": "Ether zaznamenal tuto chybu {count}krát: {message}"
   },
   "m_1772853384be13": "Hledá vydání v Newznab, Torznab, vestavěných webech a pluginech Stremio.",
@@ -12089,9 +12088,9 @@
   "m_1e3c32474a90bc": "Předchozí uzel",
   "m_1e3c53e9efa948": "Stránku se nepodařilo uložit",
   "m_1e3c60f7e0458a": {
+    "one": "Vrátil se {count}krát",
     "few": "Vrátil se {count}krát",
     "many": "Vrátil se {count}krát",
-    "one": "Vrátil se {count}krát",
     "other": "Vrátil se {count}krát"
   },
   "m_1e3d1dc40422da": "Živé vyhledávání: {kind}",
@@ -12786,9 +12785,9 @@
   "m_1fdfbd97401e6a": "Náhled epizod se nepodařilo zobrazit",
   "m_1fe1110a304fa8": "{field} není žádné z: {value}",
   "m_1fe18dbcc8783b": {
+    "one": "{name} odmítl požadavky, protože jich přišlo příliš rychle, takže {count} přehrání nemohlo začít.",
     "few": "{name} odmítl požadavky, protože jich přišlo příliš rychle, takže {count} přehrání nemohla začít.",
     "many": "{name} odmítl požadavky, protože jich přišlo příliš rychle, takže {count} přehrání nemohlo začít.",
-    "one": "{name} odmítl požadavky, protože jich přišlo příliš rychle, takže {count} přehrání nemohlo začít.",
     "other": "{name} odmítl požadavky, protože jich přišlo příliš rychle, takže {count} přehrání nemohlo začít."
   },
   "m_1fe21bdb504cac": "Animované celovečerní filmy s nejvyšším diváckým hodnocením.",
@@ -12839,5 +12838,6 @@
     "many": "{count} šablony",
     "one": "{count} šablona",
     "other": "{count} šablon"
-  }
+  },
+  "m_143cf9bd6bbc9c": "Kapitola"
 }

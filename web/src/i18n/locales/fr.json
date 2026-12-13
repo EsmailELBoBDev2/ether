@@ -895,8 +895,8 @@
   "m_0250d01435528a": "Réalisateur",
   "m_025192c86344ba": "Épingler l’affiche ({language})",
   "m_0251969e1beee5": {
-    "many": "Les titres sur {name} ont mis longtemps à afficher l’image. Les spectateurs ont abandonné avant qu’elle n’apparaisse {count} fois.",
     "one": "Les titres sur {name} ont mis longtemps à afficher l’image. Une fois, le spectateur a abandonné avant qu’elle n’apparaisse.",
+    "many": "Les titres sur {name} ont mis longtemps à afficher l’image. Les spectateurs ont abandonné avant qu’elle n’apparaisse {count} fois.",
     "other": "Les titres sur {name} ont mis longtemps à afficher l’image. Les spectateurs ont abandonné avant qu’elle n’apparaisse {count} fois."
   },
   "m_0252376271ce67": "Unités de travail",
@@ -3048,8 +3048,8 @@
   "m_07b87283be36d8": "Taux de lecture quotidien",
   "m_07b8f7e9728519": "Connectez-vous avec le compte Plex propriétaire de ce serveur.",
   "m_07b906febc1566": {
-    "many": "Ether a trouvé des versions de {name}, mais aucune ne correspondait : {count} lectures n’ont pas pu démarrer.",
     "one": "Ether a trouvé des versions de {name}, mais aucune ne correspondait : {count} lecture n’a pas pu démarrer.",
+    "many": "Ether a trouvé des versions de {name}, mais aucune ne correspondait : {count} lectures n’ont pas pu démarrer.",
     "other": "Ether a trouvé des versions de {name}, mais aucune ne correspondait : {count} lectures n’ont pas pu démarrer."
   },
   "m_07b9f28c339c85": "Sauvegardes sur ce serveur",
@@ -7952,7 +7952,6 @@
   "m_1438e945baf94e": "Sélectionné pour l’étagère locale",
   "m_1439c81a7276c7": "Copier la commande",
   "m_143b6b6831a54a": "Ajoutez au moins un indexeur.",
-  "m_143cf9bd6bbc9c": "Chapitre",
   "m_143df1590001ae": "Rechercher dans les épingles",
   "m_143e42d7030e08": {
     "many": "{count} de comptes en bonne santé",
@@ -9214,8 +9213,8 @@
   "m_17712c79c8ddcd": "{used} sur {limit}",
   "m_17716059fc23b8": "Téléchargements NZB par jour",
   "m_177250b84549aa": {
-    "many": "Ether a enregistré cette erreur {count} fois : {message}",
     "one": "Ether a enregistré cette erreur {count} fois : {message}",
+    "many": "Ether a enregistré cette erreur {count} fois : {message}",
     "other": "Ether a enregistré cette erreur {count} fois : {message}"
   },
   "m_1772853384be13": "Recherche des releases sur Newznab, Torznab, les sites intégrés et les plugins Stremio.",
@@ -11809,8 +11808,8 @@
   "m_1e3c32474a90bc": "Nœud précédent",
   "m_1e3c53e9efa948": "Impossible d'enregistrer la page",
   "m_1e3c60f7e0458a": {
-    "many": "Revenu {count} fois",
     "one": "Revenu {count} fois",
+    "many": "Revenu {count} fois",
     "other": "Revenu {count} fois"
   },
   "m_1e3d1dc40422da": "Recherche en direct : {kind}",
@@ -12483,8 +12482,8 @@
   "m_1fdfbd97401e6a": "Impossible d’afficher l’aperçu des épisodes",
   "m_1fe1110a304fa8": "{field} n’est aucun de {value}",
   "m_1fe18dbcc8783b": {
-    "many": "{name} a refusé des requêtes arrivées trop vite : {count} lectures n’ont pas pu démarrer.",
     "one": "{name} a refusé des requêtes arrivées trop vite : {count} lecture n’a pas pu démarrer.",
+    "many": "{name} a refusé des requêtes arrivées trop vite : {count} lectures n’ont pas pu démarrer.",
     "other": "{name} a refusé des requêtes arrivées trop vite : {count} lectures n’ont pas pu démarrer."
   },
   "m_1fe21bdb504cac": "Les longs métrages d'animation les plus regardés par les téléspectateurs.",
@@ -12532,5 +12531,6 @@
     "many": "{count} modèles",
     "one": "{count} modèle",
     "other": "{count} modèles"
-  }
+  },
+  "m_143cf9bd6bbc9c": "Chapitre"
 }

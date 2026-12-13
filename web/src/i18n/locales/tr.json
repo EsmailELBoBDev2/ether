@@ -7751,7 +7751,6 @@
   "m_1438e945baf94e": "Yerel raf için seçildi",
   "m_1439c81a7276c7": "Komutu kopyala",
   "m_143b6b6831a54a": "En az bir dizinleyici ekleyin.",
-  "m_143cf9bd6bbc9c": "Bölüm",
   "m_143df1590001ae": "Sabitlemelerde ara",
   "m_143e42d7030e08": {
     "one": "{count} hesap sağlıklı",
@@ -12227,5 +12226,6 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} şablon",
     "other": "{count} şablon"
-  }
+  },
+  "m_143cf9bd6bbc9c": "Bölüm"
 }

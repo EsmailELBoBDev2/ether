@@ -913,9 +913,9 @@
   "m_0250d01435528a": "Reżyser",
   "m_025192c86344ba": "Przypnij plakat ({language})",
   "m_0251969e1beee5": {
+    "one": "Tytuły na {name} długo pokazywały obraz. Raz widz zrezygnował, zanim się pojawił.",
     "few": "Tytuły na {name} długo pokazywały obraz. Widzowie rezygnowali {count} razy, zanim się pojawił.",
     "many": "Tytuły na {name} długo pokazywały obraz. Widzowie rezygnowali {count} razy, zanim się pojawił.",
-    "one": "Tytuły na {name} długo pokazywały obraz. Raz widz zrezygnował, zanim się pojawił.",
     "other": "Tytuły na {name} długo pokazywały obraz. Widzowie rezygnowali {count} razy, zanim się pojawił."
   },
   "m_0252376271ce67": "Jednostki pracy",
@@ -3117,9 +3117,9 @@
   "m_07b87283be36d8": "Dzienny współczynnik odtworzeń",
   "m_07b8f7e9728519": "Zaloguj się kontem Plex, do którego należy ten serwer.",
   "m_07b906febc1566": {
+    "one": "Ether znalazł wersje {name}, ale żadna nie pasowała, więc {count} odtworzenie nie mogło się rozpocząć.",
     "few": "Ether znalazł wersje {name}, ale żadna nie pasowała, więc {count} odtworzenia nie mogły się rozpocząć.",
     "many": "Ether znalazł wersje {name}, ale żadna nie pasowała, więc {count} odtworzeń nie mogło się rozpocząć.",
-    "one": "Ether znalazł wersje {name}, ale żadna nie pasowała, więc {count} odtworzenie nie mogło się rozpocząć.",
     "other": "Ether znalazł wersje {name}, ale żadna nie pasowała, więc {count} odtworzenia nie mogły się rozpocząć."
   },
   "m_07b9f28c339c85": "Kopie zapasowe na tym serwerze",
@@ -8146,7 +8146,6 @@
   "m_1438e945baf94e": "Wybrano do lokalnej półki",
   "m_1439c81a7276c7": "Kopiuj polecenie",
   "m_143b6b6831a54a": "Dodaj co najmniej jeden indeksator.",
-  "m_143cf9bd6bbc9c": "Rozdział",
   "m_143df1590001ae": "Szukaj przypięć",
   "m_143e42d7030e08": {
     "few": "{count} konta sprawne",
@@ -9434,9 +9433,9 @@
   "m_17712c79c8ddcd": "{used} z {limit}",
   "m_17716059fc23b8": "Pobrania NZB dziennie",
   "m_177250b84549aa": {
+    "one": "Ether zapisał ten błąd {count} raz: {message}",
     "few": "Ether zapisał ten błąd {count} razy: {message}",
     "many": "Ether zapisał ten błąd {count} razy: {message}",
-    "one": "Ether zapisał ten błąd {count} raz: {message}",
     "other": "Ether zapisał ten błąd {count} razy: {message}"
   },
   "m_1772853384be13": "Wyszukuje wydania w Newznab, Torznab, wbudowanych witrynach i pluginach Stremio.",
@@ -12089,9 +12088,9 @@
   "m_1e3c32474a90bc": "Poprzedni węzeł",
   "m_1e3c53e9efa948": "Nie udało się zapisać strony",
   "m_1e3c60f7e0458a": {
+    "one": "Wrócił {count} raz",
     "few": "Wrócił {count} razy",
     "many": "Wrócił {count} razy",
-    "one": "Wrócił {count} raz",
     "other": "Wrócił {count} razy"
   },
   "m_1e3d1dc40422da": "Wyszukiwanie na żywo: {kind}",
@@ -12786,9 +12785,9 @@
   "m_1fdfbd97401e6a": "Nie udało się wyświetlić podglądu odcinków",
   "m_1fe1110a304fa8": "{field}: żadne z {value}",
   "m_1fe18dbcc8783b": {
+    "one": "{name} odrzucił żądania, bo przychodziło ich za dużo naraz, więc {count} odtworzenie nie mogło się rozpocząć.",
     "few": "{name} odrzucił żądania, bo przychodziło ich za dużo naraz, więc {count} odtworzenia nie mogły się rozpocząć.",
     "many": "{name} odrzucił żądania, bo przychodziło ich za dużo naraz, więc {count} odtworzeń nie mogło się rozpocząć.",
-    "one": "{name} odrzucił żądania, bo przychodziło ich za dużo naraz, więc {count} odtworzenie nie mogło się rozpocząć.",
     "other": "{name} odrzucił żądania, bo przychodziło ich za dużo naraz, więc {count} odtworzenia nie mogły się rozpocząć."
   },
   "m_1fe21bdb504cac": "Animowane filmy fabularne z najwyższymi oglądalnościami.",
@@ -12839,5 +12838,6 @@
     "many": "{count} szablonów",
     "one": "{count} szablon",
     "other": "{count} szablonów"
-  }
+  },
+  "m_143cf9bd6bbc9c": "Rozdział"
 }

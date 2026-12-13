@@ -97,6 +97,7 @@ func (r *Recorder) SetFlags(token, id string, in FinishIn) error {
 // and compression. The previous ZIP stays intact until its replacement is ready.
 func (r *Recorder) sealLocked(c *capture, flags [3]bool) error {
 	c.building = true
+	defer func() { c.building = false }()
 	snap := finishSnap{
 		id: c.id, started: c.started, finished: c.finished, note: c.note,
 		deviceKey: c.deviceKey, flags: flags,
@@ -114,25 +115,25 @@ func (r *Recorder) sealLocked(c *capture, flags [3]bool) error {
 			snap.viewerAmbiguous = true
 		}
 	}
-	r.mu.Unlock()
+	blob, names, ident, gaps := func() ([]byte, []string, IdentityPreview, []Gap) {
+		r.mu.Unlock()
+		defer r.mu.Lock()
+		sort.SliceStable(snap.events, func(i, j int) bool { return snap.events[i].Time.Before(snap.events[j].Time) })
+		uses := r.secretUses()
+		extra, gaps := r.collect(snap, uses)
+		blob, names, ident, built := buildZip(snap, extra, append(snap.view.Coverage, gaps...), uses)
+		return blob, names, ident, append(gaps, built...)
+	}()
 
-	sort.SliceStable(snap.events, func(i, j int) bool { return snap.events[i].Time.Before(snap.events[j].Time) })
-	uses := r.secretUses()
-	extra, gaps := r.collect(snap, uses)
-	blob, names, ident, built := buildZip(snap, extra, append(snap.view.Coverage, gaps...), uses)
-	gaps = append(gaps, built...)
-
-	r.mu.Lock()
 	if r.captures[c.id] != c {
 		return ErrNotFound
 	}
-	c.building = false
 	if len(blob) == 0 && len(c.zip) > 0 {
 		return errArchiveLimit
 	}
 	c.gaps = gaps
+	c.titles, c.users, c.addrs = flags[0], flags[1], flags[2]
 	if len(blob) > 0 {
-		c.titles, c.users, c.addrs = flags[0], flags[1], flags[2]
 		c.zip = blob
 		c.sealedFiles = names
 		c.sealedIdentity = &ident

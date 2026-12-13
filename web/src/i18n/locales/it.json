@@ -895,8 +895,8 @@
   "m_0250d01435528a": "Regista",
   "m_025192c86344ba": "Fissa la locandina ({language})",
   "m_0251969e1beee5": {
-    "many": "I titoli su {name} hanno impiegato molto a mostrare l’immagine. Gli spettatori hanno rinunciato {count} volte prima che apparisse.",
     "one": "I titoli su {name} hanno impiegato molto a mostrare l’immagine. Una volta lo spettatore ha rinunciato prima che apparisse.",
+    "many": "I titoli su {name} hanno impiegato molto a mostrare l’immagine. Gli spettatori hanno rinunciato {count} volte prima che apparisse.",
     "other": "I titoli su {name} hanno impiegato molto a mostrare l’immagine. Gli spettatori hanno rinunciato {count} volte prima che apparisse."
   },
   "m_0252376271ce67": "Unità di lavoro",
@@ -3048,8 +3048,8 @@
   "m_07b87283be36d8": "Tasso di riproduzione giornaliero",
   "m_07b8f7e9728519": "Accedi con l'account Plex proprietario di questo server.",
   "m_07b906febc1566": {
-    "many": "Ether ha trovato versioni di {name}, ma nessuna corrispondeva, quindi {count} riproduzioni non sono partite.",
     "one": "Ether ha trovato versioni di {name}, ma nessuna corrispondeva, quindi {count} riproduzione non è partita.",
+    "many": "Ether ha trovato versioni di {name}, ma nessuna corrispondeva, quindi {count} riproduzioni non sono partite.",
     "other": "Ether ha trovato versioni di {name}, ma nessuna corrispondeva, quindi {count} riproduzioni non sono partite."
   },
   "m_07b9f28c339c85": "Backup su questo server",
@@ -7952,7 +7952,6 @@
   "m_1438e945baf94e": "Selezionato per lo scaffale locale",
   "m_1439c81a7276c7": "Copia comando",
   "m_143b6b6831a54a": "Aggiungi almeno un indexer.",
-  "m_143cf9bd6bbc9c": "Capitolo",
   "m_143df1590001ae": "Cerca tra le release fissate",
   "m_143e42d7030e08": {
     "many": "{count} di account integri",
@@ -9214,8 +9213,8 @@
   "m_17712c79c8ddcd": "{used} di {limit}",
   "m_17716059fc23b8": "Download NZB al giorno",
   "m_177250b84549aa": {
-    "many": "Ether ha registrato questo errore {count} volte: {message}",
     "one": "Ether ha registrato questo errore {count} volta: {message}",
+    "many": "Ether ha registrato questo errore {count} volte: {message}",
     "other": "Ether ha registrato questo errore {count} volte: {message}"
   },
   "m_1772853384be13": "Cerca release su Newznab, Torznab, siti integrati e plugin di Stremio.",
@@ -11813,8 +11812,8 @@
   "m_1e3c32474a90bc": "Nodo precedente",
   "m_1e3c53e9efa948": "Impossibile salvare la pagina",
   "m_1e3c60f7e0458a": {
-    "many": "Tornato {count} volte",
     "one": "Tornato {count} volta",
+    "many": "Tornato {count} volte",
     "other": "Tornato {count} volte"
   },
   "m_1e3d1dc40422da": "Ricerca live: {kind}",
@@ -12487,8 +12486,8 @@
   "m_1fdfbd97401e6a": "Impossibile visualizzare l’anteprima degli episodi",
   "m_1fe1110a304fa8": "{field} non è nessuno tra {value}",
   "m_1fe18dbcc8783b": {
-    "many": "{name} ha rifiutato richieste arrivate troppo in fretta, quindi {count} riproduzioni non sono partite.",
     "one": "{name} ha rifiutato richieste arrivate troppo in fretta, quindi {count} riproduzione non è partita.",
+    "many": "{name} ha rifiutato richieste arrivate troppo in fretta, quindi {count} riproduzioni non sono partite.",
     "other": "{name} ha rifiutato richieste arrivate troppo in fretta, quindi {count} riproduzioni non sono partite."
   },
   "m_1fe21bdb504cac": "I film d'animazione con il maggior numero di spettatori.",
@@ -12536,5 +12535,6 @@
     "many": "{count} modelli",
     "one": "{count} modello",
     "other": "{count} modelli"
-  }
+  },
+  "m_143cf9bd6bbc9c": "Capitolo"
 }

@@ -895,8 +895,8 @@
   "m_0250d01435528a": "Director",
   "m_025192c86344ba": "Fijar póster ({language})",
   "m_0251969e1beee5": {
-    "many": "Los títulos en {name} tardaron en mostrar la imagen. Los espectadores se cansaron de esperar {count} veces antes de que apareciera.",
     "one": "Los títulos en {name} tardaron en mostrar la imagen. Una vez, el espectador se cansó de esperar antes de que apareciera.",
+    "many": "Los títulos en {name} tardaron en mostrar la imagen. Los espectadores se cansaron de esperar {count} veces antes de que apareciera.",
     "other": "Los títulos en {name} tardaron en mostrar la imagen. Los espectadores se cansaron de esperar {count} veces antes de que apareciera."
   },
   "m_0252376271ce67": "Unidades de trabajo",
@@ -3048,8 +3048,8 @@
   "m_07b87283be36d8": "Tasa de reproducción diaria",
   "m_07b8f7e9728519": "Inicia sesión con la cuenta de Plex propietaria de este servidor.",
   "m_07b906febc1566": {
-    "many": "Ether encontró versiones de {name}, pero ninguna coincidía, así que {count} reproducciones no pudieron empezar.",
     "one": "Ether encontró versiones de {name}, pero ninguna coincidía, así que {count} reproducción no pudo empezar.",
+    "many": "Ether encontró versiones de {name}, pero ninguna coincidía, así que {count} reproducciones no pudieron empezar.",
     "other": "Ether encontró versiones de {name}, pero ninguna coincidía, así que {count} reproducciones no pudieron empezar."
   },
   "m_07b9f28c339c85": "Copias de seguridad en este servidor",
@@ -7952,7 +7952,6 @@
   "m_1438e945baf94e": "Seleccionado para el estante local",
   "m_1439c81a7276c7": "Copiar comando",
   "m_143b6b6831a54a": "Añade al menos un indexador.",
-  "m_143cf9bd6bbc9c": "Capítulo",
   "m_143df1590001ae": "Buscar fijados",
   "m_143e42d7030e08": {
     "many": "{count} de cuentas correctas",
@@ -9214,8 +9213,8 @@
   "m_17712c79c8ddcd": "{used} de {limit}",
   "m_17716059fc23b8": "Descargas de NZB al día",
   "m_177250b84549aa": {
-    "many": "Ether registró este error {count} veces: {message}",
     "one": "Ether registró este error {count} vez: {message}",
+    "many": "Ether registró este error {count} veces: {message}",
     "other": "Ether registró este error {count} veces: {message}"
   },
   "m_1772853384be13": "Busca releases en Newznab, Torznab, sitios integrados y plugins de Stremio.",
@@ -11809,8 +11808,8 @@
   "m_1e3c32474a90bc": "Nodo anterior",
   "m_1e3c53e9efa948": "No se pudo guardar la página",
   "m_1e3c60f7e0458a": {
-    "many": "Volvió {count} veces",
     "one": "Volvió {count} vez",
+    "many": "Volvió {count} veces",
     "other": "Volvió {count} veces"
   },
   "m_1e3d1dc40422da": "Búsqueda en vivo: {kind}",
@@ -12483,8 +12482,8 @@
   "m_1fdfbd97401e6a": "No se pudo obtener la vista previa de los episodios",
   "m_1fe1110a304fa8": "{field} no es ninguno de {value}",
   "m_1fe18dbcc8783b": {
-    "many": "{name} rechazó peticiones porque llegaron demasiadas de golpe, así que {count} reproducciones no pudieron empezar.",
     "one": "{name} rechazó peticiones porque llegaron demasiadas de golpe, así que {count} reproducción no pudo empezar.",
+    "many": "{name} rechazó peticiones porque llegaron demasiadas de golpe, así que {count} reproducciones no pudieron empezar.",
     "other": "{name} rechazó peticiones porque llegaron demasiadas de golpe, así que {count} reproducciones no pudieron empezar."
   },
   "m_1fe21bdb504cac": "Los largometrajes de animación con mayor índice de audiencia.",
@@ -12532,5 +12531,6 @@
     "many": "{count} plantillas",
     "one": "{count} plantilla",
     "other": "{count} plantillas"
-  }
+  },
+  "m_143cf9bd6bbc9c": "Capítulo"
 }

@@ -2435,6 +2435,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           },
         },
         indexers: (state.config.indexers ?? []).map((ix, i) => ({
+          id: ix.id,
           indexer: ix.name,
           day: new Date().toISOString().slice(0, 10),
           hitsUsed: 6 + i * 15,

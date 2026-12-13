@@ -40,6 +40,7 @@ import type {
   ClientIdentityConfig,
   Indexer,
   IndexerProtocol,
+  IndexerStatus,
   PluginIndexerRow,
   SiteDefinition,
   SiteTestResult,
@@ -162,7 +163,7 @@ function LiveStatusBadge({
   unlimitedDailyLimit,
   dailyGrabs,
 }: {
-  s: Record<string, unknown> | undefined;
+  s: IndexerStatus | undefined;
   dailyLimit: number;
   unlimitedDailyLimit?: boolean;
   dailyGrabs: number;
@@ -436,10 +437,6 @@ export function IndexerList({
     () => new Set(indexers.filter(isBuiltin).map((ix) => ix.definition ?? "")),
     [indexers],
   );
-  const status = dashboard?.sections?.indexers;
-  const live = Array.isArray(status) ? status.filter(isPlainObject) : [];
-  const statFor = (ix: { id: string; name: string }) =>
-    live.find((s) => s.indexer === ix.name || s.id === ix.id);
   const usageFor = (ix: { id: string }) =>
     requestUsage.data?.indexers?.find((row) => row.id === ix.id);
   const notifyDefinitionsChanged = () => {
@@ -449,6 +446,27 @@ export function IndexerList({
 
   const order = searchOrder.data;
   const rows = useMemo(() => mergeIndexerRows(indexers, order), [indexers, order]);
+  const status = dashboard?.sections?.indexers;
+  const live = Array.isArray(status) ? (status.filter(isPlainObject) as IndexerStatus[]) : [];
+  const liveByID = new Map<string, IndexerStatus>();
+  const liveByName = new Map<string, IndexerStatus | undefined>();
+  for (const entry of live) {
+    if (entry.id) liveByID.set(entry.id, entry);
+    if (entry.indexer) {
+      liveByName.set(entry.indexer, liveByName.has(entry.indexer) ? undefined : entry);
+    }
+  }
+  const nameCounts = new Map<string, number>();
+  for (const row of rows) {
+    const name = row.kind === "plugin" ? row.source.name : row.ix.name;
+    nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+  }
+  const statFor = (ix: { id: string; name: string }) => {
+    const byID = liveByID.get(ix.id);
+    if (byID) return byID;
+    const legacy = liveByName.get(ix.name);
+    if (legacy && !legacy.id && nameCounts.get(ix.name) === 1) return legacy;
+  };
   const pluginsById = useMemo(() => {
     const raw = pluginsQuery.data;
     const list = Array.isArray(raw) ? raw : (raw?.plugins ?? []);

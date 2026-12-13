@@ -1196,6 +1196,25 @@ export interface LLMModel {
   label?: string;
 }
 
+/** Indexer budget status from the local or remote source node. */
+export interface IndexerStatus {
+  id: string;
+  indexer: string;
+  day: string;
+  hitsUsed: number;
+  hitsLimit: number;
+  hitsRemaining: number;
+  unlimitedDailyLimit?: boolean;
+  grabsUsed: number;
+  grabsLimit: number;
+  grabsRemaining: number;
+  retryAt?: number;
+  pausedUntil?: number;
+  missingDefinition?: boolean;
+  enabled: boolean;
+  torrent: boolean;
+}
+
 /** GET /dashboard: one JSON blob per wired status provider. */
 export interface DashboardData {
   configWarnings?: FieldError[] | null;

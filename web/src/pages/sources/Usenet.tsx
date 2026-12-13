@@ -528,7 +528,6 @@ export function UsenetProviders({
       savedProvider?.backfill,
       savedProvider?.backbone,
       savedProvider?.minIdle,
-      cfg?.minIdle,
     ]),
   );
 

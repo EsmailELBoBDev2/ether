@@ -383,7 +383,7 @@ func rankAiringProgrammes(rows []programmeRow) {
 
 // readProgrammePages traverses start-ordered overlap windows. The client
 // offset and row budget can cross any number of host fetches.
-func (i *instance) readProgrammePages(r *http.Request, viewer *frontend.Viewer, q frontend.LiveGuidePageQuery, offset, limit int, count bool) ([]programmeRow, int, error) {
+func (i *instance) readProgrammePages(r *http.Request, viewer *frontend.Viewer, q frontend.LiveGuidePageQuery, offset, limit int, count bool, fetchSize int) ([]programmeRow, int, error) {
 	pager, ok := i.host.LiveTV.(frontend.LiveGuidePager)
 	if !ok {
 		return nil, 0, frontend.ErrNotAvailable
@@ -400,11 +400,11 @@ func (i *instance) readProgrammePages(r *http.Request, viewer *frontend.Viewer, 
 		window.Offset = skip
 		window.CountOnly = remaining == 0
 		for {
-			window.Limit = mediaBrowserGuidePageSize
+			window.Limit = fetchSize
 			if remaining > 0 {
 				window.Limit = min(window.Limit, remaining)
 			}
-			window.StopAtLimit = !count && remaining > 0 && remaining <= mediaBrowserGuidePageSize
+			window.StopAtLimit = !count && remaining > 0 && remaining <= fetchSize
 			page, err := pager.GuidePage(r.Context(), viewer, window)
 			if err != nil {
 				return nil, 0, err
@@ -448,7 +448,7 @@ func (i *instance) writeProgrammePages(w http.ResponseWriter, r *http.Request, v
 	if reorder {
 		readOffset, readLimit = 0, -1
 	}
-	rows, total, err := i.readProgrammePages(r, viewer, q, readOffset, readLimit, count)
+	rows, total, err := i.readProgrammePages(r, viewer, q, readOffset, readLimit, count, mediaBrowserGuidePageSize)
 	if err != nil {
 		writeGuideQueryError(w, err)
 		return

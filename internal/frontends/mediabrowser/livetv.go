@@ -127,6 +127,8 @@ func (i *instance) channelDTO(r *http.Request, token string, ch frontend.LiveCha
 	}
 	if !liveQueryBool(r, "EnableUserData", true) {
 		delete(item, "UserData")
+	} else if !ch.LastPlayed.IsZero() {
+		item["UserData"].(map[string]any)["LastPlayedDate"] = wireTime(ch.LastPlayed)
 	}
 	if i.host.ImageGrants != nil && liveQueryBool(r, "EnableImages", true) {
 		for _, img := range ch.Images {
@@ -317,39 +319,30 @@ func (i *instance) currentProgrammes(r *http.Request, viewer *frontend.Viewer, c
 	for _, c := range channels {
 		q.Channels = append(q.Channels, c.ID)
 	}
-	var rows []frontend.LiveProgramme
-	if pager, ok := i.host.LiveTV.(frontend.LiveGuidePager); ok {
-		// Current programmes share one instant and one authorized channel set.
-		window := frontend.LiveGuidePageQuery{LiveGuideQuery: q}
-		for {
-			page, err := pager.GuidePage(r.Context(), viewer, window)
-			if err != nil {
-				return nil, err
-			}
-			rows = append(rows, page.Items...)
-			if !page.More {
-				break
-			}
-			if page.Snapshot == "" || len(page.Items) == 0 {
-				return nil, frontend.ErrLiveGuideStale
-			}
-			window.Offset += len(page.Items)
-			window.Snapshot = page.Snapshot
+	current := make(map[string]frontend.LiveProgramme, len(channels))
+	remember := func(p frontend.LiveProgramme) {
+		if !p.Start.After(now) && p.End.After(now) && p.Start.After(current[p.ChannelID].Start) {
+			current[p.ChannelID] = p
 		}
-	} else {
-		var err error
-		rows, err = i.host.LiveTV.Guide(r.Context(), viewer, q)
+	}
+	if _, ok := i.host.LiveTV.(frontend.LiveGuidePager); ok {
+		// A single read covers the selected lineup at one instant. The shared
+		// pager batches unusually large lineups and overlapping provider rows.
+		rows, _, err := i.readProgrammePages(r, viewer, frontend.LiveGuidePageQuery{LiveGuideQuery: q},
+			0, -1, false, min(10000, max(mediaBrowserGuidePageSize, len(channels))))
 		if err != nil {
 			return nil, err
 		}
-	}
-	current := make(map[string]frontend.LiveProgramme, len(channels))
-	for _, p := range rows {
-		if p.Start.After(now) || !p.End.After(now) {
-			continue
+		for _, row := range rows {
+			remember(row.LiveProgramme)
 		}
-		if p.Start.After(current[p.ChannelID].Start) {
-			current[p.ChannelID] = p
+	} else {
+		rows, err := i.host.LiveTV.Guide(r.Context(), viewer, q)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range rows {
+			remember(p)
 		}
 	}
 	return current, nil

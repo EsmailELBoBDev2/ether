@@ -272,7 +272,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 			if !ok || (q.PerChannelLimit && channelCounts[p.ChannelID] >= limit) {
 				continue
 			}
-			items = append(items, s.liveProgramme(ctx, viewer, q.Device, p, c.ArchiveDays(), imageCache, q.SkipImages))
+			items = append(items, s.liveProgramme(ctx, viewer, q.Device, p, c.ArchiveDays(), imageCache, q.SkipImages, nil))
 			if q.PerChannelLimit {
 				channelCounts[p.ChannelID]++
 			} else if len(items) == limit {
@@ -293,7 +293,11 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 		}
 	}
 	pageFull := errors.New("live guide page is full")
-	var selected []livetv.Programme
+	type guideSelection struct {
+		programme livetv.Programme
+		facts     frontend.LiveProgramme
+	}
+	var selected []guideSelection
 	total := 0
 	genreFilters := filter.HasGenreFilters()
 	const filterBatch = 256
@@ -313,7 +317,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 		index := total
 		total++
 		if !pageQuery.CountOnly && index >= pageQuery.Offset && len(selected) < limit {
-			selected = append(selected, p)
+			selected = append(selected, guideSelection{p, item})
 			if stopAtLimit && len(selected) == limit {
 				return pageFull
 			}
@@ -373,9 +377,14 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 	out := make([]frontend.LiveProgramme, 0, len(selected))
 	names := make(map[string]frontend.LiveChannel)
 	imageCache := make(map[core.RatingKey][]frontend.Image)
-	for _, p := range selected {
+	for _, row := range selected {
+		p := row.programme
 		c := allowed[p.ChannelID]
-		out = append(out, s.liveProgramme(ctx, viewer, q.Device, p, c.ArchiveDays(), imageCache, q.SkipImages))
+		var facts *frontend.LiveProgramme
+		if genreFilters {
+			facts = &row.facts
+		}
+		out = append(out, s.liveProgramme(ctx, viewer, q.Device, p, c.ArchiveDays(), imageCache, q.SkipImages, facts))
 		names[c.ID] = frontend.LiveChannel{ID: c.ID, Name: c.Name, Number: c.Number, Favorite: c.Favorite}
 	}
 	if stopAtLimit {
@@ -395,6 +404,14 @@ func fingerprintLiveProgramme(encoder *json.Encoder, item frontend.LiveProgramme
 }
 
 func enrichLiveProgramme(item *frontend.LiveProgramme, title core.Title) {
+	if item.MediaType == "" {
+		switch title.Type {
+		case core.TypeMovie:
+			item.MediaType = "movie"
+		case core.TypeEpisode:
+			item.MediaType = "episode"
+		}
+	}
 	if item.ShowTitle == "" {
 		item.ShowTitle = title.ShowTitle
 	}
@@ -412,15 +429,20 @@ func enrichLiveProgramme(item *frontend.LiveProgramme, title core.Title) {
 	}
 }
 
-func (s surfaceLiveTV) liveProgramme(ctx context.Context, viewer *core.Viewer, device frontend.Device, p livetv.Programme, archiveDays int, imageCache map[core.RatingKey][]frontend.Image, skipImages bool) frontend.LiveProgramme {
+func (s surfaceLiveTV) liveProgramme(ctx context.Context, viewer *core.Viewer, device frontend.Device, p livetv.Programme, archiveDays int, imageCache map[core.RatingKey][]frontend.Image, skipImages bool, facts *frontend.LiveProgramme) frontend.LiveProgramme {
 	imagesEnabled := !skipImages
 	item := rawLiveProgramme(p, archiveDays)
+	if facts != nil {
+		item = *facts
+	}
 	if imagesEnabled && s.programmeArtwork != nil {
 		item.Images = s.programmeArtwork(viewer, p)
 	}
 	if p.Item.Key != 0 && s.app.catalog != nil {
-		if title, e := s.app.catalog.Get(ctx, p.Item.Key); e == nil {
-			enrichLiveProgramme(&item, *title)
+		if facts == nil {
+			if title, e := s.app.catalog.Get(ctx, p.Item.Key); e == nil {
+				enrichLiveProgramme(&item, *title)
+			}
 		}
 		if imagesEnabled && s.artwork != nil && len(item.Images) == 0 {
 			images, found := imageCache[p.Item.Key]
@@ -701,7 +723,7 @@ func (s surfaceLiveTV) ResolveProgrammeGUID(ctx context.Context, v *core.Viewer,
 	if err != nil {
 		return frontend.LiveProgramme{}, err
 	}
-	return s.liveProgramme(ctx, viewer, q.Device, p, channel.ArchiveDays(), make(map[core.RatingKey][]frontend.Image), q.SkipImages), nil
+	return s.liveProgramme(ctx, viewer, q.Device, p, channel.ArchiveDays(), make(map[core.RatingKey][]frontend.Image), q.SkipImages, nil), nil
 }
 
 func (s surfaceLiveTV) VisibleTo(ctx context.Context, u *frontend.User) bool {

@@ -94,7 +94,7 @@ type LiveGuidePageQuery struct {
 	Snapshot string
 	// CountOnly skips page enrichment while still returning Total and Snapshot.
 	CountOnly bool
-	// StopAtLimit allows a single page to return without a total or snapshot.
+	// StopAtLimit allows a single page to return an observed count without a snapshot.
 	StopAtLimit bool
 	Filter      LiveGuideFilter
 }
@@ -111,6 +111,7 @@ type LiveGuideFilter struct {
 }
 
 func (f LiveGuideFilter) MatchesDates(start, end time.Time) bool {
+	// Jellyfin 10.10 treats IsAiring=false as future OR ended.
 	if f.IsAiring != nil && *f.IsAiring != (!start.After(f.AirTime) && !end.Before(f.AirTime)) {
 		return false
 	}

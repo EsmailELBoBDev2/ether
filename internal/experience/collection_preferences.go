@@ -58,7 +58,7 @@ func sliceBounds(total, offset, limit int) (int, int) {
 }
 
 // Collections filters member visibility before calculating totals and paging.
-func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.Device, q frontend.CollectionQuery) (frontend.CollectionPage, error) {
+func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.Device, q frontend.CollectionQuery) (page frontend.CollectionPage, err error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	v, err := s.viewer(ctx, viewer)
 	if err != nil {
@@ -67,18 +67,42 @@ func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.D
 	if s.d.Collections == nil {
 		return frontend.CollectionPage{}, core.ErrNotAvailable
 	}
-	mode, err := core.ConfiguredCollectionTabOrder(ctx, s.d.Collections)
+	mode, revision, err := s.collectionTabState(ctx)
 	if err != nil {
 		return frontend.CollectionPage{}, err
 	}
-	if mode.Valid() {
-		// Protocols can send a default sort on every request. Use the saved
-		// order for the same candidates and paging as cursor-based clients.
+	order := q.Order
+	if mode.Valid() && mode != core.CollectionOrderExisting {
+		// The saved order replaces the sort clients send by default.
 		q.Order = core.CollectionOrderRequest{}
-		ctx = core.WithCollectionOrder(ctx, core.CollectionOrderRequest{Mode: mode})
-	} else {
-		ctx = core.WithCollectionOrder(ctx, q.Order)
+		order = core.CollectionOrderRequest{Mode: mode}
+	} else if !order.Mode.Valid() {
+		order = core.CollectionOrderRequest{Mode: core.CollectionOrderExisting}
 	}
+	ctx = core.WithCollectionOrder(ctx, order)
+	pageRevision := collectionPageRevision(order, revision)
+	if q.Revision != "" && q.Revision != pageRevision {
+		return frontend.CollectionPage{}, core.ErrRowViewStale
+	}
+	defer func() {
+		if err != nil {
+			return
+		}
+		// A change during a cursor read would pair the old revision with a
+		// page that might have been read in the new order.
+		if q.NoTotal && revision != "" {
+			var current string
+			_, current, err = s.collectionTabState(ctx)
+			if err == nil && current != revision {
+				err = core.ErrRowViewStale
+			}
+			if err != nil {
+				page = frontend.CollectionPage{}
+				return
+			}
+		}
+		page.Revision = pageRevision
+	}()
 	if q.ViewID != "" {
 		return s.viewCollections(ctx, v, q)
 	}
@@ -175,6 +199,18 @@ func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.D
 	core.SortCollectionHeaders(visible, q.Order)
 	start, end := sliceBounds(len(visible), q.Offset, q.Limit)
 	return frontend.CollectionPage{Items: visible[start:end], Total: len(visible)}, nil
+}
+
+func (s *Service) collectionTabState(ctx context.Context) (core.CollectionTabOrder, string, error) {
+	if source, ok := s.d.Collections.(core.CollectionTabStateSource); ok {
+		return source.CollectionTabState(ctx)
+	}
+	mode, err := core.ConfiguredCollectionTabOrder(ctx, s.d.Collections)
+	return mode, "", err
+}
+
+func collectionPageRevision(order core.CollectionOrderRequest, revision string) string {
+	return string(order.Mode) + ":" + strconv.FormatBool(order.Reverse) + ":" + revision
 }
 
 // CollectionViewerCount reports the same visible count as the viewer's

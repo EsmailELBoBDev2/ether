@@ -79,6 +79,11 @@ func (s *Service) SetCollectionTabOrder(ctx context.Context, mode core.Collectio
 	if _, err := tx.ExecContext(ctx, `UPDATE collections_meta SET v=? WHERE k='tab_order'`, mode); err != nil {
 		return err
 	}
+	if mode != previous || ids != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE collections_meta SET v=CAST(CAST(v AS BIGINT)+1 AS TEXT) WHERE k='tab_revision'`); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 

@@ -1000,6 +1000,8 @@ type CollectionQuery struct {
 	NoTotal bool
 	// After seeks from the last visible collection for a cursor client.
 	// Offset remains available when the collection source cannot seek.
+	// Revision binds a continuation to its original collection order.
+	Revision      string
 	After         core.RatingKey
 	ViewID        string
 	Query         string
@@ -1007,8 +1009,9 @@ type CollectionQuery struct {
 	Offset, Limit int
 }
 type CollectionPage struct {
-	Items []core.Collection
-	Total int
+	Items    []core.Collection
+	Total    int
+	Revision string
 }
 
 // PageQuery defaults nonpositive Limit to 50 and caps it at 500.

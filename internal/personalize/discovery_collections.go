@@ -300,6 +300,14 @@ func (c *reviewCollections) CollectionTabOrder(ctx context.Context) (core.Collec
 	return core.CollectionOrderExisting, nil
 }
 
+func (c *reviewCollections) CollectionTabState(ctx context.Context) (core.CollectionTabOrder, string, error) {
+	if base, ok := c.base.(core.CollectionTabStateSource); ok {
+		return base.CollectionTabState(ctx)
+	}
+	mode, err := c.CollectionTabOrder(ctx)
+	return mode, "", err
+}
+
 func (c *reviewCollections) OrderCollectionHeaders(ctx context.Context, cols []core.Collection) error {
 	if base, ok := c.base.(interface {
 		OrderCollectionHeaders(context.Context, []core.Collection) error

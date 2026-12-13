@@ -1531,18 +1531,24 @@ func (i *instance) libraryCollections(w http.ResponseWriter, r *http.Request) {
 		colTypes = []frontend.MediaType{view.Type}
 	}
 	colPage, err := i.host.Experience.Collections(r.Context(), v, requestDevice(r), frontend.CollectionQuery{
-		NoTotal: true,
-		After:   c.CollectionAfter,
-		ViewID:  id,
-		Query:   query,
-		Types:   colTypes,
-		Offset:  c.Offset,
-		Limit:   pageLimit + 1,
+		NoTotal:  true,
+		Revision: c.CollectionRevision,
+		After:    c.CollectionAfter,
+		ViewID:   id,
+		Query:    query,
+		Types:    colTypes,
+		Offset:   c.Offset,
+		Limit:    pageLimit + 1,
 	})
 	if err != nil {
 		fail(w, err, r)
 		return
 	}
+	if c.Offset > 0 && c.CollectionRevision != colPage.Revision {
+		fail(w, frontend.ErrRowViewStale, r)
+		return
+	}
+	c.CollectionRevision = colPage.Revision
 	items := colPage.Items
 	hasMore := false
 	if len(items) > pageLimit {

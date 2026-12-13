@@ -174,26 +174,40 @@ func (v *library) ByNZBName(ctx context.Context, name string, size int64) (Key, 
 	return key, err == nil && matches == 1, err
 }
 
-func (v *library) Kept(ctx context.Context, rels []core.Release) (map[string]bool, error) {
-	keys, err := v.KeysFor(ctx, rels)
+func (v *library) Kept(ctx context.Context, rels []core.Release) ([]bool, error) {
+	keys, err := v.keysByPosition(ctx, rels)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]bool, len(keys))
-	for id := range keys {
-		out[id] = true
+	out := make([]bool, len(keys))
+	for i, key := range keys {
+		out[i] = key != ""
 	}
 	return out, nil
 }
 
 func (v *library) KeysFor(ctx context.Context, rels []core.Release) (map[string]Key, error) {
-	out := map[string]Key{}
+	keys, err := v.keysByPosition(ctx, rels)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]Key)
+	for i, key := range keys {
+		if key != "" {
+			out[rels[i].ID] = key
+		}
+	}
+	return out, nil
+}
+
+func (v *library) keysByPosition(ctx context.Context, rels []core.Release) ([]Key, error) {
+	out := make([]Key, len(rels))
 	if len(rels) == 0 {
 		return out, nil
 	}
 	var vals []string
 	var a []any
-	for _, r := range rels {
+	for pos, r := range rels {
 		i := r.IndexerID
 		if i == "" {
 			i = LegacyAliasIndexer
@@ -209,22 +223,22 @@ func (v *library) KeysFor(ctx context.Context, rels []core.Release) (map[string]
 		if k == "" && r.Protocol == core.ProtocolTorrent && strings.TrimSpace(r.InfoHash) != "" {
 			k = TorrentKey(r.InfoHash)
 		}
-		vals = append(vals, "(CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS TEXT))")
-		a = append(a, r.ID, i, k, base)
+		vals = append(vals, "(CAST(? AS INTEGER),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS TEXT))")
+		a = append(a, pos, r.ID, i, k, base)
 	}
-	rows, e := v.DB.QueryContext(ctx, "WITH candidates(id,idx,k,base) AS (VALUES "+strings.Join(vals, ",")+`) SELECT c.id, r.key FROM candidates c LEFT JOIN vault_aliases a ON a.indexer_id=c.idx AND (a.release_id=c.id OR (c.base<>'' AND a.release_id=c.base)) JOIN vault_releases r ON r.key=CASE WHEN c.k<>'' THEN c.k ELSE a.key END OR (c.idx='vault' AND c.k='' AND c.base<>'' AND r.cache_id=c.base) WHERE r.dead=0`, a...)
+	rows, e := v.DB.QueryContext(ctx, "WITH candidates(pos,id,idx,k,base) AS (VALUES "+strings.Join(vals, ",")+`) SELECT c.pos, r.key FROM candidates c LEFT JOIN vault_aliases a ON a.indexer_id=c.idx AND (a.release_id=c.id OR (c.base<>'' AND a.release_id=c.base)) JOIN vault_releases r ON r.key=CASE WHEN c.k<>'' THEN c.k ELSE a.key END OR (c.idx='vault' AND c.k='' AND c.base<>'' AND r.cache_id=c.base) WHERE r.dead=0`, a...)
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id string
+		var pos int
 		var k Key
-		if e = rows.Scan(&id, &k); e != nil {
+		if e = rows.Scan(&pos, &k); e != nil {
 			return nil, e
 		}
 		if k != "" {
-			out[id] = k
+			out[pos] = k
 		}
 	}
 	return out, rows.Err()

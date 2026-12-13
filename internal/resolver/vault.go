@@ -282,7 +282,8 @@ func (s *Service) markKept(ctx context.Context, page []HistoryRecord) {
 		return
 	}
 	releases := make([]core.Release, 0, len(page))
-	for _, h := range page {
+	positions := make([]int, 0, len(page))
+	for i, h := range page {
 		if !h.Played || h.ReleaseID == "" {
 			continue
 		}
@@ -291,6 +292,7 @@ func (s *Service) markKept(ctx context.Context, page []HistoryRecord) {
 			r.Target = &core.ReleaseTarget{PackID: h.packID}
 		}
 		releases = append(releases, r)
+		positions = append(positions, i)
 	}
 	if len(releases) == 0 {
 		return
@@ -299,7 +301,7 @@ func (s *Service) markKept(ctx context.Context, page []HistoryRecord) {
 	if err != nil {
 		return
 	}
-	for i := range page {
-		page[i].Kept = page[i].Played && kept[page[i].ReleaseID]
+	for i, pos := range positions {
+		page[pos].Kept = kept[i]
 	}
 }

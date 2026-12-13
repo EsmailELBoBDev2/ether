@@ -322,10 +322,10 @@ type Chooser interface {
 }
 
 // Membership answers, in one batched query, which releases the vault holds,
-// keyed by core.Release.ID. A vault release matches by key, others by the
+// in input order. A vault release matches by key, others by the
 // (IndexerID, ID) alias, and rows without an indexer id by the legacy alias.
 type Membership interface {
-	Kept(ctx context.Context, releases []core.Release) (map[string]bool, error)
+	Kept(ctx context.Context, releases []core.Release) ([]bool, error)
 }
 
 // SearchCounter counts indexer searches the library made unnecessary (the

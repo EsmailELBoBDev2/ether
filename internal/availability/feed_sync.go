@@ -115,6 +115,7 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 		if page == 0 && scheduled {
 			requestCtx = s.budgetContext(ctx, headPoll)
 		}
+		requestCtx, coverage := core.WithSearchCoverage(requestCtx)
 		releases, e := s.d.Feeds.Recent(requestCtx, f.ID, offset, size)
 		if e != nil {
 			// Successful pages remain useful. Preserve an exact resumable boundary;
@@ -216,6 +217,13 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 				}
 				count++
 			}
+		}
+		if coverage.Incomplete() {
+			// Keep the rows we received, but retain the previous boundary.
+			if old.target == "" {
+				old.target = bootstrapTarget
+			}
+			return s.saveCheckpoint(parent, f, old, safeReason(core.ErrSourceUnavailable), count, false)
 		}
 		// A first sync without catch-up starts at the head: history is not
 		// needed, a title is searched once when it enters the window. A

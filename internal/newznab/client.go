@@ -1133,6 +1133,11 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 	// results (in memory, or persisted for a fresh client).
 	cfg := c.Config()
 	fmt.Fprintf(h, "routed:%s|", searchIdentity(cfg))
+	if cfg.IsBuiltin() {
+		fmt.Fprint(h, "builtin-attempts-v1|")
+	} else if !cfg.UsesBackend() && isTVRequest(req) && req.Season == 0 && req.Episode > 0 {
+		fmt.Fprint(h, "numbered-specials-v1|")
+	}
 	if !cfg.UsesBackend() && len(cfg.MovieCategories) > 0 && len(cfg.TVCategories) > 0 {
 		// Both category lists can now specialize a source with mixed caps.
 		fmt.Fprint(h, "anime-category-routing-v1|")
@@ -1499,7 +1504,7 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 			if idKey != "" {
 				v.Set(idKey, idVal)
 			}
-			if season > 0 || (tvdbOrder && episode > 0 && idKey == "tvdbid") {
+			if season > 0 || (season == 0 && episode > 0) {
 				v.Set("season", strconv.Itoa(season))
 			}
 			if episode > 0 {
@@ -1537,7 +1542,7 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 		for _, title := range titles {
 			q := title
 			switch {
-			case (req.Season > 0 || tvdbOrder) && req.Episode > 0:
+			case req.Season >= 0 && req.Episode > 0:
 				q = fmt.Sprintf("%s S%02dE%02d", title, req.Season, req.Episode)
 			case req.Season > 0:
 				q = fmt.Sprintf("%s S%02d", title, req.Season)
@@ -2108,6 +2113,9 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		}
 		if err != nil {
 			return nil, err
+		}
+		if ctx.Err() != nil {
+			return (AttemptResult{Releases: results}).Finish(ctx)
 		}
 		// Episode rows read from a season answer only cover the drawer.
 		if !incomplete && !(seasonRow && req.Episode > 0) {
@@ -2738,117 +2746,66 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	if limit := rescueAttemptLimit(req); len(attempts) > limit {
 		attempts = attempts[:limit]
 	}
-	var merged []core.Release
+	var outcome AttemptResult
 	seen := map[string]bool{}
-	var firstErr error
-	// As for Search: a capped indexer's rescue goes one query at a time.
-	if !backgroundSearch(ctx) && c.DailyAPILimit() == 0 {
-		for base := 0; base < len(attempts); {
-			if err := ctx.Err(); err != nil {
-				return merged, err
-			}
-			width := c.searchBreaker(ctx).burstLimit(len(attempts))
-			end := min(base+width, len(attempts))
-			batch := attempts[base:end]
-			base = end
-			type slot struct {
-				res []core.Release
-				err error
-			}
-			slots := make([]slot, len(batch))
+	run := func(p url.Values) AttemptResult {
+		res, err := c.doSearch(ctx, p, id, media)
+		if unfiltered {
+			res = filterVideoReleases(res)
+		}
+		return AttemptResult{Releases: res, Err: err}
+	}
+	// A capped indexer's rescue goes one query at a time.
+	burst := !backgroundSearch(ctx) && c.DailyAPILimit() == 0
+	for base := 0; base < len(attempts) && ctx.Err() == nil; {
+		width := 1
+		if burst {
+			width = c.searchBreaker(ctx).burstLimit(len(attempts))
+		}
+		end := min(base+width, len(attempts))
+		batch := attempts[base:end]
+		base = end
+		results := make([]AttemptResult, len(batch))
+		if len(batch) == 1 {
+			results[0] = run(batch[0])
+		} else {
 			var wg sync.WaitGroup
 			for i, p := range batch {
-				wg.Add(1)
-				go func(i int, p url.Values) {
-					defer wg.Done()
-					res, derr := c.doSearch(ctx, p, id, media)
-					if derr == nil && unfiltered {
-						res = filterVideoReleases(res)
-					}
-					slots[i].res, slots[i].err = res, derr
-				}(i, p)
+				wg.Go(func() {
+					results[i] = run(p)
+				})
 			}
 			wg.Wait()
-			var budgetErr error
-			down := false
-			for _, s := range slots {
-				if s.err != nil {
-					if errors.Is(s.err, core.ErrBudgetExhausted) && budgetErr == nil {
-						budgetErr = s.err
-					} else if firstErr == nil {
-						firstErr = s.err
-					}
-					down = down || transientFailure(s.err)
-					continue
-				}
-				for _, r := range s.res {
-					k := r.ID
-					if r.InfoHash != "" {
-						k = r.InfoHash
-					}
-					if !seen[k] {
-						seen[k] = true
-						merged = append(merged, r)
-					}
-				}
-			}
-			if budgetErr != nil || down {
-				if firstErr == nil {
-					firstErr = budgetErr
-				}
-				break
-			}
 		}
-	} else {
-		for _, p := range attempts {
-			if err := ctx.Err(); err != nil {
-				return merged, err
-			}
-			res, err := c.doSearch(ctx, p, id, media)
-			if err == nil && unfiltered {
-				res = filterVideoReleases(res)
-			}
-			if err != nil {
-				if errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrIndexerHostBusy) {
-					// A refused query proves nothing: never cache it as a miss.
-					firstErr = err
-					break
+		stop := false
+		for _, result := range results {
+			if result.Err != nil {
+				if outcome.Err == nil {
+					outcome.Err = result.Err
 				}
-				if firstErr == nil {
-					firstErr = err
-				}
-				if transientFailure(err) {
-					break
-				}
-				continue
+				stop = stop || errors.Is(result.Err, core.ErrBudgetExhausted) ||
+					transientFailure(result.Err) || (!burst && errors.Is(result.Err, core.ErrIndexerHostBusy))
 			}
-			for _, r := range res {
-				k := r.ID
+			for _, r := range result.Releases {
+				key := r.ID
 				if r.InfoHash != "" {
-					k = r.InfoHash
+					key = r.InfoHash
 				}
-				if !seen[k] {
-					seen[k] = true
-					merged = append(merged, r)
+				if !seen[key] {
+					seen[key] = true
+					outcome.Releases = append(outcome.Releases, r)
 				}
 			}
-			if len(merged) > 0 {
-				break
-			}
+		}
+		if stop || (!burst && len(outcome.Releases) > 0) {
+			break
 		}
 	}
-	if firstErr == nil {
-		firstErr = ctx.Err()
+	results, err := outcome.Finish(ctx)
+	if err == nil && outcome.Err == nil && ctx.Err() == nil {
+		c.cachePut(ctx, key, results)
 	}
-	if firstErr != nil {
-		if len(merged) == 0 {
-			return nil, firstErr
-		}
-		core.NoteSearchIncomplete(ctx)
-	} else {
-		c.cachePut(ctx, key, merged)
-	}
-	return merged, nil
+	return results, err
 }
 
 func nzbFlightKey(r core.Release) string {
@@ -3384,8 +3341,12 @@ func (c *Client) stampBackend(ctx context.Context, kind string, seasonRow bool, 
 	admitted := false
 	hits := 0
 	var refused error
+	var reserveMu sync.Mutex
 	reserve := func(rctx context.Context, rkind string) error {
-		if err := c.reserve(rctx, rkind); err != nil {
+		err := c.reserve(rctx, rkind)
+		reserveMu.Lock()
+		defer reserveMu.Unlock()
+		if err != nil {
 			if errors.Is(err, core.ErrBudgetExhausted) && refused == nil {
 				refused = err
 			}

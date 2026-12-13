@@ -16,6 +16,7 @@ const (
 	maintainLease maintenanceMode = iota
 	attachOwner
 	retireBoot
+	retireDisplacedBoot
 )
 
 const maintenancePageSize = 128
@@ -26,41 +27,70 @@ const placementNeedsCoordination = `(p.retired=0 OR EXISTS (SELECT 1 FROM placem
 const currentCoordinator = `c.generation=p.generation`
 const currentRoute = `t.generation=p.generation`
 
+type maintenanceKey struct {
+	session    string
+	generation int64
+}
+
 type maintenanceCandidate struct {
 	fence              placement.Fence
 	epoch, deadline    int64
 	coordinatorPresent bool
 	routePresent       bool
+	displacedRecord    string
+}
+
+func (c maintenanceCandidate) key() maintenanceKey {
+	return maintenanceKey{session: c.fence.Session, generation: c.fence.Generation}
 }
 
 // Callers own their cursor. A timeout resumes at the last completed page (or
 // item for RPC work). Reaching the end wraps on the next invocation.
-func (r *Runtime) sweepPlacements(ctx context.Context, mode maintenanceMode, cursor *string, maxPages int, visit func([]maintenanceCandidate, time.Time) error) error {
+func (r *Runtime) sweepPlacements(ctx context.Context, mode maintenanceMode, cursor *maintenanceKey, maxPages int, visit func([]maintenanceCandidate, time.Time) error) error {
+	limit := maintenancePageSize
+	switch mode {
+	case retireBoot:
+		if r.o.HistoryCapacity > 0 {
+			limit = min(limit, r.o.HistoryCapacity)
+		}
+	case retireDisplacedBoot:
+		limit = r.o.HistoryCapacity
+		if limit <= 0 {
+			return nil
+		}
+	}
 	for page := 0; maxPages == 0 || page < maxPages; page++ {
 		now := time.Now()
-		candidates, err := r.placementPage(ctx, mode, *cursor, now)
+		candidates, err := r.placementPage(ctx, mode, *cursor, now, limit+1)
 		if err != nil {
 			return err
+		}
+		more := len(candidates) > limit
+		if more {
+			candidates = candidates[:limit]
 		}
 		if len(candidates) > 0 {
 			if err := visit(candidates, now); err != nil {
 				return err
 			}
-			*cursor = candidates[len(candidates)-1].fence.Session
+			*cursor = candidates[len(candidates)-1].key()
 		}
-		if len(candidates) < maintenancePageSize {
-			*cursor = ""
+		if !more {
+			*cursor = maintenanceKey{}
 			return nil
 		}
 	}
 	return nil
 }
 
-func (r *Runtime) placementPage(ctx context.Context, mode maintenanceMode, after string, now time.Time) ([]maintenanceCandidate, error) {
+func (r *Runtime) placementPage(ctx context.Context, mode maintenanceMode, after maintenanceKey, now time.Time, limit int) ([]maintenanceCandidate, error) {
+	if mode == retireDisplacedBoot {
+		return r.displacedPlacementPage(ctx, after, limit)
+	}
 	const owned = `c.node=? AND c.boot=? AND c.deadline>?`
 	const missingCoordinator = `(c.generation IS NULL OR c.generation<p.generation)`
 	local := []any{r.o.Self.NodeID, r.o.Self.Boot, now.Add(r.o.ClockSkew).UnixMilli()}
-	args := []any{after}
+	args := []any{after.session}
 	var filter string
 	switch mode {
 	case maintainLease:
@@ -81,7 +111,7 @@ func (r *Runtime) placementPage(ctx context.Context, mode maintenanceMode, after
 		)))`
 		args = append(args, local...)
 	}
-	args = append(args, maintenancePageSize)
+	args = append(args, limit)
 	rows, err := r.o.DB.QueryContext(ctx, `SELECT p.session,p.generation,p.controller,p.controller_boot,p.node,p.boot,
 		COALESCE(c.epoch,0),COALESCE(c.deadline,0),COALESCE(`+currentCoordinator+`,FALSE),COALESCE(`+currentRoute+`,FALSE)
 		FROM placement_sessions p
@@ -98,6 +128,24 @@ func (r *Runtime) placementPage(ctx context.Context, mode maintenanceMode, after
 		f := &candidate.fence
 		if err := rows.Scan(&f.Session, &f.Generation, &f.Controller.ID, &f.Controller.Boot, &f.Target.NodeID, &f.Target.Boot,
 			&candidate.epoch, &candidate.deadline, &candidate.coordinatorPresent, &candidate.routePresent); err != nil {
+			return nil, err
+		}
+		page = append(page, candidate)
+	}
+	return page, rows.Err()
+}
+
+func (r *Runtime) displacedPlacementPage(ctx context.Context, after maintenanceKey, limit int) ([]maintenanceCandidate, error) {
+	rows, err := r.o.DB.QueryContext(ctx, `SELECT session,generation,record FROM placement_displaced
+		WHERE (session,generation)>(?,?) ORDER BY session,generation LIMIT ?`, after.session, after.generation, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var page []maintenanceCandidate
+	for rows.Next() {
+		var candidate maintenanceCandidate
+		if err := rows.Scan(&candidate.fence.Session, &candidate.fence.Generation, &candidate.displacedRecord); err != nil {
 			return nil, err
 		}
 		page = append(page, candidate)

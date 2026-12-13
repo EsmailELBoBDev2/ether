@@ -287,6 +287,13 @@ func (s *Service) Reserve(ctx context.Context, request Request) (Record, error) 
 	return out, err
 }
 
+// Reservation replays report the original deadline, even after renewal.
+func reservationReplay(record Record, now int64) Record {
+	record.Deadline = record.InitialDeadline
+	record.Authority = !record.Retired && record.Deadline.UnixMilli() > now
+	return record
+}
+
 func (s *Service) reserveInTx(ctx context.Context, tx *sql.Tx, r Request, hash string, out *Record) error {
 	old, oldHash, e := read(ctx, tx, r.Session)
 	exists := e == nil
@@ -301,9 +308,7 @@ func (s *Service) reserveInTx(ctx context.Context, tx *sql.Tx, r Request, hash s
 		if oldHash != hash {
 			return ErrConflict
 		}
-		*out = old
-		out.Deadline = old.InitialDeadline
-		out.Authority = !old.Retired && out.Deadline.UnixMilli() > now
+		*out = reservationReplay(old, now)
 		return nil
 	}
 	if e := s.checkLedgerQuota(ctx, tx); e != nil {

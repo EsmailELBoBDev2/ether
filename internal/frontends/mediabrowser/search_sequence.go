@@ -58,7 +58,7 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 	var page searchSequencePage
 	start, end := paging.Bounds(maxPageOffset+maxPageSize, q.Offset, q.Limit)
 	term = strings.TrimSpace(term)
-	if term == "" {
+	if term == "" && !personsEndpoint {
 		return page, nil
 	}
 	onlyPeople, _ := personTypesOnly(q)

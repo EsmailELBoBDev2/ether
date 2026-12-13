@@ -154,7 +154,8 @@ func (i *instance) searchFacetValues(r *http.Request, v *frontend.Viewer, viewID
 // the people whose names match, visible to the viewer through at least one
 // credited title, at most 100.
 func (i *instance) searchPersons(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, term string) {
-	i.writeSearchSequence(w, r, v, "", term, itemQuery(r), false, true)
+	q := frontend.ItemQuery{Offset: queryInt(r, "StartIndex", 0), Limit: queryInt(r, "Limit", 50)}
+	i.writeSearchSequence(w, r, v, "", term, q, false, true)
 }
 
 // logFacetFailure records a genre/studio/person list that could not be

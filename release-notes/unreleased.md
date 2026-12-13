@@ -4,6 +4,8 @@
 
 - Auto now honours the "Only when possible" direct-version preference when video transcoding is turned on: it waits for a version that can play directly before settling for one that needs converting (thanks drondeseries, Refs #1444).
 - Plex on Android converts DTS audio unless the app has shown it can play DTS in an HLS stream, so DTS titles no longer play silently there. DTS is also handled correctly when picture subtitles are burned in.
+- 4K HDR in Vela on Apple TV climbs to 4K instead of settling on an SDR 720p or 1080p picture: an HDR stream now offers only HDR quality levels, and it opens directly in 4K when the server has measured that it can start 4K quickly enough.
+- Picture subtitles in Vela (PGS) load quickly even the first time a part of the film is reached: Ether reads only that stretch of the file instead of scanning to it.
 - Vela keeps picture subtitles burned in when it switches quality, instead of restarting the stream or losing them.
 - Published Vela apps play picture subtitles (PGS) the way they did before 0.4.1-beta.3: embedded on Direct Play where the app can show them, burned in otherwise. Beta.3 burned them in for every published app, which made Windows and Linux Vela transcode titles they play directly.
 - A direct-play stream that has to move to another copy restarts cleanly when the new copy can't continue at the same byte position, instead of stalling.

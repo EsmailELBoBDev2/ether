@@ -1581,7 +1581,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		case errors.Is(err, errAddNameSkipped):
 			checks.add(err) // acquireOn already named the account
 		case errors.Is(err, core.ErrDownloadLimit):
-			s.emitQuotaExhausted(e.config(), "active_downloads", 1, 1)
+			s.emitDownloadLimit(e.config(), err)
 			checks.add(fmt.Errorf("%s: %w", displayName(e.config()), err))
 		case errors.Is(err, core.ErrWrongContent), errors.Is(err, core.ErrReleaseRejected):
 			s.emitDebridFailed(e, rel, hash, err, false)
@@ -2275,7 +2275,7 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 			continue
 		}
 		if errors.Is(err, core.ErrDownloadLimit) {
-			s.emitQuotaExhausted(e.config(), "active_downloads", 1, 1)
+			s.emitDownloadLimit(e.config(), err)
 		}
 		var untracked *untrackedPending
 		qp, isQueued := pendingQueue(err)
@@ -2326,6 +2326,9 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 	for _, err := range errs {
 		if errors.Is(err, core.ErrDebridThrottled) {
 			return nil, err
+		}
+		if errors.Is(err, core.ErrStoredLimit) {
+			return nil, fmt.Errorf("%q: %w (%v)", rel.Name, core.ErrStoredLimit, joined)
 		}
 		if errors.Is(err, core.ErrDownloadLimit) {
 			return nil, fmt.Errorf("%q: %w (%v)", rel.Name, core.ErrDownloadLimit, joined)

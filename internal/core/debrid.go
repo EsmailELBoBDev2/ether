@@ -228,6 +228,19 @@ var ErrScopedQueueBusy = errors.New("another client launch acquisition is pendin
 // ACTIVE_LIMIT): no release of any title can start downloading for now.
 var ErrDownloadLimit = fmt.Errorf("the debrid account is at its active-download limit: %w", ErrDownloadRefused)
 
+// ErrStoredLimit is ErrDownloadLimit because the debrid account already
+// holds as many items as it may store (AllDebrid MAGNET_TOO_MANY): nothing
+// new is added until some are removed.
+var ErrStoredLimit error = storedLimit{}
+
+type storedLimit struct{}
+
+func (storedLimit) Error() string {
+	return "the debrid account holds as many items as it may store: " + ErrDownloadRefused.Error()
+}
+func (storedLimit) Is(target error) bool { return target == ErrDownloadLimit }
+func (storedLimit) Unwrap() error        { return ErrDownloadRefused }
+
 // UncachedError is a resolve that failed only because no debrid account
 // holds a torrent release of the title. It wraps the per-release errors and
 // says what the owner's settings and other sources contributed, so a player

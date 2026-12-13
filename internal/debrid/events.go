@@ -193,6 +193,16 @@ func (s *Service) emitQuotaExhausted(cfg config.DebridProvider, metric string, u
 	}, events.WithCorrelation(events.Correlation{SourceID: cfg.ID}))
 }
 
+// emitDownloadLimit reports which limit a download-limit refusal hit. A
+// full account gives no count Ether can trust, so it reports none.
+func (s *Service) emitDownloadLimit(cfg config.DebridProvider, err error) {
+	if errors.Is(err, core.ErrStoredLimit) {
+		s.emitQuotaExhausted(cfg, "stored_items", 0, 0)
+		return
+	}
+	s.emitQuotaExhausted(cfg, "active_downloads", 1, 1)
+}
+
 func (s *Service) emitAccountQuotaEvents(cfg config.DebridProvider, acc Account) {
 	if s == nil || s.opts.Events == nil || acc.Expires.IsZero() {
 		return

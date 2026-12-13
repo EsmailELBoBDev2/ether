@@ -467,6 +467,7 @@ type issueContext struct {
 	caps         core.ClientCaps
 	heightCap    int
 	bitrateCap   int
+	sourceKbps   int
 	burn         bool
 	audioFilters []string
 }
@@ -521,8 +522,8 @@ func collectIssues(info core.MediaInfo, v, a, sub *core.StreamInfo, ctx issueCon
 	if a != nil && len(ctx.audioFilters) > 0 {
 		audioIssues = append(audioIssues, "audio processing requested")
 	}
-	if ctx.bitrateCap > 0 && info.BitrateKbps > ctx.bitrateCap {
-		otherIssues = append(otherIssues, ctx.caps.BitrateLimitReason(info.BitrateKbps, ctx.bitrateCap))
+	if ctx.bitrateCap > 0 && ctx.sourceKbps > ctx.bitrateCap {
+		otherIssues = append(otherIssues, ctx.caps.BitrateLimitReason(ctx.sourceKbps, ctx.bitrateCap))
 	}
 	if ctx.burn {
 		otherIssues = append(otherIssues, fmt.Sprintf("%s subtitles must be burned in", sub.Codec))
@@ -581,10 +582,7 @@ func encodeAudioPlan(codec string, a *core.StreamInfo, caps core.ClientCaps, cha
 	d := core.Decision{AudioCodec: codec, AudioChannels: channels}
 	applyAudioLimits(&d, a, caps)
 	ch := decisionAudioChannels(d, a)
-	kbps := audioBitrateKbps(codec, ch)
-	if d.AudioBitrateKbps > 0 {
-		kbps = min(kbps, d.AudioBitrateKbps)
-	}
+	kbps := encodedAudioKbps(d, a)
 	return audioPlan{codec: codec, channels: ch, kbps: kbps,
 		note: fmt.Sprintf("audio %s %s -> %s %dch", a.Codec, channelLabel(a), codec, ch)}
 }
@@ -827,6 +825,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	}
 	v := info.Video()
 	a := pickAudio(info, opts.AudioStream)
+	sourceKbps, sourceVideo := sourceRates(info, v)
 	sub := pickSubtitle(info, opts.SubtitleStream)
 
 	d := core.Decision{AudioStream: -1, SubtitleStream: -1, AndroidMatroskaHLS: clientreg.HasQuirk(identityOf(caps), "plex-android-matroska-hls")}
@@ -856,7 +855,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 
 	// What blocks keeping the video and audio as they are.
 	videoIssues, audioIssues, otherIssues := collectIssues(info, v, a, sub, issueContext{
-		caps: caps, heightCap: heightCap, bitrateCap: bitrateCap, burn: burn, audioFilters: d.AudioFilters,
+		caps: caps, heightCap: heightCap, bitrateCap: bitrateCap, sourceKbps: sourceKbps, burn: burn, audioFilters: d.AudioFilters,
 	}, opts.DirectPlay)
 	containerOK := len(caps.Containers) == 0 || caps.SupportsContainer(info.Container)
 	name := clientName(caps)
@@ -875,7 +874,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		d.Kind = core.DecisionDirectPlay
 		d.VideoCopy, d.AudioCopy = !info.AudioOnly(), true
 		d.Container = info.Container
-		d.BitrateKbps = info.BitrateKbps
+		d.BitrateKbps = sourceKbps
 		if v != nil {
 			d.VideoCodec = v.Codec
 			d.MaxHeight = v.Height
@@ -909,7 +908,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	}
 	if len(caps.TranscodeVideoCodecs) > 0 || (opts.DirectPlay && v != nil && v.DolbyVisionProfile == 7 && velaAndroidTVDeclaresDV7(caps)) {
 		videoIssues, _, _ = collectIssues(info, v, a, sub, issueContext{
-			caps: caps, heightCap: heightCap, bitrateCap: bitrateCap, burn: burn, audioFilters: d.AudioFilters,
+			caps: caps, heightCap: heightCap, bitrateCap: bitrateCap, sourceKbps: sourceKbps, burn: burn, audioFilters: d.AudioFilters,
 		}, false)
 	}
 	if len(caps.TranscodeAudioCodecs) > 0 {
@@ -917,7 +916,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	}
 	if len(caps.TranscodeAudioCodecs) > 0 || (opts.DirectPlay && a != nil && caps.OwnerPlayback.SupportsAudio(a.Codec)) {
 		_, audioIssues, _ = collectIssues(info, v, a, sub, issueContext{
-			caps: caps, heightCap: heightCap, bitrateCap: bitrateCap, burn: burn, audioFilters: d.AudioFilters,
+			caps: caps, heightCap: heightCap, bitrateCap: bitrateCap, sourceKbps: sourceKbps, burn: burn, audioFilters: d.AudioFilters,
 		}, false)
 	}
 	if a != nil && opts.ForceAudioEncode {
@@ -938,10 +937,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		why = append(why, audioIssues...)
 		why = append(why, otherIssues...)
 
-		srcKbps := info.BitrateKbps
-		if srcKbps <= 0 {
-			srcKbps = a.BitrateKbps
-		}
+		srcKbps := deliveryRates(info, core.Decision{AudioStream: a.Index, AudioCopy: true}).total
 		canCopy := opts.DirectStream && len(audioIssues) == 0 && (bitrateCap == 0 || srcKbps <= bitrateCap)
 		if canCopy {
 			candContainer := outputContainer(caps, opts, "", a.Codec)
@@ -958,9 +954,6 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 				d.AudioCodec = a.Codec
 				d.Container = candContainer
 				d.BitrateKbps = srcKbps
-				if d.BitrateKbps <= 0 {
-					d.BitrateKbps = copiedAudioKbps(a)
-				}
 				parts := []string{fmt.Sprintf("audio remux (%s)", d.Container)}
 				if len(why) > 0 {
 					parts = append(parts, strings.Join(why, ", "))
@@ -984,9 +977,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 			}
 			d.AudioBitrateKbps = capKbps
 		}
-		if d.AudioBitrateKbps > 0 && d.AudioBitrateKbps < audioKbps {
-			audioKbps = d.AudioBitrateKbps
-		}
+		audioKbps = encodedAudioKbps(d, a)
 		d.Container = outputContainer(caps, opts, "", d.AudioCodec)
 		d.BitrateKbps = audioKbps
 		parts := []string{fmt.Sprintf("audio transcode (%s)", d.Container)}
@@ -1057,9 +1048,11 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		copyVideo = v.Codec
 	}
 	remuxAudio := segmentedAudioPlan(a, caps, opts, info.Container, copyVideo, audio)
-	if opts.DirectStream && videoCopyable && !burn && (bitrateCap == 0 || info.BitrateKbps <= bitrateCap ||
-		// only the audio pushes it over: transcoding audio may fix that
-		(!remuxAudio.copy && info.BitrateKbps-copiedAudioKbps(a)+remuxAudio.kbps <= bitrateCap)) {
+	remux := d
+	remux.VideoCopy = true
+	remuxAudio.apply(&remux, a, caps)
+	remuxKbps := deliveryRates(info, remux).total
+	if opts.DirectStream && videoCopyable && !burn && (bitrateCap == 0 || remuxKbps <= bitrateCap) {
 		d.Kind = core.DecisionRemux
 		d.VideoCopy = true
 		// A client without this profile direct-plays the compatible base
@@ -1076,10 +1069,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 			d.MaxHeight = v.Height
 		}
 		d.Container = outputContainer(caps, opts, d.VideoCodec, remuxAudio.codec)
-		d.BitrateKbps = info.BitrateKbps
-		if !remuxAudio.copy && a != nil {
-			d.BitrateKbps = info.BitrateKbps - copiedAudioKbps(a) + remuxAudio.kbps
-		}
+		d.BitrateKbps = remuxKbps
 		parts := []string{fmt.Sprintf("remux to HLS (%s)", d.Container)}
 		if v != nil && v.DolbyVision && !supportsDVStream(caps, v, false) {
 			if base, ok := dvBaseLayer(v); ok {
@@ -1187,8 +1177,8 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	// When the source exceeds the cap, the output budget already reduces its
 	// total bitrate. A low track bitrate (e.g. stale Matroska statistics)
 	// must not shrink the target after the budget has selected a height.
-	if height == srcH && (bitrateCap == 0 || info.BitrateKbps <= bitrateCap) {
-		if src := sourceVideoKbps(info, v, a); src > 0 {
+	if height == srcH && (bitrateCap == 0 || sourceKbps <= bitrateCap) {
+		if src := sourceVideo; src > 0 {
 			if v != nil && v.Codec != codec {
 				src = src * 3 / 2
 			}
@@ -1228,26 +1218,6 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	}
 	d.Reason = strings.Join(parts, "; ")
 	return d
-}
-
-// sourceVideoKbps is the video stream's bitrate, or the total minus audio.
-func sourceVideoKbps(info core.MediaInfo, v, a *core.StreamInfo) int {
-	if v != nil && v.BitrateKbps > 0 {
-		return v.BitrateKbps
-	}
-	if info.BitrateKbps <= 0 {
-		return 0
-	}
-	n := info.BitrateKbps
-	for _, s := range info.Streams {
-		if s.Type == "audio" {
-			n -= copiedAudioKbps(&s)
-		}
-	}
-	if n <= 0 {
-		return info.BitrateKbps
-	}
-	return n
 }
 
 func channelLabel(a *core.StreamInfo) string {

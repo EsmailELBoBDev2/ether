@@ -17,17 +17,18 @@ type repeatPeriod struct {
 }
 
 func channelRepeatPeriod(c Channel, loc *time.Location) repeatPeriod {
-	period := repeatPeriod{anchor: civilDay(c.Epoch, loc), gap: programmeRepeatGap(c)}
+	programmeGap := programmeRepeatGap(c)
+	period := repeatPeriod{anchor: civilDay(c.Epoch, loc), gap: programmeGap}
 	hasReel := false
 	addLook := func(look *ChannelLook, reel *ReelSnapshot) {
 		if look == nil || c.clipDuration == nil {
 			return
 		}
-		if reel != nil {
+		if reel != nil && len(reel.Clips) > 0 {
 			hasReel = true
 			period.gap = max(period.gap, reel.Repeat)
 		}
-		if pattern := look.BreakPattern; pattern != nil && reel != nil {
+		if pattern := look.BreakPattern; pattern != nil && reel != nil && len(reel.Clips) > 0 {
 			period.gap = max(period.gap, time.Duration(pattern.NoRepeatMinutes)*time.Minute, 30*time.Minute)
 		} else if look.BreakEvery > 0 {
 			period.gap = max(period.gap, time.Duration(look.BreakEvery)*time.Minute)
@@ -44,14 +45,16 @@ func channelRepeatPeriod(c Channel, loc *time.Location) repeatPeriod {
 			addLook(pin.Breaks, c.programmingReels[pin.Breaks.ReelID])
 		}
 	}
-	if hasReel && c.reel != nil && c.reel.Anchor.Unix() > 0 {
+	if programmeGap == 0 && hasReel && c.reel != nil && c.reel.Anchor.Unix() > 0 {
 		period.anchor = civilDay(c.reel.Anchor, loc)
 	}
 	if period.gap > 0 || hasReel {
 		// Leave room for changes in the UTC offset and for full-day rendering.
 		// A multiple of the configured repeat days keeps simple loops in phase.
-		repeatDays := max(1, int((period.gap+24*time.Hour-1)/(24*time.Hour)))
-		period.days = max(3, (7+repeatDays-1)/repeatDays) * repeatDays
+		gapDays := int((period.gap + 24*time.Hour - 1) / (24 * time.Hour))
+		days := max(7, 2*gapDays+3)
+		repeatDays := max(1, int(programmeGap/(24*time.Hour)))
+		period.days = ((days + repeatDays - 1) / repeatDays) * repeatDays
 	}
 	return period
 }

@@ -62,7 +62,7 @@ func (s *Service) StoreUpload(title *core.Title, filename, format, language stri
 	if len(label) > maxUploadLabel {
 		label = strings.TrimSpace(textclip.Bytes(label, maxUploadLabel))
 	}
-	srt, vtt, err := NormalizeLang(body, lang)
+	srt, vtt, err := normalizeFormat(body, lang, format)
 	if err != nil {
 		return core.StreamInfo{}, err
 	}

@@ -417,8 +417,10 @@ func (s *Service) recentlyVerifiedKeys(ctx context.Context, keys []string) bool 
 }
 
 func (s *Service) verifiedAtRelease(ctx context.Context, rel core.Release) (time.Time, bool) {
-	for _, k := range s.allVerificationKeys(rel) {
-		if at, ok := s.verifiedAt(ctx, k); ok {
+	keys := s.allVerificationKeys(rel)
+	stamps := s.verifiedAmongAt(ctx, keys, s.now(), s.healthTTL)
+	for _, k := range keys {
+		if at, ok := stamps[k]; ok {
 			return at, true
 		}
 	}

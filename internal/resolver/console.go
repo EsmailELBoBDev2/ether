@@ -888,13 +888,6 @@ func (s *Service) lastHealthRelease(ctx context.Context, rel core.Release) (Heal
 	return HealthResult{}, false
 }
 
-// verifiedAt is the time of a release's last passed health check while it
-// is still trusted (healthTTL).
-func (s *Service) verifiedAt(ctx context.Context, id string) (time.Time, bool) {
-	at := s.verifiedAmongAt(ctx, []string{id}, s.now(), s.healthTTL)[id]
-	return at, !at.IsZero()
-}
-
 // CheckRelease health-checks one release on demand (a fresh check, never
 // the verified cache): FetchNZB plus the health checker, exactly as
 // resolution validates a candidate. A pass refreshes the verified cache;

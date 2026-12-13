@@ -210,6 +210,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 	}
 	var written bool
 	var writtenLoc location
+	var checkedCap *quotaCap
 	var quotaUsed int64
 	var quotaCount int
 	titleKey := releaseparse.NormalizeTitle(info.Title)
@@ -335,18 +336,21 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 				}
 			}
 		}
-		if write {
-			if enforceCap {
-				if err := v.evict(ctx, tx, k); err != nil {
-					return err
-				}
+		cap := v.cap.Load()
+		if enforceCap && cap != nil && (write || !cap.checked.Load()) {
+			if err := v.evictAtCap(ctx, tx, cap.bytes, k); err != nil {
+				return err
 			}
-			if v.Events != nil && v.capBytes.Load() > 0 {
-				_ = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0), count(*) FROM vault_releases WHERE dead=0`).Scan(&quotaUsed, &quotaCount)
-			}
+			checkedCap = cap
+		}
+		if (write || checkedCap != nil) && v.Events != nil && cap != nil {
+			_ = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0), count(*) FROM vault_releases WHERE dead=0`).Scan(&quotaUsed, &quotaCount)
 		}
 		return nil
 	})
+	if e == nil && checkedCap != nil {
+		checkedCap.checked.Store(true)
+	}
 	if e == nil && written && v.Events != nil {
 		v.publishEvent(events.EventVaultRecordStored, events.VaultRecordStoredPayload{
 			VaultKey:        string(k),
@@ -357,9 +361,9 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			CompressedBytes: int64(writtenLoc.length),
 			PackID:          writtenLoc.pack,
 		}, events.WithCorrelation(events.Correlation{TitleID: titleKey}))
-		if capBytes := v.capBytes.Load(); capBytes > 0 {
-			v.checkQuotaWarning(quotaUsed, capBytes, quotaCount)
-		}
+	}
+	if e == nil && (written || checkedCap != nil) && v.Events != nil {
+		v.checkQuotaWarning(quotaUsed, v.capBytes(), quotaCount)
 	}
 	return k, e
 }
@@ -385,7 +389,10 @@ func (v *library) emitPayloadMissing(ctx context.Context, k Key, packID string) 
 const quotaEvicted = 2
 
 func (v *library) evict(ctx context.Context, tx *sql.Tx, keep ...Key) error {
-	limit := v.capBytes.Load()
+	return v.evictAtCap(ctx, tx, v.capBytes(), keep...)
+}
+
+func (v *library) evictAtCap(ctx context.Context, tx *sql.Tx, limit int64, keep ...Key) error {
 	if limit <= 0 {
 		return nil
 	}

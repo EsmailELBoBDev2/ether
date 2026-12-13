@@ -25,9 +25,14 @@ const (
 	vaultQuotaRecoverPercent = 70.0
 )
 
+type quotaCap struct {
+	bytes   int64
+	checked atomic.Bool
+}
+
 type library struct {
 	Options
-	capBytes    atomic.Int64 // 0 = no limit
+	cap         atomic.Pointer[quotaCap] // nil = no limit
 	quotaWarned atomic.Bool
 	mu          sync.Mutex // writer name and transaction ordering on standalone SQLite
 	writer      string
@@ -102,13 +107,26 @@ func Open(ctx context.Context, o Options) (Store, error) {
 		return nil, err
 	}
 	lib := &library{Options: o}
-	lib.capBytes.Store(max(o.CapBytes, 0))
+	lib.SetCapBytes(o.CapBytes)
 	return lib, nil
 }
 
 // SetCapBytes implements Capper. A lower cap takes effect at the next
 // store; nothing is evicted eagerly.
-func (v *library) SetCapBytes(n int64) { v.capBytes.Store(max(n, 0)) }
+func (v *library) SetCapBytes(n int64) {
+	if n <= 0 {
+		v.cap.Store(nil)
+	} else if current := v.cap.Load(); current == nil || current.bytes != n {
+		v.cap.Store(&quotaCap{bytes: n})
+	}
+}
+
+func (v *library) capBytes() int64 {
+	if cap := v.cap.Load(); cap != nil {
+		return cap.bytes
+	}
+	return 0
+}
 
 // Hold implements Holder. Held IDs are excluded from quota eviction until
 // released.

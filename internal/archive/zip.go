@@ -64,6 +64,7 @@ func zipMethodName(m uint16) string {
 // member's 30-byte Local File Header and locate its payload offset.
 type ZIPEntry struct {
 	Member
+	RawName     string // unmodified bytes from the central directory
 	CompSize    int64
 	CRC32       uint32
 	MethodCode  uint16
@@ -233,6 +234,7 @@ func ReadZIPDirectory(vols []Volume) ([]ZIPEntry, error) {
 				Dir:       isDir,
 				Method:    zipMethodName(method),
 			},
+			RawName:     string(nameBytes),
 			CompSize:    int64(compSize),
 			CRC32:       wantCRC,
 			MethodCode:  method,

@@ -1542,7 +1542,7 @@ func openContainerOverVolumes(
 		closeAll()
 		return nil, wrapArchiveUnstreamable(err)
 	}
-	selected, nonDirIdx, err := selectArchiveMemberForMIME(members, memberName, memberIdx, track, declaredMIME)
+	selected, nonDirIdx, err := selectArchiveMemberForMIME(members, zipEntries, memberName, memberIdx, track, declaredMIME)
 	if err != nil {
 		closeAll()
 		return nil, err

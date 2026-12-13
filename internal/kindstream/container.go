@@ -80,7 +80,7 @@ func openContainer(ctx context.Context, c core.ContainerRef, declaredMIME string
 		return nil, wrapArchiveUnstreamable(err)
 	}
 
-	selected, nonDirIdx, err := selectArchiveMember(members, c.Member, c.MemberIndex)
+	selected, nonDirIdx, err := selectArchiveMember(members, zipEntries, c.Member, c.MemberIndex)
 	if err != nil {
 		closeAll()
 		return nil, err
@@ -199,7 +199,7 @@ func ExtractMember(
 	if err != nil {
 		return nil, wrapExtractErr(err)
 	}
-	live, _, err := selectArchiveMember(members, "", &nonDirIdx)
+	live, _, err := selectArchiveMember(members, entries, "", &nonDirIdx)
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +259,7 @@ func (r extractionRecord) cacheKey(origin extractionOrigin, itemIndex int, diges
 	_, _ = fmt.Fprintf(h, "archive-member-v2|%q|%q|%q|%d|%d|%q|%d",
 		origin.key, r.format, r.member.Name, r.ordinal, r.member.Size, r.member.Method, itemIndex)
 	if z := r.zip; z != nil {
-		_, _ = fmt.Fprintf(h, "|%d|%d|%08x|%d|%d", z.MethodCode, z.CompSize, z.CRC32, z.Flags, z.LocalOffset)
+		_, _ = fmt.Fprintf(h, "|%q|%d|%d|%08x|%d|%d", z.RawName, z.MethodCode, z.CompSize, z.CRC32, z.Flags, z.LocalOffset)
 	}
 	return "extract-" + hex.EncodeToString(h.Sum(nil)[:12]) + "-" + memberDisplayName(r.member.Name)
 }
@@ -361,7 +361,7 @@ func openContainerVolumes(ctx context.Context, refs []core.VolumeRef, deps Deps)
 	origin := extractionOrigin{immutable: true}
 	h := sha256.New()
 	for i, ref := range refs {
-		src, err := openVolumeRef(ctx, ref, 0, deps)
+		src, err := openVolumeRef(ctx, ref, deps)
 		if err != nil {
 			closeArchiveVolumes(closers)
 			return nil, nil, extractionOrigin{}, fmt.Errorf("kindstream: open container volume %d: %w", i, err)
@@ -443,7 +443,7 @@ func wrapExtractErr(err error) error {
 	return err
 }
 
-func openVolumeRef(ctx context.Context, v core.VolumeRef, maxBytes int64, deps Deps) (ByteSource, error) {
+func openVolumeRef(ctx context.Context, v core.VolumeRef, deps Deps) (ByteSource, error) {
 	if strings.TrimSpace(v.BlobRef) != "" {
 		if deps.Cache == nil {
 			return nil, errors.New("kindstream: volume references blobRef but Cache is nil")
@@ -495,7 +495,7 @@ func openVolumeRef(ctx context.Context, v core.VolumeRef, maxBytes int64, deps D
 		if deps.Cache == nil {
 			return nil, err
 		}
-		return downloadFromNoRangeResponse(ctx, v.URL, noRange, expectedDigests{}, "application/octet-stream", maxBytes, deps)
+		return downloadFromNoRangeResponse(ctx, v.URL, noRange, expectedDigests{}, "application/octet-stream", 0, deps)
 	}
 	return nil, err
 }
@@ -695,7 +695,7 @@ func extractCompressedZipMember(
 	}, nil
 }
 
-func selectArchiveMember(members []archive.Member, wantName string, wantIndex *int) (archive.Member, int, error) {
+func selectArchiveMember(members []archive.Member, entries []archive.ZIPEntry, wantName string, wantIndex *int) (archive.Member, int, error) {
 	var nonDir []archive.Member
 	for _, m := range members {
 		if !m.Dir {
@@ -707,6 +707,15 @@ func selectArchiveMember(members []archive.Member, wantName string, wantIndex *i
 	}
 
 	if wantName != "" {
+		ordinal := 0
+		for _, entry := range entries {
+			if !entry.Dir {
+				if entry.RawName == wantName {
+					return entry.Member, ordinal, nil
+				}
+				ordinal++
+			}
+		}
 		for idx, m := range nonDir {
 			if m.Name == wantName {
 				return m, idx, nil
@@ -765,9 +774,9 @@ func selectArchiveMember(members []archive.Member, wantName string, wantIndex *i
 // first (failing on ambiguity), else selects the best matching non-empty member
 // for declaredMIME (highest MIME rank, then largest size) instead of blindly
 // returning nonDir[0] (such as cover.jpg).
-func selectArchiveMemberForMIME(members []archive.Member, wantName string, wantIndex *int, track *core.TrackHint, declaredMIME string) (archive.Member, int, error) {
+func selectArchiveMemberForMIME(members []archive.Member, entries []archive.ZIPEntry, wantName string, wantIndex *int, track *core.TrackHint, declaredMIME string) (archive.Member, int, error) {
 	if wantName != "" || wantIndex != nil {
-		m, idx, err := selectArchiveMember(members, wantName, wantIndex)
+		m, idx, err := selectArchiveMember(members, entries, wantName, wantIndex)
 		if err == nil || wantIndex != nil {
 			return m, idx, err
 		}
@@ -812,7 +821,7 @@ func selectArchiveMemberForMIME(members []archive.Member, wantName string, wantI
 		return nonDir[ordinal], ordinal, nil
 	}
 	if !nzb.IsNonVideoMIME(declaredMIME) {
-		return selectArchiveMember(members, "", nil)
+		return selectArchiveMember(members, entries, "", nil)
 	}
 	var nonDir []archive.Member
 	for _, m := range members {

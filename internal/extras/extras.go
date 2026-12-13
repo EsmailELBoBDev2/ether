@@ -94,6 +94,7 @@ type Options struct {
 	OperatorPolicy operatorpolicy.Policy
 	DB             *sql.DB // optional durable list/item metadata cache
 	ThemeFFmpeg    func() string
+	ThemeShow      func(context.Context, core.RatingKey) (*core.Title, error) // local metadata for publication checks
 	TrailerTools   func() (ffmpeg, ffprobe string)
 	CacheDir       string
 	CacheHTTP      *http.Client // optional injected transport for trailer downloads
@@ -128,13 +129,14 @@ type Service struct {
 	themeCtx         context.Context
 	themeCancel      context.CancelFunc
 	themeFFmpeg      func() string
+	themeCurrentShow func(context.Context, core.RatingKey) (*core.Title, error)
 	trailerTools     func() (ffmpeg, ffprobe string)
 	themeWG          sync.WaitGroup
 	themeMu          sync.Mutex
 	themeEvictMu     sync.Mutex
 	themeWait        time.Duration
-	themeFlights     map[core.RatingKey]*themeFlight
-	themeRetry       map[core.RatingKey]time.Time
+	themeFlights     map[*themeFlight]struct{}
+	themeRetry       map[themeInputs]time.Time
 	themeBotUntil    time.Time
 	themeBotStep     time.Duration
 	cacheDir         string
@@ -226,7 +228,7 @@ func New(o Options) *Service {
 	return &Service{
 		policy: o.OperatorPolicy,
 		db:     o.DB, themeCtx: themeCtx, themeCancel: themeCancel, downloadTrailers: downloadTrailers,
-		themeFFmpeg: o.ThemeFFmpeg, trailerTools: o.TrailerTools, themeWait: themeFirstOpenWait, cacheDir: o.CacheDir, cacheHTTP: o.CacheHTTP,
+		themeFFmpeg: o.ThemeFFmpeg, themeCurrentShow: o.ThemeShow, trailerTools: o.TrailerTools, themeWait: themeFirstOpenWait, cacheDir: o.CacheDir, cacheHTTP: o.CacheHTTP,
 		videos: o.Videos, discover: o.Discover, cfgFn: o.Config,
 		log: o.Logger.With("component", "extras"), now: o.Now,
 		ttl: o.CacheTTL, emptyTTL: emptyTTL, coldWait: coldWait,

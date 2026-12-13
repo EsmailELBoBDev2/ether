@@ -65,7 +65,7 @@ func StingersFromChapters(info core.MediaInfo) []Stinger {
 			!isCreditsName(c.Title) && !isStingerName(c.Title):
 			prev := info.Chapters[i-1]
 			if isCreditsName(prev.Title) && prev.End-prev.Start >= 45*time.Second &&
-				c.Start-prev.End <= time.Second {
+				c.Start >= prev.End && c.Start-prev.End <= time.Second {
 				out = append(out, Stinger{c.Start, c.End})
 			}
 		}
@@ -94,7 +94,7 @@ func StingersFromDialogue(cues []DialogueCue, creditsStart, duration time.Durati
 	var cluster []DialogueCue
 	flush := func() {
 		if len(cluster) >= 2 {
-			start, end := cluster[0].Start, cluster[len(cluster)-1].End
+			start, end := cluster[0].Start, lastEnd
 			if start >= creditsStart+dialogueGap && end-start >= 3*time.Second &&
 				end-start <= maxStinger && end <= duration {
 				out = append(out, Stinger{start, end})
@@ -139,12 +139,33 @@ func mergeStingers(in []Stinger) []Stinger {
 	return out
 }
 
+// mergeCredits unions the credits of the selected source. The source reducer
+// has already selected a single source for each marker kind.
+func mergeCredits(markers []Marker) []Marker {
+	sorted := append([]Marker(nil), markers...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].StartMS < sorted[j].StartMS })
+	out := sorted[:0]
+	lastCredits := -1
+	for _, m := range sorted {
+		if m.Type == "credits" {
+			if lastCredits >= 0 && m.StartMS <= out[lastCredits].EndMS {
+				out[lastCredits].EndMS = max(out[lastCredits].EndMS, m.EndMS)
+				continue
+			}
+			lastCredits = len(out)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
 // ApplyStingers cuts stinger ranges out of credits markers, splitting one
 // credits marker into the pieces before and after each stinger. Pieces
 // under two seconds are dropped (a breath of crawl is not skippable).
 // Afterwards exactly the last credits marker may be Final, and only when
 // it reaches the end of the media — the shape PMS emits.
 func ApplyStingers(markers []Marker, stingers []Stinger, duration time.Duration) []Marker {
+	markers = mergeCredits(markers)
 	stingers = mergeStingers(stingers)
 	var out []Marker
 	for _, m := range markers {
@@ -179,7 +200,7 @@ func ApplyStingers(markers []Marker, stingers []Stinger, duration time.Duration)
 			out = append(out, part)
 		}
 	}
-	out = finalizeCredits(out, duration)
+	out = finalizeCredits(out, stingers, duration)
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].StartMS != out[j].StartMS {
 			return out[i].StartMS < out[j].StartMS
@@ -191,7 +212,7 @@ func ApplyStingers(markers []Marker, stingers []Stinger, duration time.Duration)
 
 // finalizeCredits enforces the PMS rule for multiple credits markers:
 // final="1" on the last one (when it reaches the tail), never earlier.
-func finalizeCredits(markers []Marker, duration time.Duration) []Marker {
+func finalizeCredits(markers []Marker, stingers []Stinger, duration time.Duration) []Marker {
 	last := -1
 	for i, m := range markers {
 		if m.Type == "credits" && (last < 0 || m.StartMS >= markers[last].StartMS) {
@@ -199,12 +220,15 @@ func finalizeCredits(markers []Marker, duration time.Duration) []Marker {
 		}
 	}
 	for i := range markers {
-		if markers[i].Type != "credits" {
-			markers[i].Final = false
-			continue
-		}
-		markers[i].Final = i == last && duration > 0 &&
-			markers[i].EndMS >= duration.Milliseconds()-1500
+		markers[i].Final = false
+	}
+	if last < 0 || duration <= 0 || markers[last].EndMS < duration.Milliseconds()-1500 {
+		return markers
+	}
+	// The tail allowance covers rounding drift. A known scene still needs
+	// to play if it extends past the last skippable range.
+	if len(stingers) == 0 || stingers[len(stingers)-1].End.Milliseconds() <= markers[last].EndMS {
+		markers[last].Final = true
 	}
 	return markers
 }

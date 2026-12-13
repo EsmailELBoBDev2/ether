@@ -8,8 +8,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
-func (s *State) explicitProgressAt(ctx context.Context, user int64, key core.RatingKey, w progressWrite) error {
-	return s.updateAt(ctx, user, []core.RatingKey{key}, w.at, func(cur *row, now time.Time) (bool, bool, []Event) {
+func (s *State) explicitProgressChange(ctx context.Context, user int64, key core.RatingKey, w progressWrite) rowChange {
+	return func(cur *row, now time.Time) (bool, bool, []Event) {
 		if !w.at.IsZero() && watchWriteStale(ctx, now, cur.watchAt) {
 			cur.skipSave = true
 			return false, false, nil
@@ -34,7 +34,7 @@ func (s *State) explicitProgressAt(ctx context.Context, user int64, key core.Rat
 		}
 		ev.ResumeSet, ev.Resume = !w.skipResume && cur.ws.ViewOffset != before, cur.ws.ViewOffset
 		return false, false, []Event{ev}
-	})
+	}
 }
 
 // ApplyWatchMutation persists a decision already made by the caller's policy.

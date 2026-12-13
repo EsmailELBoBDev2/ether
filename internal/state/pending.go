@@ -51,6 +51,9 @@ func (p *pendingWrites) put(k progressKey, w pendingWrite) (bool, error) {
 		p.s.log.Warn("state: pending watch writes full", "capacity", pendingCapacity)
 		return false, errors.New("state: pending watch writes full")
 	}
+	if w.progress.at.IsZero() {
+		w.progress.at = p.s.now().UTC()
+	}
 	w.progress.kind = w.kind
 	w.received = w.progress.at
 	if ok {
@@ -73,12 +76,6 @@ func (p *pendingWrites) put(k progressKey, w pendingWrite) (bool, error) {
 	}
 	return true, nil
 }
-func (p *pendingWrites) latestAt(k progressKey) time.Time {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.entries[k].progress.at
-}
-
 func (p *pendingWrites) snapshot(user int64, keys []core.RatingKey) map[core.RatingKey]pendingWrite {
 	p.mu.Lock()
 	defer p.mu.Unlock()

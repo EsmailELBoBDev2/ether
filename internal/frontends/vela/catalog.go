@@ -1834,6 +1834,10 @@ func (i *instance) watch(w http.ResponseWriter, r *http.Request) {
 	}
 	if e == nil && b.Watchlisted != nil {
 		e = i.host.Experience.SetWatchlist(r.Context(), v, k, *b.Watchlisted)
+		if errors.Is(e, frontend.ErrWatchlistTraktPending) {
+			w.Header().Set("X-Ether-Trakt-Pending", "true")
+			e = nil
+		}
 	}
 	if e == nil && b.ContinueWatching != nil {
 		if !k.IsPluginKey() && (k.Kind() == frontend.KindPlaylist || k.Kind() == frontend.KindCollection || k.Kind() == frontend.KindSmart) {

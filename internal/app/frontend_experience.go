@@ -651,7 +651,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			}
 		}
 		if result.TraktPending {
-			return watchlist.ErrTraktPending
+			return frontend.ErrWatchlistTraktPending
 		}
 		return err
 	}, RemoveContinue: func(ctx context.Context, u *core.User, k core.RatingKey) error {

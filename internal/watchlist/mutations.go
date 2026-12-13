@@ -54,7 +54,6 @@ type MutationResult struct {
 var (
 	errInvalidWatchlistTitle = errors.New("invalid title")
 	errWatchlistLookup       = errors.New("title lookup failed")
-	ErrTraktPending          = errors.New("saved here, but Trakt is still waiting for the change")
 )
 
 // Mutate changes local membership first and attempts delivery of this title

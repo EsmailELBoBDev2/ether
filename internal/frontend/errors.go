@@ -23,6 +23,10 @@ var ErrNotAvailable = core.ErrNotAvailable
 
 var ErrUnsupported = core.ErrUnsupported
 
+// ErrWatchlistTraktPending means the watchlist changed in Ether and Trakt
+// will be retried. Adapters can acknowledge the local change.
+var ErrWatchlistTraktPending = errors.New("Trakt watchlist update pending")
+
 // Viewer report errors let frontends map expected report failures to their wire protocol.
 var (
 	ErrInvalidViewerReport   = errors.New("Choose a recent play and a reason.")

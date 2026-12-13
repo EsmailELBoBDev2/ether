@@ -687,6 +687,7 @@ func (s *Service) syncViewer(ctx context.Context, u *core.User, result *SyncResu
 	if u == nil {
 		return core.ErrUnauthorized
 	}
+	s.retryTraktWrites(ctx, u.ID, manualWrite)
 	var errs []error
 	result.Plex = "disabled"
 	if !cfg.Enabled {
@@ -736,7 +737,6 @@ func (s *Service) syncViewer(ctx context.Context, u *core.User, result *SyncResu
 			result.Plex = "refused"
 		}
 	}
-	s.retryTraktWrites(ctx, u.ID, manualWrite)
 	if cfg.Trakt && s.o.Trakt != nil {
 		errs = append(errs, s.syncSource(ctx, u, "trakt", s.o.Trakt))
 	}

@@ -36,10 +36,14 @@ func (s *Server) renderCollectionCardHub(ctx context.Context, pr *Request, hub f
 	out.Size = len(out.Directory)
 	out.More = hub.More && out.Size > 0
 	if out.More {
-		out.Key = "/hubs/items?identifier=" + url.QueryEscape(hub.ID)
+		out.Key = collectionCardPageKey(hub.ID)
 		out.HubKey = out.Key
 	}
 	return out
+}
+
+func collectionCardPageKey(id string) string {
+	return "/hubs/items?identifier=" + url.QueryEscape(id)
 }
 
 func (s *Server) writeCollectionCardPage(w http.ResponseWriter, r *http.Request, pr *Request, id string) bool {

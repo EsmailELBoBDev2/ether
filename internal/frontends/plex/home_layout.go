@@ -69,16 +69,24 @@ func capHubCards(row model.Hub, count int) model.Hub {
 		row.TotalSize = model.Ptr(total)
 	}
 	if len(row.Metadata) > count {
+		detailKey := row.HubKey
 		last := 0
 		row, _ = keepHubMetadata(row, func(model.Metadata) bool {
 			last++
 			return last <= count
 		})
-		if row.HubKey != "" && !strings.Contains(row.HubKey, "?") {
+		if !strings.HasPrefix(detailKey, "/library/metadata/") {
+			row.HubKey = detailKey
+		} else if row.HubKey != "" && !strings.Contains(row.HubKey, "?") {
 			row.HubKey = pageableHubKey(row.HubKey, row.Key)
 		}
 	}
-	row.Directory = row.Directory[:count-len(row.Metadata)]
+	directories := count - len(row.Metadata)
+	if len(row.Directory) > directories && row.Type == "collection" && row.Key == "" {
+		row.Key = collectionCardPageKey(rowHubID(row.HubIdentifier))
+		row.HubKey = row.Key
+	}
+	row.Directory = row.Directory[:directories]
 	row.Size = count
 	row.More = true
 	return row

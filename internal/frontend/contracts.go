@@ -1989,11 +1989,18 @@ const (
 	TrickplayCoarseInterval  = core.TrickplayCoarseInterval
 	TrickplayMaxJPEGBytes    = core.TrickplayMaxJPEGBytes
 	TrickplayMaxDuration     = core.TrickplayMaxDuration
+	TrickplayDefaultInterval = core.TrickplayDefaultInterval
+	TrickplayDefaultWidth    = core.TrickplayDefaultWidth
 	TrickplayRows            = 2
 	TrickplayColumns         = 5
 	FindroidTrickplayColumns = 10
 	FindroidTrickplayRows    = 10
 )
+
+// SheetCount returns the number of sheets in a valid offer.
+func (offer TrickplayOffer) SheetCount() int {
+	return core.NewTrickplayGrid(offer.Count, offer.Columns, offer.Rows).SheetCount
+}
 
 // DescribeTrickplay gives clients a sheet shape before any JPEG has arrived.
 func DescribeTrickplay(duration, interval time.Duration, width int) (TrickplayOffer, bool) {

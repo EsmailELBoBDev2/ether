@@ -239,12 +239,12 @@ func sameTrickplayGrid(a, b frontend.TrickplayOffer) bool {
 }
 
 func lastTrickplaySheet(offer frontend.TrickplayOffer) int {
-	return core.NewTrickplayGrid(offer.Count, offer.Columns, offer.Rows).SheetCount - 1
+	return offer.SheetCount() - 1
 }
 
 func (i *instance) catalogTrickplayOffer(ctx context.Context, runtime time.Duration) (frontend.TrickplayOffer, bool) {
 	if source, ok := i.host.Sessions.(frontend.SourceTrickplay); ok && source.SourceTrickplay(ctx, nil, false, nil) {
-		return frontend.DescribeTrickplay(runtime, core.TrickplayDefaultInterval, core.TrickplayDefaultWidth)
+		return frontend.DescribeTrickplay(runtime, frontend.TrickplayDefaultInterval, frontend.TrickplayDefaultWidth)
 	}
 	return frontend.TrickplayOffer{}, false
 }

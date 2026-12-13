@@ -154,6 +154,17 @@ export default function Calendar() {
   );
   const data = state.error ? undefined : state.data;
   const nextData = upNext.error ? undefined : upNext.data;
+  const warming = data?.warming || nextData?.warming;
+
+  // Give the mirror time to finish between requests. Pause until both loads
+  // settle, and leave a failed window for the owner to retry.
+  useInterval(
+    () => {
+      if (!state.error) void state.reload();
+      if (!upNext.error) void upNext.reload();
+    },
+    warming && !state.loading && !upNext.loading ? 30_000 : null,
+  );
 
   // The roster is independent of the date and filters.
   const roster = data?.viewers ?? nextData?.viewers;
@@ -404,7 +415,7 @@ export default function Calendar() {
               />
             ) : null}
           </div>
-          {data?.warming ? (
+          {warming ? (
             <p
               className="shrink-0 border-b border-border bg-info/10 px-3 py-2 text-xs text-info sm:px-5"
               role="status"

@@ -47,7 +47,8 @@ func memoryLimit(goMemLimitEnv string, cgroupLimit, physicalRAM uint64, cgroupSo
 		// The runtime already applied it; env always wins.
 		return 0, LimitSourceEnv
 	}
-	if cgroupLimit > 0 && cgroupLimit < unlimitedSentinel {
+	capacity := MemoryCapacity{Physical: physicalRAM, Cgroup: cgroupLimit}
+	if cgroupLimit > 0 && capacity.Effective() == cgroupLimit && cgroupLimit < unlimitedSentinel {
 		if cgroupSource == "" {
 			cgroupSource = LimitSourceCgroupV2
 		}
@@ -102,27 +103,64 @@ func parseCgroupBytes(s string) (uint64, bool) {
 	return n, true
 }
 
-// CgroupLimit reads the container memory limit under root (tests pass a
-// fixture root; production passes ""). v2 wins over v1.
+// CgroupLimit returns the tightest finite limit in the process's memory
+// hierarchy under root. An empty root selects the live filesystem.
 func CgroupLimit(root string) (uint64, string) {
 	if root == "" {
 		root = "/"
 	}
-	if b, err := os.ReadFile(filepath.Join(root, "sys/fs/cgroup/memory.max")); err == nil {
-		if n, ok := ParseCgroupV2(string(b)); ok {
-			return n, LimitSourceCgroupV2
-		} else {
-			// The file exists: this is a v2 hierarchy and it is
-			// explicitly unlimited. Do not fall through to v1.
-			return 0, ""
+	var v1, v2 uint64
+	var hasV2 bool
+	for _, group := range memoryGroups(root) {
+		isV2 := group.limit == "memory.max"
+		hasV2 = hasV2 || isV2
+		b, err := os.ReadFile(filepath.Join(group.dir, group.limit))
+		if err != nil {
+			continue
+		}
+		if n, ok := parseCgroupBytes(strings.TrimSpace(string(b))); ok {
+			if isV2 {
+				v2 = smallerMemoryBound(v2, n)
+			} else {
+				v1 = smallerMemoryBound(v1, n)
+			}
 		}
 	}
-	if b, err := os.ReadFile(filepath.Join(root, "sys/fs/cgroup/memory/memory.limit_in_bytes")); err == nil {
-		if n, ok := ParseCgroupV1(string(b)); ok {
-			return n, LimitSourceCgroupV1
-		}
+	switch {
+	case v2 > 0:
+		return v2, LimitSourceCgroupV2
+	case !hasV2 && v1 > 0:
+		return v1, LimitSourceCgroupV1
+	default:
+		return 0, ""
 	}
-	return 0, ""
+}
+
+// MemoryCapacity describes the known bounds on process memory, in bytes.
+// Zero means unknown or unlimited.
+type MemoryCapacity struct {
+	Physical, Cgroup uint64
+	CgroupSource     string
+}
+
+// ResolveMemoryCapacity accepts a fixture root and a physical-memory reading.
+func ResolveMemoryCapacity(root string, physical uint64) MemoryCapacity {
+	cgroup, source := CgroupLimit(root)
+	return MemoryCapacity{Physical: physical, Cgroup: cgroup, CgroupSource: source}
+}
+
+func (c MemoryCapacity) Effective() uint64 {
+	if c.Cgroup >= unlimitedSentinel {
+		return c.Physical
+	}
+	return smallerMemoryBound(c.Cgroup, c.Physical)
+}
+
+func smallerMemoryBound(a, b uint64) uint64 {
+	if a == 0 || b == 0 {
+		return max(a, b)
+	}
+	return min(a, b)
 }
 
 // PhysicalMemory returns total physical RAM in bytes, or 0 when the
@@ -164,9 +202,8 @@ func ApplyMemoryLimit(log *slog.Logger) {
 			log.Info("memory limit: GOGC from the environment is in effect; leaving the Go memory limit unchanged", "gogc", gc)
 			return
 		}
-		cgroup, cgroupSource := CgroupLimit("")
-		ram := PhysicalMemory()
-		limit, source := memoryLimit(env, cgroup, ram, cgroupSource)
+		capacity := ResolveMemoryCapacity("", PhysicalMemory())
+		limit, source := memoryLimit(env, capacity.Cgroup, capacity.Physical, capacity.CgroupSource)
 		switch {
 		case source == LimitSourceEnv:
 			log.Info("memory limit: GOMEMLIMIT from the environment is in effect; not overriding", "gomemlimit", env)
@@ -176,8 +213,8 @@ func ApplyMemoryLimit(log *slog.Logger) {
 		default:
 			debug.SetMemoryLimit(limit)
 			log.Info("memory limit set", "limit_bytes", limit, "limit_mib", limit>>20, "source", source,
-				"cgroup_limit_bytes", cgroup, "physical_ram_bytes", ram)
-			go watchMemoryLimit(log, true, memoryCeiling(cgroup, ram))
+				"cgroup_limit_bytes", capacity.Cgroup, "physical_ram_bytes", capacity.Physical)
+			go watchMemoryLimit(log, true, memoryCeiling(capacity.Cgroup, capacity.Physical))
 		}
 	})
 }

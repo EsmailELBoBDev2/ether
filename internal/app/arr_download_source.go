@@ -146,7 +146,11 @@ func (s arrDownloadSource) torrentFiles(ctx context.Context, rel core.Release) (
 		if !arrVideo(f.Path) {
 			continue
 		}
-		exact := arrTarget(rel, i, &core.ReleaseTarget{ExactFile: f.Path})
+		if f.Size <= 0 {
+			return nil, errors.New("The torrent contains an empty video file")
+		}
+		// Arr already checked that this exact path names a main video.
+		exact := arrTarget(rel, i, &core.ReleaseTarget{ExactFile: f.Path, AllowNonVideo: true})
 		out = append(out, arrdownload.File{Name: f.Path, Size: f.Size, Release: exact})
 	}
 	return out, nil

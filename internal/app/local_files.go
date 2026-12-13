@@ -286,7 +286,7 @@ func (a *App) prepareLocalFile(ctx context.Context, release core.Release) ([]byt
 	}
 	_ = src.Close()
 	if runner := a.localRunner(); runner != nil {
-		runner.NotifyPlayed(file.ID)
+		runner.NotifyPlayedForEpisode(file.ID, release.LocalEpisode)
 	}
 	return (adapters.LocalPayload{LocalRef: release.GUID, ReleaseID: release.ID}).Encode(), nil
 }
@@ -296,25 +296,34 @@ func (a *App) prepareLocalFile(ctx context.Context, release core.Release) ([]byt
 // trickplay and loudness (spec item 6). It warms intro and credits
 // markers for the played title from the import probe; the Runner
 // separately probes the next episode. Nothing sweeps the library.
-func (a *App) warmLocalMarkers(ctx context.Context, file localmedia.File) {
-	svc := a.localMediaService()
-	if svc == nil || a.markers == nil || file.TitleKey == 0 {
+func (a *App) warmLocalMarkers(ctx context.Context, file localmedia.File, episode core.EpisodeNumber) {
+	key := localMarkerKey(file, episode)
+	if a.markers == nil || key == 0 || len(file.Episodes) > 1 {
 		return
 	}
-	info, ok, err := svc.MediaInfoOf(ctx, file.ID)
-	if err != nil || !ok {
+	probe, ok := localmedia.ParseProbe(file.Probe)
+	if !ok {
 		return
 	}
-	key := file.TitleKey
-	if file.MatchKind == "episode" && len(file.Episodes) > 0 {
-		key = core.EpisodeKey(file.TMDB, file.Episodes[0].Season, file.Episodes[0].Episode)
-	}
+	info := probe.ClientMediaInfo(file.Size)
 	a.markers.Warm(key, info)
 	if len(info.Chapters) > 0 {
 		if _, err := a.markers.CachedMarkers(ctx, key, info); err != nil && a.log != nil {
 			a.log.DebugContext(ctx, "local file markers unavailable", "err", err)
 		}
 	}
+}
+
+func localMarkerKey(file localmedia.File, episode core.EpisodeNumber) core.RatingKey {
+	if file.MatchKind != "episode" {
+		return file.TitleKey
+	}
+	for _, ref := range file.Episodes {
+		if file.TMDB > 0 && ref.Season == episode.Season && ref.Episode == episode.Episode {
+			return core.EpisodeKey(file.TMDB, episode.Season, episode.Episode)
+		}
+	}
+	return 0
 }
 
 type localLibraryCreator struct{ app *App }

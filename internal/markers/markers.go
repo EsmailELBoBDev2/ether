@@ -161,7 +161,7 @@ func (s *Service) logOnce(level slog.Level, key core.RatingKey, reason, msg stri
 // caller's request path. Concurrent requests for the same (key, duration) share
 // one fetch, and total in-flight background warms are bounded.
 func (s *Service) Warm(key core.RatingKey, info core.MediaInfo) <-chan struct{} {
-	if s == nil || info.Estimated || info.Duration <= 0 || (key.Kind() != core.KindEpisode && key.Kind() != core.KindMovie) {
+	if s == nil || info.UnmappedEpisodeTimeline || info.Estimated || info.Duration <= 0 || (key.Kind() != core.KindEpisode && key.Kind() != core.KindMovie) {
 		return completedWarm()
 	}
 	enabled, _, _, _ := s.lookup()
@@ -389,6 +389,9 @@ func (s *Service) Put(ctx context.Context, key core.RatingKey, d time.Duration, 
 // submitted against a different cut), with stinger scenes cut out of the
 // credits ranges.
 func (s *Service) Markers(ctx context.Context, key core.RatingKey, info core.MediaInfo) ([]Marker, error) {
+	if info.UnmappedEpisodeTimeline {
+		return nil, nil
+	}
 	out, err := s.rawMarkers(ctx, key, info, introDBTargetForKey(key))
 	_, _, intro, credits := s.lookup()
 	return offer(s.applyStingers(ctx, key, info, dropMovieBumpers(key, out)), intro, credits), err
@@ -397,7 +400,7 @@ func (s *Service) Markers(ctx context.Context, key core.RatingKey, info core.Med
 // CachedMarkers uses chapters and locally cached ranges only. It never fetches
 // or aligns remote markers, making it safe for non-resolving detail pages.
 func (s *Service) CachedMarkers(ctx context.Context, key core.RatingKey, info core.MediaInfo) ([]Marker, error) {
-	if info.Estimated || info.Duration <= 0 {
+	if info.UnmappedEpisodeTimeline || info.Estimated || info.Duration <= 0 {
 		return nil, nil
 	}
 	out := FromChapters(info)

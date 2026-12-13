@@ -54,6 +54,9 @@ func (a *App) enrichSubtitles(ctx context.Context, t *core.Title, u *core.User, 
 	if res == nil || info == nil {
 		return
 	}
+	if res.Release.GrantedLocalFile() && len(res.Release.Info.Episodes) > 1 {
+		info.UnmappedEpisodeTimeline = true
+	}
 	local := uncoveredLocalSidecars(a.localReleaseSidecars(ctx, res.Release.GUID), info.Streams)
 	a.subtitles.EnrichWithLocal(ctx, t, a.subtitleUser(ctx, u), res, src, info, local, a.subtitlePrefs(ctx, u))
 }

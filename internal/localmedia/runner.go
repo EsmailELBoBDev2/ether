@@ -83,7 +83,7 @@ type RunnerOptions struct {
 	// OnPlayed runs off the play path when a local file is actually
 	// played (marker warming in the app). Lazy-analysis only: it
 	// must not sweep the library.
-	OnPlayed func(ctx context.Context, file File)
+	OnPlayed func(ctx context.Context, file File, episode core.EpisodeNumber)
 	Logger   *slog.Logger
 	// PollInterval is the network-root check cadence (default 5m).
 	PollInterval time.Duration
@@ -1096,6 +1096,11 @@ func (r *Runner) completeProbe(ctx context.Context, root Root, out probeCompleti
 // fire-and-forget off the Runner's own lifetime; nothing runs for
 // a title nobody plays, and nothing sweeps the library.
 func (r *Runner) NotifyPlayed(fileID int64) {
+	r.NotifyPlayedForEpisode(fileID, core.EpisodeNumber{})
+}
+
+// NotifyPlayedForEpisode keeps the requested catalogue coordinate with the file.
+func (r *Runner) NotifyPlayedForEpisode(fileID int64, episode core.EpisodeNumber) {
 	ctx := r.baseCtx
 	r.wg.Add(1)
 	go func() {
@@ -1108,7 +1113,7 @@ func (r *Runner) NotifyPlayed(fileID int64) {
 			return
 		}
 		if r.opts.OnPlayed != nil {
-			r.opts.OnPlayed(ctx, f)
+			r.opts.OnPlayed(ctx, f, episode)
 		}
 		if next, ok, err := r.svc.NextEpisodeFile(ctx, fileID); err == nil && ok {
 			if err := r.EnsureProbed(ctx, next.ID); err != nil && ctx.Err() == nil {

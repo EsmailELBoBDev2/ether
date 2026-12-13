@@ -209,9 +209,11 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 				size = total
 			}
 		}
+		var coordinate core.EpisodeNumber
 		category := 2000
 		if h.kind == "episode" {
 			category = 5000
+			coordinate = core.EpisodeNumber{Season: season, Episode: episode}
 			info.Seasons = []int{h.season}
 			info.Episodes = append([]int(nil), h.episodes...)
 			if len(info.Episodes) == 0 && episode > 0 {
@@ -223,7 +225,7 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 		out = append(out, core.Release{
 			ID:   ReleaseIDFor(guid),
 			GUID: guid, Name: name, Indexer: "Local files", Protocol: "direct",
-			Size: size, Info: info, Category: category,
+			Size: size, Info: info, Category: category, LocalEpisode: coordinate,
 			TitleIDs: core.IDs{TMDB: id.TMDB, IMDB: id.IMDB, TVDB: id.TVDB}, TitleIDsEchoed: true,
 			PubDate: nanoOrZero(h.mt), Grabs: 1_000_000,
 		})

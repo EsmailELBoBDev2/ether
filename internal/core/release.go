@@ -83,6 +83,9 @@ type ReleaseInfo struct {
 
 // Release is an indexer search result for a title.
 type Release struct {
+	// LocalEpisode is the requested coordinate on a native local release,
+	// which can cover several episodes under one file ID.
+	LocalEpisode EpisodeNumber `json:"-"`
 	// QueueTitleKey is the resolved catalogue title or episode for debrid queue deduplication.
 	QueueTitleKey RatingKey `json:"-"`
 	// ScopedQueueKey and ScopedQueueLimit are assigned by the ticket host.

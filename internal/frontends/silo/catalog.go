@@ -448,7 +448,11 @@ func (i *instance) childItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	overlays, batched := i.editionOverlays(r, v, keys)
-	artwork := i.sectionArtwork(r, v, token, page.Items)
+	artworkBatch := 50
+	if unpaginated {
+		artworkBatch = frontend.MaxImagePageTitles
+	}
+	artwork := i.batchCardArtwork(r, v, token, page.Items, artworkBatch)
 	items := make([]any, 0, len(page.Items))
 	for _, t := range page.Items {
 		item := i.titleDTO(r, t, states[t.Key])

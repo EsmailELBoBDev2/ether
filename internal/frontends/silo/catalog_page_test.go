@@ -16,11 +16,28 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
+	_ "github.com/braedonsaunders/ether/internal/favorites" // Register the favorites tables read by PageUserData.
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	_ "github.com/braedonsaunders/ether/internal/notinterested" // Register the tables read by PageUserData.
+	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/tmdb"
+	_ "github.com/braedonsaunders/ether/internal/watchlist" // Register the watchlist tables read by PageUserData.
 )
+
+type longSeasonProvider struct {
+	catalog.TMDB
+	episodes []tmdb.Episode
+}
+
+func (p longSeasonProvider) SeasonDetails(_ context.Context, _ int64, season int) (*tmdb.SeasonDetails, error) {
+	if season != 3 {
+		return nil, errors.New("unexpected season refresh")
+	}
+	return &tmdb.SeasonDetails{SeasonNumber: season, Name: "Season 3", AirDate: "2020-01-01", Episodes: p.episodes}, nil
+}
 
 func TestSeasonEpisodesPageInsteadOfRefusing(t *testing.T) {
 	ctx := context.Background()
@@ -28,14 +45,24 @@ func TestSeasonEpisodesPageInsteadOfRefusing(t *testing.T) {
 	show := core.ShowKey(91759)
 	db := store.OpenTest(t)
 	now := time.Now()
-	c, err := catalog.New(db, nil, config.Catalog{}, slog.New(slog.DiscardHandler))
+	provider := longSeasonProvider{episodes: make([]tmdb.Episode, 1100)}
+	for i := range provider.episodes {
+		provider.episodes[i] = tmdb.Episode{SeasonNumber: 3, EpisodeNumber: i + 1, Name: "Lo and Behold", AirDate: "2020-01-01"}
+	}
+	c, err := catalog.New(db, provider, config.Catalog{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := core.Title{Key: show, Type: core.TypeShow, Title: "Long-running show"}
+	defer c.WaitRefreshes()
+	parent := core.Title{Key: show, IDs: core.IDs{TMDB: 91759}, Type: core.TypeShow, Title: "Long-running show"}
+	if err := c.UpsertDetailedTitle(ctx, parent); err != nil {
+		t.Fatal(err)
+	}
 	service := experience.NewDirectService(experience.ServiceDeps{
-		Active: func(context.Context, int64) (*core.User, error) { return viewer, nil },
-		Get:    func(context.Context, *core.User, core.RatingKey) (*core.Title, error) { return &parent, nil },
+		NoProviderWait: func(ctx context.Context) context.Context { return catalog.WithReadWaitBudget(ctx, 0) },
+		State:          state.New(db, state.Options{}),
+		Active:         func(context.Context, int64) (*core.User, error) { return viewer, nil },
+		Get:            func(context.Context, *core.User, core.RatingKey) (*core.Title, error) { return &parent, nil },
 		SeasonEpisodes: func(ctx context.Context, _ *core.User, key core.RatingKey, season, offset, limit int) (core.Page, bool, error) {
 			page, err := c.SeasonEpisodePage(ctx, key, season, offset, limit)
 			return page, true, err
@@ -45,10 +72,22 @@ func TestSeasonEpisodesPageInsteadOfRefusing(t *testing.T) {
 			GetTitle:   func(context.Context, core.RatingKey) (*core.Title, error) { return &parent, nil },
 		},
 	})
-	exp := frontendtest.Experience{ChildrenFunc: service.Children}
+	var artworkBatches []int
+	grants := pageImageSigner{sign: func(_ context.Context, req frontend.ImagePageRequest) ([]frontend.ImageBatchItem, error) {
+		artworkBatches = append(artworkBatches, len(req.Titles))
+		return nil, nil
+	}}
+	exp := frontendtest.Experience{ChildrenFunc: service.Children, UserDataFunc: func(ctx context.Context, v *frontend.Viewer, keys []core.RatingKey) (map[core.RatingKey]core.WatchStatus, error) {
+		data, err := service.UserData(ctx, v, keys)
+		if err != nil {
+			t.Errorf("watch data: %v", err)
+		}
+		return data, err
+	}}
 	inst, err := (Frontend{MachineID: "test"}).Mount(ctx, frontend.Host{
-		Identity:   testDeviceIdentity(frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return viewer, nil }}, viewer),
-		Experience: exp,
+		Identity:    testDeviceIdentity(frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return viewer, nil }}, viewer),
+		Experience:  exp,
+		ImageGrants: grants,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -82,16 +121,29 @@ func TestSeasonEpisodesPageInsteadOfRefusing(t *testing.T) {
 	}
 	for i, count := range []int{60, 150, 1100} {
 		season := i + 1
-		for episode := 1; episode <= count; episode++ {
-			_, err := db.Exec(`INSERT INTO catalog_titles(key,type,show_key,show_tmdb,season,episode,title,released_ts,adult,detail,detail_at) VALUES(?,'episode',?,?,?,?,?,?,0,1,?)`,
-				core.EpisodeKey(91759, season, episode), show, 91759, season, episode, "Lo and Behold", now.Add(-time.Hour).Unix(), now.Unix())
-			if err != nil {
+		// Leave the longest season cold to exercise the synchronous mirror fill.
+		if season < 3 {
+			if err := c.UpsertDetailedTitle(ctx, core.Title{
+				Key: core.SeasonKey(91759, season), ShowKey: show, Type: core.TypeSeason,
+				Season: season, ChildCount: count, Title: fmt.Sprintf("Season %d", season),
+			}); err != nil {
 				t.Fatal(err)
+			}
+			for episode := 1; episode <= count; episode++ {
+				_, err := db.Exec(`INSERT INTO catalog_titles(key,type,show_key,show_tmdb,season,episode,title,released_ts,adult,detail,detail_at) VALUES(?,'episode',?,?,?,?,?,?,0,1,?)`,
+					core.EpisodeKey(91759, season, episode), show, 91759, season, episode, "Lo and Behold", now.Add(-time.Hour).Unix(), now.Unix())
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
 			path := fmt.Sprintf("/api/v2/catalog/series/%s/seasons/%d/episodes", ids.RatingKeyGUID(show), season)
+			artworkBatches = nil
 			first := read(t, path)
+			if len(artworkBatches) != 1 || artworkBatches[0] != count {
+				t.Errorf("default response signed artwork in batches %v, want [%d]", artworkBatches, count)
+			}
 			if len(first.Items) != count || first.Page != nil {
 				t.Errorf("default response contains %d/%d episodes, page %+v", len(first.Items), count, first.Page)
 			}

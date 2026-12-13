@@ -117,22 +117,56 @@ func Shift(cues []Cue, offset time.Duration, rate float64) ([]Cue, error) {
 	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0.5 || rate > 2 {
 		return nil, errors.New("subtitle rate must be between 0.5 and 2")
 	}
+	return (Timeline{Offset: offset, Rate: rate}).Cues(cues), nil
+}
+
+// Timeline maps source time to presentation time. Use a positive Rate.
+type Timeline struct {
+	Offset time.Duration
+	Rate   float64
+}
+
+func (t Timeline) presentation(source time.Duration) time.Duration {
+	if t.Rate == 1 {
+		return source + t.Offset
+	}
+	return time.Duration(math.Round(float64(source)*t.Rate)) + t.Offset
+}
+
+// SourceRange maps inclusive presentation bounds to source query bounds.
+// Round outward so a cue at a sub-tick boundary can still be fetched.
+func (t Timeline) SourceRange(from, to time.Duration) (time.Duration, time.Duration, bool) {
+	from -= t.Offset
+	to -= t.Offset
+	if to < 0 {
+		return 0, 0, false
+	}
+	from = max(0, from)
+	if t.Rate == 1 {
+		return from, to, true
+	}
+	return time.Duration(math.Floor(float64(from) / t.Rate)),
+		time.Duration(math.Ceil(float64(to) / t.Rate)), true
+}
+
+// Cues transforms a text track without changing the original. Cues crossing
+// zero keep their visible portion. Cues entirely before zero are dropped.
+func (t Timeline) Cues(cues []Cue) []Cue {
 	var out []Cue
 	for _, c := range cues {
-		c.Start = time.Duration(math.Round(float64(c.Start)*rate)) + offset
-		c.End = time.Duration(math.Round(float64(c.End)*rate)) + offset
-		if start, keep := clipCueStart(c.Start, c.End); keep {
-			c.Start = start
+		start, end, keep := t.cueBounds(c.Start, c.End)
+		if keep {
+			c.Start, c.End = start, end
 			out = append(out, c)
 		}
 	}
-	return out, nil
+	return out
 }
 
-// clipCueStart clips a cue to the playable timeline and rejects empty cues.
-func clipCueStart(start, end time.Duration) (time.Duration, bool) {
-	start = max(start, 0)
-	return start, end > start
+func (t Timeline) cueBounds(start, end time.Duration) (time.Duration, time.Duration, bool) {
+	start = max(0, t.presentation(start))
+	end = t.presentation(end)
+	return start, end, end > start
 }
 
 // SyncHandler serves GET / of cached sidecars and POST /{id} as a
@@ -195,21 +229,40 @@ func (s *Service) handleManualAdjust(w http.ResponseWriter, r *http.Request) {
 		Rate:   rate, Applied: body.Apply, Manual: true, Measured: false, Method: "manual",
 		Confidence: 1, Inliers: 1, At: s.now().UTC(),
 	}
+	cues, err := s.cuesByCachedID(id)
 	if body.Reference != "" {
-		cues, err := s.cuesByCachedID(id)
 		ref, rerr := parseReference(body.Reference)
 		if rerr != nil {
 			http.Error(w, rerr.Error(), http.StatusBadRequest)
 			return
 		}
-		if err == nil {
-			if fit, ok := FitTiming(cues, ref); ok {
-				c.Offset, c.Rate = fit.Offset, fit.Rate
-				c.Confidence, c.Inliers = fit.Confidence, fit.Inliers
-			}
+		fit, ok := FitTiming(cues, ref)
+		if !ok {
+			writeSubtitleTimingError(w, http.StatusUnprocessableEntity, "subtitle_reference_no_match", "Could not match the reference subtitles.")
+			return
 		}
+		c.Offset, c.Rate = fit.Offset, fit.Rate
+		c.Confidence, c.Inliers = fit.Confidence, fit.Inliers
 	}
-	s.storeCorrection(id, manualSource, c)
+	if err != nil || len(cues) == 0 {
+		writeSubtitleTimingError(w, http.StatusInternalServerError, "subtitle_timing_read", "Could not read the downloaded subtitles.")
+		return
+	}
+	shifted, err := Shift(cues, c.Offset, c.Rate)
+	if err != nil {
+		http.Error(w, "Could not adjust subtitle timing.", http.StatusUnprocessableEntity)
+		return
+	}
+	if len(shifted) == 0 {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"warning": "empty"})
+		return
+	}
+	if err := s.saveCorrection(id, manualSource, c, shifted); err != nil {
+		s.log.Warn("could not save subtitle timing", "id", id, "error", err)
+		writeSubtitleTimingError(w, http.StatusInternalServerError, "subtitle_timing_save", "Could not save the subtitle timing.")
+		return
+	}
 	if c.Applied {
 		s.log.Info("subtitle alignment applied",
 			"id", id,
@@ -222,6 +275,12 @@ func (s *Service) handleManualAdjust(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"externalUrl": URLPrefix + id})
+}
+
+func writeSubtitleTimingError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "error": message})
 }
 
 func parseReference(text string) ([]Cue, error) {

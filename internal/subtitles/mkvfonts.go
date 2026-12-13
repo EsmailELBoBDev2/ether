@@ -309,6 +309,7 @@ func ShiftASS(raw []byte, offset time.Duration) []byte {
 	if offset == 0 || len(raw) == 0 {
 		return raw
 	}
+	timeline := Timeline{Offset: offset, Rate: 1}
 	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
 	var out strings.Builder
 	out.Grow(len(raw))
@@ -341,13 +342,12 @@ func ShiftASS(raw []byte, offset time.Duration) []byte {
 				s := assTime(parts[startIdx])
 				e := assTime(parts[endIdx])
 				if s >= 0 && e > s {
-					e += offset
-					start, keep := clipCueStart(s+offset, e)
+					start, end, keep := timeline.cueBounds(s, e)
 					if !keep {
 						continue
 					}
 					parts[startIdx] = assTS(start)
-					parts[endIdx] = assTS(e)
+					parts[endIdx] = assTS(end)
 					line = "Dialogue: " + strings.Join(parts, ",")
 				}
 			}

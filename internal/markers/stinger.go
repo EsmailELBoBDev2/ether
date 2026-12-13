@@ -24,17 +24,22 @@ type DialogueCue struct {
 	Start, End time.Duration
 }
 
+var chapterSeparators = strings.NewReplacer("-", " ", "_", " ")
+
 func normChapter(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	return strings.NewReplacer("-", " ", "_", " ").Replace(s)
+	return strings.Join(strings.Fields(chapterSeparators.Replace(strings.ToLower(s))), " ")
 }
 
-func isCreditsName(s string) bool {
+func chapterKind(s string) string {
 	switch normChapter(s) {
+	case "intro", "opening", "opening credits", "opening titles":
+		return "intro"
 	case "credits", "end credits", "closing credits", "ending", "final credits":
-		return true
+		return "credits"
+	case "recap", "previously on":
+		return "recap"
 	}
-	return false
+	return ""
 }
 
 func isStingerName(s string) bool {
@@ -53,18 +58,18 @@ func isStingerName(s string) bool {
 // chapter sandwiched after a long credits chapter near the tail.
 func StingersFromChapters(info core.MediaInfo) []Stinger {
 	var out []Stinger
-	for i, c := range info.Chapters {
-		c.End = chapterEnd(c, info.Duration)
-		if c.Start < 0 || c.End <= c.Start || c.End > info.Duration {
+	for i, chapter := range info.Chapters {
+		c, ok := chapter.OnTimeline(info.Duration)
+		if !ok {
 			continue
 		}
 		switch {
 		case isStingerName(c.Title) && c.Start >= info.Duration/2:
 			out = append(out, Stinger{c.Start, c.End})
 		case i > 0 && c.Start >= info.Duration*3/4 && c.End-c.Start <= 6*time.Minute &&
-			!isCreditsName(c.Title) && !isStingerName(c.Title):
-			prev := info.Chapters[i-1]
-			if isCreditsName(prev.Title) && prev.End-prev.Start >= 45*time.Second &&
+			chapterKind(c.Title) != "credits" && !isStingerName(c.Title):
+			prev, ok := info.Chapters[i-1].OnTimeline(info.Duration)
+			if ok && chapterKind(prev.Title) == "credits" && prev.End-prev.Start >= 45*time.Second &&
 				c.Start >= prev.End && c.Start-prev.End <= time.Second {
 				out = append(out, Stinger{c.Start, c.End})
 			}

@@ -1278,6 +1278,16 @@ type Chapter struct {
 	End   time.Duration `json:"end"`
 }
 
+// OnTimeline validates a probed chapter and clamps small overruns, since
+// container duration and chapter timestamps are measured separately.
+func (c Chapter) OnTimeline(duration time.Duration) (Chapter, bool) {
+	const endSlack = 2 * time.Second
+	if duration > 0 && c.End > duration && c.End-duration <= endSlack {
+		c.End = duration
+	}
+	return c, c.Start >= 0 && c.End > c.Start && c.End <= duration
+}
+
 // ProbeFactsVersion is the generation of facts a probe is expected to carry,
 // including reference frames, descriptive audio handler titles, HEVC decoder-
 // configuration completeness, in-band-only parameter sets, AAC channels,

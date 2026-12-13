@@ -1154,7 +1154,11 @@ func (t *ownedTimeline) renderSnapshot(seg func(int64, string) string, res func(
 	}
 	b.WriteString("#EXTM3U\n")
 	fmt.Fprintf(&b, "#EXT-X-VERSION:%d\n", version)
-	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", int(t.target/time.Second))
+	target := t.target
+	if target == 0 {
+		target = t.projectedTargetLocked()
+	}
+	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", int(target/time.Second))
 	if t.startBehind > 0 {
 		// RFC 8216: a negative TIME-OFFSET must not exceed the playlist's
 		// duration. A fresh window holds less than the desired start depth

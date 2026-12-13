@@ -558,7 +558,7 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 			s.broadcasts.discardCold(lease.broadcast)
 		}
 	}()
-	deferOpening := c.Kind == "virtual" && initialTune && caps.DeferLivePlaylist && !core.LiveHandover(ctx) && !lease.joined
+	deferOpening := c.Kind == "virtual" && initialTune && caps.DeferLivePlaylist && !core.LiveHandover(ctx) && !lease.joined && !browserRelayStartup(caps)
 	if !deferOpening {
 		if err := s.awaitBroadcastStart(startCtx, ss, lease, c, caps); err != nil {
 			if lease.joined && !errors.Is(err, context.Canceled) {

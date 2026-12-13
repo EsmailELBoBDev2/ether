@@ -2,7 +2,6 @@ package livetv
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"html"
 	"math"
@@ -223,32 +222,61 @@ func (s *Service) ensureBroadcastRejoin(ss *session, stale *broadcastLease) <-ch
 	}()
 	return done
 }
-func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Request) (transcode.SegmentIndex, []transcode.Segment, error) {
+
+// broadcastWindow takes a snapshot for HLS and can wait for DASH, whose
+// manifest describes actual media rather than an empty live window.
+func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Request, lease *broadcastLease, hls bool) (transcode.SegmentIndex, []transcode.Segment, error) {
 	ctx, unbind := ss.bindContext(ctx)
 	defer unbind()
-	index, err := s.broadcastSegments(ctx, ss)
-	if err != nil {
-		return nil, nil, err
+	if !hls {
+		ss.mu.Lock()
+		lease = ss.broadcast
+		ss.mu.Unlock()
 	}
-	// AVPlayer never starts an item whose first playlist response took a
-	// whole target duration, and fails it on a 503: never hold a playlist
-	// for more than half a target duration. Chromium can wait longer for a newly launched rendition.
+	var offset time.Duration
+	rawOffset := r.URL.Query().Get("offset")
+	if rawOffset != "" {
+		seconds, err := strconv.ParseFloat(rawOffset, 64)
+		if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < 0 || seconds > max(broadcastDVR, s.broadcastTimeshift(lease)).Seconds() {
+			return nil, nil, fmt.Errorf("invalid DVR offset")
+		}
+		offset = time.Duration(seconds * float64(time.Second))
+	}
+	var index transcode.SegmentIndex
+	var err error
+	if hls {
+		index, err = lease.output()
+		if err != nil {
+			s.ensureBroadcastRejoin(ss, lease)
+			return nil, nil, nil
+		}
+	} else {
+		index, err = s.broadcastSegments(ctx, ss)
+		if err != nil {
+			return nil, nil, err
+		}
+		ss.mu.Lock()
+		lease = ss.broadcast
+		ss.mu.Unlock()
+	}
 	ss.mu.Lock()
-	lease, openingUntil, caps := ss.broadcast, ss.broadcastOpeningUntil, ss.caps
+	openingUntil, caps := ss.broadcastOpeningUntil, ss.caps
 	ss.mu.Unlock()
-	segment := broadcastSegment(lease)
-	deadline := time.Now().Add(segment / 2)
-	if !openingUntil.IsZero() && openingUntil.After(deadline) {
-		deadline = openingUntil
-	}
-	wait, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
 	minSegments := 1
 	if !openingUntil.IsZero() && browserRelayStartup(caps) {
 		minSegments = browserOpeningSegments
 	}
 	latest, ok := index.Latest()
 	if !ok || (minSegments > 1 && len(index.Since(-1, minSegments)) < minSegments) {
+		if hls {
+			return index, nil, nil
+		}
+		deadline := time.Now().Add(broadcastSegment(lease) / 2)
+		if openingUntil.After(deadline) {
+			deadline = openingUntil
+		}
+		wait, cancel := context.WithDeadline(ctx, deadline)
+		defer cancel()
 		after := int64(-1)
 		if ok {
 			after = latest.Seq
@@ -269,24 +297,27 @@ func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Requ
 	}
 	end := latest.Start.Add(latest.Duration)
 	from := s.broadcastWindowStart(lease, end)
-	if raw := r.URL.Query().Get("offset"); raw != "" {
-		seconds, err := strconv.ParseFloat(raw, 64)
-		if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < 0 || seconds > max(broadcastDVR, s.broadcastTimeshift(lease)).Seconds() {
-			return nil, nil, fmt.Errorf("invalid DVR offset")
-		}
-		end = end.Add(-time.Duration(seconds * float64(time.Second)))
+	if rawOffset != "" {
+		end = end.Add(-offset)
 		from = end.Add(-s.latencyPolicy().PlaylistWindow())
 	}
 	segments, err := s.broadcastPlaylistWindow(ctx, ss, index, from, end)
-	if err != nil || openingUntil.IsZero() {
-		return index, segments, err
+	if err != nil {
+		return nil, nil, err
 	}
-	if len(segments) < minSegments {
+	if len(segments) == 0 && !hls {
 		return nil, nil, core.ErrNotAvailable
 	}
-	if media, ok := index.(interface {
+	if openingUntil.IsZero() {
+		return index, segments, nil
+	}
+	media, checksPlayable := index.(interface {
 		Playable([]transcode.Segment, bool, bool) bool
-	}); ok && !media.Playable(segments, broadcastUsesFMP4(caps), false) {
+	})
+	if len(segments) < minSegments || checksPlayable && !media.Playable(segments, broadcastUsesFMP4(caps), false) {
+		if hls {
+			return index, nil, nil
+		}
 		return nil, nil, core.ErrNotAvailable
 	}
 	ss.mu.Lock()
@@ -306,9 +337,6 @@ func (s *Service) broadcastPlaylistWindow(ctx context.Context, ss *session, inde
 		return nil, err
 	}
 	segments := index.Window(from, end)
-	if len(segments) == 0 {
-		return nil, core.ErrNotAvailable
-	}
 	for _, seg := range segments {
 		if !s.broadcastSegmentAllowed(ctx, ss, seg) {
 			return nil, core.ErrUnauthorized
@@ -337,32 +365,41 @@ func broadcastUsesFMP4(caps core.ClientCaps) bool {
 }
 
 func (s *Service) serveBroadcastPlaylist(w http.ResponseWriter, r *http.Request, ss *session) {
-	index, segments, err := s.broadcastWindow(r.Context(), ss, r)
+	ss.mu.Lock()
+	lease, caps := ss.broadcast, ss.caps
+	ss.mu.Unlock()
+	if lease == nil {
+		writeStreamError(w, core.ErrNotFound)
+		return
+	}
+	index, segments, err := s.broadcastWindow(r.Context(), ss, r, lease, true)
 	if err != nil {
-		if errors.Is(err, core.ErrNotAvailable) {
-			w.Header().Set("Retry-After", "1")
-		}
 		writeStreamError(w, err)
 		return
 	}
-	ss.mu.Lock()
-	lease, caps := ss.broadcast, ss.caps
 	vela := caps.Protocol == "vela"
-	ss.mu.Unlock()
 	if vela {
 		window, err := broadcastLiveWindow(r.Context(), lease, index, segments)
 		if err == nil {
 			writeLiveAnchor(w, window)
 		}
 	}
-	ss.mu.Lock()
-	provider := ss.info.Channel.Kind == "iptv"
-	ss.mu.Unlock()
-	target := int(math.Ceil(broadcastSegment(lease).Seconds()))
-	if !provider {
-		target++
-		for _, seg := range segments {
-			target = max(target, int(math.Ceil(seg.Duration.Seconds())))
+	// The same target applies to the empty opening, the short opening
+	// cuts, and the full segments from the continuous encoder.
+	target := max(1, int(math.Ceil(broadcastSegment(lease).Seconds())))
+	var sequence int64
+	if len(segments) > 0 {
+		sequence = segments[0].Seq
+	} else {
+		lease.mu.Lock()
+		if lease.attached != nil {
+			sequence = lease.attached.startSeq
+		}
+		lease.mu.Unlock()
+		if index != nil {
+			if first := index.Since(-1, 1); len(first) > 0 {
+				sequence = first[0].Seq
+			}
 		}
 	}
 	fmp4 := broadcastUsesFMP4(caps)
@@ -373,7 +410,7 @@ func (s *Service) serveBroadcastPlaylist(w http.ResponseWriter, r *http.Request,
 		ext = "m4s"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:%d\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:%d\n", version, target, segments[0].Seq)
+	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:%d\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:%d\n", version, target, sequence)
 	var held time.Duration
 	for _, seg := range segments {
 		held += seg.Duration
@@ -382,7 +419,7 @@ func (s *Service) serveBroadcastPlaylist(w http.ResponseWriter, r *http.Request,
 	if offset > 0 {
 		fmt.Fprintf(&b, "#EXT-X-START:TIME-OFFSET=-%.3f,PRECISE=NO\n", offset)
 	}
-	if fmp4 {
+	if fmp4 && len(segments) > 0 {
 		initURI := "resource/" + transcode.InitSegmentName
 		if !strings.Contains(r.URL.Path, "/livetv/sessions/") {
 			initURI = fmt.Sprintf("/livetv/sessions/%s/0/resource/%s", ss.info.ID, transcode.InitSegmentName)
@@ -457,7 +494,7 @@ func (s *Service) serveBroadcastTS(w http.ResponseWriter, r *http.Request, ss *s
 	index.ServeTS(observed, r, seq)
 }
 func (s *Service) serveBroadcastDASH(w http.ResponseWriter, r *http.Request, ss *session) error {
-	index, segments, err := s.broadcastWindow(r.Context(), ss, r)
+	index, segments, err := s.broadcastWindow(r.Context(), ss, r, nil, false)
 	if err != nil {
 		return err
 	}

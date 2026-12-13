@@ -88,7 +88,7 @@ type session struct {
 	captionPlaylist     captionPlaylistKind // fixed when the HLS entrypoint is first served
 	steadyRefused       string              // why Steady refused this tune; Direct must not escalate back into it
 
-	broadcastOpeningUntil time.Time // bounded first-playlist wait for a newly launched rendition
+	broadcastOpeningUntil time.Time // opening readiness check and DASH wait deadline
 
 	// owned is the Ether-owned client timeline of a Direct (passthrough or
 	// relay) session; ServePlaylist and ServeRelaySegment read it.
@@ -1478,31 +1478,14 @@ func (s *Service) awaitOwnedStart(ctx context.Context, ss *session) error {
 	return err
 }
 
-// serveOwnedPlaylist writes a Direct session's owned live playlist. The
-// first request waits for the first segments (bounded), as players reject an
-// empty live playlist.
+// serveOwnedPlaylist reads the current snapshot. Normal tunes prime the
+// timeline before handing out its URL, so the media request never waits for ingest.
 func (s *Service) serveOwnedPlaylist(w http.ResponseWriter, r *http.Request, ss *session) {
 	ss.mu.Lock()
 	lease := ss.owned
 	ss.mu.Unlock()
 	if lease == nil {
 		writeStreamError(w, core.ErrNotFound)
-		return
-	}
-	// Include the source target for passthrough inputs with longer segments.
-	// AVPlayer can hang the item permanently when its first playlist takes
-	// a whole target duration. Keep the wait below that, including startup.
-	lease.tl.mu.Lock()
-	target := max(lease.tl.target, lease.tl.targetFloor, s.latencyPolicy().SegmentDuration())
-	lease.tl.mu.Unlock()
-	ctx, cancel := context.WithTimeout(r.Context(), target/2)
-	defer cancel()
-	err := lease.tl.waitStarted(ctx)
-	if err != nil {
-		if r.Context().Err() == nil {
-			s.sessionLog(ss).Warn("owned live playlist unavailable", Diagnose("playlist", err).LogAttrs()...)
-		}
-		http.Error(w, "IPTV playout unavailable", http.StatusBadGateway)
 		return
 	}
 	prefix := "/livetv/sessions/" + ss.info.ID + "/0/"
@@ -1514,7 +1497,7 @@ func (s *Service) serveOwnedPlaylist(w http.ResponseWriter, r *http.Request, ss 
 	}, func(name string) string {
 		return withAuth(prefix+"resource/"+name, ss.streamGrant)
 	}, ss.caps.Protocol == "vela")
-	if ss.caps.Protocol == "vela" {
+	if ss.caps.Protocol == "vela" && window.LiveEdgeSeconds > window.Anchor.WindowStartSeconds {
 		writeLiveAnchor(w, window)
 	}
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")

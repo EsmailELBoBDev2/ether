@@ -89,6 +89,9 @@ func TestDVRRecorderWritesSessionSegments(t *testing.T) {
 		}
 		ss := &session{info: SessionInfo{ID: "dvr-fixture", UserID: owner.ID, Channel: Channel{ID: channel}}, user: *owner, ready: true}
 		ownedRelayFixture(t, s, ss, &growingLiveRelay{}, core.Decision{Container: "mpegts"}, relaySegment)
+		if err := s.awaitOwnedStart(ctx, ss); err != nil {
+			return SessionInfo{}, err
+		}
 		s.mu.Lock()
 		s.sessions[ss.info.ID] = ss
 		s.mu.Unlock()

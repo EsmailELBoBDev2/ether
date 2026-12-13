@@ -114,12 +114,11 @@ type Service struct {
 	// as a legacy namesake. repairMappings drains it before advancing its scan
 	// cursor so those rows are re-verified within seconds; a full queue drops
 	// the request and the background scan eventually reaches the row.
-	priority        chan core.RatingKey
-	prioQueued      map[core.RatingKey]bool
-	flights         map[core.RatingKey]*resolveFlight
-	creditFlights   map[core.RatingKey]*creditFlight
-	creditFails     map[core.RatingKey]time.Time
-	recordedPersons map[string]recordedPerson
+	priority      chan core.RatingKey
+	prioQueued    map[core.RatingKey]bool
+	flights       map[core.RatingKey]*resolveFlight
+	creditFlights map[core.RatingKey]*creditFlight
+	creditFails   map[core.RatingKey]time.Time
 }
 
 type resolveFlight struct {

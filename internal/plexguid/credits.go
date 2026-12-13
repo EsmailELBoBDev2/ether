@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -18,19 +19,12 @@ const (
 	maxBoundedCreditFlights = 8
 	creditFailCooldown      = 5 * time.Minute
 	maxCreditFails          = 2048
-	maxRecordedPersons      = 8192
 )
 
 type creditFlight struct {
 	done chan struct{}
 	out  TitleCredits
 	ok   bool
-}
-
-type recordedPerson struct {
-	tmdb  int64
-	name  string
-	thumb string
 }
 
 // Credit is one person record returned by metadata.provider.plex.tv for a
@@ -622,77 +616,74 @@ func (s *Service) fetchAndStoreCredits(ctx context.Context, k core.RatingKey, ki
 	return TitleCredits{}, false
 }
 
-// RecordPersonMappings persists newly observed real 24-hex Plex person tagKey
-// to TMDB id mappings. Hot opens hit the bounded in-memory dedup table and
-// perform zero database writes.
+// RecordPersonMappings merges the observations for each provider tag before
+// writing the batch. A tag claimed by multiple TMDB people is left untouched.
 func (s *Service) RecordPersonMappings(ctx context.Context, mappings []PersonMapping) {
 	if s == nil || s.db == nil || len(mappings) == 0 {
 		return
 	}
-	var toWrite []PersonMapping
-	seen := make(map[string]bool, len(mappings))
-	s.mu.Lock()
-	if s.recordedPersons == nil {
-		s.recordedPersons = map[string]recordedPerson{}
-	}
+	byTag := make(map[string]PersonMapping, len(mappings))
 	for _, m := range mappings {
-		tagKey := strings.ToLower(strings.TrimSpace(m.TagKey))
-		if !IsPersonTagKey(tagKey) || m.PersonTMDB <= 0 || seen[tagKey] {
+		key := strings.ToLower(strings.TrimSpace(m.TagKey))
+		if !IsPersonTagKey(key) || m.PersonTMDB <= 0 {
 			continue
 		}
-		seen[tagKey] = true
-		thumb := sanitizePlexThumb(m.Thumb)
-		name := strings.TrimSpace(m.Name)
-		prev, ok := s.recordedPersons[tagKey]
-		if ok && prev.tmdb == m.PersonTMDB && (thumb == "" || prev.thumb == thumb) && (name == "" || prev.name == name) {
+		merged, exists := byTag[key]
+		if exists && merged.PersonTMDB != m.PersonTMDB {
+			byTag[key] = PersonMapping{} // Keep the conflict for the rest of this batch.
 			continue
 		}
-		toWrite = append(toWrite, PersonMapping{
-			TagKey:     tagKey,
-			PersonTMDB: m.PersonTMDB,
-			Name:       name,
-			Thumb:      thumb,
-		})
+		merged.TagKey = key
+		merged.PersonTMDB = m.PersonTMDB
+		if name := strings.TrimSpace(m.Name); name != "" {
+			merged.Name = name
+		}
+		if thumb := sanitizePlexThumb(m.Thumb); thumb != "" {
+			merged.Thumb = thumb
+		}
+		byTag[key] = merged
 	}
-	s.mu.Unlock()
+	toWrite := make([]PersonMapping, 0, len(byTag))
+	for _, m := range byTag {
+		if m.PersonTMDB > 0 {
+			toWrite = append(toWrite, m)
+		}
+	}
 	if len(toWrite) == 0 {
 		return
 	}
+	// Shared writers lock tag rows in the same order.
+	sort.Slice(toWrite, func(i, j int) bool { return toWrite[i].TagKey < toWrite[j].TagKey })
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return
 	}
 	defer tx.Rollback()
 	now := time.Now().Unix()
-	for _, m := range toWrite {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO plexguid_person_map(tag_key,person_tmdb,name,thumb,updated_at) VALUES(?,?,?,?,?)
+	// Evaluate no-ops against the durable row. A local memo cannot see another
+	// writer's correction. Only keep omitted fields when the person is the same.
+	const chunk = 100
+	for start := 0; start < len(toWrite); start += chunk {
+		batch := toWrite[start:min(start+chunk, len(toWrite))]
+		values := make([]string, 0, len(batch))
+		args := make([]any, 0, 5*len(batch))
+		for _, m := range batch {
+			values = append(values, "(?,?,?,?,?)")
+			args = append(args, m.TagKey, m.PersonTMDB, m.Name, m.Thumb, now)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plexguid_person_map(tag_key,person_tmdb,name,thumb,updated_at) VALUES`+strings.Join(values, ",")+`
 			ON CONFLICT(tag_key) DO UPDATE SET
 				person_tmdb=excluded.person_tmdb,
-				name=CASE WHEN excluded.name<>'' THEN excluded.name ELSE plexguid_person_map.name END,
-				thumb=CASE WHEN excluded.thumb<>'' THEN excluded.thumb ELSE plexguid_person_map.thumb END,
-				updated_at=excluded.updated_at`,
-			m.TagKey, m.PersonTMDB, m.Name, m.Thumb, now); err != nil {
+				name=CASE WHEN excluded.person_tmdb<>plexguid_person_map.person_tmdb OR excluded.name<>'' THEN excluded.name ELSE plexguid_person_map.name END,
+				thumb=CASE WHEN excluded.person_tmdb<>plexguid_person_map.person_tmdb OR excluded.thumb<>'' THEN excluded.thumb ELSE plexguid_person_map.thumb END,
+				updated_at=excluded.updated_at
+			WHERE excluded.person_tmdb<>plexguid_person_map.person_tmdb
+				OR (excluded.name<>'' AND excluded.name<>plexguid_person_map.name)
+				OR (excluded.thumb<>'' AND excluded.thumb<>plexguid_person_map.thumb)`, args...); err != nil {
 			return
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return
-	}
-	s.mu.Lock()
-	if len(s.recordedPersons)+len(toWrite) > maxRecordedPersons {
-		s.recordedPersons = map[string]recordedPerson{}
-	}
-	for _, m := range toWrite {
-		prev := s.recordedPersons[m.TagKey]
-		if m.Name == "" {
-			m.Name = prev.name
-		}
-		if m.Thumb == "" {
-			m.Thumb = prev.thumb
-		}
-		s.recordedPersons[m.TagKey] = recordedPerson{tmdb: m.PersonTMDB, name: m.Name, thumb: m.Thumb}
-	}
-	s.mu.Unlock()
+	_ = tx.Commit()
 }
 
 // PersonByTagKey resolves a real 24-hex Plex person tagKey to its mapped TMDB

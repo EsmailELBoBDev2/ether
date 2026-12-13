@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -86,12 +87,13 @@ const streamHeartbeat = 25 * time.Second
 // concurrent use. In a cluster every node runs its own hub; the app runtime
 // forwards events between nodes over clusterbus (topic console:event).
 type StreamHub struct {
-	generation string
-	mu         sync.Mutex
-	ring       []StreamEvent
-	next       uint64
-	subs       map[int]streamSubscriber
-	seq        int
+	generation        string
+	dashboardRevision atomic.Uint64
+	mu                sync.Mutex
+	ring              []StreamEvent
+	next              uint64
+	subs              map[int]streamSubscriber
+	seq               int
 }
 
 type streamSubscriber struct {
@@ -309,6 +311,13 @@ func writeStreamEvent(w http.ResponseWriter, cursor string, ev StreamEvent) {
 // dashboardBody builds the GET /api/dashboard body without serving HTTP, so
 // the console stream can push the same payload the dashboard route serves.
 func (h *Handler) dashboardBody(r *http.Request) map[string]any {
+	body := make(map[string]any)
+	if hub := h.deps.ConsoleStream; hub != nil {
+		// Stamp the snapshot before reading providers, so a slow read retains
+		// its original position even if a newer snapshot finishes first.
+		body["dashboardGeneration"] = hub.generation
+		body["dashboardRevision"] = hub.dashboardRevision.Add(1)
+	}
 	providers := h.statusProviders()
 	names := make([]string, 0, len(providers))
 	access, _ := RequestAccess(r.Context())
@@ -336,15 +345,17 @@ func (h *Handler) dashboardBody(r *http.Request) map[string]any {
 		}
 		names = kept
 	}
-	if access.Admins {
-		return map[string]any{"sections": sections, "names": names, "setupComplete": complete, "version": h.version, "plexEnabled": plexEnabled, "serverName": cfg.Server.FriendlyName}
+	body["sections"] = sections
+	body["names"] = names
+	body["setupComplete"] = complete
+	body["version"] = h.version
+	body["plexEnabled"] = plexEnabled
+	body["serverName"] = cfg.Server.FriendlyName
+	if !access.Admins {
+		body["setupSteps"] = steps
+		body["configWarnings"] = h.savedConfigWarnings(cfg, nil)
 	}
-	return map[string]any{
-		"sections": sections, "names": names,
-		"setupComplete": complete, "setupSteps": steps, "version": h.version,
-		"plexEnabled": plexEnabled, "serverName": cfg.Server.FriendlyName,
-		"configWarnings": h.savedConfigWarnings(cfg, nil),
-	}
+	return body
 }
 
 // SnapshotDashboard returns the dashboard payload for contexts without an

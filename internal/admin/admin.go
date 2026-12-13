@@ -146,6 +146,7 @@ type IndexerTestReport struct {
 }
 
 type Deps struct {
+	ConsoleStream      *StreamHub
 	SignInPlugins      func(context.Context) ([]SignInChoice, error)
 	SQLiteHealth       func() *store.SQLiteHealth
 	ProxyAuth          *ProxyAuth

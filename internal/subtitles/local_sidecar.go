@@ -9,15 +9,15 @@ import (
 )
 
 // LocalSidecarPrefix namespaces native local-file sidecar ids:
-// "ether-subtitle:localfile-<file id>-<index>". The bytes stay beside
+// "ether-subtitle:localfile-<file id>-<sidecar id>". The bytes stay beside
 // the video on disk; a registered opener reads them on demand and
 // the normal text pipeline converts them, so every frontend serves
 // local sidecars the way it serves provider sidecars.
 const LocalSidecarPrefix = "localfile-"
 
 // localSidecarOpener reads one local sidecar's raw bytes and its
-// source codec (srt, ass, ...) by opaque ref.
-type localSidecarOpener func(ref string) ([]byte, string, error)
+// source codec and recorded language by opaque ref.
+type localSidecarOpener func(ref string) ([]byte, string, string, error)
 
 var localSidecars atomic.Pointer[localSidecarOpener]
 
@@ -25,7 +25,7 @@ var localSidecars atomic.Pointer[localSidecarOpener]
 // ids (the local-files store, wired by the app). It is process-wide
 // because subtitle opens happen on services built before the
 // local-files store exists.
-func SetLocalSidecarOpener(fn func(ref string) ([]byte, string, error)) {
+func SetLocalSidecarOpener(fn func(ref string) ([]byte, string, string, error)) {
 	if fn == nil {
 		localSidecars.Store(nil)
 		return
@@ -45,11 +45,11 @@ func openLocalSidecar(id, format string) (io.ReadCloser, string, error) {
 	if op == nil {
 		return nil, "", core.ErrNotFound
 	}
-	raw, _, err := (*op)(strings.TrimPrefix(id, URLPrefix))
+	raw, _, language, err := (*op)(strings.TrimPrefix(id, URLPrefix))
 	if err != nil {
 		return nil, "", err
 	}
-	srt, vtt, err := NormalizeLang(raw, "")
+	srt, vtt, err := NormalizeLang(raw, language)
 	if err != nil {
 		return nil, "", err
 	}

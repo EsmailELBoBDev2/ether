@@ -4,13 +4,14 @@ import (
 	"context"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/subtitles"
+	"github.com/braedonsaunders/ether/internal/trackmatch"
 )
 
 // Native local files (0.4): the localmedia service is built lazily over
@@ -50,12 +51,12 @@ func (a *App) localMediaService() *localmedia.Service {
 	a.localMedia = svc
 	// Local sidecar subtitles are served through the subtitle
 	// service's ExternalURL space, read from beside the video.
-	subtitles.SetLocalSidecarOpener(func(ref string) ([]byte, string, error) {
-		fileID, index, ok := localmedia.ParseSidecarRef(ref)
+	subtitles.SetLocalSidecarOpener(func(ref string) ([]byte, string, string, error) {
+		fileID, id, ok := localmedia.ParseSidecarRef(ref)
 		if !ok {
-			return nil, "", core.ErrNotFound
+			return nil, "", "", core.ErrNotFound
 		}
-		return svc.OpenSidecar(context.Background(), fileID, index)
+		return svc.OpenSidecarWithLanguage(context.Background(), fileID, id)
 	})
 	return svc
 }
@@ -148,6 +149,10 @@ type episodeSidecarPageKey struct{}
 // streams already cover (a forced local track stays: forced tracks
 // are a distinct offer).
 func (a *App) localSidecars(ctx context.Context, t *core.Title, embedded []core.StreamInfo) []core.StreamInfo {
+	return filterCoveredLocalSidecars(a.titleLocalSidecars(ctx, t), embedded)
+}
+
+func (a *App) titleLocalSidecars(ctx context.Context, t *core.Title) []core.StreamInfo {
 	svc := a.localMediaService()
 	if svc == nil || t == nil {
 		return nil
@@ -168,7 +173,7 @@ func (a *App) localSidecars(ctx context.Context, t *core.Title, embedded []core.
 			target := episodeSidecarTarget(t)
 			if page, ok := ctx.Value(episodeSidecarPageKey{}).(map[localmedia.EpisodeSidecarTarget][]core.StreamInfo); ok {
 				if cached, found := page[target]; found {
-					return filterCoveredLocalSidecars(cached, embedded)
+					return cached
 				}
 			}
 			id, season, episode = target.Identity, target.Season, target.Episode
@@ -180,62 +185,61 @@ func (a *App) localSidecars(ctx context.Context, t *core.Title, embedded []core.
 	if err != nil || len(streams) == 0 {
 		return nil
 	}
-	return filterCoveredLocalSidecars(streams, embedded)
+	return streams
 }
 
 // attachLocalReleaseSidecars attaches sidecar subtitles stored beside an
 // opened local-file release onto a playback generation's MediaInfo.
 func (a *App) attachLocalReleaseSidecars(ctx context.Context, res *core.Resolution, info *core.MediaInfo) {
-	if a == nil || res == nil || info == nil {
-		return
-	}
-	fileID, ok := localmedia.ParseGUID(res.Release.GUID)
-	if !ok {
-		return
-	}
-	svc := a.localMediaService()
-	if svc == nil {
-		return
-	}
-	streams, err := svc.SidecarStreams(ctx, fileID)
-	if err != nil || len(streams) == 0 {
-		return
-	}
-	existingURLs := map[string]bool{}
-	nextIndex := 0
-	for _, st := range info.Streams {
-		nextIndex = max(nextIndex, st.Index+1)
-		if st.External && st.ExternalURL != "" {
-			existingURLs[st.ExternalURL] = true
-		}
-	}
-	for _, st := range filterCoveredLocalSidecars(streams, info.Streams) {
-		if st.ExternalURL != "" && existingURLs[st.ExternalURL] {
-			continue
-		}
-		st.Index = nextIndex
-		nextIndex++
-		info.Streams = append(info.Streams, st)
+	if res != nil && info != nil {
+		info.Streams = append(info.Streams, filterCoveredLocalSidecars(a.localReleaseSidecars(ctx, res.Release.GUID), info.Streams)...)
 	}
 }
 
-func filterCoveredLocalSidecars(streams, embedded []core.StreamInfo) []core.StreamInfo {
-	covered := map[string]bool{}
-	nextIndex := 0
-	for _, st := range embedded {
-		nextIndex = max(nextIndex, st.Index+1)
-		if st.Type == "subtitle" && !st.External && st.Language != "" {
-			covered[strings.ToLower(st.Language)] = true
+func (a *App) localReleaseSidecars(ctx context.Context, guid string) []core.StreamInfo {
+	fileID, ok := localmedia.ParseGUID(guid)
+	if !ok {
+		return nil
+	}
+	svc := a.localMediaService()
+	if svc == nil {
+		return nil
+	}
+	streams, err := svc.SidecarStreams(ctx, fileID)
+	if err != nil {
+		return nil
+	}
+	return streams
+}
+
+func filterCoveredLocalSidecars(streams, existing []core.StreamInfo) []core.StreamInfo {
+	return core.MergeSidecars(existing, uncoveredLocalSidecars(streams, existing))
+}
+
+func uncoveredLocalSidecars(streams, existing []core.StreamInfo) []core.StreamInfo {
+	if len(streams) == 0 {
+		return nil
+	}
+	var embedded []trackmatch.EffectiveTrack
+	for _, st := range existing {
+		if st.Type == "subtitle" && !st.External && core.IsTextSubtitle(st.Codec) {
+			embedded = append(embedded, trackmatch.Describe(st))
 		}
 	}
-	out := make([]core.StreamInfo, 0, len(streams))
+	var out []core.StreamInfo
 	for _, st := range streams {
-		if !st.Forced && covered[strings.ToLower(st.Language)] {
-			continue
+		local := trackmatch.Describe(st)
+		covered := false
+		for _, candidate := range embedded {
+			if !local.Partial && !candidate.Partial && local.SDH == candidate.SDH &&
+				langtag.MatchTier(local.Language(), candidate.Language()) >= 2 {
+				covered = true
+				break
+			}
 		}
-		st.Index = nextIndex
-		nextIndex++
-		out = append(out, st)
+		if !covered {
+			out = append(out, st)
+		}
 	}
 	return out
 }

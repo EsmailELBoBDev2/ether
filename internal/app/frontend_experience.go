@@ -18,7 +18,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/vela"
-	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
@@ -549,25 +548,10 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 						}
 					}
 				}
-				if fileID, isLocal := localmedia.ParseGUID(version.Release.GUID); isLocal {
-					if svc := a.localMediaService(); svc != nil {
-						if sidecars, sErr := svc.SidecarStreams(ctx, fileID); sErr == nil && len(sidecars) > 0 {
-							filtered := filterCoveredLocalSidecars(sidecars, version.Info.Streams)
-							if len(filtered) > 0 {
-								merged := core.CloneMediaInfo(version.Info)
-								nextIdx := 0
-								for _, st := range merged.Streams {
-									nextIdx = max(nextIdx, st.Index+1)
-								}
-								for _, sc := range filtered {
-									sc.Index = nextIdx
-									nextIdx++
-									merged.Streams = append(merged.Streams, sc)
-								}
-								version.Info = merged
-							}
-						}
-					}
+				if sidecars := filterCoveredLocalSidecars(a.localReleaseSidecars(ctx, version.Release.GUID), version.Info.Streams); len(sidecars) > 0 {
+					merged := core.CloneMediaInfo(version.Info)
+					merged.Streams = append(merged.Streams, sidecars...)
+					version.Info = merged
 				}
 				result.Versions = append(result.Versions, frontendVersion(title, version))
 				if version.Auto && !version.Info.Estimated {

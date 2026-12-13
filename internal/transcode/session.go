@@ -27,6 +27,7 @@ import (
 // track per representation (video, audio); ffmpeg's dash muxer writes short
 // chunks that the session regroups into numbered segments by timestamp.
 type Session struct {
+	clientPull         [4]pullSegment // guarded by mu
 	hw                 *hardwareState
 	countedAsTranscode bool // registration snapshot, guarded by Manager.mu
 	replayKey          [32]byte

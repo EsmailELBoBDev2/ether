@@ -42,6 +42,26 @@ type RecoveryBuffer struct {
 }
 type RecoveryBufferSource interface{ RecoveryBuffer() RecoveryBuffer }
 
+// ClientPull compares completed segment transfers to the media time they
+// represent, using a window where output was ready when requested.
+type ClientPull struct {
+	ReadyAhead          time.Duration
+	SeekAt              time.Time
+	PullKbps, MediaKbps int
+}
+
+func (p ClientPull) BelowMediaRate() bool {
+	return p.PullKbps > 0 && float64(p.PullKbps) < .9*float64(p.MediaKbps)
+}
+
+func (p ClientPull) ViewerLimited() bool {
+	return p.ReadyAhead >= 12*time.Second || (p.ReadyAhead >= 3*time.Second && p.BelowMediaRate())
+}
+
+type ClientPullSource interface {
+	ClientPull(position time.Duration) ClientPull
+}
+
 // BufferedInputSwapper preserves published media before starting replacement
 // input at the contiguous buffer boundary. The caller must verify identity timeline alignment at the playhead and
 // buffer boundary; differing trailing durations alone do not prevent reuse.

@@ -339,15 +339,27 @@ func (m *Manager) observeTimelineStall(s *session, now time.Time) {
 	if newStall {
 		s.stallObserved = stalls
 	}
-	viewerState := s.viewerState
+	viewerState, position := s.viewerState, s.viewerPosition
 	g := s.cur
 	closed := s.closed
 	s.mu.Unlock()
 	if !newStall || g == nil || closed || viewerState == "paused" || viewerState == "stopped" {
 		return
 	}
-	if hls, hasHLS := m.deps.HLSLookup(s.id); hasHLS && hls != nil && encoderBound(s, hls) {
-		return
+	if hls, hasHLS := m.deps.HLSLookup(s.id); hasHLS && hls != nil {
+		if pull, ok := hls.(core.ClientPullSource); ok {
+			if delivery := pull.ClientPull(position); delivery.ViewerLimited() {
+				s.mu.Lock()
+				if s.cur == g {
+					g.stallTimes = [3]time.Time{}
+				}
+				s.mu.Unlock()
+				return
+			}
+		}
+		if encoderBound(s, hls) {
+			return
+		}
 	}
 	s.mu.Lock()
 	if s.cur == g {
@@ -472,6 +484,12 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	viewerPosition := s.viewerPosition
 	container, name := s.container, s.name
 	s.mu.Unlock()
+	if pull, ok := hls.(core.ClientPullSource); ok && pull.ClientPull(viewerPosition).ViewerLimited() {
+		s.speedMu.Lock()
+		s.slowChecks = 0
+		s.speedMu.Unlock()
+		return
+	}
 	if repeated && (hasHLS || (decision == core.DecisionDirectPlay && s.canRestartDirectPlay())) {
 		stillNeeded := func() bool {
 			s.mu.Lock()

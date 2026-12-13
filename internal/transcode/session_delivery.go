@@ -61,7 +61,10 @@ func (s *Session) ServeSegment(w http.ResponseWriter, r *http.Request, n int) {
 // serveSegment writes segment n of track t, waiting for ffmpeg and
 // restarting it when n is behind or far ahead of the encoder.
 func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int) {
+	requested := time.Now()
 	s.mu.Lock()
+	pull := pullRequest{at: requested, seek: s.recoverySeekAt, input: s.input}
+	readyAtRequest := t >= 0 && t < len(s.done) && s.done[t][n]
 	// An EVENT client can prefetch a little past the measured prefix while
 	// a replacement run is rebuilding it. Bound how far it can wait ahead.
 	if s.measuredMKV && n >= len(s.measuredMKVCuts) &&
@@ -239,7 +242,11 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			s.throttleLocked()
 			s.pruneLocked()
 			s.mu.Unlock()
-			if s.serveFiles(w, r, paths, t, n) {
+			deliveryRequest := r
+			if readyAtRequest && !stale {
+				deliveryRequest = r.WithContext(withPullRequest(r.Context(), pull))
+			}
+			if s.serveFiles(w, deliveryRequest, paths, t, n) {
 				pw.delivered(paths)
 				s.logFirstSegmentSent(timing)
 				return
@@ -1269,6 +1276,9 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.playbackDelivered = true
+	if req, ok := r.Context().Value(pullRequestKey{}).(pullRequest); ok {
+		s.recordClientPullLocked(req, time.Now(), t, n, cw.bytes)
+	}
 	// Audio, retries, stale representations and overlapping requests cannot
 	// manufacture sequential video progress or drain another rung's buffer.
 	if n >= s.lastReq-3 && n <= s.lastReq+512 {

@@ -1767,9 +1767,15 @@ func (i *instance) watch(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "request", "invalid_request")
 		return
 	}
-	if (!b.Offline && b.PositionSeconds != nil) ||
-		(b.Offline && b.Played != nil && (!*b.Played || b.PositionSeconds != nil)) {
+	hasPlaybackChange := b.Played != nil || b.PositionSeconds != nil
+	if (!b.Offline && (b.PositionSeconds != nil || b.ObservedAt != "")) ||
+		(b.Offline && (!hasPlaybackChange || (b.Played != nil && !*b.Played))) {
 		problem(w, 400, "request", "unsupported_watch_change")
+		return
+	}
+	if !hasPlaybackChange && b.Favorite == nil && b.Watchlisted == nil &&
+		b.ContinueWatching == nil && b.NotInterested == nil && b.ThumbsUp == nil {
+		problem(w, 400, "request", "invalid_request")
 		return
 	}
 	if b.Favorite != nil && !i.offersFavorites() {
@@ -1807,26 +1813,24 @@ func (i *instance) watch(w http.ResponseWriter, r *http.Request) {
 		if b.PositionSeconds != nil {
 			position, ok = seconds(*b.PositionSeconds)
 		}
-		played := b.PositionSeconds == nil && b.Played != nil && *b.Played
 		if err != nil || !ok || position < 0 || observed.Before(time.Unix(0, 0)) {
 			problem(w, 400, "request", "invalid_request")
 			return
 		}
-		if b.PositionSeconds != nil || played {
-			writer, ok := i.host.Experience.(frontend.OfflineProgressWriter)
-			if !ok {
-				i.unavailable(w, r)
-				return
-			}
-			duration := detail.UserData.Duration
-			if duration <= 0 {
-				duration = detail.Title.Runtime
-			}
-			origin := frontend.WatchOrigin{Surface: "vela", ClientID: requestDevice(r).ID, HistoryTitle: &detail.Title}
-			e = writer.SetOfflineProgress(frontend.WithWatchOrigin(r.Context(), origin), v, k, frontend.OfflineProgress{
-				Position: position, Duration: duration, ObservedAt: observed, ReceivedAt: received, Played: played,
-			})
+		writer, ok := exp.(frontend.OfflineProgressWriter)
+		if !ok {
+			i.unavailable(w, r)
+			return
 		}
+		duration := detail.UserData.Duration
+		if duration <= 0 {
+			duration = detail.Title.Runtime
+		}
+		origin := frontend.WatchOrigin{Surface: "vela", ClientID: requestDevice(r).ID, HistoryTitle: &detail.Title}
+		e = writer.SetOfflineProgress(frontend.WithWatchOrigin(ctx, origin), v, k, frontend.OfflineProgress{
+			Position: position, Duration: duration, ObservedAt: observed, ReceivedAt: received,
+			Played: b.Played != nil && *b.Played,
+		})
 	} else if b.Played != nil {
 		if *b.Played {
 			e = i.host.Experience.SetPlayed(r.Context(), v, k)

@@ -312,8 +312,8 @@ func TestClientCalendarWindowUsesHomeReleasesAndSeasonPlaceholders(t *testing.T)
 	if err != nil || len(got) != 3 {
 		t.Fatalf("date window: %+v, %v", got, err)
 	}
-	if got[0].Title.Key != episode || got[0].ShowPoster != "/poster.jpg" || got[1].Title.Key != second ||
-		got[2].Title.Key != film || !got[2].Title.HomeReleased.Equal(day(14)) || got[2].ReleaseKind != "digital" {
+	if got[0].Title.Key != episode || got[0].ShowPoster != "/poster.jpg" || got[2].Title.Key != second ||
+		got[1].Title.Key != film || !got[1].Title.HomeReleased.Equal(day(14)) || got[1].ReleaseKind != "digital" {
 		t.Fatalf("wrong calendar projection: %+v", got)
 	}
 }

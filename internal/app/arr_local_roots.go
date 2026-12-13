@@ -216,15 +216,14 @@ func arrCandidateRoots(arrRoot string, localRoots []string) []string {
 }
 
 func arrDiscoveryStat(row config.ArrIntegration, library ArrPathMapping) arrStatSize {
-	if !filepath.IsAbs(row.EtherMountPath) {
+	if len(row.MountPairs) == 0 {
 		return osArrStatSize
 	}
-	links := scan.NewLinkResolver([]string{library.EtherRoot}, scan.LinkPaths{
-		Mounts: []string{row.EtherMountPath},
-		Translate: func(link, target string) (string, bool) {
-			return translateMountLink(library, row.ArrMountPath, row.EtherMountPath, link, target)
-		},
-	})
+	mounts := make([]connectionMount, 0, len(row.MountPairs))
+	for _, pair := range row.MountPairs {
+		mounts = append(mounts, connectionMount{pair, []ArrPathMapping{library}})
+	}
+	links := scan.NewLinkResolver([]string{library.EtherRoot}, mountLinkPaths(mounts))
 	return func(name string) (int64, bool) {
 		// Preserve discovery of a shared library by file size even before
 		// the owner has configured the mount that playback will use.

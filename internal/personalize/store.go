@@ -3,7 +3,6 @@ package personalize
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"math"
 	"strconv"
 	"time"
@@ -221,38 +220,6 @@ func (s *sqlStore) writeImpressions(ctx context.Context, rows []rowAgg, items []
 	return tx.Commit()
 }
 
-// attribution is the row a play came from.
-type attribution struct {
-	hubID, kind string
-	at          time.Time
-}
-
-// attribute finds the most recent impression of any of keys for a user in
-// [from, to]: the row the viewer most plausibly started the play from.
-func (s *sqlStore) attribute(ctx context.Context, userID int64, keys []core.RatingKey, from, to time.Time) (attribution, bool, error) {
-	if len(keys) == 0 {
-		return attribution{}, false, nil
-	}
-	q := `SELECT hub_id, kind, last_at FROM personalize_item_impressions
-		WHERE user_id = ? AND last_at >= ? AND last_at <= ? AND item_key IN (` + placeholders(len(keys)) + `)
-		ORDER BY last_at DESC, best_rank ASC LIMIT 1`
-	args := []any{userID, ms(from), ms(to)}
-	for _, k := range keys {
-		args = append(args, int64(k))
-	}
-	var a attribution
-	var at int64
-	err := s.db.QueryRowContext(ctx, q, args...).Scan(&a.hubID, &a.kind, &at)
-	if errors.Is(err, sql.ErrNoRows) {
-		return attribution{}, false, nil
-	}
-	if err != nil {
-		return attribution{}, false, err
-	}
-	a.at = fromMS(at)
-	return a, true, nil
-}
-
 func placeholders(n int) string {
 	return store.Placeholders(n)
 }
@@ -370,6 +337,8 @@ type playRecord struct {
 	daypart        string
 	weekend        bool
 	recommendation recommendationMatch
+	exposure       recommendationMatch
+	app            core.Protocol
 }
 
 // watched is how much of the title this play covered.
@@ -438,6 +407,18 @@ func (s *sqlStore) insertPlay(ctx context.Context, p *playRecord, keys []core.Ra
 		return err
 	}
 	defer tx.Rollback()
+	p.app = app
+	if len(keys) > 0 {
+		match, err := s.matchRecommendation(ctx, tx, *p, keys, app, 0, false)
+		if err != nil {
+			return err
+		}
+		p.exposure = match
+		p.hubID, p.kind = match.hub, match.kind
+		if match.cohortKind != "" {
+			p.kind = match.cohortKind
+		}
+	}
 	err = tx.QueryRowContext(ctx, `INSERT INTO personalize_plays
 		(user_id, item_key, taste_key, hub_id, kind, started_at, updated_at, duration_ms, start_fraction, max_fraction, completed, abandoned, device, daypart, weekend)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
@@ -447,7 +428,7 @@ func (s *sqlStore) insertPlay(ctx context.Context, p *playRecord, keys []core.Ra
 		return err
 	}
 	if len(keys) > 0 {
-		if err := s.recordRecommendationStart(ctx, tx, p, keys, app); err != nil {
+		if err := s.recordRecommendationStart(ctx, tx, p, p.exposure); err != nil {
 			return err
 		}
 	}
@@ -571,6 +552,7 @@ func (s *sqlStore) purge(ctx context.Context, now time.Time, itemRetention time.
 		{`DELETE FROM personalize_row_impressions WHERE day < ?`, cutRows},
 		{`DELETE FROM personalize_recommendation_days WHERE day < ?`, cutRows},
 		{`DELETE FROM personalize_recommendation_entries WHERE day < ?`, cutItems},
+		{`DELETE FROM personalize_recommendation_observations WHERE observed_at < ?`, ms(now.Add(-min(itemRetention, 2*attributionWindow)))},
 		{`DELETE FROM personalize_recommendation_titles WHERE day < ?`, cutRows},
 		{`DELETE FROM personalize_recommendation_starts WHERE day < ?`, cutRows},
 		{`DELETE FROM personalize_recommendation_deliveries WHERE day < ?`, cutRows},

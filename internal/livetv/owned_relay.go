@@ -37,7 +37,16 @@ func (o *localRelayOrigin) label() string { return o.name }
 
 func (o *localRelayOrigin) media(ctx context.Context) ([]byte, *url.URL, error) {
 	rec := httptest.NewRecorder()
-	o.hls.ServePlaylist(rec, httptest.NewRequest(http.MethodGet, "/index.m3u8", nil).WithContext(ctx))
+	req := httptest.NewRequest(http.MethodGet, "/index.m3u8", nil).WithContext(ctx)
+	if relay, ok := o.hls.(interface {
+		ServeRelayPlaylist(http.ResponseWriter, *http.Request) error
+	}); ok {
+		if err := relay.ServeRelayPlaylist(rec, req); errors.Is(err, transcode.ErrTooManyTranscodes) {
+			return nil, nil, fmt.Errorf("%w: %w", errOriginEnded, err)
+		}
+	} else {
+		o.hls.ServePlaylist(rec, req)
+	}
 	if rec.Code != http.StatusOK {
 		return nil, nil, fmt.Errorf("livetv: relay playlist status %d: %w", rec.Code, errOriginEnded)
 	}
@@ -631,6 +640,12 @@ func (p *relayProducer) run(ctx context.Context) {
 		p.mu.Unlock()
 		progress, err := in.step(ctx)
 		if ctx.Err() != nil {
+			return
+		}
+		if errors.Is(err, transcode.ErrTooManyTranscodes) && !p.tl.started() {
+			// Admission exhausted its wait. The upstream can still be
+			// healthy, so report capacity without replacing its grant.
+			p.tl.fail(Diagnose("relay_start", err))
 			return
 		}
 		if err != nil && !p.tl.started() {

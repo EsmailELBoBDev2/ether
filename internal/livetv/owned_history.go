@@ -80,8 +80,8 @@ func (s *Service) historyDecision(ss *session, info core.MediaInfo, dec core.Dec
 	return next, ev
 }
 
-// relayCopyGOP combines the current tap's cadence with the most recent
-// matching probe, before the muxer has a full segment to measure.
+// relayCopyGOP uses the current tap's cadence, falling back to a matching
+// probe until the tap has seen enough keyframes to measure it.
 func (s *Service) relayCopyGOP(ss *session, info core.MediaInfo) time.Duration {
 	if gop := s.tuneSourceGOP(ss); gop > 0 {
 		return gop

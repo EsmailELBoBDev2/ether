@@ -3,8 +3,8 @@ package experience
 import (
 	"context"
 	"slices"
-	"strings"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
@@ -30,10 +30,10 @@ func searchWindowPage(query string, items []core.Title, q frontend.ItemQuery, pe
 		Pending:      pending,
 		Rank:         make([]frontend.SearchRank, 0, len(items)),
 	}
-	name := strings.Join(foldWords(query), "")
+	matchesExactTitle := catalog.ExactTitleMatcher(query)
 	for _, title := range items {
 		page.Rank = append(page.Rank, frontend.SearchRank{
-			Key: title.Key, ExactTitle: matchesExactTitle(name, title),
+			Key: title.Key, ExactTitle: matchesExactTitle(title),
 		})
 	}
 	return page

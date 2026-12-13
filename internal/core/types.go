@@ -182,7 +182,7 @@ type Title struct {
 	Title         string `json:"title"`
 	OriginalTitle string `json:"originalTitle,omitempty"`
 	// EnglishTitle is TMDB's primary en-US title when the catalogue language
-	// is non-English; release matching only, never serialized (additive).
+	// is non-English. It supports title and release matching and is never serialized.
 	EnglishTitle string `json:"-"`
 	SortTitle    string `json:"sortTitle,omitempty"`
 	Tagline      string `json:"tagline,omitempty"`
@@ -242,6 +242,8 @@ type Title struct {
 	// (1 is the exact title; zero outside search results). Frontends order
 	// result groups and report relevance from it. Never persisted.
 	SearchScore float64 `json:"-"`
+	// SearchExactName is the folded name that matched the query exactly.
+	SearchExactName string `json:"-"`
 
 	PosterPath   string `json:"posterPath,omitempty"`
 	BackdropPath string `json:"backdropPath,omitempty"`

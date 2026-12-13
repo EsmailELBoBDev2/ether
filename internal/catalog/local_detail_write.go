@@ -117,6 +117,7 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem) error 
 			titles[i].Released = effective
 		}
 	}
+	c.noteSearchWrites(ctx, titles)
 	// Own the freshly stored payload rather than reading it all back on the
 	// same cold request. Parent numbering and date-added facts remain exact.
 	if err := c.hydrateShows(ctx, titles); err != nil {
@@ -125,7 +126,6 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem) error 
 	if err := c.applyHydratedAdded(ctx, titles); err != nil {
 		return err
 	}
-	c.noteSearchWrites(titles)
 	if c.writeGen.Load() == gen {
 		c.cacheMu.Lock()
 		for i, item := range items {

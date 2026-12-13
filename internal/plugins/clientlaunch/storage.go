@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -167,7 +168,7 @@ func (s *Service) mutate(w http.ResponseWriter, r *http.Request, dir, filename s
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		rev = revision{slot, newRevisionTag(), spec.Compatibility, s.now().UTC(), int64(len(body))}
+		rev = revision{slot, fmt.Sprintf(`"%x"`, randomBytes()), spec.Compatibility, s.now().UTC(), int64(len(body))}
 		header, err := json.Marshal(rev)
 		if err != nil {
 			w.WriteHeader(500)

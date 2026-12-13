@@ -141,6 +141,24 @@ CREATE INDEX local_files_probe_failed_recent ON local_files(updated_at DESC, id)
 			return nil
 		}, nil
 	})
+	const nodeRoots = `
+CREATE TABLE local_node_roots (
+	root_id BIGINT NOT NULL REFERENCES local_roots(id) ON DELETE CASCADE,
+	node_id TEXT NOT NULL,
+	path TEXT NOT NULL,
+	online INTEGER NOT NULL,
+	offline_reason TEXT NOT NULL,
+	device_id TEXT NOT NULL,
+	network INTEGER NOT NULL,
+	dir_times_unreliable INTEGER NOT NULL,
+	scan_interrupted INTEGER NOT NULL,
+	last_scan_started BIGINT NOT NULL,
+	last_scan_finished BIGINT NOT NULL DEFAULT 0,
+	PRIMARY KEY (root_id, node_id)
+);`
+	store.Register("localmedia", 17, nodeRoots)
+	store.RegisterDialect("localmedia", 17, store.Postgres, nodeRoots)
+	store.RegisterLocalTable("local_node_roots")
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

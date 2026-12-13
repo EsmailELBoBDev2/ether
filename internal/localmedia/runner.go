@@ -89,6 +89,8 @@ type RunnerOptions struct {
 	PollInterval time.Duration
 	// SettleAge overrides the scanner's still-copying quiet period.
 	SettleAge time.Duration
+	// Clock supplies the scanner time for file settling.
+	Clock func() time.Time
 }
 
 const (
@@ -126,6 +128,8 @@ var (
 type scanRunState struct {
 	ctx              context.Context
 	rootID           int64
+	rootPath         string
+	reportedStatus   bool
 	dirs             []DirFingerprint
 	changedDirs      map[string]bool
 	newProbeFailures map[int64]bool // failed during pre-match review on an explicit rescan
@@ -143,7 +147,7 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 	}
 	r.scanner = &scan.Scanner{
 		State: scanStateAdapter{r: r}, Sink: scanSinkAdapter{r: r},
-		Gate: opts.Gate, SettleAge: opts.SettleAge,
+		Gate: opts.Gate, SettleAge: opts.SettleAge, Clock: opts.Clock,
 		LinkPaths: func(ctx context.Context, root scan.Root) scan.LinkPaths {
 			return svc.mountLinkPaths(ctx, root.Path)
 		},
@@ -311,11 +315,20 @@ func (a scanSinkAdapter) DirSeen(rootID, rel string, fp scan.DirFingerprint) err
 }
 
 func (a scanSinkAdapter) RootStatus(st scan.RootStatus) error {
-	ctx, _, err := a.r.runCtx(st.RootID)
+	ctx, id, err := a.r.runCtx(st.RootID)
 	if err != nil {
 		return err
 	}
-	return a.r.svc.ApplyRootStatus(ctx, scanStatusToLocal(st))
+	status := scanStatusToLocal(st)
+	if a.r.svc.nodeID == "" {
+		return a.r.svc.ApplyRootStatus(ctx, status)
+	}
+	a.r.mu.Lock()
+	run := a.r.runs[id]
+	start := !run.reportedStatus
+	run.reportedStatus = true
+	a.r.mu.Unlock()
+	return a.r.svc.applyNodeRootStatus(ctx, id, run.rootPath, status, start)
 }
 
 // --- run bookkeeping ---
@@ -489,10 +502,12 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	lock.Lock()
 	defer lock.Unlock()
 
-	if err := r.svc.MarkScanStarted(ctx, root.ID); err != nil {
-		return ScanSummary{}, err
+	if r.svc.nodeID == "" {
+		if err := r.svc.MarkScanStarted(ctx, root.ID); err != nil {
+			return ScanSummary{}, err
+		}
 	}
-	rs := &scanRunState{ctx: ctx, rootID: root.ID, changedDirs: map[string]bool{}}
+	rs := &scanRunState{ctx: ctx, rootID: root.ID, rootPath: root.Path, changedDirs: map[string]bool{}}
 	if retryFailed {
 		rs.newProbeFailures = make(map[int64]bool)
 	}

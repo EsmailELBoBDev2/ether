@@ -21,21 +21,7 @@ func (n *Namespace) RemoveRetained(ctx context.Context, ref Ref) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := n.cache.guard(ctx)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	n.mu.Lock()
-	_, err = n.removeFile(hash, true)
-	n.mu.Unlock()
-	if errors.Is(err, ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return n.saveIndex()
+	return n.removeRetained(ctx, hash, "")
 }
 
 // RetainedNamespace opens a namespace without masking storage failures.
@@ -64,16 +50,24 @@ func (n *Namespace) OpenRetainedByKey(ctx context.Context, key string) (ByteSour
 // RemoveRetainedByKey releases a retained file, including one whose index is still
 // present after its file was removed. Storage failures leave cleanup retryable.
 func (n *Namespace) RemoveRetainedByKey(ctx context.Context, key string) error {
+	return n.removeRetained(ctx, "", key)
+}
+
+func (n *Namespace) removeRetained(ctx context.Context, hash, key string) error {
 	unlock, err := n.cache.guard(ctx)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	n.mu.Lock()
-	_, err = n.removeFile(n.keys[key], true)
+	if hash == "" {
+		hash = n.keys[key]
+	}
+	_, err = n.removeFile(hash, true)
 	n.mu.Unlock()
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
+	// A previous unlink can have succeeded before its index write failed.
 	return n.saveIndex()
 }

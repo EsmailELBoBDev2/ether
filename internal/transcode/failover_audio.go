@@ -15,6 +15,11 @@ func decisionAudioChannels(d core.Decision, src *core.StreamInfo) int {
 	return outputChannels(d.AudioCodec, src)
 }
 
+// OutputAudioChannels returns the encoder's channel count for the selected input.
+func OutputAudioChannels(d core.Decision, src *core.StreamInfo) int {
+	return decisionAudioChannels(d, src)
+}
+
 func decisionAudioRate(d core.Decision) int {
 	if d.AudioSampleRate > 0 {
 		return d.AudioSampleRate

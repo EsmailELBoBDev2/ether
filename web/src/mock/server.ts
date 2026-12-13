@@ -1474,7 +1474,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
             remote: true,
           },
         ]
-      : [{ name: stamp(2), size: 4_200_000, created: ago(2) }];
+      : [
+          {
+            name: stamp(2),
+            size: 222_034 + 65_564, // Archive and one vault companion pack.
+            created: ago(2),
+          },
+        ];
     state.joinTokens = state.clustered
       ? [
           {

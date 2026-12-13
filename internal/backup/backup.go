@@ -165,7 +165,8 @@ func New(db *sql.DB, configPath, dir string, retain int) *Service {
 }
 
 type Snapshot struct {
-	Name    string    `json:"name"`
+	Name string `json:"name"`
+	// Size is the archive plus the companions referenced by this backup.
 	Size    int64     `json:"size"`
 	Created time.Time `json:"created"`
 	// Clustered servers only: the node that wrote the bundle and holds it
@@ -314,6 +315,19 @@ func checkSettingsUpdate(res sql.Result, err error) error {
 func (s *Service) List() ([]Snapshot, error) { return listDir(s.dir) }
 
 func listDir(dir string) ([]Snapshot, error) {
+	snaps, err := listArchives(dir)
+	if err != nil {
+		return nil, err
+	}
+	for i := range snaps {
+		if err := snaps[i].includeCompanionSize(dir); err != nil {
+			return nil, err
+		}
+	}
+	return snaps, nil
+}
+
+func listArchives(dir string) ([]Snapshot, error) {
 	entries, e := os.ReadDir(dir)
 	if os.IsNotExist(e) {
 		return []Snapshot{}, nil
@@ -679,7 +693,7 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	if retain < 1 {
 		retain = s.retain
 	}
-	snaps, e := listDir(dir)
+	snaps, e := listArchives(dir)
 	if e != nil {
 		return out, e
 	}
@@ -690,6 +704,9 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	for _, snap := range snaps {
 		if snap.Name == name {
 			out = snap
+			if e := out.includeCompanionSize(dir); e != nil {
+				return out, e
+			}
 			continue
 		}
 		if remaining > 0 {

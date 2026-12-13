@@ -51,9 +51,9 @@ func (s *Service) record(ctx context.Context, node Node, dir string, shared bool
 	for _, sn := range snaps {
 		present[sn.Name] = sn
 	}
-	q, args := `SELECT node_id, name FROM backup_files WHERE node_id=? AND shared=0`, []any{node.ID}
+	q, args := `SELECT node_id, name, size FROM backup_files WHERE node_id=? AND shared=0`, []any{node.ID}
 	if shared {
-		q, args = `SELECT node_id, name FROM backup_files WHERE shared=1 AND dir=?`, []any{dir}
+		q, args = `SELECT node_id, name, size FROM backup_files WHERE shared=1 AND dir=?`, []any{dir}
 	}
 	rows, err := tx.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -61,15 +61,24 @@ func (s *Service) record(ctx context.Context, node Node, dir string, shared bool
 	}
 	type key struct{ node, name string }
 	var stale []key
+	type sizeUpdate struct {
+		key
+		size int64
+	}
+	var sizes []sizeUpdate
 	known := map[string]bool{}
 	for rows.Next() {
 		var k key
-		if err := rows.Scan(&k.node, &k.name); err != nil {
+		var size int64
+		if err := rows.Scan(&k.node, &k.name, &size); err != nil {
 			rows.Close()
 			return err
 		}
-		if _, ok := present[k.name]; ok {
+		if sn, ok := present[k.name]; ok {
 			known[k.name] = true
+			if size != sn.Size {
+				sizes = append(sizes, sizeUpdate{key: k, size: sn.Size})
+			}
 		} else {
 			stale = append(stale, k)
 		}
@@ -80,6 +89,11 @@ func (s *Service) record(ctx context.Context, node Node, dir string, shared bool
 	}
 	for _, k := range stale {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM backup_files WHERE node_id=? AND name=?`, k.node, k.name); err != nil {
+			return err
+		}
+	}
+	for _, update := range sizes {
+		if _, err := tx.ExecContext(ctx, `UPDATE backup_files SET size=? WHERE node_id=? AND name=?`, update.size, update.node, update.name); err != nil {
 			return err
 		}
 	}

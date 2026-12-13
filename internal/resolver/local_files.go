@@ -166,6 +166,10 @@ func (s *Service) admitLocalFiles(ctx context.Context, req core.ResolveRequest, 
 	var failed []string
 	// Keep the rest of the local choices available if opening the first fails.
 	for i, c := range ranked {
+		if c.autoVideo == autoVideoEncode {
+			// Leave the file in the main slate if a video copy can win.
+			continue
+		}
 		winner, payload, err := s.validateCandidates(ctx, ranked[i:i+1], trace, 1)
 		if err == nil && winner == 0 {
 			s.rememberReleases(req.Title, []core.Release{c.rel})

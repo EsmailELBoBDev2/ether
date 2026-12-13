@@ -526,6 +526,9 @@ type Resolution struct {
 	Release         Release   `json:"release"`
 	NZB             []byte    `json:"-"`
 	Alternates      []Release `json:"alternates"` // next candidates, best first
+	// VideoCopyAlternates identifies the alternatives that can copy video
+	// under the current Auto policy. Nil means ordinary fallback ordering.
+	VideoCopyAlternates map[string]bool `json:"-"`
 	// VerifiedAlternates carries the payloads of checked alternates. Treat it as read-only.
 	VerifiedAlternates map[string][]byte `json:"-"`
 	FailedReleases     []string          `json:"-"` // concrete release IDs rejected during this resolve

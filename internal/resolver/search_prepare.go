@@ -307,6 +307,7 @@ func (p *searchPreparation) arrived(batch []core.Release) {
 	}
 	p.ranked = p.svc.orderCandidates(p.ranked, p.req.Title, nil)
 	p.svc.preferCachedUsenetPeers(p.ctx, p.req, p.ranked)
+	rankAutoVideoCopy(p.ranked)
 	// Allow concurrent indexers to contribute before spending probe budget.
 	// A completed search proceeds directly to normal ranked validation.
 	if time.Since(p.first) >= discoveryWindow {
@@ -481,6 +482,7 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 	if len(p.ranked) > 1 {
 		p.ranked = p.svc.orderCandidates(p.ranked, p.req.Title, nil)
 		p.svc.preferCachedUsenetPeers(p.ctx, p.req, p.ranked)
+		rankAutoVideoCopy(p.ranked)
 	}
 	// Audio selection, optimistic start, and on-demand links need the normal
 	// foreground admission. Hand that path an eligible slate as soon as its
@@ -516,6 +518,11 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 		select {
 		case <-f.done:
 			if f.result.err != nil || !f.result.healthy {
+				continue
+			}
+			if c.autoVideo > autoVideoCopy {
+				// Keep discovery within its existing budget when the slate
+				// has yet to produce a known video-copy candidate.
 				continue
 			}
 			if c.policy.Fallback > 0 && time.Since(p.first) < criticalPathDeadline {
@@ -687,7 +694,7 @@ func (p *searchPreparation) foregroundLeadReady(c candidate, audio *core.AudioSe
 }
 
 func (p *searchPreparation) foregroundLeadEligible(c candidate, audio *core.AudioSearch) bool {
-	if c.policy.Fallback > 0 || c.fallback || c.belowScore || c.identityConflict || !c.langOK ||
+	if c.autoVideo > autoVideoCopy || c.policy.Fallback > 0 || c.fallback || c.belowScore || c.identityConflict || !c.langOK ||
 		audio.Exhausted() || audio.PrefersVerifiedAudio() && c.audioEvidence < core.AudioNamed {
 		return false
 	}

@@ -298,6 +298,18 @@ type initialRaceOutcome struct {
 	remaining      []core.Release
 }
 
+type initialVideoCopyKey struct{}
+
+func initialAlternateOrder(s *session, videoCopy map[string]bool, a, b core.Release) int {
+	if videoCopy[a.ID] != videoCopy[b.ID] {
+		if videoCopy[a.ID] {
+			return -1
+		}
+		return 1
+	}
+	return s.compareFallbackQuality(a, b)
+}
+
 // raceInitialAlternates opens untried, non-on-demand alternates concurrently
 // after the primary candidate fails during initial Play. Keeping failoverRaceWidth
 // opens in flight avoids serialising slow indexer fetches and broken archives
@@ -306,6 +318,10 @@ type initialRaceOutcome struct {
 // releases needing unknown-audio probe accounting) are returned in remaining
 // for the sequential loop.
 func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, profile core.QualityProfile, tried []string, audioRejected []core.Release, alternates []core.Release, fallback func(int64) core.MediaInfo, width, maxBudget int) (out initialRaceOutcome) {
+	videoCopy, _ := openCtx.Value(initialVideoCopyKey{}).(map[string]bool)
+	canRace := func(cands []core.Release, next, running int) bool {
+		return next < len(cands) && (running == 0 || initialAlternateOrder(s, videoCopy, cands[next-1], cands[next]) == 0)
+	}
 	var cooldown core.EarliestSourceCooldown
 	defer func() { out.cooldown = cooldown.Failure() }()
 	if m.deps.FetchNZB == nil || len(alternates) == 0 {
@@ -354,7 +370,8 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 				continue
 			}
 		}
-		if len(remaining) > 0 && s.compareFallbackQuality(remaining[0], alt) < 0 && len(verifiedAlternate(openCtx, alt)) == 0 ||
+		if len(remaining) > 0 && initialAlternateOrder(s, videoCopy, remaining[0], alt) < 0 &&
+			(videoCopy[remaining[0].ID] != videoCopy[alt.ID] || len(verifiedAlternate(openCtx, alt)) == 0) ||
 			maxBudget > 0 && len(cands) >= maxBudget {
 			remaining = append(remaining, alt)
 			continue
@@ -365,14 +382,14 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 	// available if the verified ones fail, without starting a provider grab.
 	readyCount := 0
 	for _, alt := range cands {
-		if len(verifiedAlternate(openCtx, alt)) > 0 {
+		if videoCopy[alt.ID] == videoCopy[cands[0].ID] && len(verifiedAlternate(openCtx, alt)) > 0 {
 			readyCount++
 		}
 	}
 	if readyCount > 0 {
 		ready := make([]core.Release, 0, readyCount)
 		for _, alt := range cands {
-			if len(verifiedAlternate(openCtx, alt)) > 0 {
+			if videoCopy[alt.ID] == videoCopy[cands[0].ID] && len(verifiedAlternate(openCtx, alt)) > 0 {
 				ready = append(ready, alt)
 			} else {
 				remaining = append(remaining, alt)
@@ -454,7 +471,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 			results <- initialRaceResult{alt: res.Release, g: g, burned: burned, preferOK: preferOK, audioReject: !audioOK}
 		}()
 	}
-	for running < width && s.canRaceFallback(cands, next, running) && openCtx.Err() == nil {
+	for running < width && canRace(cands, next, running) && openCtx.Err() == nil {
 		launch()
 	}
 	out = initialRaceOutcome{
@@ -539,7 +556,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 				} else {
 					m.dropGeneration(r.g)
 				}
-				for running < width && s.canRaceFallback(cands, next, running) && openCtx.Err() == nil {
+				for running < width && canRace(cands, next, running) && openCtx.Err() == nil {
 					launch()
 				}
 				continue
@@ -589,7 +606,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 		} else {
 			m.log.Warn("release failed to open", "session", s.id, "release", r.alt.Name, "err", r.err)
 		}
-		for running < width && s.canRaceFallback(cands, next, running) && openCtx.Err() == nil {
+		for running < width && canRace(cands, next, running) && openCtx.Err() == nil {
 			launch()
 		}
 	}

@@ -2310,10 +2310,16 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		pin == nil && titleVC == nil && showVC == nil {
 		ctx = withEquivalentGrace(ctx, early.firstArrival())
 	}
+	if core.IsAutoVersionSelector(req.Prefer) {
+		rankAutoVideoCopy(cands)
+	}
 	prepareStart := time.Now()
 	var checks candidateChecks
 	defer checks.close()
 	cands = s.prepareSources(ctx, cands, req.Title, &trace, &checks)
+	if core.IsAutoVersionSelector(req.Prefer) {
+		rankAutoVideoCopy(cands)
+	}
 	if shareWarmPick && !warming && playbackSearch(ctx) && titleVC == nil && pin == nil && showVC == nil &&
 		!forgotten && !retry && !channelAvailabilityCheck(ctx) && !rcfg.OptimisticStart {
 		if res := s.reuseWarmPick(ctx, warmKey, cands, inconclusive, &trace, profileIdentity); res != nil {
@@ -2442,7 +2448,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}
 		early.attach(batch)
 		at := time.Now()
+		rankAutoVideoCopy(batch)
 		batch = s.prepareSources(ctx, batch, req.Title, &trace, &checks)
+		rankAutoVideoCopy(batch)
 		batch = groupRepostCandidates(batch)
 		trace.SourcePreparationDuration += time.Since(at)
 		cands = append(cands, batch...)
@@ -2491,6 +2499,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			defer rescueChecks.close()
 			at := time.Now()
 			rescueCands = s.prepareSources(ctx, rescueCands, req.Title, &trace, &rescueChecks)
+			rankAutoVideoCopy(rescueCands)
 			rescueCands = groupRepostCandidates(rescueCands, pinID, req.Prefer)
 			trace.SourcePreparationDuration += time.Since(at)
 			var rescueDowngrades []candidate
@@ -3473,9 +3482,10 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			return rankDevicePlayback(ranked, env.rcfg.PreferDirectVersions, pinID, true, nil, mobileAuto(req.Client)), false, titleRej, nil
 		}
 	}
-	captureRanking := reuseRanking && !menu && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil &&
-		!core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio()
 	policy, hot, exclude, rcfg, wanted, accepted := env.policy, env.hot, env.exclude, env.rcfg, env.wanted, env.accepted
+	copyFirst := !videoOff && !menu && pinID == "" && foregroundVideoCopy(ctx, req, rcfg.PreferDirectVersions)
+	captureRanking := reuseRanking && !menu && !copyFirst && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil &&
+		!core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio()
 	deviceCaps, deviceRemoteCap := devicePlaybackCaps(req.Client, remoteCap, videoOff)
 	if !req.Client.Download && core.IsAutoVersionSelector(req.Prefer) && req.Client.PreferredSourceHeight >= 720 {
 		// Judge Auto copy at the requested output limits. Keep decoder-only
@@ -3484,6 +3494,26 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if deviceCaps.MaxHeight == 0 || req.Client.PreferredSourceHeight < deviceCaps.MaxHeight {
 			deviceCaps.MaxHeight = req.Client.PreferredSourceHeight
 		}
+	}
+	sourceDecision, hasSourceDecision := core.PlaybackSourceDecision(ctx)
+	var copyOptions *core.DecideOptions
+	if copyFirst {
+		deviceCaps, deviceRemoteCap = req.Client, remoteCap
+		if deviceCaps.DeviceMaxHeightCaptured && deviceCaps.DeviceMaxHeight > 0 &&
+			(deviceCaps.MaxHeight == 0 || deviceCaps.DeviceMaxHeight < deviceCaps.MaxHeight) {
+			deviceCaps.MaxHeight = deviceCaps.DeviceMaxHeight
+		}
+		if height := req.Client.PreferredSourceHeight; height >= 720 && (deviceCaps.MaxHeight == 0 || height < deviceCaps.MaxHeight) {
+			deviceCaps.MaxHeight = height
+		}
+		opts := core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1}
+		if hasSourceDecision {
+			opts = sourceDecision.Options
+		}
+		if req.Client.Protocol == "stremio" && opts.Protocol == "" {
+			opts.Protocol = core.ProtocolHTTP
+		}
+		copyOptions = &opts
 	}
 	upscales := presumedUpscales(results, t.IsAnime())
 	ids := make([]string, len(results))
@@ -3523,7 +3553,6 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	original := titleOriginalLanguage(t)
 	preferOriginal := original != "" && releasepolicy.PrefersOriginalAudio(profile, req.User)
 	var cands []candidate
-	sourceDecision, _ := core.PlaybackSourceDecision(ctx)
 	prepared, _ := ctx.Value(preparedVideoKey{}).(preparedVideo)
 	clientRejected := false
 	// For a known catalogue namesake, a corroborated result makes name-only
@@ -3691,18 +3720,25 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				reason = "audio language absent: " + reason
 			}
 		}
-		videoPenalty, audio := 0, audioUnknown
+		videoPenalty, audio, native := 0, audioUnknown, false
 		if (reason == "" || (videoOff && reason == ReasonAboveProfileMaxResolution)) &&
 			(autoStereo || videoOff || rcfg.PreferDirectVersions != "off" || menu || captureRanking || req.Client.PreferredSourceHeight >= 720) {
-			videoPenalty, audio = releaseDevicePenalties(rel, t, deviceCaps, deviceRemoteCap, probe, probed, rcfg.PreferDirectVersions != "off", wanted)
-			if req.Client.Protocol == "vela" && videoPenalty == 0 && sourceDecision.Compatibility != nil {
+			videoPenalty, audio, native = releaseDevicePenalties(rel, t, deviceCaps, deviceRemoteCap, probe, probed, rcfg.PreferDirectVersions != "off", wanted, copyOptions)
+			velaCompatibility := req.Client.Protocol == "vela" && sourceDecision.Compatibility != nil
+			decoderCompatibility := copyFirst && sourceDecision.VideoCompatible != nil
+			if videoPenalty == 0 && (velaCompatibility || decoderCompatibility) {
 				facts := probe
 				if !probed && (rel.Info.DolbyVision || rel.Info.HDR10 || rel.Info.VideoCodec != "") {
 					facts = estimateVariantInfo(t, sizedForEpisode(rel), wanted)
 				}
 				if v := facts.Video(); v != nil {
-					d := sourceDecision.Compatibility(facts, &core.Resolution{Title: t.Key, Release: rel, HealthVerified: verifiedIDs[rel.ID]}, deviceCaps)
-					if d.Kind == "" || d.EncodesVideo(facts) {
+					needsEncode := decoderCompatibility && !sourceDecision.VideoCompatible(facts, deviceCaps)
+					if !needsEncode && velaCompatibility {
+						d := sourceDecision.Compatibility(facts, &core.Resolution{Title: t.Key, Release: rel, HealthVerified: verifiedIDs[rel.ID]}, deviceCaps)
+						native = d.Kind == core.DecisionDirectPlay
+						needsEncode = d.Kind == "" || d.EncodesVideo(facts)
+					}
+					if needsEncode {
 						videoPenalty = 2 + oversizedVideo(v.Height, deviceCaps.MaxHeight, facts.BitrateKbps, deviceCaps.MaxBitrateKbps)
 					}
 				}
@@ -3931,7 +3967,18 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			// A named candidate still qualifies after the confirmed failures were excluded.
 			return nil, clientRejected, titleRej, nil
 		}
-		cands = append(cands, candidate{audioEvidence: core.PlaybackAudioSearch(ctx).Evidence(rel, probe), media: probe, rangeFit: ct.rangeFit, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, hasViewerSubtitles: hasSubs, trackPreference: trackPreference, audioKnownWrong: audioKnownWrong, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
+		fit := autoVideoUnranked
+		if copyFirst && !inferAddonOrder {
+			switch {
+			case videoPenalty > 0:
+				fit = autoVideoEncode
+			case probed && probe.Video() != nil && probe.Video().Codec != "", rel.Info.VideoCodec != "":
+				fit = autoVideoCopy
+			default:
+				fit = autoVideoUnknown
+			}
+		}
+		cands = append(cands, candidate{autoVideo: fit, nativePlayback: native, audioEvidence: core.PlaybackAudioSearch(ctx).Evidence(rel, probe), media: probe, rangeFit: ct.rangeFit, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, hasViewerSubtitles: hasSubs, trackPreference: trackPreference, audioKnownWrong: audioKnownWrong, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
 	}
 	if env.seaDex != nil && len(cands) > 0 {
 		s.addSeaDexScores(env.seaDex, cands, trace)
@@ -3958,7 +4005,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if !videoOff && !menu && playbackSearch(ctx) {
 			// Encoder capacity is checked against the measured primary at open.
 			// Audio conversion alone can break an otherwise playable tie.
-			if mode != "off" && pinID == "" && mobileAuto(req.Client) &&
+			if !copyFirst && mode != "off" && pinID == "" && mobileAuto(req.Client) &&
 				(req.Client.Protocol == "jellyfin" || req.Client.Protocol == "emby") {
 				preferMobileAudioCopy(ordered)
 			}
@@ -3970,7 +4017,11 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			// chosen preference weight to audio.
 			mode = "only"
 		}
-		ordered = rankDevicePlayback(ordered, mode, pinID, menu, trace, !videoOff && mobileAuto(req.Client))
+		if copyFirst {
+			rankAutoVideoCopy(ordered)
+		} else {
+			ordered = rankDevicePlayback(ordered, mode, pinID, menu, trace, !videoOff && mobileAuto(req.Client))
+		}
 		if trace != nil && ordered[0].rel.ID != previous.rel.ID {
 			picked := ordered[0]
 			switch {
@@ -3993,6 +4044,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	}
 	if pinID == "" && !inferAddonOrder && !menu {
 		s.preferCachedUsenetPeers(ctx, req, ordered)
+	}
+	if copyFirst && !inferAddonOrder {
+		rankAutoVideoCopy(ordered)
 	}
 	return ordered, clientRejected, titleRej, nil
 }

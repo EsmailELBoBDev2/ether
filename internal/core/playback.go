@@ -688,6 +688,9 @@ type SourceDecision struct {
 	// Compatibility uses the same delivery negotiation at the resolver's
 	// chosen source limits, independent of output presets.
 	Compatibility func(MediaInfo, *Resolution, ClientCaps) Decision
+	// VideoCompatible checks declared decoder restrictions that apply to
+	// both native and remuxed video, using media metadata alone.
+	VideoCompatible func(MediaInfo, ClientCaps) bool
 }
 
 // WithSourceDecision carries the playback request's output permissions

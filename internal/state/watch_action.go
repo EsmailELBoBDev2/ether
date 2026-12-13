@@ -2,6 +2,8 @@ package state
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"time"
 
@@ -173,9 +175,12 @@ func watchActions(w *progressWrite, after time.Time) []*progressWrite {
 }
 
 func overlayPending(ws core.WatchStatus, w pendingWrite, counted bool, watchAt time.Time, resumeAfter time.Duration) core.WatchStatus {
-	cur := row{ws: ws, counted: counted, watchAt: watchAt}
+	return overlayWatchActions(row{ws: ws, counted: counted, watchAt: watchAt}, w, resumeAfter)
+}
+
+func overlayWatchActions(cur row, w pendingWrite, resumeAfter time.Duration) core.WatchStatus {
 	w.progress.kind = w.kind
-	actions := watchActions(&w.progress, watchAt)
+	actions := watchActions(&w.progress, cur.watchAt)
 	for i := len(actions) - 1; i >= 0; i-- {
 		action := actions[i]
 		reduceWatchAction(&cur, *action, action.at, resumeAfter)
@@ -275,6 +280,29 @@ func resumeOffset(w progressWrite) time.Duration {
 	return w.offset
 }
 
+// An explicit playback ID identifies an inferred listening session. A
+// device or client can play the same track repeatedly under one identity.
+func listeningSession(o Origin) string {
+	if o.SessionID == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(string(o.Surface) + "\x00" + o.SessionID))
+	return hex.EncodeToString(sum[:])
+}
+
+// Keep recent completions on the watch row so repeated stops remain
+// idempotent across buffering, concurrent writes and node restarts.
+func countListeningCompletion(cur *row, session string) bool {
+	const recentSessions = 32
+	entry := session + ","
+	if strings.Contains(cur.listeningCompletions, entry) {
+		return false
+	}
+	cur.listeningCompletions = entry + cur.listeningCompletions
+	cur.listeningCompletions = cur.listeningCompletions[:min(len(cur.listeningCompletions), recentSessions*len(entry))]
+	return true
+}
+
 func reduceTimelineAction(cur *row, w progressWrite, now time.Time, resumeAfter time.Duration) watchEffect {
 	if w.duration > 0 {
 		cur.ws.Duration = w.duration
@@ -288,9 +316,16 @@ func reduceTimelineAction(cur *row, w progressWrite, now time.Time, resumeAfter 
 		frac = float64(offset) / float64(cur.ws.Duration)
 	}
 	completed, started := false, false
+	var session string
+	if w.skipResume && w.offline == nil {
+		session = listeningSession(w.origin)
+	}
 	switch {
 	case (w.offline != nil && w.offline.Played) || ReachedWatchedThreshold(offset, cur.ws.Duration):
 		completed = (w.offline != nil && cur.ws.ViewCount == 0) || (w.offline == nil && !cur.counted)
+		if session != "" {
+			completed = countListeningCompletion(cur, session)
+		}
 		count := cur.ws.ViewCount
 		if completed {
 			count++
@@ -312,7 +347,11 @@ func reduceTimelineAction(cur *row, w progressWrite, now time.Time, resumeAfter 
 		if w.skipResume {
 			resume = 0
 		}
-		applyWatchTransition(cur, beginWatch, resume, 0)
+		if session == "" {
+			applyWatchTransition(cur, beginWatch, resume, 0)
+		} else {
+			cur.ws.ViewOffset = resume
+		}
 	}
 	cur.ws.LastViewedAt = now
 	if w.offline == nil || now.After(cur.ws.UpdatedAt) {

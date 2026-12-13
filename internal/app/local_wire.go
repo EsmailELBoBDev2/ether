@@ -47,6 +47,7 @@ func (a *App) localRunner() *localmedia.Runner {
 	r := localmedia.NewRunner(svc, localmedia.RunnerOptions{
 		Searcher:        search,
 		EpisodeChecker:  search.EpisodeExists,
+		BeginIdentify:   beginLocalSearchScope,
 		ArrForRoot:      a.localArrForRoot,
 		ResolveNFO:      a.resolveLocalNFO,
 		Materialize:     a.materializeLocalTitles,

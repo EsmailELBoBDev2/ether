@@ -47,6 +47,7 @@ type MatchedTitle struct {
 type RunnerOptions struct {
 	Searcher       identify.Searcher
 	EpisodeChecker identify.EpisodeChecker
+	BeginIdentify  func(context.Context) context.Context
 	AbsoluteMapper func(ids identify.IDs, absolute int) (season, episode int, ok bool)
 	// ArrForRoot returns Arr-asserted identities keyed by path
 	// relative to the root, for the files an Arr manages. Best
@@ -640,6 +641,9 @@ const materializeWindow = 8192
 func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map[string]bool, mode scanMode, subtree string) error {
 	if len(changedDirs) == 0 && mode == modePoll {
 		return nil
+	}
+	if r.opts.BeginIdentify != nil {
+		ctx = r.opts.BeginIdentify(ctx)
 	}
 	base := r.identifyOptions(ctx, root)
 	if mode != modePoll {

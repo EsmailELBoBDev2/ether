@@ -3636,7 +3636,8 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		ct := CandidateTrace{IndexerID: rel.IndexerID, ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, Size: rel.Size, Height: rel.Info.Height, localFile: rel.GrantedLocalFile()}
 		if rel.Target != nil {
 			ct.PackID = rel.Target.PackID
-		} else if rel.Info.FullSeason && candidateReq.Type == core.TypeEpisode && candidateReq.Episode > 0 &&
+		} else if rel.Info.FullSeason && (rel.Protocol == core.ProtocolTorrent || rel.Protocol == core.ProtocolUsenet) &&
+			candidateReq.Type == core.TypeEpisode && candidateReq.Episode > 0 &&
 			!candidateReq.ReleaseNumberingKnown && len(core.EpisodeAliases(candidateReq)) == 0 {
 			// Keep the historical per-episode trace ID for a rejected pack.
 			ct.PackID = rel.ID

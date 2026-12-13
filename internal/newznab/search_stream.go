@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -87,9 +86,9 @@ func (c *Client) getSearchStream(ctx context.Context, rawURL string, emit func([
 	}
 	defer resp.Body.Close()
 	recordHTTPStatus(hctx, resp.StatusCode)
-	retryAfter := c.observeRateHeaders(hctx, resp)
+	retryAfter, applyHint := c.responseRateHeaders(hctx, resp)
 	if rateLimitedHTTP(resp, c.now()) {
-		return nil, c.recordRateLimit(hctx, retryAfter, rateLimitResponse(resp, c.now()))
+		return nil, c.throttleResponse(hctx, resp, retryAfter)
 	}
 	const limit = 20 << 20
 	decoded, derr := decodeBody(resp)
@@ -107,16 +106,8 @@ func (c *Client) getSearchStream(ctx context.Context, rawURL string, emit func([
 			return nil, fmt.Errorf("newznab: response exceeds %d bytes", limit)
 		}
 		c.noteResponseLimits(hctx, req, resp, head.buf)
-		if _, perr := parseFeed(body, c.Name()); perr != nil {
-			var ae *APIError
-			if errors.As(perr, &ae) {
-				if ae.Budget {
-					return nil, c.recordRateLimit(hctx, retryAfter, perr)
-				}
-				return nil, perr
-			}
-		}
-		return nil, apiError(resp.StatusCode, resp.Status)
+		_, parseErr := parseFeed(body, c.Name())
+		return nil, c.responseRefusal(hctx, resp, retryAfter, parseErr)
 	}
 	br := bufio.NewReader(head)
 	// Sniff without waiting for EOF (XML is the usual Newznab format).
@@ -148,12 +139,9 @@ func (c *Client) getSearchStream(ctx context.Context, rawURL string, emit func([
 	}
 	c.noteResponseLimits(hctx, req, resp, head.buf)
 	if err != nil {
-		var ae *APIError
-		if errors.As(err, &ae) && ae.Budget {
-			return nil, c.recordRateLimit(hctx, retryAfter, err)
-		}
-		return nil, err
+		return nil, c.responseRefusal(hctx, resp, retryAfter, err)
 	}
+	applyHint()
 	return rs, nil
 }
 

@@ -80,6 +80,7 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: etherperf real -source DATA_DIR [flags] | etherperf audit -trace FILE (-db FILE | -pg URL) | etherperf fixture -scale NAME -out DIR | etherperf longtail (-out FILE | -pg URL) [-titles N] [-hide-obscure] | etherperf sizes (-db FILE | -pg URL) | etherperf syncbench (-db FILE | -pg URL) [-titles N] [-details N] | etherperf localbench -out DIR [-scales 1000,100000,1000000] [-keep] | etherperf pgcopy -db FILE -pg URL")
+	fmt.Fprintln(os.Stderr, "       etherperf episodes -data DIR [-seed] [-repeat N] [-cpuprofile FILE]")
 	fmt.Fprintln(os.Stderr, "       etherperf baseline-fixture -scale small|large -out DIR [-from DATA_DIR] | etherperf baseline -url URL -container NAME -out DIR [flags] | etherperf compare [-client NAME] baseline.json... | etherperf dropcache PATH...")
 
 	os.Exit(2)

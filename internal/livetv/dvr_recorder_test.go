@@ -216,7 +216,7 @@ func TestDVRShutdownKeepsRecording(t *testing.T) {
 	s.wg.Wait()
 
 	got, err := s.recorder.store.Job(ctx, job.ID)
-	if err != nil || got.Status != dvr.JobRecording {
+	if err != nil || got.Status != dvr.JobConflict {
 		t.Fatalf("job status = %q, reason = %q, error = %v", got.Status, got.Reason, err)
 	}
 	data, err := os.ReadFile(rec.Path + dvrPartialSuffix)

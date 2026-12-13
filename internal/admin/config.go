@@ -752,6 +752,9 @@ func mergeQualitySync(current, merged json.RawMessage) json.RawMessage {
 	if json.Unmarshal(curSync, &cs) != nil || json.Unmarshal(nextSync, &ns) != nil {
 		return merged
 	}
+	if ns == nil {
+		ns = make(map[string]json.RawMessage)
+	}
 	// Run state belongs to the server even when a stale form sends it back.
 	for _, k := range []string{"lastRun", "lastError"} {
 		if v, ok := cs[k]; ok {

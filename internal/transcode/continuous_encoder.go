@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/logredact"
 )
 
 var _ ContinuousRunner = (*Manager)(nil)
@@ -570,6 +571,31 @@ func (e *continuousEncoder) Diagnostics() string {
 	lag, worst := e.index.PublishLag()
 	return fmt.Sprintf("queued=%d frame=%s fps=%s speed=%s outTimeUS=%s publishLag=%s worstLag=%s droppedHistory=%d", len(e.frames), progress["frame"], progress["fps"], progress["speed"], progress["out_time_us"], lag.Round(time.Millisecond), worst.Round(time.Millisecond), e.store.droppedWrites())
 }
+
+// OpeningDiagnostic reports local encoder evidence for the server log when
+// the opening window fails to arrive. It never waits for FFmpeg to exit.
+func (e *continuousEncoder) OpeningDiagnostic() string {
+	e.mu.Lock()
+	fatal, child := e.fatalErr, e.child
+	e.mu.Unlock()
+	if fatal != nil {
+		return tail(logredact.String(fatal.Error()), 1500)
+	}
+	if child == nil || child.proc == nil {
+		return ""
+	}
+	var diagnostic string
+	for line := range strings.SplitSeq(child.proc.stderr.String(), "\n") {
+		// FFmpeg writes machine-readable progress to the same pipe as errors.
+		line = strings.TrimSpace(line)
+		key, _, kv := strings.Cut(line, "=")
+		if line != "" && (!kv || strings.ContainsAny(key, " \t")) {
+			diagnostic = line
+		}
+	}
+	return tail(logredact.String(diagnostic), 1500)
+}
+
 func (e *continuousEncoder) Close() error {
 	e.closeOnce.Do(func() {
 		e.cancel()

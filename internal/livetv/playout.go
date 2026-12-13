@@ -501,7 +501,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 							LiveChannel:    &core.LiveChannel{ID: tunedCh.ID, Name: tunedCh.Name, Number: tunedCh.Number},
 						}
 					}
-					msg := detail.historyMessage()
+					msg := detail.Error()
 					snap.ViewerState = ""
 					snap.Experience = &core.PlayExperience{
 						Requested:    true,
@@ -807,7 +807,7 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 							LiveChannel:    &core.LiveChannel{ID: tunedCh.ID, Name: tunedCh.Name},
 						}
 					}
-					msg := detail.historyMessage()
+					msg := detail.Error()
 					snap.ViewerState = ""
 					snap.Experience = &core.PlayExperience{
 						Requested:    true,

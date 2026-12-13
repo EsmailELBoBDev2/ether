@@ -588,7 +588,25 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 	return nil, nil
 }
 
-func (s *Service) awaitBroadcastStart(ctx context.Context, ss *session, lease *broadcastLease, c Channel, caps core.ClientCaps) error {
+func (s *Service) awaitBroadcastStart(ctx context.Context, ss *session, lease *broadcastLease, c Channel, caps core.ClientCaps) (resultErr error) {
+	defer func() {
+		if resultErr == nil || errors.Is(resultErr, context.Canceled) {
+			return
+		}
+		lease.mu.Lock()
+		rendition := lease.attached
+		lease.mu.Unlock()
+		if rendition == nil {
+			return
+		}
+		if encoder, ok := rendition.encoder.(interface{ OpeningDiagnostic() string }); ok {
+			if detail := encoder.OpeningDiagnostic(); detail != "" {
+				failure := Diagnose("broadcast_start", resultErr)
+				attrs := append(failure.LogAttrs(), "message", failure.Error(), "encoder", detail)
+				s.sessionLog(ss).Info("live broadcast opening failed", attrs...)
+			}
+		}
+	}()
 	if provider, ok := lease.broadcast.planner.(*providerBroadcastPlanner); ok && !s.coldFallbackAllowed(c) {
 		if err := provider.awaitFirstPicture(ctx); err != nil {
 			return err

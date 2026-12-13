@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -46,6 +47,12 @@ func (s *Session) recordRelayExitLocked(r *run, err error) string {
 	if err != nil {
 		reason = "encoder failed"
 	}
+	// If Ether stopped the muxer after rejecting a fragment, its process
+	// exit status and stderr can both be empty. Keep the validation error.
+	var mediaError string
+	if errors.Is(err, errNegativeFMP4DecodeTime) {
+		mediaError = logredact.String(err.Error())
+	}
 	stopping := s.closed || r.stopped || s.cur != r
 	switch {
 	case stopping:
@@ -59,7 +66,7 @@ func (s *Session) recordRelayExitLocked(r *run, err error) string {
 		reason = r.decodeFallback
 	}
 	s.log.Info("owned relay encoder exited", "run", r.seq, "reason", reason,
-		"exit_status", status, "stderr", last, "segments", r.produced)
+		"exit_status", status, "stderr", last, "media_error", mediaError, "segments", r.produced)
 	if stopping || s.liveTarget > 0 || r.produced > 0 {
 		return ""
 	}
@@ -71,6 +78,8 @@ func (s *Session) recordRelayExitLocked(r *run, err error) string {
 		detail := last
 		if argumentError != "" {
 			detail = argumentError
+		} else if mediaError != "" {
+			detail = mediaError
 		} else if err != nil {
 			for line := range strings.SplitSeq(stderr, "\n") {
 				lower := strings.ToLower(line)

@@ -91,8 +91,8 @@ func (s *Service) seedCached(ctx context.Context) error {
 		return err
 	}
 	// One local catalogue match pass, no search for the old library or missing items.
-	for _, r := range rs {
-		for _, t := range matches[r.ID] {
+	for i, r := range rs {
+		for _, t := range matches[i] {
 			s.recordSearch(ctx, &t, []core.Release{r})
 		}
 	}

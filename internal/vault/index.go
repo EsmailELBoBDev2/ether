@@ -51,16 +51,25 @@ CREATE INDEX vault_speed_sample ON vault_releases(added DESC, key) WHERE kind='u
 	store.Register("vault", 7, `
 CREATE TABLE vault_member_episodes(key TEXT NOT NULL, member INTEGER NOT NULL, season INTEGER NOT NULL, episode INTEGER NOT NULL, PRIMARY KEY(key,season,episode,member));
 `)
+	store.Register("vault", 8, `
+ALTER TABLE vault_releases ADD COLUMN catalog_key BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vault_releases ADD COLUMN title_type TEXT NOT NULL DEFAULT '';
+ALTER TABLE vault_releases ADD COLUMN tvdb BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vault_releases ADD COLUMN imdb TEXT NOT NULL DEFAULT '';
+CREATE INDEX vault_catalog_key ON vault_releases(catalog_key);
+CREATE INDEX vault_tvdb ON vault_releases(tvdb);
+CREATE INDEX vault_imdb ON vault_releases(imdb);
+`)
 }
 
-const columns = "key,kind,name,title_key,tmdb,year,season,episode,size,segments,source,added,last_used,uses,health,health_at,private,profile_fp,info,cache_id,owner_match"
+const columns = "key,kind,name,title_key,tmdb,year,season,episode,size,segments,source,added,last_used,uses,health,health_at,private,profile_fp,info,cache_id,owner_match,catalog_key,title_type,tvdb,imdb"
 
 func scan(row interface{ Scan(...any) error }) (Entry, error) {
 	var x Entry
 	var added, used, health int64
 	var raw string
 	var private, ownerMatch int
-	e := row.Scan(&x.Key, &x.Kind, &x.Name, &x.TitleKey, &x.TMDB, &x.Year, &x.Season, &x.Episode, &x.Size, &x.Segments, &x.Source, &added, &used, &x.Uses, &x.Health, &health, &private, &x.ProfileFP, &raw, &x.CacheID, &ownerMatch)
+	e := row.Scan(&x.Key, &x.Kind, &x.Name, &x.TitleKey, &x.Binding.IDs.TMDB, &x.Year, &x.Season, &x.Episode, &x.Size, &x.Segments, &x.Source, &added, &used, &x.Uses, &x.Health, &health, &private, &x.ProfileFP, &raw, &x.CacheID, &ownerMatch, &x.Binding.Key, &x.Binding.Type, &x.Binding.IDs.TVDB, &x.Binding.IDs.IMDB)
 	x.OwnerMatch = ownerMatch != 0
 	if errors.Is(e, sql.ErrNoRows) {
 		return x, ErrNotFound
@@ -104,7 +113,7 @@ func (v *library) Entry(ctx context.Context, k Key) (Entry, error) {
 	return scan(v.DB.QueryRowContext(ctx, "SELECT "+columns+" FROM vault_releases WHERE key=? AND dead=0", k))
 }
 func (v *library) entries(ctx context.Context, where string, args ...any) ([]Entry, error) {
-	rows, e := v.DB.QueryContext(ctx, "SELECT "+columns+" FROM vault_releases r WHERE dead=0 AND "+where, args...)
+	rows, e := v.DB.QueryContext(ctx, "SELECT "+columns+" FROM vault_releases WHERE dead=0 AND "+where, args...)
 	if e != nil {
 		return nil, e
 	}
@@ -120,19 +129,14 @@ func (v *library) entries(ctx context.Context, where string, args ...any) ([]Ent
 	return out, rows.Err()
 }
 func (v *library) Search(ctx context.Context, r core.SearchRequest) ([]Entry, error) {
-	title := releaseparse.NormalizeTitle(r.Title)
-	q := "((tmdb=? AND tmdb<>0) OR (title_key=? AND title_key<>'' AND (tmdb=0 OR ?=0)))"
-	a := []any{r.IDs.TMDB, title, r.IDs.TMDB}
+	q, a := matchBinding(BindingForSearch(r), releaseparse.NormalizeTitle(r.Title), r.Year, false)
 	if r.Episode > 0 {
 		q += ` AND (
 			(season=? AND episode=?)
-			OR EXISTS(SELECT 1 FROM vault_members m WHERE m.key=r.key AND m.season=? AND m.episode=?)
-			OR EXISTS(SELECT 1 FROM vault_member_episodes m WHERE m.key=r.key AND m.season=? AND m.episode=?)
+			OR EXISTS(SELECT 1 FROM vault_members m WHERE m.key=vault_releases.key AND m.season=? AND m.episode=?)
+			OR EXISTS(SELECT 1 FROM vault_member_episodes m WHERE m.key=vault_releases.key AND m.season=? AND m.episode=?)
 		)`
 		a = append(a, r.Season, r.Episode, r.Season, r.Episode, r.Season, r.Episode)
-	} else {
-		q += " AND season=0 AND episode=0 AND NOT EXISTS(SELECT 1 FROM vault_members m WHERE m.key=r.key AND m.episode>0) AND (?=0 OR year=? OR (tmdb<>0 AND tmdb=?))"
-		a = append(a, r.Year, r.Year, r.IDs.TMDB)
 	}
 	return v.entries(ctx, q+" ORDER BY last_used DESC,key", a...)
 }

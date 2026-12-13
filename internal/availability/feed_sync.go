@@ -202,15 +202,15 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 		if e = s.retainFeed(ctx, f, eligible); e != nil {
 			return e
 		}
-		var matched map[string][]core.Title
+		var matched [][]core.Title
 		if len(eligible) > 0 {
 			matched, e = s.d.Catalog.ReleaseMatches(ctx, eligible)
 			if e != nil {
 				return e
 			}
 		}
-		for _, r := range eligible {
-			for _, t := range matched[r.ID] {
+		for i, r := range eligible {
+			for _, t := range matched[i] {
 				if e = s.remember(ctx, f, t, r, policy); e != nil {
 					return e
 				}

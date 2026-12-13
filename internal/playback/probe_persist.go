@@ -28,6 +28,7 @@ func init() {
 	PRIMARY KEY (user_id, rating_key, release_id)
 );`)
 	store.Register("playback_probe", 2, `ALTER TABLE playback_probe ADD COLUMN file_identity TEXT NOT NULL DEFAULT '';`)
+	store.Register("playback_probe", 3, `ALTER TABLE playback_probe ADD COLUMN file_scope TEXT NOT NULL DEFAULT '';`)
 }
 
 // probeFactsRecord is the on-disk shape of playback_probe.info_json.
@@ -126,14 +127,33 @@ func cloneProbeCache(src *probeCache) *probeCache {
 		pointsSource: src.pointsSource,
 		needsAugment: src.needsAugment,
 		nzbHash:      src.nzbHash,
+		fileScope:    src.fileScope,
 	}
 }
 
-func saveProbeWith(ctx context.Context, exec resumeExecer, userID int64, key core.RatingKey, releaseID string, nzb []byte, info core.MediaInfo, at time.Time) error {
+func saveProbeWith(ctx context.Context, exec resumeExecer, userID int64, key core.RatingKey, releaseID string, nzb []byte, info core.MediaInfo, at time.Time, scope ...core.SelectedFileScope) error {
 	reqmemo.ForgetPrefix(ctx, resumeMemoKey(userID, key)+":probe:")
 	facts, ok := persistedProbeFacts(info)
 	if !ok || releaseID == "" || len(nzb) == 0 {
 		return nil
+	}
+	selector := ""
+	if len(scope) > 0 {
+		selector = encodeFileScope(scope[0])
+	}
+	if tx, ok := exec.(*sql.Tx); ok {
+		// Bundle reconciliation already removed facts for a different file.
+		var raw string
+		err := tx.QueryRowContext(ctx, `SELECT info_json FROM playback_probe WHERE user_id=? AND rating_key=? AND release_id=? AND nzb_hash=?`,
+			userID, int64(key), releaseID, nzbHash(nzb)).Scan(&raw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if len(raw) <= maxPersistedProbeBytes {
+			if prev, ok := decodePersistedProbe(raw); ok {
+				mergeKnownTrailerFacts(&facts, prev)
+			}
+		}
 	}
 	b, err := json.Marshal(probeFactsRecord{FactsVersion: core.ProbeFactsVersion, Info: facts})
 	if err != nil {
@@ -142,9 +162,9 @@ func saveProbeWith(ctx context.Context, exec resumeExecer, userID int64, key cor
 	if len(b) > maxPersistedProbeBytes {
 		return nil
 	}
-	_, err = exec.ExecContext(ctx, `INSERT INTO playback_probe(user_id,rating_key,release_id,nzb_hash,size,info_json,updated_at,file_identity) VALUES(?,?,?,?,?,?,?,?)
-ON CONFLICT(user_id,rating_key,release_id) DO UPDATE SET nzb_hash=excluded.nzb_hash, size=excluded.size, info_json=excluded.info_json, updated_at=excluded.updated_at, file_identity=excluded.file_identity`,
-		userID, int64(key), releaseID, nzbHash(nzb), facts.Size, string(b), at.UnixMilli(), torrentProbeIdentity(nzb))
+	_, err = exec.ExecContext(ctx, `INSERT INTO playback_probe(user_id,rating_key,release_id,nzb_hash,size,info_json,updated_at,file_identity,file_scope) VALUES(?,?,?,?,?,?,?,?,?)
+ON CONFLICT(user_id,rating_key,release_id) DO UPDATE SET nzb_hash=excluded.nzb_hash, size=excluded.size, info_json=excluded.info_json, updated_at=excluded.updated_at, file_identity=excluded.file_identity, file_scope=excluded.file_scope`,
+		userID, int64(key), releaseID, nzbHash(nzb), facts.Size, string(b), at.UnixMilli(), torrentProbeIdentity(nzb), selector)
 	if err != nil {
 		return err
 	}
@@ -165,18 +185,22 @@ func (s *resumeStore) loadProbeInfoHash(ctx context.Context, userID int64, key c
 	}
 	cached, err := reqmemo.Do(ctx, probeInfoMemoKey(userID, key, releaseID, hash), func() (*probeCache, error) {
 		var (
-			raw  string
-			size int64
+			raw, selector string
+			size          int64
 		)
-		err := s.db.QueryRowContext(ctx, `SELECT size, info_json FROM playback_probe WHERE user_id=? AND rating_key=? AND release_id=? AND nzb_hash=?`,
-			userID, int64(key), releaseID, hash).Scan(&size, &raw)
+		err := s.db.QueryRowContext(ctx, `SELECT size, info_json, file_scope FROM playback_probe WHERE user_id=? AND rating_key=? AND release_id=? AND nzb_hash=?`,
+			userID, int64(key), releaseID, hash).Scan(&size, &raw, &selector)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		return decodeStoredProbeRow(releaseID, hash, size, raw), nil
+		facts := decodeStoredProbeRow(releaseID, hash, size, raw)
+		if facts != nil {
+			facts.fileScope = selector
+		}
+		return facts, nil
 	})
 	if err != nil || cached == nil {
 		return nil, err
@@ -190,7 +214,11 @@ func (s *resumeStore) loadProbeHash(ctx context.Context, userID int64, key core.
 	if err != nil || facts == nil {
 		return nil, err
 	}
-	points, source, err := s.loadIndexWithSource(ctx, userID, key, releaseID)
+	var scope core.SelectedFileScope
+	if facts.fileScope != "" && json.Unmarshal([]byte(facts.fileScope), &scope) != nil {
+		return facts, nil
+	}
+	points, source, err := s.loadIndexWithSource(ctx, userID, key, releaseID, indexBinding(hash, scope))
 	if err != nil {
 		return nil, err
 	}
@@ -525,11 +553,12 @@ func torrentProbeIdentity(payload []byte) string {
 		return ""
 	}
 	var p struct {
-		InfoHash string `json:"infoHash"`
-		Path     string `json:"path"`
-		Size     int64  `json:"size"`
-		Kind     string `json:"kind"`
-		Provider string `json:"provider"`
+		InfoHash string              `json:"infoHash"`
+		Path     string              `json:"path"`
+		Size     int64               `json:"size"`
+		Kind     string              `json:"kind"`
+		Provider string              `json:"provider"`
+		Target   *core.ReleaseTarget `json:"target,omitempty"`
 	}
 	if json.Unmarshal(payload[len(debridPayloadPrefix):], &p) != nil || p.Kind == "http" || p.Kind == "" || len(p.InfoHash) != 40 || p.Path == "" || p.Size <= 0 {
 		return ""
@@ -540,6 +569,26 @@ func torrentProbeIdentity(payload []byte) string {
 			return ""
 		}
 	}
+	var scope *core.SelectedFileScope
+	if p.Target != nil {
+		selected := (core.Release{Target: p.Target}).SelectedFileScope()
+		if selected != (core.SelectedFileScope{}) {
+			scope = &selected
+		}
+	}
+	// Preserve the existing identity for descriptors without a selector.
+	p.Target = nil
 	encoded, _ := json.Marshal(p)
+	if scope != nil {
+		encoded = append(encoded, encodeFileScope(*scope)...)
+	}
 	return nzbHash(encoded)
+}
+
+func sameProbePayload(a, b []byte) bool {
+	if bytes.Equal(a, b) {
+		return len(a) != 0
+	}
+	identity := torrentProbeIdentity(a)
+	return identity != "" && identity == torrentProbeIdentity(b)
 }

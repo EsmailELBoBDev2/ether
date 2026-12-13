@@ -3,12 +3,14 @@ package playback
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -59,13 +61,26 @@ func (s *resumeStore) writeBundle(ctx context.Context, rec resumeRecord, lease *
 	if !rec.supersedes(lease.hash, current) {
 		return false, nil
 	}
+	if err := s.reconcileBundleFile(ctx, tx, rec, lease.hash, nzb, current); err != nil {
+		return false, err
+	}
 	if err := saveResumeRowTx(ctx, tx, rec, lease.hash); err != nil {
 		return false, err
 	}
-	if err := saveIndexWith(ctx, tx, rec.userID, rec.key, rec.release.ID, points, probe.KeyframesSource); err != nil {
+	scope := rec.release.SelectedFileScope()
+	if len(points) == 0 {
+		// Index discovery may finish while the first selection is being
+		// committed, before it has a durable row to attach to directly.
+		if live := s.liveProbeHash(rec.userID, rec.key, rec.release.ID, lease.hash); live != nil &&
+			live.fileScope == encodeFileScope(scope) && live.info.Size == rec.size && len(live.points) > 0 {
+			points = keyframesOf(live.points)
+			probe.KeyframesSource = live.pointsSource
+		}
+	}
+	if err := saveIndexWith(ctx, tx, rec.userID, rec.key, rec.release.ID, points, probe.KeyframesSource, indexBinding(lease.hash, scope)); err != nil {
 		return false, err
 	}
-	if err := saveProbeWith(ctx, tx, rec.userID, rec.key, rec.release.ID, nzb, probe, rec.updatedAt); err != nil {
+	if err := saveProbeWith(ctx, tx, rec.userID, rec.key, rec.release.ID, nzb, probe, rec.updatedAt, scope); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -76,6 +91,69 @@ func (s *resumeStore) writeBundle(ctx context.Context, rec resumeRecord, lease *
 		s.gcNZB(ctx, current.hash)
 	}
 	return true, nil
+}
+
+// reconcileBundleFile runs under the resume lock, before the selected row is
+// replaced. Other release IDs can keep their bounded picker facts.
+func (s *resumeStore) reconcileBundleFile(ctx context.Context, tx *sql.Tx, rec resumeRecord, hash string, nzb []byte, current resumeOrder) error {
+	reqmemo.ForgetPrefix(ctx, resumeMemoKey(rec.userID, rec.key)+":probe:")
+	scope := rec.release.SelectedFileScope()
+	identity := torrentProbeIdentity(nzb)
+	sameFile := false
+	if current.release == rec.release.ID && current.hash != "" {
+		var raw string
+		var size int64
+		if err := tx.QueryRowContext(ctx, `SELECT release_json, size FROM playback_resume WHERE user_id=? AND rating_key=?`, rec.userID, int64(rec.key)).Scan(&raw, &size); err != nil {
+			return err
+		}
+		var old core.Release
+		if json.Unmarshal([]byte(raw), &old) == nil && old.SelectedFileScope() == scope && compatibleFileSize(size, rec.size) {
+			sameFile = current.hash == hash
+			if !sameFile && identity != "" {
+				if previous, err := s.readNZB(current.hash); err == nil {
+					sameFile = torrentProbeIdentity(previous) == identity
+				}
+			}
+		}
+	}
+	if sameFile {
+		if _, err := tx.ExecContext(ctx, `UPDATE playback_index SET file_binding=? WHERE user_id=? AND rating_key=? AND release_id=? AND file_binding=?`,
+			indexBinding(hash, scope), rec.userID, int64(rec.key), rec.release.ID, indexBinding(current.hash, scope)); err != nil {
+			return err
+		}
+	} else if _, err := tx.ExecContext(ctx, `DELETE FROM playback_index WHERE user_id=? AND rating_key=? AND release_id=?`, rec.userID, int64(rec.key), rec.release.ID); err != nil {
+		return err
+	}
+	// A prior probe for this release may still exist after playing another
+	// version. Keep it only when its own descriptor and selector verify it.
+	selector := encodeFileScope(scope)
+	if current.release == rec.release.ID && !sameFile {
+		_, err := tx.ExecContext(ctx, `DELETE FROM playback_probe WHERE user_id=? AND rating_key=? AND release_id=?`, rec.userID, int64(rec.key), rec.release.ID)
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM playback_probe WHERE user_id=? AND rating_key=? AND release_id=?
+AND ((file_scope<>? AND (file_scope<>'' OR ?=FALSE))
+     OR (nzb_hash<>? AND (file_identity<>? OR ?=''))
+     OR (? > 0 AND size<>?))`, rec.userID, int64(rec.key), rec.release.ID, selector, sameFile, hash, identity, identity, rec.size, rec.size)
+	if err != nil || identity == "" {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE playback_probe SET nzb_hash=?, file_scope=? WHERE user_id=? AND rating_key=? AND release_id=? AND file_identity=? AND nzb_hash<>?`,
+		hash, selector, rec.userID, int64(rec.key), rec.release.ID, identity, hash)
+	return err
+}
+
+func compatibleFileSize(a, b int64) bool {
+	return a <= 0 || b <= 0 || a == b
+}
+
+func encodeFileScope(scope core.SelectedFileScope) string {
+	b, _ := json.Marshal(scope)
+	return string(b)
+}
+
+func indexBinding(hash string, scope core.SelectedFileScope) string {
+	return nzbHash([]byte(hash + encodeFileScope(scope)))
 }
 
 func (s *resumeStore) lockResume(ctx context.Context, tx *sql.Tx, rec resumeRecord) error {

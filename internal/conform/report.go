@@ -8,6 +8,20 @@ import (
 	"strings"
 )
 
+// SkippedRequest describes a request that was selected and left offline.
+type SkippedRequest struct {
+	Client   string `json:"client"`
+	Format   string `json:"format"`
+	Endpoint string `json:"endpoint"`
+	Reason   string `json:"reason"`
+}
+
+func writeSkipped(w io.Writer, skipped []SkippedRequest) {
+	for _, request := range skipped {
+		fmt.Fprintf(w, "Skipped %s %s %s (%s)\n", request.Client, request.Format, request.Endpoint, request.Reason)
+	}
+}
+
 // PathSummary is one schema difference aggregated across the clients that
 // showed it.
 type PathSummary struct {
@@ -130,6 +144,7 @@ func str(v any) string {
 // elements and the type mismatches (and, with values, the informational
 // value differences), followed by a count table.
 func WriteSummary(w io.Writer, r Report, values bool) {
+	writeSkipped(w, r.Skipped)
 	sums := Summarize(r)
 	for _, d := range r.ReferenceDefects {
 		fmt.Fprintf(w, "REFERENCE DEFECT: %s (%s): %s\n", d.ID, d.Observed, d.Detail)
@@ -222,6 +237,7 @@ func clientList(cs []string) string {
 // WriteText prints every difference grouped by request (client, format,
 // endpoint).
 func WriteText(w io.Writer, r Report, values bool) {
+	writeSkipped(w, r.Skipped)
 	for _, d := range r.ReferenceDefects {
 		fmt.Fprintf(w, "REFERENCE DEFECT: %s (%s): %s\n", d.ID, d.Observed, d.Detail)
 	}
@@ -242,6 +258,9 @@ func WriteText(w io.Writer, r Report, values bool) {
 		groups[k] = append(groups[k], d)
 	}
 	if len(keys) == 0 {
+		if len(r.Skipped) > 0 && len(r.Endpoints) == 0 {
+			return
+		}
 		fmt.Fprintln(w, "No errors or structural differences.")
 		return
 	}

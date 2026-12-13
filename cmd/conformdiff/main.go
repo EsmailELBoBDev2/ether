@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
 	"flag"
 	"fmt"
 	"io"
@@ -14,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -192,9 +192,10 @@ func run(args []string) error {
 	default:
 		return fmt.Errorf("unknown command %q", cmd)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errNoExecution) {
 		return err
 	}
+	runErr := err
 	ignorePatterns := append([]string(nil), p.IgnorePaths()...)
 	if *ignore != "" {
 		ignorePatterns = append(ignorePatterns, *ignore)
@@ -207,6 +208,9 @@ func run(args []string) error {
 		report = filterReport(report, re)
 	}
 	emit(os.Stdout, report, *format, *summary, *values)
+	if runErr != nil {
+		return runErr
+	}
 	if n := report.Blocking(); n > 0 {
 		return fmt.Errorf("report contains %d errors or blocking differences", n)
 	}
@@ -257,6 +261,98 @@ func corpus(p pmsconform.Protocol, profile, only string) []pmsconform.Request {
 	return out
 }
 
+var errNoExecution = errors.New("no requests were run")
+
+type probeJob struct {
+	req      pmsconform.Request
+	json     bool
+	filename string
+}
+
+type profilePlan struct {
+	profile string
+	jobs    []probeJob
+}
+
+// planRun checks names across the full profile before a partial run can
+// overwrite a fixture belonging to a request outside the filter.
+func planRun(p pmsconform.Protocol, sel, only string, report *pmsconform.Report) ([]profilePlan, error) {
+	var plan []profilePlan
+	for _, profile := range profiles(p, sel) {
+		jobs := profilePlan{profile: profile}
+		names := map[string]probeJob{}
+		for _, req := range p.Corpus(profile) {
+			selected := strings.Contains(req.Path, only)
+			for _, jsonMode := range p.Formats() {
+				if req.FixtureOnly {
+					if selected {
+						report.Skipped = append(report.Skipped, pmsconform.SkippedRequest{
+							Client: profile, Format: formatName(jsonMode), Endpoint: req.Path,
+							Reason: "saved response only",
+						})
+					}
+				}
+				name := p.FixtureName(profile, req, jsonMode)
+				job := probeJob{req, jsonMode, name}
+				key := strings.ToLower(name)
+				if prev, exists := names[key]; exists && (!prev.req.FixtureOnly || !req.FixtureOnly) {
+					return nil, fmt.Errorf("requests %s %s and %s %s share fixture %q for %s",
+						prev.req.Method, prev.req.Path, req.Method, req.Path, name, profile)
+				}
+				names[key] = job
+				if selected && !req.FixtureOnly {
+					jobs.jobs = append(jobs.jobs, job)
+				}
+			}
+		}
+		if len(jobs.jobs) > 0 {
+			plan = append(plan, jobs)
+		}
+	}
+	if len(plan) == 0 {
+		return nil, fmt.Errorf("%w for client %q and filter %q", errNoExecution, sel, only)
+	}
+	return plan, nil
+}
+
+type probeResult struct {
+	report  pmsconform.Report
+	trimmed bool
+}
+
+// runJobs preserves plan order in the results, including for serial flows
+// whose requests use identifiers learned from earlier responses.
+func runJobs(jobs []probeJob, concurrency int, run func(probeJob) probeResult) []probeResult {
+	results := make([]probeResult, len(jobs))
+	queue := make(chan int)
+	var workers sync.WaitGroup
+	for i := 0; i < min(concurrency, len(jobs)); i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for index := range queue {
+				results[index] = run(jobs[index])
+			}
+		}()
+	}
+	for i := range jobs {
+		queue <- i
+	}
+	close(queue)
+	workers.Wait()
+	return results
+}
+
+func jobError(profile string, job probeJob, err error) probeResult {
+	d := pmsconform.Difference{
+		Client: profile, Format: formatName(job.json), Endpoint: job.req.Path,
+		Path: profile + " " + job.req.Method + " " + job.req.Path,
+		Kind: pmsconform.KindRequestError, Reference: string(pmsconform.Redact([]byte(err.Error()))), Blocking: true,
+	}
+	fmt.Fprintf(os.Stderr, "ERROR %s %s: %v\n", d.Format, d.Path, d.Reference)
+	return probeResult{report: pmsconform.Report{Differences: []pmsconform.Difference{d}}}
+}
+
 func record(p pmsconform.Protocol, variables map[string]string, base, token, out, sel, only string, timeout time.Duration, concurrency int) (pmsconform.Report, error) {
 	if _, ok := p.(pmsconform.ResponseObserver); ok {
 		concurrency = 1
@@ -265,12 +361,12 @@ func record(p pmsconform.Protocol, variables map[string]string, base, token, out
 	ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
 	defer cancel()
 	report := pmsconform.Report{}
-	var mu sync.Mutex
-	for _, profile := range profiles(p, sel) {
-		requests := corpus(p, profile, only)
-		if len(requests) == 0 {
-			return report, fmt.Errorf("no requests match client %q and filter %q", profile, only)
-		}
+	plan, err := planRun(p, sel, only, &report)
+	if err != nil {
+		return report, err
+	}
+	for _, entry := range plan {
+		profile := entry.profile
 		// A partial recording reuses the saved IDs so the new fixtures
 		// describe the same items as the rest of the set. Captured Jellyfin
 		// clients still discover, because each request is bound to the
@@ -291,54 +387,26 @@ func record(p pmsconform.Protocol, variables map[string]string, base, token, out
 		for k, v := range variables {
 			ids.Values[k] = v
 		}
-		type job struct {
-			req  pmsconform.Request
-			json bool
-		}
-		jobs := make(chan job)
-		var wg sync.WaitGroup
-		var fixtureMu sync.Mutex
-		for i := 0; i < concurrency; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for j := range jobs {
-					resp, e := p.Fetch(ctx, client, base, token, j.req, profile, ids.Values, j.json)
-					filename := p.FixtureName(profile, j.req, j.json)
-					if e != nil {
-						mu.Lock()
-						report.Differences = append(report.Differences, errorDifference(profile, j.req, e))
-						fmt.Fprintf(os.Stderr, "ERROR %s %s: %v\n", profile, j.req.Path, e)
-						mu.Unlock()
-						continue
-					}
-					if observer, ok := p.(pmsconform.ResponseObserver); ok {
-						observer.Observe(j.req, resp, ids.Values)
-					}
-					fixtureMu.Lock()
-					n, e := pmsconform.SaveFixtureTrimmed(filepath.Join(out, profile), filename, scrubSecrets(p.Redact(resp), ids.Values, token))
-					fixtureMu.Unlock()
-					mu.Lock()
-					if e != nil {
-						report.Differences = append(report.Differences, errorDifference(profile, j.req, e))
-						fmt.Fprintf(os.Stderr, "ERROR saving %s %s: %v\n", profile, j.req.Path, e)
-					} else if n > 0 {
-						report.Discovery = append(report.Discovery, fmt.Sprintf("%s %s trimmed to first 50 entries", profile, j.req.Path))
-					}
-					mu.Unlock()
-				}
-			}()
-		}
-		for _, req := range requests {
-			if req.FixtureOnly {
-				continue
+		results := runJobs(entry.jobs, concurrency, func(j probeJob) probeResult {
+			resp, err := p.Fetch(ctx, client, base, token, j.req, profile, ids.Values, j.json)
+			if err != nil {
+				return jobError(profile, j, err)
 			}
-			for _, jm := range p.Formats() {
-				jobs <- job{req, jm}
+			if observer, ok := p.(pmsconform.ResponseObserver); ok {
+				observer.Observe(j.req, resp, ids.Values)
+			}
+			trimmed, err := pmsconform.SaveFixtureTrimmed(filepath.Join(out, profile), j.filename, scrubSecrets(p.Redact(resp), ids.Values, token))
+			if err != nil {
+				return jobError(profile, j, fmt.Errorf("save fixture: %w", err))
+			}
+			return probeResult{trimmed: trimmed > 0}
+		})
+		for i, result := range results {
+			report = mergeReports(report, result.report)
+			if result.trimmed {
+				report.Discovery = append(report.Discovery, fmt.Sprintf("%s %s trimmed to first 50 entries", profile, entry.jobs[i].req.Path))
 			}
 		}
-		close(jobs)
-		wg.Wait()
 	}
 	if e := writeManifest(out, report, only); e != nil {
 		return report, e
@@ -358,24 +426,13 @@ func compare(p pmsconform.Protocol, variables map[string]string, dir, base, toke
 	defer cancel()
 	out := pmsconform.Report{}
 	requestOnlyProfiles, _ := p.(interface{ RequestOnly(string) bool })
-	for _, profile := range profiles(p, sel) {
+	plan, err := planRun(p, sel, only, &out)
+	if err != nil {
+		return out, err
+	}
+	for _, entry := range plan {
+		profile := entry.profile
 		requestOnly := requestOnlyProfiles != nil && requestOnlyProfiles.RequestOnly(profile)
-		requests := corpus(p, profile, only)
-		if len(requests) == 0 {
-			return out, fmt.Errorf("no requests match client %q and filter %q", profile, only)
-		}
-		for _, req := range requests {
-			found := false
-			for _, endpoint := range out.Endpoints {
-				if endpoint == req.Path {
-					found = true
-					break
-				}
-			}
-			if !found {
-				out.Endpoints = append(out.Endpoints, req.Path)
-			}
-		}
 		refIDs, e := loadDiscovery(dir, profile)
 		if e != nil {
 			refIDs = pmsconform.DiscoveredIDs{Values: map[string]string{}, Warnings: []string{"reference discovery unavailable; fallback IDs may be used"}}
@@ -390,72 +447,33 @@ func compare(p pmsconform.Protocol, variables map[string]string, dir, base, toke
 		for _, w := range targetIDs.Warnings {
 			out.Discovery = append(out.Discovery, profile+" target: "+w)
 		}
-		type job struct {
-			req  pmsconform.Request
-			json bool
-		}
-		type result struct{ report pmsconform.Report }
-		jobs := make(chan job)
-		results := make(chan result)
-		var wg sync.WaitGroup
-		for i := 0; i < concurrency; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for j := range jobs {
-					name := p.FixtureName(profile, j.req, j.json)
-					a, e := pmsconform.LoadFixture(filepath.Join(dir, profile, name+".json"))
-					statusOnly := requestOnly && j.req.ExpectedStatus > 0 && errors.Is(e, os.ErrNotExist)
-					if e != nil && !statusOnly {
-						d := errorDifference(profile, j.req, fmt.Errorf("load fixture: %w", e))
-						d.Format = formatName(j.json)
-						fmt.Fprintf(os.Stderr, "ERROR %s: %v\n", d.Path, d.Reference)
-						results <- result{pmsconform.Report{Differences: []pmsconform.Difference{d}}}
-						continue
-					}
-					b, e := p.Fetch(ctx, client, base, token, j.req, profile, targetIDs.Values, j.json)
-					if e != nil {
-						d := errorDifference(profile, j.req, e)
-						d.Format = formatName(j.json)
-						fmt.Fprintf(os.Stderr, "ERROR %s: %v\n", d.Path, d.Reference)
-						results <- result{pmsconform.Report{Differences: []pmsconform.Difference{d}}}
-						continue
-					}
-					if observer, ok := p.(pmsconform.ResponseObserver); ok {
-						observer.Observe(j.req, b, targetIDs.Values)
-					}
-					if statusOnly {
-						if b.Status == j.req.ExpectedStatus {
-							results <- result{}
-						} else {
-							d := errorDifference(profile, j.req, fmt.Errorf("expected status %d, got %d", j.req.ExpectedStatus, b.Status))
-							d.Format = formatName(j.json)
-							results <- result{pmsconform.Report{Differences: []pmsconform.Difference{d}}}
-						}
-						continue
-					}
-					r := compareRedacted(p, j.req, a, b, targetIDs.Values, token).WithRequest(profile, formatName(j.json), j.req.Path)
-					applyNotApplicable(&r, j.req.Path, notApplicable)
-					results <- result{r}
-				}
-			}()
-		}
-		go func() {
-			for _, req := range requests {
-				if req.FixtureOnly {
-					continue
-				}
-				for _, jm := range p.Formats() {
-					jobs <- job{req, jm}
-				}
+		results := runJobs(entry.jobs, concurrency, func(j probeJob) probeResult {
+			a, err := pmsconform.LoadFixture(filepath.Join(dir, profile, j.filename+".json"))
+			statusOnly := requestOnly && j.req.ExpectedStatus > 0 && errors.Is(err, os.ErrNotExist)
+			if err != nil && !statusOnly {
+				return jobError(profile, j, fmt.Errorf("load fixture: %w", err))
 			}
-			close(jobs)
-			wg.Wait()
-			close(results)
-		}()
-		for r := range results {
-			out.Differences = append(out.Differences, r.report.Differences...)
-			out.ReferenceDefects = append(out.ReferenceDefects, r.report.ReferenceDefects...)
+			b, err := p.Fetch(ctx, client, base, token, j.req, profile, targetIDs.Values, j.json)
+			if err != nil {
+				return jobError(profile, j, err)
+			}
+			if observer, ok := p.(pmsconform.ResponseObserver); ok {
+				observer.Observe(j.req, b, targetIDs.Values)
+			}
+			var result probeResult
+			if statusOnly {
+				if b.Status != j.req.ExpectedStatus {
+					result = jobError(profile, j, fmt.Errorf("expected status %d, got %d", j.req.ExpectedStatus, b.Status))
+				}
+			} else {
+				result.report = compareRedacted(p, j.req, a, b, targetIDs.Values, token).WithRequest(profile, formatName(j.json), j.req.Path)
+				applyNotApplicable(&result.report, j.req.Path, notApplicable)
+			}
+			result.report.Endpoints = []string{j.req.Path}
+			return result
+		})
+		for _, result := range results {
+			out = mergeReports(out, result.report)
 		}
 	}
 	return out, nil
@@ -570,13 +588,20 @@ func withRunDevice(align *pmsconform.DiscoveredIDs, variables map[string]string)
 	values["device_id"] = deviceID
 	return &pmsconform.DiscoveredIDs{Values: values}
 }
-func errorDifference(profile string, req pmsconform.Request, e error) pmsconform.Difference {
-	return pmsconform.Difference{Client: profile, Endpoint: req.Path, Path: profile + " " + req.Method + " " + req.Path, Kind: pmsconform.KindRequestError, Reference: string(pmsconform.Redact([]byte(e.Error()))), Blocking: true}
-}
 func mergeReports(a, b pmsconform.Report) pmsconform.Report {
 	a.Differences = append(a.Differences, b.Differences...)
 	a.Discovery = append(a.Discovery, b.Discovery...)
 	a.ReferenceDefects = append(a.ReferenceDefects, b.ReferenceDefects...)
+	for _, endpoint := range b.Endpoints {
+		if !slices.Contains(a.Endpoints, endpoint) {
+			a.Endpoints = append(a.Endpoints, endpoint)
+		}
+	}
+	for _, skipped := range b.Skipped {
+		if !slices.Contains(a.Skipped, skipped) {
+			a.Skipped = append(a.Skipped, skipped)
+		}
+	}
 	return a
 }
 func emit(w io.Writer, r pmsconform.Report, format string, summary, values bool) {
@@ -587,7 +612,8 @@ func emit(w io.Writer, r pmsconform.Report, format string, summary, values bool)
 				Discovery        []string                     `json:"discovery,omitempty"`
 				ReferenceDefects []pmsconform.ReferenceDefect `json:"reference_defects,omitempty"`
 				Endpoints        []pmsconform.EndpointSummary `json:"endpoints"`
-			}{r.Discovery, r.ReferenceDefects, pmsconform.Summarize(r)}
+				Skipped          []pmsconform.SkippedRequest  `json:"skipped,omitempty"`
+			}{r.Discovery, r.ReferenceDefects, pmsconform.Summarize(r), r.Skipped}
 		}
 		b, _ := json.MarshalIndent(v, "", "  ")
 		fmt.Fprintln(w, string(b))

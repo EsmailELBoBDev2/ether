@@ -62,7 +62,8 @@ type Report struct {
 	ReferenceDefects []ReferenceDefect `json:"reference_defects,omitempty"`
 	// Endpoints lists every endpoint compared, so summaries can show
 	// endpoints without differences too.
-	Endpoints []string `json:"endpoints,omitempty"`
+	Endpoints []string         `json:"endpoints,omitempty"`
+	Skipped   []SkippedRequest `json:"skipped,omitempty"`
 }
 
 // Blocking counts the blocking differences.

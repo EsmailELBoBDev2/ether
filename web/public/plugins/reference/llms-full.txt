@@ -237,6 +237,12 @@ The rules Ether checks:
 
 Declare `ether.settings` inline or as `{"$ref":"settings.schema.json"}`. Referenced files must be in the package. Public values come from `ether.settings.get()` per request. Read secrets through SecretGet only in hosted code. Dynamic option fields should answer the SDK's options route.
 
+## Conditional fields
+
+A field can declare `"visibleWhen": {"key": "mode", "equals": "custom"}`. To match several values, replace `equals` with `"in": ["custom", "manual"]`. The console compares JSON values without converting types. The key must name another field in the same form. Top-level sections share their settings. Within a nested group or repeated row, use a sibling key.
+
+The settings drawer and guided setup update immediately as settings change, and hidden fields keep their values. A condition controls what the console shows. Declare the field optional if it is only required in some modes, and check that requirement in your plugin.
+
 ## Guided setup
 
 Use optional `ether.contributes.setup.intro` and `ether.contributes.setup.closing` for plugin-written copy above the steps and after every step passes or is skipped. Each accepts Markdown paragraphs and links (up to 300 characters for inline copy), or a `$t:` reference to the plugin's translations.
@@ -29876,6 +29882,9 @@ func contributesUseT(c Contributes) bool {
 			check(a.Label)
 		}
 	}
+			if key == "visibleWhen" && !strings.HasSuffix(path, ".properties") {
+				continue
+			}
 	for _, a := range c.FrontendAdapters {
 		check(a.Label)
 	}
@@ -29886,6 +29895,100 @@ func contributesUseT(c Contributes) bool {
 		check(c.Setup.Intro)
 		check(c.Setup.Closing)
 		for _, s := range c.Setup.Steps {
+## Source: internal/plugins/manifest.go#settingsFieldLocation.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+
+
+## Source: internal/plugins/manifest.go#settingsFieldLocation
+
+``````
+type settingsFieldLocation struct {
+	key, path string
+	field     map[string]any
+}
+``````
+
+## Source: internal/plugins/manifest.go#lintSettingsVisibility
+
+``````
+// Top-level sections share one set of values. Nested groups and individual
+// rows have their own values, so their conditions refer to siblings.
+func lintSettingsVisibility(doc map[string]any, path, fieldList string, add func(string, string)) {
+	var fields []settingsFieldLocation
+	appendFields := func(raw any, path string) {
+		list, _ := raw.([]any)
+		for i, entry := range list {
+			if field, ok := entry.(map[string]any); ok {
+				key, _ := firstString(field, "key", "name", "id", "field")
+				fields = append(fields, settingsFieldLocation{key, fmt.Sprintf("%s[%d]", path, i), field})
+			}
+		}
+	}
+	appendFields(doc[fieldList], path+"."+fieldList)
+	groups, _ := doc["groups"].([]any)
+	for i, entry := range groups {
+		if group, ok := entry.(map[string]any); ok {
+			appendFields(group["fields"], fmt.Sprintf("%s.groups[%d].fields", path, i))
+		}
+	}
+	properties, _ := doc["properties"].(map[string]any)
+	for key, entry := range properties {
+		if field, ok := entry.(map[string]any); ok {
+			fields = append(fields, settingsFieldLocation{key, path + ".properties." + key, field})
+		}
+	}
+
+	keys := make(map[string]bool, len(fields))
+	for _, field := range fields {
+		keys[field.key] = true
+	}
+	for _, location := range fields {
+		field := location.field
+		if condition, exists := field["visibleWhen"]; exists {
+			lintFieldVisibility(condition, location.path+".visibleWhen", location.key, keys, add)
+		}
+		switch field["kind"] {
+		case "group":
+			lintSettingsVisibility(field, location.path, "fields", add)
+		case "rows":
+			lintSettingsVisibility(field, location.path, "columns", add)
+		}
+	}
+}
+``````
+
+## Source: internal/plugins/manifest.go#lintFieldVisibility
+
+``````
+func lintFieldVisibility(raw any, path, fieldKey string, keys map[string]bool, add func(string, string)) {
+	condition, ok := raw.(map[string]any)
+	if !ok {
+		add(path, "must be an object")
+		return
+	}
+	key, _ := condition["key"].(string)
+	switch {
+	case key == "":
+		add(path+".key", "must name a setting field")
+	case key == fieldKey:
+		add(path+".key", "a setting field cannot depend on itself")
+	case !keys[key]:
+		add(path+".key", "unknown setting field "+strconv.Quote(key))
+	}
+	_, hasEquals := condition["equals"]
+	in, hasIn := condition["in"]
+	if hasEquals == hasIn {
+		add(path, "must specify exactly one of equals or in")
+	} else if hasIn {
+		if _, ok := in.([]any); !ok {
+			add(path+".in", "must be an array of values")
+		}
+	}
+}
+``````
+
 			check(s.Label)
 			check(s.Hint)
 		}
@@ -42346,7 +42449,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.search` | `object` | false | {"additionalProperties":false,"description":"Global search participation. The default is enabled.","oneOf":[{"required":["global"]},{"required":["globalSetting"]}]} |
 | `ether.search.global` | `boolean` | false | {"description":"Include the plugin catalogue in global search."} |
 | `ether.search.globalSetting` | `string` | false | {"description":"Key of a plugin boolean setting that controls global search participation.","minLength":1} |
-| `ether.settings` | `any` | false | {"description":"Settings schema, {} or {\"$ref\":\"file\"}."} |
+| `ether.settings` | `any` | false | {"description":"Settings schema, {} or {\"$ref\":\"file\"}. A field can declare visibleWhen with key naming another field in the same form and either equals (a JSON value) or in (an array of JSON values). The console hides the field when the value does not match and keeps its saved value."} |
 | `ether.strings` | `object` | false | {"description":"Locale to file path or inline key map. en is required when $t: keys are used."} |
 | `ether.summary` | `string` | false | {"description":"Plain text or a $t: key. Sentence case, no em dashes.","maxLength":80} |
 | `id` | `string` | true | {"description":"Reverse-DNS, lower case, unique, never reused.","maxLength":120,"pattern":"^[a-z0-9]+(\\.[a-z0-9][a-z0-9-]*)+$"} |
@@ -44954,7 +45057,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
           "type": "object"
         },
         "settings": {
-          "description": "Settings schema, {} or {\"$ref\":\"file\"}."
+          "description": "Settings schema, {} or {\"$ref\":\"file\"}. A field can declare visibleWhen with key naming another field in the same form and either equals (a JSON value) or in (an array of JSON values). The console hides the field when the value does not match and keeps its saved value."
         },
         "strings": {
           "description": "Locale to file path or inline key map. en is required when $t: keys are used.",
@@ -46106,6 +46209,17 @@ with a non-empty query), and frontend adapter search routes
 (`/ether/v1/frontend/{key}/…`, matching `frontendAdapters[].searchPaths` or
 conventional `/search`, `/search2`, `/search3` subpaths when `searchPaths` is
 omitted). Pass `searchQuery` on adapter endpoints that do not carry a query in
+## Conditional settings
+
+Add `"visibleWhen": {"key": "useProxy", "equals": true}` to a field to show it
+when the `useProxy` setting is on. Use `"in": ["http", "https"]` in place of
+`"equals"` to match any listed value. Match the JSON value and its type.
+Top-level sections can refer to each other's fields. Within a nested group or
+repeated row, use a sibling key. A field cannot refer to itself.
+The settings drawer and guided setup update as the owner edits the form.
+Hidden fields keep their values and follow the same validation rules, so leave
+them optional if your plugin only requires them in some modes.
+
 the URL (such as GraphQL POST routes); remote SDKs forward `X-Ether-Viewer-Token`
 automatically so the host enforces the active route and live grant.
 
@@ -71229,17 +71343,18 @@ type SettingsGroup struct {
 ``````
 // SettingField describes one leaf or group setting field.
 type SettingField struct {
-	Key         string         `json:"key"`
-	Kind        string         `json:"kind"`
-	Label       string         `json:"label,omitempty"`
-	Hint        string         `json:"hint,omitempty"`
-	Required    bool           `json:"required,omitempty"`
-	Default     any            `json:"default,omitempty"`
-	Options     []FieldOption  `json:"options,omitempty"`
-	Fields      []SettingField `json:"fields,omitempty"`
-	Min         *float64       `json:"min,omitempty"`
-	Max         *float64       `json:"max,omitempty"`
-	Placeholder string         `json:"placeholder,omitempty"`
+	Key         string             `json:"key"`
+	Kind        string             `json:"kind"`
+	Label       string             `json:"label,omitempty"`
+	Hint        string             `json:"hint,omitempty"`
+	Required    bool               `json:"required,omitempty"`
+	Default     any                `json:"default,omitempty"`
+	Options     []FieldOption      `json:"options,omitempty"`
+	Fields      []SettingField     `json:"fields,omitempty"`
+	Min         *float64           `json:"min,omitempty"`
+	Max         *float64           `json:"max,omitempty"`
+	Placeholder string             `json:"placeholder,omitempty"`
+	VisibleWhen *SettingVisibility `json:"visibleWhen,omitempty"`
 	// Lines is a textarea's visible height; Code makes it monospaced.
 	Lines int  `json:"lines,omitempty"`
 	Code  bool `json:"code,omitempty"`
@@ -71345,6 +71460,7 @@ type ContentIntegrationRole string
 ## Source: sdk/go/types.go#ContentIntegrationCatalog
 
 ``````
+| `visibleWhen` | `*SettingVisibility` | may be omitted (see validation for conditions) |  |
 const (
 	ContentIntegrationCatalog    ContentIntegrationRole = "catalog"
 	ContentIntegrationEnrichment ContentIntegrationRole = "enrichment"
@@ -71377,6 +71493,28 @@ const (
 type ContentIntegrationMeta struct {
 	Key            string                 `json:"key"`
 	Role           ContentIntegrationRole `json:"role"`
+## Source: sdk/go/types.go#SettingVisibility.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `key` | `string` | emitted (validation may require a value) |  |
+| `equals` | `any` | may be omitted (see validation for conditions) |  |
+| `in` | `*[]any` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#SettingVisibility
+
+``````
+// SettingVisibility shows a field when another setting matches Equals or an
+// entry in In. Set exactly one comparator. Use json.RawMessage("null") to
+// compare against an explicit JSON null.
+type SettingVisibility struct {
+	Key    string `json:"key"`
+	Equals any    `json:"equals,omitempty"`
+	In     *[]any `json:"in,omitempty"`
+}
+``````
+
 	Label          string                 `json:"label"`
 	Description    string                 `json:"description"`
 	MediaKinds     []string               `json:"mediaKinds"`
@@ -85845,7 +85983,7 @@ export function collectSettingFields(
     }
     for (const [k, v] of Object.entries(obj)) {
       // A rows field's columns describe each row, not top-level settings.
-      if (k === "columns") continue;
+      if (k === "columns" || (k === "visibleWhen" && kind)) continue;
       if (v && typeof v === "object") walk(v);
     }
   };
@@ -86022,6 +86160,7 @@ export interface TemplateOptions {
   id: string;
   name: string;
   version?: string;
+      if (k === "visibleWhen" && !path.endsWith(".properties")) continue;
   summary?: string;
   description?: string;
 }
@@ -86775,6 +86914,11 @@ export interface RankingStepMeta {
   key: string;
   label: string;
   hint?: string;
+/** Show a field when another setting matches one of the specified values. */
+export type SettingVisibility = { key: string } & (
+  { equals: unknown; in?: never } | { in: unknown[]; equals?: never }
+);
+
   editor?: unknown;
   budget?: unknown;
 }
@@ -86782,6 +86926,7 @@ export interface RankingStepMeta {
 export interface RuleConditionMeta {
   key: string;
   label: string;
+  visibleWhen?: SettingVisibility;
   operators?: string[];
   editor?: unknown;
 }

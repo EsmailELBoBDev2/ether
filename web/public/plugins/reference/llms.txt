@@ -185,6 +185,17 @@ share one allowance from the first request. For other setting names, put
 `shareConnectionsSetting` on the address field with the connection setting's
 key. See [playable sources](../docs/plugin-kinds.md).
 
+## Conditional settings
+
+Add `"visibleWhen": {"key": "useProxy", "equals": true}` to a field to show it
+when the `useProxy` setting is on. Use `"in": ["http", "https"]` in place of
+`"equals"` to match any listed value. Match the JSON value and its type.
+Top-level sections can refer to each other's fields. Within a nested group or
+repeated row, use a sibling key. A field cannot refer to itself.
+The settings drawer and guided setup update as the owner edits the form.
+Hidden fields keep their values and follow the same validation rules, so leave
+them optional if your plugin only requires them in some modes.
+
 ## Capability → routes → host services
 
 | Capability | Plugin surface | Host services commonly needed |

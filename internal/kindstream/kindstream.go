@@ -1022,6 +1022,7 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 		return nil, err
 	}
 	secretKeys := secretHeaderNames(src.Headers)
+	slices.Sort(secretKeys)
 
 	headers := make(http.Header, len(hdrs))
 	for _, k := range slices.Sorted(maps.Keys(hdrs)) {

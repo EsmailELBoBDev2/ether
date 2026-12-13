@@ -47,7 +47,7 @@ func TestPlexAndJellyfinCollectionTabOrder(t *testing.T) {
 		key := core.MovieKey(int64(id))
 		exec(`INSERT INTO catalog_titles(key,type,tmdb_id,title,sort_title,released_ts,browsable)
 			VALUES(?,'movie',?,'Movie','movie',1600000000,1)`, key, id)
-		raw := fmt.Sprintf(`{"name":%q,"sortTitle":%q,"mediaType":"movie","sources":[{"kind":"catalog"}],"refresh":"daily","browseInApps":true}`, name, string(rune('A'+index)))
+		raw := fmt.Sprintf(`{"name":%q,"sortTitle":%q,"mediaType":"movie","folder":"From Add-on","sources":[{"kind":"catalog"}],"refresh":"daily","browseInApps":true}`, name, string(rune('A'+index)))
 		exec(`INSERT INTO collections_specs(id,spec_json,browse_type,browse_mode,last_built_at,build_hash,item_count)
 			VALUES(?,?,'movie',1,1600000000,'fixture',1)`, id, raw)
 		exec(`INSERT INTO collections_members(spec_id,pos,key) VALUES(?,0,?)`, id, key)
@@ -104,5 +104,10 @@ func TestPlexAndJellyfinCollectionTabOrder(t *testing.T) {
 	assertOrder(p.get(t, "/library/sections/1/collections", "Accept", "application/json"), "New Releases", "Trending This Week", "Newly Created")
 	assertOrder(jellyfin(""), "New Releases", "Trending This Week", "Newly Created")
 	assertOrder(p.get(t, "/library/sections/1/collections?sort=titleSort", "Accept", "application/json"), "New Releases", "Trending This Week", "Newly Created")
+	assertOrder(p.get(t, "/library/sections/1/all?type=18&sort=titleSort:asc,addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=50", "Accept", "application/json"), "New Releases", "Trending This Week", "Newly Created")
+	assertOrder(jellyfin("&SortBy=SortName"), "New Releases", "Trending This Week", "Newly Created")
+	if err := cols.SetCollectionTabOrder(ctx, core.CollectionOrderExisting, nil); err != nil {
+		t.Fatal(err)
+	}
 	assertOrder(jellyfin("&SortBy=SortName"), "Trending This Week", "New Releases", "Newly Created")
 }

@@ -9,24 +9,15 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
-// Plex can send its default titleSort when loading the Collections tab.
-// Treat that as the server order when the owner has selected one.
 func (s *Server) sectionCollectionOrder(ctx context.Context, sub, sort string) (frontend.CollectionOrderRequest, bool, error) {
-	order := plexCollectionOrder(sort)
-	switch strings.ToLower(sort) {
-	case "", "titlesort", "titlesort:asc":
-		if source, ok := s.collections().(frontend.CollectionTabOrderSource); ok && sub == "collections" {
-			mode, err := source.CollectionTabOrder(ctx)
-			if err != nil {
-				return order, false, err
-			}
-			if mode.Valid() && mode != frontend.CollectionOrderExisting {
-				// Let the shared collection readers apply their configured order.
-				return frontend.CollectionOrderRequest{}, true, nil
-			}
+	if sub == "collections" {
+		mode, err := frontend.ConfiguredCollectionTabOrder(ctx, s.collections())
+		if err != nil || mode != "" {
+			// The collection reader applies the saved order before paging.
+			return frontend.CollectionOrderRequest{}, mode != "", err
 		}
 	}
-	return order, false, nil
+	return plexCollectionOrder(sort), false, nil
 }
 
 func applySectionCollectionRank(rows []model.Metadata, offset int) {

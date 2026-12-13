@@ -37,10 +37,6 @@ func (c *Catalog) RegisterMetadataProvider(id string, provider core.MetadataProv
 	c.metadataProviders[id] = &metadataRegistration{provider}
 }
 
-// MaterializeMetadata is called by collection/row builds, not by Get, Browse or
-// Search. Existing canonical titles are reused without replacing their data.
-// New records are available to the requesting collection but are not admitted
-// to the global browse library just because a provider returned them.
 // HasMetadataRef reports whether a provider metadata reference is already
 // cached locally in catalog_metadata_refs.
 func (c *Catalog) HasMetadataRef(ctx context.Context, provider string, typ core.MediaType, resourceID string) bool {
@@ -48,6 +44,35 @@ func (c *Catalog) HasMetadataRef(ctx context.Context, provider string, typ core.
 	return c.db.QueryRowContext(ctx, `SELECT key FROM catalog_metadata_refs WHERE provider=? AND type=? AND resource_id=?`, provider, string(typ), resourceID).Scan(&cached) == nil
 }
 
+// CachedMetadataMatch resolves the standard IDs in a list entry against
+// Ether's own catalogue before the list asks its add-on for title details.
+func (c *Catalog) CachedMetadataMatch(ctx context.Context, typ core.MediaType, ids core.IDs) core.RatingKey {
+	if typ != core.TypeMovie && typ != core.TypeShow {
+		return 0
+	}
+	var key core.RatingKey
+	if ids.TMDB > 0 {
+		key = core.MovieKey(ids.TMDB)
+		if typ == core.TypeShow {
+			key = core.ShowKey(ids.TMDB)
+		}
+	} else {
+		key = c.LocalExternalKey(ctx, ids.IMDB, ids.TVDB, typ)
+	}
+	if key == 0 {
+		return 0
+	}
+	title, err := c.StoredTitle(ctx, key)
+	if err == nil && c.visibleTitle(title) && title.Type == typ && metadataMatches(title, ids) {
+		return key
+	}
+	return 0
+}
+
+// MaterializeMetadata is called by collection/row builds, not by Get, Browse or
+// Search. Existing canonical titles are reused without replacing their data.
+// New records are available to the requesting collection but are not admitted
+// to the global browse library just because a provider returned them.
 func (c *Catalog) MaterializeMetadata(ctx context.Context, provider string, req core.MetadataRequest) (*core.Title, error) {
 	if req.ID == "" || len(req.ID) > 2048 || (req.Type != core.TypeMovie && req.Type != core.TypeShow) {
 		return nil, fmt.Errorf("metadata: unsupported or missing identity")

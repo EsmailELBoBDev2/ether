@@ -357,7 +357,7 @@ func (t *Thumbnails) TrickplayFailed(releaseID string, request *core.TrickplayRe
 }
 
 func (t *Thumbnails) trickplayFailedLocked(e *thumbEntry, request *core.TrickplayRequest) bool {
-	if e == nil || e.dead || request == nil {
+	if e == nil || request == nil {
 		return e != nil && e.dead
 	}
 	if request.EarlyFrame {
@@ -374,8 +374,8 @@ func (t *Thumbnails) trickplayFailedLocked(e *thumbEntry, request *core.Trickpla
 		}
 		return true
 	}
-	if len(e.failedSlots) == 0 {
-		return false
+	if e.dead || len(e.failedSlots) == 0 {
+		return e.dead
 	}
 	if request.Coarse {
 		// A full index needs every coarse frame.
@@ -675,19 +675,10 @@ func (e *thumbEntry) coverageUntilLocked(duration time.Duration) time.Duration {
 	if duration <= 0 {
 		duration = e.duration
 	}
-	if duration <= 0 || e.interval <= 0 || len(e.frames) == 0 {
+	if len(e.frames) == 0 {
 		return 0
 	}
-	count := int(duration / e.interval)
-	if duration%e.interval != 0 {
-		count++
-	}
-	if count < 1 {
-		count = 1
-	}
-	if count > 100000 {
-		return 0
-	}
+	count := core.TrickplayCellCount(duration, e.interval)
 	contiguous := 0
 	for slot := 0; slot < count; slot++ {
 		if len(e.realFrameLocked(slot)) == 0 {

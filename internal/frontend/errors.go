@@ -23,6 +23,9 @@ var ErrNotAvailable = core.ErrNotAvailable
 
 var ErrUnsupported = core.ErrUnsupported
 
+// ErrSeekPreviewFailed lets the client handler use artwork for a failed sheet.
+var ErrSeekPreviewFailed = errors.New("Seek preview unavailable")
+
 // Viewer report errors let frontends map expected report failures to their wire protocol.
 var (
 	ErrInvalidViewerReport   = errors.New("Choose a recent play and a reason.")

@@ -99,6 +99,7 @@ const (
 	TrickplayMaxJPEGBytes    = 32 << 10
 	TrickplayMaxDuration     = 24 * time.Hour
 	TrickplayMaxWindowSlots  = 100
+	TrickplayMaxCells        = 100000
 	TrickplayDefaultInterval = 10 * time.Second
 	TrickplayDefaultWidth    = 320
 )
@@ -109,7 +110,7 @@ func TrickplayCellCount(duration, interval time.Duration) int {
 		return 0
 	}
 	count := 1 + (duration-1)/interval
-	if count > 100000 {
+	if count > TrickplayMaxCells {
 		return 0
 	}
 	return int(count)
@@ -123,7 +124,7 @@ type TrickplayGrid struct {
 }
 
 func NewTrickplayGrid(cells, columns, rows int) TrickplayGrid {
-	if cells <= 0 || cells > 100000 || columns <= 0 || rows <= 0 ||
+	if cells <= 0 || cells > TrickplayMaxCells || columns <= 0 || rows <= 0 ||
 		columns > TrickplayMaxWindowSlots/rows {
 		return TrickplayGrid{}
 	}

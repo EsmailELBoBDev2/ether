@@ -1986,29 +1986,32 @@ type BackgroundSubtitlePick interface {
 }
 
 const (
-	TrickplayCoarseInterval = core.TrickplayCoarseInterval
-	TrickplayMaxJPEGBytes   = core.TrickplayMaxJPEGBytes
-	TrickplayMaxDuration    = 24 * time.Hour
-	TrickplayRows           = 2
-	TrickplayColumns        = 5
+	TrickplayCoarseInterval  = core.TrickplayCoarseInterval
+	TrickplayMaxJPEGBytes    = core.TrickplayMaxJPEGBytes
+	TrickplayMaxDuration     = core.TrickplayMaxDuration
+	TrickplayRows            = 2
+	TrickplayColumns         = 5
+	FindroidTrickplayColumns = 10
+	FindroidTrickplayRows    = 10
 )
 
 // DescribeTrickplay gives clients a sheet shape before any JPEG has arrived.
 func DescribeTrickplay(duration, interval time.Duration, width int) (TrickplayOffer, bool) {
-	if duration <= 0 || duration > TrickplayMaxDuration || interval <= 0 || width <= 0 {
+	count := core.TrickplayCellCount(duration, interval)
+	if count == 0 || width <= 0 {
 		return TrickplayOffer{}, false
 	}
 	return TrickplayOffer{
 		Width: width, Height: core.TrickplayPreviewHeight,
 		Columns: TrickplayColumns, Rows: TrickplayRows,
-		Count: int((duration + interval - 1) / interval), Interval: interval,
+		Count: count, Interval: interval,
 	}, true
 }
 
 // FindroidSheetOffer keeps the full timestamp grid but packs more cells per
 // response. Findroid 1.2 fetches and crops every sheet before showing any image.
 func FindroidSheetOffer(offer TrickplayOffer) TrickplayOffer {
-	offer.Columns, offer.Rows = 10, 10
+	offer.Columns, offer.Rows = FindroidTrickplayColumns, FindroidTrickplayRows
 	offer.Height = core.TrickplayPreviewHeight
 	return offer
 }

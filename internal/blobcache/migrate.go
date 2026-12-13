@@ -79,9 +79,9 @@ func (c *Cache) ImportLegacy(ctx context.Context, dir string) error {
 				failures = append(failures, fmt.Errorf("invalid legacy entry in %s", key))
 				continue
 			}
-			keys := make([]string, 0, len(entry.aliases))
+			keys := make(map[string]int64, len(entry.aliases))
 			for k := range entry.aliases {
-				keys = append(keys, k)
+				keys[k] = doc.KeyCreated[k]
 			}
 			if e := ns.importFile(ctx, root, filepath.Join(key, h[:2], h), h, entry, keys); e != nil {
 				failures = append(failures, fmt.Errorf("import %s/%s: %w", key, h, e))
@@ -91,7 +91,7 @@ func (c *Cache) ImportLegacy(ctx context.Context, dir string) error {
 	return errors.Join(failures...)
 }
 
-func (n *Namespace) importFile(ctx context.Context, root *os.Root, path, h string, entry *blobEntry, keys []string) error {
+func (n *Namespace) importFile(ctx context.Context, root *os.Root, path, h string, entry *blobEntry, keys map[string]int64) error {
 	st, err := root.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -160,7 +160,7 @@ func (n *Namespace) importFile(ctx context.Context, root *os.Root, path, h strin
 		return err
 	}
 	dest := n.blobs[h]
-	if !sameBlobGeneration(verified, currentDest) || dest == nil || dest.Size != entry.Size {
+	if !sameFileGeneration(verified, currentDest) || dest == nil || dest.Size != entry.Size {
 		return errBlobVerification
 	}
 	if err := n.mergeAliasesLocked(ctx, dest, keys, entry.Name, entry.Retained); err != nil {
@@ -171,7 +171,7 @@ func (n *Namespace) importFile(ctx context.Context, root *os.Root, path, h strin
 	if err != nil {
 		return err
 	}
-	if !sameBlobGeneration(st, current) {
+	if !sameFileGeneration(st, current) {
 		return errors.New("source changed during import")
 	}
 	return root.Remove(path)
@@ -201,21 +201,29 @@ func (n *Namespace) AddAliases(ref Ref, keys []string, displayName ...string) er
 	if len(displayName) > 0 {
 		name = displayName[0]
 	}
-	return n.mergeAliasesLocked(ctx, entry, keys, name, false)
+	freshness := make(map[string]int64, len(keys))
+	for _, key := range keys {
+		freshness[key] = entry.CreatedAt
+	}
+	return n.mergeAliasesLocked(ctx, entry, freshness, name, false)
 }
 
 // mergeAliasesLocked verifies conflicts before editing the index. Missing,
 // damaged and expired targets can be replaced. An imported alias can itself
 // be expired under the destination quota, just as after a directory rename.
-func (n *Namespace) mergeAliasesLocked(ctx context.Context, entry *blobEntry, keys []string, name string, retained bool) error {
-	previous := make(map[string]string)
+func (n *Namespace) mergeAliasesLocked(ctx context.Context, entry *blobEntry, keys map[string]int64, name string, retained bool) error {
+	type aliasState struct {
+		hash    string
+		created int64
+	}
+	previous := make(map[string]aliasState)
 	now := n.cache.now()
-	for _, key := range keys {
+	for key := range keys {
 		hash := n.keys[key]
 		if key == "" || hash == entry.Hash {
 			continue
 		}
-		if other := n.blobs[hash]; other != nil && !n.isExpiredLocked(other, now) {
+		if other := n.blobs[hash]; other != nil && (other.Retained || !n.expiredAtLocked(n.keyCreated[key], now)) {
 			verified, err := verifiedBlobTarget(ctx, n.blobPath(hash), other.Size, hash)
 			if err != nil {
 				return err
@@ -224,7 +232,7 @@ func (n *Namespace) mergeAliasesLocked(ctx context.Context, entry *blobEntry, ke
 				continue
 			}
 		}
-		previous[key] = hash
+		previous[key] = aliasState{hash, n.keyCreated[key]}
 	}
 	wasDirty, oldName, oldRetained := n.dirty, entry.Name, entry.Retained
 	if name != "" && (entry.Name == "" || entry.Name == ".") {
@@ -233,14 +241,21 @@ func (n *Namespace) mergeAliasesLocked(ctx context.Context, entry *blobEntry, ke
 	}
 	if retained && !entry.Retained {
 		entry.Retained = true
+		n.retainedBytes += entry.Size
 		n.dirty = true
 	}
 	for key := range previous {
 		n.bindAliasLocked(key, entry)
+		if !entry.Retained {
+			n.keyCreated[key] = keys[key]
+		}
 	}
 	if err := n.saveIndexLocked(); err != nil {
-		for key, hash := range previous {
-			n.restoreAliasLocked(key, hash)
+		for key, state := range previous {
+			n.restoreAliasLocked(key, state.hash, state.created)
+		}
+		if entry.Retained && !oldRetained {
+			n.retainedBytes -= entry.Size
 		}
 		entry.Name, entry.Retained, n.dirty = oldName, oldRetained, wasDirty
 		return err
@@ -248,13 +263,14 @@ func (n *Namespace) mergeAliasesLocked(ctx context.Context, entry *blobEntry, ke
 	return nil
 }
 
-func (n *Namespace) restoreAliasLocked(key, hash string) {
+func (n *Namespace) restoreAliasLocked(key, hash string, created int64) {
 	current := n.keys[key]
-	if key == "" || current == hash {
+	if key == "" {
 		return
 	}
 	if previous := n.blobs[hash]; previous != nil {
 		n.bindAliasLocked(key, previous)
+		n.keyCreated[key] = created
 		return
 	}
 	if entry := n.blobs[current]; entry != nil {
@@ -262,7 +278,9 @@ func (n *Namespace) restoreAliasLocked(key, hash string) {
 	}
 	if hash == "" {
 		delete(n.keys, key)
+		delete(n.keyCreated, key)
 	} else {
 		n.keys[key] = hash
+		n.keyCreated[key] = created
 	}
 }

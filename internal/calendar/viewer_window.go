@@ -37,8 +37,14 @@ func (s *Service) ViewerWindow(ctx context.Context, q frontend.ReleaseCalendarQu
 	if localEnd.After(end) {
 		end = localEnd
 	}
-	var watch map[core.RatingKey]core.WatchStatus
-	var activity map[core.RatingKey]bool
+	watch := make(map[core.RatingKey]core.WatchStatus)
+	activity := make(map[core.RatingKey]bool)
+	trending := make(map[core.RatingKey]bool)
+	if q.Filter == "trending" || q.Filter == "popular" {
+		for _, key := range mirror.CalendarTrendingKeys(ctx) {
+			trending[key] = true
+		}
+	}
 	entries, err := mirror.CalendarWindow(ctx, start, end, maxEntries, q.Personal, func(candidates []core.Title) ([]core.Title, error) {
 		if len(candidates) == 0 {
 			return nil, nil
@@ -46,30 +52,24 @@ func (s *Service) ViewerWindow(ctx context.Context, q frontend.ReleaseCalendarQu
 		done := core.MeasureSearch(ctx, "interest")
 		defer done()
 		keys, roots := calendarKeys(candidates)
-		var err error
-		watch, err = userData(keys)
+		batchWatch, err := userData(keys)
 		if err != nil {
 			return nil, err
 		}
+		var batchActivity map[core.RatingKey]bool
 		if q.Personal || q.Filter == "following" {
-			activity, err = followed(roots)
+			batchActivity, err = followed(roots)
 			if err != nil {
 				return nil, err
 			}
 		}
-		trending := map[core.RatingKey]bool{}
-		if q.Filter == "trending" || q.Filter == "popular" {
-			for _, key := range mirror.CalendarTrendingKeys(ctx) {
-				trending[key] = true
-			}
-		}
-		return slices.DeleteFunc(candidates, func(t core.Title) bool {
+		selected := slices.DeleteFunc(candidates, func(t core.Title) bool {
 			root := calendarRoot(t)
-			st := watch[root]
+			st := batchWatch[root]
 			if q.Personal {
 				// Layout projection can change season and episode numbers.
 				// Keep picked roots until the premiere check can use the projected coordinates.
-				reason := personalReason(t, st, activity[root], false, q.ExcludeFavorites)
+				reason := personalReason(t, st, batchActivity[root], false, q.ExcludeFavorites)
 				if q.Filter == "picks" && reason != "" {
 					return true
 				}
@@ -77,7 +77,7 @@ func (s *Service) ViewerWindow(ctx context.Context, q frontend.ReleaseCalendarQu
 			}
 			switch q.Filter {
 			case "following":
-				return !st.IsFavorite && !st.InWatchlist && !activity[root]
+				return !st.IsFavorite && !st.InWatchlist && !batchActivity[root]
 			case "favorites":
 				return !st.IsFavorite
 			case "watchlist":
@@ -86,7 +86,15 @@ func (s *Service) ViewerWindow(ctx context.Context, q frontend.ReleaseCalendarQu
 				return !trending[root]
 			}
 			return false
-		}), nil
+		})
+		keys, roots = calendarKeys(selected)
+		for _, key := range keys {
+			watch[key] = batchWatch[key]
+		}
+		for _, root := range roots {
+			activity[root] = batchActivity[root]
+		}
+		return selected, nil
 	})
 	if err != nil {
 		return nil, err

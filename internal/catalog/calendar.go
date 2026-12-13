@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,28 +40,26 @@ func (c *Catalog) ScheduledShows(ctx context.Context, shows []core.RatingKey, fr
 	if limit <= 0 {
 		limit = 5000
 	}
-	var items []core.Title
-	for start := 0; start < len(shows); start += scheduleBatch {
-		batch := uniqueRatingKeys(shows[start:min(start+scheduleBatch, len(shows))])
-		if len(batch) == 0 {
-			continue
-		}
-		scope, args, err := c.currentEpisodeScope(ctx, batch)
+	shows = uniqueRatingKeys(shows)
+	var items []scheduledTitle
+	for batch := range store.Chunks(shows, scheduleBatch) {
+		scope, args, err := c.calendarEpisodeScope(ctx, batch)
 		if err != nil {
 			return nil, err
 		}
-		args = append(args, from.Unix(), until.Unix(), orderDateBound(from), orderDateBound(until), limit)
-		got, err := c.scheduleRows(ctx, scope+`SELECT `+prefixedCols("t")+scopedEpisodeTitles+`
- WHERE t.key=e.key AND e.season>0 AND t.adult=0 AND ((e.uses_layout=0 AND e.air_ts<>0 AND e.air_ts>=? AND e.air_ts<?)
- OR (e.uses_layout=1 AND e.air_date<>'' AND e.air_date>=? AND e.air_date<?))
- ORDER BY e.air_ts,e.air_date,e.key LIMIT ?`, args...)
-
+		got, err := c.effectiveScheduleRows(ctx, scope+scheduledEpisodesSQL+
+			` AND e.air_ts>=? AND e.air_ts<? ORDER BY e.air_ts,e.key LIMIT ?`,
+			append(args, from.Unix(), until.Unix(), limit)...)
 		if err != nil {
 			return nil, err
 		}
 		items = append(items, got...)
+		// Every batch is sorted by the same effective date and key. Keep
+		// only the leading rows so memory is bounded by the global limit.
+		slices.SortFunc(items, compareScheduledTitles)
+		items = items[:min(len(items), limit)]
 	}
-	entries, err := c.scheduleEntries(ctx, items)
+	entries, err := c.scheduleEffectiveEntries(ctx, items)
 	if err != nil {
 		return nil, err
 	}
@@ -147,29 +146,26 @@ func (c *Catalog) seasonSizesQuery(values string) string {
 	) END, 0) FROM target_seasons x`
 }
 
-// ScheduledPremieres returns announced seasons of shows premiering in
-// [from, until) whose episodes are not mirrored yet, so a calendar can
-// still mark the premiere.
+// ScheduledPremieres returns announced seasons whose effective first
+// episode has no known air date.
 func (c *Catalog) ScheduledPremieres(ctx context.Context, shows []core.RatingKey, from, until time.Time) ([]ScheduleEntry, error) {
 	if len(shows) == 0 || !until.After(from) {
 		return nil, nil
 	}
-	var items []core.Title
-	for start := 0; start < len(shows); start += scheduleBatch {
-		batch := shows[start:min(start+scheduleBatch, len(shows))]
-		args := make([]any, 0, len(batch)+2)
-		for _, k := range batch {
-			args = append(args, int64(k))
+	var items []scheduledTitle
+	for batch := range store.Chunks(uniqueRatingKeys(shows), scheduleBatch) {
+		scope, args, err := c.calendarEpisodeScope(ctx, batch)
+		if err != nil {
+			return nil, err
 		}
-		args = append(args, from.Unix(), until.Unix())
-		got, err := c.scheduleRows(ctx, `SELECT `+titleCols+` FROM catalog_titles s WHERE s.type='season' AND s.season>0 AND s.adult=0 AND s.show_key IN (`+placeholders(len(batch))+`) AND s.released_ts>=? AND s.released_ts<?
-AND NOT EXISTS (SELECT 1 FROM catalog_titles e WHERE e.type='episode' AND e.show_key=s.show_key AND e.season=s.season LIMIT 1 OFFSET 0)`, args...)
+		got, err := c.effectiveScheduleRows(ctx, scope+c.scheduledPremieresSQL("")+
+			` AND air.air_ts>=? AND air.air_ts<?`, append(args, from.Unix(), until.Unix())...)
 		if err != nil {
 			return nil, err
 		}
 		items = append(items, got...)
 	}
-	return c.scheduleEntries(ctx, items)
+	return c.scheduleEffectiveEntries(ctx, items)
 }
 
 // ScheduledMovies returns the given movies released in [from, until).
@@ -310,6 +306,10 @@ func (c *Catalog) GenresOf(ctx context.Context, keys []core.RatingKey) (map[core
 }
 
 func (c *Catalog) scheduleEntries(ctx context.Context, items []core.Title) ([]ScheduleEntry, error) {
+	return c.hydrateScheduleEntries(ctx, items, nil)
+}
+
+func (c *Catalog) hydrateScheduleEntries(ctx context.Context, items []core.Title, schedule []scheduledTitle) ([]ScheduleEntry, error) {
 	if len(items) == 0 {
 		return nil, nil
 	}
@@ -327,6 +327,9 @@ func (c *Catalog) scheduleEntries(ctx context.Context, items []core.Title) ([]Sc
 	out := make([]ScheduleEntry, 0, len(items))
 	for i := range items {
 		t := items[i]
+		if schedule != nil && t.Type != core.TypeMovie {
+			applyScheduleCoordinate(&t, schedule[i])
+		}
 		if show := shows[t.ShowKey]; show != nil {
 			if t.ContentRating == "" {
 				t.ContentRating = show.contentRating

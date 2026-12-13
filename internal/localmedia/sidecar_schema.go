@@ -1,6 +1,6 @@
 package localmedia
 
-const sidecarIdentitySchemaVersion = 15
+const sidecarIdentitySchemaVersion = 16
 
 // Match the offered extensions in textSidecarExts. Migration must skip
 // everything the old ordinal skipped.

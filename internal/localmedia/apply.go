@@ -756,8 +756,12 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 	var mtime int64
 	var manual int
 	var arrEvidence string
-	err = tx.QueryRowContext(ctx, `SELECT id,mtime,manual,match_state,match_source,title_key,arr_evidence
-		FROM local_files WHERE root_id=? AND relpath=?`, root.ID, rel).
+	query := `SELECT id,mtime,manual,match_state,match_source,title_key,arr_evidence
+		FROM local_files WHERE root_id=? AND relpath=?`
+	if store.DialectOf(s.db) == store.Postgres {
+		query += ` FOR UPDATE`
+	}
+	err = tx.QueryRowContext(ctx, query, root.ID, rel).
 		Scan(&f.ID, &mtime, &manual, &f.MatchState, &f.MatchSource, &f.TitleKey, &arrEvidence)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // proposal for an unknown file: nothing to store yet

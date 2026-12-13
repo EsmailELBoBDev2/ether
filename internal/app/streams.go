@@ -59,11 +59,12 @@ func (a *App) enrichSubtitles(ctx context.Context, t *core.Title, u *core.User, 
 }
 
 var (
-	_ frontend.SubtitleSidecarSource   = subtitleSurface{}
-	_ frontend.SubtitleSidecarCatalog  = subtitleSurface{}
-	_ frontend.SubtitleSidecarSearch   = subtitleSurface{}
-	_ frontend.SubtitleSidecarUpload   = subtitleSurface{}
-	_ frontend.OfflineDownloadSidecars = subtitleSurface{}
+	_ frontend.SubtitleSidecarSource       = subtitleSurface{}
+	_ frontend.SubtitleSidecarCatalog      = subtitleSurface{}
+	_ frontend.CachedReleaseSidecarCatalog = subtitleSurface{}
+	_ frontend.SubtitleSidecarSearch       = subtitleSurface{}
+	_ frontend.SubtitleSidecarUpload       = subtitleSurface{}
+	_ frontend.OfflineDownloadSidecars     = subtitleSurface{}
 )
 
 func (s subtitleSurface) OpenFormat(id, format string) (io.ReadCloser, string, error) {

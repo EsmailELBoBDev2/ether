@@ -309,8 +309,7 @@ func (m *Manager) Run(ctx context.Context) {
 		m.mu.Lock()
 		m.cancel = nil
 		m.mu.Unlock()
-		if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
-			m.state("waiting", err.Error())
+		if reportPassError(ctx, err) {
 			if errors.Is(err, errPlaybackActive) {
 				m.deps.Logger.Debug("cache preload pass", "err", err)
 			} else {
@@ -325,6 +324,11 @@ func (m *Manager) Run(ctx context.Context) {
 		}
 	}
 }
+
+func reportPassError(ctx context.Context, err error) bool {
+	return err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, errLease)
+}
+
 func enabled(c config.Cache) bool {
 	return !c.DisableSpeculation && c.Mode != "off" && ((c.PreloadEnabled && c.PreloadBudgetBytes > 0) || len(c.KeepWarmTitles) > 0)
 }

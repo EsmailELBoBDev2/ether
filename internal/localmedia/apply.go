@@ -237,10 +237,10 @@ func needsIdentify(rel, state, source string, key core.RatingKey, evidence strin
 // Only carry the facts identification and runtime review need across the
 // matching window.
 type identifyFile struct {
-	id, size, mtime int64
-	relPath, probe  string
-	kind            Kind
-	partContext     bool
+	id, size, mtime                 int64
+	relPath, probe                  string
+	kind                            Kind
+	secondary, factsOnly, stackPart bool
 }
 
 func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir string, arr map[string]identify.ArrInfo) ([]identifyFile, error) {
@@ -250,11 +250,8 @@ func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir st
 	}
 	// As in ListFilesInDir, sort after the directory seek. An SQL sort
 	// can make SQLite walk the whole root before it has statistics.
-	rows, err := s.db.QueryContext(ctx, `SELECT id,relpath,size,mtime,kind,probe,match_state,match_source,title_key,arr_evidence,
-		CASE WHEN match_source='arr' AND EXISTS (
-			SELECT 1 FROM local_file_parts p WHERE p.file_id=local_files.id AND p.ord>0
-		) THEN 1 ELSE 0 END
-		FROM local_files WHERE root_id=? AND dir=? AND missing_since=0 AND manual=0 AND unreadable=0`, rootID, normDir)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,relpath,size,mtime,kind,probe,match_state,match_source,title_key,arr_evidence,manual
+		FROM local_files WHERE root_id=? AND dir=? AND missing_since=0 AND unreadable=0`, rootID, normDir)
 	if err != nil {
 		return nil, err
 	}
@@ -263,16 +260,18 @@ func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir st
 	for rows.Next() {
 		var f identifyFile
 		var probe sql.NullString
-		var state string
-		var source, evidence string
+		var state, source, evidence string
 		var key core.RatingKey
-		var stack int
-		if err := rows.Scan(&f.id, &f.relPath, &f.size, &f.mtime, &f.kind, &probe, &state, &source, &key, &evidence, &stack); err != nil {
+		var manual int
+		if err := rows.Scan(&f.id, &f.relPath, &f.size, &f.mtime, &f.kind, &probe, &state, &source, &key, &evidence, &manual); err != nil {
 			return nil, err
 		}
-		// Secondary parts must be visible to the identifier on retry.
-		f.partContext = state == StateIgnored && (f.kind == KindVideo || f.kind == KindStrm)
-		if !f.partContext && stack == 0 && !needsIdentify(f.relPath, state, source, key, evidence, arr) {
+		if f.kind == KindVideo || f.kind == KindStrm {
+			_, _, f.stackPart = identify.StackPart(f.relPath)
+		}
+		f.secondary = state == StateIgnored
+		f.factsOnly = manual != 0 || !needsIdentify(f.relPath, state, source, key, evidence, arr)
+		if f.factsOnly && !f.stackPart {
 			continue
 		}
 		f.probe = probe.String
@@ -776,11 +775,11 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 	if err := s.replaceSidecarsTx(ctx, tx, f.ID, p.Sidecars); err != nil {
 		return err
 	}
-	if err := s.replacePartsTx(ctx, tx, root, f, p.Parts); err != nil {
+	if err := s.replacePartsTx(ctx, tx, root, f, p.Parts, touched); err != nil {
 		return err
 	}
-	if f.Manual {
-		return nil // a manual match sticks to the file; proposals never move it
+	if f.Manual || p.stackFactsOnly {
+		return nil // retain the existing match when only stack membership changed
 	}
 	arr := p.Source == "arr"
 	if f.MatchSource == "arr" && (f.MatchState == StateMatched || f.MatchState == StateNeedsLook) {
@@ -953,7 +952,11 @@ func (s *Service) replaceSidecarsTx(ctx context.Context, tx *sql.Tx, fileID int6
 	return err
 }
 
-func (s *Service) replacePartsTx(ctx context.Context, tx *sql.Tx, root Root, f File, parts []string) error {
+func (s *Service) replacePartsTx(ctx context.Context, tx *sql.Tx, root Root, f File, parts []string, touched *bool) error {
+	parts, err := retainedStackParts(ctx, tx, f, parts)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM local_file_parts WHERE file_id=?`, f.ID); err != nil {
 		return err
 	}
@@ -966,14 +969,28 @@ func (s *Service) replacePartsTx(ctx context.Context, tx *sql.Tx, root Root, f F
 			f.ID, i, rel); err != nil {
 			return err
 		}
-		// Stacked parts after the first are not titles of their own.
-		if rel != f.RelPath {
-			if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='ignored', updated_at=?
-				WHERE root_id=? AND relpath=? AND manual=0 AND match_state<>'matched'`,
-				s.now().Unix(), root.ID, rel); err != nil {
-				return err
-			}
+		if rel == f.RelPath {
+			continue
 		}
+		member, ok, err := s.getFileByPathTx(ctx, tx, root.ID, rel)
+		if err != nil {
+			return err
+		}
+		if !ok || member.Manual || member.MatchState == StateIgnored {
+			continue
+		}
+		// Retire any independently indexed release in the same transaction
+		// that publishes the stack.
+		if err := s.clearMatchTx(ctx, tx, member, root.LibraryID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM local_file_parts WHERE file_id=?`, member.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='ignored' WHERE id=?`, member.ID); err != nil {
+			return err
+		}
+		*touched = *touched || member.TitleKey != 0
 	}
 	return nil
 }

@@ -267,6 +267,7 @@ type broadcast struct {
 	opening              map[string]bool
 	openingAt            map[string]time.Time
 	retry                map[string]time.Time
+	nextRetrySweep       time.Time
 	lastFrame            transcode.RawFrame
 	freshAt              time.Time
 	fade                 pcmFade
@@ -1009,6 +1010,17 @@ func (b *broadcast) acceptFrame(f *transcode.RawFrame, ok bool) bool {
 }
 
 func (b *broadcast) step(now time.Time) bool {
+	// Slot IDs change with each airing. Sweep expired backoffs on the
+	// playout clock without walking the map on every frame.
+	if len(b.retry) > 0 && !now.Before(b.nextRetrySweep) {
+		for id, deadline := range b.retry {
+			if !now.Before(deadline) {
+				delete(b.retry, id)
+			}
+		}
+		b.nextRetrySweep = now.Add(5 * time.Second)
+	}
+
 	b.waitingProgramme = false
 	b.burstReady = false
 	fresh := false

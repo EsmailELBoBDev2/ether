@@ -156,10 +156,15 @@ func (c client) imageSubtitleWindow(track frontend.StreamInfo) string {
 	return ""
 }
 
+func (c client) usesEmbeddedSubtitles(path object) bool {
+	return path["transport"] == "file" && (path["original"] == true ||
+		(c.ImageSubtitleWindowFormats != nil && path["kind"] == "direct"))
+}
+
 // Embedded track changes on the original file are local to the player.
 // Carry the current bitmap selection when opening a converted path.
 func (s *playSession) selectedEmbeddedImageSubtitle(path object) *int {
-	if s.client.ImageSubtitleWindowFormats == nil || path["original"] != true {
+	if s.client.ImageSubtitleWindowFormats == nil || !s.client.usesEmbeddedSubtitles(path) {
 		return nil
 	}
 	id, _ := s.plan["selectedSubtitleTrackId"].(string)
@@ -224,7 +229,7 @@ func (i *instance) refreshTrackDelivery(ctx context.Context, access frontend.Ses
 	}
 	paths, _ := s.plan["paths"].([]object)
 	path := selectedPlaybackPath(s.plan, paths)
-	original := path["original"] == true && s.client.ImageSubtitleWindowFormats != nil
+	original := s.client.ImageSubtitleWindowFormats != nil && s.client.usesEmbeddedSubtitles(path)
 	d := frontend.Decision{AudioCopy: true, AudioStream: -1}
 	if original {
 		// The broker has no encoder decision when it serves the original file.

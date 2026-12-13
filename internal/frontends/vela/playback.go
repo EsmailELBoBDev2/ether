@@ -458,7 +458,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	if subtitleSet {
 		selectedSubIndex = options.SubtitleStream
 	}
-	audio, subs, selectedAudio, selectedSub := i.playbackTracks(r.Context(), i.access(r, v), s.ID, plan.Media, plan.Decision, selectedSubIndex, original, b.Client, canBurn)
+	audio, subs, selectedAudio, selectedSub := i.playbackTracks(r.Context(), i.access(r, v), s.ID, plan.Media, plan.Decision, selectedSubIndex, b.Client.usesEmbeddedSubtitles(path), b.Client, canBurn)
 	tracksReady := time.Now()
 	p := object{"sessionId": s.ID, "revision": uint64(1), "sourceGeneration": uint64(1), "seekGeneration": uint64(1), "state": "ready", "positionSeconds": pos.Seconds(), "durationSeconds": plan.Media.Duration.Seconds(), "paths": []object{path}, "selectedPathId": "primary", "audioTracks": audio, "subtitleTracks": subs, "selectedSubtitleTrackId": selectedSub, "chapters": chapters(plan.Media), "fallback": object{"state": "unsupported"}}
 	if audioOnly {
@@ -1131,7 +1131,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		previousDelivery := subtitleDelivery(s.plan, previousID)
 		previousBitmap := previousDelivery["format"] == "pgs" || previousDelivery["format"] == "vobsub"
 		sidecarOnly := previousDelivery["kind"] != "burn-in" && (externalImage || (previousBitmap && sub != nil && *sub < 0))
-		if audio == nil && (sidecarOnly || (localSubtitle && currentPath["original"] == true && currentPath["transport"] == "file")) {
+		if audio == nil && (sidecarOnly || (localSubtitle && s.client.usesEmbeddedSubtitles(currentPath))) {
 			if s.plan["selectedSubtitleTrackId"] != subID {
 				s.plan["selectedSubtitleTrackId"] = subID
 				// Fence observations from before the track change without
@@ -1359,7 +1359,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		var markers []object
 		markerItem := s.item
 		if !s.port(w, func() {
-			audioTracks, subtitleTracks, selectedAudio, selectedSub = i.playbackTracks(r.Context(), i.access(r, v), id, plan.Media, plan.Decision, plan.SubtitleStream(), original, client, canBurn)
+			audioTracks, subtitleTracks, selectedAudio, selectedSub = i.playbackTracks(r.Context(), i.access(r, v), id, plan.Media, plan.Decision, plan.SubtitleStream(), client.usesEmbeddedSubtitles(path), client, canBurn)
 			if !audioOnly {
 				markers = i.skipMarkers(r.Context(), markerItem, plan.Media, s.client.Features.RecapPreviewMarkers)
 			}
@@ -1580,7 +1580,7 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 	s.seek++
 	s.resetTrickplayForSourceLocked()
 	s.plan["fallback"] = object{"state": "idle"}
-	if format == frontend.StreamHLS || (path["original"] == true && s.client.ImageSubtitleWindowFormats != nil) {
+	if format == frontend.StreamHLS || (s.client.ImageSubtitleWindowFormats != nil && s.client.usesEmbeddedSubtitles(path)) {
 		if !s.portSnapshot(w, func(copy *playSession) { i.refreshTrackDelivery(r.Context(), i.access(r, v), id, copy) }) {
 			return false, nil
 		}

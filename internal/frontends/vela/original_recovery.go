@@ -58,7 +58,7 @@ func (i *instance) pollOriginalRecovery(ctx context.Context, v *frontend.Viewer,
 			path["originalVideo"] = facts
 		}
 	}
-	audio, subtitles, selectedAudio, selectedSub := i.playbackTracks(ctx, access, id, state.Media, state.Decision, state.Decision.SubtitleStream, original, client, false)
+	audio, subtitles, selectedAudio, selectedSub := i.playbackTracks(ctx, access, id, state.Media, state.Decision, state.Decision.SubtitleStream, client.usesEmbeddedSubtitles(path), client, false)
 	markers := i.skipMarkers(ctx, item, state.Media, recapPreview)
 	if active.autoReason != "" && active.release.ID != state.ReleaseID {
 		active.autoReason = frontend.AutoSourceSelection

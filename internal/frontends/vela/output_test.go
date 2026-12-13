@@ -360,7 +360,8 @@ func TestVelaImageSubtitleWindowFormats(t *testing.T) {
 			if d.Kind != core.DecisionDirectPlay {
 				t.Fatalf("expected direct play, got %+v", d)
 			}
-			_, tracks, _, _ := i.playbackTracks(ctx, frontend.SessionAccess{}, "s", media, d, pgs.Index, true, c, true)
+			path := object{"kind": "direct", "transport": "file"}
+			_, tracks, _, _ := i.playbackTracks(ctx, frontend.SessionAccess{}, "s", media, d, pgs.Index, c.usesEmbeddedSubtitles(path), c, true)
 			if len(tracks) != 1 || tracks[0]["delivery"].(object)["kind"] != tc.original {
 				t.Fatalf("original: got %v, want %s", tracks, tc.original)
 			}

@@ -128,11 +128,7 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 		// A cold numeric offset is relative to the filtered order. Use the
 		// same indexed scope as Browse and read just its two boundary keys.
 		isPG := store.DialectOf(s.db) == store.Postgres
-		valueColumn := "r." + col
-		if col == "updated_at" {
-			valueColumn = "i." + col
-		}
-		querySQL, queryArgs = plan.pageSQLAndArgs(isPG, "r.item_ref,"+valueColumn, pageWhere, pageArgs, browseOrderBy(col, desc), 2, n-1)
+		querySQL, queryArgs = plan.pageSQLAndArgs(isPG, "r.item_ref,r."+col, pageWhere, pageArgs, browseOrderBy(col, desc), 2, n-1)
 	}
 	rows, err := s.db.QueryContext(ctx, querySQL, queryArgs...)
 	if err != nil {

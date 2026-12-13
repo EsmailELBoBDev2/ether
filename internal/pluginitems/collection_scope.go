@@ -181,11 +181,11 @@ func (s *Service) ReplaceCollectionPicksTx(ctx context.Context, tx *sql.Tx, id i
 		}
 		from := collectionItemJoin(isPG, "("+refs+") r")
 		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_items
-			(collection_id,item_ref,source_ref,part_key,part_title,library_id,level,parent_ref,sort_title,added_at,released,year,rating,idx,rating_level,live)
+			(collection_id,item_ref,source_ref,part_key,part_title,library_id,level,parent_ref,sort_title,added_at,released,year,rating,idx,rating_level,live,updated_at)
 			SELECT ?,CASE WHEN r.part_key=0 THEN i.item_ref ELSE CAST(r.part_key AS TEXT) END,
 			  i.item_ref,r.part_key,r.part_title,i.library_id,i.level,i.parent_ref,
 			  CASE WHEN r.part_key=0 THEN i.sort_title ELSE r.part_sort END,
-			  i.added_at,i.released,i.year,i.rating,CASE WHEN r.part_key=0 THEN i.idx ELSE r.part_index END,i.rating_level,1 FROM `+from+
+			  i.added_at,i.released,i.year,i.rating,CASE WHEN r.part_key=0 THEN i.idx ELSE r.part_index END,i.rating_level,1,i.updated_at FROM `+from+
 			` WHERE TRUE ON CONFLICT(collection_id,item_ref) DO NOTHING`, id, string(raw)); err != nil {
 			return err
 		}
@@ -292,8 +292,8 @@ func collectionIndexTable(isPG bool, orderBy string) string {
 			fields := strings.Fields(orderBy)
 			column := strings.TrimPrefix(fields[0], "i.")
 			index = "plugin_collection_" + column + "_asc"
-			if column == "released" && fields[1] == "DESC," {
-				index = "plugin_collection_released_desc"
+			if (column == "released" || column == "updated_at") && fields[1] == "DESC," {
+				index = "plugin_collection_" + column + "_desc"
 			}
 		}
 		from += " INDEXED BY " + index

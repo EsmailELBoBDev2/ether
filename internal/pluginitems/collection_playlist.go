@@ -172,7 +172,9 @@ func (s *Service) GrantedPlaylistOrderedPage(ctx context.Context, q BrowseQuery,
 		playlistColumn := "m.item_ref"
 		if ready {
 			from = "plugin_playlist_order m" + mJoin
-			sortExpr = "m." + col
+			if col != "updated_at" {
+				sortExpr = "m." + col
+			}
 			playlistColumn = "m.playlist_ref"
 		}
 		scope = playlistColumn + `=? AND EXISTS (
@@ -221,7 +223,7 @@ func (s *Service) GrantedPlaylistOrderedPage(ctx context.Context, q BrowseQuery,
 	}
 	statement := selectWord + "i.item_ref,m.position," + sortExpr + " AS order_value FROM " + from + " WHERE " + scope + " AND " + where +
 		" ORDER BY order_value " + dir + ",m.position " + dir + " LIMIT ?"
-	if ready && !useReverse && q.MaxContentRating != "" {
+	if ready && !useReverse && col != "updated_at" && q.MaxContentRating != "" {
 		cap := int(contentrating.EnforceLevelOf(q.MaxContentRating))
 		if cap <= 0 {
 			return GrantedPlaylistResult{}, nil

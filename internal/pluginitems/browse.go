@@ -203,10 +203,10 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 	if p.collectionID > 0 {
 		if strings.HasPrefix(orderBy, "i.updated_at ") {
 			where, args := collectionPredicate(p.collectionID, p.libraryID)
-			from := collectionIndexSource(isPG, "")
+			from := collectionIndexSource(isPG, orderBy)
 			return "SELECT " + collectionProjectedCols(cols) + " FROM " + from +
 					" WHERE " + where + " AND " + pageWhere + " ORDER BY " +
-					strings.Replace(orderBy, "i.item_ref", "r.item_ref", 1) + " LIMIT ? OFFSET ?",
+					strings.ReplaceAll(orderBy, "i.", "r.") + " LIMIT ? OFFSET ?",
 				append(append(args, pageArgs...), limitPlusOne, browseOffset(offsets))
 		}
 		from := collectionIndexSource(isPG, orderBy)
@@ -916,7 +916,7 @@ func (q BrowseQuery) browseKeyset(col, kind string, desc bool, cursor browseCurs
 		if desc {
 			op = "<"
 		}
-		return " AND (i.updated_at " + op + " ? OR (i.updated_at = ? AND r.item_ref > ?))", args
+		return " AND (r.updated_at " + op + "= ? AND (r.updated_at " + op + " ? OR r.item_ref > ?))", args
 	}
 	op := ">"
 	if desc {

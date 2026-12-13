@@ -249,7 +249,7 @@ func (i *instance) titleArtworkForShows(r *http.Request, v *frontend.Viewer, tok
 	titles := page
 	// The fallback poster keeps its series scope for authorization and signing.
 	for _, title := range titles {
-		if show := episodePosterShow(title, showKeys[title.Key]); show != 0 && !seen[show] {
+		if show := cardCoverParent(title, showKeys[title.Key]); show != 0 && !seen[show] {
 			seen[show] = true
 			page = append(page, frontend.Title{Key: show})
 		}
@@ -294,7 +294,7 @@ func (i *instance) titleArtworkForShows(r *http.Request, v *frontend.Viewer, tok
 	heroBackdrops, _ := r.Context().Value(heroBackdropsKey{}).(map[string]object)
 	for _, title := range titles {
 		images := byKey[title.Key]
-		series := byKey[episodePosterShow(title, showKeys[title.Key])]
+		series := byKey[cardCoverParent(title, showKeys[title.Key])]
 		for _, image := range titleCardArtwork(title, images, series) {
 			art[title.Key] = append(art[title.Key], grantedArtworkWire(image))
 		}
@@ -477,9 +477,14 @@ func (i *instance) resolveShowNames(r *http.Request, v *frontend.Viewer, ts []fr
 	return names
 }
 
-// episodePosterShow includes the resolved series in the signing batch so
-// episodes can fall back to its poster after their own art has been selected.
-func episodePosterShow(title frontend.Title, showKey frontend.RatingKey) frontend.RatingKey {
+// cardCoverParent adds the fallback cover owner to the artwork signing batch.
+func cardCoverParent(title frontend.Title, showKey frontend.RatingKey) frontend.RatingKey {
+	if track, ok := title.MusicTrack(); ok {
+		if track.CoverOwner != title.Key {
+			return track.CoverOwner
+		}
+		return 0
+	}
 	if title.LandscapeCard || title.Key.Kind() != frontend.KindEpisode && title.Type != frontend.TypeEpisode {
 		return 0
 	}
@@ -487,6 +492,11 @@ func episodePosterShow(title frontend.Title, showKey frontend.RatingKey) fronten
 }
 
 func titleCardArtwork(title frontend.Title, images, series []frontend.GrantedImage) []frontend.GrantedImage {
+	if track, ok := title.MusicTrack(); ok && track.CoverOwner != title.Key {
+		if cover := firstGrantedImage(series, frontend.ImagePoster, false); cover.Secret != "" {
+			images = append(append([]frontend.GrantedImage(nil), images...), cover)
+		}
+	}
 	if title.LandscapeCard {
 		return selectLandscapeCardArtwork(images)
 	}

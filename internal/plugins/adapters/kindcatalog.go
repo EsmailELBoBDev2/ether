@@ -2727,9 +2727,9 @@ func (c *KindCatalog) projectItems(ctx context.Context, rec pluginitems.KindReco
 				role = core.MediaRoleCollection
 			}
 			parents = append(parents, core.TitleParent{
-				Key:   entry.title.Key,
-				Title: entry.title.Title,
-				Role:  role,
+				Key: entry.title.Key, Title: entry.title.Title, Role: role,
+				Index: entry.title.ItemIndex, IndexDisplay: entry.title.IndexDisplay,
+				UpdatedAt: entry.title.UpdatedAt,
 			})
 			curID = entry.parentID
 		}
@@ -2863,7 +2863,7 @@ func (c *KindCatalog) projectItems(ctx context.Context, rec pluginitems.KindReco
 				}
 				// An episode under a season container takes that season's
 				// number and name, so apps do not label it "Season 0".
-				if t.Type == core.TypeEpisode && parent.Type == core.TypeSeason && parent.Key != root.Key {
+				if _, track := t.MusicTrack(); !track && t.Type == core.TypeEpisode && parent.Type == core.TypeSeason && parent.Key != root.Key {
 					if t.Season == 0 {
 						t.Season = parent.Season
 					}

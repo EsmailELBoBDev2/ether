@@ -33,8 +33,10 @@ func titleMediaWire(t frontend.Title) object {
 	if list {
 		media["list"] = "playlist"
 	}
-	idx := t.ItemIndex
-	if idx <= 0 {
+	idx, disc := t.ItemIndex, t.Disc
+	if track, ok := t.MusicTrack(); ok {
+		idx, disc = track.Position, track.Disc
+	} else if idx <= 0 {
 		switch t.Type {
 		case frontend.TypeEpisode:
 			if t.Episode > 0 {
@@ -52,8 +54,8 @@ func titleMediaWire(t frontend.Title) object {
 	if t.IndexDisplay != "" {
 		media["indexDisplay"] = t.IndexDisplay
 	}
-	if t.Disc > 0 {
-		media["disc"] = t.Disc
+	if disc > 0 {
+		media["disc"] = disc
 	}
 	if t.RecordingID != "" {
 		media["recordingId"] = t.RecordingID

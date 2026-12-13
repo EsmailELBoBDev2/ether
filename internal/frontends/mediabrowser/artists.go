@@ -296,53 +296,40 @@ func attachMusicArtistCredits(m map[string]any, t frontend.Title) {
 			}
 		}
 	}
-	names := []string{}
-	items := []map[string]any{}
-	seen := map[string]bool{}
-	addArtist := func(rawName, id string, tmdb int64) {
-		name := strings.TrimSpace(rawName)
-		if name == "" {
-			return
-		}
-		low := strings.ToLower(name)
-		if seen[low] {
-			return
-		}
-		seen[low] = true
-		if id == "" {
-			if pid := parentIDs[low]; pid != "" {
-				id = pid
-			} else if tmdb > 0 {
-				id = frontend.FacetID("person", strconv.FormatInt(tmdb, 10))
-			} else {
-				id = frontend.FacetID("person", low)
+	format := func(credits []frontend.MediaCredit) ([]string, []map[string]any) {
+		names := []string{}
+		items := []map[string]any{}
+		seen := map[string]bool{}
+		for _, c := range credits {
+			name := strings.TrimSpace(c.Name)
+			low := strings.ToLower(name)
+			if name == "" || seen[low] {
+				continue
 			}
-		}
-		names = append(names, name)
-		items = append(items, map[string]any{"Name": name, "Id": id})
-	}
-	for _, p := range t.Cast {
-		addArtist(p.Name, p.ID, p.TMDB)
-	}
-	for _, c := range t.MediaCredits {
-		switch strings.ToLower(strings.TrimSpace(c.Role)) {
-		case "", "artist", "albumartist", "album_artist", "performer":
-			addArtist(c.Name, c.PersonID, c.TMDB)
-		}
-	}
-	for _, p := range t.MediaParents {
-		if p.Role == frontend.MediaRoleArtist {
-			id := ""
-			if p.Key != 0 {
-				id = ids.RatingKeyGUID(p.Key)
+			seen[low] = true
+			id := c.PersonID
+			if id == "" {
+				switch {
+				case parentIDs[low] != "":
+					id = parentIDs[low]
+				case c.TMDB > 0:
+					id = frontend.FacetID("person", strconv.FormatInt(c.TMDB, 10))
+				default:
+					id = frontend.FacetID("person", low)
+				}
 			}
-			addArtist(p.Title, id, 0)
+			names = append(names, name)
+			items = append(items, map[string]any{"Name": name, "Id": id})
 		}
+		return names, items
 	}
-	if len(names) > 0 {
-		m["AlbumArtist"] = names[0]
+	performers, albumArtists := t.MusicArtists()
+	names, performerItems := format(performers)
+	albumNames, albumItems := format(albumArtists)
+	if len(albumNames) > 0 {
+		m["AlbumArtist"] = albumNames[0]
 	}
 	m["Artists"] = names
-	m["AlbumArtists"] = items
-	m["ArtistItems"] = items
+	m["AlbumArtists"] = albumItems
+	m["ArtistItems"] = performerItems
 }

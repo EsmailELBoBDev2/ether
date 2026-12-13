@@ -472,12 +472,17 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		// show's slug and content rating are carried over.
 		m.Index = model.Ptr(t.Episode)
 		parentIdx := t.Season
-		if t.Key.IsPluginKey() && parentIdx == 0 && t.Disc > 0 {
+		season := titleParent(t)
+		showKey := titleShow(t)
+		track, isTrack := t.MusicTrack()
+		if isTrack {
+			m.Index = model.Ptr(track.Position)
+			parentIdx = track.Disc
+			season, showKey = track.Album.Key, track.Artist.Key
+		} else if t.Key.IsPluginKey() && parentIdx == 0 && t.Disc > 0 {
 			parentIdx = t.Disc
 		}
 		m.ParentIndex = model.Ptr(parentIdx)
-		season := titleParent(t)
-		showKey := titleShow(t)
 		if season != 0 {
 			m.ParentRatingKey = season.String()
 			m.ParentGUID = localAgentGUID(season)
@@ -486,7 +491,15 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 			}
 			m.ParentKey = "/library/metadata/" + season.String()
 			m.ParentThumb = "/library/metadata/" + season.String() + "/thumb/" + imageStamp(t)
-			if t.Key.IsPluginKey() && m.Thumb == "" {
+			if isTrack {
+				album := frontend.Title{Key: track.Album.Key, UpdatedAt: track.Album.UpdatedAt}
+				stamp := s.ownerArtworkVersion(&album, frontend.ImagePoster)
+				if stamp == "" {
+					stamp = imageStamp(&album)
+				}
+				m.ParentThumb = m.ParentKey + "/thumb/" + stamp
+			}
+			if isTrack && track.CoverOwner == track.Album.Key || !isTrack && t.Key.IsPluginKey() && m.Thumb == "" {
 				m.Thumb = m.ParentThumb
 			}
 		}
@@ -498,6 +511,9 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		} else {
 			m.ParentTitle = seasonTitle(t)
 		}
+		if isTrack {
+			m.ParentTitle = track.Album.Title
+		}
 		if showKey != 0 {
 			m.GrandparentRatingKey = showKey.String()
 			if t.Key.IsPluginKey() {
@@ -507,6 +523,9 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 			}
 			m.GrandparentKey = "/library/metadata/" + showKey.String()
 			m.GrandparentTitle = t.ShowTitle
+			if isTrack {
+				m.GrandparentTitle = track.Artist.Title
+			}
 			m.GrandparentThumb = "/library/metadata/" + showKey.String() + "/thumb/" + s.posterStamp(imageStamp(t))
 			m.GrandparentArt = "/library/metadata/" + showKey.String() + "/art/" + imageStamp(t)
 			if m.Art == "" {
@@ -618,6 +637,9 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 	// PMS sends Image (and, for movies and shows, UltraBlurColors) on
 	// every item, in listings and hubs as well as detail pages.
 	m.Image = s.imageTags(t, show, thumbStamp, artStamp)
+	if _, isTrack := t.MusicTrack(); isTrack && m.Thumb != "" {
+		m.Image = append([]model.Image{{Alt: t.Title, Type: "coverPoster", URL: m.Thumb}}, m.Image...)
+	}
 	if ultraBlurType(t.Type) {
 		m.UltraBlurColors = s.ultraBlurFor(t.Key, t.BackdropPath)
 	}
@@ -705,6 +727,15 @@ func (s *Server) imageTags(t *frontend.Title, show *frontend.Title, thumbStamp, 
 		artStamp = imageStamp(t)
 	}
 	var out []model.Image
+	if _, track := t.MusicTrack(); track {
+		if a := s.stampedArtURL(t, artStamp); a != "" {
+			out = append(out, img("background", a))
+		}
+		if t.LogoPath != "" {
+			out = append(out, img("clearLogo", "/library/metadata/"+t.Key.String()+"/clearLogo/"+imageStamp(t)))
+		}
+		return out
+	}
 	switch t.Type {
 	case frontend.TypeSeason, frontend.TypeEpisode:
 		showKey := t.ShowKey

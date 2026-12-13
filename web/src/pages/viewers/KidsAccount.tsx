@@ -199,6 +199,15 @@ export function ContentGuideRows({
           } />
         </>
       ) : null}
+      <div className="flex items-center justify-between gap-3 border-t border-border px-3 py-2 text-xs text-fg-muted">
+        <span>{t("Powered by the installed Parents Guide plugin.")}</span>
+        <Link
+          className="shrink-0 text-accent hover:underline"
+          to="/plugins/installed?plugin=community.parentsguide"
+        >
+          {t("Manage plugin")}
+        </Link>
+      </div>
     </div>
   );
 }
@@ -1123,3 +1132,4 @@ export function WatchToday({ viewerId, name }: { viewerId: number; name: string 
     </DashboardPanel>
   );
 }
+

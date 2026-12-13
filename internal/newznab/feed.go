@@ -108,10 +108,10 @@ func (c *Client) recent(ctx context.Context, offset, limit int) ([]core.Release,
 		return nil, err
 	}
 	cats := supportedCategories(recentCategories(cfg), caps)
-	if animeOnly(cfg, caps) || len(cats) == 0 {
+	if !caps.allowsMode("search") || animeOnly(cfg, caps) || len(cats) == 0 {
 		return nil, nil
 	}
-	q := url.Values{"t": {"search"}, "extended": {"1"}, "limit": {strconv.Itoa(min(100, max(1, limit)))}, "cat": {joinCats(cats)}, "offset": {strconv.Itoa(max(0, offset))}}
+	q := url.Values{"t": {"search"}, "extended": {"1"}, "limit": {strconv.Itoa(caps.maxResults(min(100, max(1, limit))))}, "cat": {joinCats(cats)}, "offset": {strconv.Itoa(max(0, offset))}}
 	rs, err := c.doSearch(ctx, q, c.clientIdentity(), config.IdentityMediaAny)
 	if err == nil && offset == 0 && len(rs) > 0 {
 		c.cachePut(ctx, c.indexerID()+"|feed|"+searchIdentity(cfg), rs)

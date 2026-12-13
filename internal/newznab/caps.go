@@ -13,10 +13,13 @@ type Caps struct {
 	ServerType      string   `json:"serverType,omitempty"`
 	LimitDefault    int      `json:"limitDefault,omitempty"`
 	LimitMax        int      `json:"limitMax,omitempty"`
+	SearchDisabled  bool     `json:"searchDisabled,omitempty"`
 	SearchAvail     bool     `json:"searchAvailable"`
 	SearchParams    []string `json:"searchParams,omitempty"`
+	MovieDisabled   bool     `json:"movieSearchDisabled,omitempty"`
 	MovieAvail      bool     `json:"movieSearchAvailable"`
 	MovieParams     []string `json:"movieParams,omitempty"`
+	TVDisabled      bool     `json:"tvSearchDisabled,omitempty"`
 	TVAvail         bool     `json:"tvSearchAvailable"`
 	TVParams        []string `json:"tvParams,omitempty"`
 	Categories      []int    `json:"categories,omitempty"`
@@ -68,6 +71,9 @@ func parseCaps(body []byte) (*Caps, error) {
 		return nil, errInvalidCaps
 	}
 	yes := func(s string) bool { return strings.EqualFold(s, "yes") || s == "1" }
+	no := func(s string) bool {
+		return strings.EqualFold(strings.TrimSpace(s), "no") || strings.TrimSpace(s) == "0"
+	}
 	split := func(s string) []string {
 		if s == "" {
 			return nil
@@ -80,7 +86,10 @@ func parseCaps(body []byte) (*Caps, error) {
 	}
 	c := &Caps{
 		ServerTitle: x.Server.Title, ServerType: x.Server.Type,
-		SearchAvail: yes(x.Searching.Search.Available), SearchParams: split(x.Searching.Search.Params),
+		SearchDisabled: no(x.Searching.Search.Available),
+		MovieDisabled:  no(x.Searching.Movie.Available),
+		TVDisabled:     no(x.Searching.TV.Available),
+		SearchAvail:    yes(x.Searching.Search.Available), SearchParams: split(x.Searching.Search.Params),
 		MovieAvail: yes(x.Searching.Movie.Available), MovieParams: split(x.Searching.Movie.Params),
 		TVAvail: yes(x.Searching.TV.Available), TVParams: split(x.Searching.TV.Params),
 	}
@@ -113,4 +122,36 @@ func hasParam(params []string, p string) bool {
 		}
 	}
 	return false
+}
+
+// maxResults clamps requests only when the indexer reported a positive maximum.
+func (c *Caps) maxResults(requested int) int {
+	if c != nil && c.LimitMax > 0 {
+		return min(c.LimitMax, requested)
+	}
+	return requested
+}
+
+func (c *Caps) allowsMode(mode string) bool {
+	if c == nil {
+		return true
+	}
+	switch mode {
+	case "search":
+		return !c.SearchDisabled
+	case "tvsearch":
+		return !c.TVDisabled
+	case "movie":
+		return !c.MovieDisabled
+	default:
+		return true
+	}
+}
+
+func (c *Caps) allowsTVParam(param string) bool {
+	return c == nil || (!c.TVDisabled && (!c.TVAvail || hasParam(c.TVParams, param)))
+}
+
+func (c *Caps) allowsMovieParam(param string) bool {
+	return c == nil || (!c.MovieDisabled && (!c.MovieAvail || hasParam(c.MovieParams, param)))
 }

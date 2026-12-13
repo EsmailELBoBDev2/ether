@@ -1306,22 +1306,26 @@ func (s *Service) upsertValidated(ctx context.Context, a *plextv.Account, owner 
 		return 0, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `
-INSERT INTO auth_users (plex_id, uuid, username, title, email, thumb, is_home, restricted, active, origin, created_at, updated_at)
-SELECT CAST(? AS BIGINT), ?, ?, ?, ?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), 1, ?, CAST(? AS BIGINT), CAST(? AS BIGINT)
+	explicitTitle := strings.TrimSpace(a.FriendlyName)
+	if explicitTitle == "" {
+		explicitTitle = a.Title
+	}
+	p := normalizePlexProfile(a.ID, a.UUID, a.Username, explicitTitle, a.Email, a.Thumb)
+	var display string
+	err = tx.QueryRowContext(ctx, `
+INSERT INTO auth_users (plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, origin, created_at, updated_at)
+SELECT CAST(? AS BIGINT), ?, ?, ?, CAST(? AS INTEGER), ?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), 1, ?, CAST(? AS BIGINT), CAST(? AS BIGINT)
 WHERE EXISTS (SELECT 1 FROM auth_users WHERE is_owner=1 AND plex_id=?)
-ON CONFLICT(plex_id) DO UPDATE SET uuid=excluded.uuid, username=excluded.username, title=excluded.title,
-	email=excluded.email, thumb=excluded.thumb, updated_at=excluded.updated_at`,
-		a.ID, a.UUID, a.Username, a.DisplayName(), a.Email, a.Thumb, store.BoolInt(a.Home), store.BoolInt(a.Restricted), originValidated, now, now, owner)
+ON CONFLICT(plex_id) DO UPDATE SET `+mergePlexProfileSQL+`updated_at=excluded.updated_at
+RETURNING title`,
+		a.ID, p.uuid, p.username, p.title, p.titleDerived, p.email, p.thumb, store.BoolInt(a.Home), store.BoolInt(a.Restricted), originValidated, now, now, owner).Scan(&display)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, core.ErrUnauthorized
+	}
 	if err != nil {
 		return 0, fmt.Errorf("auth: save user: %w", err)
 	}
-	if n, err := result.RowsAffected(); err != nil {
-		return 0, err
-	} else if n == 0 {
-		return 0, core.ErrUnauthorized
-	}
-	if err := upsertPlexLink(ctx, tx, a.ID, a.DisplayName(), now); err != nil {
+	if err := upsertPlexLink(ctx, tx, a.ID, display, now); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1445,6 +1449,7 @@ ON CONFLICT(plex_id) DO UPDATE SET
 	uuid=CASE WHEN excluded.uuid<>'' THEN excluded.uuid ELSE auth_users.uuid END,
 	username=CASE WHEN excluded.username<>'' THEN excluded.username ELSE auth_users.username END,
 	title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE auth_users.title END,
+	plex_title_derived=CASE WHEN excluded.title<>'' THEN 0 ELSE auth_users.plex_title_derived END,
 	email=CASE WHEN excluded.email<>'' THEN excluded.email ELSE auth_users.email END,
 	thumb=CASE WHEN excluded.thumb<>'' THEN excluded.thumb ELSE auth_users.thumb END,
 	is_owner=1, active=1, owner_enabled=1, plex_shared=1, origin='owner', updated_at=excluded.updated_at
@@ -1487,24 +1492,11 @@ func (s *Service) EnsurePlexFriend(ctx context.Context, u plextv.SharedUser) (in
 	if u.PlexID <= 0 {
 		return 0, errors.New("auth: plex user ID required")
 	}
-	uuid := strings.TrimSpace(u.UUID)
-	username := strings.TrimSpace(u.Username)
-	email := strings.TrimSpace(u.Email)
-	thumb := strings.TrimSpace(u.Thumb)
 	title := strings.TrimSpace(u.Title)
 	if title == "" {
-		title = strings.TrimSpace(u.FriendlyName)
+		title = u.FriendlyName
 	}
-	display := title
-	if display == "" {
-		display = username
-	}
-	if display == "" {
-		display = email
-	}
-	if display == "" {
-		display = strconv.FormatInt(u.PlexID, 10)
-	}
+	p := normalizePlexProfile(u.PlexID, u.UUID, u.Username, title, u.Email, u.Thumb)
 	s.membershipMu.Lock()
 	defer s.membershipMu.Unlock()
 	now := s.o.Now().Unix()
@@ -1514,22 +1506,18 @@ func (s *Service) EnsurePlexFriend(ctx context.Context, u plextv.SharedUser) (in
 	}
 	defer tx.Rollback()
 	var uid int64
+	var display string
 	if err := tx.QueryRowContext(ctx, `
-INSERT INTO auth_users (plex_id, uuid, username, title, email, thumb, is_home, restricted, active, plex_shared, origin, plex_sections, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'friend', '[]', ?, ?)
-ON CONFLICT(plex_id) DO UPDATE SET
-	uuid=CASE WHEN excluded.uuid<>'' THEN excluded.uuid ELSE auth_users.uuid END,
-	username=CASE WHEN excluded.username<>'' THEN excluded.username ELSE auth_users.username END,
-	title=CASE WHEN CAST(? AS TEXT)<>'' THEN CAST(? AS TEXT) ELSE auth_users.title END,
-	email=CASE WHEN excluded.email<>'' THEN excluded.email ELSE auth_users.email END,
-	thumb=CASE WHEN excluded.thumb<>'' THEN excluded.thumb ELSE auth_users.thumb END,
+INSERT INTO auth_users (plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, plex_shared, origin, plex_sections, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'friend', '[]', ?, ?)
+ON CONFLICT(plex_id) DO UPDATE SET `+mergePlexProfileSQL+`
 	is_home=CASE WHEN excluded.is_home=1 THEN 1 ELSE auth_users.is_home END,
 	restricted=CASE WHEN excluded.restricted=1 THEN 1 ELSE auth_users.restricted END,
 	origin=CASE WHEN auth_users.origin='owner' THEN auth_users.origin ELSE 'friend' END,
 	updated_at=excluded.updated_at
 WHERE auth_users.origin<>'dlna_guest'
-RETURNING id`,
-		u.PlexID, uuid, username, display, email, thumb, store.BoolInt(u.Home), store.BoolInt(u.Restricted), now, now, title, title).Scan(&uid); err != nil {
+RETURNING id, title`,
+		u.PlexID, p.uuid, p.username, p.title, p.titleDerived, p.email, p.thumb, store.BoolInt(u.Home), store.BoolInt(u.Restricted), now, now).Scan(&uid, &display); err != nil {
 		return 0, fmt.Errorf("auth: ensure plex friend %d: %w", u.PlexID, err)
 	}
 	if err := upsertPlexLink(ctx, tx, u.PlexID, display, now); err != nil {
@@ -1568,31 +1556,46 @@ func (s *Service) SyncFriends(ctx context.Context, friends []plextv.Friend) erro
 	if _, err := tx.ExecContext(ctx, `DELETE FROM auth_tokens WHERE source=?`, sourceFriend); err != nil {
 		return err
 	}
-	// Snapshot existing friends so newly joined and deactivated viewers can be
-	// reported after the transaction commits.
-	priorUsers := map[int64]string{}
-	s.mu.RLock()
-	for id, r := range s.users {
-		name := r.Username
-		if name == "" {
-			name = r.Title
-		}
-		priorUsers[id] = name
+	// Read the previous share state under the membership transaction. The
+	// in-memory snapshot may lag another node's last sync.
+	type priorFriend struct {
+		name   string
+		shared bool
 	}
-	s.mu.RUnlock()
+	priorUsers := map[int64]priorFriend{}
+	rows, err := tx.QueryContext(ctx, `SELECT id, username, title, plex_shared
+		FROM auth_users WHERE is_owner=0 AND plex_id IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id int64
+		var username, title string
+		var shared int
+		if err := rows.Scan(&id, &username, &title, &shared); err != nil {
+			rows.Close()
+			return err
+		}
+		priorUsers[id] = priorFriend{name: plexViewerLabel(username, title, ""), shared: shared == 1}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 
 	// Upsert in plex id order so concurrent syncs on different nodes take
 	// row locks in the same order.
 	friends = append([]plextv.Friend(nil), friends...)
 	sort.SliceStable(friends, func(i, j int) bool { return friends[i].PlexID < friends[j].PlexID })
-	keep := map[int64]bool{}
-	type joinedFriend struct {
-		id   int64
-		name string
-		role string
+	lastProfile := make(map[int64]int, len(friends))
+	for n, f := range friends {
+		if !f.Owned {
+			lastProfile[f.PlexID] = n
+		}
 	}
-	var joined []joinedFriend
-	for _, f := range friends {
+	keep := map[int64]bool{}
+	var joined []ViewerEvent
+	for n, f := range friends {
 		var uid int64
 		switch {
 		case f.Owned:
@@ -1603,44 +1606,42 @@ func (s *Service) SyncFriends(ctx context.Context, friends []plextv.Friend) erro
 		case f.PlexID == 0:
 			continue
 		default:
+			p := normalizePlexProfile(f.PlexID, f.UUID, f.Username, f.Title, f.Email, f.Thumb)
+			pending := friends[lastProfile[f.PlexID]].Pending
+			var username, title string
+			var shared, owner, home int
 			secs, _ := json.Marshal(sectionIDs(f.Sections, f.AllLibs))
 			if err := tx.QueryRowContext(ctx, `
-INSERT INTO auth_users (plex_id, uuid, username, title, email, thumb, is_home, restricted, active, plex_shared, origin, plex_sections, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'friend', ?, ?, ?)
-ON CONFLICT(plex_id) DO UPDATE SET
-	uuid=CASE WHEN excluded.uuid<>'' THEN excluded.uuid ELSE auth_users.uuid END,
-	username=CASE WHEN excluded.username<>'' THEN excluded.username ELSE auth_users.username END,
-	title=CASE WHEN CAST(? AS TEXT)<>'' THEN CAST(? AS TEXT) ELSE auth_users.title END,
-	email=CASE WHEN excluded.email<>'' THEN excluded.email ELSE auth_users.email END,
-	thumb=CASE WHEN excluded.thumb<>'' THEN excluded.thumb ELSE auth_users.thumb END,
+INSERT INTO auth_users (plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, plex_shared, origin, plex_sections, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'friend', ?, ?, ?)
+ON CONFLICT(plex_id) DO UPDATE SET `+mergePlexProfileSQL+`
 	is_home=excluded.is_home, restricted=excluded.restricted,
 	plex_shared=CASE WHEN auth_users.is_owner=1 THEN 1 ELSE excluded.active END,
  active=CASE WHEN auth_users.is_owner=1 THEN 1 WHEN auth_users.owner_enabled=1 THEN excluded.active ELSE 0 END,
 	origin=CASE WHEN auth_users.origin='owner' THEN auth_users.origin ELSE 'friend' END,
 	plex_sections=excluded.plex_sections, updated_at=excluded.updated_at
 WHERE auth_users.origin<>'dlna_guest'
-RETURNING id`,
-				f.PlexID, f.UUID, f.Username, f.DisplayName(), f.Email, f.Thumb, store.BoolInt(f.Home), store.BoolInt(f.Restricted),
-				store.BoolInt(!f.Pending), store.BoolInt(!f.Pending), string(secs), now, now, f.Title, f.Title).Scan(&uid); err != nil {
+RETURNING id, username, title, plex_shared, is_owner, is_home`,
+				f.PlexID, p.uuid, p.username, p.title, p.titleDerived, p.email, p.thumb, store.BoolInt(f.Home), store.BoolInt(f.Restricted),
+				store.BoolInt(!pending), store.BoolInt(!pending), string(secs), now, now).Scan(&uid, &username, &title, &shared, &owner, &home); err != nil {
 				return fmt.Errorf("auth: save friend %d: %w", f.PlexID, err)
 			}
-			if !f.Pending {
-				if err := upsertPlexLink(ctx, tx, f.PlexID, f.DisplayName(), now); err != nil {
+			if n == lastProfile[f.PlexID] && !pending {
+				if err := upsertPlexLink(ctx, tx, f.PlexID, title, now); err != nil {
 					return err
 				}
-				if _, existed := priorUsers[uid]; !existed {
+				if owner == 0 && shared == 1 && !priorUsers[uid].shared {
 					role := "friend"
-					if f.Home {
+					if home == 1 {
 						role = "home"
 					}
-					name := f.Username
-					if name == "" {
-						name = f.DisplayName()
-					}
-					joined = append(joined, joinedFriend{id: uid, name: name, role: role})
+					joined = append(joined, ViewerEvent{
+						Kind: "joined", ViewerID: uid, Username: plexViewerLabel(username, title, ""),
+						Role: role, Source: "plex",
+					})
 				}
 			}
-			if f.Pending {
+			if pending || f.Pending {
 				continue // invited but not accepted: no access yet
 			}
 			keep[uid] = true
@@ -1666,7 +1667,7 @@ RETURNING id`,
 	// Friends no longer in the list lost access.
 	// Only friends who still have access can lose it: users already
 	// deactivated by an earlier sync are not counted (or rewritten) again.
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM auth_users WHERE is_owner=0 AND plex_id IS NOT NULL AND (active=1 OR plex_shared=1)`)
+	rows, err = tx.QueryContext(ctx, `SELECT id FROM auth_users WHERE is_owner=0 AND plex_id IS NOT NULL AND (active=1 OR plex_shared=1)`)
 	if err != nil {
 		return err
 	}
@@ -1709,25 +1710,17 @@ RETURNING id`,
 		s.mu.Unlock()
 	}
 	s.notify("")
-	if err == nil {
-		for _, jf := range joined {
-			s.emitViewerEvent(ViewerEvent{
-				Kind:     "joined",
-				ViewerID: jf.id,
-				Username: jf.name,
-				Role:     jf.role,
-				Source:   "plex",
-			})
-		}
-		for _, id := range gone {
-			s.emitViewerEvent(ViewerEvent{
-				Kind:     "deactivated",
-				ViewerID: id,
-				Username: priorUsers[id],
-				Reason:   "plex_unshared",
-				Actor:    "plex",
-			})
-		}
+	for _, ev := range joined {
+		s.emitViewerEvent(ev)
+	}
+	for _, id := range gone {
+		s.emitViewerEvent(ViewerEvent{
+			Kind:     "deactivated",
+			ViewerID: id,
+			Username: priorUsers[id].name,
+			Reason:   "plex_unshared",
+			Actor:    "plex",
+		})
 	}
 	return err
 }

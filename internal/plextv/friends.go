@@ -162,7 +162,7 @@ func (c *Client) SharedServers(ctx context.Context, ownerToken string) ([]Friend
 			Token:    n.attr("accessToken", "token"),
 			PlexID:   n.intAttr("userID", "user_id"),
 			Username: n.attr("username"),
-			Title:    n.attr("username"),
+			Title:    n.attr("title"),
 			Email:    n.attr("email"),
 			Owned:    n.boolAttr("owned"),
 			AllLibs:  n.boolAttr("allLibraries"),

@@ -7,7 +7,7 @@ import { Button, SettingsSection } from "@braedonsaunders/appkit-ui";
 import { MoreOptions } from "../../components/ConfigSection";
 import { Segmented } from "../../components/fields";
 import { SettingsRow } from "../../components/SettingsRow";
-import { t } from "../../i18n";
+import { getLocale, t } from "../../i18n";
 import { apiFetch, ApiError } from "../../lib/api";
 import { formatDateTime, formatNumber, parseTime } from "../../lib/format";
 import { useAsync, useInterval } from "../../lib/hooks";
@@ -62,8 +62,8 @@ interface CatalogJobs {
 }
 
 function syncPhase(phase: string | undefined): string | undefined {
-  if (phase === "preparing") return t("Preparing…");
-  if (phase === "saving") return t("Saving…");
+  if (phase === "preparing") return t("Preparing");
+  if (phase === "saving") return t("Saving");
   if (phase === "changes") return t("Checking for changes");
   if (phase) return t("Checking titles");
 }
@@ -75,12 +75,98 @@ function syncDiagnostic(category: string | undefined): string | undefined {
     case "notConfigured":
       return t("TMDB needs to be set up");
     case "timeout":
-      return t("A request took too long");
+      return t("TMDB took too long to answer");
     case "tmdbResponse":
       return t("TMDB returned an error");
     case "other":
       return t("Could not finish this step");
   }
+}
+
+function syncTime(when: Date): string {
+  return when.toDateString() === new Date().toDateString()
+    ? when.toLocaleTimeString(getLocale(), { timeStyle: "short" })
+    : formatDateTime(when);
+}
+
+function SyncStatus({
+  sync,
+  failedToStart,
+  alreadyRunning,
+}: {
+  sync?: CatalogJobs["sync"];
+  failedToStart: boolean;
+  alreadyRunning: boolean;
+}) {
+  const phase = syncPhase(sync?.phase);
+  const lastProgress = sync?.attemptId ? parseTime(sync.lastProgressAt) : null;
+  const progress = lastProgress && t("Last progress {when}", { when: syncTime(lastProgress) });
+  const detail = [phase, progress].filter(Boolean).join(" · ");
+
+  if (sync?.running) {
+    return (
+      <p role="status">
+        <span className="text-primary">{t("Syncing")}</span>
+        {" · "}
+        {[
+          phase,
+          progress,
+          t("{titles} titles checked", { titles: formatNumber(sync.titlesSeen, 0) }),
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      </p>
+    );
+  }
+  if (alreadyRunning) {
+    return (
+      <p role="status">
+        <span className="text-primary">{t("A catalogue sync is already running.")}</span>
+        {detail && ` · ${detail}`}
+      </p>
+    );
+  }
+  const reason = syncDiagnostic(sync?.diagnostic);
+  if (failedToStart || sync?.failed) {
+    const nextRetry = parseTime(sync?.failed ? sync.nextRetryAt : undefined);
+    const nextStep = nextRetry
+      ? t("Retrying after {when}", { when: syncTime(nextRetry) })
+      : t("Press {action} to try again", { action: t("Full re-sync") });
+    return (
+      <div className="space-y-1">
+        <p role="alert" className="text-danger">
+          {t("Sync failed")}
+        </p>
+        {sync?.failed &&
+          (phase ? (
+            <p>
+              {t("Stopped at “{phase}” ({reason}).", {
+                phase,
+                reason: reason ?? t("Could not finish this step"),
+              })}
+            </p>
+          ) : reason ? (
+            <p>{reason}</p>
+          ) : null)}
+        <p>{[sync?.failed && progress, nextStep].filter(Boolean).join(" · ")}</p>
+      </div>
+    );
+  }
+  const lastStep = phase && t("Last step was “{phase}”", { phase });
+  const lastUpdate = [lastStep, progress].filter(Boolean).join(" · ");
+  return (
+    <div className="space-y-1">
+      {sync?.result === "canceled" ? (
+        <p role="status">{t("Sync stopped")}</p>
+      ) : sync?.finished ? (
+        <p role="status" className="text-success">
+          {t("Sync complete")}
+        </p>
+      ) : null}
+      {lastUpdate && <p>{lastUpdate}</p>}
+      {reason && <p>{reason}</p>}
+    </div>
+  );
 }
 
 function ObscureTitles({
@@ -183,10 +269,6 @@ export function TmdbCatalogueSettings({
   );
   useInterval(jobs.reloadIfIdle, active ? 2500 : null);
   const sync = jobs.data?.sync;
-  const phase = syncPhase(sync?.phase);
-  const diagnostic = syncDiagnostic(sync?.diagnostic);
-  const lastProgress = sync?.attemptId ? parseTime(sync.lastProgressAt) : undefined;
-  const nextRetry = sync?.nextRetryAt && parseTime(sync.nextRetryAt);
   const start = async (job: "sync" | "retier") => {
     setStarting(job);
     setFailed(null);
@@ -259,37 +341,11 @@ export function TmdbCatalogueSettings({
         <SettingsRow
           title={t("Full re-sync")}
           description={
-            <div className="space-y-1">
-              {sync?.running ? (
-                <p role="status">
-                  {t("Syncing… {titles} titles checked", {
-                    titles: formatNumber(sync.titlesSeen, 0),
-                  })}
-                </p>
-              ) : failed === "running" ? (
-                <p role="status">{t("A catalogue sync is already running.")}</p>
-              ) : failed === "sync" || sync?.failed ? (
-                <p role="alert" className="text-danger">
-                  {t("Sync failed")}
-                </p>
-              ) : sync?.result === "canceled" ? (
-                <p role="status">{t("Sync stopped")}</p>
-              ) : (
-                sync?.finished && <p role="status">{t("Sync complete")}</p>
-              )}
-              {phase && <p>{phase}</p>}
-              {lastProgress && (
-                <p>{t("Last progress {when}", { when: formatDateTime(lastProgress) })}</p>
-              )}
-              {diagnostic && <p>{diagnostic}</p>}
-              {sync?.failed && (
-                <p>
-                  {nextRetry
-                    ? t("Automatic retry after {when}", { when: formatDateTime(nextRetry) })
-                    : t("No automatic retry for this attempt")}
-                </p>
-              )}
-            </div>
+            <SyncStatus
+              sync={sync}
+              failedToStart={failed === "sync"}
+              alreadyRunning={failed === "running"}
+            />
           }
           control={
             <Button

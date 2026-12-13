@@ -72,7 +72,9 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 		if explicitPeople {
 			pool = searchPeoplePool
 		}
-		found, err := reader.People(r.Context(), v, device(r), i.peopleQuery(r, v, term, pool))
+		peopleQuery := i.peopleQuery(r, v, term, pool)
+		peopleQuery.IndexedOnly = true
+		found, err := reader.People(r.Context(), v, device(r), peopleQuery)
 		if err != nil {
 			i.logFacetFailure("person", err)
 		} else {

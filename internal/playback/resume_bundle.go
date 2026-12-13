@@ -71,8 +71,8 @@ func (s *resumeStore) writeBundle(ctx context.Context, rec resumeRecord, lease *
 	if len(points) == 0 {
 		// Index discovery may finish while the first selection is being
 		// committed, before it has a durable row to attach to directly.
-		if live := s.liveProbeHash(rec.userID, rec.key, rec.release.ID, lease.hash); live != nil &&
-			live.fileScope == encodeFileScope(scope) && live.info.Size == rec.size && len(live.points) > 0 {
+		binding := boundProbeSelection(scope, rec.size, lease.hash, "")
+		if live := s.liveProbeHash(rec.userID, rec.key, rec.release.ID, lease.hash, binding); live != nil && len(live.points) > 0 {
 			points = keyframesOf(live.points)
 			probe.KeyframesSource = live.pointsSource
 		}
@@ -80,7 +80,7 @@ func (s *resumeStore) writeBundle(ctx context.Context, rec resumeRecord, lease *
 	if err := saveIndexWith(ctx, tx, rec.userID, rec.key, rec.release.ID, points, probe.KeyframesSource, indexBinding(lease.hash, scope)); err != nil {
 		return false, err
 	}
-	if err := saveProbeWith(ctx, tx, rec.userID, rec.key, rec.release.ID, nzb, probe, rec.updatedAt, scope); err != nil {
+	if err := saveProbeWith(ctx, tx, rec.userID, rec.key, rec.release.ID, nzb, probe, rec.updatedAt, rec.release); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -98,7 +98,7 @@ func (s *resumeStore) writeBundle(ctx context.Context, rec resumeRecord, lease *
 func (s *resumeStore) reconcileBundleFile(ctx context.Context, tx *sql.Tx, rec resumeRecord, hash string, nzb []byte, current resumeOrder) error {
 	reqmemo.ForgetPrefix(ctx, resumeMemoKey(rec.userID, rec.key)+":probe:")
 	scope := rec.release.SelectedFileScope()
-	identity := torrentProbeIdentity(nzb)
+	want := boundProbeSelection(scope, rec.size, hash, torrentProbeIdentity(nzb))
 	sameFile := false
 	if current.release == rec.release.ID && current.hash != "" {
 		var raw string
@@ -107,13 +107,8 @@ func (s *resumeStore) reconcileBundleFile(ctx context.Context, tx *sql.Tx, rec r
 			return err
 		}
 		var old core.Release
-		if json.Unmarshal([]byte(raw), &old) == nil && old.SelectedFileScope() == scope && compatibleFileSize(size, rec.size) {
-			sameFile = current.hash == hash
-			if !sameFile && identity != "" {
-				if previous, err := s.readNZB(current.hash); err == nil {
-					sameFile = torrentProbeIdentity(previous) == identity
-				}
-			}
+		if json.Unmarshal([]byte(raw), &old) == nil {
+			sameFile = want.matches(s.storedProbeSelection(old.SelectedFileScope(), size, current.hash, want))
 		}
 	}
 	if sameFile {
@@ -126,21 +121,44 @@ func (s *resumeStore) reconcileBundleFile(ctx context.Context, tx *sql.Tx, rec r
 	}
 	// A prior probe for this release may still exist after playing another
 	// version. Keep it only when its own descriptor and selector verify it.
-	selector := encodeFileScope(scope)
-	if current.release == rec.release.ID && !sameFile {
-		_, err := tx.ExecContext(ctx, `DELETE FROM playback_probe WHERE user_id=? AND rating_key=? AND release_id=?`, rec.userID, int64(rec.key), rec.release.ID)
+	var probeHash, identity, selector string
+	var size int64
+	err := tx.QueryRowContext(ctx, `SELECT nzb_hash, file_identity, file_scope, size FROM playback_probe WHERE user_id=? AND rating_key=? AND release_id=?`,
+		rec.userID, int64(rec.key), rec.release.ID).Scan(&probeHash, &identity, &selector, &size)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `DELETE FROM playback_probe WHERE user_id=? AND rating_key=? AND release_id=?
-AND ((file_scope<>? AND (file_scope<>'' OR ?=FALSE))
-     OR (nzb_hash<>? AND (file_identity<>? OR ?=''))
-     OR (? > 0 AND size<>?))`, rec.userID, int64(rec.key), rec.release.ID, selector, sameFile, hash, identity, identity, rec.size, rec.size)
-	if err != nil || identity == "" {
+	var storedScope core.SelectedFileScope
+	validScope := json.Unmarshal([]byte(selector), &storedScope) == nil
+	if selector == "" && sameFile && probeHash == current.hash {
+		storedScope, validScope = scope, true
+		if identity == "" && want.identity != "" {
+			identity = s.storedProbeSelection(scope, size, probeHash, want).identity
+		}
+	}
+	if (current.release == rec.release.ID && !sameFile) || !validScope ||
+		!want.matches(boundProbeSelection(storedScope, size, probeHash, identity)) {
+		_, err = tx.ExecContext(ctx, `DELETE FROM playback_probe WHERE user_id=? AND rating_key=? AND release_id=?`, rec.userID, int64(rec.key), rec.release.ID)
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE playback_probe SET nzb_hash=?, file_scope=? WHERE user_id=? AND rating_key=? AND release_id=? AND file_identity=? AND nzb_hash<>?`,
-		hash, selector, rec.userID, int64(rec.key), rec.release.ID, identity, hash)
+	if probeHash != hash || selector == "" {
+		_, err = tx.ExecContext(ctx, `UPDATE playback_probe SET nzb_hash=?, file_scope=?, file_identity=? WHERE user_id=? AND rating_key=? AND release_id=?`,
+			hash, encodeFileScope(scope), want.identity, rec.userID, int64(rec.key), rec.release.ID)
+	}
 	return err
+}
+
+func (s *resumeStore) storedProbeSelection(scope core.SelectedFileScope, size int64, hash string, want viewerProbeSelection) viewerProbeSelection {
+	stored := boundProbeSelection(scope, size, hash, "")
+	if hash != "" && hash != want.hash && want.identity != "" {
+		if payload, err := s.readNZB(hash); err == nil {
+			stored.identity = torrentProbeIdentity(payload)
+		}
+	}
+	return stored
 }
 
 func compatibleFileSize(a, b int64) bool {

@@ -325,6 +325,24 @@ func PreFetchContentIDFor(size int64, poster string, uploadDate time.Time) strin
 	return fmt.Sprintf("%s%d|%s|%s", PreFetchContentIDPrefix, bucket, normPoster, uploadDate.UTC().Format("2006-01-02"))
 }
 
+// TorrentInfoHash returns the explicit torrent hash or the hash carried by a
+// Stremio-style GUID. Explicit metadata takes precedence.
+func (r Release) TorrentInfoHash() string {
+	if hash := strings.ToLower(strings.TrimSpace(r.InfoHash)); hash != "" {
+		return hash
+	}
+	guid := strings.ToLower(strings.TrimSpace(r.GUID))
+	if rest, ok := strings.CutPrefix(guid, "btih:"); ok {
+		hash, _, _ := strings.Cut(rest, "/")
+		if len(hash) == 40 {
+			if _, err := hex.DecodeString(hash); err == nil {
+				return hash
+			}
+		}
+	}
+	return ""
+}
+
 // parseBTIHGUIDSuffix parses a Stremio-style torrent GUID suffix from
 // "btih:<hash>/s<season>e<episode>" or "btih:<hash>/<fileIndex>".
 func parseBTIHGUIDSuffix(guid string) (season, episode int, hasEpisode bool, fileIndex int, hasFileIndex bool) {

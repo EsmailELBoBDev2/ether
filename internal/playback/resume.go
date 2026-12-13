@@ -265,6 +265,7 @@ type resumeLive struct {
 	duration         time.Duration
 	res              *core.Resolution
 	probe            *probeCache
+	probeSelection   viewerProbeSelection
 }
 
 type resumeFresh struct {
@@ -372,7 +373,7 @@ func (s *resumeStore) putWithProbe(ctx context.Context, rec resumeRecord, nzb []
 	hash := nzbHash(nzb)
 	content := resumeContentOf(probe, points)
 	if rec.previousHash == "" {
-		if observed, ok := s.resumeCurrent(ctx, rec, hash, content); ok {
+		if observed, ok := s.resumeCurrent(ctx, rec, hash, content, probe); ok {
 			if applied, err := s.advanceCurrentSelection(ctx, rec, hash, observed); err == nil && applied {
 				s.rememberFresh(rec, hash, content)
 				return nil
@@ -528,10 +529,7 @@ type resumeContent struct {
 func resumeContentOf(probe core.MediaInfo, points []core.KeyframePoint) resumeContent {
 	var content resumeContent
 	if facts, ok := persistedProbeFacts(probe); ok {
-		raw, err := json.Marshal(probeFactsRecord{FactsVersion: core.ProbeFactsVersion, Info: facts})
-		if err == nil && len(raw) <= maxPersistedProbeBytes {
-			content.probe = nzbHash(raw)
-		}
+		content.probe = probeFactsDigest(facts)
 	}
 	if len(points) > 0 {
 		content.indexSource = persistedIndexSource(points, probe.KeyframesSource)
@@ -548,7 +546,7 @@ func (stored resumeContent) covers(incoming resumeContent) bool {
 
 // resumeCurrent reports whether both the selection and the incoming durable
 // facts are already stored.
-func (s *resumeStore) resumeCurrent(ctx context.Context, rec resumeRecord, hash string, content resumeContent) (resumeOrder, bool) {
+func (s *resumeStore) resumeCurrent(ctx context.Context, rec resumeRecord, hash string, content resumeContent, probe core.MediaInfo) (resumeOrder, bool) {
 	if order, ok := s.freshHit(rec, hash, content); ok {
 		return order, true
 	}
@@ -556,12 +554,24 @@ func (s *resumeStore) resumeCurrent(ctx context.Context, rec resumeRecord, hash 
 	if err != nil || got == nil || got.release.ID == "" {
 		return resumeOrder{}, false
 	}
-	if got.nzbHash != hash || got.release.ID != rec.release.ID || got.release.SelectedFileScope() != rec.release.SelectedFileScope() || got.profile != rec.profile || got.originalLanguage != rec.originalLanguage || got.versionSelector != rec.versionSelector || got.size != rec.size || got.duration != rec.duration || got.healthVerified != rec.healthVerified {
+	if got.release.ID != rec.release.ID || !boundProbeSelection(rec.release.SelectedFileScope(), rec.size, hash, "").matches(
+		boundProbeSelection(got.release.SelectedFileScope(), got.size, got.nzbHash, "")) || got.profile != rec.profile || got.originalLanguage != rec.originalLanguage || got.versionSelector != rec.versionSelector || got.size != rec.size || got.duration != rec.duration || got.healthVerified != rec.healthVerified {
 		return resumeOrder{}, false
 	}
 	if content.probe != "" {
 		var raw string
-		if err := s.db.QueryRowContext(ctx, `SELECT info_json FROM playback_probe WHERE user_id=? AND rating_key=? AND release_id=? AND nzb_hash=?`, rec.userID, int64(rec.key), rec.release.ID, hash).Scan(&raw); err != nil || nzbHash([]byte(raw)) != content.probe {
+		var record probeFactsRecord
+		if err := s.db.QueryRowContext(ctx, `SELECT info_json FROM playback_probe WHERE user_id=? AND rating_key=? AND release_id=? AND nzb_hash=? AND file_scope=?`,
+			rec.userID, int64(rec.key), rec.release.ID, hash, encodeFileScope(rec.release.SelectedFileScope())).Scan(&raw); err != nil || !record.decode(raw) || record.Selection == nil {
+			return resumeOrder{}, false
+		}
+		stored, ok := persistedProbeFacts(record.Info)
+		if !ok {
+			return resumeOrder{}, false
+		}
+		incoming, _ := persistedProbeFacts(probe)
+		mergeKnownTrailerFacts(&incoming, stored)
+		if probeFactsDigest(stored) != probeFactsDigest(incoming) {
 			return resumeOrder{}, false
 		}
 	}
@@ -579,7 +589,8 @@ func (s *resumeStore) freshHit(rec resumeRecord, hash string, content resumeCont
 	s.freshMu.Lock()
 	defer s.freshMu.Unlock()
 	got, ok := s.fresh[resumeKey{rec.userID, rec.key}]
-	if !ok || got.hash != hash || got.release != rec.release.ID || got.scope != rec.release.SelectedFileScope() || got.profile != rec.profile || got.originalLanguage != rec.originalLanguage || got.versionSelector != rec.versionSelector || got.size != rec.size || got.duration != rec.duration || got.healthVerified != rec.healthVerified {
+	if !ok || got.release != rec.release.ID || !boundProbeSelection(rec.release.SelectedFileScope(), rec.size, hash, "").matches(
+		boundProbeSelection(got.scope, got.size, got.hash, "")) || got.profile != rec.profile || got.originalLanguage != rec.originalLanguage || got.versionSelector != rec.versionSelector || got.size != rec.size || got.duration != rec.duration || got.healthVerified != rec.healthVerified {
 		return resumeOrder{}, false
 	}
 	return got.order, got.content.covers(content)
@@ -628,11 +639,15 @@ func (s *resumeStore) storeLiveLocked(rec resumeRecord, nzb []byte, probe ...*pr
 	}
 	k := resumeKey{rec.userID, rec.key}
 	var pc *probeCache
+	var selection viewerProbeSelection
 	prev, hasPrev := s.live[k]
-	sameFile := hasPrev && prev.releaseID == rec.release.ID && prev.res.Release.SelectedFileScope() == rec.release.SelectedFileScope() &&
-		compatibleFileSize(prev.size, rec.size) && sameProbePayload(prev.res.NZB, nzb)
+	hash := nzbHash(nzb)
+	binding := boundProbeSelection(rec.release.SelectedFileScope(), rec.size, hash, torrentProbeIdentity(nzb))
+	sameFile := hasPrev && prev.releaseID == rec.release.ID && binding.matches(
+		boundProbeSelection(prev.res.Release.SelectedFileScope(), prev.size, prev.order.hash, torrentProbeIdentity(prev.res.NZB)))
 	if len(probe) > 0 && probe[0] != nil {
 		pc = probe[0]
+		selection = openedViewerProbe(rec.release, nzb, pc.info.Size)
 		if len(pc.points) == 0 && sameFile && prev.probe != nil && len(prev.probe.points) > 0 {
 			cp := cloneProbeCache(pc)
 			cp.points = append([]IndexPoint(nil), prev.probe.points...)
@@ -642,12 +657,13 @@ func (s *resumeStore) storeLiveLocked(rec resumeRecord, nzb []byte, probe ...*pr
 	} else if sameFile && prev.probe != nil {
 		pc = cloneProbeCache(prev.probe)
 		pc.nzbHash = nzbHash(nzb)
+		selection = openedViewerProbe(rec.release, nzb, pc.info.Size)
 	}
 	s.live[k] = resumeLive{
 		gen:     s.liveGen[k],
-		order:   rec.order(nzbHash(nzb)),
+		order:   rec.order(hash),
 		profile: rec.profile, originalLanguage: rec.originalLanguage, versionSelector: rec.versionSelector, releaseID: rec.release.ID,
-		size: rec.size, duration: rec.duration, res: res, probe: pc,
+		size: rec.size, duration: rec.duration, res: res, probe: pc, probeSelection: selection,
 	}
 }
 
@@ -699,7 +715,8 @@ func (s *resumeStore) noteLiveIndex(userID int64, key core.RatingKey, rel core.R
 	defer s.freshMu.Unlock()
 	k := resumeKey{userID, key}
 	got, ok := s.live[k]
-	if !ok || got.probe == nil || got.releaseID != rel.ID || got.res.Release.SelectedFileScope() != rel.SelectedFileScope() || !compatibleFileSize(got.size, size) || !sameProbePayload(got.res.NZB, nzb) {
+	if !ok || got.probe == nil || got.releaseID != rel.ID || !boundProbeSelection(rel.SelectedFileScope(), size, nzbHash(nzb), torrentProbeIdentity(nzb)).matches(
+		boundProbeSelection(got.res.Release.SelectedFileScope(), got.size, got.order.hash, torrentProbeIdentity(got.res.NZB))) {
 		return
 	}
 	cp := cloneProbeCache(got.probe)
@@ -710,7 +727,7 @@ func (s *resumeStore) noteLiveIndex(userID int64, key core.RatingKey, rel core.R
 }
 
 // liveProbeHash is liveProbe for the payload with this hash ("" matches any).
-func (s *resumeStore) liveProbeHash(userID int64, key core.RatingKey, releaseID, hash string) *probeCache {
+func (s *resumeStore) liveProbeHash(userID int64, key core.RatingKey, releaseID, hash string, binding ...viewerProbeSelection) *probeCache {
 	if s == nil || releaseID == "" {
 		return nil
 	}
@@ -721,6 +738,9 @@ func (s *resumeStore) liveProbeHash(userID int64, key core.RatingKey, releaseID,
 		return nil
 	}
 	if hash != "" && got.probe.nzbHash != "" && got.probe.nzbHash != hash {
+		return nil
+	}
+	if len(binding) > 0 && !binding[0].matches(boundProbeSelection(got.res.Release.SelectedFileScope(), got.size, got.order.hash, "")) {
 		return nil
 	}
 	copyInfo := core.CloneMediaInfo(got.probe.info)
@@ -1279,18 +1299,9 @@ func (s *resumeStore) saveIndex(ctx context.Context, userID int64, key core.Rati
 
 // saveIndexForFile only attaches a late index if that file is still selected.
 func (s *resumeStore) saveIndexForFile(ctx context.Context, userID int64, key core.RatingKey, rel core.Release, nzb []byte, size int64, points []core.KeyframePoint, source core.KeyframeIndexSource) error {
+	want := boundProbeSelection(rel.SelectedFileScope(), size, nzbHash(nzb), torrentProbeIdentity(nzb))
 	return s.writeIndex(ctx, userID, key, rel.ID, points, source, func(current resumeRecord) bool {
-		if current.nzbHash == "" || current.release.SelectedFileScope() != rel.SelectedFileScope() || !compatibleFileSize(current.size, size) {
-			return false
-		}
-		if current.nzbHash == nzbHash(nzb) {
-			return true
-		}
-		if torrentProbeIdentity(nzb) == "" {
-			return false
-		}
-		stored, err := s.readNZB(current.nzbHash)
-		return err == nil && sameProbePayload(stored, nzb)
+		return want.matches(s.storedProbeSelection(current.release.SelectedFileScope(), current.size, current.nzbHash, want))
 	})
 }
 

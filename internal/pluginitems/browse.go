@@ -1777,10 +1777,10 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 		}
 		return s.scanDurationBucketsLarge(ctx, fieldKey, fieldDrivenWhere, itemArgs)
 	case "int":
-		scope := declaredNumericFacet(fieldKey, fieldType, numericFieldItemWhere(smallLib, itemWhere, fieldDrivenWhere), itemArgs)
+		scope := s.declaredNumericFacet(fieldKey, fieldType, itemWhere, fieldDrivenWhere, itemArgs, smallLib)
 		return numericFacetSummary(ctx, s.db, scope, false, intFacetRanges)
 	case "float":
-		scope := declaredNumericFacet(fieldKey, fieldType, numericFieldItemWhere(smallLib, itemWhere, fieldDrivenWhere), itemArgs)
+		scope := s.declaredNumericFacet(fieldKey, fieldType, itemWhere, fieldDrivenWhere, itemArgs, smallLib)
 		return numericFacetSummary(ctx, s.db, scope, false, floatFacetRanges)
 	case "people":
 		if policy.Passive() && libTally.active {
@@ -3742,7 +3742,7 @@ SELECT idx, (
 		}
 
 	case !isEnv && !isDateDecade && (fieldType == "int" || fieldType == "float"):
-		scope := declaredNumericFacet(fieldKey, fieldType, numericFieldItemWhere(smallLib, itemWhere, fieldDrivenWhere), itemArgs)
+		scope := s.declaredNumericFacet(fieldKey, fieldType, itemWhere, fieldDrivenWhere, itemArgs, smallLib)
 		if fieldType == "int" {
 			pageBuckets, _, err = numericFacetPage[int64](ctx, s.db, scope, terms, orderByName, offset, limit+1)
 		} else {

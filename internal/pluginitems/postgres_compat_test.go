@@ -115,10 +115,10 @@ func TestPostgresCompatQueries(t *testing.T) {
 	if rats, err := numericFacetSummary(ctx, s.db, envelopeNumericFacet("i.rating", "i.rating > 0", itemWhere, itemArgs), false, floatFacetRanges); err != nil || len(rats) != 2 {
 		t.Fatalf("numericFacetSummary(rating) = (%d, %v), want 2", len(rats), err)
 	}
-	if ints, _, err := numericFacetPage[int64](ctx, s.db, declaredNumericFacet("runtime", "int", itemWhere, itemArgs), nil, true, 0, 3); err != nil || len(ints) != 2 {
+	if ints, _, err := numericFacetPage[int64](ctx, s.db, s.declaredNumericFacet("runtime", "int", itemWhere, itemWhere, itemArgs, false), nil, true, 0, 3); err != nil || len(ints) != 2 {
 		t.Fatalf("numericFacetPage(runtime) = (%d, %v), want 2", len(ints), err)
 	}
-	if flts, _, err := numericFacetPage[float64](ctx, s.db, declaredNumericFacet("score", "float", itemWhere, itemArgs), nil, true, 0, 3); err != nil || len(flts) != 2 {
+	if flts, _, err := numericFacetPage[float64](ctx, s.db, s.declaredNumericFacet("score", "float", itemWhere, itemWhere, itemArgs, false), nil, true, 0, 3); err != nil || len(flts) != 2 {
 		t.Fatalf("numericFacetPage(score) = (%d, %v), want 2", len(flts), err)
 	}
 	if txts, err := s.scanFieldTextCountsLarge(ctx, "genre", itemWhere, itemArgs, 2001); err != nil || len(txts) != 2 {
@@ -139,8 +139,7 @@ func TestPostgresCompatQueries(t *testing.T) {
 		t.Fatalf("FacetCollections(year) = (%d items, %v), want 2", len(fc.Items), err)
 	}
 
-	// Exercise multi-arm UNION ALL span helpers (scanEnvelopeReleasedBuckets,
-	// scanFieldIntSpanBuckets with includeZero=true).
+	// Exercise release-year grouping and duration spans with includeZero=true.
 	t.Run("value_picker_tallies_and_reps", func(t *testing.T) {
 		const tallyLibID = core.LibraryID(92)
 		const tallyPlugin = "test.pgcompat.tally"

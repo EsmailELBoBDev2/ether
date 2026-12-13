@@ -25,10 +25,10 @@ func envelopeNumericFacet(column, predicate, itemWhere string, args []any) numer
 	return numericFacetScope{column, " FROM plugin_items i WHERE " + itemWhere + " AND " + predicate, args}
 }
 
-func declaredNumericFacet(field, fieldType, itemWhere string, itemArgs []any) numericFacetScope {
-	column, predicate := "f.v_int", "(f.v_text = '' OR f.v_int <> 0)"
+func (s *Service) declaredNumericFacet(field, fieldType, itemWhere, fieldDrivenWhere string, itemArgs []any, smallLib bool) numericFacetScope {
+	column, predicate, index := "f.v_int", "(f.v_text = '' OR f.v_int <> 0)", "plugin_item_fields_lookup_int"
 	if fieldType == "float" {
-		column, predicate = "f.v_real", "f.v_text = ''"
+		column, predicate, index = "f.v_real", "f.v_text = ''", "plugin_item_fields_lookup_real"
 	}
 	return numericFacetScope{column,
 		" FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref = f.item_ref WHERE " + itemWhere + " AND f.field = ? AND " + predicate,

@@ -38,6 +38,10 @@ func (i *instance) mutation(w http.ResponseWriter, r *http.Request) {
 		err = i.host.Experience.SetNotInterested(r.Context(), v, key, r.Method == "PUT")
 	case "watchlist":
 		err = i.host.Experience.SetWatchlist(r.Context(), v, key, r.Method == "PUT")
+		if errors.Is(err, frontend.ErrWatchlistTraktPending) {
+			w.Header().Set("X-Ether-Trakt-Pending", "true")
+			err = nil
+		}
 	default:
 		if r.Method == "PUT" {
 			err = i.host.Experience.SetFavorite(r.Context(), v, key, true)

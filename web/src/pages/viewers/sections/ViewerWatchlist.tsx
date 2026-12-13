@@ -105,8 +105,12 @@ export function ViewerWatchlist({ viewerId }: { viewerId: number }) {
     });
   const remove = (item: Item) =>
     run(`remove-${item.title.key}`, async () => {
-      await apiFetch(`/discovery/users/${viewerId}/items/${item.title.key}`, { method: "DELETE" });
+      const result = await apiFetch<{ traktPending: boolean }>(
+        `/discovery/users/${viewerId}/items/${item.title.key}`,
+        { method: "DELETE" },
+      );
       items.setData((list) => (list ?? []).filter((v) => v.title.key !== item.title.key));
+      if (result.traktPending) toast.info(t("Changed in Ether. Ether will try Trakt again."));
     });
 
   const list = items.data ?? [];

@@ -108,6 +108,11 @@ func (s *Service) reconcileSource(ctx context.Context, tx *sql.Tx, scope sourceS
 		if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE user_id=? AND source=? AND item_key=?`, member.viewer, scope.source, member.key); err != nil {
 			return sourceDiff{}, err
 		}
+		if scope.source == sourcePlexOwnerRSS {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_trakt_writes WHERE user_id=? AND item_key=? AND source=?`, member.viewer, member.key, scope.source); err != nil {
+				return sourceDiff{}, err
+			}
+		}
 		if err := forgetItemChecks(ctx, tx, member.viewer, member.key); err != nil {
 			return sourceDiff{}, err
 		}

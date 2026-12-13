@@ -43,17 +43,15 @@ export function useCatalogWatchlist(keys: string[]) {
     try {
       const responses = await Promise.allSettled(
         targets.map((id) =>
-          apiFetch<{ traktFailed: boolean }>(`/discovery/users/${id}/catalog/${key}`, {
+          apiFetch<{ traktPending: boolean }>(`/discovery/users/${id}/catalog/${key}`, {
             method: add ? "PUT" : "DELETE",
           }),
         ),
       );
       if (responses.some((r) => r.status === "rejected"))
         toast.error(t("Some watchlists could not be updated. Try again."));
-      if (responses.some((r) => r.status === "fulfilled" && r.value.traktFailed))
-        toast.error(
-          t("Changed in Ether, but Trakt could not be updated. Update Trakt separately."),
-        );
+      if (responses.some((r) => r.status === "fulfilled" && r.value.traktPending))
+        toast.info(t("Changed in Ether. Ether will try Trakt again."));
       await membership.reload();
     } finally {
       setWriting(false);
@@ -107,27 +105,24 @@ export function useCatalogWatchlist(keys: string[]) {
   const addBulkWatchlist = async (titleKeys: string[]) => {
     setWriting(true);
     let failed = false;
-    let traktFailed = false;
+    let traktPending = false;
     try {
       // Bound write concurrency to the selected viewer count (at most ten).
       for (const key of titleKeys) {
         const responses = await Promise.allSettled(
           targets.map((id) =>
-            apiFetch<{ traktFailed: boolean }>(`/discovery/users/${id}/catalog/${key}`, {
+            apiFetch<{ traktPending: boolean }>(`/discovery/users/${id}/catalog/${key}`, {
               method: "PUT",
             }),
           ),
         );
         failed ||= responses.some((response) => response.status === "rejected");
-        traktFailed ||= responses.some(
-          (response) => response.status === "fulfilled" && response.value.traktFailed,
+        traktPending ||= responses.some(
+          (response) => response.status === "fulfilled" && response.value.traktPending,
         );
       }
       await membership.reload();
-      if (traktFailed)
-        toast.error(
-          t("Changed in Ether, but Trakt could not be updated. Update Trakt separately."),
-        );
+      if (traktPending) toast.info(t("Changed in Ether. Ether will try Trakt again."));
       if (failed) throw new Error("Watchlist update failed");
     } finally {
       setWriting(false);

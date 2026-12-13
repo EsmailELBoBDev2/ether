@@ -205,27 +205,31 @@ export function TmdbCatalogueSettings({
   return (
     <div className="min-w-0 space-y-5">
       <SettingsSection title={t("API key")}>
-        {fromEnvironment ? (
-          <p className="text-sm text-fg-muted">
-            {t(
-              "Set by the {name} environment variable, which takes precedence over a key saved here.",
-              { name: builtinMetadataSources.tmdb.environment },
-            )}
-          </p>
-        ) : keyFixed ? (
-          <p className="text-sm text-fg-muted">{t("Fixed by operator policy")}</p>
-        ) : bundled ? (
-          <p className="text-sm text-fg-muted">{t("Built in")}</p>
-        ) : null}
-        {customEndpoint ? (
-          <p className="[overflow-wrap:anywhere] text-xs text-fg-muted">
-            {t("Using custom endpoint ({variable}): {url}", {
-              variable: customEndpoint.variable,
-              url: customEndpoint.url,
-            })}
-          </p>
-        ) : null}
         <MetadataKeyFields
+          rowDescription={
+            <div className="space-y-1">
+              <p>
+                {fromEnvironment
+                  ? t(
+                      "Set by the {name} environment variable, which takes precedence over a key saved here.",
+                      { name: builtinMetadataSources.tmdb.environment },
+                    )
+                  : keyFixed
+                    ? t("Fixed by operator policy")
+                    : bundled
+                      ? t("Ether includes a key. Add your own to use your TMDB account’s limits.")
+                      : t("Use your own key")}
+              </p>
+              {customEndpoint && (
+                <p className="[overflow-wrap:anywhere] text-xs">
+                  {t("Using custom endpoint ({variable}): {url}", {
+                    variable: customEndpoint.variable,
+                    url: customEndpoint.url,
+                  })}
+                </p>
+              )}
+            </div>
+          }
           source="tmdb"
           value={key}
           test={test}

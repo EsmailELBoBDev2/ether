@@ -1239,6 +1239,7 @@ func (i *instance) routes() {
 	i.route("POST", "/playlists/import", i.startPlaylistImport)
 	i.route("GET", "/playlists/import/{id}", i.playlistImport)
 	i.route("POST", "/playlists/import/{id}/save", i.savePlaylistImport)
+	i.route("POST", "/playlists/import/{id}/retry", i.retryPlaylistImport)
 	i.route("GET", "/recent", i.recentPlayContexts)
 	if i.host.ViewerReports != nil {
 		i.route("GET", "/reports", i.releaseReports)

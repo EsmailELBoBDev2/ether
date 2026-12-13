@@ -1,14 +1,16 @@
 // Package cachefill maintains an opt-in, bounded local shelf of complete media
 // sources. It fills sequentially at background priority and never writes watch
-// history. The manifest and segment pins are node-local.
+// history. The manifest and pins may be shared by cluster nodes.
 package cachefill
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,6 +39,8 @@ type Catalog interface {
 }
 type Engine interface {
 	core.Engine
+	// DurablePrefetch reports verified slots through core.ReportDurableSlot.
+	// Engines that store one chunk at its byte offset can omit the report.
 	DurablePrefetch(context.Context, string, []byte, int64, int64) error
 }
 
@@ -62,18 +66,19 @@ type Deps struct {
 	Logger    *slog.Logger
 }
 type Item struct {
-	Key            core.RatingKey `json:"key"`
-	Title          string         `json:"title"`
-	ReleaseID      string         `json:"releaseId"`
-	Size           int64          `json:"size"`
-	Complete       bool           `json:"complete"`
-	Reason         string         `json:"reason,omitempty"`
-	Score          float64        `json:"score,omitempty"`
-	StoredBytes    int64          `json:"storedBytes"`
-	RequestedBytes int64          `json:"requestedBytes,omitempty"`
-	SourceBytes    int64          `json:"sourceBytes,omitempty"`
-	Updated        time.Time      `json:"updated"`
-	State          string         `json:"state,omitempty"` // cached | queued | failed
+	Key            core.RatingKey     `json:"key"`
+	Title          string             `json:"title"`
+	ReleaseID      string             `json:"releaseId"`
+	Size           int64              `json:"size"`
+	Complete       bool               `json:"complete"`
+	Reason         string             `json:"reason,omitempty"`
+	Score          float64            `json:"score,omitempty"`
+	StoredBytes    int64              `json:"storedBytes"`
+	RequestedBytes int64              `json:"requestedBytes,omitempty"`
+	Slots          []core.DurableSlot `json:"slots,omitempty"`
+	SourceBytes    int64              `json:"sourceBytes,omitempty"`
+	Updated        time.Time          `json:"updated"`
+	State          string             `json:"state,omitempty"` // cached | queued | failed
 }
 
 // failureBackoff is how long a title waits after its nth consecutive failed
@@ -121,15 +126,15 @@ type Manager struct {
 	settings   string
 	intentPass bool
 	// failed holds titles waiting out failureBackoff (guarded by mu).
-	failed map[core.RatingKey]failure
+	failed         map[core.RatingKey]failure
+	prefixFailures map[core.RatingKey]failure
 }
 
 // failure is a title's consecutive failed fills and the last one's time.
 type failure struct {
-	count     int
-	at        time.Time
-	need      int64 // reservation that did not fit below higher-ranked titles
-	watchlist bool  // watchlist fills reserve only a prefix, not the full source
+	count int
+	at    time.Time
+	need  int64 // reservation that did not fit below higher-ranked titles
 }
 
 // minOverhead is the least a reservation adds to its source size.
@@ -151,12 +156,13 @@ func New(dir string, d Deps) (*Manager, error) {
 	if d.Logger == nil {
 		d.Logger = slog.Default()
 	}
-	m := &Manager{deps: d, path: filepath.Join(dir, "preload.json"), wake: make(chan struct{}, 1), items: map[core.RatingKey]Item{}, status: Status{State: "idle"}}
+	m := &Manager{deps: d, path: filepath.Join(dir, "preload.json"), wake: make(chan struct{}, 1)}
+	st := Status{State: "idle"}
 	var b []byte
 	var err error
 	if d.Shared != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		b, m.status, err = d.Shared.load(ctx)
+		b, st, err = d.Shared.load(ctx)
 		cancel()
 	} else {
 		b, err = os.ReadFile(m.path)
@@ -164,22 +170,47 @@ func New(dir string, d Deps) (*Manager, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	if err == nil {
-		if err = m.loadDocument(b); err != nil {
-			if d.Shared != nil {
-				return nil, err
-			}
-			d.Logger.Warn("ignoring invalid preload manifest", "err", err)
-			m.status.Paused = true
+	if err = m.initialize(b, st); err != nil {
+		if d.Shared != nil {
+			return nil, err
 		}
+		d.Logger.Warn("ignoring invalid preload manifest", "err", err)
+		// Start paused so damaged metadata cannot initiate a fill.
+		st.Paused = true
+		_ = m.initialize(nil, st)
 	}
 
 	return m, nil
 }
 
 type manifest struct {
-	Items  []Item `json:"items"`
-	Paused bool   `json:"paused"`
+	Items          []Item                        `json:"items"`
+	Paused         bool                          `json:"paused"`
+	Settings       string                        `json:"retrySettings,omitempty"`
+	Failures       map[core.RatingKey]retryState `json:"failures,omitempty"`
+	PrefixFailures map[core.RatingKey]retryState `json:"prefixFailures,omitempty"`
+}
+
+type retryState struct {
+	Count int       `json:"count"`
+	At    time.Time `json:"at"`
+	Need  int64     `json:"need,omitempty"`
+}
+
+func retryStates(failures map[core.RatingKey]failure) map[core.RatingKey]retryState {
+	out := make(map[core.RatingKey]retryState, len(failures))
+	for key, f := range failures {
+		out[key] = retryState{Count: f.count, At: f.at, Need: f.need}
+	}
+	return out
+}
+
+func restoreFailures(states map[core.RatingKey]retryState) map[core.RatingKey]failure {
+	out := make(map[core.RatingKey]failure, len(states))
+	for key, st := range states {
+		out[key] = failure{count: st.Count, at: st.At, need: st.Need}
+	}
+	return out
 }
 
 func wantsPrefix(reasons []string) bool { return slices.Contains(reasons, "watchlist") }
@@ -191,11 +222,8 @@ func coverageBytes(sourceBytes int64, prefix bool) int64 {
 	return sourceBytes
 }
 
-func (it Item) covers(prefix bool, stored int64) bool {
-	// Legacy manifests omit the source length and need a fresh coverage check.
-	return it.Complete && it.SourceBytes > 0 &&
-		it.RequestedBytes >= coverageBytes(it.SourceBytes, prefix) &&
-		it.StoredBytes > 0 && stored >= it.StoredBytes
+func (it Item) covers(prefix bool) bool {
+	return it.Complete && it.SourceBytes > 0 && it.RequestedBytes >= coverageBytes(it.SourceBytes, prefix)
 }
 
 func (m *Manager) Status() Status {
@@ -228,36 +256,27 @@ func (m *Manager) localSnapshot() (Status, []Item) {
 }
 
 func (m *Manager) shelfStatus(st Status, items []Item) Status {
-	// Only look up releases on the shelf. The cache can contain unrelated
-	// releases of any size, and status is read by the console on demand.
-	stored := make(map[string]int64, len(items))
-	for _, it := range items {
-		if _, seen := stored[it.ReleaseID]; !seen && it.ReleaseID != "" {
-			stored[it.ReleaseID] = m.deps.Cache.ReleaseBytes(it.ReleaseID)
-		}
-	}
-	return buildStatus(st, items, stored, m.deps.Config().KeepWarmTitles)
-}
-
-func buildStatus(st Status, items []Item, stored map[string]int64, keepWarm []core.RatingKey) Status {
+	shelf := m.shelfSnapshot(items)
+	st.Allocated, _ = shelf.usage()
+	keepWarm := m.deps.Config().KeepWarmTitles
 	pins := make(map[core.RatingKey]bool, len(keepWarm))
 	for _, key := range keepWarm {
 		pins[key] = true
 	}
 	st.Items = items
-	st.Ready, st.Allocated = 0, 0
+	st.Ready = 0
 	st.Selection = append([]Selection(nil), st.Selection...)
 	byKey := make(map[core.RatingKey]Item, len(items))
 	for i := range items {
 		it := &items[i]
-		n := stored[it.ReleaseID]
+		it.Complete = m.retained(*it, shelf[it.ReleaseID])
+		it.Slots = nil
 		byKey[it.Key] = *it
 		// Keep watchlist prefixes ready after their intent is acknowledged,
 		// unless the owner now requires the whole source.
 		prefix := it.RequestedBytes < it.SourceBytes && !pins[rootKey(it.Key)]
-		it.Complete = it.covers(prefix, n)
+		it.Complete = it.covers(prefix)
 		it.State = it.fillState(it.Complete)
-		st.Allocated += max(it.Size, n)
 		if it.Complete {
 			st.Ready++
 		}
@@ -266,7 +285,7 @@ func buildStatus(st Status, items []Item, stored map[string]int64, keepWarm []co
 		sel := &st.Selection[i]
 		it := byKey[sel.Key]
 		prefix := wantsPrefix(sel.ReasonCodes) && !pins[rootKey(sel.Key)]
-		sel.State = it.fillState(it.covers(prefix, stored[it.ReleaseID]))
+		sel.State = it.fillState(it.covers(prefix))
 	}
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].Title == items[j].Title {
@@ -409,8 +428,12 @@ func (m *Manager) allowed() error {
 func (m *Manager) save() error {
 	m.saveMu.Lock()
 	defer m.saveMu.Unlock()
-	st, items := m.localSnapshot()
-	b, err := json.Marshal(manifest{Items: items, Paused: st.Paused})
+	m.mu.Lock()
+	st := m.status
+	items := slices.Collect(maps.Values(m.items))
+	doc := manifest{Items: items, Paused: st.Paused, Settings: m.settings, Failures: retryStates(m.failed), PrefixFailures: retryStates(m.prefixFailures)}
+	m.mu.Unlock()
+	b, err := json.Marshal(doc)
 	if err != nil {
 		return err
 	}
@@ -454,20 +477,16 @@ func (m *Manager) noteShelf(key core.RatingKey, r core.Release, src core.MediaSo
 func (m *Manager) fail(key core.RatingKey, c candidate, cause error) error {
 	m.mu.Lock()
 	it := m.items[key]
-	if m.failed == nil {
-		m.failed = map[core.RatingKey]failure{}
-	}
-	f := failure{count: m.failed[key].count + 1, at: m.deps.Now()}
+	failures := m.failuresFor(wantsPrefix(c.ReasonCodes))
+	f := failure{count: failures[key].count + 1, at: m.deps.Now()}
 	var room roomError
 	if errors.As(cause, &room) {
 		f.need = room.need
-		f.watchlist = wantsPrefix(c.ReasonCodes)
 	}
-	m.failed[key] = f
-	if f.need > 0 && !f.watchlist && it.Complete && it.RequestedBytes > 0 && it.RequestedBytes < it.SourceBytes {
-		// The larger reservation was rejected before replacing the prefix.
+	failures[key] = f
+	if it.Complete {
 		m.mu.Unlock()
-		return nil
+		return m.save()
 	}
 	it.Key = key
 	it.Title = displayTitle(c.Title)
@@ -478,32 +497,53 @@ func (m *Manager) fail(key core.RatingKey, c candidate, cause error) error {
 	it.Updated = time.Now()
 	m.items[key] = it
 	m.mu.Unlock()
-	if it.ReleaseID != "" {
-		if err := m.pin(it.ReleaseID, false); err != nil {
-			return err
-		}
-	}
 	return m.save()
 }
 
-func (m *Manager) forget(key core.RatingKey) error {
-	m.mu.Lock()
-	it := m.items[key]
-	if it.ReleaseID == "" {
-		// A title that failed before choosing a source holds no pin or bytes.
-		// The manifest load drops it too, so no write is needed here.
-		delete(m.items, key)
-		m.mu.Unlock()
-		return nil
+// failuresFor is called with mu held.
+func (m *Manager) failuresFor(prefix bool) map[core.RatingKey]failure {
+	if prefix {
+		if m.prefixFailures == nil {
+			m.prefixFailures = make(map[core.RatingKey]failure)
+		}
+		return m.prefixFailures
 	}
+	if m.failed == nil {
+		m.failed = make(map[core.RatingKey]failure)
+	}
+	return m.failed
+}
+
+func (m *Manager) forget(key core.RatingKey) error {
+	return m.forgetExcept(key, "")
+}
+
+func (m *Manager) forgetExcept(key core.RatingKey, reservedRelease string) error {
+	m.mu.Lock()
+	it, found := m.items[key]
 	delete(m.items, key)
 	m.mu.Unlock()
-	if err := m.pin(it.ReleaseID, false); err != nil {
+	if !found {
+		return nil
+	}
+	if err := m.save(); err != nil {
+		m.mu.Lock()
+		m.items[key] = it
+		m.mu.Unlock()
 		return err
 	}
-	return m.save()
+	if it.ReleaseID == reservedRelease {
+		return nil
+	}
+	return m.unpinUnused(it.ReleaseID)
 }
+
 func (m *Manager) pass(ctx context.Context) error {
+	m.mu.Lock()
+	m.status.Failed = 0
+	m.status.Title, m.status.Fetched, m.status.Size = "", 0, 0
+	m.status.Selection, m.status.Viewers = nil, 0
+	m.mu.Unlock()
 	cfg := m.deps.Config()
 	if m.deps.WatchlistIntents != nil {
 		intents, err := m.deps.WatchlistIntents(ctx)
@@ -533,54 +573,41 @@ func (m *Manager) pass(ctx context.Context) error {
 	settings := string(raw)
 	m.mu.Lock()
 	if m.settings != settings {
-		m.failed = nil
+		m.failed, m.prefixFailures = nil, nil
 	}
-	for k, f := range m.failed {
-		keep := 2 * failureBackoff(f.count)
-		if f.need > 0 {
-			keep = 48 * time.Hour // a pass can wait hours behind one long fill
-		}
-		if m.deps.Now().Sub(f.at) > keep {
-			delete(m.failed, k) // no longer a candidate: keep the map bounded
+	for _, failures := range []map[core.RatingKey]failure{m.failed, m.prefixFailures} {
+		for k, f := range failures {
+			keep := 2 * failureBackoff(f.count)
+			if f.need > 0 {
+				keep = 48 * time.Hour // a pass can wait hours behind one long fill
+			}
+			if m.deps.Now().Sub(f.at) > keep {
+				delete(failures, k)
+			}
 		}
 	}
 	m.settings = settings
 	m.mu.Unlock()
 	// Retire excess reservations first, even while disabled/paused. Cached bytes
 	// become ordinary retention candidates, never a forced deletion.
-	snapshot := m.localStatus()
-	sort.Slice(snapshot.Items, func(i, j int) bool { return snapshot.Items[i].Updated.Before(snapshot.Items[j].Updated) })
-	allocated, count := snapshot.Allocated, reserved(snapshot.Items)
-	for _, it := range snapshot.Items {
-		if it.ReleaseID == "" {
-			continue // a failed title without a source reserves nothing
+	_, items := m.localSnapshot()
+	shelf := m.shelfSnapshot(items)
+	sort.Slice(items, func(i, j int) bool { return items[i].Updated.Before(items[j].Updated) })
+	for _, it := range items {
+		r := shelf[it.ReleaseID]
+		if r == nil {
+			continue
 		}
-		if !m.enabled(cfg) || (!contentAllowed(cfg, it.Key) && !keptWarm(cfg, it.Key)) || allocated > limit || count > maxTitles || m.deps.Cache.ReleaseBytes(it.ReleaseID) == 0 {
-			allocated -= max(it.Size, m.deps.Cache.ReleaseBytes(it.ReleaseID))
-			count--
+		allocated, count := shelf.usage()
+		if !m.enabled(cfg) || (!contentAllowed(cfg, it.Key) && !keptWarm(cfg, it.Key)) || allocated > limit || count > maxTitles || (r.stored == 0 && it.State == "failed") {
 			if err := m.forget(it.Key); err != nil {
 				return err
 			}
+			shelf.remove(it)
 		}
 	}
-	// Clear orphan pins left between pinning and a manifest write/crash.
-	wanted := map[string]bool{}
-	for _, it := range m.localStatus().Items {
-		wanted[it.ReleaseID] = true
-		if m.deps.Shared != nil {
-			if err := m.pin(it.ReleaseID, true); err != nil {
-				return err
-			}
-		}
-	}
-	for id, reasons := range m.deps.Cache.Pins() {
-		for _, reason := range reasons {
-			if reason == pinReason && !wanted[id] {
-				if err := m.pin(id, false); err != nil {
-					return err
-				}
-			}
-		}
+	if err := m.reconcilePins(); err != nil {
+		return err
 	}
 	if !m.enabled(cfg) {
 		m.state("disabled", "Enable a preload allocation to build a local shelf")
@@ -605,7 +632,8 @@ func (m *Manager) pass(ctx context.Context) error {
 	}
 	// Slide each successfully planned show's shelf forward. Old episodes
 	// return to ordinary retention; transient metadata failures preserve pins.
-	for _, it := range m.localStatus().Items {
+	_, items = m.localSnapshot()
+	for _, it := range items {
 		if !wantedKeys[it.Key] && !plan.UnavailableShows[rootKey(it.Key)] {
 			if err := m.forget(it.Key); err != nil {
 				return err
@@ -618,12 +646,13 @@ func (m *Manager) pass(ctx context.Context) error {
 			ranks[title.Title.Key] = i
 		}
 	}
-	for _, it := range m.localStatus().Items {
+	_, items = m.localSnapshot()
+	for _, it := range items {
 		if plan.UnavailableShows[rootKey(it.Key)] {
 			ranks[it.Key] = -1
 		}
 	}
-	attempts := 0
+	attempted := make(map[core.RatingKey]bool)
 	warmedByWatchlist := map[core.RatingKey]bool{}
 	for _, candidate := range candidates {
 		title := candidate.Title
@@ -639,7 +668,7 @@ func (m *Manager) pass(ctx context.Context) error {
 		m.mu.Lock()
 		existing, ok := m.items[title.Key]
 		m.mu.Unlock()
-		if ok && existing.ReleaseID != "" && existing.covers(prefix, m.deps.Cache.ReleaseBytes(existing.ReleaseID)) {
+		if ok && existing.covers(prefix) && m.retained(existing, nil) {
 			if candidate.intent != nil {
 				warmedByWatchlist[title.Key] = true
 				m.finishIntent(ctx, *candidate.intent)
@@ -647,14 +676,11 @@ func (m *Manager) pass(ctx context.Context) error {
 			continue
 		}
 		m.mu.Lock()
-		f, waiting := m.failed[title.Key]
+		failures := m.failuresFor(prefix)
+		f, waiting := failures[title.Key]
 		m.mu.Unlock()
 		if waiting && m.deps.Now().Before(f.at.Add(failureBackoff(f.count))) {
 			continue
-		}
-		// A reservation failure only applies to the coverage it was sized for.
-		if f.watchlist != prefix {
-			f.need = 0
 		}
 		// Resolving searches indexers and may grab an NZB. Skip a title that
 		// cannot be admitted even after evicting every lower-ranked entry:
@@ -664,7 +690,7 @@ func (m *Manager) pass(ctx context.Context) error {
 			if waiting {
 				m.mu.Lock()
 				f.at = m.deps.Now() // still waiting for room, not a new failure
-				m.failed[title.Key] = f
+				failures[title.Key] = f
 				m.mu.Unlock()
 			}
 			m.deps.Logger.Debug("preload deferred until higher-ranked sources leave room", "key", title.Key, "need", max(minOverhead+1, f.need))
@@ -673,10 +699,10 @@ func (m *Manager) pass(ctx context.Context) error {
 		if err := m.allowed(); err != nil {
 			return err
 		}
-		attempts++
-		if attempts > maxTitles {
-			break
+		if !attempted[title.Key] && len(attempted) >= maxTitles {
+			continue
 		}
+		attempted[title.Key] = true
 		job, cancel := context.WithTimeout(ctx, 6*time.Hour)
 		viewer := owner
 		if candidate.intent != nil {
@@ -685,7 +711,7 @@ func (m *Manager) pass(ctx context.Context) error {
 		err = m.fill(job, viewer, &title, limit, maxTitles, ranks, core.CacheShelfDetail{ReasonCodes: candidate.ReasonCodes, Score: candidate.Score, State: "reserved"})
 		if err == nil {
 			m.mu.Lock()
-			delete(m.failed, title.Key)
+			delete(failures, title.Key)
 			it := m.items[title.Key]
 			it.Reason = candidate.Reason
 			it.Score = candidate.Score
@@ -716,7 +742,7 @@ func (m *Manager) pass(ctx context.Context) error {
 		}
 	}
 	m.state("ready", "Catalogue pass finished; checking again in 15 minutes")
-	return nil
+	return m.save()
 }
 func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title, limit int64, maxTitles int, ranks map[core.RatingKey]int, shelf core.CacheShelfDetail) error {
 	m.mu.Lock()
@@ -771,30 +797,37 @@ func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title,
 	if reservation > limit {
 		return roomError{need: reservation}
 	}
-	if previous.ReleaseID != "" && previous.ReleaseID != res.Release.ID {
-		if err := m.forget(title.Key); err != nil {
+	it := Item{Key: title.Key, Title: displayTitle(*title), ReleaseID: res.Release.ID, Size: reservation, RequestedBytes: size, SourceBytes: sourceBytes, Updated: time.Now(), State: "queued"}
+	victims, err := m.shelfVictims(it, limit, maxTitles, ranks)
+	if err != nil {
+		return err
+	}
+	if err := m.pin(it.ReleaseID, true); err != nil {
+		return err
+	}
+	defer func() {
+		if err := m.unpinUnused(it.ReleaseID); err != nil {
+			m.deps.Logger.Warn("release unused preload pin", "err", err)
+		}
+	}()
+	for _, victim := range victims {
+		if err := m.forgetExcept(victim.Key, it.ReleaseID); err != nil {
 			return err
 		}
-		previous = Item{}
 	}
-	// Make room only after a real source opens and its reservation fits.
-	if err := m.makeRoom(title.Key, reservation, limit, maxTitles, ranks); err != nil {
-		return err
-	}
-	if err := m.pin(res.Release.ID, true); err != nil {
-		return err
-	}
-	it := Item{Key: title.Key, Title: displayTitle(*title), ReleaseID: res.Release.ID, Size: reservation, RequestedBytes: size, SourceBytes: sourceBytes, Updated: time.Now(), State: "queued"}
 	m.mu.Lock()
-	m.items[title.Key] = it
 	m.status.Size = size
 	m.mu.Unlock()
-	if err := m.save(); err != nil {
-		_ = m.pin(res.Release.ID, false)
-		return err
+	if !previous.Complete {
+		if err := m.replaceItem(previous, it); err != nil {
+			return err
+		}
+		previous = it
 	}
 	m.noteShelf(title.Key, res.Release, src, src.Name(), displayTitle(*title), size, shelf)
 	m.state("filling", "Fetching complete source at background priority")
+	overheadLimit := max(reservation, m.deps.Cache.ReleaseBytes(it.ReleaseID))
+	slots := make(map[int]core.DurableSlot)
 	for off := int64(0); off < size; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -804,14 +837,23 @@ func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title,
 		}
 		n := min(chunkBytes, size-off)
 		started := time.Now()
-		if err := m.deps.Engine.DurablePrefetch(core.WithUnattendedSearch(ctx), res.Release.ID, res.NZB, off, n); err != nil {
+		reported := false
+		fetch := core.ObserveDurableSlots(core.WithUnattendedSearch(ctx), func(slot core.DurableSlot) {
+			reported = true
+			slots[slot.Index] = slot
+		})
+		if err := m.deps.Engine.DurablePrefetch(fetch, res.Release.ID, res.NZB, off, n); err != nil {
 			return err
+		}
+		if !reported {
+			// A byte-offset keyed engine stores the chunk at its opening offset.
+			slots[int(off)] = core.DurableSlot{Index: int(off)}
 		}
 		off += n
 		m.mu.Lock()
 		m.status.Fetched = off
 		m.mu.Unlock()
-		if m.deps.Cache.ReleaseBytes(res.Release.ID) > reservation {
+		if m.deps.Cache.ReleaseBytes(res.Release.ID) > overheadLimit {
 			return errors.New("source overhead exceeded its reservation")
 		}
 		if rate := m.deps.Config().PreloadRateMiB; rate > 0 {
@@ -831,12 +873,14 @@ func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title,
 	// by its preload pin; changing profiles may still select a different release.
 	it.Complete = true
 	it.State = "cached"
+	it.Slots = slices.Collect(maps.Values(slots))
+	slices.SortFunc(it.Slots, func(a, b core.DurableSlot) int { return cmp.Compare(a.Index, b.Index) })
+	if !m.retained(it, nil) {
+		return errors.New("preloaded data is missing from disk")
+	}
 	it.StoredBytes = m.deps.Cache.ReleaseBytes(it.ReleaseID)
 	it.Updated = time.Now()
-	m.mu.Lock()
-	m.items[title.Key] = it
-	m.mu.Unlock()
-	if err := m.save(); err != nil {
+	if err := m.replaceItem(previous, it); err != nil {
 		return err
 	}
 	shelf.State = "fetched"
@@ -849,91 +893,28 @@ func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title,
 	return nil
 }
 
-// makeRoom rotates out lower-ranked shelf entries, never better ones. Removing
-// a preload reservation leaves its bytes available to ordinary cache retention.
-func (m *Manager) makeRoom(key core.RatingKey, reservation, limit int64, maxTitles int, ranks map[core.RatingKey]int) error {
-	victims, err := m.victims(key, reservation, limit, maxTitles, ranks)
-	if err != nil {
-		return err
-	}
-	for _, it := range victims {
-		if err := m.forget(it.Key); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// victims lists the lowest-ranked shelf entries that must leave for key to
-// reserve reservation bytes and a title slot, without changing anything.
-func (m *Manager) victims(key core.RatingKey, reservation, limit int64, maxTitles int, ranks map[core.RatingKey]int) ([]Item, error) {
-	s := m.localStatus()
-	allocated, count := s.Allocated, reserved(s.Items)
-	rank := func(k core.RatingKey) int {
-		if n, ok := ranks[k]; ok {
-			return n
-		}
-		return len(ranks) + 1
-	}
-	var victims []Item
-	for _, it := range s.Items {
-		if it.ReleaseID == "" {
-			continue // failed titles keep no reservation and free nothing
-		}
-		if it.Key == key {
-			allocated -= max(it.Size, m.deps.Cache.ReleaseBytes(it.ReleaseID))
-			count--
-			continue
-		}
-		if rank(it.Key) > rank(key) {
-			victims = append(victims, it)
-		}
-	}
-	sort.Slice(victims, func(i, j int) bool { return rank(victims[i].Key) > rank(victims[j].Key) })
-	need := 0
-	for reservation > limit-allocated || count >= maxTitles {
-		if need >= len(victims) {
-			return nil, roomError{need: reservation}
-		}
-		it := victims[need]
-		allocated -= max(it.Size, m.deps.Cache.ReleaseBytes(it.ReleaseID))
-		count--
-		need++
-	}
-	return victims[:need], nil
-}
-
-// reserved counts shelf entries that hold a source. Failed titles stay in the
-// manifest for the selection list but take no title slot.
-func reserved(items []Item) int {
-	n := 0
-	for _, it := range items {
-		if it.ReleaseID != "" {
-			n++
-		}
-	}
-	return n
-}
-
-func (m *Manager) loadDocument(b []byte) error {
-	if len(b) == 0 {
-		return nil
-	}
+func (m *Manager) initialize(b []byte, st Status) error {
 	var doc manifest
-	if err := json.Unmarshal(b, &doc); err != nil {
-		return fmt.Errorf("invalid preload manifest: %w", err)
+	if len(b) > 0 {
+		if err := json.Unmarshal(b, &doc); err != nil {
+			return fmt.Errorf("invalid preload manifest: %w", err)
+		}
+		if m.deps.Shared == nil {
+			st.Paused = doc.Paused
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.items = map[core.RatingKey]Item{}
+	m.items = make(map[core.RatingKey]Item, len(doc.Items))
 	for _, it := range doc.Items {
-		if it.ReleaseID != "" && it.Size > 0 {
+		if it.Key != 0 {
 			m.items[it.Key] = it
 		}
 	}
-	if m.deps.Shared == nil {
-		m.status.Paused = doc.Paused
-	}
+	m.settings = doc.Settings
+	m.failed = restoreFailures(doc.Failures)
+	m.prefixFailures = restoreFailures(doc.PrefixFailures)
+	m.status = st
 	return nil
 }
 

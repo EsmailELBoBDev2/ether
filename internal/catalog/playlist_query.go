@@ -98,9 +98,12 @@ func (c *Catalog) browsePlaylist(ctx context.Context, q core.BrowseQuery) (core.
 	prefix := "WITH members AS (" + sql + "), projected AS (SELECT " + projection + " AS selected_key, MIN(ordinal) AS ordinal FROM members GROUP BY " + projection + ") "
 	join := " FROM projected p JOIN " + strings.Replace(from, "catalog_titles "+alias, "catalog_titles "+alias+" ON "+alias+".key=p.selected_key", 1) + " WHERE " + where
 	args = append(args, vals...)
-	var total int
-	if err = c.db.QueryRowContext(ctx, prefix+"SELECT COUNT(*)"+join, args...).Scan(&total); err != nil {
+	var page core.Page
+	if err = c.db.QueryRowContext(ctx, prefix+"SELECT COUNT(*), COALESCE(SUM("+alias+".runtime_sec), 0)"+join, args...).Scan(&page.Total, &page.PlaylistDurationSec); err != nil {
 		return core.Page{}, err
+	}
+	if q.PlaylistSummaryOnly || q.Offset >= page.Total {
+		return page, nil
 	}
 	limit := q.Limit
 	if limit <= 0 {
@@ -110,5 +113,6 @@ func (c *Catalog) browsePlaylist(ctx context.Context, q core.BrowseQuery) (core.
 		limit = 1000
 	}
 	items, err := c.queryPagedTitles(ctx, prefix+"SELECT "+prefixedCols(alias)+join+" ORDER BY p.ordinal LIMIT ? OFFSET ?", append(append([]any{}, args...), limit, max(q.Offset, 0))...)
-	return core.Page{Items: items, Total: total}, err
+	page.Items = items
+	return page, err
 }

@@ -309,6 +309,8 @@ type BrowseQuery struct {
 	// query's filters and optional episode-to-parent projection.
 	PlaylistSource      *BrowseQuery
 	PlaylistSourceLimit int
+	// PlaylistSummaryOnly skips fetching detail rows for a smart playlist.
+	PlaylistSummaryOnly bool
 
 	SortLastViewed bool
 	SortViewerID   int64
@@ -358,6 +360,8 @@ type ListRows struct {
 type Page struct {
 	Items []Title
 	Total int
+	// PlaylistDurationSec is the sum of stored runtimes before paging a smart playlist.
+	PlaylistDurationSec int64
 	// PlaylistOccurrences parallels Items for pages over a stored playlist.
 	PlaylistOccurrences []int
 	// TotalExact reports whether Total is an exact count of all items matching

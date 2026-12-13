@@ -533,13 +533,15 @@ func (s *Service) DeliverToChannels(ctx context.Context, channelIDs []string, e 
 		firstErr  error
 	)
 	for _, c := range targets {
-		var recent int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notify_queue WHERE channel=? AND attempted>?`, c.ID, now.Unix()-60).Scan(&recent); err != nil {
-			return results, err
-		}
-		rateLimited := recent >= c.PerMinute
 		digestWait := c.DigestMinutes > 0 && !opts.BypassDigest
-		if opts.QueueOnly || digestWait || rateLimited {
+		var rowID int64
+		if !opts.QueueOnly && !digestWait {
+			rowID, err = s.recordDelivery(ctx, c, e)
+			if err != nil {
+				return results, err
+			}
+		}
+		if rowID == 0 {
 			due := now
 			immediate := 1
 			if digestWait {
@@ -559,10 +561,6 @@ func (s *Service) DeliverToChannels(ctx context.Context, channelIDs []string, e 
 			continue
 		}
 
-		rowID, err := s.recordDelivery(ctx, c, e)
-		if err != nil {
-			return results, err
-		}
 		status, detail := "sent", ""
 		deliverErr := s.deliver(ctx, c, e)
 		if deliverErr != nil {
@@ -705,89 +703,9 @@ func (s *Service) Drain(ctx context.Context) error {
 		if !c.Enabled {
 			continue
 		}
-		now := s.opts.Now().Unix()
-		var recent int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notify_queue WHERE channel=? AND attempted>?`, c.ID, now-60).Scan(&recent); err != nil {
-			return err
-		}
-		if recent >= c.PerMinute {
-			continue
-		}
-		var immediate int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notify_queue WHERE channel=? AND status='pending' AND immediate=1 AND due<=?`, c.ID, now).Scan(&immediate); err != nil {
-			return err
-		}
-		limit := 1
-		if c.DigestMinutes > 0 && immediate == 0 {
-			limit = 100
-		}
-		query := `SELECT id,event FROM notify_queue WHERE channel=? AND status='pending' AND due<=? ORDER BY id LIMIT ?`
-		args := []any{c.ID, now, limit}
-		if immediate > 0 {
-			query = `SELECT id,event FROM notify_queue WHERE channel=? AND status='pending' AND immediate=1 AND due<=? ORDER BY id LIMIT ?`
-		} else if c.DigestMinutes > 0 {
-			// A digest window opens with its first event: once that event
-			// is due, everything queued behind it goes in the same message.
-			// Selecting only due rows would send each event on its own as
-			// it individually came due, so nothing was ever batched.
-			var due int
-			if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notify_queue WHERE channel=? AND status='pending' AND immediate=0 AND due<=?`, c.ID, now).Scan(&due); err != nil {
-				return err
-			}
-			if due == 0 {
-				continue
-			}
-			query = `SELECT id,event FROM notify_queue WHERE channel=? AND status='pending' AND immediate=0 ORDER BY id LIMIT ?`
-			args = []any{c.ID, limit}
-		}
-		rows, err := s.db.QueryContext(ctx, query, args...)
+		ids, events, err := s.claimDelivery(ctx, c)
 		if err != nil {
 			return err
-		}
-		candidates := []int64{}
-		pending := []Event{}
-		var malformed []int64
-		for rows.Next() {
-			var id int64
-			var raw string
-			if err := rows.Scan(&id, &raw); err != nil {
-				rows.Close()
-				return err
-			}
-			var e Event
-			if json.Unmarshal([]byte(raw), &e) == nil {
-				candidates = append(candidates, id)
-				pending = append(pending, e)
-			} else {
-				malformed = append(malformed, id)
-			}
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return err
-		}
-		for _, id := range malformed {
-			if _, err := s.db.ExecContext(ctx, `UPDATE notify_queue SET status='failed',error='Invalid notification data' WHERE id=? AND status='pending'`, id); err != nil {
-				return err
-			}
-		}
-		// Claim each row with a conditional update; a row another node
-		// claimed first is skipped, so every event is delivered by one node.
-		ids := []int64{}
-		events := []Event{}
-		for i, id := range candidates {
-			res, err := s.db.ExecContext(ctx, `UPDATE notify_queue SET status='sending',attempted=?,claimed_by=?,claimed_at=? WHERE id=? AND status='pending'`,
-				now, s.opts.NodeID, now, id)
-			if err != nil {
-				return err
-			}
-			if n, err := res.RowsAffected(); err != nil {
-				return err
-			} else if n == 1 {
-				ids = append(ids, id)
-				events = append(events, pending[i])
-			}
 		}
 		if len(ids) == 0 {
 			continue
@@ -833,12 +751,15 @@ func (s *Service) Drain(ctx context.Context) error {
 		}
 	}
 	retentionCutoff := nowTime.AddDate(0, 0, -30).Unix()
+	// An old queued event can finish today and still occupy a delivery slot.
+	budgetCutoff := nowTime.Add(-deliveryBudgetWindow).Unix()
+	const expired = `status IN ('sent','failed','cancelled') AND created<? AND attempted<=?`
 	var hasExpired bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notify_queue WHERE status IN ('sent','failed','cancelled') AND created<?)`, retentionCutoff).Scan(&hasExpired); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notify_queue WHERE `+expired+`)`, retentionCutoff, budgetCutoff).Scan(&hasExpired); err != nil {
 		return err
 	}
 	if hasExpired {
-		_, err = s.db.ExecContext(ctx, `DELETE FROM notify_queue WHERE status IN ('sent','failed','cancelled') AND created<?`, retentionCutoff)
+		_, err = s.db.ExecContext(ctx, `DELETE FROM notify_queue WHERE `+expired, retentionCutoff, budgetCutoff)
 		return err
 	}
 	return nil

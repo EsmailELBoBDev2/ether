@@ -61,9 +61,6 @@ func (i *instance) episodeNotifications(ctx context.Context, viewer *frontend.Vi
 		return out, nil
 	}
 	rows, err := i.host.EpisodeAlerts(ctx, viewer, item)
-	if err != nil {
-		return out, err
-	}
 	profile := i.viewerWireID(ctx, viewer.ID)
 	for _, row := range rows {
 		ep := row.Episode
@@ -74,7 +71,7 @@ func (i *instance) episodeNotifications(ctx context.Context, viewer *frontend.Vi
 			SeasonNumber: ep.Season, EpisodeNumber: ep.Episode, ReasonFlags: map[string]bool{"favorite": true}, CreatedAt: row.CreatedAt,
 		})
 	}
-	return out, nil
+	return out, err
 }
 
 func (i *instance) eventTicket(w http.ResponseWriter, r *http.Request) {

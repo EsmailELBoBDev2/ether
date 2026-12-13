@@ -86,15 +86,8 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 	if s.adaptiveHLS && r.Method == http.MethodGet && s.cur != nil && s.cur.track == t {
 		s.adaptiveLastRequest = s.m.now()
 	}
-	touchAlive := !s.closed && !s.inputFailed && !s.sessionExhausted && s.stoppedAt.Load() == 0
-	if touchAlive {
-		s.mediaReads.Add(1)
+	if s.beginMediaReadLocked(r.Method) {
 		defer s.mediaReads.Add(-1)
-		if r == nil || r.Method != http.MethodHead {
-			s.touchMediaAccessLocked()
-		} else {
-			s.touchLocked()
-		}
 	}
 	s.mu.Unlock()
 	warm := s.resumeSession(n)
@@ -926,15 +919,8 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			s.mu.Unlock()
 		}()
 	}
-	touchAlive := !s.closed && !s.inputFailed && !s.sessionExhausted && s.stoppedAt.Load() == 0
-	if touchAlive {
-		s.mediaReads.Add(1)
+	if s.beginMediaReadLocked(r.Method) {
 		defer s.mediaReads.Add(-1)
-		if r == nil || r.Method != http.MethodHead {
-			s.touchMediaAccessLocked()
-		} else {
-			s.touchLocked()
-		}
 	}
 	s.mu.Unlock()
 	timeout := time.NewTimer(s.m.opts.segmentTimeout)

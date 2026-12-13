@@ -74,11 +74,12 @@ func (s *Session) retryBackoffLocked(attempt int) time.Duration {
 }
 
 func (s *Session) clientGoneLocked(now time.Time) bool {
-	if s.closed || s.stoppedAt.Load() != 0 {
+	activity := s.activitySnapshot(now)
+	if s.closed || activity.stopped {
 		return true
 	}
 	if s.m != nil && s.m.opts.idleTimeout > 0 {
-		if now.Sub(s.LastAccess()) >= s.m.opts.idleTimeout && now.UnixNano() >= s.pauseDeadline() {
+		if activity.idle >= s.m.opts.idleTimeout && activity.canExpire(now) {
 			return true
 		}
 	}

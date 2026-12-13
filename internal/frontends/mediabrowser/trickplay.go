@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
@@ -240,7 +239,7 @@ func sameTrickplayGrid(a, b frontend.TrickplayOffer) bool {
 }
 
 func lastTrickplaySheet(offer frontend.TrickplayOffer) int {
-	return core.PackTrickplayGrid(offer.Count, offer.Columns, offer.Rows).SheetCount - 1
+	return offer.SheetCount() - 1
 }
 
 func (i *instance) catalogTrickplayOffer(ctx context.Context, runtime time.Duration) (frontend.TrickplayOffer, bool) {

@@ -1764,6 +1764,11 @@ type TrickplayOffer struct {
 	Failed bool
 }
 
+// SheetCount returns the number of sheets in the advertised preview grid.
+func (o TrickplayOffer) SheetCount() int {
+	return core.PackTrickplayGrid(o.Count, o.Columns, o.Rows).SheetCount
+}
+
 // TrickplaySheetResult is one rendered or revalidated trickplay sheet.
 type TrickplaySheetResult struct {
 	Body        []byte

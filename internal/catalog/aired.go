@@ -42,8 +42,8 @@ type airedMemo struct {
 }
 
 type seasonAired struct {
-	date     int64
-	added    int64
+	date     sql.NullInt64
+	added    sql.NullInt64
 	eligible int
 }
 
@@ -221,11 +221,11 @@ func applyAiredResult(items []*core.Title, seasons map[airedSeasonID]seasonAired
 			}
 			if s, ok := seasons[airedSeasonID{show, season}]; ok {
 				t.ChildCount = s.eligible
-				if s.added != 0 {
-					t.AddedAt = time.Unix(s.added, 0).UTC()
+				if s.added.Valid {
+					t.AddedAt = time.Unix(s.added.Int64, 0).UTC()
 				}
-				if t.Released.IsZero() && s.date != 0 {
-					t.Released = time.Unix(s.date, 0).UTC()
+				if t.Released.IsZero() && s.date.Valid {
+					t.Released = time.Unix(s.date.Int64, 0).UTC()
 				}
 			}
 		}

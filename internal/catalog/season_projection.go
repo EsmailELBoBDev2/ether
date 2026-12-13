@@ -34,10 +34,10 @@ func seasonDates(alias string, now int64) seasonProjection {
 	hasAired := "EXISTS (SELECT 1" + aired + " LIMIT 1 OFFSET 0)"
 	noMirror := "NOT EXISTS (SELECT 1" + episodes + " LIMIT 1 OFFSET 0)"
 	fallback := "(" + alias + ".child_count>0 AND " + noMirror + ")"
-	premiere := "COALESCE(CASE WHEN " + alias + ".release_known=1 THEN " + alias + ".released_ts END, (SELECT air_ep.released_ts" + aired + " ORDER BY air_ep.released_ts ASC LIMIT 1), 0)"
+	premiere := "COALESCE(CASE WHEN " + alias + ".release_known=1 THEN " + alias + ".released_ts END, (SELECT air_ep.released_ts" + aired + " ORDER BY air_ep.released_ts ASC LIMIT 1))"
 	return seasonProjection{
 		premiere: premiere,
-		added:    seasonAddedDateSQL(alias, asOf),
+		added:    nullableSeasonAddedDateSQL(alias, asOf),
 		eligible: "CASE WHEN " + noMirror + " THEN CASE WHEN " + premiered + " THEN " + alias + ".child_count ELSE 0 END" +
 			" WHEN " + alias + ".release_known=0 OR (" + premiered + ") THEN (SELECT COUNT(*)" + aired + ") ELSE 0 END",
 		listable: "((" + premiered + ") AND (" + hasAired + " OR " + fallback + " OR " + alias + ".manual_type='season'))" +

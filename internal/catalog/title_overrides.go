@@ -33,7 +33,7 @@ var lockedColumns = map[string][]string{
 	"poster":         {"poster"},
 	"backdrop":       {"backdrop"},
 	"year":           {"year"},
-	"releaseDate":    {"released_ts"},
+	"releaseDate":    {"released_ts", "release_epoch"},
 	"runtimeMinutes": {"runtime_sec"},
 	"language":       {"language"},
 	"contentRating":  {"content_rating", "content_rating_rank", "content_rating_source", "enforcement_rating", "certifications"},
@@ -120,7 +120,11 @@ func applyLockedValue(ctx context.Context, tx *sql.Tx, key core.RatingKey, field
 	if err := json.Unmarshal([]byte(raw), &values); err != nil {
 		return err
 	}
-	if len(cols) == 0 || (len(cols) != len(values) && !(field == "releaseDate" && len(values) == 2)) {
+	// A legacy release override only stored the timestamp.
+	if field == "releaseDate" && len(values) == 1 {
+		values = append(values, json.RawMessage("0"))
+	}
+	if len(cols) == 0 || len(cols) != len(values) {
 		return fmt.Errorf("catalog: invalid stored override %q", field)
 	}
 	assign := make([]string, 0, len(cols)+2)
@@ -139,18 +143,6 @@ func applyLockedValue(ctx context.Context, tx *sql.Tx, key core.RatingKey, field
 			value = n
 		}
 		args = append(args, value)
-		if col == "released_ts" {
-			// Legacy date overrides stored just the timestamp. In those
-			// overrides, zero still denotes an unset date.
-			var epoch int
-			if len(values) == 2 {
-				if err := json.Unmarshal(values[1], &epoch); err != nil {
-					return err
-				}
-			}
-			assign = append(assign, "release_epoch=?")
-			args = append(args, epoch)
-		}
 		if !postgres && (col == "title" || col == "original_title") {
 			if s, ok := value.(string); ok {
 				assign = append(assign, col+"_fold=?")

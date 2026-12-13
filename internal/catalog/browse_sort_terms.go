@@ -138,12 +138,12 @@ func (c *Catalog) compileBrowseSort(ctx context.Context, q core.BrowseQuery, ali
 			}
 		case core.SortReleased:
 			if typ == core.TypeSeason {
-				value = seasonDates(target, now).premiere
+				value = "COALESCE(" + seasonDates(target, now).premiere + ",0)"
 			}
 		case core.SortAdded:
 			switch typ {
 			case core.TypeSeason:
-				value = seasonDates(target, now).added
+				value = "COALESCE(" + seasonDates(target, now).added + ",0)"
 			case core.TypeShow:
 				value = target + ".show_added_ts"
 			default:

@@ -78,6 +78,7 @@ type PartyQueue struct {
 	Items           []core.RatingKey
 	Index           int
 	PlaylistItemID  string
+	PlaylistItemIDs []string
 	Position        time.Duration
 	Repeat, Shuffle string
 }

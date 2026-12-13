@@ -283,7 +283,7 @@ func (i *instance) syncQueue(w http.ResponseWriter, r *http.Request) {
 		PlayingItemPosition int
 		StartPositionTicks  int64
 	}
-	if decode(r, &body) != nil || len(body.PlayingQueue) == 0 || !validPositionTicks(body.StartPositionTicks) {
+	if decode(r, &body) != nil || body.PlayingItemPosition < 0 || body.PlayingItemPosition >= len(body.PlayingQueue) || !validPositionTicks(body.StartPositionTicks) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
@@ -322,26 +322,13 @@ func (i *instance) syncRemove(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
+	op := frontend.PartyQueue{Kind: "remove", PlaylistItemIDs: body.PlaylistItemIds}
 	if body.ClearPlaylist {
-		view, err := i.syncRoom(r, actor)
-		if err != nil {
-			i.syncError(w, err)
-			return
-		}
-		for _, item := range view.Queue {
-			if err := i.host.WatchParty.Queue(r.Context(), actor, frontend.PartyQueue{Kind: "remove", PlaylistItemID: item.PlaylistItemID}); err != nil {
-				i.syncError(w, err)
-				return
-			}
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return
+		op = frontend.PartyQueue{Kind: "clear"}
 	}
-	for _, id := range body.PlaylistItemIds {
-		if err := i.host.WatchParty.Queue(r.Context(), actor, frontend.PartyQueue{Kind: "remove", PlaylistItemID: id}); err != nil {
-			i.syncError(w, err)
-			return
-		}
+	if err := i.host.WatchParty.Queue(r.Context(), actor, op); err != nil {
+		i.syncError(w, err)
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

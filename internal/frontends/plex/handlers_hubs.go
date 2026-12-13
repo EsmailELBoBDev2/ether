@@ -834,15 +834,8 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 			s.log.Warn("home hubs", "err", err)
 		}
 	}
-	var selected map[string]bool
-	if ids := q["identifier"]; len(ids) > 0 {
-		selected = map[string]bool{}
-		for _, v := range ids {
-			for _, id := range strings.Split(v, ",") {
-				selected[id] = true
-			}
-		}
-	}
+	selection := selectHomeHubs(q)
+	selected := selection.identifiers
 	provisional := s.recommender() != nil && !hasRecommendedRows(hubs)
 	if source, ok := s.recommender().(collectionCardHubSource); ok {
 		hubs = append(hubs, source.CollectionCardHubs(ctx, pr.User, hc, count)...)
@@ -947,9 +940,6 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	if composed {
 		for i := range mc.Hub {
 			mc.Hub[i] = scopedHomeStyle(mc.Hub[i])
-			if suggestionSlots {
-				mc.Hub[i] = capHubCards(mc.Hub[i], count)
-			}
 			if promotedOnly {
 				mc.Hub[i].Promoted = model.Ptr(true)
 			}
@@ -957,20 +947,12 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		if promoteContinue {
 			projectMovedHomeRows(mc.Hub, served)
 		}
-		if selected != nil {
-			mc.Hub = slices.DeleteFunc(mc.Hub, func(row model.Hub) bool { return !homeHubSelected(selected, row.HubIdentifier) })
-		}
 	} else {
 		mc.Hub = heroReadyHomeHubs(pr, mc.Hub)
 	}
-	if pr.HasPage {
-		total := len(mc.Hub)
-		lo, hi := pr.window(total)
-		mc.TotalSize = model.Ptr(total)
-		mc.Offset = model.Ptr(lo)
-		mc.Hub = mc.Hub[lo:hi]
-	}
-	mc.Size = len(mc.Hub)
+	finalizeHomeHubs(pr, mc, count, func(row model.Hub) bool {
+		return selection.keep(row.HubIdentifier)
+	})
 	return homeBuild{mc: mc, served: served, provisional: provisional}
 }
 

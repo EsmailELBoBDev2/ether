@@ -5,32 +5,31 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
 
-func playbackScreen(r *http.Request, product, platform, resolution, ratio string) core.ScreenSize {
+func playbackScreen(r *http.Request, product, platform, resolution, ratio string) caps.ScreenSize {
 	// An embedded browser still identifies itself as a TV or console in
 	// its runtime facts. Inspect the current request even for saved devices.
 	identity := strings.ToLower(product + " " + platform + " " + r.UserAgent())
 	for _, tv := range [...]string{"android", "apple tv", "appletv", "tvos", "fire tv", " aft", "roku", "tizen", "webos", "smart-tv", "smarttv", "hbbtv", "google tv", "chromecast", "xbox", "playstation", "nintendo"} {
 		if strings.Contains(identity, tv) {
-			return core.ScreenSize{}
+			return caps.ScreenSize{}
 		}
 	}
 	client := strings.ToLower(strings.TrimSpace(product))
 	switch strings.ToLower(strings.TrimSpace(platform)) {
 	case "web":
 		if client != "jellyfin web" && client != "emby web" && !isDesktopMediaBrowserClient(client) {
-			return core.ScreenSize{}
+			return caps.ScreenSize{}
 		}
 	case "desktop", "windows", "macos", "linux", "":
 		if !isDesktopMediaBrowserClient(client) {
-			return core.ScreenSize{}
+			return caps.ScreenSize{}
 		}
 	default:
-		return core.ScreenSize{}
+		return caps.ScreenSize{}
 	}
 
 	query := func(name string) string {

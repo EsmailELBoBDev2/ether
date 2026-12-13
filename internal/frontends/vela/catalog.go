@@ -1767,6 +1767,11 @@ func (i *instance) watch(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "request", "invalid_request")
 		return
 	}
+	if (!b.Offline && b.PositionSeconds != nil) ||
+		(b.Offline && b.Played != nil && (!*b.Played || b.PositionSeconds != nil)) {
+		problem(w, 400, "request", "unsupported_watch_change")
+		return
+	}
 	if b.Favorite != nil && !i.offersFavorites() {
 		i.unavailable(w, r)
 		return

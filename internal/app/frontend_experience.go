@@ -589,7 +589,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			}
 			clips, err := a.extras.List(ctx, title, device.Language, opts...)
 			if errors.Is(err, extras.ErrListBusy) {
-				return frontend.ItemDetail{}, frontend.ErrJobsBusy
+				return frontend.ItemDetail{}, core.JobsBusyFromPending(err.Error(), 1000)
 			}
 			if errors.Is(err, extras.ErrListUnavailable) {
 				return frontend.ItemDetail{}, frontend.ErrSourceUnavailable

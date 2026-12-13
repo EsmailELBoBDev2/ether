@@ -51,6 +51,7 @@ type storedExtra struct {
 	Size              int            `json:"sz,omitempty"`
 	DurationMs        int64          `json:"dm,omitempty"`
 	Source            string         `json:"src"`
+	Partial           bool           `json:"partial,omitempty"`
 	Identity          string         `json:"id"`
 }
 
@@ -77,6 +78,7 @@ func toStoredExtra(e Extra) storedExtra {
 		DurationMs:  e.Duration.Milliseconds(),
 		Source:      e.Source,
 		Identity:    e.identity,
+		Partial:     e.partial,
 	}
 }
 
@@ -112,6 +114,7 @@ func (se storedExtra) toExtra() Extra {
 		Duration:    time.Duration(se.DurationMs) * time.Millisecond,
 		Source:      se.Source,
 		identity:    id,
+		partial:     se.Partial,
 	}
 }
 
@@ -174,8 +177,13 @@ func (s *Service) saveListDB(ctx context.Context, cacheKey string, parentKey cor
 		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO extras_items(extra_key, parent_key, payload, expires_at) VALUES(?,?,?,?)
-			 ON CONFLICT(extra_key) DO UPDATE SET parent_key=excluded.parent_key, payload=excluded.payload, expires_at=excluded.expires_at`,
-			int64(item.Key), int64(item.ParentKey), string(itemJSON), expires.Unix(),
+			 ON CONFLICT(extra_key) DO UPDATE SET
+			   payload=CASE WHEN json_extract(excluded.payload, '$.partial') = 1
+			                     AND json_extract(extras_items.payload, '$.partial') IS NOT 1
+			                     AND extras_items.expires_at > ?
+			                THEN extras_items.payload ELSE excluded.payload END,
+			   expires_at=max(extras_items.expires_at, excluded.expires_at)`,
+			int64(item.Key), int64(item.ParentKey), string(itemJSON), expires.Unix(), now.Unix(),
 		); err != nil {
 			return
 		}
@@ -190,7 +198,7 @@ func (s *Service) lookupItemDB(key core.RatingKey) (Extra, bool) {
 	ctx, cancel := context.WithTimeout(s.themeCtx, 2*time.Second)
 	defer cancel()
 	var payload string
-	if err := s.db.QueryRowContext(ctx, `SELECT payload FROM extras_items WHERE extra_key=?`, int64(key)).Scan(&payload); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT payload FROM extras_items WHERE extra_key=? AND expires_at>?`, int64(key), s.now().Unix()).Scan(&payload); err != nil {
 		return Extra{}, false
 	}
 	var item storedExtra

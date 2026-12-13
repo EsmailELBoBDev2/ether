@@ -60,6 +60,7 @@ type Extra struct {
 	Source      string // SourcePlexDiscover, SourceCommand or SourceClientYouTube
 
 	identity string // registry identity (collision detection)
+	partial  bool   // fetched while a listing source was unavailable
 }
 
 // IsTrailer reports whether the extra can serve as a Cinema Trailer.
@@ -436,11 +437,7 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 		defer timer.Stop()
 		select {
 		case <-flight.done:
-			out := slices.Clone(flight.extras)
-			for i := range out {
-				out[i].ParentTitle = parent.Title
-			}
-			return out, flight.err
+			return cloneListForParent(flight.extras, parent.Title), flight.err
 		case <-timer.C:
 			core.ReportDetailPending(ctx, parent.Key, "extras")
 			return nil, nil
@@ -507,7 +504,7 @@ func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lan
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if sourcesFailed > 0 && (len(out) == 0 || sourcesFailed == sourcesTried) {
+	if sourcesFailed > 0 && len(out) == 0 {
 		return nil, ErrListUnavailable
 	}
 
@@ -516,7 +513,7 @@ func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lan
 	s.mu.Lock()
 	if generation != publication.latest {
 		if current, ok := s.lists[cacheKey]; ok && s.now().Before(current.expires) {
-			out := s.cloneAndRegisterLocked(current.extras, parent.Title)
+			out := cloneListForParent(current.extras, parent.Title)
 			s.mu.Unlock()
 			return out, nil
 		}
@@ -525,7 +522,12 @@ func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lan
 	}
 	s.pruneLocked()
 	for i := range out {
+		out[i].partial = sourcesFailed > 0
 		out[i] = s.registerLocked(out[i])
+	}
+	if sourcesFailed == sourcesTried && sourcesFailed > 0 {
+		s.mu.Unlock()
+		return out, nil
 	}
 	now := s.now()
 	ttl := s.ttl
@@ -543,10 +545,17 @@ func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lan
 }
 
 func (s *Service) cloneAndRegisterLocked(in []Extra, parentTitle string) []Extra {
-	out := append([]Extra(nil), in...)
+	out := cloneListForParent(in, parentTitle)
+	for i := range out {
+		out[i] = s.registerLocked(out[i])
+	}
+	return out
+}
+
+func cloneListForParent(in []Extra, parentTitle string) []Extra {
+	out := slices.Clone(in)
 	for i := range out {
 		out[i].ParentTitle = parentTitle
-		out[i] = s.registerLocked(out[i])
 	}
 	return out
 }
@@ -594,28 +603,24 @@ func (s *Service) fetchVideos(ctx context.Context, parent *core.Title, lang stri
 // durable extras item store so keys remain playable across restarts.
 func (s *Service) Lookup(key core.RatingKey) (Extra, bool) {
 	s.mu.Lock()
-	if e, ok := s.registry[key]; ok {
-		s.mu.Unlock()
-		return e, true
-	}
+	cached, found := s.registry[key]
 	s.mu.Unlock()
+	if found && (!cached.partial || s.db == nil) {
+		return cached, true
+	}
 	if e, ok := s.lookupItemDB(key); ok {
 		s.mu.Lock()
+		defer s.mu.Unlock()
 		if existing, found := s.registry[key]; found {
-			s.mu.Unlock()
-			return existing, true
-		}
-		if len(s.registry) >= maxRegistryEntries {
-			for k := range s.registry {
-				delete(s.registry, k)
-				break
+			if !existing.partial || e.partial || existing.identity != e.identity {
+				return existing, true
 			}
+			e.ParentTitle = existing.ParentTitle
 		}
-		s.registry[key] = e
-		s.mu.Unlock()
+		s.putRegistryLocked(e)
 		return e, true
 	}
-	return Extra{}, false
+	return cached, found
 }
 
 // registerLocked assigns the deterministic KindExtra key for an extra.
@@ -633,7 +638,8 @@ func (s *Service) registerLocked(e Extra) Extra {
 		if key.IsPreroll() {
 			continue // reserved for owner pre-rolls
 		}
-		if prev, ok := s.registry[key]; ok && prev.identity != e.identity {
+		prev, exists := s.registry[key]
+		if exists && prev.identity != e.identity {
 			continue
 		}
 		e.Key = key
@@ -641,15 +647,24 @@ func (s *Service) registerLocked(e Extra) Extra {
 		if e.Source == SourceClientYouTube {
 			return e
 		}
-		if len(s.registry) >= maxRegistryEntries {
-			for k := range s.registry {
-				delete(s.registry, k)
-				break
-			}
+		if exists && e.partial && !prev.partial {
+			prev.ParentTitle = e.ParentTitle
+			s.registry[key] = prev
+		} else {
+			s.putRegistryLocked(e)
 		}
-		s.registry[key] = e
 		return e
 	}
+}
+
+func (s *Service) putRegistryLocked(e Extra) {
+	if _, exists := s.registry[e.Key]; !exists && len(s.registry) >= maxRegistryEntries {
+		for key := range s.registry {
+			delete(s.registry, key)
+			break
+		}
+	}
+	s.registry[e.Key] = e
 }
 
 // pruneLocked removes expired cache records. The hard caps below also bound

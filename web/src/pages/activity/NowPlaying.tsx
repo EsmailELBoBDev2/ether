@@ -338,36 +338,37 @@ function StreamRow({
           className="aspect-[2/3] w-14 rounded-md shadow-md ring-1 ring-white/10"
         />
         <div className="min-w-0 space-y-1">
-          <div className="flex min-w-0 flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-2">
-            <p className="max-w-full truncate text-base font-semibold text-fg">
-              <button
-                type="button"
-                data-stream-open
-                onClick={onOpen}
-                className="max-w-full cursor-pointer truncate text-left hover:underline focus-visible:outline-none"
-              >
-                {displayTitle}
-              </button>
-            </p>
-            {isPausedSession(s) ? (
-              <Badge variant="warning" className="shrink-0">
-                {s.resourcesReleased ? t("Paused (resources released)") : t("Paused")}
-              </Badge>
-            ) : null}
-            <Badge variant={converting ? "warning" : "success"} className="shrink-0">
-              {reservationLabel(s) || decisionLabel(s)}
-            </Badge>
-            {s.bitrateCapSource === "upload_budget" ? (
-              <Badge variant="info" className="shrink-0">
-                {t("Upload budget")}
-              </Badge>
-            ) : null}
-          </div>
+          <p className="text-base font-semibold text-fg">
+            <button
+              type="button"
+              data-stream-open
+              onClick={onOpen}
+              title={displayTitle}
+              className="block max-w-full cursor-pointer truncate text-left hover:underline focus-visible:outline-none"
+            >
+              {displayTitle}
+            </button>
+          </p>
           {channelLabel(s) && channelLabel(s) !== displayTitle ? (
             <p className="truncate text-sm text-fg-muted">{channelLabel(s)}</p>
           ) : null}
           <LiveProvider provider={s.liveProvider} previous={s.previousLiveProvider} />
           {subtitle ? <p className="truncate text-sm text-fg-muted">{subtitle}</p> : null}
+          <div className="flex flex-wrap items-start gap-1 [overflow-wrap:anywhere]">
+            {isPausedSession(s) ? (
+              <Badge variant="warning" className="max-w-full">
+                {s.resourcesReleased ? t("Paused (resources released)") : t("Paused")}
+              </Badge>
+            ) : null}
+            <Badge variant={converting ? "warning" : "success"} className="max-w-full">
+              {reservationLabel(s) || decisionLabel(s)}
+            </Badge>
+            {s.bitrateCapSource === "upload_budget" ? (
+              <Badge variant="info" className="max-w-full">
+                {t("Upload budget")}
+              </Badge>
+            ) : null}
+          </div>
           <p className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted">
             <span className="grid size-4 shrink-0 place-items-center rounded-full bg-primary-subtle text-[9px] font-semibold uppercase text-primary">
               {(s.user || "?").slice(0, 1)}

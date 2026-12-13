@@ -1214,12 +1214,25 @@ func (i *instance) pageWithVersion(w http.ResponseWriter, r *http.Request, v *fr
 }
 
 func (i *instance) pageWithCount(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, page frontend.Page, offset int, anchor frontend.RatingKey, version string, count *bool) {
-	i.pageWithExtra(w, r, v, page, offset, anchor, version, count, nil)
+	items := i.renderTitlePage(r, v, page.Items, anchor, version, 0, nil)
+	total := max(page.Total+len(items)-len(page.Items), len(items))
+	if count != nil && !*count {
+		total = 0
+	}
+	result := i.queryResult(items, total, offset)
+	if count != nil {
+		result["StartIndex"] = offset
+	}
+	i.replyItems(w, r, result)
 }
-func (i *instance) pageWithExtra(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, page frontend.Page, offset int, anchor frontend.RatingKey, version string, count *bool, extra []any) {
+
+func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles []frontend.Title, anchor frontend.RatingKey, version string, insertAt int, insert []any) []any {
+	if len(titles) == 0 {
+		return append([]any{}, insert...)
+	}
 	r = withJellyfinListFiles(withBrowseMemo(withListMediaEstimate(withSeriesStudioCache(r))))
-	keys := make([]frontend.RatingKey, 0, len(page.Items))
-	for _, title := range page.Items {
+	keys := make([]frontend.RatingKey, 0, len(titles))
+	for _, title := range titles {
 		keys = append(keys, title.Key)
 	}
 	state, err := i.host.Experience.UserData(r.Context(), v, keys)
@@ -1233,25 +1246,25 @@ func (i *instance) pageWithExtra(w http.ResponseWriter, r *http.Request, v *fron
 		}
 		state = map[frontend.RatingKey]frontend.WatchStatus{}
 	}
-	items := make([]any, 0, len(page.Items))
+	items := make([]any, 0, len(titles))
 	r = i.withLibraryCardArtwork(r, v, "")
 	perftrace.CataloguePhase(r.Context(), "parent_artwork")
-	i.prefetchParentArtwork(r, page.Items)
+	i.prefetchParentArtwork(r, titles)
 	perftrace.CataloguePhase(r.Context(), "page_facts")
-	ratingFacts := i.pageRatingFacts(r, v, page.Items)
+	ratingFacts := i.pageRatingFacts(r, v, titles)
 	paths := i.virtualPaths(r, v, keys)
 	r = i.pageEditions(r, v, keys)
-	r = i.noteLocalUnplayedCounts(r, v, page.Items)
-	i.fillSeriesTitles(r, v, page.Items)
+	r = i.noteLocalUnplayedCounts(r, v, titles)
+	i.fillSeriesTitles(r, v, titles)
 	if i.protocol == "jellyfin" {
-		i.prefetchSeriesFacts(r, v, page.Items)
+		i.prefetchSeriesFacts(r, v, titles)
 	}
-	i.primeTitleLibraries(r, v, page.Items)
-	i.prefetchGenreItems(r, v, page.Items)
+	i.primeTitleLibraries(r, v, titles)
+	i.prefetchGenreItems(r, v, titles)
 	var rankedEditions map[frontend.RatingKey][]jellyfinEdition
 	if len(rankedRowRanks(r)) > 0 {
-		rankedEditions = make(map[frontend.RatingKey][]jellyfinEdition, len(page.Items))
-		for _, title := range page.Items {
+		rankedEditions = make(map[frontend.RatingKey][]jellyfinEdition, len(titles))
+		for _, title := range titles {
 			if mbIsBookItem(title) {
 				continue
 			}
@@ -1265,9 +1278,12 @@ func (i *instance) pageWithExtra(w http.ResponseWriter, r *http.Request, v *fron
 		}
 	}
 	perftrace.CataloguePhase(r.Context(), "artwork")
-	images := i.gridListImages(r, page.Items)
+	images := i.gridListImages(r, titles)
 	perftrace.CataloguePhase(r.Context(), "render")
-	for _, title := range page.Items {
+	for idx, title := range titles {
+		if idx == insertAt {
+			items = append(items, insert...)
+		}
 		editions := rankedEditions[title.Key]
 		if rankedEditions == nil && !mbIsBookItem(title) {
 			editions = i.jellyfinEditions(r, v, title)
@@ -1323,20 +1339,12 @@ func (i *instance) pageWithExtra(w http.ResponseWriter, r *http.Request, v *fron
 		applyRowCounts(r, item, title)
 		items = append(items, item)
 	}
-	items = append(extra, items...)
-	total := page.Total + len(items) - len(page.Items)
-	if total < len(items) {
-		total = len(items)
+	if insertAt == len(titles) {
+		items = append(items, insert...)
 	}
-	if count != nil && !*count {
-		total = 0
-	}
-	result := i.queryResult(items, total, offset)
-	if count != nil {
-		result["StartIndex"] = offset
-	}
-	i.replyItems(w, r, result)
+	return items
 }
+
 func (i *instance) children(w http.ResponseWriter, r *http.Request) {
 	v, token, err := i.viewer(r)
 	if err != nil || v == nil {
@@ -1377,7 +1385,7 @@ func (i *instance) search(w http.ResponseWriter, r *http.Request) {
 	// Search hints carry primary image grants, but no hash or dimensions.
 	ctx := frontend.WithoutArtworkMetadata(frontend.WithoutSynchronousArtworkMetadata(r.Context()))
 	r = r.WithContext(frontend.WithSearchMemo(frontend.WithSearchSummaryFacts(ctx)))
-	v, _, err := i.viewer(r)
+	v, token, err := i.viewer(r)
 	if err != nil || v == nil {
 		http.Error(w, "Unauthorized", 401)
 		return
@@ -1392,35 +1400,18 @@ func (i *instance) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := itemQuery(r)
-	if only, excluded := personTypesOnly(q); only {
-		if excluded {
-			i.replyItems(w, r, map[string]any{"SearchHints": []any{}, "TotalRecordCount": 0})
-			return
-		}
-		if _, ok := i.host.Experience.(frontend.PeopleReader); ok {
-			hints, total, e := i.personSearchHints(r, v, terms[0], q.Offset, q.Limit)
-			if e != nil {
-				i.logFacetFailure("person", e)
-				i.replyItems(w, r, map[string]any{"SearchHints": []any{}, "TotalRecordCount": 0})
-				return
-			}
-			i.replyItems(w, r, map[string]any{"SearchHints": hints, "TotalRecordCount": total})
-			return
-		}
-	}
-	_, token, _ := i.viewer(r)
 	parent := libraryParents(r)
 	if len(parent) == 1 && strings.EqualFold(parent[0], catchUpViewID()) {
 		var hints []any
 		total := 0
 		if lib, ok := i.host.LiveTV.(frontend.CatchUpLibrary); ok && strings.TrimSpace(terms[0]) != "" {
-			page, err := lib.CatchUpItems(r.Context(), v, frontend.CatchUpQuery{Search: terms[0], Offset: q.Offset, Limit: q.Limit})
+			page, err := lib.CatchUpItems(r.Context(), v, frontend.CatchUpQuery{Search: terms[0], Offset: q.Offset, Limit: max(q.Limit, 1)})
 			if err != nil {
 				http.Error(w, "Unavailable", 503)
 				return
 			}
 			total = page.Total
-			for _, item := range page.Items {
+			for _, item := range paging.Slice(page.Items, 0, q.Limit) {
 				dto := i.catchUpDTO(r, item, token)
 				dto["ItemId"] = dto["Id"]
 				hints = append(hints, dto)
@@ -1429,73 +1420,19 @@ func (i *instance) search(w http.ResponseWriter, r *http.Request) {
 		i.replyItems(w, r, map[string]any{"SearchHints": append([]any{}, hints...), "TotalRecordCount": total})
 		return
 	}
-	var result frontend.SearchPage
-	var live []any
-	var extra []any
-	if !unscopedLibraryRequest(r) {
-		libQ := q
-		libQ.Filter.Query = terms[0]
-		view := facetView(r)
-		if requestedSpecialItems(r) == specialBoxSets || collectionView(r) == "" {
-			result, err = i.searchPage(r, v, terms[0], q)
-		} else if view != "invalid" {
-			result.Page, err = i.host.Experience.LibraryItems(r.Context(), v, device(r), view, libQ)
-		} else if key, e := ids.ParseRatingKeyGUID(firstLibraryParent(r)); e == nil {
-			result.Page, err = i.host.Experience.Children(r.Context(), v, device(r), key, libQ)
-		}
-		if err != nil && !errors.Is(err, frontend.ErrNotFound) {
-			http.Error(w, "Unavailable", 503)
-			return
-		}
-		goto hintsBuilt
+	if err := i.resolveFilters(r, v, &q); err != nil {
+		i.replyItems(w, r, map[string]any{"SearchHints": []any{}, "TotalRecordCount": 0})
+		return
 	}
+	i.writeSearchSequence(w, r, v, token, terms[0], q, true, false)
+}
 
-	{
-		var e error
-		live, e = i.liveSearchItems(r, v, token, terms[0], len(parent) == 0 || parent[0] == "")
-		if e != nil {
-			http.Error(w, "Unavailable", 503)
-			return
-		}
-		extra = paging.Slice(live, q.Offset, q.Limit)
-		catalogQuery := q
-		catalogQuery.Offset = max(0, q.Offset-len(live))
-		catalogQuery.Limit = max(1, q.Limit-len(extra))
-		result, err = i.searchPage(r, v, terms[0], catalogQuery)
-		if err != nil {
-			http.Error(w, "Unavailable", 503)
-			return
-		}
-	}
-hintsBuilt:
-	room := max(0, q.Limit-len(extra))
-	var personHints []any
-	personTotal := 0
-	if q.Offset == 0 && room > 0 && len(q.Types) == 0 && len(q.UnservedTypes) == 0 && !personExcluded(q) {
-		if _, ok := i.host.Experience.(frontend.PeopleReader); ok {
-			pLimit := min(4, max(1, room/3))
-			if room == 1 && len(result.Page.Items) > 0 && result.Page.Items[0].SearchScore >= 0.96 {
-				pLimit = 0
-			}
-			if pLimit > 0 {
-				if ph, pt, pe := i.personSearchHints(r, v, terms[0], 0, pLimit); pe == nil {
-					personHints, personTotal = ph, pt
-				}
-			}
-		}
-	}
-	if len(result.Page.Items) > room {
-		result.Page.Items = result.Page.Items[:room]
-	}
-	titleHints := make([]any, 0, len(result.Page.Items))
-	exactPrefix := 0
+func (i *instance) titleSearchHints(r *http.Request, titles []frontend.Title) []any {
+	hints := make([]any, 0, len(titles))
 	// Hints carry the poster grant as PrimaryImageTag, as Jellyfin's do;
 	// without it clients draw every result as a blank card.
-	images := i.gridListImages(r, result.Page.Items)
-	for idx, t := range result.Page.Items {
-		if idx == exactPrefix && t.SearchScore >= 0.96 {
-			exactPrefix++
-		}
+	images := i.gridListImages(r, titles)
+	for _, t := range titles {
 		id := ids.RatingKeyGUID(t.Key)
 		kind := mbItemType(t)
 		hint := map[string]any{"Id": id, "ItemId": id, "Name": t.Title, "Type": kind, "ProductionYear": t.Year, "IsFolder": mbIsFolder(t)}
@@ -1517,26 +1454,9 @@ hintsBuilt:
 				}
 			}
 		}
-		titleHints = append(titleHints, hint)
+		hints = append(hints, hint)
 	}
-	hints := titleHints
-	if len(personHints) > 0 {
-		hints = make([]any, 0, len(titleHints)+len(personHints))
-		hints = append(hints, titleHints[:exactPrefix]...)
-		hints = append(hints, personHints...)
-		hints = append(hints, titleHints[exactPrefix:]...)
-		if len(hints) > room {
-			hints = hints[:room]
-		}
-	}
-
-	for _, raw := range extra {
-		if dto, ok := raw.(map[string]any); ok {
-			dto["ItemId"] = dto["Id"]
-		}
-	}
-	hints = append(extra, hints...)
-	i.replyItems(w, r, map[string]any{"SearchHints": hints, "TotalRecordCount": result.Page.Total + len(live) + personTotal})
+	return hints
 }
 
 func (i *instance) items(w http.ResponseWriter, r *http.Request) {
@@ -1573,10 +1493,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		// Provider refreshes can populate a subsequent poll independently.
 		r = r.WithContext(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(r.Context())))
 	}
-	if unscopedLibraryRequest(r) && q.Favorite == nil && !q.FilterByProviderIDs && i.writeLiveSearchItems(w, r, v) {
-		return
-	}
-	if liveChannelTypesOnly(r) {
+	if liveChannelTypesOnly(r) && (q.Filter.Query == "" || !unscopedLibraryRequest(r) || q.FilterByProviderIDs || !liveSearchTypesOnly(r)) {
 		parent, _ := ids.ParseGUID(ids.View, firstLibraryParent(r))
 		if q.FilterByProviderIDs || !unscopedLibraryRequest(r) && parent != liveTVViewNumber {
 			i.replyItems(w, r, i.queryResult([]any{}, 0, q.Offset))
@@ -1662,55 +1579,14 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 	}
 	perftrace.CataloguePhase(r.Context(), "listing")
 	var page frontend.Page
-	if search := q.Filter.Query; search != "" && !q.FilterByProviderIDs {
-		if q.Favorite == nil {
-			if only, excluded := personTypesOnly(q); only {
-				if excluded {
-					jsonReply(w, i.queryResult([]any{}, 0, q.Offset))
-					return
-				}
-				if _, ok := i.host.Experience.(frontend.PeopleReader); ok {
-					i.searchPersons(w, r, v, search)
-					return
-				}
-			}
-		}
-	}
-	if search := q.Filter.Query; search != "" && !q.FilterByProviderIDs && unscopedLibraryRequest(r) {
-		// /Items?searchTerm= is how Jellyfin and Emby apps search. Answer it
-		// from the title index with a bounded window, not a library walk
-		// filtered by name.
-		q.Filter.Query = ""
-		_, token, _ := i.viewer(r)
-		var live []any
-		if q.Favorite == nil || !*q.Favorite {
-			live, err = i.liveSearchItems(r, v, token, search, len(parent) == 0 || parent[0] == "")
-			if err != nil {
-				http.Error(w, "Unavailable", 503)
-				return
-			}
-		}
-		extra := paging.Slice(live, q.Offset, q.Limit)
-		catalogQuery := q
-		catalogQuery.Offset = max(0, q.Offset-len(live))
-		catalogQuery.Limit = max(1, q.Limit-len(extra))
-		r = withBrowseMemo(r)
-		result, e := i.searchPage(r, v, search, catalogQuery)
-		if e != nil {
-			http.Error(w, "Unavailable", 503)
+	if search := q.Filter.Query; search != "" && !q.FilterByProviderIDs && !hasEmptyArtistFilter(r) {
+		only, _ := personTypesOnly(q)
+		if only || facetView(r) != "invalid" {
+			r = withBrowseMemo(r)
+			r = r.WithContext(frontend.WithSearchMemo(i.host.Experience.NoProviderWait(r.Context())))
+			i.writeSearchSequence(w, r, v, token, search, q, false, false)
 			return
 		}
-		room := max(0, q.Limit-len(extra))
-		if len(result.Page.Items) > room {
-			result.Page.Items = result.Page.Items[:room]
-		}
-		result.Page.Total += len(live) - len(extra)
-		// Render the search page from the same local budget as its matches.
-		// In particular, artwork admission must batch mirrored parents
-		// instead of opening each stale parent through the metadata source.
-		r = r.WithContext(i.host.Experience.NoProviderWait(r.Context()))
-		i.pageWithExtra(w, r, v, result.Page, q.Offset, 0, "", nil, extra)
-		return
 	}
 	if hasEmptyArtistFilter(r) {
 		i.page(w, r, v, frontend.Page{Items: []frontend.Title{}}, q.Offset)

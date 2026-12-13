@@ -1337,7 +1337,7 @@ func TestJellyfinPersonsHonourSearchTerm(t *testing.T) {
 	r.Header.Set("X-Emby-Token", "grant")
 	inst.Handler().ServeHTTP(w, r)
 	body := w.Body.String()
-	if w.Code != 200 || asked.Query != "star" || asked.Limit != 24 || !strings.Contains(body, `"Name":"Ringo Starr"`) || !strings.Contains(body, `"Type":"Person"`) || !strings.Contains(body, `"TotalRecordCount":2`) {
+	if w.Code != 200 || asked.Query != "star" || asked.Limit != searchPeoplePool || !strings.Contains(body, `"Name":"Ringo Starr"`) || !strings.Contains(body, `"Type":"Person"`) || !strings.Contains(body, `"TotalRecordCount":2`) {
 		t.Fatal(w.Code, asked, body)
 	}
 }

@@ -509,6 +509,9 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	if ix != nil && (wantMovie || wantTV) {
 		doneLexicon := core.MeasureSearch(ctx, "title_lexicon")
 		keys, scores := c.searchKeys(ix, sq, wantMovie, wantTV, max(limit*3, 30))
+		if core.ScopedSearch(ctx) {
+			keys = ix.appendSubstringKeys(sq, wantMovie, wantTV, keys, scores)
+		}
 		doneLexicon()
 		// The window is three pages: read its rows with only the facts the
 		// visibility rules and the release gate decide by (none when they
@@ -825,7 +828,10 @@ func sortTitlesForSearch(items []core.Title) {
 		if items[i].SearchScore != items[j].SearchScore {
 			return items[i].SearchScore > items[j].SearchScore
 		}
-		return items[i].Popularity > items[j].Popularity
+		if items[i].Popularity != items[j].Popularity {
+			return items[i].Popularity > items[j].Popularity
+		}
+		return items[i].Key < items[j].Key
 	})
 }
 
@@ -885,7 +891,7 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 			// otherwise lets SQLite walk every episode to test membership.
 			table += " NOT INDEXED"
 		}
-		q = `SELECT ` + titleCols + ` FROM ` + table + ` WHERE ` + adult + `type IN (` + types + `) AND ` + match + gateWhere + ` ORDER BY CASE WHEN ?>0 AND year=? THEN 0 ELSE 1 END, ` + pop + ` DESC LIMIT ?`
+		q = `SELECT ` + titleCols + ` FROM ` + table + ` WHERE ` + adult + `type IN (` + types + `) AND ` + match + gateWhere + ` ORDER BY CASE WHEN ?>0 AND year=? THEN 0 ELSE 1 END, ` + pop + ` DESC, key ASC LIMIT ?`
 		args = append(args, gateArgs...)
 		args = append(args, year, year, n)
 	}
@@ -925,12 +931,12 @@ func searchLiteralPostgresQuery(query, types, adult, pop, gateWhere string, gate
 	parts := make([]string, 0, len(legs))
 	args := make([]any, 0, len(legs)*(2+len(gateArgs)+3)+3)
 	for _, leg := range legs {
-		parts = append(parts, `(SELECT `+titleCols+`, `+pop+` AS _search_pop FROM catalog_titles WHERE `+adult+`type IN (`+types+`) AND `+leg.cond+gateWhere+` ORDER BY CASE WHEN ?>0 AND year=? THEN 0 ELSE 1 END, `+pop+` DESC LIMIT ?)`)
+		parts = append(parts, `(SELECT `+titleCols+`, `+pop+` AS _search_pop FROM catalog_titles WHERE `+adult+`type IN (`+types+`) AND `+leg.cond+gateWhere+` ORDER BY CASE WHEN ?>0 AND year=? THEN 0 ELSE 1 END, `+pop+` DESC, key ASC LIMIT ?)`)
 		args = append(args, leg.args...)
 		args = append(args, gateArgs...)
 		args = append(args, year, year, n)
 	}
-	q := `SELECT ` + titleCols + ` FROM (` + strings.Join(parts, ` UNION `) + `) _search_u ORDER BY CASE WHEN ?>0 AND year=? THEN 0 ELSE 1 END, _search_pop DESC LIMIT ?`
+	q := `SELECT ` + titleCols + ` FROM (` + strings.Join(parts, ` UNION `) + `) _search_u ORDER BY CASE WHEN ?>0 AND year=? THEN 0 ELSE 1 END, _search_pop DESC, key ASC LIMIT ?`
 	args = append(args, year, year, n)
 	return q, args
 }

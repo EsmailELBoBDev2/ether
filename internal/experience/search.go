@@ -192,42 +192,35 @@ func (s Search) withViewer(ctx context.Context, viewer *core.User) context.Conte
 	})
 }
 
-func mergeRankedSearchTitles(titles, people []core.Title) []core.Title {
-	if len(people) == 0 {
-		return titles
-	}
-	if len(titles) == 0 {
-		return people
-	}
-	out := make([]core.Title, 0, len(titles)+len(people))
-	at := make(map[core.RatingKey]int, len(titles)+len(people))
-	for _, t := range titles {
-		if idx, ok := at[t.Key]; ok {
-			if t.SearchScore > out[idx].SearchScore {
-				out[idx] = t
+// mergeRankedSearchTitles keeps the entire winning row for each scoped key.
+// Source order breaks ties between otherwise equally ranked rows for one key.
+func mergeRankedSearchTitles(groups ...[]core.Title) []core.Title {
+	var out []core.Title
+	at := make(map[core.RatingKey]int)
+	for _, group := range groups {
+		for _, title := range group {
+			if idx, ok := at[title.Key]; ok {
+				if compareRankedSearchTitles(title, out[idx]) < 0 {
+					out[idx] = title
+				}
+				continue
 			}
-			continue
+			at[title.Key] = len(out)
+			out = append(out, title)
 		}
-		at[t.Key] = len(out)
-		out = append(out, t)
 	}
-	for _, t := range people {
-		if idx, ok := at[t.Key]; ok {
-			if t.SearchScore > out[idx].SearchScore {
-				out[idx] = t
-			}
-			continue
-		}
-		at[t.Key] = len(out)
-		out = append(out, t)
-	}
-	slices.SortStableFunc(out, func(a, b core.Title) int {
-		if c := cmp.Compare(b.SearchScore, a.SearchScore); c != 0 {
-			return c
-		}
-		return cmp.Compare(b.Popularity, a.Popularity)
-	})
+	slices.SortFunc(out, compareRankedSearchTitles)
 	return out
+}
+
+func compareRankedSearchTitles(a, b core.Title) int {
+	if c := cmp.Compare(b.SearchScore, a.SearchScore); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(b.Popularity, a.Popularity); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.Key, b.Key)
 }
 
 func titleWindowCoversWeakPeople(items []core.Title, want int) bool {
@@ -438,7 +431,7 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 			}
 			return SearchResults{Items: keyword}, nil
 		}
-		collection, aiItems, handled, err := s.resolveDescriptive(ctx, viewer, query, types, collections)
+		collection, aiItems, handled, err := s.resolveDescriptive(ctx, viewer, query, types, collections, true)
 		if err != nil {
 			return SearchResults{}, err
 		}
@@ -528,7 +521,7 @@ func (s Search) Keyword(ctx context.Context, viewer *core.User, query string, ty
 		}
 		return keyword, nil
 	}
-	_, aiItems, handled, err := s.resolveDescriptive(ctx, viewer, query, types, false)
+	_, aiItems, handled, err := s.resolveDescriptive(ctx, viewer, query, types, false, true)
 	if err != nil {
 		return nil, err
 	}
@@ -542,7 +535,7 @@ func (s Search) Keyword(ctx context.Context, viewer *core.User, query string, ty
 	return merged, nil
 }
 
-func (s Search) resolveDescriptive(ctx context.Context, viewer *core.User, query string, types []core.MediaType, wantCollection bool) (*core.Collection, []core.Title, bool, error) {
+func (s Search) resolveDescriptive(ctx context.Context, viewer *core.User, query string, types []core.MediaType, wantCollection, wait bool) (*core.Collection, []core.Title, bool, error) {
 	ds, ok := s.Vibe.Source.(core.DescriptiveSearcher)
 	if !ok || !ds.DescriptiveSearchAvailable() {
 		return nil, nil, false, nil
@@ -584,19 +577,27 @@ func (s Search) resolveDescriptive(ctx context.Context, viewer *core.User, query
 	}
 
 	baseCtx := core.WithCatalogViewer(fullSearch(ctx), viewer)
-	bound := s.WaitBound
-	if bound <= 0 {
-		bound = DescriptiveSearchWaitBound
-	}
-	waitCtx, cancelWait := context.WithTimeout(baseCtx, bound)
-	stop := context.AfterFunc(slotCtx, cancelWait)
-	result, _ := ds.DescribeSearch(waitCtx, viewer, query, true)
-	stop()
-	waitExpired := waitCtx.Err() != nil
-	cancelWait()
-	if waitExpired && slotCtx.Err() == nil && ctx.Err() == nil {
-		// Read any partial answer. The job can finish in the background.
+	var result core.DescriptiveResult
+	if !wait {
 		result, _ = ds.DescribeSearch(baseCtx, viewer, query, false)
+		if result.State == "pending" || result.State == "partial" || result.State == "busy" {
+			core.SearchPendingFrom(ctx).Mark()
+		}
+	} else {
+		bound := s.WaitBound
+		if bound <= 0 {
+			bound = DescriptiveSearchWaitBound
+		}
+		waitCtx, cancelWait := context.WithTimeout(baseCtx, bound)
+		stop := context.AfterFunc(slotCtx, cancelWait)
+		result, _ = ds.DescribeSearch(waitCtx, viewer, query, true)
+		stop()
+		waitExpired := waitCtx.Err() != nil
+		cancelWait()
+		if waitExpired && slotCtx.Err() == nil && ctx.Err() == nil {
+			// Read any partial answer. The job can finish in the background.
+			result, _ = ds.DescribeSearch(baseCtx, viewer, query, false)
+		}
 	}
 	if ctrl != nil && (slotCtx.Err() != nil || core.SearchWasSuperseded(ctx)) {
 		ctrl.CancelDescribeSearch(viewer, query)

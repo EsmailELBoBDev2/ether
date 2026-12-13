@@ -2,7 +2,6 @@ package experience
 
 import (
 	"context"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -52,15 +51,7 @@ const (
 const searchFullMatchCutoff = 10
 
 func mergeKeywordSearch(query string, titles, pluginHits []core.Title) []core.Title {
-	items := append(titles, pluginHits...)
-	if len(pluginHits) > 0 {
-		sort.SliceStable(items, func(i, j int) bool {
-			if items[i].SearchScore != items[j].SearchScore {
-				return items[i].SearchScore > items[j].SearchScore
-			}
-			return items[i].Popularity > items[j].Popularity
-		})
-	}
+	items := mergeRankedSearchTitles(titles, pluginHits)
 	matchTitle := catalog.MultiTermTitleMatch(query)
 	if matchTitle == nil || len(items) == 0 {
 		return items
@@ -112,11 +103,15 @@ func namesExactTitle(query string, items []core.Title) bool {
 		return false
 	}
 	for _, t := range items {
-		if name == strings.Join(foldWords(t.Title), "") || name == strings.Join(foldWords(t.OriginalTitle), "") {
+		if matchesExactTitle(name, t) {
 			return true
 		}
 	}
 	return false
+}
+
+func matchesExactTitle(name string, t core.Title) bool {
+	return name != "" && (name == strings.Join(foldWords(t.Title), "") || name == strings.Join(foldWords(t.OriginalTitle), ""))
 }
 
 func foldWords(s string) []string { return core.FoldSearchWords(s) }
@@ -267,7 +262,9 @@ func (s *Service) UnifiedSearch(ctx context.Context, viewer *core.Viewer, device
 	if len(merged) > limit {
 		merged = merged[:limit]
 	}
-	out.Page.Items = merged
+	q.Limit = limit
+	out.SearchPage = searchWindowPage(query, merged, q, out.Pending, false)
+	out.Descriptive = described.Descriptive
 	out.Match = frontend.SearchMatchDescription
 	for _, t := range merged {
 		if !out.Described[t.Key] {

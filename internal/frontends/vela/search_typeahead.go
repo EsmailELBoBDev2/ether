@@ -160,7 +160,8 @@ func (i *instance) typeAheadSearch(w http.ResponseWriter, r *http.Request, v *fr
 	var page frontend.TypeAheadPage
 	if turn == nil || iq.SearchSupplements {
 		var err error
-		page, err = source.SearchTypeAhead(r.Context(), v, requestDevice(r), b.Query, iq)
+		req := frontend.SearchRequest{Term: b.Query, Options: iq}
+		page, err = req.ReadTypeAhead(r.Context(), source, v, requestDevice(r))
 		if err != nil {
 			failForSearch(w, r, err)
 			return

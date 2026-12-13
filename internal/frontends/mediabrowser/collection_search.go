@@ -49,7 +49,18 @@ func (i *instance) searchPage(r *http.Request, v *frontend.Viewer, term string, 
 		return frontend.SearchPage{}, nil
 	}
 	if !box {
-		return i.host.Experience.Search(r.Context(), v, device(r), term, q)
+		q.SearchView = facetView(r)
+		if q.SearchView == "invalid" {
+			key, err := ids.ParseRatingKeyGUID(firstLibraryParent(r))
+			if err != nil {
+				return frontend.SearchPage{}, nil
+			}
+			q.Filter.Query = term
+			page, err := i.host.Experience.Children(r.Context(), v, device(r), key, q)
+			return frontend.SearchPage{Page: page}, err
+		}
+		req := frontend.SearchRequest{Term: term, Options: q}
+		return req.Read(r.Context(), i.host.Experience, v, device(r))
 	}
 	offset, limit := max(q.Offset, 0), q.Limit
 	if limit <= 0 {
@@ -61,15 +72,11 @@ func (i *instance) searchPage(r *http.Request, v *frontend.Viewer, term string, 
 	var result frontend.SearchPage
 	var err error
 	view := collectionView(r)
-	if len(q.Types) > 0 && view != "" {
-		titleQuery.Filter.Query = term
-		result.Page, err = i.host.Experience.LibraryItems(r.Context(), v, device(r), view, titleQuery)
+	if len(q.Types) > 0 && (view != "" || unscopedLibraryRequest(r)) {
+		titleQuery.SearchView = view
+		req := frontend.SearchRequest{Term: term, Options: titleQuery}
+		result, err = req.Read(r.Context(), i.host.Experience, v, device(r))
 		if err != nil && err != frontend.ErrNotFound {
-			return result, err
-		}
-	} else if len(q.Types) > 0 && unscopedLibraryRequest(r) {
-		result, err = i.host.Experience.Search(r.Context(), v, device(r), term, titleQuery)
-		if err != nil {
 			return result, err
 		}
 	}

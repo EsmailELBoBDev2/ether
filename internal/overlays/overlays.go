@@ -450,7 +450,7 @@ func (s *Service) Labels(ctx context.Context, u *core.User, t *core.Title) []str
 }
 func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang string) string {
 	cfg, _ := s.Settings(ctx)
-	if t.Type == core.TypeEpisode && !cfg.BadgesOnEpisodes() {
+	if episodeBadgesOff(t, cfg) {
 		hash := sha256.Sum256([]byte(t.StillPath))
 		return hex.EncodeToString(hash[:8])
 	}
@@ -459,7 +459,7 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 	if t.Type == core.TypeEpisode {
 		p = t.StillPath
 	}
-	labels := visibleLabels(s.presentation(ctx, u, t, cfg).Labels)
+	labels := s.presentation(ctx, u, t, cfg).Labels
 	// Viewer identity and unrelated catalogue updates do not change pixels.
 	parts := []any{s.posterVersion(), p, b, t.LogoPath, labels, pixelStyle(cfg, len(labels) > 0), "compositor-v5"}
 	if gen := s.PosterGeneration(); gen > 0 {
@@ -496,7 +496,7 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 	if err != nil {
 		return nil, "", err
 	}
-	if t.Type == core.TypeEpisode && !cfg.BadgesOnEpisodes() {
+	if episodeBadgesOff(t, cfg) {
 		return s.metadataImage(ctx, t.StillPath, width)
 	}
 	ctx = context.WithValue(ctx, previewSettingsKey{}, cfg)
@@ -533,7 +533,6 @@ func (s *Service) compositeSized(ctx context.Context, data []byte, labels []stri
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
-	labels = visibleLabels(labels)
 	if kitimages.NoStore(ctx) {
 		result, err := s.renderPoster(ctx, data, labels, settings, width)
 		return result, "image/jpeg", err
@@ -556,18 +555,6 @@ func pixelStyle(v Settings, hasLabels bool) [5]string {
 		return [5]string{}
 	}
 	return [5]string{v.Style, v.Position, v.Accent, v.Size, fmt.Sprint(v.HideDot)}
-}
-func visibleLabels(labels []string) []string {
-	out := make([]string, min(len(labels), 6))
-	for i := range out {
-		out[i] = strings.Map(func(r rune) rune {
-			if r < 32 {
-				return -1
-			}
-			return r
-		}, labels[i])
-	}
-	return out
 }
 
 func (s *Service) renderPoster(ctx context.Context, data []byte, labels []string, settings Settings, width int) ([]byte, error) {

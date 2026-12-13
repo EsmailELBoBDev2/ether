@@ -44,13 +44,39 @@ CREATE INDEX watchlist_viewer ON watchlist_items(user_id,available,added);
 	store.Register("watchlist", 5, `CREATE TABLE watchlist_community_locks(user_id TEXT PRIMARY KEY,touched INTEGER NOT NULL);`)
 	store.Register("watchlist", 7, `CREATE TABLE watchlist_rss_authors(friend_id TEXT NOT NULL,item_key INTEGER NOT NULL,PRIMARY KEY(friend_id,item_key));`)
 	store.Register("watchlist", 10, `CREATE INDEX watchlist_checked ON watchlist_items(user_id,checked);`)
-	store.RegisterViewerRevision("watchlist", 11, "watchlist_items", "watchlist_items_revision",
-		"NEW.item_key<>OLD.item_key OR NEW.source<>OLD.source OR NEW.title<>OLD.title OR NEW.added<>OLD.added OR NEW.checked<>OLD.checked OR NEW.available<>OLD.available")
+	const revisionFields = "NEW.item_key<>OLD.item_key OR NEW.source<>OLD.source OR NEW.title<>OLD.title OR NEW.added<>OLD.added OR NEW.checked<>OLD.checked OR NEW.available<>OLD.available"
+	store.RegisterViewerRevision("watchlist", 11, "watchlist_items", "watchlist_items_revision", revisionFields)
+	const ordinal = `ALTER TABLE watchlist_items ADD COLUMN source_ordinal INTEGER;`
+	const revision = "watchlist_items_revision"
+	const rankFields = revisionFields + " OR COALESCE(NEW.source_ordinal,0)<>COALESCE(OLD.source_ordinal,0)"
+	const increment = "generation=watchlist_items_revision.generation+1"
+	store.Register("watchlist", 12, ordinal+`
+DROP TRIGGER watchlist_items_revision_insert;
+DROP TRIGGER watchlist_items_revision_delete;
+DROP TRIGGER watchlist_items_revision_update;
+DROP TRIGGER watchlist_items_revision_move;
+`+store.ViewerRevisionTriggers(store.SQLite, "watchlist_items", revision, "generation", "1", increment, rankFields))
+	store.RegisterDialect("watchlist", 12, store.Postgres, ordinal+`
+DROP TRIGGER watchlist_items_revision_change ON watchlist_items;
+DROP FUNCTION watchlist_items_revision_change();
+`+store.ViewerRevisionTriggers(store.Postgres, "watchlist_items", revision, "generation", "1", increment, rankFields))
 }
 
 type Source interface {
 	Watchlist(context.Context, int64, int) ([]core.Title, error)
 }
+
+type snapshotSource interface {
+	WatchlistSnapshot(context.Context, int64) (core.WatchlistSnapshot, error)
+}
+
+func requireCompleteSnapshot(snapshot core.WatchlistSnapshot) error {
+	if !snapshot.Complete {
+		return errors.New("The watchlist could not be read in full")
+	}
+	return nil
+}
+
 type Notifier interface {
 	TitleAvailable(context.Context, string) error
 }
@@ -589,11 +615,11 @@ func (s *Service) replace(ctx context.Context, u *core.User, source string, ts [
 	addedCount := 0
 	scheduled := ctx.Value(communityScheduledKey{}) == true
 	var addedKeys []core.RatingKey
-	for _, t := range ts {
-		if !s.allowed(u, &t) {
+	for i, t := range ts {
+		if keys[t.Key] || !s.allowed(u, &t) {
 			continue
 		}
-		if !keys[t.Key] && !existing[t.Key] {
+		if !existing[t.Key] {
 			addedCount++
 		}
 		keys[t.Key] = true
@@ -603,6 +629,9 @@ func (s *Service) replace(ctx context.Context, u *core.User, source string, ts [
 		}
 		added, err := s.storeAdd(ctx, tx, u.ID, source, t.Key, string(raw))
 		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE watchlist_items SET source_ordinal=? WHERE user_id=? AND item_key=? AND source=? AND COALESCE(source_ordinal,0)<>?`, i+1, u.ID, t.Key, source, i+1); err != nil {
 			return err
 		}
 		if added && !scheduled {
@@ -707,13 +736,13 @@ func (s *Service) syncViewer(ctx context.Context, u *core.User, result *SyncResu
 			errs = append(errs, e)
 		case token != "":
 			result.Plex = "synced"
-			ts, e := s.plex(ctx, token)
+			snapshot, e := s.plex(ctx, token)
 			if e == nil {
 				// External account source identity, independent of the requesting frontend.
-				e = s.replace(ctx, u, "plex", ts)
+				e = s.replaceSnapshot(ctx, u, "plex", snapshot)
 				if e == nil {
 					keys := map[core.RatingKey]bool{}
-					for _, title := range ts {
+					for _, title := range snapshot.Titles {
 						if s.allowed(u, &title) {
 							keys[title.Key] = true
 						}
@@ -739,7 +768,18 @@ func (s *Service) syncViewer(ctx context.Context, u *core.User, result *SyncResu
 }
 
 func (s *Service) syncSource(ctx context.Context, viewer *core.User, name string, source Source) error {
-	titles, err := source.Watchlist(ctx, viewer.ID, 1000)
+	var snapshot core.WatchlistSnapshot
+	var err error
+	if src, ok := source.(snapshotSource); ok {
+		snapshot, err = src.WatchlistSnapshot(ctx, viewer.ID)
+	} else {
+		// Legacy adapters have no paging metadata. A list at the preview
+		// limit cannot establish which keys are absent.
+		const limit = 1000
+		titles, readErr := source.Watchlist(ctx, viewer.ID, limit)
+		snapshot = core.WatchlistSnapshot{Titles: titles, Observed: len(titles), Complete: titles != nil && len(titles) < limit}
+		err = readErr
+	}
 	var unlinked interface{ NotConnected() bool }
 	if errors.As(err, &unlinked) && unlinked.NotConnected() {
 		return nil
@@ -747,7 +787,14 @@ func (s *Service) syncSource(ctx context.Context, viewer *core.User, name string
 	if err != nil {
 		return err
 	}
-	return s.replace(ctx, viewer, name, titles)
+	return s.replaceSnapshot(ctx, viewer, name, snapshot)
+}
+
+func (s *Service) replaceSnapshot(ctx context.Context, viewer *core.User, name string, snapshot core.WatchlistSnapshot) error {
+	if err := requireCompleteSnapshot(snapshot); err != nil {
+		return err
+	}
+	return s.replace(ctx, viewer, name, snapshot.Titles)
 }
 
 func (s *Service) Items(ctx context.Context, u *core.User) ([]Item, error) {
@@ -771,7 +818,11 @@ func (s *Service) itemsForUser(ctx context.Context, userID int64, policyUser *co
 		query += ` AND item_key=?`
 		args = append(args, key)
 	}
-	rows, err := s.db.QueryContext(ctx, query+` ORDER BY added DESC,item_key`, args...)
+	// Most recent additions come first. Within the same second, ranked
+	// snapshots group by source and use its ordinal, then the stable item key.
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY added DESC,
+		CASE WHEN source_ordinal IS NOT NULL THEN source ELSE '' END,
+		source_ordinal, item_key, source`, args...)
 	if err != nil {
 		return nil, err
 	}

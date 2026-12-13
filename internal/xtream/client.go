@@ -76,6 +76,24 @@ type MediaInfo struct {
 		Codec string `json:"codec_name"`
 	} `json:"audio"`
 }
+
+// UnmarshalJSON accepts both date spellings used by panels.
+func (m *MediaInfo) UnmarshalJSON(b []byte) error {
+	type mediaInfo MediaInfo
+	wire := struct {
+		*mediaInfo
+		AlternateDate string `json:"release_date"`
+	}{mediaInfo: (*mediaInfo)(m)}
+	if err := json.Unmarshal(b, &wire); err != nil {
+		return err
+	}
+	if strings.TrimSpace(m.ReleaseDate) == "" {
+		m.ReleaseDate = wire.AlternateDate
+	}
+	m.ReleaseDate = strings.TrimSpace(m.ReleaseDate)
+	return nil
+}
+
 type VODInfo struct {
 	Info      MediaInfo `json:"info"`
 	MovieData Item      `json:"movie_data"`

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -424,9 +425,82 @@ func vodRevision(kind, id string, data []byte) string {
 
 type vodMatch struct {
 	provider, kind, id, detail, revision string
+	data                                 string
+	rank                                 int
+	checked, miss                        int64
 	item                                 xtream.Item
-	tmdb                                 int64
-	year                                 int
+	vodIdentity
+}
+
+const (
+	vodPageSize           = 16
+	vodCandidateBudget    = 128
+	vodSeriesMaxAge       = 15 * time.Minute
+	vodEpisodeMissBackoff = 30 * time.Second
+)
+
+var (
+	errVODLookup         = errors.New("Provider unavailable. Try again.")
+	errVODBudget         = errors.New("Provider search did not finish. Try again.")
+	errVODDetailShape    = errors.New("Provider sent unreadable media details")
+	errVODDetailConflict = errors.New("Provider sent details for different media")
+)
+
+// Read ordered slices from each equality prefix of the lookup indexes.
+// A single OR followed by ORDER BY can sort every match before applying LIMIT.
+func (s *Service) vodPage(ctx context.Context, req core.SearchRequest, cursor vodMatch) ([]vodMatch, error) {
+	type lookup struct {
+		where string
+		args  []any
+	}
+	var lookups []lookup
+	if req.IDs.TMDB > 0 {
+		lookups = append(lookups, lookup{"tmdb=?", []any{req.IDs.TMDB}})
+	}
+	if title := releaseparse.NormalizeTitle(req.Title); req.Year > 0 && title != "" {
+		for _, year := range []int{req.Year, 0} {
+			q := lookup{"title=? AND year=?", []any{title, year}}
+			if req.IDs.TMDB > 0 {
+				q.where += " AND tmdb=0"
+			}
+			lookups = append(lookups, q)
+		}
+	}
+	var matches []vodMatch
+	for _, q := range lookups {
+		args := append([]any{cursor.kind}, q.args...)
+		args = append(args, cursor.rank, cursor.provider, cursor.id, vodPageSize)
+		rows, err := s.o.DB.QueryContext(ctx, `SELECT provider,id,container_rank,data,detail,revision,detail_checked,detail_miss
+FROM xtream_vod WHERE kind=? AND `+q.where+` AND (container_rank,provider,id)>(?,?,?)
+ORDER BY container_rank,provider,id LIMIT ?`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			m := vodMatch{kind: cursor.kind}
+			if err = rows.Scan(&m.provider, &m.id, &m.rank, &m.data, &m.detail, &m.revision, &m.checked, &m.miss); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			matches = append(matches, m)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		a, b := matches[i], matches[j]
+		if a.rank != b.rank {
+			return a.rank < b.rank
+		}
+		if a.provider != b.provider {
+			return a.provider < b.provider
+		}
+		return a.id < b.id
+	})
+	return matches[:min(vodPageSize, len(matches))], nil
 }
 
 func (s *Service) VODSearch(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
@@ -434,95 +508,276 @@ func (s *Service) VODSearch(ctx context.Context, req core.SearchRequest) ([]core
 	if req.Type == core.TypeEpisode {
 		kind = "series"
 	}
-	// Identity lookups use SQL indexes. Name fallback requires a known matching
-	// year and no conflicting provider ID; punctuation/case are normalized.
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT provider,id,tmdb,year,data,detail,revision FROM xtream_vod WHERE kind=? AND ((tmdb>0 AND tmdb=?) OR (title=? AND (year=? OR year=0) AND ?>0 AND (tmdb=0 OR ?=0))) LIMIT 64`, kind, req.IDs.TMDB, releaseparse.NormalizeTitle(req.Title), req.Year, req.Year, req.IDs.TMDB)
-	if err != nil {
-		return nil, err
-	}
-	var matches []vodMatch
-	for rows.Next() {
-		m := vodMatch{kind: kind}
-		var b string
-		if err = rows.Scan(&m.provider, &m.id, &m.tmdb, &m.year, &b, &m.detail, &m.revision); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if err = json.Unmarshal([]byte(b), &m.item); err != nil {
-			continue
-		}
-		matches = append(matches, m)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
-	}
+	cursor := vodMatch{kind: kind, rank: -1}
 	var out []core.Release
-	for _, m := range matches {
-		src, e := s.storedSourceByID(ctx, m.provider)
-		if e != nil || src.Disabled || !src.VOD || src.Auth == nil {
-			continue
+	var failure error
+	var answered, visited int
+	for {
+		matches, err := s.vodPage(ctx, req, cursor)
+		if err != nil {
+			core.NoteSearchIncomplete(ctx)
+			return out, err
 		}
-		c := s.vodClient(src, core.SpeculativeIndexerWork(ctx))
-		detail := m.detail
-		if detail == "" {
-			var doc json.RawMessage
-			action, param := "get_vod_info", "vod_id"
-			if kind == "series" {
-				action, param = "get_series_info", "series_id"
-			}
-			if e = c.Get(ctx, action, url.Values{param: {m.id}}, &doc); e != nil {
-				if errors.Is(e, xtream.ErrBusy) {
-					return out, ErrProviderBusy
-				}
-				if ctx.Err() != nil {
-					return out, ctx.Err()
-				}
-				continue
-			}
-			detail = string(doc)
-			_, _ = s.o.DB.ExecContext(ctx, `UPDATE xtream_vod SET detail=? WHERE provider=? AND kind=? AND id=? AND revision=?`, detail, m.provider, kind, m.id, m.revision)
+		if len(matches) == 0 {
+			break
 		}
-		if kind == "movie" {
-			var info xtream.VODInfo
-			if json.Unmarshal([]byte(detail), &info) != nil {
+		if visited >= vodCandidateBudget {
+			core.NoteSearchIncomplete(ctx)
+			if len(out) == 0 {
+				return nil, errVODBudget
+			}
+			return out, nil
+		}
+		visited += len(matches)
+		cursor = matches[len(matches)-1]
+		for _, m := range matches {
+			if ctx.Err() != nil {
+				core.NoteSearchIncomplete(ctx)
+				return out, ctx.Err()
+			}
+			if json.Unmarshal([]byte(m.data), &m.item) != nil {
+				failure = errVODLookup
 				continue
 			}
-			s.enrichVODMatch(ctx, &m, info.Info)
-			ext := m.item.Extension
-			if info.MovieData.Extension != "" {
-				ext = info.MovieData.Extension
-			}
-			out = appendVODRelease(out, c, src, m, m.id, ext, m.item.Name, info.Info, req)
-		} else {
-			var info xtream.SeriesInfo
-			if json.Unmarshal([]byte(detail), &info) != nil {
+			var sourceData []byte
+			err = s.o.DB.QueryRowContext(ctx, `SELECT data FROM livetv_sources WHERE id=?`, m.provider).Scan(&sourceData)
+			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
-			s.enrichVODMatch(ctx, &m, info.Info)
-			if m.tmdb == 0 {
-				m.tmdb = info.Info.TMDB.Int()
-				if m.tmdb == 0 {
-					m.tmdb = info.Info.TMDBAlt.Int()
-				}
+			if err != nil {
+				failure = errVODLookup
+				continue
 			}
-			for season, eps := range info.Episodes {
-				for _, ep := range eps {
-					sn := int(ep.Season.Int())
-					if sn == 0 {
-						sn, _ = strconv.Atoi(season)
-					}
-					if sn == req.Season && int(ep.Number.Int()) == req.Episode {
-						name := fmt.Sprintf("%s S%02dE%02d", m.item.Name, sn, req.Episode)
-						out = appendVODRelease(out, c, src, m, string(ep.ID), ep.Extension, name, ep.Info, req)
-					}
-				}
+			src, _, err := s.decodeSource(sourceData)
+			if err != nil {
+				failure = errVODLookup
+				continue
 			}
+			if src.Disabled || !src.VOD || src.Auth == nil || src.Auth.Type != "xtream" {
+				continue
+			}
+			c := s.vodClient(src, core.SpeculativeIndexerWork(ctx))
+			detail, err := s.vodDetail(ctx, c, sourceData, m, req)
+			if err != nil {
+				if errors.Is(err, xtream.ErrBusy) {
+					failure = ErrProviderBusy
+				} else if failure == nil {
+					failure = errVODLookup
+				}
+				continue
+			}
+			answered++
+			m.vodIdentity = detail.identity
+			if kind == "movie" {
+				out = appendVODRelease(out, c, src, m, m.id, detail.extension, m.item.Name, detail.info, req)
+				continue
+			}
+			for _, ep := range detail.episodes(req) {
+				name := fmt.Sprintf("%s S%02dE%02d", m.item.Name, req.Season, req.Episode)
+				out = appendVODRelease(out, c, src, m, string(ep.ID), ep.Extension, name, ep.Info, req)
+			}
+		}
+		if len(matches) < vodPageSize {
+			break
+		}
+	}
+	if ctx.Err() != nil {
+		core.NoteSearchIncomplete(ctx)
+		return out, ctx.Err()
+	}
+	if failure != nil {
+		core.NoteSearchIncomplete(ctx)
+		if answered == 0 {
+			return out, failure
 		}
 	}
 	return out, nil
 }
+
+type vodDetail struct {
+	identity  vodIdentity
+	info      xtream.MediaInfo
+	extension string
+	series    map[int][]xtream.Episode
+}
+
+func (d vodDetail) episodes(req core.SearchRequest) []xtream.Episode {
+	var matches []xtream.Episode
+	for _, ep := range d.series[req.Season] {
+		if int(ep.Number.Int()) == req.Episode {
+			matches = append(matches, ep)
+		}
+	}
+	return matches
+}
+
+func normalizeVODDetail(m vodMatch, raw string) (vodDetail, error) {
+	d := vodDetail{identity: vodListIdentity(m.item), extension: m.item.Extension}
+	if !strings.HasPrefix(strings.TrimSpace(raw), "{") {
+		return d, errVODDetailShape
+	}
+	if m.kind == "series" {
+		var info xtream.SeriesInfo
+		if json.Unmarshal([]byte(raw), &info) != nil || info.Episodes == nil {
+			return d, errVODDetailShape
+		}
+		d.info = info.Info
+		d.series = make(map[int][]xtream.Episode, len(info.Episodes))
+		for key, episodes := range info.Episodes {
+			season, _ := strconv.Atoi(key)
+			for _, ep := range episodes {
+				sn := int(ep.Season.Int())
+				if sn == 0 {
+					sn = season
+				}
+				d.series[sn] = append(d.series[sn], ep)
+			}
+		}
+	} else {
+		var info xtream.VODInfo
+		if json.Unmarshal([]byte(raw), &info) != nil {
+			return d, errVODDetailShape
+		}
+		if id := info.MovieData.ID; id != "" && string(id) != m.id {
+			return d, errVODDetailConflict
+		}
+		for _, id := range []int64{info.MovieData.TMDB.Int(), info.MovieData.TMDBAlt.Int(), info.Info.TMDB.Int(), info.Info.TMDBAlt.Int()} {
+			if id <= 0 {
+				continue
+			}
+			if d.identity.tmdb > 0 && d.identity.tmdb != id {
+				return d, errVODDetailConflict
+			}
+			d.identity.tmdb = id
+		}
+		d.info = info.Info
+		if info.MovieData.Extension != "" {
+			d.extension = info.MovieData.Extension
+		}
+		if d.identity.year == 0 {
+			d.identity.year = vodListIdentity(info.MovieData).year
+		}
+	}
+	if d.identity.tmdb == 0 {
+		d.identity.tmdb = vodTMDB(d.info.TMDB, d.info.TMDBAlt)
+	}
+	if d.identity.year == 0 && len(d.info.ReleaseDate) >= 4 {
+		d.identity.year, _ = strconv.Atoi(d.info.ReleaseDate[:4])
+	}
+	if d.identity.year <= 0 {
+		d.identity.year = releaseparse.Parse(d.info.Name).Year
+	}
+	return d, nil
+}
+
+func (s *Service) cachedVODDetail(m vodMatch, revision string, req core.SearchRequest) (vodDetail, bool) {
+	if m.detail == "" || m.revision != revision {
+		return vodDetail{}, false
+	}
+	d, err := normalizeVODDetail(m, m.detail)
+	if err != nil {
+		return vodDetail{}, false
+	}
+	if m.kind == "movie" {
+		return d, true
+	}
+	now := s.o.Now()
+	fresh := now.Before(time.Unix(m.checked, 0).Add(vodSeriesMaxAge))
+	recentMiss := now.Before(time.Unix(m.miss, 0).Add(vodEpisodeMissBackoff))
+	return d, fresh && (recentMiss || len(d.episodes(req)) > 0)
+}
+
+func (s *Service) vodDetail(ctx context.Context, c xtream.Client, sourceData []byte, m vodMatch, req core.SearchRequest) (vodDetail, error) {
+	revision := vodRevision(m.kind, m.id, []byte(m.data))
+	if d, ok := s.cachedVODDetail(m, revision, req); ok {
+		return d, nil
+	}
+	key := fmt.Sprintf("%q/%s/%s", m.provider, m.kind, revision)
+	reply := s.vodDetailFetch.DoChan(key, func() (any, error) {
+		return s.fetchVODDetail(ctx, c, sourceData, m, revision, req)
+	})
+	select {
+	case <-ctx.Done():
+		return vodDetail{}, ctx.Err()
+	case result := <-reply:
+		if result.Err != nil {
+			return vodDetail{}, result.Err
+		}
+		return result.Val.(vodDetail), nil
+	}
+}
+
+func (s *Service) fetchVODDetail(ctx context.Context, c xtream.Client, sourceData []byte, m vodMatch, revision string, req core.SearchRequest) (vodDetail, error) {
+	key := []any{m.provider, m.kind, m.id}
+	// Re-read after entering the flight so callers holding an older page
+	// cannot repeat a repair that another search has just finished.
+	err := s.o.DB.QueryRowContext(ctx, `SELECT revision,detail,detail_checked,detail_miss FROM xtream_vod WHERE provider=? AND kind=? AND id=? AND data=?`, append(key, m.data)...).
+		Scan(&m.revision, &m.detail, &m.checked, &m.miss)
+	if err != nil {
+		return vodDetail{}, err
+	}
+	if d, ok := s.cachedVODDetail(m, revision, req); ok {
+		return d, nil
+	}
+	where := ` WHERE provider=? AND kind=? AND id=? AND revision=? AND detail=? AND EXISTS(SELECT 1 FROM livetv_sources WHERE id=? AND data=?)`
+	guard := append(key, m.revision, m.detail, m.provider, sourceData)
+	hadDetail := m.detail != ""
+	if hadDetail {
+		_, invalid := normalizeVODDetail(m, m.detail)
+		if invalid != nil || m.revision != revision {
+			list := vodListIdentity(m.item)
+			res, err := s.o.DB.ExecContext(ctx, `UPDATE xtream_vod SET detail='',detail_checked=0,detail_miss=0,tmdb=?,year=?`+where,
+				append([]any{list.tmdb, list.year}, guard...)...)
+			if err != nil {
+				return vodDetail{}, err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return vodDetail{}, errVODSourceChanged
+			}
+			guard[4] = ""
+			hadDetail = false
+		}
+	}
+	action, param := "get_vod_info", "vod_id"
+	if m.kind == "series" {
+		action, param = "get_series_info", "series_id"
+	}
+	var raw json.RawMessage
+	var d vodDetail
+	for attempt := 0; ; attempt++ {
+		if err = c.Get(ctx, action, url.Values{param: {m.id}}, &raw); err != nil {
+			return d, err
+		}
+		d, err = normalizeVODDetail(m, string(raw))
+		if !errors.Is(err, errVODDetailShape) || attempt > 0 {
+			break
+		}
+		timer := time.NewTimer(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return d, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	if err != nil {
+		return d, err
+	}
+	now := s.o.Now().Unix()
+	miss := int64(0)
+	if m.kind == "series" && (hadDetail || len(d.episodes(req)) == 0) {
+		miss = now
+	}
+	res, err := s.o.DB.ExecContext(ctx, `UPDATE xtream_vod SET revision=?,detail=?,detail_checked=?,detail_miss=?,tmdb=?,year=?`+where,
+		append([]any{revision, string(raw), now, miss, d.identity.tmdb, d.identity.year}, guard...)...)
+	if err == nil {
+		if n, _ := res.RowsAffected(); n == 0 {
+			err = errVODSourceChanged
+		}
+	}
+	return d, err
+}
+
 func appendVODRelease(out []core.Release, c xtream.Client, src Source, m vodMatch, id, ext, name string, info xtream.MediaInfo, req core.SearchRequest) []core.Release {
 	raw, err := c.StreamURL(m.kind, id, ext)
 	if err != nil {
@@ -533,12 +788,6 @@ func appendVODRelease(out []core.Release, c xtream.Client, src Source, m vodMatc
 	if m.kind == "series" {
 		parsed.Seasons = []int{req.Season}
 		parsed.Episodes = []int{req.Episode}
-	}
-	if m.tmdb == 0 && m.kind == "movie" {
-		m.tmdb = info.TMDB.Int()
-		if m.tmdb == 0 {
-			m.tmdb = info.TMDBAlt.Int()
-		}
 	}
 	if !(req.IDs.TMDB > 0 && req.IDs.TMDB == m.tmdb) && (req.Year <= 0 || m.year <= 0 || req.Year != m.year) {
 		return out
@@ -821,25 +1070,6 @@ func (s *Service) reserveVODProvider(ctx context.Context, id string, limit int, 
 		}, nil
 	}
 	return s.inputRelay.taps.reserve(id, limit, background)
-}
-
-func (s *Service) enrichVODMatch(ctx context.Context, m *vodMatch, info xtream.MediaInfo) {
-	oldTMDB, oldYear := m.tmdb, m.year
-	if m.tmdb == 0 {
-		m.tmdb = info.TMDB.Int()
-		if m.tmdb == 0 {
-			m.tmdb = info.TMDBAlt.Int()
-		}
-	}
-	if m.year == 0 && len(info.ReleaseDate) >= 4 {
-		m.year, _ = strconv.Atoi(info.ReleaseDate[:4])
-	}
-	if m.year == 0 {
-		m.year = releaseparse.Parse(info.Name).Year
-	}
-	if m.tmdb != oldTMDB || m.year != oldYear {
-		_, _ = s.o.DB.ExecContext(ctx, `UPDATE xtream_vod SET tmdb=?,year=? WHERE provider=? AND kind=? AND id=? AND revision=?`, m.tmdb, m.year, m.provider, m.kind, m.id, m.revision)
-	}
 }
 
 // Connection identity changes invalidate the previous account's catalogue in

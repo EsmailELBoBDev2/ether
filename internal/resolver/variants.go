@@ -526,10 +526,7 @@ func releaseAboveProfile(rel core.Release, t *core.Title, profile core.QualityPr
 	if !allowTaller && profile.MaxHeight > 0 && info.Height > profile.MaxHeight {
 		return true
 	}
-	if info.DolbyVision && !profile.AllowDolbyVision && !(info.HDR10 && profile.AllowHDR) {
-		return true
-	}
-	if info.HDR10 && !info.DolbyVision && !profile.AllowHDR {
+	if releaseRangeRejection(info, profile.AllowHDR, profile.AllowDolbyVision) != "" {
 		return true
 	}
 	size := sizedForEpisode(rel).Size

@@ -214,20 +214,33 @@ func (s *Service) memoKey() string { return fmt.Sprintf("watchlist:settings:%p",
 func friendsRSSContext() []string { return []string{"watchlist_settings", "plexFriendsRssUrl", "1"} }
 func ownerRSSContext() []string   { return []string{"watchlist_settings", "plexOwnerRssUrl", "1"} }
 
+type settingsReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func readSettingsRow(ctx context.Context, db settingsReader) (*string, error) {
+	var raw string
+	err := db.QueryRowContext(ctx, `SELECT value FROM watchlist_settings WHERE id=1`).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &raw, err
+}
+
 func (s *Service) settings(ctx context.Context) (Settings, error) {
-	v := Settings{Plex: true, Trakt: true, CheckHours: 6}
 	// Every item of a list asks: read the row once per request.
 	row, err := reqmemo.Do(ctx, s.memoKey(), func() (*string, error) {
-		var raw string
-		err := s.db.QueryRowContext(ctx, `SELECT value FROM watchlist_settings WHERE id=1`).Scan(&raw)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
-		}
-		return &raw, err
+		return readSettingsRow(ctx, s.db)
 	})
 	if err != nil {
-		return v, err
+		return Settings{}, err
 	}
+	return s.decodeSettings(row)
+}
+
+func (s *Service) decodeSettings(row *string) (Settings, error) {
+	v := Settings{Plex: true, Trakt: true, CheckHours: 6}
+	var err error
 	if row == nil {
 		return v, nil
 	}
@@ -349,7 +362,19 @@ func (s *Service) SaveSettings(ctx context.Context, v Settings) error {
 	if v.CheckHours < 1 || v.CheckHours > 168 {
 		return errors.New("check interval must be between 1 and 168 hours")
 	}
-	old, err := s.settings(ctx)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := store.LockKey(ctx, store.DialectOf(s.db), tx, "watchlist:settings"); err != nil {
+		return err
+	}
+	row, err := readSettingsRow(ctx, tx)
+	if err != nil {
+		return err
+	}
+	old, err := s.decodeSettings(row)
 	if err != nil {
 		return err
 	}
@@ -379,19 +404,21 @@ func (s *Service) SaveSettings(ctx context.Context, v Settings) error {
 	if err != nil {
 		return err
 	}
-	if _, err = s.db.ExecContext(ctx, `INSERT INTO watchlist_settings(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value`, raw); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO watchlist_settings(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value`, raw); err != nil {
+		return err
+	}
+	activatePrewarm := v.Prewarm && !old.Prewarm
+	if activatePrewarm {
+		if err := queueRecentWarmAdds(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	reqmemo.Forget(ctx, s.memoKey())
-	if v.Prewarm && !old.Prewarm {
-		// Warm intents are queued when a title is added. Turning Prewarm on
-		// also covers titles already on watchlists, newest first and bounded.
-		if _, err := s.db.ExecContext(ctx, `INSERT INTO watchlist_warm_intents(user_id,item_key,added) SELECT user_id,item_key,MAX(added) FROM watchlist_items WHERE 1=1 GROUP BY user_id,item_key ORDER BY MAX(added) DESC LIMIT 100 ON CONFLICT(user_id,item_key) DO NOTHING`); err != nil {
-			return err
-		}
-		if s.o.OnAdded != nil {
-			s.o.OnAdded()
-		}
+	if activatePrewarm && s.o.OnAdded != nil {
+		s.o.OnAdded()
 	}
 	if v.PlexFriendsRSSURL != old.PlexFriendsRSSURL {
 		if v.PlexFriendsRSSURL == "" {
@@ -559,12 +586,30 @@ func (s *Service) storeAdd(ctx context.Context, tx *sql.Tx, uid int64, source st
 }
 
 func (s *Service) replace(ctx context.Context, u *core.User, source string, ts []core.Title) error {
+	order, err := s.startSnapshot(ctx, u.ID, source)
+	if err != nil {
+		return err
+	}
+	return s.applySnapshot(ctx, u, source, ts, order, nil)
+}
+
+func (s *Service) applySnapshot(ctx context.Context, u *core.User, source string, ts []core.Title, order snapshotOrder, count *int) error {
 	started := s.o.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	apply, err := order.advance(ctx, tx, u.ID, source)
+	if err != nil {
+		return err
+	}
+	if !apply {
+		if count != nil {
+			return tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM watchlist_items WHERE user_id=? AND source=?`, u.ID, source).Scan(count)
+		}
+		return nil
+	}
 	existing := map[core.RatingKey]bool{}
 	if s.o.OnSynced != nil {
 		erows, err := tx.QueryContext(ctx, `SELECT item_key FROM watchlist_items WHERE user_id=? AND source=?`, u.ID, source)
@@ -640,6 +685,9 @@ func (s *Service) replace(ctx context.Context, u *core.User, source string, ts [
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	if count != nil {
+		*count = len(keys)
+	}
 	s.gen.Add(1)
 	for _, key := range addedKeys {
 		s.queueAdded(u.ID, key)
@@ -707,18 +755,12 @@ func (s *Service) syncViewer(ctx context.Context, u *core.User, result *SyncResu
 			errs = append(errs, e)
 		case token != "":
 			result.Plex = "synced"
-			ts, e := s.plex(ctx, token)
+			order, e := s.startSnapshot(ctx, u.ID, "plex")
 			if e == nil {
-				// External account source identity, independent of the requesting frontend.
-				e = s.replace(ctx, u, "plex", ts)
+				var ts []core.Title
+				ts, e = s.plex(ctx, token)
 				if e == nil {
-					keys := map[core.RatingKey]bool{}
-					for _, title := range ts {
-						if s.allowed(u, &title) {
-							keys[title.Key] = true
-						}
-					}
-					result.Count = len(keys)
+					e = s.applySnapshot(ctx, u, "plex", ts, order, &result.Count)
 				}
 			}
 			if e != nil {
@@ -739,6 +781,10 @@ func (s *Service) syncViewer(ctx context.Context, u *core.User, result *SyncResu
 }
 
 func (s *Service) syncSource(ctx context.Context, viewer *core.User, name string, source Source) error {
+	order, err := s.startSnapshot(ctx, viewer.ID, name)
+	if err != nil {
+		return err
+	}
 	titles, err := source.Watchlist(ctx, viewer.ID, 1000)
 	var unlinked interface{ NotConnected() bool }
 	if errors.As(err, &unlinked) && unlinked.NotConnected() {
@@ -747,7 +793,7 @@ func (s *Service) syncSource(ctx context.Context, viewer *core.User, name string
 	if err != nil {
 		return err
 	}
-	return s.replace(ctx, viewer, name, titles)
+	return s.applySnapshot(ctx, viewer, name, titles, order, nil)
 }
 
 func (s *Service) Items(ctx context.Context, u *core.User) ([]Item, error) {

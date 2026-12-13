@@ -19,14 +19,15 @@ const previewReadBudget = 8 << 20
 type indexedPreviewReadKey struct{}
 
 type previewInput struct {
-	ctx       context.Context
-	path      string
-	header    []byte
-	cluster   int64
-	subtitle  bool
-	remaining atomic.Int64
-	reserved  atomic.Int64
-	exhausted atomic.Bool
+	ctx               context.Context
+	path              string
+	header            []byte
+	cluster           int64
+	subtitle          bool
+	transportSubtitle bool
+	remaining         atomic.Int64
+	reserved          atomic.Int64
+	exhausted         atomic.Bool
 }
 
 // PreviewInput issues a bounded, expiring reader for a current loopback URL.
@@ -64,12 +65,14 @@ func (m *Manager) IndexedPreviewInput(ctx context.Context, input string, at time
 // source URL captured by the session. finish reports whether the budget ran out.
 func (m *Manager) ImageSubtitleInput(ctx context.Context, input string) (string, func() bool, error) {
 	var budget int64 = 256 << 20
-	if g := m.generationFor(input); g != nil && g.infoSnapshot().Container == "mpegts" {
+	g := m.generationFor(input)
+	transport := g != nil && g.infoSnapshot().Container == "mpegts"
+	if transport {
 		// The demuxer walks up to a minute of interleaved packets. A UHD
 		// Blu-ray transport stream can spend most of a GiB on that span.
 		budget = 1152 << 20
 	}
-	url, job, release, err := m.scopedBackgroundInput(ctx, input, nil, 0, budget, true)
+	url, job, release, err := m.scopedBackgroundInput(ctx, input, nil, 0, budget, true, transport)
 	if err != nil {
 		return "", nil, err
 	}
@@ -80,18 +83,18 @@ func (m *Manager) ImageSubtitleInput(ctx context.Context, input string) (string,
 }
 
 func (m *Manager) newPreviewInput(ctx context.Context, input string, header []byte, cluster int64) (string, func(), error) {
-	url, _, release, err := m.scopedBackgroundInput(ctx, input, header, cluster, previewReadBudget, false)
+	url, _, release, err := m.scopedBackgroundInput(ctx, input, header, cluster, previewReadBudget, false, false)
 	return url, release, err
 }
 
-func (m *Manager) scopedBackgroundInput(ctx context.Context, input string, header []byte, cluster, budget int64, subtitle bool) (string, *previewInput, func(), error) {
+func (m *Manager) scopedBackgroundInput(ctx context.Context, input string, header []byte, cluster, budget int64, subtitle, transportSubtitle bool) (string, *previewInput, func(), error) {
 	path, ok := strings.CutPrefix(input, m.baseURL)
 	if !ok || !strings.HasPrefix(path, "/src/") || strings.ContainsAny(path, "?#") {
 		return "", nil, nil, core.ErrNotAvailable
 	}
 	token := rand.Text()
 	ctx, cancel := context.WithCancel(ctx)
-	job := &previewInput{ctx: ctx, path: path, header: header, cluster: cluster, subtitle: subtitle}
+	job := &previewInput{ctx: ctx, path: path, header: header, cluster: cluster, subtitle: subtitle, transportSubtitle: transportSubtitle}
 	job.remaining.Store(budget)
 	m.previewInputs.Store(token, job)
 	return input + "?background=1&preview=" + token, job, func() {

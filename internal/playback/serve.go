@@ -1197,11 +1197,17 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 			stop := context.AfterFunc(preview.ctx, cancel)
 			defer stop()
 			if preview.subtitle {
-				if length <= core.SubtitleWindowRangeSize && g.infoSnapshot().Container == "mpegts" {
+				if preview.transportSubtitle && length <= core.SubtitleWindowRangeSize {
 					ctx = core.WithSubtitleWindowRead(ctx)
 				}
-				_, rerr, werr := m.copyFrom(ctx, subtitleBudgetWriter{Writer: w, job: preview}, g, start, length, count, true)
-				return errors.Join(rerr, werr)
+				began := time.Now()
+				n, rerr, werr := m.copyFrom(ctx, subtitleBudgetWriter{Writer: w, job: preview}, g, start, length, count, true)
+				err := errors.Join(rerr, werr)
+				if m.opts.TracePlayback {
+					m.log.Info("subtitle window source range", "session", s.id, "offset", start, "length", length,
+						"written", n, "took", time.Since(began), "err", err)
+				}
+				return err
 			}
 			var release func()
 			length, release = preview.reserve(length)

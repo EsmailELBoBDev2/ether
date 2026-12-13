@@ -30,9 +30,17 @@ type Recording struct {
 	Protect    bool      `json:"protect,omitempty"`
 	Programme  Programme `json:"programme"`
 	// Gaps counts interruptions during capture.
-	Gaps    int       `json:"gaps,omitempty"`
-	Created time.Time `json:"created"`
-	Updated time.Time `json:"updated"`
+	Gaps int `json:"gaps,omitempty"`
+	// MediaPrefix identifies the first bytes committed to this file across
+	// mounts where filesystem device and inode numbers may differ.
+	MediaPrefix *MediaPrefix `json:"mediaPrefix,omitempty"`
+	Created     time.Time    `json:"created"`
+	Updated     time.Time    `json:"updated"`
+}
+
+type MediaPrefix struct {
+	Size int    `json:"size"`
+	Hash string `json:"hash"`
 }
 
 // SaveRecording inserts or replaces a recording.

@@ -3,8 +3,11 @@ package livetv
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,6 +31,10 @@ const (
 	// this long after the programme started.
 	dvrLateBy = 2 * time.Minute
 )
+
+const dvrMediaPrefixSize = 4096
+
+var errDVRMediaUnavailable = errors.New("cannot find the original recording file")
 
 // dvrCaps asks a live session for MPEG-TS segments in the codecs IPTV
 // carries, so the session copies the stream instead of transcoding it.
@@ -162,6 +169,10 @@ func (r *dvrRecorder) run(parent context.Context) {
 	rec, f, err := r.open(bg)
 	if err != nil {
 		log.Warn("dvr cannot write recording", "error", err)
+		if errors.Is(err, errDVRMediaUnavailable) {
+			r.waitForMedia(bg, rec)
+			return
+		}
 		r.finishOrFail(bg, "cannot open the recording file")
 		return
 	}
@@ -173,6 +184,7 @@ func (r *dvrRecorder) run(parent context.Context) {
 	prog := dvrProgress{bytes: rec.SizeBytes, duration: time.Duration(rec.DurationMS) * time.Millisecond, gaps: rec.Gaps}
 	if prog.bytes > 0 {
 		prog.firstData = rec.Created
+		prog.gaps++
 	}
 	writeErr := r.pull(ctx, user, f, &rec, &prog, log)
 	// Close only this attempt's descriptor. All writes were synchronous
@@ -196,6 +208,35 @@ func (r *dvrRecorder) run(parent context.Context) {
 		log.Warn("dvr write failed", "error", writeErr)
 	}
 	r.finish(bg, rec, prog)
+}
+
+// waitForMedia lets another node resume on the original volume. Once the
+// window closes, keep the reservation and its checkpoint for recovery.
+func (r *dvrRecorder) waitForMedia(ctx context.Context, rec dvr.Recording) {
+	r.job.Reason = errDVRMediaUnavailable.Error()
+	log := r.d.s.logger().With("dvrJob", r.job.ID)
+	if r.d.s.o.Now().Before(r.end) && !r.stopRequested() {
+		if err := r.updateJob(ctx); err != nil {
+			log.Warn("dvr could not report missing recording file", "error", err)
+		}
+		return
+	}
+	err := r.d.store.WithLease(ctx, r.lease, 0, func(tx dvr.LeaseTx) error {
+		if rec.ID != "" {
+			rec.Status = dvr.JobFailed
+			rec.Gaps++
+			if err := tx.SaveRecording(&rec); err != nil {
+				return err
+			}
+		}
+		r.job.Status = dvr.JobFailed
+		return tx.UpdateJob(&r.job)
+	})
+	if err != nil {
+		log.Warn("dvr could not close job with missing recording file", "error", err)
+		return
+	}
+	r.d.recordingsChanged()
 }
 
 func (r *dvrRecorder) checkpoint(ctx context.Context, rec *dvr.Recording, prog dvrProgress) error {
@@ -251,28 +292,40 @@ func (r *dvrRecorder) open(ctx context.Context) (dvr.Recording, *os.File, error)
 		rec = dvr.Recording{ID: id, UserID: r.job.UserID, JobID: r.job.ID, RuleID: r.job.RuleID, MatchKey: r.job.MatchKey, Path: filepath.Join(dir, name), Programme: r.job.Programme, Status: dvr.JobRecording}
 	}
 	if !dvrInside(dir, rec.Path) {
-		return dvr.Recording{}, nil, os.ErrPermission
+		if dvrHasCheckpoint(rec) {
+			return rec, nil, errDVRMediaUnavailable
+		}
+		return rec, nil, os.ErrPermission
 	}
 	// Commit the reservation before creating the partial file so recovery
 	// can always find it if the process stops during open.
-	err = r.d.store.WithLease(ctx, r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
-		if fresh {
+	updateJob := func(tx dvr.LeaseTx) error {
+		r.job.Status, r.job.Reason, r.job.RecordingID, r.job.Node = dvr.JobRecording, "", rec.ID, r.d.holder
+		return tx.UpdateJob(&r.job)
+	}
+	if fresh {
+		err = r.d.store.WithLease(ctx, r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
 			if err := tx.SaveRecording(&rec); err != nil {
 				return err
 			}
+			return updateJob(tx)
+		})
+		if err != nil {
+			return dvr.Recording{}, nil, err
 		}
-		r.job.Status, r.job.Reason, r.job.RecordingID, r.job.Node = dvr.JobRecording, "", rec.ID, r.d.holder
-		return tx.UpdateJob(&r.job)
-	})
-	if err != nil {
-		return dvr.Recording{}, nil, err
 	}
 
 	var f *os.File
-	err = r.d.store.WithLease(ctx, r.lease, 0, func(dvr.LeaseTx) error {
+	err = r.d.store.WithLease(ctx, r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
 		var err error
-		f, err = openDVRFile(dir, &rec, fresh)
-		return err
+		f, err = openDVRFile(dir, &rec)
+		if err != nil {
+			return err
+		}
+		if !fresh {
+			return updateJob(tx)
+		}
+		return nil
 	})
 	if err != nil && f != nil {
 		_ = f.Close()
@@ -281,12 +334,22 @@ func (r *dvrRecorder) open(ctx context.Context) (dvr.Recording, *os.File, error)
 	return rec, f, err
 }
 
-func openDVRFile(dir string, rec *dvr.Recording, fresh bool) (*os.File, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
+func dvrHasCheckpoint(rec dvr.Recording) bool {
+	return rec.SizeBytes > 0 || rec.DurationMS > 0 || rec.MediaPrefix != nil
+}
+
+func openDVRFile(dir string, rec *dvr.Recording) (*os.File, error) {
+	hasMedia := dvrHasCheckpoint(*rec)
+	if !hasMedia {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
+		if hasMedia && os.IsNotExist(err) {
+			return nil, errDVRMediaUnavailable
+		}
 		return nil, err
 	}
 	defer root.Close()
@@ -294,30 +357,73 @@ func openDVRFile(dir string, rec *dvr.Recording, fresh bool) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+	final, err := checkedDVRFileSize(root, rel, *rec)
+	if err != nil || final >= 0 {
+		// The former process may have renamed the file before committing.
 		return nil, err
 	}
-	if _, err := root.Lstat(rel); err == nil {
-		// The former process renamed the file before updating the database.
-		return nil, nil
-	} else if !os.IsNotExist(err) {
-		return nil, err
-	}
-	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL | os.O_APPEND
-	f, err := root.OpenFile(rel+dvrPartialSuffix, flags, 0o644)
-	if os.IsExist(err) && !fresh {
-		if info, statErr := root.Lstat(rel + dvrPartialSuffix); statErr != nil || !info.Mode().IsRegular() {
-			return nil, os.ErrPermission
-		}
-		f, err = root.OpenFile(rel+dvrPartialSuffix, os.O_WRONLY|os.O_APPEND, 0o644)
-	}
+	partial := rel + dvrPartialSuffix
+	size, err := checkedDVRFileSize(root, partial, *rec)
 	if err != nil {
 		return nil, err
 	}
-	if info, err := f.Stat(); err == nil {
-		rec.SizeBytes = info.Size()
+	flags := os.O_WRONLY | os.O_APPEND
+	if size < 0 {
+		if hasMedia {
+			return nil, errDVRMediaUnavailable
+		}
+		if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+			return nil, err
+		}
+		flags |= os.O_CREATE | os.O_EXCL
 	}
+	f, err := root.OpenFile(partial, flags, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() != max(size, 0) {
+		_ = f.Close()
+		return nil, errDVRMediaUnavailable
+	}
+	rec.SizeBytes = info.Size()
 	return f, nil
+}
+
+// checkedDVRFileSize checks the checkpoint before any append or rename.
+// Older reservations use their unique pathname and recorded byte count.
+func checkedDVRFileSize(root *os.Root, path string, rec dvr.Recording) (int64, error) {
+	size, err := recordingFileSize(root, path)
+	if err != nil || size < 0 {
+		return size, err
+	}
+	if size < rec.SizeBytes || (size == 0 && rec.DurationMS > 0) {
+		return 0, errDVRMediaUnavailable
+	}
+	if rec.MediaPrefix != nil && size > 0 {
+		n := rec.MediaPrefix.Size
+		if n <= 0 || n > dvrMediaPrefixSize || int64(n) > size {
+			return 0, errDVRMediaUnavailable
+		}
+		file, err := root.Open(path)
+		if err != nil {
+			return 0, err
+		}
+		defer file.Close()
+		data := make([]byte, n)
+		if _, err := io.ReadFull(file, data); err != nil {
+			return 0, err
+		}
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != rec.MediaPrefix.Hash {
+			return 0, errDVRMediaUnavailable
+		}
+	}
+	return size, nil
 }
 
 // pull copies segments until the window ends or the job is stopped.
@@ -329,6 +435,18 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 	bg := context.WithoutCancel(ctx)
 	end := r.end
 	appendMedia := func(data []byte) error {
+		if prog.bytes == 0 && len(data) > 0 {
+			// Record which media belongs here before the first write, so
+			// even a stop before the first checkpoint cannot hide its loss.
+			n := min(len(data), dvrMediaPrefixSize)
+			sum := sha256.Sum256(data[:n])
+			rec.MediaPrefix = &dvr.MediaPrefix{Size: n, Hash: hex.EncodeToString(sum[:])}
+			if err := r.d.store.WithLease(bg, r.lease, 0, func(tx dvr.LeaseTx) error {
+				return tx.SaveRecording(rec)
+			}); err != nil {
+				return err
+			}
+		}
 		// The fetch may have outlasted the lease. Fence the write after
 		// fetching the bytes, including the init segment.
 		return r.d.store.WithLease(bg, r.lease, 0, func(dvr.LeaseTx) error {
@@ -488,11 +606,19 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 	log := r.d.s.logger().With("dvrJob", r.job.ID)
 	dir := r.d.settings().Dir
 	if !dvrInside(dir, rec.Path) {
+		if dvrHasCheckpoint(rec) {
+			r.waitForMedia(ctx, rec)
+			return
+		}
 		r.fail(ctx, "the file is outside the recordings folder")
 		return
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
+		if dvrHasCheckpoint(rec) {
+			r.waitForMedia(ctx, rec)
+			return
+		}
 		// Open can fail before the directory was created. Leave the
 		// reservation intact so recovery can still find any media.
 		r.fail(ctx, "cannot open the recordings folder")
@@ -507,7 +633,7 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 	err = r.d.store.WithLease(context.WithoutCancel(ctx), r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
 		// If a prior attempt renamed the file but could not commit, use
 		// that file. Never replace it with a leftover partial.
-		final, err := recordingFileSize(root, rel)
+		final, err := checkedDVRFileSize(root, rel, rec)
 		if err != nil {
 			return err
 		}
@@ -515,9 +641,12 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 			prog.bytes = final
 		} else {
 			partial := rel + dvrPartialSuffix
-			size, err := recordingFileSize(root, partial)
+			size, err := checkedDVRFileSize(root, partial, rec)
 			if err != nil {
 				return err
+			}
+			if size < 0 && dvrHasCheckpoint(rec) {
+				return errDVRMediaUnavailable
 			}
 			prog.bytes = max(size, 0)
 			if size > 0 {
@@ -565,6 +694,10 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 		r.job.Status, r.job.Reason, r.job.RecordingID = status, reason, rec.ID
 		return tx.UpdateJob(&r.job)
 	})
+	if errors.Is(err, errDVRMediaUnavailable) {
+		r.waitForMedia(ctx, rec)
+		return
+	}
 	if err != nil {
 		log.Warn("dvr finalization failed", "error", err)
 		return

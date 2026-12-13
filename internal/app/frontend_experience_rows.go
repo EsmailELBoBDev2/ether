@@ -95,9 +95,18 @@ func (a *App) productionExperienceRows(ctx context.Context, req frontend.RowRequ
 		if limit <= 0 {
 			limit = 20
 		}
-		items, err := a.experienceContinueKind(ctx, req.Viewer, libraries, visibility, core.TypeShow, limit)
+		candidates, err := a.experienceContinueCandidates(ctx, req.Viewer, libraries, visibility)
 		if err != nil {
 			return nil, err
+		}
+		var items []core.Title
+		for _, candidate := range candidates {
+			if !candidate.Resume {
+				items = append(items, candidate.Title)
+				if len(items) == limit {
+					break
+				}
+			}
 		}
 		return []experience.RankedCandidate{{ID: "home.upnext", Purpose: frontend.RowNextUp, Items: items}}, nil
 	}
@@ -143,12 +152,28 @@ func (a *App) productionExperienceRows(ctx context.Context, req frontend.RowRequ
 
 // experienceContinue supplies the shared continue/next-up service with real app dependencies.
 func (a *App) experienceContinue(ctx context.Context, viewer *core.User, libraries []experience.Library, surfaceVis experience.Visibility, limit int) ([]core.Title, error) {
-	return a.experienceContinueKind(ctx, viewer, libraries, surfaceVis, "", limit)
+	var loadErr error
+	c, err := a.continueSelector(ctx, viewer, libraries, surfaceVis, func(err error) { loadErr = err })
+	if err != nil {
+		return nil, err
+	}
+	items, _ := c.Row(ctx, viewer, "", limit)
+	return items, loadErr
 }
 
-func (a *App) experienceContinueKind(ctx context.Context, viewer *core.User, libraries []experience.Library, surfaceVis experience.Visibility, kind core.MediaType, limit int) ([]core.Title, error) {
+func (a *App) experienceContinueCandidates(ctx context.Context, viewer *core.User, libraries []experience.Library, surfaceVis experience.Visibility) ([]experience.ContinueCandidate, error) {
+	var loadErr error
+	c, err := a.continueSelector(ctx, viewer, libraries, surfaceVis, func(err error) { loadErr = err })
+	if err != nil {
+		return nil, err
+	}
+	items := c.Candidates(ctx, viewer)
+	return items, loadErr
+}
+
+func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries []experience.Library, surfaceVis experience.Visibility, onError func(error)) (experience.Continue, error) {
 	if a.state == nil || a.catalog == nil || a.safety == nil {
-		return nil, core.ErrNotFound
+		return experience.Continue{}, core.ErrNotFound
 	}
 	filter := surfaceVis.FilterAvailable
 	if filter == nil && a.availability != nil {
@@ -247,7 +272,6 @@ func (a *App) experienceContinueKind(ctx context.Context, viewer *core.User, lib
 		}
 		return a.catalog.Grandchildren(ctx, key)
 	}
-	var loadErr error
 	now := a.opts.fixtureNow
 	if now == nil {
 		now = time.Now
@@ -273,7 +297,7 @@ func (a *App) experienceContinueKind(ctx context.Context, viewer *core.User, lib
 			id, ok := visibility.SectionFor(kind)
 			return !ok || experience.SectionAllowed(u, id)
 		},
-		OnError: func(err error) { loadErr = err },
+		OnError: onError,
 	}
 	if a.favorites != nil {
 		c.FavoriteShowsFor = a.favorites.HasTitles
@@ -285,8 +309,7 @@ func (a *App) experienceContinueKind(ctx context.Context, viewer *core.User, lib
 		c.Filter = a.discoveryPersonal.FilterContinue
 	}
 	c.Filter = experience.ContinueFilter(c.State, c.Filter)
-	items, _ := c.Row(ctx, viewer, kind, limit)
-	return items, loadErr
+	return c, nil
 }
 
 // hubDiscoverySource translates existing engine hubs at the dependency boundary;

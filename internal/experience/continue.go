@@ -81,7 +81,7 @@ func (c Continue) appendNext(ctx context.Context, viewer *core.User, titles []co
 	seen := map[core.RatingKey]bool{}
 	for _, t := range titles {
 		if t.Type == core.TypeEpisode {
-			seen[seriesOfTitle(t)] = true
+			seen[t.EpisodeShowKey()] = true
 		}
 	}
 	showByEpisode := make(map[core.RatingKey]core.RatingKey, len(history))
@@ -284,7 +284,7 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 					break
 				}
 			}
-			if watchstate.ContinueFinished(st) {
+			if watchstate.ContinueFinished(st) && !st.CurrentResume() {
 				continue
 			}
 			st.Key = next.Key
@@ -306,7 +306,30 @@ func (c Continue) InProgress(ctx context.Context, viewer *core.User, kind core.M
 	return items, state
 }
 
+// Candidates returns the ordered, bounded TV continuation selection before
+// consumers apply their own resume/next and library filters.
+func (c Continue) Candidates(ctx context.Context, viewer *core.User) []ContinueCandidate {
+	items, _, _ := c.readCandidates(ctx, viewer, core.TypeShow, 0, true, false)
+	return items
+}
+
 func (c Continue) read(ctx context.Context, viewer *core.User, kind core.MediaType, limit int, filtered, overflow bool) ([]core.Title, map[core.RatingKey]core.WatchStatus, bool) {
+	candidates, state, more := c.readCandidates(ctx, viewer, kind, limit, filtered, overflow)
+	return candidateTitles(candidates), state, more
+}
+
+func candidateTitles(candidates []ContinueCandidate) []core.Title {
+	if len(candidates) == 0 {
+		return nil
+	}
+	titles := make([]core.Title, len(candidates))
+	for i, candidate := range candidates {
+		titles[i] = candidate.Title
+	}
+	return titles
+}
+
+func (c Continue) readCandidates(ctx context.Context, viewer *core.User, kind core.MediaType, limit int, filtered, overflow bool) ([]ContinueCandidate, map[core.RatingKey]core.WatchStatus, bool) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	if c.State == nil || viewer == nil {
 		return nil, nil, false
@@ -318,7 +341,8 @@ func (c Continue) read(ctx context.Context, viewer *core.User, kind core.MediaTy
 	}
 	request := max(wanted*2+10, 1)
 	budget := max(request, 1000)
-	var resumes, accepted []core.Title
+	var resumes []core.Title
+	var accepted []ContinueCandidate
 	state := map[core.RatingKey]core.WatchStatus{}
 	position := 0
 	for {
@@ -341,7 +365,7 @@ func (c Continue) read(ctx context.Context, viewer *core.User, kind core.MediaTy
 		// change its order. TV can promote a favorite series or replace a
 		// successor with a resume, so it uses the same budget at any page size.
 		if kind == core.TypeMovie {
-			accepted = c.finishCandidates(ctx, viewer, kind, resumes, state, unrestricted, filtered)
+			accepted = c.finishCandidates(ctx, viewer, kind, resumes, nil, state, unrestricted, filtered)
 		}
 		if (kind == core.TypeMovie && wanted > 0 && len(accepted) >= wanted) ||
 			len(statuses) < request || request >= budget || ctx.Err() != nil ||
@@ -351,10 +375,8 @@ func (c Continue) read(ctx context.Context, viewer *core.User, kind core.MediaTy
 		request = min(request*2, budget)
 	}
 	if kind != core.TypeMovie {
-		resumes = c.appendNext(ctx, viewer, resumes, state)
-	}
-	if kind != core.TypeMovie {
-		accepted = c.finishCandidates(ctx, viewer, kind, resumes, state, unrestricted, filtered)
+		combined := c.appendNext(ctx, viewer, resumes, state)
+		accepted = c.finishCandidates(ctx, viewer, kind, resumes, combined[len(resumes):], state, unrestricted, filtered)
 	}
 	more := overflow && len(accepted) > limit
 	if (limit > 0 || overflow) && len(accepted) > limit {
@@ -362,8 +384,8 @@ func (c Continue) read(ctx context.Context, viewer *core.User, kind core.MediaTy
 	}
 	if !unrestricted {
 		visibleState := make(map[core.RatingKey]core.WatchStatus, len(accepted))
-		for _, title := range accepted {
-			visibleState[title.Key] = state[title.Key]
+		for _, candidate := range accepted {
+			visibleState[candidate.Title.Key] = state[candidate.Title.Key]
 		}
 		state = visibleState
 	}
@@ -448,9 +470,20 @@ func (c Continue) resumeBatch(ctx context.Context, viewer *core.User, state map[
 	return titles
 }
 
-func (c Continue) finishCandidates(ctx context.Context, viewer *core.User, t core.MediaType, candidates []core.Title,
-	state map[core.RatingKey]core.WatchStatus, unrestricted, filtered bool) []core.Title {
-	titles := append([]core.Title(nil), candidates...)
+func (c Continue) finishCandidates(ctx context.Context, viewer *core.User, t core.MediaType, resumes, successors []core.Title,
+	state map[core.RatingKey]core.WatchStatus, unrestricted, filtered bool) []ContinueCandidate {
+	titles := make([]core.Title, 0, len(resumes)+len(successors))
+	titles = append(titles, resumes...)
+	titles = append(titles, successors...)
+	resumeKeys := make(map[core.RatingKey]bool, len(resumes))
+	for _, title := range resumes {
+		resumeKeys[title.Key] = true
+	}
+	for _, title := range successors {
+		if state[title.Key].CurrentResume() {
+			resumeKeys[title.Key] = true
+		}
+	}
 	sort.SliceStable(titles, func(i, j int) bool {
 		a, b := state[titles[i].Key], state[titles[j].Key]
 		a.Key, b.Key = titles[i].Key, titles[j].Key
@@ -490,8 +523,7 @@ func (c Continue) finishCandidates(ctx context.Context, viewer *core.User, t cor
 	if !unrestricted && c.PreloadRatings != nil {
 		ctx = c.PreloadRatings(ctx, viewer, titles)
 	}
-	seenShows := map[core.RatingKey]bool{}
-	out := titles[:0:0]
+	out := titles[:0]
 	for _, ti := range titles {
 		if t != "" {
 			want := t
@@ -503,10 +535,7 @@ func (c Continue) finishCandidates(ctx context.Context, viewer *core.User, t cor
 			}
 		}
 		allowed := unrestricted || c.Visible(ctx, viewer, &ti)
-		if !allowed || (c.SectionAllowed != nil && !c.SectionAllowed(viewer, ti.Type)) {
-			continue
-		}
-		if !takeContinueCandidate(seenShows, continueCandidate(ti, state[ti.Key].CurrentResume())) {
+		if !allowed || !regularContinueTitle(ti) || (c.SectionAllowed != nil && !c.SectionAllowed(viewer, ti.Type)) {
 			continue
 		}
 		out = append(out, ti)
@@ -518,7 +547,15 @@ func (c Continue) finishCandidates(ctx context.Context, viewer *core.User, t cor
 			out, _ = c.filterHidden(ctx, viewer, out)
 		}
 	}
-	return out
+	seenShows := map[core.RatingKey]bool{}
+	var selected []ContinueCandidate
+	for _, title := range out {
+		candidate := continueCandidate(title, resumeKeys[title.Key])
+		if takeContinueCandidate(seenShows, candidate) {
+			selected = append(selected, candidate)
+		}
+	}
+	return selected
 }
 
 // PrioritizeFavoriteShows stably promotes episodes of favorite shows without changing order within groups.

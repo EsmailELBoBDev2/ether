@@ -907,6 +907,7 @@ func (s *Service) NextUp(ctx context.Context, viewer *core.Viewer, dev core.Devi
 		return nil, err
 	}
 	libraryID := 0
+	var subset bool
 	if viewID != "" {
 		if s.d.PluginLibraries != nil {
 			lib, typ, err := s.resolveActivityLibrary(ctx, v, viewID)
@@ -917,6 +918,7 @@ func (s *Service) NextUp(ctx context.Context, viewer *core.Viewer, dev core.Devi
 				return nil, nil
 			}
 			libraryID = int(lib.ID)
+			subset = libraryIsRuleSubset(lib)
 		} else {
 			lib, err := s.activityLibrary(v, viewID)
 			if err != nil {
@@ -931,55 +933,63 @@ func (s *Service) NextUp(ctx context.Context, viewer *core.Viewer, dev core.Devi
 	if !s.activityRowEnabled(ctx, v, dev, libraryID, "home.ondeck") {
 		return nil, nil
 	}
-	if s.d.NextUp == nil {
+	if s.d.ContinueCandidates == nil {
 		return nil, core.ErrNotAvailable
 	}
-	limit = activityLimit(limit)
-	fetch := limit
-	var resumeShows map[core.RatingKey]bool
-	var resumeTitles map[core.RatingKey]bool
-	if libraryID == 0 {
-		// MediaBrowser clients request these shelves independently, so the
-		// page compositor cannot see their Resume entries in this request.
-		const homeResumeLimit = 50
-		resume, resumeErr := s.Resume(ctx, v, dev, "", []core.MediaType{core.TypeEpisode}, 0, homeResumeLimit, false)
-		if resumeErr == nil && len(resume.Items) > 0 {
-			resumeShows = make(map[core.RatingKey]bool, len(resume.Items))
-			resumeTitles = make(map[core.RatingKey]bool, len(resume.Items))
-			for _, title := range resume.Items {
-				resumeTitles[title.Key] = true
-				if show := title.EpisodeShowKey(); show != 0 {
-					resumeShows[show] = true
-				}
-			}
-			fetch = min(500, limit+len(resume.Items))
-		}
-	} else if s.d.LibraryMembers != nil {
-		fetch = 500
-	}
-	titles, err := s.d.NextUp(ctx, v, fetch)
+	candidates, err := s.d.ContinueCandidates(ctx, v)
 	if err != nil {
 		return nil, err
 	}
-	if len(resumeTitles) > 0 {
-		titles = slices.DeleteFunc(slices.Clone(titles), func(title core.Title) bool {
-			return resumeTitles[title.Key] || resumeShows[title.EpisodeShowKey()]
-		})
-	}
+	includeResume := frontend.NextUpResumable(ctx)
+	// Membership uses the displayed series identity, matching library
+	// browsing for allocated episode keys as well as packed keys.
+	var keys []core.RatingKey
 	if libraryID > 0 && s.d.LibraryMembers != nil {
-		keys := make([]core.RatingKey, 0, len(titles))
-		for _, title := range titles {
-			keys = append(keys, title.Key)
+		for _, candidate := range candidates {
+			if includeResume || !candidate.Resume {
+				key := candidate.Title.Key
+				if candidate.Show != 0 {
+					key = candidate.Show
+				}
+				keys = append(keys, key)
+			}
 		}
-		members, _, scoped, err := s.d.LibraryMembers(ctx, core.LibraryID(libraryID), keys)
+	}
+	var members map[core.RatingKey]bool
+	var scoped bool
+	if len(keys) > 0 {
+		members, _, scoped, err = s.d.LibraryMembers(ctx, core.LibraryID(libraryID), keys)
 		if err != nil {
 			return nil, err
 		}
-		if scoped {
-			titles = slices.DeleteFunc(titles, func(title core.Title) bool { return !members[title.Key] })
-		}
 	}
-	titles = titles[:min(len(titles), limit)]
+	if subset && !scoped {
+		return nil, nil
+	}
+	var titles []core.Title
+	for _, candidate := range candidates {
+		if candidate.Resume && !includeResume {
+			continue
+		}
+		title := candidate.Title
+		if libraryID > 0 {
+			key := title.Key
+			if candidate.Show != 0 {
+				key = candidate.Show
+			}
+			if s.IsLocalPersonalKey(title.Key) {
+				if !scoped || title.LibraryID != core.LibraryID(libraryID) {
+					continue
+				}
+			} else if (scoped && !members[key]) || (!scoped && title.Key.IsPluginKey()) {
+				continue
+			}
+		}
+		titles = append(titles, title)
+	}
+	if limit > 0 {
+		titles = titles[:min(len(titles), activityLimit(limit))]
+	}
 	// The trusted activity source returns viewer-authorized episodes. Keep
 	// that request's verdict for the immediately following user-data batch.
 	if memo := frontend.RequestMemoFrom(ctx); memo != nil {

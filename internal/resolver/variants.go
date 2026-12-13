@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -406,11 +407,12 @@ func pickVariants(t *core.Title, caps core.ClientCaps, profile core.QualityProfi
 			Info:    estimateVariantInfo(t, sizedForEpisode(rel), wanted),
 		}
 	}
+	canAdd := func(rel core.Release, isAuto bool) bool {
+		return len(out) < tierMax && !usedRel[rel.ID] && !usedKey[variantKey(rel.Info)] &&
+			(isAuto || !releaseAboveProfile(rel, t, profile, allowTaller))
+	}
 	add := func(rel core.Release, kind string, isAuto bool) bool {
-		if !isAuto && releaseAboveProfile(rel, t, profile, allowTaller) {
-			return false
-		}
-		if len(out) >= tierMax || usedRel[rel.ID] || usedKey[variantKey(rel.Info)] {
+		if !canAdd(rel, isAuto) {
 			return false
 		}
 		usedRel[rel.ID] = true
@@ -434,7 +436,7 @@ func pickVariants(t *core.Title, caps core.ClientCaps, profile core.QualityProfi
 		}
 	}
 	// High-compatibility tier (most-compatible codec/audio, SDR).
-	if rel, ok := bestCompat(pool, caps, usedRel); ok {
+	if rel, ok := bestCompat(pool, caps, func(rel core.Release) bool { return !canAdd(rel, false) }); ok {
 		add(rel, "compat", false)
 	}
 	// One entry per distinct cut, best first.
@@ -562,25 +564,48 @@ func canOffer4KHDR(caps core.ClientCaps, profile core.QualityProfile) bool {
 }
 
 // bestCompat picks the most compatible release at (or below) the client's
-// comfort height: SDR, the most widely playable video codec the client
-// supports (H.264 preferred), AAC/AC3/E-AC-3 audio, WEB-DL preferred.
-func bestCompat(pool []candidate, caps core.ClientCaps, used map[string]bool) (core.Release, bool) {
+// comfort height. Within SDR, prefer video the device can copy, then audio
+// it can copy, then widely playable formats.
+func bestCompat(pool []candidate, caps core.ClientCaps, skip func(core.Release) bool) (core.Release, bool) {
+	caps = caps.SourceCompatibilityCaps()
 	target := 1080
 	if caps.MaxHeight > 0 && caps.MaxHeight < target {
 		target = caps.MaxHeight
 	}
 	var best core.Release
-	bestScore := -1e18
+	var bestVideo, bestAudio, bestScore int
 	found := false
 	for _, c := range pool {
 		rel := c.rel
-		if used[rel.ID] || rel.Info.Height <= 0 || rel.Info.Height > target || rel.Info.Height < 720 {
+		if (skip != nil && skip(rel)) || rel.Info.Height <= 0 || rel.Info.Height > target || rel.Info.Height < 720 {
 			continue
 		}
 		if rel.Info.HDR10 || rel.Info.DolbyVision {
 			continue
 		}
-		sc := 0.0 // ties keep the pool's rank order
+		video := 2
+		switch {
+		case c.videoPenalty > 0 || (!c.videoProbed && releaseNeedsVideoTranscode(rel, nil, caps, 0)):
+			video = 0
+		case !c.videoProbed && rel.Info.VideoCodec == "" && len(caps.VideoCodecs) > 0:
+			video = 1
+		}
+		audio := c.audio
+		if audio == audioUnknown && rel.Info.AudioCodec != "" && (len(caps.AudioCodecs) > 0 || caps.ConvertSurroundAudio) {
+			if caps.SupportsAudio(rel.Info.AudioCodec) {
+				audio = audioCopies
+			} else {
+				audio = audioConverts
+			}
+		}
+		audioScore := 0
+		switch audio {
+		case audioCopies:
+			audioScore = 1
+		case audioConverts:
+			audioScore = -1
+		}
+		sc := 0 // ties keep the pool's rank order
 		if rel.Info.Height == target {
 			sc += 100
 		} else if rel.Info.Height == 720 {
@@ -608,8 +633,8 @@ func bestCompat(pool []candidate, caps core.ClientCaps, used map[string]bool) (c
 		case core.SourceBluRay:
 			sc += 5
 		}
-		if !found || sc > bestScore {
-			best, bestScore, found = rel, sc, true
+		if !found || cmp.Or(cmp.Compare(video, bestVideo), cmp.Compare(audioScore, bestAudio), cmp.Compare(sc, bestScore)) > 0 {
+			best, bestVideo, bestAudio, bestScore, found = rel, video, audioScore, sc, true
 		}
 	}
 	return best, found

@@ -1,3 +1,4 @@
+import { screenLabel } from "../../lib/screen";
 import { Badge, EmptyState, Input, PagedTable, Select } from "@braedonsaunders/appkit-ui";
 import { CheckCircle2, Clock, History as HistoryIcon, PlayCircle, Users } from "lucide-react";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
@@ -243,6 +244,9 @@ export function PlayHistory({
                 <>
                   {p.device || p.platform || t("Unknown")}
                   <span className="block text-xs text-fg-muted">{p.decision}</span>
+                  {p.screen ? (
+                    <span className="block text-xs text-fg-muted">{screenLabel(p.screen)}</span>
+                  ) : null}
                 </>
               ),
             },

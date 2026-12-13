@@ -308,6 +308,7 @@ func (p *searchPreparation) arrived(batch []core.Release) {
 	p.ranked = p.svc.orderCandidates(p.ranked, p.req.Title, nil)
 	p.svc.preferCachedUsenetPeers(p.ctx, p.req, p.ranked)
 	rankAutoVideoCopy(p.ranked)
+	preferScreenFit(p.ranked, p.req)
 	// Allow concurrent indexers to contribute before spending probe budget.
 	// A completed search proceeds directly to normal ranked validation.
 	if time.Since(p.first) >= discoveryWindow {
@@ -483,7 +484,9 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 		p.ranked = p.svc.orderCandidates(p.ranked, p.req.Title, nil)
 		p.svc.preferCachedUsenetPeers(p.ctx, p.req, p.ranked)
 		rankAutoVideoCopy(p.ranked)
+		preferScreenFit(p.ranked, p.req)
 	}
+	screenHeight := screenCeiling(p.req)
 	// Audio selection, optimistic start, and on-demand links need the normal
 	// foreground admission. Hand that path an eligible slate as soon as its
 	// lead is available, without spending a speculative grab or opening a
@@ -492,7 +495,7 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 		lead := p.ranked[0]
 		audio := core.PlaybackAudioSearch(p.ctx)
 		if p.deferValidation || audio != nil || lead.rel.OpensOnDemand() {
-			if p.foregroundLeadReady(lead, audio) {
+			if (screenHeight == 0 || fitsScreen(lead, screenHeight)) && p.foregroundLeadReady(lead, audio) {
 				return append([]core.Release(nil), p.all...)
 			}
 			return nil
@@ -520,7 +523,7 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 			if f.result.err != nil || !f.result.healthy {
 				continue
 			}
-			if c.autoVideo > autoVideoCopy {
+			if c.autoVideo > autoVideoCopy || (screenHeight > 0 && !fitsScreen(c, screenHeight)) {
 				// Keep discovery within its existing budget when the slate
 				// has yet to produce a known video-copy candidate.
 				continue

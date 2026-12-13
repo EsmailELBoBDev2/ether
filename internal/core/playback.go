@@ -261,6 +261,8 @@ type SubtitleExtractor interface {
 
 // DecideOptions are per-request choices from the Plex decision request.
 type DecideOptions struct {
+	// ScreenMaxHeight limits the output of an already necessary video encode.
+	ScreenMaxHeight int
 	// ToneMap limits apply only to HDR-to-SDR video conversion, never direct
 	// playback or copy-only remux. Zero preserves the existing output budget.
 	ToneMapMaxHeight, ToneMapMaxBitrateKbps int
@@ -305,6 +307,7 @@ type PlaybackSourceDisplay struct {
 }
 
 type PlaySession struct {
+	Screen ScreenSize `json:"screen,omitzero"`
 	// ActivitySourceID tells the owner projection which play owns encoder demand.
 	ActivitySourceID string `json:"-"`
 

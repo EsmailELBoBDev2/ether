@@ -853,6 +853,9 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	// /decision and start.mpd (notably Plex for Samsung).
 	if hasEntry {
 		prior := entry.requested
+		if pr.ScreenResolution == "" {
+			p.caps.Screen = prior.caps.Screen
+		}
 		if !q.Has("maxVideoBitrate") && !q.Has("videoBitrate") && prior.opts.MaxBitrateKbps > 0 &&
 			(p.opts.MaxBitrateKbps == 0 || prior.opts.MaxBitrateKbps < p.opts.MaxBitrateKbps) {
 			p.opts.MaxBitrateKbps = prior.opts.MaxBitrateKbps
@@ -2626,8 +2629,10 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	entry.localOnly = entry.localOnly || frontend.LocalPlayback(ctx)
 	s.transcodes.put(entry)
 
+	screenOpts := entry.opts
+	screenOpts.ScreenMaxHeight = ps.Screen.ReleaseCeiling()
 	dec := frontend.HLSDecision(entry.decision, p.opts.DirectPlay, func() frontend.Decision {
-		opts := entry.opts
+		opts := screenOpts
 		opts.DirectPlay = false
 		if androidImageSubtitle(startPR, ps.Info, opts) {
 			opts.BurnSubtitles = true
@@ -2649,7 +2654,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		if plexAndroidClient(startPR) || slices.Contains(caps.HLSContainers, frontend.ContainerMatroska) {
 			dec.Container = frontend.HLSContainer(caps, dec.VideoCodec, dec.AudioCodec)
 			if androidImageSubtitle(startPR, ps.Info, entry.opts) {
-				opts := entry.opts
+				opts := screenOpts
 				opts.Protocol = frontend.ProtocolHLS
 				opts.DirectPlay, opts.BurnSubtitles = false, true
 				return s.transcoder().Decide(ps.Info, caps, opts)
@@ -2658,7 +2663,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		videoOK := !(ps.Info.Video() != nil && caps.EffectiveAlwaysEncodeVideo()) && (dec.VideoCodec == "" || frontend.HLSVideoCopyOK(caps, dec.VideoCodec))
 		audioOK := dec.AudioCodec == "" || frontend.SegmentedAudioCopyOK(caps, dec.AudioCodec)
 		if !videoOK || !audioOK {
-			opts := entry.opts
+			opts := screenOpts
 			opts.Protocol = frontend.ProtocolHLS
 			opts.DirectPlay = false
 			opts.DirectStream = videoOK

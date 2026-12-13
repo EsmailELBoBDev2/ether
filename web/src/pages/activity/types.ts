@@ -1,3 +1,4 @@
+import type { ScreenSize } from "../../lib/screen";
 import { t } from "../../i18n";
 import type { EtherUser } from "../../lib/types";
 
@@ -39,6 +40,7 @@ export type Summary = {
 };
 
 export type Play = {
+  screen?: ScreenSize;
   id: string;
   releaseId?: string;
   releaseName?: string;

@@ -17,10 +17,11 @@ import (
 
 // HistoryRecord is one persisted resolution outcome.
 type HistoryRecord struct {
-	Played            bool   `json:"played,omitempty"`
-	PlaybackDevice    string `json:"playbackDevice,omitempty"`
-	PlaybackReason    string `json:"playbackReason,omitempty"`
-	Kept              bool   `json:"kept"`
+	Screen            core.ScreenSize `json:"screen,omitzero"`
+	Played            bool            `json:"played,omitempty"`
+	PlaybackDevice    string          `json:"playbackDevice,omitempty"`
+	PlaybackReason    string          `json:"playbackReason,omitempty"`
+	Kept              bool            `json:"kept"`
 	indexerID, packID string
 	ID                int64          `json:"id"`
 	At                time.Time      `json:"at"`
@@ -95,6 +96,7 @@ func historyFromTrace(tr Trace) HistoryRecord {
 		Unverified: tr.Unverified, Chooser: tr.Chooser, ChosenVersion: tr.ChosenVersion,
 		Candidates: len(tr.Candidates) + tr.Omitted, Played: tr.Played, PlaybackDevice: tr.PlaybackDevice, PlaybackReason: tr.PlaybackReason}
 	if tr.Limits != nil {
+		h.Screen = tr.Limits.Screen
 		h.ProfileMaxHeight, h.ClientMaxHeight, h.EffectiveMaxHeight = tr.Limits.ProfileConfiguredMaxHeight, tr.Limits.ClientMaxHeight, tr.Limits.ProfileMaxHeight
 	}
 	for _, c := range tr.Candidates {
@@ -255,6 +257,7 @@ func scanHistory(r rowScanner, withTrace bool) (HistoryRecord, error) {
 			// The ceilings live only in the trace JSON (no new columns);
 			// surface them on the record HistoryEntry returns.
 			if tr.Limits != nil {
+				h.Screen = tr.Limits.Screen
 				h.ProfileMaxHeight, h.ClientMaxHeight, h.EffectiveMaxHeight = tr.Limits.ProfileConfiguredMaxHeight, tr.Limits.ClientMaxHeight, tr.Limits.ProfileMaxHeight
 			}
 			h.Played, h.PlaybackDevice, h.PlaybackReason = tr.Played, tr.PlaybackDevice, tr.PlaybackReason

@@ -768,7 +768,8 @@ func (s *Service) slotAutoWithSource(req core.ResolveRequest, strict []candidate
 	if req.PlayedRelease != "" && !core.IsExplicitVersionSlotSelector(req.PlayedSelector) &&
 		!(req.Client.Protocol == "vela" && (req.Client.HDR10 || req.Client.DolbyVision)) {
 		for _, c := range strict {
-			if c.rel.ID != req.PlayedRelease || weakerPlaybackPreference(c, strict[0]) {
+			if c.rel.ID != req.PlayedRelease || weakerPlaybackPreference(c, strict[0]) ||
+				(fitsScreen(strict[0], screenCeiling(autoReq)) && !fitsScreen(c, screenCeiling(autoReq))) {
 				continue
 			}
 			if c.deliveryDemotion != core.AutoConnectionEstimate || !slices.ContainsFunc(strict, func(other candidate) bool {

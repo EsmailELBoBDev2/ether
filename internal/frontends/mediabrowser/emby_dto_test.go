@@ -10,6 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 )
 
 func TestEmbyItemDetailUsesKnownSourceFacts(t *testing.T) {
@@ -85,7 +86,7 @@ func TestEmbyInfuseListFileIncludesUncachedMovie(t *testing.T) {
 	i.shapeJellyfinItem(r, &frontend.Viewer{ID: 1}, item, title)
 	i.embyListFields(r, item)
 	sources, ok := item["MediaSources"].([]any)
-	if !ok || len(sources) != 1 || item["Etag"] == nil || item["Path"] != "/Movies/Sintel (2010)/Sintel (2010).mkv" {
+	if !ok || len(sources) != 1 || item["Etag"] == nil || item["Path"] != "/Videos/"+ids.RatingKeyGUID(title.Key)+"/stream?Static=true" {
 		t.Fatalf("uncached browse row: %#v", item)
 	}
 	source := sources[0].(map[string]any)

@@ -29,6 +29,7 @@ type rule struct {
 	class fieldClass
 	op    string
 	label string
+	text  string // classTitleText
 
 	tags []string  // lower-cased (classTags) or canonical keys (classTitle)
 	refs []ref     // classRefs
@@ -166,6 +167,10 @@ func compileRule(cr core.CollectionRule) (*rule, error) {
 		return nil, fmt.Errorf("%s needs a value", cr.Field)
 	}
 	switch class {
+	case classTitleText:
+		if json.Unmarshal(raw, &r.text) != nil || !catalog.CanSaveTitleSearch(r.text) {
+			return nil, fmt.Errorf("enter at least three characters without %%, _ or backslashes")
+		}
 	case classTitle:
 		vals, err := stringList(raw)
 		if err != nil || len(vals) == 0 || len(vals) > 500 {
@@ -522,7 +527,8 @@ func parseDateValue(s string) (dateValue, error) {
 
 // evalCtx carries what rule evaluation needs beyond the entry itself.
 type evalCtx struct {
-	now time.Time
+	titleMatches map[string]map[core.RatingKey]bool
+	now          time.Time
 	// providers maps a watchProvider rule (by pointer) to the set of keys
 	// streaming there, fetched from TMDB before evaluation.
 	providers map[*rule]map[core.RatingKey]bool
@@ -541,6 +547,8 @@ func (r *rule) match(e *entry, ec *evalCtx) bool {
 		return !slices.ContainsFunc(r.children, func(child *rule) bool { return !child.match(e, ec) })
 	}
 	switch r.class {
+	case classTitleText:
+		return ec != nil && ec.titleMatches[r.text][e.key]
 	case classTitle:
 		return setOp(r.op, len(r.tags), func(i int) bool {
 			return r.tags[i] == e.key.String() || r.tags[i] == string(e.itemRef)

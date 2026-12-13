@@ -339,6 +339,9 @@ func (s *Service) FilterEtherRow(ctx context.Context, sp core.CollectionSpec, vi
 		return dates, err
 	}
 	for _, r := range all {
+		if err := s.loadTitleRule(ctx, ec, r); err != nil {
+			return nil, err
+		}
 		switch {
 		case r.field == "watchProvider":
 			ec.providers[r], _ = s.providerSet(ctx, &sp, r, slices.Contains(rules, r), rules, func(string, ...any) {})

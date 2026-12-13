@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -24,6 +26,32 @@ func NewMirror(db *sql.DB, now func() time.Time) *Mirror {
 		now = time.Now
 	}
 	return &Mirror{db: db, now: now}
+}
+
+// CanSaveTitleSearch restricts smart title searches to terms the catalogue's
+// trigram indexes can use. Short terms and LIKE escapes need a catalogue scan.
+func CanSaveTitleSearch(query string) bool {
+	return strings.TrimSpace(query) != "" && utf8.RuneCountInString(query) <= 256 && sqliteTrigramMatch(query)
+}
+
+// TitleSearchKeys uses the same title, original title and alternate title
+// predicate as Browse, including the database's own case matching.
+func (m *Mirror) TitleSearchKeys(ctx context.Context, query string) (map[core.RatingKey]bool, error) {
+	predicate, args := titleMatchForDialect(store.DialectOf(m.db), "t.", query)
+	rows, err := m.db.QueryContext(ctx, "SELECT t.key FROM catalog_titles t WHERE "+predicate, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	keys := make(map[core.RatingKey]bool)
+	for rows.Next() {
+		var key core.RatingKey
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		keys[key] = true
+	}
+	return keys, rows.Err()
 }
 
 type MirrorFingerprint struct {

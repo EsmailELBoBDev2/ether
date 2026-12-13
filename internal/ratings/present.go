@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ratings"
 )
 
 // Presented is the wire-neutral form of one title's cached provider ratings.
@@ -41,21 +42,6 @@ var scoreSources = map[string]scoreSource{
 	"trakt":      {"trakt", "Trakt", "", 100},
 }
 
-func canonicalSource(source string) string {
-	switch source {
-	case "letterbox":
-		return "letterboxd"
-	case "tomatoesaudience":
-		return "popcorn"
-	default:
-		return source
-	}
-}
-
-func (b Badge) Valid() bool {
-	return b.Scale > 0 && !math.IsInf(b.Scale, 0) && valid(b.Value, b.Scale)
-}
-
 // CanonicalBadges also handles rows written before aliases were deduplicated.
 // A canonical spelling wins over an alias. For equal spellings priority goes
 // to more votes, with the first valid score kept on ties.
@@ -64,7 +50,7 @@ func CanonicalBadges(badges []Badge) []Badge {
 	indices := make(map[string]int, len(scoreSources))
 	exact := make(map[string]bool, len(scoreSources))
 	for _, b := range badges {
-		source := canonicalSource(b.Source)
+		source := ratings.CanonicalSource(b.Source)
 		if _, ok := scoreSources[source]; !ok || !b.Valid() {
 			continue
 		}
@@ -84,46 +70,6 @@ func CanonicalBadges(badges []Badge) []Badge {
 	return out
 }
 
-// CatalogueBadge returns an eligible catalogue score, including a voted zero.
-func CatalogueBadge(t *core.Title) *Badge {
-	b := Badge{Source: "tmdb", Value: t.Rating, Scale: 10, Votes: int64(t.VoteCount)}
-	if b.Votes <= 0 || !b.Valid() {
-		return nil
-	}
-	return &b
-}
-
-type SlotReason uint8
-
-const (
-	SlotDisabled SlotReason = iota
-	SlotDefault
-	SlotSelected
-	SlotMissing
-	SlotFallback
-)
-
-// ResolveSlot resolves one rating preference using the scores available to
-// the caller. The reason lets clients preserve a pre-existing default score.
-func ResolveSlot(source, missing string, badges []Badge, catalogue *Badge) (*Badge, SlotReason) {
-	switch source {
-	case "none":
-		return nil, SlotDisabled
-	case "":
-		return catalogue, SlotDefault
-	}
-	source = canonicalSource(source)
-	for _, b := range badges {
-		if b.Source == source && b.Valid() {
-			return &b, SlotSelected
-		}
-	}
-	if missing != "none" && catalogue != nil {
-		return catalogue, SlotFallback
-	}
-	return nil, SlotMissing
-}
-
 // Present maps cached provider scores through the owner's choices.
 func Present(cfg Settings, badges []Badge) Presented {
 	return present(cfg, badges, nil)
@@ -131,7 +77,7 @@ func Present(cfg Settings, badges []Badge) Presented {
 
 // PresentTitle also resolves defaults and fallbacks from the catalogue.
 func PresentTitle(cfg Settings, badges []Badge, title *core.Title) Presented {
-	return present(cfg, badges, CatalogueBadge(title))
+	return present(cfg, badges, ratings.CatalogueBadge(title))
 }
 
 func present(cfg Settings, badges []Badge, catalogue *Badge) Presented {
@@ -152,14 +98,14 @@ func present(cfg Settings, badges []Badge, catalogue *Badge) Presented {
 		}
 		out.Sources = append(out.Sources, PresentedSource{Source: desc.wire, Name: desc.name, Display: display, Score: score, Votes: badge.Votes})
 	}
-	if b, reason := ResolveSlot(cfg.Audience, cfg.Missing, badges, catalogue); b != nil {
+	if b, reason := ratings.ResolveSlot(cfg.Audience, cfg.Missing, badges, catalogue); b != nil {
 		value := b.Value
-		if reason == SlotSelected {
+		if reason == ratings.SlotSelected {
 			value = b.PlexValue()
 		}
 		out.Community = &value
 	}
-	if b, _ := ResolveSlot(cfg.Critic, cfg.Missing, badges, catalogue); b != nil {
+	if b, _ := ratings.ResolveSlot(cfg.Critic, cfg.Missing, badges, catalogue); b != nil {
 		value := math.Round(b.Value / b.Scale * 100)
 		out.Critic = &value
 	}

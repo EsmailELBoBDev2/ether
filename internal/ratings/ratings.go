@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/flight"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ratings"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -42,44 +43,7 @@ type Settings struct {
 	Missing        string `json:"missing"`
 	CacheHours     int    `json:"cacheHours"`
 }
-type Badge struct {
-	Source string  `json:"source"`
-	Value  float64 `json:"value"`
-	Scale  float64 `json:"scale"`
-	Votes  int64   `json:"votes,omitempty"`
-	// State preserves an explicit provider classification that cannot be
-	// derived from the score. Today MDBList uses it for Certified Fresh.
-	State string `json:"state,omitempty"`
-}
-
-func (b Badge) PlexValue() float64 {
-	if b.Scale <= 0 {
-		return 0
-	}
-	return math.Round(b.Value/b.Scale*100) / 10
-}
-
-// PlexImage returns only icons understood by official Plex clients. Other
-// providers remain explicitly named poster badges; they never impersonate IMDb.
-func (b Badge) PlexImage() string {
-	switch b.Source {
-	case "imdb":
-		return "imdb://image.rating"
-	case "tmdb":
-		return "themoviedb://image.rating"
-	case "tomatoes":
-		if b.Value/b.Scale >= .6 {
-			return "rottentomatoes://image.rating.ripe"
-		}
-		return "rottentomatoes://image.rating.rotten"
-	case "popcorn":
-		if b.Value/b.Scale >= .6 {
-			return "rottentomatoes://image.rating.upright"
-		}
-		return "rottentomatoes://image.rating.spilled"
-	}
-	return ""
-}
+type Badge = ratings.Badge
 
 type Options struct {
 	Client         *http.Client
@@ -608,7 +572,7 @@ func parseMDBList(data []byte) ([]Badge, string, error) {
 	}
 	var out []Badge
 	for _, r := range response.Ratings {
-		source := canonicalSource(r.Source)
+		source := ratings.CanonicalSource(r.Source)
 		desc, ok := scoreSources[source]
 		if !ok {
 			continue

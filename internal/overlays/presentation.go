@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	ratingkit "github.com/braedonsaunders/ether/internal/frontend/kit/ratings"
 	"github.com/braedonsaunders/ether/internal/ratings"
 )
 
@@ -180,7 +181,7 @@ func formatRatings(selected []ratings.Badge, cfg Settings) ([]string, string) {
 // response order. None disables a slot; a missing selected source only falls
 // back to the honestly labelled catalogue score when the owner permits it.
 func (s *Service) posterRatings(ctx context.Context, t *core.Title) []ratings.Badge {
-	catalogue := ratings.CatalogueBadge(t)
+	catalogue := ratingkit.CatalogueBadge(t)
 	var cfg ratings.Settings
 	var badges []ratings.Badge
 	if s.o.Ratings != nil {
@@ -206,7 +207,7 @@ func (s *Service) posterRatings(ctx context.Context, t *core.Title) []ratings.Ba
 	badges = ratings.CanonicalBadges(badges)
 	var out []ratings.Badge
 	for _, source := range []string{cfg.Critic, cfg.Audience} {
-		badge, _ := ratings.ResolveSlot(source, cfg.Missing, badges, catalogue)
+		badge, _ := ratingkit.ResolveSlot(source, cfg.Missing, badges, catalogue)
 		if badge != nil && (len(out) == 0 || out[0].Source != badge.Source) {
 			out = append(out, *badge)
 		}

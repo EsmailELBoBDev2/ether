@@ -887,6 +887,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			cr.tsBoundary = &tsDiscontinuity{needVideo: s.info.Video() != nil, needAudio: findStream(s.info, spec.Decision.AudioStream, "audio") != nil}
 		}
 	}
+	spec.CopiedAudioCut = s.copiedFMP4AudioCutLocked(spec, seg)
 	r := &run{
 		releaseID:   s.releaseID,
 		reason:      cause,

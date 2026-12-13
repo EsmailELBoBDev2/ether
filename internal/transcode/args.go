@@ -60,6 +60,9 @@ type runSpec struct {
 	Decision          core.Decision
 	// Start is the media timestamp of the run's first segment (StartSeg).
 	Start time.Duration
+	// CopiedAudioCut is the previous fMP4 fragment's audio end, adjusted
+	// for one tick of mux timestamp rounding.
+	CopiedAudioCut time.Duration
 	// SeekFrom is the input seek point of a video copy whose demuxer cannot
 	// find the keyframe before Start itself (copyKeyframeBefore), when
 	// HasSeekFrom.
@@ -1044,20 +1047,16 @@ func hlsAudioPreroll(s runSpec) (float64, bool) {
 	return math.Max(0, math.Floor((s.Start.Seconds()-1)*rate/1024)*1024/rate), true
 }
 
-// A copied AAC packet needed after the HLS mux cut can precede the nominal
+// A copied audio packet needed after the HLS mux cut can precede the nominal
 // video seek. MP4 input seeking may otherwise discard it before the audio BSF
 // sees it, even though the BSF's reorder-adjusted cutoff is correct. Decode a
 // bounded earlier prefix and trim video separately; keep the existing exact AU
 // cutoff and all fresh-start arguments.
 func hlsCopiedAudioPreroll(s runSpec) (float64, bool) {
-	// Hardware plans keep their separately measured input and mux clocks.
-	if enc, _ := s.videoEncoder(); enc != "libx264" {
+	if s.Start <= 0 || !s.Decision.AudioCopy || s.SilenceAudio || s.LiveInput || s.LoopInput || s.RTXTimeline || s.ArchiveInput || !s.Decision.EncodesVideo(s.Info) || s.ChunkDir != "" || len(s.KeyTimes) > 0 || len(inputTimestampArgs(s)) == 0 || (s.Protocol != "" && s.Protocol != core.ProtocolHLS) {
 		return 0, false
 	}
-	if s.Start <= 0 || !s.Decision.AudioCopy || s.SilenceAudio || s.LiveInput || s.LoopInput || s.RTXTimeline || !s.Decision.EncodesVideo(s.Info) || s.ChunkDir != "" || len(s.KeyTimes) > 0 || (s.Protocol != "" && s.Protocol != core.ProtocolHLS) {
-		return 0, false
-	}
-	if a := findStream(s.Info, s.Decision.AudioStream, "audio"); a == nil || a.Codec != "aac" {
+	if findStream(s.Info, s.Decision.AudioStream, "audio") == nil {
 		return 0, false
 	}
 	cut := s.Start.Seconds()
@@ -1067,7 +1066,7 @@ func hlsCopiedAudioPreroll(s runSpec) (float64, bool) {
 	if boundary, ok := hlsFMP4AudioCut(s); ok {
 		cut = boundary
 	}
-	if cut >= s.Start.Seconds() {
+	if cut >= s.Start.Seconds() && s.CopiedAudioCut == 0 {
 		return 0, false
 	}
 	return math.Max(0, math.Floor(cut)-1), true
@@ -1204,8 +1203,11 @@ func hlsNVENCPreroll(s runSpec) time.Duration {
 // ceil-to-microsecond preload can put an AU exactly on the nominal boundary
 // in the preceding fragment; dropping only pts < Start would duplicate it.
 func hlsFMP4AudioCut(s runSpec) (float64, bool) {
-	if (s.AuthoredTimeline && !s.RampClock) || s.ChunkDir != "" || len(s.KeyTimes) > 0 || s.Start <= 0 || s.LiveInput || s.Decision.Container != ContainerFMP4 || !s.Decision.EncodesVideo(s.Info) || s.Protocol == core.ProtocolDASH || s.Protocol == core.ProtocolHTTP {
+	if !canCutCopiedFMP4Audio(s) {
 		return 0, false
+	}
+	if s.CopiedAudioCut > 0 {
+		return s.CopiedAudioCut.Seconds(), true
 	}
 	v := s.Info.Video()
 	if v == nil || v.FrameRate < 1 {
@@ -1235,6 +1237,14 @@ func hlsFMP4AudioCut(s runSpec) (float64, bool) {
 		preload = math.Ceil(float64(preloadFrames)*1_000_000/preloadFPS) / 1_000_000
 	}
 	return hlsGridVideoStart(s, fps) + preload - float64(delay)/fps, true
+}
+
+func canCutCopiedFMP4Audio(s runSpec) bool {
+	return s.Decision.Container == ContainerFMP4 && s.Decision.AudioCopy && !s.SilenceAudio &&
+		s.Decision.EncodesVideo(s.Info) && s.Start > 0 && !s.LiveInput && !s.LoopInput &&
+		!s.RTXTimeline && !s.ArchiveInput && (!s.AuthoredTimeline || s.RampClock) &&
+		s.ChunkDir == "" && len(s.KeyTimes) == 0 && len(inputTimestampArgs(s)) != 0 &&
+		(s.Protocol == "" || s.Protocol == core.ProtocolHLS)
 }
 
 // hlsFastStartClock gives the zero-reorder ramp the steady clock without

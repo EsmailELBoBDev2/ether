@@ -134,6 +134,7 @@ type pmsMetadata struct {
 	ViewCount            flexInt `json:"viewCount"`
 	ViewOffset           flexInt `json:"viewOffset"`
 	LastViewedAt         flexInt `json:"lastViewedAt"`
+	HistoryKey           string  `json:"historyKey"`
 	ViewedAt             flexInt `json:"viewedAt"`
 	AccountID            flexInt `json:"accountID"`
 	// Media carries the item's files: a multi-episode file (S05E22-23) is one

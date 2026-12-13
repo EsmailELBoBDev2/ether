@@ -10,7 +10,7 @@ import (
 // appendSubstringKeys retains library search's literal matching for names
 // written without spaces. Probe a bounded posting list, then keep the normal
 // title, alias and fuzzy matches ahead of literal fallback matches.
-func (ix *titleIndex) appendSubstringKeys(q searchQuery, movie, show bool, keys []core.RatingKey, scores map[core.RatingKey]float64) []core.RatingKey {
+func (ix *titleIndex) appendSubstringKeys(q searchQuery, movie, show bool, keys []core.RatingKey, scores map[core.RatingKey]float64, visible func(uint32) bool) []core.RatingKey {
 	if len(q.words) != 1 || len(q.runes) == 0 || !slices.ContainsFunc(q.runes, isUnspacedSearchRune) {
 		return keys
 	}
@@ -41,6 +41,9 @@ func (ix *titleIndex) appendSubstringKeys(q searchQuery, movie, show bool, keys 
 	matches := make(map[uint32]struct{})
 	collectSearchPostings([]searchPostingGroup{postings}, matches)
 	for title := range matches {
+		if !visible(title) {
+			continue
+		}
 		if ix.kinds[title] == titleKindMovie && !movie || ix.kinds[title] == titleKindShow && !show {
 			continue
 		}

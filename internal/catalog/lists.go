@@ -372,6 +372,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 				for i, t := range items {
 					if full, ok := loaded[t.Key]; ok && localKeys[t.Key] {
 						full.SearchScore = t.SearchScore
+						full.SearchExactName = t.SearchExactName
 						items[i] = full
 					}
 				}
@@ -384,6 +385,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 					if st, err := c.loadByKey(ctx, t.Key); err == nil {
 						full := st.t
 						full.SearchScore = t.SearchScore
+						full.SearchExactName = t.SearchExactName
 						items[i] = full
 					} else if !errors.Is(err, core.ErrNotFound) {
 						return nil, err
@@ -406,6 +408,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			for i, t := range items {
 				if full, ok := byRemote[t.Key]; ok {
 					full.SearchScore = t.SearchScore
+					full.SearchExactName = t.SearchExactName
 					items[i] = full
 				}
 			}
@@ -508,10 +511,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	deferredLocal = year == 0 && !wantSeason && !wantEpisode && (unfiltered || (c.visibilityFor(ctx).Passive() && c.config().ReleaseMode != config.ModeDigital))
 	if ix != nil && (wantMovie || wantTV) {
 		doneLexicon := core.MeasureSearch(ctx, "title_lexicon")
-		keys, scores := c.searchKeys(sq, wantMovie, wantTV, max(limit*3, 30))
-		if core.ScopedSearch(ctx) {
-			keys = ix.appendSubstringKeys(sq, wantMovie, wantTV, keys, scores)
-		}
+		keys, scores, exact := c.searchKeys(sq, wantMovie, wantTV, max(limit*3, 30), core.ScopedSearch(ctx))
 		doneLexicon()
 		// The window is three pages: read its rows with only the facts the
 		// visibility rules and the release gate decide by (none when they
@@ -527,6 +527,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		hydrateLocalLate = true
 		for i := range local {
 			local[i].SearchScore = scores[local[i].Key]
+			local[i].SearchExactName = exact[local[i].Key]
 		}
 		add(wanted(local))
 		for _, item := range local {

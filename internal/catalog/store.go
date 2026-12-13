@@ -1161,7 +1161,7 @@ func (c *Catalog) upsertTx(ctx context.Context, items []upsertItem, budget time.
 		return held, err
 	}
 	c.writeGen.Add(1)
-	c.noteSearchWrites(titles)
+	c.noteSearchWrites(ctx, titles)
 	if len(fresh) > 0 {
 		c.notifyStatus(true)
 	}

@@ -334,7 +334,7 @@ func (c *Catalog) EditTitle(ctx context.Context, key core.RatingKey, edit TitleE
 		return err
 	}
 	if t, err := c.storedTitle(ctx, key); err == nil {
-		c.noteSearchWrites([]core.Title{*t})
+		c.noteSearchWrites(ctx, []core.Title{*t})
 	}
 	return nil
 }

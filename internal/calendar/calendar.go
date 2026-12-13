@@ -646,6 +646,13 @@ func (s *Service) taste(ctx context.Context, shows, movies map[core.RatingKey]*i
 	return out, nil
 }
 
+// episodeHasAirTime also accepts schedule sources that predate the precision
+// flag and provide a timestamp with a time of day.
+func episodeHasAirTime(e catalog.ScheduleEntry) bool {
+	air := e.Title.Released.UTC()
+	return e.PreciseAirTime || !air.Equal(air.Truncate(24*time.Hour))
+}
+
 // entry turns a mirrored title into a calendar entry for the viewers in
 // scope it is for and allowed to see. Interest without viewers (Look Ahead,
 // taste, popular) is for everyone in scope.
@@ -680,8 +687,7 @@ func (s *Service) entry(ctx context.Context, e catalog.ScheduleEntry, in *intere
 	switch t.Type {
 	case core.TypeEpisode:
 		en.Kind = KindEpisode
-		// The mirror stores date-only episode metadata at UTC midnight.
-		if air.Hour() != 0 || air.Minute() != 0 || air.Second() != 0 {
+		if episodeHasAirTime(e) {
 			en.AirAt = &air
 		}
 		en.Open = t.ShowKey.String()

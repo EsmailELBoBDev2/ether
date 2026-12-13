@@ -3825,6 +3825,7 @@
     "one": "Bruges af {count} kanal",
     "other": "Bruges af {count} kanaler"
   },
+  "m_09f4437df8d971": "Nogle onlinekilder svarede ikke. Resultaterne kan være ufuldstændige.",
   "m_09f484e8eb8eed": "Hjemme på dit netværk.",
   "m_09f5c0c3a7b66e": "Kopiér indstillinger fra {source} til {name}?",
   "m_09f5e5f32dba07": "Serverejer og hjemmebrugere",
@@ -11994,6 +11995,7 @@
     "one": "{count} stream afspilles",
     "other": "{count} streams afspilles"
   },
+  "m_1f5c8af3f88810": "Onlinesøgningen mislykkedes. Viser lokale udgivelser.",
   "m_1f5e0f8763ca10": "Vises stadig: denne server er ikke blevet kontrolleret endnu. Den første kontrol kører snart.",
   "m_1f5edbc594c658": "Stoppede ved",
   "m_1f5fac4a75fd79": "Komplet server",

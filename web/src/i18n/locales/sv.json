@@ -3825,6 +3825,7 @@
     "one": "Används av {count} kanal",
     "other": "Används av {count} kanaler"
   },
+  "m_09f4437df8d971": "Vissa onlinekällor svarade inte. Resultaten kan vara ofullständiga.",
   "m_09f484e8eb8eed": "Hemma i ditt nätverk.",
   "m_09f5c0c3a7b66e": "Kopiera inställningar från {source} till {name}?",
   "m_09f5e5f32dba07": "Serverägare och hemanvändare",
@@ -11994,6 +11995,7 @@
     "one": "{count} ström spelas",
     "other": "{count} strömmar spelas"
   },
+  "m_1f5c8af3f88810": "Onlinesökningen misslyckades. Visar lokala utgåvor.",
   "m_1f5e0f8763ca10": "Visas fortfarande: den här servern har inte kontrollerats än. Den första kontrollen körs snart.",
   "m_1f5edbc594c658": "Stoppade vid",
   "m_1f5fac4a75fd79": "Fullständig server",

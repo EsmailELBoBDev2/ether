@@ -3921,6 +3921,7 @@
     "one": "Usado por {count} canal",
     "other": "Usado por {count} canais"
   },
+  "m_09f4437df8d971": "Algumas fontes online não responderam. Os resultados podem estar incompletos.",
   "m_09f484e8eb8eed": "Em casa, na sua rede.",
   "m_09f5c0c3a7b66e": "Copiar as configurações de {source} para {name}?",
   "m_09f5e5f32dba07": "Proprietário do servidor e usuários da casa",
@@ -12280,6 +12281,7 @@
     "one": "{count} stream em reprodução",
     "other": "{count} streams em reprodução"
   },
+  "m_1f5c8af3f88810": "A busca online falhou. Mostrando as versões locais.",
   "m_1f5e0f8763ca10": "Ainda visível: este servidor ainda não foi verificado. A primeira verificação ocorrerá em breve.",
   "m_1f5edbc594c658": "Parou em",
   "m_1f5fac4a75fd79": "Servidor completo",

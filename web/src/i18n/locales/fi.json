@@ -3825,6 +3825,7 @@
     "one": "Käytössä {count} kanavalla",
     "other": "Käytössä {count} kanavalla"
   },
+  "m_09f4437df8d971": "Osa verkkolähteistä ei vastannut. Tulokset voivat olla puutteellisia.",
   "m_09f484e8eb8eed": "Kotona omassa verkossa.",
   "m_09f5c0c3a7b66e": "Kopioidaanko käyttäjän {source} asetukset käyttäjälle {name}?",
   "m_09f5e5f32dba07": "Palvelimen omistaja ja kotikäyttäjät",
@@ -11994,6 +11995,7 @@
     "one": "{count} toisto käynnissä",
     "other": "{count} toistoa käynnissä"
   },
+  "m_1f5c8af3f88810": "Verkkohaku epäonnistui. Näytetään paikalliset julkaisut.",
   "m_1f5e0f8763ca10": "Näkyy edelleen: tätä palvelinta ei ole vielä tarkistettu. Ensimmäinen tarkistus alkaa pian.",
   "m_1f5edbc594c658": "Pysähtyi kohtaan",
   "m_1f5fac4a75fd79": "Täysi palvelin",

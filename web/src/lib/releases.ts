@@ -40,6 +40,7 @@ export interface ReleaseInfo {
 }
 
 export interface Release {
+  indexerId?: string;
   id: string;
   guid?: string;
   indexer: string;
@@ -129,6 +130,7 @@ export interface ConsoleSearch {
   titleName: string;
   profile: string;
   cached: boolean;
+  indexerStatus?: "failed" | "partial";
   searchedAt: string;
   duration: number;
   winner?: string;

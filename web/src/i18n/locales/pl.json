@@ -4018,6 +4018,7 @@
     "one": "Używana na {count} kanale",
     "other": "Używana na {count} kanału"
   },
+  "m_09f4437df8d971": "Niektóre źródła online nie odpowiedziały. Wyniki mogą być niepełne.",
   "m_09f484e8eb8eed": "W domu, w twojej sieci.",
   "m_09f5c0c3a7b66e": "Skopiować ustawienia widza {source} do {name}?",
   "m_09f5e5f32dba07": "Właściciel serwera i użytkownicy domowi",
@@ -12569,6 +12570,7 @@
     "one": "Odtwarzany jest {count} strumień",
     "other": "Odtwarzane jest {count} strumienia"
   },
+  "m_1f5c8af3f88810": "Wyszukiwanie online nie powiodło się. Wyświetlane są lokalne wydania.",
   "m_1f5e0f8763ca10": "Nadal widoczne: ten serwer nie został jeszcze sprawdzony. Pierwsze sprawdzenie nastąpi wkrótce.",
   "m_1f5edbc594c658": "Zatrzymano na",
   "m_1f5fac4a75fd79": "Pełny serwer",

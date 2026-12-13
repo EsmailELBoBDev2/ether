@@ -3921,6 +3921,7 @@
     "one": "Usado por {count} canal",
     "other": "Usado por {count} canales"
   },
+  "m_09f4437df8d971": "Algunas fuentes en línea no respondieron. Los resultados pueden estar incompletos.",
   "m_09f484e8eb8eed": "En casa, en su red.",
   "m_09f5c0c3a7b66e": "¿Copiar los ajustes de {source} a {name}?",
   "m_09f5e5f32dba07": "Propietario del servidor y usuarios del hogar",
@@ -12276,6 +12277,7 @@
     "one": "{count} stream en reproducción",
     "other": "{count} streams en reproducción"
   },
+  "m_1f5c8af3f88810": "No se pudo buscar en línea. Se muestran las versiones locales.",
   "m_1f5e0f8763ca10": "Sigue visible: este servidor aún no se ha comprobado. La primera comprobación se ejecutará en breve.",
   "m_1f5edbc594c658": "Detenido en",
   "m_1f5fac4a75fd79": "Servidor completo",

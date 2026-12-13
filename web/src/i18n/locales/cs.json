@@ -4018,6 +4018,7 @@
     "one": "Používá {count} kanál",
     "other": "Používá {count} kanálů"
   },
+  "m_09f4437df8d971": "Některé zdroje na internetu neodpověděly. Výsledky mohou být neúplné.",
   "m_09f484e8eb8eed": "Doma, ve vaší síti.",
   "m_09f5c0c3a7b66e": "Kopírovat nastavení diváka {source} pro {name}?",
   "m_09f5e5f32dba07": "Vlastník serveru a domácí uživatelé",
@@ -12569,6 +12570,7 @@
     "one": "Přehrává se {count} stream",
     "other": "Přehrává se {count} streamů"
   },
+  "m_1f5c8af3f88810": "Vyhledávání na internetu selhalo. Zobrazují se místní vydání.",
   "m_1f5e0f8763ca10": "Stále zobrazeno: tento server ještě nebyl zkontrolován. První kontrola proběhne brzy.",
   "m_1f5edbc594c658": "Zastaveno v",
   "m_1f5fac4a75fd79": "Plnohodnotný server",

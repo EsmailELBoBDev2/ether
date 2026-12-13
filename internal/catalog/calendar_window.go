@@ -60,7 +60,7 @@ func (c *Catalog) CalendarWindow(ctx context.Context, from, until time.Time, lim
 			dateScan{calendarProviderWindow("catalog_order_seasons", "season_key"), core.TypeSeason, true})
 	}
 
-	var candidates []scheduledTitle
+	chosen := make(map[core.MediaType][]scheduledTitle, 3)
 	seen := make(map[core.RatingKey]bool)
 	for _, scan := range scans {
 		var low, high any = from.Unix(), until.Unix()
@@ -100,7 +100,7 @@ func (c *Catalog) CalendarWindow(ctx context.Context, from, until time.Time, lim
 			for _, row := range matched {
 				if !seen[row.title.Key] {
 					seen[row.title.Key] = true
-					candidates = append(candidates, row)
+					chosen[scan.kind] = append(chosen[scan.kind], row)
 					accepted++
 					if accepted == limit {
 						break
@@ -113,7 +113,10 @@ func (c *Catalog) CalendarWindow(ctx context.Context, from, until time.Time, lim
 		}
 	}
 
-	slices.SortFunc(candidates, compareScheduledTitles)
+	episodes, premieres := chosen[core.TypeEpisode], chosen[core.TypeSeason]
+	slices.SortFunc(episodes, compareScheduledTitles)
+	slices.SortFunc(premieres, compareScheduledTitles)
+	candidates := slices.Concat(episodes, premieres, chosen[core.TypeMovie])
 	hydrateDone := core.MeasureSearch(ctx, "hydrate")
 	defer hydrateDone()
 	entries, err := c.scheduleEffectiveEntries(ctx, candidates)

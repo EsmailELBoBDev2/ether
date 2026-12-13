@@ -25,6 +25,7 @@ const (
 	releaseHandleTTL      = 5 * time.Minute
 	maxReleaseHandles     = 8192
 	releaseHandlePartBase = 500_000_000_000_000
+	releaseChoiceWait     = 3 * time.Second
 )
 
 type releaseChoiceHandle struct {
@@ -332,7 +333,9 @@ func (s *Server) prepareReleaseChoice(ctx context.Context, pr *Request, key fron
 		return nil, err
 	}
 	ctx = frontend.WithExactReleaseChoice(frontend.WithExplicitPlay(ctx), release)
-	ps, err := s.prepareForRelease(ctx, pr.User, key, caps, release.ID, true)
+	// Return a retry before the app gives up. The shared flight keeps
+	// preparing this exact release and a later request can join it.
+	ps, err := s.plexSources().Prepare(ctx, pr.User, key, caps, release.ID, true, releaseChoiceWait)
 	if err != nil {
 		if code, _, _ := frontend.PlaybackPending(err); code != "" {
 			return nil, &releaseChoicePreparing{err: err}

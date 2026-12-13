@@ -235,6 +235,8 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		reason := outcome.reason
 		if status == http.StatusServiceUnavailable && reason == "" {
 			switch {
+			case recorder.Header().Get("X-Ether-Media-Error") == "version_preparing":
+				reason = "version_preparing"
 			case errors.Is(ctx.Err(), context.Canceled):
 				reason = "request_canceled"
 			case errors.Is(ctx.Err(), context.DeadlineExceeded):

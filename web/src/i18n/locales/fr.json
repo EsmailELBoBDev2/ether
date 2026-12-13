@@ -436,6 +436,7 @@
     "one": "{count} chose à configurer",
     "other": "{count} choses à configurer"
   },
+  "m_011e114456df91": "Aucune version lisible trouvée",
   "m_011f2cdd284087": "Impossible de réinitialiser",
   "m_0121e3fe35821c": "Aucun choix mémorisé",
   "m_0121e4466d6b90": "Lecture de vos paramètres…",
@@ -5730,6 +5731,7 @@
   "m_0eb8e31d1f4abb": "Numéro",
   "m_0eb90e596a3c8e": "Décennie de sortie",
   "m_0eb9e2722cc56b": "Que dois-je vérifier ?",
+  "m_0eb9eb826d23c3": "Résultats de la recherche ({count})",
   "m_0eba865329f49a": "Sources de flux",
   "m_0ebc4dcbecf136": "Aucun épisode à venir n'est annoncé. TMDB les ajoute dès que les chaînes les confirment.",
   "m_0ebc66e233c790": "La veille et les deux jours",

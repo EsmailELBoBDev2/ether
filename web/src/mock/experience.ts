@@ -429,7 +429,7 @@ export function createExperienceMock(
     failovers: 0,
     error: sourceCooldown
       ? "TorBox asked Ether to slow down until 16:42"
-      : "No release matched this viewer's quality profile (HD)",
+      : "No playable version found. Search results (148)",
   };
 
   plays.unshift(failedAttempt);

@@ -436,6 +436,7 @@
     "one": "{count} coisa para configurar",
     "other": "{count} coisas para configurar"
   },
+  "m_011e114456df91": "Nenhuma versão que possa ser reproduzida foi encontrada",
   "m_011f2cdd284087": "Não foi possível redefinir",
   "m_0121e3fe35821c": "Nenhuma escolha memorizada",
   "m_0121e4466d6b90": "Lendo suas configurações…",
@@ -5730,6 +5731,7 @@
   "m_0eb8e31d1f4abb": "Número",
   "m_0eb90e596a3c8e": "Década de lançamento",
   "m_0eb9e2722cc56b": "O que precisa da minha atenção?",
+  "m_0eb9eb826d23c3": "Resultados da busca ({count})",
   "m_0eba865329f49a": "Fontes de stream",
   "m_0ebc4dcbecf136": "Nenhum episódio futuro anunciado. O TMDB os adiciona conforme as emissoras confirmam.",
   "m_0ebc66e233c790": "A véspera e os dois dias de festa",

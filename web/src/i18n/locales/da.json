@@ -427,6 +427,7 @@
     "one": "{count} ting at sætte op",
     "other": "{count} ting at sætte op"
   },
+  "m_011e114456df91": "Ingen version kunne afspilles",
   "m_011f2cdd284087": "Kunne ikke nulstille",
   "m_0121e3fe35821c": "Ingen huskede valg",
   "m_0121e4466d6b90": "Læser dine indstillinger…",
@@ -5597,6 +5598,7 @@
   "m_0eb8e31d1f4abb": "Nummer",
   "m_0eb90e596a3c8e": "Udgivelsesårti",
   "m_0eb9e2722cc56b": "Hvad kræver min opmærksomhed?",
+  "m_0eb9eb826d23c3": "Søgeresultater ({count})",
   "m_0eba865329f49a": "Streamkilder",
   "m_0ebc4dcbecf136": "Ingen fremtidige afsnit er annonceret. TMDB tilføjer dem, når kanalerne bekræfter dem.",
   "m_0ebc66e233c790": "Aftenen og begge dage",

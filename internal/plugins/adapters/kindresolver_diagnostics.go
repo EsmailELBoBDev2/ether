@@ -59,11 +59,9 @@ func (e *kindDecisionError) PlaybackOwnerReason() string {
 	if !errors.Is(e.cause, core.ErrKindCandidatesRejected) {
 		return e.reason
 	}
-	reason := "None of the versions matched this title"
-	if e.candidateCount == 1 {
-		reason = "One version was found, but it didn't match this title"
-	} else if e.candidateCount > 1 {
-		reason = fmt.Sprintf("%d versions were found, but none matched this title", e.candidateCount)
+	reason := core.KindNoPlayableVersionMessage
+	if e.candidateCount > 0 {
+		reason += fmt.Sprintf(". Search results (%d)", e.candidateCount)
 	}
 	switch {
 	case e.playbackReason == core.PlaybackRejectionSceneDateMismatch:

@@ -427,6 +427,7 @@
     "one": "{count} Sache einrichten",
     "other": "{count} Sachen einrichten"
   },
+  "m_011e114456df91": "Keine abspielbare Version gefunden",
   "m_011f2cdd284087": "Zurücksetzen fehlgeschlagen",
   "m_0121e3fe35821c": "Keine gemerkten Auswahlen",
   "m_0121e4466d6b90": "Deine Einstellungen werden gelesen…",
@@ -5597,6 +5598,7 @@
   "m_0eb8e31d1f4abb": "Nummer",
   "m_0eb90e596a3c8e": "Jahrzehnt der Veröffentlichung",
   "m_0eb9e2722cc56b": "Was benötigt meine Aufmerksamkeit?",
+  "m_0eb9eb826d23c3": "Suchergebnisse ({count})",
   "m_0eba865329f49a": "Stream-Quellen",
   "m_0ebc4dcbecf136": "Es sind keine zukünftigen Folgen angekündigt. TMDB ergänzt sie, sobald die Sender sie bestätigen.",
   "m_0ebc66e233c790": "Der Vorabend und beide Tage",

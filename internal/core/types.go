@@ -393,6 +393,8 @@ var ErrSourceLayoutUnknown = errors.New("media files could not be identified")
 // no playable candidate.
 var ErrKindCandidatesRejected = fmt.Errorf("releases found but rejected: %w", ErrReleaseRejected)
 
+const KindNoPlayableVersionMessage = "No playable version found"
+
 // PlaybackRejectionReason identifies server-approved details for client display.
 type PlaybackRejectionReason uint8
 

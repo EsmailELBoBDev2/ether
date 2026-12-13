@@ -12,11 +12,36 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
+	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/newznab"
+	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
 	"github.com/braedonsaunders/ether/internal/resolver"
 )
+
+func TestPartialBudgetSearchIsRetryable(t *testing.T) {
+	ctx := t.Context()
+	state := &resolveSearchState{
+		indexerAnswered: true,
+		budgetSkipped:   true,
+		searches:        map[string]kindSearchOutcome{"query": {}},
+	}
+	_, err := (&KindResolver{}).emptyKindResolve(ctx, pluginitems.KindRecord{}, core.Library{}, core.KindItem{}, nil, resolveFlightKey{}, state, false, nil)
+	if !errors.Is(err, core.ErrPreparing) || events.ReportablePlaybackFailure(ctx, core.ClientCaps{}, err) {
+		t.Fatalf("partial search = %v, want retry without a failed start", err)
+	}
+	if err := state.resolveFlightEndError(context.DeadlineExceeded, true); !errors.Is(err, core.ErrPreparing) {
+		t.Fatalf("partial track search at flight deadline = %v, want preparing", err)
+	}
+}
+
+func TestKindRejectionReportsSearchResultCount(t *testing.T) {
+	err := &kindDecisionError{cause: core.ErrKindCandidatesRejected, candidateCount: 148}
+	if got := err.PlaybackOwnerReason(); got != "No playable version found. Search results (148)" {
+		t.Fatalf("owner reason = %q", got)
+	}
+}
 
 func TestTrackResolveFlightDeadlineAfterIncompleteSearch(t *testing.T) {
 	state := &resolveSearchState{searches: map[string]kindSearchOutcome{"query": {timedOut: true}}}

@@ -164,6 +164,17 @@ export function decisionLabel(decision: string): string {
  */
 export function failedReason(reason: string): string {
   if (!reason.trim()) return t("Left before the picture appeared");
+  const noVersion = /^No playable version found(?:\. Search results \((\d+)\))?(?=\.|$)/.exec(
+    reason,
+  );
+  if (noVersion) {
+    const summary = t("No playable version found");
+    const count = noVersion[1];
+    const detail = reason.slice(noVersion[0].length);
+    return count
+      ? `${summary}. ${t("Search results ({count})", { count })}${detail}`
+      : summary + detail;
+  }
   return decisionErrorSummary(reason) || reason;
 }
 

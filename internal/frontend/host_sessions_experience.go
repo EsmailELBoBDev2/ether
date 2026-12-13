@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -571,15 +572,63 @@ func DecodeQueue(id, userID, rev, updated int64, data string) (*PlayQueue, error
 	return q, nil
 }
 
+// InsertQueueItems uses occurrence IDs so repeated keys can appear in
+// independent positions in both the active queue and the unshuffled order.
+func (p *PlayQueue) InsertQueueItems(items []QueueItem, next bool) {
+	if len(items) == 0 {
+		return
+	}
+	items = slices.Clone(items)
+	for i := range items {
+		items[i].Added = true
+	}
+	selected := p.selectedItemID()
+	p.Items = insertQueueItems(p.Items, selected, items, next)
+	if p.Shuffled {
+		p.Original = insertQueueItems(p.Original, selected, items, next)
+	}
+	if !next {
+		p.LastAdded = items[len(items)-1].ID
+	}
+	p.Version++
+}
+
+func (p *PlayQueue) selectedItemID() int64 {
+	if p.Selected >= 0 && p.Selected < len(p.Items) {
+		return p.Items[p.Selected].ID
+	}
+	return 0
+}
+
+func insertQueueItems(order []QueueItem, selected int64, items []QueueItem, next bool) []QueueItem {
+	at := QueueItemIndex(order, selected) + 1
+	if !next {
+		for at < len(order) && order[at].Added {
+			at++
+		}
+	}
+	return slices.Insert(order, at, items...)
+}
+
+func queuedAfterSelection(p *PlayQueue) []QueueItem {
+	start := min(len(p.Items), max(0, p.Selected+1))
+	end := start
+	for end < len(p.Items) && p.Items[end].Added {
+		end++
+	}
+	return p.Items[start:end]
+}
+
 func ShuffleQueue(p *PlayQueue) {
 	if p.Shuffled || len(p.Items) < 2 || p.Selected < 0 || p.Selected >= len(p.Items) {
 		return
 	}
 	p.Original = append([]QueueItem(nil), p.Items...)
 	sel := p.Items[p.Selected]
-	rest := append(append([]QueueItem(nil), p.Items[:p.Selected]...), p.Items[p.Selected+1:]...)
+	queued := queuedAfterSelection(p)
+	rest := append(slices.Clone(p.Items[:p.Selected]), p.Items[p.Selected+1+len(queued):]...)
 	rand.Shuffle(len(rest), func(i, j int) { rest[i], rest[j] = rest[j], rest[i] })
-	p.Items = append([]QueueItem{sel}, rest...)
+	p.Items = append(append([]QueueItem{sel}, queued...), rest...)
 	p.Selected = 0
 	p.Shuffled = true
 	p.Version++
@@ -589,39 +638,32 @@ func UnshuffleQueue(p *PlayQueue) {
 	if !p.Shuffled {
 		return
 	}
-	var sel int64
-	if p.Selected >= 0 && p.Selected < len(p.Items) {
-		// Removing every item leaves no selection to restore.
-		sel = p.Items[p.Selected].ID
-	}
-	present := map[int64]bool{}
+	sel := p.selectedItemID()
+	queued := queuedAfterSelection(p)
+	present := make(map[int64]QueueItem, len(p.Items))
 	for _, it := range p.Items {
-		present[it.ID] = true
+		present[it.ID] = it
 	}
-	var restored []QueueItem
+	for _, it := range queued {
+		delete(present, it.ID)
+	}
+	var original, missing []QueueItem
 	for _, it := range p.Original {
-		if present[it.ID] {
-			restored = append(restored, it)
+		if current, ok := present[it.ID]; ok {
+			original = append(original, current)
 			delete(present, it.ID)
 		}
 	}
 	// Older cleared queues may be missing the playing item from Original.
-	// Keep it before the items subsequently added Up Next.
-	var missing []QueueItem
 	for _, it := range p.Items {
-		if present[it.ID] {
+		if _, ok := present[it.ID]; ok {
 			missing = append(missing, it)
 		}
 	}
-	if len(missing) > 0 {
-		restored = append(missing, restored...)
-	}
-	p.Items, p.Original, p.Shuffled = restored, nil, false
-	for i, it := range p.Items {
-		if it.ID == sel {
-			p.Selected = i
-		}
-	}
+	restored := append(missing, original...)
+	p.Items = insertQueueItems(restored, sel, queued, true)
+	p.Original, p.Shuffled = nil, false
+	p.Selected = QueueItemIndex(p.Items, sel)
 	p.Version++
 }
 

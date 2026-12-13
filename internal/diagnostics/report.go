@@ -17,8 +17,47 @@ type Finding struct {
 	Truncated bool   `json:"truncated,omitempty"`
 }
 type reportRow struct {
-	line  int
-	event exportEvent
+	line      int
+	event     exportEvent
+	home      bool
+	directory string
+	hubs      []reportHub
+}
+
+type reportHub struct {
+	identifier       string
+	continueWatching bool
+	otherHero        bool
+	itemCount        *int
+}
+
+func newReportRow(line int, e exportEvent) reportRow {
+	row := reportRow{line: line, event: e}
+	if e.Kind != KindRequest {
+		return row
+	}
+	switch strings.ToLower(e.Route) {
+	case "/hubs", "/hubs/promoted":
+		row.home = true
+	}
+	if e.Response == nil {
+		return row
+	}
+	q, _ := url.ParseQuery(e.Query)
+	row.directory = q.Get("contentDirectoryID")
+	for _, h := range e.Response.Hubs {
+		continueWatching := strings.Contains(strings.ToLower(h.Identifier), "continue")
+		fact := reportHub{
+			identifier:       h.Identifier,
+			continueWatching: continueWatching,
+			otherHero:        !continueWatching && strings.EqualFold(h.Style, "hero"),
+		}
+		if !e.Response.incompleteBody() {
+			fact.itemCount = h.ItemCount
+		}
+		row.hubs = append(row.hubs, fact)
+	}
+	return row
 }
 
 // analyzeJournal consumes the same already-redacted JSONL that is written to
@@ -32,7 +71,7 @@ func analyzeJournal(body string) ([]reportRow, []Finding) {
 		}
 		var e exportEvent
 		if json.Unmarshal([]byte(line), &e) == nil {
-			rows = append(rows, reportRow{i + 1, e})
+			rows = append(rows, newReportRow(i+1, e))
 		}
 	}
 	var findings []Finding
@@ -76,44 +115,22 @@ func analyzeJournal(body string) ([]reportRow, []Finding) {
 		if e.Response.ErrorCode != "" {
 			addFailure(row.line)
 		}
-		q, _ := url.ParseQuery(e.Query)
-		for _, h := range e.Response.Hubs {
-			id := strings.ToLower(h.Identifier)
-			if strings.Contains(id, "continue") && h.ItemCount != nil && *h.ItemCount == 0 && !e.Response.incompleteBody() {
-				empty = append(empty, row.line)
+		for _, h := range row.hubs {
+			if h.continueWatching && h.itemCount != nil && *h.itemCount == 0 {
+				if len(empty) == 0 || empty[len(empty)-1] != row.line {
+					empty = append(empty, row.line)
+				}
 			}
-			if strings.EqualFold(h.Style, "hero") && !strings.Contains(id, "continue") {
+			if h.otherHero && (len(hero) == 0 || hero[len(hero)-1] != row.line) {
 				hero = append(hero, row.line)
 			}
-			directory := q.Get("contentDirectoryID")
-			if e.Route == "/hubs/promoted" && directory != "" && directory != "[redacted]" && !strings.Contains(directory, ",") && h.Identifier != "" {
-				seen[h.Identifier] = append(seen[h.Identifier], occurrence{directory, row.line})
+			directory := row.directory
+			if e.Route == "/hubs/promoted" && directory != "" && directory != "[redacted]" && !strings.Contains(directory, ",") && h.identifier != "" {
+				seen[h.identifier] = append(seen[h.identifier], occurrence{directory, row.line})
 			}
 		}
 	}
-	ids := make([]string, 0, len(seen))
-	for id := range seen {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		occ := seen[id]
-		dirs := map[string]bool{}
-		lines := map[int]bool{}
-		for _, o := range occ {
-			dirs[o.directory] = true
-			lines[o.line] = true
-		}
-		if len(dirs) < 2 {
-			continue
-		}
-		nums := make([]int, 0, len(lines))
-		for n := range lines {
-			nums = append(nums, n)
-		}
-		sort.Ints(nums)
-		findings = append(findings, Finding{Code: "duplicate_hub_across_directories", Text: fmt.Sprintf("Hub %q appeared in promoted responses for multiple content directories.", id), Lines: nums})
-	}
+
 	add := func(code, text string, lines []int) {
 		if len(lines) > 0 {
 			findings = append(findings, Finding{Code: code, Text: text, Lines: lines})
@@ -128,8 +145,39 @@ func analyzeJournal(body string) ([]reportRow, []Finding) {
 	if len(playbackFailures) >= 2 {
 		add("repeated_playback_failures", "Multiple playback decision requests failed.", playbackFailures)
 	}
-	if len(findings) > 128 {
-		findings = append(findings[:128], Finding{Code: "findings_truncated", Text: "Additional findings were omitted to keep the report bounded.", Truncated: true})
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	const findingLimit = 128
+	var duplicates []Finding
+	omitted := false
+	for _, id := range ids {
+		occ := seen[id]
+		dirs := map[string]bool{}
+		lines := map[int]bool{}
+		for _, o := range occ {
+			dirs[o.directory] = true
+			lines[o.line] = true
+		}
+		if len(dirs) < 2 {
+			continue
+		}
+		if len(findings)+len(duplicates) == findingLimit {
+			omitted = true
+			break
+		}
+		nums := make([]int, 0, len(lines))
+		for n := range lines {
+			nums = append(nums, n)
+		}
+		sort.Ints(nums)
+		duplicates = append(duplicates, Finding{Code: "duplicate_hub_across_directories", Text: fmt.Sprintf("Hub %q appeared in promoted responses for multiple content directories.", id), Lines: nums})
+	}
+	findings = append(duplicates, findings...)
+	if omitted {
+		findings = append(findings, Finding{Code: "findings_truncated", Text: "Additional findings were omitted to keep the report bounded.", Truncated: true})
 	}
 	for i := range findings {
 		if len(findings[i].Lines) > 64 {

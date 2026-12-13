@@ -234,32 +234,8 @@ func reportOverview(rows []reportRow, findings []Finding) []string {
 		}
 		sentences = append(sentences, fmt.Sprintf("Plex requested Home separately for libraries or playlists, and Ether repeated %s%d row identifiers across those responses (%s); this could lead to duplicate or blank rows in the app.", qualifier, duplicateCount, reportRefs(lines)))
 	}
-	foundContinue := false
-	sawHome := false
-	for _, row := range rows {
-		if row.event.Kind == KindRequest && strings.HasPrefix(strings.ToLower(row.event.Route), "/hubs") {
-			sawHome = true
-		}
-		if row.event.Kind != KindRequest || row.event.Response == nil {
-			continue
-		}
-		for _, hub := range row.event.Response.Hubs {
-			if strings.Contains(strings.ToLower(hub.Identifier), "continue") {
-				if row.event.Response.incompleteBody() || hub.ItemCount == nil {
-					sentences = append(sentences, fmt.Sprintf("Continue Watching appeared in request #%d, but its response summary was truncated.", row.line))
-				} else {
-					sentences = append(sentences, fmt.Sprintf("Continue Watching returned %d items in request #%d.", *hub.ItemCount, row.line))
-				}
-				foundContinue = true
-				break
-			}
-		}
-		if foundContinue {
-			break
-		}
-	}
-	if !foundContinue && sawHome {
-		sentences = append(sentences, "No Continue Watching hub was captured, so its contents are unknown.")
+	if overview := reportContinueWatching(rows); overview != "" {
+		sentences = append(sentences, overview)
 	}
 	if has["slow_request"] {
 		sentences = append(sentences, "Some requests exceeded the server's performance budgets; the amounts are listed below.")
@@ -296,6 +272,62 @@ func reportOverview(rows []reportRow, findings []Finding) []string {
 		sentences = append(sentences, "The timeline shows what the server returned for each retained request.")
 	}
 	return sentences
+}
+
+func reportContinueWatching(rows []reportRow) string {
+	type observation struct {
+		count     int
+		directory string
+	}
+	sawHome := false
+	firstUnknown := 0
+	seen := map[observation]bool{}
+	var examples []string
+	sawEmpty := false
+	for _, row := range rows {
+		sawHome = sawHome || row.home
+		for _, h := range row.hubs {
+			if !h.continueWatching {
+				continue
+			}
+			if h.itemCount == nil {
+				if firstUnknown == 0 {
+					firstUnknown = row.line
+				}
+				continue
+			}
+			obs := observation{*h.itemCount, row.directory}
+			if seen[obs] {
+				continue
+			}
+			seen[obs] = true
+			context := fmt.Sprintf("request #%d", row.line)
+			if row.directory != "" {
+				context += fmt.Sprintf(" for content directory %q", row.directory)
+			}
+			example := fmt.Sprintf("%d items in %s", obs.count, context)
+			if len(examples) < 8 {
+				examples = append(examples, example)
+			} else if obs.count == 0 && !sawEmpty {
+				examples[len(examples)-1] = example
+			}
+			sawEmpty = sawEmpty || obs.count == 0
+		}
+	}
+	if len(examples) > 0 {
+		sentence := "Continue Watching returned " + strings.Join(examples, ", ") + "."
+		if len(seen) > len(examples) {
+			sentence += " See the timeline for more responses."
+		}
+		return sentence
+	}
+	if firstUnknown != 0 {
+		return fmt.Sprintf("Continue Watching appeared in request #%d, but its item count was unavailable.", firstUnknown)
+	}
+	if sawHome {
+		return "No Continue Watching hub was captured in the Home requests."
+	}
+	return ""
 }
 
 func reportClient(e exportEvent) string {

@@ -18,7 +18,11 @@ import (
 func (m *Manager) transportPGSWindow(ctx context.Context, input string, src io.ReaderAt, trackIndex int, seek, end, origin time.Duration, stderr *tailWriter) ([]byte, error) {
 	// Discover the actual format origin with all streams present. Selecting
 	// just PGS can make FFmpeg use the first subtitle cue as time zero.
-	args := []string{"-v", "error", "-show_entries", "packet=stream_index,pts,dts,pos,size:stream=index,codec_name:format=start_time", "-of", "json=compact=1"}
+	// The session already knows the timeline origin. FFprobe still needs
+	// stream discovery to identify the PGS track, but it does not need to
+	// scan the tail to estimate the duration of every sparse stream.
+	args := []string{"-v", "error", "-f", "mpegts", "-skip_estimate_duration_from_pts", "1",
+		"-show_entries", "packet=stream_index,pts,dts,pos,size:stream=index,codec_name:format=start_time", "-of", "json=compact=1"}
 	args = append(args, inputSafetyArgs(input, false)...)
 	if isNetworkURL(input) {
 		// Bounded ranges leave room for a seek while the old range closes.

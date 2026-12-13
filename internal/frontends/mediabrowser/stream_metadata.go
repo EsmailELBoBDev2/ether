@@ -2,13 +2,13 @@ package mediabrowser
 
 import (
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/trackmatch"
 	"strconv"
 	"strings"
 
 	"golang.org/x/text/language"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/trackmatch"
 )
 
 // streamMetadataDTO formats source facts only. Callers suppress estimated

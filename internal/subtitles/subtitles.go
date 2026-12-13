@@ -1157,13 +1157,22 @@ func queryLang(l string) string {
 // MissingLanguages returns the user's preferred languages (in preference
 // order) that no embedded subtitle track provides.
 func MissingLanguages(user *core.User, embedded []core.StreamInfo) []string {
+	return missingForPreferences(user, embedded, Preferences{})
+}
+
+// Embedded tracks cover a language only when their purpose matches the preference.
+func missingForPreferences(user *core.User, embedded []core.StreamInfo, p Preferences) []string {
 	if user == nil {
 		return nil
 	}
 	var have []string
 	for _, st := range embedded {
-		if st.Type == "subtitle" {
-			for _, language := range trackmatch.Describe(st).Languages {
+		if st.Type != "subtitle" {
+			continue
+		}
+		effective := trackmatch.Describe(st)
+		if selectionSatisfies(selection{Forced: effective.Partial, SDH: effective.SDH}, p) {
+			for _, language := range effective.Languages {
 				have = append(have, langtag.Normalize(language))
 			}
 		}
@@ -1226,23 +1235,6 @@ func selectionSatisfies(sel selection, p Preferences) bool {
 		return !sel.Forced && !sel.SDH
 	}
 	return true
-}
-
-// Embedded tracks cover a preference only when their kind is suitable.
-// Keep language coverage in MissingLanguages so shared language matching remains
-// authoritative.
-func missingForPreferences(user *core.User, embedded []core.StreamInfo, p Preferences) []string {
-	var suitable []core.StreamInfo
-	for _, st := range embedded {
-		if st.Type != "subtitle" {
-			continue
-		}
-		effective := trackmatch.Describe(st)
-		if selectionSatisfies(selection{Forced: effective.Partial, SDH: effective.SDH}, p) {
-			suitable = append(suitable, st)
-		}
-	}
-	return MissingLanguages(user, suitable)
 }
 
 // Sidecars returns external subtitle streams already cached for the

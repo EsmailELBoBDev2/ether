@@ -2022,14 +2022,14 @@ func PickAudio(info core.MediaInfo, langs []string) int {
 			}
 			tier := langtag.MatchTier(lang, st.Language)
 			if lang == info.PreferredAudioLanguage {
-				for _, tag := range langtag.EffectiveLanguages(st.Language, st.Title) {
+				for _, tag := range trackmatch.Describe(st).Languages {
 					tier = max(tier, langtag.MatchTier(lang, tag))
 				}
 			}
 			if tier == 0 {
 				continue
 			}
-			penalized := langtag.TrackRole(st.Title, st.Commentary, st.VisualImpaired) != langtag.RoleMain
+			penalized := trackmatch.AudioRole(st) != langtag.RoleMain
 			if best < 0 || (!penalized && bestPenalized) || (penalized == bestPenalized && tier > bestTier) {
 				best, bestTier, bestPenalized = i, tier, penalized
 			}
@@ -2046,7 +2046,7 @@ func PickAudio(info core.MediaInfo, langs []string) int {
 		if st.Type != "audio" {
 			continue
 		}
-		penalized := langtag.TrackRole(st.Title, st.Commentary, st.VisualImpaired) != langtag.RoleMain
+		penalized := trackmatch.AudioRole(st) != langtag.RoleMain
 		if st.Default && !penalized {
 			return i
 		}

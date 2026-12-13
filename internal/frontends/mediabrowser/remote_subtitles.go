@@ -6,12 +6,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/braedonsaunders/ether/internal/langtag"
 	"golang.org/x/text/language"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/langtag"
 )
 
 func (i *instance) remoteSubtitles(w http.ResponseWriter, r *http.Request) {

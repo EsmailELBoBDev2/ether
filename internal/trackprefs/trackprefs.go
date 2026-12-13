@@ -552,13 +552,21 @@ func pick(streams []core.StreamInfo, kind string, want []string, style string, f
 func signsFallback(streams []core.StreamInfo, want []string) int {
 	fullByCodec := map[string]bool{}
 	for _, t := range streams {
-		if t.Type == "subtitle" && !Forced(t) && !nonSpecificSubtitleLanguage(t.Language) && rankStreamLanguage(trackmatch.Describe(t), want) > 0 {
+		if t.Type != "subtitle" {
+			continue
+		}
+		effective := trackmatch.Describe(t)
+		if !effective.Partial && !nonSpecificSubtitleLanguage(effective.Language()) && rankStreamLanguage(effective, want) > 0 {
 			fullByCodec[t.Codec] = true
 		}
 	}
 	best, score := -1, -1
 	for i, t := range streams {
-		if t.Type != "subtitle" || !Forced(t) || !nonSpecificSubtitleLanguage(t.Language) {
+		if t.Type != "subtitle" {
+			continue
+		}
+		effective := trackmatch.Describe(t)
+		if !effective.Partial || !nonSpecificSubtitleLanguage(effective.Language()) {
 			continue
 		}
 		n := 0
@@ -586,7 +594,7 @@ func nonSpecificSubtitleLanguage(code string) bool {
 
 func pickSubtitle(streams []core.StreamInfo, want []string, style string, forcedOnly bool, memory *Choice) int {
 	chosen := pick(streams, "subtitle", want, style, forcedOnly, memory, "")
-	if (!forcedOnly && style != "forced") || (chosen >= 0 && matchesChoice(streams[chosen], memory)) {
+	if (!forcedOnly && style != "forced") || (chosen >= 0 && memoryRank(trackmatch.Describe(streams[chosen]), memory) > 0) {
 		return chosen
 	}
 	fallback := signsFallback(streams, want)

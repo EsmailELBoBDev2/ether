@@ -80,22 +80,21 @@ type playSession struct {
 	active activeVersion
 	// versionsCold: the version menu was built before the title's search
 	// finished; snapshots rebuild it from the cached results until it is not.
-	versionsCold          bool
-	versionRefresh        bool
-	versionsDeferred      bool
-	versionSources        []versionHealthRow
-	qualityRungs          map[string]string
-	scope                 string
-	media                 frontend.MediaInfo
-	unavailableSubtitleID string
-	canBurn               bool
-	canHandoff            bool
-	mse                   bool
-	preparation           []frontend.HLSPreparationEvent
-	diagnostics           any
-	observedRecords       []object
-	diagnosticHistory     []object
-	clientErrors          []object
+	versionsCold      bool
+	versionRefresh    bool
+	versionsDeferred  bool
+	versionSources    []versionHealthRow
+	qualityRungs      map[string]string
+	scope             string
+	media             frontend.MediaInfo
+	canBurn           bool
+	canHandoff        bool
+	mse               bool
+	preparation       []frontend.HLSPreparationEvent
+	diagnostics       any
+	observedRecords   []object
+	diagnosticHistory []object
+	clientErrors      []object
 	// adaptiveUnavailable: why an adaptive start from the original would
 	// carry one variant, known from the decisions when it was offered.
 	adaptiveUnavailable  string
@@ -106,6 +105,8 @@ type playSession struct {
 	observedState  string
 	observedAt     time.Time
 	directDelivery directDeliveryWindow
+
+	unavailableSubtitleID string
 
 	mediaReads       atomic.Int32
 	lastActivityNano atomic.Int64

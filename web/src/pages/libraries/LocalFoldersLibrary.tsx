@@ -1,4 +1,4 @@
-import { Button, EmptyState, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
+import { Button, EmptyState, Input, Label, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
 import {
   ArrowUp,
   CheckCircle2,
@@ -494,35 +494,38 @@ export function LocalNeedsLookTab({
 
                   {edit ? (
                     <div className="flex flex-wrap gap-3">
-                      <label className="grid gap-1 text-sm">
-                        {t("Season")}
-                        <input
-                          className="w-24 rounded-md border border-border bg-bg px-2 py-1"
+                      <div className="grid gap-1">
+                        <Label htmlFor={`local-season-${item.fileId}`}>{t("Season")}</Label>
+                        <Input
+                          id={`local-season-${item.fileId}`}
+                          className="w-24"
                           type="number"
-                          min="0"
+                          min={0}
+                          inputMode="numeric"
                           value={edit.season}
                           onChange={(event) =>
-                            setEpisodeEdits({
-                              ...episodeEdits,
+                            setEpisodeEdits((current) => ({
+                              ...current,
                               [item.fileId]: { ...edit, season: event.target.value },
-                            })
+                            }))
                           }
                         />
-                      </label>
-                      <label className="grid gap-1 text-sm">
-                        {t("Episodes")}
-                        <input
-                          className="w-36 rounded-md border border-border bg-bg px-2 py-1"
+                      </div>
+                      <div className="grid gap-1">
+                        <Label htmlFor={`local-episodes-${item.fileId}`}>{t("Episodes")}</Label>
+                        <Input
+                          id={`local-episodes-${item.fileId}`}
+                          className="w-36"
                           placeholder="1, 2"
                           value={edit.episodes}
                           onChange={(event) =>
-                            setEpisodeEdits({
-                              ...episodeEdits,
+                            setEpisodeEdits((current) => ({
+                              ...current,
                               [item.fileId]: { ...edit, episodes: event.target.value },
-                            })
+                            }))
                           }
                         />
-                      </label>
+                      </div>
                     </div>
                   ) : null}
 

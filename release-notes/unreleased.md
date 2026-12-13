@@ -63,6 +63,7 @@
 - Vela playlists keep every playlist past 500, and editing one while another device changes it no longer removes or moves the wrong entry.
 - Collections open picked chapters in the item drawer.
 - A local file that comes back after briefly going missing keeps its manual match, a file replaced by another of the same size and date is noticed, and a rewritten file has its runtime checked again, including after a single-folder rescan or a first play.
+- A trailer in a folder you match by hand stays a trailer instead of becoming the movie, a file named for two episodes (S01E01-E02) plays as both, and an episode file's own name beats its folder's name. A manual episode match without a season and episode number is refused instead of removing the file from its show.
 - A local file that can't be read is tried again only when it changes or you rescan, instead of every minute, so it no longer floods the log. It is listed under Needs a look (thanks lordbeavis, Refs #1452).
 
 ## Notifications and stats

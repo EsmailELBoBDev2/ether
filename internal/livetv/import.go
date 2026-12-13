@@ -440,6 +440,11 @@ func xmlTime(s string) (time.Time, error) {
 	}
 	return time.Time{}, fmt.Errorf("invalid XMLTV timestamp %q", s)
 }
+
+func formatXMLTVTime(t time.Time) string {
+	return t.UTC().Format("20060102150405.999999999 -0700")
+}
+
 func ParseXMLTV(r io.Reader) (XMLGuide, error) {
 	g, _, err := parseXMLTV(r, guideFilter{})
 	return g, err
@@ -751,7 +756,7 @@ func formatXMLTV(g XMLGuide) (string, error) {
 		if err := xmlEscape(&b, p.ChannelID); err != nil {
 			return "", err
 		}
-		fmt.Fprintf(&b, `" start="%s" stop="%s"><title>`, p.Start.UTC().Format("20060102150405 -0700"), p.End.UTC().Format("20060102150405 -0700"))
+		fmt.Fprintf(&b, `" start="%s" stop="%s"><title>`, formatXMLTVTime(p.Start), formatXMLTVTime(p.End))
 		if err := xmlEscape(&b, p.Item.Title); err != nil {
 			return "", err
 		}

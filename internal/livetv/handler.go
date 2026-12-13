@@ -696,7 +696,7 @@ func (s *Service) ServeXMLTV(w http.ResponseWriter, r *http.Request, u *core.Use
 		enc.EncodeElement(v, xml.StartElement{Name: xml.Name{Local: "channel"}})
 	}
 	for _, p := range ps {
-		v := xmlProgramme{Channel: p.ChannelID, Start: p.Start.UTC().Format("20060102150405 -0700"), Stop: p.End.UTC().Format("20060102150405 -0700"), Title: []xmlText{{Value: p.Item.Title}}, Desc: []xmlText{{Value: p.Item.Summary}}}
+		v := xmlProgramme{Channel: p.ChannelID, Start: formatXMLTVTime(p.Start), Stop: formatXMLTVTime(p.End), Title: []xmlText{{Value: p.Item.Title}}, Desc: []xmlText{{Value: p.Item.Summary}}}
 		v.Icon.Src = p.Item.Thumb
 		if p.Item.Key != 0 && s.o.ImageURL != nil && core.ValidArtworkPath(v.Icon.Src) {
 			v.Icon.Src = s.o.ImageURL(v.Icon.Src, "w780")
@@ -707,13 +707,13 @@ func (s *Service) ServeXMLTV(w http.ResponseWriter, r *http.Request, u *core.Use
 		for _, g := range p.Item.Genres {
 			v.Category = append(v.Category, xmlText{Value: g})
 		}
-		if p.Item.ReleasedMS != 0 || p.Item.ReleaseDateKnown {
-			v.Date = time.UnixMilli(p.Item.ReleasedMS).UTC().Format("20060102")
-		} else if p.Item.Year > 0 {
-			v.Date = strconv.Itoa(p.Item.Year)
-		}
-		if p.Item.Season > 0 && p.Item.Episode > 0 {
-			v.EpisodeNum = append(v.EpisodeNum, xmlEpisodeNum{System: "xmltv_ns", Value: fmt.Sprintf("%d.%d.", p.Item.Season-1, p.Item.Episode-1)})
+		v.Date = formatXMLTVDate(p.Item)
+		if p.Item.Episode > 0 {
+			var season string
+			if p.Item.Season > 0 {
+				season = strconv.Itoa(p.Item.Season - 1)
+			}
+			v.EpisodeNum = append(v.EpisodeNum, xmlEpisodeNum{System: "xmltv_ns", Value: fmt.Sprintf("%s.%d.", season, p.Item.Episode-1)})
 		}
 		if scheme, _, ok := strings.Cut(p.Item.GUID, "://"); ok && scheme != "" {
 			v.EpisodeNum = append(v.EpisodeNum, xmlEpisodeNum{System: scheme, Value: p.Item.GUID})

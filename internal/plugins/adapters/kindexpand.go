@@ -217,7 +217,6 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 				signal()
 			}()
 			<-ready
-			c.markExpansionRunning(jobCtx, rec, lib.ID, target.facet, target.valueKey)
 			return c.runFacetExpansion(jobCtx, run, rec, lib.ID, routePath, target, signal)
 		})
 		if startErr == nil && !started {
@@ -281,6 +280,10 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 }
 
 func (c *KindCatalog) runFacetExpansion(jobCtx context.Context, run *plugins.ExpandJobRunner, rec pluginitems.KindRecord, libID core.LibraryID, routePath string, target expandTarget, firstPage func()) error {
+	attempt, err := c.markExpansionRunning(jobCtx, rec, target.facet, target.valueKey)
+	if err != nil {
+		return err
+	}
 	var (
 		pages              int
 		callTime, saveTime time.Duration
@@ -291,7 +294,7 @@ func (c *KindCatalog) runFacetExpansion(jobCtx context.Context, run *plugins.Exp
 			"state", state, "pages", pages, "added", added, "took", time.Since(began), "plugin_time", callTime, "save_time", saveTime, "err", errMsg)
 		finCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = c.items.FinishFacetExpansion(finCtx, rec.PluginID, rec.KindKey, libID, target.facet, target.valueKey, state, added, errMsg)
+		_ = c.items.FinishFacetExpansion(finCtx, attempt, state, added, errMsg, "")
 		c.items.BumpGeneration()
 	}
 
@@ -529,7 +532,6 @@ func (c *KindCatalog) expandContainer(ctx context.Context, rec pluginitems.KindR
 			signal()
 		}()
 		<-ready
-		c.markExpansionRunning(jobCtx, rec, lib.ID, containerExpandFacet, container.ID)
 		return c.runContainerExpansion(jobCtx, run, rec, lib.ID, routePath, container, signal)
 	}, func() { c.background.Start(c.kickDeferredExpansions) })
 	if startErr == nil && !started {
@@ -561,10 +563,10 @@ func (c *KindCatalog) expandContainer(ctx context.Context, rec pluginitems.KindR
 
 // Expansion state is persisted by the admitted job. The viewer's request
 // can join the first page without waiting on SQLite while holding the launch lock.
-func (c *KindCatalog) markExpansionRunning(ctx context.Context, rec pluginitems.KindRecord, libID core.LibraryID, facet, value string) {
+func (c *KindCatalog) markExpansionRunning(ctx context.Context, rec pluginitems.KindRecord, facet, value string) (pluginitems.ExpansionAttempt, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_ = c.items.MarkFacetExpansionRunning(ctx, rec.PluginID, rec.KindKey, libID, facet, value)
+	return c.items.MarkFacetExpansionRunning(ctx, rec, facet, value)
 }
 
 func (c *KindCatalog) waitFirstOpen(ctx context.Context, ws *expandWaitState) bool {
@@ -719,6 +721,10 @@ func (c *KindCatalog) validateContainerExpandItems(ctx context.Context, rec plug
 }
 
 func (c *KindCatalog) runContainerExpansion(jobCtx context.Context, run *plugins.ExpandJobRunner, rec pluginitems.KindRecord, libID core.LibraryID, routePath string, container core.KindItem, firstPage func()) error {
+	attempt, err := c.markExpansionRunning(jobCtx, rec, containerExpandFacet, container.ID)
+	if err != nil {
+		return err
+	}
 	var (
 		pages              int
 		callTime, saveTime time.Duration
@@ -729,7 +735,7 @@ func (c *KindCatalog) runContainerExpansion(jobCtx context.Context, run *plugins
 			"state", state, "pages", pages, "added", added, "took", time.Since(began), "plugin_time", callTime, "save_time", saveTime, "err", errMsg)
 		finCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = c.items.FinishFacetExpansion(finCtx, rec.PluginID, rec.KindKey, libID, containerExpandFacet, container.ID, state, added, errMsg)
+		_ = c.items.FinishFacetExpansion(finCtx, attempt, state, added, errMsg, "")
 		c.items.BumpGeneration()
 	}
 
@@ -1019,14 +1025,15 @@ func (c *KindCatalog) runContainerHydration(
 		return
 	}
 
-	markCtx, markCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_ = c.items.MarkFacetExpansionRunning(markCtx, rec.PluginID, rec.KindKey, libID, containerExpandFacet, parentItem.ID)
-	markCancel()
+	attempt, err := c.markExpansionRunning(bgCtx, rec, containerExpandFacet, parentItem.ID)
+	if err != nil {
+		return
+	}
 
 	finish := func(state string, added int, errMsg string) {
 		finCtx, finCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer finCancel()
-		_ = c.items.FinishFacetExpansion(finCtx, rec.PluginID, rec.KindKey, libID, containerExpandFacet, parentItem.ID, state, added, errMsg)
+		_ = c.items.FinishFacetExpansion(finCtx, attempt, state, added, errMsg, "")
 		c.items.BumpGeneration()
 	}
 

@@ -4350,6 +4350,7 @@
   "m_0b41b4284dc188": "Bağlantıyı sına",
   "m_0b445c67b71bf0": "Kasımın dördüncü perşembesinin bulunduğu hafta",
   "m_0b44ab1fb0aabc": "Ev videoları",
+  "m_0b4573f427be79": "İzleyicinin bağlantısı yetersiz kaldığında Ether görüntü kalitesini düşürdü.",
   "m_0b46174a77ad78": {
     "one": "{count} değişiklik",
     "other": "{count} değişiklik"
@@ -11560,6 +11561,7 @@
   "m_1e4771958aa129": "Ana sayfada yalnızca işaretlediğiniz satırlar görünür.",
   "m_1e47ed296567ab": "Panel adresi (ör. {example}) veya oturum açma bilgilerinizi doldurmak için tam bir Xtream bağlantısı yapıştırın.",
   "m_1e47fcbd207e1f": "Kaynak adresi",
+  "m_1e481ed334a8e1": "İzleyicinin bağlantısı yeterince hızlı değildi ({stream} Mbps yayın için yaklaşık {connection} Mbps), bu yüzden Ether görüntü kalitesini düşürdü.",
   "m_1e48e718ec7a3c": "{name} güncelle",
   "m_1e4974516b8c31": "Onlar için seçilenler",
   "m_1e49b0250ae0a5": "Senkronizasyon ayarları kaydedildi",

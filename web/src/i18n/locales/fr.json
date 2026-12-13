@@ -4457,6 +4457,7 @@
   "m_0b41b4284dc188": "Tester la connexion",
   "m_0b445c67b71bf0": "La semaine du quatrième jeudi de novembre",
   "m_0b44ab1fb0aabc": "Vidéos personnelles",
+  "m_0b4573f427be79": "Ether a réduit la qualité lorsque la connexion du spectateur ne suivait pas.",
   "m_0b46174a77ad78": {
     "many": "{count} modifications",
     "one": "{count} modification",
@@ -11842,6 +11843,7 @@
   "m_1e4771958aa129": "Son accueil n’affichera que les rangées cochées.",
   "m_1e47ed296567ab": "L’adresse du panneau (p. ex. {example}), ou collez un lien Xtream complet pour remplir votre connexion.",
   "m_1e47fcbd207e1f": "Adresse des sources",
+  "m_1e481ed334a8e1": "La connexion du spectateur ne suivait pas (environ {connection} Mbit/s pour un flux à {stream} Mbit/s). Ether a donc réduit la qualité.",
   "m_1e48e718ec7a3c": "Mettre à jour {name}",
   "m_1e4974516b8c31": "Sélection pour ce spectateur",
   "m_1e49b0250ae0a5": "Paramètres de synchronisation enregistrés",

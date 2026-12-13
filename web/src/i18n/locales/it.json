@@ -4457,6 +4457,7 @@
   "m_0b41b4284dc188": "Prova la connessione",
   "m_0b445c67b71bf0": "La settimana del quarto giovedì di novembre",
   "m_0b44ab1fb0aabc": "Video personali",
+  "m_0b4573f427be79": "Ether ha ridotto la qualità quando la connessione dello spettatore non era abbastanza veloce.",
   "m_0b46174a77ad78": {
     "many": "{count} modifiche",
     "one": "{count} modifica",
@@ -11846,6 +11847,7 @@
   "m_1e4771958aa129": "La sua Home mostrerà solo le righe che selezioni.",
   "m_1e47ed296567ab": "L'indirizzo del pannello (ad es. {example}), oppure incolla un link Xtream completo per compilare i dati di accesso.",
   "m_1e47fcbd207e1f": "Indirizzo delle fonti",
+  "m_1e481ed334a8e1": "La connessione dello spettatore non era abbastanza veloce (circa {connection} Mbps per un video da {stream} Mbps), quindi Ether ha ridotto la qualità.",
   "m_1e48e718ec7a3c": "Aggiorna {name}",
   "m_1e4974516b8c31": "Scelti per questo spettatore",
   "m_1e49b0250ae0a5": "Impostazioni di sincronizzazione salvate",

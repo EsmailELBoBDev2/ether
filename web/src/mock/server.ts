@@ -88,7 +88,7 @@ import {
   type FakeTitle,
 } from "./data";
 import { createMetadataMock } from "./metadata";
-import { createExperienceMock } from "./experience";
+import { createExperienceMock, mockViewerConnectionFallback } from "./experience";
 import { createMaintenance } from "./maintenance";
 import { createProblemsMock } from "./problems";
 import { createOpsMock, UNREACHABLE } from "./ops";
@@ -166,6 +166,7 @@ export interface FakeOptions {
   screenFitDemo?: boolean;
   remoteBudgetDemo?: boolean;
   pausedSessionDemo?: boolean;
+  viewerConnectionDemo?: boolean;
   liveProviderDemo?: boolean;
   /** Seed pre-rolls, their recent plays and a video still converting. */
   prerolls?: boolean;
@@ -1147,6 +1148,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     releaseConsole.samplePlay(),
     opts.sourceCooldown,
     opts.screenFitDemo,
+    opts.viewerConnectionDemo,
   );
   const sites = createSitesMock();
   const cacheMock = createCacheMock(opts.cacheRestart, (key) => byKey.get(String(key))?.title);
@@ -2293,6 +2295,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         },
       ],
     };
+    const pausedSession = { liveness: "paused", encoder: { phase: "released" } };
     const remoteSession = {
       ID: "s2",
       UserID: 3,
@@ -2539,10 +2542,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
                   remote: false,
                 },
                 ip: "192.168.1.42",
-                Decision: opts.pausedSessionDemo ? "transcode" : "directplay",
-                decisionVideoCopy: !opts.pausedSessionDemo,
-                ...(opts.pausedSessionDemo
-                  ? { liveness: "paused", encoder: { phase: "released" } }
+                Decision:
+                  opts.pausedSessionDemo || opts.viewerConnectionDemo ? "transcode" : "directplay",
+                decisionVideoCopy: !opts.pausedSessionDemo && !opts.viewerConnectionDemo,
+                ...(opts.viewerConnectionDemo
+                  ? { qualityFallback: mockViewerConnectionFallback }
+                  : {}),
+                ...(opts.pausedSessionDemo && !opts.viewerConnectionDemo
+                  ? pausedSession
                   : {}),
                 decisionAudioCopy: true,
                 bitrateKbps: 6540,
@@ -2563,8 +2570,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
                   requested: true,
                   pictured: true,
                   startTime: 1.8e9,
-                  bufferEvents: 0,
-                  buffering: 0,
+                  bufferEvents: opts.viewerConnectionDemo ? 3 : 0,
+                  buffering: opts.viewerConnectionDemo ? 8e9 : 0,
                 },
                 Resolution: {
                   release: {
@@ -2573,7 +2580,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
                   },
                 },
               },
-              ...(opts.remoteBudgetDemo ? [remoteSession] : []),
+              ...(opts.pausedSessionDemo && opts.viewerConnectionDemo
+                ? [{ ...remoteSession, ...pausedSession }]
+                : opts.remoteBudgetDemo
+                  ? [remoteSession]
+                  : []),
             ],
       },
     };

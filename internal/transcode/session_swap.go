@@ -209,6 +209,7 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 		}
 	}
 	if s.input != inputURL {
+		s.resetClientPullLocked()
 		s.sourceLimitKbps, s.sourceLimitPicture = 0, nil
 		s.textSubtitleStreams = nil // The durable source identity belongs to the original input.
 		s.textSubtitleSource = ""
@@ -299,18 +300,26 @@ func (s *Session) capAdaptiveBitrateLocked(input string, kbps int) (core.Decisio
 // ReduceOutputBitrate keeps the delivered picture and segment clock. A
 // different source is still preferable when the original input is too slow.
 func (s *Session) ReduceOutputBitrate(ctx context.Context, input string, limitKbps int) (core.Decision, error) {
+	return s.reduceOutputBitrate(ctx, input, limitKbps, nil)
+}
+
+func (s *Session) ReduceClientBitrate(ctx context.Context, input string, seekAt time.Time, limitKbps int) (core.Decision, error) {
+	return s.reduceOutputBitrate(ctx, input, limitKbps, &seekAt)
+}
+
+func (s *Session) reduceOutputBitrate(ctx context.Context, input string, limitKbps int, clientSeek *time.Time) (core.Decision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return core.Decision{}, err
 	}
-	if s.closed || s.pauseReleased || s.inputFailed || s.sessionExhausted || s.input != input || s.liveInput ||
+	if (clientSeek != nil && s.recoverySeekAt != *clientSeek) || s.closed || s.pauseReleased || s.inputFailed || s.sessionExhausted || s.input != input || s.liveInput ||
 		s.videoTranscodingOff() || s.headerRecovering || s.retryRecovering ||
 		(s.container != ContainerFMP4 && s.container != ContainerMPEGTS && s.container != ContainerMatroska) ||
 		(s.sourceLimitKbps > 0 && limitKbps >= s.sourceLimitKbps) {
 		return core.Decision{}, core.ErrNotAvailable
 	}
-	if s.adaptiveHLS {
+	if s.adaptiveHLS && (clientSeek == nil || s.adaptiveUnavailable != "local_video_copy") {
 		if s.adaptiveMaxKbps > 0 && limitKbps >= s.adaptiveMaxKbps {
 			return core.Decision{}, core.ErrNotAvailable
 		}
@@ -337,12 +346,20 @@ func (s *Session) ReduceOutputBitrate(ctx context.Context, input string, limitKb
 	d := sourceLimitedDecision(s.decision, s.info, &contract)
 	window := s.hlsPeakWindowLocked()
 	rate := boundedHLSRate(s.info, d, rateControl{}, limitKbps, window)
-	if rate.TargetKbps < 300 || (!s.decision.VideoCopy && videoBitrate(s.info, d) <= rate.TargetKbps) {
+	if (clientSeek != nil && (rate.TargetKbps+decisionAudioKbps(s.info, d) >= limitKbps ||
+		s.hlsPeakWindowLocked() <= 0)) || rate.TargetKbps < 300 || (!s.decision.VideoCopy && videoBitrate(s.info, d) <= rate.TargetKbps) {
 		return core.Decision{}, core.ErrNotAvailable
 	}
 	b := s.recoveryBufferLocked()
 	at := b.Position
-	if b.ReadyUntil > at && b.ReadyUntil < s.info.Duration {
+	if clientSeek != nil {
+		// Keep the current and already delivered segments. The next GET can
+		// stay on the existing media playlist and absolute segment clock.
+		at = max(s.segStart(s.lastReq+1), b.DeliveredUntil)
+		if s.total > 0 && at >= s.segStart(s.total) {
+			return core.Decision{}, core.ErrNotAvailable
+		}
+	} else if b.ReadyUntil > at && b.ReadyUntil < s.info.Duration {
 		at = b.ReadyUntil
 	}
 	seg := s.segForOffsetLocked(at)
@@ -357,6 +374,9 @@ func (s *Session) ReduceOutputBitrate(ctx context.Context, input string, limitKb
 				delete(done, n)
 			}
 		}
+	}
+	if clientSeek != nil {
+		s.resetClientPullLocked()
 	}
 	prevLimit, prevPicture := s.sourceLimitKbps, s.sourceLimitPicture
 	s.sourceLimitKbps, s.sourceLimitPicture = limitKbps, &contract

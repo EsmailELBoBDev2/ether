@@ -4566,6 +4566,7 @@
   "m_0b41b4284dc188": "Otestovat připojení",
   "m_0b445c67b71bf0": "Týden čtvrtý čtvrtek v listopadu",
   "m_0b44ab1fb0aabc": "Domácí videa",
+  "m_0b4573f427be79": "Ether snížil kvalitu, když připojení diváka nestačilo.",
   "m_0b46174a77ad78": {
     "few": "{count} změny",
     "many": "{count} změny",
@@ -12123,6 +12124,7 @@
   "m_1e4771958aa129": "Na domovské stránce se zobrazí jen zaškrtnuté řádky.",
   "m_1e47ed296567ab": "Adresa panelu (např. {example}), nebo vložte celý odkaz Xtream pro vyplnění přihlášení.",
   "m_1e47fcbd207e1f": "Adresa zdrojů",
+  "m_1e481ed334a8e1": "Připojení diváka nestačilo (asi {connection} Mb/s pro video s tokem {stream} Mb/s), proto Ether snížil kvalitu.",
   "m_1e48e718ec7a3c": "Aktualizovat {name}",
   "m_1e4974516b8c31": "Vybráno pro ně",
   "m_1e49b0250ae0a5": "Nastavení synchronizace bylo uloženo",

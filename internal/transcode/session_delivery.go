@@ -61,7 +61,10 @@ func (s *Session) ServeSegment(w http.ResponseWriter, r *http.Request, n int) {
 // serveSegment writes segment n of track t, waiting for ffmpeg and
 // restarting it when n is behind or far ahead of the encoder.
 func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int) {
+	requested := time.Now()
 	s.mu.Lock()
+	pull := pullRequest{at: requested, seek: s.recoverySeekAt, input: s.input, epoch: s.clientPullEpoch}
+	readyAtRequest := t >= 0 && t < len(s.done) && s.done[t][n]
 	// An EVENT client can prefetch a little past the measured prefix while
 	// a replacement run is rebuilding it. Bound how far it can wait ahead.
 	if s.measuredMKV && n >= len(s.measuredMKVCuts) &&
@@ -239,7 +242,11 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			s.throttleLocked()
 			s.pruneLocked()
 			s.mu.Unlock()
-			if s.serveFiles(w, r, paths, t, n) {
+			deliveryRequest := r
+			if readyAtRequest && !stale {
+				deliveryRequest = r.WithContext(withPullRequest(r.Context(), pull))
+			}
+			if s.serveFiles(w, deliveryRequest, paths, t, n) {
 				pw.delivered(paths)
 				s.logFirstSegmentSent(timing)
 				return
@@ -1202,20 +1209,22 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 		http.ServeContent(w, r, name, mod, content)
 		return
 	}
-	// Range requests can prove playback, including when If-Range falls back
-	// to a full body. Keep them out of sequential bitrate sampling.
+	// A range can prove playback. Only a full segment (including bytes=0-)
+	// is a sample of the stream rate, and it does not feed the ABR estimates.
 	if r.Header.Get("Range") != "" {
 		cw := &countingWriter{ResponseWriter: w}
 		http.ServeContent(cw, r, name, mod, content)
 		if cw.err == nil && r.Context().Err() == nil && core.PlaybackMediaDelivered(r.Method, true, cw.status, cw.bytes) {
-			if cw.status == http.StatusOK {
-				size, err := content.Seek(0, io.SeekEnd)
-				if err != nil || cw.bytes != size {
-					return
-				}
+			size, err := content.Seek(0, io.SeekEnd)
+			full := err == nil && cw.bytes == size
+			if cw.status == http.StatusOK && !full {
+				return
 			}
 			s.mu.Lock()
 			s.playbackDelivered = true
+			if req, ok := r.Context().Value(pullRequestKey{}).(pullRequest); ok && full {
+				s.recordClientPullLocked(req, time.Now(), t, n, cw.bytes)
+			}
 			s.mu.Unlock()
 		}
 		return
@@ -1278,6 +1287,9 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.playbackDelivered = true
+	if req, ok := r.Context().Value(pullRequestKey{}).(pullRequest); ok {
+		s.recordClientPullLocked(req, time.Now(), t, n, cw.bytes)
+	}
 	// Audio, retries, stale representations and overlapping requests cannot
 	// manufacture sequential video progress or drain another rung's buffer.
 	if n >= s.lastReq-3 && n <= s.lastReq+512 {

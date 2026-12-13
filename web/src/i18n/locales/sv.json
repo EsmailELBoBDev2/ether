@@ -4350,6 +4350,7 @@
   "m_0b41b4284dc188": "Testa anslutningen",
   "m_0b445c67b71bf0": "Veckan med den fjärde torsdagen i november",
   "m_0b44ab1fb0aabc": "Hemvideor",
+  "m_0b4573f427be79": "Ether sänkte kvaliteten när tittarens anslutning inte hann med.",
   "m_0b46174a77ad78": {
     "one": "{count} ändring",
     "other": "{count} ändringar"
@@ -11572,6 +11573,7 @@
   "m_1e4771958aa129": "Tittarens startsida visar bara de rader du kryssar i.",
   "m_1e47ed296567ab": "Panelens adress (t.ex. {example}), eller klistra in en fullständig Xtream-länk för att fylla i din inloggning.",
   "m_1e47fcbd207e1f": "Källadress",
+  "m_1e481ed334a8e1": "Tittarens anslutning hann inte med (cirka {connection} Mbit/s för en ström på {stream} Mbit/s), så Ether sänkte kvaliteten.",
   "m_1e48e718ec7a3c": "Uppdatera {name}",
   "m_1e4974516b8c31": "Utvalt för dem",
   "m_1e49b0250ae0a5": "Synkroniseringsinställningar sparade",

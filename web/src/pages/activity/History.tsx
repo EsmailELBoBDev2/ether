@@ -12,6 +12,7 @@ import { getLocale, t, tn } from "../../i18n";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import type { EtherUser } from "../../lib/types";
 import { PlayDrawer, usePlayParam } from "./PlayDrawer";
+import { viewerConnectionFallback } from "../../lib/quality-fallback";
 import { BadRelease } from "./BadRelease";
 import { viewerLabel, type Play, type Summary, type ViewingFilter } from "./types";
 
@@ -218,10 +219,12 @@ export function PlayHistory({
                     </div>
                   );
                 }
+                const connection = viewerConnectionFallback(p.qualityFallback);
                 return (
                   <>
                     <p className="font-medium text-fg">{p.title}</p>
                     <p className="text-xs text-fg-muted">{p.username || t("Unknown viewer")}</p>
+                    {connection ? <p className="text-xs text-fg-muted">{connection}</p> : null}
                   </>
                 );
               },

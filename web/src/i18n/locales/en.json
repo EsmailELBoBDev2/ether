@@ -4353,6 +4353,7 @@
   "m_0b41b4284dc188": "Test connection",
   "m_0b445c67b71bf0": "The week of the fourth Thursday of November",
   "m_0b44ab1fb0aabc": "Home videos",
+  "m_0b4573f427be79": "Ether lowered quality when the viewer's connection couldn't keep up.",
   "m_0b46174a77ad78": {
     "one": "{count} change",
     "other": "{count} changes"
@@ -11590,6 +11591,7 @@
   "m_1e4771958aa129": "Their Home will only show the rows you tick.",
   "m_1e47ed296567ab": "The panel address (e.g. {example}), or paste a full Xtream link to fill in your sign-in.",
   "m_1e47fcbd207e1f": "Source address",
+  "m_1e481ed334a8e1": "The viewer's connection couldn't keep up (about {connection} Mbps available, {stream} Mbps needed), so Ether lowered the quality.",
   "m_1e48e718ec7a3c": "Update {name}",
   "m_1e4974516b8c31": "Picked for them",
   "m_1e49b0250ae0a5": "Sync settings saved",

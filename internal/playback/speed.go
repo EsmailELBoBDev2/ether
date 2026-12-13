@@ -339,18 +339,27 @@ func (m *Manager) observeTimelineStall(s *session, now time.Time) {
 	if newStall {
 		s.stallObserved = stalls
 	}
-	viewerState := s.viewerState
+	viewerState, position := s.viewerState, s.viewerPosition
 	g := s.cur
 	closed := s.closed
 	s.mu.Unlock()
 	if !newStall || g == nil || closed || viewerState == "paused" || viewerState == "stopped" {
 		return
 	}
-	if hls, hasHLS := m.deps.HLSLookup(s.id); hasHLS && hls != nil && encoderBound(s, hls) {
-		return
+	if hls, hasHLS := m.deps.HLSLookup(s.id); hasHLS && hls != nil {
+		if pull, ok := hls.(core.ClientPullSource); ok {
+			if delivery := pull.ClientPull(position); delivery.ViewerLimited() {
+				m.observeClientLinkStall(s, g, hls, delivery, now)
+				return
+			}
+		}
+		if encoderBound(s, hls) {
+			return
+		}
 	}
 	s.mu.Lock()
 	if s.cur == g {
+		s.clientLinkStalls = 0
 		copy(g.stallTimes[:], g.stallTimes[1:])
 		g.stallTimes[len(g.stallTimes)-1] = now
 	}
@@ -456,9 +465,6 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		m.checkStartupStarvation(s, g, recovery, blocked, now) {
 		return
 	}
-	if hasHLS && m.checkEncoderSpeed(s, g, hls, time.Now()) {
-		return // encoder-bound output is not evidence against the provider
-	}
 	m.noteTimelineStall(s, now)
 	m.observeTimelineStall(s, now)
 	// Timeline stalls are independent evidence. Pulled segments can have a
@@ -472,6 +478,15 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	viewerPosition := s.viewerPosition
 	container, name := s.container, s.name
 	s.mu.Unlock()
+	if pull, ok := hls.(core.ClientPullSource); ok && pull.ClientPull(viewerPosition).ViewerLimited() {
+		s.speedMu.Lock()
+		s.slowChecks = 0
+		s.speedMu.Unlock()
+		return
+	}
+	if hasHLS && m.checkEncoderSpeed(s, g, hls, time.Now()) {
+		return // encoder-bound output is not evidence against the provider
+	}
 	if repeated && (hasHLS || (decision == core.DecisionDirectPlay && s.canRestartDirectPlay())) {
 		stillNeeded := func() bool {
 			s.mu.Lock()

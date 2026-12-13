@@ -4457,6 +4457,7 @@
   "m_0b41b4284dc188": "Probar conexión",
   "m_0b445c67b71bf0": "La semana del cuarto jueves de noviembre.",
   "m_0b44ab1fb0aabc": "Vídeos caseros",
+  "m_0b4573f427be79": "Ether redujo la calidad cuando la conexión del espectador no daba abasto.",
   "m_0b46174a77ad78": {
     "many": "{count} cambios",
     "one": "{count} cambio",
@@ -11842,6 +11843,7 @@
   "m_1e4771958aa129": "En su Inicio solo aparecerán las filas que marques.",
   "m_1e47ed296567ab": "La dirección del panel (p. ej., {example}), o pega un enlace completo de Xtream para rellenar tu inicio de sesión.",
   "m_1e47fcbd207e1f": "Dirección de las fuentes",
+  "m_1e481ed334a8e1": "La conexión del espectador no daba abasto (unos {connection} Mbps para un vídeo de {stream} Mbps), así que Ether redujo la calidad.",
   "m_1e48e718ec7a3c": "Actualizar {name}",
   "m_1e4974516b8c31": "Elegido para este espectador",
   "m_1e49b0250ae0a5": "Configuración de sincronización guardada",

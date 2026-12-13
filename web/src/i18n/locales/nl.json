@@ -4350,6 +4350,7 @@
   "m_0b41b4284dc188": "Verbinding testen",
   "m_0b445c67b71bf0": "De week van de vierde donderdag van november",
   "m_0b44ab1fb0aabc": "Homevideo’s",
+  "m_0b4573f427be79": "Ether heeft de kwaliteit verlaagd toen de verbinding van de kijker te traag was.",
   "m_0b46174a77ad78": {
     "one": "{count} wijziging",
     "other": "{count} wijzigingen"
@@ -11572,6 +11573,7 @@
   "m_1e4771958aa129": "De startpagina toont alleen rijen die je aanvinkt.",
   "m_1e47ed296567ab": "Het paneeladres (bijv. {example}), of plak een volledige Xtream-link om je inloggegevens in te vullen.",
   "m_1e47fcbd207e1f": "Bronadres",
+  "m_1e481ed334a8e1": "De verbinding van de kijker was te traag (ongeveer {connection} Mbps voor een stream van {stream} Mbps), dus Ether heeft de kwaliteit verlaagd.",
   "m_1e48e718ec7a3c": "{name} bijwerken",
   "m_1e4974516b8c31": "Speciaal uitgekozen",
   "m_1e49b0250ae0a5": "Synchronisatie-instellingen opgeslagen",

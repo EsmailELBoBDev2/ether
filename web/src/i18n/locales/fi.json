@@ -4350,6 +4350,7 @@
   "m_0b41b4284dc188": "Testaa yhteys",
   "m_0b445c67b71bf0": "Viikko marraskuun neljäntenä torstaina",
   "m_0b44ab1fb0aabc": "Kotivideot",
+  "m_0b4573f427be79": "Ether heikensi kuvanlaatua, kun katsojan yhteys ei pysynyt mukana.",
   "m_0b46174a77ad78": {
     "one": "{count} muutos",
     "other": "{count} muutosta"
@@ -11572,6 +11573,7 @@
   "m_1e4771958aa129": "Katsojan aloituksessa näkyvät vain valitsemasi rivit.",
   "m_1e47ed296567ab": "Paneelin osoite (esim. {example}), tai liitä koko Xtream-linkki kirjautumistietojen täyttämiseksi.",
   "m_1e47fcbd207e1f": "Lähdeosoite",
+  "m_1e481ed334a8e1": "Katsojan yhteys ei pysynyt mukana (noin {connection} Mbit/s, kun video vaati {stream} Mbit/s), joten Ether heikensi kuvanlaatua.",
   "m_1e48e718ec7a3c": "Päivitä {name}",
   "m_1e4974516b8c31": "Heille valittua",
   "m_1e49b0250ae0a5": "Synkronointiasetukset tallennettu",

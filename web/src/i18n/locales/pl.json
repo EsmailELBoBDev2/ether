@@ -4566,6 +4566,7 @@
   "m_0b41b4284dc188": "Testuj połączenie",
   "m_0b445c67b71bf0": "Tydzień, w którym wypada czwarty czwartek listopada",
   "m_0b44ab1fb0aabc": "Nagrania domowe",
+  "m_0b4573f427be79": "Ether obniżył jakość, gdy połączenie widza było za wolne.",
   "m_0b46174a77ad78": {
     "few": "{count} zmiany",
     "many": "{count} zmian",
@@ -12123,6 +12124,7 @@
   "m_1e4771958aa129": "Na stronie głównej pojawią się tylko zaznaczone wiersze.",
   "m_1e47ed296567ab": "Adres panelu (np. {example}) lub wklej pełny link Xtream, aby uzupełnić dane logowania.",
   "m_1e47fcbd207e1f": "Adres źródeł",
+  "m_1e481ed334a8e1": "Połączenie widza było za wolne (około {connection} Mb/s przy filmie o szybkości {stream} Mb/s), więc Ether obniżył jakość.",
   "m_1e48e718ec7a3c": "Aktualizuj {name}",
   "m_1e4974516b8c31": "Wybrane dla widza",
   "m_1e49b0250ae0a5": "Ustawienia synchronizacji zostały zapisane",

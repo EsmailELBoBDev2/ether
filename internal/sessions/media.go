@@ -587,6 +587,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	protocol := string(s.public.Protocol)
 	request.TextSubtitleStreams = textSubtitleStreams(protocol, s.caps, ps.Info)
+	request.SeekableTextSubtitles = protocol == "jellyfin" && proto == core.ProtocolHLS
 	// The encoder registry has a gap between stopping an HLS producer and
 	// installing its replacement. Requests from the outgoing playlist can
 	// arrive during this gap, even though the public media grant stays valid.

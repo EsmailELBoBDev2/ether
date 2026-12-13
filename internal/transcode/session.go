@@ -138,6 +138,7 @@ type sessionInput struct {
 	silenceAudio           bool // one replacement run only; later live reconnects retry source audio
 	textSubtitleStreams    []int
 	textSubtitleSource     string
+	seekableTextSubtitles  bool
 	softSubtitleStream     *int
 	softSubtitleInputIndex int
 	rtxConfig              config.RTXVideo

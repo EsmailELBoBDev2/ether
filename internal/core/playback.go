@@ -127,6 +127,8 @@ type HLSRequest struct {
 	TextSubtitleStreams []int `json:",omitempty"`
 	// TextSubtitleSource is the host-verified file revision for durable cue windows.
 	TextSubtitleSource string `json:",omitempty"`
+	// SeekableTextSubtitles lets rendition requests extract windows ahead of video.
+	SeekableTextSubtitles bool `json:"-"`
 	// RequireIndependentProof emits HLS independence tags only when the
 	// session can guarantee every advertised segment is independently decodable.
 	// Zero preserves the legacy playlist contract for existing callers.

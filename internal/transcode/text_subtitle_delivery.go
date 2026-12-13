@@ -1,6 +1,8 @@
 package transcode
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -97,29 +99,23 @@ func (s *Session) demandSubtitleLocked(n int) {
 	s.throttleLocked()
 }
 
-// ServeTextSubtitleSegment waits for the matching video window. A subtitle
-// request never seeks the encoder: only video requests move playback. It
-// does keep the encoder going toward its window (demandSubtitleLocked).
-// Speculative requests have a short wait because AVPlayer can stall on
-// them. Around a video seek, the new encoder run can take longer to publish
-// its first segment, so use the video segment timeout.
+// ServeTextSubtitleSegment uses cues collected by playback when available.
+// Seekable sources can supply a missing window independently of video.
 func (s *Session) ServeTextSubtitleSegment(w http.ResponseWriter, r *http.Request, index, n int) {
 	if !s.HasTextSubtitle(index) || n < 0 {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	const prefetchWait = 4 * time.Second
-	started := time.Now()
-	budget := s.m.opts.segmentTimeout
-	wait := min(budget, prefetchWait)
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	expired := false
+	ctx, cancel := context.WithTimeout(r.Context(), s.m.opts.segmentTimeout)
+	defer cancel()
 	var from, to time.Duration
+	var cues []subtitles.Cue
+	var extractErr error
+	var attempted bool
 	for {
 		s.mu.Lock()
-		if s.closed || (s.total > 0 && n >= s.total) {
+		if s.closed || !slices.Contains(s.textSubtitleStreams, index) || (s.total > 0 && n >= s.total) {
 			s.mu.Unlock()
 			http.NotFound(w, r)
 			return
@@ -131,49 +127,73 @@ func (s *Session) ServeTextSubtitleSegment(w http.ResponseWriter, r *http.Reques
 				break
 			}
 		}
-		if ready {
-			from, to = s.segStart(n), s.segStart(n+1)
-			if s.measuredMKV && n < len(s.measuredMKVCuts) {
-				cut := s.measuredMKVCuts[n]
-				from, to = cut.start, cut.end
-			} else if s.plan == nil && s.info.Duration > from {
-				to = min(to, s.info.Duration)
-			}
-			s.mu.Unlock()
-			break
+		from, to = s.segStart(n), s.segStart(n+1)
+		if s.measuredMKV && n < len(s.measuredMKVCuts) {
+			cut := s.measuredMKVCuts[n]
+			from, to = cut.start, cut.end
+		} else if s.plan == nil && s.info.Duration > from {
+			to = min(to, s.info.Duration)
 		}
-		if expired {
-			// A subtitle GET can arrive just before the video GET that
-			// moves the playhead. Evaluate the seek at the short deadline
-			// so either arrival order gets the same segment budget.
-			remaining := time.Until(started.Add(budget))
-			seekWindow := !s.recoverySeekAt.Before(started.Add(-prefetchWait)) &&
-				n >= s.lastReq && n <= s.lastReq+s.subtitleLeadLimit()
-			if remaining <= 0 || wait == budget || (s.inflight[n] == 0 && !seekWindow) {
-				s.mu.Unlock()
-				w.Header().Set("Retry-After", "1")
-				http.Error(w, "subtitle window unavailable", http.StatusServiceUnavailable)
+		track := findStream(s.info, index, "subtitle")
+		if track == nil || from < 0 || to < from || to-from > 3*time.Minute {
+			s.mu.Unlock()
+			http.NotFound(w, r)
+			return
+		}
+		if ready {
+			s.mu.Unlock()
+			var err error
+			cues, err = s.TextSubtitleCues(index, from, to)
+			if err != nil {
+				http.NotFound(w, r)
 				return
 			}
-			wait = budget
-			expired = false
-			timer.Reset(remaining)
+			break
 		}
-		s.demandSubtitleLocked(n)
+		if !attempted && s.seekableTextSubtitles && !s.liveInput && !s.archiveInput && s.info.Duration > from && to > from &&
+			(!s.measuredMKV || n < len(s.measuredMKVCuts)) {
+			input := runSpec{Input: s.input, InputHeaders: s.inputHeaders}
+			lease, dir, duration := s.inputLease, s.textSubtitleDir(index), s.info.Duration
+			s.mu.Unlock()
+			attempted = true
+			cues, extractErr = s.readTextSubtitleWindow(ctx, input, lease, dir, index, from, to, duration)
+			if extractErr == nil {
+				s.mu.Lock()
+				valid := !s.closed && (s.encoder == nil || !s.encoder.isSealed()) &&
+					slices.Contains(s.textSubtitleStreams, index) && s.textSubtitleDir(index) == dir
+				s.mu.Unlock()
+				if !valid {
+					http.NotFound(w, r)
+					return
+				}
+				break
+			}
+			continue
+		}
+		if ctx.Err() == nil {
+			s.demandSubtitleLocked(n)
+		}
 		changed := s.changed
+		var closed <-chan struct{}
+		if s.encoder != nil {
+			closed = s.encoder.cancel
+		}
 		s.mu.Unlock()
 		select {
-		case <-r.Context().Done():
+		case <-closed:
+			http.NotFound(w, r)
 			return
-		case <-timer.C:
-			expired = true
+		case <-ctx.Done():
+			if r.Context().Err() == nil {
+				if extractErr != nil && !errors.Is(extractErr, context.DeadlineExceeded) {
+					http.Error(w, "subtitle track unavailable", http.StatusBadGateway)
+				} else {
+					http.Error(w, "subtitle window timed out", http.StatusGatewayTimeout)
+				}
+			}
+			return
 		case <-changed:
 		}
-	}
-	cues, err := s.TextSubtitleCues(index, from, to)
-	if err != nil {
-		http.NotFound(w, r)
-		return
 	}
 	sort.SliceStable(cues, func(i, j int) bool { return cues[i].Start < cues[j].Start })
 	// fMP4 timestamps and subtitle cues use the title clock. TS's child muxer

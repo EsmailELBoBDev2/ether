@@ -112,16 +112,25 @@ func MetadataType(typ string) string {
 	}
 }
 
-// Identity resolves all valid evidence in each namespace independently.
-// Contradictions leave that provider unresolved.
+// Identity resolves each provider independently. Conflicting standard
+// fields leave that provider unresolved. AIOMetadata extension aliases
+// supply a value only when the standard fields provide no valid evidence.
 func (m MetaPreview) Identity() MetaIdentity {
 	imdb, tmdb, tvdb := ParseCatalogRef(m.ID)
 	out := MetaIdentity{ID: m.ID, Type: MetadataType(m.Type)}
-	out.IMDb, out.IMDbConflict = agree("", imdb, IMDbID(m.IMDbID), IMDbID(m.IMDbIDAlt), IMDbID(m.AIOIMDbID))
+	out.IMDb, out.IMDbConflict = agree("", imdb, IMDbID(m.IMDbID), IMDbID(m.IMDbIDAlt))
 	out.TMDB, out.TMDBConflict = agree(0, tmdb, parseMetaNumericID(m.TMDBID, "tmdb"), parseMetaNumericID(m.TMDBIDAlt, "tmdb"),
-		parseMetaNumericID(m.MovieDBID, "tmdb"), parseMetaNumericID(m.AIOTMDBID, "tmdb"))
-	out.TVDB, out.TVDBConflict = agree(0, tvdb, parseMetaNumericID(m.TVDBID, "tvdb"), parseMetaNumericID(m.TVDBIDAlt, "tvdb"),
-		parseMetaNumericID(m.AIOTVDBID, "tvdb"))
+		parseMetaNumericID(m.MovieDBID, "tmdb"))
+	out.TVDB, out.TVDBConflict = agree(0, tvdb, parseMetaNumericID(m.TVDBID, "tvdb"), parseMetaNumericID(m.TVDBIDAlt, "tvdb"))
+	if out.IMDb == "" && !out.IMDbConflict {
+		out.IMDb = IMDbID(m.AIOIMDbID)
+	}
+	if out.TMDB == 0 && !out.TMDBConflict {
+		out.TMDB = parseMetaNumericID(m.AIOTMDBID, "tmdb")
+	}
+	if out.TVDB == 0 && !out.TVDBConflict {
+		out.TVDB = parseMetaNumericID(m.AIOTVDBID, "tvdb")
+	}
 	return out
 }
 

@@ -290,14 +290,14 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 	pageFull := errors.New("live guide page is full")
 	var selected []livetv.Programme
 	total := 0
-	categories := len(filter.IncludeCategories)+len(filter.ExcludeCategories) > 0
+	genreFilters := filter.HasGenreFilters()
 	const filterBatch = 256
 	var candidates []livetv.Programme
 	match := func(p livetv.Programme, genres []string) error {
 		c := allowed[p.ChannelID]
 		item := rawLiveProgramme(p, c.ArchiveDays())
 		item.Genres = genres
-		if !filter.MatchesCategories(item.Genres, item.MediaType) {
+		if !filter.MatchesGenres(genres) || !filter.MatchesCategories(genres, item.MediaType) {
 			return nil
 		}
 		if !stopAtLimit {
@@ -346,7 +346,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 		if !filter.MatchesDates(p.Start, p.End) {
 			return nil
 		}
-		if !categories || s.app.catalog == nil {
+		if !genreFilters || s.app.catalog == nil {
 			return match(p, p.Item.Genres)
 		}
 		candidates = append(candidates, p)

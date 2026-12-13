@@ -51,3 +51,11 @@ func Walk[T any](ctx context.Context, size int, fetch func(offset, limit int, re
 		}
 	}
 }
+
+// WalkTitles preserves the catalogue's completeness flags for both indexes.
+func WalkTitles(ctx context.Context, size int, fetch func(offset, limit int) (core.Page, error)) ([]core.Title, error) {
+	return Walk(ctx, size, func(offset, limit int, _ string) (Page[core.Title], error) {
+		page, err := fetch(offset, limit)
+		return Page[core.Title]{Items: page.Items, Total: page.Total, Incomplete: page.ScanTruncated || page.Expanding}, err
+	})
+}

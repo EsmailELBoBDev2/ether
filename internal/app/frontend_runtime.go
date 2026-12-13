@@ -417,18 +417,30 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		if id == "jellyfin" || id == "emby" {
 			viewerAdmin = a.viewerAdmin(local, grants)
 		}
+		pageFreshness := func() frontend.PageFreshness {
+			f := a.browseFreshness()
+			if (id == "xtream" || id == "jellyfin" || id == "emby" || id == "webdav") && a.availability != nil {
+				f.Availability = a.availability.VisibilityGeneration()
+			}
+			if (id == "xtream" || id == "jellyfin" || id == "emby" || id == "webdav") && a.episodeorder != nil {
+				f.EpisodeOrder = a.episodeorder.Generation()
+			}
+			if imageRevision != nil {
+				f.Images = imageRevision()
+			}
+			if grants != nil {
+				f.Grants = grants.Generation()
+			}
+			if apiKeys != nil {
+				f.Grants ^= apiKeys.Generation()
+			}
+			return f
+		}
 		return frontend.Host{ViewerReports: frontendViewerReports{viewerReports{a}}, AwaitingDigitalRelease: a.awaitingDigitalRelease, AwaitingDigitalReleases: a.availability.AwaitingDigitalReleases, ClientLaunch: clientLaunch, Support: a.support, ProfileRowPages: a.personalize, IDs: ids.Codecs{Allocator: compact}, DirectProxy: egress.ProxyFunc(egress.CapExtras), MetadataHTTP: metadataHTTP, Experience: experience, ReleaseCalendar: a.viewerReleaseCalendar(experience), EpisodeAlerts: a.frontendEpisodeAlerts, KindStreams: kindStreams, OfflineDownloads: sessions.NewOfflineDownloadSourcesForKind(r.broker.Playback(), a.kindSourceFunc(), a.isKindPlaybackKey), Loudness: a.frontendLoudness(), SkipMarkers: a.frontendSkipMarkers(), LastPlayedSource: surfaceLastPlayedSource{experience: experience, state: a.state}, VersionHandles: versionHandles, SourceOffers: sourceOffers, Editions: surfaceEditions{app: a, surface: string(id)}, TitleRefresh: a.appTitleRefresher(), TitleMatch: a, VirtualPaths: surfaceVirtualPaths{background: &a.background, experience: experience, index: &pathIndex{}, stamp: func(v *core.Viewer) string {
 			if v == nil || a.catalog == nil || a.cfg == nil {
 				return ""
 			}
-			var libGen, kindGen uint64
-			if a.libraries != nil {
-				libGen = a.libraries.Generation()
-			}
-			if a.pluginsRT != nil && a.pluginsRT.pluginitems != nil {
-				kindGen = a.pluginsRT.pluginitems.Generation()
-			}
-			return fmt.Sprintf("%d|%d|%d|%d|%d|%s|%v", a.catalog.WriteGeneration(), a.cfg.Generation(), libGen, kindGen, v.ID, v.MaxContentRating, v.AllowedLibraries)
+			return fmt.Sprintf("%v|%d|%s|%v", pageFreshness().VirtualPathGeneration(), v.ID, v.MaxContentRating, v.AllowedLibraries)
 		}, enabled: func() bool { _, ok := r.registry.Instance("webdav"); return ok }, base: func(ctx context.Context, req *http.Request) (string, error) { return r.surfaceURL(ctx, "webdav", req) }}, ViewerCapabilities: a.viewerCapabilities(local, experience), ViewerPolicy: surfaceViewerPolicy{app: a}, ViewerAdmin: viewerAdmin, ImageGrants: imageGrants, Artwork: artwork, ExtraStreams: extraPlay, Themes: a.extras, ThemeTitle: func(ctx context.Context, viewer *core.Viewer, key core.RatingKey) (*core.Title, error) {
 			return a.themeTitle(core.WithLiveApp(ctx, string(id)), viewer, key)
 		}, Cinema: cinema, Prerolls: prerollIntros, Subtitles: subtitleCatalog, Preferences: identity.NewPreferences(a.db, id), TrackPreferences: surfaceTrackPreferences{app: a}, LiveTV: surfaceLiveTV{app: a, surface: string(id), channelArtwork: channelArtwork, programmeArtwork: programmeArtwork, artwork: artwork, guideArtwork: guideArtwork}, LibraryLive: surfaceLibraryLive{app: a, surface: string(id)}, LiveEvents: surfaceLiveEvents{app: a}, LiveEventLink: surfaceLiveEventLink{app: a}, Screens: surfaceScreens{app: a, surface: string(id)}, Sessions: scorecardSessions(a, sessions.BindSurface(r.broker, id, sessionPolicy(id))), LazyStreams: lazy, LANStreams: lanStreams, Capabilities: surfaceCapabilities{app: a, surface: id, policy: frontendHostPolicy(id)}, Identity: surfaceIdentity{app: a, policy: frontendHostPolicy(id), settings: settings, hostConfig: hostConfig, surface: id, users: a.users, resolver: resolver, local: local, grants: grants, apiKeys: apiKeys, quick: quick, login: login, poll: poll, times: times}, Events: sessions.BindEvents(r.events, id), WatchRefresh: watchRefresh, HomeInvalidation: homeInvalidation, ConnectionKey: a.cfg.DerivedKey("ether-silo-playback-connection-v1"), Tickets: tickets, WatchParty: parties, Images: frontendImages{source: a.images}, RemoteUploadCap: a.remoteUploadCap, Log: a.log.With("frontend", id), LogEnabled: func(ctx context.Context, level slog.Level) bool {
@@ -454,24 +466,12 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 			return a.catalog.NextLineupBoundary(ctx, now, a.cfg.Read().Availability)
 		}, ObserveLineupBuild: func(ctx context.Context, build func(context.Context) error) error {
 			return a.perf.observeLineupBuild(ctx, build)
-		}, PageFreshness: func() frontend.PageFreshness {
-			f := a.browseFreshness()
-			if (id == "xtream" || id == "jellyfin" || id == "emby" || id == "webdav") && a.availability != nil {
-				f.Availability = a.availability.VisibilityGeneration()
+		}, PageFreshness: pageFreshness, CollectionRevision: func(ctx context.Context) (string, error) {
+			if a.collections == nil {
+				return "", nil
 			}
-			if (id == "xtream" || id == "webdav") && a.episodeorder != nil {
-				f.EpisodeOrder = a.episodeorder.Generation()
-			}
-			if imageRevision != nil {
-				f.Images = imageRevision()
-			}
-			if grants != nil {
-				f.Grants = grants.Generation()
-			}
-			if apiKeys != nil {
-				f.Grants ^= apiKeys.Generation()
-			}
-			return f
+			mode, revision, err := a.collections.CollectionTabState(ctx)
+			return string(mode) + ":" + revision, err
 		}, Config: settings, HostConfig: hostConfig, Now: a.fixtureClock(), MetadataLanguage: func() string {
 			if a.cfg == nil {
 				return ""

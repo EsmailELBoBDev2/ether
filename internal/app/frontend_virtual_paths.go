@@ -160,14 +160,14 @@ func (s surfaceVirtualPaths) virtualPathCatalog() experience.VirtualPathCatalog 
 			if err != nil {
 				return experience.VirtualPathPage{}, err
 			}
-			return experience.VirtualPathPage{Items: page.Items, Total: page.Total}, nil
+			return page, nil
 		},
 		Children: func(ctx context.Context, viewer *core.Viewer, device core.Device, key core.RatingKey, offset, limit int) (experience.VirtualPathPage, error) {
 			page, err := exp.Children(ctx, viewer, device, key, frontend.ItemQuery{Offset: offset, Limit: limit})
 			if err != nil {
 				return experience.VirtualPathPage{}, err
 			}
-			return experience.VirtualPathPage{Items: page.Items, Total: page.Total}, nil
+			return page, nil
 		},
 	}
 }

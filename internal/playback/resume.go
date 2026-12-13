@@ -692,7 +692,7 @@ func (s *resumeStore) discardLive(rec resumeRecord, hash string) {
 }
 
 func (s *resumeStore) noteLiveIndex(userID int64, key core.RatingKey, rel core.Release, nzb []byte, size int64, points []IndexPoint, source core.KeyframeIndexSource) {
-	if s == nil || len(points) == 0 || releaseID == "" {
+	if s == nil || len(points) == 0 || rel.ID == "" {
 		return
 	}
 	s.freshMu.Lock()

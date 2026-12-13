@@ -402,10 +402,13 @@ func (r Release) EpisodeScope() (season, episode int, ok bool) {
 // SelectedFileScope describes the source and selectors that can change the
 // bytes chosen inside a release. Empty fields represent unknown evidence.
 type SelectedFileScope struct {
-	InfoHash string
-	File     string
-	Season   int
-	Episode  int
+	InfoHash     string
+	File         string
+	Path         string
+	FileIndex    int
+	HasFileIndex bool
+	Season       int
+	Episode      int
 }
 
 func (r Release) SelectedFileScope() SelectedFileScope {
@@ -418,8 +421,18 @@ func (r Release) SelectedFileScope() SelectedFileScope {
 		scope.InfoHash = strings.ToLower(hash)
 	}
 	scope.Season, scope.Episode, _ = r.EpisodeScope()
+	if r.Target != nil {
+		scope.Path = strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(r.Target.ExactFile), "\\", "/"), "/")
+		if r.Target.FileIndex != nil {
+			scope.FileIndex, scope.HasFileIndex = *r.Target.FileIndex, true
+		}
+	}
 	if scope.File == "" && scope.Episode == 0 {
-		scope.File = r.guidFileSelectionKey()
+		_, _, _, index, ok := parseBTIHGUIDSuffix(r.GUID)
+		if ok {
+			scope.File = r.guidFileSelectionKey()
+			scope.FileIndex, scope.HasFileIndex = index, true
+		}
 	}
 	return scope
 }

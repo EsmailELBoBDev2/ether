@@ -114,8 +114,7 @@ func commitLeasedHistory(ctx context.Context, st *state.State, user int64, seale
 			return 0, errors.New("simkl: import viewer mismatch")
 		}
 	}
-	imported := 0
-	err := st.ImportTransaction(ctx, func(tx *sql.Tx) (state.ImportBatch, error) {
+	return st.ImportTransactionWithCount(ctx, func(tx *sql.Tx) (state.ImportBatch, error) {
 		res, err := tx.ExecContext(ctx, `UPDATE simkl_tokens SET snapshot=? WHERE user_id=? AND access_token=? AND snapshot=? AND lease_id=? AND lease_until>?`, next, user, sealed, previous, lease, time.Now().UnixMilli())
 		if err != nil {
 			return state.ImportBatch{}, err
@@ -142,10 +141,8 @@ func commitLeasedHistory(ctx context.Context, st *state.State, user int64, seale
 				return state.ImportBatch{}, err
 			}
 		}
-		imported = len(fresh)
 		return state.ImportBatch{Records: fresh}, nil
 	})
-	return imported, err
 }
 
 func (s Service) syncFailure(ctx context.Context, user int64, lease string, err error) error {

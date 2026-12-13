@@ -687,6 +687,13 @@ type row struct {
 	skipSave             bool
 }
 
+// mergeDuration keeps the known runtime when an update omits it.
+func (r *row) mergeDuration(d time.Duration) {
+	if d > 0 {
+		r.ws.Duration = d
+	}
+}
+
 // errConflict means another writer changed the row since it was loaded.
 var errConflict = errors.New("state: concurrent watch update")
 

@@ -193,6 +193,10 @@ CREATE INDEX catalog_credits_person_kind ON catalog_credits(person_tmdb, kind, k
 	// to bare certificates (for example {"GB":"12A","US":"PG-13"}) so
 	// viewer-localized surfaces can pick the viewer's preferred region.
 	store.Register("catalog", 65, `ALTER TABLE catalog_titles ADD COLUMN certifications TEXT NOT NULL DEFAULT '';`)
+	store.Register("catalog", 94, `
+ALTER TABLE catalog_titles ADD COLUMN summary_language TEXT NOT NULL DEFAULT '';
+ALTER TABLE catalog_titles ADD COLUMN tagline_language TEXT NOT NULL DEFAULT '';
+`)
 }
 
 // dropUnkeyableEpisodes removes mirrored seasons and episodes whose numbers

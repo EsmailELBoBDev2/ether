@@ -7,6 +7,7 @@ package langfeat
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -287,129 +288,150 @@ func (s *Service) transcribeTrack(ctx context.Context, user *core.User, title *c
 	return s.o.Subtitles.StoreText(title, request.Language, label, text, request.fileID())
 }
 
-// Overview returns a cached translation. When detail is true and nothing
-// is cached, it translates. A library row passes detail false and never
-// calls the model.
-func (s *Service) Overview(ctx context.Context, title *core.Title, lang string, detail bool) (summary, tagline string, ok bool) {
-	if s == nil || title == nil {
-		return "", "", false
-	}
-	g := s.gates()
-	if !g.OverviewTranslate || !g.TextReady {
-		return "", "", false
-	}
-	lang = langtag.Normalize(lang)
-	if lang == "" || lang == langtag.Normalize(title.Language) {
-		return "", "", false
-	}
-	if summary == "" && strings.TrimSpace(title.Summary) == "" && strings.TrimSpace(title.Tagline) == "" {
-		return "", "", false
-	}
-	if doc, hit := s.readOverview(title.Key, lang); hit {
-		return doc.Summary, doc.Tagline, true
-	}
-	if !detail || s.o.Translate == nil {
-		return "", "", false
-	}
-	doc, err := s.writeOverview(ctx, title, lang)
+type overviewSource struct {
+	lang string
+	text overviewDoc
+	path string
+}
+
+// Overview returns cached copy and schedules a bounded background translation
+// on a detail miss. A library row only reads the cache.
+func (s *Service) Overview(_ context.Context, title *core.Title, lang string, detail bool) (summary, tagline string, ok bool) {
+	src, doc, hit, err := s.lookupOverview(title, lang)
 	if err != nil {
 		return "", "", false
 	}
-	return doc.Summary, doc.Tagline, true
+	if hit {
+		return doc.Summary, doc.Tagline, true
+	}
+	if detail {
+		s.startOverview(src)
+	}
+	return "", "", false
 }
 
-// Queue translates one title for an admin. A cached result is returned
-// without another model call.
+func (s *Service) startOverview(src overviewSource) {
+	j := &s.jobs
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.ctx.Err() != nil || len(j.overviews) >= maxTranslationJobs || j.overviews[src.path] {
+		return
+	}
+	j.overviews[src.path] = true
+	j.wg.Go(func() {
+		defer func() {
+			j.mu.Lock()
+			delete(j.overviews, src.path)
+			j.mu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(j.ctx, 2*time.Minute)
+		defer cancel()
+		if _, hit := src.cached(); !hit {
+			_, _ = s.writeOverview(ctx, src)
+		}
+	})
+}
+
+// Queue translates one title for an admin and surfaces any error.
 func (s *Service) Queue(ctx context.Context, title *core.Title, lang string) (overviewDoc, error) {
+	src, doc, hit, err := s.lookupOverview(title, lang)
+	if err != nil || hit {
+		return doc, err
+	}
+	return s.writeOverview(ctx, src)
+}
+
+func (s *Service) lookupOverview(title *core.Title, lang string) (overviewSource, overviewDoc, bool, error) {
 	if s == nil || title == nil {
-		return overviewDoc{}, errors.New("missing title")
+		return overviewSource{}, overviewDoc{}, false, errors.New("missing title")
 	}
 	g := s.gates()
 	if !g.OverviewTranslate {
-		return overviewDoc{}, errors.New("turn on description translation first")
+		return overviewSource{}, overviewDoc{}, false, errors.New("turn on description translation first")
 	}
 	if !g.TextReady || s.o.Translate == nil {
-		return overviewDoc{}, errors.New("connect a language model first")
+		return overviewSource{}, overviewDoc{}, false, errors.New("connect a language model first")
 	}
 	lang = langtag.Normalize(lang)
 	if lang == "" {
-		return overviewDoc{}, errors.New("use a language code such as fr")
+		return overviewSource{}, overviewDoc{}, false, errors.New("use a language code such as fr")
 	}
-	if lang == langtag.Normalize(title.Language) {
-		return overviewDoc{}, errors.New("that title is already in this language")
+	text := overviewDoc{Summary: strings.TrimSpace(title.Summary), Tagline: strings.TrimSpace(title.Tagline)}
+	if text.Summary == "" && text.Tagline == "" {
+		return overviewSource{}, overviewDoc{}, false, errors.New("this title has no overview or tagline to translate")
 	}
-	if strings.TrimSpace(title.Summary) == "" && strings.TrimSpace(title.Tagline) == "" {
-		return overviewDoc{}, errors.New("this title has no overview or tagline to translate")
+	if (text.Summary == "" || lang == langtag.Normalize(title.SummaryLanguage)) &&
+		(text.Tagline == "" || lang == langtag.Normalize(title.TaglineLanguage)) {
+		return overviewSource{}, overviewDoc{}, false, errors.New("that title is already in this language")
 	}
-	if doc, hit := s.readOverview(title.Key, lang); hit {
-		return doc, nil
-	}
-	return s.writeOverview(ctx, title, lang)
-}
-
-func (s *Service) writeOverview(ctx context.Context, title *core.Title, lang string) (overviewDoc, error) {
-	in, _ := json.Marshal(overviewDoc{Summary: title.Summary, Tagline: title.Tagline})
-	system := "You translate catalogue descriptions. Reply with JSON {\"overview\":\"\",\"tagline\":\"\"} only. Do not add facts. Keep people's names. If a field is empty, return it empty."
-	user := fmt.Sprintf("Translate into %s.\n%s", lang, in)
-	raw, err := s.o.Translate(ctx, system, user)
-	if err != nil {
-		return overviewDoc{}, err
-	}
-	var parsed struct {
-		Overview string `json:"overview"`
-		Tagline  string `json:"tagline"`
-		Summary  string `json:"summary"`
-	}
-	if err := json.Unmarshal(extractJSON(raw), &parsed); err != nil {
-		return overviewDoc{}, fmt.Errorf("language model did not return a translation")
-	}
-	doc := overviewDoc{Summary: clip(parsed.Overview, 8000), Tagline: clip(parsed.Tagline, 500)}
-	if doc.Summary == "" {
-		doc.Summary = clip(parsed.Summary, 8000)
-	}
-	if doc.Summary == "" && doc.Tagline == "" {
-		return overviewDoc{}, fmt.Errorf("language model returned an empty translation")
-	}
-	if err := s.saveOverview(title.Key, lang, doc); err != nil {
-		return overviewDoc{}, err
-	}
-	return doc, nil
-}
-
-func (s *Service) overviewPath(key core.RatingKey, lang string) string {
-	return filepath.Join(s.o.Dir, fmt.Sprintf("%d.%s.json", int64(key), lang))
-}
-
-func (s *Service) readOverview(key core.RatingKey, lang string) (overviewDoc, bool) {
 	if s.o.Dir == "" {
-		return overviewDoc{}, false
+		return overviewSource{}, overviewDoc{}, false, errors.New("translation cache unavailable")
 	}
-	b, err := os.ReadFile(s.overviewPath(key, lang))
+	input, _ := json.Marshal(text)
+	digest := sha256.Sum256(input)
+	// Each source revision has its own destination. An older completion
+	// cannot overwrite the translation of a newer revision.
+	src := overviewSource{lang: lang, text: text,
+		path: filepath.Join(s.o.Dir, fmt.Sprintf("%d.%s.%x.json", title.Key, lang, digest))}
+	doc, hit := src.cached()
+	return src, doc, hit, nil
+}
+
+var errOverviewReply = errors.New("language model did not return a translation")
+
+func (s *Service) writeOverview(ctx context.Context, src overviewSource) (overviewDoc, error) {
+	in, _ := json.Marshal(src.text)
+	system := "You translate catalogue descriptions. Reply with JSON {\"overview\":\"\",\"tagline\":\"\"} only. Do not add facts. Keep people's names. If a field is empty, return it empty."
+	user := fmt.Sprintf("Translate into %s.\n%s", src.lang, in)
+	var doc overviewDoc
+	for range 2 {
+		raw, err := s.o.Translate(ctx, system, user)
+		if err != nil {
+			return overviewDoc{}, errOverviewReply
+		}
+		var parsed struct {
+			Overview string `json:"overview"`
+			Tagline  string `json:"tagline"`
+			Summary  string `json:"summary"`
+		}
+		if json.Unmarshal(extractJSON(raw), &parsed) != nil {
+			continue
+		}
+		doc = overviewDoc{}
+		if src.text.Summary != "" {
+			doc.Summary = clip(parsed.Overview, 8000)
+			if doc.Summary == "" {
+				doc.Summary = clip(parsed.Summary, 8000)
+			}
+		}
+		if src.text.Tagline != "" {
+			doc.Tagline = clip(parsed.Tagline, 500)
+		}
+		if src.complete(doc) {
+			if err := writeJSON(src.path, doc, 0o755, 0o644); err != nil {
+				return overviewDoc{}, errors.New("translation cache unavailable")
+			}
+			return doc, nil
+		}
+	}
+	return overviewDoc{}, errOverviewReply
+}
+
+func (src overviewSource) complete(doc overviewDoc) bool {
+	return (src.text.Summary != "") == (strings.TrimSpace(doc.Summary) != "") &&
+		(src.text.Tagline != "") == (strings.TrimSpace(doc.Tagline) != "")
+}
+
+func (src overviewSource) cached() (overviewDoc, bool) {
+	b, err := os.ReadFile(src.path)
 	if err != nil || len(b) == 0 || len(b) > 64<<10 {
 		return overviewDoc{}, false
 	}
 	var doc overviewDoc
-	if json.Unmarshal(b, &doc) != nil {
-		return overviewDoc{}, false
-	}
-	if doc.Summary == "" && doc.Tagline == "" {
+	if json.Unmarshal(b, &doc) != nil || !src.complete(doc) {
 		return overviewDoc{}, false
 	}
 	return doc, true
-}
-
-func (s *Service) saveOverview(key core.RatingKey, lang string, doc overviewDoc) error {
-	if s.o.Dir == "" {
-		return fmt.Errorf("translation cache unavailable")
-	}
-	if err := os.MkdirAll(s.o.Dir, 0o755); err != nil {
-		return err
-	}
-	b, err := json.Marshal(doc)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(s.overviewPath(key, lang), b, 0o644)
 }
 
 func translateCues(ctx context.Context, tr func(context.Context, string, string) (string, error), cues []subtitles.Cue, from, to string) ([]subtitles.Cue, error) {
@@ -427,29 +449,50 @@ func translateCues(ctx context.Context, tr func(context.Context, string, string)
 		}
 		payload, _ := json.Marshal(lines)
 		user := fmt.Sprintf("Translate into %s. Source language: %s.\n%s", to, from, payload)
-		raw, err := tr(ctx, system, user)
-		if err != nil {
-			return nil, err
-		}
 		var parsed []string
-		if json.Unmarshal(extractJSON(raw), &parsed) != nil || len(parsed) != len(lines) {
-			var wrapped struct {
-				Lines []string `json:"lines"`
+		var replyErr error
+		for range 2 {
+			raw, err := tr(ctx, system, user)
+			if err != nil {
+				return nil, err
 			}
-			if json.Unmarshal(extractJSON(raw), &wrapped) != nil || len(wrapped.Lines) != len(lines) {
-				return nil, fmt.Errorf("translation returned %d lines, want %d", len(parsed), len(lines))
+			parsed, replyErr = decodeCueReply(raw, len(lines))
+			if replyErr == nil {
+				break
 			}
-			parsed = wrapped.Lines
+		}
+		if replyErr != nil {
+			return nil, replyErr
 		}
 		for k, line := range parsed {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				line = lines[k]
-			}
 			out[i+k].Text = line
 		}
 	}
 	return out, nil
+}
+
+func decodeCueReply(raw string, want int) ([]string, error) {
+	data := extractJSON(raw)
+	var lines []string
+	if err := json.Unmarshal(data, &lines); err != nil {
+		var wrapped struct {
+			Lines []string `json:"lines"`
+		}
+		if err := json.Unmarshal(data, &wrapped); err != nil {
+			return nil, errors.New("the language model did not return subtitle lines")
+		}
+		lines = wrapped.Lines
+	}
+	if len(lines) != want {
+		return nil, fmt.Errorf("translation returned %d lines, want %d", len(lines), want)
+	}
+	for i := range lines {
+		lines[i] = strings.TrimSpace(lines[i])
+		if lines[i] == "" {
+			return nil, errors.New("the language model left subtitle lines blank")
+		}
+	}
+	return lines, nil
 }
 
 func extractJSON(s string) []byte {

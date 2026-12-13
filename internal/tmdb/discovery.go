@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/artwork/selection"
-	"github.com/braedonsaunders/ether/internal/core"
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/artwork/selection"
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // Localized changes presentation only: certification, adult flag and identity
@@ -24,15 +25,19 @@ func (c *Client) Localized(ctx context.Context, t *core.Title, language string) 
 		return &out, e
 	}
 	var data struct {
-		Title    string  `json:"title"`
-		Name     string  `json:"name"`
-		Overview string  `json:"overview"`
-		Tagline  string  `json:"tagline"`
-		Poster   string  `json:"poster_path"`
-		Backdrop string  `json:"backdrop_path"`
-		Images   *Images `json:"images"`
+		Title        string        `json:"title"`
+		Name         string        `json:"name"`
+		Overview     string        `json:"overview"`
+		Tagline      string        `json:"tagline"`
+		Poster       string        `json:"poster_path"`
+		Backdrop     string        `json:"backdrop_path"`
+		Images       *Images       `json:"images"`
+		Translations *Translations `json:"translations"`
 	}
 	q := url.Values{"language": {selection.TMDBLanguage(pref.Locale)}, "append_to_response": {"images"}, "include_image_language": {imageLanguages(pref)}}
+	if t.Type == core.TypeMovie || t.Type == core.TypeShow {
+		q.Set("append_to_response", "images,translations")
+	}
 	if e = c.getJSON(ctx, path, q, &data); e != nil {
 		return &out, e
 	}
@@ -41,11 +46,18 @@ func (c *Client) Localized(ctx context.Context, t *core.Title, language string) 
 	} else if data.Name != "" {
 		out.Title = data.Name
 	}
+	summaryLanguage, taglineLanguage := data.Translations.DescriptionLanguages(data.Overview, data.Tagline)
 	if data.Overview != "" {
 		out.Summary = data.Overview
+		if summaryLanguage != "" || data.Overview != t.Summary {
+			out.SummaryLanguage = summaryLanguage
+		}
 	}
 	if data.Tagline != "" {
 		out.Tagline = data.Tagline
+		if taglineLanguage != "" || data.Tagline != t.Tagline {
+			out.TaglineLanguage = taglineLanguage
+		}
 	}
 	if data.Poster != "" {
 		out.PosterPath = data.Poster

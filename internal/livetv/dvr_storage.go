@@ -152,9 +152,17 @@ func openRecordingRemoval(dir, path string) (*os.Root, string, error) {
 		return nil, "", err
 	}
 	for _, p := range []string{rel, rel + dvrPartialSuffix} {
-		if _, err := recordingFileSize(root, p); err != nil {
+		info, err := root.Lstat(p)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
 			root.Close()
 			return nil, "", err
+		}
+		if info.IsDir() {
+			root.Close()
+			return nil, "", core.ErrNotAvailable
 		}
 	}
 	return root, rel, nil
@@ -283,7 +291,7 @@ func (d *dvrRuntime) applyRuleRetentionLocked(ctx context.Context, rule dvr.Rule
 		}
 	}
 	dir := d.settings().Dir
-	removed := 0
+	var failures error
 	for _, rec := range recs {
 		if rule.Keep.Mode == dvr.KeepUntilWatched {
 			seen, at := dvr.WatchedState(d.watched, rec)
@@ -291,13 +299,16 @@ func (d *dvrRuntime) applyRuleRetentionLocked(ctx context.Context, rule dvr.Rule
 				continue
 			}
 		}
-		if err := d.removeRecording(ctx, dir, rec, "its rule no longer keeps it", false, &policy); err == nil {
-			removed++
-		} else if ctx.Err() != nil {
-			return false, ctx.Err()
+		if err := d.removeRecording(ctx, dir, rec, "its rule no longer keeps it", false, &policy); err != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			if !errors.Is(err, core.ErrNotFound) {
+				failures = errors.Join(failures, err)
+			}
 		}
 	}
-	return len(recs) == dvr.RetentionBatchSize && removed > 0, nil
+	return len(recs) == dvr.RetentionBatchSize, failures
 }
 
 // sweepStorage applies timed retention to a bounded batch per rule.
@@ -311,13 +322,17 @@ func (d *dvrRuntime) sweepStorage(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var failures error
 	for _, rule := range rules {
 		if _, err := d.applyRuleRetentionLocked(ctx, rule); err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			failures = errors.Join(failures, err)
 		}
 	}
 	_, err = d.cleanStorage(ctx, 0)
-	return err
+	return errors.Join(failures, err)
 }
 
 // processLatest handles only rules with pending work from a save or finish.
@@ -326,24 +341,31 @@ func (d *dvrRuntime) processLatest(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	now := d.s.o.Now().UnixMilli()
+	var failures error
 	for _, item := range work {
+		if item.RetryMS > now {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		d.storageMu.Lock()
 		rule, err := d.store.Rule(ctx, item.RuleID)
 		more := false
-		if err == nil && rule.Keep.Mode == dvr.KeepLatest {
+		if errors.Is(err, core.ErrNotFound) {
+			err = nil
+		} else if err == nil && rule.Keep.Mode == dvr.KeepLatest {
 			more, err = d.applyRuleRetentionLocked(ctx, rule)
 		}
 		d.storageMu.Unlock()
-		if err != nil && !errors.Is(err, core.ErrNotFound) {
-			return err
-		}
-		if !more {
-			if err := d.store.AckLatest(ctx, item); err != nil {
-				return err
-			}
+		if more || err != nil {
+			failures = errors.Join(failures, err, d.store.RetryLatest(ctx, item, err != nil))
+		} else {
+			failures = errors.Join(failures, d.store.AckLatest(ctx, item))
 		}
 	}
-	return nil
+	return failures
 }
 
 func (d *dvrRuntime) releaseSpace(jobID string) {

@@ -307,6 +307,9 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 	if a.personalize, err = personalize.New(personalizeOptions); err != nil {
 		return fmt.Errorf("personalization: %w", err)
 	}
+	a.users.AddViewerParticipant(auth.ViewerParticipant{Committed: func(ctx context.Context, change auth.ViewerChange) {
+		a.personalize.InvalidateViewerPages(ctx, change.FromID, change.IntoID)
+	}})
 	if a.collections != nil {
 		a.collections.SetCollectionPageCleanup(a.personalize.WithCollectionPageCleanup)
 	}

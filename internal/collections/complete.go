@@ -106,7 +106,11 @@ func (s *Service) visitOwned(ctx context.Context, user *core.User, typ core.Medi
 		}
 		return visit(nonempty)
 	}
+	match := core.RequestedCollectionListOptions(ctx).MatchTitle
 	stop, err := s.visitCollectionSpecs(ctx, user, typ, query, batchSize, after, sharedOnly, func(row *specRow) (bool, error) {
+		if match != nil && !match(row.spec.Name) {
+			return false, nil
+		}
 		batchRows = append(batchRows, row)
 		if len(batchRows) == batchSize {
 			return flush()
@@ -158,24 +162,27 @@ func (s *Service) collectionHeaders(ctx context.Context, rows []*specRow, user *
 			served[pos], builds[pos] = batch[i], members[i]
 		}
 	}
-	var artKeys []core.RatingKey
-	artSeen := make(map[core.RatingKey]bool)
-	for i, row := range rows {
-		keys := served[i]
-		if row.spec.MediaType == MediaMixed && typ != "" {
-			keys = s.sectionKeysFor(ctx, keys, typ)
-		}
-		for _, key := range keys[:min(len(keys), 4)] {
-			if !artSeen[key] {
-				artSeen[key] = true
-				artKeys = append(artKeys, key)
+	var art map[core.RatingKey]core.Title
+	if !core.RequestedCollectionListOptions(ctx).CountOnly {
+		var artKeys []core.RatingKey
+		artSeen := make(map[core.RatingKey]bool)
+		for i, row := range rows {
+			keys := served[i]
+			if row.spec.MediaType == MediaMixed && typ != "" {
+				keys = s.sectionKeysFor(ctx, keys, typ)
+			}
+			for _, key := range keys[:min(len(keys), 4)] {
+				if !artSeen[key] {
+					artSeen[key] = true
+					artKeys = append(artKeys, key)
+				}
 			}
 		}
-	}
-	titles, _ := s.artSummaryTitles(ctx, artKeys)
-	art := make(map[core.RatingKey]core.Title, len(titles))
-	for _, title := range titles {
-		art[title.Key] = title
+		titles, _ := s.artSummaryTitles(ctx, artKeys)
+		art = make(map[core.RatingKey]core.Title, len(titles))
+		for _, title := range titles {
+			art[title.Key] = title
+		}
 	}
 	out := make([]core.Collection, 0, len(rows))
 	for i, row := range rows {

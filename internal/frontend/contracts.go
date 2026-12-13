@@ -987,6 +987,10 @@ type ExternalRequest struct {
 // Limit defaults to 50; larger requests are capped at 500.
 type CollectionQuery struct {
 	Order core.CollectionOrderRequest
+	// MatchTitle applies the protocol's title predicate before counting and paging.
+	MatchTitle func(string) bool
+	// CountOnly returns the matching total without constructing an output page.
+	CountOnly bool
 	// AuthoredOnly omits catalogue franchises from this listing.
 	AuthoredOnly bool
 	// ServerOnly omits profile-owned collections before constructing a page.
@@ -1000,6 +1004,8 @@ type CollectionQuery struct {
 	NoTotal bool
 	// After seeks from the last visible collection for a cursor client.
 	// Offset remains available when the collection source cannot seek.
+	// Revision binds a continuation to its original collection order.
+	Revision      string
 	After         core.RatingKey
 	ViewID        string
 	Query         string
@@ -1007,8 +1013,9 @@ type CollectionQuery struct {
 	Offset, Limit int
 }
 type CollectionPage struct {
-	Items []core.Collection
-	Total int
+	Items    []core.Collection
+	Total    int
+	Revision string
 }
 
 // PageQuery defaults nonpositive Limit to 50 and caps it at 500.

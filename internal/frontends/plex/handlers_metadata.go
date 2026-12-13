@@ -1662,7 +1662,7 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 		}
 		return out
 	}
-	hasFilter := q.Has("title") || q.Has("title!") || q.Has("title<") || q.Has("title>")
+	matchTitle := collectionTitlePredicate(q)
 	// Bound unpaged directory responses (like /studio and /country at 200,
 	// or defaultUnpagedLimit for /collections) so listing collections never
 	// scales with the library.
@@ -1676,11 +1676,10 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 		}
 	}
 	scoped := s.sectionHasLibraryScope(ctx, sec, pr.User)
-	if scoped || useServerRank {
-		cq := frontend.CollectionQuery{ViewID: sec.IDString(), Limit: size, Offset: offset, IndexedOnly: true, Order: order}
-		if hasFilter {
-			// Only the scoped source may provide candidates for title filters.
-			cq.Query, cq.Offset, cq.Limit = q.Get("title"), 0, defaultUnpagedLimit
+	if scoped || useServerRank || matchTitle != nil {
+		cq := frontend.CollectionQuery{
+			ViewID: sec.IDString(), Limit: size, Offset: offset, IndexedOnly: true, Order: order,
+			MatchTitle: matchTitle, CountOnly: size == 0,
 		}
 		page, err := s.exp().Collections(ctx, pr.User, plexDevice(pr), cq)
 		if err != nil && !errors.Is(err, frontend.ErrNotFound) && !errors.Is(err, frontend.ErrNotAvailable) {
@@ -1689,12 +1688,6 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 		}
 		// Scoped libraries must never fall back to the unscoped catalogue.
 		if err == nil || scoped {
-			if hasFilter {
-				page.Items = filterCollectionTitles(page.Items, q)
-				page.Total = len(page.Items)
-				lo, hi := pr.window(page.Total)
-				page.Items = page.Items[lo:hi]
-			}
 			if size == 0 {
 				page.Items = nil
 			}
@@ -1707,7 +1700,7 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 	}
 	// Catalogue collections are typed by movie or show and belong to the
 	// built-in libraries. A plugin library has none of them.
-	if !hasFilter && s.collections() != nil && sec.PluginID == "" {
+	if matchTitle == nil && s.collections() != nil && sec.PluginID == "" {
 		if pager, ok := s.collections().(frontend.CollectionPager); ok {
 			page, total, err := pager.ListPage(ctx, pr.User, sec.Type, offset, size)
 			if err != nil {
@@ -1764,7 +1757,7 @@ func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx = frontend.WithCollectionOrder(ctx, order)
 	if useServerRank || order.Mode.Valid() {
-		query := frontend.CollectionQuery{Offset: pr.Start, Limit: limit, Order: order}
+		query := frontend.CollectionQuery{Offset: pr.Start, Limit: limit, Order: order, CountOnly: limit == 0}
 		result, err := s.exp().Collections(ctx, pr.User, plexDevice(pr), query)
 		if err == nil {
 			if limit > 0 {

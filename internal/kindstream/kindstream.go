@@ -1000,26 +1000,33 @@ func downloadFromNoRangeResponse(
 }
 
 func openDownloadSource(ctx context.Context, src core.PlayableSource, digests expectedDigests, deps Deps) (ByteSource, error) {
+	bs, _, err := materializeDownload(ctx, src, digests, deps, false)
+	return bs, err
+}
+
+// A fresh download still lands in the content-addressed cache. It bypasses
+// URL aliases so a caller can select from the current volume's bytes.
+func materializeDownload(ctx context.Context, src core.PlayableSource, digests expectedDigests, deps Deps, fresh bool) (ByteSource, blobcache.Ref, error) {
 	limit := effectiveDownloadMaxBytes(src.MaxBytes, deps)
 	if limit > 0 && src.Size > limit {
-		return nil, fmt.Errorf("%w: declared size %d exceeds limit %d", ErrSizeLimitExceeded, src.Size, limit)
+		return nil, "", fmt.Errorf("%w: declared size %d exceeds limit %d", ErrSizeLimitExceeded, src.Size, limit)
 	}
 
 	tmpl, err := ParseURLTemplate(src.URL, deps.AllowHost)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	redirectPatterns, err := validateRedirectHeaderPatterns(src.KeepHeadersOnRedirect, deps.AllowHost)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	targetURL, err := tmpl.Expand(TemplateVars{ItemIndex: deps.ItemIndex}, deps.AllowHost)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	hdrs, err := ExpandHeaders(ctx, src.Headers, deps.Secret)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	secretKeys := secretHeaderNames(src.Headers)
 	slices.Sort(secretKeys)
@@ -1081,7 +1088,7 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 		}
 
 		var ref blobcache.Ref
-		if baseClient.Jar == nil {
+		if !fresh && baseClient.Jar == nil {
 			cacheKey := digests.cacheKey(downloadRepresentationKey("download", targetURL, deps.ItemIndex, headers, secretKeys, src.KeepHeadersOnRedirect))
 			var privateResponse *http.Response
 			ref, err = deps.Cache.SingleFlightPutWithScope(ctx, cacheKey, strconv.FormatInt(limit, 10), func(ctx context.Context) (blobcache.Ref, error) {
@@ -1112,29 +1119,31 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 			}
 		}
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		cached, err := openCachedDownload(deps.Cache, ref, limit)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		return finalizeSourceMIME(&renamedByteSource{
+		bs, err := finalizeSourceMIME(&renamedByteSource{
 			ByteSource: cached,
 			name:       name,
 			mime:       src.MIME,
 		}, src.MIME, name)
+		return bs, ref, err
 	}
 
 	resp, err := fetchStream(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer resp.Body.Close()
 	expectedSize, err := downloadResponseSize(resp, src)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return readIntoMemoryByteSource(resp.Body, limit, expectedSize, digests, name, src.MIME)
+	bs, err := readIntoMemoryByteSource(resp.Body, limit, expectedSize, digests, name, src.MIME)
+	return bs, "", err
 }
 
 // Version the alias so entries created before response validation and header
@@ -1663,13 +1672,7 @@ func openContainerOverVolumes(
 		}
 		password = pw
 	}
-	bufVols := make([]archive.Volume, len(vols))
-	for i, v := range vols {
-		bufVols[i] = archive.Volume{
-			R:    newSeqBufferedReaderAt(ctx, v.R, v.Size),
-			Size: v.Size,
-		}
-	}
+	bufVols := bufferArchiveVolumes(ctx, vols)
 	format, err := detectContainerFormat(bufVols[0], formatHint)
 	if err != nil {
 		closeAll()
@@ -1680,59 +1683,17 @@ func openContainerOverVolumes(
 		closeAll()
 		return nil, wrapArchiveUnstreamable(err)
 	}
-	selected, nonDirIdx, err := selectArchiveMemberForMIME(members, memberName, memberIdx, track, declaredMIME)
+	selected, nonDirIdx, err := selectArchiveMemberForMIME(members, zipEntries, memberName, memberIdx, track, declaredMIME)
 	if err != nil {
 		closeAll()
 		return nil, err
 	}
-	// The archive directory already knows the member's size: a declared
-	// size that disagrees rejects the wrong member before any data reads.
-	if err := digests.checkSize(selected.Size); err != nil {
+	record, err := selectedArchiveRecord(format, selected, nonDirIdx, zipEntries)
+	if err != nil {
 		closeAll()
 		return nil, err
 	}
-	streamErr := selected.Streamable()
-	if streamErr == nil {
-		if format == archive.FormatZIP && len(selected.Extents) == 0 && selected.Size > 0 {
-			resolved, rerr := resolveZIPMemberAt(bufVols, zipEntries, nonDirIdx)
-			if rerr != nil {
-				closeAll()
-				return nil, wrapArchiveUnstreamable(rerr)
-			}
-			selected = resolved
-		}
-		mr, err := archive.NewMemberReader(selected, vols)
-		if err != nil {
-			closeAll()
-			return nil, wrapArchiveUnstreamable(err)
-		}
-		head, err := readMemberHead(mr, selected.Size)
-		if err != nil {
-			closeAll()
-			return nil, err
-		}
-		resolvedMIME, merr := verifyAndResolveMIME(head, declaredMIME, selected.Name)
-		if merr != nil {
-			closeAll()
-			return nil, merr
-		}
-		memberSrc := &containerMemberSource{
-			r:       mr,
-			size:    selected.Size,
-			name:    memberDisplayName(selected.Name),
-			mime:    resolvedMIME,
-			closers: closers,
-		}
-		keySum := sha256.Sum256([]byte(cacheSeed + "|" + selected.Name))
-		memberKey := "relmember-" + hex.EncodeToString(keySum[:12]) + "-" + memberSrc.name
-		return applyDigests(ctx, memberSrc, digests, maxBytes, memberKey, deps)
-	}
-	if errors.Is(streamErr, archive.ErrCompressed) || errors.Is(streamErr, archive.ErrSolid) {
-		defer closeAll()
-		return extractFromOpenVolumes(ctx, vols, cacheSeed, format, memberName, selected, nonDirIdx, declaredMIME, maxBytes, digests, deps)
-	}
-	closeAll()
-	return nil, wrapArchiveUnstreamable(streamErr)
+	return openResolvedMember(ctx, vols, bufVols, closers, record, extractionOrigin{key: cacheSeed}, declaredMIME, maxBytes, digests, deps)
 }
 
 // ---------------------------------------------------------------------------

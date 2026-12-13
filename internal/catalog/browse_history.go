@@ -29,7 +29,7 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 		if q.Desc {
 			dir = "DESC"
 		}
-		order := "w.last_viewed_at " + dir + browseSecondaryOrder(alias, q.SecondarySorts)
+		order := "w.last_viewed_at " + dir + browseSecondaryOrder(alias, q.Filter.Type, q.SecondarySorts)
 		if alias == "t" {
 			order += ", t.sort_title ASC"
 		}

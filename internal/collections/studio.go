@@ -9,11 +9,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // The Collection Studio API, used by internal/admin.
@@ -141,6 +139,9 @@ func (s *Service) UpdateSpec(ctx context.Context, id string, sp core.CollectionS
 	}
 	if err := s.prepareUpdate(ctx, row, &sp); err != nil {
 		return nil, err
+	}
+	if _, dynamic := etherSource(sp); dynamic {
+		s.resolveEtherRowRuleNames(ctx, &sp)
 	}
 	keepBuild := row.buildHash != "" && !row.lastBuilt.IsZero() && membershipSpecEqual(row.spec, sp)
 	if err := s.updateRow(ctx, row.id, sp, keepBuild); err != nil {
@@ -363,6 +364,14 @@ func (s *Service) Rebuild(ctx context.Context, id string) (*core.CollectionSpec,
 		return nil, err
 	}
 	if _, dynamic := etherSource(row.spec); dynamic {
+		sp := row.view()
+		if s.resolveEtherRowRuleNames(ctx, &sp) {
+			if err := s.writeSpecUpdateOn(ctx, s.db, row.id, sp, true, nil, false, row); err != nil {
+				return nil, err
+			}
+			s.forgetRowMemo(ctx)
+			s.changed(row.id)
+		}
 		return s.GetSpec(ctx, row.publicID())
 	}
 	s.invalidate(row.id)
@@ -736,63 +745,6 @@ func (s *Service) tmdbCollectionPoster(ctx context.Context, sp core.CollectionSp
 		}
 		if art, err := s.mirror.CollectionArt(ctx, src.ID); err == nil && art.PosterPath != "" {
 			return art.PosterPath
-		}
-	}
-	return ""
-}
-
-// FindCollectionCardKeys matches the start of a collection name using the
-// collection-card index. Stored IDs and match results use the same rating keys.
-func (s *Service) FindCollectionCardKeys(ctx context.Context, prefix string, limit int) ([]core.RatingKey, error) {
-	if prefix == "" || limit <= 0 {
-		return nil, nil
-	}
-	limit = min(limit, core.MaxCollectionCards)
-	var rows *sql.Rows
-	var err error
-	if store.DialectOf(s.db) == store.Postgres {
-		name := `LOWER(spec_json::jsonb->>'name') COLLATE "C"`
-		prefix = strings.ToLower(prefix)
-		seek := name + ">=?"
-		args := []any{prefix}
-		if upper := nextCollectionPrefix(prefix); upper != "" {
-			seek += " AND " + name + "<?"
-			args = append(args, upper)
-		}
-		rows, err = s.db.QueryContext(ctx, "SELECT id FROM collections_specs WHERE browse_mode<>0 AND owner_user_id=0 AND "+seek+" ORDER BY "+name+",id LIMIT ?", append(args, limit)...)
-	} else {
-		pattern := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(prefix) + "%"
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT id FROM collections_specs
-			WHERE browse_mode<>0 AND owner_user_id=0 AND json_extract(spec_json, '$.name') LIKE ? ESCAPE '\'
-			ORDER BY json_extract(spec_json, '$.name') COLLATE NOCASE, id LIMIT ?`, pattern, limit)
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var keys []core.RatingKey
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		keys = append(keys, core.SmartKey(id))
-	}
-	return keys, rows.Err()
-}
-
-// nextCollectionPrefix gives the exclusive upper bound of a prefix in byte order.
-func nextCollectionPrefix(prefix string) string {
-	for prefix != "" {
-		last, size := utf8.DecodeLastRuneInString(prefix)
-		prefix = prefix[:len(prefix)-size]
-		if last < utf8.MaxRune {
-			last++
-			if last == 0xD800 {
-				last = 0xE000
-			}
-			return prefix + string(last)
 		}
 	}
 	return ""

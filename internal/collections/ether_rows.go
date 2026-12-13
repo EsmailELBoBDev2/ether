@@ -139,8 +139,8 @@ WHERE s.slug=? AND s.builtin=1`, "default:"+previousID, previousID).Scan(&oldRaw
 		return err
 	}
 	args := append([]any{key, id, now, now}, specDocumentArgs(currentRaw)...)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO collections_specs(id,slug,builtin,created_at,updated_at,spec_json,browse_group,browse_rank,browse_type,browse_mode)
-		VALUES(?,?,1,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, args...); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO collections_specs(id,slug,builtin,created_at,updated_at,spec_json,browse_group,browse_rank,browse_type,browse_mode,card_name_folded)
+		VALUES(?,?,1,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, args...); err != nil {
 		return err
 	}
 	var slug, savedRaw string
@@ -177,7 +177,7 @@ WHERE s.slug=? AND s.builtin=1`, "default:"+previousID, previousID).Scan(&oldRaw
 			return err
 		}
 		if nextRaw != savedRaw {
-			res, err := tx.ExecContext(ctx, `UPDATE collections_specs SET spec_json=? WHERE id=? AND spec_json=?`, nextRaw, key, savedRaw)
+			res, err := tx.ExecContext(ctx, `UPDATE collections_specs SET spec_json=?,card_name_folded=? WHERE id=? AND spec_json=?`, nextRaw, foldedCardName(nextRaw), key, savedRaw)
 			if err != nil {
 				return err
 			}
@@ -262,12 +262,68 @@ func (s *Service) etherRowSpecs(ctx context.Context) (map[string]*core.Collectio
 	})
 }
 
+// resolveEtherRowRuleNames stores the names needed for local matching at
+// save or explicit rebuild time. Serving can evaluate the saved rules offline.
+func (s *Service) resolveEtherRowRuleNames(ctx context.Context, sp *core.CollectionSpec) bool {
+	changed := false
+	for _, group := range []*[]core.CollectionRule{&sp.Rules, &sp.Exclude} {
+		rules := slices.Clone(*group)
+		for i := range rules {
+			var kind string
+			switch rules[i].Field {
+			case "keyword":
+				kind = "keyword"
+			case "studio":
+				kind = "company"
+			case "network":
+				kind = "network"
+			default:
+				continue
+			}
+			r, err := compileRule(rules[i])
+			if err != nil {
+				continue // Older saved rules may no longer validate.
+			}
+			resolved := false
+			for j, rf := range r.refs {
+				if rf.ID <= 0 || rf.Name != "" {
+					continue
+				}
+				got, err := s.names.resolve(ctx, kind, rf, "")
+				if err == nil && got.Name != "" {
+					r.refs[j] = got
+					resolved = true
+				}
+			}
+			if resolved {
+				var value any = r.refs
+				if len(r.refs) == 1 {
+					value = r.refs[0]
+				}
+				rules[i].Value, _ = json.Marshal(value)
+				changed = true
+			}
+		}
+		*group = rules
+	}
+	return changed
+}
+
 // FilterEtherRow applies the collection's rules to one already eligible row.
 // It reads only these candidates, preserving episodes, source metadata and
 // source order. Each generated shelf is filtered and limited independently.
 func (s *Service) FilterEtherRow(ctx context.Context, sp core.CollectionSpec, viewer *core.User, now time.Time, titles []core.Title) ([]core.Title, error) {
+	seen := make(map[core.RatingKey]bool, len(titles))
+	unique := make([]core.Title, 0, len(titles))
+	for _, title := range titles {
+		if !seen[title.Key] {
+			seen[title.Key] = true
+			unique = append(unique, title)
+		}
+	}
+	titles = unique
 	if removed := excludedKeySet(sp.ExcludeKeys); len(removed) > 0 {
-		titles = slices.DeleteFunc(slices.Clone(titles), func(t core.Title) bool { return removed[t.Key] })
+		titles = slices.DeleteFunc(titles, func(t core.Title) bool { return removed[t.Key] })
 	}
 	if sp.HasUnrestrictedRowContent() && len(sp.Rules)+len(sp.Exclude) == 0 && sp.Sort == "source" && sp.Limit == 0 &&
 		sp.Rotate == nil {

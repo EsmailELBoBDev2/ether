@@ -104,6 +104,18 @@ func (e *Engine) CollectionPageFor(ctx context.Context, user *core.User, hc core
 		if row.RowID != rowID || row.Source != SourceCollectionCards || row.row.CollectionPage == nil || !row.active(user.ID, hc) {
 			continue
 		}
+		if prefixSource, ok := source.(collectionCardPrefixSource); ok {
+			if match := collectionCardPrefix(row.row.Source); match != "" {
+				cards, err := prefixSource.FindCollectionCards(ctx, user, match, core.MaxCollectionCards)
+				if err != nil {
+					return nil, err
+				}
+				if slices.ContainsFunc(cards, func(card core.Collection) bool { return card.Key == key }) {
+					return row.row.CollectionPage, nil
+				}
+				continue
+			}
+		}
 		keys, err := collectionCardKeys(ctx, source, row.row.Source)
 		if err != nil {
 			return nil, err

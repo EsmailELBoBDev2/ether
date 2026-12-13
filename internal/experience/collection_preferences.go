@@ -99,6 +99,9 @@ func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.D
 		order = core.CollectionOrderRequest{Mode: core.CollectionOrderExisting}
 	}
 	ctx = core.WithCollectionOrder(ctx, order)
+	if q.MatchTitle != nil || q.CountOnly {
+		ctx = core.WithCollectionListOptions(ctx, core.CollectionListOptions{MatchTitle: q.MatchTitle, CountOnly: q.CountOnly})
+	}
 	pageRevision := collectionPageRevision(order, revision)
 	if q.Revision != "" && q.Revision != pageRevision {
 		return frontend.CollectionPage{}, core.ErrRowViewStale
@@ -932,7 +935,7 @@ func (s *Service) countOwnedMembers(ctx context.Context, f core.Filter, id int64
 }
 
 func (s *Service) combineOwnedAndFranchises(ctx context.Context, v *core.User, stored *core.Library, ownedVisible []core.Collection, q frontend.CollectionQuery) (frontend.CollectionPage, bool, error) {
-	if q.Order.Mode.Valid() && !q.ExistsOnly {
+	if q.Order.Mode.Valid() && !q.ExistsOnly && !q.CountOnly {
 		// The franchise count bounds the scan and lets the indexed reader
 		// collect all authorized candidates in a single pass.
 		count, err := s.d.Franchises.FranchiseTotal(ctx)
@@ -966,6 +969,8 @@ func (s *Service) combineOwnedPageWithFranchises(ctx context.Context, v *core.Us
 	frNeed := limit - len(out)
 	if q.ExistsOnly {
 		frOffset, frNeed = 0, 1
+	} else if q.CountOnly {
+		frOffset = 0
 	}
 	frItems, frTotal, fits, err := s.pageFranchises(ctx, v, stored, q.Query, q.MatchTitle, frOffset, frNeed, q.ExistsOnly, q.NoTotal, 0)
 	if err != nil {
@@ -1111,7 +1116,7 @@ func (s *Service) pageFranchises(ctx context.Context, v *core.User, stored *core
 	// availability gate/hidden sets, which FranchiseVisibleCounts enforces on
 	// every page just as browse_tally treats them as tally-backed shapes).
 	// Reads O(page_size) rows from catalog_franchises and an O(1) total.
-	if matchTitle == nil && after == 0 && !existsOnly && !indexedTotal && s.franchiseFilterUnrestricted(v, base, extraLibs, query) {
+	if matchTitle == nil && limit > 0 && after == 0 && !existsOnly && !indexedTotal && s.franchiseFilterUnrestricted(v, base, extraLibs, query) {
 		var frTotal int
 		if !noTotal || offset > 0 {
 			frTotal, err = s.d.Franchises.FranchiseTotal(ctx)
@@ -1214,7 +1219,9 @@ func (s *Service) pageFranchises(ctx context.Context, v *core.User, stored *core
 	// collections_members(spec_id) is directly indexed and bounded by the
 	// collection's own size, so one grouped query answers the page without
 	// walking catalog_franchises.
-	canSmallFilter := matchTitle == nil && len(extraLibs) == 0 && len(base.IncludeCollectionNames) == 0 && len(base.ExcludeCollectionNames) == 0 &&
+	trimmedQuery := strings.TrimSpace(query)
+	exactFilteredTotal := !noTotal && !existsOnly && (matchTitle != nil || trimmedQuery != "" || limit == 0)
+	canSmallFilter := !exactFilteredTotal && matchTitle == nil && len(extraLibs) == 0 && len(base.IncludeCollectionNames) == 0 && len(base.ExcludeCollectionNames) == 0 &&
 		filterHasLibraryScope(base)
 	trySmallFilter := func() ([]core.Collection, int, bool, error) {
 		reqLimit := limit
@@ -1295,7 +1302,7 @@ func (s *Service) pageFranchises(ctx context.Context, v *core.User, stored *core
 	// multiple filter libraries in O(page_size) batches.
 	if existsOnly {
 		offset, limit, noTotal = 0, 1, true
-	} else if offset > 0 && matchTitle == nil {
+	} else if offset > 0 && !exactFilteredTotal {
 		// No filter can produce more franchises than catalog_franchises holds;
 		// short-circuit past-the-end offsets in O(1) without walking the table.
 		if frTotal, err := s.d.Franchises.FranchiseTotal(ctx); err != nil {
@@ -1304,7 +1311,6 @@ func (s *Service) pageFranchises(ctx context.Context, v *core.User, stored *core
 			return nil, frTotal, true, nil
 		}
 	}
-	exactPredicateTotal := matchTitle != nil && !noTotal && !existsOnly
 	target := offset + limit
 	if !noTotal && !existsOnly {
 		target = offset + limit + 1
@@ -1313,7 +1319,6 @@ func (s *Service) pageFranchises(ctx context.Context, v *core.User, stored *core
 	if existsOnly {
 		batchSize = 64
 	}
-	trimmedQuery := strings.TrimSpace(query)
 	afterCount, afterID := startCount, startID
 	matched, checked, batches := 0, 0, 0
 	triedSmallFilter := base.CollectionMembers != 0
@@ -1361,12 +1366,12 @@ func (s *Service) pageFranchises(ctx context.Context, v *core.User, stored *core
 					kept = append(kept, c)
 				}
 				matched++
-				if !exactPredicateTotal && matched >= target {
+				if !exactFilteredTotal && matched >= target {
 					break
 				}
 			}
 		}
-		if (!exactPredicateTotal && matched >= target) || len(batch) < batchSize {
+		if (!exactFilteredTotal && matched >= target) || len(batch) < batchSize {
 			break
 		}
 		// If two cursor batches had low hit rate on a filtered catalogue
@@ -1393,7 +1398,7 @@ func (s *Service) pageFranchises(ctx context.Context, v *core.User, stored *core
 	tot := matched
 	if noTotal {
 		tot = offset + len(kept)
-	} else if !exactPredicateTotal && matched >= target {
+	} else if !exactFilteredTotal && matched >= target {
 		tot = offset + len(kept) + 1
 	}
 	return kept, tot, true, nil

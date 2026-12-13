@@ -975,6 +975,9 @@ func (s *Service) collectionWithArt(ctx context.Context, row *specRow, t core.Me
 			c.Type = core.MediaType(row.spec.MediaType)
 		}
 	}
+	if c.Type != "" && core.RequestedCollectionListOptions(ctx).CountOnly {
+		return c
+	}
 	if row.spec.Artwork.Mode == "custom" && row.spec.Artwork.URL != "" {
 		u := row.spec.Artwork.URL
 		c.PosterPath = u

@@ -76,6 +76,24 @@ func (o CollectionOrderRequest) SQL(sortTitle string) string {
 	}
 }
 
+// CollectionListOptions carry the shared query's title predicate and display
+// needs to the stored collection reader.
+type CollectionListOptions struct {
+	MatchTitle func(string) bool
+	CountOnly  bool
+}
+
+type collectionListOptionsKey struct{}
+
+func WithCollectionListOptions(ctx context.Context, options CollectionListOptions) context.Context {
+	return context.WithValue(ctx, collectionListOptionsKey{}, options)
+}
+
+func RequestedCollectionListOptions(ctx context.Context) CollectionListOptions {
+	options, _ := ctx.Value(collectionListOptionsKey{}).(CollectionListOptions)
+	return options
+}
+
 type collectionOrderKey struct{}
 
 func WithCollectionOrder(ctx context.Context, order CollectionOrderRequest) context.Context {

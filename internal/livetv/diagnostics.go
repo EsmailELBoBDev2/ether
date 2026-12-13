@@ -51,13 +51,6 @@ func ownedStartError(code string, err, first error) *TuneError {
 	return &TuneError{Code: code, Stage: "owned_start", cause: err, ownerCause: first}
 }
 
-func (e *TuneError) historyMessage() string {
-	if e.ownerCause != nil {
-		return e.Error() + " " + e.ownerCause.Error()
-	}
-	return e.Error()
-}
-
 func (e *TuneError) Unwrap() error { return e.cause }
 func (e *TuneError) Error() string {
 	if message := frontend.LiveTVPlaybackMessage(e.Code, e.Stage); message != "" {

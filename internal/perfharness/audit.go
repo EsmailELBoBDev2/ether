@@ -26,9 +26,15 @@ type auditEntry struct {
 	Rows      int64
 	Time      time.Duration
 	MaxPerReq int64 // most executions inside one request (N+1)
-	Plan      []string
-	Issues    []string
-	Score     float64
+	planAnalysis
+	Score float64
+}
+
+type planAnalysis struct {
+	Plan   []string
+	Issues []string
+	Err    error
+	Skip   string
 }
 
 var (
@@ -96,7 +102,7 @@ func Audit(ctx context.Context, dbPath string, trace map[string]TraceRecord, w i
 		}
 	}
 	stats := indexStats(ctx, db)
-	return auditWith(trace, w, func(q string) ([]string, []string) { return explain(ctx, db, q, sizes, stats) })
+	return auditWith(trace, w, func(q string) planAnalysis { return explain(ctx, db, q, sizes, stats) })
 }
 
 // AuditPostgres audits the same statements against a PostgreSQL database
@@ -122,7 +128,7 @@ func AuditPostgres(ctx context.Context, url string, trace map[string]TraceRecord
 		}
 	}
 	rows.Close()
-	return auditWith(trace, w, func(q string) ([]string, []string) { return explainPostgres(ctx, db, q, sizes) })
+	return auditWith(trace, w, func(q string) planAnalysis { return explainPostgres(ctx, db, q, sizes) })
 }
 
 var (
@@ -131,15 +137,15 @@ var (
 	pgSubPlan = regexp.MustCompile(`SubPlan \d+`)
 )
 
-func explainPostgres(ctx context.Context, db *sql.DB, query string, sizes map[string]int64) ([]string, []string) {
+func explainPostgres(ctx context.Context, db *sql.DB, query string, sizes map[string]int64) planAnalysis {
 	q := strings.TrimSpace(query)
 	upper := strings.ToUpper(q)
 	if !(strings.HasPrefix(upper, "SELECT") || strings.HasPrefix(upper, "WITH") || strings.HasPrefix(upper, "UPDATE") || strings.HasPrefix(upper, "DELETE") || strings.HasPrefix(upper, "INSERT")) {
-		return nil, nil
+		return planAnalysis{Skip: "statement type is outside the audit scope"}
 	}
 	plan, err := genericPlan(ctx, db, q)
 	if err != nil {
-		return []string{"explain failed: " + err.Error()}, nil
+		return planAnalysis{Err: err}
 	}
 	var issues []string
 	seen := map[string]bool{}
@@ -160,7 +166,7 @@ func explainPostgres(ctx context.Context, db *sql.DB, query string, sizes map[st
 			add("correlated subplan")
 		}
 	}
-	return plan, issues
+	return planAnalysis{Plan: plan, Issues: issues}
 }
 
 // genericPlan runs EXPLAIN (GENERIC_PLAN) on the raw connection: the
@@ -195,7 +201,7 @@ func genericPlan(ctx context.Context, db *sql.DB, query string) ([]string, error
 	return plan, err
 }
 
-func auditWith(trace map[string]TraceRecord, w io.Writer, explainOne func(string) ([]string, []string)) error {
+func auditWith(trace map[string]TraceRecord, w io.Writer, explainOne func(string) planAnalysis) error {
 	entries := map[string]*auditEntry{}
 	for tag, rec := range trace {
 		parts := strings.SplitN(tag, "|", 4)
@@ -220,8 +226,17 @@ func auditWith(trace map[string]TraceRecord, w io.Writer, explainOne func(string
 		}
 	}
 	list := make([]*auditEntry, 0, len(entries))
+	var planned, failed, skipped int
 	for _, e := range entries {
-		e.Plan, e.Issues = explainOne(e.SQL)
+		e.planAnalysis = explainOne(e.SQL)
+		switch {
+		case e.Err != nil:
+			failed++
+		case e.Skip != "":
+			skipped++
+		default:
+			planned++
+		}
 		if e.MaxPerReq >= 20 {
 			e.Issues = append(e.Issues, fmt.Sprintf("N+1: %d executions in one request", e.MaxPerReq))
 		}
@@ -235,21 +250,42 @@ func auditWith(trace map[string]TraceRecord, w io.Writer, explainOne func(string
 		e.Score = float64(e.Time) * weight
 		list = append(list, e)
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].Score > list[j].Score })
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].Score == list[j].Score {
+			return list[i].SQL < list[j].SQL
+		}
+		return list[i].Score > list[j].Score
+	})
 	fmt.Fprintf(w, "# Query plan audit\n\n%d distinct statements reached from request handlers, ranked by request time spent in them (doubled when flagged).\n\n", len(list))
+	fmt.Fprintf(w, "Plan coverage: %d planned, %d failed, %d skipped (%d total).\n\n", planned, failed, skipped, len(list))
+	if failed > 0 {
+		fmt.Fprintln(w, "## Statements that could not be planned")
+		for _, e := range list {
+			if e.Err != nil {
+				fmt.Fprintf(w, "\n- `%s`: explain failed: %v\n", clip(e.SQL, 2000), e.Err)
+			}
+		}
+		fmt.Fprintln(w)
+	}
 	fmt.Fprintln(w, "| # | total | count | max/request | rows/exec | issues | site | top steps | statement |")
 	fmt.Fprintln(w, "|---:|---:|---:|---:|---:|---|---|---|---|")
 	for i, e := range list {
 		if i == 150 {
 			break
 		}
+		issues := append([]string(nil), e.Issues...)
+		if e.Err != nil {
+			issues = append(issues, "explain failed")
+		} else if e.Skip != "" {
+			issues = append(issues, e.Skip)
+		}
 		fmt.Fprintf(w, "| %d | %s | %d | %d | %d | %s | %s | %s | `%s` |\n", i+1, ms(e.Time), e.Count, e.MaxPerReq, e.Rows/max(e.Count, 1),
-			strings.Join(e.Issues, "; "), strings.Join(keys(e.Sites, 3), " "), strings.Join(topSteps(e.Steps, 3), "; "), clip(e.SQL, 220))
+			strings.Join(issues, "; "), strings.Join(keys(e.Sites, 3), " "), strings.Join(topSteps(e.Steps, 3), "; "), clip(e.SQL, 220))
 	}
 	fmt.Fprintln(w, "\n## Plans of flagged statements")
 	n := 0
 	for _, e := range list {
-		if len(e.Issues) == 0 {
+		if len(e.Issues) == 0 || e.Err != nil || e.Skip != "" {
 			continue
 		}
 		n++
@@ -258,19 +294,22 @@ func auditWith(trace map[string]TraceRecord, w io.Writer, explainOne func(string
 		}
 		fmt.Fprintf(w, "\n### %d. %s — %s\n\nsites: %s\n\n```sql\n%s\n```\n\n```\n%s\n```\n", n, ms(e.Time), strings.Join(e.Issues, "; "), strings.Join(keys(e.Sites, 10), ", "), clip(e.SQL, 2000), strings.Join(e.Plan, "\n"))
 	}
+	if failed > 0 {
+		return fmt.Errorf("query plan audit incomplete: %d of %d statements could not be planned", failed, len(list))
+	}
 	return nil
 }
 
-func explain(ctx context.Context, db *sql.DB, query string, sizes map[string]int64, stats map[string][]int64) ([]string, []string) {
+func explain(ctx context.Context, db *sql.DB, query string, sizes map[string]int64, stats map[string][]int64) planAnalysis {
 	q := strings.TrimSpace(query)
 	upper := strings.ToUpper(q)
 	if !(strings.HasPrefix(upper, "SELECT") || strings.HasPrefix(upper, "WITH") || strings.HasPrefix(upper, "UPDATE") || strings.HasPrefix(upper, "DELETE") || strings.HasPrefix(upper, "INSERT")) {
-		return nil, nil
+		return planAnalysis{Skip: "statement type is outside the audit scope"}
 	}
 	// Parameters are bound to NULL; the plan does not depend on them.
 	rows, err := db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+q, make([]any, placeholders(q))...)
 	if err != nil {
-		return []string{"explain failed: " + err.Error()}, nil
+		return planAnalysis{Err: err}
 	}
 	defer rows.Close()
 	var plan, issues []string
@@ -284,8 +323,8 @@ func explain(ctx context.Context, db *sql.DB, query string, sizes map[string]int
 	for rows.Next() {
 		var id, parent, notused int
 		var detail string
-		if rows.Scan(&id, &parent, &notused, &detail) != nil {
-			continue
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			return planAnalysis{Err: err}
 		}
 		plan = append(plan, detail)
 		if m := scanRe.FindStringSubmatch(detail); m != nil {
@@ -318,7 +357,10 @@ func explain(ctx context.Context, db *sql.DB, query string, sizes map[string]int
 			add(strings.ToLower(detail))
 		}
 	}
-	return plan, issues
+	if err := rows.Err(); err != nil {
+		return planAnalysis{Err: err}
+	}
+	return planAnalysis{Plan: plan, Issues: issues}
 }
 
 func keys(m map[string]bool, n int) []string {
@@ -365,11 +407,22 @@ func clip(s string, n int) string {
 // placeholders counts a statement's parameters: ? and ?NNN outside string
 // literals, quoted identifiers and comments.
 func placeholders(q string) int {
-	n, numbered := 0, 0
+	n := 0
 	for i := 0; i < len(q); i++ {
 		switch c := q[i]; c {
 		case '\'', '"', '`':
 			for i++; i < len(q) && q[i] != c; i++ {
+			}
+		case '[':
+			for i++; i < len(q) && q[i] != ']'; i++ {
+			}
+		case '/':
+			if i+1 < len(q) && q[i+1] == '*' {
+				end := strings.Index(q[i+2:], "*/")
+				if end < 0 {
+					return n
+				}
+				i += end + 3
 			}
 		case '-':
 			if i+1 < len(q) && q[i+1] == '-' {
@@ -387,12 +440,12 @@ func placeholders(q string) int {
 				for _, d := range q[i+1 : j] {
 					v = v*10 + int(d-'0')
 				}
-				numbered = max(numbered, v)
+				n = max(n, v)
 				i = j - 1
 			} else {
 				n++
 			}
 		}
 	}
-	return max(n, numbered)
+	return n
 }

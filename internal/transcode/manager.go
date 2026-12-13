@@ -323,7 +323,6 @@ type Manager struct {
 	runner Runner
 	// Avoid immediately reusing a failed progressive hardware encoder on a
 	// client retry, including a retry that creates a new session.
-	httpHWFailedUntil atomic.Int64
 	// Sticky for the lifetime of this manager, keyed by release ID.
 	softwareDecodeReleases sync.Map
 	activeTranscodes       atomic.Int32
@@ -769,9 +768,11 @@ func (m *Manager) policyFor(st *hardwareState) Policy {
 	m.mu.Unlock()
 	hevcHW := false
 	if st != nil {
-		for _, e := range st.hw.Encoders {
-			if strings.HasPrefix(e, "hevc_") {
-				hevcHW = true
+		for _, device := range st.devices() {
+			for _, e := range device.hw.Encoders {
+				if strings.HasPrefix(e, "hevc_") {
+					hevcHW = true
+				}
 			}
 		}
 	}

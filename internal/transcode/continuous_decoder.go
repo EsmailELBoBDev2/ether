@@ -155,7 +155,11 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 	}
 	d.audioStart.Store(-1)
 	cmd := Command{Path: st.ffmpeg, Args: args, hardwareDevice: st.hw.Device}
-	cmd.hardwareLoad.amdUHDDecode = len(hardware.input) != 0 && amdVAAPIUHDHEVC(st.hw, r.InputVideo)
+	if len(hardware.input) != 0 {
+		cmd.hardwareBackend = st.hw.Name
+		cmd.hardwareDecodeOnly, cmd.hardwareTry = true, true
+		cmd.hardwareLoad.amdUHDDecode = amdVAAPIUHDHEVC(st.hw, r.InputVideo)
+	}
 	p, e := m.startContinuousCommand(ctx, cmd, true, sockets, nil, func(line string) {
 		if !r.Live {
 			return

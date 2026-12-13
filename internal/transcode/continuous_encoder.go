@@ -25,7 +25,8 @@ type continuousEncoder struct {
 	mu            sync.Mutex
 	child         *continuousChild
 	fatalErr      error
-	forceCPU      bool // latched for this output after a hardware failure
+	forceCPU      bool
+	gpuFailover   hardwareFailover
 	hasRTXFailure bool
 	rtxFailed     continuousRTXAttemptKey
 	req           EncoderRequest
@@ -103,27 +104,12 @@ func (e *continuousEncoder) recoverFromEncoderFailure(child **continuousChild, t
 	if !old.rtx && (!old.hardware || e.forceCPU) {
 		return err
 	}
-	message := "continuous hardware encoder exited; falling back to software"
 	if old.rtx {
 		e.recordRTXFailure(old.attemptKey)
-		message = "continuous RTX Video exited; falling back to ordinary encoder"
 	} else {
-		e.forceCPU = true
+		e.gpuFailover.reject(old.accel, "live hardware encoder failed")
 	}
-	if e.m != nil && e.m.log != nil {
-		hw := e.hardware()
-		accel := hw.hw
-		if e.forceCPU && !old.hardware {
-			accel = core.HWAccel{Name: AccelNone}
-		}
-		enc, _ := videoEncoder(e.req.Decision.VideoCodec, accel, hw.feat)
-		e.m.log.Warn(message,
-			"session", e.req.SessionID,
-			"hwaccel", accel.Name,
-			"encoder", enc,
-			"tick", tick,
-			"err", err)
-	}
+	e.m.log.Warn("continuous encoder exited; retrying", "session", e.req.SessionID, "tick", tick, "err", err)
 	old.retire()
 	// Include every fully published pair before choosing the replacement sequence.
 	e.index.refresh()

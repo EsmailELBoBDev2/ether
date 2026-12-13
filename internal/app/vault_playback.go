@@ -193,8 +193,10 @@ func (a *App) openVaultResolution(ctx context.Context, res *core.Resolution) (sr
 		}
 		if bytes.Equal(target, rec.XML) {
 			target = nil // a pack with one playable unit stays whole
-		} else if a.releaseHealth != nil && !core.IsOwnerPinnedRelease(ctx, r.ID) {
-			if err := a.releaseHealth.CheckSelectedNZB(ctx, target); err != nil {
+		} else {
+			selected := *res
+			selected.NZB = target
+			if err := a.checkReleaseResolution(ctx, &selected); err != nil {
 				return nil, err
 			}
 		}

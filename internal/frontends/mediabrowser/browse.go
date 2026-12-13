@@ -1424,7 +1424,7 @@ func (i *instance) search(w http.ResponseWriter, r *http.Request) {
 		i.replyItems(w, r, map[string]any{"SearchHints": []any{}, "TotalRecordCount": 0})
 		return
 	}
-	i.writeSearchSequence(w, r, v, token, strings.TrimSpace(terms[0]), q, true, false)
+	i.writeSearchSequence(w, r, v, token, terms[0], q, true, false)
 }
 
 func (i *instance) titleSearchHints(r *http.Request, titles []frontend.Title) []any {

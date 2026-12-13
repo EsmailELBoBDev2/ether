@@ -57,6 +57,7 @@ func (i *instance) writeSearchSequence(w http.ResponseWriter, r *http.Request, v
 func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, term string, q frontend.ItemQuery, hints, personsEndpoint bool) (searchSequencePage, error) {
 	var page searchSequencePage
 	start, end := paging.Bounds(maxPageOffset+maxPageSize, q.Offset, q.Limit)
+	term = strings.TrimSpace(term)
 	if term == "" {
 		return page, nil
 	}

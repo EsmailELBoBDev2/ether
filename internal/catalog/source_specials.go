@@ -30,9 +30,9 @@ const effectiveSpecialsCTE = `
  effective_specials AS (
  SELECT u.show_key,u.provider,u.order_kind,u.key,u.season_key,u.released_ts,
  CASE WHEN u.occupied THEN
-   u.canonical_max + ROW_NUMBER() OVER (PARTITION BY u.show_key,u.provider,u.order_kind,u.occupied ORDER BY u.key)
-   + COALESCE((SELECT MAX(p.episode)-u.canonical_max FROM catalog_order_episodes p
-     WHERE p.show_key=u.show_key AND p.provider=u.provider AND p.order_kind=u.order_kind AND p.season=0 AND p.episode>u.canonical_max),0)
+   COALESCE((SELECT MAX(p.episode) FROM catalog_order_episodes p
+     WHERE p.show_key=u.show_key AND p.provider=u.provider AND p.order_kind=u.order_kind AND p.season=0 AND p.episode>u.canonical_max),u.canonical_max)
+   + ROW_NUMBER() OVER (PARTITION BY u.show_key,u.provider,u.order_kind,u.occupied ORDER BY u.key)
  ELSE u.episode END AS episode
  FROM unmatched_specials u
  )`

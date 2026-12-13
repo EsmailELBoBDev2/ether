@@ -8,7 +8,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
-	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -896,8 +895,15 @@ func (c *Catalog) Children(ctx context.Context, key core.RatingKey) ([]core.Titl
 			if len(seasons) == 0 && canFallbackCanonical && orderSourceUnavailable() {
 				break
 			}
+			retained, err := c.retainedSpecialCount(ctx, show.Key, order)
+			if err != nil {
+				return nil, err
+			}
 			out := make([]core.Title, 0, len(seasons))
 			for _, season := range seasons {
+				if season.Season == 0 && retained > 0 {
+					season.EpisodeCount = max(season.EpisodeCount, 0) + retained
+				}
 				t := orderedSeasonTitle(show, order, season)
 				if ((t.Released.IsZero() || t.IsReleased(c.now())) && (season.EpisodeCount != 0 || show.ManualType == "show")) || c.hasPinnedChild(ctx, &t) {
 					if show.ManualType == "show" {
@@ -910,6 +916,7 @@ func (c *Catalog) Children(ctx context.Context, key core.RatingKey) ([]core.Titl
 				if special, err := c.loadByKey(ctx, core.SeasonKey(show.IDs.TMDB, 0)); err == nil && c.visibleTitle(&special.t) {
 					t := special.t
 					t.ParentKey, t.EpisodeOrder = show.Key, order
+					t.ChildCount, t.LeafCount = retained, retained
 					out = append([]core.Title{t}, out...)
 				} else if err != nil && !errors.Is(err, core.ErrNotFound) {
 					return nil, err
@@ -940,12 +947,12 @@ func (c *Catalog) Children(ctx context.Context, key core.RatingKey) ([]core.Titl
 						}
 						return nil, err
 					}
-					page, err := c.orderedEpisodePage(ctx, show, order, selected.Season, 0, max(selected.EpisodeCount+256, 1024), false)
+					page, err := c.orderedEpisodePage(ctx, show, order, selected.Season, 0, allOrderedEpisodes, false)
 					return page.Items, err
 				}
 			}
 			if parent != nil && parent.Season == 0 && order.Source != core.MetadataTMDB && !key.Allocated() {
-				page, err := c.orderedEpisodePage(ctx, show, order, 0, 0, math.MaxInt32, false)
+				page, err := c.orderedEpisodePage(ctx, show, order, 0, 0, allOrderedEpisodes, false)
 				return page.Items, err
 			}
 			if fallbackSeason {
@@ -1025,7 +1032,7 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 				}
 			}
 			if !seasonFailed {
-				page, err := c.orderedEpisodePage(ctx, show, order, -1, 0, math.MaxInt32, false)
+				page, err := c.orderedEpisodePage(ctx, show, order, -1, 0, allOrderedEpisodes, false)
 				return page.Items, err
 			}
 		}

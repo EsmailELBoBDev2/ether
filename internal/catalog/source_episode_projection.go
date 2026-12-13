@@ -251,6 +251,8 @@ func (c *Catalog) ProjectEpisodeTitles(ctx context.Context, titles []core.Title)
 					e.AirDate = t.EpisodeAirDate
 					applyEpisodeCoordinate(t, e)
 					t.SeasonTitle = name
+				} else if isSeason == 3 {
+					t.ChildCount, t.LeafCount = count, count
 				} else if isSeason == 1 {
 					t.Season, t.SeasonTitle, t.Title, t.Summary, t.PosterPath = e.Season, name, name, summary, poster
 					t.ChildCount, t.LeafCount, t.Released = max(count, 0), max(count, 0), e.AirDate
@@ -279,7 +281,7 @@ func (c *Catalog) ProjectEpisodeTitles(ctx context.Context, titles []core.Title)
 						t.Runtime = time.Duration(runtime) * time.Minute
 					}
 				}
-				if isSeason != 1 {
+				if isSeason == 0 || isSeason == 2 {
 					switch {
 					case completeSum > 0:
 						t.ShowEpisodeCount = max(t.ShowEpisodeCount, completeSum, maxAbs, t.AbsoluteEpisode)
@@ -312,6 +314,10 @@ func episodeProjectionQuery(values string) string {
   WHERE e.key=x.key AND x.provider<>'tmdb' AND e.type IN ('episode','season') AND e.season=0
  ),
  ` + effectiveSpecialsCTE + `,
+ special_counts AS (
+  SELECT show_key,provider,order_kind,season_key,COUNT(*) AS retained
+  FROM effective_specials GROUP BY show_key,provider,order_kind,season_key
+ ),
  order_shows AS (
   SELECT DISTINCT e.show_key,x.provider,x.order_kind FROM chosen x CROSS JOIN catalog_order_episodes e WHERE e.episode_key=x.key AND e.provider=x.provider AND e.order_kind=x.order_kind
   UNION
@@ -341,8 +347,16 @@ func episodeProjectionQuery(values string) string {
  LEFT JOIN catalog_title_overrides r ON r.key=t.key AND r.field='runtimeMinutes'
  WHERE e.episode_key=x.key AND e.provider=x.provider AND e.order_kind=x.order_kind
  UNION ALL
- SELECT s.season_key,s.season,0,0,s.air_date,s.season_key,s.title,s.summary,s.poster,s.episode_count,1,'','','',0,s.provider_id,0,0,0,0
- FROM chosen x CROSS JOIN catalog_order_seasons s WHERE s.season_key=x.key AND s.provider=x.provider AND s.order_kind=x.order_kind
+ SELECT s.season_key,s.season,0,0,s.air_date,s.season_key,s.title,s.summary,s.poster,
+ CASE WHEN s.episode_count<0 THEN 0 ELSE s.episode_count END + COALESCE(m.retained,0),1,'','','',0,s.provider_id,0,0,0,0
+ FROM chosen x CROSS JOIN catalog_order_seasons s
+ LEFT JOIN special_counts m ON s.season=0 AND m.show_key=s.show_key AND m.provider=s.provider AND m.order_kind=s.order_kind
+ WHERE s.season_key=x.key AND s.provider=x.provider AND s.order_kind=x.order_kind
+ UNION ALL
+ SELECT m.season_key,0,0,0,'',m.season_key,'','','',m.retained,3,'','','',0,'',0,0,0,0
+ FROM chosen x CROSS JOIN special_counts m
+ WHERE m.season_key=x.key AND m.provider=x.provider AND m.order_kind=x.order_kind
+ AND NOT EXISTS (SELECT 1 FROM catalog_order_seasons s WHERE s.show_key=m.show_key AND s.provider=m.provider AND s.order_kind=m.order_kind AND s.season=0)
  UNION ALL
  SELECT m.key,0,m.episode,0,'',
  m.season_key,COALESCE(s.title,e.season_title),'','',0,2,'','','',0,'',0,0,COALESCE(ot.complete_sum,0),COALESCE(ot.max_abs,0)
@@ -417,6 +431,9 @@ func (c *Catalog) orderSeasonByKey(ctx context.Context, show core.RatingKey, ord
 	return season, err
 }
 
+// A complete list uses the actual filtered total as its page size.
+const allOrderedEpisodes = 0
+
 func (c *Catalog) orderedEpisodePage(ctx context.Context, show *core.Title, order core.EpisodeOrder, season, offset, limit int, scheduled bool) (core.Page, error) {
 	out := core.Page{Items: []core.Title{}}
 	now := c.now()
@@ -440,6 +457,9 @@ func (c *Catalog) orderedEpisodePage(ctx context.Context, show *core.Title, orde
 	}
 	if offset >= out.Total {
 		return out, nil
+	}
+	if limit == allOrderedEpisodes {
+		limit = out.Total - offset
 	}
 	args = append(args, limit, offset)
 	items, err := c.scanTitleKeys(ctx, scope+`SELECT `+prefixedCols("t")+q+` ORDER BY e.season,e.episode,e.key LIMIT ? OFFSET ?`, args...)

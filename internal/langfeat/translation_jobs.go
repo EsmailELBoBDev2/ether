@@ -16,7 +16,10 @@ import (
 
 // TranslatedSubtitleLabel identifies tracks produced by the configured model.
 const TranslatedSubtitleLabel = "Translated (AI)"
-const maxTranslationJobs = 16
+const (
+	maxTranslationJobs     = 16
+	maxTranslationAttempts = 3
+)
 
 type translationJobs struct {
 	mu     sync.Mutex
@@ -42,6 +45,7 @@ type translationInput struct {
 	Language string
 	Source   string
 	Text     string
+	Attempts int `json:",omitempty"`
 }
 
 func (s *Service) initTranslationJobs() {
@@ -61,9 +65,8 @@ func (s *Service) initTranslationJobs() {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
-		raw, err := os.ReadFile(path)
-		var in translationInput
-		if err == nil && json.Unmarshal(raw, &in) == nil {
+		in, err := readTranslationInput(path)
+		if err == nil && in.Attempts < maxTranslationAttempts {
 			s.startTranslation(path, in)
 		}
 	}
@@ -97,6 +100,11 @@ func (s *Service) waitTranslation(ctx context.Context, user *core.User, title *c
 			j.mu.Unlock()
 			return core.StreamInfo{}, core.ErrNotAvailable
 		}
+		// Picking the track again retries the saved source, even if its
+		// playback session has ended.
+		if saved, err := readTranslationInput(path); err == nil {
+			in.Source, in.Text = saved.Source, saved.Text
+		}
 		if err := saveTranslationInput(path, in); err != nil {
 			j.mu.Unlock()
 			return core.StreamInfo{}, err
@@ -112,15 +120,29 @@ func (s *Service) waitTranslation(ctx context.Context, user *core.User, title *c
 	}
 }
 
+func readTranslationInput(path string) (translationInput, error) {
+	var in translationInput
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return in, err
+	}
+	err = json.Unmarshal(raw, &in)
+	return in, err
+}
+
 func saveTranslationInput(path string, in translationInput) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	return writeJSON(path, in, 0o700, 0o600)
+}
+
+func writeJSON(path string, value any, dirMode, fileMode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), dirMode); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(in)
+	raw, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	return atomicfile.Write(path, raw, 0o600)
+	return atomicfile.Write(path, raw, fileMode)
 }
 
 // startTranslation requires jobs.mu, or a service that has yet to be published.
@@ -134,7 +156,7 @@ func (s *Service) startTranslation(path string, in translationInput) *translatio
 		job.st, job.err = s.runTranslation(j.ctx, path, in)
 		j.mu.Lock()
 		defer j.mu.Unlock()
-		if j.ctx.Err() == nil {
+		if job.err == nil {
 			_ = os.Remove(path)
 		}
 		delete(j.active, path)
@@ -155,7 +177,11 @@ func (s *Service) runTranslation(ctx context.Context, path string, in translatio
 	if !g.SubtitleTranslate || !g.TextReady {
 		return core.StreamInfo{}, core.ErrNotAvailable
 	}
+	in.Attempts++
 	if in.Text == "" {
+		if err := saveTranslationInput(path, in); err != nil {
+			return core.StreamInfo{}, err
+		}
 		in.Source, in.Text, _ = s.o.Subtitles.SourceText(in.Title.Key, in.Language)
 		if in.Text == "" && s.o.SourceText != nil {
 			var err error
@@ -167,9 +193,9 @@ func (s *Service) runTranslation(ctx context.Context, path string, in translatio
 		if strings.TrimSpace(in.Text) == "" {
 			return core.StreamInfo{}, errors.New("this title has no subtitle track to translate yet")
 		}
-		if err := saveTranslationInput(path, in); err != nil {
-			return core.StreamInfo{}, err
-		}
+	}
+	if err := saveTranslationInput(path, in); err != nil {
+		return core.StreamInfo{}, err
 	}
 	out, err := s.translateText(ctx, in.Source, in.Language, in.Text)
 	if err != nil {

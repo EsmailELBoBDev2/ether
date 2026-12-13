@@ -406,29 +406,50 @@ func translateCues(ctx context.Context, tr func(context.Context, string, string)
 		}
 		payload, _ := json.Marshal(lines)
 		user := fmt.Sprintf("Translate into %s. Source language: %s.\n%s", to, from, payload)
-		raw, err := tr(ctx, system, user)
-		if err != nil {
-			return nil, err
-		}
 		var parsed []string
-		if json.Unmarshal(extractJSON(raw), &parsed) != nil || len(parsed) != len(lines) {
-			var wrapped struct {
-				Lines []string `json:"lines"`
+		var replyErr error
+		for range 2 {
+			raw, err := tr(ctx, system, user)
+			if err != nil {
+				return nil, err
 			}
-			if json.Unmarshal(extractJSON(raw), &wrapped) != nil || len(wrapped.Lines) != len(lines) {
-				return nil, fmt.Errorf("translation returned %d lines, want %d", len(parsed), len(lines))
+			parsed, replyErr = decodeCueReply(raw, len(lines))
+			if replyErr == nil {
+				break
 			}
-			parsed = wrapped.Lines
+		}
+		if replyErr != nil {
+			return nil, replyErr
 		}
 		for k, line := range parsed {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				line = lines[k]
-			}
 			out[i+k].Text = line
 		}
 	}
 	return out, nil
+}
+
+func decodeCueReply(raw string, want int) ([]string, error) {
+	data := extractJSON(raw)
+	var lines []string
+	if err := json.Unmarshal(data, &lines); err != nil {
+		var wrapped struct {
+			Lines []string `json:"lines"`
+		}
+		if err := json.Unmarshal(data, &wrapped); err != nil {
+			return nil, errors.New("the language model did not return subtitle lines")
+		}
+		lines = wrapped.Lines
+	}
+	if len(lines) != want {
+		return nil, fmt.Errorf("translation returned %d lines, want %d", len(lines), want)
+	}
+	for i := range lines {
+		lines[i] = strings.TrimSpace(lines[i])
+		if lines[i] == "" {
+			return nil, errors.New("the language model left subtitle lines blank")
+		}
+	}
+	return lines, nil
 }
 
 func extractJSON(s string) []byte {

@@ -108,6 +108,64 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	if *source == "" {
 		return 2, fmt.Errorf("-source is required")
 	}
+	var names []string
+	if *only != "" {
+		names = strings.Split(*only, ",")
+	}
+	cs := perfharness.Only(perfharness.Clients(), names)
+	selectedClients := cs
+	if *stepNames != "" {
+		cs = perfharness.OnlySteps(cs, strings.Split(*stepNames, ","))
+	}
+	if *casesFile != "" {
+		b, err := os.ReadFile(*casesFile)
+		if err != nil {
+			return 2, err
+		}
+		var cases []struct {
+			Name string `json:"name"`
+			Path string `json:"path"`
+		}
+		if err := json.Unmarshal(b, &cases); err != nil {
+			return 2, err
+		}
+		if len(cases) > 100 {
+			return 2, fmt.Errorf("too many Plex cases")
+		}
+		valid := regexp.MustCompile(`^/(?:library/metadata/[0-9]+|hubs/metadata/[0-9]+/postplay)$`)
+		// Custom cases are explicit selections and can be used on their own.
+		if len(cases) > 0 {
+			hasPlex := false
+			for _, c := range cs {
+				hasPlex = hasPlex || c.Surface == "plex"
+			}
+			if !hasPlex {
+				for _, c := range selectedClients {
+					if c.Surface == "plex" {
+						c.Steps = nil
+						cs = append(cs, c)
+					}
+				}
+			}
+		}
+		for _, c := range cases {
+			if c.Name == "" || len(c.Name) > 80 || !valid.MatchString(c.Path) {
+				return 2, fmt.Errorf("invalid Plex case")
+			}
+			path := c.Path
+			if strings.HasPrefix(path, "/library/") {
+				path += "?includeExtras=1&includeRelated=1&includeOnDeck=1&includeChapters=1&includeGuids=1&includeMarkers=1&includeConcerts=1&includePreferences=1&includeReviews=1&asyncAugmentMetadata=1"
+			}
+			for i := range cs {
+				if cs[i].Surface == "plex" {
+					cs[i].Steps = append(cs[i].Steps, perfharness.Step{Name: c.Name, Class: "detail", Path: path})
+				}
+			}
+		}
+	}
+	if len(cs) == 0 {
+		return 2, fmt.Errorf("no replay steps selected")
+	}
 	dir := *out
 	if dir == "" {
 		var err error
@@ -160,45 +218,6 @@ func runReal(ctx context.Context, args []string) (int, error) {
 		}
 		pgCopied = time.Since(start)
 		log("copied in %s", pgCopied.Round(time.Millisecond))
-	}
-	var names []string
-	if *only != "" {
-		names = strings.Split(*only, ",")
-	}
-	cs := perfharness.Only(perfharness.Clients(), names)
-	if *stepNames != "" {
-		cs = perfharness.OnlySteps(cs, strings.Split(*stepNames, ","))
-	}
-	if *casesFile != "" {
-		b, err := os.ReadFile(*casesFile)
-		if err != nil {
-			return 2, err
-		}
-		var cases []struct {
-			Name string `json:"name"`
-			Path string `json:"path"`
-		}
-		if err := json.Unmarshal(b, &cases); err != nil {
-			return 2, err
-		}
-		if len(cases) > 100 {
-			return 2, fmt.Errorf("too many Plex cases")
-		}
-		valid := regexp.MustCompile(`^/(?:library/metadata/[0-9]+|hubs/metadata/[0-9]+/postplay)$`)
-		for _, c := range cases {
-			if c.Name == "" || len(c.Name) > 80 || !valid.MatchString(c.Path) {
-				return 2, fmt.Errorf("invalid Plex case")
-			}
-			path := c.Path
-			if strings.HasPrefix(path, "/library/") {
-				path += "?includeExtras=1&includeRelated=1&includeOnDeck=1&includeChapters=1&includeGuids=1&includeMarkers=1&includeConcerts=1&includePreferences=1&includeReviews=1&asyncAugmentMetadata=1"
-			}
-			for i := range cs {
-				if cs[i].Surface == "plex" {
-					cs[i].Steps = append(cs[i].Steps, perfharness.Step{Name: c.Name, Class: "detail", Path: path})
-				}
-			}
-		}
 	}
 	trace := filepath.Join(dir, "trace.jsonl")
 	log("starting server on 127.0.0.1:%d (outbound network blocked)", *port)
@@ -268,6 +287,9 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 2, err
 	}
+	if ctx.Err() != nil {
+		meta = append(meta, "Incomplete replay: "+ctx.Err().Error())
+	}
 	failed := perfharness.WriteReport(report, "Ether performance — real data", meta, rows)
 	report.Close()
 	if b, err := json.MarshalIndent(r.Results(), "", " "); err == nil {
@@ -290,7 +312,7 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	log("report: %s", filepath.Join(dir, "report.md"))
 	log("audit:  %s", filepath.Join(dir, "audit.md"))
 	log("%d endpoints over budget or failing", failed)
-	if *strict && failed > 0 {
+	if *strict && (failed > 0 || ctx.Err() != nil) {
 		return 1, nil
 	}
 	return 0, nil

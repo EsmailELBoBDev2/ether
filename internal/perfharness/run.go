@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -46,16 +47,56 @@ type Result struct {
 	// Set when the runner measures (Measure): the bytes on the wire, the
 	// body's size gzipped at the default level, and the server's CPU time
 	// and block IO while it answered.
-	WireBytes  int           `json:"wireBytes,omitempty"`
-	GzipBytes  int           `json:"gzipBytes,omitempty"`
-	CPU        time.Duration `json:"cpu,omitempty"`
-	ReadBytes  int64         `json:"readBytes,omitempty"`
-	WriteBytes int64         `json:"writeBytes,omitempty"`
-	Probed     bool          `json:"probed,omitempty"`
+	WireBytes  int              `json:"wireBytes,omitempty"`
+	GzipBytes  int              `json:"gzipBytes,omitempty"`
+	CPU        time.Duration    `json:"cpu,omitempty"`
+	ReadBytes  int64            `json:"readBytes,omitempty"`
+	WriteBytes int64            `json:"writeBytes,omitempty"`
+	Probed     bool             `json:"probed,omitempty"`
+	Counters   resourceCounters `json:"counters,omitempty"`
 	// Items and TotalSize are a Plex MediaContainer's size and totalSize
 	// (measure mode), so an empty page is not mistaken for a fast one.
 	Items     int `json:"items,omitempty"`
 	TotalSize int `json:"totalSize,omitempty"`
+}
+
+func (r Result) measuredCounters() resourceCounters {
+	if r.Counters == 0 && r.Probed {
+		return allCounters // legacy result with no per-counter coverage
+	}
+	return r.Counters
+}
+
+// outcome is the replay verdict shared by route coverage and both reports.
+type requestOutcome struct {
+	attempted, statusMatch bool
+	failure                string
+}
+
+func (r Result) outcome() requestOutcome {
+	if r.Skipped != "" && r.Err == "" {
+		return requestOutcome{}
+	}
+	match := r.Status >= 200 && r.Status < 300
+	if r.ExpectedStatus != 0 {
+		match = r.Status == r.ExpectedStatus
+	}
+	failure := r.Err
+	if failure == "" && !match {
+		switch {
+		case r.Status == 0:
+			failure = "no HTTP response"
+		case r.ExpectedStatus != 0:
+			failure = fmt.Sprintf("HTTP %d, expected %d", r.Status, r.ExpectedStatus)
+		default:
+			failure = fmt.Sprintf("HTTP %d", r.Status)
+		}
+	}
+	return requestOutcome{attempted: true, statusMatch: match, failure: failure}
+}
+
+func (o requestOutcome) success() bool {
+	return o.attempted && o.statusMatch && o.failure == ""
 }
 
 // requestTimeout caps one replayed request; a path that scales with the
@@ -294,19 +335,46 @@ func (r *Runner) do(ctx context.Context, phase string, c Client, s *session, st 
 	buf, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	res.Dur = time.Since(start)
-	if probe != nil && probeErr == nil {
-		if after, err := probe.Sample(); err == nil {
-			d := after.Sub(before)
-			res.CPU, res.ReadBytes, res.WriteBytes, res.Probed = d.CPU, d.ReadBytes, d.WriteBytes, true
+	if probe != nil && before.counters(probeErr) != 0 {
+		after, err := probe.Sample()
+		d := after.Sub(before)
+		res.Counters = d.valid & before.counters(probeErr) & after.counters(err)
+		res.Probed = res.Counters != 0
+		if res.Counters&counterCPU != 0 {
+			res.CPU = d.CPU
+		}
+		if res.Counters&counterRead != 0 {
+			res.ReadBytes = d.ReadBytes
+		}
+		if res.Counters&counterWrite != 0 {
+			res.WriteBytes = d.WriteBytes
 		}
 	}
-	if measure && err == nil {
+	res.Status = resp.StatusCode
+	if measure {
 		res.WireBytes = len(buf)
-		if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
-			if zr, zerr := gzip.NewReader(bytes.NewReader(buf)); zerr == nil {
-				buf, err = io.ReadAll(zr)
-			}
+	}
+	// An observed stream may end at the requested deadline.
+	streamWindowEnded := st.Stream != 0 && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == context.DeadlineExceeded && resp.StatusCode == http.StatusOK
+	bodyComplete := err == nil
+	if err == nil && measure && strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
+		zr, decodeErr := gzip.NewReader(bytes.NewReader(buf))
+		if decodeErr == nil {
+			buf, decodeErr = io.ReadAll(zr)
+			zr.Close()
 		}
+		if decodeErr != nil {
+			res.Err = "could not decode gzip: " + decodeErr.Error()
+			r.record(res)
+			return
+		}
+	}
+	if err != nil && !streamWindowEnded {
+		res.Err = err.Error()
+		r.record(res)
+		return
+	}
+	if measure && bodyComplete {
 		res.GzipBytes = gzipSize(buf)
 		var mc struct {
 			MediaContainer struct {
@@ -318,25 +386,28 @@ func (r *Runner) do(ctx context.Context, phase string, c Client, s *session, st 
 			res.Items, res.TotalSize = mc.MediaContainer.Size, mc.MediaContainer.TotalSize
 		}
 	}
-	res.Status, res.Bytes = resp.StatusCode, len(buf)
+	res.Bytes = len(buf)
 	if st.Accept != nil && !st.Accept(buf) {
 		res.Err = "protocol rejected the request"
 	}
-	if err == nil {
+	if bodyComplete {
 		res.BodySHA = fmt.Sprintf("%x", sha256.Sum256(buf))
 	}
-	if err != nil && !(st.Stream != 0 && ctx.Err() == context.DeadlineExceeded && resp.StatusCode == http.StatusOK) {
-		res.Err = err.Error()
-	} else if resp.StatusCode >= 400 && resp.StatusCode != st.ExpectedStatus && st.Class != classPlayback {
-		res.Err = strings.TrimSpace(string(bytes.ToValidUTF8(buf[:min(len(buf), 160)], nil)))
+	if verdict := res.outcome(); res.Err == "" && !verdict.success() {
+		res.Err = verdict.failure
+		if detail := strings.TrimSpace(string(bytes.ToValidUTF8(buf[:min(len(buf), 160)], nil))); detail != "" && resp.StatusCode >= 400 {
+			res.Err += ": " + detail
+		}
 	}
-	if st.Class == classBrowse && resp.StatusCode < 300 {
-		res.RenderedItems = renderedTitles(buf)
-	}
-	if st.Discover != nil && resp.StatusCode < 300 {
-		r.mu.Lock()
-		st.Discover(s.vars, buf)
-		r.mu.Unlock()
+	if res.outcome().success() && bodyComplete && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if st.Class == classBrowse {
+			res.RenderedItems = renderedTitles(buf)
+		}
+		if st.Discover != nil {
+			r.mu.Lock()
+			st.Discover(s.vars, buf)
+			r.mu.Unlock()
+		}
 	}
 	r.saveBody(res, buf)
 	r.record(res)

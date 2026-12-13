@@ -614,6 +614,7 @@ type LocalClientRow struct {
 	QueriesMin int64         `json:"queriesMin"`
 	QueriesMax int64         `json:"queriesMax"`
 	DBTimeP50  time.Duration `json:"dbTimeP50"`
+	Samples    int           `json:"samples"`
 	P50        time.Duration `json:"p50"`
 	P95        time.Duration `json:"p95"`
 	Results    int           `json:"results"` // items the last call returned
@@ -713,7 +714,7 @@ func LocalGateFailures(scales []LocalScaleReport) []string {
 			continue
 		}
 		if sc.WriteScan.P95 > time.Duration(localGateWriteFactor*float64(sc.WriteIdle.P95))+localGateWriteSlack {
-			out = append(out, fmt.Sprintf("writes during the %d-file scan wait behind it (p95 %s idle -> %s during scan)", sc.Files, sc.WriteIdle.P95, sc.WriteScan.P95))
+			out = append(out, fmt.Sprintf("writes during the %d-file scan wait behind it (p95 %s idle -> %s during scan)", sc.Files, durationSample(sc.WriteIdle.P95, sc.WriteIdle.Writes), durationSample(sc.WriteScan.P95, sc.WriteScan.Writes)))
 		}
 	}
 	return out
@@ -974,12 +975,13 @@ func measureLocalClients(ctx context.Context, svc *localmedia.Service, iteration
 			qctx, stats := store.WithQueryStats(ctx)
 			start := time.Now()
 			n, err := op.run(qctx)
-			durs = append(durs, time.Since(start))
-			dbDurs = append(dbDurs, stats.DBTime())
+			dur := time.Since(start)
 			if err != nil {
 				row.Results = 0
 				break
 			}
+			durs = append(durs, dur)
+			dbDurs = append(dbDurs, stats.DBTime())
 			row.Results = n
 			row.RowsMax = max(row.RowsMax, stats.Rows())
 			row.QueriesMax = max(row.QueriesMax, stats.Queries())
@@ -996,6 +998,7 @@ func measureLocalClients(ctx context.Context, svc *localmedia.Service, iteration
 		if row.QueriesMin < 0 {
 			row.QueriesMin = 0
 		}
+		row.Samples = len(durs)
 		row.P50, row.P95 = percentile50(durs), percentile95(durs)
 		row.DBTimeP50 = percentile50(dbDurs)
 		out = append(out, row)
@@ -1183,7 +1186,7 @@ func WriteLocalBenchReport(w io.Writer, rep *LocalBenchReport) {
 		for _, r := range s.Clients {
 			fmt.Fprintf(w, "| %d | %s | %d–%d | %d–%d | %s | %s | %s | %d |\n", s.Files, r.Name,
 				r.RowsMin, r.RowsMax, r.QueriesMin, r.QueriesMax,
-				r.DBTimeP50.Round(time.Microsecond), r.P50.Round(time.Microsecond), r.P95.Round(time.Microsecond), r.Results)
+				durationSample(r.DBTimeP50.Round(time.Microsecond), r.Samples), durationSample(r.P50.Round(time.Microsecond), r.Samples), durationSample(r.P95.Round(time.Microsecond), r.Samples), r.Results)
 		}
 	}
 	fmt.Fprintln(w)

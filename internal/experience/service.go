@@ -2386,12 +2386,8 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 	return core.Page{Items: all[start:end], Total: total, TotalExact: q.IndexedOnly && exact}, nil
 }
 
-// searchWindowMin is the smallest candidate window a search reads.
-const searchWindowMin = 100
-
 func (s *Service) Search(ctx context.Context, viewer *core.Viewer, device core.Device, query string, q frontend.ItemQuery) (frontend.SearchPage, error) {
-	// Title and plugin lookups use the local response budget. Descriptive
-	// queries have their own bounded wait.
+	// Title, plugin and descriptive lookups use the local response budget.
 	ctx = core.WithLocalResponse(ctx)
 	page, _, err := s.search(ctx, viewer, device, query, q, false)
 	return page, err
@@ -2422,9 +2418,25 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 		}
 	}()
 	if !s.requestedTypesServable(ctx, v, q) {
-		return frontend.SearchPage{}, false, nil
+		return searchWindowPage(query, nil, q, false, true), false, nil
 	}
 
+	if q.Limit <= 0 {
+		q.Limit = 50
+	}
+	var scope core.Library
+	var scopeType core.MediaType
+	if q.SearchView != "" {
+		scope, scopeType, err = s.browseLibraryScope(ctx, v, q.SearchView)
+		if err != nil {
+			return frontend.SearchPage{}, false, err
+		}
+		if scope.IsPluginBacked() {
+			sub := s.sanitizePluginLibraryQuery(ctx, scope, q)
+			return s.searchPluginLibraryPage(ctx, v, scope, query, sub)
+		}
+		ctx = s.withArrLibraryScope(ctx, v, q.SearchView)
+	}
 	var types []core.MediaType
 	show := false
 	seenType := make(map[core.MediaType]bool)
@@ -2477,6 +2489,9 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	if show {
 		types = append(types, core.TypeSeason, core.TypeEpisode)
 	}
+	if q.SearchView != "" && scopeType != "" {
+		types = slices.DeleteFunc(types, func(typ core.MediaType) bool { return !searchScopeType(scopeType, typ) })
+	}
 	// Apply the requested media types before the catalogue chooses and
 	// hydrates its candidate window. Filtering only afterwards wastes that
 	// window on other libraries and can crowd out valid results.
@@ -2489,22 +2504,12 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 		}
 		types = filtered
 	}
-	offset := max(q.Offset, 0)
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 50
-	}
-	if offset >= 1000 {
-		return frontend.SearchPage{Continuation: frontend.ContinuationUnknown}, false, nil
-	}
-	_, end := paging.Bounds(1000, offset, limit)
-	// The candidate window grows with the page asked for, so a first page
-	// of search results does not load and hydrate a thousand titles.
-	window := min(max(2*end, searchWindowMin), 1000)
-	if core.SearchLocalOnly(ctx) && core.IsShortSearch(query) && q.Sort == "" && v.IsOwner {
-		// Type-ahead keeps four pages of rank keys. Reserve one extra
-		// page for gaps before the frontend's final visibility pass.
-		window = min(window, end+frontend.TypeAheadMaxCards)
+	window := searchWindowLimit
+	if core.SearchLocalOnly(ctx) && core.SearchSummaryFacts(ctx) {
+		window = 100 // The local typeahead generation reserves a few extra candidates.
+		if core.IsShortSearch(query) && q.Sort == "" && v.IsOwner {
+			window = 5 * frontend.TypeAheadMaxCards
+		}
 	}
 	// The window is ranked and filtered here, so the catalogue returns it
 	// as rows with the facts the filters read; only the page is read in full.
@@ -2514,8 +2519,8 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 		findCtx = core.WithSearchCandidates(ctx, cand)
 	}
 	// Silo's catalogue requests carry no submitted-search signal. Give a
-	// longer first-page query a small provider allowance on a cold miss.
-	if s.d.Protocol == "silo" && offset == 0 && !core.IsShortSearch(query) {
+	// longer query a small provider allowance on a cold miss.
+	if s.d.Protocol == "silo" && !core.IsShortSearch(query) {
 		findCtx = core.WithColdSearch(findCtx)
 	}
 	// Plugin libraries are searched alongside the catalogue, never after
@@ -2529,7 +2534,9 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	)
 	go func() {
 		defer close(pluginDone)
-		pluginHits, pluginBest, pluginErr = s.pluginSearchItems(ctx, v, query, q, window)
+		if q.SearchView == "" {
+			pluginHits, pluginBest, pluginErr = s.pluginSearchItems(ctx, v, query, q, window)
+		}
 	}()
 	var items []core.Title
 	if len(types) > 0 {
@@ -2559,6 +2566,12 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	if pluginErr != nil {
 		return frontend.SearchPage{}, false, pluginErr
 	}
+	if q.SearchView != "" {
+		items, err = s.searchScopeItems(ctx, v, scope, items)
+		if err != nil {
+			return frontend.SearchPage{}, false, err
+		}
+	}
 	confident := pluginBest >= pluginNamedScore || namesTitle(query, items)
 	var aiItems []core.Title
 	if ds, ok := s.d.Search.Vibe.Source.(core.DescriptiveSearcher); ok && s.d.Protocol != "vela" && !unified {
@@ -2571,7 +2584,7 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 		} else {
 			search := s.d.Search
 			search.gate = s.ensureSearchGate()
-			_, aiRaw, handled, err := search.resolveDescriptive(ctx, v, query, types, false)
+			_, aiRaw, handled, err := search.resolveDescriptive(ctx, v, query, types, false, false)
 			if err != nil {
 				return frontend.SearchPage{}, false, err
 			}
@@ -2598,6 +2611,20 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 		if err != nil {
 			return frontend.SearchPage{}, false, err
 		}
+		if q.SearchView != "" {
+			items = slices.DeleteFunc(items, func(t core.Title) bool { return !searchScopeType(scopeType, t.Type) })
+			items, err = s.searchScopeItems(ctx, v, scope, items)
+			if err != nil {
+				return frontend.SearchPage{}, false, err
+			}
+		}
+	}
+	if q.SearchView != "" {
+		aiItems = slices.DeleteFunc(aiItems, func(t core.Title) bool { return !searchScopeType(scopeType, t.Type) })
+		aiItems, err = s.searchScopeItems(ctx, v, scope, aiItems)
+		if err != nil {
+			return frontend.SearchPage{}, false, err
+		}
 	}
 	items = mergeKeywordSearch(query, items, pluginHits)
 	aiItems = s.GlobalSearchTitles(ctx, aiItems)
@@ -2620,13 +2647,11 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 		}
 		items = mergeAIAndKeyword(aiItems, items)
 	}
-	start := min(offset, len(items))
-	stop := min(end, len(items))
-	continuation := frontend.ContinuationUnknown
-	if len(items) > end {
-		continuation = frontend.ContinuationMore
+	if len(items) > window {
+		items = items[:window]
 	}
-	page := items[start:stop]
+	result := searchWindowPage(query, items, q, pending.Pending(), false)
+	page := result.Page.Items
 	// A summary search (Stremio) shows the rows as they are.
 	if cand != nil && !core.SearchSummaryFacts(ctx) && len(page) > 0 {
 		hasPlugin := false
@@ -2664,7 +2689,8 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 			page = merged
 		}
 	}
-	return frontend.SearchPage{Page: core.Page{Items: page, Total: len(items)}, TotalExact: false, Continuation: continuation, Pending: pending.Pending()}, confident, nil
+	result.Page.Items = page
+	return result, confident, nil
 }
 
 // searchCandidates is the candidate window a search asks the catalogue for

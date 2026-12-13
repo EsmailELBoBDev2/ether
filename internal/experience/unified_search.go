@@ -103,11 +103,15 @@ func namesExactTitle(query string, items []core.Title) bool {
 		return false
 	}
 	for _, t := range items {
-		if name == strings.Join(foldWords(t.Title), "") || name == strings.Join(foldWords(t.OriginalTitle), "") {
+		if matchesExactTitle(name, t) {
 			return true
 		}
 	}
 	return false
+}
+
+func matchesExactTitle(name string, t core.Title) bool {
+	return name != "" && (name == strings.Join(foldWords(t.Title), "") || name == strings.Join(foldWords(t.OriginalTitle), ""))
 }
 
 func foldWords(s string) []string { return core.FoldSearchWords(s) }

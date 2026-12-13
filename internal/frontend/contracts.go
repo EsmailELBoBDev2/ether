@@ -636,7 +636,17 @@ const (
 	ContinuationUnknown   Continuation = "unknown"
 )
 
+// SearchRank is an authorized match in the bounded search order.
+type SearchRank struct {
+	Key        core.RatingKey
+	ExactTitle bool
+}
+
 type SearchPage struct {
+	// Rank lists the bounded matches in order, before the page is hydrated.
+	// Page.Total counts this window. TotalExact is true when the source also
+	// establishes the count for the entire query.
+	Rank         []SearchRank
 	Descriptive  *DescriptiveSearchStatus
 	Page         core.Page
 	TotalExact   bool

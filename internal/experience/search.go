@@ -431,7 +431,7 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 			}
 			return SearchResults{Items: keyword}, nil
 		}
-		collection, aiItems, handled, err := s.resolveDescriptive(ctx, viewer, query, types, collections)
+		collection, aiItems, handled, err := s.resolveDescriptive(ctx, viewer, query, types, collections, true)
 		if err != nil {
 			return SearchResults{}, err
 		}
@@ -521,7 +521,7 @@ func (s Search) Keyword(ctx context.Context, viewer *core.User, query string, ty
 		}
 		return keyword, nil
 	}
-	_, aiItems, handled, err := s.resolveDescriptive(ctx, viewer, query, types, false)
+	_, aiItems, handled, err := s.resolveDescriptive(ctx, viewer, query, types, false, true)
 	if err != nil {
 		return nil, err
 	}
@@ -535,7 +535,7 @@ func (s Search) Keyword(ctx context.Context, viewer *core.User, query string, ty
 	return merged, nil
 }
 
-func (s Search) resolveDescriptive(ctx context.Context, viewer *core.User, query string, types []core.MediaType, wantCollection bool) (*core.Collection, []core.Title, bool, error) {
+func (s Search) resolveDescriptive(ctx context.Context, viewer *core.User, query string, types []core.MediaType, wantCollection, wait bool) (*core.Collection, []core.Title, bool, error) {
 	ds, ok := s.Vibe.Source.(core.DescriptiveSearcher)
 	if !ok || !ds.DescriptiveSearchAvailable() {
 		return nil, nil, false, nil
@@ -577,19 +577,27 @@ func (s Search) resolveDescriptive(ctx context.Context, viewer *core.User, query
 	}
 
 	baseCtx := core.WithCatalogViewer(fullSearch(ctx), viewer)
-	bound := s.WaitBound
-	if bound <= 0 {
-		bound = DescriptiveSearchWaitBound
-	}
-	waitCtx, cancelWait := context.WithTimeout(baseCtx, bound)
-	stop := context.AfterFunc(slotCtx, cancelWait)
-	result, _ := ds.DescribeSearch(waitCtx, viewer, query, true)
-	stop()
-	waitExpired := waitCtx.Err() != nil
-	cancelWait()
-	if waitExpired && slotCtx.Err() == nil && ctx.Err() == nil {
-		// Read any partial answer. The job can finish in the background.
+	var result core.DescriptiveResult
+	if !wait {
 		result, _ = ds.DescribeSearch(baseCtx, viewer, query, false)
+		if result.State == "pending" || result.State == "partial" || result.State == "busy" {
+			core.SearchPendingFrom(ctx).Mark()
+		}
+	} else {
+		bound := s.WaitBound
+		if bound <= 0 {
+			bound = DescriptiveSearchWaitBound
+		}
+		waitCtx, cancelWait := context.WithTimeout(baseCtx, bound)
+		stop := context.AfterFunc(slotCtx, cancelWait)
+		result, _ = ds.DescribeSearch(waitCtx, viewer, query, true)
+		stop()
+		waitExpired := waitCtx.Err() != nil
+		cancelWait()
+		if waitExpired && slotCtx.Err() == nil && ctx.Err() == nil {
+			// Read any partial answer. The job can finish in the background.
+			result, _ = ds.DescribeSearch(baseCtx, viewer, query, false)
+		}
 	}
 	if ctrl != nil && (slotCtx.Err() != nil || core.SearchWasSuperseded(ctx)) {
 		ctrl.CancelDescribeSearch(viewer, query)

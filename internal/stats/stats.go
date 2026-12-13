@@ -730,19 +730,24 @@ type Play struct {
 	ReleaseName     string  `json:"releaseName,omitempty"`
 }
 
+// A feature can show an initial picture and end without playback advancing.
+const historyFailedStart = `(start_failed=1 OR (ended<>0 AND played=1 AND channel_id='' AND watched_ms=0 AND completed=0))`
+
 func (s *Service) History(ctx context.Context, since, until time.Time, user int64, limit int) ([]Play, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
 	// Keep delivered plays and confirmed failed starts, including attempts
 	// that ended before any media arrived. List refusals as attempts.
-	where := `((attempt_ms IS NULL AND (bytes>0 OR watched_ms>0 OR completed=1 OR start_failed=1 OR error<>'')) OR (attempt_ms IS NOT NULL AND id LIKE '` + refusalRowPrefix + `%')) AND started>=? AND started<?`
+	where := `((attempt_ms IS NULL AND (bytes>0 OR watched_ms>0 OR completed=1 OR ` + historyFailedStart + ` OR error<>'')) OR (attempt_ms IS NOT NULL AND id LIKE '` + refusalRowPrefix + `%')) AND started>=? AND started<?`
 	args := []any{since.Unix(), until.Unix()}
 	if user != 0 {
 		where += ` AND user_id=?`
 		args = append(args, user)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,rating_key,username,title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,start_failed,release_id,release_name FROM stats_plays WHERE `+where+` ORDER BY started DESC LIMIT ?`, append(args, limit)...)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,rating_key,username,title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,
+		`+historyFailedStart+`,
+		release_id,release_name FROM stats_plays WHERE `+where+` ORDER BY started DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}

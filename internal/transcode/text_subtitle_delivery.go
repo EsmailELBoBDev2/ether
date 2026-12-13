@@ -3,6 +3,7 @@ package transcode
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,13 +35,14 @@ func (s *Session) ServeTextSubtitlePlaylist(w http.ResponseWriter, r *http.Reque
 		http.NotFound(w, r)
 		return
 	}
-	if s.measuredMKV {
-		if err := s.awaitLiveTarget(r.Context(), 0); err != nil {
-			http.Error(w, "subtitle timeline unavailable", http.StatusServiceUnavailable)
-			return
-		}
-	}
+	w.Header().Set("Cache-Control", "no-store")
 	s.mu.Lock()
+	if (s.measuredMKV || s.liveInput && s.total == 0) && s.liveTarget == 0 {
+		s.mu.Unlock()
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "subtitle timeline unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	lines := strings.Split(string(s.renderPlaylistLocked(0)), "\n")
 	s.mu.Unlock()
 	var body strings.Builder
@@ -59,7 +61,6 @@ func (s *Session) ServeTextSubtitlePlaylist(w http.ResponseWriter, r *http.Reque
 		body.WriteString(line + "\n")
 	}
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodHead {
 		_, _ = w.Write([]byte(body.String()))
 	}
@@ -107,10 +108,9 @@ func (s *Session) ServeTextSubtitleSegment(w http.ResponseWriter, r *http.Reques
 		http.NotFound(w, r)
 		return
 	}
-	timer := time.NewTimer(s.m.opts.segmentTimeout)
+	w.Header().Set("Cache-Control", "no-store")
+	timer := time.NewTimer(min(s.m.opts.segmentTimeout, 4*time.Second))
 	defer timer.Stop()
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
 	var from, to time.Duration
 	for {
 		s.mu.Lock()
@@ -119,7 +119,6 @@ func (s *Session) ServeTextSubtitleSegment(w http.ResponseWriter, r *http.Reques
 			http.NotFound(w, r)
 			return
 		}
-		from, to = s.segStart(n), s.segStart(n+1)
 		ready := false
 		for _, track := range s.done {
 			if track[n] {
@@ -127,20 +126,28 @@ func (s *Session) ServeTextSubtitleSegment(w http.ResponseWriter, r *http.Reques
 				break
 			}
 		}
-		if !ready {
-			s.demandSubtitleLocked(n)
-		}
-		s.mu.Unlock()
 		if ready {
+			from, to = s.segStart(n), s.segStart(n+1)
+			if s.measuredMKV && n < len(s.measuredMKVCuts) {
+				cut := s.measuredMKVCuts[n]
+				from, to = cut.start, cut.end
+			} else if s.plan == nil && s.info.Duration > from {
+				to = min(to, s.info.Duration)
+			}
+			s.mu.Unlock()
 			break
 		}
+		s.demandSubtitleLocked(n)
+		changed := s.changed
+		s.mu.Unlock()
 		select {
 		case <-r.Context().Done():
 			return
 		case <-timer.C:
-			http.Error(w, "subtitle window unavailable", 503)
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "subtitle window unavailable", http.StatusServiceUnavailable)
 			return
-		case <-tick.C:
+		case <-changed:
 		}
 	}
 	cues, err := s.TextSubtitleCues(index, from, to)
@@ -164,10 +171,16 @@ func (s *Session) ServeTextSubtitleSegment(w http.ResponseWriter, r *http.Reques
 	if ass {
 		cues = mergeRepeatedCues(cues)
 	}
+	// HLS requires each intersecting segment to carry the cue's complete
+	// timing. Keep those timestamps stable so players can identify the same
+	// cue after a boundary or seek. A cue touching only an edge belongs to
+	// the adjacent segment.
+	cues = slices.DeleteFunc(cues, func(c subtitles.Cue) bool {
+		return c.Start >= to || c.End <= from
+	})
 	body := subtitles.RenderVTT(cues)
 	body = strings.Replace(body, "WEBVTT\n", "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:"+strconv.FormatInt(offset, 10)+"\n", 1)
 	w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodHead {
 		_, _ = w.Write([]byte(body))
 	}

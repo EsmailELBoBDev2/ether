@@ -62,6 +62,7 @@ func matroskaVideoStart(path string, track uint64) (time.Duration, error) {
 func (s *Session) collectMeasuredMatroska(r *run, exited, eof bool) {
 	cr := r.chunks
 	p, err := r.readPlaylist(filepath.Join(r.spec.Dir, r.spec.Playlist), exited)
+	s.collectTextSubtitles(r)
 	if err != nil || cr.next >= len(p.entries) {
 		return
 	}

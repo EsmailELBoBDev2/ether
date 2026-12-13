@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -247,7 +248,10 @@ func (e *Engine) savePage(ctx context.Context, p core.RowPage, scope *int64) (co
 			}
 		}
 	}
-	if _, err := e.bindEtherCollections(ctx, &p); err != nil {
+	if err := e.rebindEtherOptionEdits(ctx, &p, cur, false); err != nil {
+		return p, err
+	}
+	if _, err := e.bindEtherCollections(reqmemo.With(ctx), &p); err != nil {
 		return p, err
 	}
 	p.Revision++

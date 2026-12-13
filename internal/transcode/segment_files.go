@@ -5,6 +5,14 @@ import (
 	"os"
 )
 
+// The HLS playlist folds up to two extra muxer fragments into its last URL.
+const hlsTailOverflow = 2
+
+type segmentComponent struct {
+	index int
+	path  string
+}
+
 type segmentAvailability uint8
 
 const (
@@ -16,16 +24,30 @@ const (
 
 // segmentFilesLocked resolves the cached delivery phase independently of
 // encoder scheduling. All returned files belong to one continuous timeline.
-func (s *Session) segmentFilesLocked(track, n int, method string) ([]string, segmentAvailability) {
+func (s *Session) segmentFilesLocked(track, n int, method string) ([]segmentComponent, segmentAvailability, int) {
 	done := s.done[track]
 	if !done[n] {
-		return nil, segmentPending
+		return nil, segmentPending, n
 	}
 	last := !s.isDASH() && s.total > 0 && n == s.total-1
-	if last && !s.tailSettledLocked(n) {
-		return nil, segmentFinalizing
+	tailEnd := n
+	if last {
+		for k := n + 1; k <= n+hlsTailOverflow; k++ {
+			if done[k] {
+				tailEnd = k
+			}
+		}
+		tailEnd = max(tailEnd, s.tailRepairEnd[track])
+		for k := n + 1; k <= tailEnd; k++ {
+			if !done[k] {
+				return nil, segmentPending, k
+			}
+		}
+		if !s.tailSettledLocked(track, n, tailEnd) {
+			return nil, segmentFinalizing, n
+		}
 	}
-	paths := []string{s.trackSegPath(track, n)}
+	files := []segmentComponent{{index: n, path: s.trackSegPath(track, n)}}
 	if s.emptyAliasSize() > 0 {
 		prev, served := s.mkvDelivery[track]
 		seek := !served || (prev.segment != n-1 && prev.segment != n) || (prev.segment == n && prev.seek)
@@ -39,13 +61,13 @@ func (s *Session) segmentFilesLocked(track, n int, method string) ([]string, seg
 			}
 		}
 		if seek {
-			path, ok := s.decodableMKVLocked(track, n)
-			if !ok {
+			cover := s.coveringSegLocked(track, n)
+			if cover < 0 {
 				delete(done, n)
 				_ = os.Remove(s.trackSegPath(track, n))
-				return nil, segmentRetry
+				return nil, segmentRetry, n
 			}
-			paths[0] = path
+			files[0] = segmentComponent{index: cover, path: s.trackSegPath(track, cover)}
 		}
 		if method != http.MethodHead {
 			if s.mkvDelivery == nil {
@@ -54,10 +76,8 @@ func (s *Session) segmentFilesLocked(track, n int, method string) ([]string, seg
 			s.mkvDelivery[track] = mkvDelivery{segment: n, seek: seek}
 		}
 	}
-	if last {
-		for k := n + 1; done[k]; k++ {
-			paths = append(paths, s.trackSegPath(track, k))
-		}
+	for k := n + 1; k <= tailEnd; k++ {
+		files = append(files, segmentComponent{index: k, path: s.trackSegPath(track, k)})
 	}
-	return paths, segmentReady
+	return files, segmentReady, n
 }

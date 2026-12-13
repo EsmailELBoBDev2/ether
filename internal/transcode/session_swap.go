@@ -358,6 +358,7 @@ func (s *Session) ReduceOutputBitrate(ctx context.Context, input string, limitKb
 // tracks at boundary and beyond. Readers can finish using their open files.
 func (s *Session) discardSuffixLocked(boundary int, reason string) {
 	s.stopRunForLocked(reason)
+	clear(s.tailRepairEnd)
 	for t, done := range s.done {
 		for n := range done {
 			if n >= boundary {
@@ -587,6 +588,7 @@ func (s *Session) SkipDamagedSegment(ctx context.Context, inputURL string, info 
 			}
 		}
 		s.stopRunForLocked("damaged segment skip")
+		clear(s.tailRepairEnd)
 		for t, done := range s.done {
 			for n := range done {
 				if n >= next {

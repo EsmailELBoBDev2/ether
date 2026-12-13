@@ -281,6 +281,7 @@ type sessionEncoding struct {
 // sessionDelivery owns one aspect of the session. Fields are guarded by Session.mu.
 type sessionDelivery struct {
 	completedDeliveries map[int]map[int]bool // bounded by the rolling segment window
+	tailRepairEnd       map[int]int          // last expected overflow fragment per track during tail repair
 	writingSegments     map[*segmentDeliveryEvidence]struct{}
 	done                []map[int]bool      // finished segments per track
 	inflight            map[int]int         // segment -> in-flight GETs

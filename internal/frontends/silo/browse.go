@@ -1050,10 +1050,18 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 		if e == nil {
 			versions, offers, e := i.sourceVersions(r, frontend.VersionScope{Viewer: v, Device: dev, Protocol: "silo", Caps: capability.Client}, d)
 			if e != nil {
-				if writePlaybackSourceProblem(w, e, r.Header.Get("Accept-Language")) {
+				if detailOpensSource(r.URL.Path) {
+					if !writePlaybackSourceProblem(w, e, r.Header.Get("Accept-Language")) {
+						http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+					}
 					return
 				}
-				http.Error(w, "Unavailable", 503)
+				// Catalog metadata is already authorized. Only playback
+				// needs an offer, which the client can request separately.
+				if i.host.Log != nil {
+					i.host.Log.DebugContext(r.Context(), "silo catalog item offers unavailable", "item", key, "err", e)
+				}
+				i.finishDetailResponse(w, r, v, d, fileMarkers, out)
 				return
 			}
 			items := make([]any, 0, len(versions))

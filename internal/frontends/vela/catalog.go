@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
-	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -20,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reading"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/ratings"
 )
 
 func hashJSON(v any) string { b, _ := json.Marshal(v); return hash(string(b)) }
@@ -322,9 +322,9 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 	if err != nil {
 		return nil, err
 	}
-	ratings := map[frontend.RatingKey][]frontend.RatingScore{}
+	pageScores := map[frontend.RatingKey][]frontend.RatingScore{}
 	if source, ok := i.host.Experience.(frontend.CachedRatings); ok {
-		ratings = source.PageCachedRatings(r.Context(), v, ts)
+		pageScores = source.PageCachedRatings(r.Context(), v, ts, detail)
 	}
 	showNames := i.resolveShowNames(r, v, ts, showKeys)
 	regions := i.preferredRatingRegions(r)
@@ -353,7 +353,7 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 				media["loudness"] = loudnessWire(l)
 			}
 		}
-		scores := append([]frontend.RatingScore(nil), ratings[t.Key]...)
+		scores := append([]frontend.RatingScore(nil), pageScores[t.Key]...)
 		hasTMDB := false
 		for _, score := range scores {
 			if score.Source == "tmdb" {
@@ -361,8 +361,8 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 				break
 			}
 		}
-		if !hasTMDB && t.VoteCount > 0 && t.Rating >= 0 && t.Rating <= 10 && !math.IsNaN(t.Rating) {
-			scores = append(scores, frontend.RatingScore{Source: "tmdb", Kind: "audience", Value: t.Rating, Scale: 10, Votes: int64(t.VoteCount)})
+		if catalogue := ratings.CatalogueBadge(&t); !hasTMDB && catalogue != nil {
+			scores = append(scores, frontend.RatingScore{Source: catalogue.Source, Kind: "audience", Value: catalogue.Value, Scale: catalogue.Scale, Votes: catalogue.Votes})
 		}
 		if len(scores) > 0 {
 			item["ratings"] = scores

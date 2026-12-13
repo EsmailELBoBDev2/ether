@@ -82,6 +82,7 @@ func (r discoveryRatings) Cached(ctx context.Context, t *core.Title) ([]frontend
 	if err != nil || len(badges) == 0 {
 		return nil, err
 	}
+	badges = ratings.CanonicalBadges(badges)
 	out := make([]frontend.DiscoveryRatingBadge, len(badges))
 	for i, b := range badges {
 		out[i] = frontend.DiscoveryRatingBadge{

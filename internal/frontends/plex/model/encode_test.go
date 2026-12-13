@@ -24,7 +24,7 @@ func sample() MediaContainer {
 				Title:     "Fjord Harbor",
 				Summary:   "line1\nline2",
 				Year:      1999,
-				Rating:    8.4,
+				Rating:    Ptr(8.4),
 				Index:     Ptr(0),
 				Media:     []Media{{ID: 1, Duration: 8340000, Part: []Part{{ID: 1, Key: "/library/parts/1/0/file.mkv"}}}},
 				Genre:     []Tag{{Tag: "Drama"}},

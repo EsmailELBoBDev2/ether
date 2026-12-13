@@ -490,6 +490,10 @@ func (s *Session) serveRepresentation(w http.ResponseWriter, r *http.Request, m 
 			_, err := io.Copy(completionWriter{target: target, facts: &facts}, completionReader{source: response.Body, facts: &facts})
 			if err != nil && !facts.WriteError {
 				facts.ReadError = true
+				if m.Op == "http" && response.StatusCode >= 200 && response.StatusCode < 300 && r.Context().Err() == nil {
+					// Propagate a worker's aborted stream to the viewer.
+					panic(http.ErrAbortHandler)
+				}
 			}
 		}
 	}

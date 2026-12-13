@@ -263,7 +263,14 @@ func (s *httpSession) serveProgressiveMux(w http.ResponseWriter, r *http.Request
 		want, demand = end, end
 	}
 	written, done, err = p.wait(r.Context(), want, demand)
-	if r.Context().Err() != nil || p.ctx.Err() != nil {
+	if r.Context().Err() != nil {
+		return true
+	}
+	if p.ctx.Err() != nil {
+		// Retrying lets the player open the new representation without
+		// carrying over headers or bytes from the retired mux.
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "video stream interrupted; try again", http.StatusServiceUnavailable)
 		return true
 	}
 	if done && err != nil {
@@ -320,8 +327,12 @@ func (s *httpSession) writeProgressiveMux(w http.ResponseWriter, r *http.Request
 			demand = min(demand, end)
 		}
 		written, done, err := p.wait(r.Context(), off+1, demand)
-		if r.Context().Err() != nil || p.ctx.Err() != nil {
+		if r.Context().Err() != nil {
 			return
+		}
+		if p.ctx.Err() != nil {
+			// Headers are committed. A clean EOF would look like the end of playback.
+			panic(http.ErrAbortHandler)
 		}
 		if err != nil && off >= written {
 			panic(http.ErrAbortHandler)

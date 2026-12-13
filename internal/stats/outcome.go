@@ -15,6 +15,10 @@ const (
 	failedStart       = "(start_failed=1 AND pictured=0)"
 	summaryPlayFilter = "(attempt_ms IS NULL AND NOT " + failedStart + " AND (" + confirmedDelivery + " OR " + advancedPlayback + "))"
 
+	// Experience treats a measured request that ended without a picture as
+	// a failed start even when the client supplied no explicit refusal.
+	experienceFailedStart = "(" + failedStart + " OR (ended<>0 AND measured=1 AND played=1 AND pictured=0))"
+
 	// A measured, ended title with a picture but no progress still shows
 	// the existing History stall indicator. Archive clients can deliver
 	// successfully without reporting a timeline.

@@ -197,6 +197,18 @@ func (a *App) applyArrTitleAction(ctx context.Context, body arrTitleRequest) err
 		} else {
 			err = setArrEpisodeMonitoring(ctx, row, item.ID, *body.Season, *body.Episode, *body.Monitored)
 		}
+		if errors.Is(err, collections.ErrArrSeasonEpisodes) {
+			refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			updated, refreshErr := collections.ReadArrItem(refreshCtx, row, item.ID)
+			if refreshErr == nil {
+				refreshErr = a.refreshArrItem(refreshCtx, row, item.ID, updated, title)
+			}
+			if refreshErr != nil {
+				return errors.Join(err, errors.New("Ether could not refresh the series"))
+			}
+			return err
+		}
 		if err != nil {
 			return err
 		}

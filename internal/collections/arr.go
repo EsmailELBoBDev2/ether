@@ -104,11 +104,7 @@ func readArr(ctx context.Context, a config.ArrIntegration) ([]ArrItem, error) {
 		return nil, err
 	}
 	// Reject malformed, truncated or null responses before changing membership.
-	var items []ArrItem
-	if err := json.Unmarshal(data, &items); err != nil || items == nil {
-		return nil, fmt.Errorf("%s didn't return a valid library", a.Brand())
-	}
-	return items, nil
+	return decodeArrList[ArrItem](data, fmt.Errorf("%s didn't return a valid library", a.Brand()))
 }
 
 // TestArr reads the same list as a sync and only counts entries.

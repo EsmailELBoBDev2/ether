@@ -280,7 +280,7 @@ func (s *Service) Add(ctx context.Context, c Connection, g Grab) (Job, error) {
 		job.Path = ""
 		if validID(job.ID) {
 			root := filepath.Join(row.DownloadClient.CompletedPath, row.ID)
-			_ = s.save(storageCtx, c.ID, g.Protocol, root, job)
+			_ = saveJob(storageCtx, s.DB, c.ID, g.Protocol, root, job)
 		}
 	}
 	_, statusErr := s.DB.ExecContext(storageCtx, `UPDATE arr_download_connections SET last_grab=?,grab_error=? WHERE connection_id=?`, time.Now().Unix(), job.Failure, c.ID)
@@ -320,8 +320,12 @@ func (s *Service) complete(ctx context.Context, row config.ArrIntegration, c Con
 	if err := dir.Mkdir(folder, 0o750); err != nil {
 		return errors.New("Ether could not create the release folder")
 	}
+	firstIndex, err := s.nextStreamIndex(ctx, c.ID, protocol, job.ID)
+	if err != nil {
+		return errors.New("Ether could not assign stream links")
+	}
 	for i, file := range job.Files {
-		index := strconv.Itoa(i)
+		index := strconv.Itoa(firstIndex + i)
 		uri := c.EtherURL + Prefix + c.ID + "/stream/" + job.ID + "/" + index + "?token=" + url.QueryEscape(StreamToken(c.Secret, job.ID, index))
 		name := filepath.Join(folder, streamFilename(file.Name))
 		if err := dir.MkdirAll(filepath.Dir(name), 0o750); err != nil {
@@ -354,7 +358,7 @@ func (s *Service) complete(ctx context.Context, row config.ArrIntegration, c Con
 	if err := s.Source.Pin(ctx, c.ID, job.Files); err != nil {
 		return err
 	}
-	if err := s.save(ctx, c.ID, protocol, root, *job); err != nil {
+	if err := s.saveCompleted(ctx, c.ID, protocol, root, *job, firstIndex); err != nil {
 		return errors.New("Ether could not save the completed download")
 	}
 	done = true
@@ -370,8 +374,7 @@ func (s *Service) reuseCompletedFolder(ctx context.Context, dir *os.Root, root s
 	if err != nil || existing.Path == "" || len(existing.Files) == 0 {
 		return errReleaseFolderExists
 	}
-	// A previous delete may have kept the files. Their links depend on the
-	// original order of the descriptors.
+	// A previous delete may have kept the files and their existing links.
 	for _, file := range existing.Files {
 		if _, err := dir.Stat(filepath.Join(job.ID, existing.Name, streamFilename(file.Name))); err != nil {
 			return errReleaseFolderExists
@@ -382,7 +385,7 @@ func (s *Service) reuseCompletedFolder(ctx context.Context, dir *os.Root, root s
 	if err := s.Source.Pin(ctx, c.ID, existing.Files); err != nil {
 		return err
 	}
-	if err := s.save(ctx, c.ID, protocol, root, existing); err != nil {
+	if err := saveJob(ctx, s.DB, c.ID, protocol, root, existing); err != nil {
 		return errors.New("Ether could not save the completed download")
 	}
 	*job = existing
@@ -395,14 +398,16 @@ func validID(id string) bool {
 	}) < 0
 }
 
-func (s *Service) save(ctx context.Context, conn, protocol, root string, job Job) error {
+func saveJob(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, conn, protocol, root string, job Job) error {
 	files, err := json.Marshal(job.Files)
 	if err != nil {
 		return err
 	}
 	// A failed attempt can update history, but an imported stream still
 	// needs the last known descriptors and a retained folder still needs its path.
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO arr_download_jobs(connection_id,protocol,id,name,category,path,local_root,files,failure,created)
+	_, err = db.ExecContext(ctx, `INSERT INTO arr_download_jobs(connection_id,protocol,id,name,category,path,local_root,files,failure,created)
  VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(connection_id,protocol,id) DO UPDATE SET
  name=CASE WHEN excluded.files IN ('null','[]') AND arr_download_jobs.path<>'' THEN arr_download_jobs.name ELSE excluded.name END,
  category=excluded.category,
@@ -428,23 +433,6 @@ func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 
 func (s *Service) find(ctx context.Context, conn, protocol, id string, includeRemoved bool) (Job, error) {
 	return scanJob(s.DB.QueryRowContext(ctx, jobSelect+` AND protocol=? AND id=? AND (removed=0 OR ?=1)`, conn, protocol, id, includeRemoved))
-}
-
-func (s *Service) List(ctx context.Context, c Connection, protocol string) ([]Job, error) {
-	rows, err := s.DB.QueryContext(ctx, jobSelect+` AND protocol=? AND removed=0 ORDER BY created DESC,id LIMIT 2000`, c.ID, protocol)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var jobs []Job
-	for rows.Next() {
-		job, err := scanJob(rows)
-		if err != nil {
-			return nil, err
-		}
-		jobs = append(jobs, job)
-	}
-	return jobs, rows.Err()
 }
 
 func (s *Service) Delete(ctx context.Context, c Connection, protocol string, ids []string, deleteFiles bool) error {
@@ -483,8 +471,7 @@ func (s *Service) deleteJob(ctx context.Context, c Connection, protocol, id stri
 		}
 		completedPath = ""
 	}
-	// Keep the release descriptor so a stream file already imported by
-	// Radarr/Sonarr still plays after the download entry is removed.
+	// Removed jobs disappear from history. Their stream links still resolve.
 	if _, err := s.DB.ExecContext(ctx, `UPDATE arr_download_jobs SET removed=1,path=? WHERE connection_id=? AND protocol=? AND id=?`, completedPath, c.ID, protocol, id); err != nil {
 		return err
 	}
@@ -552,16 +539,4 @@ func (s *Service) ResolveSTRM(ctx context.Context, connectionID string, u *url.U
 		return core.Release{}, core.ErrNotFound
 	}
 	return s.release(ctx, c.ID, id, n)
-}
-
-func (s *Service) release(ctx context.Context, conn, id string, index int) (core.Release, error) {
-	protocol := core.ProtocolTorrent
-	if strings.HasPrefix(id, "SABnzbd_nzo_") {
-		protocol = core.ProtocolUsenet
-	}
-	job, err := s.find(ctx, conn, protocol, id, true)
-	if err != nil || index < 0 || index >= len(job.Files) {
-		return core.Release{}, errors.New("Grabbed release not found")
-	}
-	return job.Files[index].Release, nil
 }

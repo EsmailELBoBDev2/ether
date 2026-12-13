@@ -104,11 +104,7 @@ func listArrDownloadClients(ctx context.Context, row config.ArrIntegration) ([]A
 	if err != nil {
 		return nil, err
 	}
-	var existing []ArrDownloadClient
-	if err := json.Unmarshal(data, &existing); err != nil || existing == nil {
-		return nil, errors.New("Invalid download client list")
-	}
-	return existing, nil
+	return decodeArrList[ArrDownloadClient](data, errors.New("Invalid download client list"))
 }
 
 func arrDownloadClientID(existing []ArrDownloadClient, want ArrDownloadClient, trackedID int) (int, error) {

@@ -642,6 +642,12 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 			auto := i.defaultMediaSource(r, v, token, key)
 			hadProbedStreams := auto["SupportsProbing"] == true
 			i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(d.Title.Key), version.Media)
+			name := version.Name
+			if name == "" {
+				name = autoVersionName
+			}
+			auto["Name"] = name
+			usedLabels[name] = true
 			if !hadProbedStreams && auto["SupportsProbing"] == true {
 				// The Auto slot is what the web client plays by default, so it
 				// needs the viewer's track choice as much as a named version.

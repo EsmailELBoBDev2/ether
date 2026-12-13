@@ -180,12 +180,17 @@ func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, stream
 type subtitleIndexLayout struct {
 	source                   *nativeSource
 	segmentStart, segmentEnd int64
+	firstCluster             int64
 	tracks, cues             []byte
 	targets                  map[uint64]int64
 	scale                    uint64
 }
 
 func readSubtitleIndex(ctx context.Context, src io.ReaderAt, size int64, cueLimit int) (subtitleIndexLayout, error) {
+	return readSubtitleLayout(ctx, src, size, cueLimit, false)
+}
+
+func readSubtitleLayout(ctx context.Context, src io.ReaderAt, size int64, cueLimit int, haveVideoCues bool) (subtitleIndexLayout, error) {
 	s := &nativeSource{ctx: ctx, src: src, size: size, left: nativeReadBudget + cueLimit}
 	head, err := s.read(0, int(min(size, nativeHeadBytes)))
 	if err != nil {
@@ -218,6 +223,7 @@ func readSubtitleIndex(ctx context.Context, src io.ReaderAt, size int64, cueLimi
 		return subtitleIndexLayout{}, errNoSubtitleIndex
 	}
 	var info, tracks, cues []byte
+	var firstCluster int64
 	targets := map[uint64]int64{}
 	load := func(start, stop int64, limit int64) ([]byte, error) {
 		if stop-start > limit {
@@ -231,6 +237,7 @@ func readSubtitleIndex(ctx context.Context, src io.ReaderAt, size int64, cueLimi
 			return subtitleIndexLayout{}, err
 		}
 		if id == mkvCluster {
+			firstCluster = off
 			break
 		}
 		switch id {
@@ -267,6 +274,9 @@ func readSubtitleIndex(ctx context.Context, src io.ReaderAt, size int64, cueLimi
 			continue
 		}
 		off, ok := targets[want.id]
+		if !ok && want.id == mkvCues && haveVideoCues {
+			continue
+		}
 		if !ok {
 			return subtitleIndexLayout{}, errNoSubtitleIndex
 		}
@@ -289,7 +299,7 @@ func readSubtitleIndex(ctx context.Context, src io.ReaderAt, size int64, cueLimi
 			}
 		}
 	}
-	return subtitleIndexLayout{source: s, segmentStart: segStart, segmentEnd: segEnd, tracks: tracks, cues: cues, targets: targets, scale: scale}, nil
+	return subtitleIndexLayout{source: s, segmentStart: segStart, segmentEnd: segEnd, firstCluster: firstCluster, tracks: tracks, cues: cues, targets: targets, scale: scale}, nil
 }
 
 // frameDecoding undoes a track's frame ContentEncoding: header stripping

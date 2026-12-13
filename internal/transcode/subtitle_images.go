@@ -65,12 +65,28 @@ func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track 
 							return err
 						}
 					} else {
-						raw, err := indexedPGSWindow(ctx, src, size, track, start, end, origin)
+						index, err := m.pgsIndexes.read(ctx, source, src, size, track, info)
+						if err == nil && len(index.lines) > 0 {
+							raw, err := index.indexedWindow(ctx, src, size, start, end, origin)
+							if err == nil {
+								release()
+								buf.WriteByte(1)
+								buf.Write(raw)
+								return nil
+							}
+						}
+						if index != nil && ctx.Err() == nil {
+							raw, err := index.clusterWindow(ctx, src, size, seek, end, origin)
+							if err == nil {
+								release()
+								buf.WriteByte(0)
+								buf.Write(raw)
+								return nil
+							}
+						}
 						release()
-						if err == nil {
-							buf.WriteByte(1)
-							buf.Write(raw)
-							return nil
+						if err := ctx.Err(); err != nil {
+							return err
 						}
 					}
 				}

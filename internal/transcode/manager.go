@@ -305,6 +305,7 @@ type Manager struct {
 	subtitles      subtitleCache
 	// subtitleSlotsCh bounds concurrent StreamSubtitle readers.
 	subtitleSlotsCh    chan struct{}
+	pgsIndexes         pgsIndexCache
 	pgsWindowSlotsOnce sync.Once
 	pgsWindowSlots     chan struct{}
 	subtitleSlotsOnce  sync.Once

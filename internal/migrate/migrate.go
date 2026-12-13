@@ -591,7 +591,7 @@ func (s *Service) Preview(ctx context.Context, q Request) (Plan, error) {
 		v.SourceAccountID = accountID
 		p.Viewers = append(p.Viewers, v)
 		keyMap := map[string]core.RatingKey{}
-		mapper := sourceMapper{service: s, base: base, token: token, keys: keyMap, parents: map[string]core.RatingKey{}, missing: map[string]bool{}}
+		mapper := sourceMapper{service: s, base: base, token: token, keys: keyMap, parents: map[string]core.RatingKey{}}
 		itemIdxByKey := map[core.RatingKey]int{}
 		addProgress(ctx, func(pr *PreviewProgress) { pr.Phase = "library" })
 		for _, section := range sections.Directories {

@@ -235,7 +235,7 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 		oldLibID        int64
 		oldDeclJSON     string
 		oldHash         string
-		oldFTSVersion   int
+		oldFTSVersion   int64
 		pending         string
 		schemaVer       int64
 		scheduleReindex bool
@@ -1234,7 +1234,7 @@ func (s *Service) reindexSearchIndexChunked(ctx context.Context, isPG bool, plug
 		}
 		mu := s.kindLock(pluginID, kindKey)
 		mu.Lock()
-		nextCursor, done, wrote, err := s.reindexSearchIndexOneChunkLocked(ctx, isPG, pluginID, kindKey, fallbackLibID, decl, cursor, active)
+		nextCursor, done, wrote, err := s.reindexSearchIndexOneChunkLocked(ctx, isPG, pluginID, kindKey, fallbackLibID, decl, cursor)
 		mu.Unlock()
 		if err != nil {
 			return err
@@ -1801,7 +1801,7 @@ func (s *Service) reindexKindChunked(ctx context.Context, isPG bool, pluginID, k
 		}
 		mu := s.kindLock(pluginID, kindKey)
 		mu.Lock()
-		n, nextCursor, done, wrote, err := s.reindexKindOneChunkLocked(ctx, isPG, hasFieldTally, pluginID, kindKey, fallbackLibID, decl, cursor)
+		n, nextCursor, done, wrote, err := s.reindexKindOneChunkLocked(ctx, isPG, hasFieldTally, pluginID, kindKey, fallbackLibID, decl, cursor, active)
 		mu.Unlock()
 		if errors.Is(err, errReindexSuperseded) {
 			return nil
@@ -1844,7 +1844,10 @@ func (s *Service) reindexKindChunked(ctx context.Context, isPG bool, pluginID, k
 		return err
 	}
 	if s.hasTable(ctx, dialect, "plugin_item_parent_tally") {
-		if err := s.repairKindParentTallyLocked(ctx, pluginID, kindKey, fallbackLibID, decl); err != nil {
+		if err := s.repairKindParentTallyLocked(ctx, pluginID, kindKey, fallbackLibID, decl, active); err != nil {
+			if errors.Is(err, errReindexSuperseded) {
+				return nil
+			}
 			return err
 		}
 	}

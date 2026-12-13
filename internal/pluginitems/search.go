@@ -3,7 +3,6 @@ package pluginitems
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"math"
 	"slices"
 	"strconv"
@@ -144,7 +143,7 @@ func (s *Service) pageSearch(ctx context.Context, q SearchQuery, limit int, orde
 		if err != nil || cursor.Sort != "search:"+order.column || cursor.Desc != order.desc ||
 			cursor.ItemRef != q.Query || cursor.StrVal != strconv.FormatInt(int64(q.LibraryID), 10) ||
 			cursor.IntVal <= 0 || cursor.IntVal > int64(math.MaxInt-offset-limit) {
-			return BrowsePage{}, errors.New("Invalid page cursor")
+			return BrowsePage{}, errInvalidPageCursor
 		}
 		offset += int(cursor.IntVal)
 	}

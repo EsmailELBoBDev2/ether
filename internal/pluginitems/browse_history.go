@@ -40,7 +40,7 @@ func (s *Service) browseLastViewed(
 			return BrowsePage{}, err
 		}
 		if !cur.matchesSort("last_viewed_at", desc, true) {
-			return BrowsePage{}, fmt.Errorf("Invalid page cursor")
+			return BrowsePage{}, errInvalidPageCursor
 		}
 	}
 

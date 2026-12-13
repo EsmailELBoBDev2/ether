@@ -37,7 +37,11 @@ type Recording struct {
 
 // SaveRecording inserts or replaces a recording.
 func (s *Store) SaveRecording(ctx context.Context, r *Recording) error {
-	now := s.now().UTC()
+	return saveRecording(ctx, s.db, s.now(), r)
+}
+
+func saveRecording(ctx context.Context, db execer, now time.Time, r *Recording) error {
+	now = now.UTC()
 	if r.ID == "" {
 		r.ID = newID()
 	}
@@ -49,7 +53,7 @@ func (s *Store) SaveRecording(ctx context.Context, r *Recording) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO livetv_dvr_recordings(id,user_id,job_id,rule_id,match_key,path,status,size_bytes,duration_ms,protect,data,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err = db.ExecContext(ctx, `INSERT INTO livetv_dvr_recordings(id,user_id,job_id,rule_id,match_key,path,status,size_bytes,duration_ms,protect,data,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET path=excluded.path,status=excluded.status,size_bytes=excluded.size_bytes,duration_ms=excluded.duration_ms,data=excluded.data,updated_ms=excluded.updated_ms`,
 		r.ID, r.UserID, r.JobID, r.RuleID, r.MatchKey, r.Path, string(r.Status), r.SizeBytes, r.DurationMS, boolInt(r.Protect), string(data), r.Created.UnixMilli(), now.UnixMilli())
 	return err
@@ -217,7 +221,11 @@ func (s *Store) Totals(ctx context.Context, userID int64) (RecordingTotals, erro
 
 // DeleteRecording removes the row. The caller deletes the file.
 func (s *Store) DeleteRecording(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM livetv_dvr_recordings WHERE id=?`, id)
+	return deleteRecording(ctx, s.db, id)
+}
+
+func deleteRecording(ctx context.Context, db execer, id string) error {
+	res, err := db.ExecContext(ctx, `DELETE FROM livetv_dvr_recordings WHERE id=?`, id)
 	if err != nil {
 		return err
 	}
@@ -233,7 +241,7 @@ func (s *Store) DeleteRecording(ctx context.Context, id string) error {
 func (s *Store) AcquireLease(ctx context.Context, jobID, holder string, until time.Time) (bool, error) {
 	now := s.now().UnixMilli()
 	res, err := s.db.ExecContext(ctx, `INSERT INTO livetv_dvr_leases(job_id,holder,until_ms) VALUES(?,?,?)
-ON CONFLICT(job_id) DO UPDATE SET holder=excluded.holder,until_ms=excluded.until_ms WHERE livetv_dvr_leases.holder=excluded.holder OR livetv_dvr_leases.until_ms<=?`, jobID, holder, until.UnixMilli(), now)
+ON CONFLICT(job_id) DO UPDATE SET holder=excluded.holder,until_ms=excluded.until_ms,generation='' WHERE (livetv_dvr_leases.holder=excluded.holder AND livetv_dvr_leases.generation='') OR livetv_dvr_leases.until_ms<=?`, jobID, holder, until.UnixMilli(), now)
 	if err != nil {
 		return false, err
 	}
@@ -242,7 +250,7 @@ ON CONFLICT(job_id) DO UPDATE SET holder=excluded.holder,until_ms=excluded.until
 }
 
 func (s *Store) ReleaseLease(ctx context.Context, jobID, holder string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM livetv_dvr_leases WHERE job_id=? AND holder=?`, jobID, holder)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM livetv_dvr_leases WHERE job_id=? AND holder=? AND generation=''`, jobID, holder)
 	return err
 }
 

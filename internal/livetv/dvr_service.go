@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -193,96 +194,88 @@ func (d *dvrRuntime) startDue(ctx context.Context) {
 	}
 	sort.SliceStable(jobs, func(i, j int) bool { return jobs[i].Priority > jobs[j].Priority })
 	for _, j := range jobs {
-		start, end := j.Window()
-		if start.After(now.Add(dvrStartEarly)) {
-			continue
+		start, _ := j.Window()
+		if !start.After(now.Add(dvrStartEarly)) {
+			d.startJob(ctx, j.ID)
+		}
+	}
+}
+
+// leaseJob reloads the job after claiming it so every scheduling decision
+// uses the window that belongs to the current attempt.
+func (d *dvrRuntime) leaseJob(ctx context.Context, id string) (dvr.Job, time.Time, time.Time, dvr.Lease, error) {
+	lease, err := d.store.ClaimLease(ctx, id, d.holder, dvrLeaseFor)
+	if err != nil {
+		return dvr.Job{}, time.Time{}, time.Time{}, dvr.Lease{}, err
+	}
+	job, err := d.store.Job(ctx, id)
+	if err != nil {
+		_ = d.store.ReleaseClaim(context.WithoutCancel(ctx), lease)
+		return dvr.Job{}, time.Time{}, time.Time{}, dvr.Lease{}, err
+	}
+	start, end := job.Window()
+	return job, start, end, lease, nil
+}
+
+func (d *dvrRuntime) startJob(ctx context.Context, id string) {
+	// Register before claiming so a concurrent local cancellation sees
+	// the recorder while the job is being reloaded.
+	d.mu.Lock()
+	if d.active[id] != nil {
+		d.mu.Unlock()
+		return
+	}
+	rec := &dvrRecorder{d: d}
+	d.active[id] = rec
+	d.mu.Unlock()
+
+	job, start, end, lease, err := d.leaseJob(ctx, id)
+	done := func() {
+		if lease.Generation != "" {
+			_ = d.store.ReleaseClaim(context.WithoutCancel(ctx), lease)
 		}
 		d.mu.Lock()
-		_, running := d.active[j.ID]
-		if running {
-			d.mu.Unlock()
-			continue
-		}
-		if !end.After(now) {
-			d.mu.Unlock()
-			// Missed entirely, or left recording by a node that stopped.
-			d.finishOrphan(ctx, j)
-			continue
-		}
-		// Register before acquiring the DB lease so a concurrent local cancel
-		// always sees the active recorder instead of reporting another node.
-		rec := &dvrRecorder{d: d, job: j, userID: j.UserID}
-		d.active[j.ID] = rec
+		delete(d.active, id)
 		d.mu.Unlock()
-		drop := func() {
-			d.mu.Lock()
-			delete(d.active, j.ID)
-			d.mu.Unlock()
-		}
-		ok, err := d.store.AcquireLease(ctx, j.ID, d.holder, now.Add(dvrLeaseFor))
-		if err != nil || !ok {
-			drop()
-			continue
-		}
-		fresh, err := d.store.Job(ctx, j.ID)
-		if err != nil || (!fresh.Status.Pending() && fresh.Status != dvr.JobRecording) {
-			_ = d.store.ReleaseLease(context.WithoutCancel(ctx), j.ID, d.holder)
-			drop()
-			continue
-		}
-		start, end = fresh.Window()
-		if start.After(now.Add(dvrStartEarly)) || !end.After(now) {
-			_ = d.store.ReleaseLease(context.WithoutCancel(ctx), j.ID, d.holder)
-			drop()
-			continue
-		}
-		if fresh.Status.Pending() && fresh.RuleID != "" {
-			rule, err := d.store.Rule(ctx, fresh.RuleID)
-			if err != nil || !rule.Enabled || !rule.Eligible(fresh.Programme, d.planner.Location) {
-				_ = d.store.ReleaseLease(context.WithoutCancel(ctx), j.ID, d.holder)
-				drop()
-				continue
+	}
+	if err != nil || (!job.Status.Pending() && job.Status != dvr.JobRecording) {
+		done()
+		return
+	}
+
+	rec.job, rec.lease, rec.end = job, lease, end
+	d.mu.Lock()
+	rec.userID = job.UserID
+	d.mu.Unlock()
+	now := d.s.o.Now()
+	switch {
+	case rec.stopRequested():
+		rec.cancelBeforeStart(context.WithoutCancel(ctx))
+	case !end.After(now):
+		rec.finishOrphan(ctx)
+	case start.After(now.Add(dvrStartEarly)):
+		// The window moved. A later scheduling pass will pick it up.
+	default:
+		if job.Status.Pending() && job.RuleID != "" {
+			rule, err := d.store.Rule(ctx, job.RuleID)
+			if err != nil || !rule.Enabled || !rule.Eligible(job.Programme, d.planner.Location) {
+				break
 			}
-		}
-		rec.job = fresh
-		rec.userID = fresh.UserID
-		if rec.stopRequested() {
-			rec.cancelBeforeStart(context.WithoutCancel(ctx))
-			_ = d.store.ReleaseLease(context.WithoutCancel(ctx), j.ID, d.holder)
-			drop()
-			continue
 		}
 		d.s.wg.Add(1)
 		go func() {
 			defer d.s.wg.Done()
+			defer done()
 			rec.run(ctx)
-			_ = d.store.ReleaseLease(context.WithoutCancel(ctx), j.ID, d.holder)
-			drop()
 		}()
+		return
 	}
+	done()
 }
 
-// finishOrphan closes a job whose window ended without a recorder here: a
-// job that never started fails; a job another process was recording keeps
-// what it wrote.
-func (d *dvrRuntime) finishOrphan(ctx context.Context, j dvr.Job) {
-	ok, err := d.store.AcquireLease(ctx, j.ID, d.holder, d.s.o.Now().Add(dvrLeaseFor))
-	if err != nil || !ok {
-		return
-	}
-	defer d.store.ReleaseLease(context.WithoutCancel(ctx), j.ID, d.holder)
-	j, err = d.store.Job(ctx, j.ID)
-	if err != nil || (!j.Status.Pending() && j.Status != dvr.JobRecording) {
-		return
-	}
-	rec := &dvrRecorder{d: d, job: j}
-	if _, err := d.store.RecordingForJob(ctx, j.ID); err == nil {
-		rec.finishInterrupted(ctx)
-		return
-	} else if !errors.Is(err, core.ErrNotFound) {
-		return
-	}
-	rec.fail(ctx, "the server was stopped when this recording was due")
+// finishOrphan closes an expired job, keeping any media already written.
+func (r *dvrRecorder) finishOrphan(ctx context.Context) {
+	r.finishOrFail(ctx, "the server was stopped when this recording was due")
 }
 
 // stop ends a running job early. It reports whether the job was recording
@@ -302,8 +295,12 @@ func (d *dvrRuntime) stop(id string) bool {
 // user's channel access, parental rules and stream limit.
 func (s *Service) dvrUser(ctx context.Context, id int64) (*core.User, error) {
 	if s.o.InputUser != nil {
-		if u, err := s.o.InputUser(ctx); err == nil && u != nil && u.ID == id {
+		u, err := s.o.InputUser(ctx)
+		if err == nil && u != nil && u.ID == id {
 			return u, nil
+		}
+		if err != nil && s.o.Users == nil {
+			return nil, fmt.Errorf("could not look up the recording account: %w", err)
 		}
 	}
 	if s.o.Users == nil {
@@ -311,7 +308,7 @@ func (s *Service) dvrUser(ctx context.Context, id int64) (*core.User, error) {
 	}
 	users, err := s.o.Users.Users(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("could not list recording accounts: %w", err)
 	}
 	for _, u := range users {
 		if u.ID == id {

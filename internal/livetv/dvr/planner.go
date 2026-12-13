@@ -148,6 +148,9 @@ AND status IN ('scheduled','conflict','recording') LIMIT 1`, j.UserID, j.Program
 	kept := plan.Update[:0]
 	for i := range plan.Update {
 		j := &plan.Update[i]
+		if err := s.lockJobLease(ctx, tx, j.ID); err != nil {
+			return err
+		}
 		var status string
 		if err := tx.QueryRowContext(ctx, `SELECT status FROM livetv_dvr_jobs WHERE id=?`, j.ID).Scan(&status); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -158,7 +161,7 @@ AND status IN ('scheduled','conflict','recording') LIMIT 1`, j.UserID, j.Program
 		if st := JobStatus(status); !st.Pending() && st != JobSkipped {
 			continue
 		}
-		if err := updateJob(ctx, tx, now, j, true, JobStatus(status)); err != nil {
+		if err := updateJob(ctx, tx, s.now(), j, true, JobStatus(status)); err != nil {
 			if errors.Is(err, core.ErrNotFound) {
 				continue
 			}

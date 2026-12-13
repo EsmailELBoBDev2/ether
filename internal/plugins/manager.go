@@ -1192,21 +1192,18 @@ func (m *Manager) recoverHealth(ctx context.Context, pluginID string) {
 		m.failing = map[string]bool{}
 	}
 	failing, known := m.failing[pluginID]
-	m.healthMu.Unlock()
-	if known && !failing {
-		return
-	}
 	if !known {
 		h, err := m.store.health(ctx, pluginID)
 		if err != nil {
+			m.healthMu.Unlock()
 			return
 		}
-		m.healthMu.Lock()
-		m.failing[pluginID] = h.Status == "error"
-		m.healthMu.Unlock()
-		if h.Status != "error" {
-			return
-		}
+		failing = h.Status == "error" || (h.Status != "disabled" && (len(h.Failures) > 0 || !h.NextRetry.IsZero()))
+		m.failing[pluginID] = failing
+	}
+	m.healthMu.Unlock()
+	if !failing {
+		return
 	}
 	m.recordOK(ctx, pluginID)
 }
@@ -1579,7 +1576,7 @@ func (m *Manager) recordOK(ctx context.Context, pluginID string) {
 	m.healthMu.Lock()
 	defer m.healthMu.Unlock()
 	h, err := m.store.health(ctx, pluginID)
-	if err != nil {
+	if err != nil || h.Status == "disabled" {
 		return
 	}
 	wasDegraded := h.Status == "error" || h.Status == "attention"
@@ -1589,6 +1586,7 @@ func (m *Manager) recordOK(ctx context.Context, pluginID string) {
 	// A successful call is recovery: failures must be consecutive to count
 	// toward auto-disable, and the backoff restarts from its base.
 	h.Failures = nil
+	h.NextRetry = time.Time{}
 	_ = m.store.putHealth(ctx, pluginID, h)
 	if m.failing == nil {
 		m.failing = map[string]bool{}
@@ -1670,12 +1668,19 @@ func (m *Manager) SetEnabled(ctx context.Context, id string, enabled bool) error
 		return err
 	}
 	if enabled {
+		m.healthMu.Lock()
 		h, _ := m.store.health(ctx, id)
 		h.Failures = nil
+		h.NextRetry = time.Time{}
 		if h.Status == "disabled" {
 			h.Status, h.Reason = "ok", ""
 		}
 		_ = m.store.putHealth(ctx, id, h)
+		if m.failing == nil {
+			m.failing = map[string]bool{}
+		}
+		m.failing[id] = h.Status == "error"
+		m.healthMu.Unlock()
 	} else {
 		m.closeRuntime(id)
 	}

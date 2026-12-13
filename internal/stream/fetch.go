@@ -1057,7 +1057,7 @@ func (e *Engine) normalize(pf *postedFile, i int, data []byte, part core.Article
 		} else if part.FileSize == 0 {
 			seg.untrustedMeta = true
 		} else {
-			seg.rangeExact = part.Part == i+1 && part.Total >= part.Part && part.FileSize >= part.End
+			seg.rangeExact = part.Part == i+1 && (part.Total == 0 || part.Total >= part.Part) && part.FileSize >= part.End
 		}
 	} else {
 		// No multipart range header: trust the index estimate.

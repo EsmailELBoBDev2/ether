@@ -299,7 +299,7 @@ func (e *Engine) selectArticleCheckFiles(ctx context.Context, rel *release) ([]*
 	var payload []*postedFile
 	var payloadBytes int64
 	var nonPar2 []*postedFile
-	for _, pf := range rel.files {
+	for _, pf := range rel.postings {
 		if pf.numSlots() == 0 {
 			continue
 		}
@@ -318,7 +318,7 @@ func (e *Engine) selectArticleCheckFiles(ctx context.Context, rel *release) ([]*
 	}
 
 	b := &builder{e: e, rel: rel, prio: healthPriority(ctx)}
-	cands := b.candidates(rel.files)
+	cands := b.candidates(rel.postings)
 	if len(cands) > 0 && len(cands[0].files) > 0 && (payloadBytes == 0 || cands[0].bytes*2 >= payloadBytes) {
 		missingVols := 0
 		if cands[0].set != nil {
@@ -330,7 +330,7 @@ func (e *Engine) selectArticleCheckFiles(ctx context.Context, rel *release) ([]*
 		}
 		return cands[0].files, sets, missingVols
 	}
-	selected := rel.files
+	selected := rel.postings
 	if len(payload) > 0 {
 		selected = payload
 	} else if len(nonPar2) > 0 {

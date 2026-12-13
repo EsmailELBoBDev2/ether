@@ -104,13 +104,13 @@ func (e *Engine) warmRepair(r *release, releaseID string) {
 		defer r.repairMu.Unlock()
 		ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
 		defer cancel()
-		e.prepareRepair(ctx, r, core.PriorityReadahead, fetchOpts{cacheID: releaseID, noRepair: true})
+		e.prepareRepair(ctx, r, core.PriorityReadahead, fetchOpts{cacheID: releaseID, noRepair: true}, false)
 	})
 }
 
 // prepareRepair reads bounded metadata. Small recovery probes may choose
 // summary equations in advance. Caller holds r.repairMu.
-func (e *Engine) prepareRepair(ctx context.Context, r *release, prio core.Priority, fo fetchOpts) *repairSession {
+func (e *Engine) prepareRepair(ctx context.Context, r *release, prio core.Priority, fo fetchOpts, verifyReposts bool) *repairSession {
 	if r.repair != nil {
 		return r.repair
 	}
@@ -136,17 +136,46 @@ func (e *Engine) prepareRepair(ctx context.Context, r *release, prio core.Priori
 	usedFiles := map[*postedFile]bool{}
 	probed := map[*postedFile]bool{}
 	identified := map[*postedFile]*par2.File{}
+	repostProbes := max(1, e.opts.MaxProbes)
 	for _, b := range layout.Blocks {
 		if files[b.File.ID] != nil {
 			continue
 		}
 		var match *postedFile
+		var namesakes []*postedFile
 		for _, pf := range r.files {
 			if pf.Name() == b.File.BaseName() {
-				if match != nil {
-					return nil
+				namesakes = append(namesakes, pf)
+			}
+		}
+		switch len(namesakes) {
+		case 0:
+			// Obfuscated-name lookup below.
+		case 1:
+			match = namesakes[0]
+		default:
+			// Layout compatibility only establishes which articles can be
+			// tried as fallbacks. Verify the representative against PAR2 before
+			// binding a repeated name, and defer these reads until repair is needed.
+			if !verifyReposts {
+				return nil
+			}
+			seen := make(map[*postedFile]bool)
+			for _, pf := range namesakes {
+				rep := r.files[r.postingReps[pf.idx]]
+				if seen[rep] {
+					continue
 				}
-				match = pf
+				seen[rep] = true
+				if e.matchRepairRepost(ctx, r, rep, b.File, prio, fo, &repostProbes) {
+					if match != nil {
+						return nil
+					}
+					match = rep
+				}
+			}
+			if match == nil {
+				return nil
 			}
 		}
 		if match == nil {
@@ -254,6 +283,30 @@ func (e *Engine) prepareRepair(ctx context.Context, r *release, prio core.Priori
 	}
 	r.repair = s
 	return s
+}
+
+// matchRepairRepost checks a namesake against PAR2 using a bounded number of
+// contiguous, exactly placed articles. The yEnc size rules out short namesakes
+// that happen to share the beginning of the file.
+func (e *Engine) matchRepairRepost(ctx context.Context, r *release, pf *postedFile, file *par2.File, prio core.Priority, fo fetchOpts, probes *int) bool {
+	if file.Length <= 0 || (pf.SizeKnown() && pf.Size() != file.Length) {
+		return false
+	}
+	want := min(file.Length, par2.Hash16kSize)
+	prefix := make([]byte, 0, want)
+	for i := 0; int64(len(prefix)) < want; i++ {
+		if *probes == 0 || i >= pf.numSlots() || ctx.Err() != nil {
+			return false
+		}
+		*probes -= 1
+		seg, err := e.segmentRaw(ctx, r, pf, i, prio, fo)
+		if err != nil || !seg.rangeExact || seg.begin != int64(len(prefix)) || seg.fileSize != file.Length {
+			return false
+		}
+		prefix = append(prefix, seg.data[:min(int64(len(seg.data)), want-int64(len(prefix)))]...)
+	}
+	_, err := file.Verify(prefix, file.Length)
+	return err == nil
 }
 
 // Observation never blocks a live reader behind an active reconstruction.
@@ -389,7 +442,7 @@ func (e *Engine) repairArticle(parent context.Context, r *release, pf *postedFil
 	if fo.repairValid != nil && !fo.repairValid() {
 		return nil, false
 	}
-	s := e.prepareRepair(ctx, r, prio, fo)
+	s := e.prepareRepair(ctx, r, prio, fo, true)
 	if s == nil {
 		return nil, false
 	}
@@ -787,7 +840,7 @@ func (e *Engine) InitRepair(ctx context.Context, releaseID string, nzbData []byt
 	defer e.release(r)
 	r.repairMu.Lock()
 	defer r.repairMu.Unlock()
-	if e.prepareRepair(ctx, r, core.PriorityReadahead, fetchOpts{cacheID: releaseID, noRepair: true}) == nil {
+	if e.prepareRepair(ctx, r, core.PriorityReadahead, fetchOpts{cacheID: releaseID, noRepair: true}, true) == nil {
 		return fmt.Errorf("repair metadata unavailable")
 	}
 	return nil

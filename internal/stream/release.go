@@ -34,6 +34,8 @@ type release struct {
 	digest        string
 	doc           *nzb.NZB
 	files         []*postedFile
+	postings      []*postedFile        // one representative per compatible layout, in file order
+	postingReps   []int                // original file index to representative index
 	targetFiles   map[*postedFile]bool // resolver-selected episode view, when opening from the vault
 	checkNames    map[string]*postedFile
 	checkArchives map[*postedFile]*articleCheckArchive
@@ -67,6 +69,9 @@ type release struct {
 
 // Keep corrected slots outside the legacy listed and grown slot ranges.
 func initialSegmentBase(doc *nzb.NZB) int {
+	if doc.MetaValue(nzb.MetaCorrectedSegmentNumbers) != "" {
+		return 1 << 35
+	}
 	if doc.MetaValue(nzb.MetaCorrectedPartCounts) != "" {
 		return 1 << 34
 	}
@@ -75,11 +80,15 @@ func initialSegmentBase(doc *nzb.NZB) int {
 
 func newRelease(e *Engine, digest string, doc *nzb.NZB) *release {
 	r := &release{e: e, digest: digest, doc: doc, planGate: make(chan struct{}, 1)}
+	r.postingReps = nzb.RepostRepresentatives(doc.Files)
 	base := initialSegmentBase(doc)
 	for i, f := range doc.Files {
 		pf := newPostedFile(i, f, base, r.partSize.Load)
 		base += pf.numSlots() + 1
 		r.files = append(r.files, pf)
+		if r.postingReps[i] == i {
+			r.postings = append(r.postings, pf)
+		}
 	}
 	r.indexArticleCheckFiles()
 	return r

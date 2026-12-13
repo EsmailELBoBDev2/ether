@@ -65,5 +65,5 @@ func (s *Session) confirmAlias(track, n int, seq uint64, seek bool) {
 	if s.mkvDelivery == nil {
 		s.mkvDelivery = make(map[int]mkvDelivery)
 	}
-	s.mkvDelivery[track] = mkvDelivery{segment: n, seek: seek, seq: seq}
+	s.mkvDelivery[track] = mkvDelivery{segment: n, seek: seek, seq: seq, reset: n == InitSegment}
 }

@@ -44,12 +44,12 @@ func TestDASHPartialSegmentUnblocksPausedEncoder(t *testing.T) {
 				}
 				s.beginFetchLocked(0, 22)
 				// Model an older outstanding request with the original paused playhead.
-				s.lastReq = 0
+				s.hasFetchHead = false
 			}
 			s.mu.Lock()
 			s.beginFetchLocked(tc.requested, 26)
 			s.throttleLocked()
-			got, paused := s.lastReq, p.isPaused()
+			got, paused := s.encoderPlayheadLocked(), p.isPaused()
 			s.mu.Unlock()
 			want := 26
 			if tc.wantPaused {
@@ -165,12 +165,12 @@ func TestDASHOlderMissingTrackCancellationReleasesPlayhead(t *testing.T) {
 	s.inflightTracks = map[int]map[int]int{22: {0: 1}}
 	s.beginFetchLocked(0, 26)
 	s.throttleLocked()
-	if s.lastReq != 0 || !p.isPaused() {
+	if s.encoderPlayheadLocked() != 0 || !p.isPaused() {
 		t.Fatal("abandoned the older missing video")
 	}
 	s.endFetchLocked(0, 22)
 	s.throttleLocked()
-	if s.lastReq != 26 || p.isPaused() {
+	if s.encoderPlayheadLocked() != 26 || p.isPaused() {
 		t.Fatal("cancelled older fetch still blocked recovery")
 	}
 }

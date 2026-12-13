@@ -1,10 +1,12 @@
 package backup
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/atomicfile"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/atomicfile"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -85,6 +88,9 @@ type Pending struct {
 	Moved     []string `json:"moved,omitempty"`
 	Installed []string `json:"installed,omitempty"`
 	Step      string   `json:"step,omitempty"`
+	// VaultRoot is the destination of any pack replacements saved in the
+	// rollback folder. Keep it even if startup changes the settings.
+	VaultRoot string `json:"vaultRoot,omitempty"`
 	// Applied is set once every file is in place: the restored server is
 	// starting and the restore is confirmed when it is ready.
 	Applied bool `json:"applied,omitempty"`
@@ -168,6 +174,7 @@ func RequestRestore(dataDir string, p Pending) error {
 		return ErrRestoreInProgress
 	}
 	p.Rollback, p.Moved, p.Installed, p.Step, p.Applied, p.Failure = "", nil, nil, "", false, ""
+	p.VaultRoot = ""
 	if p.Requested.IsZero() {
 		p.Requested = time.Now().UTC()
 	}
@@ -289,7 +296,7 @@ func applyPending(dataDir string, now func() time.Time, ops fsOps) (*Report, err
 		rep.Status, rep.Error = "failed", swapErr.Error()
 		return rep, saveReport(dataDir, rep)
 	}
-	if mergeErr := mergeMedia(j.staged(), dataDir); mergeErr != nil {
+	if mergeErr := j.mergeMedia(); mergeErr != nil {
 		if err := j.undo(); err != nil {
 			return rep, fmt.Errorf("restore failed (%v) and the original files could not be put back; they are in %s: %w", mergeErr, j.rollback(), err)
 		}
@@ -525,6 +532,9 @@ func (j *journal) undo() error {
 	if err := j.save(); err != nil {
 		return err
 	}
+	if err := j.undoVault(); err != nil {
+		return fmt.Errorf("put back vault packs: %w", err)
+	}
 	if len(j.p.Installed) > 0 {
 		if err := os.MkdirAll(j.staged(), 0o700); err != nil {
 			return err
@@ -667,16 +677,15 @@ func statOK(path string) (fs.FileInfo, bool) {
 // owner-only (the same write the restore journal uses).
 func WriteJSONDurable(path string, v any) error { return writeJSON(path, v) }
 
-// mergeMedia adds the staged backup's On Air asset files to the data
-// directory's. Asset files are named by their sha256 and never change, so
-// one already present is the same file and is kept, and nothing is removed:
-// files the restored database no longer references are swept by On Air
-// later, which also makes an undo safe without journalling these moves.
-func mergeMedia(staged, dataDir string) error {
-	if err := installVault(staged, dataDir); err != nil {
+// mergeMedia adds the staged backup's assets and repairs damaged copies.
+// On Air names assets by content, so a repair is valid for both the old
+// and new database. Unreferenced assets are left to On Air's sweep.
+func (j *journal) mergeMedia() error {
+	if err := j.installVault(); err != nil {
 		return err
 	}
-	src := filepath.Join(staged, OnAirAssetDir)
+	dataDir := j.dataDir
+	src := filepath.Join(j.staged(), OnAirAssetDir)
 	shards, err := os.ReadDir(src)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -699,13 +708,25 @@ func mergeMedia(staged, dataDir string) error {
 				continue
 			}
 			dst := onairAssetPath(dataDir, d)
-			if _, err := os.Stat(dst); err == nil {
+			path := filepath.Join(src, shard.Name(), d)
+			staged, err := f.Info()
+			if err != nil {
+				return err
+			}
+			if !staged.Mode().IsRegular() {
+				continue
+			}
+			matches, err := mediaMatches(dst, d, staged.Size())
+			if err != nil {
+				return err
+			}
+			if matches {
 				continue
 			}
 			if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 				return err
 			}
-			if err := os.Rename(filepath.Join(src, shard.Name(), d), dst); err != nil {
+			if err := os.Rename(path, dst); err != nil {
 				return err
 			}
 			// A fresh time keeps the orphan sweep's age guard from taking a
@@ -715,4 +736,25 @@ func mergeMedia(staged, dataDir string) error {
 		syncDir(filepath.Join(dataDir, OnAirAssetDir, shard.Name()))
 	}
 	return nil
+}
+
+func mediaMatches(path, digest string, size int64) (bool, error) {
+	st, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !st.Mode().IsRegular() || st.Size() != size {
+		return false, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	return n == size && hex.EncodeToString(h.Sum(nil)) == digest, err
 }

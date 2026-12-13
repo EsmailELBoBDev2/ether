@@ -36,7 +36,9 @@ const (
 	SortPlayed SortOrder = "played"
 	// SortLastViewed is the canonical Vela/tab sort ID for ordering titles by
 	// when the requesting viewer last viewed them.
-	SortLastViewed SortOrder = "lastViewed"
+	SortLastViewed         SortOrder = "lastViewed"
+	SortPlaylistMediaCount SortOrder = "playlistMediaCount"
+	SortPlaylistViewCount  SortOrder = "playlistViewCount"
 )
 
 // IsLastViewed reports whether s requests viewer watch-recency ordering.
@@ -312,6 +314,10 @@ type BrowseQuery struct {
 	// query's filters and optional episode-to-parent projection.
 	PlaylistSource      *BrowseQuery
 	PlaylistSourceLimit int
+	// PlaylistLimit caps filtered results after applying the request sort.
+	PlaylistLimit int
+	// PlaylistSummaryOnly skips fetching detail rows for a smart playlist.
+	PlaylistSummaryOnly bool
 
 	SortLastViewed bool
 	SortViewerID   int64
@@ -363,6 +369,8 @@ type Page struct {
 	Total int
 	// PlaylistItemIDs parallels Items for pages over a stored playlist.
 	PlaylistItemIDs []int64
+	// PlaylistDurationSec is the sum of stored runtimes before paging a smart playlist.
+	PlaylistDurationSec int64
 	// TotalExact reports whether Total is an exact count of all items matching
 	// the query (never a page-window estimate).
 	TotalExact bool

@@ -542,11 +542,10 @@ func playlistComposite(pl *frontend.Playlist) string {
 func (s *Server) playlistMetadataOfType(ctx context.Context, pl *frontend.Playlist, playlistType string, known map[frontend.RatingKey]frontend.Title, omitState ...bool) model.Metadata {
 	rk := pl.Key.String()
 	count := len(pl.Items)
+	duration := s.playlistDurationFromRows(pl.Items, known)
 	if pl.SmartURI != "" {
-		pr := *FromContext(ctx)
-		pr.HasPage, pr.Start, pr.Size = true, 0, 0
-		if _, total, _, err := s.smartPlaylistBrowse(ctx, &pr, pl.SmartURI); err == nil {
-			count = total
+		if total, seconds, err := s.smartPlaylistSummary(ctx, FromContext(ctx), pl.SmartURI); err == nil {
+			count, duration = total, seconds*1000
 		}
 	}
 
@@ -579,7 +578,7 @@ func (s *Server) playlistMetadataOfType(ctx context.Context, pl *frontend.Playli
 	if pl.Smart {
 		m.Icon = "playlist://image.smart"
 	}
-	m.Duration = s.playlistDurationFromRows(pl.Items, known)
+	m.Duration = duration
 	if len(omitState) > 0 && !omitState[0] {
 		s.applyListWatch(ctx, &m, pl.Key)
 	}
@@ -828,27 +827,46 @@ func (s *Server) handlePlaylistItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	if status := playlistQueryStatus(q, true); status != 0 {
+	query, status := parsePlaylistQuery(q, true)
+	if status != 0 {
 		writeHTTPError(w, status)
 		return
 	}
 	ctx := r.Context()
 	pr := FromContext(ctx)
-	// Ordinary smart reads keep counting and pagination inside the catalogue.
-	// Parent projections need a bounded membership expansion below.
+	// The SQL path applies projections, predicates and pagination in the catalogue.
 	audioSmart := smartAudioSection(pl.SmartURI) != 0
-	if pl.SmartURI != "" && !audioSmart && s.smartPlaylistSQLAvailable() && (q.Get("type") != "" && q.Get("type") != "-1" || playlistHasItemFilters(q)) {
-		s.writeSmartPlaylistItems(w, r, pl)
+	if pl.SmartURI != "" && !audioSmart && s.smartPlaylistSQLAvailable(pr) {
+		s.writeSmartPlaylistItems(w, r, pl, query)
 		return
 	}
-	if audioSmart || pl.SmartURI != "" && (q.Get("type") == "" || q.Get("type") == "-1") && !playlistHasItemFilters(q) {
-		titles, total, offset, err := s.smartPlaylistBrowse(ctx, pr, pl.SmartURI)
+	if audioSmart || pl.SmartURI != "" && (q.Get("type") == "" || q.Get("type") == "-1") && !playlistHasItemFilters(q) && len(query.sorts) == 0 && query.limit == 0 {
+		var duration int64
+		browse := pr
+		if audioSmart {
+			all := *pr
+			all.HasPage, all.Start, all.Size = true, 0, maxExpand
+			browse = &all
+		}
+		titles, total, offset, err := s.smartPlaylistBrowse(ctx, browse, pl.SmartURI)
 		if err != nil {
 			s.writeErr(w, r, err)
 			return
 		}
-		if audioSmart && q.Has("type") && q.Get("type") != "-1" && q.Get("type") != strconv.Itoa(typeNumTrack) {
-			titles, total = nil, 0
+		if audioSmart {
+			if q.Has("type") && q.Get("type") != "-1" && q.Get("type") != strconv.Itoa(typeNumTrack) {
+				titles, total = nil, 0
+			}
+			s.sortPlaylistTitles(ctx, pr, titles, query)
+			total = query.total(total)
+			titles = titles[:min(total, len(titles))]
+			duration = playlistRuntimeSeconds(titles)
+			startOffset, size := pr.pageOf(0)
+			offset = startOffset
+			start := min(offset, len(titles))
+			titles = titles[start:min(start+size, len(titles))]
+		} else {
+			_, duration, _ = s.smartPlaylistSummary(ctx, pr, pl.SmartURI)
 		}
 		mc := &model.MediaContainer{RatingKey: pl.Key.String(), Title1: pl.Title, PlaylistType: s.playlistType(ctx, pl), Smart: model.Ptr(true), LeafCount: model.Ptr(total)}
 		storedOnly := len(titles) > 0 && titles[0].Type == frontend.TypeEpisode
@@ -857,9 +875,7 @@ func (s *Server) handlePlaylistItems(w http.ResponseWriter, r *http.Request) {
 		if total > 0 || pl.PosterTag != "" {
 			mc.Composite = playlistComposite(pl)
 		}
-		for _, md := range mc.Metadata {
-			mc.Duration += md.Duration / 1000
-		}
+		mc.Duration = duration
 		if q.Get("includeMeta") == "1" {
 			types := map[frontend.MediaType]bool{}
 			for _, t := range titles {
@@ -879,7 +895,7 @@ func (s *Server) handlePlaylistItems(w http.ResponseWriter, r *http.Request) {
 		s.write(w, r, mc)
 		return
 	}
-	page, err := s.playlistItemRows(ctx, pr, pl, q)
+	page, err := s.playlistItemRows(ctx, pr, pl, q, query, r.URL.RawQuery)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return

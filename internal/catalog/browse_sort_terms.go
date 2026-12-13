@@ -110,6 +110,10 @@ func (c *Catalog) compileBrowseSort(ctx context.Context, q core.BrowseQuery, ali
 		value := sortColumn(target, term.Sort)
 		desc := term.Desc
 		switch term.Sort {
+		case core.SortPlaylistMediaCount:
+			value = target + ".leaf_count"
+		case core.SortPlaylistViewCount:
+			value = fmt.Sprintf("COALESCE((SELECT w.view_count FROM state_watch w WHERE w.user_id=%d AND w.rating_key=%s.key), 0)", viewer, target)
 		case core.SortLastViewed:
 			value = fmt.Sprintf("(SELECT w.last_viewed_at FROM state_watch w WHERE w.user_id=%d AND w.rating_key=%s.key AND w.last_viewed_at>0)", viewer, target)
 		case core.SortIndex:

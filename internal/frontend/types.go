@@ -169,20 +169,22 @@ type WatchPage = core.WatchPage
 type TitleFacts = core.TitleFacts
 
 const (
-	SortAdded      = core.SortAdded
-	SortDuration   = core.SortDuration
-	SortPopularity = core.SortPopularity
-	SortPlayed     = core.SortPlayed
-	SortLastViewed = core.SortLastViewed
-	SortRating     = core.SortRating
-	SortReleased   = core.SortReleased
-	SortTitle      = core.SortTitle
-	SortPlayCount  = core.SortPlayCount
-	SortAlbumCount = core.SortAlbumCount
-	SortIndex      = core.SortIndex
-	SortRandom     = core.SortRandom
-	SortUpdated    = core.SortUpdated
-	SortYear       = core.SortYear
+	SortAdded              = core.SortAdded
+	SortDuration           = core.SortDuration
+	SortPopularity         = core.SortPopularity
+	SortPlayed             = core.SortPlayed
+	SortLastViewed         = core.SortLastViewed
+	SortPlaylistMediaCount = core.SortPlaylistMediaCount
+	SortPlaylistViewCount  = core.SortPlaylistViewCount
+	SortRating             = core.SortRating
+	SortReleased           = core.SortReleased
+	SortTitle              = core.SortTitle
+	SortPlayCount          = core.SortPlayCount
+	SortAlbumCount         = core.SortAlbumCount
+	SortIndex              = core.SortIndex
+	SortRandom             = core.SortRandom
+	SortUpdated            = core.SortUpdated
+	SortYear               = core.SortYear
 )
 
 // Catalogue key kinds and constructors stay owned by core. Adapters compare

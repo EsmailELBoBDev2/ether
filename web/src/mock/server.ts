@@ -3007,8 +3007,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     webhookBaseUrl?: string;
     arrPath?: string;
     etherPath?: string;
-    arrMountPath?: string;
-    etherMountPath?: string;
+    mountPairs?: { arrPath: string; etherPath: string }[];
     folderError?: string;
     rootFolder?: string;
     qualityProfileId?: number;
@@ -3037,8 +3036,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       webhookBaseUrl: "https://ether.example",
       arrPath: "/media",
       etherPath: "/mnt/media",
-      arrMountPath: "/debrid",
-      etherMountPath: "/mnt/zurg",
+      mountPairs: [{ arrPath: "/debrid", etherPath: "/mnt/zurg" }],
       rootFolder: "/media",
       qualityProfileId: 1,
     },
@@ -3062,8 +3060,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       webhookBaseUrl: "https://ether.example",
       arrPath: "/media",
       etherPath: "/mnt/media",
-      arrMountPath: "/debrid",
-      etherMountPath: "/mnt/zurg",
+      mountPairs: [{ arrPath: "/debrid", etherPath: "/mnt/zurg" }],
       rootFolder: "/media",
       qualityProfileId: 1,
     },
@@ -3943,8 +3940,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
           webhookBaseUrl: String(b.webhookBaseUrl ?? ""),
           arrPath: String(b.arrPath ?? ""),
           etherPath: String(b.etherPath ?? ""),
-          arrMountPath: String(b.arrMountPath ?? ""),
-          etherMountPath: String(b.etherMountPath ?? ""),
+          mountPairs: Array.isArray(b.mountPairs)
+            ? b.mountPairs.filter((pair) => pair.arrPath.trim() || pair.etherPath.trim())
+            : [],
           rootFolder: String(b.rootFolder ?? ""),
           qualityProfileId: Number(b.qualityProfileId ?? 0),
           tagIds: Array.isArray(b.tagIds) ? b.tagIds.map(Number) : [],

@@ -54,7 +54,7 @@ func (e *Engine) CheckFileArticles(ctx context.Context, releaseID string, nzbDat
 	}
 	ctx = context.WithValue(ctx, healthWorkKey{}, true)
 
-	rel, err := e.acquire(nzbData)
+	rel, err := e.acquire(nzbData, releaseID)
 	if err != nil {
 		return core.UsenetCheckResult{}, err
 	}

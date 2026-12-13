@@ -25,7 +25,7 @@ func (e *Engine) NameFiles(ctx context.Context, releaseID string, nzbData []byte
 	if err := e.ctx.Err(); err != nil {
 		return nil, ErrClosed
 	}
-	rel, err := e.acquire(nzbData)
+	rel, err := e.acquire(nzbData, releaseID)
 	if err != nil {
 		return nil, err
 	}

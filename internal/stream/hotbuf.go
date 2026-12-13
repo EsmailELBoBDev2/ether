@@ -80,13 +80,17 @@ func (h *hotBuffer) has(k segKey) bool {
 	return ok || h.extended.Get(k.memoryKey()) != nil
 }
 
-func (h *hotBuffer) put(k segKey, s *segData) {
+func (h *hotBuffer) put(k segKey, s *segData, aliases ...map[string]struct{}) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	// A repaired span can cover many keys. Keep its existing shared
 	// accounting in the small hot buffer.
 	if !s.repairedSpan {
-		h.extended.Put(k.memoryKey(), s, int64(cap(s.data))+int64(len(s.name)))
+		var owners map[string]struct{}
+		if len(aliases) > 0 {
+			owners = aliases[0]
+		}
+		h.extended.PutUsenet(k.memoryKey(), s, int64(cap(s.data))+int64(len(s.name)), owners)
 	} else {
 		h.extended.Remove(k.memoryKey())
 	}
@@ -137,15 +141,26 @@ func (h *hotBuffer) remove(el *list.Element) {
 
 // dropRelease removes every segment of a release state.
 func (h *hotBuffer) dropRelease(rel string) {
+	h.evict(map[string]bool{rel: true}, nil)
+}
+
+func (h *hotBuffer) evict(digests, protected map[string]bool) (freed int64, retained bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	before := h.used
 	for el := h.ll.Front(); el != nil; {
 		next := el.Next()
-		if el.Value.(*hotEntry).key.rel == rel {
-			h.remove(el)
+		digest := el.Value.(*hotEntry).key.rel
+		if digests == nil || digests[digest] {
+			if protected[digest] {
+				retained = true
+			} else {
+				h.remove(el)
+			}
 		}
 		el = next
 	}
+	return before - h.used, retained
 }
 
 func (h *hotBuffer) usage() int64 {

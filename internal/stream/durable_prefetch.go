@@ -17,7 +17,7 @@ func (e *Engine) DurablePrefetch(ctx context.Context, id string, payload []byte,
 	if err := e.Prefetch(ctx, id, payload, off, n); err != nil {
 		return err
 	}
-	rel, err := e.acquire(payload)
+	rel, err := e.acquire(payload, id)
 	if err != nil {
 		return err
 	}

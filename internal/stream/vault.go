@@ -53,7 +53,7 @@ func (e *Engine) openRecord(ctx context.Context, releaseID, feedbackID string, r
 	}
 	digest := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s", key, doc.MetaValue(nzb.MetaEpisode), doc.MetaValue(nzb.MetaMovie), doc.MetaValue(nzb.MetaNonVideo), doc.Password())))
 	id := fmt.Sprintf("vault-%x/%s/%x", digest, feedbackID, sha256.Sum256(target))
-	if rel := e.cachedRelease(id); rel != nil {
+	if rel := e.cachedRelease(id, releaseID, feedbackID); rel != nil {
 		return e.openRelease(ctx, releaseID, feedbackID, rel)
 	}
 	doc.Files = make([]*nzb.File, len(rec.NZB.Files))
@@ -88,7 +88,7 @@ func (e *Engine) openRecord(ctx context.Context, releaseID, feedbackID string, r
 			return nil, err
 		}
 	}
-	rel = e.retainRelease(rel)
+	rel = e.retainRelease(rel, releaseID, feedbackID)
 	return e.openRelease(ctx, releaseID, feedbackID, rel)
 }
 
@@ -364,7 +364,7 @@ func (b *builder) restore(ctx context.Context, l *vault.Layout) (*plan, error) {
 		pf.setAssumed(v.Size)
 		head := l.FirstArticles[v.File]
 		if v.Verified && v.File != first.File && len(head) > 0 && len(head) == v.HeadSize && int64(len(head)) <= v.Size {
-			b.e.hot.put(segKey{b.rel.digest, pf.segBase}, &segData{data: head, fileSize: v.Size})
+			b.e.putHot(b.rel, segKey{b.rel.digest, pf.segBase}, &segData{data: head, fileSize: v.Size})
 		}
 	}
 	if err := b.rel.verifyPar2(ctx, p, b.prio, b.fo, false); err != nil {

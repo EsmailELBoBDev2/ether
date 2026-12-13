@@ -40,7 +40,8 @@ type release struct {
 
 	partSize atomic.Int64 // first learned uniform part size, shared default
 
-	refs int // guarded by e.mu
+	refs    int                 // guarded by e.mu
+	aliases map[string]struct{} // external IDs, guarded by e.mu
 
 	// infoMu guards the nzb files' Name, Info and Obfuscated: identifying
 	// obfuscated files (plan build, under planGate) rewrites them while health

@@ -1406,8 +1406,8 @@ type Request struct {
 	Upload      *FrontendUpload `json:"upload,omitempty"`
 	// Locale is the console locale for calls that return copy.
 	Locale string `json:"locale,omitempty"`
-	// Foreground marks an /ether/job/ call that a viewer is waiting on
-	// (playback resolution). It never yields to background throttling.
+	// Foreground marks an expansion or job call someone is waiting on.
+	// These calls keep access to the plugin instances reserved for interactive work.
 	// Host-side only; never sent to the plugin.
 	Foreground bool `json:"-"`
 	// Deadline carries the effective per-call deadline computed by the manager

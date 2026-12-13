@@ -59,7 +59,7 @@ type expandTarget struct {
 
 // MaybeExpand checks whether viewer browse query q opens a single declared
 // expandable facet bucket or a plugin person's credits on lib. When no fresh
-// expansion exists within ttlHours it launches one via Manager.StartExpandJob.
+// expansion exists within ttlHours it launches one in the viewer expansion pool.
 // The first page of the slice then waits (at most firstOpenWait) for the
 // fill's first stored page, so the first open shows the newest titles. It
 // reports whether it gave up before that page arrived; later pages never wait.
@@ -166,6 +166,7 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 		errCooldown = ttl
 	}
 	var waits []*expandWaitState
+	capacityPending := false
 	now := c.items.Now()
 	routePath := "/ether/v1/kinds/" + rec.KindKey + "/expand"
 	anyRunning := false
@@ -175,7 +176,7 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 		dedupKey := rec.KindKey + "\x00" + t.facet + "\x00" + t.valueKey
 		exp, ok, err := c.items.GetFacetExpansion(ctx, rec.PluginID, rec.KindKey, t.facet, t.valueKey)
 		expandLaunchMu.Lock()
-		if c.mgr.IsExpandJobRunning(rec.PluginID, dedupKey) {
+		if c.mgr.JoinExpandJob(rec.PluginID, dedupKey, true) {
 			if v, ok := expandReady.Load(dedupKey); ok {
 				ws := v.(*expandWaitState)
 				if firstOpenWait > 0 && time.Since(ws.startedAt) < firstOpenWait {
@@ -199,7 +200,7 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 		var firstOnce sync.Once
 		signal := func() { firstOnce.Do(func() { close(firstPage) }) }
 		target := t
-		started, startErr := c.mgr.StartExpandJob(rec.PluginID, routePath, dedupKey, func(jobCtx context.Context, run *plugins.ExpandJobRunner) error {
+		started, startErr := c.mgr.StartExpandJobPriority(rec.PluginID, routePath, dedupKey, true, func(jobCtx context.Context, run *plugins.ExpandJobRunner) error {
 			defer func() {
 				expandReady.Delete(dedupKey)
 				signal()
@@ -207,7 +208,7 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 			<-ready
 			c.markExpansionRunning(jobCtx, rec, lib.ID, target.facet, target.valueKey)
 			return c.runFacetExpansion(jobCtx, run, rec, lib.ID, routePath, target, signal)
-		})
+		}, nil)
 		if startErr == nil && !started {
 			close(ready)
 			expandLaunchMu.Unlock()
@@ -218,6 +219,7 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 		if startErr != nil {
 			close(ready)
 			expandLaunchMu.Unlock()
+			capacityPending = capacityPending || errors.Is(startErr, core.ErrJobsBusy)
 			c.log.Debug("facet expansion deferred", "plugin", rec.PluginID, "kind", rec.KindKey, "facet", t.facet, "err", startErr)
 			continue
 		}
@@ -230,7 +232,7 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 	}
 
 	if !anyRunning {
-		return false
+		return capacityPending
 	}
 	// The first page waits at most once per running fill (remaining time from
 	// startedAt up to firstOpenWait) for the first stored page; callers arriving
@@ -265,7 +267,7 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 			return true
 		}
 	}
-	return hasExpiredInflight
+	return hasExpiredInflight || capacityPending
 }
 
 func (c *KindCatalog) runFacetExpansion(jobCtx context.Context, run *plugins.ExpandJobRunner, rec pluginitems.KindRecord, libID core.LibraryID, routePath string, target expandTarget, firstPage func()) error {
@@ -439,7 +441,7 @@ func containerExpandDedupKey(pluginID, kindKey string, itemRef core.ItemRef) str
 // container currently has 0 stored direct children, unless a recent failure
 // recorded on plugin_facet_expansions is still within expansionErrorCooldown.
 // Concurrent opens of the same (plugin, kind, itemRef) share one single-flight
-// expand job via Manager.StartExpandJob. Callers wait at most the remaining
+// expand job via the manager. Callers wait at most the remaining
 // firstOpenWait window from the job's start (clamped by ctx.Deadline()) for
 // page 1 to upsert, while later pages continue in the background through the
 // expand job.

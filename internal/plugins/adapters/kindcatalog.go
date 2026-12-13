@@ -1702,7 +1702,9 @@ func (c *KindCatalog) expandChildrenPage(ctx context.Context, parent core.Rating
 		}
 		return
 	}
-	c.maybeHydrateContainer(ctx, rec, lib, item, levelIdx)
+	if c.maybeHydrateContainer(ctx, rec, lib, item, levelIdx) {
+		core.ReportDetailPending(ctx, parent, "children")
+	}
 }
 
 // ChildrenQuery implements experience.PluginQueryChildrenLibraries, pushing

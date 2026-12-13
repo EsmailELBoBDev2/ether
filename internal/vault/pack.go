@@ -25,27 +25,16 @@ const (
 	vaultQuotaRecoverPercent = 70.0
 )
 
-type trackKey struct {
-	key     Key
-	season  int
-	episode int
-}
-
-const maxVaultTrackCache = 4096
-
 type library struct {
 	Options
-	capBytes     atomic.Int64 // 0 = no limit
-	quotaWarned  atomic.Bool
-	mu           sync.Mutex // writer name and transaction ordering on standalone SQLite
-	writer       string
-	cacheMu      sync.Mutex
-	cache        []cached
-	trackMu      sync.RWMutex
-	tracks       map[trackKey]core.MediaInfo
-	tracksLoaded bool
-	holdsMu      sync.Mutex
-	holds        map[string]int
+	capBytes    atomic.Int64 // 0 = no limit
+	quotaWarned atomic.Bool
+	mu          sync.Mutex // writer name and transaction ordering on standalone SQLite
+	writer      string
+	cacheMu     sync.Mutex
+	cache       []cached
+	holdsMu     sync.Mutex
+	holds       map[string]int
 }
 
 func (v *library) publishEvent(eventType string, payload any, opts ...events.EnvelopeOption) {
@@ -114,7 +103,6 @@ func Open(ctx context.Context, o Options) (Store, error) {
 	}
 	lib := &library{Options: o}
 	lib.capBytes.Store(max(o.CapBytes, 0))
-	lib.preloadTracks(ctx)
 	return lib, nil
 }
 
@@ -300,10 +288,6 @@ func (v *library) DropCache() {
 	v.cacheMu.Lock()
 	v.cache = nil
 	v.cacheMu.Unlock()
-	v.trackMu.Lock()
-	v.tracks = nil
-	v.tracksLoaded = false
-	v.trackMu.Unlock()
 }
 func (v *library) InstallFrame(ctx context.Context, k Key, b []byte) error {
 	if len(b) > 64<<20 || !check(b) {

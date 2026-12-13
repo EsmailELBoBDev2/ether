@@ -24,16 +24,6 @@ func (i *instance) applyDetailFacts(r *http.Request, viewer *frontend.Viewer, ti
 		}
 		applySiloRatings(out, title, facts)
 	}
-	if i.host.TitleDetails != nil {
-		if details := i.host.TitleDetails.TitleDetails(r.Context(), viewer, title); len(details) > 0 {
-			out["overview"] = frontend.AppendTitleDetailOverview(stringValue(out["overview"]), details)
-		}
-	}
-}
-
-func stringValue(value any) string {
-	text, _ := value.(string)
-	return text
 }
 
 func applySiloRatings(out map[string]any, title frontend.Title, facts frontend.DetailFacts) {

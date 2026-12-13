@@ -75,14 +75,4 @@ func (i *instance) applyOpenedDetail(r *http.Request, viewer *frontend.Viewer, i
 		applyDetailHeader(item, facts.Header)
 		applyRatingFacts(item, facts)
 	}
-	if i.host.TitleDetails != nil {
-		if details := i.host.TitleDetails.TitleDetails(r.Context(), viewer, title); len(details) > 0 {
-			item["Overview"] = frontend.AppendTitleDetailOverview(stringValue(item["Overview"]), details)
-		}
-	}
-}
-
-func stringValue(value any) string {
-	text, _ := value.(string)
-	return text
 }

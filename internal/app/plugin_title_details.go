@@ -24,14 +24,14 @@ func (s surfaceTitleDetails) TitleDetails(ctx context.Context, viewer *core.View
 		(title.Type != core.TypeMovie && title.Type != core.TypeShow) || (title.IDs.IMDB == "" && title.IDs.TMDB <= 0) {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
 	mgr := s.app.pluginsRT.mgr
-	records, err := mgr.List(ctx)
+	cacheCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	records, err := mgr.List(cacheCtx)
 	if err != nil {
 		return nil
 	}
-	query := map[string]string{"type": string(title.Type)}
+	query := map[string]string{"type": string(title.Type), "cacheOnly": "true"}
 	if title.IDs.IMDB != "" {
 		query["imdbId"] = title.IDs.IMDB
 	}
@@ -47,7 +47,19 @@ func (s surfaceTitleDetails) TitleDetails(ctx context.Context, viewer *core.View
 			if slot.Slot != "title.detail" || slot.Route == "" {
 				continue
 			}
-			resp, callErr := mgr.Call(ctx, record.ID, plugins.Request{Method: "GET", Path: slot.Route, Query: query})
+			refreshQuery := map[string]string{"type": string(title.Type)}
+			for k, v := range query {
+				if k != "cacheOnly" {
+					refreshQuery[k] = v
+				}
+			}
+			pluginID, refreshPath := record.ID, slot.Route
+			s.app.background.Start(func(bg context.Context) {
+				refreshCtx, done := context.WithTimeout(bg, 8*time.Second)
+				defer done()
+				_, _ = mgr.Call(refreshCtx, pluginID, plugins.Request{Method: "GET", Path: refreshPath, Query: refreshQuery})
+			})
+			resp, callErr := mgr.Call(cacheCtx, pluginID, plugins.Request{Method: "GET", Path: refreshPath, Query: query})
 			if callErr != nil || resp.Status < 200 || resp.Status >= 300 || len(resp.Body) == 0 {
 				continue
 			}

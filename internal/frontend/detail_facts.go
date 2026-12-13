@@ -38,8 +38,8 @@ type DetailFactsSource interface {
 
 // TitleDetail is read-only, title-scoped enrichment supplied by an installed
 // plugin. It is requested only while rendering an item detail page; callers
-// may render its categories and descriptions in an overview or as structured
-// client data without changing the media server's stored metadata.
+// supply categories and descriptions as structured client data without
+// changing the media server's stored metadata.
 type TitleDetail struct {
 	Key        string                `json:"key"`
 	Title      string                `json:"title"`
@@ -67,12 +67,10 @@ type TitleDetailSource interface {
 	TitleDetails(context.Context, *core.Viewer, core.Title) []TitleDetail
 }
 
-// TitleDetailOverview formats plugin detail data as one short line per
-// detail for media server clients that render the Overview field as plain
-// text: the detail's title and each category's level, e.g.
-// "Parents Guide: Severe violence & gore · Moderate sex & nudity".
-// Individual items are never included: plain-text clients cannot hide
-// spoilers, and the full list belongs in clients that render it (Vela).
+// TitleDetailOverview formats short category summaries for clients that
+// choose to show them in plain text. Ether does not write this into server
+// metadata; the structured descriptions belong in clients that can present
+// them with spoiler controls.
 func TitleDetailOverview(details []TitleDetail) string {
 	const maxLine = 300
 	lines := make([]string, 0, len(details))
@@ -102,8 +100,8 @@ func TitleDetailOverview(details []TitleDetail) string {
 	return strings.Join(lines, "\n")
 }
 
-// AppendTitleDetailOverview adds the compact guide block after existing
-// overview text and leaves the source string untouched when no detail exists.
+// AppendTitleDetailOverview is retained for clients that explicitly opt in;
+// the media-server frontends do not call it.
 func AppendTitleDetailOverview(overview string, details []TitleDetail) string {
 	block := TitleDetailOverview(details)
 	if block == "" {

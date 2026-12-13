@@ -383,7 +383,7 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 	if t.previewInput != nil {
 		jpegs, err := t.extractPreviewPackets(ctx, src.Info, targets, inputs, dir)
 		if jpegs != nil {
-			return jpegs, err
+			return jpegs, errors.Join(err, ctx.Err())
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

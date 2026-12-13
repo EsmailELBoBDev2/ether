@@ -92,10 +92,10 @@ func (t *Thumbnails) generateSeekSheet(ctx context.Context, src core.TrickplaySo
 // Spread the first four seeks across the sheet. A slow source can hit the
 // extraction deadline after one batch, so each quarter needs an early image.
 func seekSheetTargets(start, end, interval time.Duration) []time.Duration {
-	count := int((end - start + interval - 1) / interval)
-	if count <= 0 {
+	if end <= start {
 		return nil
 	}
+	count := 1 + int((end-start-1)/interval)
 	targets := make([]time.Duration, 0, count)
 	anchors := make([]bool, count)
 	for quarter := range min(4, count) {

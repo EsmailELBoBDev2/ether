@@ -97,7 +97,7 @@ func (s *Service) coordinate(ctx context.Context, t *core.Title, recheck, queued
 	result, err := s.flights.Do(ctx, key, do)
 	// An owner recheck can join a cache-only flight. In that case it still
 	// owes the owner a lookup. A shared fetch already satisfies the recheck.
-	if recheck && err == nil && !result.checked {
+	for recheck && err == nil && !result.checked {
 		result, err = s.flights.Do(ctx, key, do)
 	}
 	return result.badges, err
@@ -136,6 +136,9 @@ func (s *Service) applyCertification(ctx context.Context, key core.RatingKey, pr
 }
 
 func (s *Service) refreshTitle(ctx context.Context, t *core.Title, key refreshKey, cfg Settings, recheck bool) (lookupResult, error) {
+	if !s.current(key) {
+		return lookupResult{checked: true}, nil
+	}
 	provider := cacheProvider(cfg)
 	row, err := s.readCache(ctx, t.Key, provider)
 	if err != nil {
@@ -200,14 +203,14 @@ func (s *Service) refreshTitle(ctx context.Context, t *core.Title, key refreshKe
 		return lookupResult{checked: true}, nil
 	}
 
-	result := lookupResult{badges: entry.Badges, checked: true}
+	result := lookupResult{badges: entry.Badges, checked: !skipPrimary}
 	s.publication.Lock()
 	defer s.publication.Unlock()
 	if !s.current(key) {
 		return result, nil
 	}
 	next, err := s.writeCache(ctx, t.Key, provider, row, entry, updated)
-	if err == nil && next.exists && entry.Pending {
+	if err == nil && next.exists && entry.Pending && s.current(key) {
 		_, err = s.applyCertification(ctx, t.Key, provider, next)
 	}
 	return result, err

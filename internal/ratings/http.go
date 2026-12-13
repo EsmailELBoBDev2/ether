@@ -72,11 +72,14 @@ func (s *Service) Router(cat core.Catalog) http.Handler {
 		v, e := s.refresh(ctx, t, true)
 		if e != nil {
 			if errors.Is(e, errProviderRefused) {
-				http.Error(w, "The ratings provider is unavailable. Try again later.", http.StatusTooManyRequests)
+				http.Error(w, "Couldn't look up ratings", http.StatusTooManyRequests)
 				return
 			}
-			http.Error(w, "Could not refresh ratings", http.StatusBadGateway)
+			http.Error(w, "Couldn't look up ratings", http.StatusBadGateway)
 			return
+		}
+		if v == nil {
+			v = []Badge{}
 		}
 		reply(w, v)
 	})

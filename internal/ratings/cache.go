@@ -56,9 +56,16 @@ func decodeCache(raw string, updated int64) cacheRow {
 	row := cacheRow{raw: raw, updated: updated, exists: true}
 	var entry cacheEntry
 	// Older arrays carry no identity. They age out or are replaced on demand.
-	if json.Unmarshal([]byte(raw), &entry) == nil && entry.Source != nil && entry.Badges != nil {
-		row.entry = entry
+	if json.Unmarshal([]byte(raw), &entry) != nil || entry.Source == nil || entry.Badges == nil ||
+		(entry.Pending && entry.Certification == nil) {
+		return row
 	}
+	for _, badge := range entry.Badges {
+		if badge.Source == "" || badge.Scale <= 0 || !valid(badge.Value, badge.Scale) {
+			return row
+		}
+	}
+	row.entry = entry
 	return row
 }
 

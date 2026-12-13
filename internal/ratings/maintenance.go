@@ -59,7 +59,7 @@ func (s *Service) backfill(ctx context.Context, refresh func(core.Title) (bool, 
 			return err
 		}
 		for _, t := range titles {
-			if wrapped && start != 0 && t.Key >= start {
+			if wrapped && start != 0 && t.Key > start {
 				return nil
 			}
 			scanned++

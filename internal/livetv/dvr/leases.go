@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 var ErrLeaseLost = errors.New("the recording lease ended")
@@ -18,9 +20,17 @@ type Lease struct {
 
 // ClaimLease starts a new attempt. Only an expired lease may be replaced.
 func (s *Store) ClaimLease(ctx context.Context, jobID, holder string, duration time.Duration) (Lease, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Lease{}, err
+	}
+	defer tx.Rollback()
+	if err := s.lockJobLease(ctx, tx, jobID); err != nil {
+		return Lease{}, err
+	}
 	lease := Lease{JobID: jobID, Holder: holder, Generation: newID()}
 	now := s.now()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO livetv_dvr_leases(job_id,holder,until_ms,generation) VALUES(?,?,?,?)
+	res, err := tx.ExecContext(ctx, `INSERT INTO livetv_dvr_leases(job_id,holder,until_ms,generation) VALUES(?,?,?,?)
 ON CONFLICT(job_id) DO UPDATE SET holder=excluded.holder,until_ms=excluded.until_ms,generation=excluded.generation
 WHERE livetv_dvr_leases.until_ms<=?`, jobID, holder, now.Add(duration).UnixMilli(), lease.Generation, now.UnixMilli())
 	if err != nil {
@@ -33,7 +43,14 @@ WHERE livetv_dvr_leases.until_ms<=?`, jobID, holder, now.Add(duration).UnixMilli
 	if n == 0 {
 		return Lease{}, ErrLeaseLost
 	}
-	return lease, nil
+	return lease, tx.Commit()
+}
+
+// Serialize acquisitions with edits that can change an unleased job's
+// window or status. Otherwise PostgreSQL can check for a lease using a
+// snapshot from before a concurrent claim commits.
+func (s *Store) lockJobLease(ctx context.Context, tx *sql.Tx, id string) error {
+	return store.LockKey(ctx, store.DialectOf(s.db), tx, "livetv-dvr-job:"+id)
 }
 
 func (s *Store) ReleaseClaim(ctx context.Context, lease Lease) error {
@@ -74,8 +91,12 @@ func (s *Store) WithLease(ctx context.Context, lease Lease, renew time.Duration,
 	}
 	defer tx.Rollback()
 	var until int64
-	err = tx.QueryRowContext(ctx, `UPDATE livetv_dvr_leases SET until_ms=until_ms
-WHERE job_id=? AND holder=? AND generation=? RETURNING until_ms`, lease.JobID, lease.Holder, lease.Generation).Scan(&until)
+	q := `UPDATE livetv_dvr_leases SET until_ms=until_ms
+WHERE job_id=? AND holder=? AND generation=? RETURNING until_ms`
+	if store.DialectOf(s.db) == store.Postgres {
+		q = `SELECT until_ms FROM livetv_dvr_leases WHERE job_id=? AND holder=? AND generation=? FOR UPDATE`
+	}
+	err = tx.QueryRowContext(ctx, q, lease.JobID, lease.Holder, lease.Generation).Scan(&until)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrLeaseLost
 	}

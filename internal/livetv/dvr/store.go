@@ -399,6 +399,21 @@ func (s *Store) UpdateJob(ctx context.Context, j *Job) error {
 	return updateJob(ctx, s.db, s.now(), j, false, "")
 }
 
+func (s *Store) updateUnleasedJob(ctx context.Context, j *Job, expected JobStatus) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.lockJobLease(ctx, tx, j.ID); err != nil {
+		return err
+	}
+	if err := updateJob(ctx, tx, s.now(), j, true, expected); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func updateJob(ctx context.Context, db execer, now time.Time, j *Job, unleased bool, expected JobStatus) error {
 	j.Updated = now.UTC()
 	data, err := json.Marshal(j)
@@ -484,7 +499,7 @@ func (s *Store) CancelJob(ctx context.Context, id string) (Job, error) {
 			j.Status = JobSkipped
 		}
 		j.Reason = "cancelled"
-		err = updateJob(ctx, s.db, s.now(), &j, true, previous)
+		err = s.updateUnleasedJob(ctx, &j, previous)
 		if !errors.Is(err, core.ErrNotFound) {
 			return j, err
 		}
@@ -532,7 +547,7 @@ func (s *Store) SetOneOffPadding(ctx context.Context, j Job) error {
 		}
 		previous := cur.Status
 		cur.PrePad, cur.PostPad = prePad, postPad
-		err = updateJob(ctx, s.db, s.now(), &cur, true, previous)
+		err = s.updateUnleasedJob(ctx, &cur, previous)
 		if !errors.Is(err, core.ErrNotFound) {
 			return err
 		}

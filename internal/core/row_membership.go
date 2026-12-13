@@ -73,3 +73,30 @@ func WalkRowKeys(ctx context.Context, keys []RatingKey, scopes []RowKeyScope) (R
 	out.Exhausted = true
 	return out, nil
 }
+
+// CollectionRowScopes lets a Home placement select its library windows before
+// the collection service loads title metadata. The selector receives only
+// viewer-visible keys in the collection's effective order.
+type CollectionRowScopes struct {
+	IncludeDefault bool
+	Libraries      []LibraryID
+	Select         func(context.Context, []RatingKey, int) (RowKeySelection, error)
+}
+
+type collectionRowScopesKey struct{}
+
+func WithCollectionRowScopes(ctx context.Context, scopes CollectionRowScopes) context.Context {
+	return context.WithValue(ctx, collectionRowScopesKey{}, scopes)
+}
+
+func CollectionRowScopesFrom(ctx context.Context) (CollectionRowScopes, bool) {
+	scopes, ok := ctx.Value(collectionRowScopesKey{}).(CollectionRowScopes)
+	return scopes, ok
+}
+
+// ScopedCollectionItems holds hydrated titles in source order and the
+// selected window for each requested library, including empty windows.
+type ScopedCollectionItems struct {
+	Titles    []Title
+	Libraries map[LibraryID][]RatingKey
+}

@@ -1166,6 +1166,8 @@ func (e *Engine) cachedOwnerCollection(user *core.User, hc core.HubContext, pl *
 	}
 	prefix, scope := e.ownerScopeKey(user, pl)
 	_, viewerScope := e.ownerViewerScope(user, pl)
+	_, scopeKey := e.ownerRowScopes(pl, user)
+	scope += scopeKey
 	day := hc.Now.Format("2006-01-02")
 	prevDay := hc.Now.AddDate(0, 0, -1).Format("2006-01-02")
 	key := prefix + day + scope
@@ -1216,6 +1218,8 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	}
 	prefix, scope := e.ownerScopeKey(user, pl)
 	_, viewerScope := e.ownerViewerScope(user, pl)
+	requests, scopeKey := e.ownerRowScopes(pl, user)
+	scope += scopeKey
 	day := hc.Now.Format("2006-01-02")
 	prevDay := hc.Now.AddDate(0, 0, -1).Format("2006-01-02")
 	leadRead, _ := ctx.Value(homeLeadReadKey{}).(bool)
@@ -1256,7 +1260,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		ent.loading = true
 		ent.done = make(chan struct{})
 		u, loading := *user, ent
-		e.wg.Go(func() { e.fetchOwnerRows(key, goodPrefix, &u, hc, loading, placed) })
+		e.wg.Go(func() { e.fetchOwnerRows(key, goodPrefix, &u, hc, loading, placed, requests) })
 	}
 	done, have := ent.done, !ent.at.IsZero()
 	if !have {
@@ -1314,7 +1318,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	return out, at.UnixNano()
 }
 
-func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core.HubContext, ent *ownerEntry, placed []string) {
+func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core.HubContext, ent *ownerEntry, placed []string, requests ...map[string]core.CollectionRowScopes) {
 	defer func() {
 		if v := recover(); v != nil {
 			e.log.Error("personalize: owner rows panicked", "panic", v)
@@ -1338,7 +1342,13 @@ func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core
 	}
 	results := make([]fetchedRow, 0, len(placed))
 	for _, id := range placed {
-		row, err := e.layoutCollectionRow(ctx, user, hc, id)
+		rowCtx := ctx
+		if len(requests) > 0 {
+			if scopes, ok := requests[0][id]; ok {
+				rowCtx = core.WithCollectionRowScopes(ctx, scopes)
+			}
+		}
+		row, err := e.layoutCollectionRow(rowCtx, user, hc, id)
 		if row == nil && err == nil {
 			err = ctx.Err()
 		}
@@ -1358,7 +1368,7 @@ func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core
 	for _, res := range results {
 		gk := goodPrefix + res.id
 		switch {
-		case res.err == nil && res.row != nil && len(res.row.Hub.Items) > 0:
+		case res.err == nil && res.row != nil && (len(res.row.Hub.Items) > 0 || res.row.Scoped != nil && len(res.row.Scoped.Titles) > 0):
 			r := *res.row
 			if r.CollectionID == "" {
 				r.CollectionID = res.id
@@ -1404,7 +1414,8 @@ func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core
 const collectionMinItems = 3
 
 func (e *Engine) ownerCandidate(cr core.CollectionRow, section core.MediaType, taste *Taste) *candRow {
-	if len(cr.Hub.Items) == 0 {
+	hasScopedItems := cr.Scoped != nil && len(cr.Scoped.Titles) > 0
+	if len(cr.Hub.Items) == 0 && !hasScopedItems {
 		return nil
 	}
 	hub := cr.Hub
@@ -1418,7 +1429,7 @@ func (e *Engine) ownerCandidate(cr core.CollectionRow, section core.MediaType, t
 				hub.Items = append(hub.Items, item)
 			}
 		}
-		if len(hub.Items) == 0 {
+		if len(hub.Items) == 0 && !hasScopedItems {
 			return nil
 		}
 	}
@@ -1442,6 +1453,6 @@ func (e *Engine) ownerCandidate(cr core.CollectionRow, section core.MediaType, t
 	desc := hub.Title
 	c := &candRow{kind: kind, id: hub.ID, title: hub.Title,
 		reason: "Owner collection “" + desc + "”, targeted at this viewer.", context: "collection",
-		source: core.RowSourceOwner, items: items, minItems: collectionMinItems, keepOrder: true, scale: 1, hub: &hub}
+		source: core.RowSourceOwner, items: items, minItems: collectionMinItems, keepOrder: true, scale: 1, hub: &hub, scoped: cr.Scoped}
 	return c
 }

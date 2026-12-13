@@ -72,8 +72,9 @@ type ImpressionSink interface {
 // personal rules, order and rotation applied. Where it shows is a row on a
 // Recommendations page.
 type CollectionRow struct {
-	Hub          Hub    `json:"hub"`
-	CollectionID string `json:"collectionId"`
+	Hub          Hub                    `json:"hub"`
+	CollectionID string                 `json:"collectionId"`
+	Scoped       *ScopedCollectionItems `json:"-"`
 }
 
 // PersonalScorer scores titles for a user (higher = better fit). The

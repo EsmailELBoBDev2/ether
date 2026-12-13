@@ -121,9 +121,7 @@ func (s *Service) pluginListRow(ctx context.Context, user *core.User, id string)
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	count := len(keys)
-	page, dropped := rowPageKeys(keys, media)
-	items, err := s.mirror.Titles(ctx, page)
+	items, scoped, more, err := layoutRowTitles(ctx, keys, media, s.mirror.Titles)
 	if err != nil {
 		return nil, err
 	}
@@ -131,14 +129,14 @@ func (s *Service) pluginListRow(ctx context.Context, user *core.User, id string)
 	if title == "" {
 		title = kindID
 	}
-	hub := core.Hub{ID: sig, Title: title, Style: "shelf", Promoted: true, Items: items, More: dropped || count > len(items), Context: "hub.home.collection"}
+	hub := core.Hub{ID: sig, Title: title, Style: "shelf", Promoted: true, Items: items, More: more, Context: "hub.home.collection"}
 	switch media {
 	case MediaMovie:
 		hub.Type = core.TypeMovie
 	case MediaShow:
 		hub.Type = core.TypeShow
 	}
-	return &core.CollectionRow{Hub: hub, CollectionID: sig}, nil
+	return &core.CollectionRow{Hub: hub, CollectionID: sig, Scoped: scoped}, nil
 }
 
 // readPluginList reads one list in the background and keeps its titles.

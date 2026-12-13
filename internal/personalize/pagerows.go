@@ -29,6 +29,8 @@ type pageRowBase struct {
 	keepOrder           bool
 	source              string
 	hub                 *core.Hub
+	scoped              *core.ScopedCollectionItems
+	genre               string
 }
 
 // Rows that can only be built from an upstream chart. Rows with independent
@@ -133,13 +135,24 @@ func (e *Engine) pageRows(ctx context.Context, pl *pagePlan, m *userModel, owner
 			}
 		}
 		if base.source == core.RowSourceOwner && base.keepOrder {
-			items = items[:0]
-			for _, item := range base.items {
-				if seen[item.t.Key] {
-					delete(seen, item.t.Key)
-					items = append(items, item)
+			ordered := make([]candItem, 0, len(items))
+			if base.scoped != nil {
+				for _, title := range base.scoped.Titles {
+					if seen[title.Key] {
+						delete(seen, title.Key)
+						ordered = append(ordered, candItem{t: title})
+					}
 				}
 			}
+			for _, pool := range [][]candItem{base.items, items} {
+				for _, item := range pool {
+					if seen[item.t.Key] {
+						delete(seen, item.t.Key)
+						ordered = append(ordered, item)
+					}
+				}
+			}
+			items = ordered
 		}
 		if len(items) > 0 {
 			out = append(out, pageCandRow(r, base, items, "", row.ID, e.sourceTitle(row.Source.Kind)))
@@ -303,6 +316,21 @@ func (e *Engine) libraryItems(ctx context.Context, base *pageRowBase, lib core.P
 		}
 		return nil
 	}
+	if base.scoped != nil {
+		if keys, ok := base.scoped.Libraries[lib.ID]; ok {
+			members := make(map[core.RatingKey]bool, len(keys))
+			for _, key := range keys {
+				members[key] = true
+			}
+			items := make([]candItem, 0, len(keys))
+			for _, title := range base.scoped.Titles {
+				if members[title.Key] && (base.genre == "" || genreMatches(&title, base.genre)) {
+					items = append(items, candItem{t: title})
+				}
+			}
+			return items
+		}
+	}
 	var pool []candItem
 	if lib.MediaType != "" {
 		if typed := base.typed[lib.MediaType]; len(typed) > 0 {
@@ -426,7 +454,7 @@ func (e *Engine) pageRowBase(ctx context.Context, row *core.Row, m *userModel, o
 		want := KindCollectionPrefix + src.Param("collection", "")
 		for _, c := range owner {
 			if c.kind == want {
-				base = &pageRowBase{kind: c.kind, title: c.title, reason: c.reason, items: c.items, typed: splitTyped(c.items, 200), keepOrder: true, source: core.RowSourceOwner, hub: c.hub}
+				base = &pageRowBase{kind: c.kind, title: c.title, reason: c.reason, items: c.items, typed: splitTyped(c.items, 200), keepOrder: true, source: core.RowSourceOwner, hub: c.hub, scoped: c.scoped}
 			}
 		}
 	default:
@@ -434,7 +462,7 @@ func (e *Engine) pageRowBase(ctx context.Context, row *core.Row, m *userModel, o
 			want := core.PluginListRowID(src.Kind, src.Params)
 			for _, c := range owner {
 				if c.kind == want {
-					base = &pageRowBase{kind: c.kind, title: c.title, reason: c.reason, items: c.items, typed: splitTyped(c.items, 200), keepOrder: true, source: core.RowSourceOwner}
+					base = &pageRowBase{kind: c.kind, title: c.title, reason: c.reason, items: c.items, typed: splitTyped(c.items, 200), keepOrder: true, source: core.RowSourceOwner, scoped: c.scoped}
 				}
 			}
 		} else {
@@ -453,7 +481,7 @@ func (e *Engine) pageRowBase(ctx context.Context, row *core.Row, m *userModel, o
 		}
 		return out
 	}
-	filtered := &pageRowBase{kind: base.kind, title: base.title, reason: base.reason, items: keep(base.items), typed: map[core.MediaType][]candItem{}, keepOrder: base.keepOrder, source: base.source, hub: base.hub}
+	filtered := &pageRowBase{kind: base.kind, title: base.title, reason: base.reason, items: keep(base.items), typed: map[core.MediaType][]candItem{}, keepOrder: base.keepOrder, source: base.source, hub: base.hub, scoped: base.scoped, genre: genre}
 	for t, items := range base.typed {
 		filtered.typed[t] = keep(items)
 	}
@@ -537,7 +565,7 @@ func (e *Engine) homeShelfRows(ctx context.Context, pl *pagePlan, r *rule, user 
 			for i, t := range cand.Items {
 				items = append(items, candItem{t: t, base: 1 - float64(i)/float64(len(cand.Items)+1)})
 			}
-			base := &pageRowBase{kind: SourceShelf, reason: cand.Title, keepOrder: true, source: core.RowSourceOwner}
+			base := &pageRowBase{kind: SourceShelf, reason: cand.Title, keepOrder: true, source: core.RowSourceOwner, scoped: c.scoped}
 			if r.row.Scope.PerLibrary {
 				out = append(out, pageCandRow(r, base, items, lib.Name, r.RowID+"@"+strconv.FormatInt(int64(lib.ID), 10), cand.Title))
 				continue
@@ -554,7 +582,7 @@ func (e *Engine) homeShelfRows(ctx context.Context, pl *pagePlan, r *rule, user 
 		}
 	}
 	if len(merged) > 0 {
-		out = append(out, pageCandRow(r, &pageRowBase{kind: SourceShelf, keepOrder: true, source: core.RowSourceOwner}, merged, "", r.RowID, title))
+		out = append(out, pageCandRow(r, &pageRowBase{kind: SourceShelf, keepOrder: true, source: core.RowSourceOwner, scoped: c.scoped}, merged, "", r.RowID, title))
 	}
 	return out
 }

@@ -19,3 +19,4 @@
 - Plex for Android TV (such as the NVIDIA Shield) keeps TrueHD audio when the app says it can pass TrueHD through, instead of converting it to AC3.
 - Browsing large libraries holds much less memory: the catalog page cache has a fixed memory budget, repeated metadata is shared, and segment and TMDB caches keep only compact copies (#1458).
 - Plugin settings can show a field only when another field has a given value, in the settings drawer and in guided setup (#1464).
+- A full AllDebrid account no longer pauses every request to it: Ether treats it as a download limit, keeps playing what the account already holds, and History says the account is full (#1468, thanks natedoggio).

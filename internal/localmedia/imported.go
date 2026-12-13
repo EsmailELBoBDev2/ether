@@ -139,7 +139,7 @@ func (s *Service) applyImportedMatch(ctx context.Context, m ImportedMatch, fileI
 	if err != nil {
 		return MatchedTitle{}, false, err
 	}
-	if f.Manual {
+	if f.Manual || f.MatchKind == "extra" || f.ExtraType != "" {
 		return MatchedTitle{}, false, nil
 	}
 	cand := Candidate{TMDB: m.TMDB, Kind: m.Kind}

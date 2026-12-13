@@ -354,9 +354,23 @@ func lockTitleRow(ctx context.Context, tx *sql.Tx, key core.RatingKey, postgres 
 }
 
 func upsertProviderTitle(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts, now int64) error {
+	if o.checkIdentity && o.postgres {
+		if err := store.LockKey(ctx, store.Postgres, tx, "title-match:"+t.Key.String()); err != nil {
+			return err
+		}
+	}
 	_, manual, err := lockTitleRow(ctx, tx, t.Key, o.postgres)
 	if err != nil || manual != "" {
 		return err
+	}
+	if o.checkIdentity {
+		_, match, err := titleIdentityAt(ctx, tx, t.Key, t.Type, t.IDs)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if !match.compatible() {
+			return core.ErrMetadataIdentity
+		}
 	}
 	locks, err := readTitleLocks(ctx, tx, t.Key)
 	if err != nil {

@@ -6,4 +6,6 @@ type WatchlistSnapshot struct {
 	Titles   []Title
 	Observed int
 	Complete bool
+	// Capped marks a valid prefix that can refresh observed titles.
+	Capped bool
 }

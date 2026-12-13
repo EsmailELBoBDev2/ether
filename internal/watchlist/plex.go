@@ -75,13 +75,14 @@ func (s *Service) plex(ctx context.Context, token string) (core.WatchlistSnapsho
 	seen := map[string]bool{}
 	for snapshot.Observed < maxItems {
 		start := snapshot.Observed
-		page, err := s.plexWatchlistPage(ctx, token, "/library/sections/watchlist/all?includeGuids=1&X-Plex-Container-Start="+strconv.Itoa(start)+"&X-Plex-Container-Size=100")
+		limit := min(pageSize, maxItems-start)
+		page, err := s.plexWatchlistPage(ctx, token, "/library/sections/watchlist/all?includeGuids=1&X-Plex-Container-Start="+strconv.Itoa(start)+"&X-Plex-Container-Size="+strconv.Itoa(limit))
 		if err != nil {
 			return snapshot, err
 		}
 		n := len(page.Metadata)
 		snapshot.Observed += n
-		if n > pageSize || (page.Size != nil && *page.Size != n) ||
+		if n > limit || (page.Size != nil && *page.Size != n) ||
 			(page.Metadata == nil && page.Size == nil && page.TotalSize == nil) {
 			return snapshot, errors.New("Plex watchlist page size is invalid")
 		}
@@ -90,9 +91,6 @@ func (s *Service) plex(ctx context.Context, token string) (core.WatchlistSnapsho
 				return snapshot, errors.New("Plex watchlist total changed")
 			}
 			expected = *page.TotalSize
-		}
-		if snapshot.Observed > maxItems || expected > maxItems {
-			return snapshot, nil
 		}
 		if expected >= 0 && (snapshot.Observed > expected || (n == 0 && start < expected)) {
 			return snapshot, errors.New("Plex watchlist did not match its reported total")
@@ -111,11 +109,12 @@ func (s *Service) plex(ctx context.Context, token string) (core.WatchlistSnapsho
 				snapshot.Titles = append(snapshot.Titles, *title)
 			}
 		}
-		if snapshot.Observed == expected || (expected < 0 && n < pageSize) {
+		if snapshot.Observed == expected || (expected < 0 && n < limit) {
 			snapshot.Complete = true
 			return snapshot, nil
 		}
 	}
+	snapshot.Capped = true
 	return snapshot, nil
 }
 

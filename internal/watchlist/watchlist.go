@@ -70,8 +70,8 @@ type snapshotSource interface {
 	WatchlistSnapshot(context.Context, int64) (core.WatchlistSnapshot, error)
 }
 
-func requireCompleteSnapshot(snapshot core.WatchlistSnapshot) error {
-	if !snapshot.Complete {
+func requireUsableSnapshot(snapshot core.WatchlistSnapshot) error {
+	if !snapshot.Complete && !snapshot.Capped {
 		return errors.New("The watchlist could not be read in full")
 	}
 	return nil
@@ -584,7 +584,10 @@ func (s *Service) storeAdd(ctx context.Context, tx *sql.Tx, uid int64, source st
 	return !present, err
 }
 
-func (s *Service) replace(ctx context.Context, u *core.User, source string, ts []core.Title) error {
+func (s *Service) applySnapshot(ctx context.Context, u *core.User, source string, snapshot core.WatchlistSnapshot) error {
+	if err := requireUsableSnapshot(snapshot); err != nil {
+		return err
+	}
 	started := s.o.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -615,7 +618,7 @@ func (s *Service) replace(ctx context.Context, u *core.User, source string, ts [
 	addedCount := 0
 	scheduled := ctx.Value(communityScheduledKey{}) == true
 	var addedKeys []core.RatingKey
-	for i, t := range ts {
+	for i, t := range snapshot.Titles {
 		if keys[t.Key] || !s.allowed(u, &t) {
 			continue
 		}
@@ -638,7 +641,7 @@ func (s *Service) replace(ctx context.Context, u *core.User, source string, ts [
 			addedKeys = append(addedKeys, t.Key)
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT item_key FROM watchlist_items WHERE user_id=? AND source=?`, u.ID, source)
+	rows, err := tx.QueryContext(ctx, `SELECT item_key FROM watchlist_items WHERE user_id=? AND source=? AND ?`, u.ID, source, snapshot.Complete)
 	if err != nil {
 		return err
 	}
@@ -678,12 +681,16 @@ func (s *Service) replace(ctx context.Context, u *core.User, source string, ts [
 	}
 	if s.o.OnSynced != nil {
 		durMS := max(s.o.Now().Sub(started).Milliseconds(), int64(0))
+		total := len(keys)
+		if !snapshot.Complete {
+			total = len(existing) + addedCount
+		}
 		s.o.OnSynced(SyncEvent{
 			Provider:   source,
 			ViewerID:   u.ID,
 			Added:      addedCount,
 			Removed:    len(removed),
-			TotalItems: len(keys),
+			TotalItems: total,
 			DurationMS: durMS,
 		})
 	}
@@ -739,7 +746,7 @@ func (s *Service) syncViewer(ctx context.Context, u *core.User, result *SyncResu
 			snapshot, e := s.plex(ctx, token)
 			if e == nil {
 				// External account source identity, independent of the requesting frontend.
-				e = s.replaceSnapshot(ctx, u, "plex", snapshot)
+				e = s.applySnapshot(ctx, u, "plex", snapshot)
 				if e == nil {
 					keys := map[core.RatingKey]bool{}
 					for _, title := range snapshot.Titles {
@@ -787,14 +794,11 @@ func (s *Service) syncSource(ctx context.Context, viewer *core.User, name string
 	if err != nil {
 		return err
 	}
-	return s.replaceSnapshot(ctx, viewer, name, snapshot)
+	return s.applySnapshot(ctx, viewer, name, snapshot)
 }
 
-func (s *Service) replaceSnapshot(ctx context.Context, viewer *core.User, name string, snapshot core.WatchlistSnapshot) error {
-	if err := requireCompleteSnapshot(snapshot); err != nil {
-		return err
-	}
-	return s.replace(ctx, viewer, name, snapshot.Titles)
+func (s *Service) replace(ctx context.Context, viewer *core.User, name string, titles []core.Title) error {
+	return s.applySnapshot(ctx, viewer, name, core.WatchlistSnapshot{Titles: titles, Complete: true})
 }
 
 func (s *Service) Items(ctx context.Context, u *core.User) ([]Item, error) {

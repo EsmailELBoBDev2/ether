@@ -166,7 +166,7 @@ func (s *Service) syncCommunityFriends(ctx context.Context, us []core.User, only
 		st.Problem, st.Error = "", ""
 		snapshot, unmatched, e := s.communitySnapshot(ctx, token, f.ID)
 		if e == nil {
-			e = requireCompleteSnapshot(snapshot)
+			e = requireUsableSnapshot(snapshot)
 		}
 		source := "plex-community:" + f.ID
 
@@ -183,7 +183,7 @@ func (s *Service) syncCommunityFriends(ctx context.Context, us []core.User, only
 					return errors.New("Plex watchlists are disabled")
 				}
 				if u == nil {
-					st.Imported, err = s.replaceHouseholdFeedSnapshot(ctx, source, snapshot.Titles)
+					st.Imported, err = s.applyHouseholdFeedSnapshot(ctx, source, snapshot, nil)
 				} else {
 					latest, lookupErr := s.user(ctx, u.ID)
 					if lookupErr != nil {
@@ -192,7 +192,7 @@ func (s *Service) syncCommunityFriends(ctx context.Context, us []core.User, only
 					if latest.PlexID != u.PlexID || latest.UUID != u.UUID {
 						return errors.New("Viewer identity changed")
 					}
-					st.Imported, err = s.replaceOwnerFeedSnapshot(ctx, source, latest, snapshot.Titles)
+					st.Imported, err = s.applyOwnerFeedSnapshot(ctx, source, latest, snapshot)
 				}
 				return err
 			})
@@ -260,7 +260,7 @@ func (s *Service) preserveActiveFriendsRSSItems(ctx context.Context, tx *sql.Tx,
 func (s *Service) communityTitles(ctx context.Context, token, id string) ([]core.Title, int, error) {
 	snapshot, unmatched, err := s.communitySnapshot(ctx, token, id)
 	if err == nil {
-		err = requireCompleteSnapshot(snapshot)
+		err = requireUsableSnapshot(snapshot)
 	}
 	return snapshot.Titles, unmatched, err
 }
@@ -332,5 +332,6 @@ func (s *Service) communitySnapshot(ctx context.Context, token, id string) (core
 		seen[next] = true
 		cursor = next
 	}
+	snapshot.Capped = !snapshot.Complete
 	return snapshot, unmatched, nil
 }

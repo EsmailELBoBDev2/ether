@@ -728,6 +728,14 @@ func (s *Service) replaceHouseholdFeedSnapshot(ctx context.Context, source strin
 }
 
 func (s *Service) replaceHouseholdFeedSnapshotWithAuthors(ctx context.Context, source string, titles []core.Title, byAuthor map[string][]core.Title) (int, error) {
+	return s.applyHouseholdFeedSnapshot(ctx, source, core.WatchlistSnapshot{Titles: titles, Complete: true}, byAuthor)
+}
+
+func (s *Service) applyHouseholdFeedSnapshot(ctx context.Context, source string, snapshot core.WatchlistSnapshot, byAuthor map[string][]core.Title) (int, error) {
+	if err := requireUsableSnapshot(snapshot); err != nil {
+		return 0, err
+	}
+	titles := snapshot.Titles
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -744,7 +752,7 @@ func (s *Service) replaceHouseholdFeedSnapshotWithAuthors(ctx context.Context, s
 			continue
 		}
 		keys[t.Key] = true
-		added := now - int64(imported)
+		added, ordinal := feedSnapshotPosition(source, now, imported)
 		imported++
 		raw, err := json.Marshal(t)
 		if err != nil {
@@ -753,13 +761,13 @@ func (s *Service) replaceHouseholdFeedSnapshotWithAuthors(ctx context.Context, s
 		if err := queueWarmAdd(ctx, tx, householdUserID, t.Key, added); err != nil {
 			return 0, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_items(user_id,item_key,source,title,added) VALUES(?,?,?,?,?) ON CONFLICT(user_id,item_key,source) DO UPDATE SET title=excluded.title`, householdUserID, t.Key, source, string(raw), added); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_items(user_id,item_key,source,title,added,source_ordinal) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,item_key,source) DO UPDATE SET title=excluded.title,source_ordinal=excluded.source_ordinal`, householdUserID, t.Key, source, string(raw), added, ordinal); err != nil {
 			return 0, err
 		}
 		changed = true
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT user_id,item_key FROM watchlist_items WHERE source=?`, source)
+	rows, err := tx.QueryContext(ctx, `SELECT user_id,item_key FROM watchlist_items WHERE source=? AND ?`, source, snapshot.Complete)
 	if err != nil {
 		return 0, err
 	}
@@ -794,7 +802,7 @@ func (s *Service) replaceHouseholdFeedSnapshotWithAuthors(ctx context.Context, s
 		changed = true
 	}
 
-	if source == sourcePlexFriendsRSS {
+	if snapshot.Complete && source == sourcePlexFriendsRSS {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_rss_authors`); err != nil {
 			return 0, err
 		}
@@ -823,6 +831,14 @@ func (s *Service) replaceHouseholdFeedSnapshotWithAuthors(ctx context.Context, s
 // RSS rows (user_id=owner.ID, source="plex-rss") and pushes newly added titles
 // to the owner's linked Trakt account when available.
 func (s *Service) replaceOwnerFeedSnapshot(ctx context.Context, source string, owner *core.User, titles []core.Title) (int, error) {
+	return s.applyOwnerFeedSnapshot(ctx, source, owner, core.WatchlistSnapshot{Titles: titles, Complete: true})
+}
+
+func (s *Service) applyOwnerFeedSnapshot(ctx context.Context, source string, owner *core.User, snapshot core.WatchlistSnapshot) (int, error) {
+	if err := requireUsableSnapshot(snapshot); err != nil {
+		return 0, err
+	}
+	titles := snapshot.Titles
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -858,7 +874,7 @@ func (s *Service) replaceOwnerFeedSnapshot(ctx context.Context, source string, o
 				continue
 			}
 			keys[t.Key] = true
-			added := now - int64(imported)
+			added, ordinal := feedSnapshotPosition(source, now, imported)
 			imported++
 
 			var existed bool
@@ -872,7 +888,7 @@ func (s *Service) replaceOwnerFeedSnapshot(ctx context.Context, source string, o
 			if err := queueWarmAdd(ctx, tx, owner.ID, t.Key, added); err != nil {
 				return 0, err
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_items(user_id,item_key,source,title,added) VALUES(?,?,?,?,?) ON CONFLICT(user_id,item_key,source) DO UPDATE SET title=excluded.title`, owner.ID, t.Key, source, string(raw), added); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_items(user_id,item_key,source,title,added,source_ordinal) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,item_key,source) DO UPDATE SET title=excluded.title,source_ordinal=excluded.source_ordinal`, owner.ID, t.Key, source, string(raw), added, ordinal); err != nil {
 				return 0, err
 			}
 			changed = true
@@ -882,7 +898,7 @@ func (s *Service) replaceOwnerFeedSnapshot(ctx context.Context, source string, o
 		}
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT user_id,item_key FROM watchlist_items WHERE source=?`, source)
+	rows, err := tx.QueryContext(ctx, `SELECT user_id,item_key FROM watchlist_items WHERE source=? AND ?`, source, snapshot.Complete)
 	if err != nil {
 		return 0, err
 	}
@@ -944,6 +960,14 @@ func (s *Service) replaceOwnerFeedSnapshot(ctx context.Context, source string, o
 		}
 	}
 	return imported, nil
+}
+
+// Community stores source order independently of when a title was added.
+func feedSnapshotPosition(source string, now int64, index int) (added int64, ordinal any) {
+	if strings.HasPrefix(source, "plex-community:") {
+		return now, index + 1
+	}
+	return now - int64(index), nil
 }
 
 func (s *Service) clearFeedSource(ctx context.Context, source, metaKey string) error {

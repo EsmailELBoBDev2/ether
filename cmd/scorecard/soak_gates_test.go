@@ -26,8 +26,8 @@ func passManifest(t *testing.T) SoakManifest {
 	for _, op := range []SoakOp{
 		{Protocol: "plex", Kind: "browse", Delivery: "browse", Client: "w0", Success: true, Verified: true},
 		{Protocol: "plex", Kind: "direct", Delivery: "direct", Client: "w0", Success: true, Verified: true},
-		{Protocol: "plex", Kind: "remux", Delivery: "hls", Client: "w0", Success: true, Verified: true},
-		{Protocol: "plex", Kind: "transcode", Delivery: "hls", Client: "w0", Success: true, Verified: true},
+		{Protocol: "plex", Kind: "remux", Delivery: "hls", Work: "remux", Client: "w0", Success: true, Verified: true},
+		{Protocol: "plex", Kind: "transcode", Delivery: "hls", Work: "transcode", Client: "w0", Success: true, Verified: true},
 		{Protocol: "plex", Kind: "browse", Delivery: "browse", Client: "w1", Success: true, Verified: true},
 		{Protocol: "jellyfin", Kind: "browse", Delivery: "browse", Client: "w1", Success: true, Verified: true},
 		{Protocol: "emby", Kind: "browse", Delivery: "browse", Client: "w2", Success: true, Verified: true},

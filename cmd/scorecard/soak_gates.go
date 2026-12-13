@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/hoststat"
@@ -20,10 +21,11 @@ type SoakOp struct {
 	Protocol        string    `json:"protocol"`
 	Kind            string    `json:"kind"`
 	Delivery        string    `json:"delivery,omitempty"`
+	Work            string    `json:"work,omitempty"` // Confirmed remux or video transcode.
 	Client          string    `json:"client"`
 	Success         bool      `json:"success"`
 	ExpectedFailure bool      `json:"expected_failure"`
-	Verified        bool      `json:"verified"`
+	Verified        bool      `json:"verified"` // Browse response or media payload checked.
 	Error           string    `json:"error,omitempty"`
 }
 
@@ -170,32 +172,53 @@ func gateFaults(m SoakManifest) SoakGate {
 	return SoakGate{Name: "faults_injected", Status: "pass"}
 }
 
+// coversRequest applies the same evidence requirements to live and saved runs.
+func (op SoakOp) coversRequest() bool {
+	if !op.Success || !op.Verified {
+		return false
+	}
+	switch op.Kind {
+	case "browse", "direct":
+		return op.Delivery == op.Kind
+	case "remux", "transcode":
+		return (op.Delivery == "hls" || op.Delivery == "http") && op.Work == op.Kind
+	}
+	return false
+}
+
 func gateMix(m SoakManifest) SoakGate {
-	ok := map[string]int{}
+	conforming := map[string]int{}
+	mismatched := map[string]int{}
 	protocols := map[string]int{}
-	remuxDelivery := ""
 	for _, op := range m.Ops {
 		if !op.Success {
 			continue
 		}
 		protocols[op.Protocol]++
-		ok[op.Kind]++
-		if op.Kind == "remux" {
-			remuxDelivery = op.Delivery
+		if op.coversRequest() {
+			conforming[op.Kind]++
+		} else {
+			mismatched[op.Kind]++
 		}
 	}
-	for _, kind := range []string{"browse", "direct", "remux", "transcode"} {
-		if ok[kind] < 1 {
-			return SoakGate{Name: "mix", Status: "fail", Reason: "no successful " + kind}
+	kinds := []string{"browse", "direct", "remux", "transcode"}
+	var mismatches []string
+	for _, kind := range kinds {
+		if conforming[kind] == 0 {
+			return SoakGate{Name: "mix", Status: "fail", Reason: fmt.Sprintf("no verified %s delivery (%d unmatched)", kind, mismatched[kind])}
 		}
-	}
-	if remuxDelivery != "hls" && remuxDelivery != "remux" {
-		return SoakGate{Name: "mix", Status: "fail", Reason: "remux request was served as " + remuxDelivery}
+		if mismatched[kind] > 0 {
+			mismatches = append(mismatches, fmt.Sprintf("%s: %d", kind, mismatched[kind]))
+		}
 	}
 	if protocols["plex"] <= protocols["jellyfin"]+protocols["emby"] {
 		return SoakGate{Name: "mix", Status: "fail", Reason: "plex was not the majority of successful operations"}
 	}
-	return SoakGate{Name: "mix", Status: "pass"}
+	gate := SoakGate{Name: "mix", Status: "pass"}
+	if len(mismatches) > 0 {
+		gate.Reason = "requests without matching evidence (" + strings.Join(mismatches, ", ") + ")"
+	}
+	return gate
 }
 
 func gateFaultFree(m SoakManifest) SoakGate {

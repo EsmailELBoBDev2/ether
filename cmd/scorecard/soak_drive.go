@@ -313,7 +313,7 @@ func (run *soakRun) diagnose(ctx context.Context) error {
 			fmt.Fprintf(os.Stderr, "diag %s %s: %v\n", step.protocol, step.kind, err)
 			continue
 		}
-		fmt.Fprintf(os.Stderr, "diag %s %s: %s\n", step.protocol, step.kind, delivery)
+		fmt.Fprintf(os.Stderr, "diag %s %s: %s\n", step.protocol, step.kind, delivery.transport)
 	}
 	fmt.Fprintf(os.Stderr, "diag plex part %s rating %s\n", run.plex.partKey, run.plex.ratingKey)
 	run.plex.explain(ctx)
@@ -347,16 +347,23 @@ func (run *soakRun) diagnose(ctx context.Context) error {
 	return nil
 }
 
-func (run *soakRun) one(ctx context.Context, protocol, kind, client string) (string, error) {
+type soakDelivery struct {
+	transport string
+	work      string
+}
+
+func (run *soakRun) one(ctx context.Context, protocol, kind, client string) (soakDelivery, error) {
 	switch protocol {
 	case "plex":
 		return run.plex.do(ctx, client, kind)
 	case "jellyfin":
-		return run.jellyfin.do(ctx, client, kind)
+		delivery, err := run.jellyfin.do(ctx, client, kind)
+		return soakDelivery{transport: delivery}, err
 	case "emby":
-		return run.emby.do(ctx, client, kind)
+		delivery, err := run.emby.do(ctx, client, kind)
+		return soakDelivery{transport: delivery}, err
 	default:
-		return "", fmt.Errorf("unknown protocol")
+		return soakDelivery{}, fmt.Errorf("unknown protocol")
 	}
 }
 
@@ -373,14 +380,9 @@ func (run *soakRun) operate(ctx context.Context, protocol, kind, client string) 
 	if ctx.Err() != nil && err != nil {
 		return ctx.Err()
 	}
-	op := SoakOp{At: time.Now(), Protocol: protocol, Kind: kind, Delivery: delivery, Client: client, Success: err == nil && delivery != "" || (kind == "browse" && err == nil)}
-	if kind != "browse" {
-		op.Verified = err == nil && (delivery == "direct" || delivery == "hls" || delivery == "remux")
-		op.Success = op.Verified
-	} else {
-		op.Verified = err == nil
-		op.Success = err == nil
-		op.Delivery = "browse"
+	op := SoakOp{
+		At: time.Now(), Protocol: protocol, Kind: kind, Delivery: delivery.transport,
+		Work: delivery.work, Client: client, Success: err == nil, Verified: err == nil,
 	}
 	if !op.Success && (overlapped || run.expected.Load() > 0) {
 		op.ExpectedFailure = true
@@ -574,29 +576,6 @@ func minDuration(a, b time.Duration) time.Duration {
 	return b
 }
 
-func mediaDelivery(kind string, status int, body []byte) (string, bool) {
-	if bytes.HasPrefix(body, []byte("#EXTM3U")) {
-		return "hls", true
-	}
-	if (status == http.StatusOK || status == http.StatusPartialContent) && mediaBytes(body) {
-		if kind == "remux" || kind == "transcode" {
-			return "direct", true
-		}
-		return "direct", true
-	}
-	return "", false
-}
-
-func mediaBytes(body []byte) bool {
-	if len(body) >= 8 && bytes.Equal(body[4:8], []byte("ftyp")) {
-		return true
-	}
-	if bytes.HasPrefix(body, []byte{0x1a, 0x45, 0xdf, 0xa3}) || (len(body) > 0 && body[0] == 0x47) {
-		return true
-	}
-	return false
-}
-
 type plexClient struct {
 	base, token, ratingKey, partKey string
 	http                            *http.Client
@@ -654,7 +633,7 @@ func (p *plexClient) discover(ctx context.Context) error {
 			last = err
 			continue
 		}
-		data, status, err := p.req(ctx, http.MethodGet, part, "sections", nil, "bytes=0-65535")
+		data, status, err := p.req(ctx, http.MethodGet, part, "sections", nil, "bytes=0-1048575")
 		p.ratingKey = item.RatingKey
 		p.partKey = part
 		p.stop(ctx, "sections")
@@ -662,7 +641,7 @@ func (p *plexClient) discover(ctx context.Context) error {
 			last = err
 			continue
 		}
-		if _, ok := mediaDelivery("direct", status, data); !ok {
+		if !mediaResponse(status) || !mediaBytes(data, false) {
 			last = fmt.Errorf("rating %s status %d %s", item.RatingKey, status, snippet(data))
 			continue
 		}
@@ -734,25 +713,24 @@ func (p *plexClient) explain(ctx context.Context) {
 	fmt.Fprintf(os.Stderr, "diag plex decision %d %v %s\n", status, err, snippet(window))
 }
 
-func (p *plexClient) do(ctx context.Context, client, kind string) (string, error) {
+func (p *plexClient) do(ctx context.Context, client, kind string) (soakDelivery, error) {
 	if kind == "browse" {
 		_, status, err := p.req(ctx, http.MethodGet, "/library/sections", client, nil, "")
 		if err != nil || status != 200 {
-			return "", fmt.Errorf("browse %d %v", status, err)
+			return soakDelivery{}, fmt.Errorf("browse %d %v", status, err)
 		}
-		return "browse", nil
+		return soakDelivery{transport: "browse"}, nil
 	}
 	if kind == "direct" {
 		defer p.stop(context.Background(), client)
-		body, status, err := p.req(ctx, http.MethodGet, p.partKey, client, nil, "bytes=0-65535")
+		body, status, err := p.req(ctx, http.MethodGet, p.partKey, client, nil, "bytes=0-1048575")
 		if err != nil {
-			return "", err
+			return soakDelivery{}, err
 		}
-		delivery, ok := mediaDelivery(kind, status, body)
-		if !ok {
-			return delivery, fmt.Errorf("direct status %d %s", status, snippet(body))
-		}
-		return delivery, nil
+		transport, err := verifyMedia(ctx, p.base+p.partKey, status, body, func(next string) ([]byte, int, error) {
+			return p.req(ctx, http.MethodGet, next, client, nil, "")
+		})
+		return soakDelivery{transport: transport}, err
 	}
 	session := client + "-" + kind
 	q := url.Values{}
@@ -771,20 +749,47 @@ func (p *plexClient) do(ctx context.Context, client, kind string) (string, error
 	defer p.req(context.Background(), http.MethodGet, "/video/:/transcode/universal/stop?session="+url.QueryEscape(session), client, nil, "")
 	body, status, err := p.req(ctx, http.MethodGet, startPath, client, nil, "")
 	if err != nil || status != 200 {
-		return "", fmt.Errorf("start %d %v %s", status, err, snippet(body))
+		return soakDelivery{}, fmt.Errorf("start %d %v %s", status, err, snippet(body))
 	}
-	delivery, ok := mediaDelivery(kind, status, body)
-	if !ok {
-		return "", fmt.Errorf("start body was not media %s", snippet(body))
+	transport, err := verifyMedia(ctx, p.base+startPath, status, body, func(next string) ([]byte, int, error) {
+		return p.req(ctx, http.MethodGet, next, client, nil, "")
+	})
+	delivery := soakDelivery{transport: transport}
+	if err == nil && transport == "hls" {
+		delivery.work = p.sessionWork(ctx, client, session)
 	}
-	if bytes.HasPrefix(body, []byte("#EXTM3U")) {
-		if err := readPlaylist(ctx, p.base+startPath, string(body), func(next string) ([]byte, int, error) {
-			return p.req(ctx, http.MethodGet, next, client, nil, "")
-		}); err != nil {
-			return "", err
+	return delivery, err
+}
+
+// Plex reports what the session actually did once its media is available.
+func (p *plexClient) sessionWork(ctx context.Context, client, session string) string {
+	body, status, err := p.req(ctx, http.MethodGet, "/transcode/sessions/"+url.PathEscape(session), client, nil, "")
+	if err != nil || status != http.StatusOK {
+		return ""
+	}
+	var reply struct {
+		MediaContainer struct {
+			TranscodeSession []struct {
+				Key           string
+				VideoDecision string
+			}
 		}
 	}
-	return delivery, nil
+	if json.Unmarshal(body, &reply) != nil {
+		return ""
+	}
+	for _, entry := range reply.MediaContainer.TranscodeSession {
+		if entry.Key != "/transcode/sessions/"+session {
+			continue
+		}
+		switch entry.VideoDecision {
+		case "copy":
+			return "remux"
+		case "transcode":
+			return "transcode"
+		}
+	}
+	return ""
 }
 
 func (p *plexClient) req(ctx context.Context, method, path, client string, body []byte, rangeHeader string) ([]byte, int, error) {
@@ -915,69 +920,29 @@ func (m *mbClient) do(ctx context.Context, client, kind string) (string, error) 
 		if !strings.Contains(current, "://") {
 			current = m.base + chosen
 		}
-		if err := readPlaylist(ctx, current, "", func(next string) ([]byte, int, error) {
-			return m.req(ctx, http.MethodGet, next, nil, client, "")
-		}); err != nil {
+		body, status, err := m.req(ctx, http.MethodGet, current, nil, client, "")
+		if err != nil {
 			return "", err
 		}
-		return "hls", nil
+		transport, err := verifyMedia(ctx, current, status, body, func(next string) ([]byte, int, error) {
+			return m.req(ctx, http.MethodGet, next, nil, client, "")
+		})
+		if transport == "direct" {
+			// PlaybackInfo selected a conversion URL. The HTTP payload
+			// does not tell us whether it copied or encoded the video.
+			transport = "http"
+		}
+		return transport, err
 	}
 	q := url.Values{"static": {"true"}, "PlaySessionId": {session}, "MediaSourceId": {m.source}}
-	data, status, err := m.req(ctx, http.MethodGet, "/Videos/"+url.PathEscape(m.item)+"/stream?"+q.Encode(), nil, client, "bytes=0-65535")
+	path := "/Videos/" + url.PathEscape(m.item) + "/stream?" + q.Encode()
+	data, status, err := m.req(ctx, http.MethodGet, path, nil, client, "bytes=0-1048575")
 	if err != nil {
 		return "", err
 	}
-	delivery, ok := mediaDelivery(kind, status, data)
-	if !ok {
-		return "", fmt.Errorf("stream status %d %s", status, snippet(data))
-	}
-	return delivery, nil
-}
-
-func readPlaylist(ctx context.Context, current, already string, get func(string) ([]byte, int, error)) error {
-	for depth := 0; depth < 4; depth++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		data := []byte(already)
-		if depth > 0 || already == "" {
-			var status int
-			var err error
-			data, status, err = get(current)
-			if err != nil || status != http.StatusOK || len(data) == 0 {
-				return fmt.Errorf("hls %d %v", status, err)
-			}
-		}
-		if !bytes.HasPrefix(data, []byte("#EXTM3U")) {
-			return nil
-		}
-		next := ""
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if line != "" && !strings.HasPrefix(line, "#") {
-				next = line
-				break
-			}
-		}
-		if next == "" {
-			return fmt.Errorf("empty playlist")
-		}
-		base, err := url.Parse(current)
-		if err != nil {
-			return err
-		}
-		ref, err := url.Parse(next)
-		if err != nil {
-			return err
-		}
-		resolved := base.ResolveReference(ref)
-		if resolved.Host != base.Host {
-			return fmt.Errorf("segment left the server")
-		}
-		current = resolved.String()
-		already = ""
-	}
-	return fmt.Errorf("playlist too deep")
+	return verifyMedia(ctx, m.base+path, status, data, func(next string) ([]byte, int, error) {
+		return m.req(ctx, http.MethodGet, next, nil, client, "")
+	})
 }
 
 func (m *mbClient) req(ctx context.Context, method, path string, payload []byte, client, rangeHeader string) ([]byte, int, error) {

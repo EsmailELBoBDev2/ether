@@ -43,25 +43,21 @@ func evaluateRecovery(t recoveryTrial) recoveryResult {
 	}
 	rows := append([]recoveryObservation(nil), t.Observations...)
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].At.Before(rows[j].At) })
-	streak := map[string]bool{}
+	var older, previous string
 	var recovered time.Time
 	for _, o := range rows {
 		if o.At.Before(t.FaultEnd) || o.At.After(t.ObservedUntil) {
 			continue
 		}
 		if !o.Success || !o.Verified || o.Client == "" {
-			streak = map[string]bool{}
+			older, previous = "", ""
 			continue
 		}
-		if streak[o.Client] {
-			streak = map[string]bool{o.Client: true}
-		} else {
-			streak[o.Client] = true
-		}
-		if len(streak) == 3 {
+		if older != "" && older != previous && older != o.Client && previous != o.Client {
 			recovered = o.At
 			break
 		}
+		older, previous = previous, o.Client
 	}
 	if recovered.IsZero() {
 		return recoveryResult{Status: "fail", Reason: "no three consecutive verified successes"}

@@ -28,6 +28,7 @@ type speedTracker struct {
 	secs  [speedWindow + 1]int64
 	reads [speedWindow + 1]int64
 	first [speedWindow + 1]time.Time
+	last  [speedWindow + 1]time.Time
 }
 
 func (t *speedTracker) add(n int64, dur time.Duration, now time.Time) {
@@ -39,7 +40,13 @@ func (t *speedTracker) add(n int64, dur time.Duration, now time.Time) {
 	if t.secs[i] != sec {
 		t.secs[i], t.bytes[i], t.durNs[i] = sec, 0, 0
 		t.reads[i] = 0
+		t.first[i], t.last[i] = now, now
+	}
+	if now.Before(t.first[i]) {
 		t.first[i] = now
+	}
+	if now.After(t.last[i]) {
+		t.last[i] = now
 	}
 	t.reads[i]++
 	t.bytes[i] += n
@@ -49,33 +56,37 @@ func (t *speedTracker) add(n int64, dur time.Duration, now time.Time) {
 func (t *speedTracker) reset() { *t = speedTracker{} }
 
 func (t *speedTracker) rate(now time.Time) (float64, bool) {
-	return t.rateWindow(now, 0)
+	rate := t.evidence(now, 0).bps
+	return rate, rate > 0
 }
 
-// rateWindow requires several post-warmup reads, at least a second of read time
-// and a minimum wall-clock observation span; a single cold read after a start
-// or seek cannot establish sustained delivery.
-func (t *speedTracker) rateWindow(now time.Time, minWindow time.Duration) (float64, bool) {
+type readEvidence struct {
+	first, last time.Time
+	bps         float64
+}
+
+// evidence requires several post-warmup reads, at least a second of read time,
+// and a span measured between completed reads.
+func (t *speedTracker) evidence(now time.Time, minWindow time.Duration) (e readEvidence) {
 	sec := now.Unix()
 	var bytes, durNs, reads int64
-	var earliest time.Time
 	for i := range t.bytes {
-		if d := sec - t.secs[i]; d >= 0 && d <= speedWindow && t.reads[i] > 0 {
+		if d := sec - t.secs[i]; d >= 0 && d <= speedWindow && t.reads[i] > 0 && !t.last[i].After(now) {
 			reads += t.reads[i]
 			bytes += t.bytes[i]
 			durNs += t.durNs[i]
-			if !t.first[i].IsZero() && (earliest.IsZero() || t.first[i].Before(earliest)) {
-				earliest = t.first[i]
+			if e.first.IsZero() || t.first[i].Before(e.first) {
+				e.first = t.first[i]
+			}
+			if t.last[i].After(e.last) {
+				e.last = t.last[i]
 			}
 		}
 	}
-	if reads < 4 || bytes < 256<<10 || durNs < int64(time.Second) {
-		return 0, false
+	if reads >= 4 && bytes >= 256<<10 && durNs >= int64(time.Second) && e.last.Sub(e.first) >= minWindow {
+		e.bps = float64(bytes) / (float64(durNs) / float64(time.Second))
 	}
-	if minWindow > 0 && (earliest.IsZero() || now.Sub(earliest) < minWindow) {
-		return 0, false
-	}
-	return float64(bytes) / (float64(durNs) / float64(time.Second)), true
+	return
 }
 
 func minObservationWindow(grace time.Duration) time.Duration {
@@ -129,50 +140,68 @@ func (d *deliveryTracker) record(cur core.SourceDelivery, now time.Time) {
 	}
 }
 
-func (d *deliveryTracker) observe(cur core.SourceDelivery, now time.Time, minSpan time.Duration) (float64, bool) {
+// rates returns wall-clock delivery and active fetch throughput. Callers
+// must gate the latter on demand before reporting it as provider capacity.
+func (d *deliveryTracker) rates(cur core.SourceDelivery, now time.Time, minSpan time.Duration) (wall, burst float64) {
 	d.record(cur, now)
-	if d.count == 0 {
-		return 0, false
-	}
 	base := d.samples[0]
 	span := now.Sub(base.at)
-	if minSpan <= 0 {
-		minSpan = time.Second
+	bytes := cur.Bytes - base.bytes
+	if span < minSpan || cur.Fetches-base.fetches < 4 || bytes < 256<<10 {
+		return 0, 0
 	}
-	if span < minSpan || cur.Fetches-base.fetches < 4 || cur.Bytes-base.bytes < 256<<10 {
-		return 0, false
+	wall = float64(bytes) / span.Seconds()
+	if cur.Busy > 0 {
+		if busy := cur.Busy - base.busy; busy >= time.Second {
+			burst = float64(bytes) / busy.Seconds()
+		}
+	} else if cur.InFlight > 0 {
+		burst = wall
 	}
-	return float64(cur.Bytes-base.bytes) / span.Seconds(), true
+	return
 }
 
-// burstRate divides fetched bytes by active Busy fetch time when reported,
-// excluding idle gaps between reads. Callers must still restrict reporting to
-// unthrottled bursts or supply-limited windows so consumer-paced single-article
-// fetches are never mistaken for provider capacity.
-func (d *deliveryTracker) burstRate(cur core.SourceDelivery, now time.Time, minSpan time.Duration) (float64, bool) {
-	d.record(cur, now)
-	if d.count == 0 {
-		return 0, false
+type playbackSpeedEvidence struct {
+	epoch       uint64
+	read        readEvidence
+	blocked     time.Duration
+	hasDelivery bool
+	delivery    core.SourceDelivery
+	netBps      float64
+	burstBps    float64
+}
+
+func (m *Manager) speedEvidence(s *session, g *generation, now time.Time) (e playbackSpeedEvidence, valid bool) {
+	e.blocked = g.reads.longest(now)
+	if rep, ok := g.src.(core.SourceDeliveryReporter); ok {
+		e.delivery, e.hasDelivery = rep.SourceDelivery(), true
 	}
-	base := d.samples[0]
-	span := now.Sub(base.at)
-	if minSpan <= 0 {
-		minSpan = time.Second
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cur != g || s.closed || s.viewerState == "paused" || s.viewerState == "stopped" {
+		return e, false
 	}
-	if span < minSpan || cur.Fetches-base.fetches < 4 || cur.Bytes-base.bytes < 256<<10 {
-		return 0, false
+	s.speedMu.Lock()
+	defer s.speedMu.Unlock()
+	e.epoch = s.speedEpoch
+	minWin := minObservationWindow(m.opts.SpeedGrace)
+	e.read = s.speed.evidence(now, minWin)
+	if e.hasDelivery {
+		minNetSpan := max(minWin, min(4*time.Second, max(time.Second, m.opts.SpeedGrace)))
+		e.netBps, e.burstBps = s.delivery.rates(e.delivery, now, minNetSpan)
 	}
-	if cur.Busy > 0 {
-		busy := cur.Busy - base.busy
-		if busy < time.Second {
-			return 0, false
-		}
-		return float64(cur.Bytes-base.bytes) / busy.Seconds(), true
+	return e, true
+}
+
+func (e playbackSpeedEvidence) stallBps(media float64) float64 {
+	rate := e.read.bps
+	if e.hasDelivery {
+		rate = e.netBps
 	}
-	if cur.InFlight <= 0 {
-		return 0, false
+	if rate < media {
+		return rate
 	}
-	return float64(cur.Bytes-base.bytes) / span.Seconds(), true
+	return 0
 }
 
 // mediaBps is the playback rate of a generation in bytes per second.
@@ -269,9 +298,7 @@ func (s *session) noteReadPos(off int64, n int, now time.Time, grace time.Durati
 		warmup = true
 		s.graceUntil = now.Add(grace)
 		s.gracePeakBuffer = 0
-		s.slowChecks = 0
-		s.speed.reset()
-		s.delivery.reset()
+		s.resetSpeedEvidenceLocked()
 	}
 	// A tail/index probe or a previous forward seek is not the playhead.
 	// Following it with an earlier media read must move this position back.
@@ -293,23 +320,32 @@ func (s *session) noteSpeedSeek(at time.Time, grace time.Duration) {
 		s.graceUntil = until
 	}
 	s.gracePeakBuffer = 0
-	s.slowChecks = 0
-	s.speed.reset()
-	s.delivery.reset()
+	s.resetSpeedEvidenceLocked()
 }
 
 // resetSpeed restarts speed evidence for a new generation.
 func (s *session) resetSpeed(now time.Time, grace time.Duration) {
 	s.speedMu.Lock()
-	s.speed.reset()
-	s.delivery.reset()
+	s.resetSpeedEvidenceLocked()
 	s.genSince = now
 	s.graceUntil = now.Add(grace)
 	s.gracePeakBuffer = 0
-	s.slowChecks = 0
 	s.lastSrcPos = 0
 	s.expectPos = -1
 	s.speedMu.Unlock()
+}
+
+func (s *session) resetSpeedEvidenceLocked() {
+	s.speedEpoch++
+	s.speed.reset()
+	s.delivery.reset()
+	s.clearSlowChecksLocked()
+}
+
+func (s *session) clearSlowChecksLocked() {
+	s.slowChecks = 0
+	s.lastSlowRead = time.Time{}
+	s.slowBlockedSince = time.Time{}
 }
 
 func encoderBound(s *session, hls core.HLSSession) bool {
@@ -329,7 +365,7 @@ func encoderBound(s *session, hls core.HLSSession) bool {
 // observeTimelineStall corroborates Vela client throughput with a mid-play
 // stall. For source delivery it also requires a slow source read rate and
 // checks that the server buffer lacks a healthy reserve.
-func (m *Manager) observeTimelineStall(s *session, now time.Time) {
+func (m *Manager) observeTimelineStall(s *session, now time.Time, sampled *generation, evidence playbackSpeedEvidence) {
 	if s == nil || s.caps.BroadcastBitrateKbps > 0 {
 		return
 	}
@@ -371,24 +407,14 @@ func (m *Manager) observeTimelineStall(s *session, now time.Time) {
 	if media <= 0 {
 		return
 	}
-	rep, hasDelivery := g.src.(core.SourceDeliveryReporter)
-	var srcDelivery core.SourceDelivery
-	if hasDelivery {
-		srcDelivery = rep.SourceDelivery()
-	}
-	minWin := minObservationWindow(m.opts.SpeedGrace)
-	var stallBps float64
-	s.speedMu.Lock()
-	if hasDelivery {
-		minNetSpan := max(minWin, min(4*time.Second, max(time.Second, m.opts.SpeedGrace)))
-		if netBps, netOK := s.delivery.observe(srcDelivery, now, minNetSpan); netOK && netBps > 0 && netBps < media {
-			stallBps = netBps
+	if g != sampled {
+		var valid bool
+		evidence, valid = m.speedEvidence(s, g, now)
+		if !valid {
+			return
 		}
-	} else if readBps, readOK := s.speed.rateWindow(now, minWin); readOK && readBps > 0 && readBps < media {
-		stallBps = readBps
 	}
-	s.speedMu.Unlock()
-	if stallBps > 0 {
+	if stallBps := evidence.stallBps(media); stallBps > 0 {
 		observer.ObserveSourceStall(g.res.Release, stallBps)
 	}
 }
@@ -440,6 +466,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		s.mu.Unlock()
 		s.speedMu.Lock()
 		s.encoderSlowChecks = 0
+		s.clearSlowChecksLocked()
 		s.speedMu.Unlock()
 		return
 	}
@@ -451,7 +478,15 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		recovery = seekSource.RecoveryBuffer()
 		s.noteSpeedSeek(recovery.SeekAt, m.opts.SpeedGrace)
 	}
-	blocked := g.reads.longest(now)
+	evidence, valid := m.speedEvidence(s, g, now)
+	if !valid {
+		return
+	}
+	media := mediaBps(g.infoSnapshot(), g.src.Size())
+	if media > 0 && evidence.read.bps > 0 && g.res != nil {
+		m.observeThroughput(s.ident.key, g.res.Release.Protocol, evidence.read.last, evidence.read.bps, media)
+	}
+	blocked := evidence.blocked
 	if (tracksSeeks || (!hasHLS && decision == core.DecisionDirectPlay)) &&
 		m.checkStartupStarvation(s, g, recovery, blocked, now) {
 		return
@@ -460,7 +495,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		return // encoder-bound output is not evidence against the provider
 	}
 	m.noteTimelineStall(s, now)
-	m.observeTimelineStall(s, now)
+	m.observeTimelineStall(s, now, g, evidence)
 	// Timeline stalls are independent evidence. Pulled segments can have a
 	// fast cache-hit read rate and still arrive too late to play.
 	s.mu.Lock()
@@ -505,33 +540,18 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	if !hasHLS && decision != core.DecisionDirectPlay {
 		return
 	}
-	info := g.infoSnapshot()
-	media := mediaBps(info, g.src.Size())
 	if media <= 0 {
 		return
 	}
 
 	_, buffer, bufferKnown := m.recoveryHorizon(g, core.RepairEvent{Offset: -1}, recovery)
-	var (
-		srcDelivery core.SourceDelivery
-		hasDelivery bool
-	)
-	if rep, ok := g.src.(core.SourceDeliveryReporter); ok {
-		srcDelivery, hasDelivery = rep.SourceDelivery(), true
-	}
-
+	srcDelivery, hasDelivery := evidence.delivery, evidence.hasDelivery
+	readBps, netBps := evidence.read.bps, evidence.netBps
+	readOK, netOK := readBps > 0, netBps > 0
 	s.speedMu.Lock()
-	minWin := minObservationWindow(m.opts.SpeedGrace)
-	readBps, readOK := s.speed.rateWindow(now, minWin)
-	if readOK && g.res != nil {
-		m.observeThroughput(s.ident.key, g.res.Release.Protocol, now, readBps, media)
-	}
-	var netBps float64
-	var netOK bool
-	var minNetSpan time.Duration
-	if hasDelivery {
-		minNetSpan = max(minWin, min(4*time.Second, max(time.Second, m.opts.SpeedGrace)))
-		netBps, netOK = s.delivery.observe(srcDelivery, now, minNetSpan)
+	if s.speedEpoch != evidence.epoch {
+		s.speedMu.Unlock()
+		return
 	}
 	fetch, ok := readBps, readOK
 	if blocked < 6*time.Second && netOK && (!ok || netBps > fetch) && (ok || netBps >= media) {
@@ -562,54 +582,47 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		filling := (grace && (!bufferKnown || s.gracePeakBuffer < 12*time.Second)) || (bufferKnown && buffer < 12*time.Second)
 		supplyLimited := netOK && netBps < media && (!bufferKnown || buffer < 12*time.Second)
 		if saturating && (filling || supplyLimited) {
-			sampleBps, sampleOK = s.delivery.burstRate(srcDelivery, now, minNetSpan)
+			sampleBps, sampleOK = evidence.burstBps, evidence.burstBps > 0
 		}
-	}
-	if hasHLS && ok && fetch < media {
-		m.prepareSpeedAlternate(g)
-	}
-	if grace && !drainingBuiltBuffer {
-		s.slowChecks = 0
-		s.speedMu.Unlock()
-		if sampleOK {
-			if observer, yes := m.deps.Resolver.(core.SourceDeliveryObserver); yes {
-				observer.ObserveSourceDelivery(g.res.Release, sampleBps)
-			}
-		}
-		return
-	}
-	if !ok {
-		s.speedMu.Unlock()
-		if sampleOK {
-			if observer, yes := m.deps.Resolver.(core.SourceDeliveryObserver); yes {
-				observer.ObserveSourceDelivery(g.res.Release, sampleBps)
-			}
-		}
-		return
 	}
 	ratio := fetch / media
-	if grace && drainingBuiltBuffer && bufferRunway(buffer, ratio) > 5*time.Second {
-		s.slowChecks = 0
-		s.speedMu.Unlock()
-		if sampleOK {
-			if observer, yes := m.deps.Resolver.(core.SourceDeliveryObserver); yes {
-				observer.ObserveSourceDelivery(g.res.Release, sampleBps)
-			}
+	eligible := ok && (!grace || (drainingBuiltBuffer && bufferRunway(buffer, ratio) <= 5*time.Second))
+	freshSlow := false
+	switch {
+	case !eligible || ratio >= 1:
+		s.clearSlowChecksLocked()
+	case blocked >= 6*time.Second:
+		since := now.Add(-blocked)
+		if !since.Equal(s.slowBlockedSince) {
+			s.clearSlowChecksLocked()
+			s.slowBlockedSince = since
 		}
-		return
+		freshSlow = true
+	default:
+		if !s.slowBlockedSince.IsZero() || evidence.read.first.After(s.lastSlowRead) {
+			s.clearSlowChecksLocked()
+		}
+		if evidence.read.last.After(s.lastSlowRead) {
+			s.lastSlowRead = evidence.read.last
+			freshSlow = true
+		}
 	}
-	if ratio < 1 {
+	if freshSlow {
 		s.slowChecks++
-	} else {
-		s.slowChecks = 0
 	}
 	slow := s.slowChecks
-	at := g.timeMapSnapshot().TimeAt(s.lastSrcPos)
+	lastSrcPos := s.lastSrcPos
 	s.speedMu.Unlock()
 	if sampleOK {
 		if observer, yes := m.deps.Resolver.(core.SourceDeliveryObserver); yes {
 			observer.ObserveSourceDelivery(g.res.Release, sampleBps)
 		}
+	}
+	if hasHLS && ok && ratio < 1 {
+		m.prepareSpeedAlternate(g)
+	}
+	if !eligible {
+		return
 	}
 	// Begin bounded preparation before the buffer is empty. A source slightly
 	// faster than average still needs headroom for bursts, but never switch it
@@ -628,23 +641,24 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	urgent := hasHLS && slow >= 2 &&
 		((!grace && ratio < 1 && (emptyBuffer || (bufferKnown && bufferRunway(buffer, ratio) <= 25*time.Second))) ||
 			(grace && drainingBuiltBuffer && ratio < m.opts.SpeedThreshold && bufferRunway(buffer, ratio) <= 5*time.Second))
-	if !urgent && (grace || ratio >= m.opts.SpeedThreshold || slow < m.opts.SpeedSlowChecks) {
+	if !freshSlow || (!urgent && (grace || ratio >= m.opts.SpeedThreshold || slow < m.opts.SpeedSlowChecks)) {
 		return
 	}
+	var at time.Duration
 	if position, ok := hls.(core.PlaybackPosition); ok {
 		at = position.RequestedPosition()
+	} else {
+		at = g.timeMapSnapshot().TimeAt(lastSrcPos)
 	}
 	s.speedMu.Lock()
+	if s.speedEpoch != evidence.epoch {
+		s.speedMu.Unlock()
+		return
+	}
 	s.slowChecks = 0
 	s.speedMu.Unlock()
 	if observer, yes := m.deps.Resolver.(core.SourceDeliveryObserver); yes {
-		stallBps := float64(0)
-		if hasDelivery && netOK && netBps > 0 && netBps < media {
-			stallBps = netBps
-		} else if !hasDelivery && readOK && readBps > 0 && readBps < media {
-			stallBps = readBps
-		}
-		if stallBps > 0 {
+		if stallBps := evidence.stallBps(media); stallBps > 0 {
 			observer.ObserveSourceStall(g.res.Release, stallBps)
 		}
 	}
@@ -662,22 +676,28 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		)
 	}
 	m.log.Warn("source slower than playback", attrs...)
-	var stillNeeded func() bool
-	if tracksSeeks {
-		stillNeeded = func() bool {
-			b := seekSource.RecoveryBuffer()
-			if b.SeekAt != recovery.SeekAt {
-				return false
-			}
-			if !emptyBuffer {
-				return true
-			}
-			_, remaining, _ := m.recoveryHorizon(g, core.RepairEvent{Offset: -1}, b)
-			s.mu.Lock()
-			active := !s.closed && s.viewerState != "paused" && s.viewerState != "stopped"
-			s.mu.Unlock()
-			return active && bufferRunway(remaining, ratio) <= 25*time.Second
+	stillNeeded := func() bool {
+		s.mu.Lock()
+		active := s.cur == g && !s.closed && s.viewerState != "paused" && s.viewerState != "stopped"
+		s.mu.Unlock()
+		s.speedMu.Lock()
+		sameEpoch := s.speedEpoch == evidence.epoch
+		s.speedMu.Unlock()
+		if !active || !sameEpoch {
+			return false
 		}
+		if !tracksSeeks {
+			return true
+		}
+		b := seekSource.RecoveryBuffer()
+		if b.SeekAt != recovery.SeekAt {
+			return false
+		}
+		if !emptyBuffer {
+			return true
+		}
+		_, remaining, _ := m.recoveryHorizon(g, core.RepairEvent{Offset: -1}, b)
+		return bufferRunway(remaining, ratio) <= 25*time.Second
 	}
 	m.startDownFailover(s, g, at, failoverOpts{
 		reason: "source slower than playback", down: true, sourceBps: sourceBps, sourceMeasured: sourceMeasured,

@@ -472,6 +472,8 @@ func testDownFailoverSlowStart(t *testing.T, binding core.SourceBinding) {
 		t.Fatal("swapped on first slow check")
 	default:
 	}
+	h.clock.Advance(time.Second)
+	feedFetches(s, 1, 64<<10, 200*time.Millisecond, h.clock.Now())
 	h.m.checkSpeeds()
 	if binding == core.SourceBindingExplicit {
 		select {
@@ -591,6 +593,8 @@ func TestDownFailoverSkipsFastSourceAndGraceAndUnsafe(t *testing.T) {
 		h.clock.Advance(2 * time.Second)
 		feedFetches(h.m.lookup(ps.ID), 10, 64<<10, 200*time.Millisecond, h.clock.Now())
 		h.m.checkSpeeds()
+		h.clock.Advance(time.Second)
+		feedFetches(h.m.lookup(ps.ID), 1, 64<<10, 200*time.Millisecond, h.clock.Now())
 		h.m.checkSpeeds()
 		deadline := time.Now().Add(3 * time.Second)
 		for {
@@ -625,6 +629,9 @@ func TestDownFailoverFromThrottledReads(t *testing.T) {
 	}
 	h.clock.Advance(2 * time.Second)
 	h.m.checkSpeeds()
+	if _, _, err := get(t, srv.URL, map[string]string{"Range": "bytes=524288-1048575"}); err != nil {
+		t.Fatal(err)
+	}
 	h.m.checkSpeeds()
 	select {
 	case <-hls.swapC:

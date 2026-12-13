@@ -338,38 +338,43 @@ func (c *Cache) BindPluginLibrary(pluginID, libraryKey string) {
 // Namespace returns (creating if needed) the per-library blob namespace for
 // libraryKey and applies quota.
 func (c *Cache) Namespace(libraryKey string, quota Quota) *Namespace {
+	ns, err := c.namespace(libraryKey, quota)
+	if err != nil {
+		key := sanitizeNamespaceKey(libraryKey)
+		c.logger.Warn("blobcache: create namespace failed", "library", key, "err", err)
+		ns = newEmptyNamespace(c, key, quota)
+	}
+	return ns
+}
+
+func (c *Cache) namespace(libraryKey string, quota Quota) (*Namespace, error) {
 	key := sanitizeNamespaceKey(libraryKey)
 	trimmed := strings.TrimSpace(libraryKey)
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	ns, ok := c.namespaces[key]
 	if !ok {
 		var err error
 		ns, err = c.openNamespaceLocked(key, quota)
 		if err != nil {
-			c.logger.Warn("blobcache: create namespace failed", "library", key, "err", err)
-			ns = newEmptyNamespace(c, key, quota)
+			return nil, err
 		}
 		if trimmed != "" {
 			ns.libraryKey = trimmed
 		}
 		c.namespaces[key] = ns
-	} else {
-		if trimmed != "" {
-			ns.mu.Lock()
-			if ns.libraryKey == "" || ns.libraryKey == ns.key {
-				ns.libraryKey = trimmed
-			}
-			ns.mu.Unlock()
+	} else if trimmed != "" || quota.MaxBytes > 0 || quota.TTL > 0 {
+		ns.mu.Lock()
+		if trimmed != "" && (ns.libraryKey == "" || ns.libraryKey == ns.key) {
+			ns.libraryKey = trimmed
 		}
 		if quota.MaxBytes > 0 || quota.TTL > 0 {
-			ns.mu.Lock()
 			ns.declared = quota
 			ns.applyQuotaLocked()
-			ns.mu.Unlock()
 		}
+		ns.mu.Unlock()
 	}
-	c.mu.Unlock()
-	return ns
+	return ns, nil
 }
 
 // SweepAll sweeps every namespace and enforces the shared cap and disk floor.
@@ -848,7 +853,9 @@ func (c *Cache) openNamespaceLocked(key string, quota Quota) (*Namespace, error)
 	}
 	if !c.options.Shared {
 		ns.cleanStaleTempFiles()
-		ns.loadIndex()
+		if err := ns.loadIndex(); err != nil && c.options.Unified {
+			return nil, err
+		}
 	} else if err := ns.refreshIndex(); err != nil {
 		return nil, err
 	}
@@ -887,14 +894,20 @@ func (n *Namespace) blobPath(hash string) string {
 	return filepath.Join(n.dir, hash[:2], hash)
 }
 
-func (n *Namespace) loadIndex() {
+func (n *Namespace) loadIndex() error {
 	raw, err := os.ReadFile(n.indexPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
-		return
+		return err
 	}
 	var doc indexDoc
-	if err := json.Unmarshal(raw, &doc); err != nil || !doc.supportedVersion() {
-		return
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return err
+	}
+	if !doc.supportedVersion() {
+		return fmt.Errorf("unrecognized media cache index version %d", doc.Version)
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -903,10 +916,12 @@ func (n *Namespace) loadIndex() {
 			delete(doc.Blobs, h)
 			continue
 		}
-		st, err := os.Stat(n.blobPath(h))
-		if err != nil || !matchesBlobFile(st, e.Size) {
-			delete(doc.Blobs, h)
-			continue
+		if !e.Retained {
+			st, err := os.Stat(n.blobPath(h))
+			if err != nil || !matchesBlobFile(st, e.Size) {
+				delete(doc.Blobs, h)
+				continue
+			}
 		}
 		e.Hash = h
 		n.used += e.Size
@@ -915,6 +930,7 @@ func (n *Namespace) loadIndex() {
 	n.blobs = doc.Blobs
 	n.keys = doc.Keys
 	n.rewriteIndex = doc.Version != compatibleIndexVersion
+	return nil
 }
 
 func (n *Namespace) flushIndex() {
@@ -1368,6 +1384,10 @@ func (n *Namespace) open(ref Ref, recordAccess bool) (ByteSource, error) {
 		return nil, err
 	}
 	defer unlock()
+	return n.openGuarded(ref, recordAccess)
+}
+
+func (n *Namespace) openGuarded(ref Ref, recordAccess bool) (ByteSource, error) {
 	hash, err := ref.Hash()
 	if err != nil {
 		return nil, err
@@ -1408,6 +1428,10 @@ func (n *Namespace) open(ref Ref, recordAccess bool) (ByteSource, error) {
 		}
 		if !matchesBlobFile(info, e.Size) {
 			f.Close()
+			if e.Retained {
+				n.mu.Unlock()
+				return nil, fmt.Errorf("blobcache: invalid retained file %s", ref)
+			}
 			if recordAccess && !n.isOpenLocked(hash) {
 				_, _ = n.removeFileLocked(hash)
 			}

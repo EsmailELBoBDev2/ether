@@ -574,29 +574,6 @@ func minDuration(a, b time.Duration) time.Duration {
 	return b
 }
 
-func mediaDelivery(kind string, status int, body []byte) (string, bool) {
-	if bytes.HasPrefix(body, []byte("#EXTM3U")) {
-		return "hls", true
-	}
-	if (status == http.StatusOK || status == http.StatusPartialContent) && mediaBytes(body) {
-		if kind == "remux" || kind == "transcode" {
-			return "direct", true
-		}
-		return "direct", true
-	}
-	return "", false
-}
-
-func mediaBytes(body []byte) bool {
-	if len(body) >= 8 && bytes.Equal(body[4:8], []byte("ftyp")) {
-		return true
-	}
-	if bytes.HasPrefix(body, []byte{0x1a, 0x45, 0xdf, 0xa3}) || (len(body) > 0 && body[0] == 0x47) {
-		return true
-	}
-	return false
-}
-
 type plexClient struct {
 	base, token, ratingKey, partKey string
 	http                            *http.Client
@@ -654,7 +631,7 @@ func (p *plexClient) discover(ctx context.Context) error {
 			last = err
 			continue
 		}
-		data, status, err := p.req(ctx, http.MethodGet, part, "sections", nil, "bytes=0-65535")
+		data, status, err := p.req(ctx, http.MethodGet, part, "sections", nil, "bytes=0-1048575")
 		p.ratingKey = item.RatingKey
 		p.partKey = part
 		p.stop(ctx, "sections")
@@ -662,7 +639,7 @@ func (p *plexClient) discover(ctx context.Context) error {
 			last = err
 			continue
 		}
-		if _, ok := mediaDelivery("direct", status, data); !ok {
+		if !mediaResponse(status) || !mediaBytes(data, false) {
 			last = fmt.Errorf("rating %s status %d %s", item.RatingKey, status, snippet(data))
 			continue
 		}
@@ -744,15 +721,13 @@ func (p *plexClient) do(ctx context.Context, client, kind string) (string, error
 	}
 	if kind == "direct" {
 		defer p.stop(context.Background(), client)
-		body, status, err := p.req(ctx, http.MethodGet, p.partKey, client, nil, "bytes=0-65535")
+		body, status, err := p.req(ctx, http.MethodGet, p.partKey, client, nil, "bytes=0-1048575")
 		if err != nil {
 			return "", err
 		}
-		delivery, ok := mediaDelivery(kind, status, body)
-		if !ok {
-			return delivery, fmt.Errorf("direct status %d %s", status, snippet(body))
-		}
-		return delivery, nil
+		return verifyMedia(ctx, p.base+p.partKey, status, body, func(next string) ([]byte, int, error) {
+			return p.req(ctx, http.MethodGet, next, client, nil, "")
+		})
 	}
 	session := client + "-" + kind
 	q := url.Values{}
@@ -773,18 +748,9 @@ func (p *plexClient) do(ctx context.Context, client, kind string) (string, error
 	if err != nil || status != 200 {
 		return "", fmt.Errorf("start %d %v %s", status, err, snippet(body))
 	}
-	delivery, ok := mediaDelivery(kind, status, body)
-	if !ok {
-		return "", fmt.Errorf("start body was not media %s", snippet(body))
-	}
-	if bytes.HasPrefix(body, []byte("#EXTM3U")) {
-		if err := readPlaylist(ctx, p.base+startPath, string(body), func(next string) ([]byte, int, error) {
-			return p.req(ctx, http.MethodGet, next, client, nil, "")
-		}); err != nil {
-			return "", err
-		}
-	}
-	return delivery, nil
+	return verifyMedia(ctx, p.base+startPath, status, body, func(next string) ([]byte, int, error) {
+		return p.req(ctx, http.MethodGet, next, client, nil, "")
+	})
 }
 
 func (p *plexClient) req(ctx context.Context, method, path, client string, body []byte, rangeHeader string) ([]byte, int, error) {
@@ -918,66 +884,18 @@ func (m *mbClient) do(ctx context.Context, client, kind string) (string, error) 
 		if err := readPlaylist(ctx, current, "", func(next string) ([]byte, int, error) {
 			return m.req(ctx, http.MethodGet, next, nil, client, "")
 		}); err != nil {
-			return "", err
+			return "hls", err
 		}
 		return "hls", nil
 	}
 	q := url.Values{"static": {"true"}, "PlaySessionId": {session}, "MediaSourceId": {m.source}}
-	data, status, err := m.req(ctx, http.MethodGet, "/Videos/"+url.PathEscape(m.item)+"/stream?"+q.Encode(), nil, client, "bytes=0-65535")
+	data, status, err := m.req(ctx, http.MethodGet, "/Videos/"+url.PathEscape(m.item)+"/stream?"+q.Encode(), nil, client, "bytes=0-1048575")
 	if err != nil {
 		return "", err
 	}
-	delivery, ok := mediaDelivery(kind, status, data)
-	if !ok {
-		return "", fmt.Errorf("stream status %d %s", status, snippet(data))
-	}
-	return delivery, nil
-}
-
-func readPlaylist(ctx context.Context, current, already string, get func(string) ([]byte, int, error)) error {
-	for depth := 0; depth < 4; depth++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		data := []byte(already)
-		if depth > 0 || already == "" {
-			var status int
-			var err error
-			data, status, err = get(current)
-			if err != nil || status != http.StatusOK || len(data) == 0 {
-				return fmt.Errorf("hls %d %v", status, err)
-			}
-		}
-		if !bytes.HasPrefix(data, []byte("#EXTM3U")) {
-			return nil
-		}
-		next := ""
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if line != "" && !strings.HasPrefix(line, "#") {
-				next = line
-				break
-			}
-		}
-		if next == "" {
-			return fmt.Errorf("empty playlist")
-		}
-		base, err := url.Parse(current)
-		if err != nil {
-			return err
-		}
-		ref, err := url.Parse(next)
-		if err != nil {
-			return err
-		}
-		resolved := base.ResolveReference(ref)
-		if resolved.Host != base.Host {
-			return fmt.Errorf("segment left the server")
-		}
-		current = resolved.String()
-		already = ""
-	}
-	return fmt.Errorf("playlist too deep")
+	return verifyMedia(ctx, m.base+"/Videos/"+url.PathEscape(m.item)+"/stream?"+q.Encode(), status, data, func(next string) ([]byte, int, error) {
+		return m.req(ctx, http.MethodGet, next, nil, client, "")
+	})
 }
 
 func (m *mbClient) req(ctx context.Context, method, path string, payload []byte, client, rangeHeader string) ([]byte, int, error) {

@@ -95,6 +95,10 @@ func (h *hotBuffer) put(k segKey, s *segData, aliases ...map[string]struct{}) {
 		h.extended.Remove(k.memoryKey())
 	}
 	if h.limit <= 0 || int64(len(s.data)) > h.limit {
+		// The old slot is superseded even when its replacement cannot fit.
+		if el := h.items[k]; el != nil {
+			h.remove(el)
+		}
 		return
 	}
 	if el, ok := h.items[k]; ok {

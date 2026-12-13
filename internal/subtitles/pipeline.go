@@ -239,14 +239,14 @@ func (s *Service) handleManualAdjust(w http.ResponseWriter, r *http.Request) {
 		}
 		fit, ok := FitTiming(cues, ref)
 		if !ok {
-			http.Error(w, "Could not match the reference subtitles.", http.StatusUnprocessableEntity)
+			writeSubtitleTimingError(w, http.StatusUnprocessableEntity, "subtitle_reference_no_match", "Could not match the reference subtitles.")
 			return
 		}
 		c.Offset, c.Rate = fit.Offset, fit.Rate
 		c.Confidence, c.Inliers = fit.Confidence, fit.Inliers
 	}
 	if err != nil || len(cues) == 0 {
-		http.Error(w, "Could not read the downloaded subtitles.", http.StatusInternalServerError)
+		writeSubtitleTimingError(w, http.StatusInternalServerError, "subtitle_timing_read", "Could not read the downloaded subtitles.")
 		return
 	}
 	shifted, err := Shift(cues, c.Offset, c.Rate)
@@ -261,7 +261,7 @@ func (s *Service) handleManualAdjust(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.saveCorrection(id, manualSource, c, shifted); err != nil {
 		s.log.Warn("could not save subtitle timing", "id", id, "error", err)
-		http.Error(w, "Could not save the subtitle timing.", http.StatusInternalServerError)
+		writeSubtitleTimingError(w, http.StatusInternalServerError, "subtitle_timing_save", "Could not save the subtitle timing.")
 		return
 	}
 	if c.Applied {
@@ -276,6 +276,12 @@ func (s *Service) handleManualAdjust(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"externalUrl": URLPrefix + id})
+}
+
+func writeSubtitleTimingError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "error": message})
 }
 
 func parseReference(text string) ([]Cue, error) {

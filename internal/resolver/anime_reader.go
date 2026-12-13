@@ -14,7 +14,7 @@ var (
 	animeSingle     = regexp.MustCompile(`(?i)^(?:(?:ep(?:isode)?)[ ._-]*)?([0-9]{1,4})(?:v[0-9]{1,2})?`)
 	animeStructured = regexp.MustCompile(`(?i)^s([0-9]{1,3})e([0-9]{1,4})(?:v[0-9]{1,2})?`)
 	animeRange      = regexp.MustCompile(`(?i)^ *[-~] *([0-9]{1,4})(?:v[0-9]{1,2})?`)
-	animeExtra      = regexp.MustCompile(`(?i)^(?:\[?[AB](?:\]|[ ._(-]|$)|[.,][0-9]|[½⅓⅔]|\[?(?:NCOP|NCED|OP|ED|OVA|OAD|SP|SPECIAL|EXTRA|PV|TRAILER|CREDIT(?:LESS)?|SAMPLE)[0-9]*(?:[ ._\[\](-]|$))`)
+	animeExtra      = regexp.MustCompile(`(?i)^(?:\[?[AB](?:\]|[ ._(-]|$)|[.,][0-9]{1,2}(?:v[0-9]{1,2}|of[0-9]{1,4})?(?:[^0-9a-z]|$)|[½⅓⅔]|\[?(?:NCOP|NCED|OP|ED|OVA|OAD|SP|SPECIAL|EXTRA|PV|TRAILER|CREDIT(?:LESS)?|SAMPLE)[0-9]*(?:[ ._\[\](-]|$))`)
 	animeTail       = regexp.MustCompile(`(?i)^(?:$|[\[\](]|- +\S|(?:1080p|720p|2160p|480p|576p|4k|uhd|opus|aac|flac|ac3|eac3|10bit|8bit|hi10p?|hevc|av1|[xh]\.?26[45]|web(?:-dl|rip)?|blu-?ray|bdrip|bd|dvd|hdtv|dual|multi|end|final|complete|batch|[a-f0-9]{8})(?:$|[ ._\[(+-]))`)
 )
 

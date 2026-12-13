@@ -257,10 +257,7 @@ func (b *addonBackend) Search(ctx context.Context, req core.SearchRequest, reser
 			continue
 		}
 		succeeded++
-		if answer.Partial() {
-			incomplete = true
-			core.NoteSourcePartial(ctx)
-		}
+		incomplete = answer.NotePartial(ctx) || incomplete
 		rels, noHash, ambiguous := b.convert(ctx, rec, req, look, answer.Streams)
 		totalNoHash += noHash
 		totalAmbiguous += ambiguous
@@ -376,10 +373,7 @@ func (b *addonBackend) seasonSearch(ctx context.Context, mgr *plugins.Manager, r
 			out = append(out, rel)
 		}
 	}
-	if got.Partial() {
-		core.NoteSourcePartial(ctx)
-		core.NoteSearchIncomplete(ctx)
-	}
+	got.NotePartial(ctx)
 	if req.Episode <= 0 {
 		rels, noHash, ambiguous := b.convert(ctx, rec, req, look, streams)
 		for _, rel := range rels {
@@ -451,8 +445,8 @@ var reNumberingWord = regexp.MustCompile(`(?i)^(?:s?\d+(?:[ex]\d+)*|e\d+|ep|epis
 // requested title.
 func seasonStreamNames(rec plugins.Record, st stremio.Stream) (named bool, file string) {
 	var eb etherStream
-	if rec.Manifest.Ether != nil && len(st.Ether) > 0 {
-		_ = json.Unmarshal(st.Ether, &eb)
+	if rec.Manifest.Ether != nil {
+		eb = st.PluginMetadata()
 	}
 	if f := strings.TrimSpace(eb.File); f != "" {
 		return true, f[strings.LastIndexAny(f, `/\`)+1:]
@@ -512,67 +506,35 @@ func (b *addonBackend) seasonStreams(ctx context.Context, mgr *plugins.Manager, 
 	return answer, nil
 }
 
-// etherStream is the optional `ether` block of a stream an Ether source
-// plugin answers (SPEC §5.1.4).
-type etherStream struct {
-	ID          string   `json:"id,omitempty"`
-	ReleaseName string   `json:"releaseName,omitempty"`
-	Size        int64    `json:"size,omitempty"`
-	Languages   []string `json:"languages,omitempty"`
-	Lazy        bool     `json:"lazy,omitempty"`
-	File        string   `json:"file,omitempty"`
+type etherStream = stremio.PluginStreamMetadata
+
+// directStreamName prefers the release name, then the stream title. File
+// streams can fall back to the file's basename, and lazy streams to Name.
+func directStreamName(st stremio.Stream, eb etherStream) string {
+	file := strings.TrimSpace(eb.File)
+	fallback := strings.TrimSpace(st.Name)
+	if file != "" {
+		fallback = file[strings.LastIndexAny(file, `/\`)+1:]
+	}
+	return cmp.Or(strings.TrimSpace(eb.ReleaseName), strings.TrimSpace(st.Title), fallback)
 }
 
-// prepareAddonStream preserves a real media filename while using the
-// plugin's release label for display and ranking.
-func prepareAddonStream(st stremio.Stream, eb etherStream) stremio.Stream {
-	if eb.ReleaseName != "" {
-		hint := strings.TrimSpace(st.BehaviorHints.Filename)
-		if nzb.IsVideoExt(hint[strings.LastIndexByte(hint, '.')+1:]) {
-			st.ReleaseLabel = eb.ReleaseName
-		} else {
-			st.BehaviorHints.Filename = eb.ReleaseName
-		}
-		if st.Description == "" && st.Title == "" {
-			st.Title = eb.ReleaseName
-		}
-	}
-	if eb.Size > 0 {
-		st.BehaviorHints.VideoSize = eb.Size
-	}
-	return st
+func directAddonRelease(name string, size int64, cat int, guid string, languages []string) core.Release {
+	rel := core.Release{Name: name, Size: size, Category: cat, Info: releaseparse.Parse(name), Protocol: "direct", GUID: guid}
+	rel.Info.Languages = stremio.MergeStreamLanguages(rel.Info.Languages, languages)
+	return rel
 }
 
-func (eb etherStream) addLanguages(rel *core.Release) {
-	if len(eb.Languages) > 0 {
-		rel.Info.Languages = mergeLanguages(rel.Info.Languages, eb.Languages)
+func (s *StreamSources) addonFileIdentity(ctx context.Context, rec plugins.Record, file string) (string, int64, error) {
+	if rec.Manifest.RuntimeKind() == "remote" {
+		f, err := s.validateRemoteFile(ctx, rec.ID, file)
+		return f.full, 0, err
 	}
-}
-
-// withLazyName uses the explicit name first, then the stream title and name.
-func (eb etherStream) withLazyName(st stremio.Stream) etherStream {
-	eb.ReleaseName = strings.TrimSpace(eb.ReleaseName)
-	if eb.ReleaseName == "" {
-		eb.ReleaseName = strings.TrimSpace(st.Title)
+	resolved, info, err := s.validateLocalFile(ctx, rec.ID, file)
+	if err != nil {
+		return "", 0, err
 	}
-	if eb.ReleaseName == "" {
-		eb.ReleaseName = strings.TrimSpace(st.Name)
-	}
-	return eb
-}
-
-func (eb etherStream) lazyRelease(pluginID string, cat int) (core.Release, bool) {
-	id := strings.TrimSpace(eb.ID)
-	name := strings.TrimSpace(eb.ReleaseName)
-	if id == "" || name == "" {
-		return core.Release{}, false
-	}
-	rel := core.Release{
-		Name: name, Size: eb.Size, Category: cat, Info: releaseparse.Parse(name),
-		Protocol: "direct", GUID: fmt.Sprintf("plugin:%s:lazy:%s", pluginID, id),
-	}
-	eb.addLanguages(&rel)
-	return rel, true
+	return resolved, info.Size(), nil
 }
 
 // convert turns an answer into releases in the add-on's order. Ordinary
@@ -585,36 +547,27 @@ func (b *addonBackend) convert(ctx context.Context, rec plugins.Record, req core
 	}
 	ordinary := make([]stremio.Stream, 0, len(streams))
 	ordinaryAt := make([]int, 0, len(streams))
-	extras := map[int]etherStream{}
 	direct := map[int]core.Release{}
 	for i := range streams {
 		st := streams[i]
 		var eb etherStream
-		if rec.Manifest.Ether != nil && len(st.Ether) > 0 {
-			_ = json.Unmarshal(st.Ether, &eb)
+		if rec.Manifest.Ether != nil {
+			eb = st.PluginMetadata()
 		}
 		if eb.Lazy || strings.TrimSpace(eb.File) != "" {
-			if eb.Lazy && strings.TrimSpace(eb.File) == "" {
-				eb = eb.withLazyName(st)
-			}
+			eb.ReleaseName = directStreamName(st, eb)
 			if rel, ok := b.s.directRelease(ctx, rec, req, eb); ok {
 				direct[i] = rel
 			}
 			continue
 		}
-		if len(eb.Languages) > 0 {
-			extras[len(ordinary)] = eb
-		}
-		ordinary = append(ordinary, prepareAddonStream(st, eb))
+		ordinary = append(ordinary, st)
 		ordinaryAt = append(ordinaryAt, i)
 	}
-	conv := stremio.Convert(ordinary, req, look, stremio.ConvertOptions{Origin: origin, Instance: b.instance})
+	conv := stremio.Convert(ordinary, req, look, stremio.ConvertOptions{Origin: origin, Instance: b.instance, PluginMetadata: rec.Manifest.Ether != nil})
 	byStream := map[int]core.Release{}
 	for j, rel := range conv.Releases {
-		src := conv.Source[j]
-		if ex, ok := extras[src]; ok {
-			ex.addLanguages(&rel)
-		}
+		src := ordinaryAt[conv.Source[j]]
 		if rec.Manifest.Ether != nil {
 			rel.PluginStream = true
 		}
@@ -623,7 +576,7 @@ func (b *addonBackend) convert(ctx context.Context, rec plugins.Record, req core
 		}
 		rel.TitleIDs = req.IDs
 		rel.TitleIDsEchoed = true
-		byStream[ordinaryAt[src]] = rel
+		byStream[src] = rel
 	}
 	for i, rel := range direct {
 		byStream[i] = rel
@@ -762,36 +715,20 @@ func header(h map[string]string, name string) string {
 // directRelease builds the release of an Ether plugin's lazy or local-file
 // stream. Its GUID carries what FetchNZB needs to open it at play time.
 func (s *StreamSources) directRelease(ctx context.Context, rec plugins.Record, req core.SearchRequest, eb etherStream) (core.Release, bool) {
+	name := directStreamName(stremio.Stream{}, eb)
+	file := strings.TrimSpace(eb.File)
+	if name == "" {
+		return core.Release{}, false
+	}
 	cat := 2000
 	if req.Type != core.TypeMovie {
 		cat = 5000
 	}
-	file := strings.TrimSpace(eb.File)
-	if eb.Lazy && file == "" {
-		rel, ok := eb.lazyRelease(rec.ID, cat)
-		rel.TitleIDs, rel.TitleIDsEchoed = req.IDs, true
-		return rel, ok
-	}
-	name := strings.TrimSpace(eb.ReleaseName)
-	if name == "" && file != "" {
-		name = file[strings.LastIndexAny(file, `/\`)+1:]
-	}
-	if name == "" {
-		return core.Release{}, false
-	}
-	rel := core.Release{Name: name, Size: eb.Size, Category: cat, Info: releaseparse.Parse(name), TitleIDs: req.IDs, TitleIDsEchoed: true, Protocol: "direct"}
-	eb.addLanguages(&rel)
+	rel := directAddonRelease(name, eb.Size, cat, "", eb.Languages)
+	rel.TitleIDs, rel.TitleIDsEchoed = req.IDs, true
 	switch {
 	case file != "":
-		var resolved string
-		var err error
-		if rec.Manifest.RuntimeKind() == "remote" {
-			var f remoteFile
-			f, err = s.validateRemoteFile(ctx, rec.ID, file)
-			resolved = f.full
-		} else {
-			resolved, _, err = s.validateLocalFile(ctx, rec.ID, file)
-		}
+		resolved, _, err := s.addonFileIdentity(ctx, rec, file)
 		if err != nil {
 			return core.Release{}, false
 		}
@@ -814,6 +751,12 @@ func (s *StreamSources) directRelease(ctx context.Context, rec plugins.Record, r
 		rel.PubDate = s.now()
 		rel.Grabs = 1_000_000
 		rel.GUID = fmt.Sprintf("plugin:%s:file:%s", rec.ID, resolved)
+	case eb.Lazy:
+		id := strings.TrimSpace(eb.ID)
+		if id == "" {
+			return core.Release{}, false
+		}
+		rel.GUID = fmt.Sprintf("plugin:%s:lazy:%s", rec.ID, id)
 	}
 	return rel, true
 }

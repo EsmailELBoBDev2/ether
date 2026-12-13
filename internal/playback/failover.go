@@ -2513,8 +2513,12 @@ func (m *Manager) startIndexFill(parent context.Context, g *generation) {
 			if core.IsWarmExtras(parent) {
 				saveParent = parent
 			}
+			g.resumeWriteMu.Lock()
 			ctx, cancel := context.WithTimeout(saveParent, 5*time.Second)
-			if err := m.resume.saveIndexForFile(ctx, s.ident.userID, s.ident.key, g.res.Release, g.res.NZB, g.src.Size(), keyframesOf(points), source); err != nil {
+			err := m.resume.saveIndexForFile(ctx, s.ident.userID, s.ident.key, g.res.Release, g.res.NZB, g.src.Size(), keyframesOf(points), source)
+			cancel()
+			g.resumeWriteMu.Unlock()
+			if err != nil {
 				if store.IsUnavailable(err) {
 					// Only an optimisation for later resumes; the stream
 					// itself never needs it.
@@ -2523,7 +2527,6 @@ func (m *Manager) startIndexFill(parent context.Context, g *generation) {
 					m.log.Warn("save resume keyframe index failed", "key", s.ident.key, "err", err)
 				}
 			}
-			cancel()
 		}
 	}()
 }
@@ -3950,12 +3953,21 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 	go func() {
 		func() {
 			defer m.endResumeSave()
+			// If the background fill ran before this write, its UPDATE could
+			// find no selection yet. Read the index after taking the same lock
+			// so either this insert or the late write always carries it.
+			g.resumeWriteMu.Lock()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if err := m.resume.putWithProbe(ctx, rec, nzb, points, info); err != nil {
+			indexed := g.infoSnapshot()
+			savedInfo := info
+			savedInfo.Keyframes, savedInfo.KeyframesSource = indexed.Keyframes, indexed.KeyframesSource
+			err := m.resume.putWithProbe(ctx, rec, nzb, savedInfo.Keyframes, savedInfo)
+			g.resumeWriteMu.Unlock()
+			if err != nil {
 				m.log.Warn("save resume record failed", "key", rec.key, "err", err)
 			}
-			m.persistReleaseProbe(ctx, rec.release, nzb, info)
+			m.persistReleaseProbe(ctx, rec.release, nzb, savedInfo)
 			if rec.key.IsPluginKey() {
 				m.persistItemProbe(ctx, rec.key, info)
 			}

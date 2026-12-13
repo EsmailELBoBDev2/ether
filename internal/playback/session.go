@@ -73,11 +73,12 @@ type generation struct {
 	// read (or given up on); the prewarm path waits for it, Play does not.
 	// ctx is cancelled on retire so a background index fill stops with
 	// the generation instead of holding its source open.
-	indexReady chan struct{}
-	indexOnce  sync.Once
-	fills      sync.WaitGroup
-	ctx        context.Context
-	cancel     context.CancelFunc
+	indexReady    chan struct{}
+	indexOnce     sync.Once
+	resumeWriteMu sync.Mutex // serializes the initial resume write with the late index write
+	fills         sync.WaitGroup
+	ctx           context.Context
+	cancel        context.CancelFunc
 
 	downloadFailure sync.Once // marks the release unhealthy once per generation
 	deferredHealth  sync.Once

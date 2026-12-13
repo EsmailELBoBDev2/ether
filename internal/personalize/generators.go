@@ -981,7 +981,7 @@ func (b *builder) genDifferent() []*candRow {
 	for _, t := range src {
 		ok := len(t.Genres) > 0
 		for _, g := range normGenres(t.Genres) {
-			if topSet[g] || b.taste.Genre[g] <= -0.3 {
+			if topSet[g] || b.taste.genreWeight(g) <= -0.3 {
 				ok = false
 				break
 			}
@@ -993,7 +993,7 @@ func (b *builder) genDifferent() []*candRow {
 	items := b.rank(outside, func(t *core.Title, _, _ int, fit float64, _ string) (float64, string) {
 		maxG := 0.0
 		for _, g := range normGenres(t.Genres) {
-			maxG = math.Max(maxG, b.taste.Genre[g])
+			maxG = math.Max(maxG, b.taste.genreWeight(g))
 		}
 		r := "Acclaimed"
 		if len(t.Genres) > 0 {

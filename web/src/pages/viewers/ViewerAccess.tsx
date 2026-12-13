@@ -505,22 +505,12 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
                 }
               />
               {parentsGuidePlugin.data ? (
-                <>
-                  <SettingsRow
-                    title={t("Parents Guide playback limits")}
-                    description={t(
-                      "Use the installed Parents Guide plugin's cached category levels when this viewer starts playback. New guides are never fetched during playback.",
-                    )}
-                    control={
-                      <Switch
-                        aria-label={t("Parents Guide playback limits")}
-                        checked={Boolean(p.contentGuideEnabled)}
-                        onChange={(e) => patchPolicy({ contentGuideEnabled: e.target.checked })}
-                      />
-                    }
-                  />
-                  {p.contentGuideEnabled ? (
-                    <>
+                <SettingsSection
+                  title={t("Parents Guide playback limits")}
+                  description={t(
+                    "These category ceilings use the installed Parents Guide plugin's cached data. Choosing a Kids preset fills them in and enables the filter; each value remains editable.",
+                  )}
+                >
                       {PARENTS_GUIDE_CATEGORIES.map(([category, labelKey]) => (
                         <SettingsRow
                           key={category}
@@ -565,9 +555,7 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
                           />
                         }
                       />
-                    </>
-                  ) : null}
-                </>
+                </SettingsSection>
               ) : null}
             </SettingsSection>
           ) : null}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -63,9 +64,10 @@ type rssMeta struct {
 
 type rssFeedXML struct {
 	XMLName xml.Name     `xml:""`
-	Channel rssChannel   `xml:"channel"`
+	Channel *rssChannel  `xml:"channel"`
 	Items   []rssXMLItem `xml:"item"`
 	Entries []rssAtom    `xml:"entry"`
+	Error   *struct{}    `xml:"error"`
 }
 
 type rssChannel struct {
@@ -81,6 +83,9 @@ type rssXMLItem struct {
 }
 
 type rssAtom struct {
+	Author struct {
+		Name string `xml:"name"`
+	} `xml:"author"`
 	Title      string        `xml:"title"`
 	ID         string        `xml:"id"`
 	Links      []rssLink     `xml:"link"`
@@ -183,7 +188,14 @@ func (s *Service) SyncRSS(ctx context.Context) error {
 func (s *Service) syncRSSUsers(ctx context.Context, us []core.User) error {
 	s.rssMu.Lock()
 	defer s.rssMu.Unlock()
-	cfg, err := s.settings(ctx)
+	row, err := readSettingsRow(ctx, s.db)
+	if err != nil {
+		return err
+	}
+	if row == nil {
+		return nil
+	}
+	cfg, err := s.decodeSettings(row)
 	if err != nil {
 		return err
 	}
@@ -192,7 +204,7 @@ func (s *Service) syncRSSUsers(ctx context.Context, us []core.User) error {
 	}
 	var errs []error
 	if cfg.PlexFriendsRSSURL != "" {
-		if e := s.pollRSSFeed(ctx, cfg.PlexFriendsRSSURL, metaKeyFriendsRSS, sourcePlexFriendsRSS, true, nil, us); e != nil {
+		if e := s.pollRSSFeed(ctx, cfg.PlexFriendsRSSURL, metaKeyFriendsRSS, sourcePlexFriendsRSS, true, nil, us, *row); e != nil {
 			errs = append(errs, e)
 		}
 	}
@@ -204,14 +216,14 @@ func (s *Service) syncRSSUsers(ctx context.Context, us []core.User) error {
 				break
 			}
 		}
-		if e := s.pollRSSFeed(ctx, cfg.PlexOwnerRSSURL, metaKeyOwnerRSS, sourcePlexOwnerRSS, false, owner, us); e != nil {
+		if e := s.pollRSSFeed(ctx, cfg.PlexOwnerRSSURL, metaKeyOwnerRSS, sourcePlexOwnerRSS, false, owner, us, *row); e != nil {
 			errs = append(errs, e)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func (s *Service) pollRSSFeed(ctx context.Context, feedURL, metaKey, source string, friendsFeed bool, owner *core.User, us []core.User) error {
+func (s *Service) pollRSSFeed(ctx context.Context, feedURL, metaKey, source string, friendsFeed bool, owner *core.User, us []core.User, revision string) error {
 	if s.o.Catalog == nil {
 		return errors.New("Plex watchlist RSS requires a catalog")
 	}
@@ -225,17 +237,23 @@ func (s *Service) pollRSSFeed(ctx context.Context, feedURL, metaKey, source stri
 		ownerID = owner.ID
 	}
 
+	recordStatus := func() {
+		if err := s.recordRSSMeta(ctx, revision, metaKey, meta); err != nil && !errors.Is(err, errRSSConfigChanged) {
+			s.o.Logger.Warn("watchlist: record rss status failed", "key", metaKey, "err", err)
+		}
+	}
+
 	req, err := http.NewRequestWithContext(safefetch.WithTrustedOrigin(ctx, feedURL), http.MethodGet, feedURL, nil)
 	if err != nil {
 		meta.Problem = rssProblemInvalidFeed
 		meta.Error = "Invalid feed URL"
-		s.writeRSSMeta(ctx, metaKey, meta)
+		recordStatus()
 		return errors.New("Plex watchlist RSS URL invalid")
 	}
 	req.Header.Set("Accept", "application/rss+xml, application/xml, text/xml;q=0.9, application/json;q=0.5, */*;q=0.1")
 	req.Header.Set("User-Agent", "Ether")
 	canConditional := friendsFeed || (ownerID > 0 && meta.OwnerID == ownerID)
-	if canConditional {
+	if canConditional && meta.UnmatchedTitles == 0 && meta.Problem != rssProblemMetadata {
 		if meta.ETag != "" {
 			req.Header.Set("If-None-Match", meta.ETag)
 		}
@@ -248,7 +266,7 @@ func (s *Service) pollRSSFeed(ctx context.Context, feedURL, metaKey, source stri
 	if err != nil {
 		// Never return or log *url.Error raw: it embeds the secret feed URL.
 		meta.Problem = rssProblemNetwork
-		s.writeRSSMeta(ctx, metaKey, meta)
+		recordStatus()
 		return errors.New("Plex watchlist RSS request failed")
 	}
 	data, readErr := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
@@ -256,7 +274,7 @@ func (s *Service) pollRSSFeed(ctx context.Context, feedURL, metaKey, source stri
 	if readErr != nil || len(data) > 4<<20 {
 		meta.Problem = rssProblemInvalidFeed
 		meta.Error = "Response unreadable or larger than 4 MiB"
-		s.writeRSSMeta(ctx, metaKey, meta)
+		recordStatus()
 		return errors.New("Plex watchlist RSS response unreadable or too large")
 	}
 
@@ -275,21 +293,21 @@ func (s *Service) pollRSSFeed(ctx context.Context, feedURL, metaKey, source stri
 			meta.LastModified = lm
 		}
 		meta.OwnerID = ownerID
-		s.writeRSSMeta(ctx, metaKey, meta)
+		recordStatus()
 		return nil
 	case http.StatusOK:
 		// Handled below.
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
 		meta.Problem = rssProblemAuth
-		s.writeRSSMeta(ctx, metaKey, meta)
+		recordStatus()
 		return fmt.Errorf("Plex watchlist RSS: HTTP %d", resp.StatusCode)
 	case http.StatusTooManyRequests:
 		meta.Problem = rssProblemRateLimited
-		s.writeRSSMeta(ctx, metaKey, meta)
+		recordStatus()
 		return errors.New("Plex watchlist RSS rate limited")
 	default:
 		meta.Problem = rssProblemNetwork
-		s.writeRSSMeta(ctx, metaKey, meta)
+		recordStatus()
 		return fmt.Errorf("Plex watchlist RSS: HTTP %d", resp.StatusCode)
 	}
 
@@ -297,7 +315,7 @@ func (s *Service) pollRSSFeed(ctx context.Context, feedURL, metaKey, source stri
 	if err != nil {
 		meta.Problem = rssProblemInvalidFeed
 		meta.Error = err.Error()
-		s.writeRSSMeta(ctx, metaKey, meta)
+		recordStatus()
 		return err
 	}
 
@@ -310,7 +328,7 @@ func (s *Service) pollRSSFeed(ctx context.Context, feedURL, metaKey, source stri
 			// Preserve the last good snapshot and conditional headers on a transient
 			// catalogue/TMDB outage so the next pass re-fetches and retries cleanly.
 			meta.Problem = rssProblemMetadata
-			s.writeRSSMeta(ctx, metaKey, meta)
+			recordStatus()
 			return fmt.Errorf("Plex watchlist RSS metadata: %w", e)
 		}
 		if title == nil {
@@ -323,35 +341,36 @@ func (s *Service) pollRSSFeed(ctx context.Context, feedURL, metaKey, source stri
 		}
 	}
 
-	var imported int
+	nextMeta := rssMeta{
+		URLHash: urlHash, OwnerID: ownerID, LastRead: s.o.Now().Unix(),
+		ETag:            strings.TrimSpace(resp.Header.Get("ETag")),
+		LastModified:    strings.TrimSpace(resp.Header.Get("Last-Modified")),
+		UnmatchedTitles: unmatchedTitles,
+	}
+	commit := &rssSnapshotCommit{revision: revision, metaKey: metaKey, meta: nextMeta}
 	if friendsFeed {
-		imported, err = s.replaceHouseholdFeedSnapshotWithAuthors(ctx, source, resolved, byAuthor)
-		if err == nil && len(byAuthor) > 0 && len(us) > 0 {
-			err = s.attributeFriendsRSSItems(ctx, byAuthor, us)
+		_, err = s.replaceFeedSnapshot(ctx, source, nil, true, core.WatchlistSnapshot{Titles: resolved, Complete: true}, byAuthor, commit)
+		if err == nil {
+			if len(byAuthor) > 0 && len(us) > 0 {
+				err = s.attributeFriendsRSSItems(ctx, byAuthor, us, revision)
+			}
+			if !errors.Is(err, errRSSConfigChanged) {
+				s.notifyFriendsRSSChanged(ctx)
+			}
 		}
 	} else {
-		imported, err = s.replaceOwnerFeedSnapshot(ctx, source, owner, resolved)
+		_, err = s.replaceFeedSnapshot(ctx, source, owner, false, core.WatchlistSnapshot{Titles: resolved, Complete: true}, nil, commit)
+	}
+	if errors.Is(err, errRSSConfigChanged) {
+		return nil
 	}
 	if err != nil {
+		// Use the committed metadata when only the viewer attribution failed.
+		meta = s.readRSSMeta(ctx, metaKey)
 		meta.Problem = rssProblemMetadata
-		s.writeRSSMeta(ctx, metaKey, meta)
-		return err
+		recordStatus()
 	}
-	if friendsFeed {
-		s.notifyFriendsRSSChanged(ctx)
-	}
-
-	meta.URLHash = urlHash
-	meta.OwnerID = ownerID
-	meta.ETag = strings.TrimSpace(resp.Header.Get("ETag"))
-	meta.LastModified = strings.TrimSpace(resp.Header.Get("Last-Modified"))
-	meta.LastRead = s.o.Now().Unix()
-	meta.Imported = imported
-	meta.UnmatchedTitles = unmatchedTitles
-	meta.Problem = ""
-	meta.Error = ""
-	s.writeRSSMeta(ctx, metaKey, meta)
-	return nil
+	return err
 }
 
 func parseRSSItems(data []byte) ([]rssItem, error) {
@@ -367,12 +386,14 @@ func parseRSSItems(data []byte) ([]rssItem, error) {
 		return nil, fmt.Errorf("Plex watchlist RSS XML: %w", err)
 	}
 	local := strings.ToLower(doc.XMLName.Local)
-	if local != "rss" && local != "rdf" && local != "feed" {
+	if doc.Error != nil ||
+		(local != "rss" && local != "rdf" && local != "feed") ||
+		(local != "feed" && doc.Channel == nil && len(doc.Items) == 0) {
 		return nil, errors.New("Plex watchlist RSS response invalid")
 	}
-	xmlItems := doc.Channel.Items
-	if len(xmlItems) == 0 && len(doc.Items) > 0 {
-		xmlItems = doc.Items
+	xmlItems := doc.Items
+	if doc.Channel != nil && len(doc.Channel.Items) > 0 {
+		xmlItems = doc.Channel.Items
 	}
 	if len(xmlItems)+len(doc.Entries) > 2000 {
 		return nil, errors.New("Plex watchlist RSS exceeds 2000-item safety limit; previous snapshot preserved")
@@ -400,6 +421,7 @@ func parseRSSItems(data []byte) ([]rssItem, error) {
 	}
 	for _, e := range doc.Entries {
 		it := rssItem{
+			Author:     strings.TrimSpace(e.Author.Name),
 			Title:      strings.TrimSpace(e.Title),
 			Categories: e.Categories,
 		}
@@ -421,10 +443,11 @@ func parseRSSItems(data []byte) ([]rssItem, error) {
 func parsePlexRSSJSON(data []byte) ([]rssItem, error) {
 	var envelope struct {
 		Items []struct {
-			Title    string   `json:"title"`
-			Link     string   `json:"link"`
-			Guids    []string `json:"guids"`
-			Category string   `json:"category"`
+			Author   json.RawMessage `json:"author"`
+			Title    string          `json:"title"`
+			Link     string          `json:"link"`
+			Guids    []string        `json:"guids"`
+			Category string          `json:"category"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(data, &envelope); err != nil || envelope.Items == nil {
@@ -436,8 +459,9 @@ func parsePlexRSSJSON(data []byte) ([]rssItem, error) {
 	out := make([]rssItem, 0, len(envelope.Items))
 	for _, x := range envelope.Items {
 		it := rssItem{
-			Title: strings.TrimSpace(x.Title),
-			Guids: x.Guids,
+			Author: jsonRSSAuthor(x.Author),
+			Title:  strings.TrimSpace(x.Title),
+			Guids:  x.Guids,
 		}
 		if l := strings.TrimSpace(x.Link); l != "" {
 			it.Links = append(it.Links, l)
@@ -450,7 +474,21 @@ func parsePlexRSSJSON(data []byte) ([]rssItem, error) {
 	return out, nil
 }
 
-func (s *Service) attributeFriendsRSSItems(ctx context.Context, byAuthor map[string][]core.Title, us []core.User) error {
+func jsonRSSAuthor(raw json.RawMessage) string {
+	var name string
+	if json.Unmarshal(raw, &name) == nil {
+		return strings.TrimSpace(name)
+	}
+	var author struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(raw, &author) == nil {
+		return strings.TrimSpace(author.Name)
+	}
+	return ""
+}
+
+func (s *Service) attributeFriendsRSSItems(ctx context.Context, byAuthor map[string][]core.Title, us []core.User, revision string) error {
 	statuses := map[string]FriendFeedStatus{}
 	for _, st := range s.friendStatuses(ctx) {
 		statuses[st.ID] = st
@@ -473,17 +511,59 @@ func (s *Service) attributeFriendsRSSItems(ctx context.Context, byAuthor map[str
 			if latest.PlexID != u.PlexID || latest.UUID != u.UUID {
 				return errors.New("Viewer identity changed")
 			}
-			for _, t := range titles {
-				if !s.allowed(latest, &t) {
-					continue
-				}
-				if err := s.upsert(ctx, latest.ID, src, t); err != nil {
-					return err
-				}
-			}
-			return nil
+			return s.addAttributedRSSItems(ctx, revision, latest, src, st.ID, titles)
 		}); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) addAttributedRSSItems(ctx context.Context, revision string, viewer *core.User, source, author string, titles []core.Title) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := lockRSSRevision(ctx, tx, revision); err != nil {
+		return err
+	}
+	var added []core.RatingKey
+	changed := false
+	for _, title := range titles {
+		if !s.allowed(viewer, &title) {
+			continue
+		}
+		var active bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM watchlist_rss_authors WHERE friend_id=? AND item_key=?)`, author, title.Key).Scan(&active); err != nil {
+			return err
+		}
+		if !active {
+			continue
+		}
+		raw, err := json.Marshal(title)
+		if err != nil {
+			return err
+		}
+		first, err := s.storeAdd(ctx, tx, viewer.ID, source, title.Key, string(raw))
+		if err != nil {
+			return err
+		}
+		changed = true
+		if first {
+			added = append(added, title.Key)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if changed {
+		s.gen.Add(1)
+		for _, key := range added {
+			s.queueAdded(viewer.ID, key)
+		}
+		if s.o.OnAdded != nil {
+			s.o.OnAdded()
 		}
 	}
 	return nil
@@ -721,8 +801,12 @@ func leadingDigits(s string) string {
 	return s[:i]
 }
 
-// replaceHouseholdFeedSnapshot atomically reconciles the shared household
-// "Friends' watchlists" set (user_id=0, source="plex-friends-rss").
+type rssSnapshotCommit struct {
+	revision string
+	metaKey  string
+	meta     rssMeta
+}
+
 func (s *Service) replaceHouseholdFeedSnapshot(ctx context.Context, source string, titles []core.Title) (int, error) {
 	return s.replaceHouseholdFeedSnapshotWithAuthors(ctx, source, titles, nil)
 }
@@ -732,216 +816,97 @@ func (s *Service) replaceHouseholdFeedSnapshotWithAuthors(ctx context.Context, s
 }
 
 func (s *Service) applyHouseholdFeedSnapshot(ctx context.Context, source string, snapshot core.WatchlistSnapshot, byAuthor map[string][]core.Title) (int, error) {
-	if err := requireUsableSnapshot(snapshot); err != nil {
-		return 0, err
-	}
-	titles := snapshot.Titles
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-
-	keys := make(map[core.RatingKey]bool, len(titles))
-	imported := 0
-	changed := false
-	now := s.o.Now().Unix()
-
-	for _, t := range titles {
-		if t.Adult || keys[t.Key] {
-			continue
-		}
-		keys[t.Key] = true
-		added, ordinal := feedSnapshotPosition(source, now, imported)
-		imported++
-		raw, err := json.Marshal(t)
-		if err != nil {
-			return 0, err
-		}
-		if err := queueWarmAdd(ctx, tx, householdUserID, t.Key, added); err != nil {
-			return 0, err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_items(user_id,item_key,source,title,added,source_ordinal) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,item_key,source) DO UPDATE SET title=excluded.title,source_ordinal=excluded.source_ordinal`, householdUserID, t.Key, source, string(raw), added, ordinal); err != nil {
-			return 0, err
-		}
-		changed = true
-	}
-
-	rows, err := tx.QueryContext(ctx, `SELECT user_id,item_key FROM watchlist_items WHERE source=? AND ?`, source, snapshot.Complete)
-	if err != nil {
-		return 0, err
-	}
-	type pair struct {
-		uid int64
-		key core.RatingKey
-	}
-	var removed []pair
-	for rows.Next() {
-		var p pair
-		if err := rows.Scan(&p.uid, &p.key); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		if p.uid != householdUserID || !keys[p.key] {
-			removed = append(removed, p)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return 0, err
-	}
-	rows.Close()
-
-	for _, p := range removed {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE user_id=? AND source=? AND item_key=?`, p.uid, source, p.key); err != nil {
-			return 0, err
-		}
-		if err := forgetItemChecks(ctx, tx, p.uid, p.key); err != nil {
-			return 0, err
-		}
-		changed = true
-	}
-
-	if snapshot.Complete && source == sourcePlexFriendsRSS {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_rss_authors`); err != nil {
-			return 0, err
-		}
-		for author, titles := range byAuthor {
-			for _, t := range titles {
-				if !keys[t.Key] {
-					continue
-				}
-				if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_rss_authors(friend_id,item_key) VALUES(?,?) ON CONFLICT DO NOTHING`, author, t.Key); err != nil {
-					return 0, err
-				}
-			}
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	if changed {
-		s.gen.Add(1)
-	}
-	return imported, nil
+	return s.replaceFeedSnapshot(ctx, source, nil, true, snapshot, byAuthor, nil)
 }
 
-// replaceOwnerFeedSnapshot atomically reconciles the owner's "Your Watchlist"
-// RSS rows (user_id=owner.ID, source="plex-rss") and pushes newly added titles
-// to the owner's linked Trakt account when available.
 func (s *Service) replaceOwnerFeedSnapshot(ctx context.Context, source string, owner *core.User, titles []core.Title) (int, error) {
 	return s.applyOwnerFeedSnapshot(ctx, source, owner, core.WatchlistSnapshot{Titles: titles, Complete: true})
 }
 
 func (s *Service) applyOwnerFeedSnapshot(ctx context.Context, source string, owner *core.User, snapshot core.WatchlistSnapshot) (int, error) {
+	return s.replaceFeedSnapshot(ctx, source, owner, false, snapshot, nil, nil)
+}
+
+// Feed sources span viewers so a snapshot can also remove rows left by a
+// previous owner or a friend who has since been linked to a viewer.
+func (s *Service) replaceFeedSnapshot(ctx context.Context, source string, owner *core.User, household bool, snapshot core.WatchlistSnapshot, byAuthor map[string][]core.Title, commit *rssSnapshotCommit) (int, error) {
 	if err := requireUsableSnapshot(snapshot); err != nil {
 		return 0, err
 	}
-	titles := snapshot.Titles
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	if commit != nil {
+		if err := lockRSSRevision(ctx, tx, commit.revision); err != nil {
+			return 0, err
+		}
+	}
 
 	if owner != nil && strings.HasPrefix(source, "plex-community:") {
 		// Upgrade the old shared source inside the snapshot transaction. A
 		// duplicate keeps the strongest availability/notification history.
 		if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_items(user_id,item_key,source,title,added,checked,available,notified,warmed)
 			SELECT user_id,item_key,?,title,added,checked,available,notified,warmed FROM watchlist_items WHERE user_id=? AND source='plex-community'
-			ON CONFLICT(user_id,item_key,source) DO UPDATE SET added=CASE WHEN watchlist_items.added<excluded.added THEN watchlist_items.added ELSE excluded.added END,checked=CASE WHEN watchlist_items.checked>excluded.checked THEN watchlist_items.checked ELSE excluded.checked END,available=CASE WHEN watchlist_items.available>excluded.available THEN watchlist_items.available ELSE excluded.available END,notified=CASE WHEN watchlist_items.notified>excluded.notified THEN watchlist_items.notified ELSE excluded.notified END,warmed=CASE WHEN watchlist_items.warmed>excluded.warmed THEN watchlist_items.warmed ELSE excluded.warmed END`, source, owner.ID); err != nil {
+			ON CONFLICT(user_id,item_key,source) DO UPDATE SET `+mergeMembershipHistory, source, owner.ID); err != nil {
 			return 0, err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE user_id=? AND source='plex-community'`, owner.ID); err != nil {
 			return 0, err
 		}
-		titles, err = s.preserveActiveFriendsRSSItems(ctx, tx, owner.ID, source, titles)
+		snapshot.Titles, err = s.preserveActiveFriendsRSSItems(ctx, tx, owner.ID, source, snapshot.Titles)
 		if err != nil {
 			return 0, err
 		}
 	}
 
-	keys := map[core.RatingKey]bool{}
-	var toPush []core.Title
-	imported := 0
-	changed := false
-	now := s.o.Now().Unix()
-
+	scope := sourceScope{source: source, viewer: householdUserID, allViewers: true}
 	if owner != nil {
-		for _, t := range titles {
-			if keys[t.Key] || !s.allowed(owner, &t) {
-				continue
-			}
-			keys[t.Key] = true
-			added, ordinal := feedSnapshotPosition(source, now, imported)
-			imported++
-
-			var existed bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM watchlist_items WHERE user_id=? AND item_key=?)`, owner.ID, t.Key).Scan(&existed); err != nil {
-				return 0, err
-			}
-			raw, err := json.Marshal(t)
-			if err != nil {
-				return 0, err
-			}
-			if err := queueWarmAdd(ctx, tx, owner.ID, t.Key, added); err != nil {
-				return 0, err
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_items(user_id,item_key,source,title,added,source_ordinal) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,item_key,source) DO UPDATE SET title=excluded.title,source_ordinal=excluded.source_ordinal`, owner.ID, t.Key, source, string(raw), added, ordinal); err != nil {
-				return 0, err
-			}
-			changed = true
-			if !existed {
-				toPush = append(toPush, t)
-			}
-		}
+		scope.viewer = owner.ID
 	}
-
-	rows, err := tx.QueryContext(ctx, `SELECT user_id,item_key FROM watchlist_items WHERE source=? AND ?`, source, snapshot.Complete)
+	diff, err := s.reconcileSource(ctx, tx, scope, snapshot, func(t *core.Title) bool {
+		if household {
+			return !t.Adult
+		}
+		return s.allowed(owner, t)
+	}, true)
 	if err != nil {
 		return 0, err
 	}
-	type pair struct {
-		uid int64
-		key core.RatingKey
-	}
-	var removed []pair
-	for rows.Next() {
-		var p pair
-		if err := rows.Scan(&p.uid, &p.key); err != nil {
-			rows.Close()
+	if snapshot.Complete && source == sourcePlexFriendsRSS {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_rss_authors`); err != nil {
 			return 0, err
 		}
-		if owner == nil || p.uid != owner.ID || !keys[p.key] {
-			removed = append(removed, p)
+		for author, titles := range byAuthor {
+			for _, title := range titles {
+				if !diff.keys[title.Key] {
+					continue
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_rss_authors(friend_id,item_key) VALUES(?,?) ON CONFLICT DO NOTHING`, author, title.Key); err != nil {
+					return 0, err
+				}
+			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return 0, err
-	}
-	rows.Close()
-
-	for _, p := range removed {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE user_id=? AND source=? AND item_key=?`, p.uid, source, p.key); err != nil {
+	if commit != nil {
+		commit.meta.Imported = len(diff.keys)
+		if err := writeRSSMeta(ctx, tx, commit.metaKey, commit.meta); err != nil {
 			return 0, err
 		}
-		if err := forgetItemChecks(ctx, tx, p.uid, p.key); err != nil {
-			return 0, err
-		}
-		changed = true
 	}
-
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	if changed {
+	if len(diff.keys) > 0 || diff.removed > 0 {
 		s.gen.Add(1)
 	}
 
-	for _, t := range toPush {
-		s.queueAdded(owner.ID, t.Key)
+	toPush := diff.newTitles
+	if owner != nil {
+		for _, t := range toPush {
+			s.queueAdded(owner.ID, t.Key)
+		}
 	}
 
 	if owner != nil && source == sourcePlexOwnerRSS && len(toPush) > 0 {
@@ -959,15 +924,7 @@ func (s *Service) applyOwnerFeedSnapshot(ctx context.Context, source string, own
 			}
 		}
 	}
-	return imported, nil
-}
-
-// Community stores source order independently of when a title was added.
-func feedSnapshotPosition(source string, now int64, index int) (added int64, ordinal any) {
-	if strings.HasPrefix(source, "plex-community:") {
-		return now, index + 1
-	}
-	return now - int64(index), nil
+	return len(diff.keys), nil
 }
 
 func (s *Service) clearFeedSource(ctx context.Context, source, metaKey string) error {
@@ -977,49 +934,14 @@ func (s *Service) clearFeedSource(ctx context.Context, source, metaKey string) e
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.QueryContext(ctx, `SELECT user_id,item_key FROM watchlist_items WHERE source=?`, source)
+	removed, err := s.clearFeedSourceTx(ctx, tx, source, metaKey)
 	if err != nil {
-		return err
-	}
-	type pair struct {
-		uid int64
-		key core.RatingKey
-	}
-	var removed []pair
-	for rows.Next() {
-		var p pair
-		if err := rows.Scan(&p.uid, &p.key); err != nil {
-			rows.Close()
-			return err
-		}
-		removed = append(removed, p)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-
-	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE source=?`, source); err != nil {
-		return err
-	}
-	for _, p := range removed {
-		if err := forgetItemChecks(ctx, tx, p.uid, p.key); err != nil {
-			return err
-		}
-	}
-	if source == sourcePlexFriendsRSS {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_rss_authors`); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_meta WHERE k=?`, metaKey); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if len(removed) > 0 {
+	if removed > 0 {
 		s.gen.Add(1)
 	}
 	if source == sourcePlexFriendsRSS {
@@ -1028,14 +950,26 @@ func (s *Service) clearFeedSource(ctx context.Context, source, metaKey string) e
 	return nil
 }
 
+func (s *Service) clearFeedSourceTx(ctx context.Context, tx *sql.Tx, source, metaKey string) (int, error) {
+	diff, err := s.reconcileSource(ctx, tx, sourceScope{source: source, allViewers: true}, core.WatchlistSnapshot{Complete: true}, nil, true)
+	if err != nil {
+		return 0, err
+	}
+	if source == sourcePlexFriendsRSS {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_rss_authors`); err != nil {
+			return 0, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_meta WHERE k=?`, metaKey); err != nil {
+		return 0, err
+	}
+	return diff.removed, nil
+}
+
 func (s *Service) notifyFriendsRSSChanged(ctx context.Context) {
 	if s.o.OnFriendsRSSChanged != nil {
 		s.o.OnFriendsRSSChanged(ctx)
 	}
-}
-
-func (s *Service) resetFeedMeta(ctx context.Context, metaKey string) {
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM watchlist_meta WHERE k=?`, metaKey)
 }
 
 func (s *Service) readRSSMeta(ctx context.Context, metaKey string) rssMeta {
@@ -1048,14 +982,47 @@ func (s *Service) readRSSMeta(ctx context.Context, metaKey string) rssMeta {
 	return m
 }
 
-func (s *Service) writeRSSMeta(ctx context.Context, metaKey string, m rssMeta) {
+var errRSSConfigChanged = errors.New("watchlist RSS configuration changed")
+
+// Lock and compare in a single write so settings saves and feed commits
+// serialize across processes. Do this before any other transaction reads.
+func lockRSSRevision(ctx context.Context, tx *sql.Tx, revision string) error {
+	result, err := tx.ExecContext(ctx, `UPDATE watchlist_settings SET value=value WHERE id=1 AND value=?`, revision)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return errRSSConfigChanged
+	}
+	return nil
+}
+
+func (s *Service) recordRSSMeta(ctx context.Context, revision, metaKey string, m rssMeta) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := lockRSSRevision(ctx, tx, revision); err != nil {
+		return err
+	}
+	if err := writeRSSMeta(ctx, tx, metaKey, m); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func writeRSSMeta(ctx context.Context, tx *sql.Tx, metaKey string, m rssMeta) error {
 	raw, err := json.Marshal(m)
 	if err != nil {
-		return
+		return err
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO watchlist_meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, metaKey, string(raw)); err != nil {
-		s.o.Logger.Warn("watchlist: record rss status failed", "key", metaKey, "err", err)
-	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO watchlist_meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, metaKey, string(raw))
+	return err
 }
 
 func (s *Service) feedStatus(ctx context.Context, feedURL, metaKey string) *RSSFeedStatus {

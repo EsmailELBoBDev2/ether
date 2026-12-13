@@ -332,7 +332,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	years, byYear := yearMergeable(q, offset, limit)
 	switch {
 	case q.Sort == core.SortReleased:
-		items, err = c.releasePage(ctx, q, "t", "", pageWhere, pageArgs, nil, offset, limit)
+		items, err = c.releasePage(ctx, q, "t", pageWhere, pageArgs, nil, offset, limit)
 		if err != nil {
 			return core.Page{}, err
 		}
@@ -1992,6 +1992,10 @@ func compareSQL(a, b any) int {
 
 // titlesInKeyOrder reads the titles of keys, in that order.
 func (c *Catalog) titlesInKeyOrder(ctx context.Context, keys []core.RatingKey) ([]core.Title, error) {
+	return c.titlesInKeyOrderMode(ctx, keys, true)
+}
+
+func (c *Catalog) titlesInKeyOrderMode(ctx context.Context, keys []core.RatingKey, sqlGated bool) ([]core.Title, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -2001,7 +2005,7 @@ func (c *Catalog) titlesInKeyOrder(ctx context.Context, keys []core.RatingKey) (
 		args[i] = k
 		at[k] = i
 	}
-	titles, err := c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t WHERE t.key IN (`+placeholders(len(keys))+`)`, args...)
+	titles, err := c.queryTitlesMode(ctx, sqlGated, `SELECT `+prefixedCols("t")+` FROM catalog_titles t WHERE t.key IN (`+placeholders(len(keys))+`)`, args...)
 	if err != nil {
 		return nil, err
 	}

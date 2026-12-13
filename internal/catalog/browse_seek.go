@@ -52,7 +52,7 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 		{pred: " AND " + col + past + "?", args: []any{value}},
 	}
 	if q.Sort == core.SortReleased {
-		return c.releasePage(ctx, q, "t", "", where, args, []any{value}, offset, limit)
+		return c.releasePage(ctx, q, "t", where, args, []any{value}, offset, limit)
 	}
 	if years, ok := pageYears(q.Filter); ok && q.Sort == core.SortTitle && walkableFilter(q.Filter) && want <= mergedPageMax {
 		// A year range has no index in title order; each year's does.

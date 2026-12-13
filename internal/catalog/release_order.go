@@ -43,7 +43,7 @@ func browseKeyOrder(alias string, q core.BrowseQuery) string {
 
 // releasePage reads only a bounded prefix from each media type. Mixed browse
 // admits movies and shows, each with its own run of the existing type index.
-func (c *Catalog) releasePage(ctx context.Context, q core.BrowseQuery, alias, joins, where string, args, after []any, offset, limit int) ([]core.Title, error) {
+func (c *Catalog) releasePage(ctx context.Context, q core.BrowseQuery, alias, where string, args, after []any, offset, limit int) ([]core.Title, error) {
 	specs := append([]core.SortSpec{{Sort: core.SortReleased, Desc: q.Desc}}, q.SecondarySorts...)
 	types := []core.MediaType{q.Filter.Type}
 	if q.Filter.Type == "" {
@@ -51,7 +51,7 @@ func (c *Catalog) releasePage(ctx context.Context, q core.BrowseQuery, alias, jo
 	}
 	var all []browseSortRow
 	for _, typ := range types {
-		rows, err := c.releaseKeys(ctx, alias, joins, where, args, typ, specs, after, q.AfterKey, min(offset, math.MaxInt-limit)+limit)
+		rows, err := c.releaseKeys(ctx, alias, where, args, typ, specs, after, q.AfterKey, min(offset, math.MaxInt-limit)+limit)
 		if err != nil {
 			return nil, err
 		}
@@ -63,11 +63,13 @@ func (c *Catalog) releasePage(ctx context.Context, q core.BrowseQuery, alias, jo
 	if len(types) > 1 {
 		slices.SortFunc(all, func(a, b browseSortRow) int { return compareBrowseSortRows(a, b, specs) })
 	}
-	keys := make([]core.RatingKey, 0, min(limit, len(all)-offset))
-	for _, row := range all[offset : offset+cap(keys)] {
+	end := offset + min(limit, len(all)-offset)
+	keys := make([]core.RatingKey, 0, end-offset)
+	for _, row := range all[offset:end] {
 		keys = append(keys, row.key)
 	}
-	return c.titlesInKeyOrder(ctx, keys)
+	sqlGated := q.Filter.Type != core.TypeSeason || ownedLibrarySource(q.Filter)
+	return c.titlesInKeyOrderMode(ctx, keys, sqlGated)
 }
 
 type releaseRange struct {
@@ -110,7 +112,7 @@ func releaseRanges(columns []string, specs []core.SortSpec, after []any, keyColu
 	return append(spans, segment("=0"))
 }
 
-func (c *Catalog) releaseKeys(ctx context.Context, alias, joins, where string, args []any, typ core.MediaType, specs []core.SortSpec, after []any, key core.RatingKey, limit int) ([]browseSortRow, error) {
+func (c *Catalog) releaseKeys(ctx context.Context, alias, where string, args []any, typ core.MediaType, specs []core.SortSpec, after []any, key core.RatingKey, limit int) ([]browseSortRow, error) {
 	columns := make([]string, len(specs))
 	for i, spec := range specs {
 		columns[i] = sortColumn(alias, spec.Sort)
@@ -121,7 +123,7 @@ func (c *Catalog) releaseKeys(ctx context.Context, alias, joins, where string, a
 		dateOrder = columns[0] + " DESC"
 	}
 	ties := browseSecondaryOrder(alias, specs[1:]) + browseKeyOrder(alias, core.BrowseQuery{Sort: core.SortReleased, Desc: specs[0].Desc})
-	from := "catalog_titles " + alias + c.indexedBy("catalog_plex_shelf_order") + joins
+	from := "catalog_titles " + alias + c.indexedBy("catalog_plex_shelf_order")
 	var result []browseSortRow
 	for _, span := range releaseRanges(columns, specs, after, keyColumn, key) {
 		order := dateOrder + ties

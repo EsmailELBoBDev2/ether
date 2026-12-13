@@ -124,7 +124,7 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 			}
 		}
 		if specs[0].Sort == core.SortReleased {
-			got, err := c.releaseKeys(ctx, "t", "", where, args, typ, specs, after, q.AfterKey, limit)
+			got, err := c.releaseKeys(ctx, "t", where, args, typ, specs, after, q.AfterKey, limit)
 			if err != nil {
 				return core.Page{}, err
 			}

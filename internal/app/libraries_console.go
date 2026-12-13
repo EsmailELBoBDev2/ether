@@ -1552,7 +1552,7 @@ func (c *librariesConsole) handleChapter(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err != nil {
-		libError(w, http.StatusInternalServerError, "Could not load this item")
+		libError(w, http.StatusInternalServerError, "Plugin items are unavailable")
 		return
 	}
 	libJSON(w, http.StatusOK, map[string]any{"item": consoleKindItem(item), "kind": rec.Decl})

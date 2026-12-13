@@ -597,6 +597,13 @@ func (i *instance) selectedVersionSource(r *http.Request, v *frontend.Viewer, ti
 	return i.mediaSourceDTO(handle, frontend.MediaInfo{Estimated: true})
 }
 
+func detailVersionSelector(version frontend.Version) string {
+	if version.ReleaseID != "" && !frontend.IsAutoVersionSelector(version.ID) {
+		return version.ReleaseID
+	}
+	return version.ID
+}
+
 // detailSources builds the MediaSources list for a single item page. With an
 // explicit release or existing editions it keeps the historical shape; with
 // neither, and when the ranked release variants are available, it lists Auto
@@ -622,8 +629,23 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		// can fill the slots while unfilled slots keep their selectors.
 		ctx := frontend.WithColdDetail(i.identityContext(r), key)
 		refreshed, err := i.host.Experience.Item(ctx, frontend.ItemRequest{Viewer: v, Device: scope.Device, Key: key})
-		if err == nil && len(refreshed.Versions) > 0 {
+		if err == nil && len(refreshed.Versions) >= len(d.Versions) {
 			d.Versions = refreshed.Versions
+		}
+	}
+	// The authorized item projection already chose these sources. Issuing
+	// them through a second menu read can miss a fresh search or use different
+	// client capabilities and silently omit the selected versions.
+	var projectedHandles map[string]string
+	if projected, ok := i.host.VersionHandles.(frontend.ProjectedVersionHandles); ok &&
+		releaseID == "" && scopeErr == nil && len(d.Versions) > 0 &&
+		strings.HasPrefix(d.Versions[0].ID, frontend.VersionSelectorPrefix) && !frontend.QuietIdentity(i.identityContext(r)) {
+		selectors := make([]string, 0, len(d.Versions)-1)
+		for _, version := range d.Versions[1:] {
+			selectors = append(selectors, detailVersionSelector(version))
+		}
+		if len(selectors) > 0 {
+			projectedHandles, _ = projected.IssueProjectedVersions(i.identityContext(r), scope, key, selectors)
 		}
 	}
 	needDefault := scopeErr != nil || len(d.Versions) == 0
@@ -663,18 +685,24 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		}
 		// A row describing a concrete file must keep that file when opened.
 		// A cold slot has no release yet and can still discover its first copy.
-		selector := version.ID
-		if version.ReleaseID != "" && !frontend.IsAutoVersionSelector(version.ID) {
-			selector = version.ReleaseID
+		selector := detailVersionSelector(version)
+		handle := projectedHandles[selector]
+		if handle == "" {
+			handle = i.detailVersionHandle(r, scope, key, selector)
+		} else {
+			i.listed.remember(scope, handle, key)
 		}
-		handle := i.detailVersionHandle(r, scope, key, selector)
 		if handle == "" {
 			needDefault = true
 			continue
 		}
-		if selector == version.ID && frontend.VersionSlotLanguage(selector) != "" {
+		if projectedHandles[selector] != "" || (selector == version.ID && frontend.VersionSlotLanguage(selector) != "") {
 			if offers, ok := i.host.VersionHandles.(frontend.VersionOfferRecorder); ok {
-				offers.RememberVersionOffer(scope, handle, frontend.ReleaseVariant{ID: selector, Label: version.Name, Info: version.Media})
+				variant := frontend.ReleaseVariant{ID: version.ID, Label: version.Name, Info: version.Media}
+				if selector != version.ID || !frontend.IsExplicitVersionSlotSelector(selector) {
+					variant.Release.ID = selector
+				}
+				offers.RememberVersionOffer(scope, handle, variant)
 			}
 		}
 		source := i.mediaSourceDTO(handle, version.Media)

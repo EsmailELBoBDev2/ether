@@ -51,7 +51,8 @@ func (r Rule) Matches(p Programme, loc *time.Location) bool {
 		}
 		return NormTitle(r.Title) != "" && NormTitle(p.Show()) == NormTitle(r.Title)
 	case RuleMovie:
-		return p.Episode == 0 && NormTitle(p.Title) == NormTitle(r.Title)
+		kind := ClassifyProgramme(p.MediaType, p.Episode, p.Genres)
+		return (kind == ProgrammeMovie || kind == ProgrammeUnknown) && NormTitle(p.Title) == NormTitle(r.Title)
 	case RuleKeyword:
 		kw := NormTitle(r.Keyword)
 		hay := NormTitle(p.Title + " " + p.EpisodeTitle + " " + p.Summary)

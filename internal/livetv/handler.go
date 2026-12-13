@@ -707,7 +707,7 @@ func (s *Service) ServeXMLTV(w http.ResponseWriter, r *http.Request, u *core.Use
 		for _, g := range p.Item.Genres {
 			v.Category = append(v.Category, xmlText{Value: g})
 		}
-		if p.Item.ReleasedMS > 0 {
+		if p.Item.ReleasedMS != 0 || p.Item.ReleaseDateKnown {
 			v.Date = time.UnixMilli(p.Item.ReleasedMS).UTC().Format("20060102")
 		} else if p.Item.Year > 0 {
 			v.Date = strconv.Itoa(p.Item.Year)

@@ -16,6 +16,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -167,22 +168,8 @@ func isDVRSubscriptionKey(key string) bool {
 	return err == nil && n >= dvrIDBase && n < dvrIDBase*2
 }
 
-// isLiveMovie matches dvr.Programme.IsMovie so Plex template, creation and
-// library selection agree with Ether's DVR and Recorded Movies projection.
 func isLiveMovie(item frontend.LiveTVItem) bool {
-	if item.MediaType == "movie" {
-		return true
-	}
-	if item.MediaType == "episode" || item.Episode > 0 {
-		return false
-	}
-	for _, g := range item.Genres {
-		switch strings.ToLower(g) {
-		case "movie", "movies", "film":
-			return true
-		}
-	}
-	return false
+	return dvr.ClassifyProgramme(item.MediaType, item.Episode, item.Genres) == dvr.ProgrammeMovie
 }
 
 func firstCSV(v string) string {

@@ -386,7 +386,7 @@ func dvrProgramme(p Programme, channelName string) dvr.Programme {
 		ID: p.ID, ChannelID: p.ChannelID, ChannelName: channelName, Start: p.Start, End: p.End,
 		Title: it.Title, ShowTitle: it.ShowTitle, EpisodeTitle: it.EpisodeTitle, Summary: it.Summary,
 		GUID: it.GUID, ShowGUID: it.ShowGUID, MediaType: it.MediaType, Thumb: it.Thumb, Rating: it.Rating,
-		Genres: append([]string(nil), it.Genres...), Season: it.Season, Episode: it.Episode, Premiere: it.Premiere, ReleasedMS: it.ReleasedMS,
+		Genres: append([]string(nil), it.Genres...), Season: it.Season, Episode: it.Episode, Premiere: it.Premiere, ReleasedMS: it.ReleasedMS, ReleaseDateKnown: it.ReleaseDateKnown,
 	}
 }
 

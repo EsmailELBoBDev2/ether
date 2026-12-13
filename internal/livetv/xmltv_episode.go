@@ -44,7 +44,7 @@ func applyXMLTVEpisode(item *Item, p xmlProgramme) {
 		item.Premiere = true
 	}
 	if ms, ok := parseXMLTVDate(p.Date); ok {
-		item.ReleasedMS = ms
+		item.ReleasedMS, item.ReleaseDateKnown = ms, ms == 0
 	}
 }
 

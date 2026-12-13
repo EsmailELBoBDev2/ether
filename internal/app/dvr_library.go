@@ -357,13 +357,17 @@ func dvrLibraryItems(recs []dvr.Recording) (tv, movies []core.KindItem) {
 			movies = append(movies, core.KindItem{ID: "rec-" + r.ID, Level: "movie", Title: title, Summary: p.Summary, Year: p.Year(), Released: released, Playable: true, Art: dvrArt("poster", p.Thumb), Fields: dvrItemFields(r.DurationMS, p.Rating), Hints: hints})
 			continue
 		}
+		identity, hasGUID := p.ShowIdentity()
 		show := p.Show()
 		if show == "" {
 			show = "Recording"
 		}
-		showID := "show-" + dvrHash(dvr.NormTitle(show))
-		if p.ShowGUID != "" {
-			showID = "show-guid-" + dvrHash(p.ShowGUID)
+		if show == "Recording" && identity == "" {
+			identity = dvr.NormTitle(show) // Preserve the existing parent for untitled recordings.
+		}
+		showID := "show-" + dvrHash(identity)
+		if hasGUID {
+			showID = "show-guid-" + dvrHash(identity)
 		}
 		parentFields := dvrItemFields(0, p.Rating)
 		if !seenShow[showID] {

@@ -1507,7 +1507,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 	if len(entries) == 0 {
 		return nil, ErrNoProvider
 	}
-	hash := strings.ToLower(rel.InfoHash)
+	hash := strings.ToLower(strings.TrimSpace(rel.InfoHash))
 	if hash == "" {
 		return nil, fmt.Errorf("debrid: torrent %q has no info hash: %w", rel.Name, core.ErrReleaseRejected)
 	}
@@ -2373,7 +2373,11 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 				qd.activeDownloads = qp.activeDownloads
 			}
 			s.updateQueued(key, qd)
-			s.log.Info("sent uncached torrent to download", "release", rel.Name, "provider", displayName(e.config()), "queued_id", qd.queuedID)
+			activeDownloads := 0
+			if qd.activeDownloads != nil {
+				activeDownloads = *qd.activeDownloads
+			}
+			s.log.Info("sent uncached torrent to download", "release", rel.Name, "provider", displayName(e.config()), "queued_id", qd.queuedID, "active_downloads", activeDownloads)
 			return nil, queuedDownloadError(rel.Name, displayName(e.config()), qd.activeDownloads)
 		}
 		if errors.Is(err, core.ErrReleaseRejected) {

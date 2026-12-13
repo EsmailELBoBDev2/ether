@@ -785,7 +785,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.gpuFailover.logSoftwareRun(s.log, spec, encoder)
 			s.gpuFailover.emit(s.m, s.id, root.hw, spec.Accel, encoder)
 		}
-		s.log.Info("ffmpeg started", "protocol", spec.Protocol, "at", spec.Start, "kind", spec.Decision.Kind,
+		s.log.Info("ffmpeg started", "at", spec.Start, "kind", spec.Decision.Kind,
 			"videoCopy", spec.Decision.VideoCopy, "audioCopy", spec.Decision.AudioCopy, "hw", spec.usesHardwarePipeline(), "accel", spec.Accel.Name,
 			"softwareDecode", encoding && !hwDecode, "encoder", encoder)
 		s.life.fenceProcess(proc, work[2])

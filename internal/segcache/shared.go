@@ -284,6 +284,9 @@ func (s *sharedCache) get(ctx context.Context, id string, seg int) ([]byte, bool
 		return s.miss()
 	}
 	b, err := readSegment(s.path(file), size)
+	if err != nil {
+		s.reconcileDamage(ctx, id, seg, file, size, err)
+	}
 	if err != nil || ctx.Err() != nil {
 		return s.miss()
 	}
@@ -348,6 +351,7 @@ func (s *sharedCache) peek(id string, seg, n int) ([]byte, int64, bool) {
 	}
 	prefix, err := peekSegment(s.path(file), size, n)
 	if err != nil {
+		s.reconcileDamage(ctx, id, seg, file, size, err)
 		return nil, 0, false
 	}
 	return prefix, size, true
@@ -366,12 +370,54 @@ func (s *sharedCache) has(id string, seg int) bool {
 	ctx, cancel := s.context()
 	defer cancel()
 	var file string
-	if s.db.QueryRowContext(ctx, `SELECT file FROM segcache_segments WHERE release_id=? AND segment=?`, id, seg).Scan(&file) != nil || !validFile(file) || s.checkMount() != nil {
+	var size int64
+	if s.db.QueryRowContext(ctx, `SELECT file,size FROM segcache_segments WHERE release_id=? AND segment=?`, id, seg).Scan(&file, &size) != nil || !validFile(file) || s.checkMount() != nil {
 		return false
 	}
-	_, err := os.Stat(s.path(file))
-	return err == nil
+	info, err := os.Lstat(s.path(file))
+	if err == nil && (!info.Mode().IsRegular() || info.Size()-headerSize != size || size < 0) {
+		err = errCorrupt
+	}
+	if err != nil {
+		s.reconcileDamage(ctx, id, seg, file, size, err)
+		return false
+	}
+	return true
 }
+
+// Repair only the indexed version that failed verification. A peer may have
+// published a replacement while this reader was inspecting the old file.
+func (s *sharedCache) reconcileDamage(ctx context.Context, id string, seg int, file string, size int64, readErr error) {
+	if ctx.Err() != nil || (!errors.Is(readErr, os.ErrNotExist) && !errors.Is(readErr, errCorrupt)) {
+		return
+	}
+	var removed bool
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		// A missing file is only evidence of damage on the expected mount.
+		if s.checkMount() != nil {
+			return nil
+		}
+		result, err := tx.ExecContext(ctx, `DELETE FROM segcache_segments WHERE release_id=? AND segment=? AND file=? AND size=?`, id, seg, file, size)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil || n == 0 {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE segcache_releases SET bytes=bytes-?,segments=segments-1 WHERE release_id=?`, size, id); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE segcache_pool SET used=used-? WHERE id=1`, size)
+		removed = err == nil
+		return err
+	})
+	s.log(err)
+	if err == nil && removed {
+		s.log(s.unlink(file))
+	}
+}
+
 func (s *sharedCache) put(id string, seg int, head, b []byte, lease string) error {
 	n := int64(len(head)) + int64(len(b))
 	if lease != "" {

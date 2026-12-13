@@ -273,3 +273,15 @@ func (s *State) ExportEntries(ctx context.Context, userID int64, ratings bool) (
 	}
 	return out, rows.Err()
 }
+
+// remoteWatchClock is the local watch clock an import must beat: the stored
+// clock, or a newer watch action still waiting to be written. Imports run
+// under the write lock without folding pending actions first.
+func (s *State) remoteWatchClock(userID int64, key core.RatingKey, stored time.Time) time.Time {
+	if s.pending != nil {
+		if w, ok := s.pending.snapshot(userID, []core.RatingKey{key})[key]; ok && w.progress.at.After(stored) {
+			return w.progress.at
+		}
+	}
+	return stored
+}

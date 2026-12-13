@@ -8,12 +8,12 @@ import { HealthPanel } from "../Home";
 import type { HealthItem } from "../../lib/health";
 import { copyText } from "../../components/CopyButton";
 import {
-  Select,
   Alert,
   AlertDescription,
   AlertTitle,
   Badge,
   Button,
+  Select,
   cn,
   confirmDialog,
   EmptyState,

@@ -1,11 +1,11 @@
 import {
-  Select,
   Alert,
   AlertDescription,
   AlertTitle,
   Button,
   Checkbox,
   Input,
+  Select,
 } from "@braedonsaunders/appkit-ui";
 import { Check, Database, Network, Server } from "lucide-react";
 import { useEffect, useState } from "react";

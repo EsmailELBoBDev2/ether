@@ -1,4 +1,4 @@
-import { Select, Button, SettingsSection } from "@braedonsaunders/appkit-ui";
+import { Button, Select, SettingsSection } from "@braedonsaunders/appkit-ui";
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { ErrorPanel } from "../../../components/feedback";

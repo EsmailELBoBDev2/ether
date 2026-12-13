@@ -4,10 +4,10 @@ import { useCollectionLibraries } from "../collections/ContentScope";
 // opens the same drawer to edit it. Every change goes straight into the page
 // draft, so the page behind it previews it as you go.
 import {
-  Select,
   Badge,
   Button,
   Input,
+  Select,
   Spinner,
   Switch,
   cn,
@@ -1575,7 +1575,8 @@ function SeasonalHolidays({
                       </label>
                       <Select
                         sheetTitle={`${holiday.label} · ${t("Collection")}`}
-                        className="max-w-56"
+                        className="w-auto min-w-0"
+                        triggerClassName="max-w-56"
                         aria-label={`${holiday.label} · ${t("Collection")}`}
                         value={exists ? choice.collectionId : ""}
                         disabled={disabled}

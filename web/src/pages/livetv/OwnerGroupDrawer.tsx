@@ -1,10 +1,10 @@
 import {
-  Select,
   Badge,
   Button,
   Checkbox,
   Input,
   SearchSelect,
+  Select,
   cn,
   confirmDialog,
 } from "@braedonsaunders/appkit-ui";

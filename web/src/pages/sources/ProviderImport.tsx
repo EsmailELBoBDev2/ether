@@ -1,4 +1,4 @@
-import { Select, Button, Input } from "@braedonsaunders/appkit-ui";
+import { Button, Input, Select } from "@braedonsaunders/appkit-ui";
 import { useId, useState, type FormEvent } from "react";
 import { Drawer } from "../../components/Drawer";
 import { t } from "../../i18n";
@@ -406,6 +406,7 @@ export function ProviderImportDrawer({
                   sheetTitle={t("Source")}
                   aria-label={t("Source")}
                   id={`${formId}-source`}
+                  disabled={busy}
                   value={source.id}
                   onChange={(event) => {
                     const choice = sources.find(({ id }) => id === event.currentTarget.value);

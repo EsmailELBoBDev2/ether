@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
-import { Select, Button, Input, Switch, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
+import { Button, Input, Select, Switch, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Drawer } from "../../components/Drawer";
 import { MutationError } from "../../components/feedback";

@@ -1,4 +1,4 @@
-import { Select, Badge, Button, toast } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Select, toast } from "@braedonsaunders/appkit-ui";
 import { CheckCircle2, CircleAlert, CircleDashed, SkipForward } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";

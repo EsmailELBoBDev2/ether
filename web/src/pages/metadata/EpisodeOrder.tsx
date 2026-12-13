@@ -1,4 +1,4 @@
-import { Select, Badge, Button, Input, Spinner, toast } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Input, Select, Spinner, toast } from "@braedonsaunders/appkit-ui";
 import { Search, Tv, ArrowRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";

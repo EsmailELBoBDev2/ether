@@ -1,4 +1,4 @@
-import { Select, Badge, Button, Checkbox, Input, Switch, cn } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Checkbox, Input, Select, Switch, cn } from "@braedonsaunders/appkit-ui";
 import { ArrowDown, ArrowUp, ArrowUpToLine, Search, ShieldCheck } from "lucide-react";
 import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { DragHandle, SortableList } from "../../components/Sortable";

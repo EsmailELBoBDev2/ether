@@ -1,4 +1,4 @@
-import { Select, Badge } from "@braedonsaunders/appkit-ui";
+import { Badge, Select } from "@braedonsaunders/appkit-ui";
 import { Segmented } from "../../components/fields";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";

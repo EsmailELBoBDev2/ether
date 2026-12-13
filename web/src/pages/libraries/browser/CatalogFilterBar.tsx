@@ -1,4 +1,4 @@
-import { Select, Button, Input } from "@braedonsaunders/appkit-ui";
+import { Button, Input, Select } from "@braedonsaunders/appkit-ui";
 import { Plus, Sparkles, Undo2, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../../../i18n";

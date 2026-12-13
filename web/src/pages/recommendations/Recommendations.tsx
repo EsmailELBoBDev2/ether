@@ -505,7 +505,7 @@ function PageRowView({
         >
           <Select
             sheetTitle={t("Move to position…")}
-            className="min-w-0 max-w-64"
+            className="w-auto min-w-0 max-w-full"
             aria-label={t("Move to position…")}
             value={target}
             onChange={(event) => setTarget(Number(event.currentTarget.value))}

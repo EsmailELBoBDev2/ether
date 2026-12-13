@@ -1,4 +1,4 @@
-import { Select, Badge, Button, Input, Popover, cn, toast } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Input, Popover, Select, cn, toast } from "@braedonsaunders/appkit-ui";
 import { Check, X, ArrowRight, Wand2, SlidersHorizontal, Info } from "lucide-react";
 import {
   useCallback,

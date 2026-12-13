@@ -55,7 +55,7 @@ describe("Metadata episode orders", () => {
         };
       if (!path.startsWith(`/metadata/shows/${SHOW}`)) return undefined;
       if (path.endsWith("/groups"))
-        return [{ id: "dvd", name: /^DVD order/, type: 3, episode_count: 2 }];
+        return [{ id: "dvd", name: "DVD order", type: 3, episode_count: 2 }];
       if (path.endsWith("/preview"))
         return [
           {
@@ -83,7 +83,7 @@ describe("Metadata episode orders", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Fixture Show" }, WAIT));
 
     const drawer = await screen.findByRole("dialog", { name: "Fixture Show" });
-    const defaults = within(drawer).getByRole("region", { name: "Default order" });
+    const defaults = await within(drawer).findByRole("region", { name: "Default order" });
     fireEvent.click(await within(defaults).findByRole("button", { name: "Episode order" }));
     fireEvent.click(await screen.findByRole("option", { name: /^DVD order/ }));
     fireEvent.click(within(defaults).getByRole("button", { name: "Save episode order" }));

@@ -1,4 +1,4 @@
-import { Select, Input, Switch, cn, toast } from "@braedonsaunders/appkit-ui";
+import { Input, Select, Switch, cn, toast } from "@braedonsaunders/appkit-ui";
 import {
   Check,
   Clapperboard,

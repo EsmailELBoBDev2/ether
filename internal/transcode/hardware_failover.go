@@ -3,6 +3,7 @@ package transcode
 import (
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -81,7 +82,14 @@ func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, faile
 		return root, original
 	}
 	var hybrid *runSpec
-	for i, st := range root.devices() {
+	devices := root.devices()
+	if held := original.hardwareReservation; held != nil {
+		if i := slices.IndexFunc(devices, func(st *hardwareState) bool { return routeFor(st.hw) == held.route }); i > 0 {
+			copy(devices[1:i+1], devices[:i])
+			devices[0] = root.alternatives[i-1]
+		}
+	}
+	for _, st := range devices {
 		if failed[routeFor(st.hw)] {
 			continue
 		}
@@ -102,7 +110,7 @@ func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, faile
 		if !m.hardwareAvailable(cmd) {
 			continue
 		}
-		alternate := i != 0 || len(failed) != 0
+		alternate := st != root || len(failed) != 0
 		if alternate && !spec.SoftwareDecode {
 			if cache, ok := spec.Features.decode.(*decodeProbeCache); ok {
 				cache.supportsWithin(spec.Accel, spec.Info.Video(), 300*time.Millisecond)
@@ -123,7 +131,7 @@ func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, faile
 		if m.hardwareAvailable(cmd) {
 			return st, spec
 		}
-		if i == 0 && cmd.hardwareLoad.amdUHDDecode {
+		if st == root && cmd.hardwareLoad.amdUHDDecode {
 			cmd.hardwareLoad.amdUHDDecode = false
 			spec.SoftwareDecode = true
 			if m.hardwareAvailable(cmd) && graphFailure(spec) == nil {

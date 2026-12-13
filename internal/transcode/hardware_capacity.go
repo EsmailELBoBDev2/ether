@@ -173,6 +173,7 @@ type hardwareReservation struct {
 	log       *slog.Logger
 	borrowed  bool // a session's current process is using the charge
 	released  bool // the session gave up its claim
+	route     hardwareRoute
 }
 
 func (g *hardwareCapacity) available(c Command) bool {
@@ -183,7 +184,7 @@ func (g *hardwareCapacity) available(c Command) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	st := g.devices[device]
-	if held := c.hardwareReservation; held != nil && held.gate == g && held.fitsLocked(c, device, weight) {
+	if held := c.hardwareReservation; held != nil && held.gate == g && held.fitsLocked(c, device, budget, weight) {
 		return true
 	}
 	return weight <= budget && (st == nil || (!time.Now().Before(st.until) && st.used+weight <= budget &&
@@ -294,20 +295,31 @@ func (r *hardwareReservation) release() {
 	}
 }
 
-func (r *hardwareReservation) fitsLocked(c Command, device string, weight int) bool {
+func (r *hardwareReservation) fitsLocked(c Command, device string, budget, weight int) bool {
 	return r.device == device && !r.released && !r.borrowed && !time.Now().Before(r.state.until) &&
-		weight <= r.weight && (!c.hardwareLoad.amdUHDDecode || !hasHardwareDecode(c.Args) || r.uhdDecode)
+		r.state.used+max(0, weight-r.weight) <= budget &&
+		(!r.state.uhdDecode || r.uhdDecode || !c.hardwareLoad.amdUHDDecode || !hasHardwareDecode(c.Args))
 }
 
 func (r *hardwareReservation) borrow(c Command) bool {
-	device, _, weight := hardwareCommand(c)
+	device, budget, weight := hardwareCommand(c)
 	r.gate.mu.Lock()
 	defer r.gate.mu.Unlock()
-	if !r.fitsLocked(c, device, weight) {
+	if !r.fitsLocked(c, device, budget, weight) {
 		return false
 	}
+	r.extendLocked(c, weight)
 	r.borrowed = true
 	return true
+}
+
+// Keep the stronger claim when a shorter opening or a smaller rung borrows it.
+func (r *hardwareReservation) extendLocked(c Command, weight int) {
+	r.state.used += max(0, weight-r.weight)
+	r.weight = max(r.weight, weight)
+	if c.hardwareLoad.amdUHDDecode && hasHardwareDecode(c.Args) {
+		r.uhdDecode, r.state.uhdDecode = true, true
+	}
 }
 
 func (r *hardwareReservation) returnBorrowed() {

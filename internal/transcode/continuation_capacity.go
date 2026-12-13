@@ -10,6 +10,11 @@ import (
 
 var errNoContinuation = errors.New("The graphics processor cannot keep this video playing right now.")
 
+type continuationAttempt struct {
+	route  hardwareRoute
+	height int
+}
+
 const lowerQualityForCapacity = "Playing at a lower quality because the graphics processor is busy."
 
 func (m *Manager) managesContinuation(hw *hardwareState, spec runSpec) bool {
@@ -29,7 +34,7 @@ func (m *Manager) managesContinuation(hw *hardwareState, spec runSpec) bool {
 // requested quality is the ceiling. Ordinary CPU-only configurations keep
 // their existing encode path. The VA-API speed cache measures tone mapping
 // paired with hardware encode, so it cannot qualify a software video encoder.
-func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, spec runSpec, failed map[hardwareRoute]bool, session string, smaller bool, prepare func(*runSpec, *hardwareState)) (*hardwareState, runSpec, error) {
+func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, spec runSpec, failed map[hardwareRoute]bool, busy map[continuationAttempt]bool, session string, smaller bool, prepare func(*runSpec, *hardwareState)) (*hardwareState, runSpec, error) {
 	guard := m.runner.(hardwareRunner)
 	_, height := decisionOutputSize(spec.Info.Video(), spec.Decision)
 	if spec.Target != nil {
@@ -50,6 +55,11 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 		if skip == nil {
 			skip = make(map[hardwareRoute]bool)
 		}
+		for attempt := range busy {
+			if attempt.height == limit {
+				skip[attempt.route] = true
+			}
+		}
 		for {
 			hw, picked := m.selectRunHardware(root, spec, skip, session, prepare)
 			if !picked.usesHW() {
@@ -61,9 +71,12 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 				hardwareDevice: picked.Accel.Device, hardwareLoad: picked.hardwareLoad(), hardwareTry: true,
 			}
 			if held := picked.hardwareReservation; held != nil {
-				device, _, weight := hardwareCommand(cmd)
+				device, budget, weight := hardwareCommand(cmd)
 				guard.gate.mu.Lock()
-				fits := held.fitsLocked(cmd, device, weight)
+				fits := held.fitsLocked(cmd, device, budget, weight)
+				if fits {
+					held.extendLocked(cmd, weight)
+				}
 				guard.gate.mu.Unlock()
 				if fits {
 					return hw, picked, nil
@@ -71,6 +84,7 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 			}
 			res, err := guard.gate.acquire(ctx, cmd, guard.log)
 			if err == nil && res != nil {
+				res.route = routeFor(picked.Accel)
 				picked.hardwareReservation = res
 				return hw, picked, nil
 			}
@@ -93,4 +107,7 @@ func (s *Session) releaseContinuationLocked() {
 func (s *Session) notifyCapacityFailureLocked(seg int, err error) {
 	s.log.Warn(err.Error(), "segment", seg)
 	s.diagnosticLocked(core.HLSDiagnosticRecord{Resource: "encoder", Error: err.Error()})
+	if observe := s.m.opts.onEncoder; observe != nil {
+		observe(s.id, false, err.Error())
+	}
 }

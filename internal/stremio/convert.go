@@ -1,12 +1,25 @@
 package stremio
 
-import "github.com/braedonsaunders/ether/internal/core"
+import (
+	"encoding/json"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
 
 // Stream is one stream object an add-on answers (backend.go's stream, the
 // one decoder of it). Installed add-ons and Ether source plugins
 // (internal/plugins/adapters) convert their answers with the same code as
 // the Stremio indexer.
 type Stream = stream
+
+// StreamAnswer is the response shared by stream and source search routes.
+type StreamAnswer struct {
+	Streams    []Stream        `json:"streams"`
+	Incomplete json.RawMessage `json:"incomplete"`
+}
+
+// Partial reports an explicit partial answer. Only literal true counts.
+func (a StreamAnswer) Partial() bool { return string(a.Incomplete) == "true" }
 
 // StreamHints is a stream's behaviorHints.
 type StreamHints = behaviorHints
@@ -18,6 +31,8 @@ type ConvertOptions struct {
 	Origin string
 	// Instance identifies the configured add-on in HTTP and NZB GUIDs.
 	Instance string
+	// DownloadsOnly accepts torrents and NZBs for category searches.
+	DownloadsOnly bool
 }
 
 // Converted is the outcome of Convert. Source[i] is the index of the
@@ -34,7 +49,7 @@ type Converted struct {
 func Convert(streams []Stream, req core.SearchRequest, look Lookup, opts ConvertOptions) Converted {
 	var c Converted
 	c.Releases, c.SkippedNoHash, c.SkippedAmbiguous = convertWith(streams, req, look.Packs, convertOptions{
-		lookupID: look.ID, origin: opts.Origin, instance: opts.Instance, season: look.Season, entryEpisode: look.EntryEpisode, specialEpisode: look.SpecialEpisode, sources: &c.Source,
+		lookupID: look.ID, origin: opts.Origin, instance: opts.Instance, season: look.Season, entryEpisode: look.EntryEpisode, specialEpisode: look.SpecialEpisode, sources: &c.Source, downloadsOnly: opts.DownloadsOnly,
 	})
 	return c
 }

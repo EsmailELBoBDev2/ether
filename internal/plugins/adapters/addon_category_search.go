@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -28,6 +27,9 @@ import (
 // searches.
 
 const sourceSearchRoute = "/ether/search"
+
+// Bound conversion work separately from the number of releases returned.
+const maxCategoryStreams = 1000
 
 var _ newznab.CategoryBackend = (*addonBackend)(nil)
 
@@ -70,12 +72,12 @@ func (b *addonBackend) categorySearch(ctx context.Context, mgr *plugins.Manager,
 		}
 		return nil, he
 	}
-	var answer streamAnswer
+	var answer stremio.StreamAnswer
 	if err := json.Unmarshal(resp.Body, &answer); err != nil {
 		b.s.noteFailure(rec.ID)
 		return nil, errors.New("the source plugin answered its search with invalid JSON")
 	}
-	if answer.incomplete() {
+	if answer.Partial() {
 		core.NoteSearchIncomplete(ctx)
 		core.NoteSourcePartial(ctx)
 	}
@@ -110,8 +112,9 @@ func sourceSearchQuery(ctx context.Context, req core.SearchRequest, cats []int, 
 // releases, torrents and NZBs ordinary ones. Plain HTTP links have no
 // release identity a caller could hand back, so they are skipped.
 func (b *addonBackend) convertCategory(ctx context.Context, rec plugins.Record, req core.SearchRequest, cat int, streams []stremio.Stream) []core.Release {
-	if len(streams) > maxAddonResults {
-		streams = streams[:maxAddonResults]
+	if len(streams) > maxCategoryStreams {
+		core.NoteSearchIncomplete(ctx)
+		streams = streams[:maxCategoryStreams]
 	}
 	origin := ""
 	if u, err := stremio.NormalizeURL(rec.SourceURL); err == nil {
@@ -120,6 +123,7 @@ func (b *addonBackend) convertCategory(ctx context.Context, rec plugins.Record, 
 	out := make(map[int]core.Release, len(streams))
 	var ordinary []stremio.Stream
 	var ordinaryAt []int
+	var ordinaryExtra []etherStream
 	skipped := 0
 	for i := range streams {
 		st := streams[i]
@@ -128,7 +132,10 @@ func (b *addonBackend) convertCategory(ctx context.Context, rec plugins.Record, 
 			_ = json.Unmarshal(st.Ether, &eb)
 		}
 		if eb.Lazy {
-			if rel, ok := pluginCategoryRelease(rec.ID, st, eb, cat); ok {
+			eb.ID = strings.TrimSpace(eb.ID)
+			eb.Size = max(eb.Size, 0)
+			rel, ok := eb.withLazyName(st).lazyRelease(rec.ID, cat)
+			if ok && len(eb.ID) <= maxPluginReleaseIDBytes {
 				out[i] = rel
 			} else {
 				skipped++
@@ -143,72 +150,44 @@ func (b *addonBackend) convertCategory(ctx context.Context, rec plugins.Record, 
 			}
 			continue
 		}
-		if eb.ReleaseName != "" {
-			st.BehaviorHints.Filename = eb.ReleaseName
-			if st.Description == "" && st.Title == "" {
-				st.Title = eb.ReleaseName
-			}
-		}
-		if eb.Size > 0 {
-			st.BehaviorHints.VideoSize = eb.Size
-		}
-		ordinary = append(ordinary, st)
+		ordinary = append(ordinary, prepareAddonStream(st, eb))
+		ordinaryExtra = append(ordinaryExtra, eb)
 		ordinaryAt = append(ordinaryAt, i)
 	}
 	if len(ordinary) > 0 {
-		conv := stremio.Convert(ordinary, core.SearchRequest{Title: req.Title, Category: req.Category}, stremio.Lookup{}, stremio.ConvertOptions{Origin: origin, Instance: b.instance})
+		// A free-text query carries no episode identity. Use the movie type
+		// for film categories so torrent and NZB keys match title searches.
+		query := core.SearchRequest{Title: req.Title, Category: req.Category}
+		if req.Type == core.TypeMovie || cat/1000 == 2 {
+			query.Type = core.TypeMovie
+		}
+		conv := stremio.Convert(ordinary, query, stremio.Lookup{}, stremio.ConvertOptions{Origin: origin, Instance: b.instance, DownloadsOnly: true})
 		skipped += conv.SkippedNoHash + conv.SkippedAmbiguous
 		for j, rel := range conv.Releases {
-			if rel.Protocol != core.ProtocolTorrent && rel.Protocol != core.ProtocolUsenet {
-				skipped++
-				continue
-			}
+			src := conv.Source[j]
+			ordinaryExtra[src].addLanguages(&rel)
 			rel.Category = cat
 			rel.StreamURL, rel.StreamHeaders, rel.StreamOrigin = "", nil, ""
-			out[ordinaryAt[conv.Source[j]]] = rel
+			out[ordinaryAt[src]] = rel
 		}
 	}
 	if skipped > 0 {
 		slog.Default().Debug("source plugin search answers skipped without a lazy id, torrent or NZB", "plugin", rec.ID, "skipped", skipped)
 	}
-	keys := make([]int, 0, len(out))
-	for i := range out {
-		keys = append(keys, i)
-	}
-	sort.Ints(keys)
-	rels := make([]core.Release, 0, len(keys))
-	for _, i := range keys {
-		rels = append(rels, out[i])
+	seen := make(map[string]bool, min(len(out), maxAddonResults))
+	rels := make([]core.Release, 0, min(len(out), maxAddonResults))
+	for i := range streams {
+		rel, ok := out[i]
+		if !ok || seen[rel.GUID] {
+			continue
+		}
+		seen[rel.GUID] = true
+		rels = append(rels, rel)
+		if len(rels) == maxAddonResults {
+			break
+		}
 	}
 	return rels
-}
-
-// pluginCategoryRelease is the release of one lazy search answer; its GUID
-// names the plugin and the lazy id as a title lookup's lazy stream does.
-func pluginCategoryRelease(pluginID string, st stremio.Stream, eb etherStream, cat int) (core.Release, bool) {
-	id := strings.TrimSpace(eb.ID)
-	name := strings.TrimSpace(eb.ReleaseName)
-	if name == "" {
-		name = strings.TrimSpace(st.Title)
-	}
-	if name == "" {
-		name = strings.TrimSpace(st.Name)
-	}
-	if id == "" || name == "" || len(id) > maxPluginReleaseIDBytes {
-		return core.Release{}, false
-	}
-	rel := core.Release{
-		Name:     name,
-		Size:     max(eb.Size, 0),
-		Category: cat,
-		Info:     releaseparse.Parse(name),
-		Protocol: "direct",
-		GUID:     fmt.Sprintf("plugin:%s:lazy:%s", pluginID, id),
-	}
-	if len(eb.Languages) > 0 {
-		rel.Info.Languages = mergeLanguages(rel.Info.Languages, eb.Languages)
-	}
-	return rel, true
 }
 
 // maxPluginReleaseFileBytes bounds an owner-folder file path a caller can
@@ -265,9 +244,7 @@ func (b *addonBackend) pluginCategoryFileRelease(ctx context.Context, rec plugin
 		Protocol: "direct",
 		GUID:     fmt.Sprintf("plugin:%s:file:%s", rec.ID, resolved),
 	}
-	if len(eb.Languages) > 0 {
-		rel.Info.Languages = mergeLanguages(rel.Info.Languages, eb.Languages)
-	}
+	eb.addLanguages(&rel)
 	return rel, true
 }
 

@@ -241,7 +241,7 @@ func (a *App) saveArrCatalogueBatch(ctx context.Context, id, key string, pass *a
 func arrMappingConflict(db *sql.DB, preserveEpisodePaths bool) string {
 	data := "excluded.data"
 	if preserveEpisodePaths {
-		// Keep the file snapshot from this server while still saving fresh
+		// Keep the file snapshot for this title on this server while still saving fresh
 		// series metadata. With no saved paths, use the incoming data.
 		var saved, merged string
 		if store.DialectOf(db) == store.Postgres {
@@ -251,7 +251,7 @@ func arrMappingConflict(db *sql.DB, preserveEpisodePaths bool) string {
 			saved = "json_extract(arr_titles.data,'$.etherEpisodePaths')"
 			merged = "json_set(excluded.data,'$.etherEpisodePaths'," + saved + ")"
 		}
-		data = "CASE WHEN arr_titles.arr_url=excluded.arr_url AND " + saved + " IS NOT NULL THEN " + merged + " ELSE excluded.data END"
+		data = "CASE WHEN arr_titles.arr_url=excluded.arr_url AND arr_titles.key=excluded.key AND " + saved + " IS NOT NULL THEN " + merged + " ELSE excluded.data END"
 	}
 	return " ON CONFLICT(source_id,arr_id) DO UPDATE SET key=excluded.key,arr_url=excluded.arr_url,data=" + data
 }

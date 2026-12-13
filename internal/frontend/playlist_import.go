@@ -7,6 +7,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+// MaxPlaylistImportTracks is the maximum number of tracks processed in one import.
+const MaxPlaylistImportTracks = core.MaxPlaylistImportTracks
+
 // PlaylistImportRequest starts an import into a library: a playlist link,
 // or a playlist file (format m3u or csv) with its text.
 type PlaylistImportRequest struct {

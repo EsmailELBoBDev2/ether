@@ -8,7 +8,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
-	"github.com/braedonsaunders/ether/internal/playlistimport"
 )
 
 func (i *instance) importSource(settings map[string]any) (frontend.PlaylistImports, bool) {
@@ -31,7 +30,7 @@ func (i *instance) playlistImportFeature(ctx context.Context, settings map[strin
 	if links == nil {
 		links = []string{}
 	}
-	return object{"available": true, "links": links, "files": []string{"m3u", "csv"}, "maxTracks": playlistimport.MaxTracks}
+	return object{"available": true, "links": links, "files": []string{"m3u", "csv"}, "maxTracks": frontend.MaxPlaylistImportTracks}
 }
 
 // startPlaylistImport serves POST /vela/v0/playlists/import.
@@ -83,7 +82,7 @@ func (i *instance) startPlaylistImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, frontend.ErrPlaylistImportCapacity) {
-		problem(w, http.StatusServiceUnavailable, "capacity", "import_capacity")
+		problemMessage(w, http.StatusServiceUnavailable, "capacity", "import_capacity", err.Error())
 		return
 	}
 	if err != nil {

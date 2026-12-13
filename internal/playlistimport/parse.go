@@ -16,7 +16,7 @@ import (
 )
 
 // MaxTracks bounds one import.
-const MaxTracks = 500
+const MaxTracks = core.MaxPlaylistImportTracks
 
 // ErrUnreadable means the file is not a playlist this package reads.
 var ErrUnreadable = errors.New("playlistimport: unreadable playlist")

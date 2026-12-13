@@ -242,7 +242,7 @@ func (s *Server) extraMetadata(ctx context.Context, e frontend.ExtraClip, parent
 		Art:             s.artURL(parent),
 		ContentRating:   parent.ContentRating,
 		Duration:        ms(e.Duration),
-		Extra:           []model.Attr{model.A("extraType", e.ExtraType)},
+		Extra:           []model.Attr{model.A("extraType", frontend.PlexExtraType(e.Subtype, e.ExtraType))},
 	}
 	if !e.PublishedAt.IsZero() {
 		md.Year = e.PublishedAt.Year()

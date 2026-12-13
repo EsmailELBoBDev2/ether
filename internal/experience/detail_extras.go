@@ -2,6 +2,7 @@ package experience
 
 import (
 	"context"
+
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
@@ -21,7 +22,7 @@ func DetailExtras(ctx context.Context, source ExtrasSource, parent *core.Title, 
 	}
 	out := list[:0:0]
 	for _, clip := range list {
-		if wanted[clip.ExtraType] {
+		if clip.MatchesPlexExtraTypes(wanted) {
 			out = append(out, clip)
 		}
 	}

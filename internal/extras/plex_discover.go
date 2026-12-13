@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 // DefaultDiscoverBaseURL is Plex's Discover metadata provider.
@@ -665,64 +666,8 @@ func validPublicMediaURL(raw string) bool {
 }
 
 func mapDiscoverSubtype(subtype string, extraType int) (string, int) {
-	sub := strings.TrimSpace(subtype)
-	switch strings.ToLower(sub) {
-	case "trailer":
-		return "trailer", 1
-	case "teaser":
-		return "teaser", 1
-	case "deletedscene":
-		return "deletedScene", 2
-	case "interview":
-		return "interview", 3
-	case "musicvideo":
-		return "musicVideo", 4
-	case "behindthescenes":
-		return "behindTheScenes", 5
-	case "sceneorsample":
-		return "sceneOrSample", 6
-	case "livemusicvideo":
-		return "liveMusicVideo", 7
-	case "lyricmusicvideo":
-		return "lyricMusicVideo", 8
-	case "concert":
-		return "concert", 9
-	case "featurette":
-		return "featurette", 10
-	case "short":
-		return "short", 11
-	case "clip":
-		return "clip", 4
-	case "other":
-		return "other", 12
-	}
-	switch extraType {
-	case 1:
-		return "trailer", 1
-	case 2:
-		return "deletedScene", 2
-	case 3:
-		return "interview", 3
-	case 4:
-		return "musicVideo", 4
-	case 5:
-		return "behindTheScenes", 5
-	case 6:
-		return "sceneOrSample", 6
-	case 7:
-		return "liveMusicVideo", 7
-	case 8:
-		return "lyricMusicVideo", 8
-	case 9:
-		return "concert", 9
-	case 10:
-		return "featurette", 10
-	case 11:
-		return "short", 11
-	case 12:
-		return "other", 12
-	}
-	return "clip", 4
+	sub := frontend.PlexExtraSubtype(subtype, extraType)
+	return sub, frontend.PlexExtraType(sub, 0)
 }
 
 func parseDiscoverDate(ymd string, addedAt int64) time.Time {

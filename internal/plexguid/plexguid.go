@@ -546,6 +546,15 @@ func (s *Service) queueRepair(k core.RatingKey) bool {
 
 // Cached returns only current proofs and queues older ones without network I/O.
 func (s *Service) Cached(ctx context.Context, k core.RatingKey) string {
+	return s.cached(ctx, k, true)
+}
+
+// PeekCached reads the current verified mapping without queuing a refresh.
+func (s *Service) PeekCached(ctx context.Context, k core.RatingKey) string {
+	return s.cached(ctx, k, false)
+}
+
+func (s *Service) cached(ctx context.Context, k core.RatingKey, queueRefresh bool) string {
 	var guid string
 	var hasIdentity, staleCredits, collision bool
 	_ = s.db.QueryRowContext(ctx, `SELECT m.guid, `+identityExists+`, `+staleCreditsRule+`, `+childGUIDCollision+` FROM plexguid_mappings m WHERE m.rating_key=? AND m.checked_at>? AND `+identityVerified, int64(k), time.Now().Add(-cacheTTL).Unix()).Scan(&guid, &hasIdentity, &staleCredits, &collision)
@@ -553,7 +562,9 @@ func (s *Service) Cached(ctx context.Context, k core.RatingKey) string {
 		return ""
 	}
 	if !hasIdentity || staleCredits || collision {
-		s.enqueuePriority(k)
+		if queueRefresh {
+			s.enqueuePriority(k)
+		}
 		return ""
 	}
 	return guid

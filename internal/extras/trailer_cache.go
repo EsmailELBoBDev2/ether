@@ -102,10 +102,10 @@ type CachedTrailer struct {
 func (s *Service) trailerGeneration(e Extra) string {
 	var identity []byte
 	if e.Source == SourcePlexDiscover {
-		identity, _ = json.Marshal([]any{"plex-discover-v1", e.ParentKey, e.DiscoverKey, e.PublishedAt})
+		identity, _ = json.Marshal([]any{"plex-discover-v1", e.ParentKey, e.DiscoverKey, e.PublishedAt.UTC()})
 	} else {
 		c := s.cfg()
-		identity, _ = json.Marshal([]any{"split-mux-v1", e.ParentKey, e.Site, e.SiteKey, e.PublishedAt, c.ResolverCommand, c.ResolverArgs})
+		identity, _ = json.Marshal([]any{"split-mux-v1", e.ParentKey, e.Site, e.SiteKey, e.PublishedAt.UTC(), c.ResolverCommand, c.ResolverArgs})
 	}
 	h := sha256.Sum256(identity)
 	return hex.EncodeToString(h[:])

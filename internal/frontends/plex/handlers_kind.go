@@ -61,6 +61,13 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 			Limit:  max(size, 1),
 			Filter: frontend.Filter{Query: trimmed},
 		}
+		searchType := sec.Type
+		if sec.PluginID != "" && pluginSectionRequestedType(sec, sub, q.Get("type")) == plexTypeClip {
+			iq.Types = []frontend.MediaType{plexTypeClip}
+			iq.Recursive = true
+			searchType = plexTypeClip
+			mc.ViewGroup = plexTypeClip
+		}
 		page, err := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), iq)
 		if err != nil {
 			s.writeErr(w, r, err)
@@ -74,7 +81,7 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 		if limit > 0 && total > limit {
 			total = limit
 		}
-		mc.Metadata = s.renderKindSectionItems(ctx, pr, sec, sec.Type, sub, q, items)
+		mc.Metadata = s.renderKindSectionItems(ctx, pr, sec, searchType, sub, q, items)
 		mc.Size = len(mc.Metadata)
 		mc.SetPage(offset, total)
 		s.write(w, r, mc)

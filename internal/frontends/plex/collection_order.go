@@ -31,9 +31,8 @@ func applySectionCollectionRank(rows []model.Metadata, offset int) {
 }
 
 func plexCollectionOrder(sort string) frontend.CollectionOrderRequest {
-	field, _, _ := strings.Cut(sort, ",")
-	name, direction, _ := strings.Cut(field, ":")
-	switch strings.ToLower(name) {
+	name, direction := parseSortParam(strings.ToLower(sort))
+	switch name {
 	case "title", "titlesort":
 		return frontend.CollectionOrderRequest{Mode: frontend.CollectionOrderAlphabetical, Reverse: strings.EqualFold(direction, "desc")}
 	case "addedat", "originallyavailableat":

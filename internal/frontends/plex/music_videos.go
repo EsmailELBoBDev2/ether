@@ -80,7 +80,7 @@ func musicVideoHub(pr *Request, id, key string, page musicVideoPage) model.Hub {
 	for _, md := range page.Items {
 		keys = append(keys, md.RatingKey)
 	}
-	hub := model.Hub{
+	return model.Hub{
 		HubIdentifier: id,
 		Context:       "hub.music.videos",
 		Title:         musicVideoTitle(pr),
@@ -93,10 +93,6 @@ func musicVideoHub(pr *Request, id, key string, page musicVideoPage) model.Hub {
 		TotalSize:     model.Ptr(page.Total),
 		More:          page.Total > len(page.Items),
 	}
-	if hub.More {
-		hub.HubKey = pageableHubKey(hub.HubKey, hub.Key)
-	}
-	return hub
 }
 
 func (s *Server) artistMusicVideoHub(ctx context.Context, pr *Request, artist *frontend.Title, count int) model.Hub {

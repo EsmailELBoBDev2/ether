@@ -149,6 +149,18 @@ export default function Calendar() {
     [today, filters.viewer, filters.types, filters.movies],
   );
   const data = state.data;
+  const mirrorIssue = data?.mirror?.outcome === "failed" || data?.mirror?.outcome === "partial";
+  const upNextIssue =
+    upNext.data?.mirror?.outcome === "failed" || upNext.data?.mirror?.outcome === "partial";
+  const waiting = data?.warming || mirrorIssue;
+  const upNextWaiting = upNext.data?.warming || upNextIssue;
+  useInterval(
+    () => {
+      if (waiting && !state.loading) void state.reload();
+      if (upNextWaiting && !upNext.loading) void upNext.reload();
+    },
+    waiting || upNextWaiting ? 120_000 : null,
+  );
 
   const viewers = useMemo(
     () =>
@@ -388,7 +400,14 @@ export default function Calendar() {
               />
             ) : null}
           </div>
-          {data?.warming ? (
+          {mirrorIssue ? (
+            <p
+              className="shrink-0 border-b border-border bg-warning/10 px-3 py-2 text-xs text-warning sm:px-5"
+              role="status"
+            >
+              {t("Some episode dates could not be updated. Ether will try again.")}
+            </p>
+          ) : data?.warming ? (
             <p
               className="shrink-0 border-b border-border bg-info/10 px-3 py-2 text-xs text-info sm:px-5"
               role="status"

@@ -118,10 +118,6 @@ type KindCatalog struct {
 	liveCalls map[string]*liveSearchCall
 	liveSems  map[string]chan struct{}
 	liveMemo  map[string]liveSearchMemo
-
-	hydrateMu       sync.Mutex
-	hydrateInflight map[string]*containerHydrateCall
-	hydrateSems     map[string]chan struct{}
 }
 
 var (
@@ -166,8 +162,6 @@ func AttachKindCatalog(syncCtx context.Context, deps KindCatalogDeps) *KindCatal
 		liveCalls:         make(map[string]*liveSearchCall),
 		liveSems:          make(map[string]chan struct{}),
 		liveMemo:          make(map[string]liveSearchMemo),
-		hydrateInflight:   make(map[string]*containerHydrateCall),
-		hydrateSems:       make(map[string]chan struct{}),
 	}
 	if deps.Manager != nil {
 		deps.Manager.OnSync(c.syncPlugin)

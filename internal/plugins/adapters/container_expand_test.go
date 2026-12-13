@@ -1582,12 +1582,16 @@ func TestDeferredContainerExpansionStartsWhenSlotFrees(t *testing.T) {
 	select {
 	case <-activeStarted:
 	case <-time.After(3 * time.Second):
-		t.Fatal("interactive expansion did not use the additional slot")
+		t.Fatal("interactive expansion did not use the viewer pool")
 	}
 	cancelView()
 	<-activeOpen
-	if _, err := h.kc.Item(ctx, queued.Key); err != nil {
+	rec, err := h.kc.items.GetKindByLibrary(ctx, h.lib.ID)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if started, _ := h.kc.expandContainer(ctx, rec, h.lib, queued, false); started {
+		t.Fatal("background expansion did not defer")
 	}
 	select {
 	case <-queuedStarted:
@@ -1606,6 +1610,6 @@ func TestDeferredContainerExpansionStartsWhenSlotFrees(t *testing.T) {
 	select {
 	case <-queuedStarted:
 	case <-time.After(2 * time.Second):
-		t.Fatal("queued expansion waited for the retry timer")
+		t.Fatal("queued expansion did not wake when the pool freed")
 	}
 }

@@ -2,6 +2,7 @@ package adapters
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,10 +16,6 @@ import (
 // background slot; the oldest waiting one gives way.
 const maxDeferredExpansions = 64
 
-// deferredRetry is how soon queued expansions try again when no running
-// expansion finishes first.
-const deferredRetry = 5 * time.Second
-
 type deferredExpansion struct {
 	rec       pluginitems.KindRecord
 	lib       core.Library
@@ -27,21 +24,31 @@ type deferredExpansion struct {
 }
 
 type deferredExpansions struct {
-	mu        sync.Mutex
-	pending   map[string]deferredExpansion
-	scheduled bool
+	mu      sync.Mutex
+	pending map[string]deferredExpansion
+	blocked map[string]<-chan struct{}
 }
 
-// deferExpansion queues a container expansion the job pool could not take,
-// to run as soon as a slot frees.
-func (c *KindCatalog) deferExpansion(key string, rec pluginitems.KindRecord, lib core.Library, container core.KindItem) {
+// deferIfBlocked coalesces repeated background requests until admission changes.
+func (c *KindCatalog) deferIfBlocked(key string, rec pluginitems.KindRecord, lib core.Library, container core.KindItem) bool {
 	q := &c.expansionQueue
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.pending == nil {
-		q.pending = map[string]deferredExpansion{}
+	if q.blocked[rec.PluginID] == nil {
+		return false
 	}
-	if _, ok := q.pending[key]; !ok && len(q.pending) >= maxDeferredExpansions {
+	q.add(key, rec, lib, container)
+	return true
+}
+
+func (q *deferredExpansions) add(key string, rec pluginitems.KindRecord, lib core.Library, container core.KindItem) {
+	if q.pending == nil {
+		q.pending = make(map[string]deferredExpansion)
+	}
+	if _, exists := q.pending[key]; exists {
+		return
+	}
+	if len(q.pending) >= maxDeferredExpansions {
 		oldest, at := "", time.Time{}
 		for k, d := range q.pending {
 			if oldest == "" || d.at.Before(at) {
@@ -51,57 +58,48 @@ func (c *KindCatalog) deferExpansion(key string, rec pluginitems.KindRecord, lib
 		delete(q.pending, oldest)
 	}
 	q.pending[key] = deferredExpansion{rec: rec, lib: lib, container: container, at: time.Now()}
-	if !q.scheduled {
-		q.scheduled = c.background.Start(func(ctx context.Context) {
-			timer := time.NewTimer(deferredRetry)
-			defer timer.Stop()
-			select {
-			case <-timer.C:
-				q.mu.Lock()
-				q.scheduled = false
-				q.mu.Unlock()
-				c.kickDeferredExpansions(ctx)
-			case <-ctx.Done():
-			}
-		})
-	}
 }
 
-// kickDeferredExpansions starts queued expansions, oldest first, while the
-// pool takes them; the rest stay queued for the next kick.
-func (c *KindCatalog) kickDeferredExpansions(parent context.Context) {
+// deferExpansion waits for a real job transition. One waiter drains the
+// plugin's queued containers in order and parks them again if capacity fills.
+func (c *KindCatalog) deferExpansion(key string, rec pluginitems.KindRecord, lib core.Library, container core.KindItem, retry <-chan struct{}) {
 	q := &c.expansionQueue
 	q.mu.Lock()
-	batch := make([]struct {
-		key string
-		d   deferredExpansion
-	}, 0, len(q.pending))
-	for k, d := range q.pending {
-		batch = append(batch, struct {
-			key string
-			d   deferredExpansion
-		}{k, d})
+	defer q.mu.Unlock()
+	q.add(key, rec, lib, container)
+	if q.blocked[rec.PluginID] != nil {
+		return
 	}
-	q.mu.Unlock()
-	for i := 0; i < len(batch); i++ {
-		for j := i + 1; j < len(batch); j++ {
-			if batch[j].d.at.Before(batch[i].d.at) {
-				batch[i], batch[j] = batch[j], batch[i]
+	if q.blocked == nil {
+		q.blocked = make(map[string]<-chan struct{})
+	}
+	if c.background.Start(func(ctx context.Context) {
+		select {
+		case <-retry:
+		case <-ctx.Done():
+			return
+		}
+		q.mu.Lock()
+		delete(q.blocked, rec.PluginID)
+		batch := make([]deferredExpansion, 0)
+		for key, expansion := range q.pending {
+			if expansion.rec.PluginID == rec.PluginID {
+				batch = append(batch, expansion)
+				delete(q.pending, key)
 			}
 		}
-	}
-	for _, b := range batch {
-		q.mu.Lock()
-		if _, still := q.pending[b.key]; !still {
-			q.mu.Unlock()
-			continue
-		}
-		delete(q.pending, b.key)
 		q.mu.Unlock()
-		ctx, cancel := context.WithTimeout(parent, 30*time.Second)
-		// Still busy (expandContainer queues it again) or fresh now.
-		_, _ = c.expandContainer(ctx, b.d.rec, b.d.lib, b.d.container, false)
-		cancel()
+		slices.SortStableFunc(batch, func(a, b deferredExpansion) int { return a.at.Compare(b.at) })
+		for _, expansion := range batch {
+			if ctx.Err() != nil {
+				return
+			}
+			readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			c.expandContainer(readCtx, expansion.rec, expansion.lib, expansion.container, false)
+			cancel()
+		}
+	}) {
+		q.blocked[rec.PluginID] = retry
 	}
 }
 

@@ -367,43 +367,46 @@ func (a *App) adapterKindVisible() func(ctx context.Context, pluginID string, vi
 		if err != nil || !ok {
 			return []string{}, err
 		}
-		items := a.pluginsRT.pluginitems
-		visible, err := items.FilterVisibleIDs(ctx, pluginID, kindKey, lib, ids)
-		if err != nil || len(visible) == 0 {
-			return visible, err
-		}
-		if !a.viewerHasPluginContentFilter(viewer) {
-			return visible, nil
-		}
-		rec, err := items.GetKindByLibrary(ctx, lib.ID)
-		if err != nil {
-			return nil, err
-		}
-		loaded, err := items.KindItemsByID(ctx, pluginID, kindKey, visible)
-		if err != nil {
-			return nil, err
-		}
-		allowed := make(map[string]bool, len(loaded))
-		for _, it := range loaded {
-			t := pluginitems.Project(it, rec.Decl, lib.Present)
-			if a.safety.PolicyAllowed(viewer, &t) {
-				allowed[it.ID] = true
-			}
-		}
-		out := make([]string, 0, len(allowed))
-		for _, id := range visible {
-			if allowed[id] {
-				out = append(out, id)
-			}
-		}
-		return out, nil
+		return a.adapterKindVisibleIDs(ctx, pluginID, kindKey, viewer, lib, ids)
 	}
+}
+
+func (a *App) adapterKindVisibleIDs(ctx context.Context, pluginID, kindKey string, viewer *core.User, lib core.Library, ids []string) ([]string, error) {
+	items := a.pluginsRT.pluginitems
+	visible, err := items.FilterVisibleIDs(ctx, pluginID, kindKey, lib, ids)
+	if err != nil || len(visible) == 0 {
+		return visible, err
+	}
+	if !a.viewerHasPluginContentFilter(viewer) {
+		return visible, nil
+	}
+	rec, err := items.GetKindByLibrary(ctx, lib.ID)
+	if err != nil {
+		return nil, err
+	}
+	loaded, err := items.KindItemsByID(ctx, pluginID, kindKey, visible)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make(map[string]bool, len(loaded))
+	for _, it := range loaded {
+		t := pluginitems.Project(it, rec.Decl, lib.Present)
+		if a.safety.PolicyAllowed(viewer, &t) {
+			allowed[it.ID] = true
+		}
+	}
+	out := make([]string, 0, len(allowed))
+	for _, id := range visible {
+		if allowed[id] {
+			out = append(out, id)
+		}
+	}
+	return out, nil
 }
 
 // adapterKindExpand backs kinds.expand: a frontend-adapter viewer opening a
 // container they may see fills it the way opening it in an Ether app does.
 func (a *App) adapterKindExpand() func(ctx context.Context, pluginID string, viewerID int64, kindKey, parentID string) (bool, error) {
-	visible := a.adapterKindVisible()
 	return func(ctx context.Context, pluginID string, viewerID int64, kindKey, parentID string) (bool, error) {
 		viewer, lib, ok, err := a.adapterKindLibrary(ctx, pluginID, viewerID, kindKey)
 		if err != nil {
@@ -415,7 +418,7 @@ func (a *App) adapterKindExpand() func(ctx context.Context, pluginID string, vie
 		if a.pluginsRT.kindCatalog == nil {
 			return false, plugins.ErrUnavailable
 		}
-		ids, err := visible(ctx, pluginID, viewerID, kindKey, []string{parentID})
+		ids, err := a.adapterKindVisibleIDs(ctx, pluginID, kindKey, viewer, lib, []string{parentID})
 		if err != nil {
 			return false, err
 		}

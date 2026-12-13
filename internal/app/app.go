@@ -725,6 +725,9 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 			a.Close()
 			return nil, fmt.Errorf("libraries: migrate config names: %w", err)
 		}
+		if err := a.cfg.ClearLegacyLibraryNames(); err != nil {
+			a.log.Warn("libraries: could not clear migrated library names", "err", err)
+		}
 	}
 	if err := a.checkCredentialKey(ctx); err != nil {
 		a.Close()

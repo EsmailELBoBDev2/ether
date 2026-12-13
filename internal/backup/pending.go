@@ -378,7 +378,9 @@ func confirmRestore(dataDir string, rep *Report, ops fsOps) error {
 		// Once the swap is committed, the old report's undo target is stale.
 		_ = DismissReport(dataDir)
 	}
-	_ = os.RemoveAll(j.staged())
+	if storage, err := liveRestoreStorage(dataDir); err == nil && !storage.inside(j.staged()) {
+		_ = os.RemoveAll(j.staged())
+	}
 	pruneRollbacks(dataDir, p.Rollback)
 	return reportErr
 }

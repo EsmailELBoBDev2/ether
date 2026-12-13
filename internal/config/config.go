@@ -1512,12 +1512,28 @@ func openStore(dataDir string, restored bool) (*Store, error) {
 // names this store's config document carried at Open (empty when it
 // carried none). App wiring feeds them to
 // libraries.Service.MigrateConfigNames exactly once; the config
-// fields themselves are deleted.
+// fields are retired after the migration succeeds.
 func (s *Store) LegacyLibraryNames() (movies, shows string) {
 	if s == nil {
 		return "", ""
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	return s.legacyMoviesLibraryName, s.legacyTVShowsLibraryName
+}
+
+// ClearLegacyLibraryNames retires the stored names after the database
+// migration commits. A failed save leaves the names available for retry.
+func (s *Store) ClearLegacyLibraryNames() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	movies, shows := s.legacyMoviesLibraryName, s.legacyTVShowsLibraryName
+	s.legacyMoviesLibraryName, s.legacyTVShowsLibraryName = "", ""
+	if err := s.save(); err != nil {
+		s.legacyMoviesLibraryName, s.legacyTVShowsLibraryName = movies, shows
+		return err
+	}
+	return nil
 }
 
 // Read loads dataDir's settings without creating or rewriting anything:
@@ -1857,7 +1873,20 @@ func (s *Store) save() error {
 }
 
 func (s *Store) saveCfg(cfg Config) error {
-	b, err := json.MarshalIndent(cfg, "", "  ")
+	// Keep the retired names on disk until the library database has them.
+	var doc any = cfg
+	if s.legacyMoviesLibraryName != "" || s.legacyTVShowsLibraryName != "" {
+		type legacyServer struct {
+			Server
+			MoviesLibraryName  string `json:"moviesLibraryName,omitempty"`
+			TVShowsLibraryName string `json:"tvShowsLibraryName,omitempty"`
+		}
+		doc = struct {
+			Config
+			Server legacyServer `json:"server"`
+		}{cfg, legacyServer{cfg.Server, s.legacyMoviesLibraryName, s.legacyTVShowsLibraryName}}
+	}
+	b, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err
 	}

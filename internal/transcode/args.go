@@ -1053,6 +1053,9 @@ func hlsAudioPreroll(s runSpec) (float64, bool) {
 // bounded earlier prefix and trim video separately; keep the existing exact AU
 // cutoff and all fresh-start arguments.
 func hlsCopiedAudioPreroll(s runSpec) (float64, bool) {
+	if s.CopiedAudioCut > 0 {
+		return copiedAudioSeek(s.CopiedAudioCut.Seconds()), true
+	}
 	if s.Start <= 0 || !s.Decision.AudioCopy || s.SilenceAudio || s.LiveInput || s.LoopInput || s.RTXTimeline || s.ArchiveInput || !s.Decision.EncodesVideo(s.Info) || s.ChunkDir != "" || len(s.KeyTimes) > 0 || len(inputTimestampArgs(s)) == 0 || (s.Protocol != "" && s.Protocol != core.ProtocolHLS) {
 		return 0, false
 	}
@@ -1066,10 +1069,14 @@ func hlsCopiedAudioPreroll(s runSpec) (float64, bool) {
 	if boundary, ok := hlsFMP4AudioCut(s); ok {
 		cut = boundary
 	}
-	if cut >= s.Start.Seconds() && s.CopiedAudioCut == 0 {
+	if cut >= s.Start.Seconds() {
 		return 0, false
 	}
-	return math.Max(0, math.Floor(cut)-1), true
+	return copiedAudioSeek(cut), true
+}
+
+func copiedAudioSeek(cut float64) float64 {
+	return math.Max(0, math.Floor(cut)-1)
 }
 
 // pceOutputSeeks reports a run that seeks on the output side because its
@@ -1209,6 +1216,9 @@ func hlsFMP4AudioCut(s runSpec) (float64, bool) {
 	if s.CopiedAudioCut > 0 {
 		return s.CopiedAudioCut.Seconds(), true
 	}
+	if (s.AuthoredTimeline && !s.RampClock) || s.ChunkDir != "" || len(s.KeyTimes) > 0 {
+		return 0, false
+	}
 	v := s.Info.Video()
 	if v == nil || v.FrameRate < 1 {
 		return 0, false
@@ -1242,8 +1252,7 @@ func hlsFMP4AudioCut(s runSpec) (float64, bool) {
 func canCutCopiedFMP4Audio(s runSpec) bool {
 	return s.Decision.Container == ContainerFMP4 && s.Decision.AudioCopy && !s.SilenceAudio &&
 		s.Decision.EncodesVideo(s.Info) && s.Start > 0 && !s.LiveInput && !s.LoopInput &&
-		!s.RTXTimeline && !s.ArchiveInput && (!s.AuthoredTimeline || s.RampClock) &&
-		s.ChunkDir == "" && len(s.KeyTimes) == 0 && len(inputTimestampArgs(s)) != 0 &&
+		!s.RTXTimeline && !s.ArchiveInput && !s.AdaptiveHLS && len(inputTimestampArgs(s)) != 0 &&
 		(s.Protocol == "" || s.Protocol == core.ProtocolHLS)
 }
 

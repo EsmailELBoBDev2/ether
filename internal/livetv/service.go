@@ -1932,6 +1932,12 @@ func (s *Service) programmeAt(ctx context.Context, c Channel, at time.Time) (Pro
 	return p, true, nil
 }
 
+// LiveEventStartCeiling is the exclusive end of the current kickoff second.
+// Event listings with identical kickoff times may be staggered within it.
+func LiveEventStartCeiling(at time.Time) time.Time {
+	return at.Truncate(time.Second).Add(time.Second)
+}
+
 // LiveProgrammes returns every guide programme currently airing on channel c
 // at time at, ordered by start_ms ascending. Uses the (source_id, channel_id,
 // end_ms, start_ms) index so cost depends only on concurrent programmes on c.
@@ -1943,11 +1949,9 @@ func (s *Service) LiveProgrammes(ctx context.Context, c Channel, at time.Time) (
 	if srcID == "" {
 		return nil, nil
 	}
-	// Allow up to 999ms past at so simultaneous events staggered by +1ms
-	// within the same second are all seen as live right at kickoff.
 	rows, err := s.o.DB.QueryContext(ctx,
-		`SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND end_ms>? AND start_ms<=? ORDER BY start_ms ASC`,
-		srcID, c.GuideID, at.UnixMilli(), at.UnixMilli()+999)
+		`SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND end_ms>=? AND start_ms<? ORDER BY start_ms ASC`,
+		srcID, c.GuideID, at.UnixMilli(), LiveEventStartCeiling(at).UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -1960,6 +1964,9 @@ func (s *Service) LiveProgrammes(ctx context.Context, c Channel, at time.Time) (
 		}
 		var p Programme
 		if err := json.Unmarshal(b, &p); err != nil {
+			continue
+		}
+		if !p.End.After(at) {
 			continue
 		}
 		p.ChannelID = c.ID
@@ -2062,6 +2069,16 @@ func (s *Service) guideChannel(_ context.Context, c Channel) Channel {
 	return s.graphicsChannel(c)
 }
 
+// ceilMillis keeps candidates from the partial millisecond at an exclusive
+// upper bound. Readers check the decoded start against the exact bound.
+func ceilMillis(t time.Time) int64 {
+	ms := t.UnixMilli()
+	if time.UnixMilli(ms).Before(t) {
+		ms++
+	}
+	return ms
+}
+
 func (s *Service) programmes(ctx context.Context, c Channel, from, until time.Time) ([]Programme, error) {
 	if c.Personal != nil {
 		return s.personalProgrammes(ctx, c, c.personalViewer, from, until)
@@ -2098,7 +2115,7 @@ func (s *Service) programmes(ctx context.Context, c Channel, from, until time.Ti
 		return []Programme{p}, nil
 	}
 	// end_ms leads so the guide index can skip programmes that have already ended.
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND end_ms>? AND start_ms<? ORDER BY start_ms`, guideSource(c), c.GuideID, from.UnixMilli(), until.UnixMilli())
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND end_ms>? AND start_ms<? ORDER BY start_ms`, guideSource(c), c.GuideID, from.UnixMilli(), ceilMillis(until))
 	if err != nil {
 		return nil, err
 	}
@@ -2112,6 +2129,9 @@ func (s *Service) programmes(ctx context.Context, c Channel, from, until time.Ti
 		}
 		if err = json.Unmarshal(b, &p); err != nil {
 			return nil, err
+		}
+		if !p.Start.Before(until) {
+			continue
 		}
 		p.ChannelID = c.ID
 		p.ID = fmt.Sprintf("%s-%d", c.ID, p.Start.UnixMilli())
@@ -2410,7 +2430,7 @@ func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]C
 			if err = json.Unmarshal(b, &schedule); err != nil {
 				return err
 			}
-			out[k] = schedule
+			out[k] = slices.DeleteFunc(schedule, func(p Programme) bool { return !p.Start.Before(until) })
 		}
 		return rows.Err()
 	}
@@ -2424,7 +2444,7 @@ func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]C
 			return nil, err
 		}
 		pairs := guideKeySet(s.o.DB)
-		return out, scan([]any{string(data), from.UnixMilli(), until.UnixMilli()}, pairs)
+		return out, scan([]any{string(data), from.UnixMilli(), ceilMillis(until)}, pairs)
 	}
 
 	keys := make([]guideKey, 0, len(wanted))
@@ -2439,7 +2459,7 @@ func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]C
 			marks = append(marks, "(?,?)")
 			args = append(args, k.source, k.guide)
 		}
-		args = append(args, from.UnixMilli(), until.UnixMilli())
+		args = append(args, from.UnixMilli(), ceilMillis(until))
 		if err := scan(args, strings.Join(marks, ",")); err != nil {
 			return nil, err
 		}
@@ -2604,7 +2624,7 @@ SELECT ch.source_id, ch.channel_id,
   AND p.start_ms<=? AND p.end_ms>? ORDER BY p.start_ms DESC LIMIT 1),
  (SELECT p.data FROM livetv_programmes p WHERE p.source_id=ch.source_id AND p.channel_id=ch.channel_id
   AND p.start_ms>? AND p.start_ms<? AND p.end_ms>? ORDER BY p.start_ms LIMIT 1)
-FROM ch`, string(payload), now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), until.UnixMilli(), now.UnixMilli())
+FROM ch`, string(payload), now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), ceilMillis(until), now.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -2622,6 +2642,11 @@ FROM ch`, string(payload), now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), un
 			var p Programme
 			if err := json.Unmarshal(data, &p); err != nil {
 				return nil, err
+			}
+			// The SQL bound rounds up to whole milliseconds; keep the
+			// upper bound exclusive at full precision.
+			if !p.Start.Before(until) {
+				continue
 			}
 			p.guideArtworkSource = k.source
 			for _, i := range want[k] {
@@ -2945,6 +2970,7 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 	{
 		for _, c := range cs {
 			if !fetched.cachedLineup {
+				c.GuideID = g.canonicalIDs.canonical(c.GuideID)
 				c.ProviderGuideID = c.GuideID
 				if err := s.sealArchive(&c, oldByID[c.ID]); err != nil {
 					return src, err
@@ -2963,6 +2989,9 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 				if guidePinned(previous) {
 					c.GuideID = previous.GuideID
 					c.GuideSourceID = previous.GuideSourceID
+					if guideSource(c) == src.ID {
+						c.GuideID = g.canonicalIDs.canonical(c.GuideID)
+					}
 				}
 				c.Transcode = previous.Transcode
 				c.Stability = previous.Stability
@@ -3243,13 +3272,13 @@ func nameCandidates(cs []Channel, channels map[string]Channel, names map[string]
 			byName[k] = append(byName[k], id)
 		}
 	}
-	channelIDs := make(map[string]bool, len(channels))
+	channelIDs := make(xmltvGuideIDs, len(channels))
 	for id := range channels {
-		channelIDs[strings.ToLower(strings.TrimSpace(id))] = true
+		channelIDs.add(id)
 	}
 	out := map[string]struct{}{}
 	for _, c := range cs {
-		if channelIDs[strings.ToLower(strings.TrimSpace(c.GuideID))] {
+		if _, matched := channels[channelIDs.canonical(c.GuideID)]; matched {
 			continue
 		}
 		seen := map[string]bool{}

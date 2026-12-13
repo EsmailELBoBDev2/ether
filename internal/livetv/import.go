@@ -346,6 +346,30 @@ type XMLGuide struct {
 	// <programme>. A valid guide has none; they are skipped rather than
 	// buffered, so name candidates they declare are missed.
 	LateChannels int
+	canonicalIDs xmltvGuideIDs
+}
+
+// xmltvGuideIDs records spellings that identify exactly one guide key.
+// An empty value marks a collision and leaves the requested spelling intact.
+type xmltvGuideIDs map[string]string
+
+func (ids xmltvGuideIDs) add(id string) {
+	key := strings.ToLower(strings.TrimSpace(id))
+	if key == "" {
+		return
+	}
+	if previous, ok := ids[key]; !ok {
+		ids[key] = id
+	} else if previous != id {
+		ids[key] = ""
+	}
+}
+
+func (ids xmltvGuideIDs) canonical(id string) string {
+	if canonical := ids[strings.ToLower(strings.TrimSpace(id))]; canonical != "" {
+		return canonical
+	}
+	return id
 }
 
 // mergeXMLGuide folds src into dst when a playlist advertises several XMLTV
@@ -458,7 +482,8 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 	d := xml.NewDecoder(limited)
 	root := false
 	dropped := false
-	boundaryStarts := map[string]time.Time{}
+	firstAfter := map[string]time.Time{}
+	lastBefore := map[string]time.Time{}
 	// allow starts as the caller's set. Resolve replaces it with a copy plus
 	// its candidates; the caller's map is never mutated.
 	allow := f.IDs
@@ -579,13 +604,17 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 				if !start.Before(f.Until) {
 					// A later listing can supply a missing stop without
 					// retaining its title, description or artwork.
-					if first := boundaryStarts[channel]; first.IsZero() || start.Before(first) {
-						boundaryStarts[channel] = start
+					if first := firstAfter[channel]; first.IsZero() || start.Before(first) {
+						firstAfter[channel] = start
 					}
 					keep = false
-				} else if !end.IsZero() && !end.After(from) {
-					keep = false
-				} else if end.IsZero() && start.Before(from.Add(-24*time.Hour)) {
+				} else if (!end.IsZero() && !end.After(from)) || (end.IsZero() && start.Before(from.Add(-24*time.Hour))) {
+					// If any discarded start follows a missing-stop listing,
+					// that listing ends by from. The latest such start
+					// suffices to make that decision, even in an unsorted feed.
+					if last := lastBefore[channel]; last.IsZero() || start.After(last) {
+						lastBefore[channel] = start
+					}
 					keep = false
 				}
 			}
@@ -654,7 +683,7 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 	}
 	// A guide with no programmes still prunes its channels at EOF.
 	resolve()
-	g.Programmes = inferMissingStops(dedupeProgrammes(g.Programmes), boundaryStarts)
+	g.Programmes = inferMissingStops(dedupeProgrammes(g.Programmes), lastBefore, firstAfter)
 	if f.timed() {
 		kept := g.Programmes[:0]
 		for _, p := range g.Programmes {
@@ -800,7 +829,7 @@ func xmlEscape(b *strings.Builder, s string) error {
 // inferMissingStops ends each programme without a stop time at the start
 // of the next later programme on its channel; one with no successor has no
 // knowable end and is dropped.
-func inferMissingStops(ps []Programme, boundaryStarts map[string]time.Time) []Programme {
+func inferMissingStops(ps []Programme, boundaries ...map[string]time.Time) []Programme {
 	open := false
 	for _, p := range ps {
 		if p.End.IsZero() {
@@ -815,9 +844,11 @@ func inferMissingStops(ps []Programme, boundaryStarts map[string]time.Time) []Pr
 	for _, p := range ps {
 		starts[p.ChannelID] = append(starts[p.ChannelID], p.Start)
 	}
-	for channel, start := range boundaryStarts {
-		if ts := starts[channel]; len(ts) > 0 {
-			starts[channel] = append(ts, start)
+	for _, boundary := range boundaries {
+		for channel, start := range boundary {
+			if ts := starts[channel]; len(ts) > 0 {
+				starts[channel] = append(ts, start)
+			}
 		}
 	}
 	for _, ts := range starts {

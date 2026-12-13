@@ -474,6 +474,15 @@ func fetchSourceGuide(ctx context.Context, s *Service, src *Source, cs []Channel
 		src.PlaylistGuide = loaded > 0
 	}
 	g.Programmes = dedupeProgrammes(g.Programmes)
+	// Resolve only after merging all feeds so a spelling in a second feed
+	// can make a case-insensitive match ambiguous.
+	g.canonicalIDs = make(xmltvGuideIDs, len(g.Channels))
+	for id := range g.Channels {
+		g.canonicalIDs.add(id)
+	}
+	for _, p := range g.Programmes {
+		g.canonicalIDs.add(p.ChannelID)
+	}
 	if src.Guide != "" || src.GuideURL != "" || src.PlaylistGuide {
 		if progress != nil {
 			progress.setProgrammes(len(g.Programmes))

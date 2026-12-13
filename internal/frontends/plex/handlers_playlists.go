@@ -827,7 +827,8 @@ func (s *Server) handlePlaylistItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	if status := playlistQueryStatus(q, true); status != 0 {
+	query, status := parsePlaylistQuery(q, true)
+	if status != 0 {
 		writeHTTPError(w, status)
 		return
 	}
@@ -837,10 +838,10 @@ func (s *Server) handlePlaylistItems(w http.ResponseWriter, r *http.Request) {
 	// Parent projections need a bounded membership expansion below.
 	audioSmart := smartAudioSection(pl.SmartURI) != 0
 	if pl.SmartURI != "" && !audioSmart && s.smartPlaylistSQLAvailable() {
-		s.writeSmartPlaylistItems(w, r, pl)
+		s.writeSmartPlaylistItems(w, r, pl, query)
 		return
 	}
-	if audioSmart || pl.SmartURI != "" && (q.Get("type") == "" || q.Get("type") == "-1") && !playlistHasItemFilters(q) {
+	if audioSmart || pl.SmartURI != "" && (q.Get("type") == "" || q.Get("type") == "-1") && !playlistHasItemFilters(q) && len(query.sorts) == 0 && query.limit == 0 {
 		var duration int64
 		browse := pr
 		if audioSmart {
@@ -857,6 +858,9 @@ func (s *Server) handlePlaylistItems(w http.ResponseWriter, r *http.Request) {
 			if q.Has("type") && q.Get("type") != "-1" && q.Get("type") != strconv.Itoa(typeNumTrack) {
 				titles, total = nil, 0
 			}
+			s.sortPlaylistTitles(ctx, pr, titles, query)
+			total = query.total(total)
+			titles = titles[:min(total, len(titles))]
 			duration = playlistRuntimeSeconds(titles)
 			startOffset, size := pr.pageOf(0)
 			offset = startOffset
@@ -892,7 +896,7 @@ func (s *Server) handlePlaylistItems(w http.ResponseWriter, r *http.Request) {
 		s.write(w, r, mc)
 		return
 	}
-	page, err := s.playlistItemRows(ctx, pr, pl, q)
+	page, err := s.playlistItemRows(ctx, pr, pl, q, query, r.URL.RawQuery)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return

@@ -22,6 +22,10 @@ func ReportablePlaybackFailure(ctx context.Context, caps core.ClientCaps, err er
 
 // SetPlaybackFailureReason describes the failure without exposing provider URLs or credentials.
 func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title *core.Title) {
+	var picked *core.PickedVersionError
+	if errors.As(err, &picked) && picked.Cause != nil {
+		err = picked.Cause
+	}
 	var pin *core.PinnedReleaseError
 	var unreleased *core.UnreleasedError
 	var limit *core.ServerStreamLimitError

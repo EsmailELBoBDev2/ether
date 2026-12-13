@@ -333,13 +333,9 @@ func (s *Server) prepareReleaseChoice(ctx context.Context, pr *Request, key fron
 		return nil, err
 	}
 	ctx = frontend.WithExactReleaseChoice(frontend.WithExplicitPlay(ctx), release)
-	wait := decisionSourceWait
-	if release.Protocol == frontend.ProtocolTorrent {
-		// An uncached torrent can keep the provider polling after the
-		// app gives up. Return a retry while the shared flight continues.
-		wait = releaseChoiceWait
-	}
-	ps, err := s.plexSources().Prepare(ctx, pr.User, key, caps, release.ID, true, wait)
+	// Payload fetches, archive validation and provider queues can all
+	// outlast the app's wait. Keep preparing the exact release for a retry.
+	ps, err := s.plexSources().Prepare(ctx, pr.User, key, caps, release.ID, true, releaseChoiceWait)
 	if err != nil {
 		if code, _, _ := frontend.PlaybackPending(err); code != "" {
 			return nil, &releaseChoicePreparing{err: err}

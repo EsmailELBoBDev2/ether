@@ -782,10 +782,10 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 				}
 				if s.exact && !core.DiscNavigation(ctx) && errors.Is(err, core.ErrNotCached) && !errors.Is(err, core.ErrDownloadQueued) &&
 					!errors.Is(err, core.ErrDownloadRefused) && !errors.Is(err, core.ErrDownloadLimit) {
-					return nil, &core.PickedVersionError{Uncached: true}
+					return nil, s.pickedVersionUnavailable(err, true)
 				}
 				if s.offer.Release.ID != "" && !core.DiscNavigation(ctx) && !errors.Is(err, core.ErrNotCached) && (errors.Is(err, core.ErrVersionUnavailable) || errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrMoreCandidates)) {
-					return nil, s.offer.Unavailable()
+					return nil, s.pickedVersionUnavailable(err, false)
 				}
 				var pinErr *core.PinnedReleaseError
 				if errors.As(lastErr, &pinErr) && errors.Is(err, core.ErrNotAvailable) {
@@ -1109,12 +1109,9 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 				return nil, fmt.Errorf("%w: %w", core.ErrNotAvailable, core.ErrSourceChanged)
 			}
 			if errors.Is(err, core.ErrNotCached) {
-				return nil, &core.PickedVersionError{Uncached: true}
+				return nil, s.pickedVersionUnavailable(err, true)
 			}
-			if s.offer.Release.ID != "" {
-				return nil, fmt.Errorf("%w: %w", core.ErrNotAvailable, s.offer.Unavailable())
-			}
-			return nil, fmt.Errorf("%w: %w", core.ErrNotAvailable, &core.PickedVersionError{})
+			return nil, fmt.Errorf("%w: %w", core.ErrNotAvailable, s.pickedVersionUnavailable(err, false))
 		}
 		allUncached = allUncached && errors.Is(err, core.ErrNotCached)
 		if core.SourceRetryAt(err).IsZero() {
@@ -1163,6 +1160,17 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		return nil, usenetLimitErr
 	}
 	return nil, releasesFailed(len(tried), lastErr, allUncached)
+}
+
+func (s *session) pickedVersionUnavailable(cause error, uncached bool) *core.PickedVersionError {
+	err := &core.PickedVersionError{Uncached: uncached}
+	if !uncached {
+		err = s.offer.Unavailable()
+	}
+	if s.offer.ExactChoice {
+		err.Cause = cause
+	}
+	return err
 }
 
 // searchEvidence carries facts about an audio-language search across its

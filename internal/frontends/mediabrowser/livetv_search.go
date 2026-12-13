@@ -1,11 +1,14 @@
 package mediabrowser
 
 import (
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
-	"net/http"
-	"strings"
 )
 
 func (i *instance) liveSearchItems(r *http.Request, viewer *frontend.Viewer, token, query string, catchUp bool) ([]any, error) {
@@ -15,6 +18,9 @@ func (i *instance) liveSearchItems(r *http.Request, viewer *frontend.Viewer, tok
 		return out, nil
 	}
 	results, err := search.SearchLiveTV(r.Context(), viewer, query, 100)
+	if errors.Is(err, core.ErrNotAvailable) {
+		return out, nil
+	}
 	if err != nil {
 		return nil, err
 	}

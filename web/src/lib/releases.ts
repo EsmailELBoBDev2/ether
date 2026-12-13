@@ -181,6 +181,7 @@ export interface BlockEntry {
   reason: string;
   source: "auto" | "owner";
   manual: boolean;
+  health?: HealthResult;
   createdAt: string;
   updatedAt: string;
 }

@@ -403,11 +403,7 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 			}
 		}
 		cr.Release.Score = cr.Score
-		reason, bad := s.badReasonRelease(rel)
-		cr.Blocked, cr.BlockReason = bad, reason
-		if h, ok := s.lastHealthRelease(ctx, rel); ok {
-			cr.Health = &h
-		}
+		s.annotateReleaseHealth(ctx, &cr)
 		out.Releases = append(out.Releases, cr)
 	}
 	out.Releases = s.addTitleBlocks(t.Key, out.Releases)
@@ -815,11 +811,7 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 				}
 			}
 			cr.Release.Score = cr.Score
-			reason, bad := s.badReasonRelease(rel)
-			cr.Blocked, cr.BlockReason = bad, reason
-			if h, ok := s.lastHealthRelease(ctx, rel); ok {
-				cr.Health = &h
-			}
+			s.annotateReleaseHealth(ctx, &cr)
 			epOut.Releases = append(epOut.Releases, cr)
 			if !ct.Rejected && rel.Info.FullSeason {
 				pk := packIdentity(rel)
@@ -889,27 +881,28 @@ type HealthResult struct {
 	Blocked bool `json:"blocked,omitempty"`
 }
 
-// lastHealthRelease reports what is known about a release's health without
-// checking it.
-func (s *Service) lastHealthRelease(ctx context.Context, rel core.Release) (HealthResult, bool) {
+func (s *Service) annotateReleaseHealth(ctx context.Context, row *ConsoleRelease) {
+	row.BlockReason, row.Blocked = s.badReasonRelease(row.Release)
+	row.Health = s.releaseHealth(ctx, row.Release, row.BlockReason, row.Blocked)
+}
+
+// releaseHealth reports the latest owner check first, then the current block,
+// then automatic verification. Eligibility is reported separately from health.
+func (s *Service) releaseHealth(ctx context.Context, rel core.Release, blockReason string, blocked bool) *HealthResult {
 	id := rel.ID
 	s.con.mu.Lock()
-	h, ok := s.con.checks[id]
+	check, checked := s.con.checks[id]
 	s.con.mu.Unlock()
-	if ok && rel.Protocol != core.ProtocolHTTP {
-		return h, true
+	if checked {
+		return &check
 	}
-	reason, bad := s.badReasonRelease(rel)
-	if bad {
-		return HealthResult{ReleaseID: id, Reason: reason, Source: "blocked"}, true
-	}
-	if ok {
-		return h, true
+	if blocked {
+		return &HealthResult{ReleaseID: id, Reason: blockReason, Source: "blocked"}
 	}
 	if at, ok := s.verifiedAtRelease(ctx, rel); ok {
-		return HealthResult{ReleaseID: id, CheckedAt: at, Healthy: true, Source: "verified"}, true
+		return &HealthResult{ReleaseID: id, CheckedAt: at, Healthy: true, Source: "verified"}
 	}
-	return HealthResult{}, false
+	return nil
 }
 
 // CheckRelease health-checks one release on demand (a fresh check, never

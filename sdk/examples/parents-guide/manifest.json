@@ -23,7 +23,8 @@
     "permissions": {
       "network": [
         "api.graphql.imdb.com",
-        "www.commonsensemedia.org"
+        "www.commonsensemedia.org",
+        "kids-in-mind.com"
       ]
     },
     "settings": {

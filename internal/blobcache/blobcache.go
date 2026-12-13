@@ -722,7 +722,10 @@ type blobEntry struct {
 	Retained  bool `json:"retained,omitempty"`
 }
 
-const forwardIndexVersion = 2
+const (
+	compatibleIndexVersion = 1
+	forwardIndexVersion    = 2
+)
 
 type indexDoc struct {
 	Version int                   `json:"version"`
@@ -754,7 +757,7 @@ func (d *indexDoc) rebuildAliases() {
 }
 
 func (d *indexDoc) supportedVersion() bool {
-	return d.Version == 1 || d.Version == forwardIndexVersion
+	return d.Version == compatibleIndexVersion || d.Version == forwardIndexVersion
 }
 
 // bindAliasLocked moves a key without changing the lifetime of either blob.
@@ -803,7 +806,7 @@ type Namespace struct {
 	partialReserved     int64                    // sum of partialReservations
 	partialLocks        map[string]chan struct{} // active partial writers by id
 	dirty               bool
-	upgradeIndex        bool
+	rewriteIndex        bool
 	lastSaved           time.Time
 	tempSeq             atomic.Uint64
 
@@ -911,7 +914,7 @@ func (n *Namespace) loadIndex() {
 	doc.rebuildAliases()
 	n.blobs = doc.Blobs
 	n.keys = doc.Keys
-	n.upgradeIndex = doc.Version != forwardIndexVersion
+	n.rewriteIndex = doc.Version != compatibleIndexVersion
 }
 
 func (n *Namespace) flushIndex() {
@@ -933,27 +936,38 @@ func (n *Namespace) saveIndex() (err error) {
 		}
 	}()
 	n.mu.Lock()
-	if !n.dirty && !n.upgradeIndex {
+	if !n.dirty && !n.rewriteIndex {
 		n.mu.Unlock()
 		return nil
 	}
-	doc := indexDoc{
-		Version: forwardIndexVersion,
-		Blobs:   make(map[string]*blobEntry, len(n.blobs)),
+	// Older readers need version 1 and per-blob keys to delete aliases.
+	// Derive both on-disk directions from the same forward-map snapshot.
+	type compatibleEntry struct {
+		*blobEntry
+		Keys []string `json:"keys,omitempty"`
+	}
+	doc := struct {
+		Version int                         `json:"version"`
+		Blobs   map[string]*compatibleEntry `json:"blobs"`
+		Keys    map[string]string           `json:"keys"`
+	}{
+		Version: compatibleIndexVersion,
+		Blobs:   make(map[string]*compatibleEntry, len(n.blobs)),
 		Keys:    make(map[string]string, len(n.keys)),
 	}
 	for h, e := range n.blobs {
 		cp := *e
 		cp.aliases = nil
-		doc.Blobs[h] = &cp
+		doc.Blobs[h] = &compatibleEntry{blobEntry: &cp}
 	}
 	for k, h := range n.keys {
-		if _, ok := doc.Blobs[h]; ok {
+		if entry := doc.Blobs[h]; entry != nil && k != "" {
 			doc.Keys[k] = h
+			entry.Keys = append(entry.Keys, k)
 		}
 	}
 	n.dirty = false
-	n.upgradeIndex = false
+	n.rewriteIndex = false
 	n.lastSaved = n.cache.now()
 	n.mu.Unlock()
 
@@ -1679,7 +1693,7 @@ func (n *Namespace) Purge() {
 	n.partialUsed = 0
 	n.partialReserved = 0
 	n.dirty = false
-	n.upgradeIndex = false
+	n.rewriteIndex = false
 	_ = os.RemoveAll(n.dir)
 	n.mu.Unlock()
 	n.saveMu.Unlock()

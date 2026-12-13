@@ -225,7 +225,7 @@ func (n *Namespace) reloadIndex(keepDirty bool) error {
 	n.keys = d.Keys
 	n.indexInfo = info
 	n.dirty = false
-	n.upgradeIndex = info != nil && d.Version != forwardIndexVersion
+	n.rewriteIndex = info != nil && d.Version != compatibleIndexVersion
 	return nil
 }
 

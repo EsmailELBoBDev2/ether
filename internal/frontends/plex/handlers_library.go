@@ -40,6 +40,8 @@ func typeNumber(t frontend.MediaType) int {
 		return typeNumArtist
 	case frontend.MediaType(plexBaseTrack):
 		return typeNumTrack
+	case plexTypeClip:
+		return typeNumClip
 	case frontend.MediaType(plexBasePhoto):
 		return typeNumPhoto
 	}

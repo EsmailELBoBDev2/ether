@@ -61,6 +61,13 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 			Limit:  max(size, 1),
 			Filter: frontend.Filter{Query: trimmed},
 		}
+		searchType := sec.Type
+		if sec.PluginID != "" && pluginSectionRequestedType(sec, sub, q.Get("type")) == plexTypeClip {
+			iq.Types = []frontend.MediaType{plexTypeClip}
+			iq.Recursive = true
+			searchType = plexTypeClip
+			mc.ViewGroup = plexTypeClip
+		}
 		page, err := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), iq)
 		if err != nil {
 			s.writeErr(w, r, err)
@@ -74,7 +81,7 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 		if limit > 0 && total > limit {
 			total = limit
 		}
-		mc.Metadata = s.renderKindSectionItems(ctx, pr, sec, sec.Type, sub, q, items)
+		mc.Metadata = s.renderKindSectionItems(ctx, pr, sec, searchType, sub, q, items)
 		mc.Size = len(mc.Metadata)
 		mc.SetPage(offset, total)
 		s.write(w, r, mc)
@@ -101,7 +108,7 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 				mc.Title2 = "All Albums"
 			case plexBaseTrack:
 				mc.Title2 = "All Tracks"
-			case "clip":
+			case plexTypeClip:
 				mc.Title2 = musicVideoTitle(pr)
 			case plexBasePhoto:
 				mc.Title2 = "All Photos"
@@ -366,8 +373,8 @@ func (s *Server) browseItemQuery(pr *Request, br browseRequest) (iq frontend.Ite
 
 // pluginSectionRequestedType defaults leaf routes to the section's playable type.
 func pluginSectionRequestedType(sec Section, sub, rawType string) frontend.MediaType {
-	if sec.Type == plexBaseArtist && (rawType == "12" || strings.EqualFold(rawType, "clip")) {
-		return "clip"
+	if sec.Type == plexBaseArtist && (rawType == strconv.Itoa(typeNumClip) || strings.EqualFold(rawType, plexTypeClip)) {
+		return plexTypeClip
 	}
 	t := typeFromParam(rawType)
 	if t == "" && sub == "allLeaves" {
@@ -482,12 +489,12 @@ func sanitizePluginSectionQuery(sec Section, q url.Values, iq frontend.ItemQuery
 func (s *Server) renderKindSectionItems(ctx context.Context, pr *Request, sec Section, t frontend.MediaType, sub string, q url.Values, items []frontend.Title) []model.Metadata {
 	if sec.PluginID != "" {
 		rendered := s.renderTitles(ctx, pr, items, renderOpts{media: true, inSection: true, storedOnly: true})
+		byKey := make(map[string]*frontend.Title, len(items))
+		for i := range items {
+			byKey[items[i].Key.String()] = &items[i]
+		}
 		for i := range rendered {
-			var title *frontend.Title
-			if i < len(items) {
-				title = &items[i]
-			}
-			rendered[i].Type = kindTypeForBase(string(sec.Type), rendered[i].Type, title)
+			rendered[i].Type = kindTypeForBase(string(sec.Type), rendered[i].Type, byKey[rendered[i].RatingKey])
 		}
 		return rendered
 	}
@@ -680,7 +687,7 @@ func kindTypeForBase(base, projected string, t *frontend.Title) string {
 		if t != nil && t.MediaClass == frontend.MediaClassVideo {
 			// A video level inside a music library maps to a Plex clip
 			// (listed on the artist as Extras and playable as video).
-			return "clip"
+			return plexTypeClip
 		}
 		if t != nil && t.OrderedList {
 			return "playlist"

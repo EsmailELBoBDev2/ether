@@ -310,13 +310,13 @@ func (s *Server) handleExtras(w http.ResponseWriter, r *http.Request) {
 		mc.Metadata = append(mc.Metadata, s.extraMetadata(ctx, e, parent, true))
 	}
 	want := requestedExtraTypes(r.URL.Query().Get("extraTypes"))
-	if len(want) == 0 || want[musicVideoExtraType] {
+	if len(want) == 0 || want[musicVideoExtraType] || want[concertExtraType] {
 		offset, limit := pr.pageOf(0)
 		providerCount := len(mc.Metadata)
 		providerStart := min(offset, providerCount)
 		providerEnd := min(providerStart+limit, providerCount)
 		videoLimit := limit - (providerEnd - providerStart)
-		page := s.artistMusicVideos(ctx, pr, parent, max(offset-providerCount, 0), max(videoLimit, 1))
+		page := s.artistMusicVideos(ctx, pr, parent, max(offset-providerCount, 0), max(videoLimit, 1), want)
 		if page.Total > 0 {
 			mc.Metadata = mc.Metadata[providerStart:providerEnd]
 			if videoLimit > 0 {

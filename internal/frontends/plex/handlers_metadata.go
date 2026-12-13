@@ -807,9 +807,7 @@ func (s *Server) projectDetailBlocks(ctx context.Context, pr *Request, t *fronte
 		for _, e := range list {
 			ex.Metadata = append(ex.Metadata, s.extraMetadata(ctx, e, t, true))
 		}
-		if want := requestedExtraTypes(extraTypes); len(want) == 0 || want[musicVideoExtraType] {
-			ex.Metadata = append(ex.Metadata, s.artistMusicVideos(ctx, pr, t, 0, 200).Items...)
-		}
+		ex.Metadata = append(ex.Metadata, s.artistMusicVideos(ctx, pr, t, 0, 200, requestedExtraTypes(extraTypes)).Items...)
 		ex.Size = len(ex.Metadata)
 		md.Extras = ex
 		if len(ex.Metadata) > 0 {
@@ -1764,6 +1762,7 @@ func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
+	ctx = frontend.WithCollectionOrder(ctx, order)
 	if useServerRank || order.Mode.Valid() {
 		query := frontend.CollectionQuery{Offset: pr.Start, Limit: limit, Order: order}
 		result, err := s.exp().Collections(ctx, pr.User, plexDevice(pr), query)
@@ -1823,6 +1822,9 @@ func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	mc.Metadata = s.collectionRows(ctx, page, nil)
+	if useServerRank {
+		applySectionCollectionRank(mc.Metadata, pr.Start)
+	}
 	mc.SetPage(pr.Start, total)
 	mc.Size = len(mc.Metadata)
 	s.write(w, r, mc)

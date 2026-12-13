@@ -2864,10 +2864,15 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	var tops []float64 // each hub's best score
 	var titlePages []hubRender
 	var titleHubIndices []int
-	for _, hd := range searchHubDefs {
+	defs := searchHubDefs
+	if len(byType[plexTypeClip]) > 0 {
+		allowed[plexTypeClip] = true
+		defs = append(slices.Clone(defs), searchHubDef{plexTypeClip, plexTypeClip, musicVideoTitle(pr)})
+	}
+	for _, hd := range defs {
 		top := 0.0
 		hubMediaType := frontend.MediaType(hd.typ)
-		isKindMediaHub := (hd.id == plexBaseArtist || hd.id == plexBaseAlbum || hd.id == plexBaseTrack || hd.id == plexBasePhoto) &&
+		isKindMediaHub := (hd.id == plexBaseArtist || hd.id == plexBaseAlbum || hd.id == plexBaseTrack || hd.id == plexBasePhoto || hd.id == plexTypeClip) &&
 			(len(byType[hubMediaType]) > 0 || len(people.titles[hubMediaType]) > 0)
 		switch {
 		case hd.id == string(frontend.TypeMovie) || hd.id == string(frontend.TypeShow) || hd.id == string(frontend.TypeEpisode) || isKindMediaHub:
@@ -3151,6 +3156,9 @@ func parseLibrarySearchTypes(q url.Values) librarySearchFilter {
 				f.allow[plexBaseArtist] = true
 				f.allow[plexBaseAlbum] = true
 				f.allow[plexBaseTrack] = true
+				f.allow[plexTypeClip] = true
+			case "clip", "clips", "musicvideo", "musicvideos":
+				f.allow[plexTypeClip] = true
 			case "artists", "artist":
 				f.allow[plexBaseArtist] = true
 			case "albums", "album":

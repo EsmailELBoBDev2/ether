@@ -226,7 +226,13 @@ func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec 
 				md[i].Type = kindTypeForBase(string(sec.Type), md[i].Type, byKey[md[i].RatingKey])
 				keys = append(keys, md[i].RatingKey)
 			}
-			fh := frontend.Hub{ID: row.ID, Title: row.Title, TitleMessage: row.TitleMessage, Type: sec.Type, Items: rawItems, Promoted: true}
+			hubType := sec.Type
+			if hubType == plexBaseArtist && !slices.ContainsFunc(rawItems, func(title frontend.Title) bool {
+				return kindTypeForBase(plexBaseArtist, string(title.Type), &title) != plexTypeClip
+			}) {
+				hubType = plexTypeClip
+			}
+			fh := frontend.Hub{ID: row.ID, Title: row.Title, TitleMessage: row.TitleMessage, Type: hubType, Items: rawItems, Promoted: true}
 			if !row.ScanTruncated {
 				s.rememberHub(ctx, pr, hubSpec{Hub: fh}, hubCtx{section: sec.ID})
 			}
@@ -238,7 +244,7 @@ func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec 
 				HubKey:        "/library/metadata/" + strings.Join(keys, ","),
 				Key:           hubItemsKey(fh, hubCtx{section: sec.ID}),
 				Title:         row.TitleMessage.Render(pr.RowLocale, row.Title),
-				Type:          string(sec.Type),
+				Type:          string(hubType),
 				HubIdentifier: row.ID,
 				Context:       "hub." + string(sec.Type) + "." + pluginRowContext(row.ID),
 				Size:          len(md),

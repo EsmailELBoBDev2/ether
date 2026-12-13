@@ -248,14 +248,12 @@ func refreshSQLiteCollectionPostings(ctx context.Context, tx *sql.Tx, ref core.I
 // Remaining words and visibility predicates are tested before LIMIT.
 func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []string, limit int) (BrowsePage, error) {
 	isPG := store.DialectOf(s.db) == store.Postgres
-	if !isPG {
-		tokens = tokenizeSearchQuery(foldSearchText(q.Query))
-	}
-	if len(tokens) == 0 {
-		return BrowsePage{}, nil
-	}
 	for i, token := range tokens {
-		if searchTokenPrefix(token, i, len(tokens)) {
+		prefix := searchTokenPrefix(token, i, len(tokens))
+		if !isPG {
+			token = foldSearchText(token)
+		}
+		if prefix {
 			tokens[i] = "*" + token
 		} else {
 			tokens[i] = "=" + token

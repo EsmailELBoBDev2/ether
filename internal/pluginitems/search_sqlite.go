@@ -20,10 +20,11 @@ func init() {
 		text, _ := args[0].(string)
 		query, _ := args[1].(string)
 		words := strings.FieldsFunc(foldSearchText(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-		tokens := tokenizeSearchQuery(foldSearchText(query))
+		tokens := tokenizeSearchQuery(query)
 		for idx, token := range tokens {
 			found := false
 			prefix := searchTokenPrefix(token, idx, len(tokens))
+			token = foldSearchText(token)
 			for _, word := range words {
 				if word == token || prefix && strings.HasPrefix(word, token) {
 					found = true
@@ -162,6 +163,7 @@ func (s *Service) searchSQLite(ctx context.Context, q SearchQuery, tokens []stri
 	if viewerID <= 0 {
 		viewerID = core.CatalogViewerID(ctx)
 	}
+	appendWatchedFilter(&where, &args, q.Watched, viewerID, false)
 	if err := s.appendVisibilityForViewer(ctx, &where, &args, q.LibraryID, q.Policy, q.Hidden, viewerID); err != nil {
 		return BrowsePage{}, err
 	}

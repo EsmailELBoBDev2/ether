@@ -2,40 +2,25 @@ package dvr
 
 import (
 	"strconv"
-	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/programmekind"
 )
 
-type ProgrammeKind uint8
+// ProgrammeKind is the shared guide-listing classification.
+type ProgrammeKind = programmekind.Kind
 
 const (
-	ProgrammeUnknown ProgrammeKind = iota
-	ProgrammeMovie
-	ProgrammeEpisode
-	ProgrammeOther
+	ProgrammeUnknown = programmekind.Unknown
+	ProgrammeMovie   = programmekind.Movie
+	ProgrammeEpisode = programmekind.Episode
+	ProgrammeOther   = programmekind.Other
 )
 
 // ClassifyProgramme prefers the guide's explicit type, then episode numbers
 // and film genres. Unknown listings can still match a title-only movie rule.
 func ClassifyProgramme(mediaType string, episode int, genres []string) ProgrammeKind {
-	switch strings.ToLower(strings.TrimSpace(mediaType)) {
-	case "movie":
-		return ProgrammeMovie
-	case "episode", "show", "series":
-		return ProgrammeEpisode
-	case "clip", "segment", "sports", "news", "music":
-		return ProgrammeOther
-	}
-	if episode > 0 {
-		return ProgrammeEpisode
-	}
-	for _, genre := range genres {
-		switch strings.ToLower(strings.TrimSpace(genre)) {
-		case "movie", "movies", "film":
-			return ProgrammeMovie
-		}
-	}
-	return ProgrammeUnknown
+	return programmekind.Classify(mediaType, episode, genres)
 }
 
 func (p Programme) IsMovie() bool {

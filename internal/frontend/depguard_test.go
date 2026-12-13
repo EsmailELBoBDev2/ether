@@ -53,6 +53,8 @@ func TestFrontendImports(t *testing.T) {
 			// Person-name folding shared with catalogue search and ranking:
 			// stdlib + x/text only, no services.
 			prefix + "namematch": true,
+			// Guide-listing classification shared with DVR rules: stdlib only.
+			prefix + "programmekind": true,
 		}
 		for _, imp := range f.Imports {
 			name, err := strconv.Unquote(imp.Path.Value)

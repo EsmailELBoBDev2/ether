@@ -16,7 +16,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
-	"github.com/braedonsaunders/ether/internal/livetv/dvr"
+	"github.com/braedonsaunders/ether/internal/programmekind"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -171,7 +171,7 @@ func isDVRSubscriptionKey(key string) bool {
 }
 
 func isLiveMovie(item frontend.LiveTVItem) bool {
-	return dvr.ClassifyProgramme(item.MediaType, item.Episode, item.Genres) == dvr.ProgrammeMovie
+	return programmekind.Classify(item.MediaType, item.Episode, item.Genres) == programmekind.Movie
 }
 
 func firstCSV(v string) string {

@@ -2831,6 +2831,7 @@
   "m_074faf31c78b79": "Holdt ændringer tilbage for at gemme dem senere",
   "m_07502413c9650c": "Aldrig afspillet",
   "m_075101ab9abaeb": "Huskelistens seere",
+  "m_07517de83a2a5c": "Skærm {width}×{height}",
   "m_07534a0138200d": "Browserabonnement",
   "m_075406e2262ba9": "/mnt/media/movies",
   "m_0755ff6ae66f4c": "Den første matchende gruppe på listen bestemmer adgangen.",
@@ -7757,6 +7758,7 @@
   "m_1438e945baf94e": "Valgt til den lokale hylde",
   "m_1439c81a7276c7": "Kopiér kommando",
   "m_143b6b6831a54a": "Tilføj mindst én indexer.",
+  "m_143cf9bd6bbc9c": "Kapitel",
   "m_143df1590001ae": "Søg i fastgørelser",
   "m_143e42d7030e08": {
     "one": "{count} konto sund",
@@ -12236,6 +12238,5 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} skabelon",
     "other": "{count} skabeloner"
-  },
-  "m_143cf9bd6bbc9c": "Kapitel"
+  }
 }

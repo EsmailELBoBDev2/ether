@@ -333,6 +333,7 @@ export function createExperienceMock(
   nowMs = Date.now(),
   sample?: { title: string; ratingKey: number; releaseId: string; releaseName: string },
   sourceCooldown = false,
+  screenFitDemo = false,
 ) {
   const now = Math.floor(nowMs / 1000);
   const measuredSince = now - 9 * DAY - 3 * 3600;
@@ -398,6 +399,9 @@ export function createExperienceMock(
       completed: p.completed,
       failedStart: p.failed,
       failovers: p.failovers,
+      ...(screenFitDemo && p === samplePlay
+        ? { device: "MacBook Pro", platform: "Chrome", screen: { width: 2560, height: 1440 } }
+        : {}),
       ...(sample && p === samplePlay ? { ...sample, release: sample.releaseName } : {}),
     };
   }

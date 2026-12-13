@@ -63,6 +63,7 @@ export function installMockBackend(): void {
     onAirLayout: params.get("onair") ?? undefined,
     householdAudio: true,
     liveProviderDemo: params.get("sessions") === "live",
+    screenFitDemo: params.get("mock") === "screen-fit",
     remoteBudgetDemo: params.get("sessions") !== "single",
     pausedSessionDemo: params.get("sessions") === "paused",
     cluster,

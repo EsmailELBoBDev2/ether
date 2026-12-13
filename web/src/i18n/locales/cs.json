@@ -2961,6 +2961,7 @@
   "m_074faf31c78b79": "Podržel změny k pozdějšímu uložení",
   "m_07502413c9650c": "Nikdy nepřehráno",
   "m_075101ab9abaeb": "Diváci seznamu",
+  "m_07517de83a2a5c": "Obrazovka {width}×{height}",
   "m_07534a0138200d": "Odběr v prohlížeči",
   "m_075406e2262ba9": "/mnt/media/movies",
   "m_0755ff6ae66f4c": "Přístup určuje první odpovídající skupina v seznamu.",
@@ -8143,6 +8144,7 @@
   "m_1438e945baf94e": "Vybráno pro místní polici",
   "m_1439c81a7276c7": "Kopírovat příkaz",
   "m_143b6b6831a54a": "Přidejte alespoň jeden indexer.",
+  "m_143cf9bd6bbc9c": "Kapitola",
   "m_143df1590001ae": "Hledat připnutí",
   "m_143e42d7030e08": {
     "few": "{count} účty v pořádku",
@@ -12836,6 +12838,5 @@
     "many": "{count} šablony",
     "one": "{count} šablona",
     "other": "{count} šablon"
-  },
-  "m_143cf9bd6bbc9c": "Kapitola"
+  }
 }

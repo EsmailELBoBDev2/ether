@@ -2896,6 +2896,7 @@
   "m_074faf31c78b79": "Retuvo los cambios para guardarlos más tarde",
   "m_07502413c9650c": "Nunca reproducido",
   "m_075101ab9abaeb": "Usuarios de la lista",
+  "m_07517de83a2a5c": "Pantalla {width}×{height}",
   "m_07534a0138200d": "Suscripción del navegador",
   "m_075406e2262ba9": "/mnt/media/movies",
   "m_0755ff6ae66f4c": "El primer grupo coincidente de la lista define el acceso.",
@@ -7949,6 +7950,7 @@
   "m_1438e945baf94e": "Seleccionado para el estante local",
   "m_1439c81a7276c7": "Copiar comando",
   "m_143b6b6831a54a": "Añade al menos un indexador.",
+  "m_143cf9bd6bbc9c": "Capítulo",
   "m_143df1590001ae": "Buscar fijados",
   "m_143e42d7030e08": {
     "many": "{count} de cuentas correctas",
@@ -12529,6 +12531,5 @@
     "many": "{count} plantillas",
     "one": "{count} plantilla",
     "other": "{count} plantillas"
-  },
-  "m_143cf9bd6bbc9c": "Capítulo"
+  }
 }

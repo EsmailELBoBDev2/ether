@@ -2896,6 +2896,7 @@
   "m_074faf31c78b79": "Mis de côté les modifications pour les enregistrer plus tard",
   "m_07502413c9650c": "Jamais lu",
   "m_075101ab9abaeb": "Profils de la liste",
+  "m_07517de83a2a5c": "Écran {width}×{height}",
   "m_07534a0138200d": "Abonnement du navigateur",
   "m_075406e2262ba9": "/mnt/media/movies",
   "m_0755ff6ae66f4c": "Le premier groupe correspondant dans la liste définit l’accès.",
@@ -7949,6 +7950,7 @@
   "m_1438e945baf94e": "Sélectionné pour l’étagère locale",
   "m_1439c81a7276c7": "Copier la commande",
   "m_143b6b6831a54a": "Ajoutez au moins un indexeur.",
+  "m_143cf9bd6bbc9c": "Chapitre",
   "m_143df1590001ae": "Rechercher dans les épingles",
   "m_143e42d7030e08": {
     "many": "{count} de comptes en bonne santé",
@@ -12529,6 +12531,5 @@
     "many": "{count} modèles",
     "one": "{count} modèle",
     "other": "{count} modèles"
-  },
-  "m_143cf9bd6bbc9c": "Chapitre"
+  }
 }

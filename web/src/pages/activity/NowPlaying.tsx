@@ -1,3 +1,4 @@
+import { screenLabel } from "../../lib/screen";
 import { configuredUploadBudgetLabel } from "./UploadBudget";
 import { formatBitrate } from "../../lib/format";
 import { Badge, Button, EmptyState, Select, toast } from "@braedonsaunders/appkit-ui";
@@ -269,6 +270,7 @@ function StreamCard({
         <Fact label={t("Source")}>{playbackOriginLabel(s.origin) || null}</Fact>
         <Fact label={t("App")}>{s.protocol}</Fact>
       </dl>
+      {s.screen ? <p className="text-xs text-fg-muted">{screenLabel(s.screen)}</p> : null}
       <ClusterDetails s={s} />
       {decisionReason ? (
         <p className="border-t border-border px-4 py-2.5 text-xs text-fg-muted">
@@ -377,6 +379,7 @@ function StreamRow({
                 .map((v) => ` · ${v}`)}
             </span>
           </p>
+          {s.screen ? <p className="text-xs text-fg-muted">{screenLabel(s.screen)}</p> : null}
           {s.qualityFallback ? (
             <p className="truncate text-xs text-fg-muted">{qualityFallback(s.qualityFallback)}</p>
           ) : null}

@@ -1,3 +1,4 @@
+import type { ScreenSize } from "./screen";
 import { localized, t } from "../i18n";
 import { apiFetch } from "./api";
 import type { QualityProfile, ResolverTrace, ReleasePreferenceResult } from "./types";
@@ -186,6 +187,7 @@ export interface BlockEntry {
 }
 
 export interface HistoryRecord {
+  screen?: ScreenSize;
   played?: boolean;
   playbackDevice?: string;
   playbackReason?: string;

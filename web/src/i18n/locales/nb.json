@@ -2831,6 +2831,7 @@
   "m_074faf31c78b79": "Holdt tilbake endringer for å lagre dem senere",
   "m_07502413c9650c": "Aldri spilt av",
   "m_075101ab9abaeb": "Ønskelistens seere",
+  "m_07517de83a2a5c": "Skjerm {width}×{height}",
   "m_07534a0138200d": "Nettleserabonnement",
   "m_075406e2262ba9": "/mnt/media/movies",
   "m_0755ff6ae66f4c": "Den første gruppen som samsvarer i listen, bestemmer tilgangen.",
@@ -7757,6 +7758,7 @@
   "m_1438e945baf94e": "Valgt for den lokale hyllen",
   "m_1439c81a7276c7": "Kopier kommando",
   "m_143b6b6831a54a": "Legg til minst én indekserer.",
+  "m_143cf9bd6bbc9c": "Kapittel",
   "m_143df1590001ae": "Søk i festinger",
   "m_143e42d7030e08": {
     "one": "{count} konto frisk",
@@ -12236,6 +12238,5 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} mal",
     "other": "{count} maler"
-  },
-  "m_143cf9bd6bbc9c": "Kapittel"
+  }
 }

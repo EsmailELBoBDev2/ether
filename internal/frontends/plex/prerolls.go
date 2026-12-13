@@ -69,18 +69,6 @@ func (s *Server) prerollExtra(ctx context.Context, key frontend.RatingKey) (fron
 	}, clip, true
 }
 
-// prerollInfo is the converted clip's media info (H.264 High, AAC stereo,
-// faststart MP4).
-func prerollInfo(clip frontend.PrerollClip) frontend.MediaInfo {
-	return frontend.MediaInfo{
-		Container: "mp4", Duration: clip.Duration, Size: clip.Size, BitrateKbps: clip.BitrateKbps,
-		Streams: []frontend.StreamInfo{
-			{Index: 0, Type: "video", Codec: "h264", Profile: "high", Width: clip.Width, Height: clip.Height, PixelFormat: "yuv420p", Default: true},
-			{Index: 1, Type: "audio", Codec: "aac", Profile: "lc", Channels: 2, SampleRate: 48000, Default: true},
-		},
-	}
-}
-
 func prerollStamp(clip frontend.PrerollClip) string {
 	return strconv.FormatInt(clip.UpdatedAt.Unix(), 10)
 }
@@ -104,7 +92,7 @@ func (s *Server) prerollMetadata(e frontend.ExtraClip, clip frontend.PrerollClip
 	}
 	if withMedia {
 		syn := &frontend.Title{Key: e.Key, Type: frontend.TypeMovie, Title: e.Title, Runtime: e.Duration}
-		md.Media = []model.Media{buildMedia(syn, prerollInfo(clip), 1)}
+		md.Media = []model.Media{buildMedia(syn, frontend.PrerollMediaInfo(clip), 1)}
 	}
 	return md
 }
@@ -151,9 +139,7 @@ func (s *Server) prerollPart(w http.ResponseWriter, r *http.Request, key fronten
 		return
 	}
 	s.prewarmFeature(ctx, pr, s.featureForExtra(pr, e), s.clientCaps(pr))
-	if r.Method != http.MethodHead {
-		s.prerollStarted(ctx, pr, e)
-	}
+	w = rangefile.OnMediaBytes(w, r, func() { s.prerollStarted(ctx, pr, e) })
 	w.Header().Set("Content-Type", "video/mp4")
 	rangefile.Serve(w, r, "", filepath.Base(clip.Path), st.Size(), st.ModTime(), f)
 }

@@ -280,6 +280,32 @@ func (c *Catalog) tierCopy(ctx context.Context, touched *tierTouched, p *TierMig
 	return tx.Commit()
 }
 
+// tierCaptureSQL keeps the shadow titles in sync with the stored columns.
+func tierCaptureSQL(cols []string) []string {
+	list := strings.Join(cols, ",")
+	var set []string
+	for _, col := range cols[1:] {
+		set = append(set, col+"=excluded."+col)
+	}
+	insert := `INSERT INTO ` + tierKeepTable + `(` + list + `) SELECT ` + list + ` FROM catalog_titles WHERE key=new.key`
+	upsert := ` ON CONFLICT(key) DO UPDATE SET ` + strings.Join(set, ",") + `;`
+	return []string{
+		`DROP TRIGGER IF EXISTS catalog_tier_capture_insert`,
+		`DROP TRIGGER IF EXISTS catalog_tier_capture_update`,
+		`DROP TRIGGER IF EXISTS catalog_tier_capture_delete`,
+		// A new row behind the cursor is library tier (the sync, a
+		// promotion, a franchise part): it is copied.
+		`CREATE TRIGGER catalog_tier_capture_insert AFTER INSERT ON catalog_titles WHEN new.key<=` + tierCursorSQL + ` BEGIN ` + insert + upsert + ` END`,
+		// An update behind the cursor follows a copied row, and copies a
+		// row Get has just opened (detail=1): a touch while the job runs.
+		`CREATE TRIGGER catalog_tier_capture_update AFTER UPDATE ON catalog_titles WHEN new.key<=` + tierCursorSQL + ` OR old.key<=` + tierCursorSQL + ` BEGIN
+ DELETE FROM ` + tierKeepTable + ` WHERE key=old.key AND old.key<>new.key;
+ ` + insert + ` AND new.key<=` + tierCursorSQL + ` AND (new.detail=1 OR EXISTS (SELECT 1 FROM ` + tierKeepTable + ` k WHERE k.key=new.key))` + upsert + `
+END`,
+		`CREATE TRIGGER catalog_tier_capture_delete AFTER DELETE ON catalog_titles WHEN old.key<=` + tierCursorSQL + ` BEGIN DELETE FROM ` + tierKeepTable + ` WHERE key=old.key; END`,
+	}
+}
+
 // tierPrepareCopy creates catalog_titles_keep, its FTS table and triggers,
 // and the capture triggers on catalog_titles, in one transaction.
 func (c *Catalog) tierPrepareCopy(ctx context.Context) error {
@@ -342,28 +368,7 @@ func (c *Catalog) tierPrepareCopy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	list := strings.Join(cols, ",")
-	var set []string
-	for _, col := range cols[1:] {
-		set = append(set, col+"=excluded."+col)
-	}
-	insert := `INSERT INTO ` + tierKeepTable + `(` + list + `) SELECT ` + list + ` FROM catalog_titles WHERE key=new.key`
-	upsert := ` ON CONFLICT(key) DO UPDATE SET ` + strings.Join(set, ",") + `;`
-	stmts = append(stmts,
-		`DROP TRIGGER IF EXISTS catalog_tier_capture_insert`,
-		`DROP TRIGGER IF EXISTS catalog_tier_capture_update`,
-		`DROP TRIGGER IF EXISTS catalog_tier_capture_delete`,
-		// A new row behind the cursor is library tier (the sync, a
-		// promotion, a franchise part): it is copied.
-		`CREATE TRIGGER catalog_tier_capture_insert AFTER INSERT ON catalog_titles WHEN new.key<=`+tierCursorSQL+` BEGIN `+insert+upsert+` END`,
-		// An update behind the cursor follows a copied row, and copies a
-		// row Get has just opened (detail=1): a touch while the job runs.
-		`CREATE TRIGGER catalog_tier_capture_update AFTER UPDATE ON catalog_titles WHEN new.key<=`+tierCursorSQL+` OR old.key<=`+tierCursorSQL+` BEGIN
- DELETE FROM `+tierKeepTable+` WHERE key=old.key AND old.key<>new.key;
- `+insert+` AND new.key<=`+tierCursorSQL+` AND (new.detail=1 OR EXISTS (SELECT 1 FROM `+tierKeepTable+` k WHERE k.key=new.key))`+upsert+`
-END`,
-		`CREATE TRIGGER catalog_tier_capture_delete AFTER DELETE ON catalog_titles WHEN old.key<=`+tierCursorSQL+` BEGIN DELETE FROM `+tierKeepTable+` WHERE key=old.key; END`,
-	)
+	stmts = append(stmts, tierCaptureSQL(cols)...)
 	// Every index goes on the empty copy now, under a temporary name: the
 	// schema never changes again while the capture triggers run (a schema
 	// change under them failed concurrent writes with "no such table").

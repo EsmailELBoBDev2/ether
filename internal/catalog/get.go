@@ -1371,7 +1371,7 @@ func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.Rating
 				cond += ` AND NOT EXISTS(SELECT 1 FROM state_watch watched WHERE watched.user_id=? AND watched.rating_key=catalog_titles.key AND ` + continueFinishedSQL("watched") + ` LIMIT 1 OFFSET 0)`
 				wargs = append(wargs, *uid)
 			}
-			w.query = `FROM (SELECT key,season,episode,adult,released_ts FROM catalog_titles` +
+			w.query = `FROM (SELECT key,season,episode,adult,released_ts,release_known FROM catalog_titles` +
 				c.indexedBy("catalog_titles_show") + ` WHERE type='episode' AND show_key=? AND ` + cond +
 				` ORDER BY season,episode LIMIT 8) AS t
  WHERE t.adult=0 AND t.release_known=1 AND t.released_ts<=? ORDER BY t.season,t.episode LIMIT 1 OFFSET ?`

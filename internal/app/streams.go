@@ -5,13 +5,11 @@ import (
 	"errors"
 	"io"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex"
 	"github.com/braedonsaunders/ether/internal/langfeat"
 	"github.com/braedonsaunders/ether/internal/localmedia"
@@ -53,16 +51,20 @@ func (a *App) subtitlePrefs(ctx context.Context, u *core.User) subtitles.Prefere
 }
 
 func (a *App) enrichSubtitles(ctx context.Context, t *core.Title, u *core.User, res *core.Resolution, src core.MediaSource, info *core.MediaInfo) {
-	a.attachLocalReleaseSidecars(ctx, res, info)
-	a.subtitles.Enrich(ctx, t, a.subtitleUser(ctx, u), res, src, info, a.subtitlePrefs(ctx, u))
+	if res == nil || info == nil {
+		return
+	}
+	local := uncoveredLocalSidecars(a.localReleaseSidecars(ctx, res.Release.GUID), info.Streams)
+	a.subtitles.EnrichWithLocal(ctx, t, a.subtitleUser(ctx, u), res, src, info, local, a.subtitlePrefs(ctx, u))
 }
 
 var (
-	_ frontend.SubtitleSidecarSource   = subtitleSurface{}
-	_ frontend.SubtitleSidecarCatalog  = subtitleSurface{}
-	_ frontend.SubtitleSidecarSearch   = subtitleSurface{}
-	_ frontend.SubtitleSidecarUpload   = subtitleSurface{}
-	_ frontend.OfflineDownloadSidecars = subtitleSurface{}
+	_ frontend.SubtitleSidecarSource       = subtitleSurface{}
+	_ frontend.SubtitleSidecarCatalog      = subtitleSurface{}
+	_ frontend.CachedReleaseSidecarCatalog = subtitleSurface{}
+	_ frontend.SubtitleSidecarSearch       = subtitleSurface{}
+	_ frontend.SubtitleSidecarUpload       = subtitleSurface{}
+	_ frontend.OfflineDownloadSidecars     = subtitleSurface{}
 )
 
 func (s subtitleSurface) OpenFormat(id, format string) (io.ReadCloser, string, error) {
@@ -105,35 +107,34 @@ func (s subtitleSurface) WithCachedEpisodeSidecars(ctx context.Context, titles [
 }
 
 func (s subtitleSurface) CachedSidecars(ctx context.Context, t *core.Title, u *core.User, embedded []core.StreamInfo) []core.StreamInfo {
-	if t == nil {
-		return nil
-	}
-	out := s.app.localSidecars(ctx, t, embedded)
-	has, _ := reqmemo.Do(ctx, "subtitles:has:"+strconv.FormatInt(int64(t.Key), 10), func() (bool, error) {
-		return s.app.subtitles.HasTitleSelections(t.Key), nil
-	})
-	if !has {
-		return out
-	}
-	out = append(out, s.app.subtitles.CachedSidecars(t, s.app.subtitleUser(ctx, u), slices.Concat(embedded, out), s.app.subtitlePrefs(ctx, u))...)
-	if !s.app.subtitles.Enabled() {
-		out = append(out, s.app.subtitles.ManualSidecars(t, slices.Concat(embedded, out))...)
-	}
-	return out
+	local := uncoveredLocalSidecars(s.app.titleLocalSidecars(ctx, t), embedded)
+	return s.app.subtitles.MergeCachedSidecars(ctx, t, s.app.subtitleUser(ctx, u), embedded, local, s.app.subtitlePrefs(ctx, u))
+}
+
+func (s subtitleSurface) CachedReleaseSidecars(ctx context.Context, t *core.Title, u *core.User, media core.MediaInfo, release core.Release) []core.StreamInfo {
+	return s.cachedReleaseSidecars(ctx, t, u, media.Streams, release.Name, release.GUID, media.Size)
 }
 
 func (s subtitleSurface) CachedDownloadSidecars(ctx context.Context, t *core.Title, u *core.User, source *frontend.OfflineDownloadSource) []core.StreamInfo {
-	embedded := source.Media.Streams
-	tracks := s.app.localSidecars(ctx, t, embedded)
-	if source.ReleaseName != "" {
-		hash, size := s.app.subtitles.CachedVideoHash(t, source.ReleaseName)
-		if size != source.Size {
-			hash = ""
-		}
-		more, _ := s.app.subtitles.SidecarsWithHash(ctx, t, s.app.subtitleUser(ctx, u), slices.Concat(embedded, tracks), source.ReleaseName, hash, s.app.subtitlePrefs(ctx, u))
-		tracks = append(tracks, more...)
+	return s.cachedReleaseSidecars(ctx, t, u, source.Media.Streams, source.ReleaseName, source.ReleaseGUID, source.Size)
+}
+
+func (s subtitleSurface) cachedReleaseSidecars(ctx context.Context, t *core.Title, u *core.User, embedded []core.StreamInfo, name, guid string, size int64) []core.StreamInfo {
+	local := uncoveredLocalSidecars(s.app.localReleaseSidecars(ctx, guid), embedded)
+	svc := s.app.subtitles
+	if svc == nil {
+		return core.MergeSidecars(embedded, local)
 	}
-	return append(tracks, s.app.subtitles.ManualSidecars(t, slices.Concat(embedded, tracks))...)
+	var viewer *core.User
+	var hash string
+	if name != "" {
+		viewer = s.app.subtitleUser(ctx, u)
+		if cachedHash, cachedSize := svc.CachedVideoHash(t, name); size > 0 && size == cachedSize {
+			hash = cachedHash
+		}
+	}
+	out, _ := svc.MergeReleaseSidecars(ctx, t, viewer, embedded, local, name, hash, s.app.subtitlePrefs(ctx, u))
+	return out
 }
 
 // subtitleSearchLanguages preserves an explicit client choice; otherwise resolve

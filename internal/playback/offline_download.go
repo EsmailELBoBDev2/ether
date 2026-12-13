@@ -95,12 +95,12 @@ func (m *Manager) OpenOriginalDownload(ctx context.Context, viewer *core.Viewer,
 	info.Keyframes, info.KeyframesSource, info.CopyTimeline = nil, "", nil
 	// Warm playback probes may carry another session's subtitle selections.
 	info.Streams = slices.DeleteFunc(info.Streams, func(st core.StreamInfo) bool { return st.External })
-	releaseName := ""
+	var releaseName, releaseGUID string
 	if g.res != nil {
-		releaseName = g.res.Release.Name
+		releaseName, releaseGUID = g.res.Release.Name, g.res.Release.GUID
 	}
 	media := &frontend.OfflineDownloadSource{
-		ReaderAt: g.src, Closer: offlineGeneration{m, g}, ReleaseName: releaseName,
+		ReaderAt: g.src, Closer: offlineGeneration{m, g}, ReleaseName: releaseName, ReleaseGUID: releaseGUID,
 		Release: g.releaseID(), Name: name, Size: size, Media: info,
 		MIME:       contentTypeForInfo(info, name, sourceMIME(g.src)),
 		ETag:       rangefile.StrongETag(g.releaseID()+"\x00"+revision, size, time.Time{}),

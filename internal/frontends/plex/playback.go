@@ -1330,7 +1330,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 		// Tracks cached or picked since the session's media was enriched (a
 		// subtitle search pick mid-playback) join its streams for this
 		// decision; text sidecars never enter the transcoder's input.
-		if info := s.withCachedSidecars(ctx, pr.User, t, ps.Info); len(info.Streams) != len(ps.Info.Streams) {
+		if info := s.withCachedSidecars(ctx, pr.User, t, ps.Info, sidecarRelease(ps)); len(info.Streams) != len(ps.Info.Streams) {
 			cp := *ps
 			cp.Info = info
 			ps = &cp

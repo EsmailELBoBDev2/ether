@@ -277,7 +277,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 		}
 		if streams && !listedChoice {
-			facts := s.withCachedSidecars(ctx, pr.User, t, v.Info)
+			facts := s.withCachedSidecars(ctx, pr.User, t, v.Info, &v.Release)
 			var active *frontend.PlaySession
 			if id == infoTarget || probedAuto {
 				active = ps

@@ -87,17 +87,29 @@ func ensureSelectedSidecar(ps *frontend.PlaySession, want *frontend.StreamInfo) 
 
 // withCachedSidecars appends the viewer's cached sidecars that info does not
 // already list. It never touches the network.
-func (s *Server) withCachedSidecars(ctx context.Context, u *frontend.User, t *frontend.Title, info frontend.MediaInfo) frontend.MediaInfo {
+func (s *Server) withCachedSidecars(ctx context.Context, u *frontend.User, t *frontend.Title, info frontend.MediaInfo, release *frontend.Release) frontend.MediaInfo {
 	if s.svc().subtitles == nil || t == nil {
 		return info
 	}
-	extra := s.svc().subtitles.CachedSidecars(ctx, t, u, info.Streams)
+	var extra []frontend.StreamInfo
+	if bound, ok := s.svc().subtitles.(frontend.CachedReleaseSidecarCatalog); ok && release != nil && release.ID != "" && !frontend.IsAutoVersionSelector(release.ID) && !strings.HasPrefix(release.ID, frontend.VersionSelectorPrefix) {
+		extra = bound.CachedReleaseSidecars(ctx, t, u, info, *release)
+	} else {
+		extra = s.svc().subtitles.CachedSidecars(ctx, t, u, info.Streams)
+	}
 	if len(extra) == 0 {
 		return info
 	}
 	out := info
 	out.Streams = append(append(make([]frontend.StreamInfo, 0, len(info.Streams)+len(extra)), info.Streams...), extra...)
 	return out
+}
+
+func sidecarRelease(ps *frontend.PlaySession) *frontend.Release {
+	if ps == nil || ps.Resolution == nil {
+		return nil
+	}
+	return &ps.Resolution.Release
 }
 
 // subtitleInfoForPart publishes a manual download on the Part it was picked

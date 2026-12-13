@@ -1329,57 +1329,21 @@ func subtitleCacheRelease(release, hash string) string {
 // selection remembered for that release is the one listed. It does not
 // contact OpenSubtitles.
 func (s *Service) SidecarsForRelease(ctx context.Context, title *core.Title, user *core.User, embedded []core.StreamInfo, releaseName string, prefs ...Preferences) ([]core.StreamInfo, error) {
+	if title == nil {
+		return nil, fmt.Errorf("nil title")
+	}
+	if s == nil || !s.Enabled() {
+		return nil, nil
+	}
 	return s.SidecarsWithHash(ctx, title, user, embedded, releaseName, "", prefs...)
 }
 
 // SidecarsWithHash uses an already-computed cached-source hash for exact release matching.
 func (s *Service) SidecarsWithHash(ctx context.Context, title *core.Title, user *core.User, embedded []core.StreamInfo, releaseName, movieHash string, prefs ...Preferences) ([]core.StreamInfo, error) {
-	pref := firstPrefs(prefs)
-	cacheRelease := subtitleCacheRelease(releaseName, movieHash)
 	if title == nil {
 		return nil, fmt.Errorf("nil title")
 	}
-	if !s.Enabled() {
-		return nil, nil
-	}
-	// Tracks a viewer picked through Plex's subtitle search win over
-	// automatic choices, and are listed even when the release embeds
-	// that language (the viewer asked for this file).
-	manual := s.manualSelections(title.Key)
-	missing := missingForPreferences(user, embedded, pref)
-	if len(missing) == 0 && len(manual) == 0 {
-		return nil, nil
-	}
-	nextIndex := 0
-	for _, st := range embedded {
-		if st.Index >= nextIndex {
-			nextIndex = st.Index + 1
-		}
-	}
-	var out []core.StreamInfo
-	add := func(lang string, sel selection) {
-		out = append(out, sidecarStream(nextIndex, lang, sel))
-		nextIndex++
-	}
-	for _, lang := range missing {
-		if ctx.Err() != nil {
-			return out, ctx.Err()
-		}
-		if sel, ok := manual[lang]; ok {
-			add(lang, sel)
-			delete(manual, lang)
-			continue
-		}
-		// A remembered selection for this release, when it still matches
-		// the requested preference. Nothing is downloaded to fill a gap.
-		if sel, ok := s.loadSelection(title, lang, cacheRelease, pref); ok && (sel.Preference == prefSig(pref) || selectionSatisfies(sel, pref)) {
-			add(lang, sel)
-		}
-	}
-	for _, lang := range sortedLanguages(manual) {
-		add(lang, manual[lang])
-	}
-	return out, nil
+	return s.MergeReleaseSidecars(ctx, title, user, embedded, nil, releaseName, movieHash, firstPrefs(prefs))
 }
 
 // Open resolves a sidecar id (or a full ExternalURL) to its SRT content.

@@ -1,6 +1,7 @@
 package subtitles
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -133,50 +134,13 @@ func (s *Service) SourceText(key core.RatingKey, except string) (lang, text stri
 	return fallbackLang, fallback, true
 }
 
-// ManualSidecars lists viewer-picked tracks already on disk. Unlike
-// CachedSidecars it does not require OpenSubtitles to be configured, so a
-// translated or transcribed track still appears when that account is off.
+// ManualSidecars lists viewer-picked and uploaded tracks already on disk,
+// including translations and transcriptions. No provider is required.
 func (s *Service) ManualSidecars(title *core.Title, embedded []core.StreamInfo) []core.StreamInfo {
 	if s == nil || title == nil || s.dir == "" {
 		return nil
 	}
-	present := map[string]bool{}
-	next := 1
-	for _, st := range embedded {
-		if st.External && st.ExternalURL != "" {
-			present[st.ExternalURL] = true
-		}
-		if st.Index >= next {
-			next = st.Index + 1
-		}
-	}
-	all := s.titleSelections(title.Key)
-	if len(all) == 0 {
-		return nil
-	}
-	manual := map[string]selection{}
-	for _, e := range all {
-		if e.sig == manualSig {
-			manual[e.lang] = e.sel
-		}
-	}
-	var out []core.StreamInfo
-	add := func(sel selection, lang string) {
-		if present[URLPrefix+sel.ID] {
-			return
-		}
-		present[URLPrefix+sel.ID] = true
-		out = append(out, sidecarStream(next, lang, sel))
-		next++
-	}
-	for _, lang := range sortedLanguages(manual) {
-		add(manual[lang], lang)
-	}
-	for _, e := range all {
-		if e.sig == uploadSig {
-			add(e.sel, e.lang)
-		}
-	}
+	out, _ := mergeSidecars(context.Background(), nil, embedded, nil, s.readTitleSelections(title.Key, true), Preferences{}, nil)
 	return out
 }
 

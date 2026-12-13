@@ -337,6 +337,7 @@ func (s *Service) deleteFileTx(ctx context.Context, tx *sql.Tx, f File, libraryI
 	for _, q := range []string{
 		`DELETE FROM local_candidates WHERE file_id=?`,
 		`DELETE FROM local_sidecars WHERE file_id=?`,
+		`DELETE FROM local_sidecar_ids WHERE file_id=?`,
 		`DELETE FROM local_file_parts WHERE file_id=?`,
 		`DELETE FROM local_file_episodes WHERE file_id=?`,
 		`DELETE FROM local_files WHERE id=?`,
@@ -755,8 +756,12 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 	var mtime int64
 	var manual int
 	var arrEvidence string
-	err = tx.QueryRowContext(ctx, `SELECT id,mtime,manual,match_state,match_source,title_key,arr_evidence
-		FROM local_files WHERE root_id=? AND relpath=?`, root.ID, rel).
+	query := `SELECT id,mtime,manual,match_state,match_source,title_key,arr_evidence
+		FROM local_files WHERE root_id=? AND relpath=?`
+	if store.DialectOf(s.db) == store.Postgres {
+		query += ` FOR UPDATE`
+	}
+	err = tx.QueryRowContext(ctx, query, root.ID, rel).
 		Scan(&f.ID, &mtime, &manual, &f.MatchState, &f.MatchSource, &f.TitleKey, &arrEvidence)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // proposal for an unknown file: nothing to store yet
@@ -936,7 +941,16 @@ func (s *Service) replaceSidecarsTx(ctx context.Context, tx *sql.Tx, fileID int6
 			return err
 		}
 	}
-	return nil
+	// Preserve the original path for every issued ID, including paths that
+	// have disappeared. The enclosing video update serializes these writes.
+	_, err := tx.ExecContext(ctx, `INSERT INTO local_sidecar_ids(file_id, relpath, sidecar_id)
+		SELECT sc.file_id, sc.relpath, ROW_NUMBER() OVER (ORDER BY sc.relpath) +
+			COALESCE((SELECT MAX(sidecar_id) FROM local_sidecar_ids WHERE file_id=?), -1)
+		FROM local_sidecars sc
+		WHERE sc.file_id=? AND `+textSidecarSQL+`
+		AND NOT EXISTS (SELECT 1 FROM local_sidecar_ids i WHERE i.file_id=sc.file_id AND i.relpath=sc.relpath)`,
+		fileID, fileID)
+	return err
 }
 
 func (s *Service) replacePartsTx(ctx context.Context, tx *sql.Tx, root Root, f File, parts []string) error {

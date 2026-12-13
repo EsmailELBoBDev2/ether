@@ -10,11 +10,11 @@ import (
 )
 
 func TestLocalSidecarOpenThroughService(t *testing.T) {
-	subtitles.SetLocalSidecarOpener(func(ref string) ([]byte, string, error) {
+	subtitles.SetLocalSidecarOpener(func(ref string) ([]byte, string, string, error) {
 		if ref != "localfile-7-0" {
-			return nil, "", core.ErrNotFound
+			return nil, "", "", core.ErrNotFound
 		}
-		return []byte("1\n00:00:01,000 --> 00:00:02,000\nLocal line\n"), "srt", nil
+		return []byte("1\n00:00:01,000 --> 00:00:02,000\nLocal line\n"), "srt", "en", nil
 	})
 	defer subtitles.SetLocalSidecarOpener(nil)
 

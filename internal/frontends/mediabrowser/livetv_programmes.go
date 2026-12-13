@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -32,7 +33,12 @@ func programmeGuideQuery(r *http.Request, now time.Time) (frontend.LiveGuidePage
 		switch len(values) {
 		case 0:
 		case 1:
-			t, err := time.Parse(time.RFC3339, values[0])
+			value := strings.TrimSpace(values[0])
+			t, err := time.Parse(time.RFC3339, value)
+			if err != nil {
+				// Jellyfin treats an ISO timestamp without an offset as UTC.
+				t, err = time.Parse("2006-01-02T15:04:05", value)
+			}
 			if err != nil {
 				return q, frontend.ErrLiveGuideQuery
 			}
@@ -41,36 +47,88 @@ func programmeGuideQuery(r *http.Request, now time.Time) (frontend.LiveGuidePage
 			return q, frontend.ErrLiveGuideQuery
 		}
 	}
+	for _, field := range []struct {
+		name string
+		dest **bool
+	}{{"IsAiring", &q.Filter.IsAiring}, {"HasAired", &q.Filter.HasAired}} {
+		value, present, valid := route.SingleQuery(r.URL.Query(), field.name)
+		if !valid {
+			return q, frontend.ErrLiveGuideQuery
+		}
+		if present {
+			flag, err := strconv.ParseBool(value)
+			if err != nil {
+				return q, frontend.ErrLiveGuideQuery
+			}
+			*field.dest = &flag
+			q.Filter.AirTime = now
+		}
+	}
+
+	q.Filter.Genres = programmeQueryList(r, "Genres")
+	q.Filter.GenreIDs = make(map[string]bool)
+	for _, id := range programmeQueryList(r, "GenreIds") {
+		q.Filter.GenreIDs[strings.ToLower(strings.ReplaceAll(id, "-", ""))] = true
+	}
+
 	f := q.Filter
 	if (!f.MaxStart.IsZero() && f.MaxStart.Before(f.MinStart)) ||
 		(!f.MaxEnd.IsZero() && f.MaxEnd.Before(f.MinEnd)) {
 		return q, frontend.ErrLiveGuideQuery
 	}
-	switch {
-	case !f.MinStart.IsZero():
-		q.From = f.MinStart
-	case !f.MinEnd.IsZero():
-		q.From = f.MinEnd
+	// An overlap scan can start at either lower date bound and end at either
+	// upper bound. Use the narrowest window that can contain matches.
+	from, until := f.MinStart, f.MaxStart
+	if !f.MinEnd.IsZero() && (from.IsZero() || f.MinEnd.After(from)) {
+		from = f.MinEnd.Add(-time.Nanosecond)
 	}
-	switch {
-	case !f.MaxStart.IsZero():
-		q.Until = f.MaxStart
-	case !f.MaxEnd.IsZero():
-		q.Until = f.MaxEnd
+	if !f.MaxEnd.IsZero() && (until.IsZero() || f.MaxEnd.Before(until)) {
+		until = f.MaxEnd
 	}
-	if q.Until.Before(q.From) || q.Until.Sub(q.From) > mediaBrowserGuideHorizon ||
-		(q.Until.Equal(q.From) && f.MaxStart.IsZero() && f.MaxEnd.IsZero()) {
+	if f.HasAired != nil && *f.HasAired && (until.IsZero() || now.Before(until)) {
+		until = now
+	}
+	if from.IsZero() {
+		from = now.Add(-time.Nanosecond)
+		if !until.IsZero() && !until.After(now) {
+			from = until.Add(-24 * time.Hour)
+		}
+	}
+	if until.IsZero() {
+		until = maxTime(from, now).Add(24 * time.Hour)
+	} else {
+		until = until.Add(time.Nanosecond)
+	}
+	if until.Sub(from) > mediaBrowserGuideHorizon+2*time.Nanosecond {
 		return q, frontend.ErrLiveGuideQuery
 	}
-	// The host scans a half-open overlap window. Preserve equality at wire
-	// bounds, then independently match start and end dates in the host scan.
-	if f.MinStart.IsZero() && !f.MinEnd.IsZero() {
-		q.From = q.From.Add(-time.Nanosecond)
+	if f.IsAiring != nil && *f.IsAiring {
+		from = maxTime(from, now.Add(-time.Nanosecond))
+		if ceiling := now.Add(time.Nanosecond); ceiling.Before(until) {
+			until = ceiling
+		}
 	}
-	if !f.MaxStart.IsZero() || !f.MaxEnd.IsZero() {
-		q.Until = q.Until.Add(time.Nanosecond)
-	}
+	q.From, q.Until = from, until
 	return q, nil
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func programmeQueryList(r *http.Request, name string) []string {
+	var result []string
+	for _, value := range route.Query(r.URL.Query(), name) {
+		for _, item := range strings.Split(value, ",") {
+			if item = strings.TrimSpace(item); item != "" {
+				result = append(result, item)
+			}
+		}
+	}
+	return result
 }
 
 func writeGuideQueryError(w http.ResponseWriter, err error) {

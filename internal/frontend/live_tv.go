@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -100,14 +101,47 @@ type LiveGuidePageQuery struct {
 type LiveGuideFilter struct {
 	MinStart, MaxStart, MinEnd, MaxEnd, EndsAfter time.Time
 	IncludeCategories, ExcludeCategories          []string
+	Genres                                        []string
+	GenreIDs                                      map[string]bool
+	AirTime                                       time.Time
+	IsAiring, HasAired                            *bool
 }
 
 func (f LiveGuideFilter) MatchesDates(start, end time.Time) bool {
+	if f.IsAiring != nil && *f.IsAiring != (!start.After(f.AirTime) && !end.Before(f.AirTime)) {
+		return false
+	}
+	if f.HasAired != nil {
+		// Jellyfin uses inclusive end bounds for both HasAired values.
+		if (*f.HasAired && end.After(f.AirTime)) || (!*f.HasAired && end.Before(f.AirTime)) {
+			return false
+		}
+	}
 	return (f.MinStart.IsZero() || !start.Before(f.MinStart)) &&
 		(f.MaxStart.IsZero() || !start.After(f.MaxStart)) &&
 		(f.MinEnd.IsZero() || !end.Before(f.MinEnd)) &&
 		(f.MaxEnd.IsZero() || !end.After(f.MaxEnd)) &&
 		(f.EndsAfter.IsZero() || end.After(f.EndsAfter))
+}
+
+func (f LiveGuideFilter) HasGenreFilters() bool {
+	return len(f.Genres)+len(f.GenreIDs)+len(f.IncludeCategories)+len(f.ExcludeCategories) > 0
+}
+
+func (f LiveGuideFilter) MatchesGenres(genres []string) bool {
+	matchedName, matchedID := len(f.Genres) == 0, len(f.GenreIDs) == 0
+	for _, genre := range genres {
+		if !matchedID && f.GenreIDs[FacetID("genre", genre)] {
+			matchedID = true
+		}
+		for _, name := range f.Genres {
+			if strings.EqualFold(name, genre) {
+				matchedName = true
+				break
+			}
+		}
+	}
+	return matchedName && matchedID
 }
 
 func (f LiveGuideFilter) MatchesCategories(genres []string, mediaType string) bool {

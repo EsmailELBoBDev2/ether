@@ -502,7 +502,8 @@ func (i *instance) postProgrammes(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	for name, value := range body {
 		switch strings.ToLower(name) {
-		case "channelids", "minstartdate", "maxstartdate", "minenddate", "maxenddate", "startindex", "limit", "ismovie", "isseries", "issports", "isnews", "iskids":
+		case "channelids", "minstartdate", "maxstartdate", "minenddate", "maxenddate", "startindex", "limit", "ismovie", "isseries", "issports", "isnews", "iskids",
+			"isairing", "hasaired", "genres", "genreids", "enableimages", "enabletotalrecordcount":
 		default:
 			continue
 		}
@@ -542,19 +543,12 @@ func (i *instance) programmes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	q, err := programmeGuideQuery(r, time.Now().UTC())
+	q, err := programmeGuideQuery(r, i.currentTime())
 	if err != nil {
 		writeGuideQueryError(w, err)
 		return
 	}
-	var channelGUIDs []string
-	for _, value := range route.Query(r.URL.Query(), "ChannelIds") {
-		for _, id := range strings.Split(value, ",") {
-			if id = strings.TrimSpace(id); id != "" {
-				channelGUIDs = append(channelGUIDs, id)
-			}
-		}
-	}
+	channelGUIDs := programmeQueryList(r, "ChannelIds")
 	if len(channelGUIDs) > 0 {
 		q.Channels, err = i.guideChannelIDs(r.Context(), viewer, channelGUIDs)
 		if err != nil {

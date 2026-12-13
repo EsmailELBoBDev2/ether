@@ -272,7 +272,7 @@ func boundedPreviewClient(c client) bool {
 	if !supported {
 		return false
 	}
-	for _, list := range [][]string{c.Containers, c.VideoCodecs, c.AudioCodecs, c.SubtitleFormats, c.HDR} {
+	for _, list := range [][]string{c.Containers, c.VideoCodecs, c.AudioCodecs, c.SubtitleFormats, c.ImageSubtitleWindowFormats, c.HDR} {
 		if len(list) > 32 {
 			return false
 		}

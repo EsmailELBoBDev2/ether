@@ -62,7 +62,7 @@ func (s *playSession) outputSnapshot() *playSession {
 		archive = &copy
 	}
 	return &playSession{archive: archive, client: s.client, channelID: s.channelID, accessDevice: s.accessDevice, position: s.position, plan: copyPlanValue(s.plan).(object), source: s.source, seek: s.seek,
-		qualityRungs: s.qualityRungs, media: s.media, subtitleFormats: s.subtitleFormats,
+		qualityRungs: s.qualityRungs, media: s.media,
 		canBurn: s.canBurn, adaptiveUnavailable: s.adaptiveUnavailable, preparation: s.preparation, diagnostics: s.diagnostics}
 }
 func (s *playSession) applyOutput(copy *playSession) {

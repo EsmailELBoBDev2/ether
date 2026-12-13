@@ -11,7 +11,7 @@ import (
 // playbackTracks preserves source stream identities across output generations.
 // Only the selected audio's delivery facts change; another track never inherits
 // the previous encoder's codec or channel count.
-func (i *instance) playbackTracks(ctx context.Context, access frontend.SessionAccess, id string, media frontend.MediaInfo, d frontend.Decision, selectedSubtitle int, original bool, formats []string, canBurn bool) ([]object, []object, string, any) {
+func (i *instance) playbackTracks(ctx context.Context, access frontend.SessionAccess, id string, media frontend.MediaInfo, d frontend.Decision, selectedSubtitle int, original bool, c client, canBurn bool) ([]object, []object, string, any) {
 	audio, subs := []object{}, []object{}
 	selectedAudio := ""
 	var selectedSub any
@@ -20,9 +20,9 @@ func (i *instance) playbackTracks(ctx context.Context, access frontend.SessionAc
 		if track.Type != "subtitle" {
 			continue
 		}
-		if format := declaredImageSubtitle(track, formats); format != "" {
+		if format := c.imageSubtitleWindow(track); format != "" {
 			subReqs = append(subReqs, frontend.SubtitleURLRequest{Index: track.Index, Format: format})
-		} else if frontend.IsTextSubtitle(track.Codec) && (track.External || !original || !supportsEmbeddedSubtitle(track.Codec, formats)) {
+		} else if frontend.IsTextSubtitle(track.Codec) && (track.External || !original || !supportsEmbeddedSubtitle(track.Codec, c.SubtitleFormats)) {
 			subReqs = append(subReqs, frontend.SubtitleURLRequest{Index: track.Index, Format: "vtt"})
 		}
 	}
@@ -68,7 +68,7 @@ func (i *instance) playbackTracks(ctx context.Context, access frontend.SessionAc
 			audio = append(audio, t)
 			continue
 		}
-		imageFormat := declaredImageSubtitle(track, formats)
+		imageFormat := c.imageSubtitleWindow(track)
 		switch {
 		case !original && d.BurnSubtitles && d.SubtitleStream == track.Index && frontend.IsImageSubtitle(track.Codec):
 			delivery := object{"kind": "burn-in"}
@@ -82,7 +82,8 @@ func (i *instance) playbackTracks(ctx context.Context, access frontend.SessionAc
 				delivery["canBurnIn"] = true
 			}
 			t["delivery"] = delivery
-		case original && !track.External && supportsEmbeddedSubtitle(track.Codec, formats):
+		case original && !track.External && (supportsEmbeddedSubtitle(track.Codec, c.SubtitleFormats) ||
+			(c.ImageSubtitleWindowFormats != nil && frontend.SupportsEmbeddedImageSubtitle(track, c.SubtitleFormats))):
 			t["delivery"] = object{"kind": "embedded"}
 		case frontend.IsImageSubtitle(track.Codec):
 			if !canBurn {
@@ -134,17 +135,52 @@ func supportsEmbeddedSubtitle(codec string, formats []string) bool {
 	return false
 }
 
-func declaredImageSubtitle(track frontend.StreamInfo, formats []string) string {
+func (c client) imageSubtitleWindow(track frontend.StreamInfo) string {
 	format := frontend.ImageSubtitleWindowFormat(track.Codec)
 	if track.External || format == "" {
 		return ""
 	}
-	for _, declared := range formats {
+	if c.ImageSubtitleWindowFormats != nil {
+		for _, declared := range c.ImageSubtitleWindowFormats {
+			if declared == format {
+				return format
+			}
+		}
+		return ""
+	}
+	for _, declared := range c.SubtitleFormats {
 		if frontend.ImageSubtitleWindowFormat(declared) == format {
 			return format
 		}
 	}
 	return ""
+}
+
+func (c client) usesEmbeddedSubtitles(path object) bool {
+	return path["transport"] == "file" && (path["original"] == true ||
+		(c.ImageSubtitleWindowFormats != nil && path["kind"] == "direct"))
+}
+
+// Embedded track changes on the original file are local to the player.
+// Carry the current bitmap selection when opening a converted path.
+func (s *playSession) selectedEmbeddedImageSubtitle(path object) *int {
+	if s.client.ImageSubtitleWindowFormats == nil || !s.client.usesEmbeddedSubtitles(path) {
+		return nil
+	}
+	id, _ := s.plan["selectedSubtitleTrackId"].(string)
+	tracks, _ := s.plan["subtitleTracks"].([]object)
+	for _, track := range tracks {
+		if track["id"] != id {
+			continue
+		}
+		delivery, _ := track["delivery"].(object)
+		codec, _ := track["codec"].(string)
+		index, _ := track["streamIndex"].(int)
+		if delivery["kind"] == "embedded" && frontend.ImageSubtitleWindowFormat(codec) != "" {
+			return &index
+		}
+	}
+	return nil
 }
 
 func subtitleDelivery(plan object, id string) object {
@@ -188,24 +224,41 @@ func offlineDownloadTracks(media frontend.MediaInfo, formats []string) ([]object
 }
 
 func (i *instance) refreshTrackDelivery(ctx context.Context, access frontend.SessionAccess, id string, s *playSession) {
-	reader, ok := i.host.Sessions.(frontend.StreamDecisionReader)
-	if !ok || len(s.media.Streams) == 0 {
+	if len(s.media.Streams) == 0 {
 		return
 	}
-	d, err := reader.StreamDecision(ctx, access, id)
-	if err != nil {
-		return
+	paths, _ := s.plan["paths"].([]object)
+	path := selectedPlaybackPath(s.plan, paths)
+	original := s.client.ImageSubtitleWindowFormats != nil && s.client.usesEmbeddedSubtitles(path)
+	d := frontend.Decision{AudioCopy: true, AudioStream: -1}
+	if original {
+		// The broker has no encoder decision when it serves the original file.
+		if track, ok := s.plan["selectedAudioTrackId"].(string); ok {
+			d.AudioStream, _ = strconv.Atoi(track)
+		}
+	} else {
+		reader, ok := i.host.Sessions.(frontend.StreamDecisionReader)
+		if !ok {
+			return
+		}
+		var err error
+		d, err = reader.StreamDecision(ctx, access, id)
+		if err != nil {
+			return
+		}
 	}
 	selected := -1
 	if track, ok := s.plan["selectedSubtitleTrackId"].(string); ok {
 		selected, _ = strconv.Atoi(track)
 	}
-	audio, subs, selectedAudio, _ := i.playbackTracks(ctx, access, id, s.media, d, selected, false, s.subtitleFormats, s.canBurn)
+	audio, subs, selectedAudio, _ := i.playbackTracks(ctx, access, id, s.media, d, selected, original, s.client, s.canBurn)
 	s.plan["audioTracks"], s.plan["subtitleTracks"] = audio, subs
 	if selectedAudio != "" {
 		s.plan["selectedAudioTrackId"] = selectedAudio
 	}
-	path := selectedPlaybackPath(s.plan, s.plan["paths"].([]object))
+	if original {
+		return
+	}
 	kind := "remux"
 	// A quality rung is always re-encoded, whatever the session's main
 	// decision is.

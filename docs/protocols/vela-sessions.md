@@ -191,10 +191,22 @@ Jellyfin and Emby clients can request this master with
 
 ## Bitmap subtitle windows
 
-Declare `pgs` for Blu-ray bitmap subtitles and `vobsub` or `dvdsub` for DVD
-bitmap subtitles in `client.subtitleFormats`. The canonical delivery formats
-are `pgs` and `vobsub`. Clients without the corresponding declaration retain
-the usual burn-in option. DVB subtitles keep their existing delivery.
+The optional `client.imageSubtitleWindowFormats` field is an array of
+`"pgs"` (Blu-ray bitmap subtitles) and `"vobsub"` (DVD bitmap subtitles).
+Ether offers external subtitle windows only for formats in this array.
+For example, `{"client":{"imageSubtitleWindowFormats":["pgs"]}}` enables
+PGS windows. An empty array, `"imageSubtitleWindowFormats":[]`, disables
+both types of windows.
+
+Declare formats the player can render from inside the original file in
+`client.subtitleFormats`. For example, a client that declares `"pgs"` there
+and sends an empty window array can use the embedded PGS track on Direct Play.
+When Ether converts the stream, it burns the selected PGS track into the video
+if conversion and burn-in are allowed.
+
+If the window field is omitted, Ether uses `client.subtitleFormats` as before.
+The legacy declaration accepts `pgs` for PGS and `vobsub` or `dvdsub` for
+VobSub. DVB subtitles keep their existing delivery.
 
 A supported track is offered separately from the video with the same source
 track ID, language, forced flag and default flag. For example:

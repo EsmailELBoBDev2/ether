@@ -35,6 +35,10 @@ func ParseSegmentName(name string) (int, bool) { return transcode.ParseSegmentNa
 
 func ImageSubtitleWindowFormat(codec string) string { return core.ImageSubtitleWindowFormat(codec) }
 
+func SupportsEmbeddedImageSubtitle(track StreamInfo, formats []string) bool {
+	return core.SupportsEmbeddedImageSubtitle(track, formats)
+}
+
 func IsImageSubtitle(codec string) bool { return transcode.IsImageSubtitle(codec) }
 
 func IsTextSubtitle(codec string) bool { return transcode.IsTextSubtitle(codec) }

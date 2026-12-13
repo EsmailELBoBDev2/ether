@@ -7,6 +7,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/iso"
@@ -26,21 +27,46 @@ func ExpandDiscSource(ctx context.Context, raw core.MediaSource) (core.MediaSour
 		_ = raw.Close()
 		return nil, err
 	}
-	files, name := isoFeature(an, raw.Name())
-	if len(files) == 0 {
-		_ = raw.Close()
-		return nil, ErrNoPlayableFile
-	}
 	backing := &foreignDisc{source: raw}
 	backing.refs.Store(1)
+	defer backing.release()
 	d := &disc{p: &plan{name: raw.Name(), size: raw.Size()}, an: an}
-	feature, err := backing.feature(d, name, discFiles(0, files, an))
-	_ = backing.release()
+
+	var name string
+	var files []isoFile
+	var duration time.Duration
+	if an.Menus.Format == "dvd" {
+		image := newForeignDiscImage(op, d, backing)
+		var selection []discSelectionFile
+		name, selection, duration, err = image.dvdFeatureFiles(op)
+		if err != nil {
+			return nil, err
+		}
+		_, files = mapDiscSelection(selection)
+	} else {
+		var selected []iso.File
+		selected, name = isoFeature(an, raw.Name())
+		if len(selected) == 0 {
+			return nil, ErrNoPlayableFile
+		}
+		files = discFiles(0, selected, an)
+	}
+	feature, err := backing.feature(d, name, files)
 	if err != nil {
 		return nil, err
 	}
+	if duration > 0 {
+		return &foreignDVDFeature{foreignFeature: feature, duration: duration}, nil
+	}
 	return feature, nil
 }
+
+type foreignDVDFeature struct {
+	*foreignFeature
+	duration time.Duration
+}
+
+func (s *foreignDVDFeature) AuthoredDuration() time.Duration { return s.duration }
 
 // foreignDisc owns the provider reader independent of each feature/cell and
 // the navigation session. A playback preparation can end while the disc

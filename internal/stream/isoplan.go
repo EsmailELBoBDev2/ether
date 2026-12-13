@@ -2,8 +2,10 @@ package stream
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"math"
 	"path"
@@ -221,32 +223,57 @@ func (b *builder) discFeaturePlan(d *disc, group []*disc, name string, files []i
 // nested in an archive.
 func (b *builder) expandDVD(ctx context.Context, d *disc) (*plan, error) {
 	media := &discImage{ctx: ctx, e: b.e, rel: b.rel, d: d, files: indexDiscFiles(d.an.Files)}
-	ifo, err := dvd.LoadFiles(ctx, func(ctx context.Context, name string) (io.ReadCloser, error) {
-		return media.Open(ctx, name)
-	})
+	name, files, duration, err := media.dvdFeatureFiles(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("stream: reading DVD IFOs: %w", err)
-	}
-	feature, ok := dvd.ResolveMainFeature(ifo)
-	if !ok {
-		return nil, fmt.Errorf("%w: DVD has no authored main title", ErrNoPlayableFile)
-	}
-	var files []discSelectionFile
-	for i := range feature.Targets {
-		_, selected, err := media.dvdFiles(ctx, &feature.Targets[i])
-		if err != nil {
-			return nil, err
-		}
-		files = append(files, selected...)
+		return nil, err
 	}
 	group, mapped := mapDiscSelection(files)
-	p, err := b.isoPlan(group, fmt.Sprintf("dvd-title-%d.vob", feature.Title), mapped)
+	p, err := b.isoPlan(group, name, mapped)
 	if err != nil {
 		return nil, err
 	}
 	p.disc = d
-	p.authoredDuration = feature.Duration
+	p.authoredDuration = duration
 	return p, nil
+}
+
+// dvdFeatureFiles resolves and maps the same authored cells for posted and
+// backend images, using the same sector mapping as interactive playback.
+func (d *discImage) dvdFeatureFiles(ctx context.Context) (string, []discSelectionFile, time.Duration, error) {
+	ifo, err := dvd.LoadFiles(ctx, func(ctx context.Context, name string) (io.ReadCloser, error) {
+		return d.Open(ctx, name)
+	})
+	if ctx.Err() != nil {
+		return "", nil, 0, ctx.Err()
+	}
+	if err != nil && (d.d.folder != nil || (!errors.Is(err, fs.ErrNotExist) && !errors.Is(err, dvd.ErrInvalidIFO))) {
+		return "", nil, 0, fmt.Errorf("stream: reading DVD IFOs: %w", err)
+	}
+	feature, ok := dvd.ResolveMainFeature(ifo)
+	if !ok {
+		if d.d.folder == nil {
+			// Images with unavailable authored data can still play their
+			// largest contiguous title VOB set (or a standalone video).
+			files, name := isoFeature(d.d.an, d.d.p.name)
+			if len(files) > 0 {
+				selected := make([]discSelectionFile, 0, len(files))
+				for _, file := range discFiles(0, files, d.d.an) {
+					selected = append(selected, discSelectionFile{isoFile: file, plan: d.d.p})
+				}
+				return name, selected, 0, nil
+			}
+		}
+		return "", nil, 0, fmt.Errorf("%w: DVD has no authored main title", ErrNoPlayableFile)
+	}
+	var files []discSelectionFile
+	for i := range feature.Targets {
+		_, selected, err := d.dvdFiles(ctx, &feature.Targets[i])
+		if err != nil {
+			return "", nil, 0, err
+		}
+		files = append(files, selected...)
+	}
+	return fmt.Sprintf("dvd-title-%d.vob", feature.Title), files, feature.Duration, nil
 }
 
 // minDiscFeaturePercent is how large, as a percentage of the first disc's

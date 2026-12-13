@@ -260,6 +260,7 @@ func (s *Service) unexpiredGuideProgrammes(ctx context.Context, sourceID string,
 }
 
 type guidePreviewEntry struct {
+	generation int64
 	at         time.Time
 	programmes []Programme
 }
@@ -272,8 +273,11 @@ func (s *Service) previewProgrammes(ctx context.Context, c Channel, from, until 
 	if !s.sourceGuideFeatures(src).Remote || c.GuideID == "" {
 		return s.programmes(ctx, c, from, until)
 	}
-	var exists int
-	err = s.o.DB.QueryRowContext(ctx, `SELECT 1 FROM livetv_guide_channels WHERE source_id=? AND guide_id=?`, src.ID, c.GuideID).Scan(&exists)
+	// The epoch changes in the guide write transaction, including on
+	// other nodes and when consecutive refreshes share the same clock.
+	var generation int64
+	err = s.o.DB.QueryRowContext(ctx, `SELECT generation FROM livetv_channel_epoch WHERE id=1
+		AND EXISTS(SELECT 1 FROM livetv_guide_channels WHERE source_id=? AND guide_id=?)`, src.ID, c.GuideID).Scan(&generation)
 	if err != nil {
 		return nil, fmt.Errorf("unknown Plex guide channel")
 	}
@@ -286,7 +290,7 @@ func (s *Service) previewProgrammes(ctx context.Context, c Channel, from, until 
 	s.guidePreviewMu.Lock()
 	defer s.guidePreviewMu.Unlock()
 	entry, ok := s.guidePreview[key]
-	if !ok || time.Since(entry.at) > 10*time.Minute {
+	if !ok || entry.generation != generation || time.Since(entry.at) > 10*time.Minute {
 		budget := len(dates)
 		ps, e := s.guideGrids(ctx, c.GuideID, dates, &budget)
 		if e != nil {
@@ -295,7 +299,7 @@ func (s *Service) previewProgrammes(ctx context.Context, c Channel, from, until 
 		if s.guidePreview == nil || len(s.guidePreview) >= 1000 {
 			s.guidePreview = map[string]guidePreviewEntry{}
 		}
-		entry = guidePreviewEntry{at: time.Now(), programmes: ps}
+		entry = guidePreviewEntry{generation: generation, at: time.Now(), programmes: ps}
 		s.guidePreview[key] = entry
 	}
 	out := []Programme{}

@@ -6490,15 +6490,16 @@ type LiveEventAlert struct {
 
 ``````
 const (
-	ActionJobTotal         = 12 * time.Hour
-	ActionJobAttempts      = 1000000
-	ActionJobConcurrency   = 2
-	ResolverJobConcurrency = 4
-	actionJobMinDelay      = 100 * time.Millisecond
-	viewJobStepLimit       = time.Minute
-	jobErrorBodyLimit      = 300
-	jobHistoryLimit        = 16
-	jobLabelLimit          = 1024
+	ActionJobTotal               = 12 * time.Hour
+	ActionJobAttempts            = 1000000
+	ActionJobConcurrency         = 2
+	interactiveExpandConcurrency = 4
+	ResolverJobConcurrency       = 4
+	actionJobMinDelay            = 100 * time.Millisecond
+	viewJobStepLimit             = time.Minute
+	jobErrorBodyLimit            = 300
+	jobHistoryLimit              = 16
+	jobLabelLimit                = 1024
 )
 ``````
 
@@ -6555,13 +6556,14 @@ type ActionJobStatus struct {
 
 ``````
 type actionJob struct {
-	mu          sync.Mutex
-	status      ActionJobStatus
-	cancel      context.CancelFunc
-	done        chan struct{}
-	interactive atomic.Bool
-	viewDemand  atomic.Bool
-	promoted    chan struct{} // closed on the first foreground promotion
+	mu              sync.Mutex
+	status          ActionJobStatus
+	cancel          context.CancelFunc
+	done            chan struct{}
+	viewerExpansion bool // admitted using the viewer expansion pool
+	interactive     atomic.Bool
+	viewDemand      atomic.Bool
+	promoted        chan struct{} // closed on the first foreground promotion
 }
 ``````
 
@@ -6833,7 +6835,7 @@ func (m *Manager) UpdateHostJob(pluginID, dedupKey, state, code, outcome, errMsg
 
 ``````
 // ExpandJobRunner executes plugin calls and optional /ether/job/... continuations
-// inside an active lowered-priority background expansion job slot.
+// inside one admitted expansion.
 type ExpandJobRunner struct {
 	m        *Manager
 	pluginID string
@@ -6844,15 +6846,36 @@ type ExpandJobRunner struct {
 ## Source: internal/plugins/action_jobs.go#*ExpandJobRunner.Call
 
 ``````
-// Call invokes a plugin route and increments the job's attempt counter. A fill
-// always starts because a viewer opened that studio or person and is waiting
-// for it, so it does not yield to other streams the way speculative background
-// work does.
+// Call invokes a plugin route and increments the job's attempt counter.
 func (r *ExpandJobRunner) Call(ctx context.Context, req Request) (Response, error) {
 	r.job.mu.Lock()
 	r.job.status.Attempts++
 	r.job.mu.Unlock()
-	return r.m.Call(ctx, r.pluginID, req)
+	return r.call(ctx, req)
+}
+``````
+
+## Source: internal/plugins/action_jobs.go#*ExpandJobRunner.call
+
+``````
+func (r *ExpandJobRunner) call(ctx context.Context, req Request) (Response, error) {
+	req.Foreground = r.job.interactive.Load()
+	if req.Foreground {
+		return r.m.Call(wasm.WithViewerExpansion(ctx), r.pluginID, req)
+	}
+	type result struct {
+		response Response
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() {
+		runtime.LockOSThread()
+		lowerJobPriority()
+		response, err := r.m.Call(WithBackgroundCall(ctx), r.pluginID, req)
+		done <- result{response, err}
+	}()
+	out := <-done
+	return out.response, out.err
 }
 ``````
 
@@ -6899,7 +6922,7 @@ func (r *ExpandJobRunner) RunContinuation(ctx context.Context, jobPath string, i
 			payload["continuation"] = token
 		}
 		encoded, _ := json.Marshal(payload)
-		return r.m.Call(WithBackgroundCall(ctx), r.pluginID, Request{Method: "POST", Path: path, Body: encoded})
+		return r.call(ctx, Request{Method: "POST", Path: path, Body: encoded})
 	}, onStep, redact)
 }
 ``````
@@ -6934,48 +6957,121 @@ func (m *Manager) StartExpandJob(pluginID, routePath, dedupKey string, fn func(c
 }
 ``````
 
+## Source: internal/plugins/action_jobs.go#ExpandJobBusyError.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+
+
+## Source: internal/plugins/action_jobs.go#ExpandJobBusyError
+
+``````
+// ExpandJobBusyError reports a full expansion pool. Background callers can
+// retry once the plugin's job occupancy changes.
+type ExpandJobBusyError struct {
+	core.JobsBusyError
+	Retry <-chan struct{}
+}
+``````
+
+## Source: internal/plugins/action_jobs.go#*Manager.JoinExpandJob
+
+``````
+// JoinExpandJob reports a running expansion and promotes subsequent plugin
+// calls when a viewer opens a container that is already being expanded.
+func (m *Manager) JoinExpandJob(pluginID, dedupKey string, interactive bool) bool {
+	m.jobsMu.Lock()
+	defer m.jobsMu.Unlock()
+	return m.joinExpandJob(pluginID+"|expand|"+dedupKey, interactive)
+}
+``````
+
+## Source: internal/plugins/action_jobs.go#*Manager.joinExpandJob
+
+``````
+func (m *Manager) joinExpandJob(key string, interactive bool) bool {
+	if old, ok := m.jobs.Load(key); ok {
+		job := old.(*actionJob)
+		if job.snapshot().State == "running" {
+			if interactive {
+				job.interactive.Store(true)
+			}
+			return true
+		}
+	}
+	return false
+}
+``````
+
+## Source: internal/plugins/action_jobs.go#*Manager.signalExpandCapacity
+
+``````
+func (m *Manager) signalExpandCapacity(pluginID string) {
+	m.jobsMu.Lock()
+	defer m.jobsMu.Unlock()
+	if changed := m.expandCapacity[pluginID]; changed != nil {
+		delete(m.expandCapacity, pluginID)
+		close(changed)
+	}
+}
+``````
+
 ## Source: internal/plugins/action_jobs.go#*Manager.StartExpandJobPriority
 
 ``````
-// StartExpandJobPriority is StartExpandJob for an expansion a viewer is
-// waiting on (an artist page being opened): it may use one slot beyond the
-// background pool, so a viewer's open never waits behind background work.
-// afterFinish runs after the job's slot becomes available.
+// StartExpandJobPriority reserves independent capacity for viewer expansions.
+// Background expansions share the action pool and yield admission while a
+// viewer expansion is running. Both paths use the same container dedup key.
 func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, interactive bool, fn func(ctx context.Context, run *ExpandJobRunner) error, afterFinish func()) (bool, error) {
 	if m == nil {
 		return false, ErrUnavailable
 	}
-	key := pluginID + "|expand|" + dedupKey
+	expandPrefix := pluginID + "|expand|"
+	key := expandPrefix + dedupKey
 	m.jobsMu.Lock()
 	defer m.jobsMu.Unlock()
-	if old, ok := m.jobs.Load(key); ok && old.(*actionJob).snapshot().State == "running" {
+	if m.joinExpandJob(key, interactive) {
 		return false, nil
 	}
 	resolverPrefix := pluginID + "|resolver|"
 	hostPrefix := pluginID + "|host|"
-	activeAction := 0
+	var activeAction, activeViewer int
+	var viewerDemand bool
 	m.jobs.Range(func(k, v any) bool {
 		ks := k.(string)
-		if !strings.HasPrefix(ks, pluginID+"|") {
+		if !strings.HasPrefix(ks, pluginID+"|") || strings.HasPrefix(ks, resolverPrefix) || strings.HasPrefix(ks, hostPrefix) {
 			return true
 		}
-		s := v.(*actionJob).snapshot()
-		if s.Code == frontendPreparationWaitCode {
+		job := v.(*actionJob)
+		if job.snapshot().State != "running" {
 			return true
 		}
-		if s.State == "running" {
-			if !strings.HasPrefix(ks, resolverPrefix) && !strings.HasPrefix(ks, hostPrefix) {
-				activeAction++
-			}
+		if strings.HasPrefix(ks, expandPrefix) && job.interactive.Load() {
+			viewerDemand = true
+		}
+		if job.viewerExpansion {
+			activeViewer++
+		} else {
+			activeAction++
 		}
 		return true
 	})
-	limit := ActionJobConcurrency
-	if interactive {
-		limit++
+	if interactive && activeViewer >= interactiveExpandConcurrency {
+		return false, ErrJobsBusy
 	}
-	if activeAction >= limit {
-		return false, &core.JobsBusyError{Message: "Two background jobs are already running; wait for one to finish."}
+	if !interactive && (viewerDemand || activeAction >= ActionJobConcurrency) {
+		if m.expandCapacity == nil {
+			m.expandCapacity = make(map[string]chan struct{})
+		}
+		changed := m.expandCapacity[pluginID]
+		if changed == nil {
+			changed = make(chan struct{})
+			m.expandCapacity[pluginID] = changed
+		}
+		return false, &ExpandJobBusyError{
+			JobsBusyError: core.JobsBusyError{Message: "Container expansion is waiting for other jobs to finish."},
+			Retry:         changed,
+		}
 	}
 	m.pruneJobHistory(pluginID, key, routePath)
 	started := time.Now().UTC()
@@ -6989,8 +7085,9 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 	}
 	ctx, cancel := context.WithTimeout(parent, ceilings.deadline)
 	j := &actionJob{
-		cancel: cancel,
-		done:   make(chan struct{}),
+		viewerExpansion: interactive,
+		cancel:          cancel,
+		done:            make(chan struct{}),
 		status: ActionJobStatus{
 			Path:         routePath,
 			State:        "running",
@@ -6999,11 +7096,11 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 			AttemptLimit: ActionJobAttempts,
 		},
 	}
+	j.interactive.Store(interactive)
 	m.jobs.Store(key, j)
 	go func() {
 		defer done()
-		runtime.LockOSThread() // Do not unlock: this lowered-priority thread is discarded on return.
-		lowerJobPriority()
+		defer m.signalExpandCapacity(pluginID)
 		defer cancel()
 		defer close(j.done)
 		err := fn(ctx, &ExpandJobRunner{m: m, pluginID: pluginID, job: j})
@@ -7171,7 +7268,7 @@ func (m *Manager) startJob(pluginID string, body, initial json.RawMessage, suffi
 		if s.State == "running" {
 			if strings.HasPrefix(ks, resolverPrefix) {
 				activeResolver++
-			} else if !strings.HasPrefix(ks, hostPrefix) {
+			} else if !strings.HasPrefix(ks, hostPrefix) && !v.(*actionJob).viewerExpansion {
 				activeAction++
 			}
 		}
@@ -7218,6 +7315,9 @@ func (m *Manager) startJob(pluginID string, body, initial json.RawMessage, suffi
 	m.jobs.Store(key, j)
 	go func() {
 		defer done()
+		if !isResolver {
+			defer m.signalExpandCapacity(pluginID)
+		}
 		defer cancel()
 		defer close(j.done)
 		redact := func(s string) string {
@@ -10183,8 +10283,8 @@ type Request struct {
 	Upload      *FrontendUpload `json:"upload,omitempty"`
 	// Locale is the console locale for calls that return copy.
 	Locale string `json:"locale,omitempty"`
-	// Foreground marks an /ether/job/ call that a viewer is waiting on
-	// (playback resolution). It never yields to background throttling.
+	// Foreground marks an expansion or job call someone is waiting on.
+	// These calls skip background job throttling.
 	// Host-side only; never sent to the plugin.
 	Foreground bool `json:"-"`
 	// Deadline carries the effective per-call deadline computed by the manager
@@ -29692,6 +29792,7 @@ func validateSettings(raw json.RawMessage, add func(string, string)) {
 		return
 	}
 	lintSettingsNode(doc, "ether.settings", add)
+	lintSettingsVisibility(doc, "ether.settings", "fields", add)
 }
 ``````
 
@@ -29781,11 +29882,108 @@ func lintSettingsNode(node any, path string, add func(string, string)) {
 			}
 		}
 		for key, v := range n {
+			if key == "visibleWhen" && !strings.HasSuffix(path, ".properties") {
+				continue
+			}
 			lintSettingsNode(v, path+"."+key, add)
 		}
 	case []any:
 		for i, v := range n {
 			lintSettingsNode(v, fmt.Sprintf("%s[%d]", path, i), add)
+		}
+	}
+}
+``````
+
+## Source: internal/plugins/manifest.go#settingsFieldLocation.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+
+
+## Source: internal/plugins/manifest.go#settingsFieldLocation
+
+``````
+type settingsFieldLocation struct {
+	key, path string
+	field     map[string]any
+}
+``````
+
+## Source: internal/plugins/manifest.go#lintSettingsVisibility
+
+``````
+// Top-level sections share one set of values. Nested groups and individual
+// rows have their own values, so their conditions refer to siblings.
+func lintSettingsVisibility(doc map[string]any, path, fieldList string, add func(string, string)) {
+	var fields []settingsFieldLocation
+	appendFields := func(raw any, path string) {
+		list, _ := raw.([]any)
+		for i, entry := range list {
+			if field, ok := entry.(map[string]any); ok {
+				key, _ := firstString(field, "key", "name", "id", "field")
+				fields = append(fields, settingsFieldLocation{key, fmt.Sprintf("%s[%d]", path, i), field})
+			}
+		}
+	}
+	appendFields(doc[fieldList], path+"."+fieldList)
+	groups, _ := doc["groups"].([]any)
+	for i, entry := range groups {
+		if group, ok := entry.(map[string]any); ok {
+			appendFields(group["fields"], fmt.Sprintf("%s.groups[%d].fields", path, i))
+		}
+	}
+	properties, _ := doc["properties"].(map[string]any)
+	for key, entry := range properties {
+		if field, ok := entry.(map[string]any); ok {
+			fields = append(fields, settingsFieldLocation{key, path + ".properties." + key, field})
+		}
+	}
+
+	keys := make(map[string]bool, len(fields))
+	for _, field := range fields {
+		keys[field.key] = true
+	}
+	for _, location := range fields {
+		field := location.field
+		if condition, exists := field["visibleWhen"]; exists {
+			lintFieldVisibility(condition, location.path+".visibleWhen", location.key, keys, add)
+		}
+		switch field["kind"] {
+		case "group":
+			lintSettingsVisibility(field, location.path, "fields", add)
+		case "rows":
+			lintSettingsVisibility(field, location.path, "columns", add)
+		}
+	}
+}
+``````
+
+## Source: internal/plugins/manifest.go#lintFieldVisibility
+
+``````
+func lintFieldVisibility(raw any, path, fieldKey string, keys map[string]bool, add func(string, string)) {
+	condition, ok := raw.(map[string]any)
+	if !ok {
+		add(path, "must be an object")
+		return
+	}
+	key, _ := condition["key"].(string)
+	switch {
+	case key == "":
+		add(path+".key", "must name a setting field")
+	case key == fieldKey:
+		add(path+".key", "a setting field cannot depend on itself")
+	case !keys[key]:
+		add(path+".key", "unknown setting field "+strconv.Quote(key))
+	}
+	_, hasEquals := condition["equals"]
+	in, hasIn := condition["in"]
+	if hasEquals == hasIn {
+		add(path, "must specify exactly one of equals or in")
+	} else if hasIn {
+		if _, ok := in.([]any); !ok {
+			add(path+".in", "must be an array of values")
 		}
 	}
 }
@@ -29882,9 +30080,6 @@ func contributesUseT(c Contributes) bool {
 			check(a.Label)
 		}
 	}
-			if key == "visibleWhen" && !strings.HasSuffix(path, ".properties") {
-				continue
-			}
 	for _, a := range c.FrontendAdapters {
 		check(a.Label)
 	}
@@ -29895,100 +30090,6 @@ func contributesUseT(c Contributes) bool {
 		check(c.Setup.Intro)
 		check(c.Setup.Closing)
 		for _, s := range c.Setup.Steps {
-## Source: internal/plugins/manifest.go#settingsFieldLocation.fields.md
-
-| Field | Go type | Wire presence | Description |
-|---|---|---|---|
-
-
-## Source: internal/plugins/manifest.go#settingsFieldLocation
-
-``````
-type settingsFieldLocation struct {
-	key, path string
-	field     map[string]any
-}
-``````
-
-## Source: internal/plugins/manifest.go#lintSettingsVisibility
-
-``````
-// Top-level sections share one set of values. Nested groups and individual
-// rows have their own values, so their conditions refer to siblings.
-func lintSettingsVisibility(doc map[string]any, path, fieldList string, add func(string, string)) {
-	var fields []settingsFieldLocation
-	appendFields := func(raw any, path string) {
-		list, _ := raw.([]any)
-		for i, entry := range list {
-			if field, ok := entry.(map[string]any); ok {
-				key, _ := firstString(field, "key", "name", "id", "field")
-				fields = append(fields, settingsFieldLocation{key, fmt.Sprintf("%s[%d]", path, i), field})
-			}
-		}
-	}
-	appendFields(doc[fieldList], path+"."+fieldList)
-	groups, _ := doc["groups"].([]any)
-	for i, entry := range groups {
-		if group, ok := entry.(map[string]any); ok {
-			appendFields(group["fields"], fmt.Sprintf("%s.groups[%d].fields", path, i))
-		}
-	}
-	properties, _ := doc["properties"].(map[string]any)
-	for key, entry := range properties {
-		if field, ok := entry.(map[string]any); ok {
-			fields = append(fields, settingsFieldLocation{key, path + ".properties." + key, field})
-		}
-	}
-
-	keys := make(map[string]bool, len(fields))
-	for _, field := range fields {
-		keys[field.key] = true
-	}
-	for _, location := range fields {
-		field := location.field
-		if condition, exists := field["visibleWhen"]; exists {
-			lintFieldVisibility(condition, location.path+".visibleWhen", location.key, keys, add)
-		}
-		switch field["kind"] {
-		case "group":
-			lintSettingsVisibility(field, location.path, "fields", add)
-		case "rows":
-			lintSettingsVisibility(field, location.path, "columns", add)
-		}
-	}
-}
-``````
-
-## Source: internal/plugins/manifest.go#lintFieldVisibility
-
-``````
-func lintFieldVisibility(raw any, path, fieldKey string, keys map[string]bool, add func(string, string)) {
-	condition, ok := raw.(map[string]any)
-	if !ok {
-		add(path, "must be an object")
-		return
-	}
-	key, _ := condition["key"].(string)
-	switch {
-	case key == "":
-		add(path+".key", "must name a setting field")
-	case key == fieldKey:
-		add(path+".key", "a setting field cannot depend on itself")
-	case !keys[key]:
-		add(path+".key", "unknown setting field "+strconv.Quote(key))
-	}
-	_, hasEquals := condition["equals"]
-	in, hasIn := condition["in"]
-	if hasEquals == hasIn {
-		add(path, "must specify exactly one of equals or in")
-	} else if hasIn {
-		if _, ok := in.([]any); !ok {
-			add(path+".in", "must be an array of values")
-		}
-	}
-}
-``````
-
 			check(s.Label)
 			check(s.Hint)
 		}
@@ -40035,8 +40136,8 @@ type Request struct {
 	BodyBase64  string          `json:"bodyBase64,omitempty"`
 	ContentType string          `json:"contentType,omitempty"`
 	Upload      *FrontendUpload `json:"upload,omitempty"`
-	// Foreground keeps an /ether/job/ call off the background throttle
-	// because a viewer is waiting on it. Host-side only.
+	// Foreground marks calls someone is waiting on, including expansion
+	// steps and job continuations. Host-side only.
 	Foreground bool `json:"-"`
 	// Deadline optionally overrides the call deadline for this invocation
 	// (e.g. a live per-plugin override, or an opted-in AI search route).
@@ -40258,6 +40359,28 @@ type backgroundCallKey struct{}
 
 ``````
 type callPathKey struct{}
+``````
+
+## Source: internal/plugins/wasm/wasm.go#viewerExpansionKey.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+
+
+## Source: internal/plugins/wasm/wasm.go#viewerExpansionKey
+
+``````
+type viewerExpansionKey struct{}
+``````
+
+## Source: internal/plugins/wasm/wasm.go#WithViewerExpansion
+
+``````
+// WithViewerExpansion keeps a viewer's expansion steps in the interactive
+// runtime capacity, including steps served through a job continuation.
+func WithViewerExpansion(ctx context.Context) context.Context {
+	return context.WithValue(ctx, viewerExpansionKey{}, true)
+}
 ``````
 
 ## Source: internal/plugins/wasm/wasm.go#WithBackgroundCall
@@ -41878,6 +42001,10 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 
 	isResolve := ResolvePoolPath(req.Path)
 	background := strings.HasPrefix(req.Path, "/ether/job/") && !req.Foreground
+	route, _, _ := strings.Cut(req.Path, "?")
+	backgroundExpand := IsBackgroundCall(ctx) && strings.HasPrefix(route, "/ether/v1/kinds/") && strings.HasSuffix(route, "/expand")
+	viewerExpansion := ctx.Value(viewerExpansionKey{}) == true
+	backgroundLane := (BackgroundPoolPath(req.Path) && !viewerExpansion) || backgroundExpand
 
 	var (
 		callCtx context.Context
@@ -41943,7 +42070,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 		// Strict semaphore order (jobSlots -> nonResolveSlots, or sharedWorkSlots -> svc)
 		// with LIFO defer release guarantees putLease returns the instance before
 		// freeing lane slots and prevents deadlocks.
-		if BackgroundPoolPath(req.Path) && p.jobSlots != nil {
+		if backgroundLane && p.jobSlots != nil {
 			if laneErr := p.acquireLane(callCtx, p.jobSlots, hintSearch); laneErr != nil {
 				out.Status = laneErr.Status
 				return Response{}, out, laneErr
@@ -41957,7 +42084,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 			}
 			defer func() { <-p.nonResolveSlots }()
 		}
-		if p.sharedWorkSlots != nil && (BackgroundPoolPath(req.Path) || FrontendAdapterPath(req.Path)) {
+		if p.sharedWorkSlots != nil && (backgroundLane || FrontendAdapterPath(req.Path)) {
 			if laneErr := p.acquireLane(callCtx, p.sharedWorkSlots, hintSearch); laneErr != nil {
 				out.Status = laneErr.Status
 				return Response{}, out, laneErr
@@ -41972,7 +42099,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 			start:          start,
 			last:           start,
 			background:     background,
-			backgroundPool: BackgroundPoolPath(req.Path) && !req.Foreground,
+			backgroundPool: backgroundLane && !req.Foreground,
 			units:          BaseCallUnits,
 			logger:         p.eng.logger,
 			pluginID:       p.id,
@@ -46082,6 +46209,17 @@ share one allowance from the first request. For other setting names, put
 `shareConnectionsSetting` on the address field with the connection setting's
 key. See [playable sources](../docs/plugin-kinds.md).
 
+## Conditional settings
+
+Add `"visibleWhen": {"key": "useProxy", "equals": true}` to a field to show it
+when the `useProxy` setting is on. Use `"in": ["http", "https"]` in place of
+`"equals"` to match any listed value. Match the JSON value and its type.
+Top-level sections can refer to each other's fields. Within a nested group or
+repeated row, use a sibling key. A field cannot refer to itself.
+The settings drawer and guided setup update as the owner edits the form.
+Hidden fields keep their values and follow the same validation rules, so leave
+them optional if your plugin only requires them in some modes.
+
 ## Capability → routes → host services
 
 | Capability | Plugin surface | Host services commonly needed |
@@ -46209,17 +46347,6 @@ with a non-empty query), and frontend adapter search routes
 (`/ether/v1/frontend/{key}/…`, matching `frontendAdapters[].searchPaths` or
 conventional `/search`, `/search2`, `/search3` subpaths when `searchPaths` is
 omitted). Pass `searchQuery` on adapter endpoints that do not carry a query in
-## Conditional settings
-
-Add `"visibleWhen": {"key": "useProxy", "equals": true}` to a field to show it
-when the `useProxy` setting is on. Use `"in": ["http", "https"]` in place of
-`"equals"` to match any listed value. Match the JSON value and its type.
-Top-level sections can refer to each other's fields. Within a nested group or
-repeated row, use a sibling key. A field cannot refer to itself.
-The settings drawer and guided setup update as the owner edits the form.
-Hidden fields keep their values and follow the same validation rules, so leave
-them optional if your plugin only requires them in some modes.
-
 the URL (such as GraphQL POST routes); remote SDKs forward `X-Ether-Viewer-Token`
 automatically so the host enforces the active route and live grant.
 
@@ -71332,6 +71459,7 @@ type SettingsGroup struct {
 | `min` | `*float64` | may be omitted (see validation for conditions) |  |
 | `max` | `*float64` | may be omitted (see validation for conditions) |  |
 | `placeholder` | `string` | may be omitted (see validation for conditions) |  |
+| `visibleWhen` | `*SettingVisibility` | may be omitted (see validation for conditions) |  |
 | `lines` | `int` | may be omitted (see validation for conditions) | Lines is a textarea's visible height; Code makes it monospaced. |
 | `code` | `bool` | may be omitted (see validation for conditions) |  |
 | `columns` | `[]SettingField` | may be omitted (see validation for conditions) | Columns are the fields of each row of a rows field, whose value is a list of objects keyed by column. |
@@ -71362,6 +71490,28 @@ type SettingField struct {
 	// a list of objects keyed by column.
 	Columns  []SettingField `json:"columns,omitempty"`
 	AddLabel string         `json:"addLabel,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#SettingVisibility.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `key` | `string` | emitted (validation may require a value) |  |
+| `equals` | `any` | may be omitted (see validation for conditions) |  |
+| `in` | `*[]any` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#SettingVisibility
+
+``````
+// SettingVisibility shows a field when another setting matches Equals or an
+// entry in In. Set exactly one comparator. Use json.RawMessage("null") to
+// compare against an explicit JSON null.
+type SettingVisibility struct {
+	Key    string `json:"key"`
+	Equals any    `json:"equals,omitempty"`
+	In     *[]any `json:"in,omitempty"`
 }
 ``````
 
@@ -71460,7 +71610,6 @@ type ContentIntegrationRole string
 ## Source: sdk/go/types.go#ContentIntegrationCatalog
 
 ``````
-| `visibleWhen` | `*SettingVisibility` | may be omitted (see validation for conditions) |  |
 const (
 	ContentIntegrationCatalog    ContentIntegrationRole = "catalog"
 	ContentIntegrationEnrichment ContentIntegrationRole = "enrichment"
@@ -71493,28 +71642,6 @@ const (
 type ContentIntegrationMeta struct {
 	Key            string                 `json:"key"`
 	Role           ContentIntegrationRole `json:"role"`
-## Source: sdk/go/types.go#SettingVisibility.fields.md
-
-| Field | Go type | Wire presence | Description |
-|---|---|---|---|
-| `key` | `string` | emitted (validation may require a value) |  |
-| `equals` | `any` | may be omitted (see validation for conditions) |  |
-| `in` | `*[]any` | may be omitted (see validation for conditions) |  |
-
-
-## Source: sdk/go/types.go#SettingVisibility
-
-``````
-// SettingVisibility shows a field when another setting matches Equals or an
-// entry in In. Set exactly one comparator. Use json.RawMessage("null") to
-// compare against an explicit JSON null.
-type SettingVisibility struct {
-	Key    string `json:"key"`
-	Equals any    `json:"equals,omitempty"`
-	In     *[]any `json:"in,omitempty"`
-}
-``````
-
 	Label          string                 `json:"label"`
 	Description    string                 `json:"description"`
 	MediaKinds     []string               `json:"mediaKinds"`
@@ -86033,6 +86160,7 @@ export function lintSettingsSchema(
       }
     }
     for (const [k, v] of Object.entries(obj)) {
+      if (k === "visibleWhen" && !path.endsWith(".properties")) continue;
       walk(v, `${path}.${k}`);
     }
   };
@@ -86160,7 +86288,6 @@ export interface TemplateOptions {
   id: string;
   name: string;
   version?: string;
-      if (k === "visibleWhen" && !path.endsWith(".properties")) continue;
   summary?: string;
   description?: string;
 }
@@ -86787,6 +86914,11 @@ export interface FieldOption {
   hint?: string;
 }
 
+/** Show a field when another setting matches one of the specified values. */
+export type SettingVisibility = { key: string } & (
+  { equals: unknown; in?: never } | { in: unknown[]; equals?: never }
+);
+
 export interface SettingField {
   key: string;
   kind: SettingFieldKind;
@@ -86794,6 +86926,7 @@ export interface SettingField {
   hint?: string;
   required?: boolean;
   default?: unknown;
+  visibleWhen?: SettingVisibility;
   options?: FieldOption[];
   fields?: SettingField[];
   min?: number;
@@ -86914,11 +87047,6 @@ export interface RankingStepMeta {
   key: string;
   label: string;
   hint?: string;
-/** Show a field when another setting matches one of the specified values. */
-export type SettingVisibility = { key: string } & (
-  { equals: unknown; in?: never } | { in: unknown[]; equals?: never }
-);
-
   editor?: unknown;
   budget?: unknown;
 }
@@ -86926,7 +87054,6 @@ export type SettingVisibility = { key: string } & (
 export interface RuleConditionMeta {
   key: string;
   label: string;
-  visibleWhen?: SettingVisibility;
   operators?: string[];
   editor?: unknown;
 }

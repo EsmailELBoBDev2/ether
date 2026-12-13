@@ -129,7 +129,8 @@ func parseName(name string) core.ReleaseInfo {
 	// Spanish and Portuguese groups write "T07E09" (Temporada 7, episode 9)
 	// for "S07E09".
 	raw = reTemporadaSE.ReplaceAllString(raw, "${1}S${2}E${3}")
-	stem, group, container := parseGroup(raw)
+	stem, explicitEdition := splitEditionTag(raw)
+	stem, group, container := parseGroup(stem)
 	info.Group = group
 	info.Container = container
 
@@ -228,7 +229,6 @@ func parseName(name string) core.ReleaseInfo {
 	if strings.Contains(upper, "DOLBY VISION") || strings.Contains(upper, " DOLBYVISION ") || strings.Contains(upper, " DOVI ") || strings.Contains(upper, " DV ") || strings.Contains(upper, " DV-") || strings.HasSuffix(strings.TrimSpace(upper), " DV") {
 		info.DolbyVision = true
 	}
-	info.Edition = ParseEdition(name)
 	info.HardSubbed = HardSubbed(name)
 	info.Proper = strings.Contains(upper, " PROPER ") || strings.Contains(upper, " REAL PROPER ")
 	info.Repack = strings.Contains(upper, " REPACK ") || strings.Contains(upper, " RERIP ")
@@ -290,11 +290,13 @@ func parseName(name string) core.ReleaseInfo {
 	if len(info.SubtitleLanguages) > 0 {
 		info.Subbed = true
 	}
-	info.Title = extractTitle(spaced, yearAt, markerAt, airAt, metaAt, floor, &info)
+	title, titleEnd := extractTitle(spaced, yearAt, markerAt, airAt, metaAt, floor, &info)
+	info.Title = title
+	info.Edition = resolveEdition(explicitEdition, spaced[titleEnd:], true)
 	if layout, title := stereoName(normStem, spaced, yearAt, markerAt, airAt, metaAt); layout != "" {
 		info.Stereo3D = layout
 		if title != "" {
-			info.Title = extractTitle(title, -1, -1, -1, -1, -1, &info)
+			info.Title, _ = extractTitle(title, -1, -1, -1, -1, -1, &info)
 		}
 	}
 	return info
@@ -1623,7 +1625,7 @@ var titleWordKeywords = map[string]bool{
 	"SUBBED": true, "DUBBED": true, "CAM": true, "WEB": true, "PAL": true,
 }
 
-func extractTitle(spaced string, yearAt, markerAt, airAt, metaAt, floor int, info *core.ReleaseInfo) string {
+func extractTitle(spaced string, yearAt, markerAt, airAt, metaAt, floor int, info *core.ReleaseInfo) (string, int) {
 	cut := len(spaced)
 	consider := func(idx int) {
 		if idx > 0 && idx < cut {
@@ -1665,7 +1667,7 @@ func extractTitle(spaced string, yearAt, markerAt, airAt, metaAt, floor int, inf
 		fields = fields[1:]
 	}
 	title = strings.Trim(strings.Join(fields, " "), " -/")
-	return title
+	return title, cut
 }
 
 // SeriesYearMatches distinguishes same-named series and reboots. A year

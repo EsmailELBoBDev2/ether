@@ -291,9 +291,6 @@ func parseStem(stem, folderTitle string, folderYear, folderSeason int) parsedNam
 	p := parsedName{Season: -1}
 	raw := stripTags(stem)
 
-	// Edition: {edition-…} tag first, then releaseparse's name rules.
-	p.Edition = parseEditionTag(stem)
-
 	// Fansub group prefix marks anime style.
 	work := raw
 	if reFansubGroup.MatchString(work) {
@@ -301,13 +298,8 @@ func parseStem(stem, folderTitle string, folderYear, folderSeason int) parsedNam
 		work = reFansubGroup.ReplaceAllString(work, "")
 	}
 
-	info := releaseparse.Parse(raw)
-	if p.Edition == "" {
-		p.Edition = releaseparse.ParseEdition(raw)
-		if p.Edition == "" {
-			p.Edition = info.Edition
-		}
-	}
+	info := releaseparse.Parse(stripIDTags(stem))
+	p.Edition = info.Edition
 	p.Height = info.Height
 
 	season, episodes, airDate, before, hasMarker := parseEpisodeMarker(work, folderSeason)

@@ -72,6 +72,8 @@ func (s *Service) StoreUpload(title *core.Title, filename, format, language stri
 		fileID = 1
 	}
 	id := cacheID(title, lang, fileID)
+	s.pickMu.Lock()
+	defer s.pickMu.Unlock()
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return core.StreamInfo{}, err
 	}
@@ -97,10 +99,7 @@ func (s *Service) StoreUpload(title *core.Title, filename, format, language stri
 	if err != nil {
 		return core.StreamInfo{}, err
 	}
-	s.pickMu.Lock()
-	err = s.writeIndexFile(p, b)
-	s.pickMu.Unlock()
-	if err != nil {
+	if err := s.writeIndexFile(p, b); err != nil {
 		return core.StreamInfo{}, err
 	}
 	return sidecarStream(0, lang, sel), nil

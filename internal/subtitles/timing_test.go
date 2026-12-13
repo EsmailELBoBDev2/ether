@@ -94,7 +94,7 @@ func TestCorrectAppliesCachedFit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.dir, id+".srt"), raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.storeCorrection(id, "rel-a", correction{
+	s.storeCorrection(id, SourceKey("rel-a"), correction{
 		Offset: -1500 * time.Millisecond, Rate: 1, Applied: true, Measured: true, At: s.now().UTC(),
 	})
 	r, _, err := s.OpenFormatFrom(id, "srt", "rel-a")
@@ -167,7 +167,7 @@ func TestSourceKeyNeverPutsURLsInPaths(t *testing.T) {
 	if SourceKey("") != "" {
 		t.Fatal("empty")
 	}
-	if SourceKey("local:abc") != "local_abc" {
+	if !strings.HasPrefix(SourceKey("local:abc"), "v2@") {
 		t.Fatalf("local: %q", SourceKey("local:abc"))
 	}
 	u := "http://127.0.0.1:32400/src/sess/tok"

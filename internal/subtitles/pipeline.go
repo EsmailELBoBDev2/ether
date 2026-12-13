@@ -232,6 +232,9 @@ func (s *Service) handleManualAdjust(w http.ResponseWriter, r *http.Request) {
 		Rate:   rate, Applied: body.Apply, Manual: true, Measured: false, Method: "manual",
 		Confidence: 1, Inliers: 1, At: s.now().UTC(),
 	}
+	// Keep deletion from removing this track between reading it and saving its timing.
+	s.correctionMu.Lock()
+	defer s.correctionMu.Unlock()
 	cues, err := s.cuesByCachedID(id)
 	if errors.Is(err, core.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
 		writeSubtitleTimingError(w, http.StatusNotFound, "subtitle_not_found", "Subtitles not found.")
@@ -265,7 +268,13 @@ func (s *Service) handleManualAdjust(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"warning": "empty"})
 		return
 	}
-	if err := s.saveCorrection(id, manualSource, c, shifted); err != nil {
+	resultID := id
+	if c.Applied {
+		err = s.saveCorrection(id, manualSource, c, shifted)
+	} else {
+		resultID, err = s.renderCorrectedCopy(id, shifted)
+	}
+	if err != nil {
 		s.log.Warn("could not save subtitle timing", "id", id, "error", err)
 		writeSubtitleTimingError(w, http.StatusInternalServerError, "subtitle_timing_save", "Could not save the subtitle timing.")
 		return
@@ -281,7 +290,7 @@ func (s *Service) handleManualAdjust(w http.ResponseWriter, r *http.Request) {
 		)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"externalUrl": URLPrefix + id})
+	_ = json.NewEncoder(w).Encode(map[string]string{"externalUrl": URLPrefix + resultID})
 }
 
 func writeSubtitleTimingError(w http.ResponseWriter, status int, code, message string) {

@@ -72,6 +72,10 @@ func uriPath(uri string) (string, error) {
 // expandKey expands containers (show, season, collection, playlist) into
 // playable items.
 func (s *Server) expandKey(ctx context.Context, pr *Request, k frontend.RatingKey) ([]frontend.RatingKey, error) {
+	return s.expandKeyForQueue(ctx, pr, k, nil)
+}
+
+func (s *Server) expandKeyForQueue(ctx context.Context, pr *Request, k frontend.RatingKey, start *frontend.RatingKey) ([]frontend.RatingKey, error) {
 	if k.Kind() == frontend.KindPlaylist {
 		pl, err := s.playlist(ctx, pr.User, k)
 		if err != nil {
@@ -106,6 +110,9 @@ func (s *Server) expandKey(ctx context.Context, pr *Request, k frontend.RatingKe
 		if err != nil {
 			return nil, err
 		}
+		if start != nil && s.isTVShow(ctx, t) {
+			titles = s.filterShowQueue(ctx, pr, titles, *start)
+		}
 		out := make([]frontend.RatingKey, 0, len(titles))
 		for _, title := range titles {
 			if title.Type == frontend.TypeShow || title.Type == frontend.TypeSeason {
@@ -123,7 +130,11 @@ func (s *Server) expandKey(ctx context.Context, pr *Request, k frontend.RatingKe
 	selection := s.exp().NewPlaylistSelection(frontend.PlaylistSelectionOptions{Playlists: s.playlists(), Collections: s.collections(), Visibility: s.visibilityCtx(ctx), Children: func(ctx context.Context, key frontend.RatingKey) ([]frontend.Title, error) {
 		return s.metadataChildren(ctx, pr, key)
 	}, Grandchildren: func(ctx context.Context, key frontend.RatingKey) ([]frontend.Title, error) {
-		return s.metadataGrandchildren(ctx, pr, key)
+		titles, err := s.metadataGrandchildren(ctx, pr, key)
+		if err == nil && start != nil && key.Kind() == frontend.KindShow {
+			titles = s.filterShowQueue(ctx, pr, titles, *start)
+		}
+		return titles, err
 	}})
 	if k.Kind() == frontend.KindShow || k.Kind() == frontend.KindSeason {
 		ctx = s.exp().NoProviderWait(ctx)
@@ -287,6 +298,12 @@ func (s *Server) resolveURI(ctx context.Context, pr *Request, uri string) ([]fro
 // expandURI turns a content URI into playable rating keys before play-queue
 // windowing or playlist capping.
 func (s *Server) expandURI(ctx context.Context, pr *Request, uri string) ([]frontend.RatingKey, error) {
+	return s.expandURIWith(ctx, pr, uri, func(ctx context.Context, k frontend.RatingKey) ([]frontend.RatingKey, error) {
+		return s.expandKey(ctx, pr, k)
+	})
+}
+
+func (s *Server) expandURIWith(ctx context.Context, pr *Request, uri string, expand func(context.Context, frontend.RatingKey) ([]frontend.RatingKey, error)) ([]frontend.RatingKey, error) {
 	p, err := uriPath(uri)
 	if err != nil {
 		return nil, err
@@ -321,7 +338,7 @@ func (s *Server) expandURI(ctx context.Context, pr *Request, uri string) ([]fron
 			if err != nil {
 				continue
 			}
-			sub, err := s.expandKey(noExpandCtx, pr, k)
+			sub, err := expand(noExpandCtx, k)
 			if err == nil {
 				out = append(out, sub...)
 			}
@@ -354,7 +371,7 @@ func (s *Server) expandURI(ctx context.Context, pr *Request, uri string) ([]fron
 					return nil, frontend.ErrNotFound
 				}
 			}
-			sub, err := s.expandKey(expandCtx, pr, k)
+			sub, err := expand(expandCtx, k)
 			if err != nil {
 				return nil, err
 			}
@@ -370,7 +387,7 @@ func (s *Server) expandURI(ctx context.Context, pr *Request, uri string) ([]fron
 		if err != nil {
 			return nil, err
 		}
-		return s.expandKey(ctx, pr, k)
+		return expand(ctx, k)
 	case rePlaylistPath.MatchString(path):
 		m := rePlaylistPath.FindStringSubmatch(path)
 		k, err := frontend.ParseRatingKey(m[1])
@@ -387,7 +404,7 @@ func (s *Server) expandURI(ctx context.Context, pr *Request, uri string) ([]fron
 		if k.Kind() != frontend.KindPlaylist {
 			return nil, frontend.ErrNotFound
 		}
-		return s.expandKey(ctx, pr, k)
+		return expand(ctx, k)
 	case reSectionPath.MatchString(path):
 		m := reSectionPath.FindStringSubmatch(path)
 		id, _ := strconv.Atoi(m[1])
@@ -427,7 +444,7 @@ func (s *Server) expandURI(ctx context.Context, pr *Request, uri string) ([]fron
 					continue
 				}
 				if t.Type == frontend.TypeShow || t.Type == frontend.TypeSeason {
-					sub, err := s.expandKey(noExpandCtx, pr, t.Key)
+					sub, err := expand(noExpandCtx, t.Key)
 					if err == nil {
 						out = append(out, sub...)
 					}
@@ -473,7 +490,7 @@ func (s *Server) expandURI(ctx context.Context, pr *Request, uri string) ([]fron
 		}
 		var out []frontend.RatingKey
 		for _, t := range items {
-			sub, err := s.expandKey(ctx, pr, t.Key)
+			sub, err := expand(ctx, t.Key)
 			if err == nil {
 				out = append(out, sub...)
 			}

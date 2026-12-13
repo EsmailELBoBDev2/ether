@@ -733,6 +733,11 @@ func (s *Service) Get(ctx context.Context, id string) (*Problem, error) {
 	}
 	sp := displayedSpec(r)
 	summary := problemSummary(r)
+	if r.Type == TypePlaybackNeverStarted && r.Facts["otherCopiesTried"] != "true" {
+		sp.alreadyDone = slices.DeleteFunc(slices.Clone(sp.alreadyDone), func(tp template) bool {
+			return tp.key == triedOtherCopies.key
+		})
+	}
 	p := &Problem{
 		Summary: r.summary(), SummaryText: summary.english, SummaryKey: summary.key, SummaryParams: summary.params,
 		AlreadyDone: alreadyDoneFor(sp), Fixes: s.fixesFor(r), Timeline: tl, Error: r.Facts[factRawError], Related: related,

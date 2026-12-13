@@ -2181,11 +2181,12 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			return nil, failed(fmt.Errorf("%q: %w", t.Title, langErr))
 		}
 		exhausted = !rescueSkipped && rescueTried
-		trace.Err = "no acceptable candidates"
 		if ctx.Err() != nil {
 			return nil, failed(ctx.Err())
 		}
-		return nil, failed(&core.NoProfileReleaseError{Profile: profile.Name})
+		err := emptyCandidateError(profile.Name, results, trace.Candidates)
+		trace.Err = err.Error()
+		return nil, failed(err)
 	}
 
 	if req.Prefer == "" && pin == nil {

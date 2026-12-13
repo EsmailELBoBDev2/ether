@@ -144,6 +144,12 @@ export function normalizeProblem(p: Problem): Problem {
   };
 }
 
+const NO_COPY_FOUND = "No copy was found";
+
+export function problemReason(reason: string): string {
+  return reason === NO_COPY_FOUND ? t("No copy was found") : reason;
+}
+
 /** Problem copy in the active language; the server's English when the key is unknown. */
 export function problemText(
   key: string | undefined,
@@ -151,7 +157,10 @@ export function problemText(
   english: string,
 ): string {
   if (!key || !Object.hasOwn(PROBLEM_TEXT, key)) return english;
-  return PROBLEM_TEXT[key]!(params ?? {});
+  const reason = params?.reason;
+  return PROBLEM_TEXT[key]!(
+    typeof reason === "string" ? { ...params, reason: problemReason(reason) } : (params ?? {}),
+  );
 }
 
 export const problemHeadline = (p: ProblemSummary) =>

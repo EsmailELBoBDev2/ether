@@ -14,7 +14,7 @@ const SeriesNextUpLimit = 1000
 
 // SeriesNextUpQuery is the bounded children request for one series' episodes.
 func SeriesNextUpQuery() ItemQuery {
-	return ItemQuery{Recursive: true, Types: []MediaType{core.TypeEpisode}, Limit: SeriesNextUpLimit}
+	return ItemQuery{Recursive: true, Types: []MediaType{core.TypeEpisode}, Limit: SeriesNextUpLimit, RegularEpisodesOnly: true}
 }
 
 // SeriesNextUp selects that series' next regular episode. Specials are skipped.
@@ -25,12 +25,21 @@ func SeriesNextUp(eps []Title, st map[RatingKey]WatchStatus, series RatingKey, r
 	return SelectNextEpisode(regularSeriesEpisodes(eps, series), st, resumable, unavailable)
 }
 
+// IsTVEpisode distinguishes TV episodes from plugin items projected as episodes.
+func IsTVEpisode(t *Title) bool {
+	return t != nil && t.Type == TypeEpisode && (!t.Key.IsPluginKey() ||
+		(t.Key.IsPluginItemKey() && t.MediaClass == MediaClassVideo && t.MediaRole == MediaRoleEpisode))
+}
+
 // SelectNextEpisode selects from episodes in the viewer's order. It resumes
 // the most recently viewed unfinished episode, or starts after the most
 // recently completed one.
 func SelectNextEpisode(eps []Title, st map[RatingKey]WatchStatus, resumable bool, unavailable func(*Title) bool) *Title {
 	lastWatched, resume := -1, -1
 	for i, e := range eps {
+		if e.Season == 0 && IsTVEpisode(&e) {
+			continue
+		}
 		ws := st[e.Key]
 		if ws.ContinueFinished() {
 			if lastWatched < 0 || !ws.LastViewedAt.Before(st[eps[lastWatched].Key].LastViewedAt) {
@@ -105,6 +114,9 @@ func loadSeriesNextUp(ctx context.Context, exp Experience, viewer *Viewer, devic
 	if !handled {
 		return next, nil
 	}
+	if successor != nil && successor.Type == TypeEpisode && successor.Season == 0 {
+		return next, nil
+	}
 	if successor == nil || successor.Type != TypeMovie {
 		return successor, nil
 	}
@@ -115,6 +127,9 @@ func loadSeriesNextUp(ctx context.Context, exp Experience, viewer *Viewer, devic
 	film := filmState[successor.Key]
 	if film.ContinueFinished() && !film.LastViewedAt.Before(state[last].LastViewedAt) {
 		following, _ := WatchOrderNext(ctx, exp, viewer, successor.Key, mixed)
+		if following != nil && following.Type == TypeEpisode && following.Season == 0 {
+			return next, nil
+		}
 		return following, nil
 	}
 	return successor, nil
@@ -126,9 +141,8 @@ func regularSeriesEpisodes(eps []Title, series RatingKey) []Title {
 		if ep.Key.Kind() != KindEpisode && !(ep.Key.IsPluginItemKey() && ep.Type == core.TypeEpisode && ep.ShowKey == series) {
 			continue
 		}
-		// Specials are skipped later by their presented season (an episode
-		// order may place one inside a regular season); drop unaired ones here.
-		if !ep.Released.IsZero() && ep.Released.After(time.Now()) {
+		// Use the presented season so explicitly interleaved episodes stay in order.
+		if ep.Season == 0 || (!ep.Released.IsZero() && ep.Released.After(time.Now())) {
 			continue
 		}
 		if ep.Type != "" && ep.Type != core.TypeEpisode {

@@ -7,6 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1091,13 +1092,13 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 			states := s.stateFor(ctx, pr, eps)
 			hasUnplayed := map[int]bool{}
 			for _, ep := range eps {
-				if states[ep.Key].ViewCount == 0 {
+				if !s.isQueueSpecial(ctx, pr, &ep) && states[ep.Key].ViewCount == 0 {
 					hasUnplayed[ep.Season] = true
 				}
 			}
 			filtered := kids[:0]
 			for _, season := range kids {
-				if hasUnplayed[season.Season] {
+				if season.Season != 0 && hasUnplayed[season.Season] {
 					filtered = append(filtered, season)
 				}
 			}
@@ -1280,6 +1281,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 	if watchlistParent || usedWatchlistEps {
 		ctx = withShelfMembers(ctx, eps)
 	}
+	tvShow := s.isTVShow(ctx, parent)
 	if r.URL.Query().Has("unwatched") {
 		n, err := strconv.ParseInt(r.URL.Query().Get("unwatched"), 10, 32)
 		if err != nil || n < 0 || n > 1 || strings.HasPrefix(r.URL.Query().Get("unwatched"), "-") {
@@ -1290,7 +1292,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 			states := s.stateFor(ctx, pr, eps)
 			filtered := eps[:0]
 			for _, ep := range eps {
-				if states[ep.Key].ViewCount == 0 {
+				if (!tvShow || !s.isQueueSpecial(ctx, pr, &ep)) && states[ep.Key].ViewCount == 0 {
 					filtered = append(filtered, ep)
 				}
 			}
@@ -1303,6 +1305,24 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
+	}
+	if tvShow {
+		specials := make(map[frontend.RatingKey]bool)
+		for _, ep := range eps {
+			if s.isQueueSpecial(ctx, pr, &ep) {
+				specials[ep.Key] = true
+			}
+		}
+		slices.SortStableFunc(eps, func(a, b frontend.Title) int {
+			switch {
+			case specials[a.Key] && !specials[b.Key]:
+				return 1
+			case !specials[a.Key] && specials[b.Key]:
+				return -1
+			default:
+				return 0
+			}
+		})
 	}
 	lo, hi := pr.window(len(eps))
 	now := s.now()

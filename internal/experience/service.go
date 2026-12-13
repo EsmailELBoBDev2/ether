@@ -3810,7 +3810,7 @@ func containsMediaType(types []core.MediaType, want core.MediaType) bool {
 }
 
 func (s *Service) matchesUserQuery(ctx context.Context, v *core.User, t core.Title, q frontend.ItemQuery) (bool, error) {
-	if !q.MatchesItemTypes(t) {
+	if !q.MatchesItemTypes(t) || (q.RegularEpisodesOnly && t.Type == core.TypeEpisode && t.Season == 0 && (!t.Key.IsPluginKey() || t.Episode > 0)) {
 		return false, nil
 	}
 	if !matchesFilter(t, q.Filter) {

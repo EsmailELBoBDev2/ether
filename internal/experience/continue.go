@@ -354,6 +354,9 @@ func (c Continue) inProgressBatchMode(ctx context.Context, viewer *core.User, t 
 	}
 	titles := make([]core.Title, 0, len(candidates))
 	for i := range candidates {
+		if candidates[i].Type == core.TypeEpisode && candidates[i].Season == 0 {
+			continue
+		}
 		if _, ok := state[candidates[i].Key]; !ok {
 			continue
 		}

@@ -8419,6 +8419,7 @@
   "m_14f8d7a35e3d8b": "Běhové prostředí není k dispozici",
   "m_14f8f7d93f5239": "Použijte adresu HTTP nebo HTTPS. Prázdné pole znamená http://localhost:4318.",
   "m_14f9a01ef85460": "{name} odmítl požadavky, protože jich přišlo příliš mnoho příliš rychle.",
+  "m_14fac097bfa667": "Nepodařilo se najít žádnou kopii",
   "m_14fc70233d23a0": "Sloučit do jiného diváka",
   "m_14fc80cee91114": {
     "few": "Používá se: {count}",
@@ -11222,7 +11223,6 @@
   "m_1beb5739e8b8a4": "Odkud má Ether získávat údaje o filmech a seriálech?",
   "m_1beb7f20da0def": "Odkaz na veřejný nebo sdílený seznam MDBList",
   "m_1bec287326cfa6": "Střední",
-  "m_1bed0a5c3ab737": "Než to vzdal, zkusil všechny ostatní odpovídající kopie",
   "m_1bee7129e354ac": "Jak aplikace Plex šifrují spojení s tímto serverem.",
   "m_1bf01ee12b4081": "Vytvořte příchozí webhook pro cílový kanál Slacku a vložte jeho úplnou URL.",
   "m_1bf02ce2d31a9a": "Kontrola složek…",
@@ -12658,6 +12658,7 @@
     "other": "{count} jader"
   },
   "m_1f9aedfc11eaaf": "Vložte adresu RSS „Your Friends' Watchlist“ z nastavení Watchlistu na plex.tv. Plex neuvádí, který přítel co přidal, proto se zobrazují společně jako sdílený řádek „Your friends want to watch“.",
+  "m_1f9b20f5daf2ae": "Ether před ukončením zkusil další odpovídající kopie",
   "m_1f9b4e804b558a": "Název flow",
   "m_1f9c0615e0256b": "Hodnocení {rating} nebo nižší",
   "m_1f9dc6f1f797f7": "Filtry",

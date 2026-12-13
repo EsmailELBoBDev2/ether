@@ -1771,6 +1771,9 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 			page.Items = shuffled
 		}
 	} else if key, e := ids.ParseRatingKeyGUID(parent[0]); e == nil {
+		if key.Kind() == frontend.KindShow && q.Recursive && len(q.Types) == 1 && q.Types[0] == frontend.TypeEpisode {
+			i.seriesPlayQuery(r, v, &q)
+		}
 		page, err = i.host.Experience.Children(r.Context(), v, device(r), key, q)
 		if key.Kind() == frontend.KindCollection && err == nil {
 			detail, e := i.host.Experience.Item(r.Context(), frontend.ItemRequest{Viewer: v, Device: device(r), Key: key})
@@ -2161,6 +2164,7 @@ func (i *instance) episodes(w http.ResponseWriter, r *http.Request) {
 		i.pageWithVersion(w, r, v, page, q.Offset, q.StartAt, version)
 		return
 	}
+	i.seriesPlayQuery(r, v, &q)
 	page, err := i.host.Experience.Children(frontend.WithColdDetail(r.Context(), requested), v, device(r), key, q)
 	if err != nil {
 		if errors.Is(err, frontend.ErrNotFound) {
@@ -2171,6 +2175,24 @@ func (i *instance) episodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	i.pageWithVersion(w, r, v, page, q.Offset, q.StartAt, version)
+}
+
+// seriesPlayQuery scopes show-level episode lists used to build playback
+// queues. A named season or Specials episode still opens that season.
+func (i *instance) seriesPlayQuery(r *http.Request, v *frontend.Viewer, q *frontend.ItemQuery) {
+	if q.Season != nil || q.FilterByProviderIDs || q.Favorite != nil || (q.Watched != nil && *q.Watched) {
+		return
+	}
+	q.RegularEpisodesOnly = true
+	for _, anchor := range []frontend.RatingKey{q.StartAt, q.AdjacentTo} {
+		if anchor == 0 {
+			continue
+		}
+		title, ok := i.storedListTitle(r, v, anchor)
+		if ok && title.Type == frontend.TypeEpisode && title.Season == 0 {
+			q.RegularEpisodesOnly = false
+		}
+	}
 }
 
 // queryYears reads Years, which Jellyfin and Emby send as a comma list

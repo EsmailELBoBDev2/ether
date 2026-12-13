@@ -398,6 +398,14 @@ type PlaybackRejectionReason uint8
 
 const PlaybackRejectionSceneDateMismatch PlaybackRejectionReason = 1
 
+// ErrNoCopyFound reports that a search returned no releases.
+var ErrNoCopyFound error = noCopyFoundError{}
+
+type noCopyFoundError struct{}
+
+func (noCopyFoundError) Error() string { return "No copy was found" }
+func (noCopyFoundError) Unwrap() error { return ErrNotAvailable }
+
 // NoProfileReleaseError carries the quality profile used for a search with no match.
 type NoProfileReleaseError struct {
 	Profile string

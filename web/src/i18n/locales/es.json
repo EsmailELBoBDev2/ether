@@ -8220,6 +8220,7 @@
   "m_14f8d7a35e3d8b": "Ejecución no disponible",
   "m_14f8f7d93f5239": "Usa una dirección HTTP o HTTPS. Deja el campo en blanco para usar http://localhost:4318.",
   "m_14f9a01ef85460": "{name} rechazó solicitudes porque llegaron demasiadas demasiado rápido.",
+  "m_14fac097bfa667": "No se encontró ninguna copia",
   "m_14fc70233d23a0": "Fusionar con otro espectador",
   "m_14fc80cee91114": {
     "many": "{count} en uso",
@@ -10956,7 +10957,6 @@
   "m_1beb5739e8b8a4": "¿De dónde debe obtener Ether los datos de películas y series?",
   "m_1beb7f20da0def": "Enlace a una lista pública o compartida de MDBList",
   "m_1bec287326cfa6": "Mediano",
-  "m_1bed0a5c3ab737": "Probó todas las demás copias que coincidían antes de rendirse",
   "m_1bee7129e354ac": "Cómo cifran las aplicaciones de Plex la conexión con este servidor.",
   "m_1bf01ee12b4081": "Crea un webhook entrante para el canal de Slack de destino y pega su URL completa.",
   "m_1bf02ce2d31a9a": "Comprobando carpetas…",
@@ -12361,6 +12361,7 @@
     "other": "{count} núcleos"
   },
   "m_1f9aedfc11eaaf": "Pega la URL RSS de “Your Friends' Watchlist” desde los ajustes de Watchlist en plex.tv. Plex no indica qué amigo añadió cada título, así que se muestra como una fila compartida “Your friends want to watch”.",
+  "m_1f9b20f5daf2ae": "Probó otras copias que coincidían antes de desistir",
   "m_1f9b4e804b558a": "Nombre del Flow",
   "m_1f9c0615e0256b": "Clasificación {rating} o inferior",
   "m_1f9dc6f1f797f7": "Filtros",

@@ -379,6 +379,23 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		}
 	}
 	tried := preparedTried
+	defer func() {
+		if err == nil {
+			return
+		}
+		var first string
+		for _, id := range tried {
+			if id == "" {
+				continue
+			}
+			if first == "" {
+				first = id
+			} else if id != first {
+				err = otherCopiesTriedError{err}
+				return
+			}
+		}
+	}()
 	var (
 		audioRejected    []core.Release
 		alternates       []core.Release
@@ -781,7 +798,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 					// A later search can run out of candidates after an
 					// earlier release failed to open.
 					var noMatch *core.NoProfileReleaseError
-					if errors.As(err, &noMatch) {
+					if errors.As(err, &noMatch) || errors.Is(err, core.ErrNoCopyFound) {
 						err = core.ErrNotAvailable
 					}
 					if errors.Is(err, core.ErrVideoTranscodingDisabled) {
@@ -1207,6 +1224,11 @@ func settledOpenFailure(err error) bool {
 		errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrWrongContent) ||
 		errors.Is(err, core.ErrVideoTranscodingDisabled) || errors.Is(err, core.ErrStereoRequiresVersion) || errors.Is(err, core.ErrStereoVideoEncode)
 }
+
+type otherCopiesTriedError struct{ error }
+
+func (e otherCopiesTriedError) Unwrap() error          { return e.error }
+func (e otherCopiesTriedError) OtherCopiesTried() bool { return true }
 
 // releasesFailed is the error after every attempted release failed to open.
 // It always wraps core.ErrNotAvailable and keeps the owner-facing cause

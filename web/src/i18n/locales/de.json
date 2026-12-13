@@ -8023,6 +8023,7 @@
   "m_14f8d7a35e3d8b": "Laufzeit nicht verfügbar",
   "m_14f8f7d93f5239": "Verwende eine HTTP- oder HTTPS-Adresse. Lass das Feld für http://localhost:4318 leer.",
   "m_14f9a01ef85460": "{name} hat Anfragen abgelehnt, weil zu viele zu schnell kamen.",
+  "m_14fac097bfa667": "Es wurde keine Kopie gefunden",
   "m_14fc70233d23a0": "Mit einem anderen Zuschauer zusammenführen",
   "m_14fc80cee91114": {
     "one": "{count} in Verwendung",
@@ -10701,7 +10702,6 @@
   "m_1beb5739e8b8a4": "Woher soll Ether Film- und Serieninformationen beziehen?",
   "m_1beb7f20da0def": "Link zu einer öffentlichen oder geteilten MDBList-Liste",
   "m_1bec287326cfa6": "Mittel",
-  "m_1bed0a5c3ab737": "Jede andere passende Kopie versucht, bevor aufgegeben wurde",
   "m_1bee7129e354ac": "So verschlüsseln Plex-Apps die Verbindung zu diesem Server.",
   "m_1bf01ee12b4081": "Erstelle für den Ziel-Slack-Kanal einen eingehenden Webhook und füge dessen vollständige URL ein.",
   "m_1bf02ce2d31a9a": "Ordner werden geprüft…",
@@ -12075,6 +12075,7 @@
     "other": "{count} Kerne"
   },
   "m_1f9aedfc11eaaf": "Füge die RSS-URL für „Your Friends' Watchlist“ aus den Watchlist-Einstellungen auf plex.tv ein. Da Plex nicht angibt, welcher Freund welchen Titel hinzugefügt hat, erscheint alles gemeinsam als geteilte Reihe „Your friends want to watch“.",
+  "m_1f9b20f5daf2ae": "Andere passende Kopien ausprobiert, bevor Ether aufgegeben hat",
   "m_1f9b4e804b558a": "Flow-Name",
   "m_1f9c0615e0256b": "Altersfreigabe bis {rating}",
   "m_1f9dc6f1f797f7": "Filter",

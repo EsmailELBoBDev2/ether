@@ -11,7 +11,7 @@ import {
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { getLocale, t, tn } from "../../i18n";
-import type { ProblemLogLine, TimelineEntry } from "../../lib/problems";
+import { problemReason, type ProblemLogLine, type TimelineEntry } from "../../lib/problems";
 
 const KIND_ICON = {
   occurrence: { Icon: AlertTriangle, tone: "text-warning" },
@@ -87,7 +87,12 @@ function TimelineStep({
   const reason = entry.detail?.reportReason;
   let message = entry.text;
   if (reason) message = reportReasonLabel(reason);
-  else if (entry.kind === "action" && entry.text === "Report dismissed")
+  else if (entry.detail?.reasonCode === "no_release" && entry.detail.reason) {
+    const failure = entry.detail.reason;
+    if (message.endsWith(failure)) {
+      message = message.slice(0, -failure.length) + problemReason(failure);
+    }
+  } else if (entry.kind === "action" && entry.text === "Report dismissed")
     message = t("Report dismissed");
   else if (entry.kind === "action" && entry.text === "Release blocked")
     message = t("Release blocked");

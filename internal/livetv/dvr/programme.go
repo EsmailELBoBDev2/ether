@@ -23,8 +23,7 @@ func ClassifyProgramme(mediaType string, episode int, genres []string) Programme
 		return ProgrammeMovie
 	case "episode", "show", "series":
 		return ProgrammeEpisode
-	case "":
-	default:
+	case "clip", "segment", "sports", "news", "music":
 		return ProgrammeOther
 	}
 	if episode > 0 {

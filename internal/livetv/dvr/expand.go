@@ -48,10 +48,15 @@ func (r Rule) Matches(p Programme, loc *time.Location) bool {
 	}
 	switch r.Kind {
 	case RuleSeries, "":
-		if r.ShowGUID != "" && p.ShowGUID != "" {
-			return r.ShowGUID == p.ShowGUID
+		show, hasGUID := p.ShowIdentity()
+		if hasGUID {
+			if r.ShowGUID != "" {
+				return r.ShowGUID == show
+			}
+			show = NormTitle(p.Show())
 		}
-		return NormTitle(r.Title) != "" && NormTitle(p.Show()) == NormTitle(r.Title)
+		title := NormTitle(r.Title)
+		return title != "" && title == show
 	case RuleMovie:
 		kind := ClassifyProgramme(p.MediaType, p.Episode, p.Genres)
 		return (kind == ProgrammeMovie || kind == ProgrammeUnknown) && NormTitle(p.Title) == NormTitle(r.Title)

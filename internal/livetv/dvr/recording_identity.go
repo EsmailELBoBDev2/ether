@@ -41,7 +41,7 @@ func migrateRecordingIdentity(ctx context.Context, tx *sql.Tx) error {
 			if rec.Programme.Start.IsZero() {
 				continue
 			}
-			if key := EpisodeKey(rec.Programme); key != oldKey {
+			if key := EpisodeKey(rec.Programme); key != oldKey || needsRecordingYearRefresh(rec) {
 				rec.ID, rec.MatchKey = id, key
 				changed = append(changed, rec)
 			}
@@ -61,9 +61,22 @@ func migrateRecordingIdentity(ctx context.Context, tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, `UPDATE livetv_dvr_recordings SET match_key=?, data=? WHERE id=?`, rec.MatchKey, string(data), rec.ID); err != nil {
 				return err
 			}
+			if needsRecordingYearRefresh(rec) {
+				// Refresh previously projected movies whose release year was lost.
+				_, err := tx.ExecContext(ctx, `INSERT INTO livetv_dvr_projection(id,data,deleted) VALUES(?,?,0)
+ON CONFLICT(id) DO UPDATE SET revision=livetv_dvr_projection.revision+1,data=excluded.data,deleted=0`, rec.ID, string(data))
+				if err != nil {
+					return err
+				}
+			}
 		}
 		if count < 256 {
 			return nil
 		}
 	}
+}
+
+func needsRecordingYearRefresh(rec Recording) bool {
+	return rec.Programme.ReleasedMS < 0 && rec.Programme.IsMovie() &&
+		(rec.Status == JobCompleted || rec.Status == JobPartial)
 }

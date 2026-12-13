@@ -25,6 +25,14 @@
 - SubRip subtitles from large files arrive sooner: extraction seeks to the first needed line and finishes as soon as the lines are in.
 - Blank lines inside a subtitle no longer cut the rest of that line short, and styled (ASS) subtitles convert the same way everywhere.
 - Your chosen audio and subtitle tracks stay selected when playback moves to another copy.
+- Local subtitle files keep their language after a rescan, are offered once per play, and older text encodings read correctly.
+- A forced track no longer hides the full dialogue file, and signs-only subtitles are never burned in place of the full ones.
+- Hearing-impaired (SDH) subtitles are recognised in track choice, remembered choices, automatic search and Jellyfin/Emby clients.
+- Regional languages stay distinct: Brazilian and European Portuguese, Bokmål, and regional audio dubs on the next episode.
+- A failed manual download no longer turns off automatic subtitles on later plays, and multi-episode archives give the right episode.
+- Uploaded subtitles show up during playback as well as on the detail page, and Vela only marks a subtitle selected when it is in the track list.
+- Plex keeps main audio separate from commentary when switching copies, and a reused subtitle slot keeps its new language.
+- Subtitle sync keeps the working offset when alignment fails, reports when it could not save, and applies the offset in long WebVTT windows.
 
 ## Sources
 

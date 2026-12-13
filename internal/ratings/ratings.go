@@ -149,7 +149,7 @@ func (s *Service) settings(ctx context.Context) (Settings, error) {
 }
 
 func readSettings(ctx context.Context, db *sql.DB, sealer config.FieldSealer) (Settings, error) {
-	v := Settings{Provider: "omdb", Critic: "tomatoes", Audience: "imdb", CacheHours: 168}
+	v := Settings{Provider: "omdb", Critic: "tomatoes", Audience: "imdb", Missing: "tmdb", CacheHours: 168}
 	// Rendering a list asks for the settings once per item; read the row
 	// once per request.
 	row, e := reqmemo.Do(ctx, fmt.Sprintf("ratings:settings:%p", db), func() (storedSettings, error) {
@@ -169,6 +169,9 @@ func readSettings(ctx context.Context, db *sql.DB, sealer config.FieldSealer) (S
 	raw := row.raw
 	if e = json.Unmarshal([]byte(raw), &v); e != nil {
 		return v, e
+	}
+	if v.Missing == "" {
+		v.Missing = "tmdb"
 	}
 	if v.APIKey, _, e = config.OpenWith(sealer, v.APIKey, apiKeyContext(v.Provider)...); e != nil {
 		return v, fmt.Errorf("ratings: stored API key: %w", e)
@@ -605,30 +608,22 @@ func parseMDBList(data []byte) ([]Badge, string, error) {
 	}
 	var out []Badge
 	for _, r := range response.Ratings {
-		source := r.Source
-		scale := 100.
-		switch source {
-		case "imdb":
-			scale = 10
-		case "letterbox", "letterboxd":
-			source = "letterboxd"
-			scale = 5
-		case "popcorn", "tomatoesaudience":
-			source = "popcorn"
-		case "tomatoes", "metacritic", "tmdb", "trakt":
-		default:
+		source := canonicalSource(r.Source)
+		desc, ok := scoreSources[source]
+		if !ok {
 			continue
 		}
+		scale := desc.scale
 		value, e := strconv.ParseFloat(strings.Trim(string(r.Value), "\""), 64)
 		if e == nil && valid(value, scale) {
-			badge := Badge{Source: source, Value: value, Scale: scale, Votes: r.Votes}
+			badge := Badge{Source: r.Source, Value: value, Scale: scale, Votes: r.Votes}
 			if source == "tomatoes" && certifiedFresh {
 				badge.State = "certified"
 			}
 			out = append(out, badge)
 		}
 	}
-	return out, response.Certification, nil
+	return CanonicalBadges(out), response.Certification, nil
 }
 
 // Backfill pacing: a few unrated titles per cycle keeps the owner's

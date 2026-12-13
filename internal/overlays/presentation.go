@@ -3,7 +3,6 @@ package overlays
 import (
 	"context"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
@@ -181,58 +180,35 @@ func formatRatings(selected []ratings.Badge, cfg Settings) ([]string, string) {
 // response order. None disables a slot; a missing selected source only falls
 // back to the honestly labelled catalogue score when the owner permits it.
 func (s *Service) posterRatings(ctx context.Context, t *core.Title) []ratings.Badge {
-	valid := func(b ratings.Badge) bool {
-		return b.Scale > 0 && b.Value > 0 && b.Value <= b.Scale &&
-			!math.IsNaN(b.Value) && !math.IsInf(b.Value, 0) && !math.IsInf(b.Scale, 0)
-	}
-	var out []ratings.Badge
-	add := func(b ratings.Badge) {
-		if !valid(b) {
-			return
+	catalogue := ratings.CatalogueBadge(t)
+	var cfg ratings.Settings
+	var badges []ratings.Badge
+	if s.o.Ratings != nil {
+		ctx = s.o.Ratings.WithSettingsSnapshot(ctx)
+		var err error
+		cfg, err = s.o.Ratings.Settings(ctx)
+		if err != nil {
+			return nil
 		}
-		for _, existing := range out {
-			if existing.Source == b.Source {
-				return
+		if cfg.Enabled {
+			badges, err = s.o.Ratings.Cached(ctx, t)
+			if err != nil {
+				return nil
 			}
 		}
-		out = append(out, b)
-	}
-	catalogue := ratings.Badge{Source: "tmdb", Value: t.Rating, Scale: 10}
-	if t.VoteCount <= 0 {
-		catalogue.Value = 0
-	}
-	if s.o.Ratings == nil {
-		add(catalogue)
-		return out
-	}
-	ctx = s.o.Ratings.WithSettingsSnapshot(ctx)
-	cfg, err := s.o.Ratings.Settings(ctx)
-	if err != nil {
-		return nil
 	}
 	if !cfg.Enabled {
-		add(catalogue)
-		return out
-	}
-	badges, err := s.o.Ratings.Cached(ctx, t)
-	if err != nil {
+		if catalogue != nil {
+			return []ratings.Badge{*catalogue}
+		}
 		return nil
 	}
+	badges = ratings.CanonicalBadges(badges)
+	var out []ratings.Badge
 	for _, source := range []string{cfg.Critic, cfg.Audience} {
-		if source == "" || source == "none" {
-			continue
-		}
-		found := false
-		for _, b := range badges {
-			if b.Source == source && valid(b) {
-				add(b)
-				found = true
-				break
-			}
-		}
-		// Empty is the existing UI default: fall back to TMDB.
-		if !found && cfg.Missing != "none" {
-			add(catalogue)
+		badge, _ := ratings.ResolveSlot(source, cfg.Missing, badges, catalogue)
+		if badge != nil && (len(out) == 0 || out[0].Source != badge.Source) {
+			out = append(out, *badge)
 		}
 	}
 	return out

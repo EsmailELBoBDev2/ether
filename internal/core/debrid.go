@@ -374,3 +374,15 @@ func WithDebridFailover(ctx context.Context) context.Context {
 func IsDebridFailover(ctx context.Context) bool {
 	return ctx.Value(debridFailoverKey{}) == true
 }
+
+type debridActiveRecoveryKey struct{}
+
+// WithDebridActiveRecovery gives an existing stream its recovery deadline for
+// debrid admission instead of the shorter deadline used for a new Play.
+func WithDebridActiveRecovery(ctx context.Context) context.Context {
+	return context.WithValue(ctx, debridActiveRecoveryKey{}, true)
+}
+
+func IsDebridActiveRecovery(ctx context.Context) bool {
+	return ctx.Value(debridActiveRecoveryKey{}) == true
+}

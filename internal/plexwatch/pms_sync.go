@@ -141,6 +141,7 @@ func (s *Servers) SyncNow(ctx context.Context, id int64) (PMSServer, error) {
 type pmsCachedItem struct {
 	ratingKey core.RatingKey
 	checkedAt int64
+	identity  string
 }
 
 type pmsPair struct {
@@ -156,6 +157,7 @@ type pmsPair struct {
 	heldLookupsRemaining int
 	heldPending          []pmsHeldItemRow
 	items                map[int64]pmsCachedItem
+	heldShows            map[int64]core.RatingKey
 
 	inCursor          int64
 	inSkip            int
@@ -1038,11 +1040,22 @@ func (s *Servers) keyFromMetadata(ctx context.Context, p *pmsPair, md pmsMetadat
 			if err != nil {
 				return 0, "", err
 			}
-			if sk.Kind() == core.KindShow && sk.TMDB() > 0 && sk.TMDB() < 100_000_000 {
-				return core.EpisodeKey(sk.TMDB(), season, episode), "", nil
+			if key := pmsEpisodeKey(sk, season, episode); key != 0 {
+				return key, "", nil
 			}
 		}
 	}
+	return s.keyFromMetadataIDs(ctx, p, md)
+}
+
+func pmsEpisodeKey(show core.RatingKey, season, episode int) core.RatingKey {
+	if show.Kind() != core.KindShow || show.TMDB() <= 0 || show.TMDB() >= 100_000_000 || !episodeNumbersFit(season, episode) {
+		return 0
+	}
+	return core.EpisodeKey(show.TMDB(), season, episode)
+}
+
+func (s *Servers) keyFromMetadataIDs(ctx context.Context, p *pmsPair, md pmsMetadata) (core.RatingKey, string, error) {
 	// Held scans charge each uncached identifier match against the same
 	// budget, including a parent show resolved on behalf of an episode.
 	if p.items != nil {
@@ -1088,25 +1101,31 @@ func (s *Servers) keyFromMetadata(ctx context.Context, p *pmsPair, md pmsMetadat
 // showKey maps a PMS show to an Ether show, cached like any item.
 func (s *Servers) showKey(ctx context.Context, p *pmsPair, pmsShow int64) (core.RatingKey, error) {
 	if p.items != nil {
-		if item, ok := p.items[pmsShow]; ok {
-			if item.ratingKey > 0 {
-				return item.ratingKey, nil
-			}
-			if s.now().Sub(time.Unix(item.checkedAt, 0)) < pmsNoMatchRetry {
-				return 0, nil
-			}
+		if key, ok := p.heldShows[pmsShow]; ok {
+			return key, nil
 		}
 		if p.heldLookupsRemaining == 0 {
 			return 0, errHeldLookupDeferred
 		}
 		md, err := p.client.metadata(ctx, p.serverToken, pmsShow)
-		if isNotFound(err) {
-			return 0, nil
-		}
-		if err != nil || md.Type != "show" {
+		var key core.RatingKey
+		switch {
+		case isNotFound(err):
+		case err != nil:
 			return 0, err
+		case md.Type != "show" || int64(md.RatingKey) != pmsShow:
+			return 0, errors.New("Plex returned a different show")
+		default:
+			key, err = s.matchHeldMetadata(ctx, p, md)
+			if err != nil {
+				return 0, err
+			}
 		}
-		return s.matchHeldMetadata(ctx, p, md)
+		if p.heldShows == nil {
+			p.heldShows = make(map[int64]core.RatingKey)
+		}
+		p.heldShows[pmsShow] = key
+		return key, nil
 	}
 	var cached, checked int64
 	err := s.db.QueryRowContext(ctx, `SELECT rating_key,checked_at FROM plexwatch_pms_item WHERE server_id=? AND pms_key=?`, p.serverID, pmsShow).Scan(&cached, &checked)

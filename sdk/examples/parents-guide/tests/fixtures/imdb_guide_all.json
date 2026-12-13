@@ -1,0 +1,21 @@
+{
+  "data": {
+    "title": {
+      "id": "tt0137523",
+      "titleText": { "text": "Fight Club" },
+      "parentsGuide": {
+        "categories": [
+          { "category": { "text": "Sex & Nudity" }, "severity": { "text": "Moderate" }, "guideItems": { "edges": [{ "node": { "isSpoiler": false, "text": { "plainText": "A sexual relationship is discussed." } } }] } },
+          { "category": { "text": "Violence & Gore" }, "severity": { "text": "Severe" }, "guideItems": { "edges": [
+            { "node": { "isSpoiler": false, "text": { "plainText": "A fight ends with blood on the pavement." } } },
+            { "node": { "isSpoiler": true, "text": { "plainText": "A fight ends with blood on the pavement!" } } }
+          ] } },
+          { "category": { "text": "Profanity" }, "severity": { "text": "Severe" }, "guideItems": { "edges": [{ "node": { "isSpoiler": false, "text": { "plainText": "Frequent strong language." } } }] } },
+          { "category": { "text": "Alcohol, Drugs & Smoking" }, "severity": { "text": "Mild" }, "guideItems": { "edges": [{ "node": { "isSpoiler": false, "text": { "plainText": "A character smokes in a few scenes." } } }] } },
+          { "category": { "text": "Frightening & Intense Scenes" }, "severity": { "text": "Moderate" }, "guideItems": { "edges": [{ "node": { "isSpoiler": true, "text": { "plainText": "A tense confrontation occurs near the end." } } }] } },
+          { "category": { "text": "Flashing Lights" }, "severity": { "text": "Mild" }, "guideItems": { "edges": [{ "node": { "isSpoiler": false, "text": { "plainText": "Strobe effects in a nightclub scene." } } }] } }
+        ]
+      }
+    }
+  }
+}

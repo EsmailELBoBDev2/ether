@@ -337,8 +337,7 @@ func (m *Manager) recordSetupResult(ctx context.Context, record Record, stepKey,
 	if err := m.store.putSetupState(ctx, record.ID, stepKey, status, detail); err != nil {
 		return err
 	}
-	m.syncDescriptors(ctx, record)
-	m.broadcast(ctx)
+	m.broadcast(ctx, record.ID)
 	return nil
 }
 
@@ -437,7 +436,6 @@ func (m *Manager) SkipSetupStep(ctx context.Context, pluginID, stepKey string) e
 	if err := m.store.putSetupState(ctx, pluginID, stepKey, SetupSkipped, ""); err != nil {
 		return err
 	}
-	m.syncDescriptors(ctx, r)
-	m.broadcast(ctx)
+	m.broadcast(ctx, pluginID)
 	return nil
 }

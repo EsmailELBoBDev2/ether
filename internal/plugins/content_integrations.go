@@ -454,7 +454,7 @@ func (m *Manager) handleContentIntegration(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, "invalid", "The plugin did not accept the integration settings.", nil)
 		return
 	}
-	m.broadcast(ctx)
+	m.broadcast(ctx, rec.ID)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
 }
 

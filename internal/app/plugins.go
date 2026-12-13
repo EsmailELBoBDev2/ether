@@ -460,7 +460,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		}
 		return out, nil
 	})
-	mgr.OnRemove(func(ctx context.Context, id string) {
+	mgr.OnUninstall(func(ctx context.Context, id string) {
 		if err := a.collections.RemoveEtherRowPlugin(ctx, id); err != nil {
 			a.log.Warn("collections: remove plugin row collections", "err", err)
 		}
@@ -735,7 +735,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	})
 	// Removing a plugin removes the drafts it was installed from.
 	if studioSvc != nil {
-		mgr.OnRemove(func(ctx context.Context, id string) { studioSvc.ForgetPlugin(ctx, id) })
+		mgr.OnUninstall(func(ctx context.Context, id string) { studioSvc.ForgetPlugin(ctx, id) })
 	}
 
 	// Event sources (SPEC §5.7): playback, watch state and notifications.

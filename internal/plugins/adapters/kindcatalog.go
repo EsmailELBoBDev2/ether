@@ -175,7 +175,10 @@ func AttachKindCatalog(syncCtx context.Context, deps KindCatalogDeps) *KindCatal
 	}
 	if deps.Manager != nil {
 		deps.Manager.OnSync(c.syncPlugin)
-		deps.Manager.OnRemove(c.removePlugin)
+		deps.Manager.OnUninstall(c.removePlugin)
+		deps.Manager.OnRemove(func(_ context.Context, pluginID string) {
+			c.items.StopPluginSync(pluginID)
+		})
 	}
 	return c
 }

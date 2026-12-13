@@ -20,7 +20,8 @@ import (
 
 type adaptiveOutputFixture struct {
 	outputFixture
-	cap atomic.Int64
+	cap    atomic.Int64
+	primed string
 }
 
 func (f *adaptiveOutputFixture) AdaptiveRungs() []core.HLSRung {
@@ -31,6 +32,24 @@ func (f *adaptiveOutputFixture) AdaptiveRungs() []core.HLSRung {
 }
 
 func (f *adaptiveOutputFixture) AdaptiveBitrateLimit() int { return int(f.cap.Load()) }
+
+func (f *adaptiveOutputFixture) PrimedOpeningRenditionID() string { return f.primed }
+
+func TestAdaptivePlanReportsPrimedRendition(t *testing.T) {
+	output := &adaptiveOutputFixture{primed: "720p-hdr", outputFixture: outputFixture{rungs: []core.HLSRung{
+		{ID: "base", Bandwidth: 40_000_000, Width: 3840, Height: 2160, DynamicRange: "hdr10", Codec: "hevc"},
+		{ID: "720p-hdr", Bandwidth: 6_000_000, Width: 1280, Height: 720, DynamicRange: "hdr10", Codec: "hevc"},
+	}}}
+	sessions := &frontendtest.Sessions{TranscodeForFunc: func(context.Context, string) (core.HLSSession, bool) { return output, true }}
+	i := &instance{host: frontend.Host{Sessions: sessions}}
+	path := object{"transport": "hls", "url": "/sessions/media/id/grant/master.m3u8?start=opening"}
+	s := &playSession{plan: object{"paths": []object{path}}}
+	s.client.Features.AdaptiveHLS = true
+	i.refreshOutput(t.Context(), "id", s)
+	if path["adaptive"] != true || path["initialRenditionId"] != output.primed {
+		t.Fatalf("adaptive plan did not advertise the primed rendition: %+v", path)
+	}
+}
 
 func TestVelaAdaptivePlaybackPaths(t *testing.T) {
 	const reportedTitle = "000000000000000100038d7ea4cf6b8a"

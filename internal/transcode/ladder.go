@@ -464,12 +464,18 @@ func (s *Session) adaptiveRungsLocked() ([]core.HLSRung, string) {
 	}
 }
 
-// AdaptiveOpeningRungs puts the variant to prime first in the capped ladder.
+// AdaptiveOpeningRungs puts the variant to prime first in the capped ladder,
+// whose first entry is the highest negotiated variant.
 // Media3 chose the higher-bitrate 720p when both 720p variants were available.
 func AdaptiveOpeningRungs(rungs []core.HLSRung) []core.HLSRung {
+	if len(rungs) < 2 {
+		return rungs
+	}
+	top := rungs[0]
 	lowest, opening := -1, -1
 	for i, r := range rungs {
-		if r.Bandwidth <= 0 {
+		if r.Bandwidth <= 0 || (top.DynamicRange != "" && top.DynamicRange != rangeSDR &&
+			(r.DynamicRange != top.DynamicRange || r.Codec != top.Codec)) {
 			continue
 		}
 		if lowest < 0 || r.Bandwidth < rungs[lowest].Bandwidth {

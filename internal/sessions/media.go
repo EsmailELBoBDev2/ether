@@ -767,6 +767,9 @@ func primeOpening(req frontend.StreamRequest, s *brokerSession, hs core.HLSSessi
 			if videoEncode {
 				return path + "?start=opening"
 			}
+			if primed, ok := hs.(interface{ PrimedOpeningRenditionID() string }); ok && primed.PrimedOpeningRenditionID() != "" {
+				return path + "?start=opening"
+			}
 		} else {
 			go opening.PrimeOpening()
 		}
@@ -1621,7 +1624,21 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 				return cmp.Compare(a.Bandwidth, b.Bandwidth)
 			})
 		case start == "opening" && s.adaptiveHLS && len(rungs) > 1:
-			rungs = transcode.AdaptiveOpeningRungs(rungs)
+			// First-eligible players should request the actual prime. A cap
+			// can remove it, so keep the opening policy for the remaining set.
+			opening := -1
+			if primed, ok := hs.(interface{ PrimedOpeningRenditionID() string }); ok {
+				id := primed.PrimedOpeningRenditionID()
+				opening = slices.IndexFunc(rungs, func(rung core.HLSRung) bool { return rung.ID == id })
+			}
+			if opening < 0 {
+				rungs = transcode.AdaptiveOpeningRungs(rungs)
+			} else if opening > 0 {
+				rungs = slices.Clone(rungs)
+				prime := rungs[opening]
+				copy(rungs[1:opening+1], rungs[:opening])
+				rungs[0] = prime
+			}
 		}
 	}
 	if len(rungs) == 1 && rungs[0].ID == "base" && rungs[0].DynamicRange == "dv" {

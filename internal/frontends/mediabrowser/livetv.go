@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -391,7 +392,7 @@ func (i *instance) programmeDTO(r *http.Request, token string, p frontend.LivePr
 		"IsSports": frontend.LiveCategory(p.Genres, "sports", p.MediaType), "IsNews": frontend.LiveCategory(p.Genres, "news", p.MediaType), "IsKids": frontend.LiveCategory(p.Genres, "kids", p.MediaType),
 		"MediaType": "Video", "IsFolder": false, "UserData": map[string]any{"Key": dashedGUID(id), "ItemId": id, "PlaybackPositionTicks": int64(0), "PlayCount": 0, "IsFavorite": false, "Played": false},
 	}
-	if i.host.ImageGrants != nil && len(p.Images) > 0 {
+	if i.host.ImageGrants != nil && len(p.Images) > 0 && queryBool(r, "EnableImages", true) {
 		for _, kind := range []string{"Primary", "Backdrop"} {
 			if image, ok := taglessImage(p.Images, kind, 0); ok {
 				grant, err := i.host.ImageGrants.Issue(r.Context(), frontend.ProgrammeImageGrant(p, image, token, device(r)))
@@ -549,6 +550,12 @@ func (i *instance) programmes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	channelGUIDs := programmeQueryList(r, "ChannelIds")
+	// Android TV 0.20.1 leaves its UUID array uninitialized until a channel
+	// has been played. Its SDK sends an explicit "null" for every entry.
+	// Treat that array as an omitted filter, but keep explicit IDs scoped.
+	if i.protocol == "jellyfin" && !slices.ContainsFunc(channelGUIDs, func(id string) bool { return id != "null" }) {
+		channelGUIDs = nil
+	}
 	if len(channelGUIDs) > 0 {
 		q.Channels, err = i.guideChannelIDs(r.Context(), viewer, channelGUIDs)
 		if err != nil {
@@ -560,7 +567,19 @@ func (i *instance) programmes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	i.writeProgrammePages(w, r, viewer, q, -1)
+	limit, count := queryInt(r, "Limit", -1), true
+	if limit == 0 {
+		limit = -1
+	}
+	if i.protocol == "jellyfin" {
+		if value, present, valid := route.SingleQuery(r.URL.Query(), "Limit"); present && valid {
+			if n, err := strconv.Atoi(value); err == nil && n >= 0 {
+				limit = n
+			}
+		}
+		count = queryBool(r, "EnableTotalRecordCount", true)
+	}
+	i.writeProgrammePages(w, r, viewer, q, limit, count)
 }
 
 func (i *instance) guideChannelIDs(ctx context.Context, viewer *frontend.Viewer, guids []string) ([]string, error) {
@@ -619,5 +638,8 @@ func (i *instance) recommendedProgrammes(w http.ResponseWriter, r *http.Request)
 	}
 	limit := queryInt(r, "Limit", 100)
 	q.StopAtLimit = limit > 0 && limit <= mediaBrowserGuidePageSize && !queryBool(r, "EnableTotalRecordCount", true)
-	i.writeProgrammePages(w, r, viewer, q, 100)
+	if limit == 0 {
+		limit = -1
+	}
+	i.writeProgrammePages(w, r, viewer, q, limit, !q.StopAtLimit)
 }

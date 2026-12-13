@@ -89,7 +89,10 @@ func programmeGuideQuery(r *http.Request, now time.Time) (frontend.LiveGuidePage
 		until = now
 	}
 	if from.IsZero() {
-		from = now.Add(-time.Nanosecond)
+		from = now
+		if (f.IsAiring != nil && *f.IsAiring) || (f.HasAired != nil && !*f.HasAired) {
+			from = from.Add(-time.Nanosecond)
+		}
 		if !until.IsZero() && !until.After(now) {
 			from = until.Add(-24 * time.Hour)
 		}
@@ -149,22 +152,18 @@ func programmeStartIndex(r *http.Request) int {
 	return 0
 }
 
-func (i *instance) writeProgrammePages(w http.ResponseWriter, r *http.Request, viewer *frontend.Viewer, q frontend.LiveGuidePageQuery, limit int) {
+func (i *instance) writeProgrammePages(w http.ResponseWriter, r *http.Request, viewer *frontend.Viewer, q frontend.LiveGuidePageQuery, limit int, count bool) {
 	pager, ok := i.host.LiveTV.(frontend.LiveGuidePager)
 	if !ok {
 		writeGuideQueryError(w, frontend.ErrNotAvailable)
 		return
 	}
 	offset := programmeStartIndex(r)
-	limit = queryInt(r, "Limit", limit)
-	if limit == 0 {
-		limit = -1
-	}
 
 	items := []any{}
 	total, skip, remaining := 0, offset, limit
 	token := authhdr.MediaBrowserToken(r)
-	for from := q.From; from.Before(q.Until); {
+	for from := q.From; from.Before(q.Until) && (count || remaining != 0); {
 		window := q
 		window.From, window.Until = from, q.Until
 		if q.Until.Sub(from) > frontend.MaxLiveGuideSpan {
@@ -213,6 +212,8 @@ func (i *instance) writeProgrammePages(w http.ResponseWriter, r *http.Request, v
 	}
 	if q.StopAtLimit {
 		total = 0
+	} else if !count {
+		total = len(items)
 	}
 	jsonReply(w, i.queryResult(items, total, offset))
 }

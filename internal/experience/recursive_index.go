@@ -21,7 +21,7 @@ func indexedEpisodeQuery(q frontend.ItemQuery) bool {
 		}
 	}
 	switch q.Sort {
-	case "", core.SortPopularity, core.SortAdded, core.SortReleased, core.SortTitle, core.SortPlayed, core.SortLastViewed:
+	case "", core.SortPopularity, core.SortAdded, core.SortReleased, core.SortTitle, core.SortPlayed, core.SortLastViewed, core.SortUpdated:
 		return true
 	}
 	return false
@@ -72,7 +72,8 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 	if single {
 		window = q.Limit
 	}
-	if window > 1000 && !episodeListing {
+	rootTimeMerge := isCrossLibraryBrowse(ctx) && (q.Sort.IsLastViewed() || q.Sort == core.SortUpdated)
+	if window > 1000 && !episodeListing && !rootTimeMerge {
 		return core.Page{}, false, nil
 	}
 	var items []core.Title
@@ -131,21 +132,21 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 			Filter: filter, Sort: q.Sort, Desc: q.Desc, Offset: offset, Limit: window, NoTotal: q.NoTotal,
 			ListDisplayFacts: filter.Query == "" && typ == core.TypeEpisode && ex.AvailabilityInSQL && (s.d.Protocol == "jellyfin" || s.d.Protocol == "emby"),
 		}
-		if episodeListing && q.Sort.IsLastViewed() {
+		if q.Sort.IsLastViewed() {
 			bq.Sort, bq.SortLastViewed, bq.SortViewerID = core.SortTitle, true, v.ID
 		}
 		page, err := s.d.Browse(ctx, bq)
 		if err != nil {
 			return core.Page{}, true, err
 		}
-		// The catalogue caps one read at 500 movies or 1,000 episodes.
+		// The catalogue caps one read at 500 root titles or 1,000 children.
 		// Larger merge windows need more pages of just this type.
-		if episodeListing {
+		if episodeListing || rootTimeMerge {
 			batch := 1000
-			if typ == core.TypeMovie {
+			if typ == core.TypeMovie || typ == core.TypeShow {
 				batch = 500
 			}
-			for len(page.Items) < window && len(page.Items) >= batch && (bq.NoTotal || offset+len(page.Items) < page.Total) {
+			for len(page.Items) < window && len(page.Items) >= batch && (!page.TotalExact || offset+len(page.Items) < page.Total) {
 				bq.Offset, bq.Limit, bq.NoTotal = offset+len(page.Items), window-len(page.Items), true
 				next, err := s.d.Browse(ctx, bq)
 				if err != nil {
@@ -184,10 +185,9 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		exact = exact && page.TotalExact
 	}
 	if !single {
-		if q.Sort.IsLastViewed() && episodeListing {
-			s.sortTitlesByLastViewed(ctx, v, items, q.Desc)
-		}
-		if err := s.sortTitles(ctx, items, q); err != nil {
+		if q.Sort.IsLastViewed() || q.Sort == core.SortUpdated {
+			sortBrowseTimes(items, q)
+		} else if err := s.sortTitles(ctx, items, q); err != nil {
 			return core.Page{}, true, err
 		}
 	}

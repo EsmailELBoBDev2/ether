@@ -142,6 +142,9 @@ type KindItem struct {
 	// the kind), its children. Only on a level declared members: true.
 	Members []string `json:"members,omitempty"`
 	ETag    string   `json:"etag,omitempty"`
+
+	// LastViewedSortAt is the viewer-specific browse sort key in Unix nanoseconds.
+	LastViewedSortAt int64 `json:"-"`
 }
 
 // KindItemPart describes one declared or resolved file/part of a multi-file

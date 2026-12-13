@@ -952,6 +952,7 @@ func (c *KindCatalog) projectIndexedPage(ctx context.Context, rec pluginitems.Ki
 			continue
 		}
 		if view, ok := views[item.Key]; ok {
+			view.Title.LastViewedSortAt = item.LastViewedSortAt
 			out = append(out, view.Title)
 		}
 	}

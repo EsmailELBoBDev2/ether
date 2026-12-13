@@ -162,6 +162,7 @@ func ProjectWithText(item core.KindItem, decl plugins.MediaKindMeta, present cor
 		PrimaryChildLevel: primaryChildLevel,
 		ItemIndex:         effIndex,
 		PluginAddedAt:     item.AddedAt,
+		LastViewedSortAt:  item.LastViewedSortAt,
 		LandscapeCard:     EffectiveCard(ownerCard, decl.Library) == core.CardLandscape,
 		DateDisplay:       dateDisplay,
 		MediaClass:        mediaClass,

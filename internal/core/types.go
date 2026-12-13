@@ -257,6 +257,9 @@ type Title struct {
 	PrimaryChildLevel string         `json:"-"`                    // primary direct child level for a branching plugin container
 
 	UpdatedAt time.Time `json:"updatedAt,omitempty"`
+
+	// LastViewedSortAt is the viewer-specific history sort key in Unix nanoseconds.
+	LastViewedSortAt int64 `json:"-"`
 }
 
 // ShowTrajectory summarizes a series' season/episode rating arc (additive).

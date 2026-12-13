@@ -147,6 +147,7 @@ rolled AS (
 				rows.Close()
 				return BrowsePage{}, scanErr
 			}
+			it.LastViewedSortAt = viewedAt
 			items = append(items, it)
 			viewedAts = append(viewedAts, viewedAt)
 		}

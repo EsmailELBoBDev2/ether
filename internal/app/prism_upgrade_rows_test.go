@@ -240,6 +240,9 @@ func assertUpgradeTables(t *testing.T, db *sql.DB, before map[string]upgradeTabl
 		want := withoutSeededMeta(t, name, table.rows)
 		if name == "collections_meta" && applied["collections"] >= 28 {
 			want = append(slices.Clone(want), `["tab_order","existing"]`)
+			if applied["collections"] >= 32 {
+				want = append(want, `["tab_revision","0"]`)
+			}
 			sort.Strings(want)
 		}
 		if name == "collections_specs" && applied["collections"] >= 19 {

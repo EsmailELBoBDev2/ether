@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -74,11 +73,12 @@ func (r *Recorder) Finish(token, id string, in FinishIn) (CaptureView, error) {
 	c.building = true
 	c.gen++
 	gen := c.gen
+	events := c.evidenceCopy(c.started.Add(-preRoll), c.finished)
 	snap := finishSnap{
 		id: c.id, started: c.started, finished: c.finished, note: c.note,
 		deviceKey: c.deviceKey, flags: [3]bool{c.titles, c.users, c.addrs},
-		events: c.evidenceCopy(c.started.Add(-preRoll), c.finished), uncorr: c.uncorrelated,
-		view: r.viewLocked(c), limit: r.testArchiveLimit,
+		events: events, uncorr: c.uncorrelated,
+		view: r.viewWithEventsLocked(c, events), limit: r.testArchiveLimit,
 	}
 	for _, e := range snap.events {
 		if e.Kind != KindRequest || e.ViewerID == 0 {
@@ -92,7 +92,6 @@ func (r *Recorder) Finish(token, id string, in FinishIn) (CaptureView, error) {
 	}
 	r.mu.Unlock()
 
-	sort.SliceStable(snap.events, func(i, j int) bool { return snap.events[i].Time.Before(snap.events[j].Time) })
 	uses := r.secretUses()
 	extra, gaps := r.collect(snap, uses)
 	blob, names, ident, built := buildZip(snap, extra, append(snap.view.Coverage, gaps...), uses)

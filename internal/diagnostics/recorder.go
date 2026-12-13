@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 )
@@ -24,7 +25,7 @@ type Recorder struct {
 	ring     []Event
 	head     int
 	n        int
-	coalesce map[string]coalSlot
+	coalesce map[string]int
 	devices  map[string]*device
 	devOrder []string
 	sessions map[string]string
@@ -34,12 +35,6 @@ type Recorder struct {
 	// testArchiveLimit, when set, replaces the archive byte caps. Production
 	// leaves it zero. Tests use it to force a budget drop.
 	testArchiveLimit int
-}
-
-type coalSlot struct {
-	idx   int
-	first time.Time
-	last  time.Time
 }
 
 type device struct {
@@ -73,7 +68,7 @@ type capture struct {
 	ev             []Event
 	evHead         int
 	evN            int
-	coal           map[string]coalSlot
+	coal           map[string]int
 	dropped        int
 	droppedN       int
 	boundaryN      int
@@ -90,7 +85,7 @@ func New(deps Deps) *Recorder {
 	return &Recorder{
 		deps:     deps,
 		ring:     make([]Event, maxEvents),
-		coalesce: map[string]coalSlot{},
+		coalesce: map[string]int{},
 		devices:  map[string]*device{},
 		sessions: map[string]string{},
 		captures: map[string]*capture{},
@@ -167,7 +162,7 @@ func (r *Recorder) Observe(e Event) {
 		return
 	}
 	r.fanoutLocked(e)
-	if r.coalesceLocked(&e) {
+	if mergeEvent(r.ring, r.coalesce, e) {
 		return
 	}
 	r.appendLocked(e)
@@ -259,36 +254,33 @@ func (r *Recorder) noteDiscoveryLocked(e Event) {
 	}
 }
 
-func (r *Recorder) coalesceLocked(e *Event) bool {
-	key := coalesceKey(*e)
-	if key == "" || r.n == 0 {
+// Measure from the first sample so a series of frequent polls cannot
+// keep extending a single bucket. Older arrivals start their own bucket.
+func canMergeEvent(cur, e Event) bool {
+	delta := e.Time.Sub(cur.Time)
+	return delta >= 0 && delta <= coalesceWindow
+}
+
+func mergeEvent(events []Event, index map[string]int, e Event) bool {
+	key := coalesceKey(e)
+	idx, ok := index[key]
+	if !ok || !canMergeEvent(events[idx], e) {
 		return false
 	}
-	slot, ok := r.coalesce[key]
-	if !ok {
-		return false
-	}
-	cur := r.ring[slot.idx]
-	if cur.Kind != e.Kind || cur.DeviceKey != e.DeviceKey || coarseRoute(cur.Route) != coarseRoute(e.Route) || cur.Status != e.Status {
-		delete(r.coalesce, key)
-		return false
-	}
-	// The span is measured from the first arrival. Comparing with the
-	// previous arrival would let a 1s poll merge for the whole session
-	// and hide every sample behind that first timestamp.
-	if slot.first.IsZero() || e.Time.Sub(slot.first) > coalesceWindow {
-		delete(r.coalesce, key)
-		return false
-	}
+	cur := &events[idx]
 	cur.Repeat++
 	cur.Bytes += e.Bytes
 	if e.Time.After(cur.Until) {
 		cur.Until = e.Time
 	}
-	r.ring[slot.idx] = cur
-	slot.last = e.Time
-	r.coalesce[key] = slot
 	return true
+}
+
+func forgetEvent(index map[string]int, events []Event, idx int) {
+	key := coalesceKey(events[idx])
+	if current, ok := index[key]; ok && current == idx {
+		delete(index, key)
+	}
 }
 
 func (r *Recorder) appendLocked(e Event) {
@@ -296,15 +288,11 @@ func (r *Recorder) appendLocked(e Event) {
 		e.Until = e.Time
 	}
 	if r.n == maxEvents {
-		for k, slot := range r.coalesce {
-			if slot.idx == r.head {
-				delete(r.coalesce, k)
-			}
-		}
+		forgetEvent(r.coalesce, r.ring, r.head)
 	}
 	r.ring[r.head] = e
 	if key := coalesceKey(e); key != "" {
-		r.coalesce[key] = coalSlot{idx: r.head, first: e.Time, last: e.Until}
+		r.coalesce[key] = r.head
 	}
 	r.head = (r.head + 1) % maxEvents
 	if r.n < maxEvents {
@@ -364,11 +352,8 @@ func (r *Recorder) Start(token string, in StartIn) (CaptureView, error) {
 	if recording >= maxCaptures {
 		return CaptureView{}, ErrTooMany
 	}
-	if active >= maxCaptures {
-		if oldestFinished == nil {
-			return CaptureView{}, ErrTooMany
-		}
-		delete(r.captures, oldestFinished.id)
+	if active >= maxCaptures && oldestFinished == nil {
+		return CaptureView{}, ErrTooMany
 	}
 	var deviceKey string
 	confirmed := false
@@ -392,11 +377,14 @@ func (r *Recorder) Start(token string, in StartIn) (CaptureView, error) {
 		titles:   in.IncludeTitles, users: in.IncludeUsernames, addrs: in.IncludeAddresses,
 		started: now, deadline: now.Add(maxDuration), state: "recording",
 	}
-	r.captures[id] = c
 	if confirmed {
 		r.rememberDeviceSnap(c)
 		r.seedLocked(c, now)
 	}
+	if active >= maxCaptures {
+		delete(r.captures, oldestFinished.id)
+	}
+	r.captures[id] = c
 	return r.viewLocked(c), nil
 }
 
@@ -557,7 +545,10 @@ func (r *Recorder) viewLocked(c *capture) CaptureView {
 	if c.state == "finished" && !c.finished.IsZero() {
 		end = c.finished
 	}
-	events := c.evidenceCopy(c.started.Add(-preRoll), end)
+	return r.viewWithEventsLocked(c, c.evidenceCopy(c.started.Add(-preRoll), end))
+}
+
+func (r *Recorder) viewWithEventsLocked(c *capture, events []Event) CaptureView {
 	v := CaptureView{
 		ID: c.id, State: c.state, DeviceConfirmed: c.confirmed,
 		StartedAt: c.started, Deadline: c.deadline, Category: c.category, Note: c.note,
@@ -637,14 +628,14 @@ func (r *Recorder) acceptLocked(c *capture, e Event) {
 		if e.Time.Before(from) {
 			return
 		}
+		c.markUnattributed(&e)
 		if !e.Time.Before(c.deadline) {
 			if c.extendsOpen(e) {
 				c.boundaryN++
 			}
 			return
 		}
-		c.markUnattributed(&e)
-		if c.coalesceEv(e) {
+		if mergeEvent(c.ev, c.coal, e) {
 			return
 		}
 		c.appendEv(e)
@@ -748,45 +739,8 @@ func (r *Recorder) seedLocked(c *capture, end time.Time) {
 }
 
 func (c *capture) extendsOpen(e Event) bool {
-	key := coalesceKey(e)
-	if key == "" || c.coal == nil {
-		return false
-	}
-	slot, ok := c.coal[key]
-	if !ok || slot.first.IsZero() || e.Time.Sub(slot.first) > coalesceWindow {
-		return false
-	}
-	cur := c.ev[slot.idx]
-	return cur.Kind == e.Kind && cur.DeviceKey == e.DeviceKey && coarseRoute(cur.Route) == coarseRoute(e.Route) && cur.Status == e.Status
-}
-
-func (c *capture) coalesceEv(e Event) bool {
-	key := coalesceKey(e)
-	if key == "" || c.evN == 0 || c.coal == nil {
-		return false
-	}
-	slot, ok := c.coal[key]
-	if !ok {
-		return false
-	}
-	cur := c.ev[slot.idx]
-	if cur.Kind != e.Kind || cur.DeviceKey != e.DeviceKey || coarseRoute(cur.Route) != coarseRoute(e.Route) || cur.Status != e.Status {
-		delete(c.coal, key)
-		return false
-	}
-	if slot.first.IsZero() || e.Time.Sub(slot.first) > coalesceWindow {
-		delete(c.coal, key)
-		return false
-	}
-	cur.Repeat++
-	cur.Bytes += e.Bytes
-	if e.Time.After(cur.Until) {
-		cur.Until = e.Time
-	}
-	c.ev[slot.idx] = cur
-	slot.last = e.Time
-	c.coal[key] = slot
-	return true
+	idx, ok := c.coal[coalesceKey(e)]
+	return ok && canMergeEvent(c.ev[idx], e)
 }
 
 func (c *capture) appendEv(e Event) {
@@ -796,21 +750,17 @@ func (c *capture) appendEv(e Event) {
 	}
 	if c.ev == nil {
 		c.ev = make([]Event, maxCaptureEvents)
-		c.coal = map[string]coalSlot{}
+		c.coal = map[string]int{}
 	}
 	if c.evN == maxCaptureEvents {
 		old := c.ev[c.evHead]
 		c.dropped++
 		c.droppedN += old.Repeat + 1
-		for k, slot := range c.coal {
-			if slot.idx == c.evHead {
-				delete(c.coal, k)
-			}
-		}
+		forgetEvent(c.coal, c.ev, c.evHead)
 	}
 	c.ev[c.evHead] = e
 	if key := coalesceKey(e); key != "" {
-		c.coal[key] = coalSlot{idx: c.evHead, first: e.Time, last: e.Until}
+		c.coal[key] = c.evHead
 	}
 	c.evHead = (c.evHead + 1) % maxCaptureEvents
 	if c.evN < maxCaptureEvents {
@@ -837,7 +787,7 @@ func (c *capture) evidenceCopy(from, end time.Time) []Event {
 	}
 	var out []Event
 	c.eachEv(func(e Event) {
-		if e.Kind == KindRequest && e.Time.Before(c.started) {
+		if e.Kind == KindRequest && e.Status < 400 && e.Time.Before(c.started) {
 			return
 		}
 		until := e.Until
@@ -849,6 +799,7 @@ func (c *capture) evidenceCopy(from, end time.Time) []Event {
 		}
 		out = append(out, e)
 	})
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Time.Before(out[j].Time) })
 	return out
 }
 

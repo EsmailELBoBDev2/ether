@@ -66,7 +66,7 @@ type capture struct {
 	gaps           []Gap
 	uncorrelated   int
 	zip            []byte
-	gen            uint64
+	autoFinished   bool
 	building       bool
 	deviceSnap     DeviceInfo
 	viewerID       int64
@@ -364,11 +364,8 @@ func (r *Recorder) Start(token string, in StartIn) (CaptureView, error) {
 	if recording >= maxCaptures {
 		return CaptureView{}, ErrTooMany
 	}
-	if active >= maxCaptures {
-		if oldestFinished == nil {
-			return CaptureView{}, ErrTooMany
-		}
-		delete(r.captures, oldestFinished.id)
+	if active >= maxCaptures && oldestFinished == nil {
+		return CaptureView{}, ErrTooMany
 	}
 	var deviceKey string
 	confirmed := false
@@ -383,6 +380,9 @@ func (r *Recorder) Start(token string, in StartIn) (CaptureView, error) {
 	id, err := newID()
 	if err != nil {
 		return CaptureView{}, err
+	}
+	if active >= maxCaptures {
+		delete(r.captures, oldestFinished.id)
 	}
 	now := r.now()
 	c := &capture{
@@ -434,6 +434,11 @@ func (r *Recorder) Get(token, id string) (CaptureView, error) {
 	if err != nil {
 		return CaptureView{}, err
 	}
+	if c.autoFinished && len(c.zip) == 0 && !c.building {
+		if err := r.sealLocked(c, captureFlags(c)); err != nil {
+			return CaptureView{}, err
+		}
+	}
 	return r.viewLocked(c), nil
 }
 
@@ -448,35 +453,34 @@ func (r *Recorder) Discard(token, id string) error {
 	return nil
 }
 
-// Expire drops finished captures past their retention and finishes recordings
-// past the deadline so a disconnected browser cannot leave one open.
+// Expire finishes and seals overdue recordings even when the drawer is closed.
 func (r *Recorder) Expire() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.expireLocked()
+	pending := make([]*capture, 0, maxCaptures)
+	for _, c := range r.captures {
+		if c.autoFinished && len(c.zip) == 0 && !c.building {
+			pending = append(pending, c)
+		}
+	}
+	for _, c := range pending {
+		// Sealing releases the lock while it collects evidence and builds the ZIP.
+		if r.captures[c.id] == c && c.autoFinished && len(c.zip) == 0 && !c.building {
+			_ = r.sealLocked(c, captureFlags(c))
+		}
+	}
 }
 
 func (r *Recorder) expireLocked() {
 	now := r.now()
-	r.pruneDevicesLocked(now)
-	for id, c := range r.captures {
+	for _, c := range r.captures {
 		if c.state == "recording" && !now.Before(c.deadline) {
 			r.finishLocked(c, c.deadline)
-		}
-		if c.state != "finished" {
-			continue
-		}
-		end := c.finished
-		if end.IsZero() {
-			end = c.deadline
-		}
-		// One pass finishes a recording that outlived its deadline and
-		// deletes it when retention has also elapsed, so it does not keep
-		// a maxCaptures slot until a later call.
-		if !now.Before(end.Add(retainFor)) {
-			delete(r.captures, id)
+			c.autoFinished = true
 		}
 	}
+	r.pruneDevicesLocked(now)
 }
 
 func (r *Recorder) finishLocked(c *capture, at time.Time) {
@@ -559,11 +563,11 @@ func (r *Recorder) viewLocked(c *capture) CaptureView {
 	}
 	events := c.evidenceCopy(c.started.Add(-preRoll), end)
 	v := CaptureView{
-		ID: c.id, State: c.state, DeviceConfirmed: c.confirmed,
+		ID: c.id, State: c.state, AutoFinished: c.autoFinished, DeviceConfirmed: c.confirmed,
 		StartedAt: c.started, Deadline: c.deadline, Category: c.category, Note: c.note,
 		IncludeTitles: c.titles, IncludeUsernames: c.users, IncludeAddresses: c.addrs,
 		Observations: observations(events), Hypotheses: hypotheses(events, c.confirmed),
-		Coverage: r.coverageLocked(c),
+		Coverage: append(r.coverageLocked(c), c.gaps...),
 	}
 	if c.state == "finished" {
 		fin := c.finished
@@ -618,7 +622,7 @@ func (r *Recorder) coverageLocked(c *capture) []Gap {
 	if c.boundaryN > 0 {
 		gaps = append(gaps, Gap{Collector: "events", Status: "omitted", Detail: fmt.Sprintf("Left out %d samples because their coalesced span crossed the capture window.", c.boundaryN)})
 	}
-	return append(gaps, c.gaps...)
+	return gaps
 }
 
 func (r *Recorder) fanoutLocked(e Event) {

@@ -1,3 +1,5 @@
+import type { SupportFinish } from "../lib/api";
+
 /**
  * Mock Problems endpoints (GET/POST /ether/api/problems…) with fixtures that
  * match the backend contract in internal/problems. The route handlers here
@@ -1115,6 +1117,7 @@ const sharedDatabaseFolderFixture: Fixture = {
 export function createProblemsMock(
   opts: {
     empty?: boolean;
+    recording?: "finished" | "expired";
     consolidated?: boolean;
     sourceCooldown?: boolean;
     sharedDatabaseFolder?: boolean;
@@ -1287,6 +1290,8 @@ export function createProblemsMock(
   type Capture = {
     id: string;
     state: string;
+    autoFinished?: boolean;
+    flags: SupportFinish;
     deviceConfirmed: boolean;
     startedAt: string;
     deadline: string;
@@ -1420,24 +1425,53 @@ export function createProblemsMock(
     return id;
   };
 
+  function seal(c: Capture) {
+    c.coverage = [{ collector: "server", status: "complete", detail: "Server logs saved" }];
+    c.preview = {
+      files: ["summary.txt", "server.log", "timeline.json"],
+      identity: {
+        usernamesIncluded: c.flags.includeUsernames,
+        addressesIncluded: c.flags.includeAddresses,
+        titlesIncluded: c.flags.includeTitles,
+        explanation: c.flags.includeTitles ? "Titles and source names are in the ZIP." : "",
+      },
+      redaction: "Tokens, passwords and links are removed.",
+    };
+  }
+
   function support(method: string, seg: string[], body?: unknown): Result | null {
     const notFound = {
       status: 404,
-      body: { error: { code: "not_found", message: "This recording has ended." } },
+      body: {
+        error: {
+          code: "recording_unavailable",
+          message: "This recording is no longer available. Start a new one.",
+        },
+      },
     };
     if (method === "GET" && seg[1] === "devices")
       return { status: 200, body: { devices: DEVICES } };
     if (seg[1] !== "captures") return null;
     if (method === "POST" && seg.length === 2) {
-      const req = (body ?? {}) as { deviceId?: string; category?: string; note?: string };
+      const req = (body ?? {}) as Partial<SupportFinish> & {
+        deviceId?: string;
+        category?: string;
+        note?: string;
+      };
       const device = DEVICES.find((d) => d.id === req.deviceId);
-      const now = Date.now();
+      const previewDeadline = captureSeq === 0 && opts.recording;
+      const now = Date.now() - (previewDeadline ? 60 * MIN : 0);
       const c: Capture = {
         id: `cap${++captureSeq}`,
         state: "recording",
         deviceConfirmed: Boolean(device),
         startedAt: new Date(now).toISOString(),
-        deadline: new Date(now + 10 * MIN).toISOString(),
+        deadline: new Date(now + 60 * MIN).toISOString(),
+        flags: {
+          includeTitles: !!req.includeTitles,
+          includeUsernames: !!req.includeUsernames,
+          includeAddresses: !!req.includeAddresses,
+        },
         category: req.category || "other",
         ...(req.note ? { note: req.note } : {}),
         ...(device ? { device } : {}),
@@ -1447,11 +1481,18 @@ export function createProblemsMock(
         coverage: [],
       };
       observe(c);
-      captures.set(c.id, c);
+      if (previewDeadline !== "expired") captures.set(c.id, c);
       return { status: 200, body: c };
     }
     const c = seg[2] ? captures.get(seg[2]) : undefined;
     if (!c) return notFound;
+    if (c.state === "recording" && Date.now() >= Date.parse(c.deadline)) {
+      observe(c);
+      c.state = "finished";
+      c.autoFinished = true;
+      c.finishedAt = c.deadline;
+      seal(c);
+    }
     if (method === "DELETE" && seg.length === 3) {
       captures.delete(c.id);
       return { status: 200, body: { ok: true } };
@@ -1466,6 +1507,12 @@ export function createProblemsMock(
         body: null,
         download: { name: "ether-support.zip", text: "mock support bundle" },
       };
+    if (method === "PATCH" && seg[3] === "flags") {
+      if (c.state !== "recording")
+        return { status: 409, body: { error: { code: "not_recording" } } };
+      c.flags = body as SupportFinish;
+      return { status: 204, body: null };
+    }
     if (method !== "POST") return null;
     if (seg[3] === "device") {
       const device = DEVICES.find((d) => d.id === (body as { deviceId?: string })?.deviceId);
@@ -1477,21 +1524,15 @@ export function createProblemsMock(
       return { status: 200, body: c };
     }
     if (seg[3] === "finish") {
-      if (c.state === "recording") {
-        observe(c);
-        c.state = "finished";
-        c.finishedAt = stamp();
-        c.coverage = [{ collector: "server", status: "complete", detail: "Server logs saved" }];
-        c.preview = {
-          files: ["summary.txt", "server.log", "timeline.json"],
-          identity: {
-            usernamesIncluded: false,
-            addressesIncluded: false,
-            titlesIncluded: true,
-            explanation: "Usernames and addresses are left out. Titles are included.",
-          },
-          redaction: "Tokens, passwords and links are removed.",
-        };
+      if (!c.problemId) {
+        if (c.state === "recording") {
+          observe(c);
+          c.state = "finished";
+          c.finishedAt = stamp();
+        }
+        c.flags = body as SupportFinish;
+        c.autoFinished = false;
+        seal(c);
         c.problemId = recordProblem(c);
       }
       return { status: 200, body: c };

@@ -56,6 +56,7 @@ type Preview struct {
 type CaptureView struct {
 	ID               string        `json:"id"`
 	State            string        `json:"state"`
+	AutoFinished     bool          `json:"autoFinished,omitempty"`
 	DeviceConfirmed  bool          `json:"deviceConfirmed"`
 	StartedAt        time.Time     `json:"startedAt"`
 	Deadline         time.Time     `json:"deadline"`

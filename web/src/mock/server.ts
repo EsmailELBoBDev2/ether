@@ -187,6 +187,7 @@ export interface FakeOptions {
   hostedHealth?: boolean;
   /** Starts with no problems (the "All healthy" state). */
   problemsEmpty?: boolean;
+  recording?: "finished" | "expired";
   sourceCooldown?: boolean;
   sharedDatabaseFolder?: boolean;
   viewerReports?: boolean;
@@ -1159,6 +1160,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   });
   const problemsMock = createProblemsMock({
     empty: opts.problemsEmpty,
+    recording: opts.recording,
     sharedDatabaseFolder: opts.sharedDatabaseFolder,
     viewerReports: opts.viewerReports,
     sourceCooldown: opts.sourceCooldown,

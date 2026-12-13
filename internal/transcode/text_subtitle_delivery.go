@@ -109,13 +109,25 @@ func (s *Session) ServeTextSubtitleSegment(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Cache-Control", "no-store")
 	ctx, cancel := context.WithTimeout(r.Context(), s.m.opts.segmentTimeout)
 	defer cancel()
+	type windowResult struct {
+		cues []subtitles.Cue
+		err  error
+	}
+	var extraction <-chan windowResult
+	var sourceDir string
 	var from, to time.Duration
 	var cues []subtitles.Cue
 	var extractErr error
 	var attempted bool
+waitForWindow:
 	for {
 		s.mu.Lock()
 		if s.closed || !slices.Contains(s.textSubtitleStreams, index) || (s.total > 0 && n >= s.total) {
+			s.mu.Unlock()
+			http.NotFound(w, r)
+			return
+		}
+		if attempted && s.textSubtitleDir(index) != sourceDir {
 			s.mu.Unlock()
 			http.NotFound(w, r)
 			return
@@ -150,28 +162,29 @@ func (s *Session) ServeTextSubtitleSegment(w http.ResponseWriter, r *http.Reques
 			}
 			break
 		}
-		if !attempted && s.seekableTextSubtitles && !s.liveInput && !s.archiveInput && s.info.Duration > from && to > from &&
-			(!s.measuredMKV || n < len(s.measuredMKVCuts)) {
-			input := runSpec{Input: s.input, InputHeaders: s.inputHeaders}
-			lease, dir, duration := s.inputLease, s.textSubtitleDir(index), s.info.Duration
-			s.mu.Unlock()
-			attempted = true
-			cues, extractErr = s.readTextSubtitleWindow(ctx, input, lease, dir, index, from, to, duration)
-			if extractErr == nil {
-				s.mu.Lock()
-				valid := !s.closed && (s.encoder == nil || !s.encoder.isSealed()) &&
-					slices.Contains(s.textSubtitleStreams, index) && s.textSubtitleDir(index) == dir
-				s.mu.Unlock()
-				if !valid {
-					http.NotFound(w, r)
-					return
-				}
-				break
-			}
-			continue
-		}
 		if ctx.Err() == nil {
 			s.demandSubtitleLocked(n)
+		}
+		if !attempted && ctx.Err() == nil && s.seekableTextSubtitles && !s.liveInput && !s.archiveInput && s.info.Duration > from && to > from &&
+			(!s.measuredMKV || n < len(s.measuredMKVCuts)) {
+			input := runSpec{Input: s.input, InputHeaders: s.inputHeaders}
+			lease, duration := s.inputLease, s.info.Duration
+			sourceDir = s.textSubtitleDir(index)
+			attempted = true
+			result := make(chan windowResult, 1)
+			extraction = result
+			// The encoder may publish the same window while this read is
+			// waiting for source bytes. Keep listening for encoder progress.
+			go func(from, to time.Duration) {
+				cues, err := s.readTextSubtitleWindow(ctx, input, lease, sourceDir, index, from, to, duration)
+				result <- windowResult{cues, err}
+			}(from, to)
+			defer func() {
+				cancel()
+				if extraction != nil {
+					<-extraction
+				}
+			}()
 		}
 		changed := s.changed
 		var closed <-chan struct{}
@@ -193,6 +206,22 @@ func (s *Session) ServeTextSubtitleSegment(w http.ResponseWriter, r *http.Reques
 			}
 			return
 		case <-changed:
+		case result := <-extraction:
+			extraction = nil
+			extractErr = result.err
+			if extractErr != nil {
+				continue
+			}
+			s.mu.Lock()
+			valid := !s.closed && (s.encoder == nil || !s.encoder.isSealed()) &&
+				slices.Contains(s.textSubtitleStreams, index) && s.textSubtitleDir(index) == sourceDir
+			s.mu.Unlock()
+			if !valid {
+				http.NotFound(w, r)
+				return
+			}
+			cues = result.cues
+			break waitForWindow
 		}
 	}
 	sort.SliceStable(cues, func(i, j int) bool { return cues[i].Start < cues[j].Start })

@@ -776,13 +776,12 @@ func sourceRank(src string) int {
 }
 
 func langRank(e Extra, iso string) int {
-	language := ISO639(e.Language)
 	switch {
-	case iso != "" && language == iso:
+	case iso != "" && e.Language == iso:
 		return 0
-	case language == "en":
+	case e.Language == "en":
 		return 1
-	case language == "":
+	case e.Language == "":
 		return 2
 	}
 	return 3

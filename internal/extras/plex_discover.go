@@ -223,15 +223,21 @@ func (p *PlexDiscover) resolveVariants(ctx context.Context, e Extra) ([]discover
 	}
 	// Discover sometimes copies the highest-bitrate Media.url onto other
 	// variants. When available, use their individual Part keys instead.
-	urlCounts := make(map[string]int, len(ranked))
+	firstPart := make(map[string]string, len(ranked))
+	sharedURLs := make(map[string]bool)
 	for _, c := range ranked {
-		if c.directURL != "" {
-			urlCounts[c.directURL]++
+		if c.directURL == "" {
+			continue
+		}
+		if part, ok := firstPart[c.directURL]; ok {
+			sharedURLs[c.directURL] = sharedURLs[c.directURL] || part != c.partKey
+		} else {
+			firstPart[c.directURL] = c.partKey
 		}
 	}
 	variants := make([]discoverVariant, 0, len(ranked))
 	for _, cand := range ranked {
-		sharedURL := cand.directURL != "" && urlCounts[cand.directURL] > 1
+		sharedURL := sharedURLs[cand.directURL]
 		container := cand.container
 		if container == "" {
 			container = "mp4"

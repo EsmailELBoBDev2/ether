@@ -942,9 +942,6 @@ func (s *Server) cinemaTrailerKeys(ctx context.Context, pr *Request, feature fro
 	if n <= 0 || !s.extrasEnabled() || s.catalog() == nil || feature.IsPluginKey() {
 		return nil
 	}
-	if n > frontend.MaxExtras {
-		n = frontend.MaxExtras
-	}
 	candidates, err := s.recommendationCandidates(ctx, pr.User, 24, func(ctx context.Context, fetch int) ([]frontend.Title, error) {
 		items, err := s.catalog().Similar(ctx, feature, fetch)
 		if err == nil && len(items) > 0 {

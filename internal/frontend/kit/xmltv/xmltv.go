@@ -42,15 +42,15 @@ type xmlEpisode struct {
 	System string `xml:"system,attr"`
 	Value  string `xml:",chardata"`
 }
+type xmlRating struct {
+	Value string `xml:"value"`
+}
 type xmlProgramme struct {
-	Start       string      `xml:"start,attr"`
-	Stop        string      `xml:"stop,attr"`
-	Channel     string      `xml:"channel,attr"`
 	Title       string      `xml:"title"`
 	Description *string     `xml:"desc,omitempty"`
 	Episode     string      `xml:"sub-title,omitempty"`
 	Number      *xmlEpisode `xml:"episode-num,omitempty"`
-	Rating      string      `xml:"rating>value,omitempty"`
+	Rating      *xmlRating  `xml:"rating,omitempty"`
 	Icon        *xmlIcon    `xml:"icon,omitempty"`
 }
 
@@ -68,9 +68,13 @@ func EpisodeNumber(season, episode int) string {
 }
 
 func programme(p frontend.LiveProgramme, alwaysDescribe bool) xmlProgramme {
-	row := xmlProgramme{Start: p.Start.UTC().Format(timeFormat), Stop: p.End.UTC().Format(timeFormat), Channel: p.ChannelID, Title: p.Title, Episode: p.EpisodeTitle, Rating: p.Rating}
+	row := xmlProgramme{Title: p.Title, Episode: p.EpisodeTitle}
+	if p.Rating != "" {
+		row.Rating = &xmlRating{Value: p.Rating}
+	}
 	if alwaysDescribe || p.Summary != "" {
-		row.Description = &p.Summary
+		description := p.Summary
+		row.Description = &description
 	}
 	if number := EpisodeNumber(p.Season, p.Episode); number != "" {
 		row.Number = &xmlEpisode{System: "xmltv_ns", Value: number}
@@ -120,7 +124,13 @@ func WriteM3U(w io.Writer, channels []frontend.LiveChannel, programmes []fronten
 				item.Icon = &xmlIcon{Src: mapping.url}
 			}
 		}
-		if err := e.EncodeElement(item, xml.StartElement{Name: xml.Name{Local: "programme"}}); err != nil {
+		row := struct {
+			Start   string `xml:"start,attr"`
+			Stop    string `xml:"stop,attr"`
+			Channel string `xml:"channel,attr"`
+			xmlProgramme
+		}{Start: p.Start.UTC().Format(timeFormat), Stop: p.End.UTC().Format(timeFormat), Channel: p.ChannelID, xmlProgramme: item}
+		if err := e.EncodeElement(row, xml.StartElement{Name: xml.Name{Local: "programme"}}); err != nil {
 			return err
 		}
 	}
@@ -151,10 +161,16 @@ func WriteXtream(w io.Writer, channels []frontend.LiveChannel, programmes []fron
 			if !p.End.After(p.Start) {
 				continue
 			}
-			row := programme(p, true)
+			item := programme(p, true)
 			if src := iconURL(p); src != "" {
-				row.Icon = &xmlIcon{Src: src}
+				item.Icon = &xmlIcon{Src: src}
 			}
+			row := struct {
+				Channel string `xml:"channel,attr"`
+				Start   string `xml:"start,attr"`
+				Stop    string `xml:"stop,attr"`
+				xmlProgramme
+			}{Channel: p.ChannelID, Start: p.Start.UTC().Format(timeFormat), Stop: p.End.UTC().Format(timeFormat), xmlProgramme: item}
 			if err := e.EncodeElement(row, xml.StartElement{Name: xml.Name{Local: "programme"}}); err != nil {
 				return err
 			}

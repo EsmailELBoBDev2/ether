@@ -126,6 +126,8 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 	if indexed {
 		previewBatch = 10
 	}
+	const maxPreemptionsPerBatch = 2
+	preemptions := 0
 	for start := 0; start < len(slots); {
 		if !previewSourceCurrent(ctx, src) {
 			return
@@ -177,8 +179,13 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		}
 		t.mu.Unlock()
 		if preempted {
-			continue // Playback preempted the permit. Retry the missing slots.
+			preemptions++
+			if preemptions >= maxPreemptionsPerBatch {
+				return // Leave missing slots eligible for the next request.
+			}
+			continue
 		}
+		preemptions = 0
 		if src.Request.Coarse && extractionFailed && start > 0 {
 			break // A complete index cannot be built from the remaining slots.
 		}
@@ -225,8 +232,9 @@ func (t *Thumbnails) finishPreviewJob(src core.TrickplaySource) {
 	if dirty {
 		toneMapped := keepsHDR(src.Info.Video())
 		// A tap can publish before the worker acquires its permit.
-		t.restorePreview(key, toneMapped)
-		t.persistPreview(key, toneMapped)
+		if t.restorePreview(key, toneMapped) {
+			t.persistPreview(key, toneMapped)
+		}
 	}
 }
 
@@ -676,53 +684,72 @@ func (t *Thumbnails) previewFile(key string, toneMapped bool) string {
 	return filepath.Join(t.cacheDir, fmt.Sprintf("%x.bif", sha256.Sum256([]byte(version+key))))
 }
 
-func (t *Thumbnails) restorePreview(key string, toneMapped bool) {
+// restorePreview reports whether it is safe to replace the file. A transient
+// read error leaves the file alone so the next job can attempt the merge.
+func (t *Thumbnails) restorePreview(key string, toneMapped bool) bool {
 	if t.cacheDir == "" {
-		return
+		return true
 	}
 	t.mu.Lock()
 	entry := t.entries[key]
 	restored := entry.previewRestored
-	entry.previewRestored = true
 	t.mu.Unlock()
 	path := t.previewFile(key, toneMapped)
 	if restored {
 		_ = os.Chtimes(path, time.Now(), time.Now())
-		return
+		return true
 	}
-	file, err := os.Open(path)
+	bif, err := t.readPreview(path)
 	if err != nil {
-		return
+		t.log.Debug("read seek preview cache", "err", err)
+		return false
+	}
+	if bif != nil {
+		for i := 0; i < bif.Len(); i++ {
+			raw := bif.Frame(i)
+			if len(raw) > core.TrickplayMaxJPEGBytes || decodePreviewJPEG(raw) == nil {
+				continue
+			}
+			at := bif.Time(i)
+			t.mu.Lock()
+			if len(entry.frames[at]) == 0 && t.reservePreviewBytesLocked(key, int64(len(raw))) {
+				// Copy each retained cell so it does not pin the file buffer.
+				entry.frames[at] = bytes.Clone(raw)
+				delete(entry.failedSlots, at)
+				entry.bytes += int64(len(raw))
+				t.bumpRevisionLocked(entry)
+			}
+			t.mu.Unlock()
+		}
+	}
+	t.mu.Lock()
+	entry.previewRestored = true
+	t.mu.Unlock()
+	return true
+}
+
+func (t *Thumbnails) readPreview(path string) (*BIF, error) {
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, t.maxBytes+1))
-	if err != nil || int64(len(data)) > t.maxBytes {
-		return
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > t.maxBytes {
+		return nil, nil
 	}
 	bif, err := ParseBIF(data)
 	if err != nil {
-		return
+		return nil, nil
 	}
-	if err := os.Chtimes(path, time.Now(), time.Now()); err != nil {
-		t.log.Debug("seek preview cache touch", "err", err)
-	}
-	for i := 0; i < bif.Len(); i++ {
-		raw := bif.Frame(i)
-		if len(raw) > core.TrickplayMaxJPEGBytes || decodePreviewJPEG(raw) == nil {
-			continue
-		}
-		at := bif.Time(i)
-		t.mu.Lock()
-		if len(entry.frames[at]) == 0 && t.reservePreviewBytesLocked(key, int64(len(raw))) {
-			// Each retained frame owns its bytes so dropping cells also frees
-			// their share of the file buffer.
-			entry.frames[at] = bytes.Clone(raw)
-			delete(entry.failedSlots, at)
-			entry.bytes += int64(len(raw))
-			t.bumpRevisionLocked(entry)
-		}
-		t.mu.Unlock()
-	}
+	_ = os.Chtimes(path, time.Now(), time.Now())
+	return bif, nil
 }
 
 func (t *Thumbnails) persistPreview(key string, toneMapped bool) {

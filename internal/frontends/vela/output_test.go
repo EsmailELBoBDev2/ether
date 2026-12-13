@@ -342,13 +342,14 @@ func TestVelaImageSubtitleWindowFormats(t *testing.T) {
 		{Type: "video", Index: 0, Codec: "h264", Width: 1920, Height: 1080}, pgs,
 	}}
 	for _, tc := range []struct {
-		name, declaration    string
-		original, converted  string
-		pgsWindow, dvdWindow bool
+		name, declaration              string
+		original, converted            string
+		explicit, pgsWindow, dvdWindow bool
 	}{
-		{"present with PGS", `"subtitleFormats":["vobsub"],"imageSubtitleWindowFormats":["pgs"]`, "external", "external", true, false},
-		{"present empty", `"subtitleFormats":["pgs","vobsub"],"imageSubtitleWindowFormats":[]`, "embedded", "burn-in", false, false},
-		{"absent", `"subtitleFormats":["pgs","dvdsub"]`, "embedded", "burn-in", false, false},
+		{"present with PGS", `"subtitleFormats":["vobsub"],"imageSubtitleWindowFormats":["pgs"]`, "external", "external", true, true, false},
+		{"present empty", `"subtitleFormats":["pgs","vobsub"],"imageSubtitleWindowFormats":[]`, "embedded", "burn-in", true, false, false},
+		{"published Windows", `"device":{"platform":"windows","appVersion":"0.3.4"},"subtitleFormats":["pgs","dvdsub","dvbsub"]`, "embedded", "burn-in", false, false, false},
+		{"absent without PGS", `"subtitleFormats":["srt"]`, "burn-in", "burn-in", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var c client
@@ -359,26 +360,35 @@ func TestVelaImageSubtitleWindowFormats(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if result.Client.ImageSubtitleWindowsExplicit != tc.explicit {
+				t.Fatalf("window declaration presence = %v, want %v", result.Client.ImageSubtitleWindowsExplicit, tc.explicit)
+			}
 			if result.Client.SupportsImageSubtitleWindow(pgs) != tc.pgsWindow ||
 				result.Client.SupportsImageSubtitleWindow(vobsub) != tc.dvdWindow {
 				t.Fatalf("unexpected bitmap window profile: %+v", result.Client.Profiles.Subtitles)
 			}
 			opts := frontend.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: pgs.Index}
 			d := frontend.DecideTranscode(media, result.Client, opts, frontend.TranscodePolicy{})
-			if d.Kind != core.DecisionDirectPlay {
-				t.Fatalf("expected direct play, got %+v", d)
-			}
-			path := object{"kind": "direct", "transport": "file", "original": true}
-			_, tracks, _, _ := i.playbackTracks(ctx, frontend.SessionAccess{}, "s", media, d, pgs.Index, c.usesEmbeddedSubtitles(path), c, true)
-			if len(tracks) != 1 || tracks[0]["delivery"].(object)["kind"] != tc.original {
-				t.Fatalf("original: got %v, want %s", tracks, tc.original)
+			if tc.original == "burn-in" {
+				if d.Kind != core.DecisionTranscode || !d.BurnSubtitles {
+					t.Fatalf("expected burn-in, got %+v", d)
+				}
+			} else {
+				if d.Kind != core.DecisionDirectPlay || d.BurnSubtitles {
+					t.Fatalf("expected direct play without burn-in, got %+v", d)
+				}
+				path := object{"kind": "direct", "transport": "file"}
+				_, tracks, _, selected := i.playbackTracks(ctx, frontend.SessionAccess{}, "s", media, d, pgs.Index, c.usesEmbeddedSubtitles(path), c, true)
+				if len(tracks) != 1 || tracks[0]["delivery"].(object)["kind"] != tc.original || selected != "7" {
+					t.Fatalf("direct: got %v, selected %v, want %s and track 7", tracks, selected, tc.original)
+				}
 			}
 			opts.MaxHeight = 720
 			d = frontend.DecideTranscode(media, result.Client, opts, frontend.TranscodePolicy{})
 			if d.BurnSubtitles != (tc.converted == "burn-in") {
 				t.Fatalf("converted: unexpected burn-in decision %+v", d)
 			}
-			_, tracks, _, _ = i.playbackTracks(ctx, frontend.SessionAccess{}, "s", media, d, pgs.Index, false, c, true)
+			_, tracks, _, _ := i.playbackTracks(ctx, frontend.SessionAccess{}, "s", media, d, pgs.Index, false, c, true)
 			if len(tracks) != 1 || tracks[0]["delivery"].(object)["kind"] != tc.converted {
 				t.Fatalf("converted: got %v, want %s", tracks, tc.converted)
 			}
@@ -412,7 +422,7 @@ func TestVelaPublishedClientBurnsImageSubtitleInSameSession(t *testing.T) {
 					"sessionId": id, "selectedPathId": "primary",
 					"paths": []object{{"id": "primary", "transport": "file", "kind": "direct", "original": true, "url": "/file"},
 						{"id": "fallback-hls", "transport": "hls", "readiness": "on-demand"}},
-					"subtitleTracks": []object{{"id": "2", "codec": codec, "delivery": object{"kind": "embedded"}}},
+					"subtitleTracks": []object{{"id": "2", "codec": codec, "delivery": object{"kind": "burn-in"}}},
 				}}
 			i := &instance{host: frontend.Host{Identity: identityFake{}, Sessions: sessions}, sessions: map[string]*playSession{id: s}}
 			command := func(selection string, generation uint64) {

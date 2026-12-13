@@ -1797,7 +1797,7 @@ func selectedImageSubtitleNeedsConversion(info core.MediaInfo, req frontend.Plan
 	if !ok || !transcode.IsImageSubtitle(track.Codec) {
 		return false
 	}
-	return req.Intent.Options.BurnSubtitles || !req.Caps.ImageSubtitleWindowsExplicit ||
+	return req.Intent.Options.BurnSubtitles || !transcode.UsesVelaImageSubtitleDelivery(req.Caps, track.Codec) ||
 		!core.SupportsEmbeddedImageSubtitle(track, req.Caps.SubtitleCodecs)
 }
 

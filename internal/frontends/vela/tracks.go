@@ -103,7 +103,8 @@ func (i *instance) playbackTracks(ctx context.Context, access frontend.SessionAc
 			}
 			t["delivery"] = delivery
 		case original && !track.External && (supportsEmbeddedSubtitle(track.Codec, c.SubtitleFormats) ||
-			frontend.SupportsEmbeddedImageSubtitle(track, c.SubtitleFormats)):
+			((c.ImageSubtitleWindowFormats == nil || frontend.ImageSubtitleWindowFormat(track.Codec) != "") &&
+				frontend.SupportsEmbeddedImageSubtitle(track, c.SubtitleFormats))):
 			t["delivery"] = object{"kind": "embedded"}
 		case frontend.IsImageSubtitle(track.Codec):
 			if !canBurn {
@@ -169,8 +170,7 @@ func (c client) imageSubtitleWindow(track frontend.StreamInfo) string {
 }
 
 func (c client) usesEmbeddedSubtitles(path object) bool {
-	return path["transport"] == "file" && (path["original"] == true ||
-		(c.ImageSubtitleWindowFormats != nil && path["kind"] == "direct"))
+	return path["transport"] == "file" && (path["original"] == true || path["kind"] == "direct")
 }
 
 // Embedded track changes on the original file are local to the player.
@@ -188,26 +188,22 @@ func (s *playSession) selectedEmbeddedImageSubtitle(path object) *int {
 		delivery, _ := track["delivery"].(object)
 		codec, _ := track["codec"].(string)
 		index, _ := track["streamIndex"].(int)
-		if delivery["kind"] == "embedded" && frontend.ImageSubtitleWindowFormat(codec) != "" {
+		if delivery["kind"] == "embedded" && frontend.IsImageSubtitle(codec) {
 			return &index
 		}
 	}
 	return nil
 }
 
-func subtitleTrack(plan object, id string) object {
+func subtitleDelivery(plan object, id string) object {
 	tracks, _ := plan["subtitleTracks"].([]object)
 	for _, track := range tracks {
 		if track["id"] == id {
-			return track
+			delivery, _ := track["delivery"].(object)
+			return delivery
 		}
 	}
 	return nil
-}
-
-func subtitleDelivery(plan object, id string) object {
-	delivery, _ := subtitleTrack(plan, id)["delivery"].(object)
-	return delivery
 }
 
 func sourceTrack(track frontend.StreamInfo) object {

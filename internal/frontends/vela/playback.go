@@ -45,7 +45,7 @@ type client struct {
 	MaxBitrate       int                                    `json:"maxBitrate,omitempty"`
 	HDR              []string                               `json:"hdr,omitempty"`
 
-	// Nil uses SubtitleFormats for windows. An empty list disables them.
+	// Nil keeps legacy embedded delivery. Only an explicit list can enable windows.
 	ImageSubtitleWindowFormats []string `json:"imageSubtitleWindowFormats,omitzero"`
 
 	// Dolby Vision variants shown as Dolby Vision ("5", "8.1", "8.4") and
@@ -1106,15 +1106,8 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				subID = track
-				offered := subtitleTrack(s.plan, track)
-				delivery, _ := offered["delivery"].(object)
+				delivery := subtitleDelivery(s.plan, track)
 				localSubtitle = delivery["kind"] == "embedded"
-				if localSubtitle && s.canBurn && s.client.ImageSubtitleWindowFormats == nil {
-					// Published apps ask the server to render a bitmap when
-					// they cannot select it in the original player.
-					codec, _ := offered["codec"].(string)
-					localSubtitle = !frontend.IsImageSubtitle(codec)
-				}
 				externalImage = delivery["kind"] == "external" && (delivery["format"] == "pgs" || delivery["format"] == "vobsub")
 				if b.BurnImageSubtitles && (!s.canBurn || (!externalImage && delivery["kind"] != "burn-in")) {
 					problem(w, 400, "request", "invalid_subtitle_track")

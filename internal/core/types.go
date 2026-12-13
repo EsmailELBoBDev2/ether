@@ -642,7 +642,7 @@ type User struct {
 // SupportsImageSubtitleWindow checks the Vela client's bitmap declaration.
 func (c ClientCaps) SupportsImageSubtitleWindow(track StreamInfo) bool {
 	format := ImageSubtitleWindowFormat(track.Codec)
-	if c.Protocol != "vela" || track.External || format == "" || c.Profiles == nil {
+	if c.Protocol != "vela" || !c.ImageSubtitleWindowsExplicit || track.External || format == "" || c.Profiles == nil {
 		return false
 	}
 	for _, p := range c.Profiles.Subtitles {
@@ -654,12 +654,23 @@ func (c ClientCaps) SupportsImageSubtitleWindow(track StreamInfo) bool {
 }
 
 // SupportsEmbeddedImageSubtitle matches a bitmap track against native codecs,
-// accepting the probe and client aliases for PGS and VobSub.
+// accepting the probe and client aliases.
 func SupportsEmbeddedImageSubtitle(track StreamInfo, formats []string) bool {
-	format := ImageSubtitleWindowFormat(track.Codec)
+	format := embeddedImageSubtitleFormat(track.Codec)
 	return !track.External && format != "" && slices.ContainsFunc(formats, func(declared string) bool {
-		return ImageSubtitleWindowFormat(declared) == format
+		return embeddedImageSubtitleFormat(declared) == format
 	})
+}
+
+func embeddedImageSubtitleFormat(codec string) string {
+	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case "dvbsub", "dvb_subtitle":
+		return "dvbsub"
+	case "xsub":
+		return "xsub"
+	default:
+		return ImageSubtitleWindowFormat(codec)
+	}
 }
 
 type ClientCaps struct {

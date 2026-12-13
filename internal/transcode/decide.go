@@ -691,13 +691,21 @@ func applyAudioLimits(d *core.Decision, a *core.StreamInfo, caps core.ClientCaps
 // subtitle is burned when asked or when the client cannot draw it.
 func BurnsSubtitle(sub core.StreamInfo, caps core.ClientCaps, opts core.DecideOptions) bool {
 	if IsImageSubtitle(sub.Codec) {
-		if caps.ImageSubtitleWindowsExplicit && core.ImageSubtitleWindowFormat(sub.Codec) != "" {
+		if UsesVelaImageSubtitleDelivery(caps, sub.Codec) {
 			return opts.BurnSubtitles || (!caps.SupportsImageSubtitleWindow(sub) &&
 				(!opts.DirectPlay || !core.SupportsEmbeddedImageSubtitle(sub, caps.SubtitleCodecs)))
 		}
 		return opts.BurnSubtitles || !supportsSubtitle(caps, sub.Codec)
 	}
 	return opts.BurnSubtitles && opts.BurnTextSubtitles && IsTextSubtitle(sub.Codec)
+}
+
+// UsesVelaImageSubtitleDelivery identifies bitmap formats that need a Vela
+// delivery decision. Older clients negotiate embedded playback for any bitmap
+// format, while window-aware clients use this decision for PGS and VobSub.
+func UsesVelaImageSubtitleDelivery(caps core.ClientCaps, codec string) bool {
+	return caps.Protocol == "vela" && IsImageSubtitle(codec) &&
+		(!caps.ImageSubtitleWindowsExplicit || core.ImageSubtitleWindowFormat(codec) != "")
 }
 
 // httpAudioContainer chooses an audio-only progressive HTTP container that
@@ -888,7 +896,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	}
 
 	// The converted stream cannot carry the original bitmap track.
-	if !burn && sub != nil && caps.ImageSubtitleWindowsExplicit && core.ImageSubtitleWindowFormat(sub.Codec) != "" {
+	if !burn && sub != nil && UsesVelaImageSubtitleDelivery(caps, sub.Codec) {
 		burn = true
 		otherIssues = append(otherIssues, fmt.Sprintf("%s subtitles must be burned in", sub.Codec))
 	}

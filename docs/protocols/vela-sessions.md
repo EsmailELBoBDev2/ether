@@ -204,11 +204,10 @@ and sends an empty window array can use the embedded PGS track on Direct Play.
 When Ether converts the stream, it burns the selected PGS track into the video
 if conversion and burn-in are allowed.
 
-Omitting the window field also disables windows. Published apps can use
-embedded bitmaps when their player supports them. When a published app sends
-a `tracks` command to select a bitmap subtitle, Ether burns it into the video
-if burn-in is allowed. DVB subtitles are available for burn-in and have no
-window format.
+When a client omits the window field, Ether keeps a selected bitmap subtitle
+embedded during Direct Play if the client lists its format in
+`client.subtitleFormats`. Other selections need burn-in. DVB subtitles have
+no window format.
 
 A supported track is offered separately from the video with the same source
 track ID, language, forced flag and default flag. For example:

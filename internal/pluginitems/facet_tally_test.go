@@ -427,7 +427,7 @@ func TestMigration17BackfillFromPre17Schema(t *testing.T) {
 		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_level`,
 		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_field`,
 		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_id`,
-		`DELETE FROM schema_migrations WHERE component = 'pluginitems' AND version BETWEEN 17 AND 55`,
+		fmt.Sprintf(`DELETE FROM schema_migrations WHERE component = 'pluginitems' AND version >= 17 AND version <> %d`, numericFacetMigrationVersion),
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("rollback pre-17 (%s): %v", stmt, err)

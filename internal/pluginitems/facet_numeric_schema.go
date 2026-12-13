@@ -32,6 +32,8 @@ func facetKeyFloat(key int64) float64 {
 	return math.Float64frombits(uint64(key))
 }
 
+const numericFacetMigrationVersion = 59
+
 const numericFacetSchema = `
 CREATE TABLE plugin_facet_number_member (
 	library_id BIGINT NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL,
@@ -348,9 +350,9 @@ func init() {
 			}
 		})
 
-	store.Register("pluginitems", 56, numericFacetSchema+numericFacetTriggers(false)+numericFacetMemberInsert+" WHERE "+numericFacetMemberShifts+";")
+	store.Register("pluginitems", numericFacetMigrationVersion, numericFacetSchema+numericFacetTriggers(false)+numericFacetMemberInsert+" WHERE "+numericFacetMemberShifts+";")
 	pgSchema := strings.Replace(numericFacetSchema, "item_ref TEXT NOT NULL", `item_ref TEXT COLLATE "C" NOT NULL`, 1)
-	store.RegisterDialect("pluginitems", 56, store.Postgres, pgSchema+numericFacetTriggers(true)+numericFacetMemberInsert+" WHERE "+numericFacetMemberShifts+";")
+	store.RegisterDialect("pluginitems", numericFacetMigrationVersion, store.Postgres, pgSchema+numericFacetTriggers(true)+numericFacetMemberInsert+" WHERE "+numericFacetMemberShifts+";")
 	store.RegisterLocalTable("plugin_facet_number_member")
 	store.RegisterLocalTable("plugin_facet_number_count")
 	store.RegisterLocalTable("plugin_facet_number_shift")

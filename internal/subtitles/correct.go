@@ -2,7 +2,7 @@ package subtitles
 
 import (
 	"context"
-	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/atomicfile"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -72,46 +71,14 @@ type correction struct {
 	RetryAfter     time.Time     `json:"retryAfter,omitempty"`
 }
 
-// SourceKey is the on-disk correction key for a release/source id.
-// URLs and path-like values are hashed so they never become path
-// components. Store and load both go through this function.
+// SourceKey maps a full release ID to its correction key at the service boundary.
 func SourceKey(raw string) string {
-	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return ""
 	}
-	if strings.Contains(raw, "://") || strings.ContainsAny(raw, "/\\") {
-		sum := sha1.Sum([]byte(raw))
-		return hex.EncodeToString(sum[:8])
-	}
-	return sanitizeSource(raw)
-}
-
-func sourceKey(access ReleaseAccess) string {
-	if s := strings.TrimSpace(access.Source); s != "" {
-		return SourceKey(s)
-	}
-	return ""
-}
-
-func sanitizeSource(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		switch {
-		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' || r == '.':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('_')
-		}
-		if b.Len() >= 80 {
-			break
-		}
-	}
-	if b.Len() == 0 {
-		sum := sha1.Sum([]byte(s))
-		return hex.EncodeToString(sum[:8])
-	}
-	return b.String()
+	sum := sha256.Sum256([]byte(raw))
+	// The old sanitizer never emitted '@'. Legacy release keys are ambiguous.
+	return "v2@" + hex.EncodeToString(sum[:])
 }
 
 func (s *Service) correctionPath(id, source string) string {
@@ -150,8 +117,7 @@ func (s *Service) loadApplied(id, source string) (correction, string, bool) {
 	if c, ok := s.loadCorrection(id, manualSource); ok && c.Applied {
 		return c, manualSource, true
 	}
-	source = SourceKey(source)
-	if source != "" && source != manualSource {
+	if source != "" {
 		if c, ok := s.loadCorrection(id, source); ok && c.Applied {
 			return c, source, true
 		}
@@ -164,7 +130,6 @@ func (s *Service) loadApplied(id, source string) (correction, string, bool) {
 }
 
 func (s *Service) loadCorrection(id, source string) (correction, bool) {
-	source = SourceKey(source)
 	p := s.correctionPath(id, source)
 	if p == "" {
 		return correction{}, false
@@ -190,7 +155,6 @@ func (s *Service) derivedCorrectionPath(id, source, ext string, c correction) st
 }
 
 func (s *Service) saveCorrection(id, source string, c correction, shifted []Cue) error {
-	source = SourceKey(source)
 	p := s.correctionPath(id, source)
 	if p == "" {
 		return errors.New("subtitle correction storage unavailable")
@@ -320,7 +284,7 @@ func (s *Service) StartCorrection(ctx context.Context, title *core.Title, id str
 		access.close()
 		return
 	}
-	src := sourceKey(access)
+	src := SourceKey(access.Source)
 	if src == "" {
 		access.close()
 		return

@@ -453,7 +453,7 @@ func TestStartCorrectionAlignsAgainstKnownReferenceSubtitle(t *testing.T) {
 	if absDuration(got[len(got)-1].Start-ref[len(ref)-1].Start) > timingFrameSlack {
 		t.Fatalf("last cue = %s, want %s", got[len(got)-1].Start, ref[len(ref)-1].Start)
 	}
-	corr, ok := svc.loadCorrection(id, "rel-no-embedded")
+	corr, ok := svc.loadCorrection(id, SourceKey("rel-no-embedded"))
 	if !ok || corr.Method != "reference_subtitle" || !corr.Applied {
 		t.Fatalf("unexpected correction: %+v ok=%v", corr, ok)
 	}

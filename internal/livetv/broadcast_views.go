@@ -302,8 +302,14 @@ func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Requ
 		from = end.Add(-s.latencyPolicy().PlaylistWindow())
 	}
 	segments, err := s.broadcastPlaylistWindow(ctx, ss, index, from, end)
-	if err != nil || openingUntil.IsZero() {
-		return index, segments, err
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(segments) == 0 && !hls {
+		return nil, nil, core.ErrNotAvailable
+	}
+	if openingUntil.IsZero() {
+		return index, segments, nil
 	}
 	media, checksPlayable := index.(interface {
 		Playable([]transcode.Segment, bool, bool) bool
@@ -331,9 +337,6 @@ func (s *Service) broadcastPlaylistWindow(ctx context.Context, ss *session, inde
 		return nil, err
 	}
 	segments := index.Window(from, end)
-	if len(segments) == 0 {
-		return nil, core.ErrNotAvailable
-	}
 	for _, seg := range segments {
 		if !s.broadcastSegmentAllowed(ctx, ss, seg) {
 			return nil, core.ErrUnauthorized
@@ -381,6 +384,8 @@ func (s *Service) serveBroadcastPlaylist(w http.ResponseWriter, r *http.Request,
 			writeLiveAnchor(w, window)
 		}
 	}
+	// The same target applies to the empty opening, the short opening
+	// cuts, and the full segments from the continuous encoder.
 	target := max(1, int(math.Ceil(broadcastSegment(lease).Seconds())))
 	var sequence int64
 	if len(segments) > 0 {

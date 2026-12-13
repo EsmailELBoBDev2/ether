@@ -88,7 +88,7 @@ type session struct {
 	captionPlaylist     captionPlaylistKind // fixed when the HLS entrypoint is first served
 	steadyRefused       string              // why Steady refused this tune; Direct must not escalate back into it
 
-	broadcastOpeningUntil time.Time // bounded first-playlist wait for a newly launched rendition
+	broadcastOpeningUntil time.Time // opening readiness check and DASH wait deadline
 
 	// owned is the Ether-owned client timeline of a Direct (passthrough or
 	// relay) session; ServePlaylist and ServeRelaySegment read it.

@@ -15,6 +15,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
@@ -399,21 +400,30 @@ func (s *Server) handleCatchUpPlayback(w http.ResponseWriter, r *http.Request) b
 	archive, hasPlayback := live.(frontend.LiveCatchUp)
 	req, episode := frontend.CatchUpEpisodeRequest(id)
 	pr := FromContext(r.Context())
+	decision := strings.HasSuffix(r.URL.Path, "/decision")
+	recordFailure := func(title string, err error) {
+		if !decision && pr.User != nil {
+			frontend.RecordCatchUpPlaybackFailure(r.Context(), live, pr.User, s.clientCaps(pr), title, err)
+		}
+	}
 	if !hasLibrary || !hasPlayback || !episode || pr.User == nil {
+		recordFailure("", frontend.ErrNotFound)
 		writeHTTPError(w, 404)
 		return true
 	}
 	if p, ok := s.policy().(frontend.PlaybackAccessPolicy); ok && !p.CanPlay(pr.User, pr.Remote, s.now()) {
+		recordFailure("", frontend.ErrUnauthorized)
 		writeHTTPError(w, 403)
 		return true
 	}
 	item, err := lib.CatchUpItem(r.Context(), pr.User, id)
 	if err != nil {
+		recordFailure("", err)
 		s.writeErr(w, r, err)
 		return true
 	}
 	dash := strings.HasSuffix(r.URL.Path, "/start.mpd") || r.URL.Query().Get("protocol") == "dash"
-	if strings.HasSuffix(r.URL.Path, "/decision") {
+	if decision {
 		md := catchUpMetadata(s.catchUpSectionInfo(r), item)
 		md.Media[0].Part[0].Decision = "transcode"
 		if dash {
@@ -425,11 +435,19 @@ func (s *Server) handleCatchUpPlayback(w http.ResponseWriter, r *http.Request) b
 			Extra: []model.Attr{model.A("generalDecisionCode", 1001), model.A("transcodeDecisionCode", 1001)}})
 		return true
 	}
-	off, err := strconv.ParseFloat(r.URL.Query().Get("offset"), 64)
-	duration := item.Programme.End.Sub(item.Programme.Start)
-	if r.URL.Query().Has("offset") && (err != nil || !(off >= 0 && off < duration.Seconds())) {
-		writeHTTPError(w, 400)
+	var off float64
+	if value, present, valid := route.SingleQuery(r.URL.Query(), "offset"); !valid {
+		recordFailure(item.Programme.Item.Title, frontend.ErrInvalidCatchUpRange)
+		writeHTTPError(w, http.StatusBadRequest)
 		return true
+	} else if present {
+		off, err = strconv.ParseFloat(value, 64)
+		duration := item.Programme.End.Sub(item.Programme.Start)
+		if err != nil || !(off >= 0 && off < duration.Seconds()) {
+			recordFailure(item.Programme.Item.Title, frontend.ErrInvalidCatchUpRange)
+			writeHTTPError(w, http.StatusBadRequest)
+			return true
+		}
 	}
 	session := r.URL.Query().Get("session")
 	if session == "" {
@@ -437,6 +455,7 @@ func (s *Server) handleCatchUpPlayback(w http.ResponseWriter, r *http.Request) b
 	}
 	unlock, err := s.lockPlaybackOwner(r.Context(), pr.User.ID, pr.ClientID)
 	if err != nil {
+		recordFailure(item.Programme.Item.Title, err)
 		s.writeErr(w, r, err)
 		return true
 	}

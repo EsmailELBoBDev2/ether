@@ -57,6 +57,17 @@ type LiveCatchUp interface {
 	ServeCatchUpTS(http.ResponseWriter, *http.Request, string, *User)
 }
 
+// CatchUpPlaybackFailureRecorder records an archive play that failed before a stream opened.
+type CatchUpPlaybackFailureRecorder interface {
+	RecordCatchUpPlaybackFailure(context.Context, *Viewer, ClientCaps, string, error)
+}
+
+func RecordCatchUpPlaybackFailure(ctx context.Context, live LiveTV, viewer *Viewer, caps ClientCaps, title string, err error) {
+	if recorder, ok := live.(CatchUpPlaybackFailureRecorder); ok {
+		recorder.RecordCatchUpPlaybackFailure(ctx, viewer, caps, title, err)
+	}
+}
+
 // LiveCatchUpCapability reads the authorized archive window without building channel wire metadata.
 type LiveCatchUpCapability interface {
 	LiveCatchUpMaxDays(context.Context, *Viewer) (int, error)

@@ -345,6 +345,10 @@ func (s *Service) recordViewing(ctx context.Context, p *core.PlaySession, at tim
 // reads. Activity requires a client timeline or a file GET on an explicitly
 // requested PlaybackInfo binding.
 func unreportedInfuseRead(p *core.PlaySession) bool {
+	// A refused catch-up Play has no file read or client timeline to confirm it.
+	if p.Origin == "Catch-up" && p.Experience != nil && p.Experience.Requested && p.Experience.StartFailure != "" {
+		return false
+	}
 	return p.Client.Protocol == "jellyfin" && p.LiveChannel == nil && p.ViewOffset == nil &&
 		!p.PlaybackInfoRead && clientreg.InfuseJellyfin(p.Client.Product)
 }

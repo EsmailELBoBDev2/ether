@@ -107,11 +107,11 @@ func sameViewing(a, b Origin) bool {
 }
 
 func terminalOrigin(w progressWrite) Origin {
-	if !w.manual() || identifiedViewing(w.origin) {
+	if !w.manual() || w.origin.SessionID != "" {
 		return w.origin
 	}
 	for p := w.before; p != nil; p = p.before {
-		if !p.manual() && identifiedViewing(p.origin) {
+		if !p.manual() && identifiedViewing(p.origin) && !differentViewing(w.origin, p.origin) {
 			return p.origin
 		}
 	}

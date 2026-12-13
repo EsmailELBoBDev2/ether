@@ -18,6 +18,7 @@ const pendingCapacity = 4096
 
 type pendingWrite struct {
 	progress progressWrite
+	received time.Time
 	kind     watchActionKind
 	seq      uint64
 }
@@ -51,7 +52,11 @@ func (p *pendingWrites) put(k progressKey, w pendingWrite) (bool, error) {
 		return false, errors.New("state: pending watch writes full")
 	}
 	w.progress.kind = w.kind
+	w.received = w.progress.at
 	if ok {
+		if w.received.Before(old.received) {
+			return false, nil
+		}
 		var keep bool
 		w.progress, keep = mergePendingWatch(old.progress, w.progress, p.s.ResumeAfter())
 		if !keep {

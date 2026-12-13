@@ -148,6 +148,14 @@ func TestPendingWatchTerminalAllowsNewSessionAndRejectsLateReports(t *testing.T)
 				requireWriterStatus(t, s, key, views, saved)
 			}
 
+			markOrigin := origin
+			markOrigin.SessionID = ""
+			if kind != watchProgress {
+				*now = now.Add(time.Second)
+				if err := s.Progress(old, 1, key, 150*time.Second, writerTestDuration, "playing"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			*now = now.Add(time.Second)
 			var err error
 			views, saved := 0, time.Duration(0)
@@ -157,9 +165,9 @@ func TestPendingWatchTerminalAllowsNewSessionAndRejectsLateReports(t *testing.T)
 				err = s.Progress(old, 1, key, saved, writerTestDuration, "stopped")
 			case watchScrobble:
 				views = 1
-				err = s.Scrobble(old, 1, key)
+				err = s.Scrobble(WithOrigin(t.Context(), markOrigin), 1, key)
 			case watchUnscrobble:
-				err = s.Unscrobble(old, 1, key)
+				err = s.Unscrobble(WithOrigin(t.Context(), markOrigin), 1, key)
 			}
 			if err != nil {
 				t.Fatal(err)

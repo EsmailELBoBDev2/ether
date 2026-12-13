@@ -55,6 +55,8 @@ type candidate struct {
 	deliveryDemotion     core.AutoSelectionReason
 	autoReason           core.AutoSelectionReason
 	preferredStereo      bool
+	autoVideo            autoVideoFit
+	nativePlayback       bool
 	videoPenalty         int
 	videoProbed          bool
 	audio                audioFit
@@ -310,6 +312,9 @@ func (s *Service) resolutionSkipping(key core.RatingKey, cands []candidate, winn
 			return a.cutRank - b.cutRank
 		}
 		x, y := cands[a.index], cands[b.index]
+		if x.autoVideo != y.autoVideo {
+			return int(x.autoVideo) - int(y.autoVideo)
+		}
 		if x.audioEvidence != y.audioEvidence {
 			return int(y.audioEvidence - x.audioEvidence)
 		}

@@ -89,6 +89,7 @@ type playContext struct {
 
 	lastActivity       time.Time
 	lastActivityLoaded bool
+	lastActivityErr    error
 
 	coll map[string]bool
 }
@@ -152,21 +153,14 @@ func (c *playContext) inCollection(id string) bool {
 }
 
 // recentActivity is when the viewer last finished or stopped a play.
-func (c *playContext) recentActivity(since time.Time) time.Time {
-	if c.lastActivityLoaded {
-		return c.lastActivity
+func (c *playContext) recentActivity(since time.Time) (time.Time, error) {
+	if !c.lastActivityLoaded {
+		c.lastActivityLoaded = true
+		if c.s.activity != nil && c.req.Viewer != nil {
+			c.lastActivity, c.lastActivityErr = c.s.activity.LatestActivity(c.ctx, c.req.Viewer.ID, since, c.req.At)
+		}
 	}
-	c.lastActivityLoaded = true
-	if c.s.activity == nil || c.req.Viewer == nil {
-		return time.Time{}
-	}
-	if h, err := c.s.activity.History(c.ctx, c.req.Viewer.ID, since, 1); err == nil && len(h) > 0 {
-		c.lastActivity = h[0].ViewedAt
-	}
-	if p, err := c.s.activity.InProgress(c.ctx, c.req.Viewer.ID, 1); err == nil && len(p) > 0 && p[0].LastViewedAt.After(c.lastActivity) {
-		c.lastActivity = p[0].LastViewedAt
-	}
-	return c.lastActivity
+	return c.lastActivity, c.lastActivityErr
 }
 
 // evaluate runs every rule for every pre-roll in a fixed order. With full
@@ -201,24 +195,26 @@ func (s *Service) evaluate(ctx context.Context, req core.PrerollRequest, all []P
 		p := &all[i]
 		cand := Candidate{ID: p.ID, Name: p.Name, Reasons: []Reason{}}
 		ok := true
+		record := func(code string, pass bool) {
+			cand.Reasons = append(cand.Reasons, Reason{Code: code, OK: pass})
+			ok = ok && pass
+		}
 		check := func(code string, pass func() bool) {
-			if !ok && !full {
-				return
+			if ok || full {
+				record(code, pass())
 			}
-			r := pass()
-			cand.Reasons = append(cand.Reasons, Reason{Code: code, OK: r})
-			ok = ok && r
 		}
-		s.rules(pc, p, bingeGap, check)
-		if (ok || full) && p.Frequency.Mode != FrequencyAlways && p.Frequency.Mode != "" {
-			pass, err := pc.frequencyOK(p)
-			code := ReasonFrequency
-			if err != nil {
-				code = ReasonHistoryUnavailable
-				pass = false
+		checkHistory := func(code string, pass func() (bool, error)) {
+			if ok || full {
+				matches, err := pass()
+				if err != nil {
+					record(ReasonHistoryUnavailable, false)
+				} else {
+					record(code, matches)
+				}
 			}
-			check(code, func() bool { return pass })
 		}
+		s.rules(pc, p, bingeGap, check, checkHistory)
 		cand.Plays = ok
 		if ok {
 			matches = append(matches, len(dec.Candidates))
@@ -263,7 +259,7 @@ func (s *Service) evaluate(ctx context.Context, req core.PrerollRequest, all []P
 }
 
 // rules is the fixed rule order shared by playback and the simulator.
-func (s *Service) rules(pc *playContext, p *Preroll, bingeGap time.Duration, check func(string, func() bool)) {
+func (s *Service) rules(pc *playContext, p *Preroll, bingeGap time.Duration, check func(string, func() bool), checkHistory func(string, func() (bool, error))) {
 	req := pc.req
 	r := p.Rules
 	episode := pc.kind == "episode"
@@ -278,13 +274,13 @@ func (s *Service) rules(pc *playContext, p *Preroll, bingeGap time.Duration, che
 	// The binge gap refines "first episode only"; with that off a pre-roll
 	// plays before every episode.
 	if episode && r.FirstEpisodeOnly && r.BingeGapMinutes > 0 {
-		check(ReasonBingeGap, func() bool {
+		checkHistory(ReasonBingeGap, func() (bool, error) {
 			if req.AutoPlay {
-				return false
+				return false, nil
 			}
 			gap := time.Duration(r.BingeGapMinutes) * time.Minute
-			last := pc.recentActivity(req.At.Add(-bingeGap))
-			return last.IsZero() || req.At.Sub(last) >= gap
+			last, err := pc.recentActivity(req.At.Add(-bingeGap))
+			return last.IsZero() || req.At.Sub(last) >= gap, err
 		})
 	}
 	if len(r.Genres) > 0 {
@@ -320,6 +316,9 @@ func (s *Service) rules(pc *playContext, p *Preroll, bingeGap time.Duration, che
 	}
 	if len(r.Devices) > 0 {
 		check(ReasonDevice, func() bool { return slices.Contains(r.Devices, req.Device) })
+	}
+	if p.Frequency.Mode != FrequencyAlways && p.Frequency.Mode != "" {
+		checkHistory(ReasonFrequency, func() (bool, error) { return pc.frequencyOK(p) })
 	}
 }
 

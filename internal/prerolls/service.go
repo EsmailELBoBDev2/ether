@@ -23,12 +23,9 @@ const (
 	DefaultMaxTotalBytes int64 = 5 << 30
 )
 
-// Activity is the part of watch state the binge rule reads: the viewer's
-// most recent finished play and most recent stopped (resumable) play. Both
-// are single indexed rows.
+// Activity reads the viewer's latest eligible viewing activity in a time window.
 type Activity interface {
-	History(ctx context.Context, userID int64, since time.Time, limit int) ([]core.HistoryEntry, error)
-	InProgress(ctx context.Context, userID int64, limit int) ([]core.WatchStatus, error)
+	LatestActivity(ctx context.Context, userID int64, since, at time.Time) (time.Time, error)
 }
 
 // Options are the service dependencies.

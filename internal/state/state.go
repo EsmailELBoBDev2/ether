@@ -1358,6 +1358,10 @@ func resumableStatus(ws core.WatchStatus, resumeAfter time.Duration) bool {
 
 // InProgress returns items with a resume point, most recently viewed first.
 func (s *State) InProgress(ctx context.Context, userID int64, limit int) ([]core.WatchStatus, error) {
+	return s.inProgress(ctx, userID, limit, time.Time{}, time.Time{})
+}
+
+func (s *State) inProgress(ctx context.Context, userID int64, limit int, since, at time.Time) ([]core.WatchStatus, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -1366,6 +1370,13 @@ func (s *State) InProgress(ctx context.Context, userID int64, limit int) ([]core
 	if s.pending != nil {
 		pendingKeys = s.pending.userKeys(userID)
 		pending = s.pending.snapshot(userID, pendingKeys)
+		if !at.IsZero() {
+			for key, write := range pending {
+				if write.received.After(at) {
+					delete(pending, key)
+				}
+			}
+		}
 	}
 	// resumable keeps a stored video position only when today's save rules
 	// would keep it: at or past the owner's threshold, or (without one) past
@@ -1379,12 +1390,17 @@ func (s *State) InProgress(ctx context.Context, userID int64, limit int) ([]core
 		resumable = `view_offset_ns>=?`
 		args = append(args, int64(after))
 	}
+	bounds := ""
+	if !at.IsZero() {
+		bounds = " AND last_viewed_at>0 AND last_viewed_at>=? AND last_viewed_at<=?"
+		args = append(args, since.UnixNano(), at.UnixNano())
+	}
 	args = append(args, limit+len(pending))
 	rows, err := s.db.QueryContext(ctx, `SELECT rating_key, view_offset_ns, duration_ns, view_count, last_viewed_at, user_rating, updated_at,
 		reading_locator, reading_fraction, reading_label, reading_observed_at, reading_updated_at
 		FROM state_watch
 		WHERE user_id=? AND ((view_offset_ns>0 AND (`+resumable+` OR (reading_locator<>'' AND reading_fraction>0)))
-			OR (reading_locator<>'' AND reading_fraction>0 AND reading_fraction<0.98))
+			OR (reading_locator<>'' AND reading_fraction>0 AND reading_fraction<0.98))`+bounds+`
 		ORDER BY last_viewed_at DESC, updated_at DESC, rating_key ASC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -1430,7 +1446,8 @@ func (s *State) InProgress(ctx context.Context, userID int64, limit int) ([]core
 	}
 	for k := range pending {
 		ws := current[k]
-		if resumableStatus(ws, s.ResumeAfter()) {
+		inWindow := at.IsZero() || (!ws.LastViewedAt.Before(since) && !ws.LastViewedAt.After(at))
+		if inWindow && resumableStatus(ws, s.ResumeAfter()) {
 			byKey[k] = ws
 		} else {
 			delete(byKey, k)

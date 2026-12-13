@@ -15,3 +15,7 @@
 - Support recordings are kept until their deadline and sealed then, and finished support ZIPs are listed in the console.
 - Activity › Now playing keeps the progress bar visible on streams with several status badges.
 - Opening an artist or album from a plugin such as Music no longer fails with a timeout while the plugin runs background work: viewer requests get their own slots, the app shows loading until the tracks are ready, and refused background expansions stop retrying in a loop.
+- On PostgreSQL, Ether saves and clears a device's remembered startup failures again (#1463), and automatic subtitle downloads respect the provider pause there too.
+- Plex for Android TV (such as the NVIDIA Shield) keeps TrueHD audio when the app says it can pass TrueHD through, instead of converting it to AC3.
+- Browsing large libraries holds much less memory: the catalog page cache has a fixed memory budget, repeated metadata is shared, and segment and TMDB caches keep only compact copies (#1458).
+- Plugin settings can show a field only when another field has a given value, in the settings drawer and in guided setup (#1464).

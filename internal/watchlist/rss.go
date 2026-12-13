@@ -111,10 +111,6 @@ type rssItem struct {
 	Categories []rssCategory
 }
 
-type traktWriter interface {
-	SetWatchlist(ctx context.Context, userID int64, title core.Title, add bool) (bool, error)
-}
-
 type typedExternalCatalog interface {
 	ByExternalIDForType(ctx context.Context, source, id string, typ core.MediaType) (*core.Title, error)
 }
@@ -212,6 +208,9 @@ func (s *Service) syncRSSUsers(ctx context.Context, us []core.User) error {
 }
 
 func (s *Service) pollRSSFeed(ctx context.Context, feedURL, metaKey, source string, friendsFeed bool, owner *core.User, us []core.User) error {
+	if owner != nil && source == sourcePlexOwnerRSS {
+		defer s.retryTraktWrites(ctx, owner.ID, source)
+	}
 	if s.o.Catalog == nil {
 		return errors.New("Plex watchlist RSS requires a catalog")
 	}
@@ -820,8 +819,7 @@ func (s *Service) replaceHouseholdFeedSnapshotWithAuthors(ctx context.Context, s
 }
 
 // replaceOwnerFeedSnapshot atomically reconciles the owner's "Your Watchlist"
-// RSS rows (user_id=owner.ID, source="plex-rss") and pushes newly added titles
-// to the owner's linked Trakt account when available.
+// RSS rows and records newly added titles for delivery to Trakt.
 func (s *Service) replaceOwnerFeedSnapshot(ctx context.Context, source string, owner *core.User, titles []core.Title) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -847,7 +845,8 @@ func (s *Service) replaceOwnerFeedSnapshot(ctx context.Context, source string, o
 	}
 
 	keys := map[core.RatingKey]bool{}
-	var toPush []core.Title
+	var addedKeys []core.RatingKey
+	_, canPush := s.o.Trakt.(traktWriter)
 	imported := 0
 	changed := false
 	now := s.o.Now().Unix()
@@ -877,7 +876,12 @@ func (s *Service) replaceOwnerFeedSnapshot(ctx context.Context, source string, o
 			}
 			changed = true
 			if !existed {
-				toPush = append(toPush, t)
+				addedKeys = append(addedKeys, t.Key)
+				if canPush && source == sourcePlexOwnerRSS && traktTitle(&t) {
+					if _, err := queueTraktWrite(ctx, tx, owner.ID, t.Key, source, string(raw), true); err != nil {
+						return 0, err
+					}
+				}
 			}
 		}
 	}
@@ -911,6 +915,11 @@ func (s *Service) replaceOwnerFeedSnapshot(ctx context.Context, source string, o
 		if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE user_id=? AND source=? AND item_key=?`, p.uid, source, p.key); err != nil {
 			return 0, err
 		}
+		if source == sourcePlexOwnerRSS {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_trakt_writes WHERE user_id=? AND item_key=? AND source=?`, p.uid, p.key, source); err != nil {
+				return 0, err
+			}
+		}
 		if err := forgetItemChecks(ctx, tx, p.uid, p.key); err != nil {
 			return 0, err
 		}
@@ -924,24 +933,8 @@ func (s *Service) replaceOwnerFeedSnapshot(ctx context.Context, source string, o
 		s.gen.Add(1)
 	}
 
-	for _, t := range toPush {
-		s.queueAdded(owner.ID, t.Key)
-	}
-
-	if owner != nil && source == sourcePlexOwnerRSS && len(toPush) > 0 {
-		if writer, ok := s.o.Trakt.(traktWriter); ok {
-			for _, t := range toPush {
-				if ctx.Err() != nil {
-					break
-				}
-				pushCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-				_, pushErr := writer.SetWatchlist(pushCtx, owner.ID, t, true)
-				cancel()
-				if pushErr != nil {
-					s.o.Logger.Warn("watchlist rss trakt push failed", "user", owner.ID, "item", t.Key, "err", pushErr)
-				}
-			}
-		}
+	for _, key := range addedKeys {
+		s.queueAdded(owner.ID, key)
 	}
 	return imported, nil
 }
@@ -981,6 +974,11 @@ func (s *Service) clearFeedSource(ctx context.Context, source, metaKey string) e
 	}
 	for _, p := range removed {
 		if err := forgetItemChecks(ctx, tx, p.uid, p.key); err != nil {
+			return err
+		}
+	}
+	if source == sourcePlexOwnerRSS {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_trakt_writes WHERE source=?`, source); err != nil {
 			return err
 		}
 	}

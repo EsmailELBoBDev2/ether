@@ -85,24 +85,6 @@ func (s *Service) Mutate(ctx context.Context, u *core.User, key core.RatingKey, 
 		if source == CatalogWrite && !traktTitle(title) {
 			return result, errInvalidWatchlistTitle
 		}
-	} else if canPush && key.TMDB() > 0 {
-		// The key carries the Trakt identity even after catalogue removal.
-		switch key.Kind() {
-		case core.KindMovie:
-			title = &core.Title{Key: key, Type: core.TypeMovie}
-		case core.KindShow:
-			title = &core.Title{Key: key, Type: core.TypeShow}
-		}
-	}
-
-	push := canPush && traktTitle(title)
-	var raw []byte
-	if add || push {
-		var err error
-		raw, err = json.Marshal(title)
-		if err != nil {
-			return result, err
-		}
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -110,6 +92,21 @@ func (s *Service) Mutate(ctx context.Context, u *core.User, key core.RatingKey, 
 		return result, err
 	}
 	defer tx.Rollback()
+
+	if !add && source == MembershipWrite && canPush {
+		title, err = removalTitle(ctx, tx, u.ID, key)
+		if err != nil {
+			return result, err
+		}
+	}
+	push := canPush && traktTitle(title)
+	var raw []byte
+	if add || push {
+		raw, err = json.Marshal(title)
+		if err != nil {
+			return result, err
+		}
+	}
 
 	var added bool
 	if add {
@@ -149,15 +146,47 @@ func (s *Service) Mutate(ctx context.Context, u *core.User, key core.RatingKey, 
 	return result, nil
 }
 
+func removalTitle(ctx context.Context, tx *sql.Tx, uid int64, key core.RatingKey) (*core.Title, error) {
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT title FROM watchlist_items WHERE user_id=? AND item_key=?
+		ORDER BY CASE WHEN source='trakt' THEN 0 ELSE 1 END,source LIMIT 1`, uid, key).Scan(&raw)
+	switch {
+	case err == nil:
+		var title core.Title
+		if err := json.Unmarshal([]byte(raw), &title); err == nil {
+			return &title, nil
+		}
+	case !errors.Is(err, sql.ErrNoRows):
+		return nil, err
+	}
+
+	// A canonical movie or show key carries its Trakt lookup identity even
+	// when the catalogue and the local watchlist no longer have a record.
+	if key.TMDB() > 0 {
+		switch key.Kind() {
+		case core.KindMovie:
+			return &core.Title{Key: key, Type: core.TypeMovie}, nil
+		case core.KindShow:
+			return &core.Title{Key: key, Type: core.TypeShow}, nil
+		}
+	}
+	return nil, nil
+}
+
 func traktTitle(title *core.Title) bool {
 	return title != nil && (title.Type == core.TypeMovie || title.Type == core.TypeShow)
 }
 
 func queueTraktWrite(ctx context.Context, tx *sql.Tx, uid int64, key core.RatingKey, source, title string, add bool) (string, error) {
 	revision := rand.Text()
+	addTitle := 0
+	if add {
+		addTitle = 1
+	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO watchlist_trakt_writes(user_id,item_key,source,title,add_title,revision)
 		VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,item_key) DO UPDATE SET source=excluded.source,title=excluded.title,
-		add_title=excluded.add_title,revision=excluded.revision,last_attempt=0`, uid, key, source, title, add, revision)
+		add_title=excluded.add_title,revision=excluded.revision,last_attempt=0
+		WHERE excluded.source=?`, uid, key, source, title, addTitle, revision, manualWrite)
 	return revision, err
 }
 

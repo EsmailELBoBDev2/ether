@@ -292,6 +292,14 @@ function cause(plays: MockPlay[], m: ExperienceMetrics): ExperienceCause {
       reason: m.failedReasons[0]?.reason ?? "",
       count: m.failedStarts,
     };
+  const count = plays.filter((p) => p.qualityFallback === mockViewerConnectionFallback).length;
+  if (count > 0)
+    return {
+      kind: "away_bitrate",
+      count,
+      remotePct: m.remotePct ?? 0,
+      sourceKbps: m.sourceKbps ?? 0,
+    };
   if ((m.remotePct ?? 0) > 50 && (m.sourceKbps ?? 0) > 20_000)
     return { kind: "away_bitrate", remotePct: m.remotePct!, sourceKbps: m.sourceKbps! };
   const t = m.topTranscodeReason;
@@ -342,7 +350,6 @@ export function createExperienceMock(
   const measuredSince = now - 9 * DAY - 3 * 3600;
   const plays = buildPlays(now, measuredSince);
   const samplePlay = plays.find((play) => !play.failed && play.bytes > 0);
-  if (viewerConnectionDemo && samplePlay) samplePlay.qualityFallback = mockViewerConnectionFallback;
   const window = (days: number) => plays.filter((p) => p.started >= now - days * DAY);
   const windowDays = (q: URLSearchParams) => (q.get("days") === "30" ? 30 : 7);
 
@@ -437,6 +444,7 @@ export function createExperienceMock(
       : "No playable version found. Search results (148)",
   };
 
+  if (viewerConnectionDemo && samplePlay) samplePlay.qualityFallback = mockViewerConnectionFallback;
   plays.unshift(failedAttempt);
 
   function handle(method: string, seg: string[], q: URLSearchParams): Result | null {

@@ -128,6 +128,7 @@ type scanRunState struct {
 	rootID           int64
 	dirs             []DirFingerprint
 	changedDirs      map[string]bool
+	nfoDirs          map[string]bool
 	newProbeFailures map[int64]bool // failed during pre-match review on an explicit rescan
 }
 
@@ -180,6 +181,7 @@ func identifyProposalToLocal(p identify.Proposal) Proposal {
 		Edition: p.Edition, VersionGroup: p.VersionGroup,
 		ExtraType: p.ExtraType, ExtraOf: p.ExtraOf, Parts: p.Parts, PersonalPath: p.PersonalPath,
 		NeedsLook: p.NeedsLook, arrEvidence: p.ArrEvidence,
+		matchEvidence: p.MatchEvidence, companionsOnly: p.CompanionsOnly,
 	}
 	for _, c := range p.Candidates {
 		kind := c.Kind
@@ -334,9 +336,6 @@ func (r *Runner) runCtx(rootID string) (context.Context, int64, error) {
 }
 
 func (r *Runner) noteChange(id int64, c scan.Change) {
-	if c.Op == scan.Missing {
-		return // a vanished file needs no matching
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rs, ok := r.runs[id]
@@ -344,6 +343,14 @@ func (r *Runner) noteChange(id int64, c scan.Change) {
 		return
 	}
 	rs.changedDirs[dirOf(c.Entry.RelPath)] = true
+	for _, rel := range []string{c.Entry.RelPath, c.FromRelPath} {
+		if strings.EqualFold(path.Base(rel), "tvshow.nfo") {
+			if rs.nfoDirs == nil {
+				rs.nfoDirs = make(map[string]bool)
+			}
+			rs.nfoDirs[dirOf(rel)] = true
+		}
+	}
 	if c.FromRelPath != "" {
 		rs.changedDirs[dirOf(c.FromRelPath)] = true
 	}
@@ -536,7 +543,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	changedDirs := rs.changedDirs
 	rs.changedDirs = nil
 	r.mu.Unlock()
-	if ierr := r.identifyChanged(ctx, root, changedDirs, mode, retryDir); ierr != nil && ctx.Err() == nil {
+	if ierr := r.identifyChanged(ctx, root, changedDirs, rs.nfoDirs, mode, retryDir); ierr != nil && ctx.Err() == nil {
 		// Matching failing (TMDB down, say) must not strand the
 		// scan lifecycle: files stay unmatched for the next scan.
 		r.log.Warn("local folders matching failed", "root", rootID, "err", ierr)
@@ -637,9 +644,23 @@ const materializeWindow = 8192
 // stays with its videos), and NFO entries from an ancestor directory
 // are carried into the next window as context, so results match one
 // whole-tree call without holding the whole tree in memory.
-func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map[string]bool, mode scanMode, subtree string) error {
+func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs, nfoDirs map[string]bool, mode scanMode, subtree string) error {
 	if len(changedDirs) == 0 && mode == modePoll {
 		return nil
+	}
+	// A show NFO can identify videos in unchanged season folders.
+	for dir := range nfoDirs {
+		parents := []string{dir}
+		for len(parents) > 0 {
+			children, err := r.svc.scanStateChildren(ctx, root.ID, parents, nil)
+			if err != nil {
+				return err
+			}
+			for _, child := range children {
+				changedDirs[child] = true
+			}
+			parents = children
+		}
 	}
 	base := r.identifyOptions(ctx, root)
 	if mode != modePoll {
@@ -722,13 +743,13 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 				return err
 			}
 		}
-		need, err := r.svc.filesNeedingIdentify(ctx, root.ID, dir, base.Arr)
+		need, err := r.svc.filesNeedingIdentify(ctx, root.ID, dir)
 		if err != nil {
 			return err
 		}
 		for _, f := range need {
 			batch = append(batch, identify.Entry{RelPath: f.relPath, Size: f.size, Kind: identify.Kind(f.kind), ModTime: nanoOrZero(f.mtime)})
-			if f.partContext || (r.opts.ExpectedRuntime != nil && f.kind == KindVideo) {
+			if f.kind == KindVideo || f.kind == KindStrm || f.kind == KindDisc {
 				if files == nil {
 					files = make(map[string]identifyFile)
 				}
@@ -770,6 +791,22 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 			}
 		}
 	}
+	opts.RefreshMatch = func(rel, evidence, arrEvidence string) bool {
+		f := files[rel]
+		if f.manual || f.partContext {
+			return false
+		}
+		previous := strings.TrimPrefix(f.matchEvidence, "moved:")
+		if f.source == "arr" && (f.state == StateMatched || f.state == StateNeedsLook) {
+			return arrEvidence != "" && (arrEvidence != f.arrEvidence || evidence != previous)
+		}
+		if previous == "review:"+evidence {
+			return arrEvidence != ""
+		}
+		return arrEvidence != "" || evidence != previous ||
+			f.state == StateUnmatched || f.state == StateNeedsLook ||
+			(f.source == "nfo" && f.key == 0 && f.state == StateMatched)
+	}
 	props, err := identify.Identify(ctx, entries, opts)
 	if err != nil {
 		return err
@@ -784,7 +821,8 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 			p.Candidates[0].IDs.TMDB = r.opts.ResolveNFO(ctx, p.Candidates[0].IDs, string(p.Kind))
 		}
 		proposal := identifyProposalToLocal(p)
-		if ok && !f.partContext {
+		proposal.scannedID, proposal.scannedMtime, proposal.scannedSize = f.id, f.mtime, f.size
+		if ok && !p.CompanionsOnly && f.kind == KindVideo {
 			r.reviewShortMatch(ctx, root, File{ID: f.id, Probe: f.probe}, &proposal)
 		}
 		local = append(local, proposal)

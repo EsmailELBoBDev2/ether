@@ -158,9 +158,12 @@ type Proposal struct {
 	PersonalPath []string // folder chain kept for personal items
 	// NeedsLook forces Needs a look even at a high Confidence (a tie
 	// the identifier could not break with evidence).
-	NeedsLook       bool
-	runtimeReviewed bool
-	arrEvidence     string
+	NeedsLook                            bool
+	runtimeReviewed                      bool
+	arrEvidence                          string
+	matchEvidence                        string
+	companionsOnly                       bool
+	scannedID, scannedMtime, scannedSize int64
 }
 
 // Scanner runs roots. It mirrors internal/localmedia/scan.Scanner's

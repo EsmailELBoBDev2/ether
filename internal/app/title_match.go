@@ -288,6 +288,9 @@ func (a *App) rekeyTitleBindings(ctx context.Context, tx *sql.Tx, old, next *cor
 	if err != nil {
 		return nil, err
 	}
+	if err := trakt.RekeyProgress(ctx, tx, ranges); err != nil {
+		return nil, err
+	}
 	if err := state.RekeyTitle(ctx, tx, ranges); err != nil {
 		return nil, err
 	}

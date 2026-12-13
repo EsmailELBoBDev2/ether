@@ -17,7 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
-	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/plexextra"
 )
 
 // DefaultDiscoverBaseURL is Plex's Discover metadata provider.
@@ -675,8 +675,8 @@ func validPublicMediaURL(raw string) bool {
 }
 
 func mapDiscoverSubtype(subtype string, extraType int) (string, int) {
-	sub := frontend.PlexExtraSubtype(subtype, extraType)
-	return sub, frontend.PlexExtraType(sub, 0)
+	sub := plexextra.Subtype(subtype, extraType)
+	return sub, plexextra.Number(sub, 0)
 }
 
 func parseDiscoverDate(ymd string, addedAt int64) time.Time {

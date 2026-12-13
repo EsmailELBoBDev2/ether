@@ -18,6 +18,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/plexextra"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rangefile"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
@@ -242,7 +243,7 @@ func (s *Server) extraMetadata(ctx context.Context, e frontend.ExtraClip, parent
 		Art:             s.artURL(parent),
 		ContentRating:   parent.ContentRating,
 		Duration:        ms(e.Duration),
-		Extra:           []model.Attr{model.A("extraType", frontend.PlexExtraType(e.Subtype, e.ExtraType))},
+		Extra:           []model.Attr{model.A("extraType", plexextra.Number(e.Subtype, e.ExtraType))},
 	}
 	if !e.PublishedAt.IsZero() {
 		md.Year = e.PublishedAt.Year()

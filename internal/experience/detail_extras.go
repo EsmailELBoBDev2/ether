@@ -5,6 +5,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/plexextra"
 )
 
 // DetailExtras selects enabled clips in source order. Numeric dialect filters
@@ -22,7 +23,7 @@ func DetailExtras(ctx context.Context, source ExtrasSource, parent *core.Title, 
 	}
 	out := list[:0:0]
 	for _, clip := range list {
-		if clip.MatchesPlexExtraTypes(wanted) {
+		if plexextra.Matches(clip.Subtype, clip.ExtraType, wanted) {
 			out = append(out, clip)
 		}
 	}

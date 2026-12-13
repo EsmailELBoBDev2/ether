@@ -24,7 +24,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/plexextra"
 	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/tmdb"
@@ -704,7 +704,7 @@ func subtypeFor(tmdbType string) (string, int) {
 	case tmdb.VideoFeaturette:
 		sub = "featurette"
 	}
-	return sub, frontend.PlexExtraType(sub, 0)
+	return sub, plexextra.Number(sub, 0)
 }
 
 func videosToExtras(parent *core.Title, vs []tmdb.Video, clientOnly bool) []Extra {

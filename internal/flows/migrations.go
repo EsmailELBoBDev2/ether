@@ -10,7 +10,7 @@ import (
 )
 
 func init() {
-	store.RegisterRetiredTable("flows_enqueue_sequence")
+	store.RegisterLocalTable("flows_enqueue_sequence")
 	store.RegisterRestore("flows", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return restoreEnqueueSequence, nil
 	}, "flows_enqueue_sequence", "flows_runs")

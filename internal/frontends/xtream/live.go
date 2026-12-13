@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -263,67 +262,6 @@ func (i *instance) liveNow() time.Time {
 
 const epgLimit = 10000
 
-func (i *instance) programmes(r *http.Request, l login, c frontend.LiveChannel, from, now, until time.Time) ([]frontend.LiveProgramme, error) {
-	ctx := r.Context()
-	query := frontend.LiveGuideQuery{Device: l.device, Channels: []string{c.ID}, From: now, Until: until, Limit: epgLimit}
-	recent, err := i.host.LiveTV.Guide(ctx, l.viewer, query)
-	if err != nil {
-		return nil, err
-	}
-	valid := func(p frontend.LiveProgramme) bool {
-		return p.ChannelID == c.ID && p.End.After(p.Start)
-	}
-	var rows []frontend.LiveProgramme
-	seen := make(map[liveguide.AiringKey]bool)
-	add := func(dst []frontend.LiveProgramme, p frontend.LiveProgramme) []frontend.LiveProgramme {
-		key := liveguide.Key(p)
-		if !seen[key] {
-			seen[key] = true
-			dst = append(dst, p)
-		}
-		return dst
-	}
-	for _, p := range recent {
-		if valid(p) && p.End.After(now) && p.Start.Before(until) {
-			rows = add(rows, p)
-		}
-	}
-	chronological := func(a, b frontend.LiveProgramme) int { return a.Start.Compare(b.Start) }
-	slices.SortStableFunc(rows, chronological)
-	rows = rows[:min(len(rows), epgLimit)]
-
-	// Read history from newest to oldest. A crossing airing may start before
-	// this chunk, so stop only when older chunks cannot displace the cutoff.
-	remaining := epgLimit - len(rows)
-	var history []frontend.LiveProgramme
-	for end := now; remaining > 0 && end.After(from); {
-		query.From, query.Until = end.Add(-frontend.MaxLiveGuideSpan), end
-		if query.From.Before(from) {
-			query.From = from
-		}
-		page, err := liveguide.Collect(ctx, l.viewer, query, i.host.LiveTV.Guide)
-		if err != nil {
-			return nil, err
-		}
-		for _, p := range page {
-			if valid(p) && !p.End.After(now) && p.End.After(query.From) && p.Start.Before(end) {
-				history = add(history, p)
-			}
-		}
-		slices.SortStableFunc(history, chronological)
-		if len(history) >= remaining {
-			history = slices.Clone(history[len(history)-remaining:])
-			if !history[0].Start.Before(query.From) {
-				break
-			}
-		}
-		end = query.From
-	}
-	rows = append(rows, history...)
-	slices.SortStableFunc(rows, chronological)
-	return rows, nil
-}
-
 func (i *instance) programmeIcon(r *http.Request, l login, p frontend.LiveProgramme) string {
 	return frontend.ProgrammeIconURL(r.Context(), i.host.ImageGrants, i.base(r), p, l.credential, l.device)
 }
@@ -344,7 +282,7 @@ func (i *instance) epg(w http.ResponseWriter, r *http.Request, l login, action s
 			from = now.AddDate(0, 0, -min(c.ArchiveDays, 30))
 		}
 	}
-	ps, err := i.programmes(r, l, c, from, now, until)
+	ps, err := liveguide.WithHistory(r.Context(), l.viewer, l.device, c.ID, from, now, until, epgLimit, i.host.LiveTV.Guide)
 	if err != nil {
 		http.Error(w, "Unavailable", 503)
 		return
@@ -405,7 +343,7 @@ func (i *instance) xmltv(w http.ResponseWriter, r *http.Request, l login) {
 			}
 		}
 	} else {
-		cs, ps, err = i.readXMLTV(r, l, from, until)
+		cs, ps, err = liveguide.ReadLineup(r.Context(), i.host.LiveTV, l.viewer, l.device, from, until)
 	}
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
@@ -413,29 +351,6 @@ func (i *instance) xmltv(w http.ResponseWriter, r *http.Request, l login) {
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	_ = xmltv.WriteXtream(w, cs, ps, iconURL)
-}
-
-func (i *instance) readXMLTV(r *http.Request, l login, from, until time.Time) ([]frontend.LiveChannel, []frontend.LiveProgramme, error) {
-	cs, err := i.host.LiveTV.Channels(r.Context(), l.viewer)
-	if err != nil {
-		return nil, nil, err
-	}
-	var ps []frontend.LiveProgramme
-	for start := 0; start < len(cs); start += frontend.MaxLiveGuideExportChannels {
-		batch := cs[start:min(start+frontend.MaxLiveGuideExportChannels, len(cs))]
-		ids := make([]string, len(batch))
-		for j, c := range batch {
-			ids[j] = c.ID
-		}
-		rows, err := i.host.LiveTV.Guide(r.Context(), l.viewer, frontend.LiveGuideQuery{
-			Device: l.device, Channels: ids, From: from, Until: until, Limit: 10000, PerChannelLimit: true,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		ps = append(ps, rows...)
-	}
-	return cs, ps, nil
 }
 
 func (i *instance) playlist(w http.ResponseWriter, r *http.Request, l login) {

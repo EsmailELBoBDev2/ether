@@ -694,7 +694,7 @@ func (s *Servers) finishHeld(ctx context.Context, serverID, lease int64, interva
 		syncedAt = now.Unix()
 	}
 	if _, e := s.db.ExecContext(ctx, `UPDATE plexwatch_pms SET held_lease=0,held_failures=?,held_next_allowed=?,held_next_run=?,
-		held_capped=CASE WHEN ? THEN ? ELSE held_capped END,
+		held_capped=CASE WHEN ?<>0 THEN ? ELSE held_capped END,
 		held_synced_at=CASE WHEN ?>0 THEN ? ELSE held_synced_at END
 		WHERE id=? AND held_lease=?`,
 		failures, nextAllowed, next, err == nil || errors.Is(err, errHeldInventoryLimit), store.BoolInt(capped), syncedAt, syncedAt, serverID, lease); e != nil {

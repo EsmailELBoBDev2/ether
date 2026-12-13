@@ -27,17 +27,24 @@ func migrateReleaseEpoch(ctx context.Context, tx *sql.Tx, postgres bool) error {
 			OR name GLOB 'catalog_show_episodes_*')) ORDER BY rowid`
 	column := "INTEGER GENERATED ALWAYS AS (CASE WHEN released_ts<>0 OR release_epoch=1 THEN 1 ELSE 0 END) VIRTUAL"
 	if postgres {
-		query = `SELECT 'index',quote_ident(schemaname)||'.'||quote_ident(indexname),indexdef
-			FROM pg_indexes WHERE schemaname=current_schema() AND tablename='catalog_titles'
-			AND position('release_known' in indexdef)>0
-			UNION ALL
-			SELECT 'trigger',quote_ident(t.tgname)||' ON '||quote_ident(n.nspname)||'.'||quote_ident(c.relname),
-				pg_get_triggerdef(t.oid)
+		// Deparse only objects belonging to this schema. Other schemas can
+		// change concurrently while their old OIDs are visible to this query.
+		query = `WITH local_indexes AS MATERIALIZED (
+			SELECT i.indexrelid AS oid, quote_ident(n.nspname)||'.'||quote_ident(c.relname) AS name
+			FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+			WHERE i.indrelid='catalog_titles'::regclass
+		), local_triggers AS MATERIALIZED (
+			SELECT t.oid, t.tgname, quote_ident(t.tgname)||' ON '||quote_ident(n.nspname)||'.'||quote_ident(c.relname) AS name
 			FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
 			WHERE n.nspname=current_schema() AND NOT t.tgisinternal
-			AND (position('release_known' in pg_get_triggerdef(t.oid))>0
-				OR t.tgname IN ('catalog_browse_tally_title_update','catalog_stats_tally_title_update'))
-			ORDER BY 1,2`
+		)
+		SELECT 'index', name, pg_get_indexdef(oid) FROM local_indexes
+			WHERE position('release_known' in pg_get_indexdef(oid))>0
+		UNION ALL
+		SELECT 'trigger', name, pg_get_triggerdef(oid) FROM local_triggers
+			WHERE position('release_known' in pg_get_triggerdef(oid))>0
+				OR tgname IN ('catalog_browse_tally_title_update','catalog_stats_tally_title_update')
+		ORDER BY 1,2`
 		column = "BIGINT GENERATED ALWAYS AS (CASE WHEN released_ts<>0 OR release_epoch=1 THEN 1 ELSE 0 END) STORED"
 	}
 	rows, err := tx.QueryContext(ctx, query)

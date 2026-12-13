@@ -19,7 +19,7 @@ func trackOrderKey(item core.KindItem, parent string) string {
 const refreshCollectionTrackOrder = `UPDATE plugin_collection_items SET track_order=NEW.track_order WHERE source_ref=NEW.item_ref;`
 
 func init() {
-	const version = 56
+	const version = 57
 	store.Register("pluginitems", version, "SELECT 1;")
 	store.RegisterSQLiteApply("pluginitems", version, installTrackOrder(store.SQLite, "", `
 CREATE TRIGGER IF NOT EXISTS plugin_collection_track_order_insert AFTER INSERT ON plugin_items

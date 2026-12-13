@@ -120,7 +120,7 @@ func (s runSpec) vaapiToneMethod(v *core.StreamInfo, pic picturePlan) vaapiToneM
 		}
 		return method
 	}
-	if s.Features.vaapiMeasured && vaapiCPUToneFilter(s.Features, pic.tenBit) != "" {
+	if !s.startupAVCHybrid() && s.Features.vaapiMeasured && vaapiCPUToneFilter(s.Features, pic.tenBit) != "" {
 		return ""
 	}
 	if s.Features.vaapiToneMap == nil || s.Accel.NoGPUTonemap {

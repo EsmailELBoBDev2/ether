@@ -1863,15 +1863,19 @@ func (st libraryTallyState) isSingleLevel(level string) bool {
 }
 
 // libraryTally returns the cached per-request plugin_item_tally summary for
-// libraryID. Results are memoized on ctx keyed by s.writeGen so repeated calls
+// libraryID. Results are memoized on ctx keyed by the committed revision so repeated calls
 // in the same request (e.g. across declared shelves) issue one query total.
 func (s *Service) libraryTally(ctx context.Context, libraryID core.LibraryID) (libraryTallyState, error) {
 	if s == nil || s.db == nil || libraryID <= 0 {
 		return libraryTallyState{}, nil
 	}
-	key := fmt.Sprintf("pluginitems:libtally:%p:%d:%d", s, s.writeGen.Load(), libraryID)
+	rev, err := s.catalogueRevision(ctx)
+	if err != nil {
+		return libraryTallyState{}, err
+	}
+	key := fmt.Sprintf("pluginitems:libtally:%p:%d:%d", s, rev.data, libraryID)
 	return reqmemo.Do(ctx, key, func() (libraryTallyState, error) {
-		rows, err := s.db.QueryContext(ctx,
+		rows, err := s.catalogueReader(ctx).QueryContext(ctx,
 			`SELECT level, n FROM plugin_item_tally WHERE library_id = ?`,
 			int64(libraryID))
 		if err != nil {
@@ -1901,7 +1905,7 @@ func (s *Service) libraryTally(ctx context.Context, libraryID core.LibraryID) (l
 			return st, nil
 		}
 		var hasAny bool
-		if err := s.db.QueryRowContext(ctx,
+		if err := s.catalogueReader(ctx).QueryRowContext(ctx,
 			`SELECT EXISTS(SELECT 1 FROM plugin_items WHERE library_id = ?)`,
 			int64(libraryID)).Scan(&hasAny); err != nil {
 			return libraryTallyState{}, err

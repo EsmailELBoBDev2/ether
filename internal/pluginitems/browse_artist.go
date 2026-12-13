@@ -97,7 +97,7 @@ func (s *Service) ArtistReleases(ctx context.Context, q BrowseQuery) (BrowsePage
 			args = append(append([]any(nil), args...), cur.Phase, cur.IntVal, cur.FloatVal, cur.StrVal, seq)
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT "+prefixedItemCols("i.")+", "+order+
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, "SELECT "+prefixedItemCols("i.")+", "+order+
 		" FROM plugin_items i WHERE "+where+" ORDER BY "+order+" LIMIT ? OFFSET ?",
 		append(append([]any(nil), args...), limit+1, offset)...)
 	if err != nil {

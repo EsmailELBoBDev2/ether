@@ -55,7 +55,7 @@ func queueKindRebuild(ctx context.Context, tx *sql.Tx, pluginID, kindKey, decl s
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_kind_rebuilds(plugin_id, kind_key, decl) VALUES(?, ?, ?) ON CONFLICT(plugin_id, kind_key) DO UPDATE SET decl = excluded.decl`, pluginID, kindKey, decl); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return commitCatalogueChange(ctx, tx, true)
 }
 
 // rebuildKind runs under the sync lock. Each batch takes the kind lock

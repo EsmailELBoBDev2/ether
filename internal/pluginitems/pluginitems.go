@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand/v2"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,7 +51,7 @@ INSERT INTO plugin_catalogue_revision (id, revision) VALUES (1, 0) ON CONFLICT(i
 	store.RegisterRestore("pluginitems_search", func(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			pluginItemsRestoreGen.Add(1)
-			if err := advanceCatalogueRevision(ctx, tx); err != nil {
+			if err := advanceCatalogueRevision(ctx, tx, true); err != nil {
 				return err
 			}
 			if store.RestoreDialect(ctx) == store.Postgres {
@@ -558,10 +557,11 @@ type Service struct {
 	syncGen  atomic.Uint64
 	writeGen atomic.Uint64
 
-	kindCacheMu  sync.RWMutex
-	kindCacheGen uint64
-	kindByLib    map[core.LibraryID]KindRecord
-	kindByKey    map[string]KindRecord
+	kindCacheMu     sync.RWMutex
+	kindCacheGen    uint64
+	kindCacheSchema uint64
+	kindByLib       map[core.LibraryID]KindRecord
+	kindByKey       map[string]KindRecord
 
 	partsState atomic.Int32 // 0 = unknown, 1 = empty, 2 = non-empty
 
@@ -941,29 +941,6 @@ func (s *Service) WriteGen() uint64 {
 	return s.writeGen.Load()
 }
 
-// CommittedCatalogueRevision reads the same committed database state as the
-// surrounding page queries, including writes by other service instances.
-func (s *Service) CommittedCatalogueRevision(ctx context.Context) (uint64, bool) {
-	var revision uint64
-	err := s.db.QueryRowContext(ctx, "SELECT revision FROM plugin_catalogue_revision WHERE id = 1").Scan(&revision)
-	return revision, err == nil
-}
-
-func advanceCatalogueRevision(ctx context.Context, tx *sql.Tx) error {
-	// A restore can replace the revision row with an earlier database
-	// image. Publish a fresh value so no previously cached scope is reused.
-	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_catalogue_revision (id, revision) VALUES (1, ?)
-ON CONFLICT(id) DO UPDATE SET revision = excluded.revision`, rand.Int64())
-	return err
-}
-
-func (s *Service) commitCatalogueWrite(ctx context.Context, tx *sql.Tx) error {
-	if err := advanceCatalogueRevision(ctx, tx); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 func (s *Service) noteWrite() {
 	if s != nil {
 		s.writeGen.Add(1)
@@ -988,7 +965,7 @@ func (s *Service) countCacheGet(key string, gen uint64, minute int64) (int, bool
 }
 
 func (s *Service) countCachePut(key string, total int, gen uint64, minute int64) {
-	if s == nil || s.writeGen.Load() != gen {
+	if s == nil {
 		return
 	}
 	s.countCacheMu.Lock()

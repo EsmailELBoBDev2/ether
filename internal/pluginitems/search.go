@@ -60,6 +60,11 @@ func (s *Service) Search(ctx context.Context, q SearchQuery) (BrowsePage, error)
 	if q.LibraryID <= 0 || (q.MemberRefs != nil && len(q.MemberRefs) == 0) {
 		return BrowsePage{}, nil
 	}
+	ctx, done, err := s.beginCatalogueRead(ctx)
+	if err != nil {
+		return BrowsePage{}, err
+	}
+	defer done()
 	if len(q.Empty) > 0 {
 		rec, err := s.GetKindByLibrary(ctx, q.LibraryID)
 		if err != nil {
@@ -179,7 +184,7 @@ func (s *Service) pageSearch(ctx context.Context, q SearchQuery, limit int, orde
 				titleArgs := slices.Clone(args)
 				titleArgs[matchArg] = titleMatch
 				var titleCount int
-				if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT 1 FROM "+from+" WHERE "+where+" LIMIT ?) hits",
+				if err := s.catalogueReader(ctx).QueryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT 1 FROM "+from+" WHERE "+where+" LIMIT ?) hits",
 					append(titleArgs, offset)...).Scan(&titleCount); err != nil {
 					return BrowsePage{}, err
 				}
@@ -297,7 +302,11 @@ func (s *Service) resolveSearchTotal(
 		minute int64
 	)
 	if cacheable {
-		gen = s.writeGen.Load()
+		rev, err := s.catalogueRevision(ctx)
+		if err != nil {
+			return 0, false, err
+		}
+		gen = rev.data
 		minute = s.countMinuteBucket()
 		ckey = browseCountCacheKey("search", whereKey, args)
 		if cached, ok := s.countCacheGet(ckey, gen, minute); ok {
@@ -309,7 +318,7 @@ func (s *Service) resolveSearchTotal(
 	}
 
 	var total int
-	if err := s.db.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
+	if err := s.catalogueReader(ctx).QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
 		return 0, false, err
 	}
 	if cacheable {

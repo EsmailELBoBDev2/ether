@@ -165,26 +165,24 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 			continue
 		}
 		remove := r.Method == http.MethodDelete && old.Mode == "full"
+		var next config.ArrIntegration
 		if r.Method != http.MethodDelete {
-			next, err := arrDraft(cfg, id, draft)
+			var err error
+			next, err = arrDraft(cfg, id, draft)
 			if err != nil {
 				libError(w, http.StatusBadRequest, err.Error())
 				return
-			}
-			if a.arrDownloads != nil && old.URL != next.URL {
-				var target string
-				_ = a.db.QueryRowContext(r.Context(), `SELECT target FROM arr_download_connections WHERE connection_id=?`, id).Scan(&target)
-				if target != "" {
-					libError(w, http.StatusBadRequest, "Turn off Ether downloads and wait for the download clients to be removed before changing this URL")
-					return
-				}
 			}
 			remove = old.Mode == "full" && (next.Mode != "full" || old.URL != next.URL || (arrCallback(old) != "" && arrCallback(next) == ""))
 		}
 		if remove {
 			if err := a.removeArrWebhook(r.Context(), old); err != nil {
-				libError(w, http.StatusBadGateway, err.Error())
-				return
+				// A moved Arr may only respond at its new address or with its
+				// new key. Look for Ether's notification there by its name.
+				if next.URL == "" || old.URL == next.URL || a.removeArrWebhookAt(r.Context(), old, next) != nil {
+					libError(w, http.StatusBadGateway, err.Error())
+					return
+				}
 			}
 			unregistered = old
 		}
@@ -243,9 +241,15 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 		a.wakeCatalogueSync()
 		w.WriteHeader(http.StatusNoContent)
 	default:
-		if a.arrDownloads != nil && saved.HandlesDownloads() && !saved.Disabled {
-			if _, err := a.db.ExecContext(r.Context(), `UPDATE arr_download_connections SET registration_at=0 WHERE connection_id=?`, id); err != nil {
+		if a.arrDownloads != nil {
+			setupCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 100*time.Second)
+			defer cancel()
+			if _, err := a.db.ExecContext(setupCtx, `UPDATE arr_download_connections SET registration_at=0 WHERE connection_id=?`, id); err != nil {
 				a.log.Warn("could not schedule Arr download setup", "err", err)
+			} else if effective, ok := a.downloadConnection(id); ok {
+				if err := a.syncArrDownloadClient(setupCtx, effective, arrUsesUsenet(a.cfg.Read()), false); err != nil {
+					a.log.Warn("could not set up Arr download clients", "connection", id, "err", err)
+				}
 			}
 		}
 		a.wakeCatalogueSync()
@@ -255,8 +259,6 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 			}
 		}
 		a.registerArrWebhook(r.Context(), saved)
-		// Folder discovery runs at the end of the sync queued above, so
-		// saving makes no Arr round trips of its own.
 		libJSON(w, http.StatusOK, a.arrDTO(r.Context(), a.cfg.Read(), saved))
 	}
 }

@@ -91,10 +91,14 @@ type Status struct {
 	FolderState string `json:"folderState,omitempty"`
 }
 
+// Status describes the latest check. Connection keeps using the last verified
+// address for links to files that Ether has already published.
 func (s *Service) Status(ctx context.Context, id string) Status {
 	var status Status
 	_ = s.DB.QueryRowContext(ctx, `SELECT registered,last_grab,
- CASE WHEN registration_error<>'' THEN registration_error ELSE grab_error END, setup_address, setup_path, folder_state
+ CASE WHEN registration_error<>'' THEN registration_error ELSE grab_error END,
+ CASE WHEN registration_error<>'' OR (registered=0 AND folder_state='') THEN '' ELSE setup_address END,
+ CASE WHEN folder_state='' THEN '' ELSE setup_path END, folder_state
  FROM arr_download_connections WHERE connection_id=?`, id).Scan(&status.Registered, &status.LastGrab, &status.LastError, &status.EtherURL, &status.FolderPath, &status.FolderState)
 	return status
 }

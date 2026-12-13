@@ -172,6 +172,7 @@ type Session struct {
 	playlistEpoch  uint64
 	menuRequested  bool
 	warmMenuKey    disc.DiscKey
+	warmPosition   *float64 // viewer position while waiting for the authored menu
 	warmRejected   bool
 }
 
@@ -405,7 +406,11 @@ func (s *Session) resumeMenuLocked(trigger string) bool {
 	// Keep the authored graphics responsive while FFmpeg reads the frame.
 	if s.isWarmPopupLocked() && s.playlistInfo != nil && s.encoder != nil &&
 		s.cfg.CompositeMode != CompositeOverlayOnly {
-		feeder, err := startPopupFeeder(s.disc.Source, s.playlistInfo, s.positionSec)
+		position := s.positionSec
+		if s.warmPosition != nil {
+			position = *s.warmPosition
+		}
+		feeder, err := startPopupFeeder(s.disc.Source, s.playlistInfo, position)
 		if err == nil {
 			if s.feeder != nil {
 				_ = s.feeder.Close()
@@ -905,7 +910,8 @@ func (s *Session) HandleInput(ctx context.Context, in disc.DiscInput) (disc.Disc
 		s.mu.Unlock()
 		return disc.DiscState{}, disc.NavigationNotReady{}
 	}
-	if seconds, ok := in.PlaybackPosition(); ok {
+	seconds, hasPosition := in.PlaybackPosition()
+	if hasPosition {
 		s.positionSec = seconds
 		const ptsHz = 90000
 		s.currentPTS = -1
@@ -918,8 +924,11 @@ func (s *Session) HandleInput(ctx context.Context, in disc.DiscInput) (disc.Disc
 	pointer := s.pointer
 	if curMode == disc.Play && in.Action == "key" &&
 		(in.Key == "back" || in.Key == "topMenu" || in.Key == "popupMenu") {
-		s.mu.Unlock()
-		return s.requestWarmMenu(ctx, in.Key)
+		var viewerPosition *float64
+		if hasPosition {
+			viewerPosition = &position
+		}
+		return s.requestWarmMenuLocked(ctx, in.Key, viewerPosition)
 	}
 	if curMode == disc.Play && in.Action == "playback" {
 		s.menuRequested = true
@@ -1060,13 +1069,17 @@ func (s *Session) updatePlayMenusLocked() bool {
 	return true
 }
 
-func (s *Session) requestWarmMenu(ctx context.Context, requested disc.DiscKey) (disc.DiscState, error) {
+// requestWarmMenuLocked takes ownership of the session lock and releases it
+// while calling the sidecar and waiting for the authored response.
+func (s *Session) requestWarmMenuLocked(ctx context.Context, requested disc.DiscKey, viewerPosition *float64) (disc.DiscState, error) {
 	budget, cancel := context.WithTimeout(ctx, warmMenuWindow)
 	defer cancel()
-	s.mu.Lock()
+	viewerPTS := s.currentPTS
+	s.warmPosition = viewerPosition
 	defer func() {
 		s.menuRequested = false
 		s.warmMenuKey = ""
+		s.warmPosition = nil
 		s.mu.Unlock()
 	}()
 
@@ -1083,7 +1096,11 @@ func (s *Session) requestWarmMenu(ctx context.Context, requested disc.DiscKey) (
 			continue
 		}
 		s.menuRequested, s.warmMenuKey, s.warmRejected = true, key, false
-		ev := KeyEvent{Seq: s.inputSeq.Add(1), Key: key, Action: KeyPress, PTS: s.currentPTS, SentAt: time.Now()}
+		pts := s.currentPTS
+		if viewerPosition != nil {
+			pts = viewerPTS
+		}
+		ev := KeyEvent{Seq: s.inputSeq.Add(1), Key: key, Action: KeyPress, PTS: pts, SentAt: time.Now()}
 		s.mu.Unlock()
 
 		wait := warmMenuWindow

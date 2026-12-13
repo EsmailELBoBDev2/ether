@@ -49,7 +49,14 @@ func CompareTitleRelease(a, b Title, desc bool) int {
 	if order := CompareReleaseDates(stamp(a), stamp(b), desc); order != 0 {
 		return order
 	}
-	if order := cmp.Compare(a.ItemRef, b.ItemRef); order != 0 {
+	ref := func(t Title) string {
+		// Plugin collections store a part under its own key as text.
+		if t.Key.IsPluginPartKey() {
+			return t.Key.String()
+		}
+		return string(t.ItemRef)
+	}
+	if order := cmp.Compare(ref(a), ref(b)); order != 0 {
 		return order
 	}
 	return cmp.Compare(a.Key, b.Key)

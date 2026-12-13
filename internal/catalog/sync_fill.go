@@ -254,13 +254,13 @@ func (c *Catalog) fillByID(ctx context.Context, tv bool, ids []uint64, changed b
 	if err := w.flush(parent); err != nil {
 		stopErr = errors.Join(stopErr, err)
 	}
-	c.setProgress(func(p *SyncProgress) {
-		for _, outcome := range result {
-			if outcome == refreshProcessed {
-				p.TitlesSeen++
-			}
+	stored := 0
+	for _, outcome := range result {
+		if outcome == refreshProcessed {
+			stored++
 		}
-	})
+	}
+	c.setProgress(func(p *SyncProgress) { p.TitlesSeen += stored })
 	return result, errors.Join(stopErr, parent.Err())
 }
 

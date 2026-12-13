@@ -93,8 +93,6 @@ func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv boo
 	}
 	if feedErr == nil {
 		state.Next = next
-	} else {
-		ids = nil
 	}
 	// Retry older failures even if the feed fails. Check each ID only once
 	// when it also reappears in the current feed window.
@@ -158,6 +156,7 @@ type changeCursor struct {
 	Day        time.Time
 	Page       int
 	TotalPages int
+	Open       bool // the day could still gain edits when paging stopped
 }
 
 // changedIDs reads inclusive UTC windows. It returns a continuation only
@@ -202,15 +201,24 @@ func (c *Catalog) changedIDs(ctx context.Context, src changesSource, tv bool, si
 				return nil, nil
 			}
 			if page-firstPage+1 == changesMaxPages {
-				return &changeCursor{Day: start, Page: page + 1, TotalPages: total}, nil
+				return &changeCursor{Day: start, Page: page + 1, TotalPages: total, Open: start.Equal(today)}, nil
 			}
 		}
 	}
 
 	if resume != nil {
-		next, err := readWindow(resume.Day, resume.Day, resume.Page, resume.TotalPages)
-		if err != nil || next != nil {
-			return ids, next, err
+		firstPage, total := resume.Page, resume.TotalPages
+		if resume.Open && resume.Day.Before(today) {
+			// Late edits can shift page boundaries. Replay the day once
+			// it has closed before we move past it.
+			firstPage, total = 1, 0
+		}
+		next, err := readWindow(resume.Day, resume.Day, firstPage, total)
+		if err != nil {
+			return nil, nil, err
+		}
+		if next != nil {
+			return ids, next, nil
 		}
 		since = resume.Day.AddDate(0, 0, 1)
 	}
@@ -221,8 +229,11 @@ func (c *Catalog) changedIDs(ctx context.Context, src changesSource, tv bool, si
 			end = today
 		}
 		next, err := readWindow(start, end, 1, 0)
-		if err != nil || next != nil {
-			return ids, next, err
+		if err != nil {
+			return nil, nil, err
+		}
+		if next != nil {
+			return ids, next, nil
 		}
 		start = end.AddDate(0, 0, 1)
 	}

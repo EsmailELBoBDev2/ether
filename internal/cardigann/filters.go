@@ -49,7 +49,12 @@ func applyFilters(value string, filters []Filter, env filterEnv) (string, error)
 func applyFilter(v string, f Filter, env filterEnv) (string, error) {
 	switch f.Name {
 	case "querystring":
-		u, err := url.Parse(strings.TrimSpace(v))
+		value := strings.TrimSpace(v)
+		if key, _, found := strings.Cut(value, "="); found && key != "" && !strings.ContainsAny(key, "/?:#") {
+			q, _ := url.ParseQuery(value)
+			return q.Get(arg(f, 0)), nil
+		}
+		u, err := url.Parse(value)
 		if err != nil {
 			// Not a URL: treat the whole value as a query string.
 			q, _ := url.ParseQuery(strings.TrimPrefix(v, "?"))

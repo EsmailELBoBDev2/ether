@@ -2,10 +2,13 @@ package releaseparse
 
 import (
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
 )
+
+var groupedSize = regexp.MustCompile(`^[0-9]{1,3}(,[0-9]{3}){2,}$|^[0-9]{1,3}(\.[0-9]{3}){2,}$`)
 
 // ParseSize reads sizes such as "1.4 GiB", "700 MB", "1,234.5 KB",
 // "1.234,5 MB" or raw byte counts. Like Cardigann, decimal and binary
@@ -41,18 +44,19 @@ func ParseSize(s string) int64 {
 	}
 done:
 	raw := num.String()
-	// A lone comma followed by three digits groups thousands; a lone dot
-	// remains a decimal point. Mixed separators use the last as decimal.
-	if strings.Count(raw, ",") == 1 && !strings.Contains(raw, ".") && len(raw)-strings.IndexByte(raw, ',')-1 == 3 {
+	// Repeated three-digit groups and a lone comma before three digits
+	// group thousands. A lone dot remains decimal.
+	if groupedSize.MatchString(raw) {
+		raw = strings.ReplaceAll(strings.ReplaceAll(raw, ",", ""), ".", "")
+	} else if comma := strings.IndexByte(raw, ','); comma >= 0 && len(raw)-comma-1 == 3 && !strings.ContainsAny(raw[comma+1:], ",.") && !strings.Contains(raw[:comma], ".") {
 		raw = strings.ReplaceAll(raw, ",", "")
 	}
+	// Mixed separators use the last as decimal.
 	val := strings.ReplaceAll(raw, ",", ".")
 	if strings.Count(val, ".") > 1 {
 		last := strings.LastIndexByte(val, '.')
 		val = strings.ReplaceAll(val[:last], ".", "") + val[last:]
 	}
-	// "1.234" with a byte unit or none and exactly three decimals after a
-	// single separator is ambiguous; Cardigann reads it as a decimal.
 	f, err := strconv.ParseFloat(val, 64)
 	if err != nil || f < 0 {
 		return 0

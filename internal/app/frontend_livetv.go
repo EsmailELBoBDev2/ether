@@ -136,12 +136,17 @@ func (s surfaceLiveTV) channels(ctx context.Context, viewer *core.Viewer, ids []
 	if err != nil {
 		return nil, err
 	}
+	var lastPlayed map[string]time.Time
+	if s.surface == "jellyfin" || s.surface == "emby" {
+		lastPlayed = s.app.livetv.ChannelLastPlayed(viewer)
+	}
 	out := make([]frontend.LiveChannel, 0, len(channels))
 	for _, c := range channels {
 		row, err := s.liveChannel(ctx, viewer, c)
 		if err != nil {
 			return nil, err
 		}
+		row.LastPlayed = lastPlayed[row.ID]
 		out = append(out, row)
 	}
 	if ids == nil && (s.surface == "m3u" || s.surface == "xtream") {
@@ -267,7 +272,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 			if !ok || (q.PerChannelLimit && channelCounts[p.ChannelID] >= limit) {
 				continue
 			}
-			items = append(items, s.liveProgramme(ctx, viewer, q.Device, p, c.ArchiveDays(), imageCache))
+			items = append(items, s.liveProgramme(ctx, viewer, q.Device, p, c.ArchiveDays(), imageCache, q.SkipImages))
 			if q.PerChannelLimit {
 				channelCounts[p.ChannelID]++
 			} else if len(items) == limit {
@@ -293,11 +298,11 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 	genreFilters := filter.HasGenreFilters()
 	const filterBatch = 256
 	var candidates []livetv.Programme
-	match := func(p livetv.Programme, genres []string) error {
+	match := func(p livetv.Programme, title core.Title) error {
 		c := allowed[p.ChannelID]
 		item := rawLiveProgramme(p, c.ArchiveDays())
-		item.Genres = genres
-		if !filter.MatchesGenres(genres) || !filter.MatchesCategories(genres, item.MediaType) {
+		enrichLiveProgramme(&item, title)
+		if !filter.MatchesGenres(item.Genres) || !filter.MatchesCategories(item) {
 			return nil
 		}
 		if !stopAtLimit {
@@ -317,7 +322,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 	flush := func() error {
 		var keys []core.RatingKey
 		for _, p := range candidates {
-			if p.Item.Key != 0 && len(p.Item.Genres) == 0 {
+			if p.Item.Key != 0 {
 				keys = append(keys, p.Item.Key)
 			}
 		}
@@ -330,11 +335,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 			}
 		}
 		for _, p := range candidates {
-			genres := p.Item.Genres
-			if len(genres) == 0 {
-				genres = titles[p.Item.Key].Genres
-			}
-			if err := match(p, genres); err != nil {
+			if err := match(p, titles[p.Item.Key]); err != nil {
 				return err
 			}
 		}
@@ -347,7 +348,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 			return nil
 		}
 		if !genreFilters || s.app.catalog == nil {
-			return match(p, p.Item.Genres)
+			return match(p, core.Title{})
 		}
 		candidates = append(candidates, p)
 		if len(candidates) == filterBatch {
@@ -373,7 +374,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 	imageCache := make(map[core.RatingKey][]frontend.Image)
 	for _, p := range selected {
 		c := allowed[p.ChannelID]
-		out = append(out, s.liveProgramme(ctx, viewer, q.Device, p, c.ArchiveDays(), imageCache))
+		out = append(out, s.liveProgramme(ctx, viewer, q.Device, p, c.ArchiveDays(), imageCache, q.SkipImages))
 		names[c.ID] = frontend.LiveChannel{ID: c.ID, Name: c.Name, Number: c.Number}
 	}
 	if stopAtLimit {
@@ -410,16 +411,17 @@ func enrichLiveProgramme(item *frontend.LiveProgramme, title core.Title) {
 	}
 }
 
-func (s surfaceLiveTV) liveProgramme(ctx context.Context, viewer *core.Viewer, device frontend.Device, p livetv.Programme, archiveDays int, imageCache map[core.RatingKey][]frontend.Image) frontend.LiveProgramme {
+func (s surfaceLiveTV) liveProgramme(ctx context.Context, viewer *core.Viewer, device frontend.Device, p livetv.Programme, archiveDays int, imageCache map[core.RatingKey][]frontend.Image, skipImages ...bool) frontend.LiveProgramme {
+	imagesEnabled := len(skipImages) == 0 || !skipImages[0]
 	item := rawLiveProgramme(p, archiveDays)
-	if s.programmeArtwork != nil {
+	if imagesEnabled && s.programmeArtwork != nil {
 		item.Images = s.programmeArtwork(viewer, p)
 	}
 	if p.Item.Key != 0 && s.app.catalog != nil {
 		if title, e := s.app.catalog.Get(ctx, p.Item.Key); e == nil {
 			enrichLiveProgramme(&item, *title)
 		}
-		if s.artwork != nil && len(item.Images) == 0 {
+		if imagesEnabled && s.artwork != nil && len(item.Images) == 0 {
 			images, found := imageCache[p.Item.Key]
 			if !found {
 				var complete bool

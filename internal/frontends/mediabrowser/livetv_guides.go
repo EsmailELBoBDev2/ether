@@ -17,7 +17,7 @@ func programmeCategories(r *http.Request) frontend.LiveGuideFilter {
 		if len(values) == 0 {
 			continue
 		}
-		switch values[0] {
+		switch strings.ToLower(values[0]) {
 		case "false":
 			filter.ExcludeCategories = append(filter.ExcludeCategories, c.category)
 		case "true":
@@ -57,14 +57,14 @@ func (i *instance) filterLiveChannels(r *http.Request, v *frontend.Viewer, cs []
 	for _, c := range filtered {
 		ids = append(ids, c.ID)
 	}
-	now := time.Now().UTC()
+	now := i.currentTime()
 	ps, err := i.host.LiveTV.Guide(r.Context(), v, frontend.LiveGuideQuery{Channels: ids, From: now, Until: now.Add(2 * time.Hour)})
 	if err != nil {
 		return nil, err
 	}
 	found := map[string]bool{}
 	for _, p := range ps {
-		if filter.MatchesCategories(p.Genres, p.MediaType) {
+		if filter.MatchesCategories(p) {
 			found[p.ChannelID] = true
 		}
 	}

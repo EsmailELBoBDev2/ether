@@ -1,6 +1,7 @@
 package mediabrowser
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -69,7 +70,7 @@ func (i *instance) liveTVGuideInfo(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", 401)
 		return
 	}
-	start := time.Now().UTC().Truncate(time.Hour)
+	start := i.currentTime()
 	jsonReply(w, map[string]any{
 		"StartDate": start.Format("2006-01-02T15:04:05.0000000Z"),
 		"EndDate":   start.Add(mediaBrowserGuideHorizon).Format("2006-01-02T15:04:05.0000000Z"),
@@ -78,7 +79,7 @@ func (i *instance) liveTVGuideInfo(w http.ResponseWriter, r *http.Request) {
 
 // channelPageDTO shares the channel policy lookup across the selected page.
 func (i *instance) channelPageDTO(r *http.Request, token string, channels []frontend.LiveChannel) []any {
-	if batch, ok := i.host.ImageGrants.(frontend.ChannelArtworkGrantBatch); ok {
+	if batch, ok := i.host.ImageGrants.(frontend.ChannelArtworkGrantBatch); ok && liveQueryBool(r, "EnableImages", true) {
 		var artworkIDs []string
 		for _, channel := range channels {
 			if len(channel.Images) > 0 {
@@ -115,7 +116,10 @@ func (i *instance) channelDTO(r *http.Request, token string, ch frontend.LiveCha
 		"MediaSources": []any{i.liveChannelMediaSourceDTO(id, ch.Name)},
 		"UserData":     map[string]any{"Key": dashedGUID(id), "ItemId": id, "PlaybackPositionTicks": int64(0), "PlayCount": 0, "IsFavorite": ch.Favorite, "Played": false},
 	}
-	if i.host.ImageGrants != nil {
+	if !liveQueryBool(r, "EnableUserData", true) {
+		delete(item, "UserData")
+	}
+	if i.host.ImageGrants != nil && liveQueryBool(r, "EnableImages", true) {
 		for _, img := range ch.Images {
 			if img.Kind != frontend.ImageChannel {
 				continue
@@ -219,17 +223,122 @@ func (i *instance) channels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	offset := queryInt(r, "StartIndex", 0)
-	limit := queryInt(r, "Limit", defaultLiveChannelPageSize)
-	items := i.channelPageDTO(r, token, paging.Slice(channels, offset, limit))
-	jsonReply(w, i.queryResult(items, len(channels), offset))
+	limit := liveChannelLimit(r)
+	orderLiveChannels(r, channels)
+	page := paging.Slice(channels, offset, limit)
+	var current map[string]frontend.LiveProgramme
+	if len(page) > 0 && liveQueryBool(r, "AddCurrentProgram", true) {
+		current, err = i.currentProgrammes(r, viewer, page)
+		if err != nil {
+			writeGuideQueryError(w, err)
+			return
+		}
+	}
+	items := make([]any, 0, len(page))
+	for batch := range slices.Chunk(page, frontend.MaxLiveGuideWindowChannels) {
+		for _, value := range i.channelPageDTO(r, token, batch) {
+			item := value.(map[string]any)
+			if p, ok := current[item["Id"].(string)]; ok {
+				if dto, ok := i.programmeDTO(r, token, p, frontend.LiveChannel{}); ok {
+					item["CurrentProgram"] = dto
+				}
+			}
+			items = append(items, item)
+		}
+	}
+	total := len(channels)
+	if !liveQueryBool(r, "EnableTotalRecordCount", true) {
+		total = len(items)
+	}
+	jsonReply(w, i.queryResult(items, total, offset))
+}
+
+func programmeSingleValue(r *http.Request, name string) string {
+	value, _, _ := route.SingleQuery(r.URL.Query(), name)
+	return value
+}
+
+func liveQueryBool(r *http.Request, name string, fallback bool) bool {
+	value, _, _ := route.SingleQuery(r.URL.Query(), name)
+	if parsed, err := strconv.ParseBool(strings.ToLower(strings.TrimSpace(value))); err == nil {
+		return parsed
+	}
+	return fallback
+}
+
+func liveChannelLimit(r *http.Request) int {
+	value, _, _ := route.SingleQuery(r.URL.Query(), "Limit")
+	if limit, err := strconv.Atoi(value); err == nil && limit >= 0 {
+		return limit
+	}
+	return -1
+}
+
+func orderLiveChannels(r *http.Request, channels []frontend.LiveChannel) {
+	keys := programmeQueryList(r, "SortBy")
+	favorites := liveQueryBool(r, "EnableFavoriteSorting", false)
+	descending := strings.EqualFold(programmeSingleValue(r, "SortOrder"), "Descending")
+	if len(keys) == 0 && !favorites {
+		return
+	}
+	slices.SortStableFunc(channels, func(a, b frontend.LiveChannel) int {
+		if favorites && a.Favorite != b.Favorite {
+			if a.Favorite {
+				return -1
+			}
+			return 1
+		}
+		for _, key := range keys {
+			var order int
+			switch strings.ToLower(key) {
+			case "sortname", "name":
+				order = cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+			case "dateplayed":
+				order = a.LastPlayed.Compare(b.LastPlayed)
+			}
+			if order != 0 {
+				if descending {
+					return -order
+				}
+				return order
+			}
+		}
+		if len(keys) > 0 {
+			return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+		}
+		return 0
+	})
+}
+
+func (i *instance) currentProgrammes(r *http.Request, viewer *frontend.Viewer, channels []frontend.LiveChannel) (map[string]frontend.LiveProgramme, error) {
+	now := i.currentTime()
+	q := frontend.LiveGuideQuery{From: now, Until: now.Add(time.Nanosecond), Device: device(r), SkipImages: !liveQueryBool(r, "EnableImages", true)}
+	for _, c := range channels {
+		q.Channels = append(q.Channels, c.ID)
+	}
+	rows, err := i.host.LiveTV.Guide(r.Context(), viewer, q)
+	if err != nil {
+		return nil, err
+	}
+	current := make(map[string]frontend.LiveProgramme, len(channels))
+	for _, p := range rows {
+		if p.Start.After(now) || !p.End.After(now) {
+			continue
+		}
+		id, err := ids.StringGUID(ids.Channel, p.ChannelID)
+		if err == nil && p.Start.After(current[id].Start) {
+			current[id] = p
+		}
+	}
+	return current, nil
 }
 
 // programmeLookupQuery is the guide window a single program id is resolved
 // against. Include the advertised guide horizon, the entire search horizon,
 // and recently ended airings that a client may still have on screen.
-func programmeLookupQuery(r *http.Request) frontend.LiveGuideQuery {
-	now := time.Now().UTC()
-	return frontend.LiveGuideQuery{From: now.Add(-24 * time.Hour), Until: now.AddDate(0, 0, 14), Device: device(r)}
+func (i *instance) programmeLookupQuery(r *http.Request) frontend.LiveGuideQuery {
+	now := i.currentTime()
+	return frontend.LiveGuideQuery{From: now.Add(-24 * time.Hour), Until: now.Add(mediaBrowserGuideHorizon), Device: device(r)}
 }
 
 // liveChannelTypesOnly is Swiftfin's Channels library: IncludeItemTypes is
@@ -296,7 +405,7 @@ func (i *instance) writeLiveItemsByID(w http.ResponseWriter, r *http.Request, vi
 			}
 			continue
 		}
-		p, err := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), viewer, wireID, programmeLookupQuery(r))
+		p, err := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), viewer, wireID, i.programmeLookupQuery(r))
 		if err != nil || p.ID == "" || p.ChannelID == "" {
 			continue
 		}
@@ -443,7 +552,7 @@ func (i *instance) writeLiveGuideItem(w http.ResponseWriter, r *http.Request, vi
 		http.NotFound(w, r)
 		return true
 	}
-	p, err := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), viewer, wireID, programmeLookupQuery(r))
+	p, err := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), viewer, wireID, i.programmeLookupQuery(r))
 	if err != nil || p.ID == "" || p.ChannelID == "" {
 		http.NotFound(w, r)
 		return true

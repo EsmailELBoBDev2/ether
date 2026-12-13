@@ -51,6 +51,7 @@ type LiveChannel struct {
 	ID, Number, Name, Kind, Logo, Rating string
 	Group                                string
 	Favorite                             bool
+	LastPlayed                           time.Time
 	Images                               []Image
 }
 type LiveProgramme struct {
@@ -81,6 +82,7 @@ type LiveGuideQuery struct {
 	From, Until     time.Time
 	Limit           int
 	Device          core.Device
+	SkipImages      bool
 }
 
 // LiveGuidePageQuery selects a page of one immutable guide window. Snapshot
@@ -144,14 +146,14 @@ func (f LiveGuideFilter) MatchesGenres(genres []string) bool {
 	return matchedName && matchedID
 }
 
-func (f LiveGuideFilter) MatchesCategories(genres []string, mediaType string) bool {
+func (f LiveGuideFilter) MatchesCategories(p LiveProgramme) bool {
 	for _, category := range f.ExcludeCategories {
-		if LiveCategory(genres, category, mediaType) {
+		if p.InCategory(category) {
 			return false
 		}
 	}
 	for _, category := range f.IncludeCategories {
-		if LiveCategory(genres, category, mediaType) {
+		if p.InCategory(category) {
 			return true
 		}
 	}

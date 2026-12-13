@@ -770,7 +770,7 @@ func (f LiveTV) GuidePage(ctx context.Context, v *core.Viewer, q frontend.LiveGu
 	}
 	matches := make([]frontend.LiveProgramme, 0, len(rows))
 	for _, p := range rows {
-		if q.Filter.MatchesDates(p.Start, p.End) && q.Filter.MatchesCategories(p.Genres, p.MediaType) {
+		if q.Filter.MatchesDates(p.Start, p.End) && q.Filter.MatchesGenres(p.Genres) && q.Filter.MatchesCategories(p) {
 			matches = append(matches, p)
 		}
 	}

@@ -16,9 +16,10 @@ func init() {
 UPDATE state_playlists SET added_at=updated_at
 WHERE added_at=0 AND id IN (SELECT playlist_id FROM state_playlist_markers);
 `
-	store.Register("state", 20, backfill)
-	store.RegisterRestore("state_marked_playlists", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
-		if store.RestoreSourceVersion(ctx, "state") >= 20 {
+	store.RegisterAfter("state_marked_playlist_dates", "state")
+	store.Register("state_marked_playlist_dates", 1, backfill)
+	store.RegisterRestore("state_marked_playlist_dates", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		if store.RestoreSourceVersion(ctx, "state_marked_playlist_dates") >= 1 {
 			return nil, nil
 		}
 		return func(ctx context.Context, tx *sql.Tx) error {

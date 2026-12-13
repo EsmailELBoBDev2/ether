@@ -262,15 +262,16 @@ func ImportPlaylistTx(ctx context.Context, tx *sql.Tx, id, userID int64, title s
 
 // ExportEntry is the state-owned, source-neutral view used by CSV exports.
 type ExportEntry struct {
-	Key    core.RatingKey
-	Rating float64
-	At     time.Time
+	Key     core.RatingKey
+	Rating  float64
+	At      time.Time
+	RatedAt time.Time
 }
 
 func (s *State) ExportEntries(ctx context.Context, userID int64, ratings bool) ([]ExportEntry, error) {
-	query := `SELECT h.rating_key,COALESCE(w.user_rating,0),h.viewed_at FROM state_history h LEFT JOIN state_watch w ON w.user_id=h.user_id AND w.rating_key=h.rating_key WHERE h.user_id=? AND h.completed=1 ORDER BY h.viewed_at`
+	query := `SELECT h.rating_key,COALESCE(w.user_rating,0),h.viewed_at,COALESCE(w.rating_at,0) FROM state_history h LEFT JOIN state_watch w ON w.user_id=h.user_id AND w.rating_key=h.rating_key WHERE h.user_id=? AND h.completed=1 ORDER BY h.viewed_at`
 	if ratings {
-		query = `SELECT rating_key,user_rating,rating_at FROM state_watch WHERE user_id=? AND user_rating>0`
+		query = `SELECT rating_key,user_rating,rating_at,rating_at FROM state_watch WHERE user_id=? AND user_rating>0`
 	}
 	rows, err := s.db.QueryContext(ctx, query, userID)
 	if err != nil {
@@ -280,12 +281,15 @@ func (s *State) ExportEntries(ctx context.Context, userID int64, ratings bool) (
 	out := []ExportEntry{}
 	for rows.Next() {
 		var e ExportEntry
-		var at int64
-		if err := rows.Scan(&e.Key, &e.Rating, &at); err != nil {
+		var at, ratedAt int64
+		if err := rows.Scan(&e.Key, &e.Rating, &at, &ratedAt); err != nil {
 			return nil, err
 		}
 		if at != 0 {
 			e.At = time.Unix(0, at)
+		}
+		if ratedAt != 0 {
+			e.RatedAt = time.Unix(0, ratedAt)
 		}
 		out = append(out, e)
 	}

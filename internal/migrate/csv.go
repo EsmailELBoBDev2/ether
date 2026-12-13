@@ -133,14 +133,17 @@ func (s *Service) PreviewCSV(ctx context.Context, viewer int64, format, kind str
 		}
 		var watchedAt, ratedAt *time.Time
 		if kind == "history" {
-			watchedAt = csvTime(read(row, false, "ether watched at", "watched date", "watched_at", "rated_at", "date"))
+			watchedAt = csvTime(read(row, false, "ether watched at", "watched date", "watched_at", "date", "rated_at"))
 			if watchedAt == nil {
 				p.Warnings = append(p.Warnings, fmt.Sprintf("Row %d missing valid watched date", line))
 				continue
 			}
 		}
 		if hasRating && kind != "watchlist" {
-			date := read(row, false, "ether rated at", "rated_at", "date")
+			date := read(row, false, "ether rated at", "rated_at")
+			if date == "" && read(row, false, "ether watched at") == "" {
+				date = read(row, false, "date")
+			}
 			if kind == "ratings" && date == "" {
 				date = read(row, false, "watched date", "watched_at")
 			}
@@ -294,9 +297,10 @@ func (s *Service) ExportCSV(ctx context.Context, viewer int64, format, kind stri
 		return errors.New("invalid kind")
 	}
 	type entry struct {
-		k      core.RatingKey
-		rating float64
-		at     time.Time
+		k       core.RatingKey
+		rating  float64
+		at      time.Time
+		ratedAt time.Time
 	}
 	entries := []entry{}
 	var e error
@@ -314,7 +318,7 @@ func (s *Service) ExportCSV(ctx context.Context, viewer int64, format, kind stri
 			return err
 		}
 		for _, v := range exported {
-			entries = append(entries, entry{k: v.Key, rating: v.Rating, at: v.At})
+			entries = append(entries, entry{k: v.Key, rating: v.Rating, at: v.At, ratedAt: v.RatedAt})
 		}
 	}
 	wr := csv.NewWriter(w)
@@ -325,7 +329,11 @@ func (s *Service) ExportCSV(ctx context.Context, viewer int64, format, kind stri
 		if kind == "ratings" {
 			dateHeader = "rated_at"
 		}
-		e = wr.Write([]string{"title", "year", "type", "tmdb_id", "imdb_id", "rating", dateHeader, "season", "episode", "episode_title"})
+		header := []string{"title", "year", "type", "tmdb_id", "imdb_id", "rating", dateHeader, "season", "episode", "episode_title"}
+		if kind == "history" {
+			header = append(header, "rated_at")
+		}
+		e = wr.Write(header)
 	}
 	if e != nil {
 		return e
@@ -384,19 +392,25 @@ func (s *Service) ExportCSV(ctx context.Context, viewer int64, format, kind stri
 		} else if v.k.Kind() == core.KindShow {
 			typ = core.TypeShow
 		}
+		ratedAt := ""
+		if rating > 0 && !v.ratedAt.IsZero() {
+			ratedAt = v.ratedAt.UTC().Format(time.RFC3339Nano)
+		}
 		if format == "letterboxd" {
-			day, watched, watchedAt, ratedAt := "", "", "", ""
+			day, watched, watchedAt := "", "", ""
 			if date != "" {
 				day = v.at.UTC().Format("2006-01-02")
-				if kind == "ratings" {
-					ratedAt = date
-				} else {
+				if kind == "history" {
 					watched, watchedAt = day, date
 				}
 			}
 			e = wr.Write([]string{day, t.Title, strconv.Itoa(t.Year), ratingText, watched, strconv.FormatInt(rowTMDB, 10), watchedAt, ratedAt, string(typ), seasonStr, episodeStr})
 		} else {
-			e = wr.Write([]string{rowTitle, strconv.Itoa(rowYear), string(typ), strconv.FormatInt(rowTMDB, 10), rowIMDB, ratingText, date, seasonStr, episodeStr, epTitle})
+			row := []string{rowTitle, strconv.Itoa(rowYear), string(typ), strconv.FormatInt(rowTMDB, 10), rowIMDB, ratingText, date, seasonStr, episodeStr, epTitle}
+			if kind == "history" {
+				row = append(row, ratedAt)
+			}
+			e = wr.Write(row)
 		}
 		if e != nil {
 			return e

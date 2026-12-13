@@ -23,7 +23,7 @@ import (
 )
 
 const titleCols = `key,type,tmdb_id,imdb,tvdb,show_key,show_tmdb,show_title,season_title,season,episode,
-title,original_title,english_title,sort_title,tagline,summary,year,released_ts,runtime_sec,status,language,
+title,original_title,english_title,sort_title,tagline,summary,year,released_ts,release_epoch,runtime_sec,status,language,
 content_rating,rating,vote_count,popularity,poster,backdrop,still,logo,collection_id,collection_name,
 child_count,leaf_count,browsable,added_at,fetched_at,detail,adult,last_air_ts,content_rating_source,enforcement_rating,certifications,manual_type,manual_search,attached_source,manual_artwork`
 
@@ -207,11 +207,11 @@ func scanTitle(s scanner, extra ...any) (*storedTitle, error) {
 	var typ, imdb, showTitle, seasonTitle, title, orig, english, sortT, tagline, summary, status, lang, crating, csource, erating, certsRaw string
 	var tmdbID, tvdb, showTMDB int64
 	var season, episode, year, voteCount, collID, child, leaf, browsable, detail, adult int
-	var releasedTS, runtimeSec, addedAt, fetchedAt, lastAirTS int64
+	var releasedTS, releaseEpoch, runtimeSec, addedAt, fetchedAt, lastAirTS int64
 	var rating, pop float64
 	var collName, poster, backdrop, still, logo string
 	dest := []any{&key, &typ, &tmdbID, &imdb, &tvdb, &showKey, &showTMDB, &showTitle, &seasonTitle, &season, &episode,
-		&title, &orig, &english, &sortT, &tagline, &summary, &year, &releasedTS, &runtimeSec, &status, &lang,
+		&title, &orig, &english, &sortT, &tagline, &summary, &year, &releasedTS, &releaseEpoch, &runtimeSec, &status, &lang,
 		&crating, &rating, &voteCount, &pop, &poster, &backdrop, &still, &logo, &collID, &collName,
 		&child, &leaf, &browsable, &addedAt, &fetchedAt, &detail, &adult, &lastAirTS, &csource, &erating, &certsRaw, &st.t.ManualType, &st.t.ManualSearch, &attachedSource, &st.t.ManualArtwork}
 	if err := s.Scan(append(dest, extra...)...); err != nil {
@@ -230,7 +230,7 @@ func scanTitle(s scanner, extra ...any) (*storedTitle, error) {
 	if showTMDB != 0 {
 		t.ShowIDs.TMDB = showTMDB
 	}
-	if releasedTS != 0 {
+	if releasedTS != 0 || releaseEpoch == 1 {
 		t.Released = time.Unix(releasedTS, 0).UTC()
 		if t.Released.IsZero() {
 			t.StoredReleaseTimestamp = releasedTS
@@ -1191,7 +1191,7 @@ const materialTitleChangeSQL = `(
  (excluded.tagline<>'' AND catalog_titles.tagline<>excluded.tagline) OR
  (excluded.summary<>'' AND catalog_titles.summary<>excluded.summary) OR
  ((excluded.detail=1 OR (catalog_titles.detail=0 AND excluded.year<>0)) AND catalog_titles.year<>excluded.year) OR
- ((excluded.detail=1 OR (catalog_titles.detail=0 AND excluded.released_ts<>0)) AND catalog_titles.released_ts<>excluded.released_ts) OR
+ ((excluded.detail=1 OR (catalog_titles.detail=0 AND (excluded.released_ts<>0 OR excluded.release_epoch=1))) AND (catalog_titles.released_ts<>excluded.released_ts OR catalog_titles.release_epoch<>excluded.release_epoch)) OR
  (excluded.runtime_sec<>0 AND catalog_titles.runtime_sec<>excluded.runtime_sec) OR
  (excluded.status<>'' AND catalog_titles.status<>excluded.status) OR
  (excluded.last_air_ts<>0 AND catalog_titles.last_air_ts<>excluded.last_air_ts) OR
@@ -1247,6 +1247,7 @@ func storedKeys(ctx context.Context, tx *sql.Tx, titles []core.Title) (map[int64
 type preparedTitleUpsert struct {
 	t                      core.Title
 	releasedTS             int64
+	releaseEpoch           int
 	detailInt, preserveInt int
 	args                   []any
 }
@@ -1262,6 +1263,7 @@ func prepareTitleUpsert(t core.Title, o upsertOpts, now int64) (preparedTitleUps
 	}
 	// For episodes/seasons, IDs.TMDB is their own TMDB id. show_tmdb stored separately.
 	var releasedTS int64
+	var releaseEpoch int
 	if t.ManualType != "" && t.Released.IsZero() {
 		// The indexed release predicate admits owner-created videos with no release date.
 		releasedTS = t.Released.Unix()
@@ -1272,6 +1274,9 @@ func prepareTitleUpsert(t core.Title, o upsertOpts, now int64) (preparedTitleUps
 	}
 	if !t.Released.IsZero() {
 		releasedTS = t.Released.Unix()
+		if releasedTS == 0 {
+			releaseEpoch = 1
+		}
 		if t.Year == 0 {
 			t.Year = t.Released.Year()
 		}
@@ -1318,7 +1323,7 @@ func prepareTitleUpsert(t core.Title, o upsertOpts, now int64) (preparedTitleUps
 	// Keep richer existing fields when a summary upsert would blank them:
 	// handled per-field with CASE in ON CONFLICT for a few detail-only fields.
 	args := []any{int64(t.Key), string(t.Type), t.IDs.TMDB, t.IDs.IMDB, t.IDs.TVDB, int64(t.ShowKey), showTMDB, t.ShowTitle, t.SeasonTitle, t.Season, t.Episode,
-		t.Title, t.OriginalTitle, t.EnglishTitle, t.SortTitle, t.Tagline, t.Summary, t.Year, releasedTS, int64(t.Runtime.Seconds()), t.Status, t.Language,
+		t.Title, t.OriginalTitle, t.EnglishTitle, t.SortTitle, t.Tagline, t.Summary, t.Year, releasedTS, releaseEpoch, int64(t.Runtime.Seconds()), t.Status, t.Language,
 		t.ContentRating, rank, t.ContentRatingSource, t.EnforcementRating, certsJSON, t.Rating, t.VoteCount, t.Popularity, t.PosterPath, t.BackdropPath, t.StillPath, t.LogoPath,
 		t.CollectionID, t.CollectionName, t.ChildCount, t.LeafCount, browsableInt, addedAtFor(browsableInt, now), now, detailInt, t.Adult, detailAtFor(detailInt, now), lastAirTS,
 		insertYearSource, insertPrimary}
@@ -1326,7 +1331,7 @@ func prepareTitleUpsert(t core.Title, o upsertOpts, now int64) (preparedTitleUps
 		args = append(args, store.FoldColumnValue(t.Title), store.FoldColumnValue(t.OriginalTitle))
 	}
 	args = append(args, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, preserveInt)
-	return preparedTitleUpsert{t: t, releasedTS: releasedTS, detailInt: detailInt, preserveInt: preserveInt, args: args}, nil
+	return preparedTitleUpsert{t: t, releasedTS: releasedTS, releaseEpoch: releaseEpoch, detailInt: detailInt, preserveInt: preserveInt, args: args}, nil
 }
 
 func titleUpsertSQL(postgres bool) string {
@@ -1340,11 +1345,11 @@ func titleUpsertSQL(postgres bool) string {
 	}
 	return `
 INSERT INTO catalog_titles (key,type,tmdb_id,imdb,tvdb,show_key,show_tmdb,show_title,season_title,season,episode,
- title,original_title,english_title,sort_title,tagline,summary,year,released_ts,runtime_sec,status,language,
+ title,original_title,english_title,sort_title,tagline,summary,year,released_ts,release_epoch,runtime_sec,status,language,
  content_rating,content_rating_rank,content_rating_source,enforcement_rating,certifications,rating,vote_count,popularity,poster,backdrop,still,logo,
  collection_id,collection_name,child_count,leaf_count,browsable,added_at,fetched_at,detail,adult,detail_at,last_air_ts,
  year_source,primary_released_ts` + foldCols + `)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?` + foldVals + `)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?` + foldVals + `)
 ON CONFLICT(key) DO UPDATE SET
  type=excluded.type, tmdb_id=excluded.tmdb_id, adult=excluded.adult,
  imdb=CASE WHEN excluded.imdb<>'' THEN excluded.imdb ELSE catalog_titles.imdb END,
@@ -1358,7 +1363,8 @@ ON CONFLICT(key) DO UPDATE SET
  tagline=CASE WHEN excluded.tagline<>'' THEN excluded.tagline ELSE catalog_titles.tagline END,
  summary=CASE WHEN excluded.summary<>'' THEN excluded.summary ELSE catalog_titles.summary END,
  year=CASE WHEN excluded.detail=1 OR (catalog_titles.detail=0 AND excluded.year<>0) THEN excluded.year ELSE catalog_titles.year END,
- released_ts=CASE WHEN excluded.detail=1 OR (catalog_titles.detail=0 AND excluded.released_ts<>0) THEN excluded.released_ts ELSE catalog_titles.released_ts END,
+ released_ts=CASE WHEN excluded.detail=1 OR (catalog_titles.detail=0 AND (excluded.released_ts<>0 OR excluded.release_epoch=1)) THEN excluded.released_ts ELSE catalog_titles.released_ts END,
+ release_epoch=CASE WHEN excluded.detail=1 OR (catalog_titles.detail=0 AND (excluded.released_ts<>0 OR excluded.release_epoch=1)) THEN excluded.release_epoch ELSE catalog_titles.release_epoch END,
  runtime_sec=CASE WHEN excluded.runtime_sec<>0 THEN excluded.runtime_sec ELSE catalog_titles.runtime_sec END,
  status=CASE WHEN excluded.status<>'' THEN excluded.status ELSE catalog_titles.status END,
  last_air_ts=CASE WHEN excluded.last_air_ts<>0 THEN excluded.last_air_ts ELSE catalog_titles.last_air_ts END,
@@ -1508,7 +1514,7 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 		}
 	}
 	if o.airDates && !o.detail {
-		if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET fetched_at=CASE WHEN released_ts<>? OR year<>? THEN ? ELSE fetched_at END, released_ts=?, year=? WHERE key=? AND (released_ts<>? OR year<>?)`, releasedTS, t.Year, now, releasedTS, t.Year, int64(t.Key), releasedTS, t.Year); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET fetched_at=CASE WHEN released_ts<>? OR release_epoch<>? OR year<>? THEN ? ELSE fetched_at END, released_ts=?, release_epoch=?, year=? WHERE key=? AND (released_ts<>? OR release_epoch<>? OR year<>?)`, releasedTS, prepared.releaseEpoch, t.Year, now, releasedTS, prepared.releaseEpoch, t.Year, int64(t.Key), releasedTS, prepared.releaseEpoch, t.Year); err != nil {
 			return fmt.Errorf("catalog: upsert %d air date: %w", t.Key, err)
 		}
 	}

@@ -19,7 +19,7 @@ import (
 // with no air date or a future air date do not count. Catalogue insertion
 // (added_at), metadata refresh (fetched_at), publication and observation
 // times are not date added. All five placeholders bind the same Unix time.
-var airAddedSQL = `COALESCE(CASE WHEN t.type='show' THEN COALESCE((SELECT e.released_ts FROM catalog_titles e WHERE e.type='episode' AND e.show_key=t.key AND e.release_known=1 AND e.released_ts<=? ORDER BY e.released_ts DESC LIMIT 1), CASE WHEN t.release_known=1 AND t.released_ts<=? THEN t.released_ts END) WHEN t.type='season' THEN ` + seasonAddedDateSQL("t", "?") + ` WHEN t.type IN ('movie','episode') AND t.release_known=1 AND t.released_ts<=? THEN t.released_ts END,0)`
+var airAddedSQL = `CASE WHEN t.type='show' THEN COALESCE((SELECT e.released_ts FROM catalog_titles e WHERE e.type='episode' AND e.show_key=t.key AND e.release_known=1 AND e.released_ts<=? ORDER BY e.released_ts DESC LIMIT 1), CASE WHEN t.release_known=1 AND t.released_ts<=? THEN t.released_ts END) WHEN t.type='season' THEN ` + nullableSeasonAddedDateSQL("t", "?") + ` WHEN t.type IN ('movie','episode') AND t.release_known=1 AND t.released_ts<=? THEN t.released_ts END`
 
 func airAddedArgs(now time.Time) []any {
 	unix := now.Unix()
@@ -107,12 +107,12 @@ func queryAirAddedTimes(ctx context.Context, db *sql.DB, keys []core.RatingKey, 
 	defer rows.Close()
 	for rows.Next() {
 		var key core.RatingKey
-		var added int64
+		var added sql.NullInt64
 		if err := rows.Scan(&key, &added); err != nil {
 			return nil, err
 		}
-		if added != 0 {
-			result[key] = time.Unix(added, 0).UTC()
+		if added.Valid {
+			result[key] = time.Unix(added.Int64, 0).UTC()
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -128,7 +128,7 @@ func applyAirAddedTimes(ctx context.Context, db *sql.DB, items []core.Title, now
 	for i := range items {
 		if items[i].Type == core.TypeMovie || items[i].Type == core.TypeEpisode {
 			items[i].AddedAt = time.Time{}
-			if released := items[i].Released; !released.IsZero() && released.Unix() != 0 && released.Unix() <= now.Unix() {
+			if released := items[i].Released; !released.IsZero() && released.Unix() <= now.Unix() {
 				items[i].AddedAt = time.Unix(released.Unix(), 0).UTC()
 			}
 		} else {

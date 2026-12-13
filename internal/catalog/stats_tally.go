@@ -46,7 +46,7 @@ const statsCollectionsKind = "franchise row"
 // statsHomeEligible is the home-release check's population: movies that are
 // not adult and have a known release. alias is "NEW.", "OLD." or "t.".
 func statsHomeEligible(a string) string {
-	return a + "type='movie' AND " + a + "adult=0 AND " + a + "released_ts<>0"
+	return a + "type='movie' AND " + a + "adult=0 AND " + a + "release_known=1"
 }
 
 // statsHomeSQL is a title's home dimension.
@@ -82,7 +82,7 @@ func init() {
 		return `INSERT INTO catalog_stats_tally_delta(kind,browsable,home,year_pending,d) VALUES('` + statsCollectionsKind + `',0,-1,0,` + sign + `);`
 	}
 	titleColumns := `key,type,browsable,adult,released_ts,year_source`
-	titleChanged := `OLD.key IS NOT NEW.key OR OLD.type IS NOT NEW.type OR OLD.browsable IS NOT NEW.browsable OR OLD.adult IS NOT NEW.adult OR (OLD.released_ts<>0) IS NOT (NEW.released_ts<>0) OR (OLD.year_source='') IS NOT (NEW.year_source='')`
+	titleChanged := `OLD.key IS NOT NEW.key OR OLD.type IS NOT NEW.type OR OLD.browsable IS NOT NEW.browsable OR OLD.adult IS NOT NEW.adult OR OLD.release_known IS NOT NEW.release_known OR (OLD.year_source='') IS NOT (NEW.year_source='')`
 	homeChanged := `OLD.key IS NOT NEW.key OR OLD.checked IS NOT NEW.checked`
 	store.Register("catalog", 46, `CREATE TABLE catalog_stats_tally(kind TEXT NOT NULL, browsable INTEGER NOT NULL, home INTEGER NOT NULL, year_pending INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(kind,browsable,home,year_pending));
 CREATE TABLE catalog_stats_tally_delta(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, browsable INTEGER NOT NULL, home INTEGER NOT NULL, year_pending INTEGER NOT NULL, d INTEGER NOT NULL);`+statsTallyBackfill+`

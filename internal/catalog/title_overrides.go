@@ -120,7 +120,7 @@ func applyLockedValue(ctx context.Context, tx *sql.Tx, key core.RatingKey, field
 	if err := json.Unmarshal([]byte(raw), &values); err != nil {
 		return err
 	}
-	if len(cols) == 0 || len(cols) != len(values) {
+	if len(cols) == 0 || (len(cols) != len(values) && !(field == "releaseDate" && len(values) == 2)) {
 		return fmt.Errorf("catalog: invalid stored override %q", field)
 	}
 	assign := make([]string, 0, len(cols)+2)
@@ -139,6 +139,18 @@ func applyLockedValue(ctx context.Context, tx *sql.Tx, key core.RatingKey, field
 			value = n
 		}
 		args = append(args, value)
+		if col == "released_ts" {
+			// Legacy date overrides stored just the timestamp. In those
+			// overrides, zero still denotes an unset date.
+			var epoch int
+			if len(values) == 2 {
+				if err := json.Unmarshal(values[1], &epoch); err != nil {
+					return err
+				}
+			}
+			assign = append(assign, "release_epoch=?")
+			args = append(args, epoch)
+		}
 		if !postgres && (col == "title" || col == "original_title") {
 			if s, ok := value.(string); ok {
 				assign = append(assign, col+"_fold=?")
@@ -196,7 +208,11 @@ func encodeTitleEdit(field string, raw json.RawMessage, manual bool) (string, er
 			}
 			ts = d.Unix()
 		}
-		values = []any{ts}
+		epoch := 0
+		if ts == 0 && s != "" {
+			epoch = 1
+		}
+		values = []any{ts, epoch}
 	case "title", "originalTitle", "summary", "tagline", "language", "contentRating", "searchTerms":
 		max := map[string]int{"title": 300, "originalTitle": 300, "summary": 16000, "tagline": 1000, "language": 35, "contentRating": 64, "searchTerms": 300}
 		if json.Unmarshal(raw, &s) != nil || len(s) > max[field] || field == "searchTerms" && !manual {

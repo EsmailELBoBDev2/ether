@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -186,7 +187,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 	}
 	missingCalls := 0
 	toolChoice := ""
-	pendingRepair := ""
+	pendingRepairs := map[string]int{}
 	var incompleteLookRoles []string
 	var stageMu sync.Mutex
 	lastStage := ""
@@ -267,11 +268,17 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		if textID != "" {
 			_ = emit(chunkTextEnd(textID))
 		}
-		if stepInput+stepOutput == 0 {
-			tokensUsed += (text.Len() + 3) / 4
-		} else {
-			tokensUsed += stepInput + stepOutput
+		// Keep reported usage for each side. When output usage is missing,
+		// estimate it from text and completed calls, never streamed fragments.
+		if stepOutput == 0 {
+			outputBytes := text.Len()
+			for _, call := range calls {
+				outputBytes += len(call.Name) + len(call.Input)
+			}
+			stepOutput = (outputBytes + 3) / 4
 		}
+		tokensUsed += stepInput + stepOutput
+		budgetExhausted := tokensUsed >= budget
 		if text.Len() > 0 {
 			parts = append(parts, part{"type": "text", "text": text.String()})
 		}
@@ -283,16 +290,16 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		if len(calls) == 0 {
 			persist()
 			_ = emit(chunkFinishStep())
-			if len(defs) > 0 && (toolChoice != "" || pendingRepair != "" || len(incompleteLookRoles) > 0 || (!issuedApproval && announcesAction(text.String()))) {
-				if missingCalls >= 2 || step+1 >= maxSteps || tokensUsed > budget {
+			if len(defs) > 0 && (toolChoice != "" || len(pendingRepairs) > 0 || len(incompleteLookRoles) > 0 || (!issuedApproval && announcesAction(text.String()))) {
+				if missingCalls >= 2 || step+1 >= maxSteps || budgetExhausted {
 					stopNote(missingToolNote)
 					return "error", errMissingToolCall
 				}
 				missingCalls++
 				toolChoice = "required"
 				nudge := "You announced an action but did not call a tool, or left a tool validation error unresolved. Call the appropriate tool now with valid arguments. Correct the exact field named in any error. Do not announce an approval card before the tool returns pending_approval. Do not respond with another promise."
-				if pendingRepair != "" {
-					toolChoice = pendingRepair
+				if len(pendingRepairs) > 0 {
+					toolChoice = slices.Min(slices.Collect(maps.Keys(pendingRepairs)))
 				} else if len(incompleteLookRoles) > 0 && incompleteLookTool != "" && byName[incompleteLookTool].Name != "" {
 					toolChoice = incompleteLookTool
 					nudge = fmt.Sprintf("The style draft is still missing required roles (%s). Do not say the style is finished while roles are missing. Call %s now with the cumulative look and add enabled, non-empty scenes for the remaining roles.", strings.Join(incompleteLookRoles, ", "), incompleteLookTool)
@@ -339,6 +346,9 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 			close(next)
 			wg.Wait()
 		}
+		// Each call can retry one failed call for the same tool from an
+		// earlier step. Calls in the same batch are independent.
+		retries := maps.Clone(pendingRepairs)
 		var searchLinks []map[string]string
 		for idx, call := range calls {
 			// Editor proposals carry the owner's current unsaved channel through
@@ -385,13 +395,20 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 					parts = append(parts, ep)
 				}
 			}
+			retry := retries[call.Name] > 0
+			if retry {
+				retries[call.Name]--
+			}
 			if res.IsError {
-				if _, available := byName[call.Name]; available && call.Name != "web_fetch" {
-					pendingRepair = call.Name
+				if _, available := byName[call.Name]; available && call.Name != "web_fetch" && !retry {
+					pendingRepairs[call.Name]++
 				}
 			} else {
-				if pendingRepair == call.Name {
-					pendingRepair = ""
+				if retry {
+					pendingRepairs[call.Name]--
+					if pendingRepairs[call.Name] == 0 {
+						delete(pendingRepairs, call.Name)
+					}
 				}
 				if draftSceneID == "" && (call.Name == "look_draft" || call.Name == "livetv_look_draft") {
 					if outMap, ok := outPart["output"].(map[string]any); ok {
@@ -423,24 +440,24 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		if err := emit(chunkFinishStep()); err != nil {
 			return "error", err
 		}
-		if tokensUsed > budget {
-			if s.headlessDescribe {
-				return "tool-calls", nil
-			}
-			if pendingRepair != "" || len(incompleteLookRoles) > 0 {
+		if budgetExhausted {
+			if len(pendingRepairs) > 0 || len(incompleteLookRoles) > 0 {
 				stopNote(missingToolNote)
 				return "error", errMissingToolCall
+			}
+			if s.headlessDescribe {
+				return "tool-calls", nil
 			}
 			stopNote("I stopped because this turn used its token budget. Ask me to continue, or narrow the request.")
 			return "other", nil
 		}
 	}
-	if s.headlessDescribe {
-		return "tool-calls", nil
-	}
-	if pendingRepair != "" || len(incompleteLookRoles) > 0 {
+	if len(pendingRepairs) > 0 || len(incompleteLookRoles) > 0 {
 		stopNote(missingToolNote)
 		return "error", errMissingToolCall
+	}
+	if s.headlessDescribe {
+		return "tool-calls", nil
 	}
 	stopNote(fmt.Sprintf("I stopped after %d steps without finishing. Ask me to continue and I will pick up from here.", maxSteps))
 	return "tool-calls", nil

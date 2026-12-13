@@ -87,7 +87,7 @@ func (span fetchCacheRangeSpan) complete() bool {
 	return span.end == span.total
 }
 
-func validateFetchCacheRange(resp *http.Response, meta blobcache.PartialMeta, start int64) (fetchCacheRangeSpan, bool) {
+func validateFetchCacheRange(resp *http.Response, meta blobcache.PartialMeta, start int64, requireTotal bool) (fetchCacheRangeSpan, bool) {
 	cr, ok := parseContentRange(resp.Header.Get("Content-Range"))
 	source := fetchCacheRangeSource(resp)
 	if !ok || cr.start != start || isCompressedResponse(resp) ||
@@ -99,7 +99,8 @@ func validateFetchCacheRange(resp *http.Response, meta blobcache.PartialMeta, st
 		return fetchCacheRangeSpan{}, false
 	}
 	sameTotal := cr.total == meta.ContentLength
-	if source != meta.RangeSource && (cr.total < 0 || !sameTotal) {
+	// Parallel parts and ranges from a different source must confirm the total independently.
+	if (requireTotal || source != meta.RangeSource) && (cr.total < 0 || !sameTotal) {
 		return fetchCacheRangeSpan{}, false
 	}
 	total := cr.total
@@ -291,7 +292,7 @@ func (h *host) fetchCacheRange(
 		}
 		return 0, fmt.Errorf("plugins: fetchToCache HTTP %d", resp.StatusCode)
 	}
-	span, ok := validateFetchCacheRange(resp, meta, start)
+	span, ok := validateFetchCacheRange(resp, meta, start, true)
 	if !ok || span.end != end || span.total != meta.ContentLength {
 		return 0, errFetchCacheRangeFallback
 	}

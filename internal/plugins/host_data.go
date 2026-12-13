@@ -606,7 +606,7 @@ func (h *host) httpFetchToCacheResumable(
 				_ = resp.Body.Close()
 				return FetchCacheResult{}, fmt.Errorf("plugins: fetchToCache HTTP %d", resp.StatusCode)
 			}
-			span, valid := validateFetchCacheRange(resp, meta, cached)
+			span, valid := validateFetchCacheRange(resp, meta, cached, false)
 			if !valid || span.total < 0 {
 				_ = resp.Body.Close()
 				_ = partial.Discard()

@@ -1534,7 +1534,10 @@ func resolveFilteredChildLevels(decl plugins.MediaKindMeta, _ core.Presentations
 	reqLevel = strings.TrimSpace(reqLevel)
 	reqRole = strings.TrimSpace(reqRole)
 	var candidates []plugins.KindLevel
-	if !recursive {
+	parent, _, _ := decl.Level(parentLevel)
+	if parent.Members {
+		candidates = slices.Clone(decl.Levels)
+	} else if !recursive {
 		candidates = decl.ChildLevels(parentLevel)
 	} else {
 		queue := []string{parentLevel}
@@ -1588,11 +1591,16 @@ func resolveFilteredChildLevels(decl plugins.MediaKindMeta, _ core.Presentations
 	return byKey
 }
 
+func isMemberLevel(decl plugins.MediaKindMeta, level string) bool {
+	lv, _, _ := decl.Level(level)
+	return lv.Members
+}
+
 func resolveChildLevelsForQuery(decl plugins.MediaKindMeta, present core.Presentations, parentLevel string, q frontend.ItemQuery) (levels []string, filtering bool, allDirect bool) {
 	reqLevel := strings.TrimSpace(q.Level)
 	reqRole := strings.TrimSpace(q.Role)
 	hasTypeFilter := len(q.Types) > 0 || len(q.UnservedTypes) > 0 || len(q.ExcludedTypes) > 0
-	if reqLevel == "" && reqRole == "" && (!hasTypeFilter || !decl.HasChildLevels(parentLevel)) {
+	if reqLevel == "" && reqRole == "" && (!hasTypeFilter || !decl.HasChildLevels(parentLevel) && !isMemberLevel(decl, parentLevel)) {
 		return nil, false, false
 	}
 	levelKeys := resolveFilteredChildLevels(decl, present, parentLevel, q.Recursive, reqLevel, reqRole)
@@ -1663,8 +1671,11 @@ func (c *KindCatalog) SkipChildren(ctx context.Context, parent core.RatingKey, q
 	}
 	level, levelIdx, _ := rec.Decl.Level(item.Level)
 	if level.Members {
-		start, _ := strconv.Atoi(cursor)
-		return strconv.Itoa(max(start, 0) + n), n, true, nil
+		levels, filtering, _ := resolveChildLevelsForQuery(rec.Decl, lib.Present, item.Level, q)
+		if filtering && len(levels) == 0 {
+			return "", 0, true, nil
+		}
+		return c.items.SkipDisplayMembers(ctx, pluginitems.DisplayMemberQuery{ListRef: item.Ref, Levels: levels, Cursor: cursor}, n)
 	}
 	_, role := pluginitems.ResolveMediaClassAndRole(item.Level, rec.Decl, lib.Present)
 	levels, filtering, allDirect := resolveChildLevelsForQuery(rec.Decl, lib.Present, item.Level, q)
@@ -1732,7 +1743,11 @@ func (c *KindCatalog) GrantedPlaylistChildren(ctx context.Context, parent core.R
 		}
 		grants = append(grants, pluginitems.PlaylistGrant{CollectionID: collection.CollectionID, Policy: scope})
 	}
-	query := pluginitems.BrowseQuery{LibraryID: libID, AnyLevel: true, Policy: policy, ViewerID: core.CatalogViewerID(ctx),
+	levels, filtering, _ := resolveChildLevelsForQuery(rec.Decl, lib.Present, item.Level, q)
+	if filtering && len(levels) == 0 {
+		return experience.PluginBrowsePage{TotalExact: true}, true, nil
+	}
+	query := pluginitems.BrowseQuery{LibraryID: libID, AnyLevel: true, Levels: levels, Policy: policy, ViewerID: core.CatalogViewerID(ctx),
 		MaxContentRating: q.Filter.MaxContentRating, Watched: q.Watched, ExcludeKeys: q.Filter.ExcludeKeys, ExcludeFacets: mapExcludeGenresToFacets(rec.Decl, q.Filter.ExcludeGenres)}
 	if q.Sort != "" {
 		query.Sort = mapBrowseSort(q.Sort, q.Desc)
@@ -1776,32 +1791,22 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 		if q.ChildScanLimit > 0 {
 			return experience.PluginBrowsePage{}, nil
 		}
-		// A list's children are its members, in its order.
-		offset := 0
-		if cursor != "" {
-			if n, err := strconv.Atoi(cursor); err == nil && n >= 0 {
-				offset = n
-			}
+		levels, filtering, _ := resolveChildLevelsForQuery(rec.Decl, lib.Present, parentItem.Level, q)
+		if filtering && len(levels) == 0 {
+			return experience.PluginBrowsePage{TotalExact: true}, nil
 		}
-		if limit <= 0 {
-			limit = 200
-		}
-		members, total, err := c.items.MembersPage(ctx, parentItem.Ref, offset, limit)
+		page, offset, err := c.items.ReadDisplayMembers(ctx, pluginitems.DisplayMemberQuery{
+			ListRef: parentItem.Ref, Levels: levels, Cursor: cursor, Limit: limit,
+		})
 		if err != nil {
 			return experience.PluginBrowsePage{}, err
 		}
-		next := ""
-		if offset+limit < total {
-			next = strconv.Itoa(offset + limit)
-		}
-		titles := c.projectItems(ctx, rec, lib, members)
-		// Inside a list a member's number is its place in the list, so apps
-		// that order a container by disc and track number keep the list's order.
+		titles := c.projectItems(ctx, rec, lib, page.Items)
 		for i := range titles {
 			titles[i].ItemIndex = offset + i + 1
 			titles[i].Disc = 0
 		}
-		return experience.PluginBrowsePage{Items: titles, Total: total, TotalExact: false, NextCursor: next}, nil
+		return experience.PluginBrowsePage{Items: titles, Total: page.Total, TotalExact: page.TotalExact, NextCursor: page.NextCursor}, nil
 	}
 	_, parentRole := pluginitems.ResolveMediaClassAndRole(parentItem.Level, rec.Decl, lib.Present)
 	c.expandChildrenPage(ctx, parent, rec, lib, parentItem, levelIdx, cursor)

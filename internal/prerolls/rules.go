@@ -12,24 +12,25 @@ import (
 
 // Reason codes (owner API contract), in evaluation order.
 const (
-	ReasonDisabled       = "disabled"
-	ReasonNotReady       = "not_ready"
-	ReasonUnsupportedApp = "unsupported_app"
-	ReasonResumed        = "resumed"
-	ReasonKind           = "kind"
-	ReasonFirstEpisode   = "first_episode"
-	ReasonBingeGap       = "binge_gap"
-	ReasonGenre          = "genre"
-	ReasonExcludedGenre  = "excluded_genre"
-	ReasonCollection     = "collection"
-	ReasonRating         = "rating"
-	ReasonDateWindow     = "date_window"
-	ReasonAudience       = "audience"
-	ReasonNetwork        = "network"
-	ReasonDevice         = "device"
-	ReasonFrequency      = "frequency"
-	ReasonLowerPriority  = "lower_priority"
-	ReasonShuffledOut    = "shuffled_out"
+	ReasonDisabled           = "disabled"
+	ReasonNotReady           = "not_ready"
+	ReasonUnsupportedApp     = "unsupported_app"
+	ReasonResumed            = "resumed"
+	ReasonKind               = "kind"
+	ReasonFirstEpisode       = "first_episode"
+	ReasonBingeGap           = "binge_gap"
+	ReasonGenre              = "genre"
+	ReasonExcludedGenre      = "excluded_genre"
+	ReasonCollection         = "collection"
+	ReasonRating             = "rating"
+	ReasonDateWindow         = "date_window"
+	ReasonAudience           = "audience"
+	ReasonNetwork            = "network"
+	ReasonDevice             = "device"
+	ReasonFrequency          = "frequency"
+	ReasonHistoryUnavailable = "history_unavailable"
+	ReasonLowerPriority      = "lower_priority"
+	ReasonShuffledOut        = "shuffled_out"
 )
 
 // Reason is one evaluated condition.
@@ -90,10 +91,6 @@ type playContext struct {
 	lastActivityLoaded bool
 
 	coll map[string]bool
-
-	plays       []viewerPlay
-	playsLoaded bool
-	titleSeen   map[int64]bool
 }
 
 // showTitle is the episode's show, for genres, rating and collections.
@@ -172,30 +169,6 @@ func (c *playContext) recentActivity(since time.Time) time.Time {
 	return c.lastActivity
 }
 
-// viewerPlays loads the viewer's pre-roll plays inside the longest
-// non-title frequency window among the candidates.
-func (c *playContext) viewerPlays(window time.Duration) []viewerPlay {
-	if !c.playsLoaded {
-		c.playsLoaded = true
-		if c.req.Viewer != nil && window > 0 {
-			c.plays, _ = c.s.recentPlays(c.ctx, c.req.Viewer.ID, c.req.At.Add(-window))
-		}
-	}
-	return c.plays
-}
-
-func (c *playContext) seenBefore(seq int64) bool {
-	if c.titleSeen == nil {
-		c.titleSeen = map[int64]bool{}
-		if c.req.Viewer != nil {
-			if seen, err := c.s.titlePlays(c.ctx, c.req.Viewer.ID, int64(c.req.Feature.Key)); err == nil {
-				c.titleSeen = seen
-			}
-		}
-	}
-	return c.titleSeen[seq]
-}
-
 // evaluate runs every rule for every pre-roll in a fixed order. With full
 // false it stops each candidate at its first failure (real plays); the
 // simulator passes full true to explain every condition. Both use this
@@ -216,13 +189,10 @@ func (s *Service) evaluate(ctx context.Context, req core.PrerollRequest, all []P
 			pc.kind = "episode"
 		}
 	}
-	var window, bingeGap time.Duration
+	var bingeGap time.Duration
 	for _, p := range all {
 		if p.Rules.FirstEpisodeOnly {
 			bingeGap = max(bingeGap, time.Duration(p.Rules.BingeGapMinutes)*time.Minute)
-		}
-		if p.Frequency.Mode != FrequencyTitle {
-			window = max(window, p.Frequency.window())
 		}
 	}
 	dec := Decision{Candidates: make([]Candidate, 0, len(all))}
@@ -239,7 +209,16 @@ func (s *Service) evaluate(ctx context.Context, req core.PrerollRequest, all []P
 			cand.Reasons = append(cand.Reasons, Reason{Code: code, OK: r})
 			ok = ok && r
 		}
-		s.rules(pc, p, window, bingeGap, check)
+		s.rules(pc, p, bingeGap, check)
+		if (ok || full) && p.Frequency.Mode != FrequencyAlways && p.Frequency.Mode != "" {
+			pass, err := pc.frequencyOK(p)
+			code := ReasonFrequency
+			if err != nil {
+				code = ReasonHistoryUnavailable
+				pass = false
+			}
+			check(code, func() bool { return pass })
+		}
 		cand.Plays = ok
 		if ok {
 			matches = append(matches, len(dec.Candidates))
@@ -284,7 +263,7 @@ func (s *Service) evaluate(ctx context.Context, req core.PrerollRequest, all []P
 }
 
 // rules is the fixed rule order shared by playback and the simulator.
-func (s *Service) rules(pc *playContext, p *Preroll, window, bingeGap time.Duration, check func(string, func() bool)) {
+func (s *Service) rules(pc *playContext, p *Preroll, bingeGap time.Duration, check func(string, func() bool)) {
 	req := pc.req
 	r := p.Rules
 	episode := pc.kind == "episode"
@@ -342,35 +321,27 @@ func (s *Service) rules(pc *playContext, p *Preroll, window, bingeGap time.Durat
 	if len(r.Devices) > 0 {
 		check(ReasonDevice, func() bool { return slices.Contains(r.Devices, req.Device) })
 	}
-	if p.Frequency.Mode != FrequencyAlways && p.Frequency.Mode != "" {
-		check(ReasonFrequency, func() bool { return pc.frequencyOK(p, window) })
-	}
 }
 
-func (c *playContext) frequencyOK(p *Preroll, window time.Duration) bool {
-	if c.req.Viewer == nil {
-		return true
+func (c *playContext) frequencyOK(p *Preroll) (bool, error) {
+	if c.req.Viewer == nil || c.req.Feature == nil {
+		return true, nil
 	}
+	viewer, at := c.req.Viewer.ID, c.req.At
+	var seen bool
+	var err error
 	switch p.Frequency.Mode {
 	case FrequencyTitle:
-		return !c.seenBefore(p.seq)
+		seen, err = c.s.seenTitle(c.ctx, viewer, p.seq, int64(c.req.Feature.Key), at)
 	case FrequencyDaily:
-		y, m, d := c.req.At.Date()
-		since := time.Date(y, m, d, 0, 0, 0, 0, c.req.At.Location())
-		return !c.playedSince(p.seq, since, window)
+		y, m, d := at.Date()
+		since := time.Date(y, m, d, 0, 0, 0, 0, at.Location())
+		seen, err = c.s.playedSince(c.ctx, viewer, p.seq, since, at)
 	case FrequencyHours:
-		return !c.playedSince(p.seq, c.req.At.Add(-time.Duration(p.Frequency.Hours)*time.Hour), window)
+		since := at.Add(-time.Duration(p.Frequency.Hours) * time.Hour)
+		seen, err = c.s.playedSince(c.ctx, viewer, p.seq, since, at)
 	}
-	return true
-}
-
-func (c *playContext) playedSince(seq int64, since time.Time, window time.Duration) bool {
-	for _, pl := range c.viewerPlays(window) {
-		if pl.seq == seq && !pl.at.Before(since) && !pl.at.After(c.req.At) {
-			return true
-		}
-	}
-	return false
+	return !seen && err == nil, err
 }
 
 func anyFold(have, want []string) bool {

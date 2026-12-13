@@ -4,7 +4,7 @@
 // to Cinema Trailers; Jellyfin and Emby list it as an intro.
 //
 // Selection never scans the library: per-play work is one cached list of
-// pre-rolls, one bounded query of the viewer's recent pre-roll plays and
+// pre-rolls, indexed frequency lookups for eligible pre-rolls and
 // checks of the single feature title.
 package prerolls
 

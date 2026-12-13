@@ -351,8 +351,7 @@ func (s *Service) Prune(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `DELETE FROM prerolls_plays WHERE at<?`, s.now().Add(-retention(all)).UnixNano())
-	return err
+	return s.prunePlays(ctx, s.now().Add(-retention(all)))
 }
 
 // Run converts queued clips until ctx ends.

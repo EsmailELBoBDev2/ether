@@ -115,6 +115,7 @@ var tierTouchSources = []touchSource{
 	{table: "stats_plays", column: "rating_key"},
 	{table: "notify_playback_failure", column: "title_key", form: touchKeyText},
 	{table: "prerolls_plays", column: "rating_key"},
+	{table: "prerolls_seen_titles", column: "rating_key"},
 	{table: "resolver_history", column: "rating_key"},
 	{table: "state_sync_journal", column: "rating_key"},
 	{table: "state_sync_lock", column: "rating_key"},

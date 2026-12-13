@@ -9,7 +9,7 @@ import (
 )
 
 func init() {
-	store.Register("watchlist", 12, `CREATE INDEX watchlist_items_newest ON watchlist_items(added DESC);`)
+	store.Register("watchlist", 13, `CREATE INDEX watchlist_items_newest ON watchlist_items(added DESC);`)
 	store.Register("watchlist", 8, `CREATE TABLE watchlist_warm_intents(user_id INTEGER NOT NULL,item_key INTEGER NOT NULL,added INTEGER NOT NULL,PRIMARY KEY(user_id,item_key)); CREATE INDEX watchlist_warm_intents_newest ON watchlist_warm_intents(added);`)
 	// Titles already on watchlists when warm intents were introduced were never
 	// queued, so Prewarm skipped them. Queue the newest once; the consumer reads

@@ -9,7 +9,7 @@ import (
 )
 
 func init() {
-	store.Register("watchlist", 13, `CREATE TABLE watchlist_snapshot_order(
+	store.Register("watchlist", 14, `CREATE TABLE watchlist_snapshot_order(
 		user_id INTEGER NOT NULL,source TEXT NOT NULL,epoch TEXT NOT NULL,
 		started INTEGER NOT NULL,applied INTEGER NOT NULL DEFAULT 0,
 		PRIMARY KEY(user_id,source));`)

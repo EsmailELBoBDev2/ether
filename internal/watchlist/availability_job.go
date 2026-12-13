@@ -13,7 +13,7 @@ import (
 )
 
 func init() {
-	store.Register("watchlist", 11, `ALTER TABLE watchlist_availability_jobs ADD COLUMN claim_id TEXT NOT NULL DEFAULT '';`)
+	store.Register("watchlist", 12, `ALTER TABLE watchlist_availability_jobs ADD COLUMN claim_id TEXT NOT NULL DEFAULT '';`)
 	store.Register("watchlist", 6, `CREATE TABLE watchlist_availability_jobs(user_id INTEGER PRIMARY KEY,state TEXT NOT NULL,done INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,touched INTEGER NOT NULL);`)
 }
 

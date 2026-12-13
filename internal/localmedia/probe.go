@@ -289,20 +289,19 @@ func (s *Service) FilesNeedingProbe(ctx context.Context, rootID int64, limit int
 	return s.filesNeedingProbe(ctx, rootID, 0, limit, false, "")
 }
 
-func (s *Service) filesNeedingProbe(ctx context.Context, rootID, after int64, limit int, retryFailed bool, retryDir string) ([]File, error) {
+func probeCandidateFilter(rootID int64, retryFailed bool, retryDir string) (string, []any) {
 	// Ignored files are skipped, except stacked parts (they are
 	// stored ignored) whose durations the release needs. The probe
 	// filter lives in SQL (with LIMIT) so a huge library never
 	// streams its rows to find unprobed files; ParseProbe below is
 	// the final guard. The version prefix mirrors Probe.Marshal.
-	q := `SELECT ` + fileCols + ` FROM local_files f
+	q := ` FROM local_files f
 		WHERE f.root_id=? AND f.missing_since=0 AND f.unreadable=0 AND f.kind IN (?,?)
 		AND NOT (f.kind=? AND lower(f.relpath) LIKE '%.iso')
 		AND (f.probe IS NULL OR f.probe='' OR substr(f.probe,1,7)<>'{"v":1,')
 		AND (f.match_state<>'ignored' OR EXISTS (SELECT 1 FROM local_file_parts p
-			JOIN local_files o ON o.id=p.file_id WHERE o.root_id=f.root_id AND p.relpath=f.relpath))
-		AND f.id>?`
-	args := []any{rootID, int(KindVideo), int(KindDisc), int(KindDisc), after}
+			JOIN local_files o ON o.id=p.file_id WHERE o.root_id=f.root_id AND p.relpath=f.relpath))`
+	args := []any{rootID, int(KindVideo), int(KindDisc), int(KindDisc)}
 	switch {
 	case !retryFailed:
 		q += ` AND f.probe_failed=0`
@@ -311,7 +310,12 @@ func (s *Service) filesNeedingProbe(ctx context.Context, rootID, after int64, li
 		prefix := retryDir + "/"
 		args = append(args, retryDir, prefix, prefix)
 	}
-	rows, err := s.db.QueryContext(ctx, q+` ORDER BY f.id LIMIT ?`, append(args, limit)...)
+	return q, args
+}
+
+func (s *Service) filesNeedingProbe(ctx context.Context, rootID, after int64, limit int, retryFailed bool, retryDir string) ([]File, error) {
+	filter, args := probeCandidateFilter(rootID, retryFailed, retryDir)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+fileCols+filter+` AND f.id>? ORDER BY f.id LIMIT ?`, append(args, after, limit)...)
 	if err != nil {
 		return nil, err
 	}

@@ -208,10 +208,22 @@ func (h *handler) listRoots(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if roots == nil {
-		roots = []Root{}
+	type rootStatus struct {
+		Root
+		Progress *ScanProgress `json:"progress"`
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"roots": roots})
+	statuses := make([]rootStatus, 0, len(roots))
+	scanner, _ := h.deps.Scanner.(interface {
+		ScanProgress(int64) *ScanProgress
+	})
+	for _, root := range roots {
+		status := rootStatus{Root: root}
+		if scanner != nil {
+			status.Progress = scanner.ScanProgress(root.ID)
+		}
+		statuses = append(statuses, status)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"roots": statuses})
 }
 
 func (h *handler) editRoot(w http.ResponseWriter, r *http.Request) {

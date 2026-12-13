@@ -126,11 +126,29 @@ var (
 )
 
 type scanRunState struct {
+	progress         ScanProgress // guarded by Runner.mu
 	ctx              context.Context
 	rootID           int64
 	dirs             []DirFingerprint
 	changedDirs      map[string]bool
 	newProbeFailures map[int64]bool // failed during pre-match review on an explicit rescan
+}
+
+// ScanProgress reports active work without consulting the store.
+func (r *Runner) ScanProgress(rootID int64) *ScanProgress {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if run := r.runs[rootID]; run != nil {
+		progress := run.progress
+		return &progress
+	}
+	return nil
+}
+
+func (r *Runner) setScanProgress(run *scanRunState, phase string, done, total int) {
+	r.mu.Lock()
+	run.progress = ScanProgress{Phase: phase, Done: done, Total: total}
+	r.mu.Unlock()
 }
 
 func NewRunner(svc *Service, opts RunnerOptions) *Runner {
@@ -494,7 +512,10 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	if err := r.svc.MarkScanStarted(ctx, root.ID); err != nil {
 		return ScanSummary{}, err
 	}
-	rs := &scanRunState{ctx: ctx, rootID: root.ID, changedDirs: map[string]bool{}}
+	rs := &scanRunState{
+		ctx: ctx, rootID: root.ID, changedDirs: map[string]bool{},
+		progress: ScanProgress{Phase: "walking"},
+	}
 	if retryFailed {
 		rs.newProbeFailures = make(map[int64]bool)
 	}
@@ -538,7 +559,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	changedDirs := rs.changedDirs
 	rs.changedDirs = nil
 	r.mu.Unlock()
-	if ierr := r.identifyChanged(ctx, root, changedDirs, mode, retryDir); ierr != nil && ctx.Err() == nil {
+	if ierr := r.identifyChanged(ctx, root, changedDirs, mode, retryDir, rs); ierr != nil && ctx.Err() == nil {
 		// Matching failing (TMDB down, say) must not strand the
 		// scan lifecycle: files stay unmatched for the next scan.
 		r.log.Warn("local folders matching failed", "root", rootID, "err", ierr)
@@ -560,7 +581,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	if err := r.svc.markScanFinished(ctx, root.ID, dirRel, pending); err != nil {
 		return out, err
 	}
-	probedFiles, perr := r.probeChanged(ctx, root, retryFailed, retryDir, newFailures, pending)
+	probedFiles, perr := r.probeChanged(ctx, root, retryFailed, retryDir, newFailures, pending, rs)
 	if perr != nil && ctx.Err() == nil {
 		r.log.Debug("local folders probing incomplete", "root", rootID, "err", perr)
 	}
@@ -636,7 +657,8 @@ const materializeWindow = 8192
 // stays with its videos), and NFO entries from an ancestor directory
 // are carried into the next window as context, so results match one
 // whole-tree call without holding the whole tree in memory.
-func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map[string]bool, mode scanMode, subtree string) error {
+func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map[string]bool, mode scanMode, subtree string, run *scanRunState) error {
+	r.setScanProgress(run, "matching", 0, 0)
 	if len(changedDirs) == 0 && mode == modePoll {
 		return nil
 	}
@@ -685,6 +707,7 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 		dirs = append(dirs, d)
 	}
 	sort.Strings(dirs)
+	r.setScanProgress(run, "matching", 0, len(dirs))
 
 	searches := &boundedSearchCache{inner: base.Searcher, cache: map[searchCacheKey][]identify.Candidate{}}
 	materializer := &materializeAcc{seen: map[MatchedTitle]bool{}}
@@ -715,11 +738,12 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 		clear(files)
 		return materializer.flush(ctx, r, false)
 	}
-	for _, dir := range dirs {
+	for i, dir := range dirs {
 		if len(batch) >= identifyWindow && lastDir != "" && !strings.HasPrefix(dir, lastDir+"/") {
 			if err := flush(dir); err != nil {
 				return err
 			}
+			r.setScanProgress(run, "matching", i, len(dirs))
 		}
 		need, err := r.svc.filesNeedingIdentify(ctx, root.ID, dir, base.Arr)
 		if err != nil {
@@ -735,10 +759,14 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 			}
 		}
 		lastDir = dir
+		if len(batch) == 0 {
+			r.setScanProgress(run, "matching", i+1, len(dirs))
+		}
 	}
 	if err := flush(""); err != nil {
 		return err
 	}
+	r.setScanProgress(run, "matching", len(dirs), len(dirs))
 	return materializer.flush(ctx, r, true)
 }
 
@@ -1040,10 +1068,18 @@ func (r *Runner) deviceSemaphore(root Root) chan struct{} {
 // probeChanged probes every file of the root that has no usable
 // probe, in batches, bounded per device and behind the playback
 // gate. Unchanged probed files are never re-probed. Scan job only.
-func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, retryDir string, newFailures map[int64]bool, pending map[string]bool) (bool, error) {
+func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, retryDir string, newFailures map[int64]bool, pending map[string]bool, run *scanRunState) (bool, error) {
 	if r.opts.ProbeFile == nil {
 		return false, nil
 	}
+	r.setScanProgress(run, "probing", 0, 0)
+	filter, args := probeCandidateFilter(root.ID, retryFailed, retryDir)
+	var total int
+	if err := r.svc.db.QueryRowContext(ctx, `SELECT COUNT(*)`+filter, args...).Scan(&total); err != nil && ctx.Err() == nil {
+		r.log.DebugContext(ctx, "local folders probe count unavailable", "root", root.ID, "err", err)
+	}
+	done := 0
+	r.setScanProgress(run, "probing", done, total)
 	links := sync.OnceValue(func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) })
 	var after int64
 	var changed bool
@@ -1058,6 +1094,8 @@ func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, 
 			}
 			after = f.ID
 			if newFailures[f.ID] || pending[f.RelPath] {
+				total = max(done, total-1)
+				r.setScanProgress(run, "probing", done, total)
 				continue
 			}
 			out, err := r.probeOne(ctx, root, f, links)
@@ -1069,6 +1107,8 @@ func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, 
 			if err != nil {
 				return changed, err
 			}
+			done++
+			r.setScanProgress(run, "probing", done, max(done, total))
 		}
 	}
 }

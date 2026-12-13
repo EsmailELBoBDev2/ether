@@ -674,7 +674,7 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 	}
 	entry, _ := s.transcodes.get(p.sessionID)
 	if existing, ok := s.transcoder().Session(p.sessionID); ok && existing != nil {
-		if sess.started && sess.offset == p.offset {
+		if sess.started && sess.offset == p.offset && !frontend.OutputStopped(existing) {
 			if dash {
 				if ds, isDASH := existing.(frontend.DASHSession); isDASH {
 					unlockEncoder()

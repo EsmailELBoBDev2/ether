@@ -2,15 +2,17 @@ package transcode
 
 import (
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/config"
-	"github.com/braedonsaunders/ether/internal/core"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // Session is one HLS or DASH remux or transcode. It implements
@@ -107,8 +109,9 @@ type Session struct {
 	log                 *slog.Logger
 	created             time.Time
 	lastAccess          atomic.Int64 // unix nanos
-	lastMediaAccess     atomic.Int64 // unix nanos of last non-HEAD segment/init delivery (0 until media served)
+	lastMediaAccess     atomic.Int64 // unix nanos of last non-HEAD media request (0 before first request)
 	mediaReads          atomic.Int32 // in-flight segment and init requests
+	lastMediaReadStart  atomic.Int64 // includes HEAD, which does not count as playing evidence
 	pauseReleased       bool         // under mu, until client media demand starts a replacement
 	pauseInputDrained   <-chan struct{}
 	pausedKeepalive     atomic.Int64
@@ -441,8 +444,7 @@ func (s *Session) ID() string { return s.id }
 func (s *Session) LastAccess() time.Time { return time.Unix(0, s.lastAccess.Load()) }
 
 // LastMediaAccess implements core.MediaAccessTracker. It stays zero until a
-// client-facing media/init segment is served (creation, playlists, and paused
-// timelines do not advance it).
+// request for a client-facing media/init segment advances it.
 func (s *Session) LastMediaAccess() time.Time {
 	ns := s.lastMediaAccess.Load()
 	if ns == 0 {
@@ -453,10 +455,18 @@ func (s *Session) LastMediaAccess() time.Time {
 
 var _ core.MediaAccessTracker = (*Session)(nil)
 
-func (s *Session) touchMediaAccessLocked() {
+func (s *Session) beginMediaReadLocked(method string) bool {
+	if s.closed || s.inputFailed || s.sessionExhausted || s.stoppedAt.Load() != 0 {
+		return false
+	}
 	now := s.m.now().UnixNano()
+	s.lastMediaReadStart.Store(now)
 	s.lastAccess.Store(now)
-	s.lastMediaAccess.Store(now)
+	if method != http.MethodHead {
+		s.lastMediaAccess.Store(now)
+	}
+	s.mediaReads.Add(1)
+	return true
 }
 
 // Touch marks the session as in use (e.g. on a Plex timeline ping while the
@@ -487,28 +497,52 @@ func (s *Session) touchLocked() {
 	}
 }
 
-// idleFor shares the idle reaper's access and pause rules with admission.
-func (s *Session) idleFor(now time.Time) (time.Duration, bool) {
-	return now.Sub(s.LastAccess()), now.UnixNano() >= s.pauseDeadline()
+type sessionActivitySnapshot struct {
+	idle          time.Duration
+	lastMedia     time.Time
+	pauseDeadline int64
+	busy          bool
+	stopped       bool
 }
 
-func (s *Session) pauseDeadline() int64 {
-	at := s.pausedAt.Load()
-	if at <= 0 {
-		return 0
+// activitySnapshot can be read without blocking Activity on the encoder.
+// Retirement callers take s.mu to serialize eligibility with new reads.
+func (s *Session) activitySnapshot(now time.Time) sessionActivitySnapshot {
+	var pauseDeadline int64
+	if at := s.pausedAt.Load(); at > 0 {
+		pauseDeadline = max(at, s.pausedKeepalive.Load()) + int64(s.m.effectivePauseRetention())
 	}
-	return max(at, s.pausedKeepalive.Load()) + int64(s.m.effectivePauseRetention())
+	// Allow one producer wait plus the response write. A read that outlives
+	// both bounds cannot pin the session indefinitely.
+	busy := s.mediaReads.Load() > 0 &&
+		now.Sub(time.Unix(0, s.lastMediaReadStart.Load())) <= s.m.opts.segmentTimeout+segmentWriteTimeout
+	return sessionActivitySnapshot{
+		idle:          now.Sub(s.LastAccess()),
+		lastMedia:     s.LastMediaAccess(),
+		pauseDeadline: pauseDeadline,
+		busy:          busy,
+		stopped:       s.stoppedAt.Load() != 0,
+	}
 }
+
+func (a sessionActivitySnapshot) canExpire(now time.Time) bool {
+	return !a.busy && now.UnixNano() >= a.pauseDeadline
+}
+
+func (s *Session) PlaybackStopped() bool { return s.stoppedAt.Load() != 0 }
 
 var _ core.SessionActivity = (*Session)(nil)
 
 func (s *Session) PlaybackState(state string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A delayed pause must preserve the stop. Playing can resume the session.
+	if s.closed || (s.stoppedAt.Load() != 0 && state != "playing") {
+		return
+	}
 	now := s.m.now()
 	switch state {
 	case "paused":
-		s.stoppedAt.Store(0)
 		retention := s.m.effectivePauseRetention()
 		s.pausedKeepalive.Store(now.UnixNano())
 		if s.pausedAt.CompareAndSwap(0, now.UnixNano()) {
@@ -523,9 +557,8 @@ func (s *Session) PlaybackState(state string) {
 		}
 	case "stopped":
 		s.pausedAt.Store(0)
-		if s.stoppedAt.Swap(now.UnixNano()) == 0 {
-			s.log.Info("player stopped")
-		}
+		s.stoppedAt.Store(now.UnixNano())
+		s.log.Info("player stopped")
 	}
 }
 

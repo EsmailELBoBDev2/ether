@@ -57,6 +57,7 @@ type speedReads struct {
 	start, end                                                  time.Duration
 	bytes                                                       int64
 	admitted, attempted, readers, opened, refused, hits, misses int
+	usableMisses                                                int
 	spare, yielded, failed                                      bool
 }
 
@@ -140,7 +141,7 @@ func (f *Fetcher) SpeedTest(ctx context.Context, id string, docs []*nzb.NZB, pla
 		case run.admitted == 0 || (run.yielded && run.readers == 0):
 			r.Status = "busy"
 			return r
-		case run.misses > run.hits:
+		case run.usableMisses > run.hits:
 			r.Status = "sample_missing"
 		case ctx.Err() != nil || run.hits == 0 || run.readers == 0:
 			r.Status = "unavailable"
@@ -201,7 +202,6 @@ func (p *pool) readSpeedArticles(ctx context.Context, deadline time.Time, articl
 			}
 			for worker.Err() == nil {
 				if p.brk.idleAllowed() != nil {
-					local.failed = true
 					return
 				}
 				i := int(next.Add(1) - 1)
@@ -256,6 +256,7 @@ func (p *pool) readSpeedArticles(ctx context.Context, deadline time.Time, articl
 		}
 		run.end = max(run.end, local.end)
 		run.hits += local.hits
+		run.usableMisses += local.misses
 		if local.bytes > 0 {
 			if run.readers == 0 || local.start < run.start {
 				run.start = local.start

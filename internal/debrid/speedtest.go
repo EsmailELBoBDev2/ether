@@ -87,6 +87,7 @@ func (e *Engine) SpeedTest(ctx context.Context, id string, playback bool) speedt
 	deadline := start.Add(speedtest.Duration)
 	test, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	// Finalization and playback preemption claim this flag once.
 	var stopped atomic.Bool
 	stopForPlayback := context.CancelFunc(func() {
 		if !stopped.Swap(true) {
@@ -224,6 +225,7 @@ func (e *Engine) SpeedTest(ctx context.Context, id string, playback bool) speedt
 	traceMu.Unlock()
 	if stopped.Swap(true) {
 		r.Status, r.SpareOnly = "busy", true
+		r.Seconds = elapsed.Seconds()
 		return r
 	}
 	if ctx.Err() != nil && r.Status == "ok" {

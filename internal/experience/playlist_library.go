@@ -1,6 +1,7 @@
 package experience
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -43,12 +44,39 @@ func (s *Service) Playlists(ctx context.Context, viewer *core.Viewer, q frontend
 	if err != nil {
 		return frontend.PlaylistPage{}, err
 	}
+	term := strings.ToLower(strings.TrimSpace(q.Query))
 	owned := make([]core.Playlist, 0, len(lists))
 	for _, playlist := range lists {
 		if playlist.UserID != v.ID || playlist.Key == 0 {
 			continue
 		}
-		owned = append(owned, playlist)
+		if strings.Contains(strings.ToLower(playlist.Title), term) {
+			owned = append(owned, playlist)
+		}
+	}
+	switch q.Sort.Sort {
+	case core.SortTitle, core.SortAdded, core.SortUpdated:
+		slices.SortStableFunc(owned, func(a, b core.Playlist) int {
+			order := 0
+			switch q.Sort.Sort {
+			case core.SortTitle:
+				name := func(pl core.Playlist) string {
+					if pl.TitleSort != "" {
+						return strings.ToLower(pl.TitleSort)
+					}
+					return strings.ToLower(pl.Title)
+				}
+				order = cmp.Compare(name(a), name(b))
+			case core.SortAdded:
+				order = a.AddedAt.Compare(b.AddedAt)
+			case core.SortUpdated:
+				order = a.UpdatedAt.Compare(b.UpdatedAt)
+			}
+			if q.Sort.Desc {
+				return -order
+			}
+			return order
+		})
 	}
 	// Hash the ordered headers before loading the current page's membership.
 	digest := sha256.New()

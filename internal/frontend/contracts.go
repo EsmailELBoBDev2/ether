@@ -1040,6 +1040,7 @@ type PageQuery struct {
 	Offset, Limit int
 	Query         string
 	Level         string
+	Sort          core.SortSpec // Used by playlist header listings.
 }
 
 // PlaylistPage is one viewer's own playlists. Item keys are titles that

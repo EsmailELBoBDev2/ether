@@ -80,7 +80,7 @@ func TestJellyfinPlaylistMutationsAndFutureEpisodes(t *testing.T) {
 		if key == show {
 			return frontend.Page{Items: []frontend.Title{future}, Total: 1}, nil
 		}
-		return frontend.Page{Items: []frontend.Title{movie}, Total: 1, PlaylistOccurrences: []int{0}}, nil
+		return frontend.Page{Items: []frontend.Title{movie}, Total: 1, PlaylistItemIDs: []int64{1}}, nil
 	}
 	exp.UserDataFunc = func(context.Context, *frontend.Viewer, []frontend.RatingKey) (map[frontend.RatingKey]frontend.WatchStatus, error) {
 		return map[frontend.RatingKey]frontend.WatchStatus{}, nil
@@ -117,7 +117,7 @@ func TestJellyfinPlaylistMutationsAndFutureEpisodes(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"PlaylistItemId"`) || !strings.Contains(w.Body.String(), `"Name":"One"`) {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	entry := ids.RatingKeyGUID(movie.Key)
+	entry := playlistItemID(1)
 	w = httptest.NewRecorder()
 	r = httptest.NewRequest(http.MethodDelete, "/Playlists/"+id+"/Items?EntryIds="+entry, nil)
 	r.Header.Set("X-Emby-Token", "grant")

@@ -1,6 +1,8 @@
 package flows
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"time"
 
@@ -8,6 +10,24 @@ import (
 )
 
 func init() {
+	store.RegisterLocalTable("flows_enqueue_sequence")
+	store.RegisterRestore("flows", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		if store.RestoreDialect(ctx) == store.Postgres {
+			return func(ctx context.Context, tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, `SELECT setval('flows_enqueue_sequence', high, true)
+					FROM (SELECT COALESCE(MAX(enqueue_seq),0) AS high FROM flows_runs) AS restored
+					CROSS JOIN flows_enqueue_sequence
+					WHERE high>last_value OR (high=last_value AND NOT is_called)`)
+				return err
+			}, nil
+		}
+		return func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE flows_enqueue_sequence
+				SET value=max(value,(SELECT COALESCE(MAX(enqueue_seq),0) FROM flows_runs))`)
+			return err
+		}, nil
+	}, "flows_enqueue_sequence")
+
 	const enqueueColumn = `ALTER TABLE flows_runs ADD COLUMN enqueue_seq BIGINT NOT NULL DEFAULT 0;`
 	const enqueueIndex = `
 CREATE INDEX flows_runs_enqueue ON flows_runs(enqueue_seq, started_at_ms, id) WHERE status IN ('pending', 'running', 'waiting');

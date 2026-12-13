@@ -58,6 +58,19 @@ func deliveryRates(info core.MediaInfo, d core.Decision) streamRates {
 	case a == nil:
 	case d.AudioCopy:
 		r.audio = copiedAudioKbps(a)
+		// An audio-only file's aggregate is the best estimate for its
+		// lone soundtrack when the track has no individual measurement.
+		if v == nil && a.BitrateKbps <= 0 && r.source > r.audio {
+			tracks := 0
+			for _, stream := range info.Streams {
+				if stream.Type == "audio" {
+					tracks++
+				}
+			}
+			if tracks == 1 {
+				r.audio = r.source
+			}
+		}
 	default:
 		r.audio = encodedAudioKbps(d, a)
 	}

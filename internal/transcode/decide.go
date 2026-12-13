@@ -675,7 +675,6 @@ func applyAudioLimits(d *core.Decision, a *core.StreamInfo, caps core.ClientCaps
 			if d.AudioBitrateKbps == 0 || limit.Value < d.AudioBitrateKbps {
 				d.AudioBitrateKbps = limit.Value
 			}
-
 		}
 	}
 	d.AudioSampleRate = constrainedAudioRate(d.AudioCodec, d.AudioSampleRate, caps.AudioLimits)
@@ -972,7 +971,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 
 		audioCodec := audioOnlyTarget(caps, opts, a)
 		audio := encodeAudioPlan(audioCodec, a, caps, 0)
-		ch, audioKbps := audio.channels, audio.kbps
+		ch := audio.channels
 		d.Kind = core.DecisionTranscode
 		d.VideoCopy = false
 		audio.apply(&d, a, caps)
@@ -983,7 +982,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 			}
 			d.AudioBitrateKbps = capKbps
 		}
-		audioKbps = encodedAudioKbps(d, a)
+		audioKbps := encodedAudioKbps(d, a)
 		d.Container = outputContainer(caps, opts, "", d.AudioCodec)
 		d.BitrateKbps = audioKbps
 		parts := []string{fmt.Sprintf("audio transcode (%s)", d.Container)}
@@ -1100,6 +1099,8 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		why = append(why, "direct stream not allowed by client")
 	} else if v != nil && caps.EffectiveAlwaysEncodeVideo() {
 		why = append(why, "app compatibility override requires video encoding")
+	} else if videoCopyable && !burn && bitrateCap > 0 && sourceKbps <= bitrateCap && remuxKbps > bitrateCap {
+		why = append(why, caps.BitrateLimitReason(remuxKbps, bitrateCap))
 	} else if v != nil && len(videoIssues) == 0 && !hlsVideoOK(v.Codec) {
 		why = append(why, fmt.Sprintf("video codec %s cannot be carried in HLS", v.Codec))
 	}
@@ -1159,6 +1160,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	// A per-decoder bound limits only the output codec it names.
 	heightCap = minPositive(heightCap, caps.VideoMaxHeights[codec])
 
+	matroskaOut = a != nil && outputContainer(caps, opts, codec, a.Codec) == ContainerMatroska
 	audio = planAudio(a, caps, audioIssues, bitrateCap, matroskaOut, opts.Protocol != core.ProtocolHTTP && !caps.Download)
 	audio = segmentedAudioPlan(a, caps, opts, info.Container, codec, audio)
 	if a != nil && bitrateCap > 0 && audio.kbps > bitrateCap-minRungVideoKbps && audio.copy {

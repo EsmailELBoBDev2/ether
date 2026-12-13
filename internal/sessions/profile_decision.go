@@ -738,7 +738,7 @@ func profileMeasurement(c core.ClientProfileCondition, info core.MediaInfo, stre
 			return strconv.Itoa(stream.BitrateKbps * 1000), false
 		}
 	case "containerbitrate":
-		return strconv.Itoa(info.BitrateKbps * 1000), false
+		return strconv.Itoa(transcode.SourceBitrateKbps(info) * 1000), false
 	case "videocodectag":
 		if stream != nil {
 			return stream.CodecTag, false
@@ -1008,11 +1008,14 @@ func profileDirectAllowedForClient(caps core.ClientCaps, info core.MediaInfo, d 
 	}
 	audioOnly := video == "" && audio != ""
 	owner := caps.OwnerPlayback
-	if !owner.Bitrate && p.MaxStaticBitrate > 0 && info.BitrateKbps > 0 && int64(info.BitrateKbps)*1000 > int64(p.MaxStaticBitrate) {
-		return false
-	}
-	if !owner.Bitrate && audioOnly && p.MaxStaticMusicBitrate > 0 && info.BitrateKbps > 0 && int64(info.BitrateKbps)*1000 > int64(p.MaxStaticMusicBitrate) {
-		return false
+	if !owner.Bitrate {
+		limit := p.MaxStaticBitrate
+		if audioOnly {
+			limit = stricterLimit(limit, p.MaxStaticMusicBitrate)
+		}
+		if limit > 0 && int64(transcode.SourceBitrateKbps(info))*1000 > int64(limit) {
+			return false
+		}
 	}
 	if !profileRestrictions(p, info, video, audio, d.AudioStream, caps) {
 		return false

@@ -641,16 +641,7 @@ func (s *Server) selectLegacyDecoderAudio(pr *Request, p *playRequest, info fron
 	if pr.User != nil && s.selections.get(pr.User.ID, int64(p.key)).audioSet {
 		return
 	}
-	var decoders []string
-	for _, part := range strings.Split(pr.ClientCapabilities, ";") {
-		key, value, ok := strings.Cut(part, "=")
-		if !ok || strings.TrimSpace(key) != "audioDecoders" {
-			continue
-		}
-		for _, d := range splitDecoders(value) {
-			decoders = addUnique(decoders, normalizeCodec(d.name))
-		}
-	}
+	decoders := legacyAudioDecoders(pr.ClientCapabilities)
 	if len(decoders) == 0 {
 		return
 	}

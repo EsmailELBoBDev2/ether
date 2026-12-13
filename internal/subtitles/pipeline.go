@@ -9,12 +9,11 @@ import (
 	"io/fs"
 	"math"
 	"net/http"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/subtext"
 )
 
 // MovieHash reads exactly the first and last 64 KiB. Call only on cached
@@ -39,79 +38,6 @@ func MovieHash(r io.ReaderAt, size int64) (string, error) {
 		}
 	}
 	return fmt.Sprintf("%016x", sum), nil
-}
-
-// ParseASS converts Dialogue events using the declared Format field. Styling,
-// positioning and karaoke effects are deliberately dropped for text fallbacks.
-func ParseASS(text string) ([]Cue, error) {
-	var out []Cue
-	var fields []string
-	events := false
-	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "[") {
-			events = strings.EqualFold(line, "[Events]")
-			continue
-		}
-		if !events {
-			continue
-		}
-		name, value, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		value = strings.TrimSpace(value)
-		if strings.EqualFold(name, "Format") {
-			fields = strings.Split(strings.ToLower(value), ",")
-			for i := range fields {
-				fields[i] = strings.TrimSpace(fields[i])
-			}
-			continue
-		}
-		if !strings.EqualFold(name, "Dialogue") || len(fields) == 0 {
-			continue
-		}
-		parts := strings.SplitN(value, ",", len(fields))
-		if len(parts) != len(fields) {
-			continue
-		}
-		var start, end time.Duration
-		body := ""
-		for i, f := range fields {
-			switch f {
-			case "start":
-				start = assTime(parts[i])
-			case "end":
-				end = assTime(parts[i])
-			case "text":
-				body = parts[i]
-			}
-		}
-		body = ASSDialogueText(body, false)
-		if start >= 0 && end > start && strings.TrimSpace(body) != "" {
-			out = append(out, Cue{Start: start, End: end, Text: body})
-		}
-	}
-	if len(out) == 0 {
-		return nil, errors.New("no ASS dialogue cues found")
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Start < out[j].Start })
-	return out, nil
-}
-func assTime(raw string) time.Duration {
-	parts := strings.Split(strings.TrimSpace(raw), ":")
-	if len(parts) != 3 {
-		return -1
-	}
-	h, e1 := strconv.ParseInt(parts[0], 10, 32)
-	m, e2 := strconv.ParseInt(parts[1], 10, 32)
-	sec, e3 := strconv.ParseFloat(parts[2], 64)
-	if e1 != nil || e2 != nil || e3 != nil || h < 0 || h > 999 || m < 0 || m > 59 || math.IsNaN(sec) || math.IsInf(sec, 0) || sec < 0 || sec >= 60 {
-		return -1
-	}
-	// Round to whole milliseconds: 2.01 s is 2.009999999 s in float64, which
-	// would truncate to a cue one millisecond early.
-	return time.Duration(h)*time.Hour + time.Duration(m)*time.Minute + time.Duration(math.Round(sec*1000))*time.Millisecond
 }
 
 // Shift applies an offset and playback-rate correction without mutating input.
@@ -240,6 +166,10 @@ func (s *Service) handleManualAdjust(w http.ResponseWriter, r *http.Request) {
 		writeSubtitleTimingError(w, http.StatusNotFound, "subtitle_not_found", "Subtitles not found.")
 		return
 	}
+	if err != nil || len(cues) == 0 {
+		writeSubtitleTimingError(w, http.StatusInternalServerError, "subtitle_timing_read", "Could not read the downloaded subtitles.")
+		return
+	}
 	if body.Reference != "" {
 		ref, rerr := parseReference(body.Reference)
 		if rerr != nil {
@@ -253,10 +183,6 @@ func (s *Service) handleManualAdjust(w http.ResponseWriter, r *http.Request) {
 		}
 		c.Offset, c.Rate = fit.Offset, fit.Rate
 		c.Confidence, c.Inliers = fit.Confidence, fit.Inliers
-	}
-	if err != nil || len(cues) == 0 {
-		writeSubtitleTimingError(w, http.StatusInternalServerError, "subtitle_timing_read", "Could not read the downloaded subtitles.")
-		return
 	}
 	shifted, err := Shift(cues, c.Offset, c.Rate)
 	if err != nil {
@@ -304,20 +230,9 @@ func parseReference(text string) ([]Cue, error) {
 	if text == "" {
 		return nil, errors.New("Reference subtitles are empty")
 	}
-	if looksASS(text) {
-		cues, err := ParseASS(text)
-		if err != nil || len(cues) == 0 {
-			return nil, errors.New("Reference subtitles must be readable ASS, SRT, or WebVTT")
-		}
-		return cues, nil
-	}
-	cues, err := ParseCues(text)
-	if err != nil || len(cues) == 0 {
-		return nil, errors.New("Reference subtitles must be readable ASS, SRT, or WebVTT")
+	cues, err := subtext.Decode(text, "")
+	if err != nil {
+		return nil, errors.New("Could not read the reference subtitles.")
 	}
 	return cues, nil
-}
-
-func looksASS(s string) bool {
-	return strings.Contains(s, "[Script Info]") || strings.Contains(s, "[Events]") || strings.Contains(s, "Dialogue:")
 }

@@ -93,8 +93,10 @@ func historyEventProjection(source string) string {
 }
 
 func historySeasonKeySQL(key, allocatedParent string) string {
-	return fmt.Sprintf(`COALESCE(NULLIF(%[2]s,0),CASE WHEN %[1]s/1000000000000000=4
- THEN 3000000000000000+((%[1]s%%1000000000000000)/10000000)*10000+((%[1]s%%1000000000000000)/10000)%%1000 END)`, key, allocatedParent)
+	return fmt.Sprintf(`CASE
+ WHEN %[3]s=3 THEN %[2]s
+ WHEN %[1]s/1000000000000000=4 THEN 3000000000000000+((%[1]s%%1000000000000000)/10000000)*10000+((%[1]s%%1000000000000000)/10000)%%1000
+ END`, key, allocatedParent, store.RatingKeyKindSQL(allocatedParent))
 }
 
 // historyRankInsert rebuilds ranks from the two event sets. The optional

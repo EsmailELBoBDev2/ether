@@ -26,6 +26,24 @@ ALTER TABLE state_watch_listing ADD COLUMN membership BIGINT NOT NULL DEFAULT 0;
 	}
 	store.Register("state_watch_listing", 2, migration(store.SQLite))
 	store.RegisterDialect("state_watch_listing", 2, store.Postgres, migration(store.Postgres))
+	// SQLite stamps the PMS export sequence in a separate UPDATE. Only the
+	// watch-state update should advance the revision that reviseListingTx
+	// adjusts. PostgreSQL stamps the sequence on the original row write.
+	store.Register("state_watch_listing", 3, `
+DROP TRIGGER state_watch_listing_update;
+CREATE TRIGGER state_watch_listing_update AFTER UPDATE OF
+  user_id, rating_key, view_offset_ns, duration_ns, view_count, counted,
+  last_viewed_at, user_rating, updated_at, version, watch_at, rating_at,
+  reading_locator, reading_fraction, reading_label, reading_observed_at,
+  reading_updated_at, listening_completions
+ON state_watch BEGIN
+  INSERT INTO state_watch_listing(user_id,committed,membership) VALUES(NEW.user_id,1,1)
+  ON CONFLICT(user_id) DO UPDATE SET
+    committed=state_watch_listing.committed+1,
+    membership=state_watch_listing.membership+1;
+END;
+`)
+	store.RegisterDialect("state_watch_listing", 3, store.Postgres, "")
 	store.RegisterLocalTable("state_watch_listing")
 	store.RegisterViewerTable("state_watch_listing", "state_watch_listing", "user_id", store.ViewerMergeDrop)
 }

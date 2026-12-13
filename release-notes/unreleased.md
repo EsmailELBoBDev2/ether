@@ -34,6 +34,7 @@
 - A short database hiccup no longer signs Jellyfin and Emby apps out: the server asks them to retry instead. Wrong or revoked logins are still refused (thanks paustin316-cell, Refs #1448).
 - Jellyfin Web on TVs reconnects with its saved login after the server restarts instead of asking you to sign in again (thanks paustin316-cell, Refs #1448).
 - The version picker keeps the Auto or quality label on the default version (thanks paustin316-cell, Refs #1448).
+- The Live TV guide in Jellyfin for Android TV shows programs again: a channel the server can't match is skipped instead of emptying the whole guide, and the "on now" row answers straight away on large lineups.
 - The Live TV guide returns every program on large lineups, honours start and end date filters separately, honours StartIndex without a Limit, and serves the full 14-day range it advertises. "Not airing" now means shows that haven't started.
 - Playlist routes only accept playlist IDs.
 

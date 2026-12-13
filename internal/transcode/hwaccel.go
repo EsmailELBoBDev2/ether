@@ -382,10 +382,6 @@ type hwDetector struct {
 	vendor        func(string) string
 }
 
-func (d hwDetector) testEncode(ctx context.Context, accel, encoder string) error {
-	return d.testRun(ctx, testEncodeArgs(accel, encoder))
-}
-
 func (d hwDetector) testRun(ctx context.Context, args []string) error {
 	return d.testRunWithOutput(ctx, args, nil)
 }

@@ -662,9 +662,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		spec.AdaptiveHEVCLevel = rung.hevcLevel
 		spec.LowLatencyHEVC = s.coldSourceOpening && rung.height > 0 && rung.height <= 480
 	}
-	if spec.Decision.VideoCodec == s.qsvCodec && spec.Rate.Quality == s.qsvQuality {
-		spec.QSVMode = s.qsvMode
-	}
 	// Live reconnects continue under the init produced by the first run.
 	if !s.liveInput {
 		s.normalizeNegativeDTS = false
@@ -731,6 +728,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 		hw, spec = s.m.selectRunHardware(hw, spec, failed, s.id, func(spec *runSpec, st *hardwareState) {
 			spec.Features = s.featuresForLocked(st)
+			if retry := s.qsvRetries[routeFor(st.hw)]; spec.Decision.VideoCodec == retry.codec && spec.Rate.Quality == retry.quality {
+				spec.QSVMode = retry.mode
+			}
 			// This short encode only primes a copy session. Keep its UHD Main10
 			// input off Radeon VCN even if it arrives before any competing run.
 			if rp.mode == ModeFastStart && s.decision.VideoCopy && !spec.Decision.VideoCopy &&
@@ -739,7 +739,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			}
 			s.m.guardDecode(spec, s.releaseID)
 		})
-		if spec.Accel.Name == AccelNone && s.gpuFailover.reason == "hardware device failed" {
+		if spec.Accel.Name == AccelNone && len(s.gpuFailover.failed) > 0 {
 			spec.Features.softwareToneMapOnly = true
 		}
 	}

@@ -24,10 +24,10 @@ func (w *runWatchdog) check(s *Session, r *run) {
 			stop.Stop()
 		}
 	}()
-	// Reserve half the request budget for a software retry. Progress frames
+	// Reserve half the request budget for a replacement encoder. Progress frames
 	// alone do not satisfy DASH startup: a driver may advance forever without
 	// publishing a playable fragment. This applies only to the active,
-	// unpaused hardware run and is permanently bounded by forceCPU.
+	// unpaused hardware run. The session excludes each timed-out device.
 	budget := min(s.m.opts.manifestWait, s.m.opts.segmentTimeout) / 2
 	timeout := s.m.opts.stallTimeout
 	now := time.Now()

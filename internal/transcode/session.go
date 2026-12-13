@@ -76,10 +76,7 @@ type Session struct {
 	mediaOwnerAlive         func() bool
 	androidMatroskaHLS      bool // immutable client HLS contract, retained across source swaps
 	healTimestamps          bool // positively sampled MPEG-TS clock discontinuity
-	qsvCodec                string
-	qsvQuality              bool
-	qsvMode                 string
-	qsvRetried              bool
+	qsvRetries              map[hardwareRoute]qsvRetry
 	normalizeNegativeDTS    bool
 	keepSourceRecord        bool // the in-band parameter set filter failed to start; copy without it
 	encoder                 *encoderLifetime

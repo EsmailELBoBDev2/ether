@@ -556,7 +556,7 @@ func toneMapHeightCap(st *hardwareState, info core.MediaInfo, d core.Decision) i
 			continue
 		}
 		plan := planVideo(spec, info.Video())
-		if plan.err == nil && hardwareToneGraph(plan.graph) {
+		if plan.err == nil && hardwareToneGraph(plan) {
 			if limit := vaapiToneMapCapForState(other, info, d); limit == 0 {
 				return 0
 			} else {

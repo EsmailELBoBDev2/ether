@@ -86,8 +86,16 @@ func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, faile
 		}
 		spec := original
 		spec.Accel, spec.Features = st.hw, st.feat
+		spec.vaapiToneDecision = nil
 		prepare(&spec, st)
 		if !spec.usesHW() {
+			continue
+		}
+		encoder, _ := spec.videoEncoder()
+		load := spec.hardwareLoad()
+		cmd := Command{Args: []string{"-c:v", encoder}, hardwareDevice: spec.Accel.Device, hardwareLoad: load}
+		// Check encode capacity before queuing source-specific decode probes.
+		if !m.hardwareAvailable(cmd) {
 			continue
 		}
 		alternate := i != 0 || len(failed) != 0
@@ -101,11 +109,10 @@ func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, faile
 		}
 		spec.waitDecode = spec.Decision.ToneMap
 		plan := planVideo(spec, spec.Info.Video())
-		if plan.err != nil || (alternate && planPicture(spec, spec.Info.Video(), spec.Decision.VideoCodec).tonemap && !hardwareToneGraph(plan.graph)) {
+		if plan.err != nil || (alternate && planPicture(spec, spec.Info.Video(), spec.Decision.VideoCodec).tonemap && !hardwareToneGraph(plan)) {
 			continue
 		}
-		enc, _ := spec.videoEncoder()
-		cmd := Command{Args: append(plan.inputArgs, "-c:v", enc), hardwareDevice: spec.Accel.Device, hardwareLoad: spec.hardwareLoad()}
+		cmd.Args = append(plan.inputArgs, cmd.Args...)
 		if m.checkVAAPIToneFor(st, spec, session) != nil {
 			continue
 		}
@@ -147,10 +154,20 @@ func (m *Manager) tryAlternateDecode(root *hardwareState, fallback *hardwareFail
 	return true
 }
 
-func hardwareToneGraph(graph string) bool {
-	for _, filter := range []string{"tonemap_cuda=", "tonemap_vaapi=", "tonemap_videotoolbox=", "tonemap_d3d11=", "tonemap_opencl=", "libplacebo=", "tonemap=1", "color_transfer=bt709"} {
-		if strings.Contains(graph, filter) {
+func hardwareToneGraph(plan videoPlan) bool {
+	for _, filter := range []string{"tonemap_cuda=", "tonemap_vaapi=", "tonemap_videotoolbox=", "tonemap_d3d11=", "tonemap=1", "color_transfer=bt709"} {
+		if strings.Contains(plan.graph, filter) {
 			return true
+		}
+	}
+	// The generic fallback graph can also use OpenCL or libplacebo.
+	// Only count one of these when the graph selects a hardware device.
+	for _, arg := range plan.inputArgs {
+		switch {
+		case arg == vaapiVulkanDevice:
+			return strings.Contains(plan.graph, "libplacebo=")
+		case arg == "opencl=ocl@va" || strings.Contains(arg, "device_vendor=Intel"):
+			return strings.Contains(plan.graph, "tonemap_opencl=")
 		}
 	}
 	return false

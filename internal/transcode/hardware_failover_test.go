@@ -1,8 +1,6 @@
 package transcode
 
 import (
-	"io"
-	"log/slog"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -37,9 +35,13 @@ func TestSelectRunHardwareFailover(t *testing.T) {
 					},
 				})
 			}
-			log := slog.New(slog.NewTextHandler(io.Discard, nil))
 			gate := &hardwareCapacity{}
-			m := &Manager{runner: hardwareRunner{gate: gate, log: log}}
+			if tc.full {
+				gate.devices = map[string]*hardwareDeviceState{
+					"qsv:default": {used: integratedEncodeBudget},
+				}
+			}
+			m := &Manager{runner: hardwareRunner{gate: gate}}
 			fallback := &hardwareFailover{}
 			video := core.StreamInfo{Type: "video", Codec: "hevc", Width: 1920, Height: 1080}
 			if tc.hdr {
@@ -53,18 +55,11 @@ func TestSelectRunHardwareFailover(t *testing.T) {
 				_, picked := m.selectRunHardware(first, spec, fallback.failed, "play", func(*runSpec, *hardwareState) {})
 				return picked.Accel.Name
 			}
-			if !tc.hdr && selectDevice() != AccelQSV {
+			if !tc.hdr && !tc.full && selectDevice() != AccelQSV {
 				t.Fatal("healthy preferred device was not selected")
 			}
 			if tc.failed {
 				fallback.reject(first.hw, "device failed")
-			}
-			if tc.full {
-				reservation, err := gate.acquire(t.Context(), Command{Args: []string{"-c:v", "h264_qsv"}}, log)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer reservation.release()
 			}
 			if got := selectDevice(); got != tc.want {
 				t.Fatalf("selected %s, want %s", got, tc.want)

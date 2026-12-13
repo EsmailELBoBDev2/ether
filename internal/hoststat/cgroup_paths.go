@@ -3,6 +3,7 @@ package hoststat
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -10,10 +11,13 @@ import (
 // Follow the process cgroup to catch limits below the mount root, including
 // tighter ancestor limits shared with sibling processes. A private Docker
 // cgroup namespace exposes its own limit at the root of the mount instead.
-func cacheMemoryGroups() []cacheMemoryGroup {
-	const root = "/sys/fs/cgroup"
-	v2 := cacheMemoryGroup{dir: root, limit: "memory.max", current: "memory.current"}
-	v1 := cacheMemoryGroup{dir: root + "/memory", limit: "memory.limit_in_bytes", current: "memory.usage_in_bytes"}
+func memoryGroups(root string) []cacheMemoryGroup {
+	if root == "" && runtime.GOOS != "linux" {
+		return nil
+	}
+	mount := filepath.Join(root, "/sys/fs/cgroup")
+	v2 := cacheMemoryGroup{dir: mount, limit: "memory.max", current: "memory.current"}
+	v1 := cacheMemoryGroup{dir: filepath.Join(mount, "memory"), limit: "memory.limit_in_bytes", current: "memory.usage_in_bytes"}
 	groups := make([]cacheMemoryGroup, 0, 4)
 	add := func(group cacheMemoryGroup, path string) {
 		for dir := filepath.Join(group.dir, filepath.Clean("/"+path)); ; dir = filepath.Dir(dir) {
@@ -27,7 +31,7 @@ func cacheMemoryGroups() []cacheMemoryGroup {
 			}
 		}
 	}
-	b, _ := os.ReadFile("/proc/self/cgroup")
+	b, _ := os.ReadFile(filepath.Join(root, "/proc/self/cgroup"))
 	for line := range strings.SplitSeq(string(b), "\n") {
 		fields := strings.SplitN(line, ":", 3)
 		if len(fields) != 3 {

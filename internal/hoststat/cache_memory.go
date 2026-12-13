@@ -21,7 +21,7 @@ func NewCacheMemory() *CacheMemory {
 	ram := PhysicalMemory()
 	return &CacheMemory{
 		hard:    int64(ram - ram/10),
-		groups:  cacheMemoryGroups(),
+		groups:  memoryGroups(""),
 		sampler: newNativeNodeSampler(time.Now, ""),
 		samples: [3]metrics.Sample{
 			{Name: "/memory/classes/total:bytes"},

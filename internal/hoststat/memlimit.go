@@ -41,7 +41,7 @@ const (
 // means "do not call SetMemoryLimit" (the environment already set one, or
 // the machine size is unknown); source says why. Pure: inputs are the
 // GOMEMLIMIT environment value, the container limit in bytes (0 = none)
-// and physical RAM in bytes (0 = unknown).
+// and physical RAM in bytes (0 = unknown). This calculation assumes swap is disabled.
 func MemoryLimit(goMemLimitEnv string, cgroupLimit, physicalRAM uint64) (limit int64, source string) {
 	return memoryLimit(goMemLimitEnv, cgroupLimit, physicalRAM, "", swapDisabled)
 }
@@ -95,19 +95,30 @@ func containerMemoryLimit(cgroupLimit uint64, swap swapAvailability) int64 {
 
 // cgroupSwap reports how the cap can use swap. An unreadable or malformed
 // value calls for the same reserve as an explicitly permitted swap budget.
-func cgroupSwap(cgroupSource string) swapAvailability {
+func cgroupSwap(groups []cacheMemoryGroup, cgroupSource string) swapAvailability {
 	if cgroupSource == LimitSourceCgroupV2 {
-		if data, err := os.ReadFile("/sys/fs/cgroup/memory.swap.max"); err == nil {
-			raw := strings.TrimSpace(string(data))
-			if raw == "max" {
-				return swapAllowed
+		allowed := false
+		for _, group := range groups {
+			if group.limit != "memory.max" {
+				continue
 			}
+			data, err := os.ReadFile(filepath.Join(group.dir, "memory.swap.max"))
+			if err != nil {
+				continue
+			}
+			raw := strings.TrimSpace(string(data))
 			if n, err := strconv.ParseUint(raw, 10, 64); err == nil {
 				if n == 0 {
+					// An ancestor can block swap even when the leaf permits it.
 					return swapDisabled
 				}
-				return swapAllowed
+				allowed = true
+			} else if raw == "max" {
+				allowed = true
 			}
+		}
+		if allowed {
+			return swapAllowed
 		}
 	}
 	// The v1 memory+swap limit is a combined budget, not a swap allowance.
@@ -153,25 +164,34 @@ func parseCgroupBytes(s string) (uint64, bool) {
 	return n, true
 }
 
-// CgroupLimit reads the container memory limit under root (tests pass a
-// fixture root; production passes ""). v2 wins over v1.
+// CgroupLimit reads the tightest visible memory limit for the process
+// and its ancestors. A fixture root can be supplied in place of "/".
 func CgroupLimit(root string) (uint64, string) {
-	if root == "" {
-		root = "/"
-	}
-	if b, err := os.ReadFile(filepath.Join(root, "sys/fs/cgroup/memory.max")); err == nil {
-		if n, ok := ParseCgroupV2(string(b)); ok {
-			return n, LimitSourceCgroupV2
-		} else {
-			// The file exists: this is a v2 hierarchy and it is
-			// explicitly unlimited. Do not fall through to v1.
-			return 0, ""
+	return cgroupLimit(memoryGroups(root))
+}
+
+func cgroupLimit(groups []cacheMemoryGroup) (uint64, string) {
+	var v2, v1 uint64
+	hasV2 := false
+	for _, group := range groups {
+		data, err := os.ReadFile(filepath.Join(group.dir, group.limit))
+		if err != nil {
+			continue
+		}
+		if group.limit == "memory.max" {
+			hasV2 = true
+			if n, ok := ParseCgroupV2(string(data)); ok && (v2 == 0 || n < v2) {
+				v2 = n
+			}
+		} else if n, ok := ParseCgroupV1(string(data)); ok && (v1 == 0 || n < v1) {
+			v1 = n
 		}
 	}
-	if b, err := os.ReadFile(filepath.Join(root, "sys/fs/cgroup/memory/memory.limit_in_bytes")); err == nil {
-		if n, ok := ParseCgroupV1(string(b)); ok {
-			return n, LimitSourceCgroupV1
-		}
+	if v2 > 0 {
+		return v2, LimitSourceCgroupV2
+	}
+	if !hasV2 && v1 > 0 {
+		return v1, LimitSourceCgroupV1
 	}
 	return 0, ""
 }
@@ -215,11 +235,12 @@ func ApplyMemoryLimit(log *slog.Logger) {
 			log.Info("memory limit: GOGC from the environment is in effect; leaving the Go memory limit unchanged", "gogc", gc)
 			return
 		}
-		cgroup, cgroupSource := CgroupLimit("")
+		groups := memoryGroups("")
+		cgroup, cgroupSource := cgroupLimit(groups)
 		ram := PhysicalMemory()
 		swap := swapUnknown
 		if cgroup > 0 {
-			swap = cgroupSwap(cgroupSource)
+			swap = cgroupSwap(groups, cgroupSource)
 		}
 		limit, source := memoryLimit(env, cgroup, ram, cgroupSource, swap)
 		switch {

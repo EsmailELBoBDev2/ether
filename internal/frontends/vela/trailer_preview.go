@@ -139,7 +139,7 @@ func (i *instance) trailerPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	if !i.allowPreview(v.ID) {
 		w.Header().Set("Retry-After", "1")
-		send(w, 200, frontend.TrailerPreviewResult{State: "preparing", RetryAfterSeconds: 1})
+		problem(w, http.StatusTooManyRequests, "capacity", "rate_limited")
 		return
 	}
 	profile := caps.DeviceProfile{MaxStreamingBitrate: max(b.Client.MaxBitrate, 0), DirectPlayProfiles: []caps.DirectPlayProfile{{Type: "Video", Container: strings.Join(b.Client.Containers, ","), VideoCodec: strings.Join(b.Client.VideoCodecs, ","), AudioCodec: strings.Join(b.Client.AudioCodecs, ",")}}}
@@ -163,7 +163,7 @@ func (i *instance) trailerPreview(w http.ResponseWriter, r *http.Request) {
 		i.previewRequests = make(map[previewRequestKey]previewRequest)
 	}
 	for k, old := range i.previewRequests {
-		if k.viewer == v.ID || !old.expires.After(time.Now()) {
+		if (k.viewer == v.ID && k.device == req.Device.ID) || !old.expires.After(time.Now()) {
 			delete(i.previewRequests, k)
 		}
 	}

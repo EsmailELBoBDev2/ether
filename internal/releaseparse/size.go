@@ -44,18 +44,20 @@ func ParseSize(s string) int64 {
 	}
 done:
 	raw := num.String()
-	// Repeated three-digit groups and a lone comma before three digits
-	// group thousands. A lone dot remains decimal.
-	if groupedSize.MatchString(raw) {
-		raw = strings.ReplaceAll(strings.ReplaceAll(raw, ",", ""), ".", "")
-	} else if comma := strings.IndexByte(raw, ','); comma >= 0 && len(raw)-comma-1 == 3 && !strings.ContainsAny(raw[comma+1:], ",.") && !strings.Contains(raw[:comma], ".") {
+	// A lone comma before three digits groups thousands. A lone dot
+	// remains decimal.
+	if strings.Count(raw, ",") == 1 && !strings.Contains(raw, ".") && len(raw)-strings.IndexByte(raw, ',')-1 == 3 {
 		raw = strings.ReplaceAll(raw, ",", "")
 	}
-	// Mixed separators use the last as decimal.
 	val := strings.ReplaceAll(raw, ",", ".")
 	if strings.Count(val, ".") > 1 {
-		last := strings.LastIndexByte(val, '.')
-		val = strings.ReplaceAll(val[:last], ".", "") + val[last:]
+		if groupedSize.MatchString(raw) {
+			val = strings.ReplaceAll(val, ".", "")
+		} else {
+			// The last separator is decimal in mixed formats.
+			last := strings.LastIndexByte(val, '.')
+			val = strings.ReplaceAll(val[:last], ".", "") + val[last:]
+		}
 	}
 	f, err := strconv.ParseFloat(val, 64)
 	if err != nil || f < 0 {

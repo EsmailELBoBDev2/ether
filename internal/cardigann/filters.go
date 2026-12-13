@@ -140,7 +140,7 @@ func applyFilter(v string, f Filter, env filterEnv) (string, error) {
 		if err != nil {
 			return v, fmt.Errorf("%q does not match layout %q", v, layout)
 		}
-		return formatDate(t), nil
+		return t.UTC().Format(time.RFC3339Nano), nil
 	case "timeago", "reltime":
 		t, ok := timeAgo(v, env.now)
 		if !ok {

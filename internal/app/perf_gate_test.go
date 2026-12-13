@@ -559,6 +559,12 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 			// The continuation on page two can reuse the first page's reads.
 			a.catalog.ClearTitleSnapshots()
 		}
+		if phase == "cold" && client == "silo-appletv" && step == "home/sections after watched" {
+			// The watch mark invalidates Home's rows, but the rebuild can
+			// still inherit title snapshots from earlier requests. Compare
+			// the same cold metadata reads on both library sizes.
+			a.catalog.ClearTitleSnapshots()
+		}
 	})
 	if path := os.Getenv("ETHER_PERF_GATE_CPUPROFILE"); path != "" && name == "large" {
 		// The large replay alone, without the fixture's generation.

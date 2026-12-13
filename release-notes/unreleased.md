@@ -18,12 +18,15 @@
 - Cache eviction keeps big titles that are watched often ahead of one-off plays, and an explicit clear never removes bytes a viewer is still playing.
 - Keep warm downloads the whole title even when a watchlist preview of it was cached first, and a low-disk or paused preload shows its real state on every server.
 - Resume points, watched states and health checks stay correct when several plays or servers update the same title at once.
+- Seeking more than two minutes into a title played through a plugin-added app connection no longer fails: the play's link stays valid while the play is live (thanks FizzWhirl, Refs #1451).
 
 ## Subtitles
 
 - SubRip subtitles from large files arrive sooner: extraction seeks to the first needed line and finishes as soon as the lines are in.
 - Blank lines inside a subtitle no longer cut the rest of that line short, and styled (ASS) subtitles convert the same way everywhere.
 - Your chosen audio and subtitle tracks stay selected when playback moves to another copy.
+
+## Sources
 
 - Indexer pacing now decides each request's class from the same lane table it reports, so pacing and its diagnostics can no longer drift apart (thanks natedoggio, Refs #1450).
 
@@ -45,6 +48,7 @@
 ## Live TV and DVR
 
 - A recording whose server lost its claim can no longer overwrite the copy another server is now recording, a recording whose airing was extended keeps going, and a brief account lookup error no longer cancels a recording.
+- Channels whose keyframes are far apart (often 4K HEVC) play through the copy relay instead of falling back to a slow conversion, a fallback conversion of such a channel uses the GPU decoder and 720p, and a stream that stops delivering ends with a clear message after 12 seconds instead of a frozen screen.
 - Live TV playlists are answered straight away, with an empty live playlist while the first segment is still on its way, instead of making the player wait or returning an error.
 - A busy encoder is reported as busy without marking the channel's source as bad, and tuning retries on the buffered input.
 - Virtual channel schedules repeat on the channel's own calendar, and dated specials land on the right day.
@@ -58,6 +62,7 @@
 - Vela filmography, release and season pages stay in release order across pages, with undated titles at the end.
 - Vela playlists keep every playlist past 500, and editing one while another device changes it no longer removes or moves the wrong entry.
 - Collections open picked chapters in the item drawer.
+- A local file that can't be read is tried again only when it changes or you rescan, instead of every minute, so it no longer floods the log. It is listed under Needs a look (thanks lordbeavis, Refs #1452).
 
 ## Notifications and stats
 

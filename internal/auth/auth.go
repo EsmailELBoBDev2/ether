@@ -876,7 +876,7 @@ func (s *Service) Accept(ctx context.Context, token string) (*core.User, Accepta
 	if token == "" || core.IsGrantCredential(token) || core.IsAPIKeyCredential(token) {
 		return nil, Acceptance{}, core.ErrUnauthorized
 	}
-	if core.IsDelegationCredential(token) {
+	if strings.HasPrefix(token, delegationPrefix) {
 		u, expires, err := s.authenticateDelegation(ctx, token)
 		if err != nil {
 			return nil, Acceptance{}, err

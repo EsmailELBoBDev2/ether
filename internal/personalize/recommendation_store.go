@@ -72,6 +72,8 @@ CREATE INDEX personalize_rec_deliveries_viewer ON personalize_recommendation_del
 `)
 	store.Register("personalize", 16, `
 ALTER TABLE personalize_recommendation_days ADD COLUMN first_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE personalize_serves ADD COLUMN app TEXT NOT NULL DEFAULT '';
+ALTER TABLE personalize_serves ADD COLUMN session_id TEXT NOT NULL DEFAULT '';
 CREATE TABLE personalize_recommendation_observations (
   user_id INTEGER NOT NULL,
   item_key INTEGER NOT NULL,

@@ -96,6 +96,7 @@ type serveRec struct {
 	userID  int64
 	at      time.Time
 	surface string
+	app     string
 	hc      core.HubContext
 	items   []serveItem
 }
@@ -246,7 +247,7 @@ func writeServes(ctx context.Context, db *sql.DB, ops []serveOp, ids *serveIDs) 
 	}
 	defer tx.Rollback()
 	serveStmt, err := tx.PrepareContext(ctx, `INSERT INTO personalize_serves
-		(user_id, first_at, last_at, surface, device, daypart, weekend) VALUES (?,?,?,?,?,?,?) RETURNING id`)
+		(user_id, first_at, last_at, surface, device, daypart, weekend, app, session_id) VALUES (?,?,?,?,?,?,?,?,?) RETURNING id`)
 	if err != nil {
 		return err
 	}
@@ -272,7 +273,7 @@ func writeServes(ctx context.Context, db *sql.DB, ops []serveOp, ids *serveIDs) 
 		r := op.rec
 		at := ms(r.at)
 		var id int64
-		if err := serveStmt.QueryRowContext(ctx, r.userID, at, at, r.surface, r.hc.Device, r.hc.Daypart, store.BoolInt(r.hc.Weekend)).Scan(&id); err != nil {
+		if err := serveStmt.QueryRowContext(ctx, r.userID, at, at, r.surface, r.hc.Device, r.hc.Daypart, store.BoolInt(r.hc.Weekend), r.app, r.hc.SessionID).Scan(&id); err != nil {
 			return err
 		}
 		fresh[r.id] = id
@@ -400,10 +401,10 @@ func (e *Engine) surfaceOf(hc core.HubContext, hubs []core.Hub) string {
 // LogRows rows × LogItems items that have a feature snapshot from the
 // assembly that built them. Called from RecordImpressions; never blocks.
 func (e *Engine) rankerRecordServe(user *core.User, hc core.HubContext, hubs []core.Hub, at time.Time) {
-	e.rankerRecordServeNeutral(user, hc, hubs, at, nil, 0)
+	e.rankerRecordServeNeutral(user, hc, hubs, at, "plex", nil, 0)
 }
 
-func (e *Engine) rankerRecordServeNeutral(user *core.User, hc core.HubContext, hubs []core.Hub, at time.Time, explicitKinds map[string]string, positionOffset int) {
+func (e *Engine) rankerRecordServeNeutral(user *core.User, hc core.HubContext, hubs []core.Hub, at time.Time, app string, explicitKinds map[string]string, positionOffset int) {
 	rs := e.rk
 	if rs == nil || user == nil || len(hubs) == 0 {
 		return
@@ -413,9 +414,14 @@ func (e *Engine) rankerRecordServeNeutral(user *core.User, hc core.HubContext, h
 	if snaps == nil {
 		return
 	}
-	rec := &serveRec{userID: user.ID, at: at, surface: surface, hc: hc}
+	rec := &serveRec{userID: user.ID, at: at, surface: surface, app: app, hc: hc}
 	sig := fnv.New64a()
 	sig.Write([]byte(hc.Bucket()))
+	sig.Write([]byte{0})
+	sig.Write([]byte(app))
+	sig.Write([]byte{0})
+	sig.Write([]byte(hc.SessionID))
+	sig.Write([]byte{0})
 	for rowIndex, h := range hubs {
 		rowPos := rowIndex + positionOffset
 		if rowPos >= rs.opts.LogRows {
@@ -507,45 +513,58 @@ func (rs *rankerState) logServe(rec *serveRec, sig uint64, day int) {
 
 // ---- labels (trackProgress hook) -----------------------------------------------
 
-// rankerLabelPlay labels the serve a new play most plausibly came from:
-// among this viewer's serves of the title in the last attributionWindow,
-// the one in the row the play was attributed to, else on the same
-// surface, else the most recent. Earlier pending serves of the same title
-// are marked superseded rather than negative: the viewer did want it.
+// rankerLabelPlay carries the shared exposure match into the serve log.
 func (e *Engine) rankerLabelPlay(ctx context.Context, p *playRecord) {
 	rs := e.rk
-	if rs == nil || p == nil || p.id == 0 {
+	if rs == nil || p == nil || p.id == 0 || (p.app != "" && p.exposure.hub == "") {
 		return
 	}
 	fctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	rs.writer.flush(fctx)
 	cancel()
-	if _, err := labelServe(ctx, rs.db, p.userID, tasteKey(p.key), p.started.Add(-attributionWindow), p.started, p.hubID, p.id); err != nil {
+	from := p.started.Add(-attributionWindow)
+	var err error
+	if p.exposure.hub == "" {
+		_, err = labelServe(ctx, rs.db, p.userID, tasteKey(p.key), from, p.started, p.hubID, p.id)
+	} else {
+		_, err = labelMatchedServe(ctx, rs.db, p.userID, tasteKey(p.key), from, p.started, p.hubID, p.id, p.exposure)
+	}
+	if err != nil {
 		e.log.Debug("personalize: labelling serve failed", "err", err)
 	}
 }
 
-// labelServe implements rankerLabelPlay against the store; it reports
-// whether a serve was labelled.
 func labelServe(ctx context.Context, db *sql.DB, userID int64, tk core.RatingKey, from, to time.Time, hubID string, playID int64) (bool, error) {
-	rows, err := db.QueryContext(ctx, `SELECT i.serve_id, i.row_pos, i.item_pos, i.hub_id, s.surface, s.last_at, i.label
-		FROM personalize_serve_items i JOIN personalize_serves s ON s.id = i.serve_id
-		WHERE i.user_id = ? AND i.taste_key = ? AND s.last_at >= ? AND s.first_at <= ? AND i.label IN (?,?,?)`,
-		userID, int64(tk), ms(from), ms(to), labelPending, labelNegative, labelPlayed)
+	return labelMatchedServe(ctx, db, userID, tk, from, to, hubID, playID, recommendationMatch{})
+}
+
+func labelMatchedServe(ctx context.Context, db *sql.DB, userID int64, tk core.RatingKey, from, to time.Time,
+	hubID string, playID int64, match recommendationMatch) (bool, error) {
+	query := `SELECT i.serve_id, i.row_pos, i.item_pos, i.hub_id, s.surface,
+   s.first_at, s.last_at, i.item_key, s.session_id, i.label
+  FROM personalize_serve_items i JOIN personalize_serves s ON s.id = i.serve_id
+  WHERE i.user_id = ? AND i.taste_key = ? AND s.last_at >= ? AND s.first_at <= ? AND i.label IN (?,?,?)`
+	args := []any{userID, int64(tk), ms(from), ms(to), labelPending, labelNegative, labelPlayed}
+	if match.hub != "" {
+		query += ` AND s.app = ?`
+		args = append(args, match.app)
+	}
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return false, err
 	}
 	type cand struct {
-		serve        int64
-		row, item    int
-		hub, surface string
-		last         int64
-		label        int
+		serve            int64
+		row, item        int
+		hub, surface     string
+		first, last, key int64
+		session          string
+		label            int
 	}
 	var cs []cand
 	for rows.Next() {
 		var c cand
-		if err := rows.Scan(&c.serve, &c.row, &c.item, &c.hub, &c.surface, &c.last, &c.label); err != nil {
+		if err := rows.Scan(&c.serve, &c.row, &c.item, &c.hub, &c.surface, &c.first, &c.last, &c.key, &c.session, &c.label); err != nil {
 			rows.Close()
 			return false, err
 		}
@@ -573,17 +592,25 @@ func labelServe(ctx context.Context, db *sql.DB, userID int64, tk core.RatingKey
 		}
 		return 0
 	}
-	best := 0
-	for i := 1; i < len(cs); i++ {
-		a, b := cs[i], cs[best]
+	best := -1
+	for i, a := range cs {
+		if match.hub != "" && (a.hub != match.hub || a.key != match.item || a.session != match.session ||
+			match.at < a.first || match.at > a.last) {
+			continue
+		}
+		if best == -1 {
+			best = i
+			continue
+		}
+		b := cs[best]
 		ra, rb := rank(a), rank(b)
 		switch {
 		case ra != rb:
 			if ra > rb {
 				best = i
 			}
-		case a.last != b.last:
-			if a.last > b.last {
+		case min(a.last, ms(to)) != min(b.last, ms(to)):
+			if min(a.last, ms(to)) > min(b.last, ms(to)) {
 				best = i
 			}
 		case a.serve != b.serve:
@@ -593,6 +620,9 @@ func labelServe(ctx context.Context, db *sql.DB, userID int64, tk core.RatingKey
 		case a.row*1000+a.item < b.row*1000+b.item:
 			best = i
 		}
+	}
+	if best == -1 {
+		return false, nil
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {

@@ -29,3 +29,20 @@ type VersionedPreferences interface {
 	GetVersioned(context.Context, *core.Viewer, string, string) (json.RawMessage, int64, time.Time, error)
 	PutVersioned(context.Context, *core.Viewer, string, string, json.RawMessage) (int64, time.Time, error)
 }
+
+// PreferenceUpdate receives nil only when the preference does not exist.
+// Returning an error leaves the saved document untouched.
+type PreferenceUpdate func(current json.RawMessage) (json.RawMessage, error)
+
+type UpdatingPreferences interface {
+	Update(context.Context, *core.Viewer, string, string, PreferenceUpdate) error
+}
+
+// SubtitlePreferenceUpdate applies the supplied fields to current subtitle settings.
+type SubtitlePreferenceUpdate func(*TrackPreferences)
+
+// PreferencesWithSubtitles commits a presentation change together with a
+// change to the viewer's shared subtitle rules.
+type PreferencesWithSubtitles interface {
+	UpdateWithSubtitles(context.Context, *core.Viewer, string, string, PreferenceUpdate, SubtitlePreferenceUpdate) error
+}

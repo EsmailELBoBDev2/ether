@@ -1178,14 +1178,6 @@ func (i *instance) writePersonalActivity(w http.ResponseWriter, r *http.Request,
 	i.writeListedTitles(w, withRankedRow(r, shelf.row.RankedTop10, page, offset), v, page, nil, total, true, offset, latest)
 }
 
-func (i *instance) personalViewOrderWithViews(r *http.Request, v *frontend.Viewer, views []frontend.View) []string {
-	shelves := i.personalViewShelves(r, i.personalShelves(r, v))
-	if len(shelves) == 0 || i.host.Experience == nil {
-		return nil
-	}
-	return personalViewOrder(shelves, libraryViewIDs(views))
-}
-
 func personalViewOrder(shelves []personalShelf, libraries []string) []string {
 	order := make([]string, 0, len(shelves)+len(libraries))
 	for _, shelf := range shelves {
@@ -1288,13 +1280,6 @@ func (i *instance) redundantSubsetLatestExcludes(r *http.Request, v *frontend.Vi
 	if v == nil || i.host.Experience == nil {
 		return nil
 	}
-	if views == nil {
-		var err error
-		views, err = i.host.Experience.Views(r.Context(), v)
-		if err != nil {
-			return nil
-		}
-	}
 	redundant := i.redundantSubsetViews(r, v, views, hidePlayed)
 	if len(redundant) == 0 {
 		return nil
@@ -1335,166 +1320,74 @@ func (i *instance) storedUserConfig(r *http.Request, v *frontend.Viewer) (map[st
 	return object, true
 }
 
+// effectiveViewOrder preserves an explicit order (including an empty one),
+// while absent order uses the current personal shelves and library defaults.
+func (i *instance) effectiveViewOrder(shelves []personalShelf, libraries []string, saved []any, designer bool) []string {
+	if designer || saved == nil {
+		if !designer && (len(shelves) == 0 || i.host.Experience == nil) {
+			return []string{}
+		}
+		return personalViewOrder(shelves, libraries)
+	}
+	order := personalViewOrder(shelves, nil)
+	for _, value := range saved {
+		id, ok := value.(string)
+		if !ok {
+			continue
+		}
+		n, err := ids.ParseGUID(ids.View, id)
+		if err == nil && ids.PersonalView(n) {
+			continue
+		}
+		if i.protocol == "jellyfin" && len(uuidStrings([]any{id})) == 0 {
+			continue
+		}
+		order = append(order, id)
+	}
+	return order
+}
+
 func (i *instance) applyOrderedViews(r *http.Request, v *frontend.Viewer, configuration map[string]any) {
-	stored, hasStored := i.storedUserConfig(r, v)
+	stored, _ := i.storedUserConfig(r, v)
 	for _, key := range []string{"LatestItemsExcludes", "MyMediaExcludes", "HidePlayedInLatest"} {
 		value, exists := stored[key]
 		if !exists {
 			continue
 		}
 		if list, ok := value.([]any); ok && i.protocol == "jellyfin" {
-			// jellyfin-sdk-kotlin reads these as UUID lists; one id it
-			// cannot parse fails the whole user response.
+			// jellyfin-sdk-kotlin rejects the entire response on an invalid UUID.
 			value = uuidStrings(list)
 		}
 		configuration[key] = value
 	}
-	if i.hasDesignerHome() && v != nil && i.host.Experience != nil {
-		views, _ := i.host.Experience.Views(r.Context(), v)
-		libraries := libraryViewIDs(views)
-		shelves := i.personalShelvesWithWait(r, v, personalConfigurationWait)
-		configuration["OrderedViews"] = personalViewOrder(i.personalViewShelves(r, shelves), libraries)
+
+	designer := i.hasDesignerHome() && v != nil && i.host.Experience != nil
+	var shelves []personalShelf
+	if designer {
+		shelves = i.personalShelvesWithWait(r, v, personalConfigurationWait)
+	} else {
+		shelves = i.personalShelves(r, v)
+	}
+	viewShelves := i.personalViewShelves(r, shelves)
+	saved, _ := stored["OrderedViews"].([]any)
+	_, hasExcludes := stored["LatestItemsExcludes"]
+	var views []frontend.View
+	if v != nil && i.host.Experience != nil && (designer || (saved == nil && len(viewShelves) > 0) || !hasExcludes) {
+		views, _ = i.host.Experience.Views(r.Context(), v)
+	}
+	libraries := libraryViewIDs(views)
+	configuration["OrderedViews"] = i.effectiveViewOrder(viewShelves, libraries, saved, designer)
+	if designer {
 		// Native activity rows have no personal folders, but still belong to Home.
 		if len(shelves) > 0 {
 			configuration["LatestItemsExcludes"] = libraries
 		}
-		return
-	}
-	if hasStored {
-		if values, ok := stored["OrderedViews"].([]any); ok {
-			order := make([]string, 0, len(values))
-			for _, shelf := range i.personalViewShelves(r, i.personalShelves(r, v)) {
-				order = append(order, shelf.wireID)
-			}
-			for _, value := range values {
-				id, ok := value.(string)
-				if !ok {
-					continue
-				}
-				n, err := ids.ParseGUID(ids.View, id)
-				if err == nil && ids.PersonalView(n) {
-					continue
-				}
-				if i.protocol == "jellyfin" && len(uuidStrings([]any{id})) == 0 {
-					continue
-				}
-				order = append(order, id)
-			}
-			configuration["OrderedViews"] = order
-		}
-		if _, hasExcludes := stored["LatestItemsExcludes"]; !hasExcludes {
-			hidePlayed := true
-			if hp, ok := stored["HidePlayedInLatest"].(bool); ok {
-				hidePlayed = hp
-			}
-			if excludes := i.redundantSubsetLatestExcludes(r, v, nil, hidePlayed); len(excludes) > 0 {
-				configuration["LatestItemsExcludes"] = excludes
-			}
-		}
-		return
-	}
-	var views []frontend.View
-	if i.host.Experience != nil && v != nil {
-		views, _ = i.host.Experience.Views(r.Context(), v)
-	}
-	if order := i.personalViewOrderWithViews(r, v, views); len(order) > 0 {
-		configuration["OrderedViews"] = order
-	}
-	if excludes := i.redundantSubsetLatestExcludes(r, v, views, true); len(excludes) > 0 {
-		configuration["LatestItemsExcludes"] = excludes
-	}
-}
-
-func (i *instance) saveUserConfiguration(w http.ResponseWriter, r *http.Request) {
-	v, _, err := i.viewer(r)
-	if err != nil || v == nil {
-		if errors.Is(err, errViewerScope) {
-			http.Error(w, "Forbidden", http.StatusForbidden)
-			return
-		}
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
-	var object map[string]any
-	if decode(r, &object) != nil || object == nil {
-		http.Error(w, "Bad Request", http.StatusBadRequest)
-		return
-	}
-	_, hasMode := object["SubtitleMode"]
-	_, hasLanguage := object["SubtitleLanguagePreference"]
-	home := false
-	for _, key := range []string{"OrderedViews", "LatestItemsExcludes", "MyMediaExcludes", "HidePlayedInLatest"} {
-		if _, ok := object[key]; ok {
-			home = true
-			break
+	} else if !hasExcludes {
+		hidePlayed, ok := stored["HidePlayedInLatest"].(bool)
+		if excludes := i.redundantSubsetLatestExcludes(r, v, views, !ok || hidePlayed); len(excludes) > 0 {
+			configuration["LatestItemsExcludes"] = excludes
 		}
 	}
-	if home && i.host.Preferences == nil {
-		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if hasMode || hasLanguage {
-		if err = i.saveSubtitleConfiguration(r, v, object); err != nil {
-			if errors.Is(err, errBadSubtitle) {
-				http.Error(w, "Bad Request", http.StatusBadRequest)
-				return
-			}
-			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
-			return
-		}
-	}
-	kept := map[string]any{}
-	if stored, ok := i.storedUserConfig(r, v); ok {
-		for key, value := range stored {
-			kept[key] = value
-		}
-	}
-	for _, key := range []string{"OrderedViews", "LatestItemsExcludes", "MyMediaExcludes"} {
-		value, exists := object[key]
-		if !exists {
-			continue
-		}
-		if !stringList(value) {
-			http.Error(w, "Bad Request", http.StatusBadRequest)
-			return
-		}
-		kept[key] = value
-	}
-	if value, exists := object["HidePlayedInLatest"]; exists {
-		if _, ok := value.(bool); !ok {
-			http.Error(w, "Bad Request", http.StatusBadRequest)
-			return
-		}
-		kept["HidePlayedInLatest"] = value
-	}
-	if !home {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	body, err := json.Marshal(kept)
-	if err != nil {
-		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if err = i.host.Preferences.Put(r.Context(), v, userConfigClient, userConfigKey, body); err != nil {
-		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func stringList(value any) bool {
-	list, ok := value.([]any)
-	if !ok {
-		return false
-	}
-	for _, item := range list {
-		text, ok := item.(string)
-		if !ok || len(text) > 128 {
-			return false
-		}
-	}
-	return true
 }
 
 func (i *instance) applyHomeSectionDefaults(r *http.Request, v *frontend.Viewer, id string, object map[string]any) {

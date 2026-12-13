@@ -634,8 +634,22 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		// can fill the slots while unfilled slots keep their selectors.
 		ctx := frontend.WithColdDetail(i.identityContext(r), key)
 		refreshed, err := i.host.Experience.Item(ctx, frontend.ItemRequest{Viewer: v, Device: scope.Device, Key: key})
-		if err == nil && len(refreshed.Versions) >= len(d.Versions) {
-			d.Versions = refreshed.Versions
+		if err == nil {
+			if len(refreshed.Versions) >= len(d.Versions) {
+				d.Versions = refreshed.Versions
+			} else {
+				// Fill the existing slots even when this read found too few
+				// sources to replace the menu in full.
+				d.Versions = slices.Clone(d.Versions)
+				for _, version := range refreshed.Versions {
+					if version.ReleaseID == "" || strings.HasPrefix(version.ReleaseID, frontend.VersionSelectorPrefix) {
+						continue
+					}
+					if n := slices.IndexFunc(d.Versions, func(old frontend.Version) bool { return old.ID == version.ID }); n >= 0 {
+						d.Versions[n] = version
+					}
+				}
+			}
 		}
 	}
 	// The authorized item projection already chose these sources. Issuing

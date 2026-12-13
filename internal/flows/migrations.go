@@ -51,6 +51,7 @@ UPDATE flows_runs AS r SET deadline_at_ms=r.started_at_ms+1000*(
 	store.Register("flows", 5, deadlineSchema+backfillDeadline("json_extract(f.limits_json, '$.maxRunDurationSec')", "min"))
 	store.RegisterDialect("flows", 5, store.Postgres, deadlineSchema+backfillDeadline("CAST(f.limits_json::json->>'maxRunDurationSec' AS BIGINT)", "least"))
 
+	store.Register("flows", 6, `ALTER TABLE flows_runs ADD COLUMN execution_json TEXT NOT NULL DEFAULT '';`)
 }
 
 const flowsMigration1 = `

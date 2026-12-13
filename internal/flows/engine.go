@@ -752,6 +752,7 @@ func (e *Engine) ingestEvent(ctx context.Context, ev events.Envelope, outboxID i
 					FlowID:         f.ID,
 					FlowName:       f.Name,
 					FlowVersion:    f.Version,
+					execution:      &flowExecution{Graph: f.Graph, Limits: f.Limits},
 					TriggerKind:    NodeTriggerEvent,
 					EventID:        ev.ID,
 					EventType:      ev.Type,
@@ -913,7 +914,7 @@ func (e *Engine) ProcessPending(ctx context.Context) error {
 }
 
 func (e *Engine) runClaimed(ctx context.Context, run Run) {
-	flow, err := e.lookupFlow(ctx, run.FlowID)
+	flow, err := e.store.loadRunFlow(ctx, run)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			// Flow was deleted after run creation.
@@ -1062,6 +1063,7 @@ func (e *Engine) processDueSchedules(ctx context.Context) {
 				FlowID:         flow.ID,
 				FlowName:       flow.Name,
 				FlowVersion:    flow.Version,
+				execution:      &flowExecution{Graph: flow.Graph, Limits: flow.Limits},
 				TriggerKind:    NodeTriggerSchedule,
 				CorrelationKey: "schedule:" + flow.ID + ":" + trigNode.ID,
 				Status:         RunPending,
@@ -1163,6 +1165,7 @@ func (e *Engine) TriggerManual(ctx context.Context, flowID string, inputs map[st
 		FlowID:         flow.ID,
 		FlowName:       flow.Name,
 		FlowVersion:    flow.Version,
+		execution:      &flowExecution{Graph: flow.Graph, Limits: flow.Limits},
 		TriggerKind:    NodeTriggerManual,
 		CorrelationKey: "manual:" + flow.ID,
 		Status:         RunPending,
@@ -1258,6 +1261,7 @@ func (e *Engine) TriggerWebhook(ctx context.Context, token string, payload map[s
 		FlowID:         flow.ID,
 		FlowName:       flow.Name,
 		FlowVersion:    flow.Version,
+		execution:      &flowExecution{Graph: flow.Graph, Limits: flow.Limits},
 		TriggerKind:    NodeTriggerWebhook,
 		CorrelationKey: "webhook:" + flow.ID,
 		Status:         RunPending,
@@ -1448,6 +1452,7 @@ func (e *Engine) TestRun(ctx context.Context, req TestRunRequest) (*TestRunResul
 		LeaseUntil:     now.Add(e.opts.LeaseDuration),
 	}
 	if persist {
+		run.execution = &flowExecution{Graph: flow.Graph, Limits: flow.Limits}
 		if err := e.store.CreateRun(ctx, run); err != nil {
 			return nil, err
 		}

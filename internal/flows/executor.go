@@ -239,6 +239,10 @@ func (e *Engine) executeRun(
 		return e.failRun(ctx, run, flow, st, nil, nil, "", err.Error(), mode, persist)
 	}
 
+	if mode == modeDurable && flow.Version != run.FlowVersion {
+		return e.failRun(ctx, run, Flow{}, st, nil, nil, "", "This flow changed before the run could finish.", mode, persist)
+	}
+
 	nodesByID, edgesBySource := indexGraph(flow.Graph)
 	limits := flow.Limits.Effective()
 
@@ -256,13 +260,20 @@ func (e *Engine) executeRun(
 		memSteps = append(memSteps, *step)
 	}
 
-	checkpoint := func(step *RunStep, r *Run, waiters []Waiter) error {
+	prepareCheckpoint := func(r *Run) error {
 		ctxRaw, encErr := encodeRunState(st)
 		if encErr != nil {
 			return encErr
 		}
 		r.Context = ctxRaw
 		r.UpdatedAt = e.now().UTC()
+		return nil
+	}
+
+	checkpoint := func(step *RunStep, r *Run, waiters []Waiter) error {
+		if err := prepareCheckpoint(r); err != nil {
+			return err
+		}
 		if !persist {
 			if step != nil {
 				recordStepLocal(step)
@@ -296,6 +307,22 @@ func (e *Engine) executeRun(
 		}
 		e.emitRunUpdated(*r)
 		return nil
+	}
+
+	checkpointLogic := func(step *RunStep, mutation logicMutation, finish func(int, bool)) error {
+		if mode == modeTestDry || !persist {
+			finish(1, step.NodeKind == NodeLogicDedupe || mutation.limit <= 1)
+			return checkpoint(step, &run, nil)
+		}
+		err := e.store.completeLogicStep(ctx, step, run, e.nodeID, mutation, func(count int, passed bool) (Run, error) {
+			finish(count, passed)
+			err := prepareCheckpoint(&run)
+			return run, err
+		})
+		if err == nil {
+			e.emitRunUpdated(run)
+		}
+		return err
 	}
 
 	if mode == modeDurable && run.deadline.IsZero() && !run.StartedAt.IsZero() {
@@ -557,6 +584,20 @@ func (e *Engine) executeRun(
 			step.Error = err.Error()
 			step.FinishedAt = e.now().UTC()
 			return e.failRun(ctx, run, flow, st, &step, memSteps, node.ID, err.Error(), mode, persist)
+		}
+
+		finishLogic := func(branch string, output, variables map[string]any) {
+			step.Status = StepCompleted
+			step.Branch = branch
+			step.Output = marshalJSONRaw(output)
+			step.FinishedAt = e.now().UTC()
+			step.DurationMS = max(0, step.FinishedAt.Sub(step.StartedAt).Milliseconds())
+			run.StepCount++
+			variables["output"] = output
+			st.Steps[node.ID] = variables
+			st.Visited[node.ID] = true
+			st.popNode(node.ID)
+			st.enqueue(outgoingTargets(edgesBySource, node.ID, branch))
 		}
 
 		switch node.Kind {
@@ -834,40 +875,15 @@ func (e *Engine) executeRun(
 				return e.failStepOrRun(ctx, run, flow, st, &step, memSteps, node, err, mode, persist)
 			}
 			step.Input = marshalJSONRaw(map[string]any{"key": groupKey, "threshold": cfg.Threshold, "window": cfg.Window})
-			var count int
-			var reached bool
-			if mode == modeTestDry || !persist {
-				count = 1
-				reached = count >= cfg.Threshold
-			} else {
-				resetAt := 0
-				if cfg.ResetOnReach {
-					resetAt = cfg.Threshold
+			mutation := logicMutation{key: groupKey, at: now, duration: winDur, limit: cfg.Threshold, reset: cfg.ResetOnReach}
+			if err := checkpointLogic(&step, mutation, func(count int, reached bool) {
+				branch := HandleBelow
+				if reached {
+					branch = HandleReached
 				}
-				count, reached, err = e.store.RecordWindowEvent(ctx, run.FlowID, node.ID, groupKey, now, winDur, resetAt)
-				if err != nil {
-					return e.failStepOrRun(ctx, run, flow, st, &step, memSteps, node, err, mode, persist)
-				}
-				if !cfg.ResetOnReach {
-					reached = count >= cfg.Threshold
-				}
-			}
-			branch := HandleBelow
-			if reached {
-				branch = HandleReached
-			}
-			outMap := map[string]any{"key": groupKey, "count": count, "threshold": cfg.Threshold, "reached": reached}
-			step.Status = StepCompleted
-			step.Branch = branch
-			step.Output = marshalJSONRaw(outMap)
-			step.FinishedAt = e.now().UTC()
-			step.DurationMS = max(0, step.FinishedAt.Sub(step.StartedAt).Milliseconds())
-			run.StepCount++
-			st.Steps[node.ID] = map[string]any{"count": count, "reached": reached, "output": outMap}
-			st.Visited[node.ID] = true
-			st.popNode(node.ID)
-			st.enqueue(outgoingTargets(edgesBySource, node.ID, branch))
-			if err := checkpoint(&step, &run, nil); err != nil {
+				out := map[string]any{"key": groupKey, "count": count, "threshold": cfg.Threshold, "reached": reached}
+				finishLogic(branch, out, map[string]any{"count": count, "reached": reached})
+			}); err != nil {
 				return run, memSteps, err
 			}
 
@@ -885,33 +901,15 @@ func (e *Engine) executeRun(
 				return e.failStepOrRun(ctx, run, flow, st, &step, memSteps, node, err, mode, persist)
 			}
 			step.Input = marshalJSONRaw(map[string]any{"key": dedupeKey, "cooldown": cfg.Cooldown, "maxPerWindow": cfg.MaxPerWindow})
-			var allowed bool
-			var hits int
-			if mode == modeTestDry || !persist {
-				allowed = true
-				hits = 1
-			} else {
-				allowed, hits, err = e.store.CheckDedupe(ctx, run.FlowID, node.ID, dedupeKey, now, coolDur, cfg.MaxPerWindow)
-				if err != nil {
-					return e.failStepOrRun(ctx, run, flow, st, &step, memSteps, node, err, mode, persist)
+			mutation := logicMutation{key: dedupeKey, at: now, duration: coolDur, limit: cfg.MaxPerWindow}
+			if err := checkpointLogic(&step, mutation, func(hits int, allowed bool) {
+				branch := HandleSuppressed
+				if allowed {
+					branch = HandlePass
 				}
-			}
-			branch := HandleSuppressed
-			if allowed {
-				branch = HandlePass
-			}
-			outMap := map[string]any{"key": dedupeKey, "allowed": allowed, "hits": hits}
-			step.Status = StepCompleted
-			step.Branch = branch
-			step.Output = marshalJSONRaw(outMap)
-			step.FinishedAt = e.now().UTC()
-			step.DurationMS = max(0, step.FinishedAt.Sub(step.StartedAt).Milliseconds())
-			run.StepCount++
-			st.Steps[node.ID] = map[string]any{"allowed": allowed, "hits": hits, "output": outMap}
-			st.Visited[node.ID] = true
-			st.popNode(node.ID)
-			st.enqueue(outgoingTargets(edgesBySource, node.ID, branch))
-			if err := checkpoint(&step, &run, nil); err != nil {
+				out := map[string]any{"key": dedupeKey, "allowed": allowed, "hits": hits}
+				finishLogic(branch, out, map[string]any{"allowed": allowed, "hits": hits})
+			}); err != nil {
 				return run, memSteps, err
 			}
 
@@ -1169,7 +1167,7 @@ func (e *Engine) failRun(
 			_ = e.store.UpdateRun(ctx, run)
 		}
 		e.emitRunUpdated(run)
-		if mode == modeDurable {
+		if mode == modeDurable && flow.ID != "" {
 			e.recordFlowOutcome(ctx, flow, run, failedNodeID)
 		}
 		steps, err := e.store.ListRunSteps(ctx, run.ID)

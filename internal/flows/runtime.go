@@ -61,6 +61,12 @@ const (
 	StepUncertain StepStatus = "uncertain"
 )
 
+// flowExecution is the private snapshot of the graph and limits used by a run.
+type flowExecution struct {
+	Graph  Graph      `json:"graph"`
+	Limits FlowLimits `json:"limits"`
+}
+
 // Run is one durable execution of a Flow.
 // eventAdmission carries the trigger/event disposition through the outbox
 // transaction, independently of whether a history row is sampled.
@@ -95,6 +101,7 @@ type Run struct {
 	WakeAt         time.Time       `json:"wakeAt,omitzero"`
 	LeaseOwner     string          `json:"-"`
 	LeaseUntil     time.Time       `json:"-"`
+	execution      *flowExecution  // May contain action secrets. Keep it out of the API and run context.
 }
 
 // RunStep is one recorded node execution inside a Run.
@@ -196,6 +203,9 @@ type Store interface {
 	RecordWindowEvent(ctx context.Context, flowID, nodeID, groupKey string, at time.Time, window time.Duration, resetAt int) (count int, reached bool, err error)
 	// CheckDedupe records/checks logic.dedupe state and reports whether this key passes.
 	CheckDedupe(ctx context.Context, flowID, nodeID, dedupeKey string, at time.Time, cooldown time.Duration, maxPerWindow int) (allowed bool, hits int, err error)
+
+	loadRunFlow(ctx context.Context, run Run) (*Flow, error)
+	completeLogicStep(ctx context.Context, step *RunStep, run Run, owner string, mutation logicMutation, finish func(int, bool) (Run, error)) error
 
 	PruneHistory(ctx context.Context, olderThan time.Time, maxRuns int) (int64, error)
 }

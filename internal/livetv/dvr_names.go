@@ -26,27 +26,28 @@ const (
 //	TV/<Show>/<Show> - 2026-11-27 2100 - <Episode>.ts
 //	Movies/<Title> (<Year>)/<Title> (<Year>).ts
 func dvrRelPath(p dvr.Programme) string {
-	stamp := p.Start.Local().Format("2006-01-02 1504")
-	if p.IsMovie() {
-		title := dvrSafeName(p.Title, "Movie")
-		if y := p.Year(); y > 0 {
+	name := dvr.NameRecording(p)
+	stamp := name.AiredAt.Format("2006-01-02 1504")
+	if name.Movie {
+		title := dvrSafeName(name.Title, "Movie")
+		if y := name.Year; y > 0 {
 			title = fmt.Sprintf("%s (%d)", title, y)
 		}
 		return filepath.Join("Movies", title, title+dvrFileExtension)
 	}
-	show := dvrSafeName(p.Show(), "Recording")
-	episode := dvrSafeName(p.EpisodeTitle, "")
-	if p.Episode > 0 {
-		name := fmt.Sprintf("%s - S%02dE%02d", show, p.Season, p.Episode)
+	show := dvrSafeName(name.Title, "Recording")
+	episode := dvrSafeName(name.EpisodeTitle, "")
+	if name.Episode > 0 {
+		stem := fmt.Sprintf("%s - S%02dE%02d", show, name.Season, name.Episode)
 		suffix := " (" + stamp + ")"
-		name = dvrAppendEpisodeName(name, episode, dvrFileStemLimit-len(suffix))
-		return filepath.Join("TV", show, fmt.Sprintf("Season %02d", p.Season), name+suffix+dvrFileExtension)
+		stem = dvrAppendEpisodeName(stem, episode, dvrFileStemLimit-len(suffix))
+		return filepath.Join("TV", show, fmt.Sprintf("Season %02d", name.Season), stem+suffix+dvrFileExtension)
 	}
-	name := show + " - " + stamp
+	stem := show + " - " + stamp
 	if !strings.EqualFold(episode, show) {
-		name = dvrAppendEpisodeName(name, episode, dvrFileStemLimit)
+		stem = dvrAppendEpisodeName(stem, episode, dvrFileStemLimit)
 	}
-	return filepath.Join("TV", show, name+dvrFileExtension)
+	return filepath.Join("TV", show, stem+dvrFileExtension)
 }
 
 func dvrAppendEpisodeName(stem, episode string, limit int) string {

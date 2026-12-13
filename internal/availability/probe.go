@@ -92,10 +92,7 @@ func (s *Service) probeDue(ctx context.Context, seedDiscovery bool) error {
 	for i := range titles {
 		byKey[titles[i].Key] = &titles[i]
 	}
-	feeds := make(map[string]core.ReleaseFeed, len(input.feeds))
-	for _, f := range input.feeds {
-		feeds[f.ID] = f
-	}
+	feeds := input.sources.byID
 	// Check retained observations before spending a provider request on a
 	// due title, including the first check after its gate policy changed.
 	if err := s.reopenRetainedGates(offRequest(ctx), byKey, feeds, input, open); err != nil {
@@ -206,7 +203,7 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 		req.ShowEpisodeCount = t.ShowEpisodeCount
 	}
 
-	sources := snapshotSources(input.feeds)
+	sources := input.sources
 	ids := input.availability.IndexerIDs
 	policy := input.policy
 	quality := ""
@@ -378,16 +375,22 @@ type titleCheck struct {
 }
 
 func (s *Service) titleCheck(ctx context.Context, key core.RatingKey) (titleCheck, error) {
+	return s.readTitleCheck(ctx, key, s.snapshotFor(ctx).gatePolicy)
+}
+
+func (s *Service) readTitleCheck(ctx context.Context, key core.RatingKey, gatePolicy string) (titleCheck, error) {
 	var checked, next int64
 	var c titleCheck
-	err := s.db.QueryRowContext(ctx, `SELECT checked_at,next_check,state,reason FROM availability_title_checks WHERE rating_key=? AND gate_policy=?`, int64(key), s.currentGatePolicy()).Scan(&checked, &next, &c.state, &c.reason)
+	err := s.db.QueryRowContext(ctx, `SELECT checked_at,next_check,state,reason FROM availability_title_checks WHERE rating_key=? AND gate_policy=?`, int64(key), gatePolicy).Scan(&checked, &next, &c.state, &c.reason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return titleCheck{}, nil
 	}
 	if err != nil {
 		return titleCheck{}, err
 	}
-	c.checked = time.Unix(checked, 0)
+	if checked > 0 {
+		c.checked = time.Unix(checked, 0)
+	}
 	if next > 0 {
 		c.next = time.Unix(next, 0)
 	}

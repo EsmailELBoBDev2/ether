@@ -554,6 +554,7 @@ type queued struct {
 const maxVerifyPasses = 4
 
 func (s *Service) verify(parent context.Context) error {
+	freeOnly := false
 	for range maxVerifyPasses {
 		if parent.Err() != nil {
 			return parent.Err()
@@ -561,7 +562,11 @@ func (s *Service) verify(parent context.Context) error {
 		if _, cfg := s.discoverySnap(); !s.checksEnabled(cfg) || (s.d.Active != nil && s.d.Active()) {
 			return nil
 		}
-		more, err := s.verifyPass(parent)
+		more, err := s.verifyPass(parent, freeOnly)
+		if errors.Is(err, core.ErrBudgetExhausted) && !freeOnly {
+			freeOnly = true
+			continue
+		}
 		if err != nil || !more {
 			return err
 		}
@@ -573,7 +578,7 @@ func unverifiableHTTPStream(r core.Release, protocol string) bool {
 	return protocol == core.ProtocolHTTP && (r.StreamOnDemand || r.StreamURL == "")
 }
 
-func (s *Service) verifyPass(parent context.Context) (bool, error) {
+func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error) {
 	policy, cfg := s.discoverySnap()
 	nowTime := s.now()
 	now := nowTime.Unix()
@@ -601,16 +606,36 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 		where = "(next_check<=? OR policy<>?)"
 		args = append(args, policy)
 	}
-	for _, f := range s.d.Feeds.FeedSources() {
+	var used int64
+	err := s.db.QueryRowContext(parent, `SELECT used FROM availability_budget WHERE day=? AND resource='checks'`, nowTime.UTC().Format("2006-01-02")).Scan(&used)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	budgetFull := freeOnly || used >= int64(cfg.Checks)
+	// Filter metered work before ranking per title or taking the global batch.
+	// A batched torrent lookup uses the provider request budget only.
+	protocols := []any{core.ProtocolHTTP}
+	if s.d.CacheCheck != nil && s.usable(core.ProtocolTorrent) {
+		protocols = append(protocols, core.ProtocolTorrent)
+	}
+	addSource := func(f core.ReleaseFeed) {
 		sources[f.ID] = f
+		clause := "(source_id=? AND generation=?"
+		args = append(args, f.ID, f.Generation)
+		if budgetFull {
+			clause += " AND COALESCE(NULLIF(protocol,''),?) IN (" + store.Placeholders(len(protocols)) + ")"
+			args = append(args, f.Protocol)
+			args = append(args, protocols...)
+		}
+		allowed = append(allowed, clause+")")
+	}
+	for _, f := range s.d.Feeds.FeedSources() {
 		if selected(cfg.IndexerIDs, f.ID) {
-			allowed = append(allowed, "(source_id=? AND generation=?)")
-			args = append(args, f.ID, f.Generation)
+			addSource(f)
 		}
 	}
 	if len(cfg.IndexerIDs) == 0 {
-		sources["probe"] = core.ReleaseFeed{ID: "probe", Name: "probe", Generation: "probe", Supported: true}
-		allowed = append(allowed, "(source_id='probe' AND generation='probe')")
+		addSource(core.ReleaseFeed{ID: "probe", Name: "probe", Generation: "probe", Supported: true})
 	}
 	if len(allowed) == 0 {
 		return false, nil
@@ -643,14 +668,11 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 	}
 	rawScanned := len(work)
 	if rawScanned == 0 {
-		s.lastVerifyPolicy = policy
+		if !budgetFull {
+			s.lastVerifyPolicy = policy
+		}
 		return false, nil
 	}
-	// Direct HTTP descriptors need no provider call. Even with an exhausted
-	// allowance they can be considered in the same bounded batch.
-	var used int64
-	_ = s.db.QueryRowContext(parent, `SELECT used FROM availability_budget WHERE day=? AND resource='checks'`, nowTime.UTC().Format("2006-01-02")).Scan(&used)
-	budgetFull := cfg.Checks <= 0 || used >= int64(cfg.Checks)
 	budgetBlocked := false
 	// Preflight locally before spending any provider calls. Deferred rows move
 	// out of the queue so disabled sources cannot starve useful candidates.
@@ -706,8 +728,7 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 			}
 			continue
 		}
-		if budgetFull && protocol != core.ProtocolHTTP {
-			budgetBlocked = true
+		if budgetFull && protocol != core.ProtocolHTTP && protocol != core.ProtocolTorrent {
 			continue
 		}
 		eligible = append(eligible, q)
@@ -720,9 +741,6 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 	}
 	work = eligible
 	if len(work) == 0 {
-		if budgetBlocked {
-			return false, core.ErrBudgetExhausted
-		}
 		return true, nil
 	}
 	retryWithoutGate := false
@@ -888,7 +906,9 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 		return false, core.ErrBudgetExhausted
 	}
 	if rawScanned < 256 && len(eligible) < 24 && !retryWithoutGate {
-		s.lastVerifyPolicy = policy
+		if !budgetFull {
+			s.lastVerifyPolicy = policy
+		}
 		return false, nil
 	}
 	return true, nil
@@ -952,22 +972,21 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 // Candidates serves remembered descriptors locally; playback still applies its
 // exact viewer/device policy and validates the selected source.
 func (s *Service) Candidates(ctx context.Context, t *core.Title) []core.Release {
-	rows, err := s.db.QueryContext(ctx, `SELECT source_id,generation,payload FROM availability_releases WHERE rating_key=? ORDER BY verified_at DESC,last_seen DESC LIMIT 24`, t.Key)
+	args := []any{t.Key}
+	allowed := []string{"(source_id='probe' AND generation='probe')"}
+	for _, feed := range s.d.Feeds.FeedSources() {
+		allowed = append(allowed, "(source_id=? AND generation=?)")
+		args = append(args, feed.ID, feed.Generation)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM availability_releases WHERE rating_key=? AND (`+strings.Join(allowed, " OR ")+`) ORDER BY verified_at DESC,last_seen DESC LIMIT 24`, args...)
 	if err != nil {
 		return nil
 	}
 	defer rows.Close()
-	current := map[string]string{}
-	for _, f := range s.d.Feeds.FeedSources() {
-		current[f.ID] = f.Generation
-	}
 	var out []core.Release
 	for rows.Next() {
-		var id, gen, raw string
-		if rows.Scan(&id, &gen, &raw) != nil {
-			continue
-		}
-		if !(id == "probe" && gen == "probe") && current[id] != gen {
+		var raw string
+		if rows.Scan(&raw) != nil {
 			continue
 		}
 		if r, e := s.decode(raw); e == nil {

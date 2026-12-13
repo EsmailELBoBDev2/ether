@@ -26,6 +26,7 @@ type NewRelease struct {
 }
 
 func (s *Service) NewReleases(ctx context.Context) ([]NewRelease, error) {
+	ctx = WithDiscoveryMemo(ctx)
 	input := s.snapshotFor(ctx)
 	cfg := input.availability
 	movies, _, err := s.recent(ctx, hiddenMovies, input)
@@ -64,7 +65,7 @@ func (s *Service) NewReleases(ctx context.Context) ([]NewRelease, error) {
 	evidence := s.evidenceSources(ctx, movies)
 	out := make([]NewRelease, 0, len(movies))
 	for _, t := range movies {
-		if !evidenceWindow(t, s.now(), cfg) || !t.IsReleased(s.now()) {
+		if !evidenceWindow(t, input.now, cfg) || !t.IsReleased(input.now) {
 			continue
 		}
 		row := NewRelease{Key: t.Key.String(), Title: t.Title, Year: t.Year, Poster: posterURL(t.PosterPath), Theatrical: t.Released.Unix()}

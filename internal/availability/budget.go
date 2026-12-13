@@ -50,7 +50,7 @@ func (s *Service) budgetContext(ctx context.Context, kind requestKind) context.C
 	// the same daily ceiling.
 	var grabMu sync.Mutex
 	grabAdmitted := false
-	return core.WithQuotaBudget(ctx, func(ctx context.Context, resource, source string, n int64) error {
+	return core.WithQuotaBudget(ctx, func(ctx context.Context, resource, source string, n int64) (err error) {
 		if n < 0 {
 			s.settle(ctx, resource, -n)
 			return nil
@@ -84,10 +84,23 @@ func (s *Service) budgetContext(ctx context.Context, kind requestKind) context.C
 		}
 		budgets := s.budgets()
 		sources := s.d.Feeds.FeedSources()
+		receipt := core.BackgroundReceiptFrom(ctx)
 		if f, ok := sourceByID(sources, source); ok && resource == "hit" {
+			// Stage hand-backs locally until every allowance and the pacing
+			// slot admit the request. Plain spends also need rollback.
+			var pending core.BackgroundReceipt
+			defer func() {
+				for _, undo := range pending.TakeUnused() {
+					if err != nil {
+						undo()
+					} else {
+						receipt.OnUnused(undo)
+					}
+				}
+			}()
 			if f.UnlimitedDailyLimit {
 				if kind == verifyCheck || live.CustomBudgets() {
-					if err := s.spendTotal(ctx, kind, budgets, sources, n); err != nil {
+					if err := s.spendTotal(ctx, &pending, kind, budgets, sources, n); err != nil {
 						return err
 					}
 				}
@@ -102,37 +115,27 @@ func (s *Service) budgetContext(ctx context.Context, kind requestKind) context.C
 					return err
 				}
 			}
-			indexerDay, err := s.spendDay(ctx, indexerBucket(f.ID), n, max(0, limit-headRoom))
-			if err != nil {
+			if err := s.chargeRequest(ctx, &pending, indexerBucket(f.ID), n, max(0, limit-headRoom)); err != nil {
 				return err
 			}
-			s.noteUnused(ctx, indexerDay, indexerBucket(f.ID), n)
-			isFeedPage := f.DailyFeedLimit > 0 && core.IndexerPurpose(ctx) == core.IndexerPurposeFeed
-			var pagesDay string
-			if isFeedPage {
-				if pagesDay, err = s.spendDay(ctx, feedPagesBucket(f.ID), n, max(0, int64(f.DailyFeedLimit)-headRoom)); err != nil {
-					s.refundDay(ctx, indexerDay, indexerBucket(f.ID), n)
+			if f.DailyFeedLimit > 0 && core.IndexerPurpose(ctx) == core.IndexerPurposeFeed {
+				if err := s.chargeRequest(ctx, &pending, feedPagesBucket(f.ID), n, max(0, int64(f.DailyFeedLimit)-headRoom)); err != nil {
 					return err
 				}
-				s.noteUnused(ctx, pagesDay, feedPagesBucket(f.ID), n)
 			}
-			if err := s.spendTotal(ctx, kind, budgets, sources, n); err != nil {
-				s.refundDay(ctx, indexerDay, indexerBucket(f.ID), n)
-				if isFeedPage {
-					s.refundDay(ctx, pagesDay, feedPagesBucket(f.ID), n)
-				}
+			if err := s.spendTotal(ctx, &pending, kind, budgets, sources, n); err != nil {
 				return err
 			}
 			return s.pace(ctx, f.ID)
 		}
-		return s.spendTotal(ctx, kind, budgets, sources, n)
+		return s.spendTotal(ctx, receipt, kind, budgets, sources, n)
 	})
 }
 
 // spendTotal admits n requests against the owner's daily total.
-func (s *Service) spendTotal(ctx context.Context, kind requestKind, budgets config.Availability, sources []core.ReleaseFeed, n int64) error {
+func (s *Service) spendTotal(ctx context.Context, receipt *core.BackgroundReceipt, kind requestKind, budgets config.Availability, sources []core.ReleaseFeed, n int64) error {
 	if kind == verifyCheck {
-		return s.spendUnused(ctx, "checkRequests", n, int64(budgets.CheckRequests))
+		return s.chargeRequest(ctx, receipt, "checkRequests", n, int64(budgets.CheckRequests))
 	}
 	limit := int64(budgets.FeedRequests)
 	if kind != headPoll {
@@ -148,7 +151,7 @@ func (s *Service) spendTotal(ctx context.Context, kind requestKind, budgets conf
 		}
 		limit -= left
 	}
-	return s.spendUnused(ctx, "feedRequests", n, max(0, limit))
+	return s.chargeRequest(ctx, receipt, "feedRequests", n, max(0, limit))
 }
 
 // headPollsLeft counts the head polls still scheduled today (UTC) for the
@@ -303,28 +306,42 @@ func (s *Service) used(ctx context.Context, kind string) int64 {
 
 // pace waits until the indexer's next background slot (Deps.Pace apart).
 func (s *Service) pace(ctx context.Context, id string) error {
-	if s.d.Pace <= 0 {
-		return nil
+	if s.d.Pace <= 0 || ctx.Err() != nil {
+		return ctx.Err()
 	}
 	s.paceMu.Lock()
 	if s.paced == nil {
 		s.paced = map[string]time.Time{}
 	}
 	now := time.Now()
-	at := s.paced[id]
+	previous := s.paced[id]
+	at := previous
 	if at.Before(now) {
 		at = now
 	}
-	s.paced[id] = at.Add(s.d.Pace)
+	tail := at.Add(s.d.Pace)
+	s.paced[id] = tail
 	s.paceMu.Unlock()
 	if wait := at.Sub(now); wait > 0 {
 		t := time.NewTimer(wait)
 		defer t.Stop()
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
 		case <-t.C:
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		s.paceMu.Lock()
+		// Later reservations own their original slots.
+		if s.paced[id] == tail {
+			if previous.IsZero() {
+				delete(s.paced, id)
+			} else {
+				s.paced[id] = previous
+			}
+		}
+		s.paceMu.Unlock()
+		return err
 	}
 	return nil
 }
@@ -340,32 +357,34 @@ func (s *Service) spendBytes(ctx context.Context, n, limit int64) error {
 	return err
 }
 
-// settle returns n reserved units a background read did not use. Only the
-// byte allowance is reserved ahead of an unknown cost. A reservation's
-// receipt bounds the refund to what it charged, on the day it charged;
-// without a noted charge the current day gets the bytes back. A whole
-// request reserved and never sent hands back what its receipt noted.
+// settle returns unused units to the day they were charged. A legacy
+// byte settlement without a receipt uses the current day.
 func (s *Service) settle(ctx context.Context, resource string, n int64) {
+	receipt := core.BackgroundReceiptFrom(ctx)
 	if resource != "bytes" {
-		for _, undo := range core.BackgroundReceiptFrom(ctx).TakeUnused() {
+		for _, undo := range receipt.TakeUnused() {
 			undo()
 		}
 		return
 	}
-	if day, units, ok := core.BackgroundReceiptFrom(ctx).Refund("bytes", n); ok {
-		s.refundDay(ctx, day, "bytes", units)
+	if receipt == nil {
+		s.refund(ctx, "bytes", n)
 		return
 	}
-	s.refund(ctx, "bytes", n)
+	if day, units, ok := receipt.Refund("bytes", n); ok {
+		s.refundDay(ctx, day, "bytes", units)
+	}
 }
 
-// spendUnused is spend for one charge of a whole-request reservation
-// (core.ReserveBackground): if the request is never sent, the charge goes
-// back to the day it was made on.
 func (s *Service) spendUnused(ctx context.Context, kind string, n, limit int64) error {
+	return s.chargeRequest(ctx, core.BackgroundReceiptFrom(ctx), kind, n, limit)
+}
+
+// chargeRequest records how to undo a successful whole-request charge.
+func (s *Service) chargeRequest(ctx context.Context, receipt *core.BackgroundReceipt, kind string, n, limit int64) error {
 	day, err := s.spendDay(ctx, kind, n, limit)
-	if err == nil {
-		s.noteUnused(ctx, day, kind, n)
+	if err == nil && day != "" {
+		receipt.OnUnused(func() { s.refundDay(ctx, day, kind, n) })
 	}
 	return err
 }

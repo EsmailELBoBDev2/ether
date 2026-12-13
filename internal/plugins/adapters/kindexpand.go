@@ -337,7 +337,7 @@ func (c *KindCatalog) runFacetExpansion(jobCtx context.Context, run *plugins.Exp
 		}
 
 		callStart := time.Now()
-		resp, err := run.Call(plugins.WithBackgroundCall(jobCtx), plugins.Request{
+		resp, err := run.Call(jobCtx, plugins.Request{
 			PluginID: rec.PluginID,
 			Method:   http.MethodPost,
 			Path:     routePath,
@@ -774,7 +774,7 @@ func (c *KindCatalog) runContainerExpansion(jobCtx context.Context, run *plugins
 		}
 
 		callStart := time.Now()
-		resp, err := run.Call(plugins.WithBackgroundCall(jobCtx), plugins.Request{
+		resp, err := run.Call(jobCtx, plugins.Request{
 			PluginID: rec.PluginID,
 			Method:   http.MethodPost,
 			Path:     routePath,

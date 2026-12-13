@@ -84,7 +84,8 @@ func TestVelaPlaybackOutputInvariants(t *testing.T) {
 		media.Estimated = false
 		d.AudioStream = 7
 		d.AudioCopy = true
-		audio, subs, _, selected = i.playbackTracks(context.Background(), frontend.SessionAccess{}, "s", media, d, -1, true, client{SubtitleFormats: []string{"pgs", "ass"}}, true)
+		windowClient := client{SubtitleFormats: []string{"pgs", "ass"}, ImageSubtitleWindowFormats: []string{"pgs"}}
+		audio, subs, _, selected = i.playbackTracks(context.Background(), frontend.SessionAccess{}, "s", media, d, -1, true, windowClient, true)
 		if audio[0]["codec"] != "truehd" || audio[0]["channels"] != 8 || selected != nil || subs[0]["streamIndex"] != 9 || subs[0]["delivery"].(object)["kind"] != "external" || subs[0]["delivery"].(object)["format"] != "pgs" {
 			t.Fatal(audio, subs, selected)
 		}

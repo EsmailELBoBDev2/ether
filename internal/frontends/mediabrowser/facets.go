@@ -176,28 +176,16 @@ func (i *instance) resolveFilters(r *http.Request, v *frontend.Viewer, q *fronte
 func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuery, resolve func(string, string) (frontend.FacetValue, error)) error {
 	for _, field := range []struct {
 		name, kind string
-		allowKey   bool
 	}{
-		{"GenreIds", "genre", false},
-		{"StudioIds", "studio", false},
-		{"PersonIds", "person", false},
-		{"ArtistIds", "person", true},
-		{"AlbumArtistIds", "person", true},
-		{"ContributingArtistIds", "person", true},
+		{"GenreIds", "genre"},
+		{"StudioIds", "studio"},
+		{"PersonIds", "person"},
 	} {
 		for _, value := range route.Query(r.URL.Query(), field.name) {
 			for _, id := range strings.Split(value, ",") {
 				id = strings.TrimSpace(id)
 				if id == "" {
 					continue
-				}
-				if field.allowKey {
-					// Hierarchical MusicArtist items carry a RatingKey GUID
-					// handled by artistParentKey in items(); skip person-facet
-					// resolution for those.
-					if _, e := ids.ParseRatingKeyGUID(id); e == nil {
-						continue
-					}
 				}
 				if folded := strings.ToLower(id); guidLike(folded) {
 					id = strings.ReplaceAll(folded, "-", "")

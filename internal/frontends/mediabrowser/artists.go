@@ -245,22 +245,6 @@ func musicArtistFacetField(view frontend.View, preferAlbumArtists bool) string {
 	return firstPeople
 }
 
-// artistParentKey returns a hierarchical MusicArtist RatingKey when the client
-// passed a title RatingKey GUID in ArtistIds / AlbumArtistIds /
-// ContributingArtistIds (rather than a person facet GUID).
-func artistParentKey(r *http.Request) (frontend.RatingKey, bool) {
-	for _, param := range []string{"AlbumArtistIds", "ArtistIds", "ContributingArtistIds"} {
-		for _, value := range route.Query(r.URL.Query(), param) {
-			for _, id := range strings.Split(value, ",") {
-				if key, err := ids.ParseRatingKeyGUID(strings.TrimSpace(id)); err == nil && key != 0 {
-					return key, true
-				}
-			}
-		}
-	}
-	return 0, false
-}
-
 func hasEmptyArtistFilter(r *http.Request) bool {
 	for _, param := range []string{"AlbumArtistIds", "ArtistIds", "ContributingArtistIds"} {
 		values := route.Query(r.URL.Query(), param)

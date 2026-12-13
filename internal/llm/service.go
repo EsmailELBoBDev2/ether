@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -180,10 +181,23 @@ func normTitle(s string) string {
 	return releaseparse.NormalizeTitle(s)
 }
 
-// matchRef picks the search result that is really the suggested title, or
-// -1. Models misremember years by one and punctuation freely, but a title
-// that matches neither name nor year is a different film and is dropped,
-// so a hallucinated title cannot resolve to an arbitrary search hit.
+// subtitleMatch accepts a base title only at an explicit subtitle boundary.
+// Short names need an exact match even when the release year agrees.
+func subtitleMatch(base, full string) bool {
+	if utf8.RuneCountInString(base) < 3 {
+		return false
+	}
+	for _, delimiter := range []string{":", " - ", "–", "—"} {
+		prefix, suffix, ok := strings.Cut(full, delimiter)
+		if ok && normTitle(prefix) == base && normTitle(suffix) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// matchRef picks a compatible catalogue result, allowing a one-year error
+// for exact normalized names and requiring the same year for subtitle matches.
 func matchRef(ref TitleRef, results []core.Title) int {
 	want := normTitle(ref.Title)
 	if want == "" {
@@ -192,11 +206,12 @@ func matchRef(ref TitleRef, results []core.Title) int {
 	best, bestScore := -1, 0
 	for i, r := range results {
 		score := 0
-		names := []string{normTitle(r.Title), normTitle(r.OriginalTitle)}
+		name, original := normTitle(r.Title), normTitle(r.OriginalTitle)
 		switch {
-		case names[0] == want || (names[1] != "" && names[1] == want):
+		case name == want || original == want:
 			score = 10
-		case ref.Year != 0 && r.Year == ref.Year && (strings.Contains(names[0], want) || strings.Contains(want, names[0])):
+		case ref.Year != 0 && r.Year == ref.Year && (subtitleMatch(want, r.Title) || subtitleMatch(name, ref.Title) ||
+			subtitleMatch(want, r.OriginalTitle) || subtitleMatch(original, ref.Title)):
 			score = 5 // "Dune" vs "Dune: Part One" with the right year
 		default:
 			continue
@@ -209,7 +224,7 @@ func matchRef(ref TitleRef, results []core.Title) int {
 		case numutil.Abs(r.Year-ref.Year) == 1:
 			score += 2
 		default:
-			score -= 6 // same name, different film (remake)
+			continue // same name, different release
 		}
 		if score > bestScore {
 			best, bestScore = i, score
@@ -564,7 +579,7 @@ func (s *Service) computeRows(ctx context.Context, user core.User, seeds, dislik
 func (s *Service) resolveThemedRows(ctx context.Context, rows []ThemedRow, exclude map[core.RatingKey]bool, limit int) ([]core.Hub, bool) {
 	var hubs []core.Hub
 	complete := true
-	ids := map[string]int{}
+	ids := map[string]bool{}
 	for _, row := range rows {
 		items, rowComplete := s.resolve(ctx, row.Titles, exclude, limit)
 		complete = complete && rowComplete
@@ -575,11 +590,12 @@ func (s *Service) resolveThemedRows(ctx context.Context, rows []ThemedRow, exclu
 		if title == "" {
 			title = "Picked for You"
 		}
-		id := "llm." + slug(title)
-		if n := ids[id]; n > 0 {
-			id = fmt.Sprintf("%s-%d", id, n+1)
+		base := "llm." + slug(title)
+		id := base
+		for suffix := 2; ids[id]; suffix++ {
+			id = fmt.Sprintf("%s-%d", base, suffix)
 		}
-		ids["llm."+slug(title)]++
+		ids[id] = true
 		hubs = append(hubs, core.Hub{
 			ID: id, Title: title, Context: "hub.home.llm", Style: "shelf", Promoted: true, Items: items,
 		})

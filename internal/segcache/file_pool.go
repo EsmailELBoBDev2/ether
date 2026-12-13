@@ -79,7 +79,7 @@ func (c *Cache) trimPoolWatermarked(watermarked bool) bool {
 			}
 			return nil
 		}
-		return c.makeRoom(accounted, unwritten, 0, candidates, watermarked, false)
+		return c.makeRoom(accounted, unwritten, 0, candidates, roomPolicy{watermarked: watermarked})
 	})
 	if err != nil {
 		c.logger.Debug("media pool sweep", "err", err)
@@ -90,16 +90,22 @@ func (c *Cache) trimPoolWatermarked(watermarked bool) bool {
 // MakeFileRoom is called under the pool allocation lock. Playback and
 // plugin-file admissions use the same order when pressure requires eviction.
 func (c *Cache) MakeFileRoom(accounted, unwritten, additional int64, candidates FileCandidates) error {
-	return c.makeRoom(accounted, unwritten, additional, candidates, false, false)
+	return c.makeRoom(accounted, unwritten, additional, candidates, roomPolicy{admission: true})
 }
 
 // MakeStagingRoom charges a temporary file only against physical headroom.
 // The verified file's final pool charge is decided separately at publication.
 func (c *Cache) MakeStagingRoom(accounted, unwritten, additional int64, candidates FileCandidates) error {
-	return c.makeRoom(accounted, unwritten, additional, candidates, false, true)
+	return c.makeRoom(accounted, unwritten, additional, candidates, roomPolicy{staging: true, admission: true})
 }
 
-func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates FileCandidates, watermarked, staging bool) error {
+type roomPolicy struct {
+	watermarked bool
+	staging     bool
+	admission   bool
+}
+
+func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates FileCandidates, policy roomPolicy) error {
 	if accounted < 0 || unwritten < 0 || additional < 0 || unwritten > accounted {
 		return errors.New("invalid media allocation")
 	}
@@ -119,10 +125,10 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 		return err
 	}
 	shortage := int64(0)
-	if !staging {
+	if !policy.staging {
 		shortage = max(total-cap, 0)
 	}
-	if watermarked && cap > 0 && used >= highWatermark(cap) {
+	if policy.watermarked && cap > 0 && used >= highWatermark(cap) {
 		shortage = max(shortage, total-lowWatermark(cap))
 	}
 	diskShort, err := c.volumeShortfall(used, unwritten, pending, additional)
@@ -145,7 +151,7 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 	// only if the older eligible segments did not meet the shortfall.
 	for _, file := range files {
 		if used > 0 {
-			reclaimed, err := c.evictSegmentsBefore(shortage, file.LastUsed, additional > 0)
+			reclaimed, err := c.evictSegmentsBefore(shortage, file.LastUsed, policy.admission)
 			if err != nil {
 				return err
 			}
@@ -165,7 +171,7 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 		}
 	}
 	if used > 0 {
-		reclaimed, err := c.evictSegmentsBefore(shortage, time.Time{}, additional > 0)
+		reclaimed, err := c.evictSegmentsBefore(shortage, time.Time{}, policy.admission)
 		if err != nil {
 			return err
 		}

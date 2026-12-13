@@ -207,13 +207,17 @@ func (u *Upload) Stage(ctx context.Context, name, mime string, src io.Reader) (R
 		return "", Stat{}, err
 	}
 	keep := false
+	writer := uploadWriter{store: u.store, file: f}
 	defer func() {
 		if !keep {
 			_ = f.Close()
+			u.store.mu.Lock()
 			_ = os.Remove(f.Name())
+			u.store.unwritten += writer.written
+			u.store.mu.Unlock()
 		}
 	}()
-	stat, err := copyWithDigests(f, &boundedUploadReader{ctx: ctx, r: src, left: u.remaining})
+	stat, err := copyWithDigests(&writer, &boundedUploadReader{ctx: ctx, r: src, left: u.remaining})
 	if err != nil {
 		return "", Stat{}, err
 	}
@@ -234,11 +238,27 @@ func (u *Upload) Stage(ctx context.Context, name, mime string, src io.Reader) (R
 		plugin: u.plugin, path: f.Name(), name: name, mime: mime, stat: stat, file: info,
 	}
 	u.remaining = unwrittenBytes(u.remaining, stat.Size)
-	u.store.unwritten -= stat.Size
 	u.store.mu.Unlock()
 	u.refs = append(u.refs, ref)
 	keep = true
 	return ref, stat, nil
+}
+
+// Each write converts a promise into resident bytes before the next disk
+// measurement. A failed Stage removes its file and restores that promise.
+type uploadWriter struct {
+	store   *DurableStore
+	file    *os.File
+	written int64
+}
+
+func (w *uploadWriter) Write(p []byte) (int, error) {
+	w.store.mu.Lock()
+	defer w.store.mu.Unlock()
+	n, err := w.file.Write(p)
+	w.written += int64(n)
+	w.store.unwritten -= int64(n)
+	return n, err
 }
 
 type boundedUploadReader struct {

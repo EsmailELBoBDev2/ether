@@ -128,7 +128,7 @@ type scanRunState struct {
 	rootID           int64
 	dirs             []DirFingerprint
 	changedDirs      map[string]bool
-	newProbeFailures map[int64]bool
+	newProbeFailures map[int64]bool // failed during pre-match review on an explicit rescan
 }
 
 func NewRunner(svc *Service, opts RunnerOptions) *Runner {
@@ -493,6 +493,9 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		return ScanSummary{}, err
 	}
 	rs := &scanRunState{ctx: ctx, rootID: root.ID, changedDirs: map[string]bool{}}
+	if retryFailed {
+		rs.newProbeFailures = make(map[int64]bool)
+	}
 	r.mu.Lock()
 	r.runs[root.ID] = rs
 	r.mu.Unlock()
@@ -543,7 +546,11 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	} else if applied > 0 && len(titles) > 0 && r.opts.Materialize != nil {
 		r.opts.Materialize(ctx, titles)
 	}
-	probedFiles, perr := r.probeChanged(ctx, root, retryFailed, retryDir, rs.newProbeFailures)
+	r.mu.Lock()
+	newFailures := rs.newProbeFailures
+	rs.newProbeFailures = nil
+	r.mu.Unlock()
+	probedFiles, perr := r.probeChanged(ctx, root, retryFailed, retryDir, newFailures)
 	if perr != nil && ctx.Err() == nil {
 		r.log.Debug("local folders probing incomplete", "root", rootID, "err", perr)
 	}
@@ -1153,10 +1160,7 @@ func (r *Runner) probeOne(ctx context.Context, root Root, f File, links func() s
 		first, saveErr := r.svc.markProbeFailed(ctx, f)
 		if first {
 			r.mu.Lock()
-			if run := r.runs[root.ID]; run != nil {
-				if run.newProbeFailures == nil {
-					run.newProbeFailures = make(map[int64]bool)
-				}
+			if run := r.runs[root.ID]; run != nil && run.newProbeFailures != nil {
 				run.newProbeFailures[f.ID] = true
 			}
 			r.mu.Unlock()

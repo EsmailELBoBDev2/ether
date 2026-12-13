@@ -44,14 +44,8 @@ func (r *Runner) materializePending(ctx context.Context, rootID int64) error {
 		if len(titles) == 0 {
 			return nil
 		}
-		if r.opts.Materialize != nil {
-			r.opts.Materialize(ctx, titles)
-		}
-		if r.opts.MaterializeCommitted != nil {
-			done := r.opts.MaterializeCommitted(ctx, titles)
-			if err := r.svc.acknowledgeCatalogue(ctx, rootID, done); err != nil {
-				return err
-			}
+		if err := r.materializeCatalogueBatch(ctx, rootID, titles); err != nil {
+			return err
 		}
 		after = titles[len(titles)-1]
 		if len(titles) < batch {
@@ -59,6 +53,67 @@ func (r *Runner) materializePending(ctx context.Context, rootID int64) error {
 		}
 	}
 	return ctx.Err()
+}
+
+// The stored season is the work cursor. Include every season represented
+// by the committed coordinates before acknowledging that cursor.
+func (r *Runner) materializeCatalogueBatch(ctx context.Context, rootID int64, titles []MatchedTitle) error {
+	required := make(map[MatchedTitle][]MatchedTitle, len(titles))
+	work := make([]MatchedTitle, 0, len(titles))
+	seen := make(map[MatchedTitle]bool, len(titles))
+	for _, title := range titles {
+		seasons := []MatchedTitle{title}
+		if title.Kind == "episode" {
+			rows, err := r.svc.db.QueryContext(ctx, `SELECT DISTINCT e.season
+                FROM local_files f JOIN local_file_episodes e ON e.file_id=f.id
+                WHERE f.root_id=? AND `+pendingCatalogueMatch+`
+                AND f.tmdb=? AND f.match_kind=? AND f.season=? AND e.season<>?`,
+				rootID, title.TMDB, title.Kind, title.Season, title.Season)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				extra := title
+				if err := rows.Scan(&extra.Season); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				seasons = append(seasons, extra)
+			}
+			_ = rows.Close()
+			if err := rows.Err(); err != nil {
+				return err
+			}
+		}
+		required[title] = seasons
+		for _, season := range seasons {
+			if !seen[season] {
+				work = append(work, season)
+				seen[season] = true
+			}
+		}
+	}
+	if r.opts.Materialize != nil {
+		r.opts.Materialize(ctx, work)
+	}
+	if r.opts.MaterializeCommitted == nil {
+		return nil
+	}
+	stored := make(map[MatchedTitle]bool, len(work))
+	for _, title := range r.opts.MaterializeCommitted(ctx, work) {
+		stored[title] = true
+	}
+	var acknowledge []MatchedTitle
+	for _, title := range titles {
+		complete := true
+		for _, season := range required[title] {
+			complete = complete && stored[season]
+		}
+		if complete {
+			acknowledge = append(acknowledge, title)
+		}
+	}
+	return r.svc.acknowledgeCatalogue(ctx, rootID, acknowledge)
 }
 
 func (s *Service) acknowledgeCatalogue(ctx context.Context, rootID int64, titles []MatchedTitle) error {

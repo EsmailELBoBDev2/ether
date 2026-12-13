@@ -370,10 +370,10 @@ func (s *Service) AbsolutePath(ctx context.Context, fileID int64) (string, Root,
 func (s *Service) libraryFilePath(ctx context.Context, fileID int64) (string, Root, File, error) {
 	var root Root
 	var online int
-	f, err := scanFile(s.db.QueryRowContext(ctx, `SELECT f.*, r.id, r.library_id, r.path, r.online
+	f, err := scanFile(s.db.QueryRowContext(ctx, `SELECT f.*, r.id, r.library_id, r.path, r.binding_generation, `+RootOnlineSQL+`
 		FROM (SELECT `+fileCols+` FROM local_files WHERE id=?) f
-		JOIN local_roots r ON r.id=f.root_id`, fileID),
-		&root.ID, &root.LibraryID, &root.Path, &online)
+		JOIN local_roots r ON r.id=f.root_id`+RootNodeJoinSQL, fileID, s.nodeID),
+		&root.ID, &root.LibraryID, &root.Path, &root.generation, &online)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", Root{}, File{}, ErrNotFound
 	}

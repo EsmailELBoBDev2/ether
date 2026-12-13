@@ -41,7 +41,9 @@ func patchSharedValue(raw, before, after any) any {
 	case map[string]any:
 		stored, _ := raw.(map[string]any)
 		if stored == nil {
-			stored = make(map[string]any)
+			// A setting inherited from defaults has no raw siblings to
+			// merge. Write its full typed value when first setting it.
+			return next
 		}
 		old, _ := before.(map[string]any)
 		for key := range old {

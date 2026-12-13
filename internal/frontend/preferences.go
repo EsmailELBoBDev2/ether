@@ -29,3 +29,11 @@ type VersionedPreferences interface {
 	GetVersioned(context.Context, *core.Viewer, string, string) (json.RawMessage, int64, time.Time, error)
 	PutVersioned(context.Context, *core.Viewer, string, string, json.RawMessage) (int64, time.Time, error)
 }
+
+// PreferenceUpdate receives nil only when the preference does not exist.
+// Returning an error leaves the saved document untouched.
+type PreferenceUpdate func(current json.RawMessage) (json.RawMessage, error)
+
+type UpdatingPreferences interface {
+	Update(context.Context, *core.Viewer, string, string, PreferenceUpdate) error
+}

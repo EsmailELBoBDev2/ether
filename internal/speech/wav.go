@@ -32,8 +32,10 @@ func ExtractWAV(ctx context.Context, ffmpegPath, input string) (path string, cle
 	cleanup = func() { _ = os.Remove(name) }
 	cmd := mediaproc.CommandContext(ctx, mediaproc.EncodeTimeout, ffmpegPath,
 		"-hide_banner", "-loglevel", "error",
+		// Rebase to the media's playback origin and keep that clock in PCM.
+		"-copyts", "-start_at_zero",
 		"-i", input,
-		"-vn", "-ac", "1", "-ar", "16000",
+		"-vn", "-ac", "1", "-af", "aresample=16000:async=1:first_pts=0",
 		"-f", "wav", "-y", name,
 	)
 	out, err := cmd.CombinedOutput()

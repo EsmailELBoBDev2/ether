@@ -95,7 +95,8 @@ func (c Client) Transcribe(ctx context.Context, audio io.Reader, filename, langu
 		return "", err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	const maxResponseBytes = 8 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return "", err
 	}
@@ -116,6 +117,9 @@ func (c Client) Transcribe(ctx context.Context, audio io.Reader, filename, langu
 			msg = resp.Status
 		}
 		return "", fmt.Errorf("speech-to-text: %s", msg)
+	}
+	if len(raw) > maxResponseBytes {
+		return "", fmt.Errorf("speech-to-text response is too large")
 	}
 	return strings.TrimSpace(string(raw)), nil
 }

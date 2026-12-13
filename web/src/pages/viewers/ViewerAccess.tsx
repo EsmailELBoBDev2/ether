@@ -505,12 +505,15 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
                 }
               />
               {parentsGuidePlugin.data ? (
-                <SettingsSection
-                  title={t("Parents Guide playback limits")}
-                  description={t(
-                    "These category ceilings use the installed Parents Guide plugin's cached data. Choosing a Kids preset fills them in and enables the filter; each value remains editable.",
-                  )}
-                >
+                <div className="border-y border-line bg-surface/30">
+                  <div className="border-b border-line px-5 py-4">
+                    <h3 className="font-medium text-fg">{t("Parents Guide playback limits")}</h3>
+                    <p className="mt-1 text-sm text-fg-muted">
+                      {t(
+                        "These category ceilings use the installed Parents Guide plugin's cached data. Choosing a Kids preset fills them in and enables the filter; each value remains editable.",
+                      )}
+                    </p>
+                  </div>
                       {PARENTS_GUIDE_CATEGORIES.map(([category, labelKey]) => (
                         <SettingsRow
                           key={category}
@@ -555,7 +558,7 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
                           />
                         }
                       />
-                </SettingsSection>
+                </div>
               ) : null}
             </SettingsSection>
           ) : null}

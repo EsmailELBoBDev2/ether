@@ -189,42 +189,8 @@ func (s *Service) HandleEvent(ctx context.Context, ev events.Envelope) {
 		s.reportPlayFailure(ctx, p, o)
 		return
 	}
-	if rl.threshold > 1 {
-		n, ok := s.countTowards(key(o.Type, o.Subject.ID), o.At, rl.threshold, rl.window)
-		if !ok {
-			var existing string
-			if err := s.db.QueryRowContext(ctx, `SELECT id FROM problems WHERE type=? AND subject_id=? AND status=? LIMIT 1`, o.Type, o.Subject.ID, StatusOpen).Scan(&existing); err != nil {
-				return
-			}
-		}
-		o.Count = n
-	}
+	o.threshold, o.window = rl.threshold, rl.window
 	s.Report(ctx, o)
-}
-
-// countTowards records one signal and reports whether the threshold is met
-// (always true once the problem is open). The map is bounded.
-func (s *Service) countTowards(k string, at time.Time, threshold int, window time.Duration) (int, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	times := s.pending[k]
-	kept := times[:0]
-	for _, t := range times {
-		if at.Sub(t) < window {
-			kept = append(kept, t)
-		}
-	}
-	kept = append(kept, at)
-	if len(s.pending) >= maxPending {
-		clear(s.pending)
-	}
-	if len(kept) >= threshold {
-		// Once open, every further signal is an occurrence.
-		s.pending[k] = kept[len(kept)-threshold+1:]
-		return len(kept), true
-	}
-	s.pending[k] = kept
-	return 0, false
 }
 
 // Report records one occurrence. It opens a problem, adds to the open one
@@ -258,7 +224,7 @@ func (s *Service) Report(ctx context.Context, o Occurrence) {
 		return
 	}
 	if r == nil {
-		return // This Play already has an occurrence.
+		return // The signal is pending, stale, or already recorded.
 	}
 	if len(o.logLines) == 0 {
 		s.queueSnapshot(snapshotJob{problemID: r.ID, seq: seq, at: o.At, correlate: o.Correlate})
@@ -280,14 +246,19 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 		return false, false, nil, 0, err
 	}
 	defer tx.Rollback()
-	opened, reopened, r, seq, err = s.recordInTx(ctx, tx, o)
-	if err != nil || r == nil {
-		return opened, reopened, r, seq, err
+	k := key(o.Type, o.Subject.ID)
+	state := s.pending[k]
+	opened, reopened, r, seq, err = s.recordInTx(ctx, tx, o, &state)
+	if err == nil && r != nil {
+		err = tx.Commit()
 	}
-	return opened, reopened, r, seq, tx.Commit()
+	if err == nil {
+		s.savePending(k, state)
+	}
+	return
 }
 
-func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence) (opened, reopened bool, r *record, seq int64, err error) {
+func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence, state *pendingSignals) (opened, reopened bool, r *record, seq int64, err error) {
 	if claimed, err := claimAttempt(ctx, tx, o); err != nil || !claimed {
 		return false, false, nil, 0, err
 	}
@@ -319,26 +290,37 @@ func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence) (ope
 	if err != nil {
 		return false, false, nil, 0, err
 	}
+	var pending pendingSignals
+	if state != nil {
+		pending = *state
+	}
+	decision := transition(pending, r, o, time.Time{})
+	if state != nil {
+		*state = decision.pending
+	}
+	if decision.credit == 0 {
+		return false, false, nil, 0, nil
+	}
+	o = decision.newest
 	sp := specFor(o.Type)
 	steps := []TimelineEntry{}
-	count := max(1, o.Count)
 	switch {
-	case r == nil:
+	case decision.create:
 		opened = true
 		r = &record{ID: newID(), Type: o.Type, Subject: o.Subject, Severity: sp.severity, Status: StatusOpen,
 			FirstSeen: o.At, LastSeen: o.At, Facts: map[string]string{}}
-		r.Occurrences = count
+		r.Occurrences = decision.credit
 		if len(o.logLines) > 0 {
 			r.FirstSeen = o.logLines[0].At
 		}
-	case r.Status != StatusOpen:
+	case decision.reopen:
 		reopened = true
-		r.Status, r.ResolvedAt, r.ResolvedBy = StatusOpen, time.Time{}, ""
-		r.Occurrences += max(1, o.Tally)
+		r.Status, r.ResolvedBy = StatusOpen, ""
+		r.Occurrences += decision.credit
 		r.CameBack++
 		steps = append(steps, TimelineEntry{At: o.At, Kind: KindEvent, Text: "It happened again, so Ether reopened this problem"})
 	default:
-		r.Occurrences += max(1, o.Tally)
+		r.Occurrences += decision.credit
 	}
 	if o.At.After(r.LastSeen) {
 		r.LastSeen = o.At
@@ -454,17 +436,27 @@ func (s *Service) recover(ctx context.Context, rc Recovery, at time.Time) {
 	if at.IsZero() {
 		at = s.now()
 	}
-	s.mu.Lock()
-	delete(s.pending, key(rc.Type, rc.SubjectID))
-	s.mu.Unlock()
+	s.recordMu.Lock()
+	r, err := s.recoverSubject(ctx, rc, at)
+	s.recordMu.Unlock()
+	if err != nil {
+		s.log.Debug("problems: recovery failed", "type", rc.Type, "err", err)
+	}
+	s.statusChanged(ctx, r)
+}
+
+func (s *Service) recoverSubject(ctx context.Context, rc Recovery, at time.Time) (*record, error) {
+	k := key(rc.Type, rc.SubjectID)
 	var id string
 	err := s.db.QueryRowContext(ctx, `SELECT id FROM problems WHERE type=? AND subject_id=? AND status=? LIMIT 1`, rc.Type, rc.SubjectID, StatusOpen).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) || err != nil {
-		return
+	if errors.Is(err, sql.ErrNoRows) {
+		s.savePending(k, transition(s.pending[k], nil, Occurrence{}, at).pending)
+		return nil, nil
 	}
-	if err := s.setStatusAt(ctx, id, StatusResolved, "auto", KindRecovery, rc.Text, at); err != nil {
-		s.log.Debug("problems: recovery failed", "id", id, "err", err)
+	if err != nil {
+		return nil, err
 	}
+	return s.changeStatusAt(ctx, id, StatusResolved, "auto", KindRecovery, rc.Text, at, nil)
 }
 
 // Recover resolves an open problem of typ for subjectID (direct sources
@@ -481,34 +473,49 @@ func (s *Service) setStatus(ctx context.Context, id, status, by, text string) er
 	if by == "auto" || by == "quiet" {
 		kind = KindRecovery
 	}
-	return s.setStatusAt(ctx, id, status, by, kind, text, s.now())
+	return s.setStatusAt(ctx, id, status, by, kind, text, s.now(), nil)
 }
 
-func (s *Service) setStatusAt(ctx context.Context, id, status, by, kind, text string, at time.Time) error {
+func (s *Service) setStatusAt(ctx context.Context, id, status, by, kind, text string, at time.Time, match func(*record) bool) error {
+	s.recordMu.Lock()
+	r, err := s.changeStatusAt(ctx, id, status, by, kind, text, at, match)
+	s.recordMu.Unlock()
+	s.statusChanged(ctx, r)
+	return err
+}
+
+func (s *Service) changeStatusAt(ctx context.Context, id, status, by, kind, text string, at time.Time, match func(*record) bool) (*record, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	r, err := s.get(ctx, tx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	was := r.Status
 	if r.Type == TypeViewerRelease && status == StatusResolved && text == "Marked fixed" {
 		text = "Report dismissed"
 	}
 	if was == status {
-		return nil
+		return nil, nil
 	}
-	if by == "auto" && (was != StatusOpen || at.Before(r.LastSeen)) {
-		return nil
+	k := key(r.Type, r.Subject.ID)
+	if by == "auto" {
+		if match != nil && !match(r) {
+			return nil, nil
+		}
+		decision := transition(s.pending[k], r, Occurrence{}, at)
+		if !decision.resolve {
+			s.savePending(k, decision.pending)
+			return nil, nil
+		}
 	}
 	if by == "quiet" && (was != StatusOpen || at.Sub(r.LastSeen) < quietFor(r.Type)) {
-		return nil
+		return nil, nil
 	}
 	r.Status, r.ResolvedBy = status, by
-	r.ResolvedAt = time.Time{}
 	if status != StatusOpen {
 		r.ResolvedAt = at
 	}
@@ -517,26 +524,35 @@ func (s *Service) setStatusAt(ctx context.Context, id, status, by, kind, text st
 		r.LastSeen = at
 	}
 	if err := s.update(ctx, tx, r); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := s.addStep(ctx, tx, r.ID, TimelineEntry{At: at, Kind: kind, Text: text}); err != nil {
-		return err
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return nil, err
 	}
-	if status != StatusOpen {
+	if by == "auto" {
+		s.savePending(k, transition(s.pending[k], r, Occurrence{}, at).pending)
+	}
+	return r, nil
+}
+
+func (s *Service) statusChanged(ctx context.Context, r *record) {
+	if r == nil {
+		return
+	}
+	if r.Status != StatusOpen {
 		s.endFocus(r)
 	}
 	s.refreshBadge(ctx)
 	s.changed()
-	if was == StatusOpen && status == StatusResolved {
+	if r.storedStatus == StatusOpen && r.Status == StatusResolved {
 		s.publish(events.EventSystemProblemResolved, r)
 		if r.Severity != Info {
 			s.notify(ctx, "problem.resolved", r)
 		}
 	}
-	return nil
 }
 
 // Resolve marks a problem fixed by the owner.

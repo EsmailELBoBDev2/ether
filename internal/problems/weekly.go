@@ -28,13 +28,9 @@ func (s *Service) ObserveStart(ctx context.Context, device Ref, viewer *Ref, tit
 	if device.Name == "" {
 		device.Name = "A device"
 	}
-	n, ok := s.countTowards(key(TypePlaybackSlowStart, device.ID), at, 2, SlowStartWindow)
-	if !ok {
-		return
-	}
 	secs := fmt.Sprintf("%d", int(took.Seconds()+0.5))
 	s.Report(ctx, Occurrence{Type: TypePlaybackSlowStart, Subject: Subject{Kind: "device", ID: device.ID, Name: device.Name}, At: at,
-		Device: &device, Viewer: viewer, Title: title, Play: true, Count: n,
+		Device: &device, Viewer: viewer, Title: title, Play: true, threshold: 2, window: SlowStartWindow,
 		Text:   fmt.Sprintf("%s took %s seconds to start %s", device.Name, secs, titleName(title)),
 		Detail: map[string]string{"startSeconds": secs}, Facts: map[string]string{"seconds": secs}})
 }

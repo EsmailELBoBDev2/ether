@@ -237,7 +237,7 @@ type Service struct {
 
 	mu           sync.Mutex
 	mutes        map[string]bool
-	pending      map[string][]time.Time
+	pending      map[string]pendingSignals
 	playFailures map[string]Occurrence
 	focus        map[string]focusState
 
@@ -268,7 +268,7 @@ func New(opts Options) *Service {
 	}
 	s := &Service{
 		opts: opts, db: opts.DB, log: opts.Logger, now: opts.Now,
-		mutes: map[string]bool{}, pending: map[string][]time.Time{}, playFailures: map[string]Occurrence{}, focus: map[string]focusState{},
+		mutes: map[string]bool{}, pending: map[string]pendingSignals{}, playFailures: map[string]Occurrence{}, focus: map[string]focusState{},
 		snapshots: make(chan snapshotJob, 64),
 	}
 	s.badge.Store(&Badge{})

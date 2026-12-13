@@ -187,6 +187,8 @@ type Store interface {
 	// CheckDedupe records/checks logic.dedupe state and reports whether this key passes.
 	CheckDedupe(ctx context.Context, flowID, nodeID, dedupeKey string, at time.Time, cooldown time.Duration, maxPerWindow int) (allowed bool, hits int, err error)
 
+	completeLogicStep(ctx context.Context, step *RunStep, run Run, owner string, mutation logicMutation, finish func(int, bool) (Run, error)) error
+
 	PruneHistory(ctx context.Context, olderThan time.Time, maxRuns int) (int64, error)
 }
 

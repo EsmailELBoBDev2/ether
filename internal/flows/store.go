@@ -1159,6 +1159,13 @@ func (s *SQLStore) CompleteStepAndAdvanceRun(ctx context.Context, step *RunStep,
 	}
 	defer tx.Rollback()
 
+	if err := s.completeStepAndAdvanceRun(ctx, tx, step, run, waiters, owner); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *SQLStore) completeStepAndAdvanceRun(ctx context.Context, tx *sql.Tx, step *RunStep, run Run, waiters []Waiter, owner string) error {
 	if run.UpdatedAt.IsZero() {
 		run.UpdatedAt = s.now().UTC()
 	}
@@ -1234,7 +1241,7 @@ func (s *SQLStore) CompleteStepAndAdvanceRun(ctx context.Context, step *RunStep,
 		}
 	}
 
-	return tx.Commit()
+	return nil
 }
 
 // --- Waiters ---
@@ -1593,20 +1600,79 @@ func (s *SQLStore) CommitOutboxEvent(ctx context.Context, outboxID int64, ackedA
 	return runsCreated, waitersMatched, nil
 }
 
+// logicMutation describes one update to a window or dedupe key.
+type logicMutation struct {
+	key      string
+	at       time.Time
+	duration time.Duration
+	limit    int
+	reset    bool
+}
+
+// completeLogicStep commits the stateful mutation, its branch decision, and
+// the run checkpoint together. finish only builds the step and next run state.
+func (s *SQLStore) completeLogicStep(ctx context.Context, step *RunStep, run Run, owner string, mutation logicMutation, finish func(int, bool) (Run, error)) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var count int
+	var passed bool
+	switch step.NodeKind {
+	case NodeLogicWindow:
+		resetAt := 0
+		if mutation.reset {
+			resetAt = mutation.limit
+		}
+		count, _, err = s.recordWindowEvent(ctx, tx, run.FlowID, step.NodeID, mutation.key, mutation.at, mutation.duration, resetAt)
+		passed = count >= mutation.limit
+	case NodeLogicDedupe:
+		passed, count, err = s.checkDedupe(ctx, tx, run.FlowID, step.NodeID, mutation.key, mutation.at, mutation.duration, mutation.limit)
+	default:
+		return fmt.Errorf("flows: unsupported stateful step %q", step.NodeKind)
+	}
+	if err != nil {
+		return err
+	}
+	next, err := finish(count, passed)
+	if err != nil {
+		return err
+	}
+	if err := s.completeStepAndAdvanceRun(ctx, tx, step, next, nil, owner); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // --- Sliding window counters ---
 
 func (s *SQLStore) RecordWindowEvent(ctx context.Context, flowID, nodeID, groupKey string, at time.Time, window time.Duration, resetAt int) (count int, reached bool, err error) {
-	if at.IsZero() {
-		at = s.now().UTC()
-	}
-	atMS := timeToMS(at)
-	cutoffMS := timeToMS(at.UTC().Add(-window))
-
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, false, err
 	}
 	defer tx.Rollback()
+	count, reached, err = s.recordWindowEvent(ctx, tx, flowID, nodeID, groupKey, at, window, resetAt)
+	if err != nil {
+		return 0, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, false, err
+	}
+	return count, reached, nil
+}
+
+func (s *SQLStore) recordWindowEvent(ctx context.Context, tx *sql.Tx, flowID, nodeID, groupKey string, at time.Time, window time.Duration, resetAt int) (count int, reached bool, err error) {
+	if at.IsZero() {
+		at = s.now().UTC()
+	}
+	atMS := timeToMS(at)
+	cutoffMS := timeToMS(at.UTC().Add(-window))
+	if err := store.LockKey(ctx, s.dialect, tx, "flow-window:"+flowID+"\x00"+nodeID+"\x00"+groupKey); err != nil {
+		return 0, false, err
+	}
 
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM flows_counters WHERE flow_id=? AND node_id=? AND group_key=? AND at_ms < ?`,
@@ -1637,15 +1703,28 @@ func (s *SQLStore) RecordWindowEvent(ctx context.Context, flowID, nodeID, groupK
 		}
 	}
 
-	if err := tx.Commit(); err != nil {
-		return 0, false, err
-	}
 	return count, reached, nil
 }
 
 // --- Dedupe / throttle ---
 
 func (s *SQLStore) CheckDedupe(ctx context.Context, flowID, nodeID, dedupeKey string, at time.Time, cooldown time.Duration, maxPerWindow int) (allowed bool, hits int, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, 0, err
+	}
+	defer tx.Rollback()
+	allowed, hits, err = s.checkDedupe(ctx, tx, flowID, nodeID, dedupeKey, at, cooldown, maxPerWindow)
+	if err != nil {
+		return false, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, 0, err
+	}
+	return allowed, hits, nil
+}
+
+func (s *SQLStore) checkDedupe(ctx context.Context, tx *sql.Tx, flowID, nodeID, dedupeKey string, at time.Time, cooldown time.Duration, maxPerWindow int) (allowed bool, hits int, err error) {
 	if at.IsZero() {
 		at = s.now().UTC()
 	}
@@ -1654,12 +1733,9 @@ func (s *SQLStore) CheckDedupe(ctx context.Context, flowID, nodeID, dedupeKey st
 	}
 	atMS := timeToMS(at)
 	expiresMS := timeToMS(at.UTC().Add(cooldown))
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
+	if err := store.LockKey(ctx, s.dialect, tx, "flow-dedupe:"+flowID+"\x00"+nodeID+"\x00"+dedupeKey); err != nil {
 		return false, 0, err
 	}
-	defer tx.Rollback()
 
 	var curHits int
 	var curExpiresMS int64
@@ -1690,9 +1766,6 @@ func (s *SQLStore) CheckDedupe(ctx context.Context, flowID, nodeID, dedupeKey st
 		)
 	}
 	if err != nil {
-		return false, 0, err
-	}
-	if err := tx.Commit(); err != nil {
 		return false, 0, err
 	}
 	return allowed, hits, nil

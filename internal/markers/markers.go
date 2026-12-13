@@ -310,43 +310,31 @@ func valid(m Marker, d time.Duration) bool {
 	return (m.Type == "intro" || m.Type == "credits" || m.Type == "recap" || m.Type == "preview") && m.StartMS >= 0 && m.EndMS > m.StartMS && m.EndMS <= d.Milliseconds()
 }
 
-// chapterSlack is how far a chapter may end past the media duration and
-// still be read as ending at it: container durations and the last
-// chapter's end are probed separately and routinely disagree by a few
-// milliseconds.
-const chapterSlack = 2 * time.Second
-
-// chapterEnd is a chapter's end, snapped to the duration when it overruns
-// it by no more than chapterSlack.
-func chapterEnd(c core.Chapter, d time.Duration) time.Duration {
-	if d > 0 && c.End > d && c.End-d <= chapterSlack {
-		return d
-	}
-	return c.End
+// FromChapters returns the chapter-only skip timeline when no marker
+// service is available.
+func FromChapters(info core.MediaInfo) []Marker {
+	return ApplyStingers(chapterMarkers(info), StingersFromChapters(info), info.Duration)
 }
 
-// FromChapters uses explicit chapter labels only; generic Chapter 01 is not evidence.
-func FromChapters(info core.MediaInfo) []Marker {
+// chapterMarkers collects explicit chapter ranges for source selection.
+func chapterMarkers(info core.MediaInfo) []Marker {
 	var out []Marker
-	for _, c := range info.Chapters {
-		c.End = chapterEnd(c, info.Duration)
-		label := strings.ToLower(strings.TrimSpace(c.Title))
-		kind := ""
-		switch label {
-		case "intro", "opening", "opening credits", "opening titles":
-			kind = "intro"
-		case "credits", "end credits", "closing credits", "ending":
-			kind = "credits"
-		case "recap", "previously on":
-			kind = "recap"
+	for _, chapter := range info.Chapters {
+		c, ok := chapter.OnTimeline(info.Duration)
+		if !ok {
+			continue
 		}
-		m := Marker{Type: kind, StartMS: c.Start.Milliseconds(), EndMS: c.End.Milliseconds(), Final: kind == "credits" && c.End >= info.Duration-time.Second, Source: "chapter"}
+		m := Marker{
+			Type: chapterKind(c.Title), StartMS: c.Start.Milliseconds(),
+			EndMS: c.End.Milliseconds(), Source: "chapter",
+		}
 		if valid(m, info.Duration) {
 			out = append(out, m)
 		}
 	}
 	return out
 }
+
 func (s *Service) cached(ctx context.Context, key core.RatingKey, d time.Duration) ([]Marker, bool, error) {
 	if s.o.DB == nil {
 		return nil, false, nil
@@ -403,7 +391,7 @@ func (s *Service) CachedMarkers(ctx context.Context, key core.RatingKey, info co
 	if info.UnmappedEpisodeTimeline || info.Estimated || info.Duration <= 0 {
 		return nil, nil
 	}
-	out := FromChapters(info)
+	out := chapterMarkers(info)
 	var cached []Marker
 	var err error
 	if enabled, _, _, _ := s.lookup(); enabled {
@@ -444,7 +432,7 @@ func (s *Service) rawMarkers(ctx context.Context, key core.RatingKey, info core.
 	if info.Estimated {
 		return nil, nil
 	}
-	out := FromChapters(info)
+	out := chapterMarkers(info)
 	enabled, apiKey, _, _ := s.lookup()
 	if !enabled || info.Duration <= 0 || (key.Kind() != core.KindEpisode && key.Kind() != core.KindMovie) {
 		return s.mergeSources(ctx, key, info.Duration, out, nil), nil

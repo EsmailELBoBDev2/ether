@@ -102,6 +102,31 @@ function CandidateGuessCard({
   );
 }
 
+function folderScanLabel(root: LocalFolderRoot): string {
+  const progress = root.progress;
+  if (progress?.phase === "walking") return t("Looking for files…");
+  if (progress?.phase === "matching" || progress?.phase === "probing") {
+    if (progress.total > 0) {
+      const counts = {
+        done: formatNumber(progress.done, 0),
+        total: formatNumber(progress.total, 0),
+      };
+      return progress.phase === "matching"
+        ? t("Matching titles · {done} / {total} folders", counts)
+        : t("Checking file details · {done} / {total}", counts);
+    }
+    return progress.phase === "matching" ? t("Matching titles…") : t("Checking file details…");
+  }
+  const finished = parseTime(root.lastScanFinished);
+  const started = parseTime(root.lastScanStarted);
+  // Older responses only have timestamps. A current response explicitly
+  // reports idle when a job ends, even if it was interrupted.
+  if (root.progress === undefined && started && (!finished || started > finished)) {
+    return t("Scanning…");
+  }
+  return finished ? t("Last scan {time}", { time: relativeTime(finished) }) : t("Not scanned yet");
+}
+
 /** Primary tab of a Local folders library: its folders as one list. */
 export function LocalFoldersTab({
   libraryId,
@@ -185,13 +210,6 @@ export function LocalFoldersTab({
           >
             {roots.map((root) => {
               const rowBusy = busyId === root.id;
-              const finished = parseTime(root.lastScanFinished);
-              const started = parseTime(root.lastScanStarted);
-              const scanLabel = finished
-                ? t("Last scan {time}", { time: relativeTime(finished) })
-                : started
-                  ? t("Scanning…")
-                  : t("Not scanned yet");
               return (
                 <li
                   key={root.id}
@@ -216,7 +234,9 @@ export function LocalFoldersTab({
                       </p>
                     ) : null}
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
-                      <span>{scanLabel}</span>
+                      <span className={root.progress ? "font-medium text-fg" : ""}>
+                        {folderScanLabel(root)}
+                      </span>
                       <span aria-hidden>·</span>
                       <span>
                         {tn(root.fileCount, "{count} file", "{count} files", {

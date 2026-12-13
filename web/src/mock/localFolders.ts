@@ -445,8 +445,24 @@ export function createLocalFoldersMock(deps: LocalFoldersMockDeps) {
         if (seg[3] === "rescan") {
           const ts = new Date().toISOString();
           root.lastScanStarted = ts;
-          if (root.online) root.lastScanFinished = ts;
           root.updatedAt = ts;
+          if (root.online) {
+            root.progress = { phase: "walking", done: 0, total: 0 };
+            window.setTimeout(() => {
+              if (root.lastScanStarted === ts) {
+                root.progress = { phase: "matching", done: 32, total: 84 };
+              }
+            }, 1500);
+            window.setTimeout(() => {
+              if (root.lastScanStarted === ts) {
+                root.lastScanFinished = new Date().toISOString();
+                root.progress = { phase: "probing", done: 382, total: 740 };
+              }
+            }, 3000);
+            window.setTimeout(() => {
+              if (root.lastScanStarted === ts) root.progress = null;
+            }, 30_000);
+          }
           return json({ scanning: true });
         }
       }

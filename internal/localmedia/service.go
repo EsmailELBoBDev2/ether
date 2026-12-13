@@ -447,24 +447,27 @@ func (s *Service) MarkScanStarted(ctx context.Context, rootID int64) error {
 
 // MarkScanFinished ends a full-root scan: it first confirms removals for
 // files struck before this scan that did not reappear (ConfirmMissing),
-// then stamps the finish (if still online and uninterrupted) and refreshes
-// counts.
+// refreshes counts, then stamps the finish if still online and uninterrupted.
 func (s *Service) MarkScanFinished(ctx context.Context, rootID int64) error {
-	return s.markScanFinished(ctx, rootID, nil)
+	return s.markScanFinished(ctx, rootID, "", nil)
 }
 
-func (s *Service) markScanFinished(ctx context.Context, rootID int64, pending map[string]bool) error {
-	if _, err := s.confirmMissing(ctx, rootID, "", pending); err != nil {
+func (s *Service) markScanFinished(ctx context.Context, rootID int64, dirRel string, pending map[string]bool) error {
+	removed, err := s.confirmMissing(ctx, rootID, dirRel, pending)
+	if err != nil {
 		return err
+	}
+	if removed == 0 {
+		if err := s.refreshCounts(ctx, rootID); err != nil {
+			return err
+		}
 	}
 	now := s.now().Unix()
-	if _, err := s.db.ExecContext(ctx, `UPDATE local_roots
+	_, err = s.db.ExecContext(ctx, `UPDATE local_roots
 		SET last_scan_finished=?, updated_at=?
 		WHERE id=? AND online<>0 AND scan_interrupted=0`,
-		now, now, rootID); err != nil {
-		return err
-	}
-	return s.refreshCounts(ctx, rootID)
+		now, now, rootID)
+	return err
 }
 
 // refreshCounts recomputes a root's health counts from indexed reads. It

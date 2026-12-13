@@ -216,6 +216,14 @@ type Root struct {
 	UpdatedAt          time.Time      `json:"updatedAt"`
 }
 
+// ScanProgress is a snapshot of an active root job. Matching counts
+// folders processed; probing counts files checked.
+type ScanProgress struct {
+	Phase string `json:"phase"`
+	Done  int    `json:"done"`
+	Total int    `json:"total"`
+}
+
 // File is one stored file row.
 type File struct {
 	ID           int64

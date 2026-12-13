@@ -3,11 +3,13 @@
 package episodeorder
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -412,9 +414,9 @@ type position struct {
 	name            string
 }
 type layout struct {
-	positions map[core.RatingKey]position
-	seasons   []core.Title
-	episodes  []core.Title
+	positions  map[core.RatingKey]position
+	seasons    []core.Title
+	preference Preference
 }
 
 func userID(u *core.User) int64 {
@@ -451,10 +453,10 @@ func (s *Service) overlayShow(ctx context.Context, key core.RatingKey) (*core.Ti
 	})
 }
 func (s *Service) layout(ctx context.Context, u *core.User, k core.RatingKey) (*layout, error) {
-	l, _, err := s.layoutWithPref(ctx, u, k)
+	l, _, err := s.layoutWithPref(ctx, u, k, nil)
 	return l, err
 }
-func (s *Service) layoutWithPref(ctx context.Context, u *core.User, k core.RatingKey) (*layout, Preference, error) {
+func (s *Service) layoutWithPref(ctx context.Context, u *core.User, k core.RatingKey, loadEpisodes func() ([]core.Title, error)) (*layout, Preference, error) {
 	if k.Allocated() || !s.groupsConfigured() {
 		return nil, Preference{Specials: "last"}, nil
 	}
@@ -472,7 +474,7 @@ func (s *Service) layoutWithPref(ctx context.Context, u *core.User, k core.Ratin
 		if err != nil || st == nil || !allowsViewerOrder(*st) {
 			return nil, Preference{}, err
 		}
-		return cached.value, Preference{}, nil
+		return cached.value, cached.value.preference, nil
 	}
 	p, e := s.Preference(ctx, userID(u), show)
 	if e != nil {
@@ -492,11 +494,14 @@ func (s *Service) layoutWithPref(ctx context.Context, u *core.User, k core.Ratin
 	if e != nil {
 		return nil, p, e
 	}
-	eps, e := s.catalog.Grandchildren(ctx, show)
+	if loadEpisodes == nil {
+		loadEpisodes = s.episodeLoader(ctx, show)
+	}
+	eps, e := loadEpisodes()
 	if e != nil {
 		return nil, p, e
 	}
-	out := &layout{positions: map[core.RatingKey]position{}}
+	out := &layout{positions: map[core.RatingKey]position{}, preference: p}
 	byKey := map[core.RatingKey]core.Title{}
 	for _, ep := range eps {
 		byKey[ep.Key] = ep
@@ -518,7 +523,6 @@ func (s *Service) layoutWithPref(ctx context.Context, u *core.User, k core.Ratin
 			added = st.DateAdded(now)
 		}
 		out.seasons = append(out.seasons, core.Title{Key: core.SeasonKey(show.TMDB(), n), Type: core.TypeSeason, ParentKey: show, ShowKey: show, ShowIDs: st.IDs, ShowTitle: st.Title, Title: name, SeasonTitle: name, Season: n, ChildCount: len(kids), LeafCount: len(kids), PosterPath: st.PosterPath, BackdropPath: st.BackdropPath, ContentRating: st.ContentRating, AddedAt: added})
-		out.episodes = append(out.episodes, kids...)
 	}
 	for i, group := range groups {
 		ordered := append([]tmdb.OrderedEpisode(nil), group.Episodes...)
@@ -566,7 +570,6 @@ func (s *Service) layoutWithPref(ctx context.Context, u *core.User, k core.Ratin
 		if p.Specials == "first" {
 			last := out.seasons[len(out.seasons)-1]
 			out.seasons = append([]core.Title{last}, out.seasons[:len(out.seasons)-1]...)
-			out.episodes = append(specials, out.episodes[:len(out.episodes)-len(specials)]...)
 		}
 	}
 	s.mu.Lock()
@@ -631,32 +634,47 @@ func (s *Service) CachedVirtualSeason(ctx context.Context, u *core.User, k core.
 	}
 	return nil, core.ErrNotFound
 }
+
+// The cold layout and its caller can share one read. A warm layout only
+// supplies coordinates and season summaries, never cached episode titles.
+func (s *Service) episodeLoader(ctx context.Context, show core.RatingKey) func() ([]core.Title, error) {
+	return sync.OnceValues(func() ([]core.Title, error) {
+		return s.catalog.Grandchildren(ctx, show)
+	})
+}
+
 func (s *Service) Children(ctx context.Context, u *core.User, k core.RatingKey) ([]core.Title, error) {
 	if k.Kind() != core.KindShow && k.Kind() != core.KindSeason {
 		return s.catalog.Children(ctx, k)
 	}
-	l, pref, e := s.layoutWithPref(ctx, u, k)
-	if e != nil || l == nil {
-		if e != nil {
-			return nil, e
-		}
+	load := s.episodeLoader(ctx, showKey(k))
+	l, pref, err := s.layoutWithPref(ctx, u, k, load)
+	if err != nil {
+		return nil, err
+	}
+	if l == nil {
 		return s.canonicalChildren(ctx, k, pref)
 	}
 	if k.Kind() == core.KindShow {
-		return l.seasons, nil
+		return slices.Clone(l.seasons), nil
 	}
-	var out []core.Title
-	for _, ep := range l.episodes {
-		if l.positions[ep.Key].season == k.Season() {
-			out = append(out, ep)
+	items, err := load()
+	if err != nil {
+		return nil, err
+	}
+	var children []core.Title
+	for _, ep := range items {
+		if pos, ok := l.positions[ep.Key]; ok && pos.season == k.Season() {
+			children = append(children, ep)
 		}
 	}
-	return out, nil
+	return orderTitles(pref, children, l.positions), nil
 }
+
 func (s *Service) canonicalChildren(ctx context.Context, k core.RatingKey, p Preference) ([]core.Title, error) {
-	items, e := s.catalog.Children(ctx, k)
-	if e != nil {
-		return nil, e
+	items, err := s.catalog.Children(ctx, k)
+	if err != nil {
+		return nil, err
 	}
 	if k.Allocated() || (len(items) > 0 && !allowsViewerOrder(items[0])) {
 		return items, nil
@@ -665,72 +683,74 @@ func (s *Service) canonicalChildren(ctx context.Context, k core.RatingKey, p Pre
 		return nil, nil
 	}
 	if k.Kind() == core.KindShow {
-		var special, normal []core.Title
-		for _, t := range items {
-			if t.Season == 0 {
-				special = append(special, t)
-			} else {
-				normal = append(normal, t)
-			}
-		}
-		if p.Specials == "hidden" {
-			return normal, nil
-		}
-		if p.Specials == "first" {
-			return append(special, normal...), nil
-		}
-		return append(normal, special...), nil
+		return orderTitles(p, items, nil), nil
 	}
 	return items, nil
 }
-func (s *Service) Grandchildren(ctx context.Context, u *core.User, k core.RatingKey) ([]core.Title, error) {
-	l, pref, e := s.layoutWithPref(ctx, u, k)
-	if e != nil {
-		return nil, e
-	}
-	if l != nil {
-		return l.episodes, nil
-	}
-	items, e := s.catalog.Grandchildren(ctx, k)
-	if e != nil {
-		return nil, e
-	}
-	return orderUngroupedEpisodes(pref, items), nil
-}
 
-// OrderStoredGrandchildren presents an already loaded canonical episode set.
-// It lets batched browse reads preserve Specials preferences without loading
-// every show's full catalogue metadata again.
-func (s *Service) OrderStoredGrandchildren(ctx context.Context, u *core.User, k core.RatingKey, items []core.Title) ([]core.Title, error) {
-	l, pref, err := s.layoutWithPref(ctx, u, k)
+func (s *Service) Grandchildren(ctx context.Context, u *core.User, k core.RatingKey) ([]core.Title, error) {
+	load := s.episodeLoader(ctx, showKey(k))
+	l, pref, err := s.layoutWithPref(ctx, u, k, load)
 	if err != nil {
 		return nil, err
 	}
-	if l != nil {
-		return l.episodes, nil
+	if l == nil && k.Kind() != core.KindShow {
+		load = s.episodeLoader(ctx, k)
 	}
-	return orderUngroupedEpisodes(pref, items), nil
+	items, err := load()
+	if err != nil {
+		return nil, err
+	}
+	return orderTitles(pref, items, l.episodePositions()), nil
 }
 
-func orderUngroupedEpisodes(p Preference, items []core.Title) []core.Title {
-	if len(items) > 0 && !allowsViewerOrder(items[0]) {
-		return items
+// OrderStoredGrandchildren presents only the canonical episodes supplied by the caller.
+func (s *Service) OrderStoredGrandchildren(ctx context.Context, u *core.User, k core.RatingKey, items []core.Title) ([]core.Title, error) {
+	l, pref, err := s.layoutWithPref(ctx, u, k, nil)
+	if err != nil {
+		return nil, err
 	}
-	var special, normal []core.Title
-	for _, t := range items {
-		if t.Season == 0 {
-			special = append(special, t)
-		} else {
-			normal = append(normal, t)
-		}
+	return orderTitles(pref, items, l.episodePositions()), nil
+}
+
+func (l *layout) episodePositions() map[core.RatingKey]position {
+	if l == nil {
+		return nil
+	}
+	return l.positions
+}
+
+// orderTitles preserves the source order for tied or unpositioned titles.
+// Grouped specials retain their group placement unless hidden.
+func orderTitles(p Preference, items []core.Title, positions map[core.RatingKey]position) []core.Title {
+	out := slices.Clone(items)
+	if len(items) == 0 || !allowsViewerOrder(items[0]) {
+		return out
 	}
 	if p.Specials == "hidden" {
-		return normal
+		out = slices.DeleteFunc(out, func(t core.Title) bool { return t.Season == 0 })
 	}
-	if p.Specials == "first" {
-		return append(special, normal...)
+	rank := func(t core.Title) (int, int) {
+		if pos, ok := positions[t.Key]; ok && pos.season != 0 {
+			return pos.season, pos.episode
+		}
+		if t.Season == 0 {
+			if p.Specials == "first" {
+				return -1, 0
+			}
+			return remainder + 1, 0
+		}
+		return remainder, 0
 	}
-	return append(normal, special...)
+	slices.SortStableFunc(out, func(a, b core.Title) int {
+		aSeason, aEpisode := rank(a)
+		bSeason, bEpisode := rank(b)
+		if aSeason != bSeason {
+			return cmp.Compare(aSeason, bSeason)
+		}
+		return cmp.Compare(aEpisode, bEpisode)
+	})
+	return out
 }
 
 // Position returns only presentation fields, leaving the catalogue title intact.

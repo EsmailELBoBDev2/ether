@@ -96,14 +96,19 @@ func openContainer(ctx context.Context, c core.ContainerRef, declaredMIME string
 			closeAll()
 			return nil, err
 		}
-		solid, err := archive.Inspect7zMember(ctx, vols, record.matches, maxArchiveDictBytes, effectiveMemberMaxBytes(maxBytes, deps))
+		solid, err := inspectSolidMember(ctx, vols, record, maxBytes, deps)
 		if err != nil {
 			closeAll()
-			return nil, wrapExtractErr(err)
+			return nil, err
 		}
 		if solid {
 			closeAll()
-			return openSolidContainer(ctx, c, declaredMIME, maxBytes, digests, deps)
+			staged, pins, err := cacheSolidContainer(ctx, c, deps)
+			if err != nil {
+				return nil, err
+			}
+			defer closeArchiveVolumes(pins)
+			return openContainer(ctx, staged, declaredMIME, maxBytes, digests, deps)
 		}
 	}
 	return openResolvedMember(ctx, rawVols, vols, closers, record, origin, declaredMIME, maxBytes, digests, deps)
@@ -210,6 +215,23 @@ func ExtractMember(
 	if !record.matches(nonDirIdx, selected) || live.Method != selected.Method {
 		return nil, fmt.Errorf("archive member changed: %w", archive.ErrCorrupt)
 	}
+	if format == archive.Format7z && !live.Encrypted && !origin.immutable && deps.Cache != nil {
+		if err := checkMemberSize(live, maxBytes, expectedDigests{}); err != nil {
+			return nil, err
+		}
+		solid, err := inspectSolidMember(ctx, vols, record, maxBytes, deps)
+		if err != nil {
+			return nil, err
+		}
+		if solid {
+			staged, pins, err := cacheSolidContainer(ctx, c, deps)
+			if err != nil {
+				return nil, err
+			}
+			defer closeArchiveVolumes(pins)
+			return ExtractMember(ctx, staged, format, selected, nonDirIdx, declaredMIME, maxBytes, deps)
+		}
+	}
 	return extractResolvedMember(ctx, vols, origin, record, declaredMIME, maxBytes, expectedDigests{}, deps)
 }
 
@@ -281,9 +303,9 @@ func extractResolvedMember(
 	if selected.Encrypted || deps.Cache == nil {
 		return nil, fmt.Errorf("%w: cannot extract archive member %q", ErrMemberUndecodable, selected.Name)
 	}
-	limit := effectiveMemberMaxBytes(maxBytes, deps)
-	if limit > 0 && selected.Size > limit {
-		return nil, fmt.Errorf("%w: member %q unpacked size %d exceeds limit %d", ErrSizeLimitExceeded, selected.Name, selected.Size, limit)
+	limit, err := memberExtractionLimit(selected, maxBytes, deps)
+	if err != nil {
+		return nil, err
 	}
 
 	key := record.cacheKey(origin, deps.ItemIndex, digests)
@@ -308,7 +330,6 @@ func extractResolvedMember(
 		return ref, err
 	}
 	var ref blobcache.Ref
-	var err error
 	if key == "" {
 		ref, err = write(ctx)
 	} else {
@@ -318,6 +339,23 @@ func extractResolvedMember(
 		return nil, err
 	}
 	return finalizeExtractedMember(ref, selected.Name, selected.Size, declaredMIME, deps)
+}
+
+func memberExtractionLimit(m archive.Member, maxBytes int64, deps Deps) (int64, error) {
+	limit := effectiveMemberMaxBytes(maxBytes, deps)
+	if limit > 0 && m.Size > limit {
+		return 0, fmt.Errorf("%w: member %q unpacked size %d exceeds limit %d", ErrSizeLimitExceeded, m.Name, m.Size, limit)
+	}
+	return limit, nil
+}
+
+func inspectSolidMember(ctx context.Context, vols []archive.Volume, record extractionRecord, maxBytes int64, deps Deps) (bool, error) {
+	limit, err := memberExtractionLimit(record.member, maxBytes, deps)
+	if err != nil {
+		return false, err
+	}
+	solid, err := archive.Inspect7zMember(ctx, vols, record.matches, maxArchiveDictBytes, limit)
+	return solid, wrapExtractErr(err)
 }
 
 func (r extractionRecord) open(ctx context.Context, vols []archive.Volume, limit int64) (io.ReadCloser, error) {
@@ -376,25 +414,25 @@ func openContainerVolumes(ctx context.Context, refs []core.VolumeRef, deps Deps)
 	return vols, closers, origin, nil
 }
 
-// Solid remote 7z needs local volumes. Download fresh copies and run selection
-// on those snapshots, since the remote directory may have changed.
-func openSolidContainer(ctx context.Context, c core.ContainerRef, declaredMIME string, maxBytes int64, digests expectedDigests, deps Deps) (ByteSource, error) {
+// Solid remote 7z needs local volumes. Download fresh copies so callers can
+// run selection against the immutable snapshots they will decode.
+func cacheSolidContainer(ctx context.Context, c core.ContainerRef, deps Deps) (core.ContainerRef, []io.Closer, error) {
 	refs := append([]core.VolumeRef(nil), c.Volumes...)
 	var pins []io.Closer
-	defer func() { closeArchiveVolumes(pins) }()
 	for i, ref := range refs {
 		if strings.TrimSpace(ref.BlobRef) != "" {
 			continue
 		}
 		src, blobRef, err := cacheSolidVolume(ctx, ref, deps)
 		if err != nil {
-			return nil, fmt.Errorf("kindstream: cache solid 7z volume %d: %w", i, err)
+			closeArchiveVolumes(pins)
+			return core.ContainerRef{}, nil, fmt.Errorf("kindstream: cache solid 7z volume %d: %w", i, err)
 		}
 		pins = append(pins, src)
 		refs[i] = core.VolumeRef{BlobRef: string(blobRef), Size: src.Size()}
 	}
 	c.Volumes = refs
-	return openContainer(ctx, c, declaredMIME, maxBytes, digests, deps)
+	return c, pins, nil
 }
 
 func readMemberHead(r io.ReaderAt, size int64) ([]byte, error) {

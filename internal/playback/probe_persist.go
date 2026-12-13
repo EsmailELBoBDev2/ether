@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
@@ -348,22 +349,63 @@ func (m *Manager) CachedVariantInfo(ctx context.Context, userID int64, key core.
 type viewerProbeSelection struct {
 	ScopedID string `json:"scope"`
 	Content  string `json:"content,omitempty"`
+	PathHash string `json:"pathHash,omitempty"`
+	Size     int64  `json:"size,omitempty"`
 }
 
 func selectedViewerProbe(rel core.Release) viewerProbeSelection {
+	rel.InfoHash = rel.TorrentInfoHash()
 	sel := viewerProbeSelection{ScopedID: rel.ScopedContentID(rel.ID)}
-	if hash := rel.TorrentInfoHash(); hash != "" {
-		sel.Content = "bt:" + hash
+	if rel.InfoHash != "" {
+		sel.Content = "bt:" + rel.InfoHash
 	} else if key := vault.KeyOf(rel); key != "" {
 		sel.Content = string(key)
 	} else {
 		sel.Content = rel.ContentID
 	}
+	// A metainfo file entry carries an exact selected size. Release.Size
+	// can describe the entire pack or be an indexer's estimate.
+	if rel.Target != nil && rel.Target.FileIndex != nil {
+		i := *rel.Target.FileIndex
+		if i >= 0 && i < len(rel.TorrentFiles) {
+			file := rel.TorrentFiles[i]
+			if file.Index == i && !file.SizeApproximate {
+				sel.Size = file.Size
+				sel.PathHash = probePathHash(file.Path)
+			}
+		}
+	}
 	return sel
 }
 
+func openedViewerProbe(rel core.Release, payload []byte, size int64) viewerProbeSelection {
+	sel := selectedViewerProbe(rel)
+	if p, err := debrid.DecodePayload(payload); err == nil && !p.IsDirect() {
+		// The descriptor identifies what actually opened. It can provide the
+		// torrent hash and scope even when the release record was incomplete.
+		rel.InfoHash = p.InfoHash
+		if !rel.HasFileOrEpisodeScope() && p.Target != nil {
+			rel.Target = p.Target
+		}
+		sel = selectedViewerProbe(rel)
+		sel.PathHash = probePathHash(p.Path)
+	}
+	sel.Size = size
+	return sel
+}
+
+func probePathHash(path string) string {
+	path = strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(path), "\\", "/"), "/")
+	if path == "" {
+		return ""
+	}
+	return nzbHash([]byte(path))
+}
+
 func (want viewerProbeSelection) matches(stored viewerProbeSelection) bool {
-	return want.ScopedID == stored.ScopedID && (want.Content == "" || want.Content == stored.Content)
+	return want.ScopedID == stored.ScopedID && (want.Content == "" || want.Content == stored.Content) &&
+		(want.PathHash == "" || stored.PathHash == "" || want.PathHash == stored.PathHash) &&
+		(want.Size <= 0 || stored.Size <= 0 || want.Size == stored.Size)
 }
 
 type viewerProbe struct {
@@ -424,7 +466,7 @@ func (m *Manager) cachedVariantProbes(ctx context.Context, userID int64, key cor
 			if facts, ok := persistedProbeFacts(record.Info); ok {
 				// Older rows can still serve bare offers. They carry no proof
 				// of a selected file, episode, or known content binding.
-				selection := viewerProbeSelection{ScopedID: relID}
+				selection := viewerProbeSelection{ScopedID: relID, Size: facts.Size}
 				if record.Selection != nil {
 					selection = *record.Selection
 				}

@@ -619,7 +619,7 @@ func (s *resumeStore) storeLiveLocked(rec resumeRecord, nzb []byte, probe ...*pr
 	prev, hasPrev := s.live[k]
 	if len(probe) > 0 && probe[0] != nil {
 		pc = probe[0]
-		selection = selectedViewerProbe(rec.release)
+		selection = openedViewerProbe(rec.release, nzb, pc.info.Size)
 		if len(pc.points) == 0 && hasPrev && prev.releaseID == rec.release.ID && prev.probe != nil && len(prev.probe.points) > 0 {
 			cp := cloneProbeCache(pc)
 			cp.points = append([]IndexPoint(nil), prev.probe.points...)

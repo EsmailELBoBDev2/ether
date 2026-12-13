@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
@@ -14,6 +15,34 @@ import (
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+const ArrPendingSource = "import:arr-pending"
+const arrRetryLifetime = 24 * time.Hour
+
+func init() {
+	store.RegisterAfter("vault_arr_retention", "vault")
+	store.Register("vault_arr_retention", 1, `
+CREATE INDEX vault_arr_pending_expiry ON vault_releases(last_used,key)
+ WHERE source='import:arr-pending' AND dead=0 AND owner_match=0;
+`)
+}
+
+// RetainArrStream promotes the payload in the transaction that publishes its
+// immutable stream descriptor. Retention survives removal of the history row.
+func RetainArrStream(ctx context.Context, tx *sql.Tx, k Key) error {
+	res, err := tx.ExecContext(ctx, `UPDATE vault_releases
+ SET source=CASE WHEN source='import:arr-pending' THEN 'import:arr' ELSE source END
+ WHERE key=? AND dead=0`, k)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return ErrNotFound
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key)
+ VALUES('import:arr',?,?) ON CONFLICT(indexer_id,release_id) DO UPDATE SET key=excluded.key`, string(k), k)
+	return err
+}
 
 func recordKey(r *Record) Key {
 	if r.Torrent != nil {
@@ -330,11 +359,17 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 					return e
 				}
 			}
-			if r.Kind == KindUsenet && p.Release.IndexerID != LegacyAliasIndexer && p.Release.IndexerID != IndexerID && p.Release.IndexerID != "import:arr" {
+			if r.Kind == KindUsenet && p.Release.IndexerID != LegacyAliasIndexer && p.Release.IndexerID != IndexerID && p.Release.IndexerID != "import:arr" && p.Release.IndexerID != ArrPendingSource {
 				_, e = tx.ExecContext(ctx, `UPDATE vault_releases SET cache_id=? WHERE key=? AND cache_id=''`, cacheID, k)
 				if e != nil {
 					return e
 				}
+			}
+		}
+		if p.Source == ArrPendingSource {
+			if _, err := tx.ExecContext(ctx, `UPDATE vault_releases SET last_used=?
+ WHERE key=? AND source='import:arr-pending'`, v.Now().Unix(), k); err != nil {
+				return err
 			}
 		}
 		cap := v.cap.Load()
@@ -405,34 +440,11 @@ func (v *library) evictAtCap(ctx context.Context, tx *sql.Tx, limit int64, keep 
 		return nil
 	}
 
-	ids := []string{}
-	for _, k := range keep {
-		if k != "" {
-			ids = append(ids, string(k))
-		}
-	}
-	v.holdsMu.Lock()
-	for id := range v.holds {
-		ids = append(ids, id)
-	}
-	v.holdsMu.Unlock()
-	if v.PinnedReleases != nil {
-		pins, err := v.PinnedReleases(ctx, tx)
-		if err != nil {
-			return err
-		}
-		for _, pin := range pins {
-			ids = append(ids, releaseHoldIDs(pin)...)
-		}
-	}
-	pinned, err := json.Marshal(ids)
+	pinned, err := v.retainedIDs(ctx, tx, keep...)
 	if err != nil {
 		return err
 	}
-	pinRows := `SELECT value FROM json_each(?)`
-	if store.DialectOf(v.DB) == store.Postgres {
-		pinRows = `SELECT jsonb_array_elements_text(CAST(? AS jsonb))`
-	}
+	pinRows := v.retainedIDRows()
 	_, e := tx.ExecContext(ctx, `
 		WITH pin_ids(id) AS (`+pinRows+`),
 		protected(key) AS (
@@ -453,6 +465,65 @@ func (v *library) evictAtCap(ctx context.Context, tx *sql.Tx, limit int64, keep 
 		string(pinned), quotaEvicted, total-limit)
 	return e
 }
+
+// Retire expired retry payloads during scheduled vault compaction. Active
+// validation, pins and other indexed identities can still need these records.
+func (v *library) expireArrRetries(ctx context.Context, tx *sql.Tx) error {
+	cutoff := v.Now().Add(-arrRetryLifetime).Unix()
+	const candidates = `SELECT key FROM vault_releases
+ WHERE source='import:arr-pending' AND dead=0 AND owner_match=0 AND last_used<=?
+ `
+	var expired bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (`+candidates+`)`, cutoff).Scan(&expired); err != nil || !expired {
+		return err
+	}
+	ids, err := v.retainedIDs(ctx, tx)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
+ WITH expired(key) AS (`+candidates+`), pin_ids(id) AS (`+v.retainedIDRows()+`)
+ UPDATE vault_releases AS r SET dead=? WHERE r.key IN (SELECT key FROM expired)
+ AND NOT EXISTS (SELECT 1 FROM pin_ids p
+                 WHERE p.id IN (r.key,'vault-'||r.key,'vault-record:'||r.key,NULLIF(r.cache_id,'')))
+ AND NOT EXISTS (SELECT 1 FROM vault_aliases a WHERE a.key=r.key
+                 AND (a.indexer_id<>'import:arr-pending' OR a.release_id IN (SELECT id FROM pin_ids)))`,
+		cutoff, string(ids), quotaEvicted)
+	return err
+}
+
+func (v *library) retainedIDs(ctx context.Context, tx *sql.Tx, keep ...Key) ([]byte, error) {
+	ids := []string{}
+	for _, k := range keep {
+		if k != "" {
+			ids = append(ids, string(k))
+		}
+	}
+	v.holdsMu.Lock()
+	for id := range v.holds {
+		ids = append(ids, id)
+	}
+	v.holdsMu.Unlock()
+	if v.PinnedReleases != nil {
+		pins, err := v.PinnedReleases(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		for _, pin := range pins {
+			ids = append(ids, releaseHoldIDs(pin)...)
+		}
+	}
+	return json.Marshal(ids)
+}
+
+func (v *library) retainedIDRows() string {
+	pinRows := `SELECT value FROM json_each(?)`
+	if store.DialectOf(v.DB) == store.Postgres {
+		pinRows = `SELECT jsonb_array_elements_text(CAST(? AS jsonb))`
+	}
+	return pinRows
+}
+
 func members(ctx context.Context, tx *sql.Tx, k Key, m []Member) error {
 	if _, e := tx.ExecContext(ctx, "DELETE FROM vault_members WHERE key=?", k); e != nil {
 		return e

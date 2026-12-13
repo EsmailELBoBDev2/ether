@@ -201,6 +201,11 @@ func PinPacks(ctx context.Context, db *sql.DB) (func(), error) {
 // unlinked only after the new pointers commit, with a second reference check.
 func (v *library) Compact(ctx context.Context) error {
 	started := v.Now()
+	if err := v.write(ctx, func(tx *sql.Tx) error {
+		return v.expireArrRetries(ctx, tx)
+	}); err != nil {
+		return err
+	}
 	base := filepath.Join(v.Dir, "packs")
 	paths, e := filepath.Glob(filepath.Join(base, "*", "*.pack"))
 	if e != nil {

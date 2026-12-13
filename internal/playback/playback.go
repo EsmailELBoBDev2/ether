@@ -2211,19 +2211,34 @@ func (m *Manager) sessionForSurface(surface string, userID int64, clientID strin
 	s := m.byIdent[identity{userID: userID, clientID: clientID, key: key, surface: surf, staticRead: staticRead, variant: release, exact: exact}]
 	if s == nil && release != "" {
 		if def := m.byIdent[identity{userID: userID, clientID: clientID, key: key, surface: surf, staticRead: staticRead}]; def != nil && !def.closed {
-			if g := def.current(); g != nil && g.releaseID() == release {
+			selection := core.SessionSelection{Purpose: core.ReuseSession, Release: release, Exact: exact}
+			if g := def.current(); g != nil && selection.Prefers(core.SessionCandidate{Release: g.releaseID()}, nil) {
 				s = def
 			}
 		}
 	}
 	if s == nil && !exact {
+		selection := core.SessionSelection{
+			Purpose: core.ReuseSession, Release: release,
+			Scope: &core.SessionScope{Surface: surf, Viewer: userID, ClientID: clientID, Title: key},
+		}
+		var best *core.SessionCandidate
 		for id, cand := range m.byIdent {
-			if cand == nil || cand.closed || id.discNavigation || id.userID != userID || id.clientID != clientID || id.key != key || id.surface != surf || id.staticRead != staticRead {
+			if cand == nil || cand.closed || id.discNavigation || id.staticRead != staticRead {
 				continue
 			}
-			if g := cand.current(); g != nil && (release == "" || g.releaseID() == release) {
-				s = cand
-				break
+			cand.mu.Lock()
+			candidate := core.SessionCandidate{
+				ID: cand.id, Surface: id.surface, Viewer: id.userID, ClientID: id.clientID,
+				Title: id.key, Opened: !cand.preparedOnly, StartedAt: cand.startedAt,
+			}
+			g := cand.cur
+			cand.mu.Unlock()
+			if g != nil {
+				candidate.Release = g.releaseID()
+				if selection.Prefers(candidate, best) {
+					s, best = cand, &candidate
+				}
 			}
 		}
 	}

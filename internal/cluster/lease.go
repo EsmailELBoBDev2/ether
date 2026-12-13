@@ -21,10 +21,9 @@ var ErrVersionFailed = errors.New("cluster: this release was rolled back on anot
 
 // UpdateLease serialises self-updates across a cluster: a node installs a
 // release only while it holds the lease, so nodes restart one at a time.
-// The lease is one row (cluster_update_lease) taken with a conditional
-// upsert — free, expired or already ours — and renewed by the holder while
-// it drains, installs, restarts and confirms the new version. Times are
-// Unix milliseconds from the database clock.
+// The lease is one row (cluster_update_lease). A node locks that row before
+// acquiring or renewing the lease. Times are Unix milliseconds from the
+// database clock.
 type UpdateLease struct {
 	DB     *sql.DB
 	NodeID string
@@ -70,8 +69,11 @@ func (l *UpdateLease) Acquire(ctx context.Context, version string) (bool, error)
 	if err != nil {
 		return false, err
 	}
-	if failed != "" && failed == version {
-		return false, ErrVersionFailed
+	if failed == version {
+		if failed != "" {
+			return false, ErrVersionFailed
+		}
+		return false, nil
 	}
 	now, err := store.ClockMillis(ctx, dialect, tx)
 	if err != nil {
@@ -81,13 +83,16 @@ func (l *UpdateLease) Acquire(ctx context.Context, version string) (bool, error)
 		return false, nil
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE cluster_update_lease SET
-	acquired_at=CASE WHEN node_id=? AND expires_at>? THEN acquired_at ELSE ? END,
+	acquired_at=CASE WHEN node_id=? THEN acquired_at ELSE ? END,
 	node_id=?, version=?, expires_at=? WHERE id=1`,
-		l.NodeID, now, now, l.NodeID, version, now+l.ttl().Milliseconds())
+		l.NodeID, now, l.NodeID, version, now+l.ttl().Milliseconds())
 	if err != nil {
 		return false, err
 	}
-	return true, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Release gives the lease back if this node holds it.

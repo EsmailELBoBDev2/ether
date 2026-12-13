@@ -213,7 +213,7 @@ func (r *dvrRecorder) run(parent context.Context) {
 // waitForMedia lets another node resume on the original volume. Once the
 // window closes, keep the reservation and its checkpoint for recovery.
 func (r *dvrRecorder) waitForMedia(ctx context.Context, rec dvr.Recording) {
-	r.job.Reason = errDVRMediaUnavailable.Error()
+	r.job.Reason = "cannot open the recording file"
 	log := r.d.s.logger().With("dvrJob", r.job.ID)
 	if r.d.s.o.Now().Before(r.end) && !r.stopRequested() {
 		if err := r.updateJob(ctx); err != nil {
@@ -630,10 +630,12 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 		r.fail(ctx, "cannot find the recording file")
 		return
 	}
+	expected := rec
+	expected.SizeBytes = max(rec.SizeBytes, prog.bytes)
 	err = r.d.store.WithLease(context.WithoutCancel(ctx), r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
 		// If a prior attempt renamed the file but could not commit, use
 		// that file. Never replace it with a leftover partial.
-		final, err := checkedDVRFileSize(root, rel, rec)
+		final, err := checkedDVRFileSize(root, rel, expected)
 		if err != nil {
 			return err
 		}
@@ -641,11 +643,11 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 			prog.bytes = final
 		} else {
 			partial := rel + dvrPartialSuffix
-			size, err := checkedDVRFileSize(root, partial, rec)
+			size, err := checkedDVRFileSize(root, partial, expected)
 			if err != nil {
 				return err
 			}
-			if size < 0 && dvrHasCheckpoint(rec) {
+			if size < 0 && dvrHasCheckpoint(expected) {
 				return errDVRMediaUnavailable
 			}
 			prog.bytes = max(size, 0)

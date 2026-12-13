@@ -911,7 +911,9 @@ func (c *Catalog) episodeOrderIndex(q core.BrowseQuery) string {
 	switch q.Sort {
 	case core.SortTitle:
 		return c.indexedBy("catalog_titles_episode_name" + suffix)
-	case core.SortAdded, core.SortReleased:
+	case core.SortReleased:
+		return c.indexedBy("catalog_release_order_type" + suffix)
+	case core.SortAdded:
 		return c.indexedBy("catalog_titles_episode_date" + suffix)
 	default:
 		return ""
@@ -945,7 +947,9 @@ func storedChildOrder(alias string, q core.BrowseQuery) string {
 	switch q.Sort {
 	case core.SortTitle:
 		col = alias + ".sort_title"
-	case core.SortReleased, core.SortAdded:
+	case core.SortReleased:
+		return core.ReleaseDateOrderSQL(alias+".released_ts", q.Desc) + browseSecondaryOrder(alias, q.SecondarySorts)
+	case core.SortAdded:
 		col = alias + ".released_ts"
 	case core.SortYear:
 		col = alias + ".year"

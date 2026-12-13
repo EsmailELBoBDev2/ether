@@ -1365,13 +1365,15 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 		}
 		if full {
 			s.confirmAliasLocked(t, n, evidence.seq, evidence.seek)
-			if n != InitSegment {
-				s.confirmPlayheadLocked(n, evidence.seq, evidence.adopt)
-				defer func() {
-					s.throttleLocked()
-					s.pruneLocked()
-				}()
-			}
+		}
+		if n != InitSegment {
+			// A complete range response confirms demand for this segment.
+			// Decoder continuity still requires the whole representation.
+			s.confirmPlayheadLocked(n, evidence.seq, evidence.adopt)
+			defer func() {
+				s.throttleLocked()
+				s.pruneLocked()
+			}()
 		}
 		timing = evidence.timing
 	}

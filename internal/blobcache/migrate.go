@@ -1,10 +1,10 @@
 package blobcache
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -62,12 +62,13 @@ func (c *Cache) ImportLegacy(ctx context.Context, dir string) error {
 		if errors.Is(e, os.ErrNotExist) {
 			continue
 		}
-		var doc indexDoc
-		if e == nil {
-			e = json.Unmarshal(data, &doc)
+		if e != nil {
+			failures = append(failures, fmt.Errorf("read cache index for %s: %w", key, e))
+			continue
 		}
-		if e != nil || !doc.supportedVersion() {
-			failures = append(failures, fmt.Errorf("invalid cache index for %s (version %d, error %v)", key, doc.Version, e))
+		doc, e := decodeIndex(bytes.NewReader(data))
+		if e != nil {
+			failures = append(failures, fmt.Errorf("invalid cache index for %s: %w", key, e))
 			continue
 		}
 		doc.rebuildAliases()
@@ -104,48 +105,55 @@ func (n *Namespace) importFile(ctx context.Context, root *os.Root, path, h strin
 	if !st.Mode().IsRegular() || st.Size() != entry.Size {
 		return errors.New("legacy file type or size differs from index")
 	}
-	ref := Ref("blob:" + h)
-	reader, err := n.Open(ref)
-	if err == nil {
-		// A resumed import or another node may already have published this
-		// reference. Verify the old object itself before deleting it.
-		src, e := root.Open(path)
-		if e != nil {
-			reader.Close()
-			return e
-		}
-		e = verifyLegacyBytes(ctx, src, entry.Size, h)
-		src.Close()
-		if e != nil {
-			reader.Close()
-			return e
-		}
+	src, err := root.Open(path)
+	if err != nil {
+		return err
 	}
-	if errors.Is(err, ErrNotFound) {
-		src, e := root.Open(path)
-		if e != nil {
-			return e
-		}
-		_, e = n.PutWithExpectedSHA256(ctx, "", src, entry.Size, h, entry.MIME)
-		closed := src.Close()
-		if e != nil {
-			return e
-		}
-		if closed != nil {
-			return closed
-		}
-		reader, err = n.Open(ref)
+	defer src.Close()
+
+	// If there is already a verified destination, avoid a second allocation
+	// even when the pool is full. Otherwise the copy verifies the source as
+	// it streams, before publication.
+	valid, err := verifiedBlobTarget(ctx, n.blobPath(h), entry.Size, h)
+	if err != nil {
+		return err
+	}
+	n.mu.Lock()
+	indexed := n.blobs[h] != nil
+	n.mu.Unlock()
+	if valid && indexed {
+		err = verifyLegacyBytes(ctx, src, entry.Size, h)
+	} else {
+		_, err = n.put(ctx, "", src, entry.Size, h, entry.MIME, nil, entry)
 	}
 	if err != nil {
 		return err
 	}
-	defer reader.Close()
-	if err := verifyLegacyBytes(ctx, reader, entry.Size, h); err != nil {
+	if err := src.Close(); err != nil {
 		return err
 	}
-	if err := n.AddAliases(ref, keys, entry.Name); err != nil {
+
+	unlock, err := n.cache.guard(ctx)
+	if err != nil {
 		return err
 	}
+	defer unlock()
+	n.saveMu.Lock()
+	defer n.saveMu.Unlock()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	valid, err = verifiedBlobTarget(ctx, n.blobPath(h), entry.Size, h)
+	if err != nil {
+		return err
+	}
+	dest := n.blobs[h]
+	if !valid || dest == nil || dest.Size != entry.Size {
+		return errBlobVerification
+	}
+	if err := n.mergeAliasesLocked(ctx, dest, keys, entry.Name, entry.Retained); err != nil {
+		return err
+	}
+
 	current, err := root.Lstat(path)
 	if err != nil {
 		return err
@@ -154,6 +162,96 @@ func (n *Namespace) importFile(ctx context.Context, root *os.Root, path, h strin
 		return errors.New("source changed during import")
 	}
 	return root.Remove(path)
+}
+
+// AddAliases attaches keys without displacing a readable existing target.
+func (n *Namespace) AddAliases(ref Ref, keys []string, displayName ...string) error {
+	hash, err := ref.Hash()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	unlock, err := n.cache.guard(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	n.saveMu.Lock()
+	defer n.saveMu.Unlock()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	entry := n.blobs[hash]
+	if entry == nil {
+		return ErrNotFound
+	}
+	var name string
+	if len(displayName) > 0 {
+		name = displayName[0]
+	}
+	return n.mergeAliasesLocked(ctx, entry, keys, name, false)
+}
+
+// mergeAliasesLocked verifies conflicts before editing the index. Missing,
+// damaged and expired targets can be replaced. An imported alias can itself
+// be expired under the destination quota, just as after a directory rename.
+func (n *Namespace) mergeAliasesLocked(ctx context.Context, entry *blobEntry, keys []string, name string, retained bool) error {
+	previous := make(map[string]string)
+	now := n.cache.now()
+	for _, key := range keys {
+		hash := n.keys[key]
+		if key == "" || hash == entry.Hash {
+			continue
+		}
+		if other := n.blobs[hash]; other != nil && !n.isExpiredLocked(other, now) {
+			valid, err := verifiedBlobTarget(ctx, n.blobPath(hash), other.Size, hash)
+			if err != nil {
+				return err
+			}
+			if valid {
+				continue
+			}
+		}
+		previous[key] = hash
+	}
+	wasDirty, oldName, oldRetained := n.dirty, entry.Name, entry.Retained
+	if name != "" && (entry.Name == "" || entry.Name == ".") {
+		entry.Name = name
+		n.dirty = true
+	}
+	if retained && !entry.Retained {
+		entry.Retained = true
+		n.dirty = true
+	}
+	for key := range previous {
+		n.bindAliasLocked(key, entry)
+	}
+	if err := n.saveIndexLocked(); err != nil {
+		for key, hash := range previous {
+			n.restoreAliasLocked(key, hash)
+		}
+		entry.Name, entry.Retained, n.dirty = oldName, oldRetained, wasDirty
+		return err
+	}
+	return nil
+}
+
+func (n *Namespace) restoreAliasLocked(key, hash string) {
+	current := n.keys[key]
+	if key == "" || current == hash {
+		return
+	}
+	if previous := n.blobs[hash]; previous != nil {
+		n.bindAliasLocked(key, previous)
+		return
+	}
+	if entry := n.blobs[current]; entry != nil {
+		delete(entry.aliases, key)
+	}
+	if hash == "" {
+		delete(n.keys, key)
+	} else {
+		n.keys[key] = hash
+	}
 }
 
 func verifiedBlobTarget(ctx context.Context, path string, size int64, digest string) (bool, error) {

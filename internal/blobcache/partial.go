@@ -1106,11 +1106,14 @@ func (p *Partial) publish(ctx context.Context, key, mime, staged string, stat St
 			}
 		}
 		if marker != "" {
+			if err := atomicfile.SyncDir(filepath.Dir(path)); err != nil {
+				return err
+			}
 			_ = os.Remove(marker)
 		}
 		return nil
 	}
-	if marker != "" {
+	if n.cache.options.Unified && !reused {
 		if err := atomicfile.SyncDir(filepath.Dir(path)); err != nil {
 			return false, errors.Join(err, rollbackBody())
 		}

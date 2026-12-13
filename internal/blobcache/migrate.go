@@ -3,11 +3,8 @@ package blobcache
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 )
@@ -114,20 +111,36 @@ func (n *Namespace) importFile(ctx context.Context, root *os.Root, path, h strin
 	// If there is already a verified destination, avoid a second allocation
 	// even when the pool is full. Otherwise the copy verifies the source as
 	// it streams, before publication.
-	valid, err := verifiedBlobTarget(ctx, n.blobPath(h), entry.Size, h)
-	if err != nil {
-		return err
+	if n.cache.options.Shared {
+		if err := n.refreshIndexUnlocked(); err != nil {
+			return err
+		}
 	}
 	n.mu.Lock()
 	indexed := n.blobs[h] != nil
 	n.mu.Unlock()
-	if valid && indexed {
-		err = verifyLegacyBytes(ctx, src, entry.Size, h)
-	} else {
-		_, err = n.put(ctx, "", src, entry.Size, h, entry.MIME, nil, entry)
+	var verified os.FileInfo
+	if indexed {
+		verified, err = verifiedBlobTarget(ctx, n.blobPath(h), entry.Size, h)
+		if err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return err
+	if verified != nil {
+		if err := verifyBlobBytes(ctx, src, entry.Size, h); err != nil {
+			return err
+		}
+	} else {
+		if _, err := n.put(ctx, "", src, entry.Size, h, entry.MIME, nil, entry); err != nil {
+			return err
+		}
+		verified, err = verifiedBlobTarget(ctx, n.blobPath(h), entry.Size, h)
+		if err != nil {
+			return err
+		}
+		if verified == nil {
+			return errBlobVerification
+		}
 	}
 	if err := src.Close(); err != nil {
 		return err
@@ -142,12 +155,12 @@ func (n *Namespace) importFile(ctx context.Context, root *os.Root, path, h strin
 	defer n.saveMu.Unlock()
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	valid, err = verifiedBlobTarget(ctx, n.blobPath(h), entry.Size, h)
+	currentDest, err := os.Lstat(n.blobPath(h))
 	if err != nil {
 		return err
 	}
 	dest := n.blobs[h]
-	if !valid || dest == nil || dest.Size != entry.Size {
+	if !sameBlobGeneration(verified, currentDest) || dest == nil || dest.Size != entry.Size {
 		return errBlobVerification
 	}
 	if err := n.mergeAliasesLocked(ctx, dest, keys, entry.Name, entry.Retained); err != nil {
@@ -158,7 +171,7 @@ func (n *Namespace) importFile(ctx context.Context, root *os.Root, path, h strin
 	if err != nil {
 		return err
 	}
-	if !os.SameFile(st, current) || current.Size() != st.Size() || !current.ModTime().Equal(st.ModTime()) {
+	if !sameBlobGeneration(st, current) {
 		return errors.New("source changed during import")
 	}
 	return root.Remove(path)
@@ -203,11 +216,11 @@ func (n *Namespace) mergeAliasesLocked(ctx context.Context, entry *blobEntry, ke
 			continue
 		}
 		if other := n.blobs[hash]; other != nil && !n.isExpiredLocked(other, now) {
-			valid, err := verifiedBlobTarget(ctx, n.blobPath(hash), other.Size, hash)
+			verified, err := verifiedBlobTarget(ctx, n.blobPath(hash), other.Size, hash)
 			if err != nil {
 				return err
 			}
-			if valid {
+			if verified != nil {
 				continue
 			}
 		}
@@ -252,38 +265,4 @@ func (n *Namespace) restoreAliasLocked(key, hash string) {
 	} else {
 		n.keys[key] = hash
 	}
-}
-
-func verifiedBlobTarget(ctx context.Context, path string, size int64, digest string) (bool, error) {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil || !matchesBlobFile(info, size) {
-		return false, err
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	err = verifyLegacyBytes(ctx, f, size, digest)
-	if errors.Is(err, errBlobVerification) {
-		return false, nil
-	}
-	return err == nil, err
-}
-
-var errBlobVerification = errors.New("file verification failed")
-
-func verifyLegacyBytes(ctx context.Context, r io.Reader, size int64, digest string) error {
-	hash := sha256.New()
-	count, err := io.Copy(hash, &ctxReader{ctx, r})
-	if err != nil {
-		return err
-	}
-	if count != size || hex.EncodeToString(hash.Sum(nil)) != digest {
-		return errBlobVerification
-	}
-	return nil
 }

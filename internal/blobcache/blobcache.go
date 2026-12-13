@@ -1330,17 +1330,71 @@ func matchesBlobFile(info os.FileInfo, size int64) bool {
 	return info.Mode().IsRegular() && info.Size() == size
 }
 
+func verifiedBlobTarget(ctx context.Context, path string, size int64, digest string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil || !matchesBlobFile(info, size) {
+		return nil, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !sameBlobGeneration(info, opened) {
+		return nil, nil
+	}
+	err = verifyBlobBytes(ctx, f, size, digest)
+	if errors.Is(err, errBlobVerification) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	after, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !sameBlobGeneration(opened, after) {
+		return nil, nil
+	}
+	return after, nil
+}
+
+var errBlobVerification = errors.New("file verification failed")
+
+func verifyBlobBytes(ctx context.Context, r io.Reader, size int64, digest string) error {
+	hash := sha256.New()
+	count, err := io.Copy(hash, &ctxReader{ctx, r})
+	if err != nil {
+		return err
+	}
+	if count != size || hex.EncodeToString(hash.Sum(nil)) != digest {
+		return errBlobVerification
+	}
+	return nil
+}
+func sameBlobGeneration(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
 // publishBlobLocked requires the namespace lock and, for shared caches, the
 // pool lock. An idle target can be repaired directly from the verified stage.
 // With active readers, reuse only if the current file verifies.
 func (n *Namespace) publishBlobLocked(ctx context.Context, staged, hash string, size int64) (reused bool, err error) {
 	path := n.blobPath(hash)
 	if n.isOpenLocked(hash) {
-		valid, err := verifiedBlobTarget(ctx, path, size, hash)
+		verified, err := verifiedBlobTarget(ctx, path, size, hash)
 		if err != nil {
 			return false, err
 		}
-		if !valid {
+		if verified == nil {
 			return false, ErrFileInUse
 		}
 		return true, nil
@@ -1717,6 +1771,9 @@ func (n *Namespace) sweep(need int64, protectHash string) {
 // Purge removes all cached blobs and index state for this library namespace
 // (used on plugin removal, spec §2.5, §5.4).
 func (n *Namespace) Purge() {
+	if n.unavailable != nil {
+		return
+	}
 	if n.cache.options.Unified {
 		unlock, err := n.cache.guard(context.Background())
 		if err != nil {

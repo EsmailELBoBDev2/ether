@@ -583,7 +583,10 @@ func (c *Client) releaseMediaType(r core.Release) config.IdentityMediaType {
 
 // Name implements core.Indexer.
 func (c *Client) Name() string {
-	cfg := c.Config()
+	return indexerName(c.Config())
+}
+
+func indexerName(cfg config.Indexer) string {
 	if cfg.Name != "" {
 		return cfg.Name
 	}

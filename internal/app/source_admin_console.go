@@ -6,11 +6,28 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/config"
-	"github.com/braedonsaunders/ether/internal/newznab"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/sourceadmin"
 	"github.com/braedonsaunders/ether/internal/speedtest"
 	"github.com/braedonsaunders/ether/internal/usenet"
 )
+
+func indexerDashboardStatus(configured []config.Indexer, rows []sourceadmin.Indexer) []core.IndexerStatus {
+	byID, byLegacyKey := indexerStatusLabels(configured)
+	out := make([]core.IndexerStatus, 0, len(rows))
+	for _, row := range rows {
+		label, ok := byID[row.ID]
+		if row.ID == "" {
+			label, ok = byLegacyKey[row.LegacyNameKey]
+		}
+		if ok {
+			ix := row.IndexerStatus
+			ix.Indexer = label
+			out = append(out, ix)
+		}
+	}
+	return out
+}
 
 // These are real private RPC dependencies, installed only when this server has
 // no local source. The original console/CSRF/owner middleware remains in place.
@@ -53,16 +70,7 @@ func (a *App) remoteSourceAdminDeps(d *admin.Deps) {
 		if err != nil || response == nil {
 			return failure(err)
 		}
-		cfg := a.cfg.Get()
-		out := []newznab.Remaining{}
-		for _, ix := range response.Indexers {
-			if ix.Slot < 0 || ix.Slot >= len(cfg.Indexers) {
-				continue
-			}
-			v := cfg.Indexers[ix.Slot]
-			out = append(out, newznab.Remaining{Indexer: v.ID, HitsUsed: ix.HitsUsed, HitsRemaining: ix.HitsRemaining, GrabsUsed: ix.GrabsUsed, GrabsRemaining: ix.GrabsRemaining, RetryAt: ix.RetryAt, PausedUntil: ix.PausedUntil, MissingDefinition: ix.MissingDefinition, Enabled: ix.Enabled, Torrent: ix.Torrent})
-		}
-		return out
+		return indexerDashboardStatus(a.cfg.Get().Indexers, response.Indexers)
 	}
 	d.CacheStatus = func(ctx context.Context) any {
 		response, err := a.callSourceAdmin(ctx, sourceadmin.Request{Operation: sourceadmin.CacheStatus, ResourceID: localCacheResource})

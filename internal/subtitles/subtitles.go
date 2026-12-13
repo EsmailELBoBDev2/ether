@@ -1470,6 +1470,13 @@ func (s *Service) openFormatFrom(id, format, source string, wait time.Duration) 
 			return nil, "", err
 		}
 	}
+	if !s.generatedSourceCurrent(id) {
+		return nil, "", core.ErrNotFound
+	}
+	return s.openStoredFormat(id, format, source, wait)
+}
+
+func (s *Service) openStoredFormat(id, format, source string, wait time.Duration) (io.ReadCloser, string, error) {
 	f, err := os.Open(filepath.Join(s.dir, id+"."+format))
 	if err != nil {
 		if os.IsNotExist(err) {

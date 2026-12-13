@@ -213,7 +213,7 @@ func (s subtitleSurface) SearchSubtitles(ctx context.Context, t *core.Title, u *
 		})
 	}
 	if s.app.lang != nil {
-		for _, o := range s.app.lang.Offers(t, asked) {
+		for _, o := range s.app.lang.OffersForViewer(t, asked, u, device) {
 			out = append(out, frontend.SubtitleSearchOffer{
 				ID: o.ID, Language: o.Language, Title: o.Title, Provider: o.Provider,
 			})

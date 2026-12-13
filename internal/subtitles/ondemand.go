@@ -274,6 +274,9 @@ func (s *Service) readTitleSelections(key core.RatingKey, explicitOnly bool) []i
 		if json.Unmarshal(b, &sel) != nil || sel.ID == "" || !s.cached(sel.ID, "srt") || !s.cached(sel.ID, "vtt") {
 			continue
 		}
+		if sel.Release == TranslatedSubtitleLabel && !s.generatedSourceCurrent(sel.ID) {
+			continue
+		}
 		if parts[1] != manualSig && parts[1] != uploadSig {
 			sel = s.restoreProviderLanguage(sel, parts[0])
 		}

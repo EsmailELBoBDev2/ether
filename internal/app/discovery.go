@@ -176,13 +176,14 @@ func (a *App) buildDiscovery() {
 	}})
 	a.discoveryFeatures = &discovery.Features{Watchlist: a.watchlist, Ratings: a.ratings, Overlays: a.overlays, Personal: a.discoveryPersonal, LLM: a.llm, Localize: a.localizedMetadata}
 	a.lang = langfeat.New(langfeat.Options{
-		Dir:        filepath.Join(a.opts.DataDir, "cache", "langfeat"),
-		Gates:      a.languageGates,
-		Translate:  a.languageChat,
-		Transcribe: a.languageTranscribe,
-		Subtitles:  a.subtitles,
-		Audio:      a.languageAudio,
-		SourceText: a.languageSourceText,
+		Dir:           filepath.Join(a.opts.DataDir, "cache", "langfeat"),
+		Gates:         a.languageGates,
+		Translate:     a.languageChat,
+		Transcribe:    a.languageTranscribe,
+		Subtitles:     a.subtitles,
+		AudioSource:   a.languageAudioSource,
+		SourceRelease: a.languageSourceRelease,
+		SourceText:    a.languageSourceText,
 	})
 	a.closers = append(a.closers, a.lang.Close)
 	a.discoveryFeatures.OverviewTranslate = a.lang.Overview

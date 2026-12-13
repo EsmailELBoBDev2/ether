@@ -140,22 +140,42 @@ export default function Calendar() {
     [goDate, view, anchor],
   );
 
+  const filterKey = [filters.viewer, filters.types, filters.movies];
+  const nextEnd = addDays(today, 13);
   const state = useAsync(
     (signal) => calendarApi.load(from, to, filters, signal),
-    [from, to, filters.viewer, filters.types, filters.movies],
+    [today],
+    JSON.stringify([from, to, ...filterKey]),
   );
   const upNext = useAsync(
-    (signal) => calendarApi.load(today, addDays(today, 13), filters, signal),
-    [today, filters.viewer, filters.types, filters.movies],
+    (signal) => calendarApi.load(today, nextEnd, filters, signal),
+    [],
+    JSON.stringify([today, nextEnd, ...filterKey]),
   );
-  const data = state.data;
+  const data = state.error ? undefined : state.data;
+  const nextData = upNext.error ? undefined : upNext.data;
+  const warming = data?.warming || nextData?.warming;
 
+  // Give the mirror time to finish between requests. Pause until both loads
+  // settle, and leave a failed window for the owner to retry.
+  useInterval(
+    () => {
+      if (!state.error) void state.reload();
+      if (!upNext.error) void upNext.reload();
+    },
+    warming && !state.loading && !upNext.loading ? 30_000 : null,
+  );
+
+  // The roster is independent of the date and filters.
+  const roster = data?.viewers ?? nextData?.viewers;
+  const [lastRoster, setLastRoster] = useState<CalendarViewer[]>([]);
+  useEffect(() => {
+    if (roster) setLastRoster(roster);
+  }, [roster]);
+  const viewerList = roster ?? lastRoster;
   const viewers = useMemo(
-    () =>
-      new Map<number, CalendarViewer>(
-        (data?.viewers ?? upNext.data?.viewers ?? []).map((v) => [v.id, v]),
-      ),
-    [data, upNext.data],
+    () => new Map<number, CalendarViewer>(viewerList.map((v) => [v.id, v])),
+    [viewerList],
   );
   const byDay = useMemo(() => groupByDay(data?.entries ?? []), [data]);
 
@@ -194,7 +214,7 @@ export default function Calendar() {
   const emptyHousehold = data && data.entries.length === 0 && data.shows === 0 && !data.warming;
 
   let body: ReactNode;
-  if (state.error && !data) {
+  if (state.error) {
     body = (
       <div className="p-6">
         <ErrorPanel error={state.error} onRetry={() => void state.reload()} />
@@ -252,7 +272,7 @@ export default function Calendar() {
       label: t("Everyone"),
       icon: <Users size={14} />,
     },
-    ...(data?.viewers ?? upNext.data?.viewers ?? []).map((v) => ({
+    ...viewerList.map((v) => ({
       value: String(v.id),
       label: v.name,
       icon: <UserRound size={14} />,
@@ -267,6 +287,20 @@ export default function Calendar() {
       titleKey={titleKey}
       onMatch={(key) => update({ title: key })}
       onClose={() => update({ title: null })}
+    />
+  ) : null;
+
+  const spotlight = upNext.error ? (
+    <div className="p-3">
+      <ErrorPanel error={upNext.error} onRetry={() => void upNext.reload()} />
+    </div>
+  ) : nextData ? (
+    <Spotlight
+      entries={nextData.entries}
+      today={today}
+      viewers={viewers}
+      onOpen={open}
+      rail={roomy}
     />
   ) : null;
 
@@ -292,14 +326,7 @@ export default function Calendar() {
     >
       <div className="flex min-h-0 flex-1">
         <div className="app-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-          {upNext.data && !emptyHousehold && !roomy ? (
-            <Spotlight
-              entries={upNext.data.entries}
-              today={today}
-              viewers={viewers}
-              onOpen={open}
-            />
-          ) : null}
+          {!roomy && !emptyHousehold ? spotlight : null}
           <div className="sticky top-0 z-20 flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface/95 px-3 py-2 backdrop-blur sm:px-5">
             <div className="mr-auto flex min-w-0 items-center gap-1">
               <Button variant="ghost" size="sm" aria-label={t("Previous")} onClick={() => step(-1)}>
@@ -388,7 +415,7 @@ export default function Calendar() {
               />
             ) : null}
           </div>
-          {data?.warming ? (
+          {warming ? (
             <p
               className="shrink-0 border-b border-border bg-info/10 px-3 py-2 text-xs text-info sm:px-5"
               role="status"
@@ -417,22 +444,16 @@ export default function Calendar() {
             {body}
           </div>
         </div>
-        {roomy && upNext.data && !emptyHousehold ? (
+        {roomy && spotlight && !emptyHousehold ? (
           <aside
             aria-label={t("Up next")}
             className="app-scroll w-80 shrink-0 overflow-y-auto border-l border-border"
           >
-            <Spotlight
-              entries={upNext.data.entries}
-              today={today}
-              viewers={viewers}
-              onOpen={open}
-              rail
-            />
+            {spotlight}
           </aside>
         ) : null}
       </div>
-      {selectedDay ? (
+      {selectedDay && data ? (
         <Drawer
           open
           onClose={() => setSelectedDay(null)}

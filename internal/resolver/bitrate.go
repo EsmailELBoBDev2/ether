@@ -167,7 +167,7 @@ func sourceClass(s core.Source) string {
 // Frame-interpolated 60 fps copies of film and TV are made the same way.
 var upscaleRe = regexp.MustCompile(`(?i)(^|[ ._\-\[(])(upscaled?|upscaler|uprez|upres|ai[ ._-]?(upscaled?|enhanced|upscale)|60fps|interpolated)($|[ ._\-\])])`)
 
-// presumedUpscales marks the 2160p releases of a pool that are upscales
+// upscaleEvidence identifies 2160p releases that are upscales
 // rather than UHD sources: any that say so, and, when the pool has a
 // 1080p remux but nothing from a UHD disc (a 2160p remux or a UHD-labelled
 // Blu-ray), every 2160p "Blu-ray" or unlabelled file. Titles without a UHD
@@ -175,26 +175,27 @@ var upscaleRe = regexp.MustCompile(`(?i)(^|[ ._\-\[(])(upscaled?|upscaler|uprez|
 // they are no better than that disc. Anime is mastered at 1080p, so there a 2160p
 // web file without a UHD disc is a service-side upscale too; live-action
 // web 4K is often a genuine 4K master and stays.
-func presumedUpscales(rels []core.Release, anime bool) map[int]bool {
-	hdRemux, uhdDisc := false, false
+type upscaleEvidence struct {
+	hdRemux bool
+	uhdDisc bool
+}
+
+func discEvidence(rels []core.Release) upscaleEvidence {
+	var evidence upscaleEvidence
 	for _, r := range rels {
 		switch {
 		case r.Info.Height == 1080 && r.Info.Source == core.SourceRemux:
-			hdRemux = true
+			evidence.hdRemux = true
 		case r.Info.Height >= 2160 && (r.Info.Source == core.SourceRemux || (r.Info.Source == core.SourceBluRay && uhdLabelled(r.Name))):
-			uhdDisc = true
+			evidence.uhdDisc = true
 		}
 	}
-	out := map[int]bool{}
-	for i, r := range rels {
-		if r.Info.Height < 2160 {
-			continue
-		}
-		if upscaleRe.MatchString(r.Name) || (hdRemux && !uhdDisc && (r.Info.Source == core.SourceBluRay || r.Info.Source == core.SourceUnknown || anime)) {
-			out[i] = true
-		}
-	}
-	return out
+	return evidence
+}
+
+func (e upscaleEvidence) isUpscale(r core.Release, anime bool) bool {
+	return r.Info.Height >= 2160 && (upscaleRe.MatchString(r.Name) ||
+		(e.hdRemux && !e.uhdDisc && (r.Info.Source == core.SourceBluRay || r.Info.Source == core.SourceUnknown || anime)))
 }
 
 func uhdLabelled(name string) bool {

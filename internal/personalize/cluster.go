@@ -60,14 +60,7 @@ func (e *Engine) applyRemote(ctx context.Context, hints []string, all bool) {
 		e.clearOwnerRows()
 	}
 	if layout {
-		if pages, err := e.store.loadPages(ctx); err == nil {
-			e.mu.Lock()
-			e.pages = pages
-			e.layoutVer++
-			e.mu.Unlock()
-		} else {
-			e.log.Warn("personalize: reload recommendations pages", "err", err)
-		}
+		e.reloadPages(ctx)
 	}
 	e.mu.Lock()
 	if all {
@@ -94,4 +87,18 @@ func (e *Engine) applyRemote(ctx context.Context, hints []string, all bool) {
 func (e *Engine) FavoritesChanged(userID int64) {
 	e.scheduleRebuild(userID)
 	go e.notify("overrides:" + strconv.FormatInt(userID, 10))
+}
+
+func (e *Engine) reloadPages(ctx context.Context) {
+	e.saveMu.Lock()
+	defer e.saveMu.Unlock()
+	pages, err := e.store.loadPages(ctx)
+	if err != nil {
+		e.log.Warn("personalize: reload recommendations pages", "err", err)
+		return
+	}
+	e.mu.Lock()
+	e.pages = pages
+	e.layoutVer++
+	e.mu.Unlock()
 }

@@ -393,18 +393,21 @@ type Service struct {
 	idsByHash   map[string][]uint64
 	tokenGen    map[string]uint64
 
-	membershipMu sync.Mutex // serializes validation writes with authoritative revocation
-	reloadMu     sync.Mutex // orders database snapshots through publication; acquired before mu
-	seenMu       sync.Mutex
-	seen         map[int64]time.Time // pending last_seen_at writes
+	membershipMu         sync.Mutex // serializes validation writes with authoritative revocation
+	viewerParticipantsMu sync.Mutex
+	viewerParticipants   []ViewerParticipant
+	reloadMu             sync.Mutex // orders database snapshots through publication; acquired before mu
+	seenMu               sync.Mutex
+	seen                 map[int64]time.Time // pending last_seen_at writes
 
 	refreshMu   sync.RWMutex
 	refreshFunc func(context.Context) error
 
 	onViewerEvent atomic.Pointer[func(ViewerEvent)]
 
-	invalMu sync.Mutex
-	inval   *clusterbus.Invalidator // nil on a standalone server
+	invalMu     sync.Mutex
+	inval       *clusterbus.Invalidator // nil on a standalone server
+	viewerInval *clusterbus.Invalidator
 }
 
 // ViewerEvent describes a viewer membership, access, or session lifecycle change.
@@ -582,11 +585,13 @@ func scanRow(sc interface{ Scan(...any) error }) (*row, error) {
 // when they write. A standalone server never calls it.
 func (s *Service) SetBus(bus clusterbus.Bus) {
 	iv := clusterbus.NewInvalidator(bus, "auth", s.log, s.applyRemote)
+	viewer := clusterbus.NewInvalidator(bus, "viewer-lifecycle", s.log, s.applyRemoteViewerChange)
 	s.invalMu.Lock()
-	old := s.inval
-	s.inval = iv
+	old, oldViewer := s.inval, s.viewerInval
+	s.inval, s.viewerInval = iv, viewer
 	s.invalMu.Unlock()
 	old.Close()
+	oldViewer.Close()
 }
 
 // Close disconnects the cluster bus.

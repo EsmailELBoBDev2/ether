@@ -3286,8 +3286,8 @@ func (s *Service) sortTitles(ctx context.Context, items []core.Title, q frontend
 	switch q.Sort {
 	case core.SortTitle, core.SortReleased, core.SortAdded, core.SortYear, core.SortRating, core.SortPopularity, core.SortDuration, core.SortIndex:
 	case core.SortPlayed, core.SortLastViewed, core.SortUpdated:
-		// Played and updated orders come from catalogue/watch rows that
-		// projected titles do not carry; preserve the listing's order.
+		// The indexed readers order these listings. rootWindow merges their
+		// timestamps before applying the global offset.
 		return nil
 	default:
 		return errors.New("experience: unsupported sort")

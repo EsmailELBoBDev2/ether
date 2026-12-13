@@ -72,7 +72,8 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 	if single {
 		window = q.Limit
 	}
-	if window > 1000 && !episodeListing {
+	rootTimeMerge := isCrossLibraryBrowse(ctx) && (q.Sort.IsLastViewed() || q.Sort == core.SortUpdated)
+	if window > 1000 && !episodeListing && !rootTimeMerge {
 		return core.Page{}, false, nil
 	}
 	var items []core.Title
@@ -138,14 +139,14 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		if err != nil {
 			return core.Page{}, true, err
 		}
-		// The catalogue caps one read at 500 movies or 1,000 episodes.
+		// The catalogue caps one read at 500 root titles or 1,000 children.
 		// Larger merge windows need more pages of just this type.
-		if episodeListing {
+		if episodeListing || rootTimeMerge {
 			batch := 1000
-			if typ == core.TypeMovie {
+			if typ == core.TypeMovie || typ == core.TypeShow {
 				batch = 500
 			}
-			for len(page.Items) < window && len(page.Items) >= batch && (bq.NoTotal || offset+len(page.Items) < page.Total) {
+			for len(page.Items) < window && len(page.Items) >= batch && (!page.TotalExact || offset+len(page.Items) < page.Total) {
 				bq.Offset, bq.Limit, bq.NoTotal = offset+len(page.Items), window-len(page.Items), true
 				next, err := s.d.Browse(ctx, bq)
 				if err != nil {

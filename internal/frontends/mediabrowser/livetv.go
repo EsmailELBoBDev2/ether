@@ -588,7 +588,7 @@ func (i *instance) recommendedProgrammes(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	now := time.Now().UTC()
+	now := i.currentTime()
 	q := frontend.LiveGuidePageQuery{
 		LiveGuideQuery: frontend.LiveGuideQuery{From: now, Until: now.Add(time.Nanosecond), Device: device(r)},
 		Filter:         programmeCategories(r),

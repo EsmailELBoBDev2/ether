@@ -417,6 +417,9 @@ func (t *Thumbnails) SetTrickplayFallback(releaseID string, jpeg []byte) {
 	if bytes.Equal(e.fallback, jpeg) {
 		return
 	}
+	if t.demand && !t.reservePreviewBytesLocked(releaseID, int64(len(jpeg)-len(e.fallback))) {
+		return
+	}
 	e.bytes -= int64(len(e.fallback))
 	e.fallback = append([]byte(nil), jpeg...)
 	e.bytes += int64(len(jpeg))
@@ -663,17 +666,27 @@ func (e *thumbEntry) snapshotLocked() []BIFFrame {
 	return frames
 }
 
-// evictLocked enforces the byte and release-count budgets, dropping the
-// least recently used entries that are not generating and not keep.
+// reservePreviewBytesLocked makes room without dropping the active release's
+// saved coverage. A slot that does not fit stays missing and retryable.
+func (t *Thumbnails) reservePreviewBytesLocked(key string, extra int64) bool {
+	if t.entries[key].bytes+extra > t.maxBytes {
+		return false
+	}
+	return t.evictForBytesLocked(key, extra)
+}
+
+// evictLocked drops least recently used entries that are neither generating
+// nor the entry the caller is using.
 func (t *Thumbnails) evictLocked(keep string) {
-	for {
-		var total int64
-		for _, e := range t.entries {
-			total += e.bytes
-		}
-		if total <= t.maxBytes && len(t.entries) <= t.maxReleases {
-			return
-		}
+	t.evictForBytesLocked(keep, 0)
+}
+
+func (t *Thumbnails) evictForBytesLocked(keep string, extra int64) bool {
+	total := extra
+	for _, entry := range t.entries {
+		total += entry.bytes
+	}
+	for total > t.maxBytes || len(t.entries) > t.maxReleases {
 		victim, victimSeq := "", uint64(0)
 		for id, e := range t.entries {
 			if id == keep || t.running[id] != nil {
@@ -684,10 +697,12 @@ func (t *Thumbnails) evictLocked(keep string) {
 			}
 		}
 		if victim == "" {
-			return
+			break
 		}
+		total -= t.entries[victim].bytes
 		delete(t.entries, victim)
 	}
+	return total <= t.maxBytes
 }
 
 // intervalSlots is the frame grid for a duration: 0, interval, 2*interval…

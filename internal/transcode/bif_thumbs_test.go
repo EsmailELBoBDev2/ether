@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"os"
 	"path/filepath"
 	"slices"
@@ -631,7 +633,11 @@ func (r *previewBatchRunner) Run(_ context.Context, cmd Command) error {
 				}
 			}
 		case ".jpg":
-			if err := os.WriteFile(arg, fakeJPEG(77, 48), 0600); err != nil {
+			var frame bytes.Buffer
+			if err := jpeg.Encode(&frame, image.NewGray(image.Rect(0, 0, 8, 8)), nil); err != nil {
+				return err
+			}
+			if err := os.WriteFile(arg, frame.Bytes(), 0600); err != nil {
 				return err
 			}
 		}

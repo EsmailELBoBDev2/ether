@@ -75,10 +75,14 @@ func NewLogBuffer(capacity int) *LogBuffer {
 
 // Add appends an entry, evicting the oldest when full.
 func (b *LogBuffer) Add(e LogEntry) {
-	e = e.clone()
 	if e.Severity == 0 {
 		e.Severity = logSeverity(e.Level)
 	}
+	b.addOwned(e.clone())
+}
+
+// addOwned takes ownership of the entry's attribute map.
+func (b *LogBuffer) addOwned(e LogEntry) {
 	if e.Category == "" {
 		e.Category = string(logcategory.Of(e.Message, e.Attrs))
 	}
@@ -119,7 +123,7 @@ func (b *LogBuffer) Len() int {
 	return b.next
 }
 
-// Clear drops all entries.
+// Clear drops all entries and returns the first ID that can be added next.
 func (b *LogBuffer) Clear() uint64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -363,7 +367,7 @@ func (h *logHandler) Handle(_ context.Context, rec slog.Record) error {
 		flattenAttr(attrs, h.group, a)
 		return true
 	})
-	h.buf.Add(LogEntry{
+	h.buf.addOwned(LogEntry{
 		Time:     rec.Time,
 		Level:    rec.Level.String(),
 		Severity: int(rec.Level),
@@ -379,7 +383,7 @@ func flattenAttr(dst map[string]string, prefix string, a slog.Attr) {
 	if a.Equal(slog.Attr{}) {
 		return
 	}
-	if prefix != "" && key != "" {
+	if prefix != "" {
 		key = prefix + "." + key
 	}
 	if a.Value.Kind() == slog.KindGroup {

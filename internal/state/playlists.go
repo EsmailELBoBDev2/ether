@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -709,7 +710,7 @@ func (v playlistsView) MutatePlaylist(ctx context.Context, userID int64, key cor
 	}
 	defer tx.Rollback()
 	now := v.s.now().UTC().UnixNano()
-	res, err := tx.ExecContext(ctx, `UPDATE state_playlists SET updated_at=? WHERE id=? AND user_id=?`, now, id, userID)
+	res, err := tx.ExecContext(ctx, `UPDATE state_playlists SET updated_at=CASE WHEN updated_at>=? THEN updated_at+1 ELSE ? END WHERE id=? AND user_id=?`, now, now, id, userID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -734,40 +735,66 @@ func (v playlistsView) MutatePlaylist(ctx context.Context, userID int64, key cor
 	changed := 0
 	switch m.Operation {
 	case "add":
+		if m.MaxItems > 0 && len(m.Items) > 0 && len(entries)+len(m.Items) > m.MaxItems {
+			return nil, 0, core.ErrPlaylistTooLarge
+		}
 		for _, key := range m.Items {
 			entries = append(entries, playlistEntry{key: key})
 		}
 		changed = len(m.Items)
 	case "clear":
 		entries = nil
-	case "remove", "move":
-		from := -1
-		for i, e := range entries {
-			if e.id == m.ItemID {
-				from = i
-				break
+	case "remove":
+		ids := make(map[int64]struct{}, len(m.ItemIDs)+1)
+		for _, id := range m.ItemIDs {
+			ids[id] = struct{}{}
+		}
+		if m.ItemID != 0 {
+			ids[m.ItemID] = struct{}{}
+		}
+		if len(ids) == 0 {
+			return nil, 0, core.ErrNotFound
+		}
+		kept := entries[:0]
+		for _, entry := range entries {
+			if _, remove := ids[entry.id]; remove {
+				changed++
+			} else {
+				kept = append(kept, entry)
 			}
 		}
+		if changed != len(ids) {
+			return nil, 0, core.ErrNotFound
+		}
+		entries = kept
+	case "move":
+		from := slices.IndexFunc(entries, func(e playlistEntry) bool { return e.id == m.ItemID })
 		if from < 0 {
 			return nil, 0, core.ErrNotFound
 		}
-		item := entries[from]
-		if m.Operation == "move" && m.ItemID == m.AfterID {
-			break
-		}
-		entries = append(entries[:from], entries[from+1:]...)
-		if m.Operation == "move" {
-			to := 0
-			for i, e := range entries {
-				if e.id == m.AfterID {
-					to = i + 1
-					break
-				}
+		to := 0
+		if m.AfterID != 0 || m.BeforeID != 0 {
+			anchor := m.AfterID
+			if m.BeforeID != 0 {
+				anchor = m.BeforeID
 			}
-			entries = append(entries, playlistEntry{})
-			copy(entries[to+1:], entries[to:])
-			entries[to] = item
+			to = slices.IndexFunc(entries, func(e playlistEntry) bool { return e.id == anchor })
+			if to < 0 {
+				return nil, 0, core.ErrNotFound
+			}
+			if from == to {
+				break
+			}
+			if m.AfterID != 0 {
+				to++
+			}
+			if from < to {
+				to--
+			}
 		}
+		item := entries[from]
+		entries = slices.Delete(entries, from, from+1)
+		entries = slices.Insert(entries, to, item)
 	default:
 		return nil, 0, fmt.Errorf("unsupported playlist operation")
 	}

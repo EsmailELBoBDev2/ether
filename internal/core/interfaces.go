@@ -665,11 +665,16 @@ type PlaylistEditor interface {
 }
 
 // PlaylistMutation addresses members by stable item identity.
+var ErrPlaylistTooLarge = errors.New("playlist exceeds maximum entry count")
+
 type PlaylistMutation struct {
 	Operation string
 	Items     []RatingKey
 	ItemID    int64
 	AfterID   int64
+	BeforeID  int64
+	ItemIDs   []int64 // batch removal
+	MaxItems  int     // optional append capacity
 }
 type PlaylistMutator interface {
 	MutatePlaylist(context.Context, int64, RatingKey, PlaylistMutation) (*Playlist, int, error)

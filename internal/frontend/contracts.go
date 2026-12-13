@@ -1045,7 +1045,7 @@ var (
 	ErrPlaylistReadOnly = fmt.Errorf("%w: playlist read only", ErrUnauthorized)
 	// ErrPlaylistTooLarge rejects playlist creation or additions that would
 	// exceed MaxPlaylistEntries.
-	ErrPlaylistTooLarge = errors.New("playlist exceeds maximum entry count")
+	ErrPlaylistTooLarge = core.ErrPlaylistTooLarge
 	// ErrPlaylistUnsupportedKind rejects playlist entries whose title kind is
 	// neither playable nor expandable to playable episodes.
 	ErrPlaylistUnsupportedKind = errors.New("unsupported playlist entry kind")

@@ -59,6 +59,7 @@ type Service struct {
 	// recounts at the next apply.
 	countMu           sync.Mutex
 	appliedSinceCount map[int64]int64
+	rootLocks         sync.Map // root ID -> *sync.Mutex, shared by scans and path edits
 }
 
 func New(db *sql.DB, o Options) (*Service, error) {
@@ -323,28 +324,52 @@ func (s *Service) ListRoots(ctx context.Context, libraryID core.LibraryID) ([]Ro
 	return out, rows.Err()
 }
 
-// UpdateRootPath changes the folder a root points at. Files keep their
-// rows; the next scan reconciles them. Changing the folder clears the old
-// device identity and marks any prior scan interrupted so the next scan
-// establishes the new mount before confirming removals.
+func (s *Service) rootLock(id int64) *sync.Mutex {
+	lock, _ := s.rootLocks.LoadOrStore(id, &sync.Mutex{})
+	return lock.(*sync.Mutex)
+}
+
+// UpdateRootPath leaves the existing file rows for reconciliation, but hides
+// them until the scanner actually observes them under the new folder.
 func (s *Service) UpdateRootPath(ctx context.Context, id int64, rootPath string) error {
 	clean, err := validateFolderPath(rootPath)
 	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE local_roots
-		SET path=?,
-			device_id=CASE WHEN path<>? THEN '' ELSE device_id END,
-			dir_times_unreliable=CASE WHEN path<>? THEN 0 ELSE dir_times_unreliable END,
-			scan_interrupted=CASE WHEN path<>? THEN 1 ELSE scan_interrupted END,
-			updated_at=?
-		WHERE id=?`, clean, clean, clean, clean, s.now().Unix(), id)
+	lock := s.rootLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+	defer func() { _ = tx.Rollback() }()
+	now := s.now().Unix()
+	var libraryID core.LibraryID
+	err = tx.QueryRowContext(ctx, `UPDATE local_roots SET path=?, device_id='',
+		dir_times_unreliable=0, scan_interrupted=1, updated_at=?
+		WHERE id=? AND path<>? RETURNING library_id`, clean, now, id, clean).Scan(&libraryID)
+	if errors.Is(err, sql.ErrNoRows) {
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM local_roots WHERE id=?`, id).Scan(&id); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else {
+			return err
+		}
 	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE local_files SET missing_since=?, strikes=1
+		WHERE root_id=? AND missing_since=0`, now, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM local_dirs WHERE root_id=?`, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.notifyMembershipChanged(libraryID)
 	return nil
 }
 

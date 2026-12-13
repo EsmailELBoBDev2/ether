@@ -318,14 +318,19 @@ func (s *Service) AbsolutePath(ctx context.Context, fileID int64) (string, Root,
 
 // libraryFilePath validates access and returns the file's name in its library.
 func (s *Service) libraryFilePath(ctx context.Context, fileID int64) (string, Root, File, error) {
-	f, err := s.GetFile(ctx, fileID)
+	var root Root
+	var online int
+	f, err := scanFile(s.db.QueryRowContext(ctx, `SELECT f.*, r.id, r.library_id, r.path, r.online
+		FROM (SELECT `+fileCols+` FROM local_files WHERE id=?) f
+		JOIN local_roots r ON r.id=f.root_id`, fileID),
+		&root.ID, &root.LibraryID, &root.Path, &online)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", Root{}, File{}, ErrNotFound
+	}
 	if err != nil {
 		return "", Root{}, File{}, err
 	}
-	root, err := s.GetRoot(ctx, f.RootID)
-	if err != nil {
-		return "", Root{}, File{}, err
-	}
+	root.Online = online != 0
 	matchKind := ""
 	if f.MatchState == StateMatched && (f.MatchKind == "movie" || f.MatchKind == "episode") {
 		matchKind = f.MatchKind

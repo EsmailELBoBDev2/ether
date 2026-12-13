@@ -107,7 +107,6 @@ type Runner struct {
 
 	mu      sync.Mutex
 	roots   map[int64]RootRef
-	locks   map[int64]*sync.Mutex
 	runs    map[int64]*scanRunState
 	probeMu sync.Mutex
 	probeCh map[string]chan struct{} // per-device probe bounds
@@ -362,17 +361,6 @@ func (r *Runner) flushDirs(ctx context.Context, id int64) error {
 	return r.svc.UpsertDirs(ctx, id, dirs)
 }
 
-func (r *Runner) rootLock(id int64) *sync.Mutex {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	m, ok := r.locks[id]
-	if !ok {
-		m = &sync.Mutex{}
-		r.locks[id] = m
-	}
-	return m
-}
-
 // register makes the scanner aware of a root, replacing a stale path.
 // It reports whether the watcher needs restarting to cover a change.
 func (r *Runner) register(ref RootRef) bool {
@@ -481,13 +469,17 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	if err != nil {
 		return ScanSummary{}, err
 	}
+	id, err := parseRootID(rootID)
+	if err != nil {
+		return ScanSummary{}, err
+	}
+	lock := r.svc.rootLock(id)
+	lock.Lock()
+	defer lock.Unlock()
 	root, err := r.ensureRegistered(ctx, rootID)
 	if err != nil {
 		return ScanSummary{}, err
 	}
-	lock := r.rootLock(root.ID)
-	lock.Lock()
-	defer lock.Unlock()
 
 	if err := r.svc.MarkScanStarted(ctx, root.ID); err != nil {
 		return ScanSummary{}, err
@@ -1132,7 +1124,7 @@ func (r *Runner) EnsureProbed(ctx context.Context, fileID int64) error {
 	if _, ok := ParseProbe(f.Probe); ok || f.probeFailed {
 		return nil
 	}
-	lock := r.rootLock(f.RootID)
+	lock := r.svc.rootLock(f.RootID)
 	lock.Lock()
 	defer lock.Unlock()
 	f, err = r.svc.GetFile(ctx, fileID)

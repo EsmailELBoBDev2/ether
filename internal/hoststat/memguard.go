@@ -15,8 +15,8 @@ import (
 // set just above a heap that had grown through the day. The guard watches
 // the collector's CPU share and, for a limit Ether chose itself, raises the
 // limit (never past the container or RAM ceiling) so memory pressure costs
-// memory instead of every core. A GOMEMLIMIT from the environment is never
-// changed; the guard only says what it sees.
+// memory instead of every core. It also asks playback to retain less before
+// the live heap reaches that point, including with an explicit GOMEMLIMIT.
 
 const (
 	// guardInterval is how often the guard samples the runtime.
@@ -120,7 +120,7 @@ func readGCSample() gcSample {
 }
 
 // watchMemoryLimit runs for the life of the process. adjustable is false
-// when the limit came from GOMEMLIMIT: the guard then only warns, once.
+// when the limit came from GOMEMLIMIT: the runtime limit is then fixed.
 func watchMemoryLimit(log *slog.Logger, adjustable bool, ceiling int64) {
 	prev := readGCSample()
 	warned := false

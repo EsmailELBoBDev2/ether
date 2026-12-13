@@ -50,6 +50,9 @@ func rawLookaheadLimit() int64 {
 	return min(384<<20, hoststat.OptionalMemoryLimit()/16)
 }
 
+// Keep enough returned pictures for bursty encoder handoffs. UHD pictures
+// are nearly 12 MiB each, so a small global idle cap can turn ordinary return
+// bursts across a few decoders into repeated allocations.
 var rawIdleBytes atomic.Int64
 
 type rawVideoPool struct {

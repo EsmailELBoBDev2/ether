@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -65,16 +66,7 @@ func (p *Planner) Run(ctx context.Context) (Plan, error) {
 	var firstErr error
 	for _, u := range users {
 		plan, err := p.runUser(ctx, now, u, byUser[u])
-		if err == nil && plan.stale {
-			var current []Rule
-			current, err = p.Store.Rules(ctx, u)
-			if err == nil {
-				plan, err = p.runUser(ctx, now, u, current)
-				if err == nil && plan.stale {
-					err = errors.New("recording schedule changed")
-				}
-			}
-		}
+
 		if err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("dvr: plan user %d: %w", u, err)
@@ -89,34 +81,83 @@ func (p *Planner) Run(ctx context.Context) (Plan, error) {
 
 func (p *Planner) runUser(ctx context.Context, now time.Time, userID int64, rules []Rule) (Plan, error) {
 	from, until := now.Add(-12*time.Hour), now.Add(Horizon)
-	jobs, err := p.Store.Jobs(ctx, JobQuery{UserID: userID, From: now.Add(-lookback), Until: until})
-	if err != nil {
-		return Plan{}, err
-	}
-	var guide []Programme
-	if scoped, ok := p.Guide.(interface {
-		DVRGuideForChannels(context.Context, int64, time.Time, time.Time, []string) ([]Programme, error)
-	}); ok {
-		ids := planChannels(rules, jobs)
-		if ids == nil || len(ids) > 0 {
-			guide, err = scoped.DVRGuideForChannels(ctx, userID, from, until, ids)
+	query := JobQuery{UserID: userID, From: now.Add(-lookback), Until: until}
+	for attempt := 0; attempt < 2; attempt++ {
+		var guide []Programme
+		var ids []string
+		var err error
+		if scoped, ok := p.Guide.(interface {
+			DVRGuideForChannels(context.Context, int64, time.Time, time.Time, []string) ([]Programme, error)
+		}); ok {
+			jobs, jobsErr := p.Store.Jobs(ctx, query)
+			if jobsErr != nil {
+				return Plan{}, jobsErr
+			}
+			ids = planChannels(rules, jobs)
+			if ids == nil || len(ids) > 0 {
+				guide, err = scoped.DVRGuideForChannels(ctx, userID, from, until, ids)
+				if err != nil {
+					return Plan{}, err
+				}
+			}
+		} else {
+			guide, err = p.Guide.DVRGuide(ctx, userID, from, until)
+			if err != nil {
+				return Plan{}, err
+			}
 		}
-	} else {
-		guide, err = p.Guide.DVRGuide(ctx, userID, from, until)
+		plan, err := p.reconcile(ctx, now, query, guide, ids)
+		if !errors.Is(err, errGuideScopeChanged) {
+			return plan, err
+		}
+		rules, err = p.Store.Rules(ctx, userID)
+		if err != nil {
+			return Plan{}, err
+		}
 	}
+	return Plan{}, errGuideScopeChanged
+}
+
+var errGuideScopeChanged = errors.New("recording channels changed while loading the guide")
+
+// Reconcile fresh jobs and rules under the same lock used by recording
+// requests. A guide fetch runs outside the transaction.
+func (p *Planner) reconcile(ctx context.Context, now time.Time, query JobQuery, guide []Programme, channels []string) (Plan, error) {
+	s := p.Store
+	tx, err := s.lockViewerRequests(ctx, query.UserID)
 	if err != nil {
 		return Plan{}, err
 	}
+	defer tx.Rollback()
+	rules, err := queryRules(ctx, tx, query.UserID)
+	if err != nil {
+		return Plan{}, err
+	}
+	jobs, err := queryJobs(ctx, tx, query)
+	if err != nil {
+		return Plan{}, err
+	}
+	leased, statuses, err := s.lockPlanJobs(ctx, tx, jobs)
+	if err != nil {
+		return Plan{}, err
+	}
+	if channels != nil {
+		needed := planChannels(rules, jobs)
+		if needed == nil || !slices.Equal(needed, channels) {
+			return Plan{}, errGuideScopeChanged
+		}
+	}
+
 	recorded := make(map[string]bool)
 	var lookupErr error
-	plan := expand(now, p.Location, rules, guide, jobs, func(key string) bool {
+	plan := expand(now, p.Location, rules, guide, jobs, leased, func(key string) bool {
 		if found, checked := recorded[key]; checked {
 			return found
 		}
 		if lookupErr != nil {
 			return false
 		}
-		found, err := p.Store.HasRecording(ctx, userID, key)
+		found, err := hasRecording(ctx, tx, query.UserID, key)
 		lookupErr = err
 		recorded[key] = found
 		return found
@@ -125,156 +166,77 @@ func (p *Planner) runUser(ctx context.Context, now time.Time, userID int64, rule
 		return Plan{}, lookupErr
 	}
 	if plan.Empty() {
-		return plan, nil
+		return Plan{}, nil
 	}
-	return plan, p.Store.apply(ctx, userID, now, &plan)
-}
-
-// apply revalidates the sources and settles the final occupancy while holding
-// the viewer lock shared with explicit recording requests.
-func (s *Store) apply(ctx context.Context, userID int64, now time.Time, plan *Plan) error {
-	intents := plan.intents
-	if intents == nil {
-		return nil
-	}
-	tx, err := s.lockViewerRequests(ctx, userID)
+	// Include destinations occupied by jobs outside the planning window.
+	occupants, err := readScheduleSlots(ctx, tx, query.UserID, plan.intents)
 	if err != nil {
-		return err
+		return Plan{}, err
 	}
-	defer tx.Rollback()
+	for i := range plan.intents.insert {
+		plan.intents.insert[i].ID = newID()
+	}
+	insert, update := reconcileSchedule(plan.intents, occupants)
+	plan = Plan{Insert: insert, Update: update}
 
-	stale := func() error {
-		*plan = Plan{stale: true}
-		return nil
-	}
-	if err := s.checkPlanRules(ctx, tx, userID, intents); err != nil {
-		if errors.Is(err, core.ErrNotFound) {
-			return stale()
-		}
-		return err
-	}
-	occupants, err := readScheduleSlots(ctx, tx, userID, intents)
-	if err != nil {
-		return err
-	}
-	ids := make(map[string]bool)
-	for _, jobs := range [][]Job{intents.sources, occupants} {
-		for _, job := range jobs {
-			ids[job.ID] = true
+	for i := range plan.Update {
+		j := &plan.Update[i]
+		if err := updateJob(ctx, tx, s.now(), j, store.ClockMillisSQL(store.DialectOf(s.db)), statuses[j.ID]); err != nil {
+			return Plan{}, err
 		}
 	}
-	ordered := make([]string, 0, len(ids))
-	for id := range ids {
-		ordered = append(ordered, id)
-	}
-	sort.Strings(ordered)
-	for _, id := range ordered {
-		if err := s.lockJobLease(ctx, tx, id); err != nil {
-			return err
-		}
-	}
-
-	for i, source := range intents.sources {
-		var data string
-		err := tx.QueryRowContext(ctx, `SELECT data FROM livetv_dvr_jobs
-WHERE id=? AND user_id=? AND NOT EXISTS
-(SELECT 1 FROM livetv_dvr_leases WHERE job_id=livetv_dvr_jobs.id AND until_ms>?)`,
-			source.ID, userID, s.now().UnixMilli()).Scan(&data)
-		if errors.Is(err, sql.ErrNoRows) {
-			return stale()
-		}
-		if err != nil {
-			return err
-		}
-		var current Job
-		if err := json.Unmarshal([]byte(data), &current); err != nil {
-			return err
-		}
-		if !sameScheduleRevision(current, source) ||
-			(!current.Status.Pending() && !revivable(current)) ||
-			(current.RuleID != "" && intents.update[i].RuleID != current.RuleID) {
-			return stale()
-		}
-	}
-	occupants, err = readScheduleSlots(ctx, tx, userID, intents)
-	if err != nil {
-		return err
-	}
-	insert, update := reconcileSchedule(intents, occupants)
-	currentStatus := make(map[string]JobStatus, len(intents.sources))
-	for _, source := range intents.sources {
-		currentStatus[source.ID] = source.Status
-	}
-	for i := range update {
-		j := &update[i]
-		if err := updateJob(ctx, tx, s.now(), j, store.ClockMillisSQL(store.DialectOf(s.db)), currentStatus[j.ID]); err != nil {
-			if errors.Is(err, core.ErrNotFound) {
-				return stale()
-			}
-			return err
-		}
-	}
-	inserted := insert[:0]
-	for i := range insert {
-		ok, err := insertJob(ctx, tx, now, &insert[i], true)
-		if err != nil {
-			return err
-		}
-		if ok {
-			inserted = append(inserted, insert[i])
+	for i := range plan.Insert {
+		if err := insertJob(ctx, tx, now, &plan.Insert[i]); err != nil {
+			return Plan{}, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return Plan{}, err
 	}
-	*plan = Plan{Insert: inserted, Update: update}
-	return nil
+	return plan, nil
 }
 
-// Lock rules before jobs so a rule edit or deletion either wins before
-// validation or runs after reconciliation commits.
-func (s *Store) checkPlanRules(ctx context.Context, tx *sql.Tx, userID int64, intents *scheduleIntents) error {
-	needed := map[string]bool{}
-	for _, jobs := range [][]Job{intents.update, intents.insert} {
-		for _, job := range jobs {
-			if job.RuleID != "" {
-				needed[job.RuleID] = true
-			}
+// The recorder and manual job edits also take the job lease lock. Re-read
+// each editable job after acquiring it in case capture or cancellation won.
+func (s *Store) lockPlanJobs(ctx context.Context, tx *sql.Tx, jobs []Job) (map[string]bool, map[string]JobStatus, error) {
+	leased := make(map[string]bool)
+	statuses := make(map[string]JobStatus)
+	order := make([]int, 0, len(jobs))
+	for i, j := range jobs {
+		if j.Status.Pending() || revivable(j) || j.Status == JobRecording {
+			order = append(order, i)
 		}
 	}
-	rules := append([]Rule(nil), intents.rules...)
-	sort.Slice(rules, func(i, j int) bool { return rules[i].ID < rules[j].ID })
-	for _, source := range rules {
-		if !needed[source.ID] {
-			continue
+	sort.Slice(order, func(i, j int) bool { return jobs[order[i]].ID < jobs[order[j]].ID })
+	clock := store.ClockMillisSQL(store.DialectOf(s.db))
+	for _, i := range order {
+		id := jobs[i].ID
+		if err := s.lockJobLease(ctx, tx, id); err != nil {
+			return nil, nil, err
 		}
 		var data string
-		err := tx.QueryRowContext(ctx, `SELECT data FROM livetv_dvr_rules WHERE id=? AND user_id=?`+
-			store.ForUpdate(store.DialectOf(s.db)), source.ID, userID).Scan(&data)
+		var active bool
+		err := tx.QueryRowContext(ctx, `SELECT data, EXISTS (SELECT 1 FROM livetv_dvr_leases WHERE job_id=? AND until_ms>`+clock+`)
+FROM livetv_dvr_jobs WHERE id=?`, id, id).Scan(&data, &active)
 		if errors.Is(err, sql.ErrNoRows) {
-			return core.ErrNotFound
+			jobs[i] = Job{}
+			continue
 		}
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
-		var current Rule
+		var current Job
 		if err := json.Unmarshal([]byte(data), &current); err != nil {
-			return err
+			return nil, nil, err
 		}
-		if !sameScheduleRevision(current, source) {
-			return core.ErrNotFound
-		}
-		delete(needed, source.ID)
+		jobs[i] = current
+		leased[id], statuses[id] = active, current.Status
 	}
-	if len(needed) != 0 {
-		return core.ErrNotFound
-	}
-	return nil
+	return leased, statuses, nil
 }
 
-// Compare the stored values as well as their timestamps. Two edits can share
-// an Updated value, especially when a clock only has millisecond precision.
-func sameScheduleRevision[T Job | Rule](a, b T) bool {
+// Compare stored values because edits can share the same Updated timestamp.
+func sameScheduleRevision(a, b Job) bool {
 	before, err := json.Marshal(a)
 	if err != nil {
 		return false

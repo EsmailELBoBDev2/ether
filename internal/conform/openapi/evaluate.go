@@ -65,13 +65,22 @@ func (d *Document) evaluate(schema, value any, path string, depth int, steps []j
 }
 
 func (d *Document) evaluateSchema(s map[string]any, value any, path string, depth int, steps []jsonvalue.Step, selection *fieldSelection, covered map[string]bool) error {
-	for _, keyword := range []string{
-		"$id", "$anchor", "$dynamicAnchor", "$dynamicRef", "$recursiveRef", "$recursiveAnchor", "$schema",
-		"dependencies", "dependentRequired", "dependentSchemas", "if", "then", "else", "not",
-		"contains", "minContains", "maxContains", "prefixItems", "additionalItems",
-		"minProperties", "maxProperties", "patternProperties", "propertyNames", "unevaluatedItems", "unevaluatedProperties",
-	} {
-		if _, exists := s[keyword]; exists {
+	for keyword := range s {
+		switch keyword {
+		case "$ref", "$defs", "definitions",
+			"type", "nullable", "x-nullable", "enum", "const", "allOf", "anyOf", "oneOf",
+			"properties", "required", "additionalProperties", "minProperties", "maxProperties",
+			"items", "minItems", "maxItems", "uniqueItems",
+			"minLength", "maxLength", "pattern",
+			"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf":
+			// Evaluated by the checks below or by reference resolution.
+		case "$comment", "title", "description", "default", "deprecated", "example", "examples",
+			"readOnly", "writeOnly", "format", "contentEncoding", "contentMediaType", "contentSchema",
+			"discriminator", "externalDocs", "xml", "patternDescription",
+			"x-internal-ref-name", "x-silo-extension-bag":
+			// Metadata for documentation, serialization, or branch selection.
+			// Response validation checks the JSON value and the composition variants.
+		default:
 			return unsupported(path, keyword)
 		}
 	}
@@ -209,7 +218,7 @@ func (d *Document) checkComposition(s map[string]any, value any, path string, de
 				continue
 			}
 			// Choose alternatives using the complete instance at this node.
-			// Required siblings and discriminators can determine which applies.
+			// Required siblings can determine which applies.
 			var branchCoverage map[string]bool
 			if covered != nil && len(steps) == 0 {
 				branchCoverage = make(map[string]bool)
@@ -243,6 +252,9 @@ func (d *Document) checkComposition(s map[string]any, value any, path string, de
 }
 
 func (d *Document) checkObject(s map[string]any, value map[string]any, path string, depth int, steps []jsonvalue.Step, selection *fieldSelection, covered map[string]bool) error {
+	if err := checkLength(s, len(value), path, "Properties", "too few properties", "too many properties"); err != nil {
+		return err
+	}
 	validateProperty := func(key string, child any, remaining []jsonvalue.Step) error {
 		schema, exists := obj(s["properties"])[key]
 		if !exists {

@@ -1134,6 +1134,11 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 	// results (in memory, or persisted for a fresh client).
 	cfg := c.Config()
 	fmt.Fprintf(h, "routed:%s|", searchIdentity(cfg))
+	if cfg.IsBuiltin() {
+		fmt.Fprint(h, "builtin-attempts-v1|")
+	} else if !cfg.UsesBackend() && isTVRequest(req) && req.Season == 0 && req.Episode > 0 {
+		fmt.Fprint(h, "numbered-specials-v1|")
+	}
 	if !cfg.UsesBackend() && len(cfg.MovieCategories) > 0 && len(cfg.TVCategories) > 0 {
 		// Both category lists can now specialize a source with mixed caps.
 		fmt.Fprint(h, "anime-category-routing-v1|")
@@ -1484,7 +1489,7 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 			if idKey != "" {
 				v.Set(idKey, idVal)
 			}
-			if season > 0 || (tvdbOrder && episode > 0 && idKey == "tvdbid") {
+			if season > 0 || (season == 0 && episode > 0) {
 				v.Set("season", strconv.Itoa(season))
 			}
 			if episode > 0 {
@@ -1522,7 +1527,7 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 		for _, title := range titles {
 			q := title
 			switch {
-			case (req.Season > 0 || tvdbOrder) && req.Episode > 0:
+			case req.Season >= 0 && req.Episode > 0:
 				q = fmt.Sprintf("%s S%02dE%02d", title, req.Season, req.Episode)
 			case req.Season > 0:
 				q = fmt.Sprintf("%s S%02d", title, req.Season)

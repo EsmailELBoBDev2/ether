@@ -36,6 +36,7 @@ type query struct {
 	season          int
 	ep              int
 	year            int
+	matchIDs        core.IDs
 	imdb            string // "tt0133093"
 	tmdb            int64
 	tvdb            int64
@@ -90,6 +91,8 @@ func (r *Runner) attempts(req core.SearchRequest, movieCats, tvCats []int) []que
 	if isTV {
 		base = query{wanted: tvCats, year: req.Year, mode: "tv-search", season: req.Season, ep: req.Episode}
 	}
+	base.matchIDs = req.IDs
+	base.matchIDs.IMDB = normalizeIMDb(base.matchIDs.IMDB)
 	if len(base.wanted) == 0 {
 		base.wanted = []int{2000}
 		if isTV {
@@ -105,7 +108,7 @@ func (r *Runner) attempts(req core.SearchRequest, movieCats, tvCats []int) []que
 		params, _ = r.modeParams("search")
 	}
 	epString := ""
-	if isTV && req.Season > 0 {
+	if isTV && (req.Season > 0 || (req.Season == 0 && req.Episode > 0)) {
 		epString = fmt.Sprintf("S%02d", req.Season)
 		if req.Episode > 0 {
 			epString += fmt.Sprintf("E%02d", req.Episode)
@@ -114,11 +117,8 @@ func (r *Runner) attempts(req core.SearchRequest, movieCats, tvCats []int) []que
 	var out []query
 	idq := base
 	idq.idSearch = true
-	if imdb := strings.TrimSpace(req.IDs.IMDB); imdb != "" && hasParam(params, "imdbid") {
-		if !strings.HasPrefix(imdb, "tt") {
-			imdb = "tt" + imdb
-		}
-		idq.imdb = imdb
+	if hasParam(params, "imdbid") {
+		idq.imdb = base.matchIDs.IMDB
 	}
 	if req.IDs.TMDB > 0 && hasParam(params, "tmdbid") {
 		idq.tmdb = req.IDs.TMDB
@@ -190,8 +190,12 @@ func (r *Runner) searchVars(q query, cats []string) (vars, error) {
 	case "tv-search":
 		qtype = "tvsearch"
 	}
+	season := itoa(q.season)
+	if q.season == 0 && q.ep > 0 {
+		season = "0"
+	}
 	qm := map[string]string{
-		"Type": qtype, "Q": q.q, "Keywords": q.keywords, "Season": itoa(q.season), "Ep": itoa(q.ep),
+		"Type": qtype, "Q": q.q, "Keywords": q.keywords, "Season": season, "Ep": itoa(q.ep),
 		"Episode": itoa(q.ep), "Year": itoa(q.year), "IMDBID": q.imdb, "IMDBIDShort": strings.TrimPrefix(q.imdb, "tt"),
 		"TMDBID": i64(q.tmdb), "TVDBID": i64(q.tvdb), "Limit": "100", "Offset": "0", "Extended": "1",
 		"Categories": strings.Join(cats, ","),
@@ -244,6 +248,8 @@ func (r *Runner) fallbackAttempts(req core.SearchRequest, movieCats, tvCats []in
 	if isTV {
 		base = query{wanted: tvCats, year: req.Year, mode: "tv-search", season: req.Season, ep: req.Episode}
 	}
+	base.matchIDs = req.IDs
+	base.matchIDs.IMDB = normalizeIMDb(base.matchIDs.IMDB)
 	if len(base.wanted) == 0 {
 		base.wanted = []int{2000}
 		if isTV {
@@ -254,7 +260,7 @@ func (r *Runner) fallbackAttempts(req core.SearchRequest, movieCats, tvCats []in
 		base.mode = "search"
 	}
 	epString := ""
-	if isTV && req.Season > 0 {
+	if isTV && (req.Season > 0 || (req.Season == 0 && req.Episode > 0)) {
 		epString = fmt.Sprintf("S%02d", req.Season)
 		if req.Episode > 0 {
 			epString += fmt.Sprintf("E%02d", req.Episode)
@@ -595,13 +601,13 @@ func (r *Runner) finish(rows []found, q query) []core.Release {
 				continue
 			}
 		}
-		if q.imdb != "" && f.imdb != "" && !strings.EqualFold(q.imdb, f.imdb) {
+		if q.matchIDs.IMDB != "" && f.imdb != "" && q.matchIDs.IMDB != f.imdb {
 			continue
 		}
-		if q.tmdb > 0 && f.tmdb > 0 && q.mode == "movie-search" && q.tmdb != f.tmdb {
+		if q.matchIDs.TMDB > 0 && f.tmdb > 0 && q.matchIDs.TMDB != f.tmdb {
 			continue
 		}
-		if q.tvdb > 0 && f.tvdb > 0 && q.tvdb != f.tvdb {
+		if q.matchIDs.TVDB > 0 && f.tvdb > 0 && q.matchIDs.TVDB != f.tvdb {
 			continue
 		}
 		key := f.rel.GUID
@@ -1035,7 +1041,22 @@ func hasMod(mods []string, m string) bool {
 }
 
 var digitsRE = regexp.MustCompile(`\d+`)
-var imdbRE = regexp.MustCompile(`(?i)(?:tt)?(\d{5,10})`)
+var imdbRE = regexp.MustCompile(`(?i)tt([0-9]+)|([0-9]{5,})`)
+
+func normalizeIMDb(value string) string {
+	digits := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(value)), "tt")
+	if strings.Trim(digits, "0123456789") != "" {
+		m := imdbRE.FindStringSubmatch(value)
+		if m == nil {
+			return ""
+		}
+		digits = m[1] + m[2]
+	}
+	if id, err := strconv.ParseInt(digits, 10, 64); err == nil && id > 0 && len(digits) <= 10 {
+		return fmt.Sprintf("tt%07d", id)
+	}
+	return ""
+}
 
 func (r *Runner) applyField(d *rowData, f Field, val string, base *url.URL) (string, error) {
 	switch f.Name {
@@ -1100,12 +1121,8 @@ func (r *Runner) applyField(d *rowData, f Field, val string, base *url.URL) (str
 			d.date = t
 		}
 	case "imdb", "imdbid":
-		if m := imdbRE.FindStringSubmatch(val); m != nil {
-			id := m[1]
-			for len(id) < 7 {
-				id = "0" + id
-			}
-			d.imdb = "tt" + id
+		if imdb := normalizeIMDb(val); imdb != "" {
+			d.imdb = imdb
 		}
 	case "tmdbid":
 		if m := digitsRE.FindString(val); m != "" {

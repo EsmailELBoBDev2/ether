@@ -1845,6 +1845,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
   }
 
   function matches(t: FakeTitle, r: Rule): boolean {
+    if (r.field === "titleText")
+      return typeof r.value === "string" && t.title.toLowerCase().includes(r.value.toLowerCase());
     if (r.field === "library") {
       if (r.value !== 10 || !arrDemoTitle) return false;
       return (t.key === arrDemoTitle.key) === (r.op === "is");

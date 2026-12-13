@@ -83,6 +83,7 @@ export interface TitleLibraryStatus {
 
 const RULE_FIELDS = [
   "title",
+  "titleText",
   "genre",
   "keyword",
   "person",

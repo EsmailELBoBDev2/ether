@@ -11,7 +11,6 @@ import { Workspace } from "../../components/workspace";
 import { t } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { api, ApiError, errorMessage } from "../../lib/api";
-import type { CollectionSpec } from "../../lib/contract";
 import { usePageTitle } from "../../lib/document-title";
 import { useAsync } from "../../lib/hooks";
 import { isRuleComplete } from "../../lib/rules";
@@ -20,6 +19,7 @@ import { asObj } from "../settings/SchemaForm";
 import { librariesApi, type Library, type LibrarySyncRequest } from "./api";
 import { LibrarySourceIcon } from "./CatalogueSources";
 import { CatalogBrowser } from "./browser/Catalog";
+import { catalogFilterLabel } from "./browser/CatalogFilterBar";
 import { collectionSpecFromBrowse, hasActiveBrowseFilter } from "./browser/collectionFromBrowse";
 import { LibraryVisibilityWarning } from "./LibraryVisibilityWarning";
 import { RulesPanel, type VisibilityRule } from "./browser/LibraryVisibility";
@@ -146,7 +146,6 @@ export function LibraryPage() {
   const navigate = useNavigate();
   const { health, refreshDashboard } = useApp();
   const [params, setParams] = useSearchParams();
-  const [aiSpec, setAISpec] = useState<CollectionSpec | null>(null);
   const [addingLocalFolder, setAddingLocalFolder] = useState(false);
   const [syncBusy, setSyncBusy] = useState<"keep" | "force" | "sync" | "full" | null>(null);
   const id = Number(rawId);
@@ -380,35 +379,51 @@ export function LibraryPage() {
                 ) : (
                   <CatalogBrowser
                     embedded
-                    headerActions={
-                      <>
-                        {lib.source === "collection" && lib.collectionId ? (
-                          <Link
-                            to={editCollectionHref(String(lib.collectionId))}
-                            className="text-sm text-link underline"
-                          >
-                            {t("Edit collection")}
-                          </Link>
-                        ) : null}
-                        {canSaveAsCollection ? (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() =>
-                              navigate(newCollectionHref({ fromLibrary: String(lib.id) }), {
-                                state: { spec: collectionSpecFromBrowse(params, lib, aiSpec) },
-                              })
-                            }
-                          >
-                            <Plus size={14} /> {t("Save as collection")}
-                          </Button>
-                        ) : null}
-                      </>
-                    }
+                    headerActions={(aiSpec) => {
+                      const save =
+                        canSaveAsCollection && aiSpec !== undefined
+                          ? collectionSpecFromBrowse(params, lib, aiSpec)
+                          : null;
+                      return (
+                        <>
+                          {lib.source === "collection" && lib.collectionId ? (
+                            <Link
+                              to={editCollectionHref(String(lib.collectionId))}
+                              className="text-sm text-link underline"
+                            >
+                              {t("Edit collection")}
+                            </Link>
+                          ) : null}
+                          {save && "spec" in save ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                navigate(newCollectionHref({ fromLibrary: String(lib.id) }), {
+                                  state: { spec: save.spec },
+                                })
+                              }
+                            >
+                              <Plus size={14} /> {t("Save as collection")}
+                            </Button>
+                          ) : save ? (
+                            <Button size="sm" variant="outline" disabled>
+                              {save.reason === "unsupported-group"
+                                ? t("These filter groups can’t be saved as a collection.")
+                                : t("The {filter} filter can’t be saved as a collection.", {
+                                    filter:
+                                      save.field === "waiting"
+                                        ? t("Waiting for a release")
+                                        : catalogFilterLabel(save.field),
+                                  })}
+                            </Button>
+                          ) : null}
+                        </>
+                      );
+                    }}
                     params={params}
                     setParams={setParams}
                     refreshHealth={refreshDashboard}
-                    onAISpec={setAISpec}
                     libraryScope={{
                       id: lib.id,
                       type: catalogType,

@@ -24,7 +24,7 @@ import { textOf } from "./extend";
  * Title-backed rules carry `labels`: display names parallel to `value`.
  */
 
-type ValueKind = "facet" | "lookup" | "title" | "number" | "date" | "bool" | "library";
+type ValueKind = "text" | "facet" | "lookup" | "title" | "number" | "date" | "bool" | "library";
 
 export interface FieldMeta {
   field: RuleField;
@@ -71,6 +71,15 @@ const tagField = (): FieldMeta => ({
 });
 
 export const FIELDS = localized<FieldMeta[]>(() => [
+  {
+    field: "titleText",
+    label: t("Title search"),
+    group: t("Content"),
+    kind: "text",
+    ops: ["is"],
+    defaultOp: "is",
+    hint: "",
+  },
   {
     field: "genre",
     label: t("Genre"),
@@ -425,6 +434,8 @@ export function valueFor(meta: FieldMeta, op: RuleOp, prev?: unknown): unknown {
       ? []
       : [prev];
   switch (meta.kind) {
+    case "text":
+      return typeof prev === "string" ? prev : "";
     case "library":
       return typeof prev === "number" ? prev : null;
     case "bool":
@@ -570,6 +581,8 @@ export function isRuleComplete(rule: Rule): boolean {
     if (typeof v === "object" && v !== null) return Object.keys(v).length > 0;
     return isNonEmptyScalar(v);
   }
+  if (meta.kind === "text")
+    return typeof v === "string" && v.trim() !== "" && [...v].length >= 3 && !/[%_\\]/.test(v);
   if (meta.kind === "title") return pickedTitlesOf(rule).length > 0;
   if (meta.kind === "bool") return typeof v === "boolean";
   if (Array.isArray(v)) {
@@ -642,6 +655,7 @@ export function describeRule(rule: Rule, allValues = false): string {
     return t("{field} in the last {window}", { field: label, window: formatWithin(v) });
   if (rule.op === "unknown") return t("{field} is not set", { field: label });
   if (rule.op === "known") return t("{field} is set", { field: label });
+  if (rule.field === "titleText") return t("Title contains {value}", { value: String(v || "…") });
   if (meta?.field === "title") {
     const names = pickedTitlesOf(rule).map((p) => p.title || `#${p.key}`);
     const shown =

@@ -367,6 +367,8 @@ type run struct {
 	pollDisk            chan struct{} // fences unlocked file work before a replacement can reuse paths
 	playlist            playlistCache // the watcher's last parse of ffmpeg's playlist
 	textSubtitles       map[int]*textSubtitleRead
+	textSubtitleThrough map[int]time.Duration // Protected by Session.mu.
+	textSubtitleEOF     map[int]bool          // Protected by Session.mu.
 	releaseArchiveInput func()
 
 	rtx          bool

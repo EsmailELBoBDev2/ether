@@ -30,3 +30,4 @@
 - Every dropdown in the console now uses the same searchable picker, with a proper sheet on phones; the last plain browser dropdowns (library filters, Live TV drawers, Cluster setup, sign-in providers and more) are gone.
 - Local folders whose files are symlinks into an approved mount (for example an rclone mount used by Radarr or Sonarr) match Arr's titles again, so those files no longer fall back to slow, one-by-one probing over the mount (#1475, thanks drondeseries).
 - A plugin's integration now opens with its own description, the same way MDBList does, so an integration with no settings no longer opens to a bare switch. (#1478)
+- Local Folders shows what a scan is doing while it runs (walking, matching, or checking file details with a count) instead of the previous scan's time, and a folder's file and needs-a-look counts update as soon as matching finishes rather than after every file has been checked. (#1479, thanks drondeseries)

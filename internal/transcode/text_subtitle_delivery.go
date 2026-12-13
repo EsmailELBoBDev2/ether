@@ -154,6 +154,7 @@ waitForWindow:
 		}
 		canExtract := s.seekableTextSubtitles && !s.liveInput && !s.archiveInput && s.info.Duration > from && to > from &&
 			(!s.measuredMKV || n < len(s.measuredMKVCuts))
+		canConfirmSilence := canExtract && canProbeSubRipWindow(s.info, track)
 		changed := s.changed
 		if ready {
 			dir := s.textSubtitleDir(index)
@@ -166,8 +167,9 @@ waitForWindow:
 			collected = cuesInSegment(collected, from, to)
 			// The video muxer can finish this segment before FFmpeg writes
 			// its separate subtitle output, especially on the first segment
-			// after a seek. Only the bounded source read can confirm silence.
-			if len(collected) > 0 || !canExtract {
+			// after a seek. Prefer the packet probe for an empty window where
+			// it can stop at the video clock even during long stretches of silence.
+			if len(collected) > 0 || !canConfirmSilence {
 				cues = collected
 				break
 			}

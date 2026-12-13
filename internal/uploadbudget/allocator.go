@@ -39,6 +39,8 @@ type ActiveStream struct {
 	Live            bool
 	DirectPlay      bool
 	Adaptive        bool
+	ClampFloorGap   bool // encoder can hold an encoded track above the floor
+	target          AdaptiveTarget
 	MinKbps         int   // minimum budget-imposed target
 	BitrateKbps     int   // current effective stream bitrate
 	BaseBitrateKbps int   // uncapped natural/base bitrate demand (0 = unknown/high)
@@ -185,10 +187,11 @@ type HysteresisController struct {
 }
 
 type hysteresisEntry struct {
-	appliedCap      int       // last cap handed to the session (0 = uncapped)
-	lastDownAt      time.Time // most recent step-down timestamp
+	targetID        string
+	retryAt         time.Time
 	lastChangeAt    time.Time // most recent adjustment in either direction
-	upEligibleSince time.Time // when headroom for a step-up first appeared
+	upEligibleSince time.Time // when headroom for the proposed rate first appeared
+	upRate          int
 }
 
 // NewHysteresisController creates a stateful hysteresis controller for running
@@ -252,21 +255,19 @@ func (h *HysteresisController) Reconcile(now time.Time, usableKbps, externalKbps
 	for _, ed := range elastics {
 		s := adaptiveByID[ed.id]
 		st := h.sessions[s.ID]
-		if st == nil {
-			st = &hysteresisEntry{appliedCap: s.CurrentCapKbps}
+		if st == nil || st.targetID != s.target.ID {
+			st = &hysteresisEntry{targetID: s.target.ID}
 			h.sessions[s.ID] = st
 		}
-		currentCap := st.appliedCap
-		if currentCap == 0 && s.CurrentCapKbps > 0 {
-			currentCap = s.CurrentCapKbps
-			st.appliedCap = currentCap
+		if now.Before(st.retryAt) {
+			continue
 		}
+		currentCap := s.CurrentCapKbps
 
 		if usableKbps == 0 {
 			if currentCap > 0 {
 				out = append(out, Adjustment{SessionID: s.ID})
 			}
-			delete(h.sessions, s.ID)
 			continue
 		}
 
@@ -316,7 +317,7 @@ func (h *HysteresisController) Reconcile(now time.Time, usableKbps, externalKbps
 						nextRung := s.RungKbps[i+1]
 						if nextRung >= s.MinKbps {
 							desiredCap = max(desiredCap, nextRung)
-						} else {
+						} else if !s.ClampFloorGap {
 							desiredCap = max(desiredCap, currentRung)
 						}
 					}
@@ -326,40 +327,33 @@ func (h *HysteresisController) Reconcile(now time.Time, usableKbps, externalKbps
 					continue
 				}
 			}
-			st.appliedCap = desiredCap
-			st.lastDownAt = now
-			st.lastChangeAt = now
 			out = append(out, Adjustment{SessionID: s.ID, CapKbps: desiredCap, StepDown: true})
 			continue
 		}
 
 		if isStepUp {
-			// Require clear headroom margin before stepping back up so small
-			// oscillations never flap between rungs.
-			neededForStepUp := stepUpThresholdKbps(s, currentCap)
-			hasHeadroom := desiredCap == 0 || desiredCap >= neededForStepUp
-			if !hasHeadroom {
+			current := effectiveStreamBitrate(s)
+			available := usableKbps - totalCurrentKbps + current
+			rate := nextRecoveryRate(s, currentCap, base, available)
+			if rate == 0 {
 				st.upEligibleSince = time.Time{}
 				continue
 			}
-			if st.upEligibleSince.IsZero() {
+			if st.upEligibleSince.IsZero() || st.upRate != rate {
+				st.upRate = rate
 				st.upEligibleSince = now
 			}
-			// Must hold headroom continuously for StepUpCooldown AND wait at
-			// least StepUpCooldown since the last step-down/change.
-			if now.Sub(st.upEligibleSince) < StepUpCooldown {
+			if now.Sub(st.upEligibleSince) < StepUpCooldown ||
+				(!st.lastChangeAt.IsZero() && now.Sub(st.lastChangeAt) < StepUpCooldown) {
 				continue
 			}
-			if !st.lastDownAt.IsZero() && now.Sub(st.lastDownAt) < StepUpCooldown {
-				continue
+			// Leave room for any other upgrade proposed in this pass.
+			totalCurrentKbps += (rate*StepUpMarginPct+99)/100 - current
+			cap := rate
+			if rate == base {
+				cap = 0
 			}
-			if !st.lastChangeAt.IsZero() && now.Sub(st.lastChangeAt) < StepUpCooldown {
-				continue
-			}
-			st.appliedCap = desiredCap
-			st.lastChangeAt = now
-			st.upEligibleSince = time.Time{}
-			out = append(out, Adjustment{SessionID: s.ID, CapKbps: desiredCap, StepDown: false})
+			out = append(out, Adjustment{SessionID: s.ID, CapKbps: cap})
 			continue
 		}
 
@@ -371,22 +365,39 @@ func (h *HysteresisController) Reconcile(now time.Time, usableKbps, externalKbps
 	return out
 }
 
-// stepUpThresholdKbps computes the minimum cap required to step up cleanly
-// with StepUpMarginPct hysteresis. When the session publishes discrete ladder
-// rungs, it checks headroom above the next rung higher than currentCap;
-// otherwise it checks StepUpMarginPct above currentCap.
-func stepUpThresholdKbps(s ActiveStream, currentCap int) int {
-	if currentCap <= 0 {
-		return 0
-	}
-	nextHigher := 0
-	for _, r := range s.RungKbps {
-		if r > currentCap && (nextHigher == 0 || r < nextHigher) {
-			nextHigher = r
+// nextRecoveryRate selects one higher rung and checks headroom against the
+// actual target, including when that target will clear the runtime cap.
+func nextRecoveryRate(s ActiveStream, currentCap, base, available int) int {
+	next := 0
+	for _, rate := range s.RungKbps {
+		if rate > currentCap && (next == 0 || rate < next) {
+			next = rate
 		}
 	}
-	if nextHigher > 0 {
-		return nextHigher * StepUpMarginPct / 100
+	if next == 0 {
+		next = min(base, available*100/StepUpMarginPct)
+		if next < (currentCap*StepUpMarginPct+99)/100 && next < base {
+			return 0
+		}
 	}
-	return currentCap * StepUpMarginPct / 100
+	if next <= currentCap || (next*StepUpMarginPct+99)/100 > available {
+		return 0
+	}
+	return next
+}
+
+// acknowledge records timing only. The encoder remains the source of truth
+// for the applied cap, including when an encoder is replaced.
+func (h *HysteresisController) acknowledge(now time.Time, id string, applied bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if st := h.sessions[id]; st != nil {
+		if applied {
+			st.lastChangeAt = now
+			st.upEligibleSince = time.Time{}
+			st.retryAt = time.Time{}
+		} else {
+			st.retryAt = now.Add(StepDownCooldown)
+		}
+	}
 }

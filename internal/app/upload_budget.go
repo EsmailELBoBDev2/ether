@@ -72,7 +72,14 @@ func (a *App) buildUploadBudget() {
 			return a.cfg.Read().Transcode.VideoTranscodingOff()
 		},
 		ActiveSessions: func() []*core.PlaySession {
-			return (ownerPlayback{Playback: a.playback, app: a}).activeLocalSessions()
+			sessions := (ownerPlayback{Playback: a.playback, app: a}).localSessions()
+			kept := sessions[:0]
+			for _, ps := range sessions {
+				if !liveProgrammeSource(ps) {
+					kept = append(kept, ps)
+				}
+			}
+			return kept
 		},
 		AdaptiveInfo: func(sessionID string) ([]int, int, bool) {
 			if txID := a.transcodeSessionIDForPlay(sessionID); txID != "" && a.transcoder != nil {
@@ -206,46 +213,16 @@ func (a *App) sessionBudgetCapInfo(p *core.PlaySession) (capKbps int, source str
 	if a == nil || p == nil || !p.Client.Remote {
 		return 0, ""
 	}
-	// Check live dynamic step-down on the active transcode session first.
-	if txID := a.transcodeSessionIDForPlay(p.ID); txID != "" {
-		if a.transcoder != nil {
-			if capVal, active, _ := a.transcoder.SessionBudgetStatus(txID); active && capVal > 0 {
-				return capVal, uploadbudget.CapSourceUploadBudget
-			}
-		}
-		if a.uploadBudget != nil {
-			if capVal, ok := a.uploadBudget.SessionBudgetCap(txID); ok && capVal > 0 {
-				if isBudgetCapEffective(p, capVal) {
-					return capVal, uploadbudget.CapSourceUploadBudget
-				}
-			}
+	txID := a.transcodeSessionIDForPlay(p.ID)
+	if txID != "" && a.transcoder != nil {
+		if cap, active, _ := a.transcoder.SessionBudgetStatus(txID); active && cap > 0 {
+			return cap, uploadbudget.CapSourceUploadBudget
 		}
 	}
-	if a.uploadBudget != nil {
-		if capVal, ok := a.uploadBudget.SessionBudgetCap(p.ID); ok && capVal > 0 {
-			if isBudgetCapEffective(p, capVal) {
-				return capVal, uploadbudget.CapSourceUploadBudget
-			}
-		}
-	}
-	if capKbps := p.Client.UploadBudgetCapKbps; capKbps > 0 && isBudgetCapEffective(p, capKbps) {
-		return capKbps, uploadbudget.CapSourceUploadBudget
+	if cap := a.uploadBudget.EffectiveAdmissionCap(p, txID); cap > 0 {
+		return cap, uploadbudget.CapSourceUploadBudget
 	}
 	return 0, ""
-}
-
-func isBudgetCapEffective(p *core.PlaySession, capKbps int) bool {
-	if p == nil || capKbps <= 0 {
-		return false
-	}
-	if p.Decision == core.DecisionTranscode {
-		return true
-	}
-	if p.LiveChannel != nil && p.Client.MaxBitrateKbps > 0 && p.Client.MaxBitrateKbps <= capKbps {
-		return true
-	}
-	src := sourceBitrateKbps(p.Info)
-	return src > 0 && int(src) > capKbps
 }
 
 func (a *App) invalidateUploadLinks() {

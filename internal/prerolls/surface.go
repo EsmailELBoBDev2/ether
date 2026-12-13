@@ -19,14 +19,14 @@ const (
 )
 
 // Active implements core.Prerolls: whether any pre-roll is enabled and
-// ready, read from the cached list.
+// ready on this node.
 func (s *Service) Active(ctx context.Context) bool {
-	all, err := s.cached(ctx)
+	all, err := s.loadAll(ctx)
 	if err != nil {
 		return false
 	}
 	for _, p := range all {
-		if p.Enabled && p.Video.State == StateReady {
+		if p.Enabled && s.localReady(p) {
 			return true
 		}
 	}
@@ -39,14 +39,14 @@ func (s *Service) Pick(ctx context.Context, req core.PrerollRequest) (core.Prero
 	if req.Feature == nil || req.Resume {
 		return core.PrerollClip{}, false
 	}
-	all, selection, err := s.cachedWithSelection(ctx)
+	all, err := s.loadAll(ctx)
 	if err != nil {
 		s.log.Debug("pre-roll list", "err", err)
 		return core.PrerollClip{}, false
 	}
 	live := all[:0:0]
 	for _, p := range all {
-		if p.Enabled && p.Video.State == StateReady {
+		if p.Enabled && s.localReady(p) {
 			live = append(live, p)
 		}
 	}
@@ -56,7 +56,7 @@ func (s *Service) Pick(ctx context.Context, req core.PrerollRequest) (core.Prero
 	if req.At.IsZero() {
 		req.At = s.now()
 	}
-	dec := s.evaluate(ctx, req, live, selection, false)
+	dec := s.evaluate(ctx, req, live, s.Selection(ctx), false)
 	if dec.winner == nil {
 		return core.PrerollClip{}, false
 	}
@@ -82,27 +82,23 @@ func featureTitle(t *core.Title) string {
 
 func (s *Service) clipOf(p Preroll) core.PrerollClip {
 	return core.PrerollClip{
-		Key: p.Key(), Name: p.Name, Path: s.path(p.seq, ".mp4"),
+		Key: p.Key(), Name: p.Name, Path: s.artifact(p, ".mp4"),
 		Duration: time.Duration(p.Video.DurationMs) * time.Millisecond,
 		Width:    p.Video.Width, Height: p.Video.Height, BitrateKbps: p.bitrate, Size: p.sizeBytes,
 		Order: p.Order, UpdatedAt: p.UpdatedAt,
 	}
 }
 
+func (s *Service) localReady(p Preroll) bool {
+	return p.Video.State == StateReady && fileExists(s.artifact(p, ".mp4"))
+}
+
 func (s *Service) readyBySeq(ctx context.Context, seq int64) (Preroll, bool) {
-	all, err := s.cached(ctx)
-	if err != nil {
+	if seq <= 0 {
 		return Preroll{}, false
 	}
-	for _, p := range all {
-		if p.seq == seq {
-			if p.Video.State != StateReady || !fileExists(s.path(seq, ".mp4")) {
-				return Preroll{}, false
-			}
-			return p, true
-		}
-	}
-	return Preroll{}, false
+	p, err := s.bySeq(ctx, seq)
+	return p, err == nil && s.localReady(p)
 }
 
 // Clip implements core.Prerolls. A disabled pre-roll already queued for a
@@ -117,15 +113,14 @@ func (s *Service) Clip(ctx context.Context, key core.RatingKey) (core.PrerollCli
 
 // Thumb implements core.Prerolls.
 func (s *Service) Thumb(ctx context.Context, key core.RatingKey) (string, bool) {
-	seq := key.PrerollID()
-	if seq <= 0 {
+	p, ok := s.readyBySeq(ctx, key.PrerollID())
+	if !ok {
 		return "", false
 	}
-	p, err := s.bySeq(ctx, seq)
-	if err != nil || p.Video.State != StateReady || !p.thumbReady {
+	if !p.thumbReady {
 		return "", false
 	}
-	path := s.path(seq, ".jpg")
+	path := s.artifact(p, ".jpg")
 	return path, fileExists(path)
 }
 
@@ -277,11 +272,11 @@ func (s *Service) Files(ctx context.Context, id string) (string, string, error) 
 	if err != nil {
 		return "", "", err
 	}
-	video, thumb := s.path(p.seq, ".mp4"), s.path(p.seq, ".jpg")
-	if p.Video.State != StateReady || !fileExists(video) {
-		video = ""
+	if !s.localReady(p) {
+		return "", "", nil
 	}
-	if video == "" || !p.thumbReady || !fileExists(thumb) {
+	video, thumb := s.artifact(p, ".mp4"), s.artifact(p, ".jpg")
+	if !p.thumbReady || !fileExists(thumb) {
 		thumb = ""
 	}
 	return video, thumb, nil

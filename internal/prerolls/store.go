@@ -100,6 +100,11 @@ CREATE TABLE prerolls_cleanup (
 ALTER TABLE prerolls ADD COLUMN video_generation TEXT NOT NULL DEFAULT '';
 ALTER TABLE prerolls ADD COLUMN thumb_ready INTEGER NOT NULL DEFAULT 1;
 `)
+	store.RegisterAfter("prerolls_conversion", "prerolls_storage")
+	store.Register("prerolls_conversion", 1, `
+ALTER TABLE prerolls ADD COLUMN video_owner TEXT NOT NULL DEFAULT '';
+CREATE INDEX prerolls_conversion ON prerolls(video_state, video_owner, seq);
+`)
 	// A purged viewer's pre-roll plays go with them; a merged viewer keeps
 	// the frequency history of both.
 	store.RegisterViewerTable("prerolls", "prerolls_plays", "viewer_id", store.ViewerMergeUnion)
@@ -132,7 +137,7 @@ CREATE INDEX prerolls_seen_titles_title ON prerolls_seen_titles(rating_key);
 	})
 }
 
-const prerollCols = `seq,id,name,enabled,rules_json,frequency_json,priority,play_order,video_state,video_problem,video_source,source_path,duration_ms,width,height,bitrate_kbps,size_bytes,created_at,updated_at,video_generation,thumb_ready`
+const prerollCols = `seq,id,name,enabled,rules_json,frequency_json,priority,play_order,video_state,video_problem,video_source,source_path,duration_ms,width,height,bitrate_kbps,size_bytes,created_at,updated_at,video_generation,thumb_ready,video_owner`
 
 type scanner interface{ Scan(...any) error }
 
@@ -143,7 +148,7 @@ func scanPreroll(row scanner) (Preroll, error) {
 	var created, updated int64
 	if err := row.Scan(&p.seq, &p.ID, &p.Name, &enabled, &rules, &freq, &p.Priority, &p.Order,
 		&p.Video.State, &p.Video.Problem, &p.Video.Source, &p.sourcePath, &p.Video.DurationMs,
-		&p.Video.Width, &p.Video.Height, &p.bitrate, &p.sizeBytes, &created, &updated, &p.generation, &thumbReady); err != nil {
+		&p.Video.Width, &p.Video.Height, &p.bitrate, &p.sizeBytes, &created, &updated, &p.generation, &thumbReady, &p.owner); err != nil {
 		return Preroll{}, err
 	}
 	p.Enabled = enabled != 0

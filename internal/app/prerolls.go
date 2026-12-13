@@ -27,6 +27,9 @@ func (a *App) buildPrerolls() error {
 		Logger:    a.log.With("component", "prerolls"),
 		Viewer:    a.users.ActiveUser,
 	}
+	if a.cluster != nil {
+		opts.NodeID = a.cluster.Self().ID
+	}
 	if a.state != nil {
 		opts.Activity = a.state
 	}

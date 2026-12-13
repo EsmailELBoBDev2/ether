@@ -80,6 +80,7 @@ type Preroll struct {
 
 	seq        int64
 	sourcePath string
+	owner      string
 	generation string
 	thumbReady bool
 	sizeBytes  int64

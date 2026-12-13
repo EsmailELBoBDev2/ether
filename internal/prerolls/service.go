@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,6 +34,8 @@ type Options struct {
 	DB *sql.DB
 	// Dir holds converted clips and thumbnails (<data>/prerolls).
 	Dir string
+	// NodeID identifies the node that can read its source paths across restarts.
+	NodeID string
 	// MaxFileBytes caps one source file; MaxTotalBytes caps the folder.
 	MaxFileBytes, MaxTotalBytes int64
 	// Converter probes and converts clips. A nil converter disables attachments.
@@ -68,7 +71,8 @@ type Service struct {
 	now      func() time.Time
 	rand     func(int) int
 
-	jobs chan job
+	owner string
+	wake  chan struct{}
 
 	mediaMu sync.Mutex // serializes local storage admission, publication and deletion
 
@@ -97,10 +101,26 @@ func New(o Options) (*Service, error) {
 	if err := os.MkdirAll(o.Dir, 0o750); err != nil {
 		return nil, err
 	}
+	dir, err := filepath.Abs(o.Dir)
+	if err != nil {
+		return nil, err
+	}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	owner := o.NodeID
+	if owner == "" {
+		host, err := os.Hostname()
+		if err != nil {
+			return nil, err
+		}
+		owner = host + ":" + dir
+	}
 	s := &Service{
-		db: o.DB, dir: o.Dir, maxFile: o.MaxFileBytes, maxTotal: o.MaxTotalBytes, conv: o.Converter,
+		db: o.DB, dir: dir, maxFile: o.MaxFileBytes, maxTotal: o.MaxTotalBytes, conv: o.Converter,
 		activity: o.Activity, title: o.Title, inColl: o.InCollection, viewer: o.Viewer,
-		log: o.Logger, now: o.Now, rand: o.Rand, jobs: make(chan job, 64),
+		log: o.Logger, now: o.Now, rand: o.Rand, owner: owner, wake: make(chan struct{}, 1),
 		started: map[string]time.Time{}, pending: map[string]pendingPlay{},
 	}
 	if s.maxFile <= 0 {
@@ -259,16 +279,16 @@ func (s *Service) createBatch(ctx context.Context, drafts []prerollDraft) ([]Pre
 		rules, _ := json.Marshal(in.Rules)
 		freq, _ := json.Marshal(in.Frequency)
 		enabled := in.Enabled == nil || *in.Enabled
-		state, source, generation := "", "", ""
+		state, source, generation, owner := "", "", "", ""
 		if draft.path != "" {
-			state, source, generation = StateProcessing, SourcePath, newPublicID()
+			state, source, generation, owner = StateProcessing, SourcePath, newPublicID(), s.owner
 		}
 		now := s.now().UnixNano()
 		row := tx.QueryRowContext(ctx, `INSERT INTO prerolls
-			(id,name,enabled,rules_json,frequency_json,priority,play_order,video_state,video_source,video_generation,source_path,created_at,updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING `+prerollCols,
+			(id,name,enabled,rules_json,frequency_json,priority,play_order,video_state,video_source,video_generation,video_owner,source_path,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING `+prerollCols,
 			newPublicID(), in.Name, store.BoolInt(enabled), string(rules), string(freq), in.Priority, in.Order,
-			state, source, generation, draft.path, now, now)
+			state, source, generation, owner, draft.path, now, now)
 		p, err := scanPreroll(row)
 		if err != nil {
 			return nil, err
@@ -388,30 +408,21 @@ func (s *Service) Prune(ctx context.Context) error {
 	return s.prunePlays(ctx, s.now().Add(-retention(all)))
 }
 
-// Run converts queued clips until ctx ends.
-func (s *Service) Run(ctx context.Context) {
-	s.resume(ctx)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case j := <-s.jobs:
-			s.process(ctx, j)
-		}
-	}
-}
-
 func (s *Service) path(seq int64, ext string) string {
 	return filepath.Join(s.dir, strconv.FormatInt(seq, 10)+ext)
 }
 
 func (s *Service) removeFiles(seq int64) error {
-	paths, err := filepath.Glob(s.path(seq, ".*.upload"))
+	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return err
 	}
-	for _, ext := range []string{".mp4", ".jpg", ".part.mp4", ".part.jpg"} {
-		paths = append(paths, s.path(seq, ext))
+	prefix := strconv.FormatInt(seq, 10) + "."
+	var paths []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			paths = append(paths, filepath.Join(s.dir, entry.Name()))
+		}
 	}
 	var cleanupErr error
 	for _, p := range paths {

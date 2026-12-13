@@ -99,21 +99,38 @@ func runEpisodes(ctx context.Context, args []string) error {
 	}
 	played, unplayed := true, false
 	episodes := []core.MediaType{core.TypeEpisode}
-	for _, q := range []frontend.ItemQuery{
-		{MediaBrowserTypes: true, Types: episodes, Limit: 1},
-		{Types: episodes, Recursive: true, Limit: 1},
-		{Types: []core.MediaType{core.TypeMovie, core.TypeEpisode}, Recursive: true, Limit: 1},
-		{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortPlayed, Desc: true, Watched: &played},
-		{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortTitle},
-		{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortAdded, Desc: true},
-		{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortReleased},
-		{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortTitle, Watched: &unplayed},
-		{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortPlayed, Desc: true, Resumable: true},
+	var sampleEpisode core.RatingKey
+	if err := db.QueryRowContext(ctx, `SELECT key FROM catalog_titles WHERE type='episode' LIMIT 1`).Scan(&sampleEpisode); err != nil {
+		return err
+	}
+	for _, scenario := range []struct {
+		parent core.RatingKey
+		view   string
+		query  frontend.ItemQuery
+	}{
+		{query: frontend.ItemQuery{MediaBrowserTypes: true, Types: episodes, Limit: 1}},
+		{query: frontend.ItemQuery{Types: episodes, Recursive: true, Limit: 1}},
+		{query: frontend.ItemQuery{Types: []core.MediaType{core.TypeMovie, core.TypeEpisode}, Recursive: true, Limit: 1}},
+		{query: frontend.ItemQuery{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortPlayed, Desc: true, Watched: &played}},
+		{query: frontend.ItemQuery{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortTitle}},
+		{query: frontend.ItemQuery{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortAdded, Desc: true}},
+		{query: frontend.ItemQuery{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortReleased}},
+		{query: frontend.ItemQuery{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortTitle, Watched: &unplayed}},
+		{query: frontend.ItemQuery{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortPlayed, Desc: true, Resumable: true}},
+		{view: "2", query: frontend.ItemQuery{Types: episodes, Recursive: true, Limit: 1, Offset: 10000, Sort: core.SortTitle}},
+		{parent: sampleEpisode.Parent().Parent(), query: frontend.ItemQuery{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortAdded, Desc: true}},
+		{parent: sampleEpisode.Parent(), query: frontend.ItemQuery{Types: episodes, Limit: 1, Sort: core.SortReleased}},
 	} {
+		q := scenario.query
 		for range *repeat {
 			request, stats := store.WithQueryStats(core.WithPublishedAvailability(svc.NoProviderWait(ctx)))
 			start := time.Now()
-			page, err := svc.LibraryItems(request, v, core.Device{}, "", q)
+			var page core.Page
+			if scenario.parent != 0 {
+				page, err = svc.Children(request, v, core.Device{}, scenario.parent, q)
+			} else {
+				page, err = svc.LibraryItems(request, v, core.Device{}, scenario.view, q)
+			}
 			if err != nil {
 				return err
 			}
@@ -126,7 +143,7 @@ func runEpisodes(ctx context.Context, args []string) error {
 			case q.Watched != nil:
 				filter = "unplayed"
 			}
-			fmt.Printf("types=%v recursive=%v sort=%s filter=%s limit=%d rows=%d total=%d elapsed=%s sql_queries=%d sql_rows=%d db_time=%s\n", q.Types, q.Recursive, q.Sort, filter, q.Limit, len(page.Items), page.Total, time.Since(start), stats.Queries(), stats.Rows(), stats.DBTime())
+			fmt.Printf("types=%v recursive=%v sort=%s filter=%s view=%q parent=%d offset=%d limit=%d rows=%d total=%d elapsed=%s sql_queries=%d sql_rows=%d db_time=%s\n", q.Types, q.Recursive, q.Sort, filter, scenario.view, scenario.parent, q.Offset, q.Limit, len(page.Items), page.Total, time.Since(start), stats.Queries(), stats.Rows(), stats.DBTime())
 		}
 	}
 	return nil

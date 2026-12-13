@@ -128,6 +128,7 @@ func splitStoredFilter(f core.Filter, childKind core.KeyKind) (show core.Filter,
 		Topic:                   f.Topic,
 		LocalOnly:               f.LocalOnly,
 		CatalogCandidates:       f.CatalogCandidates,
+		ManualLibraryID:         f.ManualLibraryID,
 		CatalogViewerID:         f.CatalogViewerID,
 		CatalogRuleRevision:     f.CatalogRuleRevision,
 		KnownAddedDate:          f.KnownAddedDate,
@@ -390,6 +391,10 @@ func (c *Catalog) storedEpisodesWhere(f core.Filter) (string, []any, error) {
 		conds = append(conds, "e.show_key=?")
 		outArgs = append(outArgs, f.EpisodeShowKey)
 	}
+	if f.EpisodeSeasonKey != 0 {
+		conds = append(conds, "e.season=?")
+		outArgs = append(outArgs, f.EpisodeSeasonKey.Season())
+	}
 	if source := arrLibrarySource(f); source != "" {
 		conds = append(conds, c.arrStoredChildCondition("e", f, core.TypeEpisode))
 		outArgs = append(outArgs, source)
@@ -434,6 +439,10 @@ func (c *Catalog) storedEpisodesProbeWhere(f core.Filter) (string, []any, error)
 	if f.EpisodeShowKey != 0 {
 		conds = append(conds, "e.show_key=?")
 		outArgs = append(outArgs, f.EpisodeShowKey)
+	}
+	if f.EpisodeSeasonKey != 0 {
+		conds = append(conds, "e.season=?")
+		outArgs = append(outArgs, f.EpisodeSeasonKey.Season())
 	}
 	if source := arrLibrarySource(f); source != "" {
 		conds = append(conds, c.arrStoredChildCondition("e", f, core.TypeEpisode))

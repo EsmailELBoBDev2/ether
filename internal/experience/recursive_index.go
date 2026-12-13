@@ -35,7 +35,7 @@ func (s *Service) indexedRecursivePage(ctx context.Context, v *core.User, librar
 	return s.indexedChildPage(ctx, v, library, 0, q)
 }
 
-func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *Library, showKey core.RatingKey, q frontend.ItemQuery) (core.Page, bool, error) {
+func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *Library, parentKey core.RatingKey, q frontend.ItemQuery) (core.Page, bool, error) {
 	episodeListing := indexedEpisodeQuery(q) && s.d.StoredEpisodes.HiddenSpecials != nil
 	plainFilter := q.Filter
 	plainFilter.KnownAddedDate = false
@@ -48,7 +48,7 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 	if len(q.Types) == 1 && q.Types[0] == core.TypeEpisode {
 		plainFilter.ReleasedFilters = nil
 	}
-	if library == nil || (library.Type != core.TypeShow && library.Type != "") || (!q.Recursive && !(episodeListing && library.Type == "")) || q.Limit <= 0 || q.Season != nil || q.StartAt != 0 || q.AdjacentTo != 0 ||
+	if library == nil || (library.Type != core.TypeShow && library.Type != "") || (!q.Recursive && !(episodeListing && (library.Type == "" || parentKey.Kind() == core.KindSeason))) || q.Limit <= 0 || q.Season != nil || q.StartAt != 0 || q.AdjacentTo != 0 ||
 		!plainRecursiveFilter(plainFilter, library.Type) || s.d.Browse == nil || s.d.PageExclusions == nil || s.d.ParentTitles == nil || !s.d.StoredEpisodes.complete() || (q.Favorite != nil && *q.Favorite) {
 		return core.Page{}, false, nil
 	}
@@ -96,7 +96,10 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 				return core.Page{}, true, err
 			}
 			filter.ExcludeKeys = append(append([]core.RatingKey(nil), filter.ExcludeKeys...), hidden...)
-			filter.EpisodeShowKey = showKey
+			filter.EpisodeShowKey = parentKey
+			if parentKey.Kind() == core.KindSeason {
+				filter.EpisodeShowKey, filter.EpisodeSeasonKey = parentKey.Parent(), parentKey
+			}
 		}
 		filter, fits, none := viewerBrowseFilter(filter, v, ex, typ)
 		if !fits {
@@ -195,35 +198,40 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 	return core.Page{Items: paging.Slice(items, offset, q.Limit), Total: total, TotalExact: exact}, true, nil
 }
 
-func (s *Service) indexedShowEpisodes(ctx context.Context, v *core.User, show *core.Title, q frontend.ItemQuery) (core.Page, bool, error) {
-	if !indexedEpisodeQuery(q) || s.d.StoredEpisodes.HiddenSpecials == nil || q.Limit <= 0 ||
+func (s *Service) indexedParentEpisodes(ctx context.Context, v *core.User, parent *core.Title, q frontend.ItemQuery) (core.Page, bool, error) {
+	if (parent.Type != core.TypeSeason && (parent.Type != core.TypeShow || !q.Recursive)) ||
+		!indexedEpisodeQuery(q) || s.d.StoredEpisodes.HiddenSpecials == nil || q.Limit <= 0 ||
 		q.Season != nil || q.AdjacentTo != 0 || q.StartAt != 0 || q.Favorite != nil ||
-		show.EpisodeOrder.Source != "" && (show.EpisodeOrder.Source != core.MetadataTMDB || show.EpisodeOrder.Kind != core.OrderAired) {
+		parent.EpisodeOrder.Source != "" && (parent.EpisodeOrder.Source != core.MetadataTMDB || parent.EpisodeOrder.Kind != core.OrderAired) {
 		return core.Page{}, false, nil
 	}
 	played := q.Watched != nil && *q.Watched
-	if q.Sort == "" && !played && !q.Resumable {
+	if parent.Type == core.TypeSeason {
+		if parent.Key.Allocated() || parent.Season != parent.Key.Season() || parent.Key.Parent() != seriesOfTitle(*parent) || s.scheduleBlocked(ctx, v, parent.ShowKey) {
+			return core.Page{}, false, nil
+		}
+	} else if q.Sort == "" && !played && !q.Resumable {
 		// An unsorted show listing uses the viewer's presentation order.
 		return core.Page{}, false, nil
 	}
 	ctx = core.WithPublishedAvailability(ctx)
 	library := &Library{Type: core.TypeShow}
 	if played || q.Resumable || s.d.Scheduled == nil || (s.d.UpcomingEpisodesEnabled != nil && !s.d.UpcomingEpisodesEnabled()) {
-		return s.indexedChildPage(ctx, v, library, show.Key, q)
+		return s.indexedChildPage(ctx, v, library, parent.Key, q)
 	}
-	// Preserve the scheduled tail without reading the show's aired seasons
-	// and episodes. Only a nonempty tail needs a sorted merge.
-	future, err := s.appendScheduled(ctx, v, show, nil, q)
+	// Preserve the scheduled tail without reading the parent's aired
+	// episodes. Only a nonempty tail needs a sorted merge.
+	future, err := s.appendScheduled(ctx, v, parent, nil, q)
 	if err != nil {
 		return core.Page{}, true, err
 	}
 	if len(future) == 0 {
-		return s.indexedChildPage(ctx, v, library, show.Key, q)
+		return s.indexedChildPage(ctx, v, library, parent.Key, q)
 	}
 	prefix := q
 	prefix.Offset = 0
 	_, prefix.Limit = paging.Bounds(int(^uint(0)>>1), q.Offset, q.Limit)
-	page, ok, err := s.indexedChildPage(ctx, v, library, show.Key, prefix)
+	page, ok, err := s.indexedChildPage(ctx, v, library, parent.Key, prefix)
 	if !ok || err != nil {
 		return page, ok, err
 	}

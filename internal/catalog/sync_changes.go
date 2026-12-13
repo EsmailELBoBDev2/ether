@@ -159,7 +159,7 @@ func (c *Catalog) refreshChanged(ctx context.Context, tv bool, ids []int64) erro
 // gone from TMDB keeps its stored row.
 func (c *Catalog) refreshDetails(ctx context.Context, tv bool, ids []int64) error {
 	start := debuggate.Start(ctx, c.log)
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(core.WithMetadataRefresh(ctx))
 	defer cancel()
 	jobs := make(chan int64)
 	var mu sync.Mutex

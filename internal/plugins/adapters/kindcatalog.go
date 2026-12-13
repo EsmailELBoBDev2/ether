@@ -805,7 +805,7 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 			Levels:           levels,
 			AnyLevel:         anyLevel,
 			PersonID:         q.Filter.Person,
-			Sort:             mapBrowseSort(q.Sort, q.Desc),
+			Sort:             kindBrowseSort(rec, lib, q.Sort, q.Desc),
 			Facets:           mapFilterToFacets(rec.Decl, q.Filter),
 			ExcludeFacets:    mapExcludeGenresToFacets(rec.Decl, q.Filter.ExcludeGenres),
 			Watched:          q.Watched,
@@ -1023,7 +1023,7 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 		Levels:           levels,
 		AnyLevel:         anyLevel,
 		PersonID:         q.Filter.Person,
-		Sort:             mapBrowseSort(q.Sort, q.Desc),
+		Sort:             kindBrowseSort(rec, lib, q.Sort, q.Desc),
 		Facets:           mapFilterToFacets(rec.Decl, q.Filter),
 		ExcludeFacets:    mapExcludeGenresToFacets(rec.Decl, q.Filter.ExcludeGenres),
 		Watched:          q.Watched,
@@ -1694,7 +1694,7 @@ func (c *KindCatalog) SkipChildren(ctx context.Context, parent core.RatingKey, q
 		return "", 0, false, err
 	}
 	return c.items.SkipBrowse(ctx, pluginitems.BrowseQuery{
-		LibraryID: lib.ID, ParentRef: item.Ref, Levels: levels, Cursor: cursor, Policy: policy, Sort: childBrowseSort(q), ViewerID: core.CatalogViewerID(ctx),
+		LibraryID: lib.ID, ParentRef: item.Ref, Levels: levels, Cursor: cursor, Policy: policy, Sort: childBrowseSort(rec, lib, q), ViewerID: core.CatalogViewerID(ctx),
 	}, n)
 }
 
@@ -1855,7 +1855,7 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 	query := pluginitems.BrowseQuery{
 		LibraryID: lib.ID, ParentRef: parentItem.Ref, Levels: targetLevels, Cursor: cursor,
 		Limit: limit, Policy: policy, ViewerID: core.CatalogViewerID(ctx),
-		NoTotal: q.ChildScanLimit > 0, Sort: childBrowseSort(q),
+		NoTotal: q.ChildScanLimit > 0, Sort: childBrowseSort(rec, lib, q),
 	}
 	if !recursive || !hasGrandchildLevels(rec.Decl, parentItem.Level) || (filtering && allDirect) {
 		page, err := c.items.Browse(ctx, query)
@@ -1877,15 +1877,25 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 	return c.projectChildPage(ctx, rec, lib, page), nil
 }
 
-func childBrowseSort(q frontend.ItemQuery) string {
+func childBrowseSort(rec pluginitems.KindRecord, lib core.Library, q frontend.ItemQuery) string {
 	switch {
 	case q.Sort.IsLastViewed():
 		return mapBrowseSort(core.SortLastViewed, q.Desc)
 	case q.Sort == core.SortUpdated:
 		return mapBrowseSort(q.Sort, q.Desc)
 	default:
-		return "index"
+		return kindBrowseSort(rec, lib, core.SortIndex, q.Sort == core.SortIndex && q.Desc)
 	}
+}
+
+func kindBrowseSort(rec pluginitems.KindRecord, lib core.Library, sort core.SortOrder, desc bool) string {
+	if sort == core.SortIndex && ResolveKindMediaClass(rec.Decl, lib.Present) == core.MediaClassMusic {
+		if desc {
+			return "track_order:desc"
+		}
+		return "track_order:asc"
+	}
+	return mapBrowseSort(sort, desc)
 }
 
 func (c *KindCatalog) projectChildPage(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, page pluginitems.BrowsePage) experience.PluginBrowsePage {

@@ -161,6 +161,7 @@ func ProjectWithText(item core.KindItem, decl plugins.MediaKindMeta, present cor
 		OrderedList:       declared && level.Members,
 		PrimaryChildLevel: primaryChildLevel,
 		ItemIndex:         effIndex,
+		TrackOrder:        item.TrackOrder,
 		PluginAddedAt:     item.AddedAt,
 		LastViewedSortAt:  item.LastViewedSortAt,
 		UpdatedAt:         kindItemUpdateTime(item.UpdatedAt),

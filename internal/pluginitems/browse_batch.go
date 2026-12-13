@@ -249,8 +249,8 @@ ORDER BY shelf_idx ASC, pos ASC`
 							ItemRef: string(last.Ref),
 						}
 						switch e.col {
-						case "sort_title":
-							cur.StrVal = last.SortTitle
+						case "sort_title", "track_order":
+							cur.StrVal = browseStringSortValue(e.col, last)
 						case "added_at":
 							cur.IntVal = last.AddedAt
 						case "released":

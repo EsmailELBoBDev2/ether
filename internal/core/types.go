@@ -119,6 +119,7 @@ type Title struct {
 	ContentKind MediaType `json:"contentKind,omitempty"`
 	ItemRef     ItemRef   `json:"itemRef,omitempty"`
 	LibraryID   LibraryID `json:"-"`
+	TrackOrder  string    `json:"-"`
 	ItemIndex   int       `json:"-"`
 	OrderedList bool      `json:"-"` // plugin level with explicit ordered membership
 	// StoredReleaseTimestamp preserves an index value whose projected date is zero.

@@ -146,7 +146,8 @@ type KindItem struct {
 	ETag    string   `json:"etag,omitempty"`
 
 	// LastViewedSortAt is the viewer-specific browse sort key in Unix nanoseconds.
-	LastViewedSortAt int64 `json:"-"`
+	LastViewedSortAt int64  `json:"-"`
+	TrackOrder       string `json:"-"`
 }
 
 // KindItemIdentity describes the member represented by an item row. A picked

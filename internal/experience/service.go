@@ -3399,6 +3399,18 @@ func (s *Service) sortTitles(ctx context.Context, items []core.Title, q frontend
 				cmp = 1
 			}
 		case core.SortIndex:
+			if a.MediaClass == core.MediaClassMusic && b.MediaClass == core.MediaClassMusic && a.TrackOrder != "" && b.TrackOrder != "" {
+				if order := strings.Compare(a.TrackOrder, b.TrackOrder); order != 0 {
+					if q.Desc {
+						return order > 0
+					}
+					return order < 0
+				}
+				if a.ItemRef != b.ItemRef {
+					return a.ItemRef < b.ItemRef
+				}
+				return a.Key < b.Key
+			}
 			if a.ParentKey != b.ParentKey && (a.ParentTitle != "" || b.ParentTitle != "") {
 				cmp = strings.Compare(strings.ToLower(a.ParentTitle), strings.ToLower(b.ParentTitle))
 			}

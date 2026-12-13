@@ -293,8 +293,11 @@ func ParseReader(r io.Reader) (*NZB, error) {
 		out.Meta[t] = append(out.Meta[t], strings.TrimSpace(m.Value))
 	}
 	for _, xf := range doc.Files {
-		if f := buildFile(xf); f != nil {
+		if f, corrected := buildFile(xf); f != nil {
 			out.Files = append(out.Files, f)
+			if corrected {
+				out.Meta[MetaCorrectedSegmentNumbers] = []string{"1"}
+			}
 		}
 	}
 	out.NormalizeSubjectCounts()
@@ -329,7 +332,7 @@ func ParseReader(r io.Reader) (*NZB, error) {
 	return out, nil
 }
 
-func buildFile(xf xmlFile) *File {
+func buildFile(xf xmlFile) (*File, bool) {
 	f := &File{
 		Poster:  strings.TrimSpace(xf.Poster),
 		Subject: strings.TrimSpace(xf.Subject),
@@ -346,6 +349,27 @@ func buildFile(xf xmlFile) *File {
 		}
 	}
 	segs := make([]Segment, 0, len(xf.Segments))
+	// Keep omitted numbers separate until the explicit neighbors can establish
+	// the numbering base. Positions are in XML order, including skipped IDs.
+	type omittedPart struct{ segment, position int }
+	var omitted []omittedPart
+	previousExplicit := -1
+	hasZero := false
+	corrected := false
+	fillOmitted := func(nextExplicit, nextNumber int) {
+		// A zero-based run has explicit numbers equal to their XML positions.
+		// Preserve the legacy positional fallback for ambiguous runs.
+		zeroBased := hasZero && (previousExplicit >= 0 || nextExplicit >= 0) &&
+			(previousExplicit < 0 || segs[omitted[0].segment-1].Number == previousExplicit) &&
+			(nextExplicit < 0 || nextNumber == nextExplicit)
+		if zeroBased {
+			for _, part := range omitted {
+				segs[part.segment].Number = part.position
+			}
+			corrected = true
+		}
+		omitted = omitted[:0]
+	}
 	for i, xs := range xf.Segments {
 		id := strings.TrimSpace(xs.ID)
 		id = strings.TrimPrefix(id, "<")
@@ -355,19 +379,30 @@ func buildFile(xf xmlFile) *File {
 		}
 		num, err := strconv.Atoi(strings.TrimSpace(xs.Number))
 		if err != nil {
-			// Some generators omit numbers; fall back to document order.
+			omitted = append(omitted, omittedPart{segment: len(segs), position: i})
 			num = i + 1
-		}
-		if num < -maxSegmentNumber || num > maxSegmentNumber {
-			continue
+		} else {
+			if num < -maxSegmentNumber || num > maxSegmentNumber {
+				continue
+			}
+			if num == 0 {
+				hasZero = true
+			}
+			if len(omitted) > 0 {
+				fillOmitted(i, num)
+			}
+			previousExplicit = i
 		}
 		b, _ := strconv.ParseInt(strings.TrimSpace(xs.Bytes), 10, 64)
 		// A valid file's maximum number of segments must fit in int64.
 		b = min(max(b, 0), math.MaxInt64/maxSegmentNumber)
 		segs = append(segs, Segment{Number: num, Bytes: b, MessageID: id})
 	}
+	if len(omitted) > 0 {
+		fillOmitted(-1, 0)
+	}
 	if len(segs) == 0 {
-		return nil
+		return nil, false
 	}
 	sort.SliceStable(segs, func(i, j int) bool { return segs[i].Number < segs[j].Number })
 	// A few posters number from 0; shift so parts are 1-based like yEnc.
@@ -393,7 +428,7 @@ func buildFile(xf xmlFile) *File {
 	// A small allowance preserves ordinary incomplete posts without permitting
 	// a single listed article to claim a million missing parts.
 	if len(dedup) == 0 || dedup[len(dedup)-1].Number > len(dedup)*2+10 {
-		return nil
+		return nil, false
 	}
 	f.Segments = dedup
 
@@ -403,8 +438,12 @@ func buildFile(xf xmlFile) *File {
 	f.ExpectedSegments = subjectSegmentCount(f.Subject)
 	f.Info = Classify(f.Name)
 	f.Obfuscated = IsObfuscated(f.Name)
-	return f
+	return f, corrected
 }
+
+// MetaCorrectedSegmentNumbers separates cache slots from the old mixed-base
+// interpretation of omitted NZB segment numbers.
+const MetaCorrectedSegmentNumbers = "ether-corrected-segment-numbers"
 
 // MetaCorrectedPartCounts marks an NZB whose slot numbering can differ from
 // that of the original subject counts. Subsets preserve it for cache readers.

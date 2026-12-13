@@ -67,6 +67,9 @@ type release struct {
 
 // Keep corrected slots outside the legacy listed and grown slot ranges.
 func initialSegmentBase(doc *nzb.NZB) int {
+	if doc.MetaValue(nzb.MetaCorrectedSegmentNumbers) != "" {
+		return 1 << 35
+	}
 	if doc.MetaValue(nzb.MetaCorrectedPartCounts) != "" {
 		return 1 << 34
 	}

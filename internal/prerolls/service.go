@@ -38,8 +38,7 @@ type Options struct {
 	Dir string
 	// MaxFileBytes caps one source file; MaxTotalBytes caps the folder.
 	MaxFileBytes, MaxTotalBytes int64
-	// Converter probes and converts clips; nil leaves new clips processing
-	// until FFmpeg is available.
+	// Converter probes and converts clips. A nil converter disables attachments.
 	Converter Converter
 	// Activity feeds the binge rule; nil disables it.
 	Activity Activity

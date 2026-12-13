@@ -46,6 +46,9 @@ func (s *Service) ImportPMS(ctx context.Context, value string) ([]Preroll, error
 	if len(items) > 100 {
 		return nil, invalid("paths", "import at most 100 videos at once")
 	}
+	if s.conv == nil {
+		return nil, ErrConverterUnavailable
+	}
 	created := make([]Preroll, 0, len(items))
 	for _, it := range items {
 		name := strings.TrimSuffix(filepath.Base(it.path), filepath.Ext(it.path))

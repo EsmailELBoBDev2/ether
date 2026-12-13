@@ -23,23 +23,16 @@ func (s *Session) readTextSubtitleWindow(ctx context.Context, input runSpec, lea
 	seek := max(0, start-textSubtitleWindow)
 	key := fmt.Sprintf("hls-text-window\x00%s\x00%d\x00%d", dir, seek, end)
 
-	raw, err := s.m.subtitles.extract(ctx, key, func(ctx context.Context, buf *bytes.Buffer) error {
-		work, err := s.encoder.reserve(1)
-		if err != nil {
-			return err
-		}
-		defer work[0].finish()
-		var closed <-chan struct{}
-		if s.encoder != nil {
-			closed = s.encoder.cancel
-		}
-		ctx, cancel := context.WithCancel(ctx)
-		defer cancel()
+	// Cancel both a running extraction and a request joining another
+	// session's extraction when this playback is retired.
+	if s.encoder != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
 		stopped := make(chan struct{})
 		go func() {
 			defer close(stopped)
 			select {
-			case <-closed:
+			case <-s.encoder.cancel:
 				cancel()
 			case <-ctx.Done():
 			}
@@ -48,6 +41,14 @@ func (s *Session) readTextSubtitleWindow(ctx context.Context, input runSpec, lea
 			cancel()
 			<-stopped
 		}()
+	}
+
+	raw, err := s.m.subtitles.extract(ctx, key, func(ctx context.Context, buf *bytes.Buffer) error {
+		work, err := s.encoder.reserve(1)
+		if err != nil {
+			return err
+		}
+		defer work[0].finish()
 
 		select {
 		case s.m.subtitleSlots() <- struct{}{}:
@@ -67,7 +68,7 @@ func (s *Session) readTextSubtitleWindow(ctx context.Context, input runSpec, lea
 		args = appendInputHeaders(args, input.commandHeaders())
 		args = append(args, "-ss", subtitleWindowSeconds(seek), "-t", subtitleWindowSeconds(end-seek),
 			"-i", input.Input, "-map", fmt.Sprintf("0:%d", index), "-to", subtitleWindowSeconds(end),
-			"-c:s", "ass", "-f", "ass", "-ignore_readorder", "1", "pipe:1")
+			"-c:s", "ass", "-f", "ass", "-ignore_readorder", "1", "-avoid_negative_ts", "disabled", "pipe:1")
 		// A successful window with no cues is still complete and cacheable.
 		buf.WriteByte(0)
 		var stderr tailWriter

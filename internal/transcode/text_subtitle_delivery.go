@@ -159,7 +159,8 @@ func (s *Session) ServeTextSubtitleSegment(w http.ResponseWriter, r *http.Reques
 			cues, extractErr = s.readTextSubtitleWindow(ctx, input, lease, dir, index, from, to, duration)
 			if extractErr == nil {
 				s.mu.Lock()
-				valid := !s.closed && (s.encoder == nil || !s.encoder.isSealed()) && s.textSubtitleDir(index) == dir
+				valid := !s.closed && (s.encoder == nil || !s.encoder.isSealed()) &&
+					slices.Contains(s.textSubtitleStreams, index) && s.textSubtitleDir(index) == dir
 				s.mu.Unlock()
 				if !valid {
 					http.NotFound(w, r)
@@ -169,7 +170,9 @@ func (s *Session) ServeTextSubtitleSegment(w http.ResponseWriter, r *http.Reques
 			}
 			continue
 		}
-		s.demandSubtitleLocked(n)
+		if ctx.Err() == nil {
+			s.demandSubtitleLocked(n)
+		}
 		changed := s.changed
 		var closed <-chan struct{}
 		if s.encoder != nil {

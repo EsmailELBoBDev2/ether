@@ -307,6 +307,12 @@ type runPlan struct {
 // decision, fast-start or clamp variant, or the wanted rung's), segment
 // length for ffmpeg's muxer and the segment where the mode changes.
 func (s *Session) runPlanLocked(seg int) runPlan {
+	rp := s.segmentRunPlanLocked(seg)
+	rp.decision = s.limitBudgetDecisionLocked(rp.decision)
+	return rp
+}
+
+func (s *Session) segmentRunPlanLocked(seg int) runPlan {
 	rp := runPlan{decision: s.trackDecisionLocked(s.wantTrack), hlsDur: s.segDur, planEnd: -1, rate: s.vbvRateLocked(s.wantTrack)}
 	if s.sourceLimitKbps > 0 && s.info.Video() != nil {
 		rp.decision = sourceLimitedDecision(rp.decision, s.info, s.sourceLimitPicture)
@@ -344,12 +350,16 @@ func (s *Session) runPlanLocked(seg int) runPlan {
 	case ModeFastStart:
 		rp.fastStart = true
 		rp.hlsDur = s.plan.Dur(seg)
-		if s.rampTranscodesLocked() {
-			rp.decision = fastStartDecision(s.decision, s.info, s.adapt)
+		if rp.decision.VideoCopy && s.rampTranscodesLocked() {
+			rp.decision = fastStartDecision(rp.decision, s.info, s.adapt)
 			rp.rate = rateControl{}
 		}
 	case ModeClamp:
-		rp.decision = clampDecision(s.decision, s.info, s.plan.ClampKbps(seg))
+		kbps := s.plan.ClampKbps(seg)
+		if s.budgetCapKbps > 0 && rp.decision.EncodesVideo(s.info) {
+			kbps = minPositive(kbps, rp.decision.BitrateKbps)
+		}
+		rp.decision = clampDecision(rp.decision, s.info, kbps)
 		rp.rate = rateControl{}
 	}
 	// An in-session seek restart of a transcode (the playlist, and so the

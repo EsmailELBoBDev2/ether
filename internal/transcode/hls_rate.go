@@ -16,7 +16,11 @@ func (s *Session) boundHLSRateLocked(rp *runPlan) {
 		(s.container != ContainerMPEGTS && s.container != ContainerFMP4) || s.wantTrack < 0 || s.wantTrack >= len(s.rungs) {
 		return
 	}
-	rp.rate = boundedHLSRate(s.info, rp.decision, rp.rate, s.rungPeakKbpsLocked(s.wantTrack), s.hlsPeakWindowLocked())
+	peak := s.rungPeakKbpsLocked(s.wantTrack)
+	if s.budgetCapKbps > 0 {
+		peak = minPositive(peak, max(300, s.budgetCapKbps))
+	}
+	rp.rate = boundedHLSRate(s.info, rp.decision, rp.rate, peak, s.hlsPeakWindowLocked())
 }
 
 func boundedHLSRate(info core.MediaInfo, d core.Decision, rate rateControl, peak int, window time.Duration) rateControl {

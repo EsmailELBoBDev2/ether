@@ -232,16 +232,20 @@ func (s *Session) applyBudgetDecisionLocked(t int, d core.Decision) core.Decisio
 	if stepped {
 		d = s.rungs[s.budgetRung].decision
 	}
-	if d.EncodesVideo(s.info) && (d.BitrateKbps == 0 || s.budgetCapKbps < d.BitrateKbps) {
-		capVal := s.budgetCapKbps
-		if capVal < 300 {
-			capVal = 300
-		}
-		d.BitrateKbps = capVal
-		stepped = true
-	}
 	if stepped {
 		d.Reason = core.UploadBudgetReason(s.budgetCapKbps)
+	}
+	return s.limitBudgetDecisionLocked(d)
+}
+
+// limitBudgetDecisionLocked caps the resolved decision without replacing it
+// with a ladder rung. Run-specific changes such as a tighter clamp still apply.
+func (s *Session) limitBudgetDecisionLocked(d core.Decision) core.Decision {
+	if s.budgetCapKbps > 0 && !s.isDASH() && d.EncodesVideo(s.info) {
+		if capKbps := max(300, s.budgetCapKbps); d.BitrateKbps == 0 || d.BitrateKbps > capKbps {
+			d.BitrateKbps = capKbps
+			d.Reason = core.UploadBudgetReason(s.budgetCapKbps)
+		}
 	}
 	return d
 }

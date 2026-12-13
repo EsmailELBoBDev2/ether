@@ -1,10 +1,12 @@
 package backup
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/atomicfile"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/atomicfile"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -667,11 +670,9 @@ func statOK(path string) (fs.FileInfo, bool) {
 // owner-only (the same write the restore journal uses).
 func WriteJSONDurable(path string, v any) error { return writeJSON(path, v) }
 
-// mergeMedia adds the staged backup's On Air asset files to the data
-// directory's. Asset files are named by their sha256 and never change, so
-// one already present is the same file and is kept, and nothing is removed:
-// files the restored database no longer references are swept by On Air
-// later, which also makes an undo safe without journalling these moves.
+// mergeMedia adds the staged backup's assets and repairs damaged copies.
+// On Air names assets by content, so a repair is valid for both the old
+// and new database. Unreferenced assets are left to On Air's sweep.
 func mergeMedia(staged, dataDir string) error {
 	if err := installVault(staged, dataDir); err != nil {
 		return err
@@ -699,13 +700,25 @@ func mergeMedia(staged, dataDir string) error {
 				continue
 			}
 			dst := onairAssetPath(dataDir, d)
-			if _, err := os.Stat(dst); err == nil {
+			path := filepath.Join(src, shard.Name(), d)
+			staged, err := f.Info()
+			if err != nil {
+				return err
+			}
+			if !staged.Mode().IsRegular() {
+				continue
+			}
+			matches, err := mediaMatches(dst, d, staged.Size())
+			if err != nil {
+				return err
+			}
+			if matches {
 				continue
 			}
 			if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 				return err
 			}
-			if err := os.Rename(filepath.Join(src, shard.Name(), d), dst); err != nil {
+			if err := os.Rename(path, dst); err != nil {
 				return err
 			}
 			// A fresh time keeps the orphan sweep's age guard from taking a
@@ -715,4 +728,25 @@ func mergeMedia(staged, dataDir string) error {
 		syncDir(filepath.Join(dataDir, OnAirAssetDir, shard.Name()))
 	}
 	return nil
+}
+
+func mediaMatches(path, digest string, size int64) (bool, error) {
+	st, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !st.Mode().IsRegular() || st.Size() != size {
+		return false, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	return n == size && hex.EncodeToString(h.Sum(nil)) == digest, err
 }

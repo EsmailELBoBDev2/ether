@@ -2548,9 +2548,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
                 ...(opts.viewerConnectionDemo
                   ? { qualityFallback: mockViewerConnectionFallback }
                   : {}),
-                ...(opts.pausedSessionDemo && !opts.viewerConnectionDemo
-                  ? pausedSession
-                  : {}),
+                ...(opts.pausedSessionDemo && !opts.viewerConnectionDemo ? pausedSession : {}),
                 decisionAudioCopy: true,
                 bitrateKbps: 6540,
                 sourceVideo: "H.264 1080p SDR",

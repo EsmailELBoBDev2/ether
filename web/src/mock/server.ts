@@ -5005,7 +5005,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       if (seg[3] === "catalog" && seg[4] && (method === "PUT" || method === "DELETE")) {
         watchlistChanges.set(`${viewer}:${decodeURIComponent(seg[4])}`, method === "PUT");
-        return json({ traktFailed: false });
+        return json({ traktFailed: false, traktPending: false });
       }
       return json([]);
     }

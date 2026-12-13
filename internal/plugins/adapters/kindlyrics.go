@@ -4,8 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"math"
 	"net/http"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -171,7 +171,7 @@ func (c *KindCatalog) Lyrics(ctx context.Context, key core.RatingKey) (core.Lyri
 	if len(lines) == 0 {
 		lines = core.ParseLRC(answer.SyncedLyrics)
 	}
-	lyrics := core.Lyrics{Lines: lines, Plain: strings.TrimSpace(answer.PlainLyrics), Instrumental: answer.Instrumental, Source: strings.TrimSpace(answer.Source)}
+	lyrics := core.Lyrics{Lines: lines, Plain: core.NormalizePlainLyrics(answer.PlainLyrics), Instrumental: answer.Instrumental, Source: strings.TrimSpace(answer.Source)}
 	found := len(lyrics.Lines) > 0 || lyrics.Plain != "" || lyrics.Instrumental
 	remember(found, lyrics)
 	if !found {
@@ -205,27 +205,18 @@ func linesFromWire(in []wireLyricsLine) []core.LyricLine {
 		in = in[:maxLyricLines]
 	}
 	out := make([]core.LyricLine, 0, len(in))
-	ms := func(v int64) time.Duration { return time.Duration(max(v, 0)) * time.Millisecond }
+	ms := func(v int64) time.Duration {
+		return time.Duration(min(max(v, 0), math.MaxInt64/int64(time.Millisecond))) * time.Millisecond
+	}
 	for _, l := range in {
-		text := strings.TrimSpace(l.Text)
-		if text == "" && len(l.Words) == 0 {
+		if strings.TrimSpace(l.Text) == "" && len(l.Words) == 0 {
 			continue
 		}
-		line := core.LyricLine{Start: ms(l.StartMs), End: ms(l.EndMs), Text: text, Translation: strings.TrimSpace(l.Translation), Romanization: strings.TrimSpace(l.Romanization)}
+		line := core.LyricLine{Start: ms(l.StartMs), End: ms(l.EndMs), Text: l.Text, Translation: strings.TrimSpace(l.Translation), Romanization: strings.TrimSpace(l.Romanization)}
 		for _, w := range l.Words {
-			if t := strings.TrimSpace(w.Text); t != "" {
-				line.Words = append(line.Words, core.LyricWord{Start: ms(w.StartMs), End: ms(w.EndMs), Text: t})
-			}
-		}
-		if line.Text == "" {
-			parts := make([]string, len(line.Words))
-			for i, w := range line.Words {
-				parts[i] = w.Text
-			}
-			line.Text = strings.Join(parts, " ")
+			line.Words = append(line.Words, core.LyricWord{Start: ms(w.StartMs), End: ms(w.EndMs), Text: w.Text})
 		}
 		out = append(out, line)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Start < out[j].Start })
-	return out
+	return core.NormalizeLyricLines(out)
 }

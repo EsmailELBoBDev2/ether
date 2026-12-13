@@ -46,7 +46,7 @@ func (s *Service) filterDiscoverySnapshot(ctx context.Context, items []core.Titl
 	keys := make(map[core.RatingKey]string)
 	allowed := map[core.RatingKey]bool{}
 	var pending []core.Title
-	policy := fmt.Sprintf("%s:%s:%+v", input.gatePolicy, input.policy, input.availability)
+	policy := fmt.Sprintf("%s:%s:%+v:%t", input.gatePolicy, input.policy, input.availability, core.PublishedAvailability(ctx))
 	s.visibilityMu.Lock()
 	revision := s.visibilityRevision
 	for _, t := range items {

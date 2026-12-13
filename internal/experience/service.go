@@ -206,7 +206,8 @@ type ServiceDeps struct {
 	Playlists              core.Playlists
 	// Scheduled lists metadata-only future episodes for one season. Nil means
 	// the host has not opted in. Callers must not resolve a release from it.
-	Scheduled func(context.Context, core.RatingKey) ([]core.Title, error)
+	Scheduled               func(context.Context, core.RatingKey) ([]core.Title, error)
+	UpcomingEpisodesEnabled func() bool
 	// Grouped reports shows whose episode order is not the canonical season
 	// tree. Future episodes stay off those shows.
 	Grouped func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
@@ -616,6 +617,11 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 	}
 	if viewID == "" {
 		ctx = withCrossLibraryBrowse(ctx)
+		if q.MediaBrowserTypes && s.d.StoredEpisodes.HiddenSpecials != nil && indexedEpisodeQuery(q) {
+			// Explicit episode requests at the server root address the
+			// episode catalogue. A parent still controls tree traversal.
+			q.Recursive = true
+		}
 		if q.Sort == "" {
 			q.Sort = core.SortPopularity
 			q.Desc = true
@@ -746,6 +752,14 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		}
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}
+	// A nonrecursive catalogue library lists its root type. Explicit
+	// child-only queries can only match inside a series or a recursive view.
+	if !q.Recursive && library.Type != "" && len(q.Types) > 0 && !containsMediaType(q.Types, library.Type) {
+		if q.StartAt != 0 || q.AdjacentTo != 0 {
+			return core.Page{}, core.ErrNotFound
+		}
+		return core.Page{Items: []core.Title{}, TotalExact: true}, nil
+	}
 	// Recursive show browsing can produce the show, its seasons, and its episodes.
 	// Skip the library when the requested types cannot appear in that tree.
 	if q.Recursive && library.Type == core.TypeShow && len(q.Types) > 0 {
@@ -833,6 +847,12 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		clear(recursiveBatch)
 		recursiveBatch = recursiveBatch[:0]
 		return nil
+	}
+	if indexedEpisodeQuery(q) && s.d.StoredEpisodes.HiddenSpecials != nil {
+		ctx = core.WithPublishedAvailability(s.NoProviderWait(ctx))
+		if page, ok, err := s.indexedRecursivePage(ctx, v, library, q); ok || err != nil {
+			return page, err
+		}
 	}
 	if page, ok, err := s.favoriteEpisodePage(ctx, v, library, 0, q); err != nil {
 		return core.Page{}, err
@@ -2120,7 +2140,7 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		ctx = core.WithColdDetail(ctx, key)
 	}
 
-	if key.Kind() == core.KindShow && q.Recursive && q.Season == nil && !q.FilterByProviderIDs && q.Watched == nil && q.Favorite == nil {
+	if key.Kind() == core.KindShow && q.Recursive && q.Season == nil && !q.FilterByProviderIDs && !q.Resumable && q.Watched == nil && q.Favorite == nil {
 		ctx = core.WithCompleteEpisodeList(ctx, key)
 	}
 
@@ -2145,6 +2165,8 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 	} else if page, handled, pageErr := s.pagedSeason(ctx, v, key, q); handled || pageErr != nil {
 		// pageErr, not err: the branches below assign the outer err.
 		return page, pageErr
+	} else if page, ok, err := s.indexedParentEpisodes(ctx, v, parent, q); ok || err != nil {
+		return page, err
 	} else if q.Recursive && key.Kind() == core.KindShow {
 		if page, ok, err := s.favoriteEpisodePage(ctx, v, &Library{Type: core.TypeShow}, key, q); err != nil {
 			return core.Page{}, err
@@ -2234,7 +2256,11 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 	}
 	inner := q
 	inner.Offset = 0
-	_, inner.Limit = paging.Bounds(maxRootWindow, q.Offset, q.Limit)
+	if indexedEpisodeQuery(q) && s.d.StoredEpisodes.HiddenSpecials != nil {
+		_, inner.Limit = paging.Bounds(int(^uint(0)>>1), q.Offset, q.Limit)
+	} else {
+		_, inner.Limit = paging.Bounds(maxRootWindow, q.Offset, q.Limit)
+	}
 	all := []core.Title{}
 	total, exact := 0, true
 	types := map[core.MediaType]bool{}
@@ -2245,6 +2271,25 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 		// media type. Their sum is an estimate unless those sets are disjoint.
 		exact = exact && page.TotalExact && (!types[typ] || page.Total == 0)
 		types[typ] = types[typ] || page.Total > 0
+	}
+	read := func(view string, query frontend.ItemQuery) (core.Page, error) {
+		page, err := s.LibraryItems(ctx, v, device, view, query)
+		if err != nil || !indexedEpisodeQuery(q) || len(query.Types) != 1 || query.Types[0] != core.TypeMovie {
+			return page, err
+		}
+		for len(page.Items) >= 500 && len(page.Items) < min(query.Limit, page.Total) {
+			next := query
+			next.Offset, next.Limit, next.NoTotal = len(page.Items), query.Limit-len(page.Items), true
+			chunk, err := s.LibraryItems(ctx, v, device, view, next)
+			if err != nil {
+				return core.Page{}, err
+			}
+			page.Items = append(page.Items, chunk.Items...)
+			if len(chunk.Items) < 500 {
+				break
+			}
+		}
+		return page, nil
 	}
 	if s.d.PluginLibraries != nil {
 		views, err := s.storedViews(ctx, v)
@@ -2270,7 +2315,7 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 					continue
 				}
 			}
-			page, err := s.LibraryItems(ctx, v, device, view.ID, libQuery)
+			page, err := read(view.ID, libQuery)
 			if err != nil {
 				return core.Page{}, err
 			}
@@ -2297,7 +2342,7 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 					continue
 				}
 			}
-			page, err := s.LibraryItems(ctx, v, device, strconv.Itoa(lib.ID), libQuery)
+			page, err := read(strconv.Itoa(lib.ID), libQuery)
 			if err != nil {
 				return core.Page{}, err
 			}
@@ -2311,6 +2356,9 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 			keys[title.Key] = true
 			return seen
 		})
+	}
+	if q.Sort.IsLastViewed() && indexedEpisodeQuery(q) {
+		s.sortTitlesByLastViewed(ctx, v, all, q.Desc)
 	}
 	if err := s.sortTitles(ctx, all, q); err != nil {
 		return core.Page{}, err
@@ -3784,6 +3832,15 @@ func (s *Service) matchesUserQuery(ctx context.Context, v *core.User, t core.Tit
 			return false, err
 		}
 		if watched[t.Key] != *q.Watched {
+			return false, nil
+		}
+	}
+	if q.Resumable {
+		states, err := s.d.State.GetMany(ctx, v.ID, []core.RatingKey{t.Key})
+		if err != nil {
+			return false, err
+		}
+		if states[t.Key].ViewOffset <= 0 {
 			return false, nil
 		}
 	}

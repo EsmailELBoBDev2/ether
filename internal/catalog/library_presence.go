@@ -22,7 +22,12 @@ func (c *Catalog) HasBrowsable(ctx context.Context, f core.Filter) (bool, error)
 	}
 	query := func(ctx context.Context) (bool, error) {
 		var present bool
-		err := c.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM catalog_titles t WHERE `+where+`)`, args...).Scan(&present)
+		conn, err := store.ReadConn(ctx, c.metadataReader(ctx))
+		if err != nil {
+			return false, err
+		}
+		defer conn.Close()
+		err = conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM catalog_titles t WHERE `+where+`)`, args...).Scan(&present)
 		return present, err
 	}
 	// Browse totals use the same cache. Collection membership and watch state
@@ -34,7 +39,7 @@ func (c *Catalog) HasBrowsable(ctx context.Context, f core.Filter) (bool, error)
 		key: "presence:" + c.browseCountKey(f),
 		gen: c.writeGen.Load(), minute: c.minuteBucket(),
 	}
-	n, err := c.countReads.Do(ctx, read, func(ctx context.Context) (int, error) {
+	count := func(ctx context.Context) (int, error) {
 		c.cacheMu.RLock()
 		entry, ok := c.countCache[read.key]
 		c.cacheMu.RUnlock()
@@ -56,6 +61,11 @@ func (c *Catalog) HasBrowsable(ctx context.Context, f core.Filter) (bool, error)
 		c.countCache[read.key] = cachedCount{total: total, gen: read.gen, minute: read.minute, counted: time.Now()}
 		c.cacheMu.Unlock()
 		return total, nil
-	})
+	}
+	if core.PublishedAvailability(ctx) {
+		n, err := count(ctx)
+		return n != 0, err
+	}
+	n, err := c.countReads.Do(ctx, read, count)
 	return n != 0, err
 }

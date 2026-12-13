@@ -63,7 +63,7 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 		bq.SortLastViewed = true
 		bq.SortViewerID = v.ID
 	}
-	countWatched := q.Watched != nil && (!q.NoTotal || q.CheapTotal) && s.d.CountWatched != nil
+	countWatched := !q.Resumable && q.Watched != nil && (!q.NoTotal || q.CheapTotal) && s.d.CountWatched != nil
 	if countWatched {
 		// A state predicate is not a cacheable count: counting it scanned
 		// the whole type on every page. The total comes from the viewer's
@@ -168,7 +168,16 @@ func (s *Service) userStateFilter(ctx context.Context, v *core.User, filter core
 			filter.ExcludeKeys = append(filter.ExcludeKeys, keys...)
 		}
 	}
-	return withWatched(filter, v, q.Watched), true, false, nil
+	filter = withWatched(filter, v, q.Watched)
+	if q.Resumable {
+		state := core.FilterGroup{UserID: v.ID, InProgress: boolPtr(true)}
+		if filter.Group == nil {
+			filter.Group = &state
+		} else {
+			filter.Group = &core.FilterGroup{Operator: "and", Children: []core.FilterGroup{*filter.Group, state}}
+		}
+	}
+	return filter, true, false, nil
 }
 
 // withWatched adds the played (or unplayed) predicate for v.

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // PlayedEpisodesByLastViewed pages a viewer's played episodes, most recently
@@ -47,7 +48,12 @@ func (c *Catalog) CountPlayedEpisodes(ctx context.Context, show core.Filter, use
 	}
 	var total int
 	a := append([]any{userID}, args...)
-	err = c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM state_watch w CROSS JOIN catalog_titles e JOIN catalog_titles t ON t.key=e.show_key
+	conn, err := store.ReadConn(ctx, c.metadataReader(ctx))
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	err = conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM state_watch w CROSS JOIN catalog_titles e JOIN catalog_titles t ON t.key=e.show_key
 		WHERE w.user_id=? AND w.view_count>0 AND e.key=w.rating_key AND `+where, a...).Scan(&total)
 	return total, err
 }

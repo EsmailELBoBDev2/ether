@@ -595,6 +595,7 @@ type ItemQuery struct {
 	CollectionKey core.RatingKey
 	Filter        core.Filter
 	Watched       *bool
+	Resumable     bool
 	Favorite      *bool
 	// ProviderIDs holds external provider identifiers to match (OR semantics:
 	// an item matches if it carries any listed provider id). When

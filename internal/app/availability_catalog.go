@@ -35,6 +35,16 @@ func (c *availabilityCatalog) Browse(ctx context.Context, q core.BrowseQuery) (c
 		return core.Page{}, err
 	}
 	q.Filter = c.withStepAside(ctx, q.Filter)
+	if q.Filter.Type == core.TypeEpisode && c.app != nil && c.app.episodeorder != nil {
+		if uid := core.CatalogViewerID(ctx); uid > 0 {
+			hidden, err := c.app.episodeorder.HiddenSpecials(ctx, &core.User{ID: uid})
+			if err != nil {
+				return core.Page{}, err
+			}
+			q.Filter.ExcludeKeys = append(append([]core.RatingKey(nil), q.Filter.ExcludeKeys...), hidden...)
+		}
+		ctx = core.WithPublishedAvailability(ctx)
+	}
 	return c.Catalog.Browse(ctx, q)
 }
 

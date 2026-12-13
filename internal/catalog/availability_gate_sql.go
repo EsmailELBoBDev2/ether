@@ -308,3 +308,35 @@ func (c *Catalog) ScheduledGateCandidates(ctx context.Context, movieSince, epSin
 	}
 	return out, nil
 }
+
+// PublishedDiscoveryShows checks availability for the provided series keys
+// with the same evidence predicate as catalogue paging.
+func (c *Catalog) PublishedDiscoveryShows(ctx context.Context, keys []core.RatingKey, f core.Filter) (map[core.RatingKey]bool, error) {
+	visible := make(map[core.RatingKey]bool, len(keys))
+	gate, gateArgs := showGateSQL("t", f, c.now().Unix())
+	for part := range store.Chunks(keys, 500) {
+		member, args := c.keyMembership("t.key", false, part)
+		if gate != "" {
+			member += " AND (" + gate + ")"
+			args = append(args, gateArgs...)
+		}
+		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), "SELECT t.key FROM catalog_titles t WHERE "+member, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var key core.RatingKey
+			if err := rows.Scan(&key); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			visible[key] = true
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return visible, nil
+}

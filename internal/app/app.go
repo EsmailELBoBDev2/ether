@@ -648,6 +648,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		a.Close() // libera o instance lock (o db não foi aberto)
 		return nil, startFail(openFailure(err, dbCfg.IsPostgres()), fmt.Errorf("database: %w", err))
 	}
+	a.perf.db = a.db
 	phaseStart := time.Now()
 	phase := func(name string) {
 		a.log.Info("startup phase", "phase", name, "duration", time.Since(phaseStart))

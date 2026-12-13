@@ -186,6 +186,14 @@ func (g *writeGate) admitBackground(ctx context.Context) error {
 	select {
 	case g.bg <- struct{}{}:
 		return nil
+	default:
+	}
+	if finish := trackQueryWait(ctx, backgroundAdmission); finish != nil {
+		defer finish()
+	}
+	select {
+	case g.bg <- struct{}{}:
+		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -200,6 +208,9 @@ func (g *writeGate) acquire(ctx context.Context) error {
 		g.held()
 		return nil
 	default:
+	}
+	if finish := trackQueryWait(ctx, writerGate); finish != nil {
+		defer finish()
 	}
 	g.mu.Lock()
 	prior, priorStart := g.holder, g.started

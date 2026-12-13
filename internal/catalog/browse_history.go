@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -17,15 +18,13 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 		historyJoin = " CROSS JOIN catalog_titles " + alias + " CROSS JOIN catalog_titles t"
 		historyLink = alias + ".key=w.rating_key AND t.key=" + alias + ".show_key"
 	}
-	var count int
-	if q.SortViewerID > 0 {
-		a := append([]any{q.SortViewerID}, args...)
-		if err := c.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM state_watch w"+historyJoin+" WHERE w.user_id=? AND w.last_viewed_at>0 AND "+historyLink+" AND "+where, a...).Scan(&count); err != nil {
-			return nil, err
-		}
-	}
 	items := []core.Title{}
-	if offset < count && q.SortViewerID > 0 {
+	count := 0
+	read := c.queryTitles
+	if alias == "e" {
+		read = c.queryPagedTitles
+	}
+	if q.SortViewerID > 0 {
 		dir := "ASC"
 		if q.Desc {
 			dir = "DESC"
@@ -35,13 +34,31 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 			order += ", t.sort_title ASC"
 		}
 		order += ", " + alias + ".key ASC"
+		fromHistory := " FROM state_watch w" + historyJoin + " WHERE w.user_id=? AND w.last_viewed_at>0 AND " + historyLink + " AND " + where
 		a := append([]any{q.SortViewerID}, args...)
-		a = append(a, limit, offset)
-		rows, err := c.queryTitles(ctx, "SELECT "+prefixedCols(alias)+" FROM state_watch w"+historyJoin+" WHERE w.user_id=? AND w.last_viewed_at>0 AND "+historyLink+" AND "+where+" ORDER BY "+order+" LIMIT ? OFFSET ?", a...)
-		if err != nil {
-			return nil, err
+		if alias != "e" {
+			if err := c.db.QueryRowContext(ctx, "SELECT COUNT(*)"+fromHistory, a...).Scan(&count); err != nil {
+				return nil, err
+			}
 		}
-		items = append(items, rows...)
+		if alias == "e" || offset < count {
+			rows, err := read(ctx, "SELECT "+prefixedCols(alias)+fromHistory+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(a, limit, offset)...)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, rows...)
+			if len(items) == limit {
+				return items, nil
+			}
+			if alias == "e" {
+				count = offset + len(items)
+				if offset > 0 && len(items) == 0 {
+					if err := c.db.QueryRowContext(ctx, "SELECT COUNT(*)"+fromHistory, a...).Scan(&count); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
 	}
 	if len(items) < limit && offset+len(items) >= count {
 		skip := max(0, offset-count)
@@ -50,6 +67,14 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 		order := browseOrder(q)
 		if alias != "t" {
 			order = storedChildOrder(alias, q)
+			if alias == "e" && len(q.SecondarySorts) == 0 && q.Filter.EpisodeShowKey == 0 && q.Filter.IncludeKeys == nil {
+				from = "catalog_titles " + alias + c.episodeOrderIndex(q)
+				probe, vals, err := c.storedEpisodesProbeWhere(q.Filter)
+				if err != nil {
+					return nil, err
+				}
+				where, args = probe, vals
+			}
 		}
 		a := append([]any{}, args...)
 		predicate := ""
@@ -58,7 +83,7 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 			a = append(a, q.SortViewerID)
 		}
 		a = append(a, limit-len(items), skip)
-		rows, err := c.queryTitles(ctx, "SELECT "+prefixedCols(alias)+" FROM "+from+" WHERE "+where+predicate+" ORDER BY "+order+", "+alias+".key ASC LIMIT ? OFFSET ?", a...)
+		rows, err := read(ctx, "SELECT "+prefixedCols(alias)+" FROM "+from+" WHERE "+where+predicate+" ORDER BY "+order+", "+alias+".key ASC LIMIT ? OFFSET ?", a...)
 		if err != nil {
 			return nil, err
 		}

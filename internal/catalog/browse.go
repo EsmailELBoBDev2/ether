@@ -1549,7 +1549,7 @@ type browseCountRead struct {
 
 func (c *Catalog) countBrowse(ctx context.Context, f core.Filter, ckey, where string, args []any) (int, error) {
 	read := browseCountRead{ckey, c.writeGen.Load(), c.minuteBucket()}
-	return c.countReads.Do(ctx, read, func(ctx context.Context) (int, error) {
+	count := func(ctx context.Context) (int, error) {
 		c.cacheMu.RLock()
 		entry, ok := c.countCache[ckey]
 		c.cacheMu.RUnlock()
@@ -1557,7 +1557,11 @@ func (c *Catalog) countBrowse(ctx context.Context, f core.Filter, ckey, where st
 			return entry.total, nil
 		}
 		return c.readBrowseCount(ctx, f, read, where, args)
-	})
+	}
+	if core.PublishedAvailability(ctx) {
+		return count(ctx)
+	}
+	return c.countReads.Do(ctx, read, count)
 }
 
 func (c *Catalog) readBrowseCount(ctx context.Context, f core.Filter, read browseCountRead, where string, args []any) (int, error) {

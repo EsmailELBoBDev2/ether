@@ -531,7 +531,7 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	for range parts {
 		bound = append(bound, args...)
 	}
-	rows, err := c.metadataReader(ctx).QueryContext(ctx, q, bound...)
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), q, bound...)
 	if err != nil {
 		return err
 	}
@@ -618,6 +618,7 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	_ = rows.Close()
 	for key := range touched {
 		for _, i := range idx[key] {
 			items[i].Genres = uniqueStrings(items[i].Genres)
@@ -1771,7 +1772,7 @@ type listDisplayFactsKey struct{}
 func (c *Catalog) queryTitlesRows(ctx context.Context, sqlGated, rowsOnly bool, q string, args ...any) ([]core.Title, error) {
 	gen := c.writeGen.Load()
 	minute := c.minuteBucket()
-	rows, err := c.db.QueryContext(ctx, q, args...)
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1792,6 +1793,7 @@ func (c *Catalog) queryTitlesRows(ctx context.Context, sqlGated, rowsOnly bool, 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	_ = rows.Close()
 	asRow := func(t *core.Title) bool {
 		return rowsOnly && (t.Type == core.TypeMovie || t.Type == core.TypeShow)
 	}

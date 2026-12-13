@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reading"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	kitsort "github.com/braedonsaunders/ether/internal/frontend/kit/sort"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 // showChildPageMax is the indexed window used when a show's season or
@@ -461,6 +462,7 @@ func (i *instance) browseRoutes() error {
 	}
 	rowHandler := func(purpose frontend.RowPurpose, asArray bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
+			perftrace.CataloguePhase(r.Context(), "page_facts")
 			r = withJellyfinListFiles(withBrowseMemo(withListMediaEstimate(withSeriesStudioCache(r))))
 			v, _, err := i.viewer(r)
 			if err != nil || v == nil {
@@ -1110,6 +1112,8 @@ sortKeys:
 	for _, value := range route.Query(r.URL.Query(), "Filters") {
 		for _, f := range strings.Split(value, ",") {
 			switch strings.ToLower(strings.TrimSpace(f)) {
+			case "isresumable":
+				q.Resumable = true
 			case "isplayed":
 				v := true
 				q.Watched = &v
@@ -1231,7 +1235,9 @@ func (i *instance) pageWithExtra(w http.ResponseWriter, r *http.Request, v *fron
 	}
 	items := make([]any, 0, len(page.Items))
 	r = i.withLibraryCardArtwork(r, v, "")
+	perftrace.CataloguePhase(r.Context(), "parent_artwork")
 	i.prefetchParentArtwork(r, page.Items)
+	perftrace.CataloguePhase(r.Context(), "page_facts")
 	ratingFacts := i.pageRatingFacts(r, v, page.Items)
 	paths := i.virtualPaths(r, v, keys)
 	r = i.pageEditions(r, v, keys)
@@ -1258,7 +1264,9 @@ func (i *instance) pageWithExtra(w http.ResponseWriter, r *http.Request, v *fron
 			}
 		}
 	}
+	perftrace.CataloguePhase(r.Context(), "artwork")
 	images := i.gridListImages(r, page.Items)
+	perftrace.CataloguePhase(r.Context(), "render")
 	for _, title := range page.Items {
 		editions := rankedEditions[title.Key]
 		if rankedEditions == nil && !mbIsBookItem(title) {
@@ -1560,6 +1568,11 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := itemQuery(r)
+	if i.host.Experience != nil && slices.Contains(q.Types, frontend.TypeEpisode) && q.Filter.Query == "" {
+		// The listing and its parent/artwork decoration use stored metadata.
+		// Provider refreshes can populate a subsequent poll independently.
+		r = r.WithContext(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(r.Context())))
+	}
 	if unscopedLibraryRequest(r) && q.Favorite == nil && !q.FilterByProviderIDs && i.writeLiveSearchItems(w, r, v) {
 		return
 	}
@@ -1647,6 +1660,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		i.replyItems(w, r, i.queryResult([]any{}, 0, q.Offset))
 		return
 	}
+	perftrace.CataloguePhase(r.Context(), "listing")
 	var page frontend.Page
 	if search := q.Filter.Query; search != "" && !q.FilterByProviderIDs {
 		if q.Favorite == nil {

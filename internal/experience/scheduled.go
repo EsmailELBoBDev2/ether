@@ -14,7 +14,7 @@ import (
 // show's recursive episode list. They stay out of playback: the broker
 // refuses a future premiere before it resolves a release.
 func (s *Service) appendScheduled(ctx context.Context, v *core.User, parent *core.Title, items []core.Title, q frontend.ItemQuery) ([]core.Title, error) {
-	if s.d.Scheduled == nil {
+	if s.d.Scheduled == nil || s.scheduleBlocked(ctx, v, seriesOfTitle(*parent)) {
 		return items, nil
 	}
 	var seasons []core.Title
@@ -40,7 +40,7 @@ func (s *Service) appendScheduled(ctx context.Context, v *core.User, parent *cor
 	default:
 		return items, nil
 	}
-	if len(seasons) == 0 || s.scheduleBlocked(ctx, v, seriesOfTitle(*parent)) {
+	if len(seasons) == 0 {
 		return items, nil
 	}
 	seen := make(map[core.RatingKey]bool, len(items))
@@ -197,7 +197,7 @@ func (s *Service) futureSeasonEpisodes(ctx context.Context, v *core.User, show c
 }
 
 func (s *Service) pagedSeason(ctx context.Context, v *core.User, key core.RatingKey, q frontend.ItemQuery) (core.Page, bool, error) {
-	if s.d.SeasonEpisodes == nil || !q.Recursive || key.Kind() != core.KindShow || q.Season == nil || q.Limit < 1 || q.Limit > 1000 || q.Offset < 0 || q.AdjacentTo != 0 || q.StartAt != 0 || q.Watched != nil || q.Favorite != nil || q.Desc || q.Sort != "" || !plainItemFilter(q.Filter) {
+	if s.d.SeasonEpisodes == nil || !q.Recursive || key.Kind() != core.KindShow || q.Season == nil || q.Limit < 1 || q.Limit > 1000 || q.Offset < 0 || q.AdjacentTo != 0 || q.StartAt != 0 || q.Resumable || q.Watched != nil || q.Favorite != nil || q.Desc || q.Sort != "" || !plainItemFilter(q.Filter) {
 		return core.Page{}, false, nil
 	}
 	if len(q.Types) > 0 && !containsMediaType(q.Types, core.TypeEpisode) {

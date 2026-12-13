@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -17,7 +19,17 @@ func catalogueDeadline(surface string, next http.Handler) http.Handler {
 	bounded := http.TimeoutHandler(next, budget, http.StatusText(http.StatusGatewayTimeout))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if catalogueDeadlineRoute(surface, r) {
-			bounded.ServeHTTP(w, r)
+			ctx, cancel := context.WithTimeout(r.Context(), budget)
+			defer cancel()
+			bounded.ServeHTTP(w, r.WithContext(ctx))
+			if outcome, ok := ctx.Value(catalogueOutcomeKey{}).(*catalogueOutcome); ok {
+				switch {
+				case errors.Is(ctx.Err(), context.DeadlineExceeded):
+					outcome.reason = "catalogue_deadline"
+				case errors.Is(ctx.Err(), context.Canceled):
+					outcome.reason = "request_canceled"
+				}
+			}
 			return
 		}
 		next.ServeHTTP(w, r)

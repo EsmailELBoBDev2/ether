@@ -566,16 +566,17 @@ func (s *httpSession) serveAudioSpool(w http.ResponseWriter, r *http.Request) bo
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Accept-Ranges", "bytes")
-		if r.Method == http.MethodGet {
+		cw := &countingWriter{ResponseWriter: w}
+		http.ServeContent(cw, r, "", time.Time{}, f)
+		if core.PlaybackMediaDelivered(r.Method, true, cw.status, cw.bytes) {
 			s.delivered.Store(true)
 			s.touchMediaAccess()
 		}
-		http.ServeContent(w, r, "", time.Time{}, f)
 		return true
 	}
 	// Stream bytes as they arrive for an open-ended GET.
 	writeHTTPHeaders(w, contentType)
-	fw := &httpWriteTracker{writer: flushWriter{ResponseWriter: w, s: s, timeout: s.m.opts.httpWriteTimeout}}
+	fw := &httpWriteTracker{writer: flushWriter{ResponseWriter: w, s: s, timeout: s.m.opts.httpWriteTimeout, method: r.Method, status: http.StatusOK}}
 	var off int64
 	buf := make([]byte, 32*1024)
 	for {
@@ -827,7 +828,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		clientWriteFailed := false
 		if n > 0 {
 			writeHTTPHeaders(w, httpContentType(spec.Info, spec.Decision))
-			fw := &httpWriteTracker{writer: flushWriter{ResponseWriter: w, s: s, timeout: s.m.opts.httpWriteTimeout}}
+			fw := &httpWriteTracker{writer: flushWriter{ResponseWriter: w, s: s, timeout: s.m.opts.httpWriteTimeout, method: r.Method, status: http.StatusOK}}
 			if spec.usesHW() {
 				copyErr = copyHTTPMatroska(fw, io.MultiReader(bytes.NewReader(buf[:n]), input))
 			} else {
@@ -988,6 +989,8 @@ type flushWriter struct {
 	http.ResponseWriter
 	s       *httpSession
 	timeout time.Duration
+	method  string
+	status  int
 }
 
 type httpWriteTracker struct {
@@ -1040,7 +1043,7 @@ func (w flushWriter) Write(p []byte) (int, error) {
 		return 0, err
 	}
 	n, err := w.ResponseWriter.Write(p)
-	if n > 0 && w.s != nil {
+	if w.s != nil && core.PlaybackMediaDelivered(w.method, true, w.status, int64(n)) {
 		w.s.delivered.Store(true)
 	}
 	if err == nil {

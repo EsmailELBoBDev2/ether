@@ -477,8 +477,8 @@ func (s *Session) serveRepresentation(w http.ResponseWriter, r *http.Request, m 
 	// Track client output at this controller too; worker input reads and
 	// playlists/init records are not proof that remote media was delivered.
 	media := m.Op == "http" || m.Op == "media" || ((m.Op == "segment" || m.Op == "rung-segment") && m.Segment >= 0)
-	if media && response.StatusCode >= 200 && response.StatusCode < 300 && r.Method == http.MethodGet {
-		w = deliveryWriter{ResponseWriter: w, session: s}
+	if media && r.Method == http.MethodGet {
+		w = deliveryWriter{ResponseWriter: w, session: s, method: r.Method, status: response.StatusCode}
 	}
 	// io.Copy applies downstream backpressure; request context cancels upstream.
 	if r.Method != http.MethodHead {
@@ -490,6 +490,10 @@ func (s *Session) serveRepresentation(w http.ResponseWriter, r *http.Request, m 
 			_, err := io.Copy(completionWriter{target: target, facts: &facts}, completionReader{source: response.Body, facts: &facts})
 			if err != nil && !facts.WriteError {
 				facts.ReadError = true
+				if m.Op == "http" && response.StatusCode >= 200 && response.StatusCode < 300 && r.Context().Err() == nil {
+					// Propagate a worker's aborted stream to the viewer.
+					panic(http.ErrAbortHandler)
+				}
 			}
 		}
 	}
@@ -551,15 +555,18 @@ func (s *Session) PlaybackDelivered() bool { return s.delivered.Load() }
 type deliveryWriter struct {
 	http.ResponseWriter
 	session *Session
+	method  string
+	status  int
 }
 
 func (w deliveryWriter) Write(p []byte) (int, error) {
 	n, err := w.ResponseWriter.Write(p)
-	if n > 0 {
+	if core.PlaybackMediaDelivered(w.method, true, w.status, int64(n)) {
 		w.session.delivered.Store(true)
 	}
 	return n, err
 }
+
 func (w deliveryWriter) Flush() {
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()

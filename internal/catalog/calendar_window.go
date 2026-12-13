@@ -12,18 +12,25 @@ import (
 
 // CalendarTrendingKeys reads the same persisted weekly TMDB charts as the
 // discovery rows. A calendar read never refreshes those charts synchronously.
-func (c *Catalog) CalendarTrendingKeys(ctx context.Context) []core.RatingKey {
+func (c *Catalog) CalendarTrendingKeys(ctx context.Context) ([]core.RatingKey, error) {
 	var keys []core.RatingKey
 	for _, typ := range []core.MediaType{core.TypeMovie, core.TypeShow} {
-		chart := c.loadTrend(ctx, "trending_week", typ)
-		if chart.fetched.IsZero() || c.now().Sub(chart.fetched) > trendMaxAge {
+		chart, err := c.readTrend(ctx, "trending_week", typ)
+		if !chart.fetched.IsZero() && c.now().Sub(chart.fetched) > trendMaxAge {
+			continue
+		}
+		if err != nil {
+			c.log.WarnContext(ctx, "calendar trend read failed", "type", typ, "error", err)
+			return nil, core.ErrNotAvailable
+		}
+		if chart.fetched.IsZero() {
 			continue
 		}
 		for _, title := range chart.items {
 			keys = append(keys, title.Key)
 		}
 	}
-	return keys
+	return keys, nil
 }
 
 // CalendarWindow reads dated mirror entries using indexed date cursors.

@@ -38,8 +38,8 @@ func (m velaCalendarMirror) CalendarWindowSelected(_ context.Context, _, _ time.
 	return selectEntries(entries)
 }
 
-func (velaCalendarMirror) CalendarTrendingKeys(context.Context) []frontend.RatingKey {
-	return nil
+func (velaCalendarMirror) CalendarTrendingKeys(context.Context) ([]frontend.RatingKey, error) {
+	return nil, nil
 }
 
 func TestVelaCalendar(t *testing.T) {

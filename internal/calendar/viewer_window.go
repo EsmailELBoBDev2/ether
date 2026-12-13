@@ -18,7 +18,7 @@ func (s *Service) ViewerWindow(ctx context.Context, q frontend.ReleaseCalendarQu
 	}
 	mirror, ok := s.o.Catalog.(interface {
 		CalendarWindowSelected(context.Context, time.Time, time.Time, int, bool, func([]core.Title) ([]core.Title, error), func([]catalog.ScheduleEntry) ([]catalog.ScheduleEntry, error)) ([]catalog.ScheduleEntry, error)
-		CalendarTrendingKeys(context.Context) []core.RatingKey
+		CalendarTrendingKeys(context.Context) ([]core.RatingKey, error)
 	})
 	if !ok {
 		return nil, core.ErrNotAvailable
@@ -40,7 +40,11 @@ func (s *Service) ViewerWindow(ctx context.Context, q frontend.ReleaseCalendarQu
 	var activity map[core.RatingKey]bool
 	trending := make(map[core.RatingKey]bool)
 	if q.Filter == "trending" || q.Filter == "popular" {
-		for _, key := range mirror.CalendarTrendingKeys(ctx) {
+		keys, err := mirror.CalendarTrendingKeys(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range keys {
 			trending[key] = true
 		}
 	}

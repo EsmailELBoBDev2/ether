@@ -66,11 +66,12 @@ func (e Extra) IsTrailer() bool { return e.Subtype == "trailer" || e.Subtype == 
 
 // Resolved is a playable location for an extra.
 type Resolved struct {
-	URL       string // direct media URL (video when AudioURL is set)
-	AudioURL  string // optional separate audio input
-	Headers   map[string]string
-	Expires   time.Time
-	Container string
+	URL               string // direct media URL (video when AudioURL is set)
+	AudioURL          string // optional separate audio input
+	Headers           map[string]string
+	Expires           time.Time
+	Container         string
+	commandResolution *string // identity of the cached command result
 }
 
 // Input returns the ffmpeg input.
@@ -678,6 +679,7 @@ func (s *Service) resolveCommandURL(ctx context.Context, e Extra, fresh bool) (R
 	}
 	s.mu.Lock()
 	s.pruneLocked()
+	r.commandResolution = &cacheKey
 	s.resolved[cacheKey] = r
 	if len(s.resolved) > maxResolvedEntries {
 		for k := range s.resolved {
@@ -693,6 +695,18 @@ func (s *Service) resolveCommandURL(ctx context.Context, e Extra, fresh bool) (R
 
 // subtypeFor maps a TMDB video type to the Plex subtype and numeric
 // extra type. Unknown types are treated as clips.
+func (s *Service) invalidateCommandResolution(failed Resolved) {
+	if failed.commandResolution == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := *failed.commandResolution
+	if current := s.resolved[key]; current.commandResolution == failed.commandResolution {
+		delete(s.resolved, key)
+	}
+}
+
 func subtypeFor(tmdbType string) (string, int) {
 	switch tmdbType {
 	case tmdb.VideoTrailer:

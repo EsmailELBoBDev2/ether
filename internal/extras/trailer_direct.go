@@ -7,7 +7,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -28,8 +27,9 @@ func (s *Service) CinemaReady(ctx context.Context, e Extra) bool {
 		if cap == 0 {
 			cap = defaultTrailerCacheMaxBytes
 		}
-		info, err := os.Stat(filepath.Join(s.cacheDir, s.trailerGeneration(e)+".mp4"))
-		if err == nil && info.Mode().IsRegular() && info.Size() > 0 && info.Size() <= cap {
+		file, err := s.openTrailerFile(filepath.Join(s.cacheDir, s.trailerGeneration(e)+".mp4"), cap)
+		if err == nil {
+			file.Close()
 			return true
 		}
 	}
@@ -43,6 +43,7 @@ func (s *Service) CinemaReady(ctx context.Context, e Extra) bool {
 			}
 			audio := source
 			audio.URL = source.AudioURL
+			audio.Container = ""
 			if !s.probeTrailer(ctx, audio) {
 				return core.ErrNotAvailable
 			}
@@ -171,9 +172,15 @@ func (s *Service) probeTrailer(ctx context.Context, source Resolved) bool {
 	if resp.StatusCode != http.StatusOK {
 		return false
 	}
-	var first [1]byte
-	_, err = io.ReadFull(resp.Body, first[:])
-	return err == nil
+	var prefix [512]byte
+	n, err := io.ReadFull(resp.Body, prefix[:])
+	if n == 0 || (err != nil && err != io.ErrUnexpectedEOF) {
+		return false
+	}
+	if source.Container == "mp4" && (n < 33 || string(prefix[4:8]) != "ftyp") {
+		return false
+	}
+	return !nonMediaTrailerType(http.DetectContentType(prefix[:n]))
 }
 
 type trailerHTTPStatus int

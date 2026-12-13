@@ -191,13 +191,15 @@ func (s *Service) muxLiveExtra(ctx context.Context, r Resolved, live *liveTraile
 	}
 	// Close before renaming for Windows. Readers are serialized across the
 	// rename and continue from the same offsets on the immutable file.
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
 	live.mu.Lock()
 	defer live.mu.Unlock()
 	if err := f.Close(); err != nil {
 		return err
 	}
 	live.file = nil
-	if err := os.Rename(f.Name(), target); err != nil {
+	if err := publishTrailerLocked(f.Name(), target, live.size); err != nil {
 		return err
 	}
 	live.tempPath = ""

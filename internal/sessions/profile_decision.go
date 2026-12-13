@@ -743,7 +743,7 @@ func profileMeasurement(c core.ClientProfileCondition, info core.MediaInfo, vide
 			return strconv.Itoa(stream.BitrateKbps * 1000), false
 		}
 	case "containerbitrate":
-		return strconv.Itoa(info.BitrateKbps * 1000), false
+		return strconv.Itoa(transcode.SourceBitrateKbps(info) * 1000), false
 	case "videocodectag":
 		if stream != nil {
 			return stream.CodecTag, false
@@ -1013,11 +1013,14 @@ func profileDirectAllowedForClient(caps core.ClientCaps, info core.MediaInfo, d 
 	}
 	audioOnly := video == "" && audio != ""
 	owner := caps.OwnerPlayback
-	if !owner.Bitrate && p.MaxStaticBitrate > 0 && info.BitrateKbps > 0 && int64(info.BitrateKbps)*1000 > int64(p.MaxStaticBitrate) {
-		return false
-	}
-	if !owner.Bitrate && audioOnly && p.MaxStaticMusicBitrate > 0 && info.BitrateKbps > 0 && int64(info.BitrateKbps)*1000 > int64(p.MaxStaticMusicBitrate) {
-		return false
+	if !owner.Bitrate {
+		limit := p.MaxStaticBitrate
+		if audioOnly {
+			limit = stricterLimit(limit, p.MaxStaticMusicBitrate)
+		}
+		if limit > 0 && int64(transcode.SourceBitrateKbps(info))*1000 > int64(limit) {
+			return false
+		}
 	}
 	if !profileRestrictions(p, info, video, audio, d.AudioStream, caps) {
 		return false
@@ -1867,10 +1870,7 @@ func (b *Broker) originalBudgetRejection(info core.MediaInfo, req frontend.PlanR
 			}
 		}
 	}
-	sourceKbps := info.BitrateKbps
-	if sourceKbps <= 0 && info.Size > 0 && info.Duration > 0 {
-		sourceKbps = int(float64(info.Size*8) / info.Duration.Seconds() / 1000)
-	}
+	sourceKbps := transcode.SourceBitrateKbps(info)
 	if bitrateCap > 0 && sourceKbps > bitrateCap {
 		reasons = append(reasons, req.Caps.BitrateLimitReason(sourceKbps, bitrateCap))
 	}

@@ -914,10 +914,7 @@ func buildCodecArgs(s runSpec) []string {
 					enc = "opus"
 				}
 			}
-			kbps := audioBitrateKbps(codec, ch)
-			if d.AudioBitrateKbps > 0 && d.AudioBitrateKbps < kbps {
-				kbps = d.AudioBitrateKbps
-			}
+			kbps := encodedAudioKbps(d, a)
 			args = append(args, "-c:a", enc, "-ac", strconv.Itoa(ch), "-ar", strconv.Itoa(decisionAudioRate(d)))
 			if codec != "flac" && !strings.HasPrefix(codec, "pcm") {
 				args = append(args, "-b:a", fmt.Sprintf("%dk", kbps))
@@ -1639,10 +1636,7 @@ func androidSilenceCodecArgs(s runSpec) []string {
 			enc = "opus"
 		}
 	}
-	kbps := audioBitrateKbps(codec, ch)
-	if d.AudioBitrateKbps > 0 && d.AudioBitrateKbps < kbps {
-		kbps = d.AudioBitrateKbps
-	}
+	kbps := encodedAudioKbps(d, nil)
 	args := []string{"-c:a", enc, "-ac", strconv.Itoa(ch), "-ar", strconv.Itoa(decisionAudioRate(d)), "-b:a", fmt.Sprintf("%dk", kbps)}
 	if enc == "opus" {
 		args = append(args, "-strict", "-2")
@@ -2502,14 +2496,10 @@ func hdrX265Params(outRange string) string {
 
 // videoBitrate is the video share of a transcode decision's bitrate.
 func videoBitrate(info core.MediaInfo, d core.Decision) int {
-	k := d.BitrateKbps - decisionAudioKbps(info, d)
-	if d.BitrateKbps <= 0 {
-		k = bitrateCeiling(d.MaxHeight, d.VideoCodec)
+	if info.Video() == nil {
+		return encodedVideoKbps(d, decisionAudioKbps(info, d))
 	}
-	if k < 200 {
-		k = 200
-	}
-	return k
+	return deliveryRates(info, d).video
 }
 
 // subtitleArgs extracts one embedded text subtitle stream as WebVTT on

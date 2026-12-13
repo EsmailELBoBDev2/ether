@@ -96,52 +96,24 @@ func rungCodecs(info core.MediaInfo, d core.Decision, outHeight int) string {
 // what the stream carries, not the source file (which may hold more audio
 // tracks, or audio the decision re-encodes).
 func decisionTotalKbps(info core.MediaInfo, d core.Decision) int {
-	audio := decisionAudioKbps(info, d)
-	v := info.Video()
-	if d.VideoCopy {
-		video := sourceVideoKbps(info, v, nil)
-		if video <= 0 && v != nil {
-			video = bitrateCeiling(v.Height, v.Codec)
-		}
-		return video + audio
-	}
-	if d.BitrateKbps > 0 {
-		return d.BitrateKbps
-	}
-	return videoBitrate(info, d) + audio
+	return deliveryRates(info, d).total
 }
 
-// decisionAudioKbps is the bitrate of a decision's audio output.
 func decisionAudioKbps(info core.MediaInfo, d core.Decision) int {
-	a := findStream(info, d.AudioStream, "audio")
-	switch {
-	case a == nil:
-		return 0
-	case d.AudioCopy:
-		return copiedAudioKbps(a)
-	default:
-		kbps := audioBitrateKbps(d.AudioCodec, decisionAudioChannels(d, a))
-		if d.AudioBitrateKbps > 0 {
-			kbps = min(kbps, d.AudioBitrateKbps)
-		}
-		return kbps
-	}
+	return deliveryRates(info, d).audio
 }
 
 // EncodedBitrates returns the target rates used for the streams being encoded.
-// A copied stream retains its measured bitrate in the input metadata.
 func EncodedBitrates(info core.MediaInfo, d core.Decision) (video, audio int) {
+	rates := deliveryRates(info, d)
 	if d.EncodesVideo(info) {
-		video = videoBitrate(info, d)
+		video = rates.video
 	}
 	if !d.AudioCopy {
-		audio = decisionAudioKbps(info, d)
+		audio = rates.audio
 	}
 	return video, audio
 }
-
-// minRungVideoKbps is the floor videoBitrate gives an encode's video.
-const minRungVideoKbps = 200
 
 // buildRungs plans a session's ladder from its primary decision. Rungs at
 // or above the primary's output height or average bitrate are omitted, so
@@ -268,7 +240,7 @@ const rungMaxBitratePercent = 67
 // push a healthy link onto a lower rung.
 func copyStreamPeakKbps(info core.MediaInfo, streamAvgKbps int) int {
 	peak := HLSCopyPeakKbps(info, 0)
-	if dropped := info.BitrateKbps - streamAvgKbps; dropped > 0 && streamAvgKbps > 0 {
+	if dropped := SourceBitrateKbps(info) - streamAvgKbps; dropped > 0 && streamAvgKbps > 0 {
 		peak -= dropped
 	}
 	return peak

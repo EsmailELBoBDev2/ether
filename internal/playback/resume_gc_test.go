@@ -49,7 +49,7 @@ func TestGCKeepsNZBOfRecordBeingWritten(t *testing.T) {
 	if err := rs.save(ctx, rec(1, "other"), []byte("<nzb>other</nzb>")); err != nil {
 		t.Fatal(err)
 	}
-	if err := rs.writeBundle(ctx, rec(2, "shared"), lease, nil, core.MediaInfo{}, nzb); err != nil {
+	if _, err := rs.writeBundle(ctx, rec(2, "shared"), lease, nil, core.MediaInfo{}, nzb); err != nil {
 		t.Fatal(err)
 	}
 	rs.releaseNZB(lease)

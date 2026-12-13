@@ -3919,6 +3919,7 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 	}
 	// The next prepare reads this copy. The durable row, including its NZB
 	// rename, follows after the response so a slow disk cannot stall it.
+	rec.selectionVersion = m.resume.nextSelectionVersion(rec.updatedAt)
 	liveGen := m.resume.noteLive(rec, nzb, liveProbe)
 	m.beginResumeSave()
 	go func() {
@@ -3934,6 +3935,7 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 				m.persistItemProbe(ctx, rec.key, info)
 			}
 		}()
+		liveHash := nzbHash(nzb)
 		for addonChanged != nil && g.ctx != nil {
 			select {
 			case <-g.ctx.Done():
@@ -3956,10 +3958,12 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 			}
 			m.beginResumeSave()
 			m.mu.Unlock()
+			rec.previousHash = liveHash
 			if !m.resume.refreshLiveTarget(liveGen, rec, next) {
 				m.endResumeSave()
 				return
 			}
+			liveHash = nzbHash(next)
 			rec.previousHash = nzbHash(nzb)
 			info := g.infoSnapshot()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

@@ -687,25 +687,21 @@ func (s *resumeStore) forgetFreshLocked(k resumeKey) {
 	delete(s.live, k)
 }
 
-func (s *resumeStore) forgetFreshKey(key core.RatingKey) {
+// invalidateLocalTitle evicts cached source choices. A zero key evicts all titles.
+func (s *resumeStore) invalidateLocalTitle(ctx context.Context, key core.RatingKey) {
+	reqmemo.ForgetPrefix(ctx, "playback:resume:")
 	s.freshMu.Lock()
-	drop := map[resumeKey]struct{}{}
+	defer s.freshMu.Unlock()
 	for id := range s.fresh {
-		if id.key == key {
-			drop[id] = struct{}{}
+		if titleIncludes(key, id.key) {
+			s.forgetFreshLocked(id)
 		}
 	}
 	for id := range s.live {
-		if id.key == key {
-			drop[id] = struct{}{}
+		if titleIncludes(key, id.key) {
+			s.forgetFreshLocked(id)
 		}
 	}
-	for id := range drop {
-		s.bumpLiveGenLocked(id)
-		delete(s.fresh, id)
-		delete(s.live, id)
-	}
-	s.freshMu.Unlock()
 }
 
 func (s *resumeStore) cachedNZB(hash string) ([]byte, bool) {
@@ -1038,7 +1034,7 @@ func (s *resumeStore) deleteRows(ctx context.Context, userID int64, key core.Rat
 // playing release reads them; the orphan sweep collects them after it ends),
 // and payloads no row references any more are collected.
 func (s *resumeStore) invalidateTitle(ctx context.Context, key core.RatingKey, sessions map[resumeKey]bool) error {
-	reqmemo.ForgetPrefix(ctx, "playback:resume:")
+	defer s.invalidateLocalTitle(ctx, key)
 	var drop []resumeRecord
 	single := key.Kind() != core.KindShow && key.Kind() != core.KindSeason
 	if single {
@@ -1078,9 +1074,6 @@ func (s *resumeStore) invalidateTitle(ctx context.Context, key core.RatingKey, s
 		if rec.nzbHash != "" {
 			hashes[rec.nzbHash] = true
 		}
-	}
-	if single {
-		s.forgetFreshKey(key)
 	}
 	for h := range hashes {
 		s.gcNZB(ctx, h)

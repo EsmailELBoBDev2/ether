@@ -152,22 +152,44 @@ waitForWindow:
 			http.NotFound(w, r)
 			return
 		}
+		canExtract := s.seekableTextSubtitles && !s.liveInput && !s.archiveInput && s.info.Duration > from && to > from &&
+			(!s.measuredMKV || n < len(s.measuredMKVCuts))
+		canConfirmSilence := canExtract && canProbeSubRipWindow(s.info, track)
+		changed := s.changed
 		if ready {
+			dir := s.textSubtitleDir(index)
 			s.mu.Unlock()
-			cancel()
-			var err error
-			cues, err = s.TextSubtitleCues(index, from, to)
+			collected, err := s.TextSubtitleCues(index, from, to)
 			if err != nil {
 				http.NotFound(w, r)
 				return
 			}
-			break
+			if !canConfirmSilence {
+				cues = collected
+				break
+			}
+			collected = cuesInSegment(collected, from, to)
+			// The video muxer can finish this segment before FFmpeg writes
+			// its separate subtitle output, especially on the first segment
+			// after a seek. Prefer the packet probe for an empty window where
+			// it can stop at the video clock even during long stretches of silence.
+			// If that probe already ended without cues, the collected window is
+			// the best answer; waiting would only hold the player until timeout.
+			if len(collected) > 0 || (attempted && extraction == nil) {
+				cues = collected
+				break
+			}
+			s.mu.Lock()
+			if s.closed || s.textSubtitleDir(index) != dir {
+				s.mu.Unlock()
+				http.NotFound(w, r)
+				return
+			}
 		}
 		if ctx.Err() == nil {
 			s.demandSubtitleLocked(n)
 		}
-		if !attempted && ctx.Err() == nil && s.seekableTextSubtitles && !s.liveInput && !s.archiveInput && s.info.Duration > from && to > from &&
-			(!s.measuredMKV || n < len(s.measuredMKVCuts)) {
+		if !attempted && ctx.Err() == nil && canExtract {
 			input := runSpec{Input: s.input, InputHeaders: s.inputHeaders, Info: s.info}
 			lease, duration := s.inputLease, s.info.Duration
 			sourceDir = s.textSubtitleDir(index)
@@ -187,7 +209,6 @@ waitForWindow:
 				}
 			}()
 		}
-		changed := s.changed
 		var closed <-chan struct{}
 		if s.encoder != nil {
 			closed = s.encoder.cancel
@@ -241,19 +262,20 @@ waitForWindow:
 	if ass {
 		cues = mergeRepeatedCues(cues)
 	}
-	// HLS requires each intersecting segment to carry the cue's complete
-	// timing. Keep those timestamps stable so players can identify the same
-	// cue after a boundary or seek. A cue touching only an edge belongs to
-	// the adjacent segment.
-	cues = slices.DeleteFunc(cues, func(c subtitles.Cue) bool {
-		return c.Start >= to || c.End <= from
-	})
-	body := subtitles.RenderVTT(cues)
+	body := subtitles.RenderVTT(cuesInSegment(cues, from, to))
 	body = strings.Replace(body, "WEBVTT\n", "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:"+strconv.FormatInt(offset, 10)+"\n", 1)
 	w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
 	if r.Method != http.MethodHead {
 		_, _ = w.Write([]byte(body))
 	}
+}
+
+// HLS carries the complete cue in each segment it intersects. A cue touching
+// only an edge belongs to the adjacent segment.
+func cuesInSegment(cues []subtitles.Cue, from, to time.Duration) []subtitles.Cue {
+	return slices.DeleteFunc(cues, func(c subtitles.Cue) bool {
+		return c.Start >= to || c.End <= from
+	})
 }
 
 func assCodec(codec string) bool {

@@ -206,6 +206,35 @@ func (s *Service) saveCorrection(id, source string, c correction, shifted []Cue)
 	return syncErr
 }
 
+// renderCorrectedCopy publishes independent subtitle files without changing
+// the original track's correction. Retrying the same render reuses its ID.
+func (s *Service) renderCorrectedCopy(id string, shifted []Cue) (string, error) {
+	srt := RenderSRT(shifted)
+	sum := sha256.Sum256([]byte(id + "\x00" + srt))
+	copyID := "timing-copy-" + hex.EncodeToString(sum[:])
+
+	meta := s.loadSidecarMeta(id)
+	raw, err := json.Marshal(struct {
+		TitleKey  string    `json:"titleKey"`
+		Language  string    `json:"language"`
+		Release   string    `json:"release"`
+		FetchedAt time.Time `json:"fetchedAt"`
+	}{meta.TitleKey, meta.Language, meta.Release, s.now().UTC()})
+	if err != nil {
+		return "", err
+	}
+	for _, file := range []struct{ ext, text string }{
+		{"vtt", RenderVTT(shifted)},
+		{"json", string(raw)},
+		{"srt", srt},
+	} {
+		if err := writeFileAtomic(filepath.Join(s.dir, copyID+"."+file.ext), []byte(file.text)); err != nil {
+			return "", err
+		}
+	}
+	return copyID, nil
+}
+
 func (s *Service) storeCorrection(id, source string, c correction) bool {
 	var shifted []Cue
 	if c.Applied {

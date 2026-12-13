@@ -265,7 +265,13 @@ func (s *Service) handleManualAdjust(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"warning": "empty"})
 		return
 	}
-	if err := s.saveCorrection(id, manualSource, c, shifted); err != nil {
+	resultID := id
+	if c.Applied {
+		err = s.saveCorrection(id, manualSource, c, shifted)
+	} else {
+		resultID, err = s.renderCorrectedCopy(id, shifted)
+	}
+	if err != nil {
 		s.log.Warn("could not save subtitle timing", "id", id, "error", err)
 		writeSubtitleTimingError(w, http.StatusInternalServerError, "subtitle_timing_save", "Could not save the subtitle timing.")
 		return
@@ -281,7 +287,7 @@ func (s *Service) handleManualAdjust(w http.ResponseWriter, r *http.Request) {
 		)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"externalUrl": URLPrefix + id})
+	_ = json.NewEncoder(w).Encode(map[string]string{"externalUrl": URLPrefix + resultID})
 }
 
 func writeSubtitleTimingError(w http.ResponseWriter, status int, code, message string) {

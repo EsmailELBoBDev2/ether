@@ -339,6 +339,7 @@ type sessionAdaptation struct {
 	seekRampSeg       int           // segment a seek restarted at (preset ramp); -1 none
 	budgetCapKbps     int           // active shared upload budget cap (0 = uncapped)
 	budgetRung        int           // target rung index for MPEG-TS budget step-down (0 = base)
+	budgetGeneration  uint64        // segment cache namespace for the current cap
 }
 
 // mkvDelivery keeps a retried segment on the same representation: a seek
@@ -714,25 +715,30 @@ func (s *Session) segName(n int) string {
 	return s.scopeMediaName(s.m.opts.segmentURI(n, container))
 }
 
-// runDirLocked is where the wanted track's ffmpeg run writes segments:
-// the session dir for the primary rung, a rung subdir for other rungs
-// (segment N has different bytes per rung).
+// runDirLocked is where the wanted track's ffmpeg run writes segments.
 func (s *Session) runDirLocked() string {
-	if s.isDASH() || s.wantTrack <= 0 || s.wantTrack >= len(s.rungs) {
+	if s.isDASH() {
 		return s.dir
 	}
-	return filepath.Join(s.dir, "rung-"+s.rungs[s.wantTrack].id)
+	return s.hlsTrackDirLocked(s.wantTrack)
+}
+
+func (s *Session) hlsTrackDirLocked(t int) string {
+	dir := s.dir
+	if s.budgetGeneration > 0 {
+		dir = filepath.Join(dir, fmt.Sprintf("budget-%d", s.budgetGeneration))
+	}
+	if t > 0 && t < len(s.rungs) {
+		dir = filepath.Join(dir, "rung-"+s.rungs[t].id)
+	}
+	return dir
 }
 
 func (s *Session) trackSegPath(t, n int) string {
 	if s.isDASH() {
 		return filepath.Join(s.dir, fmt.Sprintf("seg-%d-%05d.m4s", t, n))
 	}
-	name := segmentFile(n, segmentExt(s.container))
-	if t > 0 && t < len(s.rungs) {
-		return filepath.Join(s.dir, "rung-"+s.rungs[t].id, name)
-	}
-	return filepath.Join(s.dir, name)
+	return filepath.Join(s.hlsTrackDirLocked(t), segmentFile(n, segmentExt(s.container)))
 }
 
 func (s *Session) segStart(n int) time.Duration {

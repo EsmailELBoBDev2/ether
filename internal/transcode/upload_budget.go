@@ -154,8 +154,8 @@ func (s *Session) supportsBudgetSteppingLocked() bool {
 
 // SetBudgetCapKbps steps a running adaptive HLS session down when capKbps > 0
 // tightens its allowance and back up when capKbps widens or clears (0).
-// Unserved future segments are discarded and the current encoder is stopped so
-// the next segment request seamlessly encodes at the new bitrate/rung.
+// Cached media is invalidated and the encoder stops until the next request
+// needs media at the new bitrate or rung.
 func (s *Session) SetBudgetCapKbps(capKbps int) (applied bool, rungID string) {
 	if s == nil {
 		return false, ""
@@ -198,26 +198,28 @@ func (s *Session) SetBudgetCapKbps(capKbps int) (applied bool, rungID string) {
 		rungID = s.rungs[0].id
 	}
 
-	// Discard not-yet-served ahead segments so the updated bitrate/rung takes
-	// effect on the very next segment fetched by the player.
-	cutAfter := s.lastReq
-	if cutAfter < 0 {
-		cutAfter = 0
+	if s.pendingStart {
+		// A launch outside the lock may already hold the old plan.
+		s.runSeq++
+		s.pendingStart = false
 	}
-	for t := range s.done {
-		if t != 0 && t != s.wantTrack {
-			continue
+	s.stopRunForLocked("upload budget")
+	s.resumeAt = -1
+
+	// Retire every rendition's cached media, including behind the playhead.
+	// A seek can request any segment again. The new paths also separate RAM
+	// cache keys and isolate late writes from the stopped encoder.
+	for t, done := range s.done {
+		for n := range done {
+			_ = os.Remove(s.trackSegPath(t, n))
 		}
-		for produced := range s.done[t] {
-			if produced > cutAfter {
-				delete(s.done[t], produced)
-				_ = os.Remove(s.trackSegPath(t, produced))
-			}
-		}
+		clear(done)
 	}
-	if s.cur != nil && !s.cur.finished && !s.cur.stopped {
-		s.stopRunForLocked("upload budget")
-		s.resumeAt = cutAfter + 1
+	s.budgetGeneration++
+	s.segSizes = nil
+	s.replayKey, s.replaySegments = [32]byte{}, nil
+	if s.changed != nil {
+		s.broadcastLocked()
 	}
 	return true, rungID
 }
@@ -232,16 +234,20 @@ func (s *Session) applyBudgetDecisionLocked(t int, d core.Decision) core.Decisio
 	if stepped {
 		d = s.rungs[s.budgetRung].decision
 	}
-	if d.EncodesVideo(s.info) && (d.BitrateKbps == 0 || s.budgetCapKbps < d.BitrateKbps) {
-		capVal := s.budgetCapKbps
-		if capVal < 300 {
-			capVal = 300
-		}
-		d.BitrateKbps = capVal
-		stepped = true
-	}
 	if stepped {
 		d.Reason = core.UploadBudgetReason(s.budgetCapKbps)
+	}
+	return s.limitBudgetDecisionLocked(d)
+}
+
+// limitBudgetDecisionLocked caps the resolved decision without replacing it
+// with a ladder rung. Run-specific changes such as a tighter clamp still apply.
+func (s *Session) limitBudgetDecisionLocked(d core.Decision) core.Decision {
+	if s.budgetCapKbps > 0 && !s.isDASH() && d.EncodesVideo(s.info) {
+		if capKbps := max(300, s.budgetCapKbps); d.BitrateKbps == 0 || d.BitrateKbps > capKbps {
+			d.BitrateKbps = capKbps
+			d.Reason = core.UploadBudgetReason(s.budgetCapKbps)
+		}
 	}
 	return d
 }

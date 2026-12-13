@@ -775,11 +775,12 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 				libMembers, libScoped = m, true
 			}
 		}
+		var batch []core.Title
 		for _, status := range states[processed:] {
 			if err = ctx.Err(); err != nil {
 				return page, err
 			}
-			if s.IsLocalPersonalKey(status.Key) || core.ReachedWatchedThreshold(status.ViewOffset, status.Duration) || (libScoped && !libMembers[status.Key]) {
+			if s.IsLocalPersonalKey(status.Key) || !resumeEligible(status) || (libScoped && !libMembers[status.Key]) {
 				continue
 			}
 			title, err := visibility.GetTitle(ctx, status.Key)
@@ -789,7 +790,7 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 			if err != nil {
 				return page, err
 			}
-			if title == nil || title.Key != status.Key || visibility.SectionFor == nil {
+			if title == nil || title.Key != status.Key || visibility.SectionFor == nil || !regularContinueTitle(*title) {
 				continue
 			}
 			if !s.sectionOrFilterAllowed(ctx, v, title, visibility.SectionFor) || !withoutSectionCheck(visibility).Visible(ctx, v, title) {
@@ -813,13 +814,24 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 					continue
 				}
 			}
-			if show := title.EpisodeShowKey(); show != 0 {
-				if seenShows[show] {
-					continue
-				}
-				seenShows[show] = true
+			batch = append(batch, *title)
+		}
+		if lib == nil && len(batch) > 0 {
+			var ok bool
+			batch, ok = (Continue{State: s.d.State}).filterHidden(ctx, v, batch)
+			if !ok {
+				return page, core.ErrNotAvailable
 			}
-			items = append(items, *title)
+			if s.d.Discovery.Personal != nil {
+				batch = s.d.Discovery.Personal.FilterContinue(ctx, v, batch)
+			}
+		}
+		for _, title := range batch {
+			candidate := continueCandidate(title, true)
+			if !takeContinueCandidate(seenShows, candidate) {
+				continue
+			}
+			items = append(items, candidate.Title)
 			if !requireExact && len(items) == target {
 				page.Items, page.Total, page.More = items[offset:offset+limit], len(items), true
 				return page, nil

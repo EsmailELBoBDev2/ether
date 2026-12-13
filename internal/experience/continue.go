@@ -370,11 +370,44 @@ func (c Continue) read(ctx context.Context, viewer *core.User, kind core.MediaTy
 	return accepted, state, more
 }
 
+// ContinueCandidate identifies the winning title and its role in a show's
+// continuation. Movies and other standalone titles have no show identity.
+type ContinueCandidate struct {
+	Title  core.Title
+	Show   core.RatingKey
+	Resume bool
+}
+
+func resumeEligible(status core.WatchStatus) bool {
+	return status.ViewOffset == 0 || status.CurrentResume()
+}
+
+func continueCandidate(title core.Title, resume bool) ContinueCandidate {
+	return ContinueCandidate{Title: title, Show: title.EpisodeShowKey(), Resume: resume}
+}
+
+func regularContinueTitle(title core.Title) bool {
+	return title.Type != core.TypeEpisode || title.Season != 0
+}
+
+// takeContinueCandidate keeps the first eligible candidate per show in the
+// caller's order. Callers apply their scope before taking candidates.
+func takeContinueCandidate(seen map[core.RatingKey]bool, candidate ContinueCandidate) bool {
+	if candidate.Show == 0 {
+		return true
+	}
+	if seen[candidate.Show] {
+		return false
+	}
+	seen[candidate.Show] = true
+	return true
+}
+
 func (c Continue) resumeBatch(ctx context.Context, viewer *core.User, state map[core.RatingKey]core.WatchStatus, sts []core.WatchStatus, unrestricted bool) []core.Title {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	keys := make([]core.RatingKey, 0, len(sts))
 	for _, st := range sts {
-		if st.ViewOffset > 0 && !st.CurrentResume() {
+		if !resumeEligible(st) {
 			continue
 		}
 		keys = append(keys, st.Key)
@@ -401,7 +434,7 @@ func (c Continue) resumeBatch(ctx context.Context, viewer *core.User, state map[
 	}
 	titles := make([]core.Title, 0, len(candidates))
 	for i := range candidates {
-		if candidates[i].Type == core.TypeEpisode && candidates[i].Season == 0 {
+		if !regularContinueTitle(candidates[i]) {
 			continue
 		}
 		if _, ok := state[candidates[i].Key]; !ok {
@@ -473,13 +506,8 @@ func (c Continue) finishCandidates(ctx context.Context, viewer *core.User, t cor
 		if !allowed || (c.SectionAllowed != nil && !c.SectionAllowed(viewer, ti.Type)) {
 			continue
 		}
-		if ti.Type == core.TypeEpisode {
-			if show := seriesOfTitle(ti); show != 0 {
-				if seenShows[show] {
-					continue
-				}
-				seenShows[show] = true
-			}
+		if !takeContinueCandidate(seenShows, continueCandidate(ti, state[ti.Key].CurrentResume())) {
+			continue
 		}
 		out = append(out, ti)
 	}

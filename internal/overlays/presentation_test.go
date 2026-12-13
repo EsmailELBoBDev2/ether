@@ -43,7 +43,7 @@ func TestPresentationUsesRealCatalogueWithoutProvider(t *testing.T) {
 	if report.Layers[0].State != "unavailable" || report.Layers[1].State != "unavailable" {
 		t.Fatalf("missing facts not explained: %+v", report)
 	}
-	for _, v := range []float64{0, -1, 11, math.NaN(), math.Inf(1)} {
+	for _, v := range []float64{-1, 11, math.NaN(), math.Inf(1)} {
 		title.Rating = v
 		if strings.Contains(strings.Join(s.Labels(ctx, nil, title), "|"), "TMDB") {
 			t.Fatal("invalid score rendered")

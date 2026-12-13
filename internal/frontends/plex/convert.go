@@ -364,14 +364,14 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		m.Duration = ms(t.Runtime)
 	}
 	if hasPlex && ov.AudienceRating > 0 {
-		m.AudienceRating = math.Round(ov.AudienceRating*10) / 10
+		m.AudienceRating = model.Ptr(math.Round(ov.AudienceRating*10) / 10)
 		m.AudienceRatingImage = ov.AudienceRatingImage
 	} else if tmdbRating > 0 {
-		m.AudienceRating = math.Round(tmdbRating*10) / 10
+		m.AudienceRating = model.Ptr(math.Round(tmdbRating*10) / 10)
 		m.AudienceRatingImage = "themoviedb://image.rating"
 	}
 	if hasPlex && ov.Rating > 0 {
-		m.Rating = ov.Rating
+		m.Rating = model.Ptr(ov.Rating)
 		m.RatingImage = ov.RatingImage
 	}
 	if len(t.Studios) > 0 {
@@ -464,7 +464,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		m.ViewedLeafCount = model.Ptr(0)
 		if !t.Key.IsPluginKey() {
 			m.Year, m.OriginallyAvailableAt, m.TitleSort = 0, "", ""
-			m.ContentRating, m.AudienceRating, m.AudienceRatingImage = "", 0, ""
+			m.ContentRating, m.AudienceRating, m.AudienceRatingImage = "", nil, ""
 			m.Studio = ""
 		}
 	case frontend.TypeEpisode:
@@ -552,7 +552,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 	if hasPlex {
 		applyPlexMetaDates(t, m, ov.Overlay)
 		if ov.Rating > 0 && t.Type != frontend.TypeSeason && t.Type != frontend.TypeEpisode {
-			m.Rating = ov.Rating
+			m.Rating = model.Ptr(ov.Rating)
 			m.RatingImage = ov.RatingImage
 		}
 	}

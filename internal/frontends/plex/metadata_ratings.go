@@ -2,11 +2,11 @@ package plex
 
 import (
 	"context"
-	"math"
 	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ratings"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
@@ -22,7 +22,9 @@ func (s *Server) projectRatings(ctx context.Context, pr *Request, title *fronten
 		if err == nil && cfg.Enabled {
 			if cached, err := d.Ratings.Cached(ctx, title); err == nil {
 				settings, badges = cfg, cached
-				d.Ratings.Queue(*title)
+				if detail {
+					d.Ratings.Queue(*title)
+				}
 			}
 		}
 	}
@@ -34,11 +36,11 @@ func (s *Server) projectRatings(ctx context.Context, pr *Request, title *fronten
 		switch score.Type {
 		case "critic":
 			if m.RatingImage == "" {
-				m.Rating, m.RatingImage = score.Value, score.Image
+				m.Rating, m.RatingImage = model.Ptr(score.Value), score.Image
 			}
 		case "audience":
 			if m.AudienceRatingImage == "" || (m.AudienceRatingImage == tmdbRatingImage && score.Image != tmdbRatingImage) {
-				m.AudienceRating, m.AudienceRatingImage = score.Value, score.Image
+				m.AudienceRating, m.AudienceRatingImage = model.Ptr(score.Value), score.Image
 			}
 		}
 	}
@@ -52,8 +54,12 @@ func (s *Server) projectRatings(ctx context.Context, pr *Request, title *fronten
 	if !detail && !settings.Enabled && len(overlay) == 0 && m.RatingImage == "" && (m.AudienceRatingImage == "" || m.AudienceRatingImage == tmdbRatingImage) {
 		return
 	}
-	addPlexRating(m, "critic", m.RatingImage, m.Rating)
-	addPlexRating(m, "audience", m.AudienceRatingImage, m.AudienceRating)
+	if m.Rating != nil {
+		addPlexRating(m, "critic", m.RatingImage, *m.Rating)
+	}
+	if m.AudienceRating != nil {
+		addPlexRating(m, "audience", m.AudienceRatingImage, *m.AudienceRating)
+	}
 	for _, score := range overlay {
 		if (score.Type == "critic" && settings.Critic != "none") || (score.Type == "audience" && settings.Audience != "none") {
 			addPlexRating(m, score.Type, score.Image, score.Value)
@@ -68,29 +74,30 @@ func (s *Server) projectRatings(ctx context.Context, pr *Request, title *fronten
 			addPlexRating(m, kind, badge.Image, badge.Value)
 		}
 	}
-	if m.AudienceRatingImage != "" && title.Rating > 0 {
-		addPlexRating(m, "audience", tmdbRatingImage, math.Round(title.Rating*10)/10)
+	if catalogue := ratings.CatalogueBadge(title); m.AudienceRatingImage != "" && catalogue != nil {
+		addPlexRating(m, "audience", tmdbRatingImage, catalogue.PlexValue())
 	}
 }
 
-func selectPlexRating(title *frontend.Title, badges []frontend.DiscoveryRatingBadge, source, missing string, value *float64, image *string) {
-	if source == "" {
+func selectPlexRating(title *frontend.Title, badges []frontend.DiscoveryRatingBadge, source, missing string, value **float64, image *string) {
+	var candidates []ratings.Badge
+	images := make(map[string]string, len(badges))
+	for _, b := range badges {
+		if validRating(b.Image, b.Value) && images[b.Source] == "" {
+			candidates = append(candidates, ratings.Badge{Source: b.Source, Value: b.Value, Scale: 10})
+			images[b.Source] = b.Image
+		}
+	}
+	score, reason := ratings.ResolveSlot(source, missing, candidates, ratings.CatalogueBadge(title))
+	if reason == ratings.SlotDefault {
 		return
 	}
-	for _, badge := range badges {
-		if badge.Source == source && validRating(badge.Image, badge.Value) {
-			*value, *image = badge.Value, badge.Image
-			return
-		}
-	}
-	switch {
-	case source == "none" || missing == "none":
-		*value, *image = 0, ""
-	case missing == "tmdb":
-		*value, *image = 0, ""
-		if title.VoteCount > 0 && title.Rating > 0 && title.Rating <= 10 {
-			*value, *image = math.Round(title.Rating*10)/10, tmdbRatingImage
-		}
+	if score == nil {
+		*value, *image = nil, ""
+	} else if reason == ratings.SlotSelected {
+		*value, *image = model.Ptr(score.Value), images[score.Source]
+	} else {
+		*value, *image = model.Ptr(score.PlexValue()), tmdbRatingImage
 	}
 }
 

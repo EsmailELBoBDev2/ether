@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/flight"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ratings"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -42,44 +43,7 @@ type Settings struct {
 	Missing        string `json:"missing"`
 	CacheHours     int    `json:"cacheHours"`
 }
-type Badge struct {
-	Source string  `json:"source"`
-	Value  float64 `json:"value"`
-	Scale  float64 `json:"scale"`
-	Votes  int64   `json:"votes,omitempty"`
-	// State preserves an explicit provider classification that cannot be
-	// derived from the score. Today MDBList uses it for Certified Fresh.
-	State string `json:"state,omitempty"`
-}
-
-func (b Badge) PlexValue() float64 {
-	if b.Scale <= 0 {
-		return 0
-	}
-	return math.Round(b.Value/b.Scale*100) / 10
-}
-
-// PlexImage returns only icons understood by official Plex clients. Other
-// providers remain explicitly named poster badges; they never impersonate IMDb.
-func (b Badge) PlexImage() string {
-	switch b.Source {
-	case "imdb":
-		return "imdb://image.rating"
-	case "tmdb":
-		return "themoviedb://image.rating"
-	case "tomatoes":
-		if b.Value/b.Scale >= .6 {
-			return "rottentomatoes://image.rating.ripe"
-		}
-		return "rottentomatoes://image.rating.rotten"
-	case "popcorn":
-		if b.Value/b.Scale >= .6 {
-			return "rottentomatoes://image.rating.upright"
-		}
-		return "rottentomatoes://image.rating.spilled"
-	}
-	return ""
-}
+type Badge = ratings.Badge
 
 type Options struct {
 	Client         *http.Client
@@ -149,7 +113,7 @@ func (s *Service) settings(ctx context.Context) (Settings, error) {
 }
 
 func readSettings(ctx context.Context, db *sql.DB, sealer config.FieldSealer) (Settings, error) {
-	v := Settings{Provider: "omdb", Critic: "tomatoes", Audience: "imdb", CacheHours: 168}
+	v := Settings{Provider: "omdb", Critic: "tomatoes", Audience: "imdb", Missing: "tmdb", CacheHours: 168}
 	// Rendering a list asks for the settings once per item; read the row
 	// once per request.
 	row, e := reqmemo.Do(ctx, fmt.Sprintf("ratings:settings:%p", db), func() (storedSettings, error) {
@@ -169,6 +133,9 @@ func readSettings(ctx context.Context, db *sql.DB, sealer config.FieldSealer) (S
 	raw := row.raw
 	if e = json.Unmarshal([]byte(raw), &v); e != nil {
 		return v, e
+	}
+	if v.Missing == "" {
+		v.Missing = "tmdb"
 	}
 	if v.APIKey, _, e = config.OpenWith(sealer, v.APIKey, apiKeyContext(v.Provider)...); e != nil {
 		return v, fmt.Errorf("ratings: stored API key: %w", e)
@@ -605,30 +572,22 @@ func parseMDBList(data []byte) ([]Badge, string, error) {
 	}
 	var out []Badge
 	for _, r := range response.Ratings {
-		source := r.Source
-		scale := 100.
-		switch source {
-		case "imdb":
-			scale = 10
-		case "letterbox", "letterboxd":
-			source = "letterboxd"
-			scale = 5
-		case "popcorn", "tomatoesaudience":
-			source = "popcorn"
-		case "tomatoes", "metacritic", "tmdb", "trakt":
-		default:
+		source := ratings.CanonicalSource(r.Source)
+		desc, ok := scoreSources[source]
+		if !ok {
 			continue
 		}
+		scale := desc.scale
 		value, e := strconv.ParseFloat(strings.Trim(string(r.Value), "\""), 64)
 		if e == nil && valid(value, scale) {
-			badge := Badge{Source: source, Value: value, Scale: scale, Votes: r.Votes}
+			badge := Badge{Source: r.Source, Value: value, Scale: scale, Votes: r.Votes}
 			if source == "tomatoes" && certifiedFresh {
 				badge.State = "certified"
 			}
 			out = append(out, badge)
 		}
 	}
-	return out, response.Certification, nil
+	return CanonicalBadges(out), response.Certification, nil
 }
 
 // Backfill pacing: a few unrated titles per cycle keeps the owner's

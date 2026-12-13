@@ -4,7 +4,10 @@ package hoststat
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -40,12 +43,43 @@ type Telemetry struct {
 	Error        string    `json:"error,omitempty"`
 }
 
+// UnmarshalJSON keeps missing counters distinct from measured zeros.
+func (t *Telemetry) UnmarshalJSON(data []byte) error {
+	type wire Telemetry
+	var sample wire
+	if err := json.Unmarshal(data, &sample); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if sample.Valid {
+		for _, key := range []string{"at", "rss_bytes", "self_rss_bytes", "fds", "sqlite_fds", "goroutines", "ffmpeg", "sessions", "transcodes", "children", "net_rx_bytes", "net_tx_bytes", "gpu"} {
+			if value := fields[key]; len(value) == 0 || bytes.Equal(value, []byte("null")) {
+				sample.Valid = false
+				sample.Error = "telemetry measurement missing: " + key
+				break
+			}
+		}
+	}
+	if len(fields["retry_queue"]) == 0 || bytes.Equal(fields["retry_queue"], []byte("null")) {
+		sample.RetryQueue = -1
+	}
+	*t = Telemetry(sample)
+	return nil
+}
+
 // Collect reads the process tree, network counters and GPU presence.
 func Collect(procRoot, devRoot string, pid, sessions, transcodes int) Telemetry {
-	out := Telemetry{At: time.Now(), Goroutines: runtime.NumGoroutine(), Sessions: sessions, Transcodes: transcodes, RetryQueue: transcodes, GPU: GPU(devRoot)}
+	out := Telemetry{At: time.Now(), Goroutines: runtime.NumGoroutine(), Sessions: sessions, Transcodes: transcodes, RetryQueue: -1, GPU: GPU(devRoot)}
 	tree, err := ProcessTree(procRoot, pid)
 	if err != nil {
 		out.Error = "process tree unavailable"
+		return out
+	}
+	if tree.measurementError != "" {
+		out.Error = tree.measurementError
 		return out
 	}
 	rx, tx, err := NetDev(procRoot)
@@ -75,13 +109,14 @@ func Collect(procRoot, devRoot string, pid, sessions, transcodes int) Telemetry 
 
 // Tree is one process and its descendants.
 type Tree struct {
-	RSSBytes     uint64
-	SelfRSS      uint64
-	FDs          int
-	SQLiteFDs    int
-	Children     int
-	FFmpegPIDs   []int
-	GuardianPIDs []int
+	RSSBytes         uint64
+	SelfRSS          uint64
+	FDs              int
+	SQLiteFDs        int
+	Children         int
+	FFmpegPIDs       []int
+	GuardianPIDs     []int
+	measurementError string
 }
 
 // ProcessTree sums RSS and file descriptors for pid and its descendants.
@@ -135,8 +170,17 @@ func ProcessTree(procRoot string, pid int) (Tree, error) {
 			return fmt.Errorf("missing process %d", id)
 		}
 		fds, sqlite, err := countFDs(filepath.Join(procRoot, strconv.Itoa(id), "fd"))
-		if err != nil {
-			return err
+		switch {
+		case id != pid && errors.Is(err, os.ErrNotExist):
+			tree.measurementError = "child process disappeared during collection"
+		case err != nil && tree.measurementError == "":
+			tree.measurementError = "file descriptor counts unavailable"
+		case row.rss == 0 && tree.measurementError == "":
+			if id == pid {
+				tree.measurementError = "process RSS unavailable"
+			} else {
+				tree.measurementError = "child process RSS unavailable"
+			}
 		}
 		tree.RSSBytes += row.rss
 		if id == pid {
@@ -192,9 +236,6 @@ func isFFmpeg(name string, cmdline []byte) bool {
 func countFDs(dir string) (int, int, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, 0, nil
-		}
 		return 0, 0, err
 	}
 	sqlite := 0
@@ -239,14 +280,13 @@ func parseStatus(status []byte) (name string, ppid int, rss uint64, err error) {
 			}
 		case "VmRSS":
 			fields := strings.Fields(value)
-			if len(fields) == 0 {
-				return "", 0, 0, fmt.Errorf("empty VmRSS")
+			if len(fields) != 2 || fields[1] != "kB" {
+				continue
 			}
 			kb, conv := strconv.ParseUint(fields[0], 10, 64)
-			if conv != nil {
-				return "", 0, 0, conv
+			if conv == nil && kb <= math.MaxUint64/1024 {
+				rss = kb * 1024
 			}
-			rss = kb * 1024
 		}
 	}
 	if name == "" || ppid < 0 {

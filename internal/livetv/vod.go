@@ -499,6 +499,10 @@ ORDER BY container_rank,provider,id LIMIT ?) AS candidates`)
 }
 
 func (s *Service) VODSearch(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
+	return s.searchVOD(ctx, req, nil)
+}
+
+func (s *Service) searchVOD(ctx context.Context, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
 	kind := "movie"
 	if req.Type == core.TypeEpisode {
 		kind = "series"
@@ -566,13 +570,17 @@ func (s *Service) VODSearch(ctx context.Context, req core.SearchRequest) ([]core
 			}
 			answered++
 			m.vodIdentity = detail.identity
+			before := len(out)
 			if kind == "movie" {
 				out = appendVODRelease(out, c, src, m, m.id, detail.extension, m.item.Name, detail.info, req)
-				continue
+			} else {
+				for _, ep := range detail.episodes(req) {
+					name := fmt.Sprintf("%s S%02dE%02d", m.item.Name, req.Season, req.Episode)
+					out = appendVODRelease(out, c, src, m, string(ep.ID), ep.Extension, name, ep.Info, req)
+				}
 			}
-			for _, ep := range detail.episodes(req) {
-				name := fmt.Sprintf("%s S%02dE%02d", m.item.Name, req.Season, req.Episode)
-				out = appendVODRelease(out, c, src, m, string(ep.ID), ep.Extension, name, ep.Info, req)
+			if arrived != nil && len(out) > before {
+				arrived(append([]core.Release(nil), out[before:]...))
 			}
 		}
 		if len(matches) < vodPageSize {

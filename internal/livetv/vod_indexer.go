@@ -22,8 +22,12 @@ func includesIndexer(ctx context.Context, opts core.IndexerSearchOptions, id, na
 		}
 		return false
 	}
+	restricted := false
+	for _, filter := range opts.OnlyIndexers {
+		restricted = restricted || strings.TrimSpace(filter) != ""
+	}
 	return !core.IndexerSkipped(ctx, id) && !contains(opts.SkipIndexers) &&
-		(len(opts.OnlyIndexers) == 0 || contains(opts.OnlyIndexers))
+		(!restricted || contains(opts.OnlyIndexers))
 }
 
 func (v *VODIndexer) vodForSearch(ctx context.Context, req core.SearchRequest, opts core.IndexerSearchOptions) *Service {
@@ -91,10 +95,7 @@ func (v *VODIndexer) SearchWith(ctx context.Context, req core.SearchRequest, arr
 	}
 	done := make(chan vodSearchAnswer, 1)
 	go func() {
-		releases, err := s.VODSearch(ctx, req)
-		if arrived != nil && len(releases) > 0 {
-			arrived(releases)
-		}
+		releases, err := s.searchVOD(ctx, req, arrived)
 		done <- vodSearchAnswer{core.IndexerSearchResult{Releases: releases}, err}
 	}()
 	releases, err := v.searchInner(ctx, req, arrived)
@@ -147,13 +148,14 @@ func (v *VODIndexer) SearchWithOptions(ctx context.Context, req core.SearchReque
 	started := time.Now()
 	publish := opts.ContinueSearch
 	bounded := opts.FirstResults || opts.MinResults > 0 || opts.WaitTimeout > 0
+	detach := publish != nil && (bounded || opts.ContinuationContext != nil)
 	parent := ctx
-	if publish != nil && (bounded || opts.ContinuationContext != nil) {
+	if detach {
 		parent = context.WithoutCancel(ctx)
 	}
 
 	limit := opts.BackgroundTimeout
-	if limit <= 0 && (bounded || parent != ctx) {
+	if limit <= 0 && (bounded || detach) {
 		limit = 30 * time.Second
 	}
 	var runCtx context.Context
@@ -169,7 +171,13 @@ func (v *VODIndexer) SearchWithOptions(ctx context.Context, req core.SearchReque
 		stopContinuation = context.AfterFunc(opts.ContinuationContext, cancel)
 	}
 	state := &controlledVODSearch{}
-	notify := make(chan struct{}, 2)
+	notify := make(chan struct{}, 1)
+	signal := func() {
+		select {
+		case notify <- struct{}{}:
+		default:
+		}
+	}
 	if publish != nil {
 		opts.ContinueSearch = func(poll func(context.Context) core.IndexerSearchResult) {
 			state.mu.Lock()
@@ -186,12 +194,17 @@ func (v *VODIndexer) SearchWithOptions(ctx context.Context, req core.SearchReque
 		state.mu.Lock()
 		state.inner, state.innerDone = vodSearchAnswer{result, err}, true
 		state.mu.Unlock()
-		notify <- struct{}{}
+		signal()
 	}()
 	go func() {
 		defer workers.Done()
 		vodCtx, coverage := core.WithSearchCoverage(runCtx)
-		releases, err := s.VODSearch(vodCtx, req)
+		releases, err := s.searchVOD(vodCtx, req, func(batch []core.Release) {
+			state.mu.Lock()
+			state.vod.result.Releases = append(state.vod.result.Releases, batch...)
+			state.mu.Unlock()
+			signal()
+		})
 		status := core.IndexerSearchStatus{
 			IndexerID: vodIndexerName, Indexer: vodIndexerName, Status: core.IndexerStatusAnswered,
 			Results: len(releases), MS: time.Since(started).Milliseconds(), SourcePartial: coverage.Incomplete(),
@@ -206,7 +219,7 @@ func (v *VODIndexer) SearchWithOptions(ctx context.Context, req core.SearchReque
 		state.vod = vodSearchAnswer{core.IndexerSearchResult{Releases: releases, Indexers: []core.IndexerSearchStatus{status}}, err}
 		state.vodDone = true
 		state.mu.Unlock()
-		notify <- struct{}{}
+		signal()
 	}()
 
 	cleanup := func() {
@@ -240,7 +253,11 @@ func (v *VODIndexer) SearchWithOptions(ctx context.Context, req core.SearchReque
 			inner.result = vodUnfinished(innerStatuses, timedOut)
 		}
 		if !vodDone {
-			vod.result = vodUnfinished([]core.IndexerSearchStatus{{IndexerID: vodIndexerName, Indexer: vodIndexerName}}, timedOut)
+			partial := vod.result.Releases
+			vod.result = vodUnfinished([]core.IndexerSearchStatus{{
+				IndexerID: vodIndexerName, Indexer: vodIndexerName, Results: len(partial),
+			}}, timedOut)
+			vod.result.Releases = partial
 		}
 		return v.mergeVOD(pollCtx, inner, vod, true), innerDone, vodDone
 	}

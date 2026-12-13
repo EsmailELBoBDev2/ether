@@ -201,9 +201,12 @@ func (c *playContext) seenBefore(seq int64) bool {
 // simulator passes full true to explain every condition. Both use this
 // one function, so a simulation predicts playback.
 func (s *Service) evaluate(ctx context.Context, req core.PrerollRequest, all []Preroll, selection string, full bool) Decision {
+	now := s.now()
 	if req.At.IsZero() {
-		req.At = s.now()
+		req.At = now
 	}
+	// The playback clock defines the calendar for both playback and simulation.
+	req.At = req.At.In(now.Location())
 	pc := &playContext{s: s, ctx: ctx, req: req}
 	if req.Feature != nil {
 		switch req.Feature.Type {

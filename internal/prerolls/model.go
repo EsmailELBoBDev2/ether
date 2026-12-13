@@ -190,7 +190,10 @@ func normalize(in *Input) error {
 		return invalid("rules.dateFrom", "set both dates or neither")
 	}
 	for field, v := range map[string]string{"rules.dateFrom": r.DateFrom, "rules.dateTo": r.DateTo} {
-		if v != "" && !monthDay.MatchString(v) {
+		if v == "" {
+			continue
+		}
+		if _, err := time.Parse("2006-01-02", "2000-"+v); !monthDay.MatchString(v) || err != nil {
 			return invalid(field, "use MM-DD")
 		}
 	}

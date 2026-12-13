@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
@@ -43,6 +44,10 @@ func TestViewerCalendarWindowQueryShape(t *testing.T) {
 		{series + `INSERT INTO catalog_order_episodes(show_key,provider,order_kind,season,episode,episode_key,absolute,air_date)
 			SELECT 2000000000000000+n,'tvdb','dvd',1,1,4000000000010001+CAST(n AS BIGINT)*10000000,
 				1,'2025-11-01' FROM seq`, nil},
+		{series + `INSERT INTO catalog_episode_provider_air(key,air_ts)
+			SELECT 4000000000010001+CAST(n AS BIGINT)*10000000,CAST(? AS BIGINT) FROM seq`,
+			[]any{day(1).AddDate(-1, 0, 0).Unix()}},
+		{`ANALYZE catalog_episode_provider_air`, nil},
 		{`ANALYZE catalog_order_episodes`, nil}, {`ANALYZE catalog_order_seasons`, nil},
 		{`ANALYZE catalog_titles`, nil}, {`ANALYZE catalog_home_release`, nil},
 	} {
@@ -90,14 +95,14 @@ func TestViewerCalendarWindowQueryShape(t *testing.T) {
 		switch {
 		case strings.Contains(stmt.SQL, ",p.air_date FROM ("):
 			orderPlans++
-			checkCalendarDatePlan(t, db, stmt.SQL, until.Format("2006-01-02"), from.Format("2006-01-02"), 0, 500)
+			checkCalendarDatePlan(t, db, stmt.SQL, until.Format(time.DateOnly), from.Format(time.DateOnly), 0, 500)
 		case strings.HasSuffix(stmt.SQL, "LIMIT ?"):
 			titlePlans++
 			checkCalendarDatePlan(t, db, stmt.SQL, until.Unix(), from.Unix(), 0, 500)
 		}
 	}
-	if titlePlans != 4 || orderPlans != 2 {
-		t.Fatalf("saw %d title and %d order date plans, want 4 and 2", titlePlans, orderPlans)
+	if titlePlans != 5 || orderPlans != 2 {
+		t.Fatalf("saw %d title and %d order date plans, want 5 and 2", titlePlans, orderPlans)
 	}
 }
 
@@ -126,7 +131,7 @@ func checkCalendarDatePlan(t *testing.T, db *sql.DB, query string, args ...any) 
 			t.Fatal(err)
 		}
 		fmt.Fprintln(&plan, step)
-		date := strings.Contains(step, "released_ts") || strings.Contains(step, "earliest_ts") || strings.Contains(step, "air_date")
+		date := strings.Contains(step, "released_ts") || strings.Contains(step, "earliest_ts") || strings.Contains(step, "air_date") || strings.Contains(step, "air_ts")
 		bounded = bounded || date && strings.Contains(step, "<") && strings.Contains(step, ">") && (pg && strings.Contains(step, "Index Cond:") || !pg && strings.Contains(step, "SEARCH"))
 	}
 	if err := rows.Err(); err != nil {

@@ -38,10 +38,14 @@ func (c *Catalog) calendarEpisodeScope(ctx context.Context, shows []core.RatingK
 		return "", nil, err
 	}
 	return scope + `, calendar_episodes AS (
-		SELECT key,show_key,season,episode,season_key,
-		CASE WHEN uses_layout=1 THEN ` + c.scheduleDateSQL("air_date") + `
-		ELSE NULLIF(air_ts,0) END AS air_ts
-		FROM scoped_episodes WHERE season>0
+		SELECT e.key,e.show_key,e.season,e.episode,e.season_key,
+		CASE WHEN e.uses_layout=1 THEN ` + c.scheduleDateSQL("e.air_date") + `
+		ELSE COALESCE(NULLIF(p.air_ts,0),NULLIF(e.air_ts,0)) END AS air_ts
+		FROM scoped_episodes e
+		JOIN chosen_orders o ON o.show_key=e.show_key
+		LEFT JOIN catalog_title_overrides d ON d.key=e.key AND d.field='releaseDate'
+		LEFT JOIN catalog_episode_provider_air p ON p.key=e.key AND o.uses_layout=0 AND d.key IS NULL
+		WHERE e.season>0
 	) `, args, nil
 }
 

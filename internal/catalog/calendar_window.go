@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"time"
 
@@ -40,6 +39,10 @@ func (c *Catalog) CalendarWindow(ctx context.Context, from, until time.Time, lim
 	}
 	scans := []dateScan{
 		{calendarTitleWindow("episode", ""), core.TypeEpisode, false},
+		{`SELECT ` + prefixedCols("t") + `,p.air_ts FROM catalog_episode_provider_air p
+		  CROSS JOIN catalog_titles t WHERE t.key=p.key AND p.air_ts<>0
+		  AND p.air_ts<? AND (p.air_ts,p.key)>(?,?) AND t.type='episode' AND t.adult=0
+		  ORDER BY p.air_ts,p.key LIMIT ?`, core.TypeEpisode, false},
 		{calendarTitleWindow("season", " AND t.season>0"), core.TypeSeason, false},
 		{`SELECT ` + prefixedCols("t") + `,h.earliest_ts FROM catalog_home_release h
 		  CROSS JOIN catalog_titles t WHERE t.key=h.key AND h.checked=1 AND h.earliest_ts>0
@@ -207,13 +210,13 @@ func (c *Catalog) calendarDateMatches(ctx context.Context, kind core.MediaType, 
 			if err != nil {
 				return nil, err
 			}
-			filter := ` AND %s.key IN (` + placeholders(len(batch)) + `)`
+			keyFilter := `.key IN (` + placeholders(len(batch)) + `)`
 			for _, title := range batch {
 				args = append(args, title.Key)
 			}
-			query := scheduledEpisodesSQL + fmt.Sprintf(filter, "e") + ` AND e.air_ts>=? AND e.air_ts<?`
+			query := scheduledEpisodesSQL + ` AND e` + keyFilter + ` AND e.air_ts>=? AND e.air_ts<?`
 			if kind == core.TypeSeason {
-				query = c.scheduledPremieresSQL(fmt.Sprintf(filter, "air")) + ` AND air.air_ts>=? AND air.air_ts<?`
+				query = c.scheduledPremieresSQL(` AND air`+keyFilter) + ` AND air.air_ts>=? AND air.air_ts<?`
 			}
 			rows, err := c.effectiveScheduleRows(ctx, scope+query, append(args, from.Unix(), until.Unix())...)
 			if err != nil {
@@ -243,6 +246,8 @@ func (c *Catalog) calendarDateMatches(ctx context.Context, kind core.MediaType, 
 func init() {
 	store.RegisterAfter("catalog_calendar_home", "catalog")
 	store.RegisterAfter("catalog_calendar_dates", "catalog")
+	store.Register("catalog_calendar_dates", 2, `CREATE INDEX catalog_calendar_provider_air
+		ON catalog_episode_provider_air(air_ts,key) WHERE air_ts<>0;`)
 	store.Register("catalog_calendar_dates", 1, `CREATE INDEX catalog_calendar_order_episode_date
 		ON catalog_order_episodes(air_date,episode_key) WHERE season>0 AND air_date<>'';
 		CREATE INDEX catalog_calendar_order_season_date

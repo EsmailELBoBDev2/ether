@@ -55,7 +55,7 @@ const (
 
 // SelectTitle prefers a matching GUID regardless of row order. A row
 // without a GUID can supply the result only when it is the only row.
-func SelectTitle[T interface{ ProviderIdentity() (string, string) }](items []T, guid, kind string) (T, TitleSelection) {
+func SelectTitle[T interface{ ProviderIdentity() (string, string) }](items []T, total int, guid, kind string) (T, TitleSelection) {
 	var zero T
 	if len(items) == 0 {
 		return zero, TitleAbsent
@@ -68,7 +68,7 @@ func SelectTitle[T interface{ ProviderIdentity() (string, string) }](items []T, 
 		if id == guid {
 			return item, TitleExact
 		}
-		if id == "" && len(items) == 1 {
+		if id == "" && len(items) == 1 && total <= 1 {
 			return item, TitleFallback
 		}
 	}

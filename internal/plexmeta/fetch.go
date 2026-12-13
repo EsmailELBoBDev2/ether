@@ -68,11 +68,11 @@ func (s *Service) refresh(ctx context.Context, k core.RatingKey) error {
 	if hex == "" {
 		return nil
 	}
-	items, err := s.getItems(ctx, "/library/metadata/"+url.PathEscape(hex))
+	items, total, err := s.getItems(ctx, "/library/metadata/"+url.PathEscape(hex))
 	if err != nil {
 		return err
 	}
-	item, selection := plexprovider.SelectTitle(items, guid, kind)
+	item, selection := plexprovider.SelectTitle(items, total, guid, kind)
 	var found Overlay
 	switch selection {
 	case plexprovider.TitleExact, plexprovider.TitleFallback:
@@ -165,11 +165,11 @@ func guidHex(guid string) (hex, kind string) {
 	return "", ""
 }
 
-func (s *Service) getItems(ctx context.Context, path string) ([]providerItem, error) {
+func (s *Service) getItems(ctx context.Context, path string) ([]providerItem, int, error) {
 	u := strings.TrimRight(s.o.BaseURL, "/") + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, fmt.Errorf("Plex metadata request invalid")
+		return nil, 0, fmt.Errorf("Plex metadata request invalid")
 	}
 	if s.o.Token != nil {
 		req.Header.Set("X-Plex-Token", s.o.Token())
@@ -184,29 +184,29 @@ func (s *Service) getItems(ctx context.Context, path string) ([]providerItem, er
 	resp, err := client.Do(req)
 	if err != nil {
 		s.brk.Failure(0, false)
-		return nil, fmt.Errorf("Plex metadata unavailable")
+		return nil, 0, fmt.Errorf("Plex metadata unavailable")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
 		wait, _ := retryafter.Parse(resp.Header.Get("Retry-After"), s.o.Now(), 24*time.Hour)
 		s.brk.Failure(wait, true)
-		return nil, fmt.Errorf("Plex metadata HTTP %d", resp.StatusCode)
+		return nil, 0, fmt.Errorf("Plex metadata HTTP %d", resp.StatusCode)
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		s.brk.Success()
-		return nil, nil
+		return nil, 0, nil
 	}
 	if resp.StatusCode != http.StatusOK {
 		s.brk.Failure(0, false)
-		return nil, fmt.Errorf("Plex metadata HTTP %d", resp.StatusCode)
+		return nil, 0, fmt.Errorf("Plex metadata HTTP %d", resp.StatusCode)
 	}
-	items, _, err := plexprovider.ReadPage[providerItem](resp.Body)
+	items, total, err := plexprovider.ReadPage[providerItem](resp.Body)
 	if err != nil {
 		s.brk.Failure(0, false)
-		return nil, err
+		return nil, 0, err
 	}
 	s.brk.Success()
-	return items, nil
+	return items, total, nil
 }
 
 // ImageHost reports whether host is a Plex artwork CDN Ether may proxy.

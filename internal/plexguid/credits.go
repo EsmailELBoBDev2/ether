@@ -640,10 +640,18 @@ func (s *Service) ResolveCreditsBounded(ctx context.Context, k core.RatingKey, g
 			if fetched {
 				f.ok, _ = s.storeCreditsAtRevision(bg, revision, tc)
 			}
-			latest, current := currentCreditRevision(bg, s.db, k, guid)
+			shouldCoolDown := false
+			if !fetched && !errors.Is(bg.Err(), context.Canceled) {
+				// An upstream timeout also earns a cooldown. Check the
+				// revision with a live context after the lookup expires.
+				checkCtx, stop := context.WithTimeout(s.ctx, bgLookupTimeout)
+				latest, current := currentCreditRevision(checkCtx, s.db, k, guid)
+				stop()
+				shouldCoolDown = current && latest == revision
+			}
 			s.mu.Lock()
 			delete(s.creditFlights, revision)
-			if !fetched && bg.Err() == nil && current && latest == revision {
+			if shouldCoolDown && !errors.Is(bg.Err(), context.Canceled) {
 				if s.creditFails == nil || len(s.creditFails) >= maxCreditFails {
 					s.creditFails = map[core.RatingKey]creditFailure{}
 				}
@@ -661,7 +669,10 @@ func (s *Service) ResolveCreditsBounded(ctx context.Context, k core.RatingKey, g
 	defer timer.Stop()
 	select {
 	case <-f.done:
-		if latest, current := currentCreditRevision(ctx, s.db, k, guid); f.ok && current && latest == revision {
+		if !f.ok {
+			return TitleCredits{}, false
+		}
+		if latest, current := currentCreditRevision(ctx, s.db, k, guid); current && latest == revision {
 			return s.CachedCredits(ctx, k, guid)
 		}
 		return TitleCredits{}, false
@@ -673,11 +684,11 @@ func (s *Service) ResolveCreditsBounded(ctx context.Context, k core.RatingKey, g
 }
 
 func (s *Service) fetchTitleCredits(ctx context.Context, kind, hex, guid string) (TitleCredits, bool) {
-	items, err := s.getItems(ctx, "/library/metadata/"+hex, url.Values{"includeGuids": {"1"}})
+	items, total, err := s.getPage(ctx, "/library/metadata/"+hex, url.Values{"includeGuids": {"1"}})
 	if err != nil {
 		return TitleCredits{}, false
 	}
-	item, selection := plexprovider.SelectTitle(items, guid, kind)
+	item, selection := plexprovider.SelectTitle(items, total, guid, kind)
 	if selection != plexprovider.TitleExact && selection != plexprovider.TitleFallback {
 		return TitleCredits{}, false
 	}

@@ -11,6 +11,8 @@ import (
 type DiscoveryArtworkSelection struct {
 	Title                                       *core.Title
 	Enabled                                     bool
+	BackdropPath                                string
+	BackdropPinned                              bool
 	PosterVersion, BackdropVersion, LogoVersion string
 }
 

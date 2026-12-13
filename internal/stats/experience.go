@@ -257,7 +257,7 @@ type ExperienceViewer struct {
 const experienceColumns = `id,user_id,username,title,channel_id,channel_name,channel_number,platform,device,decision,started,ended,bytes,watched_ms,duration_ms,completed,failovers,error,measured,pictured,ttff_ms,start_failed,buffer_events,buffer_ms,down_failovers,played,source_kbps,uhd,hdr,remote,origin,release_name,reason_kind,reason_detail,quality_fallback,source_indexer,attempt_ms`
 
 // realPlay includes delivered media and measured session starts.
-const realPlay = `(attempt_ms IS NULL AND (bytes>0 OR watched_ms>0 OR (measured=1 AND played=1)))`
+const realPlay = `(attempt_ms IS NULL AND (` + confirmedDelivery + ` OR ` + advancedPlayback + ` OR ` + failedStart + ` OR (measured=1 AND played=1)))`
 
 // detailPlay admits both diagnostic attempts and recorded History failures.
 const detailPlay = `(` + realPlay + ` OR attempt_ms IS NOT NULL OR error<>'')`
@@ -296,7 +296,7 @@ func (s *Service) experienceRowsFilter(ctx context.Context, where, filter string
 			if p.pictured && ttff >= 0 {
 				p.StartMS = &ttff
 			}
-			p.Failed = p.Ended > 0 && !p.pictured
+			p.Failed = startFailed == 1
 		}
 		out = append(out, p)
 	}

@@ -291,7 +291,7 @@ func (s *Service) ObservePlayback(ev playback.Event) {
 // only once media was delivered or the attempt failed. On a clustered node
 // a record the database cannot take is held and written when it is back.
 func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, problem string) error {
-	if p == nil || p.ID == "" || unreportedInfuseRead(p) {
+	if p == nil || p.ID == "" || (problem == "" && unreportedInfuseRead(p)) {
 		return nil
 	}
 	// Internal virtual-channel programme feeders belong to the channel's live
@@ -377,8 +377,9 @@ func (s *Service) finishPlayWrite(rowID string, turn *list.Element) {
 // reads. Activity requires a client timeline or a file GET on an explicitly
 // requested PlaybackInfo binding.
 func unreportedInfuseRead(p *core.PlaySession) bool {
-	// A refused catch-up Play has no file read or client timeline to confirm it.
-	if p.Origin == "Catch-up" && p.Experience != nil && p.Experience.Requested && p.Experience.StartFailure != "" {
+	// An archive has its own delivery evidence. Explicit failures also
+	// belong in History even if the client never sent a timeline.
+	if p.Origin == "Catch-up" || (p.Experience != nil && p.Experience.StartFailure != "") {
 		return false
 	}
 	return p.Client.Protocol == "jellyfin" && p.LiveChannel == nil && p.ViewOffset == nil &&
@@ -463,7 +464,7 @@ func (s *Service) record(ctx context.Context, r playSnapshot) error {
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO stats_plays(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,bytes,watched_ms,completed,duration_ms,failovers,error,node_id,`+
 		`measured,played,pictured,ttff_ms,start_failed,buffer_events,buffer_ms,down_failovers,source_kbps,uhd,hdr,remote,origin,release_name,reason_kind,reason_detail,quality_fallback,client_ip,audio_copy,product,device_match,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,chapter_count,model,source_indexer,client_protocol,release_id) `+
-		`VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET username=excluded.username,title=excluded.title,platform=excluded.platform,device=excluded.device,decision=excluded.decision,updated=excluded.updated,`+
+		`VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET username=excluded.username,title=excluded.title,platform=excluded.platform,device=excluded.device,decision=COALESCE(NULLIF(excluded.decision,''),stats_plays.decision),updated=excluded.updated,`+
 		`ended=excluded.ended,started=CASE WHEN stats_plays.attempt_ms IS NULL THEN stats_plays.started ELSE excluded.started END,attempt_ms=NULL,product=CASE WHEN excluded.product='' THEN stats_plays.product ELSE excluded.product END,device_match=CASE WHEN excluded.device_match='' THEN stats_plays.device_match ELSE excluded.device_match END,`+
 		`model=CASE WHEN excluded.model='' THEN stats_plays.model ELSE excluded.model END,`+
 		`client_protocol=COALESCE(NULLIF(excluded.client_protocol,''),stats_plays.client_protocol),`+
@@ -481,7 +482,7 @@ func (s *Service) record(ctx context.Context, r playSnapshot) error {
 		`source_kbps=CASE WHEN excluded.source_kbps>0 THEN excluded.source_kbps ELSE stats_plays.source_kbps END,`+
 		`uhd=CASE WHEN excluded.source_kbps>0 THEN excluded.uhd ELSE stats_plays.uhd END,`+
 		`hdr=CASE WHEN excluded.source_kbps>0 THEN excluded.hdr ELSE stats_plays.hdr END,`+
-		`remote=excluded.remote,client_ip=COALESCE(excluded.client_ip,stats_plays.client_ip),audio_copy=COALESCE(excluded.audio_copy,stats_plays.audio_copy),`+
+		`remote=excluded.remote,client_ip=COALESCE(excluded.client_ip,stats_plays.client_ip),audio_copy=CASE WHEN excluded.decision='' THEN stats_plays.audio_copy ELSE excluded.audio_copy END,`+
 		`origin=CASE WHEN excluded.origin='' THEN stats_plays.origin ELSE excluded.origin END,`+
 		`source_indexer=CASE WHEN excluded.source_indexer='' THEN stats_plays.source_indexer ELSE excluded.source_indexer END,`+
 		`release_name=CASE WHEN excluded.release_name='' THEN stats_plays.release_name ELSE excluded.release_name END,`+
@@ -526,7 +527,22 @@ func (s *Service) ObserveState(ev state.Event) {
 	if ev.Imported {
 		return
 	}
-	isTimeline := !ev.Offline && (ev.Kind == state.EventProgress || ev.Kind == state.EventPlayback)
+	if !ev.Offline {
+		s.observeOnlineState(ev)
+	}
+	if ev.Kind == state.EventCompleted && s.dash != nil && s.opts.MetadataType != nil {
+		if typ := s.opts.MetadataType(ev.Key); typ > 0 {
+			name := ""
+			if s.opts.AccountName != nil {
+				name = s.opts.AccountName(ev.UserID)
+			}
+			s.dash.RecordPlay(ev.UserID, name, ev.Origin.ClientID, typ, int64(ev.Duration/time.Second))
+		}
+	}
+}
+
+func (s *Service) observeOnlineState(ev state.Event) {
+	isTimeline := ev.Kind == state.EventProgress || ev.Kind == state.EventPlayback
 	if !isTimeline && ev.Kind != state.EventProgress && ev.Kind != state.EventCompleted && ev.Kind != state.EventScrobble {
 		return
 	}
@@ -579,15 +595,6 @@ func (s *Service) ObserveState(ev state.Event) {
 			Level:     "info",
 			Message:   "Playback completed",
 		})
-	}
-	if ev.Kind == state.EventCompleted && s.dash != nil && s.opts.MetadataType != nil {
-		if typ := s.opts.MetadataType(ev.Key); typ > 0 {
-			name := ""
-			if s.opts.AccountName != nil {
-				name = s.opts.AccountName(ev.UserID)
-			}
-			s.dash.RecordPlay(ev.UserID, name, ev.Origin.ClientID, typ, int64(ev.Duration/time.Second))
-		}
 	}
 }
 
@@ -738,6 +745,7 @@ type Play struct {
 	Platform        string  `json:"platform"`
 	Device          string  `json:"device"`
 	Decision        string  `json:"decision"`
+	DeliveryKind    string  `json:"deliveryKind"`
 	Started         int64   `json:"started"`
 	Updated         int64   `json:"updated"`
 	Ended           int64   `json:"ended"`
@@ -752,23 +760,20 @@ type Play struct {
 	ReleaseName     string  `json:"releaseName,omitempty"`
 }
 
-// A feature can show an initial picture and end without playback advancing.
-const historyFailedStart = `(start_failed=1 OR (ended<>0 AND played=1 AND channel_id='' AND watched_ms=0 AND completed=0))`
-
 func (s *Service) History(ctx context.Context, since, until time.Time, user int64, limit int) ([]Play, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
 	// Keep delivered plays and confirmed failed starts, including attempts
 	// that ended before any media arrived. List refusals as attempts.
-	where := `((attempt_ms IS NULL AND (bytes>0 OR watched_ms>0 OR completed=1 OR ` + historyFailedStart + ` OR error<>'')) OR (attempt_ms IS NOT NULL AND id LIKE '` + refusalRowPrefix + `%')) AND started>=? AND started<?`
+	where := `((attempt_ms IS NULL AND (` + confirmedDelivery + ` OR ` + advancedPlayback + ` OR ` + historyFailedStart + ` OR error<>'')) OR (attempt_ms IS NOT NULL AND id LIKE '` + refusalRowPrefix + `%')) AND started>=? AND started<?`
 	args := []any{since.Unix(), until.Unix()}
 	if user != 0 {
 		where += ` AND user_id=?`
 		args = append(args, user)
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,rating_key,username,title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,
-		`+historyFailedStart+`,
+		`+historyFailedStart+`,`+deliveryKind+`,
 		release_id,release_name FROM stats_plays WHERE `+where+` ORDER BY started DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
@@ -777,7 +782,7 @@ func (s *Service) History(ctx context.Context, since, until time.Time, user int6
 	out := []Play{}
 	for rows.Next() {
 		var p Play
-		if err := rows.Scan(&p.ID, &p.UserID, &p.Key, &p.Username, &p.Title, &p.ChannelID, &p.ChannelName, &p.ChannelNumber, &p.LiveSourceName, &p.LiveLoginLabel, &p.LiveLoginNumber, &p.Platform, &p.Device, &p.Decision, &p.Started, &p.Updated, &p.Ended, &p.Bytes, &p.WatchedMS, &p.DurationMS, &p.Completed, &p.Failovers, &p.Error, &p.IP, &p.FailedStart, &p.ReleaseID, &p.ReleaseName); err != nil {
+		if err := rows.Scan(&p.ID, &p.UserID, &p.Key, &p.Username, &p.Title, &p.ChannelID, &p.ChannelName, &p.ChannelNumber, &p.LiveSourceName, &p.LiveLoginLabel, &p.LiveLoginNumber, &p.Platform, &p.Device, &p.Decision, &p.Started, &p.Updated, &p.Ended, &p.Bytes, &p.WatchedMS, &p.DurationMS, &p.Completed, &p.Failovers, &p.Error, &p.IP, &p.FailedStart, &p.DeliveryKind, &p.ReleaseID, &p.ReleaseName); err != nil {
 			return nil, err
 		}
 		p.Error = clampTimelineText(p.Error)
@@ -937,11 +942,6 @@ func mergePlatformBuckets(raw []Bucket) []Bucket {
 	return out
 }
 
-// A play delivered media. A failed attempt stays in History, marked
-// with its error, but is not a play, and neither is a zero-byte row an
-// earlier version recorded for a probe or a duplicate open.
-const summaryPlayFilter = `(bytes>0 OR watched_ms>0)`
-
 func (s *Service) daysWindow(days int) (since, until time.Time) {
 	if days <= 0 {
 		days = 30
@@ -1038,7 +1038,7 @@ func (s *Service) Summary(ctx context.Context, since, until time.Time, user int6
 		dst   *[]Bucket
 		order string
 		label func(int64) string // set when expr is numeric
-	}{{fmt.Sprintf(`(started+%d)/86400`, shift), &out.Daily, "1", day}, {fmt.Sprintf(`((started+%d)/3600)%%24`, shift), &out.Hourly, "1", hour}, {`CASE WHEN decision='directplay' THEN 'direct-play' WHEN decision='copy' AND (audio_copy=1 OR audio_copy IS NULL) THEN 'direct-stream' WHEN decision='copy' AND audio_copy=0 THEN 'audio-transcode' WHEN decision='transcode' THEN 'transcode' ELSE 'unknown' END`, &out.Decisions, "2 DESC", nil}, {`CASE WHEN origin='' THEN 'Other' ELSE origin END`, &out.Origins, "2 DESC", nil}, {`CASE WHEN uhd<>0 AND hdr<>0 THEN '4K HDR' WHEN uhd<>0 THEN '4K' WHEN hdr<>0 THEN 'HDR' ELSE 'HD/SD' END`, &out.Qualities, "2 DESC", nil}, {`CASE WHEN remote<>0 THEN 'away' ELSE 'home' END`, &out.Places, "2 DESC", nil}, {`CASE WHEN channel_id<>'' THEN 'live' WHEN rating_key/1000000000000000=1 THEN 'movie' WHEN rating_key/1000000000000000=4 THEN 'episode' ELSE 'unknown' END`, &out.Kinds, "2 DESC", nil}, {`platform`, &out.Platforms, "2 DESC", nil}, {`username || ' (' || user_id || ')'`, &out.Users, "2 DESC", nil}}
+	}{{fmt.Sprintf(`(started+%d)/86400`, shift), &out.Daily, "1", day}, {fmt.Sprintf(`((started+%d)/3600)%%24`, shift), &out.Hourly, "1", hour}, {deliveryKind, &out.Decisions, "2 DESC", nil}, {`CASE WHEN origin='' THEN 'Other' ELSE origin END`, &out.Origins, "2 DESC", nil}, {`CASE WHEN uhd<>0 AND hdr<>0 THEN '4K HDR' WHEN uhd<>0 THEN '4K' WHEN hdr<>0 THEN 'HDR' ELSE 'HD/SD' END`, &out.Qualities, "2 DESC", nil}, {`CASE WHEN remote<>0 THEN 'away' ELSE 'home' END`, &out.Places, "2 DESC", nil}, {`CASE WHEN channel_id<>'' THEN 'live' WHEN origin='Catch-up' THEN 'catch-up' WHEN rating_key/1000000000000000=1 THEN 'movie' WHEN rating_key/1000000000000000=4 THEN 'episode' ELSE 'unknown' END`, &out.Kinds, "2 DESC", nil}, {`platform`, &out.Platforms, "2 DESC", nil}, {`username || ' (' || user_id || ')'`, &out.Users, "2 DESC", nil}}
 	for _, g := range groups {
 		*g.dst = []Bucket{}
 		limit := " LIMIT 366"

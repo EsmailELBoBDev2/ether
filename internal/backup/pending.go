@@ -132,6 +132,19 @@ type Report struct {
 	Error     string           `json:"error,omitempty"`
 }
 
+// undoTarget identifies the last confirmed restore independently of the
+// latest attempt's outcome.
+type undoTarget struct {
+	Rollback   string    `json:"rollback"`
+	Source     string    `json:"source"`
+	RestoredAt time.Time `json:"restoredAt"`
+}
+
+type reportRecord struct {
+	Report
+	Undo *undoTarget `json:"undo,omitempty"`
+}
+
 // fsOps are the filesystem calls a swap makes, replaceable in tests to
 // fail part way through.
 type fsOps struct {
@@ -208,11 +221,11 @@ func checkStaged(dir string) error {
 	if err != nil || !st.IsDir() {
 		return ErrNoStaged
 	}
-	if _, err := os.Stat(filepath.Join(dir, "config.json")); err != nil {
+	if st, ok := statOK(filepath.Join(dir, "config.json")); !ok || !st.Mode().IsRegular() {
 		return errors.New("the prepared backup has no settings file")
 	}
 	for _, db := range []string{"ether.db", LogicalDumpFile} {
-		if _, err := os.Stat(filepath.Join(dir, db)); err == nil {
+		if st, ok := statOK(filepath.Join(dir, db)); ok && st.Mode().IsRegular() {
 			return nil
 		}
 	}
@@ -279,11 +292,16 @@ func applyPending(dataDir string, now func() time.Time, ops fsOps) (*Report, err
 		return fail(err.Error())
 	}
 	_, rep.Logical = statOK(filepath.Join(j.staged(), LogicalDumpFile))
-	name := "restore-" + rep.RestoredAt.Format("20060102T150405.000Z")
-	if err := os.MkdirAll(filepath.Join(dataDir, RollbackDir, name), 0o700); err != nil {
+	root := filepath.Join(dataDir, RollbackDir)
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		return fail("could not create the rollback folder: " + err.Error())
 	}
-	syncDir(filepath.Join(dataDir, RollbackDir))
+	dir, err := os.MkdirTemp(root, "restore-"+rep.RestoredAt.Format("20060102T150405.000Z")+"-")
+	if err != nil {
+		return fail("could not create the rollback folder: " + err.Error())
+	}
+	syncDir(root)
+	name := filepath.Base(dir)
 	p.Rollback = name
 	if err := j.save(); err != nil {
 		_ = os.Remove(j.rollback())
@@ -311,8 +329,6 @@ func applyPending(dataDir string, now func() time.Time, ops fsOps) (*Report, err
 		rep.Status, rep.Error = "failed", "could not record the restore: "+err.Error()
 		return rep, saveReport(dataDir, rep)
 	}
-	// The previous restore's report no longer describes this server.
-	_ = removeFile(filepath.Join(dataDir, ReportFile))
 	rep.Status, rep.Rollback, rep.RollbackPath, rep.Files = "applied", name, j.rollback(), slices.Clone(p.Moved)
 	return rep, nil
 }
@@ -351,6 +367,10 @@ func confirmRestore(dataDir string, rep *Report, ops fsOps) error {
 	// From here the restore stands; a report that cannot be written only
 	// loses the summary.
 	reportErr := saveReport(dataDir, rep)
+	if reportErr != nil {
+		// Once the swap is committed, the old report's undo target is stale.
+		_ = DismissReport(dataDir)
+	}
 	_ = os.RemoveAll(j.staged())
 	pruneRollbacks(dataDir, p.Rollback)
 	return reportErr
@@ -599,14 +619,40 @@ func pruneRollbacks(dataDir, keep string) {
 
 // ReadReport returns the last restore's report, or nil.
 func ReadReport(dataDir string) (*Report, error) {
-	var r Report
+	record, err := readReportRecord(dataDir)
+	if record == nil {
+		return nil, err
+	}
+	return &record.Report, nil
+}
+
+func readReportRecord(dataDir string) (*reportRecord, error) {
+	var r reportRecord
 	if err := readJSON(filepath.Join(dataDir, ReportFile), &r); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, err
 	}
+	// Older reports stored the target as part of the successful outcome.
+	if r.Undo == nil && r.Status == "restored" && r.Rollback != "" {
+		r.Undo = &undoTarget{Rollback: r.Rollback, Source: r.Source, RestoredAt: r.RestoredAt}
+	}
 	return &r, nil
+}
+
+func (r *reportRecord) undoRequest(dataDir string) (Pending, error) {
+	if r == nil || r.Undo == nil {
+		return Pending{}, errors.New("there is no restore to undo")
+	}
+	staged := RollbackDir + "/" + r.Undo.Rollback
+	if !validStagedName(staged) {
+		return Pending{}, ErrNoStaged
+	}
+	if err := checkStaged(filepath.Join(dataDir, filepath.FromSlash(staged))); err != nil {
+		return Pending{}, err
+	}
+	return Pending{Staged: staged, Kind: "undo", Source: r.Undo.Source, BackupCreated: r.Undo.RestoredAt}, nil
 }
 
 // DismissReport removes the report; the rollback folder stays.
@@ -618,21 +664,25 @@ func DismissReport(dataDir string) error {
 // replaced (its rollback folder), as a restore of their own: the restored
 // data moves into a new rollback folder, so an undo can itself be undone.
 func RequestUndo(dataDir string) error {
-	r, err := ReadReport(dataDir)
+	r, err := readReportRecord(dataDir)
 	if err != nil {
 		return err
 	}
-	if r == nil || r.Status != "restored" || r.Rollback == "" {
-		return errors.New("there is no restore to undo")
+	p, err := r.undoRequest(dataDir)
+	if err != nil {
+		return err
 	}
-	return RequestRestore(dataDir, Pending{
-		Staged: RollbackDir + "/" + r.Rollback, Kind: "undo",
-		Source: r.Source, BackupCreated: r.RestoredAt,
-	})
+	return RequestRestore(dataDir, p)
 }
 
 func saveReport(dataDir string, r *Report) error {
-	return writeJSON(filepath.Join(dataDir, ReportFile), r)
+	record := reportRecord{Report: *r}
+	if r.Status == "restored" {
+		record.Undo = &undoTarget{Rollback: r.Rollback, Source: r.Source, RestoredAt: r.RestoredAt}
+	} else if previous, _ := readReportRecord(dataDir); previous != nil {
+		record.Undo = previous.Undo
+	}
+	return writeJSON(filepath.Join(dataDir, ReportFile), record)
 }
 
 // writeJSON writes v to path atomically and durably, owner-only: the

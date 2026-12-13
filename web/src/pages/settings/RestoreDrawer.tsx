@@ -46,7 +46,7 @@ import {
 export type RestoreSource =
   | { kind: "snapshot"; name: string }
   | { kind: "upload"; file: File; password?: string }
-  | { kind: "undo"; report: RestoreReport };
+  | { kind: "undo"; restoredAt: string };
 
 type Stage =
   | { name: "password" }
@@ -229,7 +229,7 @@ export function RestoreDrawer({
   const title = undo ? t("Undo the restore") : t("Restore a backup");
   const created =
     stage.name === "confirm" || stage.name === "guided"
-      ? (stage.staged?.created ?? (undo ? source.report.restoredAt : undefined))
+      ? (stage.staged?.created ?? (undo ? source.restoredAt : undefined))
       : undefined;
 
   let body: ReactNode;
@@ -338,7 +338,7 @@ export function RestoreDrawer({
           {undo ? (
             <BackupCard
               title={t("Your data from before the restore")}
-              created={source.report.restoredAt}
+              created={source.restoredAt}
               icon={<RotateCcw size={18} />}
             />
           ) : (

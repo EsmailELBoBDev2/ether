@@ -26,7 +26,7 @@ export function RestoreReportPanel({
   onDismissed,
 }: {
   report: RestoreReport;
-  onUndo: () => void;
+  onUndo?: () => void;
   onDismissed: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -93,7 +93,7 @@ export function RestoreReportPanel({
           </p>
         </div>
         <div className="flex flex-wrap gap-2 sm:shrink-0">
-          {ok && report.rollback ? (
+          {onUndo ? (
             <Button size="sm" variant="outline" disabled={busy} onClick={onUndo}>
               <RotateCcw size={14} /> {t("Undo restore")}
             </Button>

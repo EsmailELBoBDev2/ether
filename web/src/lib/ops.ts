@@ -130,6 +130,9 @@ export interface RestoreState {
   /** False on a cluster node: its shared database is restored by a guided procedure. */
   oneClick: boolean;
   report: RestoreReport | null;
+  undoable: boolean;
+  undoRestoredAt?: string;
+  pendingUnreadable?: boolean;
   pending?: { staged: string; kind: string; source: string; requested: string } | null;
 }
 

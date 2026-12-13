@@ -305,8 +305,20 @@ export function createOpsMock(opts: OpsOptions) {
 
   function restoreRoute(method: string, rest: string[], body: unknown, headers: Headers): Result {
     const clustered = opts.clustered?.() ?? false;
-    if (method === "GET" && rest.length === 0)
-      return { status: 200, body: { oneClick: !clustered, report, pending } };
+    if (method === "GET" && rest.length === 0) {
+      const undoable = Boolean(report?.rollback);
+      return {
+        status: 200,
+        body: {
+          oneClick: !clustered,
+          report,
+          pending,
+          pendingUnreadable: opts.restore === "pending-unreadable",
+          undoable,
+          undoRestoredAt: undoable ? report?.restoredAt : undefined,
+        },
+      };
+    }
     if (method === "POST" && rest[0] === "snapshot" && rest[1]) {
       const name = decodeURIComponent(rest[1]);
       const snap = opts.backups().find((b) => b.name === name);

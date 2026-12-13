@@ -62,7 +62,7 @@ func (f *hardwareFailover) emit(m *Manager, session string, preferred, selected 
 
 func hardwareDisplayName(hw core.HWAccel) string {
 	name := accelDisplayName(hw.Name)
-	if hw.Device != "" && hw.Name == AccelVAAPI {
+	if hw.Device != "" && (hw.Name == AccelVAAPI || hw.Name == AccelNVENC && hw.Device != "0") {
 		return name + " (" + filepath.Base(hw.Device) + ")"
 	}
 	return name

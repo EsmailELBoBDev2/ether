@@ -107,6 +107,9 @@ func liveHardwareGraph(hw core.HWAccel, feat features, r DecoderRequest, route s
 		}
 		pad = "pad_vaapi"
 	case "cuda":
+		if gpu := nvencDevice(hw); gpu != "" {
+			graph.input = append(graph.input, "-hwaccel_device", gpu)
+		}
 		if feat.hasFilter("scale_cuda") {
 			scaler = "scale_cuda=w=" + w + ":h=" + h + ":format=" + download + ":passthrough=0"
 		}

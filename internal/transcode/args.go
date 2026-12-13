@@ -1999,6 +1999,9 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 	maxr := fmt.Sprintf("%dk", peakKbps)
 	buf := fmt.Sprintf("%dk", bufferKbits)
 	e := []string{"-c:v", enc}
+	if gpu := nvencDevice(s.Accel); gpu != "" && strings.HasSuffix(enc, "_nvenc") {
+		e = append(e, "-gpu", gpu)
+	}
 	xPreset := "veryfast"
 	if s.FastStart {
 		xPreset = "ultrafast"
@@ -2330,6 +2333,9 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		chain = append([]string{"trim=start=" + secs(s.Start)}, chain...)
 	} else if mpegtsSeekLead(s) > 0 {
 		chain = append([]string{"trim=start=" + strconv.FormatFloat(s.Start.Seconds(), 'f', 9, 64)}, chain...)
+	}
+	if gpu := nvencDevice(s.Accel); gpu != "" && hasHardwareDecode(chainInput) {
+		chainInput = append(chainInput, "-hwaccel_device", gpu)
 	}
 	p.inputArgs = append(p.inputArgs, chainInput...)
 

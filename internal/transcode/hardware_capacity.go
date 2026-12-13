@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 const (
@@ -120,6 +122,9 @@ func hardwareCommand(c Command) (device string, budget, weight int) {
 		device = backend + ":default"
 	case AccelNVENC:
 		budget = discreteEncodeBudget
+		if adapter == "" {
+			adapter = nvencDevice(core.HWAccel{Name: backend, Device: c.hardwareDevice})
+		}
 		if adapter == "" || adapter == "any" || adapter == "-1" {
 			adapter = "0"
 		}

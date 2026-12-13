@@ -77,7 +77,16 @@ func probeCUDAP010(ctx context.Context, d hwDetector, hw core.HWAccel, f feature
 	if hw.Name != AccelNVENC || !f.hwaccels["cuda"] || !f.hasFilter("tonemap_cuda") || !f.hasFilter("hwupload_cuda") || !f.hasFilter("scale_cuda") {
 		return false
 	}
-	return d.testRun(ctx, cudaP010ProbeArgs()) == nil
+	args := cudaP010ProbeArgs()
+	if hw.Device != "" {
+		for i, arg := range args {
+			if arg == "-vf" {
+				args[i+1] = strings.Replace(args[i+1], "hwupload_cuda,", "hwupload_cuda=device="+hw.Device+",", 1)
+				break
+			}
+		}
+	}
+	return d.testRun(ctx, args) == nil
 }
 
 func (f features) hasEncoder(n string) bool { return f.encoders[n] }
@@ -258,6 +267,16 @@ var accelCandidates = []accelCandidate{
 	{name: AccelAMF, h264: "h264_amf", hevc: "hevc_amf", av1: "av1_amf", platform: []string{"windows"}},
 }
 
+func nvencDevice(hw core.HWAccel) string {
+	if hw.Name != AccelNVENC {
+		return ""
+	}
+	if hw.Device == "" || strings.IndexFunc(hw.Device, func(r rune) bool { return r < '0' || r > '9' }) != -1 {
+		return ""
+	}
+	return hw.Device
+}
+
 func accelDisplayName(mode string) string {
 	switch mode {
 	case AccelVideoToolbox:
@@ -291,6 +310,31 @@ func testEncodeArgs(accel, encoder string) []string {
 		args = append(args, "-vf", vf)
 	}
 	return append(args, "-c:v", encoder, "-f", "null", "-")
+}
+
+var nvencGPUIndex = regexp.MustCompile(`GPU #([0-9]+) -`)
+
+// FFmpeg enumerates CUDA ordinals as seen by the encoder, including any
+// visibility restrictions in this process. Test each listed GPU separately.
+func (d hwDetector) nvencDevices(ctx context.Context, encoder string) []string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	args := testEncodeArgs(AccelNVENC, encoder)
+	args = slices.Insert(args, len(args)-3, "-gpu", "list")
+	args[3] = "verbose"
+	var stderr bytes.Buffer
+	// The encoder lists devices and then exits without producing a frame.
+	_ = d.runner.Run(ctx, Command{Path: d.ffmpeg, Args: args, Stderr: &stderr, hardwareProbe: true})
+	var devices []string
+	for _, match := range nvencGPUIndex.FindAllStringSubmatch(stderr.String(), -1) {
+		if !contains(devices, match[1]) {
+			devices = append(devices, match[1])
+		}
+	}
+	if len(devices) == 0 {
+		return []string{""}
+	}
+	return devices
 }
 
 // vaapiRCProbeArgs is a short lavfi encode that probes a specific VAAPI
@@ -604,26 +648,36 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 			continue
 		}
 		probedCandidate = c.name
-		if err := d.testEncode(ctx, c.name, c.h264); err != nil {
-			d.log.Info("hardware encoder test failed", "hwaccel", c.name, "encoder", c.h264, "err", err)
-			continue
+		adapters := []string{""}
+		if inventory != nil && c.name == AccelNVENC {
+			adapters = d.nvencDevices(ctx, c.h264)
 		}
-		hw := core.HWAccel{Name: c.name, Encoders: []string{c.h264}}
-		if f.hasEncoder(c.hevc) {
-			if err := d.testEncode(ctx, c.name, c.hevc); err == nil {
-				hw.Encoders = append(hw.Encoders, c.hevc)
-			} else {
-				d.log.Info("hardware HEVC encoder test failed", "hwaccel", c.name, "encoder", c.hevc, "err", err)
+		for _, adapter := range adapters {
+			hw := core.HWAccel{Name: c.name, Device: adapter}
+			for _, encoder := range []string{c.h264, c.hevc, c.av1} {
+				if encoder == "" || !f.hasEncoder(encoder) {
+					continue
+				}
+				args := testEncodeArgs(c.name, encoder)
+				if adapter != "" {
+					args = slices.Insert(args, len(args)-3, "-gpu", adapter)
+				}
+				if err := d.testRun(ctx, args); err != nil {
+					d.log.Info("hardware encoder test failed", "hwaccel", c.name, "device", adapter, "encoder", encoder, "err", err)
+					if encoder == c.h264 {
+						break
+					}
+					continue
+				}
+				hw.Encoders = append(hw.Encoders, encoder)
 			}
-		}
-		if c.av1 != "" && f.hasEncoder(c.av1) {
-			if err := d.testEncode(ctx, c.name, c.av1); err == nil {
-				hw.Encoders = append(hw.Encoders, c.av1)
+			if len(hw.Encoders) == 0 {
+				continue
 			}
-		}
-		d.log.Info("hardware encoder detected", "hwaccel", hw.Name, "encoders", hw.Encoders, "device", hw.Device, "gpuScale", !hw.NoGPUScale)
-		if record(hw) {
-			return hw, ""
+			d.log.Info("hardware encoder detected", "hwaccel", hw.Name, "encoders", hw.Encoders, "device", hw.Device, "gpuScale", !hw.NoGPUScale)
+			if record(hw) {
+				return hw, ""
+			}
 		}
 	}
 	if inventory != nil && len(*inventory) > 0 {

@@ -743,7 +743,8 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			spec.Features.softwareToneMapOnly = true
 		}
 	}
-	if s.gpuFailover.from.Name != "" && s.container == ContainerFMP4 {
+	if spec.Decision.EncodesVideo(s.info) && s.container == ContainerFMP4 &&
+		(len(s.gpuFailover.failed) != 0 || routeFor(spec.Accel) != routeFor(preferredHW.hw)) {
 		spec.InBandHeaders = true
 	}
 	var dr *dashRun
@@ -1128,7 +1129,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	launchTime := time.Since(launchStarted)
 	r.hardwareInit = hardwareInitCheckFor(args)
-	r.hardwareInit.device = r.hardwareInit.device || r.hw
+	r.hardwareInit.device = r.hardwareInit.device || spec.usesHW() && !r.rtx
 	if hasHardwareDecode(args) {
 		r.decodeCorruption = corruption
 		r.decodeInput = trackDecodeInput(spec.Input, inputLease)

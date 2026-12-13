@@ -643,7 +643,7 @@ func playlistHasItemFilters(q url.Values) bool {
 		case "sort", "limit", "type", "includeMeta", "X-Plex-Container-Start", "X-Plex-Container-Size":
 			continue
 		default:
-			if !strings.HasPrefix(key, "X-Plex-") {
+			if !queryParamIgnored(key) {
 				return true
 			}
 		}
@@ -651,9 +651,11 @@ func playlistHasItemFilters(q url.Values) bool {
 	return false
 }
 
-func (s *Server) smartPlaylistSQLAvailable() bool {
+func (s *Server) smartPlaylistSQLAvailable(pr *Request) bool {
 	c, ok := s.catalog().(frontend.SQLPlaylistBrowseCatalog)
-	return ok && c.BrowsePlaylistInSQL()
+	_, hasBrowseBlocks := s.policy().(frontend.BrowseBlocksPolicy)
+	needsPostPolicy := s.policy() != nil && !hasBrowseBlocks && s.viewerRestricted(pr.User)
+	return ok && c.BrowsePlaylistInSQL() && !needsPostPolicy
 }
 
 func (s *Server) smartPlaylistPage(ctx context.Context, pr *Request, source browseRequest, q url.Values, raw string, query playlistQuery) (frontend.Page, int, error) {
@@ -685,6 +687,9 @@ func (s *Server) smartPlaylistPage(ctx context.Context, pr *Request, source brow
 		filters.Del("sort")
 		filters.Del("limit")
 		outer = s.parseBrowse(ctx, sec, typ, pr.User, filters, raw)
+		if outer.invalidSort {
+			return frontend.Page{}, 0, frontend.ErrBadPlaylist
+		}
 	}
 	offset, size := pr.pageOf(query.limit)
 	if outer.none {
@@ -727,7 +732,7 @@ func playlistRuntimeSeconds(titles []frontend.Title) int64 {
 func (s *Server) smartPlaylistSummary(ctx context.Context, pr *Request, uri string) (int, int64, error) {
 	all := *pr
 	all.HasPage, all.Start, all.Size = true, 0, maxExpand
-	if smartAudioSection(uri) == 0 && s.smartPlaylistSQLAvailable() {
+	if smartAudioSection(uri) == 0 && s.smartPlaylistSQLAvailable(pr) {
 		source, err := s.smartPlaylistRequest(ctx, pr, uri)
 		if err != nil {
 			return 0, 0, err

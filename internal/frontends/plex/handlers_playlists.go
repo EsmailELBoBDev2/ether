@@ -834,10 +834,9 @@ func (s *Server) handlePlaylistItems(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	pr := FromContext(ctx)
-	// Ordinary smart reads keep counting and pagination inside the catalogue.
-	// Parent projections need a bounded membership expansion below.
+	// The SQL path applies projections, predicates and pagination in the catalogue.
 	audioSmart := smartAudioSection(pl.SmartURI) != 0
-	if pl.SmartURI != "" && !audioSmart && s.smartPlaylistSQLAvailable() {
+	if pl.SmartURI != "" && !audioSmart && s.smartPlaylistSQLAvailable(pr) {
 		s.writeSmartPlaylistItems(w, r, pl, query)
 		return
 	}

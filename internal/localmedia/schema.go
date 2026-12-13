@@ -148,7 +148,6 @@ CREATE TABLE local_node_roots (
 	path TEXT NOT NULL,
 	online INTEGER NOT NULL,
 	offline_reason TEXT NOT NULL,
-	device_id TEXT NOT NULL,
 	network INTEGER NOT NULL,
 	dir_times_unreliable INTEGER NOT NULL,
 	scan_interrupted INTEGER NOT NULL,

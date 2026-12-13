@@ -217,7 +217,7 @@ func nextSeq(ctx context.Context, tx *sql.Tx, id int64) (int64, error) {
 }
 
 const rootCols = `r.id, r.library_id, r.path,
-	COALESCE(nr.device_id, r.device_id), COALESCE(nr.network, r.network), ` + RootOnlineSQL + `,
+	r.device_id, COALESCE(nr.network, r.network), ` + RootOnlineSQL + `,
 	COALESCE(nr.offline_reason, r.offline_reason), COALESCE(nr.dir_times_unreliable, r.dir_times_unreliable),
 	COALESCE(nr.last_scan_started, r.last_scan_started), COALESCE(nr.last_scan_finished, r.last_scan_finished),
 	r.file_count, r.needs_look_count, r.unreadable_count, r.created_at, r.updated_at`

@@ -36,7 +36,7 @@ func parseHistory(user int64, data []byte, section string) ([]state.ImportRecord
 		WatchedAt string `json:"watched_at"`
 	}
 	type season struct {
-		Number   int       `json:"number"`
+		Number   *int      `json:"number"`
 		Episodes []episode `json:"episodes"`
 	}
 	var response struct {
@@ -87,7 +87,7 @@ func parseHistory(user int64, data []byte, section string) ([]state.ImportRecord
 	skipped := len(response.Anime)
 	add := func(key core.RatingKey, ts string) {
 		at, err := time.Parse(time.RFC3339Nano, ts)
-		if err != nil || at.IsZero() || !key.Valid() {
+		if err != nil || at.IsZero() || !time.Unix(0, at.UnixNano()).Equal(at) || !key.Valid() {
 			skipped++
 			return
 		}
@@ -109,11 +109,11 @@ func parseHistory(user int64, data []byte, section string) ([]state.ImportRecord
 		}
 		for _, season := range s.Seasons {
 			for _, ep := range season.Episodes {
-				if season.Number < 0 || season.Number >= 1000 || ep.Number <= 0 || ep.Number >= 10000 {
+				if season.Number == nil || *season.Number < 0 || *season.Number >= 1000 || ep.Number <= 0 || ep.Number >= 10000 {
 					skipped++
 					continue
 				}
-				add(core.EpisodeKey(n, season.Number, ep.Number), ep.WatchedAt)
+				add(core.EpisodeKey(n, *season.Number, ep.Number), ep.WatchedAt)
 			}
 		}
 	}

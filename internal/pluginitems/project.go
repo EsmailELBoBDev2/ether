@@ -163,6 +163,7 @@ func ProjectWithText(item core.KindItem, decl plugins.MediaKindMeta, present cor
 		ItemIndex:         effIndex,
 		PluginAddedAt:     item.AddedAt,
 		LastViewedSortAt:  item.LastViewedSortAt,
+		UpdatedAt:         kindItemUpdateTime(item.UpdatedAt),
 		LandscapeCard:     EffectiveCard(ownerCard, decl.Library) == core.CardLandscape,
 		DateDisplay:       dateDisplay,
 		MediaClass:        mediaClass,
@@ -1133,4 +1134,11 @@ func extractPeopleFromFields(fields map[string]json.RawMessage, keys ...string) 
 		}
 	}
 	return out
+}
+
+func kindItemUpdateTime(unix int64) time.Time {
+	if unix == 0 {
+		return time.Time{}
+	}
+	return time.Unix(unix, 0).UTC()
 }

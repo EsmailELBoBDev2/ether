@@ -136,6 +136,8 @@ func normalizeSortField(sortName string) (col string, kind string, defaultDesc b
 	switch strings.ToLower(strings.TrimSpace(sortName)) {
 	case "", "title", "sort_title":
 		return "sort_title", "str", false
+	case "updated", "updated_at":
+		return "updated_at", "int", true
 	case "added", "added_at", "date_added":
 		return "added_at", "int", true
 	case "released", "originally_available_at", "release_date":
@@ -199,6 +201,14 @@ type browseQueryPlan struct {
 
 func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageArgs []any, orderBy string, limitPlusOne int, offsets ...int) (string, []any) {
 	if p.collectionID > 0 {
+		if strings.HasPrefix(orderBy, "i.updated_at ") {
+			where, args := collectionPredicate(p.collectionID, p.libraryID)
+			from := collectionIndexSource(isPG, "")
+			return "SELECT " + collectionProjectedCols(cols) + " FROM " + from +
+					" WHERE " + where + " AND " + pageWhere + " ORDER BY " +
+					strings.Replace(orderBy, "i.item_ref", "r.item_ref", 1) + " LIMIT ? OFFSET ?",
+				append(append(args, pageArgs...), limitPlusOne, browseOffset(offsets))
+		}
 		from := collectionIndexSource(isPG, orderBy)
 		releaseOrder := strings.HasPrefix(orderBy, "i.released ")
 		where, args := collectionPredicate(p.collectionID, p.libraryID)
@@ -836,6 +846,8 @@ type browseSortValue struct {
 // browseIntSortValue returns the integer sort column col of an item.
 func browseIntSortValue(col string, it core.KindItem) int64 {
 	switch col {
+	case "updated_at":
+		return it.UpdatedAt
 	case "added_at":
 		return it.AddedAt
 	case "released":
@@ -856,7 +868,7 @@ func newBrowseCursor(col string, desc bool, ref string, v browseSortValue) brows
 	switch col {
 	case "sort_title":
 		cur.StrVal = v.Str
-	case "added_at", "released", "year", "idx", "position":
+	case "updated_at", "added_at", "released", "year", "idx", "position":
 		cur.IntVal = v.Int
 	case "rating":
 		cur.FloatVal = v.Float
@@ -893,6 +905,13 @@ func (q BrowseQuery) browseKeyset(col, kind string, desc bool, cursor browseCurs
 	where, args := browseKeysetWhere(col, kind, desc, cursor)
 	if q.CollectionID <= 0 {
 		return where, args
+	}
+	if col == "updated_at" {
+		op := ">"
+		if desc {
+			op = "<"
+		}
+		return " AND (i.updated_at " + op + " ? OR (i.updated_at = ? AND r.item_ref > ?))", args
 	}
 	op := ">"
 	if desc {
@@ -4302,4 +4321,11 @@ SELECT idx, (
 		}
 	}
 	return FacetCollectionsPage{Items: out, More: more}, nil
+}
+
+func browseOffset(offsets []int) int {
+	if len(offsets) == 0 {
+		return 0
+	}
+	return offsets[0]
 }

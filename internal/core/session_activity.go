@@ -198,7 +198,13 @@ func EvaluateSessionLiveness(in SessionLivenessInput, now time.Time) SessionLive
 	// Explicit client pause is retained up to pauseRetention and shown as
 	// Paused, but never counts as an active stream for restart/budget/limits.
 	if in.ViewerState == "paused" {
-		ref := latestTime(in.PausedAt, in.LastProgressAt, in.StartedAt)
+		// Count from the moment the pause began. Paused timelines repeat while
+		// the app sits on its pause screen; they refresh LastProgressAt, so
+		// counting from it would keep such a session open indefinitely.
+		ref := in.PausedAt
+		if ref.IsZero() {
+			ref = latestTime(in.LastProgressAt, in.StartedAt)
+		}
 		expired := !in.BackgroundHeld && in.ActiveReads <= 0 && !ref.IsZero() && now.Sub(ref) > pauseRetention
 		return SessionLiveness{
 			State:         SessionLivenessPaused,

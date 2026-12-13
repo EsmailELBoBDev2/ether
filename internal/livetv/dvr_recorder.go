@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -247,7 +248,7 @@ func (r *dvrRecorder) open(ctx context.Context) (dvr.Recording, *os.File, error)
 		id := randomID()
 		// Persist the reservation before creating anything on disk. The
 		// unique name lets recovery distinguish this job's file from others.
-		name = strings.TrimSuffix(name, ext) + " (" + id[:12] + ")" + ext
+		name = strings.TrimSuffix(name, ext) + " (" + id[:dvrFileIDLength] + ")" + ext
 		rec = dvr.Recording{ID: id, UserID: r.job.UserID, JobID: r.job.ID, RuleID: r.job.RuleID, MatchKey: r.job.MatchKey, Path: filepath.Join(dir, name), Programme: r.job.Programme, Status: dvr.JobRecording}
 	}
 	if !dvrInside(dir, rec.Path) {
@@ -506,12 +507,13 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 	}
 	err = r.d.store.WithLease(context.WithoutCancel(ctx), r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
 		// If a prior attempt renamed the file but could not commit, use
-		// that file. Never replace it with a leftover partial.
+		// that file if it contains data. An empty final can be replaced
+		// by a recoverable partial.
 		final, err := recordingFileSize(root, rel)
 		if err != nil {
 			return err
 		}
-		if final >= 0 {
+		if final > 0 {
 			prog.bytes = final
 		} else {
 			partial := rel + dvrPartialSuffix
@@ -530,7 +532,12 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 				}
 			}
 		}
-		if prog.bytes == 0 && final < 0 {
+		if prog.bytes == 0 {
+			if final == 0 {
+				if err := root.Remove(rel); err != nil {
+					return err
+				}
+			}
 			if err := tx.DeleteRecording(rec.ID); err != nil {
 				return err
 			}
@@ -585,10 +592,11 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 	}
 }
 
-// recordingFileSize returns -1 for a missing file.
+// recordingFileSize returns -1 for a missing file, including paths reserved
+// by older versions whose names the filesystem could never create.
 func recordingFileSize(root *os.Root, path string) (int64, error) {
 	info, err := root.Lstat(path)
-	if os.IsNotExist(err) {
+	if os.IsNotExist(err) || errors.Is(err, syscall.ENAMETOOLONG) {
 		return -1, nil
 	}
 	if err != nil {

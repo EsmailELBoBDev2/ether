@@ -275,6 +275,10 @@ func (s *Service) remember(ctx context.Context, f core.ReleaseFeed, t core.Title
 }
 
 func (s *Service) rememberRevision(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, policy string) (int64, error) {
+	return s.writeObservation(ctx, f, t, r, policy, "")
+}
+
+func (s *Service) writeObservation(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, policy, guard string, guardArgs ...any) (int64, error) {
 	defer s.clearVisibility()
 	if r.Info.Title == "" && r.Name != "" {
 		r.Info = releaseparse.Parse(r.Name)
@@ -285,12 +289,34 @@ func (s *Service) rememberRevision(ctx context.Context, f core.ReleaseFeed, t co
 	}
 	now := s.now().Unix()
 	var revision int64
-	err = s.db.QueryRowContext(ctx, observationColumns+`(?,?,?,?,?,?,?,?,?,?,?,?,?)`+observationConflict+` RETURNING revision`,
-		r.ID, t.Key, f.ID, f.Generation, raw, t.Title, r.Name, r.Protocol, now, now, t.Popularity, policy, observationDigest(r)).Scan(&revision)
+	args := append([]any{r.ID, t.Key, f.ID, f.Generation, raw, t.Title, r.Name, r.Protocol, now, now, t.Popularity, policy, observationDigest(r)}, guardArgs...)
+	err = s.db.QueryRowContext(ctx, observationColumns+`(?,?,?,?,?,?,?,?,?,?,?,?,?)`+observationConflict+guard+` RETURNING revision`, args...).Scan(&revision)
 	if err == nil {
 		s.publishConsoleEvidence(ctx, t.Key, r, f.ID, policy, -1)
 	}
 	return revision, err
+}
+
+// captureObservation fences evidence produced before its descriptor is written.
+func (s *Service) captureObservation(ctx context.Context, f core.ReleaseFeed, key core.RatingKey, id string) (string, []any, error) {
+	if id == "" {
+		return "", nil, nil
+	}
+	var revision int64
+	var generation string
+	err := s.db.QueryRowContext(ctx, `SELECT generation,revision FROM availability_releases WHERE id=? AND rating_key=? AND source_id=?`, id, key, f.ID).Scan(&generation, &revision)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", nil, err
+	}
+	guard, args := observationGuard(generation, revision, err == nil)
+	return guard, args, nil
+}
+
+func observationGuard(generation string, revision int64, exists bool) (string, []any) {
+	if !exists {
+		return " WHERE availability_releases.generation=excluded.generation AND availability_releases.revision=0 AND NOT " + changedObservation, nil
+	}
+	return " WHERE availability_releases.generation=? AND availability_releases.revision=?", []any{generation, revision}
 }
 
 func (s *Service) completeObservation(ctx context.Context, q queued, state, reason, checkedID, policy string, verified, next int64, attempts int) (bool, error) {

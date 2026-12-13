@@ -256,8 +256,12 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 			continue
 		}
 		asked++
-		verifiedHashes, definitiveCache := s.probeTorrentCache(ctx, releases)
-		foundCandidate := false
+		type retainedCandidate struct {
+			rel      core.Release
+			source   core.ReleaseFeed
+			revision int64
+		}
+		var retained []retainedCandidate
 		for _, r := range releases {
 			if r.Info.Title == "" && r.Name != "" {
 				r.Info = releaseparse.Parse(r.Name)
@@ -272,7 +276,6 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 				}
 				continue
 			}
-			foundCandidate = true
 			src := sources.origin(accepted)
 			if src.ID == "" {
 				if !sources.canUseProbeOrigin(accepted) {
@@ -284,6 +287,14 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 			if e != nil {
 				return e
 			}
+			retained = append(retained, retainedCandidate{accepted, src, revision})
+		}
+		verifiedHashes, definitiveCache := s.probeTorrentCache(ctx, releases)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		for _, candidate := range retained {
+			accepted, src, revision := candidate.rel, candidate.source, candidate.revision
 			if accepted.Protocol == core.ProtocolTorrent && accepted.InfoHash != "" && input.usable(core.ProtocolTorrent) {
 				if verifiedHashes[accepted.InfoHash] || verifiedHashes[strings.ToLower(accepted.InfoHash)] {
 					s.recordVerifiedRelease(ctx, src, t, accepted, revision, policy, "Cached by a configured debrid provider", 1, input.gatePolicy)
@@ -302,7 +313,7 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 				return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, lease, anchorTS, "found", "", 0, basePrio)
 			}
 		}
-		if foundCandidate && episodeRetry == 0 {
+		if len(retained) > 0 && episodeRetry == 0 {
 			return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, lease, anchorTS, "none", "", 0, basePrio)
 		}
 	}

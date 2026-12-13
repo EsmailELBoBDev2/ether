@@ -404,10 +404,11 @@ func (s *Service) reopenRetainedGates(ctx context.Context, titles map[core.Ratin
 }
 
 type storedObsState struct {
-	gen    string
-	state  string
-	digest string
-	seen   int64
+	gen      string
+	state    string
+	digest   string
+	seen     int64
+	revision int64
 }
 
 func (s *Service) storedObservationStates(ctx context.Context, titles map[core.RatingKey]*core.Title) map[string]storedObsState {
@@ -418,15 +419,15 @@ func (s *Service) storedObservationStates(ctx context.Context, titles map[core.R
 	out := map[string]storedObsState{}
 	for start := 0; start < len(keys); start += 500 {
 		batch := keys[start:min(start+500, len(keys))]
-		rows, err := s.db.QueryContext(ctx, `SELECT id,rating_key,source_id,generation,state,policy_digest,last_seen FROM availability_releases WHERE rating_key IN (`+store.Placeholders(len(batch))+`)`, batch...)
+		rows, err := s.db.QueryContext(ctx, `SELECT id,rating_key,source_id,generation,state,policy_digest,last_seen,revision FROM availability_releases WHERE rating_key IN (`+store.Placeholders(len(batch))+`)`, batch...)
 		if err != nil {
 			continue
 		}
 		for rows.Next() {
 			var id, src, gen, state, digest string
-			var key, seen int64
-			if rows.Scan(&id, &key, &src, &gen, &state, &digest, &seen) == nil {
-				out[observationKey(id, core.RatingKey(key), src)] = storedObsState{gen: gen, state: state, digest: digest, seen: seen}
+			var key, seen, revision int64
+			if rows.Scan(&id, &key, &src, &gen, &state, &digest, &seen, &revision) == nil {
+				out[observationKey(id, core.RatingKey(key), src)] = storedObsState{gen: gen, state: state, digest: digest, seen: seen, revision: revision}
 			}
 		}
 		rows.Close()

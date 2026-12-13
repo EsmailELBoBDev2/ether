@@ -910,10 +910,6 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 	if r.Info.Title == "" && r.Name != "" {
 		r.Info = releaseparse.Parse(r.Name)
 	}
-	_, reason, err := s.d.Validator.FeedCandidate(ctx, t, r)
-	if err != nil || reason != "" {
-		return nil
-	}
 	sources := snapshotSources(s.d.Feeds.FeedSources())
 	f := sources.origin(r)
 	if f.ID == "" {
@@ -922,18 +918,25 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 		}
 		f = core.ReleaseFeed{ID: "probe", Name: cmp.Or(r.Indexer, "playback"), Generation: "probe", Protocol: r.Protocol, Supported: true}
 	}
-	if r.ID == "" {
-		return func(ctx context.Context) {
-			_ = s.openGate(ctx, s.currentGatePolicy(), t.Key, cmp.Or(r.Indexer, "playback"), s.now().Unix())
-		}
-	}
 	policy := s.policy()
-	revision, err := s.rememberRevision(ctx, f, *t, r, policy)
+	gp := s.currentGatePolicy()
+	guard, args, err := s.captureObservation(ctx, f, t.Key, r.ID)
 	if err != nil {
 		return nil
 	}
-	gp := s.currentGatePolicy()
 	return func(ctx context.Context) {
+		_, reason, err := s.d.Validator.FeedCandidate(ctx, t, r)
+		if err != nil || reason != "" {
+			return
+		}
+		if r.ID == "" {
+			_ = s.openGate(ctx, gp, t.Key, cmp.Or(r.Indexer, "playback"), s.now().Unix())
+			return
+		}
+		revision, err := s.writeObservation(ctx, f, *t, r, policy, guard, args...)
+		if err != nil {
+			return
+		}
 		defer s.clearVisibility()
 		if s.recordVerifiedRelease(ctx, f, *t, r, revision, policy, playbackEvidenceReason, -1, gp) {
 			if season := releaseSeasonKey(t); season != 0 {

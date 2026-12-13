@@ -291,12 +291,7 @@ func (m *Manager) serveRange(w http.ResponseWriter, r *http.Request, sessionID s
 		}
 		rep.size, rep.etag, rep.modTime = size, tag, time.Time{}
 		name = rangeGen.src.Name()
-		// Only one nonempty If-Range validator is meaningful. Ignore the
-		// Range when ambiguous instead of selecting the first validator.
-		if values := r.Header.Values("If-Range"); len(values) > 1 || (len(values) == 1 && strings.TrimSpace(values[0]) == "") {
-			r = r.Clone(r.Context())
-			r.Header.Del("Range")
-		}
+
 	}
 	if rangeGen != nil {
 		if ct := contentTypeForInfo(rangeGen.infoSnapshot(), name, sourceMIME(rangeGen.src)); ct != "" && ct != "application/octet-stream" {

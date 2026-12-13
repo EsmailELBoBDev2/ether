@@ -69,33 +69,30 @@ func parseRange(h string, size int64) ([]byteRange, error) {
 		first, last = strings.TrimSpace(first), strings.TrimSpace(last)
 		if first == "" {
 			// Suffix range: the last N bytes.
-			n, err := parseDigits(last)
+			suffix, err := rangeDigits(last)
 			if err != nil {
 				return nil, errRangeInvalid
 			}
-			if n == 0 || size == 0 {
+			n := min(rangeOffset(suffix), size)
+			if n == 0 {
 				continue // unsatisfiable on its own
-			}
-			if n > size {
-				n = size
 			}
 			out = append(out, byteRange{size - n, n})
 			continue
 		}
-		start, err := parseDigits(first)
+		first, err := rangeDigits(first)
 		if err != nil {
 			return nil, errRangeInvalid
 		}
 		end := size - 1
 		if last != "" {
-			e, err := parseDigits(last)
-			if err != nil || e < start {
+			last, err = rangeDigits(last)
+			if err != nil || decimalLess(last, first) {
 				return nil, errRangeInvalid
 			}
-			if e < end {
-				end = e
-			}
+			end = min(end, rangeOffset(last))
 		}
+		start := rangeOffset(first)
 		if start >= size {
 			continue // unsatisfiable on its own
 		}
@@ -110,25 +107,48 @@ func parseRange(h string, size int64) ([]byteRange, error) {
 	return out, nil
 }
 
-func parseDigits(s string) (int64, error) {
+// Normalize decimal offsets before comparing them. They can be larger than
+// int64, and even two out-of-bounds offsets must still be in ascending order.
+func rangeDigits(s string) (string, error) {
 	if s == "" {
-		return 0, errRangeInvalid
+		return "", errRangeInvalid
 	}
 	for _, c := range s {
 		if c < '0' || c > '9' {
-			return 0, errRangeInvalid
+			return "", errRangeInvalid
 		}
 	}
-	return strconv.ParseInt(s, 10, 64)
+	return strings.TrimLeft(s, "0"), nil
 }
 
-// ifRangeMatches evaluates an If-Range precondition (RFC 9110 13.1.5). An
-// entity tag must match strongly; a date must equal Last-Modified exactly.
-func ifRangeMatches(v, etag string, modTime time.Time) bool {
-	v = strings.TrimSpace(v)
-	switch {
-	case v == "":
+func decimalLess(a, b string) bool {
+	if len(a) != len(b) {
+		return len(a) < len(b)
+	}
+	return a < b
+}
+
+// Saturating past MaxInt64 is enough for sizing a range. Even a
+// MaxInt64-sized representation ends at byte MaxInt64-1.
+func rangeOffset(digits string) int64 {
+	if digits == "" {
+		return 0
+	}
+	offset, _ := strconv.ParseInt(digits, 10, 64)
+	return offset
+}
+
+// An absent If-Range allows Range. A present validator must be a single
+// strong tag or a date that exactly matches Last-Modified.
+func ifRangeMatches(values []string, etag string, modTime time.Time) bool {
+	if len(values) == 0 {
 		return true
+	}
+	if len(values) != 1 {
+		return false
+	}
+	v := strings.TrimSpace(values[0])
+	switch {
 	case strings.HasPrefix(v, "W/"):
 		return false // weak tags never match for ranges
 	case strings.HasPrefix(v, `"`):
@@ -288,12 +308,13 @@ func serveRepresentation(w http.ResponseWriter, r *http.Request, rep representat
 	}
 
 	policy, _ := core.RangeResponseFrom(r.Context())
-	if policy.StrictRanges && r.Header.Get("Range") != "" && !ifRangeMatches(r.Header.Get("If-Range"), rep.etag, rep.modTime) {
-		http.Error(w, "source validator changed", http.StatusPreconditionFailed)
-		return nil
-	}
 	var ranges []byteRange
-	if rh := r.Header.Get("Range"); rh != "" && ifRangeMatches(r.Header.Get("If-Range"), rep.etag, rep.modTime) {
+	if rh := r.Header.Get("Range"); rh != "" && !ifRangeMatches(r.Header.Values("If-Range"), rep.etag, rep.modTime) {
+		if policy.StrictRanges {
+			http.Error(w, "source validator changed", http.StatusPreconditionFailed)
+			return nil
+		}
+	} else if rh != "" {
 		rs, err := parseRange(rh, rep.size)
 		switch {
 		case errors.Is(err, errRangeUnsatisfiable) || (policy.StrictRanges && err != nil):

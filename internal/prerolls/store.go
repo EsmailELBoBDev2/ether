@@ -95,26 +95,31 @@ CREATE TABLE prerolls_cleanup (
   seq BIGINT NOT NULL
 );
 `)
+	store.Register("prerolls_storage", 2, `
+ALTER TABLE prerolls ADD COLUMN video_generation TEXT NOT NULL DEFAULT '';
+ALTER TABLE prerolls ADD COLUMN thumb_ready INTEGER NOT NULL DEFAULT 1;
+`)
 	// A purged viewer's pre-roll plays go with them; a merged viewer keeps
 	// the frequency history of both.
 	store.RegisterViewerTable("prerolls", "prerolls_plays", "viewer_id", store.ViewerMergeUnion)
 }
 
-const prerollCols = `seq,id,name,enabled,rules_json,frequency_json,priority,play_order,video_state,video_problem,video_source,source_path,duration_ms,width,height,bitrate_kbps,size_bytes,created_at,updated_at`
+const prerollCols = `seq,id,name,enabled,rules_json,frequency_json,priority,play_order,video_state,video_problem,video_source,source_path,duration_ms,width,height,bitrate_kbps,size_bytes,created_at,updated_at,video_generation,thumb_ready`
 
 type scanner interface{ Scan(...any) error }
 
 func scanPreroll(row scanner) (Preroll, error) {
 	var p Preroll
-	var enabled int
+	var enabled, thumbReady int
 	var rules, freq string
 	var created, updated int64
 	if err := row.Scan(&p.seq, &p.ID, &p.Name, &enabled, &rules, &freq, &p.Priority, &p.Order,
 		&p.Video.State, &p.Video.Problem, &p.Video.Source, &p.sourcePath, &p.Video.DurationMs,
-		&p.Video.Width, &p.Video.Height, &p.bitrate, &p.sizeBytes, &created, &updated); err != nil {
+		&p.Video.Width, &p.Video.Height, &p.bitrate, &p.sizeBytes, &created, &updated, &p.generation, &thumbReady); err != nil {
 		return Preroll{}, err
 	}
 	p.Enabled = enabled != 0
+	p.thumbReady = thumbReady != 0
 	_ = json.Unmarshal([]byte(rules), &p.Rules)
 	_ = json.Unmarshal([]byte(freq), &p.Frequency)
 	in := Input{Name: p.Name, Rules: p.Rules, Frequency: p.Frequency, Priority: p.Priority, Order: p.Order}
@@ -126,6 +131,9 @@ func scanPreroll(row scanner) (Preroll, error) {
 	// Browser paths, like collection artwork; the stamp changes with
 	// every new video.
 	stamp := "?v=" + strconv.FormatInt(updated, 36)
+	if p.generation != "" {
+		stamp += "-" + p.generation
+	}
 	p.Video.ThumbURL = "/ether/api/admin/prerolls/" + p.ID + "/thumb" + stamp
 	p.Video.PreviewURL = "/ether/api/admin/prerolls/" + p.ID + "/preview" + stamp
 	return p, nil

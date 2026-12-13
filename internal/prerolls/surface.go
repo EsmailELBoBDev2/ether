@@ -118,7 +118,7 @@ func (s *Service) Clip(ctx context.Context, key core.RatingKey) (core.PrerollCli
 // Thumb implements core.Prerolls.
 func (s *Service) Thumb(ctx context.Context, key core.RatingKey) (string, bool) {
 	seq := key.PrerollID()
-	if seq <= 0 {
+	if p, ok := s.readyBySeq(ctx, seq); !ok || !p.thumbReady {
 		return "", false
 	}
 	path := s.path(seq, ".jpg")
@@ -277,7 +277,7 @@ func (s *Service) Files(ctx context.Context, id string) (string, string, error) 
 	if p.Video.State != StateReady || !fileExists(video) {
 		video = ""
 	}
-	if !fileExists(thumb) {
+	if video == "" || !p.thumbReady || !fileExists(thumb) {
 		thumb = ""
 	}
 	return video, thumb, nil

@@ -103,11 +103,25 @@ func (e *Engine) CollectionPageFor(ctx context.Context, user *core.User, hc core
 		if row.RowID != rowID || row.Source != SourceCollectionCards || row.row.CollectionPage == nil || !row.active(user.ID, hc) {
 			continue
 		}
-		keys, err := collectionCardKeys(ctx, source, row.row.Source)
-		if err != nil {
-			return nil, err
+		var cards []core.Collection
+		if prefixSource, ok := source.(collectionCardPrefixSource); ok && collectionCardPrefix(row.row.Source) != "" {
+			var err error
+			cards, err = prefixSource.FindCollectionCards(ctx, user, collectionCardPrefix(row.row.Source), core.MaxCollectionCards)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			keys, err := collectionCardKeys(ctx, source, row.row.Source)
+			if err != nil {
+				return nil, err
+			}
+			headers, err := source.CollectionCardHeaders(ctx, user, keys)
+			if err != nil {
+				return nil, err
+			}
+			cards = orderedCollectionCards(keys, headers)
 		}
-		if slices.Contains(keys, key) {
+		if slices.ContainsFunc(cards, func(card core.Collection) bool { return card.Key == key }) {
 			return row.row.CollectionPage, nil
 		}
 	}

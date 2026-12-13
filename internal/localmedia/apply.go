@@ -148,47 +148,63 @@ func (s *Service) ListFilesInDir(ctx context.Context, rootID int64, dir string) 
 
 // dirsNeedingIdentify finds files that need another pass even if the scanner
 // skipped their directory because its contents have not changed.
-func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, arr map[string]identify.ArrInfo, selected map[string]bool) error {
+func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, arr map[string]identify.ArrInfo, selected map[string]bool, full bool, subtree string) error {
 	const eligible = ` FROM local_files
-		WHERE root_id=? AND missing_since=0 AND manual=0 AND unreadable=0
-		AND match_source<>'arr' AND kind IN (?,?,?)`
+		WHERE root_id=? AND missing_since=0 AND manual=0 AND unreadable=0 AND kind IN (?,?,?)`
 	args := []any{rootID, int(KindVideo), int(KindDisc), int(KindStrm)}
-	add := func(filter string, args []any) error {
-		rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT dir"+eligible+filter, args...)
+	if full {
+		rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT dir"+eligible+` AND match_source<>'arr'
+			AND (match_state IN ('unmatched','needs_look')
+			OR (match_state='matched' AND match_source='nfo' AND title_key=0))`, args...)
 		if err != nil {
 			return err
 		}
-		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var dir string
 			if err := rows.Scan(&dir); err != nil {
+				_ = rows.Close()
 				return err
 			}
 			selected[dir] = true
 		}
-		return rows.Err()
-	}
-	if err := add(` AND (match_state IN ('unmatched','needs_look')
-		OR (match_state='matched' AND match_source='nfo' AND title_key=0))`, args); err != nil {
-		return err
+		_ = rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
 	}
 
-	// Only saved matches and personal files at newly mapped Arr paths
-	// need the second pass. Look those up by path in bounded batches.
+	// Check saved assignments by path in bounded batches even when the
+	// filesystem scan skipped an unchanged directory.
 	const batch = 256
 	values := make([]any, 0, batch)
 	flush := func() error {
 		if len(values) == 0 {
 			return nil
 		}
-		query := ` AND match_state IN ('matched','personal') AND relpath IN (` +
-			strings.TrimSuffix(strings.Repeat("?,", len(values)), ",") + ")"
-		err := add(query, append(args, values...))
+		query := "SELECT relpath,dir,match_state,match_source,title_key,arr_evidence" + eligible +
+			` AND relpath IN (` + strings.TrimSuffix(strings.Repeat("?,", len(values)), ",") + ")"
+		rows, err := s.db.QueryContext(ctx, query, append(args, values...)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
 		values = values[:0]
-		return err
+		for rows.Next() {
+			var rel, dir, state, source, evidence string
+			var key core.RatingKey
+			if err := rows.Scan(&rel, &dir, &state, &source, &key, &evidence); err != nil {
+				return err
+			}
+			// An ignored part can carry the assignment for its stack.
+			if state == StateIgnored || needsIdentify(rel, state, source, key, evidence, arr) {
+				selected[dir] = true
+			}
+		}
+		return rows.Err()
 	}
 	for rel := range arr {
-		if selected[dirOf(rel)] {
+		dir := dirOf(rel)
+		if selected[dir] || (subtree != "" && dir != subtree && !strings.HasPrefix(dir, subtree+"/")) {
 			continue
 		}
 		values = append(values, rel)
@@ -201,22 +217,25 @@ func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, arr map
 	return flush()
 }
 
-func needsIdentify(rel, state, source string, key core.RatingKey, hasArr func(string) bool) bool {
+func needsIdentify(rel, state, source string, key core.RatingKey, evidence string, arr map[string]identify.ArrInfo) bool {
+	info, mapped := arr[rel]
+	if source == "arr" && (state == StateMatched || state == StateNeedsLook) {
+		return mapped && evidence != info.Evidence()
+	}
 	switch state {
 	case StateUnmatched, StateNeedsLook:
 		return true
 	case StateMatched:
-		return (source == "nfo" && key == 0) ||
-			(source != "arr" && hasArr(rel))
+		return mapped || (source == "nfo" && key == 0)
 	case StatePersonal:
-		return hasArr(rel)
+		return mapped
 	default:
 		return false
 	}
 }
 
 // Only carry the facts identification and runtime review need across the
-// matching window. In particular, don't load the existing match payload.
+// matching window.
 type identifyFile struct {
 	id, size, mtime int64
 	relPath, probe  string
@@ -224,14 +243,17 @@ type identifyFile struct {
 	partContext     bool
 }
 
-func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir string, hasArr func(string) bool) ([]identifyFile, error) {
+func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir string, arr map[string]identify.ArrInfo) ([]identifyFile, error) {
 	normDir, err := normalizeDirPrefix(dir)
 	if err != nil {
 		return nil, err
 	}
 	// As in ListFilesInDir, sort after the directory seek. An SQL sort
 	// can make SQLite walk the whole root before it has statistics.
-	rows, err := s.db.QueryContext(ctx, `SELECT id,relpath,size,mtime,kind,probe,match_state,match_source,title_key
+	rows, err := s.db.QueryContext(ctx, `SELECT id,relpath,size,mtime,kind,probe,match_state,match_source,title_key,arr_evidence,
+		CASE WHEN match_source='arr' AND EXISTS (
+			SELECT 1 FROM local_file_parts p WHERE p.file_id=local_files.id AND p.ord>0
+		) THEN 1 ELSE 0 END
 		FROM local_files WHERE root_id=? AND dir=? AND missing_since=0 AND manual=0 AND unreadable=0`, rootID, normDir)
 	if err != nil {
 		return nil, err
@@ -242,14 +264,15 @@ func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir st
 		var f identifyFile
 		var probe sql.NullString
 		var state string
-		var source string
+		var source, evidence string
 		var key core.RatingKey
-		if err := rows.Scan(&f.id, &f.relPath, &f.size, &f.mtime, &f.kind, &probe, &state, &source, &key); err != nil {
+		var stack int
+		if err := rows.Scan(&f.id, &f.relPath, &f.size, &f.mtime, &f.kind, &probe, &state, &source, &key, &evidence, &stack); err != nil {
 			return nil, err
 		}
 		// Secondary parts must be visible to the identifier on retry.
 		f.partContext = state == StateIgnored && (f.kind == KindVideo || f.kind == KindStrm)
-		if !f.partContext && !needsIdentify(f.relPath, state, source, key, hasArr) {
+		if !f.partContext && stack == 0 && !needsIdentify(f.relPath, state, source, key, evidence, arr) {
 			continue
 		}
 		f.probe = probe.String
@@ -262,7 +285,7 @@ func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir st
 // clearMatchTx resets a file to unmatched, dropping candidates and personal
 // rows, and fixing catalogue membership.
 func (s *Service) clearMatchTx(ctx context.Context, tx *sql.Tx, f File, libraryID core.LibraryID) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='unmatched', match_source='',
+	if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='unmatched', match_source='', arr_evidence='',
 		confidence=0, match_kind='', title_key=0, tmdb=0, imdb='', tvdb=0, anidb=0, season=-1,
 		edition='', version_group='', extra_type='', extra_of='', manual=0, updated_at=?
 		WHERE id=?`, s.now().Unix(), f.ID); err != nil {
@@ -731,9 +754,10 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 	f := File{RelPath: rel}
 	var mtime int64
 	var manual int
-	err = tx.QueryRowContext(ctx, `SELECT id,mtime,manual,match_state,match_source,title_key
+	var arrEvidence string
+	err = tx.QueryRowContext(ctx, `SELECT id,mtime,manual,match_state,match_source,title_key,arr_evidence
 		FROM local_files WHERE root_id=? AND relpath=?`, root.ID, rel).
-		Scan(&f.ID, &mtime, &manual, &f.MatchState, &f.MatchSource, &f.TitleKey)
+		Scan(&f.ID, &mtime, &manual, &f.MatchState, &f.MatchSource, &f.TitleKey, &arrEvidence)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // proposal for an unknown file: nothing to store yet
 	}
@@ -754,11 +778,13 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 		return nil // a manual match sticks to the file; proposals never move it
 	}
 	arr := p.Source == "arr"
-	if f.MatchState == StateMatched && f.MatchSource == "arr" && !arr {
-		return nil // Ether never re-matches an Arr-managed file
+	if f.MatchSource == "arr" && (f.MatchState == StateMatched || f.MatchState == StateNeedsLook) {
+		if !arr || (arrEvidence != "" && arrEvidence == p.arrEvidence) {
+			return nil
+		}
 	}
 	if arr && (len(p.Candidates) == 0 || p.Kind == "personal") {
-		return nil // Arr proposals never land in Needs a look
+		return nil
 	}
 
 	// Candidates: top 3, stored whatever the outcome.
@@ -821,10 +847,10 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 		if arr {
 			conf = 1
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='matched', match_source=?,
+		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='matched', match_source=?, arr_evidence=?,
 			confidence=?, match_kind=?, title_key=?, tmdb=?, imdb=?, tvdb=?, anidb=?, season=?,
 			edition='', version_group=?, extra_type=?, extra_of=?, runtime_reviewed=?, updated_at=? WHERE id=?`,
-			p.Source, conf, p.Kind, int64(key), c.TMDB, c.IMDB, c.TVDB, c.AniDB, season,
+			p.Source, p.arrEvidence, conf, p.Kind, int64(key), c.TMDB, c.IMDB, c.TVDB, c.AniDB, season,
 			p.VersionGroup, p.ExtraType, p.ExtraOf, b2i(p.runtimeReviewed), now, f.ID); err != nil {
 			return err
 		}
@@ -858,10 +884,10 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 		}
 		return nil
 	default:
-		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='needs_look', match_source=?,
+		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='needs_look', match_source=?, arr_evidence=?,
 			confidence=?, match_kind=?, title_key=0, tmdb=0, imdb='', tvdb=0, anidb=0, season=-1,
 			edition=?, version_group=?, extra_type=?, extra_of=?, updated_at=? WHERE id=?`,
-			p.Source, p.Confidence, p.Kind, p.Edition, p.VersionGroup, p.ExtraType, p.ExtraOf, now, f.ID); err != nil {
+			p.Source, p.arrEvidence, p.Confidence, p.Kind, p.Edition, p.VersionGroup, p.ExtraType, p.ExtraOf, now, f.ID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM local_file_episodes WHERE file_id=?`, f.ID); err != nil {

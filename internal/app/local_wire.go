@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -228,9 +227,9 @@ func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[st
 			if tmdb := core.RatingKey(s.key).TMDB(); ids.TMDB == 0 {
 				ids.TMDB = tmdb
 			}
-			put := func(raw string, info identify.ArrInfo) {
+			localPath := func(raw string) string {
 				if raw == "" {
-					return
+					return ""
 				}
 				for _, m := range mappings {
 					rel, ok := relativeArrPath(m.ArrRoot, slashArrPath(raw))
@@ -244,34 +243,25 @@ func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[st
 					}
 					normalized, err := localmedia.NormalizeRelPath(filepath.ToSlash(rootRel))
 					if err == nil {
-						out[normalized] = info
-						return
+						return normalized
 					}
 				}
+				return ""
 			}
 			if row.Kind == "sonarr" {
-				byPath := map[string]*identify.ArrInfo{}
-				var order []string
+				byPath := map[string][]identify.EpisodeCoordinate{}
 				for _, ep := range item.EpisodePaths {
-					info, ok := byPath[ep.Path]
-					if !ok {
-						info = &identify.ArrInfo{IDs: ids, Kind: "episode", Season: ep.Season}
-						byPath[ep.Path] = info
-						order = append(order, ep.Path)
-					}
-					if ep.Episode > 0 {
-						info.Episodes = append(info.Episodes, ep.Episode)
+					if p := localPath(ep.Path); p != "" {
+						byPath[p] = append(byPath[p], identify.EpisodeCoordinate{Season: ep.Season, Episode: ep.Episode})
 					}
 				}
-				for _, p := range order {
-					info := byPath[p]
-					sort.Ints(info.Episodes)
-					put(p, *info)
+				for p, coords := range byPath {
+					out[p] = identify.ArrInfo{IDs: ids, Kind: "episode", Coordinates: coords}
 				}
 				continue
 			}
-			if raw := arrPlaybackPath(item, 0, 0); raw != "" {
-				put(raw, identify.ArrInfo{IDs: ids, Kind: "movie"})
+			if p := localPath(arrPlaybackPath(item, 0, 0)); p != "" {
+				out[p] = identify.ArrInfo{IDs: ids, Kind: "movie"}
 			}
 		}
 	}

@@ -521,13 +521,15 @@ func sameIDs(a, b IDs) bool {
 	return a == b && !a.empty()
 }
 
-func (ix *index) arrProposal(p Proposal, arr ArrInfo, parsed parsedName, fc folderContext) Proposal {
+func (ix *index) arrProposal(p Proposal, info ArrInfo, parsed parsedName, fc folderContext) Proposal {
+	arr := info.assignment()
+	p.ArrEvidence = arr.evidence()
 	p.Source = "arr"
 	p.Confidence = 1
 	p.NeedsLook = false
 	kind := arr.Kind
 	if kind == "" {
-		if arr.Season > 0 || len(arr.Episodes) > 0 || len(arr.Absolute) > 0 || arr.AirDate != "" || parsed.IsTV {
+		if arr.Season > 0 || len(arr.Coordinates) > 0 || len(arr.Absolute) > 0 || arr.AirDate != "" || parsed.IsTV {
 			kind = KindEpisode
 		} else {
 			kind = KindMovie
@@ -539,12 +541,21 @@ func (ix *index) arrProposal(p Proposal, arr ArrInfo, parsed parsedName, fc fold
 		p.Episodes = nil
 		p.Absolute = nil
 		p.AirDate = ""
-	} else {
-		if arr.Season > 0 || (arr.Season == 0 && (len(arr.Episodes) > 0 || p.Season < 0)) {
-			p.Season = arr.Season
+	} else if len(arr.Coordinates) > 0 {
+		p.Season = arr.Coordinates[0].Season
+		p.Episodes, p.Absolute, p.AirDate = nil, nil, ""
+		if arr.Coordinates[len(arr.Coordinates)-1].Season != p.Season {
+			// A local file match can only publish episodes in one season.
+			p.NeedsLook = true
+			p.Season = -1
+		} else {
+			for _, ep := range arr.Coordinates {
+				p.Episodes = append(p.Episodes, ep.Episode)
+			}
 		}
-		if len(arr.Episodes) > 0 {
-			p.Episodes = arr.Episodes
+	} else {
+		if arr.Season > 0 || (arr.Season == 0 && p.Season < 0) {
+			p.Season = arr.Season
 		}
 		if len(arr.Absolute) > 0 {
 			p.Absolute = arr.Absolute
@@ -552,6 +563,7 @@ func (ix *index) arrProposal(p Proposal, arr ArrInfo, parsed parsedName, fc fold
 		if arr.AirDate != "" {
 			p.AirDate = arr.AirDate
 		}
+		ix.finishEpisodeNumbers(&p, parsed, arr.IDs)
 	}
 	if !arr.IDs.empty() {
 		ck := "movie"
@@ -560,7 +572,6 @@ func (ix *index) arrProposal(p Proposal, arr ArrInfo, parsed parsedName, fc fold
 		}
 		p.Candidates = []Candidate{{IDs: arr.IDs, Title: parsed.Title, Year: parsed.Year, Kind: ck, Score: 1}}
 	}
-	ix.finishEpisodeNumbers(&p, parsed, arr.IDs)
 	ix.setVersionGroup(&p, parsed, fc)
 	return p
 }

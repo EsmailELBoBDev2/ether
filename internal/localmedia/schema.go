@@ -127,6 +127,9 @@ CREATE INDEX local_files_probe_failed_recent ON local_files(updated_at DESC, id)
 `
 	store.Register("localmedia", 13, v13)
 	store.RegisterDialect("localmedia", 13, store.Postgres, v13)
+	const v14 = `ALTER TABLE local_files ADD COLUMN arr_evidence TEXT NOT NULL DEFAULT '';`
+	store.Register("localmedia", 14, v14)
+	store.RegisterDialect("localmedia", 14, store.Postgres, v14)
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

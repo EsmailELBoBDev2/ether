@@ -160,6 +160,7 @@ type Proposal struct {
 	// the identifier could not break with evidence).
 	NeedsLook       bool
 	runtimeReviewed bool
+	arrEvidence     string
 }
 
 // Scanner runs roots. It mirrors internal/localmedia/scan.Scanner's

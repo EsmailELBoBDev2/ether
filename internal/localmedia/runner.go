@@ -179,7 +179,7 @@ func identifyProposalToLocal(p identify.Proposal) Proposal {
 		Season: p.Season, Episodes: p.Episodes, Absolute: p.Absolute, AirDate: p.AirDate,
 		Edition: p.Edition, VersionGroup: p.VersionGroup,
 		ExtraType: p.ExtraType, ExtraOf: p.ExtraOf, Parts: p.Parts, PersonalPath: p.PersonalPath,
-		NeedsLook: p.NeedsLook,
+		NeedsLook: p.NeedsLook, arrEvidence: p.ArrEvidence,
 	}
 	for _, c := range p.Candidates {
 		kind := c.Kind
@@ -536,7 +536,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	changedDirs := rs.changedDirs
 	rs.changedDirs = nil
 	r.mu.Unlock()
-	if ierr := r.identifyChanged(ctx, root, changedDirs, mode == modeFull); ierr != nil && ctx.Err() == nil {
+	if ierr := r.identifyChanged(ctx, root, changedDirs, mode, retryDir); ierr != nil && ctx.Err() == nil {
 		// Matching failing (TMDB down, say) must not strand the
 		// scan lifecycle: files stay unmatched for the next scan.
 		r.log.Warn("local folders matching failed", "root", rootID, "err", ierr)
@@ -637,17 +637,13 @@ const materializeWindow = 8192
 // stays with its videos), and NFO entries from an ancestor directory
 // are carried into the next window as context, so results match one
 // whole-tree call without holding the whole tree in memory.
-func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map[string]bool, retryStored bool) error {
-	if len(changedDirs) == 0 && !retryStored {
+func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map[string]bool, mode scanMode, subtree string) error {
+	if len(changedDirs) == 0 && mode == modePoll {
 		return nil
 	}
 	base := r.identifyOptions(ctx, root)
-	hasArr := func(rel string) bool {
-		_, ok := base.Arr[rel]
-		return ok
-	}
-	if retryStored {
-		if err := r.svc.dirsNeedingIdentify(ctx, root.ID, base.Arr, changedDirs); err != nil {
+	if mode != modePoll {
+		if err := r.svc.dirsNeedingIdentify(ctx, root.ID, base.Arr, changedDirs, mode == modeFull, subtree); err != nil {
 			return err
 		}
 	}
@@ -726,7 +722,7 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 				return err
 			}
 		}
-		need, err := r.svc.filesNeedingIdentify(ctx, root.ID, dir, hasArr)
+		need, err := r.svc.filesNeedingIdentify(ctx, root.ID, dir, base.Arr)
 		if err != nil {
 			return err
 		}

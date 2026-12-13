@@ -349,11 +349,7 @@ func (m *Manager) observeTimelineStall(s *session, now time.Time) {
 	if hls, hasHLS := m.deps.HLSLookup(s.id); hasHLS && hls != nil {
 		if pull, ok := hls.(core.ClientPullSource); ok {
 			if delivery := pull.ClientPull(position); delivery.ViewerLimited() {
-				s.mu.Lock()
-				if s.cur == g {
-					g.stallTimes = [3]time.Time{}
-				}
-				s.mu.Unlock()
+				m.observeClientLinkStall(s, g, hls, delivery, now)
 				return
 			}
 		}
@@ -363,6 +359,7 @@ func (m *Manager) observeTimelineStall(s *session, now time.Time) {
 	}
 	s.mu.Lock()
 	if s.cur == g {
+		s.clientLinkStalls = 0
 		copy(g.stallTimes[:], g.stallTimes[1:])
 		g.stallTimes[len(g.stallTimes)-1] = now
 	}
@@ -468,11 +465,11 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		m.checkStartupStarvation(s, g, recovery, blocked, now) {
 		return
 	}
+	m.noteTimelineStall(s, now)
+	m.observeTimelineStall(s, now)
 	if hasHLS && m.checkEncoderSpeed(s, g, hls, time.Now()) {
 		return // encoder-bound output is not evidence against the provider
 	}
-	m.noteTimelineStall(s, now)
-	m.observeTimelineStall(s, now)
 	// Timeline stalls are independent evidence. Pulled segments can have a
 	// fast cache-hit read rate and still arrive too late to play.
 	s.mu.Lock()

@@ -118,6 +118,14 @@ type OutputBitrateReducer interface {
 	ReduceOutputBitrate(ctx context.Context, input string, limitKbps int) (Decision, error)
 }
 
+// ClientBitrateReducer changes the output near the requested segment so
+// already published high-bitrate media does not delay viewer-link recovery.
+type ClientBitrateReducer interface {
+	ReduceClientBitrate(ctx context.Context, input string, seekAt time.Time, limitKbps int) (Decision, error)
+}
+
+const ClientLinkQualityPrefix = "The viewer's connection couldn't keep up"
+
 // AdaptiveBitrateCapper caps the active master after a source down-failover.
 type AdaptiveBitrateCapper interface {
 	CapAdaptiveBitrate(input string, kbps int) (Decision, error)

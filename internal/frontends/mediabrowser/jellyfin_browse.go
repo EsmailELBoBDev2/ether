@@ -205,8 +205,9 @@ func (i *instance) presentJellyfinFile(r *http.Request, item, source map[string]
 		return
 	}
 	path, _ := item["Path"].(string)
-	i.completeFileSource(r, source, title, defaultFilePath(source, title.Key, path))
-	if item["Id"] == source["Id"] && defaultFilePath(source, title.Key, path) == "" {
+	filePath := defaultFilePath(source, title.Key, path)
+	i.completeFileSource(r, source, title, filePath)
+	if item["Id"] == source["Id"] && filePath == "" {
 		item["Path"] = source["Path"]
 	}
 	item["Container"] = source["Container"]
@@ -252,8 +253,9 @@ func (i *instance) shapeJellyfinItem(r *http.Request, viewer *frontend.Viewer, i
 			path, _ := item["Path"].(string)
 			for _, raw := range sources {
 				source := raw.(map[string]any)
-				i.completeFileSource(r, source, title, defaultFilePath(source, title.Key, path))
-				if item["Id"] == source["Id"] && defaultFilePath(source, title.Key, path) == "" {
+				filePath := defaultFilePath(source, title.Key, path)
+				i.completeFileSource(r, source, title, filePath)
+				if item["Id"] == source["Id"] && filePath == "" {
 					item["Path"] = source["Path"]
 				}
 			}

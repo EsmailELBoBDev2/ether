@@ -610,6 +610,9 @@ func (i *instance) browseRoutes() error {
 			i.primeTitleLibraries(r, v, page)
 			for index, title := range page {
 				item := i.itemDTO(r, title, state[title.Key])
+				if p := paths[title.Key]; p != "" {
+					item["Path"] = p
+				}
 				if fieldSet(r)["mediasources"] && !mbIsBookItem(title) {
 					editions := i.jellyfinEditions(r, v, title)
 					if len(editions) == 1 {

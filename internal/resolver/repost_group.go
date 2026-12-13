@@ -429,7 +429,7 @@ func groupRepostCandidates(cands []candidate, protectedIDs ...string) []candidat
 				if bestIdx >= 0 && idx >= bestIdx {
 					continue
 				}
-				if repostCandidatesMatch(leaders[idx], c) {
+				if leaders[idx].autoVideo == c.autoVideo && repostCandidatesMatch(leaders[idx], c) {
 					bestIdx = idx
 				}
 			}

@@ -98,7 +98,7 @@ func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest
 	} else {
 		best := ranked[0]
 		preferStereo := releaseparse.EffectiveThreeDMode(p.ThreeDMode, req.Client) == core.ThreeDPrefer
-		if best.videoPenalty != 0 || best.audio == audioConverts || (preferStereo && !best.preferredStereo) || !cutoff(best) || fingerprints[vault.KeyOf(best.rel)] != fp {
+		if best.videoPenalty != 0 || best.autoVideo > autoVideoCopy || best.audio == audioConverts || (preferStereo && !best.preferredStereo) || !cutoff(best) || fingerprints[vault.KeyOf(best.rel)] != fp {
 			return releases, nil, false, nil
 		}
 	}

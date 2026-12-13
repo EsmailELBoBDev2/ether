@@ -330,6 +330,9 @@ func (s *Service) resolutionSkipping(key core.RatingKey, cands []candidate, winn
 		return a.cacheRank - b.cacheRank
 	})
 	limit := s.maxCandidates()
+	if cands[winner].autoVideo != autoVideoUnranked {
+		res.VideoCopyAlternates = make(map[string]bool, limit)
+	}
 	for _, alt := range alternates {
 		if len(res.Alternates) >= limit {
 			break
@@ -337,6 +340,9 @@ func (s *Service) resolutionSkipping(key core.RatingKey, cands []candidate, winn
 		c := cands[alt.index]
 		if !skip(c) {
 			res.Alternates = append(res.Alternates, c.rel)
+			if res.VideoCopyAlternates != nil {
+				res.VideoCopyAlternates[c.rel.ID] = c.autoVideo == autoVideoCopy
+			}
 		}
 	}
 	return res

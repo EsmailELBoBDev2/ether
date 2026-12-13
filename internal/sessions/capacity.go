@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,8 +64,18 @@ func (b *Broker) recordEncoderFailure(playID string, err error) error {
 
 func (b *Broker) withSourceDecision(ctx context.Context, req frontend.PlanRequest) context.Context {
 	candidate := copyRequest(req)
+	var decoderProfiles core.ClientCapabilityProfiles
+	if p := candidate.Caps.Profiles; p != nil {
+		decoderProfiles.Codecs = slices.DeleteFunc(slices.Clone(p.Codecs), func(c core.ClientCodecProfile) bool {
+			return !strings.EqualFold(c.MediaType, "video") || len(c.Containers) != 0 || len(c.SubContainers) != 0
+		})
+	}
 	return core.WithSourceDecision(ctx, core.SourceDecision{
 		Options: candidate.Intent.Options,
+		VideoCompatible: func(info core.MediaInfo, caps core.ClientCaps) bool {
+			v := info.Video()
+			return v == nil || profileRestrictions(&decoderProfiles, info, v.Codec, "", -1, caps)
+		},
 		Compatibility: func(info core.MediaInfo, res *core.Resolution, caps core.ClientCaps) core.Decision {
 			request := candidate
 			request.Caps = caps

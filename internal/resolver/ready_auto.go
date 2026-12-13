@@ -104,6 +104,7 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 	prioritizeOwnerTracksAt(ranked, declaredHeight(req.Client))
 	preferReadyCopy := !mobile && s.preferReadyVelaVideoCopy(ctx, req, ranked, &local)
 	s.preferCachedUsenetPeers(attempt, req, ranked)
+	rankAutoVideoCopy(ranked)
 	var baseline candidate
 	if prepared != nil {
 		baseline.rel = prepared.Release
@@ -128,11 +129,16 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 		}
 		// On mobile with a cold search cache, only the remembered prepared
 		// release may fast-start; other vault/feed entries wait for discovery.
-		if mobile && !hasSearch && !isPrepared {
+		if mobile && !hasSearch && !isPrepared && !(c.autoVideo == autoVideoCopy && baseline.autoVideo == autoVideoEncode) {
 			continue
 		}
 		if attempt.Err() != nil {
 			return nil
+		}
+		// Without a complete search, give discovery a chance to find a
+		// copy before fast-starting a prepared encode or an unknown source.
+		if !hasSearch && c.autoVideo > autoVideoCopy {
+			continue
 		}
 		if c.fallback || c.belowScore || c.identityWeak || c.identityConflict || c.audioUnverified ||
 			!c.langOK || c.policy.Fallback > 0 || c.rel.OpensOnDemand() {
@@ -287,7 +293,7 @@ func (s *Service) canReuseAutoWinner(key core.RatingKey, ranked []candidate, ind
 		margin = defaultSourceScoreMargin
 	}
 	for i, lead := range ranked {
-		if i == index || i > index && !sameTier(lead, pick) {
+		if i == index || i > index && (!sameTier(lead, pick) || lead.autoVideo != pick.autoVideo) {
 			continue
 		}
 		ct := trace.Candidates[lead.trace]
@@ -296,6 +302,9 @@ func (s *Service) canReuseAutoWinner(key core.RatingKey, ranked []candidate, ind
 		if failed || s.recentlyFailedRelease(lead.rel) || s.isBadRelease(lead.rel) || s.rejectedFor(key, lead.rel) ||
 			s.recentlyFailedForTitle(key, lead.rel) || s.recentlyUncachedTorrent(lead.rel) {
 			continue
+		}
+		if i < index && lead.autoVideo < pick.autoVideo {
+			return false
 		}
 		if cachedUsenetPrecedes(pick, lead) && i > index {
 			continue

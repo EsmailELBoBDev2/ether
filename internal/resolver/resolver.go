@@ -3722,15 +3722,21 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if (reason == "" || (videoOff && reason == ReasonAboveProfileMaxResolution)) &&
 			(autoStereo || videoOff || rcfg.PreferDirectVersions != "off" || menu || captureRanking || req.Client.PreferredSourceHeight >= 720) {
 			videoPenalty, audio, native = releaseDevicePenalties(rel, t, deviceCaps, deviceRemoteCap, probe, probed, rcfg.PreferDirectVersions != "off", wanted, copyOptions)
-			if req.Client.Protocol == "vela" && videoPenalty == 0 && sourceDecision.Compatibility != nil {
+			velaCompatibility := req.Client.Protocol == "vela" && sourceDecision.Compatibility != nil
+			decoderCompatibility := copyFirst && sourceDecision.VideoCompatible != nil
+			if videoPenalty == 0 && (velaCompatibility || decoderCompatibility) {
 				facts := probe
 				if !probed && (rel.Info.DolbyVision || rel.Info.HDR10 || rel.Info.VideoCodec != "") {
 					facts = estimateVariantInfo(t, sizedForEpisode(rel), wanted)
 				}
 				if v := facts.Video(); v != nil {
-					d := sourceDecision.Compatibility(facts, &core.Resolution{Title: t.Key, Release: rel, HealthVerified: verifiedIDs[rel.ID]}, deviceCaps)
-					native = d.Kind == core.DecisionDirectPlay
-					if d.Kind == "" || d.EncodesVideo(facts) {
+					needsEncode := decoderCompatibility && !sourceDecision.VideoCompatible(facts, deviceCaps)
+					if !needsEncode && velaCompatibility {
+						d := sourceDecision.Compatibility(facts, &core.Resolution{Title: t.Key, Release: rel, HealthVerified: verifiedIDs[rel.ID]}, deviceCaps)
+						native = d.Kind == core.DecisionDirectPlay
+						needsEncode = d.Kind == "" || d.EncodesVideo(facts)
+					}
+					if needsEncode {
 						videoPenalty = 2 + oversizedVideo(v.Height, deviceCaps.MaxHeight, facts.BitrateKbps, deviceCaps.MaxBitrateKbps)
 					}
 				}

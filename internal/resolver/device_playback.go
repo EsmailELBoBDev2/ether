@@ -207,6 +207,9 @@ func foregroundVideoCopy(ctx context.Context, req core.ResolveRequest, mode stri
 // failover. Within a compatibility tier the owner's ranking leads, with
 // native playback breaking ties between comparable video-copy releases.
 func rankAutoVideoCopy(cands []candidate) {
+	if len(cands) < 2 || cands[0].autoVideo == autoVideoUnranked {
+		return
+	}
 	slices.SortStableFunc(cands, func(a, b candidate) int {
 		return cmp.Compare(a.autoVideo, b.autoVideo)
 	})

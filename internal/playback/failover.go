@@ -579,6 +579,13 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	continuing := false
 	var continuation *core.ValidationContinuation
 	var verifiedAlternates map[string][]byte
+	var videoCopyAlternates map[string]bool
+	if res != nil {
+		videoCopyAlternates = res.VideoCopyAlternates
+	}
+	alternateOrder := func(a, b core.Release) int {
+		return initialAlternateOrder(s, videoCopyAlternates, a, b)
+	}
 	var cooldown core.EarliestSourceCooldown
 	openFailuresSettled := true
 	noteOpenCooldown := func(err error) {
@@ -594,12 +601,22 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 				break
 			}
 		}
-		alternates = s.orderFallbackQuality(alternates)
+		if videoCopyAlternates == nil {
+			alternates = s.orderFallbackQuality(alternates)
+		} else if !slices.IsSortedFunc(alternates, alternateOrder) {
+			alternates = slices.Clone(alternates)
+			slices.SortStableFunc(alternates, alternateOrder)
+		}
 		alternateCtx := context.WithValue(openCtx, verifiedAlternatesKey{}, verifiedAlternates)
+		if videoCopyAlternates != nil {
+			alternateCtx = context.WithValue(alternateCtx, initialVideoCopyKey{}, videoCopyAlternates)
+		}
 		if len(verifiedAlternates) > 0 && auto {
 			alternates = slices.Clone(alternates)
 			slices.SortStableFunc(alternates, func(a, b core.Release) int {
 				switch {
+				case videoCopyAlternates[a.ID] != videoCopyAlternates[b.ID]:
+					return alternateOrder(a, b)
 				case len(verifiedAlternates[a.ID]) > 0 && len(verifiedAlternates[b.ID]) == 0:
 					return -1
 				case len(verifiedAlternates[a.ID]) == 0 && len(verifiedAlternates[b.ID]) > 0:
@@ -829,6 +846,9 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 				}
 				return nil, err
 			}
+		}
+		if res.VideoCopyAlternates != nil {
+			videoCopyAlternates = res.VideoCopyAlternates
 		}
 		if len(res.VerifiedAlternates) > 0 {
 			verifiedAlternates = res.VerifiedAlternates

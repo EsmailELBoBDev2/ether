@@ -880,6 +880,9 @@ func (r *Runtime) retire(ctx context.Context, x *execution) error {
 	return r.retireWithEvidence(ctx, x.route, "clusterplayback/exact-retirement")
 }
 func (r *Runtime) verifyRetired(ctx context.Context, f placement.Fence) error {
+	if r.unpublishedSealed(ctx, f) {
+		return nil
+	}
 	if route, err := r.route(ctx, f.Session); err == nil && route.Fence == f && r.retiredWorkerBoot(ctx, f) == nil {
 		if err := r.sourcesAfterWorkerBoot(ctx, route, "status"); err == nil {
 			return nil

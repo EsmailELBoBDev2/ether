@@ -48,11 +48,15 @@ func (r *Runtime) route(ctx context.Context, id string) (Route, error) {
 
 func readRoute(ctx context.Context, q store.Querier, id string) (Route, error) {
 	var raw string
-	var out Route
 	err := q.QueryRowContext(ctx, `SELECT route FROM clusterplayback_routes WHERE session=?`, id).Scan(&raw)
 	if err != nil {
-		return out, err
+		return Route{}, err
 	}
+	return decodeRoute(raw, id)
+}
+
+func decodeRoute(raw, id string) (Route, error) {
+	var out Route
 	if json.Unmarshal([]byte(raw), &out) != nil || out.Fence.Session != id {
 		return Route{}, ErrDenied
 	}
@@ -68,7 +72,17 @@ func (r *Runtime) putRoute(ctx context.Context, route Route) error {
 		return e
 	}
 	defer tx.Rollback()
-	result, e := tx.ExecContext(ctx, `INSERT INTO clusterplayback_routes(session,generation,route,touched_at) VALUES(?,?,?,?) ON CONFLICT(session) DO UPDATE SET generation=excluded.generation,route=excluded.route,touched_at=excluded.touched_at WHERE clusterplayback_routes.generation<excluded.generation`, route.Fence.Session, route.Fence.Generation, string(b), time.Now().UnixMilli())
+	if e = r.lockAdmissionHistory(ctx, tx); e != nil {
+		return e
+	}
+	result, e := tx.ExecContext(ctx, `INSERT INTO clusterplayback_routes(session,generation,route,touched_at) SELECT CAST(? AS TEXT),CAST(? AS BIGINT),CAST(? AS TEXT),CAST(? AS BIGINT) WHERE NOT EXISTS (
+		SELECT 1 FROM clusterplayback_unpublished WHERE session=? AND generation=?
+	)
+	AND (CAST(? AS BIGINT)=0 OR CAST(? AS BIGINT)>(SELECT generation_floor FROM placement_ledger WHERE id=1)
+		OR EXISTS (SELECT 1 FROM placement_sessions WHERE session=? AND generation=?))
+	ON CONFLICT(session) DO UPDATE SET generation=excluded.generation,route=excluded.route,touched_at=excluded.touched_at
+	WHERE clusterplayback_routes.generation<excluded.generation`, route.Fence.Session, route.Fence.Generation, string(b), time.Now().UnixMilli(),
+		route.Fence.Session, route.Fence.Generation, route.Fence.Generation, route.Fence.Generation, route.Fence.Session, route.Fence.Generation)
 	if e != nil {
 		return e
 	}

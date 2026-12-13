@@ -197,7 +197,7 @@ type Manager struct {
 	kick chan struct{}
 
 	mu             sync.Mutex
-	announced      string // last version OnAvailable accepted
+	announced      map[string]struct{} // releases OnAvailable accepted in this process
 	client         Checker
 	clientKey      string
 	disabledReason string
@@ -368,8 +368,8 @@ func (m *Manager) statusSig() string {
 	if m.failed != nil {
 		fail = m.failed.Version + "|" + m.failed.Reason
 	}
-	return fmt.Sprintf("%s|%s|%t|%t|%t|%t|%s|%s|%s|%s|%s",
-		m.state, m.lastErr, m.checking, m.checkPending, m.confirmed, m.requested,
+	return fmt.Sprintf("%s|%s|%t|%t|%t|%t|%t|%s|%s|%s|%s|%s",
+		m.state, m.lastErr, m.checking, m.checkPending, m.confirmed, m.requested, m.force,
 		m.disabledReason, m.staged, avail, inst, fail)
 }
 
@@ -631,7 +631,7 @@ func (m *Manager) check(ctx context.Context, now time.Time) {
 
 	upd, err := client.Check(ctx)
 
-	var announce string
+	var announce, announceKey string
 	defer func() {
 		// Runs after the unlock below.
 		if announce == "" || m.opts.OnAvailable == nil {
@@ -642,7 +642,10 @@ func (m *Manager) check(ctx context.Context, now time.Time) {
 			return
 		}
 		m.mu.Lock()
-		m.announced = announce
+		if m.announced == nil {
+			m.announced = make(map[string]struct{})
+		}
+		m.announced[announceKey] = struct{}{}
 		m.mu.Unlock()
 	}()
 	m.mu.Lock()
@@ -674,7 +677,8 @@ func (m *Manager) check(ctx context.Context, now time.Time) {
 		m.resetAvailableLocked()
 		m.log.Info("updater: update available", "current", m.opts.CurrentVersion, "available", upd.Version(), "kind", upd.Artifact.Kind)
 	}
-	if upd.Version() != m.announced {
+	announceKey = ReleaseVersionKey(upd.Version())
+	if _, delivered := m.announced[announceKey]; !delivered {
 		announce = upd.Version()
 	}
 	m.available = upd

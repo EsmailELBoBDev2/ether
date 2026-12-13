@@ -143,55 +143,39 @@ func (s *Service) ReadDisplayMembers(ctx context.Context, q DisplayMemberQuery) 
 	if after >= 0 {
 		sqlOffset = 0
 	}
-	rows, err := s.displayMemberWindow(ctx, where, args, after, sqlOffset, limit+1)
+	rows, err := s.db.QueryContext(ctx, "SELECT "+prefixedItemCols("i.")+", m.position"+displayMemberWindow(where),
+		append(args, after, limit+1, sqlOffset)...)
 	if err != nil {
 		return BrowsePage{}, offset, err
 	}
-	if len(rows) > limit {
-		rows = rows[:limit]
-		page.NextCursor = displayMemberCursor(rows[limit-1].position, offset+limit)
-	}
-	refs := make([]core.ItemRef, 0, len(rows))
-	for _, row := range rows {
-		refs = append(refs, row.ref)
-	}
-	items, err := s.fetchItemsByRefsWithArt(ctx, refs)
-	if err != nil {
-		return BrowsePage{}, offset, err
-	}
-	for _, ref := range refs {
-		if item, ok := items[ref]; ok {
-			page.Items = append(page.Items, item)
+	defer rows.Close()
+	var position int
+	for rows.Next() {
+		if len(page.Items) == limit {
+			page.NextCursor = displayMemberCursor(position, offset+limit)
+			break
 		}
+		item, _, _, err := scanItemRowExtra(rows, &position)
+		if err != nil {
+			return BrowsePage{}, offset, err
+		}
+		page.Items = append(page.Items, item)
 	}
-	return page, offset, nil
-}
-
-type displayMemberRow struct {
-	position int
-	ref      core.ItemRef
+	if err := rows.Err(); err != nil {
+		return BrowsePage{}, offset, err
+	}
+	if err := rows.Close(); err != nil {
+		return BrowsePage{}, offset, err
+	}
+	return page, offset, s.hydrateArtSlice(ctx, page.Items)
 }
 
 func displayMemberCursor(position, count int) string {
 	return strconv.Itoa(position) + ":" + strconv.Itoa(count)
 }
 
-func (s *Service) displayMemberWindow(ctx context.Context, where string, args []any, after, offset, limit int) ([]displayMemberRow, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT m.position, m.member_ref FROM "+displayMembers+
-		" WHERE "+where+" AND m.position > ? ORDER BY m.position LIMIT ? OFFSET ?", append(args, after, limit, offset)...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []displayMemberRow
-	for rows.Next() {
-		var row displayMemberRow
-		if err := rows.Scan(&row.position, &row.ref); err != nil {
-			return nil, err
-		}
-		out = append(out, row)
-	}
-	return out, rows.Err()
+func displayMemberWindow(where string) string {
+	return " FROM " + displayMembers + " WHERE " + where + " AND m.position > ? ORDER BY m.position LIMIT ? OFFSET ?"
 }
 
 func (s *Service) SkipDisplayMembers(ctx context.Context, q DisplayMemberQuery, n int) (string, int, bool, error) {
@@ -203,19 +187,37 @@ func (s *Service) SkipDisplayMembers(ctx context.Context, q DisplayMemberQuery, 
 	if after < 0 {
 		n += offset
 	}
-	rows, err := s.displayMemberWindow(ctx, where, args, after, n-1, 2)
+	positions, err := s.displayMemberBoundary(ctx, where, args, after, n-1)
 	if err != nil {
 		return "", 0, false, err
 	}
-	if len(rows) == 2 {
+	if len(positions) == 2 {
+		skipped := n
 		if after < 0 {
-			return displayMemberCursor(rows[0].position, n), n - offset, true, nil
+			skipped -= offset
 		}
-		return displayMemberCursor(rows[0].position, offset+n), n, true, nil
+		return displayMemberCursor(positions[0], offset+skipped), skipped, true, nil
 	}
 	var total int
 	err = s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+displayMembers+" WHERE "+where, args...).Scan(&total)
 	return "", max(total-offset, 0), err == nil, err
+}
+
+func (s *Service) displayMemberBoundary(ctx context.Context, where string, args []any, after, offset int) ([]int, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT m.position"+displayMemberWindow(where), append(args, after, 2, offset)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var positions []int
+	for rows.Next() {
+		var position int
+		if err := rows.Scan(&position); err != nil {
+			return nil, err
+		}
+		positions = append(positions, position)
+	}
+	return positions, rows.Err()
 }
 
 // CountMembersMany counts the stored members of explicit lists in batches.

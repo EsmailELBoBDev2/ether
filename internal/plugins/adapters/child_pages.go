@@ -83,9 +83,21 @@ func (c *KindCatalog) readRecursiveChildren(ctx context.Context, rec pluginitems
 			position.Frames[0].Parent != parent.Ref || position.Seen < 0 || position.Skip < 0 {
 			return pluginitems.BrowsePage{}, core.ErrNotFound
 		}
-		for _, frame := range position.Frames {
-			if frame.Parent.Plugin() != parent.Ref.Plugin() || frame.Parent.Kind() != parent.Ref.Kind() {
-				return pluginitems.BrowsePage{}, core.ErrNotFound
+		refs := make([]core.ItemRef, 0, len(position.Frames)-1)
+		for _, frame := range position.Frames[1:] {
+			refs = append(refs, frame.Parent)
+		}
+		if len(refs) > 0 {
+			entries, err := c.items.GetByRefs(ctx, refs)
+			if err != nil {
+				return pluginitems.BrowsePage{}, err
+			}
+			for i, ref := range refs {
+				entry, ok := entries[ref]
+				predecessor := position.Frames[i].Parent
+				if !ok || entry.LibraryID != lib.ID || entry.Item.ParentID != predecessor.External() {
+					return pluginitems.BrowsePage{}, core.ErrNotFound
+				}
 			}
 		}
 	} else if offset, err := strconv.Atoi(query.Cursor); err == nil {
@@ -114,7 +126,7 @@ func (c *KindCatalog) readRecursiveChildren(ctx context.Context, rec pluginitems
 			break
 		}
 		query.ParentRef, query.Cursor = frame.Parent, frame.Cursor
-		query.Limit = min(budget, 200)
+		query.Limit = min(budget, 200, max(1, limit-len(page.Items)+min(position.Skip, 200)))
 		children, err := c.items.Browse(ctx, query)
 		if err != nil {
 			return pluginitems.BrowsePage{}, err

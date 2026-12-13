@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/http"
 	"reflect"
 	"runtime/debug"
@@ -832,7 +831,8 @@ func (in DiscInput) valid() bool {
 	case "pointer":
 		return (in.Kind == "move" || in.Kind == "press") && in.X != nil && in.Y != nil && *in.X >= 0 && *in.X <= 1 && *in.Y >= 0 && *in.Y <= 1
 	case "playback":
-		return (in.Event == "ended" || in.Event == "stopped") && in.PositionSeconds != nil && *in.PositionSeconds >= 0 && !math.IsInf(*in.PositionSeconds, 0)
+		_, hasPosition := in.PlaybackPosition()
+		return (in.Event == "ended" || in.Event == "stopped") && hasPosition
 	}
 	return false
 }

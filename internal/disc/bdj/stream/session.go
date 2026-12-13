@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -904,6 +905,15 @@ func (s *Session) HandleInput(ctx context.Context, in disc.DiscInput) (disc.Disc
 		s.mu.Unlock()
 		return disc.DiscState{}, disc.NavigationNotReady{}
 	}
+	if seconds, ok := in.PlaybackPosition(); ok {
+		s.positionSec = seconds
+		const ptsHz = 90000
+		s.currentPTS = -1
+		if ticks := math.Round(seconds * ptsHz); ticks < float64(math.MaxInt64) {
+			s.currentPTS = int64(ticks)
+		}
+	}
+	position, pts := s.positionSec, s.currentPTS
 	curMode := s.mode
 	pointer := s.pointer
 	if curMode == disc.Play && in.Action == "key" &&
@@ -914,7 +924,6 @@ func (s *Session) HandleInput(ctx context.Context, in disc.DiscInput) (disc.Disc
 	if curMode == disc.Play && in.Action == "playback" {
 		s.menuRequested = true
 	}
-	pts := s.currentPTS
 	sigCh := s.stateSignal
 	s.mu.Unlock()
 
@@ -965,17 +974,10 @@ func (s *Session) HandleInput(ctx context.Context, in disc.DiscInput) (disc.Disc
 		})
 
 	case "playback":
-		pos := 0.0
-		if in.PositionSeconds != nil {
-			pos = *in.PositionSeconds
-		}
-		s.mu.Lock()
-		s.positionSec = pos
-		s.mu.Unlock()
 		if s.sink != nil {
 			err = s.sink.NotifyPlayback(ctx, PlaybackEvent{
 				Event:           in.Event,
-				PositionSeconds: pos,
+				PositionSeconds: position,
 				SentAt:          now,
 			})
 		}

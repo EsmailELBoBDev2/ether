@@ -372,9 +372,6 @@ func (s *Server) searchLiveTVLibrary(r *http.Request, pr *Request, query string,
 }
 
 func (s *Server) appendLiveSearchHubs(r *http.Request, mc *model.MediaContainer, query string, limit int) {
-	if r.URL.Query().Get("sectionId") != "" {
-		return
-	}
 	pr := FromContext(r.Context())
 	search, ok := s.canSearchLiveTV(r.Context(), pr)
 	if !ok {

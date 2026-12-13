@@ -268,7 +268,8 @@ func (s *Service) UnifiedSearch(ctx context.Context, viewer *core.Viewer, device
 			break
 		}
 	}
-	// A described list is one page: its order is the AI's, not a window.
+	// The merged list is one page. Descriptive matches lead, and each
+	// group uses the requested sort or its own relevance order.
 	out.Continuation = frontend.ContinuationExhausted
 	if out.Pending {
 		out.Continuation = frontend.ContinuationUnknown

@@ -65,6 +65,7 @@ var tierTouchSources = []touchSource{
 	{table: "personalize_discovery_hidden", column: "item_key", tierA: true},
 	{table: "state_last_source", column: "rating_key", tierA: true},
 	{table: "watchlist_items", column: "item_key", tierA: true},
+	{table: "watchlist_trakt_writes", column: "item_key", tierA: true},
 	{table: "watchlist_rss_authors", column: "item_key", tierA: true},
 	{table: "watchlist_warm_intents", column: "item_key", tierA: true},
 	{table: "watchlist_episodes", column: "item_key", tierA: true},
@@ -110,12 +111,14 @@ var tierTouchSources = []touchSource{
 	{table: "personalize_item_impressions", column: "item_key"},
 	{table: "personalize_recommendation_entries", column: "item_key"},
 	{table: "personalize_recommendation_titles", column: "item_key"},
+	{table: "personalize_recommendation_observations", column: "item_key"},
 	{table: "personalize_serve_items", column: "item_key"},
 	{table: "personalize_serve_items", column: "taste_key"},
 	{table: "stats_plays", column: "rating_key"},
 	{table: "notify_playback_failure", column: "title_key", form: touchKeyText},
 	{table: "prerolls_plays", column: "rating_key"},
 	{table: "prerolls_seen_titles", column: "rating_key"},
+	{table: "preroll_attempts", column: "feature_key"},
 	{table: "resolver_history", column: "rating_key"},
 	{table: "state_sync_journal", column: "rating_key"},
 	{table: "state_sync_lock", column: "rating_key"},
@@ -197,6 +200,9 @@ var tierUntouchedTables = []string{
 	"state_watch_listing", "state_continue_hidden_revision", "state_playlists_revision", "watchlist_items_revision",
 	"loudness_",        // Measured loudness, rebuilt on the next play-through.
 	"personalize_meta", // One-time migration markers, no titles.
+	// Revision and sequencing rows scoped to a viewer, or aggregated globally.
+	"favorites_kind_revisions", "watchlist_snapshot_order", "personalize_ranker_outcomes",
+	"prerolls_cleanup", // Pending storage cleanup by pre-roll clip ID and sequence.
 	// Release identity memory (blocklist links, failed grabs) names releases, not titles.
 	"resolver_content_links",
 	"resolver_failed_grabs",

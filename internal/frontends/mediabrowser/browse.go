@@ -1214,10 +1214,7 @@ func (i *instance) pageWithVersion(w http.ResponseWriter, r *http.Request, v *fr
 }
 
 func (i *instance) pageWithCount(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, page frontend.Page, offset int, anchor frontend.RatingKey, version string, count *bool) {
-	i.pageWithExtra(w, r, v, page, offset, anchor, version, count, nil)
-}
-func (i *instance) pageWithExtra(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, page frontend.Page, offset int, anchor frontend.RatingKey, version string, count *bool, extra []any) {
-	items := i.renderTitlePage(r, v, page.Items, anchor, version, 0, extra)
+	items := i.renderTitlePage(r, v, page.Items, anchor, version, 0, nil)
 	total := max(page.Total+len(items)-len(page.Items), len(items))
 	if count != nil && !*count {
 		total = 0
@@ -1496,7 +1493,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		// Provider refreshes can populate a subsequent poll independently.
 		r = r.WithContext(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(r.Context())))
 	}
-	if liveChannelTypesOnly(r) && (q.Filter.Query == "" || !unscopedLibraryRequest(r) || q.FilterByProviderIDs) {
+	if liveChannelTypesOnly(r) && (q.Filter.Query == "" || !unscopedLibraryRequest(r) || q.FilterByProviderIDs || !liveSearchTypesOnly(r)) {
 		parent, _ := ids.ParseGUID(ids.View, firstLibraryParent(r))
 		if q.FilterByProviderIDs || !unscopedLibraryRequest(r) && parent != liveTVViewNumber {
 			i.replyItems(w, r, i.queryResult([]any{}, 0, q.Offset))
@@ -1586,7 +1583,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		only, _ := personTypesOnly(q)
 		if only || facetView(r) != "invalid" {
 			r = withBrowseMemo(r)
-			r = r.WithContext(i.host.Experience.NoProviderWait(r.Context()))
+			r = r.WithContext(frontend.WithSearchMemo(i.host.Experience.NoProviderWait(r.Context())))
 			i.writeSearchSequence(w, r, v, token, search, q, false, false)
 			return
 		}

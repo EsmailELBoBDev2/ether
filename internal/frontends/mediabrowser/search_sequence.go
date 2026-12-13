@@ -56,6 +56,7 @@ func (i *instance) writeSearchSequence(w http.ResponseWriter, r *http.Request, v
 
 func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, term string, q frontend.ItemQuery, hints, personsEndpoint bool) (searchSequencePage, error) {
 	var page searchSequencePage
+	start, end := paging.Bounds(maxPageOffset+maxPageSize, q.Offset, q.Limit)
 	if term == "" {
 		return page, nil
 	}
@@ -87,7 +88,7 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 		}
 	}
 	if personsEndpoint || onlyPeople {
-		page.people = paging.Slice(people, q.Offset, q.Limit)
+		page.people = peopleInSearchRange(people, 0, start, end)
 		page.total = len(people)
 		return page, nil
 	}
@@ -103,8 +104,8 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 		}
 	}
 	if !includeMedia || liveSearchTypesOnly(r) {
-		page.live = paging.Slice(live, q.Offset, q.Limit)
-		page.people = paging.Slice(people, max(0, q.Offset-len(live)), q.Limit-len(page.live))
+		page.live = paging.Slice(live, start, end-start)
+		page.people = peopleInSearchRange(people, len(live), start, end)
 		page.total = len(live) + len(people)
 		return page, nil
 	}
@@ -139,7 +140,6 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 
 	// Translate the requested sequence range into its source ranges. Title
 	// positions after the people section shift back by its full reserved size.
-	start, end := paging.Bounds(maxPageOffset+maxPageSize, q.Offset, q.Limit)
 	personStart := len(live) + exact
 	titlePosition := func(position int) int {
 		return max(0, position-len(live)-min(len(people), max(0, position-personStart)))
@@ -156,12 +156,16 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 		return page, err
 	}
 	page.live = paging.Slice(live, start, end-start)
-	peopleStart := max(0, start-personStart)
-	page.people = paging.Slice(people, peopleStart, max(0, end-personStart-peopleStart))
+	page.people = peopleInSearchRange(people, personStart, start, end)
 	if titleStart < searchTitleWindow {
 		page.titles = result.Page.Items[:min(len(result.Page.Items), titleEnd-titleStart)]
 	}
 	page.exact = min(len(page.titles), max(0, exact-titleStart))
 	page.total = len(live) + len(people) + result.Page.Total
 	return page, nil
+}
+
+func peopleInSearchRange(people []frontend.PersonDetail, position, start, end int) []frontend.PersonDetail {
+	from := max(0, start-position)
+	return paging.Slice(people, from, max(0, end-position-from))
 }

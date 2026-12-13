@@ -72,17 +72,11 @@ func (i *instance) searchPage(r *http.Request, v *frontend.Viewer, term string, 
 	var result frontend.SearchPage
 	var err error
 	view := collectionView(r)
-	if len(q.Types) > 0 && view != "" {
+	if len(q.Types) > 0 && (view != "" || unscopedLibraryRequest(r)) {
 		titleQuery.SearchView = view
 		req := frontend.SearchRequest{Term: term, Options: titleQuery}
 		result, err = req.Read(r.Context(), i.host.Experience, v, device(r))
 		if err != nil && err != frontend.ErrNotFound {
-			return result, err
-		}
-	} else if len(q.Types) > 0 && unscopedLibraryRequest(r) {
-		req := frontend.SearchRequest{Term: term, Options: titleQuery}
-		result, err = req.Read(r.Context(), i.host.Experience, v, device(r))
-		if err != nil {
 			return result, err
 		}
 	}

@@ -137,17 +137,20 @@ func (m *Mirror) MatchingAirDateShows(ctx context.Context, q AirDateQuery) (map[
 			args = append(args, effectiveHi)
 		}
 	} else {
+		// The outer branches seek a date range. Correlated season
+		// lookups instead seek by show and season, then check the date.
+		// Unary + keeps SQLite from choosing another global date walk.
 		var candBranches []string
 		if q.HasLo {
 			candBranches = append(candBranches,
 				`SELECT show_key, season FROM catalog_titles WHERE type = 'season' AND release_known = 1 AND adult = 0 AND season > 0 AND child_count > 0 AND released_ts >= ? AND released_ts <= ?`,
-				`SELECT e.show_key, e.season FROM catalog_titles e WHERE e.type = 'episode' AND e.release_known = 1 AND e.season > 0 AND e.episode = 1 AND e.released_ts >= ? AND e.released_ts <= ? AND NOT EXISTS (SELECT 1 FROM catalog_titles sn WHERE sn.type = 'season' AND sn.show_key = e.show_key AND sn.season = e.season AND sn.child_count > 0 AND sn.release_known = 1 AND sn.released_ts < ?)`,
+				`SELECT e.show_key, e.season FROM catalog_titles e WHERE e.type = 'episode' AND e.release_known = 1 AND e.season > 0 AND e.episode = 1 AND e.released_ts >= ? AND e.released_ts <= ? AND NOT EXISTS (SELECT 1 FROM catalog_titles sn WHERE sn.type = 'season' AND sn.show_key = e.show_key AND sn.season = e.season AND sn.child_count > 0 AND sn.release_known = 1 AND +sn.released_ts < ?)`,
 			)
 			args = append(args, q.Lo, effectiveHi, q.Lo, effectiveHi, cutoff)
 		} else {
 			candBranches = append(candBranches,
 				`SELECT show_key, season FROM catalog_titles WHERE type = 'season' AND release_known = 1 AND adult = 0 AND season > 0 AND child_count > 0 AND released_ts <= ?`,
-				`SELECT e.show_key, e.season FROM catalog_titles e WHERE e.type = 'episode' AND e.release_known = 1 AND e.season > 0 AND e.episode = 1 AND e.released_ts <= ? AND NOT EXISTS (SELECT 1 FROM catalog_titles sn WHERE sn.type = 'season' AND sn.show_key = e.show_key AND sn.season = e.season AND sn.child_count > 0 AND sn.release_known = 1 AND sn.released_ts < ?)`,
+				`SELECT e.show_key, e.season FROM catalog_titles e WHERE e.type = 'episode' AND e.release_known = 1 AND e.season > 0 AND e.episode = 1 AND e.released_ts <= ? AND NOT EXISTS (SELECT 1 FROM catalog_titles sn WHERE sn.type = 'season' AND sn.show_key = e.show_key AND sn.season = e.season AND sn.child_count > 0 AND sn.release_known = 1 AND +sn.released_ts < ?)`,
 			)
 			args = append(args, effectiveHi, effectiveHi, cutoff)
 		}
@@ -155,7 +158,7 @@ func (m *Mirror) MatchingAirDateShows(ctx context.Context, q AirDateQuery) (map[
 			WHERE NOT EXISTS (
 				SELECT 1 FROM catalog_titles s2
 				WHERE s2.type = 'season' AND s2.show_key = cand.show_key AND s2.season > cand.season
-					AND s2.child_count > 0 AND s2.release_known = 1 AND s2.released_ts < ?
+					AND s2.child_count > 0 AND s2.release_known = 1 AND +s2.released_ts < ?
 			)
 			AND NOT EXISTS (
 				SELECT 1 FROM catalog_titles e2

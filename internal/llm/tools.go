@@ -152,6 +152,34 @@ func toolsRefusal(status int, body []byte) error {
 	return &providerHTTPError{code: status, message: "llm stream: " + msg}
 }
 
+// normalizeToolRequest collects system instructions before provider encoding.
+func normalizeToolRequest(req ToolRequest) ToolRequest {
+	for i, message := range req.Messages {
+		if message.Role != "system" {
+			continue
+		}
+		var system strings.Builder
+		system.WriteString(req.System)
+		messages := append([]StreamMessage(nil), req.Messages[:i]...)
+		for _, message := range req.Messages[i:] {
+			if message.Role != "system" {
+				messages = append(messages, message)
+			} else if message.Content != "" {
+				if system.Len() > 0 {
+					system.WriteString("\n\n")
+				}
+				system.WriteString(message.Content)
+			}
+		}
+		req.System, req.Messages = system.String(), messages
+		break
+	}
+	if req.MaxTokens < 0 {
+		req.MaxTokens = 0
+	}
+	return req
+}
+
 // StreamTools streams a tool-calling chat. The channel closes after a done
 // or error event.
 func (c *Client) StreamTools(ctx context.Context, req ToolRequest) (<-chan Event, error) {
@@ -166,6 +194,7 @@ func (c *Client) StreamTools(ctx context.Context, req ToolRequest) (<-chan Event
 		return nil, fmt.Errorf("%w: %s", ErrToolsUnsupported, reason)
 	}
 	p, base := cfg.Endpoint()
+	req = normalizeToolRequest(req)
 	generation := c.health.begin(cfg)
 	out := make(chan Event, 32)
 	go func() {
@@ -769,8 +798,6 @@ func (c *Client) streamAnthropic(ctx context.Context, base string, cfg config.LL
 				blocks = append(blocks, block{Type: "tool_use", ID: tc.ID, Name: tc.Name, Input: schemaOrEmptyInput(tc.Input)})
 			}
 			msgs = append(msgs, msg{Role: "assistant", Content: blocks})
-		case "system":
-			// folded into top-level system by caller convention; append to req.System handling below is not possible, keep as user preamble is wrong: skip (agent passes System separately)
 		default:
 			msgs = append(msgs, msg{Role: "user", Content: []block{{Type: "text", Text: m.Content}}})
 		}
@@ -937,12 +964,14 @@ func (c *Client) streamGemini(ctx context.Context, base string, cfg config.LLM, 
 		case "tool":
 			parts := []part{}
 			for _, r := range m.ToolResults {
-				var parsed any
-				if json.Unmarshal([]byte(r.Content), &parsed) != nil {
-					parsed = map[string]any{"content": r.Content}
-				} else if _, isObj := parsed.(map[string]any); !isObj {
+				raw := json.RawMessage(strings.TrimSpace(r.Content))
+				var parsed any = raw
+				switch {
+				case !json.Valid(raw):
+					parsed = map[string]string{"content": r.Content}
+				case raw[0] != '{':
 					// Gemini functionResponse.response must be an object.
-					parsed = map[string]any{"content": parsed}
+					parsed = map[string]json.RawMessage{"content": raw}
 				}
 				parts = append(parts, part{FunctionResponse: map[string]any{"name": r.Name, "response": parsed}})
 			}
@@ -953,12 +982,13 @@ func (c *Client) streamGemini(ctx context.Context, base string, cfg config.LLM, 
 				parts = append(parts, part{Text: m.Content})
 			}
 			for _, tc := range m.ToolCalls {
-				var args any
-				_ = json.Unmarshal(schemaOrEmptyInput(tc.Input), &args)
+				args := schemaOrEmptyInput(tc.Input)
+				if !json.Valid(args) {
+					args = nil
+				}
 				parts = append(parts, part{FunctionCall: map[string]any{"name": tc.Name, "args": args}, ThoughtSignature: tc.Signature})
 			}
 			contents = append(contents, content{Role: "model", Parts: parts})
-		case "system":
 		default:
 			contents = append(contents, content{Role: "user", Parts: []part{{Text: m.Content}}})
 		}
@@ -981,8 +1011,15 @@ func (c *Client) streamGemini(ctx context.Context, base string, cfg config.LLM, 
 		}
 		body["toolConfig"] = map[string]any{"functionCallingConfig": choice}
 	}
+	generation := map[string]any{}
 	if req.Temperature != 0 {
-		body["generationConfig"] = map[string]any{"temperature": req.Temperature}
+		generation["temperature"] = req.Temperature
+	}
+	if req.MaxTokens > 0 {
+		generation["maxOutputTokens"] = req.MaxTokens
+	}
+	if len(generation) > 0 {
+		body["generationConfig"] = generation
 	}
 	h := http.Header{}
 	h.Set("x-goog-api-key", cfg.APIKey)

@@ -7,7 +7,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/resolver"
 )
 
@@ -154,23 +153,6 @@ func (a *App) tryBadReleaseCleanup(ctx context.Context, node string, job resolve
 	if ctx.Err() != nil {
 		return false
 	}
-	return a.cache == nil || a.clearBlockedBytes(ctx, job.ReleaseID)
-}
-
-func (a *App) clearBlockedBytes(ctx context.Context, id string) bool {
-	if a.playback != nil {
-		for _, sessions := range [][]*core.PlaySession{a.playback.Sessions(), a.playback.RemoteSessions(ctx)} {
-			for _, s := range sessions {
-				if s.SourceReleaseID() == id {
-					return false
-				}
-			}
-		}
-	}
-	// Cache eviction still honors all live playback and writer pins.
-	if a.cache.ClearBlockedRelease(id) != nil {
-		return false
-	}
-	a.memoryCache.RemoveRelease(id)
-	return true
+	protection := a.cachePlaybackProtection(ctx, job.ReleaseID)
+	return !protection.playing && a.evictCachedRelease(job.ReleaseID, blockReleaseCache, protection.ids).complete()
 }

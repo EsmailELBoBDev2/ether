@@ -2005,16 +2005,22 @@ func (c *Cache) SetBlockCheck(check func(string) bool) {
 // ClearUnpinned refuses protected data on both backends and waits for local
 // writers before removing bytes. Shared pins are also checked transactionally.
 func (c *Cache) ClearUnpinned(id string) error {
-	return c.clearUnpinned(id, nil)
+	return c.clearUnpinned(id, nil, false)
 }
 
 // ClearBlockedRelease drops owner and resume retention for an explicitly
 // blocked release. Live readers and other protections still hold it.
 func (c *Cache) ClearBlockedRelease(id string) error {
-	return c.clearUnpinned(id, []string{"owner", "playback:inprogress"})
+	return c.clearUnpinned(id, []string{"owner", "playback:inprogress"}, true)
 }
 
-func (c *Cache) clearUnpinned(id string, discard []string) error {
+// ClearWithPinOverrides discards only the requested retention pins while
+// holding the same guard used to check playback pins and retire bytes.
+func (c *Cache) ClearWithPinOverrides(id string, reasons ...string) error {
+	return c.clearUnpinned(id, reasons, false)
+}
+
+func (c *Cache) clearUnpinned(id string, discard []string, blocked bool) error {
 	if err := validKey(id, 0); err != nil {
 		return err
 	}
@@ -2035,7 +2041,7 @@ func (c *Cache) clearUnpinned(id string, discard []string) error {
 	if pinned {
 		return errors.New("release still pinned")
 	}
-	if c.shared != nil && len(discard) > 0 {
+	if c.shared != nil && blocked {
 		return c.shared.removeBlocked(id)
 	}
 	if err := c.Remove(id); err != nil {

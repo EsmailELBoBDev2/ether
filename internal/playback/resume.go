@@ -971,7 +971,17 @@ func (s *resumeStore) get(ctx context.Context, userID int64, key core.RatingKey)
 }
 
 func (s *resumeStore) all(ctx context.Context) ([]resumeRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+resumeColumns+` FROM playback_resume ORDER BY updated_at`)
+	return s.list(ctx, "")
+}
+
+func (s *resumeStore) list(ctx context.Context, releaseID string) ([]resumeRecord, error) {
+	query := `SELECT ` + resumeColumns + ` FROM playback_resume`
+	var args []any
+	if releaseID != "" {
+		query += ` WHERE release_id=?`
+		args = append(args, releaseID)
+	}
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY updated_at`, args...)
 	if err != nil {
 		return nil, err
 	}

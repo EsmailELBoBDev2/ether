@@ -4,21 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/braedonsaunders/ether/internal/artwork/selection"
 	"github.com/braedonsaunders/ether/internal/core"
 	"net/url"
-	"regexp"
 	"strconv"
-	"strings"
 	"time"
 )
-
-var languageRE = regexp.MustCompile(`^[A-Za-z]{2}(-[A-Za-z]{2})?$`)
 
 // Localized changes presentation only: certification, adult flag and identity
 // remain the canonical catalogue's responsibility, never translated API fields.
 func (c *Client) Localized(ctx context.Context, t *core.Title, language string) (*core.Title, error) {
 	out := *t
-	if !languageRE.MatchString(language) {
+	pref := selection.New(language, t.Language)
+	if pref.Locale == "" {
 		return &out, nil
 	}
 	path, e := discoveryPath(t)
@@ -34,7 +32,7 @@ func (c *Client) Localized(ctx context.Context, t *core.Title, language string) 
 		Backdrop string  `json:"backdrop_path"`
 		Images   *Images `json:"images"`
 	}
-	q := url.Values{"language": {language}, "append_to_response": {"images"}, "include_image_language": {strings.Split(language, "-")[0] + ",null"}}
+	q := url.Values{"language": {selection.TMDBLanguage(pref.Locale)}, "append_to_response": {"images"}, "include_image_language": {imageLanguages(pref)}}
 	if e = c.getJSON(ctx, path, q, &data); e != nil {
 		return &out, e
 	}
@@ -56,18 +54,10 @@ func (c *Client) Localized(ctx context.Context, t *core.Title, language string) 
 		out.BackdropPath = data.Backdrop
 	}
 	if data.Images != nil {
-		for _, img := range data.Images.Backdrops {
-			if img.ISO639 == "" {
-				out.BackdropPath = img.FilePath
-				break
-			}
-		}
-		for _, img := range data.Images.Logos {
-			if img.ISO639 == strings.Split(language, "-")[0] {
-				out.LogoPath = img.FilePath
-				break
-			}
-		}
+		candidate := func(img ImageFile) (string, string, int) { return img.FilePath, img.ISO639, 0 }
+		out.PosterPath, _ = selection.Pick(pref, data.Images.Posters, "", out.PosterPath, candidate)
+		out.BackdropPath, _ = selection.Pick(pref, data.Images.Backdrops, "", out.BackdropPath, candidate)
+		out.LogoPath, _ = selection.Pick(pref, data.Images.Logos, "", out.LogoPath, candidate)
 	}
 	return &out, nil
 }
@@ -123,11 +113,19 @@ func artworkVariantsRequest(t *core.Title, language string) (string, url.Values,
 	if e != nil {
 		return "", nil, e
 	}
-	lang := strings.Split(language, "-")[0]
+	pref := selection.New(language, t.Language)
+	return p + "/images", url.Values{"include_image_language": {imageLanguages(pref)}}, nil
+}
+
+func imageLanguages(pref selection.Preference) string {
+	lang := selection.Base(pref.Locale)
 	if lang == "" {
 		lang = "en"
 	}
-	return p + "/images", url.Values{"include_image_language": {lang + ",null"}}, nil
+	if original := selection.Base(pref.Original); original != "" && original != lang {
+		return lang + ",null," + original
+	}
+	return lang + ",null"
 }
 
 // CachedArtworkVariants returns only fresh cached data. It never contacts

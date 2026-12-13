@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/artwork/selection"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -43,21 +44,19 @@ func (c *Client) images(ctx context.Context, typ core.MediaType, r record, lang 
 			}
 			kinds[t.ID] = kind
 		}
+		pref := selection.New(artworkLanguage(lang), artworkLanguage(r.OriginalLanguage))
 		rank := func(item artworkRecord) int {
-			switch item.Language {
-			case lang:
-				return 0
-			case "":
-				return 1
-			case "eng":
-				return 2
-			default:
-				return 3
-			}
+			return pref.Rank(artworkLanguage(item.Language))
 		}
 		slices.SortStableFunc(items, func(a, b artworkRecord) int {
-			if diff := rank(a) - rank(b); diff != 0 {
+			if diff := rank(b) - rank(a); diff != 0 {
 				return diff
+			}
+			if rank(a) == -2 && (a.Language == "eng") != (b.Language == "eng") {
+				if a.Language == "eng" {
+					return -1
+				}
+				return 1
 			}
 			return compareScore(a.Score, b.Score)
 		})
@@ -66,7 +65,7 @@ func (c *Client) images(ctx context.Context, typ core.MediaType, r record, lang 
 			if path == "" {
 				continue
 			}
-			im := core.ArtworkImageFile{FilePath: path, Width: item.Width, Height: item.Height, ISO639: iso2(item.Language), VoteAvg: item.Score}
+			im := core.ArtworkImageFile{FilePath: path, Width: item.Width, Height: item.Height, ISO639: artworkLanguage(item.Language), VoteAvg: item.Score}
 			switch kinds[item.Type] {
 			case "poster":
 				out.Posters = append(out.Posters, im)
@@ -92,6 +91,16 @@ func (c *Client) images(ctx context.Context, typ core.MediaType, r record, lang 
 		}
 	}
 	return out, nil
+}
+
+func artworkLanguage(value string) string {
+	if strings.EqualFold(value, "zhtw") {
+		return "zh-Hant-TW"
+	}
+	if value == "pt" {
+		return "pt-PT"
+	}
+	return selection.Locale(value)
 }
 
 func artworkKind(value string) string {

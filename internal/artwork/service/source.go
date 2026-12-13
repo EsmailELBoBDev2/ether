@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
+	"github.com/braedonsaunders/ether/internal/artwork/selection"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -432,18 +433,40 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 				continue
 			}
 			path, _, _ := s.ArtPath(ctx, req, "art")
+			if validRemoteArtwork(selected.BackdropPath) {
+				path = selected.BackdropPath
+			}
 			var width, height int
 			if title != nil && a.CachedVariants != nil {
 				if variants, ready := a.CachedVariants(title, req.Device.Language); ready && variants != nil {
-					for _, file := range variants.Backdrops {
+					pref := selection.New(req.Device.Language, title.Language)
+					pin := ""
+					if selected.BackdropPinned {
+						pin = path
+					}
+					if !validRemoteArtwork(path) {
+						path = ""
+					}
+					path, _ = selection.Pick(pref, variants.Backdrops, pin, path, func(file core.ArtworkImageFile) (string, string, int) {
 						if !validRemoteArtwork(file.FilePath) || file.Width <= file.Height {
-							continue
+							return "", "", 0
 						}
-						if !validRemoteArtwork(path) || file.FilePath == path || (file.ISO639 != "" && file.ISO639 == title.Language) {
-							path, width, height = file.FilePath, file.Width, file.Height
-						}
-						if file.ISO639 != "" && file.ISO639 == title.Language {
+						return file.FilePath, file.ISO639, 0
+					})
+					for _, file := range variants.Backdrops {
+						if file.FilePath == path {
+							width, height = file.Width, file.Height
 							break
+						}
+					}
+					// Retain a usable landscape even if every candidate is in
+					// a different language and the title has no backdrop.
+					if path == "" {
+						for _, file := range variants.Backdrops {
+							if validRemoteArtwork(file.FilePath) && file.Width > file.Height {
+								path, width, height = file.FilePath, file.Width, file.Height
+								break
+							}
 						}
 					}
 				}

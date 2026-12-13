@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/favorites"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/overlays"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -314,7 +315,16 @@ func (a *App) rekeyTitleBindings(ctx context.Context, tx *sql.Tx, old, next *cor
 	if err := catalog.RekeyTitle(ctx, tx, ranges, next.Key); err != nil {
 		return nil, err
 	}
+	// Artwork follows the owner's match, as do the other title bindings.
+	if err := overlays.RekeyTitle(ctx, tx, ranges); err != nil {
+		return nil, err
+	}
+	invalidateEpisodeOrder, err := a.episodeorder.RekeyTitlePreferences(ctx, tx, old, next)
+	if err != nil {
+		return nil, err
+	}
 	return func() {
+		invalidateEpisodeOrder()
 		if a.catalog != nil {
 			a.catalog.TitleBindingsChanged(old.Key, next.Key)
 		}

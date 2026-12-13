@@ -981,7 +981,7 @@ func storedChildOrder(alias string, q core.BrowseQuery) string {
 	case core.SortTitle:
 		col = alias + ".sort_title"
 	case core.SortReleased:
-		return core.ReleaseDateOrderSQL(alias+".released_ts", q.Desc) + browseSecondaryOrder(alias, q.SecondarySorts)
+		return core.ReleaseDateOrderSQL(alias+".released_ts", q.Desc) + browseSecondaryOrder(alias, q.Filter.Type, q.SecondarySorts)
 	case core.SortAdded:
 		col = alias + ".released_ts"
 	case core.SortYear:
@@ -999,7 +999,7 @@ func storedChildOrder(alias string, q core.BrowseQuery) string {
 	if q.Desc {
 		dir = "DESC"
 	}
-	return col + " " + dir + browseSecondaryOrder(alias, q.SecondarySorts)
+	return col + " " + dir + browseSecondaryOrder(alias, q.Filter.Type, q.SecondarySorts)
 }
 
 // storedSeasonsWhere selects stored, non-adult seasons (s) whose series (t)

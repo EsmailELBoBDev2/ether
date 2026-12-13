@@ -223,18 +223,6 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		// the cached page keys cannot promise to follow a rebuild, and the
 		// count always comes from the predicates above.
 		order := browseOrder(q)
-		if q.Sort == core.SortAdded {
-			dir := "ASC"
-			if q.Desc {
-				dir = "DESC"
-			}
-			switch q.Filter.Type {
-			case core.TypeShow:
-				order = "t.show_added_ts " + dir + browseSecondaryOrder("t", q.SecondarySorts)
-			case "":
-				order = "CASE WHEN t.type='show' THEN t.show_added_ts ELSE t.released_ts END " + dir + browseSecondaryOrder("t", q.SecondarySorts)
-			}
-		}
 		items, err := c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t`+c.browseIndexHint(q.Filter)+` WHERE `+where+` ORDER BY `+order+", t.key ASC"+` LIMIT ? OFFSET ?`, append(append([]any{}, args...), limit, offset)...)
 		if err != nil {
 			return core.Page{}, err
@@ -273,24 +261,8 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		pageArgs = append(append([]any{}, args...), int64(0))
 	}
 	order := browseOrder(q)
-	orderArgs := []any{}
 	asOf := c.now()
 	computedAdded := q.Sort == core.SortAdded && q.Filter.Type != core.TypeMovie && q.Filter.Type != core.TypeShow
-	if q.Sort == core.SortAdded && q.Filter.Type == core.TypeShow {
-		dir := "ASC"
-		if q.Desc {
-			dir = "DESC"
-		}
-		order = "t.show_added_ts " + dir + browseSecondaryOrder("t", q.SecondarySorts)
-	}
-	if computedAdded {
-		dir := "ASC"
-		if q.Desc {
-			dir = "DESC"
-		}
-		order = airAddedSQL + " " + dir
-		orderArgs = airAddedArgs(asOf)
-	}
 	// A movie's date added is its release date, and browseWhere keeps only
 	// movies released by now, so browseOrder's t.released_ts gives the same
 	// order from the (type, browsable, released_ts) index instead of a
@@ -323,15 +295,14 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		if q.Desc {
 			dir = "DESC"
 		}
-		secOrder := browseSecondaryOrder("t", q.SecondarySorts)
-		outerSecOrder := browseSecondaryOrder("t", q.SecondarySorts)
+		secOrder := browseSecondaryOrder("t", q.Filter.Type, q.SecondarySorts)
 		query = `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t JOIN (SELECT t.key AS page_key, ` + airAddedSQL + ` AS page_added FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere +
-			` ORDER BY page_added ` + dir + secOrder + `, t.key ASC LIMIT ? OFFSET ?) p ON t.key=p.page_key ORDER BY p.page_added ` + dir + outerSecOrder + `, p.page_key ASC`
+			` ORDER BY page_added ` + dir + secOrder + `, t.key ASC LIMIT ? OFFSET ?) p ON t.key=p.page_key ORDER BY p.page_added ` + dir + secOrder + `, p.page_key ASC`
 	}
-	queryArgs := append(append([]any{}, pageArgs...), orderArgs...)
+	queryArgs := append([]any{}, pageArgs...)
 	if computedAdded {
 		// The date expression comes before the filter in the narrow subquery.
-		queryArgs = append(append([]any{}, orderArgs...), pageArgs...)
+		queryArgs = append(airAddedArgs(asOf), pageArgs...)
 	}
 	if rank != nil {
 		ctx = withRankProjection(ctx, rank)
@@ -452,7 +423,21 @@ func sortColumn(alias string, so core.SortOrder) string {
 	}
 }
 
-func browseSecondaryOrder(alias string, specs []core.SortSpec) string {
+// browseSortColumn uses the same release/air-date projection for Added in
+// every sort position. Per-type walks can use the stored column directly.
+func browseSortColumn(alias string, typ core.MediaType, sort core.SortOrder) string {
+	if sort == core.SortAdded {
+		switch typ {
+		case core.TypeShow:
+			return alias + ".show_added_ts"
+		case "":
+			return "CASE WHEN " + alias + ".type='show' THEN " + alias + ".show_added_ts ELSE " + alias + ".released_ts END"
+		}
+	}
+	return sortColumn(alias, sort)
+}
+
+func browseSecondaryOrder(alias string, typ core.MediaType, specs []core.SortSpec) string {
 	if len(specs) == 0 {
 		return ""
 	}
@@ -463,7 +448,7 @@ func browseSecondaryOrder(alias string, specs []core.SortSpec) string {
 			dir = "DESC"
 		}
 		b.WriteString(", ")
-		b.WriteString(sortColumn(alias, s.Sort))
+		b.WriteString(browseSortColumn(alias, typ, s.Sort))
 		b.WriteString(" ")
 		b.WriteString(dir)
 	}
@@ -471,9 +456,9 @@ func browseSecondaryOrder(alias string, specs []core.SortSpec) string {
 }
 
 func browseOrder(q core.BrowseQuery) string {
-	col := sortColumn("t", q.Sort)
+	col := browseSortColumn("t", q.Filter.Type, q.Sort)
 	if q.Sort == core.SortReleased {
-		return core.ReleaseDateOrderSQL(col, q.Desc) + browseSecondaryOrder("t", q.SecondarySorts)
+		return core.ReleaseDateOrderSQL(col, q.Desc) + browseSecondaryOrder("t", q.Filter.Type, q.SecondarySorts)
 	}
 	dir := "ASC"
 	if q.Desc {
@@ -483,7 +468,7 @@ func browseOrder(q core.BrowseQuery) string {
 	if q.Sort == "" && !q.Desc {
 		dir = "DESC"
 	}
-	return col + " " + dir + browseSecondaryOrder("t", q.SecondarySorts)
+	return col + " " + dir + browseSecondaryOrder("t", q.Filter.Type, q.SecondarySorts)
 }
 
 // CountBrowsable is the library size behind a view list. The (type, browsable,

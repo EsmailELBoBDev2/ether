@@ -128,14 +128,14 @@ func releaseRanges(columns []string, specs []core.SortSpec, after []any, keyColu
 func (c *Catalog) releaseKeys(ctx context.Context, alias, where string, args []any, typ core.MediaType, specs []core.SortSpec, after []any, key core.RatingKey, limit int) ([]browseSortRow, error) {
 	columns := make([]string, len(specs))
 	for i, spec := range specs {
-		columns[i] = sortColumn(alias, spec.Sort)
+		columns[i] = browseSortColumn(alias, typ, spec.Sort)
 	}
 	keyColumn := alias + ".key"
 	dateOrder := columns[0] + " ASC"
 	if specs[0].Desc {
 		dateOrder = columns[0] + " DESC"
 	}
-	ties := browseSecondaryOrder(alias, specs[1:]) + browseKeyOrder(alias, core.BrowseQuery{Sort: core.SortReleased, Desc: specs[0].Desc})
+	ties := browseSecondaryOrder(alias, typ, specs[1:]) + browseKeyOrder(alias, core.BrowseQuery{Sort: core.SortReleased, Desc: specs[0].Desc})
 	from := "catalog_titles " + alias + c.indexedBy("catalog_plex_shelf_order")
 	query := c.db.QueryContext
 	if store.DialectOf(c.db) == store.Postgres && len(specs) == 1 {

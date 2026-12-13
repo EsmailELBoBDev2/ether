@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"golang.org/x/text/language"
+
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/subtext"
 	"github.com/braedonsaunders/ether/internal/langtag"
@@ -107,17 +109,41 @@ func (s *Service) StoreUpload(title *core.Title, filename, format, language stri
 }
 
 func languageFromName(name string) string {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return ""
-	}
-	name = strings.ReplaceAll(name, "_", ".")
+	name = strings.TrimSpace(path.Base(strings.ReplaceAll(name, "\\", "/")))
 	name = strings.TrimSuffix(name, path.Ext(name))
 	parts := strings.Split(name, ".")
 	for i := len(parts) - 1; i >= 0; i-- {
-		if n := langtag.Normalize(parts[i]); n != "" {
-			return n
+		tags := strings.Split(parts[i], "_")
+		for end := len(tags); end > 0; end-- {
+			if subtitleNameFlag(tags[end-1]) {
+				continue
+			}
+			// Keep underscore-separated script and region subtags attached
+			// to their language before trying each token on its own.
+			for start := max(0, end-3); start < end-1; start++ {
+				candidate := strings.Join(tags[start:end], "-")
+				parsed, ok := langtag.ParseBCP47(candidate)
+				if !ok || (parsed.Script == "" && parsed.Region == "") {
+					continue
+				}
+				if _, err := language.Parse(candidate); err == nil {
+					if lang := langtag.Normalize(candidate); lang != "" {
+						return lang
+					}
+				}
+			}
+			if lang := langtag.Normalize(tags[end-1]); lang != "" {
+				return lang
+			}
 		}
 	}
 	return ""
+}
+
+func subtitleNameFlag(token string) bool {
+	switch strings.ToLower(token) {
+	case "sdh", "cc", "hi", "forced", "foreign", "hearing-impaired", "closed-captions":
+		return true
+	}
+	return false
 }

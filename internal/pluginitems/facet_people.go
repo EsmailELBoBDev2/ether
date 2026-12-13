@@ -382,7 +382,7 @@ func (s *Service) FacetPeople(ctx context.Context, q FacetPeopleQuery) (FacetPeo
 				 WHERE `+where.String()+`
 				 GROUP BY f.v_int
 				 ORDER BY `+orderBy+`
-				 LIMIT ? OFFSET ?`, append(append([]any(nil), playArgs...), qArgs...))
+				 LIMIT ? OFFSET ?`, append(append([]any(nil), playArgs...), qArgs...)...)
 			if err != nil {
 				return FacetPeoplePage{}, err
 			}

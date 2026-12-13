@@ -20,7 +20,8 @@ func (s *Server) previewSource(ctx context.Context, ps *frontend.PlaySession, re
 }
 
 func (s *Server) canAdvertisePreview(ctx context.Context, pr *Request, info frontend.MediaInfo, ps *frontend.PlaySession) bool {
-	return pr != nil && pr.User != nil && info.Duration > 0 && info.Duration <= frontend.TrickplayMaxDuration &&
+	_, eligible := frontend.DescribeTrickplay(info.Duration, frontend.TrickplayCoarseInterval, frontend.TrickplayDefaultWidth)
+	return pr != nil && pr.User != nil && eligible &&
 		(len(info.Streams) == 0 || info.Video() != nil) && s.previewSource(ctx, ps, false, nil)
 }
 

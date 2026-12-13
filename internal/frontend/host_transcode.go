@@ -31,6 +31,10 @@ func ParseBIF(data []byte) (*BIF, error) { return transcode.ParseBIF(data) }
 
 func MarshalBIF(frames []BIFFrame) ([]byte, error) { return transcode.MarshalBIF(frames) }
 
+func PaddedBIFIndex(count int, step time.Duration, recordBytes int) ([]byte, int64, error) {
+	return transcode.PaddedBIFIndex(count, step, recordBytes)
+}
+
 func ParseSegmentName(name string) (int, bool) { return transcode.ParseSegmentName(name) }
 
 func ImageSubtitleWindowFormat(codec string) string { return core.ImageSubtitleWindowFormat(codec) }

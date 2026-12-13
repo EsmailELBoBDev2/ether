@@ -163,7 +163,7 @@ func ClipTrickplayRange(duration, interval time.Duration, request TrickplayReque
 		return TrickplayRequest{}, false
 	}
 	if request.Coarse {
-		return request, true
+		return TrickplayRequest{Coarse: true}, true
 	}
 	if request.Start < 0 || request.Start >= duration || request.Slots <= 0 {
 		return TrickplayRequest{}, false

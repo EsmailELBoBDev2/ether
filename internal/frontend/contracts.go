@@ -1768,14 +1768,15 @@ type Event struct {
 // Width and Height are one thumbnail in pixels. Columns and Rows are the
 // grid inside each sheet. Interval is the time between thumbnails.
 type TrickplayOffer struct {
-	Width, Height int
-	Columns, Rows int
-	Count         int
-	Interval      time.Duration
-	Bandwidth     int
-	CoverageUntil time.Duration
-	Revision      uint64
-	Generating    bool
+	Width, Height  int
+	Columns, Rows  int
+	Count          int
+	Interval       time.Duration
+	Bandwidth      int
+	CoverageUntil  time.Duration
+	Revision       uint64
+	Generating     bool
+	SourceRevision string // internal identity of the offered playback source
 	// Failed suppresses a speculative pre-play offer for an active source.
 	// It is only set on an absent offer.
 	Failed bool
@@ -2045,7 +2046,8 @@ type SourceTrickplay interface {
 	SourceTrickplay(context.Context, *PlaySession, bool, *time.Duration) bool
 }
 
-// ItemTrickplayBIF serves a coarse index for the authorized playing item.
+// ItemTrickplayBIF serves the provider’s coarse index for the authorized playing
+// item, at the single width used to generate that index.
 type ItemTrickplayBIF interface {
 	ItemTrickplayBIF(context.Context, SessionAccess, RatingKey) ([]byte, error)
 	ItemTrickplayFrame(context.Context, SessionAccess, RatingKey, time.Duration) ([]byte, error)

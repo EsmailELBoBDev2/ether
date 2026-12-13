@@ -17,11 +17,11 @@ import (
 // that job, under the same background playback permit and read budgets.
 func (t *Thumbnails) generateSeekSheet(ctx context.Context, src core.TrickplaySource, toneMapped bool) {
 	start := src.Request.Start - src.Request.Start%t.interval
-	end := min(src.Info.Duration, start+time.Duration(min(src.Request.Slots, maxPreviewWindowSlots))*t.interval)
+	slots := src.Request.Slots
 	targets := make(chan time.Duration, maxPreviewWindowSlots)
 	t.mu.Lock()
 	entry := t.entries[src.ReleaseID]
-	for _, at := range seekSheetTargets(start, end, t.interval) {
+	for _, at := range seekSheetTargets(start, t.interval, slots) {
 		if len(entry.frames[at]) == 0 && entry.sheetFailures[at] < maxSheetFailures {
 			targets <- at
 		}
@@ -84,16 +84,15 @@ func (t *Thumbnails) generateSeekSheet(ctx context.Context, src core.TrickplaySo
 		})
 	}
 	workers.Wait()
-	t.log.Debug("seek sheet extraction finished", "key", src.ReleaseID, "start", start, "end", end, "frames", published.Load(), "err", ctx.Err())
+	t.log.Debug("seek sheet extraction finished", "key", src.ReleaseID, "start", start, "slots", slots, "frames", published.Load(), "err", ctx.Err())
 }
 
 // Spread the first four seeks across the sheet. A slow source can hit the
 // extraction deadline after one batch, so each quarter needs an early image.
-func seekSheetTargets(start, end, interval time.Duration) []time.Duration {
-	if end <= start {
+func seekSheetTargets(start, interval time.Duration, count int) []time.Duration {
+	if count <= 0 {
 		return nil
 	}
-	count := 1 + int((end-start-1)/interval)
 	targets := make([]time.Duration, 0, count)
 	anchors := make([]bool, count)
 	for quarter := range min(4, count) {

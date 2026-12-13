@@ -770,15 +770,13 @@ func (t *Thumbnails) evictForBytesLocked(keep string, extra int64) bool {
 
 // intervalSlots is the frame grid for a duration: 0, interval, 2*interval…
 func intervalSlots(duration, interval time.Duration) []time.Duration {
-	if interval <= 0 {
+	count := core.TrickplayCellCount(duration, interval)
+	if count == 0 {
 		return nil
 	}
-	var out []time.Duration
-	for at := time.Duration(0); at < duration; at += interval {
-		out = append(out, at)
-	}
-	if duration > 0 && len(out) == 0 {
-		out = append(out, 0)
+	out := make([]time.Duration, count)
+	for i := range out {
+		out[i] = time.Duration(i) * interval
 	}
 	return out
 }

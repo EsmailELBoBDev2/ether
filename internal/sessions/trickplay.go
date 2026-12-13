@@ -129,7 +129,7 @@ func (b *Broker) trickplayBindingCurrent(s *brokerSession, ps *core.PlaySession)
 	return true
 }
 
-func (b *Broker) trickplayReady(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, req *core.TrickplayRequest) (string, core.MediaInfo, time.Duration, int, error) {
+func (b *Broker) trickplayReady(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, req *core.TrickplayRequest, expectedRelease ...string) (string, core.MediaInfo, time.Duration, int, error) {
 	if b == nil || b.deps.Trickplay == nil || item == 0 || a.Viewer == nil || b.deps.Playback == nil {
 		return "", core.MediaInfo{}, 0, 0, core.ErrNotFound
 	}
@@ -171,7 +171,7 @@ func (b *Broker) trickplayReady(ctx context.Context, a frontend.SessionAccess, i
 		bestInfo = ps.Info
 		bestRelease = core.TrickplayCacheKey(ps)
 	}
-	if best == nil {
+	if best == nil || len(expectedRelease) > 0 && bestRelease != expectedRelease[0] {
 		return "", core.MediaInfo{}, 0, 0, core.ErrNotFound
 	}
 	interval, width := trickplayShape(b.deps.Trickplay)
@@ -412,9 +412,9 @@ func (b *Broker) sheetTrickplayRequest(width, index int, findroid bool) *core.Tr
 	if findroid {
 		columns, rows = frontend.FindroidTrickplayColumns, frontend.FindroidTrickplayRows
 	}
-	grid := core.NewTrickplayGrid(core.TrickplayCellCount(core.TrickplayMaxDuration, interval), columns, rows)
+	grid := core.NewTrickplayGrid(core.TrickplayMaxCells, columns, rows)
 	start, slots := grid.Window(index)
-	if slots == 0 {
+	if slots == 0 || time.Duration(start) > (core.TrickplayMaxDuration-1)/interval {
 		return nil
 	}
 	return &core.TrickplayRequest{Start: time.Duration(start) * interval, Slots: slots, EarlyFrame: findroid}
@@ -452,6 +452,7 @@ func (b *Broker) TrickplayOffer(ctx context.Context, a frontend.SessionAccess, i
 		return frontend.TrickplayOffer{}, false
 	}
 	offer, ok := b.buildTrickplayOffer(release, info, interval, width)
+	offer.SourceRevision = release
 	if a.Protocol == "jellyfin" && strings.EqualFold(a.Device.Client, "Findroid") {
 		offer = frontend.FindroidSheetOffer(offer)
 	}
@@ -468,7 +469,7 @@ func (b *Broker) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, i
 	}
 	if findroid {
 		if ins, ok := b.deps.Trickplay.(core.TrickplayInspector); ok {
-			return b.findroidSheet(ctx, a, item, release, info, index, interval, width, request, ins)
+			return b.findroidSheet(ctx, a, item, release, info, index, interval, width, ins)
 		}
 	}
 	res, err := b.composeTrickplaySheet(release, info, interval, width, 0, index, nil)
@@ -480,7 +481,7 @@ func (b *Broker) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, i
 
 // Findroid 1.2 fetches sheets in order and publishes its bitmap list only
 // after the last request. A missing sheet shifts the rest of that list.
-func (b *Broker) findroidSheet(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, release string, info core.MediaInfo, index int, interval time.Duration, width int, request *core.TrickplayRequest, ins core.TrickplayInspector) ([]byte, error) {
+func (b *Broker) findroidSheet(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, release string, info core.MediaInfo, index int, interval time.Duration, width int, ins core.TrickplayInspector) ([]byte, error) {
 	count := core.TrickplayCellCount(info.Duration, interval)
 	offer := frontend.FindroidSheetOffer(frontend.TrickplayOffer{Width: width})
 	grid := core.NewTrickplayGrid(count, offer.Columns, offer.Rows)
@@ -493,7 +494,7 @@ func (b *Broker) findroidSheet(ctx context.Context, a frontend.SessionAccess, it
 	if (!ok || !snapshot.Drawn) && !snapshot.State.Generating && ctx.Err() == nil && !b.trickplayFailed(release, &window) {
 		// Findroid prefetches each bitmap once. Retry a completed empty
 		// extraction here before asking the client to retry the HTTP request.
-		current, _, _, _, err := b.trickplayReady(ctx, a, item, request)
+		current, _, _, _, err := b.trickplayReady(ctx, a, item, &window, release)
 		if err != nil || current != release {
 			return nil, core.ErrNotFound
 		}

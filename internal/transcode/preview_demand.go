@@ -102,19 +102,24 @@ func takePreviewWindow(pending []core.TrickplaySource, interval time.Duration) (
 }
 
 func (t *Thumbnails) previewSlots(duration time.Duration, req core.TrickplayRequest) []time.Duration {
-	var slots []time.Duration
+	req, ok := core.BoundTrickplayRequest(duration, t.interval, req)
+	if !ok {
+		return nil
+	}
 	if req.Coarse {
 		return intervalSlots(duration, core.TrickplayCoarseInterval)
 	}
-	start := max(0, req.Start)
-	start -= start % t.interval
+	start := req.Start - req.Start%t.interval
+	last := start + time.Duration(req.Slots-1)*t.interval
+	end := last + min(t.interval, duration-last)
 	// Publish one frame per coarse bucket first so a sheet can render
 	// while its fine cells fill in.
-	end := min(duration, start+time.Duration(min(req.Slots, maxPreviewWindowSlots))*t.interval)
+	var slots []time.Duration
 	for at := start - start%core.TrickplayCoarseInterval; at < end; at += core.TrickplayCoarseInterval {
 		slots = append(slots, at)
 	}
-	for at := start; at < end; at += t.interval {
+	for slot := range req.Slots {
+		at := start + time.Duration(slot)*t.interval
 		if at%core.TrickplayCoarseInterval != 0 {
 			slots = append(slots, at)
 		}

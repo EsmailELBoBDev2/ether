@@ -2626,9 +2626,11 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	entry.localOnly = entry.localOnly || frontend.LocalPlayback(ctx)
 	s.transcodes.put(entry)
 
-	dec := frontend.HLSDecision(entry.decision, p.opts.DirectPlay, func() frontend.Decision {
+	dec := frontend.OutputDecision(entry.decision, func() frontend.Decision {
 		opts := entry.opts
+		opts.Protocol = frontend.ProtocolHLS
 		opts.DirectPlay = false
+		opts.DirectStream = opts.DirectStream || p.opts.DirectPlay
 		if androidImageSubtitle(startPR, ps.Info, opts) {
 			opts.BurnSubtitles = true
 		}
@@ -2637,34 +2639,6 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 			caps.NoVideoTranscode = true
 		}
 		return s.transcoder().Decide(ps.Info, caps, opts)
-	}, func(dec frontend.Decision) frontend.Decision {
-		// A client may request HLS after accepting an MDE direct-play
-		// decision (notably stable HTTP/debrid files). HLSDecision's legacy
-		// fallback is MPEG-TS, which cannot carry the selected text track.
-		// Use the negotiated Matroska/Android target even on this late handoff.
-		caps := entry.caps
-		if s.cfg().Transcode.VideoTranscodingOff() {
-			caps.NoVideoTranscode = true
-		}
-		if plexAndroidClient(startPR) || slices.Contains(caps.HLSContainers, frontend.ContainerMatroska) {
-			dec.Container = frontend.HLSContainer(caps, dec.VideoCodec, dec.AudioCodec)
-			if androidImageSubtitle(startPR, ps.Info, entry.opts) {
-				opts := entry.opts
-				opts.Protocol = frontend.ProtocolHLS
-				opts.DirectPlay, opts.BurnSubtitles = false, true
-				return s.transcoder().Decide(ps.Info, caps, opts)
-			}
-		}
-		videoOK := !(ps.Info.Video() != nil && caps.EffectiveAlwaysEncodeVideo()) && (dec.VideoCodec == "" || frontend.HLSVideoCopyOK(caps, dec.VideoCodec))
-		audioOK := dec.AudioCodec == "" || frontend.SegmentedAudioCopyOK(caps, dec.AudioCodec)
-		if !videoOK || !audioOK {
-			opts := entry.opts
-			opts.Protocol = frontend.ProtocolHLS
-			opts.DirectPlay = false
-			opts.DirectStream = videoOK
-			return s.transcoder().Decide(ps.Info, caps, opts)
-		}
-		return dec
 	})
 	if existing, ok := s.plexHLSSession(p.sessionID); ok && existing != nil {
 		if entry.started && !entry.requested.restartEncoder && entry.offset == p.offset {

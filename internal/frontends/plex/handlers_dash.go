@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -149,24 +148,17 @@ func (s *Server) handleStartDASH(w http.ResponseWriter, r *http.Request) {
 	entry.localOnly = entry.localOnly || frontend.LocalPlayback(ctx)
 	s.transcodes.put(entry)
 
-	dec := entry.decision
-	if dec.Kind == frontend.DecisionDirectPlay {
-		// The client asked for DASH anyway: remux unless the app override
-		// requires video encoding or the DASH target rejects the stream.
+	dec := frontend.OutputDecision(entry.decision, func() frontend.Decision {
+		opts := entry.opts
+		opts.Protocol = frontend.ProtocolDASH
+		opts.DirectPlay = false
+		opts.DirectStream = opts.DirectStream || p.opts.DirectPlay
 		caps := entry.caps
 		if s.cfg().Transcode.VideoTranscodingOff() {
 			caps.NoVideoTranscode = true
 		}
-		dec.Kind, dec.VideoCopy, dec.AudioCopy = frontend.DecisionRemux, true, true
-		videoOK := !(ps.Info.Video() != nil && caps.EffectiveAlwaysEncodeVideo()) && (dec.VideoCodec == "" || frontend.SegmentedVideoCopyOK(caps, dec.VideoCodec))
-		audioOK := len(caps.TranscodeAudioCodecs) == 0 || dec.AudioCodec == "" || slices.Contains(caps.TranscodeAudioCodecs, dec.AudioCodec)
-		if !videoOK || !audioOK {
-			opts := entry.opts
-			opts.DirectPlay = false
-			opts.DirectStream = videoOK
-			dec = s.transcoder().Decide(ps.Info, caps, opts)
-		}
-	}
+		return s.transcoder().Decide(ps.Info, caps, opts)
+	})
 	if existing, ok := s.plexHLSSession(p.sessionID); ok && existing != nil {
 		// The MPD spans the whole title whatever the offset, so a repeated
 		// start for the same decision keeps the session (and its finished

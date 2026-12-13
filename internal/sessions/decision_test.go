@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
@@ -42,54 +43,22 @@ func TestDecisionRemuxOverride(t *testing.T) {
 	}
 }
 
-func TestHLSDecisionReconsidersClientRejection(t *testing.T) {
+func TestHLSDecisionReconsidersOriginalFile(t *testing.T) {
 	called := false
-	got := HLSDecision(core.Decision{Kind: core.DecisionDirectPlay}, false, func() core.Decision { called = true; return core.Decision{Kind: core.DecisionTranscode} }, nil)
-	if !called || got.Kind != core.DecisionTranscode || got.Container != "mpegts" {
+	target := core.Decision{Kind: core.DecisionTranscode, VideoCopy: true, AudioCodec: "aac", Container: "fmp4"}
+	got := frontend.OutputDecision(core.Decision{Kind: core.DecisionDirectPlay}, func() core.Decision {
+		called = true
+		return target
+	})
+	if !called || got.Kind != target.Kind || got.Container != target.Container || got.AudioCodec != target.AudioCodec {
 		t.Fatalf("decision %+v, reconsider=%v", got, called)
 	}
-	got = HLSDecision(core.Decision{Kind: core.DecisionDirectPlay}, true, func() core.Decision { t.Fatal("unexpected reconsider"); return core.Decision{} }, nil)
-	if got.Kind != core.DecisionRemux || !got.VideoCopy || !got.AudioCopy || got.Container != "mpegts" {
+	got = frontend.OutputDecision(target, func() core.Decision {
+		t.Fatal("unexpected reconsider")
+		return core.Decision{}
+	})
+	if got.Kind != target.Kind || got.Container != target.Container {
 		t.Fatalf("decision %+v", got)
-	}
-}
-
-func TestHLSDecisionForcedTargetBranch(t *testing.T) {
-	for _, tc := range []struct {
-		name                       string
-		initial                    core.DecisionKind
-		allowDirect                bool
-		reconsidered               core.DecisionKind
-		wantReconsider, wantForced bool
-	}{
-		{"accepted direct still needs segmented output", core.DecisionDirectPlay, true, core.DecisionDirectPlay, false, true},
-		{"rejected direct becomes transcode", core.DecisionDirectPlay, false, core.DecisionTranscode, true, false},
-		{"rejected direct remains direct", core.DecisionDirectPlay, false, core.DecisionDirectPlay, true, true},
-		{"existing remux", core.DecisionRemux, true, core.DecisionRemux, false, false},
-		{"existing transcode", core.DecisionTranscode, false, core.DecisionTranscode, false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			reconsidered, forced := false, false
-			got := HLSDecision(core.Decision{Kind: tc.initial, AudioCodec: "eac3"}, tc.allowDirect, func() core.Decision {
-				reconsidered = true
-				return core.Decision{Kind: tc.reconsidered, AudioCodec: "eac3"}
-			}, func(dec core.Decision) core.Decision {
-				forced = true
-				if dec.Kind != core.DecisionRemux || !dec.VideoCopy || !dec.AudioCopy || dec.Container != "mpegts" {
-					t.Fatalf("output target ran before forced-remux facts: %+v", dec)
-				}
-				return core.Decision{Kind: core.DecisionTranscode, VideoCopy: true, AudioCodec: "aac"}
-			})
-			if reconsidered != tc.wantReconsider || forced != tc.wantForced {
-				t.Fatalf("reconsider=%v forced=%v", reconsidered, forced)
-			}
-			if got.Container != "mpegts" {
-				t.Fatalf("missing post-reconsider container default: %+v", got)
-			}
-			if forced && (got.AudioCodec != "aac" || got.AudioCopy || !got.VideoCopy) {
-				t.Fatalf("target decision overwritten: %+v", got)
-			}
-		})
 	}
 }
 
@@ -201,8 +170,12 @@ func TestAndroidDVDirectPlaySurvivesOptionalRemux(t *testing.T) {
 		{"other platform unchanged", "tvOS", 8, true, false, true, core.DecisionRemux},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ps := &core.PlaySession{RequiresRemux: tc.required, Resolution: &core.Resolution{Release: core.Release{ID: "usenet:dv"}}, Info: core.MediaInfo{Container: "mkv", Streams: []core.StreamInfo{{Type: "video", Codec: "hevc", DolbyVision: true, DolbyVisionProfile: tc.profile}}}}
-			r := DecisionRequest{Session: ps, PreferRemux: true, Caps: core.ClientCaps{Platform: tc.platform, Device: "SHIELD Android TV", DolbyVision: tc.dv}, Options: core.DecideOptions{DirectPlay: tc.allow, DirectStream: true}}
+			compatibilityID := 1
+			if tc.profile == 7 {
+				compatibilityID = 6
+			}
+			ps := &core.PlaySession{RequiresRemux: tc.required, Resolution: &core.Resolution{Release: core.Release{ID: "usenet:dv"}}, Info: core.MediaInfo{Container: "mkv", Streams: []core.StreamInfo{{Type: "video", Codec: "hevc", DolbyVision: true, DolbyVisionProfile: tc.profile, DolbyVisionCompatibilityID: compatibilityID, ColorTransfer: "smpte2084"}}}}
+			r := DecisionRequest{Session: ps, PreferRemux: true, Caps: core.ClientCaps{Platform: tc.platform, Device: "SHIELD Android TV", HDR10: true, DolbyVision: tc.dv}, Options: core.DecideOptions{DirectPlay: tc.allow, DirectStream: true}}
 			transcoder := policyDecisionTranscoder{}
 			got, err := Decide(nil, transcoder, r)
 			if err != nil || got.Kind != tc.want {

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -141,7 +143,7 @@ func tokenizeSearchQuery(raw string) []string {
 			cur.Reset()
 		}
 	}
-	for _, r := range strings.ToLower(raw) {
+	for _, r := range strings.ToLower(norm.NFC.String(raw)) {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			cur.WriteRune(r)
 		} else {
@@ -169,6 +171,7 @@ func escapeLike(raw string) string {
 }
 
 func searchTitleTierArgs(rawQuery string) (exactTitle, exactSort, prefixTitle, prefixSort string) {
+	rawQuery = norm.NFC.String(rawQuery)
 	exactTitle = strings.ToLower(strings.TrimSpace(rawQuery))
 	exactSort = SortTitle(rawQuery)
 	if exactSort == "" {

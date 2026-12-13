@@ -60,7 +60,7 @@ func TestPrepareLocalFileRejectsForgedReleaseAndChecksViewer(t *testing.T) {
 	if err != nil || len(files) != 1 {
 		t.Fatalf("files = %+v, %v", files, err)
 	}
-	guid := localmedia.GUIDFor(files[0].ID)
+	guid := files[0].ReleaseGUID()
 	validID := localmedia.ReleaseIDFor(guid)
 
 	// Forged release ID or non-direct protocol must fail with ErrNotAvailable.
@@ -335,7 +335,11 @@ func TestExpandLocalAllowedLibrariesCatalogueVsPresented(t *testing.T) {
 		}
 		out := make(map[string]core.Release, len(stored))
 		for _, f := range stored {
-			guid := localmedia.GUIDFor(f.ID)
+			f, err := svc.GetFile(ctx, f.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			guid := f.ReleaseGUID()
 			out[f.RelPath] = core.Release{
 				ID: localmedia.ReleaseIDFor(guid), GUID: guid, Name: f.RelPath, Protocol: "direct", Size: f.Size,
 			}

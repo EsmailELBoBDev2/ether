@@ -28,7 +28,7 @@ func (a *App) pruneArtworkCache(ctx context.Context) (int64, error) {
 		}
 		fileID, idErr := strconv.ParseInt(id, 10, 64)
 		_, stampErr := strconv.ParseInt(stamp, 10, 64)
-		return idErr == nil && fileID > 0 && stampErr == nil
+		return idErr == nil && fileID > 0 && (stampErr == nil || renderedKey(stamp))
 	}
 
 	var count int64

@@ -186,6 +186,12 @@ func (f SearcherFunc) Search(ctx context.Context, query string, year int, kind s
 
 // Options carries the callbacks and per-file facts Identify needs.
 type Options struct {
+	// RefreshMatch decides whether to resolve title evidence after collecting
+	// companions. Nil resolves every item, as in a folder preview.
+	RefreshMatch func(rel, evidence, arrEvidence string) bool
+	// OnMatchError allows scans to store companions and retry title resolution.
+	// A nil callback preserves Identify's usual error behavior.
+	OnMatchError func(rel string, err error)
 	// Arr maps a normalised relpath to its Arr-asserted identity.
 	Arr map[string]ArrInfo
 	// ReadNFO returns the text of an .nfo entry by relpath.
@@ -223,15 +229,18 @@ const (
 
 // Proposal is the identification of one video, disc, or stacked set.
 type Proposal struct {
-	RelPath     string
-	Kind        string // KindMovie, KindEpisode, KindExtra, KindPersonal
-	Title       string // parsed title (show title for episodes)
-	Year        int
-	Candidates  []Candidate // best first, at most 3
-	Confidence  float64     // 0..1
-	NeedsLook   bool
-	Source      string // "arr", "tag", "nfo", "parse+search", "none"
-	ArrEvidence string
+	RelPath        string
+	Kind           string // KindMovie, KindEpisode, KindExtra, KindPersonal
+	Title          string // parsed title (show title for episodes)
+	Year           int
+	Candidates     []Candidate // best first, at most 3
+	Confidence     float64     // 0..1
+	NeedsLook      bool
+	Source         string // "arr", "tag", "nfo", "parse+search", "none"
+	ArrEvidence    string
+	MatchEvidence  string
+	CompanionsOnly bool
+	RetryMatch     bool
 
 	Season   int // -1 when not an episode or unknown
 	Episodes []int

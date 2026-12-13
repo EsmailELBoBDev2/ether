@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/localmedia/scan"
 )
 
 var (
@@ -159,9 +160,13 @@ type Proposal struct {
 	PersonalPath []string // folder chain kept for personal items
 	// NeedsLook forces Needs a look even at a high Confidence (a tie
 	// the identifier could not break with evidence).
-	NeedsLook       bool
-	runtimeReviewed bool
-	arrEvidence     string
+	NeedsLook                            bool
+	runtimeReviewed                      bool
+	arrEvidence                          string
+	matchEvidence                        string
+	retryMatch                           bool
+	companionsOnly                       bool
+	scannedID, scannedMtime, scannedSize int64
 }
 
 // Scanner runs roots. It mirrors internal/localmedia/scan.Scanner's
@@ -200,6 +205,7 @@ const (
 
 // Root is one owner folder under a Local folders library.
 type Root struct {
+	generation         int64
 	ID                 int64          `json:"id"`
 	LibraryID          core.LibraryID `json:"libraryId"`
 	Path               string         `json:"path"` // as entered by the owner
@@ -299,17 +305,23 @@ type NeedsLookItem struct {
 
 // PersonalItem is an unmatched file browsed by its folder chain.
 type PersonalItem struct {
-	FileID         int64          `json:"fileId"`
-	RootID         int64          `json:"rootId"`
-	LibraryID      core.LibraryID `json:"libraryId"`
-	ParentFolderID int64          `json:"parentFolderId,omitempty"`
-	ParentPath     string         `json:"parentPath,omitempty"`
-	RelPath        string         `json:"relPath"`
-	FolderChain    []string       `json:"folderChain"`
-	Title          string         `json:"title"`
-	Size           int64          `json:"size"`
-	ModTime        time.Time      `json:"modTime,omitempty"`
-	Duration       time.Duration  `json:"duration,omitempty"`
+	FileID         int64            `json:"fileId"`
+	RootID         int64            `json:"rootId"`
+	LibraryID      core.LibraryID   `json:"libraryId"`
+	ParentFolderID int64            `json:"parentFolderId,omitempty"`
+	ParentPath     string           `json:"parentPath,omitempty"`
+	RelPath        string           `json:"relPath"`
+	FolderChain    []string         `json:"folderChain"`
+	Title          string           `json:"title"`
+	Size           int64            `json:"size"`
+	ModTime        time.Time        `json:"modTime,omitempty"`
+	Duration       time.Duration    `json:"duration,omitempty"`
+	Version        scan.FileVersion `json:"-"`
+}
+
+// Version returns the scanner's evidence for this stored file.
+func (f File) Version() scan.FileVersion {
+	return scan.FileVersion{Size: f.Size, ModTime: f.ModTime, Key: scan.FileKey(f.Key)}
 }
 
 // PersonalFolder is one virtual folder node in a library's personal-items tree.

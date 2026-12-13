@@ -24,7 +24,7 @@ import (
 //	Runner --scan.Scanner--> filesystem (watch on local disks, poll else)
 //	Runner --identify + localTMDBSearch--> TMDB search + season data
 //	Runner --ArrForRoot--> stored Arr snapshots, via the path mapping
-//	Runner --Materialize--> catalog.Get by TMDB key (title, show, season)
+//	Runner --MaterializeCommitted--> catalogue records by TMDB key (title, show, season)
 //
 // Playback reads the store through localMediaService (see
 // extend_sources.go); scanning pauses behind playback through the
@@ -52,7 +52,7 @@ func (a *App) localRunner() *localmedia.Runner {
 		ResolveEpisodeCoordinates: a.resolveLocalEpisodeCoordinates,
 		ArrForRoot:                a.localArrForRoot,
 		ResolveNFO:                a.resolveLocalNFO,
-		Materialize:               a.materializeLocalTitles,
+		MaterializeCommitted:      a.materializeCommittedLocalTitles,
 		Gate:                      &localPlaybackGate{app: a},
 		ProbeFile:                 a.probeLocalFile,
 		ExpectedRuntime:           search.ExpectedRuntime,
@@ -115,38 +115,47 @@ func (a *App) startLocalFiles(ctx context.Context) {
 	r.Close()
 }
 
-// materializeLocalTitles fetches and stores newly matched titles by
-// TMDB id, the way Arr sync resolves keys: a movie by its movie key,
-// a show by its show key, and every season the files carry by its
-// season key, which stores that season's episodes too. Without this,
-// a title the catalogue has never seen stays invisible to browse,
-// which joins the stored titles table. Errors are the scan job's to
-// log, never the client's to see.
 func (a *App) materializeLocalTitles(ctx context.Context, titles []localmedia.MatchedTitle) {
+	a.materializeCommittedLocalTitles(ctx, titles)
+}
+
+// A show with local episodes needs both the show and the assigned season
+// in the mirror before the scan can acknowledge the match.
+func (a *App) materializeCommittedLocalTitles(ctx context.Context, titles []localmedia.MatchedTitle) []localmedia.MatchedTitle {
 	if a.catalog == nil {
-		return
+		return nil
 	}
-	seen := map[core.RatingKey]bool{}
-	get := func(key core.RatingKey) {
-		if key == 0 || seen[key] || ctx.Err() != nil {
-			return
+	results := map[core.RatingKey]bool{}
+	ensure := func(key core.RatingKey) bool {
+		if ok, seen := results[key]; seen {
+			return ok
 		}
-		seen[key] = true
-		if _, err := a.catalog.Get(ctx, key); err != nil && a.log != nil {
+		if key == 0 || ctx.Err() != nil {
+			return false
+		}
+		err := a.catalog.EnsureLocalMatchStored(ctx, key)
+		results[key] = err == nil
+		if err != nil && a.log != nil {
 			a.log.DebugContext(ctx, "local title could not be added to the catalogue yet", "key", key, "err", err)
 		}
+		return err == nil
 	}
+	var done []localmedia.MatchedTitle
 	for _, t := range titles {
 		switch t.Kind {
 		case "movie":
-			get(core.MovieKey(t.TMDB))
+			if ensure(core.MovieKey(t.TMDB)) {
+				done = append(done, t)
+			}
 		case "episode":
-			get(core.ShowKey(t.TMDB))
-			if t.Season >= 0 {
-				get(core.SeasonKey(t.TMDB, t.Season))
+			showOK := ensure(core.ShowKey(t.TMDB))
+			seasonOK := t.Season < 0 || ensure(core.SeasonKey(t.TMDB, t.Season))
+			if showOK && seasonOK {
+				done = append(done, t)
 			}
 		}
 	}
+	return done
 }
 
 // Keep one show's reverse lookup in the scan scope. Layouts are read on
@@ -361,13 +370,9 @@ func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[st
 // localPlaybackGate pauses scanning on a device while a local file
 // from that device is playing. A session counts when its resolved
 // release is a native local file whose root sits on the device the
-// scanner asked about. File-to-device answers are cached: a file's
-// device never changes under a live root.
+// scanner asked about.
 type localPlaybackGate struct {
 	app *App
-
-	mu      sync.Mutex
-	devices map[int64]string // local file id -> scanner device id
 }
 
 func (g *localPlaybackGate) Busy(device string) bool {
@@ -394,30 +399,5 @@ func (g *localPlaybackGate) Busy(device string) bool {
 }
 
 func (g *localPlaybackGate) deviceOf(svc *localmedia.Service, fileID int64) string {
-	g.mu.Lock()
-	if dev, ok := g.devices[fileID]; ok {
-		g.mu.Unlock()
-		return dev
-	}
-	g.mu.Unlock()
-
-	ctx := context.Background()
-	f, err := svc.GetFile(ctx, fileID)
-	if err != nil {
-		return ""
-	}
-	root, err := svc.GetRoot(ctx, f.RootID)
-	if err != nil || root.DeviceID == "" {
-		return ""
-	}
-	g.mu.Lock()
-	if g.devices == nil {
-		g.devices = map[int64]string{}
-	}
-	if len(g.devices) >= 1024 {
-		g.devices = map[int64]string{}
-	}
-	g.devices[fileID] = root.DeviceID
-	g.mu.Unlock()
-	return root.DeviceID
+	return svc.PlaybackDevice(context.Background(), fileID)
 }

@@ -12,12 +12,13 @@ import (
 // it looks for the handful of tags that carry identity and ignores the
 // rest of the document entirely (and never expands XML entities).
 type nfoData struct {
-	IDs     IDs
-	Root    string // "movie", "tvshow", "episodedetails", "" (URL-only or unknown)
-	Season  int    // -1 when absent
-	Episode int    // -1 when absent
-	Aired   string // YYYY-MM-DD
-	HasIDs  bool
+	IDs      IDs
+	Root     string // "movie", "tvshow", "episodedetails", "" (URL-only or unknown)
+	Season   int    // -1 when absent
+	Episode  int    // -1 when absent
+	Aired    string // YYYY-MM-DD
+	HasIDs   bool
+	Revision string
 }
 
 var (

@@ -24,10 +24,13 @@ const BatchSize = 500
 
 // Options configures the Service.
 type Options struct {
-	Logger *slog.Logger
-	Now    func() time.Time
-	// NodeID scopes mount and scan status when the database is shared.
+	// NodeID scopes mount bindings to this node in a shared database.
+	// A standalone database has no node scope.
 	NodeID string
+	// OnAvailabilityChanged fires when a root becomes available or unavailable.
+	OnAvailabilityChanged func(core.LibraryID)
+	Logger                *slog.Logger
+	Now                   func() time.Time
 	// Yield runs between write batches. Nil sleeps briefly.
 	Yield func(ctx context.Context) error
 	// BatchSize overrides the default 500 (tests).
@@ -46,8 +49,9 @@ type Options struct {
 
 // Service is the local-files store. db must already be migrated.
 type Service struct {
-	db                     *sql.DB
 	nodeID                 string
+	onAvailabilityChanged  func(core.LibraryID)
+	db                     *sql.DB
 	log                    *slog.Logger
 	now                    func() time.Time
 	yield                  func(ctx context.Context) error
@@ -62,6 +66,7 @@ type Service struct {
 	// recounts at the next apply.
 	countMu           sync.Mutex
 	appliedSinceCount map[int64]int64
+	rootLocks         sync.Map // root ID -> *sync.Mutex, shared by scans and path edits
 }
 
 func New(db *sql.DB, o Options) (*Service, error) {
@@ -93,6 +98,7 @@ func New(db *sql.DB, o Options) (*Service, error) {
 	return &Service{
 		db:                     db,
 		nodeID:                 o.NodeID,
+		onAvailabilityChanged:  o.OnAvailabilityChanged,
 		log:                    o.Logger.With("component", "localmedia"),
 		now:                    o.Now,
 		yield:                  o.Yield,
@@ -220,7 +226,7 @@ const rootCols = `r.id, r.library_id, r.path,
 	r.device_id, COALESCE(nr.network, r.network), ` + RootOnlineSQL + `,
 	COALESCE(nr.offline_reason, r.offline_reason), COALESCE(nr.dir_times_unreliable, r.dir_times_unreliable),
 	COALESCE(nr.last_scan_started, r.last_scan_started), COALESCE(nr.last_scan_finished, r.last_scan_finished),
-	r.file_count, r.needs_look_count, r.unreadable_count, r.created_at, r.updated_at`
+	r.file_count, r.needs_look_count, r.unreadable_count, r.created_at, r.updated_at, r.binding_generation`
 
 func scanRoot(row interface{ Scan(...any) error }) (Root, error) {
 	var r Root
@@ -228,7 +234,7 @@ func scanRoot(row interface{ Scan(...any) error }) (Root, error) {
 	var started, finished, created, updated int64
 	var libID int64
 	err := row.Scan(&r.ID, &libID, &r.Path, &r.DeviceID, &network, &online, &r.OfflineReason,
-		&dirUnrel, &started, &finished, &r.FileCount, &r.NeedsLookCount, &r.UnreadableCount, &created, &updated)
+		&dirUnrel, &started, &finished, &r.FileCount, &r.NeedsLookCount, &r.UnreadableCount, &created, &updated, &r.generation)
 	if err != nil {
 		return Root{}, err
 	}
@@ -296,6 +302,16 @@ func (s *Service) CreateRoot(ctx context.Context, libraryID core.LibraryID, root
 	return s.GetRoot(ctx, id)
 }
 
+// PlaybackDevice reads the current root binding through the file and root primary keys.
+func (s *Service) PlaybackDevice(ctx context.Context, fileID int64) string {
+	var device string
+	if err := s.db.QueryRowContext(ctx, `SELECT r.device_id FROM local_files f
+		JOIN local_roots r ON r.id=f.root_id WHERE f.id=?`, fileID).Scan(&device); err != nil {
+		return ""
+	}
+	return device
+}
+
 func (s *Service) GetRoot(ctx context.Context, id int64) (Root, error) {
 	r, err := scanRoot(s.db.QueryRowContext(ctx, `SELECT `+rootCols+` FROM local_roots r`+RootNodeJoinSQL+` WHERE r.id=?`, s.nodeID, id))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -329,10 +345,13 @@ func (s *Service) ListRoots(ctx context.Context, libraryID core.LibraryID) ([]Ro
 	return out, rows.Err()
 }
 
-// UpdateRootPath changes the folder a root points at. Files keep their
-// rows; the next scan reconciles them. Changing the folder clears the old
-// device identity and marks any prior scan interrupted so the next scan
-// establishes the new mount before confirming removals.
+func (s *Service) rootLock(id int64) *sync.Mutex {
+	lock, _ := s.rootLocks.LoadOrStore(id, &sync.Mutex{})
+	return lock.(*sync.Mutex)
+}
+
+// UpdateRootPath leaves the existing file rows for reconciliation, but hides
+// them until the scanner actually observes them under the new folder.
 func (s *Service) UpdateRootPath(ctx context.Context, id int64, rootPath string) error {
 	clean, err := validateFolderPath(rootPath)
 	if err != nil {
@@ -343,20 +362,62 @@ func (s *Service) UpdateRootPath(ctx context.Context, id int64, rootPath string)
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, `UPDATE local_roots
+	var libraryID core.LibraryID
+	err = tx.QueryRowContext(ctx, `UPDATE local_roots
 		SET path=?,
-			device_id=CASE WHEN path<>? THEN '' ELSE device_id END,
-			dir_times_unreliable=CASE WHEN path<>? THEN 0 ELSE dir_times_unreliable END,
-			scan_interrupted=CASE WHEN path<>? THEN 1 ELSE scan_interrupted END,
+			device_id='', dir_times_unreliable=0, scan_interrupted=1,
+            online=0, offline_reason='', binding_pending=1, last_scan_finished=0,
+            binding_generation=binding_generation+1,
 			updated_at=?
-		WHERE id=?`, clean, clean, clean, clean, s.now().Unix(), id)
+		WHERE id=? AND path<>? RETURNING library_id`, clean, s.now().Unix(), id, clean).Scan(&libraryID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRowContext(ctx, `SELECT id FROM local_roots WHERE id=?`, id).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+	if _, err := tx.ExecContext(ctx, `DELETE FROM local_node_roots WHERE root_id=?`, id); err != nil {
+		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM local_node_roots WHERE root_id=? AND path<>?`, id, clean); err != nil {
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.notifyAvailabilityChanged(libraryID)
+	s.notifyMembershipChanged(libraryID)
+	return nil
+}
+
+// prepareRootBinding runs only as part of a scan. It makes old rows and
+// fingerprints ineligible before the scanner can bring the new folder online.
+func (s *Service) prepareRootBinding(ctx context.Context, root Root) error {
+	var pending int
+	if err := s.db.QueryRowContext(ctx, `SELECT binding_pending FROM local_roots WHERE id=?`, root.ID).Scan(&pending); err != nil || pending == 0 {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := s.now().Unix()
+	res, err := tx.ExecContext(ctx, `UPDATE local_roots SET binding_pending=0,
+		last_scan_started=?, scan_interrupted=0 WHERE id=? AND binding_generation=? AND binding_pending=1`,
+		now, root.ID, root.generation)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE local_files SET missing_since=?, strikes=1
+		WHERE root_id=? AND missing_since=0`, now, root.ID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM local_dirs WHERE root_id=?`, root.ID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -423,35 +484,102 @@ func (s *Service) ApplyRootStatus(ctx context.Context, st RootStatus) error {
 	if err != nil {
 		return fmt.Errorf("%w: bad root id %q", ErrInvalid, st.RootID)
 	}
+	root, err := s.GetRoot(ctx, id)
+	if err != nil {
+		return err
+	}
+	_, err = s.applyRootStatus(ctx, root, st, false, 0)
+	return err
+}
+
+func (s *Service) notifyAvailabilityChanged(id core.LibraryID) {
+	if s.onAvailabilityChanged != nil {
+		s.onAvailabilityChanged(id)
+	}
+}
+
+// applyRootStatus starts a new epoch on the first validated online report.
+// Subsequent reports are fenced by both the binding and the current epoch.
+func (s *Service) applyRootStatus(ctx context.Context, root Root, st RootStatus, start bool, epoch int64) (int64, error) {
 	if s.nodeID != "" {
-		root, err := s.GetRoot(ctx, id)
-		if err != nil {
-			return err
-		}
-		return s.applyNodeRootStatus(ctx, id, root.Path, st, false)
+		return s.applyNodeRootStatus(ctx, root, st, start, epoch)
 	}
 	now := s.now().Unix()
-	var res sql.Result
-	if !st.Online {
-		res, err = s.db.ExecContext(ctx, `UPDATE local_roots
-			SET online=0, offline_reason=?, scan_interrupted=1, updated_at=?
-			WHERE id=?`,
-			st.Reason, now, id)
-	} else {
-		res, err = s.db.ExecContext(ctx, `UPDATE local_roots
-			SET online=1, offline_reason='',
-				device_id=CASE WHEN ?<>'' THEN ? ELSE device_id END,
-				network=?,
-				dir_times_unreliable=CASE WHEN ?<>0 THEN 1 ELSE dir_times_unreliable END,
-				updated_at=?
-			WHERE id=?`,
-			st.Device, st.Device, b2i(st.Network), b2i(st.DirTimesUnreliable), now, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
 	}
+	defer tx.Rollback()
+	// Lock the binding before reading its previous online state (also on PostgreSQL).
+	res, err := tx.ExecContext(ctx, `UPDATE local_roots SET updated_at=?
+		WHERE id=? AND binding_generation=? AND binding_pending=0 AND (?=0 OR scan_epoch=?)`,
+		now, root.ID, root.generation, epoch, epoch)
+	if err != nil {
+		return 0, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return 0, ErrRootOffline
+	}
+	var online int
+	if err := tx.QueryRowContext(ctx, `SELECT online FROM local_roots WHERE id=?`, root.ID).Scan(&online); err != nil {
+		return 0, err
+	}
+	if !st.Online {
+		_, err = tx.ExecContext(ctx, `UPDATE local_roots SET online=0, offline_reason=?, scan_interrupted=1
+			WHERE id=?`, st.Reason, root.ID)
+	} else {
+		res, err = tx.ExecContext(ctx, `UPDATE local_roots SET online=1, offline_reason='',
+			device_id=CASE WHEN ?<>'' THEN ? ELSE device_id END,
+			network=?, dir_times_unreliable=CASE WHEN ?<>0 THEN 1 ELSE dir_times_unreliable END,
+			last_scan_started=CASE WHEN ?<>0 THEN ? ELSE last_scan_started END,
+			scan_interrupted=CASE WHEN ?<>0 THEN 0 ELSE scan_interrupted END,
+			scan_epoch=scan_epoch+?
+			WHERE id=? AND (?=0 OR scan_interrupted=0 OR ?<>0)`,
+			st.Device, st.Device, b2i(st.Network), b2i(st.DirTimesUnreliable),
+			b2i(start), now, b2i(start), b2i(start), root.ID, epoch, b2i(start))
+		if err == nil {
+			if n, _ := res.RowsAffected(); n == 0 {
+				return 0, ErrRootOffline
+			}
+		}
+		if start && err == nil {
+			err = tx.QueryRowContext(ctx, `SELECT scan_epoch FROM local_roots WHERE id=?`, root.ID).Scan(&epoch)
+		}
+	}
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if (online != 0) != st.Online {
+		s.notifyAvailabilityChanged(root.LibraryID)
+	}
+	return epoch, nil
+}
+
+func (s *Service) fenceScan(ctx context.Context, tx *sql.Tx, rootID int64) error {
+	run, _ := ctx.Value(scanEpochKey{}).(*scanRunState)
+	if run == nil {
+		return nil
+	}
+	query := `UPDATE local_roots SET scan_epoch=scan_epoch
+        WHERE id=? AND binding_generation=? AND scan_epoch=? AND online<>0 AND scan_interrupted=0`
+	args := []any{rootID, run.binding.generation, run.epoch}
+	if s.nodeID != "" {
+		query = `UPDATE local_roots SET scan_epoch=scan_epoch
+            WHERE id=? AND binding_generation=? AND EXISTS (
+                SELECT 1 FROM local_node_roots nr WHERE nr.root_id=local_roots.id
+                AND nr.path=local_roots.path AND nr.scan_epoch=? AND nr.node_id=?
+                AND nr.online<>0 AND nr.scan_interrupted=0)`
+		args = append(args, s.nodeID)
+	}
+	res, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+		return ErrRootOffline
 	}
 	return nil
 }
@@ -489,10 +617,10 @@ func (s *Service) markScanFinished(ctx context.Context, rootID int64, pending ma
 	var err error
 	if s.nodeID != "" {
 		_, err = s.db.ExecContext(ctx, `UPDATE local_node_roots SET last_scan_finished=?
-			WHERE root_id=? AND node_id=? AND online<>0 AND scan_interrupted=0`, now, rootID, s.nodeID)
+			WHERE root_id=? AND node_id=? AND online<>0 AND scan_interrupted=0 AND (?=0 OR scan_epoch=?)`, now, rootID, s.nodeID, scanEpoch(ctx), scanEpoch(ctx))
 	} else {
 		_, err = s.db.ExecContext(ctx, `UPDATE local_roots SET last_scan_finished=?, updated_at=?
-			WHERE id=? AND online<>0 AND scan_interrupted=0`, now, now, rootID)
+			WHERE id=? AND online<>0 AND scan_interrupted=0 AND (?=0 OR scan_epoch=?)`, now, now, rootID, scanEpoch(ctx), scanEpoch(ctx))
 	}
 	if err != nil {
 		return err
@@ -581,6 +709,9 @@ func (s *Service) UpsertDirs(ctx context.Context, rootID int64, dirs []DirFinger
 			return err
 		}
 		defer func() { _ = tx.Rollback() }()
+		if err := s.fenceScan(ctx, tx, rootID); err != nil {
+			return err
+		}
 		for _, d := range dirs[lo:hi] {
 			rel, err := normalizeDirPrefix(d.RelPath)
 			if err != nil {

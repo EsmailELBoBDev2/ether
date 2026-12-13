@@ -1312,6 +1312,10 @@ type MediaInfo struct {
 	Keyframes       []KeyframePoint     `json:"-"`
 	KeyframesSource KeyframeIndexSource `json:"-"`
 	CopyTimeline    *CopyTimeline       `json:",omitempty"`
+
+	// UnmappedEpisodeTimeline marks whole-file timing for a combined episode
+	// source with no known mapping to episode-relative marker times.
+	UnmappedEpisodeTimeline bool `json:"unmappedEpisodeTimeline,omitempty"`
 }
 
 // HasPlayableMedia reports whether probed facts describe something a client

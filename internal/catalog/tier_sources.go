@@ -270,7 +270,8 @@ var tierUntouchedTables = []string{
 	"arr_download_categories", "arr_download_connections", "arr_download_jobs", "arr_download_streams", "arr_webhooks", "arr_local_roots",
 	// Local candidates are rebuildable suggestions. The other local tables
 	// here record paths, file details, personal labels or scan bookkeeping.
-	"local_candidates", "local_dirs", "local_file_episodes", "local_file_parts", "local_import_state", "local_node_roots",
+	"local_candidates", "local_dirs", "local_file_episodes", "local_file_parts", "local_import_state",
+	"local_node_roots", // Physical mount observations and scan epochs are node-local.
 	"local_personal", "local_personal_counts", "local_personal_entries", "local_personal_folders",
 	"local_personal_rank_counts", "local_personal_rank_favorite", "local_personal_rank_rows", "local_personal_rank_watch", "local_personal_scan_rank_guard", "local_personal_search", "local_personal_search_fts", "local_personal_search_fts_", "local_roots", "local_seq", "local_sidecars", "local_sidecar_ids",
 	// Expiring audio fallback verdicts are rebuilt on playback.

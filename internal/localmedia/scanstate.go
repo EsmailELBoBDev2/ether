@@ -238,6 +238,9 @@ func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix st
 			return err
 		}
 		defer func() { _ = tx.Rollback() }()
+		if err := s.fenceScan(ctx, tx, rootID); err != nil {
+			return err
+		}
 		var txOnline, txInterrupted int
 		var txStarted int64
 		if err := tx.QueryRowContext(ctx, `SELECT `+scanStatusCols+`

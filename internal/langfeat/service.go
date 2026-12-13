@@ -340,7 +340,7 @@ func (s *Service) lookupOverview(title *core.Title, lang string) (overviewSource
 	}
 	if (text.Summary == "" || lang == langtag.Normalize(title.SummaryLanguage)) &&
 		(text.Tagline == "" || lang == langtag.Normalize(title.TaglineLanguage)) {
-		return overviewSource{}, overviewDoc{}, false, errors.New("that description is already in this language")
+		return overviewSource{}, overviewDoc{}, false, errors.New("that title is already in this language")
 	}
 	if s.o.Dir == "" {
 		return overviewSource{}, overviewDoc{}, false, errors.New("translation cache unavailable")
@@ -355,6 +355,8 @@ func (s *Service) lookupOverview(title *core.Title, lang string) (overviewSource
 	return src, doc, hit, nil
 }
 
+var errOverviewReply = errors.New("language model did not return a translation")
+
 func (s *Service) writeOverview(ctx context.Context, src overviewSource) (overviewDoc, error) {
 	in, _ := json.Marshal(src.text)
 	system := "You translate catalogue descriptions. Reply with JSON {\"overview\":\"\",\"tagline\":\"\"} only. Do not add facts. Keep people's names. If a field is empty, return it empty."
@@ -363,7 +365,7 @@ func (s *Service) writeOverview(ctx context.Context, src overviewSource) (overvi
 	for range 2 {
 		raw, err := s.o.Translate(ctx, system, user)
 		if err != nil {
-			return overviewDoc{}, errors.New("could not translate the description")
+			return overviewDoc{}, errOverviewReply
 		}
 		var parsed struct {
 			Overview string `json:"overview"`
@@ -385,12 +387,12 @@ func (s *Service) writeOverview(ctx context.Context, src overviewSource) (overvi
 		}
 		if src.complete(doc) {
 			if err := writeJSON(src.path, doc, 0o755, 0o644); err != nil {
-				return overviewDoc{}, errors.New("could not save the description translation")
+				return overviewDoc{}, errors.New("translation cache unavailable")
 			}
 			return doc, nil
 		}
 	}
-	return overviewDoc{}, errors.New("the language model did not translate the full description")
+	return overviewDoc{}, errOverviewReply
 }
 
 func (src overviewSource) complete(doc overviewDoc) bool {

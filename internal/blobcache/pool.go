@@ -200,15 +200,9 @@ func (n *Namespace) reloadIndex(keepDirty bool) error {
 		}
 		// Read the same generation whose identity we cache, even if the
 		// pathname is replaced while the read is in progress.
-		b, err := io.ReadAll(f)
+		d, err = decodeIndex(f)
 		if err != nil {
 			return err
-		}
-		if err = json.Unmarshal(b, &d); err != nil {
-			return err
-		}
-		if !d.supportedVersion() {
-			return fmt.Errorf("unrecognized media cache index version %d", d.Version)
 		}
 	}
 	var used int64
@@ -244,18 +238,11 @@ func (n *Namespace) recoverPublication() error {
 	if err != nil {
 		return err
 	}
-	// The failed writer may still have an uncommitted in-memory entry.
-	n.mu.Lock()
-	n.indexInfo = nil
-	n.mu.Unlock()
-	if err := n.refreshIndex(); err != nil {
-		return err
-	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.blobs[h] == nil {
 		if n.isOpenLocked(h) {
-			return nil
+			return ErrFileInUse
 		}
 		if err = os.Remove(n.blobPath(h)); err != nil && !os.IsNotExist(err) {
 			return err
@@ -743,37 +730,7 @@ func (n *Namespace) SetOwnerQuota(q Quota) error {
 	return nil
 }
 
-// AddAliases attaches unclaimed legacy keys to a verified entry during migration.
-func (n *Namespace) AddAliases(ref Ref, keys []string, displayName ...string) error {
-	h, e := ref.Hash()
-	if e != nil {
-		return e
-	}
-	u, e := n.cache.guard(context.Background())
-	if e != nil {
-		return e
-	}
-	defer u()
-	n.mu.Lock()
-	entry := n.blobs[h]
-	if entry == nil {
-		n.mu.Unlock()
-		return ErrNotFound
-	}
-	if len(displayName) > 0 && displayName[0] != "" && (entry.Name == "" || entry.Name == ".") {
-		entry.Name = displayName[0]
-		n.dirty = true
-	}
-	for _, k := range keys {
-		if n.keys[k] == "" {
-			n.bindAliasLocked(k, entry)
-		}
-	}
-	n.mu.Unlock()
-	return n.saveIndex()
-}
-
-func (n *Namespace) putUnified(ctx context.Context, key string, r io.Reader, size int64, expected, mime string, retained bool, verify func(Stat) error) (Ref, error) {
+func (n *Namespace) putUnified(ctx context.Context, key string, r io.Reader, size int64, expected, mime string, retained bool, verify func(Stat) error, imported *blobEntry) (Ref, error) {
 	var id [16]byte
 	rand.Read(id[:])
 	p, err := n.OpenPartial(ctx, fmt.Sprintf("put-%x", id))
@@ -810,7 +767,7 @@ func (n *Namespace) putUnified(ctx context.Context, key string, r io.Reader, siz
 			return "", err
 		}
 	}
-	result, err := p.commit(ctx, key, mime, &stat, retained)
+	result, err := p.commit(ctx, key, mime, &stat, retained, imported)
 	if err == nil && n.cache.debugOn(ctx) {
 		n.cache.logger.Debug("blobcache: put", "namespace_hash", blobKeyHash(n.key), "ref", result.Ref, "size", p.size, "key_hash", blobKeyHash(key), "unified", true)
 	}

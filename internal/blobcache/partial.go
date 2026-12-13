@@ -341,6 +341,9 @@ type Partial struct {
 // reopened at its persisted byte offset; otherwise a fresh 0-byte partial is
 // prepared. Callers must always call Close.
 func (n *Namespace) OpenPartial(ctx context.Context, key string) (*Partial, error) {
+	if n.unavailable != nil {
+		return nil, n.unavailable
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -946,9 +949,9 @@ func (p *Partial) Discard() error {
 // into the readable blob cache under key, removes the partial metadata, sweeps
 // if over quota, and returns its blob reference and digests.
 func (p *Partial) Commit(ctx context.Context, key string) (CommitResult, error) {
-	return p.commit(ctx, key, "", nil, false)
+	return p.commit(ctx, key, "", nil, false, nil)
 }
-func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, retained bool) (CommitResult, error) {
+func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, retained bool, imported *blobEntry) (CommitResult, error) {
 	if err := ctx.Err(); err != nil {
 		return CommitResult{}, err
 	}
@@ -1036,74 +1039,21 @@ func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, 
 	if err := os.MkdirAll(filepath.Dir(finalPath), 0o755); err != nil {
 		return CommitResult{}, fmt.Errorf("blobcache: mkdir shard: %w", err)
 	}
-	p.n.mu.Lock()
-	indexed := p.n.blobs[digest] != nil
-	p.n.mu.Unlock()
-	marker := filepath.Join(p.n.dir, ".publishing")
-	if p.n.cache.options.Unified && !indexed {
-		if err := atomicfile.Write(marker, []byte("blob:"+digest), 0600); err != nil {
+	if p.n.cache.options.Unified && !p.n.cache.options.Shared {
+		if err := p.n.recoverPublication(); err != nil {
 			return CommitResult{}, err
 		}
 	}
-	p.n.mu.Lock()
-	err = p.n.publishBlobLocked(dataPath, digest, hashed)
-	p.n.mu.Unlock()
+	overNamespace, err := p.publish(ctx, key, mime, dataPath, stat, retained, imported)
 	if err != nil {
-		return CommitResult{}, fmt.Errorf("blobcache: publish partial: %w", err)
-	}
-	if p.n.cache.options.Unified && !indexed {
-		if err := atomicfile.SyncDir(filepath.Dir(finalPath)); err != nil {
-			return CommitResult{}, err
-		}
+		return CommitResult{}, err
 	}
 	_ = os.Remove(p.n.partialMetaPath(p.id))
-
-	nowNs := p.n.cache.now().UnixNano()
-	p.n.mu.Lock()
-	p.n.updatePartialLocked(p.id, 0, 0)
-	p.n.setPartialReservationLocked(p.id, 0)
-	e, exists := p.n.blobs[digest]
-	if !exists {
-		e = &blobEntry{
-			Hash:      digest,
-			Size:      hashed,
-			Name:      filepath.Base(key),
-			CreatedAt: nowNs,
-			LastOpen:  nowNs,
-		}
-		p.n.blobs[digest] = e
-		p.n.used += hashed
-	} else {
-		if e.Size != hashed {
-			p.n.used += hashed - e.Size
-			e.Size = hashed
-		}
-		e.CreatedAt = nowNs
-		e.LastOpen = nowNs
-		if e.Name == "" && key != "" {
-			e.Name = filepath.Base(key)
-		}
-	}
-	p.n.bindAliasLocked(key, e)
-	if mime != "" {
-		e.MIME = mime
-	}
-	e.Retained = e.Retained || retained
-	p.n.dirty = true
-	overNamespace := p.n.used+p.n.partialUsed+p.n.partialReserved > p.n.quota.EffectiveMaxBytes()
-	p.n.mu.Unlock()
 	p.reserved = 0
-
 	if overNamespace {
 		p.n.sweep(0, digest)
 	}
 	p.n.cache.enforceGlobalLimitProtected(0, p.n, digest)
-	if err := p.n.saveIndex(); err != nil {
-		return CommitResult{}, err
-	}
-	if p.n.cache.options.Unified && !indexed {
-		_ = os.Remove(marker)
-	}
 	if p.lease != nil {
 		_ = os.Remove(filepath.Join(p.n.partialsDir(), p.id+".claim"))
 	}
@@ -1116,6 +1066,98 @@ func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, 
 		MD5:   stat.MD5,
 		SHA1:  stat.SHA1,
 	}, nil
+}
+
+// publish makes one index replacement the commit point. Readers and index
+// flushes cannot observe the tentative entry or its alias.
+func (p *Partial) publish(ctx context.Context, key, mime, staged string, stat Stat, retained bool, imported *blobEntry) (bool, error) {
+	n, hash, size := p.n, stat.SHA256, stat.Size
+	n.saveMu.Lock()
+	defer n.saveMu.Unlock()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	entry := n.blobs[hash]
+	path := n.blobPath(hash)
+	marker := ""
+	if n.cache.options.Unified && entry == nil {
+		marker = filepath.Join(n.dir, ".publishing")
+		if err := atomicfile.Write(marker, []byte("blob:"+hash), 0600); err != nil {
+			return false, err
+		}
+	}
+	reused, err := n.publishBlobLocked(ctx, staged, hash, size)
+	if err != nil {
+		if marker != "" {
+			_ = os.Remove(marker)
+		}
+		return false, fmt.Errorf("blobcache: publish partial: %w", err)
+	}
+	rollbackBody := func() error {
+		if !reused {
+			if entry != nil {
+				// The repaired bytes still belong to the committed digest.
+				return os.Link(path, staged)
+			}
+			if err := os.Rename(path, staged); err != nil {
+				return err // Leave the marker for recovery.
+			}
+		}
+		if marker != "" {
+			if err := atomicfile.SyncDir(filepath.Dir(path)); err != nil {
+				return err
+			}
+			_ = os.Remove(marker)
+		}
+		return nil
+	}
+	if n.cache.options.Unified && !reused {
+		if err := atomicfile.SyncDir(filepath.Dir(path)); err != nil {
+			return false, errors.Join(err, rollbackBody())
+		}
+	}
+
+	previousKey, wasDirty, used := n.keys[key], n.dirty, n.used
+	dest := entry
+	var prior blobEntry
+	now := n.cache.now().UnixNano()
+	if dest == nil {
+		dest = &blobEntry{Hash: hash, Name: filepath.Base(key)}
+		n.blobs[hash] = dest
+	} else {
+		prior = *dest
+	}
+	n.used += size - dest.Size
+	dest.Size = size
+	dest.setPublicationLifetime(now, entry != nil, imported)
+	if dest.Name == "" && key != "" {
+		dest.Name = filepath.Base(key)
+	}
+	if mime != "" {
+		dest.MIME = mime
+	}
+	dest.Retained = dest.Retained || retained
+	n.bindAliasLocked(key, dest)
+	n.dirty = true
+	if err := n.saveIndexLocked(); err != nil {
+		n.restoreAliasLocked(key, previousKey)
+		if entry == nil {
+			delete(n.blobs, hash)
+		} else {
+			*entry = prior
+		}
+		n.used, n.dirty = used, wasDirty
+		return false, errors.Join(err, rollbackBody())
+	}
+	if reused {
+		_ = os.Remove(staged)
+	}
+	if marker != "" {
+		_ = os.Remove(marker)
+	}
+	n.updatePartialLocked(p.id, 0, 0)
+	n.setPartialReservationLocked(p.id, 0)
+	return n.used+n.partialUsed+n.partialReserved > n.quota.EffectiveMaxBytes(), nil
 }
 
 // Close flushes metadata for any surviving partial bytes, closes the file

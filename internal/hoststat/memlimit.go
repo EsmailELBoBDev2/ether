@@ -23,8 +23,8 @@ const (
 	containerMinReserve = 1 << 30
 	// ramFloor keeps a tiny machine from GC-thrashing: the soft limit
 	// only paces collection, so a floor above half of a very small
-	// RAM is safe and avoids pathological collection when the live
-	// heap alone approaches it.
+	// RAM avoids pathological collection when the live heap alone
+	// approaches it. The physical bound still applies.
 	ramFloor = 1 << 30
 	// ramReserve is left for the OS and everything else on the box.
 	ramReserve = 1 << 30
@@ -67,7 +67,7 @@ func memoryLimit(goMemLimitEnv string, cgroupLimit, physicalRAM uint64, cgroupSo
 		if limit < ramFloor {
 			limit = ramFloor
 		}
-		return int64(limit), LimitSourceRAM
+		return int64(min(limit, physicalRAM)), LimitSourceRAM
 	}
 	return 0, LimitSourceNone
 }

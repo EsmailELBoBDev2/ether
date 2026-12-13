@@ -61,7 +61,7 @@ func (s *Service) History(ctx context.Context, c Connection, protocol string, fi
 		args = append(args, filter.IDs[0])
 	default:
 		set := `SELECT value FROM json_each(?)`
-		if store.IsPostgres(s.DB) {
+		if store.DialectOf(s.DB) == store.Postgres {
 			set = `SELECT jsonb_array_elements_text(CAST(? AS jsonb))`
 		}
 		ids, err := json.Marshal(filter.IDs)

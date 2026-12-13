@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/namematch"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -589,12 +590,9 @@ func (c *Catalog) LibraryFacetPeople(ctx context.Context, q core.CatalogFacetPeo
 	orderByCount := strings.EqualFold(strings.TrimSpace(q.Order), "count")
 
 	rawQuery := strings.TrimSpace(q.Query)
-	var tokens []string
-	if rawQuery != "" {
-		tokens = personQueryTokens([]string{rawQuery})
-		if len(tokens) == 0 {
-			return core.CatalogFacetPeoplePage{Items: []core.CatalogFacetPerson{}}, nil
-		}
+	terms := namematch.Parse(rawQuery)
+	if rawQuery != "" && len(terms.Split) == 0 {
+		return core.CatalogFacetPeoplePage{Items: []core.CatalogFacetPerson{}}, nil
 	}
 
 	where, args, err := c.browseWhere(q.Filter)
@@ -605,8 +603,8 @@ func (c *Catalog) LibraryFacetPeople(ctx context.Context, q core.CatalogFacetPeo
 	var out []core.CatalogFacetPerson
 	more := false
 
-	if len(tokens) > 0 {
-		out, more, err = c.libraryFacetPeopleSearch(ctx, facet, tokens, orderByCount, offset, limit, where, args)
+	if len(terms.Split) > 0 {
+		out, more, err = c.libraryFacetPeopleSearch(ctx, facet, terms, orderByCount, offset, limit, where, args)
 		if err != nil {
 			return core.CatalogFacetPeoplePage{}, err
 		}
@@ -653,7 +651,7 @@ func (c *Catalog) libraryHasAtMostTitles(ctx context.Context, where string, args
 func (c *Catalog) libraryFacetPeopleSearch(
 	ctx context.Context,
 	kind string,
-	tokens []string,
+	terms namematch.Terms,
 	orderByCount bool,
 	offset, limit int,
 	where string,
@@ -663,7 +661,7 @@ func (c *Catalog) libraryFacetPeopleSearch(
 	var nameArgs []any
 	if store.DialectOf(c.db) == store.Postgres {
 		var conds []string
-		for _, tok := range tokens {
+		for _, tok := range terms.Split {
 			if utf8.RuneCountInString(tok) < 3 {
 				conds = append(conds, `(catalog_fold_person_name(p.name) COLLATE "C") LIKE ? ESCAPE '\'`)
 				nameArgs = append(nameArgs, escapeLike(tok)+"%")
@@ -672,14 +670,15 @@ func (c *Catalog) libraryFacetPeopleSearch(
 				nameArgs = append(nameArgs, "%"+escapeLike(tok)+"%")
 			}
 		}
-		nameCond = `p.credits > 0 AND ` + strings.Join(conds, " AND ")
+		// Retain the facet's PostgreSQL infix matches alongside the shared
+		// token and joined-prefix forms.
+		expr := personPrefixExpression(terms, "'", ":*", " & ", " | ")
+		nameCond = `p.credits > 0 AND ((` + strings.Join(conds, " AND ") + `) OR ` + postgresPersonLexemes + ` @@ CAST(? AS tsquery))`
+		nameArgs = append(nameArgs, expr)
 	} else {
-		parts := make([]string, len(tokens))
-		for i, tok := range tokens {
-			parts[i] = `"` + tok + `"*`
-		}
+		expr := personPrefixExpression(terms, `"`, "*", " ", " OR ")
 		nameCond = `p.credits > 0 AND p.person_tmdb IN (SELECT rowid FROM catalog_person_names_fts WHERE catalog_person_names_fts MATCH ?)`
-		nameArgs = append(nameArgs, strings.Join(parts, " "))
+		nameArgs = append(nameArgs, expr)
 	}
 
 	orderClause := `LOWER(p.name) ASC, p.name ASC, p.person_tmdb ASC`

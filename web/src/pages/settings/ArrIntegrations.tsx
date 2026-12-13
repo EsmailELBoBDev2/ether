@@ -1,5 +1,5 @@
 import { Badge, Button, Input, Select, Switch, toast } from "@braedonsaunders/appkit-ui";
-import { Plus } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
@@ -20,6 +20,10 @@ interface DownloadClientSettings {
   completedPath: string;
   remotePath: string;
 }
+interface MountPair {
+  arrPath: string;
+  etherPath: string;
+}
 interface Connection {
   id: string;
   kind: ArrKind;
@@ -30,8 +34,7 @@ interface Connection {
   webhookBaseUrl?: string;
   arrPath?: string;
   etherPath?: string;
-  arrMountPath?: string;
-  etherMountPath?: string;
+  mountPairs?: MountPair[];
   folderError?: string;
   rootFolder?: string;
   qualityProfileId?: number;
@@ -68,7 +71,7 @@ type ArrDraft = Omit<
   | "downloadClient"
   | "managedBy"
   | "defaultCompletedFolder"
-> & { downloadClient: DownloadClientSettings };
+> & { downloadClient: DownloadClientSettings; mountPairs: MountPair[] };
 
 const endpoint = "/arr-integrations";
 const brands = { radarr: "Radarr", sonarr: "Sonarr" } as const;
@@ -246,8 +249,7 @@ function connectionDraft(kind: ArrKind, connection?: Connection): ArrDraft {
     webhookBaseUrl: connection?.webhookBaseUrl,
     arrPath: connection?.arrPath,
     etherPath: connection?.etherPath,
-    arrMountPath: connection?.arrMountPath,
-    etherMountPath: connection?.etherMountPath,
+    mountPairs: connection?.mountPairs ?? [],
     rootFolder: connection?.rootFolder,
     qualityProfileId: connection?.qualityProfileId,
     tagIds: connection?.tagIds,
@@ -548,6 +550,12 @@ function ArrPathFields({
 }) {
   const fieldId = useId();
   const webhookUrl = draft.webhookBaseUrl || publicUrl;
+  const updateMount = (index: number, field: keyof MountPair, value: string) =>
+    update({
+      mountPairs: draft.mountPairs.map((pair, i) =>
+        i === index ? { ...pair, [field]: value } : pair,
+      ),
+    });
   const webhookField = (
     <Field label={t("Ether URL for live updates")} htmlFor={`${fieldId}-webhook`}>
       <Input
@@ -580,29 +588,58 @@ function ArrPathFields({
           />
         </Field>
       </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field
-          label={t("Mount path in {app}", { app: brands[draft.kind] })}
-          htmlFor={`${fieldId}-arr-mount`}
+      {draft.mountPairs.map((pair, i) => (
+        <div key={i} className="flex items-end gap-2">
+          <div className="grid min-w-0 flex-1 gap-3 sm:grid-cols-2">
+            <Field
+              label={t("Mount path in {app}", { app: brands[draft.kind] })}
+              htmlFor={`${fieldId}-arr-mount-${i}`}
+            >
+              <Input
+                id={`${fieldId}-arr-mount-${i}`}
+                value={pair.arrPath}
+                disabled={disabled}
+                onChange={(e) => updateMount(i, "arrPath", e.target.value)}
+                placeholder="/mnt/zurg"
+              />
+            </Field>
+            <Field label={t("Mount path in Ether")} htmlFor={`${fieldId}-ether-mount-${i}`}>
+              <Input
+                id={`${fieldId}-ether-mount-${i}`}
+                value={pair.etherPath}
+                disabled={disabled}
+                onChange={(e) => updateMount(i, "etherPath", e.target.value)}
+                placeholder="/mnt/zurg"
+              />
+            </Field>
+          </div>
+          {readOnly ? null : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={t("Remove folder")}
+              disabled={disabled}
+              onClick={() => update({ mountPairs: draft.mountPairs.filter((_, j) => j !== i) })}
+            >
+              <Trash2 size={14} />
+            </Button>
+          )}
+        </div>
+      ))}
+      {readOnly ? null : (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={disabled}
+          onClick={() =>
+            update({ mountPairs: [...draft.mountPairs, { arrPath: "", etherPath: "" }] })
+          }
         >
-          <Input
-            id={`${fieldId}-arr-mount`}
-            value={draft.arrMountPath ?? ""}
-            disabled={disabled}
-            onChange={(e) => update({ arrMountPath: e.target.value })}
-            placeholder="/mnt/zurg"
-          />
-        </Field>
-        <Field label={t("Mount path in Ether")} htmlFor={`${fieldId}-ether-mount`}>
-          <Input
-            id={`${fieldId}-ether-mount`}
-            value={draft.etherMountPath ?? ""}
-            disabled={disabled}
-            onChange={(e) => update({ etherMountPath: e.target.value })}
-            placeholder="/mnt/zurg"
-          />
-        </Field>
-      </div>
+          <Plus size={14} /> {t("Add folder")}
+        </Button>
+      )}
       {draft.mode === "full" ? (
         webhookUrl ? (
           <ArrOverride

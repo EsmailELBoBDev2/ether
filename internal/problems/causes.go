@@ -100,24 +100,43 @@ func (s *Service) ObserveSuccessfulPlay(ctx context.Context, device Ref, viewer 
 	if s == nil || s.db == nil || viewer == nil || title == nil || picturedAt.IsZero() {
 		return
 	}
-	var candidates []Occurrence
 	s.mu.Lock()
 	for group, play := range s.playFailures {
 		if play.Type == TypePlaybackNeverStarted && play.Title != nil && play.Viewer != nil && play.Device != nil && play.Device.ID == device.ID &&
 			play.Title.Key == title.Key && play.Viewer.ID == viewer.ID && !play.At.After(picturedAt) {
 			delete(s.playFailures, group)
-			candidates = append(candidates, play)
 		}
 	}
 	s.mu.Unlock()
-	for _, play := range candidates {
-		row := s.db.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM problems WHERE type=? AND subject_id=? AND status=? ORDER BY last_seen DESC LIMIT 1`, play.Type, play.Subject.ID, StatusOpen)
-		r, err := scanRecord(row)
-		if err != nil || picturedAt.Before(r.LastSeen) || len(r.Affected.Devices) != 1 || len(r.Affected.Viewers) != 1 || len(r.Affected.Titles) != 1 {
-			continue
+
+	// A restarted service has no pending Plays, but persisted incidents still
+	// have a title scope. Look up only open incidents for this title.
+	rows, err := s.db.QueryContext(ctx, `SELECT p.id FROM problem_scopes ps JOIN problems p ON p.id=ps.problem_id
+		WHERE ps.scope=? AND p.type=? AND p.status=? AND p.last_seen<=?`,
+		titleScope(title.Key), TypePlaybackNeverStarted, StatusOpen, picturedAt.UnixMilli())
+	if err != nil {
+		return
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return
 		}
-		if r.Affected.Devices[0].ID == device.ID && r.Affected.Viewers[0].ID == viewer.ID && r.Affected.Titles[0].Key == title.Key {
-			s.recover(ctx, Recovery{r.Type, r.Subject.ID, "The same viewer started this title on the same device"}, picturedAt)
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil || rows.Err() != nil {
+		return
+	}
+	match := func(r *record) bool {
+		a := r.Affected
+		return len(a.Devices) == 1 && len(a.Viewers) == 1 && len(a.Titles) == 1 &&
+			a.Devices[0].ID == device.ID && a.Viewers[0].ID == viewer.ID && a.Titles[0].Key == title.Key
+	}
+	for _, id := range ids {
+		if err := s.setStatusAt(ctx, id, StatusResolved, "auto", KindRecovery, "The same viewer started this title on the same device", picturedAt, match); err != nil {
+			s.log.Debug("problems: playback recovery failed", "id", id, "err", err)
 		}
 	}
 }

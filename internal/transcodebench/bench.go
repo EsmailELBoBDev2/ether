@@ -177,11 +177,13 @@ type SessionResult struct {
 	ID           string       `json:"id"`
 	Success      bool         `json:"success"`
 	Error        string       `json:"error,omitempty"`
-	StartupMs    int64        `json:"startupMs"` // barrier release -> first segment served
-	WallMs       int64        `json:"wallMs"`    // barrier release -> last segment served
-	Segments     int          `json:"segments"`  // segments successfully served
-	MediaSec     float64      `json:"mediaSec"`  // delivered media seconds (capped at request)
-	Bytes        int64        `json:"bytes"`     // segment bytes (init counted separately)
+	StartupMs    int64        `json:"startupMs"`    // barrier release -> first segment served
+	WallMs       int64        `json:"wallMs"`       // barrier release -> last segment served
+	Segments     int          `json:"segments"`     // segments successfully served
+	MediaSec     float64      `json:"mediaSec"`     // delivered media seconds (capped at request)
+	DeliveredSec float64      `json:"deliveredSec"` // full duration of saved segments
+	SourceShort  bool         `json:"sourceShort,omitempty"`
+	Bytes        int64        `json:"bytes"` // segment bytes (init counted separately)
 	InitBytes    int64        `json:"initBytes,omitempty"`
 	PlaylistB    int          `json:"playlistBytes,omitempty"`
 	OutputPath   string       `json:"outputPath,omitempty"` // retained concatenated output, when kept
@@ -517,7 +519,6 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) (*Result, error) {
 		}
 	}
 
-	segCount := SegmentCount(cfg.Duration, cfg.SegmentDur)
 	results := make([]SessionResult, cfg.Concurrency)
 	var ready sync.WaitGroup
 	release := make(chan struct{})
@@ -527,7 +528,7 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) (*Result, error) {
 		ready.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			results[i] = runSession(ctx, mgr, cfg, *info, decision, inputURL, i, segCount, &ready, release)
+			results[i] = runSession(ctx, mgr, cfg, *info, decision, inputURL, i, &ready, release)
 		}(i)
 	}
 	res.Timing.SetupMs = time.Since(overallStart).Milliseconds()
@@ -636,7 +637,7 @@ func isExplicitHW(hw string) bool {
 // runSession starts one HLS session and consumes segments through the real
 // ServeSegment path. ready/release implement the simultaneous start.
 func runSession(ctx context.Context, mgr *transcode.Manager, cfg Config, info core.MediaInfo,
-	decision core.Decision, inputURL string, idx, segCount int,
+	decision core.Decision, inputURL string, idx int,
 	ready *sync.WaitGroup, release <-chan struct{}) (out SessionResult) {
 
 	id := fmt.Sprintf("bench-%d", idx)
@@ -710,108 +711,7 @@ func runSession(ctx context.Context, mgr *transcode.Manager, cfg Config, info co
 	}
 	defer closeRetained()
 
-	// Playlist through the real session (small; captured to parse EXTINF).
-	var segDurs []float64
-	{
-		rec := newCaptureWriter(1 << 20)
-		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/index.m3u8", nil)
-		sess.ServePlaylist(rec, req)
-		if rec.status != http.StatusOK {
-			return fail("ServePlaylist: HTTP %d", rec.status)
-		}
-		out.PlaylistB = int(rec.count)
-		segDurs = parsePlaylistDurations(rec.buf)
-		if cfg.OutputDir != "" {
-			if err := os.WriteFile(filepath.Join(cfg.OutputDir, id, "index.m3u8"), rec.buf, 0o644); err != nil {
-				return fail("write playlist: %v", err)
-			}
-		}
-	}
-	// Init segment (fMP4/Matroska); a 404 on MPEG-TS is expected.
-	{
-		var initFile *os.File
-		var sinks []io.Writer
-		sinks = append(sinks, retained)
-		if cfg.OutputDir != "" {
-			initFile, err = os.Create(filepath.Join(cfg.OutputDir, id, "init.bin"))
-			if err != nil {
-				return fail("create init file: %v", err)
-			}
-			sinks = append(sinks, initFile)
-		}
-		sw := newStreamWriter(sinks...)
-		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/init", nil)
-		sess.ServeSegment(sw, req, transcode.InitSegment)
-		if initFile != nil {
-			if cerr := initFile.Close(); cerr != nil && out.Error == "" {
-				return fail("close init file: %v", cerr)
-			}
-		}
-		if sw.status == http.StatusOK && sw.count > 0 {
-			if sw.err != nil {
-				return fail("write init segment: %v", sw.err)
-			}
-			out.InitBytes = sw.count
-		}
-	}
-
-	var firstAt time.Time
-	for n := 0; n < segCount; n++ {
-		if err := ctx.Err(); err != nil {
-			out.Error = "context: " + err.Error()
-			break
-		}
-		var segFile *os.File
-		sinks := []io.Writer{retained}
-		if cfg.OutputDir != "" {
-			ext2 := filepath.Ext(transcode.SegmentName(n, decision.Container))
-			segFile, err = os.Create(filepath.Join(cfg.OutputDir, id, fmt.Sprintf("seg-%05d%s", n, ext2)))
-			if err != nil {
-				out.Error = fmt.Sprintf("create segment file %d: %v", n, err)
-				break
-			}
-			sinks = append(sinks, segFile)
-		}
-		sw := newStreamWriter(sinks...)
-		req := httptest.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("/seg/%d", n), nil)
-		sess.ServeSegment(sw, req, n)
-		if segFile != nil {
-			if cerr := segFile.Close(); cerr != nil && sw.err == nil {
-				sw.err = cerr
-			}
-		}
-		if sw.status != http.StatusOK {
-			out.Error = fmt.Sprintf("ServeSegment %d: HTTP %d: %s", n, sw.status,
-				strings.TrimSpace(truncate(string(sw.snippet), 300)))
-			break
-		}
-		if sw.err != nil {
-			out.Error = fmt.Sprintf("write segment %d: %v", n, sw.err)
-			break
-		}
-		out.deliveryFinished = time.Now()
-		if firstAt.IsZero() {
-			firstAt = out.deliveryFinished
-			out.StartupMs = firstAt.Sub(start).Milliseconds()
-		}
-		out.Segments++
-		out.Bytes += sw.count
-		if cfg.Paced && n < segCount-1 {
-			delivered := deliveredSeconds(segDurs, out.Segments, cfg.SegmentDur.Seconds(), cfg.Duration.Seconds())
-			if wait := time.Duration(delivered*float64(time.Second)) - time.Since(start); wait > 0 {
-				select {
-				case <-ctx.Done():
-				case <-time.After(wait):
-				}
-			}
-		}
-	}
-	// Delivered media from actual playlist EXTINF durations (a shortened
-	// final segment counts for what it is), capped at the request.
-	out.MediaSec = deliveredSeconds(segDurs, out.Segments, cfg.SegmentDur.Seconds(), cfg.Duration.Seconds())
-	if out.Error == "" && out.Segments < segCount {
-		out.Error = fmt.Sprintf("served %d/%d segments", out.Segments, segCount)
-	}
+	consumeHLS(ctx, sess, cfg, retained, start, &out)
 	// Stop the encoder NOW, before verification: no encode may run while
 	// ffprobe checks the output, and CPU is measured over delivery only.
 	if cerr := sess.Close(); cerr != nil && out.Error == "" {

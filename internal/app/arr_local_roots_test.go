@@ -606,6 +606,63 @@ func TestHasAnyLocalEpisodeRespectsOnlineAndReadable(t *testing.T) {
 	}
 }
 
+func TestLocalArrScanPathsMatchFolderRel(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "tv")
+	sibling := filepath.Join(base, "tv2")
+	season := filepath.Join(root, "show", "season")
+	for _, dir := range []string{season, sibling} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"one.mkv", "two.mkv"} {
+			if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	rootAlias := filepath.Join(base, "library")
+	outer := filepath.Join(root, "outer")
+	inner := filepath.Join(root, "inner")
+	if err := os.Symlink(root, rootAlias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	link := func(target, path string) {
+		t.Helper()
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link(season, inner)
+	link(inner, outer)
+	link(sibling, filepath.Join(root, "escape"))
+	link(filepath.Join(sibling, "one.mkv"), filepath.Join(season, "file-link.mkv"))
+	paths := newLocalArrScanPaths(rootAlias)
+
+	check := func(paths *localArrScanPaths, path, want string, wantOK bool) {
+		t.Helper()
+		if old, ok := folderRel(rootAlias, path); old != want || ok != wantOK {
+			t.Fatalf("existing folderRel(%q) = (%q, %t), want (%q, %t)", path, old, ok, want, wantOK)
+		}
+		if got, ok := paths.relative(path); got != want || ok != wantOK {
+			t.Fatalf("scan relative(%q) = (%q, %t), want (%q, %t)", path, got, ok, want, wantOK)
+		}
+	}
+	check(paths, filepath.Join(outer, "one.mkv"), "show/season/one.mkv", true)
+	check(paths, filepath.Join(outer, "two.mkv"), "show/season/two.mkv", true)
+	check(paths, filepath.Join(outer, "file-link.mkv"), "", false)
+	check(paths, filepath.Join(outer, "missing.mkv"), "show/season/missing.mkv", true)
+	check(paths, filepath.Join(outer, "missing", "one.mkv"), "show/season/missing/one.mkv", true)
+	check(paths, filepath.Join(root, "escape", "one.mkv"), "", false)
+	check(paths, filepath.Join(sibling, "one.mkv"), "", false)
+
+	if err := os.Remove(inner); err != nil {
+		t.Fatal(err)
+	}
+	link(sibling, inner)
+	check(newLocalArrScanPaths(rootAlias), filepath.Join(outer, "one.mkv"), "", false)
+}
+
 func TestArrSymlinkRootIdentityAndWebhookEvents(t *testing.T) {
 	ctx := context.Background()
 	a := arrRootsTestApp(t)

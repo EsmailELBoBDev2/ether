@@ -905,16 +905,22 @@ func (a *App) rescanArrEventFolders(ctx context.Context, row config.ArrIntegrati
 // canonicalFolder resolves symlinks on p (or on its deepest existing
 // ancestor when p itself has been deleted) and cleans the path.
 func canonicalFolder(p string) string {
-	clean := filepath.Clean(p)
+	resolved, _ := resolveArrFolder(filepath.Clean(p))
+	return resolved
+}
+
+// resolveArrFolder also reports whether the full path resolved, so the
+// scan can distinguish a real directory from the ancestor fallback.
+func resolveArrFolder(clean string) (string, bool) {
 	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-		return filepath.Clean(resolved)
+		return filepath.Clean(resolved), true
 	}
 	var tail []string
 	cur := clean
 	for {
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return clean
+			return clean, false
 		}
 		tail = append(tail, filepath.Base(cur))
 		cur = parent
@@ -924,7 +930,7 @@ func canonicalFolder(p string) string {
 			for i := len(tail) - 1; i >= 0; i-- {
 				parts = append(parts, tail[i])
 			}
-			return filepath.Clean(filepath.Join(parts...))
+			return filepath.Clean(filepath.Join(parts...)), false
 		}
 	}
 }
@@ -933,7 +939,11 @@ func canonicalFolder(p string) string {
 // parent when parent equals ("") or encloses child (resolving symlinks
 // on both sides).
 func folderRel(parent, child string) (string, bool) {
-	rel, err := filepath.Rel(canonicalFolder(parent), canonicalFolder(child))
+	return canonicalFolderRel(canonicalFolder(parent), canonicalFolder(child))
+}
+
+func canonicalFolderRel(parent, child string) (string, bool) {
+	rel, err := filepath.Rel(parent, child)
 	if err != nil {
 		return "", false
 	}

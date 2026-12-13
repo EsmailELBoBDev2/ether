@@ -184,7 +184,7 @@ func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[st
 	if a.cfg == nil || a.db == nil || strings.TrimSpace(root.Path) == "" {
 		return nil, nil
 	}
-	rootPath := filepath.Clean(root.Path)
+	paths := newLocalArrScanPaths(root.Path)
 	out := map[string]identify.ArrInfo{}
 	for _, row := range a.cfg.Read().ArrIntegrations {
 		if row.Disabled {
@@ -238,7 +238,7 @@ func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[st
 						continue
 					}
 					etherAbs := filepath.Join(m.EtherRoot, filepath.FromSlash(rel))
-					rootRel, ok := folderRel(rootPath, etherAbs)
+					rootRel, ok := paths.relative(etherAbs)
 					if !ok || rootRel == "" {
 						continue
 					}

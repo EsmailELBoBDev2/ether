@@ -220,6 +220,7 @@ type Manager struct {
 	applyAfter     time.Time
 	lastErr        string
 	lastActive     int
+	lastSample     time.Time
 	idleSince      time.Time
 	startedAt      time.Time
 	confirmed      bool
@@ -335,6 +336,7 @@ func NewManager(opts ManagerOptions) *Manager {
 			if c, err := opts.NewClient(cfg); err != nil {
 				m.disabledReason = err.Error()
 				m.noKey = errors.Is(err, ErrNoPublicKey)
+				m.nextCheck = now.Round(0).Add(opts.RetryInterval)
 			} else {
 				m.client, m.clientKey = c, m.attemptedKey
 			}
@@ -440,7 +442,7 @@ func (m *Manager) begin() {
 			}
 		}
 	}
-	if !m.requested && !m.checkPending { // Requests before Run keep their immediate check
+	if m.nextCheck.IsZero() && !m.requested && !m.checkPending { // Keep initial retry deadlines and requests before Run
 		m.nextCheck = now.Add(m.opts.FirstCheckDelay)
 	}
 }
@@ -468,24 +470,11 @@ func (m *Manager) step(ctx context.Context) {
 	m.coordinate(ctx)
 	cfg := m.opts.Config()
 	feedKey := clientKey(cfg)
-	active := 0
-	if m.opts.ActiveSessions != nil {
-		active = m.opts.ActiveSessions()
-	}
+	now, active := m.samplePlayback()
 	m.mu.Lock()
-	m.lastActive = active
-	if active > 0 {
-		m.idleSince = time.Time{}
-	} else if m.idleSince.IsZero() {
-		m.idleSince = now
-	}
+	m.observePlaybackLocked(now, active)
 	validSource := m.reconcileSourceLocked(cfg)
 	enabled := cfg.Enabled && m.opts.NewClient != nil && !m.noKey
-	// Correcting a badly advanced system clock must not defer checks for
-	// days. Keep at most one normal polling interval after the correction.
-	if now.Before(m.lastCheck) && m.nextCheck.Sub(now) > m.opts.PollInterval {
-		m.nextCheck = now.Add(m.opts.PollInterval)
-	}
 	due := !now.Before(m.nextCheck) || (!validSource && feedKey != m.attemptedKey)
 	stop := m.restarting
 	m.mu.Unlock()
@@ -498,7 +487,41 @@ func (m *Manager) step(ctx context.Context) {
 	if due {
 		m.check(ctx, now)
 	}
-	m.advance(ctx, now)
+	m.advance(ctx)
+}
+
+func (m *Manager) samplePlayback() (time.Time, int) {
+	active := 0
+	if m.opts.ActiveSessions != nil {
+		active = m.opts.ActiveSessions()
+	}
+	return m.opts.Now().Round(0), active
+}
+
+func (m *Manager) observePlaybackLocked(now time.Time, active int) {
+	if now.Before(m.lastSample) || now.Before(m.lastCheck) {
+		m.idleSince = time.Time{}
+		if m.draining {
+			m.drainStart = now
+		}
+		m.lastCheck, m.lastOK, m.nextCheck = time.Time{}, time.Time{}, time.Time{}
+		m.wake()
+		m.downloadAfter = minTime(m.downloadAfter, now.Add(m.opts.RetryInterval))
+		m.applyAfter = minTime(m.applyAfter, now.Add(m.opts.RetryInterval))
+	}
+	m.lastSample, m.lastActive = now, active
+	if active > 0 {
+		m.idleSince = time.Time{}
+	} else if m.idleSince.IsZero() || now.Before(m.idleSince) {
+		m.idleSince = now
+	}
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 // confirmIfHealthy finishes a self-update once the new version has run for
@@ -757,41 +780,34 @@ func (m *Manager) selfApplicableLocked(upd *Update) (bool, string) {
 	return true, ""
 }
 
-func (m *Manager) advance(ctx context.Context, now time.Time) {
+func (m *Manager) advance(ctx context.Context) {
+	now := m.opts.Now().Round(0)
 	cfg := m.opts.Config()
 	m.mu.Lock()
+	m.reconcileSourceLocked(cfg)
 	upd := m.available
-	if upd == nil {
-		m.state = StateIdle
+	if state := m.offerStateLocked(now, cfg, upd); state != "" {
+		m.state = state
 		m.mu.Unlock()
 		m.stopDrain(ctx)
 		return
 	}
-	if ok, _ := m.selfApplicableLocked(upd); !ok || !(cfg.AutoUpdate || m.requested) {
-		m.state = StateIdle
-		m.mu.Unlock()
-		m.stopDrain(ctx)
-		return
-	}
-	// A staged rollout holds this server's automatic install (and its
-	// download, so a release pulled meanwhile is never fetched).
-	if !m.requested && now.Before(m.installAfter(upd)) {
-		m.state = StateWaitingRollout
-		m.mu.Unlock()
-		m.stopDrain(ctx)
-		return
-	}
-	if m.staged == "" {
+	staged, client := m.staged, m.client
+	if staged == "" {
 		if now.Before(m.downloadAfter) {
 			m.state = StateIdle
 			m.mu.Unlock()
+			m.stopDrain(ctx)
 			return
 		}
 		m.state = StateDownloading
 		m.mu.Unlock()
-		path, err := m.client.Download(ctx, upd, m.opts.Dir, nil)
+		m.stopDrain(ctx)
+		path, err := client.Download(ctx, upd, m.opts.Dir, nil)
+		now = m.opts.Now().Round(0)
+		cfg = m.opts.Config()
 		m.mu.Lock()
-		if m.available != upd { // feed moved on meanwhile
+		if !m.reconcileSourceLocked(cfg) || m.available != upd {
 			m.mu.Unlock()
 			if err == nil {
 				_ = os.Remove(path)
@@ -808,84 +824,92 @@ func (m *Manager) advance(ctx context.Context, now time.Time) {
 			m.mu.Unlock()
 			return
 		}
-		m.staged = path
+		m.staged, staged = path, path
 		m.lastErr = ""
 		m.state = StateStaged
 		m.mu.Unlock()
 		m.cleanDownloads(path)
 		m.log.Info("updater: update downloaded and verified; waiting for a safe moment", "version", upd.Version())
-		m.mu.Lock()
+	} else {
+		m.mu.Unlock()
 	}
 
-	if m.opts.Coordinator != nil {
-		staged := m.staged
-		m.mu.Unlock()
-		m.advanceCoordinated(ctx, now, cfg, upd, staged)
+	if state := m.evaluateRestart(ctx, upd, staged); state != StateApplying && state != StateDraining {
 		return
 	}
-	pl := m.planLocked(now, cfg, upd)
-	switch {
-	case !pl.open && !pl.early:
-		m.state = StateWaitingWindow
-	case !m.confirmed:
-		// Never stack a second update on one still being confirmed.
-		m.state = StateWaitingIdle
-	case !(m.requested && m.force) && !m.quietForLocked(now, pl.quiet):
-		m.state = StateWaitingIdle
-	case now.Before(m.applyAfter):
-		m.state = StateStaged
-	case m.needsRecheckLocked(now):
-		m.state = StateStaged
-	default:
-		m.state = StateApplying
-		staged := m.staged
-		m.mu.Unlock()
-		if pl.early && cfg.Channel == ChannelBeta && m.playbackResumed() {
-			return
-		}
-		m.apply(now, upd, staged)
+	if m.opts.Coordinator != nil && !m.acquireDrain(ctx, upd) {
 		return
 	}
-	m.mu.Unlock()
-}
-
-// installPlan is when a staged update may install.
-type installPlan struct {
-	// open: inside the maintenance window, or the owner asked.
-	open bool
-	// early: the Beta channel and critical releases can install once quiet.
-	early bool
-	// quiet is how long the server must have been idle.
-	quiet time.Duration
-}
-
-func (m *Manager) planLocked(now time.Time, cfg config.Updates, upd *Update) installPlan {
-	p := installPlan{quiet: m.opts.QuietPeriod}
-	beta := cfg.Channel == ChannelBeta
-	p.open = m.requested || (!beta && inWindow(now.In(m.opts.Location), cfg))
-	p.early = !p.open && (beta || upd.Manifest.Critical)
-	return p
-}
-
-// quietForLocked reports whether nothing has played for d.
-func (m *Manager) quietForLocked(now time.Time, d time.Duration) bool {
-	return m.lastActive == 0 && !m.idleSince.IsZero() && now.Sub(m.idleSince) >= d
-}
-
-// playbackResumed samples playback again after a download or lease acquisition
-// could have outlasted the session count observed at the start of this step.
-func (m *Manager) playbackResumed() bool {
-	if m.opts.ActiveSessions == nil {
-		return false
+	if m.opts.Coordinator == nil || m.evaluateRestart(ctx, upd, staged) == StateApplying {
+		m.apply(ctx, upd, staged)
 	}
-	active := m.opts.ActiveSessions()
-	if active == 0 {
-		return false
+}
+
+// offerStateLocked returns a waiting state if the selected offer cannot
+// proceed. An empty state permits staging and restart planning.
+func (m *Manager) offerStateLocked(now time.Time, cfg config.Updates, upd *Update) string {
+	if upd == nil || m.available != upd || !(cfg.AutoUpdate || m.requested) {
+		return StateIdle
 	}
+	if ok, _ := m.selfApplicableLocked(upd); !ok {
+		return StateIdle
+	}
+	if !m.requested && now.Before(m.installAfter(upd)) {
+		return StateWaitingRollout
+	}
+	return ""
+}
+
+// evaluateRestart refreshes the inputs shared by standalone and rolling
+// installs. The rolling path evaluates again after admission closes.
+func (m *Manager) evaluateRestart(ctx context.Context, upd *Update, staged string) string {
+	now, active := m.samplePlayback()
+	cfg := m.opts.Config()
 	m.mu.Lock()
-	m.lastActive, m.idleSince, m.state = active, time.Time{}, StateWaitingIdle
+	m.observePlaybackLocked(now, active)
+	m.reconcileSourceLocked(cfg)
+	state := m.restartStateLocked(now, cfg, upd, staged)
+	if state != StateApplying {
+		m.state = state
+	}
 	m.mu.Unlock()
-	return true
+	if state != StateApplying && state != StateDraining {
+		m.stopDrain(ctx)
+	}
+	return state
+}
+
+func (m *Manager) restartStateLocked(now time.Time, cfg config.Updates, upd *Update, staged string) string {
+	if state := m.offerStateLocked(now, cfg, upd); state != "" {
+		return state
+	}
+	if m.staged == "" || m.staged != staged {
+		return StateIdle
+	}
+	beta := cfg.Channel == ChannelBeta
+	open := m.requested || (!beta && inWindow(now.In(m.opts.Location), cfg))
+	early := !open && (beta || upd.Manifest.Critical)
+	force := m.requested && m.force
+	quiet := m.lastActive == 0 && !m.idleSince.IsZero() && now.Sub(m.idleSince) >= m.opts.QuietPeriod
+	switch {
+	case !open && !early:
+		return StateWaitingWindow
+	case !m.confirmed:
+		return StateWaitingIdle
+	case !force && (m.opts.Coordinator == nil || early) && !quiet:
+		return StateWaitingIdle
+	case now.Before(m.applyAfter):
+		return StateStaged
+	case m.draining && m.lastActive > 0 && !force && now.Sub(m.drainStart) < maxDrain(cfg):
+		return StateDraining
+	case m.needsRecheckLocked(now):
+		if m.draining {
+			return StateDraining
+		}
+		return StateStaged
+	default:
+		return StateApplying
+	}
 }
 
 // needsRecheckLocked holds an automatic install until the feed has been
@@ -893,7 +917,7 @@ func (m *Manager) playbackResumed() bool {
 // never installed. It schedules that check at most once per RecheckBefore,
 // so an unreachable feed is not hammered.
 func (m *Manager) needsRecheckLocked(now time.Time) bool {
-	if m.requested || now.Sub(m.lastOK) <= m.opts.RecheckBefore {
+	if m.requested || (!m.lastOK.IsZero() && now.Sub(m.lastOK) <= m.opts.RecheckBefore) {
 		return false
 	}
 	if now.Sub(m.lastCheck) > m.opts.RecheckBefore && m.nextCheck.After(now) {
@@ -944,17 +968,18 @@ func windowEndsBetween(from, to time.Time, cfg config.Updates, loc *time.Locatio
 	return n
 }
 
-func (m *Manager) apply(now time.Time, upd *Update, staged string) {
+func (m *Manager) apply(ctx context.Context, upd *Update, staged string) {
 	fail := func(msg string, err error, redownload bool) {
 		m.log.Error("updater: "+msg, "version", upd.Version(), "err", err)
 		m.mu.Lock()
 		m.lastErr = msg + ": " + err.Error()
-		m.applyAfter = now.Add(m.opts.RetryInterval)
+		m.applyAfter = m.opts.Now().Round(0).Add(m.opts.RetryInterval)
 		if redownload {
 			m.staged = ""
 		}
 		m.state = StateStaged
 		m.mu.Unlock()
+		m.stopDrain(ctx)
 	}
 	// The download sat on disk while we waited; verify it again.
 	if err := VerifyFile(staged, upd.Artifact); err != nil {
@@ -962,6 +987,17 @@ func (m *Manager) apply(now time.Time, upd *Update, staged string) {
 		fail("staged update failed verification", err, true)
 		return
 	}
+	if m.evaluateRestart(ctx, upd, staged) != StateApplying {
+		return
+	}
+	m.mu.Lock()
+	m.state = StateApplying
+	active := m.lastActive
+	m.mu.Unlock()
+	if m.opts.Coordinator != nil && active > 0 {
+		m.log.Warn("updater: installing with sessions still active", "activeSessions", active)
+	}
+	now := m.opts.Now().Round(0)
 	target := m.opts.Target
 	p := Pending{From: m.opts.CurrentVersion, To: upd.Version(), Target: target, AppliedAt: now}
 	if err := writeJSONAtomic(PendingPath(m.opts.Dir), &p); err != nil {
@@ -1050,39 +1086,11 @@ func maxDrain(cfg config.Updates) time.Duration {
 	return DefaultMaxDrain
 }
 
-// advanceCoordinated installs a staged update on a clustered node: inside
-// the window (or on request), once this node holds the cluster update
-// lease and has drained — its own sessions ended, or MaxDrain passed.
-func (m *Manager) advanceCoordinated(ctx context.Context, now time.Time, cfg config.Updates, upd *Update, staged string) {
+// acquireDrain takes or renews the lease and closes playback admission.
+func (m *Manager) acquireDrain(ctx context.Context, upd *Update) bool {
 	c := m.opts.Coordinator
-	m.mu.Lock()
-	pl := m.planLocked(now, cfg, upd)
-	inWin := pl.open
-	// Beta and critical updates outside the regular schedule wait until
-	// the node has been quiet before taking the lease.
-	early := !inWin && pl.early
-	quiet := m.quietForLocked(now, pl.quiet)
-	confirmed := m.confirmed
-	force := m.requested && m.force
-	retryWait := now.Before(m.applyAfter)
-	// Re-read the feed before taking the lease, not mid-drain.
-	recheck := !m.draining && (inWin || (early && quiet)) && confirmed && !retryWait && m.needsRecheckLocked(now)
-	m.mu.Unlock()
-	if !(inWin || early) || !confirmed || retryWait || (early && !quiet) || recheck {
-		m.stopDrain(ctx)
-		m.mu.Lock()
-		switch {
-		case !(inWin || early):
-			m.state = StateWaitingWindow
-		case !confirmed, early && !quiet:
-			m.state = StateWaitingIdle
-		default:
-			m.state = StateStaged
-		}
-		m.mu.Unlock()
-		return
-	}
 	ok, holder, err := c.AcquireUpdate(ctx, upd.Version())
+	now := m.opts.Now().Round(0)
 	switch {
 	case errors.Is(err, ErrClusterRolledBack):
 		m.stopDrain(ctx)
@@ -1095,7 +1103,7 @@ func (m *Manager) advanceCoordinated(ctx context.Context, now time.Time, cfg con
 		m.requested, m.force = false, false
 		m.state = StateIdle
 		m.mu.Unlock()
-		return
+		return false
 	case err != nil:
 		// Never install without the lease; keep any drain in place and
 		// try again next tick.
@@ -1105,13 +1113,13 @@ func (m *Manager) advanceCoordinated(ctx context.Context, now time.Time, cfg con
 			m.state = StateWaitingTurn
 		}
 		m.mu.Unlock()
-		return
+		return false
 	case !ok:
 		m.stopDrain(ctx) // lost a lease we had (it expired and was taken)
 		m.mu.Lock()
 		m.holder, m.state = holder, StateWaitingTurn
 		m.mu.Unlock()
-		return
+		return false
 	}
 	m.mu.Lock()
 	m.leaseHeld, m.holder = true, m.opts.NodeName
@@ -1122,41 +1130,12 @@ func (m *Manager) advanceCoordinated(ctx context.Context, now time.Time, cfg con
 	if start {
 		m.draining, m.drainStart = true, now
 	}
-	drainStart, active := m.drainStart, m.lastActive
 	m.mu.Unlock()
 	if start {
-		m.log.Info("updater: holding the cluster update lease; draining this node before installing",
-			"version", upd.Version(), "activeSessions", active, "maxDrain", maxDrain(cfg))
+		m.log.Info("updater: holding the cluster update lease; draining this node before installing", "version", upd.Version())
 		c.SetDraining(true)
 	}
-	if early && cfg.Channel == ChannelBeta && m.playbackResumed() {
-		m.stopDrain(ctx)
-		return
-	}
-	if early && active > 0 {
-		// Someone started watching: wait for quiet again.
-		m.stopDrain(ctx)
-		m.mu.Lock()
-		m.state = StateWaitingIdle
-		m.mu.Unlock()
-		return
-	}
-	if !force && active > 0 && now.Sub(drainStart) < maxDrain(cfg) {
-		m.mu.Lock()
-		m.state = StateDraining
-		m.mu.Unlock()
-		return
-	}
-	if active > 0 {
-		m.log.Warn("updater: drain time is up; installing with sessions still active", "activeSessions", active)
-	}
-	m.mu.Lock()
-	m.state = StateApplying
-	m.mu.Unlock()
-	m.apply(now, upd, staged)
-	if !m.isRestarting() {
-		m.stopDrain(ctx) // install failed: let another node have its turn
-	}
+	return true
 }
 
 // stopDrain ends a drain and gives back a lease taken for an install that
@@ -1172,6 +1151,9 @@ func (m *Manager) stopDrain(ctx context.Context) {
 		return
 	}
 	draining, held := m.draining, m.leaseHeld
+	if held {
+		m.holder = ""
+	}
 	m.draining, m.drainStart, m.leaseHeld = false, time.Time{}, false
 	m.mu.Unlock()
 	if draining {

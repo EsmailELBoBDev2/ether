@@ -95,9 +95,45 @@ type TrickplayInspector interface {
 
 const (
 	TrickplayPreviewHeight  = 180
+	TrickplayMaxDuration    = 24 * time.Hour
+	TrickplayMaxCells       = 100000
 	TrickplayCoarseInterval = time.Minute
 	TrickplayMaxJPEGBytes   = 32 << 10
 )
+
+// TrickplayCellCount returns zero for runtimes or intervals outside the preview grid bounds.
+func TrickplayCellCount(duration, interval time.Duration) int {
+	if duration <= 0 || duration > TrickplayMaxDuration || interval <= 0 {
+		return 0
+	}
+	count := 1 + (duration-1)/interval
+	if count > TrickplayMaxCells {
+		return 0
+	}
+	return int(count)
+}
+
+type TrickplayGrid struct {
+	CellCount, SheetCount int
+	cellsPerSheet         int
+}
+
+// PackTrickplayGrid checks the wire geometry before computing sheet bounds.
+func PackTrickplayGrid(count, columns, rows int) TrickplayGrid {
+	if count <= 0 || count > TrickplayMaxCells || columns <= 0 || rows <= 0 || columns > TrickplayMaxCells/rows {
+		return TrickplayGrid{}
+	}
+	per := columns * rows
+	return TrickplayGrid{CellCount: count, SheetCount: 1 + (count-1)/per, cellsPerSheet: per}
+}
+
+func (g TrickplayGrid) Window(index int) (start, count int) {
+	if index < 0 || index >= g.SheetCount {
+		return 0, 0
+	}
+	start = index * g.cellsPerSheet
+	return start, min(g.cellsPerSheet, g.CellCount-start)
+}
 
 // TrickplayRequest selects either the whole-title coarse index or a bounded
 // set of fine slots in a requested sheet or around a scrub position.
@@ -106,6 +142,10 @@ type TrickplayRequest struct {
 	Start      time.Duration
 	Slots      int
 	EarlyFrame bool // seek directly to missing cells for an interactive sheet
+}
+
+func (r TrickplayRequest) ValidFor(duration time.Duration) bool {
+	return r.Coarse || r.Start >= 0 && r.Start < duration && r.Slots > 0
 }
 
 // TrickplayDemand distinguishes live capability advertisement from readiness.

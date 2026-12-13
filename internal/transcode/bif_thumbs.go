@@ -230,6 +230,10 @@ func (t *Thumbnails) ffmpegPath() string {
 
 // EnsureTrickplay implements core.TrickplayProvider.
 func (t *Thumbnails) EnsureTrickplay(_ context.Context, src core.TrickplaySource) {
+	if src.Info.Duration > core.TrickplayMaxDuration || src.Request != nil &&
+		(core.TrickplayCellCount(src.Info.Duration, t.interval) == 0 || !src.Request.ValidFor(src.Info.Duration)) {
+		return
+	}
 	if src.ReleaseID == "" || src.InputURL == "" || t.ffmpegPath() == "" || (len(src.Info.Streams) > 0 && src.Info.Video() == nil) {
 		return
 	}
@@ -605,16 +609,7 @@ func (e *thumbEntry) coverageUntilLocked(duration time.Duration) time.Duration {
 	if duration <= 0 || e.interval <= 0 || len(e.frames) == 0 {
 		return 0
 	}
-	count := int(duration / e.interval)
-	if duration%e.interval != 0 {
-		count++
-	}
-	if count < 1 {
-		count = 1
-	}
-	if count > 100000 {
-		return 0
-	}
+	count := core.TrickplayCellCount(duration, e.interval)
 	contiguous := 0
 	for slot := 0; slot < count; slot++ {
 		if len(e.realFrameLocked(slot)) == 0 {

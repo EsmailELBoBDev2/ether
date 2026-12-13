@@ -1081,10 +1081,14 @@ func androidTVDeclaresTrueHD(pr *Request) bool {
 }
 
 func androidTVTrueHDFileDecoder(pr *Request) bool {
-	target := profileTarget(devicePlaybackRule{}, pr, frontend.ProtocolHLS)
-	return slices.Contains(legacyAudioDecoders(pr.ClientCapabilities), "truehd") ||
-		(target != nil && slices.Contains(splitList(target.container), frontend.ContainerMatroska) &&
-			slices.Contains(splitList(target.audio), "truehd"))
+	if slices.Contains(legacyAudioDecoders(pr.ClientCapabilities), "truehd") {
+		return true
+	}
+	return slices.ContainsFunc(deviceProfileTargets(devicePlaybackRule{}, pr.ProfileExtra), func(target deviceMediaRule) bool {
+		return target.streamsOver(frontend.ProtocolHLS) &&
+			slices.Contains(splitList(target.container), frontend.ContainerMatroska) &&
+			slices.Contains(splitList(target.audio), "truehd")
+	})
 }
 
 // MDE can bypass the named file profile. Carry explicit TrueHD decoder

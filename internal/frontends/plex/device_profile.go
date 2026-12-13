@@ -365,10 +365,25 @@ func deviceProfile(pr *Request) (devicePlaybackRule, bool) {
 	return rule, ok
 }
 
-// profileTarget selects a streaming target in declaration order. Static download
-// targets cannot authorize a streaming conversion.
-func profileTarget(rule devicePlaybackRule, pr *Request, protocol string) *deviceMediaRule {
-	targets := append([]deviceMediaRule(nil), rule.output...)
+func mergeProfileList(existing, add string) string {
+	if add == "" {
+		return existing
+	}
+	var parts []string
+	if existing != "" {
+		parts = strings.Split(existing, ",")
+	}
+	for _, item := range strings.Split(add, ",") {
+		item = strings.TrimSpace(item)
+		if item != "" && !profileContains(strings.Join(parts, ","), item) {
+			parts = append(parts, item)
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+func deviceProfileTargets(rule devicePlaybackRule, extra string) []deviceMediaRule {
+	targets := slices.Clone(rule.output)
 	targetMatches := func(r deviceMediaRule, a map[string]string) bool {
 		if ctx := a["context"]; ctx != "" && ctx != "all" && r.context != "" && r.context != "all" && r.context != ctx {
 			return false
@@ -381,23 +396,7 @@ func profileTarget(rule devicePlaybackRule, pr *Request, protocol string) *devic
 		}
 		return true
 	}
-	mergeCSV := func(existing, add string) string {
-		if add == "" {
-			return existing
-		}
-		var parts []string
-		if existing != "" {
-			parts = strings.Split(existing, ",")
-		}
-		for _, item := range strings.Split(add, ",") {
-			item = strings.TrimSpace(item)
-			if item != "" && !profileContains(strings.Join(parts, ","), item) {
-				parts = append(parts, item)
-			}
-		}
-		return strings.Join(parts, ",")
-	}
-	for _, d := range ParseProfileExtra(pr.ProfileExtra) {
+	for _, d := range ParseProfileExtra(extra) {
 		a := d.Args
 		if typ := a["type"]; typ != "" && typ != "videoProfile" {
 			continue
@@ -415,9 +414,9 @@ func profileTarget(rule devicePlaybackRule, pr *Request, protocol string) *devic
 			matched := false
 			for i := range targets {
 				if targetMatches(targets[i], a) {
-					targets[i].video = mergeCSV(targets[i].video, a["videoCodec"])
-					targets[i].audio = mergeCSV(targets[i].audio, a["audioCodec"])
-					targets[i].subtitle = mergeCSV(targets[i].subtitle, a["subtitleCodec"])
+					targets[i].video = mergeProfileList(targets[i].video, a["videoCodec"])
+					targets[i].audio = mergeProfileList(targets[i].audio, a["audioCodec"])
+					targets[i].subtitle = mergeProfileList(targets[i].subtitle, a["subtitleCodec"])
 					matched = true
 				}
 			}
@@ -426,18 +425,28 @@ func profileTarget(rule devicePlaybackRule, pr *Request, protocol string) *devic
 			}
 		}
 	}
+	return targets
+}
+
+func (r deviceMediaRule) streamsOver(protocol string) bool {
+	return r.protocol == protocol && (r.context == "" || r.context == "streaming" || r.context == "all")
+}
+
+// profileTarget selects a streaming target in declaration order. Static download
+// targets cannot authorize a streaming conversion.
+func profileTarget(rule devicePlaybackRule, pr *Request, protocol string) *deviceMediaRule {
 	var picked *deviceMediaRule
-	for _, r := range targets {
-		if (r.context == "" || r.context == "streaming" || r.context == "all") && r.protocol == protocol {
+	for _, r := range deviceProfileTargets(rule, pr.ProfileExtra) {
+		if r.streamsOver(protocol) {
 			if picked == nil {
 				t := r
 				picked = &t
 				continue
 			}
-			picked.container = mergeCSV(picked.container, r.container)
-			picked.video = mergeCSV(picked.video, r.video)
-			picked.audio = mergeCSV(picked.audio, r.audio)
-			picked.subtitle = mergeCSV(picked.subtitle, r.subtitle)
+			picked.container = mergeProfileList(picked.container, r.container)
+			picked.video = mergeProfileList(picked.video, r.video)
+			picked.audio = mergeProfileList(picked.audio, r.audio)
+			picked.subtitle = mergeProfileList(picked.subtitle, r.subtitle)
 		}
 	}
 	return picked
@@ -532,6 +541,7 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 			for _, codec := range p.caps.AudioCodecs {
 				audio = addUnique(audio, plexCodec(codec))
 			}
+			rule.selectAudio = true
 			rule.direct = append(rule.direct, deviceMediaRule{
 				container: frontend.ContainerMatroska,
 				video:     strings.Join(p.caps.VideoCodecs, ","),
@@ -600,6 +610,9 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 				p.caps.VideoCodecs = addUnique(p.caps.VideoCodecs, st.Codec)
 			}
 			if st.Type == "audio" {
+				if st.Codec == "truehd" && plexAndroidTVClient(pr) && !p.caps.SupportsAudio("truehd") {
+					continue
+				}
 				if !p.caps.ConvertSurroundAudio || !frontend.IsSurroundAudioCodec(st.Codec) {
 					p.caps.AudioCodecs = addUnique(p.caps.AudioCodecs, st.Codec)
 				}

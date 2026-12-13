@@ -85,6 +85,7 @@ type broadcastPlanner interface {
 	plans(time.Time) (broadcastPlan, *broadcastPlan)
 }
 type broadcastRendition struct {
+	startSeq   int64
 	origin     time.Time
 	originErr  error
 	originDone chan struct{}
@@ -562,7 +563,7 @@ func (b *broadcast) attachRendition(ctx context.Context, id string, decision cor
 		}
 		return nil, false, context.Canceled
 	}
-	r := &broadcastRendition{originDone: make(chan struct{}), height: decision.MaxHeight, id: id, encoder: encoder, queue: newBroadcastFrameQueue((b.format.FPSNum + b.format.FPSDen - 1) / b.format.FPSDen), cancel: cancel, viewers: 1}
+	r := &broadcastRendition{startSeq: startSeq, originDone: make(chan struct{}), height: decision.MaxHeight, id: id, encoder: encoder, queue: newBroadcastFrameQueue((b.format.FPSNum + b.format.FPSDen - 1) / b.format.FPSDen), cancel: cancel, viewers: 1}
 	b.mu.Lock()
 	if b.closed || b.ctx.Err() != nil {
 		b.mu.Unlock()

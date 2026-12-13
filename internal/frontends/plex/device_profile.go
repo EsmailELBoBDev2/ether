@@ -521,6 +521,24 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 		})
 	}
 	rule = extendDeviceProfile(rule, pr.ProfileExtra)
+	if name := resolvedPlayerProfile(pr); (name == "Generic" || name == "Android") &&
+		plexAndroidTVClient(pr) && p.caps.SupportsAudio("truehd") && androidTVTrueHDFileDecoder(pr) {
+		// Legacy Android describes an AAC-only MP4 player. Modern Android TV
+		// can read a Matroska file with declared TrueHD passthrough, even
+		// when it uses that base profile or omits hasMDE.
+		if a := selectedAudioStream(ps.Info, frontend.Decision{AudioStream: p.opts.AudioStream}); a != nil &&
+			a.Codec == "truehd" && ps.Info.Container == frontend.ContainerMatroska && p.caps.SupportsContainer(ps.Info.Container) {
+			audio := make([]string, 0, len(p.caps.AudioCodecs))
+			for _, codec := range p.caps.AudioCodecs {
+				audio = addUnique(audio, plexCodec(codec))
+			}
+			rule.direct = append(rule.direct, deviceMediaRule{
+				container: frontend.ContainerMatroska,
+				video:     strings.Join(p.caps.VideoCodecs, ","),
+				audio:     strings.Join(audio, ","),
+			})
+		}
+	}
 	if clientcaps.AndroidMobile(p.caps) {
 		for i, limit := range rule.limits {
 			if limit.field == "video.level" && normalizeCodec(limit.codec) == "hevc" {
@@ -646,7 +664,8 @@ func (s *Server) selectLegacyDecoderAudio(pr *Request, p *playRequest, info fron
 		return
 	}
 	for _, st := range info.Streams {
-		if st.Type == "audio" && st.Index == p.opts.AudioStream && (slices.Contains(decoders, normalizeCodec(st.Codec)) || p.caps.OwnerPlayback.SupportsAudio(st.Codec)) {
+		if st.Type == "audio" && st.Index == p.opts.AudioStream && (slices.Contains(decoders, normalizeCodec(st.Codec)) ||
+			p.caps.OwnerPlayback.SupportsAudio(st.Codec) || (st.Codec == "truehd" && plexAndroidTVClient(pr) && p.caps.SupportsAudio("truehd"))) {
 			return
 		}
 	}

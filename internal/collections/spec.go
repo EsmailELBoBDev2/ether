@@ -44,16 +44,17 @@ var (
 type fieldClass int
 
 const (
-	classTags   fieldClass = iota + 1 // multi-valued names: genre, country, language, contentRating
-	classRefs                         // TMDB entities by id or name: keyword, person, studio, network, collection, watchProvider
-	classNumber                       // year, decade, rating, votes, popularity, runtime
-	classDate                         // released, addedAt, latestEpisode, latestSeasonPremiere
-	classBool                         // watched, inProgress (per user)
-	classTitle                        // catalogue RatingKey or plugin ItemRef
+	classTags      fieldClass = iota + 1 // multi-valued names: genre, country, language, contentRating
+	classRefs                            // TMDB entities by id or name: keyword, person, studio, network, collection, watchProvider
+	classNumber                          // year, decade, rating, votes, popularity, runtime
+	classDate                            // released, addedAt, latestEpisode, latestSeasonPremiere
+	classBool                            // watched, inProgress (per user)
+	classTitle                           // catalogue RatingKey or plugin ItemRef
+	classTitleText                       // catalogue title search
 )
 
 var ruleFields = map[string]fieldClass{
-	"title": classTitle, "genre": classTags, "country": classTags, "language": classTags, "contentRating": classTags,
+	"title": classTitle, "titleText": classTitleText, "genre": classTags, "country": classTags, "language": classTags, "contentRating": classTags,
 	"keyword": classRefs, "person": classRefs, "studio": classRefs, "network": classRefs,
 	"collection": classRefs, "watchProvider": classRefs,
 	"year": classNumber, "decade": classNumber, "rating": classNumber, "votes": classNumber,
@@ -63,12 +64,13 @@ var ruleFields = map[string]fieldClass{
 }
 
 var classOps = map[fieldClass]map[string]bool{
-	classTags:   {"is": true, "isNot": true, "in": true, "notIn": true},
-	classTitle:  {"is": true, "isNot": true, "in": true, "notIn": true},
-	classRefs:   {"is": true, "isNot": true, "in": true, "notIn": true},
-	classNumber: {"is": true, "isNot": true, "in": true, "notIn": true, "gte": true, "lte": true, "between": true},
-	classDate:   {"gte": true, "lte": true, "between": true, "within": true},
-	classBool:   {"is": true, "isNot": true},
+	classTags:      {"is": true, "isNot": true, "in": true, "notIn": true},
+	classTitleText: {"is": true},
+	classTitle:     {"is": true, "isNot": true, "in": true, "notIn": true},
+	classRefs:      {"is": true, "isNot": true, "in": true, "notIn": true},
+	classNumber:    {"is": true, "isNot": true, "in": true, "notIn": true, "gte": true, "lte": true, "between": true},
+	classDate:      {"gte": true, "lte": true, "between": true, "within": true},
+	classBool:      {"is": true, "isNot": true},
 }
 
 // ValidationError lists the problems with a spec, keyed by field path

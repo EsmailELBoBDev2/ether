@@ -199,6 +199,9 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 		includeProvider[r] = true
 	}
 	for _, r := range append(append([]*rule{}, rules...), excludes...) {
+		if err := s.loadTitleRule(ctx, ec, r); err != nil {
+			return nil, err
+		}
 		if r.field == "watchProvider" {
 			set, titles := s.providerSet(ctx, &sp, r, includeProvider[r], rules, warn)
 			ec.providers[r] = set
@@ -518,6 +521,23 @@ func splitPersonal(rs []*rule, personal *[]*rule) []*rule {
 		out = append(out, r)
 	}
 	return out
+}
+
+// Only collection evaluation loads these sets. Client reads use the stored
+// membership, including the shared match state of collections with viewer rules.
+func (s *Service) loadTitleRule(ctx context.Context, ec *evalCtx, r *rule) error {
+	if r.class != classTitleText || ec.titleMatches[r.text] != nil {
+		return nil
+	}
+	keys, err := catalog.NewMirror(s.db, nil).TitleSearchKeys(ctx, r.text)
+	if err != nil {
+		return fmt.Errorf("collections: title search: %w", err)
+	}
+	if ec.titleMatches == nil {
+		ec.titleMatches = make(map[string]map[core.RatingKey]bool)
+	}
+	ec.titleMatches[r.text] = keys
+	return nil
 }
 
 func matchesRules(c *cand, rules []*rule, match string, ec *evalCtx) bool {

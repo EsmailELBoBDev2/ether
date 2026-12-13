@@ -258,6 +258,7 @@
   "m_00c14f264d9c1e": "En bakgrundsuppgift i tillägget {name} misslyckades mer än en gång.",
   "m_00c1a960e10aa4": "Stensäker",
   "m_00c260838454a0": "Nya versioner når servrarna lite i taget. Den här installeras av sig själv efter {time}, på natten när ingen tittar.",
+  "m_00c2b6d888bb74": "Den här inspelningen är inte längre tillgänglig. Starta en ny.",
   "m_00c2d32601c897": "Bedömning",
   "m_00c328b142201f": "För",
   "m_00c39251f568d4": "En release vars namn innehåller något av dessa läggs inte till på ett Real-Debrid-konto; Ether provar i stället din nästa debrid-tjänst. Om en post innehåller en stor bokstav måste texten stämma exakt. Annars gör Ether om båda strängarna till små bokstäver före jämförelsen. Torrenter som redan finns på kontot spelas fortfarande upp. Tomt kontrollerar ingenting.",
@@ -1449,6 +1450,7 @@
   "m_03c22b2ed43923": "Den här budgeten är större än ledigt utrymme på den här disken.",
   "m_03c232d926fc55": "Vardag",
   "m_03c2373cc9990e": "Skärmar",
+  "m_03c32aa9b489a5": "Ether kunde inte slutföra begäran om inspelningen. Försök igen.",
   "m_03c3666b990c2a": "Natt",
   "m_03c3fbd5cb0806": "avsnitt",
   "m_03c583bd6797e0": "Lägg till en regel för {name}",
@@ -7011,6 +7013,7 @@
   "m_123bd536aee767": "Så här många gånger",
   "m_123c64572b4068": "Inloggningen misslyckades",
   "m_123d0fb2d8f10b": "Gör anspråk med kod",
+  "m_123de2b2683a7e": "Inspelningen avslutas automatiskt efter 60 minuter.",
   "m_123dea8d25d616": "Med några timmars mellanrum",
   "m_123ec4d17eefc8": "Flytta åt höger",
   "m_123ee758a49a40": "Justera timing för {name}",
@@ -7757,6 +7760,7 @@
   "m_1438e945baf94e": "Vald för den lokala hyllan",
   "m_1439c81a7276c7": "Kopiera kommando",
   "m_143b6b6831a54a": "Lägg till minst en indexerare.",
+  "m_143cf9bd6bbc9c": "Kapitel",
   "m_143df1590001ae": "Sök fästningar",
   "m_143e42d7030e08": {
     "one": "{count} konto fungerar",
@@ -7997,7 +8001,6 @@
   "m_14e13e4f75369a": "Hanterad förladdningshylla · Smart hushållsmix",
   "m_14e1550fd79a4e": "Servera testfiler",
   "m_14e156790061c9": "Tom eller 0 = automatisk (standard {seconds}s).",
-  "m_14e260232e9666": "Inspelningen avslutas automatiskt efter 10 minuter.",
   "m_14e2e582e75dd4": "Mängd för nedladdningsgräns",
   "m_14e36c2465b9d0": "En sökadress och en API-nyckel. Torznab-resultat behöver ett debrid-konto för att spelas.",
   "m_14e44c993d1561": "Lista kommande avsnitt i säsonger som redan sänds.",
@@ -12236,6 +12239,5 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} mall",
     "other": "{count} mallar"
-  },
-  "m_143cf9bd6bbc9c": "Kapitel"
+  }
 }

@@ -266,6 +266,7 @@
   "m_00c14f264d9c1e": "Úloha na pozadí pluginu {name} selhala víc než jednou.",
   "m_00c1a960e10aa4": "Pevné jako skála",
   "m_00c260838454a0": "Nové verze se na servery dostávají postupně. Tato se sama nainstaluje po {time}, v noci, až se nikdo nebude dívat.",
+  "m_00c2b6d888bb74": "Tento záznam už není k dispozici. Začněte nový.",
   "m_00c2d32601c897": "Verdikt",
   "m_00c328b142201f": "Pro",
   "m_00c39251f568d4": "Vydání, jehož název obsahuje některou z těchto položek, se do účtu Real-Debrid nepřidá; Ether místo toho zkusí vaši další službu debrid. Pokud položka obsahuje velké písmeno, musí se její text shodovat přesně. Jinak Ether před porovnáním převede oba řetězce na malá písmena. Torrenty, které už na účtu jsou, se dál přehrají. Prázdné nekontroluje nic.",
@@ -912,9 +913,9 @@
   "m_0250d01435528a": "Režie",
   "m_025192c86344ba": "Připnout plakát ({language})",
   "m_0251969e1beee5": {
-    "one": "Tituly na {name} dlouho nezobrazovaly obraz. Jednou to divák vzdal dřív, než se objevil.",
     "few": "Tituly na {name} dlouho nezobrazovaly obraz. Diváci to {count}krát vzdali dřív, než se objevil.",
     "many": "Tituly na {name} dlouho nezobrazovaly obraz. Diváci to {count}krát vzdali dřív, než se objevil.",
+    "one": "Tituly na {name} dlouho nezobrazovaly obraz. Jednou to divák vzdal dřív, než se objevil.",
     "other": "Tituly na {name} dlouho nezobrazovaly obraz. Diváci to {count}krát vzdali dřív, než se objevil."
   },
   "m_0252376271ce67": "Jednotky práce",
@@ -1521,6 +1522,7 @@
   "m_03c22b2ed43923": "Tento rozpočet je větší než volné místo na tomto disku.",
   "m_03c232d926fc55": "Každodenní",
   "m_03c2373cc9990e": "Obrazovky",
+  "m_03c32aa9b489a5": "Ether nemohl dokončit požadavek na záznam. Zkuste to znovu.",
   "m_03c3666b990c2a": "Noc",
   "m_03c3fbd5cb0806": "epizod",
   "m_03c583bd6797e0": "Přidat pravidlo pro {name}",
@@ -3115,9 +3117,9 @@
   "m_07b87283be36d8": "Denní míra přehrání",
   "m_07b8f7e9728519": "Přihlaste se účtem Plex, který tento server vlastní.",
   "m_07b906febc1566": {
-    "one": "Ether našel verze {name}, ale žádná neodpovídala, takže {count} přehrání nemohlo začít.",
     "few": "Ether našel verze {name}, ale žádná neodpovídala, takže {count} přehrání nemohla začít.",
     "many": "Ether našel verze {name}, ale žádná neodpovídala, takže {count} přehrání nemohlo začít.",
+    "one": "Ether našel verze {name}, ale žádná neodpovídala, takže {count} přehrání nemohlo začít.",
     "other": "Ether našel verze {name}, ale žádná neodpovídala, takže {count} přehrání nemohlo začít."
   },
   "m_07b9f28c339c85": "Zálohy na tomto serveru",
@@ -7361,6 +7363,7 @@
   "m_123bd536aee767": "Tolikrát",
   "m_123c64572b4068": "Přihlášení selhalo",
   "m_123d0fb2d8f10b": "Převzít pomocí kódu",
+  "m_123de2b2683a7e": "Nahrávání se automaticky ukončí po 60 minutách.",
   "m_123dea8d25d616": "Jednou za pár hodin",
   "m_123ec4d17eefc8": "Posunout doprava",
   "m_123ee758a49a40": "Upravit časování: {name}",
@@ -8143,6 +8146,7 @@
   "m_1438e945baf94e": "Vybráno pro místní polici",
   "m_1439c81a7276c7": "Kopírovat příkaz",
   "m_143b6b6831a54a": "Přidejte alespoň jeden indexer.",
+  "m_143cf9bd6bbc9c": "Kapitola",
   "m_143df1590001ae": "Hledat připnutí",
   "m_143e42d7030e08": {
     "few": "{count} účty v pořádku",
@@ -8391,7 +8395,6 @@
   "m_14e13e4f75369a": "Spravovaná police přednačítání · Chytrý mix domácnosti",
   "m_14e1550fd79a4e": "Poskytovat testovací soubory",
   "m_14e156790061c9": "Prázdné nebo 0 = automaticky (výchozí {seconds}s).",
-  "m_14e260232e9666": "Nahrávání se automaticky ukončí po 10 minutách.",
   "m_14e2e582e75dd4": "Hodnota limitu stahování",
   "m_14e36c2465b9d0": "Adresa vyhledávání a klíč API. Výsledky Torznab potřebují k přehrání účet debrid.",
   "m_14e44c993d1561": "Zobrazit nadcházející díly v řadách, které už běží.",
@@ -9431,9 +9434,9 @@
   "m_17712c79c8ddcd": "{used} z {limit}",
   "m_17716059fc23b8": "Stažení NZB za den",
   "m_177250b84549aa": {
-    "one": "Ether zaznamenal tuto chybu {count}krát: {message}",
     "few": "Ether zaznamenal tuto chybu {count}krát: {message}",
     "many": "Ether zaznamenal tuto chybu {count}krát: {message}",
+    "one": "Ether zaznamenal tuto chybu {count}krát: {message}",
     "other": "Ether zaznamenal tuto chybu {count}krát: {message}"
   },
   "m_1772853384be13": "Hledá vydání v Newznab, Torznab, vestavěných webech a pluginech Stremio.",
@@ -12086,9 +12089,9 @@
   "m_1e3c32474a90bc": "Předchozí uzel",
   "m_1e3c53e9efa948": "Stránku se nepodařilo uložit",
   "m_1e3c60f7e0458a": {
-    "one": "Vrátil se {count}krát",
     "few": "Vrátil se {count}krát",
     "many": "Vrátil se {count}krát",
+    "one": "Vrátil se {count}krát",
     "other": "Vrátil se {count}krát"
   },
   "m_1e3d1dc40422da": "Živé vyhledávání: {kind}",
@@ -12783,9 +12786,9 @@
   "m_1fdfbd97401e6a": "Náhled epizod se nepodařilo zobrazit",
   "m_1fe1110a304fa8": "{field} není žádné z: {value}",
   "m_1fe18dbcc8783b": {
-    "one": "{name} odmítl požadavky, protože jich přišlo příliš rychle, takže {count} přehrání nemohlo začít.",
     "few": "{name} odmítl požadavky, protože jich přišlo příliš rychle, takže {count} přehrání nemohla začít.",
     "many": "{name} odmítl požadavky, protože jich přišlo příliš rychle, takže {count} přehrání nemohlo začít.",
+    "one": "{name} odmítl požadavky, protože jich přišlo příliš rychle, takže {count} přehrání nemohlo začít.",
     "other": "{name} odmítl požadavky, protože jich přišlo příliš rychle, takže {count} přehrání nemohlo začít."
   },
   "m_1fe21bdb504cac": "Animované celovečerní filmy s nejvyšším diváckým hodnocením.",
@@ -12836,6 +12839,5 @@
     "many": "{count} šablony",
     "one": "{count} šablona",
     "other": "{count} šablon"
-  },
-  "m_143cf9bd6bbc9c": "Kapitola"
+  }
 }

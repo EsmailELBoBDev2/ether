@@ -20,7 +20,9 @@ export function installMockBackend(): void {
   setMockAgentEnabled(params.get("model") !== "off");
   setMockAgentPace(Number(params.get("agentPace") ?? 70));
   const llmHealth = params.get("llmHealth");
+  const recording = params.get("recording");
   const fake = createFakeServer({
+    recording: recording === "finished" || recording === "expired" ? recording : undefined,
     llmHealth: llmHealth === "healthy" || llmHealth === "failing" ? llmHealth : undefined,
     latencyMs: 120,
     arrDemo: params.has("arrDemo"),

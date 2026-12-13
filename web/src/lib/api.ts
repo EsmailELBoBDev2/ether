@@ -104,6 +104,7 @@ export interface SupportDevice {
 export interface SupportCapture {
   /** The owner-recorded problem a finished recording became. */
   problemId?: string;
+  autoFinished?: boolean;
   id: string;
   state: string;
   deviceConfirmed: boolean;
@@ -132,7 +133,7 @@ export interface SupportCapture {
   };
 }
 
-export interface SupportStart {
+export interface SupportStart extends Partial<SupportFinish> {
   deviceId?: string;
   category?: string;
   note?: string;
@@ -283,7 +284,11 @@ function authHeaders(init: RequestInit, withSession = true): Headers {
   return headers;
 }
 
-export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function apiFetch<T>(
+  path: string,
+  init: RequestInit = {},
+  read?: (res: Response) => Promise<T>,
+): Promise<T> {
   let res: Response;
   try {
     const headers = authHeaders(init);
@@ -298,6 +303,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     );
   }
   if (isProxyRedirect(res)) throw new ApiError(401, "proxy_redirect", res.statusText);
+  if (res.ok && read) return read(res);
   const text = await res.text();
   let data: unknown = null;
   if (text) {
@@ -723,12 +729,14 @@ export const api = {
     apiFetch<SupportCapture>(`/support/captures/${encodeURIComponent(id)}`),
   supportSelect: (id: string, deviceId: string) =>
     post<SupportCapture>(`/support/captures/${encodeURIComponent(id)}/device`, { deviceId }),
+  supportFlags: (id: string, body: SupportFinish) =>
+    send<void>("PATCH", `/support/captures/${encodeURIComponent(id)}/flags`, body),
   supportFinish: (id: string, body: SupportFinish) =>
     post<SupportCapture>(`/support/captures/${encodeURIComponent(id)}/finish`, body),
   supportDiscard: (id: string) =>
     apiFetch<{ ok: boolean }>(`/support/captures/${encodeURIComponent(id)}`, { method: "DELETE" }),
   supportArchive: (id: string) =>
-    apiBlob(`${API_BASE}/support/captures/${encodeURIComponent(id)}/archive`),
+    apiFetch(`/support/captures/${encodeURIComponent(id)}/archive`, {}, (res) => res.blob()),
 
   maintenanceStatus: (signal?: AbortSignal) =>
     apiFetch<{ canRun: boolean; tasks: MaintenanceTask[] }>("/maintenance", { signal }),

@@ -266,6 +266,7 @@
   "m_00c14f264d9c1e": "Zadanie w tle wtyczki {name} nie powiodło się więcej niż raz.",
   "m_00c1a960e10aa4": "Niezawodnie",
   "m_00c260838454a0": "Nowe wersje docierają do serwerów stopniowo. Ta zainstaluje się sama po {time}, w nocy, gdy nikt nie będzie oglądać.",
+  "m_00c2b6d888bb74": "To nagranie nie jest już dostępne. Rozpocznij nowe.",
   "m_00c2d32601c897": "Werdykt",
   "m_00c328b142201f": "Dla",
   "m_00c39251f568d4": "Wydanie, którego nazwa zawiera jeden z tych wpisów, nie jest dodawane do konta Real-Debrid; Ether próbuje zamiast tego Twojego następnego serwisu debrid. Jeśli wpis zawiera wielką literę, jego tekst musi pasować dokładnie. W przeciwnym razie Ether przed porównaniem zamienia oba ciągi na małe litery. Torrenty, które już są na koncie, nadal się odtwarzają. Puste nie sprawdza niczego.",
@@ -912,9 +913,9 @@
   "m_0250d01435528a": "Reżyser",
   "m_025192c86344ba": "Przypnij plakat ({language})",
   "m_0251969e1beee5": {
-    "one": "Tytuły na {name} długo pokazywały obraz. Raz widz zrezygnował, zanim się pojawił.",
     "few": "Tytuły na {name} długo pokazywały obraz. Widzowie rezygnowali {count} razy, zanim się pojawił.",
     "many": "Tytuły na {name} długo pokazywały obraz. Widzowie rezygnowali {count} razy, zanim się pojawił.",
+    "one": "Tytuły na {name} długo pokazywały obraz. Raz widz zrezygnował, zanim się pojawił.",
     "other": "Tytuły na {name} długo pokazywały obraz. Widzowie rezygnowali {count} razy, zanim się pojawił."
   },
   "m_0252376271ce67": "Jednostki pracy",
@@ -1521,6 +1522,7 @@
   "m_03c22b2ed43923": "Ten budżet jest większy niż wolne miejsce na tym dysku.",
   "m_03c232d926fc55": "Codzienny",
   "m_03c2373cc9990e": "Ekrany",
+  "m_03c32aa9b489a5": "Ether nie mógł zrealizować żądania dotyczącego nagrania. Spróbuj ponownie.",
   "m_03c3666b990c2a": "Noc",
   "m_03c3fbd5cb0806": "odcinków",
   "m_03c583bd6797e0": "Dodaj regułę dla {name}",
@@ -3115,9 +3117,9 @@
   "m_07b87283be36d8": "Dzienny współczynnik odtworzeń",
   "m_07b8f7e9728519": "Zaloguj się kontem Plex, do którego należy ten serwer.",
   "m_07b906febc1566": {
-    "one": "Ether znalazł wersje {name}, ale żadna nie pasowała, więc {count} odtworzenie nie mogło się rozpocząć.",
     "few": "Ether znalazł wersje {name}, ale żadna nie pasowała, więc {count} odtworzenia nie mogły się rozpocząć.",
     "many": "Ether znalazł wersje {name}, ale żadna nie pasowała, więc {count} odtworzeń nie mogło się rozpocząć.",
+    "one": "Ether znalazł wersje {name}, ale żadna nie pasowała, więc {count} odtworzenie nie mogło się rozpocząć.",
     "other": "Ether znalazł wersje {name}, ale żadna nie pasowała, więc {count} odtworzenia nie mogły się rozpocząć."
   },
   "m_07b9f28c339c85": "Kopie zapasowe na tym serwerze",
@@ -7361,6 +7363,7 @@
   "m_123bd536aee767": "Tyle razy",
   "m_123c64572b4068": "Logowanie nie powiodło się",
   "m_123d0fb2d8f10b": "Przejmij za pomocą kodu",
+  "m_123de2b2683a7e": "Nagrywanie zakończy się automatycznie po 60 minutach.",
   "m_123dea8d25d616": "Co kilka godzin",
   "m_123ec4d17eefc8": "Przesuń w prawo",
   "m_123ee758a49a40": "Dostosuj synchronizację: {name}",
@@ -8143,6 +8146,7 @@
   "m_1438e945baf94e": "Wybrano do lokalnej półki",
   "m_1439c81a7276c7": "Kopiuj polecenie",
   "m_143b6b6831a54a": "Dodaj co najmniej jeden indeksator.",
+  "m_143cf9bd6bbc9c": "Rozdział",
   "m_143df1590001ae": "Szukaj przypięć",
   "m_143e42d7030e08": {
     "few": "{count} konta sprawne",
@@ -8391,7 +8395,6 @@
   "m_14e13e4f75369a": "Zarządzana półka wstępnego ładowania · Inteligentny miks domowy",
   "m_14e1550fd79a4e": "Udostępniaj pliki testowe",
   "m_14e156790061c9": "Puste lub 0 = automatycznie (domyślnie {seconds}s).",
-  "m_14e260232e9666": "Nagrywanie zakończy się automatycznie po 10 minutach.",
   "m_14e2e582e75dd4": "Wartość limitu pobierania",
   "m_14e36c2465b9d0": "Adres wyszukiwania i klucz API. Wyniki Torznab potrzebują konta debrid, aby je odtworzyć.",
   "m_14e44c993d1561": "Pokaż nadchodzące odcinki w sezonach, które już się ukazują.",
@@ -9431,9 +9434,9 @@
   "m_17712c79c8ddcd": "{used} z {limit}",
   "m_17716059fc23b8": "Pobrania NZB dziennie",
   "m_177250b84549aa": {
-    "one": "Ether zapisał ten błąd {count} raz: {message}",
     "few": "Ether zapisał ten błąd {count} razy: {message}",
     "many": "Ether zapisał ten błąd {count} razy: {message}",
+    "one": "Ether zapisał ten błąd {count} raz: {message}",
     "other": "Ether zapisał ten błąd {count} razy: {message}"
   },
   "m_1772853384be13": "Wyszukuje wydania w Newznab, Torznab, wbudowanych witrynach i pluginach Stremio.",
@@ -12086,9 +12089,9 @@
   "m_1e3c32474a90bc": "Poprzedni węzeł",
   "m_1e3c53e9efa948": "Nie udało się zapisać strony",
   "m_1e3c60f7e0458a": {
-    "one": "Wrócił {count} raz",
     "few": "Wrócił {count} razy",
     "many": "Wrócił {count} razy",
+    "one": "Wrócił {count} raz",
     "other": "Wrócił {count} razy"
   },
   "m_1e3d1dc40422da": "Wyszukiwanie na żywo: {kind}",
@@ -12783,9 +12786,9 @@
   "m_1fdfbd97401e6a": "Nie udało się wyświetlić podglądu odcinków",
   "m_1fe1110a304fa8": "{field}: żadne z {value}",
   "m_1fe18dbcc8783b": {
-    "one": "{name} odrzucił żądania, bo przychodziło ich za dużo naraz, więc {count} odtworzenie nie mogło się rozpocząć.",
     "few": "{name} odrzucił żądania, bo przychodziło ich za dużo naraz, więc {count} odtworzenia nie mogły się rozpocząć.",
     "many": "{name} odrzucił żądania, bo przychodziło ich za dużo naraz, więc {count} odtworzeń nie mogło się rozpocząć.",
+    "one": "{name} odrzucił żądania, bo przychodziło ich za dużo naraz, więc {count} odtworzenie nie mogło się rozpocząć.",
     "other": "{name} odrzucił żądania, bo przychodziło ich za dużo naraz, więc {count} odtworzenia nie mogły się rozpocząć."
   },
   "m_1fe21bdb504cac": "Animowane filmy fabularne z najwyższymi oglądalnościami.",
@@ -12836,6 +12839,5 @@
     "many": "{count} szablonów",
     "one": "{count} szablon",
     "other": "{count} szablonów"
-  },
-  "m_143cf9bd6bbc9c": "Rozdział"
+  }
 }

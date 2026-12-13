@@ -258,6 +258,7 @@
   "m_00c14f264d9c1e": "En baggrundsopgave i pluginnet {name} fejlede mere end én gang.",
   "m_00c1a960e10aa4": "Bundsolid",
   "m_00c260838454a0": "Nye versioner når ud til serverne lidt ad gangen. Denne installeres af sig selv efter {time}, om natten, når ingen ser noget.",
+  "m_00c2b6d888bb74": "Denne optagelse er ikke længere tilgængelig. Start en ny.",
   "m_00c2d32601c897": "Vurdering",
   "m_00c328b142201f": "Til",
   "m_00c39251f568d4": "En udgivelse, hvis navn indeholder en af disse, tilføjes ikke til en Real-Debrid-konto; Ether prøver i stedet din næste debrid-tjeneste. Hvis en post indeholder et stort bogstav, skal teksten matche nøjagtigt. Ellers laver Ether begge strenge om til små bogstaver før sammenligningen. Torrents, der allerede er på kontoen, kan stadig afspilles. Tom tjekker intet.",
@@ -1449,6 +1450,7 @@
   "m_03c22b2ed43923": "Dette budget er større end den ledige plads på disken.",
   "m_03c232d926fc55": "Hverdag",
   "m_03c2373cc9990e": "Skærme",
+  "m_03c32aa9b489a5": "Ether kunne ikke gennemføre anmodningen om optagelsen. Prøv igen.",
   "m_03c3666b990c2a": "Nat",
   "m_03c3fbd5cb0806": "episoder",
   "m_03c583bd6797e0": "Tilføj en regel for {name}",
@@ -7011,6 +7013,7 @@
   "m_123bd536aee767": "Så mange gange",
   "m_123c64572b4068": "Login mislykkedes",
   "m_123d0fb2d8f10b": "Overtag med kode",
+  "m_123de2b2683a7e": "Optagelsen stopper automatisk efter 60 minutter.",
   "m_123dea8d25d616": "Med få timers mellemrum",
   "m_123ec4d17eefc8": "Flyt til højre",
   "m_123ee758a49a40": "Juster timing for {name}",
@@ -7757,6 +7760,7 @@
   "m_1438e945baf94e": "Valgt til den lokale hylde",
   "m_1439c81a7276c7": "Kopiér kommando",
   "m_143b6b6831a54a": "Tilføj mindst én indexer.",
+  "m_143cf9bd6bbc9c": "Kapitel",
   "m_143df1590001ae": "Søg i fastgørelser",
   "m_143e42d7030e08": {
     "one": "{count} konto sund",
@@ -7997,7 +8001,6 @@
   "m_14e13e4f75369a": "Administreret forudindlæsningshylde · Smart husstandsmiks",
   "m_14e1550fd79a4e": "Lever testfiler",
   "m_14e156790061c9": "Tom eller 0 = automatisk (standard {seconds}s).",
-  "m_14e260232e9666": "Optagelsen stopper automatisk efter 10 minutter.",
   "m_14e2e582e75dd4": "Downloadgrænsens mængde",
   "m_14e36c2465b9d0": "En søgeadresse og en API-nøgle. Torznab-resultater kræver en debrid-konto for at blive afspillet.",
   "m_14e44c993d1561": "Vis kommende afsnit i sæsoner, der allerede sendes.",
@@ -12236,6 +12239,5 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} skabelon",
     "other": "{count} skabeloner"
-  },
-  "m_143cf9bd6bbc9c": "Kapitel"
+  }
 }

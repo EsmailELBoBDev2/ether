@@ -262,6 +262,7 @@
   "m_00c14f264d9c1e": "Uma tarefa em segundo plano do plugin {name} falhou mais de uma vez.",
   "m_00c1a960e10aa4": "À prova de tudo",
   "m_00c260838454a0": "Novas versões chegam aos servidores aos poucos. Esta será instalada sozinha depois de {time}, à noite, quando ninguém estiver assistindo.",
+  "m_00c2b6d888bb74": "Esta gravação não está mais disponível. Inicie uma nova.",
   "m_00c2d32601c897": "Veredito",
   "m_00c328b142201f": "Para",
   "m_00c39251f568d4": "Um release cujo nome contém uma destas entradas não é adicionado a uma conta do Real-Debrid; em vez disso, o Ether tenta o seu próximo serviço debrid. Se uma entrada contiver uma letra maiúscula, o texto dela precisa corresponder exatamente. Caso contrário, o Ether converte as duas strings para minúsculas antes de comparar. Torrents que já estão na conta continuam sendo reproduzidos. Vazio não verifica nada.",
@@ -894,8 +895,8 @@
   "m_0250d01435528a": "Diretor",
   "m_025192c86344ba": "Fixar pôster ({language})",
   "m_0251969e1beee5": {
-    "one": "Os títulos em {name} demoraram para mostrar a imagem. Uma vez, o espectador desistiu antes de ela aparecer.",
     "many": "Os títulos em {name} demoraram para mostrar a imagem. Espectadores desistiram {count} vezes antes de ela aparecer.",
+    "one": "Os títulos em {name} demoraram para mostrar a imagem. Uma vez, o espectador desistiu antes de ela aparecer.",
     "other": "Os títulos em {name} demoraram para mostrar a imagem. Espectadores desistiram {count} vezes antes de ela aparecer."
   },
   "m_0252376271ce67": "Unidades de trabalho",
@@ -1485,6 +1486,7 @@
   "m_03c22b2ed43923": "Este orçamento é maior que o espaço livre neste disco.",
   "m_03c232d926fc55": "Dia a dia",
   "m_03c2373cc9990e": "Telas",
+  "m_03c32aa9b489a5": "O Ether não conseguiu concluir a solicitação de gravação. Tente novamente.",
   "m_03c3666b990c2a": "Madrugada",
   "m_03c3fbd5cb0806": "episódios",
   "m_03c583bd6797e0": "Adicionar uma regra para {name}",
@@ -3046,8 +3048,8 @@
   "m_07b87283be36d8": "Taxa de reprodução diária",
   "m_07b8f7e9728519": "Entre com a conta Plex proprietária deste servidor.",
   "m_07b906febc1566": {
-    "one": "O Ether encontrou versões de {name}, mas nenhuma correspondia, então {count} reprodução não pôde começar.",
     "many": "O Ether encontrou versões de {name}, mas nenhuma correspondia, então {count} reproduções não puderam começar.",
+    "one": "O Ether encontrou versões de {name}, mas nenhuma correspondia, então {count} reprodução não pôde começar.",
     "other": "O Ether encontrou versões de {name}, mas nenhuma correspondia, então {count} reproduções não puderam começar."
   },
   "m_07b9f28c339c85": "Backups neste servidor",
@@ -7185,6 +7187,7 @@
   "m_123bd536aee767": "Este número de vezes",
   "m_123c64572b4068": "Falha no login",
   "m_123d0fb2d8f10b": "Vincular com o código",
+  "m_123de2b2683a7e": "A gravação termina automaticamente após 60 minutos.",
   "m_123dea8d25d616": "A cada algumas horas",
   "m_123ec4d17eefc8": "Mover para a direita",
   "m_123ee758a49a40": "Ajustar a sincronização de {name}",
@@ -7949,6 +7952,7 @@
   "m_1438e945baf94e": "Selecionado para a estante local",
   "m_1439c81a7276c7": "Copiar comando",
   "m_143b6b6831a54a": "Adicione pelo menos um indexador.",
+  "m_143cf9bd6bbc9c": "Capítulo",
   "m_143df1590001ae": "Pesquisar fixações",
   "m_143e42d7030e08": {
     "many": "{count} de contas saudáveis",
@@ -8193,7 +8197,6 @@
   "m_14e13e4f75369a": "Estante gerenciada de pré-carregamento · Mistura inteligente da casa",
   "m_14e1550fd79a4e": "Servir arquivos de teste",
   "m_14e156790061c9": "Em branco ou 0 = automático (padrão {seconds}s).",
-  "m_14e260232e9666": "A gravação termina automaticamente após 10 minutos.",
   "m_14e2e582e75dd4": "Quantidade do limite de downloads",
   "m_14e36c2465b9d0": "Um endereço de busca e uma chave de API. Resultados Torznab precisam de uma conta debrid para tocar.",
   "m_14e44c993d1561": "Listar episódios futuros em temporadas que já estão no ar.",
@@ -9211,8 +9214,8 @@
   "m_17712c79c8ddcd": "{used} de {limit}",
   "m_17716059fc23b8": "Downloads de NZB por dia",
   "m_177250b84549aa": {
-    "one": "O Ether registrou este erro {count} vez: {message}",
     "many": "O Ether registrou este erro {count} vezes: {message}",
+    "one": "O Ether registrou este erro {count} vez: {message}",
     "other": "O Ether registrou este erro {count} vezes: {message}"
   },
   "m_1772853384be13": "Busca lançamentos no Newznab, Torznab, sites integrados e plugins do Stremio.",
@@ -11810,8 +11813,8 @@
   "m_1e3c32474a90bc": "Nó anterior",
   "m_1e3c53e9efa948": "Não foi possível salvar a página",
   "m_1e3c60f7e0458a": {
-    "one": "Voltou {count} vez",
     "many": "Voltou {count} vezes",
+    "one": "Voltou {count} vez",
     "other": "Voltou {count} vezes"
   },
   "m_1e3d1dc40422da": "Busca ao vivo: {kind}",
@@ -12484,8 +12487,8 @@
   "m_1fdfbd97401e6a": "Não foi possível visualizar os episódios",
   "m_1fe1110a304fa8": "{field} não é nenhum de {value}",
   "m_1fe18dbcc8783b": {
-    "one": "{name} recusou pedidos porque chegaram muitos rápido demais, então {count} reprodução não pôde começar.",
     "many": "{name} recusou pedidos porque chegaram muitos rápido demais, então {count} reproduções não puderam começar.",
+    "one": "{name} recusou pedidos porque chegaram muitos rápido demais, então {count} reprodução não pôde começar.",
     "other": "{name} recusou pedidos porque chegaram muitos rápido demais, então {count} reproduções não puderam começar."
   },
   "m_1fe21bdb504cac": "Os longas-metragens de animação com maior audiência.",
@@ -12533,6 +12536,5 @@
     "many": "{count} modelos",
     "one": "{count} modelo",
     "other": "{count} modelos"
-  },
-  "m_143cf9bd6bbc9c": "Capítulo"
+  }
 }

@@ -258,6 +258,14 @@ type callLimitsKey struct{}
 type backgroundCallKey struct{}
 type callPathKey struct{}
 
+type viewerExpansionKey struct{}
+
+// WithViewerExpansion keeps a viewer's expansion steps in the interactive
+// runtime capacity, including steps served through a job continuation.
+func WithViewerExpansion(ctx context.Context) context.Context {
+	return context.WithValue(ctx, viewerExpansionKey{}, true)
+}
+
 // WithBackgroundCall marks ctx as belonging to a background plugin call
 // (such as a scheduled route, background job, or catalog sync).
 func WithBackgroundCall(ctx context.Context) context.Context {
@@ -1468,7 +1476,8 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 	background := strings.HasPrefix(req.Path, "/ether/job/") && !req.Foreground
 	route, _, _ := strings.Cut(req.Path, "?")
 	backgroundExpand := IsBackgroundCall(ctx) && strings.HasPrefix(route, "/ether/v1/kinds/") && strings.HasSuffix(route, "/expand")
-	backgroundLane := !req.Foreground && (BackgroundPoolPath(req.Path) || backgroundExpand)
+	viewerExpansion := ctx.Value(viewerExpansionKey{}) == true
+	backgroundLane := (BackgroundPoolPath(req.Path) && !viewerExpansion) || backgroundExpand
 
 	var (
 		callCtx context.Context
@@ -1563,7 +1572,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 			start:          start,
 			last:           start,
 			background:     background,
-			backgroundPool: backgroundLane,
+			backgroundPool: backgroundLane && !req.Foreground,
 			units:          BaseCallUnits,
 			logger:         p.eng.logger,
 			pluginID:       p.id,

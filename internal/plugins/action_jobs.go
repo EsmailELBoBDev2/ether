@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/plugins/wasm"
 	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
@@ -288,7 +289,7 @@ func (r *ExpandJobRunner) Call(ctx context.Context, req Request) (Response, erro
 func (r *ExpandJobRunner) call(ctx context.Context, req Request) (Response, error) {
 	req.Foreground = r.job.interactive.Load()
 	if req.Foreground {
-		return r.m.Call(ctx, r.pluginID, req)
+		return r.m.Call(wasm.WithViewerExpansion(ctx), r.pluginID, req)
 	}
 	type result struct {
 		response Response

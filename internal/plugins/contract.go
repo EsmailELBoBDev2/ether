@@ -1407,7 +1407,7 @@ type Request struct {
 	// Locale is the console locale for calls that return copy.
 	Locale string `json:"locale,omitempty"`
 	// Foreground marks an expansion or job call someone is waiting on.
-	// These calls keep access to the plugin instances reserved for interactive work.
+	// These calls skip background job throttling.
 	// Host-side only; never sent to the plugin.
 	Foreground bool `json:"-"`
 	// Deadline carries the effective per-call deadline computed by the manager

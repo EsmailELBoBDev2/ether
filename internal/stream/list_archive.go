@@ -671,11 +671,11 @@ func (b *builder) listZIPSetMembers(ctx context.Context, vols []*postedFile, wra
 	for k, pf := range vols {
 		av[k] = archive.Volume{R: wrap(b.reader(ctx, pf)), Size: pf.Size()}
 	}
-	members, err := archive.ListZIP(av)
+	entries, err := archive.ReadZIPDirectory(av)
 	if err != nil {
 		return nil, err
 	}
-	return listedMembers(members)
+	return listedMembers(archive.ZIPDirectoryMembers(entries))
 }
 
 func listedMembers(members []archive.Member) ([]core.ReleaseMember, error) {

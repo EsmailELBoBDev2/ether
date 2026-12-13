@@ -167,9 +167,9 @@ func (b *builder) expandISO(ctx context.Context, first *plan, siblings func(cont
 		return b.expandDVD(ctx, d0)
 	}
 	group := []*disc{d0}
-	if len(d0.an.MainFeature) > 0 && siblings != nil {
+	if d0.num > 0 && len(d0.an.MainFeature) > 0 && siblings != nil {
 		// One budget for finding and reading every further disc: past it,
-		// the discs read so far play.
+		// only a consecutive sequence of the discs read so far can join.
 		sctx, cancel := context.WithTimeout(ctx, isoAnalyzeTimeout)
 		defer cancel()
 		for _, sp := range siblings(sctx) {
@@ -180,7 +180,7 @@ func (b *builder) expandISO(ctx context.Context, first *plan, siblings func(cont
 				}
 				continue
 			}
-			if ds.key == d0.key && len(ds.an.MainFeature) > 0 {
+			if ds.num > 0 && ds.key == d0.key && len(ds.an.MainFeature) > 0 {
 				group = append(group, ds)
 			}
 		}
@@ -258,17 +258,27 @@ func (b *builder) expandDVD(ctx context.Context, d *disc) (*plan, error) {
 // keeps the splits and drops most bonus discs; tune it with real releases.
 const minDiscFeaturePercent = 65
 
-// joinableDiscs keeps the discs, in order, whose feature is a real part of the
-// first disc's feature, so a bonus disc is not appended to the film.
+// joinableDiscs accepts one image per consecutive ordinal starting at disc 1.
+// Equal ordinals are alternate copies. Stable sorting puts the user's
+// selected image first among its copies. If a feature-sized disc follows a
+// missing or unsuitable part, the caller plays the original image separately.
 func joinableDiscs(group []*disc) []*disc {
 	if len(group) < 2 {
 		return group
 	}
+	if group[0].num != 1 {
+		return nil
+	}
 	out := group[:1:1]
 	for _, d := range group[1:] {
-		if sameFeature(group[0], d) {
-			out = append(out, d)
+		last := out[len(out)-1].num
+		if d.num == last || !sameFeature(group[0], d) {
+			continue
 		}
+		if d.num != last+1 {
+			return nil
+		}
+		out = append(out, d)
 	}
 	return out
 }

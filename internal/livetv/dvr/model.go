@@ -108,7 +108,7 @@ func (r *Rule) Normalize() error {
 		if r.Title == "" {
 			r.Title = r.Keyword
 		}
-	} else if NormTitle(r.Title) == "" && r.ShowGUID == "" {
+	} else if NormTitle(r.Title) == "" && (r.Kind == RuleMovie || r.ShowGUID == "") {
 		return invalidError("a rule needs a title")
 	}
 	if r.Weekdays > 0x7f {

@@ -395,14 +395,30 @@ func (c *Catalog) snapshotTimeAndGeneration(ctx context.Context) (time.Time, uin
 }
 
 func (c *Catalog) storedSnapshot(ctx context.Context, key core.RatingKey, gen uint64, minute int64) (storedTitle, bool) {
-	if snapshot := c.searchSnapshots(ctx); snapshot != nil {
+	snapshot := c.searchSnapshots(ctx)
+	if snapshot != nil {
 		snapshot.mu.Lock()
 		st, ok := snapshot.titles[key]
 		snapshot.mu.Unlock()
-		st.t = cloneTitle(st.t)
-		return st, ok
+		if ok {
+			st.t = cloneTitle(st.t)
+			return st, true
+		}
 	}
-	return c.cachedStoredEntry(key, gen, minute)
+	// The request snapshot overlays the shared cache: a shared entry from
+	// the same generation is pinned into the snapshot so later lookups in
+	// this request see it even if the shared cache is invalidated.
+	st, ok := c.cachedStoredEntry(key, gen, minute)
+	if ok && snapshot != nil {
+		snapshot.mu.Lock()
+		if _, seen := snapshot.titles[key]; !seen {
+			pinned := st
+			pinned.t = cloneTitle(st.t)
+			snapshot.titles[key] = pinned
+		}
+		snapshot.mu.Unlock()
+	}
+	return st, ok
 }
 
 func (c *Catalog) snapshotTitle(ctx context.Context, key core.RatingKey, gen uint64, minute int64) (core.Title, bool) {
@@ -420,8 +436,9 @@ func (c *Catalog) rememberStoredSnapshot(ctx context.Context, gen uint64, minute
 				snapshot.titles[st.t.Key] = st
 			}
 		}
-		return
 	}
+	// Keep the shared cache warm for later requests; it only accepts the
+	// current generation.
 	c.rememberStored(gen, minute, items)
 }
 

@@ -47,14 +47,14 @@ type snapshot struct {
 }
 
 type slot struct {
-	ready    *snapshot
-	used     time.Time
-	retry    time.Time
-	urgent   bool
-	wait     context.Context
-	err      error
-	waiters  int
-	building bool
+	ready        *snapshot
+	used         time.Time
+	retry        time.Time
+	refreshRetry time.Time
+	wait         context.Context
+	err          error
+	waiters      int
+	building     bool
 }
 
 func (e *slot) active() bool {
@@ -151,7 +151,7 @@ func (s *Store) notifyLocked() {
 }
 
 // Open returns a reader for the caller's policy, following an existing build
-// when needed. Only an unregistered cold slot adopts the request's tracing
+// when needed. A foreground build adopts the initiating request's tracing
 // context. The caller owns closing the returned reader.
 func (s *Store) Open(ctx context.Context, key Key) (io.ReadCloser, error) {
 	if s == nil {
@@ -162,10 +162,19 @@ func (s *Store) Open(ctx context.Context, key Key) (io.ReadCloser, error) {
 		if waiting != nil {
 			s.mu.Lock()
 			waiting.waiters--
+			if waiting.waiters == 0 && !waiting.building {
+				waiting.wait = nil
+			}
 			s.mu.Unlock()
 		}
 	}()
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := s.ctx.Err(); err != nil {
+			return nil, err
+		}
 		rev := s.opt.Revision(key)
 		s.mu.Lock()
 		now := time.Now()
@@ -176,7 +185,6 @@ func (s *Store) Open(ctx context.Context, key Key) (io.ReadCloser, error) {
 				s.mu.Unlock()
 				return nil, errors.New("lineup: no free snapshot slot")
 			}
-			e.wait = ctx
 		}
 		e.used = now
 		if e.ready != nil && e.ready.rev.Policy == rev.Policy {
@@ -190,16 +198,23 @@ func (s *Store) Open(ctx context.Context, key Key) (io.ReadCloser, error) {
 			}
 			s.retireLocked(e)
 		}
-		if e.err != nil && now.Before(e.retry) {
-			err := e.err
-			s.mu.Unlock()
-			return nil, err
+		if e.err != nil {
+			// Finish returning a failed attempt to its waiters before
+			// accepting demand for a new attempt.
+			if e.waiters != 0 || now.Before(e.retry) {
+				err := e.err
+				s.mu.Unlock()
+				return nil, err
+			}
+			e.err = nil
 		}
 		if waiting == nil {
+			if e.waiters == 0 && !e.building {
+				e.wait = ctx
+			}
 			e.waiters++
 			waiting = e
 		}
-		e.urgent = true
 		changed := s.changed
 		s.mu.Unlock()
 		s.signal()
@@ -259,27 +274,31 @@ func (s *Store) next(now time.Time) (Key, *slot, Revision) {
 	var key Key
 	var best *slot
 	var revision Revision
+	var foreground bool
 	for k, e := range s.slots {
 		if !e.active() && now.Sub(e.used) >= idle {
 			s.retireLocked(e)
 			delete(s.slots, k)
 			continue
 		}
-		if now.Before(e.retry) {
+		if e.ready == nil && e.waiters == 0 {
 			continue
 		}
 		rev := s.opt.Revision(k)
 		missing := e.ready == nil || e.ready.rev.Policy != rev.Policy
-		stale := false
-		if e.ready != nil {
+		if missing {
+			if e.waiters == 0 || e.err != nil || now.Before(e.retry) {
+				continue
+			}
+		} else {
 			boundaryPassed := !e.ready.rev.NextBoundary.IsZero() && !now.Before(e.ready.rev.NextBoundary)
-			stale = now.Sub(e.ready.at) >= contentRebuildInterval && (boundaryPassed || e.ready.rev.Content != rev.Content)
+			if now.Before(e.refreshRetry) || now.Sub(e.ready.at) < contentRebuildInterval || !boundaryPassed && e.ready.rev.Content == rev.Content {
+				continue
+			}
 		}
-		if !missing && !stale {
-			continue
-		}
-		if best == nil || e.urgent && !best.urgent || e.urgent == best.urgent && e.used.After(best.used) {
+		if best == nil || missing && !foreground || missing == foreground && e.used.After(best.used) {
 			key, best, revision = k, e, rev
+			foreground = missing
 		}
 	}
 	if best != nil {
@@ -292,8 +311,11 @@ func (s *Store) build(key Key, e *slot, rev Revision) {
 	parent := s.ctx
 	// A true cache miss includes its catalogue work in the initiating
 	// request's trace, even when another request also waits for that build.
-	if e.wait != nil {
-		parent = context.WithoutCancel(e.wait)
+	s.mu.Lock()
+	trace := e.wait
+	s.mu.Unlock()
+	if trace != nil {
+		parent = context.WithoutCancel(trace)
 	}
 	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
 	stop := context.AfterFunc(s.ctx, cancel)
@@ -328,26 +350,33 @@ func (s *Store) build(key Key, e *slot, rev Revision) {
 	current := s.opt.Revision(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e.wait, e.urgent, s.busy = nil, false, false
-	e.building = false
-	e.err, e.retry = err, time.Time{}
-	if err != nil {
-		e.retry = time.Now().Add(debounce)
+	e.wait, e.building, s.busy = nil, false, false
+	e.err, e.retry, e.refreshRetry = nil, time.Time{}, time.Time{}
+	now := time.Now()
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil && rev.Policy == current.Policy {
+		if s.makeRoomLocked(e, size) {
+			s.retireLocked(e)
+			e.ready = &snapshot{path: out.Name(), rev: rev, at: now, bytes: size}
+			s.usage += size
+			s.notifyLocked()
+			return
+		}
+		err = errors.New("lineup: snapshot disk limit reached")
 	}
 	if out != nil {
-		if err == nil && rev.Policy == current.Policy && ctx.Err() == nil {
-			if s.makeRoomLocked(e, size) {
-				s.retireLocked(e)
-				e.ready = &snapshot{path: out.Name(), rev: rev, at: time.Now(), bytes: size}
-				s.usage += size
-			} else {
-				e.err = errors.New("lineup: snapshot disk limit reached")
-				e.retry = time.Now().Add(debounce)
-				_ = os.Remove(out.Name())
-			}
-		} else {
-			_ = os.Remove(out.Name())
-			e.retry = time.Now().Add(debounce)
+		_ = os.Remove(out.Name())
+	}
+	if e.ready != nil && e.ready.rev.Policy == current.Policy {
+		e.refreshRetry = now.Add(contentRebuildInterval)
+	} else {
+		e.retry = now.Add(debounce)
+		// A superseded build can be retried for the new policy while
+		// callers are still waiting.
+		if rev.Policy == current.Policy {
+			e.err = err
 		}
 	}
 	s.notifyLocked()

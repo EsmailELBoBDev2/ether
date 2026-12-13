@@ -417,11 +417,13 @@ func (s *Service) Data(ctx context.Context, viewer *core.User, req DataRequest) 
 	rc.mu.Unlock()
 	out.Rev = s.revs.stamp(recs, out.Records, imageIDs)
 	for id, v := range out.Sources {
-		if _, partial := out.Errors[id]; partial {
-			continue
+		_, partial := out.Errors[id]
+		// Include completeness in the revision so a client resuming from a
+		// partial read receives a complete list even when its members match.
+		rev := s.revs.stampSource(t.plugin.pluginID+"\x00"+t.wireID+"\x00"+t.page+"\x00"+id+"\x00"+canonicalBindings(b, t.doc.Sources[id].Deps), []any{partial, v}, imageIDs)
+		if !partial {
+			out.sourceRevs[id] = rev
 		}
-		rev := s.revs.stampSource(t.plugin.pluginID+"\x00"+t.wireID+"\x00"+t.page+"\x00"+id+"\x00"+canonicalBindings(b, t.doc.Sources[id].Deps), v, imageIDs)
-		out.sourceRevs[id] = rev
 		out.Rev = max(out.Rev, rev)
 	}
 	if raw, _ := json.Marshal(out); len(raw) > maxResponseBytes {
@@ -1295,10 +1297,17 @@ var jsonString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
 func (r *revStore) revFor(key string, value any, imageIDs map[string][]byte) int64 {
 	raw, _ := json.Marshal(value)
-	if len(imageIDs) > 0 {
+	// Cards are projected by the frontend with grants already in place.
+	// Keep their existing grant-insensitive comparison until the projector
+	// can supply the underlying artwork identities.
+	card := strings.HasPrefix(key, "r\x00item:") || strings.HasPrefix(key, "r\x00channel:")
+	if len(imageIDs) > 0 || card {
 		raw = jsonString.ReplaceAllFunc(raw, func(quoted []byte) []byte {
 			if id, ok := imageIDs[string(quoted)]; ok {
 				return id
+			}
+			if card && strings.HasPrefix(string(quoted), `"/vela/v0/images/`) {
+				return []byte(`"img"`)
 			}
 			return quoted
 		})

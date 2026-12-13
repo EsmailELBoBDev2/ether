@@ -206,10 +206,14 @@ func (e *docPlugin) identifyDocuments(man plugins.Manifest, files map[string][]b
 			for key := range doc.Strings {
 				stringsByKey[key] = capture(key)
 			}
-			for _, value := range appendConfirmations(title, actions) {
+			captureRef := func(value string) {
 				if key, ok := strings.CutPrefix(value, "$t:"); ok {
 					stringsByKey[key] = capture(key)
 				}
+			}
+			captureRef(title)
+			for _, action := range actions {
+				captureRef(action.Confirm)
 			}
 			assets := map[string]string{}
 			for _, path := range doc.Assets {
@@ -251,14 +255,6 @@ func (e *docPlugin) identifyDocuments(man plugins.Manifest, files map[string][]b
 	}
 	e.fingerprint = digest([]any{e.version, e.enabled, e.shadow, e.screensOff, e.liveOff, e.installedAt,
 		e.contrib.Screens, e.contrib.Surfaces, e.contrib.LiveFeeds, translations, pageDigests})
-}
-
-func appendConfirmations(title string, actions map[string]plugins.ScreenAction) []string {
-	values := []string{title}
-	for _, action := range actions {
-		values = append(values, action.Confirm)
-	}
-	return values
 }
 
 func (e *docPlugin) active() bool {

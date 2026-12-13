@@ -315,11 +315,11 @@ func driftMatch(jobs []Job, own []int, claimed map[int]bool, p Programme, now ti
 }
 
 // nearbyAiring finds the current facts for an airing on the same channel.
-// One-offs can also follow a title to a nearby slot when the episode
-// key has changed.
+// Exact episode matches beat title drift even at a greater distance.
 func nearbyAiring(list []Programme, j Job, allowTitleDrift bool) (Programme, bool) {
 	var out Programme
 	best := DriftWindow + 1
+	exact := false
 	start := j.Programme.Start.Add(-DriftWindow)
 	first := sort.Search(len(list), func(i int) bool { return !list[i].Start.Before(start) })
 	title := NormTitle(j.Programme.Show())
@@ -329,9 +329,12 @@ func nearbyAiring(list []Programme, j Job, allowTitleDrift bool) (Programme, boo
 		if d > DriftWindow {
 			break
 		}
-		sameEpisode := !airingKey && EpisodeKey(p) == j.MatchKey
+		key := EpisodeKey(p)
+		sameEpisode := !isAiringKey(key) && (key == j.MatchKey || key == EpisodeKey(j.Programme))
 		sameTitle := (d == 0 || airingKey || allowTitleDrift) && NormTitle(p.Show()) == title
-		if (sameEpisode || sameTitle) && d < best {
+		if sameEpisode && (!exact || d < best) {
+			out, best, exact = p, d, true
+		} else if !exact && sameTitle && d < best && (airingKey || isAiringKey(key)) {
 			out, best = p, d
 		}
 	}

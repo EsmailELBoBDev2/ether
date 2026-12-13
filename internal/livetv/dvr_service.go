@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -187,12 +186,11 @@ func (s *Service) dvrLoop() {
 // begun, and finishes jobs a stopped node left recording.
 func (d *dvrRuntime) startDue(ctx context.Context) {
 	now := d.s.o.Now()
-	jobs, err := d.store.Jobs(ctx, dvr.JobQuery{Statuses: []dvr.JobStatus{dvr.JobScheduled, dvr.JobConflict, dvr.JobRecording}, Until: now.Add(4 * time.Hour), Limit: 256})
+	jobs, err := d.store.DueJobs(ctx, now.Add(dvrStartEarly), 256)
 	if err != nil {
 		d.s.logger().Warn("dvr jobs unavailable", "error", err)
 		return
 	}
-	sort.SliceStable(jobs, func(i, j int) bool { return jobs[i].Priority > jobs[j].Priority })
 	for _, j := range jobs {
 		start, _ := j.Window()
 		if !start.After(now.Add(dvrStartEarly)) {

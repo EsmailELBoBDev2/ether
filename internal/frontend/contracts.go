@@ -2023,3 +2023,18 @@ type ItemTrickplayBIF interface {
 	ItemTrickplayBIF(context.Context, SessionAccess, RatingKey) ([]byte, error)
 	ItemTrickplayFrame(context.Context, SessionAccess, RatingKey, time.Duration) ([]byte, error)
 }
+
+// MusicParentGroup contains alternative parents or credited people for one
+// filter dimension. An item must match at least one member of every group.
+type MusicParentGroup struct {
+	Keys      []core.RatingKey
+	PersonIDs []int64
+	Recursive bool
+}
+
+// MusicParentReader pages a stored music scope without projecting the full
+// matching subtree. Implementations can decline scopes that include virtual
+// children or policies the indexed reader cannot apply.
+type MusicParentReader interface {
+	MusicParentItems(context.Context, *Viewer, Device, string, []MusicParentGroup, ItemQuery) (Page, bool, error)
+}

@@ -282,9 +282,10 @@ func (s *Service) FacetPeople(ctx context.Context, q FacetPeopleQuery) (FacetPeo
 			if err := s.db.QueryRowContext(ctx,
 				`SELECT COUNT(*) FROM plugin_item_person_tally WHERE `+tallyWhere.String(),
 				tallyArgs...,
-			).Scan(&cnt); err == nil {
-				total = cnt
+			).Scan(&cnt); err != nil {
+				return FacetPeoplePage{}, err
 			}
+			total = cnt
 		}
 		if len(out) == 0 {
 			return FacetPeoplePage{Items: []FacetPerson{}, Total: total}, nil
@@ -421,9 +422,10 @@ func (s *Service) FacetPeople(ctx context.Context, q FacetPeopleQuery) (FacetPeo
 					 FROM plugin_item_fields f
 					 JOIN plugin_items i ON i.item_ref = f.item_ref
 					 WHERE `+where.String(), countArgs...,
-				).Scan(&cnt); err == nil {
-					total = cnt
+				).Scan(&cnt); err != nil {
+					return FacetPeoplePage{}, err
 				}
+				total = cnt
 			}
 			if len(out) == 0 {
 				return FacetPeoplePage{Items: []FacetPerson{}, Total: total}, nil

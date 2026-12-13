@@ -1536,7 +1536,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := i.resolveFilters(r, v, &q); err != nil {
+	if err := i.resolveBrowseFilters(r, v, &q, false); err != nil {
 		i.replyItems(w, r, i.queryResult([]any{}, 0, q.Offset))
 		return
 	}

@@ -4214,3 +4214,43 @@ func (c *KindCatalog) BrowseMusicArtists(ctx context.Context, lib core.Library, 
 	}
 	return core.Page{Items: c.projectItems(ctx, rec, lib, page.Items), Total: page.Total, TotalExact: page.TotalExact}, nil
 }
+
+func (c *KindCatalog) MusicParentItems(ctx context.Context, lib core.Library, groups []frontend.MusicParentGroup, q frontend.ItemQuery) (core.Page, bool, error) {
+	rec, bq, matched, err := c.browseQuery(ctx, lib, q, "", max(q.Limit, 1))
+	if err != nil {
+		return core.Page{}, true, err
+	}
+	if flatPlayableAlbum(rec.Decl, lib.Present) {
+		return core.Page{}, false, nil
+	}
+	if !matched {
+		return core.Page{TotalExact: true}, true, nil
+	}
+	if q.Level == "" && len(q.Types)+len(q.UnservedTypes) == 0 {
+		bq.Level, bq.Levels, bq.AnyLevel = "", nil, true
+	}
+	scopes := make([]pluginitems.MusicParentScope, 0, len(groups))
+	for _, group := range groups {
+		scope := pluginitems.MusicParentScope{Recursive: group.Recursive, PersonIDs: group.PersonIDs}
+		for _, key := range group.Keys {
+			item, id, err := c.items.GetByKey(ctx, key)
+			if err != nil || id != lib.ID {
+				continue
+			}
+			level, _, _ := rec.Decl.Level(item.Level)
+			if level.Members {
+				return core.Page{}, false, nil
+			}
+			scope.Refs = append(scope.Refs, item.Ref)
+		}
+		if len(scope.Refs)+len(scope.PersonIDs) == 0 {
+			return core.Page{TotalExact: true}, true, nil
+		}
+		scopes = append(scopes, scope)
+	}
+	page, err := c.items.BrowseMusicParents(ctx, bq, scopes, q.Filter.Query, max(q.Offset, 0), q.Limit == 0)
+	if err != nil {
+		return core.Page{}, true, err
+	}
+	return core.Page{Items: c.projectItems(ctx, rec, lib, page.Items), Total: page.Total, TotalExact: true}, true, nil
+}

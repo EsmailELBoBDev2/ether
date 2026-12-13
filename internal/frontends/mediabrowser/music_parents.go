@@ -32,7 +32,10 @@ func parseMusicParents(r *http.Request) []musicParentSet {
 				if err == nil && key != 0 {
 					set.keys = append(set.keys, key)
 				} else if !set.albums {
-					set.people = append(set.people, strings.ReplaceAll(strings.ToLower(id), "-", ""))
+					if guidLike(id) {
+						id = strings.ReplaceAll(strings.ToLower(id), "-", "")
+					}
+					set.people = append(set.people, id)
 				}
 			}
 		}
@@ -48,18 +51,44 @@ func parseMusicParents(r *http.Request) []musicParentSet {
 func (i *instance) musicParentPage(r *http.Request, v *frontend.Viewer, q frontend.ItemQuery, sets []musicParentSet, parent string) (frontend.Page, error) {
 	ctx := r.Context()
 	view := facetView(r)
+	parentKey, _ := ids.ParseRatingKeyGUID(parent)
+	if parentKey != 0 && view == "invalid" {
+		view = ""
+	}
+	if view == "invalid" {
+		return frontend.Page{}, nil
+	}
+	groups := make([]frontend.MusicParentGroup, 0, len(sets)+1)
 	for _, set := range sets {
-		if len(set.keys)+len(set.people) == 0 {
+		group := frontend.MusicParentGroup{Keys: set.keys, Recursive: q.Recursive || !set.albums}
+		for _, id := range set.people {
+			if person, err := i.musicPersonID(r, v, view, id); err == nil {
+				group.PersonIDs = append(group.PersonIDs, person)
+			}
+		}
+		if len(group.Keys)+len(group.PersonIDs) == 0 {
 			return frontend.Page{}, nil
+		}
+		groups = append(groups, group)
+	}
+	if q.Sort == "" {
+		q.Sort = frontend.SortTitle
+	}
+	if sets[0].albums && (q.Sort == frontend.SortTitle && !q.Desc) {
+		q.Sort = frontend.SortIndex
+	}
+	if reader, ok := i.host.Experience.(frontend.MusicParentReader); ok && len(route.Query(r.URL.Query(), "Ids")) == 0 {
+		indexedGroups := groups
+		if parentKey != 0 {
+			indexedGroups = append(indexedGroups, frontend.MusicParentGroup{Keys: []frontend.RatingKey{parentKey}, Recursive: q.Recursive})
+		}
+		if page, handled, err := reader.MusicParentItems(ctx, v, device(r), view, indexedGroups, q); handled || err != nil {
+			return page, err
 		}
 	}
 	// A lone facet person can use the ordinary indexed library page directly.
-	if len(sets) == 1 && len(sets[0].keys) == 0 && len(sets[0].people) == 1 && q.Filter.Person == 0 && view != "invalid" {
-		person, err := i.musicPersonID(r, v, view, sets[0].people[0])
-		if err != nil {
-			return frontend.Page{}, nil
-		}
-		q.Filter.Person = person
+	if len(sets) == 1 && len(sets[0].keys) == 0 && len(groups[0].PersonIDs) == 1 && q.Filter.Person == 0 && parentKey == 0 && len(route.Query(r.URL.Query(), "Ids")) == 0 {
+		q.Filter.Person = groups[0].PersonIDs[0]
 		q.SuppressExpand = true
 		count := q.Limit == 0
 		if count {
@@ -93,12 +122,12 @@ func (i *instance) musicParentPage(r *http.Request, v *frontend.Viewer, q fronte
 		}
 		return page.Items, err
 	}
-	for _, set := range sets {
+	for n, group := range groups {
 		matches := make(map[frontend.RatingKey]frontend.Title)
 		childQuery := sub
-		childQuery.Recursive = q.Recursive || !set.albums
-		for _, key := range set.keys {
-			if !i.libraryAllowsParent(r, v, key) {
+		childQuery.Recursive = group.Recursive
+		for _, key := range group.Keys {
+			if view != "" && !i.libraryAllowsParent(r, v, key) {
 				continue
 			}
 			items, err := children(key, childQuery)
@@ -106,16 +135,15 @@ func (i *instance) musicParentPage(r *http.Request, v *frontend.Viewer, q fronte
 				return frontend.Page{}, err
 			}
 			for _, item := range items {
-				if !set.albums || item.ParentKey == key || slices.ContainsFunc(item.MediaParents, func(p frontend.TitleParent) bool {
+				if !sets[n].albums || item.ParentKey == 0 || item.ParentKey == key || slices.ContainsFunc(item.MediaParents, func(p frontend.TitleParent) bool {
 					return p.Key == key && p.Role == frontend.MediaRoleAlbum
 				}) {
 					matches[item.Key] = item
 				}
 			}
 		}
-		for _, id := range set.people {
-			person, err := i.musicPersonID(r, v, view, id)
-			if err != nil || q.Filter.Person != 0 && q.Filter.Person != person {
+		for _, person := range group.PersonIDs {
+			if q.Filter.Person != 0 && q.Filter.Person != person {
 				continue
 			}
 			personQuery := sub
@@ -133,7 +161,7 @@ func (i *instance) musicParentPage(r *http.Request, v *frontend.Viewer, q fronte
 					matches[item.Key] = item
 				}
 				offset += len(page.Items)
-				if len(page.Items) == 0 || offset >= page.Total {
+				if len(page.Items) == 0 || page.TotalExact && offset >= page.Total || len(page.Items) < personQuery.Limit && !page.ScanTruncated {
 					break
 				}
 			}
@@ -143,8 +171,8 @@ func (i *instance) musicParentPage(r *http.Request, v *frontend.Viewer, q fronte
 			return frontend.Page{}, nil
 		}
 	}
-	if key, err := ids.ParseRatingKeyGUID(parent); err == nil && key != 0 {
-		items, err := children(key, sub)
+	if parentKey != 0 {
+		items, err := children(parentKey, sub)
 		if err != nil {
 			return frontend.Page{}, err
 		}
@@ -168,12 +196,6 @@ func (i *instance) musicParentPage(r *http.Request, v *frontend.Viewer, q fronte
 	items := make([]frontend.Title, 0, len(result))
 	for _, title := range result {
 		items = append(items, title)
-	}
-	if q.Sort == "" {
-		q.Sort = frontend.SortTitle
-		if sets[0].albums {
-			q.Sort = frontend.SortIndex
-		}
 	}
 	frontend.SortBrowseTitles(items, q)
 	total := len(items)

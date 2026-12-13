@@ -35,15 +35,9 @@ func (s *Service) BrowseMusicArtists(ctx context.Context, q BrowseQuery, search 
 		return BrowsePage{}, err
 	}
 	where, args := plan.fullWhereAndArgs()
-	if tokens := tokenizeSearchQuery(search); len(tokens) > 0 {
+	if len(tokenizeSearchQuery(search)) > 0 {
 		tally.totalExact = false
-		if store.DialectOf(s.db) == store.Postgres {
-			where += " AND i.search_tsv @@ to_tsquery('simple', ?)"
-			args = append(args, buildPostgresTSQuery(tokens))
-		} else {
-			where += " AND i.seq IN (SELECT rowid FROM plugin_item_fts WHERE plugin_item_fts MATCH ?)"
-			args = append(args, buildSQLiteFTSMatch(tokens))
-		}
+		where, args = appendMusicSearch(where, args, search, store.DialectOf(s.db) == store.Postgres)
 	}
 	direction := "ASC"
 	if desc {

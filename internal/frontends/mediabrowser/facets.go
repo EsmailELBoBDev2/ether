@@ -167,25 +167,41 @@ func (i *instance) logFacetFailure(kind string, err error) {
 }
 
 func (i *instance) resolveFilters(r *http.Request, v *frontend.Viewer, q *frontend.ItemQuery) error {
+	return i.resolveBrowseFilters(r, v, q, true)
+}
+
+func (i *instance) resolveBrowseFilters(r *http.Request, v *frontend.Viewer, q *frontend.ItemQuery, artistIDs bool) error {
 	view := facetView(r)
-	return i.resolveItemFacetFilters(r, q, func(kind, id string) (frontend.FacetValue, error) {
+	return i.resolveItemFacetFilters(r, q, artistIDs, func(kind, id string) (frontend.FacetValue, error) {
 		return i.resolveFacetFilter(r, v, view, kind, id)
 	})
 }
 
-func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuery, resolve func(string, string) (frontend.FacetValue, error)) error {
+func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuery, artistIDs bool, resolve func(string, string) (frontend.FacetValue, error)) error {
 	for _, field := range []struct {
 		name, kind string
 	}{
 		{"GenreIds", "genre"},
 		{"StudioIds", "studio"},
 		{"PersonIds", "person"},
+		{"ArtistIds", "person"},
+		{"AlbumArtistIds", "person"},
+		{"ContributingArtistIds", "person"},
 	} {
+		artist := strings.HasSuffix(field.name, "ArtistIds")
+		if artist && !artistIDs {
+			continue
+		}
 		for _, value := range route.Query(r.URL.Query(), field.name) {
 			for _, id := range strings.Split(value, ",") {
 				id = strings.TrimSpace(id)
 				if id == "" {
 					continue
+				}
+				if artist {
+					if _, err := ids.ParseRatingKeyGUID(id); err == nil {
+						continue
+					}
 				}
 				if folded := strings.ToLower(id); guidLike(folded) {
 					id = strings.ReplaceAll(folded, "-", "")

@@ -149,13 +149,14 @@ func (e *Engine) Input(ctx context.Context, input disc.DiscInput) (disc.DiscStat
 	if e.vm == nil {
 		return disc.DiscState{}, fmt.Errorf("hdmv: session has not started")
 	}
-	if input.Action == "playback" && input.PositionSeconds != nil && e.plan != nil {
+	if (input.Action == "playback" || input.Action == "key") && input.PositionSeconds != nil && e.plan != nil {
 		e.startTicks = e.timeline.secondsToTicks(*input.PositionSeconds)
 		e.startTime = time.Now()
 	}
 	e.autoActions = 0
+	stopped := input.Action == "playback" && input.Event == "stopped"
 	var graphicsChanged bool
-	if e.plan != nil {
+	if e.plan != nil && !stopped {
 		before := e.item
 		e.updatePlayerStatus()
 		if before != e.item {
@@ -199,15 +200,15 @@ func (e *Engine) Input(ctx context.Context, input disc.DiscInput) (disc.DiscStat
 			}
 			e.openMenu()
 		}
-	case input.Action == "key" && input.Key == "stop":
-		if e.prohibits(ig.UOStop) {
+	case stopped || (input.Action == "key" && input.Key == "stop"):
+		if !stopped && e.prohibits(ig.UOStop) {
 			return disc.DiscState{}, nil
 		}
 		e.vm.clearPlayback()
 		e.vm.ended = true
 		e.vm.deadline = time.Time{}
-	case input.Action == "playback" && (input.Event == "ended" || input.Event == "stopped"):
-		if e.still && input.Event == "ended" {
+	case input.Action == "playback" && input.Event == "ended":
+		if e.still {
 			e.finished = true
 			return disc.DiscState{}, nil
 		}

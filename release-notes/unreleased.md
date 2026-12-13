@@ -12,3 +12,5 @@
 - On servers with more than one GPU, a stream whose GPU fails or is full moves to the next GPU that can do the job (for example Intel Quick Sync to NVIDIA) before Ether falls back to software, and Activity shows the switch.
 - Plex JSON responses are written faster: plain text is copied straight into the response, roughly halving the time to encode a page of titles (thanks natedoggio, Refs #1435).
 - Local library scans that map Sonarr and Radarr paths resolve each folder once per scan instead of once per file, which cuts scan CPU on large libraries on rclone and other network mounts (thanks drondeseries for the profile, Refs #1433).
+- Jellyfin and Emby HLS streams keep the same encoder settings from the first segment instead of switching a few seconds in, which some older Android TV boxes couldn't decode.
+- A stream that is already playing and loses its source can wait out Ether's debrid account spacing to switch to another copy, instead of giving up after two seconds.

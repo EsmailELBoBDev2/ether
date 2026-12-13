@@ -933,7 +933,10 @@ func searchIdentity(cfg config.Indexer) string {
 
 // capsEndpoint fingerprints the URL and API key caps are fetched from.
 func (c *Client) capsEndpoint() string {
-	cfg := c.Config()
+	return capsEndpointFor(c.Config())
+}
+
+func capsEndpointFor(cfg config.Indexer) string {
 	sum := sha256.Sum256([]byte(cfg.URL + "\x00" + cfg.APIKey))
 	return hex.EncodeToString(sum[:12])
 }

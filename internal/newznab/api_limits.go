@@ -3,6 +3,7 @@ package newznab
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"regexp"
@@ -84,63 +85,91 @@ func reportedLimits(body []byte) (api, grabs int) {
 	return api, grabs
 }
 
+const (
+	learnedLimitsTTL     = 5 * time.Second
+	learnedLimitsRetry   = 100 * time.Millisecond
+	learnedLimitsTimeout = time.Second
+)
+
 type apiLimitState struct {
 	mu        sync.Mutex
 	endpoint  string
 	api, grab int
+	refreshAt time.Time
 }
 
 // noteAPILimit remembers limits the indexer reported in body.
 func (c *Client) noteAPILimit(ctx context.Context, body []byte) {
 	api, grab := reportedLimits(body)
-	if api <= 0 && grab <= 0 {
+	if api == 0 && grab == 0 {
 		return
 	}
-	c.loadLimits()
-	c.apiLimit.mu.Lock()
-	if api <= 0 {
-		api = c.apiLimit.api
-	}
-	if grab <= 0 {
-		grab = c.apiLimit.grab
-	}
-	changed := c.apiLimit.api != api || c.apiLimit.grab != grab
-	c.apiLimit.api, c.apiLimit.grab = api, grab
-	ep := c.apiLimit.endpoint
-	defer c.apiLimit.mu.Unlock()
-	if !changed || c.db == nil {
-		return
-	}
-	if _, err := c.db.ExecContext(context.WithoutCancel(ctx), `INSERT INTO newznab_api_limits(indexer_id,api_max,grab_max,endpoint) VALUES(?,?,?,?) ON CONFLICT(indexer_id) DO UPDATE SET api_max=excluded.api_max,grab_max=excluded.grab_max,endpoint=excluded.endpoint`, c.indexerID(), api, grab, ep); err != nil {
-		if debuggate.Enabled(context.Background(), c.log) {
-			c.log.Debug("could not remember indexer API limit", "outcome", logredact.ErrorKind(err))
-		}
-	}
+	c.saveLearnedLimits(ctx, c.indexerID(), c.capsEndpoint(), api, grab)
 }
 
-func (c *Client) loadLimits() {
-	c.apiLimit.mu.Lock()
-	defer c.apiLimit.mu.Unlock()
-	ep := c.capsEndpoint()
-	if c.apiLimit.endpoint == ep {
-		return
-	}
-	c.apiLimit.endpoint, c.apiLimit.api, c.apiLimit.grab = ep, 0, 0
+func (c *Client) saveLearnedLimits(ctx context.Context, id, ep string, api, grab int) {
+	s := &c.apiLimit
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if c.db != nil {
-		_ = c.db.QueryRowContext(context.Background(), `SELECT api_max,grab_max FROM newznab_api_limits WHERE indexer_id=? AND endpoint=?`, c.indexerID(), ep).Scan(&c.apiLimit.api, &c.apiLimit.grab)
+		// Zero is an omitted field. Use the stored row as the source for a
+		// matching endpoint so concurrent partial reports preserve each other.
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), learnedLimitsTimeout)
+		defer cancel()
+		err := c.db.QueryRowContext(wctx, `
+			INSERT INTO newznab_api_limits(indexer_id, api_max, grab_max, endpoint)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT(indexer_id) DO UPDATE SET
+				api_max=CASE WHEN excluded.api_max=0 AND newznab_api_limits.endpoint=excluded.endpoint
+					THEN newznab_api_limits.api_max ELSE excluded.api_max END,
+				grab_max=CASE WHEN excluded.grab_max=0 AND newznab_api_limits.endpoint=excluded.endpoint
+					THEN newznab_api_limits.grab_max ELSE excluded.grab_max END,
+				endpoint=excluded.endpoint
+			RETURNING api_max, grab_max`, id, api, grab, ep).Scan(&api, &grab)
+		if err != nil {
+			if debuggate.Enabled(context.Background(), c.log) {
+				c.log.Debug("could not remember indexer API limit", "outcome", logredact.ErrorKind(err))
+			}
+			return
+		}
+	} else if s.endpoint == ep {
+		if api == 0 {
+			api = s.api
+		}
+		if grab == 0 {
+			grab = s.grab
+		}
 	}
+	s.endpoint, s.api, s.grab = ep, api, grab
+	s.refreshAt = c.now().Add(learnedLimitsTTL)
 }
 
 // reportedLimit is the daily API (kind "hit") or grab limit the indexer
 // last reported, or 0.
 func (c *Client) reportedLimit(kind string) int {
-	c.loadLimits()
-	c.apiLimit.mu.Lock()
-	defer c.apiLimit.mu.Unlock()
-	if kind == "grab" {
-		return c.apiLimit.grab
+	id, ep := c.indexerID(), c.capsEndpoint()
+	s := &c.apiLimit
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.endpoint != ep {
+		s.endpoint, s.api, s.grab, s.refreshAt = ep, 0, 0, time.Time{}
 	}
-	return c.apiLimit.api
+	if c.db != nil && !c.now().Before(s.refreshAt) {
+		ctx, cancel := context.WithTimeout(context.Background(), learnedLimitsTimeout)
+		defer cancel()
+		var api, grab int
+		err := c.db.QueryRowContext(ctx, `SELECT api_max,grab_max FROM newznab_api_limits WHERE indexer_id=? AND endpoint=?`, id, ep).Scan(&api, &grab)
+		if err == nil || errors.Is(err, sql.ErrNoRows) {
+			s.api, s.grab = api, grab
+			s.refreshAt = c.now().Add(learnedLimitsTTL)
+		} else {
+			s.refreshAt = c.now().Add(learnedLimitsRetry)
+		}
+	}
+	if kind == "grab" {
+		return s.grab
+	}
+	return s.api
 }
 
 // lowerLimit picks the stricter of two limits; zero means unspecified.

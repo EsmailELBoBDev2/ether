@@ -886,15 +886,46 @@ func runStatsWindow(rng, tz string, now time.Time) (string, flows.RunStatsQuery)
 	}
 	local := now.In(loc)
 	switch rng {
-	case "7d":
-		slot := time.Date(local.Year(), local.Month(), local.Day(), local.Hour()/6*6, 0, 0, 0, loc)
-		return rng, flows.RunStatsQuery{Since: slot.Add(-27 * 6 * time.Hour), Bucket: 6 * time.Hour, Buckets: 28}
-	case "30d":
-		day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
-		return rng, flows.RunStatsQuery{Since: day.AddDate(0, 0, -29), Bucket: 24 * time.Hour, Buckets: 30}
+	case "7d", "30d":
+		width, slots := 6*time.Hour, 28
+		if rng == "30d" {
+			width, slots = 24*time.Hour, 30
+		}
+		wall := time.Date(local.Year(), local.Month(), local.Day(), local.Hour(), 0, 0, 0, time.UTC).Truncate(width)
+		first := wall.Add(-time.Duration(slots-1) * width)
+		edges := make([]time.Time, 0, slots+1)
+		for i := range slots + 1 {
+			edge := statsCivilEdge(first.Add(time.Duration(i)*width), loc)
+			if len(edges) == 0 || edge.After(edges[len(edges)-1]) {
+				edges = append(edges, edge)
+			}
+		}
+		return rng, flows.RunStatsQuery{Since: edges[0], Bucket: width, Buckets: len(edges) - 1, Edges: edges}
 	default:
-		hour := time.Date(local.Year(), local.Month(), local.Day(), local.Hour(), 0, 0, 0, loc)
+		// Floor in the current offset so the repeated hour has its own slot.
+		hour := local.Add(-time.Duration(local.Minute())*time.Minute -
+			time.Duration(local.Second())*time.Second - time.Duration(local.Nanosecond()))
 		return "24h", flows.RunStatsQuery{Since: hour.Add(-23 * time.Hour), Bucket: time.Hour, Buckets: 24}
+	}
+}
+
+// statsCivilEdge resolves a wall clock boundary encoded in UTC. Pick the
+// first instant at a repeated boundary and the transition at a skipped one.
+func statsCivilEdge(wall time.Time, loc *time.Location) time.Time {
+	for at := wall.Add(-26 * time.Hour).In(loc); ; {
+		_, offset := at.Zone()
+		candidate := wall.Add(-time.Duration(offset) * time.Second)
+		if candidate.Before(at) {
+			return at
+		}
+		_, end := at.ZoneBounds()
+		if !end.IsZero() && !end.After(at) {
+			end = at.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+		}
+		if end.IsZero() || candidate.Before(end) {
+			return candidate.In(loc)
+		}
+		at = end.In(loc)
 	}
 }
 

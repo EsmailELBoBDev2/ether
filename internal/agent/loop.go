@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -51,10 +52,6 @@ var routeTools = map[string]map[string]bool{
 	CatalogSearchRoute:      {"collection_draft": true, "catalog_search": true, "title_details": true},
 }
 
-// errTurnDeadline reports a turn that ran out of time; the transcript
-// already says so in plain words.
-var errTurnDeadline = errors.New("the turn reached its time limit")
-
 // deadlineNote is the stored, visible reason a turn ran out of time.
 func deadlineNote(limit time.Duration) string {
 	return fmt.Sprintf("I stopped because this took longer than %d minutes. Send a message to continue from here, or ask for something simpler.", int(limit.Round(time.Minute).Minutes()))
@@ -70,64 +67,32 @@ var errMissingToolCall = errors.New("model did not complete its promised tool ca
 
 const missingToolNote = "The model could not finish the requested step. Try again."
 
+type turnOutcome struct {
+	reason string
+	note   string
+	err    error
+	parts  []part
+}
+
 // loop runs the bounded tool-calling loop for one turn.
-func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID, ownerPrompt string, tc TurnContext, extra []llm.StreamMessage, emit func(Chunk) error) (finish string, runErr error) {
+func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID, ownerPrompt string, tc TurnContext, extra []llm.StreamMessage, emit func(Chunk) error) (outcome turnOutcome) {
 	started := time.Now()
 	iterations := 0
 	defer func() {
 		s.log.Debug("agent loop timings", "route", tc.Route, "iterations", iterations, "duration", time.Since(started))
 	}()
-	parts := []part{}
-	persist := func(final bool) error {
-		// A stopped turn still needs a durable outcome. Bound the write even
-		// when the request's cancellation or deadline no longer applies.
-		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
-		defer cancel()
-		snapshot := parts
-		if !final {
-			snapshot = append(snapshot, part{"type": "step-start", "turnStatus": "pending"})
-		}
-		payload, err := json.Marshal(snapshot)
-		if err == nil {
-			err = s.store.UpdateParts(saveCtx, turnID, payload)
-		}
-		if err != nil {
-			return fmt.Errorf("%w: %w", errTranscriptUnsaved, err)
-		}
-		return nil
+	var parts []part
+	defer func() { outcome.parts = parts }()
+	persistProgress := func() error {
+		return s.saveTurnParts(ctx, turnID, append(parts, part{"type": "step-start", "turnStatus": "pending"}))
 	}
 	tokensUsed := 0
 	textSeq := 0
-	// stopNote leaves a visible, stored reason when the loop gives up, so the
-	// transcript never ends on a silent tool call.
-	stopNote := func(msg string) {
-		id := "txt_stop"
-		_ = emit(chunkTextStart(id))
-		_ = emit(chunkTextDelta(id, msg))
-		_ = emit(chunkTextEnd(id))
-		parts = append(parts, part{"type": "step-start"}, part{"type": "text", "text": msg})
-	}
-	defer func() {
-		if errors.Is(runErr, errTranscriptUnsaved) {
-			return
-		}
-		if runErr != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			stopNote(deadlineNote(s.turnTimeout(tc)))
-			finish, runErr = "other", errTurnDeadline
-		} else if runErr != nil {
-			reason := s.turnErrorMessage(runErr)
-			if len(parts) > 0 && parts[len(parts)-1]["text"] == reason && errors.Is(runErr, errMissingToolCall) {
-				parts[len(parts)-1]["turnStatus"] = "error"
-			} else {
-				parts = append(parts, part{"type": "text", "text": reason, "turnStatus": "error"})
-			}
-		}
-		if err := persist(true); err != nil {
-			finish, runErr = "error", err
-		}
-	}()
 
 	p.Route = tc.Route
+	if err := ctx.Err(); err != nil {
+		return turnOutcome{err: err}
+	}
 	visible := s.catalogue.Visible(ctx, p)
 	defs := make([]llm.ToolDef, 0, len(visible))
 	byName := map[string]tools.Tool{}
@@ -142,7 +107,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 	webLinks := newTurnWebLinks(ownerPrompt)
 	stored, err := s.store.AllMessages(ctx, threadID)
 	if err != nil {
-		return "error", err
+		return turnOutcome{err: err}
 	}
 	// Exclude this turn's own placeholder, even if another writer appended.
 	for i, msg := range stored {
@@ -216,7 +181,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 	}
 	missingCalls := 0
 	toolChoice := ""
-	pendingRepair := ""
+	pendingRepairs := map[string]int{}
 	var incompleteLookRoles []string
 	var stageMu sync.Mutex
 	lastStage := ""
@@ -233,18 +198,27 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 	incompleteLookTool := ""
 	issuedApproval := false
 	for step := 0; step < maxSteps; step++ {
+		if err := ctx.Err(); err != nil {
+			return turnOutcome{err: err}
+		}
 		if err := emit(chunkStartStep()); err != nil {
-			return "error", err
+			return turnOutcome{err: err}
+		}
+		if err := ctx.Err(); err != nil {
+			_ = emit(chunkFinishStep())
+			return turnOutcome{err: err}
 		}
 		iterations++
 		modelStarted := time.Now()
-		ch, err := s.model.StreamTools(ctx, llm.ToolRequest{
+		streamCtx, stopStream := context.WithCancel(ctx)
+		ch, err := s.model.StreamTools(streamCtx, llm.ToolRequest{
 			System: system, Messages: messages, Tools: defs, Temperature: 0.3, ToolChoice: toolChoice,
 		})
 		if err != nil {
+			stopStream()
 			s.log.Debug("agent model step timings", "route", tc.Route, "step", step+1, "duration", time.Since(modelStarted), "tool_calls", 0)
 			_ = emit(chunkFinishStep())
-			return "error", err
+			return turnOutcome{err: err}
 		}
 		var text strings.Builder
 		textID := ""
@@ -291,15 +265,27 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 				break
 			}
 		}
+		stopStream()
+		// A cancelled provider can close the channel without sending its
+		// last event. Keep received text, then stop before dispatching tools.
+		if err := ctx.Err(); err != nil {
+			streamErr = err
+		}
 		s.log.Debug("agent model step timings", "route", tc.Route, "step", step+1, "duration", time.Since(modelStarted), "tool_calls", len(calls))
 		if textID != "" {
 			_ = emit(chunkTextEnd(textID))
 		}
-		if stepInput+stepOutput == 0 {
-			tokensUsed += (text.Len() + 3) / 4
-		} else {
-			tokensUsed += stepInput + stepOutput
+		// Keep reported usage for each side. When output usage is missing,
+		// estimate it from text and completed calls, never streamed fragments.
+		if stepOutput == 0 {
+			outputBytes := text.Len()
+			for _, call := range calls {
+				outputBytes += len(call.Name) + len(call.Input)
+			}
+			stepOutput = (outputBytes + 3) / 4
 		}
+		tokensUsed += stepInput + stepOutput
+		budgetExhausted := tokensUsed >= budget
 		if text.Len() > 0 || (streamErr == nil && len(calls) > 0) {
 			parts = append(parts, part{"type": "step-start"})
 		}
@@ -308,23 +294,22 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		}
 		if streamErr != nil {
 			_ = emit(chunkFinishStep())
-			return "error", streamErr
+			return turnOutcome{err: streamErr}
 		}
 		if len(calls) == 0 {
 			_ = emit(chunkFinishStep())
-			if len(defs) > 0 && (toolChoice != "" || pendingRepair != "" || len(incompleteLookRoles) > 0 || (!issuedApproval && announcesAction(text.String()))) {
-				if missingCalls >= 2 || step+1 >= maxSteps || tokensUsed > budget {
-					stopNote(missingToolNote)
-					return "error", errMissingToolCall
+			if len(defs) > 0 && (toolChoice != "" || len(pendingRepairs) > 0 || len(incompleteLookRoles) > 0 || (!issuedApproval && announcesAction(text.String()))) {
+				if missingCalls >= 2 || step+1 >= maxSteps || budgetExhausted {
+					return turnOutcome{err: errMissingToolCall}
 				}
-				if err := persist(false); err != nil {
-					return "error", err
+				if err := persistProgress(); err != nil {
+					return turnOutcome{err: err}
 				}
 				missingCalls++
 				toolChoice = "required"
 				nudge := "You announced an action but did not call a tool, or left a tool validation error unresolved. Call the appropriate tool now with valid arguments. Correct the exact field named in any error. Do not announce an approval card before the tool returns pending_approval. Do not respond with another promise."
-				if pendingRepair != "" {
-					toolChoice = pendingRepair
+				if len(pendingRepairs) > 0 {
+					toolChoice = slices.Min(slices.Collect(maps.Keys(pendingRepairs)))
 				} else if len(incompleteLookRoles) > 0 && incompleteLookTool != "" && byName[incompleteLookTool].Name != "" {
 					toolChoice = incompleteLookTool
 					nudge = fmt.Sprintf("The style draft is still missing required roles (%s). Do not say the style is finished while roles are missing. Call %s now with the cumulative look and add enabled, non-empty scenes for the remaining roles.", strings.Join(incompleteLookRoles, ", "), incompleteLookTool)
@@ -336,7 +321,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 				messages = append(messages, llm.StreamMessage{Role: "assistant", Content: text.String()}, llm.StreamMessage{Role: "user", Content: nudge})
 				continue
 			}
-			return "stop", nil
+			return turnOutcome{reason: "stop"}
 		}
 		toolChoice = ""
 		assistantMsg := llm.StreamMessage{Role: "assistant", Content: text.String(), ToolCalls: calls}
@@ -360,19 +345,36 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 				go func() {
 					defer wg.Done()
 					for idx := range next {
+						if ctx.Err() != nil {
+							return
+						}
 						collect := func(c Chunk) error { executions[idx].chunks = append(executions[idx].chunks, c); return nil }
 						executions[idx].result, executions[idx].output = s.executeTool(ctx, p, threadID, turnID, byName, webLinks, calls[idx], collect)
 					}
 				}()
 			}
+		dispatch:
 			for idx := range calls {
-				next <- idx
+				select {
+				case next <- idx:
+				case <-ctx.Done():
+					break dispatch
+				}
 			}
 			close(next)
 			wg.Wait()
 		}
+		// Each call can retry one failed call for the same tool from an
+		// earlier step. Calls in the same batch are independent.
+		retries := maps.Clone(pendingRepairs)
 		var searchLinks []map[string]string
 		for idx, call := range calls {
+			if parallel && executions[idx].output == nil {
+				continue
+			}
+			if !parallel && ctx.Err() != nil {
+				break
+			}
 			// Editor proposals carry the owner's current unsaved channel through
 			// approval replay, rather than rebuilding from the saved channel.
 			if tc.Route == "/livetv/channel-builder" && call.Name == "livetv_channel_apply" {
@@ -396,7 +398,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 				res, outPart = executions[idx].result, executions[idx].output
 				for _, c := range executions[idx].chunks {
 					if err := emit(c); err != nil {
-						return "error", err
+						return turnOutcome{err: err}
 					}
 				}
 			} else {
@@ -417,13 +419,20 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 					parts = append(parts, ep)
 				}
 			}
+			retry := retries[call.Name] > 0
+			if retry {
+				retries[call.Name]--
+			}
 			if res.IsError {
-				if _, available := byName[call.Name]; available && call.Name != "web_fetch" {
-					pendingRepair = call.Name
+				if _, available := byName[call.Name]; available && call.Name != "web_fetch" && !retry {
+					pendingRepairs[call.Name]++
 				}
 			} else {
-				if pendingRepair == call.Name {
-					pendingRepair = ""
+				if retry {
+					pendingRepairs[call.Name]--
+					if pendingRepairs[call.Name] == 0 {
+						delete(pendingRepairs, call.Name)
+					}
 				}
 				if draftSceneID == "" && (call.Name == "look_draft" || call.Name == "livetv_look_draft") {
 					if outMap, ok := outPart["output"].(map[string]any); ok {
@@ -445,8 +454,9 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 				}
 			}
 			results = append(results, res)
-			if err := persist(false); err != nil {
-				return "error", err
+			if err := persistProgress(); err != nil {
+				_ = emit(chunkFinishStep())
+				return turnOutcome{err: err}
 			}
 		}
 		for _, link := range searchLinks {
@@ -454,29 +464,31 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		}
 		messages = append(messages, llm.StreamMessage{Role: "tool", ToolResults: results})
 		if err := emit(chunkFinishStep()); err != nil {
-			return "error", err
+			return turnOutcome{err: err}
 		}
-		if tokensUsed > budget {
+		if err := ctx.Err(); err != nil {
+			return turnOutcome{err: err}
+		}
+		if budgetExhausted {
+			if len(pendingRepairs) > 0 || len(incompleteLookRoles) > 0 {
+				return turnOutcome{err: errMissingToolCall}
+			}
 			if s.headlessDescribe {
-				return "tool-calls", nil
+				return turnOutcome{reason: "tool-calls"}
 			}
-			if pendingRepair != "" || len(incompleteLookRoles) > 0 {
-				stopNote(missingToolNote)
-				return "error", errMissingToolCall
-			}
-			stopNote("I stopped because this turn used its token budget. Ask me to continue, or narrow the request.")
-			return "other", nil
+			return turnOutcome{reason: "other", note: "I stopped because this turn used its token budget. Ask me to continue, or narrow the request."}
 		}
+	}
+	if len(pendingRepairs) > 0 || len(incompleteLookRoles) > 0 {
+		return turnOutcome{err: errMissingToolCall}
 	}
 	if s.headlessDescribe {
-		return "tool-calls", nil
+		return turnOutcome{reason: "tool-calls"}
 	}
-	if pendingRepair != "" || len(incompleteLookRoles) > 0 {
-		stopNote(missingToolNote)
-		return "error", errMissingToolCall
+	return turnOutcome{
+		reason: "tool-calls",
+		note:   fmt.Sprintf("I stopped after %d steps without finishing. Ask me to continue and I will pick up from here.", maxSteps),
 	}
-	stopNote(fmt.Sprintf("I stopped after %d steps without finishing. Ask me to continue and I will pick up from here.", maxSteps))
-	return "tool-calls", nil
 }
 
 func stringSliceFromAny(v any) []string {

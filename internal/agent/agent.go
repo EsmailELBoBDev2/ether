@@ -45,7 +45,7 @@ type Options struct {
 	MaxSteps int
 	// TurnTimeout bounds one turn; default 5 minutes.
 	TurnTimeout time.Duration
-	// TokenBudget bounds summed provider tokens per turn; default 200k.
+	// TokenBudget bounds reported usage plus estimated missing output; default 200k.
 	TokenBudget int
 	// Heartbeat is how often a quiet turn stream sends a keep-alive
 	// comment; default 15 seconds.
@@ -437,28 +437,68 @@ func (s *Service) runAssistant(ctx context.Context, p tools.Principal, threadID,
 	s.registerTurn(turnID, cancel)
 	defer s.unregisterTurn(turnID)
 
-	if err := emit(chunkStart(turnID)); err != nil {
-		return turnID, err
+	outcome := turnOutcome{err: emit(chunkStart(turnID))}
+	if outcome.err == nil {
+		outcome = s.loop(ctx, p, threadID, turnID, ownerPrompt, tc, extra, emit)
 	}
-	finishReason, runErr := s.loop(ctx, p, threadID, turnID, ownerPrompt, tc, extra, emit)
-	if errors.Is(runErr, errTurnDeadline) {
-		// The loop has already told the owner, in the transcript.
-		_ = emit(chunkFinish(finishReason))
-		return turnID, nil
+	return turnID, s.finalizeTurn(ctx, threadID, turnID, tc, outcome, emit)
+}
+
+// Checkpoints and terminal writes must survive cancellation so a later
+// conversation load can show what happened.
+func (s *Service) saveTurnParts(ctx context.Context, turnID string, parts []part) error {
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+	defer cancel()
+	if parts == nil {
+		parts = []part{}
+	}
+	payload, err := json.Marshal(parts)
+	if err == nil {
+		err = s.store.UpdateParts(saveCtx, turnID, payload)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", errTranscriptUnsaved, err)
+	}
+	return nil
+}
+
+func (s *Service) finalizeTurn(ctx context.Context, threadID, turnID string, tc TurnContext, outcome turnOutcome, emit func(Chunk) error) error {
+	reason, note, runErr := outcome.reason, outcome.note, outcome.err
+	switch {
+	case errors.Is(runErr, errTranscriptUnsaved):
+		// A failed checkpoint takes precedence over cancellation.
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		reason, note, runErr = "other", deadlineNote(s.turnTimeout(tc)), nil
+	case errors.Is(ctx.Err(), context.Canceled):
+		runErr = context.Canceled
 	}
 	if runErr != nil {
-		s.log.Warn("agent turn failed", "thread", threadID, "err", runErr)
-		_ = emit(chunkError(s.turnErrorMessage(runErr)))
-		_ = emit(chunkFinish("error"))
-		if errors.Is(runErr, errTranscriptUnsaved) {
-			return turnID, runErr
+		reason, note = "error", s.turnErrorMessage(runErr)
+		if !errors.Is(runErr, context.Canceled) {
+			s.log.Warn("agent turn failed", "thread", threadID, "provider", providerLabel(s.model), "err", runErr)
 		}
-		return turnID, nil
 	}
-	if err := emit(chunkFinish(finishReason)); err != nil {
-		return turnID, err
+
+	if reason == "error" {
+		outcome.parts = append(outcome.parts, part{"type": "text", "text": note, "turnStatus": "error"})
+	} else if note != "" {
+		outcome.parts = append(outcome.parts, part{"type": "step-start"}, part{"type": "text", "text": note, "turnStatus": reason})
 	}
-	return turnID, nil
+	saveErr := s.saveTurnParts(ctx, turnID, outcome.parts)
+	if saveErr != nil {
+		s.log.Warn("agent turn save failed", "thread", threadID, "turn", turnID, "err", saveErr)
+		reason, note = "error", s.turnErrorMessage(saveErr)
+	}
+
+	if reason == "error" {
+		_ = emit(chunkError(note))
+	} else if note != "" {
+		const id = "txt_stop"
+		_ = emit(chunkTextStart(id))
+		_ = emit(chunkTextDelta(id, note))
+		_ = emit(chunkTextEnd(id))
+	}
+	return errors.Join(saveErr, emit(chunkFinish(reason)))
 }
 
 var errTranscriptUnsaved = errors.New("could not save the Ask Ether reply")

@@ -1530,7 +1530,8 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		if req.Continuous {
 			adapt.FastStart, adapt.Governor = false, false
 		}
-		if req.CopyOnlyOpening && d.VideoCopy && d.Container == ContainerMPEGTS {
+		stableTSOpening := req.StableTSOpening && d.Container == ContainerMPEGTS
+		if stableTSOpening && d.VideoCopy {
 			// An encoded TS ramp changes dimensions or parameter sets before
 			// returning to the source. Keep the copy decoder initialized from
 			// the source from the first segment.
@@ -1554,10 +1555,10 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			opening = shortCopyOpening(req.Info.Keyframes, opening, segDur, openingCount)
 		}
 		fastStart := !req.LiveInput && adapt.FastStart && v != nil && (!d.VideoCopy || (d.Container == ContainerMPEGTS && len(req.Info.Keyframes) > 0))
-		if d.Container == ContainerMatroska && !d.VideoCopy {
-			// This HLS transport retains one init header. A preset change can
-			// alter the decoder configuration that header describes. Keep the
-			// short opening cuts, but use the steady encoder from the start.
+		if !d.VideoCopy && (d.Container == ContainerMatroska || stableTSOpening) {
+			// Use the steady encoder for the opening cuts. A preset change
+			// can change the decoder configuration and reopen the source
+			// mid-playlist, even when codec, level and resolution stay the same.
 			if fastStart && len(opening) == 0 {
 				if cuts := steadyEncodeOpeningCuts(span, segDur, adapt); cuts != nil {
 					opening = cuts

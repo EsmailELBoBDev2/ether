@@ -21,6 +21,8 @@ const (
 	vaapiCPUStreams    = 2
 	vaapiHighCPU       = 75
 	vaapiMinimumHeight = 480
+	vaapiRetryMin      = 15 * time.Second
+	vaapiRetryMax      = 2 * time.Minute
 )
 
 type vaapiSpeedKey struct {
@@ -37,6 +39,7 @@ type vaapiSpeedResult struct {
 	softwareDecode bool
 	cpuScale       bool
 	liveSDR        bool
+	incomplete     bool // at least one calibration route timed out
 }
 
 func (r vaapiSpeedResult) current(st *hardwareState) bool {
@@ -67,9 +70,11 @@ type VAAPIToneDecision struct {
 }
 
 type vaapiSpeedEntry struct {
-	done    chan struct{}
-	result  vaapiSpeedResult
-	resumed bool
+	done       chan struct{}
+	result     vaapiSpeedResult
+	resumed    bool
+	retryAt    time.Time
+	retryDelay time.Duration
 }
 
 type vaapiSpeedCache struct {
@@ -156,7 +161,7 @@ func (c *vaapiSpeedCache) measured(key vaapiSpeedKey) (vaapiSpeedResult, bool) {
 	case <-entry.done:
 		res := entry.result
 		c.mu.Unlock()
-		return res, live || res.current(c.state())
+		return res, !res.incomplete && (live || res.current(c.state()))
 	default:
 		c.mu.Unlock()
 		return vaapiSpeedResult{}, false
@@ -177,7 +182,7 @@ func (c *vaapiSpeedCache) measuredLowerUnavailable(key vaapiSpeedKey, vulkanUnav
 		if !ok {
 			continue
 		}
-		if vulkanUnavailable && candidate.encoder != "libx264" && (result.method == "" || result.method.usesVulkan()) {
+		if vulkanUnavailable && (result.method == "" || result.method.usesVulkan()) {
 			continue
 		}
 		if choice := result.choose(out, false, 0, 0); choice.Route == "unavailable" && !choice.contended {
@@ -192,23 +197,35 @@ func (c *vaapiSpeedCache) measuredLowerUnavailable(key vaapiSpeedKey, vulkanUnav
 func (c *vaapiSpeedCache) demand(key vaapiSpeedKey) (vaapiSpeedResult, <-chan struct{}) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.demandLocked(key)
+	return c.demandLocked(key, true)
 }
 
-func (c *vaapiSpeedCache) demandLocked(key vaapiSpeedKey) (vaapiSpeedResult, <-chan struct{}) {
+func (c *vaapiSpeedCache) demandLocked(key vaapiSpeedKey, sessionDemand bool) (vaapiSpeedResult, <-chan struct{}) {
 	st := c.state()
 	if key == liveSDRKey && c.liveSDR != nil {
 		return c.liveSDR.result, c.liveSDR.done
 	}
+	var retryDelay time.Duration
 	if entry := c.runs[key]; entry != nil {
 		select {
 		case <-entry.done:
-			if entry.result.current(st) {
+			switch {
+			case entry.result.incomplete:
+				if !sessionDemand {
+					return entry.result, entry.done
+				}
+				if entry.result.revision == st.toneCapabilityRevision() {
+					if c.m.now().Before(entry.retryAt) {
+						return entry.result, entry.done
+					}
+					retryDelay = entry.retryDelay
+				}
+			case entry.result.current(st):
 				if entry.result.restored && !entry.resumed {
 					// A shutdown may have interrupted the climb to a higher rung.
 					entry.resumed = true
 					if higher, ok := higherToneSpeedKey(key, entry.result); ok {
-						c.demandLocked(higher)
+						c.demandLocked(higher, false)
 					}
 				}
 				return entry.result, entry.done
@@ -239,18 +256,27 @@ func (c *vaapiSpeedCache) demandLocked(key vaapiSpeedKey) (vaapiSpeedResult, <-c
 			}
 			c.mu.Lock()
 			entry.result = result
+			if result.incomplete {
+				entry.retryDelay = min(vaapiRetryMax, max(vaapiRetryMin, 2*retryDelay))
+				entry.retryAt = c.m.now().Add(entry.retryDelay)
+			}
 			c.mu.Unlock()
 			if failure != nil {
 				c.m.log.Warn("hardware tone-map calibration failed", "accel", st.hw.Name, "sourceRange", key.source,
 					"encoder", key.encoder, "tenBit", key.tenBit, "fullRange", key.full,
 					"input", key.input, "output", key.output, "err", failure)
 			}
+			if result.incomplete {
+				return
+			}
 			if (failure == nil || result.cpu > 0 && result.gpu > 0) &&
-				(result.method != "" || key.encoder == "libx264" || result.cpuScale) {
+				(result.method != "" || result.cpuScale) {
 				c.saveMeasurement(key, result)
 			}
 			if higher, ok := higherToneSpeedKey(key, result); ok {
-				c.demand(higher)
+				c.mu.Lock()
+				c.demandLocked(higher, false)
+				c.mu.Unlock()
 			}
 			return
 		}
@@ -308,7 +334,14 @@ func (c *vaapiSpeedCache) benchmark(ctx context.Context, key vaapiSpeedKey, meth
 	return c.benchmarkRoutes(ctx, key, method, revision, false)
 }
 
-func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey, method vaapiToneMethod, revision uint64, liveCalibration bool) (vaapiSpeedResult, error) {
+func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey, method vaapiToneMethod, revision uint64, liveCalibration bool) (result vaapiSpeedResult, err error) {
+	var timeout error
+	defer func() {
+		result.incomplete = timeout != nil || errors.Is(err, context.DeadlineExceeded)
+		if timeout != nil && !errors.Is(err, context.DeadlineExceeded) {
+			err = errors.Join(err, timeout)
+		}
+	}()
 	m := c.m
 	st := c.state()
 	d := hwDetector{runner: m.runner, ffmpeg: st.ffmpeg, log: m.log, background: !liveCalibration, vaapiVulkan: st.feat.vaapiVulkan}
@@ -327,37 +360,26 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 	sample := filepath.Join(dir, "hdr.mkv")
 	prefix := []string{"-hide_banner", "-nostdin", "-loglevel", "error", "-xerror", "-abort_on", "empty_output"}
 	fps := max(30, key.fps)
-	if key.encoder == "libx264" && key.fps > 0 {
-		fps = key.fps
-	}
 	src := vaapiHDRSample(key.vaapiToneKey, key.input*16/9, key.input, seconds, fps)
 	args := append(prefix, "-f", "lavfi", "-i", src, "-c:v", "libx265", "-preset", "ultrafast",
 		"-x265-params", "pools=4:frame-threads=2:log-level=error"+vaapiHDRMetadata(key.source), sample)
 	if err := d.testRun(ctx, args); err != nil {
-		return vaapiSpeedResult{revision: revision}, fmt.Errorf("generate HDR sample: %w", err)
+		return vaapiSpeedResult{revision: revision}, fmt.Errorf("generate HDR sample: %w", errors.Join(err, ctx.Err()))
 	}
 
 	w, h := (key.output*16+8)/9, key.output
 	pic := picturePlan{w: w, h: h, tenBit: key.tenBit}
 	spec := runSpec{Accel: st.hw, Rate: rateControl{TargetKbps: 5000}}
-	softwareAVC := key.encoder == "libx264"
 	codec := strings.TrimSuffix(key.encoder, "_"+st.hw.Name)
-	if softwareAVC {
-		codec = "h264"
-	}
-	encode := planEncodeArgs(spec, pic, key.encoder, codec, !softwareAVC)
-	if !softwareAVC && st.hw.Name == AccelVAAPI && key.fps > 30 {
+	encode := planEncodeArgs(spec, pic, key.encoder, codec, true)
+	if st.hw.Name == AccelVAAPI && key.fps > 30 {
 		encode = append(encode, "-bf", "0")
 	}
 	measure := func(input []string, chain string, software bool) (float64, error) {
 		args := append(append([]string{}, prefix...), input...)
-		if softwareAVC {
-			threads := softwareThreadBudget(key.input*16/9, key.input, runtime.GOMAXPROCS(0))
-			args = append(args, "-threads", strconv.Itoa(threads))
-		}
 		if software || liveCalibration {
 			threads := min(4, softwareThreadBudget(w, h, runtime.GOMAXPROCS(0)))
-			if !softwareAVC && st.hw.Name == AccelVAAPI && key.fps > 30 {
+			if st.hw.Name == AccelVAAPI && key.fps > 30 {
 				threads = 2 // Live relay's filter_complex_threads budget.
 			}
 			args = append(args, "-filter_threads", strconv.Itoa(threads))
@@ -376,11 +398,14 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 		}}
 		err := d.testRunWithOutput(routeCtx, append(args, "-progress", "pipe:1", "-f", "null", "-"), progress)
 		elapsed := time.Since(start)
-		if err == nil && (softwareAVC || key.fps > 30) && final.Ended && final.Frame >= int64(seconds*fps)-1 && final.FPS > 0 {
+		if routeCtx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded) {
+			timeout = fmt.Errorf("measure tone-map route: %w", context.DeadlineExceeded)
+			return 0, errors.Join(err, timeout)
+		}
+		if err == nil && key.fps > 30 && final.Ended && final.Frame >= int64(seconds*fps)-1 && final.FPS > 0 {
 			return final.FPS / fps, nil
 		}
-		if err == nil || (ctx.Err() == nil && routeCtx.Err() == context.DeadlineExceeded) {
-			// On timeout this is an upper bound, already below admission.
+		if err == nil {
 			return float64(seconds) / elapsed.Seconds(), err
 		}
 		return 0, err
@@ -415,12 +440,6 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 		} else {
 			cpuFilter += "," + scale
 		}
-	}
-	if softwareAVC {
-		// The client-constrained AVC path uses software decode, the SIMD
-		// tone mapper and libx264, even on a host with a VAAPI encoder.
-		cpu, err := measure(nil, cpuFilter+",format=yuv420p", true)
-		return vaapiSpeedResult{cpu: cpu, revision: revision, softwareDecode: true}, err
 	}
 	cpuChain := cpuFilter + ",format=" + pixel + ",hwupload"
 	swDecode := false
@@ -485,8 +504,7 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 		failure = fmt.Errorf("measure CPU route: %w", err)
 	}
 	gpu, gpuErr = measureGPU()
-	result := vaapiSpeedResult{method: method, cpu: cpu, gpu: gpu, revision: revision, softwareDecode: swDecode, cpuScale: cpuScale}
-	return result, errors.Join(failure, gpuErr)
+	return vaapiSpeedResult{method: method, cpu: cpu, gpu: gpu, revision: revision, softwareDecode: swDecode, cpuScale: cpuScale}, errors.Join(failure, gpuErr)
 }
 
 func (r vaapiSpeedResult) choose(output int, hostBusy bool, activeCPU, activeGPU int) VAAPIToneDecision {
@@ -509,7 +527,7 @@ func (r vaapiSpeedResult) choose(output int, hostBusy bool, activeCPU, activeGPU
 	switch {
 	case fasterGPU || offload:
 		d.Route, d.method = "gpu", r.method
-	case cpu < minimum && (r.cpu > 0 || r.gpu > 0):
+	case !r.incomplete && cpu < minimum && (r.cpu > 0 || r.gpu > 0):
 		d.Route = "unavailable"
 		d.contended = r.cpu >= vaapiMinimumFactor || r.gpu >= vaapiMinimumFactor
 	}
@@ -525,14 +543,10 @@ func vaapiToneKeyForState(st *hardwareState, s runSpec) (vaapiSpeedKey, bool) {
 		return vaapiSpeedKey{}, false
 	}
 	encoder, hw := s.videoEncoder()
-	codec := strings.TrimSuffix(encoder, "_"+s.Accel.Name)
 	if !hw {
-		if encoder != "libx264" || s.Accel.Name != AccelVAAPI || !s.Decision.StartupAVC ||
-			!st.feat.hasFilter("tonemapx") || s.Decision.BurnSubtitles || v.Interlaced {
-			return vaapiSpeedKey{}, false
-		}
-		codec = "h264"
+		return vaapiSpeedKey{}, false
 	}
+	codec := strings.TrimSuffix(encoder, "_"+s.Accel.Name)
 	pic := planPicture(s, v, codec)
 	source := encodedRange(v)
 	if !pic.tonemap || pic.convert != "" || (source != rangeHDR10 && source != rangeHLG) ||
@@ -544,29 +558,11 @@ func vaapiToneKeyForState(st *hardwareState, s runSpec) (vaapiSpeedKey, bool) {
 		return vaapiSpeedKey{}, false
 	}
 	fps := v.FrameRate
-	if !hw {
-		// Round common fractional rates up and share results across titles.
-		for _, trackRate := range []*float64{v.ReferenceFrameRate, v.AverageFrameRate} {
-			if trackRate != nil {
-				fps = max(fps, *trackRate)
-			}
-		}
-		if fps <= 0 {
-			fps = 30
-		} else if fps <= 24 {
-			fps = 24
-		} else if fps <= 25 {
-			fps = 25
-		} else if fps <= 30 {
-			fps = 30
-		}
-	} else {
-		if s.Decision.H264FrameRate > 0 {
-			fps = min(fps, s.Decision.H264FrameRate)
-		}
-		if fps <= 30 {
-			fps = 0
-		}
+	if s.Decision.H264FrameRate > 0 {
+		fps = min(fps, s.Decision.H264FrameRate)
+	}
+	if fps <= 30 {
+		fps = 0
 	}
 	return vaapiSpeedKey{
 		fps:          fps,
@@ -593,7 +589,7 @@ func vaapiToneMapCapForState(st *hardwareState, info core.MediaInfo, d core.Deci
 		return 0, false
 	}
 	_, unavailable := st.vaapiSpeed.measuredLowerUnavailable(key, vulkanOff)
-	if !unavailable && key.encoder != "libx264" && key.input == 2160 && key.output >= 1080 {
+	if !unavailable && key.input == 2160 && key.output >= 1080 {
 		// An uncalibrated VAAPI tone-map starts on the CPU. Use the
 		// cheaper rung until this output has a proven real-time route.
 		pending = true

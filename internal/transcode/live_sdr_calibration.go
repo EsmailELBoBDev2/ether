@@ -91,7 +91,7 @@ func (m *Manager) liveSDRIdentity(ctx context.Context, st *hardwareState) string
 		return ""
 	}
 	host, _ := os.Hostname()
-	parts := []string{"uhd50-hdr10-h264-1080p-v2", m.opts.capabilityNode, host, gpu,
+	parts := []string{"uhd50-hdr10-h264-1080p-v3", m.opts.capabilityNode, host, gpu,
 		qsvDeviceDriverFingerprint(device), driver, strings.TrimSpace(string(kernel)), st.version, build}
 	data, _ := json.Marshal(parts)
 	sum := sha256.Sum256(data)
@@ -142,10 +142,10 @@ func (c *vaapiSpeedCache) prepareLiveSDRForIdentity(ctx context.Context, identit
 			var measureErr error
 			result, measureErr = c.benchmarkRoutes(probe, liveSDRKey, method, c.state().toneCapabilityRevision(), true)
 			cancel()
-			if idle.Err() == nil {
-				if measureErr != nil {
-					m.log.Warn("1080p SDR broadcast calibration route failed", "err", measureErr)
-				}
+			if idle.Err() == nil && measureErr != nil {
+				m.log.Warn("1080p SDR broadcast calibration route failed", "err", measureErr)
+			}
+			if idle.Err() == nil && !result.incomplete {
 				scale := 0
 				if result.cpuScale {
 					scale = 1
@@ -158,6 +158,9 @@ func (c *vaapiSpeedCache) prepareLiveSDRForIdentity(ctx context.Context, identit
 		}
 		if !finish() {
 			continue // A viewer preempted the probe. Retry on the next idle interval.
+		}
+		if result.incomplete {
+			return vaapiSpeedResult{}, false
 		}
 		if err != nil {
 			m.log.Warn("Store 1080p SDR broadcast calibration", "err", err)

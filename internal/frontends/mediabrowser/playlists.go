@@ -108,7 +108,7 @@ func (i *instance) playlist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key, err := ids.ParseRatingKeyGUID(r.PathValue("playlistId"))
-	if err != nil {
+	if err != nil || key.Kind() != frontend.KindPlaylist {
 		http.NotFound(w, r)
 		return
 	}
@@ -136,7 +136,7 @@ func (i *instance) playlistItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key, err := ids.ParseRatingKeyGUID(r.PathValue("playlistId"))
-	if err != nil {
+	if err != nil || key.Kind() != frontend.KindPlaylist {
 		http.NotFound(w, r)
 		return
 	}
@@ -340,7 +340,7 @@ func (i *instance) playlistKey(w http.ResponseWriter, r *http.Request) (*fronten
 		return nil, nil, 0, false
 	}
 	key, err := ids.ParseRatingKeyGUID(r.PathValue("playlistId"))
-	if err != nil {
+	if err != nil || key.Kind() != frontend.KindPlaylist {
 		http.NotFound(w, r)
 		return nil, nil, 0, false
 	}

@@ -666,9 +666,10 @@ type PlaylistEditor interface {
 	EditPlaylist(context.Context, int64, RatingKey, PlaylistEdit) (*Playlist, error)
 }
 
-// PlaylistMutation addresses members by stable item identity.
+// ErrPlaylistTooLarge indicates that an append would exceed the playlist capacity.
 var ErrPlaylistTooLarge = errors.New("playlist exceeds maximum entry count")
 
+// PlaylistMutation addresses members by stable item identity.
 type PlaylistMutation struct {
 	Operation    string
 	Items        []RatingKey

@@ -751,12 +751,15 @@ func (s *Service) Drain(ctx context.Context) error {
 		}
 	}
 	retentionCutoff := nowTime.AddDate(0, 0, -30).Unix()
+	// An old queued event can finish today and still occupy a delivery slot.
+	budgetCutoff := nowTime.Add(-deliveryBudgetWindow).Unix()
+	const expired = `status IN ('sent','failed','cancelled') AND created<? AND attempted<=?`
 	var hasExpired bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notify_queue WHERE status IN ('sent','failed','cancelled') AND created<?)`, retentionCutoff).Scan(&hasExpired); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notify_queue WHERE `+expired+`)`, retentionCutoff, budgetCutoff).Scan(&hasExpired); err != nil {
 		return err
 	}
 	if hasExpired {
-		_, err = s.db.ExecContext(ctx, `DELETE FROM notify_queue WHERE status IN ('sent','failed','cancelled') AND created<?`, retentionCutoff)
+		_, err = s.db.ExecContext(ctx, `DELETE FROM notify_queue WHERE `+expired, retentionCutoff, budgetCutoff)
 		return err
 	}
 	return nil

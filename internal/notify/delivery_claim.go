@@ -5,9 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+const deliveryBudgetWindow = time.Minute
 
 func init() {
 	store.Register("notify_delivery_claim", 1, `
@@ -28,15 +31,15 @@ func (s *Service) reserveDelivery(ctx context.Context, c Channel) (*sql.Tx, int6
 		tx.Rollback()
 		return nil, 0, err
 	}
-	now := s.opts.Now().Unix()
+	now := s.opts.Now()
 	// Older rows and single-row direct deliveries use their own row ID.
 	var recent int
-	err = tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT COALESCE(NULLIF(attempt_id,0),id)) FROM notify_queue WHERE channel=? AND attempted>?`, c.ID, now-60).Scan(&recent)
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT COALESCE(NULLIF(attempt_id,0),id)) FROM notify_queue WHERE channel=? AND attempted>?`, c.ID, now.Add(-deliveryBudgetWindow).Unix()).Scan(&recent)
 	if err != nil || recent >= c.PerMinute {
 		tx.Rollback()
 		return nil, 0, err
 	}
-	return tx, now, nil
+	return tx, now.Unix(), nil
 }
 
 func (s *Service) recordDelivery(ctx context.Context, c Channel, e Event) (int64, error) {

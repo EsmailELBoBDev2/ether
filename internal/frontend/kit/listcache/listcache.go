@@ -161,6 +161,7 @@ type Store struct {
 	uses     map[string]*use
 	used     int64
 	pending  int64 // retired bytes still held by readers
+	held     map[string]struct{}
 	reserved int
 	paused   time.Time
 	swept    time.Time
@@ -179,7 +180,7 @@ func New(dir string) *Store {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Store{dir: dir, now: time.Now, ctx: ctx, cancel: cancel, spec: make(chan struct{}, 1), builds: make(chan struct{}, maxBuilds),
-		ready: map[string]*Entry{}, building: map[string]*Entry{}, uses: map[string]*use{}}
+		ready: map[string]*Entry{}, building: map[string]*Entry{}, uses: map[string]*use{}, held: map[string]struct{}{}}
 }
 
 // Close stops builds and waits for the store's background work.
@@ -248,6 +249,11 @@ func (s *Store) Serve(w http.ResponseWriter, r *http.Request, req Request) bool 
 	if ready != nil {
 		defer s.release(ready)
 		if s.serveFile(w, r, req, ready, stale) {
+			return true
+		}
+		if contentcoding.Quality(r.Header.Values("Accept-Encoding"), "identity") == 0 {
+			s.Prepare(req)
+			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 			return true
 		}
 		newer, next, blocked, refresh := s.acquire(req, ready)
@@ -425,7 +431,7 @@ func (s *Store) open(e *Entry) error {
 	return nil
 }
 
-func (s *Store) encode(ctx context.Context, e *Entry, speculative bool) error {
+func (s *Store) encode(ctx context.Context, e *Entry, speculative bool) (err error) {
 	defer func() {
 		if !e.openOK {
 			close(e.openDone)
@@ -450,11 +456,16 @@ func (s *Store) encode(ctx context.Context, e *Entry, speculative bool) error {
 		return err
 	}
 	s.mu.Lock()
-	allowed := s.building[e.slot] == e && !s.closed && !s.now().Before(s.paused)
+	allowed := !s.closed && !s.now().Before(s.paused)
 	s.mu.Unlock()
 	if !allowed {
 		return context.Canceled
 	}
+	defer func() {
+		if closeErr := e.closeFiles(); err == nil && closeErr != nil {
+			err = &diskError{closeErr}
+		}
+	}()
 	if err := s.open(e); err != nil {
 		return err
 	}
@@ -478,12 +489,9 @@ func (s *Store) run(ctx context.Context, cancel context.CancelFunc, e *Entry, sp
 		s.reserved--
 		s.mu.Unlock()
 	}()
+	defer cancel()
 	err := s.encode(ctx, e, speculative)
-	cancel()
 	var bodySize, sideSize int64
-	if closeErr := e.closeFiles(); err == nil && closeErr != nil {
-		err = &diskError{closeErr}
-	}
 	if err == nil {
 		bodySize, err = e.fileSize(".json")
 		if err == nil && bodySize != e.written {
@@ -549,7 +557,7 @@ func (s *Store) run(ctx context.Context, cancel context.CancelFunc, e *Entry, sp
 	if committed {
 		// Keep the build's reservation and reference through compression,
 		// so rapid foreground builds cannot create an unbounded gzip queue.
-		s.compress(e)
+		s.compress(ctx, e)
 	}
 }
 
@@ -572,13 +580,13 @@ func (e *Entry) safeBuild(ctx context.Context) (err error) {
 }
 
 // compress writes e's gzip encoding behind it, for clients that accept one.
-func (s *Store) compress(e *Entry) {
+func (s *Store) compress(ctx context.Context, e *Entry) {
 	ok := false
 	select {
 	case s.spec <- struct{}{}:
-		ok = e.writeGzip(s.ctx) == nil
+		ok = e.writeGzip(ctx) == nil
 		<-s.spec
-	case <-s.ctx.Done():
+	case <-ctx.Done():
 	}
 	size, err := e.fileSize(".json.gz")
 	s.mu.Lock()
@@ -593,12 +601,16 @@ func (s *Store) compress(e *Entry) {
 	s.releaseLocked(e)
 }
 
-func (e *Entry) writeGzip(ctx context.Context) error {
+func (e *Entry) writeGzip(ctx context.Context) (err error) {
 	in, err := snapshotfile.Open(e.s.path(e.id, ".json"), e.bodySize)
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() {
+		if closeErr := in.Close(); err == nil {
+			err = closeErr
+		}
+	}()
 	out, err := os.OpenFile(e.s.path(e.id, ".json.gz"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
@@ -668,6 +680,7 @@ func (s *Store) releaseLocked(e *Entry) {
 	if e.refs == 0 {
 		if e.retired {
 			s.pending -= e.usage
+			delete(s.held, e.id)
 			s.reclaimLocked(e)
 		}
 		if s.used > diskCap {
@@ -695,6 +708,7 @@ func (s *Store) retireLocked(e *Entry) {
 		s.reclaimLocked(e)
 	} else {
 		s.pending += e.usage
+		s.held[e.id] = struct{}{}
 	}
 }
 
@@ -761,7 +775,10 @@ func (s *Store) sweepLocked() {
 	files, _ := os.ReadDir(s.dir)
 	for _, d := range files {
 		id, _, _ := strings.Cut(d.Name(), ".")
-		if info, err := d.Info(); err == nil && !known[id] && now.Sub(info.ModTime()) >= Idle {
+		if _, held := s.held[id]; held || known[id] {
+			continue
+		}
+		if info, err := d.Info(); err == nil && now.Sub(info.ModTime()) >= Idle {
 			_ = os.Remove(filepath.Join(s.dir, d.Name()))
 		}
 	}
@@ -884,6 +901,9 @@ func (s *Store) invalidateVariant(e *Entry, gzip bool) {
 // its first byte answers 503; after it, the response is cut short, as an
 // encoding request's would be.
 func (s *Store) follow(w http.ResponseWriter, r *http.Request, req Request, b *Entry) {
+	if r.Context().Err() != nil {
+		return
+	}
 	f, err := os.Open(s.path(b.id, ".json"))
 	if err != nil {
 		s.retireBroken(b)

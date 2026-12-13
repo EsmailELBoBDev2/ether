@@ -795,6 +795,7 @@ func (s *Service) Import(ctx context.Context, id string) (Plan, error) {
 		}
 		watchlistOnly := strings.HasPrefix(p.Source, "csv:") && strings.HasSuffix(p.Source, ":watchlist")
 		ratingsOnly := strings.HasPrefix(p.Source, "csv:") && strings.HasSuffix(p.Source, ":ratings")
+		csvHistory := strings.HasPrefix(p.Source, "csv:") && strings.HasSuffix(p.Source, ":history")
 		for _, it := range p.Items {
 			if watchlistOnly || it.Watchlist {
 				if err := watchlist.ImportTitleTx(ctx, tx, it.Viewer, titles[it.Key], time.Now().Unix()); err != nil {
@@ -803,8 +804,19 @@ func (s *Service) Import(ctx context.Context, id string) (Plan, error) {
 			}
 			if !watchlistOnly {
 				r := stateImportRecord(it)
-				r.RatingsOnly = ratingsOnly
-				batch.Records = append(batch.Records, r)
+				switch {
+				case csvHistory:
+					if !r.ViewedAt.IsZero() {
+						batch.History = append(batch.History, r)
+					}
+					if r.Rating > 0 {
+						r.RatingsOnly = true
+						batch.Records = append(batch.Records, r)
+					}
+				default:
+					r.RatingsOnly = ratingsOnly
+					batch.Records = append(batch.Records, r)
+				}
 			}
 		}
 		for _, it := range p.History {
@@ -824,7 +836,7 @@ func (s *Service) Import(ctx context.Context, id string) (Plan, error) {
 
 func stateImportRecord(it Item) state.ImportRecord {
 	r := state.ImportRecord{UserID: it.Viewer, Key: it.Key, Views: it.Views, Offset: time.Duration(it.Offset) * time.Millisecond, Duration: time.Duration(it.Duration) * time.Millisecond, Rating: it.Rating}
-	if it.ViewedAt > 0 {
+	if it.ViewedAt != 0 {
 		r.ViewedAt = time.Unix(it.ViewedAt, 0)
 	}
 	return r

@@ -8,6 +8,7 @@ import { HealthPanel } from "../Home";
 import type { HealthItem } from "../../lib/health";
 import { copyText } from "../../components/CopyButton";
 import {
+  Select,
   Alert,
   AlertDescription,
   AlertTitle,
@@ -1188,8 +1189,9 @@ function RolePlan({ status, node }: { status: ClusterStatus; node: ClusterNode }
           </details>
         ) : null}
         <Field label={t("Role")}>
-          <select
-            className="w-full rounded-lg border border-border bg-surface p-2"
+          <Select
+            sheetTitle={t("Role")}
+            aria-label={t("Role")}
             disabled={!!phase}
             value={role}
             onChange={(e) => setRole(e.target.value)}
@@ -1199,7 +1201,7 @@ function RolePlan({ status, node }: { status: ClusterStatus; node: ClusterNode }
             <option value="source">{t("Source")}</option>
             <option value="transcode">{t("Transcoding")}</option>
             <option value="delivery">{t("Delivery")}</option>
-          </select>
+          </Select>
         </Field>
         <Button variant="outline" onClick={() => setImpact(!impact)}>
           {t("Review impact")}

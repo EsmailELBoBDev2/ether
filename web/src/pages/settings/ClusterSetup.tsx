@@ -1,4 +1,5 @@
 import {
+  Select,
   Alert,
   AlertDescription,
   AlertTitle,
@@ -306,16 +307,17 @@ function SetupWizard({
                 <SecretInput id="cluster-password" value={password} onChange={setPassword} />
               </Field>
               <Field label={t("Database encryption")} htmlFor="cluster-tls">
-                <select
+                <Select
+                  sheetTitle={t("Database encryption")}
+                  aria-label={t("Database encryption")}
                   id="cluster-tls"
-                  className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm"
                   value={tls}
                   onChange={(e) => setTLS(e.target.value)}
                 >
                   <option value="verify-full">{t("Verify TLS certificate and hostname")}</option>
                   <option value="require">{t("TLS without certificate verification")}</option>
                   <option value="disable">{t("No TLS (credentials are sent unencrypted)")}</option>
-                </select>
+                </Select>
                 {tls !== "verify-full" ? (
                   <p className="mt-2 text-sm text-warning" role="alert">
                     {tls === "disable"

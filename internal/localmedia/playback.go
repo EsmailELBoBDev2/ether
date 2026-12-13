@@ -148,10 +148,10 @@ func (s *Service) NoteFileUnreadable(ctx context.Context, fileID int64) error {
 	return err
 }
 
-func (s *Service) failHook(fileID int64) func() {
+func (s *Service) failHook(root Root, fileID int64) func() {
 	return func() {
 		ctx := context.Background()
-		if err := s.NoteFileUnreadable(ctx, fileID); err != nil {
+		if _, err := s.applyRootStatus(ctx, root, RootStatus{Reason: "drive offline"}, false, 0); err != nil {
 			s.log.DebugContext(ctx, "could not mark local root offline", "file", fileID, "err", err)
 		}
 	}
@@ -172,7 +172,7 @@ func (s *Service) OpenSource(ctx context.Context, fileID int64, releaseID string
 	if f.Kind == KindStrm {
 		return nil, core.ErrNotAvailable
 	}
-	hook := s.failHook(fileID)
+	hook := s.failHook(root, fileID)
 	open := s.fileOpener(ctx, root)
 	if f.Kind == KindDisc && isDiscFolderPath(full, open) {
 		files, name, err := discFeatureFiles(full, open)

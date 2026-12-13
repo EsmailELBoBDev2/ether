@@ -645,7 +645,9 @@ func (run *scanRun) finish(ctx context.Context) (Summary, error) {
 	if run.offline {
 		return run.sum, nil
 	}
-	if run.moves.hasMissing() {
+	// Previously struck files may be confirmed even when this walk
+	// found no new missing files. Recheck the mount in both cases.
+	if run.moves.hasMissing() || run.haveRec {
 		if offline, oerr := run.checkOffline(); oerr != nil {
 			return run.sum, oerr
 		} else if offline {

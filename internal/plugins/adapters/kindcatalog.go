@@ -4057,9 +4057,10 @@ func (c *KindCatalog) FacetBucketsAtLevel(ctx context.Context, lib core.Library,
 	out := make([]frontend.FacetBucket, len(buckets))
 	for i, b := range buckets {
 		out[i] = frontend.FacetBucket{
-			ID:    b.ID,
-			Label: b.Label,
-			Count: b.Count,
+			ID:              b.ID,
+			Label:           b.Label,
+			Count:           b.Count,
+			CountLowerBound: b.CountLowerBound,
 		}
 	}
 	return out, nil
@@ -4115,9 +4116,10 @@ func (c *KindCatalog) FacetCollectionsAtLevel(ctx context.Context, lib core.Libr
 	out := make([]frontend.FacetCollection, len(page.Items))
 	for i, col := range page.Items {
 		out[i] = frontend.FacetCollection{
-			ID:        col.ID,
-			Name:      col.Label,
-			ItemCount: col.Count,
+			ID:              col.ID,
+			Name:            col.Label,
+			ItemCount:       col.Count,
+			CountLowerBound: col.CountLowerBound,
 		}
 	}
 	for j, bucketIdx := range newestIdx {
@@ -4126,7 +4128,7 @@ func (c *KindCatalog) FacetCollectionsAtLevel(ctx context.Context, lib core.Libr
 			out[bucketIdx].NewestItem = &t
 		}
 	}
-	return frontend.FacetCollectionPage{Items: out, More: page.More}, nil
+	return frontend.FacetCollectionPage{Items: out, More: page.More, Incomplete: page.Incomplete}, nil
 }
 
 // FacetPeople implements experience.PluginPresentationLibraries.

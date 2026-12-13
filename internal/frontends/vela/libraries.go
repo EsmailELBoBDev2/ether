@@ -1032,11 +1032,11 @@ func (i *instance) libraryFacets(w http.ResponseWriter, r *http.Request) {
 	end := min(start+pageLimit, len(buckets))
 	items := make([]object, 0, end-start)
 	for _, b := range buckets[start:end] {
-		items = append(items, object{
-			"id":    b.ID,
-			"label": b.Label,
-			"count": b.Count,
-		})
+		item := object{"id": b.ID, "label": b.Label, "count": b.Count}
+		if b.CountLowerBound {
+			item["countLowerBound"] = true
+		}
+		items = append(items, item)
 	}
 	out := object{"items": items, "continuation": "exhausted"}
 	if end < len(buckets) {
@@ -1328,6 +1328,9 @@ func (i *instance) facetCollectionsWire(r *http.Request, v *frontend.Viewer, tok
 			"itemCount": fc.ItemCount,
 			"artwork":   images,
 		}
+		if fc.CountLowerBound {
+			col["countLowerBound"] = true
+		}
 		entries = append(entries, object{
 			"id":           colID,
 			"kind":         "collection",
@@ -1509,6 +1512,9 @@ func (i *instance) libraryCollections(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out := object{"items": entries, "continuation": "exhausted"}
+		if fcPage.Incomplete {
+			out["continuation"] = "unknown"
+		}
 		if fcPage.More {
 			next, err := i.nextLiveCursor(c, c.Offset+len(fcPage.Items), snapshot)
 			if err != nil {

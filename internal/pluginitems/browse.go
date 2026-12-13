@@ -90,9 +90,10 @@ type FacetCount struct {
 
 // FacetBucket is one discrete facet bucket (id, label, count) for browse UIs.
 type FacetBucket struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	Count int    `json:"count"`
+	ID              string `json:"id"`
+	Label           string `json:"label"`
+	Count           int    `json:"count"`
+	CountLowerBound bool   `json:"countLowerBound,omitempty"`
 }
 
 type browseCursor struct {
@@ -1711,8 +1712,8 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 
 	base, _ := libraryfilter.SplitDateDecadeFacet(fieldKey)
 	tally := numericTally(libraryID, targetLevel, fieldKey, fieldsByKey[fieldKey].typ, fieldsByKey[base].typ)
-	if policy.Passive() && targetLevel != "" && tally.kind != "" {
-		return s.numericTallyBuckets(ctx, tally)
+	if targetLevel != "" && tally.kind != "" {
+		return s.numericTallyBuckets(ctx, tally, policy)
 	}
 
 	itemWhere, fieldDrivenWhere, itemArgs, err := s.buildRootItemPredicates(ctx, rec, level, policy)
@@ -3326,16 +3327,18 @@ type FacetCollectionsQuery struct {
 
 // FacetCollection is one facet-backed collection bucket with its newest item.
 type FacetCollection struct {
-	ID         string         `json:"id"`
-	Label      string         `json:"label"`
-	Count      int            `json:"count"`
-	NewestItem *core.KindItem `json:"-"`
+	ID              string         `json:"id"`
+	Label           string         `json:"label"`
+	Count           int            `json:"count"`
+	NewestItem      *core.KindItem `json:"-"`
+	CountLowerBound bool
 }
 
 // FacetCollectionsPage is a single page of facet collections.
 type FacetCollectionsPage struct {
-	Items []FacetCollection
-	More  bool
+	Items      []FacetCollection
+	More       bool
+	Incomplete bool
 }
 
 // FacetCollections returns one page of facet buckets ordered most-items-first
@@ -3380,8 +3383,8 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 	}
 	base, _ := libraryfilter.SplitDateDecadeFacet(fieldKey)
 	tally := numericTally(q.LibraryID, targetLevel, fieldKey, fieldType, fieldTypes[base])
-	if q.Policy.Passive() && targetLevel != "" && tally.kind != "" {
-		return s.numericTallyCollections(ctx, tally, orderByName, terms, offset, limit)
+	if targetLevel != "" && tally.kind != "" {
+		return s.numericTallyCollections(ctx, tally, q.Policy, orderByName, terms, offset, limit)
 	}
 
 	itemWhere, fieldDrivenWhere, itemArgs, err := s.buildRootItemPredicates(ctx, rec, q.Level, q.Policy)

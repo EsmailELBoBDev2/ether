@@ -717,6 +717,9 @@ func (c *librariesConsole) handleTabsPreview(w http.ResponseWriter, r *http.Requ
 					"name":      col.Label,
 					"itemCount": col.Count,
 				}
+				if col.CountLowerBound {
+					entry["countLowerBound"] = true
+				}
 				if col.NewestItem != nil {
 					it := *col.NewestItem
 					entry["newestItem"] = kindItemDTO{KindItem: it, Ref: string(it.Ref), Key: int64(it.Key)}

@@ -67,15 +67,89 @@ type facetNumberRow struct {
 	count int
 }
 
+// seekRank descends a radix index by subtree size and returns the last
+// prefix and the ordinal inside it. Each of the 16 steps reads at most 16
+// adjacent rows. The leaf page then starts with an indexed key predicate.
+func (t facetNumberTally) seekRank(ctx context.Context, db queryer, sortCount int64, offset, minShift int) (prefix int64, remaining int, found bool, err error) {
+	var lo, hi int64 = -8, 7
+	for shift := 60; shift >= minShift; shift -= 4 {
+		order := "ASC"
+		if sortCount == 0 {
+			order = "DESC"
+		}
+		query := "SELECT bucket,n FROM plugin_facet_number_rank WHERE " + numericTallyScope +
+			" AND sort_count=? AND shift=? AND bucket BETWEEN ? AND ? ORDER BY bucket " + order
+		rows, err := db.QueryContext(ctx, query, append(t.args(), sortCount, shift, lo, hi)...)
+		if err != nil {
+			return 0, 0, false, err
+		}
+		found = false
+		for rows.Next() {
+			var n int
+			if err := rows.Scan(&prefix, &n); err != nil {
+				rows.Close()
+				return 0, 0, false, err
+			}
+			if offset < n {
+				found = true
+				break
+			}
+			offset -= n
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil || !found {
+			return 0, 0, false, err
+		}
+		if shift > minShift {
+			lo, hi = prefix*16, prefix*16+15
+		}
+	}
+	return prefix, offset, true, nil
+}
+
 func (t facetNumberTally) page(ctx context.Context, db queryer, order string, terms []string, offset, limit int) ([]facetNumberRow, error) {
 	query := "SELECT bucket,cnt FROM plugin_facet_number_count WHERE " + numericTallyScope +
-		" AND shift=0 AND cnt>0 ORDER BY " + order
+		" AND shift=0 AND cnt>0"
 	args := t.args()
+	if len(terms) == 0 && offset > 0 && (t.kind == "int" || t.kind == "float") {
+		sortCount := int64(-1)
+		if order == "cnt DESC, bucket ASC" {
+			var ok bool
+			var err error
+			sortCount, offset, ok, err = t.seekRank(ctx, db, 0, offset, 0)
+			if err != nil || !ok {
+				return nil, err
+			}
+		}
+		prefix, remainder, ok, err := t.seekRank(ctx, db, sortCount, offset, 4)
+		if err != nil || !ok {
+			return nil, err
+		}
+		if sortCount > 0 {
+			first, err := t.fetchPage(ctx, db, query+" AND cnt=? AND bucket>=? ORDER BY bucket LIMIT ? OFFSET ?",
+				append(t.args(), sortCount, prefix*16, limit, remainder), nil, 0, limit)
+			if err != nil || len(first) == limit {
+				return first, err
+			}
+			rest, err := t.fetchPage(ctx, db, query+" AND cnt<? ORDER BY "+order+" LIMIT ?",
+				append(t.args(), sortCount, limit-len(first)), nil, 0, limit-len(first))
+			return append(first, rest...), err
+		}
+		query += " AND bucket>=?"
+		args = append(args, prefix*16)
+		offset = remainder
+	}
+	query += " ORDER BY " + order
 	if len(terms) == 0 {
 		query += " LIMIT ? OFFSET ?"
 		args = append(args, limit, offset)
 		offset = 0
 	}
+	return t.fetchPage(ctx, db, query, args, terms, offset, limit)
+}
+
+func (t facetNumberTally) fetchPage(ctx context.Context, db queryer, query string, args []any, terms []string, offset, limit int) ([]facetNumberRow, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -139,12 +213,14 @@ func facetNumberBlocks(lo, hi int64) []facetNumberBlock {
 type tallyFacetBucket struct {
 	FacetBucket
 	blocks []facetNumberBlock
+	lo, hi int64
+	ref    string
 }
 
 func (t facetNumberTally) value(row facetNumberRow) tallyFacetBucket {
 	b := t.label(row.key)
 	b.Count = row.count
-	return tallyFacetBucket{b, []facetNumberBlock{{key: row.key}}}
+	return tallyFacetBucket{FacetBucket: b, blocks: []facetNumberBlock{{key: row.key}}, lo: row.key, hi: row.key}
 }
 
 func readFacetSnapshot(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
@@ -184,7 +260,14 @@ func (t facetNumberTally) summary(ctx context.Context, db queryer) ([]tallyFacet
 	if err != nil || len(maximum) == 0 {
 		return nil, err
 	}
-	minKey, maxKey := rows[0].key, maximum[0].key
+	buckets := t.ranges(rows[0].key, maximum[0].key)
+	if err := t.rangeCounts(ctx, db, buckets); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(buckets, func(b tallyFacetBucket) bool { return b.Count == 0 }), nil
+}
+
+func (t facetNumberTally) ranges(minKey, maxKey int64) []tallyFacetBucket {
 	floating := t.kind == "rating" || t.kind == "float"
 	var ranges []numericFacetRange
 	if floating {
@@ -207,12 +290,10 @@ func (t facetNumberTally) summary(ctx context.Context, db queryer) ([]tallyFacet
 			parsed, _ := libraryfilter.ParseIntRange(r.bucket.ID)
 			lo, hi = parsed.Lo, parsed.Hi
 		}
-		buckets[i] = tallyFacetBucket{r.bucket, facetNumberBlocks(max(lo, minKey), min(hi, maxKey))}
+		lo, hi = max(lo, minKey), min(hi, maxKey)
+		buckets[i] = tallyFacetBucket{FacetBucket: r.bucket, blocks: facetNumberBlocks(lo, hi), lo: lo, hi: hi}
 	}
-	if err := t.rangeCounts(ctx, db, buckets); err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(buckets, func(b tallyFacetBucket) bool { return b.Count == 0 }), nil
+	return buckets
 }
 
 func (t facetNumberTally) rangeCounts(ctx context.Context, db queryer, buckets []tallyFacetBucket) error {
@@ -283,13 +364,22 @@ AND shift=? AND bucket=? ORDER BY released DESC,added_at DESC,year DESC,item_ref
 	return ref, err
 }
 
-func (s *Service) numericTallyBuckets(ctx context.Context, tally facetNumberTally) ([]FacetBucket, error) {
+func (s *Service) numericTallyBuckets(ctx context.Context, tally facetNumberTally, policy *libraryfilter.Filter) ([]FacetBucket, error) {
+	visibility, visArgs, err := s.numericFacetVisibility(ctx, tally.lib, policy)
+	if err != nil {
+		return nil, err
+	}
 	tx, err := readFacetSnapshot(ctx, s.db)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	buckets, err := tally.summary(ctx, tx)
+	var buckets []tallyFacetBucket
+	if policy.Passive() {
+		buckets, err = tally.summary(ctx, tx)
+	} else {
+		buckets, _, err = numericViewerBuckets(ctx, tx, tally, visibility, visArgs, true)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -300,16 +390,26 @@ func (s *Service) numericTallyBuckets(ctx context.Context, tally facetNumberTall
 	return result, nil
 }
 
-func (s *Service) numericTallyCollections(ctx context.Context, tally facetNumberTally, byName bool, terms []string, offset, limit int) (FacetCollectionsPage, error) {
+func (s *Service) numericTallyCollections(ctx context.Context, tally facetNumberTally, policy *libraryfilter.Filter, byName bool, terms []string, offset, limit int) (FacetCollectionsPage, error) {
+	visibility, visArgs, err := s.numericFacetVisibility(ctx, tally.lib, policy)
+	if err != nil {
+		return FacetCollectionsPage{}, err
+	}
 	tx, err := readFacetSnapshot(ctx, s.db)
 	if err != nil {
 		return FacetCollectionsPage{}, err
 	}
 	defer tx.Rollback()
 	var buckets []tallyFacetBucket
-	switch tally.kind {
-	case "year", "rating", "duration":
-		buckets, err = tally.summary(ctx, tx)
+	incomplete := false
+	switch {
+	case !policy.Passive(), tally.kind == "year", tally.kind == "rating", tally.kind == "duration":
+		exactPage := tally.kind == "int" || tally.kind == "float"
+		if policy.Passive() {
+			buckets, err = tally.summary(ctx, tx)
+		} else {
+			buckets, incomplete, err = numericViewerBuckets(ctx, tx, tally, visibility, visArgs, !exactPage)
+		}
 		if err != nil {
 			return FacetCollectionsPage{}, err
 		}
@@ -322,6 +422,15 @@ func (s *Service) numericTallyCollections(ctx context.Context, tally facetNumber
 					return -1
 				}
 				return 1
+			}
+			if exactPage {
+				if a.lo < b.lo {
+					return -1
+				}
+				if a.lo > b.lo {
+					return 1
+				}
+				return 0
 			}
 			if facetNameLess(a.Label, b.Label) {
 				return -1
@@ -346,10 +455,16 @@ func (s *Service) numericTallyCollections(ctx context.Context, tally facetNumber
 			buckets = append(buckets, tally.value(row))
 		}
 	}
+
 	more := len(buckets) > limit
 	buckets = buckets[:min(len(buckets), limit)]
 	refs := make([]string, len(buckets))
 	for i, bucket := range buckets {
+		ref := bucket.ref
+		if ref != "" {
+			refs[i] = ref
+			continue
+		}
 		ref, err := tally.newest(ctx, tx, bucket)
 		if err != nil {
 			return FacetCollectionsPage{}, err
@@ -363,12 +478,115 @@ func (s *Service) numericTallyCollections(ctx context.Context, tally facetNumber
 	if err != nil {
 		return FacetCollectionsPage{}, err
 	}
-	out := FacetCollectionsPage{Items: make([]FacetCollection, len(buckets)), More: more}
+	out := FacetCollectionsPage{Items: make([]FacetCollection, len(buckets)), More: more, Incomplete: incomplete}
 	for i, b := range buckets {
-		out.Items[i] = FacetCollection{ID: b.ID, Label: b.Label, Count: b.Count}
+		out.Items[i] = FacetCollection{ID: b.ID, Label: b.Label, Count: b.Count, CountLowerBound: b.CountLowerBound}
 		if item, ok := items[refs[i]]; ok {
 			out.Items[i].NewestItem = &item
 		}
 	}
 	return out, nil
+}
+
+func (s *Service) numericFacetVisibility(ctx context.Context, lib core.LibraryID, policy *libraryfilter.Filter) (string, []any, error) {
+	if policy.Passive() {
+		return "", nil, nil
+	}
+	return s.policySQLForViewer(ctx, lib, policy, false, core.CatalogViewerID(ctx))
+}
+
+// numericViewerBuckets applies viewer rules after a fixed-size indexed probe.
+// The newest candidate order provides the most recent visible representative
+// for each discovered bucket. Counts from a truncated probe are lower bounds.
+func numericViewerBuckets(ctx context.Context, db queryer, tally facetNumberTally, visibility string, visArgs []any, summary bool) ([]tallyFacetBucket, bool, error) {
+	const maxCandidates = 5000
+	query := `WITH candidates AS MATERIALIZED (
+SELECT item_ref,bucket,released,added_at,year FROM plugin_facet_number_member
+WHERE ` + numericTallyScope + ` AND shift=0
+ORDER BY released DESC,added_at DESC,year DESC,item_ref LIMIT ?
+)
+SELECT c.item_ref,c.bucket,CASE WHEN (` + visibility + `) THEN 1 ELSE 0 END
+FROM candidates c CROSS JOIN plugin_items i WHERE i.item_ref=c.item_ref
+ORDER BY c.released DESC,c.added_at DESC,c.year DESC,c.item_ref`
+	args := append(tally.args(), maxCandidates+1)
+	rows, err := db.QueryContext(ctx, query, append(args, visArgs...)...)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+
+	type candidate struct {
+		ref string
+		key int64
+	}
+	visible := make([]candidate, 0, maxCandidates)
+	values := make(map[int64]*tallyFacetBucket)
+	examined := 0
+	incomplete := false
+	for rows.Next() {
+		examined++
+		if examined > maxCandidates {
+			incomplete = true
+			break
+		}
+		var c candidate
+		var shown int
+		if err := rows.Scan(&c.ref, &c.key, &shown); err != nil {
+			return nil, false, err
+		}
+		if shown == 0 {
+			continue
+		}
+		visible = append(visible, c)
+		b := values[c.key]
+		if b == nil {
+			value := tally.value(facetNumberRow{key: c.key})
+			value.ref = c.ref
+			b = &value
+			values[c.key] = b
+		}
+		b.Count++
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	buckets := make([]tallyFacetBucket, 0, len(values))
+	for _, b := range values {
+		b.CountLowerBound = incomplete
+		buckets = append(buckets, *b)
+	}
+	slices.SortFunc(buckets, func(a, b tallyFacetBucket) int {
+		switch {
+		case a.lo < b.lo:
+			return -1
+		case a.lo > b.lo:
+			return 1
+		default:
+			return 0
+		}
+	})
+	rangesEnabled := tally.kind == "int" || tally.kind == "float" || tally.kind == "rating" || tally.kind == "year"
+	if summary && len(buckets) > 50 && rangesEnabled {
+		ranges := tally.ranges(buckets[0].lo, buckets[len(buckets)-1].hi)
+		for _, c := range visible {
+			for i := range ranges {
+				b := &ranges[i]
+				if c.key >= b.lo && c.key <= b.hi {
+					if b.Count == 0 {
+						b.ref = c.ref
+					}
+					b.Count++
+					b.CountLowerBound = incomplete
+					break
+				}
+			}
+		}
+		buckets = slices.DeleteFunc(ranges, func(b tallyFacetBucket) bool { return b.Count == 0 })
+	} else if summary {
+		switch tally.kind {
+		case "year", "date", "released", "decade", "date-decade":
+			slices.Reverse(buckets)
+		}
+	}
+	return buckets, incomplete, nil
 }

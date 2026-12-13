@@ -41,6 +41,8 @@ CREATE TABLE plugin_facet_number_member (
 );
 CREATE INDEX plugin_facet_number_newest ON plugin_facet_number_member
 	(library_id, level, kind, field, shift, bucket, released DESC, added_at DESC, year DESC, item_ref);
+CREATE INDEX plugin_facet_number_probe ON plugin_facet_number_member
+	(library_id, level, kind, field, shift, released DESC, added_at DESC, year DESC, item_ref);
 CREATE TABLE plugin_facet_number_count (
 	library_id BIGINT NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL,
 	field TEXT NOT NULL, shift INTEGER NOT NULL, bucket BIGINT NOT NULL, cnt BIGINT NOT NULL,
@@ -50,6 +52,16 @@ CREATE INDEX plugin_facet_number_by_count ON plugin_facet_number_count
 	(library_id, level, kind, field, shift, cnt DESC, bucket) WHERE cnt > 0;
 CREATE INDEX plugin_facet_number_empty ON plugin_facet_number_count
 	(library_id, level, kind, field) WHERE cnt=0;
+-- sort_count = -1 ranks keys by value, 0 ranks counts, and a positive
+-- sort_count ranks the keys that share that count.
+CREATE TABLE plugin_facet_number_rank (
+	library_id BIGINT NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL,
+	field TEXT NOT NULL, sort_count BIGINT NOT NULL, shift INTEGER NOT NULL,
+	bucket BIGINT NOT NULL, n BIGINT NOT NULL,
+	PRIMARY KEY (library_id, level, kind, field, sort_count, shift, bucket)
+);
+CREATE INDEX plugin_facet_number_rank_empty ON plugin_facet_number_rank
+	(library_id, level, kind, field, sort_count) WHERE n=0;
 CREATE TABLE plugin_facet_number_shift (shift INTEGER PRIMARY KEY);
 INSERT INTO plugin_facet_number_shift VALUES
 	(0),(4),(8),(12),(16),(20),(24),(28),(32),(36),(40),(44),(48),(52),(56),(60);
@@ -104,6 +116,7 @@ func refillNumericFacets(ctx context.Context, tx *sql.Tx) error {
 	for _, stmt := range []string{
 		"DELETE FROM plugin_facet_number_member",
 		"DELETE FROM plugin_facet_number_count",
+		"DELETE FROM plugin_facet_number_rank",
 		numericFacetMemberInsert + " WHERE " + numericFacetMemberShifts,
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
@@ -130,6 +143,30 @@ SET cnt=plugin_facet_number_count.cnt+excluded.cnt;
 	return stmt
 }
 
+// Only declared numeric collection fields use this rank index. Calendar
+// values have a fixed domain, and envelope collections display ranges.
+func numericFacetRankDelta(ref string, add bool, threshold string) string {
+	columns := ref + ".library_id," + ref + ".level," + ref + ".kind," + ref + ".field"
+	op := "+1"
+	if !add {
+		op = "-1"
+	}
+	return fmt.Sprintf(`
+INSERT INTO plugin_facet_number_rank(library_id,level,kind,field,sort_count,shift,bucket,n)
+SELECT %s, rank_mode.sort_count, s.shift,
+	(CASE WHEN rank_mode.sort_count=0 THEN %s.cnt ELSE %s.bucket END) >> s.shift, %s
+FROM plugin_facet_number_shift s CROSS JOIN (
+	SELECT CAST(-1 AS BIGINT) AS sort_count WHERE %s
+	UNION ALL SELECT 0
+	UNION ALL SELECT %s.cnt
+) rank_mode
+WHERE s.shift>0 OR rank_mode.sort_count=0
+ORDER BY rank_mode.sort_count,s.shift
+ON CONFLICT(library_id,level,kind,field,sort_count,shift,bucket) DO UPDATE
+SET n=plugin_facet_number_rank.n+excluded.n;
+`, columns, ref, ref, op, threshold, ref)
+}
+
 func numericFacetTriggers(pg bool) string {
 	var ddl strings.Builder
 	add := func(name, table, op, condition, body string) {
@@ -154,6 +191,22 @@ $$;
 	ddl.WriteString(facetSourceView(pg))
 	add("plugin_facet_number_add", "plugin_facet_number_member", "INSERT", "", numericFacetDelta("NEW", 1))
 	add("plugin_facet_number_subtract", "plugin_facet_number_member", "DELETE", "", numericFacetDelta("OLD", -1))
+
+	rankWhen := func(condition string) string {
+		if pg {
+			return "WHEN (" + condition + ")"
+		}
+		return "WHEN " + condition
+	}
+	leaf := "NEW.shift=0 AND NEW.kind IN " + numericFacetRangeKinds
+	add("plugin_facet_number_rank_add", "plugin_facet_number_count", "INSERT",
+		rankWhen(leaf+" AND NEW.cnt>0"), numericFacetRankDelta("NEW", true, "1=1"))
+	add("plugin_facet_number_rank_change", "plugin_facet_number_count", "UPDATE OF cnt",
+		rankWhen(leaf+" AND NEW.cnt<>OLD.cnt"),
+		numericFacetRankDelta("OLD", false, "NEW.cnt=0")+
+			strings.Replace(numericFacetRankDelta("NEW", true, "OLD.cnt=0"),
+				"WHERE s.shift>0 OR rank_mode.sort_count=0", "WHERE NEW.cnt>0 AND (s.shift>0 OR rank_mode.sort_count=0)", 1)+
+			"DELETE FROM plugin_facet_number_rank WHERE library_id=NEW.library_id AND level=NEW.level AND kind=NEW.kind AND field=NEW.field AND sort_count IN (-1,0,OLD.cnt) AND n=0;")
 
 	const item = "plugin_items"
 	const fields = "plugin_item_fields"
@@ -204,7 +257,8 @@ func init() {
 	store.RegisterLocalTable("plugin_facet_number_member")
 	store.RegisterLocalTable("plugin_facet_number_count")
 	store.RegisterLocalTable("plugin_facet_number_shift")
+	store.RegisterLocalTable("plugin_facet_number_rank")
 	store.RegisterRestore("plugin_facet_numbers", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return refillNumericFacets, nil
-	}, "plugin_facet_number_member", "plugin_facet_number_count", "plugin_facet_number_shift")
+	}, "plugin_facet_number_member", "plugin_facet_number_count", "plugin_facet_number_shift", "plugin_facet_number_rank")
 }

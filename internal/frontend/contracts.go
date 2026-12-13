@@ -201,23 +201,26 @@ type ViewFacet struct {
 
 // FacetBucket is one discrete filter bucket for a plugin library facet.
 type FacetBucket struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	Count int    `json:"count"`
+	ID              string `json:"id"`
+	Label           string `json:"label"`
+	Count           int    `json:"count"`
+	CountLowerBound bool   `json:"countLowerBound,omitempty"`
 }
 
 // FacetCollection is one facet-backed collection entry with its newest item.
 type FacetCollection struct {
-	ID         string      `json:"id"`
-	Name       string      `json:"name"`
-	ItemCount  int         `json:"itemCount"`
-	NewestItem *core.Title `json:"-"`
+	ID              string      `json:"id"`
+	Name            string      `json:"name"`
+	ItemCount       int         `json:"itemCount"`
+	NewestItem      *core.Title `json:"-"`
+	CountLowerBound bool        `json:"countLowerBound,omitempty"`
 }
 
 // FacetCollectionPage is one page of facet-backed collections.
 type FacetCollectionPage struct {
-	Items []FacetCollection
-	More  bool
+	Items      []FacetCollection
+	More       bool
+	Incomplete bool
 }
 
 // LibraryFacetBuckets is an optional Experience capability returning discrete

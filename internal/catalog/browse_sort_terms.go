@@ -219,8 +219,14 @@ func indexedBrowseSort(q core.BrowseQuery, alias string) indexedSortPage {
 	if first.Desc {
 		dir, suffix = " DESC", "_desc"
 	}
+	childNumber := "episode"
+	if alias == "s" {
+		childNumber = "season"
+	}
 	if len(q.SortTerms) == 1 {
 		switch {
+		case alias != "t" && first.Sort == core.SortIndex:
+			return indexedSortPage{"catalog_" + childNumber + "_number" + suffix, alias + "." + childNumber + dir + ", " + alias + ".key"}
 		case alias == "s" && first.Sort == core.SortAdded:
 			return indexedSortPage{"catalog_season_added" + suffix, "s.season_added_ts" + dir + ", s.key ASC"}
 		case alias == "s" && first.Sort == core.SortReleased && first.MissingLast:
@@ -234,11 +240,7 @@ func indexedBrowseSort(q core.BrowseQuery, alias string) indexedSortPage {
 	if len(q.SortTerms) == 2 && alias != "t" && first.Sort == core.SortTitle && !first.Desc {
 		second := q.SortTerms[1]
 		if second.Sort == core.SortIndex && second.Scope == "" && !second.Desc {
-			column := "episode"
-			if alias == "s" {
-				column = "season"
-			}
-			return indexedSortPage{"catalog_" + column + "_title_index", alias + ".sort_title, " + alias + "." + column + ", " + alias + ".key"}
+			return indexedSortPage{"catalog_" + childNumber + "_title_index", alias + ".sort_title, " + alias + "." + childNumber + ", " + alias + ".key"}
 		}
 	}
 	return indexedSortPage{}
@@ -285,6 +287,9 @@ func (c *Catalog) browseSortTermPage(ctx context.Context, q core.BrowseQuery, al
 	single.SortTerms = q.SortTerms[:1]
 	if first.Scope == "" && first.Sort == core.SortRandom {
 		return c.browseShufflePage(ctx, single, alias, c.sortPageFrom(alias, shuffleIndex), where, args, offset, limit)
+	}
+	if first.Scope == "" && first.Sort.IsLastViewed() {
+		return c.browseHistoryPage(ctx, useIndexedSort(single), where, args, alias, offset, limit)
 	}
 	if sort := indexedBrowseSort(single, alias); sort.index != "" {
 		return c.readIndexedSortPage(ctx, alias, where, args, sort, offset, limit)

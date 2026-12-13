@@ -1,6 +1,7 @@
 package favorites
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -80,7 +81,17 @@ func (p *Playlists) List(ctx context.Context, uid int64) ([]core.Playlist, error
 			items[i] = *projected
 		}
 	}
+	sortProjectedPlaylists(items)
 	return items, nil
+}
+
+func sortProjectedPlaylists(items []core.Playlist) {
+	slices.SortFunc(items, func(a, b core.Playlist) int {
+		if order := b.UpdatedAt.Compare(a.UpdatedAt); order != 0 {
+			return order
+		}
+		return cmp.Compare(b.Key, a.Key)
+	})
 }
 
 func (p *Playlists) LoadPlaylistMembers(ctx context.Context, uid int64, headers []core.Playlist) ([]core.Playlist, error) {
@@ -157,6 +168,7 @@ func (p *Playlists) ListHeaders(ctx context.Context, uid int64) ([]core.Playlist
 			}
 		}
 	}
+	sortProjectedPlaylists(items)
 	return items, nil
 }
 
@@ -317,6 +329,7 @@ func (p *Playlists) QueueWindow(ctx context.Context, uid int64, key, start core.
 		before := max(0, min(index-limit/2, total-limit))
 		end := min(before+limit, total)
 		fav.Items = fav.Items[before:end]
+		fav.ItemIDs = fav.ItemIDs[before:end]
 		fav.ItemAddedAt = fav.ItemAddedAt[before:end]
 		return fav, before, total - end, nil
 	}

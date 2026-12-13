@@ -112,6 +112,15 @@ func (s *Service) writeUpsertChunk(ctx context.Context, kind KindRecord, pluginI
 	res.held = held
 	if res.added > 0 || res.updated > 0 {
 		s.noteWrite()
+		if observer := s.metadataObserver.Load(); observer != nil {
+			keys := make([]core.RatingKey, 0, res.added+res.updated)
+			for i, item := range chunk {
+				if plan.changed[i] {
+					keys = append(keys, item.validated.Item.Key)
+				}
+			}
+			(*observer)(ctx, keys)
+		}
 	}
 	return res, nil
 }

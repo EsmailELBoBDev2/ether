@@ -368,6 +368,7 @@ func (c *Catalog) runSync(ctx context.Context, full bool) error {
 	ctx = tmdb.Background(ctx)
 	trigger := "scheduled"
 	if full {
+		ctx = context.WithValue(ctx, manualSyncKey{}, true)
 		trigger = "manual"
 	}
 	startedAt := c.now()

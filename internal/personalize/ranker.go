@@ -201,19 +201,20 @@ type passKey struct {
 }
 
 type passEntry struct {
-	snaps map[featKey]*itemSnap
-	at    time.Time
+	snaps      map[featKey]*itemSnap
+	at         time.Time
+	generation uint64
 }
 
 type sigKey struct {
-	user    int64
-	surface string
+	user      int64
+	surface   string
+	signature uint64
 }
 
 type lastServe struct {
-	id  int64
-	sig uint64
-	at  time.Time
+	id int64
+	at time.Time
 }
 
 type dailyKey struct {
@@ -230,12 +231,13 @@ type rankerState struct {
 	model  atomic.Pointer[rankModel]
 	nextID atomic.Int64
 
-	mu         sync.Mutex
-	passes     map[passKey]*passEntry
-	lastSig    map[sigKey]lastServe
-	daily      map[dailyKey]int
-	expo       map[int64]*userExpo
-	serverRate map[core.RatingKey]float64
+	mu             sync.Mutex
+	passes         map[passKey]*passEntry
+	passGeneration uint64
+	lastSig        map[sigKey]lastServe
+	daily          map[dailyKey]int
+	expo           map[int64]*userExpo
+	serverRate     map[core.RatingKey]float64
 
 	trainMu    sync.Mutex
 	lastLabels int // labelled examples at the last training
@@ -391,12 +393,16 @@ func (e *Engine) refreshRankerStats(ctx context.Context) {
 // snapshots returns the feature snapshots of the latest assembly for a
 // viewer, surface and context bucket.
 func (rs *rankerState) snapshots(user int64, surface, bucket string) map[featKey]*itemSnap {
-	rs.mu.Lock()
-	defer rs.mu.Unlock()
-	if p := rs.passes[passKey{user, surface, bucket}]; p != nil {
+	if p := rs.snapshotPass(user, surface, bucket); p != nil {
 		return p.snaps
 	}
 	return nil
+}
+
+func (rs *rankerState) snapshotPass(user int64, surface, bucket string) *passEntry {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return rs.passes[passKey{user, surface, bucket}]
 }
 
 // ---- per-assembly pass -----------------------------------------------------------
@@ -469,7 +475,8 @@ func (p *rankPass) publishRows(rows []core.HomeRow) {
 		}
 		delete(rs.passes, oldest)
 	}
-	rs.passes[p.key] = &passEntry{snaps: keep, at: p.now}
+	rs.passGeneration++
+	rs.passes[p.key] = &passEntry{snaps: keep, at: p.now, generation: rs.passGeneration}
 }
 
 // prepare computes the per-assembly lookups on first use.
@@ -541,7 +548,7 @@ func (p *rankPass) features(a *assembly, it *candItem) [numRaw]float32 {
 	f[fFatigue] = a.model.fatigue[t.Key]
 	x := expo{}
 	if p.expo != nil {
-		x = p.expo.items[t.Key]
+		_, x = p.expo.forTitle(t.Key)
 	}
 	f[fExposures] = math.Log1p(float64(x.n))
 	since := float64(neverShownDays)
@@ -582,11 +589,14 @@ func (p *rankPass) features(a *assembly, it *candItem) [numRaw]float32 {
 // and title so a page is stable through the day, the title gets
 // exploreBonus. It returns the bonus applied and q.
 func (p *rankPass) explore(a *assembly, key core.RatingKey) (bonus, q float64) {
-	if p.expo == nil || p.expo.serves < exploreMinServes || a.explore <= 0 {
+	if p.expo == nil || a.explore <= 0 {
 		return 0, 0
 	}
-	n := p.expo.items[key].n
-	q = clamp(exploreRate*a.explore*math.Sqrt(math.Log(float64(p.expo.serves)+1)/float64(n+1)), 0, exploreMaxProb)
+	serves, x := p.expo.forTitle(key)
+	if serves < exploreMinServes {
+		return 0, 0
+	}
+	q = clamp(exploreRate*a.explore*math.Sqrt(math.Log(float64(serves)+1)/float64(x.n+1)), 0, exploreMaxProb)
 	if unit("explore", a.user.ID, a.day, key) < q {
 		bonus = exploreBonus
 	}

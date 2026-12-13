@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -409,13 +410,24 @@ func (e *Engine) rankerRecordServeNeutral(user *core.User, hc core.HubContext, h
 		return
 	}
 	surface := e.surfaceOf(hc, hubs)
-	snaps := rs.snapshots(user.ID, surface, hc.Bucket())
-	if snaps == nil {
+	pass := rs.snapshotPass(user.ID, surface, hc.Bucket())
+	if pass == nil {
 		return
 	}
 	rec := &serveRec{userID: user.ID, at: at, surface: surface, hc: hc}
 	sig := fnv.New64a()
-	sig.Write([]byte(hc.Bucket()))
+	var b [8]byte
+	hashNumber := func(n uint64) {
+		binary.LittleEndian.PutUint64(b[:], n)
+		sig.Write(b[:])
+	}
+	hashString := func(s string) {
+		hashNumber(uint64(len(s)))
+		sig.Write([]byte(s))
+	}
+	hashString(hc.Bucket())
+	hashNumber(pass.generation)
+	hashNumber(rawFeatureVersion)
 	for rowIndex, h := range hubs {
 		rowPos := rowIndex + positionOffset
 		if rowPos >= rs.opts.LogRows {
@@ -432,15 +444,16 @@ func (e *Engine) rankerRecordServeNeutral(user *core.User, hc core.HubContext, h
 			if itemPos >= rs.opts.LogItems {
 				break
 			}
-			sn, ok := snaps[featKey{h.ID, t.Key}]
+			sn, ok := pass.snaps[featKey{h.ID, t.Key}]
 			if !ok {
 				continue
 			}
 			rec.items = append(rec.items, serveItem{key: t.Key, hubID: h.ID, kind: kind, rowPos: rowPos, itemPos: itemPos, snap: *sn})
-			var b [8]byte
-			binary.LittleEndian.PutUint64(b[:], uint64(t.Key))
-			sig.Write([]byte(h.ID))
-			sig.Write(b[:])
+			hashString(h.ID)
+			hashString(kind)
+			hashNumber(uint64(rowPos))
+			hashNumber(uint64(itemPos))
+			hashNumber(uint64(t.Key))
 		}
 	}
 	if len(rec.items) == 0 {
@@ -451,18 +464,33 @@ func (e *Engine) rankerRecordServeNeutral(user *core.User, hc core.HubContext, h
 
 // logServe dedupes repeats and enforces the daily cap, then queues.
 func (rs *rankerState) logServe(rec *serveRec, sig uint64, day int) {
-	sk := sigKey{rec.userID, rec.surface}
+	sk := sigKey{rec.userID, rec.surface, sig}
 	rs.mu.Lock()
-	if last, ok := rs.lastSig[sk]; ok && last.sig == sig && rec.at.Sub(last.at) < serveRepeatWindow && !rec.at.Before(last.at) {
-		last.at = rec.at
-		rs.lastSig[sk] = last
-		rs.mu.Unlock()
-		rs.writer.enqueue(serveOp{touch: last.id, at: rec.at})
+	defer rs.mu.Unlock()
+	if last, ok := rs.lastSig[sk]; ok && rec.at.Sub(last.at) < serveRepeatWindow && !rec.at.Before(last.at) {
+		if rs.writer.enqueue(serveOp{touch: last.id, at: rec.at}) {
+			last.at = rec.at
+			rs.lastSig[sk] = last
+		}
 		return
 	}
 	dk := dailyKey{rec.userID, day}
 	if rs.daily[dk] >= rs.opts.MaxServesPerDay {
-		rs.mu.Unlock()
+		return
+	}
+	// Exposure describes the page delivered to the viewer, even when the
+	// training queue is full. Update only the items on this page.
+	ux := rs.expo[rec.userID]
+	if ux == nil {
+		ux = &userExpo{items: map[core.RatingKey]expo{}}
+		rs.expo[rec.userID] = ux
+	}
+	ux.record(rec)
+
+	// Admission and charging share the lock with repeat detection. The
+	// nonblocking send succeeds before a slot or repeat entry is committed.
+	rec.id = rs.nextID.Add(1)
+	if !rs.writer.enqueue(serveOp{rec: rec}) {
 		return
 	}
 	if len(rs.daily) > 4096 {
@@ -473,36 +501,13 @@ func (rs *rankerState) logServe(rec *serveRec, sig uint64, day int) {
 		}
 	}
 	rs.daily[dk]++
-	rec.id = rs.nextID.Add(1)
-	if len(rs.lastSig) > 4096 {
-		rs.lastSig = map[sigKey]lastServe{}
-	}
-	rs.lastSig[sk] = lastServe{id: rec.id, sig: sig, at: rec.at}
-	// Exposure counts move immediately (exploration, fatigue features).
-	// Copy on write: assemblies read the previous value without the lock.
-	old := rs.expo[rec.userID]
-	ux := &userExpo{items: map[core.RatingKey]expo{}}
-	if old != nil {
-		ux.serves = old.serves
-		ux.items = make(map[core.RatingKey]expo, len(old.items)+len(rec.items))
-		for k, v := range old.items {
-			ux.items[k] = v
+	if len(rs.lastSig) >= 4096 {
+		for k := range rs.lastSig {
+			delete(rs.lastSig, k)
+			break
 		}
 	}
-	rs.expo[rec.userID] = ux
-	ux.serves++
-	for _, it := range rec.items {
-		x := ux.items[it.key]
-		x.n++
-		x.last = rec.at
-		ux.items[it.key] = x
-	}
-	rs.mu.Unlock()
-	if !rs.writer.enqueue(serveOp{rec: rec}) {
-		rs.mu.Lock()
-		delete(rs.lastSig, sk)
-		rs.mu.Unlock()
-	}
+	rs.lastSig[sk] = lastServe{id: rec.id, at: rec.at}
 }
 
 // ---- labels (trackProgress hook) -----------------------------------------------
@@ -714,8 +719,29 @@ type expo struct {
 }
 
 type userExpo struct {
+	mu     sync.RWMutex
 	serves int
 	items  map[core.RatingKey]expo
+}
+
+func (ux *userExpo) forTitle(key core.RatingKey) (int, expo) {
+	ux.mu.RLock()
+	defer ux.mu.RUnlock()
+	return ux.serves, ux.items[key]
+}
+
+func (ux *userExpo) record(rec *serveRec) {
+	ux.mu.Lock()
+	defer ux.mu.Unlock()
+	ux.serves++
+	for _, it := range rec.items {
+		x := ux.items[it.key]
+		x.n++
+		if rec.at.After(x.last) {
+			x.last = rec.at
+		}
+		ux.items[it.key] = x
+	}
 }
 
 // loadExposure reads per-viewer serve counts and per-title server-wide

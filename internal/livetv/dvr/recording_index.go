@@ -3,6 +3,7 @@ package dvr
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -127,10 +128,11 @@ func (s *Store) AckProjection(ctx context.Context, p Projection) error {
 type LatestWork struct {
 	RuleID   string
 	Revision int64
+	RetryMS  int64
 }
 
 func (s *Store) PendingLatest(ctx context.Context) ([]LatestWork, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT rule_id,revision FROM livetv_dvr_latest ORDER BY rule_id LIMIT 32`)
+	rows, err := s.db.QueryContext(ctx, `SELECT rule_id,revision,retry_ms FROM livetv_dvr_latest ORDER BY retry_ms,rule_id LIMIT 32`)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +140,7 @@ func (s *Store) PendingLatest(ctx context.Context) ([]LatestWork, error) {
 	var work []LatestWork
 	for rows.Next() {
 		var item LatestWork
-		if err := rows.Scan(&item.RuleID, &item.Revision); err != nil {
+		if err := rows.Scan(&item.RuleID, &item.Revision, &item.RetryMS); err != nil {
 			return nil, err
 		}
 		work = append(work, item)
@@ -148,5 +150,17 @@ func (s *Store) PendingLatest(ctx context.Context) ([]LatestWork, error) {
 
 func (s *Store) AckLatest(ctx context.Context, item LatestWork) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM livetv_dvr_latest WHERE rule_id=? AND revision=?`, item.RuleID, item.Revision)
+	return err
+}
+
+// RetryLatest moves this revision behind other pending rules. Failures wait
+// before retrying, while a successful full batch can continue next tick.
+func (s *Store) RetryLatest(ctx context.Context, item LatestWork, failed bool) error {
+	delay := time.Duration(0)
+	if failed {
+		delay = storageRetryDelay
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE livetv_dvr_latest SET retry_ms=? WHERE rule_id=? AND revision=?`,
+		s.now().Add(delay).UnixMilli(), item.RuleID, item.Revision)
 	return err
 }

@@ -184,7 +184,7 @@ func (s *Service) dvrRoutes(r chi.Router) {
 			err = fmt.Errorf("stop the recording before deleting it")
 		}
 		if err == nil {
-			err = d.removeRecording(r.Context(), d.settings().Dir, rec, "deleted by the owner", true)
+			err = d.removeRecording(r.Context(), d.settings().Dir, rec, "deleted by the owner", true, nil)
 			if errors.Is(err, os.ErrPermission) {
 				err = fmt.Errorf("the file is outside the recordings folder")
 			}

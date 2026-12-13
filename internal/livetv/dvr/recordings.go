@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -296,69 +295,35 @@ func (s *Store) RecordingForJob(ctx context.Context, id string) (Recording, erro
 
 // RetentionBatch reads at most one batch of eligible recordings. A cursor
 // is only needed for watched retention, which tests watch state externally.
-func (s *Store) RetentionBatch(ctx context.Context, rule Rule, before time.Time, cursor Recording) ([]Recording, error) {
+func (s *Store) RetentionBatch(ctx context.Context, rule Rule, policy RetentionPolicy, cursor Recording) ([]Recording, error) {
 	q := `SELECT data FROM livetv_dvr_recordings WHERE rule_id=? AND protect=0 AND status IN ('completed','partial')`
 	args := []any{rule.ID}
-	if rule.Keep.Mode == KeepDays {
+	if policy.Keep.Mode == KeepDays {
 		q += ` AND created_ms<?`
-		args = append(args, before.UnixMilli())
+		args = append(args, policy.DayCutoff().UnixMilli())
 	}
 	if cursor.ID != "" {
 		q += ` AND (created_ms,id)>(?,?)`
 		args = append(args, cursor.Created.UnixMilli(), cursor.ID)
 	}
-	if rule.Keep.Mode == KeepLatest {
-		return s.retentionRows(ctx, q+` ORDER BY created_ms DESC,id DESC LIMIT 64 OFFSET ?`, append(args, rule.Keep.N)...)
+	if policy.Keep.Mode == KeepLatest {
+		return s.retentionRows(ctx, q+` ORDER BY `+retentionNewestSQL+` LIMIT ? OFFSET ?`, append(args, RetentionBatchSize, policy.Keep.N)...)
 	}
-	q += ` ORDER BY created_ms,id LIMIT 64`
-	return s.retentionRows(ctx, q, args...)
+	return s.retentionRows(ctx, q+` ORDER BY `+retentionOldestSQL+` LIMIT ?`, append(args, RetentionBatchSize)...)
 }
 
-// EvictionBatch picks a bounded batch of the oldest unprotected files.
+// EvictionBatch reads the next page in global oldest-first order. Watch state
+// is supplied separately, so callers walk the keyset once per watch tier.
 func (s *Store) EvictionBatch(ctx context.Context, cursor Recording) ([]Recording, error) {
 	mode := keepModeSQL(s.db, "rule.data")
-	rows, err := s.db.QueryContext(ctx, `SELECT u.rule_id FROM livetv_dvr_rule_usage u LEFT JOIN livetv_dvr_rules rule ON rule.id=u.rule_id
-WHERE u.count>0 AND COALESCE(`+mode+`,'')<>?`, KeepAll)
-	if err != nil {
-		return nil, err
+	q := `SELECT r.data FROM livetv_dvr_recordings r LEFT JOIN (SELECT id AS rule_id, data FROM livetv_dvr_rules) rule ON rule.rule_id=r.rule_id
+WHERE r.protect=0 AND r.status IN ('completed','partial') AND COALESCE(` + mode + `,'')<>?`
+	args := []any{KeepAll}
+	if cursor.ID != "" {
+		q += ` AND (r.created_ms,r.id)>(?,?)`
+		args = append(args, cursor.Created.UnixMilli(), cursor.ID)
 	}
-	var groups []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		groups = append(groups, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
-	}
-	var out []Recording
-	for _, id := range groups {
-		q := `SELECT data FROM livetv_dvr_recordings WHERE rule_id=? AND protect=0 AND status IN ('completed','partial')`
-		args := []any{id}
-		if cursor.ID != "" {
-			q += ` AND (created_ms,id)>(?,?)`
-			args = append(args, cursor.Created.UnixMilli(), cursor.ID)
-		}
-		recs, err := s.retentionRows(ctx, q+` ORDER BY created_ms,id LIMIT 64`, args...)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, recs...)
-		sort.Slice(out, func(i, j int) bool {
-			a, b := out[i].Created.UnixMilli(), out[j].Created.UnixMilli()
-			if a == b {
-				return out[i].ID < out[j].ID
-			}
-			return a < b
-		})
-		out = out[:min(len(out), 64)]
-	}
-	return out, nil
+	return s.retentionRows(ctx, q+` ORDER BY `+retentionOldestSQL+` LIMIT ?`, append(args, RetentionBatchSize)...)
 }
 
 func (s *Store) retentionRows(ctx context.Context, query string, args ...any) ([]Recording, error) {
@@ -411,29 +376,4 @@ func keepModeSQL(db *sql.DB, column string) string {
 		return "(" + column + "::jsonb->'keep'->>'mode')"
 	}
 	return store.JSONText(store.SQLite, column, "keep.mode")
-}
-
-// DeleteRecordingFile serializes deletion with protection updates and other
-// nodes. A missing file can be retried if the database commit fails.
-func (s *Store) DeleteRecordingFile(ctx context.Context, id string, owner bool, remove func() error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE livetv_dvr_recordings SET protect=protect
-WHERE id=? AND status IN ('completed','partial') AND (?=1 OR protect=0)`, id, boolInt(owner))
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		return errors.Join(core.ErrNotFound, err)
-	}
-	if err := remove(); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM livetv_dvr_recordings WHERE id=?`, id); err != nil {
-		return err
-	}
-	return tx.Commit()
 }

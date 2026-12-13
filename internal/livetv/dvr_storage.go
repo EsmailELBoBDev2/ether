@@ -75,68 +75,140 @@ func (d *dvrRuntime) cleanStorage(ctx context.Context, need int64) (dvrSpace, er
 	if err != nil {
 		return dvrSpace{}, err
 	}
-	sp := d.diskSpace(set, totals.Bytes)
-	// Restart at the oldest candidates each pass. Protection, rules and
-	// recording status can change between passes, including on other nodes.
-	var cursor dvr.Recording
-	removed := 0
-	for removed < dvrEvictionLimit && sp.short(need) {
-		recs, err := d.store.EvictionBatch(ctx, cursor)
+	used := totals.Bytes
+	if set.MaxBytes > 0 {
+		pending, err := d.store.PendingRemovalBytes(ctx)
 		if err != nil {
-			return sp, err
+			return dvrSpace{}, err
 		}
-		if len(recs) == 0 {
-			break
+		used += pending
+	}
+	sp := d.diskSpace(set, used)
+	removed := 0
+	for _, watchedFirst := range []bool{true, false} {
+		if watchedFirst && d.watched == nil {
+			continue
 		}
-		cursor = recs[len(recs)-1]
-		_, evictable := dvr.Retention(recs, nil, d.watched, d.s.o.Now())
-		for _, rec := range evictable {
-			if removed == dvrEvictionLimit || !sp.short(need) {
+		var cursor dvr.Recording
+		for removed < dvrEvictionLimit && sp.short(need) {
+			recs, err := d.store.EvictionBatch(ctx, cursor)
+			if err != nil {
+				return sp, err
+			}
+			if len(recs) == 0 {
 				break
 			}
-			if d.removeRecording(ctx, set.Dir, rec, "space was needed", false) == nil {
-				removed++
-				sp = d.diskSpace(set, sp.Used-rec.SizeBytes)
+			cursor = recs[len(recs)-1]
+			for _, rec := range recs {
+				if removed == dvrEvictionLimit || !sp.short(need) {
+					break
+				}
+				if seen, _ := dvr.WatchedState(d.watched, rec); seen != watchedFirst {
+					continue
+				}
+				if d.removeRecording(ctx, set.Dir, rec, "space was needed", false, nil) == nil {
+					removed++
+					sp = d.diskSpace(set, sp.Used-rec.SizeBytes)
+				}
 			}
 		}
 	}
 	return sp, nil
 }
 
-// removeRecording deletes a recording's file and row. A file outside the
-// recordings folder (the folder was moved) is never touched or evicted.
-func (d *dvrRuntime) removeRecording(ctx context.Context, dir string, r dvr.Recording, why string, owner bool) error {
-	if !dvrInside(dir, r.Path) {
-		return os.ErrPermission
-	}
-	root, err := os.OpenRoot(dir)
+// removeRecording first commits the database change, then removes its files.
+func (d *dvrRuntime) removeRecording(ctx context.Context, dir string, r dvr.Recording, why string, owner bool, policy *dvr.RetentionPolicy) error {
+	root, rel, err := openRecordingRemoval(dir, r.Path)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	rel, err := filepath.Rel(dir, r.Path)
+	committed, err := d.store.DeleteRecordingFile(ctx, r, owner, policy, func() error {
+		return removeRecordingFiles(root, rel)
+	})
+	if committed {
+		d.recordingsChanged()
+	}
 	if err != nil {
+		d.s.logger().Warn("dvr cannot delete recording", "path", r.Path, "error", err)
 		return err
 	}
-	err = d.store.DeleteRecordingFile(ctx, r.ID, owner, func() error {
-		for _, p := range []string{rel, rel + dvrPartialSuffix} {
-			if err := root.Remove(p); err != nil && !os.IsNotExist(err) {
-				d.s.logger().Warn("dvr cannot delete recording", "path", r.Path, "error", err)
-				return err
-			}
-		}
-		return nil
-	})
+	d.s.logger().Info("dvr recording deleted", "path", r.Path, "reason", why)
+	return nil
+}
+
+// Open and check both paths before committing. The final unlink can still
+// fail, so maintenance retries committed deletions that were left on disk.
+func openRecordingRemoval(dir, path string) (*os.Root, string, error) {
+	if !dvrInside(dir, path) {
+		return nil, "", os.ErrPermission
+	}
+	rel, err := filepath.Rel(dir, path)
 	if err != nil {
-		return err
+		return nil, "", err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, p := range []string{rel, rel + dvrPartialSuffix} {
+		info, err := root.Lstat(p)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			root.Close()
+			return nil, "", err
+		}
+		if info.IsDir() {
+			root.Close()
+			return nil, "", core.ErrNotAvailable
+		}
+	}
+	return root, rel, nil
+}
+
+func removeRecordingFiles(root *os.Root, rel string) error {
+	for _, p := range []string{rel, rel + dvrPartialSuffix} {
+		if err := root.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	for parent := filepath.Dir(rel); parent != "."; parent = filepath.Dir(parent) {
 		if root.Remove(parent) != nil {
 			break
 		}
 	}
-	d.s.logger().Info("dvr recording deleted", "path", r.Path, "reason", why)
-	d.recordingsChanged()
+	return nil
+}
+
+func (d *dvrRuntime) retryRecordingRemovals(ctx context.Context) error {
+	pending, err := d.store.PendingRecordingRemovals(ctx)
+	if err != nil {
+		return err
+	}
+	dir := d.settings().Dir
+	for _, rec := range pending {
+		claimed, err := d.store.DeferRecordingRemoval(ctx, rec.ID)
+		if err != nil {
+			return err
+		}
+		if !claimed {
+			continue
+		}
+		root, rel, err := openRecordingRemoval(dir, rec.Path)
+		if err == nil {
+			err = removeRecordingFiles(root, rel)
+			root.Close()
+		}
+		if err != nil {
+			d.s.logger().Warn("dvr cannot finish deleting recording", "path", rec.Path, "error", err)
+			continue
+		}
+		if err := d.store.AckRecordingRemoval(ctx, rec.ID); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -202,58 +274,65 @@ func (d *dvrRuntime) applyRuleRetention(ctx context.Context, rule dvr.Rule) erro
 }
 
 func (d *dvrRuntime) applyRuleRetentionLocked(ctx context.Context, rule dvr.Rule) (bool, error) {
-	now := d.s.o.Now()
+	policy := dvr.RetentionPolicy{Keep: rule.Keep, Now: d.s.o.Now()}
 	var cursor dvr.Recording
 	if rule.Keep.Mode == dvr.KeepUntilWatched {
 		cursor = d.watchedCursor[rule.ID]
 	}
-	recs, err := d.store.RetentionBatch(ctx, rule, now.AddDate(0, 0, -rule.Keep.N), cursor)
+	recs, err := d.store.RetentionBatch(ctx, rule, policy, cursor)
 	if err != nil {
 		return false, err
 	}
 	if rule.Keep.Mode == dvr.KeepUntilWatched {
-		if len(recs) == 64 {
+		if len(recs) == dvr.RetentionBatchSize {
 			d.watchedCursor[rule.ID] = recs[len(recs)-1]
 		} else {
 			delete(d.watchedCursor, rule.ID)
 		}
 	}
 	dir := d.settings().Dir
-	removed := 0
+	var failures error
 	for _, rec := range recs {
 		if rule.Keep.Mode == dvr.KeepUntilWatched {
-			if d.watched == nil {
-				break
-			}
-			seen, at := d.watched(rec)
-			if !seen || now.Sub(at) <= 24*time.Hour {
+			seen, at := dvr.WatchedState(d.watched, rec)
+			if !policy.Expired(rec, 0, seen, at) {
 				continue
 			}
 		}
-		if err := d.removeRecording(ctx, dir, rec, "its rule no longer keeps it", false); err == nil {
-			removed++
-		} else if ctx.Err() != nil {
-			return false, ctx.Err()
+		if err := d.removeRecording(ctx, dir, rec, "its rule no longer keeps it", false, &policy); err != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			if !errors.Is(err, core.ErrNotFound) {
+				failures = errors.Join(failures, err)
+			}
 		}
 	}
-	return len(recs) == 64 && removed > 0, nil
+	return len(recs) == dvr.RetentionBatchSize, failures
 }
 
 // sweepStorage applies timed retention to a bounded batch per rule.
 func (d *dvrRuntime) sweepStorage(ctx context.Context) error {
 	d.storageMu.Lock()
 	defer d.storageMu.Unlock()
+	if err := d.retryRecordingRemovals(ctx); err != nil {
+		return err
+	}
 	rules, err := d.store.TimedRules(ctx)
 	if err != nil {
 		return err
 	}
+	var failures error
 	for _, rule := range rules {
 		if _, err := d.applyRuleRetentionLocked(ctx, rule); err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			failures = errors.Join(failures, err)
 		}
 	}
 	_, err = d.cleanStorage(ctx, 0)
-	return err
+	return errors.Join(failures, err)
 }
 
 // processLatest handles only rules with pending work from a save or finish.
@@ -262,24 +341,31 @@ func (d *dvrRuntime) processLatest(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	now := d.s.o.Now().UnixMilli()
+	var failures error
 	for _, item := range work {
+		if item.RetryMS > now {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		d.storageMu.Lock()
 		rule, err := d.store.Rule(ctx, item.RuleID)
 		more := false
-		if err == nil && rule.Keep.Mode == dvr.KeepLatest {
+		if errors.Is(err, core.ErrNotFound) {
+			err = nil
+		} else if err == nil && rule.Keep.Mode == dvr.KeepLatest {
 			more, err = d.applyRuleRetentionLocked(ctx, rule)
 		}
 		d.storageMu.Unlock()
-		if err != nil && !errors.Is(err, core.ErrNotFound) {
-			return err
-		}
-		if !more {
-			if err := d.store.AckLatest(ctx, item); err != nil {
-				return err
-			}
+		if more || err != nil {
+			failures = errors.Join(failures, err, d.store.RetryLatest(ctx, item, err != nil))
+		} else {
+			failures = errors.Join(failures, d.store.AckLatest(ctx, item))
 		}
 	}
-	return nil
+	return failures
 }
 
 func (d *dvrRuntime) releaseSpace(jobID string) {

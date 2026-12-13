@@ -110,6 +110,9 @@ func (b *Broker) serveImageSubtitle(w http.ResponseWriter, r *http.Request, s *b
 	}
 	var artifact transcode.ImageSubtitleArtifact
 	if source, ok := b.deps.Playback.(core.PlaybackSourceResource); ok {
+		if format == "pgs" {
+			ctx = core.WithSubtitleWindowRead(ctx)
+		}
 		err = source.WithSourceResource(ctx, s.playID, revision, func(ctx context.Context, reader io.ReaderAt, size int64) error {
 			ctx = transcode.WithSubtitleReader(ctx, func() (io.ReaderAt, int64, func(), bool) {
 				return reader, size, func() {}, true

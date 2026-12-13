@@ -37,15 +37,25 @@ func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track 
 	if data, ok := m.subtitles.cached(key); ok {
 		return imageSubtitleArtifact(data), nil
 	}
-	select {
-	case m.subtitleSlots() <- struct{}{}:
-		defer func() { <-m.subtitleSlots() }()
-	default:
-		return ImageSubtitleArtifact{}, ErrImageSubtitlePending
-	}
 	data, err := m.subtitles.extractWindow(ctx, key, func(ctx context.Context, buf *bytes.Buffer) error {
+		format := core.ImageSubtitleWindowFormat(track.Codec)
+		var slots chan struct{}
+		if format == "pgs" {
+			// Waiting viewers have their own limit, independent of long text
+			// subtitle streams.
+			m.pgsWindowSlotsOnce.Do(func() { m.pgsWindowSlots = make(chan struct{}, maxSubtitleStreams) })
+			slots = m.pgsWindowSlots
+		} else {
+			slots = m.subtitleSlots()
+		}
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			return ErrImageSubtitlePending
+		}
 		seek := max(0, start-ImageSubtitleWindowDuration)
-		if core.ImageSubtitleWindowFormat(track.Codec) == "pgs" {
+		if format == "pgs" {
 			if reader, ok := ctx.Value(subtitleReaderKey{}).(SubtitleReaderOpener); ok {
 				if src, size, release, ok := reader(); ok {
 					if info.Container == "mpegts" {
@@ -72,7 +82,7 @@ func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track 
 			return err
 		}
 		muxer := "sup"
-		if core.ImageSubtitleWindowFormat(track.Codec) == "vobsub" {
+		if format == "vobsub" {
 			// Matroska keeps the DVD palette and packets in one binary file.
 			muxer = "matroska"
 		}

@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ func routeFor(hw core.HWAccel) hardwareRoute {
 type hardwareFailover struct {
 	failed map[hardwareRoute]bool
 	from   core.HWAccel
+	last   hardwareRoute
 	reason string
 }
 
@@ -34,14 +36,24 @@ func (f *hardwareFailover) reject(hw core.HWAccel, reason string) {
 func (f *hardwareFailover) emit(m *Manager, session string, preferred, selected core.HWAccel, encoder string) {
 	from, reason := f.from, f.reason
 	f.from, f.reason = core.HWAccel{}, ""
+	selectedRoute := routeFor(selected)
+	last := f.last
+	f.last = selectedRoute
 	if from.Name == "" {
+		if selectedRoute == last {
+			return
+		}
 		if selected.Name == AccelNone || routeFor(preferred) == routeFor(selected) {
 			return
 		}
 		from, reason = preferred, "preferred graphics processor unavailable"
 	}
 	if selected.Name != AccelNone && selected.Name != "" {
-		m.emitTranscodeFallback(session, hardwareDisplayName(from), hardwareDisplayName(selected), reason)
+		fromName, toName := hardwareDisplayName(from), hardwareDisplayName(selected)
+		if m.log != nil {
+			m.log.Info(fromName+" → "+toName, "session", session, "reason", reason)
+		}
+		m.publishTranscodeFallback(session, fromName, encoder, toName, reason)
 	} else {
 		m.emitTranscodeFallback(session, from.Name, encoder, reason)
 	}
@@ -49,8 +61,8 @@ func (f *hardwareFailover) emit(m *Manager, session string, preferred, selected 
 
 func hardwareDisplayName(hw core.HWAccel) string {
 	name := accelDisplayName(hw.Name)
-	if hw.Device != "" && (hw.Name == AccelVAAPI || hw.Name == AccelQSV) {
-		return name + " (" + hw.Device + ")"
+	if hw.Device != "" && hw.Name == AccelVAAPI {
+		return name + " (" + filepath.Base(hw.Device) + ")"
 	}
 	return name
 }
@@ -66,6 +78,7 @@ func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, faile
 	if !original.Decision.EncodesVideo(original.Info) {
 		return root, original
 	}
+	var hybrid *runSpec
 	for i, st := range root.devices() {
 		if failed[routeFor(st.hw)] {
 			continue
@@ -92,9 +105,22 @@ func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, faile
 		}
 		enc, _ := spec.videoEncoder()
 		cmd := Command{Args: append(plan.inputArgs, "-c:v", enc), hardwareDevice: spec.Accel.Device, hardwareLoad: spec.hardwareLoad()}
-		if m.hardwareAvailable(cmd) && m.checkVAAPIToneFor(st, spec, session) == nil {
+		if m.checkVAAPIToneFor(st, spec, session) != nil {
+			continue
+		}
+		if m.hardwareAvailable(cmd) {
 			return st, spec
 		}
+		if i == 0 && cmd.hardwareLoad.amdUHDDecode {
+			cmd.hardwareLoad.amdUHDDecode = false
+			spec.SoftwareDecode = true
+			if m.hardwareAvailable(cmd) && graphFailure(spec) == nil {
+				hybrid = &spec
+			}
+		}
+	}
+	if hybrid != nil {
+		return root, *hybrid
 	}
 	spec := original
 	spec.Accel = core.HWAccel{Name: AccelNone}
@@ -102,7 +128,7 @@ func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, faile
 }
 
 func hardwareToneGraph(graph string) bool {
-	for _, filter := range []string{"tonemap_cuda=", "tonemap_vaapi=", "tonemap_videotoolbox=", "tonemap_d3d11=", "tonemap_opencl=", "libplacebo=", "tonemap=1", "scale_vt="} {
+	for _, filter := range []string{"tonemap_cuda=", "tonemap_vaapi=", "tonemap_videotoolbox=", "tonemap_d3d11=", "tonemap_opencl=", "libplacebo=", "tonemap=1", "color_transfer=bt709"} {
 		if strings.Contains(graph, filter) {
 			return true
 		}

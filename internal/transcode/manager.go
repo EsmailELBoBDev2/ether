@@ -674,7 +674,10 @@ func (m *Manager) ToneMapsDolbyVisionProfile5() bool {
 
 // HWAccel implements core.Transcoder.
 func (m *Manager) HWAccel() core.HWAccel {
-	src := m.hardware().hw
+	return cloneHWAccel(m.hardware().hw)
+}
+
+func cloneHWAccel(src core.HWAccel) core.HWAccel {
 	hw := src
 	hw.Encoders = append([]string(nil), src.Encoders...)
 	if len(src.VAAPIQualityRC) > 0 {
@@ -702,6 +705,17 @@ func (m *Manager) HWAccel() core.HWAccel {
 		}
 	}
 	return hw
+}
+
+// HardwareDevices returns the probed encoder inventory in preference order.
+func (m *Manager) HardwareDevices() []core.HWAccel {
+	var devices []core.HWAccel
+	for _, st := range m.hardware().devices() {
+		if st.hw.Name != "" && st.hw.Name != AccelNone {
+			devices = append(devices, cloneHWAccel(st.hw))
+		}
+	}
+	return devices
 }
 
 // UpdateConfig applies changed limits (MaxTranscodes, RemoteMaxBitrateKbps),
@@ -838,7 +852,7 @@ func (m *Manager) decideFor(st *hardwareState, info core.MediaInfo, caps core.Cl
 	d := Decide(info, caps, opts, pol)
 	capacityLimited := false
 	for range 3 {
-		capH := vaapiToneMapCapForState(st, info, d)
+		capH := toneMapHeightCap(st, info, d)
 		if capH <= 0 || (opts.ToneMapMaxHeight > 0 && opts.ToneMapMaxHeight <= capH) {
 			break
 		}

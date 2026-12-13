@@ -20,8 +20,13 @@ func qualitySupportFor(st *hardwareState) QualitySupport {
 	if st == nil {
 		return QualitySupport{}
 	}
-	_, hw := videoEncoder("hevc", st.hw, st.feat)
-	return QualitySupport{HEVC: hw, ToneMap: len(toneMapPaths(st.feat, st.hw)) > 0 || st.feat.vaapiToneMap != nil, DolbyVision5: st.feat.hasFilter("tonemapx")}
+	support := QualitySupport{DolbyVision5: st.feat.hasFilter("tonemapx")}
+	for _, device := range st.devices() {
+		_, hw := videoEncoder("hevc", device.hw, device.feat)
+		support.HEVC = support.HEVC || hw
+		support.ToneMap = support.ToneMap || len(toneMapPaths(device.feat, device.hw)) > 0 || device.feat.vaapiToneMap != nil
+	}
+	return support
 }
 
 // VelaQualityVariants is an explicit menu, independent of the throughput-drop
@@ -36,8 +41,11 @@ func (m *Manager) AdaptiveQualitySupport(info core.MediaInfo, base core.Decision
 	st := m.hardware()
 	support := qualitySupportFor(st)
 	base.VideoCodec = "hevc"
-	encoder, _ := (runSpec{Info: info, Decision: base, Accel: st.hw, Features: st.feat}).videoEncoder()
-	support.HEVC = encoder != "libx264"
+	support.HEVC = false
+	for _, device := range st.devices() {
+		encoder, _ := (runSpec{Info: info, Decision: base, Accel: device.hw, Features: device.feat}).videoEncoder()
+		support.HEVC = support.HEVC || encoder != "libx264"
+	}
 	return support
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -658,6 +659,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	silenceAudio := false
+	busy := make(map[hardwareRoute]bool)
 	for attempt := 0; attempt < len(root.alternatives)+3; attempt++ {
 		s.mu.Lock()
 		if s.closed || s.life.isSealed() || s.requestSeq != seq || r.Context().Err() != nil {
@@ -682,7 +684,9 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			spec.SeekFrom, spec.HasSeekFrom = probe.SeekFrom, true
 		}
 		if !s.forceCPU {
-			hw, spec = s.m.selectRunHardware(root, spec, s.gpuFailover.failed, s.id, func(spec *runSpec, st *hardwareState) {
+			failed := maps.Clone(busy)
+			maps.Copy(failed, s.gpuFailover.failed)
+			hw, spec = s.m.selectRunHardware(root, spec, failed, s.id, func(spec *runSpec, st *hardwareState) {
 				spec.Features.softwareToneMapOnly = s.softwareToneMapOnly
 				s.m.guardDecode(spec, s.req.ReleaseID)
 			})
@@ -713,6 +717,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			args := buildArgs(spec)
 			hwDecode = hasHardwareDecode(args)
 			hardwareInit = hardwareInitCheckFor(args)
+			hardwareInit.device = hardwareInit.device || spec.usesHW()
 			cmd := Command{Path: hw.ffmpeg, Args: args, Stdout: pw, Stderr: spec.Features.vaapiVulkan.watch(args, &lineWriter{fn: func(line string) {
 				stderr.add(line)
 				if hwDecode {
@@ -750,7 +755,11 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			retry := spec.usesHW() && r.Context().Err() == nil
 			if retry {
-				s.gpuFailover.reject(spec.Accel, "graphics processor could not start")
+				if errors.Is(err, errHardwareCapacity) {
+					busy[routeFor(spec.Accel)] = true
+				} else {
+					s.gpuFailover.reject(spec.Accel, "graphics processor could not start")
+				}
 			}
 			s.mu.Unlock()
 			if proc != nil {

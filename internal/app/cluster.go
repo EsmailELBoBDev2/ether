@@ -184,10 +184,12 @@ func (a *App) nodeCaps() cluster.Caps {
 	}
 	if a.transcoder != nil {
 		caps.Transcode, caps.HWAccel = true, a.transcoder.HWAccel().Name
+		caps.HardwareDevices = a.transcoder.HardwareDevices()
 	}
 	if a.deployment != nil && a.deployment.encoder != nil {
 		caps.Transcode = true
 		caps.HWAccel = a.deployment.encoder.HWAccel().Name
+		caps.HardwareDevices = a.deployment.encoder.HardwareDevices()
 	}
 	caps.Diagnostics = a.nodeDiagnostics()
 	if a.onair != nil {

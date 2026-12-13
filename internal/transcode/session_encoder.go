@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -467,6 +468,10 @@ func (s *Session) startRunLocked(seg int, bigProbe bool) error {
 }
 
 func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProbe, demand bool) error {
+	return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, nil)
+}
+
+func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, demand bool, busy map[hardwareRoute]bool) error {
 	runRequested := time.Now()
 	s.liveRecovering = false
 	cause := s.traceCause
@@ -717,7 +722,14 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	}
 	preferredHW := hw
 	if !s.forceCPU && !enhancementSelected(spec.Decision) {
-		hw, spec = s.m.selectRunHardware(hw, spec, s.gpuFailover.failed, s.id, func(spec *runSpec, st *hardwareState) {
+		failed := maps.Clone(s.gpuFailover.failed)
+		if len(busy) > 0 {
+			if failed == nil {
+				failed = make(map[hardwareRoute]bool)
+			}
+			maps.Copy(failed, busy)
+		}
+		hw, spec = s.m.selectRunHardware(hw, spec, failed, s.id, func(spec *runSpec, st *hardwareState) {
 			spec.Features = s.featuresForLocked(st)
 			// This short encode only primes a copy session. Keep its UHD Main10
 			// input off Radeon VCN even if it arrives before any competing run.
@@ -1061,6 +1073,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		hintWork.finish()
 	}
 	launchStarted := time.Now()
+	launchAttempted := false
 	var hardwareWait time.Duration
 	if err == nil && enhancementSelected(spec.Decision) {
 		proc, args, err = s.m.startRTXRun(spec, rtxConfig, runDir, stdout, stderr)
@@ -1080,6 +1093,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	}
 	if err == nil && proc == nil && spec.MeasuredArchive {
 		ctx, cancel := stopContext(stopping)
+		launchAttempted = true
 		proc, args, err = s.m.startArchiveRunFor(ctx, runHW.ffmpeg, spec, runDir, stdout, stderr)
 		cancel()
 	} else if err == nil && proc == nil {
@@ -1099,6 +1113,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 				hardwareRejectedParameters: func() bool { return safeHardwareParameterRetry(spec, r.stderr.String()) },
 				Stderr:                     spec.Features.vaapiVulkan.watch(args, stderr), Background: !s.liveInput && !spec.Decision.EncodesVideo(s.info)})
 		}
+		launchAttempted = true
 		proc, err = start()
 		if errors.Is(err, errVAAPIUHDDecodeBusy) {
 			if r.previewTap != nil {
@@ -1113,6 +1128,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	}
 	launchTime := time.Since(launchStarted)
 	r.hardwareInit = hardwareInitCheckFor(args)
+	r.hardwareInit.device = r.hardwareInit.device || r.hw
 	if hasHardwareDecode(args) {
 		r.decodeCorruption = corruption
 		r.decodeInput = trackDecodeInput(spec.Input, inputLease)
@@ -1148,9 +1164,21 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		if ownershipErr != nil {
 			return ownershipErr
 		}
-		if err != nil && spec.usesHW() && ctx.Err() == nil && (len(args) > 0 || errors.Is(err, ErrVAAPIToneCapacity)) {
-			s.gpuFailover.reject(spec.Accel, "graphics processor could not start")
-			return s.startRunForLocked(seg, bigProbe, "hardware startup fallback")
+		if err != nil && spec.usesHW() && ctx.Err() == nil {
+			switch {
+			case errors.Is(err, errHardwareCapacity), errors.Is(err, ErrVAAPIToneCapacity):
+				if busy == nil {
+					busy = make(map[hardwareRoute]bool)
+				}
+				busy[routeFor(spec.Accel)] = true
+			case launchAttempted:
+				s.gpuFailover.reject(spec.Accel, "graphics processor could not start")
+			default:
+				s.noteEncoder(false, args)
+				return fmt.Errorf("transcode: start ffmpeg: %w", err)
+			}
+			s.traceCause = "hardware startup fallback"
+			return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, busy)
 		}
 		if err != nil {
 			s.noteEncoder(false, args)

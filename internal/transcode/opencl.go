@@ -72,7 +72,8 @@ func (c hardwareInitCheck) failed(stderr string) bool {
 	if c.device {
 		for _, marker := range []string{
 			"for option 'init_hw_device'", "for option '-init_hw_device'",
-			"device creation failed", "device setup failed",
+			"device creation failed", "device setup failed", "device lost", "device removed",
+			"mfx_err_device_failed", "cuda_error_device_unavailable", "dxgi_error_device", "vk_error_device_lost",
 		} {
 			if strings.Contains(lower, marker) {
 				return true

@@ -204,6 +204,9 @@ var rules = map[string]rule{
 		return o, true
 	}},
 	events.EventPlaybackTranscodeFallback: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
+		if p.str("toHWAccel") != "" {
+			return Occurrence{}, false
+		}
 		hw := cmp.Or(p.str("fromHWAccel"), "hardware")
 		o := Occurrence{Type: TypeTranscodeFallback, Subject: Subject{Kind: "encoder", ID: hw, Name: hwName(hw)}, Device: p.device(), Viewer: p.viewer(), Title: p.title(),
 			Detail: p.detail("fromHWAccel", "toEncoder", "reason", "activeTranscodes"), Facts: map[string]string{"reason": p.str("reason")},

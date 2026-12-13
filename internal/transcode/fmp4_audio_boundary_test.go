@@ -162,14 +162,29 @@ func testFMP4CopiedDolbyRestart(t *testing.T, mode, codec string, fast bool) {
 	if len(starts) <= mid+1 {
 		t.Fatalf("missing restart segment: %v", starts)
 	}
+	// Walk the playlist before forcing the restart. Jumping directly to the
+	// preceding fragment can make the scheduler seek during the reference run.
+	for n := 1; n < mid-1; n++ {
+		fetch(t, hs, n)
+	}
 	previous := fetch(t, hs, mid-1)
 	original := fetch(t, hs, mid)
 	span := func(name string, seg []byte) (float64, float64) {
 		return e.audioPacketSpan(t, append(append([]byte(nil), init...), seg...), name+".mp4")
 	}
+	videoCut := func(name string, seg []byte) float64 {
+		t.Helper()
+		file := e.writeTemp(t, name+".mp4", append(append([]byte(nil), init...), seg...))
+		packets := e.packets(t, file, "v:0")
+		if len(packets) == 0 || !packets[0].key {
+			t.Fatalf("%s: fragment did not start at a video keyframe", name)
+		}
+		// An open GOP can have leading pictures whose PTS precedes the cut.
+		return packets[0].pts
+	}
 	_, previousEnd := span("previous", previous)
 	beforeAudio, _ := span("original-audio", original)
-	beforeVideo, _ := e.videoSpan(t, ContainerFMP4, init, original, "original-video")
+	beforeVideo := videoCut("original-video", original)
 
 	s.mu.Lock()
 	for n := range s.done[0] {
@@ -191,7 +206,7 @@ func testFMP4CopiedDolbyRestart(t *testing.T, mode, codec string, fast bool) {
 		t.Fatalf("restart used %s (copy audio: %t), want %s with copied audio", encoder, copied, wantEncoder)
 	}
 	afterAudio, _ := span("restarted-audio", restarted)
-	afterVideo, _ := e.videoSpan(t, ContainerFMP4, init, restarted, "restarted-video")
+	afterVideo := videoCut("restarted-video", restarted)
 	t.Logf("%s segment %d at %.3fs: A/V offset %.3f -> %.3fms; audio shift %.3fms; video shift %.3fms; audio gap %.3f -> %.3fms",
 		encoder, mid, starts[mid], (beforeAudio-beforeVideo)*1000, (afterAudio-afterVideo)*1000,
 		(afterAudio-beforeAudio)*1000, (afterVideo-beforeVideo)*1000, (beforeAudio-previousEnd)*1000, (afterAudio-previousEnd)*1000)

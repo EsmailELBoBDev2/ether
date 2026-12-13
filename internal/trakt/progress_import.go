@@ -86,9 +86,12 @@ func (c *Client) checkProgress(ctx context.Context, userID int64, manual bool) (
 		err = errors.Join(err, finishErr)
 	}()
 	ctx = state.WithRemoteWatchGuard(ctx, imp.guard)
-	var activities progressActivities
+	var activities *progressActivities
 	if _, err := imp.get(ctx, "last_activities", &activities); err != nil {
 		return err
+	}
+	if activities == nil {
+		return errors.New("trakt: missing progress activity")
 	}
 	sections := []progressSection{
 		{media: "movies", activity: activities.Movies.Watched},
@@ -174,17 +177,42 @@ func (imp *progressImport) get(ctx context.Context, path string, out any) (http.
 }
 
 type progressItem struct {
-	ID       int64      `json:"id"`
-	Watched  time.Time  `json:"watched_at"`
-	Paused   time.Time  `json:"paused_at"`
-	Progress float64    `json:"progress"`
-	Movie    traktTitle `json:"movie"`
-	Show     traktTitle `json:"show"`
-	Episode  struct {
+	ID              int64     `json:"id"`
+	Watched         time.Time `json:"watched_at"`
+	Paused          time.Time `json:"paused_at"`
+	Progress        float64   `json:"progress"`
+	progressPresent bool
+	Movie           traktTitle `json:"movie"`
+	Show            traktTitle `json:"show"`
+	Episode         struct {
 		traktTitle
 		Season int `json:"season"`
 		Number int `json:"number"`
 	} `json:"episode"`
+}
+
+// Keep zero as a valid percentage while rejecting absent and null values.
+func (it *progressItem) UnmarshalJSON(data []byte) error {
+	type fields progressItem
+	row := struct {
+		*fields
+		Progress *float64 `json:"progress"`
+	}{fields: (*fields)(it)}
+	if err := json.Unmarshal(data, &row); err != nil {
+		return err
+	}
+	it.progressPresent = row.Progress != nil
+	if row.Progress != nil {
+		it.Progress = *row.Progress
+	}
+	return nil
+}
+
+func (it progressItem) eventTime(playback bool) time.Time {
+	if playback {
+		return it.Paused
+	}
+	return it.Watched
 }
 
 type remoteItem struct {
@@ -220,9 +248,9 @@ func (imp *progressImport) readSection(ctx context.Context, section progressSect
 	lastAudit := time.Unix(0, max(prior.observed, prior.auditAttempted))
 	forceHistory := manual && !section.playback
 	var audit bool
-	if !manual && prior.observed != 0 && !observed.Before(lastAudit.Add(progressAuditInterval)) {
-		audit = section.playback || prior.auditPending
-		if !audit {
+	if !observed.Before(lastAudit.Add(progressAuditInterval)) {
+		audit = prior.observed == 0 || section.playback || !manual && prior.auditPending
+		if !audit && !manual {
 			// Rows stored before match data existed need one complete read to
 			// recover their provider IDs. After that the retry queue handles
 			// them, so history that can never match does not force hourly reads.
@@ -362,8 +390,9 @@ func (imp *progressImport) markAudit(ctx context.Context, path string, observed 
 	if err := imp.guard(ctx, tx); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE trakt_progress_cursor SET audit_attempted=? WHERE user_id=? AND section=?`,
-		observed.UnixNano(), imp.userID, path); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO trakt_progress_cursor(user_id, section, audit_attempted) VALUES(?,?,?)
+		ON CONFLICT(user_id,section) DO UPDATE SET audit_attempted=excluded.audit_attempted`,
+		imp.userID, path, observed.UnixNano()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -407,9 +436,9 @@ func (imp *progressImport) fetchSection(ctx context.Context, section progressSec
 	if section.playback {
 		maxPages = playbackSnapshotPages
 	}
-	count, total := 0, -1
+	count, total, last := 0, -1, 0
 	for page := 1; ; page++ {
-		if page > maxPages {
+		if page > maxPages && (section.playback || page > maxPages+1) {
 			return progressSnapshot{}, errors.New("trakt: progress snapshot exceeds page limit")
 		}
 		var batch []progressItem
@@ -419,6 +448,12 @@ func (imp *progressImport) fetchSection(ctx context.Context, section progressSec
 		}
 		if batch == nil || len(batch) > progressPageSize {
 			return progressSnapshot{}, errors.New("trakt: invalid progress snapshot page")
+		}
+		if page > maxPages && len(batch) > 0 {
+			return progressSnapshot{}, errors.New("trakt: progress snapshot exceeds item limit")
+		}
+		if n, err := strconv.Atoi(h.Get("X-Pagination-Page-Count")); err == nil {
+			last = max(last, n)
 		}
 		if n, err := strconv.Atoi(h.Get("X-Pagination-Item-Count")); err == nil {
 			if total >= 0 && n != total {
@@ -437,11 +472,8 @@ func (imp *progressImport) fetchSection(ctx context.Context, section progressSec
 				return progressSnapshot{}, errors.New("trakt: progress snapshot changed during pagination")
 			}
 			seen[item.ID] = struct{}{}
-			id, at := item.mediaID(section.media), item.Watched
-			if section.playback {
-				at = item.Paused
-			}
-			if id <= 0 || item.ID <= 0 || at.IsZero() || math.IsNaN(item.Progress) || item.Progress < 0 || item.Progress > 100 {
+			id, at := item.mediaID(section.media), item.eventTime(section.playback)
+			if id <= 0 || item.ID <= 0 || at.IsZero() || section.playback && (!item.progressPresent || math.IsNaN(item.Progress) || math.IsInf(item.Progress, 0) || item.Progress < 0 || item.Progress > 100) {
 				return progressSnapshot{}, errors.New("trakt: invalid progress item")
 			}
 			if count == 0 {
@@ -458,11 +490,11 @@ func (imp *progressImport) fetchSection(ctx context.Context, section progressSec
 				}
 			}
 			count++
-			if _, exists := snapshot.items[id]; !exists {
+			if prev, exists := snapshot.items[id]; !exists || at.After(prev.eventTime(section.playback)) ||
+				at.Equal(prev.eventTime(section.playback)) && item.ID > prev.ID {
 				snapshot.items[id] = item
 			}
 		}
-		last, _ := strconv.Atoi(h.Get("X-Pagination-Page-Count"))
 		if section.playback && total >= 0 && count > total || len(batch) == 0 && page < last {
 			return progressSnapshot{}, errors.New("trakt: progress snapshot changed during pagination")
 		}

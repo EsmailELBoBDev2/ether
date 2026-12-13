@@ -312,6 +312,7 @@ func parseStem(stem, folderTitle string, folderYear, folderSeason int) parsedNam
 	p.Height = info.Height
 
 	season, episodes, airDate, before, hasMarker := parseEpisodeMarker(work, folderSeason)
+	explicitNumber := len(episodes) > 0 || len(info.Seasons) > 0
 	dateRejected := !hasMarker && reDate.MatchString(work)
 	hasParenYear := reYearPar.MatchString(work)
 	// Read the whole absolute range before a trailing-number parser can
@@ -376,6 +377,12 @@ func parseStem(stem, folderTitle string, folderYear, folderSeason int) parsedNam
 		}
 	}
 
+	// The fallback parser can report the same fansub number as both an
+	// episode and an absolute number. A season folder does not verify the
+	// episode number within that season.
+	if len(p.Absolute) > 0 && !explicitNumber {
+		episodes = nil
+	}
 	isTV := hasMarker || len(p.Absolute) > 0 || folderSeason >= 0
 	p.IsTV = isTV
 	p.Season = season

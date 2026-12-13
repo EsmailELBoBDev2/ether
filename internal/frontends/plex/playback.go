@@ -1534,6 +1534,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 	s.observePlaybackDecision(ctx, pr, p, ps)
 	s.playbackOwners.Bind(pr.User.ID, pr.ClientID, p.key, pr.SessionID, ps.ID, true, s.now())
 	requested.sourceRevision = ps.OriginalRevision
+	requested.variantRelease = p.variantRelease
 	if ps.Resolution != nil {
 		requested.sourceRelease = ps.Resolution.Release.ID
 	}
@@ -1981,6 +1982,17 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 	// configured menu can put an unprobed slot ahead of the playing Part
 	// and expose its placeholder stream to the player's track picker.
 	if pr.configuredSlots && len(md.Media) > 0 && !androidProbedDirect {
+		if frontend.IsAutoVersionSelector(p.variantRelease) {
+			// The detail menu appends exact releases after the configured
+			// slots. Omit that suffix from an Auto decision so quality
+			// renegotiation can only see the regular versions.
+			if first := slices.IndexFunc(md.Media, func(m model.Media) bool {
+				_, release, ok := s.partTitle(m.ID)
+				return ok && isReleaseChoice(release)
+			}); first >= 0 {
+				md.Media = md.Media[:first]
+			}
+		}
 		replaced := false
 		for i := range md.Media {
 			md.Media[i].Selected = nil

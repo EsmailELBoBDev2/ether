@@ -41,7 +41,7 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 	if q.Desc {
 		dir, past = "DESC", "<"
 	}
-	order := col + " " + dir + ", t.key ASC"
+	order := browseStableOrder(q, col+" "+dir)
 	if q.Sort == core.SortTitle {
 		where = c.genreProbe(where, q.Filter)
 		where = c.studioProbe(ctx, where, q.Filter)

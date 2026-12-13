@@ -907,6 +907,9 @@ func (q BrowseQuery) browseKeyset(col, kind string, desc bool, cursor browseCurs
 // in its direction, then item_ref ascending. Shared with browseKeysetWhere's
 // callers so the scan order and the predicate cannot drift.
 func browseOrderBy(col string, desc bool) string {
+	if col == "released" {
+		return core.ReleaseOrderSQL("i.released", "i.item_ref", desc)
+	}
 	dir := "ASC"
 	if desc {
 		dir = "DESC"

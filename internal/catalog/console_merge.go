@@ -42,7 +42,7 @@ func (c *Catalog) consoleMergedKeys(ctx context.Context, where string, args []an
 		if err != nil {
 			return nil, err
 		}
-		rows, err := c.db.QueryContext(ctx, `SELECT `+strings.Join(columns, ",")+` FROM catalog_titles t`+hint+` WHERE `+typedWhere+` AND t.type=? ORDER BY `+browseOrder(q)+`,t.key ASC LIMIT ?`, append(append([]any{}, typedArgs...), string(typ), offset+limit)...)
+		rows, err := c.db.QueryContext(ctx, `SELECT `+strings.Join(columns, ",")+` FROM catalog_titles t`+hint+` WHERE `+typedWhere+` AND t.type=? ORDER BY `+browseStableOrder(q, browseOrder(q))+` LIMIT ?`, append(append([]any{}, typedArgs...), string(typ), offset+limit)...)
 		if err != nil {
 			return nil, err
 		}

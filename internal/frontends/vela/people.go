@@ -3,11 +3,12 @@ package vela
 import (
 	"context"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -212,19 +213,6 @@ func personTitleRole(t frontend.Title, tmdb int64) string {
 	return strings.Join(roles, ", ")
 }
 
-func personFilmographyBefore(a, b frontend.Title) bool {
-	if !a.Released.Equal(b.Released) {
-		return a.Released.After(b.Released)
-	}
-	if a.Year != b.Year {
-		return a.Year > b.Year
-	}
-	if a.Title != b.Title {
-		return a.Title < b.Title
-	}
-	return a.Key < b.Key
-}
-
 const personTitlesOffsetMax = 10001
 
 func (i *instance) personTitles(w http.ResponseWriter, r *http.Request) {
@@ -308,6 +296,10 @@ func (i *instance) personTitles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snapshot := hashJSON(views)
+	if len(targetViews) > 1 {
+		// An offset from the previous merge order could skip or repeat titles.
+		snapshot = hashJSON([]any{views, "release-order"})
+	}
 	_, validOffset := boundedNextOffset(0, c.Offset, personTitlesOffsetMax)
 	if c.Snapshot != "" && (!validOffset || c.Snapshot != snapshot) {
 		fail(w, frontend.ErrLiveGuideStale)
@@ -367,7 +359,7 @@ func (i *instance) personTitles(w http.ResponseWriter, r *http.Request) {
 		var wg sync.WaitGroup
 		for idx, view := range targetViews {
 			wg.Add(1)
-			go func(idx int, viewID string) {
+			go func(idx int, view frontend.View) {
 				defer wg.Done()
 				q := frontend.ItemQuery{
 					Filter:  frontend.Filter{Person: person.TMDB},
@@ -377,12 +369,28 @@ func (i *instance) personTitles(w http.ResponseWriter, r *http.Request) {
 					Limit:   window,
 					NoTotal: true,
 				}
-				page, err := i.host.Experience.LibraryItems(viewCtx, v, dev, viewID, q)
+				// Keep plugin prefix reads below the store's single-read cap.
+				const pluginBatch = 500
+				if isPluginView(view) {
+					q.Limit = min(window, pluginBatch)
+				}
+				page, err := i.host.Experience.LibraryItems(viewCtx, v, dev, view.ID, q)
+				batchSize := len(page.Items)
+				for err == nil && batchSize == q.Limit && len(page.Items) < window {
+					q.Offset = len(page.Items)
+					q.Limit = min(q.Limit, window-q.Offset)
+					q.SuppressExpand = true
+					var batch frontend.Page
+					batch, err = i.host.Experience.LibraryItems(viewCtx, v, dev, view.ID, q)
+					page.Items = append(page.Items, batch.Items...)
+					page.Expanding = page.Expanding || batch.Expanding
+					batchSize = len(batch.Items)
+				}
 				if err != nil {
 					cancel()
 				}
 				results[idx] = viewResult{page: page, err: err}
-			}(idx, view.ID)
+			}(idx, view)
 		}
 		wg.Wait()
 
@@ -401,8 +409,8 @@ func (i *instance) personTitles(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		sort.Slice(merged, func(a, b int) bool {
-			return personFilmographyBefore(merged[a], merged[b])
+		slices.SortFunc(merged, func(a, b frontend.Title) int {
+			return core.CompareTitleRelease(a, b, true)
 		})
 		start := min(c.Offset, len(merged))
 		end := min(start+pageLimit, len(merged))

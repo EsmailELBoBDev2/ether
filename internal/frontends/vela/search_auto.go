@@ -122,7 +122,7 @@ func (i *instance) autoSearch(w http.ResponseWriter, r *http.Request, v *fronten
 			page.Continuation = frontend.ContinuationMore
 		}
 	}
-	if !canContinue {
+	if !canContinue && (!canLookAhead || page.Continuation == frontend.ContinuationMore) {
 		page.Continuation = frontend.ContinuationExhausted
 	}
 	ts, err := i.titles(r, v, token, page.Page.Items)

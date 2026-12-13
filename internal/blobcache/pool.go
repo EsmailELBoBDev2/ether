@@ -252,9 +252,11 @@ func (n *Namespace) recoverPublication() error {
 		return err
 	}
 	n.mu.Lock()
-	known := n.blobs[h] != nil
-	n.mu.Unlock()
-	if !known {
+	defer n.mu.Unlock()
+	if n.blobs[h] == nil {
+		if n.isOpenLocked(h) {
+			return nil
+		}
 		if err = os.Remove(n.blobPath(h)); err != nil && !os.IsNotExist(err) {
 			return err
 		}

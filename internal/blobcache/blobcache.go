@@ -1275,7 +1275,7 @@ func matchesBlobFile(info os.FileInfo, size int64) bool {
 func (n *Namespace) publishBlobLocked(staged, hash string, size int64) error {
 	path := n.blobPath(hash)
 	info, err := os.Stat(path)
-	if err == nil && matchesBlobFile(info, size) {
+	if err == nil && matchesBlobFile(info, size) && n.blobs[hash] != nil {
 		return os.Remove(staged)
 	}
 	if n.isOpenLocked(hash) {
@@ -1663,11 +1663,15 @@ func (n *Namespace) Purge() {
 		return
 	}
 	n.saveMu.Lock()
-	defer n.saveMu.Unlock()
-
 	n.mu.Lock()
+	if len(n.openCounts) != 0 || len(n.partialLocks) != 0 {
+		n.mu.Unlock()
+		n.saveMu.Unlock()
+		_, _ = n.clearEligible()
+		return
+	}
+
 	n.blobs = make(map[string]*blobEntry)
-	n.openCounts = make(map[string]int)
 	n.keys = make(map[string]string)
 	n.partials = make(map[string]*partialEntry)
 	n.partialReservations = make(map[string]int64)
@@ -1675,10 +1679,10 @@ func (n *Namespace) Purge() {
 	n.partialUsed = 0
 	n.partialReserved = 0
 	n.dirty = false
-	dir := n.dir
+	n.upgradeIndex = false
+	_ = os.RemoveAll(n.dir)
 	n.mu.Unlock()
-
-	_ = os.RemoveAll(dir)
+	n.saveMu.Unlock()
 }
 
 // fileSource implements ByteSource over an *os.File.

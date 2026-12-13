@@ -31,7 +31,7 @@ func (s surfaceTitleDetails) TitleDetails(ctx context.Context, viewer *core.View
 	if err != nil {
 		return nil
 	}
-	query := map[string]string{"type": string(title.Type), "cacheOnly": "true"}
+	query := map[string]string{"type": string(title.Type), "cacheOnly": "true", "title": title.Title}
 	if title.IDs.IMDB != "" {
 		query["imdbId"] = title.IDs.IMDB
 	}

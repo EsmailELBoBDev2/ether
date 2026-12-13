@@ -599,6 +599,7 @@ function Overview({
           tmdbId={title.tmdbId}
           imdbId={title.imdbId}
           titleKey={title.key}
+          title={title.title}
           type={title.type}
         />
         <PluginActionMenu slot="actionMenu.title" recordId={title.key} onRefresh={onReload} />

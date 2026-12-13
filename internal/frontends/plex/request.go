@@ -193,6 +193,9 @@ func parseRequest(r *http.Request, trusted []netip.Prefix, home []string) *Reque
 		ClientCapabilities: plexParam(r, "X-Plex-Client-Capabilities"),
 		SessionID:          plexParam(r, "X-Plex-Session-Identifier"),
 	}
+	if pr.DevicePixelRatio == "" {
+		pr.DevicePixelRatio = plexParam(r, "devicePixelRatio")
+	}
 	if pr.ClientID == "" {
 		pr.ClientID = plexParam(r, "X-Plex-Client-Id")
 	}

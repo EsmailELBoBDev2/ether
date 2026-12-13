@@ -853,6 +853,9 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	// /decision and start.mpd (notably Plex for Samsung).
 	if hasEntry {
 		prior := entry.requested
+		if pr.ScreenResolution == "" {
+			p.caps.Screen = prior.caps.Screen
+		}
 		if !q.Has("maxVideoBitrate") && !q.Has("videoBitrate") && prior.opts.MaxBitrateKbps > 0 &&
 			(p.opts.MaxBitrateKbps == 0 || prior.opts.MaxBitrateKbps < p.opts.MaxBitrateKbps) {
 			p.opts.MaxBitrateKbps = prior.opts.MaxBitrateKbps

@@ -711,6 +711,7 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		res := *g.res
 		ps.Resolution = &res
 		ps.QualityFallback = res.QualityFallback
+		ps.Screen = res.Screen
 		ps.Source = g.src
 		ps.Info = g.infoSnapshot()
 		ps.AudioFallback = g.audioFallback

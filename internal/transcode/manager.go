@@ -1527,6 +1527,18 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			opening = shortCopyOpening(req.Info.Keyframes, opening, segDur, openingCount)
 		}
 		fastStart := !req.LiveInput && adapt.FastStart && v != nil && (!d.VideoCopy || (d.Container == ContainerMPEGTS && len(req.Info.Keyframes) > 0))
+		if d.Container == ContainerMatroska && !d.VideoCopy {
+			// This HLS transport retains one init header. A preset change can
+			// alter the decoder configuration that header describes. Keep the
+			// short opening cuts, but use the steady encoder from the start.
+			if fastStart && len(opening) == 0 {
+				if cuts := steadyEncodeOpeningCuts(span, segDur, adapt); cuts != nil {
+					opening = cuts
+					opened.plan = openingOneClockRamp
+				}
+			}
+			fastStart, adapt.FastStart = false, false
+		}
 		// An encoded ramp whose encoders take the steady arguments anyway
 		// (VA-API, QSV) keeps its cuts but runs on one encoder clock: the
 		// opening no longer ends in an ffmpeg restart. An authored ramp is

@@ -771,7 +771,7 @@ type ClientCaps struct {
 	// ceiling of the tallest codec the client decodes (additive).
 	VideoMaxHeights map[string]int `json:"videoMaxHeights,omitempty"`
 
-	// SegmentedSurroundOff keeps Dolby/DTS/TrueHD audio out of copied
+	// SegmentedSurroundOff keeps Dolby/DTS/TrueHD audio out of
 	// segmented output because a start stalled on it for this client.
 	// Direct play of the original file is unaffected (additive).
 	SegmentedSurroundOff bool `json:"segmentedSurroundOff,omitempty"`

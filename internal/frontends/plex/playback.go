@@ -753,7 +753,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 		caps.DolbyVisionBaseOnly = true // this start stalled in Dolby Vision
 	}
 	if s.segmentedSurroundOff(capsPR) {
-		caps.SegmentedSurroundOff = true // a stream stalled on copied surround audio
+		caps.SegmentedSurroundOff = true // a stream stalled on surround audio
 	}
 	// Save device/source limits before the quality slider sets output limits.
 	sourceLimits := caps

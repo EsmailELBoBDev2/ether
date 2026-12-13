@@ -177,7 +177,7 @@ func TestAutostartWindowsCommands(t *testing.T) {
 			calls = append(calls, append([]string{name}, args...))
 			return nil
 		},
-		QueryRunValue: func() (string, bool) { return "", len(calls) > 0 },
+		QueryRunValue: func() (string, bool) { return `"C:\Program Files\Ether\ether-tray.exe"`, len(calls) > 0 },
 	}
 	if a.Enabled() {
 		t.Fatal("enabled before add")

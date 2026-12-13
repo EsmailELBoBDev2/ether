@@ -678,7 +678,8 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	gen, minBucket := c.writeGen.Load(), c.minuteBucket()
 	uncacheable := c.storedBrowseUncacheable(q.Filter)
 	ckey := "ep:" + browseFilterKey(c.policyKeyFilter(q.Filter)) + c.consoleGateKey(q.Filter)
-	bkey := fmt.Sprintf("%s|%s|%v|%v|%d|%d|%v", ckey, q.Sort, q.Desc, q.SecondarySorts, offset, limit, q.NoTotal)
+	published := core.PublishedAvailability(ctx)
+	bkey := fmt.Sprintf("%s|%s|%v|%v|%d|%d|%v|published:%v", ckey, q.Sort, q.Desc, q.SecondarySorts, offset, limit, q.NoTotal, published)
 	if q.ListDisplayFacts {
 		ctx = context.WithValue(ctx, listDisplayFactsKey{}, true)
 		bkey += "|list-display"
@@ -728,20 +729,21 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			return core.Page{}, err
 		}
 		if total == 0 || offset >= total {
-			return core.Page{Items: []core.Title{}, Total: total, TotalExact: !q.NoTotal}, nil
+			return core.Page{Items: []core.Title{}, Total: total, TotalExact: !q.NoTotal && published}, nil
 		}
 	}
 
-	if q.SortLastViewed && q.Filter.Group != nil && watchedOnly(*q.Filter.Group) {
+	if g := q.Filter.Group; q.SortLastViewed && len(q.SecondarySorts) == 0 && g != nil && g.UserID == q.SortViewerID && watchedOnly(*g) {
 		plain := q.Filter
 		plain.Group = nil
-		items, err := c.PlayedEpisodesByLastViewed(ctx, plain, q.SortViewerID, plain.EpisodeShowKey, q.Desc, offset, limit)
+		items, err := c.PlayedEpisodesByLastViewed(ctx, plain, q.SortViewerID, 0, q.Desc, offset, limit)
 		if q.NoTotal {
 			total = offset + len(items)
 		}
-		return core.Page{Items: items, Total: total, TotalExact: !q.NoTotal}, err
+		return core.Page{Items: items, Total: total, TotalExact: !q.NoTotal && published}, err
 	}
-	if _, resumable := episodeResumeViewer(q.Filter.Group); q.SortLastViewed && !resumable {
+	resumeViewer, resumable := episodeResumeViewer(q.Filter.Group)
+	if q.SortLastViewed && (!resumable || len(q.SecondarySorts) > 0 || resumeViewer != q.SortViewerID) {
 		where, args, err := c.storedEpisodesWhere(q.Filter)
 		if err != nil {
 			return core.Page{}, err
@@ -753,7 +755,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		if q.NoTotal {
 			total = offset + len(items)
 		}
-		return core.Page{Items: items, Total: total, TotalExact: !q.NoTotal}, nil
+		return core.Page{Items: items, Total: total, TotalExact: !q.NoTotal && published}, nil
 	}
 	if !q.SortLastViewed && !keyOrder && len(q.SecondarySorts) == 0 && q.Sort == core.SortPopularity {
 		if unranked, err := c.EpisodesUnranked(ctx); err == nil && unranked {
@@ -763,7 +765,6 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 
 	smallScoped := q.Filter.EpisodeShowKey != 0 || storedShowScoped(q.Filter) && ((!q.NoTotal && total <= 5000) || q.Filter.CollectionMembers != 0 || hasRestrictedCatalogueSources(q.Filter.CatalogueSources))
 	var items []core.Title
-	resumeViewer, resumable := episodeResumeViewer(q.Filter.Group)
 	switch {
 	case resumable:
 		where, args, werr := c.storedEpisodesWhere(q.Filter)
@@ -869,7 +870,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			for i := range items {
 				cachedItems[i] = cloneTitle(items[i])
 			}
-			c.browseCache[bkey] = cachedBrowse{page: core.Page{Items: cachedItems, Total: total, TotalExact: !q.NoTotal}, gen: gen, minute: minBucket}
+			c.browseCache[bkey] = cachedBrowse{page: core.Page{Items: cachedItems, Total: total, TotalExact: !q.NoTotal && published}, gen: gen, minute: minBucket}
 		}
 		// The cursor is stored even when a write landed during the read:
 		// it only names where this sequential walk reached, and losing it
@@ -885,7 +886,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	if scopedWalk {
 		c.rememberEpisodeWalk(walkKey, items)
 	}
-	return core.Page{Items: items, Total: total, TotalExact: !q.NoTotal}, nil
+	return core.Page{Items: items, Total: total, TotalExact: !q.NoTotal && published}, nil
 }
 
 // episodeOrderIndex keeps SQLite on the requested order even when a

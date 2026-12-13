@@ -21,7 +21,7 @@ func indexedEpisodeQuery(q frontend.ItemQuery) bool {
 		}
 	}
 	switch q.Sort {
-	case "", core.SortKey, core.SortPopularity, core.SortAdded, core.SortReleased, core.SortTitle, core.SortPlayed, core.SortLastViewed:
+	case "", core.SortPopularity, core.SortAdded, core.SortReleased, core.SortTitle, core.SortPlayed, core.SortLastViewed:
 		return true
 	}
 	return false
@@ -193,4 +193,47 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		offset = 0
 	}
 	return core.Page{Items: paging.Slice(items, offset, q.Limit), Total: total, TotalExact: exact}, true, nil
+}
+
+func (s *Service) indexedShowEpisodes(ctx context.Context, v *core.User, show *core.Title, q frontend.ItemQuery) (core.Page, bool, error) {
+	if !indexedEpisodeQuery(q) || s.d.StoredEpisodes.HiddenSpecials == nil || q.Limit <= 0 ||
+		q.Season != nil || q.AdjacentTo != 0 || q.StartAt != 0 || q.Favorite != nil ||
+		show.EpisodeOrder.Source != "" && (show.EpisodeOrder.Source != core.MetadataTMDB || show.EpisodeOrder.Kind != core.OrderAired) {
+		return core.Page{}, false, nil
+	}
+	played := q.Watched != nil && *q.Watched
+	if q.Sort == "" && !played && !q.Resumable {
+		// An unsorted show listing uses the viewer's presentation order.
+		return core.Page{}, false, nil
+	}
+	ctx = core.WithPublishedAvailability(ctx)
+	library := &Library{Type: core.TypeShow}
+	if played || q.Resumable || s.d.Scheduled == nil || (s.d.UpcomingEpisodesEnabled != nil && !s.d.UpcomingEpisodesEnabled()) {
+		return s.indexedChildPage(ctx, v, library, show.Key, q)
+	}
+	// Preserve the scheduled tail without reading the show's aired seasons
+	// and episodes. Only a nonempty tail needs a sorted merge.
+	future, err := s.appendScheduled(ctx, v, show, nil, q)
+	if err != nil {
+		return core.Page{}, true, err
+	}
+	if len(future) == 0 {
+		return s.indexedChildPage(ctx, v, library, show.Key, q)
+	}
+	prefix := q
+	prefix.Offset = 0
+	_, prefix.Limit = paging.Bounds(int(^uint(0)>>1), q.Offset, q.Limit)
+	page, ok, err := s.indexedChildPage(ctx, v, library, show.Key, prefix)
+	if !ok || err != nil {
+		return page, ok, err
+	}
+	items := append(page.Items, future...)
+	if q.Sort.IsLastViewed() {
+		s.sortTitlesByLastViewed(ctx, v, items, q.Desc)
+	} else if err := s.sortTitles(ctx, items, q); err != nil {
+		return core.Page{}, true, err
+	}
+	page.Items = paging.Slice(items, q.Offset, q.Limit)
+	page.Total += len(future)
+	return page, true, nil
 }

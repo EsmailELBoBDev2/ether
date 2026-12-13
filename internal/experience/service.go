@@ -206,7 +206,8 @@ type ServiceDeps struct {
 	Playlists              core.Playlists
 	// Scheduled lists metadata-only future episodes for one season. Nil means
 	// the host has not opted in. Callers must not resolve a release from it.
-	Scheduled func(context.Context, core.RatingKey) ([]core.Title, error)
+	Scheduled               func(context.Context, core.RatingKey) ([]core.Title, error)
+	UpcomingEpisodesEnabled func() bool
 	// Grouped reports shows whose episode order is not the canonical season
 	// tree. Future episodes stay off those shows.
 	Grouped func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
@@ -2165,11 +2166,8 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		// pageErr, not err: the branches below assign the outer err.
 		return page, pageErr
 	} else if q.Recursive && key.Kind() == core.KindShow {
-		// Played and resumable episodes cannot come from the scheduled tail.
-		if indexedEpisodeQuery(q) && s.d.StoredEpisodes.HiddenSpecials != nil && (q.Resumable || (q.Watched != nil && *q.Watched)) {
-			if page, ok, err := s.indexedChildPage(core.WithPublishedAvailability(ctx), v, &Library{Type: core.TypeShow}, key, q); ok || err != nil {
-				return page, err
-			}
+		if page, ok, err := s.indexedShowEpisodes(ctx, v, parent, q); ok || err != nil {
+			return page, err
 		}
 		if page, ok, err := s.favoriteEpisodePage(ctx, v, &Library{Type: core.TypeShow}, key, q); err != nil {
 			return core.Page{}, err
@@ -2275,6 +2273,25 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 		exact = exact && page.TotalExact && (!types[typ] || page.Total == 0)
 		types[typ] = types[typ] || page.Total > 0
 	}
+	read := func(view string, query frontend.ItemQuery) (core.Page, error) {
+		page, err := s.LibraryItems(ctx, v, device, view, query)
+		if err != nil || !indexedEpisodeQuery(q) || len(query.Types) != 1 || query.Types[0] != core.TypeMovie {
+			return page, err
+		}
+		for len(page.Items) >= 500 && len(page.Items) < min(query.Limit, page.Total) {
+			next := query
+			next.Offset, next.Limit, next.NoTotal = len(page.Items), query.Limit-len(page.Items), true
+			chunk, err := s.LibraryItems(ctx, v, device, view, next)
+			if err != nil {
+				return core.Page{}, err
+			}
+			page.Items = append(page.Items, chunk.Items...)
+			if len(chunk.Items) < 500 {
+				break
+			}
+		}
+		return page, nil
+	}
 	if s.d.PluginLibraries != nil {
 		views, err := s.storedViews(ctx, v)
 		if err != nil {
@@ -2299,7 +2316,7 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 					continue
 				}
 			}
-			page, err := s.LibraryItems(ctx, v, device, view.ID, libQuery)
+			page, err := read(view.ID, libQuery)
 			if err != nil {
 				return core.Page{}, err
 			}
@@ -2326,7 +2343,7 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 					continue
 				}
 			}
-			page, err := s.LibraryItems(ctx, v, device, strconv.Itoa(lib.ID), libQuery)
+			page, err := read(strconv.Itoa(lib.ID), libQuery)
 			if err != nil {
 				return core.Page{}, err
 			}

@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -19,6 +20,10 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 	}
 	items := []core.Title{}
 	count := 0
+	read := c.queryTitles
+	if alias == "e" {
+		read = c.queryPagedTitles
+	}
 	if q.SortViewerID > 0 {
 		dir := "ASC"
 		if q.Desc {
@@ -31,18 +36,27 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 		order += ", " + alias + ".key ASC"
 		fromHistory := " FROM state_watch w" + historyJoin + " WHERE w.user_id=? AND w.last_viewed_at>0 AND " + historyLink + " AND " + where
 		a := append([]any{q.SortViewerID}, args...)
-		rows, err := c.queryPagedTitles(ctx, "SELECT "+prefixedCols(alias)+fromHistory+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(a, limit, offset)...)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, rows...)
-		if len(items) == limit {
-			return items, nil
-		}
-		count = offset + len(items)
-		if offset > 0 && len(items) == 0 {
+		if alias != "e" {
 			if err := c.db.QueryRowContext(ctx, "SELECT COUNT(*)"+fromHistory, a...).Scan(&count); err != nil {
 				return nil, err
+			}
+		}
+		if alias == "e" || offset < count {
+			rows, err := read(ctx, "SELECT "+prefixedCols(alias)+fromHistory+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(a, limit, offset)...)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, rows...)
+			if len(items) == limit {
+				return items, nil
+			}
+			if alias == "e" {
+				count = offset + len(items)
+				if offset > 0 && len(items) == 0 {
+					if err := c.db.QueryRowContext(ctx, "SELECT COUNT(*)"+fromHistory, a...).Scan(&count); err != nil {
+						return nil, err
+					}
+				}
 			}
 		}
 	}
@@ -69,7 +83,7 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 			a = append(a, q.SortViewerID)
 		}
 		a = append(a, limit-len(items), skip)
-		rows, err := c.queryPagedTitles(ctx, "SELECT "+prefixedCols(alias)+" FROM "+from+" WHERE "+where+predicate+" ORDER BY "+order+", "+alias+".key ASC LIMIT ? OFFSET ?", a...)
+		rows, err := read(ctx, "SELECT "+prefixedCols(alias)+" FROM "+from+" WHERE "+where+predicate+" ORDER BY "+order+", "+alias+".key ASC LIMIT ? OFFSET ?", a...)
 		if err != nil {
 			return nil, err
 		}

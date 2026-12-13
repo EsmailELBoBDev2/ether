@@ -14,7 +14,7 @@ import (
 // show's recursive episode list. They stay out of playback: the broker
 // refuses a future premiere before it resolves a release.
 func (s *Service) appendScheduled(ctx context.Context, v *core.User, parent *core.Title, items []core.Title, q frontend.ItemQuery) ([]core.Title, error) {
-	if s.d.Scheduled == nil {
+	if s.d.Scheduled == nil || s.scheduleBlocked(ctx, v, seriesOfTitle(*parent)) {
 		return items, nil
 	}
 	var seasons []core.Title
@@ -40,7 +40,7 @@ func (s *Service) appendScheduled(ctx context.Context, v *core.User, parent *cor
 	default:
 		return items, nil
 	}
-	if len(seasons) == 0 || s.scheduleBlocked(ctx, v, seriesOfTitle(*parent)) {
+	if len(seasons) == 0 {
 		return items, nil
 	}
 	seen := make(map[core.RatingKey]bool, len(items))

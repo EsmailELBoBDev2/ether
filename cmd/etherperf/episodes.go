@@ -111,8 +111,9 @@ func runEpisodes(ctx context.Context, args []string) error {
 		{Types: episodes, Recursive: true, Limit: 1, Sort: core.SortPlayed, Desc: true, Resumable: true},
 	} {
 		for range *repeat {
+			request, stats := store.WithQueryStats(core.WithPublishedAvailability(svc.NoProviderWait(ctx)))
 			start := time.Now()
-			page, err := svc.LibraryItems(core.WithPublishedAvailability(svc.NoProviderWait(ctx)), v, core.Device{}, "", q)
+			page, err := svc.LibraryItems(request, v, core.Device{}, "", q)
 			if err != nil {
 				return err
 			}
@@ -125,7 +126,7 @@ func runEpisodes(ctx context.Context, args []string) error {
 			case q.Watched != nil:
 				filter = "unplayed"
 			}
-			fmt.Printf("types=%v recursive=%v sort=%s filter=%s limit=%d rows=%d total=%d elapsed=%s\n", q.Types, q.Recursive, q.Sort, filter, q.Limit, len(page.Items), page.Total, time.Since(start))
+			fmt.Printf("types=%v recursive=%v sort=%s filter=%s limit=%d rows=%d total=%d elapsed=%s sql_queries=%d sql_rows=%d db_time=%s\n", q.Types, q.Recursive, q.Sort, filter, q.Limit, len(page.Items), page.Total, time.Since(start), stats.Queries(), stats.Rows(), stats.DBTime())
 		}
 	}
 	return nil

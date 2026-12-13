@@ -104,96 +104,28 @@ func (e *Engine) warmRepair(r *release, releaseID string) {
 		defer r.repairMu.Unlock()
 		ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
 		defer cancel()
-		e.prepareRepair(ctx, r, core.PriorityReadahead, fetchOpts{cacheID: releaseID, noRepair: true})
+		e.prepareRepair(ctx, r, core.PriorityReadahead, fetchOpts{cacheID: releaseID, noRepair: true}, nil, true)
 	})
 }
 
 // prepareRepair reads bounded metadata. Small recovery probes may choose
 // summary equations in advance. Caller holds r.repairMu.
-func (e *Engine) prepareRepair(ctx context.Context, r *release, prio core.Priority, fo fetchOpts) *repairSession {
-	if r.repair != nil {
-		return r.repair
+func (e *Engine) prepareRepair(ctx context.Context, r *release, prio core.Priority, fo fetchOpts, target *postedFile, warm bool) *repairSession {
+	old := r.repair
+	if old != nil {
+		if _, covers := old.blocksByFile[target]; target == nil || covers {
+			return old
+		}
 	}
 	fo.noRepair = true
-	set := r.loadPar2(ctx, prio, fo, r.par2IndexFile())
-	if set == nil {
-		return nil
+	metadataBytes := int64(repairMetadataBytes)
+	if warm {
+		metadataBytes = 4 << 20
 	}
-	var layout *par2.Layout
-	for id := range set.Main {
-		l, err := set.RecoveryLayout(id, repairMaxSlice)
-		if err == nil {
-			if layout != nil {
-				return nil
-			}
-			layout = l
-		}
-	}
+	fo.allowance = newRepairAllowance(metadataBytes)
+	layout, files, aliases := e.findRepairLayout(ctx, r, prio, fo, target, warm)
 	if layout == nil {
 		return nil
-	}
-	files := map[par2.ID]*postedFile{}
-	usedFiles := map[*postedFile]bool{}
-	probed := map[*postedFile]bool{}
-	identified := map[*postedFile]*par2.File{}
-	for _, b := range layout.Blocks {
-		if files[b.File.ID] != nil {
-			continue
-		}
-		var match *postedFile
-		for _, pf := range r.files {
-			if pf.Name() == b.File.BaseName() {
-				if match != nil {
-					return nil
-				}
-				match = pf
-			}
-		}
-		if match == nil {
-			// Resolve unmatched obfuscated files in one bounded parallel batch.
-			// Serial per-file header requests leave most NNTP connections idle.
-			var candidates []*postedFile
-			for _, pf := range r.files {
-				if probed[pf] || usedFiles[pf] || r.repairParity(pf) || (pf.SizeKnown() && pf.Size() != b.File.Length) {
-					continue
-				}
-				if len(probed) >= max(1, e.opts.MaxProbes) {
-					break
-				}
-				probed[pf] = true
-				candidates = append(candidates, pf)
-			}
-			ids := make([]*par2.File, len(candidates))
-			builder := &builder{e: e, rel: r}
-			if err := builder.parallel(ctx, len(candidates), func(ctx context.Context, i int) error {
-				head, err := e.segmentRaw(ctx, r, candidates[i], 0, prio, fo)
-				if err == nil {
-					ids[i] = identifyByPar2(set, candidates[i], head)
-				}
-				return nil
-			}); err != nil {
-				return nil
-			}
-			for i, id := range ids {
-				if id != nil {
-					identified[candidates[i]] = id
-					builder.nameFromPar2(candidates[i], id)
-				}
-			}
-			for pf, id := range identified {
-				if id.ID == b.File.ID {
-					if match != nil {
-						return nil
-					}
-					match = pf
-				}
-			}
-		}
-		if match == nil || usedFiles[match] {
-			return nil
-		}
-		usedFiles[match] = true
-		files[b.File.ID] = match
 	}
 	rows := min(16, int((64<<20)/layout.SliceSize), max(0, e.repairOptions().SummaryRows))
 	if e.repairOptions().AdaptiveSummaries {
@@ -210,15 +142,19 @@ func (e *Engine) prepareRepair(ctx context.Context, r *release, prio core.Priori
 		fixedLimit = int((32 << 20) / layout.SliceSize)
 		reserve += 32 << 20
 	}
-	if e.repairMemory.Load()+reserve > repairMemoryBudget {
+	delta := reserve
+	if old != nil {
+		delta -= old.reserved
+	}
+	if e.repairMemory.Load()+delta > repairMemoryBudget {
 		e.pruneIdleRepair(r)
 	}
 	for {
 		old := e.repairMemory.Load()
-		if old+reserve > repairMemoryBudget {
+		if old+delta > repairMemoryBudget {
 			return nil
 		}
-		if e.repairMemory.CompareAndSwap(old, old+reserve) {
+		if e.repairMemory.CompareAndSwap(old, old+delta) {
 			break
 		}
 	}
@@ -234,6 +170,9 @@ func (e *Engine) prepareRepair(ctx context.Context, r *release, prio core.Priori
 		bounds[1] = i + 1
 		s.blocksByFile[pf] = bounds
 	}
+	for alias, original := range aliases {
+		s.blocksByFile[alias] = s.blocksByFile[original]
+	}
 	if rows > 0 && !e.repairOptions().AdaptiveSummaries {
 		exps := make([]uint32, rows)
 		for i := range exps {
@@ -242,9 +181,7 @@ func (e *Engine) prepareRepair(ctx context.Context, r *release, prio core.Priori
 		// Small posted slices often fit multiple recovery packets per article.
 		// Prefer equations actually observed available, within a 4 MiB probe.
 		if layout.SliceSize <= 1<<20 {
-			probe := fo
-			probe.allowance = newRepairAllowance(4 << 20)
-			packets := e.recoveryPackets(ctx, r, s, prio, probe, rows)
+			packets := e.recoveryPackets(ctx, r, s, prio, fo, rows)
 			if len(packets) > 0 {
 				exps = nil
 				for _, p := range packets {
@@ -391,7 +328,7 @@ func (e *Engine) repairArticle(parent context.Context, r *release, pf *postedFil
 	if fo.repairValid != nil && !fo.repairValid() {
 		return nil, false
 	}
-	s := e.prepareRepair(ctx, r, prio, fo)
+	s := e.prepareRepair(ctx, r, prio, fo, pf, false)
 	if s == nil {
 		return nil, false
 	}
@@ -461,10 +398,9 @@ func (e *Engine) repairArticle(parent context.Context, r *release, pf *postedFil
 	}
 	var holes []par2.Hole
 	var file *par2.File
-	for j, b := range s.layout.Blocks {
-		if s.files[b.File.ID] != pf {
-			continue
-		}
+	bounds := s.blocksByFile[pf]
+	for j := bounds[0]; j < bounds[1]; j++ {
+		b := s.layout.Blocks[j]
 		file = b.File
 		lo, hi := max(begin, b.Offset), min(end, b.Offset+b.Length)
 		if hi > lo {
@@ -780,7 +716,7 @@ func (e *Engine) InitRepair(ctx context.Context, releaseID string, nzbData []byt
 	defer e.release(r)
 	r.repairMu.Lock()
 	defer r.repairMu.Unlock()
-	if e.prepareRepair(ctx, r, core.PriorityReadahead, fetchOpts{cacheID: releaseID, noRepair: true}) == nil {
+	if e.prepareRepair(ctx, r, core.PriorityReadahead, fetchOpts{cacheID: releaseID, noRepair: true}, nil, false) == nil {
 		return fmt.Errorf("repair metadata unavailable")
 	}
 	return nil

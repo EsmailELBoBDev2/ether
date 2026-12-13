@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sort"
 	"strconv"
@@ -1709,6 +1710,23 @@ func (s *SQLStore) SyncFlowSchedules(ctx context.Context, f Flow, now time.Time)
 		return err
 	}
 	defer tx.Rollback()
+	// A reload can race a save. Reconcile only the version that this
+	// transaction still sees, and serialize with saves on PostgreSQL.
+	query := `SELECT version, enabled FROM flows_definitions WHERE id=?`
+	if s.dialect == store.Postgres {
+		query += ` FOR UPDATE`
+	}
+	var version, enabled int
+	err = tx.QueryRowContext(ctx, query, f.ID).Scan(&version, &enabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if version != f.Version || (enabled != 0) != f.Enabled {
+		return nil
+	}
 	if err := syncFlowSchedulesTx(ctx, tx, f, now, false); err != nil {
 		return err
 	}
@@ -1720,16 +1738,20 @@ func syncFlowSchedulesTx(ctx context.Context, tx *sql.Tx, f Flow, now time.Time,
 		_, err := tx.ExecContext(ctx, `DELETE FROM flows_schedules WHERE flow_id=?`, f.ID)
 		return err
 	}
-	desired := make(map[string]ScheduleTriggerConfig)
-	for _, n := range f.Graph.Nodes {
+	desired := make(map[string]time.Time)
+	invalid := make(map[string]ValidationResult)
+	for i, n := range f.Graph.Nodes {
 		if n.Disabled || n.Kind != NodeTriggerSchedule {
 			continue
 		}
-		cfg, err := DecodeConfig[ScheduleTriggerConfig](n)
-		if err != nil {
-			continue
+		next, validation := scheduleNodeNext(n, i, now, false)
+		if !validation.Valid {
+			if rebase {
+				return validation
+			}
+			invalid[n.ID] = validation
 		}
-		desired[n.ID] = cfg
+		desired[n.ID] = next
 	}
 
 	// Read existing schedule rows for this flow first (close rows before writes for SQLite).
@@ -1762,12 +1784,19 @@ func syncFlowSchedulesTx(ctx context.Context, tx *sql.Tx, f Flow, now time.Time,
 	}
 
 	// Seed or rebase next_run_ms for each active schedule trigger node.
-	for nodeID, cfg := range desired {
-		nextTime, err := NextScheduleTime(cfg, now)
-		if err != nil {
+	for nodeID, nextTime := range desired {
+		cur, exists := existing[nodeID]
+		if nextTime.IsZero() {
+			if exists && !cur.NextRun.IsZero() {
+				// Zero keeps the last firing while excluding this row from
+				// due scans. A valid edit can seed the next firing again.
+				if _, err := tx.ExecContext(ctx, `UPDATE flows_schedules SET next_run_ms=0 WHERE flow_id=? AND node_id=?`, f.ID, nodeID); err != nil {
+					return err
+				}
+				slog.WarnContext(ctx, "flows: quarantined invalid schedule", "flowId", f.ID, "nodeId", nodeID, "err", invalid[nodeID])
+			}
 			continue
 		}
-		cur, exists := existing[nodeID]
 		if rebase || !exists || cur.NextRun.IsZero() || cur.LastRun.After(now) {
 			if _, err := tx.ExecContext(ctx,
 				`INSERT INTO flows_schedules(flow_id, node_id, next_run_ms, last_run_ms)

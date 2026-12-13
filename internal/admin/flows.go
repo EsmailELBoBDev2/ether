@@ -153,6 +153,7 @@ func (a *FlowsAPI) validateOpts() flows.ValidateOptions {
 		Events:   a.deps.Events,
 		Actions:  a.deps.Actions,
 		Triggers: a.deps.Triggers,
+		Now:      a.now(),
 	}
 }
 
@@ -320,7 +321,10 @@ func (a *FlowsAPI) requireRuntime(w http.ResponseWriter) bool {
 
 // writeStoreError maps Store/Runtime sentinel errors to HTTP responses.
 func (a *FlowsAPI) writeStoreError(w http.ResponseWriter, err error, what string) {
+	var validation flows.ValidationResult
 	switch {
+	case errors.As(err, &validation):
+		writeFlowValidation(w, validation)
 	case errors.Is(err, flows.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", what+" not found")
 	case errors.Is(err, flows.ErrFlowDisabled):

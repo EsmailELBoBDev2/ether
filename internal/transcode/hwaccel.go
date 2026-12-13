@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -394,6 +395,10 @@ func (d hwDetector) detect(ctx context.Context, mode, vaapiDevice string, f feat
 }
 
 func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice string, f features) (core.HWAccel, string) {
+	return d.detectDevices(ctx, mode, vaapiDevice, f, nil)
+}
+
+func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string, f features, inventory *[]core.HWAccel) (core.HWAccel, string) {
 	cpu := core.HWAccel{Name: AccelNone}
 	for _, e := range []string{"libx264", "libx265"} {
 		if f.hasEncoder(e) {
@@ -434,7 +439,30 @@ func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice stri
 		probedCandidate      string
 		matchedCandidate     bool
 	)
-	for _, c := range accelCandidates {
+	candidates := accelCandidates
+	preferred := mode
+	if inventory != nil && mode != "auto" {
+		candidates = slices.Clone(candidates)
+		for i, c := range candidates {
+			if c.name == mode {
+				copy(candidates[1:i+1], candidates[:i])
+				candidates[0] = c
+				break
+			}
+		}
+		mode = "auto"
+	}
+	record := func(hw core.HWAccel) bool {
+		if inventory == nil {
+			return true
+		}
+		*inventory = append(*inventory, hw)
+		return false
+	}
+	for _, c := range candidates {
+		if ctx.Err() != nil {
+			break
+		}
 		if mode == "auto" && !contains(c.platform, d.goos) {
 			continue
 		}
@@ -454,7 +482,10 @@ func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice stri
 				probedCandidate = c.name
 				hw, unsupportedErr := d.detectQSVDevice(ctx, "", f)
 				if len(hw.Encoders) > 0 {
-					return hw, ""
+					if record(hw) {
+						return hw, ""
+					}
+					continue
 				}
 				if unsupportedErr != nil && qsvUnsupportedErr == nil {
 					qsvUnsupportedErr = unsupportedErr
@@ -472,7 +503,7 @@ func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice stri
 			for _, node := range devices {
 				exists := d.statDevice == nil || d.statDevice(node)
 				v := vendor(node)
-				if v != "intel" && !(mode == AccelQSV && v == "" && exists) {
+				if v != "intel" && !(preferred == AccelQSV && v == "" && exists) {
 					if exists {
 						sawExisting = true
 					} else if mode == AccelQSV && vaapiDevice != "" {
@@ -484,7 +515,10 @@ func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice stri
 				probedCandidate = c.name
 				hw, unsupportedErr := d.detectQSVDevice(ctx, node, f)
 				if len(hw.Encoders) > 0 {
-					return hw, ""
+					if record(hw) {
+						return hw, ""
+					}
+					continue
 				}
 				if exists {
 					sawExisting = true
@@ -540,7 +574,10 @@ func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice stri
 						d.log.Warn(qsvSessionUnsupportedReason, "device", qsvUnsupportedDevice, "err", qsvUnsupportedErr)
 					}
 					d.log.Info("hardware encoder detected", "hwaccel", hw.Name, "encoders", hw.Encoders, "device", hw.Device, "gpuScale", !hw.NoGPUScale)
-					return hw, ""
+					if record(hw) {
+						return hw, ""
+					}
+					continue
 				}
 			}
 			if mode == AccelVAAPI && !sawExisting && missingDevice == "" {
@@ -577,8 +614,18 @@ func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice stri
 			}
 		}
 		d.log.Info("hardware encoder detected", "hwaccel", hw.Name, "encoders", hw.Encoders, "device", hw.Device, "gpuScale", !hw.NoGPUScale)
-		return hw, ""
+		if record(hw) {
+			return hw, ""
+		}
 	}
+	if inventory != nil && len(*inventory) > 0 {
+		reason := ""
+		if qsvUnsupportedErr != nil && (*inventory)[0].Name == AccelVAAPI && preferred == "auto" {
+			reason = qsvSessionUnsupportedAutoReason
+		}
+		return (*inventory)[0], reason
+	}
+	mode = preferred
 	if qsvUnsupportedErr != nil {
 		d.log.Warn(qsvSessionUnsupportedReason, "device", qsvUnsupportedDevice, "err", qsvUnsupportedErr)
 	}

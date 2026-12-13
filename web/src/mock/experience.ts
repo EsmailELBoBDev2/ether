@@ -538,14 +538,20 @@ export function createExperienceMock(
       if (seg[1] === "history") {
         return { status: 200, body: rows.slice(0, 500).map(historyPlay) };
       }
-      const group = (key: (p: MockPlay) => string, label = key) => {
+      const group = (key: (p: MockPlay) => string, label?: (p: MockPlay) => string) => {
         const m = new Map<
           string,
-          { label: string; plays: number; watchedMs: number; bytes: number }
+          { key?: string; label: string; plays: number; watchedMs: number; bytes: number }
         >();
         for (const p of rows) {
           const k = key(p);
-          const b = m.get(k) ?? { label: label(p), plays: 0, watchedMs: 0, bytes: 0 };
+          const b = m.get(k) ?? {
+            key: label ? k : undefined,
+            label: label?.(p) ?? k,
+            plays: 0,
+            watchedMs: 0,
+            bytes: 0,
+          };
           b.plays++;
           b.watchedMs += p.watchedMs;
           b.bytes += p.bytes;

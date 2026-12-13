@@ -213,8 +213,8 @@ func (p *RemotePlayback) tickActivity(ctx context.Context) error {
 		if item.activity.After(item.entry.sentActivity) {
 			item.entry.sentActivity = item.activity
 		}
-		item.entry.uses--
 		p.mu.Unlock()
+		p.endUse(item.entry)
 	}
 	return result
 }

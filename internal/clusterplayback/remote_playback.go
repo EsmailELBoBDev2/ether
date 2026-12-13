@@ -45,6 +45,7 @@ type remotePreparation struct {
 	snapshot                     *core.PlaySession
 	done                         chan struct{}
 	preparing, retiring, retired bool
+	retirementProven             bool
 	pins                         int
 	uses                         int
 	activityVersion              uint64
@@ -117,11 +118,32 @@ func (p *RemotePlayback) PrepareSurfaceSource(c context.Context, v *core.User, k
 		return nil, nil, core.ErrUnauthorized
 	}
 	if prior, ok := p.SessionForSurface(string(caps.Protocol), v.ID, caps.ClientID, k, release, exact); ok {
-		if _, err := p.CurrentSource(c, prior.ID); err != nil {
-			return nil, p.lifetime(prior.ID), err
+		life, _ := p.lifetime(prior.ID).(remoteLifetime)
+		if _, err := p.CurrentSource(c, prior.ID); err == nil {
+			p.Touch(prior.ID)
+			return prior, life, nil
+		} else if life.e != nil {
+			// A failed status call alone leaves ownership uncertain.
+			if p.r.retiredSourceBoot(c, life.e.owner) == nil {
+				p.finishRetirement(life.e)
+			}
+			p.mu.Lock()
+			proven := life.e.retirementProven
+			p.mu.Unlock()
+			if !proven {
+				return nil, life, err
+			}
+			select {
+			case <-life.Done():
+			case <-c.Done():
+				return nil, life, c.Err()
+			}
+		} else {
+			return nil, nil, err
 		}
-		p.Touch(prior.ID)
-		return prior, p.lifetime(prior.ID), nil
+	}
+	if err := c.Err(); err != nil {
+		return nil, nil, err
 	}
 	owner, err := p.o.SelectSource(c)
 	if err != nil {
@@ -396,39 +418,39 @@ func (p *RemotePlayback) UnpinSourceRevision(id string) {
 }
 func (p *RemotePlayback) tick(c context.Context) error {
 	p.mu.Lock()
-	list := make([]*remotePreparation, 0, len(p.entries))
-	var observe []*remotePreparation
+	type observation struct {
+		entry  *remotePreparation
+		retire bool
+	}
+	var list []observation
 	now := p.o.Now()
 	for _, e := range p.entries {
 		p.expireLocked(e, now)
-		if !e.retired && !e.retiring && !e.preparing {
-			observe = append(observe, e)
-		}
-		if e.retiring && !e.retired && !e.preparing && e.uses == 0 {
-			list = append(list, e)
+		if !e.retired && !e.retirementProven && !e.preparing {
+			list = append(list, observation{entry: e, retire: e.retiring && e.uses == 0})
 		}
 	}
 	p.mu.Unlock()
 	var result error
-	for _, e := range observe {
-		retired, err := p.r.PreparedSourceRetired(c, e.owner, e.operation)
-		if err != nil {
-			result = ErrPending
+	replaced := make(map[nodewire.Identity]bool)
+	for _, item := range list {
+		e := item.entry
+		gone, checked := replaced[e.owner]
+		if !checked {
+			gone = p.r.retiredSourceBoot(c, e.owner) == nil
+			replaced[e.owner] = gone
+		}
+		if gone {
+			p.finishRetirement(e)
 			continue
 		}
-		if retired {
-			p.finishRetirement(e)
-		}
-	}
-	if err := p.tickActivity(c); err != nil {
-		result = err
-	}
-	for _, e := range list {
-		// Stop/idle has already sealed this preparation and joined its local
-		// uses. An authenticated replacement proves the old source process
-		// and its callbacks are gone even when no RPC receipt can be fetched.
-		if p.r.retiredSourceBoot(c, e.owner) == nil {
-			p.finishRetirement(e)
+		if !item.retire {
+			retired, err := p.r.PreparedSourceRetired(c, e.owner, e.operation)
+			if err != nil {
+				result = ErrPending
+			} else if retired {
+				p.finishRetirement(e)
+			}
 			continue
 		}
 		retired, err := p.r.RetirePreparedSource(c, e.owner, e.operation)
@@ -437,6 +459,9 @@ func (p *RemotePlayback) tick(c context.Context) error {
 			continue
 		}
 		p.finishRetirement(e)
+	}
+	if err := p.tickActivity(c); err != nil {
+		result = err
 	}
 	return result
 }
@@ -518,13 +543,20 @@ func (p *RemotePlayback) expireLocked(e *remotePreparation, now time.Time) {
 func (p *RemotePlayback) endUse(e *remotePreparation) {
 	p.mu.Lock()
 	e.uses--
+	p.settleRetirementLocked(e)
 	p.mu.Unlock()
 }
 
 func (p *RemotePlayback) finishRetirement(e *remotePreparation) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !e.retired {
+	e.retiring = true
+	e.retirementProven = true
+	p.settleRetirementLocked(e)
+}
+
+func (p *RemotePlayback) settleRetirementLocked(e *remotePreparation) {
+	if e.retirementProven && !e.retired && e.uses == 0 && !e.preparing {
 		e.retired = true
 		close(e.done)
 	}

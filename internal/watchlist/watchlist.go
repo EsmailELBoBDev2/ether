@@ -507,11 +507,7 @@ func (s *Service) Remove(ctx context.Context, userID int64, key core.RatingKey) 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE user_id=? AND item_key=?`, userID, key); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_warm_intents WHERE user_id=? AND item_key=?`, userID, key); err != nil {
-		return err
-	}
-	// The show's handled episodes go with it (see forgetEpisodes).
-	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_episodes WHERE user_id=? AND item_key=?`, userID, key); err != nil {
+	if err := forgetItemChecks(ctx, tx, userID, key); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -635,7 +631,7 @@ func (s *Service) replace(ctx context.Context, u *core.User, source string, ts [
 		if _, err = tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE user_id=? AND source=? AND item_key=?`, u.ID, source, k); err != nil {
 			return err
 		}
-		if err = forgetEpisodes(ctx, tx, u.ID, k); err != nil {
+		if err = forgetItemChecks(ctx, tx, u.ID, k); err != nil {
 			return err
 		}
 	}
@@ -946,12 +942,23 @@ func (s *Service) checkTitle(ctx context.Context, cfg Settings, userID int64, po
 		return nil
 	}
 	if errors.Is(e, core.ErrNotAvailable) || res == nil {
-		result, err := s.db.ExecContext(ctx, `UPDATE watchlist_items SET checked=?,available=0,notified=0,warmed=0 WHERE user_id=? AND item_key=?`, now, userID, t.Key)
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		result, err := tx.ExecContext(ctx, `UPDATE watchlist_items SET checked=?,available=0,notified=0,warmed=0 WHERE user_id=? AND item_key=?`, now, userID, t.Key)
 		if err != nil {
 			return err
 		}
 		n, err := result.RowsAffected()
 		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_title_alerts WHERE user_id=? AND item_key=?`, userID, t.Key); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
 			return err
 		}
 		if n > 0 && wasAvailable && s.o.OnUnavailable != nil {
@@ -976,23 +983,23 @@ func (s *Service) checkTitle(ctx context.Context, cfg Settings, userID int64, po
 			return err
 		}
 	}
+	var notified, warmed int
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(notified),MAX(warmed) FROM watchlist_items WHERE user_id=? AND item_key=?`, userID, t.Key).Scan(&notified, &warmed); err != nil {
+		return err
+	}
+	alert := titleAlert(userID, t, now)
+	recorded := false
+	if notified == 0 {
+		recorded, err = s.recordAlert(ctx, tx, cfg, alert)
+		if err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	if !wasAvailable && s.o.OnAvailable != nil {
 		s.o.OnAvailable(ctx, userID, t.Key)
-	}
-	var notified, warmed int
-	if err := s.db.QueryRowContext(ctx, `SELECT MAX(notified),MAX(warmed) FROM watchlist_items WHERE user_id=? AND item_key=?`, userID, t.Key).Scan(&notified, &warmed); err != nil {
-		return err
-	}
-	if cfg.Notify && notified == 0 && s.o.Notifier != nil {
-		if e := s.o.Notifier.TitleAvailable(ctx, t.Title); e == nil {
-			_, err := s.db.ExecContext(ctx, `UPDATE watchlist_items SET notified=1 WHERE user_id=? AND item_key=?`, userID, t.Key)
-			if err != nil {
-				return err
-			}
-		}
 	}
 	if !s.o.ManagedWarming && cfg.Prewarm && warmed == 0 && s.o.Engine != nil {
 		if s.prewarm(ctx, res) == nil {
@@ -1001,6 +1008,9 @@ func (s *Service) checkTitle(ctx context.Context, cfg Settings, userID int64, po
 				return err
 			}
 		}
+	}
+	if recorded {
+		return s.sendAlert(ctx, alert)
 	}
 	return nil
 }

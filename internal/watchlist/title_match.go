@@ -31,6 +31,16 @@ func RekeyTitle(ctx context.Context, tx *sql.Tx, old, next *core.Title, ranges [
 	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_items WHERE item_key=?`, int64(old.Key)); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO watchlist_title_alerts(user_id,item_key,generation,label,at)
+		SELECT a.user_id,?,a.generation,?,a.at FROM watchlist_title_alerts a WHERE a.item_key=?
+		AND EXISTS(SELECT 1 FROM watchlist_items i WHERE i.user_id=a.user_id AND i.item_key=? AND i.available>0)
+		AND NOT EXISTS(SELECT 1 FROM watchlist_items i WHERE i.user_id=a.user_id AND i.item_key=? AND i.notified>0)
+		ON CONFLICT DO NOTHING`, next.Key, next.Title, old.Key, next.Key, next.Key); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_title_alerts WHERE item_key=?`, old.Key); err != nil {
+		return err
+	}
 	if old.Type == core.TypeShow {
 		if _, err := tx.ExecContext(ctx, `UPDATE watchlist_episodes SET item_key=?
 			WHERE item_key=? AND episode_key=0 AND NOT EXISTS (

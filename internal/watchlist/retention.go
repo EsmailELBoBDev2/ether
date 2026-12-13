@@ -27,13 +27,12 @@ type onceForgetter interface {
 	ForgetTitleAvailableOnce(ctx context.Context, keys []string) (int64, error)
 }
 
-// forgetEpisodes drops a viewer's handled episodes of a show once no
-// watchlist source holds the show. They are read only for a show on the
-// watchlist that is already available, and a re-added show starts
-// unavailable and records its baseline episodes without alerts, so nothing
-// recorded before the removal is needed again.
-func forgetEpisodes(ctx context.Context, tx *sql.Tx, userID int64, key core.RatingKey) error {
+// forgetItemChecks clears availability state once the last source is removed.
+func forgetItemChecks(ctx context.Context, tx *sql.Tx, userID int64, key core.RatingKey) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_warm_intents WHERE user_id=? AND item_key=? AND NOT EXISTS(SELECT 1 FROM watchlist_items WHERE user_id=? AND item_key=?)`, userID, key, userID, key); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_title_alerts WHERE user_id=? AND item_key=? AND NOT EXISTS(SELECT 1 FROM watchlist_items WHERE user_id=? AND item_key=?)`, userID, key, userID, key); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `DELETE FROM watchlist_episodes WHERE user_id=? AND item_key=? AND NOT EXISTS(SELECT 1 FROM watchlist_items WHERE user_id=? AND item_key=?)`, userID, key, userID, key)

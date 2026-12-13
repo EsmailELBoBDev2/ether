@@ -245,7 +245,7 @@ func Open(dir string, opts ...Options) (*Cache, error) {
 		}
 		ns, err := c.openNamespaceLocked(e.Name(), Quota{})
 		if err != nil {
-			if o.Unified {
+			if o.Unified || errors.Is(err, errIndexLoad) {
 				return nil, err
 			}
 			c.logger.Warn("blobcache: skipping unreadable namespace", "library", e.Name(), "err", err)
@@ -348,6 +348,9 @@ func (c *Cache) Namespace(libraryKey string, quota Quota) *Namespace {
 		if err != nil {
 			c.logger.Warn("blobcache: create namespace failed", "library", key, "err", err)
 			ns = newEmptyNamespace(c, key, quota)
+			if !c.options.Shared {
+				ns.unavailable = err
+			}
 		}
 		if trimmed != "" {
 			ns.libraryKey = trimmed
@@ -810,7 +813,8 @@ type Namespace struct {
 	lastSaved           time.Time
 	tempSeq             atomic.Uint64
 
-	saveMu sync.Mutex
+	unavailable error // local namespace could not be opened
+	saveMu      sync.Mutex
 }
 
 func newEmptyNamespace(c *Cache, key string, quota Quota) *Namespace {
@@ -847,8 +851,10 @@ func (c *Cache) openNamespaceLocked(key string, quota Quota) (*Namespace, error)
 		return nil, err
 	}
 	if !c.options.Shared {
+		if err := ns.loadIndex(); err != nil {
+			return nil, fmt.Errorf("%w: %s: %w", errIndexLoad, ns.indexPath(), err)
+		}
 		ns.cleanStaleTempFiles()
-		ns.loadIndex()
 	} else if err := ns.refreshIndex(); err != nil {
 		return nil, err
 	}
@@ -887,17 +893,36 @@ func (n *Namespace) blobPath(hash string) string {
 	return filepath.Join(n.dir, hash[:2], hash)
 }
 
-func (n *Namespace) loadIndex() {
-	raw, err := os.ReadFile(n.indexPath())
-	if err != nil {
-		return
-	}
+var errIndexLoad = errors.New("could not load cache index")
+
+func decodeIndex(r io.Reader) (indexDoc, error) {
 	var doc indexDoc
-	if err := json.Unmarshal(raw, &doc); err != nil || !doc.supportedVersion() {
-		return
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return doc, err
 	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return doc, err
+	}
+	if !doc.supportedVersion() {
+		return doc, fmt.Errorf("unrecognized media cache index version %d", doc.Version)
+	}
+	return doc, nil
+}
+
+func (n *Namespace) loadIndex() error {
+	f, err := n.openMetadata(filepath.Base(n.indexPath()))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	doc, err := decodeIndex(f)
+	if err != nil {
+		return err
+	}
 	for h, e := range doc.Blobs {
 		if digest, err := ParseRef("blob:" + h); e == nil || err != nil || digest != h || e.Size < 0 {
 			delete(doc.Blobs, h)
@@ -915,6 +940,7 @@ func (n *Namespace) loadIndex() {
 	n.blobs = doc.Blobs
 	n.keys = doc.Keys
 	n.rewriteIndex = doc.Version != compatibleIndexVersion
+	return nil
 }
 
 func (n *Namespace) flushIndex() {
@@ -922,22 +948,21 @@ func (n *Namespace) flushIndex() {
 		n.cache.logger.Error("save blob index", "err", err)
 	}
 }
-func (n *Namespace) saveIndex() (err error) {
-	if n.cache.options.Disabled {
-		return nil
-	}
+func (n *Namespace) saveIndex() error {
 	n.saveMu.Lock()
 	defer n.saveMu.Unlock()
-	defer func() {
-		if err != nil {
-			n.mu.Lock()
-			n.dirty = true
-			n.mu.Unlock()
-		}
-	}()
 	n.mu.Lock()
-	if !n.dirty && !n.rewriteIndex {
-		n.mu.Unlock()
+	defer n.mu.Unlock()
+	return n.saveIndexLocked()
+}
+
+// saveIndexLocked requires saveMu and mu, acquired in that order. Publication
+// keeps both until the index commits or the tentative entry is rolled back.
+func (n *Namespace) saveIndexLocked() error {
+	if n.unavailable != nil {
+		return n.unavailable
+	}
+	if n.cache.options.Disabled || !n.dirty && !n.rewriteIndex {
 		return nil
 	}
 	// Older readers need version 1 and per-blob keys to delete aliases.
@@ -966,10 +991,6 @@ func (n *Namespace) saveIndex() (err error) {
 			entry.Keys = append(entry.Keys, k)
 		}
 	}
-	n.dirty = false
-	n.rewriteIndex = false
-	n.lastSaved = n.cache.now()
-	n.mu.Unlock()
 
 	raw, err := json.Marshal(doc)
 	if err != nil {
@@ -978,7 +999,13 @@ func (n *Namespace) saveIndex() (err error) {
 	if err := os.MkdirAll(n.dir, 0o755); err != nil {
 		return err
 	}
-	return atomicfile.Write(n.indexPath(), raw, 0644)
+	if err := atomicfile.Write(n.indexPath(), raw, 0644); err != nil {
+		return err
+	}
+	n.dirty = false
+	n.rewriteIndex = false
+	n.lastSaved = n.cache.now()
+	return nil
 }
 
 // SetQuota updates the manifest declaration, preserving the owner's override,
@@ -1124,6 +1151,9 @@ func (n *Namespace) PutVerified(ctx context.Context, key string, r io.Reader, si
 }
 
 func (n *Namespace) put(ctx context.Context, key string, r io.Reader, size int64, expectedSHA256, mimeType string, verify func(Stat) error) (Ref, error) {
+	if n.unavailable != nil {
+		return "", n.unavailable
+	}
 	if n.cache.options.Unified {
 		return n.putUnified(ctx, key, r, size, expectedSHA256, mimeType, false, verify)
 	}
@@ -1233,10 +1263,14 @@ func (n *Namespace) put(ctx context.Context, key string, r io.Reader, size int64
 	}
 	nowNs := n.cache.now().UnixNano()
 	n.mu.Lock()
-	if err := n.publishBlobLocked(tmpPath, digest, written); err != nil {
+	reused, err := n.publishBlobLocked(ctx, tmpPath, digest, written)
+	if err != nil {
 		n.mu.Unlock()
 		removeTmp()
 		return "", fmt.Errorf("blobcache: publish blob: %w", err)
+	}
+	if reused {
+		_ = os.Remove(tmpPath)
 	}
 	e, exists := n.blobs[digest]
 	if !exists {
@@ -1285,24 +1319,27 @@ func matchesBlobFile(info os.FileInfo, size int64) bool {
 }
 
 // publishBlobLocked requires the namespace lock and, for shared caches, the
-// pool lock. Keep valid content in place and refuse to replace a reader's file.
-func (n *Namespace) publishBlobLocked(staged, hash string, size int64) error {
+// pool lock. An idle target can be repaired directly from the verified stage.
+// With active readers, reuse only if the current file verifies.
+func (n *Namespace) publishBlobLocked(ctx context.Context, staged, hash string, size int64) (reused bool, err error) {
 	path := n.blobPath(hash)
-	info, err := os.Stat(path)
-	if err == nil && matchesBlobFile(info, size) && n.blobs[hash] != nil {
-		return os.Remove(staged)
-	}
 	if n.isOpenLocked(hash) {
-		return ErrFileInUse
+		valid, err := verifiedBlobTarget(ctx, path, size, hash)
+		if err != nil {
+			return false, err
+		}
+		if !valid {
+			return false, ErrFileInUse
+		}
+		return true, nil
 	}
-	// A rename can replace other non-regular files, but cannot replace a
-	// directory with a file. Only remove an empty directory at the blob path.
-	if err == nil && info.IsDir() {
+	// Only an empty directory can be removed at the blob path.
+	if info, err := os.Lstat(path); err == nil && info.IsDir() {
 		if err := os.Remove(path); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return os.Rename(staged, path)
+	return false, os.Rename(staged, path)
 }
 
 // SingleFlightPut returns an existing cached blob for key if present, or runs
@@ -1339,10 +1376,11 @@ func (n *Namespace) SingleFlightPut(ctx context.Context, key string, fn func(ctx
 				if r := recover(); r != nil {
 					ref = ""
 					err = fmt.Errorf("blobcache: singleflight panic: %v", r)
+					fl.abandoned = true
 				}
 				fl.ref = ref
 				fl.err = err
-				fl.abandoned = err != nil && ctx.Err() != nil
+				fl.abandoned = fl.abandoned || err != nil && ctx.Err() != nil
 				n.mu.Lock()
 				if n.flights[key] == fl {
 					delete(n.flights, key)

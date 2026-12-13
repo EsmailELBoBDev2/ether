@@ -156,6 +156,28 @@ func (n *Namespace) importFile(ctx context.Context, root *os.Root, path, h strin
 	return root.Remove(path)
 }
 
+func verifiedBlobTarget(ctx context.Context, path string, size int64, digest string) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil || !matchesBlobFile(info, size) {
+		return false, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	err = verifyLegacyBytes(ctx, f, size, digest)
+	if errors.Is(err, errBlobVerification) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+var errBlobVerification = errors.New("file verification failed")
+
 func verifyLegacyBytes(ctx context.Context, r io.Reader, size int64, digest string) error {
 	hash := sha256.New()
 	count, err := io.Copy(hash, &ctxReader{ctx, r})
@@ -163,7 +185,7 @@ func verifyLegacyBytes(ctx context.Context, r io.Reader, size int64, digest stri
 		return err
 	}
 	if count != size || hex.EncodeToString(hash.Sum(nil)) != digest {
-		return errors.New("file verification failed")
+		return errBlobVerification
 	}
 	return nil
 }

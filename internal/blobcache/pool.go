@@ -200,15 +200,9 @@ func (n *Namespace) reloadIndex(keepDirty bool) error {
 		}
 		// Read the same generation whose identity we cache, even if the
 		// pathname is replaced while the read is in progress.
-		b, err := io.ReadAll(f)
+		d, err = decodeIndex(f)
 		if err != nil {
 			return err
-		}
-		if err = json.Unmarshal(b, &d); err != nil {
-			return err
-		}
-		if !d.supportedVersion() {
-			return fmt.Errorf("unrecognized media cache index version %d", d.Version)
 		}
 	}
 	var used int64
@@ -242,13 +236,6 @@ func (n *Namespace) recoverPublication() error {
 	}
 	h, err := ParseRef(string(data))
 	if err != nil {
-		return err
-	}
-	// The failed writer may still have an uncommitted in-memory entry.
-	n.mu.Lock()
-	n.indexInfo = nil
-	n.mu.Unlock()
-	if err := n.refreshIndex(); err != nil {
 		return err
 	}
 	n.mu.Lock()

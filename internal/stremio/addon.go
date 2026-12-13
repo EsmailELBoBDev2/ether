@@ -11,6 +11,7 @@
 package stremio
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -78,7 +79,9 @@ func (a Addon) get(ctx context.Context, route string, limit int64, out any) erro
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(body, out); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(out); err != nil || !json.Valid(body) {
 		return errors.New("stremio: the add-on answered with invalid JSON")
 	}
 	return nil
@@ -162,7 +165,7 @@ type MetaPreview struct {
 	ReleaseInfo string   `json:"releaseInfo,omitempty"`
 	Released    string   `json:"released,omitempty"`
 	Runtime     string   `json:"runtime,omitempty"`
-	IMDBRating  string   `json:"imdbRating,omitempty"`
+	IMDBRating  any      `json:"imdbRating,omitempty"`
 	IMDbID      string   `json:"imdb_id,omitempty"`
 	IMDbIDAlt   string   `json:"imdbId,omitempty"`
 	TMDBID      any      `json:"tmdb_id,omitempty"`
@@ -342,113 +345,4 @@ func (a Addon) Subtitles(ctx context.Context, typ, id string, extra map[string]s
 		return nil, err
 	}
 	return ans.Subtitles, nil
-}
-
-// ParseCatalogRef reads an external identity from a catalog id: "tt…" or
-// "imdb:tt…" → IMDb; "tmdb:550", "tmdb:movie:550" → TMDB; "tvdb:N" → TVDB.
-// Series ids may carry ":season:episode"; the show id leads.
-func ParseCatalogRef(id string) (imdb string, tmdb, tvdb int64) {
-	id = strings.TrimSpace(id)
-	if v := IMDbID(strings.SplitN(id, ":", 2)[0]); v != "" {
-		return v, 0, 0
-	}
-	lower := strings.ToLower(id)
-	if rest, ok := strings.CutPrefix(lower, "imdb:"); ok {
-		return IMDbID(strings.SplitN(rest, ":", 2)[0]), 0, 0
-	}
-	num := func(rest string) int64 {
-		for _, p := range strings.Split(rest, ":") {
-			if n, err := strconv.ParseInt(p, 10, 64); err == nil && n > 0 {
-				return n
-			}
-			if p != "movie" && p != "series" && p != "tv" && p != "show" {
-				return 0
-			}
-		}
-		return 0
-	}
-	if rest, ok := strings.CutPrefix(lower, "tmdb:"); ok {
-		return "", num(rest), 0
-	}
-	if rest, ok := strings.CutPrefix(lower, "tmdb-"); ok {
-		return "", num(rest), 0
-	}
-	if rest, ok := strings.CutPrefix(lower, "tvdb:"); ok {
-		return "", 0, num(rest)
-	}
-	if rest, ok := strings.CutPrefix(lower, "tvdb-"); ok {
-		return "", 0, num(rest)
-	}
-	return "", 0, 0
-}
-
-func parseMetaNumericID(v any, prefix string) int64 {
-	switch val := v.(type) {
-	case float64:
-		if val > 0 {
-			return int64(val)
-		}
-	case int64:
-		if val > 0 {
-			return val
-		}
-	case int:
-		if val > 0 {
-			return int64(val)
-		}
-	case json.Number:
-		if n, err := val.Int64(); err == nil && n > 0 {
-			return n
-		}
-	case string:
-		s := strings.TrimSpace(val)
-		if prefix != "" {
-			lower := strings.ToLower(s)
-			if rest, ok := strings.CutPrefix(lower, prefix+":"); ok {
-				s = rest
-			} else if rest, ok := strings.CutPrefix(lower, prefix+"-"); ok {
-				s = rest
-			}
-		}
-		if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
-			return n
-		}
-	}
-	return 0
-}
-
-// Ref reads a catalog entry's identity from its id and explicit provider ID fields.
-func (m MetaPreview) Ref() (imdb string, tmdb, tvdb int64) {
-	imdb, tmdb, tvdb = ParseCatalogRef(m.ID)
-	if imdb == "" {
-		imdb = IMDbID(m.IMDbID)
-		if imdb == "" {
-			imdb = IMDbID(m.IMDbIDAlt)
-		}
-		if imdb == "" {
-			imdb = IMDbID(m.AIOIMDbID)
-		}
-	}
-	if tmdb == 0 {
-		tmdb = parseMetaNumericID(m.TMDBID, "tmdb")
-		if tmdb == 0 {
-			tmdb = parseMetaNumericID(m.TMDBIDAlt, "tmdb")
-		}
-		if tmdb == 0 {
-			tmdb = parseMetaNumericID(m.MovieDBID, "tmdb")
-		}
-		if tmdb == 0 {
-			tmdb = parseMetaNumericID(m.AIOTMDBID, "tmdb")
-		}
-	}
-	if tvdb == 0 {
-		tvdb = parseMetaNumericID(m.TVDBID, "tvdb")
-		if tvdb == 0 {
-			tvdb = parseMetaNumericID(m.TVDBIDAlt, "tvdb")
-		}
-		if tvdb == 0 {
-			tvdb = parseMetaNumericID(m.AIOTVDBID, "tvdb")
-		}
-	}
-	return imdb, tmdb, tvdb
 }

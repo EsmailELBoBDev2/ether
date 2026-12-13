@@ -441,10 +441,10 @@ func catalogRef(m stremio.MetaPreview, catType string, metadata bool, pluginID s
 	if catalogItemType(m.Type, catType) == stremio.TypeSeries {
 		ref.Type = "show"
 	}
-	ref.IMDB, ref.TMDB, ref.TVDB = m.Ref()
-	if metadata && m.ID != "" {
+	ref.IMDB, ref.TMDB, ref.TVDB = id.IMDb, id.TMDB, id.TVDB
+	if metadata && id.ID != "" {
 		ref.MetadataProvider = extend.PluginID(pluginID, "metadata")
-		ref.ProviderID = m.ID
+		ref.ProviderID = id.ID
 	}
 	return ref, ref.MetadataProvider != "" || ref.IMDB != "" || ref.TMDB > 0 || ref.TVDB > 0
 }

@@ -42,6 +42,10 @@ func (s ResumeSpec) valid() bool {
 		s.Compatibility != "" && len(s.Compatibility) <= 128 && plainResumeText(s.Compatibility)
 }
 
+func (s ResumeSpec) acceptsSize(size int64) bool {
+	return size > 0 && size <= s.MaxStateBytes
+}
+
 func plainResumeText(value string) bool {
 	return strings.IndexFunc(value, func(r rune) bool { return !unicode.IsPrint(r) }) < 0
 }
@@ -61,6 +65,10 @@ type resumeBlob struct {
 	ImageSize int64 `json:"imageSize,omitempty"`
 	Width     int   `json:"width,omitempty"`
 	Height    int   `json:"height,omitempty"`
+}
+
+func (b *resumeBlob) compatibleWith(spec ResumeSpec) bool {
+	return b.Format == spec.Format && b.Compatibility == spec.Compatibility && spec.acceptsSize(b.Size)
 }
 
 type resumeRecord struct {
@@ -200,7 +208,7 @@ func (s resumeScope) state(w http.ResponseWriter, r *http.Request, library strin
 		w.WriteHeader(http.StatusPreconditionFailed)
 		return
 	}
-	if active.Format != spec.Format || active.Compatibility != spec.Compatibility || active.Size > spec.MaxStateBytes {
+	if !active.compatibleWith(spec) {
 		s.lock.Unlock()
 		w.WriteHeader(http.StatusConflict)
 		return
@@ -261,7 +269,7 @@ func (s resumeScope) stage(w http.ResponseWriter, r *http.Request, item, library
 	}
 	defer state.Close()
 	staged.Size = stateHeader.Size
-	if staged.Size <= 0 || staged.Size > spec.MaxStateBytes {
+	if !spec.acceptsSize(staged.Size) {
 		w.WriteHeader(http.StatusRequestEntityTooLarge)
 		return
 	}
@@ -380,7 +388,7 @@ func (s resumeScope) commit(w http.ResponseWriter, r *http.Request, library stri
 		http.NotFound(w, r)
 		return
 	}
-	if record.Staged.Format != spec.Format || record.Staged.Compatibility != spec.Compatibility {
+	if !record.Staged.compatibleWith(spec) {
 		w.WriteHeader(http.StatusConflict)
 		return
 	}

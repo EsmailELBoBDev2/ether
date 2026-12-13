@@ -27,7 +27,8 @@ type parsedName struct {
 	AnimeStyle   bool
 	// FileYear is the year of the file's stored change time (0 when
 	// unknown). A candidate first released later cannot be this file.
-	FileYear int
+	FileYear            int
+	InvalidEpisodeRange bool
 }
 
 var (
@@ -212,6 +213,8 @@ func isPlausibleAbsoluteNumber(n int, animeStyle bool, folderSeason int, hasPare
 	return n > 100 && !hasParenYear
 }
 
+const invalidEpisodeRangeSeason = -2
+
 // parseEpisodeMarker extracts S/E, multi-episode ranges, 1x02 and
 // date forms from a spaced stem. It returns the text before the match
 // (the show title candidate) too.
@@ -239,7 +242,7 @@ func parseEpisodeMarker(stem string, folderSeason int) (season int, episodes []i
 			if part[1] == "-" {
 				if previous <= 0 || n < previous || n-previous >= maxRangeEpisodes ||
 					(loc[1] < len(stem) && stem[loc[1]] >= '0' && stem[loc[1]] <= '9') {
-					return -1, nil, "", stem[:loc[0]], true
+					return invalidEpisodeRangeSeason, nil, "", stem[:loc[0]], true
 				}
 				for ep := previous + 1; ep < n; ep++ {
 					episodes = append(episodes, ep)
@@ -368,6 +371,10 @@ func parseStem(stem, folderTitle string, folderYear, folderSeason int) parsedNam
 	p.Season = season
 	p.Episodes = episodes
 	p.AirDate = airDate
+	if season == invalidEpisodeRangeSeason {
+		p.InvalidEpisodeRange = true
+		p.Season, p.Absolute, p.AirDate = -1, nil, ""
+	}
 	if p.Season < 0 && folderSeason >= 0 {
 		p.Season = folderSeason
 	}

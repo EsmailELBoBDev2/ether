@@ -3042,6 +3042,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	const maxFailoverMorePasses = 8
 	const maxHLSSwapAttempts = 3
 	var newInfo core.MediaInfo
+	var hasHLS bool
 	var releaseClaim func()
 	var usenetLimitErr error
 	defer func() {
@@ -3296,12 +3297,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			continue
 		}
 
-		// An HLS session restarts ffmpeg on fresh headers; anything else that
-		// swaps to a different-size file must be remuxed. Mark that in the same
-		// critical section as the swap, so no request sees the new release
-		// without the remux requirement.
-		hls, hasHLS := m.deps.HLSLookup(s.id)
-		hasHLS = hasHLS && hls != nil
+		// An HLS session restarts ffmpeg on fresh headers.
+		hls, foundHLS := m.deps.HLSLookup(s.id)
+		hasHLS = foundHLS && hls != nil
 		if hasHLS {
 			remuxSwitch = false
 		}
@@ -3462,6 +3460,11 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		m.dropGeneration(g)
 		m.unpinLive(g.releaseID())
 		return nil, fmt.Errorf("playback: session %s ended: %w", s.id, core.ErrNotFound)
+	}
+	// Publish the new generation and its restart requirement together. Readers
+	// using the original URL must never see incompatible replacement bytes.
+	if !hasHLS && (s.decision == core.DecisionDirectPlay || fo.strictDirect) && !s.directRangeLayoutMatchesLocked(g) {
+		remuxSwitch = true
 	}
 	g.historyReason, g.historyFailover = "Switched from "+releaseLabel(cur.res.Release)+": "+fo.reason, true
 	s.cur = g

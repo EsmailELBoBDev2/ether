@@ -404,18 +404,16 @@ func (m *Manager) serveRange(w http.ResponseWriter, r *http.Request, sessionID s
 	}
 }
 
-// spliceOffset maps media time at in g to the packet-aligned offset in ng
-// where an open response continues. A client parsing one packet size cannot
-// continue into another, so a TS/BDAV mismatch ends the response instead.
+// spliceOffset maps media time to a packet boundary in a compatible transport
+// stream. Other containers can retry a range but cannot splice mid-response.
 func spliceOffset(s *session, g, ng *generation, at time.Duration) (int64, bool) {
-	if !spliceable(s.container, s.name) {
-		return 0, false
-	}
+	s.mu.Lock()
 	packet := tsPacketSize(s.container, s.name)
-	info := ng.infoSnapshot()
-	if tsPacketSize(info.Container, ng.src.Name()) != packet {
+	s.mu.Unlock()
+	if packet == 0 || ng.splicePacketSize() != packet {
 		return 0, false
 	}
+	info := ng.infoSnapshot()
 	return alignPacket(ng.timeMapSnapshot().OffsetAt(AlignTime(at, g.infoSnapshot().Duration, info.Duration)), packet), true
 }
 
@@ -523,11 +521,11 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 			return rerr
 		case errors.Is(rerr, errRetired):
 			// Another reader failed over while we were between chunks.
-			ng := s.current()
+			ng, compatible := s.directRangeGeneration()
 			if pinned != nil || ng == g || ng == nil {
 				return rerr
 			}
-			if !s.directRangeCompatible() {
+			if !compatible {
 				return errEndResponse
 			}
 			at = g.timeMapSnapshot().TimeAt(srcpos)
@@ -625,8 +623,11 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 				}
 				return err
 			}
-			if ng != g && (pinned != nil || !s.directRangeCompatible()) {
-				return errEndResponse
+			if ng != g {
+				current, compatible := s.directRangeGeneration()
+				if pinned != nil || !compatible || current != ng {
+					return errEndResponse
+				}
 			}
 			if vpos == vstart {
 				// Nothing of this range was written yet: map the whole range.
@@ -707,22 +708,24 @@ func (m *Manager) limitDirectRetryAfter(s *session, g *generation, at, delay tim
 	}()
 }
 
-// directRangeCompatible keeps the original HTTP representation immutable even
-// after SetDecision clears RequiresRemux for a newly started HLS session.
-func (s *session) directRangeCompatible() bool {
-	_, ok := s.directRangeGeneration()
-	return ok
-}
-
 func (s *session) directRangeGeneration() (*generation, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.cur, s.directRangeCompatibleLocked()
 }
 
+// directRangeCompatibleLocked keeps the original HTTP representation immutable
+// even after SetDecision clears RequiresRemux for a newly started HLS session.
 func (s *session) directRangeCompatibleLocked() bool {
 	return !s.closed && s.cur != nil && s.originalRevision == "" && !s.requiresRemux &&
-		(spliceable(s.container, s.name) || (s.virtualGen != nil && s.cur.releaseID() == s.virtualGen.releaseID() && s.cur.src.Size() == s.virtual.Size))
+		s.directRangeLayoutMatchesLocked(s.cur)
+}
+
+func (s *session) directRangeLayoutMatchesLocked(g *generation) bool {
+	if packet := tsPacketSize(s.container, s.name); packet != 0 {
+		return g == s.virtualGen || g.splicePacketSize() == packet
+	}
+	return s.virtualGen != nil && g.releaseID() == s.virtualGen.releaseID() && g.src.Size() == s.virtual.Size
 }
 
 type chunk struct {

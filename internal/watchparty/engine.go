@@ -290,6 +290,7 @@ func (e *Engine) Join(ctx context.Context, actor frontend.PartyActor, req fronte
 	if existing := memberOf(r, actor); existing != nil {
 		r.activity = e.now()
 		existing.connected = e.subs[actorKey(actor)] != nil || existing.connected
+		e.resumeIfReadyLocked(r)
 		view := e.viewLocked(r, existing)
 		e.mu.Unlock()
 		return view, nil
@@ -323,6 +324,7 @@ func (e *Engine) Join(ctx context.Context, actor frontend.PartyActor, req fronte
 	r.updated = e.now()
 	r.activity = r.updated
 	e.announceLocked(r, m, true)
+	e.resumeIfReadyLocked(r)
 	return e.viewLocked(r, m), nil
 }
 
@@ -536,6 +538,9 @@ func (e *Engine) Report(ctx context.Context, actor frontend.PartyActor, msg fron
 	if r == nil || m == nil {
 		return frontend.ErrPartyNotFound
 	}
+	if msg.Playlist != "" && !strings.EqualFold(msg.Playlist, r.selectedID()) {
+		return nil
+	}
 	r.activity = e.now()
 	if msg.Kind != "ping" {
 		m.connected = true
@@ -545,13 +550,16 @@ func (e *Engine) Report(ctx context.Context, actor frontend.PartyActor, msg fron
 		received := e.now()
 		sent := e.now()
 		e.emit(m, frontend.PartyEvent{Type: "pong", ClientSent: msg.ClientSent, Received: received, Sent: sent})
+		return nil
 	case "attach":
 		if r.item != 0 && e.opts.Streams != nil {
 			if err := e.opts.Streams(ctx, m.protocol, m.viewer, m.device, r.item); err != nil {
 				if errors.Is(err, core.ErrStreamLimit) {
 					m.blocked = true
 					e.emit(m, frontend.PartyEvent{Type: "error", ErrorCode: "stream_limit", ErrorMessage: "This profile is already using its available streams."})
-					e.snapshotsLocked(r)
+					if !e.resumeIfReadyLocked(r) {
+						e.snapshotsLocked(r)
+					}
 					return frontend.ErrPartyForbidden
 				}
 				return err
@@ -559,33 +567,28 @@ func (e *Engine) Report(ctx context.Context, actor frontend.PartyActor, msg fron
 		}
 		m.session = msg.SessionID
 		m.blocked = false
-		e.snapshotsLocked(r)
 	case "buffering":
 		m.buffering = true
 		m.ready = false
-		if r.play == "playing" {
+		if r.play == "playing" && m.participatesInWait() {
 			r.play = "waiting"
 			e.issueLocked(r, "pause", msg.Position)
 			e.stateLocked(r, "Buffer")
-		} else {
-			e.snapshotsLocked(r)
+			return nil
 		}
 	case "ready":
 		m.buffering = false
 		m.ready = true
 		m.session = cmp.Or(msg.SessionID, m.session)
-		if r.play == "waiting" && r.allReady() {
-			r.phase = "playing"
-			e.issueLocked(r, "play", r.anchor)
-		} else {
-			e.snapshotsLocked(r)
-		}
 	case "state":
 		if msg.SessionID != "" {
 			m.session = msg.SessionID
 		}
 		if msg.Ready != nil {
 			m.ready = *msg.Ready
+			if m.ready {
+				m.buffering = false
+			}
 		}
 		if m.host && r.play == "playing" && e.now().Sub(r.lastIssued) > 2*time.Second {
 			drift := msg.Position - r.positionAt(e.now())
@@ -594,24 +597,23 @@ func (e *Engine) Report(ctx context.Context, actor frontend.PartyActor, msg fron
 			}
 			if drift > driftSeek {
 				e.issueLocked(r, "seek", msg.Position)
+				return nil
 			}
 		}
 	case "lobby":
 		if msg.Lobby != nil {
 			m.lobby = *msg.Lobby
 		}
-		e.snapshotsLocked(r)
 	case "ignore":
 		if msg.Ignore != nil {
 			m.ignore = *msg.Ignore
 			r.generation++
-			e.snapshotsLocked(r)
-			if r.play == "waiting" && r.allReady() {
-				e.issueLocked(r, "play", r.anchor)
-			}
 		}
 	default:
 		return frontend.ErrPartyForbidden
+	}
+	if !e.resumeIfReadyLocked(r) {
+		e.snapshotsLocked(r)
 	}
 	return nil
 }
@@ -669,6 +671,7 @@ func (e *Engine) OpenSocket(_ context.Context, roomID, raw string) (frontend.Par
 	m.connected = true
 	r.activity = e.now()
 	e.catchupLocked(r, m)
+	e.resumeIfReadyLocked(r)
 	subID := e.subs[tk.key].id
 	key := tk.key
 	return frontend.PartySocket{Actor: frontend.PartyActor{Viewer: m.viewer, Device: m.device, Protocol: m.protocol, Capabilities: m.caps}, Events: ch, Close: func() { e.unbind(key, subID) }}, nil
@@ -687,6 +690,7 @@ func (e *Engine) Subscribe(actor frontend.PartyActor) (<-chan frontend.PartyEven
 	if r, m := e.roomOfLocked(actor); r != nil && m != nil {
 		m.connected = true
 		e.catchupLocked(r, m)
+		e.resumeIfReadyLocked(r)
 	}
 	subID := e.subs[key].id
 	return ch, func() { e.unbind(key, subID) }
@@ -716,7 +720,10 @@ func (e *Engine) unbind(key string, id int64) {
 				m.connected = false
 				r.activity = e.now()
 				m.ready = false
-				e.snapshotsLocked(r)
+				m.buffering = false
+				if !e.resumeIfReadyLocked(r) {
+					e.snapshotsLocked(r)
+				}
 			}
 		}
 	}
@@ -953,10 +960,22 @@ func (r *room) positionAt(now time.Time) time.Duration {
 	return r.anchor + delta
 }
 
+func (m *member) participatesInWait() bool {
+	return m.connected && !m.ignore && !m.blocked
+}
+
+func (e *Engine) resumeIfReadyLocked(r *room) bool {
+	if r.play != "waiting" || !r.allReady() {
+		return false
+	}
+	e.issueLocked(r, "play", r.anchor)
+	return true
+}
+
 func (r *room) allReady() bool {
 	saw := false
 	for _, m := range r.members {
-		if !m.connected || m.ignore || m.blocked {
+		if !m.participatesInWait() {
 			continue
 		}
 		saw = true
@@ -1255,6 +1274,7 @@ func (e *Engine) removeLocked(r *room, m *member, reason string) {
 			e.emit(o, frontend.PartyEvent{Type: "snapshot", View: e.viewLocked(r, o)})
 		}
 	}
+	e.resumeIfReadyLocked(r)
 }
 
 func (e *Engine) announceLocked(r *room, m *member, joined bool) {
@@ -1278,7 +1298,7 @@ func (e *Engine) catchupLocked(r *room, m *member) {
 	current := r.last != nil && r.last.SelectionRevision == r.revision && r.last.PlaylistItemID == r.selectedID()
 	if m.caps.GroupEvents {
 		e.emit(m, frontend.PartyEvent{Type: "group", View: e.viewLocked(r, m), GroupKind: "GroupJoined"})
-		if len(r.queue) > 0 {
+		if len(r.queue) > 0 || r.revision > 0 {
 			e.emit(m, frontend.PartyEvent{Type: "group", View: e.viewLocked(r, m), GroupKind: "PlayQueue", Reason: "NewPlaylist"})
 		}
 		if current && r.last.ExecuteAt.After(e.now()) {
@@ -1325,6 +1345,12 @@ func (e *Engine) sendSubLocked(actor frontend.PartyActor, ev frontend.PartyEvent
 		return
 	}
 	send(s.ch, ev)
+}
+
+func (e *Engine) deny(actor frontend.PartyActor, kind string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.sendSubLocked(actor, frontend.PartyEvent{Type: "group", GroupKind: kind})
 }
 
 func send(ch chan frontend.PartyEvent, ev frontend.PartyEvent) {

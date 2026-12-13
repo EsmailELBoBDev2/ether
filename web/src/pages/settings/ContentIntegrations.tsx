@@ -413,7 +413,9 @@ export function ContentIntegrationPanel({
       }
     >
       {source.service.description && (
-        <SettingsSection title={undefined} description={source.service.description} />
+        <SettingsSection title={undefined} description={source.service.description}>
+          {null}
+        </SettingsSection>
       )}
       {source.service.role === "catalog" && (
         <SettingsSection

@@ -229,10 +229,41 @@ func priorPacks(path string, visit func(packRef) error) error {
 	return walkPackIndex(tr, m.VaultPackCount, visit)
 }
 
+// Each backup has one path per pack, even when that path shares an inode with
+// another backup. The row counts referenced file bytes. It does not estimate
+// the space that deleting the backup would free.
+func (s *Snapshot) includeCompanionSize(dir string) error {
+	root := filepath.Join(dir, s.Name+".packs")
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() || !packName.MatchString(filepath.ToSlash(rel)) {
+			return nil
+		}
+		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		s.Size += info.Size()
+		return nil
+	})
+}
+
 // Each snapshot owns links to its packs. Pruning an older snapshot therefore
 // cannot strand a newer one. Live writer packs are append-only.
 func snapshotPacks(ctx context.Context, src, stage, dir string, shared bool, index io.Writer, space *stageSpace) (int, error) {
-	snaps, err := listDir(dir)
+	snaps, err := listArchives(dir)
 	if err != nil {
 		return 0, err
 	}

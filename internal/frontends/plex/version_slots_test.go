@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -35,6 +36,76 @@ func configuredVariantFixture(t *testing.T) (*variantFixture, *fakeVariantPlayba
 	plan := append([]core.ReleaseVariant(nil), testVariantLists()[fightClub.Key]...)
 	f.srv.setVariants(&configuredFakeVariants{fakeVariantResolver: src, plan: plan})
 	return f, p, src
+}
+
+type missingIssue1439Copy struct {
+	*fakeVariantPlayback
+	slot, missing, ready string
+	attempts             []string
+}
+
+func (p *missingIssue1439Copy) PrepareExactVariant(ctx context.Context, u *core.User, k core.RatingKey, caps core.ClientCaps, release string) (*core.PlaySession, error) {
+	p.attempts = append(p.attempts, release)
+	if release == p.missing {
+		return nil, core.ErrArticleMissing
+	}
+	offer := core.PlaybackVersionOfferDetails(ctx, release)
+	if release != p.slot || !offer.SameTier || offer.Release.ID != p.missing {
+		return nil, core.ErrVersionUnavailable
+	}
+	ps, err := p.fakeVariantPlayback.PrepareExactVariant(ctx, u, k, caps, p.ready)
+	if err == nil {
+		ps.Resolution.VersionSelector = p.slot
+	}
+	return ps, err
+}
+
+func TestPlexDecisionRetriesMissingCopyOnlyForQualitySlot(t *testing.T) {
+	const slot = core.VersionSelectorPrefix + "eyJrIjoidGllciIsImgiOjEwODB9"
+	const missing, ready = "missing-1080p", "ready-1080p"
+	for _, tc := range []struct {
+		name, selector string
+		wantAttempts   []string
+		wantCode       int
+		wantRelease    string
+	}{
+		{"client picks quality slot", slot, []string{missing, slot}, codeDirectPlayOK, ready},
+		{"pinned release", missing, []string{missing}, codeGeneralError, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pb := &missingIssue1439Copy{
+				fakeVariantPlayback: &fakeVariantPlayback{fakePlayback: newFakePlayback(sampleInfo), variantProtocol: core.ProtocolHTTP},
+				slot:                slot,
+				missing:             missing,
+				ready:               ready,
+			}
+			f := newVariantFixture(t, pb)
+			auto := testVariantLists()[fightClub.Key][0]
+			pick := mkVariant(missing, "1080p", "", false, 1080, "h264", "aac", false, 4000)
+			pick.ID = tc.selector
+			f.srv.setVariants(&configuredFakeVariants{fakeVariantResolver: f.resolver, plan: []core.ReleaseVariant{auto, pick}})
+
+			path := "/library/metadata/" + fightClub.Key.String()
+			headers := []string{"X-Plex-Product", "Plex Web", "Accept", "application/json"}
+			media := configuredResponseMedia(t, f.get(t, path, headers...), fightClub.Key)
+			if len(media) != 2 {
+				t.Fatalf("expected Auto and the issued version, got %+v", media)
+			}
+			rec := f.get(t, "/video/:/transcode/universal/decision?path="+path+
+				"&mediaIndex=1&mediaID="+fmt.Sprint(media[1].ID)+"&session=missing-article&directPlay=1&directStream=1&protocol=hls", headers...)
+			if rec.Code != http.StatusOK || decodeJSON(t, rec)["generalDecisionCode"] != float64(tc.wantCode) {
+				t.Fatalf("decision %d: %s", rec.Code, rec.Body.String())
+			}
+			if !slices.Equal(pb.attempts, tc.wantAttempts) {
+				t.Fatalf("opens %v, want %v", pb.attempts, tc.wantAttempts)
+			}
+			ik := playIdentityKey{userID: ownerUser.ID, clientID: "client-1", key: fightClub.Key}
+			got, ok := f.srv.playIDs.admittedPartRelease(ik, media[1].ID)
+			if got != tc.wantRelease || ok != (tc.wantRelease != "") {
+				t.Fatalf("admitted release (%q, %t), want %q", got, ok, tc.wantRelease)
+			}
+		})
+	}
 }
 
 type cachedAutoProbePlayback struct {

@@ -34,7 +34,8 @@ func (a Addon) Catalog(ctx context.Context, c Catalog, extra map[string]string, 
 }
 
 // ReadCatalog reports completion separately from transport errors. firstPage
-// limits previews to one call. Duplicate IDs keep their first place.
+// limits previews to one call and keeps their original row counts. Full
+// reads keep the first occurrence of each ID.
 func (a Addon) ReadCatalog(ctx context.Context, c Catalog, extra map[string]string, maxItems int, firstPage bool) (CatalogRead, error) {
 	if maxItems <= 0 || maxItems > MaxCatalogItems {
 		maxItems = MaxCatalogItems
@@ -77,7 +78,8 @@ func (a Addon) ReadCatalog(ctx context.Context, c Catalog, extra map[string]stri
 		}
 		before := len(result.Rows)
 		for _, m := range page {
-			if len(result.Rows) == maxItems && m.ID != "" && !seen[m.ID] {
+			keep := firstPage || m.ID != "" && !seen[m.ID]
+			if len(result.Rows) == maxItems && keep {
 				result.Stop = CatalogItemLimit
 				return result, nil
 			}
@@ -86,7 +88,7 @@ func (a Addon) ReadCatalog(ctx context.Context, c Catalog, extra map[string]stri
 				return result, errors.New("the add-on list offset is too large")
 			}
 			result.NextOffset++
-			if m.ID == "" || seen[m.ID] {
+			if !keep {
 				continue
 			}
 			seen[m.ID] = true

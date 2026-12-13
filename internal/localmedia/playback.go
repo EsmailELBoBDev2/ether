@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -79,42 +80,31 @@ func (s *multiFileSource) ReadAt(p []byte, off int64) (int, error) {
 	if off >= s.size {
 		return 0, io.EOF
 	}
-	// Binary search for the file holding off.
-	lo, hi := 0, len(s.ends)
-	for lo < hi {
-		mid := (lo + hi) / 2
-		if off < s.ends[mid] {
-			hi = mid
-		} else {
-			lo = mid + 1
+	idx := sort.Search(len(s.ends), func(i int) bool { return off < s.ends[i] })
+	var total int
+	for total < len(p) && idx < len(s.ends) {
+		end := s.ends[idx]
+		if off == end {
+			idx++
+			continue
+		}
+		var start int64
+		if idx > 0 {
+			start = s.ends[idx-1]
+		}
+		want := int(min(int64(len(p)-total), end-off))
+		n, err := s.files[idx].ReadAt(p[total:total+want], off-start)
+		total += n
+		off += int64(n)
+		if n != want || (err != nil && !errors.Is(err, io.EOF)) {
+			s.noteFail()
+			return total, fmt.Errorf("%w: local file read failed", core.ErrSourceUnavailable)
 		}
 	}
-	idx := lo
-	var start int64
-	if idx > 0 {
-		start = s.ends[idx-1]
+	if total < len(p) {
+		return total, io.EOF
 	}
-	n, err := s.files[idx].ReadAt(p, off-start)
-	if err != nil && !errors.Is(err, io.EOF) {
-		s.noteFail()
-		return n, fmt.Errorf("%w: local file read failed", core.ErrSourceUnavailable)
-	}
-	if int64(n) < int64(len(p)) && off+int64(n) < s.size {
-		// Spill into the next part.
-		m, rerr := s.ReadAt(p[n:], off+int64(n))
-		if rerr != nil && !errors.Is(rerr, io.EOF) {
-			return n + m, rerr
-		}
-		n += m
-		if int64(n) < int64(len(p)) {
-			return n, io.EOF
-		}
-		return n, nil
-	}
-	if off+int64(n) >= s.size && int64(n) < int64(len(p)) {
-		return n, io.EOF
-	}
-	return n, nil
+	return total, nil
 }
 
 func (s *multiFileSource) Size() int64       { return s.size }

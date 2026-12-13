@@ -248,7 +248,7 @@ func (l localPersonalAdapter) Item(ctx context.Context, viewer *core.User, key c
 		return experience.LocalPersonalItem{}, core.ErrNotFound
 	}
 	t := personalItemTitle(item)
-	playback, err := svc.PersonalRelease(vctx, item, file.Probe)
+	playback, err := svc.PersonalRelease(vctx, item, file)
 	if err != nil {
 		t.Runtime = 0
 		return experience.LocalPersonalItem{Title: t, Images: l.app.personalTitleImages(active, &t)}, nil

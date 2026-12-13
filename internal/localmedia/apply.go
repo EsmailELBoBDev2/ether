@@ -20,7 +20,7 @@ const fileCols = `id, root_id, relpath, disk_relpath, dir, size, mtime, key_volu
 	probe, match_state, match_source, confidence, match_kind, title_key, tmdb, imdb, tvdb, anidb,
 	season, edition, version_group, extra_type, extra_of, missing_since, strikes, manual, unreadable, probe_failed`
 
-func scanFile(row interface{ Scan(...any) error }) (File, error) {
+func scanFile(row interface{ Scan(...any) error }, extra ...any) (File, error) {
 	var f File
 	var probe sql.NullString
 	var kind, manual, unreadable, probeFailed int
@@ -28,10 +28,10 @@ func scanFile(row interface{ Scan(...any) error }) (File, error) {
 	var kv, ki uint64
 	// key_volume/key_index are stored as signed bit patterns of the uint64 key.
 	var kvs, kis int64
-	err := row.Scan(&f.ID, &f.RootID, &f.RelPath, &f.DiskRelPath, &f.Dir, &f.Size, &mt, &kvs, &kis, &kind,
+	err := row.Scan(append([]any{&f.ID, &f.RootID, &f.RelPath, &f.DiskRelPath, &f.Dir, &f.Size, &mt, &kvs, &kis, &kind,
 		&probe, &f.MatchState, &f.MatchSource, &f.Confidence, &f.MatchKind, &titleKey, &f.TMDB,
 		&f.IMDB, &f.TVDB, &f.AniDB, &f.Season, &f.Edition, &f.VersionGroup, &f.ExtraType, &f.ExtraOf,
-		&missing, &f.Strikes, &manual, &unreadable, &probeFailed)
+		&missing, &f.Strikes, &manual, &unreadable, &probeFailed}, extra...)...)
 	if err != nil {
 		return File{}, err
 	}

@@ -156,9 +156,18 @@ func (s *Service) failHook(fileID int64) func() {
 // release the way it does for a dead debrid link. .strm files are
 // refused here: they are links, resolved at prepare time only.
 func (s *Service) OpenSource(ctx context.Context, fileID int64, releaseID string) (core.MediaSource, error) {
+	return s.openSource(ctx, fileID, "", releaseID)
+}
+
+func (s *Service) openSource(ctx context.Context, fileID int64, guid, releaseID string) (core.MediaSource, error) {
 	full, root, f, err := s.libraryFilePath(ctx, fileID)
 	if err != nil {
 		return nil, err
+	}
+	if guid != "" || strings.HasPrefix(releaseID, "local:") {
+		if err := s.validateRelease(ctx, f, guid, releaseID); err != nil {
+			return nil, err
+		}
 	}
 	if f.Kind == KindStrm || f.Unreadable || f.MatchState == StateIgnored {
 		return nil, core.ErrNotAvailable
@@ -235,13 +244,13 @@ var _ core.LocalFileSource = (*singleFileSource)(nil)
 
 func (s *singleFileSource) LocalFile() *os.File { return s.file }
 
-// OpenSourceGUID opens the source named by a "local-file:<id>" GUID.
+// OpenSourceGUID opens a current local-file playback selection.
 func (s *Service) OpenSourceGUID(ctx context.Context, guid, releaseID string) (core.MediaSource, error) {
 	id, ok := ParseGUID(guid)
 	if !ok {
 		return nil, core.ErrNotAvailable
 	}
-	return s.OpenSource(ctx, id, releaseID)
+	return s.openSource(ctx, id, guid, releaseID)
 }
 
 // External subtitle formats Ether can serve as timed text. Image-

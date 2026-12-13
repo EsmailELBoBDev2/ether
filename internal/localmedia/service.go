@@ -62,6 +62,7 @@ type Service struct {
 	// recounts at the next apply.
 	countMu           sync.Mutex
 	appliedSinceCount map[int64]int64
+	rootLocks         sync.Map // root ID -> *sync.Mutex, shared by scans and path edits
 }
 
 func New(db *sql.DB, o Options) (*Service, error) {
@@ -329,10 +330,13 @@ func (s *Service) ListRoots(ctx context.Context, libraryID core.LibraryID) ([]Ro
 	return out, rows.Err()
 }
 
-// UpdateRootPath changes the folder a root points at. Files keep their
-// rows; the next scan reconciles them. Changing the folder clears the old
-// device identity and marks any prior scan interrupted so the next scan
-// establishes the new mount before confirming removals.
+func (s *Service) rootLock(id int64) *sync.Mutex {
+	lock, _ := s.rootLocks.LoadOrStore(id, &sync.Mutex{})
+	return lock.(*sync.Mutex)
+}
+
+// UpdateRootPath leaves the existing file rows for reconciliation, but hides
+// them until the scanner actually observes them under the new folder.
 func (s *Service) UpdateRootPath(ctx context.Context, id int64, rootPath string) error {
 	clean, err := validateFolderPath(rootPath)
 	if err != nil {
@@ -343,20 +347,60 @@ func (s *Service) UpdateRootPath(ctx context.Context, id int64, rootPath string)
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, `UPDATE local_roots
+	var libraryID core.LibraryID
+	err = tx.QueryRowContext(ctx, `UPDATE local_roots
 		SET path=?,
-			device_id=CASE WHEN path<>? THEN '' ELSE device_id END,
-			dir_times_unreliable=CASE WHEN path<>? THEN 0 ELSE dir_times_unreliable END,
-			scan_interrupted=CASE WHEN path<>? THEN 1 ELSE scan_interrupted END,
+			device_id='', dir_times_unreliable=0, scan_interrupted=1,
+            online=0, offline_reason='', binding_pending=1,
 			updated_at=?
-		WHERE id=?`, clean, clean, clean, clean, s.now().Unix(), id)
+		WHERE id=? AND path<>? RETURNING library_id`, clean, s.now().Unix(), id, clean).Scan(&libraryID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRowContext(ctx, `SELECT id FROM local_roots WHERE id=?`, id).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM local_node_roots WHERE root_id=? AND path<>?`, id, clean); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.notifyMembershipChanged(libraryID)
+	return nil
+}
+
+// prepareRootBinding runs only as part of a scan. It makes old rows and
+// fingerprints ineligible before the scanner can bring the new folder online.
+func (s *Service) prepareRootBinding(ctx context.Context, root Root) error {
+	var pending int
+	if err := s.db.QueryRowContext(ctx, `SELECT binding_pending FROM local_roots WHERE id=?`, root.ID).Scan(&pending); err != nil || pending == 0 {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := s.now().Unix()
+	res, err := tx.ExecContext(ctx, `UPDATE local_roots SET binding_pending=0,
+		last_scan_started=?, scan_interrupted=0 WHERE id=? AND path=? AND binding_pending=1`,
+		now, root.ID, root.Path)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE local_files SET missing_since=?, strikes=1
+		WHERE root_id=? AND missing_since=0`, now, root.ID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM local_dirs WHERE root_id=?`, root.ID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -435,7 +479,7 @@ func (s *Service) ApplyRootStatus(ctx context.Context, st RootStatus) error {
 	if !st.Online {
 		res, err = s.db.ExecContext(ctx, `UPDATE local_roots
 			SET online=0, offline_reason=?, scan_interrupted=1, updated_at=?
-			WHERE id=?`,
+			WHERE id=? AND binding_pending=0`,
 			st.Reason, now, id)
 	} else {
 		res, err = s.db.ExecContext(ctx, `UPDATE local_roots
@@ -444,14 +488,19 @@ func (s *Service) ApplyRootStatus(ctx context.Context, st RootStatus) error {
 				network=?,
 				dir_times_unreliable=CASE WHEN ?<>0 THEN 1 ELSE dir_times_unreliable END,
 				updated_at=?
-			WHERE id=?`,
+			WHERE id=? AND binding_pending=0`,
 			st.Device, st.Device, b2i(st.Network), b2i(st.DirTimesUnreliable), now, id)
 	}
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+		var exists int64
+		err := s.db.QueryRowContext(ctx, `SELECT id FROM local_roots WHERE id=?`, id).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
 	}
 	return nil
 }

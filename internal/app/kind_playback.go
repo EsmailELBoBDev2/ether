@@ -75,7 +75,7 @@ func (a *App) pluginKindVersions(ctx context.Context, viewer *core.Viewer, key c
 		if svc == nil {
 			return nil, core.ErrNotFound
 		}
-		playback, err := svc.PersonalRelease(ctx, item, file.Probe)
+		playback, err := svc.PersonalRelease(ctx, item, file)
 		if err != nil {
 			return nil, core.ErrNotAvailable
 		}
@@ -142,7 +142,7 @@ func (a *App) kindSourceFunc() func(context.Context, *core.Viewer, core.RatingKe
 			if svc == nil {
 				return nil, core.ErrNotFound
 			}
-			playback, err := svc.PersonalRelease(ctx, item, file.Probe)
+			playback, err := svc.PersonalRelease(ctx, item, file)
 			if err != nil {
 				return nil, core.ErrNotAvailable
 			}
@@ -177,7 +177,7 @@ func (a *App) kindSourceFunc() func(context.Context, *core.Viewer, core.RatingKe
 						return nil, core.Release{}, core.ErrVersionUnavailable
 					}
 				}
-				src, err := svc.OpenSource(core.WithCatalogViewer(octx, viewer), fileID, rel.ID)
+				src, err := svc.OpenSourceGUID(core.WithCatalogViewer(octx, viewer), rel.GUID, rel.ID)
 				if err != nil {
 					return nil, core.Release{}, err
 				}

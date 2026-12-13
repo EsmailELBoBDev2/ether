@@ -34,10 +34,10 @@ func (s *Service) stackManifest(ctx context.Context, fileID int64) (stackManifes
 	rows, err := s.db.QueryContext(ctx, `SELECT p.ord, p.relpath, owner.relpath,
 		f.id, f.disk_relpath, f.kind, f.size, f.mtime, f.key_volume, f.key_index, COALESCE(f.probe,'')
 		FROM local_file_parts p JOIN local_files owner ON owner.id=p.file_id
-        JOIN local_roots r ON r.id=owner.root_id
+        JOIN local_roots r ON r.id=owner.root_id`+RootNodeJoinSQL+`
 		LEFT JOIN local_files f ON f.root_id=owner.root_id AND f.relpath=p.relpath
-			AND r.online<>0 AND f.missing_since=0 AND f.unreadable=0
-		WHERE p.file_id=? ORDER BY p.ord`, fileID)
+			AND `+RootOnlineSQL+`<>0 AND f.missing_since=0 AND f.unreadable=0
+		WHERE p.file_id=? ORDER BY p.ord`, s.nodeID, fileID)
 	if err != nil {
 		return stackManifest{}, err
 	}

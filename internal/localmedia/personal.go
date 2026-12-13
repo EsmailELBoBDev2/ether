@@ -515,7 +515,7 @@ type PersonalPlayback struct {
 	PartCount int
 }
 
-func (s *Service) PersonalRelease(ctx context.Context, item PersonalItem, rawProbe string) (PersonalPlayback, error) {
+func (s *Service) PersonalRelease(ctx context.Context, item PersonalItem, file File) (PersonalPlayback, error) {
 	name := path.Base(item.RelPath)
 	info := releaseparse.Parse(name)
 	info.Title = item.Title
@@ -524,7 +524,7 @@ func (s *Service) PersonalRelease(ctx context.Context, item PersonalItem, rawPro
 		Container: strings.TrimPrefix(strings.ToLower(path.Ext(name)), "."),
 		Duration:  item.Duration, Size: size, FileSize: size, Estimated: true,
 	}
-	p, ok := ParseProbe(rawProbe)
+	p, ok := ParseProbe(file.Probe)
 	if ok {
 		p.ApplyTo(&info)
 		media = p.ClientMediaInfo(size)
@@ -546,7 +546,7 @@ func (s *Service) PersonalRelease(ctx context.Context, item PersonalItem, rawPro
 			media.Chapters, media.ChaptersProbed = nil, false
 		}
 	}
-	guid := GUIDFor(item.FileID)
+	guid := file.ReleaseGUID()
 	return PersonalPlayback{
 		Media:     media,
 		PartCount: len(stack.members),

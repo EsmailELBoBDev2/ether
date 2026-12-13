@@ -158,6 +158,9 @@ CREATE TABLE local_node_roots (
 	store.Register("localmedia", 17, nodeRoots)
 	store.RegisterDialect("localmedia", 17, store.Postgres, nodeRoots)
 	store.RegisterLocalTable("local_node_roots")
+	const bindingPending = `ALTER TABLE local_roots ADD COLUMN binding_pending INTEGER NOT NULL DEFAULT 0;`
+	store.Register("localmedia", 18, bindingPending)
+	store.RegisterDialect("localmedia", 18, store.Postgres, bindingPending)
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

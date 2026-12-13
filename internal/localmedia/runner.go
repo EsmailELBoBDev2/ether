@@ -111,7 +111,6 @@ type Runner struct {
 
 	mu      sync.Mutex
 	roots   map[int64]RootRef
-	locks   map[int64]*sync.Mutex
 	runs    map[int64]*scanRunState
 	probeMu sync.Mutex
 	probeCh map[string]chan struct{} // per-device probe bounds
@@ -144,8 +143,8 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 	}
 	r := &Runner{
 		svc: svc, opts: opts, log: log.With("component", "localmedia-runner"),
-		roots: map[int64]RootRef{}, locks: map[int64]*sync.Mutex{},
-		runs: map[int64]*scanRunState{}, baseCtx: context.Background(),
+		roots: map[int64]RootRef{},
+		runs:  map[int64]*scanRunState{}, baseCtx: context.Background(),
 	}
 	r.scanner = &scan.Scanner{
 		State: scanStateAdapter{r: r}, Sink: scanSinkAdapter{r: r},
@@ -246,6 +245,28 @@ func (a scanStateAdapter) Files(rootID, dirRel string) ([]scan.Entry, error) {
 		out[i] = localEntryToScan(f)
 	}
 	return out, nil
+}
+
+func (a scanStateAdapter) FileByKey(rootID string, key scan.FileKey) (scan.Entry, bool, error) {
+	ctx, id, err := a.ctx(rootID)
+	if err != nil {
+		return scan.Entry{}, false, err
+	}
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath, kind FROM local_files
+		WHERE root_id=? AND (key_volume<>0 OR key_index<>0) AND key_volume=? AND key_index=? LIMIT 2`,
+		id, int64(key.Volume), int64(key.Index))
+	if err != nil {
+		return scan.Entry{}, false, err
+	}
+	defer func() { _ = rows.Close() }()
+	e := scan.Entry{RootID: rootID, Key: key}
+	if !rows.Next() {
+		return scan.Entry{}, false, rows.Err()
+	}
+	if err := rows.Scan(&e.RelPath, &e.DiskRelPath, &e.Kind); err != nil {
+		return scan.Entry{}, false, err
+	}
+	return e, !rows.Next(), rows.Err()
 }
 
 func (a scanStateAdapter) Dirs(rootID, parentRel string) ([]string, error) {
@@ -377,17 +398,6 @@ func (r *Runner) flushDirs(ctx context.Context, id int64) error {
 	return r.svc.UpsertDirs(ctx, id, dirs)
 }
 
-func (r *Runner) rootLock(id int64) *sync.Mutex {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	m, ok := r.locks[id]
-	if !ok {
-		m = &sync.Mutex{}
-		r.locks[id] = m
-	}
-	return m
-}
-
 // register makes the scanner aware of a root, replacing a stale path.
 // It reports whether the watcher needs restarting to cover a change.
 func (r *Runner) register(ref RootRef) bool {
@@ -496,13 +506,21 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	if err != nil {
 		return ScanSummary{}, err
 	}
+	id, err := parseRootID(rootID)
+	if err != nil {
+		return ScanSummary{}, err
+	}
+	lock := r.svc.rootLock(id)
+	lock.Lock()
+	defer lock.Unlock()
 	root, err := r.ensureRegistered(ctx, rootID)
 	if err != nil {
 		return ScanSummary{}, err
 	}
-	lock := r.rootLock(root.ID)
-	lock.Lock()
-	defer lock.Unlock()
+
+	if err := r.svc.prepareRootBinding(ctx, root); err != nil {
+		return ScanSummary{}, err
+	}
 
 	if r.svc.nodeID == "" {
 		if err := r.svc.MarkScanStarted(ctx, root.ID); err != nil {
@@ -1185,7 +1203,7 @@ func (r *Runner) EnsureProbed(ctx context.Context, fileID int64) error {
 	if _, ok := ParseProbe(f.Probe); ok || f.probeFailed {
 		return nil
 	}
-	lock := r.rootLock(f.RootID)
+	lock := r.svc.rootLock(f.RootID)
 	lock.Lock()
 	defer lock.Unlock()
 	f, err = r.svc.GetFile(ctx, fileID)

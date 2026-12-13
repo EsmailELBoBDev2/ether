@@ -163,6 +163,8 @@ func ASSDialogueText(body string, keepStyles bool) string {
 	return subtext.ASSDialogueText(body, keepStyles)
 }
 
+func stripASSDrawings(body string) string { return subtext.StripASSDrawings(body) }
+
 // ParseASS converts ASS Dialogue events into text cues.
 func ParseASS(text string) ([]Cue, error) { return subtext.ParseASS(text) }
 

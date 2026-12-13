@@ -133,7 +133,7 @@ var assBasicStyles = strings.NewReplacer(
 // ASSDialogueText converts an ASS event's text field to cue text. When
 // keepStyles is set, basic bold, italic and underline overrides become markup.
 func ASSDialogueText(body string, keepStyles bool) string {
-	body = stripASSDrawings(body)
+	body = StripASSDrawings(body)
 	if keepStyles {
 		body = assBasicStyles.Replace(body)
 	}
@@ -141,12 +141,12 @@ func ASSDialogueText(body string, keepStyles bool) string {
 	return CleanCueText(assLineBreaks.Replace(body))
 }
 
-// stripASSDrawings removes the text an ASS line draws in drawing mode
+// StripASSDrawings removes the text an ASS line draws in drawing mode
 // (typeset sign backgrounds, masks): from an override block with \p1 or
 // higher up to one with \p0, the text is vector path commands such as
 // "m 0 0 l 100 0", never words. Text before and after a drawing in the same
 // line is kept, and override blocks are left for tagRe.
-func stripASSDrawings(body string) string {
+func StripASSDrawings(body string) string {
 	if !strings.Contains(body, `\p`) {
 		return body
 	}

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/sockerr"
@@ -62,7 +63,7 @@ type speedReads struct {
 }
 
 // SpeedTest measures uncached BODY reads on exactly one saved provider.
-func (f *Fetcher) SpeedTest(ctx context.Context, id string, docs []*nzb.NZB, playback bool) speedtest.Result {
+func (f *Fetcher) SpeedTest(ctx context.Context, id string, docs []*nzb.NZB, playback bool, expected ...config.UsenetProvider) speedtest.Result {
 	var p *pool
 	f.mu.RLock()
 	for _, candidate := range f.pools {
@@ -73,7 +74,7 @@ func (f *Fetcher) SpeedTest(ctx context.Context, id string, docs []*nzb.NZB, pla
 	}
 	f.mu.RUnlock()
 	r := speedtest.Result{Status: "unavailable", SpareOnly: playback}
-	if p == nil {
+	if p == nil || (len(expected) > 0 && !sameIgnoringBackbone(p.cfg, expected[0])) {
 		return r
 	}
 	if p.brk.idleAllowed() != nil {

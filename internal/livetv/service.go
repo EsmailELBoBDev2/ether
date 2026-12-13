@@ -1894,9 +1894,7 @@ func (policy *searchPolicyCache) preloadProgrammes(ctx context.Context, programm
 	return policy.preload(ctx, keys)
 }
 
-// programmeAt reads the single programme airing at a time. The primary key
-// is (source, channel, start), so the latest start at or before that time is
-// one indexed row rather than a walk of the channel's guide.
+// programmeAt reads the airing programme with the latest start for a channel.
 func (s *Service) programmeAt(ctx context.Context, c Channel, at time.Time) (Programme, bool, error) {
 	if c.Personal != nil && c.personalViewer == nil {
 		if v, ok := ctx.Value(loadedPolicyKey{}).(loadedPolicy); ok {
@@ -1914,7 +1912,7 @@ func (s *Service) programmeAt(ctx context.Context, c Channel, at time.Time) (Pro
 		return ps[0], true, nil
 	}
 	var b []byte
-	err := s.o.DB.QueryRowContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND start_ms<=? ORDER BY start_ms DESC LIMIT 1`, guideSource(c), c.GuideID, at.UnixMilli()).Scan(&b)
+	err := s.o.DB.QueryRowContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND start_ms<=? AND end_ms>? ORDER BY start_ms DESC LIMIT 1`, guideSource(c), c.GuideID, at.UnixMilli(), at.UnixMilli()).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Programme{}, false, nil
 	}
@@ -2024,7 +2022,7 @@ func (s *Service) readProgrammesAt(ctx context.Context, cs []Channel, at time.Ti
 		return nil, err
 	}
 	rows, err := s.o.DB.QueryContext(ctx, `WITH ch(source_id, channel_id) AS (`+guideKeySet(s.o.DB)+`)
-SELECT ch.source_id, ch.channel_id, (SELECT p.data FROM livetv_programmes p WHERE p.source_id=ch.source_id AND p.channel_id=ch.channel_id AND p.start_ms<=? ORDER BY p.start_ms DESC LIMIT 1) FROM ch`, string(payload), at.UnixMilli())
+SELECT ch.source_id, ch.channel_id, (SELECT p.data FROM livetv_programmes p WHERE p.source_id=ch.source_id AND p.channel_id=ch.channel_id AND p.start_ms<=? AND p.end_ms>? ORDER BY p.start_ms DESC LIMIT 1) FROM ch`, string(payload), at.UnixMilli(), at.UnixMilli())
 	if err != nil {
 		return nil, err
 	}

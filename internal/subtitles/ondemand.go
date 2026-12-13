@@ -265,6 +265,9 @@ func (s *Service) titleSelections(key core.RatingKey) []indexedSelection {
 		if json.Unmarshal(b, &sel) != nil || sel.ID == "" || !s.cached(sel.ID, "srt") || !s.cached(sel.ID, "vtt") {
 			continue
 		}
+		if parts[1] != manualSig && parts[1] != uploadSig {
+			sel = s.restoreProviderLanguage(sel, parts[0])
+		}
 		out = append(out, indexedSelection{lang: parts[0], sig: parts[1], sel: sel})
 	}
 	return out

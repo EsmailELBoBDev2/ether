@@ -1325,6 +1325,19 @@ func (sel selection) languageOr(lookup string) string {
 	return lookup
 }
 
+// Older automatic indexes wrote the requested Portuguese or Chinese tag
+// into Language. The downloaded file's metadata still has the provider tag.
+func (s *Service) restoreProviderLanguage(sel selection, lookup string) selection {
+	base, _, _ := strings.Cut(lookup, "-")
+	if sel.LookupLanguage == "" && (base == "pt" || base == "zh") {
+		actual := searchLanguage(s.loadSidecarMeta(sel.ID).Language)
+		if langtag.MatchTier(lookup, actual) > 0 {
+			sel.Language = actual
+		}
+	}
+	return sel
+}
+
 func releaseSig(release string) string {
 	toks := tokens(release)
 	if len(toks) == 0 {
@@ -1360,7 +1373,7 @@ func (s *Service) loadSelection(title *core.Title, lang, release string, prefs .
 	if json.Unmarshal(b, &sel) != nil || sel.ID == "" || !s.cached(sel.ID, "srt") || !s.cached(sel.ID, "vtt") {
 		return selection{}, false
 	}
-	return sel, true
+	return s.restoreProviderLanguage(sel, lang), true
 }
 
 func writeFileAtomic(path string, data []byte) error {

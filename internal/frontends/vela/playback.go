@@ -461,6 +461,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	audio, subs, selectedAudio, selectedSub := i.playbackTracks(r.Context(), i.access(r, v), s.ID, plan.Media, plan.Decision, selectedSubIndex, b.Client.usesEmbeddedSubtitles(path), b.Client, canBurn)
 	tracksReady := time.Now()
 	p := object{"sessionId": s.ID, "revision": uint64(1), "sourceGeneration": uint64(1), "seekGeneration": uint64(1), "state": "ready", "positionSeconds": pos.Seconds(), "durationSeconds": plan.Media.Duration.Seconds(), "paths": []object{path}, "selectedPathId": "primary", "audioTracks": audio, "subtitleTracks": subs, "selectedSubtitleTrackId": selectedSub, "chapters": chapters(plan.Media), "fallback": object{"state": "unsupported"}}
+	logBitmapSubtitleDelivery(r.Context(), s.ID, 1, plan.Media, b.Client, path, p)
 	if audioOnly {
 		p["media"] = "audio"
 		if q := audioQualityWire(plan.Media); q != nil {
@@ -1584,6 +1585,7 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 		if !s.portSnapshot(w, func(copy *playSession) { i.refreshTrackDelivery(r.Context(), i.access(r, v), id, copy) }) {
 			return false, nil
 		}
+		logBitmapSubtitleDelivery(r.Context(), id, s.source, s.media, s.client, selectedPlaybackPath(s.plan, s.plan["paths"].([]object)), s.plan)
 	}
 	if pathID != adaptivePathID && !i.recheckAdaptiveOffer(w, r, v, s, id) {
 		return false, nil

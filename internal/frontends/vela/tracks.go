@@ -2,11 +2,31 @@ package vela
 
 import (
 	"context"
+	"log/slog"
 	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
+
+func logBitmapSubtitleDelivery(ctx context.Context, id string, generation uint64, media frontend.MediaInfo, c client, path, plan object) {
+	if !slog.Default().Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+	for _, track := range media.Streams {
+		if track.Type != "subtitle" || frontend.ImageSubtitleWindowFormat(track.Codec) == "" {
+			continue
+		}
+		trackID := strconv.Itoa(track.Index)
+		delivery := subtitleDelivery(plan, trackID)
+		slog.DebugContext(ctx, "Vela bitmap subtitle delivery", "session", id,
+			"sourceGeneration", generation, "transport", path["transport"],
+			"timelineOriginSeconds", path["timelineOriginSeconds"], "track", track.Index,
+			"format", frontend.ImageSubtitleWindowFormat(track.Codec), "selected", plan["selectedSubtitleTrackId"] == trackID,
+			"windowsExplicit", c.ImageSubtitleWindowFormats != nil, "windowCapability", c.imageSubtitleWindow(track) != "",
+			"delivery", delivery["kind"], "deliveryFormat", delivery["format"])
+	}
+}
 
 // playbackTracks preserves source stream identities across output generations.
 // Only the selected audio's delivery facts change; another track never inherits

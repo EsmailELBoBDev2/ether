@@ -2,7 +2,6 @@ package mediabrowser
 
 import (
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"net/http"
 	"strings"
@@ -60,30 +59,4 @@ func (i *instance) liveSearchItems(r *http.Request, viewer *frontend.Viewer, tok
 		}
 	}
 	return out, nil
-}
-
-func (i *instance) writeLiveSearchItems(w http.ResponseWriter, r *http.Request, viewer *frontend.Viewer) bool {
-	terms := route.Query(r.URL.Query(), "SearchTerm")
-	if len(terms) != 1 || strings.TrimSpace(terms[0]) == "" {
-		return false
-	}
-	include := strings.ToLower(strings.Join(route.Query(r.URL.Query(), "IncludeItemTypes"), ","))
-	if include != "" && !strings.Contains(include, "livetv") && !strings.Contains(include, "tvchannel") && include != "program" {
-		return false
-	}
-	for _, kind := range strings.Split(include, ",") {
-		if kind != "livetvchannel" && kind != "tvchannel" && kind != "livetvprogram" && kind != "program" {
-			return false
-		}
-	}
-	_, token, _ := i.viewer(r)
-	live, err := i.liveSearchItems(r, viewer, token, terms[0], false)
-	if err != nil {
-		http.Error(w, "Unavailable", 503)
-		return true
-	}
-	offset := queryInt(r, "StartIndex", 0)
-	limit := queryInt(r, "Limit", 50)
-	jsonReply(w, i.queryResult(paging.Slice(live, offset, limit), len(live), offset))
-	return true
 }

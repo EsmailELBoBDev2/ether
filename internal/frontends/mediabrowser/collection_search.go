@@ -49,6 +49,16 @@ func (i *instance) searchPage(r *http.Request, v *frontend.Viewer, term string, 
 		return frontend.SearchPage{}, nil
 	}
 	if !box {
+		q.SearchView = facetView(r)
+		if q.SearchView == "invalid" {
+			key, err := ids.ParseRatingKeyGUID(firstLibraryParent(r))
+			if err != nil {
+				return frontend.SearchPage{}, nil
+			}
+			q.Filter.Query = term
+			page, err := i.host.Experience.Children(r.Context(), v, device(r), key, q)
+			return frontend.SearchPage{Page: page}, err
+		}
 		return i.host.Experience.Search(r.Context(), v, device(r), term, q)
 	}
 	offset, limit := max(q.Offset, 0), q.Limit
@@ -62,8 +72,8 @@ func (i *instance) searchPage(r *http.Request, v *frontend.Viewer, term string, 
 	var err error
 	view := collectionView(r)
 	if len(q.Types) > 0 && view != "" {
-		titleQuery.Filter.Query = term
-		result.Page, err = i.host.Experience.LibraryItems(r.Context(), v, device(r), view, titleQuery)
+		titleQuery.SearchView = view
+		result, err = i.host.Experience.Search(r.Context(), v, device(r), term, titleQuery)
 		if err != nil && err != frontend.ErrNotFound {
 			return result, err
 		}

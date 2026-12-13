@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 func (i *instance) facets(kind string) http.HandlerFunc {
@@ -155,29 +154,7 @@ func (i *instance) searchFacetValues(r *http.Request, v *frontend.Viewer, viewID
 // the people whose names match, visible to the viewer through at least one
 // credited title, at most 100.
 func (i *instance) searchPersons(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, term string) {
-	reader, ok := i.host.Experience.(frontend.PeopleReader)
-	if !ok || utf8.RuneCountInString(term) > 200 {
-		jsonReply(w, i.queryResult([]any{}, 0, queryInt(r, "StartIndex", 0)))
-		return
-	}
-	offset, limit := max(queryInt(r, "StartIndex", 0), 0), queryInt(r, "Limit", 50)
-	if limit <= 0 {
-		limit = 50
-	}
-	people, err := reader.People(r.Context(), v, device(r), i.peopleQuery(r, v, term, min(offset+limit, 100)))
-	if err != nil {
-		// A browse list answers empty, never an error the app shows (#421).
-		i.logFacetFailure("person", err)
-		jsonReply(w, i.queryResult([]any{}, 0, offset))
-		return
-	}
-	page := paging.Slice(people, offset, limit)
-	grants, imgs := i.issuePersonGrants(r, page)
-	items := make([]any, 0, len(page))
-	for n, person := range page {
-		items = append(items, i.personItemDTO(person, grants[n], imgs[n], false))
-	}
-	jsonReply(w, i.queryResult(items, len(people), offset))
+	i.writeSearchSequence(w, r, v, "", term, itemQuery(r), false, true)
 }
 
 // logFacetFailure records a genre/studio/person list that could not be

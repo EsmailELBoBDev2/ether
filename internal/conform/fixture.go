@@ -98,8 +98,8 @@ func TrimBody(body []byte) ([]byte, bool) {
 		return body, false
 	}
 	if t[0] == '{' || t[0] == '[' {
-		var v any
-		if json.Unmarshal(t, &v) != nil {
+		v, err := DecodeJSON(t)
+		if err != nil {
 			return body, false
 		}
 		n := trimJSON(v)
@@ -110,13 +110,15 @@ func TrimBody(body []byte) ([]byte, bool) {
 		return b, n.trimmed
 	}
 	dec := xml.NewDecoder(bytes.NewReader(body))
+	// Keep the original token bytes, including namespace declarations and prefixes.
 	var out bytes.Buffer
-	enc := xml.NewEncoder(&out)
+	var keepFrom int64
 	type frame struct{ counts map[string]int }
 	stack := []frame{}
 	skip := 0
 	trimmed := false
 	for {
+		start := dec.InputOffset()
 		tok, e := dec.Token()
 		if e == io.EOF {
 			break
@@ -130,6 +132,9 @@ func TrimBody(body []byte) ([]byte, bool) {
 				skip++
 			case xml.EndElement:
 				skip--
+				if skip == 0 {
+					keepFrom = dec.InputOffset()
+				}
 			}
 			continue
 		}
@@ -138,6 +143,7 @@ func TrimBody(body []byte) ([]byte, bool) {
 			if len(stack) > 0 {
 				p := &stack[len(stack)-1]
 				if p.counts[x.Name.Local] >= FixtureListLimit {
+					out.Write(body[keepFrom:start])
 					skip = 1
 					trimmed = true
 					continue
@@ -150,14 +156,12 @@ func TrimBody(body []byte) ([]byte, bool) {
 				stack = stack[:len(stack)-1]
 			}
 		}
-		if enc.EncodeToken(tok) != nil {
-			return body, false
-		}
 	}
-	if enc.Flush() != nil {
+	if !trimmed {
 		return body, false
 	}
-	return out.Bytes(), trimmed
+	out.Write(body[keepFrom:])
+	return out.Bytes(), true
 }
 
 type trimResult struct {

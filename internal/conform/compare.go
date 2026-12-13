@@ -144,16 +144,11 @@ func errString(e error) any {
 	return nil
 }
 
-// maxValues bounds the distinct values remembered per path. Home /hubs
-// recordings send ~25 hubIdentifiers; the bound must keep that set.
-const maxValues = 64
-
 type schemaNode struct {
-	count    int
-	kinds    map[string]int
-	values   map[string]int
-	overflow bool
-	element  bool // XML element / JSON object or array
+	count   int
+	kinds   map[string]int
+	values  map[string]int
+	element bool // XML element / JSON object or array
 }
 
 func (n *schemaNode) add(kind, value string) {
@@ -163,16 +158,12 @@ func (n *schemaNode) add(kind, value string) {
 		n.element = true
 		return
 	}
-	if _, ok := n.values[value]; ok || len(n.values) < maxValues {
-		n.values[value]++
-	} else {
-		n.overflow = true
-	}
+	n.values[value]++
 }
 
 // singleValue returns the only value seen at a path.
 func (n *schemaNode) singleValue() (string, bool) {
-	if n.overflow || len(n.values) != 1 {
+	if len(n.values) != 1 {
 		return "", false
 	}
 	for v := range n.values {
@@ -256,6 +247,9 @@ func (s *schema) order(path string, children []string) {
 
 func buildSchema(body []byte) (*schema, error) {
 	t := bytes.TrimSpace(body)
+	if xmlBody := bytes.TrimPrefix(body, []byte("\xef\xbb\xbf")); bytes.HasPrefix(bytes.Trim(xmlBody, " \t\r\n"), []byte("<")) {
+		return buildXMLSchema(xmlBody)
+	}
 	if len(t) == 0 {
 		return newSchema(false), nil
 	}
@@ -273,7 +267,7 @@ func buildSchema(body []byte) (*schema, error) {
 		walkJSON(s, "$", v)
 		return s, nil
 	}
-	if t[0] != '<' && json.Valid(t) {
+	if json.Valid(t) {
 		// A bare JSON value, such as Jellyfin's /QuickConnect/Enabled `true`.
 		v, e := DecodeJSON(t)
 		if e != nil {
@@ -283,17 +277,20 @@ func buildSchema(body []byte) (*schema, error) {
 		walkJSON(s, "$", v)
 		return s, nil
 	}
-	if t[0] != '<' {
-		return nil, fmt.Errorf("body is neither XML nor JSON: %q", truncate(string(t), 40))
-	}
+	return nil, fmt.Errorf("body is neither XML nor JSON: %q", truncate(string(t), 40))
+}
+
+func buildXMLSchema(body []byte) (*schema, error) {
 	s := newSchema(true)
 	type frame struct {
 		path     string
 		children []string
 	}
-	dec := xml.NewDecoder(bytes.NewReader(t))
+	dec := xml.NewDecoder(bytes.NewReader(body))
 	var stack []frame
+	rootSeen, doctypeSeen := false, false
 	for {
+		start := dec.InputOffset()
 		tok, e := dec.Token()
 		if e == io.EOF {
 			break
@@ -303,6 +300,12 @@ func buildSchema(body []byte) (*schema, error) {
 		}
 		switch x := tok.(type) {
 		case xml.StartElement:
+			if len(stack) == 0 {
+				if rootSeen {
+					return nil, fmt.Errorf("XML has more than one document element")
+				}
+				rootSeen = true
+			}
 			name := x.Name.Local
 			path := "/" + name
 			if len(stack) > 0 {
@@ -312,13 +315,32 @@ func buildSchema(body []byte) (*schema, error) {
 			}
 			stack = append(stack, frame{path: path})
 			s.add(path, "element", "")
+			attrs := make(map[xml.Name]bool, len(x.Attr))
 			for _, a := range x.Attr {
+				if attrs[a.Name] {
+					return nil, fmt.Errorf("duplicate XML attribute %q on %s", a.Name.Local, path)
+				}
+				attrs[a.Name] = true
 				s.add(path+"/@"+a.Name.Local, xmlKind(a.Value), a.Value)
 			}
 		case xml.CharData:
-			if v := strings.TrimSpace(string(x)); v != "" && len(stack) > 0 {
+			if len(stack) == 0 {
+				if len(bytes.Trim(body[start:dec.InputOffset()], " \t\r\n")) != 0 {
+					return nil, fmt.Errorf("unexpected content outside the XML document element")
+				}
+			} else if v := strings.TrimSpace(string(x)); v != "" {
 				s.add(stack[len(stack)-1].path+"/#text", xmlKind(v), v)
 			}
+		case xml.ProcInst:
+			if strings.EqualFold(x.Target, "xml") && (start != 0 || x.Target != "xml") {
+				return nil, fmt.Errorf("misplaced XML declaration")
+			}
+		case xml.Directive:
+			if rootSeen || doctypeSeen || !strings.HasPrefix(string(x), "DOCTYPE") ||
+				len(x) <= len("DOCTYPE") || !strings.ContainsRune(" \t\r\n", rune(x[len("DOCTYPE")])) {
+				return nil, fmt.Errorf("unexpected XML directive")
+			}
+			doctypeSeen = true
 		case xml.EndElement:
 			if len(stack) > 0 {
 				f := stack[len(stack)-1]
@@ -326,6 +348,9 @@ func buildSchema(body []byte) (*schema, error) {
 				stack = stack[:len(stack)-1]
 			}
 		}
+	}
+	if !rootSeen {
+		return nil, fmt.Errorf("XML has no document element")
 	}
 	return s, nil
 }
@@ -500,10 +525,10 @@ func typeDiff(p string, x, y *schemaNode, isXML bool) (Difference, bool) {
 		return Difference{}, false
 	}
 	mismatch := false
-	if isXML {
-		if freeTextRE.MatchString(leafName(p)) {
-			return Difference{}, false
-		}
+	if isXML && freeTextRE.MatchString(leafName(p)) {
+		return Difference{}, false
+	}
+	if isXML && !(len(refK) == 1 && refK["number"]) {
 		mismatch = true
 		for k := range tgtK {
 			if refK[k] {
@@ -572,6 +597,10 @@ func valueDiff(p string, x, y *schemaNode) (Difference, bool) {
 	if shape {
 		reason = "key/ratingKey shape set"
 	}
+	if len(xs) > maxValueExamples || len(ys) > maxValueExamples {
+		xs, ys = distinctValues(xs, ys), distinctValues(ys, xs)
+		reason += " (unmatched values)"
+	}
 	return Difference{Path: p, Kind: KindValue, Reference: joinSet(xs), Target: joinSet(ys), Count: x.count, Reason: reason}, true
 }
 
@@ -600,10 +629,26 @@ func setsEqual(a, b []string) bool {
 	return true
 }
 
+const maxValueExamples = 12
+
+func distinctValues(a, b []string) []string {
+	var out []string
+	for _, value := range a {
+		if i := sort.SearchStrings(b, value); i == len(b) || b[i] != value {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
 func joinSet(v []string) string {
-	parts := make([]string, len(v))
-	for i, s := range v {
+	limit := min(len(v), maxValueExamples)
+	parts := make([]string, limit)
+	for i, s := range v[:limit] {
 		parts[i] = truncate(s, 40)
+	}
+	if len(v) > limit {
+		parts = append(parts, fmt.Sprintf("… (%d more)", len(v)-limit))
 	}
 	return strings.Join(parts, ",")
 }
@@ -653,7 +698,7 @@ func orderDiffs(ref, tgt *schema) []Difference {
 		var bad []string
 		for pair := range tgt.before[p] {
 			a, b := pair[0], pair[1]
-			if rb[[2]string{b, a}] && !rb[[2]string{a, b}] && !tgt.before[p][[2]string{b, a}] {
+			if rb[[2]string{b, a}] && !rb[[2]string{a, b}] {
 				bad = append(bad, b+" before "+a)
 			}
 		}

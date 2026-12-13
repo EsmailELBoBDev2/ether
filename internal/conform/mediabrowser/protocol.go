@@ -735,8 +735,7 @@ func (p *Protocol) Redact(r conform.Response) conform.Response {
 			r.Headers.Del(k)
 		}
 	}
-	var v any
-	if json.Unmarshal(r.Body, &v) == nil {
+	if v, err := conform.DecodeJSON(r.Body); err == nil {
 		v = scrub(v)
 		if b, err := json.Marshal(v); err == nil {
 			r.Body = b

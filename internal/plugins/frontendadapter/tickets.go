@@ -41,24 +41,32 @@ type StreamGrant struct {
 // TicketIssuer mints and validates scoped, short-lived stream tickets.
 // It is safe for concurrent use.
 type TicketIssuer struct {
-	mu      sync.Mutex
-	tickets map[string]ticket
-	ttl     time.Duration
-	now     func() time.Time
-	waits   mediaWaitSlots
+	mu        sync.Mutex
+	tickets   map[string]ticket
+	ttl       time.Duration
+	now       func() time.Time
+	nextSweep time.Time
+	waits     mediaWaitSlots
 }
 
 type ticket struct {
-	grant   StreamGrant
-	expires time.Time
+	grant         StreamGrant
+	issuedExpires time.Time
+	expires       time.Time
+	playLive      func() bool
 }
 
 // NewTicketIssuer builds an issuer with the default TTL.
 func NewTicketIssuer() *TicketIssuer {
+	return NewTicketIssuerWithClock(time.Now)
+}
+
+// NewTicketIssuerWithClock builds an issuer using the supplied clock.
+func NewTicketIssuerWithClock(now func() time.Time) *TicketIssuer {
 	return &TicketIssuer{
 		tickets: make(map[string]ticket),
 		ttl:     DefaultStreamTicketTTL,
-		now:     time.Now,
+		now:     now,
 	}
 }
 
@@ -121,7 +129,12 @@ func (t *TicketIssuer) Issue(grant StreamGrant) (string, error) {
 	}
 	token := hex.EncodeToString(raw[:])
 	t.mu.Lock()
-	t.tickets[token] = ticket{grant: cloneGrant(grant), expires: t.now().Add(t.ttl)}
+	now := t.now()
+	if !now.Before(t.nextSweep) {
+		t.sweepLocked(now)
+	}
+	expires := now.Add(t.ttl)
+	t.tickets[token] = ticket{grant: cloneGrant(grant), issuedExpires: expires, expires: expires}
 	t.mu.Unlock()
 	return token, nil
 }
@@ -145,12 +158,8 @@ func (t *TicketIssuer) ValidatePart(token string, viewerID int64, itemID, adapte
 func (t *TicketIssuer) ValidateScope(token string, viewerID int64, itemID, adapter string, partIndex *int, source string) (StreamGrant, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	tk, ok := t.tickets[token]
+	tk, ok := t.liveTicketLocked(token, t.now())
 	if !ok {
-		return StreamGrant{}, ErrTicketInvalid
-	}
-	if !t.now().Before(tk.expires) {
-		delete(t.tickets, token)
 		return StreamGrant{}, ErrTicketInvalid
 	}
 	if tk.grant.ViewerID != viewerID || tk.grant.ItemID != itemID || tk.grant.Adapter != adapter || !samePartIndex(tk.grant.PartIndex, partIndex) || tk.grant.Source != source {
@@ -179,25 +188,60 @@ func (t *TicketIssuer) StreamURL(grant StreamGrant) (string, error) {
 func (t *TicketIssuer) Redeem(token string) (StreamGrant, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	tk, ok := t.tickets[token]
+	tk, ok := t.liveTicketLocked(token, t.now())
 	if !ok {
-		return StreamGrant{}, ErrTicketInvalid
-	}
-	if !t.now().Before(tk.expires) {
-		delete(t.tickets, token)
 		return StreamGrant{}, ErrTicketInvalid
 	}
 	return cloneGrant(tk.grant), nil
 }
 
-// Sweep drops expired tickets; the host may call it periodically.
+// renew records the rolling expiry when a prepared play serves the ticket.
+func (t *TicketIssuer) renew(token string, playLive func() bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	tk, ok := t.tickets[token]
+	if !ok {
+		return
+	}
+	tk.expires = t.now().Add(t.ttl)
+	tk.playLive = playLive
+	t.tickets[token] = tk
+}
+
+func (t *TicketIssuer) liveTicketLocked(token string, now time.Time) (ticket, bool) {
+	tk, ok := t.tickets[token]
+	if !ok {
+		return ticket{}, false
+	}
+	if now.Before(tk.issuedExpires) {
+		return tk, true
+	}
+	if tk.playLive != nil && tk.playLive() {
+		// A live play covers a seek even after the rolling TTL, for example
+		// while the previous range is still streaming.
+		return tk, true
+	}
+	delete(t.tickets, token)
+	return ticket{}, false
+}
+
+// Sweep drops expired tickets and clears extensions from ended plays.
 func (t *TicketIssuer) Sweep() {
 	t.mu.Lock()
-	now := t.now()
+	defer t.mu.Unlock()
+	t.sweepLocked(t.now())
+}
+
+func (t *TicketIssuer) sweepLocked(now time.Time) {
+	t.nextSweep = now.Add(DefaultStreamTicketTTL)
 	for token, tk := range t.tickets {
-		if !now.Before(tk.expires) {
+		if tk.playLive != nil && !tk.playLive() {
+			tk.playLive = nil
+			tk.expires = tk.issuedExpires
+			t.tickets[token] = tk
+		}
+		if tk.playLive == nil && !now.Before(tk.expires) {
 			delete(t.tickets, token)
 		}
 	}
-	t.mu.Unlock()
 }

@@ -105,6 +105,9 @@ func (s *Service) handleTurn(w http.ResponseWriter, r *http.Request) {
 	defer stopBeat()
 	run := func(ctx context.Context) {
 		if _, _, err := s.RunTurn(ctx, OwnerPrincipal(), threadID, req.Prompt, req.Context, out.emit); err != nil {
+			if errors.Is(err, errTranscriptUnsaved) {
+				return // runAssistant already sent the error and finish chunks.
+			}
 			msg := "The turn failed. Details are in the server log."
 			if errors.Is(err, ErrThreadBusy) {
 				msg = "Ether is still working in this conversation. Send again when it finishes."

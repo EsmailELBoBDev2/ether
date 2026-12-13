@@ -59,6 +59,9 @@ const (
 	// maxBuilds bounds listings encoding at once across every slot, so a
 	// burst of cold slots cannot fan out into unbounded parallel builds.
 	maxBuilds = 2
+	// Leave room for cold requests even when speculative work is queued.
+	maxSpecReservations = 16
+	maxReservations     = maxSpecReservations + maxBuilds
 	// RenewEvery is how often a listing's artwork is re-armed for one
 	// credential. Image grants live ten minutes.
 	RenewEvery = 4 * time.Minute
@@ -109,7 +112,8 @@ type Entry struct {
 	build    func(context.Context, *Entry) error
 	openDone chan struct{}
 	openOK   bool
-	started  atomic.Bool
+	promote  chan struct{}
+	promoted sync.Once
 	body     *os.File
 	side     *os.File
 	images   *bufio.Writer
@@ -136,7 +140,7 @@ type Entry struct {
 
 // use remembers whether a slot's last speculative build was fetched, so a
 // client that signs in often but never lists does not rebuild it.
-type use struct{ served, prepared time.Time }
+type use struct{ served, prepared, retry time.Time }
 
 // Store is one frontend's listings.
 type Store struct {
@@ -156,6 +160,8 @@ type Store struct {
 	building map[string]*Entry
 	uses     map[string]*use
 	used     int64
+	pending  int64 // retired bytes still held by readers
+	reserved int
 	paused   time.Time
 	swept    time.Time
 	closed   bool
@@ -238,34 +244,36 @@ func (s *Store) Serve(w http.ResponseWriter, r *http.Request, req Request) bool 
 	if s == nil {
 		return false
 	}
-	ready, follow, created, stale := s.acquire(req, nil)
+	ready, follow, refused, stale := s.acquire(req, nil)
 	if ready != nil {
 		defer s.release(ready)
 		if s.serveFile(w, r, req, ready, stale) {
 			return true
 		}
-		newer, next, start, refresh := s.acquire(req, ready)
+		newer, next, blocked, refresh := s.acquire(req, ready)
 		if newer != nil {
 			defer s.release(newer)
 			return s.serveFile(w, r, req, newer, refresh)
 		}
-		follow, created = next, start
+		follow, refused = next, blocked
 	}
 	if follow == nil {
-		return false
+		if refused {
+			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+		}
+		return refused
 	}
 	defer s.release(follow)
-	if created {
-		if !s.open(follow) {
-			return false
-		}
-	} else {
-		<-follow.openDone
+	follow.promoted.Do(func() { close(follow.promote) })
+	select {
+	case <-r.Context().Done():
+		return true
+	case <-follow.openDone:
 		if !follow.openOK {
-			return false
+			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+			return true
 		}
 	}
-	s.start(follow)
 	s.follow(w, r, req, follow)
 	return true
 }
@@ -281,10 +289,7 @@ func (s *Store) Prepare(req Request) {
 	if e == nil {
 		return
 	}
-	defer s.release(e)
-	if s.open(e) {
-		s.queue(e)
-	}
+	s.release(e)
 }
 
 // rebuildDueLocked reports whether listing e should be rebuilt behind a
@@ -293,21 +298,24 @@ func (s *Store) Prepare(req Request) {
 // write after a listing is due at once; a write stream coalesces.
 // s.mu is held.
 func (s *Store) rebuildDueLocked(e *Entry, now State) bool {
+	u := s.uses[e.slot]
+	if u != nil && now.At.Before(u.retry) {
+		return false
+	}
 	if e.repair || now.At.Sub(e.state.At) >= Revalidate {
 		return true
 	}
 	if e.state.Catalog == now.Catalog {
 		return false
 	}
-	u := s.uses[e.slot]
 	return u == nil || u.prepared.Before(e.state.At) || !now.At.Before(u.prepared.Add(rebuildFloor))
 }
 
 // acquire returns a servable listing or a build to follow (registering one
 // atomically under s.mu when none is in flight), each with a reference the
-// caller releases. created reports that the caller owns opening follow's
-// files; stale reports a ready listing to rebuild behind the response.
-func (s *Store) acquire(req Request, failed *Entry) (ready, follow *Entry, created, stale bool) {
+// caller releases. refused reports a full queue; stale reports a ready
+// listing to rebuild behind the response.
+func (s *Store) acquire(req Request, failed *Entry) (ready, follow *Entry, refused, stale bool) {
 	now := req.State
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -324,11 +332,14 @@ func (s *Store) acquire(req Request, failed *Entry) (ready, follow *Entry, creat
 		s.servedLocked(req.Slot, now.At)
 		return nil, b, false, false
 	}
+	if s.reserved >= maxReservations {
+		return nil, nil, true, false
+	}
 	e := s.registerLocked(req, false)
 	if e != nil {
 		s.servedLocked(req.Slot, now.At)
 	}
-	return nil, e, e != nil, false
+	return nil, e, false, false
 }
 
 func (s *Store) servedLocked(slot string, at time.Time) {
@@ -373,6 +384,9 @@ func (s *Store) registerLocked(req Request, speculative bool) *Entry {
 		return nil
 	}
 	if speculative {
+		if s.reserved >= maxSpecReservations {
+			return nil
+		}
 		u := s.uses[req.Slot]
 		if u == nil {
 			u = &use{}
@@ -383,110 +397,89 @@ func (s *Store) registerLocked(req Request, speculative bool) *Entry {
 	e := &Entry{
 		s: s, slot: req.Slot, state: req.State, id: hex.EncodeToString(raw[:]),
 		owner: req.Owner, build: req.Build,
-		openDone: make(chan struct{}), wake: make(chan struct{}),
+		openDone: make(chan struct{}), promote: make(chan struct{}), wake: make(chan struct{}),
 		refs: 2, renewed: map[string]time.Time{},
 	}
 	s.building[req.Slot] = e
 	s.busy.Add(1)
 	s.wg.Add(1)
+	s.reserved++
+	ctx, cancel := context.WithTimeout(s.ctx, buildLimit)
+	go s.run(ctx, cancel, e, speculative)
 	return e
 }
 
-// open creates e's files outside s.mu and releases any followers waiting on
-// openDone. On failure it retires the reservation and drops the build's
-// reference so callers fall back to encoding directly.
-func (s *Store) open(e *Entry) bool {
+// open creates files only after this build owns an encoder slot.
+func (s *Store) open(e *Entry) error {
 	var err error
 	e.body, err = os.OpenFile(s.path(e.id, ".json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err == nil {
 		e.side, err = os.OpenFile(s.path(e.id, ".img"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	}
 	if err != nil {
-		e.closeFiles()
-		e.removeFiles()
-		s.pause()
-		s.abortOpen(e)
-		return false
-	}
-	s.mu.Lock()
-	closed := s.closed
-	s.mu.Unlock()
-	if closed {
-		e.closeFiles()
-		e.removeFiles()
-		s.abortOpen(e)
-		return false
+		return &diskError{err}
 	}
 	e.images = bufio.NewWriterSize(e.side, 64<<10)
 	e.openOK = true
 	close(e.openDone)
-	return true
+	return nil
 }
 
-func (s *Store) abortOpen(e *Entry) {
-	s.mu.Lock()
-	if s.building[e.slot] == e {
-		delete(s.building, e.slot)
-	}
-	e.retired = true
-	s.releaseLocked(e)
-	s.mu.Unlock()
-	close(e.openDone)
-	s.busy.Add(-1)
-	s.wg.Done()
-}
-
-func (s *Store) pause() {
-	s.mu.Lock()
-	s.paused = s.now().Add(diskPause)
-	s.mu.Unlock()
-}
-
-// start runs e's build now, unless something already started it.
-func (s *Store) start(e *Entry) {
-	if e.started.CompareAndSwap(false, true) {
-		go s.run(e)
-	}
-}
-
-// queue runs e's build when no other speculative work is running, unless a
-// request starts it first.
-func (s *Store) queue(e *Entry) {
-	go func() {
-		select {
-		case s.spec <- struct{}{}:
-			defer func() { <-s.spec }()
-		case <-s.ctx.Done():
-		}
-		if e.started.CompareAndSwap(false, true) {
-			s.run(e)
+func (s *Store) encode(ctx context.Context, e *Entry, speculative bool) error {
+	defer func() {
+		if !e.openOK {
+			close(e.openDone)
 		}
 	}()
+	if speculative {
+		select {
+		case <-e.promote:
+		case s.spec <- struct{}{}:
+			defer func() { <-s.spec }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	select {
+	case s.builds <- struct{}{}:
+		defer func() { <-s.builds }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	allowed := s.building[e.slot] == e && !s.closed && !s.now().Before(s.paused)
+	s.mu.Unlock()
+	if !allowed {
+		return context.Canceled
+	}
+	if err := s.open(e); err != nil {
+		return err
+	}
+	if err := e.safeBuild(reqmemo.With(ctx)); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := e.images.Flush(); err != nil {
+		return &diskError{err}
+	}
+	return nil
 }
 
-func (s *Store) run(e *Entry) {
+func (s *Store) run(ctx context.Context, cancel context.CancelFunc, e *Entry, speculative bool) {
 	defer s.wg.Done()
 	defer s.busy.Add(-1)
-	ctx, cancel := context.WithTimeout(s.ctx, buildLimit)
-	err := ctx.Err()
-	if err == nil {
-		// Bound encoding across every slot: followers wait on this
-		// build either way, so queuing here only delays their first
-		// byte when the machine is already saturated.
-		select {
-		case s.builds <- struct{}{}:
-			err = e.safeBuild(reqmemo.With(ctx))
-			<-s.builds
-		case <-ctx.Done():
-			err = ctx.Err()
-		}
-	}
+	defer func() {
+		s.mu.Lock()
+		s.reserved--
+		s.mu.Unlock()
+	}()
+	err := s.encode(ctx, e, speculative)
 	cancel()
-	if err == nil {
-		if err = e.images.Flush(); err != nil {
-			err = &diskError{err}
-		}
-	}
 	var bodySize, sideSize int64
 	if closeErr := e.closeFiles(); err == nil && closeErr != nil {
 		err = &diskError{closeErr}
@@ -509,42 +502,62 @@ func (s *Store) run(e *Entry) {
 	e.done, e.err = true, err
 	close(e.wake)
 	e.mu.Unlock()
-	if s.building[e.slot] == e {
+	current := s.building[e.slot] == e
+	if current {
 		delete(s.building, e.slot)
 	}
-	e.usage = size
-	s.used += size
+	if errors.As(err, new(*diskError)) {
+		s.paused = s.now().Add(diskPause)
+	}
 	committed := false
-	if err == nil && !s.closed && !e.retired && size <= diskCap/2 {
-		if old := s.ready[e.slot]; old == nil || !old.state.At.After(e.state.At) {
-			if old != nil {
-				s.retireLocked(old)
-			}
+	if current && err == nil && !s.closed && !e.retired && size <= diskCap/2 {
+		old := s.ready[e.slot]
+		if (old == nil || !old.state.At.After(e.state.At)) && s.makeRoomLocked(size, old) {
+			e.usage = size
+			s.used += size
 			e.ready, e.lastUsed = true, s.now()
 			e.bodySize = bodySize
 			// The build signed the artwork under its own credential.
 			e.renewed[e.owner] = e.state.At
 			s.ready[e.slot] = e
+			if u := s.uses[e.slot]; u != nil {
+				u.retry = time.Time{}
+			}
 			committed = true
 		}
 	}
 	if !committed {
+		// A failed refresh leaves the previous listing available. Back off
+		// from completion, including when a result could not fit on disk.
+		if current && s.ready[e.slot] != nil {
+			if u := s.uses[e.slot]; u != nil {
+				u.retry = maxTime(s.now(), e.state.At).Add(rebuildFloor)
+			}
+		}
+		if e.retired {
+			s.pending += size
+		}
+		e.usage = size
+		s.used += size
 		s.retireLocked(e)
 	}
 	s.sweepLocked()
-	if committed {
-		e.refs++ // the compression's
-		s.busy.Add(1)
-		s.wg.Add(1)
+	if !committed {
+		s.releaseLocked(e)
 	}
-	s.releaseLocked(e)
 	s.mu.Unlock()
-	if errors.As(err, new(*diskError)) {
-		s.pause()
-	}
 	if committed {
-		go s.compress(e)
+		// Keep the build's reservation and reference through compression,
+		// so rapid foreground builds cannot create an unbounded gzip queue.
+		s.compress(e)
 	}
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 // safeBuild runs the build. Outside a request goroutine nothing recovers a
@@ -560,8 +573,6 @@ func (e *Entry) safeBuild(ctx context.Context) (err error) {
 
 // compress writes e's gzip encoding behind it, for clients that accept one.
 func (s *Store) compress(e *Entry) {
-	defer s.wg.Done()
-	defer s.busy.Add(-1)
 	ok := false
 	select {
 	case s.spec <- struct{}{}:
@@ -572,11 +583,10 @@ func (s *Store) compress(e *Entry) {
 	size, err := e.fileSize(".json.gz")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if ok && err == nil && !e.retired && !e.bodyBad {
+	if ok && err == nil && !e.retired && !e.bodyBad && s.makeRoomLocked(size, nil) {
 		e.gzipSize = size
 		e.usage += size
 		s.used += size
-		s.sweepLocked()
 	} else {
 		_ = os.Remove(s.path(e.id, ".json.gz"))
 	}
@@ -655,11 +665,21 @@ func (s *Store) release(e *Entry) {
 
 func (s *Store) releaseLocked(e *Entry) {
 	e.refs--
-	if e.refs == 0 && e.retired {
-		e.removeFiles()
-		s.used -= e.usage
-		e.usage = 0
+	if e.refs == 0 {
+		if e.retired {
+			s.pending -= e.usage
+			s.reclaimLocked(e)
+		}
+		if s.used > diskCap {
+			s.makeRoomLocked(0, nil)
+		}
 	}
+}
+
+func (s *Store) reclaimLocked(e *Entry) {
+	e.removeFiles()
+	s.used -= e.usage
+	e.usage = 0
 }
 
 // retireLocked stops serving e; its files go with its last reader.
@@ -672,32 +692,54 @@ func (s *Store) retireLocked(e *Entry) {
 		delete(s.ready, e.slot)
 	}
 	if e.refs == 0 {
-		e.removeFiles()
-		s.used -= e.usage
-		e.usage = 0
+		s.reclaimLocked(e)
+	} else {
+		s.pending += e.usage
 	}
 }
 
-// sweepLocked retires idle listings, then the least recently fetched while
-// the store is over its cap, and hourly forgets old slots and stray files.
+// makeRoomLocked applies a capacity plan only when it can fit the entire
+// addition. A replaced snapshot may be retired while pinned, but its
+// bytes still count against the cap until release.
+func (s *Store) makeRoomLocked(add int64, replace *Entry) bool {
+	need := s.used + add - diskCap
+	if replace != nil && replace.refs == 0 {
+		need -= replace.usage
+	}
+	if need > 0 {
+		if s.used-s.pending < need {
+			return false
+		}
+		var candidates []snapshotfile.Victim[*Entry]
+		for _, e := range s.ready {
+			if e != replace && e.refs == 0 {
+				candidates = append(candidates, snapshotfile.Victim[*Entry]{Value: e, Bytes: e.usage, LastUsed: e.lastUsed})
+			}
+		}
+		victims, ok := snapshotfile.Plan(candidates, 0, need)
+		if !ok {
+			return false
+		}
+		for _, victim := range victims {
+			s.retireLocked(victim)
+		}
+	}
+	if replace != nil {
+		s.retireLocked(replace)
+	}
+	return true
+}
+
+// sweepLocked retires idle listings and hourly forgets old slots and stray files.
 func (s *Store) sweepLocked() {
 	now := s.now()
 	for _, e := range s.ready {
-		if now.Sub(e.lastUsed) >= Idle {
+		if e.refs == 0 && now.Sub(e.lastUsed) >= Idle {
 			s.retireLocked(e)
 		}
 	}
-	for s.used > diskCap {
-		var oldest *Entry
-		for _, e := range s.ready {
-			if oldest == nil || e.lastUsed.Before(oldest.lastUsed) {
-				oldest = e
-			}
-		}
-		if oldest == nil {
-			break
-		}
-		s.retireLocked(oldest)
+	if s.used > diskCap {
+		s.makeRoomLocked(0, nil)
 	}
 	if now.Sub(s.swept) < time.Hour {
 		return

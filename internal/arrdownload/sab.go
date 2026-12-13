@@ -2,7 +2,6 @@ package arrdownload
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -76,31 +75,23 @@ func (h Handler) sab(w http.ResponseWriter, r *http.Request, c Connection) {
 func (h Handler) sabJobs(w http.ResponseWriter, r *http.Request, c Connection, mode string) {
 	out := []map[string]any{}
 	if mode == "history" {
-		jobs, err := h.Backend.List(r.Context(), c, core.ProtocolUsenet)
+		filter := historyPage(r.Form.Get("start"), r.Form.Get("limit"))
+		filter.Category = r.Form.Get("category")
+		if ids := r.Form.Get("nzo_ids"); ids != "" {
+			filter.IDs = strings.Split(ids, ",")
+		}
+		jobs, err := h.Backend.History(r.Context(), c, core.ProtocolUsenet, filter)
 		if err != nil {
-			clientError(w, err)
+			clientError(w, errDownloadHistory)
 			return
 		}
 		for _, job := range jobs {
-			if category := r.Form.Get("category"); category != "" && category != job.Category {
-				continue
-			}
 			state := "Completed"
 			if job.Failure != "" {
 				state = "Failed"
 			}
-			var size int64
-			for _, f := range job.Files {
-				size += f.Size
-			}
 			out = append(out, map[string]any{"nzo_id": job.ID, "name": job.Name, "category": job.Category,
-				"status": state, "storage": job.Path, "fail_message": job.Failure, "bytes": size})
-		}
-		start, _ := strconv.Atoi(r.Form.Get("start"))
-		limit, _ := strconv.Atoi(r.Form.Get("limit"))
-		out = out[min(max(start, 0), len(out)):]
-		if limit > 0 && limit < len(out) {
-			out = out[:limit]
+				"status": state, "storage": job.Path, "fail_message": job.Failure, "bytes": job.byteSize()})
 		}
 	}
 	respond(w, map[string]any{mode: map[string]any{"slots": out, "noofslots": len(out), "default_root_folder": c.Path}})

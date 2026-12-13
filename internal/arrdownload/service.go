@@ -430,23 +430,6 @@ func (s *Service) find(ctx context.Context, conn, protocol, id string, includeRe
 	return scanJob(s.DB.QueryRowContext(ctx, jobSelect+` AND protocol=? AND id=? AND (removed=0 OR ?=1)`, conn, protocol, id, includeRemoved))
 }
 
-func (s *Service) List(ctx context.Context, c Connection, protocol string) ([]Job, error) {
-	rows, err := s.DB.QueryContext(ctx, jobSelect+` AND protocol=? AND removed=0 ORDER BY created DESC,id LIMIT 2000`, c.ID, protocol)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var jobs []Job
-	for rows.Next() {
-		job, err := scanJob(rows)
-		if err != nil {
-			return nil, err
-		}
-		jobs = append(jobs, job)
-	}
-	return jobs, rows.Err()
-}
-
 func (s *Service) Delete(ctx context.Context, c Connection, protocol string, ids []string, deleteFiles bool) error {
 	for _, id := range ids {
 		if !validID(id) {

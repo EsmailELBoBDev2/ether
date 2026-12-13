@@ -92,6 +92,7 @@ type Report struct {
 	ReencodedAudio                               bool
 	ControlOriginsPinned                         bool
 	InitialTimeline                              []time.Duration
+	ReferenceTimeline                            []time.Duration `json:",omitempty"`
 	InitialPlaylistSHA256                        string
 	Protocol                                     string
 	DecisionSkipped                              bool
@@ -314,7 +315,7 @@ func Run(ctx context.Context, c Config) (r Report, err error) {
 	defer events.Close()
 	p := &player{c: c, start: time.Now(), events: events, client: &http.Client{Timeout: c.RequestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	p.control = c.NewControl(c, Transport{Request: p.request, Event: p.event})
-	r = Report{ReencodedAudio: c.ReencodedAudio, ControlOriginsPinned: c.DecisionOrigin != "" || c.StartOrigin != "" || c.StopOrigin != "", Protocol: c.Protocol, Session: c.Session, StartedAt: p.start.UTC(), DecisionSkipped: c.SkipDecision, IndicesExact: true, Outcome: "failed"}
+	r = Report{ReferenceTimeline: c.ReferenceTimeline, ReencodedAudio: c.ReencodedAudio, ControlOriginsPinned: c.DecisionOrigin != "" || c.StartOrigin != "" || c.StopOrigin != "", Protocol: c.Protocol, Session: c.Session, StartedAt: p.start.UTC(), DecisionSkipped: c.SkipDecision, IndicesExact: true, Outcome: "failed"}
 	b := Buffer{}
 	defer func() {
 		if p.control.Session() != "" {
@@ -396,7 +397,7 @@ func Run(ctx context.Context, c Config) (r Report, err error) {
 			err = me
 		}
 	}()
-	runCtx, cancel := context.WithTimeout(ctx, c.Window)
+	runCtx, cancel := context.WithDeadline(ctx, p.start.Add(c.Window))
 	defer cancel()
 	defer func() {
 		r.ElapsedSeconds = min(p.elapsed(), c.Window.Seconds())
@@ -519,7 +520,7 @@ func Run(ctx context.Context, c Config) (r Report, err error) {
 				break
 			}
 			if spanErr != nil {
-				err = fmt.Errorf("cannot measure video in segment %d: %w", en.index, spanErr)
+				err = fmt.Errorf("cannot measure video in segment %d", en.index)
 				return
 			}
 			expected := p.expectedTimeline(&r)
@@ -635,7 +636,11 @@ func LoadReference(path string) ([]splicecheck.Segment, []time.Duration, error) 
 	for _, s := range r.Segments {
 		out = append(out, splicecheck.Segment{Index: s.Index, Path: filepath.Join(filepath.Dir(path), s.Path), Generation: s.Generation})
 	}
-	return out, r.InitialTimeline, nil
+	timeline := r.ReferenceTimeline
+	if len(timeline) == 0 {
+		timeline = r.InitialTimeline
+	}
+	return out, timeline, nil
 }
 
 // Match the reference to the fetched bounded window; never compare a shorter

@@ -140,7 +140,7 @@ func (o Options) UpgradeRecommendationHistory(ctx context.Context) error {
 func (s *sqlStore) restoreRecentRecommendationEvidence(ctx context.Context, now time.Time) error {
 	return recommendationHistoryTransaction(ctx, s.db, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `INSERT INTO personalize_recommendation_upgrades(name) VALUES (?)
-   ON CONFLICT(name) DO NOTHING`, recommendationEvidenceUpgrade)
+			ON CONFLICT(name) DO NOTHING`, recommendationEvidenceUpgrade)
 		if err != nil {
 			return err
 		}
@@ -150,23 +150,33 @@ func (s *sqlStore) restoreRecentRecommendationEvidence(ctx context.Context, now 
 		cutoff := now.Add(-attributionWindow)
 		for _, timestamp := range []string{"i.first_at", "i.last_at"} {
 			_, err := tx.ExecContext(ctx, `INSERT INTO personalize_recommendation_observations
-    (user_id,item_key,observed_at,day,hub_id,app,session_id,kind,rank)
-    SELECT i.user_id,i.item_key,`+timestamp+`,i.day,i.hub_id,d.app,'',i.kind,i.best_rank
-    FROM personalize_item_impressions i
-    JOIN personalize_row_impressions r USING (day,user_id,hub_id)
-    JOIN personalize_recommendation_days d ON d.day=i.day AND d.user_id=i.user_id AND d.hub_id=i.hub_id
-     AND d.app=LOWER(TRIM(r.device)) AND d.kind=r.kind
-    WHERE i.day BETWEEN ? AND ? AND `+timestamp+` BETWEEN ? AND ? AND d.first_at=0
-     AND d.app IN ('plex','jellyfin','emby','vela','silo','stremio','xtream')
-     AND NOT EXISTS (SELECT 1 FROM personalize_recommendation_entries e
-      WHERE e.user_id=i.user_id AND e.item_key=i.item_key AND e.day=i.day AND e.hub_id=i.hub_id)
-    ON CONFLICT(user_id,item_key,observed_at,hub_id,app,session_id) DO NOTHING`,
+				(user_id,item_key,observed_at,day,hub_id,app,session_id,kind,rank)
+				SELECT i.user_id,i.item_key,`+timestamp+`,i.day,i.hub_id,d.app,'',i.kind,i.best_rank
+				FROM personalize_item_impressions i
+				JOIN personalize_row_impressions r USING (day,user_id,hub_id)
+				JOIN personalize_recommendation_days d ON d.day=i.day AND d.user_id=i.user_id AND d.hub_id=i.hub_id
+				 AND d.app=LOWER(TRIM(r.device)) AND d.kind=r.kind
+				WHERE i.day BETWEEN ? AND ? AND `+timestamp+` BETWEEN ? AND ? AND d.first_at=0
+				 AND d.app IN ('plex','jellyfin','emby','vela','silo','stremio','xtream')
+				 AND NOT EXISTS (SELECT 1 FROM personalize_recommendation_entries e
+				  WHERE e.user_id=i.user_id AND e.item_key=i.item_key AND e.day=i.day AND e.hub_id=i.hub_id)
+				ON CONFLICT(user_id,item_key,observed_at,hub_id,app,session_id) DO NOTHING`,
 				dayOf(cutoff, s.loc), dayOf(now, s.loc), ms(cutoff), ms(now))
 			if err != nil {
 				return err
 			}
 		}
-		return nil
+		// Keep live title deduplication consistent with the impressions
+		// already counted by the history upgrade.
+		_, err = tx.ExecContext(ctx, `INSERT INTO personalize_recommendation_entries
+   (user_id,item_key,day,hub_id,app,last_at,rank)
+   SELECT o.user_id,o.item_key,o.day,o.hub_id,o.app,MAX(o.observed_at),MIN(o.rank)
+   FROM personalize_recommendation_observations o
+   JOIN personalize_recommendation_days d USING (day,user_id,hub_id,app)
+   WHERE o.observed_at BETWEEN ? AND ? AND d.first_at=0
+   GROUP BY o.user_id,o.item_key,o.day,o.hub_id,o.app
+   ON CONFLICT(user_id,item_key,day,hub_id,app) DO NOTHING`, ms(cutoff), ms(now))
+		return err
 	})
 }
 

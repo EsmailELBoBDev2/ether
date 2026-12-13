@@ -312,7 +312,7 @@ func (s *sqlStore) writeRecommendationImpressions(ctx context.Context, tx *sql.T
 	return nil
 }
 
-// Ties use the lower position, then the title in byte order. Legacy
+// Ties use the lower position, then the title. Legacy
 // cohorts with no recorded first timestamp keep their original position.
 func earlierRecommendationExposure(a, b recommendationExposure) bool {
 	return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.position, b.position), cmp.Compare(a.title, b.title), cmp.Compare(a.kind, b.kind)) < 0
@@ -408,7 +408,6 @@ func (s *sqlStore) matchRecommendation(ctx context.Context, tx *sql.Tx, p playRe
 }
 
 func (s *sqlStore) recordRecommendationStart(ctx context.Context, tx *sql.Tx, p *playRecord, match recommendationMatch) error {
-
 	if match.cohortKind != "" {
 		res, err := tx.ExecContext(ctx, `UPDATE personalize_recommendation_days SET play_id = ?
 			WHERE day = ? AND user_id = ? AND hub_id = ? AND app = ? AND play_id = 0`,

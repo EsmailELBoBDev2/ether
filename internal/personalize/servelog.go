@@ -592,10 +592,16 @@ func labelMatchedServe(ctx context.Context, db *sql.DB, userID int64, tk core.Ra
 		}
 		return 0
 	}
+	// A card can be observed again after its page was logged. Use the
+	// corresponding earlier page, and never pick a layout first seen later.
+	evidenceAt := ms(to)
+	if match.hub != "" {
+		evidenceAt = match.at
+	}
 	best := -1
 	for i, a := range cs {
 		if match.hub != "" && (a.hub != match.hub || a.key != match.item || a.session != match.session ||
-			match.at < a.first || match.at > a.last) {
+			a.first > evidenceAt || a.row*1000+a.item != match.rank) {
 			continue
 		}
 		if best == -1 {
@@ -609,8 +615,8 @@ func labelMatchedServe(ctx context.Context, db *sql.DB, userID int64, tk core.Ra
 			if ra > rb {
 				best = i
 			}
-		case min(a.last, ms(to)) != min(b.last, ms(to)):
-			if min(a.last, ms(to)) > min(b.last, ms(to)) {
+		case min(a.last, evidenceAt) != min(b.last, evidenceAt):
+			if min(a.last, evidenceAt) > min(b.last, evidenceAt) {
 				best = i
 			}
 		case a.serve != b.serve:

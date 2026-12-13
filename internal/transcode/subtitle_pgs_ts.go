@@ -10,6 +10,8 @@ import (
 	"io"
 	"strconv"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // MPEG-TS needs a continuous clock to stop demuxing in a sparse subtitle gap.
@@ -26,7 +28,7 @@ func (m *Manager) transportPGSWindow(ctx context.Context, input string, src io.R
 	args = append(args, inputSafetyArgs(input, false)...)
 	if isNetworkURL(input) {
 		// Bounded ranges leave room for a seek while the old range closes.
-		args = append(args, "-initial_request_size", "262144", "-request_size", "4194304", "-multiple_requests", "1")
+		args = append(args, "-initial_request_size", "262144", "-request_size", strconv.Itoa(core.SubtitleWindowRangeSize), "-multiple_requests", "1")
 	}
 	// Read past the window boundary to allow for interleaved and reordered
 	// packets. Only the requested subtitle timestamps are sent to the client.

@@ -914,6 +914,11 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	if indexedPreview || core.IsSubtitleRead(ctx) {
 		depth = 0
 	}
+	if core.IsSubtitleWindowRead(ctx) {
+		// One bounded HTTP range becomes one source read. Usenet can
+		// fetch its articles together while this response is waiting.
+		pool = &m.analysisBufs
+	}
 	if analysis {
 		pool = &m.analysisBufs
 		depth = min(max(depth, 1), 2)
@@ -1192,6 +1197,9 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 			stop := context.AfterFunc(preview.ctx, cancel)
 			defer stop()
 			if preview.subtitle {
+				if length <= core.SubtitleWindowRangeSize && g.infoSnapshot().Container == "mpegts" {
+					ctx = core.WithSubtitleWindowRead(ctx)
+				}
 				_, rerr, werr := m.copyFrom(ctx, subtitleBudgetWriter{Writer: w, job: preview}, g, start, length, count, true)
 				return errors.Join(rerr, werr)
 			}

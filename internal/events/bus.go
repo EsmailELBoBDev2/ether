@@ -204,14 +204,7 @@ func (b *Bus) Publish(ev Envelope) {
 		ev.Source = SourceBuiltin
 	}
 	if ev.Version <= 0 {
-		if b.opts.Registry != nil {
-			if s, ok := b.opts.Registry.Get(ev.Type); ok {
-				ev.Version = s.Version
-			}
-		}
-		if ev.Version <= 0 {
-			ev.Version = 1
-		}
+		ev.Version = b.opts.Registry.publicationVersion(ev.Type)
 	}
 	if len(ev.Payload) == 0 {
 		ev.Payload = json.RawMessage(`{}`)
@@ -256,11 +249,6 @@ func (b *Bus) Publish(ev Envelope) {
 
 // PublishTyped marshals payload into an Envelope and publishes it non-blockingly.
 func (b *Bus) PublishTyped(eventType string, payload any, opts ...EnvelopeOption) error {
-	if b != nil && b.opts.Registry != nil {
-		if s, ok := b.opts.Registry.Get(eventType); ok && s.Version > 0 {
-			opts = append([]EnvelopeOption{WithVersion(s.Version)}, opts...)
-		}
-	}
 	ev, err := NewEnvelope(eventType, payload, opts...)
 	if err != nil {
 		return err

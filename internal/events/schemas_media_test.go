@@ -191,13 +191,13 @@ func TestPlaybackSessionContextFieldsAndPIIRedaction(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 	redacted := s.Redact(doc, RedactOptions{StripPII: true})
-	if _, ok := lookupDotPath(redacted, "viewer.username"); ok {
+	if _, ok, _ := lookupDotPath(redacted, "viewer.username"); ok {
 		t.Error("redacted viewer.username should be stripped")
 	}
-	if _, ok := lookupDotPath(redacted, "network.remoteIP"); ok {
+	if _, ok, _ := lookupDotPath(redacted, "network.remoteIP"); ok {
 		t.Error("redacted network.remoteIP should be stripped")
 	}
-	if v, ok := lookupDotPath(redacted, "titleName"); !ok || v != "The Matrix" {
+	if v, ok, _ := lookupDotPath(redacted, "titleName"); !ok || v != "The Matrix" {
 		t.Errorf("redacted titleName = %v (ok=%v), want %q", v, ok, "The Matrix")
 	}
 

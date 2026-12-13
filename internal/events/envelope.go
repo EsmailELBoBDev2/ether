@@ -37,7 +37,7 @@ const (
 type Envelope struct {
 	ID          string          `json:"id"`
 	Type        string          `json:"type"`
-	Version     int             `json:"version"`
+	Version     int             `json:"version"` // Zero lets the publisher choose the registered version.
 	OccurredAt  time.Time       `json:"occurredAt"`
 	Node        string          `json:"node,omitempty"`
 	Source      string          `json:"source,omitempty"`
@@ -187,7 +187,8 @@ func NewID() string {
 	return "evt_" + hex.EncodeToString(b[:])
 }
 
-// NewEnvelope marshals payload into an Envelope for eventType.
+// NewEnvelope marshals payload into an Envelope for eventType. Without an
+// explicit version, the envelope takes its version from the bus on publication.
 func NewEnvelope(eventType string, payload any, opts ...EnvelopeOption) (Envelope, error) {
 	if err := ValidateType(eventType); err != nil {
 		return Envelope{}, err
@@ -220,7 +221,6 @@ func NewEnvelope(eventType string, payload any, opts ...EnvelopeOption) (Envelop
 	}
 	ev := Envelope{
 		Type:    eventType,
-		Version: 1,
 		Source:  SourceBuiltin,
 		Payload: raw,
 	}
@@ -230,6 +230,28 @@ func NewEnvelope(eventType string, payload any, opts ...EnvelopeOption) (Envelop
 		}
 	}
 	return ev, nil
+}
+
+// NewEnvelope marshals a payload and resolves its schema version for use
+// outside the bus. An explicitly supplied positive version takes precedence.
+func (r *Registry) NewEnvelope(eventType string, payload any, opts ...EnvelopeOption) (Envelope, error) {
+	ev, err := NewEnvelope(eventType, payload, opts...)
+	if err == nil && ev.Version <= 0 {
+		ev.Version = r.publicationVersion(ev.Type)
+	}
+	return ev, err
+}
+
+func (r *Registry) publicationVersion(eventType string) int {
+	if r != nil {
+		r.mu.RLock()
+		version := r.schemas[eventType].Version
+		r.mu.RUnlock()
+		if version > 0 {
+			return version
+		}
+	}
+	return 1
 }
 
 // DecodePayload unmarshals ev.Payload into T.

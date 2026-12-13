@@ -216,6 +216,8 @@ var tierUntouchedTables = []string{
 	"admin_roles", "admin_members",
 	// A viewer's remembered version choice is re-made if the title returns.
 	"resolver_viewer_choices", "resolver_bad_release_cleanup",
+	// Health generations fence verdicts for release and content IDs.
+	"resolver_verification_generation",
 	// Preferred pins upkeep results are keyed by torrent hash, not title,
 	// and its attempt record holds only a time.
 	"resolver_pin_upkeep", "resolver_pin_upkeep_attempt",

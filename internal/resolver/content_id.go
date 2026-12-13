@@ -409,25 +409,18 @@ func (s *Service) allVerificationKeys(rel core.Release, extraKeys ...string) []s
 }
 
 func (s *Service) markVerifiedKeys(ctx context.Context, keys []string) {
-	for _, k := range keys {
-		if k != "" {
-			s.markVerified(ctx, k)
-		}
-	}
+	s.markVerifiedSnapshot(ctx, keys, s.captureVerification(keys))
 }
 
 func (s *Service) recentlyVerifiedKeys(ctx context.Context, keys []string) bool {
-	for _, k := range keys {
-		if k != "" && s.recentlyVerified(ctx, k) {
-			return true
-		}
-	}
-	return false
+	return len(s.verifiedAmongAt(ctx, keys, s.now(), s.healthTTL)) > 0
 }
 
 func (s *Service) verifiedAtRelease(ctx context.Context, rel core.Release) (time.Time, bool) {
-	for _, k := range s.allVerificationKeys(rel) {
-		if at, ok := s.verifiedAt(ctx, k); ok {
+	keys := s.allVerificationKeys(rel)
+	stamps := s.verifiedAmongAt(ctx, keys, s.now(), s.healthTTL)
+	for _, k := range keys {
+		if at, ok := stamps[k]; ok {
 			return at, true
 		}
 	}
@@ -466,7 +459,7 @@ func (s *Service) verifiedReleases(ctx context.Context, results []core.Release) 
 	return out
 }
 
-func (s *Service) forgetVerifiedWithContent(ctx context.Context, releaseID string, extraKeys ...string) {
+func (s *Service) forgetVerifiedWithContent(ctx context.Context, releaseID string, extraKeys ...string) error {
 	var keys []string
 	keys = appendUniqueKey(keys, releaseID)
 	for _, k := range s.idContentKeys(releaseID) {
@@ -475,9 +468,11 @@ func (s *Service) forgetVerifiedWithContent(ctx context.Context, releaseID strin
 	for _, k := range extraKeys {
 		keys = appendUniqueKey(keys, k)
 	}
+	var err error
 	for _, k := range keys {
-		s.forgetVerified(ctx, k)
+		err = errors.Join(err, s.forgetVerified(ctx, k))
 	}
+	return err
 }
 
 // noteFailedGrab persists a dead-post or failed-grab content identity so every

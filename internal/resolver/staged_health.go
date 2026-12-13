@@ -73,36 +73,10 @@ func (s *Service) verifiedRetention() time.Duration {
 	return s.healthTTL
 }
 
-// lastVerifiedAt returns when key last passed a check, however long ago
-// (as far as the table keeps it).
-func (s *Service) lastVerifiedAt(ctx context.Context, key string) (time.Time, bool) {
-	if key == "" || s.healthTTL <= 0 {
-		return time.Time{}, false
-	}
-	s.mu.RLock()
-	at, ok := s.verified[key]
-	s.mu.RUnlock()
-	if ok || s.db == nil {
-		return at, ok
-	}
-	var unix int64
-	if err := s.db.QueryRowContext(ctx, `SELECT checked_at FROM resolver_verified WHERE release_id=? AND sample_version=1`, key).Scan(&unix); err != nil {
-		return time.Time{}, false
-	}
-	return time.Unix(unix, 0), true
-}
-
-// quickRecheck reports whether a check of rel (not recently verified) is a
-// re-check of a release that passed within its quick re-check window.
+// quickRecheck uses a longer history window than playback trust.
 func (s *Service) quickRecheck(ctx context.Context, rel core.Release, keys []string) bool {
 	now := s.now()
-	window := quickRecheckWindowFor(rel, now)
-	for _, k := range keys {
-		if at, ok := s.lastVerifiedAt(ctx, k); ok && !at.After(now) && now.Sub(at) < window {
-			return true
-		}
-	}
-	return false
+	return len(s.verifiedAmongAt(ctx, keys, now, quickRecheckWindowFor(rel, now))) > 0
 }
 
 // stagedCheck is what the background verdict of one staged check needs to
@@ -113,6 +87,7 @@ type stagedCheck struct {
 	rel        core.Release
 	nzb        []byte
 	verifyKeys []string
+	snapshot   map[string]*verificationGeneration
 	extraKeys  []string
 	healthKeys []string
 	evidence   *core.ReleaseEvidence // the first stage's provider facts
@@ -127,6 +102,8 @@ func (s *Service) newStagedCheck(ctx context.Context, rel core.Release, nzb []by
 		verifyKeys: verifyKeys, extraKeys: extraKeys, healthKeys: healthKeys, evidence: evidence,
 	}
 	c.request = &core.StagedHealth{Quick: s.quickRecheck(ctx, rel, verifyKeys), Done: c.done}
+	c.verifyKeys = appendUniqueKey(append([]string(nil), verifyKeys...), exactPlaybackHealthKey(rel.ID, nzb))
+	c.snapshot = s.captureVerification(c.verifyKeys)
 	return c
 }
 
@@ -146,14 +123,13 @@ func (c *stagedCheck) done(r core.StagedHealthResult) {
 	defer stop()
 	switch {
 	case r.Err == nil:
-		s.markVerifiedKeys(ctx, c.verifyKeys)
-		s.markVerified(ctx, exactPlaybackHealthKey(c.rel.ID, c.nzb))
+		s.markVerifiedSnapshot(ctx, c.verifyKeys, c.snapshot)
 		s.recordUsenetVerdict(c.rel, c.nzb, true, "")
 		if c.evidence != nil && s.releaseHealth != nil {
 			s.releaseHealth.Observe(ctx, c.rel, c.healthKeys, c.nzb, c.evidence, nil, true, false, true)
 		}
 	case r.Damaged():
-		s.unverify(ctx, appendUniqueKey(c.verifyKeys, exactPlaybackHealthKey(c.rel.ID, c.nzb)))
+		s.unverify(ctx, c.verifyKeys)
 		s.recordUsenetVerdict(c.rel, c.nzb, false, r.Err.Error())
 		s.recordFailedValidation(ctx, c.rel, validation{rel: c.rel, healthChecked: true, err: r.Err, extraContentKeys: c.extraKeys})
 		if c.evidence != nil && s.releaseHealth != nil {
@@ -169,25 +145,13 @@ func (c *stagedCheck) done(r core.StagedHealthResult) {
 // unverify drops stale pass records. The failed validation is recorded
 // separately using the same release and content keys.
 func (s *Service) unverify(ctx context.Context, keys []string) {
-	if len(keys) == 0 {
-		return
+	var scopes []string
+	for _, key := range keys {
+		scopes = appendUniqueKey(scopes, verificationScope(key))
 	}
-	now := s.now()
-	s.mu.Lock()
-	for _, k := range keys {
-		delete(s.verified, k)
-		s.cacheVerifiedMissLocked(k, now)
-	}
-	s.mu.Unlock()
-	if s.db == nil {
-		return
-	}
-	// Queued like markVerified's write, so it cannot run before it.
-	s.persistBookkeeping(ctx, func(ctx context.Context) {
-		for _, k := range keys {
-			if k != "" {
-				_, _ = s.db.ExecContext(ctx, `DELETE FROM resolver_verified WHERE release_id=?`, k)
-			}
+	for _, scope := range scopes {
+		if err := s.revokeVerification(ctx, scope); err != nil {
+			s.log.Warn("could not revoke release health", "error", err)
 		}
-	})
+	}
 }

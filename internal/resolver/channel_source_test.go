@@ -63,7 +63,9 @@ func TestChannelSourceAdmission(t *testing.T) {
 		if !ok || got.ID != small.ID {
 			t.Fatalf("ready source=%s ok=%v", got.ID, ok)
 		}
-		svc.verified[small.ID] = svc.now().Add(-6 * time.Minute)
+		entry := svc.verified[small.ID]
+		entry.at = svc.now().Add(-6 * time.Minute)
+		svc.verified[small.ID] = entry
 		if _, ok := svc.ReadyChannelRelease(ctx, req); ok {
 			t.Fatal("stale health evidence admitted substitute")
 		}

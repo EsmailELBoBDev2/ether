@@ -512,9 +512,11 @@ const postersByPopularity = `SELECT key, poster FROM catalog_titles WHERE type=?
 // postersByRank walks the rank's _pop index (popularity as of the last
 // rebuild, ties in key order) and reads each title by key. CROSS JOIN keeps
 // the rank as SQLite's outer loop. The title row's browsable and adult are
-// checked too, with unary plus so they never pick an index: before the
-// title index swap a plain t.browsable=1 let SQLite probe
-// catalog_titles_browse_warm per rank row (8,000 movies: 0.05 ms to 15 ms).
+// checked too, with unary plus so they never pick a secondary index over the
+// primary-key lookup: before the title index swap a plain t.browsable=1 let
+// SQLite probe catalog_titles_browse_warm per rank row (8,000 movies: 0.05 ms
+// to 15 ms), and after ANALYZE on poster-sparse tables a plain t.adult=0 lets
+// SQLite scan catalog_titles_artwork_poster per rank row.
 const postersByRank = `SELECT t.key, t.poster FROM catalog_rank r CROSS JOIN catalog_titles t ON t.key=r.key WHERE r.type=? AND r.browsable=1 AND r.adult=0 AND +t.browsable=1 AND +t.adult=0 AND t.poster<>'' ORDER BY r.rk ASC, r.key ASC LIMIT ?`
 
 // LibraryPosters returns the first poster paths for a library collage

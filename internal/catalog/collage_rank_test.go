@@ -76,7 +76,57 @@ func TestLibraryPostersFollowRank(t *testing.T) {
 			}
 			out = append(out, k)
 		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
 		return out
+	}
+	checkPlan := func(label string) {
+		t.Helper()
+		rows, err := c.db.QueryContext(ctx, `EXPLAIN QUERY PLAN `+postersByRank, string(core.TypeMovie), 16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		rows.Close()
+		rankIndex := false
+		titlePK := false
+		for _, d := range plan {
+			if strings.Contains(d, "TEMP B-TREE") {
+				t.Fatalf("%s: plan sorts: %q", label, plan)
+			}
+			if strings.Contains(d, "SCAN ") {
+				t.Fatalf("%s: plan scans: %q", label, plan)
+			}
+			if strings.Contains(d, "catalog_rank_") && strings.Contains(d, "COVERING INDEX") && strings.Contains(d, "_pop") {
+				rankIndex = true
+			}
+			if strings.Contains(d, "SEARCH t USING INTEGER PRIMARY KEY") {
+				titlePK = true
+			}
+			if strings.Contains(d, "SEARCH t USING") && !strings.Contains(d, "INTEGER PRIMARY KEY") {
+				t.Fatalf("%s: plan uses non-PK index on catalog_titles: %q", label, plan)
+			}
+		}
+		if !rankIndex {
+			t.Fatalf("%s: plan does not walk a rank _pop covering index: %q", label, plan)
+		}
+		if !titlePK {
+			t.Fatalf("%s: plan does not probe catalog_titles by INTEGER PRIMARY KEY: %q", label, plan)
+		}
 	}
 	movies := func(ids ...int64) []int64 {
 		out := make([]int64, len(ids))
@@ -106,6 +156,9 @@ func TestLibraryPostersFollowRank(t *testing.T) {
 	if !c.rankReady.Load() {
 		t.Fatal("rank not ready after a rebuild")
 	}
+	// Pre-swap plan: unary plus must keep catalog_titles on INTEGER PRIMARY KEY
+	// instead of probing catalog_titles_browse_warm before ANALYZE.
+	checkPlan("pre-swap")
 	// The state this read is for: popularity has left the title indexes.
 	if err := c.ReplacePopularityIndexes(ctx); err != nil {
 		t.Fatal(err)
@@ -116,9 +169,14 @@ func TestLibraryPostersFollowRank(t *testing.T) {
 	if want := byPopularity(); !slices.Equal(top, want) {
 		t.Fatalf("fixture: popularity order %v", want)
 	}
-	// A popularity change waits for the next rebuild.
+	// A popularity change waits for the next rebuild when rankReady is true,
+	// while the rankReady=false fallback reads live popularity order.
 	exec(`UPDATE catalog_titles SET popularity=1000 WHERE key=?`, int64(core.MovieKey(1)))
 	check("popularity changed", top)
+	c.rankReady.Store(false)
+	check("rankReady fallback", byPopularity())
+	c.rankReady.Store(true)
+	check("rankReady restored", top)
 	// A title stored after the build enters at its popularity; a deleted
 	// one leaves at once.
 	if err := c.upsertMany(ctx, []core.Title{{Key: core.MovieKey(200), Type: core.TypeMovie, Title: "New", Released: rel, Popularity: 600, PosterPath: "/n.jpg"}}, upsertOpts{browsable: true}); err != nil {
@@ -133,10 +191,30 @@ func TestLibraryPostersFollowRank(t *testing.T) {
 	// Posters, visibility and adult flags count at once.
 	exec(`UPDATE catalog_titles SET poster='' WHERE key=?`, int64(core.MovieKey(29)))
 	exec(`UPDATE catalog_titles SET poster='/b.jpg' WHERE key=?`, int64(core.MovieKey(103)))
+	exec(`UPDATE catalog_titles SET poster='/m26-v2.jpg' WHERE key=?`, int64(core.MovieKey(26)))
 	exec(`UPDATE catalog_titles SET browsable=0 WHERE key=?`, int64(core.MovieKey(28)))
 	exec(`UPDATE catalog_titles SET adult=1 WHERE key=?`, int64(core.MovieKey(27)))
 	exec(`UPDATE catalog_titles SET browsable=1 WHERE key=?`, int64(core.MovieKey(102)))
-	check("changed at once", movies(1, 200, 102, 103, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15))
+	exec(`UPDATE catalog_titles SET adult=0 WHERE key=?`, int64(core.MovieKey(101)))
+	check("changed at once", movies(1, 200, 101, 102, 103, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16))
+	gotWithUpdatedPoster, err := c.LibraryPosters(ctx, core.TypeMovie, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotWithUpdatedPoster) != 6 || gotWithUpdatedPoster[5].Key != core.MovieKey(26) || gotWithUpdatedPoster[5].PosterPath != "/m26-v2.jpg" {
+		t.Fatalf("updated poster / limit=6: %+v", gotWithUpdatedPoster)
+	}
+	// Restore adult=1 on 101 so ties expectation below matches the remaining movies.
+	exec(`UPDATE catalog_titles SET adult=1 WHERE key=?`, int64(core.MovieKey(101)))
+
+	// Shows read their own type partition independently.
+	shows, err := c.LibraryPosters(ctx, core.TypeShow, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(shows) != 1 || shows[0].Key != core.ShowKey(1) || shows[0].PosterPath != "/s.jpg" {
+		t.Fatalf("show posters: %+v", shows)
+	}
 
 	// Equal popularity: key order.
 	exec(`UPDATE catalog_titles SET popularity=50 WHERE key IN (?,?,?)`, int64(core.MovieKey(26)), int64(core.MovieKey(14)), int64(core.MovieKey(20)))
@@ -144,45 +222,33 @@ func TestLibraryPostersFollowRank(t *testing.T) {
 	ties := movies(1, 200, 102, 103, 14, 20, 26, 25, 24, 23, 22, 21, 19, 18, 17, 16)
 	check("ties", ties)
 
-	// While a rebuild fills the idle copy, reads keep the live one, and a
-	// title stored meanwhile shows at once and survives the swap.
+	// While a rebuild fills the idle copy, reads keep the live one, and writes
+	// (insert, delete) meanwhile show at once and survive the swap.
+	duringWant := movies(300, 1, 200, 102, 103, 14, 20, 26, 24, 23, 22, 21, 19, 18, 17, 16)
 	rankBuildHook = func() {
 		check("during a rebuild", ties)
 		if err := c.upsertMany(ctx, []core.Title{{Key: core.MovieKey(300), Type: core.TypeMovie, Title: "During", Released: rel, Popularity: 5000, PosterPath: "/d.jpg"}}, upsertOpts{browsable: true}); err != nil {
 			t.Fatal(err)
 		}
-		check("stored during a rebuild", append(movies(300), ties[:15]...))
+		exec(`DELETE FROM catalog_titles WHERE key=?`, int64(core.MovieKey(25)))
+		check("stored during a rebuild", duringWant)
 	}
 	defer func() { rankBuildHook = nil }()
 	rebuild()
 	rankBuildHook = nil
-	check("after that rebuild", append(movies(300), ties[:15]...))
+	check("after that rebuild", duringWant)
 
-	// The read walks a rank copy's _pop index and sorts nothing.
-	rows, err := c.db.QueryContext(ctx, `EXPLAIN QUERY PLAN `+postersByRank, string(core.TypeMovie), 16)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var plan []string
-	for rows.Next() {
-		var id, parent, unused int
-		var detail string
-		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
-			t.Fatal(err)
-		}
-		plan = append(plan, detail)
-	}
-	rows.Close()
-	rankIndex := false
-	for _, d := range plan {
-		if strings.Contains(d, "TEMP B-TREE") {
-			t.Fatalf("plan sorts: %q", plan)
-		}
-		if strings.Contains(d, "catalog_rank_") && strings.Contains(d, "_pop") {
-			rankIndex = true
-		}
-	}
-	if !rankIndex {
-		t.Fatalf("plan does not walk a rank _pop index: %q", plan)
+	// The read walks a rank copy's _pop covering index, probes catalog_titles
+	// by INTEGER PRIMARY KEY, and sorts nothing — post-swap, after ANALYZE,
+	// and even when zero posters remain (so +t.adult=0 keeps SQLite off the
+	// empty catalog_titles_artwork_poster partial index).
+	checkPlan("post-swap")
+	exec(`ANALYZE`)
+	checkPlan("post-swap analyzed")
+	exec(`UPDATE catalog_titles SET poster=''`)
+	exec(`ANALYZE`)
+	checkPlan("post-swap zero posters analyzed")
+	if got := posters(); len(got) != 0 {
+		t.Fatalf("zero posters: got %v", got)
 	}
 }

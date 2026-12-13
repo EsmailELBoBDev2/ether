@@ -64,18 +64,27 @@ func (b *Bus) markPlaybackAttempt(ev *Envelope) {
 	attempts := &b.playbackAttempts
 	attempts.mu.Lock()
 	defer attempts.mu.Unlock()
+	prev, hasAttempt := attempts.recent[key]
+	if hasAttempt && ev.OccurredAt.Before(prev.at) {
+		// Late failures get their own ID, and late starts leave the newer
+		// attempt open. Neither changes the first failure's window.
+		if ev.Type == EventPlaybackSessionFailed {
+			ev.Meta.PlaybackAttemptID = ev.ID
+		}
+		return
+	}
 	if ev.Type == EventPlaybackSessionStarted {
 		delete(attempts.recent, key)
 		return
 	}
-	if prev, ok := attempts.recent[key]; ok && !ev.OccurredAt.Before(prev.at) && ev.OccurredAt.Sub(prev.at) < playbackRetryWindow {
+	if hasAttempt && ev.OccurredAt.Sub(prev.at) < playbackRetryWindow {
 		ev.Meta.PlaybackAttemptID = prev.id
 		return
 	}
 	if attempts.recent == nil {
 		attempts.recent = make(map[playbackAttemptKey]playbackAttempt)
 	}
-	if len(attempts.recent) >= maxRecentAttempts {
+	if !hasAttempt && len(attempts.recent) >= maxRecentAttempts {
 		var oldestKey playbackAttemptKey
 		var oldest time.Time
 		for k, p := range attempts.recent {

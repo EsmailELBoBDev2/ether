@@ -185,6 +185,8 @@ func (b *Bus) SubscribeFunc(ctx context.Context, opts SubscriptionOptions, fn fu
 
 // Publish dispatches ev to every matching subscriber without ever blocking.
 // Missing ID, OccurredAt, Node, Source, Version and Payload fields are defaulted.
+// Publish reads the caller's payload until it returns. Each delivery and drop
+// callback receives its own payload bytes.
 func (b *Bus) Publish(ev Envelope) {
 	if b == nil {
 		return
@@ -246,7 +248,7 @@ func (b *Bus) Publish(ev Envelope) {
 				)
 			}
 			if b.opts.OnDrop != nil {
-				b.opts.OnDrop(sub.name, ev)
+				b.opts.OnDrop(sub.name, ev.clone())
 			}
 		}
 	}
@@ -357,7 +359,7 @@ func (s *Subscription) tryDeliver(ev Envelope) bool {
 		return true
 	}
 	select {
-	case s.ch <- ev:
+	case s.ch <- ev.clone():
 		s.delivered.Add(1)
 		return true
 	default:

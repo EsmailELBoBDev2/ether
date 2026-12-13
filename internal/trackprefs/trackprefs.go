@@ -230,8 +230,20 @@ func (s *Service) storedRules(ctx context.Context, user int64) (Rules, bool, err
 }
 
 func (s *Service) GetRules(ctx context.Context, user int64) (Rules, error) {
-	r := Default()
-	r = s.fillAccountLayer(ctx, user, r)
+	r, err := s.inheritedRules(ctx, user)
+	if err != nil {
+		return r, err
+	}
+	if own, ok, err := s.storedRules(ctx, user); err != nil {
+		return r, err
+	} else if ok {
+		r = overlayRules(r, own)
+	}
+	return r, nil
+}
+
+func (s *Service) inheritedRules(ctx context.Context, user int64) (Rules, error) {
+	r := s.fillAccountLayer(ctx, user, Default())
 	if user > 0 {
 		if shared, ok, err := s.storedRules(ctx, 0); err != nil {
 			return r, err
@@ -243,11 +255,6 @@ func (s *Service) GetRules(ctx context.Context, user int64) (Rules, error) {
 				r.AudioLanguages = langs
 			}
 		}
-	}
-	if own, ok, err := s.storedRules(ctx, user); err != nil {
-		return r, err
-	} else if ok {
-		r = overlayRules(r, own)
 	}
 	return r, nil
 }
@@ -965,55 +972,88 @@ func (s *Service) updateViewerRules(ctx context.Context, user int64, update func
 	if user <= 0 {
 		return errors.New("invalid user")
 	}
+	rules, err := updateViewerRules(ctx, s.db, user, func() (Rules, error) {
+		return s.GetRules(ctx, user)
+	}, update)
+	if err != nil {
+		return err
+	}
+	s.forgetRules()
+	return s.syncLanguages(ctx, user, rules)
+}
+
+// PrepareViewerRulesUpdate loads inherited defaults before the caller takes a
+// write lock. The returned operation reads and updates the viewer row on tx.
+func (s *Service) PrepareViewerRulesUpdate(ctx context.Context, user int64, update func(*Rules)) (func(*sql.Tx) (Rules, error), error) {
+	inherited, err := s.inheritedRules(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	return func(tx *sql.Tx) (Rules, error) {
+		return updateViewerRules(ctx, tx, user, func() (Rules, error) {
+			return inherited, nil
+		}, update)
+	}, nil
+}
+
+func (s *Service) ViewerRulesCommitted() {
+	s.forgetRules()
+}
+
+type viewerRulesWriter interface {
+	store.Querier
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func updateViewerRules(ctx context.Context, db viewerRulesWriter, user int64, defaults func() (Rules, error), update func(*Rules)) (Rules, error) {
 	for attempt := 0; attempt < 16; attempt++ {
 		var old string
-		err := s.db.QueryRowContext(ctx, `SELECT rules FROM trackprefs_rules WHERE user_id=?`, user).Scan(&old)
+		err := db.QueryRowContext(ctx, `SELECT rules FROM trackprefs_rules WHERE user_id=?`, user).Scan(&old)
 		exists := err == nil
 		var rules Rules
 		if errors.Is(err, sql.ErrNoRows) {
-			rules, err = s.GetRules(ctx, user)
+			rules, err = defaults()
 		} else if err == nil {
 			rules = Default()
 			err = json.Unmarshal([]byte(old), &rules)
 		}
 		if err != nil {
-			return err
+			return Rules{}, err
 		}
 		update(&rules)
 		rules.canonicalizeLanguages()
 		if err = rules.Validate(); err != nil {
-			return err
+			return Rules{}, err
 		}
 		data, err := json.Marshal(rules)
 		if err != nil {
-			return err
+			return Rules{}, err
 		}
 		var res sql.Result
 		if exists {
-			res, err = s.db.ExecContext(ctx, `UPDATE trackprefs_rules SET rules=? WHERE user_id=? AND rules=? AND EXISTS(SELECT 1 FROM auth_users WHERE id=? AND active=1)`, string(data), user, old, user)
+			res, err = db.ExecContext(ctx, `UPDATE trackprefs_rules SET rules=? WHERE user_id=? AND rules=? AND EXISTS(SELECT 1 FROM auth_users WHERE id=? AND active=1)`, string(data), user, old, user)
 		} else {
-			res, err = s.db.ExecContext(ctx, `INSERT INTO trackprefs_rules(user_id,rules) SELECT ?,? WHERE EXISTS(SELECT 1 FROM auth_users WHERE id=? AND active=1) ON CONFLICT(user_id) DO NOTHING`, user, string(data), user)
+			res, err = db.ExecContext(ctx, `INSERT INTO trackprefs_rules(user_id,rules) SELECT ?,? WHERE EXISTS(SELECT 1 FROM auth_users WHERE id=? AND active=1) ON CONFLICT(user_id) DO NOTHING`, user, string(data), user)
 		}
 		if err != nil {
-			return err
+			return Rules{}, err
 		}
 		n, err := res.RowsAffected()
 		if err != nil {
-			return err
+			return Rules{}, err
 		}
 		if n == 1 {
-			s.forgetRules()
-			return s.syncLanguages(ctx, user, rules)
+			return rules, nil
 		}
 		var active int
-		if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM auth_users WHERE id=? AND active=1`, user).Scan(&active); err != nil {
-			return err
+		if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM auth_users WHERE id=? AND active=1`, user).Scan(&active); err != nil {
+			return Rules{}, err
 		}
 		if active == 0 {
-			return core.ErrUnauthorized
+			return Rules{}, core.ErrUnauthorized
 		}
 	}
-	return errors.New("trackprefs: concurrent update retry limit")
+	return Rules{}, errors.New("trackprefs: concurrent update retry limit")
 }
 
 func (s *Service) syncLanguages(ctx context.Context, user int64, r Rules) error {

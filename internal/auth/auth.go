@@ -1907,24 +1907,47 @@ func (s *Service) plexShareEcho(id int64, secs []core.LibraryID) bool {
 	return true
 }
 
+func viewerLanguagesJSON(languages []string) string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, language := range languages {
+		language = strings.ToLower(strings.TrimSpace(language))
+		if language != "" && !seen[language] {
+			seen[language] = true
+			out = append(out, language)
+		}
+	}
+	raw, _ := json.Marshal(out)
+	return string(raw)
+}
+
+// UpdateViewerLanguagesInTransaction mirrors track rules into the viewer row.
+// The caller holds the viewer lock and publishes the change after commit.
+func (s *Service) UpdateViewerLanguagesInTransaction(ctx context.Context, tx *sql.Tx, id int64, audio, subtitles []string) (bool, error) {
+	auds := viewerLanguagesJSON(audio)
+	subs := viewerLanguagesJSON(subtitles)
+	res, err := tx.ExecContext(ctx, `UPDATE auth_users SET audio_languages=?, subtitle_languages=?, updated_at=? WHERE id=? AND (audio_languages<>? OR subtitle_languages<>?)`, auds, subs, s.o.Now().Unix(), id, auds, subs)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+func (s *Service) ViewerLanguagesCommitted(ctx context.Context) {
+	s.gen.Add(1)
+	if err := s.reload(ctx); err != nil {
+		s.log.Warn("auth: reload after viewer language update", "err", err)
+	}
+	s.notify("")
+}
+
 func (s *Service) UpdateUser(ctx context.Context, u core.User) error {
 	if u.StreamLimit < 0 {
 		return fmt.Errorf("auth: stream limit must be >= 0")
 	}
-	norm := func(xs []string) []string {
-		out := []string{}
-		seen := map[string]bool{}
-		for _, x := range xs {
-			x = strings.ToLower(strings.TrimSpace(x))
-			if x != "" && !seen[x] {
-				seen[x] = true
-				out = append(out, x)
-			}
-		}
-		return out
-	}
-	subs, _ := json.Marshal(norm(u.SubtitleLanguages))
-	auds, _ := json.Marshal(norm(u.AudioLanguages))
+	subs := viewerLanguagesJSON(u.SubtitleLanguages)
+	auds := viewerLanguagesJSON(u.AudioLanguages)
 	secs := u.AllowedLibraries
 	if secs == nil {
 		secs = []core.LibraryID{}
@@ -1939,7 +1962,7 @@ func (s *Service) UpdateUser(ctx context.Context, u core.User) error {
 	secJSON, _ := json.Marshal(secs)
 	res, err := s.db.ExecContext(ctx, `UPDATE auth_users SET stream_limit=?, max_content_rating=?, subtitle_languages=?,
 		audio_languages=?, allowed_libraries=?, updated_at=? WHERE id=?`,
-		u.StreamLimit, strings.TrimSpace(u.MaxContentRating), string(subs), string(auds), string(secJSON), s.o.Now().Unix(), u.ID)
+		u.StreamLimit, strings.TrimSpace(u.MaxContentRating), subs, auds, string(secJSON), s.o.Now().Unix(), u.ID)
 	if err != nil {
 		return fmt.Errorf("auth: update user: %w", err)
 	}

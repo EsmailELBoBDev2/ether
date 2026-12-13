@@ -37,3 +37,12 @@ type PreferenceUpdate func(current json.RawMessage) (json.RawMessage, error)
 type UpdatingPreferences interface {
 	Update(context.Context, *core.Viewer, string, string, PreferenceUpdate) error
 }
+
+// SubtitlePreferenceUpdate applies the supplied fields to current subtitle settings.
+type SubtitlePreferenceUpdate func(*TrackPreferences)
+
+// PreferencesWithSubtitles commits a presentation change together with a
+// change to the viewer's shared subtitle rules.
+type PreferencesWithSubtitles interface {
+	UpdateWithSubtitles(context.Context, *core.Viewer, string, string, PreferenceUpdate, SubtitlePreferenceUpdate) error
+}

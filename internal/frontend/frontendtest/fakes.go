@@ -688,6 +688,7 @@ type Preferences struct {
 	GetFunc    func(context.Context, *core.Viewer, string, string) (json.RawMessage, error)
 	PutFunc    func(context.Context, *core.Viewer, string, string, json.RawMessage) error
 	DeleteFunc func(context.Context, *core.Viewer, string, string) error
+	UpdateFunc func(context.Context, *core.Viewer, string, string, frontend.PreferenceUpdate) error
 }
 
 func (f Preferences) Get(ctx context.Context, v *core.Viewer, client, key string) (json.RawMessage, error) {
@@ -701,6 +702,23 @@ func (f Preferences) Put(ctx context.Context, v *core.Viewer, client, key string
 		return f.PutFunc(ctx, v, client, key, data)
 	}
 	return nil
+}
+
+// Update defaults to a sequential read and write for simple fixtures.
+// Concurrent fixtures can supply their own transactional implementation.
+func (f Preferences) Update(ctx context.Context, v *core.Viewer, client, key string, update frontend.PreferenceUpdate) error {
+	if f.UpdateFunc != nil {
+		return f.UpdateFunc(ctx, v, client, key, update)
+	}
+	current, err := f.Get(ctx, v, client, key)
+	if err != nil && err != frontend.ErrPreferencesNotFound {
+		return err
+	}
+	next, err := update(current)
+	if err != nil {
+		return err
+	}
+	return f.Put(ctx, v, client, key, next)
 }
 func (f Preferences) Delete(ctx context.Context, v *core.Viewer, client, key string) error {
 	if f.DeleteFunc != nil {

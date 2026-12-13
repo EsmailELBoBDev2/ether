@@ -596,6 +596,7 @@ func (s *Session) SkipDamagedSegment(ctx context.Context, inputURL string, info 
 			}
 		}
 		s.wantTrack = 0
+		s.endSeg = -1
 		s.resumeAt = -1
 		s.failures = 0
 		s.failErr = nil

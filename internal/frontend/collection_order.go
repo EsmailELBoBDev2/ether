@@ -14,6 +14,8 @@ const (
 	CollectionOrderSize         = core.CollectionOrderSize
 )
 
+var ConfiguredCollectionTabOrder = core.ConfiguredCollectionTabOrder
+
 var WithCollectionOrder = core.WithCollectionOrder
 
 var SortCollectionHeaders = core.SortCollectionHeaders

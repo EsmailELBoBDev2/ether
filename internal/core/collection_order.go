@@ -31,6 +31,18 @@ type CollectionTabOrderSource interface {
 	CollectionTabOrder(context.Context) (CollectionTabOrder, error)
 }
 
+// ConfiguredCollectionTabOrder returns the owner order when it replaces the
+// client's sort. Existing order leaves protocol-specific sorting available.
+func ConfiguredCollectionTabOrder(ctx context.Context, source any) (CollectionTabOrder, error) {
+	if source, ok := source.(CollectionTabOrderSource); ok {
+		mode, err := source.CollectionTabOrder(ctx)
+		if err != nil || mode.Valid() && mode != CollectionOrderExisting {
+			return mode, err
+		}
+	}
+	return "", nil
+}
+
 type CollectionOrderRequest struct {
 	Mode    CollectionTabOrder
 	Reverse bool

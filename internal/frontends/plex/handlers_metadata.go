@@ -1646,7 +1646,8 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 			size = defaultUnpagedLimit
 		}
 	}
-	if s.sectionHasLibraryScope(ctx, sec, pr.User) {
+	scoped := s.sectionHasLibraryScope(ctx, sec, pr.User)
+	if scoped || useServerRank {
 		cq := frontend.CollectionQuery{ViewID: sec.IDString(), Limit: size, Offset: offset, IndexedOnly: true, Order: order}
 		if hasFilter {
 			// Only the scoped source may provide candidates for title filters.
@@ -1657,17 +1658,23 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 			s.writeErr(w, r, err)
 			return
 		}
-		if hasFilter {
-			page.Items = filterCollectionTitles(page.Items, q)
-			page.Total = len(page.Items)
-			lo, hi := pr.window(page.Total)
-			page.Items = page.Items[lo:hi]
+		// Scoped libraries must never fall back to the unscoped catalogue.
+		if err == nil || scoped {
+			if hasFilter {
+				page.Items = filterCollectionTitles(page.Items, q)
+				page.Total = len(page.Items)
+				lo, hi := pr.window(page.Total)
+				page.Items = page.Items[lo:hi]
+			}
+			if size == 0 {
+				page.Items = nil
+			}
+			mc.Metadata = rows(page.Items, offset)
+			mc.Size = len(mc.Metadata)
+			mc.SetPage(offset, page.Total)
+			s.write(w, r, mc)
+			return
 		}
-		mc.Metadata = rows(page.Items, offset)
-		mc.Size = len(mc.Metadata)
-		mc.SetPage(offset, page.Total)
-		s.write(w, r, mc)
-		return
 	}
 	// Catalogue collections are typed by movie or show and belong to the
 	// built-in libraries. A plugin library has none of them.
@@ -1721,26 +1728,21 @@ func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
 	if pr.HasPage {
 		limit = pr.Size
 	}
-	order := plexCollectionOrder(r.URL.Query().Get("sort"))
-	if source, ok := s.collections().(frontend.CollectionTabOrderSource); ok && !order.Mode.Valid() {
-		mode, err := source.CollectionTabOrder(ctx)
-		if err != nil {
-			s.writeErr(w, r, err)
-			return
-		}
-		if mode != frontend.CollectionOrderExisting {
-			order.Mode = mode
-		}
+	order, useServerRank, err := s.sectionCollectionOrder(ctx, "collections", r.URL.Query().Get("sort"))
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
 	}
-	if order.Mode.Valid() {
-		query := frontend.CollectionQuery{Offset: pr.Start, Limit: limit}
-		// Use the shared service to merge movie and show collections before paging.
-		if explicit := plexCollectionOrder(r.URL.Query().Get("sort")); explicit.Mode.Valid() {
-			query.Order = explicit
-		}
+	if useServerRank || order.Mode.Valid() {
+		query := frontend.CollectionQuery{Offset: pr.Start, Limit: limit, Order: order}
 		result, err := s.exp().Collections(ctx, pr.User, plexDevice(pr), query)
 		if err == nil {
-			mc.Metadata = s.collectionRows(ctx, result.Items, nil)
+			if limit > 0 {
+				mc.Metadata = s.collectionRows(ctx, result.Items, nil)
+				if useServerRank {
+					applySectionCollectionRank(mc.Metadata, pr.Start)
+				}
+			}
 			mc.SetPage(pr.Start, result.Total)
 			mc.Size = len(mc.Metadata)
 			s.write(w, r, mc)

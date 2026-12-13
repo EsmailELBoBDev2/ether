@@ -60,9 +60,6 @@ func sliceBounds(total, offset, limit int) (int, int) {
 // Collections filters member visibility before calculating totals and paging.
 func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.Device, q frontend.CollectionQuery) (frontend.CollectionPage, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
-	if q.Order.Mode.Valid() {
-		ctx = core.WithCollectionOrder(ctx, q.Order)
-	}
 	v, err := s.viewer(ctx, viewer)
 	if err != nil {
 		return frontend.CollectionPage{}, err
@@ -70,14 +67,17 @@ func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.D
 	if s.d.Collections == nil {
 		return frontend.CollectionPage{}, core.ErrNotAvailable
 	}
-	if !q.Order.Mode.Valid() {
-		if source, ok := s.d.Collections.(core.CollectionTabOrderSource); ok {
-			mode, err := source.CollectionTabOrder(ctx)
-			if err != nil {
-				return frontend.CollectionPage{}, err
-			}
-			ctx = core.WithCollectionOrder(ctx, core.CollectionOrderRequest{Mode: mode})
-		}
+	mode, err := core.ConfiguredCollectionTabOrder(ctx, s.d.Collections)
+	if err != nil {
+		return frontend.CollectionPage{}, err
+	}
+	if mode.Valid() {
+		// Protocols can send a default sort on every request. Use the saved
+		// order for the same candidates and paging as cursor-based clients.
+		q.Order = core.CollectionOrderRequest{}
+		ctx = core.WithCollectionOrder(ctx, core.CollectionOrderRequest{Mode: mode})
+	} else {
+		ctx = core.WithCollectionOrder(ctx, q.Order)
 	}
 	if q.ViewID != "" {
 		return s.viewCollections(ctx, v, q)

@@ -308,8 +308,14 @@ func (c *Client) AddHistory(ctx context.Context, userID int64, key core.RatingKe
 // SetWatchlist pushes a catalogue movie or show to a linked Trakt account.
 // A disconnected account is intentionally local-only.
 func (c *Client) SetWatchlist(ctx context.Context, userID int64, title core.Title, add bool) (bool, error) {
-	if !c.Connected(ctx, userID) {
+	if !c.Enabled() {
 		return false, nil
+	}
+	if _, err := c.tokensForLink(ctx, userID, nil); err != nil {
+		if errors.Is(err, ErrNotConnected) {
+			return false, nil
+		}
+		return false, err
 	}
 	var group string
 	switch title.Type {
@@ -336,15 +342,26 @@ func (c *Client) SetWatchlist(ctx context.Context, userID int64, title core.Titl
 		return true, fmt.Errorf("trakt watchlist: HTTP %d", status)
 	}
 	var result struct {
+		Added    map[string]int               `json:"added"`
+		Existing map[string]int               `json:"existing"`
+		Deleted  map[string]int               `json:"deleted"`
+		Error    json.RawMessage              `json:"error"`
 		NotFound map[string][]json.RawMessage `json:"not_found"`
 	}
-	if err := json.Unmarshal(body, &result); err != nil {
+	if err := json.Unmarshal(body, &result); err != nil || len(result.Error) != 0 {
 		return true, fmt.Errorf("trakt watchlist: invalid response")
 	}
 	for _, entries := range result.NotFound {
 		if len(entries) > 0 {
 			return true, fmt.Errorf("trakt watchlist: title not found")
 		}
+	}
+	if add {
+		if result.Added[group]+result.Existing[group] != 1 {
+			return true, fmt.Errorf("trakt watchlist: unrecognized add result")
+		}
+	} else if count, ok := result.Deleted[group]; !ok || count < 0 || count > 1 {
+		return true, fmt.Errorf("trakt watchlist: unrecognized removal result")
 	}
 	c.invalidateUser(userID)
 	return true, nil

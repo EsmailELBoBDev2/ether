@@ -74,11 +74,12 @@ func (s *Session) retryBackoffLocked(attempt int) time.Duration {
 }
 
 func (s *Session) clientGoneLocked(now time.Time) bool {
-	if s.closed || s.stoppedAt.Load() != 0 {
+	activity := s.activitySnapshot(now)
+	if s.closed || activity.stopped {
 		return true
 	}
 	if s.m != nil && s.m.opts.idleTimeout > 0 {
-		if now.Sub(s.LastAccess()) >= s.m.opts.idleTimeout && now.UnixNano() >= s.pauseDeadline() {
+		if activity.idle >= s.m.opts.idleTimeout && activity.canExpire(now) {
 			return true
 		}
 	}
@@ -344,7 +345,7 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 		} else if !ready {
 			break // its segments wait with it
 		}
-		if s.total > 0 && n >= s.total+2 {
+		if s.total > 0 && n >= s.total+hlsTailOverflow {
 			r.pollNext = n + 1
 			continue // past any plausible trailing sliver
 		}
@@ -698,7 +699,7 @@ func (s *Session) clientNearLocked(seg int) bool {
 	if s.m == nil || s.m.opts.maxAhead <= 0 || s.segDur <= 0 {
 		return true
 	}
-	return seg-s.lastReq <= s.leadLimitLocked(s.wantTrack)
+	return seg-s.encoderPlayheadLocked() <= s.leadLimitLocked(s.wantTrack)
 }
 
 // finish records a run's exit and reacts to failures: a hardware encoder

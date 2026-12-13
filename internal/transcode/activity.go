@@ -23,13 +23,14 @@ func (m *Manager) ActiveMediaSessions() []*core.PlaySession {
 	now := m.now()
 	out := make([]*core.PlaySession, 0, len(hls)+len(progressive))
 	for _, s := range hls {
-		last := s.LastMediaAccess()
+		activity := s.activitySnapshot(now)
+		last := activity.lastMedia
 		window := core.PlayingEvidenceWindowHLS
 		if s.shortMedia {
 			window = core.PlayingEvidenceWindowShort
 		}
-		if s.resumeChild || s.stoppedAt.Load() != 0 || s.pausedAt.Load() != 0 ||
-			!(recentMedia(last, now, window) || (!last.IsZero() && s.mediaReads.Load() > 0)) {
+		if s.resumeChild || activity.stopped || activity.pauseDeadline != 0 ||
+			!(recentMedia(last, now, window) || (!last.IsZero() && activity.busy)) {
 			continue
 		}
 		if !s.MediaOwnerAlive() {

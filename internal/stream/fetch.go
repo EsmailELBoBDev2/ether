@@ -181,6 +181,10 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 		e.mu.Unlock()
 		return nil, false, err
 	}
+	if rel.refs <= 0 {
+		e.mu.Unlock()
+		return nil, false, ErrClosed
+	}
 	// A flight finishing between the lookup above and taking the lock has
 	// already filled the hot buffer (it does so before leaving the map), and
 	// its article stays here until written to disk even if the buffer drops
@@ -275,6 +279,7 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			}
 		}
 		e.flights[fkey] = fl
+		rel.refs++ // the flight can publish after its caller leaves
 		e.wg.Add(1)
 		go e.run(fctx, fl, fkey, rel, pf, i, id, prio, fo)
 	}
@@ -467,7 +472,7 @@ func (e *Engine) hedgeSpeculative(ctx context.Context, rel *release, pf *postedF
 	// The decoded channel publishes an immutable result; persistence never
 	// modifies it. noHot applies to the speculative owner, not a live consumer.
 	if !fo.noHot {
-		e.hot.put(key, lower.seg)
+		e.putHot(rel, key, lower.seg)
 	}
 	e.learnHot(rel, pf, i, lower.seg)
 	e.coalesced.Add(1)
@@ -649,6 +654,7 @@ func (e *Engine) learnSegment(rel *release, pf *postedFile, i int, seg *segData)
 
 func (e *Engine) run(ctx context.Context, fl *flight, key flightKey, rel *release, pf *postedFile, i int, id string, prio core.Priority, fo fetchOpts) {
 	defer e.wg.Done()
+	defer e.release(rel)
 	defer close(fl.stored)
 	defer func() {
 		r := recover()
@@ -719,7 +725,7 @@ func (e *Engine) run(ctx context.Context, fl *flight, key flightKey, rel *releas
 	registered := false
 	pkey := persistKey{key.segKey, fo.cacheID}
 	if err == nil && !fo.noHot {
-		e.hot.put(key.segKey, seg)
+		e.hot.put(key.segKey, seg, rel.aliases)
 		settled := e.settlePeersLocked(fl, key, seg)
 		// Only where lanes were settled does a reader rely on finding the
 		// article while it is written; otherwise only a later raised grant

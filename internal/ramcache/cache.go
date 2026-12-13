@@ -39,19 +39,21 @@ type entry struct {
 // Cache shares one byte budget across the playback engines on this node.
 // Callers may finish reading immutable values after eviction.
 type Cache struct {
-	requested  atomic.Int64
-	mu         sync.Mutex
-	items      *lru.Cache[Key, entry]
-	sourceKeys map[string]map[Key]struct{}
-	budget     func() (capacity, headroom int64)
-	limit      int64
-	growth     int64
-	reserved   int64
-	epoch      uint64
-	nextCheck  time.Time
-	stop       chan struct{}
-	done       chan struct{}
-	closed     bool
+	requested     atomic.Int64
+	mu            sync.Mutex
+	items         *lru.Cache[Key, entry]
+	sourceKeys    map[string]map[Key]struct{}
+	usenetAliases map[string]map[string]struct{}
+	usenetKeys    map[string]int
+	budget        func() (capacity, headroom int64)
+	limit         int64
+	growth        int64
+	reserved      int64
+	epoch         uint64
+	nextCheck     time.Time
+	stop          chan struct{}
+	done          chan struct{}
+	closed        bool
 }
 
 func New() *Cache {
@@ -59,10 +61,12 @@ func New() *Cache {
 		items: lru.New(lru.Options[Key, entry]{
 			Cost: func(k Key, e entry) int64 { return e.size + int64(len(k.ID)) + 256 },
 		}),
-		sourceKeys: make(map[string]map[Key]struct{}),
-		budget:     hoststat.NewCacheMemory().Budget,
-		stop:       make(chan struct{}),
-		done:       make(chan struct{}),
+		sourceKeys:    make(map[string]map[Key]struct{}),
+		usenetAliases: make(map[string]map[string]struct{}),
+		usenetKeys:    make(map[string]int),
+		budget:        hoststat.NewCacheMemory().Budget,
+		stop:          make(chan struct{}),
+		done:          make(chan struct{}),
 	}
 	go c.watch()
 	return c
@@ -132,6 +136,8 @@ func (c *Cache) clear() {
 	c.epoch++
 	c.items.Clear()
 	clear(c.sourceKeys)
+	clear(c.usenetAliases)
+	clear(c.usenetKeys)
 }
 
 func (c *Cache) Stats() Stats {
@@ -203,12 +209,15 @@ func (c *Cache) RemoveRelease(id string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for key := range c.sourceKeys[id] {
-		c.items.Remove(key)
+		c.remove(key)
 	}
-	delete(c.sourceKeys, id)
 }
 
 func (c *Cache) Put(key Key, value any, size int64) {
+	c.put(key, value, size, nil)
+}
+
+func (c *Cache) put(key Key, value any, size int64, aliases map[string]struct{}) {
 	if c == nil || c.requested.Load() == 0 {
 		return
 	}
@@ -222,10 +231,29 @@ func (c *Cache) Put(key Key, value any, size int64) {
 	}
 	c.growth -= cost
 	c.store(key, value, size)
+	if key.Kind == Usenet && c.usenetKeys[key.ID] > 0 && c.usenetAliases[key.ID] == nil && len(aliases) > 0 {
+		linked := make(map[string]struct{}, len(aliases))
+		for id := range aliases {
+			linked[id] = struct{}{}
+		}
+		c.usenetAliases[key.ID] = linked
+	}
 }
 
 func (c *Cache) remove(key Key) {
-	c.items.Remove(key)
+	if c.items.Remove(key) {
+		c.unindex(key)
+	}
+}
+
+func (c *Cache) unindex(key Key) {
+	if key.Kind == Usenet {
+		c.usenetKeys[key.ID]--
+		if c.usenetKeys[key.ID] == 0 {
+			delete(c.usenetKeys, key.ID)
+			delete(c.usenetAliases, key.ID)
+		}
+	}
 	keys := c.sourceKeys[key.ID]
 	delete(keys, key)
 	if len(keys) == 0 {
@@ -240,6 +268,9 @@ func (c *Cache) store(key Key, value any, size int64) {
 		if keys == nil {
 			keys = make(map[Key]struct{})
 			c.sourceKeys[key.ID] = keys
+		}
+		if _, indexed := keys[key]; !indexed && key.Kind == Usenet {
+			c.usenetKeys[key.ID]++
 		}
 		keys[key] = struct{}{}
 	}

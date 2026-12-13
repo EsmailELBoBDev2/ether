@@ -327,6 +327,15 @@ func (e *Engine) observeRepair(r *release, pf *postedFile, seg *segData) {
 }
 
 func (e *Engine) repairArticle(parent context.Context, r *release, pf *postedFile, slot int, prio core.Priority, fo fetchOpts) (result *segData, repaired bool) {
+	e.mu.Lock()
+	if r.refs <= 0 {
+		e.mu.Unlock()
+		return nil, false
+	}
+	r.refs++
+	e.mu.Unlock()
+	defer e.release(r)
+
 	ctx, planned, progress, finish := e.watchRepair(parent, pf, slot, prio, fo)
 	defer func() { finish(repaired) }()
 	ctx, cancel := context.WithCancel(ctx)
@@ -617,7 +626,7 @@ func (e *Engine) repairArticle(parent context.Context, r *release, pf *postedFil
 		pf.learn(slot, begin, end, file.Length, pf.numSlots())
 	}
 	for j := first; j <= last; j++ {
-		e.hot.put(segKey{r.digest, pf.cacheSlot(j)}, seg)
+		e.putHot(r, segKey{r.digest, pf.cacheSlot(j)}, seg)
 	}
 
 	e.persistRepair(fo.cacheID, pf, first, last, seg)
@@ -664,10 +673,19 @@ func (e *Engine) persistRepair(cacheID string, pf *postedFile, first, last int, 
 		return
 	}
 	e.wg.Add(1)
+	e.cacheWriters[cacheID]++
 	e.mu.Unlock()
 	go func() {
 		defer e.wg.Done()
-		defer func() { <-e.repairPersist }()
+		defer func() {
+			<-e.repairPersist
+			e.mu.Lock()
+			e.cacheWriters[cacheID]--
+			if e.cacheWriters[cacheID] == 0 {
+				delete(e.cacheWriters, cacheID)
+			}
+			e.mu.Unlock()
+		}()
 		// Store the span once; the other slots it covers reference it.
 		target := pf.cacheSlot(first)
 		if err := e.putSegment(cacheID, target, seg); err != nil {
@@ -756,7 +774,7 @@ func (e *Engine) InitRepair(ctx context.Context, releaseID string, nzbData []byt
 	if !e.repairOptions().Enabled {
 		return nil
 	}
-	r, err := e.acquire(nzbData)
+	r, err := e.acquire(nzbData, releaseID)
 	if err != nil {
 		return err
 	}
@@ -776,7 +794,7 @@ func (e *Engine) ReadPostedFile(ctx context.Context, releaseID string, nzbData [
 	if e.ctx.Err() != nil {
 		return 0, ErrClosed
 	}
-	r, err := e.acquire(nzbData)
+	r, err := e.acquire(nzbData, releaseID)
 	if err != nil {
 		return 0, err
 	}

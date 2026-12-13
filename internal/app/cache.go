@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,38 +78,16 @@ func (a *App) cacheHandler() http.Handler {
 	a.registerVaultAdmin(mux)
 	a.registerArtworkStorage(mux)
 	mux.HandleFunc("POST /clear-all", func(w http.ResponseWriter, r *http.Request) {
-		if len(a.playback.Sessions()) > 0 || len(a.playback.RemoteSessions(r.Context())) > 0 {
+		protection := a.cachePlaybackProtection(r.Context(), "")
+		if protection.playing {
 			cacheConflict(w)
 			return
 		}
-		freed := a.memoryCache.Clear()
-		complete := true
-		pins := a.cache.Pins()
-		for _, release := range a.cache.Releases() {
-			before := a.cache.ReleaseBytes(release.ReleaseID)
-			// With nothing playing, Clear cache removes everything,
-			// including the resume protection kept for unfinished titles;
-			// the next play caches them again.
-			for _, reason := range pins[release.ReleaseID] {
-				if reason == playback.PinReasonInProgress {
-					_ = a.cache.Unpin(release.ReleaseID, reason)
-				}
-			}
-			if err := a.cache.ClearUnpinned(release.ReleaseID); err != nil {
-				complete = false
-				continue
-			}
-			freed += max(int64(0), before-a.cache.ReleaseBytes(release.ReleaseID))
-		}
-		if a.mediaFiles != nil {
-			n, err := a.mediaFiles.ClearFiles()
-			freed += n
-			if err != nil {
-				complete = false
-			}
-		}
+		result := a.evictCachedRelease(r.Context(), "", clearAllCache, protection.ids)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"freedBytes": freed, "complete": complete})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"freedBytes": result.freed, "complete": result.complete(), "retainedLayers": result.retained,
+		})
 	})
 	mux.HandleFunc("POST /clear-file", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -391,50 +370,42 @@ func (a *App) clearReleaseCache(w http.ResponseWriter, r *http.Request, block bo
 		http.Error(w, "Invalid release", 400)
 		return
 	}
-	sessions := append(a.playback.Sessions(), a.playback.RemoteSessions(r.Context())...)
-	for _, s := range sessions {
-		if s.Resolution != nil && s.Resolution.Release.ID == body.ReleaseID {
-			cacheConflict(w)
-			return
-		}
+	protection := a.cachePlaybackProtection(r.Context(), body.ReleaseID)
+	if protection.playing {
+		cacheConflict(w)
+		return
 	}
-	var found *segcache.ReleaseUsage
-	for _, item := range a.cache.Releases() {
-		if item.ReleaseID == body.ReleaseID {
-			copy := item
-			found = &copy
-			break
-		}
+	title, pins, found, err := a.cache.EvictionTarget(body.ReleaseID)
+	if err != nil {
+		cacheConflict(w)
+		return
 	}
-	if found == nil {
+	if !found {
 		http.Error(w, "Release no longer cached", 404)
 		return
 	}
-	for _, pin := range found.Pins {
-		if pin == "playback:live" {
-			cacheConflict(w)
-			return
-		}
+	if slices.Contains(pins, playback.PinReasonLive) {
+		cacheConflict(w)
+		return
 	}
+	policy := clearOneCache
 	if block {
 		if err := a.playback.RejectReleaseID(r.Context(), body.ReleaseID); err != nil {
 			http.Error(w, "Could not persist release rejection", 500)
 			return
 		}
-		if _, err := a.resolver.Block(r.Context(), resolver.BlockRequest{ReleaseID: body.ReleaseID, Name: found.Title}, "Cleared and blocked from Cache by owner"); err != nil {
+		if _, err := a.blockBadRelease(r.Context(), resolver.BlockRequest{ReleaseID: body.ReleaseID, Name: title}, "Cleared and blocked from Cache by owner"); err != nil {
 			http.Error(w, "Could not persist release block", 500)
 			return
 		}
+		policy = blockReleaseCache
 	}
-	// Owner pins can be explicitly discarded; background and playback pins must
-	// retain their lifetime ownership, including pins on other nodes.
-	err := a.cache.Unpin(body.ReleaseID, "owner")
-	if err == nil {
-		err = a.cache.ClearUnpinned(body.ReleaseID)
-	}
-	message := clearMessage(block, a.cache.Shared(), err == nil)
+	result := a.evictCachedRelease(r.Context(), body.ReleaseID, policy, protection.ids)
+	message := clearMessage(block, a.cache.Shared(), result.complete())
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"blocked": block, "cleared": err == nil, "message": message})
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"blocked": block, "cleared": result.complete(), "message": message, "retainedLayers": result.retained,
+	})
 }
 
 func clearMessage(block, shared, cleared bool) string {

@@ -99,7 +99,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		return false, ErrClosed
 	}
 	parseStart := time.Now()
-	rel, err := e.acquire(nzbData)
+	rel, err := e.acquire(nzbData, releaseID)
 	trace.Parse = time.Since(parseStart)
 	if err != nil {
 		return false, err

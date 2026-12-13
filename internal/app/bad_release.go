@@ -7,7 +7,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/resolver"
 )
 
@@ -123,7 +122,7 @@ func (a *App) runBadReleaseCleanups(ctx context.Context) {
 func (a *App) runBadReleaseCleanup(ctx context.Context, node string, job resolver.BadReleaseCleanup) {
 	blocked, err := a.resolver.OwnerReleaseBlocked(ctx, job.ReleaseID)
 	var retryAt time.Time
-	if err != nil || blocked && !a.tryBadReleaseCleanup(ctx, job) {
+	if err != nil || blocked && !a.tryBadReleaseCleanup(ctx, node, job) {
 		backoff := min(time.Minute, 5*time.Second<<job.Attempts)
 		retryAt = time.Now().Add(backoff)
 	}
@@ -135,8 +134,12 @@ func (a *App) runBadReleaseCleanup(ctx context.Context, node string, job resolve
 	}
 }
 
-func (a *App) tryBadReleaseCleanup(ctx context.Context, job resolver.BadReleaseCleanup) bool {
-	if job.Attempts == 0 && a.playback != nil {
+func (a *App) tryBadReleaseCleanup(ctx context.Context, node string, job resolver.BadReleaseCleanup) bool {
+	if !job.SwitchAttempted && a.playback != nil {
+		claimed, err := a.resolver.BeginBadReleaseSwitch(ctx, node, job)
+		if err != nil || !claimed {
+			return false
+		}
 		switchCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		a.playback.SwitchOffRelease(switchCtx, job.ReleaseID)
 		cancel()
@@ -150,23 +153,6 @@ func (a *App) tryBadReleaseCleanup(ctx context.Context, job resolver.BadReleaseC
 	if ctx.Err() != nil {
 		return false
 	}
-	return a.cache == nil || a.clearBlockedBytes(ctx, job.ReleaseID)
-}
-
-func (a *App) clearBlockedBytes(ctx context.Context, id string) bool {
-	if a.playback != nil {
-		for _, sessions := range [][]*core.PlaySession{a.playback.Sessions(), a.playback.RemoteSessions(ctx)} {
-			for _, s := range sessions {
-				if s.SourceReleaseID() == id {
-					return false
-				}
-			}
-		}
-	}
-	// Cache eviction still honors all live playback and writer pins.
-	if a.cache.ClearBlockedRelease(id) != nil {
-		return false
-	}
-	a.memoryCache.RemoveRelease(id)
-	return true
+	protection := a.cachePlaybackProtection(ctx, job.ReleaseID)
+	return !protection.playing && a.evictCachedRelease(ctx, job.ReleaseID, blockReleaseCache, protection.ids).complete()
 }

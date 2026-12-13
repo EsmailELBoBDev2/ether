@@ -147,6 +147,8 @@ type Engine struct {
 
 	mu           sync.Mutex
 	files        map[string]*remoteFile
+	openFiles    map[string]int
+	clearingDisk map[string]chan struct{}
 	mediaPauseMu sync.Mutex
 	mediaPauses  map[string]mediaPause
 	speedChecks  sync.Map // per-file connection channel -> context.CancelFunc
@@ -238,7 +240,7 @@ func streamingTransport(limit *connCap, cap egress.Capability) *http.Transport {
 // NewEngine wraps inner with debrid streaming.
 func NewEngine(svc *Service, opts EngineOptions) *Engine {
 	e := &Engine{svc: svc, inner: opts.Inner, inHC: opts.Health, cache: opts.Cache, memoryCache: opts.MemoryCache, hc: opts.HTTPClient, hedge: opts.HedgeClient,
-		log: opts.Logger, now: opts.Now, delay: opts.HedgeDelay, block: opts.BlockSize, stall: bodyStallTimeout, files: map[string]*remoteFile{}}
+		log: opts.Logger, now: opts.Now, delay: opts.HedgeDelay, block: opts.BlockSize, stall: bodyStallTimeout, files: map[string]*remoteFile{}, openFiles: map[string]int{}, clearingDisk: map[string]chan struct{}{}}
 	if e.inHC == nil {
 		e.inHC, _ = opts.Inner.(core.HealthChecker)
 	}
@@ -634,6 +636,15 @@ func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []by
 		releaseID = healthKey(p)
 	}
 	e.mu.Lock()
+	for done := e.clearingDisk[releaseID]; done != nil; done = e.clearingDisk[releaseID] {
+		e.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		e.mu.Lock()
+	}
 	e.trimLocked()
 	f := e.files[releaseID]
 	if f == nil || f.tag != p.fileTag() {
@@ -650,6 +661,7 @@ func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []by
 		f.mu.Unlock()
 	}
 	f.refs++
+	e.openFiles[releaseID]++
 	first := f.refs == 1
 	f.lastUsed = e.now()
 	e.mu.Unlock()
@@ -669,6 +681,10 @@ func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []by
 func (e *Engine) releaseFile(f *remoteFile) {
 	e.mu.Lock()
 	f.refs--
+	e.openFiles[f.id]--
+	if e.openFiles[f.id] == 0 {
+		delete(e.openFiles, f.id)
+	}
 	f.lastUsed = e.now()
 	idle := f.refs <= 0
 	// A file replaced while in use (its payload named another file) is no

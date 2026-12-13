@@ -230,15 +230,17 @@ type Engine struct {
 	ctx    context.Context // cancelled by Close; parent of every fetch
 	cancel context.CancelFunc
 
-	mu          sync.Mutex
-	healthMu    sync.RWMutex
-	healthTrace HealthTrace
-	releases    map[string]*list.Element // digest -> *release
-	relLRU      *list.List
-	flights     map[flightKey]*flight
-	persisting  map[persistKey]*persisting
-	wg          sync.WaitGroup // fetch goroutines
-	closed      bool
+	mu           sync.Mutex
+	healthMu     sync.RWMutex
+	healthTrace  HealthTrace
+	releases     map[string]*list.Element // digest -> *release
+	relLRU       *list.List
+	flights      map[flightKey]*flight
+	persisting   map[persistKey]*persisting
+	cacheWriters map[string]int
+	clearingDisk map[string]chan struct{}
+	wg           sync.WaitGroup // fetch goroutines
+	closed       bool
 
 	fetches, fetchedBytes, hotHits, cacheHits, missing, coalesced, active atomic.Int64
 
@@ -342,6 +344,8 @@ func New(fetcher core.ArticleFetcher, cache core.SegmentCache, opts Options, log
 		relLRU:        list.New(),
 		flights:       map[flightKey]*flight{},
 		persisting:    map[persistKey]*persisting{},
+		cacheWriters:  map[string]int{},
+		clearingDisk:  map[string]chan struct{}{},
 		discLayouts:   disccache.New(opts.DiscLayoutCacheDir, 256<<20),
 	}
 	e.hot.extended = opts.MemoryCache
@@ -435,7 +439,7 @@ func (e *Engine) Open(ctx context.Context, releaseID string, nzbData []byte) (co
 	if err := e.ctx.Err(); err != nil {
 		return nil, ErrClosed
 	}
-	rel, err := e.acquire(nzbData)
+	rel, err := e.acquire(nzbData, releaseID)
 	if err != nil {
 		return nil, err
 	}
@@ -451,7 +455,7 @@ func (e *Engine) OpenForProbe(ctx context.Context, releaseID string, data []byte
 	if err := e.ctx.Err(); err != nil {
 		return nil, ErrClosed
 	}
-	rel, err := e.acquire(data)
+	rel, err := e.acquire(data, releaseID)
 	if err != nil {
 		return nil, err
 	}
@@ -590,7 +594,7 @@ func (e *Engine) Prefetch(ctx context.Context, releaseID string, nzbData []byte,
 	if err := e.ctx.Err(); err != nil {
 		return ErrClosed
 	}
-	rel, err := e.acquire(nzbData)
+	rel, err := e.acquire(nzbData, releaseID)
 	if err != nil {
 		return err
 	}
@@ -604,10 +608,10 @@ func (e *Engine) Prefetch(ctx context.Context, releaseID string, nzbData []byte,
 
 // acquire returns the release state for an NZB (parsing it once) and takes
 // a reference that release must drop.
-func (e *Engine) acquire(nzbData []byte) (*release, error) {
+func (e *Engine) acquire(nzbData []byte, aliases ...string) (*release, error) {
 	sum := sha256.Sum256(nzbData)
 	digest := hex.EncodeToString(sum[:12])
-	if rel := e.cachedRelease(digest); rel != nil {
+	if rel := e.cachedRelease(digest, aliases...); rel != nil {
 		return rel, nil
 	}
 
@@ -615,11 +619,11 @@ func (e *Engine) acquire(nzbData []byte) (*release, error) {
 	if err != nil {
 		return nil, err
 	}
-	return e.retainRelease(newRelease(e, digest, doc)), nil
+	return e.retainRelease(newRelease(e, digest, doc), aliases...), nil
 }
 
-func (e *Engine) cachedRelease(digest string) *release {
-	e.mu.Lock()
+func (e *Engine) cachedRelease(digest string, aliases ...string) *release {
+	e.lockForCacheOpen(aliases)
 	defer e.mu.Unlock()
 	el := e.releases[digest]
 	if el == nil {
@@ -627,22 +631,25 @@ func (e *Engine) cachedRelease(digest string) *release {
 	}
 	r := el.Value.(*release)
 	r.refs++
+	e.linkReleaseLocked(r, aliases)
 	e.relLRU.MoveToFront(el)
 	return r
 }
 
-func (e *Engine) retainRelease(rel *release) *release {
+func (e *Engine) retainRelease(rel *release, aliases ...string) *release {
 	digest := rel.digest
 
-	e.mu.Lock()
+	e.lockForCacheOpen(aliases)
 	defer e.mu.Unlock()
 	if el, ok := e.releases[digest]; ok { // lost a race; use the winner
 		other := el.Value.(*release)
 		other.refs++
+		e.linkReleaseLocked(other, aliases)
 		e.relLRU.MoveToFront(el)
 		return other
 	}
 	rel.refs = 1
+	e.linkReleaseLocked(rel, aliases)
 	e.releases[digest] = e.relLRU.PushFront(rel)
 	e.trimReleasesLocked()
 	return rel

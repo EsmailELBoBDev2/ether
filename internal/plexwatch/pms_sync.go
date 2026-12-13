@@ -4,8 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/braedonsaunders/ether/internal/store"
-	"github.com/braedonsaunders/ether/internal/textclip"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,10 +12,12 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/state"
+	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // Per-pass bounds. One pass of one mapping reads at most
-// pmsHistoryPages×pmsHistoryPage history rows, scans at most pmsOutRows
+// pmsHistoryPages×pmsHistoryPage views plus boundary checks, scans at most pmsOutRows
 // changed Ether rows and makes at most pmsOutWrites writes.
 const (
 	pmsHistoryPage  = 100
@@ -158,6 +159,7 @@ type pmsPair struct {
 
 	inCursor          int64
 	inSkip            int
+	inBoundary        string
 	inBackfill        int
 	inBackfillRead    int
 	inBackfillTotal   int
@@ -218,12 +220,12 @@ func (s *Servers) loadPair(ctx context.Context, serverID, accountID, lease int64
 	p := &pmsPair{serverID: serverID, accountID: accountID, lease: lease}
 	var owner int
 	var token string
-	err = s.db.QueryRowContext(ctx, `SELECT user_id,owner,token,direction,interval_min,failures,in_cursor,in_skip,
+	err = s.db.QueryRowContext(ctx, `SELECT user_id,owner,token,direction,interval_min,failures,in_cursor,in_skip,in_boundary,
 		in_backfill,in_backfill_read,in_backfill_total,in_backfill_done,
 		out_cursor,out_key,out_baseline,
 		out_backfill,out_backfill_key,out_backfill_sent,out_backfill_total,out_backfill_done
 		FROM plexwatch_pms_viewer WHERE server_id=? AND account_id=? AND lease=?`, serverID, accountID, lease).
-		Scan(&p.userID, &owner, &token, &p.direction, &p.interval, &p.failures, &p.inCursor, &p.inSkip,
+		Scan(&p.userID, &owner, &token, &p.direction, &p.interval, &p.failures, &p.inCursor, &p.inSkip, &p.inBoundary,
 			&p.inBackfill, &p.inBackfillRead, &p.inBackfillTotal, &p.inBackfillDone,
 			&p.outCursor, &p.outKey, &p.outBaseline,
 			&p.outBackfill, &p.outBackfillKey, &p.outBackfillSent, &p.outBackfillTotal, &p.outBackfillDone)
@@ -365,9 +367,34 @@ func (s *Servers) finishPair(ctx context.Context, p *pmsPair, err error) error {
 	return nil
 }
 
+// pmsHistoryIdentity prefers the event's identity. Older responses may
+// omit it. In that case, equivalent rows identify the same watch update.
+func pmsHistoryIdentity(h pmsMetadata) string {
+	if h.HistoryKey != "" {
+		return "key:" + h.HistoryKey
+	}
+	return fmt.Sprintf("view:%d:%d:%s", h.AccountID, h.RatingKey, h.Type)
+}
+
+// historyPage verifies the previous boundary in the same response as the
+// next page. If it moved, replay from the beginning of that second. The
+// caller still consumes at most one page of views per iteration.
+func (p *pmsPair) historyPage(ctx context.Context) ([]pmsMetadata, int, error) {
+	if p.inSkip > 0 && p.inBoundary != "" {
+		items, total, err := p.client.history(ctx, p.serverToken, p.accountID, p.inCursor-1, p.inSkip-1, pmsHistoryPage+1)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(items) > 0 && int64(items[0].ViewedAt) == p.inCursor && pmsHistoryIdentity(items[0]) == p.inBoundary {
+			return items[1:], total, nil
+		}
+	}
+	p.inBackfillRead = max(0, p.inBackfillRead-p.inSkip)
+	p.inSkip, p.inBoundary = 0, ""
+	return p.client.history(ctx, p.serverToken, p.accountID, p.inCursor-1, 0, pmsHistoryPage)
+}
+
 // pull imports the account's new PMS views after the cursor, oldest first.
-// The cursor is (second, rows already read at that second), so many views
-// stamped with one second (a season marked watched) page correctly.
 func (s *Servers) pull(ctx context.Context, p *pmsPair) error {
 	backfill := p.inBackfill != pmsBackfillIdle
 	if p.inBackfill == pmsBackfillQueued {
@@ -375,14 +402,14 @@ func (s *Servers) pull(ctx context.Context, p *pmsPair) error {
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM plexwatch_pms_item WHERE server_id=? AND rating_key=0`, p.serverID); err != nil {
 			return err
 		}
-		p.inCursor, p.inSkip = 1, 0
+		p.inCursor, p.inSkip, p.inBoundary = 1, 0, ""
 		p.inBackfill, p.inBackfillRead, p.inBackfillTotal = pmsBackfillRunning, 0, 0
 		if err := s.saveInCursor(ctx, p, backfill, nil); err != nil {
 			return err
 		}
 	}
 	for page := 0; page < pmsHistoryPages; page++ {
-		items, total, err := p.client.history(ctx, p.serverToken, p.accountID, p.inCursor-1, p.inSkip, pmsHistoryPage)
+		items, total, err := p.historyPage(ctx)
 		if err != nil {
 			return err
 		}
@@ -392,6 +419,7 @@ func (s *Servers) pull(ctx context.Context, p *pmsPair) error {
 				p.inBackfillTotal = est
 			}
 		}
+		start := p.inSkip
 		for _, h := range items {
 			at := int64(h.ViewedAt)
 			if at < p.inCursor {
@@ -405,6 +433,7 @@ func (s *Servers) pull(ctx context.Context, p *pmsPair) error {
 			} else {
 				p.inCursor, p.inSkip = at, 1
 			}
+			p.inBoundary = pmsHistoryIdentity(h)
 			if p.inBackfill == pmsBackfillRunning {
 				p.inBackfillRead++
 				if p.inBackfillRead > p.inBackfillTotal {
@@ -412,7 +441,7 @@ func (s *Servers) pull(ctx context.Context, p *pmsPair) error {
 				}
 			}
 		}
-		if len(items) < pmsHistoryPage {
+		if len(items) == 0 || len(items) < pmsHistoryPage && start+len(items) >= total {
 			if p.inBackfill == pmsBackfillRunning {
 				p.inBackfill = pmsBackfillIdle
 				p.inBackfillDone = s.now().Unix()
@@ -430,12 +459,12 @@ func (s *Servers) pull(ctx context.Context, p *pmsPair) error {
 func (s *Servers) saveInCursor(ctx context.Context, p *pmsPair, backfill bool, cause error) error {
 	var err error
 	if backfill {
-		_, err = s.db.ExecContext(ctx, `UPDATE plexwatch_pms_viewer SET in_cursor=?,in_skip=?,in_backfill=CASE WHEN (direction&2)<>0 THEN ? ELSE 0 END,in_backfill_read=?,in_backfill_total=?,in_backfill_done=?
+		_, err = s.db.ExecContext(ctx, `UPDATE plexwatch_pms_viewer SET in_cursor=?,in_skip=?,in_boundary=?,in_backfill=CASE WHEN (direction&2)<>0 THEN ? ELSE 0 END,in_backfill_read=?,in_backfill_total=?,in_backfill_done=?
 			WHERE server_id=? AND account_id=? AND lease=?`,
-			p.inCursor, p.inSkip, p.inBackfill, p.inBackfillRead, p.inBackfillTotal, p.inBackfillDone, p.serverID, p.accountID, p.lease)
+			p.inCursor, p.inSkip, p.inBoundary, p.inBackfill, p.inBackfillRead, p.inBackfillTotal, p.inBackfillDone, p.serverID, p.accountID, p.lease)
 	} else {
-		_, err = s.db.ExecContext(ctx, `UPDATE plexwatch_pms_viewer SET in_cursor=?,in_skip=? WHERE server_id=? AND account_id=? AND lease=?`,
-			p.inCursor, p.inSkip, p.serverID, p.accountID, p.lease)
+		_, err = s.db.ExecContext(ctx, `UPDATE plexwatch_pms_viewer SET in_cursor=?,in_skip=?,in_boundary=? WHERE server_id=? AND account_id=? AND lease=?`,
+			p.inCursor, p.inSkip, p.inBoundary, p.serverID, p.accountID, p.lease)
 	}
 	if cause != nil {
 		return cause

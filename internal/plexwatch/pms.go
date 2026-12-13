@@ -893,6 +893,7 @@ func (s *Servers) MapAccount(ctx context.Context, id, accountID int64, in PMSMap
 		out_baseline=CASE WHEN ?<>0 THEN ? ELSE out_baseline END,
 		in_cursor=CASE WHEN ?<>0 THEN ? ELSE in_cursor END,
 		in_skip=CASE WHEN ?<>0 THEN 0 ELSE in_skip END,
+		in_boundary=CASE WHEN ?<>0 THEN '' ELSE in_boundary END,
 		in_backfill=CASE WHEN ?=0 THEN 0 ELSE in_backfill END,
 		out_backfill=CASE WHEN ?=0 THEN 0 ELSE out_backfill END,
 		next_run=CASE WHEN ?<>0 THEN ? ELSE next_run END,
@@ -900,7 +901,7 @@ func (s *Servers) MapAccount(ctx context.Context, id, accountID int64, in PMSMap
 		WHERE server_id=? AND account_id=?`,
 		acct.Name, store.BoolInt(owner), sealed, in.Direction, in.Interval,
 		gainSend, nowNS, gainSend, gainSend, nowNS,
-		gainRecv, now.Add(-5*time.Minute).Unix(), gainRecv,
+		gainRecv, now.Add(-5*time.Minute).Unix(), gainRecv, gainRecv,
 		keepRecv, keepSend,
 		gainSend || gainRecv, nowNS, in.Direction,
 		id, accountID)

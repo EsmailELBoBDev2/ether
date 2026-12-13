@@ -424,8 +424,8 @@ func (s *Service) observeShow(ctx context.Context, userID int64, key core.Rating
 //     that read wins; otherwise Plex's change applies now.
 //   - a resume position set on Plex: its lastViewedAt competes with the
 //     local watch clock in state.ApplyRemoteResume, so a stale position
-//     never resurrects a title finished or marked in Ether since. A watch
-//     change in the same read wins over the position. A position cleared
+//     never resurrects a title finished or marked in Ether since. A watched
+//     flag and an active rewatch position share one update. A position cleared
 //     on Plex follows the untimed rule above.
 //   - a value Ether wrote itself (ours) is adopted, not applied. Timeline
 //     writes move lastViewedAt, so a lastViewedAt within ownSlack of
@@ -489,13 +489,21 @@ func (s *Service) applyRemote(ctx context.Context, userID int64, key core.Rating
 			resume, resumeAt = 0, now
 		}
 	}
+	applied := false
+	if watched != nil && *watched && !watchAt.IsZero() && cur.Offset > 0 && !cur.invalidOffset && !ownEcho {
+		err := s.state.ApplyRemoteRewatch(ctx, userID, key, watchAt, time.Duration(cur.Offset)*time.Millisecond)
+		if err != nil && !errors.Is(err, state.ErrLocalNewer) {
+			return err
+		}
+		applied = err == nil
+		watched = nil
+	}
 	if watched != nil || rating != nil {
 		err := s.state.ApplyRemote(ctx, userID, key, watched, watchAt, rating, ratingAt)
 		if err != nil && !errors.Is(err, state.ErrLocalNewer) {
 			return err
 		}
 	}
-	applied := false
 	if resume >= 0 {
 		err := s.state.ApplyRemoteResume(ctx, userID, key, time.Duration(resume)*time.Millisecond, resumeAt)
 		if err != nil && !errors.Is(err, state.ErrLocalNewer) {

@@ -584,6 +584,11 @@ type HistoryEntry struct {
 	Completed bool      `json:"completed"`
 }
 
+// HistoryCursor identifies a raw row in second and ID order.
+type HistoryCursor struct {
+	Second, ID int64
+}
+
 // HistoryQuery selects persisted viewing events before applying a bounded page.
 type HistoryQuery struct {
 	Kind             KeyKind

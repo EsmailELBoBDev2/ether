@@ -6,6 +6,10 @@ import "github.com/braedonsaunders/ether/internal/store"
 // are separate from the per-viewer account path (plexwatch_account and
 // friends).
 func init() {
+	store.Register("plexwatch_pms", 7, `
+ALTER TABLE plexwatch_pms_viewer ADD COLUMN in_boundary TEXT NOT NULL DEFAULT '';
+`)
+
 	store.Register("plexwatch_pms", 1, `
 CREATE TABLE plexwatch_pms (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

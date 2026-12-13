@@ -231,6 +231,11 @@ func (i *instance) authenticatedRoute(rt route.Route, next http.Handler) http.Ha
 			return
 		}
 		v, token, err := i.authenticate(r)
+		if temporaryIdentityFailure(err) {
+			w.Header().Set("Retry-After", "2")
+			identityError(w, frontend.ErrIdentityUnavailable)
+			return
+		}
 		if err != nil || v == nil {
 			// A stream alias with no credential at all is answered by the
 			// handler against a just-opened session; anything carrying a bad

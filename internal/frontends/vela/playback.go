@@ -111,36 +111,37 @@ type playSession struct {
 	mediaReads       atomic.Int32
 	lastActivityNano atomic.Int64
 
-	commandActive                    bool
-	goingLive                        bool
-	stopping                         bool
-	commandMu                        sync.Mutex
-	mu                               sync.Mutex
-	viewer                           int64
-	device                           string
-	accessViewer                     *frontend.Viewer
-	accessDevice                     frontend.Device
-	plan                             object
-	source, seek, revision, sequence uint64
-	observedSource                   uint64
-	position                         time.Duration
-	cursor                           uint64
-	lastPlanEvent                    time.Time
-	lastObservationWarning           time.Time
-	events                           []object
-	signal                           chan struct{}
-	stream                           context.CancelFunc
-	streamSeq                        uint64
-	streamOpen                       bool
-	disconnectTimer                  *time.Timer
-	ended                            time.Time
-	previewExpires                   time.Time
-	multiviewGroup                   string
-	multiviewTile                    int
-	trickplayCurrent                 trickplayOfferKey
-	trickplayPublished               trickplayOfferKey
-	trickplayLastPublish             time.Time
-	trickplayGenerating              bool
+	commandActive                            bool
+	goingLive                                bool
+	stopping                                 bool
+	commandMu                                sync.Mutex
+	mu                                       sync.Mutex
+	viewer                                   int64
+	device                                   string
+	accessViewer                             *frontend.Viewer
+	accessDevice                             frontend.Device
+	plan                                     object
+	source, seek, revision, sequence         uint64
+	observedSource                           uint64
+	position                                 time.Duration
+	cursor                                   uint64
+	lastPlanEvent                            time.Time
+	lastObservationWarning                   time.Time
+	events                                   []object
+	signal                                   chan struct{}
+	stream                                   context.CancelFunc
+	streamSeq                                uint64
+	streamOpen                               bool
+	disconnectTimer                          *time.Timer
+	ended                                    time.Time
+	previewExpires                           time.Time
+	multiviewGroup                           string
+	multiviewTile                            int
+	trickplayCurrent                         trickplayOfferKey
+	trickplayPublished                       trickplayOfferKey
+	trickplayLastPublish                     time.Time
+	trickplayGenerating                      bool
+	trickplayRefreshSeq, trickplayAppliedSeq uint64
 }
 
 const observationPlanInterval = 10 * time.Second
@@ -1478,6 +1479,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		kind = "ended"
 	}
 	if kind == "plan" && s.isTrickplayEligibleLocked() {
+		refresh := s.beginTrickplayRefreshLocked()
 		var key trickplayOfferKey
 		var generating, ok bool
 		if !s.port(w, func() {
@@ -1485,9 +1487,8 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		}) {
 			return
 		}
-		if ok && s.isTrickplayEligibleLocked() {
-			s.trickplayGenerating = generating
-			s.applyTrickplayLocked(key)
+		if ok {
+			s.commitTrickplayRefreshLocked(refresh, key, generating)
 		}
 	}
 	if b.Kind == "tracks" && len(b.SubtitleTrackID) > 0 {

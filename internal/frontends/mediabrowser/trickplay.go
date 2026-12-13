@@ -239,7 +239,7 @@ func sameTrickplayGrid(a, b frontend.TrickplayOffer) bool {
 }
 
 func lastTrickplaySheet(offer frontend.TrickplayOffer) int {
-	return (offer.Count - 1) / (offer.Columns * offer.Rows)
+	return offer.SheetCount() - 1
 }
 
 func (i *instance) catalogTrickplayOffer(ctx context.Context, runtime time.Duration) (frontend.TrickplayOffer, bool) {

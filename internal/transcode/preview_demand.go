@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	maxPreviewDuration    = 24 * time.Hour
+	maxPreviewDuration    = core.TrickplayMaxDuration
 	maxPreviewWindowSlots = 100
 )
 
@@ -45,7 +45,7 @@ func (t *Thumbnails) SetPreviewEnabled(enabled bool) {
 }
 
 func (t *Thumbnails) RequestTrickplay(ctx context.Context, src core.TrickplaySource) {
-	if src.Request != nil && src.Info.Duration > 0 && src.Info.Duration <= maxPreviewDuration {
+	if src.Request != nil {
 		t.EnsureTrickplay(ctx, src)
 	}
 }

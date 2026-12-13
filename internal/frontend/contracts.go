@@ -1781,6 +1781,11 @@ type TrickplayOffer struct {
 	Failed bool
 }
 
+// SheetCount returns the number of sheets in the advertised preview grid.
+func (o TrickplayOffer) SheetCount() int {
+	return core.PackTrickplayGrid(o.Count, o.Columns, o.Rows).SheetCount
+}
+
 // TrickplaySheetResult is one rendered or revalidated trickplay sheet.
 type TrickplaySheetResult struct {
 	Body        []byte
@@ -2005,20 +2010,21 @@ type BackgroundSubtitlePick interface {
 const (
 	TrickplayCoarseInterval = core.TrickplayCoarseInterval
 	TrickplayMaxJPEGBytes   = core.TrickplayMaxJPEGBytes
-	TrickplayMaxDuration    = 24 * time.Hour
+	TrickplayMaxDuration    = core.TrickplayMaxDuration
 	TrickplayRows           = 2
 	TrickplayColumns        = 5
 )
 
 // DescribeTrickplay gives clients a sheet shape before any JPEG has arrived.
 func DescribeTrickplay(duration, interval time.Duration, width int) (TrickplayOffer, bool) {
-	if duration <= 0 || duration > TrickplayMaxDuration || interval <= 0 || width <= 0 {
+	count := core.TrickplayCellCount(duration, interval)
+	if count == 0 || width <= 0 {
 		return TrickplayOffer{}, false
 	}
 	return TrickplayOffer{
 		Width: width, Height: core.TrickplayPreviewHeight,
 		Columns: TrickplayColumns, Rows: TrickplayRows,
-		Count: int((duration + interval - 1) / interval), Interval: interval,
+		Count: count, Interval: interval,
 	}, true
 }
 

@@ -157,22 +157,22 @@ func (s *Service) matchItem(ctx context.Context, v Server, access serverAccess, 
 }
 
 func (s *Service) matchIDs(ctx context.Context, ids providerIDs, typ core.MediaType) (core.RatingKey, error) {
-	var key core.RatingKey
+	key, _, err := s.providerMatch(ctx, ids, typ)
+	return key, err
+}
+
+func (s *Service) providerMatch(ctx context.Context, ids providerIDs, typ core.MediaType) (core.RatingKey, core.CandidateOutcome, error) {
+	var sets [len(providers)][]core.RatingKey
 	for i, id := range ids {
 		if id == "" {
 			continue
 		}
 		keys, err := s.cat.KeysByProviderID(ctx, providers[i], id, []core.MediaType{typ})
 		if err != nil {
-			return 0, err
+			return 0, core.CandidatesMissing, err
 		}
-		if len(keys) != 1 {
-			continue
-		}
-		if key != 0 && keys[0] != key {
-			return 0, nil
-		}
-		key = keys[0]
+		sets[i] = keys
 	}
-	return key, nil
+	key, outcome := core.IntersectProviderCandidates(sets[:]...)
+	return key, outcome, nil
 }

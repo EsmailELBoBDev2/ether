@@ -22,6 +22,13 @@ type impression struct {
 	rows          []servedRow
 }
 
+func (imp impression) observationTime() time.Time {
+	if !imp.observedAt.IsZero() {
+		return imp.observedAt
+	}
+	return imp.at
+}
+
 type servedRow struct {
 	hubID, kind, title string
 	position           int
@@ -148,8 +155,9 @@ func aggregate(batch []impression, loc *time.Location) ([]rowAgg, []itemAgg) {
 		if imp.analyticsOnly {
 			continue
 		}
-		day := dayOf(imp.at, loc)
-		at := ms(imp.at)
+		observed := imp.observationTime()
+		day := dayOf(observed, loc)
+		at := ms(observed)
 		for _, sr := range imp.rows {
 			if !sr.itemsOnly {
 				k := rk{imp.userID, day, sr.hubID}
@@ -266,7 +274,11 @@ func (e *Engine) RecordImpressions(user *core.User, hc core.HubContext, hubs []c
 
 func (e *Engine) queueImpression(user *core.User, imp impression) {
 	e.mu.Lock()
-	e.lastCtx[user.ID] = imp.hc
+	hc := imp.hc
+	hc.Now = imp.observationTime()
+	if prev := e.lastCtx[user.ID]; !hc.Now.Before(prev.Now) {
+		e.lastCtx[user.ID] = hc
+	}
 	if _, ok := e.users[user.ID]; !ok {
 		e.users[user.ID] = *user
 	}

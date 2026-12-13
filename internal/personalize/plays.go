@@ -131,11 +131,6 @@ func (e *Engine) trackProgress(ctx context.Context, ev state.Event) {
 		}
 		keys := attributionKeys(ev.Key)
 		e.flushAttribution(ctx)
-		if a, ok, err := e.store.attribute(ctx, ev.UserID, keys, ev.At.Add(-attributionWindow), ev.At); err == nil && ok {
-			rec.hubID, rec.kind = a.hubID, a.kind
-		} else if err != nil {
-			e.log.Debug("personalize: attribution failed", "err", err)
-		}
 		e.mu.Lock()
 		hc, ok := e.lastCtx[ev.UserID]
 		e.mu.Unlock()
@@ -151,7 +146,9 @@ func (e *Engine) trackProgress(ctx context.Context, ev state.Event) {
 			e.log.Warn("personalize: recording play failed", "err", err)
 			return
 		}
-		e.rankerLabelPlay(ctx, &rec) // label the serve it came from (servelog.go)
+		if len(keys) > 0 {
+			e.rankerLabelPlay(ctx, &rec) // label the serve it came from (servelog.go)
+		}
 		ap = &activePlay{rec: rec}
 		e.active[pk] = ap
 	}

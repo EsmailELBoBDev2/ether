@@ -26,6 +26,7 @@ func init() {
 	store.RegisterViewerTable("personalize", "personalize_recommendation_deliveries", "user_id", store.ViewerMergeUnion)
 	store.RegisterViewerTable("personalize", "personalize_recommendation_days", "user_id", store.ViewerMergeMove, "day", "hub_id", "app")
 	store.RegisterViewerTable("personalize", "personalize_recommendation_entries", "user_id", store.ViewerMergeMove, "day", "hub_id", "app", "item_key")
+	store.RegisterViewerTable("personalize", "personalize_recommendation_observations", "user_id", store.ViewerMergeMove, "item_key", "observed_at", "hub_id", "app", "session_id")
 	store.RegisterViewerTable("personalize", "personalize_recommendation_titles", "user_id", store.ViewerMergeMove, "kind", "day", "item_key")
 	store.RegisterViewerTable("personalize", "personalize_recommendation_starts", "user_id", store.ViewerMergeMove, "day")
 }

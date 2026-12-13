@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -495,31 +496,51 @@ func (e *Engine) Transport(ctx context.Context, actor frontend.PartyActor, roomI
 	if !r.canTransport(m) {
 		return frontend.ErrPartyForbidden
 	}
-	m.connected = true
-	if in.Rate > 0 && in.Rate != r.rate {
-		if !r.allowRate(in.Rate) {
-			e.emit(m, frontend.PartyEvent{Type: "error", ErrorCode: "rate_unsupported", ErrorMessage: "This party includes a player that cannot change speed."})
-			return frontend.ErrPartyForbidden
-		}
-		r.rate = in.Rate
-	}
 	switch in.Action {
 	case "play":
 		if r.item == 0 {
 			return frontend.ErrPartyForbidden
 		}
-		r.phase = "playing"
-		e.issueLocked(r, "play", r.anchor)
 	case "pause":
-		e.issueLocked(r, "pause", in.Position)
 	case "seek":
 		if in.Position < 0 {
 			return frontend.ErrPartyForbidden
 		}
-		e.issueLocked(r, "seek", in.Position)
 	default:
 		return frontend.ErrPartyForbidden
 	}
+	if in.Rate < 0 || math.IsNaN(in.Rate) || math.IsInf(in.Rate, 0) {
+		return frontend.ErrPartyForbidden
+	}
+	rateChanged := in.Rate > 0 && in.Rate != r.rate
+	if rateChanged && !r.allowRate(in.Rate) {
+		return frontend.ErrPartyRateUnsupported
+	}
+
+	m.connected = true
+	now := e.now()
+	pos := in.Position
+	switch in.Action {
+	case "play":
+		if !r.paused && !rateChanged {
+			return nil
+		}
+		pos = r.positionAt(now)
+	case "pause":
+		if r.paused && r.play != "waiting" && !rateChanged {
+			return nil
+		}
+		pos = r.positionAt(now.Add(e.lead()))
+		// An explicit pause ends the wait. A buffering pause leaves it
+		// active so a later Ready can resume playback.
+		if r.play != "idle" {
+			r.play = "paused"
+		}
+	}
+	if rateChanged {
+		r.rate = in.Rate
+	}
+	e.issueAtLocked(r, in.Action, pos, now)
 	return nil
 }
 
@@ -584,13 +605,14 @@ func (e *Engine) Report(ctx context.Context, actor frontend.PartyActor, msg fron
 		if msg.Ready != nil {
 			m.ready = *msg.Ready
 		}
-		if m.host && r.play == "playing" && e.now().Sub(r.lastIssued) > 2*time.Second {
-			drift := msg.Position - r.positionAt(e.now())
+		now := e.now()
+		if msg.HasPosition && msg.Position >= 0 && m.host && r.play == "playing" && now.Sub(r.lastIssued) > 2*time.Second {
+			drift := msg.Position - r.positionAt(now)
 			if drift < 0 {
 				drift = -drift
 			}
 			if drift > driftSeek {
-				e.issueLocked(r, "seek", msg.Position)
+				e.issueAtLocked(r, "seek", msg.Position, now)
 			}
 		}
 	case "lobby":
@@ -924,23 +946,22 @@ func (e *Engine) beginWaitLocked(r *room, pos time.Duration) {
 }
 
 func (e *Engine) issueLocked(r *room, action string, pos time.Duration) {
-	now := e.now()
+	e.issueAtLocked(r, action, pos, e.now())
+}
+
+func (e *Engine) issueAtLocked(r *room, action string, pos time.Duration, now time.Time) {
 	exec := now.Add(e.lead())
 	switch action {
 	case "pause":
-		if r.play == "playing" {
-			pos = r.positionAt(exec)
-			r.play = "paused"
-		}
 		r.anchor = pos
 		r.anchorAt = exec
 		r.paused = true
 	case "play":
+		r.anchor = pos
 		r.anchorAt = exec
 		r.paused = false
 		r.play = "playing"
 		r.phase = "playing"
-		pos = r.anchor
 	case "seek":
 		r.anchor = pos
 		r.anchorAt = exec
@@ -991,14 +1012,15 @@ func (e *Engine) issueLocked(r *room, action string, pos time.Duration) {
 }
 
 func (r *room) positionAt(now time.Time) time.Duration {
+	pos := max(0, r.anchor)
 	if r.paused || r.rate <= 0 || !now.After(r.anchorAt) {
-		if r.anchor < 0 {
-			return 0
-		}
-		return r.anchor
+		return pos
 	}
-	delta := time.Duration(float64(now.Sub(r.anchorAt)) * r.rate)
-	return r.anchor + delta
+	delta := float64(now.Sub(r.anchorAt)) * r.rate
+	if delta >= float64(math.MaxInt64-pos) {
+		return math.MaxInt64
+	}
+	return pos + time.Duration(delta)
 }
 
 func (r *room) allReady() bool {

@@ -53,6 +53,14 @@ const streamIdOf = (s: Stream) => s.id || s.key;
 const isNestedControl = (target: EventTarget | null) =>
   Boolean((target as Element | null)?.closest?.("button, a"));
 
+function streamTimeLabel(elapsed: number | null, duration: number) {
+  if (elapsed === null) return undefined;
+  return t("{elapsed} of {total}", {
+    elapsed: clockOf(elapsed),
+    total: clockOf(duration),
+  }).replaceAll(" ", "\u00a0");
+}
+
 /** One labelled fact on a stream card; hidden when there's nothing to say. */
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
   if (children === null || children === undefined || children === "") return null;
@@ -121,16 +129,16 @@ function StreamCard({
       }}
       className="cursor-pointer overflow-hidden rounded-2xl border border-border bg-surface shadow-xs transition hover:border-primary/40 has-[button[data-stream-open]:focus-visible]:ring-2 has-[button[data-stream-open]:focus-visible]:ring-ring/60"
     >
-      <div className="relative isolate overflow-hidden sm:h-44">
+      <div className="relative isolate">
         <Artwork
           src={title?.backdrop || title?.poster}
           alt=""
           title=""
-          className="absolute inset-0 -z-10 size-full scale-105"
+          className="absolute inset-0 -z-10 size-full"
           imgClassName="size-full object-cover"
         />
         <div className="absolute inset-0 -z-10 bg-gradient-to-t from-black/90 via-black/55 to-black/20" />
-        <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] items-end gap-x-3.5 gap-y-3 p-4 sm:h-full sm:grid-cols-[5rem_minmax(0,1fr)_auto] sm:gap-x-4">
+        <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] items-end gap-x-3.5 gap-y-3 p-4 sm:grid-cols-[5rem_minmax(0,1fr)] sm:gap-x-4">
           <SessionArtwork
             s={s}
             poster={title?.poster}
@@ -180,21 +188,14 @@ function StreamCard({
                 onScrim
                 value={s.progress}
                 buffered={s.buffered}
-                label={
-                  elapsed !== null
-                    ? t("{elapsed} of {total}", {
-                        elapsed: clockOf(elapsed),
-                        total: clockOf(s.durationMs),
-                      })
-                    : undefined
-                }
+                label={streamTimeLabel(elapsed, s.durationMs)}
                 valueLabel={progressLabel(s.progress, s.buffered)}
               />
             ) : (
               <p className="text-xs text-on-scrim/75">{t("Waiting for playback position")}</p>
             )}
           </div>
-          <div className="col-span-full flex flex-wrap justify-end gap-2 border-t border-white/15 pt-2.5 sm:col-span-1 sm:self-start sm:border-t-0 sm:pt-0">
+          <div className="col-span-full flex flex-wrap justify-end gap-2 border-t border-white/15 pt-2.5">
             {!s.isLive && s.releaseId && s.ratingKey > 0 ? (
               <BadRelease
                 titleKey={String(s.ratingKey)}
@@ -460,14 +461,7 @@ function StreamRow({
             <Meter
               value={s.progress}
               buffered={s.buffered}
-              label={
-                elapsed !== null
-                  ? t("{elapsed} of {total}", {
-                      elapsed: clockOf(elapsed),
-                      total: clockOf(s.durationMs),
-                    })
-                  : undefined
-              }
+              label={streamTimeLabel(elapsed, s.durationMs)}
               valueLabel={progressLabel(s.progress, s.buffered)}
             />
           ) : (

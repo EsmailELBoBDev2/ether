@@ -225,7 +225,7 @@ func (b *builder) clustersOfType(typ core.MediaType) []*candRow {
 	var cands []cluster
 	consider := func(m map[[2]string]*acc, isKW bool) {
 		for k, a := range m {
-			if a.n < 2 || b.taste.Genre[k[0]] <= 0 {
+			if a.n < 2 || b.taste.genreWeight(k[0]) <= 0 {
 				continue
 			}
 			p := float64(a.n) / float64(max(genreSupport[k[0]], 1))
@@ -677,7 +677,7 @@ func (b *builder) genOccasions() []*candRow {
 		m := minutes(t)
 		return m == 0 || m >= lo && m <= hi
 	}
-	if n := countGenre("Romance"); n >= 2 && b.taste.Genre["Romance"] >= 0.25 {
+	if n := countGenre("Romance"); n >= 2 && b.taste.genreWeight("Romance") >= 0.25 {
 		var src []core.Title
 		for _, g := range []string{"Romance", "Comedy"} {
 			src = append(src, b.browse(core.BrowseQuery{Filter: core.Filter{Type: core.TypeMovie, Genres: []string{g}}, Sort: core.SortPopularity, Desc: true, Limit: 200})...)
@@ -690,7 +690,7 @@ func (b *builder) genOccasions() []*candRow {
 			},
 			func(t *core.Title) string { return "Romance · " + runtimePhrase(t) })
 	}
-	if n := familyFilms; n >= 2 && math.Max(b.taste.Genre["Family"], b.taste.Genre["Animation"]) >= 0.25 {
+	if n := familyFilms; n >= 2 && math.Max(b.taste.genreWeight("Family"), b.taste.genreWeight("Animation")) >= 0.25 {
 		var src []core.Title
 		for _, g := range []string{"Family", "Animation"} {
 			src = append(src, b.browse(core.BrowseQuery{Filter: core.Filter{Type: core.TypeMovie, Genres: []string{g}}, Sort: core.SortPopularity, Desc: true, Limit: 200})...)
@@ -774,7 +774,7 @@ func (b *builder) genTopGenre() []*candRow {
 				}
 			}
 			for g := range weight {
-				if b.taste.Genre[g] >= 0.3 {
+				if b.taste.genreWeight(g) >= 0.3 {
 					genres = append(genres, g)
 				}
 			}

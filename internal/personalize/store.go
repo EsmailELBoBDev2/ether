@@ -351,7 +351,7 @@ func (p playRecord) watched() time.Duration {
 	if f < 0 {
 		f = 0
 	}
-	return time.Duration(float64(p.duration) * f)
+	return time.Duration(math.Round(float64(p.duration) * f))
 }
 
 // sessions merges plays of the same title by the same viewer on the same

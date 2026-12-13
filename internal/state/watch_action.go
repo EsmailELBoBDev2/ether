@@ -102,10 +102,33 @@ func identifiedViewing(o Origin) bool {
 	return o.ClientID != "" || o.DeviceID != 0 || o.SessionID != ""
 }
 
-func sameViewing(a, b Origin) bool {
+// SameViewing identifies reports with a shared playback identifier and no
+// conflicting known identifiers.
+func SameViewing(a, b Origin) bool {
 	return !differentViewing(a, b) && (a.SessionID != "" && a.SessionID == b.SessionID ||
 		a.ClientID != "" && a.ClientID == b.ClientID ||
 		a.DeviceID != 0 && a.DeviceID == b.DeviceID)
+}
+
+// PlaybackOutcome classifies live reports and offline playback observations
+// independently of whether they changed the stored watch state.
+func (ev Event) PlaybackOutcome() (completed, stopped, observed bool) {
+	if ev.Imported || ev.Account || !ev.Key.Valid() {
+		return false, false, false
+	}
+	switch ev.Kind {
+	case EventProgress, EventPlayback, EventCompleted:
+	default:
+		return false, false, false
+	}
+	completed = ev.Completed || ev.Kind == EventCompleted
+	stopped = ev.State == "stopped"
+	// Reading providers report a fractional position without a media
+	// offset, duration, or timeline status.
+	reading := ev.Kind == EventProgress && ev.Key.Kind() == core.KindLocal &&
+		ev.State == "" && !ev.HasOffset && ev.Duration == 0 && ev.Fraction > 0
+	observed = completed || stopped || ev.State == "playing" || ev.State == "paused" || ev.State == "buffering" || reading
+	return
 }
 
 func terminalOrigin(w progressWrite) Origin {
@@ -145,7 +168,7 @@ func mergePendingWatch(old, w progressWrite, resumeAfter time.Duration) (progres
 			for p := old.before; p != nil; p = p.before {
 				if p.terminal() {
 					previousOrigin := terminalOrigin(*p)
-					if sameViewing(previousOrigin, w.origin) {
+					if SameViewing(previousOrigin, w.origin) {
 						return old, false
 					}
 				}

@@ -1089,12 +1089,7 @@ func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, 
 			e.Name = filepath.Base(key)
 		}
 	}
-	if key != "" {
-		p.n.keys[key] = digest
-		if !containsString(e.Keys, key) {
-			e.Keys = append(e.Keys, key)
-		}
-	}
+	p.n.bindAliasLocked(key, e)
 	if mime != "" {
 		e.MIME = mime
 	}

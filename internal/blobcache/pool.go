@@ -207,28 +207,25 @@ func (n *Namespace) reloadIndex(keepDirty bool) error {
 		if err = json.Unmarshal(b, &d); err != nil {
 			return err
 		}
-		if d.Version != 1 {
+		if !d.supportedVersion() {
 			return fmt.Errorf("unrecognized media cache index version %d", d.Version)
 		}
 	}
-	if d.Blobs == nil {
-		d.Blobs = map[string]*blobEntry{}
-	}
-	if d.Keys == nil {
-		d.Keys = map[string]string{}
-	}
-	n.used = 0
+	var used int64
 	for h, e := range d.Blobs {
-		if _, err := ParseRef("blob:" + h); err != nil || e == nil || e.Size < 0 {
+		if digest, err := ParseRef("blob:" + h); err != nil || digest != h || e == nil || e.Size < 0 {
 			return errors.New("invalid media cache index")
 		}
 		e.Hash = h
-		n.used += e.Size
+		used += e.Size
 	}
+	d.rebuildAliases()
+	n.used = used
 	n.blobs = d.Blobs
 	n.keys = d.Keys
 	n.indexInfo = info
 	n.dirty = false
+	n.upgradeIndex = info != nil && d.Version != forwardIndexVersion
 	return nil
 }
 
@@ -766,10 +763,8 @@ func (n *Namespace) AddAliases(ref Ref, keys []string, displayName ...string) er
 		n.dirty = true
 	}
 	for _, k := range keys {
-		if k != "" && n.keys[k] == "" {
-			n.keys[k] = h
-			entry.Keys = append(entry.Keys, k)
-			n.dirty = true
+		if n.keys[k] == "" {
+			n.bindAliasLocked(k, entry)
 		}
 	}
 	n.mu.Unlock()

@@ -66,14 +66,11 @@ func (c *Cache) ImportLegacy(ctx context.Context, dir string) error {
 		if e == nil {
 			e = json.Unmarshal(data, &doc)
 		}
-		if e != nil || doc.Version != 1 {
+		if e != nil || !doc.supportedVersion() {
 			failures = append(failures, fmt.Errorf("invalid cache index for %s (version %d, error %v)", key, doc.Version, e))
 			continue
 		}
-		aliases := make(map[string][]string)
-		for alias, h := range doc.Keys {
-			aliases[h] = append(aliases[h], alias)
-		}
+		doc.rebuildAliases()
 		ns := c.Namespace(key, Quota{})
 		for h, entry := range doc.Blobs {
 			if err := ctx.Err(); err != nil {
@@ -84,11 +81,9 @@ func (c *Cache) ImportLegacy(ctx context.Context, dir string) error {
 				failures = append(failures, fmt.Errorf("invalid legacy entry in %s", key))
 				continue
 			}
-			keys := aliases[h]
-			for _, k := range entry.Keys {
-				if doc.Keys[k] == "" {
-					keys = append(keys, k)
-				}
+			keys := make([]string, 0, len(entry.aliases))
+			for k := range entry.aliases {
+				keys = append(keys, k)
 			}
 			if e := ns.importFile(ctx, root, filepath.Join(key, h[:2], h), h, entry, keys); e != nil {
 				failures = append(failures, fmt.Errorf("import %s/%s: %w", key, h, e))

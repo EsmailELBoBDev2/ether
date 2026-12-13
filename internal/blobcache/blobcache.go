@@ -712,20 +712,65 @@ func sanitizeNamespaceKey(key string) string {
 // Namespace
 
 type blobEntry struct {
-	Hash      string   `json:"hash"`
-	Size      int64    `json:"size"`
-	Name      string   `json:"name,omitempty"`
-	MIME      string   `json:"mime,omitempty"`
-	CreatedAt int64    `json:"createdAt"` // UnixNano
-	LastOpen  int64    `json:"lastOpen"`  // UnixNano
-	Keys      []string `json:"keys,omitempty"`
-	Retained  bool     `json:"retained,omitempty"`
+	Hash      string `json:"hash"`
+	Size      int64  `json:"size"`
+	Name      string `json:"name,omitempty"`
+	MIME      string `json:"mime,omitempty"`
+	CreatedAt int64  `json:"createdAt"` // UnixNano
+	LastOpen  int64  `json:"lastOpen"`  // UnixNano
+	aliases   map[string]struct{}
+	Retained  bool `json:"retained,omitempty"`
 }
+
+const forwardIndexVersion = 2
 
 type indexDoc struct {
 	Version int                   `json:"version"`
 	Blobs   map[string]*blobEntry `json:"blobs"`
-	Keys    map[string]string     `json:"keys,omitempty"`
+	Keys    map[string]string     `json:"keys"`
+}
+
+// rebuildAliases normalizes both index versions. Version 1 wrote the forward
+// map from its first release, omitting it when empty. Its per-blob key lists
+// could retain obsolete aliases and are intentionally ignored.
+func (d *indexDoc) rebuildAliases() {
+	if d.Blobs == nil {
+		d.Blobs = make(map[string]*blobEntry)
+	}
+	if d.Keys == nil {
+		d.Keys = make(map[string]string)
+	}
+	for key, hash := range d.Keys {
+		entry := d.Blobs[hash]
+		if key == "" || entry == nil {
+			delete(d.Keys, key)
+			continue
+		}
+		if entry.aliases == nil {
+			entry.aliases = make(map[string]struct{})
+		}
+		entry.aliases[key] = struct{}{}
+	}
+}
+
+func (d *indexDoc) supportedVersion() bool {
+	return d.Version == 1 || d.Version == forwardIndexVersion
+}
+
+// bindAliasLocked moves a key without changing the lifetime of either blob.
+func (n *Namespace) bindAliasLocked(key string, entry *blobEntry) {
+	if key == "" || n.keys[key] == entry.Hash {
+		return
+	}
+	if previous := n.blobs[n.keys[key]]; previous != nil {
+		delete(previous.aliases, key)
+	}
+	n.keys[key] = entry.Hash
+	if entry.aliases == nil {
+		entry.aliases = make(map[string]struct{})
+	}
+	entry.aliases[key] = struct{}{}
+	n.dirty = true
 }
 
 type putFlight struct {
@@ -758,6 +803,7 @@ type Namespace struct {
 	partialReserved     int64                    // sum of partialReservations
 	partialLocks        map[string]chan struct{} // active partial writers by id
 	dirty               bool
+	upgradeIndex        bool
 	lastSaved           time.Time
 	tempSeq             atomic.Uint64
 
@@ -844,35 +890,28 @@ func (n *Namespace) loadIndex() {
 		return
 	}
 	var doc indexDoc
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	if err := json.Unmarshal(raw, &doc); err != nil || !doc.supportedVersion() {
 		return
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	var used int64
 	for h, e := range doc.Blobs {
-		if _, err := ParseRef("blob:" + h); e == nil || err != nil {
+		if digest, err := ParseRef("blob:" + h); e == nil || err != nil || digest != h || e.Size < 0 {
+			delete(doc.Blobs, h)
 			continue
 		}
 		st, err := os.Stat(n.blobPath(h))
-		if err != nil || st.IsDir() || st.Size() != e.Size {
+		if err != nil || !st.Mode().IsRegular() || st.Size() != e.Size {
+			delete(doc.Blobs, h)
 			continue
 		}
 		e.Hash = h
-		n.blobs[h] = e
-		used += e.Size
-		for _, k := range e.Keys {
-			if k != "" {
-				n.keys[k] = h
-			}
-		}
+		n.used += e.Size
 	}
-	for k, h := range doc.Keys {
-		if _, ok := n.blobs[h]; ok && k != "" {
-			n.keys[k] = h
-		}
-	}
-	n.used = used
+	doc.rebuildAliases()
+	n.blobs = doc.Blobs
+	n.keys = doc.Keys
+	n.upgradeIndex = doc.Version != forwardIndexVersion
 }
 
 func (n *Namespace) flushIndex() {
@@ -894,18 +933,18 @@ func (n *Namespace) saveIndex() (err error) {
 		}
 	}()
 	n.mu.Lock()
-	if !n.dirty {
+	if !n.dirty && !n.upgradeIndex {
 		n.mu.Unlock()
 		return nil
 	}
 	doc := indexDoc{
-		Version: 1,
+		Version: forwardIndexVersion,
 		Blobs:   make(map[string]*blobEntry, len(n.blobs)),
 		Keys:    make(map[string]string, len(n.keys)),
 	}
 	for h, e := range n.blobs {
 		cp := *e
-		cp.Keys = append([]string(nil), e.Keys...)
+		cp.aliases = nil
 		doc.Blobs[h] = &cp
 	}
 	for k, h := range n.keys {
@@ -914,6 +953,7 @@ func (n *Namespace) saveIndex() (err error) {
 		}
 	}
 	n.dirty = false
+	n.upgradeIndex = false
 	n.lastSaved = n.cache.now()
 	n.mu.Unlock()
 
@@ -1214,12 +1254,7 @@ func (n *Namespace) put(ctx context.Context, key string, r io.Reader, size int64
 			e.MIME = mimeType
 		}
 	}
-	if key != "" {
-		n.keys[key] = digest
-		if !containsString(e.Keys, key) {
-			e.Keys = append(e.Keys, key)
-		}
-	}
+	n.bindAliasLocked(key, e)
 	n.dirty = true
 	overNamespace := n.used+n.partialUsed+n.partialReserved > n.quota.EffectiveMaxBytes()
 	n.mu.Unlock()
@@ -1447,7 +1482,7 @@ func (n *Namespace) dropEntryLocked(hash string) int64 {
 	}
 	delete(n.blobs, hash)
 	n.used = max(n.used-e.Size, 0)
-	for _, k := range e.Keys {
+	for k := range e.aliases {
 		if n.keys[k] == hash {
 			delete(n.keys, k)
 		}
@@ -1622,15 +1657,6 @@ func (n *Namespace) Purge() {
 	n.mu.Unlock()
 
 	_ = os.RemoveAll(dir)
-}
-
-func containsString(xs []string, target string) bool {
-	for _, x := range xs {
-		if x == target {
-			return true
-		}
-	}
-	return false
 }
 
 // fileSource implements ByteSource over an *os.File.

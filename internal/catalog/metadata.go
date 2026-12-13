@@ -316,18 +316,39 @@ func (c *Catalog) adoptCanonicalTMDB(ctx context.Context, title *core.Title) {
 			return
 		}
 	}
-	source := c.metadataSources.Get(core.MetadataTMDB)
-	if source == nil || !source.Configured() {
-		return
+	var canonical int64
+	for _, source := range c.metadataSources.Configured() {
+		caps := source.Capabilities()
+		if title.Type == core.TypeMovie && !caps.Movies || title.Type == core.TypeShow && !caps.Shows {
+			continue
+		}
+		refs, err := source.FindByExternal(ctx, title.IDs, title.Type)
+		if err != nil || len(refs) == 0 {
+			continue
+		}
+		if len(refs) != 1 {
+			return
+		}
+		ref := refs[0]
+		if ref.Source != source.ID() || ref.Type != title.Type || ref.ID == "" {
+			continue
+		}
+		found, err := source.Lookup(ctx, ref)
+		if err != nil || found == nil || found.Adult || found.Type != title.Type {
+			continue
+		}
+		ids, err := sourceReferenceIDs(ref, found.IDs)
+		if err != nil || !matchIdentity(ids, title.IDs).compatible() {
+			return
+		}
+		if ids.TMDB > 0 {
+			if canonical != 0 && canonical != ids.TMDB {
+				return
+			}
+			canonical = ids.TMDB
+		}
 	}
-	refs, err := source.FindByExternal(ctx, title.IDs, title.Type)
-	if err != nil || len(refs) != 1 {
-		return
-	}
-	found, err := source.Lookup(ctx, refs[0])
-	if err == nil && found != nil && found.Type == title.Type && matchIdentity(found.IDs, title.IDs).compatible() {
-		title.IDs.TMDB = found.IDs.TMDB
-	}
+	title.IDs.TMDB = canonical
 }
 
 func metadataMatches(t *core.Title, ids core.IDs) bool {

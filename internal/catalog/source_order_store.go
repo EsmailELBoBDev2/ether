@@ -67,13 +67,16 @@ func (c *Catalog) providerShow(ctx context.Context, show *core.Title, source cor
 		return ref, core.ErrMetadataIdentity
 	}
 
-	tx, err := c.beginOrderWrite(ctx, show.Key)
+	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ref, err
 	}
 	defer tx.Rollback()
+	if _, _, err := lockTitleRow(ctx, tx, show.Key, store.DialectOf(c.db) == store.Postgres); err != nil {
+		return ref, err
+	}
 	_, match, err := titleIdentityAt(ctx, tx, show.Key, core.TypeShow, ids)
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return ref, err
 	}
 	if !match.compatible() {
@@ -393,9 +396,9 @@ func (c *Catalog) refreshOrderSeason(ctx context.Context, show *core.Title, orde
 				return err
 			}
 		}
-		seasons, _, err := c.orderManifest(ctx, show.Key, order)
-		if err != nil {
-			return err
+		seasons, _, readErr := c.orderManifest(ctx, show.Key, order)
+		if readErr != nil {
+			return readErr
 		}
 		for _, current := range seasons {
 			if !moves.seasons[current.Season] {

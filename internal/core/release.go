@@ -39,6 +39,12 @@ func IsPluginRankingStep(step string) bool {
 	return ok && strings.Contains(rest, "/")
 }
 
+// SameReleaseCut compares edition labels for releases of the same title.
+// Two unlabelled releases share the default cut; an explicit label must match.
+func SameReleaseCut(a, b ReleaseInfo) bool {
+	return a.Edition == b.Edition
+}
+
 // ReleaseInfo is what can be parsed from a release name.
 type ReleaseInfo struct {
 	Stereo3D    string   `json:"stereo3d,omitempty"`

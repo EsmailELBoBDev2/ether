@@ -590,27 +590,17 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 	return out, nil
 }
 
-// dedupeVersionSlots drops a filled slot whose release is already listed by
-// an earlier slot: the same release from two indexers (two IDs, one exact
-// size), including a remembered or pinned pick that resolves to it.
+// dedupeVersionSlots keeps the first slot for each file, including a
+// remembered or pinned pick that resolves to an already listed file.
 func dedupeVersionSlots(in []core.ReleaseVariant) []core.ReleaseVariant {
 	out := in[:0]
-	seenID := map[string]bool{}
-	seenSize := map[int64]bool{}
+	var listed []core.Release
 	for _, v := range in {
-		placeholder := v.Release.ID == "" || strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix)
-		if !placeholder {
-			size := v.Info.Size
-			if size <= 0 || v.Info.Estimated {
-				size = v.Release.Size
-			}
-			if seenID[v.Release.ID] || (size > 0 && seenSize[size]) {
+		if v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix) {
+			if containsReleaseFile(listed, v.Release) {
 				continue
 			}
-			seenID[v.Release.ID] = true
-			if size > 0 {
-				seenSize[size] = true
-			}
+			listed = append(listed, v.Release)
 		}
 		out = append(out, v)
 	}
@@ -849,17 +839,11 @@ func (s *Service) slotPicks(slots []versionSlot, ranked []candidate, auto core.R
 	if len(ranked) == 0 && auto.ID == "" {
 		return out
 	}
-	used := map[string]bool{}
+	var picked []core.Release
 	keys := map[string]bool{}
-	// The same release listed by two indexers has two IDs but one exact
-	// byte size; it fills one slot, never two.
-	sizes := map[int64]bool{}
 	take := func(r core.Release) {
-		used[r.ID] = true
+		picked = append(picked, r)
 		keys[variantKey(r.Info)] = true
-		if r.Size > 0 {
-			sizes[r.Size] = true
-		}
 	}
 	for i, slot := range slots {
 		if slot.Kind == "auto" && auto.ID != "" {
@@ -889,7 +873,7 @@ func (s *Service) slotPicks(slots []versionSlot, ranked []candidate, auto core.R
 					continue
 				}
 				for _, c := range ranked {
-					if c.rel.ID == req.PlayedRelease && !used[c.rel.ID] && (c.rel.Size <= 0 || !sizes[c.rel.Size]) {
+					if c.rel.ID == req.PlayedRelease && !containsReleaseFile(picked, c.rel) {
 						out[i] = c.rel
 						take(c.rel)
 						break
@@ -906,7 +890,7 @@ func (s *Service) slotPicks(slots []versionSlot, ranked []candidate, auto core.R
 		}
 		for _, c := range ranked {
 			r := c.rel
-			if used[r.ID] || (r.Size > 0 && sizes[r.Size]) {
+			if containsReleaseFile(picked, r) {
 				continue
 			}
 			match := false

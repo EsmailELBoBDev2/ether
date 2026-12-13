@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 var _ core.VariantResolver = (*Service)(nil)
@@ -495,26 +497,37 @@ func pickAlternatives(auto core.Release, ranked []candidate, limit, room int) []
 	if limit <= 0 {
 		return nil
 	}
-	seen := map[string]bool{releaseIdentity(auto): true}
 	key := variantKey(auto.Info)
 	var out []core.Release
 	for _, c := range ranked {
 		if len(out) >= limit {
 			break
 		}
-		if c.rel.ID == auto.ID || variantKey(c.rel.Info) != key || seen[releaseIdentity(c.rel)] {
+		if variantKey(c.rel.Info) != key || sameReleaseFile(c.rel, auto) || containsReleaseFile(out, c.rel) {
 			continue
 		}
-		seen[releaseIdentity(c.rel)] = true
 		out = append(out, c.rel)
 	}
 	return out
 }
 
-// releaseIdentity names a release for duplicate detection: the release
-// name (case-insensitive) and its size.
-func releaseIdentity(rel core.Release) string {
-	return strings.ToLower(strings.TrimSpace(rel.Name)) + "|" + strconv.FormatInt(rel.Size, 10)
+// sameReleaseFile identifies the same listed file or a corroborated repost.
+func sameReleaseFile(a, b core.Release) bool {
+	if a.ID != "" && a.ID == b.ID {
+		return true
+	}
+	if a.Size <= 0 || a.Size != b.Size || !core.SameReleaseCut(a.Info, b.Info) ||
+		variantKey(a.Info) != variantKey(b.Info) || sourceClass(a.Info.Source) != sourceClass(b.Info.Source) {
+		return false
+	}
+	name := strings.TrimSpace(a.Name)
+	return name != "" && strings.EqualFold(name, strings.TrimSpace(b.Name))
+}
+
+func containsReleaseFile(releases []core.Release, rel core.Release) bool {
+	return slices.ContainsFunc(releases, func(other core.Release) bool {
+		return sameReleaseFile(other, rel)
+	})
 }
 
 // releaseAboveProfile reports a release Play Version must not list.
@@ -548,15 +561,16 @@ func canOffer4KHDR(caps core.ClientCaps, profile core.QualityProfile) bool {
 }
 
 // bestCompat picks the most compatible release at (or below) the client's
-// comfort height: SDR, the most widely playable video codec the client
-// supports (H.264 preferred), AAC/AC3/E-AC-3 audio, WEB-DL preferred.
+// comfort height. Within SDR, prefer video the device can copy, then audio
+// it can copy, then widely playable formats.
 func bestCompat(pool []candidate, caps core.ClientCaps, used map[string]bool) (core.Release, bool) {
+	caps = caps.SourceCompatibilityCaps()
 	target := 1080
 	if caps.MaxHeight > 0 && caps.MaxHeight < target {
 		target = caps.MaxHeight
 	}
 	var best core.Release
-	bestScore := -1e18
+	var bestVideo, bestAudio, bestScore int
 	found := false
 	for _, c := range pool {
 		rel := c.rel
@@ -566,7 +580,30 @@ func bestCompat(pool []candidate, caps core.ClientCaps, used map[string]bool) (c
 		if rel.Info.HDR10 || rel.Info.DolbyVision {
 			continue
 		}
-		sc := 0.0 // ties keep the pool's rank order
+		video := 2
+		switch {
+		case c.videoPenalty > 0 || (!c.videoProbed && releaseNeedsVideoTranscode(rel, nil, caps, 0)):
+			video = 0
+		case !c.videoProbed && rel.Info.VideoCodec == "" && len(caps.VideoCodecs) > 0:
+			video = 1
+		}
+		audio := c.audio
+		if codec := rel.Info.AudioCodec; audio == audioUnknown && codec != "" {
+			switch {
+			case transcode.AudioNeedsConversion(core.StreamInfo{Codec: codec}, caps):
+				audio = audioConverts
+			case caps.SupportsAudio(codec):
+				audio = audioCopies
+			}
+		}
+		audioScore := 0
+		switch audio {
+		case audioCopies:
+			audioScore = 1
+		case audioConverts:
+			audioScore = -1
+		}
+		sc := 0 // ties keep the pool's rank order
 		if rel.Info.Height == target {
 			sc += 100
 		} else if rel.Info.Height == 720 {
@@ -594,8 +631,8 @@ func bestCompat(pool []candidate, caps core.ClientCaps, used map[string]bool) (c
 		case core.SourceBluRay:
 			sc += 5
 		}
-		if !found || sc > bestScore {
-			best, bestScore, found = rel, sc, true
+		if !found || cmp.Or(cmp.Compare(video, bestVideo), cmp.Compare(audioScore, bestAudio), cmp.Compare(sc, bestScore)) > 0 {
+			best, bestVideo, bestAudio, bestScore, found = rel, video, audioScore, sc, true
 		}
 	}
 	return best, found

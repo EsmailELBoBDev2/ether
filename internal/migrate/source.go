@@ -280,16 +280,11 @@ func (m *sourceMapper) resolveBody(ctx context.Context, item media, fetched bool
 			return 0, e
 		}
 		if e == nil {
-			details := append(c.Videos, c.Metadata...)
-			for _, d := range c.Directories {
-				dKey := d.RatingKey
-				if dKey == "" {
-					dKey = d.Key
+			for _, itemDetail := range c.Items {
+				if !itemDetail.isMetadata() {
+					continue
 				}
-				details = append(details, media{Key: dKey, Title: d.Title, OrigTitle: d.OrigTitle, Year: d.Year, AirDate: d.AirDate, Type: d.Type, GUID: d.GUID, GUIDs: d.GUIDs})
-			}
-			if len(details) > 0 {
-				detail := mergeMedia(details[0], item)
+				detail := mergeMedia(itemDetail, item)
 				if detail.Type == "episode" {
 					m.noteShowParent(detail.GrandparentTitle, detail.grandparentID())
 				}
@@ -302,6 +297,7 @@ func (m *sourceMapper) resolveBody(ctx context.Context, item media, fetched bool
 				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 					return 0, err
 				}
+				break
 			}
 		}
 	}
@@ -445,21 +441,15 @@ func (m *sourceMapper) showFor(ctx context.Context, grandparent string) (core.Ra
 		var showTitle string
 		c, e := m.service.get(ctx, m.base, m.token, "/library/metadata/"+url.PathEscape(grandparent)+"?includeGuids=1")
 		if e == nil {
-			for _, d := range c.Directories {
-				show, _ = m.service.mapMedia(ctx, m.base, m.token, media{Type: "show", Title: d.Title, OrigTitle: d.OrigTitle, Year: d.Year, AirDate: d.AirDate, GUID: d.GUID, GUIDs: d.GUIDs})
-				if show != 0 {
-					showTitle = d.Title
-					break
+			for _, item := range c.Items {
+				if !item.isMetadata() {
+					continue
 				}
-			}
-			if show == 0 {
-				for _, item := range append(c.Videos, c.Metadata...) {
-					item.Type = "show"
-					show, _ = m.service.mapMedia(ctx, m.base, m.token, item)
-					if show != 0 {
-						showTitle = item.Title
-						break
-					}
+				item.Type = "show"
+				show, _ = m.service.mapMedia(ctx, m.base, m.token, item)
+				if show != 0 {
+					showTitle = item.Title
+					break
 				}
 			}
 		}

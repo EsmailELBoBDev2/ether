@@ -211,11 +211,7 @@ func ImportPlaylistTx(ctx context.Context, tx *sql.Tx, id, userID int64, title s
 		return 0, errors.New("invalid imported playlist")
 	}
 	now := at.UnixNano() // state_playlists stamps are unix nanoseconds
-	if id == 0 {
-		if err := tx.QueryRowContext(ctx, `INSERT INTO state_playlists(user_id,title,updated_at) VALUES(?,?,?) RETURNING id`, userID, title, now).Scan(&id); err != nil {
-			return 0, err
-		}
-	} else {
+	if id != 0 {
 		res, err := tx.ExecContext(ctx, `UPDATE state_playlists SET title=?,updated_at=? WHERE id=? AND user_id=?`, title, now, id, userID)
 		if err != nil {
 			return 0, err
@@ -224,8 +220,20 @@ func ImportPlaylistTx(ctx context.Context, tx *sql.Tx, id, userID int64, title s
 		if err != nil {
 			return 0, err
 		}
-		if n != 1 {
-			return 0, core.ErrNotFound
+		if n == 0 {
+			var exists bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM state_playlists WHERE id=?)`, id).Scan(&exists); err != nil {
+				return 0, err
+			}
+			if exists {
+				return 0, core.ErrNotFound
+			}
+			id = 0
+		}
+	}
+	if id == 0 {
+		if err := tx.QueryRowContext(ctx, `INSERT INTO state_playlists(user_id,title,updated_at) VALUES(?,?,?) RETURNING id`, userID, title, now).Scan(&id); err != nil {
+			return 0, err
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM state_playlist_items WHERE playlist_id=?`, id); err != nil {

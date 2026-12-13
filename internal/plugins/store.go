@@ -477,10 +477,38 @@ func (s *storage) putFiles(ctx context.Context, db sqlExecutor, plugin, version 
 	return nil
 }
 
-// dropOtherVersions deletes a plugin's artifact files except the current
-// and previous versions, the only two install, runtime and rollback read.
-func (s *storage) dropOtherVersions(ctx context.Context, plugin, current, previous string) error {
-	return dropPluginVersions(ctx, s.db, plugin, current, previous)
+// rollbackPackage publishes the earlier bundle and its settings together.
+func (s *storage) rollbackPackage(ctx context.Context, current, target Record, resolved resolvedPackage) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	row, err := readSettingsRow(ctx, tx, target.ID)
+	if err != nil {
+		return err
+	}
+	if _, err := s.sealSettings(current, row); err != nil {
+		return err
+	}
+	row.Schema, row.Strings = resolved.schema, resolved.strings
+	if _, err := s.sealSettings(target, row); err != nil {
+		return err
+	}
+	if err := s.writeSettings(ctx, tx, target.ID, row); err != nil {
+		return err
+	}
+	if err := s.upsertRecord(ctx, tx, target); err != nil {
+		return err
+	}
+	if err := dropPluginVersions(ctx, tx, target.ID, target.Version, ""); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.hostAccessChanged(ctx)
+	return nil
 }
 
 func dropPluginVersions(ctx context.Context, db sqlExecutor, plugin, current, previous string) error {
@@ -693,6 +721,27 @@ func (doc settingsDocument) decode() (settingsRow, error) {
 
 func (s *storage) putSettings(ctx context.Context, plugin string, row settingsRow) error {
 	if err := s.writeSettings(ctx, s.db, plugin, row); err != nil {
+		return err
+	}
+	s.settingsChanged(ctx)
+	return nil
+}
+
+func (s *storage) commitSettingsEdit(ctx context.Context, plugin string, row settingsRow) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.writeSettings(ctx, tx, plugin, row); err != nil {
+		return err
+	}
+	for name := range row.Secrets {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM plugins_derived_secrets WHERE plugin=? AND name=?`, plugin, name); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	s.settingsChanged(ctx)
@@ -1573,17 +1622,17 @@ func (s *storage) logEvent(ctx context.Context, ev Event) {
 
 // purge removes every row a plugin owns.
 func (s *storage) purge(ctx context.Context, plugin string) error {
-	const (
-		deleteInstalled = `DELETE FROM plugins_installed WHERE id=?`
-		deleteGrants    = `DELETE FROM plugins_grants WHERE plugin=?`
-		deleteSettings  = `DELETE FROM plugins_settings WHERE plugin=?`
-	)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	for _, q := range []string{
-		deleteInstalled,
+		`DELETE FROM plugins_installed WHERE id=?`,
 		`DELETE FROM plugins_artifacts WHERE plugin=?`,
 		`DELETE FROM onair_feed_values WHERE plugin=?`,
-		deleteGrants,
-		deleteSettings,
+		`DELETE FROM plugins_grants WHERE plugin=?`,
+		`DELETE FROM plugins_settings WHERE plugin=?`,
 		`DELETE FROM plugins_derived_secrets WHERE plugin=?`,
 		`DELETE FROM plugins_setup WHERE plugin=?`,
 		`DELETE FROM plugins_kv WHERE plugin=?`,
@@ -1600,18 +1649,15 @@ func (s *storage) purge(ctx context.Context, plugin string) error {
 		`DELETE FROM plugins_calls WHERE plugin=?`,
 		`DELETE FROM plugins_logs WHERE plugin=?`,
 	} {
-		if _, err := s.db.ExecContext(ctx, q, plugin); err != nil {
+		if _, err := tx.ExecContext(ctx, q, plugin); err != nil {
 			return err
 		}
-		switch q {
-		case deleteInstalled, deleteGrants:
-			// Each delete commits independently. Invalidate even if a later
-			// cleanup step fails.
-			s.hostAccessChanged(ctx)
-		case deleteSettings:
-			defer s.settingsChanged(ctx)
-		}
 	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.settingsChanged(ctx)
+	s.hostAccessChanged(ctx)
 	return nil
 }
 

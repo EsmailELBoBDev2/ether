@@ -99,7 +99,7 @@ func validateContentIntegrations(c Contributes, add func(string, string), label 
 
 }
 
-func validateIntegrationFiles(man Manifest, schema json.RawMessage, files map[string][]byte) error {
+func validateIntegrationFiles(man Manifest, schema json.RawMessage, read packageFileReader) error {
 	integrations := contentIntegrations(man)
 	if len(integrations) == 0 {
 		return nil
@@ -110,8 +110,10 @@ func validateIntegrationFiles(man Manifest, schema json.RawMessage, files map[st
 	visitSettingsFields(doc, func(key string, _ map[string]any) { fields[key] = true })
 	for i, d := range integrations {
 		at := fmt.Sprintf("ether.contributes.integrations[%d]", i)
-		if d.Logo != "" && len(files[d.Logo]) == 0 {
-			return &ValidationError{Fields: []FieldError{{Field: at + ".logo", Message: "must exist in the package"}}}
+		if d.Logo != "" {
+			if data, _ := read(d.Logo); len(data) == 0 {
+				return &ValidationError{Fields: []FieldError{{Field: at + ".logo", Message: "must exist in the package"}}}
+			}
 		}
 		for _, field := range d.Fields() {
 			if !fields[field] {

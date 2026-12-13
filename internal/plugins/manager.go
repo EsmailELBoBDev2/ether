@@ -277,6 +277,14 @@ type Manager struct {
 	seasons seasonsState
 }
 
+// Serialize package changes and settings edits with notification delivery,
+// which temporarily configures the same runtime with channel credentials.
+func (m *Manager) lockPluginSettings(id string) func() {
+	lock := m.notificationLock(id)
+	lock.Lock()
+	return sync.OnceFunc(lock.Unlock)
+}
+
 func (m *Manager) notificationLock(id string) *sync.Mutex {
 	lock, _ := m.notifyLocks.LoadOrStore(id, &sync.Mutex{})
 	return lock.(*sync.Mutex)
@@ -734,14 +742,22 @@ func (m *Manager) deliverSettings(ctx context.Context, pluginID string, rt Runti
 	if err != nil || len(settings) == 0 {
 		return
 	}
-	body, err := json.Marshal(settings)
+	req, err := settingsDeliveryRequest(pluginID, settings)
 	if err != nil {
 		return
 	}
-	cctx, cancel := context.WithTimeout(ctx, DeadlineFor("/ether/configure"))
+	cctx, cancel := context.WithTimeout(ctx, DeadlineFor(req.Path))
 	defer cancel()
-	if _, err := rt.Call(cctx, Request{PluginID: pluginID, Method: "POST", Path: "/ether/configure", Body: body}); err != nil {
-		m.log.Warn("plugins: deliver settings to new runtime", "plugin", pluginID, "err", err)
+	resp, err := rt.Call(cctx, req)
+	if err == nil {
+		var fields map[string]string
+		fields, err = configureResponse(resp)
+		if len(fields) != 0 {
+			err = errors.New("plugin rejected stored settings")
+		}
+	}
+	if err != nil {
+		m.log.Warn("plugins: deliver settings to new runtime", "plugin", pluginID)
 	}
 }
 
@@ -816,6 +832,38 @@ func (m *Manager) runtimeEpochMatches(id string, epoch uint64) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.runtimeEpoch[id] == epoch
+}
+
+func (m *Manager) beginRuntimeReplacement(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.runtimeReplacing[id] {
+		return false
+	}
+	if m.runtimeReplacing == nil {
+		m.runtimeReplacing = map[string]bool{}
+	}
+	m.runtimeReplacing[id] = true
+	return true
+}
+
+func (m *Manager) finishRuntimeReplacement(ctx context.Context, id string, committed bool) {
+	m.mu.Lock()
+	if !committed {
+		delete(m.runtimeReplacing, id)
+		m.mu.Unlock()
+		return
+	}
+	m.store.invalidateSettings()
+	runtimes := m.detachRuntimesLocked(id)
+	m.mu.Unlock()
+	if m.store.publishSettingsChange != nil {
+		m.store.publishSettingsChange(ctx)
+	}
+	m.finishRuntimeClose(id, runtimes)
+	m.mu.Lock()
+	delete(m.runtimeReplacing, id)
+	m.mu.Unlock()
 }
 
 func (m *Manager) closeRuntime(id string) {
@@ -1784,6 +1832,8 @@ func (m *Manager) SetShadow(ctx context.Context, id string, shadow bool) error {
 // live journal inverse is replayed), then purges KV, secrets, grants,
 // artifacts, logs and its registry entries.
 func (m *Manager) Remove(ctx context.Context, id string, undoFirst bool) error {
+	unlock := m.lockPluginSettings(id)
+	defer unlock()
 	r, err := m.store.record(ctx, id)
 	if err != nil {
 		return err
@@ -1879,6 +1929,7 @@ func (m *Manager) Remove(ctx context.Context, id string, undoFirst bool) error {
 	}
 	hooks := append([]func(context.Context, string){}, m.removeHooks...)
 	m.mu.Unlock()
+	unlock()
 	for _, fn := range hooks {
 		fn(ctx, id)
 	}

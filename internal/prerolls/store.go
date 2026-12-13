@@ -89,6 +89,12 @@ CREATE INDEX prerolls_plays_preroll ON prerolls_plays(preroll_seq, at);
 CREATE INDEX prerolls_plays_at ON prerolls_plays(at);
 CREATE TABLE prerolls_settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `)
+	store.Register("prerolls_storage", 1, `
+CREATE TABLE prerolls_cleanup (
+  id TEXT PRIMARY KEY,
+  seq BIGINT NOT NULL
+);
+`)
 	// A purged viewer's pre-roll plays go with them; a merged viewer keeps
 	// the frequency history of both.
 	store.RegisterViewerTable("prerolls", "prerolls_plays", "viewer_id", store.ViewerMergeUnion)
@@ -175,6 +181,36 @@ func (s *Service) setting(ctx context.Context, k string) string {
 func (s *Service) putSetting(ctx context.Context, k, v string) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO prerolls_settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
 	return err
+}
+
+// deleteDefinition commits the definition, its play history and the cleanup
+// record together. On retry the cleanup record supplies the former clip ID.
+func (s *Service) deleteDefinition(ctx context.Context, id string) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var seq int64
+	err = tx.QueryRowContext(ctx, `DELETE FROM prerolls WHERE id=? RETURNING seq`, id).Scan(&seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRowContext(ctx, `SELECT seq FROM prerolls_cleanup WHERE id=?`, id).Scan(&seq)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = ErrNotFound
+		}
+		return seq, err
+	}
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM prerolls_plays WHERE preroll_seq=?`, seq); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO prerolls_cleanup(id,seq) VALUES(?,?)`, id, seq); err != nil {
+		return 0, err
+	}
+	return seq, tx.Commit()
 }
 
 type videoUpdate struct {

@@ -74,6 +74,8 @@ type Service struct {
 
 	jobs chan job
 
+	mediaMu sync.Mutex // serializes local storage admission, publication and deletion
+
 	mu       sync.Mutex
 	cache    []Preroll
 	cacheSel string
@@ -277,19 +279,19 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (Preroll, err
 
 // Delete removes a pre-roll, its files and its plays.
 func (s *Service) Delete(ctx context.Context, id string) error {
-	cur, err := s.byID(ctx, id)
+	s.mediaMu.Lock()
+	defer s.mediaMu.Unlock()
+
+	seq, err := s.deleteDefinition(ctx, id)
 	if err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM prerolls WHERE seq=?`, cur.seq); err != nil {
-		return err
-	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM prerolls_plays WHERE preroll_seq=?`, cur.seq); err != nil {
-		return err
-	}
 	s.invalidate()
-	s.removeFiles(cur.seq)
-	return nil
+	if err := s.removeFiles(seq); err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM prerolls_cleanup WHERE id=?`, id)
+	return err
 }
 
 // PlayRow is one entry of a pre-roll's play log.
@@ -372,12 +374,19 @@ func (s *Service) path(seq int64, ext string) string {
 	return filepath.Join(s.dir, strconv.FormatInt(seq, 10)+ext)
 }
 
-func (s *Service) removeFiles(seq int64) {
+func (s *Service) removeFiles(seq int64) error {
+	paths, err := filepath.Glob(s.path(seq, ".*.upload"))
+	if err != nil {
+		return err
+	}
 	for _, ext := range []string{".mp4", ".jpg", ".part.mp4", ".part.jpg"} {
-		_ = os.Remove(s.path(seq, ext))
+		paths = append(paths, s.path(seq, ext))
 	}
-	uploads, _ := filepath.Glob(filepath.Join(s.dir, strconv.FormatInt(seq, 10)+".*.upload"))
-	for _, u := range uploads {
-		_ = os.Remove(u)
+	var cleanupErr error
+	for _, p := range paths {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			cleanupErr = errors.Join(cleanupErr, err)
+		}
 	}
+	return cleanupErr
 }

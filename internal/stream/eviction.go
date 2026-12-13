@@ -26,21 +26,47 @@ func (e *Engine) putHot(rel *release, key segKey, seg *segData) {
 	}
 }
 
-// BusyCacheReleases adds disk namespaces still owned by a source or an
-// asynchronous publisher. A source's digest can have several namespaces.
-func (e *Engine) BusyCacheReleases(dst map[string]bool) {
+// HoldIdleDisk reserves one disk namespace until clear finishes. Existing
+// readers and publishers hold refs, while new opens of that namespace wait
+// without holding the engine lock.
+func (e *Engine) HoldIdleDisk(id string) (release func(), ok bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.cacheWriters[id] > 0 || e.clearingDisk[id] != nil {
+		return nil, false
+	}
 	for _, el := range e.releases {
 		rel := el.Value.(*release)
-		if rel.refs > 0 {
-			for id := range rel.aliases {
-				dst[id] = true
-			}
+		if _, match := rel.aliases[id]; match && rel.refs > 0 {
+			return nil, false
 		}
 	}
-	for id := range e.cacheWriters {
-		dst[id] = true
+	done := make(chan struct{})
+	e.clearingDisk[id] = done
+	return func() {
+		e.mu.Lock()
+		delete(e.clearingDisk, id)
+		close(done)
+		e.mu.Unlock()
+	}, true
+}
+
+// lockForCacheOpen takes e.mu after any targeted disk eviction completes.
+func (e *Engine) lockForCacheOpen(aliases []string) {
+	e.mu.Lock()
+	for {
+		var done chan struct{}
+		for _, id := range aliases {
+			if done = e.clearingDisk[id]; done != nil {
+				break
+			}
+		}
+		if done == nil {
+			return
+		}
+		e.mu.Unlock()
+		<-done
+		e.mu.Lock()
 	}
 }
 

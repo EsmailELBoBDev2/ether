@@ -154,5 +154,5 @@ func (a *App) tryBadReleaseCleanup(ctx context.Context, node string, job resolve
 		return false
 	}
 	protection := a.cachePlaybackProtection(ctx, job.ReleaseID)
-	return !protection.playing && a.evictCachedRelease(job.ReleaseID, blockReleaseCache, protection.ids).complete()
+	return !protection.playing && a.evictCachedRelease(ctx, job.ReleaseID, blockReleaseCache, protection.ids).complete()
 }

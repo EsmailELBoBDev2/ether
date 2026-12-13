@@ -8,9 +8,15 @@ func (c *Cache) LinkUsenet(id, digest string) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if aliases := c.usenetAliases[digest]; aliases != nil {
-		aliases[id] = struct{}{}
+	if c.usenetKeys[digest] == 0 {
+		return
 	}
+	aliases := c.usenetAliases[digest]
+	if aliases == nil {
+		aliases = make(map[string]struct{})
+		c.usenetAliases[digest] = aliases
+	}
+	aliases[id] = struct{}{}
 }
 
 // UsenetDigests adds resident content identities matching a release ID.

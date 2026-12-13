@@ -238,6 +238,7 @@ type Engine struct {
 	flights      map[flightKey]*flight
 	persisting   map[persistKey]*persisting
 	cacheWriters map[string]int
+	clearingDisk map[string]chan struct{}
 	wg           sync.WaitGroup // fetch goroutines
 	closed       bool
 
@@ -344,6 +345,7 @@ func New(fetcher core.ArticleFetcher, cache core.SegmentCache, opts Options, log
 		flights:       map[flightKey]*flight{},
 		persisting:    map[persistKey]*persisting{},
 		cacheWriters:  map[string]int{},
+		clearingDisk:  map[string]chan struct{}{},
 		discLayouts:   disccache.New(opts.DiscLayoutCacheDir, 256<<20),
 	}
 	e.hot.extended = opts.MemoryCache
@@ -621,7 +623,7 @@ func (e *Engine) acquire(nzbData []byte, aliases ...string) (*release, error) {
 }
 
 func (e *Engine) cachedRelease(digest string, aliases ...string) *release {
-	e.mu.Lock()
+	e.lockForCacheOpen(aliases)
 	defer e.mu.Unlock()
 	el := e.releases[digest]
 	if el == nil {
@@ -637,7 +639,7 @@ func (e *Engine) cachedRelease(digest string, aliases ...string) *release {
 func (e *Engine) retainRelease(rel *release, aliases ...string) *release {
 	digest := rel.digest
 
-	e.mu.Lock()
+	e.lockForCacheOpen(aliases)
 	defer e.mu.Unlock()
 	if el, ok := e.releases[digest]; ok { // lost a race; use the winner
 		other := el.Value.(*release)

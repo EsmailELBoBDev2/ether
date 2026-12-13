@@ -53,7 +53,9 @@ func (a *App) cachePlaybackProtection(ctx context.Context, releaseID string) cac
 	return p
 }
 
-func (a *App) evictCachedRelease(id string, policy cacheEvictionPolicy, protected map[string]bool) cacheEvictionResult {
+func (a *App) evictCachedRelease(ctx context.Context, id string, policy cacheEvictionPolicy, protected map[string]bool) cacheEvictionResult {
+	a.cacheEvictionMu.Lock()
+	defer a.cacheEvictionMu.Unlock()
 	result := cacheEvictionResult{}
 	var releases []segcache.ReleaseUsage
 	if a.cache != nil && policy == clearAllCache {
@@ -69,21 +71,11 @@ func (a *App) evictCachedRelease(id string, policy cacheEvictionPolicy, protecte
 			protected[id] = true
 		}
 	}
-	diskBusy := make(map[string]bool, len(protected))
-	for releaseID := range protected {
-		diskBusy[releaseID] = true
-	}
-	if a.engine != nil {
-		a.engine.BusyCacheReleases(diskBusy)
-	}
-	if a.media != nil {
-		a.media.BusyCacheReleases(diskBusy)
-	}
 	if a.cache != nil {
 		var freed int64
 		var retained bool
 		clear := func(id string, before int64) {
-			n, kept := a.evictCachedSegments(id, policy, before, diskBusy[id])
+			n, kept := a.evictCachedSegments(id, policy, before, protected[id])
 			freed += n
 			retained = retained || kept
 		}
@@ -119,9 +111,13 @@ func (a *App) evictCachedRelease(id string, policy cacheEvictionPolicy, protecte
 	ramBytes += bytes
 	ramRetained = ramRetained || retained
 	if policy == clearAllCache {
-		bytes, retained = a.memoryCache.Evict(ramcache.Transcode, nil, nil)
-		ramBytes += bytes
-		ramRetained = ramRetained || retained
+		if a.cachePlaybackProtection(ctx, "").playing {
+			ramRetained = true
+		} else {
+			bytes, retained = a.memoryCache.Evict(ramcache.Transcode, nil, nil)
+			ramBytes += bytes
+			ramRetained = ramRetained || retained
+		}
 	}
 	result.record("memory", ramBytes, ramRetained)
 	if policy == clearAllCache && a.mediaFiles != nil {
@@ -134,6 +130,20 @@ func (a *App) evictCachedRelease(id string, policy cacheEvictionPolicy, protecte
 func (a *App) evictCachedSegments(id string, policy cacheEvictionPolicy, before int64, busy bool) (int64, bool) {
 	if busy {
 		return 0, true
+	}
+	if a.engine != nil {
+		release, idle := a.engine.HoldIdleDisk(id)
+		if !idle {
+			return 0, true
+		}
+		defer release()
+	}
+	if a.media != nil {
+		release, idle := a.media.HoldIdleDisk(id)
+		if !idle {
+			return 0, true
+		}
+		defer release()
 	}
 	var err error
 	switch policy {

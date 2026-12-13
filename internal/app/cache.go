@@ -83,7 +83,7 @@ func (a *App) cacheHandler() http.Handler {
 			cacheConflict(w)
 			return
 		}
-		result := a.evictCachedRelease("", clearAllCache, protection.ids)
+		result := a.evictCachedRelease(r.Context(), "", clearAllCache, protection.ids)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"freedBytes": result.freed, "complete": result.complete(), "retainedLayers": result.retained,
@@ -400,7 +400,7 @@ func (a *App) clearReleaseCache(w http.ResponseWriter, r *http.Request, block bo
 		}
 		policy = blockReleaseCache
 	}
-	result := a.evictCachedRelease(body.ReleaseID, policy, protection.ids)
+	result := a.evictCachedRelease(r.Context(), body.ReleaseID, policy, protection.ids)
 	message := clearMessage(block, a.cache.Shared(), result.complete())
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{

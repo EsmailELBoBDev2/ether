@@ -6,14 +6,22 @@ import (
 	"github.com/braedonsaunders/ether/internal/ramcache"
 )
 
-// BusyCacheReleases adds namespaces owned by open sources, including
-// sources whose payload was replaced while they were still in use.
-func (e *Engine) BusyCacheReleases(dst map[string]bool) {
+// HoldIdleDisk reserves one namespace against new opens while it is
+// cleared, and refuses to clear any namespace with live sources.
+func (e *Engine) HoldIdleDisk(id string) (release func(), ok bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for id := range e.openFiles {
-		dst[id] = true
+	if e.openFiles[id] > 0 || e.clearingDisk[id] != nil {
+		return nil, false
 	}
+	done := make(chan struct{})
+	e.clearingDisk[id] = done
+	return func() {
+		e.mu.Lock()
+		delete(e.clearingDisk, id)
+		close(done)
+		e.mu.Unlock()
+	}, true
 }
 
 // EvictIdleMemory serializes RAM eviction with source acquisition.

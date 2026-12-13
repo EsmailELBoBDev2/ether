@@ -210,6 +210,7 @@ func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, err
 		},
 		StreamLimit:         func(v *core.Viewer) int { return playlimits.UserStreamLimit(a.cfg.Read(), v) },
 		RemoteUploadCap:     a.remoteUploadCap,
+		ReserveUploadCap:    a.uploadBudget.ReserveNewStream,
 		RecordUploadCap:     a.recordUploadCap,
 		VideoTranscodingOff: func() bool { return a.cfg.Read().Transcode.VideoTranscodingOff() },
 		OnTimeline: func(v *core.Viewer, key core.RatingKey, pos, dur time.Duration, playState string) {

@@ -89,7 +89,9 @@ type Manager struct {
 	hysteresis *HysteresisController
 	poller     *PMSPoller
 
+	admissionMu   sync.Mutex
 	mu            sync.Mutex
+	opening       map[*Reservation]openingDemand
 	capped        map[string]sessionCapRecord
 	lastBufEvents map[string]int
 	lastStallAt   map[string]time.Time
@@ -115,6 +117,7 @@ func NewManager(opts Options) *Manager {
 		hysteresis:    NewHysteresisController(),
 		poller:        opts.Poller,
 		capped:        map[string]sessionCapRecord{},
+		opening:       map[*Reservation]openingDemand{},
 		lastBufEvents: map[string]int{},
 		lastStallAt:   map[string]time.Time{},
 		wake:          make(chan struct{}, 1),
@@ -156,40 +159,74 @@ func (m *Manager) NoteBufferEvents(sessionID string, bufferEvents int) bool {
 // (allowTranscoding == false or VideoTranscodingOff) are never forced to
 // transcode.
 func (m *Manager) RemoteCapForNewStream(ctx context.Context, sessionID string, caps core.ClientCaps, allowTranscoding bool, existingCapKbps int, demandKbps int) (capKbps int, fromBudget bool) {
+	cap, fromBudget, _ := m.admit(ctx, sessionID, caps, allowTranscoding, existingCapKbps, demandKbps, 0)
+	return cap, fromBudget
+}
+
+// ReserveNewStream computes a cap and records its demand atomically with
+// respect to other admissions.
+func (m *Manager) ReserveNewStream(ctx context.Context, sessionID string, caps core.ClientCaps, allowTranscoding bool, existingCapKbps, demandKbps int, ttl time.Duration) (int, bool, *Reservation) {
+	return m.admit(ctx, sessionID, caps, allowTranscoding, existingCapKbps, demandKbps, ttl)
+}
+
+func (m *Manager) admit(ctx context.Context, sessionID string, caps core.ClientCaps, allowTranscoding bool, existingCapKbps, demandKbps int, ttl time.Duration) (int, bool, *Reservation) {
 	if m == nil || !caps.Remote {
-		return existingCapKbps, false
+		return existingCapKbps, false, nil
 	}
-	if !allowTranscoding || (m.opts.VideoTranscodingOff != nil && m.opts.VideoTranscodingOff()) {
-		return existingCapKbps, false
+	allowTranscoding = allowTranscoding && (m.opts.VideoTranscodingOff == nil || !m.opts.VideoTranscodingOff())
+	if !allowTranscoding && ttl == 0 {
+		return existingCapKbps, false, nil
 	}
 
-	// Poll while remote sessions exist so Activity can show the other load
-	// on the connection. Subtract it only from a configured total.
 	m.OnSessionsChanged()
-	override := m.configuredCapacity()
-	usableKbps := UsableBudgetKbps(override)
+	usableKbps := UsableBudgetKbps(m.configuredCapacity())
 	if usableKbps <= 0 {
-		return existingCapKbps, false
+		return existingCapKbps, false, nil
 	}
 
-	active := m.snapshotActiveStreams()
-	congested := m.recentStall(active, m.now())
+	m.admissionMu.Lock()
+	defer m.admissionMu.Unlock()
+
+	sessions := m.sessions()
+	active := m.activeStreams(sessions)
+	now := m.now()
+	congested := m.recentStall(active, now)
 	for i := range active {
 		active[i].MinKbps = streamFloor(active[i].Client, usableKbps, congested)
 	}
-	floor := streamFloor(caps, usableKbps, congested)
 	externalKbps := m.poller.Snapshot().TotalKbps
-	budgetCap := AllocateForNewStream(usableKbps, externalKbps, active, sessionID, demandKbps, existingCapKbps, floor)
-	if budgetCap <= 0 {
-		return existingCapKbps, false
+	capKbps, fromBudget := existingCapKbps, false
+	self, _ := ctx.Value(reservationKey{}).(*Reservation)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pruneOpeningLocked(sessions, now)
+	if allowTranscoding {
+		for r, demand := range m.opening {
+			if r != self {
+				externalKbps += demand.kbps
+			}
+		}
+		floor := streamFloor(caps, usableKbps, congested)
+		budgetCap := AllocateForNewStream(usableKbps, externalKbps, active, sessionID, demandKbps, existingCapKbps, floor)
+		if budgetCap > 0 && (existingCapKbps == 0 || budgetCap < existingCapKbps) {
+			capKbps = budgetCap
+			fromBudget = demandKbps <= 0 || demandKbps > budgetCap
+		}
 	}
-	if existingCapKbps > 0 && existingCapKbps <= budgetCap {
-		return existingCapKbps, false
+	var reservation *Reservation
+	if ttl > 0 {
+		expected := demandKbps
+		if allowTranscoding && capKbps > 0 && (expected <= 0 || capKbps < expected) {
+			expected = capKbps
+		}
+		if expected <= 0 {
+			expected = usableKbps
+		}
+		reservation = &Reservation{manager: m}
+		m.opening[reservation] = openingDemand{kbps: expected, expiresAt: now.Add(ttl)}
 	}
-	// Only attribute the cap to the shared upload budget if it actually
-	// constrains this stream (or source demand isn't known yet).
-	constrained := demandKbps <= 0 || demandKbps > budgetCap
-	return budgetCap, constrained
+	return capKbps, fromBudget, reservation
 }
 
 // RecordSessionCap records or clears whether sessionID's active bitrate cap
@@ -334,16 +371,18 @@ func (m *Manager) ReconcileOnce(ctx context.Context) []Adjustment {
 	if m.poller != nil {
 		if hasRemote {
 			externalKbps = m.poller.PollIfDue(ctx, false).TotalKbps
-			sessions = m.sessions()
 		} else {
 			// Requirement: never poll sibling PMS while Ether has no remote streams.
 			m.poller.ClearIdle()
 		}
 	}
 
+	m.admissionMu.Lock()
+	sessions = m.sessions()
 	now := m.now()
 	m.reconcileLifecycle(sessions, now)
 	active := m.activeStreams(sessions)
+	m.admissionMu.Unlock()
 	remoteCount := 0
 	for _, s := range active {
 		if s.Remote {
@@ -465,6 +504,7 @@ func (m *Manager) reconcileLifecycle(sessions []*core.PlaySession, now time.Time
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.pruneOpeningLocked(sessions, now)
 	for id, rec := range m.capped {
 		if _, ok := live[id]; !ok && now.Sub(rec.updatedAt) > 30*time.Second {
 			delete(m.capped, id)

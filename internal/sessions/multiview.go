@@ -138,6 +138,7 @@ func (b *Broker) DeleteMultiviewGroup(ctx context.Context, a frontend.SessionAcc
 	b.pruneNonGroupEpochsLocked()
 	for planID, p := range b.plans {
 		if p.request.Multiview != nil && p.request.Multiview.GroupID == groupID {
+			p.uploadReservation.Release()
 			delete(b.plans, planID)
 		}
 	}

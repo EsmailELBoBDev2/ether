@@ -29,6 +29,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/transcode"
 	"github.com/braedonsaunders/ether/internal/trickplay"
+	"github.com/braedonsaunders/ether/internal/uploadbudget"
 )
 
 // BrokerDeps are the explicit dependencies shared by all protocol surfaces.
@@ -115,6 +116,7 @@ type BrokerDeps struct {
 	StreamLimit         func(*core.Viewer) int
 	RemoteBitrateLimit  func() int
 	RemoteUploadCap     func(ctx context.Context, sessionID string, caps core.ClientCaps, allowTranscoding bool, existingCapKbps int, demandKbps int) (capKbps int, fromBudget bool)
+	ReserveUploadCap    func(ctx context.Context, sessionID string, caps core.ClientCaps, allowTranscoding bool, existingCapKbps, demandKbps int, ttl time.Duration) (int, bool, *uploadbudget.Reservation)
 	RecordUploadCap     func(sessionID string, capKbps int, fromBudget bool)
 	VideoTranscodingOff func() bool
 	// ViewerVideoTranscodingOff is the per-viewer form of VideoTranscodingOff.
@@ -153,11 +155,12 @@ type versionAdmission struct {
 }
 
 type brokerPlan struct {
-	versionAdmission versionAdmission
-	request          frontend.PlanRequest
-	source           *core.PlaySession
-	decision         core.Decision
-	created          time.Time
+	uploadReservation *uploadbudget.Reservation
+	versionAdmission  versionAdmission
+	request           frontend.PlanRequest
+	source            *core.PlaySession
+	decision          core.Decision
+	created           time.Time
 	// requested is when the play request that made this plan arrived.
 	requested     time.Time
 	etag          string
@@ -186,6 +189,7 @@ type clientCapPolicy struct {
 	ownerHeight int
 }
 type brokerSession struct {
+	uploadReservation       *uploadbudget.Reservation
 	firstRenditionRequested bool // guarded by Broker.mu
 	versionAdmission        versionAdmission
 	// queued is a prefetched next item (PlayIntent.Queued) not yet observed
@@ -734,11 +738,19 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		clientCap.ownerKbps = stricterLimit(clientCap.ownerKbps, b.deps.RemoteBitrateLimit())
 	}
 	budgetCapKbps := 0
-	if req.Caps.Remote && !req.Intent.Estimate && b.deps.RemoteUploadCap != nil {
+	var uploadReservation *uploadbudget.Reservation
+	defer func() {
+		if planErr != nil || planned.ID == "" {
+			uploadReservation.Release()
+		}
+	}()
+	if req.Caps.Remote && !req.Intent.Estimate {
 		allowTC := (req.Channel != "" || req.DirectLive != nil || !b.videoOff(req.Caps)) &&
 			(req.Intent.AllowTranscoding == nil || *req.Intent.AllowTranscoding)
 		existing := stricterLimit(stricterLimit(req.Caps.MaxBitrateKbps, req.Intent.Options.MaxBitrateKbps), clientCap.ownerKbps)
-		if capKbps, fromBudget := b.deps.RemoteUploadCap(ctx, req.Intent.ClientSessionID, req.Caps, allowTC, existing, 0); fromBudget && capKbps > 0 {
+		capKbps, fromBudget, reservation := b.planUploadCap(ctx, req.Intent.ClientSessionID, req.Caps, allowTC, existing, 0, play)
+		uploadReservation = reservation
+		if fromBudget && capKbps > 0 {
 			budgetCapKbps = capKbps
 			req.Caps.UploadBudgetCapKbps = capKbps
 			clientCap.ownerKbps = stricterLimit(clientCap.ownerKbps, capKbps)
@@ -757,7 +769,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if req.Version != "" || req.Intent.ExactVersion || req.ExpectedSourceETag != "" || req.DetailSource != "" {
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
-		return b.planLive(ctx, req, v)
+		return b.planLive(ctx, req, v, uploadReservation)
 	}
 	if b.isKindKey(req.Item) && b.deps.KindSource != nil {
 		// Detail sources and source ETags are catalogue-only; a rejected
@@ -766,7 +778,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if req.ExpectedSourceETag != "" || req.DetailSource != "" {
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
-		return b.planKind(core.WithLiveApp(ctx, string(req.Protocol)), req, v, clientCap, requested, play, &failureTitle)
+		return b.planKind(core.WithLiveApp(ctx, string(req.Protocol)), req, v, clientCap, requested, play, &failureTitle, uploadReservation)
 	}
 	title, err := b.deps.Lookup(core.WithLiveApp(ctx, string(req.Protocol)), v, req.Device, req.Item)
 	failureTitle = title
@@ -1358,7 +1370,8 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if detail != nil {
 		exactRelease = detail.release
 	}
-	b.plans[id] = brokerPlan{versionAdmission: admission, request: req, source: ps, decision: dec, created: b.deps.Now(), requested: requested, etag: etag, exactRelease: exactRelease, autoRelease: autoRelease, versionHandle: versionHandle, pinned: pinned, budgetCapKbps: budgetCapKbps, clientCap: planClientCap, discAuthored: selectedDisc}
+	uploadReservation.Update(plannedUploadDemand(ps.Info, dec), "", planLifetime)
+	b.plans[id] = brokerPlan{uploadReservation: uploadReservation, versionAdmission: admission, request: req, source: ps, decision: dec, created: b.deps.Now(), requested: requested, etag: etag, exactRelease: exactRelease, autoRelease: autoRelease, versionHandle: versionHandle, pinned: pinned, budgetCapKbps: budgetCapKbps, clientCap: planClientCap, discAuthored: selectedDisc}
 	if budgetCapKbps > 0 && b.deps.RecordUploadCap != nil && ps != nil && ps.ID != "" {
 		constrained := req.Caps.MaxBitrateKbps == budgetCapKbps && req.Intent.Options.MaxBitrateKbps == budgetCapKbps &&
 			(ps.Info.BitrateKbps <= 0 || ps.Info.BitrateKbps > budgetCapKbps)
@@ -1453,6 +1466,11 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if !exists || !current.opening {
 		return frontend.Session{}, core.ErrNotAvailable
 	}
+	defer func() {
+		if openErr != nil {
+			p.uploadReservation.Release()
+		}
+	}()
 	transferred := false
 	defer func() {
 		if !transferred && p.source != nil {
@@ -1653,6 +1671,8 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 		b.owners.BindFor(s.ownerSurface(), v.ID, s.clientID, session.Item, s.playbackID, ps.ID, true, b.deps.Now())
 		superseded = b.collectSupersededLocked(s)
 	}
+	s.uploadReservation = p.uploadReservation
+	s.uploadReservation.Update(plannedUploadDemand(ps.Info, p.decision), ps.ID, planLifetime)
 	b.sessions[id] = s
 	if !s.queued && !session.StaticRead {
 		b.bumpNonGroupEpochLocked(v.ID, s.clientID)

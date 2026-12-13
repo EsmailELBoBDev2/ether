@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1005,7 +1006,10 @@ func (c *Client) capsForEndpoint(ctx context.Context) (*Caps, error) {
 	c.capsMu.Lock()
 	current := c.capsEndpoint() == ep // the config did not change meanwhile
 	if err != nil {
-		if current && !callerLeft(ctx) && !errors.Is(err, core.ErrBudgetExhausted) && !errors.Is(err, core.ErrIndexerHostBusy) {
+		// An invalid document can be a short maintenance response. Keep
+		// background backoff but let the next foreground request retry.
+		backoff := background || !errors.Is(err, errInvalidCaps)
+		if current && backoff && !callerLeft(ctx) && !errors.Is(err, core.ErrBudgetExhausted) && !errors.Is(err, core.ErrIndexerHostBusy) {
 			if background {
 				c.capsBackgroundFailAt = c.now()
 			} else {
@@ -1027,6 +1031,7 @@ func (c *Client) capsForEndpoint(ctx context.Context) (*Caps, error) {
 }
 
 func (c *Client) fetchCaps(ctx context.Context) (*Caps, error) {
+	endpoint := c.capsEndpoint()
 	id := c.clientIdentity()
 	usedNewznab := c.newznabPath.Load()
 	u, err := c.apiURLForPath(url.Values{"t": {"caps"}}, id, usedNewznab)
@@ -1053,26 +1058,22 @@ func (c *Client) fetchCaps(ctx context.Context) (*Caps, error) {
 		}
 		if body, err = c.get(pctx, c.searchClient(pctx), alt, 5<<20, id); err == nil {
 			usedNewznab = true
-			c.newznabPath.Store(true)
 		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	if trimmed := bytes.TrimSpace(body); len(trimmed) > 0 && trimmed[0] != '{' {
-		// Error documents reach here with HTTP 200.
-		if _, perr := parseFeed(body, c.Name()); perr != nil {
-			return nil, perr
-		}
-	}
 	caps, err := parseCaps(body)
 	if err != nil {
-		return nil, fmt.Errorf("newznab: parse caps: %w", err)
+		return nil, err
 	}
 	if api, _ := reportedLimits(body); api > 0 && !c.Config().UnlimitedDailyLimit {
 		if key := c.requestPaceKey(hctx); key != "" {
 			c.hosts.pacer(key).noteDailyLimit(api)
 		}
+	}
+	if usedNewznab && c.capsEndpoint() == endpoint {
+		c.newznabPath.Store(true)
 	}
 	caps.NewznabPath = usedNewznab
 	return caps, nil
@@ -1097,7 +1098,8 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 	// v6: anime absolute numbers followed by language/edition tags ("- 750 - ENG UNCUT 1080p").
 	// v7: Usenet poster and upload date preserved for cross-indexer content identity.
 	// v8: Brazilian/Portuguese release language variants (PT.BR, PTBR, Dublado/Legendado, slash/plus delimiters).
-	fmt.Fprint(h, "release-parse-v8|")
+	// v9: discard misses accepted from invalid feeds and separate typed lookup keys.
+	fmt.Fprint(h, "release-parse-v9|")
 	if mode := c.currentSearchCatMode(); mode != searchCatDefault {
 		fmt.Fprintf(h, "catmode:%d|", mode)
 	}
@@ -1106,16 +1108,10 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 		if req.Lookup != nil && c.Config().IsAddon() {
 			// Only plugin sources read a typed lookup; other indexers
 			// search the text alone and keep sharing its cache entry.
-			keys := make([]string, 0, len(req.Lookup.Fields))
-			for k := range req.Lookup.Fields {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			fmt.Fprintf(h, "lookup:%s", req.Lookup.Type)
-			for _, k := range keys {
-				fmt.Fprintf(h, ":%s=%s", k, req.Lookup.Fields[k])
-			}
-			fmt.Fprint(h, "|")
+			// SourceLookup is a type and a string map. JSON preserves their
+			// boundaries and sorts field names for a stable cache key.
+			encoded, _ := json.Marshal(req.Lookup)
+			fmt.Fprintf(h, "lookup:%q|", encoded)
 		}
 	}
 	if req.Type == core.TypeEpisode && req.Season == 0 && (c.Config().IsStremio() || c.Config().IsAddon()) {
@@ -1155,6 +1151,9 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 		fmt.Fprintf(h, "|tvdb:%s:%s", order.Kind, req.Released.UTC().Format(time.DateOnly))
 	} else if order.Source != core.MetadataTMDB || order.Kind != core.OrderAired {
 		fmt.Fprintf(h, "|order:%s:%s", order.Source, order.Kind)
+	}
+	if date := rescueBroadcastDate(req); !date.IsZero() {
+		fmt.Fprintf(h, "|broadcast-date:%s", date.Format(time.DateOnly))
 	}
 	if orig := strings.ToLower(strings.TrimSpace(req.OriginalTitle)); orig != "" && orig != strings.ToLower(strings.TrimSpace(req.Title)) {
 		fmt.Fprintf(h, "|%s", orig)
@@ -1450,14 +1449,24 @@ func ordinalSeason(n int) string {
 	return fmt.Sprintf("%d%s Season", n, suffix)
 }
 
-func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps) ([]url.Values, []url.Values) {
+func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps) (primary, packs []url.Values) {
+	if caps != nil {
+		disabled := func(v url.Values) bool { return !caps.allowsMode(v.Get("t")) }
+		defer func() {
+			primary = slices.DeleteFunc(primary, disabled)
+			packs = slices.DeleteFunc(packs, disabled)
+		}()
+	}
 	cfg := c.Config()
 	if req.Category != "" {
+		if !caps.allowsMode("search") {
+			return nil, nil
+		}
 		cats, err := core.SearchCategories(req.Category)
 		if err != nil {
 			return nil, nil
 		}
-		v := url.Values{"extended": {"1"}, "limit": {strconv.Itoa(defaultSearchLimit)}, "t": {"search"}, "cat": {joinCats(cats)}}
+		v := url.Values{"extended": {"1"}, "limit": {strconv.Itoa(caps.maxResults(defaultSearchLimit))}, "t": {"search"}, "cat": {joinCats(cats)}}
 		if q := strings.TrimSpace(req.Title); q != "" {
 			v.Set("q", q)
 		}
@@ -1466,11 +1475,14 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 	isTV := isTVRequest(req)
 	catMode := c.currentSearchCatMode()
 	base := func() url.Values {
-		v := url.Values{"extended": {"1"}, "limit": {strconv.Itoa(defaultSearchLimit)}}
+		v := url.Values{"extended": {"1"}, "limit": {strconv.Itoa(caps.maxResults(defaultSearchLimit))}}
 		applyDefaultSearchCats(v, cfg, caps, isTV, catMode)
 		return v
 	}
 	if req.ManualQuery != "" {
+		if !caps.allowsMode("search") {
+			return nil, nil
+		}
 		v := base()
 		v.Set("t", "search")
 		v.Set("q", req.ManualQuery)
@@ -1498,7 +1510,7 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 		mk := func(idKey, idVal string) url.Values {
 			return mkWith(idKey, idVal, req.Season, req.Episode)
 		}
-		if req.IDs.TVDB > 0 && (caps == nil || (!caps.TVAvail || hasParam(caps.TVParams, "tvdbid"))) {
+		if req.IDs.TVDB > 0 && caps.allowsTVParam("tvdbid") {
 			tvdbSeason, tvdbEp := req.Season, req.Episode
 			if req.CourTVDBSeason > 0 && req.Episode > 0 && req.CourTVDBEpisode > 0 {
 				tvdbSeason, tvdbEp = req.CourTVDBSeason, req.CourTVDBEpisode
@@ -1507,10 +1519,10 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 			}
 			attempts = append(attempts, mkWith("tvdbid", strconv.FormatInt(req.IDs.TVDB, 10), tvdbSeason, tvdbEp))
 		}
-		if !tvdbOrder && req.IDs.TMDB > 0 && (caps == nil || (!caps.TVAvail || hasParam(caps.TVParams, "tmdbid"))) {
+		if !tvdbOrder && req.IDs.TMDB > 0 && caps.allowsTVParam("tmdbid") {
 			attempts = append(attempts, mk("tmdbid", strconv.FormatInt(req.IDs.TMDB, 10)))
 		}
-		if !tvdbOrder && imdb != "" && (caps == nil || (!caps.TVAvail || hasParam(caps.TVParams, "imdbid"))) {
+		if !tvdbOrder && imdb != "" && caps.allowsTVParam("imdbid") {
 			attempts = append(attempts, mk("imdbid", imdb))
 		}
 		if tvdbOrder && req.Episode > 0 && !req.Released.IsZero() {
@@ -1589,7 +1601,6 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 		// often exist only as full-season packs, which episode-specific queries
 		// (ep=N / SxxExx) miss. Usenet runs targeted ID and "Sxx" queries;
 		// Torznab also adds "tvsearch", "Season N" and "Complete" queries.
-		var packs []url.Values
 		if req.Season > 0 {
 			mkSeasonWith := func(idKey, idVal string, season int) url.Values {
 				v := base()
@@ -1604,17 +1615,17 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 				return mkSeasonWith(idKey, idVal, req.Season)
 			}
 			if req.Episode > 0 {
-				if req.IDs.TVDB > 0 && (caps == nil || (!caps.TVAvail || hasParam(caps.TVParams, "tvdbid"))) {
+				if req.IDs.TVDB > 0 && caps.allowsTVParam("tvdbid") {
 					tvdbSeason := req.Season
 					if req.CourTVDBSeason > 0 {
 						tvdbSeason = req.CourTVDBSeason
 					}
 					packs = append(packs, mkSeasonWith("tvdbid", strconv.FormatInt(req.IDs.TVDB, 10), tvdbSeason))
 				}
-				if !tvdbOrder && req.IDs.TMDB > 0 && (caps == nil || (!caps.TVAvail || hasParam(caps.TVParams, "tmdbid"))) {
+				if !tvdbOrder && req.IDs.TMDB > 0 && caps.allowsTVParam("tmdbid") {
 					packs = append(packs, mkSeason("tmdbid", strconv.FormatInt(req.IDs.TMDB, 10)))
 				}
-				if !tvdbOrder && imdb != "" && (caps == nil || (!caps.TVAvail || hasParam(caps.TVParams, "imdbid"))) {
+				if !tvdbOrder && imdb != "" && caps.allowsTVParam("imdbid") {
 					packs = append(packs, mkSeason("imdbid", imdb))
 				}
 				if req.CourTVDBSeason > 0 && req.CourTVDBSeason != req.Season {
@@ -1670,13 +1681,13 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 		}
 		return attempts, packs
 	}
-	if imdb != "" && (caps == nil || (!caps.MovieAvail || hasParam(caps.MovieParams, "imdbid"))) {
+	if imdb != "" && caps.allowsMovieParam("imdbid") {
 		v := base()
 		v.Set("t", "movie")
 		v.Set("imdbid", imdb)
 		attempts = append(attempts, v)
 	}
-	if req.IDs.TMDB > 0 && (caps == nil || (!caps.MovieAvail || hasParam(caps.MovieParams, "tmdbid"))) {
+	if req.IDs.TMDB > 0 && caps.allowsMovieParam("tmdbid") {
 		v := base()
 		v.Set("t", "movie")
 		v.Set("tmdbid", strconv.FormatInt(req.IDs.TMDB, 10))
@@ -1793,7 +1804,7 @@ func (c *Client) doSearch(ctx context.Context, params url.Values, id config.Iden
 	}
 	hash := sha256.New()
 	fmt.Fprintf(hash, "%s|%s|%s|%v|%s", c.indexerID(), searchIdentity(c.Config()), id.Fingerprint(), media, params.Encode())
-	key := "query:" + hex.EncodeToString(hash.Sum(nil))
+	key := "query:v2:" + hex.EncodeToString(hash.Sum(nil))
 	emit, _ := ctx.Value(searchArrivalKey{}).(func([]core.Release))
 	flight := key
 	fresh := ctx.Value(freshSearchKey{}) != nil
@@ -2330,7 +2341,7 @@ func (c *Client) rescueAttempts(req core.SearchRequest, caps *Caps, packsFirst b
 	isTV := isTVRequest(req)
 	catMode := c.currentSearchCatMode()
 	base := func() url.Values {
-		v := url.Values{"extended": {"1"}, "limit": {strconv.Itoa(defaultSearchLimit)}}
+		v := url.Values{"extended": {"1"}, "limit": {strconv.Itoa(caps.maxResults(defaultSearchLimit))}}
 		applyDefaultSearchCats(v, cfg, caps, isTV, catMode)
 		return v
 	}
@@ -2345,6 +2356,9 @@ func (c *Client) rescueAttempts(req core.SearchRequest, caps *Caps, packsFirst b
 	}
 	var out []url.Values
 	add := func(v url.Values) {
+		if !caps.allowsMode(v.Get("t")) {
+			return
+		}
 		enc := v.Encode()
 		if enc == "" || seen[enc] {
 			return
@@ -2401,16 +2415,16 @@ func (c *Client) rescueAttempts(req core.SearchRequest, caps *Caps, packsFirst b
 					}
 				}
 			}
-			if !req.Released.IsZero() && (req.EpisodeSource == core.MetadataTVDB || nonLatinOriginal || (req.Season == 1 && req.Episode > 20)) {
+			if date := rescueBroadcastDate(req); !date.IsZero() {
 				// Every title's broadcast-style YYMMDD date before any
 				// YYYY.MM.DD form, so the capped rescue reaches the date
 				// form Korean releases use for each title.
 				for _, layout := range []string{"060102", "2006.01.02"} {
-					date := req.Released.UTC().Format(layout)
+					formatted := date.Format(layout)
 					for _, title := range append(slices.Clone(altTitles), titles...) {
 						v := base()
 						v.Set("t", "search")
-						v.Set("q", fmt.Sprintf("%s %s", title, date))
+						v.Set("q", fmt.Sprintf("%s %s", title, formatted))
 						add(v)
 					}
 				}
@@ -2469,6 +2483,15 @@ func (c *Client) rescueAttempts(req core.SearchRequest, caps *Caps, packsFirst b
 		add(v)
 	}
 	return out
+}
+
+// rescueBroadcastDate is the date used by the wire queries and their cache key.
+func rescueBroadcastDate(req core.SearchRequest) time.Time {
+	if isTVRequest(req) && req.Season > 0 && req.Episode > 0 &&
+		(req.EpisodeSource == core.MetadataTVDB || hasNonLatinRune(req.OriginalTitle) || (req.Season == 1 && req.Episode > 20)) {
+		return req.Released.UTC()
+	}
+	return time.Time{}
 }
 
 // rescueAttemptLimit bounds Play's second-pass queries per indexer. Weekly

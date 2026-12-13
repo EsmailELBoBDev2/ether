@@ -550,6 +550,15 @@ func (s *Service) lookupExternal(ctx context.Context, source, id, wantType strin
 // lookup; deferred reports that one was needed but the budget was spent.
 func (s *Service) resolveRef(ctx context.Context, source string, r extRef, allowPage func() bool, allowRemote func() bool, report func(error)) (core.RatingKey, bool) {
 	if r.MetadataProvider != "" && r.ProviderID != "" {
+		typ := core.MediaType(r.Type)
+		ids := core.IDs{TMDB: r.TMDB, IMDB: r.IMDB, TVDB: r.TVDB}
+		if cat, ok := s.cat.(interface {
+			CachedMetadataMatch(context.Context, core.MediaType, core.IDs) core.RatingKey
+		}); ok {
+			if key := cat.CachedMetadataMatch(ctx, typ, ids); key != 0 {
+				return key, false
+			}
+		}
 		if cat, ok := s.cat.(interface {
 			MaterializeMetadata(context.Context, string, core.MetadataRequest) (*core.Title, error)
 		}); ok {
@@ -557,12 +566,12 @@ func (s *Service) resolveRef(ctx context.Context, source string, r extRef, allow
 			if refCat, ok := s.cat.(interface {
 				HasMetadataRef(context.Context, string, core.MediaType, string) bool
 			}); ok {
-				hasCached = refCat.HasMetadataRef(ctx, r.MetadataProvider, core.MediaType(r.Type), r.ProviderID)
+				hasCached = refCat.HasMetadataRef(ctx, r.MetadataProvider, typ, r.ProviderID)
 			}
 			if !hasCached && allowRemote != nil && !allowRemote() {
 				return 0, true
 			}
-			title, err := cat.MaterializeMetadata(ctx, r.MetadataProvider, core.MetadataRequest{ID: r.ProviderID, Type: core.MediaType(r.Type), IDs: core.IDs{TMDB: r.TMDB, IMDB: r.IMDB, TVDB: r.TVDB}})
+			title, err := cat.MaterializeMetadata(ctx, r.MetadataProvider, core.MetadataRequest{ID: r.ProviderID, Type: typ, IDs: ids})
 			if err == nil && title != nil {
 				return title.Key, false
 			}

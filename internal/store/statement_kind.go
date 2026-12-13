@@ -154,7 +154,8 @@ func (s *sqlTokens) next() string {
 				}
 			}
 		case isIdentByte(c):
-			for end < len(q) && (isIdentByte(q[end]) || q[end] == '$'); end++ {
+			for end < len(q) && (isIdentByte(q[end]) || q[end] == '$') {
+				end++
 			}
 		}
 		s.rest = q[end:]

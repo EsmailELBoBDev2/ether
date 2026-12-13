@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -66,7 +67,8 @@ type sharedCache struct {
 	node  string
 	token string
 	c     *Cache
-	// Guarded by c.mu. Only this process's active transient pins are renewed.
+	// Serialize pin changes and renewals through the database commit.
+	pinMu   sync.Mutex
 	active  map[string]map[string]bool
 	touches map[sharedTouch]time.Time // pending recency updates, guarded by c.mu
 }
@@ -418,32 +420,24 @@ func (s *sharedCache) pin(id, reason string, add bool) error {
 		return errors.New("empty release or pin reason")
 	}
 	owner := ""
-	expires := int64(0)
+	expiry := "0"
 	if transient(reason) {
+		s.pinMu.Lock()
+		defer s.pinMu.Unlock()
 		owner = s.node
-		expires = 1 // replaced with the database clock inside the transaction
+		expiry = s.nowSQL() + "+180"
 	}
 	ctx, cancel := s.context()
 	defer cancel()
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		var err error
-		if owner != "" {
-			var now int64
-			err = tx.QueryRowContext(ctx, "SELECT "+s.nowSQL()).Scan(&now)
-			if err != nil {
-				return err
-			}
-			expires = now + 180
-		}
 		if add {
-			_, err = tx.ExecContext(ctx, `INSERT INTO segcache_pins(release_id,reason,owner,expires) VALUES(?,?,?,?) ON CONFLICT(release_id,reason,owner) DO UPDATE SET expires=excluded.expires`, id, reason, owner, expires)
-		} else {
-			_, err = tx.ExecContext(ctx, `DELETE FROM segcache_pins WHERE release_id=? AND reason=? AND owner=?`, id, reason, owner)
+			_, err := tx.ExecContext(ctx, sharedPinUpsert(expiry), id, reason, owner)
+			return err
 		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM segcache_pins WHERE release_id=? AND reason=? AND owner=?`, id, reason, owner)
 		return err
 	})
 	if err == nil && owner != "" {
-		s.c.mu.Lock()
 		if add {
 			if s.active[id] == nil {
 				s.active[id] = map[string]bool{}
@@ -455,10 +449,14 @@ func (s *sharedCache) pin(id, reason string, add bool) error {
 				delete(s.active, id)
 			}
 		}
-		s.c.mu.Unlock()
 	}
 	return err
 }
+
+func sharedPinUpsert(expiry string) string {
+	return `INSERT INTO segcache_pins(release_id,reason,owner,expires) VALUES(?,?,?,` + expiry + `) ON CONFLICT(release_id,reason,owner) DO UPDATE SET expires=excluded.expires`
+}
+
 func (s *sharedCache) pins() map[string][]string {
 	ctx, cancel := s.context()
 	defer cancel()
@@ -1045,18 +1043,7 @@ func (s *sharedCache) heartbeat() {
 	// Reclaim records of a node that died mid-unlink no longer count.
 	_, err := s.db.ExecContext(ctx, `DELETE FROM segcache_reclaim WHERE at <= `+s.nowSQL()+`-?`, reclaimStale)
 	s.log(err)
-	s.c.mu.Lock()
-	var pins [][2]string
-	for id, rs := range s.active {
-		for r := range rs {
-			pins = append(pins, [2]string{id, r})
-		}
-	}
-	s.c.mu.Unlock()
-	for _, p := range pins {
-		_, err := s.db.ExecContext(ctx, `UPDATE segcache_pins SET expires=`+s.nowSQL()+`+180 WHERE release_id=? AND reason=? AND owner=?`, p[0], p[1], s.node)
-		s.log(err)
-	}
+	s.log(s.renewPins(ctx))
 	// Immutable abandoned allocations are safe to reclaim. Never scan or delete
 	// another node's live temp files, and never recreate an unmounted NAS path.
 	if s.checkMount() != nil {
@@ -1081,6 +1068,25 @@ func (s *sharedCache) heartbeat() {
 	}
 }
 
+func (s *sharedCache) renewPins(ctx context.Context) error {
+	s.pinMu.Lock()
+	defer s.pinMu.Unlock()
+	if len(s.active) == 0 {
+		return nil
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		query := sharedPinUpsert(s.nowSQL() + "+180")
+		for id, reasons := range s.active {
+			for reason := range reasons {
+				if _, err := tx.ExecContext(ctx, query, id, reason, s.node); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
 // releaseRetention is how long a shared release row outlives its last
 // segment. It matches the replay-boost window, so pruning never changes an
 // eviction score.
@@ -1097,17 +1103,16 @@ func (c *Cache) Prune(ctx context.Context) (int64, error) {
 	c.mu.Lock()
 	now := c.now()
 	c.mu.Unlock()
-	nowSec := now.Unix()
+	dbNow := c.shared.nowSQL()
 	cutoff := now.Add(-releaseRetention).Unix()
 	pins, err := store.PruneBatched(ctx, c.shared.db,
-		`DELETE FROM segcache_pins WHERE (release_id,reason,owner) IN (SELECT release_id,reason,owner FROM segcache_pins WHERE expires>0 AND expires<=? LIMIT ?)`,
-		nowSec)
+		`DELETE FROM segcache_pins WHERE expires>0 AND expires<=`+dbNow+` AND (release_id,reason,owner) IN (SELECT release_id,reason,owner FROM segcache_pins WHERE expires>0 AND expires<=`+dbNow+` LIMIT ?)`)
 	if err != nil {
 		return pins, err
 	}
 	releases, err := store.PruneBatched(ctx, c.shared.db,
-		`DELETE FROM segcache_releases WHERE segments=0 AND bytes=0 AND touched<? AND release_id IN (SELECT r.release_id FROM segcache_releases r WHERE r.segments=0 AND r.touched<? AND r.bytes=0 AND r.played<? AND NOT EXISTS(SELECT 1 FROM segcache_pins p WHERE p.release_id=r.release_id AND (p.expires=0 OR p.expires>?)) ORDER BY r.touched LIMIT ?)`,
-		cutoff, cutoff, cutoff, nowSec)
+		`DELETE FROM segcache_releases WHERE segments=0 AND bytes=0 AND touched<? AND release_id IN (SELECT r.release_id FROM segcache_releases r WHERE r.segments=0 AND r.touched<? AND r.bytes=0 AND r.played<? AND NOT EXISTS(SELECT 1 FROM segcache_pins p WHERE p.release_id=r.release_id AND (p.expires=0 OR p.expires>`+dbNow+`)) ORDER BY r.touched LIMIT ?)`,
+		cutoff, cutoff, cutoff)
 	return pins + releases, err
 }
 

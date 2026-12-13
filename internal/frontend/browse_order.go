@@ -46,6 +46,11 @@ func SortBrowseTitles(items []core.Title, q ItemQuery) {
 		}
 		return false
 	}
+	// Plugin tracks carry one indexed album/disc/position key; use it when
+	// every item has one so browse, seek cursors and album expansion agree.
+	tracksOrdered := q.Sort == core.SortIndex && !slices.ContainsFunc(items, func(title core.Title) bool {
+		return title.TrackOrder == ""
+	})
 	sort.SliceStable(items, func(i, j int) bool {
 		a, b := items[i], items[j]
 		if am, bm := missing(a), missing(b); am != bm {
@@ -94,6 +99,20 @@ func SortBrowseTitles(items []core.Title, q ItemQuery) {
 			}
 			cmp = compare.Compare(a.LastViewedSortAt, b.LastViewedSortAt)
 		case core.SortIndex:
+			if tracksOrdered {
+				cmp = strings.Compare(a.TrackOrder, b.TrackOrder)
+				if cmp == 0 {
+					ar, br := string(a.ItemRef), string(b.ItemRef)
+					if a.Key.IsPluginPartKey() {
+						ar = a.Key.String()
+					}
+					if b.Key.IsPluginPartKey() {
+						br = b.Key.String()
+					}
+					cmp = strings.Compare(ar, br)
+				}
+				break
+			}
 			if a.ParentKey != b.ParentKey && (a.ParentTitle != "" || b.ParentTitle != "") {
 				cmp = strings.Compare(strings.ToLower(a.ParentTitle), strings.ToLower(b.ParentTitle))
 			}

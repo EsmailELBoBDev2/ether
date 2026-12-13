@@ -802,31 +802,30 @@ func (i *instance) nameChildSeries(r *http.Request, viewer *frontend.Viewer, par
 // empty. For episodes with an independent key, a canonical parent season
 // also identifies the show and season.
 func attachParentIdentity(m map[string]any, t frontend.Title) {
-	if mbDeclaredNonVideo(t) {
-		// A declared music/book/photo item names its immediate parent in
-		// the kind's hierarchy (track -> album -> artist), never a series
-		// or season. Jellyfin reads a track's album from Album/AlbumId.
-		if t.ParentKey != 0 {
-			parentID := ids.RatingKeyGUID(t.ParentKey)
-			m["ParentId"] = parentID
-			if t.MBItemType == "Audio" {
-				m["AlbumId"] = parentID
-				if t.ParentTitle != "" {
-					m["Album"] = t.ParentTitle
-				}
+	if track, ok := t.MusicTrack(); ok {
+		if track.Album.Key != 0 {
+			parentID := ids.RatingKeyGUID(track.Album.Key)
+			m["ParentId"], m["AlbumId"] = parentID, parentID
+			if track.Album.Title != "" {
+				m["Album"] = track.Album.Title
 			}
+		} else if t.ParentKey != 0 {
+			m["ParentId"] = ids.RatingKeyGUID(t.ParentKey)
+		}
+		if track.Position > 0 {
+			m["IndexNumber"] = track.Position
+		}
+		if track.Disc > 0 {
+			m["ParentIndexNumber"] = track.Disc
+		}
+		return
+	}
+	if mbDeclaredNonVideo(t) {
+		if t.ParentKey != 0 {
+			m["ParentId"] = ids.RatingKeyGUID(t.ParentKey)
 		}
 		if t.ItemIndex > 0 {
 			m["IndexNumber"] = t.ItemIndex
-		}
-		if t.MBItemType == "Audio" {
-			disc := t.Disc
-			if disc <= 0 && t.ItemIndex > 0 {
-				disc = 1
-			}
-			if disc > 0 {
-				m["ParentIndexNumber"] = disc
-			}
 		}
 		return
 	}
@@ -1530,6 +1529,9 @@ func (i *instance) attachParentArtwork(r *http.Request, viewer *frontend.Viewer,
 
 // parentShowKey resolves the series relationship for season and episode rows.
 func parentShowKey(title frontend.Title) frontend.RatingKey {
+	if _, track := title.MusicTrack(); track {
+		return 0
+	}
 	if title.ShowKey != 0 {
 		return title.ShowKey
 	}

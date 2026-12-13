@@ -65,6 +65,7 @@ type Person struct {
 // [series]). Real hierarchy parents carry Key; synthetic facet-backed parents
 // (such as a 1-level book's series facet) carry FacetID (e.g. "facet:series:Dune").
 type TitleParent struct {
+	UpdatedAt    time.Time `json:"-"`
 	Key          RatingKey `json:"-"`
 	FacetID      string    `json:"facetId,omitempty"`
 	Title        string    `json:"title"`
@@ -118,6 +119,7 @@ type Title struct {
 	ContentKind MediaType `json:"contentKind,omitempty"`
 	ItemRef     ItemRef   `json:"itemRef,omitempty"`
 	LibraryID   LibraryID `json:"-"`
+	TrackOrder  string    `json:"-"`
 	ItemIndex   int       `json:"-"`
 	OrderedList bool      `json:"-"` // plugin level with explicit ordered membership
 	// StoredReleaseTimestamp preserves an index value whose projected date is zero.

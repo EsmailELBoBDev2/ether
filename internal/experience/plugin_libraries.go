@@ -1783,9 +1783,11 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 	levelRoleSQLReady := (q.Level == "" && q.Role == "") || hasQueryChildren || hasFilteredChildren
 	timeSort := q.Sort.IsLastViewed() || q.Sort == core.SortUpdated
 	indexedTime := hasQueryChildren && timeSort && !q.Recursive && !piv.Title.OrderedList
+	indexedAlbum := hasQueryChildren && q.Sort == core.SortIndex && !q.Recursive &&
+		(piv.Title.MediaRole == core.MediaRoleAlbum || piv.Title.MBItemType == "MusicAlbum")
 	if !needsCollectionGrant && v != nil && q.ChildScanLimit == 0 && pluginQuerySQLReady(q) && levelRoleSQLReady && len(q.Types) == 0 && len(q.UnservedTypes) == 0 && len(q.ExcludedTypes) == 0 &&
 		q.Watched == nil && v.MaxContentRating == "" && q.Filter.MaxContentRating == "" &&
-		len(q.Filter.ExcludeKeys) == 0 && len(q.Filter.ExcludeGenres) == 0 && s.pluginPolicyPassive(v) && (q.Sort == "" || indexedTime) && q.Limit > 0 {
+		len(q.Filter.ExcludeKeys) == 0 && len(q.Filter.ExcludeGenres) == 0 && s.pluginPolicyPassive(v) && (q.Sort == "" || indexedTime || indexedAlbum) && q.Limit > 0 {
 		return s.readCommittedPluginPage(ctx, "child:"+parent.String(), nil, q, func(prefix string, checkpoint func(int, string)) (core.Page, error) {
 			cursor, curOffset, _ := s.pluginCursors.floor(prefix, offset)
 			if skipper, ok := s.d.PluginLibraries.(PluginChildrenSkipper); ok && curOffset < offset {

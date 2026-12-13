@@ -158,6 +158,8 @@ func normalizeSortField(sortName string) (col string, kind string, defaultDesc b
 		return "year", "int", true
 	case "rating":
 		return "rating", "float", true
+	case "track_order":
+		return "track_order", "str", false
 	case "index", "idx":
 		return "idx", "int", false
 	case "lastviewed", "last_viewed", "played":
@@ -222,7 +224,7 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 				append(append(args, pageArgs...), limitPlusOne, browseOffset(offsets))
 		}
 		from := collectionIndexSource(isPG, orderBy)
-		releaseOrder := strings.HasPrefix(orderBy, "i.released ")
+		fixedTieOrder := strings.HasPrefix(orderBy, "i.released ")
 		where, args := collectionPredicate(p.collectionID, p.libraryID)
 		if p.collectionDriver != nil {
 			offset := 0
@@ -231,7 +233,7 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 			}
 			from = collectionFacetEntries(isPG, p.collectionDriver.cteSQL)
 			order := strings.ReplaceAll(orderBy, "i.", "r.")
-			if !releaseOrder && strings.Contains(order, " DESC,") {
+			if !fixedTieOrder && strings.Contains(order, " DESC,") {
 				order = strings.Replace(order, "r.item_ref ASC", "r.item_ref DESC", 1)
 			}
 			if strings.HasPrefix(cols, "i.") {
@@ -247,7 +249,7 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 		baseLen := len(p.baseWhere)
 		keyset := pageWhere[baseLen:]
 		order := strings.ReplaceAll(orderBy, "i.", "r.")
-		if !releaseOrder && strings.Contains(order, ",") && strings.Contains(order, " DESC,") {
+		if !fixedTieOrder && strings.Contains(order, ",") && strings.Contains(order, " DESC,") {
 			order = strings.Replace(order, "r.item_ref ASC", "r.item_ref DESC", 1)
 		}
 		offset := 0
@@ -260,7 +262,9 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 			if p.scoreFloor > 0 && p.scoreFloor <= 10 {
 				bandColumn, index, first, last = "score_band", "plugin_collection_score_"+field, p.scoreFloor, 10
 			}
-			if releaseOrder && strings.Contains(order, " DESC,") {
+			if field == "track_order" {
+				index += "_asc"
+			} else if fixedTieOrder && strings.Contains(order, " DESC,") {
 				index += "_desc"
 			}
 			driver := "plugin_collection_items r"
@@ -283,7 +287,7 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 				direction = "DESC"
 			}
 			tieDirection := direction
-			if releaseOrder {
+			if fixedTieOrder {
 				tieDirection = "ASC"
 			}
 			merged := "WITH keys AS (" + strings.Join(arms, " UNION ALL ") + "), chosen AS (SELECT * FROM keys ORDER BY order_value " + direction + ",item_ref " + tieDirection + " LIMIT ? OFFSET ?)"
@@ -826,7 +830,7 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 		last := items[limit-1]
 		items = items[:limit]
 		cur := newBrowseCursor(col, desc, memberCursorRef(last), browseSortValue{
-			Str:   last.SortTitle,
+			Str:   browseStringSortValue(col, last),
 			Int:   browseIntSortValue(col, last),
 			Float: last.Rating,
 		})
@@ -860,8 +864,18 @@ type browseSortValue struct {
 }
 
 // ChildIndexCursor positions an interrupted recursive child walk after item.
-func ChildIndexCursor(item core.KindItem) string {
-	return encodeBrowseCursor(newBrowseCursor("idx", false, memberCursorRef(item), browseSortValue{Int: int64(item.Index)}))
+func ChildIndexCursor(item core.KindItem, sort string) string {
+	col, _, desc, _ := parseBrowseSort(BrowseQuery{Sort: sort})
+	return encodeBrowseCursor(newBrowseCursor(col, desc, memberCursorRef(item), browseSortValue{
+		Int: int64(item.Index), Str: browseStringSortValue(col, item),
+	}))
+}
+
+func browseStringSortValue(col string, item core.KindItem) string {
+	if col == "track_order" {
+		return item.TrackOrder
+	}
+	return item.SortTitle
 }
 
 // browseIntSortValue returns the integer sort column col of an item.
@@ -887,7 +901,7 @@ func browseIntSortValue(col string, it core.KindItem) int64 {
 func newBrowseCursor(col string, desc bool, ref string, v browseSortValue) browseCursor {
 	cur := browseCursor{Sort: col, Desc: desc, ItemRef: ref}
 	switch col {
-	case "sort_title":
+	case "sort_title", "track_order":
 		cur.StrVal = v.Str
 	case "updated_at", "added_at", "released", "year", "idx", "position":
 		cur.IntVal = v.Int
@@ -917,6 +931,9 @@ func browseKeysetWhere(col, kind string, desc bool, cur browseCursor) (string, [
 	if desc {
 		op = "<"
 	}
+	if col == "track_order" {
+		return " AND (i.track_order, i.item_ref) " + op + " (?, ?)", []any{curVal, cur.ItemRef}
+	}
 	return fmt.Sprintf(` AND (i.%s %s= ? AND (i.%s %s ? OR i.item_ref > ?))`, col, op, col, op),
 		[]any{curVal, curVal, cur.ItemRef}
 }
@@ -926,6 +943,9 @@ func (q BrowseQuery) browseKeyset(col, kind string, desc bool, cursor browseCurs
 	where, args := browseKeysetWhere(col, kind, desc, cursor)
 	if q.CollectionID <= 0 {
 		return where, args
+	}
+	if col == "track_order" {
+		return strings.ReplaceAll(where, "i.", "r."), args
 	}
 	if col == "updated_at" {
 		op := ">"
@@ -949,7 +969,11 @@ func browseOrderBy(col string, desc bool) string {
 	if desc {
 		dir = "DESC"
 	}
-	return fmt.Sprintf("i.%s %s, i.item_ref ASC", col, dir)
+	tie := "ASC"
+	if col == "track_order" {
+		tie = dir
+	}
+	return fmt.Sprintf("i.%s %s, i.item_ref %s", col, dir, tie)
 }
 
 // largeFacetMinMatches is the minimum tallied match count before Browse drives

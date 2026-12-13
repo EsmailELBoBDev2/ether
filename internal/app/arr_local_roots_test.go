@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
+	"github.com/braedonsaunders/ether/internal/localmedia/scan"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -637,7 +638,7 @@ func TestLocalArrScanPathsMatchFolderRel(t *testing.T) {
 	link(inner, outer)
 	link(sibling, filepath.Join(root, "escape"))
 	link(filepath.Join(sibling, "one.mkv"), filepath.Join(season, "file-link.mkv"))
-	paths := newLocalArrScanPaths(rootAlias)
+	paths := newLocalArrScanPaths(rootAlias, scan.LinkPaths{})
 
 	check := func(paths *localArrScanPaths, path, want string, wantOK bool) {
 		t.Helper()
@@ -660,7 +661,7 @@ func TestLocalArrScanPathsMatchFolderRel(t *testing.T) {
 		t.Fatal(err)
 	}
 	link(sibling, inner)
-	check(newLocalArrScanPaths(rootAlias), filepath.Join(outer, "one.mkv"), "", false)
+	check(newLocalArrScanPaths(rootAlias, scan.LinkPaths{}), filepath.Join(outer, "one.mkv"), "", false)
 }
 
 func TestArrSymlinkRootIdentityAndWebhookEvents(t *testing.T) {

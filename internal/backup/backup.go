@@ -58,6 +58,7 @@ CREATE INDEX backup_files_created ON backup_files(created);`)
 }
 
 const maxBundleFile int64 = 8 << 30
+const maxBundleMetadata int64 = 16 << 20
 
 // LogicalDumpFile is the PostgreSQL bundle's database entry. Left in a data
 // directory by a restore, it is imported into the (empty) database at start.
@@ -445,6 +446,9 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	if e != nil {
 		return out, e
 	}
+	if int64(len(conf)) > maxBundleMetadata {
+		return out, errors.New("backup settings are too large")
+	}
 	if e = validateConfig(conf); e != nil {
 		return out, e
 	}
@@ -518,8 +522,19 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	if e != nil {
 		return out, e
 	}
+	defer closeMedia(media)
 	for _, name := range names {
-		h, e := hashFile(filepath.Join(stage, name))
+		path := filepath.Join(stage, name)
+		if name == dbEntry(dialect) {
+			st, e := os.Stat(path)
+			if e != nil {
+				return out, e
+			}
+			if st.Size() > maxBundleFile {
+				return out, errors.New("backup database is too large")
+			}
+		}
+		h, e := hashFile(path)
 		if e != nil {
 			return out, e
 		}
@@ -552,6 +567,9 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	b, e := json.Marshal(manifest)
 	if e != nil {
 		return out, e
+	}
+	if int64(len(b)) > maxBundleMetadata {
+		return out, errors.New("backup has too many files to list")
 	}
 	if e = space.check(int64(len(b))); e != nil {
 		return out, e
@@ -622,17 +640,24 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	if e != nil {
 		return out, e
 	}
-	for i, snap := range snaps {
+	if len(snaps) > 0 && snaps[0].Name > name {
+		slog.Warn("backup: an older snapshot has a later timestamp than the new snapshot", "snapshot", snaps[0].Name)
+	}
+	remaining := max(retain-1, 0)
+	for _, snap := range snaps {
 		if snap.Name == name {
 			out = snap
+			continue
 		}
-		if i >= retain {
-			if e = os.Remove(filepath.Join(dir, snap.Name)); e != nil {
-				return out, e
-			}
-			if e = os.RemoveAll(filepath.Join(dir, snap.Name+".packs")); e != nil {
-				return out, e
-			}
+		if remaining > 0 {
+			remaining--
+			continue
+		}
+		if e = os.Remove(filepath.Join(dir, snap.Name)); e != nil {
+			return out, e
+		}
+		if e = os.RemoveAll(filepath.Join(dir, snap.Name+".packs")); e != nil {
+			return out, e
 		}
 	}
 	if _, e = s.db.ExecContext(ctx, `UPDATE backup_settings SET last_run=? WHERE id=1`, manifest.Created.Unix()); e != nil {
@@ -681,18 +706,29 @@ func (s *Service) onairMedia(ctx context.Context, dbPath, dialect string, withMe
 		return nil, fmt.Errorf("list On Air media: %w", e)
 	}
 	var out []mediaFile
+	seen := make(map[string]bool, len(digests))
 	for _, d := range digests {
-		f, e := os.Open(src.Path(d))
-		var st os.FileInfo
-		if e == nil {
-			st, e = f.Stat()
+		if !validDigest(d) || seen[d] {
+			closeMedia(out)
+			return nil, errors.New("invalid On Air media list")
 		}
-		if e != nil {
-			if f != nil {
-				f.Close()
-			}
+		seen[d] = true
+		path := src.Path(d)
+		st, e := os.Stat(path)
+		if e == nil && !st.Mode().IsRegular() {
+			e = errors.New("expected a regular file")
+		}
+		var f *os.File
+		if e == nil {
+			f, e = os.Open(path)
+		}
+		if errors.Is(e, os.ErrNotExist) {
 			m.OnAirMissing++
 			continue
+		}
+		if e != nil {
+			closeMedia(out)
+			return nil, fmt.Errorf("read On Air media: %w", e)
 		}
 		out = append(out, mediaFile{digest: d, f: f, size: st.Size()})
 		m.OnAirAssets = append(m.OnAirAssets, d)
@@ -703,17 +739,29 @@ func (s *Service) onairMedia(ctx context.Context, dbPath, dialect string, withMe
 	return out, nil
 }
 
-func writeMedia(tw *tar.Writer, media []mediaFile, created time.Time) error {
-	var e error
+func closeMedia(media []mediaFile) {
 	for _, m := range media {
-		if e == nil {
-			if e = tw.WriteHeader(&tar.Header{Name: onairEntryPrefix + m.digest, Mode: 0600, Size: m.size, ModTime: created}); e == nil {
-				_, e = io.CopyN(tw, m.f, m.size)
-			}
-		}
 		m.f.Close()
 	}
-	return e
+}
+
+func writeMedia(tw *tar.Writer, media []mediaFile, created time.Time) error {
+	for _, m := range media {
+		if m.size > maxBundleFile {
+			return errors.New("an On Air media file is too large to back up")
+		}
+		if e := tw.WriteHeader(&tar.Header{Name: onairEntryPrefix + m.digest, Mode: 0600, Size: m.size, ModTime: created}); e != nil {
+			return e
+		}
+		h := sha256.New()
+		if _, e := io.CopyN(io.MultiWriter(tw, h), m.f, m.size); e != nil {
+			return fmt.Errorf("read On Air media: %w", e)
+		}
+		if hex.EncodeToString(h.Sum(nil)) != m.digest {
+			return errors.New("an On Air media file is damaged")
+		}
+	}
+	return nil
 }
 
 func openReadOnly(path string) (*sql.DB, error) {
@@ -863,7 +911,7 @@ func restore(ctx context.Context, r io.Reader, destination string, finish func()
 		if h.Typeflag != tar.TypeReg || (h.Name != "manifest.json" && h.Name != "config.json" && !isDB && h.Name != config.CredentialKeyFile) || seen[h.Name] || h.Size < 0 || h.Size > maxBundleFile {
 			return errors.New("invalid or unsafe bundle entry")
 		}
-		if !isDB && h.Size > 16<<20 {
+		if !isDB && h.Size > maxBundleMetadata {
 			return errors.New("bundle metadata too large")
 		}
 		seen[h.Name] = true

@@ -13,19 +13,15 @@ func sourceRates(info core.MediaInfo, v *core.StreamInfo) (file, video int) {
 	if aggregate <= 0 && info.Size > 0 && info.Duration > 0 {
 		aggregate = int(float64(info.Size) * 8 / info.Duration.Seconds() / 1000)
 	}
-	var measured, audio, measuredAudio int
+	var measured, audio int
 	for i := range info.Streams {
 		s := &info.Streams[i]
 		measured += max(0, s.BitrateKbps)
 		if s.Type == "audio" {
 			audio += copiedAudioKbps(s)
-			measuredAudio += max(0, s.BitrateKbps)
 		}
 	}
 	file = max(aggregate, measured)
-	if aggregate <= 0 {
-		file = max(file, measured+audio-measuredAudio)
-	}
 	if v != nil {
 		video = v.BitrateKbps
 		if video <= 0 && aggregate > 0 {

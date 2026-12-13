@@ -272,11 +272,16 @@ func applyPending(dataDir string, now func() time.Time, ops fsOps) (*Report, err
 		return fail(err.Error())
 	}
 	_, rep.Logical = statOK(filepath.Join(j.staged(), LogicalDumpFile))
-	name := "restore-" + rep.RestoredAt.Format("20060102T150405.000Z")
-	if err := os.MkdirAll(filepath.Join(dataDir, RollbackDir, name), 0o700); err != nil {
+	root := filepath.Join(dataDir, RollbackDir)
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		return fail("could not create the rollback folder: " + err.Error())
 	}
-	syncDir(filepath.Join(dataDir, RollbackDir))
+	dir, err := os.MkdirTemp(root, "restore-"+rep.RestoredAt.Format("20060102T150405.000Z")+"-")
+	if err != nil {
+		return fail("could not create the rollback folder: " + err.Error())
+	}
+	syncDir(root)
+	name := filepath.Base(dir)
 	p.Rollback = name
 	if err := j.save(); err != nil {
 		_ = os.Remove(j.rollback())

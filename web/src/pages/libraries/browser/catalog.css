@@ -1183,14 +1183,6 @@ button.catalog-next:hover {
   font-weight: 600;
   color: var(--color-fg-muted);
 }
-.catalog-avail-pick select {
-  width: 100%;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--color-border);
-  background: var(--color-surface);
-  font-size: 13px;
-}
 .catalog-searching {
   display: flex;
   flex-direction: column;
@@ -1397,16 +1389,6 @@ button.catalog-next:hover {
 .catalog-query-spacer {
   flex: 1;
 }
-.catalog-query select {
-  padding: 7px 9px;
-  font-size: 12px;
-  border: 1px solid var(--color-border);
-  background: var(--color-surface);
-  color: var(--color-fg);
-  border-radius: 8px;
-  max-width: 100%;
-  min-height: 34px;
-}
 .catalog-filter-picker {
   padding: 16px 0 4px;
 }
@@ -1485,8 +1467,7 @@ button.catalog-next:hover {
   font-size: 12px;
 }
 .catalog-query button:focus-visible,
-.catalog-query summary:focus-visible,
-.catalog-query select:focus-visible {
+.catalog-query summary:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 3px;
 }

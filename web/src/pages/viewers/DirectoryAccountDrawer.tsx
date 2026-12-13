@@ -1,4 +1,4 @@
-import { Button, Input, Label } from "@braedonsaunders/appkit-ui";
+import { Button, Input, Label, Select } from "@braedonsaunders/appkit-ui";
 import { useState, type FormEvent } from "react";
 import { Drawer } from "../../components/Drawer";
 import { viewerName } from "../../components/pickers";
@@ -137,9 +137,10 @@ export function DirectoryAccountDrawer({
             <form className="space-y-4" onSubmit={search}>
               <div>
                 <Label htmlFor="directory-provider">{t("Sign-in provider")}</Label>
-                <select
+                <Select
+                  sheetTitle={t("Sign-in provider")}
+                  aria-label={t("Sign-in provider")}
                   id="directory-provider"
-                  className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm"
                   value={pluginId}
                   disabled={busy}
                   onChange={(event) => {
@@ -153,7 +154,7 @@ export function DirectoryAccountDrawer({
                       {provider.name}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
               <div>
                 <Label htmlFor="directory-username">{t("Directory username")}</Label>

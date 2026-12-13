@@ -1154,10 +1154,15 @@ func (s *storage) health(ctx context.Context, plugin string) (Health, error) {
 // unrelated stalled writer for the full default busy timeout.
 func (s *storage) putHealth(ctx context.Context, plugin string, h Health) error {
 	failures, _ := json.Marshal(h.Failures)
+	// Store the deadline in whole seconds without letting a retry start early.
+	nextRetry := h.NextRetry
+	if nextRetry.Nanosecond() != 0 {
+		nextRetry = nextRetry.Truncate(time.Second).Add(time.Second)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	_, err := s.db.ExecContext(ctx, `INSERT INTO plugins_health(plugin,status,reason,failures,restarts,slow,drops,last_error,last_ok,next_retry,ranking_skipped,ranking_skipped_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(plugin) DO UPDATE SET status=excluded.status,reason=excluded.reason,failures=excluded.failures,restarts=excluded.restarts,slow=excluded.slow,drops=excluded.drops,last_error=excluded.last_error,last_ok=excluded.last_ok,next_retry=excluded.next_retry,ranking_skipped=excluded.ranking_skipped,ranking_skipped_at=excluded.ranking_skipped_at`,
-		plugin, h.Status, h.Reason, string(failures), h.Restarts, h.Slow, h.Drops, h.LastError, unixOr0(h.LastOK), unixOr0(h.NextRetry), h.RankingSkipped, unixOr0(h.RankingSkippedAt))
+		plugin, h.Status, h.Reason, string(failures), h.Restarts, h.Slow, h.Drops, h.LastError, unixOr0(h.LastOK), unixOr0(nextRetry), h.RankingSkipped, unixOr0(h.RankingSkippedAt))
 	return err
 }
 

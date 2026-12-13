@@ -1,4 +1,4 @@
-import { Input, Switch, cn, toast } from "@braedonsaunders/appkit-ui";
+import { Input, Select, Switch, cn, toast } from "@braedonsaunders/appkit-ui";
 import {
   Check,
   Clapperboard,
@@ -27,8 +27,10 @@ export function SchedulePanel({ spec, update }: { spec: CollectionSpec; update: 
     <div className="space-y-3 border-t border-border pt-4 text-sm">
       <label className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-medium">{t("Updates")}</span>
-        <select
-          className="rounded-md border border-border bg-surface px-2 py-1"
+        <Select
+          sheetTitle={t("Updates")}
+          aria-label={t("Updates")}
+          className="w-auto max-w-full"
           value={spec.refresh}
           onChange={(e) => update({ refresh: e.currentTarget.value as CollectionSpec["refresh"] })}
         >
@@ -37,7 +39,7 @@ export function SchedulePanel({ spec, update }: { spec: CollectionSpec; update: 
               {r.label}
             </option>
           ))}
-        </select>
+        </Select>
       </label>
       <label className="flex items-center justify-between gap-2">
         <span className="font-medium">{t("Show a fresh set")}</span>
@@ -66,9 +68,10 @@ export function SchedulePanel({ spec, update }: { spec: CollectionSpec; update: 
               }
             />
           </label>
-          <select
+          <Select
+            sheetTitle={t("How often")}
+            className="w-auto max-w-full"
             aria-label={t("How often")}
-            className="rounded-md border border-border bg-surface px-2 py-1"
             value={rotate.every}
             onChange={(e) =>
               update({ rotate: { ...rotate, every: e.currentTarget.value as "daily" | "weekly" } })
@@ -76,7 +79,7 @@ export function SchedulePanel({ spec, update }: { spec: CollectionSpec; update: 
           >
             <option value="daily">{t("Daily")}</option>
             <option value="weekly">{t("Weekly")}</option>
-          </select>
+          </Select>
         </div>
       ) : null}
     </div>

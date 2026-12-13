@@ -111,7 +111,9 @@ export function TitleAvailability({
         <div className="catalog-avail-pick">
           <label htmlFor="catalog-avail-episode">{t("Episode")}</label>
           {aired.length ? (
-            <select
+            <Select
+              sheetTitle={t("Episode")}
+              aria-label={t("Episode")}
               id="catalog-avail-episode"
               value={searchKey ?? ""}
               onChange={(e) => onEpisodeKey(e.target.value)}
@@ -124,7 +126,7 @@ export function TitleAvailability({
                   {shortCode(e)} · {e.title} · {airLabel(e.airDate, today)}
                 </option>
               ))}
-            </select>
+            </Select>
           ) : (
             <p className="text-sm text-fg-muted">
               {episodeKey

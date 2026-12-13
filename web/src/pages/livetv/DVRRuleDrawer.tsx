@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
-import { Button, Input, Switch, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
+import { Button, Input, Select, Switch, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Drawer } from "../../components/Drawer";
 import { MutationError } from "../../components/feedback";
@@ -18,8 +18,6 @@ export function Field({ label, children }: { label: string; children: ReactNode 
   );
 }
 
-const selectClass =
-  "h-9 w-full min-w-0 rounded-md border border-border bg-surface px-2.5 text-sm text-fg";
 const weekdays = Array.from({ length: 7 }, (_, i) => new Date(Date.UTC(2024, 0, 7 + i)));
 
 export function DVRRuleDrawer({
@@ -104,8 +102,9 @@ export function DVRRuleDrawer({
         </label>
         <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">
           <Field label={t("Record by")}>
-            <select
-              className={selectClass}
+            <Select
+              sheetTitle={t("Record by")}
+              aria-label={t("Record by")}
               value={draft.kind}
               onChange={(e) =>
                 update({ kind: e.currentTarget.value as Rule["kind"], showGuid: undefined })
@@ -114,7 +113,7 @@ export function DVRRuleDrawer({
               <option value="series">{t("Series")}</option>
               <option value="movie">{t("Movie")}</option>
               <option value="keyword">{t("Keyword")}</option>
-            </select>
+            </Select>
           </Field>
           <Field
             label={
@@ -142,8 +141,9 @@ export function DVRRuleDrawer({
           </Field>
         )}
         <Field label={t("Channel")}>
-          <select
-            className={selectClass}
+          <Select
+            sheetTitle={t("Channel")}
+            aria-label={t("Channel")}
             value={draft.channelId ?? ""}
             onChange={(e) => update({ channelId: e.currentTarget.value })}
           >
@@ -156,7 +156,7 @@ export function DVRRuleDrawer({
                 {c.number} · {c.name}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
         <fieldset className="space-y-2">
           <legend className="text-sm font-medium">{t("Days to record")}</legend>

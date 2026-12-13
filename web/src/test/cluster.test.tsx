@@ -89,11 +89,15 @@ describe("Server › Cluster", () => {
     renderApp("/cluster");
     fireEvent.click(await screen.findByRole("button", { name: "Create cluster" }, WAIT));
     const drawer = await screen.findByRole("dialog", { name: "Create cluster" });
-    const tls = within(drawer).getByLabelText("Database encryption");
-    expect(tls).toHaveValue("verify-full");
-    fireEvent.change(tls, { target: { value: "require" } });
+    const tls = within(drawer).getByRole("button", { name: "Database encryption" });
+    expect(tls).toHaveTextContent("Verify TLS certificate and hostname");
+    fireEvent.click(tls);
+    fireEvent.click(
+      await screen.findByRole("option", { name: "TLS without certificate verification" }),
+    );
     expect(within(drawer).getByRole("alert")).toHaveTextContent("does not verify");
-    fireEvent.change(tls, { target: { value: "disable" } });
+    fireEvent.click(tls);
+    fireEvent.click(await screen.findByRole("option", { name: /No TLS/ }));
     expect(within(drawer).getByRole("alert")).toHaveTextContent("without encryption");
   });
 

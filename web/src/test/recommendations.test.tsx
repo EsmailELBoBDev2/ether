@@ -309,9 +309,10 @@ describe("Recommendations designer", () => {
   it("moves a row directly to the selected position", async () => {
     await home("everyone");
     await rowAction("Continue Watching", "Move to position…");
-    const picker = screen.getByRole("combobox", { name: "Move to position…" });
+    const picker = screen.getByRole("button", { name: "Move to position…" });
     expect(picker).toHaveFocus();
-    fireEvent.change(picker, { target: { value: "2" } });
+    fireEvent.click(picker);
+    fireEvent.click(await screen.findByRole("option", { name: /^#3:/ }));
     fireEvent.click(screen.getByRole("button", { name: "Move" }));
     expect(
       await screen.findByRole("region", { name: "#3: Continue Watching" }, WAIT),
@@ -843,9 +844,8 @@ describe("Recommendations designer", () => {
     it("keeps the selected row at the saved position", async () => {
       const { fake } = await open();
       await rowAction("Popular", "Move to position…");
-      fireEvent.change(screen.getByRole("combobox", { name: "Move to position…" }), {
-        target: { value: "0" },
-      });
+      fireEvent.click(screen.getByRole("button", { name: "Move to position…" }));
+      fireEvent.click(await screen.findByRole("option", { name: /^#1:/ }));
       fireEvent.click(screen.getByRole("button", { name: "Move" }));
       await save(fake);
       const saved = await api.page("home");

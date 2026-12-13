@@ -60,8 +60,7 @@
   vertical-align: middle;
 }
 
-.provider-access input:not([type="checkbox"]),
-.provider-access select {
+.provider-access input:not([type="checkbox"]) {
   background: var(--color-surface);
   color: inherit;
   border: 1px solid var(--color-border);

@@ -213,10 +213,8 @@ func (e *Engine) collectionRowLibraryMembers(ctx context.Context, lib core.PageL
 	keys := make([]core.RatingKey, 0, len(members))
 	byKey := make(map[core.RatingKey]core.Title, len(members))
 	for _, member := range members {
-		if !member.Key.IsPluginKey() {
-			keys = append(keys, member.Key)
-			byKey[member.Key] = member
-		}
+		keys = append(keys, member.Key)
+		byKey[member.Key] = member
 	}
 	scope := e.rowLibraryScope(lib, 0, func(key core.RatingKey) core.MediaType { return baseType(byKey[key].Type) })
 	selected, err := core.WalkRowKeys(ctx, keys, []core.RowKeyScope{scope})

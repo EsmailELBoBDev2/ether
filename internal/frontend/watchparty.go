@@ -107,8 +107,7 @@ type PartyView struct {
 	ContentID, FileID, LibraryID                         string
 	Paused                                               bool
 	Position                                             time.Duration
-	AnchorPosition                                       time.Duration
-	AnchorAt                                             time.Time
+	PositionAt                                           time.Time // Server time corresponding to Position.
 	Rate                                                 float64
 	HostConnected                                        bool
 	CanTransport, CanManage, IgnoreWait                  bool

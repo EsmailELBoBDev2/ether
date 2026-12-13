@@ -550,7 +550,7 @@ func syncGroupData(ev frontend.PartyEvent) any {
 		for _, q := range v.Queue {
 			items = append(items, map[string]any{"ItemId": q.ContentID, "PlaylistItemId": q.PlaylistItemID})
 		}
-		return map[string]any{"Reason": ev.Reason, "LastUpdate": v.UpdatedAt.UTC().Format(time.RFC3339Nano), "Playlist": items, "PlayingItemIndex": v.QueueIndex, "StartPositionTicks": v.AnchorPosition.Nanoseconds() / 100, "IsPlaying": v.Playback == "playing", "ShuffleMode": v.Shuffle, "RepeatMode": v.Repeat}
+		return map[string]any{"Reason": ev.Reason, "LastUpdate": v.UpdatedAt.UTC().Format(time.RFC3339Nano), "Playlist": items, "PlayingItemIndex": v.QueueIndex, "StartPositionTicks": v.Position.Nanoseconds() / 100, "IsPlaying": v.Playback == "playing", "ShuffleMode": v.Shuffle, "RepeatMode": v.Repeat}
 	case "StateUpdate":
 		reason := ev.Reason
 		switch reason {

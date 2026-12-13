@@ -1324,7 +1324,12 @@ func send(ch chan frontend.PartyEvent, ev frontend.PartyEvent) {
 }
 
 func (e *Engine) viewLocked(r *room, self *member) frontend.PartyView {
-	now := e.now()
+	at := e.now()
+	// Before a scheduled start, the playhead is the start position at the
+	// command's execution time. Clients begin extrapolating from there.
+	if !r.paused && at.Before(r.anchorAt) {
+		at = r.anchorAt
+	}
 	hostUp := false
 	members := make([]frontend.PartyMember, 0, len(r.members))
 	for _, m := range r.members {
@@ -1371,8 +1376,8 @@ func (e *Engine) viewLocked(r *room, self *member) frontend.PartyView {
 		InvitePath: invitePath, Name: r.name,
 		Phase: r.phase, Playback: r.play, SelectionMode: r.mode, GuestPolicy: r.policy, Role: role,
 		SelectionRevision: r.revision, Generation: r.generation, Item: r.item, ContentID: e.itemID(r.item),
-		FileID: r.fileID, LibraryID: r.libraryID, Paused: r.paused, Position: r.positionAt(now), AnchorPosition: r.anchor,
-		AnchorAt: r.anchorAt, Rate: r.rate, HostConnected: hostUp, CanTransport: canT, CanManage: canM,
+		FileID: r.fileID, LibraryID: r.libraryID, Paused: r.paused, Position: r.positionAt(at), PositionAt: at,
+		Rate: r.rate, HostConnected: hostUp, CanTransport: canT, CanManage: canM,
 		IgnoreWait: ignore, AttachedSessionID: session, Members: members, Repeat: r.repeat, Shuffle: r.shuffle,
 		Queue: queue, QueueIndex: r.index, UpdatedAt: r.updated,
 	}

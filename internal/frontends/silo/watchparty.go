@@ -341,19 +341,16 @@ func (i *instance) roomFrame(ctx context.Context, actor frontend.PartyActor, bod
 		return nil
 	}
 	pos := time.Duration(0)
-	hasPosition := msg.Position != nil
-	if hasPosition {
+	hasPosition := false
+	if msg.Position != nil {
 		nanos := *msg.Position * float64(time.Second)
-		if nanos < 0 || nanos >= float64(math.MaxInt64) {
-			if msg.Type == "transport_request" {
-				return frontend.ErrPartyForbidden
-			}
-			if msg.Type == "buffering" {
-				return nil
-			}
-			hasPosition = false
-		} else {
+		hasPosition = nanos >= 0 && nanos < float64(math.MaxInt64)
+		if hasPosition {
 			pos = time.Duration(nanos)
+		} else if msg.Type == "transport_request" && msg.Action == "seek" {
+			return frontend.ErrPartyForbidden
+		} else if msg.Type == "buffering" {
+			return nil
 		}
 	}
 	rate := 0.0
@@ -428,7 +425,7 @@ func (i *instance) writeParty(ctx context.Context, w http.ResponseWriter, status
 }
 
 func (i *instance) siloRoom(ctx context.Context, view frontend.PartyView) map[string]any {
-	anchor := view.AnchorAt
+	anchor := view.PositionAt
 	if anchor.IsZero() {
 		anchor = time.Unix(0, 0)
 	}

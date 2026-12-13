@@ -12,7 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
-func episodic(e animemap.Entry) bool { return e.Kind == "TV" || e.Kind == "ONA" }
+func episodic(e animemap.Entry) bool { return animemap.EpisodicKind(e.Kind) }
 
 func sharedID(a, b map[string]int64) bool {
 	for db, id := range a {
@@ -23,87 +23,8 @@ func sharedID(a, b map[string]int64) bool {
 	return false
 }
 
-// Select the authoritative season tier before comparing offsets. Equal-offset
-// records may describe one entry through a chain of shared provider IDs.
 func targetEntries(entries []animemap.Entry, req core.SearchRequest) []animemap.Entry {
-	fribb := slices.ContainsFunc(entries, func(e animemap.Entry) bool { return e.Fribb && episodic(e) && e.Season == req.Season })
-	tvSeason := slices.ContainsFunc(entries, func(e animemap.Entry) bool {
-		return e.Season == req.Season && (!fribb || e.Fribb) && e.Kind == "TV"
-	})
-	best := -1
-	var tied []animemap.Entry
-	for _, e := range entries {
-		if !episodic(e) || e.Season != req.Season || fribb && !e.Fribb || tvSeason && e.Kind != "TV" || e.Offset < 0 || e.Offset >= req.Episode {
-			continue
-		}
-		if e.Offset > best {
-			best = e.Offset
-			tied = tied[:0]
-		}
-		if e.Offset == best {
-			tied = append(tied, e)
-		}
-	}
-	if len(tied) == 0 {
-		return nil
-	}
-	for _, e := range entries {
-		if (fribb && !e.Fribb) || !episodic(e) || e.Season != req.Season {
-			continue
-		}
-		if e.Offset == best && e.Kind != tied[0].Kind {
-			return nil
-		}
-		if (!tvSeason || e.Kind == "TV") && e.Offset >= 0 && e.Offset < best && e.EpisodeCount >= req.Episode-e.Offset {
-			return nil
-		}
-	}
-	ids := entryGroupIDs(tied, req.Episode-best)
-	if ids == nil {
-		return nil
-	}
-	if fribb {
-		primary := tied
-		for _, e := range entries {
-			if !e.Fribb && e.Season == req.Season && e.Offset == best && e.Kind == tied[0].Kind && sharedID(ids, e.IDs) {
-				tied = append(tied, e)
-			}
-		}
-		// Conflicting secondary records cannot override the authoritative group.
-		if len(primary) != len(tied) && entryGroupIDs(tied, req.Episode-best) == nil {
-			return primary
-		}
-	}
-	return tied
-}
-
-func entryGroupIDs(tied []animemap.Entry, episode int) map[string]int64 {
-	ids := map[string]int64{}
-	count := 0
-	for i := range tied {
-		if i > 0 {
-			j := slices.IndexFunc(tied[i:], func(e animemap.Entry) bool { return sharedID(ids, e.IDs) })
-			if j < 0 {
-				return nil
-			}
-			tied[i], tied[i+j] = tied[i+j], tied[i]
-		}
-		e := tied[i]
-		if e.Kind != tied[0].Kind || e.EpisodeCount > 0 && (episode > e.EpisodeCount || count > 0 && count != e.EpisodeCount) {
-			return nil
-		}
-		count = max(count, e.EpisodeCount)
-		for db, id := range e.IDs {
-			if id <= 0 {
-				continue
-			}
-			if ids[db] > 0 && ids[db] != id {
-				return nil
-			}
-			ids[db] = id
-		}
-	}
-	return ids
+	return animemap.SeasonEpisodeEntries(entries, req)
 }
 
 func (s *Service) cachedAnimeEntries(req core.SearchRequest) ([]animemap.Entry, uint64) {

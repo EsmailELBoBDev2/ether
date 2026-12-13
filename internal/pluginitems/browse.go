@@ -637,19 +637,7 @@ func (s *Service) buildBrowsePlan(
 		}
 	}
 	appendExcludedMemberKeys(&bw, &baseArgs, q.ExcludeKeys, q.CollectionID > 0)
-	if q.Watched != nil {
-		key := memberKeySQL(q.CollectionID > 0)
-		switch {
-		case viewerID <= 0 && *q.Watched:
-			bw.WriteString(` AND 0=1`)
-		case viewerID > 0 && *q.Watched:
-			bw.WriteString(fmt.Sprintf(` AND EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id = ? AND w.rating_key = %s AND w.view_count > 0)`, key))
-			baseArgs = append(baseArgs, viewerID)
-		case viewerID > 0:
-			bw.WriteString(fmt.Sprintf(` AND NOT EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id = ? AND w.rating_key = %s AND w.view_count > 0)`, key))
-			baseArgs = append(baseArgs, viewerID)
-		}
-	}
+	appendWatchedFilter(&bw, &baseArgs, q.Watched, viewerID, q.CollectionID > 0)
 	appendBrowseExcludeQuery(&bw, &baseArgs, q.ExcludeQuery, isPG)
 	if err := s.appendVisibilityForViewer(ctx, &bw, &baseArgs, q.LibraryID, q.Policy, q.Hidden, viewerID); err != nil {
 		return browseQueryPlan{}, err

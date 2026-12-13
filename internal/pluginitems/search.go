@@ -195,7 +195,7 @@ func (s *Service) resolveSearchTotal(
 		return itemCount, true, nil
 	}
 
-	cacheable := !strings.Contains(whereKey, "state_watch")
+	cacheable := q.Watched == nil && !strings.Contains(whereKey, "state_watch")
 	var (
 		ckey   string
 		gen    uint64

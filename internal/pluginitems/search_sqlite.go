@@ -162,6 +162,7 @@ func (s *Service) searchSQLite(ctx context.Context, q SearchQuery, tokens []stri
 	if viewerID <= 0 {
 		viewerID = core.CatalogViewerID(ctx)
 	}
+	appendWatchedFilter(&where, &args, q.Watched, viewerID, false)
 	if err := s.appendVisibilityForViewer(ctx, &where, &args, q.LibraryID, q.Policy, q.Hidden, viewerID); err != nil {
 		return BrowsePage{}, err
 	}

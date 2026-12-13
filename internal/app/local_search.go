@@ -23,6 +23,7 @@ type localTMDBSearch struct {
 type localSearchScopeKey struct{}
 
 type localSearchScope struct {
+	layout   localEpisodeLookup
 	enriched map[enrichKey]enrichment
 	seasons  map[seasonKey]*tmdb.SeasonDetails
 }

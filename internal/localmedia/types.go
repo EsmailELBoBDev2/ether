@@ -139,16 +139,17 @@ type Sidecar struct {
 
 // Proposal is the identifier's answer for one video (or disc) entry.
 type Proposal struct {
-	RelPath    string
-	Kind       string // "movie", "episode", "extra", "personal"
-	Candidates []Candidate
-	Confidence float64
-	Source     string // "arr", "tag", "nfo", "parse+search"
-	Season     int
-	Episodes   []int
-	Absolute   []int
-	AirDate    string
-	Edition    string
+	RelPath     string
+	Kind        string // "movie", "episode", "extra", "personal"
+	Candidates  []Candidate
+	Confidence  float64
+	Source      string // "arr", "tag", "nfo", "parse+search"
+	Season      int
+	Episodes    []int
+	Coordinates []EpisodeRef // resolved coordinates, possibly across seasons
+	Absolute    []int
+	AirDate     string
+	Edition     string
 	// VersionGroup groups copies of the same movie (4K and 1080p share one).
 	VersionGroup string
 	ExtraType    string // trailer/featurette/...

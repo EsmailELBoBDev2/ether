@@ -137,7 +137,7 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 	if !ok {
 		return nil, nil
 	}
-	const fields = `SELECT f.id, f.relpath, f.size, f.mtime, f.match_kind, f.season, f.edition, f.probe, f.kind, `
+	const fields = `SELECT f.id, f.relpath, f.size, f.mtime, f.match_kind, f.edition, f.probe, f.kind, `
 	const files = ` FROM eligible e JOIN local_files f ON f.id=e.id`
 	q := cte + fields + `-1, 0` + files + ` ORDER BY f.size DESC, f.id`
 	if season >= 0 {
@@ -153,7 +153,6 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 	type hit struct {
 		fileID, size, mt   int64
 		rel, kind, edition string
-		season             int
 		episodes           []int
 		probe              string
 		strm               bool
@@ -162,22 +161,22 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 	for rows.Next() {
 		var fileID, size, mt int64
 		var rel, kind, edition string
-		var fSeason, fileKind, epSeason, epNum int
+		var fileKind, epSeason, epNum int
 		var probe *string
-		if err := rows.Scan(&fileID, &rel, &size, &mt, &kind, &fSeason, &edition, &probe, &fileKind, &epSeason, &epNum); err != nil {
+		if err := rows.Scan(&fileID, &rel, &size, &mt, &kind, &edition, &probe, &fileKind, &epSeason, &epNum); err != nil {
 			return nil, err
 		}
 		if len(hits) == 0 || hits[len(hits)-1].fileID != fileID {
 			hits = append(hits, hit{
 				fileID: fileID, size: size, mt: mt,
-				rel: rel, kind: kind, edition: edition, season: fSeason,
+				rel: rel, kind: kind, edition: edition,
 				strm: Kind(fileKind) == KindStrm,
 			})
 			if probe != nil {
 				hits[len(hits)-1].probe = *probe
 			}
 		}
-		if kind == "episode" && epSeason == fSeason && epNum > 0 {
+		if kind == "episode" && epSeason == season && epNum > 0 {
 			hits[len(hits)-1].episodes = append(hits[len(hits)-1].episodes, epNum)
 		}
 	}
@@ -212,7 +211,7 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 		category := 2000
 		if h.kind == "episode" {
 			category = 5000
-			info.Seasons = []int{h.season}
+			info.Seasons = []int{season}
 			info.Episodes = append([]int(nil), h.episodes...)
 			if len(info.Episodes) == 0 && episode > 0 {
 				info.Episodes = []int{episode}

@@ -210,11 +210,7 @@ func (s *Service) UnifiedSearch(ctx context.Context, viewer *core.Viewer, device
 	source := s.descriptiveSource()
 	ctrl, _ := source.(core.DescriptiveSearchController)
 	client := core.SearchClientFrom(ctx)
-	// Any other query from this client, a title or a prefix being typed
-	// included, drops the Describe job of the one before: nobody waits on it.
-	if prev, superseded := s.ensureSearchGate().supersede(viewer, client, query); superseded && ctrl != nil {
-		ctrl.CancelDescribeSearch(viewer, prev)
-	}
+	s.ensureSearchGate().supersede(ctx, viewer, query)
 	// A one- or two-letter prefix is still being typed: never AI.
 	if confident || core.IsShortSearch(query) || source == nil || !source.DescriptiveSearchAvailable() || max(q.Offset, 0) > 0 {
 		return out, nil

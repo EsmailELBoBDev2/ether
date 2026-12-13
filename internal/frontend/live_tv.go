@@ -51,6 +51,7 @@ type LiveChannel struct {
 	ID, Number, Name, Kind, Logo, Rating string
 	Group                                string
 	Favorite                             bool
+	LastPlayed                           time.Time
 	Images                               []Image
 }
 type LiveProgramme struct {
@@ -63,6 +64,7 @@ type LiveProgramme struct {
 	Title, Summary, Rating, Artwork string
 	ShowTitle, EpisodeTitle         string
 	Season, Episode                 int
+	Live, Premiere                  bool
 	Images                          []Image
 }
 
@@ -81,6 +83,7 @@ type LiveGuideQuery struct {
 	From, Until     time.Time
 	Limit           int
 	Device          core.Device
+	SkipImages      bool
 }
 
 // LiveGuidePageQuery selects a page of one immutable guide window. Snapshot
@@ -91,7 +94,7 @@ type LiveGuidePageQuery struct {
 	Snapshot string
 	// CountOnly skips page enrichment while still returning Total and Snapshot.
 	CountOnly bool
-	// StopAtLimit allows a single page to return without a total or snapshot.
+	// StopAtLimit allows a single page to return an observed count without a snapshot.
 	StopAtLimit bool
 	Filter      LiveGuideFilter
 }
@@ -108,6 +111,7 @@ type LiveGuideFilter struct {
 }
 
 func (f LiveGuideFilter) MatchesDates(start, end time.Time) bool {
+	// Jellyfin 10.10 treats IsAiring=false as future OR ended.
 	if f.IsAiring != nil && *f.IsAiring != (!start.After(f.AirTime) && !end.Before(f.AirTime)) {
 		return false
 	}
@@ -144,14 +148,14 @@ func (f LiveGuideFilter) MatchesGenres(genres []string) bool {
 	return matchedName && matchedID
 }
 
-func (f LiveGuideFilter) MatchesCategories(genres []string, mediaType string) bool {
+func (f LiveGuideFilter) MatchesCategories(p LiveProgramme) bool {
 	for _, category := range f.ExcludeCategories {
-		if LiveCategory(genres, category, mediaType) {
+		if p.InCategory(category) {
 			return false
 		}
 	}
 	for _, category := range f.IncludeCategories {
-		if LiveCategory(genres, category, mediaType) {
+		if p.InCategory(category) {
 			return true
 		}
 	}

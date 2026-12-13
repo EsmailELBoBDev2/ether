@@ -408,7 +408,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			// A program plays by tuning the channel it is on. A channel id
 			// tunes that channel directly.
 			if _, e := ids.ParseGUID(ids.Programme, wireID); e == nil {
-				p, e := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), v, wireID, programmeLookupQuery(r))
+				p, e := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), v, wireID, i.programmeLookupQuery(r))
 				if e != nil || p.ChannelID == "" {
 					http.NotFound(w, r)
 					return
@@ -1092,7 +1092,7 @@ func (i *instance) liveStreamsOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	channel, channelName := "", ""
 	if _, e := ids.ParseGUID(ids.Programme, wireID); e == nil {
-		p, e := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), v, wireID, programmeLookupQuery(r))
+		p, e := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), v, wireID, i.programmeLookupQuery(r))
 		if e != nil || p.ChannelID == "" {
 			http.NotFound(w, r)
 			return

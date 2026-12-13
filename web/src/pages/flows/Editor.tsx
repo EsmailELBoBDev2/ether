@@ -39,7 +39,15 @@ import { NodeInspector } from "./NodeInspector";
 import { initialActionParams, pruneUnknownParams, validationFromError } from "./params";
 import { categoryTone, iconForNode, newNodeId, useCatalogue } from "./shared";
 import { TestRunDrawer } from "./TestRunDrawer";
-import type { Flow, FlowEdge, FlowNode, Graph, NodeKind, ValidationResult } from "./types";
+import type {
+  Flow,
+  FlowEdge,
+  FlowNode,
+  Graph,
+  NodeKind,
+  ValidationIssue,
+  ValidationResult,
+} from "./types";
 import {
   actionGroupLabel,
   autoLayoutGraph,
@@ -257,7 +265,7 @@ export function FlowEditorDrawer({
     for (const i of validation?.errors ?? [])
       if (i.nodeId)
         map.set(i.nodeId, {
-          errors: [...(map.get(i.nodeId)?.errors ?? []), i.message],
+          errors: [...(map.get(i.nodeId)?.errors ?? []), issueMessage(i)],
           warnings: map.get(i.nodeId)?.warnings ?? [],
         });
     for (const i of validation?.warnings ?? [])
@@ -607,6 +615,11 @@ export function FlowEditorDrawer({
   };
 
   const selected = graph.nodes.find((n) => n.id === selectedNode) ?? null;
+  const scheduleIssue = validation?.errors?.find(
+    (issue) =>
+      issue.nodeId === selected?.id &&
+      (issue.code === "schedule_no_run" || issue.code === "schedule_search_failed"),
+  );
   const fieldGroups = useMemo(() => {
     if (!catalogue || !selected) return [];
     return buildFieldGroups(graph, selected.id, catalogue.events, catalogue.actions, {
@@ -1164,6 +1177,7 @@ export function FlowEditorDrawer({
                     catalogue={catalogue}
                     fieldGroups={fieldGroups}
                     sample={sample}
+                    scheduleError={scheduleIssue ? issueMessage(scheduleIssue) : undefined}
                     onChange={(next) =>
                       touch({
                         ...graph,
@@ -1365,6 +1379,17 @@ function PaletteItem({
   );
 }
 
+function issueMessage(issue: ValidationIssue): string {
+  switch (issue.code) {
+    case "schedule_no_run":
+      return t("This schedule has no upcoming run. Choose a different day or time.");
+    case "schedule_search_failed":
+      return t("The next run could not be found. Try a different day or time.");
+    default:
+      return issue.message;
+  }
+}
+
 function IssuesPanel({
   validation,
   onPick,
@@ -1400,7 +1425,7 @@ function IssuesPanel({
             )}
           >
             <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-            <span>{issue.message}</span>
+            <span>{issueMessage(issue)}</span>
           </button>
         </li>
       ))}

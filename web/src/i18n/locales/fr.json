@@ -5987,6 +5987,7 @@
   "m_0f5fd9818915ff": "Utiliser le titre correspondant",
   "m_0f5fe94677f742": "Toutes les semaines",
   "m_0f6022a8c42bcf": "Plex Home",
+  "m_0f604bdd5eb60f": "Aucune exécution à venir pour cette planification. Choisissez un autre jour ou une autre heure.",
   "m_0f6155f552616f": "Nom de la chaîne",
   "m_0f61a8c6398546": "Vérifications des capacités",
   "m_0f61b8d8fe5d4d": "Lus depuis la page de réglages de {host}. Quelques-uns de ses réglages se trouvent uniquement sur cette page.",
@@ -7291,6 +7292,7 @@
     "other": "{count} connexions"
   },
   "m_1280bba92dfd96": "Appliquer l’habillage",
+  "m_1281f01012ad62": "Impossible de trouver la prochaine exécution. Essayez un autre jour ou une autre heure.",
   "m_1283da4b0e20fd": "Contour",
   "m_12844e69d92e8d": "pré-roll pre-roll preroll intro vidéo avant film bandes-annonces cinéma yt-dlp",
   "m_1284a900b32fc4": "La copie choisie est indisponible. Lecture d’une autre copie de la même version.",

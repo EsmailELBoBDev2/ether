@@ -6130,6 +6130,7 @@
   "m_0f5fd9818915ff": "Použít nalezený titul",
   "m_0f5fe94677f742": "Týdně",
   "m_0f6022a8c42bcf": "Plex Home",
+  "m_0f604bdd5eb60f": "Tento plán nemá žádné další spuštění. Vyberte jiný den nebo čas.",
   "m_0f6155f552616f": "Název kanálu",
   "m_0f61a8c6398546": "Kontroly schopností",
   "m_0f61b8d8fe5d4d": "Načteno z vlastní stránky nastavení {host}. Několik jeho nastavení je jen na této stránce.",
@@ -7471,6 +7472,7 @@
     "other": "{count} připojení"
   },
   "m_1280bba92dfd96": "Použít vzhled",
+  "m_1281f01012ad62": "Další spuštění se nepodařilo najít. Zkuste jiný den nebo čas.",
   "m_1283da4b0e20fd": "Tah",
   "m_12844e69d92e8d": "pre-roll preroll intro video před filmem upoutávky kino yt-dlp",
   "m_1284a900b32fc4": "Vybraná kopie není dostupná. Přehrává se jiná kopie stejné verze.",

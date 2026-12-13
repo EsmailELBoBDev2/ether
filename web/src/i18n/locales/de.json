@@ -5846,6 +5846,7 @@
   "m_0f5fd9818915ff": "Stattdessen den zugeordneten Titel verwenden",
   "m_0f5fe94677f742": "Wöchentlich",
   "m_0f6022a8c42bcf": "Plex Home",
+  "m_0f604bdd5eb60f": "Für diesen Zeitplan steht keine Ausführung bevor. Wähle einen anderen Tag oder eine andere Uhrzeit.",
   "m_0f6155f552616f": "Kanalname",
   "m_0f61a8c6398546": "Funktionsprüfungen",
   "m_0f61b8d8fe5d4d": "Von der eigenen Einstellungsseite von {host} gelesen. Einige seiner Einstellungen gibt es nur auf dieser Seite.",
@@ -7113,6 +7114,7 @@
     "other": "{count} Verbindungen"
   },
   "m_1280bba92dfd96": "Look anwenden",
+  "m_1281f01012ad62": "Die nächste Ausführung konnte nicht gefunden werden. Versuche es mit einem anderen Tag oder einer anderen Uhrzeit.",
   "m_1283da4b0e20fd": "Kontur",
   "m_12844e69d92e8d": "Pre-Roll Preroll Intro Video vor dem Film Hauptfilm Trailer Kino Vorspann yt-dlp",
   "m_1284a900b32fc4": "Die gewählte Kopie ist nicht verfügbar. Eine andere Kopie derselben Version wird abgespielt.",

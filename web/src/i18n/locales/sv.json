@@ -5846,6 +5846,7 @@
   "m_0f5fd9818915ff": "Använd den matchade titeln",
   "m_0f5fe94677f742": "Varje vecka",
   "m_0f6022a8c42bcf": "Plex Home",
+  "m_0f604bdd5eb60f": "Det här schemat har ingen kommande körning. Välj en annan dag eller tid.",
   "m_0f6155f552616f": "Kanalnamn",
   "m_0f61a8c6398546": "Funktionskontroller",
   "m_0f61b8d8fe5d4d": "Läst från {host}s egen inställningssida. Några av dess inställningar finns bara på den sidan.",
@@ -7113,6 +7114,7 @@
     "other": "{count} anslutningar"
   },
   "m_1280bba92dfd96": "Tillämpa utseende",
+  "m_1281f01012ad62": "Nästa körning kunde inte hittas. Prova en annan dag eller tid.",
   "m_1283da4b0e20fd": "Linje",
   "m_12844e69d92e8d": "pre-roll preroll intro video före filmen trailers bio biograf yt-dlp",
   "m_1284a900b32fc4": "Det valda exemplaret är inte tillgängligt. Spelar upp ett annat exemplar av samma version.",

@@ -965,10 +965,9 @@ func (s *State) update(ctx context.Context, userID int64, keys []core.RatingKey,
 	return s.updateAt(ctx, userID, keys, time.Time{}, fn)
 }
 
-// updateAt is update at a given time (zero: now); held progress replays
-// with the time it was reported.
 type rowChange func(cur *row, now time.Time) (logHistory, completed bool, evs []Event)
 
+// updateAt is update at a given time (zero: now).
 func (s *State) updateAt(ctx context.Context, userID int64, keys []core.RatingKey, at time.Time, fn rowChange) error {
 	return s.updateRows(ctx, userID, keys, at, fn, false)
 }

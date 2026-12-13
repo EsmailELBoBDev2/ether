@@ -465,7 +465,7 @@ func (s *Server) resolveVariantSelection(ctx context.Context, pr *Request, p *pl
 				// A client can re-run its quality picker after the Auto
 				// decision. A position alone cannot replace that decision
 				// with an exact release in the same playback generation.
-				if prior, ok := s.transcodes.get(p.sessionID); ok && prior.userID == pr.User.ID &&
+				if prior, ok := s.transcodes.get(p.sessionID); ok && prior.playID != "" && prior.userID == pr.User.ID &&
 					prior.clientID == pr.ClientID && prior.key == p.key && frontend.IsAutoVersionSelector(prior.requested.variantRelease) {
 					return ""
 				}

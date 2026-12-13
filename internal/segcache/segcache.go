@@ -2050,7 +2050,7 @@ func (c *Cache) clearUnpinned(id string, discard []string) error {
 	}
 	c.ownerMu.Lock()
 	defer c.ownerMu.Unlock()
-	if c.refreshProtection()[id] {
+	if len(discard) > 0 && c.refreshProtection()[id] {
 		return errors.New("release still in use")
 	}
 	for _, reason := range discard {
@@ -2064,6 +2064,9 @@ func (c *Cache) clearUnpinned(id string, discard []string) error {
 	}
 	if pinned {
 		return errors.New("release still pinned")
+	}
+	if len(discard) == 0 && c.refreshProtection()[id] {
+		return errors.New("release still in use")
 	}
 	if c.shared != nil && len(discard) > 0 {
 		return c.shared.removeBlocked(id)

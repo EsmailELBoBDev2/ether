@@ -1456,6 +1456,8 @@ func OutputDecision(dec core.Decision, reconsider func() core.Decision) core.Dec
 	return dec
 }
 
+var OutputStopped = core.OutputStopped
+
 // NotifyTranscodeActivity forwards timeline state to an active output. It is
 // deliberately a no-op for transcoders and outputs without this capability.
 func NotifyTranscodeActivity(transcoder core.Transcoder, id, state string) {

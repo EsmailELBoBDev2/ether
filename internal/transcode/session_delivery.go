@@ -65,6 +65,11 @@ func (s *Session) ServeSegment(w http.ResponseWriter, r *http.Request, n int) {
 // restarting it when n is behind or far ahead of the encoder.
 func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int) {
 	s.mu.Lock()
+	if t < 0 || t >= len(s.done) || n < 0 || (s.total > 0 && n >= s.total) {
+		s.mu.Unlock()
+		http.NotFound(w, r)
+		return
+	}
 	// An EVENT client can prefetch a little past the measured prefix while
 	// a replacement run is rebuilding it. Bound how far it can wait ahead.
 	if s.measuredMKV && n >= len(s.measuredMKVCuts) &&
@@ -73,26 +78,19 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		http.NotFound(w, r)
 		return
 	}
-	if t >= 0 && t < len(s.rungs) && !s.rungWithinAdaptiveCapLocked(t) {
+	if t < len(s.rungs) && !s.rungWithinAdaptiveCapLocked(t) {
 		s.mu.Unlock()
 		http.NotFound(w, r)
 		return
 	}
-	if r.Method == http.MethodGet && t >= 0 && t < len(s.done) && n >= 0 {
+	if r.Method == http.MethodGet {
 		s.noteStartupRequestLocked("segment", t, n, &s.firstMediaRequested)
 	}
 	if s.adaptiveHLS && r.Method == http.MethodGet && s.cur != nil && s.cur.track == t {
 		s.adaptiveLastRequest = s.m.now()
 	}
-	touchAlive := !s.closed && !s.inputFailed && !s.sessionExhausted && s.stoppedAt.Load() == 0
-	if touchAlive {
-		s.mediaReads.Add(1)
+	if s.beginMediaReadLocked(r.Method) {
 		defer s.mediaReads.Add(-1)
-		if r == nil || r.Method != http.MethodHead {
-			s.touchMediaAccessLocked()
-		} else {
-			s.touchLocked()
-		}
 	}
 	s.mu.Unlock()
 	warm := s.resumeSession(n)
@@ -111,10 +109,6 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			s.playbackDelivered = true
 			s.mu.Unlock()
 		}
-		return
-	}
-	if t < 0 || t >= len(s.done) || n < 0 || (s.total > 0 && n >= s.total) {
-		http.NotFound(w, r)
 		return
 	}
 	// A long wait keeps bytes flowing to the player (segment_padding.go).
@@ -957,12 +951,17 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 	}
 	version := fmp4InitVersion(file)
 	s.mu.Lock()
-	if t >= 0 && t < len(s.rungs) && !s.rungWithinAdaptiveCapLocked(t) {
+	if !hasInitSegment(s.container) || t < 0 || t >= len(s.done) {
 		s.mu.Unlock()
 		http.NotFound(w, r)
 		return
 	}
-	if r.Method == http.MethodGet && t >= 0 && t < len(s.done) {
+	if t < len(s.rungs) && !s.rungWithinAdaptiveCapLocked(t) {
+		s.mu.Unlock()
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method == http.MethodGet {
 		s.noteStartupRequestLocked("init", t, InitSegment, &s.firstInitRequested)
 	}
 	if s.adaptiveHLS && r.Method == http.MethodGet {
@@ -976,21 +975,10 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			s.mu.Unlock()
 		}()
 	}
-	touchAlive := !s.closed && !s.inputFailed && !s.sessionExhausted && s.stoppedAt.Load() == 0
-	if touchAlive {
-		s.mediaReads.Add(1)
+	if s.beginMediaReadLocked(r.Method) {
 		defer s.mediaReads.Add(-1)
-		if r == nil || r.Method != http.MethodHead {
-			s.touchMediaAccessLocked()
-		} else {
-			s.touchLocked()
-		}
 	}
 	s.mu.Unlock()
-	if !hasInitSegment(s.container) || t < 0 || t >= len(s.done) {
-		http.NotFound(w, r)
-		return
-	}
 	timeout := time.NewTimer(s.m.opts.segmentTimeout)
 	defer timeout.Stop()
 	s.mu.Lock()

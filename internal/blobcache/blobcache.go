@@ -712,20 +712,68 @@ func sanitizeNamespaceKey(key string) string {
 // Namespace
 
 type blobEntry struct {
-	Hash      string   `json:"hash"`
-	Size      int64    `json:"size"`
-	Name      string   `json:"name,omitempty"`
-	MIME      string   `json:"mime,omitempty"`
-	CreatedAt int64    `json:"createdAt"` // UnixNano
-	LastOpen  int64    `json:"lastOpen"`  // UnixNano
-	Keys      []string `json:"keys,omitempty"`
-	Retained  bool     `json:"retained,omitempty"`
+	Hash      string `json:"hash"`
+	Size      int64  `json:"size"`
+	Name      string `json:"name,omitempty"`
+	MIME      string `json:"mime,omitempty"`
+	CreatedAt int64  `json:"createdAt"` // UnixNano
+	LastOpen  int64  `json:"lastOpen"`  // UnixNano
+	aliases   map[string]struct{}
+	Retained  bool `json:"retained,omitempty"`
 }
+
+const (
+	compatibleIndexVersion = 1
+	forwardIndexVersion    = 2
+)
 
 type indexDoc struct {
 	Version int                   `json:"version"`
 	Blobs   map[string]*blobEntry `json:"blobs"`
-	Keys    map[string]string     `json:"keys,omitempty"`
+	Keys    map[string]string     `json:"keys"`
+}
+
+// rebuildAliases normalizes both index versions. Version 1 wrote the forward
+// map from its first release, omitting it when empty. Its per-blob key lists
+// could retain obsolete aliases and are intentionally ignored.
+func (d *indexDoc) rebuildAliases() {
+	if d.Blobs == nil {
+		d.Blobs = make(map[string]*blobEntry)
+	}
+	if d.Keys == nil {
+		d.Keys = make(map[string]string)
+	}
+	for key, hash := range d.Keys {
+		entry := d.Blobs[hash]
+		if key == "" || entry == nil {
+			delete(d.Keys, key)
+			continue
+		}
+		if entry.aliases == nil {
+			entry.aliases = make(map[string]struct{})
+		}
+		entry.aliases[key] = struct{}{}
+	}
+}
+
+func (d *indexDoc) supportedVersion() bool {
+	return d.Version == compatibleIndexVersion || d.Version == forwardIndexVersion
+}
+
+// bindAliasLocked moves a key without changing the lifetime of either blob.
+func (n *Namespace) bindAliasLocked(key string, entry *blobEntry) {
+	if key == "" || n.keys[key] == entry.Hash {
+		return
+	}
+	if previous := n.blobs[n.keys[key]]; previous != nil {
+		delete(previous.aliases, key)
+	}
+	n.keys[key] = entry.Hash
+	if entry.aliases == nil {
+		entry.aliases = make(map[string]struct{})
+	}
+	entry.aliases[key] = struct{}{}
+	n.dirty = true
 }
 
 type putFlight struct {
@@ -758,6 +806,7 @@ type Namespace struct {
 	partialReserved     int64                    // sum of partialReservations
 	partialLocks        map[string]chan struct{} // active partial writers by id
 	dirty               bool
+	rewriteIndex        bool
 	lastSaved           time.Time
 	tempSeq             atomic.Uint64
 
@@ -844,35 +893,28 @@ func (n *Namespace) loadIndex() {
 		return
 	}
 	var doc indexDoc
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	if err := json.Unmarshal(raw, &doc); err != nil || !doc.supportedVersion() {
 		return
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	var used int64
 	for h, e := range doc.Blobs {
-		if _, err := ParseRef("blob:" + h); e == nil || err != nil {
+		if digest, err := ParseRef("blob:" + h); e == nil || err != nil || digest != h || e.Size < 0 {
+			delete(doc.Blobs, h)
 			continue
 		}
 		st, err := os.Stat(n.blobPath(h))
-		if err != nil || st.IsDir() || st.Size() != e.Size {
+		if err != nil || !matchesBlobFile(st, e.Size) {
+			delete(doc.Blobs, h)
 			continue
 		}
 		e.Hash = h
-		n.blobs[h] = e
-		used += e.Size
-		for _, k := range e.Keys {
-			if k != "" {
-				n.keys[k] = h
-			}
-		}
+		n.used += e.Size
 	}
-	for k, h := range doc.Keys {
-		if _, ok := n.blobs[h]; ok && k != "" {
-			n.keys[k] = h
-		}
-	}
-	n.used = used
+	doc.rebuildAliases()
+	n.blobs = doc.Blobs
+	n.keys = doc.Keys
+	n.rewriteIndex = doc.Version != compatibleIndexVersion
 }
 
 func (n *Namespace) flushIndex() {
@@ -894,26 +936,38 @@ func (n *Namespace) saveIndex() (err error) {
 		}
 	}()
 	n.mu.Lock()
-	if !n.dirty {
+	if !n.dirty && !n.rewriteIndex {
 		n.mu.Unlock()
 		return nil
 	}
-	doc := indexDoc{
-		Version: 1,
-		Blobs:   make(map[string]*blobEntry, len(n.blobs)),
+	// Older readers need version 1 and per-blob keys to delete aliases.
+	// Derive both on-disk directions from the same forward-map snapshot.
+	type compatibleEntry struct {
+		*blobEntry
+		Keys []string `json:"keys,omitempty"`
+	}
+	doc := struct {
+		Version int                         `json:"version"`
+		Blobs   map[string]*compatibleEntry `json:"blobs"`
+		Keys    map[string]string           `json:"keys"`
+	}{
+		Version: compatibleIndexVersion,
+		Blobs:   make(map[string]*compatibleEntry, len(n.blobs)),
 		Keys:    make(map[string]string, len(n.keys)),
 	}
 	for h, e := range n.blobs {
 		cp := *e
-		cp.Keys = append([]string(nil), e.Keys...)
-		doc.Blobs[h] = &cp
+		cp.aliases = nil
+		doc.Blobs[h] = &compatibleEntry{blobEntry: &cp}
 	}
 	for k, h := range n.keys {
-		if _, ok := doc.Blobs[h]; ok {
+		if entry := doc.Blobs[h]; entry != nil && k != "" {
 			doc.Keys[k] = h
+			entry.Keys = append(entry.Keys, k)
 		}
 	}
 	n.dirty = false
+	n.rewriteIndex = false
 	n.lastSaved = n.cache.now()
 	n.mu.Unlock()
 
@@ -1013,11 +1067,13 @@ func (n *Namespace) LookupKey(key string) (Ref, bool) {
 	}
 	if n.isExpiredLocked(e, now) {
 		n.mu.Unlock()
-		n.Sweep(0)
 		return "", false
 	}
+	size := e.Size
 	n.mu.Unlock()
-	if _, err := os.Stat(n.blobPath(h)); err != nil {
+	// Publication rechecks the path under the writer locks. A miss here
+	// must leave a concurrent replacement and its aliases intact.
+	if info, err := os.Stat(n.blobPath(h)); err != nil || !matchesBlobFile(info, size) {
 		return "", false
 	}
 	return Ref("blob:" + h), true
@@ -1175,19 +1231,13 @@ func (n *Namespace) put(ctx context.Context, key string, r io.Reader, size int64
 		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("blobcache: mkdir shard: %w", err)
 	}
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		// Blobs are content-addressed: an existing file at finalPath with the
-		// same size already holds these bytes. Windows refuses to replace a
-		// file another reader has open, so reuse it instead of failing.
-		if st, serr := os.Stat(finalPath); serr != nil || !st.Mode().IsRegular() || st.Size() != written {
-			_ = os.Remove(tmpPath)
-			return "", fmt.Errorf("blobcache: rename blob: %w", err)
-		}
-		_ = os.Remove(tmpPath)
-	}
-
 	nowNs := n.cache.now().UnixNano()
 	n.mu.Lock()
+	if err := n.publishBlobLocked(tmpPath, digest, written); err != nil {
+		n.mu.Unlock()
+		removeTmp()
+		return "", fmt.Errorf("blobcache: publish blob: %w", err)
+	}
 	e, exists := n.blobs[digest]
 	if !exists {
 		e = &blobEntry{
@@ -1214,12 +1264,7 @@ func (n *Namespace) put(ctx context.Context, key string, r io.Reader, size int64
 			e.MIME = mimeType
 		}
 	}
-	if key != "" {
-		n.keys[key] = digest
-		if !containsString(e.Keys, key) {
-			e.Keys = append(e.Keys, key)
-		}
-	}
+	n.bindAliasLocked(key, e)
 	n.dirty = true
 	overNamespace := n.used+n.partialUsed+n.partialReserved > n.quota.EffectiveMaxBytes()
 	n.mu.Unlock()
@@ -1233,6 +1278,31 @@ func (n *Namespace) put(ctx context.Context, key string, r io.Reader, size int64
 		n.cache.logger.Debug("blobcache: put", "namespace_hash", blobKeyHash(n.key), "ref", Ref("blob:"+digest), "size", written, "key_hash", blobKeyHash(key))
 	}
 	return Ref("blob:" + digest), nil
+}
+
+func matchesBlobFile(info os.FileInfo, size int64) bool {
+	return info.Mode().IsRegular() && info.Size() == size
+}
+
+// publishBlobLocked requires the namespace lock and, for shared caches, the
+// pool lock. Keep valid content in place and refuse to replace a reader's file.
+func (n *Namespace) publishBlobLocked(staged, hash string, size int64) error {
+	path := n.blobPath(hash)
+	info, err := os.Stat(path)
+	if err == nil && matchesBlobFile(info, size) && n.blobs[hash] != nil {
+		return os.Remove(staged)
+	}
+	if n.isOpenLocked(hash) {
+		return ErrFileInUse
+	}
+	// A rename can replace other non-regular files, but cannot replace a
+	// directory with a file. Only remove an empty directory at the blob path.
+	if err == nil && info.IsDir() {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
+	return os.Rename(staged, path)
 }
 
 // SingleFlightPut returns an existing cached blob for key if present, or runs
@@ -1315,10 +1385,11 @@ func (n *Namespace) open(ref Ref, recordAccess bool) (ByteSource, error) {
 		return nil, ErrNotFound
 	}
 	if n.isExpiredLocked(e, now) {
-		isOpen := n.isOpenLocked(hash)
+		if recordAccess {
+			_, _ = n.removeFileLocked(hash)
+		}
 		n.mu.Unlock()
-		if recordAccess && !isOpen {
-			n.evictHash(hash)
+		if recordAccess {
 			n.flushIndex()
 		}
 		if recordAccess && n.cache.debugOn(context.Background()) {
@@ -1335,7 +1406,7 @@ func (n *Namespace) open(ref Ref, recordAccess bool) (ByteSource, error) {
 			n.mu.Unlock()
 			return nil, statErr
 		}
-		if !info.Mode().IsRegular() || info.Size() != e.Size {
+		if !matchesBlobFile(info, e.Size) {
 			f.Close()
 			if recordAccess && !n.isOpenLocked(hash) {
 				_, _ = n.removeFileLocked(hash)
@@ -1447,7 +1518,7 @@ func (n *Namespace) dropEntryLocked(hash string) int64 {
 	}
 	delete(n.blobs, hash)
 	n.used = max(n.used-e.Size, 0)
-	for _, k := range e.Keys {
+	for k := range e.aliases {
 		if n.keys[k] == hash {
 			delete(n.keys, k)
 		}
@@ -1606,11 +1677,15 @@ func (n *Namespace) Purge() {
 		return
 	}
 	n.saveMu.Lock()
-	defer n.saveMu.Unlock()
-
 	n.mu.Lock()
+	if len(n.openCounts) != 0 || len(n.partialLocks) != 0 {
+		n.mu.Unlock()
+		n.saveMu.Unlock()
+		_, _ = n.clearEligible()
+		return
+	}
+
 	n.blobs = make(map[string]*blobEntry)
-	n.openCounts = make(map[string]int)
 	n.keys = make(map[string]string)
 	n.partials = make(map[string]*partialEntry)
 	n.partialReservations = make(map[string]int64)
@@ -1618,19 +1693,10 @@ func (n *Namespace) Purge() {
 	n.partialUsed = 0
 	n.partialReserved = 0
 	n.dirty = false
-	dir := n.dir
+	n.rewriteIndex = false
+	_ = os.RemoveAll(n.dir)
 	n.mu.Unlock()
-
-	_ = os.RemoveAll(dir)
-}
-
-func containsString(xs []string, target string) bool {
-	for _, x := range xs {
-		if x == target {
-			return true
-		}
-	}
-	return false
+	n.saveMu.Unlock()
 }
 
 // fileSource implements ByteSource over an *os.File.

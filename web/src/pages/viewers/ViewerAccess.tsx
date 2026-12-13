@@ -38,6 +38,22 @@ import { ViewerTrakt } from "./sections/ViewerTrakt";
 import { KID_PRESETS, ListText, normalizePolicy, type SafetyPolicy } from "./shared";
 import { librariesApi } from "../libraries/api";
 
+const PARENTS_GUIDE_CATEGORIES = [
+  ["sex", "Sex & nudity"],
+  ["violence", "Violence & gore"],
+  ["profanity", "Profanity"],
+  ["substances", "Alcohol, drugs & smoking"],
+  ["frightening", "Frightening scenes"],
+  ["other", "Other"],
+] as const;
+const PARENTS_GUIDE_LEVELS = [
+  ["none", "None"],
+  ["mild", "Mild"],
+  ["moderate", "Moderate"],
+  ["severe", "Severe"],
+  ["unlimited", "No limit"],
+] as const;
+
 /** A searchable IANA timezone picker; a stored zone the browser lacks stays listed. */
 function TimeZoneSelect({
   value,
@@ -505,20 +521,13 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
                   />
                   {p.contentGuideEnabled ? (
                     <>
-                      {[
-                        ["sex", t("Sex & nudity")],
-                        ["violence", t("Violence & gore")],
-                        ["profanity", t("Profanity")],
-                        ["substances", t("Alcohol, drugs & smoking")],
-                        ["frightening", t("Frightening scenes")],
-                        ["other", t("Other")],
-                      ].map(([category, label]) => (
+                      {PARENTS_GUIDE_CATEGORIES.map(([category, labelKey]) => (
                         <SettingsRow
                           key={category}
-                          title={label}
+                          title={t(labelKey)}
                           control={
                             <select
-                              aria-label={label}
+                              aria-label={t(labelKey)}
                               className="h-10 min-w-40 rounded-md border border-line bg-surface px-3 text-sm text-fg"
                               value={p.contentGuideMax?.[category] || "unlimited"}
                               onChange={(e) =>
@@ -530,15 +539,11 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
                                 })
                               }
                             >
-                              {["none", "mild", "moderate", "severe", "unlimited"].map(
-                                (level) => (
-                                  <option key={level} value={level}>
-                                    {level === "unlimited"
-                                      ? t("No limit")
-                                      : t(level[0].toUpperCase() + level.slice(1))}
-                                  </option>
-                                ),
-                              )}
+                              {PARENTS_GUIDE_LEVELS.map(([level, labelKey]) => (
+                                <option key={level} value={level}>
+                                  {t(labelKey)}
+                                </option>
+                              ))}
                             </select>
                           }
                         />

@@ -33,7 +33,7 @@ func TestRunSoakInjectsFaults(t *testing.T) {
 				signaled = 1
 				ffmpeg.Store(0)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "signaled": signaled})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "signaled": signaled, "at": time.Now()})
 		case r.URL.Path == "/library/sections":
 			_, _ = w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","type":"movie"}]}}`))
 		case strings.Contains(r.URL.Path, "/all"):

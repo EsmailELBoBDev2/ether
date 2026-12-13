@@ -445,6 +445,7 @@
     "one": "{count} věc k nastavení",
     "other": "{count} věcí k nastavení"
   },
+  "m_011e114456df91": "Nepodařilo se najít verzi k přehrání",
   "m_011f2cdd284087": "Obnovení výchozího stavu se nezdařilo",
   "m_0121e3fe35821c": "Žádné zapamatované volby",
   "m_0121e4466d6b90": "Načítání vašeho nastavení…",
@@ -5865,6 +5866,7 @@
   "m_0eb8e31d1f4abb": "Číslo",
   "m_0eb90e596a3c8e": "Desetiletí vydání",
   "m_0eb9e2722cc56b": "Co vyžaduje mou pozornost?",
+  "m_0eb9eb826d23c3": "Výsledky hledání ({count})",
   "m_0eba865329f49a": "Zdroje streamu",
   "m_0ebc4dcbecf136": "Nejsou oznámeny žádné budoucí díly. TMDB je přidává, jakmile je televize potvrdí.",
   "m_0ebc66e233c790": "Předvečer a oba dny",

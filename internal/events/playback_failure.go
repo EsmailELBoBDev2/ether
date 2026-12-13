@@ -88,7 +88,7 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	case errors.Is(err, core.ErrTrackNotInRelease):
 		p.ReasonCode, p.Reason = "track_not_in_release", core.TrackNotInReleaseMessage
 	case errors.Is(err, core.ErrKindCandidatesRejected):
-		p.ReasonCode, p.Reason = "no_matching_version", "None of the versions matched this title"
+		p.ReasonCode, p.Reason = "no_matching_version", core.KindNoPlayableVersionMessage
 		if errors.As(err, &ownerReason) {
 			p.Reason = cmp.Or(ownerReason.PlaybackOwnerReason(), p.Reason)
 		}

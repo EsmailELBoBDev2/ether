@@ -427,6 +427,7 @@
     "one": "{count} sak att ställa in",
     "other": "{count} saker att ställa in"
   },
+  "m_011e114456df91": "Ingen spelbar version hittades",
   "m_011f2cdd284087": "Det gick inte att återställa",
   "m_0121e3fe35821c": "Inga ihågkomna val",
   "m_0121e4466d6b90": "Läser dina inställningar…",
@@ -5597,6 +5598,7 @@
   "m_0eb8e31d1f4abb": "Nummer",
   "m_0eb90e596a3c8e": "Utgivningsårtionde",
   "m_0eb9e2722cc56b": "Vad behöver min uppmärksamhet?",
+  "m_0eb9eb826d23c3": "Sökresultat ({count})",
   "m_0eba865329f49a": "Strömkällor",
   "m_0ebc4dcbecf136": "Inga framtida avsnitt är aviserade. TMDB lägger till dem när kanalerna bekräftar dem.",
   "m_0ebc66e233c790": "Högtidsaftonen och båda högtidsdagarna",

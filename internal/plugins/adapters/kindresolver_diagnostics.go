@@ -59,11 +59,9 @@ func (e *kindDecisionError) PlaybackOwnerReason() string {
 	if !errors.Is(e.cause, core.ErrKindCandidatesRejected) {
 		return e.reason
 	}
-	reason := "None of the versions matched this title"
-	if e.candidateCount == 1 {
-		reason = "One version was found, but it didn't match this title"
-	} else if e.candidateCount > 1 {
-		reason = fmt.Sprintf("%d versions were found, but none matched this title", e.candidateCount)
+	reason := core.KindNoPlayableVersionMessage
+	if e.candidateCount > 0 {
+		reason += fmt.Sprintf(". Search results (%d)", e.candidateCount)
 	}
 	switch {
 	case e.playbackReason == core.PlaybackRejectionSceneDateMismatch:
@@ -322,15 +320,24 @@ func (r *KindResolver) emptyKindResolve(ctx context.Context, rec pluginitems.Kin
 		hostBusy = hostBusy || outcome.hostBusy
 	}
 	state.mu.Unlock()
-	// Once the plugin has rejected returned candidates, an unrelated indexer
-	// refusal does not explain why none of those candidates could play.
+	partialBudget := budgetSkipped && answered
 	if found && key.source == "" && !excluded {
 		rejection := r.kindRejection(ctx, rec.PluginID, reply)
 		rejection.candidateCount = candidateCount
 		if sources := r.recoverSceneCandidates(ctx, rec, item, part, state, rejection); len(sources) > 0 {
 			return kindResolveResult{sources: sources}, nil
 		}
-		return kindResolveResult{}, rejection
+		if !partialBudget {
+			return kindResolveResult{}, rejection
+		}
+	}
+
+	if partialBudget {
+		// The sources that answered did not supply a playable result. Let the
+		// client retry without recording a failed start or caching a miss.
+		// Keep the diagnostic wrapper so the flight exits instead of polling
+		// indexers that have already refused work for this request.
+		return kindResolveResult{}, state.searchError(core.PreparingFromPending(2000), "")
 	}
 
 	if hostBusy {
@@ -339,12 +346,7 @@ func (r *KindResolver) emptyKindResolve(ctx context.Context, rec pluginitems.Kin
 		}
 	}
 	if budgetSkipped {
-		if !answered {
-			return kindResolveResult{}, state.budgetError()
-		}
-		// An in-budget search answered. A partial empty result is temporary,
-		// and must not be saved as a lasting miss or reported as all out of budget.
-		return kindResolveResult{}, state.searchError(core.ErrSourceUnavailable, "No matching version was found by the sources that answered")
+		return kindResolveResult{}, state.budgetError()
 	}
 	if incomplete {
 		reason := "media source temporarily unavailable (indexer search incomplete)"

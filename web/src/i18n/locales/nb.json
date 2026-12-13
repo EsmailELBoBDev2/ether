@@ -427,6 +427,7 @@
     "one": "{count} ting å sette opp",
     "other": "{count} ting å sette opp"
   },
+  "m_011e114456df91": "Fant ingen versjon som kan spilles av",
   "m_011f2cdd284087": "Kunne ikke tilbakestille",
   "m_0121e3fe35821c": "Ingen husket valg",
   "m_0121e4466d6b90": "Leser innstillingene dine …",
@@ -5597,6 +5598,7 @@
   "m_0eb8e31d1f4abb": "Nummer",
   "m_0eb90e596a3c8e": "Utgivelsestiår",
   "m_0eb9e2722cc56b": "Hva trenger min oppmerksomhet?",
+  "m_0eb9eb826d23c3": "Søkeresultater ({count})",
   "m_0eba865329f49a": "Strømkilder",
   "m_0ebc4dcbecf136": "Ingen fremtidige episoder er annonsert. TMDB legger dem til når kanalene bekrefter dem.",
   "m_0ebc66e233c790": "Kvelden og begge dager",

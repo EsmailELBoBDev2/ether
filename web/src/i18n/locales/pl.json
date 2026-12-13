@@ -445,6 +445,7 @@
     "one": "{count} rzecz do ustawienia",
     "other": "{count} rzeczy do ustawienia"
   },
+  "m_011e114456df91": "Nie znaleziono wersji do odtworzenia",
   "m_011f2cdd284087": "Nie udało się zresetować",
   "m_0121e3fe35821c": "Brak zapamiętanych wyborów",
   "m_0121e4466d6b90": "Wczytywanie ustawień…",
@@ -5865,6 +5866,7 @@
   "m_0eb8e31d1f4abb": "Numer",
   "m_0eb90e596a3c8e": "Dekada premiery",
   "m_0eb9e2722cc56b": "Co wymaga mojej uwagi?",
+  "m_0eb9eb826d23c3": "Wyniki wyszukiwania ({count})",
   "m_0eba865329f49a": "Źródła strumienia",
   "m_0ebc4dcbecf136": "Nie ogłoszono żadnych przyszłych odcinków. TMDB dodaje je, gdy stacje je potwierdzą.",
   "m_0ebc66e233c790": "Wigilia i oba dni święta",

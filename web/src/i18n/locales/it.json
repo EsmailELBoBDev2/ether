@@ -436,6 +436,7 @@
     "one": "{count} cosa da impostare",
     "other": "{count} cose da impostare"
   },
+  "m_011e114456df91": "Nessuna versione riproducibile trovata",
   "m_011f2cdd284087": "Impossibile reimpostare",
   "m_0121e3fe35821c": "Nessuna scelta memorizzata",
   "m_0121e4466d6b90": "Lettura delle tue impostazioni…",
@@ -5730,6 +5731,7 @@
   "m_0eb8e31d1f4abb": "Numero",
   "m_0eb90e596a3c8e": "Decennio di uscita",
   "m_0eb9e2722cc56b": "Cosa richiede la mia attenzione?",
+  "m_0eb9eb826d23c3": "Risultati della ricerca ({count})",
   "m_0eba865329f49a": "Fonti dello stream",
   "m_0ebc4dcbecf136": "Nessun episodio futuro annunciato. TMDB li aggiunge quando le reti li confermano.",
   "m_0ebc66e233c790": "La vigilia ed entrambi i giorni",

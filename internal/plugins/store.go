@@ -24,6 +24,8 @@ import (
 )
 
 func init() {
+	store.Register("plugins", 14, "")
+	store.RegisterApply("plugins", 14, migrateDeclaredPublicIPGrants)
 	store.Register("plugins", 13, `ALTER TABLE plugins_calls ADD COLUMN failure_json TEXT NOT NULL DEFAULT '';`)
 	store.Register("plugins", 12, `ALTER TABLE plugins_installed ADD COLUMN replace_libraries INTEGER NOT NULL DEFAULT 0;`)
 	// v11: per-plugin KV usage, kept with every KV write, so a put checks
@@ -142,6 +144,26 @@ type Grants struct {
 	OperatorHosts []string `json:"operatorHosts,omitempty"`
 	Revoked       []string `json:"revoked,omitempty"`
 	LAN           bool     `json:"lan,omitempty"`
+}
+
+// keepOmitted preserves owner choices when a reinstall supplies only some grants.
+func (g *Grants) keepOmitted(old Grants) {
+	if g.Viewers == nil {
+		g.Viewers = old.Viewers
+	}
+	if g.Folders == nil {
+		g.Folders = old.Folders
+	}
+	if g.LocalHosts == nil {
+		g.LocalHosts = old.LocalHosts
+	}
+	if g.OperatorHosts == nil {
+		g.OperatorHosts = old.OperatorHosts
+	}
+	if g.Revoked == nil {
+		g.Revoked = old.Revoked
+	}
+	g.LAN = g.LAN || old.LAN
 }
 
 func (g Grants) revoked(key string) bool {
@@ -509,10 +531,15 @@ func (s *storage) saveGrants(ctx context.Context, r Record, g *Grants, previous 
 		return 0, err
 	}
 
-	if preserve {
-		*g, err = readGrants(ctx, tx, r.ID)
+	if preserve || (install != nil && previous.ID != "") {
+		old, err := readGrants(ctx, tx, r.ID)
 		if err != nil {
 			return 0, err
+		}
+		if preserve {
+			*g = old
+		} else {
+			g.keepOmitted(old)
 		}
 	}
 	raw, err := json.Marshal(g)

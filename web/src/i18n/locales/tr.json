@@ -427,6 +427,7 @@
     "one": "{count} ayar",
     "other": "{count} ayar"
   },
+  "m_011e114456df91": "Oynatılabilir bir sürüm bulunamadı",
   "m_011f2cdd284087": "Sıfırlanamadı",
   "m_0121e3fe35821c": "Hatırlanan seçim yok",
   "m_0121e4466d6b90": "Ayarlarınız okunuyor…",
@@ -5588,6 +5589,7 @@
   "m_0eb8e31d1f4abb": "Numara",
   "m_0eb90e596a3c8e": "Yayın on yılı",
   "m_0eb9e2722cc56b": "Neler ilgimi bekliyor?",
+  "m_0eb9eb826d23c3": "Arama sonuçları ({count})",
   "m_0eba865329f49a": "Akış kaynakları",
   "m_0ebc4dcbecf136": "Duyurulmuş gelecek bölüm yok. TMDB, kanallar onayladıkça bunları ekler.",
   "m_0ebc66e233c790": "Arife ve bayramın iki günü",

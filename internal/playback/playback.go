@@ -1635,11 +1635,10 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 			errors.Is(err, core.ErrDownloadQueued) || errors.Is(err, core.ErrJobsBusy)
 		if s == nil && !canceledAt.IsZero() {
 			// The request may have stopped waiting while the shared source
-			// flight was finishing. Keep the completed result for History.
-			if pending {
-				err = context.Canceled
+			// flight was finishing. Keep only a settled result for History.
+			if !pending {
+				m.notePlaybackAttempt(attemptCtx, user, fk.id.key, f.title, caps, attemptAt, canceledAt, err)
 			}
-			m.notePlaybackAttempt(attemptCtx, user, fk.id.key, f.title, caps, attemptAt, canceledAt, err)
 			return
 		}
 		errSess := s

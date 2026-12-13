@@ -729,18 +729,18 @@ func TestKindResolverDeadlinePendingAndSpeculativeNotNegativeCached(t *testing.T
 		t.Fatalf("play after source recovery: %v", err)
 	}
 
-	// Recognized plugin rejections show server-authored text. The
-	// arbitrary diagnostic, including unrecognized names and bare tokens, stays private.
+	// A rejection from a partial search remains retryable. The plugin's
+	// diagnostic stays private.
 	idx.pending.Store(false)
 	idx.found.Store(true)
 	mode.Store(5)
 	rejectedVideo, _, _ := h.items.GetByExternal(ctx, pluginID, "recordings", "reject-video-1")
 	_, err = kr.OpenKind(playCtx, viewer, rejectedVideo.Key, nil)
-	if !errors.Is(err, core.ErrKindCandidatesRejected) || errors.Is(err, core.ErrBudgetExhausted) {
-		t.Fatalf("plugin rejection error = %v", err)
+	if !errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrBudgetExhausted) {
+		t.Fatalf("partial plugin rejection error = %v, want preparing", err)
 	}
-	if detail := frontend.PlaybackSourceProblemText(err); detail != frontend.PlaybackUnavailableMessage() {
-		t.Fatalf("unsafe or missing plugin rejection detail: %q", detail)
+	if code, _, seconds := frontend.PlaybackPending(err); code != "preparing" || seconds <= 0 {
+		t.Fatalf("partial plugin rejection retry = %q, %d seconds", code, seconds)
 	}
 
 	// A playback version lookup surfaces the first miss. Another explicit

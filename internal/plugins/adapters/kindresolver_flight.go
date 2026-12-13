@@ -242,7 +242,7 @@ func (s *resolveSearchState) resolveFlightEndError(err error, trackPlay bool) er
 func (s *resolveSearchState) settledIncompleteSearch() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.inFlight > 0 || len(s.searches) == 0 {
+	if s.inFlight > 0 || len(s.searches) == 0 || (s.budgetSkipped && s.indexerAnswered) {
 		return false
 	}
 	for _, outcome := range s.searches {

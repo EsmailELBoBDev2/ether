@@ -941,16 +941,10 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 			r.PrevVersion = cur.PrevVersion
 		}
 	}
-	// Grants: keep existing picks on update unless new ones were given;
-	// on fresh install, pre-grant any local-network hosts declared in the manifest.
+	// Updates preserve omitted picks in the grant transaction. Fresh installs
+	// pre-grant local hosts shown in the permission review.
 	g := opts.Grants
-	if existing && g.Viewers == nil && g.Folders == nil && g.LocalHosts == nil && g.OperatorHosts == nil && g.Revoked == nil {
-		old, err := m.store.grants(ctx, man.ID)
-		if err != nil {
-			return Record{}, err
-		}
-		g = old
-	} else if !existing && g.LocalHosts == nil {
+	if !existing && g.LocalHosts == nil {
 		g.LocalHosts = DeclaredLocalHosts(man)
 	}
 	if g.LocalHosts != nil {

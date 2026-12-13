@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"strconv"
 	"time"
 
@@ -53,7 +52,7 @@ func (c *Client) matchProgressIDs(ctx context.Context, ids traktIDs, typ core.Me
 	providers := []struct{ name, id string }{
 		{"tmdb", strconv.FormatInt(ids.TMDB, 10)}, {"imdb", ids.IMDB}, {"tvdb", strconv.FormatInt(ids.TVDB, 10)},
 	}
-	var matches []core.RatingKey
+	var sets [][]core.RatingKey
 	for _, provider := range providers {
 		if provider.id == "" || provider.id == "0" {
 			continue
@@ -62,22 +61,10 @@ func (c *Client) matchProgressIDs(ctx context.Context, ids traktIDs, typ core.Me
 		if err != nil {
 			return 0, err
 		}
-		if len(keys) == 0 {
-			continue
-		}
-		if matches == nil {
-			matches = keys
-			continue
-		}
-		matches = slices.DeleteFunc(matches, func(key core.RatingKey) bool { return !slices.Contains(keys, key) })
-		if len(matches) == 0 {
-			return 0, nil
-		}
+		sets = append(sets, keys)
 	}
-	if len(matches) != 1 {
-		return 0, nil
-	}
-	return matches[0], nil
+	key, _ := core.IntersectProviderCandidates(sets...)
+	return key, nil
 }
 
 const progressEchoTime = 90 * time.Second

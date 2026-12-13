@@ -2,6 +2,7 @@ package plex
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -45,7 +46,7 @@ func Compare(a, b conform.Response) conform.Report {
 	headers := []string{"Content-Type", "X-Plex-Protocol", "Access-Control-Allow-Origin", "Access-Control-Allow-Headers", "Access-Control-Allow-Methods"}
 	r := conform.CompareHeaders(a, b, headers)
 	if !slices.ContainsFunc(r.Differences, func(d conform.Difference) bool { return d.Kind == conform.KindParse }) {
-		r.Differences = append(r.Differences, hubDiffs(a.Body, b.Body, r.Differences)...)
+		r.Differences = append(r.Differences, hubDiffs(a.Body, b.Body)...)
 	}
 	for i := range r.Differences {
 		r.Differences[i].Blocking = plexBlocking(r.Differences[i])
@@ -57,10 +58,18 @@ func plexBlocking(d conform.Difference) bool {
 	if d.Kind != conform.KindValue {
 		return true
 	}
+	if strings.HasSuffix(d.Path, "/#hubSet") || strings.HasSuffix(d.Path, "/#hubDuplicates") {
+		return true
+	}
 	if strings.HasSuffix(d.Path, "#order") {
 		return strings.Contains(d.Path, "/Hub")
 	}
 	return conform.LoadBearing(d.Path)
+}
+
+type hubList struct {
+	path   string
+	parent int
 }
 
 type hubOccurrence struct {
@@ -68,36 +77,58 @@ type hubOccurrence struct {
 	body []byte
 }
 
-func hubDiffs(ref, tgt []byte, shared []conform.Difference) []conform.Difference {
+func hubDiffs(ref, tgt []byte) []conform.Difference {
 	a, b := extractHubs(ref), extractHubs(tgt)
-	paths := make([]string, 0, len(a)+len(b))
-	for path := range a {
-		paths = append(paths, path)
+	lists := make([]hubList, 0, len(a)+len(b))
+	for list := range a {
+		lists = append(lists, list)
 	}
-	for path := range b {
-		if _, ok := a[path]; !ok {
-			paths = append(paths, path)
+	for list := range b {
+		if _, ok := a[list]; !ok {
+			lists = append(lists, list)
 		}
 	}
-	sort.Strings(paths)
+	slices.SortFunc(lists, func(a, b hubList) int {
+		return cmp.Or(strings.Compare(a.path, b.path), cmp.Compare(a.parent, b.parent))
+	})
 
-	// The shared report already covers differences visible across all hubs.
-	type fieldDifference struct{ path, kind string }
-	reported := make(map[fieldDifference]bool, len(shared))
-	for _, d := range shared {
-		reported[fieldDifference{d.Path, d.Kind}] = true
-	}
 	var out []conform.Difference
-	for _, path := range paths {
-		left, right := a[path], b[path]
+	for _, list := range lists {
+		path := list.path
+		left, right := a[list], b[list]
 		refIDs, tgtIDs := hubIDs(left), hubIDs(right)
-		if !slices.Equal(refIDs, tgtIDs) {
-			out = append(out, conform.Difference{
-				Path: path + "/#order", Kind: conform.KindValue,
-				Reference: strings.Join(refIDs, ","), Target: strings.Join(tgtIDs, ","),
-				Count: len(left), Reason: "hub identifier order and count",
-			})
+		leftCounts, rightCounts := hubCounts(refIDs), hubCounts(tgtIDs)
+
+		// Composition can vary by endpoint. Report it separately from
+		// duplicate IDs and the relative order of rows both sides emit.
+		var refCommon, tgtCommon, duplicates []string
+		for _, id := range refIDs {
+			if rightCounts[id] > 0 {
+				refCommon = append(refCommon, id)
+			}
 		}
+		for _, id := range tgtIDs {
+			if leftCounts[id] > 0 {
+				tgtCommon = append(tgtCommon, id)
+			}
+		}
+		if len(refCommon) != len(refIDs) || len(tgtCommon) != len(tgtIDs) {
+			out = append(out, hubListDiff(path+"/#hubSet", "hub identifiers differ", refIDs, tgtIDs))
+		}
+		for id, count := range rightCounts {
+			if count > 1 {
+				duplicates = append(duplicates, id)
+			}
+		}
+		if len(duplicates) > 0 {
+			sort.Strings(duplicates)
+			out = append(out, hubListDiff(path+"/#hubDuplicates", "duplicated hub identifiers: "+strings.Join(duplicates, ","), refIDs, tgtIDs))
+		}
+		refCommon, tgtCommon = uniqueHubIDs(refCommon), uniqueHubIDs(tgtCommon)
+		if !slices.Equal(refCommon, tgtCommon) {
+			out = append(out, hubListDiff(path+"/#order", "relative order of shared hubs", refCommon, tgtCommon))
+		}
+
 		targets := make(map[string][][]byte)
 		for _, hub := range right {
 			targets[hub.id] = append(targets[hub.id], hub.body)
@@ -119,15 +150,40 @@ func hubDiffs(ref, tgt []byte, shared []conform.Difference) []conform.Difference
 					continue
 				}
 				d.Path = path + "/" + field
-				if !conform.LoadBearing(d.Path) || reported[fieldDifference{d.Path, d.Kind}] {
+				if !conform.LoadBearing(d.Path) {
 					continue
 				}
+				d.Path = path + "/#hubFields/" + field
 				d.Reason = fmt.Sprintf("hub %q, occurrence %d", hub.id, index+1)
 				out = append(out, d)
 			}
 		}
 	}
 	return out
+}
+
+func hubListDiff(path, reason string, ref, tgt []string) conform.Difference {
+	return conform.Difference{
+		Path: path, Kind: conform.KindValue, Reference: strings.Join(ref, ","),
+		Target: strings.Join(tgt, ","), Count: len(ref), Reason: reason,
+	}
+}
+
+func hubCounts(ids []string) map[string]int {
+	counts := make(map[string]int, len(ids))
+	for _, id := range ids {
+		counts[id]++
+	}
+	return counts
+}
+
+func uniqueHubIDs(ids []string) []string {
+	seen := make(map[string]bool, len(ids))
+	return slices.DeleteFunc(ids, func(id string) bool {
+		duplicate := seen[id]
+		seen[id] = true
+		return duplicate
+	})
 }
 
 func hubIDs(hubs []hubOccurrence) []string {
@@ -138,21 +194,23 @@ func hubIDs(hubs []hubOccurrence) []string {
 	return ids
 }
 
-func extractHubs(body []byte) map[string][]hubOccurrence {
+func extractHubs(body []byte) map[hubList][]hubOccurrence {
 	t := bytes.TrimSpace(bytes.TrimPrefix(body, []byte("\xef\xbb\xbf")))
 	if len(t) == 0 {
 		return nil
 	}
-	hubs := make(map[string][]hubOccurrence)
+	hubs := make(map[hubList][]hubOccurrence)
+	parents := make(map[string]int)
 	switch t[0] {
 	case '{', '[':
 		if root, err := conform.DecodeJSON(t); err == nil {
-			walkJSONHubs(hubs, "$", root)
+			walkJSONHubs(hubs, parents, "$", root)
 		}
 	case '<':
 		type frame struct {
-			path, id string
-			start    int64
+			path, id   string
+			occurrence int
+			start      int64
 		}
 		var stack []frame
 		dec := xml.NewDecoder(bytes.NewReader(t))
@@ -168,6 +226,8 @@ func extractHubs(body []byte) map[string][]hubOccurrence {
 				if len(stack) > 0 {
 					f.path = stack[len(stack)-1].path + f.path
 				}
+				f.occurrence = parents[f.path]
+				parents[f.path]++
 				if x.Name.Local == "Hub" {
 					for _, attr := range x.Attr {
 						if attr.Name.Local == "hubIdentifier" && attr.Name.Space == "" {
@@ -181,7 +241,11 @@ func extractHubs(body []byte) map[string][]hubOccurrence {
 				f := stack[len(stack)-1]
 				stack = stack[:len(stack)-1]
 				if f.id != "" {
-					hubs[f.path] = append(hubs[f.path], hubOccurrence{f.id, t[f.start:dec.InputOffset()]})
+					list := hubList{path: f.path}
+					if len(stack) > 0 {
+						list.parent = stack[len(stack)-1].occurrence
+					}
+					hubs[list] = append(hubs[list], hubOccurrence{f.id, t[f.start:dec.InputOffset()]})
 				}
 			}
 		}
@@ -189,28 +253,31 @@ func extractHubs(body []byte) map[string][]hubOccurrence {
 	return hubs
 }
 
-func walkJSONHubs(hubs map[string][]hubOccurrence, path string, value any) {
+func walkJSONHubs(hubs map[hubList][]hubOccurrence, parents map[string]int, path string, value any) {
 	switch node := value.(type) {
 	case map[string]any:
+		parent := parents[path]
+		parents[path]++
 		for key, child := range node {
 			childPath := path + "/" + key
 			if key == "Hub" || key == "Hubs" {
+				list := hubList{path: childPath + "[]", parent: parent}
 				items, _ := child.([]any)
 				for _, item := range items {
 					fields, _ := item.(map[string]any)
 					if id, _ := fields["hubIdentifier"].(string); id != "" {
 						body, err := json.Marshal(fields)
 						if err == nil {
-							hubs[childPath+"[]"] = append(hubs[childPath+"[]"], hubOccurrence{id, body})
+							hubs[list] = append(hubs[list], hubOccurrence{id, body})
 						}
 					}
 				}
 			}
-			walkJSONHubs(hubs, childPath, child)
+			walkJSONHubs(hubs, parents, childPath, child)
 		}
 	case []any:
 		for _, item := range node {
-			walkJSONHubs(hubs, path+"[]", item)
+			walkJSONHubs(hubs, parents, path+"[]", item)
 		}
 	}
 }

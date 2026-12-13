@@ -44,6 +44,11 @@ type Envelope struct {
 	Payload     json.RawMessage `json:"payload"`
 }
 
+func (e Envelope) clone() Envelope {
+	e.Payload = bytes.Clone(e.Payload)
+	return e
+}
+
 // Correlation links related events across playback, Live TV, viewers, libraries
 // and plugins so flows can order runs and match wait_event nodes accurately.
 type Correlation struct {

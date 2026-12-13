@@ -1,7 +1,6 @@
 package events
 
 import (
-	"slices"
 	"sync"
 	"time"
 )
@@ -97,7 +96,14 @@ func (r *Recorder) Reset() {
 func (r *Recorder) Events() []Envelope {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.events)
+	if r.events == nil {
+		return nil
+	}
+	out := make([]Envelope, len(r.events))
+	for i, ev := range r.events {
+		out[i] = ev.clone()
+	}
+	return out
 }
 
 // OfType returns all recorded envelopes matching pattern (exact or prefix).
@@ -107,7 +113,7 @@ func (r *Recorder) OfType(pattern string) []Envelope {
 	var out []Envelope
 	for _, ev := range r.events {
 		if MatchPattern(pattern, ev.Type) {
-			out = append(out, ev)
+			out = append(out, ev.clone())
 		}
 	}
 	return out
@@ -129,9 +135,9 @@ func (r *Recorder) WaitForFunc(t TestTB, desc string, pred func(Envelope) bool, 
 	for {
 		r.mu.Lock()
 		for _, ev := range r.events {
-			if pred(ev) {
+			if pred(ev.clone()) {
 				r.mu.Unlock()
-				return ev
+				return ev.clone()
 			}
 		}
 		r.mu.Unlock()

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/plugins"
+	"github.com/braedonsaunders/ether/internal/retryafter"
 )
 
 const (
@@ -2104,25 +2104,11 @@ func classifyPluginError(err error, pr plugins.Response) error {
 }
 
 func parseRetryAfter(headers map[string]string, now time.Time) time.Duration {
-	if len(headers) == 0 {
-		return 0
-	}
-	var raw string
 	for k, v := range headers {
 		if strings.EqualFold(k, "Retry-After") {
-			raw = strings.TrimSpace(v)
-			break
-		}
-	}
-	if raw == "" {
-		return 0
-	}
-	if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
-		return time.Duration(secs) * time.Second
-	}
-	if t, err := http.ParseTime(raw); err == nil {
-		if d := t.Sub(now); d > 0 {
-			return d
+			// A zero hint leaves the feed's normal error backoff in place.
+			delay, _ := retryafter.Parse(v, now, maxRetryAfter)
+			return delay
 		}
 	}
 	return 0

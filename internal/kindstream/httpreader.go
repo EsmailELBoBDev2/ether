@@ -68,126 +68,6 @@ func (e *noRangeSupportError) closeBody() {
 	}
 }
 
-// HostBackoff tracks per-host exponential backoff and Retry-After windows on
-// 429 and 503 responses.
-type HostBackoff struct {
-	mu    sync.Mutex
-	hosts map[string]hostBackoffEntry
-}
-
-type hostBackoffEntry struct {
-	failures int
-	until    time.Time
-}
-
-// NewHostBackoff creates a per-host backoff tracker.
-func NewHostBackoff() *HostBackoff {
-	return &HostBackoff{hosts: make(map[string]hostBackoffEntry)}
-}
-
-var defaultBackoff = NewHostBackoff()
-
-// IsBackingOff reports whether rawURL's host currently has an active rate-limit
-// or service-unavailable backoff window.
-func (b *HostBackoff) IsBackingOff(rawURL string) bool {
-	if b == nil {
-		return false
-	}
-	host := extractHost(rawURL)
-	if host == "" {
-		return false
-	}
-	b.mu.Lock()
-	entry, ok := b.hosts[host]
-	b.mu.Unlock()
-	return ok && time.Until(entry.until) > 0
-}
-
-func (b *HostBackoff) wait(ctx context.Context, rawURL string) error {
-	if b == nil {
-		return nil
-	}
-	host := extractHost(rawURL)
-	if host == "" {
-		return nil
-	}
-	b.mu.Lock()
-	entry, ok := b.hosts[host]
-	b.mu.Unlock()
-	if !ok {
-		return nil
-	}
-	waitDur := time.Until(entry.until)
-	if waitDur <= 0 {
-		return nil
-	}
-	t := time.NewTimer(waitDur)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
-}
-
-func (b *HostBackoff) onSuccess(rawURL string) {
-	if b == nil {
-		return
-	}
-	host := extractHost(rawURL)
-	if host == "" {
-		return
-	}
-	b.mu.Lock()
-	delete(b.hosts, host)
-	b.mu.Unlock()
-}
-
-func (b *HostBackoff) onRateLimit(rawURL string, retryAfterHeader string) {
-	if b == nil {
-		return
-	}
-	host := extractHost(rawURL)
-	if host == "" {
-		return
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	e := b.hosts[host]
-	e.failures++
-	delay := time.Duration(100<<min(e.failures-1, 5)) * time.Millisecond // 100ms .. 3.2s
-	if ra := parseRetryAfter(retryAfterHeader); ra > 0 {
-		delay = min(ra, 10*time.Second)
-	}
-	e.until = time.Now().Add(delay)
-	b.hosts[host] = e
-}
-
-func parseRetryAfter(v string) time.Duration {
-	v = strings.TrimSpace(v)
-	if v == "" {
-		return 0
-	}
-	if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
-		return time.Duration(secs) * time.Second
-	}
-	if t, err := http.ParseTime(v); err == nil {
-		if d := time.Until(t); d > 0 {
-			return d
-		}
-	}
-	return 0
-}
-
-func extractHost(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return ""
-	}
-	return strings.ToLower(u.Hostname())
-}
-
 type httpReaderConfig struct {
 	Connections           int
 	Template              *URLTemplate
@@ -237,7 +117,7 @@ func newHTTPReaderAt(ctx context.Context, cfg httpReaderConfig) (*HTTPReaderAt, 
 		client = defaultStreamingHTTPClient()
 	}
 	backoff := cfg.Backoff
-	if backoff == nil {
+	if backoff == nil || backoff.tracker == nil {
 		backoff = defaultBackoff
 	}
 	r := &HTTPReaderAt{
@@ -392,9 +272,6 @@ func (r *HTTPReaderAt) doRangeRequest(ctx context.Context, start, end int64) (*h
 
 	var lastErr error
 	for attempt := 0; attempt <= maxRangeRetries; attempt++ {
-		if err := r.backoff.wait(ctx, requestURL); err != nil {
-			return nil, targetURL, err
-		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 		if err != nil {
 			return nil, targetURL, err
@@ -426,6 +303,11 @@ func (r *HTTPReaderAt) doRangeRequest(ctx context.Context, start, end int64) (*h
 		if err := authorizeRequest(req, r.authorizeURL); err != nil {
 			return nil, targetURL, err
 		}
+		host := strings.ToLower(req.URL.Hostname())
+		stamp, err := r.backoff.tracker.Wait(req.Context(), host)
+		if err != nil {
+			return nil, targetURL, err
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			if errors.Is(err, ErrHostNotAllowed) || errors.Is(err, ErrInvalidTemplate) || errors.Is(err, safefetch.ErrBlocked) {
@@ -437,11 +319,12 @@ func (r *HTTPReaderAt) doRangeRequest(ctx context.Context, start, end int64) (*h
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
 			ra := resp.Header.Get("Retry-After")
 			_ = resp.Body.Close()
-			r.backoff.onRateLimit(requestURL, ra)
+			now := time.Now()
+			r.backoff.tracker.Pause(host, now, rangeRetryDelay(ra, now))
 			lastErr = fmt.Errorf("kindstream: upstream HTTP %d", resp.StatusCode)
 			continue
 		}
-		r.backoff.onSuccess(requestURL)
+		r.backoff.tracker.Success(host, stamp)
 		return resp, targetURL, nil
 	}
 	return nil, targetURL, lastErr

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/retryafter"
 )
 
 // IsImmutableURL reports whether rawURL addresses an immutable TMDB image path.
@@ -134,25 +136,10 @@ func parseCacheHeaders(h http.Header, status int, prevETag, prevLastMod, prevCC 
 	return etag, lastMod, cc, expires, noStore
 }
 
-func parseRetryAfter(h http.Header, now time.Time, ceiling time.Duration) (time.Time, bool) {
-	v := strings.TrimSpace(h.Get("Retry-After"))
-	if v == "" {
-		return time.Time{}, false
-	}
-	if secs, err := strconv.ParseInt(v, 10, 64); err == nil {
-		if secs <= 0 {
-			return time.Time{}, false
-		}
-		maxSecs := int64(ceiling / time.Second)
-		return now.Add(time.Duration(min(secs, maxSecs)) * time.Second), true
-	}
-	if t, err := http.ParseTime(v); err == nil && t.After(now) {
-		if t.Sub(now) > ceiling {
-			t = now.Add(ceiling)
-		}
-		return t, true
-	}
-	return time.Time{}, false
+func parseRetryAfter(h http.Header, now time.Time, ceiling time.Duration) time.Duration {
+	// A zero hint uses the caller's fallback, just like an absent hint.
+	delay, _ := retryafter.Parse(h.Get("Retry-After"), now, ceiling)
+	return delay
 }
 
 // Originals have a stable key across client widths. Stale provider art
@@ -386,8 +373,8 @@ func (im *Images) fetchProviderOriginal(ctx context.Context, raw string, old *pr
 	}
 	defer resp.Body.Close()
 	now := im.now()
-	if until, ok := parseRetryAfter(resp.Header, now, hostMaxBackoff); ok || resp.StatusCode == http.StatusTooManyRequests {
-		im.recordHostBackoff(backoffKey, until, ok, now)
+	if delay := parseRetryAfter(resp.Header, now, hostMaxBackoff); delay > 0 || resp.StatusCode == http.StatusTooManyRequests {
+		im.hostBackoff.Pause(backoffKey, now, delay)
 	}
 	img := &providerImage{}
 	if resp.StatusCode == http.StatusNotModified && old != nil {

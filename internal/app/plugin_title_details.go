@@ -32,6 +32,9 @@ func (s surfaceTitleDetails) TitleDetails(ctx context.Context, viewer *core.View
 		return nil
 	}
 	query := map[string]string{"type": string(title.Type), "cacheOnly": "true", "title": title.Title}
+	if title.Year > 0 {
+		query["year"] = strconv.Itoa(title.Year)
+	}
 	if title.IDs.IMDB != "" {
 		query["imdbId"] = title.IDs.IMDB
 	}

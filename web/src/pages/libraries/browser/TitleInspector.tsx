@@ -600,6 +600,7 @@ function Overview({
           imdbId={title.imdbId}
           titleKey={title.key}
           title={title.title}
+          year={title.year}
           type={title.type}
         />
         <PluginActionMenu slot="actionMenu.title" recordId={title.key} onRefresh={onReload} />

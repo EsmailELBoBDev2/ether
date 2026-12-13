@@ -28,6 +28,7 @@ export function PanelSlots({
   imdbId,
   titleKey,
   title,
+  year,
   type,
 }: {
   slot: "title.panel" | "dashboard.panel";
@@ -37,6 +38,7 @@ export function PanelSlots({
   imdbId?: string;
   titleKey?: string;
   title?: string;
+  year?: number;
   type?: string;
 }) {
   const slots = useSlots(slot);
@@ -48,7 +50,7 @@ export function PanelSlots({
           <PluginView
             plugin={d.owner}
             page={d.meta!.key}
-            params={{ recordType, recordId, tmdbId, imdbId, titleKey, title, type }}
+            params={{ recordType, recordId, tmdbId, imdbId, titleKey, title, year, type }}
           />
         );
         const heading = (

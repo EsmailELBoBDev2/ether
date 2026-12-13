@@ -24,6 +24,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/updater"
 )
 
+const rollbackPredecessor = ".ether-predecessor"
+
 type File struct {
 	Path   string `json:"path"`
 	Bytes  int64  `json:"bytes"`
@@ -390,7 +392,7 @@ func inventoryMap(files []File) (map[string]File, int64, error) {
 	var total int64
 	for _, f := range files {
 		d, e := hex.DecodeString(f.SHA256)
-		if !safePath(f.Path) || (f.Path == ".ether-release.json" || f.Path == ".ether-inventory.json") || f.Bytes < 0 || f.Bytes > maxExtracted || e != nil || len(d) != 32 {
+		if !safePath(f.Path) || (f.Path == ".ether-release.json" || f.Path == ".ether-inventory.json" || f.Path == rollbackPredecessor) || f.Bytes < 0 || f.Bytes > maxExtracted || e != nil || len(d) != 32 {
 			return nil, 0, errors.New("invalid inventory entry")
 		}
 		if _, ok := out[f.Path]; ok {
@@ -512,10 +514,35 @@ func (m *Manager) rollbacks() []string {
 	}
 	return paths
 }
+
+// The marker moves with the candidate, so a failed activation leaves the
+// previous live build and its rollback selection together.
 func (m *Manager) swap(stage string) error {
+	return m.activate(context.Background(), stage, "")
+}
+
+func (m *Manager) activate(ctx context.Context, stage, consumed string) error {
 	backup := filepath.Join(m.dir, fmt.Sprintf(".vela-rollback-%020d", time.Now().UnixNano()))
-	hadLive := false
-	if _, e := os.Lstat(m.live()); e == nil {
+	_, liveErr := os.Lstat(m.live())
+	hadLive := liveErr == nil
+	if !hadLive && !os.IsNotExist(liveErr) {
+		return errors.New("cannot inspect installed Vela")
+	}
+
+	marker := filepath.Join(stage, rollbackPredecessor)
+	if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
+		return errors.New("cannot replace Vela rollback record")
+	}
+	if hadLive {
+		if err := os.WriteFile(marker, []byte(filepath.Base(backup)), 0600); err != nil {
+			return errors.New("cannot record previous Vela build")
+		}
+	}
+	if ctx.Err() != nil {
+		return errors.New("Vela change cancelled")
+	}
+	if hadLive {
+		var e error
 		if e = os.Rename(m.live(), backup); e != nil {
 			return errors.New("cannot retain previous Vela build")
 		}
@@ -528,9 +555,6 @@ func (m *Manager) swap(stage string) error {
 			}
 			return errors.New("cannot date previous Vela build")
 		}
-		hadLive = true
-	} else if !os.IsNotExist(e) {
-		return errors.New("cannot inspect installed Vela")
 	}
 	if e := os.Rename(stage, m.live()); e != nil {
 		if hadLive {
@@ -539,6 +563,9 @@ func (m *Manager) swap(stage string) error {
 			}
 		}
 		return errors.New("cannot activate Vela build")
+	}
+	if consumed != "" {
+		_ = os.RemoveAll(consumed)
 	}
 	// Always retain the rollback just created, even if an older directory
 	// has a future mtime or the filesystem rounds timestamps to a tie.
@@ -573,19 +600,68 @@ func (m *Manager) Rollback(ctx context.Context) (err error) {
 	if ctx.Err() != nil {
 		return errors.New("Vela rollback cancelled")
 	}
-	if err = preserve(ctx, m.live(), paths[0]); err != nil {
-		return
+	source := paths[0]
+	if marker, readErr := os.ReadFile(filepath.Join(m.live(), rollbackPredecessor)); readErr == nil {
+		for _, candidate := range paths {
+			if filepath.Base(candidate) == string(marker) {
+				source = candidate
+				break
+			}
+		}
 	}
-	if ctx.Err() != nil {
-		return errors.New("Vela rollback cancelled")
+	stage, err := os.MkdirTemp(m.dir, ".vela-staging-rollback-*")
+	if err != nil {
+		return errors.New("cannot prepare Vela rollback")
 	}
-	if err = m.swap(paths[0]); err == nil {
+	defer os.RemoveAll(stage)
+	if err = copyRollback(ctx, source, stage); err != nil {
+		return err
+	}
+	if err = preserve(ctx, m.live(), stage); err != nil {
+		return err
+	}
+	if err = m.activate(ctx, stage, source); err == nil {
 		m.mu.Lock()
 		m.release = nil
 		m.state.AvailableVersion = ""
 		m.mu.Unlock()
 	}
 	return
+}
+
+// Copy the saved build into private staging before merging outgoing files.
+func copyRollback(ctx context.Context, source, stage string) error {
+	return filepath.WalkDir(source, func(src string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return errors.New("cannot read previous Vela build")
+		}
+		if ctx.Err() != nil {
+			return errors.New("Vela rollback cancelled")
+		}
+		rel, err := filepath.Rel(source, src)
+		if err != nil {
+			return errors.New("cannot read previous Vela build")
+		}
+		dest := filepath.Join(stage, rel)
+		switch {
+		case rel == ".":
+			return nil
+		case entry.IsDir():
+			return os.Mkdir(dest, 0755)
+		case entry.Type()&os.ModeSymlink != 0:
+			target, err := os.Readlink(src)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(target, dest)
+		default:
+			info, err := entry.Info()
+			if err != nil || !info.Mode().IsRegular() {
+				return errors.New("cannot copy previous Vela file")
+			}
+			return copyVelaFile(src, dest, info.Mode().Perm())
+		}
+	})
 }
 
 // Preserve only owner-staged additive families, without replacing release files.
@@ -834,12 +910,16 @@ func copyAdditive(ctx context.Context, src, dest string) error {
 	if e = os.MkdirAll(filepath.Dir(dest), 0755); e != nil {
 		return e
 	}
+	return copyVelaFile(src, dest, 0644)
+}
+
+func copyVelaFile(src, dest string, mode fs.FileMode) error {
 	in, e := os.Open(src)
 	if e != nil {
 		return e
 	}
 	defer in.Close()
-	out, e := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	out, e := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if os.IsExist(e) {
 		return nil
 	}

@@ -23,7 +23,7 @@ CREATE TABLE resolver_bad_release_cleanup (
 CREATE INDEX resolver_bad_release_cleanup_due ON resolver_bad_release_cleanup(node_id,due_at,release_id);
 CREATE INDEX resolver_bad_release_cleanup_release ON resolver_bad_release_cleanup(release_id);
 `)
-	store.Register("resolver", 19, `ALTER TABLE resolver_bad_release_cleanup ADD COLUMN switch_attempted BOOLEAN NOT NULL DEFAULT FALSE;`)
+	store.Register("resolver", 20, `ALTER TABLE resolver_bad_release_cleanup ADD COLUMN switch_attempted BOOLEAN NOT NULL DEFAULT FALSE;`)
 }
 
 func (s *Service) persistBlockWithCleanup(ctx context.Context, entry BlockEntry, nodes []string) error {

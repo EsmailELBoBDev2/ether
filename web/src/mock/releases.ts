@@ -457,6 +457,21 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
     return { score };
   }
 
+  function releaseHealth(id: string): HealthResult | undefined {
+    const check = checks.get(id);
+    if (check) return check;
+    const blocked = blocks.get(id);
+    if (blocked) {
+      return {
+        releaseId: id,
+        checkedAt: "",
+        healthy: false,
+        source: "blocked",
+        reason: blocked.reason,
+      };
+    }
+  }
+
   function search(key: string, profile: string): Reply {
     const p = playable(key);
     if (!p) return fail(404, "not_found", "no such title");
@@ -474,8 +489,8 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
       const j = judge(rel, name === "download" ? "1080p" : name);
       const pinned = rel.id === pinUsable;
       const titleBlocked = scoped?.has(rel.id);
-      const rejected = Boolean(titleBlocked) || (!pinned && Boolean(j.reason));
-      const check = checks.get(rel.id);
+      const rejected =
+        Boolean(titleBlocked) || (!pinned && Boolean(j.reason || blocks.has(rel.id)));
       return {
         release: { ...rel, score: j.score },
         score: j.score,
@@ -487,9 +502,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
         blocked: blocks.has(rel.id),
         titleBlocked,
         blockReason: blocks.get(rel.id)?.reason,
-        health: blocks.has(rel.id)
-          ? { releaseId: rel.id, checkedAt: "", healthy: false, source: "blocked" as const }
-          : (check ?? null),
+        health: releaseHealth(rel.id) ?? null,
       };
     });
     const accepted = rows
@@ -583,6 +596,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
           reason: rejected ? "marked bad" : undefined,
           pinned,
           blocked: blocks.has(rel.id),
+          health: releaseHealth(rel.id) ?? null,
         });
       }
       rows.sort(
@@ -765,7 +779,16 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
         });
       }
       if (i === 1) block(rels[1]!.id, "health: missing articles", false);
-      if (i === 2) block(rels[2]!.id, "Wrong audio language", true);
+      if (i === 2) {
+        const releaseId = rels[2]!.id;
+        checks.set(releaseId, {
+          releaseId,
+          checkedAt: new Date(Date.now() - 3600000).toISOString(),
+          healthy: true,
+          source: "check",
+        });
+        block(releaseId, "Wrong audio language", true);
+      }
       const winner = i === 0 ? rels[2]! : rels[1]!;
       const qualityFallback = i === 4;
       const reused = i === 2;
@@ -1061,7 +1084,8 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
               (!q.get("key") || e.titleKey === q.get("key")) &&
               (!needle || `${e.name ?? ""} ${e.titleName ?? ""}`.toLowerCase().includes(needle)),
           )
-          .sort((a, b2) => b2.updatedAt.localeCompare(a.updatedAt));
+          .sort((a, b2) => b2.updatedAt.localeCompare(a.updatedAt))
+          .map((entry) => ({ ...entry, health: releaseHealth(entry.releaseId) }));
         return ok({ items, total: items.length });
       }
       case "POST /bad-release":

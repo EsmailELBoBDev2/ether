@@ -31,7 +31,7 @@ import { ErrorPanel } from "../../../components/feedback";
 import { t, tn } from "../../../i18n";
 import { errorMessage } from "../../../lib/api";
 import type { TitleDetail } from "../../../lib/contract";
-import { formatBytes, relativeTime } from "../../../lib/format";
+import { formatBytes } from "../../../lib/format";
 import { useAsync } from "../../../lib/hooks";
 import {
   MEDIA_MOVIE,
@@ -47,9 +47,9 @@ import {
   type ConsoleRelease,
   releaseReasonLabel,
   type ConsoleSearch,
-  type HealthResult,
 } from "../../../lib/releases";
 import { localToday } from "../../calendar/model";
+import { ReleaseHealthBadge } from "../../releases/ReleaseHealthBadge";
 import { PinStatusBadge } from "../../releases/Pinned";
 import { PinModeField, pinModeLabel } from "../../releases/pinMode";
 import { RecordDrawer } from "../../sources/form";
@@ -852,37 +852,8 @@ function ReleaseCard({
           </span>
         ))}
       </p>
-      <HealthBadge health={r.health} />
+      <ReleaseHealthBadge health={r.health} />
     </article>
-  );
-}
-
-function HealthBadge({ health }: { health?: HealthResult | null }) {
-  if (!health) return <span className="text-xs text-fg-subtle">{t("Not checked")}</span>;
-  if (health.source === "blocked")
-    return (
-      <span>
-        <Badge variant="destructive">{t("Blocked")}</Badge>
-      </span>
-    );
-  return (
-    <span>
-      {health.healthy ? (
-        <Badge variant="success">{t("Healthy")}</Badge>
-      ) : health.blocked ? (
-        <Badge variant="destructive">{t("Failed")}</Badge>
-      ) : (
-        <Badge variant="warning">{t("Check failed")}</Badge>
-      )}
-      <span className="mt-1 block text-[11px] text-fg-subtle">
-        {health.source === "verified"
-          ? t("Verified {when}", { when: relativeTime(health.checkedAt) })
-          : t("Checked {when}", { when: relativeTime(health.checkedAt) })}
-      </span>
-      {health.reason && !health.healthy ? (
-        <span className="block text-[11px] text-fg-muted">{health.reason}</span>
-      ) : null}
-    </span>
   );
 }
 

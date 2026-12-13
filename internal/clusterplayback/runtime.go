@@ -71,6 +71,11 @@ type Options struct {
 	ClockBoundKnown bool
 }
 type Runtime struct {
+	coordinatorAttachScan   maintenanceCursor
+	coordinationScan        maintenanceCursor
+	displacedRetirementScan maintenanceCursor
+	ordinaryRetirementScan  maintenanceCursor
+
 	mediaSessions        map[string]*mediaReplica
 	neutralControl       func(context.Context, frontend.SessionAccess, string, string, frontend.Timeline, frontend.StreamRequest) (string, error)
 	mediaBrowserDelivery http.Handler

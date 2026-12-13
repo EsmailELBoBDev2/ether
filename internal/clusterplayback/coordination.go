@@ -86,44 +86,24 @@ func (r *Runtime) MaintainCoordination(ctx context.Context) error {
 	if !r.clockReady() || !r.o.Roles.Has(config.RoleServer) || r.o.Eligible(ctx, r.o.Self, config.RoleServer) != nil {
 		return nil
 	}
-	rows, err := r.o.DB.QueryContext(ctx, `SELECT c.session FROM clusterplayback_coordinators c JOIN placement_sessions p ON p.session=c.session AND p.generation=c.generation WHERE p.retired=0 OR EXISTS (SELECT 1 FROM placement_displaced d WHERE d.session=c.session) ORDER BY c.session LIMIT 4096`)
-	if err != nil {
-		return err
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if !r.clockReady() {
-			return ErrDenied
-		}
-		c, e := r.CurrentCoordinator(ctx, id)
-		if e != nil {
-			continue
-		}
-		now := time.Now()
-		if c.Identity == r.o.Self && c.Deadline.After(now.Add(r.o.ClockSkew)) {
-			// Once a lease has expired even its former owner must win a new epoch.
-			_, e = r.o.DB.ExecContext(ctx, `UPDATE clusterplayback_coordinators SET deadline=? WHERE session=? AND node=? AND boot=? AND epoch=? AND deadline>?`, now.Add(coordinationLease+2*r.o.ClockSkew).UnixMilli(), id, r.o.Self.NodeID, r.o.Self.Boot, c.Epoch, now.Add(r.o.ClockSkew).UnixMilli())
-		} else if c.Deadline.Before(now.Add(-r.o.ClockSkew)) {
-			_, e = r.o.DB.ExecContext(ctx, `UPDATE clusterplayback_coordinators SET node=?,boot=?,epoch=epoch+1,deadline=? WHERE session=? AND epoch=? AND deadline<?`, r.o.Self.NodeID, r.o.Self.Boot, now.Add(coordinationLease+2*r.o.ClockSkew).UnixMilli(), id, c.Epoch, now.Add(-r.o.ClockSkew).UnixMilli())
-		}
-		if e != nil {
+	return r.coordinationScan.sessions(ctx, r.o.DB, 4096,
+		`SELECT c.session FROM clusterplayback_coordinators c JOIN placement_sessions p ON p.session=c.session AND p.generation=c.generation WHERE c.session>? AND (p.retired=0 OR EXISTS (SELECT 1 FROM placement_displaced d WHERE d.session=c.session)) ORDER BY c.session LIMIT ?`, func(id string) error {
+			if !r.clockReady() {
+				return ErrDenied
+			}
+			c, e := r.CurrentCoordinator(ctx, id)
+			if e != nil {
+				return nil
+			}
+			now := time.Now()
+			if c.Identity == r.o.Self && c.Deadline.After(now.Add(r.o.ClockSkew)) {
+				// Once a lease has expired even its former owner must win a new epoch.
+				_, e = r.o.DB.ExecContext(ctx, `UPDATE clusterplayback_coordinators SET deadline=? WHERE session=? AND node=? AND boot=? AND epoch=? AND deadline>?`, now.Add(coordinationLease+2*r.o.ClockSkew).UnixMilli(), id, r.o.Self.NodeID, r.o.Self.Boot, c.Epoch, now.Add(r.o.ClockSkew).UnixMilli())
+			} else if c.Deadline.Before(now.Add(-r.o.ClockSkew)) {
+				_, e = r.o.DB.ExecContext(ctx, `UPDATE clusterplayback_coordinators SET node=?,boot=?,epoch=epoch+1,deadline=? WHERE session=? AND epoch=? AND deadline<?`, r.o.Self.NodeID, r.o.Self.Boot, now.Add(coordinationLease+2*r.o.ClockSkew).UnixMilli(), id, c.Epoch, now.Add(-r.o.ClockSkew).UnixMilli())
+			}
 			return e
-		}
-	}
-	return nil
+		})
 }
 
 func (r *Runtime) maintainCoordinators(ctx context.Context) error {
@@ -133,40 +113,21 @@ func (r *Runtime) maintainCoordinators(ctx context.Context) error {
 	if err := r.MaintainCoordination(ctx); err != nil {
 		return err
 	}
-	rows, err := r.o.DB.QueryContext(ctx, `SELECT session FROM clusterplayback_coordinators WHERE node=? AND boot=? ORDER BY session LIMIT 4096`, r.o.Self.NodeID, r.o.Self.Boot)
-	if err != nil {
-		return err
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		c, e := r.CurrentCoordinator(ctx, id)
-		if e != nil || c.Identity != r.o.Self || !r.ownsCoordination(ctx, id) {
-			continue
-		}
-		r.mu.Lock()
-		x := r.executions[id]
-		needs := x == nil || x.epoch != c.Epoch
-		r.mu.Unlock()
-		if needs {
-			if e = r.attachExecution(ctx, id); e != nil {
-				continue
+	return r.coordinatorAttachScan.sessions(ctx, r.o.DB, 4096,
+		`SELECT session FROM clusterplayback_coordinators WHERE session>? AND node=? AND boot=? ORDER BY session LIMIT ?`, func(id string) error {
+			c, e := r.CurrentCoordinator(ctx, id)
+			if e != nil || c.Identity != r.o.Self || !r.ownsCoordination(ctx, id) {
+				return nil
 			}
-		}
-	}
-	return nil
+			r.mu.Lock()
+			x := r.executions[id]
+			needs := x == nil || x.epoch != c.Epoch
+			r.mu.Unlock()
+			if needs {
+				_ = r.attachExecution(ctx, id)
+			}
+			return nil
+		}, r.o.Self.NodeID, r.o.Self.Boot)
 }
 
 const coordinatorEpochHeader = "X-Ether-Coordinator-Epoch"

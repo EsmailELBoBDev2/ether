@@ -72,81 +72,66 @@ func (r *Runtime) reconcileOrdinaryBootRetirements(ctx context.Context) error {
 	if !r.o.Roles.Has(config.RoleServer) || r.o.MemberRole(ctx, r.o.Self, config.RoleServer) != nil {
 		return nil
 	}
-	rows, err := r.o.DB.QueryContext(ctx, `SELECT session FROM placement_sessions WHERE retired=0 ORDER BY session LIMIT ?`, r.o.HistoryCapacity)
+	return r.ordinaryRetirementScan.sessions(ctx, r.o.DB, r.o.HistoryCapacity,
+		`SELECT session FROM placement_sessions WHERE session>? AND retired=0 ORDER BY session LIMIT ?`,
+		func(id string) error { return r.reconcileOrdinaryBootRetirement(ctx, id) })
+}
+
+func (r *Runtime) reconcileOrdinaryBootRetirement(ctx context.Context, id string) error {
+	// Tick and sourceFailover share the coordinator's control mutex. Only
+	// that live epoch reconciles sources, preventing a route move between
+	// source proof and the placement retirement transaction.
+	if !r.ownsCoordination(ctx, id) {
+		return nil
+	}
+	route, err := r.route(ctx, id)
+	if err != nil || r.retiredWorkerBoot(ctx, route.Fence) != nil {
+		return nil
+	}
+	record, err := r.o.Placement.Lookup(ctx, id)
+	if err != nil || record.Retired || record.Fence != route.Fence {
+		return nil
+	}
+	// Tick holds control across this decision and encoder supersession. A
+	// dead boot proves the OLD process exited, not that the viewer stopped.
+	// Never seal a recoverable current gate here: Supersede must seal it in
+	// the same ledger transaction that publishes generation+1. Its displaced
+	// claim can then retire independently on the next reconciliation.
+	active, err := r.preserveDeadBootRecovery(ctx, route)
 	if err != nil {
 		return err
 	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
-			break
-		}
-		ids = append(ids, id)
+	if active {
+		return nil
 	}
-	if err == nil {
-		err = rows.Err()
-	}
-	rows.Close()
-	if err != nil {
+	if err = r.sealDeadBoot(ctx, route); err != nil {
 		return err
 	}
-	for _, id := range ids {
-		// Tick and sourceFailover share the coordinator's control mutex. Only
-		// that live epoch reconciles sources, preventing a route move between
-		// source proof and the placement retirement transaction.
-		if !r.ownsCoordination(ctx, id) {
-			continue
-		}
-		route, err := r.route(ctx, id)
-		if err != nil || r.retiredWorkerBoot(ctx, route.Fence) != nil {
-			continue
-		}
-		record, err := r.o.Placement.Lookup(ctx, id)
-		if err != nil || record.Retired || record.Fence != route.Fence {
-			continue
-		}
-		// Tick holds control across this decision and encoder supersession. A
-		// dead boot proves the OLD process exited, not that the viewer stopped.
-		// Never seal a recoverable current gate here: Supersede must seal it in
-		// the same ledger transaction that publishes generation+1. Its displaced
-		// claim can then retire independently on the next reconciliation.
-		active, err := r.preserveDeadBootRecovery(ctx, route)
-		if err != nil {
-			return err
-		}
-		if active {
-			continue
-		}
-		if err = r.sealDeadBoot(ctx, route); err != nil {
-			return err
-		}
-		if r.sourcesAfterWorkerBoot(ctx, route, "retire") != nil {
-			continue
-		}
-		// The placement verifier independently repeats these exact boot/source
-		// checks; Retire then compares the full fence under the ledger lock.
-		if err = r.o.Placement.Retire(ctx, route.Fence, "clusterplayback/authenticated-dead-boots"); err != nil {
-			return err
-		}
-		var closeAdapter func()
-		r.mu.Lock()
-		local := r.executions[id]
-		if local != nil && local.route.Fence == route.Fence && !local.retired {
-			local.stopping, local.retired = true, true
-			if local.done != nil {
-				close(local.done)
-			}
-			if local.adapter != nil {
-				closeAdapter = local.adapter.Close
-			}
-		}
-		r.mu.Unlock()
-		if closeAdapter != nil {
-			closeAdapter()
-		}
-		slog.Info("retired playback capacity after authenticated boot replacement", "session", id, "generation", route.Fence.Generation, "worker", route.Fence.Target.NodeID, "worker_boot", route.Fence.Target.Boot, "source", route.Source.NodeID, "source_boot", route.Source.Boot)
+	if r.sourcesAfterWorkerBoot(ctx, route, "retire") != nil {
+		return nil
 	}
+	// The placement verifier independently repeats these exact boot/source
+	// checks; Retire then compares the full fence under the ledger lock.
+	if err = r.o.Placement.Retire(ctx, route.Fence, "clusterplayback/authenticated-dead-boots"); err != nil {
+		return err
+	}
+	var closeAdapter func()
+	r.mu.Lock()
+	local := r.executions[id]
+	if local != nil && local.route.Fence == route.Fence && !local.retired {
+		local.stopping, local.retired = true, true
+		if local.done != nil {
+			close(local.done)
+		}
+		if local.adapter != nil {
+			closeAdapter = local.adapter.Close
+		}
+	}
+	r.mu.Unlock()
+	if closeAdapter != nil {
+		closeAdapter()
+	}
+	slog.Info("retired playback capacity after authenticated boot replacement", "session", id, "generation", route.Fence.Generation, "worker", route.Fence.Target.NodeID, "worker_boot", route.Fence.Target.Boot, "source", route.Source.NodeID, "source_boot", route.Source.Boot)
 	return nil
 }
 

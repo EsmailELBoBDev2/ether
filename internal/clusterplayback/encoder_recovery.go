@@ -545,40 +545,29 @@ func (r *Runtime) retiredWorkerBoot(ctx context.Context, f placement.Fence) erro
 	return r.o.MemberRole(ctx, nodewire.Identity{Cluster: r.o.Self.Cluster, NodeID: f.Target.NodeID, Boot: boot}, config.RoleTranscode)
 }
 func (r *Runtime) reconcileBootRetirements(ctx context.Context) error {
-	rows, err := r.o.DB.QueryContext(ctx, `SELECT record FROM placement_displaced ORDER BY session,generation LIMIT ?`, r.o.HistoryCapacity)
-	if err != nil {
-		return err
-	}
-	var records []placement.Record
-	for rows.Next() {
-		var raw string
-		var record placement.Record
-		if err = rows.Scan(&raw); err != nil {
-			break
-		}
-		if len(raw) > 16384 || json.Unmarshal([]byte(raw), &record) != nil {
-			err = ErrDenied
-			break
-		}
-		records = append(records, record)
-	}
-	if err == nil {
-		err = rows.Err()
-	}
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, record := range records {
-		if r.retiredWorkerBoot(ctx, record.Fence) == nil {
-			if err = r.o.Placement.RetireDisplaced(ctx, record.Fence, "clusterplayback/authenticated-new-boot"); err != nil {
-				return err
+	displacedErr := r.reconcileDisplacedBootRetirements(ctx)
+	return errors.Join(displacedErr, r.reconcileOrdinaryBootRetirements(ctx))
+}
+
+func (r *Runtime) reconcileDisplacedBootRetirements(ctx context.Context) error {
+	return maintenancePage(ctx, &r.displacedRetirementScan, r.o.HistoryCapacity,
+		func(after maintenanceKey, limit int) (*sql.Rows, error) {
+			return r.o.DB.QueryContext(ctx, `SELECT session,generation,record FROM placement_displaced WHERE (session,generation)>(?,?) ORDER BY session,generation LIMIT ?`, after.session, after.generation, limit)
+		}, func(rows *sql.Rows) (maintenanceEntry[string], error) {
+			var entry maintenanceEntry[string]
+			err := rows.Scan(&entry.key.session, &entry.key.generation, &entry.value)
+			return entry, err
+		}, func(raw string) error {
+			var record placement.Record
+			if len(raw) > 16384 || json.Unmarshal([]byte(raw), &record) != nil {
+				return ErrDenied
 			}
-		} else {
+			if r.retiredWorkerBoot(ctx, record.Fence) == nil {
+				return r.o.Placement.RetireDisplaced(ctx, record.Fence, "clusterplayback/authenticated-new-boot")
+			}
 			// Durable displaced fences survive loss of a coordinator's local
 			// session pointers and retirement of the current generation.
 			_ = r.attachDisplacedRetirement(ctx, record)
-		}
-	}
-	return r.reconcileOrdinaryBootRetirements(ctx)
+			return nil
+		})
 }

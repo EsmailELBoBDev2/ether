@@ -2,7 +2,6 @@ package transcode
 
 import (
 	"fmt"
-	"log/slog"
 	"math"
 	"path/filepath"
 	"runtime"
@@ -190,24 +189,6 @@ func videoEncoder(codec string, accel core.HWAccel, f features) (name string, hw
 	default:
 		return "libx264", false
 	}
-}
-
-// warnVideoEncoderFallback logs the otherwise silent HEVC->H.264 fallback
-// in videoEncoder: HEVC was requested but neither a hardware HEVC encoder
-// nor libx265 is available, so the run encodes libx264 instead. It is a
-// no-op for every other encoder choice. It reports whether it warned so
-// the per-session caller can latch it to at most once per session
-// (videoEncoder itself is pure and runs several times per run).
-func warnVideoEncoderFallback(log *slog.Logger, codec string, accel core.HWAccel, f features) bool {
-	if log == nil || codec != "hevc" {
-		return false
-	}
-	if enc, hw := videoEncoder(codec, accel, f); !hw && enc == "libx264" {
-		log.Warn("HEVC requested but no HEVC encoder available; falling back to libx264",
-			"requestedCodec", codec, "encoder", enc)
-		return true
-	}
-	return false
 }
 
 // httpMuxArgs writes the negotiated progressive container to stdout.
@@ -2249,6 +2230,10 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		codec = "h264"
 	}
 	enc, hw := s.videoEncoder()
+	if codec == "hevc" && enc == "libx264" {
+		p.err = &GraphError{Message: "An HEVC encoder is unavailable for this stream."}
+		return p
+	}
 	if !hw {
 		p.inputArgs = append(p.inputArgs, "-threads", strconv.Itoa(softwareThreadBudget(v.Width, v.Height, runtime.GOMAXPROCS(0))))
 	}

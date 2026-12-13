@@ -24,6 +24,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -2148,7 +2149,7 @@ func (s *Service) guide(ctx context.Context, u *core.User, from, until time.Time
 	if !s.Enabled() {
 		return nil, nil
 	}
-	if !until.After(from) || until.Sub(from) > 7*24*time.Hour {
+	if !until.After(from) || until.Sub(from) > frontend.MaxLiveGuideSpan {
 		return nil, fmt.Errorf("guide window must be positive and at most 7 days")
 	}
 	var err error

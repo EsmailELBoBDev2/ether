@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/auth"
 	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -52,6 +53,11 @@ func (a *App) buildLiveEvents() {
 		Log:        log,
 	})
 	a.liveEvents = hub
+	if a.users != nil {
+		a.users.AddViewerParticipant(auth.ViewerParticipant{Committed: func(_ context.Context, change auth.ViewerChange) {
+			hub.InvalidateViewerSpoilers(change.FromID, change.IntoID)
+		}})
+	}
 
 	watchMatcher := liveevents.NewWatchMatcher(liveevents.WatchMatcherOptions{
 		Guide:            appLiveTVGuideSource{app: a},

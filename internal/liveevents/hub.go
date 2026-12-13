@@ -358,6 +358,17 @@ func NewHub(opts Options) *Hub {
 	return h
 }
 
+// InvalidateViewerSpoilers drops cached preferences and reveals after a
+// committed viewer change, or all viewer entries on cluster resync.
+func (h *Hub) InvalidateViewerSpoilers(from, into int64) {
+	if from == 0 {
+		h.spoilers.InvalidateAll()
+		return
+	}
+	h.spoilers.InvalidateViewer(from)
+	h.spoilers.InvalidateViewer(into)
+}
+
 // Start runs clusterbus subscriptions and (when clustered) the leader polling
 // lifecycle until ctx is canceled. At idle it performs zero plugin polling.
 func (h *Hub) Start(ctx context.Context) {

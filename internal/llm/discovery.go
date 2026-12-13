@@ -37,18 +37,20 @@ func (s *Service) NaturalSearch(ctx context.Context, u *core.User, query string,
 		if e != nil {
 			return nil, nil, e
 		}
-		return nil, s.resolve(ctx, ParseTitles(content), nil, limit), nil
+		titles, complete := s.resolve(ctx, ParseTitles(content), nil, limit)
+		if !complete {
+			return nil, titles, errCatalogueLookup
+		}
+		return nil, titles, nil
 	}
 	// Use cached suggestions immediately; a miss starts the existing bounded,
 	// deduplicated refresh and this request falls back to local search.
-	ready, cancel := context.WithCancel(ctx)
-	cancel()
-	titles, e := s.wait(ready, key, "", compute, func(v *cacheEntry) []core.Title { return v.titles })
-	if e != nil || len(titles) == 0 {
+	entry, e := s.readCache(ctx, key, "", false, compute)
+	if e != nil || len(entry.titles) == 0 {
 		titles, err := s.catalog.Search(ctx, query, nil, limit)
 		return discoverySafe(u, titles), err
 	}
-	return discoverySafe(u, titles), nil
+	return discoverySafe(u, entry.titles), nil
 }
 func discoverySafe(u *core.User, titles []core.Title) []core.Title {
 	out := []core.Title{}
@@ -122,9 +124,9 @@ func (s *Service) SeasonRecap(ctx context.Context, u *core.User, key core.Rating
 	}
 	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	titles, e := s.wait(bounded, cacheKey, "", compute, func(v *cacheEntry) []core.Title { return v.titles })
-	if e != nil || len(titles) == 0 {
+	entry, e := s.readCache(bounded, cacheKey, "", true, compute)
+	if e != nil || len(entry.titles) == 0 {
 		return "", e
 	}
-	return titles[0].Summary, nil
+	return entry.titles[0].Summary, nil
 }

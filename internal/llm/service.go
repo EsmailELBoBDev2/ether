@@ -46,7 +46,6 @@ type Service struct {
 	mu                  sync.Mutex
 	cache               map[string]*cacheEntry
 	flights             map[string]chan struct{}
-	generation          uint64
 	warnedRowsTruncated bool
 }
 
@@ -145,7 +144,9 @@ func (s *Service) Chat(ctx context.Context, system, user string) (string, error)
 // Invalidate drops cached rows for a user (e.g. on an admin "refresh").
 func (s *Service) Invalidate(userID int64) {
 	s.mu.Lock()
-	delete(s.cache, rowsKey(userID))
+	key := rowsKey(userID)
+	delete(s.cache, key)
+	delete(s.flights, key)
 	s.mu.Unlock()
 }
 
@@ -276,7 +277,6 @@ func (s *Service) refreshLocked(key, sig string, compute func(context.Context) (
 	}
 	ch := make(chan struct{})
 	s.flights[key] = ch
-	generation := s.generation
 	go func() {
 		defer close(ch)
 		ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
@@ -285,7 +285,7 @@ func (s *Service) refreshLocked(key, sig string, compute func(context.Context) (
 		now := s.now()
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if generation != s.generation {
+		if s.flights[key] != ch {
 			return
 		}
 		delete(s.flights, key)
@@ -308,7 +308,7 @@ func (s *Service) refreshLocked(key, sig string, compute func(context.Context) (
 	return ch
 }
 
-// logRefreshFailure is called with s.mu held, after the config generation check.
+// logRefreshFailure is called with s.mu held, after checking flight ownership.
 func (s *Service) logRefreshFailure(ctx context.Context, key string, failures int, err error) {
 	var truncated *themedRowsTruncated
 	if errors.As(err, &truncated) {
@@ -679,7 +679,6 @@ func (s *Service) UpdateConfig(cfg config.LLM) {
 		return
 	}
 	s.client.UpdateConfig(eff)
-	s.generation++
 	s.warnedRowsTruncated = false
 	s.cache = map[string]*cacheEntry{}
 	s.flights = map[string]chan struct{}{}

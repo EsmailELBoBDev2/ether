@@ -105,7 +105,7 @@ func (a *App) buildDiscovery() {
 					warmKey = parent
 				}
 			}
-			_, err := a.db.ExecContext(ctx, `INSERT INTO watchlist_warm_intents(user_id,item_key,added) VALUES(?,?,?) ON CONFLICT(user_id,item_key) DO UPDATE SET added=excluded.added`, userID, warmKey, time.Now().Unix())
+			err := a.watchlist.RefreshWarmIntent(ctx, userID, warmKey, time.Now())
 			if err != nil {
 				a.log.Warn("queue watchlist warm intent", "err", err)
 			}

@@ -6,6 +6,7 @@ package cachefill
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +51,7 @@ type Deps struct {
 	Allowed           func(*core.User, *core.Title) bool
 	WatchlistIntents  func(context.Context) ([]WarmIntent, error)
 	WatchlistDone     func(context.Context, WarmIntent) error
+	WatchlistDefer    func(context.Context, []WarmIntent) error
 	Shared            *SharedStore // nil for a node-local shelf
 	// Household returns active members of the configured household scope.
 	Household func(context.Context, string) ([]core.User, error)
@@ -128,6 +131,7 @@ type Manager struct {
 	// failed holds titles waiting out failureBackoff (guarded by mu).
 	failed         map[core.RatingKey]failure
 	prefixFailures map[core.RatingKey]failure
+	receipts       []warmReceipt
 }
 
 // failure is a title's consecutive failed fills and the last one's time.
@@ -189,6 +193,7 @@ type manifest struct {
 	Settings       string                        `json:"retrySettings,omitempty"`
 	Failures       map[core.RatingKey]retryState `json:"failures,omitempty"`
 	PrefixFailures map[core.RatingKey]retryState `json:"prefixFailures,omitempty"`
+	Receipts       []warmReceipt                 `json:"watchlistReceipts,omitempty"`
 }
 
 type retryState struct {
@@ -336,9 +341,15 @@ func (m *Manager) Pause(v bool) error {
 func (m *Manager) state(state, message string) {
 	m.mu.Lock()
 	m.status.State, m.status.Message = state, message
-	st := m.status
 	m.mu.Unlock()
+	m.publishStatus()
+}
+
+func (m *Manager) publishStatus() {
 	if m.deps.Shared != nil {
+		m.mu.Lock()
+		st := m.status
+		m.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := m.deps.Shared.save(ctx, nil, st); err != nil {
@@ -431,7 +442,7 @@ func (m *Manager) save() error {
 	m.mu.Lock()
 	st := m.status
 	items := slices.Collect(maps.Values(m.items))
-	doc := manifest{Items: items, Paused: st.Paused, Settings: m.settings, Failures: retryStates(m.failed), PrefixFailures: retryStates(m.prefixFailures)}
+	doc := manifest{Items: items, Paused: st.Paused, Settings: m.settings, Failures: retryStates(m.failed), PrefixFailures: retryStates(m.prefixFailures), Receipts: slices.Clone(m.receipts)}
 	m.mu.Unlock()
 	b, err := json.Marshal(doc)
 	if err != nil {
@@ -538,15 +549,27 @@ func (m *Manager) forgetExcept(key core.RatingKey, reservedRelease string) error
 	return m.unpinUnused(it.ReleaseID)
 }
 
-func (m *Manager) pass(ctx context.Context) error {
+func (m *Manager) pass(ctx context.Context) (passErr error) {
 	m.mu.Lock()
 	m.status.Failed = 0
 	m.status.Title, m.status.Fetched, m.status.Size = "", 0, 0
 	m.status.Selection, m.status.Viewers = nil, 0
 	m.mu.Unlock()
 	cfg := m.deps.Config()
-	if m.deps.WatchlistIntents != nil {
-		intents, err := m.deps.WatchlistIntents(ctx)
+
+	ackErr := m.retryReceipts(ctx)
+	defer func() {
+		if ackErr != nil {
+			m.state("waiting", "Waiting for the next pass")
+			passErr = errors.Join(passErr, ackErr)
+		} else if passErr != nil && ctx.Err() == nil {
+			m.publishStatus()
+		}
+	}()
+	var intents []WarmIntent
+	if m.deps.WatchlistIntents != nil && cfg.Mode != "off" && !cfg.DisableSpeculation {
+		var err error
+		intents, err = m.deps.WatchlistIntents(ctx)
 		if err != nil {
 			return err
 		}
@@ -570,8 +593,9 @@ func (m *Manager) pass(ctx context.Context) error {
 		maxTitles = 200
 	}
 	raw, _ := json.Marshal(cfg) // values, not pointer addresses
-	settings := string(raw)
+	settings := fmt.Sprintf("%x", sha256.Sum256(raw))
 	m.mu.Lock()
+	retryChanged := m.settings != settings && (len(m.failed) > 0 || len(m.prefixFailures) > 0)
 	if m.settings != settings {
 		m.failed, m.prefixFailures = nil, nil
 	}
@@ -583,11 +607,17 @@ func (m *Manager) pass(ctx context.Context) error {
 			}
 			if m.deps.Now().Sub(f.at) > keep {
 				delete(failures, k)
+				retryChanged = true
 			}
 		}
 	}
 	m.settings = settings
 	m.mu.Unlock()
+	defer func() {
+		if retryChanged {
+			passErr = errors.Join(passErr, m.save())
+		}
+	}()
 	// Retire excess reservations first, even while disabled/paused. Cached bytes
 	// become ordinary retention candidates, never a forced deletion.
 	_, items := m.localSnapshot()
@@ -621,7 +651,16 @@ func (m *Manager) pass(ctx context.Context) error {
 		return errors.New("Waiting for a signed-in server owner")
 	}
 	m.state("selecting", "Blending catalogue demand with household viewing")
-	plan, err := m.selectCandidates(ctx, cfg, maxTitles)
+	if len(intents) > 0 && m.deps.WatchlistDefer != nil {
+		if err := m.deps.WatchlistDefer(ctx, intents); err != nil {
+			return err
+		}
+	}
+	// Defer the entire page so receipts with failing acknowledgments cannot
+	// keep later requests out of the next pass.
+	intents = slices.DeleteFunc(slices.Clone(intents), m.hasReceipt)
+	plan, err := m.selectCandidates(ctx, cfg, maxTitles, intents...)
+	ackErr = errors.Join(ackErr, plan.CompletionError)
 	if err != nil {
 		return err
 	}
@@ -671,7 +710,7 @@ func (m *Manager) pass(ctx context.Context) error {
 		if ok && existing.covers(prefix) && m.retained(existing, nil) {
 			if candidate.intent != nil {
 				warmedByWatchlist[title.Key] = true
-				m.finishIntent(ctx, *candidate.intent)
+				ackErr = errors.Join(ackErr, m.finishIntent(ctx, *candidate.intent))
 			}
 			continue
 		}
@@ -692,6 +731,7 @@ func (m *Manager) pass(ctx context.Context) error {
 				f.at = m.deps.Now() // still waiting for room, not a new failure
 				failures[title.Key] = f
 				m.mu.Unlock()
+				retryChanged = true
 			}
 			m.deps.Logger.Debug("preload deferred until higher-ranked sources leave room", "key", title.Key, "need", max(minOverhead+1, f.need))
 			continue
@@ -720,7 +760,7 @@ func (m *Manager) pass(ctx context.Context) error {
 			err = m.save()
 			if err == nil && candidate.intent != nil {
 				warmedByWatchlist[title.Key] = true
-				m.finishIntent(ctx, *candidate.intent)
+				ackErr = errors.Join(ackErr, m.finishIntent(ctx, *candidate.intent))
 			}
 		}
 		cancel()
@@ -741,8 +781,10 @@ func (m *Manager) pass(ctx context.Context) error {
 			}
 		}
 	}
-	m.state("ready", "Catalogue pass finished; checking again in 15 minutes")
-	return m.save()
+	if ackErr == nil {
+		m.state("ready", "Catalogue pass finished; checking again in 15 minutes")
+	}
+	return nil
 }
 func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title, limit int64, maxTitles int, ranks map[core.RatingKey]int, shelf core.CacheShelfDetail) error {
 	m.mu.Lock()
@@ -906,12 +948,17 @@ func (m *Manager) initialize(b []byte, st Status) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.items = make(map[core.RatingKey]Item, len(doc.Items))
+	m.receipts = doc.Receipts
 	for _, it := range doc.Items {
 		if it.Key != 0 {
 			m.items[it.Key] = it
 		}
 	}
 	m.settings = doc.Settings
+	// Older shelf manifests stored the config JSON directly.
+	if strings.HasPrefix(doc.Settings, "{") {
+		m.settings = fmt.Sprintf("%x", sha256.Sum256([]byte(doc.Settings)))
+	}
 	m.failed = restoreFailures(doc.Failures)
 	m.prefixFailures = restoreFailures(doc.PrefixFailures)
 	m.status = st

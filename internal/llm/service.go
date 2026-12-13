@@ -2,9 +2,11 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -361,6 +363,16 @@ func (s *Service) evictLocked() {
 // them. It waits for the model only as long as ctx allows, then returns the
 // stale result (or nil) while the call finishes into the cache.
 func (s *Service) MoreLikeThis(ctx context.Context, title *core.Title, limit int) ([]core.Title, error) {
+	return s.moreLikeThis(ctx, title, limit, true)
+}
+
+// CachedMoreLikeThis serves the last model result while scheduling a refresh.
+// Browsing a detail page must not wait for an inference request.
+func (s *Service) CachedMoreLikeThis(ctx context.Context, title *core.Title, limit int) ([]core.Title, error) {
+	return s.moreLikeThis(ctx, title, limit, false)
+}
+
+func (s *Service) moreLikeThis(ctx context.Context, title *core.Title, limit int, wait bool) ([]core.Title, error) {
 	if !s.Enabled() {
 		return nil, nil
 	}
@@ -395,32 +407,26 @@ func (s *Service) MoreLikeThis(ctx context.Context, title *core.Title, limit int
 		}
 		return nil, titles, nil
 	}
-	return s.wait(ctx, key, "", compute, func(e *cacheEntry) []core.Title { return e.titles[:min(limit, len(e.titles))] })
+	entry, err := s.readCache(ctx, key, "", wait, compute)
+	return slices.Clone(entry.titles[:min(limit, len(entry.titles))]), err
 }
 
-// CachedMoreLikeThis serves the last model result while scheduling a refresh.
-// Browsing a detail page must not wait for an inference request. MoreLikeThis
-// retains its waiting contract for callers that explicitly need the result.
-func (s *Service) CachedMoreLikeThis(ctx context.Context, title *core.Title, limit int) ([]core.Title, error) {
-	ready, cancel := context.WithCancel(ctx)
-	cancel()
-	return s.MoreLikeThis(ready, title, limit)
-}
-
-// wait serves a fresh entry, or joins/starts a compute and waits for it
-// until ctx is done, falling back to stale values.
-func (s *Service) wait(ctx context.Context, key, sig string, compute func(context.Context) ([]core.Hub, []core.Title, error), pick func(*cacheEntry) []core.Title) ([]core.Title, error) {
+// readCache returns a snapshot of the cached value. The caller copies the
+// slices it exposes. Only callers outside client request paths opt into waiting.
+func (s *Service) readCache(ctx context.Context, key, sig string, wait bool, compute func(context.Context) ([]core.Hub, []core.Title, error)) (cacheEntry, error) {
 	s.mu.Lock()
 	e := s.cache[key]
 	if !s.needsRefresh(e, sig, s.now()) {
-		var v []core.Title
-		if e != nil {
-			v = pick(e)
-		}
+		value, err := cacheResult(e, nil)
 		s.mu.Unlock()
-		return v, nil
+		return value, err
 	}
 	ch := s.refreshLocked(key, sig, compute)
+	if !wait {
+		value, err := cacheResult(e, nil)
+		s.mu.Unlock()
+		return value, err
+	}
 	s.mu.Unlock()
 	select {
 	case <-ch:
@@ -428,34 +434,52 @@ func (s *Service) wait(ctx context.Context, key, sig string, compute func(contex
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e = s.cache[key]
+	return cacheResult(s.cache[key], ctx.Err())
+}
+
+// cacheResult prefers a usable value, including stale and partial results.
+func cacheResult(e *cacheEntry, fallback error) (cacheEntry, error) {
 	switch {
 	case e != nil && e.has():
-		return pick(e), nil
+		return *e, nil
 	case e != nil && e.err != nil:
-		return nil, e.err
-	case ctx.Err() != nil:
-		return nil, ctx.Err()
+		return cacheEntry{}, e.err
+	default:
+		return cacheEntry{}, fallback
 	}
-	return nil, nil
 }
 
 func rowsKey(userID int64) string { return fmt.Sprintf("rows:%d", userID) }
 
-func seedsSig(seeds []core.Title, limit int) string {
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "%d:", limit)
-	for _, t := range seeds {
-		fmt.Fprintf(&sb, "%d,", int64(t.Key))
+type rowSignature struct {
+	Positive []core.RatingKey
+	Negative []core.RatingKey
+	Veto     []string
+	Rating   string
+	Limit    int
+}
+
+func rowsSig(user *core.User, seeds, dislikes []core.Title, vetoGenres []string, limit int) string {
+	keys := func(titles []core.Title) []core.RatingKey {
+		out := make([]core.RatingKey, len(titles))
+		for i, t := range titles {
+			out[i] = t.Key
+		}
+		return out
 	}
-	return sb.String()
+	sig := rowSignature{
+		Positive: keys(seeds), Negative: keys(dislikes),
+		Veto: append([]string(nil), vetoGenres...), Limit: limit,
+	}
+	if user != nil {
+		sig.Rating = user.MaxContentRating
+	}
+	data, _ := json.Marshal(sig) // All fields have built-in JSON encodings.
+	return string(data)
 }
 
 // computeRows does the blocking model call + resolution for themed rows.
 func (s *Service) computeRows(ctx context.Context, user core.User, seeds, dislikes []core.Title, vetoGenres []string, limit int) ([]core.Hub, error) {
-	if limit <= 0 {
-		limit = 12
-	}
 	var watched []string
 	exclude := map[core.RatingKey]bool{}
 	for _, t := range seeds {
@@ -616,20 +640,7 @@ func (s *Service) CachedHomePickKeys(viewerID int64) map[core.RatingKey]bool {
 // or were computed from different seeds more than MinRefresh ago. This is
 // the shape the Home screen wants.
 func (s *Service) ThemedRows(ctx context.Context, user *core.User, seeds []core.Title, limit int) ([]core.Hub, error) {
-	if !s.Enabled() {
-		return nil, nil
-	}
-	key, sig := rowsKey(userID(user)), seedsSig(seeds, limit)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	e := s.cache[key]
-	if s.needsRefresh(e, sig, s.now()) {
-		s.refreshLocked(key, sig, s.rowsCompute(time.Time{}, user, seeds, nil, nil, limit))
-	}
-	if e == nil || !e.has() {
-		return nil, nil
-	}
-	return e.hubs, nil
+	return s.themedRows(ctx, user, seeds, nil, nil, limit, false)
 }
 
 // ThemedRowsSync is ThemedRows that waits (until ctx is done) for a needed
@@ -642,34 +653,29 @@ func (s *Service) ThemedRowsSync(ctx context.Context, user *core.User, seeds []c
 // (abandoned/ignored titles and disliked genres) so the model steers away
 // from what the viewer bounced off.
 func (s *Service) ThemedRowsContrastiveSync(ctx context.Context, user *core.User, seeds, dislikes []core.Title, vetoGenres []string, limit int) ([]core.Hub, error) {
+	return s.themedRows(ctx, user, seeds, dislikes, vetoGenres, limit, true)
+}
+
+func (s *Service) themedRows(ctx context.Context, user *core.User, seeds, dislikes []core.Title, vetoGenres []string, limit int, wait bool) ([]core.Hub, error) {
 	if !s.Enabled() {
 		return nil, nil
 	}
-	key, sig := rowsKey(userID(user)), seedsSig(append(append([]core.Title(nil), seeds...), dislikes...), limit)+"|"+strings.Join(vetoGenres, ",")
-	s.mu.Lock()
-	e := s.cache[key]
-	if !s.needsRefresh(e, sig, s.now()) {
-		hubs := e.hubs
-		s.mu.Unlock()
-		return hubs, nil
+	if limit <= 0 {
+		limit = 12
 	}
-	deadline, _ := ctx.Deadline()
-	ch := s.refreshLocked(key, sig, s.rowsCompute(deadline, user, seeds, dislikes, vetoGenres, limit))
-	s.mu.Unlock()
-	select {
-	case <-ch:
-	case <-ctx.Done():
+	key := rowsKey(userID(user))
+	sig := rowsSig(user, seeds, dislikes, vetoGenres, limit)
+	var deadline time.Time
+	if wait {
+		deadline, _ = ctx.Deadline()
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	e = s.cache[key]
-	switch {
-	case e != nil && e.has():
-		return e.hubs, nil
-	case e != nil && e.err != nil:
-		return nil, e.err
+	entry, err := s.readCache(ctx, key, sig, wait, s.rowsCompute(deadline, user, seeds, dislikes, vetoGenres, limit))
+	hubs := slices.Clone(entry.hubs)
+	for i := range hubs {
+		items := hubs[i].Items
+		hubs[i].Items = slices.Clone(items[:min(limit, len(items))])
 	}
-	return nil, ctx.Err()
+	return hubs, err
 }
 
 func userID(u *core.User) int64 {

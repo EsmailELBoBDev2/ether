@@ -55,25 +55,10 @@ func dynamicRange(v *core.StreamInfo) string {
 	return rangeSDR
 }
 
-// dvBaseLayer is the dynamic range a non-DV client sees when it plays a DV
-// stream's base layer: profile 7/8 carry an HDR10/HLG/SDR compatible base;
-// profile 5 (IPTPQc2) has none. ok is false when no usable base exists.
+// dvBaseLayer reports the picture a non-DV decoder can render.
 func dvBaseLayer(v *core.StreamInfo) (string, bool) {
-	if v.DolbyVisionProfile == 5 {
-		return "", false
-	}
-	switch v.ColorTransfer {
-	case "smpte2084":
-		return rangeHDR10, true
-	case "arib-std-b67":
-		return rangeHLG, true
-	case "bt709", "bt470bg", "smpte170m", "bt2020-10", "bt2020-12", "iec61966-2-1", "gamma22", "gamma28":
-		return rangeSDR, true
-	}
-	if v.DolbyVisionProfile == 7 || v.DolbyVisionProfile == 8 {
-		return rangeHDR10, true // most common: 7.6 / 8.1 with HDR10 base
-	}
-	return "", false
+	base := core.DolbyVisionBaseRange(v)
+	return base, base != ""
 }
 
 // isHDR reports whether the stream needs an HDR display (or tone mapping).
@@ -695,14 +680,12 @@ func applyAudioLimits(d *core.Decision, a *core.StreamInfo, caps core.ClientCaps
 // client cannot draw a soft text track here (BurnTextSubtitles); an image
 // subtitle is burned when asked or when the client cannot draw it.
 func BurnsSubtitle(sub core.StreamInfo, caps core.ClientCaps, opts core.DecideOptions) bool {
-	if IsImageSubtitle(sub.Codec) {
-		if UsesVelaImageSubtitleDelivery(caps, sub.Codec) {
-			return opts.BurnSubtitles || (!caps.SupportsImageSubtitleWindow(sub) &&
-				(!opts.DirectPlay || !core.SupportsEmbeddedImageSubtitle(sub, caps.SubtitleCodecs)))
-		}
-		return opts.BurnSubtitles || !supportsSubtitle(caps, sub.Codec)
-	}
-	return opts.BurnSubtitles && opts.BurnTextSubtitles && IsTextSubtitle(sub.Codec)
+	// Legacy callers ask whether an original-file player needs burn-in
+	// before the output is negotiated.
+	return ResolveSubtitleDelivery(sub, caps, SubtitleTarget{
+		Original: opts.DirectPlay || !UsesVelaImageSubtitleDelivery(caps, sub.Codec),
+		Burn:     opts.BurnSubtitles, BurnText: opts.BurnTextSubtitles,
+	}) == SubtitleBurn
 }
 
 // UsesVelaImageSubtitleDelivery identifies bitmap formats that need a Vela
@@ -830,7 +813,7 @@ func outputContainer(caps core.ClientCaps, opts core.DecideOptions, videoCodec, 
 // order of preference, and explains why in Decision.Reason.
 func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, pol Policy) core.Decision {
 	if sub := pickSubtitle(info, opts.SubtitleStream); sub != nil &&
-		!opts.BurnSubtitles && caps.SupportsImageSubtitleWindow(*sub) {
+		ResolveSubtitleDelivery(*sub, caps, subtitleTarget(info, opts, "", true)) == SubtitleImageWindow {
 		opts.SubtitleStream = -1
 	}
 	v := info.Video()
@@ -858,7 +841,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if w, h := displaySize(v); opts.MaxWidth > 0 && even(w) > opts.MaxWidth && h > 0 {
 		heightCap = minPositive(heightCap, even(h*even(opts.MaxWidth)/w))
 	}
-	burn := sub != nil && BurnsSubtitle(*sub, caps, opts)
+	burn := sub != nil && ResolveSubtitleDelivery(*sub, caps, subtitleTarget(info, opts, "", true)) == SubtitleBurn
 	if a != nil && len(opts.AudioFilters) > 0 {
 		d.AudioFilters = append([]string(nil), opts.AudioFilters...)
 	}
@@ -907,12 +890,6 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 			d.Reason += "; text subtitles served separately"
 		}
 		return d
-	}
-
-	// The converted stream cannot carry the original bitmap track.
-	if !burn && sub != nil && UsesVelaImageSubtitleDelivery(caps, sub.Codec) {
-		burn = true
-		otherIssues = append(otherIssues, fmt.Sprintf("%s subtitles must be burned in", sub.Codec))
 	}
 
 	// File decoding support is not necessarily the segmented player's output
@@ -1071,6 +1048,8 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		copyVideo = v.Codec
 	}
 	remuxAudio := planOutputAudio(copyVideo)
+	copyContainer := outputContainer(caps, opts, copyVideo, remuxAudio.codec)
+	burn = sub != nil && ResolveSubtitleDelivery(*sub, caps, subtitleTarget(info, opts, copyContainer, false)) == SubtitleBurn
 	remux := d
 	remux.VideoCopy = true
 	remuxAudio.apply(&remux, a, caps)
@@ -1125,7 +1104,6 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 
 	// 3. Full transcode.
 	d.Kind = core.DecisionTranscode
-	d.BurnSubtitles = burn
 
 	srcH := 1080
 	srcRange := rangeSDR
@@ -1225,11 +1203,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		why = append(why, minimumBitrateReason(d.BitrateKbps))
 	}
 	d.Container = outputContainer(caps, opts, codec, audio.codec)
-	// An encode must burn the selected bitmap track if its output cannot
-	// carry it. Progressive and segmented Matroska both map embedded tracks.
-	if opts.Protocol == core.ProtocolDASH || d.Container != ContainerMatroska {
-		d.BurnSubtitles = burn || sub != nil && IsImageSubtitle(sub.Codec)
-	}
+	d.BurnSubtitles = sub != nil && ResolveSubtitleDelivery(*sub, caps, subtitleTarget(info, opts, d.Container, false)) == SubtitleBurn
 
 	parts := []string{"transcode"}
 	if len(why) > 0 {
@@ -1339,10 +1313,8 @@ func DirectPlayDolbyVisionRejection(v *core.StreamInfo, caps core.ClientCaps, op
 // base layer an HDR10 client can show unchanged. Profile 5 has no HDR10 base
 // and must not be stripped.
 func hasHDR10Base(v *core.StreamInfo, caps core.ClientCaps) bool {
-	if v == nil || v.Codec != "hevc" || !v.DolbyVision || v.ColorTransfer != "smpte2084" || !caps.HDR10 {
-		return false
-	}
-	if v.DolbyVisionBLPresent != nil && !*v.DolbyVisionBLPresent {
+	if v == nil || v.Codec != "hevc" || !v.DolbyVision || !caps.HDR10 ||
+		core.DolbyVisionBaseRange(v) != rangeHDR10 || v.ColorTransfer != "smpte2084" {
 		return false
 	}
 	switch v.DolbyVisionProfile {

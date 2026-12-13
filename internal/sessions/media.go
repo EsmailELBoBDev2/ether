@@ -441,8 +441,6 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			// assuming a direct-file codec can be copied into MPEG-TS.
 			options := s.opts
 			options.DirectPlay = false
-			options.SubtitleStream = -1
-			options.BurnSubtitles = false
 			dec = b.deps.Transcoder.Decide(ps.Info, s.caps, options)
 		}
 		var allowed bool
@@ -787,6 +785,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	if req.PrimeAdaptiveBurnIn && !s.live && request.AdaptiveHLS && request.AdaptiveUnavailable == "" && request.Decision.BurnSubtitles {
 		req.PrimeOpening = true
 	}
+	if req.StartedDecision != nil {
+		*req.StartedDecision = dec
+	}
 	return primeOpening(req, s, hs, request.Decision.EncodesVideo(request.Info), request.AdaptiveHLS, mediaPath), nil
 }
 
@@ -873,14 +874,14 @@ func (b *Broker) httpOutputDecision(ps *core.PlaySession, caps core.ClientCaps, 
 		caps.NoVideoTranscode = true
 	}
 	target := cmp.Or(opts.HTTPContainer, transcode.ContainerMatroska)
-	if dec.Kind == core.DecisionDirectPlay || (dec.Container != target &&
+	if dec.Kind == core.DecisionDirectPlay || !selectedBitmapDelivered(ps.Info, caps, opts, dec) || (dec.Container != target &&
 		(caps.Profiles == nil || !profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "http"))) {
 		dec = b.deps.Transcoder.Decide(ps.Info, caps, opts)
 	}
 	matched := profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "http")
 	if !matched || (!dec.AudioCopy && androidMediaBrowser(caps)) {
 		if fallback, ok := b.mediaBrowserFallback(ps, caps, opts, allowTranscoding, "http"); ok {
-			return fallback, true
+			return fallback, selectedBitmapDelivered(ps.Info, caps, opts, fallback)
 		}
 	}
 	if caps.StartupAVC {
@@ -901,7 +902,7 @@ func (b *Broker) httpOutputDecision(ps *core.PlaySession, caps core.ClientCaps, 
 	if dec.Kind == core.DecisionRemux && !opts.DirectStream {
 		return dec, false
 	}
-	return dec, matched
+	return dec, matched && selectedBitmapDelivered(ps.Info, caps, opts, dec)
 }
 
 // hlsOutputDecision is shared by advisory planning and stream startup, so a
@@ -934,13 +935,22 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 		retry.DirectPlay = false
 		dec = b.deps.Transcoder.Decide(ps.Info, caps, retry)
 	}
+	// A selected bitmap track must survive the segment mux: burn it when the
+	// HLS output cannot carry it.
+	hlsOpts := opts
+	hlsOpts.Protocol = core.ProtocolHLS
+	if !selectedBitmapDelivered(ps.Info, caps, hlsOpts, dec) {
+		retry := hlsOpts
+		retry.DirectPlay = false
+		dec = b.deps.Transcoder.Decide(ps.Info, caps, retry)
+	}
 	if dec.Kind != core.DecisionRemux && dec.Kind != core.DecisionTranscode {
 		return dec, false
 	}
 	matched := profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "hls")
 	if !matched || (!dec.AudioCopy && androidMediaBrowser(caps)) {
 		if fallback, ok := b.mediaBrowserFallback(ps, caps, opts, allowTranscoding, "hls"); ok {
-			return fallback, true
+			return fallback, selectedBitmapDelivered(ps.Info, caps, opts, fallback)
 		}
 	}
 	if b.videoOff(caps) && decisionEncodesVideo(dec, ps.Info) {
@@ -952,7 +962,7 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 	if dec.Kind == core.DecisionRemux && !opts.DirectStream {
 		return dec, false
 	}
-	return dec, matched
+	return dec, matched && selectedBitmapDelivered(ps.Info, caps, opts, dec)
 }
 
 func (s *brokerSession) acceptsHLSMedia() bool {

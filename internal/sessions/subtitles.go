@@ -79,7 +79,7 @@ func (b *Broker) subtitleURLForSession(s *brokerSession, ps *core.PlaySession, i
 	}
 	st, ok := subtitleStream(ps.Info, index)
 	if format == "pgs" || format == "vobsub" {
-		if ok && b.offersImageSubtitle(s, st, format) {
+		if ok && b.offersImageSubtitle(s, st, ps.Info.Container, format) {
 			if url := imageSubtitleURL(s, ps, st, format); url != "" {
 				return url, nil
 			}
@@ -190,7 +190,7 @@ func (b *Broker) serveSubtitle(w http.ResponseWriter, r *http.Request, s *broker
 	}
 	stream, ok := subtitleStream(ps.Info, index)
 	if format == "pgs" || format == "vobsub" {
-		if ok && b.offersImageSubtitle(s, stream, format) {
+		if ok && b.offersImageSubtitle(s, stream, ps.Info.Container, format) {
 			b.serveImageSubtitle(w, r, s, ps, stream, format)
 		} else {
 			http.NotFound(w, r)

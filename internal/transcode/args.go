@@ -1652,14 +1652,12 @@ func (s runSpec) hasStagedSubtitle(sub *core.StreamInfo) bool {
 // inside segmented Matroska. Burned and non-Matroska decisions keep the
 // sidecar path. A nil return means the run stays subtitle-free (-sn).
 func matroskaSubtitle(s runSpec) *core.StreamInfo {
-	if s.Decision.Container != ContainerMatroska || s.Decision.BurnSubtitles {
-		return nil
-	}
 	sub := findStream(s.Info, s.Decision.SubtitleStream, "subtitle")
-	if sub == nil || (!IsTextSubtitle(sub.Codec) && !IsImageSubtitle(sub.Codec)) {
-		return nil
-	}
-	if sub.External && (!s.hasStagedSubtitle(sub) || IsImageSubtitle(sub.Codec)) {
+	if sub == nil || ResolveSubtitleDelivery(*sub, core.ClientCaps{}, SubtitleTarget{
+		SourceContainer: s.Info.Container, Container: s.Decision.Container, Protocol: s.Protocol,
+		Burn: s.Decision.BurnSubtitles, BurnText: true, MuxOnly: true,
+		StagedExternal: s.hasStagedSubtitle(sub),
+	}) != SubtitleEmbedded {
 		return nil
 	}
 	return sub

@@ -57,6 +57,31 @@ func (tx *deviceSwitch) abort() {
 // generation, counting streams and inserting the session form one operation.
 func (tx *deviceSwitch) lockAdmission(ctx context.Context, u *core.User) error {
 	s := tx.s
+	s.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	var replaced []*session
+	if tx.caps.ClientID != "" {
+		tx.previous = make(map[string]bool)
+		for id, old := range s.sessions {
+			if !switchConflicts(old.info.UserID, old.caps, tx.userID, tx.caps) {
+				continue
+			}
+			// A change of multiview group ends that group immediately.
+			// Replacements within the same mode can keep the old stream.
+			if old.caps.MultiviewGroup != tx.caps.MultiviewGroup {
+				delete(s.sessions, id)
+				replaced = append(replaced, old)
+				continue
+			}
+			tx.previous[id] = true
+		}
+	}
+	s.mu.Unlock()
+	tx.closePrevious(replaced)
+
 	var playing []*core.PlaySession
 	if s.o.Playback != nil {
 		playing = s.o.Playback.Sessions()
@@ -65,14 +90,6 @@ func (tx *deviceSwitch) lockAdmission(ctx context.Context, u *core.User) error {
 	if err := ctx.Err(); err != nil {
 		s.mu.Unlock()
 		return err
-	}
-	if tx.caps.ClientID != "" {
-		tx.previous = make(map[string]bool)
-		for id, old := range s.sessions {
-			if switchConflicts(old.info.UserID, old.caps, tx.userID, tx.caps) {
-				tx.previous[id] = true
-			}
-		}
 	}
 	limit := u.StreamLimit
 	if s.o.StreamLimit != nil {

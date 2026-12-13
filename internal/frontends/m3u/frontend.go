@@ -131,7 +131,7 @@ func (i *instance) guide(w http.ResponseWriter, r *http.Request) {
 					query.Channels = append(query.Channels, channel.ID)
 				}
 			}
-			programmes, err = liveguide.Collect(r.Context(), viewer, query, i.host.LiveTV.Guide)
+			programmes, err = i.collectGuide(r.Context(), viewer, query)
 		}
 	}
 	if err != nil {
@@ -233,6 +233,10 @@ func orderExportGuide(channels []frontend.LiveChannel, rows []frontend.LiveProgr
 	}
 	err := collect(indexes, 0, len(positions), q.From, q.Until)
 	return result, err
+}
+
+func (i *instance) collectGuide(ctx context.Context, viewer *frontend.Viewer, query frontend.LiveGuideQuery) ([]frontend.LiveProgramme, error) {
+	return liveguide.Collect(ctx, viewer, query, i.host.LiveTV.Guide)
 }
 
 func (i *instance) image(w http.ResponseWriter, r *http.Request) {

@@ -117,7 +117,7 @@ func (s *Session) ServeTextSubtitleSegment(w http.ResponseWriter, r *http.Reques
 	var from, to time.Duration
 	var cues []subtitles.Cue
 	var extractErr error
-	var attempted bool
+	var attempted, ass bool
 waitForWindow:
 	for {
 		s.mu.Lock()
@@ -153,7 +153,7 @@ waitForWindow:
 		}
 		canExtract := s.seekableTextSubtitles && !s.liveInput && !s.archiveInput && s.info.Duration > from && to > from &&
 			(!s.measuredMKV || n < len(s.measuredMKVCuts))
-		ass := assCodec(track.Codec)
+		ass = assCodec(track.Codec)
 		needsSilenceProof := ass || canExtract && canProbeSubRipWindow(s.info, track)
 		// Encoder progress is useful for inputs that cannot be read on demand.
 		// Seekable ASS windows use an independent bounded read for silence.
@@ -249,6 +249,9 @@ waitForWindow:
 		}
 	}
 	cues = orderedTextCues(cues)
+	if ass {
+		cues = mergeRepeatedCues(cues)
+	}
 	// fMP4 timestamps and subtitle cues use the title clock. TS's child muxer
 	// adds 1.4 seconds to that clock (the usual HLS transport offset).
 	s.mu.Lock()
@@ -275,4 +278,23 @@ func cuesInSegment(cues []subtitles.Cue, from, to time.Duration) []subtitles.Cue
 
 func assCodec(codec string) bool {
 	return codec == "ass" || codec == "ssa"
+}
+
+// ASS karaoke and animated signs repeat a line across timed events. Merge
+// matching overlaps and touches so WebVTT displays one line. The input is
+// sorted by start, and Text includes the markup WebVTT can render.
+func mergeRepeatedCues(cues []subtitles.Cue) []subtitles.Cue {
+	type appearance struct{ text, style string }
+	out := make([]subtitles.Cue, 0, len(cues))
+	last := make(map[appearance]int, len(cues))
+	for _, cue := range cues {
+		key := appearance{text: cue.Text, style: cue.ASSStyle}
+		if i, ok := last[key]; ok && cue.Start <= out[i].End {
+			out[i].End = max(out[i].End, cue.End)
+			continue
+		}
+		last[key] = len(out)
+		out = append(out, cue)
+	}
+	return out
 }

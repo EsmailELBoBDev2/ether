@@ -3,6 +3,8 @@ package subtitles
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -58,6 +60,7 @@ func (d *ASSDecoder) Line(line string) (Cue, bool) {
 		return Cue{}, false
 	}
 	var cue Cue
+	var style [7]string
 	for i, field := range d.fields {
 		switch field {
 		case "start":
@@ -68,12 +71,28 @@ func (d *ASSDecoder) Line(line string) (Cue, bool) {
 			parts[i] = ""
 		case "text":
 			cue.Text = ASSDialogueText(parts[i], d.Styled)
+			if d.Styled {
+				style[6] = assExtraOverrides(parts[i])
+			}
+		case "style":
+			style[0] = strings.TrimSpace(parts[i])
+		case "layer", "marked":
+			style[1] = strings.TrimSpace(parts[i])
+		case "marginl":
+			style[2] = strings.TrimSpace(parts[i])
+		case "marginr":
+			style[3] = strings.TrimSpace(parts[i])
+		case "marginv":
+			style[4] = strings.TrimSpace(parts[i])
+		case "effect":
+			style[5] = strings.TrimSpace(parts[i])
 		}
 	}
 	if cue.Start < 0 || cue.End <= cue.Start || strings.TrimSpace(cue.Text) == "" {
 		return Cue{}, false
 	}
 	if d.Styled {
+		cue.ASSStyle = strings.Join(style[:], ",")
 		// FFmpeg's ASS script muxer drops packet ReadOrder. Use the raw
 		// event fields and the occurrence among identical simultaneous
 		// records. The cue's title-clock interval is also part of its key.
@@ -89,4 +108,28 @@ func (d *ASSDecoder) Line(line string) (Cue, bool) {
 		d.repeats[hash]++
 	}
 	return cue, true
+}
+
+var assKaraokeOrDrawingMode = regexp.MustCompile("^(?:[kK][fto]?|p)\\d+\\s*$")
+
+// Keep author overrides that are lost in WebVTT, including where in the
+// line they apply. Karaoke timing can vary between otherwise matching cues.
+func assExtraOverrides(body string) string {
+	hasExtra := false
+	body = tagRe.ReplaceAllStringFunc(stripASSDrawings(body), func(block string) string {
+		tags := strings.Split(block[2:len(block)-1], "\\")
+		tags = slices.DeleteFunc(tags, func(tag string) bool {
+			tag = strings.TrimSpace(tag)
+			return tag == "" || assStyleTag.MatchString(tag) || assKaraokeOrDrawingMode.MatchString(tag)
+		})
+		if len(tags) == 0 {
+			return ""
+		}
+		hasExtra = true
+		return "{\\" + strings.Join(tags, "\\") + "}"
+	})
+	if !hasExtra {
+		return ""
+	}
+	return assLineBreaks.Replace(body)
 }

@@ -263,7 +263,7 @@ func (s *Session) textSubtitleDir(index int) string {
 	// Other codecs keep their existing windows.
 	version := "v1"
 	if assCodec(track.Codec) {
-		version = "v3-events"
+		version = "v4-event-styles"
 	}
 	if s.container == ContainerMatroska {
 		// Older runs could store seek-relative times for this container.

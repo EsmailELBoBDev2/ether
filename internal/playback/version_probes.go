@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/transcode"
 	"github.com/braedonsaunders/ether/internal/vault"
@@ -38,9 +39,43 @@ const (
 	versionProbePerTimeout = 10 * time.Second
 )
 
-type versionProbeState struct {
-	running bool
-	doneAt  time.Time
+type versionProbeResult uint8
+
+const (
+	versionProbePending versionProbeResult = iota
+	versionProbeUnavailable
+	versionProbeFailed
+	versionProbeProbed
+)
+
+type versionProbeAttempt struct {
+	result versionProbeResult
+	cached bool
+	at     time.Time
+}
+
+func (a versionProbeAttempt) canRetry(cached bool) bool {
+	return a.result != versionProbeProbed && cached && !a.cached
+}
+
+type versionProbeCandidate struct {
+	title  core.RatingKey
+	source viewerProbeSelection
+}
+
+func versionHeaderCandidate(v core.ReleaseVariant, title *core.Title) (rel core.Release, cached bool, ok bool) {
+	rel = probeReleaseForTitle(v.Release, title)
+	ok = rel.ID != "" && !strings.HasPrefix(rel.ID, core.VersionSelectorPrefix)
+	cached = v.Availability == core.VersionCached || v.Availability == core.VersionInstant || len(rel.DebridCached) > 0
+	return rel, cached, ok
+}
+
+func (m *Manager) versionHeaderKnown(ctx context.Context, viewer int64, key core.RatingKey, rel core.Release) bool {
+	if _, ok := m.cachedReleaseProbe(ctx, rel); ok {
+		return true
+	}
+	_, ok := m.cachedSelectedVariantInfo(ctx, viewer, key, rel)
+	return ok
 }
 
 func releaseProbeContentKeys(rel core.Release, rawPayload []byte, contentIDOf func(string) string) []string {
@@ -759,9 +794,8 @@ func (m *Manager) scheduleVersionProbes(user *core.User, key core.RatingKey, cap
 		return
 	}
 
-	now := m.now()
 	m.versionProbeMu.Lock()
-	if m.versionProbeClosed {
+	if m.versionProbeClosed || m.versionProbes[key] {
 		m.versionProbeMu.Unlock()
 		return
 	}
@@ -769,36 +803,21 @@ func (m *Manager) scheduleVersionProbes(user *core.User, key core.RatingKey, cap
 		m.versionProbeSem = make(chan struct{}, 1)
 	}
 	if m.versionProbes == nil {
-		m.versionProbes = make(map[core.RatingKey]*versionProbeState)
+		m.versionProbes = make(map[core.RatingKey]bool)
 	}
-	st := m.versionProbes[key]
-	if st != nil && (st.running || (!st.doneAt.IsZero() && now.Sub(st.doneAt) < versionProbeCooldown)) {
-		m.versionProbeMu.Unlock()
-		return
-	}
-	if st == nil {
-		st = &versionProbeState{}
-		m.versionProbes[key] = st
-	}
-	st.running = true
+	m.versionProbes[key] = true
 	m.versionProbeWG.Add(1)
 	m.versionProbeMu.Unlock()
 
 	u := *user
 	go func() {
 		defer m.versionProbeWG.Done()
-		completed := false
 		defer func() {
 			m.versionProbeMu.Lock()
-			if cur := m.versionProbes[key]; cur != nil {
-				cur.running = false
-				if completed {
-					cur.doneAt = m.now()
-				}
-			}
+			delete(m.versionProbes, key)
 			m.versionProbeMu.Unlock()
 		}()
-		completed = m.runVersionProbes(&u, key, caps)
+		m.runVersionProbes(&u, key, caps)
 	}()
 }
 
@@ -826,7 +845,7 @@ func (m *Manager) versionProbeRequest(ctx context.Context, user *core.User, titl
 	return req
 }
 
-func (m *Manager) offeredVariantsForProbing(ctx context.Context, user *core.User, title *core.Title, caps core.ClientCaps) []core.ReleaseVariant {
+func (m *Manager) offeredVariantsForProbing(ctx context.Context, user *core.User, title *core.Title, caps core.ClientCaps) ([]core.ReleaseVariant, error) {
 	req := m.versionProbeRequest(ctx, user, title, caps)
 	var variants []core.ReleaseVariant
 	var err error
@@ -835,15 +854,12 @@ func (m *Manager) offeredVariantsForProbing(ctx context.Context, user *core.User
 	} else if vr, ok := m.deps.Resolver.(core.VariantResolver); ok {
 		variants, err = vr.Variants(ctx, req, core.MaxVariants)
 	} else {
-		return nil
-	}
-	if err != nil || len(variants) == 0 {
-		return nil
+		return nil, nil
 	}
 	if len(variants) > core.MaxVariants {
 		variants = variants[:core.MaxVariants]
 	}
-	return variants
+	return variants, err
 }
 
 var _ core.VersionHeaderProber = (*Manager)(nil)
@@ -870,148 +886,93 @@ func (m *Manager) ProbeVersionHeaders(ctx context.Context, user *core.User, key 
 	}
 	title, err := m.deps.Catalog.Get(core.WithLocalResponse(ctx), key)
 	if err != nil || title == nil {
-		return nil
+		return err
 	}
 
+	ctx = reqmemo.With(ctx)
 	budget := m.deps.HeaderProbeBudget
 	if budget <= 0 {
 		budget = transcode.DefaultHeaderProbeBudget
 	}
 	sem := make(chan struct{}, 4)
-	var (
-		wg             sync.WaitGroup
-		mu             sync.Mutex
-		inFlight       = make(map[string]bool)
-		inFlightCached = make(map[string]bool)
-		retryCached    = make(map[string]core.Release)
-		triedUncached  = make(map[string]bool)
-		done           = make(map[string]bool)
-	)
+	type work struct {
+		versionProbeAttempt
+		retry *core.Release
+	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	attempts := make(map[viewerProbeSelection]*work)
+
 	schedule := func(variants []core.ReleaseVariant) {
-		if ctx.Err() != nil {
-			return
-		}
-		if len(variants) > core.MaxVariants {
-			variants = variants[:core.MaxVariants]
-		}
-		for _, v := range variants {
-			// Auto is resolved and probed by ProbePlayMetadata (or already exact);
-			// skipping it prevents duplicate work when Auto and version probes run
-			// concurrently.
+		for _, v := range variants[:min(len(variants), core.MaxVariants)] {
+			if ctx.Err() != nil {
+				return
+			}
+			// Auto is independently handled by ProbePlayMetadata.
 			if v.Auto {
 				continue
 			}
-			// Scope each version to this title's episode so pack episodes never
-			// share one probe (#714).
-			rel := probeReleaseForTitle(v.Release, title)
-			if rel.ID == "" || strings.HasPrefix(rel.ID, core.VersionSelectorPrefix) {
+			rel, cached, ok := versionHeaderCandidate(v, title)
+			if !ok {
 				continue
 			}
-			id := rel.ScopedContentID(rel.ID)
-			knownCached := v.Availability == core.VersionCached ||
-				v.Availability == core.VersionInstant ||
-				len(rel.DebridCached) > 0
-
+			id := selectedViewerProbe(rel)
 			mu.Lock()
-			if done[id] {
-				mu.Unlock()
-				continue
-			}
-			if inFlight[id] {
-				if knownCached && !inFlightCached[id] && rel.Protocol == core.ProtocolTorrent {
-					retryCached[id] = rel
+			prev := attempts[id]
+			if prev != nil && prev.result == versionProbePending {
+				if prev.canRetry(cached) {
+					prev.retry = &rel
 				}
 				mu.Unlock()
 				continue
 			}
-			if !knownCached && triedUncached[id] {
+			if prev != nil && !prev.canRetry(cached) {
 				mu.Unlock()
 				continue
 			}
+			job := &work{versionProbeAttempt: versionProbeAttempt{cached: cached}}
+			attempts[id] = job
 			mu.Unlock()
 
-			if _, hit := m.CachedReleaseProbe(rel); hit {
+			// Mark the source pending before checking the caches, so repeated
+			// slot emissions can upgrade its availability without duplicating it.
+			if m.versionHeaderKnown(ctx, user.ID, key, rel) {
 				mu.Lock()
-				done[id] = true
+				job.result = versionProbeProbed
+				job.retry = nil
 				mu.Unlock()
 				continue
 			}
-			if _, hit := m.CachedVariantInfo(ctx, user.ID, key, rel.ID); hit {
-				mu.Lock()
-				done[id] = true
-				mu.Unlock()
-				continue
-			}
-
-			mu.Lock()
-			if done[id] {
-				mu.Unlock()
-				continue
-			}
-			if inFlight[id] {
-				if knownCached && !inFlightCached[id] && rel.Protocol == core.ProtocolTorrent {
-					retryCached[id] = rel
-				}
-				mu.Unlock()
-				continue
-			}
-			if !knownCached && triedUncached[id] {
-				mu.Unlock()
-				continue
-			}
-			inFlight[id] = true
-			inFlightCached[id] = knownCached
-			mu.Unlock()
-
 			wg.Add(1)
-			go func(r core.Release, id string, cached bool) {
+			go func(r core.Release, job *work) {
 				defer wg.Done()
-				acquired := false
 				select {
 				case sem <- struct{}{}:
-					acquired = true
 					defer func() { <-sem }()
 				case <-ctx.Done():
+					return
 				}
-				if !acquired || ctx.Err() != nil {
+				for ctx.Err() == nil {
+					result := m.probeOneVersionHeaderWithYield(ctx, key, r, budget, m.isShuttingDown)
 					mu.Lock()
-					delete(inFlight, id)
-					delete(inFlightCached, id)
-					delete(retryCached, id)
+					if result != versionProbeProbed && job.retry != nil {
+						r, job.retry = *job.retry, nil
+						job.cached = true
+						mu.Unlock()
+						continue
+					}
+					job.result = result
+					job.retry = nil
 					mu.Unlock()
 					return
 				}
-				for {
-					probed := m.probeOneVersionHeaderWithYield(ctx, key, r, budget, m.isShuttingDown)
-					mu.Lock()
-					if !probed && ctx.Err() == nil {
-						if r2, ok := retryCached[id]; ok {
-							delete(retryCached, id)
-							inFlightCached[id] = true
-							r = r2
-							cached = true
-							mu.Unlock()
-							continue
-						}
-					}
-					delete(inFlight, id)
-					delete(inFlightCached, id)
-					delete(retryCached, id)
-					if probed || cached || r.Protocol != core.ProtocolTorrent {
-						done[id] = true
-					} else {
-						triedUncached[id] = true
-					}
-					mu.Unlock()
-					return
-				}
-			}(rel, id, knownCached)
+			}(rel, job)
 		}
 	}
 
 	if watcher, ok := m.deps.Resolver.(versionSlotWatcher); ok {
 		req := m.versionProbeRequest(ctx, user, title, caps)
-		_ = watcher.WatchVersionSlots(
+		err = watcher.WatchVersionSlots(
 			core.WithoutLocalResponse(ctx),
 			req,
 			core.MaxVariants,
@@ -1019,9 +980,14 @@ func (m *Manager) ProbeVersionHeaders(ctx context.Context, user *core.User, key 
 			schedule,
 		)
 	} else {
-		schedule(m.offeredVariantsForProbing(core.WithoutLocalResponse(ctx), user, title, caps))
+		var variants []core.ReleaseVariant
+		variants, err = m.offeredVariantsForProbing(core.WithoutLocalResponse(ctx), user, title, caps)
+		schedule(variants)
 	}
 	wg.Wait()
+	if err != nil {
+		return err
+	}
 	return ctx.Err()
 }
 
@@ -1031,21 +997,21 @@ func (m *Manager) isShuttingDown() bool {
 	return m.closed || m.draining
 }
 
-func (m *Manager) runVersionProbes(user *core.User, key core.RatingKey, caps core.ClientCaps) bool {
+func (m *Manager) runVersionProbes(user *core.User, key core.RatingKey, caps core.ClientCaps) {
 	// Acquire the single global background header-probe slot, yielding if
 	// playback starts or the manager closes while waiting.
 	select {
 	case m.versionProbeSem <- struct{}{}:
 		defer func() { <-m.versionProbeSem }()
 	case <-m.ctx.Done():
-		return false
+		return
 	default:
 		// Another title's header probe is already running; do not queue a
 		// backlog of background probes.
-		return false
+		return
 	}
 	if m.isBackgroundBusy() {
-		return false
+		return
 	}
 
 	runCtx, cancel := context.WithCancel(m.ctx)
@@ -1062,17 +1028,20 @@ func (m *Manager) runVersionProbes(user *core.User, key core.RatingKey, caps cor
 	// Check once more after publishing cancel so a concurrent reserveLocked
 	// cannot race past us.
 	if m.isBackgroundBusy() {
-		return false
+		return
 	}
 
-	localCtx := core.WithLocalResponse(runCtx)
+	localCtx := reqmemo.With(core.WithLocalResponse(runCtx))
 	title, err := m.deps.Catalog.Get(localCtx, key)
 	if err != nil || title == nil {
-		return false
+		return
 	}
-	variants := m.offeredVariantsForProbing(runCtx, user, title, caps)
+	variants, err := m.offeredVariantsForProbing(localCtx, user, title, caps)
+	if err != nil {
+		m.log.Debug("version enumeration failed", "key", key, "err", err)
+	}
 	if len(variants) == 0 {
-		return false
+		return
 	}
 
 	budget := m.deps.HeaderProbeBudget
@@ -1082,32 +1051,42 @@ func (m *Manager) runVersionProbes(user *core.User, key core.RatingKey, caps cor
 
 	for _, v := range variants {
 		if runCtx.Err() != nil || m.isBackgroundBusy() {
-			return false
+			return
 		}
-		rel := probeReleaseForTitle(v.Release, title)
-		if rel.ID == "" || strings.HasPrefix(rel.ID, core.VersionSelectorPrefix) {
+		rel, cached, ok := versionHeaderCandidate(v, title)
+		if !ok {
 			continue
 		}
-		if _, hit := m.CachedReleaseProbe(rel); hit {
+		id := versionProbeCandidate{title: key, source: selectedViewerProbe(rel)}
+		// Only the goroutine holding versionProbeSem accesses the history.
+		if prev, exists := m.versionProbeAttempts[id]; exists && m.now().Sub(prev.at) < versionProbeCooldown && !prev.canRetry(cached) {
 			continue
 		}
-		if _, hit := m.CachedVariantInfo(runCtx, user.ID, key, rel.ID); hit {
+		if m.versionHeaderKnown(localCtx, user.ID, key, rel) {
 			continue
 		}
-		if !m.probeOneVersionHeader(runCtx, key, rel, budget) {
-			if runCtx.Err() != nil || m.isBackgroundBusy() {
-				return false
-			}
+		result := m.probeOneVersionHeaderWithYield(runCtx, key, rel, budget, m.isBackgroundBusy)
+		if runCtx.Err() != nil || m.isBackgroundBusy() {
+			return
+		}
+		m.recordVersionProbeAttempt(id, versionProbeAttempt{result: result, cached: cached, at: m.now()})
+	}
+}
+
+func (m *Manager) recordVersionProbeAttempt(id versionProbeCandidate, attempt versionProbeAttempt) {
+	if m.versionProbeAttempts == nil {
+		m.versionProbeAttempts = make(map[versionProbeCandidate]versionProbeAttempt)
+	}
+	if _, exists := m.versionProbeAttempts[id]; !exists && len(m.versionProbeAttempts) >= maxReleaseProbeCache {
+		for old := range m.versionProbeAttempts {
+			delete(m.versionProbeAttempts, old)
+			break
 		}
 	}
-	return true
+	m.versionProbeAttempts[id] = attempt
 }
 
-func (m *Manager) probeOneVersionHeader(ctx context.Context, key core.RatingKey, rel core.Release, budget int) bool {
-	return m.probeOneVersionHeaderWithYield(ctx, key, rel, budget, m.isBackgroundBusy)
-}
-
-func (m *Manager) probeOneVersionHeaderWithYield(ctx context.Context, key core.RatingKey, rel core.Release, budget int, yield func() bool) bool {
+func (m *Manager) probeOneVersionHeaderWithYield(ctx context.Context, key core.RatingKey, rel core.Release, budget int, yield func() bool) versionProbeResult {
 	bgCtx := ctx
 	if !core.IsBackgroundCheck(bgCtx) {
 		bgCtx = core.WithBackgroundBudget(bgCtx, func(context.Context, string, string, int64) error { return nil })
@@ -1123,28 +1102,31 @@ func (m *Manager) probeOneVersionHeaderWithYield(ctx context.Context, key core.R
 	switch rel.Protocol {
 	case core.ProtocolTorrent, core.ProtocolHTTP:
 		if m.deps.OpenCachedDebrid == nil {
-			return false
+			return versionProbeUnavailable
 		}
 		src, err = m.deps.OpenCachedDebrid(probeCtx, rel)
 	case core.ProtocolUsenet:
 		if m.deps.OpenVaulted == nil {
-			return false
+			return versionProbeUnavailable
 		}
 		src, rawPayload, err = m.deps.OpenVaulted(probeCtx, rel)
 	default:
-		return false
+		return versionProbeUnavailable
 	}
-	if err != nil || src == nil {
-		return false
+	if errors.Is(err, core.ErrNotAvailable) || (err == nil && src == nil) {
+		return versionProbeUnavailable
+	}
+	if err != nil {
+		return versionProbeFailed
 	}
 	defer func() { _ = src.Close() }()
 
 	if probeCtx.Err() != nil || (yield != nil && yield()) {
-		return false
+		return versionProbeFailed
 	}
 	size := src.Size()
 	if size <= 0 {
-		return false
+		return versionProbeFailed
 	}
 	reader := &budgetedHeaderReader{
 		src:   src,
@@ -1154,7 +1136,7 @@ func (m *Manager) probeOneVersionHeaderWithYield(ctx context.Context, key core.R
 
 	info, err := transcode.ProbeHeader(probeCtx, reader, size, budget)
 	if err != nil || info == nil || probeCtx.Err() != nil || (yield != nil && yield()) {
-		return false
+		return versionProbeFailed
 	}
 	mi := core.CloneMediaInfo(*info)
 	if mi.Size <= 0 {
@@ -1169,7 +1151,7 @@ func (m *Manager) probeOneVersionHeaderWithYield(ctx context.Context, key core.R
 	if m.deps.OnVersionProbed != nil {
 		m.deps.OnVersionProbed(key, rel)
 	}
-	return true
+	return versionProbeProbed
 }
 
 type prefetchReaderAt interface {

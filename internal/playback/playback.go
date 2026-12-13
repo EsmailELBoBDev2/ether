@@ -381,12 +381,13 @@ type Manager struct {
 	releaseProbeKeys    map[string]string
 	releaseProbesLoaded bool
 
-	versionProbeMu     sync.Mutex
-	versionProbeClosed bool
-	versionProbes      map[core.RatingKey]*versionProbeState
-	versionProbeCancel context.CancelFunc
-	versionProbeSem    chan struct{}
-	versionProbeWG     sync.WaitGroup
+	versionProbeMu       sync.Mutex
+	versionProbeClosed   bool
+	versionProbes        map[core.RatingKey]bool
+	versionProbeAttempts map[versionProbeCandidate]versionProbeAttempt
+	versionProbeCancel   context.CancelFunc
+	versionProbeSem      chan struct{}
+	versionProbeWG       sync.WaitGroup
 
 	versionPrechecks versionPrecheckRuns // picked-version checks run ahead of Play (version_precheck.go)
 
@@ -586,7 +587,7 @@ func New(deps Deps, cfg config.Config, opts Options) (*Manager, error) {
 		pinKick:          make(chan struct{}, 1),
 		releaseProbes:    map[string]core.MediaInfo{},
 		releaseProbeKeys: map[string]string{},
-		versionProbes:    map[core.RatingKey]*versionProbeState{},
+		versionProbes:    map[core.RatingKey]bool{},
 		versionProbeSem:  make(chan struct{}, 1),
 	}
 	m.resumeSaveCond = sync.NewCond(&m.resumeSaveMu)

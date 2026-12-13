@@ -111,6 +111,9 @@ type Item struct {
 	Duration  int64          `json:"durationMs"`
 	Rating    float64        `json:"rating"`
 	ViewedAt  int64          `json:"viewedAt"`
+	WatchedAt *time.Time     `json:"watchedAt,omitempty"`
+	RatedAt   *time.Time     `json:"ratedAt,omitempty"`
+	HasRating bool           `json:"hasRating,omitempty"`
 	Watchlist bool           `json:"watchlist,omitempty"`
 }
 type List struct {
@@ -348,8 +351,8 @@ func (s *Service) getOnce(ctx context.Context, base, token, path string) (contai
 	return c, nil
 }
 
-func (s *Service) mapMedia(ctx context.Context, base, token string, m media) (core.RatingKey, error) {
-	if k, err := s.mapMediaGUIDs(ctx, base, token, m); err == nil && k != 0 {
+func (s *Service) mapMedia(ctx context.Context, m media) (core.RatingKey, error) {
+	if k, err := s.mapMediaGUIDs(ctx, m); err == nil && k != 0 {
 		return k, nil
 	} else if errors.Is(err, context.Canceled) {
 		return 0, err
@@ -357,7 +360,7 @@ func (s *Service) mapMedia(ctx context.Context, base, token string, m media) (co
 	return s.mapMediaSearch(ctx, m)
 }
 
-func (s *Service) mapMediaGUIDs(ctx context.Context, base, token string, m media) (core.RatingKey, error) {
+func (s *Service) mapMediaGUIDs(ctx context.Context, m media) (core.RatingKey, error) {
 	guids := []string{m.GUID}
 	for _, g := range m.GUIDs {
 		guids = append(guids, g.ID)
@@ -444,27 +447,6 @@ func (s *Service) mapMediaGUIDs(ctx context.Context, base, token string, m media
 				}
 				if e == nil && t != nil && string(t.Type) == m.Type {
 					return t.Key, nil
-				}
-			}
-		}
-	}
-	gp := m.grandparentID()
-	if m.Type == "episode" && gp != "" && base != "" && m.hasEpisodeCoordinates() {
-		c, e := s.get(ctx, base, token, "/library/metadata/"+url.PathEscape(gp)+"?includeGuids=1")
-		if errors.Is(e, context.Canceled) {
-			return 0, e
-		}
-		if e == nil {
-			for _, item := range c.Items {
-				if !item.isMetadata() {
-					continue
-				}
-				item.Type = "show"
-				k, e := s.mapMedia(ctx, base, token, item)
-				if e == nil {
-					if key := pmsEpisodeKey(k, m.Season, m.Episode); key != 0 {
-						return key, nil
-					}
 				}
 			}
 		}
@@ -882,6 +864,7 @@ func (s *Service) Import(ctx context.Context, id string) (Plan, error) {
 		}
 		watchlistOnly := strings.HasPrefix(p.Source, "csv:") && strings.HasSuffix(p.Source, ":watchlist")
 		ratingsOnly := strings.HasPrefix(p.Source, "csv:") && strings.HasSuffix(p.Source, ":ratings")
+		csvHistory := strings.HasPrefix(p.Source, "csv:") && strings.HasSuffix(p.Source, ":history")
 		for _, it := range p.Items {
 			if watchlistOnly || it.Watchlist {
 				if err := watchlist.ImportTitleTx(ctx, tx, it.Viewer, titles[it.Key], time.Now().Unix()); err != nil {
@@ -890,8 +873,19 @@ func (s *Service) Import(ctx context.Context, id string) (Plan, error) {
 			}
 			if !watchlistOnly {
 				r := stateImportRecord(it)
-				r.RatingsOnly = ratingsOnly
-				batch.Records = append(batch.Records, r)
+				switch {
+				case csvHistory:
+					if !r.ViewedAt.IsZero() {
+						batch.History = append(batch.History, r)
+					}
+					if r.HasRating || r.Rating > 0 {
+						r.RatingsOnly = true
+						batch.Records = append(batch.Records, r)
+					}
+				case !ratingsOnly || r.HasRating || r.Rating > 0:
+					r.RatingsOnly = ratingsOnly
+					batch.Records = append(batch.Records, r)
+				}
 			}
 		}
 		for _, it := range p.History {
@@ -910,8 +904,13 @@ func (s *Service) Import(ctx context.Context, id string) (Plan, error) {
 }
 
 func stateImportRecord(it Item) state.ImportRecord {
-	r := state.ImportRecord{UserID: it.Viewer, Key: it.Key, Views: it.Views, Offset: time.Duration(it.Offset) * time.Millisecond, Duration: time.Duration(it.Duration) * time.Millisecond, Rating: it.Rating}
-	if it.ViewedAt > 0 {
+	r := state.ImportRecord{UserID: it.Viewer, Key: it.Key, Views: it.Views, Offset: time.Duration(it.Offset) * time.Millisecond, Duration: time.Duration(it.Duration) * time.Millisecond, Rating: it.Rating, HasRating: it.HasRating}
+	if it.RatedAt != nil {
+		r.RatedAt = *it.RatedAt
+	}
+	if it.WatchedAt != nil {
+		r.ViewedAt = *it.WatchedAt
+	} else if it.ViewedAt != 0 {
 		r.ViewedAt = time.Unix(it.ViewedAt, 0)
 	}
 	return r

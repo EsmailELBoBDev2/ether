@@ -238,7 +238,7 @@ func (m *sourceMapper) resolve(ctx context.Context, item media, fetched bool) (c
 func (m *sourceMapper) resolveBody(ctx context.Context, item media, fetched bool) (core.RatingKey, error) {
 	item = m.enrichFromLibrary(item)
 	// Resolve episode GUIDs before deriving an episode from the PMS parent.
-	key, err := m.service.mapMediaGUIDs(ctx, "", "", item)
+	key, err := m.service.mapMediaGUIDs(ctx, item)
 	if err == nil && key != 0 {
 		return key, nil
 	}
@@ -335,7 +335,7 @@ func (m *sourceMapper) movieFromLibrary(ctx context.Context, title string, year 
 		k := m.cached(cand.Key)
 		if k == 0 {
 			var err error
-			k, err = m.service.mapMediaGUIDs(ctx, m.base, m.token, cand)
+			k, err = m.service.mapMediaGUIDs(ctx, cand)
 			if err != nil {
 				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 					return 0, false
@@ -419,7 +419,7 @@ func (m *sourceMapper) showFor(ctx context.Context, grandparent string) (core.Ra
 					continue
 				}
 				item.Type = "show"
-				show, _ = m.service.mapMedia(ctx, m.base, m.token, item)
+				show, _ = m.service.mapMedia(ctx, item)
 				if show != 0 {
 					break
 				}

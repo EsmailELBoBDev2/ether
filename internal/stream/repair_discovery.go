@@ -226,13 +226,13 @@ func repairBaseName(pf *postedFile) string {
 func repairFileEvidence(ctx context.Context, bulk *bulkReader, pf *postedFile, blocks []par2.Block, needsProof bool) (verified, mismatch bool) {
 	f := blocks[0].File
 	buf := make([]byte, min(f.Length, par2.Hash16kSize))
-	n, _ := bulk.readRange(ctx, pf, buf, 0)
+	complete := repairEvidenceRange(ctx, bulk, pf, buf, 0, f.Length)
 	if pf.SizeKnown() && pf.Size() != f.Length {
 		return false, true
 	}
-	if n == len(buf) {
-		_, err := f.Verify(buf, 0)
-		return err == nil && pf.SizeKnown(), err != nil
+	if complete {
+		_, err := f.Verify(buf, f.Length)
+		return err == nil, err != nil
 	}
 	if needsProof && f.SliceSize <= 1<<20 {
 		// When the head has a hole, a later whole slice can prove identity.
@@ -242,11 +242,35 @@ func repairFileEvidence(ctx context.Context, bulk *bulkReader, pf *postedFile, b
 				break
 			}
 			clear(buf)
-			if n, _ := bulk.readRange(ctx, pf, buf[:b.Length], b.Offset); int64(n) == b.Length {
+			if repairEvidenceRange(ctx, bulk, pf, buf[:b.Length], b.Offset, f.Length) {
 				ok := b.Verify(buf)
-				return ok && pf.SizeKnown() && pf.Size() == f.Length, !ok || (pf.SizeKnown() && pf.Size() != f.Length)
+				return ok, !ok
 			}
 		}
 	}
 	return false, false
+}
+
+// Identity evidence requires exact placement and a matching decoded length
+// from every contributing article, including when the prefix spans slots.
+func repairEvidenceRange(ctx context.Context, bulk *bulkReader, pf *postedFile, dst []byte, off, length int64) bool {
+	fo := bulk.options()
+	for probes := max(1, bulk.e.opts.MaxProbes); len(dst) > 0 && probes > 0; probes-- {
+		slot := pf.locate(off)
+		seg, err := bulk.e.segmentRaw(ctx, bulk.r, pf, slot, bulk.prio, fo)
+		if err != nil || !seg.rangeExact || seg.fileSize != length {
+			return false
+		}
+		if off < seg.begin || off >= seg.end() {
+			// Fetching the slot may have corrected the estimated boundaries.
+			if pf.locate(off) == slot {
+				return false
+			}
+			continue
+		}
+		n := copy(dst, seg.data[off-seg.begin:])
+		dst = dst[n:]
+		off += int64(n)
+	}
+	return len(dst) == 0
 }

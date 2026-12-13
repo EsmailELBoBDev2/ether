@@ -379,15 +379,16 @@ func (e *Engine) selectArticleCheckFiles(ctx context.Context, rel *release) ([]*
 // search unrelated postings.
 func (r *release) indexArticleCheckNames() {
 	r.checkNames = make(map[string]*postedFile, len(r.files))
-	for _, pf := range r.postings {
+	for i, pf := range r.files {
+		rep := r.files[r.postingReps[i]]
 		for _, name := range [...]string{pf.file.Name, pf.file.OriginalName()} {
 			name = articleCheckBasename(name)
 			if name == "" {
 				continue
 			}
 			if previous, ok := r.checkNames[name]; !ok {
-				r.checkNames[name] = pf
-			} else if previous != pf {
+				r.checkNames[name] = rep
+			} else if previous != rep {
 				r.checkNames[name] = nil // ambiguous basename
 			}
 		}

@@ -1678,7 +1678,9 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 		// supplemental codec declaration emitted by the canonical writer.
 		rungs = nil
 	}
+	outputRange := ""
 	if len(rungs) > 0 {
+		outputRange = rungs[0].DynamicRange
 		for _, rung := range rungs {
 			writeRungVariant(&body, rung, s.adaptiveHLS)
 		}
@@ -1690,6 +1692,7 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 			return
 		}
 		dec := entry.Decision
+		outputRange = transcode.OutputDynamicRange(ps.Info, dec)
 		bw := ps.Info.BitrateKbps
 		if (!dec.VideoCopy || !dec.AudioCopy || ps.Info.Video() == nil) && dec.BitrateKbps > 0 {
 			bw = dec.BitrateKbps
@@ -1716,8 +1719,13 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 		}
 		fmt.Fprintf(&body, "#EXT-X-STREAM-INF:BANDWIDTH=%d%s%s\nbase/index.m3u8\n", bw*1000, transcode.HLSVariantGeometry(ps.Info, dec), transcode.HLSVariantAttributes(ps.Info, dec))
 	}
-	if fs, ok := hs.(core.HLSSDRFallbackSession); ok && s.public.Protocol == "vela" && body.String() != "#EXTM3U\n" {
-		// After every HDR variant, so an HDR output keeps HDR.
+	// AVPlayer can stay on the SDR range even when it has enough bandwidth
+	// for every PQ variant. Keep the HDR10 master's switching set in PQ
+	// when the client declares support for that output.
+	hdr10Client := !s.caps.ExplicitNoHDR && (s.caps.HDR10 ||
+		slices.Contains(s.caps.HDRFormats, "hdr10") || slices.Contains(s.caps.HDRFormats, "hdr10+"))
+	if fs, ok := hs.(core.HLSSDRFallbackSession); ok && s.public.Protocol == "vela" &&
+		!(outputRange == "hdr10" && hdr10Client) && body.String() != "#EXTM3U\n" {
 		if rung, ok := fs.SDRFallbackRung(); ok {
 			fallback := []core.HLSRung{rung}
 			if rawCap := r.URL.Query().Get("maxBitrate"); rawCap != "" {

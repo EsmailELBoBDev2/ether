@@ -292,11 +292,16 @@ func qualityMetadata(info core.MediaInfo, r rung) (video, peak int, codec, dr st
 // HDROutput reports a decision whose HLS output carries HDR (PQ or HLG,
 // including a Dolby Vision copy) rather than SDR.
 func HDROutput(info core.MediaInfo, d core.Decision) bool {
+	return OutputDynamicRange(info, d) != rangeSDR
+}
+
+// OutputDynamicRange reports the dynamic range carried by the HLS decision.
+func OutputDynamicRange(info core.MediaInfo, d core.Decision) string {
 	if info.Video() == nil {
-		return false
+		return rangeSDR
 	}
 	_, _, _, dr := qualityMetadata(info, rung{decision: d})
-	return dr != rangeSDR
+	return dr
 }
 
 func qualityHEVCProfileAllowed(profiles []string, dr string) bool {

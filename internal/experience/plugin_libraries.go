@@ -1626,7 +1626,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			}
 			totalMatched++
 		}
-		if page.NextCursor == "" || page.NextCursor == cursor {
+		if page.NextCursor == "" || len(page.Items) == 0 || page.NextCursor == cursor {
 			exhausted = true
 			break
 		}
@@ -1810,19 +1810,12 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 	}
 	levelRoleSQLReady := (q.Level == "" && q.Role == "") || hasQueryChildren || hasFilteredChildren
 	timeSort := q.Sort.IsLastViewed() || q.Sort == core.SortUpdated
-	indexedTime := hasQueryChildren && timeSort && !q.Recursive && piv.Title.MediaRole != core.MediaRolePlaylist
+	indexedTime := hasQueryChildren && timeSort && !q.Recursive && !piv.Title.OrderedList
 	if !needsCollectionGrant && v != nil && q.ChildScanLimit == 0 && pluginQuerySQLReady(q) && levelRoleSQLReady && len(q.Types) == 0 && len(q.UnservedTypes) == 0 && len(q.ExcludedTypes) == 0 &&
 		q.Watched == nil && v.MaxContentRating == "" && q.Filter.MaxContentRating == "" &&
 		len(q.Filter.ExcludeKeys) == 0 && len(q.Filter.ExcludeGenres) == 0 && s.pluginPolicyPassive(v) && (q.Sort == "" || indexedTime) && q.Limit > 0 {
 		return s.readCommittedPluginPage(ctx, "child:"+parent.String(), nil, q, func(prefix string, checkpoint func(int, string)) (core.Page, error) {
-			cursor := ""
-			curOffset := 0
-			if offset > 0 {
-				if cached, at, ok := s.pluginCursors.floor(prefix, offset); ok {
-					cursor = cached
-					curOffset = at
-				}
-			}
+			cursor, curOffset, _ := s.pluginCursors.floor(prefix, offset)
 			if skipper, ok := s.d.PluginLibraries.(PluginChildrenSkipper); ok && curOffset < offset {
 				next, skipped, supported, err := skipper.SkipChildren(ctx, parent, q, cursor, offset-curOffset)
 				if err != nil {
@@ -1830,36 +1823,42 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 				}
 				if supported {
 					if next == "" {
-						return core.Page{Items: []core.Title{}, Total: curOffset + skipped}, nil
+						return core.Page{Items: []core.Title{}, Total: curOffset + skipped, TotalExact: true}, nil
 					}
 					curOffset += skipped
 					cursor = next
 					checkpoint(curOffset, cursor)
 				}
 			}
-			for curOffset < offset {
-				step := min(offset-curOffset, 500)
-				page, err := fetchChildren(cursor, step)
+
+			out := core.Page{Items: []core.Title{}}
+			const maxChildPages = 16
+			for range maxChildPages {
+				remaining := limit - len(out.Items)
+				skipping := curOffset < offset
+				if skipping {
+					remaining = offset - curOffset
+				}
+				page, err := fetchChildren(cursor, min(remaining, 500))
 				if err != nil {
 					return core.Page{}, err
 				}
-				if page.NextCursor == "" || page.NextCursor == cursor {
-					return core.Page{Items: []core.Title{}, Total: page.Total, TotalExact: page.TotalExact}, nil
-				}
 				curOffset += len(page.Items)
+				if !skipping {
+					out.Items = append(out.Items, page.Items...)
+				}
+				out.Total, out.TotalExact = page.Total, page.TotalExact
+				if page.NextCursor == "" || page.NextCursor == cursor {
+					return out, nil
+				}
 				cursor = page.NextCursor
 				checkpoint(curOffset, cursor)
+				if len(out.Items) == limit {
+					return out, nil
+				}
 			}
-			page, err := fetchChildren(cursor, limit)
-			if err != nil {
-				return core.Page{}, err
-			}
-			checkpoint(offset+len(page.Items), page.NextCursor)
-			if page.Items == nil {
-				page.Items = []core.Title{}
-			}
-			return core.Page{Items: page.Items, Total: page.Total, TotalExact: page.TotalExact,
-				ScanTruncated: len(page.Items) < limit && page.NextCursor != ""}, nil
+			out.ScanTruncated = true
+			return out, nil
 		})
 	}
 

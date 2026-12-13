@@ -165,6 +165,7 @@ func (c *KindCatalog) readRecursiveChildren(ctx context.Context, rec pluginitems
 			return pluginitems.BrowsePage{}, err
 		}
 		page.NextCursor = recursiveChildPrefix + base64.RawURLEncoding.EncodeToString(data)
+		page.Total++
 	}
 	if q.Sort.IsLastViewed() && len(page.Items) > 0 {
 		if err := c.items.LoadItemHistory(ctx, lib.ID, core.CatalogViewerID(ctx), page.Items); err != nil {

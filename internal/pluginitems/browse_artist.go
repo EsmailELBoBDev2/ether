@@ -13,7 +13,7 @@ func init() {
 	for _, dialect := range []store.Dialect{store.SQLite, store.Postgres} {
 		keys := artistReleaseOrder(dialect)
 		store.RegisterDialect("pluginitems", 54, dialect,
-			"CREATE INDEX plugin_items_artist_release ON plugin_items(library_id, parent_ref, "+keys+");")
+			"CREATE INDEX IF NOT EXISTS plugin_items_artist_release ON plugin_items(library_id, parent_ref, "+keys+");")
 	}
 }
 

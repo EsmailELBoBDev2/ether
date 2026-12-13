@@ -115,7 +115,8 @@ func canonicalSectionValue(raw json.RawMessage, typ reflect.Type) (json.RawMessa
 		}
 		canonical := make(map[string]json.RawMessage, len(fields))
 		for key, value := range fields {
-			name, member := key, typ
+			name := key
+			var member reflect.Type
 			if typ.Kind() == reflect.Map {
 				member = typ.Elem()
 			} else {

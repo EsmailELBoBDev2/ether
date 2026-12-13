@@ -3,16 +3,16 @@ package localmedia
 import (
 	"context"
 
+	"github.com/braedonsaunders/ether/internal/localmedia/rootsql"
+
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// RootNodeJoinSQL joins observations to local_roots (aliased r) by primary
-// key. The query binds the current node ID, or an empty string on standalone.
-const RootNodeJoinSQL = ` LEFT JOIN local_node_roots nr
-	ON nr.root_id=r.id AND nr.node_id=? AND nr.path=r.path`
-
-// RootOnlineSQL uses pre-upgrade state until this node reports on the mount.
-const RootOnlineSQL = `COALESCE(nr.online, r.online)`
+// RootNodeJoinSQL and RootOnlineSQL read a root's mount state for this node.
+const (
+	RootNodeJoinSQL = rootsql.NodeJoin
+	RootOnlineSQL   = rootsql.Online
+)
 
 func (s *Service) applyNodeRootStatus(ctx context.Context, id int64, path string, st RootStatus, start bool) error {
 	now := s.now().Unix()

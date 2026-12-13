@@ -53,7 +53,7 @@ func TestMergeLibraryPiecesInterleavesCombinedRow(t *testing.T) {
 	if merged.Type != "mixed" || merged.Size != 5 || merged.More || merged.TotalSize == nil || *merged.TotalSize != 5 {
 		t.Fatalf("merged shape: type %q size %d more %v total %v", merged.Type, merged.Size, merged.More, merged.TotalSize)
 	}
-	if merged.HubKey != "/library/metadata/m1,s1,m2,m3,s2" || merged.Key != merged.HubKey {
+	if merged.HubKey != "/library/metadata/m1,s1,m2,m3,s2" || merged.Key != merged.HubKey+"?etherPage=1" {
 		t.Fatalf("merged keys: hubKey %q key %q", merged.HubKey, merged.Key)
 	}
 	if rows[0].Size != 0 || len(rows[0].Metadata) != 3 {

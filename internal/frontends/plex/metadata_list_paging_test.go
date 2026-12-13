@@ -16,9 +16,8 @@ type listPage struct {
 	} `json:"Metadata"`
 }
 
-// Plex Web pages a Home row through the row's key. A row that mixes
-// libraries has an id-list key, so the list must answer the requested window
-// with offset and totalSize, as PMS does; an unpaged request keeps the whole list.
+// Plex Web pages a merged Home row through its listing key. The hubKey
+// still returns the whole batch when a client refreshes the row.
 func TestMetadataKeyListHonorsPage(t *testing.T) {
 	decode := func(t *testing.T, rec *httptest.ResponseRecorder) listPage {
 		t.Helper()
@@ -36,18 +35,21 @@ func TestMetadataKeyListHonorsPage(t *testing.T) {
 	list := "/library/metadata/" + fightClub.Key.String() + "," + alien.Key.String() + "," + breakingBad.Key.String()
 	accept := map[string]string{"Accept": "application/json"}
 
-	all := decode(t, f.request(t, http.MethodGet, list, accept))
-	if all.Size != 3 || len(all.Metadata) != 3 || all.Offset != nil || all.TotalSize != nil {
-		t.Fatalf("unpaged list: size=%d items=%d offset=%v total=%v", all.Size, len(all.Metadata), all.Offset, all.TotalSize)
+	listing := list + "?etherPage=1"
+	for _, path := range []string{listing, list + "?X-Plex-Container-Start=1&X-Plex-Container-Size=1"} {
+		all := decode(t, f.request(t, http.MethodGet, path, accept))
+		if all.Size != 3 || len(all.Metadata) != 3 || all.Offset != nil || all.TotalSize != nil {
+			t.Fatalf("whole batch at %s: %+v", path, all)
+		}
 	}
 
-	page := decode(t, f.request(t, http.MethodGet, list+"?X-Plex-Container-Start=1&X-Plex-Container-Size=1", accept))
+	page := decode(t, f.request(t, http.MethodGet, listing+"&X-Plex-Container-Start=1&X-Plex-Container-Size=1", accept))
 	if page.TotalSize == nil || *page.TotalSize != 3 || page.Offset == nil || *page.Offset != 1 || page.Size != 1 ||
 		len(page.Metadata) != 1 || page.Metadata[0].RatingKey != alien.Key.String() {
 		t.Fatalf("second item page: %+v", page)
 	}
 
-	rest := decode(t, f.request(t, http.MethodGet, list, map[string]string{
+	rest := decode(t, f.request(t, http.MethodGet, listing, map[string]string{
 		"Accept":                 "application/json",
 		"X-Plex-Container-Start": "2",
 		"X-Plex-Container-Size":  "54",
@@ -57,8 +59,8 @@ func TestMetadataKeyListHonorsPage(t *testing.T) {
 		t.Fatalf("tail page: %+v", rest)
 	}
 
-	past := decode(t, f.request(t, http.MethodGet, list+"?X-Plex-Container-Start=12&X-Plex-Container-Size=54", accept))
-	if past.TotalSize == nil || *past.TotalSize != 3 || past.Size != 0 || len(past.Metadata) != 0 {
+	past := decode(t, f.request(t, http.MethodGet, listing+"&X-Plex-Container-Start=12&X-Plex-Container-Size=54", accept))
+	if past.TotalSize == nil || *past.TotalSize != 3 || past.Offset == nil || *past.Offset != 3 || past.Size != 0 || len(past.Metadata) != 0 {
 		t.Fatalf("page past the end: %+v", past)
 	}
 }

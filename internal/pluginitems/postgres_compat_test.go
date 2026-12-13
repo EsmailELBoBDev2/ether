@@ -344,7 +344,8 @@ func TestPostgresCompatQueries(t *testing.T) {
 		const musicLibID = core.LibraryID(93)
 		const musicPlugin = "test.pgcompat.music"
 		const musicKind = "music"
-		if _, err := s.UpsertKind(ctx, musicPlugin, musicLibID, branchingMusicDecl(), false); err != nil {
+		musicRec, err := s.UpsertKind(ctx, musicPlugin, musicLibID, branchingMusicDecl(), false)
+		if err != nil {
 			t.Fatalf("UpsertKind(music): %v", err)
 		}
 		artistRef := core.NewItemRef(musicPlugin, musicKind, "ar1")
@@ -429,14 +430,15 @@ func TestPostgresCompatQueries(t *testing.T) {
 		if err != nil || cnt != 2 || maxFresh.IsZero() {
 			t.Fatalf("ChildrenCountAndFreshness(populated) = (%d, %v, %v), want 2 + non-zero time", cnt, maxFresh, err)
 		}
-		if err := s.MarkFacetExpansionRunning(ctx, musicPlugin, musicKind, musicLibID, "parent", string(artistRef)); err != nil {
+		attempt, err := s.MarkFacetExpansionRunning(ctx, musicRec, "parent", string(artistRef))
+		if err != nil {
 			t.Fatalf("MarkFacetExpansionRunning: %v", err)
 		}
 		exp, ok, err := s.GetFacetExpansion(ctx, musicPlugin, musicKind, "parent", string(artistRef))
 		if err != nil || !ok || exp.State != ExpansionStateRunning {
 			t.Fatalf("GetFacetExpansion(running) = (%+v, %v, %v)", exp, ok, err)
 		}
-		if err := s.FinishFacetExpansion(ctx, musicPlugin, musicKind, musicLibID, "parent", string(artistRef), ExpansionStateDone, 2, ""); err != nil {
+		if err := s.FinishFacetExpansion(ctx, attempt, ExpansionStateDone, 2, "", "", ExpansionChildCoverage{}); err != nil {
 			t.Fatalf("FinishFacetExpansion: %v", err)
 		}
 		exp, ok, err = s.GetFacetExpansion(ctx, musicPlugin, musicKind, "parent", string(artistRef))

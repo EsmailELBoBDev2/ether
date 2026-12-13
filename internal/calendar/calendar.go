@@ -233,11 +233,12 @@ const (
 
 // Calendar returns the calendar for q, reusing a recent assembly.
 func (s *Service) Calendar(ctx context.Context, q Query) (*Response, error) {
-	q = normalize(q, s.o.Now())
-	key := q.cacheKey()
 	now := s.o.Now()
+	q = normalize(q, now)
+	key := q.cacheKey()
+	today := now.In(q.Location).Format(time.DateOnly)
 	s.mu.Lock()
-	if c, ok := s.cache[key]; ok && now.Sub(c.at) < cacheTTL {
+	if c, ok := s.cache[key]; ok && now.Sub(c.at) >= 0 && now.Sub(c.at) < cacheTTL && c.resp.Today == today {
 		s.mu.Unlock()
 		return c.resp, nil
 	}

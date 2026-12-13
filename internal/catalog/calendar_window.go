@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -24,57 +25,101 @@ func (c *Catalog) CalendarTrendingKeys(ctx context.Context) []core.RatingKey {
 	return keys
 }
 
-// CalendarWindow reads dated mirror entries, bounded by date indexes. Movies
-// use the first known home release, with an optional theatrical fallback.
-// selectTitles can narrow the dated results before policy and order hydration.
+// CalendarWindow reads dated mirror entries using indexed date cursors.
+// The limit is applied after interest and effective schedule selection.
 func (c *Catalog) CalendarWindow(ctx context.Context, from, until time.Time, limit int, movieFallback bool, selectTitles func([]core.Title) ([]core.Title, error)) ([]ScheduleEntry, error) {
-	queries := []string{
-		`SELECT ` + prefixedCols("t") + ` FROM catalog_titles t
-		  WHERE t.type='episode' AND t.release_known=1 AND t.adult=0 AND t.season>0
-		  AND t.released_ts>=? AND t.released_ts<? ORDER BY t.released_ts,t.key LIMIT ?`,
-		`SELECT ` + prefixedCols("t") + ` FROM catalog_titles t
-		  WHERE t.type='season' AND t.release_known=1 AND t.adult=0 AND t.season>0
-		  AND t.released_ts>=? AND t.released_ts<?
-		  AND NOT EXISTS (SELECT 1 FROM catalog_titles e WHERE e.show_key=t.show_key
-		    AND e.season=t.season AND e.type='episode' AND e.episode=1 AND e.release_known=1 LIMIT 1 OFFSET 0)
-		  ORDER BY t.released_ts,t.key LIMIT ?`,
-		`SELECT ` + prefixedCols("t") + ` FROM catalog_home_release h
-		  CROSS JOIN catalog_titles t WHERE t.key=h.key AND h.checked=1
-		  AND h.earliest_ts>0 AND h.earliest_ts>=? AND h.earliest_ts<? AND t.type='movie' AND t.adult=0
-		  ORDER BY h.earliest_ts,h.key LIMIT ?`,
-	}
-	if movieFallback {
-		queries = append(queries, `SELECT `+prefixedCols("t")+` FROM catalog_titles t
-		  WHERE t.type='movie' AND t.release_known=1 AND t.adult=0
-		  AND t.released_ts>=? AND t.released_ts<?
-		  AND NOT EXISTS (SELECT 1 FROM catalog_home_release h WHERE h.key=t.key AND h.checked=1 AND h.earliest_ts>0 LIMIT 1 OFFSET 0)
-		  ORDER BY t.released_ts,t.key LIMIT ?`)
-	}
-	var candidates []core.Title
-	candidatesDone := core.MeasureSearch(ctx, "candidates")
-	for _, query := range queries {
-		titles, err := c.scheduleRows(ctx, query, from.Unix(), until.Unix(), limit)
-		if err != nil {
-			candidatesDone()
-			return nil, err
-		}
-		candidates = append(candidates, titles...)
-	}
-	candidatesDone()
-	if selectTitles != nil {
-		var err error
-		candidates, err = selectTitles(candidates)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(candidates) == 0 {
+	if !until.After(from) || limit <= 0 {
 		return nil, nil
 	}
 
+	type dateScan struct {
+		sql      string
+		kind     core.MediaType
+		provider bool
+	}
+	scans := []dateScan{
+		{calendarTitleWindow("episode", ""), core.TypeEpisode, false},
+		{`SELECT ` + prefixedCols("t") + `,p.air_ts FROM catalog_episode_provider_air p
+		  CROSS JOIN catalog_titles t WHERE t.key=p.key AND p.air_ts<>0
+		  AND p.air_ts<? AND (p.air_ts,p.key)>(?,?) AND t.type='episode' AND t.adult=0
+		  ORDER BY p.air_ts,p.key LIMIT ?`, core.TypeEpisode, false},
+		{calendarTitleWindow("season", " AND t.season>0"), core.TypeSeason, false},
+		{`SELECT ` + prefixedCols("t") + `,h.earliest_ts FROM catalog_home_release h
+		  CROSS JOIN catalog_titles t WHERE t.key=h.key AND h.checked=1 AND h.earliest_ts>0
+		  AND h.earliest_ts<? AND (h.earliest_ts,h.key)>(?,?) AND t.type='movie' AND t.adult=0
+		  ORDER BY h.earliest_ts,h.key LIMIT ?`, core.TypeMovie, false},
+	}
+	if movieFallback {
+		scans = append(scans, dateScan{calendarTitleWindow("movie", `
+			AND NOT EXISTS (SELECT 1 FROM catalog_home_release h WHERE h.key=t.key AND h.checked=1 AND h.earliest_ts>0 LIMIT 1 OFFSET 0)`),
+			core.TypeMovie, false})
+	}
+	if c.canProjectAlternateOrders() {
+		scans = append(scans,
+			dateScan{calendarProviderWindow("catalog_order_episodes", "episode_key"), core.TypeEpisode, true},
+			dateScan{calendarProviderWindow("catalog_order_seasons", "season_key"), core.TypeSeason, true})
+	}
+
+	chosen := make(map[core.MediaType][]scheduledTitle, 3)
+	seen := make(map[core.RatingKey]bool)
+	for _, scan := range scans {
+		var low, high any = from.Unix(), until.Unix()
+		if scan.provider {
+			low, high = orderDateBound(from), orderDateBound(until)
+		}
+		cursor := calendarCursor{date: low}
+		accepted := 0
+		for accepted < limit {
+			pageSize := min(limit, 500)
+			done := core.MeasureSearch(ctx, "candidates")
+			page, err := c.calendarDatePage(ctx, scan.sql, high, cursor, pageSize, scan.provider)
+			done()
+			if err != nil {
+				return nil, err
+			}
+			if len(page) == 0 {
+				break
+			}
+			cursor = page[len(page)-1].cursor
+			var selected []core.Title
+			for _, row := range page {
+				if !seen[row.title.Key] {
+					selected = append(selected, row.title)
+				}
+			}
+			if selectTitles != nil && len(selected) > 0 {
+				selected, err = selectTitles(selected)
+				if err != nil {
+					return nil, err
+				}
+			}
+			matched, err := c.calendarDateMatches(ctx, scan.kind, page, selected, from, until)
+			if err != nil {
+				return nil, err
+			}
+			for _, row := range matched {
+				if !seen[row.title.Key] {
+					seen[row.title.Key] = true
+					chosen[scan.kind] = append(chosen[scan.kind], row)
+					accepted++
+					if accepted == limit {
+						break
+					}
+				}
+			}
+			if len(page) < pageSize {
+				break
+			}
+		}
+	}
+
+	episodes, premieres := chosen[core.TypeEpisode], chosen[core.TypeSeason]
+	slices.SortFunc(episodes, compareScheduledTitles)
+	slices.SortFunc(premieres, compareScheduledTitles)
+	candidates := slices.Concat(episodes, premieres, chosen[core.TypeMovie])
 	hydrateDone := core.MeasureSearch(ctx, "hydrate")
 	defer hydrateDone()
-	entries, err := c.scheduleEntries(ctx, candidates)
+	entries, err := c.scheduleEffectiveEntries(ctx, candidates)
 	if err != nil {
 		return nil, err
 	}
@@ -91,8 +136,125 @@ func (c *Catalog) CalendarWindow(ctx context.Context, from, until time.Time, lim
 	return entries, nil
 }
 
+func calendarTitleWindow(kind, filter string) string {
+	return `SELECT ` + prefixedCols("t") + `,t.released_ts FROM catalog_titles t
+		WHERE t.type='` + kind + `' AND t.release_known=1 AND t.adult=0
+		AND t.released_ts<? AND (t.released_ts,t.key)>(?,?)` + filter +
+		` ORDER BY t.released_ts,t.key LIMIT ?`
+}
+
+func calendarProviderWindow(table, key string) string {
+	return `SELECT ` + prefixedCols("t") + `,p.air_date FROM (
+		SELECT DISTINCT p.air_date,p.` + key + ` FROM ` + table + ` p
+		WHERE p.season>0 AND p.air_date<>'' AND p.air_date<? AND (p.air_date,p.` + key + `)>(?,?)
+		AND EXISTS (SELECT 1 FROM catalog_titles t WHERE t.key=p.` + key + ` AND t.adult=0 LIMIT 1 OFFSET 0)
+		ORDER BY p.air_date,p.` + key + ` LIMIT ?
+	) p CROSS JOIN catalog_titles t ON t.key=p.` + key + `
+	ORDER BY p.air_date,p.` + key
+}
+
+type calendarCursor struct {
+	date any
+	key  core.RatingKey
+}
+
+type calendarCandidate struct {
+	title  core.Title
+	cursor calendarCursor
+	air    int64
+}
+
+func (c *Catalog) calendarDatePage(ctx context.Context, query string, until any, cursor calendarCursor, limit int, provider bool) ([]calendarCandidate, error) {
+	rows, err := c.db.QueryContext(ctx, query, until, cursor.date, cursor.key, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var page []calendarCandidate
+	for rows.Next() {
+		var row calendarCandidate
+		var date string
+		var dest any = &row.air
+		if provider {
+			dest = &date
+		}
+		t, err := scanTitle(rows, dest)
+		if err != nil {
+			return nil, err
+		}
+		row.title = t.t
+		row.cursor = calendarCursor{row.air, t.t.Key}
+		if provider {
+			row.cursor.date = date
+			row.air = metadataDate(date).Unix()
+		}
+		page = append(page, row)
+	}
+	return page, rows.Err()
+}
+
+func (c *Catalog) calendarDateMatches(ctx context.Context, kind core.MediaType, page []calendarCandidate, selected []core.Title, from, until time.Time) ([]scheduledTitle, error) {
+	matches := make(map[core.RatingKey]scheduledTitle, len(selected))
+	if kind == core.TypeMovie {
+		for _, title := range selected {
+			matches[title.Key] = scheduledTitle{title: title}
+		}
+	} else {
+		for batch := range store.Chunks(selected, 150) {
+			shows := make([]core.RatingKey, 0, len(batch))
+			for _, title := range batch {
+				shows = append(shows, title.ShowKey)
+			}
+			shows = uniqueRatingKeys(shows)
+			if len(shows) == 0 {
+				continue
+			}
+			scope, args, err := c.calendarEpisodeScope(ctx, shows)
+			if err != nil {
+				return nil, err
+			}
+			keyFilter := `.key IN (` + placeholders(len(batch)) + `)`
+			for _, title := range batch {
+				args = append(args, title.Key)
+			}
+			query := scheduledEpisodesSQL + ` AND e` + keyFilter + ` AND e.air_ts>=? AND e.air_ts<?`
+			if kind == core.TypeSeason {
+				query = c.scheduledPremieresSQL(` AND air`+keyFilter) + ` AND air.air_ts>=? AND air.air_ts<?`
+			}
+			rows, err := c.effectiveScheduleRows(ctx, scope+query, append(args, from.Unix(), until.Unix())...)
+			if err != nil {
+				return nil, err
+			}
+			for _, row := range rows {
+				matches[row.title.Key] = row
+			}
+		}
+	}
+	// Keep the cursor order, and accept only the source row carrying the
+	// effective date. Other orders may have dated rows for the same key.
+	var out []scheduledTitle
+	for _, candidate := range page {
+		if row, ok := matches[candidate.title.Key]; ok {
+			if kind == core.TypeMovie {
+				row.air = candidate.air
+			}
+			if row.air == candidate.air {
+				out = append(out, row)
+			}
+		}
+	}
+	return out, nil
+}
+
 func init() {
 	store.RegisterAfter("catalog_calendar_home", "catalog")
+	store.RegisterAfter("catalog_calendar_dates", "catalog")
+	store.Register("catalog_calendar_dates", 2, `CREATE INDEX catalog_calendar_provider_air
+		ON catalog_episode_provider_air(air_ts,key) WHERE air_ts<>0;`)
+	store.Register("catalog_calendar_dates", 1, `CREATE INDEX catalog_calendar_order_episode_date
+		ON catalog_order_episodes(air_date,episode_key) WHERE season>0 AND air_date<>'';
+		CREATE INDEX catalog_calendar_order_season_date
+		ON catalog_order_seasons(air_date,season_key) WHERE season>0 AND air_date<>'';`)
 	store.Register("catalog_calendar_home", 2, `CREATE INDEX catalog_calendar_movies
 		ON catalog_titles(released_ts,key) WHERE type='movie' AND release_known=1 AND adult=0;
 		CREATE INDEX catalog_calendar_first_episode ON catalog_titles(show_key,season)

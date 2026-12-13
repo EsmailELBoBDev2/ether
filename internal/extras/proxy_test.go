@@ -24,7 +24,7 @@ func TestExtrasOutboundProxy(t *testing.T) {
 
 	const secretPass = "s3cr3tProxyPass"
 	var proxyHits atomic.Int32
-	mp4Body := append([]byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, make([]byte, 64)...)
+	mp4Body := sizedTrailerMP4Fixture(76, "")
 	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		proxyHits.Add(1)
 		w.Header().Set("Content-Type", "video/mp4")

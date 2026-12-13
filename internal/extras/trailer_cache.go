@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/httprange"
 	"github.com/braedonsaunders/ether/internal/mediaproc"
 )
 
@@ -312,11 +313,12 @@ func (s *Service) fillTrailer(parent context.Context, e Extra, generation string
 func (s *Service) useCachedTrailer(path string, cap int64) (bool, error) {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
-	hit, err := os.Lstat(path)
-	if err != nil || !hit.Mode().IsRegular() || hit.Size() == 0 || hit.Size() > cap {
+	hit, err := s.openTrailerFileLocked(path, cap)
+	if err != nil {
 		return false, nil
 	}
-	if err := s.trimTrailerCacheLocked(cap, 0, hit.Name()); err != nil {
+	_ = hit.Close()
+	if err := s.trimTrailerCacheLocked(cap, 0, filepath.Base(path)); err != nil {
 		return false, err
 	}
 	now := s.now()
@@ -360,7 +362,7 @@ func (s *Service) cacheExtra(ctx context.Context, e Extra, cached CachedTrailer,
 		if err := validateStagedMP4(stage, downloadLimit); err != nil {
 			return CachedTrailer{}, err
 		}
-		if err := os.Rename(stage, cached.Path); err != nil {
+		if err := s.publishStagedTrailer(stage, cached.Path); err != nil {
 			return CachedTrailer{}, err
 		}
 		return cached, nil
@@ -427,7 +429,7 @@ func (s *Service) cacheExtra(ctx context.Context, e Extra, cached CachedTrailer,
 				lastErr = err
 				continue
 			}
-			if err := os.Rename(stage, cached.Path); err != nil {
+			if err := s.publishStagedTrailer(stage, cached.Path); err != nil {
 				return CachedTrailer{}, err
 			}
 			return cached, nil
@@ -456,10 +458,10 @@ func (s *Service) cacheExtra(ctx context.Context, e Extra, cached CachedTrailer,
 		return CachedTrailer{}, ErrCacheUnsupported
 	}
 	if resolved.AudioURL != "" {
-		if err := s.evictForReserve(cap, entryLimit); err != nil {
-			return CachedTrailer{}, err
-		}
 		if live != nil {
+			if err := s.evictForReserve(cap, entryLimit); err != nil {
+				return CachedTrailer{}, err
+			}
 			err := s.muxLiveExtra(ctx, resolved, live, cached.Path, entryLimit)
 			if err == nil {
 				return cached, nil
@@ -475,30 +477,66 @@ func (s *Service) cacheExtra(ctx context.Context, e Extra, cached CachedTrailer,
 			}
 			return CachedTrailer{}, err
 		}
-		f, err := os.OpenFile(stage, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0600)
-		if err != nil {
-			return CachedTrailer{}, err
-		}
-		muxErr := s.muxExtra(ctx, resolved, f, entryLimit)
-		closeErr := f.Close()
-		if muxErr != nil {
-			return CachedTrailer{}, muxErr
-		}
-		if closeErr != nil {
-			return CachedTrailer{}, closeErr
-		}
-		if err := validateStagedMP4(stage, entryLimit); err != nil {
+		if err := s.stageMuxedTrailer(ctx, resolved, stage, entryLimit, cap); err != nil {
 			return CachedTrailer{}, err
 		}
 	} else {
-		if err := s.downloadHTTPMP4(ctx, resolved, stage, entryLimit, cap); err != nil {
+		err := s.downloadHTTPMP4(ctx, resolved, stage, entryLimit, cap)
+		if expiredTrailerURL(err) && e.Source == SourceCommand {
+			s.invalidateCommandResolution(resolved)
+			if ctx.Err() == nil {
+				retryCtx, cancel := context.WithTimeout(ctx, resolverTimeout)
+				retry, resolveErr := s.Resolve(retryCtx, e)
+				cancel()
+				if resolveErr != nil {
+					return CachedTrailer{}, resolveErr
+				}
+				switch {
+				case retry.AudioURL != "":
+					err = s.stageMuxedTrailer(ctx, retry, stage, entryLimit, cap)
+				case retry.Container == "mp4":
+					err = s.downloadHTTPMP4(ctx, retry, stage, entryLimit, cap)
+				default:
+					err = ErrCacheUnsupported
+				}
+				if expiredTrailerURL(err) {
+					s.invalidateCommandResolution(retry)
+				}
+			}
+		}
+		if err != nil {
 			return CachedTrailer{}, err
 		}
 	}
-	if err := os.Rename(stage, cached.Path); err != nil {
+	if err := s.publishStagedTrailer(stage, cached.Path); err != nil {
 		return CachedTrailer{}, err
 	}
 	return cached, nil
+}
+
+func (s *Service) stageMuxedTrailer(ctx context.Context, source Resolved, stage string, limit, cap int64) error {
+	if err := s.evictForReserve(cap, limit); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(stage, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0600)
+	if err != nil {
+		return err
+	}
+	muxErr := s.muxExtra(ctx, source, f, limit)
+	closeErr := f.Close()
+	if muxErr != nil {
+		return muxErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return validateStagedMP4(stage, limit)
+}
+
+func expiredTrailerURL(err error) bool {
+	var status trailerHTTPStatus
+	return errors.As(err, &status) && (status == http.StatusGone || status == http.StatusNotFound ||
+		status == http.StatusForbidden || status == http.StatusUnauthorized)
 }
 
 func (s *Service) evictForReserve(cap, reserve int64) error {
@@ -575,7 +613,7 @@ func (s *Service) resolveDiscoverVariants(ctx context.Context, e Extra) ([]disco
 }
 
 func (s *Service) downloadHTTPMP4(ctx context.Context, resolved Resolved, stage string, entryLimit, cap int64) error {
-	response, err := s.openTrailerHTTP(ctx, resolved, http.MethodGet, "", nil)
+	response, err := s.openTrailerHTTP(ctx, resolved, http.MethodGet, httprange.Request{}, nil)
 	if err != nil {
 		return scrubProxyErr(err, egress.Current().Proxy)
 	}
@@ -603,8 +641,6 @@ func (s *Service) downloadHTTPMP4(ctx context.Context, resolved Resolved, stage 
 	if copyErr == nil && tailErr != nil && tailErr != io.EOF {
 		copyErr = tailErr
 	}
-	var header [12]byte
-	_, readErr := f.ReadAt(header[:], 0)
 	closeErr := f.Close()
 	if copyErr != nil {
 		_ = os.Remove(stage)
@@ -618,42 +654,23 @@ func (s *Service) downloadHTTPMP4(ctx context.Context, resolved Resolved, stage 
 		_ = os.Remove(stage)
 		return fmt.Errorf("%w: limit %d bytes", ErrCacheTooLarge, entryLimit)
 	}
-	if n == 0 || (response.ContentLength >= 0 && n != response.ContentLength) || readErr != nil || string(header[4:8]) != "ftyp" {
+	if response.ContentLength >= 0 && n != response.ContentLength {
 		_ = os.Remove(stage)
 		return errors.New("trailer is not a bounded MP4 file")
 	}
-	return nil
-}
-
-func validateStagedMP4(path string, maxBytes int64) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	info, statErr := f.Stat()
-	var header [12]byte
-	_, readErr := f.ReadAt(header[:], 0)
-	closeErr := f.Close()
-	if statErr != nil {
-		return statErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if info.Size() == 0 || info.Size() > maxBytes || readErr != nil || string(header[4:8]) != "ftyp" {
-		return errors.New("trailer is not a bounded MP4 file")
-	}
-	return nil
+	return validateStagedMP4(stage, entryLimit)
 }
 
 // OpenCachedTrailer serializes opening against eviction (including Windows).
 func (s *Service) OpenCachedTrailer(c CachedTrailer) (*os.File, error) {
-	s.cacheMu.Lock()
-	defer s.cacheMu.Unlock()
 	if !s.cfg().Enabled || s.cfg().TrailerCacheMaxBytes < 0 || c.Path != filepath.Join(s.cacheDir, c.SourceGeneration+".mp4") || len(c.SourceGeneration) != 64 || s.trailerGeneration(c.extra) != c.SourceGeneration {
 		return nil, errors.New("invalid cached trailer")
 	}
-	f, err := os.Open(c.Path)
+	cap := s.cfg().TrailerCacheMaxBytes
+	if cap == 0 {
+		cap = defaultTrailerCacheMaxBytes
+	}
+	f, err := s.openTrailerFile(c.Path, cap)
 	if err == nil {
 		now := s.now()
 		_ = os.Chtimes(c.Path, now, now)

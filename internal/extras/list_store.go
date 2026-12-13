@@ -186,7 +186,9 @@ func (s *Service) lookupItemDB(key core.RatingKey) (Extra, bool) {
 	ctx, cancel := context.WithTimeout(s.themeCtx, 2*time.Second)
 	defer cancel()
 	var payload string
-	if err := s.db.QueryRowContext(ctx, `SELECT payload FROM extras_items WHERE extra_key=?`, int64(key)).Scan(&payload); err != nil {
+	var expiresAt int64
+	if err := s.db.QueryRowContext(ctx, `SELECT payload, expires_at FROM extras_items WHERE extra_key=? AND expires_at>?`,
+		int64(key), s.now().Unix()).Scan(&payload, &expiresAt); err != nil {
 		return Extra{}, false
 	}
 	var item storedExtra
@@ -195,6 +197,7 @@ func (s *Service) lookupItemDB(key core.RatingKey) (Extra, bool) {
 	}
 	e := item.toExtra()
 	e.Key = key
+	e.lookupExpires = time.Unix(expiresAt, 0)
 	return e, true
 }
 

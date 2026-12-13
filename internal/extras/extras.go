@@ -58,7 +58,8 @@ type Extra struct {
 	Duration    time.Duration
 	Source      string // SourcePlexDiscover, SourceCommand or SourceClientYouTube
 
-	identity string // registry identity (collision detection)
+	identity      string // registry identity (collision detection)
+	lookupExpires time.Time
 }
 
 // IsTrailer reports whether the extra can serve as a Cinema Trailer.
@@ -66,11 +67,12 @@ func (e Extra) IsTrailer() bool { return e.Subtype == "trailer" || e.Subtype == 
 
 // Resolved is a playable location for an extra.
 type Resolved struct {
-	URL       string // direct media URL (video when AudioURL is set)
-	AudioURL  string // optional separate audio input
-	Headers   map[string]string
-	Expires   time.Time
-	Container string
+	URL               string // direct media URL (video when AudioURL is set)
+	AudioURL          string // optional separate audio input
+	Headers           map[string]string
+	Expires           time.Time
+	Container         string
+	commandResolution *string // identity of the cached command result
 }
 
 // Input returns the ffmpeg input.
@@ -354,7 +356,7 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 
 	s.mu.Lock()
 	if e, ok := s.lists[cacheKey]; ok && s.now().Before(e.expires) {
-		out := s.cloneAndRegisterLocked(e.extras)
+		out := s.cloneAndRegisterLocked(e.extras, e.expires)
 		s.mu.Unlock()
 		return out, nil
 	}
@@ -363,7 +365,7 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 	if items, expires, ok := s.loadListDB(ctx, cacheKey); ok {
 		s.mu.Lock()
 		s.pruneLocked()
-		out := s.cloneAndRegisterLocked(items)
+		out := s.cloneAndRegisterLocked(items, expires)
 		s.putListLocked(cacheKey, out, expires)
 		s.mu.Unlock()
 		return out, nil
@@ -377,7 +379,7 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 		}
 		s.mu.Lock()
 		if e, ok := s.lists[cacheKey]; ok && s.now().Before(e.expires) {
-			out := s.cloneAndRegisterLocked(e.extras)
+			out := s.cloneAndRegisterLocked(e.extras, e.expires)
 			s.mu.Unlock()
 			return out, nil
 		}
@@ -415,10 +417,7 @@ func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opt
 		defer timer.Stop()
 		select {
 		case <-flight.done:
-			s.mu.Lock()
-			out := s.cloneAndRegisterLocked(flight.extras)
-			s.mu.Unlock()
-			return out, nil
+			return append([]Extra(nil), flight.extras...), nil
 		case <-timer.C:
 			core.ReportDetailPending(ctx, parent.Key, "extras")
 			return nil, nil
@@ -465,9 +464,6 @@ func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lan
 	)
 	s.mu.Lock()
 	s.pruneLocked()
-	for i := range out {
-		out[i] = s.registerLocked(out[i])
-	}
 	// Do not cache an empty result when an active source failed, or a
 	// transient error would hide trailers for the whole TTL.
 	if sourcesFailed == 0 || (len(out) > 0 && sourcesFailed < sourcesTried) {
@@ -478,10 +474,20 @@ func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lan
 		} else if len(out) == 0 && s.emptyTTL > 0 && s.emptyTTL < ttl {
 			ttl = s.emptyTTL
 		}
-		saveUntil = saveNow.Add(ttl)
+		saveUntil = time.Unix(saveNow.Add(ttl).Unix(), 0)
+		save = true
+	}
+	lookupUntil := saveUntil
+	if !save {
+		// Partial results with all providers failing have no durable list.
+		lookupUntil = s.now().Add(s.ttl)
+	}
+	for i := range out {
+		out[i] = s.registerLocked(out[i], lookupUntil)
+	}
+	if save {
 		s.putListLocked(cacheKey, out, saveUntil)
 		toSave = append([]Extra(nil), out...)
-		save = true
 	}
 	s.mu.Unlock()
 	if save {
@@ -490,10 +496,10 @@ func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lan
 	return out
 }
 
-func (s *Service) cloneAndRegisterLocked(in []Extra) []Extra {
+func (s *Service) cloneAndRegisterLocked(in []Extra, expires time.Time) []Extra {
 	out := append([]Extra(nil), in...)
 	for i := range out {
-		out[i] = s.registerLocked(out[i])
+		out[i] = s.registerLocked(out[i], expires)
 	}
 	return out
 }
@@ -542,15 +548,22 @@ func (s *Service) fetchVideos(ctx context.Context, parent *core.Title, lang stri
 func (s *Service) Lookup(key core.RatingKey) (Extra, bool) {
 	s.mu.Lock()
 	if e, ok := s.registry[key]; ok {
-		s.mu.Unlock()
-		return e, true
+		if s.now().Before(e.lookupExpires) {
+			s.mu.Unlock()
+			return e, true
+		}
+		delete(s.registry, key)
 	}
 	s.mu.Unlock()
 	if e, ok := s.lookupItemDB(key); ok {
 		s.mu.Lock()
-		if existing, found := s.registry[key]; found {
+		if existing, found := s.registry[key]; found && s.now().Before(existing.lookupExpires) {
 			s.mu.Unlock()
 			return existing, true
+		}
+		if !s.now().Before(e.lookupExpires) {
+			s.mu.Unlock()
+			return Extra{}, false
 		}
 		if len(s.registry) >= maxRegistryEntries {
 			for k := range s.registry {
@@ -568,7 +581,7 @@ func (s *Service) Lookup(key core.RatingKey) (Extra, bool) {
 // registerLocked assigns the deterministic KindExtra key for an extra.
 // The payload is a hash of the extra's identity, so the same extra keeps
 // the same key across listings and restarts; hash collisions salt.
-func (s *Service) registerLocked(e Extra) Extra {
+func (s *Service) registerLocked(e Extra, expires time.Time) Extra {
 	for salt := 0; ; salt++ {
 		id := e.identity
 		if salt > 0 {
@@ -580,10 +593,16 @@ func (s *Service) registerLocked(e Extra) Extra {
 		if key.IsPreroll() {
 			continue // reserved for owner pre-rolls
 		}
-		if prev, ok := s.registry[key]; ok && prev.identity != e.identity {
-			continue
+		if prev, ok := s.registry[key]; ok {
+			if prev.identity != e.identity {
+				continue
+			}
+			if prev.lookupExpires.After(expires) {
+				expires = prev.lookupExpires
+			}
 		}
 		e.Key = key
+		e.lookupExpires = expires
 		// Client-only clips have a stable wire ID but no server playback record.
 		if e.Source == SourceClientYouTube {
 			return e
@@ -678,6 +697,7 @@ func (s *Service) resolveCommandURL(ctx context.Context, e Extra, fresh bool) (R
 	}
 	s.mu.Lock()
 	s.pruneLocked()
+	r.commandResolution = &cacheKey
 	s.resolved[cacheKey] = r
 	if len(s.resolved) > maxResolvedEntries {
 		for k := range s.resolved {
@@ -693,6 +713,18 @@ func (s *Service) resolveCommandURL(ctx context.Context, e Extra, fresh bool) (R
 
 // subtypeFor maps a TMDB video type to the Plex subtype and numeric
 // extra type. Unknown types are treated as clips.
+func (s *Service) invalidateCommandResolution(failed Resolved) {
+	if failed.commandResolution == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := *failed.commandResolution
+	if current := s.resolved[key]; current.commandResolution == failed.commandResolution {
+		delete(s.resolved, key)
+	}
+}
+
 func subtypeFor(tmdbType string) (string, int) {
 	switch tmdbType {
 	case tmdb.VideoTrailer:

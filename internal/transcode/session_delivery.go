@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -11,7 +12,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/ramcache"
 )
 
 // HasBufferedPosition reports whether a seek can reuse an already published segment.
@@ -1144,6 +1144,8 @@ func (s *Session) serveFiles(w http.ResponseWriter, r *http.Request, paths []str
 	}
 	var buf bytes.Buffer
 	var mod time.Time
+	revisions := sha256.New()
+	allVersioned := true
 	for _, p := range paths {
 		f, err := os.Open(p)
 		if err != nil {
@@ -1151,7 +1153,10 @@ func (s *Session) serveFiles(w http.ResponseWriter, r *http.Request, paths []str
 		}
 		st, err := f.Stat()
 		if err == nil {
-			if data := s.cachedOutput(f, st); data != nil {
+			rev := revisionOfOutput(f, st)
+			allVersioned = allVersioned && rev != (outputRevision{})
+			_, _ = revisions.Write(rev[:])
+			if data := s.cachedOutput(f, st, rev); data != nil {
 				buf.Write(data)
 			} else {
 				_, err = buf.ReadFrom(f)
@@ -1169,7 +1174,12 @@ func (s *Session) serveFiles(w http.ResponseWriter, r *http.Request, paths []str
 	s.setSegmentHeaders(w)
 	armSegmentDeadline(w)
 	content := io.ReadSeeker(bytes.NewReader(buf.Bytes()))
-	s.serveCounted(w, r, filepath.Base(paths[0]), mod, content, t, n)
+	var rev outputRevision
+	if allVersioned {
+		rev = outputRevision(revisions.Sum(nil))
+	}
+	// Keep the original Range header for delivery accounting on fallback.
+	s.serveCountedOutput(w, r, filepath.Base(paths[0]), mod, content, t, n, rev)
 	return true
 }
 
@@ -1183,6 +1193,11 @@ func (s *Session) writeFileDeliveryError(w http.ResponseWriter, resource string,
 // serveCounted is http.ServeContent with delivery goodput measured over
 // the write phase only (the wait for ffmpeg already happened).
 func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name string, mod time.Time, content io.ReadSeeker, t, n int) {
+	s.serveCountedOutput(w, r, name, mod, content, t, n, outputRevision{})
+}
+
+func (s *Session) serveCountedOutput(w http.ResponseWriter, r *http.Request, name string, mod time.Time, content io.ReadSeeker, t, n int, rev outputRevision) {
+	contentRequest := validateOutputRange(w, r, rev)
 	if s.diagnosticsEnabled {
 		dw := &diagnosticWriter{ResponseWriter: w, session: s, track: t, segment: n, resource: name}
 		defer dw.finish()
@@ -1190,14 +1205,14 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 	}
 
 	if r.Method != http.MethodGet || n == InitSegment {
-		http.ServeContent(w, r, name, mod, content)
+		http.ServeContent(w, contentRequest, name, mod, content)
 		return
 	}
 	// Range requests can prove playback, including when If-Range falls back
 	// to a full body. Keep them out of sequential bitrate sampling.
 	if r.Header.Get("Range") != "" {
 		cw := &countingWriter{ResponseWriter: w}
-		http.ServeContent(cw, r, name, mod, content)
+		http.ServeContent(cw, contentRequest, name, mod, content)
 		if cw.err == nil && r.Context().Err() == nil && core.PlaybackMediaDelivered(r.Method, true, cw.status, cw.bytes) {
 			if cw.status == http.StatusOK {
 				size, err := content.Seek(0, io.SeekEnd)
@@ -1213,7 +1228,7 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 	}
 	size, err := content.Seek(0, io.SeekEnd)
 	if err != nil {
-		http.ServeContent(w, r, name, mod, content)
+		http.ServeContent(w, contentRequest, name, mod, content)
 		return
 	}
 	if _, err = content.Seek(0, io.SeekStart); err != nil {
@@ -1222,7 +1237,7 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 	cw := &countingWriter{ResponseWriter: w, ctx: r.Context()}
 	cw.beginTCP()
 	start := s.goodput.now()
-	http.ServeContent(cw, r, name, mod, content)
+	http.ServeContent(cw, contentRequest, name, mod, content)
 	dur := s.goodput.now().Sub(start)
 	backlog, stall := cw.finishTCP()
 	if cw.status != http.StatusOK || cw.err != nil || cw.bytes != size || r.Context().Err() != nil ||
@@ -1359,20 +1374,21 @@ func (s *Session) serveOpened(w http.ResponseWriter, r *http.Request, f *os.File
 		}
 	}
 	armSegmentDeadline(w)
+	rev := revisionOfOutput(f, st)
 	var content io.ReadSeeker = f
 	if r.Method != http.MethodHead {
-		if data := s.cachedOutput(f, st); data != nil {
+		if data := s.cachedOutput(f, st, rev); data != nil {
 			content = bytes.NewReader(data)
 		}
 	}
-	s.serveCounted(w, r, name, st.ModTime(), content, t, n)
+	s.serveCountedOutput(w, r, name, st.ModTime(), content, t, n, rev)
 	return true
 }
 
 // cachedOutput retains completed muxer files for repeated reads. FFmpeg still
 // publishes to the session's run directory, which also backs cache misses.
-func (s *Session) cachedOutput(f *os.File, st os.FileInfo) []byte {
-	if s.m == nil || s.m.opts.memoryCache == nil {
+func (s *Session) cachedOutput(f *os.File, st os.FileInfo, rev outputRevision) []byte {
+	if s.m == nil || s.m.opts.memoryCache == nil || rev == (outputRevision{}) {
 		return nil
 	}
 	// Very large responses can stream from the file without first buffering
@@ -1380,8 +1396,7 @@ func (s *Session) cachedOutput(f *os.File, st os.FileInfo) []byte {
 	if st.Size() > 16<<20 {
 		return nil
 	}
-	key := ramcache.Key{Kind: ramcache.Transcode, ID: f.Name(), Index: st.ModTime().UnixNano()}
-	binary.LittleEndian.PutUint64(key.Tag[:], uint64(st.Size()))
+	key := rev.cacheKey(f.Name())
 	return s.m.opts.memoryCache.Load(key, st.Size(), func(b []byte) error {
 		_, err := f.ReadAt(b, 0)
 		return err

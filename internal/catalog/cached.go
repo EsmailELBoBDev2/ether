@@ -392,6 +392,15 @@ func (c *Catalog) rememberStored(gen uint64, minute int64, items []storedTitle) 
 
 const titleCacheMax = 8192
 
+// ClearTitleSnapshots gives a performance replay a cold title cache without
+// changing the catalogue generation or invalidating other response caches.
+func (c *Catalog) ClearTitleSnapshots() {
+	c.cacheMu.Lock()
+	clear(c.titleCache)
+	c.titleSeq = 0
+	c.cacheMu.Unlock()
+}
+
 // putSnapshotLocked records the first title seen for this generation and
 // minute. The caller holds cacheMu. A later hydrate must not replace it:
 // a background browse can read a credit row another writer just changed.

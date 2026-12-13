@@ -547,10 +547,17 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 	}
 	a.perf.mu.Unlock()
 	quiesceMisses := 0
-	r.SetBefore(func(ctx context.Context) {
+	r.SetBefore(func(ctx context.Context, phase, client, step string) {
 		a.perf.waitTraces()
 		if !a.quiesce(ctx, 30*time.Second) {
 			quiesceMisses++
+		}
+		if phase == "first" && client == "plex-appletv" && step == "hub more" {
+			// The single first-viewer sample can inherit very different title
+			// snapshots from earlier browsing and Home refreshes. Measure its
+			// bounded metadata reads from a cold snapshot on both scales.
+			// The continuation on page two can reuse the first page's reads.
+			a.catalog.ClearTitleSnapshots()
 		}
 	})
 	if path := os.Getenv("ETHER_PERF_GATE_CPUPROFILE"); path != "" && name == "large" {

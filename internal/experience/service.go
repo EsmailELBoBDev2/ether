@@ -3131,7 +3131,10 @@ func (s *Service) setPlayed(ctx context.Context, v *core.Viewer, k core.RatingKe
 			if s.d.Grandchildren == nil {
 				return errors.New("experience: episode expansion unavailable")
 			}
-			children, err = s.d.Grandchildren(ctx, viewer, k)
+			// Use the same complete episode read as recursive listing and
+			// playlist expansion before applying any watch state changes.
+			expansionCtx := core.WithCompleteEpisodeList(core.WithColdDetail(ctx, k), k)
+			children, err = s.d.Grandchildren(expansionCtx, viewer, k)
 		} else {
 			children, err = s.d.Children(ctx, viewer, k)
 		}

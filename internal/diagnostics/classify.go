@@ -29,7 +29,7 @@ func playbackRouteFor(p string) playbackRoute {
 		return otherRoute
 	}
 	switch root {
-	case "/video", "/music", "/audio":
+	case "/video", "/music", "/audio", "/subtitles":
 	default:
 		return otherRoute
 	}
@@ -45,7 +45,7 @@ func playbackRouteFor(p string) playbackRoute {
 		switch {
 		case strings.HasSuffix(rest, ".m3u8"), strings.HasSuffix(rest, ".mpd"):
 			return documentRoute
-		case strings.HasSuffix(rest, "/header"):
+		case strings.HasSuffix(rest, "/header"), strings.HasSuffix(rest, "/init.mp4"):
 			return initRoute
 		default:
 			return mediaRoute
@@ -130,5 +130,7 @@ func PlaybackRequestPath(route string) bool {
 	p := strings.ToLower(stripQuery(route))
 	return strings.HasPrefix(p, "/library/parts/") ||
 		strings.HasPrefix(p, "/video/:/transcode/universal/") ||
-		strings.HasPrefix(p, "/music/:/transcode/universal/")
+		strings.HasPrefix(p, "/music/:/transcode/universal/") ||
+		strings.HasPrefix(p, "/audio/:/transcode/universal/") ||
+		strings.HasPrefix(p, "/subtitles/:/transcode/universal/")
 }

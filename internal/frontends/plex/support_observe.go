@@ -1,6 +1,7 @@
 package plex
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -144,7 +145,7 @@ func (s *Server) supportEvent(pr *Request, kind frontend.DiagnosticKind) fronten
 	}
 	wire := pr.wireIdentity()
 	ev.DeviceKey = wire.ClientID
-	ev.SessionKey = pr.SessionID
+	ev.SessionKey = cmp.Or(pr.supportSession, pr.SessionID)
 	ev.AttemptKey = pr.supportAttempt
 	ev.DeviceName = pr.DeviceName
 	ev.Device = pr.Device
@@ -172,6 +173,11 @@ func (s *Server) observePlaybackRequestStart(r *http.Request, pr *Request) {
 		return
 	}
 	pr.supportAttempt = rand.Text()
+	// Segment and playlist loaders often omit the player's session header.
+	// Use the transcode route binding, which is also used by the encoder.
+	if id := transcodeSessionID(r.URL.Path); id != "" && id == sanitizeSessionID(id) {
+		pr.supportSession = id
+	}
 	ev := s.supportEvent(pr, frontend.DiagnosticKindRequestStarted)
 	ev.Method, ev.Route = r.Method, r.URL.Path
 	ev.Query = frontend.SafeDiagnosticQuery(r.URL.Query())

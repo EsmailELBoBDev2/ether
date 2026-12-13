@@ -740,6 +740,9 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	if sessionID == "" {
 		sessionID = newSessionID()
 	}
+	if pr.supportAttempt != "" {
+		pr.supportSession = sessionID
+	}
 	var entry *transcodeEntry
 	var hasEntry bool
 	capsPR := pr

@@ -207,7 +207,6 @@ export function BlocklistSettings({ hidden }: { hidden: boolean }) {
       <div hidden={hidden}>
         <ReleaseHealthSection part="blocklist" />
       </div>
-      <ReleaseHealthSection part="blocklist" />
       <ConfigSection
         hidden={hidden}
         configKey="resolver"

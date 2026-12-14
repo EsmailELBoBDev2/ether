@@ -292,7 +292,7 @@ func (c *Client) adaptiveFloor() time.Duration {
 	if c.reqTimeout > 0 {
 		return c.reqTimeout
 	}
-	if isProwlarrIndexer(cfg) {
+	if IsProwlarrIndexer(cfg) {
 		return prowlarrAdaptiveFloor
 	}
 	return adaptiveFloor

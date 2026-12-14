@@ -220,6 +220,7 @@ type App struct {
 	prowlarrMu     sync.Mutex
 	apiKeysMu      sync.Mutex
 	apiKeys        *identity.APIKeys
+	prowlarrHealth config.Prowlarr
 	prowlarrState  string
 	prowlarrKept   bool
 	proxyGen       uint64

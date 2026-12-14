@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/datafs"
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/tmdb"
@@ -601,7 +602,7 @@ func (h *Handler) handleTestIndexerIdentity(w http.ResponseWriter, r *http.Reque
 		id, err := h.deps.TestIndexerIdentity(ctx, target, policy)
 		testErr = err
 		route := "direct"
-		if target.ProwlarrImport != nil || strings.HasPrefix(target.ID, "prowlarr-") {
+		if newznab.IsProwlarrIndexer(target) {
 			route = "prowlarr"
 		}
 		rep = IndexerTestReport{

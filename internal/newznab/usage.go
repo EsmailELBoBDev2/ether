@@ -207,7 +207,7 @@ func (c *Client) isProwlarr() bool {
 	cfg := c.cfg
 	purl := c.prowlarrURL
 	c.cfgMu.RUnlock()
-	if isProwlarrIndexer(cfg) {
+	if IsProwlarrIndexer(cfg) {
 		return true
 	}
 	return purl != "" && cfg.URL != "" && safefetch.SameOrigin(purl, cfg.URL)

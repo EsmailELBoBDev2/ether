@@ -315,10 +315,10 @@ func New(cfg config.Indexer, db *sql.DB, opts Options) *Client {
 	return c
 }
 
-// isProwlarrIndexer reports whether cfg was imported from Prowlarr and
+// IsProwlarrIndexer reports whether cfg was imported from Prowlarr and
 // therefore proxies searches through a Prowlarr instance to an upstream
 // indexer.
-func isProwlarrIndexer(cfg config.Indexer) bool {
+func IsProwlarrIndexer(cfg config.Indexer) bool {
 	return cfg.ProwlarrImport != nil || strings.HasPrefix(cfg.ID, "prowlarr-")
 }
 

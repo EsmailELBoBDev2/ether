@@ -518,6 +518,9 @@ type Indexer struct {
 	// still holds that value, so owner edits survive syncs. Nil for
 	// indexers not imported from Prowlarr.
 	ProwlarrImport *IndexerImport `json:"prowlarrImport,omitempty"`
+	// ProwlarrTagStopped records an automatic stop independently of the
+	// previous import, which may be unknown for a legacy indexer.
+	ProwlarrTagStopped bool `json:"prowlarrTagStopped,omitempty"`
 	// TimeoutSeconds overrides the per-request HTTP timeout in seconds;
 	// 0 uses the default (30s, or 60s for Prowlarr-proxied indexers).
 	// Clamped to MaxIndexerTimeoutSeconds to prevent duration overflow.

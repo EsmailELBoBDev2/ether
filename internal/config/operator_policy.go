@@ -379,6 +379,11 @@ func (s *Store) prepareUpdate(raw Config, edit func(*Config) error) (Config, err
 	if err := edit(&next); err != nil {
 		return Config{}, err
 	}
+	// Revision is store-managed metadata. Compare operator locks against the
+	// connection settings, then advance the revision for an explicit save or
+	// a settings change through another config entry point.
+	advanceProwlarr := !next.Prowlarr.Equal(base.Prowlarr)
+	next.Prowlarr.Revision = base.Prowlarr.Revision
 	if _, set := EnvReleaseHealthHubURL(); set && next.Usenet.ReleaseHealth.HubURL != base.Usenet.ReleaseHealth.HubURL {
 		return Config{}, &OperatorLockError{Path: "usenet.releaseHealth.hubUrl"}
 	}
@@ -443,6 +448,10 @@ func (s *Store) prepareUpdate(raw Config, edit func(*Config) error) (Config, err
 	}
 	if raw.Frontends == nil && reflect.DeepEqual(next.Frontends, map[string]Frontend{"plex": {Enabled: true}}) {
 		next.Frontends = nil
+	}
+	next.Prowlarr.Revision = raw.Prowlarr.Revision
+	if advanceProwlarr {
+		next.Prowlarr.Revision++
 	}
 	DropFrontendServerNames(&next)
 	syncDerived(&next)

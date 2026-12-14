@@ -244,6 +244,15 @@
   background: transparent;
 }
 
+.library-catalog .catalog-query-unified .catalog-unified-search {
+  flex-basis: 12rem;
+  min-width: min(12rem, 100%);
+}
+
+.library-catalog .catalog-unified-search > input {
+  height: 30px;
+}
+
 .library-catalog .catalog-toolbar {
   margin-top: 0.75rem;
   padding-inline: 0;

@@ -17,6 +17,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/sdk/instrumentation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -286,6 +287,7 @@ func encodeRepeated[M proto.Message](num protowire.Number, msgs []M) ([]byte, er
 type scopeKey struct {
 	rs                    *tracepb.ResourceSpans
 	name, version, schema string
+	attributes            attribute.Distinct
 }
 
 // buildResourceSpans groups spans by resource and instrumentation scope.
@@ -305,13 +307,11 @@ func buildResourceSpans(spans []sdktrace.ReadOnlySpan) []*tracepb.ResourceSpans 
 			out = append(out, rs)
 		}
 		sc := s.InstrumentationScope()
-		key := scopeKey{rs: rs, name: sc.Name, version: sc.Version, schema: sc.SchemaURL}
+		key := scopeKey{rs: rs, name: sc.Name, version: sc.Version, schema: sc.SchemaURL, attributes: sc.Attributes.Equivalent()}
 		ss := byScope[key]
 		if ss == nil {
-			ss = &tracepb.ScopeSpans{
-				Scope:     &commonpb.InstrumentationScope{Name: otlpString(sc.Name), Version: otlpString(sc.Version)},
-				SchemaUrl: otlpString(sc.SchemaURL),
-			}
+			scope, schema := toScope(sc)
+			ss = &tracepb.ScopeSpans{Scope: scope, SchemaUrl: schema}
 			byScope[key] = ss
 			rs.ScopeSpans = append(rs.ScopeSpans, ss)
 		}
@@ -320,17 +320,31 @@ func buildResourceSpans(spans []sdktrace.ReadOnlySpan) []*tracepb.ResourceSpans 
 	return out
 }
 
+func toScope(sc instrumentation.Scope) (*commonpb.InstrumentationScope, string) {
+	return &commonpb.InstrumentationScope{
+		Name:       otlpString(sc.Name),
+		Version:    otlpString(sc.Version),
+		Attributes: toKeyValues(sc.Attributes.ToSlice()),
+	}, otlpString(sc.SchemaURL)
+}
+
+func remoteContextFlags(remote bool) uint32 {
+	flags := uint32(tracepb.SpanFlags_SPAN_FLAGS_CONTEXT_HAS_IS_REMOTE_MASK)
+	if remote {
+		flags |= uint32(tracepb.SpanFlags_SPAN_FLAGS_CONTEXT_IS_REMOTE_MASK)
+	}
+	return flags
+}
+
 func toSpan(s sdktrace.ReadOnlySpan) *tracepb.Span {
 	sc := s.SpanContext()
 	tid := sc.TraceID()
 	sid := sc.SpanID()
-	// Bits 8 and 9 (SPAN_FLAGS_CONTEXT_HAS_IS_REMOTE, _IS_REMOTE) describe the parent.
-	flags := uint32(sc.TraceFlags()) | 0x100
-	if s.Parent().IsRemote() {
-		flags |= 0x200
-	}
+	// The span's remoteness bits describe the parent context.
+	flags := uint32(sc.TraceFlags()) | remoteContextFlags(s.Parent().IsRemote())
 	sp := &tracepb.Span{
 		TraceId:                tid[:],
+		TraceState:             sc.TraceState().String(),
 		SpanId:                 sid[:],
 		Flags:                  flags,
 		Name:                   otlpString(s.Name()),
@@ -360,6 +374,8 @@ func toSpan(s sdktrace.ReadOnlySpan) *tracepb.Span {
 		lsid := l.SpanContext.SpanID()
 		sp.Links = append(sp.Links, &tracepb.Span_Link{
 			TraceId:                ltid[:],
+			TraceState:             l.SpanContext.TraceState().String(),
+			Flags:                  uint32(l.SpanContext.TraceFlags()) | remoteContextFlags(l.SpanContext.IsRemote()),
 			SpanId:                 lsid[:],
 			Attributes:             toKeyValues(l.Attributes),
 			DroppedAttributesCount: uint32(l.DroppedAttributeCount),
@@ -402,6 +418,17 @@ func toAnyValue(v attribute.Value) *commonpb.AnyValue {
 		return &commonpb.AnyValue{Value: &commonpb.AnyValue_DoubleValue{DoubleValue: v.AsFloat64()}}
 	case attribute.STRING:
 		return &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: otlpString(v.AsString())}}
+	case attribute.BYTESLICE:
+		return &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: v.AsByteSlice()}}
+	case attribute.SLICE:
+		items := v.AsSlice()
+		vals := make([]*commonpb.AnyValue, 0, len(items))
+		for _, item := range items {
+			vals = append(vals, toAnyValue(item))
+		}
+		return &commonpb.AnyValue{Value: &commonpb.AnyValue_ArrayValue{ArrayValue: &commonpb.ArrayValue{Values: vals}}}
+	case attribute.MAP:
+		return &commonpb.AnyValue{Value: &commonpb.AnyValue_KvlistValue{KvlistValue: &commonpb.KeyValueList{Values: toKeyValues(v.AsMap())}}}
 	case attribute.BOOLSLICE:
 		var vals []*commonpb.AnyValue
 		for _, x := range v.AsBoolSlice() {

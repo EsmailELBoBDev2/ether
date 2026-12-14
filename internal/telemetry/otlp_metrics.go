@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"go.opentelemetry.io/otel/sdk/instrumentation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -96,23 +94,17 @@ func buildResourceMetrics(rm *metricdata.ResourceMetrics) *metricspb.ResourceMet
 		if len(ms) == 0 {
 			continue
 		}
+		scope, schema := toScope(sm.Scope)
 		out.ScopeMetrics = append(out.ScopeMetrics, &metricspb.ScopeMetrics{
-			Scope:   toScope(sm.Scope),
-			Metrics: ms,
+			Scope:     scope,
+			SchemaUrl: schema,
+			Metrics:   ms,
 		})
 	}
 	if len(out.ScopeMetrics) == 0 {
 		return nil
 	}
 	return out
-}
-
-func toScope(sc instrumentation.Scope) *commonpb.InstrumentationScope {
-	return &commonpb.InstrumentationScope{
-		Name:       otlpString(sc.Name),
-		Version:    otlpString(sc.Version),
-		Attributes: toKeyValues(sc.Attributes.ToSlice()),
-	}
 }
 
 // toMetric converts one metric. It returns nil for aggregations OTLP export
@@ -172,6 +164,7 @@ func numberPoints[N int64 | float64](dps []metricdata.DataPoint[N]) []*metricspb
 			Attributes:        toKeyValues(dp.Attributes.ToSlice()),
 			StartTimeUnixNano: unixNano(dp.StartTime),
 			TimeUnixNano:      unixNano(dp.Time),
+			Exemplars:         toExemplars(dp.Exemplars),
 		}
 		switch v := any(dp.Value).(type) {
 		case int64:
@@ -195,6 +188,7 @@ func histogramPoints[N int64 | float64](dps []metricdata.HistogramDataPoint[N]) 
 			Attributes:        toKeyValues(dp.Attributes.ToSlice()),
 			StartTimeUnixNano: unixNano(dp.StartTime),
 			TimeUnixNano:      unixNano(dp.Time),
+			Exemplars:         toExemplars(dp.Exemplars),
 			Count:             dp.Count,
 			Sum:               &sum,
 			BucketCounts:      dp.BucketCounts,
@@ -209,6 +203,29 @@ func histogramPoints[N int64 | float64](dps []metricdata.HistogramDataPoint[N]) 
 			hp.Max = &f
 		}
 		out = append(out, hp)
+	}
+	return out
+}
+
+func toExemplars[N int64 | float64](samples []metricdata.Exemplar[N]) []*metricspb.Exemplar {
+	if len(samples) == 0 {
+		return nil
+	}
+	out := make([]*metricspb.Exemplar, 0, len(samples))
+	for _, sample := range samples {
+		ex := &metricspb.Exemplar{
+			FilteredAttributes: toKeyValues(sample.FilteredAttributes),
+			TimeUnixNano:       unixNano(sample.Time),
+			SpanId:             sample.SpanID,
+			TraceId:            sample.TraceID,
+		}
+		switch v := any(sample.Value).(type) {
+		case int64:
+			ex.Value = &metricspb.Exemplar_AsInt{AsInt: v}
+		case float64:
+			ex.Value = &metricspb.Exemplar_AsDouble{AsDouble: v}
+		}
+		out = append(out, ex)
 	}
 	return out
 }

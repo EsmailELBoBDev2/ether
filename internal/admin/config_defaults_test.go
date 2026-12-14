@@ -57,17 +57,12 @@ func TestConfigDefaultsEndpoint(t *testing.T) {
 		}
 	}
 
-	// Fixture: machine-specific data dir replaced by a fixed one.
-	// Random identities are generated per run; keep them out of the fixture.
-	fixed := regexp.MustCompile(`"(machineIdentifier|clientIdentifier)": ?"[0-9a-f]+"`).
-		ReplaceAllString(strings.ReplaceAll(body, dataDir, "/var/lib/ether"), `"$1":"fixed"`)
-	var pretty bytes.Buffer
-	if err := json.Indent(&pretty, []byte(fixed), "", "  "); err != nil {
+	fixture, err := configDefaultsFixtureJSON(body, dataDir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	pretty.WriteByte('\n')
 	if os.Getenv("UPDATE_FIXTURES") != "" {
-		if err := os.WriteFile(configDefaultsFixture, pretty.Bytes(), 0o644); err != nil {
+		if err := os.WriteFile(configDefaultsFixture, fixture, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return
@@ -76,9 +71,25 @@ func TestConfigDefaultsEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(want, pretty.Bytes()) {
+	if !bytes.Equal(want, fixture) {
 		t.Fatal("web/src/test/fixtures/config-defaults.json is out of date; run with UPDATE_FIXTURES=1")
 	}
+}
+
+func configDefaultsFixtureJSON(body, dataDir string) ([]byte, error) {
+	// Replace the JSON-escaped directory prefix, including its native separator.
+	// Windows paths contain doubled backslashes in the response body.
+	dirJSON, _ := json.Marshal(dataDir + string(filepath.Separator))
+	fixed := strings.ReplaceAll(body, string(dirJSON[1:len(dirJSON)-1]), "/var/lib/ether/")
+	// Random identities are generated per run; keep them out of the fixture.
+	fixed = regexp.MustCompile(`"(machineIdentifier|clientIdentifier)": ?"[0-9a-f]+"`).
+		ReplaceAllString(fixed, `"$1":"fixed"`)
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, []byte(strings.TrimSpace(fixed)), "", "  "); err != nil {
+		return nil, err
+	}
+	pretty.WriteByte('\n')
+	return pretty.Bytes(), nil
 }
 
 // collectConfigPaths adds the dot path of every JSON field reachable in t by

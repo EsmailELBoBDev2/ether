@@ -1641,7 +1641,11 @@ func onDemandSession(ps *frontend.PlaySession) bool {
 // handleDecision is /video/:/transcode/universal/decision.
 func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	requestCtx := r.Context()
-	ctx, cancel := context.WithTimeout(frontend.WithExplicitPlay(requestCtx), playbackAdmissionTimeout)
+	ctx := requestCtx
+	if r.Method == http.MethodGet {
+		ctx = frontend.WithExplicitPlay(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, playbackAdmissionTimeout)
 	defer cancel()
 	r = r.WithContext(ctx)
 	phase := "request"

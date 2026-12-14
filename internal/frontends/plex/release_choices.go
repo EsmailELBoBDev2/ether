@@ -335,7 +335,10 @@ func (s *Server) prepareReleaseChoice(ctx context.Context, pr *Request, key fron
 	if err := source.CheckReleaseChoice(ctx, req, release, frontend.MediaInfo{}); err != nil {
 		return nil, err
 	}
-	ctx = frontend.WithExactReleaseChoice(frontend.WithExplicitPlay(ctx), release)
+	if !frontend.IsPlaybackProbe(ctx) {
+		ctx = frontend.WithExplicitPlay(ctx)
+	}
+	ctx = frontend.WithExactReleaseChoice(ctx, release)
 	// Payload fetches, archive validation and provider queues can all
 	// outlast the app's wait. Keep preparing the exact release for a retry.
 	ps, err := s.plexSources().Prepare(ctx, pr.User, key, caps, release.ID, true, releaseChoiceWait)

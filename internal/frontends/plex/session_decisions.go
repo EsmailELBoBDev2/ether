@@ -44,8 +44,11 @@ func (s *Server) clearOwnDecisionArms()             { s.decisionArms.ClearOwn() 
 //
 // It returns nil once it has answered the request.
 func (s *Server) admitStart(w http.ResponseWriter, r *http.Request) *http.Request {
-	ctx := frontend.WithExplicitPlay(r.Context())
-	r = r.WithContext(ctx)
+	ctx := r.Context()
+	if r.Method == http.MethodGet {
+		ctx = frontend.WithExplicitPlay(ctx)
+		r = r.WithContext(ctx)
+	}
 	pr := FromContext(ctx)
 	if pr == nil || pr.User == nil {
 		return r // lockPlaybackRequest answers 401

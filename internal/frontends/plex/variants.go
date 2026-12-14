@@ -868,7 +868,7 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 		// hints (debrid/cache_hints.go), as Vela's and Silo's Auto starts
 		// do. A download (no slot discovery) and the fallback after a
 		// track-change restart failed (pinned, above) stay unmarked.
-		explicit := allowSlotDiscovery && !pinned
+		explicit := allowSlotDiscovery && !pinned && !frontend.IsPlaybackProbe(ctx)
 		if explicit {
 			ctx = frontend.WithExplicitPlay(ctx)
 		}
@@ -892,7 +892,11 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 			return nil, frontend.ErrVersionUnavailable
 		}
 	}
-	openCtx := frontend.WithExplicitPlay(ctx)
+	playCtx := ctx
+	if !frontend.IsPlaybackProbe(ctx) {
+		playCtx = frontend.WithExplicitPlay(ctx)
+	}
+	openCtx := playCtx
 	if issued && offer.Release.ID == release {
 		openCtx = frontend.WithExactReleaseChoice(openCtx, offer.Release)
 	}
@@ -905,7 +909,7 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 		// Plex clients can send a quality slot for the main Play action.
 		// Open its listed copy first, then try another copy within that
 		// slot while preserving the Media and Part IDs the client selected.
-		return frontend.RetryVersionCopy(frontend.WithExplicitPlay(ctx), offer, "", err, open)
+		return frontend.RetryVersionCopy(playCtx, offer, "", err, open)
 	}
 	return ps, err
 }

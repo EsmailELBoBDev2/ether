@@ -3,6 +3,12 @@ package app
 import (
 	"context"
 	"crypto/tls"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
@@ -13,20 +19,15 @@ import (
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/sessions"
 	"github.com/braedonsaunders/ether/internal/transcode"
-	"io"
-	"net/http"
-	"net/url"
-	"strings"
-	"time"
 )
 
-func (a *App) velaPreparedDownloads(playback core.Playback) *vela.PreparedDownloads {
+func (a *App) velaPreparedDownloads(playback core.Playback) *velaPreparedDownloadDeps {
 	remuxer, ok := a.downloadRemuxer.(*transcode.DownloadRemuxer)
-	if !ok || a.mediaFiles == nil || a.cache == nil {
+	if !ok || remuxer == nil || a.mediaFiles == nil || a.cache == nil || a.db == nil {
 		return nil
 	}
 	writable := a.mediaFiles.ProbeWritable()
-	return &vela.PreparedDownloads{
+	return &velaPreparedDownloadDeps{
 		Pool: a.mediaFiles, PoolReady: func() bool {
 			c := a.cfg.Read()
 			return writable && c.OperatorPolicy().Allows(operatorpolicy.PersistentCache) && c.EffectiveCache().Mode != "off" &&
@@ -149,5 +150,5 @@ func (a *App) receiveVelaDownload(w http.ResponseWriter, r *http.Request, peer n
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	inst.Handler().ServeHTTP(w, vela.ForwardedPreparedDownload(r))
+	inst.Handler().ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), forwardedVelaDownloadKey{}, true)))
 }

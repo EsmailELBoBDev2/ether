@@ -40,13 +40,12 @@ type Frontend struct {
 	NewDiscSessions func(context.Context) frontend.DiscMenuSessions
 	// DiscMenusEnabled is checked dynamically so a settings change does not
 	// require remounting the frontend.
-	DiscMenusEnabled  func() bool
-	DiscSources       DiscSourceBackend
-	AssetsDir         string
-	DB                *sql.DB
-	PreparedDownloads *PreparedDownloads
-	ReplayKey         []byte
-	Skins             *SkinStore
+	DiscMenusEnabled func() bool
+	DiscSources      DiscSourceBackend
+	AssetsDir        string
+	DB               *sql.DB
+	ReplayKey        []byte
+	Skins            *SkinStore
 }
 
 const DefaultPort = 8098
@@ -258,9 +257,12 @@ func (f Frontend) Mount(ctx context.Context, host frontend.Host) (frontend.Insta
 	if f.NewDiscSessions != nil {
 		i.discs = f.NewDiscSessions(ctx)
 	}
-	if err := i.startPrepared(f.PreparedDownloads); err != nil {
-		cancel()
-		return nil, err
+	if host.NewPreparedDownloads != nil {
+		i.prepared, err = host.NewPreparedDownloads(ctx)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
 	}
 	i.routes()
 	return i, nil
@@ -329,7 +331,7 @@ type instance struct {
 	readMu          sync.Mutex
 	readTickets     map[string]*readTicket
 	downloads       downloadTickets
-	prepared        *preparedDownloads
+	prepared        frontend.PreparedDownloads
 }
 
 func (i *instance) cursorNonce(domain string, plain []byte) ([]byte, error) {
@@ -401,10 +403,7 @@ func (i *instance) Close(context.Context) error {
 	i.closeReadTickets()
 	i.downloads.close()
 	if i.prepared != nil {
-		i.prepared.mu.Lock()
-		i.prepared.closed = true
-		i.prepared.mu.Unlock()
-		i.prepared.wg.Wait()
+		i.prepared.Close()
 	}
 	return nil
 }

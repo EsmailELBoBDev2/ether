@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import AuditLog from "../AuditLog";
 import { useAppOptional } from "../../app-context";
 import { DomainPage, useRouteTab } from "../../components/layout";
 import { localized, t } from "../../i18n";
@@ -26,7 +25,6 @@ const TABS = localized(
       { key: "delivery", label: t("Delivery") },
       { key: "experience", label: t("Experience") },
       { key: "recommendations", label: t("Recommendations") },
-      { key: "audit-log", label: t("Audit log") },
     ] as const,
 );
 
@@ -50,7 +48,7 @@ function useInstallableDashboard() {
 
 export default function Activity() {
   const app = useAppOptional();
-  const tabs = app?.boot.admins ? TABS.filter(({ key }) => key !== "audit-log") : TABS;
+  const tabs = TABS;
   const tab = useRouteTab(tabs);
   const dashboard = app?.dashboard;
   const uploadBudget = dashboard?.sections["upload-budget"] as UploadBudgetStatus | undefined;
@@ -110,6 +108,34 @@ export default function Activity() {
       base="/activity"
       tabs={tabs.map((tab) => (tab.key === "now" && live ? { ...tab, count: live } : tab))}
       active={tab}
+      status={
+        tab === "now" ? (
+          <div className="space-y-2 empty:hidden">
+            {transcoder.data?.playbackError || transcoder.data?.notice ? (
+              transcoder.data.noticeInformational && !transcoder.data.playbackError ? (
+                <p className="text-sm text-fg-muted">{transcoder.data.notice}</p>
+              ) : (
+                <p role="alert" className="text-sm text-danger">
+                  {transcoder.data.playbackError || transcoder.data.notice}
+                </p>
+              )
+            ) : null}
+            {Boolean(sessions.error) && sessions.data && (
+              <p role="alert" className="text-sm text-danger">
+                {t("Activity could not be refreshed. Showing the previous sessions.")}
+              </p>
+            )}
+            {truncated && (
+              <p className="text-sm text-fg-muted">{t("Showing the first 200 assignments.")}</p>
+            )}
+            {uploadUsage ? (
+              <p className="break-words text-sm text-info">
+                {t("Limited by upload budget")} · {uploadUsage}
+              </p>
+            ) : null}
+          </div>
+        ) : null
+      }
       // Every tab keeps its filters here, so its four KPIs open the page at the same place.
       tabActions={
         tab === "now" ? (
@@ -121,43 +147,17 @@ export default function Activity() {
           <ExperiencePeriod />
         ) : tab === "recommendations" ? (
           <RecommendationPeriod viewers={viewers.data ?? []} />
-        ) : tab === "audit-log" ? null : (
+        ) : (
           <ViewingFilters value={filter} onChange={setFilter} viewers={viewers.data ?? []} />
         )
       }
     >
       {tab === "now" ? (
-        <>
-          {transcoder.data?.playbackError || transcoder.data?.notice ? (
-            transcoder.data.noticeInformational && !transcoder.data.playbackError ? (
-              <p className="text-sm text-fg-muted">{transcoder.data.notice}</p>
-            ) : (
-              <p role="alert" className="text-sm text-danger">
-                {transcoder.data.playbackError || transcoder.data.notice}
-              </p>
-            )
-          ) : null}
-          {sessions.error && sessions.data && (
-            <p role="alert" className="text-sm text-danger">
-              {t("Activity could not be refreshed. Showing the previous sessions.")}
-            </p>
-          )}
-          {truncated && (
-            <p className="text-sm text-fg-muted">{t("Showing the first 200 assignments.")}</p>
-          )}
-          {uploadUsage ? (
-            <p className="break-words text-sm text-info">
-              {t("Limited by upload budget")} · {uploadUsage}
-            </p>
-          ) : null}
-          <NowPlaying state={sessions} protocol={protocol} view={nowView} />
-        </>
+        <NowPlaying state={sessions} protocol={protocol} view={nowView} />
       ) : tab === "experience" ? (
         <Experience />
       ) : tab === "recommendations" ? (
         <Recommendations viewers={viewers.data ?? []} />
-      ) : tab === "audit-log" ? (
-        <AuditLog />
       ) : (
         <>
           {tab === "history" ? (

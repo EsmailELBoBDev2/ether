@@ -104,8 +104,8 @@ export default function AuditLog() {
   };
 
   return (
-    <section aria-label={t("Audit log")} className="space-y-4">
-      <div className="flex items-center gap-2">
+    <section aria-label={t("Audit log")} className="mx-auto w-full max-w-7xl space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
         <ListNavProvider
           value={{
             pathname,
@@ -115,7 +115,7 @@ export default function AuditLog() {
           }}
         >
           <SearchInput
-            className="relative min-w-0 flex-1 sm:max-w-sm"
+            className="relative min-w-40 flex-1 sm:max-w-sm"
             placeholder={t("Search the audit log…")}
             searchLabel={t("Search the audit log")}
             clearLabel={t("Clear search")}
@@ -190,10 +190,11 @@ export default function AuditLog() {
         title={open ? entryLabel(open) : undefined}
         description={open ? categoryLabel(open.category) : undefined}
         documentTitle={open ? entryLabel(open) : undefined}
+        panelClassName="[&>header]:ps-[max(1.5rem,calc((100%-48rem)/2))]"
       >
         {open ? (
-          <div className="space-y-4">
-            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
+          <div className="mx-auto w-full max-w-3xl space-y-5">
+            <dl className="grid grid-cols-[minmax(0,6rem)_minmax(0,1fr)] gap-x-4 gap-y-3 text-sm sm:grid-cols-[minmax(0,8rem)_minmax(0,1fr)]">
               <dt className="text-fg-muted">{t("Time")}</dt>
               <dd>
                 <EntryTime entry={open} full />
@@ -222,7 +223,7 @@ export default function AuditLog() {
             {open.details ? (
               <section className="space-y-2">
                 <h3 className="text-sm font-medium">{t("Details")}</h3>
-                <pre className="overflow-auto rounded-md bg-bg-subtle p-3 font-mono text-xs text-fg">
+                <pre className="rounded-md bg-bg-subtle p-4 font-mono text-xs wrap-anywhere whitespace-pre-wrap text-fg">
                   {JSON.stringify(open.details, null, 2)}
                 </pre>
               </section>

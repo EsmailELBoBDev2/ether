@@ -696,14 +696,13 @@ describe("Settings", () => {
     expect(live().personalize.postPlay).toBe(!upNext);
   });
 
-  it("opens household settings from the Personal touches tab", async () => {
-    renderApp("/viewers/watchlists");
-    fireEvent.click(await screen.findByRole("tab", { name: "Personal touches" }, WAIT));
+  it("opens title detail settings from the old Personal touches link", async () => {
+    renderApp("/viewers/personal-touches");
     expect(
       await screen.findByLabelText("Match and finish time on details", {}, WAIT),
     ).toBeVisible();
-    expect(screen.getByLabelText("Adapt Home to tonight's browsing")).toBeVisible();
-    expect(screen.queryByLabelText("Finish time format")).toBeNull();
+    expect(screen.getByLabelText("Finish time format")).toBeVisible();
+    expect(screen.queryByLabelText("Adapt Home to tonight's browsing")).toBeNull();
   });
 
   it("keeps Plex account and connection settings inside its enabled app tab", async () => {

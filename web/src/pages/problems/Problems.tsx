@@ -1,7 +1,7 @@
 import { Button } from "@braedonsaunders/appkit-ui";
 import { CircleDot, ShieldCheck } from "lucide-react";
 import { useCallback, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { DomainPage, useRouteTab, type PageTab } from "../../components/layout";
 import { t, tc } from "../../i18n";
@@ -11,12 +11,13 @@ import {
   useProblemCounts,
   type ProblemList as Counts,
 } from "../../lib/problems";
+import AuditLog from "../AuditLog";
 import Logs from "../Logs";
 import { ProblemList } from "./ProblemList";
 import { RecordProblem } from "./RecordProblem";
 import { ServerChecksDrawer, ServerChecksStatus } from "./ServerChecks";
 
-type ProblemsTab = "open" | "resolved" | "logs";
+type ProblemsTab = "open" | "resolved" | "logs" | "audit-log";
 
 /**
  * Problems: what Ether noticed going wrong, one entry per cause, open or
@@ -42,9 +43,15 @@ export default function Problems() {
           { key: "resolved", label: tc("problems tab", "Resolved") },
         ]
       : []),
-    ...(canReadLogs ? [{ key: "logs", label: t("Logs") }] : []),
+    ...(canReadLogs
+      ? [
+          { key: "logs", label: t("Logs") },
+          { key: "audit-log", label: t("Audit log") },
+        ]
+      : []),
   ];
-  const tab = useRouteTab(tabs as { key: ProblemsTab }[]);
+  const routeTabs = tabs as { key: ProblemsTab }[];
+  const tab = useRouteTab(routeTabs, routeTabs[0]?.key ?? "open");
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const checksOpen = owner && params.get("checks") === "1";
@@ -65,6 +72,7 @@ export default function Problems() {
     if (!on) setChecksRevision((r) => r + 1);
     setFlag("checks", on);
   };
+  if (tabs.length === 0) return <Navigate to="/" replace />;
   return (
     <DomainPage
       title={t("Problems")}
@@ -112,6 +120,7 @@ export default function Problems() {
         />
       ) : null}
       {tab === "logs" ? <Logs /> : null}
+      {tab === "audit-log" ? <AuditLog /> : null}
       {owner ? <ServerChecksDrawer open={checksOpen} onClose={() => setChecks(false)} /> : null}
       {canReadLogs ? (
         <RecordProblem

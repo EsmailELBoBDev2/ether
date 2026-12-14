@@ -746,7 +746,7 @@ export function UsenetProviders({
         error={error}
       >
         {speedDraft ? (
-          <SettingsSection title={t("Streaming speed")}>
+          <SettingsSection>
             <SettingsRow
               title={t("Profile")}
               description={speedProfileDescription(speedProfile(speedDraft), speedDraft)}

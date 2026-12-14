@@ -182,6 +182,34 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 			return nil, err
 		}
 	}
+	for _, setting := range []struct{ path, variable string }{
+		{"personalize.microReasons", "ETHER_PERSONALIZE_MICRO_REASONS"},
+		{"personalize.sessionIntent", "ETHER_PERSONALIZE_SESSION_INTENT"},
+	} {
+		raw := strings.TrimSpace(os.Getenv(setting.variable))
+		if raw == "" {
+			continue
+		}
+		on, err := strconv.ParseBool(raw)
+		if err != nil {
+			return nil, fmt.Errorf("%s: expected true or false", setting.variable)
+		}
+		if err := add(setting.path, setting.variable, on); err != nil {
+			return nil, err
+		}
+	}
+	const clockFormatEnv = "ETHER_PERSONALIZE_CLOCK_FORMAT"
+	if raw, set := os.LookupEnv(clockFormatEnv); set {
+		format := strings.TrimSpace(raw)
+		switch format {
+		case "", "12h", "24h":
+		default:
+			return nil, fmt.Errorf("%s: expected 12h, 24h, or an empty value to use the language", clockFormatEnv)
+		}
+		if err := add("personalize.clockFormat", clockFormatEnv, format); err != nil {
+			return nil, err
+		}
+	}
 	if raw := strings.ToLower(strings.TrimSpace(os.Getenv(TelemetryEnabledEnv))); raw != "" {
 		on, err := strconv.ParseBool(raw)
 		switch raw {

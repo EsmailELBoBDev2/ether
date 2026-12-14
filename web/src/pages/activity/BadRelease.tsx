@@ -5,6 +5,11 @@ import { useAppOptional } from "../../app-context";
 import { t } from "../../i18n";
 import { releaseConsole } from "../../lib/releases";
 
+export function useCanBlockRelease() {
+  const role = useAppOptional()?.boot.admins?.role;
+  return !role || role.fullAccess || role.permissions.includes("sources.manage");
+}
+
 export function BadRelease({
   titleKey,
   releaseId,
@@ -16,8 +21,8 @@ export function BadRelease({
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const role = useAppOptional()?.boot.admins?.role;
-  if (role && !role.fullAccess && !role.permissions.includes("sources.manage")) return null;
+  const canBlockRelease = useCanBlockRelease();
+  if (!canBlockRelease) return null;
 
   async function block(titleOnly: boolean) {
     setBusy(true);

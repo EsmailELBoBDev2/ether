@@ -364,14 +364,6 @@ export function WatchlistAlerts() {
   );
   return (
     <>
-      <SettingsSection
-        title={t("On Home")}
-        description={t(
-          "A streamable watchlist title shows on their Home. A release date alone is not enough.",
-        )}
-      >
-        {null}
-      </SettingsSection>
       <SettingsSection title={t("Sources")}>
         <SettingsRow
           title={

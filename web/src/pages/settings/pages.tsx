@@ -1,7 +1,7 @@
 import { Button, Input, SettingsSection, buttonVariants, toast } from "@braedonsaunders/appkit-ui";
 import { Search } from "lucide-react";
 import { useCallback, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { ConfigSection } from "../../components/ConfigSection";
 import { DomainPage, useRouteTab } from "../../components/layout";
@@ -12,7 +12,6 @@ import { api, apiFetch } from "../../lib/api";
 import { useAsync } from "../../lib/hooks";
 import { ServerAddressPanel, type HubFrontendInfo } from "../apps/ConnectionHub";
 import type { UpdateStatus } from "../../lib/types";
-import AuditLog from "../AuditLog";
 import { MaintenanceSchedule } from "./MaintenanceSchedule";
 import { Backups } from "./Backups";
 import { ClusterOverview, useClustered } from "./Cluster";
@@ -157,7 +156,6 @@ const MAINTENANCE_TABS = localized(
       { key: "schedule", label: t("Schedule") },
       { key: "backups", label: t("Backups") },
       { key: "updates", label: t("Updates") },
-      { key: "audit-log", label: t("Audit log") },
     ] as const,
 );
 
@@ -222,13 +220,24 @@ function UpdatesTab() {
 export function MaintenancePage() {
   const { boot } = useApp();
   const admins = boot.admins;
-  const canReadLogs = admins?.role.fullAccess || admins?.role.permissions.includes("logs.view");
   const tabs = MAINTENANCE_TABS.filter(
-    (item) =>
-      (item.key !== "updates" || boot.capabilities?.updates !== false) &&
-      (!admins || (canReadLogs && item.key === "audit-log")),
+    (item) => item.key !== "updates" || boot.capabilities?.updates !== false,
   );
   const tab = useRouteTab(tabs);
+  if (
+    admins &&
+    !admins.role.fullAccess &&
+    !admins.role.permissions.some(
+      (permission) => permission === "server.view" || permission === "server.manage",
+    )
+  ) {
+    return (
+      <Navigate
+        to={admins.role.permissions.includes("logs.view") ? "/problems/audit-log" : "/"}
+        replace
+      />
+    );
+  }
   return (
     <DomainPage
       title={t("Maintenance")}
@@ -240,7 +249,6 @@ export function MaintenancePage() {
       {tab === "schedule" ? <MaintenanceSchedule /> : null}
       {tab === "backups" ? <Backups /> : null}
       {tab === "updates" ? <UpdatesTab /> : null}
-      {tab === "audit-log" ? <AuditLog /> : null}
     </DomainPage>
   );
 }

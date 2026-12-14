@@ -1201,11 +1201,11 @@ export const UP_NEXT: FieldGroup[] = localized(() => [
   },
 ]);
 
-/** Per-viewer touches on Home and details (personalize.*), edited on Home › Tuning. */
-export const PERSONAL_TOUCHES: FieldGroup[] = localized(() => [
+/** The match and finish time viewers see on a title (Playback › Extras). */
+export const TITLE_DETAILS: FieldGroup[] = localized(() => [
   {
-    id: "personalTouches",
-    title: t("Personal touches"),
+    id: "titleDetails",
+    title: t("Title details"),
     fields: [
       {
         key: "microReasons",
@@ -1213,14 +1213,6 @@ export const PERSONAL_TOUCHES: FieldGroup[] = localized(() => [
         kind: "bool",
         help: t("Show “96% Match · Ends at 10:45 PM” on a title's detail page."),
       },
-      {
-        key: "sessionIntent",
-        label: t("Adapt Home to tonight's browsing"),
-        kind: "bool",
-        help: t("Titles a viewer opened but didn't play steer the rows they see next."),
-      },
-    ],
-    more: [
       {
         key: "clockFormat",
         label: t("Finish time format"),
@@ -1230,6 +1222,22 @@ export const PERSONAL_TOUCHES: FieldGroup[] = localized(() => [
           { value: "12h", label: t("12-hour") },
           { value: "24h", label: t("24-hour") },
         ],
+      },
+    ],
+  },
+]);
+
+/** The current browsing session's influence on Home rows. */
+export const HOME_BROWSING: FieldGroup[] = localized(() => [
+  {
+    id: "homeBrowsing",
+    title: t("Home"),
+    fields: [
+      {
+        key: "sessionIntent",
+        label: t("Adapt Home to tonight's browsing"),
+        kind: "bool",
+        help: t("Titles a viewer opened but didn't play steer the rows they see next."),
       },
     ],
   },

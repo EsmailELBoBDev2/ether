@@ -159,6 +159,25 @@ export function LibraryPage() {
       isLocalFolders && lib ? localFoldersApi.listRoots(lib.id, signal) : Promise.resolve([]),
     [isLocalFolders, lib?.id],
   );
+  const localSourceIds = (lib?.sources ?? [])
+    .filter((source) => /^local:[1-9]\d*$/.test(source))
+    .map((source) => Number(source.slice("local:".length)));
+  const localSourceKey = `${lib?.id}:${localSourceIds.join(",")}`;
+  const localBrowseSources = useAsync(
+    async (signal) => {
+      const roots = await Promise.allSettled(
+        localSourceIds.map((sourceId) => localFoldersApi.listRoots(sourceId, signal)),
+      );
+      return {
+        key: localSourceKey,
+        hasFiles: roots.some(
+          (result) =>
+            result.status === "fulfilled" && result.value.some((root) => root.fileCount > 0),
+        ),
+      };
+    },
+    [localSourceKey],
+  );
   const viewingFolders = isLocalFolders && (!rawTab || rawTab === "folders");
   useInterval(
     () => {
@@ -419,6 +438,10 @@ export function LibraryPage() {
                     libraryScope={{
                       id: lib.id,
                       type: catalogType,
+                      hasLocalFiles:
+                        localSourceIds.length > 0 &&
+                        localBrowseSources.data?.key === localSourceKey &&
+                        localBrowseSources.data.hasFiles,
                       collectionId: lib.source === "collection" ? lib.collectionId : undefined,
                       arrSource:
                         lib.sources?.length === 1 && lib.sources[0]?.startsWith("arr:")

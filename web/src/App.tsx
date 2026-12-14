@@ -488,13 +488,17 @@ const BUILTIN_PAGES: Record<
   }
 > = {
   overview: { element: <Home /> },
-  activity: { element: <Activity />, suffix: "/:tab?" },
+  activity: {
+    element: <Activity />,
+    suffix: "/:tab?",
+    extra: [{ suffix: "/audit-log", element: <AuditLogRedirect /> }],
+  },
   viewers: {
     element: <ViewersList />,
     extra: [
       { suffix: "/access", element: <ViewersList tab="access" /> },
       { suffix: "/watchlists", element: <ViewersList tab="watchlists" /> },
-      { suffix: "/personal-touches", element: <ViewersList tab="personal-touches" /> },
+      { suffix: "/personal-touches", element: <Navigate to="/playback/extras" replace /> },
       { suffix: "/security", element: <ViewersList tab="security" /> },
       { suffix: "/admins/:tab?", element: <ViewersList tab="admins" /> },
       { suffix: "/:id/:tab?", element: <ViewerById /> },
@@ -525,7 +529,11 @@ const BUILTIN_PAGES: Record<
   apps: { element: <Apps />, suffix: "/:tab?/:section?" },
   integrations: { element: <ServicesPage />, suffix: "/:tab?" },
   cluster: { element: <ClusterPage /> },
-  maintenance: { element: <MaintenancePage />, suffix: "/:tab?/:backupTab?" },
+  maintenance: {
+    element: <MaintenancePage />,
+    suffix: "/:tab?/:backupTab?",
+    extra: [{ suffix: "/audit-log", element: <AuditLogRedirect /> }],
+  },
   problems: { element: <Problems />, suffix: "/:tab?" },
 };
 
@@ -867,6 +875,11 @@ function Shell() {
       </AppShell>
     </div>
   );
+}
+
+function AuditLogRedirect() {
+  const { search } = useLocation();
+  return <Navigate to={{ pathname: "/problems/audit-log", search }} replace />;
 }
 
 /** Viewer profiles are numeric ids. Anything else is the people list. */

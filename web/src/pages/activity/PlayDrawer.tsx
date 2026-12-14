@@ -51,7 +51,7 @@ import {
   startTone,
 } from "./experience-format";
 import { LiveProvider } from "./LiveProvider";
-import { BadRelease } from "./BadRelease";
+import { BadRelease, useCanBlockRelease } from "./BadRelease";
 import type { PlayDetail, PlayTimeline, TimelineEntry, TimelineLevel } from "./types";
 
 type PlayDrawerTab = "overview" | "timeline";
@@ -413,6 +413,7 @@ export function PlayDrawer({
         : undefined;
   const media = useTitle(id ? titleKey : undefined);
   const releaseId = live?.releaseId || p?.releaseId;
+  const canBlockRelease = useCanBlockRelease();
 
   const displayTitle =
     (live ? media?.title : undefined) ||
@@ -497,6 +498,17 @@ export function PlayDrawer({
       title={displayTitle}
       documentTitle={displayTitle}
       description={description}
+      footer={
+        canBlockRelease && titleKey && releaseId ? (
+          <div className="flex w-full justify-end">
+            <BadRelease
+              titleKey={titleKey}
+              releaseId={releaseId}
+              releaseName={live?.release || p?.releaseName}
+            />
+          </div>
+        ) : undefined
+      }
       subtabs={
         id ? (
           <div className="[&>div]:mb-0">
@@ -509,15 +521,6 @@ export function PlayDrawer({
                 { key: "timeline", label: t("Timeline") },
               ]}
             />
-            {titleKey && releaseId ? (
-              <div className="mt-2">
-                <BadRelease
-                  titleKey={titleKey}
-                  releaseId={releaseId}
-                  releaseName={live?.release || p?.releaseName}
-                />
-              </div>
-            ) : null}
           </div>
         ) : undefined
       }

@@ -50,7 +50,7 @@ var Catalog = []Group{
 		Routes: []string{"/server", "/notifications", "/maintenance", "/problems", "/cluster"}},
 	{Key: "logs", Permissions: []string{"logs.view"},
 		Segments: []string{"logs", "audit-log", "support", "traces"},
-		Routes:   []string{"/problems/logs", "/maintenance/audit-log"}},
+		Routes:   []string{"/problems/logs", "/problems/audit-log"}},
 	{Key: "admins", Permissions: []string{"admins.manage"},
 		Segments: []string{"admins"},
 		Routes:   []string{"/viewers/admins"}},

@@ -513,7 +513,7 @@ const PAGES = localized<PageDef[]>(() => [
     sections: [],
   },
   {
-    href: "/maintenance/audit-log",
+    href: "/problems/audit-log",
     title: t("Audit log"),
     sections: [],
     keywords: searchTerms(msg("audit log history who changed what events blackbox")),

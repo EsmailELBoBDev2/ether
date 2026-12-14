@@ -120,6 +120,7 @@ const fields = (): Field[] => [
   { key: "episodes", label: t("Episodes"), category: t("Ratings & runtime"), kind: "number" },
 ];
 export function CatalogFilterBar({
+  unified = false,
   params,
   onChange,
   viewers,
@@ -136,6 +137,7 @@ export function CatalogFilterBar({
   collection?: boolean;
   leading?: ReactNode;
   actions?: ReactNode;
+  unified?: boolean;
   aiEnabled?: boolean;
   aiBusy?: boolean;
   onAISearch?: (query: string) => void;
@@ -251,7 +253,7 @@ export function CatalogFilterBar({
   );
   return (
     <section
-      className="catalog-query"
+      className={unified ? "catalog-query catalog-query-unified" : "catalog-query"}
       aria-label={t("Catalog filters")}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
@@ -265,7 +267,11 @@ export function CatalogFilterBar({
         <CatalogSearch
           label={t("Find a title")}
           placeholder={
-            aiEnabled ? t("Search titles or describe what you want…") : t("Search catalog…")
+            aiEnabled
+              ? unified
+                ? t("Search")
+                : t("Search titles or describe what you want…")
+              : t("Search catalog…")
           }
           value={params.get("q") || ""}
           onChange={(text) => {

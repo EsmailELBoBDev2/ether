@@ -1,7 +1,8 @@
-import { Select } from "@braedonsaunders/appkit-ui";
+import { SearchSelect } from "@braedonsaunders/appkit-ui";
 import { useId } from "react";
 import { Field } from "../../components/fields";
 import { t } from "../../i18n";
+import { searchSelectLabels } from "../../i18n/appkit-labels";
 import type { PlaybackMode } from "./model";
 
 type Props =
@@ -14,11 +15,24 @@ type Props =
 
 export function PlaybackModeField(props: Props) {
   const id = useId();
+  const label = t("Playback mode");
   const automatic = t("Automatic");
   const copyFirst = t("Copy-first");
+  const options = [
+    { value: "automatic", label: automatic },
+    { value: "copy-first", label: copyFirst },
+  ];
+  if (props.inherited !== undefined) {
+    options.unshift({
+      value: "",
+      label: t("Use source setting ({mode})", {
+        mode: props.inherited === "copy-first" ? copyFirst : automatic,
+      }),
+    });
+  }
   return (
     <Field
-      label={t("Playback mode")}
+      label={label}
       htmlFor={id}
       hint={
         <>
@@ -29,25 +43,18 @@ export function PlaybackModeField(props: Props) {
         </>
       }
     >
-      <Select
+      <SearchSelect
         id={id}
+        ariaLabel={label}
         value={props.value}
-        onChange={(e) => {
-          const value = e.currentTarget.value;
+        options={options}
+        searchable={false}
+        onChange={(value) => {
           if (value === "automatic" || value === "copy-first") props.onChange(value);
-          else if (props.inherited !== undefined) props.onChange("");
+          else if (value === "" && props.inherited !== undefined) props.onChange(value);
         }}
-      >
-        {props.inherited !== undefined ? (
-          <option value="">
-            {t("Use source setting ({mode})", {
-              mode: props.inherited === "copy-first" ? copyFirst : automatic,
-            })}
-          </option>
-        ) : null}
-        <option value="automatic">{automatic}</option>
-        <option value="copy-first">{copyFirst}</option>
-      </Select>
+        {...searchSelectLabels()}
+      />
     </Field>
   );
 }

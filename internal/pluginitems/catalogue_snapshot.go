@@ -58,7 +58,7 @@ func (s *Service) catalogueRevision(ctx context.Context) (catalogueRevision, err
 	if snapshot := s.snapshot(ctx); snapshot != nil {
 		return snapshot.revision, nil
 	}
-	return readCatalogueRevision(ctx, s.db)
+	return readCatalogueRevision(ctx, s.catalogueReader(ctx))
 }
 
 func (s *Service) beginCatalogueRead(ctx context.Context) (context.Context, func(), error) {
@@ -69,7 +69,7 @@ func (s *Service) beginCatalogueRead(ctx context.Context) (context.Context, func
 	if store.DialectOf(s.db) == store.Postgres {
 		opts.Isolation = sql.LevelRepeatableRead
 	}
-	tx, err := s.db.BeginTx(ctx, opts)
+	tx, err := store.CatalogueReader(ctx, s.db).BeginTx(ctx, opts)
 	if err != nil {
 		return ctx, nil, err
 	}

@@ -932,18 +932,6 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 	if b.videoOff(caps) {
 		caps.NoVideoTranscode = true
 	}
-	if caps.Protocol == "vela" && (dec.Kind == core.DecisionDirectPlay || opts.Protocol == core.ProtocolHTTP || opts.Protocol == core.ProtocolDASH) {
-		// The original player can decode codecs that the HLS player did not
-		// declare. Negotiate HLS before packaging any original tracks.
-		opts.DirectPlay = false
-		opts.Protocol = core.ProtocolHLS
-		output, err := b.decideProfile(ps, frontend.PlanRequest{Protocol: "vela", Caps: caps,
-			Intent: frontend.PlayIntent{Options: opts, AllowTranscoding: allowTranscoding}})
-		if err != nil {
-			return output, false
-		}
-		dec = output
-	}
 	hlsOpts := opts
 	hlsOpts.Protocol = core.ProtocolHLS
 	hlsOpts.DirectPlay = false
@@ -955,15 +943,26 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 	// lose the selected bitmap subtitle in the HLS mux.
 	if dec.Kind == core.DecisionDirectPlay || opts.Protocol == core.ProtocolHTTP || opts.Protocol == core.ProtocolDASH ||
 		forceEncode && !dec.EncodesVideo(ps.Info) || !selectedBitmapDelivered(ps.Info, caps, hlsOpts, dec) {
-		dec = b.deps.Transcoder.Decide(ps.Info, caps, hlsOpts)
+		if caps.Protocol == "vela" {
+			// The original-file player can declare codecs that its HLS
+			// player lacks. Rebuild against the actual HLS profile.
+			output, err := b.decideProfile(ps, frontend.PlanRequest{Protocol: "vela", Caps: caps,
+				Intent: frontend.PlayIntent{Options: hlsOpts, AllowTranscoding: allowTranscoding}})
+			if err != nil {
+				return output, false
+			}
+			dec = output
+		} else {
+			dec = b.deps.Transcoder.Decide(ps.Info, caps, hlsOpts)
+		}
 	}
 	if dec.Kind != core.DecisionRemux && dec.Kind != core.DecisionTranscode {
 		return dec, false
 	}
 	matched := profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "hls")
 	if !matched || (!dec.AudioCopy && androidMediaBrowser(caps)) {
-		if fallback, ok := b.mediaBrowserFallback(ps, caps, opts, allowTranscoding, "hls"); ok {
-			return fallback, selectedBitmapDelivered(ps.Info, caps, opts, fallback)
+		if fallback, ok := b.mediaBrowserFallback(ps, caps, hlsOpts, allowTranscoding, "hls"); ok {
+			return fallback, selectedBitmapDelivered(ps.Info, caps, hlsOpts, fallback)
 		}
 	}
 	if b.videoOff(caps) && decisionEncodesVideo(dec, ps.Info) {
@@ -975,7 +974,7 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 	if dec.Kind == core.DecisionRemux && !opts.DirectStream {
 		return dec, false
 	}
-	return dec, matched && selectedBitmapDelivered(ps.Info, caps, opts, dec)
+	return dec, matched && selectedBitmapDelivered(ps.Info, caps, hlsOpts, dec)
 }
 
 func (s *brokerSession) acceptsHLSMedia() bool {

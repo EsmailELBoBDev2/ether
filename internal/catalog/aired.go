@@ -142,7 +142,7 @@ func queryAiredCounts(ctx context.Context, db *sql.DB, now time.Time, showKeys [
 	if store.DialectOf(db) == store.Postgres {
 		// Aggregate counts avoid walking each aired episode. The date
 		// projections still use the indexed first and last episode ranges.
-		eligible := `CASE WHEN s.release_known=1 AND s.released_ts>?` + ` THEN 0
+		eligible := `CASE WHEN s.release_known=1 AND s.released_ts>? THEN 0
 			WHEN counts.total IS NULL OR counts.total=0 THEN CASE WHEN s.release_known=1 THEN s.child_count ELSE 0 END
 			WHEN counts.known=0 THEN 0
 			ELSE counts.known-(SELECT COUNT(*) FROM catalog_titles upcoming

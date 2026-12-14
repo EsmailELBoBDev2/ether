@@ -163,7 +163,7 @@ func (m *Manager) prepareDamageAlternate(g *generation) {
 		s.mu.Lock()
 		tried := append(slices.Clone(s.tried), g.releaseID())
 		alternates := slices.Clone(s.alternates)
-		direct := s.decision == core.DecisionDirectPlay && !spliceable(s.container, s.name)
+		direct := s.decision == core.DecisionDirectPlay
 		s.mu.Unlock()
 		if direct {
 			alternates = orderExactSizeFirst(alternates, g.res.Release)

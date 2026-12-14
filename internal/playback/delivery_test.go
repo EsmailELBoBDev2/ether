@@ -92,7 +92,7 @@ func deliveryTestPolicy(proxy string) func() egress.Policy {
 }
 
 // tsRelease is a fake MPEG-TS file: the fake probe reports container "mpegts"
-// for a name ending in .ts, which is what makes a swap onto it spliceable.
+// for a name ending in .ts.
 func tsRelease(id string, size int64, dur time.Duration) *fakeRelease {
 	return &fakeRelease{ID: id, Name: id + ".ts", Size: size, Duration: dur}
 }
@@ -100,8 +100,9 @@ func tsRelease(id string, size int64, dur time.Duration) *fakeRelease {
 // relayKeepsServing reports whether the relay would still answer the client's
 // original byte coordinates for this session (the 206 path in serve.go).
 func relayKeepsServing(sess *session) bool {
-	_, ok := sess.directRangeGeneration()
-	return ok
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return sess.directRangeCompatibleLocked()
 }
 
 // A redirected read never passes a byte through Ether, so the answer must also
@@ -183,18 +184,13 @@ func TestDirectDeliveryNeedsDirectURLSource(t *testing.T) {
 	}
 }
 
-// D: THE TS CASE. A spliceable MPEG-TS release swap keeps the relay happy: the
-// client keeps its original byte coordinates and serve.go's toSource maps them
-// into the new file. A 307 cannot — it hands the client's Range to the
-// provider's file as that file stands, so offsets in the replacement's
-// coordinates would be answered in the original's. The redirect must therefore
-// refuse the swap even though the relay accepts it, and even though the new
-// file has a perfectly good provider link.
+// An equal-size MPEG-TS replacement starts a new file representation.
+// Both the relay and redirect must refuse the original byte coordinates.
 func TestDirectDeliveryRefusedAfterTSSwap(t *testing.T) {
 	t.Parallel()
 	const size = 100_000
 	a := tsRelease("A", size, 100*time.Second)
-	b := tsRelease("B", size, 100*time.Second) // a same-size repost: spliceable
+	b := tsRelease("B", size, 100*time.Second)
 	h := deliveryHarness(t, []*fakeRelease{a, b}, []string{"A", "B"})
 	ps := h.prepare(owner, movieKey, "c1")
 	sess := h.m.lookup(ps.ID)
@@ -215,16 +211,14 @@ func TestDirectDeliveryRefusedAfterTSSwap(t *testing.T) {
 	if swapped.Resolution == nil || swapped.Resolution.Release.ID != "B" {
 		t.Fatalf("release after failover = %+v, want B", swapped.Resolution)
 	}
-	if swapped.RequiresRemux {
-		t.Fatal("the spliceable swap owes the client a remux, so the refusal would not prove the generation gate")
+	if !swapped.RequiresRemux {
+		t.Fatal("TS replacement did not require a fresh playback decision")
 	}
 
-	// Both halves of the contract, in one place: the relay is still satisfied
-	// by the client's original coordinates...
-	if !relayKeepsServing(sess) {
-		t.Fatal("the relay stopped serving after a spliceable .ts swap")
+	if relayKeepsServing(sess) {
+		t.Fatal("the relay accepted stale byte coordinates after a TS swap")
 	}
-	// ...while the redirect is not, even though the new source has a live link.
+	// The replacement has a valid provider link.
 	if src, direct := swapped.Source.(core.DirectURLSource); !direct {
 		t.Fatal("test premise: the swapped-in .ts source has no provider URL")
 	} else if _, ok := src.DirectURL(); !ok {
@@ -234,20 +228,15 @@ func TestDirectDeliveryRefusedAfterTSSwap(t *testing.T) {
 		t.Fatal("test premise: the session is still on its adopted generation")
 	}
 	if link, ok := h.m.MediaRedirect(context.Background(), ps.ID, true, false, ""); ok {
-		t.Fatalf("DirectDelivery answered with %+v after a spliceable .ts swap: a 307 cannot remap the client's offsets", link)
+		t.Fatalf("DirectDelivery answered with %+v after a TS swap", link)
 	}
-	// The relay still answers the same request the redirect had to refuse.
-	if !relayKeepsServing(h.m.lookup(ps.ID)) {
-		t.Fatal("the relay must stay happy where the redirect refuses")
+	h.m.SetDecision(ps.ID, core.Decision{Kind: core.DecisionRemux})
+	if relayKeepsServing(sess) {
+		t.Fatal("the relay accepted stale byte coordinates after remux started")
 	}
 }
 
-// E: belt and braces. A Matroska failover is not spliceable at all, so the
-// relay's own gate (serve.go directRangeGeneration) fails it too: the client
-// gets a 409 and a new decision rather than somebody else's bytes. The
-// redirect must refuse for the same reason it refuses the TS swap — the file
-// behind the client's byte coordinates has changed — and the original .mkv
-// generation must have answered, so the container is not the cause.
+// The relay also fences the original byte coordinates after a Matroska swap.
 func TestDirectDeliveryRefusedAfterMatroskaFailover(t *testing.T) {
 	t.Parallel()
 	const size = 100_000
@@ -270,10 +259,6 @@ func TestDirectDeliveryRefusedAfterMatroskaFailover(t *testing.T) {
 	if link, ok := h.m.MediaRedirect(context.Background(), ps.ID, true, false, ""); ok {
 		t.Fatalf("DirectDelivery answered with %+v after a Matroska failover", link)
 	}
-	// A Matroska direct-play handoff cannot continue the client's byte stream,
-	// so this failover is also a remux switch: the refusal is doubly earned, and
-	// RequiresRemux alone would explain it. That is why the spliceable .ts case
-	// above is the one that isolates the generation gate.
 	if !swapped.RequiresRemux {
 		t.Fatal("premise: a Matroska direct-play failover should owe the client a remux")
 	}

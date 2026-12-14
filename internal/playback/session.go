@@ -319,14 +319,12 @@ type session struct {
 	kindOpenCandidate func(ctx context.Context, exclude []string) (core.MediaSource, core.Release, error)
 	kindSourceID      string
 
-	// virtual is the byte/time layout of the first generation: the file the
-	// client was told about. Direct-play byte offsets are always in these
-	// coordinates, even after a failover swapped the underlying release.
+	// virtual is the byte/time layout of the first generation, fixed for
+	// the lifetime of the original direct-play URL.
 	virtual     TimeMap
 	etag        string
 	modTime     time.Time
 	contentType string
-	container   string
 	name        string
 
 	// stopCtx cancels background recovery when playback ends. Unlike a
@@ -533,10 +531,9 @@ func (s *session) adopt(g *generation) {
 	s.alternates = g.res.Alternates
 	s.virtual = g.timeMapSnapshot()
 	info := g.infoSnapshot()
-	s.container = info.Container
 	s.name = g.src.Name()
 	s.contentType = contentTypeForInfo(info, s.name, sourceMIME(g.src))
-	sum := sha1.Sum(fmt.Appendf(nil, "%s:%d", g.releaseID(), s.virtual.Size))
+	sum := sha1.Sum([]byte(g.token))
 	s.etag = `"` + hex.EncodeToString(sum[:10]) + `"`
 	s.modTime = g.res.Release.PubDate
 	if s.modTime.IsZero() {
@@ -658,17 +655,6 @@ func (s *session) markDirectPlay() bool {
 	}
 	s.mu.Unlock()
 	return first
-}
-
-// toSource maps a virtual (client-facing) offset into generation g.
-func (s *session) toSource(g *generation, v int64) int64 {
-	s.mu.Lock()
-	virtual := s.virtual
-	s.mu.Unlock()
-	if g.n == 0 {
-		return v
-	}
-	return MapOffset(v, virtual, g.timeMapSnapshot())
 }
 
 func (s *session) snapshot(now time.Time) *core.PlaySession {

@@ -2705,7 +2705,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	replaceable := fo.ownerBlocked || s.replaceableLocked(unreadable || fo.repeatedStalls || fo.startup || (fo.sourceStarved && beforePicture))
 	picked := s.binding == core.SourceBindingExplicit
 	canSwapPick := picked && s.sourcePins == 0 && s.originalRevision == "" && !s.isKind()
-	direct := fo.strictDirect || (s.decision == core.DecisionDirectPlay && !spliceable(s.container, s.name))
+	direct := fo.strictDirect || s.decision == core.DecisionDirectPlay
 	s.mu.Unlock()
 	if closed {
 		return nil, fmt.Errorf("playback: session %s ended: %w", s.id, core.ErrNotFound)
@@ -2954,7 +2954,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	}
 	var (
 		g           *generation
-		fallbackGen *generation // healthy but not spliceable into direct play
+		fallbackGen *generation // healthy alternate that needs a new playback decision
 		remuxSwitch bool
 		lastErr     error
 	)
@@ -3150,11 +3150,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					g = nil
 				}
 			}
-			// Byte-range clients retain the original container headers and
-			// offsets. Equal lengths do not prove equal bytes or Cues. A different
-			// release is kept as a remux-switch fallback rather than being served
-			// under the original representation's validators.
-			if err == nil && direct && (g.releaseID() != cur.releaseID() || g.src.Size() != cur.src.Size() || fo.strictDirect) {
+			// Every newly opened file needs a fresh representation. Keep it
+			// available for a remux restart while applying the stall grace.
+			if err == nil && direct {
 				if fallbackGen == nil || s.compareFallbackQuality(g.res.Release, fallbackGen.res.Release) < 0 {
 					if fallbackGen != nil {
 						m.dropGeneration(fallbackGen)
@@ -3252,8 +3250,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			}
 		}
 		if g == nil && fallbackGen != nil {
-			// No identical representation: do not splice. Swap anyway and restart
-			// the client as a zero-encode remux at the mapped time.
+			// Keep the healthy alternate available for the next decision.
 			g, fallbackGen = fallbackGen, nil
 			if direct {
 				remuxSwitch = true
@@ -3493,9 +3490,16 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		m.unpinLive(g.releaseID())
 		return nil, fmt.Errorf("playback: session %s ended: %w", s.id, core.ErrNotFound)
 	}
+	if err := ctx.Err(); !hasHLS && err != nil {
+		s.mu.Unlock()
+		m.dropGeneration(g)
+		m.unpinLive(g.releaseID())
+		fo.stopOnFailure = false
+		return nil, err
+	}
 	// Publish the new generation and its restart requirement together. Readers
 	// using the original URL must never see incompatible replacement bytes.
-	if !hasHLS && (s.decision == core.DecisionDirectPlay || fo.strictDirect) && !s.directRangeLayoutMatchesLocked(g) {
+	if !hasHLS && (s.decision == core.DecisionDirectPlay || fo.strictDirect) && g != s.virtualGen {
 		remuxSwitch = true
 	}
 	g.historyReason, g.historyFailover = "Switched from "+releaseLabel(cur.res.Release)+": "+fo.reason, true

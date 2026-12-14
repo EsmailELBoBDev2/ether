@@ -288,7 +288,7 @@ func shortRangeFailsOver(t *testing.T, fail error) {
 	s := h.m.lookup(ps.ID)
 	g := s.current()
 	w := &recordWriter{}
-	err := h.m.streamClientRange(context.Background(), w, s, 1000, 50, nil, false, newProvisionalGrant(s.current()))
+	err := h.m.streamClientRange(context.Background(), w, s, g, 1000, 50, false, true, newProvisionalGrant(g))
 	// The failover is the ordinary one: this harness's other release
 	// needs a new playback decision, so the range then ends for it.
 	if errors.Is(err, errUnconfirmed) || len(w.bytes()) != 0 || s.current() == g || src.calls.Load() != 1 {

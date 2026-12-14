@@ -34,7 +34,16 @@ import {
   Tv,
   Users,
 } from "lucide-react";
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  Fragment,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { t } from "../i18n";
 import { Section } from "../components/layout";
 import { CellView, safeHref, toneClass } from "./cells";
@@ -44,6 +53,7 @@ import {
   resolveProps,
   rowsIn,
   textIn,
+  updateViewFilters,
   usePluginView,
   valueIn,
   visible,
@@ -52,6 +62,23 @@ import { EtherFrame, EtherWidget } from "./widgets";
 
 /** Plugin tables show at most this many rows per page (SPEC §5.6). */
 const MAX_TABLE_ROWS = 100;
+
+const PageParamContext = createContext<string | null>("page");
+
+/** A block group uses its local pager when there is a single cursor. */
+function groupPageParam(blocks: Block[], inherited: string | null): string | null {
+  const keys = new Set<string>();
+  const visit = (block: Block) => {
+    if (block.kind === "pagination") keys.add(block.pageParamKey ?? "page");
+    if (block.kind === "grid" || block.kind === "panel" || block.kind === "frame") {
+      block.blocks.forEach(visit);
+    }
+  };
+  blocks.forEach(visit);
+  if (keys.size === 0) return inherited;
+  if (keys.size > 1) return null;
+  return [...keys][0] ?? null;
+}
 
 function WidgetRefView({
   refSpec,
@@ -76,15 +103,26 @@ function FilterBarView({
   root: unknown;
 }) {
   const view = usePluginView();
-  const [query, setQuery] = useState(view.params.q ?? "");
+  const pageKey = useContext(PageParamContext);
+  const applied = view.params.q ?? "";
+  const [query, setQuery] = useState(applied);
   const timer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  useLayoutEffect(() => {
+    setQuery(applied);
+    return () => window.clearTimeout(timer.current);
+  }, [applied, pageKey]);
   const onQuery = (value: string) => {
     setQuery(value);
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
-      view.setParams({ q: value.trim() || undefined, page: undefined });
+      const next = value.trim();
+      if (next === applied) setQuery(applied);
+      else updateViewFilters(view, pageKey, { q: next || undefined });
     }, 300);
+  };
+  const cancelQuery = () => {
+    window.clearTimeout(timer.current);
+    setQuery(applied);
   };
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -93,24 +131,38 @@ function FilterBarView({
           {block.leading.links.map((link, i) => {
             const active = Boolean(resolveIn(scope, root, link.activeWhen));
             const href = textIn(link.href, scope, root);
+            const label = textIn(link.label, scope, root);
+            const variant = active ? "default" : "outline";
+            const target = safeHref(href);
+            if (target?.startsWith("https://")) {
+              return (
+                <Button key={i} asChild size="sm" variant={variant}>
+                  <a href={target} onClick={cancelQuery}>
+                    {label}
+                  </a>
+                </Button>
+              );
+            }
+            const queryOnly = href.startsWith("?");
             return (
               <Button
                 key={i}
                 type="button"
                 size="sm"
-                variant={active ? "default" : "outline"}
+                variant={variant}
                 aria-pressed={active}
+                disabled={!queryOnly && !target}
                 onClick={() => {
-                  if (href.startsWith("?")) {
-                    const patch: Record<string, string | undefined> = {};
-                    for (const [k, v] of new URLSearchParams(href.slice(1))) {
-                      patch[k] = v;
-                    }
-                    view.setParams(patch);
+                  cancelQuery();
+                  if (queryOnly) {
+                    const query = new URLSearchParams(href.slice(1).split("#", 1)[0]);
+                    updateViewFilters(view, pageKey, Object.fromEntries(query));
+                  } else if (target) {
+                    view.open({ route: target });
                   }
                 }}
               >
-                {textIn(link.label, scope, root)}
+                {label}
               </Button>
             );
           })}
@@ -152,6 +204,7 @@ function alignClass(align: "left" | "right" | "center" | undefined): string {
 
 function TableView({ block, scope, root }: { block: TableBlock; scope: unknown; root: unknown }) {
   const view = usePluginView();
+  const pageKey = useContext(PageParamContext);
   const allRows = rowsIn(block.rows, scope, root);
   const rows = allRows.slice(0, MAX_TABLE_ROWS);
   if (allRows.length === 0 && block.empty && !block.emptyRow) {
@@ -168,10 +221,9 @@ function TableView({ block, scope, root }: { block: TableBlock; scope: unknown; 
   const toggleSort = (key: string) => {
     if (!sorting) return;
     const dir = activeSort === key && activeDir !== "desc" ? "desc" : "asc";
-    view.setParams({
+    updateViewFilters(view, sorting.pageParamKey ?? pageKey, {
       [sorting.sortParamKey ?? "sort"]: key,
       [sorting.dirParamKey ?? "dir"]: dir,
-      [sorting.pageParamKey ?? "page"]: undefined,
     });
   };
   const spanRow = (row: NonNullable<TableBlock["leading"]>[number], key: string) => (
@@ -270,11 +322,22 @@ function PaginationView({
   root: unknown;
 }) {
   const view = usePluginView();
-  const total = numberIn(block.total, scope, root);
+  const total = Math.max(0, numberIn(block.total, scope, root));
   const page = Math.max(1, Math.trunc(numberIn(block.page, scope, root)) || 1);
   const perPage = Math.max(1, Math.trunc(numberIn(block.perPage, scope, root)) || 1);
   const pages = Math.max(1, Math.ceil(total / perPage));
   const key = block.pageParamKey ?? "page";
+  const correction = page > pages ? JSON.stringify([key, page, pages]) : undefined;
+  const lastCorrection = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (lastCorrection.current === correction) return;
+    lastCorrection.current = correction;
+    if (correction && view.params[key] !== String(pages)) {
+      view.setParams({ [key]: String(pages) });
+    }
+  }, [correction, key, pages, view]);
+  if (correction) return null;
+
   const from = total === 0 ? 0 : (page - 1) * perPage + 1;
   const to = Math.min(total, page * perPage);
   return (
@@ -389,6 +452,7 @@ function PageHeaderView({
 }
 
 function BlockView({ block, scope, root }: { block: Block; scope: unknown; root: unknown }) {
+  const pageKey = useContext(PageParamContext);
   if (!visible("when" in block ? block.when : undefined, scope, root)) return null;
   switch (block.kind) {
     case "page-header":
@@ -498,7 +562,11 @@ function BlockView({ block, scope, root }: { block: Block; scope: unknown; root:
     }
     case "frame":
       return (
-        <EtherFrame name={block.frame} props={resolveProps(block.props, scope, root)}>
+        <EtherFrame
+          name={block.frame}
+          props={resolveProps(block.props, scope, root)}
+          pageKey={groupPageParam(block.blocks, pageKey)}
+        >
           <Blocks blocks={block.blocks} scope={scope} root={root} />
         </EtherFrame>
       );
@@ -517,21 +585,14 @@ function Blocks({
   root: unknown;
   nested?: boolean;
 }) {
-  if (nested) {
-    return (
-      <>
-        {blocks.map((block, i) => (
-          <BlockView key={i} block={block} scope={scope} root={root} />
-        ))}
-      </>
-    );
-  }
+  const pageKey = groupPageParam(blocks, useContext(PageParamContext));
+  const children = blocks.map((block, i) => (
+    <BlockView key={i} block={block} scope={scope} root={root} />
+  ));
   return (
-    <div className="space-y-4">
-      {blocks.map((block, i) => (
-        <BlockView key={i} block={block} scope={scope} root={root} />
-      ))}
-    </div>
+    <PageParamContext.Provider value={pageKey}>
+      {nested ? children : <div className="space-y-4">{children}</div>}
+    </PageParamContext.Provider>
   );
 }
 
@@ -547,20 +608,23 @@ export function ViewSpecPage({
 }) {
   const root: unknown = data ?? {};
   const lifted = liftPageHeader ? firstPageHeader(spec, root) : undefined;
+  const pageKey = groupPageParam([...spec.header, ...spec.body], "page");
   return (
-    <div className="space-y-6" data-testid="viewspec-page">
-      {spec.header.length ? (
-        <div className="space-y-4">
-          {spec.header.map((block, i) =>
-            lifted?.index === i ? (
-              <PageHeaderView key={i} header={lifted} lifted />
-            ) : (
-              <BlockView key={i} block={block} scope={root} root={root} />
-            ),
-          )}
-        </div>
-      ) : null}
-      <Blocks blocks={spec.body} scope={root} root={root} />
-    </div>
+    <PageParamContext.Provider value={pageKey}>
+      <div className="space-y-6" data-testid="viewspec-page">
+        {spec.header.length ? (
+          <div className="space-y-4">
+            {spec.header.map((block, i) =>
+              lifted?.index === i ? (
+                <PageHeaderView key={i} header={lifted} lifted />
+              ) : (
+                <BlockView key={i} block={block} scope={root} root={root} />
+              ),
+            )}
+          </div>
+        ) : null}
+        <Blocks blocks={spec.body} scope={root} root={root} />
+      </div>
+    </PageParamContext.Provider>
   );
 }

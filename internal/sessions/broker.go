@@ -251,6 +251,7 @@ type brokerSession struct {
 	clientCap             clientCapPolicy
 	knownVideoHeight      int
 	sequence              uint64
+	history               *sourceHistorySession
 	historyEpoch          int64
 	historySequence       int64
 	versionHandle         string
@@ -358,7 +359,6 @@ type Broker struct {
 	historyQueue        chan sourceHistorySample
 	historyCancel       context.CancelFunc
 	historyDone         chan struct{}
-	historyOpenWG       sync.WaitGroup
 	sessionBarriers     *store.Outbox[string, sessionBarrierWrite]
 	lazyWriteMu         sync.Mutex
 	subtitleIntentMu    sync.Mutex
@@ -1736,6 +1736,15 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 			return frontend.Session{}, err
 		}
 	}
+	// Snapshot the open generation before it can be retired. CurrentSource
+	// copies the admitted source's in-memory observation.
+	var openedSource core.PlaybackSourceObservation
+	trackSource := b.historyQueue != nil && !b.policy(session.Protocol).ExternalAdmission
+	if trackSource {
+		if snapshotter, ok := b.deps.Playback.(core.PlaybackSourceSnapshot); ok {
+			openedSource, _ = snapshotter.CurrentSource(ctx, ps.ID)
+		}
+	}
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
@@ -1786,6 +1795,9 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	s.uploadReservation = p.uploadReservation
 	s.uploadReservation.Update(plannedUploadDemand(ps.Info, p.decision), ps.ID, planLifetime)
 	b.sessions[id] = s
+	if trackSource {
+		b.startSourceHistoryLocked(s, openedSource)
+	}
 	if b.sessionBarriers != nil && s.transferBarrier != nil {
 		b.sessionBarriers.Enqueue(s.transferBarrier.Digest, sessionBarrierWrite{header: *s.transferBarrier})
 	}
@@ -1807,17 +1819,7 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if noter, ok := b.deps.Playback.(interface{ NoteStartPosition(string, time.Duration) }); ok {
 		noter.NoteStartPosition(ps.ID, p.request.Intent.Position)
 	}
-	if b.deps.SourceHistory != nil && !b.policy(session.Protocol).ExternalAdmission {
-		// The epoch and the opened-file facts are durable bookkeeping. The
-		// session URL does not wait for that write. Start after the session
-		// is visible so the writer can find the row it updates.
-		b.mu.Lock()
-		if !b.closed {
-			// Keep the bounded initial write alive through normal shutdown.
-			b.historyOpenWG.Go(func() { b.publishOpenedSource(s) })
-		}
-		b.mu.Unlock()
-	}
+
 	b.finishSuperseded(ctx, superseded, ps.ID)
 	if !s.queued {
 		b.retireAbandonedSources(s, session.StartedAt)
@@ -2858,8 +2860,8 @@ func (b *Broker) Close(ctx context.Context) {
 		}
 	}
 	b.previewPreparations = nil
-	if b.historyCancel != nil {
-		b.historyCancel()
+	if firstClose && b.historyQueue != nil {
+		close(b.historyQueue)
 	}
 	if b.timelineCancel != nil {
 		b.timelineCancel()
@@ -2899,9 +2901,8 @@ func (b *Broker) Close(ctx context.Context) {
 	for _, cancel := range transferCancels {
 		cancel()
 	}
-	b.historyOpenWG.Wait()
-	if b.historyDone != nil {
-		<-b.historyDone
+	if firstClose {
+		b.drainSourceHistory()
 	}
 	b.autoSubtitleWG.Wait()
 	b.previewWG.Wait()

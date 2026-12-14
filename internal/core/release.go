@@ -26,6 +26,17 @@ const (
 	SourceRemux    Source = "remux"
 )
 
+// NativeSource records source tags that custom formats distinguish within a
+// playback source category.
+type NativeSource string
+
+const (
+	NativeSourceTelesync  NativeSource = "telesync"
+	NativeSourceTelecine  NativeSource = "telecine"
+	NativeSourceWorkprint NativeSource = "workprint"
+	NativeSourceRawTV     NativeSource = "raw-tv"
+)
+
 // RankPluginPrefix namespaces plugin-contributed ranking steps:
 // "plugin:<plugin id>/<key>". A profile lists the steps it uses in
 // QualityProfile.PluginScores; each adds the number its plugin returns for
@@ -65,6 +76,8 @@ type ReleaseInfo struct {
 	Channels    string   `json:"channels,omitempty"` // "5.1"
 	Group       string   `json:"group,omitempty"`
 	Languages   []string `json:"languages,omitempty"`
+	// NativeSource preserves tags that share a broad playback source.
+	NativeSource NativeSource `json:"nativeSource,omitempty"`
 	// SubtitleLanguages are subtitle languages a release declares without
 	// claiming the audio (VOSTFR, VOSE, SUBFRENCH) (additive).
 	SubtitleLanguages []string `json:"subtitleLanguages,omitempty"`

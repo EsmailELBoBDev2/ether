@@ -44,6 +44,7 @@ var (
 	reSeasonCourDashEp    = regexp.MustCompile(`(?i)\b(?:S(\d{1,2})|(?:Season|Saison|Stagione|Temporada)\s*(\d{1,2})|([1-9]\d?)(?:st|nd|rd|th)\s+Season)\s+(?:Part|Cour)\s*(\d{1,2})(?:\s+-\s+|\s+E?)(\d{1,3})(?:v(\d))?\b`)
 	reCourToken           = regexp.MustCompile(`(?i)\bCour\s*(\d{1,2})\b`)
 	reSeasonPartToken     = regexp.MustCompile(`(?i)\b(?:S\d{1,2}|(?:Season|Saison|Stagione|Temporada)\s*\d{1,2}|[1-9]\d?(?:st|nd|rd|th)\s+Season)\s+(?:Part|Cour)\s*(\d{1,2})\b`)
+	reNumberedRepack      = regexp.MustCompile(`(?i)\brepack[0-9]+\b`)
 	reRevisionSuffix      = regexp.MustCompile(`(?i)(?:\bS\d{1,2}[\s-]*E\d{1,3}|\b\d{1,4})v([2-9])\b`)
 	reStandaloneRev       = regexp.MustCompile(`(?i)(?:^|\s)v([2-9])\b`)
 	reChannels            = regexp.MustCompile(`([257])[\s.]([01])\b`)
@@ -212,6 +213,7 @@ func parseName(name string) core.ReleaseInfo {
 		source = core.SourceBluRay
 	}
 	info.Source = overrideSource(source, spaced, floor)
+	info.NativeSource = parseNativeSource(metadata, info.Source)
 	info.VideoCodec = parseVideoCodec(upper)
 	info.AudioCodec, info.Atmos = parseAudio(upper)
 	if m := reChannels.FindStringSubmatch(strings.ToUpper(spaced)); m != nil {
@@ -231,7 +233,7 @@ func parseName(name string) core.ReleaseInfo {
 	}
 	info.HardSubbed = HardSubbed(name)
 	info.Proper = strings.Contains(upper, " PROPER ") || strings.Contains(upper, " REAL PROPER ")
-	info.Repack = strings.Contains(upper, " REPACK ") || strings.Contains(upper, " RERIP ")
+	info.Repack = strings.Contains(upper, " REPACK ") || strings.Contains(upper, " RERIP ") || reNumberedRepack.MatchString(spaced)
 	info.Revision = parseRevision(spaced, floor)
 	if info.Revision >= 2 && !info.Repack {
 		info.Proper = true
@@ -417,6 +419,30 @@ func overrideSource(source core.Source, spaced string, floor int) core.Source {
 		return core.SourceScreener
 	}
 	return source
+}
+
+var (
+	telesyncTag = regexp.MustCompile(`(?i)\b(?:HD[ -]?TS|TSRIP|TELESYNC)\b`)
+	telecineTag = regexp.MustCompile(`(?i)\b(?:HD[ -]?TC|TCRIP|TELECINE)\b`)
+)
+
+func parseNativeSource(metadata string, source core.Source) core.NativeSource {
+	switch {
+	case telecineTag.MatchString(metadata):
+		return core.NativeSourceTelecine
+	case telesyncTag.MatchString(metadata):
+		return core.NativeSourceTelesync
+	case source == core.SourceCam && tokenIndex(metadata, "TC") >= 0:
+		return core.NativeSourceTelecine
+	case source == core.SourceCam && tokenIndex(metadata, "TS") >= 0:
+		return core.NativeSourceTelesync
+	case tokenIndex(metadata, "WORKPRINT") >= 0:
+		return core.NativeSourceWorkprint
+	case tokenIndex(metadata, "RAWHD") >= 0 || tokenIndex(metadata, "RAW HD") >= 0:
+		return core.NativeSourceRawTV
+	default:
+		return ""
+	}
 }
 
 func looksLikeMeta(v string) bool {
@@ -1611,7 +1637,7 @@ var boundaryKeywords = []string{
 	"DVDRIP", "DVDR", "DVD5", "DVD9", "DVDSCR", "DVD-SCREENER", "BR-SCREENER", "TS-SCREENER", "BDSCR", "WEBSCR", "VHSRIP", "LDRIP", "LASERDISC",
 	"REMUX", "BDREMUX", "UHDREMUX", "BRREMUX",
 	"X264", "X265", "H264", "H265", "HEVC", "AVC", "AV1", "VP9", "XVID", "DIVX", "MPEG2", "VC1", "VC-1",
-	"CAM", "HDCAM", "HDTS", "TELESYNC", "TELECINE", "PROPER", "REPACK", "COMPLETE",
+	"CAM", "HDCAM", "HDTS", "TELESYNC", "TELECINE", "WORKPRINT", "RAWHD", "PROPER", "REPACK", "COMPLETE",
 	"SEASON", "SEASONS", "MULTI", "FRENCH", "GERMAN", "SPANISH", "ITALIAN", "HDR", "HDR10",
 	"INTERNAL", "LIMITED", "SUBBED", "DUBBED", "NTSC", "PAL",
 }

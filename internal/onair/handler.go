@@ -212,28 +212,16 @@ func (s *Service) Handler(resources ...func(chi.Router)) http.Handler {
 		result(w, v, e)
 	})
 	r.Put("/reels/{id}/clips/{clip}", func(w http.ResponseWriter, r *http.Request) {
-		v, e := s.Reel(r.Context(), chi.URLParam(r, "id"))
-		if e != nil {
-			result(w, nil, e)
+		var in ReelClip
+		if !body(w, r, &in) {
 			return
 		}
-		for _, c := range v.Clips {
-			if c.ID == chi.URLParam(r, "clip") {
-				var in ReelClip
-				if !body(w, r, &in) {
-					return
-				}
-				if len(in.Name) == 0 || len(in.Name) > 255 {
-					result(w, nil, fmt.Errorf("invalid clip name"))
-					return
-				}
-				c.Name = in.Name
-				c.AutoName = false
-				result(w, c, s.setClip(r.Context(), v.ID, c))
-				return
-			}
+		if len(in.Name) == 0 || len(in.Name) > 255 {
+			result(w, nil, fmt.Errorf("invalid clip name"))
+			return
 		}
-		result(w, nil, ErrNotFound)
+		c, e := s.renameReelClip(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "clip"), in.Name)
+		result(w, c, e)
 	})
 	r.Delete("/reels/{id}/clips/{clip}", func(w http.ResponseWriter, r *http.Request) {
 		result(w, nil, s.DeleteClip(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "clip")))

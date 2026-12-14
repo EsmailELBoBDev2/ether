@@ -145,22 +145,46 @@ func (s *Service) SaveReel(ctx context.Context, r Reel) (Reel, error) {
 	if r.ChannelIDs == nil {
 		r.ChannelIDs = []string{}
 	}
-	for i := range r.Clips {
-		r.Clips[i] = ReelClip{ID: r.Clips[i].ID}
+	names := r.Clips
+	r.Clips = make([]ReelClip, len(names))
+	for i, c := range names {
+		if len(c.Name) > 255 {
+			return r, fmt.Errorf("invalid clip name")
+		}
+		r.Clips[i] = ReelClip{ID: c.ID}
 	}
 	b, e := json.Marshal(r)
 	if e != nil {
 		return r, e
 	}
-	_, e = s.db.ExecContext(ctx, "INSERT INTO onair_reels(id,data,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at", r.ID, string(b), time.Now().Unix())
+	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
 		return r, e
 	}
-	saved, e := s.Reel(ctx, r.ID)
-	if e == nil {
-		s.notifyReelsChanged(ctx)
+	defer tx.Rollback()
+	_, e = tx.ExecContext(ctx, "INSERT INTO onair_reels(id,data,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at", r.ID, string(b), time.Now().Unix())
+	if e != nil {
+		return r, e
 	}
-	return saved, e
+	for _, c := range names {
+		if c.Name == "" {
+			continue
+		}
+		// The order can include an import placeholder or a clip removed
+		// since the editor opened.
+		if _, e = renameClip(ctx, tx, r.ID, c.ID, c.Name, false); e != nil && e != ErrNotFound {
+			return r, e
+		}
+	}
+	if e = tx.Commit(); e != nil {
+		return r, e
+	}
+	saved, e := s.Reel(ctx, r.ID)
+	if e != nil {
+		return r, e
+	}
+	s.notifyReelsChanged(ctx)
+	return saved, nil
 }
 func (s *Service) DeleteReel(ctx context.Context, id string) error {
 	r, e := s.Reel(ctx, id)
@@ -212,13 +236,19 @@ func (s *Service) DeleteReel(ctx context.Context, id string) error {
 	return e
 }
 func (s *Service) setClip(ctx context.Context, reel string, c ReelClip) error {
+	return writeClip(ctx, s.db, reel, c)
+}
+
+func writeClip(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, reel string, c ReelClip) error {
 	stored := c
 	stored.Cached = false
 	b, e := json.Marshal(stored)
 	if e != nil {
 		return e
 	}
-	res, e := s.db.ExecContext(ctx, "UPDATE onair_reel_clips SET name=?,duration_ms=?,status=?,error=?,data=? WHERE id=? AND reel_id=?", stored.Name, stored.DurationMS, stored.Status, stored.Error, string(b), stored.ID, reel)
+	res, e := db.ExecContext(ctx, "UPDATE onair_reel_clips SET name=?,duration_ms=?,status=?,error=?,data=? WHERE id=? AND reel_id=?", stored.Name, stored.DurationMS, stored.Status, stored.Error, string(b), stored.ID, reel)
 	if e != nil {
 		return e
 	}
@@ -227,6 +257,44 @@ func (s *Service) setClip(ctx context.Context, reel string, c ReelClip) error {
 		return ErrNotFound
 	}
 	return e
+}
+
+// lockClip reads the current row under a write lock on either SQL backend.
+func lockClip(ctx context.Context, tx *sql.Tx, reel, id string) (ReelClip, error) {
+	var c ReelClip
+	var data string
+	err := tx.QueryRowContext(ctx, "UPDATE onair_reel_clips SET data=data WHERE reel_id=? AND id=? RETURNING data", reel, id).Scan(&data)
+	if err == sql.ErrNoRows {
+		return c, ErrNotFound
+	}
+	if err != nil {
+		return c, err
+	}
+	err = json.Unmarshal([]byte(data), &c)
+	return c, err
+}
+
+func renameClip(ctx context.Context, tx *sql.Tx, reel, id, name string, explicit bool) (ReelClip, error) {
+	c, err := lockClip(ctx, tx, reel, id)
+	if err != nil || (!explicit && c.Name == name) {
+		return c, err
+	}
+	c.Name = name
+	c.AutoName = false
+	return c, writeClip(ctx, tx, reel, c)
+}
+
+func (s *Service) renameReelClip(ctx context.Context, reel, id, name string) (ReelClip, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ReelClip{}, err
+	}
+	defer tx.Rollback()
+	c, err := renameClip(ctx, tx, reel, id, name, true)
+	if err != nil {
+		return c, err
+	}
+	return c, tx.Commit()
 }
 
 // ClipUploadMetadata preserves provenance when a local file is imported into a reel.

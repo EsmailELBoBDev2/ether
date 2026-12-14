@@ -333,6 +333,28 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 	}
 	for i := sort.SearchInts(p.segments, next); i < len(p.segments); i++ {
 		n := p.segments[i]
+		if r.spec.RelayCopyChunks {
+			// The segment muxer lists its cut before closing the file.
+			// The following cut or process exit fences its final write.
+			if !exited && i == len(p.segments)-1 {
+				if _, err := os.Stat(s.trackSegPath(t, n+1)); err != nil {
+					break
+				}
+			}
+			if !r.relayCopyInitReady {
+				var err error
+				if !s.withPollDiskLocked(r, func() {
+					err = extractRelayCopyInit(s.trackSegPath(t, n), filepath.Join(r.spec.Dir, r.spec.InitName))
+				}) {
+					return
+				}
+				if err != nil {
+					s.failRunOutputLocked(r, err)
+					break
+				}
+				r.relayCopyInitReady = true
+			}
+		}
 		if r.spec.LiveKeyframeOpening && n != r.next() {
 			// A large connect burst can advance the private rolling
 			// playlist before the collector sees all its entries. Retry

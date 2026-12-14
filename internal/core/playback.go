@@ -147,6 +147,10 @@ type HLSRequest struct {
 	LiveInput bool
 	// OwnedRelay enables in-process opening diagnostics for the Live TV relay.
 	OwnedRelay bool `json:"-"`
+	// RelayCopyChunks allows a private fMP4 copy cut to be read while it is written.
+	RelayCopyChunks bool `json:"-"`
+	// RelayCutEncode starts a low-latency encode on the retained copy output.
+	RelayCutEncode bool `json:"-"`
 	// LiveKeyframeInput identifies a trusted relay input aligned to a video keyframe.
 	LiveKeyframeInput bool `json:"-"`
 	// LiveKeyframeOpening opts an owned MPEG-TS relay into short initial cuts at keyframes.

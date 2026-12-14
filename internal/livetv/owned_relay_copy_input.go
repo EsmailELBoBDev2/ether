@@ -19,6 +19,7 @@ type overlongRelayCut struct {
 	segment  playlistSegment
 	data     []byte
 	init     []byte
+	open     bool
 }
 
 func (*overlongRelayCut) Error() string { return "live copy cut exceeds the playlist target" }
@@ -32,7 +33,20 @@ type relayCopyInput struct {
 	served  atomic.Bool
 }
 
+type relayOpenCopySource interface {
+	RelayOpenCopyCut(int) time.Duration
+	ServeRelayCopyCut(http.ResponseWriter, *http.Request, int)
+}
+
 func (in *relayCopyInput) serve(w http.ResponseWriter, r *http.Request, name string) {
+	if in.opening.open {
+		if source, ok := in.origin.hls.(relayOpenCopySource); ok && name == "cut.mp4" && r.Method == http.MethodGet && !in.served.Swap(true) {
+			source.ServeRelayCopyCut(w, r, int(in.opening.segment.msn))
+			return
+		}
+		http.NotFound(w, r)
+		return
+	}
 	if name == "index.m3u8" {
 		m := in.opening.playlist
 		if len(m.segments) > 0 && !in.served.Swap(true) {
@@ -59,8 +73,6 @@ func (in *relayCopyInput) serve(w http.ResponseWriter, r *http.Request, name str
 	in.origin.hls.ServeSegment(w, r, n)
 }
 
-// The encoder can open this input while the exact first unaired cut is
-// still being written. Wait for the copy muxer to close it before serving.
 func (in *relayCopyInput) servePlaylist(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	for ctx.Err() == nil {
@@ -85,6 +97,22 @@ func (in *relayCopyInput) servePlaylist(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	http.Error(w, "copy playlist unavailable", http.StatusServiceUnavailable)
+}
+
+func (p *relayProducer) openCopyCut(target time.Duration) *overlongRelayCut {
+	p.mu.Lock()
+	source, ok := p.hls.(relayOpenCopySource)
+	copyMode := p.dec.VideoCopy
+	p.mu.Unlock()
+	if !ok || !copyMode || p.ingest.lastMSN < 0 || target <= 0 {
+		return nil
+	}
+	n := p.ingest.lastMSN + 1
+	duration := source.RelayOpenCopyCut(int(n))
+	if duration <= target {
+		return nil
+	}
+	return &overlongRelayCut{segment: playlistSegment{msn: n, dur: duration}, open: true}
 }
 
 func (in *relayCopyInput) writePlaylist(w http.ResponseWriter, m mediaPlaylist) {
@@ -151,13 +179,18 @@ func (p *relayProducer) reencodeFromCut(ctx context.Context, cut *overlongRelayC
 	if target <= 0 {
 		return false
 	}
-	cutDuration := min(target, p.s.latencyPolicy().SegmentDuration())
+	cutDuration := min(target, p.s.latencyPolicy().SegmentDuration(), time.Second)
 	p.dropHedge()
 	input := &relayCopyInput{origin: source, opening: cut}
 	grant.copyFallback.Store(input)
 
 	inputInfo := liveRelayInfo(sourceInfo, sourceDecision)
 	inputInfo.Container = "hls"
+	inputPath := "/copy-fallback/index.m3u8"
+	if cut.open {
+		inputInfo.Container = "mp4"
+		inputPath = "/copy-fallback/cut.mp4"
+	}
 	encode := next
 	encode.AudioStream = -1
 	for _, stream := range inputInfo.Streams {
@@ -174,8 +207,8 @@ func (p *relayProducer) reencodeFromCut(ctx context.Context, cut *overlongRelayC
 	budget, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	hls, stop, err := p.s.startOwnedHLS(budget, ss, core.HLSRequest{
-		SessionID: id, InputURL: base + "/copy-fallback/index.m3u8",
-		LiveInput: true, OwnedRelay: true, LiveKeyframeInput: true, LiveFromBacklog: true, LiveEndOnEOF: true,
+		SessionID: id, InputURL: base + inputPath,
+		LiveInput: true, OwnedRelay: true, LiveKeyframeInput: true, LiveFromBacklog: !cut.open, LiveEndOnEOF: true, RelayCutEncode: true,
 		SegmentDuration: cutDuration,
 		Info:            inputInfo, Decision: encode, MultiviewGroup: ss.caps.MultiviewGroup,
 	})

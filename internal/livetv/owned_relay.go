@@ -365,8 +365,14 @@ func (p *relayProducer) launchFrom(ctx context.Context, ss *session, info core.M
 		LiveEndOnEOF: hlsInput, Info: info, Decision: dec, SegmentDuration: cut, MultiviewGroup: ss.caps.MultiviewGroup,
 		LiveKeyframeInput:   keyframeRelayOpening(info),
 		LiveKeyframeOpening: id == "livetv-"+ss.info.ID && keyframeRelayOpening(info),
+		RelayCopyChunks:     p.usesRelayCopyChunks(info, dec),
 	})
 	return id, hls, cancel, err
+}
+
+func (p *relayProducer) usesRelayCopyChunks(info core.MediaInfo, dec core.Decision) bool {
+	return !p.copyFirst && info.Video() != nil && info.Container == "hls" &&
+		dec.VideoCopy && dec.Container == transcode.ContainerFMP4 && !dec.ConvertDolbyVision
 }
 
 // adopt makes a started relay session the producer. Its first segment is
@@ -668,7 +674,7 @@ func (p *relayProducer) run(ctx context.Context) {
 	failures := 0
 	var flowing time.Time // since when provider data has arrived without a pause
 	var overlong *overlongRelayCut
-	var renewAfter time.Time
+	var renewAfter, copyRetryAt time.Time
 	for sleepCtx(ctx, 100*time.Millisecond) {
 		inputSession := p.sess.Load()
 		if now := p.s.clockNow(); p.tl.started() && !now.Before(renewAfter) &&
@@ -683,7 +689,7 @@ func (p *relayProducer) run(ctx context.Context) {
 				err := p.switchSource(ctx, inputSession, c, src, false)
 				renewAfter = p.s.clockNow().Add(streamRenewRetry)
 				if err == nil {
-					overlong, failures = nil, 0
+					overlong, failures, copyRetryAt = nil, 0, time.Time{}
 					continue
 				}
 				p.log.Warn("owned relay stream renewal failed", Diagnose("source_resolve", err).LogAttrs()...)
@@ -709,8 +715,7 @@ func (p *relayProducer) run(ctx context.Context) {
 		var progress bool
 		var err error
 		if waitingForCut {
-			// Keep checking credential renewal while the replacement is
-			// waiting for the copy muxer to finish its first input cut.
+			// Keep checking credential renewal during replacement startup.
 			poll, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 			progress, err = in.step(poll)
 			timedOut := poll.Err() == context.DeadlineExceeded
@@ -754,6 +759,15 @@ func (p *relayProducer) run(ctx context.Context) {
 			// the copy muxer's playlist slides past its original position.
 			p.tl.producerChanging()
 			continue
+		}
+		if allowCopyFallback && err == nil && !now.Before(copyRetryAt) && p.tl.started() {
+			if cut := p.openCopyCut(p.tl.targetDuration()); cut != nil {
+				if p.reencodeFromCut(ctx, cut) {
+					p.tl.producerChanging()
+					continue
+				}
+				copyRetryAt = time.Now().Add(time.Second)
+			}
 		}
 		if !warmed && p.tl.started() {
 			warmed = true
@@ -826,6 +840,7 @@ func (p *relayProducer) run(ctx context.Context) {
 		}
 		p.mu.Lock()
 		last, escalated, copyMode := p.progress, p.escalated, p.dec.VideoCopy
+		mediaTimedCopy := p.usesRelayCopyChunks(p.info, p.dec)
 		reformat, reopened := p.reformat, p.reopened
 		cut, droppedSkewed := p.cut, p.droppedSkewed
 		p.mu.Unlock()
@@ -931,7 +946,7 @@ func (p *relayProducer) run(ctx context.Context) {
 			p.noteRelayEscalation("damage", 0)
 			p.wantSteady(ctx, "damage")
 			p.escalate(ctx, "input damage: re-encoding conceals it")
-		case allowCopyFallback && copyMode && !escalated && starvedFor > starveLimit:
+		case allowCopyFallback && copyMode && !escalated && !mediaTimedCopy && starvedFor > starveLimit:
 			// Copy cannot cut where the source has no keyframe (lost,
 			// or a GOP far longer than the target). Re-encode, which
 			// cuts on its own keyframes.

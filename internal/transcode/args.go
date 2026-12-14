@@ -53,6 +53,8 @@ type runSpec struct {
 	LiveKeyframeInput   bool
 	LiveInput           bool
 	LiveFromBacklog     bool // live HLS input: start at its first listed segment
+	RelayCopyChunks     bool // flush readable fMP4 fragments inside private live copy cuts
+	RelayCopyStream     bool // sequential fMP4 input from a live copy cut
 	CopyTimestamps      bool
 	// RTXTimeline preserves the native session's clock and rendition-local
 	// initialization paths when ordinary FFmpeg takes over.
@@ -333,7 +335,11 @@ func buildArgs(s runSpec) []string {
 			}
 		}
 	}
-	args = append(args, hlsMuxArgs(s)...)
+	if s.RelayCopyChunks {
+		args = append(args, relayCopyMuxArgs(s)...)
+	} else {
+		args = append(args, hlsMuxArgs(s)...)
+	}
 	if path, ok := s.adtsConfigOutput(); ok {
 		// The first copied ADTS frame, flushed as soon as it is muxed: the
 		// session builds the init's AudioSpecificConfig from it when the
@@ -539,7 +545,7 @@ func buildCodecArgs(s runSpec) []string {
 	}
 	var httpArgs []string
 	if !pceBounded {
-		httpArgs = httpInputArgs(s.Input, true)
+		httpArgs = httpInputArgs(s.Input, !s.RelayCopyStream)
 	}
 	if s.Protocol == core.ProtocolHTTP && s.InputTimeout > 0 && len(httpArgs) > 0 {
 		httpArgs[1] = strconv.FormatInt(s.InputTimeout.Microseconds(), 10)
@@ -547,7 +553,10 @@ func buildCodecArgs(s runSpec) []string {
 	}
 	args = append(args, httpArgs...)
 	if s.LiveInput {
-		if isNetworkURL(s.Input) {
+		if s.RelayCopyStream {
+			// Reopening this sequential input would replay the first cut.
+			args = append(args, "-seekable", "0")
+		} else if isNetworkURL(s.Input) {
 			args = append(args, "-reconnect_streamed", "1", "-reconnect_max_retries", "3")
 		}
 		args = append(args, "-fflags", "+discardcorrupt+genpts", "-err_detect", "ignore_err")
@@ -574,6 +583,10 @@ func buildCodecArgs(s runSpec) []string {
 	}
 	if s.BigProbe || (bitmap && (sub.Width <= 0 || sub.Height <= 0)) {
 		args = append(args, "-probesize", "50000000", "-analyzeduration", "10000000")
+	} else if s.RelayCopyStream {
+		// The init already describes both mapped tracks. FPS sampling can
+		// otherwise delay the handoff by several private fragments.
+		args = append(args, "-probesize", "524288", "-analyzeduration", "250000", "-fpsprobesize", "0")
 	} else if liveProbeKbps >= 20_000 {
 		// A large video keyframe can exhaust the short probe before FFmpeg
 		// sees enough copied audio to write the output header. Allow two seconds

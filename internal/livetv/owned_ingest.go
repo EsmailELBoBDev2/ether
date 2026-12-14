@@ -59,7 +59,8 @@ type hlsIngest struct {
 	// split may cut a segment into several (a relay's overlong copy cut).
 	split func(*ownedSegment) []*ownedSegment
 	// copyFits checks the whole cut before any split piece can be queued.
-	copyFits func([]*ownedSegment) bool
+	copyFits     func([]*ownedSegment) bool
+	skipOverlong bool // advance past a cut that cannot fit without re-encoding
 	// accept may veto a segment (the relay drops keyframe-starved
 	// overlong segments); a vetoed segment is not ingested.
 	accept func(*ownedSegment) bool
@@ -274,6 +275,11 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 			parts = in.split(seg)
 		}
 		if in.copyFits != nil && !in.copyFits(parts) {
+			if in.skipOverlong {
+				in.log.Warn("owned live copy cut exceeds the playlist target", "duration", seg.dur)
+				in.lastMSN, in.lastURI, in.gapNext = s.msn, s.uri, true
+				continue
+			}
 			init, _ := in.tl.resource(seg.mapRes)
 			return progress, &overlongRelayCut{playlist: m, segment: s, data: seg.data, init: init.data}
 		}

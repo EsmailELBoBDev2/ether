@@ -35,7 +35,7 @@ func (s *Service) relayPlan(ss *session, info core.MediaInfo) (dec core.Decision
 			}
 		}
 	}
-	canSteady := ss.steadyRefused == "" || ss.steadyRefused == steadyRefusedCopy
+	canSteady := !ss.copyFirst && (ss.steadyRefused == "" || ss.steadyRefused == steadyRefusedCopy)
 	steady = videoEncode && canSteady && s.screenStyle(ss.info.Channel, false) != "error" && !dec.VideoCopy && s.canEscalateSteady(info)
 	if relayTSOnly(ss.caps) {
 		dec.Container = "mpegts"

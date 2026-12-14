@@ -434,8 +434,11 @@ func (s *Service) startBroadcastWithRelaySeed(ctx context.Context, ss *session, 
 func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed *broadcast, relaySeed **steadyLink) (*broadcast, error) {
 	ss.mu.Lock()
 	c, user, caps, refused := ss.info.Channel, ss.user, ss.caps, ss.steadyRefused
-	initialTune := !ss.ready
+	initialTune, copyFirst := !ss.ready, ss.copyFirst
 	ss.mu.Unlock()
+	if copyFirst {
+		return nil, fmt.Errorf("%w: copy-first playback", errSteadyRefused)
+	}
 	if !s.o.OperatorPolicy.Allows(operatorpolicy.VideoEncode) {
 		if c.Kind == "iptv" {
 			return nil, fmt.Errorf("%w: %w", errSteadyRefused, core.ErrVideoTranscodingDisabled)

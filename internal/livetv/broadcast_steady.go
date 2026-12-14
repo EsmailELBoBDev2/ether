@@ -156,9 +156,9 @@ func steadyRefusal(info *core.MediaInfo) (string, string) {
 // refused, or refused only because capacity was short at the time.
 func (s *Service) steadyAllowed(ss *session) bool {
 	ss.mu.Lock()
-	c, refused := ss.info.Channel, ss.steadyRefused
+	c, refused, copyFirst := ss.info.Channel, ss.steadyRefused, ss.copyFirst
 	ss.mu.Unlock()
-	if !s.useBroadcast(c) || c.Kind != "iptv" {
+	if copyFirst || !s.useBroadcast(c) || c.Kind != "iptv" {
 		return false
 	}
 	switch refused {

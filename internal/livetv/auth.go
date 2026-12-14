@@ -676,6 +676,7 @@ type authCache struct {
 }
 
 type authEntry struct {
+	playbackMode  PlaybackMode
 	name          string
 	playlistHost  string
 	origin        string

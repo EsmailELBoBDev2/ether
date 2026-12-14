@@ -82,30 +82,30 @@ func (s *Service) RecordChapterProbe(rel core.Release, hasChapters bool) {
 	}
 	digest := sha256.Sum256([]byte(rel.ScopedContentID(key)))
 	file := chapterFile{key: hex.EncodeToString(digest[:]), group: group, hasChapters: hasChapters}
-	s.queueBookkeeping(bookkeepingJob{write: func(ctx context.Context) {
+	s.queueBookkeeping(bookkeepingJob{write: func(ctx context.Context) error {
 		if s.db == nil {
 			c := &s.chapters
 			if prev := c.files[file.key]; prev != nil {
 				old := prev.Value.(chapterFile)
 				if old.group == file.group && old.hasChapters == file.hasChapters {
-					return
+					return nil
 				}
 			}
 			file.order = c.order + 1
 			c.apply([]chapterFile{file})
-			return
+			return nil
 		}
 		writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		changed, err := s.saveChapterFile(writeCtx, file)
 		cancel()
 		if err != nil {
-			s.log.Debug("resolver chapter verdict not saved", "err", err)
-			return
+			return err
 		}
 		if changed {
 			s.notify("chapters")
 		}
 		s.loadChapterFiles(ctx)
+		return nil
 	}})
 }
 
@@ -113,7 +113,7 @@ func (s *Service) RecordChapterProbe(rel core.Release, hasChapters bool) {
 // Refreshes share the bookkeeping worker with writes to preserve order.
 func (s *Service) queueChapterRefresh() {
 	if s.db != nil {
-		s.queueBookkeeping(bookkeepingJob{write: s.loadChapterFiles})
+		s.queueBookkeeping(bookkeepingJob{write: func(ctx context.Context) error { s.loadChapterFiles(ctx); return nil }})
 	}
 }
 

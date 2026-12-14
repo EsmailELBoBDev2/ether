@@ -43,7 +43,7 @@ func (s *Service) ObservePlaybackFailure(ctx context.Context, ev events.Envelope
 	}
 	// A burst of client retries shares an ID. Older events still use their own ID.
 	p.ID = refusalRowPrefix + cmp.Or(ev.Meta.PlaybackAttemptID, ev.ID)
-	if err := s.recordRefusal(ctx, *p, ev.OccurredAt, problem); err != nil {
+	if err := s.recordRefusal(context.WithValue(ctx, queuePlayObservation{}, true), *p, ev.OccurredAt, problem); err != nil {
 		s.opts.Logger.Warn("record failed playback attempt", "err", err)
 	}
 }
@@ -87,7 +87,7 @@ func attemptSnapshot(p core.PlaySession, at time.Time, problem string) playSnaps
 			StartedAt: p.StartedAt, Experience: &experience, AttemptOutcome: p.AttemptOutcome,
 			Client: core.ClientCaps{
 				Device: p.Client.Device, DeviceName: p.Client.DeviceName, Platform: p.Client.Platform,
-				ClientIP: p.Client.ClientIP, Remote: p.Client.Remote,
+				ClientIP: p.Client.ClientIP, Remote: p.Client.Remote, Protocol: p.Client.Protocol,
 			},
 		},
 		at: at, ended: true, problem: problem,
@@ -113,21 +113,21 @@ func (s *Service) recordRefusal(ctx context.Context, p core.PlaySession, at time
 }
 
 func (s *Service) recordAttempt(ctx context.Context, r playSnapshot, start time.Time, device, problem string) error {
-	if start.Unix() < s.opts.Now().Add(-attemptRetention).Unix() {
+	if start.Unix() < r.at.Add(-attemptRetention).Unix() {
 		return nil
 	}
 	p := &r.p
 	problem = cmp.Or(problem, clampTimelineText(p.Experience.StartFailure))
 	_, err := s.db.ExecContext(ctx, `INSERT INTO stats_plays
-		(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,error,start_failed,remote,client_ip,attempt_ms,attempt_outcome)
-		VALUES(?,?,?,?,?,?,?,'',?,?,?,?,1,?,?,?,?)
+		(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,error,start_failed,remote,client_ip,attempt_ms,attempt_outcome,client_protocol)
+		VALUES(?,?,?,?,?,?,?,'',?,?,?,?,1,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET rating_key=excluded.rating_key,username=excluded.username,title=excluded.title,
 		platform=excluded.platform,device=excluded.device,started=CASE WHEN stats_plays.updated=excluded.updated AND excluded.attempt_ms=0 THEN stats_plays.started ELSE excluded.started END,updated=excluded.updated,
-		ended=excluded.ended,error=excluded.error,remote=excluded.remote,client_ip=excluded.client_ip,attempt_outcome=excluded.attempt_outcome,
+		ended=excluded.ended,error=excluded.error,remote=excluded.remote,client_ip=excluded.client_ip,attempt_outcome=excluded.attempt_outcome,client_protocol=COALESCE(NULLIF(excluded.client_protocol,''),stats_plays.client_protocol),
 		attempt_ms=CASE WHEN stats_plays.updated=excluded.updated AND excluded.attempt_ms=0 THEN stats_plays.attempt_ms ELSE excluded.attempt_ms END
 		WHERE stats_plays.attempt_ms IS NOT NULL AND stats_plays.updated<=excluded.updated`,
 		p.ID, p.UserID, int64(p.Key), p.Username, p.TitleName, p.Client.Platform, device,
-		start.Unix(), r.at.Unix(), r.at.Unix(), problem, store.BoolInt(p.Client.Remote), nullIP(p.Client.ClientIP), *p.Experience.AttemptMS, encodeAttemptOutcome(p.AttemptOutcome, problem, false, true))
+		start.Unix(), r.at.Unix(), r.at.Unix(), problem, store.BoolInt(p.Client.Remote), nullIP(p.Client.ClientIP), *p.Experience.AttemptMS, encodeAttemptOutcome(p.AttemptOutcome, problem, false, true), p.Client.Protocol)
 	return err
 }
 

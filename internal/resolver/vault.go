@@ -133,7 +133,7 @@ func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest
 	tr.Winner = ranked[pickIdx].rel.ID
 	if counter, ok := s.vault.(vault.SearchCounter); ok {
 		key := vault.KeyOf(ranked[pickIdx].rel)
-		s.persistBookkeeping(ctx, func(ctx context.Context) { _ = counter.SearchAvoided(ctx, key) })
+		s.persistWrite(ctx, func(ctx context.Context) error { return counter.SearchAvoided(ctx, key) })
 	}
 	tr.Discovery = append(tr.Discovery, DiscoveryTrace{Path: "vault", Count: len(releases)})
 	// Keep only current-profile, cutoff-reaching vault entries as failover
@@ -218,18 +218,20 @@ func (s *Service) verifyVault(ctx context.Context, key vault.Key) error {
 		return err
 	}
 	if !healthy {
-		s.vault.MarkHealth(ctx, key, vault.HealthDead)
+		s.persistWrite(ctx, func(ctx context.Context) error { return s.vault.MarkHealth(ctx, key, vault.HealthDead) })
 		return core.ErrReleaseRejected
 	}
-	s.vault.MarkHealth(ctx, key, vault.HealthOK)
+	s.persistWrite(ctx, func(ctx context.Context) error { return s.vault.MarkHealth(ctx, key, vault.HealthOK) })
 	return nil
 }
 
-func (s *Service) recordChoice(ctx context.Context, r core.Release, fp string, payload []byte) {
+func (s *Service) recordChoice(ctx context.Context, r core.Release, fp string, payload []byte) error {
 	key := vault.KeyOf(r)
 	if key != "" {
 		if r.Protocol == core.ProtocolTorrent {
-			s.vault.Touch(ctx, key, true)
+			if err := s.vault.Touch(ctx, key, true); err != nil {
+				return err
+			}
 		} // Newznab counts Usenet reads at fetch.
 	} else if r.Protocol == core.ProtocolTorrent {
 		var files []vault.TorrentFile
@@ -247,11 +249,11 @@ func (s *Service) recordChoice(ctx context.Context, r core.Release, fp string, p
 		}
 		put := vault.TorrentRecord(r, files, nil)
 		if put.Torrent == nil || put.Torrent.InfoHash == "" {
-			return
+			return nil
 		}
 		put.ProfileFP = fp
-		s.vault.Put(ctx, put)
-		return
+		_, err := s.vault.Put(ctx, put)
+		return err
 	} else {
 		var found bool
 		id := r.ID
@@ -266,14 +268,15 @@ func (s *Service) recordChoice(ctx context.Context, r core.Release, fp string, p
 			key, found, _ = s.vault.ByAlias(ctx, vault.LegacyAliasIndexer, id)
 		}
 		if !found {
-			return
+			return nil
 		}
 	}
 	if fp != "" {
 		if writer, ok := s.vault.(vault.Chooser); ok {
-			writer.MarkChosen(ctx, key, fp)
+			return writer.MarkChosen(ctx, key, fp)
 		}
 	}
+	return nil
 }
 
 func (s *Service) markKept(ctx context.Context, page []HistoryRecord) {

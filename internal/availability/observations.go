@@ -13,20 +13,20 @@ import (
 // RecordSearch retains descriptors for local reuse. An explicit search or a
 // cached answer to it can open the gate for a released title if a source
 // passes the owner's quality policy. Search evidence does not verify health.
-func (s *Service) RecordSearch(ctx context.Context, t *core.Title, rs []core.Release) {
+func (s *Service) RecordSearch(ctx context.Context, t *core.Title, rs []core.Release) error {
 	purpose := core.IndexerPurpose(ctx)
 	interactive := !core.UnattendedIndexerSearch(ctx) && (core.ExplicitPlay(ctx) ||
 		purpose == core.IndexerPurposePlayback || purpose == core.IndexerPurposeConsole || purpose == core.IndexerPurposeDetail)
-	s.recordSearch(ctx, t, rs, interactive)
+	return s.recordSearch(ctx, t, rs, interactive)
 }
 
-func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Release, interactive bool) {
+func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Release, interactive bool) error {
 	if t == nil || len(rs) == 0 {
-		return
+		return nil
 	}
 	input := s.discoverySnapshot()
 	if !input.evidenceEligible(*t) || !t.IsReleased(input.now) {
-		return
+		return nil
 	}
 	kind := hiddenShows
 	if t.Type == core.TypeMovie {
@@ -41,7 +41,7 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 		!s.isGateOpen(ctx, input.gatePolicy, t.Key)
 	cacheOnlyDetail := interactive && core.IndexerPurpose(ctx) == core.IndexerPurposeDetail && core.CachedIndexerSearch(ctx)
 	if cacheOnlyDetail && !canOpen {
-		return
+		return nil
 	}
 	type observation struct {
 		release core.Release
@@ -51,6 +51,9 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 	var candidates []core.Release
 	var candidateRows []int
 	for _, r := range rs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if r.ID == "" {
 			continue
 		}
@@ -72,6 +75,14 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 		}
 	}
 	recorded := false
+	defer func() {
+		if recorded {
+			select {
+			case s.wake <- struct{}{}:
+			default:
+			}
+		}
+	}()
 	if len(candidates) > 0 {
 		if i := s.firstSearchEvidence(core.WithLocalResponse(ctx), t, candidates); i >= 0 && s.currentGatePolicy() == input.gatePolicy {
 			row := candidateRows[i]
@@ -92,17 +103,12 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 	if !cacheOnlyDetail {
 		for _, o := range observations {
 			if err := s.remember(ctx, o.source, *t, o.release, input.policy); err != nil {
-				break
+				return err
 			}
 			recorded = true
 		}
 	}
-	if recorded {
-		select {
-		case s.wake <- struct{}{}:
-		default:
-		}
-	}
+	return nil
 }
 
 func (s *Service) searchReleaseReachable(input discoverySnapshot, r core.Release, premiereWaiting bool) bool {
@@ -172,7 +178,9 @@ func (s *Service) seedCached(ctx context.Context) error {
 	// One local catalogue match pass, no search for the old library or missing items.
 	for i, r := range rs {
 		for _, t := range matches[i] {
-			s.recordSearch(ctx, &t, []core.Release{r}, false)
+			if err := s.recordSearch(ctx, &t, []core.Release{r}, false); err != nil {
+				return err
+			}
 		}
 	}
 	return ctx.Err()

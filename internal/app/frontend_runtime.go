@@ -32,6 +32,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/sessions"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/trackprefs"
 	"github.com/braedonsaunders/ether/internal/updater"
 	"github.com/braedonsaunders/ether/internal/watchparty"
@@ -447,7 +448,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 				return a.mountVelaPreparedDownloads(ctx, preparedDownloads, hostConfig, now)
 			}
 		}
-		return frontend.Host{NewPreparedDownloads: newPreparedDownloads, ViewerReports: frontendViewerReports{viewerReports{a}}, AwaitingDigitalRelease: a.awaitingDigitalRelease, AwaitingDigitalReleases: a.availability.AwaitingDigitalReleases, ClientLaunch: clientLaunch, Support: a.support, ProfileRowPages: a.personalize, IDs: ids.Codecs{Allocator: compact}, DirectProxy: egress.ProxyFunc(egress.CapExtras), MetadataHTTP: metadataHTTP, Experience: experience, TitleDetails: surfaceTitleDetails{app: a}, ReleaseCalendar: a.viewerReleaseCalendar(experience), EpisodeAlerts: a.frontendEpisodeAlerts, KindStreams: kindStreams, OfflineDownloads: sessions.NewOfflineDownloadSourcesForKind(r.broker.Playback(), a.kindSourceFunc(), a.isKindPlaybackKey), Loudness: a.frontendLoudness(), SkipMarkers: a.frontendSkipMarkers(), LastPlayedSource: surfaceLastPlayedSource{experience: experience, state: a.state}, VersionHandles: versionHandles, SourceOffers: sourceOffers, Editions: surfaceEditions{app: a, surface: string(id)}, TitleRefresh: a.appTitleRefresher(), TitleMatch: a, VirtualPaths: surfaceVirtualPaths{background: &a.background, experience: experience, index: &pathIndex{}, stamp: func(v *core.Viewer) string {
+		return frontend.Host{NewPreparedDownloads: newPreparedDownloads, ViewerReports: frontendViewerReports{viewerReports{a}}, AwaitingDigitalRelease: a.awaitingDigitalRelease, AwaitingDigitalReleases: a.availability.AwaitingDigitalReleases, ClientLaunch: clientLaunch, Support: a.support, ProfileRowPages: a.personalize, IDs: ids.Codecs{Allocator: compact}, DirectProxy: egress.ProxyFunc(egress.CapExtras), MetadataHTTP: metadataHTTP, Experience: experience, TitleDetails: surfaceTitleDetails{app: a}, ReleaseCalendar: a.viewerReleaseCalendar(experience), EpisodeAlerts: a.frontendEpisodeAlerts, KindStreams: kindStreams, OfflineDownloads: sessions.NewOfflineDownloadSourcesForKind(r.broker.Playback(), a.kindSourceFunc(), a.isKindPlaybackKey), Loudness: a.frontendLoudness(), SkipMarkers: a.frontendSkipMarkers(), LastPlayedSource: surfaceLastPlayedSource{experience: experience, state: a.state, broker: r.broker}, VersionHandles: versionHandles, SourceOffers: sourceOffers, Editions: surfaceEditions{app: a, surface: string(id)}, TitleRefresh: a.appTitleRefresher(), TitleMatch: a, VirtualPaths: surfaceVirtualPaths{background: &a.background, experience: experience, index: &pathIndex{}, stamp: func(v *core.Viewer) string {
 			if v == nil || a.catalog == nil || a.cfg == nil {
 				return ""
 			}
@@ -520,7 +521,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		Plex:      r.plex,
 		MachineID: cfg.Server.MachineIdentifier,
 		Version:   a.opts.Version,
-		Vela:      vela.Frontend{AssetsDir: filepath.Join(a.frontendClientsDir(), "vela"), DB: a.db, ReplayKey: a.cfg.DerivedKey("vela-idempotency-v0"), Skins: a.velaSkinsStore(), DiscSources: r.broker, NewDiscSessions: a.discSessionFactory(), DiscMenusEnabled: a.discMenusEnabled},
+		Vela:      vela.Frontend{QueuePlaybackReplays: !a.clustered() && store.DialectOf(a.db) == store.SQLite, AssetsDir: filepath.Join(a.frontendClientsDir(), "vela"), DB: a.db, ReplayKey: a.cfg.DerivedKey("vela-idempotency-v0"), Skins: a.velaSkinsStore(), DiscSources: r.broker, NewDiscSessions: a.discSessionFactory(), DiscMenusEnabled: a.discMenusEnabled},
 	}
 	for _, f := range builtinfrontends.Frontends(cfgFrontends) {
 		if err := r.registry.Register(f); err != nil {

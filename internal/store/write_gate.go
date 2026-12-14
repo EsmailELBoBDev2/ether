@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -126,8 +127,15 @@ func IsDatabaseWriteContention(err error) bool {
 	if err == nil {
 		return false
 	}
+	if err == errWriterWait {
+		return true
+	}
 	switch e := err.(type) {
 	case interface{ Unwrap() []error }:
+		// The gate attaches its original deadline as a second cause.
+		if slices.Contains(e.Unwrap(), errWriterWait) {
+			return true
+		}
 		for _, cause := range e.Unwrap() {
 			if !IsDatabaseWriteContention(cause) {
 				return false
@@ -138,7 +146,7 @@ func IsDatabaseWriteContention(err error) bool {
 		return errors.Is(err, errWriterWait) || IsDatabaseWriteContention(e.Unwrap())
 	}
 	msg := err.Error()
-	return err == errWriteGateTimeout || strings.Contains(msg, "database is locked") || strings.Contains(msg, "SQLITE_BUSY")
+	return err == errWriteGateTimeout || strings.Contains(msg, "database is locked") || strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "SQLITE_LOCKED")
 }
 
 func writerWaitError(err error) error {
@@ -195,6 +203,16 @@ func gateFor(dsn string) *writeGate {
 // running, are ever ahead of it.
 const backgroundWriters = 2
 
+// SQLiteWAL reports whether readers and a write transaction can run in parallel.
+func SQLiteWAL(ctx context.Context, db *sql.DB) (bool, error) {
+	if db == nil || DialectOf(db) != SQLite {
+		return false, nil
+	}
+	var mode string
+	err := db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode)
+	return strings.EqualFold(mode, "wal"), err
+}
+
 // BackgroundWrite admits a background batch writer (a chunked catalogue or
 // plugin-item transaction) to queue at db's write gate. Call it before
 // BeginTx and call the returned func once the transaction has ended.
@@ -240,6 +258,14 @@ func (g *writeGate) admitBackground(ctx context.Context) error {
 
 func (g *writeGate) endBackground() { <-g.bg }
 
+type noSQLiteWriterWaitKey struct{}
+
+// WithoutSQLiteWriterWait makes this context fail immediately when this
+// process already holds the SQLite writer gate. PostgreSQL is unaffected.
+func WithoutSQLiteWriterWait(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noSQLiteWriterWaitKey{}, true)
+}
+
 func (g *writeGate) acquire(ctx context.Context) error {
 	start := time.Now()
 	select {
@@ -247,6 +273,9 @@ func (g *writeGate) acquire(ctx context.Context) error {
 		g.held()
 		return nil
 	default:
+	}
+	if ctx.Value(noSQLiteWriterWaitKey{}) != nil {
+		return errWriterWait
 	}
 	if finish := trackQueryWait(ctx, writerGate); finish != nil {
 		defer finish()

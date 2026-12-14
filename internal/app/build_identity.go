@@ -24,8 +24,9 @@ func (a *App) buildIdentity(ctx context.Context, cfg config.Config) error {
 		return fmt.Errorf("plex.tv client: %w", err)
 	}
 	if a.users, err = auth.New(context.Background(), a.db, auth.Options{
-		Now:    parityClock(),
-		Sealer: a.cfg,
+		AsyncProfileRefresh: !a.clustered(),
+		Now:                 parityClock(),
+		Sealer:              a.cfg,
 		Validator: auth.PlexTVValidator{
 			Client:    a.plextv,
 			MachineID: cfg.Server.MachineIdentifier,
@@ -40,6 +41,9 @@ func (a *App) buildIdentity(ctx context.Context, cfg config.Config) error {
 		Logger: log.With("component", "auth"),
 	}); err != nil {
 		return fmt.Errorf("auth: %w", err)
+	}
+	if !a.clustered() {
+		a.closers = append(a.closers, a.users.Close)
 	}
 	if cfg.Plex.Token != "" {
 		if err := a.users.BootstrapOwner(context.Background(), cfg.Plex); err != nil {

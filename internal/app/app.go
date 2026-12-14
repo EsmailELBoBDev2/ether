@@ -233,14 +233,14 @@ type App struct {
 	proxyNamed     bool
 	// seenFamilies records a client family policy once per process. Playback
 	// does not take a write lock to refresh last_seen.
-	seenFamilies  map[string]string
-	familyWrites  sync.WaitGroup
-	familySlots   chan struct{}
-	familyMu      sync.Mutex
-	familyClosed  bool
-	familyPending map[string]bool
-	db            *sql.DB
-	sqliteMonitor *store.SQLiteMonitor
+	seenFamilies       map[frontendFamilyKey]string
+	familyWrites       *store.Outbox[frontendFamilyKey, string]
+	familyMu           sync.Mutex
+	familyClosed       bool
+	homeArtworkWrites  *store.Outbox[core.RatingKey, struct{}]
+	personalHomeWrites *store.Outbox[personalHomeKey, personalHomeWrite]
+	db                 *sql.DB
+	sqliteMonitor      *store.SQLiteMonitor
 	// databaseURL is the cluster database, placed in join tokens
 	// (cluster_settings.go); empty on a standalone server.
 	databaseURL string
@@ -679,6 +679,8 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		phaseStart = time.Now()
 	}
 	a.closers = append(a.closers, func() { a.db.Close() })
+	a.initHomeArtworkWriter()
+	a.initPersonalHomeWriter()
 	if dialect == store.SQLite {
 		monitor, stop := store.MonitorSQLite(filepath.Join(opts.DataDir, "ether.db"))
 		a.sqliteMonitor = monitor
@@ -1376,7 +1378,11 @@ func (a *App) housekeeping(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			_ = a.users.FlushSeen(context.Background())
+			flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := a.users.FlushSeen(flushCtx); err != nil {
+				a.log.Debug("Plex activity flush deferred to shutdown", "err", err)
+			}
+			cancel()
 			return
 		case <-receiptTimer.C:
 			if a.support != nil {
@@ -1419,10 +1425,11 @@ func (a *App) Close() {
 		if a.streamRT != nil {
 			a.streamRT.closeDashboard()
 		}
-		a.familyMu.Lock()
-		a.familyClosed = true
-		a.familyMu.Unlock()
-		a.familyWrites.Wait()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := a.closeFrontendFamilies(ctx); err != nil {
+			a.log.Warn("frontend client family writes still pending at shutdown", "err", err)
+		}
+		cancel()
 		if a.stopPrewarm != nil {
 			a.stopPrewarm()
 		}

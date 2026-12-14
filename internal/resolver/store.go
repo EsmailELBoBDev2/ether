@@ -92,11 +92,7 @@ func (s *Service) persistBad(ctx context.Context, e BlockEntry) error {
 		return nil
 	}
 	if foreground, _ := ctx.Value(requestBookkeepingKey{}).(bool); foreground {
-		s.persistBookkeeping(ctx, func(ctx context.Context) {
-			if err := s.persistBad(ctx, e); err != nil {
-				s.log.Debug("resolver bad source not saved", "err", err)
-			}
-		})
+		s.persistWrite(ctx, func(ctx context.Context) error { return s.persistBad(ctx, e) })
 		return nil
 	}
 	err := writeBad(ctx, s.db, e, s.now().Unix())
@@ -139,18 +135,21 @@ func (s *Service) recordReputation(ctx context.Context, indexer string, success 
 	}
 	s.reps[indexer] = rep
 	s.mu.Unlock()
-	s.persistBookkeeping(ctx, func(ctx context.Context) {
+	s.persistWrite(ctx, func(ctx context.Context) error {
 		if s.db != nil {
 			col := "failures"
 			if success {
 				col = "successes"
 			}
-			if _, err := s.db.ExecContext(ctx,
+			_, err := s.db.ExecContext(ctx,
 				`INSERT INTO resolver_reputation(indexer, `+col+`) VALUES (?,1)
-			 ON CONFLICT(indexer) DO UPDATE SET `+col+`=resolver_reputation.`+col+`+1`, indexer); err == nil {
+			 ON CONFLICT(indexer) DO UPDATE SET `+col+`=resolver_reputation.`+col+`+1`, indexer)
+			if err == nil {
 				s.notify("reps")
 			}
+			return err
 		}
+		return nil
 	})
 }
 
@@ -177,7 +176,7 @@ func (s *Service) setAvailability(ctx context.Context, key int64, available bool
 	}
 	s.trackAvailabilityLocked(key, exp)
 	s.mu.Unlock()
-	s.persistBookkeeping(ctx, func(ctx context.Context) {
+	s.persistWrite(ctx, func(ctx context.Context) error {
 		if s.db != nil {
 			// The write may run after a newer verdict or a forget. Persist only
 			// the verdict memory still holds, under the lock forget also takes.
@@ -187,19 +186,22 @@ func (s *Service) setAvailability(ctx context.Context, key int64, available bool
 			current, ok := s.avail[key]
 			s.mu.RUnlock()
 			if !ok || !current.checked.Equal(now) || current.available != available {
-				return
+				return nil
 			}
 			v := 0
 			if available {
 				v = 1
 			}
-			if _, err := s.db.ExecContext(ctx,
+			_, err := s.db.ExecContext(ctx,
 				`INSERT INTO resolver_availability(rating_key, available, checked_at, expires_at, profile_key) VALUES (?,?,?,?,?)
 			 ON CONFLICT(rating_key) DO UPDATE SET available=excluded.available, checked_at=excluded.checked_at, expires_at=excluded.expires_at, profile_key=excluded.profile_key`,
-				key, v, now.Unix(), exp.Unix(), policy); err == nil {
+				key, v, now.Unix(), exp.Unix(), policy)
+			if err == nil {
 				s.notify("avail:" + strconv.FormatInt(key, 10))
 			}
+			return err
 		}
+		return nil
 	})
 }
 

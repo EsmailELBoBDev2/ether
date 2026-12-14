@@ -4,10 +4,12 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // impression is one served hubs response, compacted for the recorder.
@@ -38,10 +40,8 @@ type servedRow struct {
 	keys               []core.RatingKey
 }
 
-// recorder batches impressions in memory and writes them to SQLite in the
-// background. Record never blocks: when the buffer is full the impression
-// is dropped and counted, because a Plex response must never wait on
-// bookkeeping.
+// recorder holds one batch for replay and a bounded buffer of newer
+// impressions. Recording does not wait for the database.
 type recorder struct {
 	store    *sqlStore
 	log      *slog.Logger
@@ -49,6 +49,8 @@ type recorder struct {
 	flushReq chan chan struct{}
 	every    time.Duration
 	maxBatch int
+	mu       sync.Mutex
+	closed   bool
 	dropped  atomic.Int64
 	written  atomic.Int64
 }
@@ -58,13 +60,27 @@ func newRecorder(st *sqlStore, log *slog.Logger, buffer int, every time.Duration
 		every: every, maxBatch: 256}
 }
 
-// record queues an impression without blocking.
+// record keeps the newest impressions when the buffer fills. The writer
+// owns any batch it already took and retries it independently.
 func (r *recorder) record(imp impression) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
 	select {
 	case r.ch <- imp:
+		return
 	default:
-		r.dropped.Add(1)
 	}
+	select {
+	case <-r.ch:
+		if count := r.dropped.Add(1); count == 1 || count%1024 == 0 {
+			r.log.Warn("personalize: impressions buffer full; replaced an older impression", "count", count)
+		}
+	default:
+	}
+	r.ch <- imp
 }
 
 // flush writes everything queued so far and returns when done (tests,
@@ -82,55 +98,87 @@ func (r *recorder) flush(ctx context.Context) {
 	}
 }
 
-// run is the writer loop; it drains and writes the remaining batch when
-// ctx ends.
+// run keeps the active batch until it commits. Shutdown stops accepting
+// impressions and gives remaining writes a separate, bounded drain.
 func (r *recorder) run(ctx context.Context) {
 	t := time.NewTicker(r.every)
 	defer t.Stop()
-	var batch []impression
-	write := func() {
+	batch := make([]impression, 0, r.maxBatch)
+	write := func(ctx context.Context) bool {
 		if len(batch) == 0 {
-			return
+			return true
 		}
-		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		rows, items := aggregate(batch, r.store.loc)
-		if err := r.store.writeImpressions(wctx, rows, items, batch); err != nil {
-			r.log.Warn("personalize: writing impressions failed", "err", err, "served", len(batch))
-		} else {
-			r.written.Add(int64(len(batch)))
+		if err := r.writeBatch(ctx, batch); err != nil {
+			return false
 		}
+		r.written.Add(int64(len(batch)))
+		clear(batch)
 		batch = batch[:0]
+		return true
 	}
-	drain := func() {
-		for {
-			select {
-			case imp := <-r.ch:
-				batch = append(batch, imp)
-			default:
+	drain := func(ctx context.Context, count int) bool {
+		for range count {
+			batch = append(batch, <-r.ch)
+			if len(batch) >= r.maxBatch && !write(ctx) {
+				return false
+			}
+		}
+		return write(ctx)
+	}
+	defer func() {
+		r.mu.Lock()
+		r.closed = true
+		r.mu.Unlock()
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if !write(shutdown) || !drain(shutdown, len(r.ch)) {
+			r.log.Warn("personalize: impressions still pending at shutdown", "served", len(batch)+len(r.ch))
+		}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case imp := <-r.ch:
+			batch = append(batch, imp)
+			if len(batch) >= r.maxBatch && !write(ctx) {
+				return
+			}
+		case <-t.C:
+			if !write(ctx) {
+				return
+			}
+		case done := <-r.flushReq:
+			ok := drain(ctx, len(r.ch))
+			close(done)
+			if !ok {
 				return
 			}
 		}
 	}
-	for {
+}
+
+func (r *recorder) writeBatch(ctx context.Context, batch []impression) error {
+	rows, items := aggregate(batch, r.store.loc)
+	apply := func(attempt context.Context) error {
+		return r.store.writeImpressions(attempt, rows, items, batch)
+	}
+	for ctx.Err() == nil {
+		err := store.RetryWrite(ctx, 30*time.Second, apply)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		// A rejecting trigger or a temporarily unavailable dependency can
+		// recover without the database being marked busy.
+		r.log.Warn("personalize: impressions still pending", "err", err, "served", len(batch))
+		timer := time.NewTimer(time.Second)
 		select {
 		case <-ctx.Done():
-			drain()
-			write()
-			return
-		case imp := <-r.ch:
-			batch = append(batch, imp)
-			if len(batch) >= r.maxBatch {
-				write()
-			}
-		case <-t.C:
-			write()
-		case done := <-r.flushReq:
-			drain()
-			write()
-			close(done)
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
+	return ctx.Err()
 }
 
 // aggregate compacts a batch: one row per (user, day, hub) and per (user,

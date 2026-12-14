@@ -27,6 +27,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/handles/capability"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/state"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/transcode"
 	"github.com/braedonsaunders/ether/internal/trickplay"
 	"github.com/braedonsaunders/ether/internal/uploadbudget"
@@ -250,6 +251,7 @@ type brokerSession struct {
 	clientCap             clientCapPolicy
 	knownVideoHeight      int
 	sequence              uint64
+	history               *sourceHistorySession
 	historyEpoch          int64
 	historySequence       int64
 	versionHandle         string
@@ -282,6 +284,8 @@ type brokerSession struct {
 	deliveryToken      int64
 	deliveryGeneration int64
 	deliverySession    string
+	deliveryRelease    string
+	deliveryOrder      uint64
 }
 
 type retiredSession struct {
@@ -307,64 +311,80 @@ type Broker struct {
 	timelineCancel   context.CancelFunc
 	timelineDone     chan struct{}
 
-	previews            map[string]previewSession
-	shortMediaMu        sync.Mutex
-	shortMedia          map[string]shortMediaDelivery
-	endedPreviews       map[string]endedPreview
-	previewPreparations map[previewSlot]*previewPreparation
-	previewWG           sync.WaitGroup
-	autoSubtitleWG      sync.WaitGroup
-	autoSubtitleRunning int
-	sampleLimit         int
-	deps                BrokerDeps
-	startSlots          chan struct{}
-	shutdownTimeout     time.Duration
-	mu                  sync.Mutex
-	plans               map[string]brokerPlan
-	sessions            map[string]*brokerSession
-	multiviewGroups     map[string]*multiviewGroup
-	nonGroupEpoch       map[string]uint64
-	adapterActivities   map[string]*PlaybackActivity
-	adapterActivityNext int
-	retired             map[string]retiredSession
-	lazySessions        map[string]lazySession
-	lazyCleanup         map[string]lazyCleanupEntry
-	lazyCleanupRunning  bool
-	lazyCleanupWait     time.Duration
-	lazyCleanupReserved int
-	lazyHeartbeatCount  int
-	lazyTransfers       map[string]map[*lazyTransfer]context.CancelFunc
-	lazyCleanupCancel   context.CancelFunc
-	lazyCleanupDone     chan struct{}
-	versionOffersShown  *lru.Cache[versionOfferScope, core.ReleaseVariant]
-	devices             map[deviceKey]frontend.SessionCapabilities
-	playCapsByDevice    map[deviceKey]rememberedPlayCaps
-	owners              *PlaybackOwners
-	gates               *Lifecycle
-	bindings            *BindingTable[frontend.PlayIntent]
-	closed              bool
-	pendingPlans        int
-	pendingByViewer     map[int64]int
-	sourceLeases        map[string]*sourceLease
-	planSweepStop       chan struct{}
-	planSweepDone       chan struct{}
-	planSweepEvery      time.Duration
-	detailPlans         map[string]*detailFlight
-	cluster             *brokerCluster
-	adapterStreams      *StreamTable
-	historyQueue        chan sourceHistorySample
-	historyCancel       context.CancelFunc
-	historyDone         chan struct{}
-	historyOpenWG       sync.WaitGroup
-	holdMu              sync.Mutex
-	holds               map[string]*capabilityHold
-	discMenuStills      map[discMenuStillKey]discMenuStill
-	discMenuStillBytes  int
-	discMenuStillFlight map[discMenuStillKey]*discMenuStillCall
-	discCache           *disccache.Store
-	discPrewarms        map[int64]*discPrewarm
-	discPrewarmFailures *lru.Cache[versionOfferScope, time.Time]
-	deliveryHops        directDeliveryHopStore
+	previews             map[string]previewSession
+	shortMediaMu         sync.Mutex
+	shortMedia           map[string]shortMediaDelivery
+	endedPreviews        map[string]endedPreview
+	previewPreparations  map[previewSlot]*previewPreparation
+	previewWG            sync.WaitGroup
+	autoSubtitleWG       sync.WaitGroup
+	autoSubtitleRunning  int
+	sampleLimit          int
+	deps                 BrokerDeps
+	startSlots           chan struct{}
+	shutdownTimeout      time.Duration
+	mu                   sync.Mutex
+	plans                map[string]brokerPlan
+	sessions             map[string]*brokerSession
+	multiviewGroups      map[string]*multiviewGroup
+	nonGroupEpoch        map[string]uint64
+	adapterActivities    map[string]*PlaybackActivity
+	adapterActivityNext  int
+	retired              map[string]retiredSession
+	lazySessions         map[string]lazySession
+	lazyCleanup          map[string]lazyCleanupEntry
+	lazyCleanupRunning   bool
+	lazyCleanupWait      time.Duration
+	lazyCleanupReserved  int
+	lazyHeartbeatCount   int
+	lazyTransfers        map[string]map[*lazyTransfer]context.CancelFunc
+	lazyCleanupCancel    context.CancelFunc
+	lazyCleanupDone      chan struct{}
+	versionOffersShown   *lru.Cache[versionOfferScope, core.ReleaseVariant]
+	devices              map[deviceKey]frontend.SessionCapabilities
+	playCapsByDevice     map[deviceKey]rememberedPlayCaps
+	owners               *PlaybackOwners
+	gates                *Lifecycle
+	bindings             *BindingTable[frontend.PlayIntent]
+	closed               bool
+	pendingPlans         int
+	pendingByViewer      map[int64]int
+	sourceLeases         map[string]*sourceLease
+	planSweepStop        chan struct{}
+	planSweepDone        chan struct{}
+	planSweepEvery       time.Duration
+	detailPlans          map[string]*detailFlight
+	cluster              *brokerCluster
+	adapterStreams       *StreamTable
+	historyQueue         chan sourceHistorySample
+	historyPending       map[sourceHistoryKey]sourceHistorySample
+	historyCancel        context.CancelFunc
+	historyDone          chan struct{}
+	sessionBarriers      *store.Outbox[string, sessionBarrierWrite]
+	lazyWriteMu          sync.Mutex
+	subtitleIntentMu     sync.Mutex
+	lazyWrites           *store.Outbox[string, lazyWrite]
+	versionWrites        *store.Outbox[string, versionWrite]
+	deliveryWrites       *store.Outbox[string, func(context.Context) error]
+	sourceOfferMu        sync.Mutex
+	detailSourceMu       sync.Mutex
+	detailSourceWrites   *store.Outbox[string, detailSourceWrite]
+	sourceOfferWrites    *store.Outbox[string, sourceOfferWrite]
+	lazyFlightWrites     *store.Outbox[string, lazyFlightWrite]
+	localLazyFlights     map[string]capability.Header
+	localLazyFlightsDone chan struct{}
+	xtreamWriteMu        sync.Mutex
+	xtreamWrites         *store.Outbox[xtreamLeaseKey, xtreamLeaseWrite]
+	deliveryOrder        uint64
+	holdMu               sync.Mutex
+	holds                map[string]*capabilityHold
+	discMenuStills       map[discMenuStillKey]discMenuStill
+	discMenuStillBytes   int
+	discMenuStillFlight  map[discMenuStillKey]*discMenuStillCall
+	discCache            *disccache.Store
+	discPrewarms         map[int64]*discPrewarm
+	discPrewarmFailures  *lru.Cache[versionOfferScope, time.Time]
+	deliveryHops         directDeliveryHopStore
 }
 
 func NewBroker(d BrokerDeps) (*Broker, error) {
@@ -415,6 +435,52 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 	if remote, ok := b.deps.DistributedHLS.(neutralControl); ok {
 		if err := remote.BindNeutralControl(b.neutralControl); err != nil {
 			return nil, err
+		}
+	}
+	if d.DB != nil && d.Cluster == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		wal, err := store.SQLiteWAL(ctx, d.DB)
+		cancel()
+		if err != nil {
+			b.Close(context.Background())
+			return nil, err
+		}
+		if wal {
+			b.sessionBarriers = store.NewOutbox(store.OutboxOptions[string, sessionBarrierWrite]{
+				Name: "session admission", Cap: sessionBarrierLimit, MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
+				Apply: b.applySessionBarrier,
+			})
+			b.deliveryWrites = store.NewOutbox(store.OutboxOptions[string, func(context.Context) error]{
+				Name: "playback delivery", Cap: sessionBarrierLimit, MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
+				Apply: func(ctx context.Context, _ string, write func(context.Context) error) error { return write(ctx) },
+			})
+			b.lazyWrites = store.NewOutbox(store.OutboxOptions[string, lazyWrite]{
+				Name: "lazy playback tickets", Cap: maxLazyCapabilities, Timeout: time.Second,
+				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: persistQueuedLazy,
+			})
+			b.xtreamWrites = store.NewOutbox(store.OutboxOptions[xtreamLeaseKey, xtreamLeaseWrite]{
+				Name: "Xtream playback connections", Cap: sessionBarrierLimit, Timeout: time.Second,
+				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
+				Apply: b.saveXtreamLease,
+			})
+			b.lazyFlightWrites = store.NewOutbox(store.OutboxOptions[string, lazyFlightWrite]{
+				Name: "lazy stream transfers", Cap: sessionBarrierLimit, Timeout: time.Second,
+				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
+				Apply: b.saveLazyFlight,
+			})
+			b.detailSourceWrites = store.NewOutbox(store.OutboxOptions[string, detailSourceWrite]{
+				Name: "playback detail sources", Cap: maxDetailSources, Timeout: time.Second,
+				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveDetailSource,
+			})
+			b.sourceOfferWrites = store.NewOutbox(store.OutboxOptions[string, sourceOfferWrite]{
+				Name: "Silo source offers", Cap: maxSourceOffers, Timeout: time.Second,
+				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveSourceOffer,
+			})
+			b.versionWrites = store.NewOutbox(store.OutboxOptions[string, versionWrite]{
+				Name: "playback version IDs", Cap: 4096, Timeout: time.Second,
+				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveVersionID,
+			})
+
 		}
 	}
 	return b, nil
@@ -1412,7 +1478,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	}
 	id := rand.Text()
 	if req.Intent.SubtitleSet || (req.Intent.Hints != nil && req.Intent.Hints.ManualSubtitle) {
-		if err := b.RecordAuthorizedSubtitleIntent(ctx, v.ID, req.Item, true); err != nil {
+		if err := b.recordStartSubtitleIntent(ctx, v.ID, req.Item); err != nil {
 			return frontend.PlayPlan{}, err
 		}
 	}
@@ -1686,19 +1752,30 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if p.request.Intent.PlaybackInfoPlay {
 		s.playbackInfoAt = session.StartedAt
 	}
-	barrier, barrierErr := b.admitSessionBarrier(ctx, v.ID, string(req.Protocol), p.request.Device.ID, p.request.Item, ps.ID, id)
-	if barrierErr != nil {
-		if errors.Is(barrierErr, errTransferCommitUnknown) {
-			// The durable row may exist. Keep the prepared source; do not Stop it.
-			transferred = true
+	if b.sessionBarriers == nil {
+		barrier, barrierErr := b.admitSessionBarrier(ctx, v.ID, string(req.Protocol), p.request.Device.ID, p.request.Item, ps.ID, id)
+		if barrierErr != nil {
+			if errors.Is(barrierErr, errTransferCommitUnknown) {
+				// The durable row may exist. Keep the prepared source; do not Stop it.
+				transferred = true
+			}
+			return frontend.Session{}, barrierErr
 		}
-		return frontend.Session{}, barrierErr
+		s.transferBarrier = barrier
 	}
-	s.transferBarrier = barrier
 	s.queued = p.request.Intent.Queued && !p.live && p.request.Multiview == nil
 	if b.cluster != nil {
 		if err := b.cluster.store.putPlayback(ctx, session, ps.ID, *v, b.deps.Now(), s.queued); err != nil {
 			return frontend.Session{}, err
+		}
+	}
+	// Snapshot the open generation before it can be retired. CurrentSource
+	// copies the admitted source's in-memory observation.
+	var openedSource core.PlaybackSourceObservation
+	trackSource := b.historyQueue != nil && !b.policy(session.Protocol).ExternalAdmission
+	if trackSource {
+		if snapshotter, ok := b.deps.Playback.(core.PlaybackSourceSnapshot); ok {
+			openedSource, _ = snapshotter.CurrentSource(ctx, ps.ID)
 		}
 	}
 	b.mu.Lock()
@@ -1711,6 +1788,14 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 			transferred = true
 		}
 		return frontend.Session{}, core.ErrNotAvailable
+	}
+	if b.sessionBarriers != nil {
+		barrier, err := b.localSessionBarrierLocked(s)
+		if err != nil {
+			b.mu.Unlock()
+			return frontend.Session{}, err
+		}
+		s.transferBarrier = barrier
 	}
 	if !p.external {
 		if scoped, ok := b.deps.Playback.(core.SurfaceScopedPlayback); !ok || !scoped.MarkSurfaceOpened(ps.ID) {
@@ -1743,6 +1828,12 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	s.uploadReservation = p.uploadReservation
 	s.uploadReservation.Update(plannedUploadDemand(ps.Info, p.decision), ps.ID, planLifetime)
 	b.sessions[id] = s
+	if trackSource {
+		b.startSourceHistoryLocked(s, openedSource)
+	}
+	if b.sessionBarriers != nil && s.transferBarrier != nil {
+		b.sessionBarriers.Enqueue(s.transferBarrier.Digest, sessionBarrierWrite{header: *s.transferBarrier})
+	}
 	if !s.queued && !session.StaticRead {
 		b.bumpNonGroupEpochLocked(v.ID, s.clientID)
 	}
@@ -1761,17 +1852,7 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if noter, ok := b.deps.Playback.(interface{ NoteStartPosition(string, time.Duration) }); ok {
 		noter.NoteStartPosition(ps.ID, p.request.Intent.Position)
 	}
-	if b.deps.SourceHistory != nil && !b.policy(session.Protocol).ExternalAdmission {
-		// The epoch and the opened-file facts are durable bookkeeping. The
-		// session URL does not wait for that write. Start after the session
-		// is visible so the writer can find the row it updates.
-		b.mu.Lock()
-		if !b.closed {
-			// Keep the bounded initial write alive through normal shutdown.
-			b.historyOpenWG.Go(func() { b.publishOpenedSource(s) })
-		}
-		b.mu.Unlock()
-	}
+
 	b.finishSuperseded(ctx, superseded, ps.ID)
 	if !s.queued {
 		b.retireAbandonedSources(s, session.StartedAt)
@@ -2626,14 +2707,14 @@ func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 	transfers := b.lazyTransfers[s.public.ID]
 	delete(b.lazyTransfers, s.public.ID)
 	b.mu.Unlock()
+	for _, cancel := range transfers {
+		cancel()
+	}
 	waitReadRetirement(reads)
 	if hold != nil {
 		// Plex applies its own idle rule after the stop, so other sources of
 		// the same release keep their thumbnails.
 		hold.Close(!b.policy(s.public.Protocol).ExternalAdmission)
-	}
-	for _, cancel := range transfers {
-		cancel()
 	}
 	if !ok {
 		return nil
@@ -2649,8 +2730,6 @@ func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 		}
 		b.cluster.announceRetired(ctx, s)
 	}
-	b.cleanupSampleReceipt(ctx, s)
-
 	b.bindings.Remove(s.public.ID)
 	if s.live {
 		err := b.deps.Live.Stop(ctx, &core.Viewer{ID: s.public.ViewerID}, s.playID)
@@ -2661,6 +2740,7 @@ func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 			err = nil
 		}
 		b.settleRetirement(context.WithoutCancel(ctx), s, err == nil)
+		b.cleanupSampleReceipt(ctx, s)
 		b.publish(ctx, sessionEvent("SessionStopped", s.public, nil))
 		return err
 	}
@@ -2671,6 +2751,9 @@ func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 	if err := b.retireBackends(ctx, s, stopSource); err != nil && b.deps.OnEventError != nil {
 		b.deps.OnEventError(err)
 	}
+	// Receipt retirement must follow encoder release. The queue may have
+	// closed during shutdown, when cleanup can fall back to the writer.
+	b.cleanupSampleReceipt(ctx, s)
 	b.publish(ctx, sessionEvent("SessionStopped", s.public, nil))
 	return nil
 }
@@ -2812,8 +2895,8 @@ func (b *Broker) Close(ctx context.Context) {
 		}
 	}
 	b.previewPreparations = nil
-	if b.historyCancel != nil {
-		b.historyCancel()
+	if firstClose && b.historyQueue != nil {
+		close(b.historyQueue)
 	}
 	if b.timelineCancel != nil {
 		b.timelineCancel()
@@ -2853,9 +2936,8 @@ func (b *Broker) Close(ctx context.Context) {
 	for _, cancel := range transferCancels {
 		cancel()
 	}
-	b.historyOpenWG.Wait()
-	if b.historyDone != nil {
-		<-b.historyDone
+	if firstClose {
+		b.drainSourceHistory()
 	}
 	b.autoSubtitleWG.Wait()
 	b.previewWG.Wait()
@@ -2891,9 +2973,36 @@ func (b *Broker) Close(ctx context.Context) {
 	for _, id := range planIDs {
 		b.dropPlan(cleanupCtx, id, true)
 	}
+	if firstClose {
+		// Stop and retire source owners first, then give queued admissions a
+		// separate budget before the application closes the database.
+		drainCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		b.waitLocalLazyFlights(drainCtx)
+		var drains sync.WaitGroup
+		for _, closeQueue := range []func(context.Context) error{
+			queueClose(b.deliveryWrites), queueClose(b.sessionBarriers), queueClose(b.lazyWrites), queueClose(b.versionWrites), queueClose(b.sourceOfferWrites), queueClose(b.lazyFlightWrites), queueClose(b.xtreamWrites), queueClose(b.detailSourceWrites),
+		} {
+			if closeQueue != nil {
+				drains.Go(func() {
+					if err := closeQueue(drainCtx); err != nil && b.deps.OnEventError != nil {
+						b.deps.OnEventError(err)
+					}
+				})
+			}
+		}
+		drains.Wait()
+		stop()
+	}
 	if firstClose && b.cluster != nil {
 		b.cluster.close()
 	}
+}
+
+func queueClose[K comparable, V any](q *store.Outbox[K, V]) func(context.Context) error {
+	if q == nil {
+		return nil
+	}
+	return q.Close
 }
 
 // admitPlanDecision decides delivery for a resolved source and applies the

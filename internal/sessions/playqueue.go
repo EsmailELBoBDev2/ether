@@ -6,21 +6,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/frontend"
 	"sync"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 const playQueueDBTimeout = 5 * time.Second
 
 type PlayQueues struct {
-	mu     sync.Mutex
-	nextID int64
-	nextIt int64
-	queues map[int64]*PlayQueue  // standalone: the queues; clustered: a cache
-	cl     *PlayQueuePersistence // nil on a standalone server
-	now    func() time.Time
+	mu               sync.Mutex
+	nextID           int64
+	nextIt           int64
+	queues           map[int64]*PlayQueue  // standalone: the queues; clustered: a cache
+	cl               *PlayQueuePersistence // nil on a standalone server
+	now              func() time.Time
+	deferPersistence bool
+	localDB          *sql.DB
+	localWrites      *store.Outbox[int64, localPlayQueueWrite]
 }
 
 // queueCacheTTL bounds how long a clustered node trusts its cached copy of
@@ -81,6 +86,7 @@ func (s *PlayQueues) CreateWith(userID int64, clientID string, keys []core.Ratin
 	if fn != nil {
 		fn(q)
 	}
+	s.queueLocalSnapshotLocked(q)
 	return q.Snapshot(), nil
 }
 
@@ -89,6 +95,9 @@ func (s *PlayQueues) retireClientLocked(userID int64, clientID string, keep int6
 	for id, q := range s.queues {
 		if id != keep && q.UserID == userID && q.ClientID == clientID {
 			delete(s.queues, id)
+			if s.localWrites != nil {
+				s.localWrites.Enqueue(id, localPlayQueueWrite{owner: userID, drop: true})
+			}
 		}
 	}
 }
@@ -113,13 +122,14 @@ func (s *PlayQueues) With(id, userID int64, now time.Time, fn func(q *PlayQueue)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	q, ok := s.queues[id]
+	q, ok := s.localOrCachedQueueLocked(id)
 	if !ok || q.UserID != userID {
 		return PlayQueue{}, false
 	}
 	if fn != nil {
 		fn(q)
 		q.UpdatedAt = now
+		s.queueLocalSnapshotLocked(q)
 	}
 	return q.Snapshot(), true
 }
@@ -142,8 +152,12 @@ func (s *PlayQueues) SelectItem(userID, itemID int64) {
 		}
 		for i, it := range q.Items {
 			if it.ID == itemID {
-				q.Selected = i
-				q.UpdatedAt = s.now()
+				now := s.now()
+				if s.localWrites == nil || q.Selected != i || now.Sub(q.UpdatedAt) > queueCacheTTL {
+					q.Selected = i
+					q.UpdatedAt = now
+					s.queueLocalSnapshotLocked(q)
+				}
 				return
 			}
 		}
@@ -156,6 +170,9 @@ func (s *PlayQueues) Expire(now time.Time, ttl time.Duration) {
 		if now.Sub(q.UpdatedAt) > ttl {
 			delete(s.queues, id)
 		}
+	}
+	if s.localWrites != nil {
+		s.localWrites.Enqueue(0, localPlayQueueWrite{expireBefore: now.Add(-ttl).UnixMilli()})
 	}
 	s.mu.Unlock()
 	if s.cl != nil {
@@ -471,7 +488,7 @@ func (s *PlayQueues) Take(id, userID int64, clientID string, now time.Time) (Pla
 	if s.cl == nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		q, ok := s.queues[id]
+		q, ok := s.localOrCachedQueueLocked(id)
 		if !ok || q.UserID != userID {
 			return PlayQueue{}, false
 		}
@@ -480,6 +497,7 @@ func (s *PlayQueues) Take(id, userID int64, clientID string, now time.Time) (Pla
 			q.ClientID = clientID
 			q.Version++
 			q.UpdatedAt = now
+			s.queueLocalSnapshotLocked(q)
 		}
 		return q.Snapshot(), true
 	}
@@ -646,9 +664,18 @@ func (s *PlayQueues) Configure(now func() time.Time, persistence *PlayQueuePersi
 	if now != nil {
 		s.now = now
 	}
+	if s.deferPersistence && persistence != nil && store.DialectOf(persistence.DB) == store.SQLite {
+		ctx, cancel := context.WithTimeout(context.Background(), playQueueDBTimeout)
+		defer cancel()
+		if err := s.enableLocalQueues(ctx, persistence.DB); err == nil {
+			return
+		} else {
+			persistence.Warn("load local play queues", err)
+		}
+	}
 	s.cl = persistence
 }
-func (s *PlayQueues) Persistent() bool { return s.cl != nil }
+func (s *PlayQueues) Persistent() bool { return s.cl != nil || s.localWrites != nil }
 func (s *PlayQueues) Len() int         { s.mu.Lock(); defer s.mu.Unlock(); return len(s.queues) }
 
 // FollowingPlayable returns the first playable item after the given extra in

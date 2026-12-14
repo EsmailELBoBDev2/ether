@@ -1,7 +1,11 @@
 package stats
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
+	"errors"
+	"slices"
 	"strconv"
 	"time"
 
@@ -39,20 +43,124 @@ func (s *Service) Report(ctx context.Context, since, until time.Time, user int64
 	out := ViewingReport{Since: since.Truncate(time.Second), Until: until.Truncate(time.Second)}
 	predicate, args := reportPredicate(since, until, user, "")
 	where := ` FROM stats_plays WHERE ` + predicate
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*),CAST(COALESCE(SUM(completed),0) AS BIGINT),
+	pending := s.pendingPlays()
+	var db reportReader = s.db
+	var tx *sql.Tx
+	if len(pending) != 0 {
+		var err error
+		opts := &sql.TxOptions{ReadOnly: true}
+		if store.DialectOf(s.db) == store.Postgres {
+			opts.Isolation = sql.LevelRepeatableRead
+		}
+		tx, err = s.db.BeginTx(ctx, opts)
+		if err != nil {
+			return out, err
+		}
+		defer tx.Rollback()
+		db = tx
+	}
+	err := db.QueryRowContext(ctx, `SELECT COUNT(*),CAST(COALESCE(SUM(completed),0) AS BIGINT),
 		COUNT(DISTINCT user_id),CAST(COALESCE(SUM(watched_ms),0) AS BIGINT),CAST(COALESCE(SUM(bytes),0) AS BIGINT)`+where, args...).Scan(
 		&out.Plays, &out.Completed, &out.UniqueViewers, &out.WatchedMS, &out.Bytes)
 	if err != nil {
 		return out, err
 	}
-	out.Titles, err = s.titleBuckets(ctx, where, args)
+	out.Titles, err = s.titleBuckets(ctx, db, where, args)
+	if err != nil || tx == nil {
+		return out, err
+	}
+	err = mergePendingReport(ctx, tx, &out, predicate, args, pending, user)
 	return out, err
 }
 
-func (s *Service) titleBuckets(ctx context.Context, where string, args []any) ([]Bucket, error) {
+type reportReader interface {
+	historyReader
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func mergePendingReport(ctx context.Context, tx *sql.Tx, out *ViewingReport, where string, args []any, pending []playSnapshot, user int64) error {
+	addedViewers := make(map[int64]bool)
+	titles := make(map[[3]string]int, len(out.Titles))
+	for i, title := range out.Titles {
+		titles[reportTitleID(title.ChannelID, title.Key, title.Label)] = i
+	}
+	for _, r := range pending {
+		p := r.historyPlay()
+		if p.Started < out.Since.Unix() || p.Started >= out.Until.Unix() || user != 0 && p.UserID != user ||
+			r.p.Experience != nil && r.p.Experience.AttemptMS != nil ||
+			r.measure.pictured == 0 && (r.measure.startFailed != 0 || p.Bytes == 0 && p.WatchedMS == 0 && !p.Completed) {
+			continue
+		}
+		var updated, watched, bytes int64
+		var completed bool
+		err := tx.QueryRowContext(ctx, `SELECT updated,watched_ms,bytes,completed FROM stats_plays WHERE id=? AND `+where,
+			append([]any{p.ID}, args...)...).Scan(&updated, &watched, &bytes, &completed)
+		var plays int64
+		if errors.Is(err, sql.ErrNoRows) {
+			plays = 1
+			if !addedViewers[p.UserID] {
+				var exists bool
+				err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM stats_plays WHERE user_id=? AND `+where+`)`,
+					append([]any{p.UserID}, args...)...).Scan(&exists)
+				if err != nil {
+					return err
+				}
+				if !exists {
+					out.UniqueViewers++
+				}
+				addedViewers[p.UserID] = true
+			}
+		} else if err != nil {
+			return err
+		}
+		if p.Updated < updated {
+			continue
+		}
+		extraWatched, extraBytes := max(0, p.WatchedMS-watched), max(0, p.Bytes-bytes)
+		out.Plays += plays
+		out.WatchedMS += extraWatched
+		out.Bytes += extraBytes
+		if p.Completed && !completed {
+			out.Completed++
+		}
+		if plays == 0 && extraWatched == 0 && extraBytes == 0 {
+			continue
+		}
+		title := Bucket{ChannelID: p.ChannelID, Label: p.Title}
+		if p.ChannelID != "" {
+			title.Label = cmp.Or(p.ChannelName, p.Title)
+		} else if p.Key > 0 {
+			title.Key = strconv.FormatInt(p.Key, 10)
+		}
+		key := reportTitleID(title.ChannelID, title.Key, title.Label)
+		i, ok := titles[key]
+		if !ok {
+			i = len(out.Titles)
+			titles[key] = i
+			out.Titles = append(out.Titles, title)
+		}
+		out.Titles[i].Plays += plays
+		out.Titles[i].WatchedMS += extraWatched
+		out.Titles[i].Bytes += extraBytes
+	}
+	slices.SortStableFunc(out.Titles, func(a, b Bucket) int {
+		return cmp.Or(cmp.Compare(b.Plays, a.Plays), cmp.Compare(b.WatchedMS, a.WatchedMS), cmp.Compare(a.Label, b.Label))
+	})
+	out.Titles = out.Titles[:min(366, len(out.Titles))]
+	return nil
+}
+
+func reportTitleID(channel, key, label string) [3]string {
+	if channel != "" || key != "" {
+		label = ""
+	}
+	return [3]string{channel, key, label}
+}
+
+func (s *Service) titleBuckets(ctx context.Context, db historyReader, where string, args []any) ([]Bucket, error) {
 	// Distinguish channels, known catalogue keys, and old rows with only a
 	// title label. Use the latest nonempty name observed in the window.
-	rows, err := s.db.QueryContext(ctx, `WITH period AS (
+	rows, err := db.QueryContext(ctx, `WITH period AS (
 		SELECT channel_id, CASE WHEN channel_id='' AND rating_key>0 THEN rating_key ELSE 0 END AS title_key,
 			CASE WHEN channel_id='' AND rating_key<=0 THEN title ELSE '' END AS fallback,
 			CASE WHEN channel_id<>'' THEN COALESCE(NULLIF(channel_name,''),title) ELSE title END AS label,

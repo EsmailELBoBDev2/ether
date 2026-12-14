@@ -223,10 +223,20 @@ func (s *Service) rememberVerdicts(ctx context.Context, rows []verdictRow) {
 		q.pending = map[string]verdictRow{}
 	}
 	for _, r := range rows {
-		if len(q.pending)+len(q.inflight) >= maxQueuedVerdicts {
-			break
+		key := r.queueKey()
+		if _, pending := q.pending[key]; !pending && len(q.pending)+len(q.inflight) >= maxQueuedVerdicts {
+			var oldest string
+			for k, other := range q.pending {
+				if oldest == "" || other.at < q.pending[oldest].at {
+					oldest = k
+				}
+			}
+			if oldest != "" {
+				delete(q.pending, oldest)
+			}
+			s.log.Warn("availability verdict queue full", "capacity", maxQueuedVerdicts)
 		}
-		q.pending[r.queueKey()] = r
+		q.pending[key] = r
 	}
 	start := !q.writing
 	q.writing = true
@@ -240,11 +250,10 @@ func (s *Service) rememberVerdicts(ctx context.Context, rows []verdictRow) {
 		s.bg.Add(1)
 	}
 	s.visibilityMu.Unlock()
-	bg := store.DetachQueryStats(context.WithoutCancel(ctx))
 	if closed {
-		s.drainVerdicts(bg)
 		return
 	}
+	bg := s.verdictCtx
 	go func() {
 		defer s.bg.Done()
 		s.drainVerdicts(bg)
@@ -268,18 +277,23 @@ func (s *Service) drainVerdicts(ctx context.Context) {
 			rows = append(rows, r)
 		}
 		s.verdictMu.Unlock()
-		wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		s.writeVerdicts(wctx, rows)
-		cancel()
+		if err := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
+			return s.writeVerdicts(attempt, rows)
+		}); err != nil {
+			s.log.Warn("availability verdict writes unfinished", "rows", len(rows), "err", err)
+			if ctx.Err() != nil {
+				return
+			}
+		}
 	}
 }
 
 // writeVerdicts upserts rows in one transaction using bounded multi-row chunks
 // so seeding or policy changes over thousands of releases execute a handful of
 // statements instead of one INSERT per release.
-func (s *Service) writeVerdicts(ctx context.Context, rows []verdictRow) {
+func (s *Service) writeVerdicts(ctx context.Context, rows []verdictRow) error {
 	if len(rows) == 0 {
-		return
+		return nil
 	}
 	// Deduplicate by PK (policy, rating_key, release_id, digest), keeping the
 	// last entry, so PostgreSQL ON CONFLICT DO UPDATE never sees duplicate
@@ -298,7 +312,7 @@ func (s *Service) writeVerdicts(ctx context.Context, rows []verdictRow) {
 
 	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
 	if err != nil {
-		return
+		return err
 	}
 	defer finish()
 	const batch = 500
@@ -316,10 +330,10 @@ func (s *Service) writeVerdicts(ctx context.Context, rows []verdictRow) {
 		}
 		sb.WriteString(` ON CONFLICT(policy,rating_key,release_id,digest) DO UPDATE SET reason=excluded.reason,evaluated_at=excluded.evaluated_at`)
 		if _, err := tx.ExecContext(ctx, sb.String(), args...); err != nil {
-			return
+			return err
 		}
 	}
-	_ = tx.Commit()
+	return tx.Commit()
 }
 
 func verdictKey(key core.RatingKey, id, digest string) string {

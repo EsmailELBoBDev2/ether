@@ -94,9 +94,13 @@ func (s *Service) Close() error {
 	s.bgCancel()
 	s.bgMu.Unlock()
 	s.clearVersionPrechecks()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	err := s.flushBookkeeping(ctx)
+	cancel()
+	s.bookkeepingCancel()
 	s.bgWG.Wait()
 	s.SetBus(nil)
-	return nil
+	return err
 }
 
 func (s *Service) optimisticCheck(r core.Release, nzb []byte) {
@@ -361,7 +365,7 @@ func (s *Service) applyFallbackValidations(ctx context.Context, tr *Trace, fbs [
 			ct.HealthChecked = fv.val.healthChecked
 			ct.Healthy = fv.val.healthy && fv.val.err == nil
 			if !ct.Healthy {
-				ct.Rejected = true
+				ct.Rejected = rejectsCandidate(fv.val.err)
 				ct.err = fv.val.err
 				if fv.val.err != nil {
 					ct.Reason = candidateErrorReason(fv.val.err)
@@ -491,7 +495,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 				// Mark the failed group leader in trace before promoting the fallback.
 				lct := &tr.Candidates[origLeader.trace]
 				lct.Attempted = true
-				lct.Rejected = true
+				lct.Rejected = rejectsCandidate(lct.err)
 				if lct.Reason == "" {
 					lct.Reason = "health: unhealthy"
 				}
@@ -542,7 +546,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 				}
 				continue
 			}
-			ct.Rejected = true
+			ct.Rejected = rejectsCandidate(v.err)
 			ct.err = v.err
 			if v.err != nil {
 				ct.Reason = candidateErrorReason(v.err)

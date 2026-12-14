@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // A report replaces the earlier estimate. Between reports, requests made by
@@ -45,7 +46,19 @@ func (c *Client) rememberReportedUsage(ctx context.Context, report quotaObservat
 		return
 	}
 
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), learnedLimitsTimeout)
+	if playbackAccounting(ctx) && store.DialectOf(c.db) == store.SQLite {
+		// Any deferred lease settlement goes first on the same queue
+		// so the observation can include that request in completed usage.
+		c.queueUsageJob(func(ctx context.Context) error { return c.persistReportedUsage(ctx, report, id, endpoint, day) })
+		return
+	}
+	if err := c.persistReportedUsage(context.WithoutCancel(ctx), report, id, endpoint, day); err != nil {
+		c.log.Warn("could not remember indexer usage", "outcome", logredact.ErrorKind(err))
+	}
+}
+
+func (c *Client) persistReportedUsage(ctx context.Context, report quotaObservation, id, endpoint, day string) error {
+	wctx, cancel := context.WithTimeout(ctx, learnedLimitsTimeout)
 	defer cancel()
 	for _, metric := range []struct {
 		kind, column string
@@ -68,7 +81,8 @@ func (c *Client) rememberReportedUsage(ctx context.Context, report quotaObservat
 			WHERE excluded.observed_at >= newznab_quota_usage.observed_at`,
 			id, endpoint, metric.kind, day, report.at.UnixNano(), *metric.used, id, day)
 		if err != nil {
-			c.log.Warn("could not remember indexer usage", "outcome", logredact.ErrorKind(err))
+			return err
 		}
 	}
+	return nil
 }

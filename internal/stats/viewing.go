@@ -194,15 +194,16 @@ type viewing struct {
 	live    map[string]viewingPart
 	// ended folds sessions that stopped; endedIDs keeps their ids (bounded)
 	// so a late sample does not reopen the viewing as a new session.
-	ended        viewingPart
-	endedIDs     []string
-	watched      bool // a timeline said playing
-	start        viewingStart
-	problem      bool
-	written      bool
-	refusalOnly  bool
-	latest       playSnapshot
-	pendingStops map[string]uint64
+	ended            viewingPart
+	endedIDs         []string
+	watched          bool // a timeline said playing
+	start            viewingStart
+	problem          bool
+	written          bool
+	refusalOnly      bool
+	latest           playSnapshot
+	pendingStops     map[string]uint64
+	persistedVersion uint64
 }
 
 func (v *viewing) totals() viewingPart {

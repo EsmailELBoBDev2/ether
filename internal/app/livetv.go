@@ -60,7 +60,7 @@ func (a *App) buildLiveTV() error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		if err := a.stats.Record(ctx, p, ended, problem); err != nil {
+		if err := a.stats.QueueRecord(ctx, p, ended, problem); err != nil {
 			a.log.Warn("record live tv stats", "err", err)
 		}
 	}, RemoteUploadCap: a.remoteUploadCap, SourcesChanged: func() {

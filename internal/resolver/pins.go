@@ -177,16 +177,18 @@ func (s *Service) learnPinnedReleaseFile(ctx context.Context, key core.RatingKey
 	}
 	s.con.mu.Unlock()
 	if changed && s.db != nil && ctx.Value(speculativeHealthKey{}) == nil {
-		s.persistBookkeeping(ctx, func(ctx context.Context) {
+		s.persistWrite(ctx, func(ctx context.Context) error {
 			raw, err := json.Marshal(pin.Release)
 			if err != nil {
-				return
+				return err
 			}
 			if _, err := s.db.ExecContext(ctx,
 				`UPDATE resolver_pins SET release_json=? WHERE rating_key=? AND release_id=? AND pinned_at=?`,
-				string(raw), int64(key), pin.Release.ID, pin.PinnedAt.Unix()); err == nil {
-				s.notifyPin(key)
+				string(raw), int64(key), pin.Release.ID, pin.PinnedAt.Unix()); err != nil {
+				return err
 			}
+			s.notifyPin(key)
+			return nil
 		})
 	}
 	return rel
@@ -486,14 +488,14 @@ func (s *Service) notePinStatus(ctx context.Context, key core.RatingKey, release
 	if preferredOnly {
 		query += ` AND fallback=1`
 	}
-	s.persistBookkeeping(ctx, func(ctx context.Context) {
+	s.persistWrite(ctx, func(ctx context.Context) error {
 		_, err := s.db.ExecContext(ctx, query,
 			string(status), reason, now.Unix(), int64(key), releaseID)
 		if err != nil {
-			s.log.Debug("resolver pin status not saved", "title", key, "err", err)
-			return
+			return err
 		}
 		s.notifyPin(key)
+		return nil
 	})
 }
 

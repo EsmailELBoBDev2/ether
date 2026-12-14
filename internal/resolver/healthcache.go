@@ -230,6 +230,7 @@ func (s *Service) runHealthCheck(ctx context.Context, releaseID string, payload 
 // VerifyPlaybackResolution admits payloads acquired outside normal ranked
 // validation, including optimistic starts and direct failover alternates.
 func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolution) error {
+	ctx = context.WithValue(ctx, requestBookkeepingKey{}, true)
 	if res.HealthVerified || s.health == nil {
 		return nil
 	}
@@ -356,12 +357,12 @@ func (s *Service) markVerifiedSnapshot(ctx context.Context, keys []string, snaps
 		if s.db == nil {
 			continue
 		}
-		s.persistBookkeeping(ctx, func(ctx context.Context) {
+		s.persistWrite(ctx, func(ctx context.Context) error {
 			s.mu.RLock()
 			current := s.verificationScopes[scope] == generation && s.verificationRevoking[scope] == 0
 			s.mu.RUnlock()
 			if !current {
-				return
+				return nil
 			}
 			// The peer may have revoked this scope without its hint reaching
 			// us yet. Readers also join on generation, covering a PostgreSQL
@@ -380,6 +381,7 @@ WHERE resolver_verified.generation <= excluded.generation`, key, now.Unix(), gen
 					s.mu.Unlock()
 				}
 			}
+			return err
 		})
 	}
 }

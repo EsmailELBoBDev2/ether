@@ -224,13 +224,94 @@ func (b *Broker) bindDeliveryAuthority(ctx context.Context, s *brokerSession, ps
 	return err
 }
 
+// A local media URL uses the broker grant and rechecks current viewer policy.
+// This record remembers the delivered release across plans and restarts.
+func (b *Broker) queueDeliveryAuthority(s *brokerSession, ps *core.PlaySession) {
+	release := s.playID
+	if ps != nil && ps.Resolution != nil && ps.Resolution.Release.ID != "" {
+		release = ps.Resolution.Release.ID
+	}
+	revision := sourceRevision(ps)
+	if revision == "" {
+		revision = release
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	live := b.sessions[s.public.ID]
+	if b.closed || live == nil || live.playID != s.playID {
+		return
+	}
+	b.deliveryOrder++
+	live.deliveryOrder = b.deliveryOrder
+	live.deliveryRelease = release
+	live.deliveryGeneration++
+	row := deliveryAuthority{
+		ViewerID: s.public.ViewerID, ItemID: int64(s.public.Item), Surface: string(s.public.Protocol),
+		DeviceID: s.public.Device.ID, SessionID: live.deliverySession, Generation: live.deliveryGeneration,
+		ReleaseID: release, Revision: revision,
+	}
+	b.deliveryWrites.Enqueue("bind/"+s.public.ID+"/"+s.playID, func(ctx context.Context) error {
+		b.mu.Lock()
+		next := row
+		next.Token = live.deliveryToken
+		b.mu.Unlock()
+		if next.Token == 0 {
+			token, err := reserveDeliveryToken(ctx, b.deps.DB)
+			if err != nil {
+				return err
+			}
+			b.mu.Lock()
+			live.deliveryToken = token
+			b.mu.Unlock()
+			next.Token = token
+		}
+		_, err := publishDeliveryAuthority(ctx, b.deps.DB, next, b.deps.Now())
+		return err
+	})
+}
+
+func (b *Broker) localDeliveryRelease(viewer int64, surface, device string, item core.RatingKey, sessionID string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var release string
+	var order uint64
+	for _, s := range b.sessions {
+		if s.deliveryOrder <= order || s.deliverySession != sessionID || s.public.ViewerID != viewer ||
+			string(s.public.Protocol) != surface || s.public.Device.ID != device || s.public.Item != item {
+			continue
+		}
+		order, release = s.deliveryOrder, s.deliveryRelease
+	}
+	return release
+}
+
 func (b *Broker) rememberedDeliveryRelease(ctx context.Context, viewer int64, surface, device string, item core.RatingKey, sessionID string) (string, error) {
 	if b == nil || b.deps.DB == nil || sessionID == "" {
 		return "", nil
 	}
+	if b.deliveryWrites != nil {
+		if release := b.localDeliveryRelease(viewer, surface, device, item, sessionID); release != "" {
+			return release, nil
+		}
+	}
 	row, ok, err := lookupDeliveryAuthority(ctx, b.deps.DB, viewer, int64(item), surface, device)
 	if err != nil || !ok || row.SessionID != sessionID || row.ReleaseID == "" {
 		return "", err
+	}
+	if b.deliveryWrites != nil {
+		var active bool
+		err = b.deps.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM capability_headers WHERE namespace=? AND digest=? AND viewer_id=? AND surface=? AND device_id=? AND expires>?)`, deliveryNamespace, row.Digest, row.ViewerID, row.Surface, row.DeviceID, b.deps.Now().UnixMilli()).Scan(&active)
+		if err != nil || !active {
+			return "", err
+		}
+		b.deliveryWrites.Enqueue("renew/"+row.Digest, func(ctx context.Context) error {
+			err := renewDeliveryAuthority(ctx, b.deps.DB, row, b.deps.Now())
+			if errors.Is(err, core.ErrNotAvailable) {
+				return nil // A newer delivery replaced this grant while it was queued.
+			}
+			return err
+		})
+		return row.ReleaseID, nil
 	}
 	if err = renewDeliveryAuthority(ctx, b.deps.DB, row, b.deps.Now()); err != nil {
 		// The header is the grant. Once it has expired or been removed, this

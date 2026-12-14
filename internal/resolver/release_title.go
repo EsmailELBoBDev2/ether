@@ -342,14 +342,14 @@ func (s *Service) persistReleaseTitle(ctx context.Context, key releaseTitleKey, 
 	if s.db == nil || ids == (core.IDs{}) {
 		return
 	}
-	s.persistBookkeeping(ctx, func(ctx context.Context) {
-		s.saveReleaseTitleDB(ctx, key, ids, now, expires)
+	s.persistWrite(ctx, func(ctx context.Context) error {
+		return s.saveReleaseTitleDB(ctx, key, ids, now, expires)
 	})
 }
 
-func (s *Service) saveReleaseTitleDB(ctx context.Context, key releaseTitleKey, ids core.IDs, now, expires time.Time) {
+func (s *Service) saveReleaseTitleDB(ctx context.Context, key releaseTitleKey, ids core.IDs, now, expires time.Time) error {
 	if s.db == nil || ids == (core.IDs{}) || key.title == "" || releaseparse.TitleTooGeneric(key.title) || releaseparse.IsObfuscated(key.title) {
-		return
+		return nil
 	}
 	wctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -364,11 +364,11 @@ func (s *Service) saveReleaseTitleDB(ctx context.Context, key releaseTitleKey, i
 		   expires_at=excluded.expires_at`,
 		string(key.kind), key.language, key.title, ids.TMDB, ids.IMDB, ids.TVDB, now.Unix(), expires.Unix())
 	if err != nil {
-		s.log.Debug("resolver release title alias not saved", "title", key.title, "err", err)
-		return
+		return err
 	}
 	s.trimReleaseTitlesDB(wctx, now, s.releaseTitleCap())
 	s.notify("reltitle")
+	return nil
 }
 
 func (s *Service) trimReleaseTitlesDB(ctx context.Context, now time.Time, limit int) {

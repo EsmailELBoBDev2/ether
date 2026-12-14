@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -90,9 +91,34 @@ func (b *Broker) UpdateCapabilities(ctx context.Context, a frontend.SessionAcces
 		return core.ErrNotAvailable
 	}
 	if b.deps.DB != nil {
-		_, err = b.deps.DB.ExecContext(ctx, `INSERT INTO sessions_devices(viewer_id,protocol,device_id,capabilities,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(viewer_id,protocol,device_id) DO UPDATE SET capabilities=excluded.capabilities,updated_at=excluded.updated_at`, key.viewer, key.protocol, key.device, string(data), b.deps.Now().UnixMilli())
-		if err != nil {
+		at := b.deps.Now().UnixMilli()
+		write := func(ctx context.Context) error {
+			_, err := b.deps.DB.ExecContext(ctx, `INSERT INTO sessions_devices(viewer_id,protocol,device_id,capabilities,updated_at) VALUES(?,?,?,?,?)
+				ON CONFLICT(viewer_id,protocol,device_id) DO UPDATE SET capabilities=excluded.capabilities,updated_at=excluded.updated_at
+				WHERE sessions_devices.updated_at<=excluded.updated_at`, key.viewer, key.protocol, key.device, string(data), at)
 			return err
+		}
+		if b.deliveryWrites == nil {
+			if err := write(ctx); err != nil {
+				return err
+			}
+		} else {
+			b.mu.Lock()
+			queued := b.deliveryWrites.Enqueue("device-caps/"+strconv.FormatInt(key.viewer, 10)+"/"+string(key.protocol)+"/"+key.device, write)
+			if queued {
+				const maxDeviceCapabilityCache = 256
+				if len(b.devices) >= maxDeviceCapabilityCache {
+					for oldest := range b.devices {
+						delete(b.devices, oldest)
+						break
+					}
+				}
+				b.devices[key] = copyCapabilities(c)
+			}
+			b.mu.Unlock()
+			if !queued {
+				return core.ErrNotAvailable
+			}
 		}
 	} else {
 		b.mu.Lock()
@@ -122,11 +148,13 @@ func (b *Broker) UpdateCapabilities(ctx context.Context, a frontend.SessionAcces
 }
 
 func (b *Broker) loadCapabilities(ctx context.Context, key deviceKey) (frontend.SessionCapabilities, bool, error) {
-	if b.deps.DB == nil {
+	if b.deps.DB == nil || b.deliveryWrites != nil {
 		b.mu.Lock()
 		v, ok := b.devices[key]
 		b.mu.Unlock()
-		return copyCapabilities(v), ok, nil
+		if ok || b.deps.DB == nil {
+			return copyCapabilities(v), ok, nil
+		}
 	}
 	var data string
 	err := b.deps.DB.QueryRowContext(ctx, `SELECT capabilities FROM sessions_devices WHERE viewer_id=? AND protocol=? AND device_id=?`, key.viewer, key.protocol, key.device).Scan(&data)

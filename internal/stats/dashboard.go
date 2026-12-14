@@ -153,8 +153,8 @@ var deviceHashSeed = maphash.MakeSeed()
 
 // SeeDevice records or updates a client. An empty client identifier is device 1.
 func (d *Dashboard) SeeDevice(clientID, name, platform string) Device {
-	// Serialize metadata updates for this client without holding devMu
-	// while a durable ID is allocated or the registry queue is busy.
+	// Shared databases allocate IDs durably. The client stripe keeps
+	// two observations of the same client ordered without holding devMu.
 	slot := maphash.String(deviceHashSeed, clientID) % uint64(len(d.deviceWrites))
 	write := &d.deviceWrites[slot]
 	write.Lock()
@@ -169,7 +169,7 @@ func (d *Dashboard) SeeDevice(clientID, name, platform string) Device {
 // ObserveDevice records activity without waiting for a durable device ID.
 // Playback and history callers that need that ID still use SeeDevice.
 func (d *Dashboard) ObserveDevice(clientID, name, platform string) {
-	if d.registry == nil {
+	if d.registry == nil || d.registry.localWrites != nil {
 		d.SeeDevice(clientID, name, platform)
 		return
 	}
@@ -213,7 +213,7 @@ func (d *Dashboard) seeDevice(clientID, name, platform string) (Device, bool) {
 		d.devMu.Unlock()
 		return anon, false
 	}
-	if d.registry != nil {
+	if d.registry != nil && d.registry.localWrites == nil {
 		d.devMu.Unlock()
 		dev, err := d.registry.allocate(Device{ClientIdentifier: clientID, Name: name, Platform: platform, CreatedAt: d.now().Unix()})
 		if err != nil {
@@ -233,6 +233,9 @@ func (d *Dashboard) seeDevice(clientID, name, platform string) (Device, bool) {
 	d.nextDev++
 	d.byClient[clientID] = dev
 	d.byID[dev.ID] = dev
+	if d.registry != nil {
+		d.registry.update(*dev)
+	}
 	return *dev, true
 }
 

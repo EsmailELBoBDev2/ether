@@ -240,14 +240,18 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		// The file URL is an in-memory grant. ServeMedia rechecks the viewer
 		// and the current policy on every byte. The durable delivery row is
 		// published beside that, not in front of the first byte.
-		sealed := *s
-		go func() {
-			c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			defer cancel()
-			if err := b.bindDeliveryAuthority(c, &sealed, ps); err != nil && b.deps.OnEventError != nil {
-				b.deps.OnEventError(fmt.Errorf("delivery authority (viewer %d, surface %s): %w", sealed.public.ViewerID, sealed.public.Protocol, err))
-			}
-		}()
+		if b.deliveryWrites != nil {
+			b.queueDeliveryAuthority(s, ps)
+		} else {
+			sealed := *s
+			go func() {
+				c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				defer cancel()
+				if err := b.bindDeliveryAuthority(c, &sealed, ps); err != nil && b.deps.OnEventError != nil {
+					b.deps.OnEventError(fmt.Errorf("delivery authority (viewer %d, surface %s): %w", sealed.public.ViewerID, sealed.public.Protocol, err))
+				}
+			}()
+		}
 		return path + "file", nil
 	}
 	if b.deps.Transcoder == nil {
@@ -782,7 +786,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	if !req.PrepareOnly || s.format != frontend.StreamDirect {
 		b.recordPlaybackDecision(s.playID, dec)
 	}
-	if err := b.bindDeliveryAuthority(ctx, s, ps); err != nil {
+	if b.deliveryWrites != nil {
+		b.queueDeliveryAuthority(s, ps)
+	} else if err := b.bindDeliveryAuthority(ctx, s, ps); err != nil {
 		b.transcodeStop(id)
 		return "", err
 	}

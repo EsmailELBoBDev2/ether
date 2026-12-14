@@ -275,17 +275,32 @@ func (m *Manager) noteSelectionProbe(key core.RatingKey, res *core.Resolution, i
 // persistReleaseProbe writes sanitized probe facts durably to release_probes
 // and, when vaulted, to vault.TrackStore.
 func (m *Manager) persistReleaseProbe(ctx context.Context, rel core.Release, rawPayload []byte, info core.MediaInfo) {
+	m.saveReleaseProbe(ctx, rel, rawPayload, info, false)
+}
+
+func (m *Manager) saveReleaseProbe(ctx context.Context, rel core.Release, rawPayload []byte, info core.MediaInfo, deferred bool) {
 	facts, ok := persistedProbeFacts(info)
 	keys := releaseProbeContentKeys(rel, rawPayload, m.deps.ContentIDOf)
 	if !ok || len(keys) == 0 {
 		return
 	}
-	facts = m.writeReleaseProbeFacts(ctx, keys, verifiedReleaseProbeKeys(rel, keys, len(rawPayload) > 0), facts, rel.ScopedContentID(rel.ID))
-	if ts, ok := m.deps.Vault.(vault.TrackStore); ok {
-		if vk, season, episode := vaultTrackTarget(rel, rawPayload, m.deps.ContentIDOf); vk != "" {
-			_ = ts.SetTracks(context.WithoutCancel(ctx), vk, season, episode, facts)
+	verified := verifiedReleaseProbeKeys(rel, keys, len(rawPayload) > 0)
+	alias := rel.ScopedContentID(rel.ID)
+	ts, _ := m.deps.Vault.(vault.TrackStore)
+	vk, season, episode := vaultTrackTarget(rel, rawPayload, m.deps.ContentIDOf)
+	write := func(wctx context.Context) error {
+		merged, err := m.writeReleaseProbeFacts(wctx, keys, verified, core.CloneMediaInfo(facts), alias)
+		if err != nil || ts == nil || vk == "" {
+			return err
 		}
+		return ts.SetTracks(wctx, vk, season, episode, merged)
 	}
+	if deferred && m.playbackWrites != nil {
+		m.mergeAndCacheReleaseProbe(keys, verified, core.CloneMediaInfo(facts), alias)
+		m.playbackWrites.Enqueue("probe/"+keys[0]+"/"+alias, write)
+		return
+	}
+	_ = write(context.WithoutCancel(ctx))
 }
 
 // RecordReleaseProbe caches probed container facts in memory and durably by
@@ -368,13 +383,12 @@ func (m *Manager) mergeAndCacheReleaseProbe(keys, verified []string, facts core.
 	return facts
 }
 
-func (m *Manager) writeReleaseProbeFacts(ctx context.Context, keys, verified []string, facts core.MediaInfo, aliasID string) core.MediaInfo {
+func (m *Manager) writeReleaseProbeFacts(ctx context.Context, keys, verified []string, facts core.MediaInfo, aliasID string) (core.MediaInfo, error) {
 	if m.deps.DB == nil {
-		return m.mergeAndCacheReleaseProbe(keys, verified, facts, aliasID)
+		return m.mergeAndCacheReleaseProbe(keys, verified, facts, aliasID), nil
 	}
 	releaseProbePublication.Lock()
 	defer releaseProbePublication.Unlock()
-	ctx = context.WithoutCancel(ctx)
 
 	// A partial preload can be missing durable enrichment. A complete
 	// preload already includes successful writes from peers on this store.
@@ -384,7 +398,7 @@ func (m *Manager) writeReleaseProbeFacts(ctx context.Context, keys, verified []s
 	if !complete && len(verified) > 0 {
 		previous, err := m.loadReleaseProbeKeys(ctx, verified)
 		if err != nil {
-			return m.mergeAndCacheReleaseProbe(keys, verified, facts, aliasID)
+			return m.mergeAndCacheReleaseProbe(keys, verified, facts, aliasID), err
 		}
 		for _, key := range verified {
 			if prev := previous[key]; len(prev.Streams) > 0 {
@@ -395,13 +409,13 @@ func (m *Manager) writeReleaseProbeFacts(ctx context.Context, keys, verified []s
 	facts = m.mergeAndCacheReleaseProbe(keys, verified, facts, aliasID)
 	b, err := json.Marshal(probeFactsRecord{FactsVersion: core.ProbeFactsVersion, Info: facts})
 	if err != nil || len(b) > maxPersistedProbeBytes {
-		return facts
+		return facts, nil
 	}
 	now := m.now().UnixMilli()
 	for _, key := range keys {
 		if _, err := m.deps.DB.ExecContext(ctx, `INSERT INTO release_probes(content_key, info_json, updated_at) VALUES(?, ?, ?)
 ON CONFLICT(content_key) DO UPDATE SET info_json=excluded.info_json, updated_at=excluded.updated_at`, key, string(b), now); err != nil {
-			continue
+			return facts, err
 		}
 		releaseProbePublication.generation.Add(1)
 		for ref := range releaseProbePublication.managers {
@@ -418,7 +432,7 @@ ON CONFLICT(content_key) DO UPDATE SET info_json=excluded.info_json, updated_at=
 			}
 		}
 	}
-	return facts
+	return facts, nil
 }
 
 func decodeReleaseProbeFacts(raw string) (core.MediaInfo, bool) {

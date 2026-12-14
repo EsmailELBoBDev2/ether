@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"container/list"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -53,6 +54,8 @@ type OutboxOptions[K comparable, V any] struct {
 	// cluster heartbeat; nil gives this outbox a private tracker.
 	Availability *Availability
 	Logger       *slog.Logger
+	// Retry recognises additional transient failures specific to Apply.
+	Retry func(error) bool
 }
 
 // Outbox makes deferrable writes survive a database outage. A write goes
@@ -83,6 +86,7 @@ type Outbox[K comparable, V any] struct {
 
 	kick      chan struct{}
 	stop      chan struct{}
+	abort     chan struct{}
 	done      chan struct{}
 	closeDone chan struct{}
 	closeErr  error
@@ -137,10 +141,26 @@ func NewOutbox[K comparable, V any](o OutboxOptions[K, V]) *Outbox[K, V] {
 	ob := &Outbox[K, V]{
 		o: o, avail: o.Availability, log: o.Logger.With("outbox", o.Name),
 		order: list.New(), entries: map[K]*list.Element{}, direct: map[K]*outboxDirect{},
-		kick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}), closeDone: make(chan struct{}),
+		kick: make(chan struct{}, 1), stop: make(chan struct{}), abort: make(chan struct{}), done: make(chan struct{}), closeDone: make(chan struct{}),
 	}
 	go ob.loop()
 	return ob
+}
+
+// Enqueue schedules a write without trying the database on the caller's
+// goroutine. It uses the same bounded queue and ordering as Write.
+func (ob *Outbox[K, V]) Enqueue(key K, v V) bool {
+	ob.mu.Lock()
+	if ob.closed {
+		ob.mu.Unlock()
+		return false
+	}
+	ob.seq++
+	discarded := ob.enqueueLocked(key, v, ob.seq)
+	ob.mu.Unlock()
+	ob.discard(discarded)
+	ob.wake()
+	return true
 }
 
 // Write applies v for key now, or queues it when the database is
@@ -172,8 +192,9 @@ func (ob *Outbox[K, V]) Write(ctx context.Context, key K, v V) (queued bool, err
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ob.o.Timeout)
 	err = ob.o.Apply(actx, key, v)
 	cancel()
-	unavailable := err != nil && IsUnavailable(err) && !closed
-	if unavailable {
+	contention := IsDatabaseWriteContention(err)
+	unavailable := (IsUnavailable(err) || contention) && !closed
+	if unavailable && !contention {
 		ob.avail.Fail(err)
 	} else if err == nil {
 		ob.avail.OK()
@@ -367,7 +388,7 @@ func (ob *Outbox[K, V]) loop() {
 			}
 			return
 		case <-ob.kick:
-			if ob.avail.Down() {
+			if ob.avail.Down() || backoff > ob.o.MinBackoff {
 				continue // keep waiting out the backoff
 			}
 		case <-tc:
@@ -381,12 +402,12 @@ func (ob *Outbox[K, V]) loop() {
 		ctx, cancel := context.WithCancel(context.Background())
 		go func() {
 			select {
-			case <-ob.stop:
+			case <-ob.abort:
 				cancel()
 			case <-ctx.Done():
 			}
 		}()
-		result := ob.flush(ctx)
+		result := ob.flush(ctx, false)
 		cancel()
 		if result.outage {
 			backoff = min(backoff*2, ob.o.MaxBackoff)
@@ -402,7 +423,7 @@ type outboxFlush struct {
 }
 
 // flush replays ready writes oldest first until no more can be attempted.
-func (ob *Outbox[K, V]) flush(ctx context.Context) (result outboxFlush) {
+func (ob *Outbox[K, V]) flush(ctx context.Context, closing bool) (result outboxFlush) {
 	start := time.Now()
 	defer func() {
 		result.outstanding = ob.Depth()
@@ -412,6 +433,10 @@ func (ob *Outbox[K, V]) flush(ctx context.Context) (result outboxFlush) {
 	}()
 	for ctx.Err() == nil {
 		ob.mu.Lock()
+		if ob.closed && !closing {
+			ob.mu.Unlock()
+			return result
+		}
 		front := ob.order.Front()
 		for front != nil && !ob.closed {
 			e := front.Value.(*outboxEntry[K, V])
@@ -434,6 +459,7 @@ func (ob *Outbox[K, V]) flush(ctx context.Context) (result outboxFlush) {
 
 		actx, cancel := context.WithTimeout(ctx, ob.o.Timeout)
 		err := ob.o.Apply(actx, key, val)
+		timedOut := errors.Is(actx.Err(), context.DeadlineExceeded)
 		cancel()
 		ob.mu.Lock()
 		e.applying = false
@@ -446,8 +472,8 @@ func (ob *Outbox[K, V]) flush(ctx context.Context) (result outboxFlush) {
 			// final attempt rather than dropping it as rejected.
 			return result
 		}
-		if err != nil && (IsUnavailable(err) || errors.Is(err, context.DeadlineExceeded)) {
-			if ctx.Err() == nil {
+		if err != nil && (IsRetryableWrite(err) || timedOut && errors.Is(err, sql.ErrTxDone) || ob.o.Retry != nil && ob.o.Retry(err)) {
+			if ctx.Err() == nil && !IsDatabaseWriteContention(err) {
 				ob.avail.Fail(err)
 			}
 			ob.mu.Lock()
@@ -486,6 +512,42 @@ func (ob *Outbox[K, V]) flush(ctx context.Context) (result outboxFlush) {
 		}
 	}
 	return result
+}
+
+// Pending returns a value that has yet to finish replay, including an
+// active attempt. Use this only for queues that enqueue without direct writes.
+func (ob *Outbox[K, V]) Pending(key K) (V, bool) {
+	ob.mu.Lock()
+	defer ob.mu.Unlock()
+	if el := ob.entries[key]; el != nil {
+		return el.Value.(*outboxEntry[K, V]).val, true
+	}
+	var zero V
+	return zero, false
+}
+
+// PendingValues returns a snapshot in replay order, including the active write.
+func (ob *Outbox[K, V]) PendingValues() []V {
+	ob.mu.Lock()
+	defer ob.mu.Unlock()
+	values := make([]V, 0, len(ob.entries))
+	for entry := ob.order.Front(); entry != nil; entry = entry.Next() {
+		values = append(values, entry.Value.(*outboxEntry[K, V]).val)
+	}
+	return values
+}
+
+// CountPending counts all entries and those matching a cheap predicate.
+// It is intended for queues populated exclusively with Enqueue.
+func (ob *Outbox[K, V]) CountPending(matches func(V) bool) (total, matching int) {
+	ob.mu.Lock()
+	defer ob.mu.Unlock()
+	for _, el := range ob.entries {
+		if matches(el.Value.(*outboxEntry[K, V]).val) {
+			matching++
+		}
+	}
+	return len(ob.entries), matching
 }
 
 // Depth is the number of queued keys.
@@ -535,14 +597,29 @@ func (ob *Outbox[K, V]) Close(ctx context.Context) error {
 	before := ob.rejected
 	ob.mu.Unlock()
 	close(ob.stop)
-	<-ob.done
+	select {
+	case <-ob.done:
+	case <-ctx.Done():
+		close(ob.abort)
+		<-ob.done
+	}
 
 	ob.mu.Lock()
 	// Include any rejection by the replay loop as shutdown began.
 	rejected := ob.rejected - before
 	ob.mu.Unlock()
-	result := ob.flush(ctx)
+	result := ob.flush(ctx, true)
 	rejected += int64(result.rejected)
+	for backoff := ob.o.MinBackoff; result.outage && ctx.Err() == nil; backoff = min(2*backoff, ob.o.MaxBackoff) {
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+			result = ob.flush(ctx, true)
+			rejected += int64(result.rejected)
+		}
+	}
 	if rejected > 0 || result.outstanding > 0 {
 		ob.closeErr = fmt.Errorf("store: %s: %d held writes rejected, %d still outstanding at shutdown: %w",
 			ob.o.Name, rejected, result.outstanding, errOutboxLost)

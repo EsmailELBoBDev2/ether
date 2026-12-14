@@ -340,10 +340,10 @@ func (g *Grants) Resolve(ctx context.Context, surface, credential string) (*core
 	if surface == SurfaceOwnerAPI {
 		return nil, core.ErrUnauthorized
 	}
-	return g.resolve(ctx, surface, credential, surface == "stremio" || surface == "xtream" || surface == "viewer-portal")
+	return g.resolve(ctx, surface, credential)
 }
 
-func (g *Grants) resolve(ctx context.Context, surface, credential string, asyncActivity bool) (*core.Viewer, error) {
+func (g *Grants) resolve(ctx context.Context, surface, credential string) (*core.Viewer, error) {
 	hash, ok := grantHash(credential)
 	if !ok || surface == "" || surface == SurfaceOwnerAPI {
 		return nil, core.ErrUnauthorized
@@ -397,11 +397,7 @@ func (g *Grants) resolve(ctx context.Context, surface, credential string, asyncA
 		)
 	}
 	if !frontend.QuietIdentity(ctx) {
-		if asyncActivity {
-			g.times.observeAsync(viewer.ID)
-		} else {
-			_ = g.times.Observe(ctx, viewer.ID)
-		}
+		_ = g.times.Observe(ctx, viewer.ID)
 	}
 	return viewer, nil
 }

@@ -339,7 +339,8 @@ func (v PlexTVValidator) HasServer(ctx context.Context, token string, accountID,
 
 // Options configures the Service.
 type Options struct {
-	Sealer config.FieldSealer
+	AsyncProfileRefresh bool
+	Sealer              config.FieldSealer
 	// Validator checks unknown tokens; nil means only server and synced
 	// tokens are accepted.
 	Validator Validator
@@ -371,9 +372,10 @@ type cacheEntry struct {
 
 // Service implements core.Auth and plextv.UserSync.
 type Service struct {
-	db  *sql.DB
-	o   Options
-	log *slog.Logger
+	profileWrites *store.Outbox[int64, func(context.Context) error]
+	db            *sql.DB
+	o             Options
+	log           *slog.Logger
 
 	mu           sync.RWMutex
 	users        map[int64]*row  // by local id
@@ -542,6 +544,13 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 	if err := s.reload(ctx); err != nil {
 		return nil, err
 	}
+	if o.AsyncProfileRefresh {
+		s.profileWrites = store.NewOutbox(store.OutboxOptions[int64, func(context.Context) error]{
+			Name: "Plex viewer profiles", Logger: s.log, Cap: o.MaxCacheEntries, Timeout: time.Second,
+			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
+			Apply: func(ctx context.Context, _ int64, write func(context.Context) error) error { return write(ctx) },
+		})
+	}
 	return s, nil
 }
 
@@ -599,8 +608,20 @@ func (s *Service) SetBus(bus clusterbus.Bus) {
 	oldViewer.Close()
 }
 
-// Close disconnects the cluster bus.
-func (s *Service) Close() { s.SetBus(nil) }
+// Close drains viewer activity and profile refreshes, then disconnects the bus.
+func (s *Service) Close() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if s.profileWrites != nil {
+		if err := s.profileWrites.Close(ctx); err != nil {
+			s.log.Warn("Plex profile writes still pending", "err", err)
+		}
+	}
+	if err := store.RetryWrite(ctx, time.Second, s.FlushSeen); err != nil {
+		s.log.Warn("Plex activity writes still pending", "err", err)
+	}
+	s.SetBus(nil)
+}
 
 // notify tells other nodes this one changed users or tokens. hint is
 // "" (users/tokens changed), "caches" (drop every cached validation) or
@@ -1140,11 +1161,21 @@ func (s *Service) validateOnce(ctx context.Context, token, h string) (validation
 		}
 		// A sync may have revoked this account during HasServer. The upsert
 		// preserves active=0 on existing rows; activeUser below then refuses it.
-		id, err := s.upsertValidated(ctx, acct, owner)
-		if err != nil {
-			return validation{}, err
+		if currentID > 0 && s.profileWrites != nil {
+			localID = currentID
+			at := s.o.Now().Unix()
+			profile := *acct
+			s.profileWrites.Enqueue(localID, func(ctx context.Context) error {
+				_, err := s.upsertValidatedAt(ctx, &profile, owner, at, currentID)
+				return err
+			})
+		} else {
+			id, err := s.upsertValidated(ctx, acct, owner)
+			if err != nil {
+				return validation{}, err
+			}
+			localID = id
 		}
-		localID = id
 	}
 	if owner != 0 && acct.ID == owner {
 		s.mu.RLock()
@@ -1157,10 +1188,18 @@ func (s *Service) validateOnce(ctx context.Context, token, h string) (validation
 		thumbDiffers := cur != nil && cur.Active && cur.Thumb != acct.Thumb
 		s.mu.RUnlock()
 		if thumbDiffers {
-			if _, err := s.db.ExecContext(ctx, `UPDATE auth_users SET thumb=?, updated_at=? WHERE id=? AND plex_id=?`, acct.Thumb, s.o.Now().Unix(), localID, acct.ID); err != nil {
-				return validation{}, err
+			viewer, plexID, thumb, at := localID, acct.ID, acct.Thumb, s.o.Now().Unix()
+			write := func(ctx context.Context) error {
+				if _, err := s.db.ExecContext(ctx, `UPDATE auth_users SET thumb=?, updated_at=? WHERE id=? AND plex_id=? AND active=1 AND updated_at<=?`, thumb, at, viewer, plexID, at); err != nil {
+					return err
+				}
+				return s.reload(ctx)
 			}
-			if err := s.reload(ctx); err != nil {
+			if s.profileWrites != nil {
+				if _, pending := s.profileWrites.Pending(viewer); !pending {
+					s.profileWrites.Enqueue(viewer, write)
+				}
+			} else if err := write(ctx); err != nil {
 				return validation{}, err
 			}
 		}
@@ -1310,7 +1349,10 @@ func (s *Service) FlushSeen(ctx context.Context) error {
 }
 
 func (s *Service) upsertValidated(ctx context.Context, a *plextv.Account, owner int64) (int64, error) {
-	now := s.o.Now().Unix()
+	return s.upsertValidatedAt(ctx, a, owner, s.o.Now().Unix(), 0)
+}
+
+func (s *Service) upsertValidatedAt(ctx context.Context, a *plextv.Account, owner, now, existingID int64) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -1326,9 +1368,10 @@ func (s *Service) upsertValidated(ctx context.Context, a *plextv.Account, owner 
 INSERT INTO auth_users (plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, origin, created_at, updated_at)
 SELECT CAST(? AS BIGINT), ?, ?, ?, CAST(? AS INTEGER), ?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), 1, ?, CAST(? AS BIGINT), CAST(? AS BIGINT)
 WHERE EXISTS (SELECT 1 FROM auth_users WHERE is_owner=1 AND plex_id=?)
+AND (CAST(? AS BIGINT)=0 OR EXISTS (SELECT 1 FROM auth_users WHERE id=? AND plex_id=? AND active=1 AND updated_at<=?))
 ON CONFLICT(plex_id) DO UPDATE SET `+mergePlexProfileSQL+`updated_at=excluded.updated_at
 RETURNING title`,
-		a.ID, p.uuid, p.username, p.title, p.titleDerived, p.email, p.thumb, store.BoolInt(a.Home), store.BoolInt(a.Restricted), originValidated, now, now, owner).Scan(&display)
+		a.ID, p.uuid, p.username, p.title, p.titleDerived, p.email, p.thumb, store.BoolInt(a.Home), store.BoolInt(a.Restricted), originValidated, now, now, owner, existingID, existingID, a.ID, now).Scan(&display)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, core.ErrUnauthorized
 	}

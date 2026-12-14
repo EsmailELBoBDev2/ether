@@ -128,9 +128,10 @@ func (c *Client) rateLimitUntil(ctx context.Context) (time.Time, error) {
 			stored := time.Unix(0, at)
 			if limit := now.Add(maxRateLimitPause); stored.After(limit) {
 				stored = limit
-				if _, err := c.db.ExecContext(ctx, `UPDATE newznab_account_cooldowns SET retry_at_ns=? WHERE indexer_id=? AND endpoint=? AND retry_at_ns=?`, stored.UnixNano(), account.id, account.endpoint, at); err != nil {
-					c.log.Warn("could not bound stored indexer pause", "outcome", logredact.ErrorKind(err))
-				}
+				c.queueUsageJob(func(ctx context.Context) error {
+					_, err := c.db.ExecContext(ctx, `UPDATE newznab_account_cooldowns SET retry_at_ns=? WHERE indexer_id=? AND endpoint=? AND retry_at_ns=?`, limit.UnixNano(), account.id, account.endpoint, at)
+					return err
+				})
 			}
 			c.rate.until = later(c.rate.until, stored)
 		}

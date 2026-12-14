@@ -564,7 +564,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		}
 		m.recordConsensusRuntime(m.ctx, s.title, med)
 		for _, r := range disagree {
-			if err := m.RejectRelease(m.ctx, s.title.Key, r); err != nil {
+			if err := m.rejectRuntimeRelease(m.ctx, s, r); err != nil {
 				m.log.Debug("persist runtime rejection failed", "key", s.title.Key, "release", r.ID, "err", err)
 			}
 			m.rememberOpenFailure(s, r, core.ErrReleaseRejected)
@@ -708,6 +708,12 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 					audioSearch.Start()
 				}
 			}
+			if out.databaseErr != nil {
+				if fallbackGen != nil {
+					return adoptFallback(false)
+				}
+				return nil, preparingOpen(out.databaseErr)
+			}
 			if ctx.Err() != nil {
 				break
 			}
@@ -760,6 +766,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 					continue
 				}
 			}
+			if transientDatabaseOpen(err) {
+				return nil, preparingOpen(err)
+			}
 			if capFallbackAttempted && err != nil {
 				break
 			}
@@ -774,7 +783,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			}
 			if err != nil {
 				if errors.Is(err, core.ErrPreparing) {
-					return nil, err
+					return nil, preparingOpen(err)
 				}
 				if errors.Is(err, core.ErrMoreCandidates) && ctx.Err() == nil && morePasses < maxMoreCandidatePasses {
 					morePasses++
@@ -950,7 +959,13 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		if res.PreferenceUsed != "" {
 			rt.tryingPreferred(res.PreferenceUsed)
 		}
-		g, err := m.openGeneration(openCtx, s, res, fallback, cached)
+		g, err := m.openGenerationRetryDatabase(openCtx, s, res, fallback, cached)
+		if transientDatabaseOpen(err) {
+			if fallbackGen != nil {
+				return adoptFallback(false)
+			}
+			return nil, preparingOpen(err)
+		}
 		if err == nil {
 			res = g.res
 		}
@@ -1042,7 +1057,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				}
 			}
 			if required != "" || !audioOK || len(audioRejected) != 0 {
-				m.persistReleaseProbe(ctx, res.Release, res.NZB, info)
+				m.saveReleaseProbe(ctx, res.Release, res.NZB, info, true)
 				if m.deps.OnVersionProbed != nil {
 					m.deps.OnVersionProbed(s.ident.key, res.Release)
 				}
@@ -1303,6 +1318,10 @@ func settledCooldownCandidate(err error) bool {
 func releasesFailed(n int, lastErr error, allUncached bool) error {
 	var reqLang *core.RequiredAudioLanguageError
 	switch {
+	case errors.Is(lastErr, core.ErrPreparing):
+		return lastErr
+	case store.IsDatabaseWriteContention(lastErr):
+		return fmt.Errorf("%w: %w", core.ErrPreparing, lastErr)
 	case !core.SourceRetryAt(lastErr).IsZero():
 		return fmt.Errorf("%d releases failed: %w", n, lastErr)
 	case errors.Is(lastErr, core.ErrVideoTranscodingDisabled):
@@ -1431,6 +1450,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		}
 	}
 	var fetchCooldown core.EarliestSourceCooldown
+	var deferredFetch error
 	fetchesSettled := true
 	if fetch != nil {
 		cfg := m.config().Resolver
@@ -1471,6 +1491,13 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 			if err != nil {
 				if alt.OpensOnDemand() && (errors.Is(err, core.ErrPreparing) || errors.Is(err, context.Canceled)) {
 					return nil, err
+				}
+				if store.IsDatabaseWriteContention(err) || errors.Is(err, core.ErrPreparing) && errors.Is(err, context.DeadlineExceeded) {
+					deferredFetch = fmt.Errorf("%w: %w", core.ErrPreparing, err)
+					fetchErr = deferredFetch
+					fetchesSettled = false
+					noteTransientSearch(ctx)
+					continue
 				}
 				if ctx.Err() != nil {
 					if errors.Is(ctx.Err(), context.DeadlineExceeded) && m.ctx.Err() == nil {
@@ -1530,6 +1557,9 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		if fetchErr != nil && (!budget.available() || (budget == nil && !m.attemptAllowed(fetched))) {
 			return nil, fetchErr
 		}
+	}
+	if deferredFetch != nil {
+		return nil, deferredFetch
 	}
 	if knownOnly || (!strictPin && pref == "" && core.PlaybackAudioSearch(ctx).Exhausted()) {
 		return nil, core.ErrNotAvailable
@@ -1644,6 +1674,56 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	return res, nil
 }
 
+func transientDatabaseOpen(err error) bool {
+	if store.IsDatabaseWriteContention(err) || errors.Is(err, errPayloadFileBusy) {
+		return true
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() error }:
+		return transientDatabaseOpen(wrapped.Unwrap())
+	case interface{ Unwrap() []error }:
+		// These markers add context to the same failure. A separate cause
+		// (for example an unreadable file) must still be handled normally.
+		found := false
+		for _, cause := range wrapped.Unwrap() {
+			if cause == core.ErrPreparing || cause == errPayloadCommitUnknown {
+				continue
+			}
+			if !transientDatabaseOpen(cause) {
+				return false
+			}
+			found = true
+		}
+		return found
+	default:
+		return false
+	}
+}
+
+func preparingOpen(err error) error {
+	if errors.Is(err, core.ErrPreparing) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", core.ErrPreparing, err)
+}
+
+// Retry the same resolved payload once before handing a temporary refusal
+// back to the caller. It never spends another candidate or searches again.
+func (m *Manager) openGenerationRetryDatabase(ctx context.Context, s *session, res *core.Resolution, fallback func(int64) core.MediaInfo, cached ...*probeCache) (*generation, error) {
+	g, err := m.openGeneration(ctx, s, res, fallback, cached...)
+	if !transientDatabaseOpen(err) || ctx.Err() != nil {
+		return g, err
+	}
+	timer := time.NewTimer(75 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, err
+	case <-timer.C:
+		return m.openGeneration(ctx, s, res, fallback, cached...)
+	}
+}
+
 // openGeneration opens a release through the engine, exposes it on the
 // loopback server and probes it. A release whose articles are missing is
 // marked bad. When the probe fails for another reason, fallback supplies the
@@ -1702,6 +1782,9 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		VerifyPlaybackResolution(context.Context, *core.Resolution) error
 	}); ok && !deferHealth && res.StagedHealth == nil && !res.HealthVerified && !res.Release.GrantedLocalFile() && !res.Release.OpensOnDemand() {
 		if err := verifier.VerifyPlaybackResolution(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), res); err != nil {
+			if transientDatabaseOpen(err) {
+				return nil, preparingOpen(err)
+			}
 			return nil, fmt.Errorf("check %s before playback: %w", res.Release.Name, err)
 		}
 		verified := *res
@@ -1737,6 +1820,9 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	m.log.Debug("playback candidate open", "session", s.id, "release", res.Release.ID, "duration", time.Since(openStarted), "ok", err == nil)
 	m.noteLiveOpen(ctx, s.id, res, time.Since(openStarted), err)
 	if err != nil {
+		if transientDatabaseOpen(err) {
+			return nil, preparingOpen(err)
+		}
 		m.rememberOpenFailure(s, res.Release, err)
 		if !pinned && permanentSourceFailure(err) {
 			m.markBad(res.Release.ID, "invalid source on open")
@@ -1797,6 +1883,9 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 			}
 			return nil, budgetErr
 		}
+	}
+	if transientDatabaseOpen(err) {
+		return nil, preparingOpen(err)
 	}
 	if !errors.Is(err, errRuntimeMismatchDeferred) && !errors.Is(err, frontend.ErrVersionUnavailable) {
 		m.rememberOpenFailure(s, res.Release, err)
@@ -1944,6 +2033,9 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			m.markBad(res.Release.ID, "invalid source while probing")
 		}
 		return nil, failure
+	case transientDatabaseOpen(perr):
+		m.dropGeneration(g)
+		return nil, preparingOpen(perr)
 	case ctx.Err() != nil:
 		m.dropGeneration(g)
 		return nil, ctx.Err()
@@ -1981,8 +2073,12 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 				if payload, ok := selector.NZBWithoutStream(res.NZB); ok {
 					next := *res
 					next.NZB = payload
-					if nextSource, nextFinish, err := m.openSource(ctx, s.sources, &next); err == nil {
+					nextSource, nextFinish, err := m.openSource(ctx, s.sources, &next)
+					if err == nil || transientDatabaseOpen(err) {
 						m.dropGeneration(g)
+						if err != nil {
+							return nil, preparingOpen(err)
+						}
 						return m.probeGenerationFile(ctx, s, &next, nextSource, nextFinish, fallback, fileRetry+1)
 					}
 				}
@@ -1990,7 +2086,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		}
 		m.dropGeneration(g)
 		if !mi.Estimated && mi.Video() != nil && mi.Video().Stereo3D != "" {
-			m.persistReleaseProbe(ctx, res.Release, res.NZB, mi)
+			m.saveReleaseProbe(ctx, res.Release, res.NZB, mi, true)
 		}
 		return nil, core.ErrStereoRequiresVersion
 	}
@@ -2076,7 +2172,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			case runtimeAcceptLive:
 				m.recordConsensusRuntime(ctx, s.title, consensusDur)
 				for _, r := range disagree {
-					if err := m.RejectRelease(ctx, s.title.Key, r); err != nil {
+					if err := m.rejectRuntimeRelease(ctx, s, r); err != nil {
 						m.log.Debug("persist runtime rejection failed", "key", s.title.Key, "release", r.ID, "err", err)
 					}
 					m.rememberOpenFailure(s, r, core.ErrReleaseRejected)
@@ -2094,7 +2190,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 				return nil, fmt.Errorf("probe %s: %w: runtime doesn't match this title", res.Release.Name, errRuntimeMismatchDeferred)
 			default:
 				m.dropGeneration(g)
-				if err := m.RejectRelease(ctx, s.title.Key, res.Release); err != nil {
+				if err := m.rejectRuntimeRelease(ctx, s, res.Release); err != nil {
 					return nil, fmt.Errorf("remember runtime rejection: %w", err)
 				}
 				m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", "runtime doesn't match this title",
@@ -2104,7 +2200,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			}
 		} else {
 			m.dropGeneration(g)
-			if err := m.RejectRelease(ctx, s.title.Key, res.Release); err != nil {
+			if err := m.rejectRuntimeRelease(ctx, s, res.Release); err != nil {
 				return nil, fmt.Errorf("remember runtime rejection: %w", err)
 			}
 			m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", "runtime doesn't match this title",
@@ -3131,6 +3227,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			raceAlternates = raceAlternates[:min(len(raceAlternates), maxStartupCandidates)]
 		}
 		g, failed, lastErr = m.raceGenerations(ctx, s, tried, raceAlternates, fallback, width, accept, preferCopy, true, budget)
+		if transientDatabaseOpen(lastErr) {
+			return nil, preparingOpen(lastErr)
+		}
 		if err := ctx.Err(); err != nil {
 			if g != nil {
 				m.dropGeneration(g)
@@ -3208,7 +3307,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					lastErr = err
 					break
 				}
-				g, err = m.openGeneration(attemptCtx, s, res, fallback)
+				g, err = m.openGenerationRetryDatabase(attemptCtx, s, res, fallback)
 			}
 			if err == nil {
 				if perr := m.preflightSwap(attemptCtx, s, g); perr != nil {
@@ -3275,6 +3374,15 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					m.dropGeneration(fallbackGen)
 				}
 				return nil, ctx.Err()
+			}
+			if transientDatabaseOpen(err) {
+				if copySearchCancel != nil {
+					copySearchCancel()
+				}
+				if fallbackGen != nil {
+					m.dropGeneration(fallbackGen)
+				}
+				return nil, preparingOpen(err)
 			}
 			lastErr = err
 			if isNeedsEncodingRejection(err) {
@@ -4040,7 +4148,7 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 			indexed := g.infoSnapshot()
 			savedInfo := info
 			savedInfo.Keyframes, savedInfo.KeyframesSource = indexed.Keyframes, indexed.KeyframesSource
-			err := m.resume.putWithProbe(ctx, rec, nzb, savedInfo.Keyframes, savedInfo)
+			err := m.storePlayingResume(ctx, rec, nzb, savedInfo)
 			g.resumeWriteMu.Unlock()
 			if err != nil {
 				m.log.Warn("save resume record failed", "key", rec.key, "err", err)
@@ -4087,7 +4195,7 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 				info = g.infoSnapshot()
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			err := m.resume.putWithProbe(ctx, rec, next, info.Keyframes, info)
+			err := m.storePlayingResume(ctx, rec, next, info)
 			cancel()
 			m.endResumeSave()
 			if err != nil {
@@ -4097,6 +4205,39 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 			nzb = next
 		}
 	}()
+}
+
+type playingResumeWrite struct {
+	rec  resumeRecord
+	nzb  []byte
+	info core.MediaInfo
+}
+
+func mergePlayingResume(old, next playingResumeWrite) playingResumeWrite {
+	oldHash, nextHash := nzbHash(old.nzb), nzbHash(next.nzb)
+	if old.rec.order(oldHash).version > next.rec.order(nextHash).version {
+		return old
+	}
+	if !next.rec.supersedes(nextHash, old.rec.order(oldHash)) {
+		return old
+	}
+	if next.rec.previousHash != "" && next.rec.previousHash == oldHash {
+		next.rec.mergedPredecessors = append(slices.Clone(old.rec.mergedPredecessors), oldHash)
+		next.rec.previousHash = old.rec.previousHash
+	}
+	return next
+}
+
+// The queue owns the selection before attempting the payload reservation.
+// Its lifetime ends at the shutdown drain, independently of the source.
+func (m *Manager) storePlayingResume(ctx context.Context, rec resumeRecord, nzb []byte, info core.MediaInfo) error {
+	if m.playingResumes == nil {
+		return m.resume.putWithProbe(ctx, rec, nzb, info.Keyframes, info)
+	}
+	if !m.playingResumes.Enqueue(resumeKey{rec.userID, rec.key}, playingResumeWrite{rec: rec, nzb: nzb, info: info}) {
+		return errors.New("playback: resume queue closed")
+	}
+	return nil
 }
 
 // forgetOtherResume drops a user's remembered release for key when another

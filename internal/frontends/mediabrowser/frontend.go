@@ -272,7 +272,7 @@ func (i *instance) Handler() http.Handler {
 		// clears it before a fill so the cache is never held open for it.
 		inner := next
 		next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := frontend.WithSynchronousArtworkMetadata(r.Context(), 100*time.Millisecond)
+			ctx := frontend.WithSynchronousArtworkBlurHash(r.Context(), 100*time.Millisecond)
 			inner.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

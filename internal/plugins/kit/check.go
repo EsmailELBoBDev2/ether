@@ -68,20 +68,30 @@ func Check(ctx context.Context, pkg *Package) (rep Report) {
 		return rep
 	}
 
+	stringsByLocale := checkPackageFiles(ctx, &rep, man, pkg.Files)
+	checkMediaKinds(&rep, man)
+
+	// 5. Runtime checks (hosted WASM/JS/TS or remote with local entry).
+	if man.Ether.Runtime.Kind == "hosted" {
+		checkHostedRuntime(ctx, &rep, man, pkg.Files, stringsByLocale)
+	}
+
+	return rep
+}
+
+// checkPackageFiles validates manifest assets against the files that will ship.
+func checkPackageFiles(ctx context.Context, rep *Report, man plugins.Manifest, files map[string][]byte) map[string]map[string]string {
 	// 2. Resolve and lint strings across every shipped locale, plus $t: references.
-	stringsByLocale := checkStringsAndCopy(&rep, man, pkg.Files)
+	stringsByLocale := checkStringsAndCopy(rep, man, files)
 
 	// 3. Resolve and lint settings schema, including $t: references in every locale.
-	checkSettingsSchema(&rep, man, pkg.Files, stringsByLocale)
-
-	// 3a. Content-kind conformance notes beyond Validate (spec §9.4).
-	checkMediaKinds(&rep, man)
+	checkSettingsSchema(rep, man, files, stringsByLocale)
 
 	// 3b. Screen and surface documents compile exactly as install compiles
 	// them (limits, sources, no URLs, Vela's document schema).
 	if plugins.ScreensUseDocuments(man) {
 		english := func(k string) (string, bool) { t, ok := stringsByLocale["en"][k]; return t, ok }
-		if _, err := plugins.CompileScreenDocuments(man, pkg.Files, english); err != nil {
+		if _, err := plugins.CompileScreenDocuments(man, files, english); err != nil {
 			var ve *plugins.ValidationError
 			if errors.As(err, &ve) {
 				for _, fe := range ve.Fields {
@@ -94,15 +104,18 @@ func Check(ctx context.Context, pkg *Package) (rep Report) {
 	}
 
 	// 4. Validate SVG icon if present (rasterize and check legibility on light and dark).
-	checkIcon(&rep, ctx, man, pkg.Files)
-	checkAdapterIcons(&rep, ctx, man, pkg.Files)
+	checkIcon(rep, ctx, man, files)
+	checkAdapterIcons(rep, ctx, man, files)
 
-	// 5. Runtime checks (hosted WASM/JS/TS or remote with local entry).
-	if man.Ether.Runtime.Kind == "hosted" {
-		checkHostedRuntime(ctx, &rep, man, pkg.Files, stringsByLocale)
+	return stringsByLocale
+}
+
+func stringsFilePath(raw json.RawMessage) string {
+	var filePath string
+	if json.Unmarshal(raw, &filePath) != nil {
+		return ""
 	}
-
-	return rep
+	return filePath
 }
 
 // stringUsage records how a $t:key is used so every locale is linted against
@@ -125,9 +138,8 @@ func checkStringsAndCopy(rep *Report, man plugins.Manifest, files map[string][]b
 
 	for _, loc := range locs {
 		raw := e.Strings[loc]
-		var filePath string
 		var doc map[string]string
-		if json.Unmarshal(raw, &filePath) == nil && filePath != "" {
+		if filePath := stringsFilePath(raw); filePath != "" {
 			if isUnsafePath(filePath) {
 				rep.addErr("strings", "ether.strings."+loc, "file path must stay inside the package")
 				continue

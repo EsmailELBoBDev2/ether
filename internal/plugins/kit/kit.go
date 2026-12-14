@@ -281,24 +281,56 @@ func Pack(pkg *Package) ([]byte, error) {
 	if err := man.Validate(); err != nil {
 		return nil, err
 	}
+	required := map[string]bool{}
+	if man.Ether != nil {
+		required[man.Ether.Runtime.Entry] = true
+		required[man.Ether.Runtime.Module] = true
+		for _, raw := range man.Ether.Strings {
+			if name := stringsFilePath(raw); name != "" {
+				required[name] = true
+			}
+		}
+	}
+
 	outFiles := map[string][]byte{}
-	for k, v := range pkg.Files {
-		if k == "digest" || strings.HasPrefix(k, "tests/") || strings.HasSuffix(k, ".test.js") || strings.HasSuffix(k, ".test.ts") {
+	for name, data := range pkg.Files {
+		if name == "digest" {
 			continue
 		}
-		outFiles[k] = v
+		if !required[name] && (strings.HasPrefix(name, "tests/") || strings.HasSuffix(name, ".test.js") || strings.HasSuffix(name, ".test.ts")) {
+			continue
+		}
+		outFiles[name] = data
 	}
 	outFiles["manifest.json"] = pkg.ManifestRaw
 
-	if man.Ether != nil && man.Ether.Runtime.Kind == "hosted" && man.Ether.Runtime.Entry != "" {
-		plan, err := planHostedBuild(man.Ether.Runtime.Entry, pkg.Files)
-		if err != nil {
-			return nil, fmt.Errorf("kit: pack: %w", err)
-		}
-		if plan.source != "" {
-			if err := plan.writeBundle(pkg.ManifestRaw, pkg.Files, outFiles, ""); err != nil {
-				return nil, err
+	if man.Ether != nil {
+		decl := man.Ether.Runtime
+		if decl.Kind == "hosted" {
+			switch {
+			case decl.Module != "":
+				if _, ok := outFiles[decl.Module]; !ok {
+					return nil, fmt.Errorf("kit: pack: ether.runtime.module: missing WASM module %q", decl.Module)
+				}
+			case decl.Entry != "":
+				plan, err := planHostedBuild(decl.Entry, pkg.Files)
+				if err != nil {
+					return nil, fmt.Errorf("kit: pack: ether.runtime.entry: %w", err)
+				}
+				if plan.source != "" {
+					if err := plan.writeBundle(pkg.ManifestRaw, pkg.Files, outFiles, ""); err != nil {
+						return nil, err
+					}
+				}
+				if _, ok := outFiles[plan.output]; !ok {
+					return nil, fmt.Errorf("kit: pack: ether.runtime.entry: missing entry file %q", plan.output)
+				}
 			}
+		}
+		var report Report
+		checkPackageFiles(context.Background(), &report, man, outFiles)
+		if len(report.Errors) > 0 {
+			return nil, fmt.Errorf("kit: pack: %s", report.Errors[0].String())
 		}
 	}
 

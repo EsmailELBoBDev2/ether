@@ -25,29 +25,30 @@ var (
 type refillSearchContextKey struct{}
 
 // RefillSearchCache recovers picker candidates for a viewer's open detail
-// page using its own detail allowance. It never waits for capacity.
+// page from already-discovered sources. It never waits for capacity.
 func (s *Service) RefillSearchCache(title *core.Title) <-chan struct{} {
-	return s.startSearchRefill(title, true)
+	if title == nil || title.Key.IsPluginKey() {
+		return nil
+	}
+	return s.startSearchRefill(title, s.cachedSearchRequest(title), core.IndexerPurposeDetail)
 }
 
 // RefillWarmupSearchCache recovers picker candidates for a remembered source.
 func (s *Service) RefillWarmupSearchCache(title *core.Title) <-chan struct{} {
-	return s.refillSearchCache(title)
-}
-
-func (s *Service) refillSearchCache(title *core.Title) <-chan struct{} {
-	return s.startSearchRefill(title, false)
-}
-
-func (s *Service) startSearchRefill(title *core.Title, detail bool) <-chan struct{} {
 	if title == nil || title.Key.IsPluginKey() {
 		return nil
 	}
-	req := s.cachedSearchRequest(title)
+	return s.startSearchRefill(title, s.cachedSearchRequest(title), core.IndexerPurposeWarmup)
+}
+
+// A real Play can start on a ready source while one discovery fills the
+// fallback cache. It has its own key and never joins a detail refill.
+func (s *Service) startSearchRefill(title *core.Title, req core.SearchRequest, purpose string) <-chan struct{} {
 	queryKey := searchCacheKey(req)
 	key := queryKey
-	if detail {
-		key += "/detail"
+	play := purpose == core.IndexerPurposePlayback
+	if play {
+		key += "/play"
 	}
 	s.bgMu.Lock()
 	defer s.bgMu.Unlock()
@@ -57,13 +58,11 @@ func (s *Service) startSearchRefill(title *core.Title, detail bool) <-chan struc
 	if done := s.refills[key]; done != nil {
 		return done
 	}
-	if !detail && s.refills[queryKey+"/detail"] != nil {
-		return s.refills[queryKey+"/detail"]
-	}
 	if s.now().Before(s.refillRetryAfter[key]) || len(s.refills) >= maxSearchRefills || s.activeLiveSearch(queryKey) != nil {
 		return nil
 	}
-	if entry, cached := s.searchEntryFor(req); cached && (!detail || !entry.incomplete && len(entry.results) > 0) {
+	entry, cached := s.searchEntryFor(req)
+	if cached && (!play || !entry.incomplete) {
 		return nil
 	}
 	if s.refills == nil {
@@ -71,11 +70,11 @@ func (s *Service) startSearchRefill(title *core.Title, detail bool) <-chan struc
 	}
 	done := make(chan struct{})
 	s.refills[key] = done
-	searchCtx := core.WithIndexerPurpose(s.bgCtx, core.IndexerPurposeDetail)
+	searchCtx := core.WithIndexerPurpose(s.bgCtx, purpose)
 	var write *searchWrite
-	if !detail {
+	if !play {
 		write = s.beginSearchWrite(req)
-		searchCtx = core.WithUnattendedSearch(core.WithIndexerPurpose(s.bgCtx, core.IndexerPurposeWarmup))
+		searchCtx = core.WithUnattendedSearch(searchCtx)
 		searchCtx = context.WithValue(searchCtx, refillSearchContextKey{}, write)
 	}
 	ctx, cancel := context.WithTimeout(searchCtx, searchRefillBudget)
@@ -87,12 +86,7 @@ func (s *Service) startSearchRefill(title *core.Title, detail bool) <-chan struc
 		if write != nil {
 			defer s.endSearchWrite(write)
 		}
-		if detail {
-			req = s.explicitNumberedRequest(ctx, s.searchRequest(ctx, title))
-		}
-		entry, _ := s.searchEntryFor(req)
-		fresh := detail && (entry.incomplete || s.searchNeedsRefresh(ctx, title, req))
-		results, _, err := s.searchCached(ctx, req, fresh)
+		results, _, err := s.searchCached(ctx, req, play && cached)
 		if err == nil && len(results) > 0 {
 			s.warmReleaseTitlesForSearch(title, req, results)
 		}

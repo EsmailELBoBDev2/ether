@@ -1075,6 +1075,9 @@ func (s *Service) logger() *slog.Logger {
 // Resolve implements core.Resolver. Concurrent calls for the same
 // title+profile share one search via a singleflight.
 func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
+	if core.IndexerPurpose(ctx) == core.IndexerPurposeDetail {
+		ctx = core.WithCachedIndexerSearch(ctx)
+	}
 	if req.Prefer == core.MoreVersionsSelector && (core.LocalResponse(ctx) || !playbackSearch(ctx)) {
 		return nil, core.ErrForegroundOnly
 	}
@@ -1678,7 +1681,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			if req.Prefer != "" {
 				selector, slotRelease = req.Prefer, res.Release.ID
 			}
-			s.refillSearchCache(t)
+			s.startSearchRefill(t, sreq, core.IndexerPurposePlayback)
 			return res, nil
 		}
 	}
@@ -1944,7 +1947,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		cachedIncomplete = false
 	}
 	if cachedIncomplete && playbackSearch(ctx) && !core.CachedIndexerSearch(ctx) {
-		s.refillSearchCache(t)
+		s.startSearchRefill(t, sreq, core.IndexerPurposePlayback)
 	}
 	// Allow a failed early slate to follow the search past the startup
 	// target, with one shared wait budget under the caller's play deadline.

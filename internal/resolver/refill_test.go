@@ -101,8 +101,8 @@ func TestRefillSearchCacheDedupCapacityAndNoQueue(t *testing.T) {
 	defer s.Close()
 	first := s.RefillSearchCache(refillEpisode(5))
 	call := startedRefill(t, idx)
-	if core.CachedIndexerSearch(call.ctx) || core.IndexerPurpose(call.ctx) != core.IndexerPurposeDetail {
-		t.Fatal("the viewer's detail request did not get its search allowance")
+	if !core.CachedIndexerSearch(call.ctx) || core.IndexerPurpose(call.ctx) != core.IndexerPurposeDetail {
+		t.Fatal("the viewer's detail refill must be cache-only")
 	}
 	if call.req.Episode != 5 || call.req.Season != 3 || call.req.IDs.TMDB != 400063 {
 		t.Fatalf("wrong episode search: %+v", call.req)

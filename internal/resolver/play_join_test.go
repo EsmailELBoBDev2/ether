@@ -10,7 +10,7 @@ import (
 )
 
 // detailSlowIndexer answers a viewer's Play at once and holds a detail
-// page's search until release.
+// page's cache lookup until release.
 type detailSlowIndexer struct {
 	release  chan struct{}
 	started  chan struct{}
@@ -35,7 +35,7 @@ func (i *detailSlowIndexer) FetchNZB(_ context.Context, r core.Release) ([]byte,
 	return []byte("nzb:" + r.ID), nil
 }
 
-// Play takes its own search lane while a viewer detail refill is still searching.
+// Play takes its own search lane while a detail refill still reads cached releases.
 func TestPlayDoesNotWaitOnDetailCacheRefill(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		idx := &detailSlowIndexer{release: make(chan struct{}), started: make(chan struct{}), results: variantReleases()}

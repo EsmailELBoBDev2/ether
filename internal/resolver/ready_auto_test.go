@@ -18,18 +18,9 @@ import (
 type gatedReadyIndexer struct {
 	fakeIndexer
 	finish <-chan struct{}
-	live   atomic.Int32
-}
-
-func (i *gatedReadyIndexer) Search(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
-	if core.CachedIndexerSearch(ctx) {
-		return nil, core.ErrForegroundOnly
-	}
-	return i.SearchWith(ctx, req, nil)
 }
 
 func (i *gatedReadyIndexer) SearchWith(ctx context.Context, _ core.SearchRequest, _ func([]core.Release)) ([]core.Release, error) {
-	i.live.Add(1)
 	select {
 	case <-i.finish:
 		return i.releases, nil
@@ -210,11 +201,8 @@ func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
 				}
 				close(finish)
 				synctest.Wait()
-				if requests := ix.live.Load(); requests != 0 {
-					t.Fatalf("a ready source started %d live searches", requests)
-				}
-				if results, ok := s.peekSearchCacheFor(searchRequestFor(title)); ok {
-					t.Fatalf("cache-only discovery populated the cache with live results: %+v", results)
+				if results, ok := s.peekSearchCacheFor(searchRequestFor(title)); !ok || len(results) != 1 || results[0].ID != "later" {
+					t.Fatalf("background discovery did not populate the cache: %+v, hit=%t", results, ok)
 				}
 			})
 		})

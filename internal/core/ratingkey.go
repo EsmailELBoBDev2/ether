@@ -187,7 +187,7 @@ func (k RatingKey) LocalFileID() (int64, bool) {
 		return 0, false
 	}
 	p := k.payload()
-	if p < 1 || p >= PluginKeyBase {
+	if p < 1 || p >= PluginKeyBase || p >= pluginChapterBase && p < pluginChapterBase+PluginPartMaxSeq*PluginPartStride {
 		return 0, false
 	}
 	return p, true
@@ -234,7 +234,8 @@ func PluginKey(seq int64) RatingKey {
 // IsPluginKey reports whether k is a plugin item RatingKey or a synthetic
 // per-part RatingKey derived from a multi-part plugin item (spec §2.2).
 func (k RatingKey) IsPluginKey() bool {
-	return k.IsPluginItemKey() || k.IsPluginPartKey()
+	_, _, chapter := k.PluginChapter()
+	return k.IsPluginItemKey() || k.IsPluginPartKey() || chapter
 }
 
 // IsPluginItemKey reports whether k is a stored plugin_items RatingKey.
@@ -244,6 +245,29 @@ func (k RatingKey) IsPluginItemKey() bool {
 	}
 	p := k.payload()
 	return p > PluginKeyBase && p < PluginKeyBase+PluginKeyMaxSeq
+}
+
+// Plugin chapters have their own playback keys because they address time
+// ranges inside a file, while PluginPart keys address separate files.
+const pluginChapterBase int64 = 1_000_000_000_000
+
+func PluginChapterKey(parent RatingKey, index int) (RatingKey, bool) {
+	seq := parent.PluginSeq()
+	if seq < 1 || seq >= PluginPartMaxSeq || index < 0 || int64(index) >= PluginPartStride {
+		return 0, false
+	}
+	return LocalKey(pluginChapterBase + seq*PluginPartStride + int64(index)), true
+}
+
+func (k RatingKey) PluginChapter() (RatingKey, int, bool) {
+	if k.Kind() != KindLocal {
+		return 0, 0, false
+	}
+	n := k.payload() - pluginChapterBase
+	if n < PluginPartStride || n >= PluginPartMaxSeq*PluginPartStride {
+		return 0, 0, false
+	}
+	return PluginKey(n / PluginPartStride), int(n % PluginPartStride), true
 }
 
 // PluginPartKey builds a deterministic synthetic RatingKey for zero-based
@@ -514,7 +538,8 @@ func (k RatingKey) IsTitleKey() bool {
 	case KindMovie, KindShow:
 		return true
 	case KindLocal:
-		return k.payload() > 0 && k.payload() < PluginKeyBase
+		_, ok := k.LocalFileID()
+		return ok
 	}
 	return false
 }

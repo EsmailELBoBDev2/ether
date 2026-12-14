@@ -44,6 +44,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
 	"github.com/braedonsaunders/ether/internal/screens"
 	"github.com/braedonsaunders/ether/internal/state"
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 // pluginRuntime is the plugin host and its adapters.
@@ -594,8 +595,16 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 			_, err := a.pluginPlayableTitle(ctx, kindCatalog, viewer, key)
 			return err
 		},
-		ProbeCache:    a.playback,
-		ProbeStream:   probeStream,
+		ProbeCache:  a.playback,
+		ProbeStream: probeStream,
+		FFmpegPath: func() string {
+			if a.transcoder != nil {
+				return a.transcoder.FFmpegPath()
+			}
+			cfg := a.cfg.Read().Transcode
+			path, _, _ := transcode.FindMediaTools(cfg.FFmpegPath, cfg.FFprobePath)
+			return path
+		},
 		Logger:        a.log.With("component", "kind-resolver"),
 		PreparingWait: adapters.DefaultKindPreparingWait,
 	})

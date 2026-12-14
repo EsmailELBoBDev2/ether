@@ -604,7 +604,7 @@ func (s *Server) kindChildrenForParent(ctx context.Context, pr *Request, parent 
 		_, page, err := s.spokenAuthorAlbums(ctx, pr, parent.Key, frontend.ItemQuery{Limit: maxExpand})
 		return page.Items, err
 	}
-	q := frontend.ItemQuery{}
+	q := frontend.ItemQuery{SplitAudioChapters: s.isSpokenAlbum(ctx, parent)}
 	if parent.Type == frontend.TypeShow && parent.PrimaryChildLevel != "" {
 		q.Level = parent.PrimaryChildLevel
 	}

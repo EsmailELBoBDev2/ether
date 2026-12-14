@@ -198,3 +198,20 @@ func (s *Server) stampSpokenAudio(ctx context.Context, t *frontend.Title, m *mod
 		m.GrandparentKey, m.GrandparentGUID = metadataKey(artist, frontend.TypeMovie), localAgentGUID(artist)
 	}
 }
+
+func addSpokenChapterMarkers(t *frontend.Title, m *model.Metadata) {
+	for i, c := range t.AudioChapters {
+		end := max(c.End, c.Start)
+		if end == c.Start && i+1 < len(t.AudioChapters) {
+			end = max(end, t.AudioChapters[i+1].Start)
+		}
+		if end == c.Start && i == len(t.AudioChapters)-1 {
+			end = max(end, t.Runtime)
+		}
+		m.Chapter = append(m.Chapter, model.Chapter{
+			ID: tagID("chapter", t.Key.String()+"/"+strconv.Itoa(i)), Index: i + 1, Title: c.Title,
+			StartTimeOffset: c.Start.Milliseconds(), EndTimeOffset: end.Milliseconds(),
+		})
+	}
+	m.ChapterSource = "media"
+}

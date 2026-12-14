@@ -74,7 +74,8 @@ func TestPremiereVisibilityBeforePaginationAndSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrapped := availabilityCatalog{Catalog: c, availability: a}
-	a.RecordSearch(t.Context(), ep, []core.Release{{ID: "proof", Name: "D.Premiere.S01E01.1080p.WEB-DL", Indexer: "Fake"}})
+	console := core.WithIndexerPurpose(t.Context(), core.IndexerPurposeConsole)
+	a.RecordSearch(console, ep, []core.Release{{ID: "proof", Name: "D.Premiere.S01E01.1080p.WEB-DL", Indexer: "Fake", NZBURL: "https://example.invalid/release"}})
 	if p, e := wrapped.Browse(t.Context(), core.BrowseQuery{Filter: core.Filter{Type: core.TypeShow}, Sort: core.SortTitle, Limit: 10}); e != nil || p.Total != 1 || len(p.Items) != 1 || p.Items[0].Key != core.ShowKey(5) {
 		t.Fatalf("unverified RecordSearch opened premiere show: %+v %v", p, e)
 	}

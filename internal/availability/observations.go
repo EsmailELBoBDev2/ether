@@ -3,6 +3,7 @@ package availability
 import (
 	"cmp"
 	"context"
+	"slices"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -35,15 +36,17 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 	// gate. A search listing alone should not launch a brand-new series.
 	premiereWaiting := t.Type == core.TypeEpisode && t.Season == 1 && t.Episode == 1 && input.now.Sub(t.Released) < showEvidence
 	canOpen := interactive && s.hasGateTable && !t.Adult &&
-		(t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindEpisode) && input.needsEvidence(*t) && !premiereWaiting &&
+		(t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindEpisode) && input.needsEvidence(*t) &&
 		input.availability.ModeFor(kind) == config.ModePlayable &&
 		!s.isGateOpen(ctx, input.gatePolicy, t.Key)
-	var candidates []feedPair
-	recorded := false
+	type observation struct {
+		release core.Release
+		source  core.ReleaseFeed
+	}
+	var observations []observation
+	var candidates []core.Release
+	var candidateRows []int
 	for _, r := range rs {
-		if ctx.Err() != nil {
-			return
-		}
 		if r.ID == "" {
 			continue
 		}
@@ -54,28 +57,37 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 			}
 			f = core.ReleaseFeed{ID: "probe", Name: r.Indexer, Generation: "probe", Protocol: r.Protocol, Supported: true}
 		}
-		if err := s.remember(ctx, f, *t, r, input.policy); err != nil {
-			break
-		}
-		recorded = true
+		observations = append(observations, observation{r, f})
 		r.Protocol = cmp.Or(r.Protocol, f.Protocol)
-		// A listing needs a serving path before it can count. A torrent
-		// or an unresolved stream still needs the existing playback or
-		// cache verification path.
-		if canOpen && r.Protocol != core.ProtocolTorrent && input.usable(r.Protocol) && !unverifiableHTTPStream(r, r.Protocol) {
+		if canOpen && s.searchReleaseReachable(input, r, premiereWaiting) {
 			if r.Info.Title == "" && r.Name != "" {
 				r.Info = releaseparse.Parse(r.Name)
 			}
-			candidates = append(candidates, feedPair{t: t, r: r})
+			candidates = append(candidates, r)
+			candidateRows = append(candidateRows, len(observations)-1)
 		}
 	}
-	for _, accepted := range s.judge(core.WithLocalResponse(ctx), candidates, true) {
-		if accepted {
-			if err := s.openGate(ctx, input.gatePolicy, t.Key, searchEvidenceSource, input.now.Unix()); err != nil {
-				s.log.Debug("availability search evidence could not be saved", "error", err)
+	recorded := false
+	if len(candidates) > 0 {
+		if i := s.firstSearchEvidence(core.WithLocalResponse(ctx), t, candidates); i >= 0 && s.currentGatePolicy() == input.gatePolicy {
+			row := candidateRows[i]
+			match := observations[row]
+			// Save the winning descriptor first so a timeout retaining
+			// alternatives cannot discard the positive evidence.
+			if err := s.remember(ctx, match.source, *t, match.release, input.policy); err == nil {
+				recorded = true
+				observations = slices.Delete(observations, row, row+1)
+				if err := s.openGate(ctx, input.gatePolicy, t.Key, searchEvidenceSource, input.now.Unix()); err != nil {
+					s.log.Debug("availability search evidence could not be saved", "error", err)
+				}
 			}
+		}
+	}
+	for _, o := range observations {
+		if err := s.remember(ctx, o.source, *t, o.release, input.policy); err != nil {
 			break
 		}
+		recorded = true
 	}
 	if recorded {
 		select {
@@ -83,6 +95,37 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 		default:
 		}
 	}
+}
+
+func (s *Service) searchReleaseReachable(input discoverySnapshot, r core.Release, premiereWaiting bool) bool {
+	if !input.usable(r.Protocol) {
+		return false
+	}
+	switch r.Protocol {
+	case core.ProtocolTorrent:
+		return s.d.CachedRelease != nil && s.d.CachedRelease(r)
+	case "", "usenet":
+		return !premiereWaiting && (r.NZBURL != "" || r.NZBRef != "")
+	default:
+		return !premiereWaiting && r.StreamURL != "" && !r.StreamOnDemand && len(r.DebridUncached) == 0
+	}
+}
+
+func (s *Service) firstSearchEvidence(ctx context.Context, t *core.Title, releases []core.Release) int {
+	if v, ok := s.d.Validator.(interface {
+		SearchEvidenceCandidate(context.Context, *core.Title, []core.Release) int
+	}); ok {
+		return v.SearchEvidenceCandidate(ctx, t, releases)
+	}
+	for i, r := range releases {
+		if ctx.Err() != nil {
+			break
+		}
+		if _, reason, err := s.d.Validator.FeedCandidate(ctx, t, r); err == nil && reason == "" {
+			return i
+		}
+	}
+	return -1
 }
 
 func (s *Service) seedCached(ctx context.Context) error {

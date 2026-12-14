@@ -48,7 +48,9 @@ type Deps struct {
 	Seal       func(string) (string, error)
 	Open       func(string) (string, error)
 	CacheCheck func(context.Context, []string) (map[string]bool, bool)
-	PackFiles  func(context.Context, core.Release) (func(*core.ReleaseTarget) bool, bool)
+	// CachedRelease reports a provider-confirmed cached file without a request.
+	CachedRelease func(core.Release) bool
+	PackFiles     func(context.Context, core.Release) (func(*core.ReleaseTarget) bool, bool)
 	// Search reads cached releases for season detail evidence.
 	Search           func(context.Context, core.SearchRequest) ([]core.Release, error)
 	Active           func() bool

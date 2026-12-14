@@ -141,9 +141,10 @@ type Release struct {
 	// Torrent releases (additive). Protocol is "" for Usenet and
 	// ProtocolTorrent for Torznab results; torrents are streamed through
 	// an owner-configured debrid service (internal/debrid).
-	Protocol  string `json:"protocol,omitempty"`
-	InfoHash  string `json:"infoHash,omitempty"` // lower-case hex BitTorrent v1 info hash
-	MagnetURL string `json:"magnetUrl,omitempty"`
+	Protocol      string         `json:"protocol,omitempty"`
+	InfoHash      string         `json:"infoHash,omitempty"` // lower-case hex BitTorrent v1 info hash
+	MagnetURL     string         `json:"magnetUrl,omitempty"`
+	TorrentSource *TorrentSource `json:"-"`
 	// TorrentFiles holds the file list parsed from a .torrent metainfo
 	// document during ResolveTorrent, when available. In-memory only.
 	TorrentFiles []ReleaseFile `json:"-"`
@@ -153,8 +154,7 @@ type Release struct {
 	// cache-check miss on zip-only torrents.
 	FileCount int `json:"fileCount,omitempty"`
 	// Private marks a private-tracker torrent (info.private == 1 or a
-	// Cardigann definition with type: private). Debrid providers may only
-	// check or play an existing cache by bare info hash.
+	// private indexer metadata).
 	Private bool `json:"private,omitempty"`
 	Seeders int  `json:"seeders,omitempty"`
 	Peers   int  `json:"peers,omitempty"`

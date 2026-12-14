@@ -1162,7 +1162,7 @@ func (r *Runner) toFound(d rowData) (found, error) {
 			rel.InfoHash = newznab.InfoHashFromMagnet(d.magnet)
 		}
 		if rel.Private {
-			rel.MagnetURL = newznab.BareMagnet(rel.InfoHash)
+			rel.SetTorrentSource(d.magnet, nil)
 		} else if rel.MagnetURL == "" && rel.InfoHash != "" {
 			rel.MagnetURL = newznab.MagnetFor(rel.InfoHash, title, nil)
 		}

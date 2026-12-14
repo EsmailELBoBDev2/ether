@@ -176,6 +176,11 @@ func (c *Client) encodeCached(results []core.Release, private []string) (string,
 	secrets := c.cacheSecrets()
 	out := make([]core.Release, len(results))
 	for i, r := range results {
+		// Private magnet credentials may come from an indexer we cannot
+		// rehydrate from configured secrets. Keep those results live.
+		if r.Private && r.TorrentSource != nil {
+			return "", false
+		}
 		for _, p := range releaseLinks(&r) {
 			v, ok := redactLink(*p, secrets)
 			if !ok {

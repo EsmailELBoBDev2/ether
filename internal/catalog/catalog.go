@@ -504,7 +504,7 @@ func (c *Catalog) metadataReader(ctx context.Context) *sql.DB {
 	if _, bounded := ctx.Deadline(); c.metadataReadDB != nil && bounded && noReadWait(ctx) {
 		return c.metadataReadDB
 	}
-	return c.db
+	return store.CatalogueReader(ctx, c.db)
 }
 
 // LibraryPolicies holds the canonical Movies (id=1) and TV Shows (id=2)

@@ -102,12 +102,11 @@ func (s *RowViewService) resolveAll(ctx context.Context, u *core.User, device co
 	var entries []frontend.RowEntry
 	if s.o.ResolveEntries != nil {
 		// A title can appear on many shelves in one visit. Resolve it once
-		// per policy pass, preserving watchlist authorization and each badge.
+		// per policy pass. Keep distinct watchlist and badge references.
 		unique := make([]core.NeutralEntryRef, 0, len(refs))
 		index := make(map[core.NeutralEntryRef]int, len(refs))
 		order := make([]int, len(refs))
 		for i, ref := range refs {
-			ref.Badge = ""
 			n, ok := index[ref]
 			if !ok {
 				n = len(unique)

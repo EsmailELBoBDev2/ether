@@ -199,7 +199,7 @@ ORDER BY shelf_idx ASC, pos ASC`
 				args = append(args, cteArgs...)
 				args = append(args, armArgs...)
 
-				rows, err := s.db.QueryContext(ctx, querySQL, args...)
+				rows, err := store.CatalogueReader(ctx, s.db).QueryContext(ctx, querySQL, args...)
 				if err != nil {
 					return nil, err
 				}

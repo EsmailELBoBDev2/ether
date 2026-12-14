@@ -4,14 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/reqmemo"
-	"github.com/braedonsaunders/ether/internal/store"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func init() {
@@ -176,7 +176,7 @@ func queryAiredCounts(ctx context.Context, db *sql.DB, now time.Time, showKeys [
 		episodeArgs = []any{keys, nowTS, nowTS}
 	}
 	{
-		rows, err := db.QueryContext(ctx, seasonSQL, seasonArgs...)
+		rows, err := store.CatalogueReader(ctx, db).QueryContext(ctx, seasonSQL, seasonArgs...)
 		if err != nil {
 			return airedResult{}, err
 		}
@@ -202,7 +202,7 @@ func queryAiredCounts(ctx context.Context, db *sql.DB, now time.Time, showKeys [
 		}
 	}
 	{
-		rows, err := db.QueryContext(ctx, episodeSQL, episodeArgs...)
+		rows, err := store.CatalogueReader(ctx, db).QueryContext(ctx, episodeSQL, episodeArgs...)
 		if err != nil {
 			return airedResult{}, err
 		}

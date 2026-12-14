@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/perftrace"
+	"github.com/braedonsaunders/ether/internal/store"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -20,12 +22,15 @@ func catalogueDeadline(surface string, next http.Handler, admission *semaphore.W
 	}
 	queued := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if admission != nil {
+			perftrace.CataloguePhase(r.Context(), "admission")
 			if err := admission.Acquire(r.Context(), 1); err != nil {
 				http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 				return
 			}
 			// Release when the handler actually exits, including after a timeout.
 			defer admission.Release(1)
+			r = r.WithContext(store.WithCatalogueRead(r.Context()))
+			perftrace.CataloguePhase(r.Context(), "handler")
 		}
 		next.ServeHTTP(w, r)
 	})

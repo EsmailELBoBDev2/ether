@@ -153,6 +153,7 @@ ALTER TABLE plugin_sync_state ADD COLUMN guard_json TEXT NOT NULL DEFAULT '';
 	// Exact-match facet drivers use a compact hash key even when many
 	// distinct provider values share a long prefix. Keep the prefix index
 	// for range and alphabetical facet operations.
+	store.Register("pluginitems", 56, "SELECT 1;")
 	store.RegisterDialect("pluginitems", 56, store.Postgres, `
 CREATE INDEX plugin_item_fields_exact ON plugin_item_fields(field, (md5(v_text)), item_ref);
 `)

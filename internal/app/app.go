@@ -653,9 +653,10 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	}
 	a.perf.db = a.db
 	if dialect == store.Postgres {
-		// Share a FIFO admission queue across all catalogue frontends. Keep
-		// headroom in the 16-connection pool for playback and session traffic.
-		a.catalogueAdmission = semaphore.NewWeighted(4)
+		// Share FIFO admission across frontends, including the catalogue work
+		// that still needs the primary pool for authorization and writes.
+		a.catalogueAdmission = semaphore.NewWeighted(store.PostgresCatalogueCapacity)
+		a.perf.catalogueReadDB = store.CatalogueReader(store.WithCatalogueRead(ctx), a.db)
 	}
 	phaseStart := time.Now()
 	phase := func(name string) {

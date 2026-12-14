@@ -459,6 +459,7 @@ type flight struct {
 	sources   *sourceLifetime
 	addonPlay *core.OnDemandPlay
 	done      chan struct{}
+	sourced   chan struct{} // closed when Prepare starts opening a resolved release
 	cancel    context.CancelFunc
 	waiters   int
 	detached  bool
@@ -1390,7 +1391,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		}
 		wctx, cancel := context.WithTimeout(parent, m.opts.PrepareTimeout)
 		wctx, play := core.WithExplicitPlayLatch(wctx)
-		f = &flight{addonPlay: &core.OnDemandPlay{}, sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), cancel: cancel, play: play}
+		f = &flight{addonPlay: &core.OnDemandPlay{}, sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), sourced: make(chan struct{}), cancel: cancel, play: play}
 		m.flights[fk] = f
 		u := *user
 		go m.runFlight(wctx, f, fk, &u, caps)
@@ -1803,6 +1804,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	if kind != nil {
 		g, err = m.openKindInitial(ctx, s, admit)
 	} else {
+		ctx = context.WithValue(ctx, prepareSourceReadyKey{}, sync.OnceFunc(func() { close(f.sourced) }))
 		if caps.Protocol == "vela" && core.ExplicitPlay(ctx) {
 			log.DebugContext(ctx, "Vela Play source preparation ready to resolve",
 				"prepare_to_resolve_ms", openStart.Sub(prepareAt).Milliseconds())

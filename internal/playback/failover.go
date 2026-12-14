@@ -181,6 +181,8 @@ type preparedAutoRechecker interface {
 	RecheckPreparedAuto(context.Context, core.ResolveRequest, *core.Resolution) (*core.Resolution, error)
 }
 
+type prepareSourceReadyKey struct{}
+
 const maxMoreCandidatePasses = 8
 
 // openInitial finds and opens the first release of a session: the stored
@@ -1689,6 +1691,9 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 			return nil, core.ErrReleaseIdentity
 		}
 		return nil, fmt.Errorf("%w: release does not match requested episode", core.ErrReleaseIdentity)
+	}
+	if sourced, ok := ctx.Value(prepareSourceReadyKey{}).(func()); ok {
+		sourced()
 	}
 	_, canDeferHealth := m.deps.Resolver.(deferredPlaybackHealthChecker)
 	deferHealth := canDeferHealth && res.DeferredPlaybackHealth && !res.HealthVerified && !pinned &&

@@ -599,7 +599,7 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 		}
 
 		sourceDeadline := searchDeadline
-		if attempt != 0 {
+		if attempt != 0 && !core.QueuePlayProbe(ctx) {
 			sourceDeadline = time.Now().Add(playProbeSearchWait)
 		}
 		if limit := started.Add(playProbeSearchWait); wasSpeculative && attempt == 0 && limit.Before(sourceDeadline) {
@@ -611,6 +611,12 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 		if err := waitPlayProbe(ctx, e.done, e.sourced, sourceDeadline, deadline); err != nil {
 			if errors.Is(err, core.ErrPrepareSlow) && m.hasExactPlayMetadata(ctx, id, user, key, caps) {
 				return nil
+			}
+			m.mu.Lock()
+			pf := m.activeFlightLocked(id)
+			m.mu.Unlock()
+			if pf != nil && ctx.Err() == nil {
+				return m.waitActivePrepare(ctx, pf, searchDeadline, deadline, id, user, key, caps)
 			}
 			if wasSpeculative && attempt == 0 && ctx.Err() == nil && time.Now().Before(deadline) {
 				m.mu.Lock()
@@ -652,18 +658,17 @@ func (m *Manager) HasActivePrepare(user *core.User, key core.RatingKey, caps cor
 	return !m.closed && m.activeFlightLocked(id) != nil
 }
 
-// waitActivePrepare joins a foreground Prepare. Prepare does not report
-// when its search ends, so outside a queue deadline the wait is the search
-// bound unless this viewer's warm entry already holds the source.
+// waitActivePrepare joins a foreground Prepare until it publishes the probed
+// session. Once either path has a source, use the remaining probe budget.
 func (m *Manager) waitActivePrepare(ctx context.Context, pf *flight, searchDeadline, deadline time.Time, id identity, user *core.User, key core.RatingKey, caps core.ClientCaps) error {
 	m.mu.Lock()
 	e := m.warm[id]
 	sourced := e != nil && (e.sourceReady || e.res != nil)
 	m.mu.Unlock()
-	if !sourced && searchDeadline.Before(deadline) {
-		deadline = searchDeadline
+	if sourced {
+		searchDeadline = deadline
 	}
-	if err := waitFlightDone(ctx, pf.done, deadline); err != nil {
+	if err := waitPlayProbe(ctx, pf.done, pf.sourced, searchDeadline, deadline); err != nil {
 		if errors.Is(err, core.ErrPrepareSlow) && m.hasExactPlayMetadata(ctx, id, user, key, caps) {
 			return nil
 		}

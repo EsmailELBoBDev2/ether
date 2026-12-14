@@ -1,7 +1,7 @@
 import { Button } from "@braedonsaunders/appkit-ui";
 import { CircleDot, ShieldCheck } from "lucide-react";
 import { useCallback, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { DomainPage, useRouteTab, type PageTab } from "../../components/layout";
 import { t, tc } from "../../i18n";
@@ -50,7 +50,7 @@ export default function Problems() {
         ]
       : []),
   ];
-  const tab = useRouteTab(tabs as { key: ProblemsTab }[]);
+  const tab = useRouteTab(tabs as { key: ProblemsTab }[], "open");
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const checksOpen = owner && params.get("checks") === "1";
@@ -71,6 +71,7 @@ export default function Problems() {
     if (!on) setChecksRevision((r) => r + 1);
     setFlag("checks", on);
   };
+  if (tabs.length === 0) return <Navigate to="/" replace />;
   return (
     <DomainPage
       title={t("Problems")}

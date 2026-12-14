@@ -4,15 +4,23 @@ import {
   ArrowRight,
   ChevronDown,
   FolderPlus,
-  ListMinus,
   LayoutGrid,
-  Plus,
   List,
+  ListMinus,
+  LoaderCircle,
+  Plus,
   RefreshCw,
   Search,
-  LoaderCircle,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useApp } from "../../../app-context";
 import { Drawer } from "../../../components/Drawer";
@@ -58,6 +66,13 @@ function AddToCollectionPicker({
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const focusPicker = useCallback(
+    (panel: HTMLDivElement | null) => {
+      if (menu) panel?.focus({ preventScroll: true });
+    },
+    [menu],
+  );
   const collections = useAsync(
     () => (open ? api.collections() : Promise.resolve<CollectionSpec[] | null>(null)),
     [open],
@@ -120,6 +135,7 @@ function AddToCollectionPicker({
       className="w-64 max-w-[calc(100vw-1rem)] p-1"
       trigger={
         <SelectionAction
+          ref={trigger}
           menu={menu}
           disabled={disabled || saving}
           aria-haspopup="menu"
@@ -132,7 +148,19 @@ function AddToCollectionPicker({
         </SelectionAction>
       }
     >
-      <div role="menu" aria-label={t("Add to collection")} className="max-h-72 overflow-y-auto">
+      <div
+        ref={focusPicker}
+        role="menu"
+        aria-label={t("Add to collection")}
+        tabIndex={menu ? -1 : undefined}
+        className="max-h-72 overflow-y-auto"
+        onKeyDown={(event) => {
+          if (!menu || event.key !== "Escape") return;
+          event.stopPropagation();
+          setOpen(false);
+          trigger.current?.focus();
+        }}
+      >
         {collections.loading && !collections.data ? (
           <p className="px-2.5 py-2 text-xs text-fg-muted">{t("Loading…")}</p>
         ) : collections.error ? (
@@ -658,7 +686,7 @@ export function CatalogBrowser({
               <>
                 {viewTools}
                 {sortTools}
-                <div ref={setSelectionToolbar} className="ms-auto" />
+                <div ref={setSelectionToolbar} className={list ? "ms-auto" : undefined} />
               </>
             ) : null}
           </>

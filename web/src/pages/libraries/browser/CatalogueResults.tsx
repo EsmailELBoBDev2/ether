@@ -370,6 +370,9 @@ export function CatalogueResults({
                 {tn(0, "{count} selected", "{count} selected")}
               </span>
               <span aria-hidden className="invisible col-start-1 row-start-1">
+                {tn(1, "{count} selected", "{count} selected")}
+              </span>
+              <span aria-hidden className="invisible col-start-1 row-start-1">
                 {tn(titles.length, "{count} selected", "{count} selected")}
               </span>
               <span className="col-start-1 row-start-1">

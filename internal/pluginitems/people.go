@@ -122,7 +122,38 @@ func (s *Service) SearchPeople(ctx context.Context, libraryID core.LibraryID, po
 	exactNorm := strings.Join(tokens, " ")
 	fetchCap := max(personLimit*4, 100)
 	usedPersonTally := policy.Passive() && libTally.active
-	var rows *sql.Rows
+	type cand struct {
+		id    int64
+		name  string
+		count int
+	}
+	var cands []cand
+	readCandidates := func(query string, args ...any) error {
+		var reader store.Querier = s.db
+		if !usedPersonTally && len(tokens) > 0 {
+			customReader, cleanup, err := store.CustomPlanReader(ctx, s.db)
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+			reader = customReader
+		}
+		rows, err := reader.QueryContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var c cand
+			if err := rows.Scan(&c.id, &c.name, &c.count); err != nil {
+				return err
+			}
+			if personWordPrefixMatch(c.name, tokens) {
+				cands = append(cands, c)
+			}
+		}
+		return rows.Err()
+	}
 	if usedPersonTally {
 		if err := s.requirePersonTallies(ctx, libraryID); err != nil {
 			return nil, err
@@ -145,7 +176,7 @@ func (s *Service) SearchPeople(ctx context.Context, libraryID core.LibraryID, po
 		}
 		args = append(args, exactNorm, fetchCap)
 		if len(pFields) == 1 {
-			rows, err = s.db.QueryContext(ctx, `
+			err = readCandidates(`
 SELECT v_int, label, cnt
 FROM plugin_item_person_tally
 WHERE `+where.String()+`
@@ -155,7 +186,7 @@ ORDER BY
 	label ASC
 LIMIT ?`, args...)
 		} else {
-			rows, err = s.db.QueryContext(ctx, `
+			err = readCandidates(`
 SELECT v_int, MIN(label) AS display_name, SUM(cnt) AS cnt
 FROM plugin_item_person_tally
 WHERE `+where.String()+`
@@ -184,11 +215,13 @@ LIMIT ?`, args...)
 			exact = `ether_search_lower(normalize(MIN(f.v_text),NFC))=?`
 		}
 		for _, tok := range tokens {
-			if unicodeQuery {
+			if d == store.Postgres {
 				if folded := FoldFieldText(tok); len(folded) >= 2 {
 					where.WriteString(` AND ether_search_key(f.v_fold) LIKE ?`)
 					args = append(args, store.PostgresSearchPattern(folded))
 				}
+			}
+			if unicodeQuery {
 				where.WriteString(` AND strpos(ether_search_lower(normalize(f.v_text,NFC)),?)>0`)
 				args = append(args, tok)
 				continue
@@ -202,7 +235,7 @@ LIMIT ?`, args...)
 		}
 
 		qArgs := append(append([]any(nil), args...), exactNorm, fetchCap)
-		rows, err = s.db.QueryContext(ctx, `
+		err = readCandidates(`
 SELECT f.v_int, MIN(f.v_text) AS display_name, COUNT(DISTINCT f.item_ref) AS cnt
 FROM plugin_item_fields f
 JOIN plugin_items i ON i.item_ref = f.item_ref
@@ -217,27 +250,6 @@ LIMIT ?`, qArgs...)
 	if err != nil {
 		return nil, err
 	}
-	type cand struct {
-		id    int64
-		name  string
-		count int
-	}
-	var cands []cand
-	for rows.Next() {
-		var c cand
-		if err := rows.Scan(&c.id, &c.name, &c.count); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if personWordPrefixMatch(c.name, tokens) {
-			cands = append(cands, c)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	rows.Close()
 	if len(cands) == 0 {
 		return nil, nil
 	}

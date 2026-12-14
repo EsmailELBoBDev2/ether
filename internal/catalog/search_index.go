@@ -261,7 +261,23 @@ func (c *Catalog) personPrefixSQL(terms namematch.Terms, limit int) (string, []a
 	}
 	if store.DialectOf(c.db) == store.Postgres {
 		expr := personPrefixExpression(terms, "'", ":*", " & ", " | ")
-		return people + ` WHERE p.credits>0 AND ` + postgresPersonLexemes + ` @@ CAST(? AS tsquery) LIMIT ?`, []any{expr, limit}
+		predicate := ` WHERE p.credits>0 AND ` + postgresPersonLexemes + ` @@ CAST(? AS tsquery)`
+		if c.pgSearchReady.Load() {
+			// The longest split token is also present in the compact and joined
+			// forms, so the trigram can narrow the probe without filtering out
+			// valid prefix matches. The tsquery still decides which names match.
+			var longest string
+			for _, token := range terms.Split {
+				if len(token) > len(longest) {
+					longest = token
+				}
+			}
+			if utf8.RuneCountInString(longest) >= 3 {
+				return people + predicate + ` AND ether_search_key(p.search_terms) LIKE ? LIMIT ?`,
+					[]any{expr, store.PostgresSearchPattern(longest), limit}
+			}
+		}
+		return people + predicate + ` LIMIT ?`, []any{expr, limit}
 	}
 	expr := personPrefixExpression(terms, `"`, "*", " ", " OR ")
 	return `SELECT p.person_tmdb,p.name,p.credits FROM catalog_person_names_fts f
@@ -333,7 +349,16 @@ func (c *Catalog) MatchLibraryPeople(ctx context.Context, f core.Filter, terms [
 		args = append(nameArgs, args...)
 	}
 	args = append(args, limit)
-	rows, err := c.db.QueryContext(ctx, query, args...)
+	var reader Queryer = c.db
+	if len(terms) > 0 {
+		customReader, cleanup, err := store.CustomPlanReader(ctx, c.db)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		reader = customReader
+	}
+	rows, err := reader.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

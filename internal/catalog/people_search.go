@@ -120,7 +120,12 @@ func (c *Catalog) readPeopleMatches(ctx context.Context, terms namematch.Terms, 
 	exact := `SELECT person_tmdb,name,credits FROM catalog_person_names WHERE ` + joined + `=? AND credits>0
 		ORDER BY credits DESC, person_tmdb LIMIT ?`
 	prefix, args := c.personPrefixSQL(terms, fetchLimit)
-	rows, err := c.db.QueryContext(ctx, `SELECT * FROM (`+exact+`) AS exact_names
+	reader, cleanup, err := store.CustomPlanReader(ctx, c.db)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	rows, err := reader.QueryContext(ctx, `SELECT * FROM (`+exact+`) AS exact_names
 		UNION ALL SELECT * FROM (`+prefix+`) AS prefix_names`, append([]any{terms.Joined, fetchLimit}, args...)...)
 	if err != nil {
 		return nil, err

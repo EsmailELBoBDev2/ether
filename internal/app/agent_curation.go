@@ -118,3 +118,7 @@ func (vs *appViewerService) SetPreferredLanguages(ctx context.Context, id int64,
 		tools.SettingMatch(ctx), map[string]any{"languages": languages}, &out)
 	return out.Languages, err
 }
+
+func (ps *appPageService) NormalizePage(ctx context.Context, p core.RowPage) (core.RowPage, error) {
+	return ps.a.personalize.NormalizePage(ctx, p)
+}

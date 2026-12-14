@@ -18,7 +18,12 @@ func viewerLanguagesSetTool(d Deps) tools.Tool {
 			"viewerId":         pInt("Viewer ID from viewers_list", 1, 1<<50),
 			"expectedSettings": pString(expectedSettingsDescription, 64),
 			"languages": map[string]any{
-				"type": "array", "maxItems": 250,
+				"type": "array", "maxItems": 200,
+				"items": map[string]any{"type": "string", "pattern": "^[A-Za-z]{2,3}$"},
+			},
+			"additionalLanguages": map[string]any{
+				"description": "For lists longer than 200, supply up to 50 more language codes here.",
+				"type":        "array", "maxItems": 50,
 				"items": map[string]any{"type": "string", "pattern": "^[A-Za-z]{2,3}$"},
 			},
 		}, "viewerId", "languages"),
@@ -35,10 +40,15 @@ func viewerLanguagesSetTool(d Deps) tools.Tool {
 			if err != nil {
 				return tools.Result{}, err
 			}
-			languages, err := stringSliceArg(in["languages"], "languages", 250, 3)
+			languages, err := stringSliceArg(in["languages"], "languages", 200, 3)
 			if err != nil {
 				return tools.Result{}, err
 			}
+			additional, err := stringSliceArg(in["additionalLanguages"], "additionalLanguages", 50, 3)
+			if err != nil {
+				return tools.Result{}, err
+			}
+			languages = append(languages, additional...)
 			before, err := service.PreferredLanguages(ctx, id)
 			if err != nil {
 				return tools.Result{}, err

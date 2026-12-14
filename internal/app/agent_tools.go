@@ -246,7 +246,7 @@ func builtinToolLabel(name, fallback string) extend.Text {
 	case "page_get":
 		return extend.T("Page layout")
 	case "page_sources":
-		return extend.T("Page row sources")
+		return extend.T("Available rows")
 	case "page_preview":
 		return extend.T("Preview Home screen")
 	case "page_apply":
@@ -254,13 +254,13 @@ func builtinToolLabel(name, fallback string) extend.Text {
 	case "page_reset":
 		return extend.T("Reset Home screen")
 	case "viewer_catalog_rules_set":
-		return extend.T("Set viewer catalog visibility rules")
+		return extend.T("Change catalogue visibility")
 	case "viewer_languages_set":
 		return extend.T("Change preferred languages")
 	case "curation_undo":
-		return extend.T("Undo a Home screen or viewer change")
+		return extend.T("Undo a change")
 	case "viewer_taste_set":
-		return extend.T("Set viewer taste overrides")
+		return extend.T("Adjust viewer recommendations")
 	default:
 		return extend.Text{Source: fallback}
 	}
@@ -1415,7 +1415,11 @@ func (ps *appPageService) PageDocument(ctx context.Context, key core.PageKey) (c
 	if ps.a.personalize == nil {
 		return core.PageDocument{}, core.ErrNotAvailable
 	}
-	return ps.a.personalize.PageDocument(ctx, key)
+	doc, err := ps.a.personalize.PageDocument(ctx, key)
+	if _, _, library := key.Library(); library && doc.Library == nil && err == nil {
+		return core.PageDocument{}, core.ErrNotFound
+	}
+	return doc, err
 }
 
 func (ps *appPageService) PageSources(ctx context.Context, key core.PageKey) (core.PageSources, error) {

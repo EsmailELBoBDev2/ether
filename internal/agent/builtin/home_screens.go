@@ -170,17 +170,24 @@ func pagesListTool(d Deps) tools.Tool {
 	return tool(tools.Tool{
 		Name: "pages_list", Title: "Home and library pages", ReadOnly: true,
 		Description: "List customizable row pages (Home and each library's Recommended/rows tabs), including row counts and which client apps display each page.",
-		InputSchema: schema(map[string]any{}),
-		Execute: func(ctx context.Context, _ tools.Principal, _ map[string]any) (tools.Result, error) {
+		InputSchema: schema(pPage()),
+		Execute: func(ctx context.Context, _ tools.Principal, in map[string]any) (tools.Result, error) {
 			if d.Pages == nil {
 				return tools.Result{}, tools.Userf(pagesUnavailable)
+			}
+			page, size, err := pageArgs(in)
+			if err != nil {
+				return tools.Result{}, err
 			}
 			list, err := d.Pages.ListPages(ctx)
 			if err != nil {
 				return tools.Result{}, err
 			}
+			items, total := paged(list, page, size)
+			data := pageMeta(page, size, total)
+			data["pages"] = items
 			return tools.Result{
-				Data:  map[string]any{"pages": list},
+				Data:  data,
 				Links: []tools.Link{{Label: "Open Home Screens", Route: "/recommendations"}},
 			}, nil
 		},
@@ -193,6 +200,8 @@ func pageGetTool(d Deps) tools.Tool {
 		Description: "Read a Home screen or library page document: its revision, rows (ids, sources, looks, placements, schedules, audiences), libraries, and per-viewer variants. Pass viewerId to focus on one viewer's variant.",
 		InputSchema: schema(map[string]any{
 			"page":     pString(`Page key ("home" or "library:<id>/<tab>"). Defaults to "home".`, 80),
+			"offset":   pInt("Start after this number of rows, viewer variants or libraries", 0, 1<<30),
+			"limit":    pInt("Maximum entries per list (default 20)", 1, 40),
 			"viewerId": pInt("Optional viewer ID to filter variants to one viewer (0 = all)", 0, 1<<50),
 		}),
 		Execute: func(ctx context.Context, _ tools.Principal, in map[string]any) (tools.Result, error) {
@@ -211,6 +220,10 @@ func pageGetTool(d Deps) tools.Tool {
 			if err != nil {
 				return tools.Result{}, mapPageErr(err)
 			}
+			offset, limit, err := curationWindow(in)
+			if err != nil {
+				return tools.Result{}, err
+			}
 			viewerNames := viewerNameMap(ctx, d.Viewers)
 			variants := make([]map[string]any, 0, len(doc.Page.Variants))
 			for _, v := range doc.Page.Variants {
@@ -221,33 +234,44 @@ func pageGetTool(d Deps) tools.Tool {
 					"viewerId":  v.Viewer,
 					"name":      viewerNames[v.Viewer],
 					"onlyFixed": v.OnlyFixed,
-					"rows":      v.Rows,
+					"rows":      curationSlice(v.Rows, offset, limit),
+					"rowCount":  len(v.Rows),
 				})
 			}
 			rows := make([]map[string]any, 0, len(doc.Page.Rows))
-			for i, r := range doc.Page.Rows {
+			for i, r := range curationSlice(doc.Page.Rows, offset, limit) {
 				rows = append(rows, map[string]any{
-					"position":  i + 1,
-					"id":        r.ID,
-					"name":      r.Name,
-					"source":    r.Source,
-					"scope":     r.Scope,
-					"look":      r.Look,
-					"placement": r.Placement,
+					"position":       offset + i + 1,
+					"id":             r.ID,
+					"name":           r.Name,
+					"source":         r.Source,
+					"scope":          r.Scope,
+					"look":           r.Look,
+					"placement":      r.Placement,
+					"collectionPage": r.CollectionPage,
+					"pickedHub":      r.PickedHub,
 				})
 			}
 			data := map[string]any{
-				"key":       doc.Page.Key,
-				"saved":     doc.Saved,
-				"revision":  doc.Page.Revision,
-				"listOrder": doc.Page.ListOrder,
-				"onlyFixed": doc.Page.OnlyFixed,
-				"tuning":    doc.Page.Tuning,
-				"rows":      rows,
-				"variants":  variants,
+				"key":               doc.Page.Key,
+				"saved":             doc.Saved,
+				"revision":          doc.Page.Revision,
+				"listOrder":         doc.Page.ListOrder,
+				"onlyFixed":         doc.Page.OnlyFixed,
+				"tuning":            doc.Page.Tuning,
+				"rows":              rows,
+				"variants":          curationSlice(variants, offset, limit),
+				"offset":            offset,
+				"limit":             limit,
+				"rowCount":          len(doc.Page.Rows),
+				"variantCount":      len(variants),
+				"libraryCount":      len(doc.Libraries),
+				"skipHome":          doc.Page.SkipHome,
+				"excludedPicks":     curationSlice(doc.Page.ExcludedPicks, offset, limit),
+				"excludedPickCount": len(doc.Page.ExcludedPicks),
 			}
 			if len(doc.Libraries) > 0 {
-				data["libraries"] = doc.Libraries
+				data["libraries"] = curationSlice(doc.Libraries, offset, limit)
 			}
 			if doc.Library != nil {
 				data["library"] = doc.Library
@@ -259,10 +283,12 @@ func pageGetTool(d Deps) tools.Tool {
 
 func pageSourcesTool(d Deps) tools.Tool {
 	return tool(tools.Tool{
-		Name: "page_sources", Title: "Page row sources", ReadOnly: true,
+		Name: "page_sources", Title: "Available rows", ReadOnly: true,
 		Description: "List available row sources, saved smart collections (with collection IDs for collection rows), and libraries for a page.",
 		InputSchema: schema(map[string]any{
 			"page":               pString(`Page key ("home" or "library:<id>/<tab>"). Defaults to "home".`, 80),
+			"offset":             pInt("Start after this number of sources, collections or libraries", 0, 1<<30),
+			"limit":              pInt("Maximum entries per list (default 20)", 1, 40),
 			"query":              pString("Optional case-insensitive filter on collection name or ID", 100),
 			"includeUnavailable": pBool("Include row sources unavailable for this page"),
 		}),
@@ -279,6 +305,10 @@ func pageSourcesTool(d Deps) tools.Tool {
 				return tools.Result{}, err
 			}
 			includeUnavailable, err := boolArg(in, "includeUnavailable", false)
+			if err != nil {
+				return tools.Result{}, err
+			}
+			offset, limit, err := curationWindow(in)
 			if err != nil {
 				return tools.Result{}, err
 			}
@@ -318,15 +348,14 @@ func pageSourcesTool(d Deps) tools.Tool {
 					continue
 				}
 				colls = append(colls, c)
-				if len(colls) >= 100 {
-					break
-				}
 			}
 			data := map[string]any{
 				"page":        key,
-				"sources":     compactSources,
-				"collections": colls,
-				"libraries":   sources.Libraries,
+				"sources":     curationSlice(compactSources, offset, limit),
+				"collections": curationSlice(colls, offset, limit),
+				"libraries":   curationSlice(sources.Libraries, offset, limit),
+				"sourceCount": len(compactSources), "collectionCount": len(colls), "libraryCount": len(sources.Libraries),
+				"offset": offset, "limit": limit,
 			}
 			return tools.Result{Data: data}, nil
 		},
@@ -338,6 +367,8 @@ func pagePreviewTool(d Deps) tools.Tool {
 		Name: "page_preview", Title: "Preview Home screen", ReadOnly: true, OpenWorld: true,
 		Description: "Preview a Home screen or library page for Everyone (viewerId=0) or a specific viewer, optionally at a given date/time (at, e.g. 2026-12-20 for Christmas) and optionally with draft changes matching page_apply.",
 		InputSchema: schema(merge(pageDraftSchemaProps(false), map[string]any{
+			"offset":    pInt("Start after this number of preview rows", 0, 1<<30),
+			"limit":     pInt("Maximum preview rows (default 20)", 1, 40),
 			"at":        pString("Optional date or timestamp to preview at (YYYY-MM-DD or RFC3339), useful for seasonal schedules", 40),
 			"itemLimit": pInt("Sample titles per row (1..15, default 5)", 1, 15),
 		})),
@@ -354,6 +385,10 @@ func pagePreviewTool(d Deps) tools.Tool {
 				return tools.Result{}, err
 			}
 			itemLimit, err := intArg(in, "itemLimit", 5, 1, 15)
+			if err != nil {
+				return tools.Result{}, err
+			}
+			offset, limit, err := curationWindow(in)
 			if err != nil {
 				return tools.Result{}, err
 			}
@@ -382,7 +417,7 @@ func pagePreviewTool(d Deps) tools.Tool {
 				if err != nil {
 					return tools.Result{}, err
 				}
-				if err := built.previewable.ValidateStructure(); err != nil {
+				if err := built.finalDraft.ValidateStructure(); err != nil {
 					return tools.Result{}, tools.Userf("invalid page draft: %v", err)
 				}
 				draftPage = &built.previewable
@@ -409,7 +444,7 @@ func pagePreviewTool(d Deps) tools.Tool {
 				return tools.Result{}, mapPageErr(err)
 			}
 			rowsOut := make([]map[string]any, 0, len(preview.Rows))
-			for _, r := range preview.Rows {
+			for _, r := range curationSlice(preview.Rows, offset, limit) {
 				titles := make([]any, 0, min(itemLimit, len(r.Items)))
 				for _, t := range r.Items[:min(itemLimit, len(r.Items))] {
 					titles = append(titles, titleSummary(t))
@@ -435,10 +470,11 @@ func pagePreviewTool(d Deps) tools.Tool {
 				rowsOut = append(rowsOut, rowMap)
 			}
 			data := map[string]any{
-				"page":    key,
-				"at":      at.Format(time.RFC3339),
-				"summary": preview.Summary,
-				"rows":    rowsOut,
+				"page":     key,
+				"at":       at.Format(time.RFC3339),
+				"summary":  preview.Summary,
+				"rows":     rowsOut,
+				"rowCount": len(preview.Rows), "offset": offset, "limit": limit,
 			}
 			if preview.Access != nil {
 				data["access"] = preview.Access
@@ -506,7 +542,13 @@ func pageApplyTool(d Deps) tools.Tool {
 			if err != nil {
 				return tools.Result{}, err
 			}
-			if err := built.previewable.ValidateStructure(); err != nil {
+			if validator, ok := d.Pages.(interface {
+				NormalizePage(context.Context, core.RowPage) (core.RowPage, error)
+			}); ok {
+				if _, err := validator.NormalizePage(ctx, built.finalDraft); err != nil {
+					return tools.Result{}, mapPageErr(err)
+				}
+			} else if err := built.finalDraft.ValidateStructure(); err != nil {
 				return tools.Result{}, tools.Userf("invalid page update: %v", err)
 			}
 			// Verify assembly via PreviewPage before proposing so invalid source
@@ -522,10 +564,13 @@ func pageApplyTool(d Deps) tools.Tool {
 
 			details := []tools.ProposalDetail{
 				{Label: "Page", Value: string(key)},
-				{Label: "Target", Value: targetLabel},
+				{Label: "Viewer", Value: targetLabel},
 			}
 			if summaryText != "" {
-				details = append(details, tools.ProposalDetail{Label: "Design", Value: summaryText})
+				details = append(details, tools.ProposalDetail{Label: "Summary", Value: summaryText})
+			}
+			if _, replaced := in["layout"]; replaced {
+				details = append(details, tools.ProposalDetail{Label: "Effect", Value: "Replace the page layout for this viewer or for everyone, as shown above."})
 			}
 			if len(built.newCollections) > 0 {
 				names := make([]string, 0, len(built.newCollections))
@@ -541,11 +586,11 @@ func pageApplyTool(d Deps) tools.Tool {
 				details = append(details, tools.ProposalDetail{Label: "Updated rows", Value: truncate(strings.Join(built.updatedRowLabels, ", "), 300)})
 			}
 			if len(built.removedRowLabels) > 0 {
-				details = append(details, tools.ProposalDetail{Label: "Hidden / removed", Value: truncate(strings.Join(built.removedRowLabels, ", "), 300)})
+				details = append(details, tools.ProposalDetail{Label: "Removed rows", Value: truncate(strings.Join(built.removedRowLabels, ", "), 300)})
 			}
 			previewSummary := fmt.Sprintf("%d visible rows", preview.Summary.Rows)
-			if len(built.pendingRefCount) > 0 {
-				previewSummary = fmt.Sprintf("%d visible rows (%d existing + %d new collection rows)", preview.Summary.Rows+len(built.pendingRefCount), preview.Summary.Rows, len(built.pendingRefCount))
+			if len(built.rowCollectionRefs) > 0 {
+				previewSummary = fmt.Sprintf("%d visible rows. %d rows use new collections and are previewed separately.", preview.Summary.Rows, len(built.rowCollectionRefs))
 			}
 			details = append(details, tools.ProposalDetail{
 				Label: "Preview",
@@ -622,6 +667,9 @@ func pageApplyTool(d Deps) tools.Tool {
 					"addedRows":   built.addedRowLabels,
 					"updatedRows": built.updatedRowLabels,
 					"removedRows": built.removedRowLabels,
+					"onlyFixed":   saved.OnlyFixed,
+					"listOrder":   saved.ListOrder,
+					"skipHome":    saved.SkipHome,
 				}
 				if len(createdOut) > 0 {
 					data["createdCollections"] = createdOut
@@ -692,7 +740,7 @@ func pageResetTool(d Deps) tools.Tool {
 					{Label: "Effect", Value: "Removes viewer-only rows and overrides; viewer reverts to shared layout"},
 				}
 
-				return propose("Reset viewer Home screen", fmt.Sprintf("Reset %s customizations for %s", pageDisplayName(key), targetName), details, inputCopy,
+				return propose("Reset Home screen", fmt.Sprintf("Reset %s customizations for %s", pageDisplayName(key), targetName), details, inputCopy,
 					func(ctx context.Context) (tools.Result, error) {
 						saved, err := d.Pages.SavePageVariant(ctx, draft, viewerID)
 						if err != nil {
@@ -726,7 +774,7 @@ func pageResetTool(d Deps) tools.Tool {
 
 func viewerCatalogRulesSetTool(d Deps) tools.Tool {
 	return tool(tools.Tool{
-		Name: "viewer_catalog_rules_set", Title: "Set viewer catalog visibility rules", Destructive: true, OpenWorld: true,
+		Name: "viewer_catalog_rules_set", Title: "Change catalogue visibility", Destructive: true, OpenWorld: true,
 		Description: "Propose per-viewer catalog visibility rules (separate from Home layout): e.g. allowlist-only mode (mode='custom', visibilityDefault='hide', with 'show' rules) or targeted hide rules with scope='discovery' (hide from browsing/Home/Trending/New Releases) or scope='everywhere' (hide from browsing and search). Never allowed on the owner account.",
 		InputSchema: schema(map[string]any{
 			"viewerId":          pInt("Target viewer ID (cannot be the owner)", 1, 1<<50),
@@ -820,7 +868,7 @@ func viewerCatalogRulesSetTool(d Deps) tools.Tool {
 			if err != nil {
 				return tools.Result{}, err
 			}
-			return propose("Update catalogue visibility", fmt.Sprintf("Change what %s can see in the catalogue", targetName), details, replay,
+			return propose("Change catalogue visibility", fmt.Sprintf("Change what %s can see in the catalogue", targetName), details, replay,
 				func(ctx context.Context) (tools.Result, error) {
 					if err := d.Viewers.SetCatalogRules(tools.WithSettingMatch(ctx, match), viewerID, rules); err != nil {
 						return tools.Result{}, err
@@ -840,7 +888,7 @@ func viewerCatalogRulesSetTool(d Deps) tools.Tool {
 
 func viewerTasteSetTool(d Deps) tools.Tool {
 	return tool(tools.Tool{
-		Name: "viewer_taste_set", Title: "Set viewer taste overrides",
+		Name: "viewer_taste_set", Title: "Adjust viewer recommendations",
 		Description: "Propose boosting or suppressing genres, people (TMDB IDs), or keywords in a viewer's learned taste profile (weight -1.0 to 1.0) and refreshing their personalized recommendations.",
 		InputSchema: schema(map[string]any{
 			"viewerId":         pInt("Viewer ID from viewers_list", 1, 1<<50),
@@ -898,11 +946,11 @@ func viewerTasteSetTool(d Deps) tools.Tool {
 			}
 			details := []tools.ProposalDetail{
 				{Label: "Viewer", Value: targetName},
-				{Label: "Overrides", Value: truncate(strings.Join(summaries, ", "), 300)},
+				{Label: "Preferences", Value: truncate(strings.Join(summaries, ", "), 300)},
 			}
 			savedUser := *user
 			savedOverrides := slices.Clone(finalOverrides)
-			return propose("Update viewer taste", fmt.Sprintf("Adjust recommendations for %s", targetName), details, replay,
+			return propose("Adjust viewer recommendations", fmt.Sprintf("Adjust recommendations for %s", targetName), details, replay,
 				func(ctx context.Context) (tools.Result, error) {
 					profile, err := d.Viewers.SetTasteOverrides(tools.WithSettingMatch(ctx, match), &savedUser, savedOverrides)
 					if err != nil {
@@ -998,7 +1046,22 @@ func pageDraftSchemaProps(includeReplayFields bool) map[string]any {
 	}
 
 	return map[string]any{
-		"page":             pString(`Page key ("home" or "library:<id>/<tab>"). Defaults to "home".`, 80),
+		"page": pString(`Page key ("home" or "library:<id>/<tab>"). Defaults to "home".`, 80),
+		"layout": map[string]any{
+			"type":                 "object",
+			"description":          "Optional complete page layout in the console format. Supports all row settings, including Seasonal rows, rows within a collection page, excluded picks, list order and viewer variants. Prefer individual row edits for small changes.",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"rows":          map[string]any{"type": "array", "maxItems": 200, "items": map[string]any{"type": "object"}},
+				"variants":      map[string]any{"type": "array", "maxItems": 200, "items": map[string]any{"type": "object"}},
+				"excludedPicks": map[string]any{"type": "array", "maxItems": 200, "items": map[string]any{"type": "object"}},
+				"listOrder":     pBool("Keep rows in the listed order"),
+				"onlyFixed":     pBool("Show only fixed rows"),
+				"skipHome":      pBool("Leave out titles already shown on Home"),
+				"tuning":        map[string]any{"type": "object"},
+			},
+			"required": []string{"rows"},
+		},
 		"viewerId":         pInt("0 = edit shared page for Everyone; >0 = edit only this viewer's variant", 0, 1<<50),
 		"onlyFixed":        pBool("Hide automatic Ether picks so only fixed/explicit rows appear"),
 		"hideAllOtherRows": pBool("Only valid when viewerId>0: hides automatic picks and all existing shared rows not kept in updateRows"),
@@ -1064,7 +1127,6 @@ type builtPageDraft struct {
 	previewable       core.RowPage
 	newCollections    []preparedCollection
 	rowCollectionRefs map[string]string
-	pendingRefCount   map[string]bool
 	addedRowLabels    []string
 	updatedRowLabels  []string
 	removedRowLabels  []string
@@ -1072,7 +1134,7 @@ type builtPageDraft struct {
 }
 
 func hasDraftChanges(in map[string]any) bool {
-	for _, k := range []string{"onlyFixed", "hideAllOtherRows", "tuning", "newCollections", "addRows", "updateRows", "removeRowIds"} {
+	for _, k := range []string{"layout", "onlyFixed", "hideAllOtherRows", "tuning", "newCollections", "addRows", "updateRows", "removeRowIds"} {
 		if v, ok := in[k]; ok && v != nil {
 			return true
 		}
@@ -1084,9 +1146,52 @@ func buildPageDraft(ctx context.Context, d Deps, doc core.PageDocument, key core
 	p := cloneRowPage(doc.Page)
 	p.Key = key
 
+	if layout, ok := in["layout"]; ok {
+		raw, err := json.Marshal(layout)
+		if err != nil || len(raw) > 128<<10 {
+			return nil, tools.Userf("The layout is too large. Make smaller changes and try again.")
+		}
+		var draft core.RowPage
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&draft); err != nil {
+			return nil, tools.Userf("Check the page layout: %v", err)
+		}
+		p.Rows, p.ListOrder = draft.Rows, draft.ListOrder
+		p.OnlyFixed, p.SkipHome, p.Tuning = draft.OnlyFixed, draft.SkipHome, draft.Tuning
+		// Omitted viewer data retains the stored choices.
+		if draft.Variants != nil {
+			p.Variants = draft.Variants
+		}
+		if draft.ExcludedPicks != nil {
+			p.ExcludedPicks = draft.ExcludedPicks
+		}
+		for i := range p.Rows {
+			if p.Rows[i].ID == "" {
+				p.Rows[i].ID = newRowID()
+			}
+		}
+	}
+
 	prepared, replayNewColls, err := prepareNewCollections(ctx, d, in["newCollections"])
 	if err != nil {
 		return nil, err
+	}
+	var replayLayout map[string]any
+	if _, hasLayout := in["layout"]; hasLayout && forApply {
+		var err error
+		replayLayout, err = toJSONMap(map[string]any{
+			"rows": append([]core.Row{}, p.Rows...), "variants": append([]core.PageVariant{}, p.Variants...), "excludedPicks": append([]core.PagePickExclusion{}, p.ExcludedPicks...),
+			"listOrder": p.ListOrder, "onlyFixed": p.OnlyFixed, "skipHome": p.SkipHome, "tuning": p.Tuning,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range replayLayout {
+			if v == nil {
+				delete(replayLayout, k)
+			}
+		}
 	}
 	tempIDs := make(map[string]bool, len(prepared))
 	for _, nc := range prepared {
@@ -1133,7 +1238,6 @@ func buildPageDraft(ctx context.Context, d Deps, doc core.PageDocument, key core
 	out := &builtPageDraft{
 		newCollections:    prepared,
 		rowCollectionRefs: map[string]string{},
-		pendingRefCount:   map[string]bool{},
 	}
 
 	removeIDs, err := stringSliceArg(in["removeRowIds"], "removeRowIds", 50, 16)
@@ -1147,6 +1251,9 @@ func buildPageDraft(ctx context.Context, d Deps, doc core.PageDocument, key core
 		}
 		label := firstNonEmpty(p.Rows[idx].Name, p.Rows[idx].Source.Kind, rid)
 		out.removedRowLabels = append(out.removedRowLabels, label)
+		if viewerID > 0 && !p.Rows[idx].Placement.Audience.Includes(viewerID) {
+			return nil, tools.Userf("That row is not available to this viewer.")
+		}
 		if viewerID == 0 || isSoleViewerRow(p.Rows[idx], viewerID) {
 			p.Rows = append(p.Rows[:idx], p.Rows[idx+1:]...)
 			removeOverride(&p, viewerID, rid)
@@ -1167,6 +1274,9 @@ func buildPageDraft(ctx context.Context, d Deps, doc core.PageDocument, key core
 			return nil, tools.Userf("updateRows: row %q is not on page %s", upd.RowID, key)
 		}
 		row := &p.Rows[idx]
+		if viewerID > 0 && !row.Placement.Audience.Includes(viewerID) {
+			return nil, tools.Userf("That row is not available to this viewer.")
+		}
 		out.updatedRowLabels = append(out.updatedRowLabels, firstNonEmpty(upd.Name, row.Name, row.Source.Kind, row.ID))
 		if viewerID == 0 || isSoleViewerRow(*row, viewerID) {
 			if upd.Name != "" {
@@ -1184,6 +1294,7 @@ func buildPageDraft(ctx context.Context, d Deps, doc core.PageDocument, key core
 				}
 				idx = slices.IndexFunc(p.Rows, func(r core.Row) bool { return r.ID == upd.RowID })
 				p.Rows = append(p.Rows[:idx], p.Rows[idx+1:]...)
+				removeOverride(&p, viewerID, upd.RowID)
 				continue
 			}
 			if upd.Mode != "" {
@@ -1227,16 +1338,11 @@ func buildPageDraft(ctx context.Context, d Deps, doc core.PageDocument, key core
 	if hideAllOthers {
 		vr := ensureVariant(&p, viewerID)
 		for _, r := range p.Rows {
-			if isSoleViewerRow(r, viewerID) || touchedShared[r.ID] {
+			if isSoleViewerRow(r, viewerID) || !r.Placement.Audience.Includes(viewerID) || touchedShared[r.ID] {
 				continue
 			}
-			if slices.IndexFunc(vr.Rows, func(o core.RowOverride) bool { return o.Row == r.ID }) < 0 {
-				vr.Rows = append(vr.Rows, core.RowOverride{
-					Row:       r.ID,
-					Placement: &core.RowPlacement{Mode: core.PlacementHide},
-				})
-				out.removedRowLabels = append(out.removedRowLabels, firstNonEmpty(r.Name, r.Source.Kind, r.ID))
-			}
+			setOverridePlacement(vr, r.ID, core.RowPlacement{Mode: core.PlacementHide})
+			out.removedRowLabels = append(out.removedRowLabels, firstNonEmpty(r.Name, r.Source.Kind, r.ID))
 		}
 	}
 
@@ -1259,7 +1365,6 @@ func buildPageDraft(ctx context.Context, d Deps, doc core.PageDocument, key core
 					return nil, tools.Userf("addRows[%d].collectionRef %q does not match any newCollections[].tempId", i, ar.CollectionRef)
 				}
 				out.rowCollectionRefs[rowID] = ar.CollectionRef
-				out.pendingRefCount[rowID] = true
 				if src.Params == nil {
 					src.Params = map[string]string{}
 				}
@@ -1326,6 +1431,9 @@ func buildPageDraft(ctx context.Context, d Deps, doc core.PageDocument, key core
 		replay := cloneMap(in)
 		replay["page"] = string(key)
 		replay["viewerId"] = viewerID
+		if replayLayout != nil {
+			replay["layout"] = replayLayout
+		}
 		if _, set := replay["expectedRevision"]; !set {
 			replay["expectedRevision"] = doc.Page.Revision
 		}
@@ -1406,6 +1514,9 @@ func prepareNewCollections(ctx context.Context, d Deps, raw any) ([]preparedColl
 			if spec == nil {
 				return nil, nil, tools.Userf("newCollections[%d]: draft produced an empty collection", i)
 			}
+		}
+		if strings.TrimSpace(spec.Name) == "" {
+			return nil, nil, tools.Userf("Give each new collection a name.")
 		}
 		prev, err := d.Collections.Preview(ctx, *spec, 5)
 		if err != nil {
@@ -1726,6 +1837,19 @@ func toJSONMap(v any) (map[string]any, error) {
 	return out, nil
 }
 
+func curationWindow(in map[string]any) (offset, limit int, err error) {
+	offset, err = intArg(in, "offset", 0, 0, 1<<30)
+	if err == nil {
+		limit, err = intArg(in, "limit", 20, 1, 40)
+	}
+	return
+}
+
+func curationSlice[T any](items []T, offset, limit int) []T {
+	start := min(offset, len(items))
+	return items[start:min(start+limit, len(items))]
+}
+
 func parsePageKey(in map[string]any) (core.PageKey, error) {
 	raw, err := optStr(in, "page", 80)
 	if err != nil {
@@ -1858,13 +1982,14 @@ func viewerSummaryMap(v ViewerSummary) map[string]any {
 
 func compactTaste(t *core.TasteProfile) map[string]any {
 	return map[string]any{
-		"confidence": t.Confidence,
-		"genres":     t.Genres[:min(10, len(t.Genres))],
-		"keywords":   t.Keywords[:min(10, len(t.Keywords))],
-		"people":     t.People[:min(10, len(t.People))],
-		"decades":    t.Decades[:min(5, len(t.Decades))],
-		"languages":  t.Languages[:min(5, len(t.Languages))],
-		"overrides":  t.Overrides,
+		"confidence":    t.Confidence,
+		"genres":        t.Genres[:min(10, len(t.Genres))],
+		"keywords":      t.Keywords[:min(10, len(t.Keywords))],
+		"people":        t.People[:min(10, len(t.People))],
+		"decades":       t.Decades[:min(5, len(t.Decades))],
+		"languages":     t.Languages[:min(5, len(t.Languages))],
+		"overrides":     t.Overrides[:min(50, len(t.Overrides))],
+		"overrideCount": len(t.Overrides),
 	}
 }
 

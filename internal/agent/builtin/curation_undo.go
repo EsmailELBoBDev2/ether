@@ -64,7 +64,7 @@ func resetPageAt(ctx context.Context, svc PageService, key core.PageKey, revisio
 
 func curationUndoTool(d Deps) tools.Tool {
 	return tool(tools.Tool{
-		Name: "curation_undo", Title: "Undo a Home screen or viewer change", Destructive: true,
+		Name: "curation_undo", Title: "Undo a change", Destructive: true,
 		Description: "Propose undoing an approved curation change by its original approval ID. If someone has since changed the same settings, inspect the current settings and prepare a fresh proposal instead.",
 		InputSchema: schema(map[string]any{
 			"approvalId": pString("Original approved change ID", 64),
@@ -89,7 +89,7 @@ func curationUndoTool(d Deps) tools.Tool {
 			if err != nil {
 				return tools.Result{}, err
 			}
-			return propose("Undo change", fmt.Sprintf("Restore the settings from before: %s", a.Description), nil, in,
+			return propose("Undo a change", fmt.Sprintf("Restore the settings from before: %s", a.Description), nil, in,
 				func(ctx context.Context) (tools.Result, error) {
 					if err := checkAndRestore(ctx); err != nil {
 						return tools.Result{}, err

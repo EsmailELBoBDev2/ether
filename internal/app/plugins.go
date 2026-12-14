@@ -161,8 +161,8 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 					}
 				}
 				if a.load != nil {
-					s := a.load.Snapshot()
-					if s.Current != nil && (s.Current.CPU > 85 || (s.Current.GPU != nil && *s.Current.GPU > 85)) {
+					cpu, gpu := a.load.CurrentLoad()
+					if cpu.Above(85) || gpu.Above(85) {
 						return true
 					}
 				}

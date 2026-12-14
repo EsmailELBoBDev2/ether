@@ -10,7 +10,7 @@ import (
 // item lookup on its unique item_ref even when PostgreSQL has no statistics.
 // In particular, the planner cannot rescan a field-first lookup index for
 // each item of a newly copied database.
-const pgBackfillItemsFromFields = `FROM plugin_item_fields f
+const pgBackfillItemFieldSource = `plugin_item_fields f
 CROSS JOIN LATERAL (
 	SELECT * FROM plugin_items WHERE item_ref=f.item_ref OFFSET 0
 ) i`

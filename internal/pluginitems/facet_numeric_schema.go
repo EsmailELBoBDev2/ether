@@ -122,7 +122,7 @@ func numericFieldSource(pg bool, where string) string {
 			" AS kind FROM plugin_kinds k " + values + " WHERE " + kind + " IN ('int','float','date','duration')), "
 		kind = "d.kind"
 		if pg {
-			from = pgBackfillItemsFromFields + `
+			from = pgBackfillItemFieldSource + `
 	JOIN decls d ON d.plugin_id=i.plugin_id AND d.kind_key=i.kind_key AND d.field=f.field WHERE f.v_text=''`
 		} else {
 			from = `plugin_item_fields f JOIN plugin_items i ON i.item_ref=f.item_ref
@@ -337,10 +337,11 @@ CREATE TRIGGER %s AFTER %s ON %s FOR EACH ROW %s EXECUTE FUNCTION %s();
 
 	// Scope moves replace memberships. Edits within one scope only change
 	// the counters for values that moved to another bucket.
-	const moved = "OLD.item_ref<>NEW.item_ref OR OLD.library_id<>NEW.library_id OR OLD.level<>NEW.level OR OLD.plugin_id<>NEW.plugin_id OR OLD.kind_key<>NEW.kind_key"
 	const moveCols = "item_ref,library_id,level,plugin_id,kind_key"
-	const reordered = "OLD.added_at<>NEW.added_at OR OLD.released<>NEW.released OR OLD.year<>NEW.year"
-	const ratingChanged = "OLD.rating<>NEW.rating"
+	const orderCols = "added_at,released,year"
+	moved := triggerColumnsChanged(pg, moveCols)
+	reordered := triggerColumnsChanged(pg, orderCols)
+	ratingChanged := triggerColumnsChanged(pg, "rating")
 	add("plugin_facet_number_item_move", item, "UPDATE OF "+moveCols, moved,
 		remove+";"+numericFacetMemberInsert+numericItemSource(pg, newItem)+";"+
 			numericFacetMemberInsert+numericFieldSource(pg, newFields)+";")
@@ -348,7 +349,7 @@ CREATE TRIGGER %s AFTER %s ON %s FOR EACH ROW %s EXECUTE FUNCTION %s();
 		remove+" AND field='' AND kind='rating';"+
 			numericFacetMemberInsert+"SELECT library_id,level,'rating','',ether_facet_float_key(rating),item_ref,released,added_at,year,CAST(rating AS TEXT)"+
 			" FROM plugin_items WHERE "+newItem+" AND rating>0;")
-	add("plugin_facet_number_item_update", item, "UPDATE OF released,added_at,year", "("+reordered+") AND NOT ("+moved+")",
+	add("plugin_facet_number_item_update", item, "UPDATE OF "+orderCols, "("+reordered+") AND NOT ("+moved+")",
 		remove+` AND field='' AND (
 			(kind='year' AND OLD.year<>NEW.year) OR
 			(kind='decade' AND (OLD.year/10<>NEW.year/10 OR NEW.year NOT BETWEEN 1000 AND 9999)) OR
@@ -366,13 +367,15 @@ CREATE TRIGGER %s AFTER %s ON %s FOR EACH ROW %s EXECUTE FUNCTION %s();
 	insertOldField := numericFacetMemberInsert + numericFieldSource(pg, "f.item_ref=OLD.item_ref AND f.field=OLD.field") + ";"
 	add("plugin_facet_number_field_insert", fields, "INSERT", "NEW.v_text=''", removeNewField+";"+insertField)
 	add("plugin_facet_number_field_delete", fields, "DELETE", "OLD.v_text=''", removeField+";"+insertOldField)
-	const fieldMoved = "OLD.item_ref<>NEW.item_ref OR OLD.field<>NEW.field"
-	const fieldColumns = "item_ref,field,v_text,v_int,v_real"
+	const fieldMoveCols = "item_ref,field"
+	const fieldValueCols = "v_text,v_int,v_real"
 	const numericField = "(OLD.v_text='' OR NEW.v_text='')"
-	add("plugin_facet_number_field_update", fields, "UPDATE OF "+fieldColumns,
-		numericField+" AND NOT ("+fieldMoved+") AND (OLD.v_text<>NEW.v_text OR OLD.v_int<>NEW.v_int OR OLD.v_real<>NEW.v_real)",
+	fieldMoved := triggerColumnsChanged(pg, fieldMoveCols)
+	fieldChanged := triggerColumnsChanged(pg, fieldValueCols)
+	add("plugin_facet_number_field_update", fields, "UPDATE OF "+fieldValueCols,
+		numericField+" AND NOT ("+fieldMoved+") AND ("+fieldChanged+")",
 		removeNewField+";"+insertField)
-	add("plugin_facet_number_field_move", fields, "UPDATE OF item_ref,field",
+	add("plugin_facet_number_field_move", fields, "UPDATE OF "+fieldMoveCols,
 		numericField+" AND ("+fieldMoved+")",
 		removeField+";"+insertOldField+removeNewField+";"+insertField)
 	return ddl.String()

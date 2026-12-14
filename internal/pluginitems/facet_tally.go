@@ -422,14 +422,14 @@ func backfillPersonTallyTx(ctx context.Context, tx *sql.Tx, isPG bool, libraryID
 		args = append(args, libraryID)
 	}
 
-	from := "FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref=f.item_ref"
+	from := "plugin_item_fields f JOIN plugin_items i ON i.item_ref=f.item_ref"
 	if isPG && libraryID == 0 {
-		from = pgBackfillItemsFromFields
+		from = pgBackfillItemFieldSource
 	}
 
 	rows, err := tx.QueryContext(ctx, `
 SELECT i.library_id, i.level, f.field, f.v_int, `+minExpr+`, COUNT(DISTINCT i.item_ref)
-`+from+`
+FROM `+from+`
 WHERE `+where.String()+`
 GROUP BY i.library_id, i.level, f.field, f.v_int`, args...)
 	if err != nil {
@@ -595,14 +595,14 @@ func backfillTallyRepsTx(ctx context.Context, tx *sql.Tx, isPG bool, libraryID i
 		args = append(args, libraryID)
 	}
 
-	from := "FROM plugin_items i JOIN plugin_item_fields f ON f.item_ref=i.item_ref"
+	from := "plugin_items i JOIN plugin_item_fields f ON f.item_ref=i.item_ref"
 	if isPG && libraryID == 0 {
-		from = pgBackfillItemsFromFields
+		from = pgBackfillItemFieldSource
 	}
 
 	rows, err := tx.QueryContext(ctx, `
 SELECT i.library_id, i.level, f.field, f.v_text, f.v_int, i.item_ref, i.released, i.added_at, i.year
-`+from+`
+FROM `+from+`
 WHERE `+where.String(), args...)
 	if err != nil {
 		return err

@@ -180,7 +180,7 @@ CREATE TABLE plugin_item_field_tally (
 );
 INSERT INTO plugin_item_field_tally(library_id, level, field, v_text, cnt)
 SELECT i.library_id, i.level, f.field, f.v_text, COUNT(*)
-` + from + `
+FROM ` + from + `
 WHERE f.v_text <> '' AND i.level <> ''
 GROUP BY i.library_id, i.level, f.field, f.v_text;
 INSERT INTO plugin_item_field_tally(library_id, level, field, v_text, cnt)
@@ -192,8 +192,8 @@ CREATE INDEX plugin_item_field_tally_count
 	ON plugin_item_field_tally(library_id, level, field, cnt DESC, v_text);
 `
 	}
-	store.Register("pluginitems", 7, fieldTallyMigration("FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref=f.item_ref"))
-	store.RegisterDialect("pluginitems", 7, store.Postgres, pgItemBackfillStats+store.TranslateDDL(fieldTallyMigration(pgBackfillItemsFromFields)))
+	store.Register("pluginitems", 7, fieldTallyMigration("plugin_item_fields f JOIN plugin_items i ON i.item_ref=f.item_ref"))
+	store.RegisterDialect("pluginitems", 7, store.Postgres, pgItemBackfillStats+store.TranslateDDL(fieldTallyMigration(pgBackfillItemFieldSource)))
 
 	store.Register("pluginitems", 5, `
 CREATE TABLE plugin_facet_expansions (

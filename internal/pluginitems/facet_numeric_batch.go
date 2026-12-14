@@ -34,10 +34,12 @@ func numericFacetBatchGuard(pg, batch bool, condition, pending, body string) (st
 	if pg {
 		return condition, "IF EXISTS (" + pending + ") THEN RETURN NULL; END IF;" + body
 	}
-	if condition != "" {
-		condition = "(" + condition + ") AND "
+	outsideBatch := "NOT EXISTS (" + pending + ")"
+	if condition == "" {
+		return outsideBatch, body
 	}
-	return condition + "NOT EXISTS (" + pending + ")", body
+	// CASE evaluates the row comparisons before probing the batch table.
+	return "CASE WHEN (" + condition + ") THEN " + outsideBatch + " ELSE 0 END", body
 }
 
 func numericFacetPendingRef(row string) string {

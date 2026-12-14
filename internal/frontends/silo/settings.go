@@ -95,6 +95,29 @@ func (d settingDefinition) acceptsScope(scope string) bool {
 	return false
 }
 
+// settingInteger accepts all JSON number spellings of a whole number.
+func settingInteger(raw json.RawMessage) (int64, error) {
+	var number *float64
+	if err := json.Unmarshal(raw, &number); err != nil {
+		return 0, err
+	}
+	if number == nil || math.Trunc(*number) != *number || *number < math.MinInt64 || *number >= -float64(math.MinInt64) {
+		return 0, errors.New("expected an integer")
+	}
+	return int64(*number), nil
+}
+
+func (d settingDefinition) normalizeInteger(raw json.RawMessage) (json.RawMessage, error) {
+	if (d.kind != "integer" && !d.numeric) || string(raw) == "null" {
+		return raw, nil
+	}
+	value, err := settingInteger(raw)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(strconv.FormatInt(value, 10)), nil
+}
+
 func (d settingDefinition) valid(raw json.RawMessage) bool {
 	if string(raw) == "null" {
 		return d.nullable
@@ -107,9 +130,12 @@ func (d settingDefinition) valid(raw json.RawMessage) bool {
 	case "boolean":
 		_, ok := value.(bool)
 		return ok
-	case "integer", "number":
+	case "integer":
+		n, err := settingInteger(raw)
+		return err == nil && (!d.hasMinimum || float64(n) >= d.minimum) && (!d.hasMaximum || float64(n) <= d.maximum)
+	case "number":
 		v, ok := value.(float64)
-		return ok && !math.IsInf(v, 0) && (d.kind != "integer" || math.Trunc(v) == v) && (!d.hasMinimum || v >= d.minimum) && (!d.hasMaximum || v <= d.maximum)
+		return ok && !math.IsInf(v, 0) && (!d.hasMinimum || v >= d.minimum) && (!d.hasMaximum || v <= d.maximum)
 	case "string":
 		_, ok := value.(string)
 		return ok
@@ -121,11 +147,11 @@ func (d settingDefinition) valid(raw json.RawMessage) bool {
 		return language.Valid(v)
 	case "enum":
 		if d.numeric {
-			v, ok := value.(float64)
-			if !ok || math.Trunc(v) != v {
+			v, err := settingInteger(raw)
+			if err != nil {
 				return false
 			}
-			text := strconv.FormatInt(int64(v), 10)
+			text := strconv.FormatInt(v, 10)
 			for _, choice := range d.choices {
 				if choice == text {
 					return true
@@ -390,11 +416,15 @@ func settingTrackEdit(key string, raw json.RawMessage, reset bool) (frontend.Tra
 		}
 		patch.SubtitleAppearance = &raw
 	case "bitrate":
-		var value int
-		if err := json.Unmarshal(raw, &value); err != nil {
-			return edit, err
+		bitrate := 0
+		if string(raw) != "null" {
+			value, err := settingInteger(raw)
+			if err != nil {
+				return edit, err
+			}
+			bitrate = int(value)
 		}
-		patch.MaxBitrateKbps = &value
+		patch.MaxBitrateKbps = &bitrate
 	case "height":
 		var value string
 		if err := json.Unmarshal(raw, &value); err != nil {
@@ -511,6 +541,49 @@ func (i *instance) getSetting(r *http.Request, viewer *frontend.Viewer, key, sco
 	return value, true, nil
 }
 
+type resolvedSetting struct {
+	value   json.RawMessage
+	source  string
+	scopeID string
+}
+
+func (i *instance) effectiveSetting(r *http.Request, viewer *frontend.Viewer, key string) (resolvedSetting, error) {
+	d := settingDefinitions[key]
+	fallback := resolvedSetting{value: json.RawMessage(d.defaultJSON), source: "default"}
+	if viewer == nil || i.host.Preferences == nil {
+		return fallback, nil
+	}
+	for _, scope := range []string{"profile_device", "profile_series", "profile_library", "profile_client", "profile", "account"} {
+		if !d.acceptsScope(scope) {
+			continue
+		}
+		id, ok := i.settingScope(r, viewer, scope)
+		if !ok {
+			continue
+		}
+		stored, found, err := i.getSetting(r, viewer, key, scope, id)
+		if err != nil {
+			return resolvedSetting{}, err
+		}
+		if found {
+			value, err := d.normalizeInteger(stored.Value)
+			return resolvedSetting{value: value, source: scope, scopeID: id}, err
+		}
+	}
+	// Older profile writes predate the revisioned settings store.
+	if d.acceptsScope("profile") && !trackField(key) {
+		value, err := i.legacyProfileSetting(r, viewer, key)
+		if err != nil {
+			return resolvedSetting{}, err
+		}
+		if value != nil {
+			value, err = d.normalizeInteger(value)
+			return resolvedSetting{value: value, source: "profile"}, err
+		}
+	}
+	return fallback, nil
+}
+
 func (i *instance) settingValues(w http.ResponseWriter, r *http.Request) {
 	v, _, err := i.viewer(r)
 	if err != nil || v == nil {
@@ -552,113 +625,93 @@ func (i *instance) settingValues(w http.ResponseWriter, r *http.Request) {
 		}
 		seen[key] = true
 		row := map[string]any{"key": key, "value": json.RawMessage(d.defaultJSON), "source": "default", "definition_revision": d.contractRevision()}
-		for _, scope := range []string{"profile_device", "profile_series", "profile_library", "profile_client", "profile", "account"} {
-			if trackField(key) || !d.acceptsScope(scope) {
-				continue
-			}
-			id, ok := i.settingScope(r, v, scope)
-			if !ok {
-				continue
-			}
-			stored, found, err := i.getSetting(r, v, key, scope, id)
+		if !trackField(key) {
+			setting, err := i.effectiveSetting(r, v, key)
 			if err != nil {
 				http.Error(w, "Unavailable", 503)
 				return
 			}
-			if !found {
-				continue
+			row["value"], row["source"] = setting.value, setting.source
+			if setting.source != "default" {
+				row["scope"] = setting.source
+				if setting.source != "account" {
+					row["profile_id"] = i.viewerWireID(r.Context(), v.ID)
+				}
 			}
-			row["value"] = stored.Value
-			row["source"] = scope
-			row["scope"] = scope
-			if scope != "account" {
-				row["profile_id"] = i.viewerWireID(r.Context(), v.ID)
+			switch setting.source {
+			case "profile_device":
+				row["device_id"] = setting.scopeID
+			case "profile_client":
+				row["client_family"] = setting.scopeID
+			case "profile_library":
+				row["library_id"], _ = i.wireID(r.Context(), "library", setting.scopeID)
+			case "profile_series":
+				row["series_id"] = setting.scopeID
 			}
+			items = append(items, row)
+			continue
+		}
+		// Every playback field must come from the same resolved rules and sources.
+		if !tracksLoaded {
+			svc, ok := i.host.TrackPreferences.(frontend.ScopedTrackPreferenceService)
+			if !ok {
+				http.Error(w, "Unavailable", 503)
+				return
+			}
+			tracks, bitrate, height, quality, trackSources, err = svc.GetScoped(r.Context(), v, settingTrackScope(r, i, v))
+			if err != nil {
+				http.Error(w, "Unavailable", 503)
+				return
+			}
+			tracksLoaded = true
+		}
+		switch key {
+		case "playback.audio_language":
+			if len(tracks.AudioLanguages) > 0 {
+				row["value"] = tracks.AudioLanguages[0]
+			} else {
+				row["value"] = nil
+			}
+		case "playback.subtitle_language":
+			if len(tracks.SubtitleLanguages) > 0 {
+				row["value"] = tracks.SubtitleLanguages[0]
+			} else {
+				row["value"] = nil
+			}
+		case "playback.subtitle_mode":
+			row["value"] = map[string]string{"off": "off", "always": "always", "foreign-only": "auto", "forced-only": "auto"}[tracks.SubtitleMode]
+		case "playback.subtitle_appearance":
+			if len(tracks.SubtitleAppearance) > 0 && validSubtitleAppearance(tracks.SubtitleAppearance) {
+				row["value"] = json.RawMessage(tracks.SubtitleAppearance)
+			}
+		case "playback.max_bitrate_kbps":
+			if bitrate > 0 {
+				row["value"] = bitrate
+			} else {
+				row["value"] = nil
+			}
+		case "playback.preferred_quality":
+			if quality != "" {
+				row["value"] = quality
+			} else if height > 0 {
+				row["value"] = strconv.Itoa(height) + "p"
+			} else {
+				row["value"] = "auto"
+			}
+		}
+		field := trackFields[key]
+		scope := map[string]string{"device": "profile_device", "series": "profile_series", "library": "profile_library", "profile": "profile"}[trackSources[field]]
+		if scope != "" {
+			row["source"], row["scope"], row["profile_id"] = scope, scope, i.viewerWireID(r.Context(), v.ID)
+		}
+		if id, ok := i.settingScope(r, v, scope); ok {
 			switch scope {
 			case "profile_device":
 				row["device_id"] = id
-			case "profile_client":
-				row["client_family"] = id
 			case "profile_library":
 				row["library_id"], _ = i.wireID(r.Context(), "library", id)
 			case "profile_series":
 				row["series_id"] = id
-			}
-			break
-		}
-		if row["source"] == "default" && !trackField(key) && d.acceptsScope("profile") {
-			value, err := i.legacyProfileSetting(r, v, key)
-			if err != nil {
-				http.Error(w, "Unavailable", 503)
-				return
-			}
-			if value != nil {
-				row["value"], row["source"], row["scope"], row["profile_id"] = value, "profile", "profile", i.viewerWireID(r.Context(), v.ID)
-			}
-		}
-		if trackField(key) {
-			// Every playback field must come from the same resolved rules and sources.
-			if !tracksLoaded {
-				svc, ok := i.host.TrackPreferences.(frontend.ScopedTrackPreferenceService)
-				if !ok {
-					http.Error(w, "Unavailable", 503)
-					return
-				}
-				tracks, bitrate, height, quality, trackSources, err = svc.GetScoped(r.Context(), v, settingTrackScope(r, i, v))
-				if err != nil {
-					http.Error(w, "Unavailable", 503)
-					return
-				}
-				tracksLoaded = true
-			}
-			switch key {
-			case "playback.audio_language":
-				if len(tracks.AudioLanguages) > 0 {
-					row["value"] = tracks.AudioLanguages[0]
-				} else {
-					row["value"] = nil
-				}
-			case "playback.subtitle_language":
-				if len(tracks.SubtitleLanguages) > 0 {
-					row["value"] = tracks.SubtitleLanguages[0]
-				} else {
-					row["value"] = nil
-				}
-			case "playback.subtitle_mode":
-				row["value"] = map[string]string{"off": "off", "always": "always", "foreign-only": "auto", "forced-only": "auto"}[tracks.SubtitleMode]
-			case "playback.subtitle_appearance":
-				if len(tracks.SubtitleAppearance) > 0 && validSubtitleAppearance(tracks.SubtitleAppearance) {
-					row["value"] = json.RawMessage(tracks.SubtitleAppearance)
-				}
-			case "playback.max_bitrate_kbps":
-				if bitrate > 0 {
-					row["value"] = bitrate
-				} else {
-					row["value"] = nil
-				}
-			case "playback.preferred_quality":
-				if quality != "" {
-					row["value"] = quality
-				} else if height > 0 {
-					row["value"] = strconv.Itoa(height) + "p"
-				} else {
-					row["value"] = "auto"
-				}
-			}
-			field := trackFields[key]
-			scope := map[string]string{"device": "profile_device", "series": "profile_series", "library": "profile_library", "profile": "profile"}[trackSources[field]]
-			if scope != "" {
-				row["source"], row["scope"], row["profile_id"] = scope, scope, i.viewerWireID(r.Context(), v.ID)
-			}
-			if id, ok := i.settingScope(r, v, scope); ok {
-				switch scope {
-				case "profile_device":
-					row["device_id"] = id
-				case "profile_library":
-					row["library_id"], _ = i.wireID(r.Context(), "library", id)
-				case "profile_series":
-					row["series_id"] = id
-				}
 			}
 		}
 		items = append(items, row)
@@ -694,12 +747,10 @@ func (i *instance) settingWrite(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Bad Request", 400)
 			return
 		}
-		value = body.Value
-		if d.kind == "integer" && string(value) != "null" {
-			var number float64
-			// valid checked the bounds and integrality.
-			_ = json.Unmarshal(value, &number)
-			value = json.RawMessage(strconv.FormatInt(int64(number), 10))
+		value, err = d.normalizeInteger(body.Value)
+		if err != nil {
+			http.Error(w, "Bad Request", 400)
+			return
 		}
 	}
 	client := settingsClient(scope, id)

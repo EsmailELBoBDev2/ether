@@ -247,7 +247,7 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 	if liveFile {
 		// The live edge is the only start. A file position would seek a tuner.
 		pos = 0
-	} else {
+	} else if versionHandle != "" {
 		pos = i.skipIntroAtStart(r, v, scope, key, versionHandle, pos)
 		b.Position = float64(pos) / float64(time.Second)
 	}
@@ -300,6 +300,10 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 		i.stopFailedAdmission(r.Context(), access, session.ID)
 		i.versionUnavailable(w, err, "match offer")
 		return
+	}
+	if offer.Target.DetailSource != "" {
+		pos = i.skipDetailSourceAtStart(r, scope, key, plan.Media, pos)
+		b.Position = pos.Seconds()
 	}
 	if !liveFile {
 		// The preferred subtitle lookup runs beside the stream start;

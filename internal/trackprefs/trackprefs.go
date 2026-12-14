@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -108,6 +107,22 @@ func (s *Service) forgetRules() {
 	s.mu.Unlock()
 }
 
+// currentRulesGeneration must be called with s.mu held.
+func (s *Service) currentRulesGeneration() uint64 {
+	if s.options.ViewerGeneration != nil {
+		if gen := s.options.ViewerGeneration(); gen != s.viewerGeneration {
+			s.viewerGeneration = gen
+			s.rulesGeneration++
+			s.rulesCache = nil
+		}
+	}
+	return s.rulesGeneration
+}
+
+func (s *Service) rulesMemoKey(kind string, generation uint64, user int64) string {
+	return fmt.Sprintf("trackprefs:%s:%p:%d:%d", kind, s, generation, user)
+}
+
 func cloneRules(r Rules) Rules {
 	r.AudioLanguages = append([]string(nil), r.AudioLanguages...)
 	r.SubtitleLanguages = append([]string(nil), r.SubtitleLanguages...)
@@ -203,8 +218,8 @@ type storedValue struct {
 	found bool
 }
 
-func (s *Service) storedRules(ctx context.Context, user int64) (Rules, bool, error) {
-	row, err := reqmemo.Do(ctx, "trackprefs:stored:"+strconv.FormatInt(user, 10), func() (storedValue, error) {
+func (s *Service) storedRules(ctx context.Context, generation uint64, user int64) (Rules, bool, error) {
+	row, err := reqmemo.Do(ctx, s.rulesMemoKey("stored", generation, user), func() (storedValue, error) {
 		var v storedValue
 		err := s.db.QueryRowContext(ctx, `SELECT rules FROM trackprefs_rules WHERE user_id=?`, user).Scan(&v.raw)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -230,10 +245,17 @@ func (s *Service) storedRules(ctx context.Context, user int64) (Rules, bool, err
 }
 
 func (s *Service) GetRules(ctx context.Context, user int64) (Rules, error) {
+	s.mu.Lock()
+	generation := s.currentRulesGeneration()
+	s.mu.Unlock()
+	return s.getRules(ctx, generation, user)
+}
+
+func (s *Service) getRules(ctx context.Context, generation uint64, user int64) (Rules, error) {
 	r := Default()
 	r = s.fillAccountLayer(ctx, user, r)
 	if user > 0 {
-		if shared, ok, err := s.storedRules(ctx, 0); err != nil {
+		if shared, ok, err := s.storedRules(ctx, generation, 0); err != nil {
 			return r, err
 		} else if ok {
 			r = overlayRules(r, shared)
@@ -244,7 +266,7 @@ func (s *Service) GetRules(ctx context.Context, user int64) (Rules, error) {
 			}
 		}
 	}
-	if own, ok, err := s.storedRules(ctx, user); err != nil {
+	if own, ok, err := s.storedRules(ctx, generation, user); err != nil {
 		return r, err
 	} else if ok {
 		r = overlayRules(r, own)

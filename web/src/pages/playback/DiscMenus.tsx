@@ -110,6 +110,7 @@ export function DiscMenus({
   const percent = status?.downloadSize
     ? Math.min(100, ((status.downloaded ?? 0) / status.downloadSize) * 100)
     : 0;
+  const javaMenusTitle = t("Blu-ray Java menus");
   const details = status ? (
     <span className="block">
       {!status.hostProvided ? (
@@ -120,7 +121,7 @@ export function DiscMenus({
         </span>
       ) : null}
       <span className="mt-2 block space-y-2 text-sm text-fg-muted">
-        <span role="status" className="block">
+        <span role="status" aria-label={javaMenusTitle} className="block">
           {statusText(status)}
         </span>
         {status.state === "downloading" ? (
@@ -165,7 +166,7 @@ export function DiscMenus({
             <span>
               {t("Let apps open DVD and Blu-ray menus from full-disc copies.")}
               {global.locked ? (
-                <span role="status" className="mt-2 block text-sm text-fg-muted">
+                <span className="mt-2 block text-sm text-fg-muted">
                   {t("Disabled by operator policy")}
                 </span>
               ) : null}
@@ -187,11 +188,11 @@ export function DiscMenus({
       {javaAllowed && status ? (
         <SettingsRow
           setting="disc-menus-java"
-          title={t("Blu-ray Java menus")}
+          title={javaMenusTitle}
           description={details}
           control={
             <Switch
-              aria-label={t("Blu-ray Java menus")}
+              aria-label={javaMenusTitle}
               checked={status.enabled}
               disabled={!global?.enabled || global.locked || status.locked || busy}
               onChange={(event) =>

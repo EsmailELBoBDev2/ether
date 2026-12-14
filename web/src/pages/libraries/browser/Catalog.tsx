@@ -49,7 +49,7 @@ import {
 import "./catalog.css";
 import { useCatalogAISearch } from "./useCatalogAISearch";
 import { CatalogFilterBar, compileQuery, readQuery } from "./CatalogFilterBar";
-import { CatalogToolbarTooltip } from "./CatalogToolbarTooltip";
+import { CatalogToolbarAction, CatalogToolbarTooltip } from "./CatalogToolbarTooltip";
 
 function AddToCollectionPicker({
   selected,
@@ -557,18 +557,17 @@ export function CatalogBrowser({
   const viewTools = (
     <div className="catalog-tools catalog-view-tools">
       {watchlistPicker(libraryToolbar && list)}
-      <CatalogToolbarTooltip label={t("Find on TMDB")} className="catalog-compact-tooltip">
-        <Button
-          size="sm"
-          variant="ghost"
-          className="catalog-compact-action catalog-find-title"
-          aria-label={t("Find on TMDB")}
-          onClick={() => setLookupOpen(true)}
-        >
-          <Search size={14} aria-hidden />
-          <span>{t("Find on TMDB")}</span>
-        </Button>
-      </CatalogToolbarTooltip>
+      <CatalogToolbarAction
+        collapse="find"
+        variant="ghost"
+        className="catalog-find-title"
+        label={t("Find on TMDB")}
+        icon={<Search size={14} />}
+        onClick={() => setLookupOpen(true)}
+      >
+        <Search size={14} />
+        {t("Find on TMDB")}
+      </CatalogToolbarAction>
       <CatalogToolbarTooltip label={t("Reload catalog")}>
         <Button
           size="sm"
@@ -675,6 +674,7 @@ export function CatalogBrowser({
     >
       <CatalogFilterBar
         unified={libraryToolbar}
+        adaptiveToolbar={embedded && libraryToolbar && list}
         leading={heading ? <h1 className="catalog-page-title">{heading}</h1> : undefined}
         actions={
           <>
@@ -698,29 +698,30 @@ export function CatalogBrowser({
                 )
               : headerActions}
             {canAdd ? (
-              <CatalogToolbarTooltip label={t("Add title")} className="catalog-compact-tooltip">
-                <Button
-                  size="sm"
-                  className="catalog-compact-action catalog-list-action"
-                  aria-label={t("Add title")}
-                  onClick={() =>
-                    setCreate({
-                      libraryId: libraryScope?.id,
-                      libraryType: libraryScope?.type === "show" ? "show" : "movie",
-                      type: libraryScope?.type === "show" ? "show" : "movie",
-                    })
-                  }
-                >
-                  <Plus size={15} aria-hidden />
-                  <span>{t("Add title")}</span>
-                </Button>
-              </CatalogToolbarTooltip>
+              <CatalogToolbarAction
+                collapse="add"
+                label={t("Add title")}
+                icon={<Plus size={15} />}
+                onClick={() =>
+                  setCreate({
+                    libraryId: libraryScope?.id,
+                    libraryType: libraryScope?.type === "show" ? "show" : "movie",
+                    type: libraryScope?.type === "show" ? "show" : "movie",
+                  })
+                }
+              >
+                <Plus size={15} />
+                {t("Add title")}
+              </CatalogToolbarAction>
             ) : null}
             {libraryToolbar && !unmatched ? (
               <>
                 {viewTools}
                 {sortTools}
-                <div ref={setSelectionToolbar} className={list ? "ms-auto" : undefined} />
+                <div
+                  ref={setSelectionToolbar}
+                  className={list ? "catalog-toolbar-selection ms-auto" : undefined}
+                />
               </>
             ) : null}
           </>

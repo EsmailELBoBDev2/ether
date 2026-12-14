@@ -1,9 +1,10 @@
 import { Button, Popover, toast } from "@braedonsaunders/appkit-ui";
-import { Bookmark, ChevronDown } from "lucide-react";
+import { Bookmark, ChevronDown, Users } from "lucide-react";
 import { useState } from "react";
 import { t } from "../../../i18n";
 import { api, apiFetch } from "../../../lib/api";
 import { useAsync } from "../../../lib/hooks";
+import { CatalogToolbarAction } from "./CatalogToolbarTooltip";
 
 function WatchlistViewerPicker({
   viewers,
@@ -19,21 +20,34 @@ function WatchlistViewerPicker({
   const [open, setOpen] = useState(false);
   const active = viewers.filter((v) => v.accessStatus !== "inactive");
   if (!active.length) return null;
+  const hint = t("Plex watchlist changes stay in Ether. Plex sync may restore removed titles.");
   return (
     <Popover
       open={open}
       onOpenChange={setOpen}
       trigger={
-        <Button
-          size="sm"
-          variant="outline"
-          className={compact ? "catalog-list-action" : undefined}
-          aria-expanded={open}
-          title={t("Plex watchlist changes stay in Ether. Plex sync may restore removed titles.")}
-          onClick={() => setOpen(!open)}
-        >
-          {compact ? t("Viewers") : t("Watchlist viewers")} <ChevronDown size={14} />
-        </Button>
+        compact ? (
+          <CatalogToolbarAction
+            collapse="viewers"
+            variant="outline"
+            label={t("Viewers")}
+            icon={<Users size={14} />}
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+          >
+            {t("Viewers")} <ChevronDown size={14} />
+          </CatalogToolbarAction>
+        ) : (
+          <Button
+            size="sm"
+            variant="outline"
+            aria-expanded={open}
+            title={hint}
+            onClick={() => setOpen(!open)}
+          >
+            {t("Watchlist viewers")} <ChevronDown size={14} />
+          </Button>
+        )
       }
     >
       <div className="grid max-h-72 min-w-48 gap-2 overflow-y-auto p-3 text-sm">
@@ -52,6 +66,7 @@ function WatchlistViewerPicker({
             {v.title || v.username}
           </label>
         ))}
+        {compact && <p className="max-w-64 text-xs text-fg-muted">{hint}</p>}
       </div>
     </Popover>
   );

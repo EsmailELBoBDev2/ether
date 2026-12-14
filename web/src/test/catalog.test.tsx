@@ -194,9 +194,7 @@ describe("Catalog workspace", () => {
     expect(last().get("secondaryDesc")).toBe("1");
     fireEvent.click(screen.getByRole("button", { name: "Reverse sort direction" }));
     await waitFor(() => expect(last().get("desc")).toBe("1"));
-    fireEvent.click(
-      screen.getByRole("button", { name: "Secondary sort · Reverse sort direction" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Reverse secondary sort" }));
     await waitFor(() => expect(last().get("secondaryDesc")).toBe("0"));
     fireEvent.click(screen.getByRole("button", { name: "Sort titles" }));
     expect(await screen.findByRole("menuitemradio", { name: "Year" })).toBeInTheDocument();

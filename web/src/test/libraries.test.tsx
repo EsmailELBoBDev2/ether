@@ -205,6 +205,14 @@ describe("Libraries workspace", () => {
     });
   });
 
+  it("omits the save action for a one-letter Library search", async () => {
+    renderApp("/libraries/1?view=list&q=s");
+    const search = await screen.findByRole("textbox", { name: "Find a title" }, { timeout: 15000 });
+    expect(search).toHaveValue("s");
+    expect(screen.queryByRole("button", { name: "Save as collection" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/can’t be saved as a collection/)).not.toBeInTheDocument();
+  });
+
   it("adds selected browse titles to a hand-picked collection and shows a toast", async () => {
     const { fake } = renderApp("/libraries/1", {}, (server) => {
       server.state.collections.push({

@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../../../i18n";
 import { CatalogSearch } from "./CatalogSearch";
 import { CatalogToolbarTooltip } from "./CatalogToolbarTooltip";
+import { useCatalogToolbarFit } from "./useCatalogToolbarFit";
 import { catalogValueLabel } from "./catalogValueLabel";
 import { api, apiFetch } from "../../../lib/api";
 import { useAsync, useDebouncedValue } from "../../../lib/hooks";
@@ -122,6 +123,7 @@ const fields = (): Field[] => [
 ];
 export function CatalogFilterBar({
   unified = false,
+  adaptiveToolbar = false,
   params,
   onChange,
   viewers,
@@ -139,10 +141,12 @@ export function CatalogFilterBar({
   leading?: ReactNode;
   actions?: ReactNode;
   unified?: boolean;
+  adaptiveToolbar?: boolean;
   aiEnabled?: boolean;
   aiBusy?: boolean;
   onAISearch?: (query: string) => void;
 }) {
+  const toolbar = useCatalogToolbarFit(adaptiveToolbar);
   const latestParams = useRef(params);
   useLayoutEffect(() => {
     latestParams.current = params;
@@ -263,7 +267,10 @@ export function CatalogFilterBar({
         }
       }}
     >
-      <div className="catalog-query-search">
+      <div
+        ref={toolbar}
+        className={`catalog-query-search${adaptiveToolbar ? " catalog-list-toolbar" : ""}`}
+      >
         {leading}
         <CatalogSearch
           label={t("Find a title")}
@@ -314,26 +321,28 @@ export function CatalogFilterBar({
             ) : null
           }
         />
-        {!collection ? (
-          <CatalogToolbarTooltip label={t("Filter")} className="catalog-narrow-tooltip">
-            <Button
-              size="sm"
-              variant="outline"
-              className="catalog-list-action catalog-narrow-action"
-              onClick={() => {
-                setPicker(!picker);
-                setEditing(null);
-              }}
-              aria-label={t("Filter")}
-              aria-expanded={picker}
-            >
-              <Plus size={14} aria-hidden />
-              <ListFilter size={14} className="catalog-narrow-icon" aria-hidden />
-              <span>{t("Filter")}</span>
-            </Button>
-          </CatalogToolbarTooltip>
-        ) : null}
-        {actions ? <div className="catalog-header-actions">{actions}</div> : null}
+        <div className="catalog-query-controls">
+          {!collection ? (
+            <CatalogToolbarTooltip label={t("Filter")} className="catalog-narrow-tooltip">
+              <Button
+                size="sm"
+                variant="outline"
+                className="catalog-list-action catalog-narrow-action"
+                onClick={() => {
+                  setPicker(!picker);
+                  setEditing(null);
+                }}
+                aria-label={t("Filter")}
+                aria-expanded={picker}
+              >
+                <Plus size={14} aria-hidden />
+                <ListFilter size={14} className="catalog-narrow-icon" aria-hidden />
+                <span>{t("Filter")}</span>
+              </Button>
+            </CatalogToolbarTooltip>
+          ) : null}
+          {actions ? <div className="catalog-header-actions">{actions}</div> : null}
+        </div>
       </div>
       {state.chips.length || legacy.length || undo !== null ? (
         <div className="catalog-query-chips">

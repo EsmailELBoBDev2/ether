@@ -4282,6 +4282,10 @@ func (s *Service) scoreRelease(rel core.Release, profile core.QualityProfile, ca
 	if scorerErr != nil {
 		return releaseScore{}, scorerErr
 	}
+	return scoreReleaseWith(scorer, rel, profile, caps, t, policy, facts)
+}
+
+func scoreReleaseWith(scorer *FormatScorer, rel core.Release, profile core.QualityProfile, caps core.ClientCaps, t *core.Title, policy releasepolicy.Result, facts formatFacts) (releaseScore, error) {
 	// A torrent season pack's total size is not the episode's
 	// (sizedForEpisode), so size formats see it as unknown.
 	formatRel := sizedForEpisode(rel)

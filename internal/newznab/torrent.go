@@ -44,10 +44,16 @@ func NormalizeInfoHash(s string) string {
 	return ""
 }
 
+// IsMagnetLink reports whether a download link uses the magnet URI scheme.
+func IsMagnetLink(link string) bool {
+	scheme, _, ok := strings.Cut(link, ":")
+	return ok && strings.EqualFold(scheme, "magnet")
+}
+
 // InfoHashFromMagnet extracts the v1 info hash from a magnet URI's
 // xt=urn:btih: parameter; "" when absent.
 func InfoHashFromMagnet(magnet string) string {
-	if !strings.HasPrefix(strings.ToLower(magnet), "magnet:") {
+	if !IsMagnetLink(magnet) {
 		return ""
 	}
 	values := MagnetValues(magnet)

@@ -78,7 +78,7 @@ func auditCategories(values []string) []string {
 	return out
 }
 
-// handleAuditLog serves GET /api/audit-log?q=&category=a,b&before=&limit=.
+// handleAuditLog serves GET /api/audit-log?q=&category=a,b&cursor=&before=&limit=.
 func (h *Handler) handleAuditLog(w http.ResponseWriter, r *http.Request) {
 	if h.deps.AuditLog == nil {
 		writeJSON(w, http.StatusOK, auditlog.Page{Entries: []auditlog.Entry{}, Categories: []auditlog.CategoryCount{}})
@@ -90,6 +90,7 @@ func (h *Handler) handleAuditLog(w http.ResponseWriter, r *http.Request) {
 	page, err := h.deps.AuditLog.List(r.Context(), auditlog.Query{
 		Q:          q.Get("q"),
 		Categories: auditCategories(q["category"]),
+		Cursor:     q.Get("cursor"),
 		Before:     before,
 		Limit:      limit,
 	})

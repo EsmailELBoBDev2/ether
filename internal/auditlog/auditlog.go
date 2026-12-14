@@ -13,7 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -87,7 +87,9 @@ type Query struct {
 	Q string
 	// Categories keeps entries in any of these categories; empty keeps all.
 	Categories []string
-	// Before returns entries older than this id (the previous page's Next).
+	// Cursor resumes before the (event time, ID) pair in the previous page's NextCursor.
+	Cursor string
+	// Before accepts the previous page's numeric Next for older clients.
 	Before int64
 	Limit  int
 }
@@ -102,6 +104,7 @@ type CategoryCount struct {
 type Page struct {
 	Entries    []Entry         `json:"entries"`
 	Next       int64           `json:"next,omitempty"`
+	NextCursor string          `json:"nextCursor,omitempty"`
 	Categories []CategoryCount `json:"categories"`
 }
 
@@ -331,40 +334,76 @@ func (s *Store) List(ctx context.Context, q Query) (Page, error) {
 	if limit > MaxLimit {
 		limit = MaxLimit
 	}
+	cutoff := s.now().Add(-s.retention).UnixMilli()
+	dialect := store.DialectOf(s.db)
+	opts := &sql.TxOptions{ReadOnly: true}
+	if dialect == store.Postgres {
+		opts.Isolation = sql.LevelRepeatableRead
+	}
+	tx, err := s.db.BeginTx(ctx, opts)
+	if err != nil {
+		return page, err
+	}
+	defer tx.Rollback()
+
 	where := []string{"at_ms >= ?"}
-	args := []any{s.now().Add(-s.retention).UnixMilli()}
+	args := []any{cutoff}
 	var cats []string
 	for _, c := range q.Categories {
-		if c = strings.TrimSpace(c); c != "" && !slices.Contains(cats, c) && len(cats) < 50 {
+		if c = strings.TrimSpace(c); c != "" {
 			cats = append(cats, c)
 		}
 	}
 	if len(cats) > 0 {
-		where = append(where, "category IN ("+strings.TrimSuffix(strings.Repeat("?,", len(cats)), ",")+")")
-		for _, c := range cats {
-			args = append(args, c)
+		// One bind parameter keeps large category selections within the
+		// database parameter limit. IN ignores repeated category names.
+		values, err := json.Marshal(cats)
+		if err != nil {
+			return page, err
+		}
+		predicate := "category IN (SELECT value FROM json_each(?))"
+		if dialect == store.Postgres {
+			predicate = "category IN (SELECT jsonb_array_elements_text(CAST(? AS jsonb)))"
+		}
+		where = append(where, predicate)
+		args = append(args, string(values))
+	}
+	if atMS, id, ok := parseCursor(q.Cursor); ok {
+		where = append(where, "(at_ms, id) < (?, ?)")
+		args = append(args, atMS, id)
+	} else if q.Before > 0 {
+		// Resolve older numeric cursors while the anchor still exists.
+		// If it aged out, preserve the original ID boundary.
+		var atMS int64
+		err := tx.QueryRowContext(ctx, "SELECT at_ms FROM audit_log WHERE id = ?", q.Before).Scan(&atMS)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			where = append(where, "id < ?")
+			args = append(args, q.Before)
+		case err != nil:
+			return page, err
+		default:
+			where = append(where, "(at_ms, id) < (?, ?)")
+			args = append(args, atMS, q.Before)
 		}
 	}
-	if q.Before > 0 {
-		where = append(where, "id < ?")
-		args = append(args, q.Before)
-	}
-	if text := strings.ToLower(strings.TrimSpace(q.Q)); text != "" {
-		like := "%" + escapeLike(clip(text, 200)) + "%"
+	if text := strings.TrimSpace(q.Q); text != "" {
+		fold := "unicode_lower"
+		if dialect == store.Postgres {
+			fold = "lower"
+		}
 		var ors []string
 		for _, col := range []string{"label", "action", "actor", "target", "details"} {
-			ors = append(ors, "LOWER("+col+") LIKE ? ESCAPE '\\'")
-			args = append(args, like)
+			ors = append(ors, store.Contains(dialect, fold+"("+col+")", fold+"(?)"))
+			args = append(args, text)
 		}
 		where = append(where, "("+strings.Join(ors, " OR ")+")")
 	}
-	query := `SELECT id, at_ms, category, action, label, actor, actor_id, target, status, details FROM audit_log`
-	if len(where) > 0 {
-		query += " WHERE " + strings.Join(where, " AND ")
-	}
-	query += " ORDER BY id DESC LIMIT ?"
+	query := `SELECT id, at_ms, category, action, label, actor, actor_id, target, status, details FROM audit_log
+		WHERE ` + strings.Join(where, " AND ") + " ORDER BY at_ms DESC, id DESC LIMIT ?"
+
 	args = append(args, limit+1)
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return page, err
 	}
@@ -387,9 +426,11 @@ func (s *Store) List(ctx context.Context, q Query) (Page, error) {
 	}
 	if len(page.Entries) > limit {
 		page.Entries = page.Entries[:limit]
-		page.Next = page.Entries[limit-1].ID
+		last := page.Entries[limit-1]
+		page.Next = last.ID
+		page.NextCursor = strconv.FormatInt(last.At.UnixMilli(), 10) + "," + strconv.FormatInt(last.ID, 10)
 	}
-	counts, err := s.db.QueryContext(ctx, `SELECT category, COUNT(*) FROM audit_log WHERE at_ms >= ? GROUP BY category ORDER BY category`, s.now().Add(-s.retention).UnixMilli())
+	counts, err := tx.QueryContext(ctx, `SELECT category, COUNT(*) FROM audit_log WHERE at_ms >= ? GROUP BY category ORDER BY category`, cutoff)
 	if err != nil {
 		return page, err
 	}
@@ -455,6 +496,12 @@ func clip(s string, n int) string {
 	return s[:cut]
 }
 
-func escapeLike(s string) string {
-	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+func parseCursor(cursor string) (atMS, id int64, ok bool) {
+	at, after, found := strings.Cut(cursor, ",")
+	if !found {
+		return 0, 0, false
+	}
+	atMS, atErr := strconv.ParseInt(at, 10, 64)
+	id, idErr := strconv.ParseInt(after, 10, 64)
+	return atMS, id, atErr == nil && idErr == nil && id > 0
 }

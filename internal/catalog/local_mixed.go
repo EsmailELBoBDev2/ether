@@ -21,25 +21,20 @@ func (c *Catalog) CachedAdmittedLocalTitles(ctx context.Context, keys []core.Rat
 	return c.cachedProjectedTitles(ctx, keys, c.visibleLocalTitle)
 }
 
-// LocalLibraryTitles hydrates known keys in a local library. The stored
-// membership is the availability gate for these keys.
+// LocalLibraryTitles checks local membership and browse policy for a set of
+// keys, then hydrates the admitted keys from title snapshots.
 func (c *Catalog) LocalLibraryTitles(ctx context.Context, f core.Filter, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
-	out := make(map[core.RatingKey]core.Title, len(keys))
 	if len(keys) == 0 || localLibrarySource(f) == "" {
-		return out, nil
+		return map[core.RatingKey]core.Title{}, nil
 	}
-	f = c.viewerPaging(ctx, f)
 	f.IncludeKeys = keys
-	where, args, err := c.browseWhere(f)
+	matched, err := c.matchTitleKeys(ctx, c.metadataReader(ctx), f)
 	if err != nil {
 		return nil, err
 	}
-	titles, err := c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t WHERE `+where, args...)
-	if err != nil {
-		return nil, err
+	admitted := make([]core.RatingKey, 0, len(matched))
+	for key := range matched {
+		admitted = append(admitted, key)
 	}
-	for _, title := range titles {
-		out[title.Key] = title
-	}
-	return out, nil
+	return c.CachedAdmittedLocalTitles(ctx, admitted)
 }

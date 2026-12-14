@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,7 +28,8 @@ func TestLocalLibraryBrowseIgnoresStreamedAdmission(t *testing.T) {
 		return core.LibraryExclusion{Action: "hide", Scope: scope, MediaType: "movie", Match: "all",
 			Rules: []core.CollectionRule{{Field: "language", Op: "is", Value: value}}}
 	}
-	c, err := New(db, nil, config.Catalog{ReleaseMode: config.ModeDigital}, nil, WithLibraryPolicies(LibraryPolicies{
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	c, err := New(db, nil, config.Catalog{ReleaseMode: config.ModeDigital}, nil, WithNow(func() time.Time { return now }), WithLibraryPolicies(LibraryPolicies{
 		MovieRules: []core.LibraryExclusion{hide(core.VisibilityDiscovery, "fr"), hide(core.VisibilityEverywhere, "ja")},
 	}))
 	if err != nil {
@@ -38,9 +40,11 @@ func TestLocalLibraryBrowseIgnoresStreamedAdmission(t *testing.T) {
 	source := core.LocalCatalogueSource(libraryID)
 	unknown, future, adult, everywhere, elsewhere := core.MovieKey(101), core.MovieKey(102), core.MovieKey(103), core.MovieKey(104), core.MovieKey(105)
 	show := core.ShowKey(106)
+	cinema := core.MovieKey(107)
 	for _, title := range []core.Title{
 		{Key: unknown, Type: core.TypeMovie, Title: "No date, language or poster", Year: 1913},
 		{Key: future, Type: core.TypeMovie, Title: "Owned future release", Released: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), Language: "fr"},
+		{Key: cinema, Type: core.TypeMovie, Title: "Cinema release with no home date", Released: now.AddDate(0, 0, -1)},
 		{Key: adult, Type: core.TypeMovie, Title: "Adult title", Adult: true},
 		{Key: everywhere, Type: core.TypeMovie, Title: "Hidden everywhere", Language: "ja"},
 		{Key: elsewhere, Type: core.TypeMovie, Title: "Outside this library"},
@@ -56,13 +60,37 @@ func TestLocalLibraryBrowseIgnoresStreamedAdmission(t *testing.T) {
 		}
 	}
 	f := core.Filter{Type: core.TypeMovie, CatalogueSources: []string{source}}
-	items, err := c.LocalLibraryTitles(ctx, f, []core.RatingKey{unknown, future, adult, everywhere, elsewhere, show})
-	if err != nil || len(items) != 2 || items[unknown].Key != unknown || items[future].Key != future {
-		t.Fatalf("local rank hydration: keys=%v err=%v", items, err)
+	c.ClearTitleSnapshots()
+	// Cached titles still have to pass the scoped membership and policy query.
+	c.PreloadStored(ctx, []core.RatingKey{unknown, adult, everywhere, elsewhere, show})
+	readCtx, stats := store.WithQueryStats(ctx)
+	items, err := c.LocalLibraryTitles(readCtx, f, []core.RatingKey{unknown, future, cinema, adult, everywhere, elsewhere, show})
+	if err != nil || len(items) != 3 || items[unknown].Key != unknown || items[future].Key != future || items[cinema].Key != cinema {
+		t.Fatalf("local library hydration: titles=%v err=%v", items, err)
+	}
+	var payloadQueries, payloadRows int64
+	for _, stmt := range stats.Statements() {
+		if strings.Contains(stmt.SQL, "detail_at FROM catalog_titles WHERE key IN") {
+			payloadQueries += stmt.Count
+			payloadRows += stmt.Rows
+		}
+	}
+	if payloadQueries != 1 || payloadRows != 2 {
+		t.Fatalf("local library hydration read %d title rows in %d batches, want two cold rows in one batch", payloadRows, payloadQueries)
+	}
+	admitted := []core.RatingKey{unknown, future, cinema}
+	warmCtx, warmStats := store.WithQueryStats(ctx)
+	items, err = c.CachedAdmittedLocalTitles(warmCtx, admitted)
+	if err != nil || len(items) != len(admitted) || warmStats.Queries() != 0 {
+		t.Fatalf("warm rank hydration: titles=%v queries=%d err=%v", items, warmStats.Queries(), err)
+	}
+	streamed, err := c.CachedGetMany(ctx, admitted)
+	if err != nil || len(streamed) != 0 {
+		t.Fatalf("streamed hydration admitted locally available titles: titles=%v err=%v", streamed, err)
 	}
 	for _, sort := range []core.SortOrder{core.SortTitle, core.SortReleased, core.SortPopularity} {
 		page, err := c.Browse(ctx, core.BrowseQuery{Filter: f, Sort: sort, Limit: 10})
-		if err != nil || !page.TotalExact || page.Total != 2 || len(page.Items) != 2 {
+		if err != nil || !page.TotalExact || page.Total != 3 || len(page.Items) != 3 {
 			t.Fatalf("local browse (%s): page=%+v err=%v", sort, page, err)
 		}
 	}

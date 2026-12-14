@@ -3,6 +3,7 @@ package catalog
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"fmt"
 	"regexp"
 	"slices"
@@ -1607,6 +1608,10 @@ func (c *Catalog) readBrowseCount(ctx context.Context, f core.Filter, read brows
 
 // MatchTitleKeys intersects an explicit title set with indexed browse filters.
 func (c *Catalog) MatchTitleKeys(ctx context.Context, f core.Filter) (map[core.RatingKey]bool, error) {
+	return c.matchTitleKeys(ctx, c.db, f)
+}
+
+func (c *Catalog) matchTitleKeys(ctx context.Context, db *sql.DB, f core.Filter) (map[core.RatingKey]bool, error) {
 	matched := make(map[core.RatingKey]bool)
 	if len(f.IncludeKeys) == 0 {
 		return matched, nil
@@ -1615,7 +1620,7 @@ func (c *Catalog) MatchTitleKeys(ctx context.Context, f core.Filter) (map[core.R
 	if err != nil {
 		return nil, err
 	}
-	rows, err := c.db.QueryContext(ctx, `SELECT t.key FROM catalog_titles t WHERE `+where, args...)
+	rows, err := store.QueryRead(ctx, db, `SELECT t.key FROM catalog_titles t WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}

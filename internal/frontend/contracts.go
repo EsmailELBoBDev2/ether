@@ -1819,6 +1819,8 @@ type ScopedMedia interface {
 type EventScope struct {
 	Viewer *core.Viewer
 	Owner  bool
+	// CommandsOnly keeps unrelated events out of a playback control socket.
+	CommandsOnly bool
 	// Protocol suppresses this surface's own user-data invalidations.
 	Protocol Protocol
 	// SessionID selects the authenticated client session for targeted commands.

@@ -105,6 +105,34 @@ func TestOnePlayIsOneHistoryRow(t *testing.T) {
 	}
 }
 
+func TestRepeatedPlaybackFailureKeepsTypedOutcome(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 11, 3, 20, 45, 45, 0, time.UTC)
+	svc := New(store.OpenTest(t), Options{Now: func() time.Time { return now }})
+	p := core.PlaySession{ID: "failed", UserID: 7, Key: core.MovieKey(99), StartedAt: now}
+	const problem = "Source failed"
+	for _, step := range []struct {
+		code     string
+		wantCode string
+	}{
+		{code: "source_failed", wantCode: "source_failed"},
+		{wantCode: "source_failed"},
+		{code: "upstream_failed", wantCode: "upstream_failed"},
+	} {
+		p.AttemptOutcome = core.AttemptOutcome{}
+		if step.code != "" {
+			p.AttemptOutcome = core.AttemptOutcome{State: core.AttemptFailed, Code: step.code}
+		}
+		if err := svc.Record(ctx, &p, false, problem); err != nil {
+			t.Fatal(err)
+		}
+		history, err := svc.History(ctx, now.Add(-time.Minute), now.Add(time.Minute), p.UserID, 10)
+		if err != nil || len(history) != 1 || history[0].Error != problem || history[0].AttemptOutcome.Code != step.wantCode {
+			t.Fatalf("after outcome %q: history=%+v, err=%v, want one failure with code %q", step.code, history, err, step.wantCode)
+		}
+	}
+}
+
 func TestViewingStartUsesPauseFromFirstPicture(t *testing.T) {
 	var start viewingStart
 	at := time.Unix(100, 0)

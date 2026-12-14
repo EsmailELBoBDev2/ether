@@ -1,7 +1,9 @@
 package app
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -46,6 +48,9 @@ func (a *App) clusterConsoleHandler() http.Handler {
 					for i := range assignments {
 						if assignments[i].Playback == nil {
 							assignments[i].Playback = a.clusterPlaybackDisplay(ctx, assignments[i].SessionID, assignments[i].Generation)
+							if assignments[i].Playback == nil {
+								assignments[i].Playback = a.clusterPlaybackDisplayFromPlay(ctx, assignments[i].PlayID)
+							}
 							if assignments[i].Playback == nil {
 								assignments[i].Playback = &clusterplayback.PlaybackDisplay{}
 							}
@@ -127,5 +132,109 @@ func clusterPlaybackDisplayJSON(raw string) *clusterplayback.PlaybackDisplay {
 		}
 	}
 	d.Video = videoLabel(decision.VideoCodec, height, "")
+	return d
+}
+
+// clusterPlaybackDisplayFromPlay enriches non-Plex (Web/Jellyfin/Emby/Vela/Silo)
+// remote assignments from the live playback session (local or cluster registry)
+// or persisted stats_plays row when clusterplayback_plex_bindings has no entry.
+func (a *App) clusterPlaybackDisplayFromPlay(ctx context.Context, playID string) *clusterplayback.PlaybackDisplay {
+	if playID == "" {
+		return nil
+	}
+	if a.playback != nil {
+		if ps, ok := a.playback.Session(playID); ok && ps != nil {
+			return playbackDisplayFromSession(ps)
+		}
+	}
+	if a.brokerPlayback != nil {
+		if ps, ok := a.brokerPlayback.Session(playID); ok && ps != nil {
+			return playbackDisplayFromSession(ps)
+		}
+	}
+	if a.db != nil {
+		var raw string
+		if a.db.QueryRowContext(ctx, `SELECT data FROM playback_live_sessions WHERE id=?`, playID).Scan(&raw) == nil && raw != "" && len(raw) <= 256<<10 {
+			var ps core.PlaySession
+			if json.Unmarshal([]byte(raw), &ps) == nil {
+				return playbackDisplayFromSession(&ps)
+			}
+		}
+		if d := a.clusterPlaybackDisplayFromStats(ctx, playID); d != nil {
+			return d
+		}
+	}
+	return nil
+}
+
+func playbackDisplayFromSession(ps *core.PlaySession) *clusterplayback.PlaybackDisplay {
+	if ps == nil {
+		return nil
+	}
+	var decision core.Decision
+	if ps.DeliveryDecision != nil {
+		decision = *ps.DeliveryDecision
+	} else if ps.Encoder != nil {
+		decision = ps.Encoder.Decision
+	}
+	kind := ps.Decision
+	if kind == "" {
+		kind = decision.Kind
+	}
+	videoCopy := ps.DecisionVideoCopy || decision.VideoCopy
+	audioCopy := ps.DecisionAudioCopy || decision.AudioCopy
+	d := &clusterplayback.PlaybackDisplay{
+		Protocol:    string(ps.Client.Protocol),
+		Decision:    kind,
+		VideoCopy:   videoCopy,
+		AudioCopy:   audioCopy,
+		Title:       ps.TitleName,
+		Viewer:      ps.Username,
+		Device:      cmp.Or(ps.Client.DeviceName, ps.Client.Device),
+		App:         ps.Client.Product,
+		BitrateKbps: decision.BitrateKbps,
+	}
+	if ps.Key != 0 {
+		d.TitleKey = ps.Key.String()
+	}
+	height := 0
+	codec := decision.VideoCodec
+	if video := ps.Info.Video(); video != nil {
+		height = video.Height
+		if videoCopy {
+			codec = video.Codec
+		} else if decision.MaxHeight > 0 && decision.MaxHeight < height {
+			height = decision.MaxHeight
+		}
+	} else if decision.MaxHeight > 0 {
+		height = decision.MaxHeight
+	}
+	d.Video = videoLabel(codec, height, "")
+	return d
+}
+
+func (a *App) clusterPlaybackDisplayFromStats(ctx context.Context, playID string) *clusterplayback.PlaybackDisplay {
+	var title, username, device, product, protocol, decision string
+	var ratingKey int64
+	var audioCopy sql.NullInt64
+	err := a.db.QueryRowContext(ctx, `SELECT title,username,rating_key,device,product,client_protocol,decision,audio_copy FROM stats_plays WHERE id=?`, playID).
+		Scan(&title, &username, &ratingKey, &device, &product, &protocol, &decision, &audioCopy)
+	if err != nil {
+		return nil
+	}
+	kind := core.DecisionKind(decision)
+	d := &clusterplayback.PlaybackDisplay{
+		Protocol:  protocol,
+		Decision:  kind,
+		VideoCopy: kind == core.DecisionDirectPlay || kind == core.DecisionRemux,
+		AudioCopy: kind == core.DecisionDirectPlay || (audioCopy.Valid && audioCopy.Int64 != 0),
+		Title:     title,
+		Viewer:    username,
+		Device:    device,
+		App:       product,
+	}
+	if ratingKey != 0 {
+		d.TitleKey = core.RatingKey(ratingKey).String()
+	}
 	return d
 }

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/cluster"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/placement"
 )
@@ -93,10 +94,13 @@ func (a *App) nodeDiagnostics() *cluster.Diagnostics {
 		d.TranscodeCapacity = &capacity
 		if p.encoder != nil {
 			used := p.encoder.EncodingCount()
+			remote := used
 			d.Transcodes = &used
-			d.Codecs = append([]string(nil), p.encoder.HWAccel().Encoders...)
+			d.RemoteTranscodes = &remote
 			d.Codecs = append([]string(nil), p.encoder.HWAccel().Encoders...)
 		}
+	} else if p.settings.Roles.FullServer() {
+		a.addFullServerTranscodeDiagnostics(d)
 	}
 	if p.settings.Roles.Has("source") && a.fetcher != nil {
 		used, capacity := 0, 0
@@ -141,7 +145,44 @@ func (a *App) fullServerDiagnostics() *cluster.Diagnostics {
 			d.ReadinessReason = "clock_skew"
 		}
 	}
+	a.addFullServerTranscodeDiagnostics(d)
 	return d
+}
+
+type diagnosticsTranscoder interface {
+	EncodingCount() int
+	HWAccel() core.HWAccel
+}
+
+func (a *App) diagnosticsTranscoder() diagnosticsTranscoder {
+	if a.transcoder != nil {
+		return a.transcoder
+	}
+	if tc, ok := any(a.opts.FixtureTranscoder).(diagnosticsTranscoder); ok && tc != nil {
+		return tc
+	}
+	return nil
+}
+
+func (a *App) addFullServerTranscodeDiagnostics(d *cluster.Diagnostics) {
+	tc := a.diagnosticsTranscoder()
+	if tc == nil {
+		return
+	}
+	var capacity int
+	if a.cfg != nil {
+		capacity = a.cfg.Read().Transcode.MaxTranscodes
+	} else if lim, ok := any(tc).(interface{ VideoEncoderLimit() int }); ok {
+		capacity = lim.VideoEncoderLimit()
+	}
+	d.TranscodeCapacity = &capacity
+	used := tc.EncodingCount()
+	d.Transcodes = &used
+	if rc, ok := any(tc).(interface{ RemoteEncodingCount() int }); ok {
+		remote := rc.RemoteEncodingCount()
+		d.RemoteTranscodes = &remote
+	}
+	d.Codecs = append([]string(nil), tc.HWAccel().Encoders...)
 }
 
 // addClockDiagnostics attaches this node's clock sample. A clock outside the

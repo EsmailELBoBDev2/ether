@@ -60,7 +60,6 @@ type Service struct {
 	ownerGroupChoicesRev   int64
 	inputMergeMu           sync.Mutex
 	inputMergeIdx          *inputMergeIndex
-	inputMergeRev          int64
 	loginPool              loginPool
 	closeOnce              sync.Once
 	appAvailability        appAvailabilityCache
@@ -3002,7 +3001,19 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 				} else {
 					c.StreamSources = mergeImportedStreams(c, previous)
 				}
-				if len(c.StreamSources) > 0 {
+				if hasInputMergeRules(c) {
+					// Validate the refreshed native inputs before rebuilding
+					// the bounded projection. The old attachments can now
+					// duplicate a refreshed URL or compete for its slot.
+					native := c
+					native.StreamSources = channelOwnBaseStreams(c)
+					native.Enabled = false
+					if len(native.StreamSources) > 0 {
+						if err := normalizeStreamSources(&native); err != nil {
+							return src, err
+						}
+					}
+				} else if len(c.StreamSources) > 0 {
 					if err := normalizeStreamSources(&c); err != nil {
 						return src, err
 					}

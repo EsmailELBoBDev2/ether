@@ -31,7 +31,7 @@ type StreamSource struct {
 	// MergedFrom names the imported channel ID whose stream was attached by
 	// channel input merge rules; empty on the channel's own or manual inputs.
 	MergedFrom string `json:"mergedFrom,omitempty"`
-	// MergedName is the owner’s name for an attached input, when set.
+	// MergedName is the owner's name for an attached input, when set.
 	MergedName string `json:"mergedName,omitempty"`
 	// AutoFrom names the duplicate channel ID whose primary stream was
 	// attached automatically as a backup; AutoNumber records its channel number.

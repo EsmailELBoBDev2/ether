@@ -327,12 +327,13 @@ func (e searchCacheEntry) serves(req core.SearchRequest) bool {
 }
 
 type inflight struct {
-	done      chan struct{}
-	res       *core.Resolution
-	err       error
-	abandoned bool   // the leader's own context ended the resolution
-	play      func() // marks the shared resolution as an explicit Play
-	playback  bool   // the leader started under foreground playback rules
+	done     chan struct{}
+	res      *core.Resolution
+	err      error
+	play     func() // marks the shared resolution as an explicit Play
+	playback bool   // the leader started under foreground playback rules
+	cancel   context.CancelFunc
+	waiters  int // guarded by flightMu
 }
 
 // Service implements core.Resolver.
@@ -1132,66 +1133,77 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 	if core.AutomaticVersion(ctx) {
 		key += "/automatic-version"
 	}
-	if core.SpeculativeIndexerWork(ctx) || core.CachedIndexerSearch(ctx) {
-		key += "/background"
+	if core.CachedIndexerSearch(ctx) {
+		key += "/cached"
+	} else if core.SpeculativeIndexerWork(ctx) {
+		// A detail lookup has a different allowance from a Play.
+		key += "/detail"
 	}
 	playback := playbackSearch(ctx)
-	if playback {
-		key += "/play"
-	}
-	if playback && core.IsAutoVersionSelector(req.Prefer) && s.MayHaveLocalFile(ctx, req) {
+	if !core.CachedIndexerSearch(ctx) && core.IsAutoVersionSelector(req.Prefer) && s.MayHaveLocalFile(ctx, req) {
 		key += "/local-file-admission"
 	}
-	if warmKey, ok := recentWarmKey(req); ok && (playback || core.IndexerPurpose(ctx) == core.IndexerPurposeWarmup) {
+	if warmKey, ok := recentWarmKey(req); ok {
 		key += fmt.Sprintf("/viewer:%d", warmKey.viewer)
 	}
 
-	for {
+	for retry := false; ; retry = true {
 		s.flightMu.Lock()
-		if f, ok := s.flights[key]; ok {
-			s.flightMu.Unlock()
-			if debuggate.Enabled(ctx, s.logger()) {
-				s.logger().Debug("resolver: joined inflight", "title_key", req.Title.Key, "playback", playback)
+		f := s.flights[key]
+		if f == nil {
+			s.bgMu.Lock()
+			if s.bgClosed {
+				s.bgMu.Unlock()
+				s.flightMu.Unlock()
+				return nil, context.Canceled
 			}
-			if core.ExplicitPlay(ctx) {
-				f.play() // a Play joined: what the search prepares from now on is for a Play
-			}
-			select {
-			case <-f.done:
-				if f.abandoned && ctx.Err() == nil {
-					// The leading caller went away (a client cancelling a
-					// duplicate request); its cancellation is not this
-					// caller's answer. Resolve again.
-					continue
+			s.bgWG.Add(1)
+			s.bgMu.Unlock()
+			// One waiter leaving must not cancel another viewer's resolve.
+			// The last waiter and resolver shutdown both cancel the work.
+			work, cancel := context.WithCancel(context.WithoutCancel(ctx))
+			work, play := core.WithExplicitPlayLatch(work)
+			f = &inflight{done: make(chan struct{}), playback: playback, cancel: cancel, play: play}
+			s.flights[key] = f
+			stop := context.AfterFunc(s.bgCtx, cancel)
+			go func() {
+				defer s.bgWG.Done()
+				defer stop()
+				defer cancel()
+				f.res, f.err = s.resolve(context.WithValue(work, observationTitleKey{}, req.Title), req, profile, q, dec)
+				s.flightMu.Lock()
+				if s.flights[key] == f {
+					delete(s.flights, key)
 				}
-				if playback && !f.playback && !req.PreferredOnly && ctx.Err() == nil && errors.Is(f.err, core.ErrNotAvailable) {
-					// A passive leader can finish on a remembered miss
-					// before the Play mark reaches the search stage.
-					continue
-				}
-				if f.err != nil && errors.Is(f.err, core.ErrForegroundOnly) && ctx.Err() == nil && core.OnDemandStreamsAllowed(ctx) {
-					// A warm-up or background check stopped at a source
-					// only a Play may open; this caller may open it.
-					continue
-				}
-				return f.res, f.err
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
+				close(f.done)
+				s.flightMu.Unlock()
+			}()
 		}
-		f := &inflight{done: make(chan struct{}), playback: playback}
-		ctx, f.play = core.WithExplicitPlayLatch(ctx)
-		s.flights[key] = f
+		f.waiters++
+		if core.ExplicitPlay(ctx) {
+			f.play()
+		}
 		s.flightMu.Unlock()
 
-		ctx = context.WithValue(ctx, observationTitleKey{}, req.Title)
-		res, err := s.resolve(ctx, req, profile, q, dec)
-		f.res, f.err, f.abandoned = res, err, err != nil && ctx.Err() != nil
-		s.flightMu.Lock()
-		delete(s.flights, key)
-		s.flightMu.Unlock()
-		close(f.done)
-		return res, err
+		select {
+		case <-f.done:
+			if !retry && playback && !f.playback && !req.PreferredOnly && ctx.Err() == nil &&
+				(errors.Is(f.err, core.ErrNotAvailable) || errors.Is(f.err, core.ErrForegroundOnly)) {
+				// The passive leader may have returned a local miss before
+				// it saw the Play mark. Retry once with Play's own policy.
+				continue
+			}
+			return f.res, f.err
+		case <-ctx.Done():
+			s.flightMu.Lock()
+			f.waiters--
+			if f.waiters == 0 && s.flights[key] == f {
+				delete(s.flights, key)
+				f.cancel()
+			}
+			s.flightMu.Unlock()
+			return nil, ctx.Err()
+		}
 	}
 }
 
@@ -3048,7 +3060,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		// Search the per-source caches without registering a live search or
 		// joining one. A cache miss cannot establish source absence.
 		searchCtx, coverage := core.WithSearchCoverage(ctx)
-		results, err := s.indexer.Search(searchCtx, req)
+		results, err := s.indexer.Search(core.WithCachedIndexerSearch(searchCtx), req)
 		results = s.normalizeSearchResults(req, s.stripNativeLocalFiles(results))
 		incomplete, gapUntil := s.searchCoverage(coverage, results)
 		if len(results) == 0 && err == nil {

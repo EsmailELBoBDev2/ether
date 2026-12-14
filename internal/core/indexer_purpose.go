@@ -81,12 +81,9 @@ func UnattendedIndexerSearch(ctx context.Context) bool {
 		(PrerollPreparation(ctx) && !ExplicitPlay(ctx)) || IndexerPurpose(ctx) == IndexerPurposeAvailability
 }
 
-// CacheHintSearchPurpose reports whether a completed search for ctx's
-// purpose asks the search-time cache-hint plugins: playback, detail,
-// console and rescue searches do; warm-up and availability searches only
-// with a quota-bearing background budget (HasQuotaBudget), charged per
-// plugin first (charged); feed polls, caps, tests and untagged callers
-// never do.
+// CacheHintSearchPurpose describes an explicit cache-hint dispatch. Warm-up
+// and availability dispatches require a quota and charge each plugin.
+// Cache-only title searches do not dispatch hints.
 func CacheHintSearchPurpose(ctx context.Context) (ask, charged bool) {
 	switch IndexerPurpose(ctx) {
 	case IndexerPurposePlayback, IndexerPurposeDetail, IndexerPurposeConsole, IndexerPurposeRescue:

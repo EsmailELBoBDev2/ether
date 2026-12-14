@@ -15,6 +15,7 @@ import (
 // last holder leaves, so stopping one protocol does not stop another.
 type sharedHold struct {
 	src      core.MediaSource
+	opener   context.Context
 	refs     int
 	ready    bool
 	draining bool // last holder has detached; new opens must see the backend again
@@ -117,23 +118,25 @@ func (m *Manager) openShared(ctx context.Context, res *core.Resolution) (core.Me
 			m.sharedMu.Unlock()
 			return &sharedSource{inner: h.src, hold: h, m: m, key: key}, nil
 		}
-		if h != nil && !h.ready {
-			wait := h.wait
+		if h != nil && !h.ready && h.opener.Err() == nil {
+			wait, opener := h.wait, h.opener
 			m.sharedMu.Unlock()
 			select {
 			case <-wait:
+				continue
+			case <-opener.Done():
 				continue
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
 		}
-		h = &sharedHold{wait: make(chan struct{}), refs: 1}
+		h = &sharedHold{wait: make(chan struct{}), refs: 1, opener: ctx}
 		m.shared[key] = h
 		m.sharedMu.Unlock()
 
 		src, err := m.openResolution(ctx, res)
 		m.sharedMu.Lock()
-		h.src, h.err, h.ready = src, err, true
+		h.src, h.err, h.ready, h.opener = src, err, true, nil
 		if err != nil || src == nil {
 			if m.shared[key] == h {
 				delete(m.shared, key)

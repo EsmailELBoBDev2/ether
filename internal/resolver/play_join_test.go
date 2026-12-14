@@ -21,7 +21,7 @@ type detailSlowIndexer struct {
 func (i *detailSlowIndexer) Name() string { return "detail-slow" }
 func (i *detailSlowIndexer) Search(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
 	i.searches.Add(1)
-	if core.IndexerSearchCacheOnly(ctx, req.Fresh) {
+	if core.IndexerPurpose(ctx) == core.IndexerPurposeDetail {
 		close(i.started)
 		select {
 		case <-i.release:
@@ -35,7 +35,7 @@ func (i *detailSlowIndexer) FetchNZB(_ context.Context, r core.Release) ([]byte,
 	return []byte("nzb:" + r.ID), nil
 }
 
-// Play takes its own search lane while a detail refill still reads cached releases.
+// Play takes its own search lane while a viewer detail refill is still searching.
 func TestPlayDoesNotWaitOnDetailCacheRefill(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		idx := &detailSlowIndexer{release: make(chan struct{}), started: make(chan struct{}), results: variantReleases()}

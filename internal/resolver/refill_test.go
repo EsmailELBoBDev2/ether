@@ -101,6 +101,9 @@ func TestRefillSearchCacheDedupCapacityAndNoQueue(t *testing.T) {
 	defer s.Close()
 	first := s.RefillSearchCache(refillEpisode(5))
 	call := startedRefill(t, idx)
+	if core.CachedIndexerSearch(call.ctx) || core.IndexerPurpose(call.ctx) != core.IndexerPurposeDetail {
+		t.Fatal("the viewer's detail request did not get its search allowance")
+	}
 	if call.req.Episode != 5 || call.req.Season != 3 || call.req.IDs.TMDB != 400063 {
 		t.Fatalf("wrong episode search: %+v", call.req)
 	}
@@ -169,13 +172,13 @@ func TestCacheRefillMissDoesNotSuppressPlay(t *testing.T) {
 	defer s.Close()
 	title := refillEpisode(5)
 
-	waitRefill(t, s.RefillSearchCache(title))
-	if call := startedRefill(t, idx); !core.IndexerSearchCacheOnly(call.ctx, call.req.Fresh) {
-		t.Fatal("detail refill was allowed to search live")
+	waitRefill(t, s.RefillWarmupSearchCache(title))
+	if call := startedRefill(t, idx); !core.CachedIndexerSearch(call.ctx) {
+		t.Fatal("unattended refill was allowed to search live")
 	}
 	clock.add(time.Minute)
-	if s.RefillSearchCache(title) != nil {
-		t.Fatal("a repeated detail request retried the cache miss")
+	if s.RefillWarmupSearchCache(title) != nil {
+		t.Fatal("a repeated warm-up retried the cache miss")
 	}
 
 	ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
@@ -183,7 +186,7 @@ func TestCacheRefillMissDoesNotSuppressPlay(t *testing.T) {
 	if err != nil || cached || len(results) != len(idx.results) {
 		t.Fatalf("Play answer: results=%d cached=%v err=%v", len(results), cached, err)
 	}
-	if call := startedRefill(t, idx); core.IndexerSearchCacheOnly(call.ctx, call.req.Fresh) {
+	if call := startedRefill(t, idx); core.CachedIndexerSearch(call.ctx) {
 		t.Fatal("Play inherited background cache admission")
 	}
 }

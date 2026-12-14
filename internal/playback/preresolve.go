@@ -29,6 +29,9 @@ const (
 	// (#224). Play is unaffected: it always resolves in full.
 	warmMissTTL   = 15 * time.Minute
 	maxWarmMisses = 1024
+	// Give a promoted warm-up a turn to hand off its result. It may be
+	// inside I/O that cannot be reprioritized, so Play keeps a short bound.
+	takeWarmHandoff = time.Millisecond
 	// Only a probe started by Play can ask the stream request to wait for its
 	// opening. A ready speculative result can be reused immediately.
 	takeWarmOpeningWait = 10 * time.Second
@@ -50,30 +53,31 @@ const (
 )
 
 type warmEntry struct {
-	nextEpisode   bool
-	offset        time.Duration
-	windowAt      time.Time
-	windowRunning bool
-	profileKey    string // profileKey of profileObj
-	profileObj    core.QualityProfile
-	caps          core.ClientCaps
-	done          chan struct{} // probe and resolution are published
-	finished      chan struct{} // the warm worker has exited, including optional I/O
-	ready         sync.Once
-	foreground    chan context.Context
-	started       time.Time
-	expires       time.Time
-	cancelMu      sync.Mutex
-	cancel        context.CancelFunc
-	aborted       bool
-	extrasOwner   context.Context
-	extrasCancel  context.CancelFunc
-	extrasUntil   time.Time
-	openingClaims int
-	openingTaken  bool
-	runtime       time.Duration // title runtime, for size rules without a probe
-	res           *core.Resolution
-	sourceReady   bool // mu; a warm source is resolved before its probe completes
+	nextEpisode    bool
+	offset         time.Duration
+	windowAt       time.Time
+	windowRunning  bool
+	profileKey     string // profileKey of profileObj
+	profileObj     core.QualityProfile
+	caps           core.ClientCaps
+	done           chan struct{} // probe and resolution are published
+	finished       chan struct{} // the warm worker has exited, including optional I/O
+	ready          sync.Once
+	foreground     chan context.Context
+	started        time.Time
+	expires        time.Time
+	cancelMu       sync.Mutex
+	cancel         context.CancelFunc
+	aborted        bool
+	openingRevoked bool
+	extrasOwner    context.Context
+	extrasCancel   context.CancelFunc
+	extrasUntil    time.Time
+	openingClaims  int
+	openingTaken   bool
+	runtime        time.Duration // title runtime, for size rules without a probe
+	res            *core.Resolution
+	sourceReady    bool // mu; a warm source is resolved before its probe completes
 	// sourced is closed when sourceReady is first set, so a play-intent
 	// wait can tell a source search from a probe of a
 	// known source (bounded wait). nil on entries made elsewhere.
@@ -175,7 +179,7 @@ func usenetWarm(res *core.Resolution) bool {
 func (e *warmEntry) setCancel(cancel context.CancelFunc) {
 	e.cancelMu.Lock()
 	e.cancel = cancel
-	cancelOpening := e.aborted && !e.openingClaimedLocked()
+	cancelOpening := e.openingRevoked || e.aborted && !e.openingClaimedLocked()
 	e.cancelMu.Unlock()
 	if cancelOpening {
 		cancel()
@@ -217,6 +221,16 @@ func (e *warmEntry) abort() {
 	cancel := e.cancel
 	e.cancelMu.Unlock()
 	if cancelOpening && cancel != nil {
+		cancel()
+	}
+}
+
+func (e *warmEntry) cancelOpening() {
+	e.cancelMu.Lock()
+	e.openingRevoked = true
+	cancel := e.cancel
+	e.cancelMu.Unlock()
+	if cancel != nil {
 		cancel()
 	}
 }
@@ -285,7 +299,7 @@ func (m *Manager) removeWarmLocked(id identity) {
 func (e *warmEntry) openingAborted() bool {
 	e.cancelMu.Lock()
 	defer e.cancelMu.Unlock()
-	return e.aborted && !e.openingClaimedLocked()
+	return e.openingRevoked || e.aborted && !e.openingClaimedLocked()
 }
 
 func (e *warmEntry) isAborted() bool {
@@ -460,7 +474,8 @@ var _ core.PlayMetadataProber = (*Manager)(nil)
 //   - An already in-flight foreground Prepare is joined without affecting its
 //     waiters or cancellation, so metadata reads arriving during playback
 //     startup receive the probed streams once Prepare registers the session.
-//   - An unfinished speculative warm-up is superseded by a Play probe.
+//   - An in-flight warm-up can be promoted for a viewer's metadata read.
+//     If it cannot deliver a probe, try once under the viewer's play intent.
 //   - A flight started here runs under foreground playback resolution rules
 //     with zero video prefetch, publishing into m.warm so the following stream
 //     request adopts the same resolved source and probe without repeating work.
@@ -523,12 +538,15 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 					e = nil
 				}
 			default:
-				wasSpeculative = !e.playProbe || e.nextEpisode
-				if wasSpeculative && previous == 0 && m.warm[id] == e {
-					m.removeWarmLocked(id)
-					e = nil
-				} else {
-					inFlight = true
+				wasSpeculative = !e.playProbe
+				inFlight = !wasSpeculative || warmSelectionMatches(e, m.selectProfile(caps, user, key), caps)
+				if wasSpeculative && m.warm[id] == e {
+					if inFlight {
+						e.markPromoted()
+					} else {
+						m.removeWarmLocked(id)
+						e = nil
+					}
 				}
 			}
 		}
@@ -553,7 +571,7 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 			if e == nil {
 				pf = m.activeFlightLocked(id)
 			} else {
-				wasSpeculative = !e.playProbe || e.nextEpisode
+				wasSpeculative = !e.playProbe
 				if wasSpeculative && previous == 0 {
 					e.markPromoted()
 				}
@@ -571,7 +589,10 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 		}
 
 		sourceDeadline := searchDeadline
-		if limit := started.Add(playProbeSearchWait); wasSpeculative && limit.Before(sourceDeadline) {
+		if attempt != 0 {
+			sourceDeadline = time.Now().Add(playProbeSearchWait)
+		}
+		if limit := started.Add(playProbeSearchWait); wasSpeculative && attempt == 0 && limit.Before(sourceDeadline) {
 			// A queue can wait for probed tracks once there is a source.
 			// Give a catalogue search the normal pre-source budget so the
 			// player's decision request can start foreground resolution.
@@ -580,6 +601,15 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 		if err := waitPlayProbe(ctx, e.done, e.sourced, sourceDeadline, deadline); err != nil {
 			if errors.Is(err, core.ErrPrepareSlow) && m.hasExactPlayMetadata(ctx, id, user, key, caps) {
 				return nil
+			}
+			if wasSpeculative && attempt == 0 && ctx.Err() == nil && time.Now().Before(deadline) {
+				m.mu.Lock()
+				if m.warm[id] == e {
+					m.removeWarmLocked(id)
+					e.cancelOpening()
+				}
+				m.mu.Unlock()
+				continue
 			}
 			return err
 		}
@@ -993,19 +1023,19 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}()
 		var ctx context.Context
 		var cancel context.CancelFunc
-		if playProbe && !e.nextEpisode {
+		if playProbe {
 			// Explicit play intent (e.g. Plezy's play-time metadata re-ask):
 			// resolve under foreground playback rules so the immediately
 			// following stream request adopts the same source and probe.
 			ctx, cancel = context.WithDeadline(core.WithIndexerPurpose(m.ctx, core.IndexerPurposePlayback), e.extrasUntil)
 		} else {
-			ctx, cancel = warmPreparationContextWithPromote(core.WithIndexerPurpose(m.ctx, core.IndexerPurposeWarmup), max(0, time.Until(e.extrasUntil)), e.foreground, e.promoted)
+			parent := core.WithCachedIndexerSearch(core.WithIndexerPurpose(m.ctx, core.IndexerPurposeWarmup))
+			ctx, cancel = warmPreparationContextWithPromote(parent, max(0, time.Until(e.extrasUntil)), e.foreground, e.promoted)
 			if reason == core.PrewarmNextEpisode && cfg.PrefetchNextEpisode {
 				ctx = core.WithSpeculativeGrabs(ctx)
 			}
 		}
 		if e.nextEpisode {
-			ctx = core.WithUnattendedSearch(ctx)
 			probeCtx := ctx
 			isSuccessor := sync.OnceValue(func() bool {
 				if !playProbe {
@@ -1436,16 +1466,15 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		m.mu.Lock()
 		e.res, e.probe, e.runtime, e.detailOnly = res, facts, title.Runtime, detailOnly
 		m.mu.Unlock()
-		e.ready.Do(func() { close(e.done) })
-		if !usenetWarm(res) {
+		if !usenetWarm(res) || prefetchBytes <= 0 || detailOnly {
 			e.markOpeningReady()
 		}
+		e.ready.Do(func() { close(e.done) })
 		if facts != nil && !facts.info.Estimated {
 			m.RecordReleaseProbe(ctx, res.Release, res.NZB, facts.info)
 		}
 		m.log.Debug("prewarm ready", "key", key, "reason", reason, "release", res.Release.Name, "prefetch", prefetchBytes, "detailOnly", detailOnly)
 		if prefetchBytes <= 0 || detailOnly {
-			e.markOpeningReady()
 			return
 		}
 		resumeOffset := opts.StartOffset
@@ -2004,37 +2033,51 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	}
 	sameSelection := warmSelectionMatches(e, profile, caps)
 	joinPlayProbe := sameSelection && e.playProbe && !e.nextEpisode && isAutoVersionSelector(prefer)
-	if !joinPlayProbe {
-		select {
-		case <-e.done:
-		default:
-			if warmID == id && (!e.playProbe || e.nextEpisode) {
-				m.removeWarmLocked(id)
+	if caps.Protocol == "jellyfin" && core.IsPlaybackDelivery(ctx) && !e.playProbe && !sameSelection {
+		m.mu.Unlock()
+		return nil
+	}
+	deadline := time.Now()
+	select {
+	case <-e.done:
+	default:
+		if !joinPlayProbe {
+			if !sameSelection || !isAutoVersionSelector(prefer) || !e.claimOpening() {
+				m.mu.Unlock()
+				return nil
 			}
-			m.mu.Unlock()
-			return nil
+			defer e.releaseOpeningClaim()
+			e.markPromoted()
+			if e.foreground != nil {
+				select {
+				case e.foreground <- ctx:
+				default:
+				}
+			}
+			deadline = deadline.Add(takeWarmHandoff)
 		}
 	}
 	m.mu.Unlock()
 	if joinPlayProbe {
-		// This resolve was already started by Play (for example a play
-		// queue). Keep one resolve across the probe and stream request.
 		select {
 		case <-e.done:
 		case <-ctx.Done():
 			return nil
 		}
-		if e.opened != nil && !waitWarmChan(ctx, e.opened, time.Now().Add(takeWarmOpeningWait)) {
-			return nil
+		deadline = time.Now().Add(takeWarmOpeningWait)
+	} else if !waitWarmChan(ctx, e.done, deadline) {
+		m.mu.Lock()
+		if m.warm[warmID] == e {
+			m.removeWarmLocked(warmID)
+			e.cancelOpening()
 		}
-	} else if caps.Protocol == "jellyfin" && core.IsPlaybackDelivery(ctx) && !e.playProbe && !sameSelection {
-		// A browsing probe can have inferred decoder and bandwidth caps.
+		m.mu.Unlock()
 		return nil
 	}
-	if !e.openingProven() {
-		// The warm-up ended without proving the usenet opening (#779).
+	if !waitWarmChan(ctx, e.opened, deadline) || !e.openingProven() {
 		return nil
 	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.warm[warmID] != e {

@@ -24,10 +24,10 @@ var (
 
 type refillSearchContextKey struct{}
 
-// RefillSearchCache recovers already-discovered candidates for an open
-// detail page. It never waits for capacity or sends an indexer query.
+// RefillSearchCache recovers picker candidates for a viewer's open detail
+// page using its own detail allowance. It never waits for capacity.
 func (s *Service) RefillSearchCache(title *core.Title) <-chan struct{} {
-	return s.refillSearchCache(title)
+	return s.startSearchRefill(title, true)
 }
 
 // RefillWarmupSearchCache recovers picker candidates for a remembered source.
@@ -36,11 +36,19 @@ func (s *Service) RefillWarmupSearchCache(title *core.Title) <-chan struct{} {
 }
 
 func (s *Service) refillSearchCache(title *core.Title) <-chan struct{} {
+	return s.startSearchRefill(title, false)
+}
+
+func (s *Service) startSearchRefill(title *core.Title, detail bool) <-chan struct{} {
 	if title == nil || title.Key.IsPluginKey() {
 		return nil
 	}
 	req := s.cachedSearchRequest(title)
-	key := searchCacheKey(req)
+	queryKey := searchCacheKey(req)
+	key := queryKey
+	if detail {
+		key += "/detail"
+	}
 	s.bgMu.Lock()
 	defer s.bgMu.Unlock()
 	if s.bgClosed {
@@ -49,10 +57,13 @@ func (s *Service) refillSearchCache(title *core.Title) <-chan struct{} {
 	if done := s.refills[key]; done != nil {
 		return done
 	}
-	if s.now().Before(s.refillRetryAfter[key]) || len(s.refills) >= maxSearchRefills || s.activeLiveSearch(key) != nil {
+	if !detail && s.refills[queryKey+"/detail"] != nil {
+		return s.refills[queryKey+"/detail"]
+	}
+	if s.now().Before(s.refillRetryAfter[key]) || len(s.refills) >= maxSearchRefills || s.activeLiveSearch(queryKey) != nil {
 		return nil
 	}
-	if _, ok := s.peekSearchCache(key); ok {
+	if entry, cached := s.searchEntryFor(req); cached && (!detail || !entry.incomplete && len(entry.results) > 0) {
 		return nil
 	}
 	if s.refills == nil {
@@ -60,16 +71,28 @@ func (s *Service) refillSearchCache(title *core.Title) <-chan struct{} {
 	}
 	done := make(chan struct{})
 	s.refills[key] = done
-	write := s.beginSearchWrite(req)
-	searchCtx := core.WithUnattendedSearch(core.WithIndexerPurpose(s.bgCtx, core.IndexerPurposeWarmup))
-	ctx, cancel := context.WithTimeout(context.WithValue(searchCtx, refillSearchContextKey{}, write), searchRefillBudget)
+	searchCtx := core.WithIndexerPurpose(s.bgCtx, core.IndexerPurposeDetail)
+	var write *searchWrite
+	if !detail {
+		write = s.beginSearchWrite(req)
+		searchCtx = core.WithUnattendedSearch(core.WithIndexerPurpose(s.bgCtx, core.IndexerPurposeWarmup))
+		searchCtx = context.WithValue(searchCtx, refillSearchContextKey{}, write)
+	}
+	ctx, cancel := context.WithTimeout(searchCtx, searchRefillBudget)
 	s.bgWG.Add(1)
 	go func() {
 		defer s.bgWG.Done()
 		defer close(done)
 		defer cancel()
-		defer s.endSearchWrite(write)
-		results, _, err := s.searchCached(ctx, req, false)
+		if write != nil {
+			defer s.endSearchWrite(write)
+		}
+		if detail {
+			req = s.explicitNumberedRequest(ctx, s.searchRequest(ctx, title))
+		}
+		entry, _ := s.searchEntryFor(req)
+		fresh := detail && (entry.incomplete || s.searchNeedsRefresh(ctx, title, req))
+		results, _, err := s.searchCached(ctx, req, fresh)
 		if err == nil && len(results) > 0 {
 			s.warmReleaseTitlesForSearch(title, req, results)
 		}

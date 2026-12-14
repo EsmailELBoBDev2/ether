@@ -541,7 +541,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [store, cluster, clusterconfig, clusterbus, clusterplayback, state, artwork/service, auth, backup, debrid, experience, handles/capability, identity, migrate, playbackcontinuity, placement, plexwatch, pluginitems, sessions]
+        package: [store, cluster, clusterconfig, clusterbus, clusterplayback, state, stats, artwork/service, auth, backup, debrid, experience, handles/capability, identity, migrate, playbackcontinuity, placement, plexwatch, pluginitems, sessions]
         include:
           # Each app shard has its own PostgreSQL service and keeps the
           # 20-minute package cap. These filters also partition app subpackages.

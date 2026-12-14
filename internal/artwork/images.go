@@ -102,7 +102,8 @@ type ImagesOptions struct {
 	LockedBudget             *int64
 
 	// Posters returns the current owner settings; nil preserves TMDB.
-	Posters func() config.Posters
+	Posters        func() config.Posters
+	PosterVariants func(context.Context, *core.Title, string) (*core.ArtworkImages, error)
 
 	// Dir is the disk cache directory ("" = memory only).
 	Dir string

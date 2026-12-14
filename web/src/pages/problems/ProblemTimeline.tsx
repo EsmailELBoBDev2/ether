@@ -134,14 +134,18 @@ function TimelineStep({
         ) : null}
         {detail.length ? (
           <dl className="grid grid-cols-[minmax(0,8rem)_1fr] gap-x-3 gap-y-0.5 text-xs">
-            {detail.map(([key, value]) => (
-              <div key={key} className="contents">
-                <dt className="truncate text-fg-muted">
-                  {reason ? (key === "viewer" ? t("Viewer") : t("Note")) : key}
-                </dt>
-                <dd className="min-w-0 break-words text-fg">{value}</dd>
-              </div>
-            ))}
+            {detail.map(([key, value]) => {
+              const label = reason ? (key === "viewer" ? t("Viewer") : t("Note")) : key;
+              const unknownDevice = key === "device" && value === "Device not identified.";
+              return (
+                <div key={key} className="contents">
+                  <dt className="truncate text-fg-muted">{unknownDevice ? t("Device") : label}</dt>
+                  <dd className="min-w-0 break-words text-fg">
+                    {unknownDevice ? t("Device not identified.") : value}
+                  </dd>
+                </div>
+              );
+            })}
           </dl>
         ) : null}
         {logs.length ? (

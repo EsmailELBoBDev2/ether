@@ -759,14 +759,14 @@ func (r *Recorder) subjectLocked(c *capture, e Event) bool {
 // capture's viewer. Successes from other clients stay out: only rejections
 // are retained across the viewer's clients, because a failure the capture
 // was started for may be issued by a companion process, not the device.
-// Playback requests are excluded: their completions correlate by attempt
+// Plex playback requests are excluded: their completions correlate by attempt
 // with a start and admission the capture scopes to the confirmed device
 // (or to device-less viewer traffic above), so retaining another device's
 // playback completion alone would export a completion with no matching
 // start. Companion traffic on those paths keeps the playback rules.
 func viewerError(c *capture, e Event) bool {
 	return e.Kind == KindRequest && e.Status >= 400 && c.viewerID != 0 && e.ViewerID == c.viewerID &&
-		e.AttemptKey == "" && !viewerPlayback(e)
+		e.AttemptKey == "" && !PlaybackRequestPath(e.Route)
 }
 
 // markUnattributed flags viewer-scoped events that are not the confirmed

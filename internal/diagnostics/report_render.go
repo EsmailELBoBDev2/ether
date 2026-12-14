@@ -257,23 +257,24 @@ func reportOverview(rows []reportRow, findings []Finding) []string {
 			starts++
 		}
 	}
-	if len(sentences) == 0 {
-		sentences = append(sentences, fmt.Sprintf("The recording retained %d requests.", count))
+	requestSummary := fmt.Sprintf("The recording retained %d requests.", count)
+	if starts > 0 {
+		requestSummary = fmt.Sprintf("The recording kept %d playback request starts and %d requests with a recorded result.", starts, count)
+	}
+	if len(sentences) == 0 || starts > 0 {
+		sentences = append(sentences, requestSummary)
 	}
 	if unattributed > 0 {
 		sentences = append(sentences, fmt.Sprintf("Ether could not link %d of %d requests to a device.", unattributed, count))
 	}
-	if starts > 0 {
-		sentences = append(sentences, fmt.Sprintf("The timeline also includes %d playback request starts. A start does not show whether the server finished sending a response.", starts))
-	}
 	if len(sentences) < 2 {
 		if len(findings) == 0 {
 			sentences = append(sentences, "No automated finding identified a problem.")
-		} else {
-			sentences = append(sentences, fmt.Sprintf("The recording retained %d requests.", count))
+		} else if sentences[0] != requestSummary {
+			sentences = append(sentences, requestSummary)
 		}
 	}
-	if len(sentences) < 3 {
+	if len(sentences) < 3 && starts == 0 {
 		sentences = append(sentences, "The timeline shows what the server returned for each retained request.")
 	}
 	return sentences

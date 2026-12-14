@@ -357,6 +357,7 @@ type Broker struct {
 	cluster             *brokerCluster
 	adapterStreams      *StreamTable
 	historyQueue        chan sourceHistorySample
+	historyPending      map[sourceHistoryKey]sourceHistorySample
 	historyCancel       context.CancelFunc
 	historyDone         chan struct{}
 	sessionBarriers     *store.Outbox[string, sessionBarrierWrite]

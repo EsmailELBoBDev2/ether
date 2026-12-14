@@ -222,13 +222,13 @@ type queuedPlay struct {
 // Snapshots already contain cumulative counters and carry pending effects.
 // Diagnostic slots instead hold one coherent sample, ordered by its time.
 func newerPlay(old, next playSnapshot) playSnapshot {
-	if olderPlay(old, next) {
+	if keepOldPlay(old, next) {
 		return old
 	}
 	return next
 }
 
-func olderPlay(old, next playSnapshot) bool {
+func keepOldPlay(old, next playSnapshot) bool {
 	if next.p.Experience != nil && next.p.Experience.AttemptMS != nil {
 		return old.at.After(next.at)
 	}
@@ -273,8 +273,11 @@ func New(db *sql.DB, opts Options) *Service {
 			Name: "playback observations", Logger: opts.Logger, Cap: 2048, Timeout: time.Second,
 			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 			Merge: func(old, next queuedPlay) queuedPlay {
-				if olderPlay(old.snapshot, next.snapshot) {
+				if keepOldPlay(old.snapshot, next.snapshot) {
 					return old
+				}
+				if next.snapshot.p.Client.Model == "" {
+					next.snapshot.p.Client.Model = old.snapshot.p.Client.Model
 				}
 				return next
 			},
@@ -953,7 +956,7 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 	query = strings.TrimSpace(query)
 	var page historyPage
 	if query == "" && !withTotals {
-		rows, err := historyRows(ctx, s.db, where, args, limit)
+		rows, err := s.History(ctx, since, until, user, limit)
 		return historyPage{Rows: rows}, err
 	}
 	// Resolving labels, reading rows, and counting totals must see the same

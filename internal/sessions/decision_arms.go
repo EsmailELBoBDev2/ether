@@ -41,6 +41,9 @@ func (s *DecisionArms) enableLocalPersistence() {
 			if next.disarm && next.generation != "" && old.generation != "" && old.generation != next.generation {
 				return old
 			}
+			if next.disarm && next.generation == "" {
+				next.generation = old.generation
+			}
 			return next
 		},
 		Apply: func(ctx context.Context, _ decisionArmKey, cmd decisionArmWrite) error {
@@ -229,6 +232,9 @@ func (s *DecisionArms) Disarm(pr DecisionOwner, key core.RatingKey) {
 	if a, ok := s.decisionArms[id]; ok {
 		if _, seen := a.items[key]; seen && (pr.Generation == "" || a.generations[key] == "" || a.generations[key] == pr.Generation) {
 			a.items[key] = false
+			if s.localWrites != nil && pr.Generation == "" {
+				pr.Generation = a.generations[key]
+			}
 			s.decisionArms[id] = a
 		}
 	}

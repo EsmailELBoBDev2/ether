@@ -2,6 +2,8 @@ package sessions
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"sync/atomic"
 	"time"
@@ -30,6 +32,47 @@ type sourceHistorySample struct {
 	source                  core.PlaybackSourceObservation
 	session                 *sourceHistorySession
 	opened                  bool
+}
+
+type sourceHistoryKey struct {
+	viewer int64
+	item   core.RatingKey
+}
+
+func (s sourceHistorySample) key() sourceHistoryKey {
+	return sourceHistoryKey{s.viewer, s.item}
+}
+
+func (b *Broker) forgetPendingHistoryLocked(sample sourceHistorySample) {
+	if current, ok := b.historyPending[sample.key()]; ok &&
+		current.session == sample.session && current.epoch == sample.epoch && current.sequence == sample.sequence {
+		delete(b.historyPending, sample.key())
+	}
+}
+
+// PendingLastSource exposes accepted local observations while their durable
+// writer catches up. Cluster reads continue to use the shared epoch order.
+func (b *Broker) PendingLastSource(viewer int64, item core.RatingKey) (*core.PlaybackSourceHistory, bool) {
+	b.mu.Lock()
+	sample, ok := b.historyPending[sourceHistoryKey{viewer, item}]
+	b.mu.Unlock()
+	if !ok {
+		return nil, false
+	}
+	source := sample.source
+	if source.Revision == "" {
+		return nil, true
+	}
+	out := &core.PlaybackSourceHistory{Revision: source.Revision, VideoCodec: source.VideoCodec, Height: source.Height}
+	if source.ReleaseID != "" {
+		sum := sha256.Sum256([]byte(source.ReleaseID))
+		out.ReleaseDigest = hex.EncodeToString(sum[:])
+	}
+	if source.HDR != nil {
+		hdr := *source.HDR
+		out.HDR = &hdr
+	}
+	return out, true
 }
 
 // startSourceHistoryLocked orders the opened-file observation with the
@@ -76,6 +119,12 @@ func (b *Broker) recordSourceHistory(ctx context.Context, s *brokerSession) {
 // initial admission is evicted, old reports must not mint an epoch after a
 // newer session. The worker owns any sample it has already taken.
 func (b *Broker) enqueueSourceHistoryLocked(sample sourceHistorySample) {
+	if b.sessionBarriers != nil && sample.sequence != 0 {
+		if b.historyPending == nil {
+			b.historyPending = make(map[sourceHistoryKey]sourceHistorySample)
+		}
+		b.historyPending[sample.key()] = sample
+	}
 	select {
 	case b.historyQueue <- sample:
 		return
@@ -83,6 +132,7 @@ func (b *Broker) enqueueSourceHistoryLocked(sample sourceHistorySample) {
 	}
 	select {
 	case oldest := <-b.historyQueue:
+		b.forgetPendingHistoryLocked(oldest)
 		if oldest.opened && oldest.session != nil {
 			oldest.session.lostStart.Store(true)
 		}
@@ -106,6 +156,9 @@ func (b *Broker) runSourceHistory(ctx context.Context) {
 			err := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
 				return b.writeSourceHistory(attempt, sample)
 			})
+			b.mu.Lock()
+			b.forgetPendingHistoryLocked(sample)
+			b.mu.Unlock()
 			if err != nil && b.deps.OnEventError != nil {
 				b.deps.OnEventError(err)
 			}

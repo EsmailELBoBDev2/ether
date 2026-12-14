@@ -706,7 +706,7 @@ func (c *Client) cacheGet(ctx context.Context, key string) ([]core.Release, bool
 		}
 	}
 	var raw string
-	err := c.db.QueryRowContext(ctx, `SELECT results FROM newznab_cache WHERE cache_key=? AND indexer_id=? AND expires_at>=?`,
+	err := c.db.QueryRowContext(ctx, `SELECT `+searchCacheResultsSQL+` FROM newznab_cache WHERE cache_key=? AND indexer_id=? AND expires_at>=?`,
 		key, c.indexerID(), now.Unix()).Scan(&raw)
 	if err != nil {
 		return nil, false

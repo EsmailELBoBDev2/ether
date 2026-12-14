@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -233,6 +232,8 @@ func (w *searchCacheWriter) run(ctx context.Context) {
 func (w *searchCacheWriter) flush(ctx context.Context, batch []*searchCacheWrite) {
 	var values []string
 	var args []any
+	var keys []any
+	overflow := make(map[string]string)
 	for _, job := range batch {
 		if ctx.Err() != nil || !job.client.now().Before(job.expires) {
 			continue
@@ -241,62 +242,51 @@ func (w *searchCacheWriter) flush(ctx context.Context, batch []*searchCacheWrite
 		if !ok {
 			continue
 		}
-		packed := store.PackJSONText(raw, searchCacheRowLimit, searchCacheDecodedLimit)
-		if packed == "" {
-			continue // An incomplete cache hit could hide a playable release.
+		packed := packSearchCache(raw)
+		if len(packed) > searchCacheRowLimit {
+			overflow[job.key], packed = packed, searchCachePartsMarker
 		}
 		values = append(values, "(?,?,?,?)")
-		args = append(args, job.key, indexerIDFor(job.cfg), packed, job.expires.Unix())
+		args = append(args, job.key, job.indexer, packed, job.expires.Unix())
+		keys = append(keys, job.key)
 	}
 	if len(values) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	if err := w.persist(ctx, values, args, keys, overflow); err != nil {
+		if log := batch[0].client.log; debuggate.Enabled(ctx, log) {
+			log.Debug("newznab cache save failed", "outcome", logredact.ErrorKind(err))
+		}
+	}
+}
+
+func (w *searchCacheWriter) persist(ctx context.Context, values []string, args, keys []any, overflow map[string]string) error {
 	done, err := store.BackgroundWrite(ctx, w.db)
 	if err != nil {
-		return
+		return err
 	}
 	defer done()
-	_, err = w.db.ExecContext(ctx, `INSERT INTO newznab_cache(cache_key,indexer_id,results,expires_at) VALUES `+strings.Join(values, ",")+
-		` ON CONFLICT(cache_key) DO UPDATE SET results=excluded.results, expires_at=excluded.expires_at`, args...)
-	if log := batch[0].client.log; err != nil && debuggate.Enabled(ctx, log) {
-		log.Debug("newznab cache save failed", "outcome", logredact.ErrorKind(err))
+	tx, err := w.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-}
-
-func init() {
-	store.Register("newznab", 14, "SELECT 1;")
-	store.RegisterApply("newznab", 14, compactStoredSearchCache)
-}
-
-func compactStoredSearchCache(ctx context.Context, tx *sql.Tx) error {
-	var after string
-	for {
-		var key, raw string
-		err := tx.QueryRowContext(ctx, `SELECT cache_key, results FROM newznab_cache
-			WHERE cache_key>? AND octet_length(results)>? ORDER BY cache_key LIMIT 1`, after, searchCacheRowLimit).Scan(&key, &raw)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		after = key
-		var packed string
-		// Never repack a legacy bare array that may contain credentials.
-		if strings.HasPrefix(raw, "{") {
-			packed = store.PackJSONText([]byte(raw), searchCacheRowLimit, searchCacheDecodedLimit)
-		}
-		if packed == "" {
-			_, err = tx.ExecContext(ctx, `DELETE FROM newznab_cache WHERE cache_key=?`, key)
-		} else {
-			_, err = tx.ExecContext(ctx, `UPDATE newznab_cache SET results=? WHERE cache_key=?`, packed, key)
-		}
-		if err != nil {
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO newznab_cache(cache_key,indexer_id,results,expires_at) VALUES `+strings.Join(values, ",")+
+		` ON CONFLICT(cache_key) DO UPDATE SET results=excluded.results, expires_at=excluded.expires_at`, args...); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM newznab_cache_parts WHERE cache_key IN (`+
+		strings.TrimSuffix(strings.Repeat("?,", len(keys)), ",")+`)`, keys...); err != nil {
+		return err
+	}
+	for key, packed := range overflow {
+		if err := insertSearchCacheParts(ctx, tx, key, packed); err != nil {
 			return err
 		}
 	}
+	return tx.Commit()
 }
 
 // Cache serialization owns a copy of the search result list. Drop all

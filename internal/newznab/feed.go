@@ -147,7 +147,7 @@ func (c *Client) cachedCategoryListing(ctx context.Context, cats []int) ([]core.
 			add(rs)
 		}
 	}
-	rows, err := c.db.QueryContext(ctx, `SELECT cache_key,results FROM newznab_cache WHERE indexer_id=? AND expires_at>? ORDER BY expires_at DESC LIMIT 16`, c.indexerID(), now.Unix())
+	rows, err := c.db.QueryContext(ctx, `SELECT cache_key,`+searchCacheResultsSQL+` FROM newznab_cache WHERE indexer_id=? AND expires_at>? ORDER BY expires_at DESC LIMIT 16`, c.indexerID(), now.Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +208,7 @@ func (m *Manager) CachedReleases(ctx context.Context) ([]core.Release, error) {
 			}
 		}
 	}
-	rows, err := m.db.QueryContext(ctx, `SELECT cache_key,indexer_id,results FROM newznab_cache WHERE expires_at>? ORDER BY expires_at DESC LIMIT 100`, now.Unix())
+	rows, err := m.db.QueryContext(ctx, `SELECT cache_key,indexer_id,`+searchCacheResultsSQL+` FROM newznab_cache WHERE expires_at>? ORDER BY expires_at DESC LIMIT 100`, now.Unix())
 	if err != nil {
 		return nil, err
 	}

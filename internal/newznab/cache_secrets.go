@@ -178,8 +178,8 @@ func mapHeaders(r *core.Release, fn func(string) (string, bool)) bool {
 // cannot be stored without a secret.
 func encodeCached(cfg config.Indexer, results []core.Release, private []string) ([]byte, bool) {
 	secrets := cacheSecretsFor(cfg)
-	out := make([]core.Release, len(results))
-	for i, r := range results {
+	out := make([]core.Release, 0, len(results))
+	for _, r := range results {
 		// Private magnet credentials may come from an indexer we cannot
 		// rehydrate from configured secrets. Keep those results live.
 		if r.Private && r.TorrentSource() != nil {
@@ -195,9 +195,9 @@ func encodeCached(cfg config.Indexer, results []core.Release, private []string) 
 		if !mapHeaders(&r, func(v string) (string, bool) { return redactLink(v, secrets) }) {
 			return nil, false
 		}
-		out[i] = r
+		out = append(out, r)
 	}
-	raw, err := json.Marshal(cachedResults{Format: cacheFormat, Releases: out, Identity: searchIdentity(cfg), PrivateHashes: private})
+	raw, err := marshalSearchCache(cachedResults{Format: cacheFormat, Releases: out, Identity: searchIdentity(cfg), PrivateHashes: private})
 	return raw, err == nil
 }
 
@@ -211,7 +211,7 @@ func (c *Client) decodeCached(raw string) ([]core.Release, bool) {
 func (c *Client) decodeCachedPrivate(raw string) ([]core.Release, []string, bool) {
 	var doc cachedResults
 	cfg := c.Config()
-	data, err := store.UnpackJSONText(raw, searchCacheDecodedLimit)
+	data, err := store.UnpackJSONText(raw, maxSearchCacheDecoded)
 	if err != nil || json.Unmarshal(data, &doc) != nil || doc.Format != cacheFormat || doc.Identity != searchIdentity(cfg) {
 		return nil, nil, false
 	}
@@ -248,7 +248,7 @@ func (m *Manager) PurgeLegacyCache(ctx context.Context) (int64, error) {
 	if m.db == nil {
 		return 0, nil
 	}
-	res, err := m.db.ExecContext(ctx, `DELETE FROM newznab_cache WHERE results NOT LIKE '{%' AND results NOT LIKE ?`, store.CompressedJSONPrefix+"%")
+	res, err := m.db.ExecContext(ctx, `DELETE FROM newznab_cache WHERE results NOT LIKE '{%' AND results NOT LIKE ? AND results<>?`, store.CompressedJSONPrefix+"%", searchCachePartsMarker)
 	if err != nil {
 		return 0, err
 	}

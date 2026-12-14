@@ -72,8 +72,17 @@ func livePad(name string, f RawFormat) string {
 
 func liveHardwareGraph(hw core.HWAccel, feat features, r DecoderRequest, route string) liveDecodeGraph {
 	f, v := r.Format, r.InputVideo
-	// A missing field order isn't proof that the feed is progressive.
-	interlaced := v == nil || v.Interlaced || (v.FieldOrder != "progressive" && v.ProbedInterlaced == nil)
+	// Use the existing probe's scan facts. Field-rate deinterlacing can
+	// make ingest fall behind on progressive feeds with no field order.
+	interlaced := false
+	if v != nil {
+		switch v.FieldOrder {
+		case "tt", "bb", "tb", "bt":
+			interlaced = true
+		default:
+			interlaced = v.ProbedInterlaced != nil && *v.ProbedInterlaced
+		}
+	}
 	w, h := liveFit(f)
 	var graph liveDecodeGraph
 	var scaler, deinterlacer, pad string

@@ -199,16 +199,18 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 		firstPage := make(chan struct{})
 		var firstOnce sync.Once
 		signal := func() { firstOnce.Do(func() { close(firstPage) }) }
+		ws := &expandWaitState{firstPage: firstPage, startedAt: time.Now()}
 		target := t
 		started, startErr := c.mgr.StartExpandJobPriority(rec.PluginID, routePath, dedupKey, true, func(jobCtx context.Context, run *plugins.ExpandJobRunner) error {
-			defer func() {
-				expandReady.Delete(dedupKey)
-				signal()
-			}()
+			defer signal()
 			<-ready
 			c.markExpansionRunning(jobCtx, rec, lib.ID, target.facet, target.valueKey)
 			return c.runFacetExpansion(jobCtx, run, rec, lib.ID, routePath, target, signal)
-		}, nil)
+		}, func() {
+			<-ready
+			expandReady.CompareAndDelete(dedupKey, ws)
+			signal()
+		})
 		if startErr == nil && !started {
 			close(ready)
 			expandLaunchMu.Unlock()
@@ -223,7 +225,6 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 			c.log.Debug("facet expansion deferred", "plugin", rec.PluginID, "kind", rec.KindKey, "facet", t.facet, "err", startErr)
 			continue
 		}
-		ws := &expandWaitState{firstPage: firstPage, startedAt: time.Now()}
 		expandReady.Store(dedupKey, ws)
 		waits = append(waits, ws)
 		close(ready)
@@ -525,7 +526,11 @@ func (c *KindCatalog) startContainerFill(ctx context.Context, rec pluginitems.Ki
 		defer signal()
 		<-ready
 		return fill(jobCtx, run, signal)
-	}, func() { expandReady.CompareAndDelete(dedupKey, ws) })
+	}, func() {
+		<-ready
+		expandReady.CompareAndDelete(dedupKey, ws)
+		signal()
+	})
 	if started {
 		expandReady.Store(dedupKey, ws)
 	}

@@ -273,17 +273,20 @@ export function PlayHistory({
       )}
       <KpiRow>
         <Kpi
+          wrap
           label={t("Plays")}
           value={totals ? formatNumber(totals.plays, 0) : DASH}
           icon={<PlayCircle size={18} />}
         />
         <Kpi
+          wrap
           label={t("Viewers")}
           value={totals ? formatNumber(totals.uniqueViewers, 0) : DASH}
           icon={<Users size={18} />}
           tone="info"
         />
         <Kpi
+          wrap
           label={t("Average session")}
           value={
             totals?.plays
@@ -294,6 +297,7 @@ export function PlayHistory({
           tone="info"
         />
         <Kpi
+          wrap
           label={t("Completion rate")}
           value={totals?.plays ? formatPercent(totals.completed / totals.plays) : DASH}
           icon={<CheckCircle2 size={18} />}

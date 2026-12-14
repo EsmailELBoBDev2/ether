@@ -161,7 +161,7 @@ export function Experience() {
             <MetricFacts m={h} wide />
           </DashboardPanel>
 
-          <div className="space-y-2">
+          <div className="space-y-2 [&_th]:py-2 [&_th]:leading-tight [&_th]:whitespace-normal [&_th]:wrap-anywhere [&_th_button]:[text-align:inherit] [&_th_button_svg]:shrink-0 [&_td]:wrap-anywhere lg:[&_th]:px-2 lg:[&_td]:px-2">
             <ActivitySearch
               className="w-full max-w-72"
               label={t("Search viewers")}
@@ -248,7 +248,7 @@ export function Experience() {
                   cell: (r) =>
                     r.metrics.topDevice ? (
                       <>
-                        <p className="max-w-48 truncate text-fg">{r.metrics.topDevice.name}</p>
+                        <p className="max-w-48 text-fg">{r.metrics.topDevice.name}</p>
                         <p className="text-xs text-fg-muted">
                           {tn(r.metrics.topDevice.plays, "{count} play", "{count} plays")}
                         </p>

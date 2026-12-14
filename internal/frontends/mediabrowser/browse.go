@@ -167,10 +167,12 @@ func (i *instance) itemDTO(r *http.Request, t frontend.Title, state frontend.Wat
 	}
 	m["CanDelete"] = false
 	m["CanDownload"] = false
-	if mbIsBookItem(t) && !mbIsFolder(t) && t.Key.IsPluginKey() {
+	if reading.IsBookLeaf(t) && t.Key.IsPluginKey() {
 		bookPath, container, _ := reading.VirtualPath(t)
 		m["Path"] = bookPath
-		m["Container"] = container
+		if container != "" {
+			m["Container"] = container
+		}
 		m["CanDownload"] = i.host.KindStreams != nil && i.downloadsAllowedByOperator()
 	}
 	if i.protocol == "emby" {
@@ -741,10 +743,15 @@ func (i *instance) browseRoutes() error {
 		}
 		dto := i.itemDTO(r, d.Title, d.UserData)
 		i.attachTitleLibrary(r, v, dto, d.Title)
-		if mbIsBookItem(d.Title) && !i.bookReadable(d) {
-			dto["CanDownload"] = false
-			delete(dto, "Path")
-			delete(dto, "Container")
+		if mbIsBookItem(d.Title) {
+			if !i.bookReadable(d) {
+				dto["CanDownload"] = false
+				delete(dto, "Path")
+				delete(dto, "Container")
+			} else if rep, ok := i.bookFiles.current(bookFileKey{viewer: v.ID, title: d.Title.Key}, d.Title); ok {
+				dto["Path"] = "/Books/" + rep.Filename
+				dto["Container"] = rep.Format
+			}
 		}
 		if versionID != "" {
 			dto["Id"] = versionID

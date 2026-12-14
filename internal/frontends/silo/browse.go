@@ -1051,6 +1051,9 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 			scope := frontend.VersionScope{Viewer: v, Device: dev, Protocol: "silo", Caps: capability.Client}
 			listed, e := i.listedSourceVersions(r, scope, d)
 			if e != nil {
+				if writePlaybackSourceProblem(w, e, r.Header.Get("Accept-Language")) {
+					return
+				}
 				http.Error(w, "Unavailable", 503)
 				return
 			}
@@ -1064,17 +1067,19 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 			}
 			items := make([]any, 0, len(versions))
 			groups := make([]any, 0, len(versions))
-			probedFiles := countProbedFiles(listed)
+			watch := strings.HasPrefix(r.URL.Path, "/api/v2/watch/")
+			listedProbedFiles := countProbedFiles(listed)
+			probedFiles := listedProbedFiles
 			if len(listed) == 0 {
 				probedFiles = countProbedFiles(versions)
 			}
 			for n, version := range versions {
 				id := offers[n].ID
-				if strings.HasPrefix(r.URL.Path, "/api/v2/watch/") {
+				if watch {
 					singleFile := probedFiles == 1
 					if offers[n].Target.DetailSource != "" {
 						// A probed fallback is a distinct file from any listed copies.
-						singleFile = countProbedFiles(listed) == 0
+						singleFile = listedProbedFiles == 0
 					}
 					fileTimelines[id] = newFileTimeline(version, d.Markers, singleFile)
 				}
@@ -1264,7 +1269,7 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 						audioTracks = append(audioTracks, track)
 					}
 				}
-				container, duration, size, bitrate := version.Media.Container, int64(version.Media.Duration.Seconds()), version.Media.Size, version.Media.BitrateKbps
+				container, duration, size, bitrate := version.Media.Container, int64(version.Media.Duration/time.Second), version.Media.Size, version.Media.BitrateKbps
 				if estimated {
 					container, duration, size, bitrate = "", 0, 0, 0
 					if version.Display.Height > 0 {

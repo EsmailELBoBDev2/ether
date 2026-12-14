@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	guidexml "github.com/braedonsaunders/ether/internal/frontend/kit/xmltv"
 	"github.com/braedonsaunders/ether/internal/logotile"
@@ -546,7 +547,7 @@ func (s *Service) ownerHandler(logos channelLogoFetcher) http.Handler {
 		ps, err := s.scheduleWithStrips(r.Context(), s.graphicsChannel(c), from, until)
 		ownerResult(w, ps, err)
 	})
-	return gzipResponses(r)
+	return route.Wrap(r, gzipResponses)
 }
 
 // guideChannelIDs reads the optional channels filter. The whole lineup stays

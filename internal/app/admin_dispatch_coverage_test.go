@@ -78,7 +78,7 @@ var adminDispatchHandlers = map[string]string{
 	"* /api/subtitle-sync/{path...}":                         "subtitles.(*Service).SyncHandler.func1",
 	"POST /api/discovery/translate":                          "app.(*App).translateOverview",
 	"* /api/discovery/{path...}":                             "*chi.Mux",
-	"* /api/livetv/{path...}":                                "livetv.gzipResponses.func1",
+	"* /api/livetv/{path...}":                                "route.wrapped",
 	"* /api/markers/{path...}":                               "markers.(*Service).Handler.func1",
 	"* /api/viewer-plex-defaults/{path...}":                  "auth.(*Service).PlexDefaultsHandler.func1",
 	"* /api/extend/registry/{path...}":                       "extend.Handler.func1",
@@ -144,14 +144,6 @@ var adminDispatchNoRoute = map[string]bool{
 	"http.NotFound":            true,
 	"admin.serveFlowsNotFound": true,
 	"trackprefs.serveNoRoute":  true,
-}
-
-// adminDispatchOpaque are console mounts that are neither a Switch nor a
-// router with patterns: wrappers around a ServeMux that hide it from the
-// walk. Selected still reports the ServeMux patterns inside them.
-var adminDispatchOpaque = map[string]string{
-	"releases":     "resolver context wrapper around a route.Mux",
-	"plugin-tests": "owner gate around the subtitle probe ServeMux",
 }
 
 // adminDispatchSubtrees are the chi subtrees, which have one identity each:
@@ -271,8 +263,7 @@ func TestAdminDispatchCoverage(t *testing.T) {
 		}
 	}
 
-	// Walk the console mounts: each is a Switch, an enumerable router or a
-	// known opaque wrapper. Collect what the Switches can select.
+	// Walk the console mounts and collect what the Switches can select.
 	mounts := maps.Clone(a.extensionHandlers())
 	maps.Copy(mounts, a.publicExtensionHandlers())
 	mux := map[route.Route]bool{}
@@ -325,19 +316,13 @@ func TestAdminDispatchCoverage(t *testing.T) {
 		case isSwitch:
 			collect("/api/"+name, h)
 			terminal(name, h)
-		case adminDispatchOpaque[name] == "":
+		default:
 			t.Errorf("console mount %q dispatches without route identities (%T)", name, h)
 		}
 	}
 	flows := admin.NewFlowsAPI(*a.flowsAdminDeps()).Handler()
 	collect("/api/flows", flows)
 	terminal("flows", flows)
-	for name := range adminDispatchOpaque {
-		if _, ok := mounts[name]; !ok {
-			t.Errorf("opaque mount %q is not mounted", name)
-		}
-	}
-
 	for key := range selectable {
 		if strings.HasSuffix(key, "/{path...}") && adminDispatchSubtrees[key] != "" {
 			subtrees[key] = true

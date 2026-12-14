@@ -35,19 +35,50 @@ var configSections = map[string]string{
 	"debrid": "debrid", "indexerSites": "indexerSites", "outbound": "outbound", "clients": "clients",
 	"clientIdentity": "clientIdentity", "livetv": "liveTV", "mdblist": "mdblist", "remuxdb": "remuxdb",
 	"telemetry": "telemetry",
+	"prowlarr":  "prowlarr",
 }
 
 func (h *Handler) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	cfg := h.deps.Config.Read()
 	response := map[string]any{"config": effectiveRedacted(cfg)}
 	// The default envelope can be echoed back to PUT /config.
-	if r.URL.Query().Get("include") == "streamLimit" {
+	include := r.URL.Query()["include"]
+	if slices.Contains(include, "streamLimit") {
 		response["streamLimit"] = map[string]int{
 			"effective":         playback.ServerStreamLimit(cfg, 0),
 			"usenetConnections": playback.PrimaryUsenetConnections(cfg),
 		}
 	}
+	if slices.Contains(include, "environment") {
+		response["environmentLocks"] = h.configEnvironmentLocks()
+		response["sourcesFile"] = cfg.SourceFileLocks()
+	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+// configEnvironmentLocks names deployment inputs without returning their
+// values. Some inputs are applied by consumers instead of the config store.
+func (h *Handler) configEnvironmentLocks() map[string]string {
+	locks := h.deps.Config.EnvironmentLocks()
+	if tmdb.EnvKey() != "" {
+		locks["catalog.tmdbKey"] = tmdb.APIKeyEnv
+	}
+	if tvdb.EnvKey() != "" {
+		locks["catalog.tvdbKey"] = tvdb.APIKeyEnv
+		locks["catalog.tvdbDisabled"] = tvdb.APIKeyEnv
+	}
+	if entries, _ := config.EnvTrustedProxies(); entries != nil {
+		locks["server.trustedProxyCIDRs"] = config.TrustedProxiesEnv
+	}
+	if config.EnvPublicURLSet() {
+		for _, field := range []string{"plex.remoteAccess", "plex.useUpnp", "plex.publicHost", "plex.publicPort"} {
+			locks[field] = config.PublicURLEnv
+		}
+	}
+	if _, set := config.EnvReleaseHealthHubURL(); set {
+		locks["usenet.releaseHealth.hubUrl"] = config.ReleaseHealthHubURLEnv
+	}
+	return locks
 }
 
 func (h *Handler) environmentLockedSettings() []string {
@@ -621,6 +652,9 @@ func mergeConfigSection(prev config.Config, field string, body []byte) (config.C
 	}
 	if field == "availability" {
 		next.Availability.ApplyMode()
+	}
+	if field == "prowlarr" {
+		next.Prowlarr.Tags = config.NormalizeProwlarrTags(next.Prowlarr.Tags)
 	}
 	if field == "cache" {
 		next.SetCachePolicy(next.Cache)

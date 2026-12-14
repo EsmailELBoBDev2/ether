@@ -286,9 +286,9 @@ func flowsMethodNotAllowed(allow string) http.Handler {
 // flowsRoutes mounts the Flows API on the admin mux when Deps.Flows is
 // set: owner-authenticated under /api/flows, plus the public incoming
 // webhook ingress at /api/flows/hooks/{token} outside console auth.
-func (h *Handler) flowsRoutes(mux *route.Mux) {
+func (h *Handler) flowsRoutes(mux *route.Mux, ownerRoutes []route.Route) []route.Route {
 	if h.deps.Flows == nil {
-		return
+		return ownerRoutes
 	}
 	deps := *h.deps.Flows
 	if deps.Logger == nil {
@@ -299,11 +299,13 @@ func (h *Handler) flowsRoutes(mux *route.Mux) {
 	if _, viaExtension := h.deps.Extensions["flows"]; viaExtension {
 		// The app mounted the owner API itself; only the public
 		// ingress above is ours to add (mounting both would panic).
-		return
+		return ownerRoutes
 	}
-	owner := h.requireAuth(route.StripPrefix("/api/flows", api.Handler()).ServeHTTP)
+	handler := api.Handler()
+	owner := h.requireAuth(route.StripPrefix("/api/flows", handler).ServeHTTP)
 	mux.Handle("/api/flows", owner)
 	mux.Handle("/api/flows/", owner)
+	return appendMountedRoutes(ownerRoutes, "/api/flows", handler)
 }
 
 func (a *FlowsAPI) requireStore(w http.ResponseWriter) bool {

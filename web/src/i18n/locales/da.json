@@ -1785,6 +1785,7 @@
   "m_0481f4d1bb15e8": "De logger ind som {username}.",
   "m_04825abc94b7d2": "{start}–{end} af {total}",
   "m_0482626328aea1": "Kontrollerer titler",
+  "m_0483e49a2dffde": "API-dokumentationen kunne ikke indlæses.",
   "m_0483f3042f3cf9": {
     "one": "Tillader {count} forbindelse",
     "other": "Tillader {count} forbindelser"
@@ -2972,7 +2973,6 @@
   "m_07a3f0296c4bdd": "Søges først",
   "m_07a4da7d4b94ed": "Fortsæt-varm",
   "m_07a503b89d8523": "Åbn biblioteker",
-  "m_07a5751f460c8c": "Tastaturgenvej",
   "m_07a5f02dfb3957": "Godkend et fjernsyn",
   "m_07a68643c11090": "Denne række er ikke længere på siden.",
   "m_07a69cb2a55059": "Ekstra triggere registreres som begrænsede og står aldrig i kø for evigt.",
@@ -4993,6 +4993,7 @@
   "m_0d051488117e57": "Favorit",
   "m_0d06af9d4c7f60": "Gruppe",
   "m_0d0731b2d552df": "Pennekurve",
+  "m_0d07f80fc9ae63": "API-dokumentation for ejeren",
   "m_0d08c9ea5f4337": "Intet i kalenderen endnu",
   "m_0d09090ac23615": "Højdepunkt på én dag",
   "m_0d090a1681c08c": "Ether sammenligner denne tekst med navnet.",
@@ -7808,6 +7809,7 @@
   "m_141a29a7187586": "Brug denne kildes login",
   "m_141c2f7f41bb91": "Kontoens forbindelsesgrænse er nået.",
   "m_141c93412ec4e1": "Komedier",
+  "m_141d7606aabe3f": "Hent OpenAPI-filen",
   "m_141e0cb0231135": "Ingen flows matcher",
   "m_14230455b91d66": "f.eks. Børn ·",
   "m_14235bc084cc2d": "Join-token",

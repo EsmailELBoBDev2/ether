@@ -1785,6 +1785,7 @@
   "m_0481f4d1bb15e8": "He kirjautuvat nimellä {username}.",
   "m_04825abc94b7d2": "{start}–{end} / {total}",
   "m_0482626328aea1": "Tarkistetaan nimikkeitä",
+  "m_0483e49a2dffde": "API-ohjeita ei voitu ladata.",
   "m_0483f3042f3cf9": {
     "one": "Sallii {count} yhteyden",
     "other": "Sallii {count} yhteyttä"
@@ -2972,7 +2973,6 @@
   "m_07a3f0296c4bdd": "Haetaan ensin",
   "m_07a4da7d4b94ed": "Jatkamisen esilämmitys",
   "m_07a503b89d8523": "Avaa kirjastot",
-  "m_07a5751f460c8c": "Pikanäppäin",
   "m_07a5f02dfb3957": "Hyväksy televisio",
   "m_07a68643c11090": "Tämä rivi ei ole enää sivulla.",
   "m_07a69cb2a55059": "Ylimääräiset käynnistykset merkitään rajoitetuiksi, eikä niitä jonoteta loputtomiin.",
@@ -4993,6 +4993,7 @@
   "m_0d051488117e57": "Suosikki",
   "m_0d06af9d4c7f60": "Ryhmä",
   "m_0d0731b2d552df": "Kynäpolku",
+  "m_0d07f80fc9ae63": "Omistajan API-ohjeet",
   "m_0d08c9ea5f4337": "Kalenterissa ei ole vielä mitään",
   "m_0d09090ac23615": "Huippu yhdessä päivässä",
   "m_0d090a1681c08c": "Ether vertaa tätä tekstiä nimeen.",
@@ -7808,6 +7809,7 @@
   "m_141a29a7187586": "Käytä tämän lähteen kirjautumistietoja",
   "m_141c2f7f41bb91": "Tilin yhteysraja saavutettu.",
   "m_141c93412ec4e1": "Komediat",
+  "m_141d7606aabe3f": "Lataa OpenAPI-tiedosto",
   "m_141e0cb0231135": "Yhtään Flow'ta ei löydy",
   "m_14230455b91d66": "esim. Lapset ·",
   "m_14235bc084cc2d": "Liittymistoken",

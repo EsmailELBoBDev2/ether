@@ -1,5 +1,24 @@
 # Ether owner API
 
+## OpenAPI
+
+`GET /ether/api/openapi.json` returns the OpenAPI 3.1 document for the owner
+routes registered on the running server. In the Console, open **Plugins ›
+Developer reference › Owner API docs** to search the operations and download
+the same document for tools that read OpenAPI.
+
+Send the current owner credential in `X-Ether-Admin-Token`,
+`Authorization: Bearer`, or `X-Plex-Token`. To change settings, also send
+`X-Ether-Request: 1` and use `Content-Type: application/json` for JSON bodies.
+The document records route identities and includes method-less mounts under
+`x-ether-route-mounts` where operations cannot yet be enumerated. It describes
+the planned owner token scopes from [#1034](https://github.com/braedonsaunders/ether/issues/1034).
+Scoped token access is enabled only when the policy and its reviewed allow-lists
+are wired to the console.
+
+See [Settings API parity](settings-api-parity.md) for read/write paths,
+environment precedence and settings that belong to the deployment.
+
 ## Bulk collection actions
 
 `POST /ether/api/collections/bulk` requires owner authentication. Send JSON

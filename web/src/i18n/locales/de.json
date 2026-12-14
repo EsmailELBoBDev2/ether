@@ -1785,6 +1785,7 @@
   "m_0481f4d1bb15e8": "Sie melden sich als {username} an.",
   "m_04825abc94b7d2": "{start}–{end} von {total}",
   "m_0482626328aea1": "Titel werden geprüft",
+  "m_0483e49a2dffde": "Die API-Dokumentation konnte nicht geladen werden.",
   "m_0483f3042f3cf9": {
     "one": "Erlaubt {count} Verbindung",
     "other": "Erlaubt {count} Verbindungen"
@@ -2972,7 +2973,6 @@
   "m_07a3f0296c4bdd": "Zuerst durchsucht",
   "m_07a4da7d4b94ed": "Fortsetzen vorgewärmt",
   "m_07a503b89d8523": "Mediatheken öffnen",
-  "m_07a5751f460c8c": "Tastenkürzel",
   "m_07a5f02dfb3957": "Fernseher freigeben",
   "m_07a68643c11090": "Diese Zeile ist nicht mehr auf der Seite.",
   "m_07a69cb2a55059": "Zusätzliche Auslöser werden als gedrosselt vermerkt, nie ewig eingereiht.",
@@ -4993,6 +4993,7 @@
   "m_0d051488117e57": "Favorit",
   "m_0d06af9d4c7f60": "Gruppe",
   "m_0d0731b2d552df": "Stiftpfad",
+  "m_0d07f80fc9ae63": "API-Dokumentation für Eigentümer",
   "m_0d08c9ea5f4337": "Noch nichts im Kalender",
   "m_0d09090ac23615": "Spitzenwert an einem Tag",
   "m_0d090a1681c08c": "Ether vergleicht diesen Text mit dem Namen.",
@@ -7808,6 +7809,7 @@
   "m_141a29a7187586": "Anmeldung dieser Quelle verwenden",
   "m_141c2f7f41bb91": "Verbindungslimit des Kontos erreicht.",
   "m_141c93412ec4e1": "Komödien",
+  "m_141d7606aabe3f": "OpenAPI-Datei herunterladen",
   "m_141e0cb0231135": "Keine Flows gefunden",
   "m_14230455b91d66": "z. B. Kinder ·",
   "m_14235bc084cc2d": "Beitritts-Token",

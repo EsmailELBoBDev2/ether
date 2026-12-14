@@ -443,6 +443,7 @@ type Handler struct {
 	log            *slog.Logger
 	logs           *LogBuffer
 	mux            *route.Mux
+	openAPI        []byte
 	version        string
 	ui             fs.FS
 	scriptCSP      string
@@ -599,10 +600,13 @@ func safeHTTPMethod(method string) string {
 
 func (h *Handler) routes() *route.Mux {
 	mux := &route.Mux{}
+	var ownerRoutes []route.Route
 	mux.HandleFunc("GET /api/web-player", h.webPlayer)
 	mux.HandleFunc("POST /api/web-player", h.webPlayer)
 	api := func(pattern string, fn http.HandlerFunc) {
 		mux.HandleFunc(pattern, h.requireAuth(fn))
+		method, path, _ := strings.Cut(pattern, " ")
+		ownerRoutes = append(ownerRoutes, route.Route{Method: method, Pattern: path})
 	}
 	// Public bootstrap: minimal, non-sensitive; the SPA needs it before auth.
 	mux.HandleFunc("GET /api/bootstrap", h.handleBootstrap)
@@ -684,6 +688,7 @@ func (h *Handler) routes() *route.Mux {
 	api("POST /api/provider-import/apply", h.handleProviderImportApply)
 
 	api("GET /api/config", h.handleGetConfig)
+	api("GET /api/openapi.json", h.handleOpenAPI)
 	api("PUT /api/config", h.handlePutConfig)
 	api("GET /api/config/{section}", h.handleGetSection)
 	api("PUT /api/config/{section}", h.handlePutSection)
@@ -801,10 +806,12 @@ func (h *Handler) routes() *route.Mux {
 
 	for path, handler := range h.deps.Extensions {
 		prefix := "/api/" + path
+		ownerRoutes = appendMountedRoutes(ownerRoutes, prefix, handler)
 		mounted := route.StripPrefix(prefix, route.OpaqueChi(handler))
 		serve := h.requireAuth(mounted.ServeHTTP)
 		mux.Handle(prefix+"/", serve)
 		if path == "arr-integrations" {
+			ownerRoutes = append(ownerRoutes, route.Route{Method: http.MethodPost, Pattern: prefix + "/title"})
 			mux.Handle("POST "+prefix+"/title", requireCSRF(func(w http.ResponseWriter, r *http.Request) {
 				if core.IsGrantCredential(tokenFromRequest(r)) {
 					if viewer, err := h.portalViewer(r); err == nil && viewer != nil && !viewer.IsOwner {
@@ -837,12 +844,13 @@ func (h *Handler) routes() *route.Mux {
 	h.plexServerRoutes(api)
 	h.mediaServerRoutes(api)
 	h.viewersPlexImportRoutes(api)
-	h.flowsRoutes(mux)
+	ownerRoutes = h.flowsRoutes(mux, ownerRoutes)
 
 	mux.HandleFunc("/api/", h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such API endpoint")
 	}))
 	mux.HandleFunc("/", h.handleSPA)
+	h.openAPI = buildOpenAPI(h.version, ownerRoutes)
 	return mux
 }
 

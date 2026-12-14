@@ -82,11 +82,25 @@ func (v *validator) str(value any, path, what string, maxLen int) (string, bool)
 		v.err(path, "%s must be a string", what)
 		return "", false
 	}
-	if maxLen > 0 && len(s) > maxLen {
+	if maxLen > 0 && exceedsStringLimit(s, maxLen) {
 		v.err(path, "%s is too long (max %d)", what, maxLen)
 		return s, false
 	}
 	return s, true
+}
+
+// AppKit's string schemas use JavaScript string length: UTF-16 code units.
+func exceedsStringLimit(s string, limit int) bool {
+	for _, r := range s {
+		limit--
+		if r > 0xffff {
+			limit--
+		}
+		if limit < 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (v *validator) boolean(value any, path, what string) {

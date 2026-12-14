@@ -1161,6 +1161,9 @@ func (i *instance) playbackReplan(w http.ResponseWriter, r *http.Request) {
 	nextFormat, nextKey, nextID := snap.format, key, planID
 	decision := snap.decision
 	subtitle := snap.subtitle
+	if ordinalOf(snap.media, "subtitle", subtitle) < 0 {
+		subtitle = -1
+	}
 	req := frontend.StreamRequest{Format: snap.format, Position: time.Duration(b.Position * float64(time.Second))}
 	// Legacy clients omit operation and may send placeholder IDs when
 	// re-anchoring. A failure report can only advance the route it names.
@@ -1233,7 +1236,7 @@ func (i *instance) playbackReplan(w http.ResponseWriter, r *http.Request) {
 		output["source"].(map[string]any)["source_origin"] = origin
 	}
 	document := siloPlanDocument(id, output)
-	snap.body, snap.format, snap.delivery, snap.decision, snap.requireAuthored = document, nextFormat, siloDelivery(nextFormat, false, decision), decision, authored
+	snap.body, snap.format, snap.delivery, snap.decision, snap.requireAuthored, snap.subtitle = document, nextFormat, siloDelivery(nextFormat, false, decision), decision, authored, subtitle
 	snap.forcedEncode = snap.forcedEncode || req.ReencodeVideo
 	if recovering {
 		snap.receipts = maps.Clone(snap.receipts)
@@ -1655,12 +1658,15 @@ func (i *instance) replanSelection(w http.ResponseWriter, r *http.Request, b rep
 		}
 		plan.Decision = i.streamDecision(r, access, id, decision)
 		next, nextAuthored := i.projectPlayback(r, access, id, start, plan, format, false, snap.hlsRenditions, snap.replacement, b.Position)
-		if subtitle >= 0 && next["selected_tracks"].(map[string]any)["subtitle"] == nil {
+		if subtitle >= 0 && next["selected_tracks"].(map[string]any)["subtitle"] == nil && plan.Decision.BurnSubtitles == decision.BurnSubtitles {
 			// Scoped Silo sidecar URLs survive a broker grant change.
 			next["selected_tracks"] = projection["selected_tracks"]
 			next["subtitle"] = projection["subtitle"]
 			next["subtitle_fidelity_policy"] = projection["subtitle_fidelity_policy"]
 			nextAuthored = authored
+		}
+		if next["selected_tracks"].(map[string]any)["subtitle"] == nil {
+			subtitle = -1
 		}
 		projection, authored = next, nextAuthored
 	} else {

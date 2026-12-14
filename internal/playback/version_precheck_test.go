@@ -2,10 +2,13 @@ package playback
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/resolver"
 )
 
 type precheckCall struct {
@@ -132,37 +135,26 @@ func TestPickedVersionPrecheckMakesNoWarmEntryAndIsGated(t *testing.T) {
 	expectNoPrecheck(t, pre)
 }
 
-type playRaceResolver struct {
-	core.Resolver
-	warmStarted chan struct{}
-	releaseWarm chan struct{}
-	playStarted chan struct{}
-	playStopped chan struct{}
+type warmRaceIndexer struct {
+	reviewAudioIndexer
+	searches atomic.Int32
 }
 
-func (r *playRaceResolver) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
-	if core.IndexerPurpose(ctx) == core.IndexerPurposeWarmup {
-		r.warmStarted <- struct{}{}
-		select {
-		case <-r.releaseWarm:
-			return r.Resolver.Resolve(ctx, req)
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	r.playStarted <- struct{}{}
-	<-ctx.Done()
-	close(r.playStopped)
-	return nil, ctx.Err()
+func (i *warmRaceIndexer) Search(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
+	i.searches.Add(1)
+	return i.reviewAudioIndexer.Search(ctx, req)
 }
 
 func TestJellyfinPlayJoinsRunningDetailWarm(t *testing.T) {
 	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
-	resolver := &playRaceResolver{
-		Resolver: h.resolver, warmStarted: make(chan struct{}, 1), releaseWarm: make(chan struct{}),
-		playStarted: make(chan struct{}, 1), playStopped: make(chan struct{}),
-	}
-	h.m.deps.Resolver = resolver
+	name := "The.Signal.1999.ENGLISH.1080p.BluRay.x264-GROUP"
+	releases := []core.Release{{ID: "r1", Name: name, Size: 2 << 30, Info: releaseparse.Parse(name)}}
+	indexer := &warmRaceIndexer{reviewAudioIndexer: reviewAudioIndexer{releases: &releases}}
+	r := resolver.New(indexer, reviewAudioHealth{}, nil, h.cfg, resolver.Options{Now: h.clock.Now})
+	t.Cleanup(func() { _ = r.Close() })
+	h.m.deps.Resolver = r
+	engine := &lateWarmOpenEngine{Engine: h.engine, started: make(chan struct{})}
+	h.m.deps.Engine = engine
 	caps := defaultCaps("jf-join")
 	caps.Protocol = "jellyfin"
 	user := &core.User{ID: 44, Username: "jf"}
@@ -172,27 +164,32 @@ func TestJellyfinPlayJoinsRunningDetailWarm(t *testing.T) {
 		t.Fatal("detail warm skipped")
 	}
 	select {
-	case <-resolver.warmStarted:
+	case <-engine.started:
 	case <-ctx.Done():
-		t.Fatal("warm-up never started resolving")
+		t.Fatal("warm-up never tried to open the release")
 	}
-	go func() {
-		select {
-		case <-resolver.playStarted:
-			close(resolver.releaseWarm)
-		case <-ctx.Done():
-		}
-	}()
+	id := identity{userID: user.ID, clientID: caps.ClientID, key: movieKey, surface: h.m.playbackSurface(string(caps.Protocol))}
+	h.m.mu.Lock()
+	warm := h.m.warm[id]
+	h.m.mu.Unlock()
+	if warm == nil {
+		t.Fatal("warm-up disappeared before Play")
+	}
 	ps, err := h.m.PrepareSurface(core.WithPlaybackDelivery(ctx), user, movieKey, caps, "", false)
 	if err != nil || ps == nil || ps.Resolution == nil || ps.Resolution.Release.ID != "r1" {
 		t.Fatalf("Play = %+v, %v", ps, err)
 	}
 	select {
-	case <-resolver.playStopped:
-	default:
-		t.Fatal("warm-up won without canceling Play's competing resolve")
+	case <-warm.finished:
+	case <-ctx.Done():
+		t.Fatal("Play did not retire the losing warm-up")
 	}
-	if resolves, probes := counts(h); resolves != 1 || probes != 1 || h.engine.openCount() != 1 {
-		t.Fatalf("Jellyfin Play repeated warm work: resolves=%d probes=%d opens=%d", resolves, probes, h.engine.openCount())
+	if _, probes := counts(h); indexer.searches.Load() != 1 || probes != 1 {
+		t.Fatalf("Jellyfin Play repeated warm work: searches=%d probes=%d", indexer.searches.Load(), probes)
+	}
+	h.engine.mu.Lock()
+	defer h.engine.mu.Unlock()
+	if sources := h.engine.sources; len(sources) != 2 || sources[0].closed.Load() || !sources[1].closed.Load() {
+		t.Fatalf("expected one kept Play open and one closed late warm open, got %d sources", len(sources))
 	}
 }

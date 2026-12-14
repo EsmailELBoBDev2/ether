@@ -10032,6 +10032,7 @@ function mockSystemLoad(now: number): SystemLoad {
     return {
       at: new Date(t).toISOString(),
       cpu: wave(t, 90_000, 8, 42),
+      memTotal: 24 * 2 ** 30,
       memUsed: wave(t, 240_000, 9.1, 10.4) * 2 ** 30,
       netRxBps: wave(t, 60_000, 1.5e6, 9e6),
       netTxBps: wave(t, 75_000, 0.8e6, 4.5e6),

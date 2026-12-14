@@ -1379,6 +1379,12 @@ export interface CreatedJoinToken {
 /** One machine-load reading (internal/sysload). Percentages cover all cores. */
 export interface LoadSample {
   at: string;
+  cpuAt?: string;
+  gpuAt?: string;
+  procCpuValid?: boolean;
+  networkValid?: boolean;
+  /** Total memory when this sample was taken. */
+  memTotal?: number;
   cpu: number;
   memUsed: number;
   netRxBps: number;

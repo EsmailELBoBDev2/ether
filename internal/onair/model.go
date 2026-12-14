@@ -137,6 +137,8 @@ type ReelClip struct {
 	Cached       bool     `json:"cached,omitempty"`
 	Tags         []string `json:"tags,omitempty"`
 	AutoName     bool     `json:"autoName,omitempty"`
+	Replacing    string   `json:"replacing,omitempty"`
+	Replaces     string   `json:"replaces,omitempty"`
 }
 
 // Every owned document goes through the strict, cost-limited scene decoder.

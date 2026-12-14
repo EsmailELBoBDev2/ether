@@ -64,14 +64,29 @@ func (s *Service) Reel(ctx context.Context, id string) (Reel, error) {
 		return r, e
 	}
 	byID := map[string]ReelClip{}
+	replacements := map[string]string{}
 	for _, c := range r.Clips {
 		byID[c.ID] = c
+		if c.Replaces != "" {
+			replacements[c.Replaces] = c.ID
+		}
+	}
+	orderIDs := make(map[string]bool, len(order))
+	for _, c := range order {
+		orderIDs[c.ID] = true
 	}
 	sorted := []ReelClip{}
 	for _, c := range order {
-		if v, ok := byID[c.ID]; ok {
+		id := c.ID
+		if replacement := replacements[id]; replacement != "" {
+			id = replacement
+		} else if previous := byID[id].Replaces; previous != "" && orderIDs[previous] {
+			// A save started before conversion can still list both rows.
+			continue
+		}
+		if v, ok := byID[id]; ok {
 			sorted = append(sorted, v)
-			delete(byID, c.ID)
+			delete(byID, id)
 		}
 	}
 	for _, c := range r.Clips {
@@ -84,20 +99,7 @@ func (s *Service) Reel(ctx context.Context, id string) (Reel, error) {
 	rows.Close()
 	s.syncReelClipIndex(r)
 	for i := range r.Clips {
-		if r.Clips[i].Preview == "" {
-			r.Clips[i].Preview = "/ether/api/onair/reels/" + r.ID + "/clips/" + r.Clips[i].ID + "/preview"
-		}
-		if r.Clips[i].Link {
-			_, dur, ok := s.PeekCachedReelClip(r.ID, r.Clips[i].ID)
-			r.Clips[i].Cached = ok
-			if ok && dur > 0 && r.Clips[i].DurationMS <= 0 {
-				r.Clips[i].DurationMS = dur.Milliseconds()
-			}
-		} else {
-			s.mu.Lock()
-			r.Clips[i].Cached = s.reelReady[r.Clips[i].ID]
-			s.mu.Unlock()
-		}
+		s.describeReelClip(r.ID, &r.Clips[i])
 	}
 	if s.o.ReelChannels != nil {
 		usage, err := s.o.ReelChannels(ctx)
@@ -108,6 +110,24 @@ func (s *Service) Reel(ctx context.Context, id string) (Reel, error) {
 	}
 	return s.importClips(ctx, r)
 }
+
+func (s *Service) describeReelClip(reel string, c *ReelClip) {
+	if c.Preview == "" {
+		c.Preview = "/ether/api/onair/reels/" + reel + "/clips/" + c.ID + "/preview"
+	}
+	if c.Link {
+		_, dur, ok := s.PeekCachedReelClip(reel, c.ID)
+		c.Cached = ok
+		if ok && dur > 0 && c.DurationMS <= 0 {
+			c.DurationMS = dur.Milliseconds()
+		}
+	} else {
+		s.mu.Lock()
+		c.Cached = s.reelReady[c.ID]
+		s.mu.Unlock()
+	}
+}
+
 func (s *Service) Reels(ctx context.Context) ([]Reel, error) {
 	rows, e := s.db.QueryContext(ctx, "SELECT id FROM onair_reels ORDER BY id")
 	if e != nil {
@@ -147,22 +167,46 @@ func (s *Service) SaveReel(ctx context.Context, r Reel) (Reel, error) {
 	if r.ChannelIDs == nil {
 		r.ChannelIDs = []string{}
 	}
-	for i := range r.Clips {
-		r.Clips[i] = ReelClip{ID: r.Clips[i].ID}
+	names := r.Clips
+	r.Clips = make([]ReelClip, len(names))
+	for i, c := range names {
+		if len(c.Name) > 255 {
+			return r, fmt.Errorf("invalid clip name")
+		}
+		r.Clips[i] = ReelClip{ID: c.ID}
 	}
 	b, e := json.Marshal(r)
 	if e != nil {
 		return r, e
 	}
-	_, e = s.db.ExecContext(ctx, "INSERT INTO onair_reels(id,data,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at", r.ID, string(b), time.Now().Unix())
+	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
 		return r, e
 	}
-	saved, e := s.Reel(ctx, r.ID)
-	if e == nil {
-		s.notifyReelsChanged(ctx)
+	defer tx.Rollback()
+	_, e = tx.ExecContext(ctx, "INSERT INTO onair_reels(id,data,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at", r.ID, string(b), time.Now().Unix())
+	if e != nil {
+		return r, e
 	}
-	return saved, e
+	for _, c := range names {
+		if c.Name == "" {
+			continue
+		}
+		// The order can include an import placeholder or a clip removed
+		// since the editor opened.
+		if _, e = renameClip(ctx, tx, r.ID, c.ID, c.Name, false); e != nil && e != ErrNotFound {
+			return r, e
+		}
+	}
+	if e = tx.Commit(); e != nil {
+		return r, e
+	}
+	saved, e := s.Reel(ctx, r.ID)
+	if e != nil {
+		return r, e
+	}
+	s.notifyReelsChanged(ctx)
+	return saved, nil
 }
 func (s *Service) DeleteReel(ctx context.Context, id string) error {
 	r, e := s.Reel(ctx, id)
@@ -229,13 +273,19 @@ func (s *Service) DeleteReel(ctx context.Context, id string) error {
 	return e
 }
 func (s *Service) setClip(ctx context.Context, reel string, c ReelClip) error {
+	return writeClip(ctx, s.db, reel, c)
+}
+
+func writeClip(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, reel string, c ReelClip) error {
 	stored := c
 	stored.Cached = false
 	b, e := json.Marshal(stored)
 	if e != nil {
 		return e
 	}
-	res, e := s.db.ExecContext(ctx, "UPDATE onair_reel_clips SET name=?,duration_ms=?,status=?,error=?,data=? WHERE id=? AND reel_id=?", stored.Name, stored.DurationMS, stored.Status, stored.Error, string(b), stored.ID, reel)
+	res, e := db.ExecContext(ctx, "UPDATE onair_reel_clips SET name=?,duration_ms=?,status=?,error=?,data=? WHERE id=? AND reel_id=?", stored.Name, stored.DurationMS, stored.Status, stored.Error, string(b), stored.ID, reel)
 	if e != nil {
 		return e
 	}
@@ -244,6 +294,48 @@ func (s *Service) setClip(ctx context.Context, reel string, c ReelClip) error {
 		return ErrNotFound
 	}
 	return e
+}
+
+// lockClip reads the current row under a write lock on either SQL backend.
+func lockClip(ctx context.Context, tx *sql.Tx, reel, id string) (ReelClip, error) {
+	var c ReelClip
+	var data string
+	err := tx.QueryRowContext(ctx, "UPDATE onair_reel_clips SET data=data WHERE reel_id=? AND id=? RETURNING data", reel, id).Scan(&data)
+	if err == sql.ErrNoRows {
+		return c, ErrNotFound
+	}
+	if err != nil {
+		return c, err
+	}
+	err = json.Unmarshal([]byte(data), &c)
+	return c, err
+}
+
+func renameClip(ctx context.Context, tx *sql.Tx, reel, id, name string, explicit bool) (ReelClip, error) {
+	c, err := lockClip(ctx, tx, reel, id)
+	if err != nil || (!explicit && c.Name == name) {
+		return c, err
+	}
+	c.Name = name
+	c.AutoName = false
+	return c, writeClip(ctx, tx, reel, c)
+}
+
+func (s *Service) renameReelClip(ctx context.Context, reel, id, name string) (ReelClip, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ReelClip{}, err
+	}
+	defer tx.Rollback()
+	c, err := renameClip(ctx, tx, reel, id, name, true)
+	if err != nil {
+		return c, err
+	}
+	if err = tx.Commit(); err != nil {
+		return c, err
+	}
+	s.describeReelClip(reel, &c)
+	return c, nil
 }
 
 // ClipUploadMetadata preserves provenance when a local file is imported into a reel.
@@ -263,11 +355,32 @@ func (s *Service) UploadClip(ctx context.Context, reel, name string, r io.Reader
 	return s.uploadClip(ctx, reel, name, m.Source, m.Attribution, r)
 }
 func (s *Service) uploadClip(ctx context.Context, reel, name, source, attribution string, r io.Reader, importID ...string) (ReelClip, error) {
+	c := ReelClip{ID: newID(), Name: name, Source: source, Attribution: attribution}
+	if len(importID) > 0 {
+		c.ID = importID[0]
+	}
+	return s.stageClip(ctx, reel, c, r, len(importID) > 0)
+}
+
+func (s *Service) stageClip(ctx context.Context, reel string, c ReelClip, r io.Reader, imported bool) (ReelClip, error) {
 	if err := s.o.OperatorPolicy.Require(operatorpolicy.VideoEncode); err != nil {
 		return ReelClip{}, err
 	}
-	if _, e := s.Reel(ctx, reel); e != nil {
+	existing, e := s.Reel(ctx, reel)
+	if e != nil {
 		return ReelClip{}, e
+	}
+	if c.Replacing != "" {
+		found := false
+		for _, old := range existing.Clips {
+			found = found || old.ID == c.Replacing
+			if old.Replacing == c.Replacing && old.Status == "converting" {
+				return ReelClip{}, fmt.Errorf("a replacement is already being prepared")
+			}
+		}
+		if !found {
+			return ReelClip{}, ErrNotFound
+		}
 	}
 	f, e := os.CreateTemp(s.o.Dir, ".upload-*")
 	if e != nil {
@@ -287,18 +400,26 @@ func (s *Service) uploadClip(ctx context.Context, reel, name, source, attributio
 		return ReelClip{}, fmt.Errorf("clip maximum 500 MB")
 	}
 	digest := hex.EncodeToString(h.Sum(nil))
-	c := ReelClip{Source: source, Attribution: attribution, ID: newID(), Name: name, SourceDigest: digest, Status: "converting", Size: n}
-	if len(importID) > 0 {
-		c.ID = importID[0]
-	}
+	c.SourceDigest, c.Status, c.Size = digest, "converting", n
 	c.Preview = "/ether/api/onair/reels/" + reel + "/clips/" + c.ID + "/preview"
 	data, _ := json.Marshal(c)
-	_, e = s.putReelAsset(ctx, name, f.Name(), digest, n, func(tx *sql.Tx) error {
+	_, e = s.putReelAsset(ctx, c.Name, f.Name(), digest, n, func(tx *sql.Tx) error {
+		if _, err := lockReel(ctx, tx, reel); err != nil {
+			return err
+		}
+		if imported {
+			var exists bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM onair_imports WHERE reel_id=? AND id=?)", reel, c.ID).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				return context.Canceled
+			}
+		}
 		_, err := tx.ExecContext(ctx, "INSERT INTO onair_reel_clips(id,reel_id,name,duration_ms,source_digest,status,created_at,data) VALUES(?,?,?,0,?,'converting',?,?) ON CONFLICT(id) DO NOTHING",
 			c.ID, reel, c.Name, digest, time.Now().UnixNano(), string(data))
 		return err
 	})
-
 	if e != nil {
 		return c, e
 	}
@@ -326,12 +447,13 @@ func (s *Service) convertClip(ctx context.Context, reel string, c ReelClip) (err
 		if err != nil && ctx.Err() == nil {
 			c.Status = "error"
 			c.Error = err.Error()
-			s.clipProgress(s.ctx, reel, c)
+			s.updateLocalConversion(s.ctx, reel, c)
 		}
 	}()
 	c.Status = "converting"
 	c.Progress = 0
-	s.clipProgress(ctx, reel, c)
+	c.Error = ""
+	s.updateLocalConversion(ctx, reel, c)
 	if s.o.Probe == nil || s.o.FFmpeg == nil {
 		return fmt.Errorf("media conversion unavailable")
 	}
@@ -362,22 +484,49 @@ func (s *Service) convertClip(ctx context.Context, reel string, c ReelClip) (err
 	out := filepath.Join(s.o.Dir, "reel-"+c.ID+".mp4")
 	dur, err := s.encodeNormalizedClip(ctx, r, source, out, info.Duration, hasAudio, func(pct float64) {
 		c.Progress = pct
-		s.clipProgress(ctx, reel, c)
+		s.updateLocalConversion(ctx, reel, c)
 	})
 	if err != nil {
 		return err
 	}
 	c.DurationMS = dur.Milliseconds()
+	c.Status = "ready"
+	c.Progress = 100
+	if c.Replacing != "" {
+		err = s.finishReplacement(ctx, reel, c)
+	} else {
+		err = s.updateLocalConversion(ctx, reel, c)
+	}
+	if err != nil {
+		os.Remove(out)
+		return err
+	}
 	s.mu.Lock()
 	s.reelReady[c.ID] = true
 	s.mu.Unlock()
-	c.Status = "ready"
-	c.Progress = 100
-	err = s.clipProgress(ctx, reel, c)
-	if err == nil {
-		s.notifyReelsChanged(ctx)
+	s.notifyReelsChanged(ctx)
+	return nil
+}
+
+// A conversion can outlive an edit. Update only the fields owned by the job.
+func (s *Service) updateLocalConversion(ctx context.Context, reel string, update ReelClip) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	return err
+	defer tx.Rollback()
+	clip, err := lockClip(ctx, tx, reel, update.ID)
+	if err != nil {
+		return err
+	}
+	clip.Status, clip.Progress, clip.Error = update.Status, update.Progress, update.Error
+	if update.Status == "ready" {
+		clip.DurationMS = update.DurationMS
+	}
+	if err = writeClip(ctx, tx, reel, clip); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Service) normalizeClipFile(ctx context.Context, r Reel, source, out string, progress func(float64)) (time.Duration, error) {
@@ -576,11 +725,7 @@ func (s *Service) DeleteClip(ctx context.Context, reel, id string) error {
 			}
 			e = s.deleteClipRow(ctx, reel, c)
 			if e == nil {
-				s.mu.Lock()
-				delete(s.reelReady, c.ID)
-				delete(s.reelClipIndex, reel+"\x00"+c.ID)
-				s.mu.Unlock()
-				os.Remove(filepath.Join(s.o.Dir, "reel-"+c.ID+".mp4"))
+				s.forgetReelClip(reel, c.ID)
 				s.notifyReelsChanged(ctx)
 			}
 			return e
@@ -590,6 +735,14 @@ func (s *Service) DeleteClip(ctx context.Context, reel, id string) error {
 		return nil
 	}
 	return ErrNotFound
+}
+
+func (s *Service) forgetReelClip(reel, id string) {
+	s.mu.Lock()
+	delete(s.reelReady, id)
+	delete(s.reelClipIndex, reel+"\x00"+id)
+	s.mu.Unlock()
+	os.Remove(filepath.Join(s.o.Dir, "reel-"+id+".mp4"))
 }
 
 // deleteClipRow deletes one clip and, in the same transaction, its source

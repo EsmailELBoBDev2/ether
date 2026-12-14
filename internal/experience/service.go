@@ -469,7 +469,7 @@ func (s *Service) playable(ctx context.Context, v *core.User, key core.RatingKey
 			return nil, err
 		}
 		if !item.Playable {
-			return nil, err
+			return nil, core.ErrNotFound
 		}
 		return &item.Title, nil
 	}
@@ -480,7 +480,14 @@ func (s *Service) playable(ctx context.Context, v *core.User, key core.RatingKey
 	if t == nil || t.Key != key || s.d.Visibility.SectionFor == nil {
 		return nil, core.ErrNotFound
 	}
-	if !s.sectionOrFilterAllowed(ctx, v, t, s.d.Visibility.SectionFor) || !withoutSectionCheck(s.d.Visibility).Playable(ctx, v, t) {
+	if !s.sectionOrFilterAllowed(ctx, v, t, s.d.Visibility.SectionFor) {
+		return nil, core.ErrNotFound
+	}
+	allowed, err := withoutSectionCheck(s.d.Visibility).PlayableResult(ctx, v, t)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
 		return nil, core.ErrNotFound
 	}
 	return t, nil
@@ -507,8 +514,15 @@ func (s *Service) item(ctx context.Context, v *core.User, key core.RatingKey) (*
 	if t == nil || t.Key != key {
 		return nil, core.ErrNotFound
 	}
-	if s.visible(ctx, v, t) {
-		return t, nil
+	visibility := withoutSectionCheck(s.d.Visibility)
+	if s.sectionOrFilterAllowed(ctx, v, t, s.d.Visibility.SectionFor) {
+		allowed, err := visibility.VisibleResult(ctx, v, t)
+		if err != nil {
+			return nil, err
+		}
+		if allowed {
+			return t, nil
+		}
 	}
 	// Direct detail requests often carry only the title key. A downloaded
 	// title remains openable from an allowed Arr library when the general
@@ -516,12 +530,26 @@ func (s *Service) item(ctx context.Context, v *core.User, key core.RatingKey) (*
 	if s.d.StepAside != nil && len(s.d.StepAside.FilterAvailable(core.WithCatalogViewer(ctx, v), []core.Title{*t})) == 0 {
 		return nil, core.ErrNotFound
 	}
-	if s.d.PluginLibraries != nil && withoutSectionCheck(s.d.Visibility).Playable(ctx, v, t) {
-		for _, lib := range s.allowedFilterLibraries(ctx, v) {
-			if lib.ArrBacked() || lib.Source == core.LibraryLocalFolders {
-				if member, err := s.d.PluginLibraries.MemberOf(ctx, lib, key); err == nil && member {
-					return t, nil
+	if s.d.PluginLibraries != nil {
+		allowed, err := visibility.PlayableResult(ctx, v, t)
+		if err != nil {
+			return nil, err
+		}
+		if allowed {
+			var readErr error
+			for _, lib := range s.allowedFilterLibraries(ctx, v) {
+				if lib.ArrBacked() || lib.Source == core.LibraryLocalFolders {
+					member, err := s.d.PluginLibraries.MemberOf(ctx, lib, key)
+					if err != nil && !errors.Is(err, core.ErrNotFound) {
+						readErr = err
+					}
+					if err == nil && member {
+						return t, nil
+					}
 				}
+			}
+			if readErr != nil {
+				return nil, readErr
 			}
 		}
 	}

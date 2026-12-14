@@ -40,7 +40,11 @@ func (a *App) watchlistPage(visibility experience.Visibility) func(context.Conte
 			keys := page.Keys[:0]
 			for _, key := range page.Keys {
 				title := page.Titles[key]
-				if visibility.RowTitle(ctx, viewer, &title, true) {
+				allowed, err := visibility.PlayableResult(ctx, viewer, &title)
+				if err != nil {
+					return frontend.PersonalListPage{}, err
+				}
+				if allowed {
 					keys = append(keys, key)
 				} else {
 					delete(page.Titles, key)

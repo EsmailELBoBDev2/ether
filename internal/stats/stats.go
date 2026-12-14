@@ -170,10 +170,11 @@ type Service struct {
 	viewings   *viewings
 	playWrites map[string]*list.List
 	// plays holds play records through a database outage (clustered).
-	plays         *store.Outbox[string, playSnapshot]
-	observations  *store.Outbox[uint64, func(context.Context) error]
-	observationID atomic.Uint64
-	dash          *Dashboard
+	plays            *store.Outbox[string, playSnapshot]
+	playObservations *store.Outbox[string, queuedPlay]
+	observations     *store.Outbox[uint64, func(context.Context) error]
+	observationID    atomic.Uint64
+	dash             *Dashboard
 
 	timelineMu      sync.Mutex
 	timelineCh      chan timelineCmd
@@ -213,17 +214,25 @@ type playSnapshot struct {
 	delivery                              *viewingDelivery
 }
 
+type queuedPlay struct {
+	snapshot playSnapshot
+	viewing  *viewing
+}
+
 // Snapshots already contain cumulative counters and carry pending effects.
 // Diagnostic slots instead hold one coherent sample, ordered by its time.
 func newerPlay(old, next playSnapshot) playSnapshot {
-	if next.p.Experience != nil && next.p.Experience.AttemptMS != nil {
-		if old.at.After(next.at) {
-			return old
-		}
-	} else if old.version > next.version {
+	if olderPlay(old, next) {
 		return old
 	}
 	return next
+}
+
+func olderPlay(old, next playSnapshot) bool {
+	if next.p.Experience != nil && next.p.Experience.AttemptMS != nil {
+		return old.at.After(next.at)
+	}
+	return old.version > next.version
 }
 
 // viewingDelivery is shared by snapshots of the same viewing. Its parameters
@@ -260,6 +269,22 @@ func New(db *sql.DB, opts Options) *Service {
 		}
 	}
 	if opts.AsyncObservations {
+		svc.playObservations = store.NewOutbox(store.OutboxOptions[string, queuedPlay]{
+			Name: "playback observations", Logger: opts.Logger, Cap: 2048, Timeout: time.Second,
+			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
+			Merge: func(old, next queuedPlay) queuedPlay {
+				if olderPlay(old.snapshot, next.snapshot) {
+					return old
+				}
+				return next
+			},
+			Apply: func(ctx context.Context, rowID string, q queuedPlay) error {
+				svc.vmu.Lock()
+				turn := svc.enqueuePlayWrite(rowID)
+				svc.vmu.Unlock()
+				return svc.persistViewing(ctx, q.snapshot, rowID, q.viewing, turn)
+			},
+		})
 		svc.observations = store.NewOutbox(store.OutboxOptions[uint64, func(context.Context) error]{
 			Name: "playback and indexer stats", Logger: opts.Logger, Cap: 2048, Timeout: time.Second,
 			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
@@ -345,13 +370,8 @@ func (s *Service) recordViewing(ctx context.Context, p *core.PlaySession, at tim
 		s.vmu.Unlock()
 		return nil
 	}
-	if s.observations != nil && ctx.Value(queuePlayObservation{}) != nil {
-		err := s.queueObservation(func(ctx context.Context) error {
-			s.vmu.Lock()
-			turn := s.enqueuePlayWrite(rowID)
-			s.vmu.Unlock()
-			return s.persistViewing(ctx, r, rowID, v, turn)
-		})
+	if s.playObservations != nil && ctx.Value(queuePlayObservation{}) != nil {
+		err := s.enqueuePlayObservation(rowID, r, v)
 		s.vmu.Unlock()
 		return err
 	}
@@ -445,8 +465,8 @@ func (s *Service) queueObservation(write func(context.Context) error) error {
 }
 
 func (s *Service) writePlayRecord(ctx context.Context, r playSnapshot) error {
-	if s.observations != nil && ctx.Value(queuePlayObservation{}) != nil {
-		return s.queueObservation(func(ctx context.Context) error { return s.record(ctx, r) })
+	if s.playObservations != nil && ctx.Value(queuePlayObservation{}) != nil {
+		return s.enqueuePlayObservation(r.p.ID, r, nil)
 	}
 	if s.plays != nil {
 		_, err := s.plays.Write(ctx, r.p.ID, r)
@@ -455,12 +475,22 @@ func (s *Service) writePlayRecord(ctx context.Context, r playSnapshot) error {
 	return s.record(ctx, r)
 }
 
+func (s *Service) enqueuePlayObservation(rowID string, r playSnapshot, v *viewing) error {
+	if !s.playObservations.Enqueue(rowID, queuedPlay{snapshot: r, viewing: v}) {
+		return errors.New("stats: play observation queue closed")
+	}
+	return nil
+}
+
 // Close flushes device metadata, timeline writes, and play records held through a database outage.
 // The caller controls the shutdown budget with ctx.
 func (s *Service) Close(ctx context.Context) error {
 	var err error
 	if s.observations != nil {
 		err = s.observations.Close(ctx)
+	}
+	if s.playObservations != nil {
+		err = errors.Join(err, s.playObservations.Close(ctx))
 	}
 	if s.dash.registry != nil {
 		err = errors.Join(err, s.dash.registry.close(ctx))
@@ -842,7 +872,12 @@ type Play struct {
 
 func (s *Service) History(ctx context.Context, since, until time.Time, user int64, limit int) ([]Play, error) {
 	where, args := historyWindow(since, until, user)
-	return historyRows(ctx, s.db, where, args, limit)
+	pending := s.pendingPlays()
+	rows, err := historyRows(ctx, s.db, where, args, limit)
+	if err != nil || len(pending) == 0 {
+		return rows, err
+	}
+	return mergeHistory(rows, pending, since, until, user, limit), nil
 }
 
 // History includes delivered plays, failed starts, and terminal refusals.

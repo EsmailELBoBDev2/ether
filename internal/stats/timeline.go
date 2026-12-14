@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -935,6 +936,14 @@ func (s *Service) PlayTimeline(ctx context.Context, id string) (*PlayTimeline, e
 		rowID = lv.row
 	}
 
+	var pending playSnapshot
+	var hasPending bool
+	if s.playObservations != nil {
+		if entry, ok := s.playObservations.Pending(rowID); ok {
+			pending, hasPending = entry.snapshot, s.playStillPending(entry)
+		}
+	}
+
 	var (
 		startedSec, endedSec                    int64
 		errText                                 string
@@ -950,11 +959,22 @@ func (s *Service) PlayTimeline(ctx context.Context, id string) (*PlayTimeline, e
 	case err == nil:
 		foundRow = true
 	case errors.Is(err, sql.ErrNoRows):
-		if !isLive || live == nil {
+		if !hasPending && (!isLive || live == nil) {
 			return nil, nil
 		}
 	default:
 		return nil, err
+	}
+
+	if hasPending {
+		p := pending.historyPlay()
+		startedSec, endedSec = p.Started, p.Ended
+		errText = cmp.Or(p.Error, errText)
+		measured, played, pictured, startFailed = 1, pending.measure.played, pending.measure.pictured, pending.measure.startFailed
+		if p := pending.p.Experience; p != nil && p.AttemptMS != nil {
+			attemptMS = sql.NullInt64{Int64: *p.AttemptMS, Valid: true}
+		}
+		foundRow = true
 	}
 
 	out := &PlayTimeline{

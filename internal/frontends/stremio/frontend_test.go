@@ -136,7 +136,7 @@ func TestMetaRejectsHiddenTitle(t *testing.T) {
 		if req.Viewer.ID != 7 || req.Key.TMDB() != 42 {
 			t.Fatalf("wrong request: %+v", req)
 		}
-		return frontend.ItemDetail{}, errors.New("hidden")
+		return frontend.ItemDetail{}, frontend.ErrNotFound
 	}}
 	inst, err := (Frontend{}).Mount(context.Background(), frontend.Host{Identity: identity, Experience: experience, Sessions: frontendtest.Sessions{}})
 	if err != nil {

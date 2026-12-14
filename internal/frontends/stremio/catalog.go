@@ -78,10 +78,10 @@ func stremioMetaID(title frontend.Title, ref frontend.ItemRef) string {
 
 // itemRefs maps each plugin-keyed title to its ItemRef through the optional
 // frontend.KindRefKeys seam. Catalogue titles never need one.
-func (i *instance) itemRefs(r *http.Request, viewer *frontend.Viewer, titles []frontend.Title) map[frontend.RatingKey]frontend.ItemRef {
+func (i *instance) itemRefs(r *http.Request, viewer *frontend.Viewer, titles []frontend.Title) (map[frontend.RatingKey]frontend.ItemRef, error) {
 	refs, ok := i.host.KindStreams.(frontend.KindRefKeys)
 	if !ok || viewer == nil {
-		return nil
+		return nil, nil
 	}
 	keys := make([]frontend.RatingKey, 0, len(titles))
 	for _, title := range titles {
@@ -89,14 +89,7 @@ func (i *instance) itemRefs(r *http.Request, viewer *frontend.Viewer, titles []f
 			keys = append(keys, title.Key)
 		}
 	}
-	if len(keys) == 0 {
-		return nil
-	}
-	out, err := refs.RefsForKeys(r.Context(), viewer, keys)
-	if err != nil {
-		return nil
-	}
-	return out
+	return pluginItemRefs(r.Context(), viewer, refs, keys)
 }
 
 func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
@@ -312,6 +305,11 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	refs, err := i.itemRefs(r, viewer, titles)
+	if err != nil {
+		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	metas := make([]map[string]any, 0, len(titles))
 	posters := i.artwork(r, credential, viewer, device, titles)
 	var previewItems []frontend.Title
@@ -321,7 +319,6 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	backdrops := i.backdropArtwork(r, credential, viewer, device, previewItems)
-	refs := i.itemRefs(r, viewer, titles)
 	for _, title := range titles {
 		id := stremioMetaID(title, refs[title.Key])
 		if id == "" {

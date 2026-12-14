@@ -547,7 +547,7 @@ func (s *Service) resolveStreamSource(ctx context.Context, c Channel, src *Strea
 	}
 	var renewAt time.Time
 	if !opened.ExpiresAt.IsZero() {
-		remaining := opened.ExpiresAt.Sub(s.o.Now())
+		remaining := opened.ExpiresAt.Sub(s.clockNow())
 		if remaining <= 0 {
 			return "", nil, core.ErrNotAvailable
 		}

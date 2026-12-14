@@ -476,12 +476,15 @@ func (p *passthroughProducer) openAttempt(ctx context.Context, src StreamSource,
 	switch {
 	case p.ingest == nil:
 		p.ingest = newHLSIngest(p.tl, o, p.log, reserve, 3)
+	case keep && src.streamOpenURL != "":
+		p.ingest.renew(o)
 	case keep:
 		p.ingest.origin = o
 	default:
 		p.ingest.reserve = reserve
 		p.ingest.rebase(o)
 	}
+	p.ingest.trackSource = src.streamOpenURL != ""
 	p.ingest.seed, p.ingest.seedBase = seed, seedBase
 	p.src, p.raw, p.headers = src, raw, headers
 	return nil
@@ -723,11 +726,7 @@ func (p *passthroughProducer) reresolve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	keep := src.streamOpenURL == "" || raw == p.raw
-	if !keep {
-		p.tl.producerChanging()
-	}
-	return p.open(rctx, src, raw, headers, keep)
+	return p.open(rctx, src, raw, headers, true)
 }
 
 // failover tries every other enabled source in health order, then the

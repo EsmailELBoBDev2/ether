@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -80,17 +81,20 @@ type hlsIngest struct {
 	// skippedTotal is never reset: the producer watches it for churn.
 	skippedTotal int64
 
-	lastMSN  int64
-	lastURI  string
-	gapNext  bool // the next ingested segment follows lost media
-	maps     map[string]string
-	keys     map[string]keyEntry
-	failMSN  int64
-	failures int
-	target   time.Duration // origin's target duration
-	lastNew  time.Time     // when the origin last listed a new segment
-	lastDur  time.Duration
-	opened   time.Time
+	lastMSN     int64
+	lastURI     string
+	trackSource bool
+	position    sourcePosition
+	renewing    bool
+	gapNext     bool // the next ingested segment follows lost media
+	maps        map[string]string
+	keys        map[string]keyEntry
+	failMSN     int64
+	failures    int
+	target      time.Duration // origin's target duration
+	lastNew     time.Time     // when the origin last listed a new segment
+	lastDur     time.Duration
+	opened      time.Time
 }
 
 type keyEntry struct {
@@ -107,6 +111,7 @@ func newHLSIngest(tl *ownedTimeline, origin hlsOrigin, log *slog.Logger, reserve
 // source, a new producer). The next segment starts a new span.
 func (in *hlsIngest) rebase(origin hlsOrigin) {
 	in.origin = origin
+	in.position, in.renewing = sourcePosition{}, false
 	in.lastMSN, in.lastURI = -1, ""
 	in.gapNext = true
 	in.failMSN, in.failures = -1, 0
@@ -114,6 +119,14 @@ func (in *hlsIngest) rebase(origin hlsOrigin) {
 	in.keys = map[string]keyEntry{}
 	in.opened = time.Now()
 	in.lastNew = time.Time{}
+}
+
+func (in *hlsIngest) renew(origin hlsOrigin) {
+	in.origin = origin
+	in.renewing = in.position.valid
+	in.failMSN, in.failures = -1, 0
+	clear(in.maps)
+	clear(in.keys)
 }
 
 // stale is how long the origin has failed to list a new segment beyond the
@@ -178,6 +191,26 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 	from := 0
 	switch {
 	case len(segs) == 0:
+	case in.renewing:
+		match := matchRenewal(ctx, in.position, m, func(ctx context.Context, s playlistSegment) [sha256.Size]byte {
+			data, err := in.origin.get(ctx, s.uri, s.rangeLen, s.rangeOff)
+			if err != nil {
+				return [sha256.Size]byte{}
+			}
+			return sha256.Sum256(data)
+		})
+		from = match.from
+		in.gapNext = in.gapNext || match.gap
+		if from > 0 {
+			prior := segs[from-1]
+			in.lastMSN, in.lastURI = prior.msn, prior.uri
+		} else {
+			in.lastMSN = segs[0].msn - 1
+		}
+		if !match.matched {
+			// The next poll follows media newly listed after this live edge.
+			in.renewing = false
+		}
 	case in.lastMSN < 0:
 		from = startIndex(segs, in.reserve, in.startSegs)
 		if in.live {
@@ -283,7 +316,7 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 			init, _ := in.tl.resource(seg.mapRes)
 			return progress, &overlongRelayCut{playlist: m, segment: s, data: seg.data, init: init.data}
 		}
-		disc := s.disc && in.lastMSN >= 0
+		disc := s.disc && (in.lastMSN >= 0 || in.position.valid)
 		in.lastMSN, in.lastURI = s.msn, s.uri
 		for _, part := range parts {
 			if in.accept != nil && !in.accept(part) {
@@ -303,6 +336,10 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 				in.tl.ingest(part)
 			}
 			in.media += part.dur
+			if in.trackSource {
+				in.position = sourcePosition{segment: s, valid: true, hasMSN: m.hasSequence, digest: sha256.Sum256(seg.data)}
+				in.renewing = false
+			}
 			progress = true
 		}
 	}

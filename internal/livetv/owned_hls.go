@@ -15,16 +15,18 @@ import (
 
 // mediaPlaylist is a parsed provider media playlist.
 type mediaPlaylist struct {
-	target   time.Duration
-	sequence int64 // EXT-X-MEDIA-SEQUENCE
-	segments []playlistSegment
-	ended    bool
+	target      time.Duration
+	sequence    int64 // EXT-X-MEDIA-SEQUENCE
+	hasSequence bool
+	segments    []playlistSegment
+	ended       bool
 }
 
 type playlistSegment struct {
 	msn      int64 // media sequence number in the provider's numbering
 	uri      string
 	dur      time.Duration
+	pdt      time.Time
 	disc     bool // EXT-X-DISCONTINUITY before it
 	gap      bool
 	rangeLen int64 // EXT-X-BYTERANGE length; 0 = whole resource
@@ -149,6 +151,7 @@ func parseMediaPlaylist(body []byte, base *url.URL) (mediaPlaylist, bool) {
 	var nextOff int64
 	pendingDisc, pendingGap := false, false
 	var dur time.Duration
+	var pdt time.Time
 	haveInf := false
 	sc := bufio.NewScanner(bytes.NewReader(body))
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
@@ -161,9 +164,14 @@ func parseMediaPlaylist(body []byte, base *url.URL) (mediaPlaylist, bool) {
 				m.target = time.Duration(v * float64(time.Second))
 			}
 		case strings.HasPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"):
-			m.sequence, _ = strconv.ParseInt(strings.TrimPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"), 10, 64)
+			var err error
+			m.sequence, err = strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, "#EXT-X-MEDIA-SEQUENCE:")), 10, 64)
+			m.hasSequence = err == nil && m.sequence >= 0
 		case line == "#EXT-X-DISCONTINUITY":
 			pendingDisc = true
+			pdt = time.Time{}
+		case strings.HasPrefix(line, "#EXT-X-PROGRAM-DATE-TIME:"):
+			pdt, _ = parseHLSPDT(strings.TrimPrefix(line, "#EXT-X-PROGRAM-DATE-TIME:"))
 		case line == "#EXT-X-GAP":
 			pendingGap = true
 		case line == "#EXT-X-ENDLIST":
@@ -215,6 +223,10 @@ func parseMediaPlaylist(body []byte, base *url.URL) (mediaPlaylist, bool) {
 				return m, false
 			}
 			cur.uri, cur.dur, cur.disc, cur.gap = u, dur, pendingDisc, pendingGap
+			cur.pdt = pdt
+			if !pdt.IsZero() {
+				pdt = pdt.Add(dur)
+			}
 			cur.key, cur.mapURI, cur.mapLen, cur.mapOff = key, mapURI, mapLen, mapOff
 			cur.msn = m.sequence + int64(len(m.segments))
 			if cur.rangeLen == 0 {
@@ -223,6 +235,12 @@ func parseMediaPlaylist(body []byte, base *url.URL) (mediaPlaylist, bool) {
 			m.segments = append(m.segments, cur)
 			cur = playlistSegment{}
 			pendingDisc, pendingGap, haveInf, dur = false, false, false, 0
+		}
+	}
+	for i := len(m.segments) - 2; i >= 0; i-- {
+		seg, next := &m.segments[i], m.segments[i+1]
+		if seg.pdt.IsZero() && !next.pdt.IsZero() && !next.disc && seg.dur > 0 {
+			seg.pdt = next.pdt.Add(-seg.dur)
 		}
 	}
 	if m.target <= 0 {

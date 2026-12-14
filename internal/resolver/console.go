@@ -925,8 +925,8 @@ type HealthResult struct {
 	Healthy   bool          `json:"healthy"`
 	Reason    string        `json:"reason,omitempty"`
 	Duration  time.Duration `json:"duration,omitempty"`
-	// Source is "check" (an owner check), "verified" (passed a check
-	// during resolution, still trusted) or "blocked" (on the blocklist).
+	// Source is "check" (an owner check), "verified" (passed during resolution),
+	// "blocked" (on the blocklist), or "rejected" (ineligible before article checks).
 	Source string `json:"source"`
 	// Blocked reports the check put the release on the blocklist.
 	Blocked bool `json:"blocked,omitempty"`
@@ -934,6 +934,10 @@ type HealthResult struct {
 
 func (s *Service) annotateReleaseHealth(ctx context.Context, row *ConsoleRelease) {
 	row.BlockReason, row.Blocked = s.badReasonRelease(row.Release)
+	if row.Rejected && row.Reason == core.ReasonNotMediaFile {
+		row.Health = &HealthResult{ReleaseID: row.Release.ID, Reason: row.Reason, Source: "rejected"}
+		return
+	}
 	row.Health = s.consoleHealth(ctx, row.Release, row.BlockReason, row.Blocked)
 }
 
@@ -982,8 +986,18 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	if !ok {
 		return HealthResult{}, ErrUnknownRelease
 	}
+	start := time.Now()
+	rejectExecutable := func() (HealthResult, error) {
+		if err := ctx.Err(); err != nil {
+			return HealthResult{}, err
+		}
+		s.rememberExecutableRelease(ctx, rel)
+		res := HealthResult{ReleaseID: releaseID, Reason: core.ReasonNotMediaFile, Source: "rejected", CheckedAt: s.now(), Duration: time.Since(start)}
+		s.rememberHealthResult(res)
+		return res, nil
+	}
 	if s.ExecutableRelease(rel) {
-		return HealthResult{ReleaseID: releaseID, Reason: core.ReasonNotMediaFile, Source: "check", CheckedAt: s.now()}, nil
+		return rejectExecutable()
 	}
 	if rel.Protocol == core.ProtocolHTTP {
 		if err := ctx.Err(); err != nil {
@@ -1013,7 +1027,6 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	if s.indexer == nil && (vkey == "" || s.vault == nil || rel.Protocol == core.ProtocolTorrent) {
 		return HealthResult{}, fmt.Errorf("resolver: no indexer configured")
 	}
-	start := time.Now()
 	res := HealthResult{ReleaseID: releaseID, Source: "check"}
 	definitive := false
 	var nzb []byte
@@ -1038,14 +1051,15 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	}
 	switch {
 	case rel.ExecutablePayload || errors.Is(err, core.ErrNotMediaFile):
-		res.Reason = core.ReasonNotMediaFile
-		s.rememberExecutableRelease(ctx, rel)
+		return rejectExecutable()
 	case err != nil:
 		res.Reason = "nzb fetch: " + err.Error()
 		definitive = permanentGrabFailure(err)
 	case s.health == nil && vkey != "" && vaultRec != nil && s.verifier != nil:
 		healthy, verr := vault.VerifyRecord(ctx, vaultRec, s.verifier)
 		switch {
+		case errors.Is(verr, core.ErrNotMediaFile):
+			return rejectExecutable()
 		case healthy && verr == nil:
 			res.Healthy = true
 			s.markVerifiedKeys(ctx, s.allVerificationKeys(rel, extraKeys...))
@@ -1060,6 +1074,8 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	default:
 		healthy, herr := core.CheckReleaseHealth(ctx, s.health, releaseID, nzb)
 		switch {
+		case errors.Is(herr, core.ErrNotMediaFile):
+			return rejectExecutable()
 		case healthy && herr == nil:
 			res.Healthy = true
 			keys := s.allVerificationKeys(rel, extraKeys...)

@@ -5,6 +5,13 @@ import { releaseReasonLabel, type HealthResult } from "../../lib/releases";
 
 export function ReleaseHealthBadge({ health }: { health?: HealthResult | null }) {
   if (!health) return <span className="text-xs text-fg-subtle">{t("Not checked")}</span>;
+  if (health.source === "rejected") {
+    return (
+      <Badge variant="destructive">
+        {health.reason ? releaseReasonLabel(health.reason) : t("Rejected")}
+      </Badge>
+    );
+  }
   if (health.source === "blocked")
     return (
       <span>

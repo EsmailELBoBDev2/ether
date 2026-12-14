@@ -330,6 +330,8 @@ function Sources({
     try {
       const h = await releaseConsole.checkHealth(releaseId, key);
       if (h.healthy) toast.success(t("Release is healthy"));
+      else if (h.source === "rejected")
+        toast.error(h.reason ? releaseReasonLabel(h.reason) : t("Rejected"));
       else
         toast.error(h.blocked ? t("Release failed and was blocked") : t("Health check failed"), {
           description: h.reason && releaseReasonLabel(h.reason),

@@ -13,12 +13,12 @@ import (
 // busyIndexers serves feeds that post `rate` releases a minute (several pages
 // between polls), counting each request that passed admission.
 type busyIndexers struct {
-	sources  []core.ReleaseFeed
-	start    time.Time
-	now      *time.Time
-	rate     map[string]int
-	hits     map[string]int            // requests per source
-	heads    map[string]int            // first-page feed requests per source
+	sources []core.ReleaseFeed
+	start   time.Time
+	now     *time.Time
+	rate    map[string]int
+	hits    map[string]int // requests per source
+	heads   map[string]int // first-page feed requests per source
 
 }
 
@@ -74,7 +74,13 @@ func TestBackgroundTrafficStaysWithinEachIndexerAllowance(t *testing.T) {
 
 	allowance := x.s.budgets().IndexerAllowance(0)
 	for _, f := range b.sources {
-	
+		if b.hits[f.ID] > allowance {
+			t.Errorf("%s: %d background requests in a day, allowance %d", f.ID, b.hits[f.ID], allowance)
+		}
+		if f.Supported && b.heads[f.ID] < 47 {
+			t.Errorf("%s: %d head polls in a day, want one every 30 minutes", f.ID, b.heads[f.ID])
+		}
+	}
 }
 
 func TestAdmitPluginUsenetCheckDailyAllowanceAndReset(t *testing.T) {

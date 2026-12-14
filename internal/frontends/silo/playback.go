@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 func (i *instance) installationID() string {
@@ -309,16 +310,8 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 
 	format := frontend.StreamDirect
 	delivery := "original_http"
-	proto := "http_progressive"
-	mime := "video/" + plan.Media.Container
 	if liveFile || plan.Decision.Kind != "directplay" {
 		format = frontend.StreamHLS
-		delivery = "server_transcode_hls"
-		if liveFile || plan.Decision.Kind == "copy" {
-			delivery = "server_remux_hls"
-		}
-		proto = "hls"
-		mime = "application/vnd.apple.mpegurl"
 	}
 	media, err := i.host.Sessions.StartStream(r.Context(), access, session.ID, frontend.StreamRequest{Format: format, Position: pos})
 	if err != nil {
@@ -338,9 +331,53 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Playback unavailable", 503)
 		return
 	}
-	media = siloMediaURL(session.ID, format)
 	if !liveFile {
 		frontend.AddStartupSubtitle(r.Context(), i.host.Sessions, access, session.ID, &plan)
+		subtitle := plan.SubtitleStream()
+		plan.Decision = i.streamDecision(r, access, session.ID, plan.Decision)
+		plan.SelectedSubtitle = &subtitle
+	}
+	output, requireAuthoredFidelity := i.projectPlayback(r, access, session.ID, b, plan, format, liveFile, cap.Client.HLSTextRenditions, "", b.Position)
+	delivery := siloDelivery(format, liveFile, plan.Decision)
+	if liveFile {
+		live := (frontend.HostConfig{}).LiveTV
+		if i.host.HostConfig != nil {
+			live = i.host.HostConfig().LiveTV
+		}
+		output["livePolicy"] = live.LatencyPolicy()
+	}
+	document := siloPlanDocument(session.ID, output)
+	i.rememberPlan(session.ID, playbackPlan{format: format, live: liveFile, baseID: plan.ID, delivery: delivery, requireAuthored: requireAuthoredFidelity, body: document, start: raw, media: plan.Media, hlsRenditions: cap.Client.HLSTextRenditions, audioCopy: plan.Decision.AudioCopy, decision: plan.Decision, baseDecision: plan.Decision, subtitle: plan.SubtitleStream()})
+	reply(w, 201, document)
+}
+
+func siloDelivery(format frontend.StreamFormat, live bool, decision frontend.Decision) string {
+	if format == frontend.StreamDirect {
+		return "original_http"
+	}
+	if live || decision.VideoCopy {
+		return "server_remux_hls"
+	}
+	return "server_transcode_hls"
+}
+
+func (i *instance) streamDecision(r *http.Request, access frontend.SessionAccess, id string, fallback frontend.Decision) frontend.Decision {
+	if reader, ok := i.host.Sessions.(frontend.StreamDecisionReader); ok {
+		if decision, err := reader.StreamDecision(context.WithoutCancel(r.Context()), access, id); err == nil {
+			return decision
+		}
+	}
+	return fallback
+}
+
+func (i *instance) projectPlayback(r *http.Request, access frontend.SessionAccess, accessID string, b startRequest, plan frontend.PlayPlan, format frontend.StreamFormat, liveFile, renditions bool, revision string, position float64) (map[string]any, bool) {
+	delivery := siloDelivery(format, liveFile, plan.Decision)
+	proto, mime := "http_progressive", "video/"+plan.Media.Container
+	media := siloMediaURL(accessID, format)
+	if format == frontend.StreamHLS {
+		proto, mime = "hls", "application/vnd.apple.mpegurl"
+	} else if revision != "" {
+		media += "?sourceRevision=" + revision
 	}
 	source := map[string]any{"media_file_id": b.FileID, "hdr10_plus": false, "dv_enhancement_layer": "unknown"}
 	if !plan.Media.Estimated {
@@ -393,35 +430,21 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 			if rangeName != "" {
 				source["dynamic_range"] = rangeName
 			}
-			if plan.Decision.VideoCopy {
-				if s.Width > 0 {
-					recipe["width"] = s.Width
-				}
-				if s.Height > 0 {
-					recipe["height"] = s.Height
-				}
-				if s.FrameRate > 0 {
-					recipe["frame_rate"] = s.FrameRate
-				}
-				if rangeName != "" {
-					recipe["dynamic_range"] = rangeName
-				}
-			} else {
-				if plan.Decision.MaxHeight > 0 {
-					recipe["height"] = plan.Decision.MaxHeight
-					if s.Width > 0 && s.Height > 0 {
-						recipe["width"] = s.Width * plan.Decision.MaxHeight / s.Height
-					}
-				}
-				if s.FrameRate > 0 {
-					recipe["frame_rate"] = s.FrameRate
-				}
-				if rangeName != "" {
-					recipe["dynamic_range"] = rangeName
-				}
-				if plan.Decision.ToneMap {
-					recipe["dynamic_range"] = "sdr"
-				}
+			width, height := s.Width, s.Height
+			if !plan.Decision.VideoCopy {
+				width, height = transcode.OutputGeometry(&s, plan.Decision.MaxHeight)
+			}
+			if width > 0 && height > 0 {
+				recipe["width"], recipe["height"] = width, height
+			}
+			if s.FrameRate > 0 {
+				recipe["frame_rate"] = s.FrameRate
+			}
+			if plan.Decision.ToneMap {
+				rangeName = "sdr"
+			}
+			if rangeName != "" {
+				recipe["dynamic_range"] = rangeName
 			}
 		}
 		if s.Type == "audio" && s.Index == plan.Decision.AudioStream {
@@ -442,16 +465,16 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	selected, subtitle, fidelityPolicy, requireAuthoredFidelity, assStylingPreserved := i.siloTracks(siloTrackInputs{r: r, viewer: v, access: access, sessionID: session.ID, start: b, media: plan.Media, format: format, delivery: delivery, live: liveFile, hlsRenditions: cap.Client.HLSTextRenditions, audioStream: plan.Decision.AudioStream, subtitleStream: plan.SubtitleStream(), burn: plan.Decision.BurnSubtitles})
-	stream := map[string]any{"url": media, "protocol": proto, "container": plan.Media.Container, "mime_type": mime, "headers": map[string]string{"X-Silo-Device-Id": d.ID}, "header_refresh": "none"}
+	selected, subtitle, fidelityPolicy, requireAuthoredFidelity, assStylingPreserved := i.siloTracks(siloTrackInputs{r: r, viewer: access.Viewer, access: access, sessionID: accessID, start: b, media: plan.Media, format: format, delivery: delivery, live: liveFile, hlsRenditions: renditions, audioStream: plan.Decision.AudioStream, subtitleStream: plan.SubtitleStream(), burn: plan.Decision.BurnSubtitles})
+	stream := map[string]any{"url": media, "protocol": proto, "container": plan.Media.Container, "mime_type": mime, "headers": map[string]string{"X-Silo-Device-Id": access.Device.ID}, "header_refresh": "none"}
 	if format == frontend.StreamHLS {
 		stream["container"] = "hls"
 	}
-	timeline := map[string]any{"source_start_seconds": b.Position, "stream_origin_seconds": 0, "player_start_seconds": b.Position, "timeline_offset_seconds": 0, "can_seek_anywhere": true, "seek_restoration": "player_position"}
+	timeline := map[string]any{"source_start_seconds": position, "stream_origin_seconds": 0, "player_start_seconds": position, "timeline_offset_seconds": 0, "can_seek_anywhere": true, "seek_restoration": "player_position"}
 	if format == frontend.StreamHLS {
-		timeline["stream_origin_seconds"] = b.Position
+		timeline["stream_origin_seconds"] = position
 		timeline["player_start_seconds"] = 0
-		timeline["timeline_offset_seconds"] = b.Position
+		timeline["timeline_offset_seconds"] = position
 	}
 	if liveFile {
 		timeline["source_start_seconds"] = float64(0)
@@ -469,23 +492,14 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 	}
 	qualities := siloQualityMenu(sourceHeight)
 	encodeHeight := sourceHeight
-	if !plan.Decision.VideoCopy && plan.Decision.MaxHeight > 0 {
+	if plan.Decision.MaxHeight > 0 {
 		encodeHeight = plan.Decision.MaxHeight
 	}
-	output := map[string]any{"protocol_version": 3, "plan_id": plan.ID, "session_id": session.ID, "delivery": delivery, "plan_attempt_key": plan.ID, "stream": stream, "timeline": timeline, "selected_tracks": selected, "effective_recipe": recipe, "claims": map[string]any{"video": map[string]any{"hdr10": hdr10, "hdr10_plus": hdr10Plus, "hlg": hlg, "dolby_vision": dv}, "audio": audioClaim, "subtitles": map[string]any{"ass_styling_preserved": assStylingPreserved, "bitmap_overlay": false, "bitmap_sidecar": false}}, "subtitle": subtitle, "transformations": siloTransformations(plan), "applied_quirks": []any{}, "runtime_corrections": []any{}, "degradation_warnings": []any{}, "decision_reason": plan.Decision.Reason, "requested_media_file_id": b.FileID, "effective_media_file_id": b.FileID, "source": source, "subtitle_fidelity_policy": fidelityPolicy, "available_qualities": qualities}
-	if active := siloActiveQuality(b.Quality, qualities, plan.Decision.VideoCopy, encodeHeight); active != "" {
+	output := map[string]any{"protocol_version": 3, "plan_id": plan.ID, "session_id": accessID, "delivery": delivery, "plan_attempt_key": plan.ID, "stream": stream, "timeline": timeline, "selected_tracks": selected, "effective_recipe": recipe, "claims": map[string]any{"video": map[string]any{"hdr10": hdr10, "hdr10_plus": hdr10Plus, "hlg": hlg, "dolby_vision": dv}, "audio": audioClaim, "subtitles": map[string]any{"ass_styling_preserved": assStylingPreserved, "bitmap_overlay": false, "bitmap_sidecar": false}}, "subtitle": subtitle, "transformations": siloTransformations(plan), "applied_quirks": []any{}, "runtime_corrections": []any{}, "degradation_warnings": []any{}, "decision_reason": plan.Decision.Reason, "requested_media_file_id": b.FileID, "effective_media_file_id": b.FileID, "source": source, "subtitle_fidelity_policy": fidelityPolicy, "available_qualities": qualities}
+	if active := siloActiveQuality(b.Quality, qualities, !liveFile && plan.Decision.VideoCopy, encodeHeight); active != "" {
 		output["active_quality"] = active
 	}
-	if liveFile {
-		live := (frontend.HostConfig{}).LiveTV
-		if i.host.HostConfig != nil {
-			live = i.host.HostConfig().LiveTV
-		}
-		output["livePolicy"] = live.LatencyPolicy()
-	}
-	document := map[string]any{"outcome": "playable", "protocol_version": 3, "server_features": siloServerFeatures, "session_id": session.ID, "playback_plan": output}
-	i.rememberPlan(session.ID, playbackPlan{format: format, live: liveFile, baseID: plan.ID, delivery: delivery, requireAuthored: requireAuthoredFidelity, body: document, start: raw, media: plan.Media, hlsRenditions: cap.Client.HLSTextRenditions, audioCopy: plan.Decision.AudioCopy})
-	reply(w, 201, document)
+	return output, requireAuthoredFidelity
 }
 
 func hydrateLivePlan(plan *frontend.PlayPlan, sessionMedia *frontend.MediaInfo) {
@@ -600,9 +614,12 @@ type playbackPlan struct {
 	start []byte
 	// media, hlsRenditions and audioCopy are what a track pick re-plans
 	// against within the same session.
-	media         frontend.MediaInfo
-	hlsRenditions bool
-	audioCopy     bool
+	media                  frontend.MediaInfo
+	hlsRenditions          bool
+	audioCopy              bool
+	decision, baseDecision frontend.Decision
+	subtitle               int
+	forcedEncode           bool
 }
 
 func (i *instance) rememberPlan(id string, plan playbackPlan) {
@@ -1494,112 +1511,102 @@ func (i *instance) replanSelection(w http.ResponseWriter, r *http.Request, b rep
 		siloAdaptationUnavailable(w, id)
 		return
 	}
-	raw, err := json.Marshal(snap.body)
-	if err != nil {
-		http.Error(w, "Unavailable", 503)
-		return
-	}
-	var document map[string]any
-	if json.Unmarshal(raw, &document) != nil {
-		http.Error(w, "Unavailable", 503)
-		return
-	}
-	plan, _ := document["playback_plan"].(map[string]any)
-	if plan == nil {
-		siloAdaptationUnavailable(w, id)
-		return
-	}
-	streamAt := func(kind string, ordinal int) (frontend.StreamInfo, bool) {
-		n := 0
-		for _, s := range snap.media.Streams {
-			if s.Type != kind {
-				continue
-			}
-			if n == ordinal {
-				return s, true
-			}
-			n++
+	current := snap.body["playback_plan"].(map[string]any)
+	qualityName, _ := current["active_quality"].(string)
+	height, _ := siloQualityHeight(current, qualityName)
+	qualityChanged := false
+	if b.Operation == "quality_change" {
+		want := b.Quality
+		if want == "auto" {
+			want = ""
 		}
-		return frontend.StreamInfo{}, false
-	}
-	currentAudio := -1
-	for _, s := range snap.media.Streams {
-		if s.Type == "audio" && (currentAudio < 0 || s.Default) {
-			currentAudio = s.Index
-		}
-	}
-	if selected, _ := plan["selected_tracks"].(map[string]any); selected != nil {
-		if a, _ := selected["audio"].(map[string]any); a != nil {
-			if n, ok := a["index"].(float64); ok {
-				if s, ok := streamAt("audio", int(n)); ok {
-					currentAudio = s.Index
-				}
-			}
-		}
-	}
-	audio := currentAudio
-	if b.Selected.Audio != nil && b.Selected.Audio.Index != nil {
-		s, ok := streamAt("audio", *b.Selected.Audio.Index)
+		var ok bool
+		height, ok = siloQualityHeight(current, want)
 		if !ok {
-			problem(w, http.StatusUnprocessableEntity, "urn:ether:problem:track-not-found", "Track not found", "The selected audio track is not in this media.")
-			return
-		}
-		audio = s.Index
-	}
-	subtitle := -1
-	var subtitleTrack frontend.StreamInfo
-	if b.Selected.Subtitle != nil && b.Selected.Subtitle.Index != nil && *b.Selected.Subtitle.Index >= 0 {
-		s, ok := streamAt("subtitle", *b.Selected.Subtitle.Index)
-		if !ok {
-			problem(w, http.StatusUnprocessableEntity, "urn:ether:problem:track-not-found", "Track not found", "The selected subtitle track is not in this media.")
-			return
-		}
-		subtitle, subtitleTrack = s.Index, s
-	}
-	// Server HLS cannot carry an image subtitle: it is burned into the video.
-	burn := snap.format == frontend.StreamHLS && subtitle >= 0 && frontend.IsImageSubtitle(subtitleTrack.Codec)
-	wasBurned := false
-	if sub, _ := plan["subtitle"].(map[string]any); sub != nil {
-		wasBurned = sub["mode"] == "burn_in"
-	}
-	access := frontend.SessionAccess{Viewer: viewer, Device: device(r), Protocol: "silo"}
-	pos := time.Duration(b.Position * float64(time.Second))
-	// A quality pick caps the encoded height; Auto (or a rung at least the
-	// source's height) lifts the cap. The original file cannot be made
-	// smaller, so a cap moves it to a server encode.
-	current, _ := plan["active_quality"].(string)
-	wantQuality := b.Quality
-	if wantQuality == "auto" {
-		wantQuality = ""
-	}
-	qualityChanged := b.Operation == "quality_change" && wantQuality != current
-	height := 0
-	if qualityChanged && wantQuality != "" {
-		if rows, _ := plan["available_qualities"].([]any); rows != nil {
-			for _, raw := range rows {
-				row, _ := raw.(map[string]any)
-				if label, _ := row["label"].(string); label == wantQuality {
-					if h, ok := row["height"].(float64); ok {
-						height = int(h)
-					}
-				}
-			}
-		}
-		if height == 0 {
 			siloAdaptationUnavailable(w, id)
 			return
 		}
+		qualityChanged = want != qualityName
+		qualityName = want
 	}
+
 	format := snap.format
-	if qualityChanged && height > 0 && format == frontend.StreamDirect {
+	if height > 0 {
 		format = frontend.StreamHLS
 	}
-	restart := format == frontend.StreamHLS && (audio != currentAudio || burn || wasBurned || qualityChanged || format != snap.format)
+	audio, subtitle := snap.decision.AudioStream, snap.subtitle
+	if b.Operation == "track_change" {
+		subtitle = -1
+	}
+	if ordinalOf(snap.media, "audio", audio) < 0 {
+		audio = -1
+	}
+	for _, pick := range []struct {
+		kind  string
+		track *replanTrack
+		index *int
+	}{{"audio", b.Selected.Audio, &audio}, {"subtitle", b.Selected.Subtitle, &subtitle}} {
+		if pick.track == nil || pick.track.Index == nil {
+			continue
+		}
+		if pick.kind == "subtitle" && *pick.track.Index < 0 {
+			subtitle = -1
+			continue
+		}
+		found := false
+		for _, stream := range snap.media.Streams {
+			if stream.Type == pick.kind && ordinalOf(snap.media, pick.kind, stream.Index) == *pick.track.Index {
+				*pick.index = stream.Index
+				found = true
+				break
+			}
+		}
+		if !found {
+			problem(w, http.StatusUnprocessableEntity, "urn:ether:problem:track-not-found", "Track not found", "The selected track is not in this media.")
+			return
+		}
+	}
+	burn := false
+	for _, stream := range snap.media.Streams {
+		if stream.Type == "subtitle" && stream.Index == subtitle {
+			burn = format == frontend.StreamHLS && frontend.IsImageSubtitle(stream.Codec)
+		}
+	}
+	access := frontend.SessionAccess{Viewer: viewer, Device: device(r), Protocol: "silo"}
+	restart := format == frontend.StreamHLS && (audio != snap.decision.AudioStream || burn != snap.decision.BurnSubtitles || (burn && subtitle != snap.subtitle) || qualityChanged || format != snap.format)
+	decision := snap.decision
+	decision.AudioStream, decision.SubtitleStream, decision.BurnSubtitles = audio, subtitle, burn
+	if qualityChanged {
+		decision.MaxHeight = height
+	}
 	if restart {
-		// Always name the subtitle: without it the restart kept the previous
-		// selection, so a burned PGS track stayed in the picture after
-		// switching to a text track (both showed) or to Off.
-		req := frontend.StreamRequest{Format: frontend.StreamHLS, Position: pos, AudioStream: &audio, SubtitleStream: &subtitle, BurnImageSubtitles: burn}
+		if height > 0 || burn {
+			decision.VideoCopy = false
+			decision.VideoCodec = "h264"
+		} else if !snap.forcedEncode {
+			decision.VideoCopy, decision.VideoCodec = snap.baseDecision.VideoCopy, snap.baseDecision.VideoCodec
+		}
+	}
+	if decision.AudioCopy {
+		for _, stream := range snap.media.Streams {
+			if stream.Type == "audio" && stream.Index == audio {
+				decision.AudioCodec = stream.Codec
+			}
+		}
+	}
+	start.Quality = qualityName
+	planID := current["plan_id"].(string)
+	plan := frontend.PlayPlan{ID: planID, Media: snap.media, Decision: decision, SelectedSubtitle: &subtitle}
+	projection, authored := i.projectPlayback(r, access, id, start, plan, format, false, snap.hlsRenditions, snap.replacement, b.Position)
+	if subtitle >= 0 && projection["selected_tracks"].(map[string]any)["subtitle"] == nil {
+		problem(w, http.StatusServiceUnavailable, "urn:ether:problem:track-source-unavailable", "Subtitle unavailable", "The selected subtitle cannot be delivered for this stream.")
+		return
+	}
+	if restart {
+		req := frontend.StreamRequest{Format: format, Position: time.Duration(b.Position * float64(time.Second)), SubtitleStream: &subtitle, BurnImageSubtitles: burn}
+		if audio >= 0 {
+			req.AudioStream = &audio
+		}
 		if qualityChanged {
 			req.MaxHeight = &height
 		}
@@ -1607,76 +1614,43 @@ func (i *instance) replanSelection(w http.ResponseWriter, r *http.Request, b rep
 			i.playbackError(w, access.Viewer, err, r.Header.Get("Accept-Language"))
 			return
 		}
-	}
-	if format != snap.format {
-		snap.format, snap.delivery, snap.audioCopy = format, "server_transcode_hls", false
-		plan["delivery"] = snap.delivery
-		withoutNativeSubtitles(plan)
-		if stream, _ := plan["stream"].(map[string]any); stream != nil {
-			stream["protocol"], stream["container"], stream["mime_type"] = "hls", "hls", "application/vnd.apple.mpegurl"
+		plan.Decision = i.streamDecision(r, access, id, decision)
+		next, nextAuthored := i.projectPlayback(r, access, id, start, plan, format, false, snap.hlsRenditions, snap.replacement, b.Position)
+		if subtitle >= 0 && next["selected_tracks"].(map[string]any)["subtitle"] == nil {
+			// The stream is already committed. Publish its actual route even
+			// if an optional subtitle URL disappeared during preparation.
+			subtitle = -1
 		}
+		projection, authored = next, nextAuthored
+	} else {
+		projection["timeline"] = current["timeline"]
 	}
-	if qualityChanged {
-		if wantQuality == "" {
-			delete(plan, "active_quality")
-		} else {
-			plan["active_quality"] = wantQuality
-		}
-		if recipe, _ := plan["effective_recipe"].(map[string]any); recipe != nil && height > 0 {
-			if v := snap.media.Video(); v != nil && v.Height > height && v.Width > 0 {
-				recipe["height"], recipe["width"] = height, v.Width*height/v.Height
-			}
-		}
-	}
-	selected, sub, fidelityPolicy, _, assStyling := i.siloTracks(siloTrackInputs{r: r, viewer: viewer, access: access, sessionID: id, start: start, media: snap.media, format: format, delivery: snap.delivery, live: snap.live, hlsRenditions: snap.hlsRenditions, audioStream: audio, subtitleStream: subtitle, burn: burn})
-	if b.Selected.Subtitle != nil && subtitle >= 0 && selected["subtitle"] == nil {
-		problem(w, http.StatusServiceUnavailable, "urn:ether:problem:track-source-unavailable", "Subtitle unavailable", "The selected subtitle cannot be delivered for this stream.")
-		return
-	}
-	plan["selected_tracks"] = selected
-	plan["subtitle"] = sub
-	plan["subtitle_fidelity_policy"] = fidelityPolicy
-	if claims, _ := plan["claims"].(map[string]any); claims != nil {
-		if subs, _ := claims["subtitles"].(map[string]any); subs != nil {
-			subs["ass_styling_preserved"] = assStyling
-		}
-		if audioClaim, _ := claims["audio"].(map[string]any); audioClaim != nil && snap.audioCopy {
-			if s, ok := streamAt("audio", ordinalOf(snap.media, "audio", audio)); ok {
-				audioClaim["codec"] = s.Codec
-			}
-		}
-	}
-	if recipe, _ := plan["effective_recipe"].(map[string]any); recipe != nil && snap.audioCopy {
-		for _, s := range snap.media.Streams {
-			if s.Type == "audio" && s.Index == audio {
-				recipe["audio_codec"] = s.Codec
-				if s.Channels > 0 {
-					recipe["audio_channels"] = s.Channels
-				}
-			}
-		}
-	}
-	base, _ := plan["plan_id"].(string)
-	if base == "" {
-		base = snap.baseID
-	}
-	key := fmt.Sprintf("%s:tracks:a%d:s%d:q%d", base, audio, subtitle, height)
-	plan["plan_attempt_key"] = key
-	if restart {
-		if stream, _ := plan["stream"].(map[string]any); stream != nil {
-			stream["url"] = siloMediaURL(id, snap.format)
-		}
-		if timeline, _ := plan["timeline"].(map[string]any); timeline != nil {
-			timeline["source_start_seconds"] = b.Position
-			timeline["stream_origin_seconds"] = b.Position
-			timeline["player_start_seconds"] = 0
-			timeline["timeline_offset_seconds"] = b.Position
-		}
-	}
-	document["session_id"] = id
-	snap.body = document
+	projection["plan_attempt_key"] = fmt.Sprintf("%s:tracks:a%d:s%d:q%d", planID, plan.Decision.AudioStream, subtitle, height)
+	document := siloPlanDocument(id, projection)
+	snap.format, snap.delivery = format, siloDelivery(format, false, plan.Decision)
+	snap.body, snap.requireAuthored, snap.decision, snap.subtitle = document, authored, plan.Decision, subtitle
+	snap.audioCopy = plan.Decision.AudioCopy
 	i.rememberPlan(id, snap)
 	reply(w, http.StatusOK, document)
+}
+
+func siloQualityHeight(plan map[string]any, label string) (int, bool) {
+	if label == "" {
+		return 0, true
+	}
+	rows, _ := plan["available_qualities"].([]any)
+	for _, raw := range rows {
+		row := raw.(map[string]any)
+		if row["label"] == label {
+			height, ok := row["height"].(int)
+			return height, ok
+		}
+	}
+	return 0, false
+}
+
+func siloPlanDocument(id string, plan map[string]any) map[string]any {
+	return map[string]any{"outcome": "playable", "protocol_version": 3, "server_features": siloServerFeatures, "session_id": id, "playback_plan": plan}
 }
 
 // ordinalOf is the position of a stream among the media's streams of a kind.

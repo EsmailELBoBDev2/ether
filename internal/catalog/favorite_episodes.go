@@ -2,19 +2,10 @@ package catalog
 
 import (
 	"context"
-	"github.com/braedonsaunders/ether/internal/store"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
-
-// favoritesTitleJoin is the favourite-episode read's FROM clause: the viewer's
-// favourite title rows (a few hundred at most, indexed by the favorites
-// primary key) probed against the catalogue by rating key. It reads the
-// viewer's own favorite set, so a page costs the favorites, never the
-// catalogue's size. subject_id is the rating key as a fixed-width decimal
-// string; comparing it as an integer lets the catalogue's key index serve the
-// probe.
-const favoritesTitleJoin = ` FROM favorites_items f JOIN catalog_titles e ON e.key=CAST(f.subject_id AS BIGINT) JOIN catalog_titles t ON t.key=e.show_key`
 
 // favoritesTitleJoinSQLite pins the join order with CROSS JOIN, which SQLite
 // treats as "left table drives": with a covering favorites index the planner
@@ -24,7 +15,8 @@ const favoritesTitleJoinSQLite = ` FROM favorites_items f CROSS JOIN catalog_tit
 
 func (c *Catalog) favoritesJoin() string {
 	if store.DialectOf(c.db) == store.Postgres {
-		return favoritesTitleJoin
+		// Cast the decimal subject ID so the lookup can use the title key.
+		return ` FROM favorites_items f` + postgresEpisodeKeyJoins("CAST(f.subject_id AS BIGINT)")
 	}
 	return favoritesTitleJoinSQLite
 }

@@ -286,7 +286,7 @@ function NowPlayingPanel({
       title={t("Now playing")}
       icon={<PlayCircle size={16} />}
       className="max-h-[min(24rem,65dvh)] @5xl:h-full @5xl:max-h-none @5xl:[contain:size] [&>header]:flex-wrap [&>header]:gap-y-1 [&>header]:py-2"
-      bodyClassName="app-scroll overflow-y-auto"
+      bodyClassName="app-scroll overflow-y-auto [scrollbar-gutter:stable]"
       actions={
         <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
           {activeSessions.length ? (
@@ -333,42 +333,64 @@ function NowPlayingPanel({
 function SessionCard({ s, node, onOpen }: { s: NowPlaying; node?: string; onOpen: () => void }) {
   const title = useTitle(s.key);
   const displayTitle = title?.title ?? s.title;
+  const channel = channelLabel(s);
+  const playbackLabel = s.isLive
+    ? t("Live")
+    : s.progress === null
+      ? t("Waiting for playback position")
+      : t("Started {time}", { time: relativeTime(s.startedAt) });
+  const progressLabel =
+    s.isLive || s.progress === null
+      ? undefined
+      : s.buffered > s.progress
+        ? t("{watched} watched · {buffered} buffered", {
+            watched: formatPercent(s.progress),
+            buffered: formatPercent(s.buffered),
+          })
+        : t("{percent}% watched", { percent: Math.round(s.progress * 100) });
   return (
     <li
       onClick={(e) => {
         if ((e.target as Element | null)?.closest?.("button, a")) return;
         onOpen();
       }}
-      className="relative cursor-pointer overflow-hidden rounded-lg border border-border transition hover:border-primary/40 has-[button[data-stream-open]:focus-visible]:ring-2 has-[button[data-stream-open]:focus-visible]:ring-ring/60"
+      className="relative h-40 cursor-pointer overflow-hidden rounded-lg border border-border transition hover:border-primary/40 has-[button[data-stream-open]:focus-visible]:ring-2 has-[button[data-stream-open]:focus-visible]:ring-ring/60"
     >
       <Artwork src={title?.backdrop} alt="" title="" className="absolute inset-0" icon={<span />} />
       <div className="scrim-left absolute inset-0" />
-      <div className="relative flex gap-3 p-3">
+      <div className="relative flex items-start gap-3 px-3 py-2.5">
         <SessionArtwork
           s={s}
           poster={title?.poster}
           posterTitle={s.title}
-          className="aspect-[2/3] w-14 shrink-0 rounded-md shadow-md sm:w-16"
+          className="aspect-[2/3] w-14 shrink-0 rounded-md shadow-md sm:w-16 [&>img]:object-contain"
         />
-        <div className="min-w-0 flex-1 text-on-scrim">
-          <p className="truncate font-semibold">
-            <button
-              type="button"
-              data-stream-open
-              onClick={onOpen}
-              className="max-w-full cursor-pointer truncate text-left hover:underline focus-visible:outline-none"
-            >
-              {displayTitle}
-            </button>
-          </p>
-          {channelLabel(s) && channelLabel(s) !== displayTitle ? (
-            <p className="truncate text-sm opacity-80">{channelLabel(s)}</p>
-          ) : null}
-          <p className="truncate text-sm opacity-80">
-            {s.user} · {s.device}
-            {s.product && s.product !== s.device ? ` (${s.product})` : ""}
-          </p>
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
+        <div className="min-w-0 flex-1 space-y-1 text-on-scrim">
+          <div>
+            <p className="truncate font-semibold">
+              <button
+                type="button"
+                data-stream-open
+                onClick={onOpen}
+                className="block max-w-full cursor-pointer truncate text-left hover:underline focus-visible:outline-none"
+              >
+                {displayTitle}
+              </button>
+            </p>
+            {channel && channel !== displayTitle ? (
+              <p className="truncate text-sm opacity-80">{channel}</p>
+            ) : null}
+            <p className="truncate text-sm opacity-80">
+              {s.user} · {s.device}
+              {s.product && s.product !== s.device ? ` (${s.product})` : ""}
+            </p>
+          </div>
+          <div
+            role="group"
+            aria-label={t("Playback")}
+            tabIndex={0}
+            className="flex gap-1 overflow-x-auto whitespace-nowrap rounded-sm [scrollbar-width:none] focus-visible:outline-1 [&>*]:shrink-0 [&>*]:px-2"
+          >
             {isPausedSession(s) ? <Badge variant="warning">{t("Paused")}</Badge> : null}
             <Badge
               variant={s.decision === "transcode" ? "warning" : "success"}
@@ -397,30 +419,24 @@ function SessionCard({ s, node, onOpen }: { s: NowPlaying; node?: string; onOpen
             ) : null}
             {s.speedBps ? <Badge variant="secondary">{formatRate(s.speedBps)}</Badge> : null}
           </div>
-          <div className="mt-2 max-w-md">
-            {s.isLive ? (
-              <p className="text-xs opacity-80">{t("Live")}</p>
-            ) : s.progress !== null ? (
+          <div
+            className="max-w-md [&_span]:truncate"
+            title={progressLabel ? `${playbackLabel} · ${progressLabel}` : playbackLabel}
+          >
+            {s.isLive || s.progress === null ? (
+              <p className="truncate text-xs opacity-80">{playbackLabel}</p>
+            ) : (
               <Meter
                 onScrim
                 value={s.progress}
                 buffered={s.buffered}
-                label={t("Started {time}", { time: relativeTime(s.startedAt) })}
-                valueLabel={
-                  s.buffered > s.progress
-                    ? t("{watched} watched · {buffered} buffered", {
-                        watched: formatPercent(s.progress),
-                        buffered: formatPercent(s.buffered),
-                      })
-                    : t("{percent}% watched", { percent: Math.round(s.progress * 100) })
-                }
+                label={playbackLabel}
+                valueLabel={progressLabel}
               />
-            ) : (
-              <p className="text-xs opacity-80">{t("Waiting for playback position")}</p>
             )}
           </div>
           {s.release ? (
-            <p className="mt-1.5 truncate font-mono text-[11px] opacity-70" title={s.release}>
+            <p className="truncate font-mono text-[11px] opacity-70" title={s.release}>
               {s.release}
             </p>
           ) : null}

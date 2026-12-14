@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // useIndexedSort lowers terms only when the existing path can honor each
@@ -194,12 +195,21 @@ func (c *Catalog) compileBrowseSort(ctx context.Context, q core.BrowseQuery, ali
 	return result
 }
 
-// sortPageFrom keeps the sorted child as the outer loop and looks up its
+// orderedJoin keeps the driver as SQLite's outer loop. PostgreSQL requires
+// INNER JOIN for a join with an ON clause.
+func (c *Catalog) orderedJoin() string {
+	if store.DialectOf(c.db) == store.Postgres {
+		return " INNER JOIN "
+	}
+	return " CROSS JOIN "
+}
+
+// sortPageFrom lets SQLite drive from the sorted child and look up its
 // parent by key. Source and visibility predicates still apply to each row.
 func (c *Catalog) sortPageFrom(alias, index string) string {
 	from := "catalog_titles " + alias + c.indexedBy(index)
 	if alias != "t" {
-		from += " CROSS JOIN catalog_titles t ON t.key=" + alias + ".show_key"
+		from += c.orderedJoin() + "catalog_titles t ON t.key=" + alias + ".show_key"
 	}
 	return from
 }

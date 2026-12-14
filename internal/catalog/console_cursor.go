@@ -94,10 +94,7 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 			if rankOnly(where) {
 				from, columns[0] = "catalog_rank t", "t.rk"
 			} else {
-				from, columns[0] = "catalog_rank r CROSS JOIN catalog_titles t ON t.key=r.key", "r.rk"
-				if store.DialectOf(c.db) == store.Postgres {
-					from = "catalog_rank r JOIN catalog_titles t ON t.key=r.key"
-				}
+				from, columns[0] = "catalog_rank r"+c.orderedJoin()+"catalog_titles t ON t.key=r.key", "r.rk"
 				where += " AND r.type='" + string(typ) + "' AND r.browsable=1 AND r.adult=0"
 			}
 			orders[0] = columns[0] + " ASC"

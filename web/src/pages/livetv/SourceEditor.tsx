@@ -628,8 +628,8 @@ export function SourceEditor({
   );
   useLayoutEffect(() => {
     setHeaderActions?.(refreshButton);
+    return () => setHeaderActions?.(null);
   }, [setHeaderActions, refreshButton]);
-  useEffect(() => () => setHeaderActions?.(null), [setHeaderActions]);
 
   const hasCancel = Boolean(onCancel);
   const showAddLogin = onTab === "connection" && kind === "playlist" && !pluginBacked && !plex;

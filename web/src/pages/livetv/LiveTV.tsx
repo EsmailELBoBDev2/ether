@@ -903,8 +903,18 @@ function LiveTVBody() {
   );
 
   const actions = (
-    <div className="ms-auto flex min-w-0 max-w-full items-center gap-2">
-      <div className="relative w-[clamp(7rem,12vw,15rem)] min-w-0">
+    <div
+      className={cn(
+        "flex min-w-0 max-w-full items-center gap-2",
+        (activeTab !== "channels" || error) && "ms-auto",
+      )}
+    >
+      <div
+        className={cn(
+          "relative min-w-0",
+          activeTab === "channels" ? "w-[clamp(7rem,18vw,18rem)]" : "w-[clamp(7rem,12vw,15rem)]",
+        )}
+      >
         <Search
           size={13}
           className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"

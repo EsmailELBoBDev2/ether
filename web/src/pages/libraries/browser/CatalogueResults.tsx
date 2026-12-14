@@ -241,7 +241,7 @@ export function CatalogueResults({
   } as CSSProperties;
   const selectable = Boolean(onBulkWatchlist || renderSelectionAction);
   const hasSelection = selected.size > 0;
-  const selecting = selectionMode || hasSelection;
+  const selecting = hasSelection || (list && selectionMode);
   const showCheckboxes = selectable && (!list || selecting);
   const selectLoaded = () => setSelected(new Set(titles.map((title) => title.key)));
   const selectedTitles = useMemo(() => {

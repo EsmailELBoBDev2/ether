@@ -70,7 +70,7 @@ describe("CatalogueResults", () => {
       expect(screen.getByRole("button", { name: "Inspect Film 1" })).toHaveFocus(),
     );
     expect(screen.queryByRole("checkbox", { name: "Select Film 1" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Select", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
     expect(screen.getByRole("checkbox", { name: "Select Film 1" })).not.toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Select loaded titles" }));
     expect(screen.getByRole("checkbox", { name: "Select Film 1" })).toBeChecked();

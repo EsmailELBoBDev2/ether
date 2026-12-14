@@ -172,7 +172,10 @@ export function ChannelsWorkspace({
   const [groupsOpen, setGroupsOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filtersTrigger = useRef<HTMLButtonElement>(null);
-  const [filtersAlign, setFiltersAlign] = useState<"start" | "end">("end");
+  const [filterPanel, setFilterPanel] = useState<{ align: "start" | "end"; width: number }>({
+    align: "end",
+    width: 288,
+  });
   const focusFirstFilter = useCallback((panel: HTMLDivElement | null) => {
     panel?.querySelector("button")?.focus({ preventScroll: true });
   }, []);
@@ -1582,8 +1585,8 @@ export function ChannelsWorkspace({
               setFiltersOpen(open);
               if (!open) filtersTrigger.current?.focus();
             }}
-            align={filtersAlign}
-            className="w-72 max-w-[calc(100vw-1rem)] p-3"
+            align={filterPanel.align}
+            className="w-max min-w-0 p-3"
             trigger={
               <Button
                 ref={filtersTrigger}
@@ -1600,8 +1603,13 @@ export function ChannelsWorkspace({
                     "border-primary/40 bg-primary-subtle",
                 )}
                 onClick={(event) => {
-                  const { left } = event.currentTarget.getBoundingClientRect();
-                  setFiltersAlign(left + 288 <= window.innerWidth - 8 ? "start" : "end");
+                  const { left, right } = event.currentTarget.getBoundingClientRect();
+                  const before = right - 8;
+                  const after = window.innerWidth - left - 8;
+                  setFilterPanel({
+                    align: after >= 288 || after >= before ? "start" : "end",
+                    width: Math.min(288, Math.max(before, after)),
+                  });
                   setFiltersOpen(!filtersOpen);
                 }}
               >
@@ -1611,7 +1619,11 @@ export function ChannelsWorkspace({
               </Button>
             }
           >
-            <div ref={focusFirstFilter} className="space-y-3">
+            <div
+              ref={focusFirstFilter}
+              className="space-y-3"
+              style={{ width: filterPanel.width - 24 }}
+            >
               <div className="space-y-1">
                 <div className="text-xs font-medium text-fg-muted">{t("Showing for")}</div>
                 <ToolbarPicker

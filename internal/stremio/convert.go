@@ -40,6 +40,10 @@ type PluginStreamMetadata struct {
 	Languages   []string `json:"languages,omitempty"`
 	Lazy        bool     `json:"lazy,omitempty"`
 	File        string   `json:"file,omitempty"`
+	NZB         string   `json:"nzb,omitempty"`
+	NZBXML      string   `json:"nzbXml,omitempty"`
+	NZBRef      string   `json:"nzbRef,omitempty"`
+	Password    string   `json:"password,omitempty"`
 }
 
 func (s stream) PluginMetadata() PluginStreamMetadata {

@@ -889,9 +889,8 @@ Neither is ever cached on debrid, so skip `debrid_check` and
 
 ### Source plugins that answer category searches
 
-A `stream_source` plugin is asked by title id (`/stream/{type}/{id}.json`). To
-also answer the category searches content kinds make (Music searches
-`category: "3000"`, Books `"7000"`), it declares them:
+A `stream_source` plugin can answer the category searches content kinds make
+(Music searches `category: "3000"`, Books `"7000"`) by declaring them:
 
 ```json
 "contributes": {
@@ -901,6 +900,12 @@ also answer the category searches content kinds make (Music searches
   }
 }
 ```
+
+A category-only plugin can omit the manifest's `stream` resource, `types` and
+`source.season`. Ether calls its category search and skips title lookups.
+Declare the `stream` resource if your plugin also answers by title ID
+(`/stream/{type}/{id}.json`). Existing implicit title lookups with declared
+types or season support still work.
 
 On Ether-started hosted stream or category searches, SDK route contexts may
 carry `searchPurpose` (`SearchPurpose` in Go). Values are `playback`, `detail`,
@@ -956,6 +961,53 @@ every other add-on keeps refusing scoped searches:
 
 A `pluginRelease` handed back by a caller is honoured only for an enabled
 plugin that declares `source.search`.
+
+#### Supply an NZB from a category search
+
+Give the result a name in `ether.releaseName` and choose one way to supply its NZB:
+
+| Field | Value |
+| --- | --- |
+| `ether.nzbXml` | The NZB XML as UTF-8 text. Ether stores it with the search result. |
+| `ether.nzb` | A stable ID for the NZB. Ether calls `GET /ether/nzb/{id}` through the plugin runtime the first time it needs the document. |
+| `ether.nzbRef` | A permanent vault reference returned by `nzb_request`. Ether uses the existing vault entry. |
+
+Use a different ID when the NZB or its password changes. IDs use up to 512
+letters, digits, dots, underscores, hyphens or tildes, and cannot be `.` or
+`..`. The route has a 10 second deadline, further bounded by the caller. In an
+HTTP or tunnel plugin, return status 200 with the XML as the response body.
+When writing a raw hosted handler, put the XML string in the response
+envelope's `body`. With the SDKs, return the XML from `sourceNZB` (TypeScript),
+`SourceNZB` (Go), or `source_nzb` (Python). Use the route for results whose
+combined documents would make a search response too large. A supplied NZB is
+limited to 8 MiB and the whole response still has the runtime's normal size
+limit.
+
+```ts
+// Inside your SDK plugin's routes. Look up releases in your own catalogue.
+sourceSearch({ query }) {
+  return {
+    streams: findReleases(query).map((release) => ({
+      ether: {
+        releaseName: release.name,
+        size: release.size,
+        nzb: release.id,
+        password: release.archivePassword,
+      },
+    })),
+  };
+},
+sourceNZB({ id }) {
+  return buildNZB(id);
+},
+```
+
+Set `ether.password` only when you have the archive password (up to 4 KiB).
+Ether stores it like the password metadata in any indexer NZB. Search results
+returned to callers contain an opaque `nzbRef`. Use the usual `release_files`,
+`usenet_check`, and release playback with the owner's Usenet provider. Ether
+reuses the saved document for those operations and can ask the source again if
+its vault copy is missing. Existing `nzbUrl` answers continue to work.
 
 ### Source plugins that answer a whole season
 

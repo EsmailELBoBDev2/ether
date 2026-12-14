@@ -495,6 +495,38 @@ The declarations and implementations below specify arguments, return types, defa
 ### Request an NZB
 
 Use `sources.resolve({kind: "nzb_request", nzbRef})` with an opaque indexer search reference, or supply `nzbIdentity: {indexerId, guid}`. The single candidate contains a parsed `files` list, `fileCount`, and a permanent vault `nzbRef` for a playback source’s `release.nzbRef`. Ether uses the vault before spending any indexer grab. Search mirrors stable references in the deprecated fields as `ether-nzb:<nzbRef>` and `ether-torrent:<torrentRef>` for older plugins. Direct plugin HTTP calls to configured indexers are refused. Background requests require the `+check` grant and use its daily allowance.
+### Supply an NZB from a search
+
+Declare `contributes.source.search` with the categories you answer. For a category-only plugin, omit the `stream` resource, `types`, and `source.season` to skip title lookups.
+
+Give each result an `ether.releaseName` and one of these fields:
+
+- `ether.nzbXml` supplies the NZB document as UTF-8 text.
+- `ether.nzb` supplies a stable ID. Ether asks `GET /ether/nzb/{id}` for the XML when it needs the document.
+- `ether.nzbRef` reuses a permanent vault reference returned by `nzb_request`.
+
+Add `ether.password` if the archive requires one. Ether saves the NZB and uses the owner's Usenet provider for file listings, availability checks and playback.
+
+```ts
+// Inside your TypeScript SDK plugin's routes.
+sourceSearch({ query }) {
+  return {
+    streams: findReleases(query).map((release) => ({
+      ether: {
+        releaseName: release.name,
+        nzb: release.id,
+        password: release.archivePassword,
+      },
+    })),
+  };
+},
+sourceNZB({ id }) {
+  return buildNZB(id); // Return the XML document as a string.
+},
+```
+
+Use your catalogue for `findReleases` and your NZB builder for `buildNZB`. The handler is `SourceNZB` in Go and `source_nzb` in Python. An HTTP or tunnel plugin can return the XML body directly. Use IDs of up to 512 letters, digits, dots, underscores, hyphens or tildes, excluding `.` and `..`. Use a new ID if the NZB or its password changes. Each NZB can be up to 8 MiB, within the runtime's response limit.
+
 
 ## Library blob cache
 
@@ -1822,9 +1854,8 @@ Neither is ever cached on debrid, so skip `debrid_check` and
 
 ### Source plugins that answer category searches
 
-A `stream_source` plugin is asked by title id (`/stream/{type}/{id}.json`). To
-also answer the category searches content kinds make (Music searches
-`category: "3000"`, Books `"7000"`), it declares them:
+A `stream_source` plugin can answer the category searches content kinds make
+(Music searches `category: "3000"`, Books `"7000"`) by declaring them:
 
 ```json
 "contributes": {
@@ -1834,6 +1865,12 @@ also answer the category searches content kinds make (Music searches
   }
 }
 ```
+
+A category-only plugin can omit the manifest's `stream` resource, `types` and
+`source.season`. Ether calls its category search and skips title lookups.
+Declare the `stream` resource if your plugin also answers by title ID
+(`/stream/{type}/{id}.json`). Existing implicit title lookups with declared
+types or season support still work.
 
 On Ether-started hosted stream or category searches, SDK route contexts may
 carry `searchPurpose` (`SearchPurpose` in Go). Values are `playback`, `detail`,
@@ -1889,6 +1926,53 @@ every other add-on keeps refusing scoped searches:
 
 A `pluginRelease` handed back by a caller is honoured only for an enabled
 plugin that declares `source.search`.
+
+#### Supply an NZB from a category search
+
+Give the result a name in `ether.releaseName` and choose one way to supply its NZB:
+
+| Field | Value |
+| --- | --- |
+| `ether.nzbXml` | The NZB XML as UTF-8 text. Ether stores it with the search result. |
+| `ether.nzb` | A stable ID for the NZB. Ether calls `GET /ether/nzb/{id}` through the plugin runtime the first time it needs the document. |
+| `ether.nzbRef` | A permanent vault reference returned by `nzb_request`. Ether uses the existing vault entry. |
+
+Use a different ID when the NZB or its password changes. IDs use up to 512
+letters, digits, dots, underscores, hyphens or tildes, and cannot be `.` or
+`..`. The route has a 10 second deadline, further bounded by the caller. In an
+HTTP or tunnel plugin, return status 200 with the XML as the response body.
+When writing a raw hosted handler, put the XML string in the response
+envelope's `body`. With the SDKs, return the XML from `sourceNZB` (TypeScript),
+`SourceNZB` (Go), or `source_nzb` (Python). Use the route for results whose
+combined documents would make a search response too large. A supplied NZB is
+limited to 8 MiB and the whole response still has the runtime's normal size
+limit.
+
+```ts
+// Inside your SDK plugin's routes. Look up releases in your own catalogue.
+sourceSearch({ query }) {
+  return {
+    streams: findReleases(query).map((release) => ({
+      ether: {
+        releaseName: release.name,
+        size: release.size,
+        nzb: release.id,
+        password: release.archivePassword,
+      },
+    })),
+  };
+},
+sourceNZB({ id }) {
+  return buildNZB(id);
+},
+```
+
+Set `ether.password` only when you have the archive password (up to 4 KiB).
+Ether stores it like the password metadata in any indexer NZB. Search results
+returned to callers contain an opaque `nzbRef`. Use the usual `release_files`,
+`usenet_check`, and release playback with the owner's Usenet provider. Ether
+reuses the saved document for those operations and can ask the source again if
+its vault copy is missing. Existing `nzbUrl` answers continue to work.
 
 ### Source plugins that answer a whole season
 
@@ -38179,7 +38263,7 @@ func ensureUICap(etherObj map[string]any) {
 // Administrative actions, setup, catalogue sync and background jobs use
 // owner-granted limits.
 func ViewerRequestPath(path string) bool {
-	for _, prefix := range []string{"/stream/", "/catalog/", "/meta/", "/subtitles/", "/ether/open", "/ether/search", "/ether/files/", "/ether/metadata/", "/ether/subtitles/", "/ether/markers", "/ether/debrid/hints"} {
+	for _, prefix := range []string{"/stream/", "/catalog/", "/meta/", "/subtitles/", "/ether/open", "/ether/search", "/ether/files/", "/ether/nzb/", "/ether/metadata/", "/ether/subtitles/", "/ether/markers", "/ether/debrid/hints"} {
 		if strings.HasPrefix(path, prefix) {
 			return true
 		}
@@ -38214,11 +38298,11 @@ const CacheHintSearchDeadline = 2 * time.Second
 ## Source: internal/plugins/wasm/background.go#IsSourceSearchPath
 
 ``````
-// IsSourceSearchPath identifies a stream_source plugin's category search
-// (/ether/search) and release file listing (/ether/files/{id}) routes (#792).
+// IsSourceSearchPath identifies a stream_source plugin's category search,
+// release file listing and NZB retrieval routes.
 func IsSourceSearchPath(path string) bool {
 	p, _, _ := strings.Cut(path, "?")
-	return p == "/ether/search" || strings.HasPrefix(p, "/ether/files/")
+	return p == "/ether/search" || strings.HasPrefix(p, "/ether/files/") || strings.HasPrefix(p, "/ether/nzb/")
 }
 ``````
 
@@ -38380,7 +38464,7 @@ func DeadlineFor(path string) time.Duration {
 	case strings.HasPrefix(p, "/ether/open"), strings.HasPrefix(p, "/stream/"):
 		return 3 * time.Second
 	case IsSourceSearchPath(p):
-		// A category search or file listing asks the plugin's own tracker
+		// A category search, file listing or NZB retrieval may ask the plugin's tracker
 		// or engine live; the caller's search deadline still bounds it.
 		return 10 * time.Second
 	case strings.HasPrefix(p, "/ether/tool"):
@@ -46529,7 +46613,7 @@ than billed as guest wall time):
 | Route group | Effective deadline | Effective unit budget |
 |---|---|---|
 | `/stream/*`, `/ether/open*` | 3 s (60 s for Stremio add-on `/stream/*`) | 30,000 units (600,000 for Stremio `/stream/*`) |
-| `/ether/search`, `/ether/files/*` (source category search) | 10 s | 100,000 units |
+| `/ether/search`, `/ether/files/*`, `/ether/nzb/*` (source category search and release lookup) | 10 s | 100,000 units |
 | `/subtitles/*`, `/ether/subtitles/*` | 5 s (10 s for Stremio add-ons) | 50,000 units (100,000 for Stremio) |
 | `/ether/v1/kinds/*/resolve` | 12 s | 120,000 units |
 | `/ether/v1/kinds/*/live/resolve`, `/ether/v1/kinds/*/match` | 5 s | 50,000 units |
@@ -46636,6 +46720,13 @@ To serve Music or Books searches too, declare
 `{files: [{path, size}]}`) and `openStream` with `file` / `fileIndex`. Declare
 the host the opened URL lives on in `permissions.network`. See
 "Source plugins that answer category searches" in docs/plugin-kinds.md.
+
+For Usenet releases, a category search can supply `ether.nzbXml` (inline XML),
+`ether.nzb` (an ID served by `sourceNZB` / `SourceNZB` / `source_nzb`), or
+`ether.nzbRef` (a permanent reference from `nzb_request`). Give the result an
+`ether.releaseName` and, if needed, an `ether.password` for its archive. Ether
+stores the NZB and uses the owner's Usenet provider for checks and playback.
+See [the NZB example](../docs/plugin-kinds.md#supply-an-nzb-from-a-category-search).
 
 If the file is already on disk in a folder the owner granted you, skip the
 lazy round trip: with `folders:read`, answer the same searches with
@@ -60426,6 +60517,14 @@ Go authoring package (`github.com/braedonsaunders/ether/sdk/go`) for Ether Plugi
    Compile a standard Go binary and call `p.Serve(ctx, etherplugin.ServeOptions{})` (or mount `p` as an `http.Handler`). Host calls go over HTTP to `/ether/plugin-host/*` authenticated with `X-Ether-Plugin-Credential`.
 2. **Hosted WebAssembly guest**: not yet supported. Go 1.27.3 `GOOS=wasip1 GOARCH=wasm` emits `wasi_snapshot_preview1` imports (including `proc_exit`, `clock_time_get`, and `fd_write`), which the runtime forbids. TinyGo is not installed here, so a compatible TinyGo build has not been verified. Use a sidecar until a guest is built and tested against Ether's raw WASM ABI.
 
+## Usenet category searches
+
+Return a `SourceSearchResponse` with a `StreamEtherExt` per result. Set
+`ReleaseName` and one of `NZBXML` (inline XML), `NZBRef` (a permanent vault
+reference), or `NZB` (an ID). For IDs, set `Routes.SourceNZB` to return the
+XML document for `SourceNZBRequest.ID`. Set `Password` when the archive needs
+one. See [the category search example](../../docs/plugin-kinds.md#supply-an-nzb-from-a-category-search).
+
 ## Usage
 
 ```go
@@ -68199,6 +68298,7 @@ type Routes struct {
 	OpenStream            func(ctx *Context, req OpenStreamRequest) (OpenStreamResponse, error)
 	FileCoverage          func(ctx *Context, req FileCoverageRequest) (FileCoverageResponse, error)
 	SourceSearch          func(ctx *Context, req SourceSearchRequest) (SourceSearchResponse, error)
+	SourceNZB             func(ctx *Context, req SourceNZBRequest) (string, error)
 	ReleaseFiles          func(ctx *Context, req ReleaseFilesRequest) (ReleaseFilesResponse, error)
 	Subtitles             func(ctx *Context, req SubtitlesRequest) (SubtitlesResponse, error)
 	SubtitleDownload      func(ctx *Context, req SubtitleDownloadRequest) (SubtitleDownloadResponse, error)
@@ -68854,6 +68954,21 @@ func (p *Plugin) Dispatch(ctx context.Context, req RawRequest) RawResponse {
 			res.Streams = []StreamItem{}
 		}
 		return okJSON(res, http.StatusOK)
+	}
+
+	if method == http.MethodGet && strings.HasPrefix(path, "/ether/nzb/") {
+		if p.routes.SourceNZB == nil {
+			return errorJSON(http.StatusNotFound, "not_found", "The plugin does not supply NZB files by ID.")
+		}
+		id, _ := url.PathUnescape(strings.TrimPrefix(path, "/ether/nzb/"))
+		xml, err := p.routes.SourceNZB(pctx, SourceNZBRequest{ID: id})
+		if err != nil {
+			return toRouteErrorResponse(err)
+		}
+		res := okJSON(xml, http.StatusOK)
+		res.Headers["Content-Type"] = "application/x-nzb"
+		res.BinaryBody = []byte(xml)
+		return res
 	}
 
 	if method == http.MethodGet && strings.HasPrefix(path, "/ether/files/") {
@@ -73537,6 +73652,10 @@ type MetaResponse struct {
 | `languages` | `[]string` | may be omitted (see validation for conditions) |  |
 | `lazy` | `bool` | may be omitted (see validation for conditions) |  |
 | `file` | `string` | may be omitted (see validation for conditions) |  |
+| `nzb` | `string` | may be omitted (see validation for conditions) | Category search can supply one NZB by route ID, inline XML or permanent vault reference. |
+| `nzbXml` | `string` | may be omitted (see validation for conditions) |  |
+| `nzbRef` | `string` | may be omitted (see validation for conditions) |  |
+| `password` | `string` | may be omitted (see validation for conditions) | Password is the optional archive password for the supplied NZB. |
 
 
 ## Source: sdk/go/types.go#StreamEtherExt
@@ -73550,6 +73669,12 @@ type StreamEtherExt struct {
 	Languages   []string `json:"languages,omitempty"`
 	Lazy        bool     `json:"lazy,omitempty"`
 	File        string   `json:"file,omitempty"`
+	// Category search can supply one NZB by route ID, inline XML or permanent vault reference.
+	NZB    string `json:"nzb,omitempty"`
+	NZBXML string `json:"nzbXml,omitempty"`
+	NZBRef string `json:"nzbRef,omitempty"`
+	// Password is the optional archive password for the supplied NZB.
+	Password string `json:"password,omitempty"`
 }
 ``````
 
@@ -73562,6 +73687,7 @@ type StreamEtherExt struct {
 | `description` | `string` | may be omitted (see validation for conditions) |  |
 | `url` | `string` | may be omitted (see validation for conditions) |  |
 | `infoHash` | `string` | may be omitted (see validation for conditions) |  |
+| `nzbUrl` | `string` | may be omitted (see validation for conditions) |  |
 | `fileIdx` | `*int` | may be omitted (see validation for conditions) |  |
 | `ytId` | `string` | may be omitted (see validation for conditions) |  |
 | `externalUrl` | `string` | may be omitted (see validation for conditions) |  |
@@ -73578,6 +73704,7 @@ type StreamItem struct {
 	Description string          `json:"description,omitempty"`
 	URL         string          `json:"url,omitempty"`
 	InfoHash    string          `json:"infoHash,omitempty"`
+	NZBURL      string          `json:"nzbUrl,omitempty"`
 	FileIdx     *int            `json:"fileIdx,omitempty"`
 	YtID        string          `json:"ytId,omitempty"`
 	ExternalURL string          `json:"externalUrl,omitempty"`
@@ -73721,8 +73848,26 @@ type SourceSearchRequest struct {
 // Ether.ReleaseName) that ReleaseFiles lists and OpenStream opens, as a
 // file inside an owner-granted folder (Ether.File, needs folders: read)
 // that Ether lists and opens itself, or as torrents (InfoHash) Ether opens
-// through debrid.
+// through debrid. Usenet releases use NZBURL or a supplied NZB in Ether
+// and are opened by Ether through the owner's Usenet provider.
 type SourceSearchResponse = StreamResponse
+``````
+
+## Source: sdk/go/types.go#SourceNZBRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `id` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#SourceNZBRequest
+
+``````
+// SourceNZBRequest names an NZB a category search supplied by route ID
+// (GET /ether/nzb/{id}). Answer with the XML document as text.
+type SourceNZBRequest struct {
+	ID string `json:"id"`
+}
 ``````
 
 ## Source: sdk/go/types.go#ReleaseFilesRequest.fields.md
@@ -75628,6 +75773,13 @@ host load and use low CPU/IO priority. A 1,000,000-call sanity bound applies;
 viewer browse/search/resolve/playback calls retain tight time and compute budgets.
 Remote Python processes manage their own CPU/memory. See the TypeScript SDK
 README for route classification, policy APIs and complete job behavior.
+
+## Usenet category searches
+
+For a category search that supplies an NZB, use `ether.nzbXml` for inline XML,
+`ether.nzbRef` for a permanent vault reference, or `ether.nzb` for an ID your
+`source_nzb({"id": ...}, ctx)` handler serves as XML text. The result can also
+carry `ether.password` for its archive. See [the category search example](../../docs/plugin-kinds.md#supply-an-nzb-from-a-category-search).
 
 
 ## Source: sdk/python/ether_plugin.py
@@ -77720,6 +77872,13 @@ class PluginInstance:
             if isinstance(res, dict) and res.get("streams") is None:
                 res = {**res, "streams": []}
             return _ok_response(res)
+
+        if method == "GET" and path.startswith("/ether/nzb/"):
+            fn = self.routes.get("source_nzb") or self.routes.get("sourceNZB")
+            if not fn:
+                return _error_response(404, "not_found", "The plugin does not supply NZB files by ID.")
+            xml = fn({"id": urllib.parse.unquote(path[len("/ether/nzb/") :])}, ctx)
+            return _ok_response(xml, {"Content-Type": "application/x-nzb"})
 
         if method == "GET" and path.startswith("/ether/files/"):
             fn = self.routes.get("release_files") or self.routes.get("releaseFiles")
@@ -81130,6 +81289,7 @@ export default hello;
 - `meta` (`GET /meta/{type}/{id}.json`)
 - `stream` (`GET /stream/{type}/{id}[/{extra}].json`) and `openStream` (`GET /ether/open/{streamId}[?file=&fileIndex=]`, also `POST /ether/stream/open`)
 - `sourceSearch` (`GET /ether/search`, for a `contributes.source.search` declaration) and `releaseFiles` (`GET /ether/files/{id}`)
+- `sourceNZB` (`GET /ether/nzb/{id}`) returns XML text for a category search answer with `ether.nzb`. A search can also return `ether.nzbXml` or a permanent `ether.nzbRef`, plus an optional `ether.password`. See [the category search example](../../docs/plugin-kinds.md#supply-an-nzb-from-a-category-search).
 - `subtitles` (`GET /subtitles/{type}/{id}[/{extra}].json`, requires `X-Ether-Pick` header)
 - `markers` (`GET /ether/markers/{type}/{id}.json`)
 - `debridCacheHints` (`POST /ether/debrid/hints`, capability `debrid_cache_hints` on Play or `debrid_cache_hints_search` at search time: which listed torrents a debrid service holds; see `docs/plugin-debrid.md`)
@@ -84433,6 +84593,7 @@ import type {
   FileCoverageRequest,
   FileCoverageResponse,
   SearchPurpose,
+  SourceNZBRequest,
   SourceSearchRequest,
   SourceSearchResponse,
   RankKeyFn,
@@ -84532,6 +84693,7 @@ export interface PluginRoutes<S = Record<string, unknown>> {
   openStream?: (req: OpenStreamRequest, ctx: PluginContext<S>) => MaybePromise<OpenStreamResponse>;
   fileCoverage?: (req: FileCoverageRequest, ctx: PluginContext<S>) => MaybePromise<FileCoverageResponse>;
   sourceSearch?: (req: SourceSearchRequest, ctx: PluginContext<S>) => MaybePromise<SourceSearchResponse>;
+  sourceNZB?: (req: SourceNZBRequest, ctx: PluginContext<S>) => MaybePromise<string>;
   releaseFiles?: (req: ReleaseFilesRequest, ctx: PluginContext<S>) => MaybePromise<ReleaseFilesResponse>;
   subtitles?: (req: SubtitlesRequest, ctx: PluginContext<S>) => MaybePromise<SubtitlesResponse>;
   subtitlesDownload?: (req: { id: string; lang: string; format: string }, ctx: PluginContext<S>) => MaybePromise<{ format: string; encoding: "utf8" | "base64"; data: string }>;
@@ -84999,6 +85161,20 @@ export function plugin<S = Record<string, unknown>>(
         return errorResponse(404, "not_found", "Source search handler is not registered.");
       }
       return mapResult(routes.sourceSearch(sourceSearchRequest(query), ctx));
+    }
+
+    if (method === "GET" && path.startsWith("/ether/nzb/")) {
+      if (!routes.sourceNZB) {
+        return errorResponse(
+          404,
+          "not_found",
+          "The plugin does not supply NZB files by ID.",
+        );
+      }
+      const id = decodeURIComponent(path.slice("/ether/nzb/".length));
+      return mapResult(routes.sourceNZB({ id }, ctx), (xml) =>
+        okResponse(xml, { "Content-Type": "application/x-nzb" }),
+      );
     }
 
     if (method === "GET" && path.startsWith("/ether/files/")) {
@@ -88532,6 +88708,14 @@ export interface StreamEtherExt {
   languages?: string[];
   lazy?: boolean;
   file?: string;
+  /** Category search only. Stable ID for GET /ether/nzb/{id}. Set one of nzb, nzbXml or nzbRef. */
+  nzb?: string;
+  /** Category search only. Inline NZB document as XML text. */
+  nzbXml?: string;
+  /** Category search only. Permanent NZB vault reference returned by nzb_request. */
+  nzbRef?: string;
+  /** Optional archive password for the supplied NZB. */
+  password?: string;
 }
 
 export interface StreamItem {
@@ -88540,6 +88724,7 @@ export interface StreamItem {
   description?: string;
   url?: string;
   infoHash?: string;
+  nzbUrl?: string;
   fileIdx?: number;
   ytId?: string;
   externalUrl?: string;
@@ -88585,8 +88770,13 @@ export interface SourceSearchRequest {
   purpose?: string;
 }
 
-/** Answers in the stream route's shape: lazy streams (`ether.lazy`, `ether.id`, `ether.releaseName`), a file inside an owner-granted folder (`ether.file`, needs `folders: read`), or torrents (`infoHash`). */
+/** Answers with lazy streams, owner-granted files, torrents or Usenet releases. */
 export type SourceSearchResponse = StreamResponse;
+
+/** GET /ether/nzb/{id} for an NZB a category search supplied by route ID. Return the XML document as text. */
+export interface SourceNZBRequest {
+  id: string;
+}
 
 /** GET /ether/files/{id} for a lazy release a search answered. */
 export interface ReleaseFilesRequest {

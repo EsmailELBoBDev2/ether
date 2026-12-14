@@ -1849,6 +1849,14 @@ export interface StreamEtherExt {
   languages?: string[];
   lazy?: boolean;
   file?: string;
+  /** Category search only. Stable ID for GET /ether/nzb/{id}. Set one of nzb, nzbXml or nzbRef. */
+  nzb?: string;
+  /** Category search only. Inline NZB document as XML text. */
+  nzbXml?: string;
+  /** Category search only. Permanent NZB vault reference returned by nzb_request. */
+  nzbRef?: string;
+  /** Optional archive password for the supplied NZB. */
+  password?: string;
 }
 
 export interface StreamItem {
@@ -1857,6 +1865,7 @@ export interface StreamItem {
   description?: string;
   url?: string;
   infoHash?: string;
+  nzbUrl?: string;
   fileIdx?: number;
   ytId?: string;
   externalUrl?: string;
@@ -1902,8 +1911,13 @@ export interface SourceSearchRequest {
   purpose?: string;
 }
 
-/** Answers in the stream route's shape: lazy streams (`ether.lazy`, `ether.id`, `ether.releaseName`), a file inside an owner-granted folder (`ether.file`, needs `folders: read`), or torrents (`infoHash`). */
+/** Answers with lazy streams, owner-granted files, torrents or Usenet releases. */
 export type SourceSearchResponse = StreamResponse;
+
+/** GET /ether/nzb/{id} for an NZB a category search supplied by route ID. Return the XML document as text. */
+export interface SourceNZBRequest {
+  id: string;
+}
 
 /** GET /ether/files/{id} for a lazy release a search answered. */
 export interface ReleaseFilesRequest {

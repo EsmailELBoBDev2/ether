@@ -102,6 +102,7 @@ type pluginNZBReference struct {
 	ContentID     string
 	TorrentMagnet string               `json:",omitempty"`
 	Private       bool                 `json:",omitempty"`
+	Password      string               `json:",omitempty"`
 	Fallbacks     []pluginNZBReference `json:",omitempty"`
 }
 
@@ -375,7 +376,7 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 	if key == "" && err == nil && vaultedOnly {
 		// Older grabs did not record the link alias. Use the same unique
 		// name and size identity used by the ordinary plugin vault path.
-		if names, ok := m.opts.Vault.(vault.NZBIdentityLookup); ok && hint.Name != "" && hint.Size > 0 {
+		if names, ok := m.opts.Vault.(vault.NZBIdentityLookup); ok && !isPluginSearchNZB(hint) && hint.Name != "" && hint.Size > 0 {
 			key, _, err = names.ByNZBName(ctx, hint.Name, hint.Size)
 		}
 		if key == "" && err == nil {

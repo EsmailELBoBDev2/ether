@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -143,6 +144,14 @@ func (b *addonBackend) convertCategory(ctx context.Context, rec plugins.Record, 
 			}
 			continue
 		}
+		if eb.NZB != "" || eb.NZBXML != "" || eb.NZBRef != "" {
+			if rel, ok := b.pluginCategoryNZB(ctx, rec.ID, st, eb, cat); ok {
+				out[i] = rel
+			} else {
+				skipped++
+			}
+			continue
+		}
 		ordinary = append(ordinary, st)
 		ordinaryAt = append(ordinaryAt, i)
 	}
@@ -163,7 +172,7 @@ func (b *addonBackend) convertCategory(ctx context.Context, rec plugins.Record, 
 		}
 	}
 	if skipped > 0 {
-		slog.Default().Debug("source plugin search answers skipped without a lazy id, torrent or NZB", "plugin", rec.ID, "skipped", skipped)
+		slog.Default().Debug("source plugin search answers skipped without a usable release", "plugin", rec.ID, "skipped", skipped)
 	}
 	seen := make(map[string]bool, min(len(out), maxAddonResults))
 	rels := make([]core.Release, 0, min(len(out), maxAddonResults))
@@ -179,6 +188,73 @@ func (b *addonBackend) convertCategory(ctx context.Context, rec plugins.Record, 
 		}
 	}
 	return rels
+}
+
+// Plugin NZB IDs name one path segment on both hosted and remote runtimes.
+var searchNZBID = regexp.MustCompile(`^[A-Za-z0-9_.~-]{1,512}$`)
+
+func (b *addonBackend) pluginCategoryNZB(ctx context.Context, plugin string, st stremio.Stream, eb etherStream, cat int) (core.Release, bool) {
+	indexers, ok := b.s.inner.(*newznab.Manager)
+	if !ok || len(eb.Password) > newznab.MaxPluginSearchNZBPasswordBytes {
+		return core.Release{}, false
+	}
+	rel := directAddonRelease(directStreamName(st, eb), max(eb.Size, 0), cat, "", eb.Languages)
+	if rel.Name == "" {
+		return core.Release{}, false
+	}
+	rel.Protocol = core.ProtocolUsenet
+	rel.Password = strings.TrimSpace(eb.Password) != ""
+	var err error
+	switch {
+	case eb.NZB != "" && eb.NZBXML == "" && eb.NZBRef == "":
+		if !searchNZBID.MatchString(eb.NZB) || eb.NZB == "." || eb.NZB == ".." {
+			return core.Release{}, false
+		}
+		rel.GUID, err = indexers.RegisterPluginSearchNZB(ctx, plugin, eb.NZB, eb.Password)
+	case eb.NZB == "" && (eb.NZBXML == "" || eb.NZBRef == ""):
+		rel, err = indexers.StorePluginSearchNZB(ctx, b.instance, rel, eb.NZBXML, eb.NZBRef, eb.Password)
+	default:
+		return core.Release{}, false
+	}
+	return rel, err == nil
+}
+
+func (b *addonBackend) fetchSearchNZB(ctx context.Context, mgr *plugins.Manager, rec plugins.Record, r core.Release, reserve func(context.Context, string) error) ([]byte, error) {
+	indexers, ok := b.s.inner.(*newznab.Manager)
+	if !ok || !rec.Enabled || rec.Manifest.SourceSearch() == nil {
+		return nil, core.ErrSourceUnavailable
+	}
+	id, password, err := indexers.PluginSearchNZBRoute(ctx, rec.ID, r.GUID)
+	if err != nil {
+		return nil, err
+	}
+	if err := reserve(ctx, "grab"); err != nil {
+		return nil, err
+	}
+	if err := b.s.spendGrab(ctx, rec.ID); err != nil {
+		return nil, err
+	}
+	resp, err := mgr.Call(ctx, rec.ID, plugins.Request{Method: http.MethodGet, Path: "/ether/nzb/" + id})
+	if err != nil {
+		return nil, err
+	}
+	if resp.Status != http.StatusOK {
+		he := &stremio.HTTPError{Status: resp.Status, RetryAfter: header(resp.Headers, "Retry-After")}
+		if he.RateLimited() {
+			return nil, &newznab.RateLimitError{RetryAfter: he.RetryAfter, Err: he}
+		}
+		return nil, core.ErrSourceUnavailable
+	}
+	body := []byte(resp.Body)
+	if rec.Manifest.RuntimeKind() == "hosted" {
+		// The hosted ABI wraps XML text in a JSON response envelope.
+		var xml string
+		if err := json.Unmarshal(body, &xml); err != nil {
+			return nil, core.ErrSourceUnavailable
+		}
+		body = []byte(xml)
+	}
+	return newznab.PreparePluginSearchNZB(body, password)
 }
 
 // maxPluginReleaseFileBytes bounds an owner-folder file path a caller can

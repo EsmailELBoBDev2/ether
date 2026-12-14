@@ -322,11 +322,8 @@ export function settingsIndex(): SettingHit[] {
       ["skip-credits", t("Skip credits")],
     ]),
     ...groupHits(S.UP_NEXT, "/playback/extras", playback),
-    ...groupHits(
-      S.PERSONAL_TOUCHES,
-      "/viewers/personal-touches",
-      `${viewers} › ${t("Personal touches")}`,
-    ),
+    ...groupHits(S.TITLE_DETAILS, "/playback/extras", playback),
+    ...groupHits(S.HOME_BROWSING, "/recommendations?settings=1", t("Home Screens")),
     // Notifications
     ...rows("/notifications/report", t("Weekly report"), [
       ["email-the-weekly-report", t("Email the weekly report")],

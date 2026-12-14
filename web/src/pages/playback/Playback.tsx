@@ -182,8 +182,8 @@ export default function Playback() {
       <ConfigSection
         hidden={tab !== "extras"}
         configKey="personalize"
-        groups={S.UP_NEXT}
-        label={t("Up next")}
+        groups={[...S.UP_NEXT, ...S.TITLE_DETAILS]}
+        label={t("Extras")}
       />
       {tab === "subtitles" ? (
         <SubtabNav

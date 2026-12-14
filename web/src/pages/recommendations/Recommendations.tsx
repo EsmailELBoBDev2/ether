@@ -1,3 +1,6 @@
+import { ConfigSection } from "../../components/ConfigSection";
+import { SaveBarHost } from "../../components/SaveBar";
+import { HOME_BROWSING } from "../settings/schema";
 // Recommendations: the designer for every page of rows (design §2.6). A slim
 // toolbar picks the page, who it's edited for and how it's previewed; the
 // page settings live in a drawer. The page itself takes the full width: it
@@ -884,7 +887,18 @@ function PageEditor({
     row: string;
   } | null>(null);
   const [childSetup, setChildSetup] = useState(() => params.get("task") === "child");
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsOpen = params.get("settings") === "1";
+  const [settingsFooter, setSettingsFooter] = useState<HTMLDivElement | null>(null);
+  const setSettingsOpen = (open: boolean) =>
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        if (open) next.set("settings", "1");
+        else next.delete("settings");
+        return next;
+      },
+      { replace: true, preventScrollReset: true },
+    );
   const [saving, setSaving] = useState(false);
 
   // Rows still missing a required choice stay in the drawer until complete.
@@ -2350,6 +2364,13 @@ function PageEditor({
     setSettingsOpen(true);
   };
 
+  const closeSettings = () => {
+    dropTemplateRequest();
+    setScopeRequest(null);
+    setSettingsOpen(false);
+    setConfirmReset(false);
+  };
+
   // ---- the toolbar ---------------------------------------------------------------------
   const scopePrompt =
     scopeRequest && shownName ? (
@@ -3108,27 +3129,18 @@ function PageEditor({
       </Workspace>
       <Drawer
         open={settingsOpen}
-        onClose={() => {
-          dropTemplateRequest();
-          setScopeRequest(null);
-          setSettingsOpen(false);
-          setConfirmReset(false);
-        }}
+        onClose={closeSettings}
         title={t("How Ether picks rows")}
         size="md"
         footer={
           scopePrompt ?? (
             <div className="flex w-full flex-wrap items-center justify-between gap-2">
               {resetControls}
-              <Button
-                onClick={() => {
-                  dropTemplateRequest();
-                  setConfirmReset(false);
-                  setSettingsOpen(false);
-                }}
-              >
-                {t("Done")}
-              </Button>
+              {pageKey === PAGE_HOME ? (
+                <div ref={setSettingsFooter} />
+              ) : (
+                <Button onClick={closeSettings}>{t("Done")}</Button>
+              )}
             </div>
           )
         }
@@ -3136,6 +3148,11 @@ function PageEditor({
         <div className="space-y-6">
           {tuningBody}
           {settingsBody}
+          {pageKey === PAGE_HOME && settingsOpen ? (
+            <SaveBarHost drawerFooter={{ target: settingsFooter, onClose: closeSettings }}>
+              <ConfigSection configKey="personalize" groups={HOME_BROWSING} label={t("Home")} />
+            </SaveBarHost>
+          ) : null}
         </div>
       </Drawer>
       <Drawer

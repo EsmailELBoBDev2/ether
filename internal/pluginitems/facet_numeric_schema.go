@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 	"modernc.org/sqlite"
 )

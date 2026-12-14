@@ -46,8 +46,13 @@ func numericFacetPendingRef(row string) string {
 
 func init() {
 	migration := func(dialect store.Dialect) string {
-		return numericFacetBatchSchema + numericFacetMemberTriggers(dialect, true) +
-			numericFacetBlockTriggers(dialect, true) + numericFacetTriggers(dialect == store.Postgres, true)
+		pg := dialect == store.Postgres
+		lock := ""
+		if pg {
+			lock = "LOCK TABLE plugin_items, plugin_item_fields IN SHARE ROW EXCLUSIVE MODE;"
+		}
+		return lock + numericFacetBatchSchema + numericFacetMemberTriggers(dialect, true) +
+			numericFacetBlockTriggers(dialect, true) + numericFacetTriggers(pg, true)
 	}
 	store.Register("pluginitems", numericFacetBatchMigrationVersion, migration(store.SQLite))
 	store.RegisterDialect("pluginitems", numericFacetBatchMigrationVersion, store.Postgres, migration(store.Postgres))

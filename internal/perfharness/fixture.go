@@ -138,7 +138,7 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live bool
 		return fmt.Errorf("viewers: %w", err)
 	}
 	if s.PluginItems > 0 {
-		if err := seedPluginLibrary(ctx, db, s.PluginItems); err != nil {
+		if err := seedPluginLibrary(ctx, db, s.PluginItems, live); err != nil {
 			return fmt.Errorf("plugin library: %w", err)
 		}
 	}
@@ -254,12 +254,17 @@ func setAsideIndexes(ctx context.Context, db *sql.DB, tables ...string) (func() 
 // suspendTriggers drops the triggers on tables and returns a function that
 // recreates them.
 func suspendTriggers(ctx context.Context, db *sql.DB, tables ...string) (func() error, error) {
-	in := strings.TrimSuffix(strings.Repeat("?,", len(tables)), ",")
-	args := make([]any, len(tables))
-	for i, t := range tables {
-		args[i] = t
+	return suspendMatchingTriggers(ctx, db, "tbl_name", tables)
+}
+
+// Selector is a column of sqlite_master chosen by the fixture writer.
+func suspendMatchingTriggers(ctx context.Context, db *sql.DB, selector string, values []string) (func() error, error) {
+	in := strings.TrimSuffix(strings.Repeat("?,", len(values)), ",")
+	args := make([]any, len(values))
+	for i, value := range values {
+		args[i] = value
 	}
-	rows, err := db.QueryContext(ctx, `SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name IN (`+in+`)`, args...)
+	rows, err := db.QueryContext(ctx, "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND "+selector+" IN ("+in+")", args...)
 	if err != nil {
 		return nil, err
 	}

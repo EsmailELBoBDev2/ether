@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins"
 )
 
@@ -49,7 +51,7 @@ func pluginFixtureDecl() plugins.MediaKindMeta {
 // its maintained tally. It mirrors the rows pluginitems.UpsertKind and the
 // pull sync would write. Use the same bounded batches as catalogue fixtures
 // so a million items never have to commit one multi-gigabyte WAL transaction.
-func seedPluginLibrary(ctx context.Context, db *sql.DB, n int) error {
+func seedPluginLibrary(ctx context.Context, db *sql.DB, n int, live bool) (err error) {
 	if n <= 0 {
 		return nil
 	}
@@ -93,6 +95,23 @@ VALUES(?, ?, ?, ?, ?, 1)`,
 		return err
 	}
 
+	if !live {
+		// Keep every other plugin trigger active. The numeric projection
+		// and its secondary indexes can be built after the source load.
+		resume, err := suspendMatchingTriggers(ctx, db, "name", []string{
+			"plugin_facet_number_item_insert", "plugin_facet_number_field_insert",
+		})
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, resume()) }()
+		reindex, err := setAsideIndexes(ctx, db, "plugin_facet_number_member", "plugin_facet_number_count")
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, reindex()) }()
+	}
+
 	g := &generator{ctx: ctx, db: db}
 	defer func() {
 		if g.tx != nil {
@@ -133,5 +152,11 @@ ON CONFLICT(library_id, level) DO UPDATE SET n = excluded.n`,
 		pluginFixtureLibraryID, n); err != nil {
 		return err
 	}
+	if !live {
+		if err := pluginitems.BackfillFixtureNumericFacets(ctx, tx, pluginFixtureLibraryID); err != nil {
+			return fmt.Errorf("build plugin numeric facets: %w", err)
+		}
+	}
+
 	return tx.Commit()
 }

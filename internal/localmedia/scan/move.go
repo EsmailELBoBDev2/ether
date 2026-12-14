@@ -306,10 +306,11 @@ func (run *scanRun) reconcileDirectory(ctx context.Context, changed, missing []E
 	displaced := make(map[string]bool)
 	for _, e := range changed {
 		p, exists := prior[e.RelPath]
-		if !exists || p.Key.ReplacedBy(e.Key) {
+		replaced := exists && p.Key.ReplacedBy(e.Key) && !e.rekeys(p)
+		if !exists || replaced {
 			candidates = append(candidates, e)
 		}
-		if exists && p.Key.ReplacedBy(e.Key) {
+		if replaced {
 			displaced[p.RelPath] = true
 			missing = append(missing, p)
 		}
@@ -353,8 +354,8 @@ func (run *scanRun) reconcileDirectory(ctx context.Context, changed, missing []E
 		if movedTo[e.RelPath] {
 			continue
 		}
-		if _, exists := prior[e.RelPath]; exists {
-			if err := run.emit(ctx, Change{Op: Modified, Entry: e}); err != nil {
+		if p, exists := prior[e.RelPath]; exists {
+			if err := run.emit(ctx, Change{Op: Modified, Entry: e, VolumeOnly: e.volumeOnlyChangeFrom(p)}); err != nil {
 				return err
 			}
 			continue
@@ -420,7 +421,7 @@ func (run *scanRun) indexedMoves(state moveIdentityState, first Entry, used, mov
 			return nil, nil
 		}
 		e, err = run.entryFor(old.RelPath, diskRel, resolved, old.Kind)
-		if err != nil || !old.Key.ReplacedBy(e.Key) || !run.settled(e) {
+		if err != nil || !old.Key.ReplacedBy(e.Key) || e.rekeys(old) || !run.settled(e) {
 			return nil, nil
 		}
 	}

@@ -110,21 +110,22 @@ SELECT library_id,level,kind,field,frequency,start_key,SUM(n),SUM(weight)
 FROM routed GROUP BY library_id,level,kind,field,frequency,start_key
 HAVING SUM(n)<>0 OR SUM(weight)<>0
 ON CONFLICT(library_id,level,kind,field,frequency,start_key) DO UPDATE
-	SET n=plugin_facet_number_block.n+excluded.n,weight=plugin_facet_number_block.weight+excluded.weight;
+	SET n=plugin_facet_number_block.n+excluded.n,weight=plugin_facet_number_block.weight+excluded.weight
 `
 }
 
 func flushNumericFacetBatch(ctx context.Context, tx *sql.Tx, isPG bool, libraryID core.LibraryID) error {
-	// Share the trigger lock before reading the old counts or routing blocks.
 	if isPG {
+		// Apply any unbatched changes already made in this transaction before
+		// taking the count snapshot for the explicitly staged items.
+		if _, err := tx.ExecContext(ctx, "SELECT ether_flush_plugin_numeric_facets()"); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, "SELECT "+numericFacetLockSQL("CAST(? AS BIGINT)"), libraryID); err != nil {
 			return err
 		}
 	}
-	// Capture the old memberships, write the final ones and apply the net
-	// count once per exact bucket. Blocks then see the final count index
-	// when splitting. Both aggregate writes cover the whole chunk.
-	for _, stmt := range []string{
+	statements := []string{
 		numericFacetBatchDelta(-1),
 		"DELETE FROM plugin_facet_number_member WHERE item_ref IN (" + numericFacetBatchRefs + ")",
 		numericFacetMemberInsert + numericItemSource(isPG, "item_ref IN ("+numericFacetBatchRefs+")"),
@@ -135,17 +136,39 @@ func flushNumericFacetBatch(ctx context.Context, tx *sql.Tx, isPG bool, libraryI
 			SELECT c.cnt FROM plugin_facet_number_count c
 			WHERE (c.library_id,c.level,c.kind,c.field,c.bucket)=(d.library_id,d.level,d.kind,d.field,d.bucket)
 		),0)`,
-		numericFacetCountInsert + `
-SELECT library_id,level,kind,field,bucket,old_count+delta,search_label FROM plugin_facet_number_batch_delta WHERE TRUE
-ON CONFLICT(library_id,level,kind,field,bucket) DO UPDATE SET cnt=excluded.cnt`,
-		numericFacetBatchBlocks(),
-		"DELETE FROM plugin_facet_number_count WHERE cnt=0 AND (" + numericFacetKey + ") IN (SELECT " + numericFacetKey + " FROM " + numericFacetDeltaTable + ")",
-		"DELETE FROM " + numericFacetDeltaTable,
-		"DELETE FROM " + numericFacetBatchTable,
-	} {
+	}
+	statements = append(statements, numericFacetApplyBatchDeltas(isPG)...)
+	statements = append(statements, "DELETE FROM "+numericFacetBatchTable)
+	for _, stmt := range statements {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("batch numeric facets: %w", err)
 		}
 	}
 	return nil
+}
+
+// Apply each net bucket change once. The block splits see the final exact
+// counts for all buckets in the batch.
+func numericFacetApplyBatchDeltas(pg bool) []string {
+	removeEmpty := "DELETE FROM plugin_facet_number_count WHERE cnt=0 AND (" + numericFacetKey + ") IN (SELECT " + numericFacetKey + " FROM " + numericFacetDeltaTable + ")"
+	if pg {
+		// Probe only the keys that became empty. A scan of all exact counts
+		// for cnt=0 would scale with the catalogue on a single-item edit.
+		removeEmpty = `DELETE FROM plugin_facet_number_count WHERE ctid=ANY(ARRAY(
+			SELECT target.ctid FROM plugin_facet_number_batch_delta d
+			CROSS JOIN LATERAL (
+				SELECT c.ctid FROM plugin_facet_number_count c
+				WHERE (c.library_id,c.level,c.kind,c.field,c.bucket)=(d.library_id,d.level,d.kind,d.field,d.bucket)
+				AND c.cnt=0 OFFSET 0
+			) target WHERE d.old_count+d.delta=0
+		))`
+	}
+	return []string{
+		numericFacetCountInsert + `
+SELECT library_id,level,kind,field,bucket,old_count+delta,search_label FROM plugin_facet_number_batch_delta WHERE TRUE
+ON CONFLICT(library_id,level,kind,field,bucket) DO UPDATE SET cnt=excluded.cnt`,
+		numericFacetBatchBlocks(),
+		removeEmpty,
+		"DELETE FROM " + numericFacetDeltaTable,
+	}
 }

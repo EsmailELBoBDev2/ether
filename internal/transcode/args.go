@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -45,6 +46,7 @@ type runSpec struct {
 	// filter failed to start on this session's source record.
 	KeepSourceRecord    bool
 	TextSubtitlePaths   map[int]string
+	TextBurnInput       string // scoped loopback URL for the subtitles filter
 	SubtitleDir         string // session directory holding normalized external subtitles
 	SoftSubtitlePath    string
 	SoftSubtitleIndex   int
@@ -2433,7 +2435,7 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		graph = fmt.Sprintf("%s%s[base];[0:%d]%s[sub];[base][sub]%s[vout]",
 			in, pre, sub.Index, subScale, overlay)
 	case burn && s.Features.hasFilter("subtitles"):
-		src := s.Input
+		src := cmp.Or(s.TextBurnInput, s.Input)
 		opt := ""
 		if sub.External && sub.ExternalURL != "" {
 			src = sub.ExternalURL

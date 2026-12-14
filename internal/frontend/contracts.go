@@ -552,6 +552,8 @@ func MatchesPluginMBType(requested, projected string) bool {
 }
 
 type ItemQuery struct {
+	// SplitAudioChapters exposes declared time ranges as playable child items.
+	SplitAudioChapters bool
 	// IndexedOnly refuses catalogue-wide fallback walks.
 	IndexedOnly bool
 	// After continues an indexed listing past its previous page boundary.

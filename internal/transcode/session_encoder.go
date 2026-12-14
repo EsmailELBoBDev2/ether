@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -972,7 +973,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		if manifest, _, ok := pceSeekInput(spec); ok {
 			l = strings.ReplaceAll(l, manifest, "[source]")
 		}
-		l = redactRTXLine(l, spec.Input, spec.commandHeaders())
+		l = redactRTXLine(spec.redactTextBurnInput(l), spec.Input, spec.commandHeaders())
 		if strings.Contains(strings.ToLower(l), "resize: ngx-vsr ") {
 			r.rtxConfirmed.Store(true)
 		}
@@ -1090,6 +1091,16 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	if err == nil {
 		spec.InputScopeHeaders, err = encoderScopeHeaders(inputLease, spec.Input)
 	}
+	if err == nil && spec.Decision.BurnSubtitles && spec.Features.hasFilter("subtitles") && !spec.LiveInput && isNetworkURL(spec.Input) {
+		sub := findStream(spec.Info, spec.Decision.SubtitleStream, "subtitle")
+		scoped, ok := inputLease.(interface{ TextBurnInputURL(string) (string, error) })
+		if ok && sub != nil && !sub.External && !IsImageSubtitle(sub.Codec) {
+			spec.TextBurnInput, err = scoped.TextBurnInputURL(spec.Input)
+			if err != nil {
+				err = core.ErrEncoderInputUnverified
+			}
+		}
+	}
 	if err == nil {
 		// Scoped headers are available only after the lease is opened. They
 		// may make a previously valid bounded AAC seek unsuitable.
@@ -1197,6 +1208,12 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		r.decodeCorruption = corruption
 		r.decodeInput = trackDecodeInput(spec.Input, inputLease)
 	}
+	burnSource := cmp.Or(spec.TextBurnInput, spec.Input)
+	graph := filterGraph(args)
+	if isNetworkURL(burnSource) && strings.Contains(graph, "subtitles=filename="+escapeFilterValue(burnSource)+":si=") {
+		r.textBurn = true
+		r.burnInput = trackConsumedInput(spec.Input, inputLease)
+	}
 	if finishTone != nil {
 		finishTone(proc)
 	}
@@ -1247,14 +1264,14 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			case launchAttempted:
 				s.gpuFailover.reject(spec.Accel, "graphics processor could not start")
 			default:
-				s.noteEncoder(false, args)
+				s.noteEncoder(false, spec, args)
 				return fmt.Errorf("transcode: start ffmpeg: %w", err)
 			}
 			s.traceCause = "hardware startup fallback"
 			return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, busy, capacityBusy)
 		}
 		if err != nil {
-			s.noteEncoder(false, args)
+			s.noteEncoder(false, spec, args)
 			return fmt.Errorf("transcode: start ffmpeg: %w", err)
 		}
 		return errors.New("transcode: runner returned no process")
@@ -1344,8 +1361,8 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 		runLog.Info("ffmpeg run", "event", "start", "reason", cause, "qualityReason", qualityReason, "measuredSpeed", spec.qualityRejectedSpeed, "segment", seg, "playhead", s.lastReq, "oldest", s.oldestFetchLocked())
 	}
-	startLog.Debug("ffmpeg args", "args", strings.Join(redactedRTXArgs(args), " "))
-	s.noteEncoder(true, args)
+	startLog.Debug("ffmpeg args", "args", spec.redactedEncoderArgs(args))
+	s.noteEncoder(true, spec, args)
 	s.watchers.Add(1)
 	go s.watch(r)
 	s.broadcastLocked()
@@ -1505,11 +1522,11 @@ func (s *Session) featuresForLocked(st *hardwareState) features {
 	return cloned
 }
 
-func (s *Session) noteEncoder(started bool, args []string) {
+func (s *Session) noteEncoder(started bool, spec runSpec, args []string) {
 	if s == nil || s.m == nil || s.m.opts.onEncoder == nil {
 		return
 	}
-	s.m.opts.onEncoder(s.id, started, strings.Join(redactedRTXArgs(args), " "))
+	s.m.opts.onEncoder(s.id, started, spec.redactedEncoderArgs(args))
 }
 
 // stopHandoffLocked uses the normal owned stop/reaping path. Close therefore

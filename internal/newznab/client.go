@@ -831,7 +831,13 @@ func (c *Client) budgetedDo(hc *http.Client, req *http.Request, kind string) (*h
 	}
 	resp, err := hc.Do(req.WithContext(httptrace.WithClientTrace(ctx, trace)))
 	sent := resp != nil || wrote.Load()
-	finish(sent)
+	if settleErr := finish(sent); settleErr != nil {
+		if err == nil {
+			resp.Body.Close()
+			return nil, sent, settleErr
+		}
+		return nil, sent, errors.Join(settleErr, redactURLError(err))
+	}
 	return resp, sent, err
 }
 

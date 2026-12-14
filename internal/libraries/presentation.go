@@ -43,12 +43,10 @@ type AppSwitchPatch struct {
 }
 
 const (
-	reasonPlexBook      = "Plex does not have a book library type."
-	reasonPlexAudiobook = "Plex does not have an audiobook library type."
-	reasonPlexPodcast   = "Plex does not have a podcast library type."
-	reasonStremioVideo  = "Stremio only supports movies, shows, and channels."
-	reasonXtreamVideo   = "Xtream only supports movies, series, and live TV."
-	reasonSiloVideo     = "Silo only supports movie and TV show libraries."
+	reasonPlexBook     = "Plex does not have a book library type."
+	reasonStremioVideo = "Stremio only supports movies, shows, and channels."
+	reasonXtreamVideo  = "Xtream only supports movies, series, and live TV."
+	reasonSiloVideo    = "Silo only supports movie and TV show libraries."
 )
 
 // DefaultLocalFoldersPresentations returns the default client presentations for
@@ -204,13 +202,13 @@ func ResolveKindPresentations(in KindPresentationInput, overrides core.Presentat
 		apps = append(apps, app)
 	}
 
-	// 2. Plex — supports video (movie|show), music (artist), photo (photo).
+	// 2. Plex — supports video, audio (artist), and photos.
 	{
 		app := core.ResolvedAppPresentation{
 			App:       "plex",
 			DefaultOn: defaultFlag(in.Present.Plex != nil && in.Present.Plex.Default != nil, ptrBoolVal(plexDefault(in.Present.Plex))),
 		}
-		if in.Present.Plex != nil && strings.TrimSpace(in.Present.Plex.Base) != "" {
+		if class != core.MediaClassBook && in.Present.Plex != nil && strings.TrimSpace(in.Present.Plex.Base) != "" {
 			base := strings.TrimSpace(in.Present.Plex.Base)
 			avail.Plex = &core.PlexPresentation{Base: base}
 			app.Available = true
@@ -910,16 +908,12 @@ func inferPlexBase(class core.MediaClass, multiLevel bool) (base, reason string)
 			return "show", ""
 		}
 		return "movie", ""
-	case core.MediaClassMusic:
+	case core.MediaClassMusic, core.MediaClassAudiobook, core.MediaClassPodcast:
 		return "artist", ""
 	case core.MediaClassPhoto:
 		return "photo", ""
 	case core.MediaClassBook:
 		return "", reasonPlexBook
-	case core.MediaClassAudiobook:
-		return "", reasonPlexAudiobook
-	case core.MediaClassPodcast:
-		return "", reasonPlexPodcast
 	default:
 		return "movie", ""
 	}

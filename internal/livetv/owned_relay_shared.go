@@ -143,6 +143,9 @@ func (s *Service) openSharedRelay(ctx context.Context, viewer *session, info cor
 	}
 	s.enableOwnedTimeshift(p.tl, input.info.Channel)
 	p.tl.stopRecovery = cancel
+	if p.tl.guardOutputDeadline || dec.VideoCopy {
+		p.tl.warmSlate()
+	}
 	go p.tl.run(lifetime)
 	stop := func() {
 		cancel()

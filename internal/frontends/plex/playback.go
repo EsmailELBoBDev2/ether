@@ -1018,6 +1018,11 @@ func (s *Server) resumeStartHint(ctx context.Context, pr *Request, p playRequest
 	case priorEntry != nil && !priorEntry.started && priorEntry.requested.offsetSet:
 		return priorEntry.offset
 	case s.state() != nil:
+		if p.key.IsPluginKey() {
+			if title, err := s.kindItem(frontend.WithNoContainerExpand(ctx), pr, p.key); err == nil && title != nil && spokenAudioClass(title.MediaClass) {
+				return s.stateFor(ctx, pr, []frontend.Title{*title})[p.key].ViewOffset
+			}
+		}
 		if st, err := s.state().Get(ctx, pr.User.ID, p.key); err == nil {
 			return st.ViewOffset
 		}

@@ -967,7 +967,9 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		audioIssues = append(audioIssues, "audio must be encoded to match the output profile")
 	}
 	hls := opts.Protocol == "" || opts.Protocol == core.ProtocolHLS
-	preferLossy := !caps.Download && !opts.PreserveLosslessAudio && losslessAudio(a)
+	// Vela prefers lossy audio for streaming. Other clients can copy a
+	// compatible track when their decoder and output container support it.
+	preferLossy := caps.Protocol == "vela" && !caps.Download && !opts.PreserveLosslessAudio && losslessAudio(a)
 
 	// Audio-only items (music tracks, audiobooks, podcasts): never invent a
 	// video codec, resolution, or video bitrate. Respect bitrate caps, audio

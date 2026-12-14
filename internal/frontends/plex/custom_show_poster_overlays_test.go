@@ -19,6 +19,10 @@ func (fakeCustomPosterOverlays) Ranked(context.Context, []byte, int, bool, ...in
 	return nil, "", frontend.ErrNotFound
 }
 
+func (fakeCustomPosterOverlays) RankedPoster(context.Context, []byte, int, int) ([]byte, string, error) {
+	return nil, "", frontend.ErrNotFound
+}
+
 func (fakeCustomPosterOverlays) Paths(context.Context, *core.User, *core.Title, string) (string, string) {
 	return "", ""
 }

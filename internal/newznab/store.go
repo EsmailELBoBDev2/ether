@@ -17,6 +17,7 @@ import (
 )
 
 func init() {
+	store.Register("newznab", 13, `ALTER TABLE newznab_budget ADD COLUMN pending_feed_hits INTEGER NOT NULL DEFAULT 0;`)
 	store.Register("newznab", 12, `
 CREATE TABLE newznab_budget_leases (
   id TEXT PRIMARY KEY,
@@ -203,6 +204,8 @@ func readBudgetSnapshot(ctx context.Context, db budgetQueryer, ep quotaEndpoint,
 
 func readBudgetSnapshotForDay(ctx context.Context, db budgetQueryer, ep quotaEndpoint, day string, now time.Time) (budgetSnapshot, error) {
 	var snap budgetSnapshot
+	// The pending offsets include abandoned charges. Only active lease rows
+	// can consume capacity on top of the completed usage below.
 	err := db.QueryRowContext(ctx, `
 		WITH account(id, endpoint, day) AS (VALUES (CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT))),
 		active AS (
@@ -213,7 +216,7 @@ func readBudgetSnapshotForDay(ctx context.Context, db budgetQueryer, ep quotaEnd
 			WHERE p.expires_at>?
 		)
 		SELECT COALESCE(b.hits-b.pending_hits, 0), COALESCE(b.grabs-b.pending_grabs, 0),
-		       COALESCE(b.feed_hits, 0), p.hits, p.grabs, p.feed_hits,
+		       COALESCE(b.feed_hits-b.pending_feed_hits, 0), p.hits, p.grabs, p.feed_hits,
 		       COALESCE(b.hits-b.pending_hits, 0)+COALESCE(a.used-a.local_used, 0),
 		       COALESCE(b.grabs-b.pending_grabs, 0)+COALESCE(g.used-g.local_used, 0),
 		       COALESCE(l.api_max, 0), COALESCE(l.grab_max, 0)
@@ -356,17 +359,24 @@ func (c *Client) backgroundBudgetRefusal(ctx context.Context, kind string) error
 
 // reserve spends a request for a backend that owns its transport.
 func (c *Client) reserve(ctx context.Context, kind string) error {
-	finish, err := c.reserveRequest(ctx, kind, 0)
-	if err == nil {
-		finish(true)
+	finish, err := reserveBudget(c, ctx, kind, 0)
+	if err != nil {
+		return err
 	}
-	return err
+	return finish(true)
 }
 
-// reserveRequest claims a slot before sending, atomically across nodes. A
-// guarded HTTP request settles the slot after transport admission, returning
-// it if the request never went out.
-func (c *Client) reserveRequest(ctx context.Context, kind string, timeout time.Duration) (func(sent bool), error) {
+func (c *Client) reserveRequest(ctx context.Context, kind string, timeout time.Duration) (func(sent bool) error, error) {
+	return reserveBudget(c, ctx, kind, timeout)
+}
+
+// Give lease contention its own identity while preserving the host-busy error.
+var errBudgetLeaseHeld = fmt.Errorf("%w", core.ErrIndexerHostBusy)
+
+// reserveBudget is the shared ceiling gate for backend and guarded HTTP
+// requests. It claims a slot atomically across nodes. Guarded HTTP returns
+// the slot if the request never went out.
+func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Duration) (func(sent bool) error, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -447,15 +457,42 @@ func (c *Client) reserveRequest(ctx context.Context, kind string, timeout time.D
 		if _, _, held := refused(snap.withPending()); held {
 			// Another request holds the last slot. A cancellation or expired
 			// lease can free it before midnight.
-			return fmt.Errorf("indexer %q: %w", name, core.ErrIndexerHostBusy)
+			return fmt.Errorf("indexer %q: %w", name, errBudgetLeaseHeld)
 		}
 		return nil
 	}
 	var finish func(bool) (bool, error)
-	if c.db == nil {
-		finish, err = c.reserveMemoryBudget(ep, day, kind, feed, timeout > 0, check)
-	} else {
-		finish, err = c.reserveDBBudget(ctx, ep, day, kind, feed, timeout, check)
+	claimCtx := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		claimCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	for delay := 10 * time.Millisecond; ; delay = min(2*delay, 250*time.Millisecond) {
+		if c.db == nil {
+			finish, err = c.reserveMemoryBudget(ep, day, kind, feed, timeout > 0, check)
+		} else {
+			finish, err = c.reserveDBBudget(claimCtx, ep, day, kind, feed, timeout, check)
+		}
+		if timeout <= 0 || !errors.Is(err, errBudgetLeaseHeld) {
+			break
+		}
+		// Keep the original availability receipt while waiting. The holder
+		// may return the slot, or spend it and make the refusal definitive.
+		timer := time.NewTimer(delay)
+		select {
+		case <-claimCtx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+		if claimCtx.Err() != nil {
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			break
+		}
+		at = c.now()
+		day = at.UTC().Format("2006-01-02")
 	}
 	if err != nil {
 		if !background && refusedBound.limit > 0 && errors.Is(err, core.ErrBudgetExhausted) {
@@ -464,18 +501,15 @@ func (c *Client) reserveRequest(ctx context.Context, kind string, timeout time.D
 		return nil, err
 	}
 	reserved = true
-	return func(sent bool) {
+	return func(sent bool) error {
 		billed, err := finish(sent)
-		if err != nil {
-			c.log.Warn("could not settle indexer request budget", "outcome", logredact.ErrorKind(err))
-		}
 		if !sent {
 			settle(0)
-			return
+			return err
 		}
 		core.RecordBackgroundSpend(ctx, kind, c.Name(), 1)
-		if !billed {
-			return
+		if err != nil || !billed {
+			return err
 		}
 		c.recordUsage(ctx, kind, ep.id, day, at)
 		if !background && !manual && c.events != nil {
@@ -491,6 +525,7 @@ func (c *Client) reserveRequest(ctx context.Context, kind string, timeout time.D
 				}
 			}
 		}
+		return nil
 	}, nil
 }
 

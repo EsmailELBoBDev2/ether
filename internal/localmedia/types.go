@@ -59,6 +59,8 @@ type Entry struct {
 	DiskRelPath string
 	// Unreadable marks an entry the scanner could see but not read.
 	Unreadable bool
+	// Verified by the scanner against the root's stable storage identity.
+	verifiedRootVolume bool
 }
 
 // Op is what happened to an entry. Missing is one strike, never "deleted".
@@ -76,6 +78,7 @@ type Change struct {
 	Op          Op
 	Entry       Entry
 	FromRelPath string
+	volumeOnly  bool
 }
 
 // RootStatus is a scanner report about a root as a whole.
@@ -85,6 +88,12 @@ type RootStatus struct {
 	Reason  string // plain words when offline ("folder missing", "drive offline")
 	Device  string
 	Network bool
+	// PreviousDevice is the verified legacy device allowed to be replaced.
+	PreviousDevice string
+	// FileKeyVolume is the OS volume number of the stable root device.
+	FileKeyVolume uint64
+	// SameStorage records continuity with the stored root identity.
+	SameStorage bool
 	// DirTimesUnreliable means directory mtimes cannot be trusted here.
 	DirTimesUnreliable bool
 	// Watching: filesystem events drive rescans. Polling: the caller must

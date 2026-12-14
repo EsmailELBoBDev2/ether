@@ -18,7 +18,13 @@ func (c *KindCatalog) readChildParts(ctx context.Context, rec pluginitems.KindRe
 	parent := c.projectItems(ctx, rec, lib, []core.KindItem{item})[0]
 	prefix := "part:"
 	var titles []core.Title
-	if !strings.HasPrefix(cursor, "stored-part:") {
+	if q.SplitAudioChapters && (cursor == "" || strings.HasPrefix(cursor, "chapter:")) {
+		titles = chapterTracks(c.withCachedAudioChapters(parent))
+		if len(titles) > 0 {
+			prefix = "chapter:"
+		}
+	}
+	if len(titles) == 0 && !strings.HasPrefix(cursor, "stored-part:") && !strings.HasPrefix(cursor, "chapter:") {
 		if parts := syntheticAudiobookParts(item, parent); len(parts) > 1 {
 			for _, part := range parts {
 				if title, ok := buildSyntheticPartTitle(parent, part); ok {

@@ -78,6 +78,7 @@ type Event struct {
 	AttemptKey       string
 	Method           string
 	Route            string
+	playbackRoute    string // parameter-free route for unattributed evidence
 	Status           int
 	Duration         time.Duration
 	Query            string

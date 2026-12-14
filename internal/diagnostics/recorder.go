@@ -165,10 +165,10 @@ func (r *Recorder) Observe(e Event) {
 		r.rememberSessionLocked(e.SessionKey, e.DeviceKey, now)
 	}
 	r.noteDiscoveryLocked(e, now)
+	r.fanoutLocked(e)
 	if e.Kind == KindDevice {
 		return
 	}
-	r.fanoutLocked(e)
 	if mergeEvent(r.ring, r.coalesce, e) {
 		return
 	}
@@ -450,6 +450,10 @@ func (r *Recorder) SelectDevice(token, id, deviceID string) (CaptureView, error)
 	c.confirmed = true
 	c.discover = nil
 	c.discoveryTruncated = r.ringWritten-uint64(r.n) > c.discoveryRingStart
+	// Rebuild using the device and viewer filters. The provisional buffer
+	// may contain unrelated playback and never carries device identities.
+	c.ev, c.coal = nil, nil
+	c.evHead, c.evN, c.dropped, c.droppedN = 0, 0, 0, 0
 	r.rememberDeviceSnap(c)
 	r.seedLocked(c, r.now())
 	return r.viewLocked(c), nil
@@ -636,7 +640,7 @@ func (r *Recorder) coverageLocked(c *capture) []Gap {
 		{Collector: "compose", Status: "unavailable", Detail: "VPS host Compose mappings are not visible from this process."},
 		{Collector: "dns", Status: "unavailable", Detail: "Remote DNS vantage is not observed."},
 		{Collector: "cluster", Status: "unavailable", Detail: "Other cluster nodes' events are not included."},
-		{Collector: "protocols", Status: "partial", Detail: "Non-Plex requests require an authenticated, device-bound identity; unrecognized response shapes are not summarized."},
+		{Collector: "protocols", Status: "partial", Detail: "Response summaries for apps other than Plex require a signed-in device. Other playback requests can still be recorded with limited detail."},
 		{Collector: "artwork", Status: "partial", Detail: "Image requests without device headers are included as unattributed traffic only for the selected viewer. Unauthenticated requests without a device identity cannot be associated. Absence of image requests does not prove the client made none."},
 		{Collector: "playback", Status: "partial", Detail: "Authenticated playback requests without device headers are retained as unattributed traffic for the selected viewer, not proof of a specific device. Request-start observations do not prove a response completed. Raw credentials and arbitrary profile directives are omitted; derived capabilities and header/query presence are recorded. Legacy resolver traces are title-wide, not proof of this request; request-bound admission capabilities are recorded separately."},
 		{Collector: "query", Status: "omitted", Detail: "Unknown query parameter names and values are masked because they may contain credentials or addresses."},
@@ -661,11 +665,37 @@ func (r *Recorder) coverageLocked(c *capture) []Gap {
 
 func (r *Recorder) fanoutLocked(e Event) {
 	for _, c := range r.captures {
-		if c.state != "recording" || c.frozen || !c.confirmed || c.deviceKey == "" {
+		if c.state != "recording" || c.frozen {
 			continue
 		}
-		r.acceptLocked(c, e)
+		if c.confirmed {
+			if e.Kind == KindDevice {
+				if e.DeviceKey == c.deviceKey {
+					r.rememberDeviceSnap(c)
+				}
+				continue
+			}
+			r.acceptLocked(c, e)
+		} else if inWindow(e.Time, c.started, c.deadline) {
+			c.retainUnattributedPlayback(e)
+		}
 	}
+}
+
+// Keep only request facts while the device is unknown. Discard identities,
+// path parameters, queries and response details even when export flags are on.
+func (c *capture) retainUnattributedPlayback(e Event) {
+	if e.Kind != KindRequestStarted && e.Kind != KindRequest {
+		return
+	}
+	if e.playbackRoute == "" {
+		return
+	}
+	c.appendEv(Event{
+		Time: e.Time, Kind: e.Kind, Protocol: e.Protocol, Method: e.Method, Route: e.playbackRoute,
+		Status: e.Status, Bytes: e.Bytes, Duration: e.Duration, Cancelled: e.Cancelled,
+		DBQueries: e.DBQueries, DBTime: e.DBTime, Uncorrelated: true,
+	})
 }
 
 func (r *Recorder) acceptLocked(c *capture, e Event) {
@@ -736,7 +766,7 @@ func (r *Recorder) subjectLocked(c *capture, e Event) bool {
 // start. Companion traffic on those paths keeps the playback rules.
 func viewerError(c *capture, e Event) bool {
 	return e.Kind == KindRequest && e.Status >= 400 && c.viewerID != 0 && e.ViewerID == c.viewerID &&
-		e.AttemptKey == "" && !PlaybackRequestPath(e.Route)
+		e.AttemptKey == "" && !viewerPlayback(e)
 }
 
 // markUnattributed flags viewer-scoped events that are not the confirmed
@@ -829,7 +859,7 @@ func (c *capture) eachEv(fn func(Event)) {
 }
 
 func (c *capture) evidenceCopy(from, end time.Time) []Event {
-	if c == nil || !c.confirmed {
+	if c == nil {
 		return nil
 	}
 	var out []Event
@@ -885,7 +915,7 @@ func observations(events []Event) []Observation {
 	for _, e := range events {
 		out = append(out, Observation{
 			At: e.Time, Kind: e.Kind, Count: e.Repeat + 1, Status: e.Status,
-			Route: e.Route, Bytes: e.Bytes,
+			Route: e.Route, Bytes: e.Bytes, Uncorrelated: e.Uncorrelated,
 		})
 	}
 	return out

@@ -246,20 +246,25 @@ func reportOverview(rows []reportRow, findings []Finding) []string {
 	if len(sentences) > 5 {
 		sentences = sentences[:5]
 	}
-	count, unattributed := 0, 0
+	count, unattributed, starts := 0, 0, 0
 	for _, row := range rows {
 		if row.event.Kind == KindRequest {
 			count++
 			if row.event.Uncorrelated {
 				unattributed++
 			}
+		} else if row.event.Kind == KindRequestStarted {
+			starts++
 		}
 	}
 	if len(sentences) == 0 {
 		sentences = append(sentences, fmt.Sprintf("The recording retained %d requests.", count))
 	}
 	if unattributed > 0 {
-		sentences = append(sentences, fmt.Sprintf("Ether could not attribute %d of %d requests to the selected device.", unattributed, count))
+		sentences = append(sentences, fmt.Sprintf("Ether could not link %d of %d requests to a device.", unattributed, count))
+	}
+	if starts > 0 {
+		sentences = append(sentences, fmt.Sprintf("The timeline also includes %d playback request starts. A start does not show whether the server finished sending a response.", starts))
 	}
 	if len(sentences) < 2 {
 		if len(findings) == 0 {

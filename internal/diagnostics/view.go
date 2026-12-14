@@ -11,6 +11,7 @@ type Observation struct {
 	Route        string    `json:"route,omitempty"`
 	Bytes        int64     `json:"bytes,omitempty"`
 	Device       string    `json:"device,omitempty"`
+	Uncorrelated bool      `json:"uncorrelated,omitempty"`
 	Code         string    `json:"code,omitempty"`
 	Text         string    `json:"text,omitempty"`
 	JournalLines []int     `json:"journalLines,omitempty"`

@@ -434,6 +434,7 @@ export function RecordProblem({
                   <li key={`${o.at}-${o.kind}-${i}`}>
                     {o.kind}
                     {o.count ? ` ×${o.count}` : ""} {o.route ?? ""}
+                    {o.uncorrelated ? ` · ${t("Device not identified.")}` : ""}
                   </li>
                 ))}
                 {(capture.observations ?? []).length === 0 && (

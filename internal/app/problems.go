@@ -316,6 +316,9 @@ func (a *App) recordedProblem(ctx context.Context, v diagnostics.CaptureView) (s
 		if o.Code != "" {
 			detail["code"] = o.Code
 		}
+		if o.Uncorrelated {
+			detail["device"] = "Device not identified."
+		}
 		text := recordedStep(o.Kind)
 		if o.Count > 1 {
 			text = fmt.Sprintf("%s (%d times)", text, o.Count)

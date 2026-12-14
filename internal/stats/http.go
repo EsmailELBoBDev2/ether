@@ -83,7 +83,7 @@ func (s *Service) Handler() http.Handler {
 	})
 	m.HandleFunc("GET /history", func(w http.ResponseWriter, r *http.Request) {
 		since, until, user := s.period(r)
-		p, err := s.History(r.Context(), since, until, user, 500)
+		p, err := s.history(r.Context(), since, until, user, 500, r.URL.Query().Get("q"))
 		if err != nil {
 			fail(w, 500, "History unavailable")
 			return

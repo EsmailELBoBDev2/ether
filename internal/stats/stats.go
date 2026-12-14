@@ -772,6 +772,10 @@ type Play struct {
 }
 
 func (s *Service) History(ctx context.Context, since, until time.Time, user int64, limit int) ([]Play, error) {
+	return s.history(ctx, since, until, user, limit, "")
+}
+
+func (s *Service) history(ctx context.Context, since, until time.Time, user int64, limit int, query string) ([]Play, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
@@ -782,6 +786,11 @@ func (s *Service) History(ctx context.Context, since, until time.Time, user int6
 	if user != 0 {
 		where += ` AND user_id=?`
 		args = append(args, user)
+	}
+	if needle := strings.ToLower(strings.TrimSpace(query)); needle != "" {
+		const searchText = `(channel_number || ' ' || channel_name || ' ' || title || ' ' || username || ' ' || live_source_name || ' ' || live_login_label || ' ' || device || ' ' || platform || ' ' || decision)`
+		where += ` AND ` + store.FoldContainsExpr(store.DialectOf(s.db), searchText, needle, "?")
+		args = append(args, needle)
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,rating_key,username,title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,
 		`+historyFailedStart+`,`+measuredStartMS+`,`+deliveryKind+`,

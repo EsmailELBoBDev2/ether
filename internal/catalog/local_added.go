@@ -9,9 +9,48 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// A title entered this library when its first matched file was indexed.
-// A NULL timestamp keeps unknown dates last in either sort direction.
+// Compound sorts can use the stored date as one of their sort terms.
 func localRootAddedSQL(alias string, library int64) string {
+	return fmt.Sprintf(`(SELECT m.local_added_at FROM libraries_catalogue_members m
+		WHERE m.source_id='local:%d' AND m.key=%s.key)`, library, alias)
+}
+
+func localAddedSortSource(q core.BrowseQuery) string {
+	if !q.Filter.LocalFileAdded || len(q.SortTerms) != 1 || q.SortTerms[0].Sort != core.SortAdded ||
+		q.SortTerms[0].Scope != "" || q.Filter.ManualLibraryID != 0 {
+		return ""
+	}
+	source := localLibrarySource(q.Filter)
+	if library, ok := parseLocalLibrarySource(source); ok && source == core.LocalCatalogueSource(core.LibraryID(library)) {
+		return source
+	}
+	return ""
+}
+
+// Walk the scoped membership index in date order. The title predicates run
+// before LIMIT so visibility and any requested filters still govern the page.
+func (c *Catalog) browseLocalAddedPage(ctx context.Context, source string, desc bool, where string, args []any, offset, limit int) ([]core.Title, error) {
+	index, direction := "local_catalogue_added_asc", " ASC"
+	if desc {
+		index, direction = "local_catalogue_added_desc", " DESC"
+	}
+	from := "libraries_catalogue_members m" + c.indexedBy(index) + " CROSS JOIN catalog_titles t ON t.key=m.key"
+	if store.DialectOf(c.db) == store.Postgres {
+		from = `libraries_catalogue_members m CROSS JOIN LATERAL
+			(SELECT * FROM catalog_titles WHERE key=m.key OFFSET 0) t`
+	}
+	order := func(alias string) string {
+		return alias + ".local_added_at IS NULL, " + alias + ".local_added_at" + direction + ", " + alias + ".key ASC"
+	}
+	page := `SELECT m.key, m.local_added_at FROM ` + from + ` WHERE m.source_id=? AND m.source_id LIKE 'local:%' AND (` + where + `)
+		ORDER BY ` + order("m") + ` LIMIT ? OFFSET ?`
+	query := `SELECT ` + prefixedCols("result") + ` FROM (` + page + `) p
+		JOIN catalog_titles result ON result.key=p.key ORDER BY ` + order("p")
+	return c.queryPagedTitles(ctx, query, append(append([]any{source}, args...), limit, offset)...)
+}
+
+// Direct rendering can request a key without going through a member page.
+func localMatchedFileAddedSQL(alias string, library int64) string {
 	return fmt.Sprintf(`(SELECT MIN(NULLIF(lf.created_at,0)) FROM local_files lf
 		JOIN local_roots lr ON lr.id=lf.root_id WHERE lr.library_id=%d
 		AND lf.match_state='matched' AND lf.title_key<>0 AND lf.title_key=%s.key)`, library, alias)
@@ -42,7 +81,7 @@ func (c *Catalog) LocalFileAddedTimes(ctx context.Context, library core.LibraryI
 			args = append(args, key)
 		}
 		rows, err := c.db.QueryContext(ctx, `SELECT t.key, COALESCE(CASE WHEN t.type IN ('season','episode') THEN `+
-			childAdded+` ELSE `+localRootAddedSQL("t", int64(library))+` END,0)
+			childAdded+` ELSE `+localMatchedFileAddedSQL("t", int64(library))+` END,0)
 			FROM catalog_titles t WHERE t.key IN (`+placeholders(len(batch))+`)`, args...)
 		if err != nil {
 			return nil, err

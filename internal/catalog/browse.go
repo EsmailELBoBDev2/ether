@@ -205,7 +205,16 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		return page, nil
 	}
 	if len(q.SortTerms) != 0 {
-		items, err := c.browseSortTermPage(ctx, q, "t", "catalog_titles t"+c.browseIndexHint(q.Filter), where, args, offset, limit)
+		var items []core.Title
+		if source := localAddedSortSource(q); source != "" {
+			pageWhere, pageArgs, whereErr := c.browseWhereTierWithMembership(q.Filter, false, browseAllTiers, cfg, nowTS, true)
+			if whereErr != nil {
+				return core.Page{}, whereErr
+			}
+			items, err = c.browseLocalAddedPage(ctx, source, q.SortTerms[0].Desc, pageWhere, pageArgs, offset, limit)
+		} else {
+			items, err = c.browseSortTermPage(ctx, q, "t", "catalog_titles t"+c.browseIndexHint(q.Filter), where, args, offset, limit)
+		}
 		if q.NoTotal && !totalExact {
 			total = offset + len(items)
 		}
@@ -785,6 +794,10 @@ const (
 )
 
 func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64) (string, []any, error) {
+	return c.browseWhereTierWithMembership(f, membershipOnly, tier, cfg, nowTS, false)
+}
+
+func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership bool) (string, []any, error) {
 	f.MovieFilter, f.EpisodeFilter = nil, nil
 	// Positive metadata flags retain their source meaning; absence is unknown.
 	if f.Anime {
@@ -993,7 +1006,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		conds = append(conds, "(t.manual_type='' OR t.manual_library=?)")
 		args = append(args, f.ManualLibraryID)
 	}
-	if hasRestrictedCatalogueSources(f.CatalogueSources) && !(owned && child) {
+	if !joinedLocalMembership && hasRestrictedCatalogueSources(f.CatalogueSources) && !(owned && child) {
 		marks := make([]string, len(f.CatalogueSources))
 		for i, id := range f.CatalogueSources {
 			marks[i] = "?"

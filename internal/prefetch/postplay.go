@@ -116,6 +116,13 @@ func (p *Prefetcher) onTimelinePostPlay(user *core.User, key core.RatingKey, off
 			kind:     "postplay",
 			titleKey: key,
 			run:      func(ctx context.Context) error { return p.firePostPlay(ctx, &u, key) },
+			onSkipped: func() {
+				p.ppMu.Lock()
+				if p.ppSessions[id] == s {
+					s.fired = false
+				}
+				p.ppMu.Unlock()
+			},
 		})
 	}
 }
@@ -254,11 +261,7 @@ func (p *Prefetcher) firePostPlay(ctx context.Context, user *core.User, key core
 	if playable == nil {
 		return nil
 	}
-	p.setCurrent(episodeLabel(playable), core.CacheCausePostPlay)
-	if out := outcomeFromContext(ctx); out != nil {
-		out.titleKey = playable.Key.String()
-		out.titleName = episodeLabel(playable)
-	}
+	p.setCurrent(ctx, playable.Key, episodeLabel(playable), core.CacheCausePostPlay)
 	log := p.log.With("user", user.ID, "after", key, "pick", playable.Key, "reason", picks[0].Reason)
 	if p.deps.Prewarmer != nil {
 		if p.deps.Prewarmer.Prewarm(ctx, user, playable.Key, caps, core.PrewarmOptions{

@@ -106,9 +106,17 @@ func (p *Prefetcher) noteCause(releaseID, cause, title string) {
 	p.deps.Cache.RecordProvenance(core.CacheProvenance{ReleaseID: releaseID, Title: title, Cause: cause})
 }
 
-func (p *Prefetcher) setCurrent(title, cause string) {
+func (p *Prefetcher) setCurrent(ctx context.Context, key core.RatingKey, title, cause string) {
+	out := outcomeFromContext(ctx)
+	if out == nil {
+		return
+	}
+	out.titleKey, out.titleName = key.String(), title
 	p.mu.Lock()
-	p.stats.Current = &WarmCurrent{Title: title, Cause: cause}
+	if p.active == nil {
+		p.active = make(map[*jobOutcome]*WarmCurrent)
+	}
+	p.active[out] = &WarmCurrent{Title: title, Cause: cause}
 	p.mu.Unlock()
 }
 
@@ -183,7 +191,11 @@ type entry struct {
 	ttl   time.Duration // how long a done entry suppresses repeats
 }
 
+const recheckInterval = time.Minute
+
 type jobOutcome struct {
+	retryAfter  time.Duration
+	suppress    bool
 	titleKey    string
 	titleName   string
 	bytesWarmed int64
@@ -199,11 +211,12 @@ func outcomeFromContext(ctx context.Context) *jobOutcome {
 }
 
 type job struct {
-	id       string // dedupe key
-	kind     string // next_episode | resume | keep_warm | postplay
-	titleKey core.RatingKey
-	ttl      time.Duration
-	run      func(ctx context.Context) error
+	id        string // dedupe key
+	kind      string // next_episode | resume | keep_warm | postplay
+	titleKey  core.RatingKey
+	ttl       time.Duration
+	run       func(ctx context.Context) error
+	onSkipped func()
 }
 
 // Prefetcher is the background prefetch worker pool.
@@ -222,6 +235,7 @@ type Prefetcher struct {
 	running int
 	pending int // queued + running
 	stats   Stats
+	active  map[*jobOutcome]*WarmCurrent
 	idle    *sync.Cond
 
 	// Post-play sessions (postplay.go), keyed by user and title.
@@ -309,6 +323,10 @@ func (p *Prefetcher) Stats() Stats {
 	s := p.stats
 	s.Running = p.running
 	s.Queued = len(p.jobs)
+	for _, current := range p.active {
+		s.Current = current
+		break
+	}
 	return s
 }
 
@@ -415,6 +433,23 @@ func (p *Prefetcher) worker() {
 	}
 }
 
+func (p *Prefetcher) jobEnabled(kind string) bool {
+	cfg := p.config()
+	if cfg.DisableSpeculation || cfg.Mode == "off" {
+		return false
+	}
+	switch kind {
+	case "next_episode":
+		return cfg.PrefetchNextEpisode && cfg.PrefetchBytes > 0
+	case "resume", "keep_warm":
+		return cfg.KeepInProgressWarm
+	case "postplay", "postplay_probe":
+		return cfg.SpeculativeWarming != "off" && p.postplayEnabled()
+	default:
+		return true
+	}
+}
+
 func (p *Prefetcher) runJob(j job) {
 	p.mu.Lock()
 	p.running++
@@ -422,11 +457,6 @@ func (p *Prefetcher) runJob(j job) {
 		e.state = stateRunning
 	}
 	p.mu.Unlock()
-	defer func() {
-		p.mu.Lock()
-		p.stats.Current = nil
-		p.mu.Unlock()
-	}()
 
 	started := p.now()
 	outcome := &jobOutcome{}
@@ -435,10 +465,10 @@ func (p *Prefetcher) runJob(j job) {
 	}
 	ctx, cancel := context.WithTimeout(p.ctx, p.opts.JobTimeout)
 	var err error
-	ran := false
-	if cfg := p.config(); !cfg.DisableSpeculation && cfg.Mode != "off" {
-		ran = true
+	if p.jobEnabled(j.kind) && ctx.Err() == nil {
 		err = j.run(context.WithValue(core.WithUnattendedSearch(ctx), jobOutcomeKey{}, outcome))
+	} else if j.onSkipped != nil {
+		j.onSkipped()
 	}
 	cancel()
 	durMS := p.now().Sub(started).Milliseconds()
@@ -446,42 +476,36 @@ func (p *Prefetcher) runJob(j job) {
 	p.mu.Lock()
 	p.running--
 	p.pending--
-	e := p.seen[j.id]
-	if e == nil {
-		e = &entry{ttl: j.ttl}
-		p.seen[j.id] = e
-	}
-	e.at = p.now()
-	if err != nil {
-		e.state = stateFailed
+	delete(p.active, outcome)
+	switch {
+	case err != nil:
+		p.seen[j.id] = &entry{state: stateFailed, at: p.now()}
 		p.stats.Failed++
-	} else {
-		e.state = stateDone
+	case outcome.bytesWarmed > 0:
+		p.seen[j.id] = &entry{state: stateDone, at: p.now(), ttl: j.ttl}
 		p.stats.Completed++
+	case outcome.retryAfter > 0:
+		p.seen[j.id] = &entry{state: stateDone, at: p.now(), ttl: outcome.retryAfter}
+	case outcome.suppress:
+		p.seen[j.id] = &entry{state: stateDone, at: p.now(), ttl: j.ttl}
+	default:
+		delete(p.seen, j.id)
 	}
 	p.idle.Broadcast()
 	p.mu.Unlock()
+
 	if err != nil && p.ctx.Err() == nil {
 		p.log.Warn("prefetch job failed", "job", j.id, "err", err)
-		if p.deps.Events != nil && ran && j.kind != "postplay_probe" {
+		if p.deps.Events != nil && j.kind != "postplay_probe" {
 			_ = p.deps.Events.PublishTyped(events.EventCachePrefetchFailed, events.CachePrefetchFailedPayload{
-				TitleKey:  outcome.titleKey,
-				TitleName: outcome.titleName,
-				Kind:      j.kind,
-				Error:     err.Error(),
+				TitleKey: outcome.titleKey, TitleName: outcome.titleName, Kind: j.kind, Error: err.Error(),
 			}, events.WithCorrelation(events.Correlation{TitleID: outcome.titleKey}))
 		}
-	} else if err == nil {
-		p.log.Debug("prefetch job done", "job", j.id)
-		if p.deps.Events != nil && ran && j.kind != "postplay_probe" && (outcome.bytesWarmed > 0 || outcome.titleName != "") {
-			_ = p.deps.Events.PublishTyped(events.EventCachePrefetchCompleted, events.CachePrefetchCompletedPayload{
-				TitleKey:    outcome.titleKey,
-				TitleName:   outcome.titleName,
-				Kind:        j.kind,
-				BytesWarmed: outcome.bytesWarmed,
-				DurationMS:  durMS,
-			}, events.WithCorrelation(events.Correlation{TitleID: outcome.titleKey}))
-		}
+	} else if p.deps.Events != nil && outcome.bytesWarmed > 0 {
+		_ = p.deps.Events.PublishTyped(events.EventCachePrefetchCompleted, events.CachePrefetchCompletedPayload{
+			TitleKey: outcome.titleKey, TitleName: outcome.titleName, Kind: j.kind,
+			BytesWarmed: outcome.bytesWarmed, DurationMS: durMS,
+		}, events.WithCorrelation(events.Correlation{TitleID: outcome.titleKey}))
 	}
 }
 
@@ -490,19 +514,24 @@ func (p *Prefetcher) runJob(j job) {
 func (p *Prefetcher) nextEpisode(ctx context.Context, user *core.User, key core.RatingKey) error {
 	next, err := p.deps.Catalog.NextEpisode(ctx, key)
 	if errors.Is(err, core.ErrNotFound) {
-		return nil // season or series finale
+		if out := outcomeFromContext(ctx); out != nil {
+			out.suppress = true // season or series finale
+		}
+		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("next episode of %s: %w", key, err)
 	}
 	if next == nil || (!next.Released.IsZero() && next.Released.After(p.now())) {
-		return nil // not aired yet; don't spend indexer budget
+		if out := outcomeFromContext(ctx); out != nil {
+			out.retryAfter = recheckInterval
+			if next != nil {
+				out.retryAfter = next.Released.Sub(p.now())
+			}
+		}
+		return nil
 	}
-	p.setCurrent(episodeLabel(next), core.CacheCauseNextEpisode)
-	if out := outcomeFromContext(ctx); out != nil {
-		out.titleKey = next.Key.String()
-		out.titleName = episodeLabel(next)
-	}
+	p.setCurrent(ctx, next.Key, episodeLabel(next), core.CacheCauseNextEpisode)
 	var caps core.ClientCaps
 	if p.deps.Hints != nil {
 		caps, _, _ = p.deps.Hints.ClientCaps(user.ID, key)
@@ -718,11 +747,7 @@ func (p *Prefetcher) warmResume(ctx context.Context, userID int64, key core.Rati
 	if length <= 0 {
 		return nil
 	}
-	p.setCurrent(rp.Release.Name, core.CacheCauseResumeWarm)
-	if out := outcomeFromContext(ctx); out != nil {
-		out.titleKey = key.String()
-		out.titleName = rp.Release.Name
-	}
+	p.setCurrent(ctx, key, rp.Release.Name, core.CacheCauseResumeWarm)
 	p.noteCause(rp.ReleaseID(), core.CacheCauseResumeWarm, rp.Release.Name)
 	err = p.deps.Engine.Prefetch(core.WithReadOrigin(ctx, "prefetch.resume", "in-progress title"), rp.ReleaseID(), rp.NZB, start, length)
 	if err == nil {
@@ -764,7 +789,7 @@ func (p *Prefetcher) prune() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for id, e := range p.seen {
-		if (e.state == stateDone || e.state == stateFailed) && now.Sub(e.at) > keep {
+		if (e.state == stateDone || e.state == stateFailed) && now.Sub(e.at) > max(keep, e.ttl) {
 			delete(p.seen, id)
 		}
 	}

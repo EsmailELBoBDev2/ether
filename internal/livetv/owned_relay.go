@@ -650,7 +650,27 @@ func (p *relayProducer) run(ctx context.Context) {
 	failures := 0
 	var flowing time.Time // since when provider data has arrived without a pause
 	var overlong *overlongRelayCut
+	var renewAfter time.Time
 	for sleepCtx(ctx, 100*time.Millisecond) {
+		inputSession := p.sess.Load()
+		if now := p.s.o.Now(); p.tl.started() && !now.Before(renewAfter) &&
+			p.s.sessionGrant(inputSession).needsStreamRenewal(now) {
+			p.mu.Lock()
+			onSteady := p.steady != nil
+			p.mu.Unlock()
+			if !onSteady {
+				inputSession.mu.Lock()
+				c, src := inputSession.info.Channel, inputSession.inputSource
+				inputSession.mu.Unlock()
+				err := p.switchSource(ctx, inputSession, c, src, false)
+				renewAfter = p.s.o.Now().Add(streamRenewRetry)
+				if err == nil {
+					overlong, failures = nil, 0
+					continue
+				}
+				p.log.Warn("owned relay stream renewal failed", Diagnose("source_resolve", err).LogAttrs()...)
+			}
+		}
 		if overlong != nil {
 			if p.reencodeFromCut(ctx, overlong) {
 				overlong = nil
@@ -1358,6 +1378,7 @@ func (p *relayProducer) restartProgram(ctx context.Context) {
 	info, dec, cut := p.info, p.dec, p.cut
 	p.mu.Unlock()
 	p.log.Info("owned relay restarting live encoder", "reason", "program change")
+	p.tl.producerChanging()
 	sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if err := p.start(sctx, info, dec, cut, false, false); err != nil && ctx.Err() == nil {
@@ -1441,6 +1462,10 @@ func (p *relayProducer) switchSource(ctx context.Context, ss *session, c Channel
 	grantSrc := src
 	grantSrc.URL = raw
 	grantSrc.Headers = rawHdrs
+	renew := src.streamOpenURL != "" && !probe
+	if renew {
+		p.tl.producerChanging()
+	}
 	// End the old readers before revoking their URL. Otherwise the old
 	// muxer can keep restarting against a grant we just removed.
 	p.launchMu.Lock()
@@ -1501,7 +1526,7 @@ func (p *relayProducer) switchSource(ctx context.Context, ss *session, c Channel
 		info.Duration = 0
 		dec, cut, _ = p.s.relayPlan(ss, info)
 	}
-	err = p.start(sctx, info, dec, cut, false, true)
+	err = p.start(sctx, info, dec, cut, false, !renew)
 	started = err == nil
 	if started {
 		ss.mu.Lock()

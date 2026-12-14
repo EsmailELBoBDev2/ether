@@ -481,7 +481,6 @@ func (p *passthroughProducer) openAttempt(ctx context.Context, src StreamSource,
 	default:
 		p.ingest.reserve = reserve
 		p.ingest.rebase(o)
-		p.tl.splice(false)
 	}
 	p.ingest.seed, p.ingest.seedBase = seed, seedBase
 	p.src, p.raw, p.headers = src, raw, headers
@@ -528,6 +527,7 @@ func (p *passthroughProducer) run(ctx context.Context) {
 	backoff := 250 * time.Millisecond
 	defer p.reportHistory()
 	defer p.closeSteady()
+	var renewAfter time.Time
 	for ctx.Err() == nil {
 		if p.takeSteady() {
 			continue
@@ -541,6 +541,15 @@ func (p *passthroughProducer) run(ctx context.Context) {
 		}
 		if time.Since(p.reportedAt) >= 30*time.Second {
 			p.reportHistory()
+		}
+		if now := p.s.o.Now(); p.src.streamRenewalDue(now) && !now.Before(renewAfter) {
+			err := p.reresolve(ctx)
+			renewAfter = p.s.o.Now().Add(streamRenewRetry)
+			if err == nil {
+				p.errs, p.reresolved = 0, false
+			} else {
+				p.log.Warn("owned passthrough stream renewal failed", Diagnose("source_resolve", err).LogAttrs()...)
+			}
 		}
 		if p.ingest == nil || p.inputKey == "" {
 			if !sleepCtx(ctx, 2*time.Second) || !p.failover(ctx) {
@@ -585,6 +594,8 @@ func (p *passthroughProducer) run(ctx context.Context) {
 		stale := p.ingest.stale(now)
 		var segErr *segmentError
 		isSegErr := errors.As(err, &segErr)
+		var providerErr *TuneError
+		pluginDenied := p.src.streamOpenURL != "" && errors.As(err, &providerErr) && streamAccessExpired(providerErr.UpstreamStatus)
 		if status, ok := expiredProviderStatus(err); ok && (!isSegErr || status == http.StatusForbidden) {
 			p.invalidateDirect(status)
 		}
@@ -595,7 +606,7 @@ func (p *passthroughProducer) run(ctx context.Context) {
 		if terminal {
 			p.tl.noteInputFailure()
 		}
-		hard := terminal || errors.Is(err, errMasterSource)
+		hard := terminal || errors.Is(err, errMasterSource) || pluginDenied
 		if err != nil || stale >= td/2 {
 			select {
 			case choice := <-p.suggest:
@@ -712,7 +723,11 @@ func (p *passthroughProducer) reresolve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return p.open(rctx, src, raw, headers, true)
+	keep := src.streamOpenURL == "" || raw == p.raw
+	if !keep {
+		p.tl.producerChanging()
+	}
+	return p.open(rctx, src, raw, headers, keep)
 }
 
 // failover tries every other enabled source in health order, then the

@@ -112,6 +112,9 @@ type inputGrant struct {
 	// (an owned relay producer; see hlsMedia.programCut).
 	splitPrograms atomic.Bool
 	copyFallback  atomic.Pointer[relayCopyInput]
+	refreshable   bool
+	streamRenewAt time.Time
+	streamDenied  atomic.Bool
 	// histChannel/histSrc name the source in its history (the session's
 	// original source entry, not the resolved URL); immutable.
 	histChannel string
@@ -137,6 +140,15 @@ type inputGrant struct {
 	upstreamFailures int
 	upstreamPending  int
 	upstreamRetryAt  time.Time
+}
+
+func (g *inputGrant) needsStreamRenewal(now time.Time) bool {
+	return g != nil && g.refreshable &&
+		(g.streamDenied.Load() || !g.streamRenewAt.IsZero() && !now.Before(g.streamRenewAt))
+}
+
+func streamAccessExpired(status int) bool {
+	return status == http.StatusUnauthorized || isExpiredStatus(status)
 }
 
 // relayResource is an exact upstream URL, or a DASH SegmentTemplate whose
@@ -322,7 +334,7 @@ func (s *Service) grantInputForContext(ctx context.Context, ss *session, src Str
 		log:   s.sessionLog(ss).With("input", src.ID),
 		token: base64.RawURLEncoding.EncodeToString(b[:]), origin: relayOrigin(u), headers: headers.Clone(), mediaHeaders: redirectMediaHeaders(src.Headers),
 		ctx: grantCtx, cancel: cancel, releaseSlot: release, inputRef: providerInputRef{source, inputKey}, slots: make(chan struct{}, relayConcurrency), source: source,
-		manifest:  manifest,
+		manifest: manifest, refreshable: src.streamOpenURL != "", streamRenewAt: src.streamRenewAt,
 		resources: map[string]*relayResource{"0": {name: relayName("stream", u.Path), url: src.URL}},
 		byKey:     map[string]string{},
 	}
@@ -1568,6 +1580,9 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 		var timedOut atomic.Bool
 		t := time.AfterFunc(budget(), func() { timedOut.Store(true); cancel() })
 		res, err := client.Do(req)
+		if err == nil && g.refreshable && streamAccessExpired(res.StatusCode) {
+			g.streamDenied.Store(true)
+		}
 		if !segment {
 			g.finishUpstreamAttempt(err != nil || res.StatusCode >= 400)
 		}

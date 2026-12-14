@@ -46,6 +46,21 @@ type StreamSource struct {
 	// The policy carries the resolved input's owner into playback. Its
 	// authorizer still checks current grants for each URL.
 	resolvedPolicy *streamURLPolicy
+	streamOpenURL  string    // original plugin reference, even after URL is replaced
+	streamRenewAt  time.Time // re-open while the current session is still valid
+}
+
+// OpenedStream is a plugin's playable URL and its optional expiry.
+type OpenedStream struct {
+	URL       string
+	Headers   http.Header
+	ExpiresAt time.Time
+}
+
+const streamRenewRetry = 5 * time.Second
+
+func (src StreamSource) streamRenewalDue(now time.Time) bool {
+	return !src.streamRenewAt.IsZero() && !now.Before(src.streamRenewAt)
 }
 
 // MaxChannelInputs bounds one channel's stream inputs.
@@ -502,7 +517,11 @@ func (s *Service) resolveStreamSource(ctx context.Context, c Channel, src *Strea
 	if err != nil {
 		return "", nil, err
 	}
-	if !strings.HasPrefix(src.URL, "plugin://") {
+	reference := src.streamOpenURL
+	if reference == "" && isPluginStreamURL(src.URL) {
+		reference = src.URL
+	}
+	if reference == "" {
 		if err := policy.checkRaw(ctx, src.URL); err != nil {
 			return "", nil, err
 		}
@@ -516,23 +535,36 @@ func (s *Service) resolveStreamSource(ctx context.Context, c Channel, src *Strea
 	if opener == nil {
 		return "", nil, core.ErrNotAvailable
 	}
-	resolved, extra, err := opener(ctx, c, *src)
+	request := *src
+	request.URL = reference
+	opened, err := opener(ctx, c, request)
 	if err != nil {
 		return "", nil, err
 	}
-	if !validHTTP(resolved) {
+	if !validHTTP(opened.URL) {
 		return "", nil, core.ErrNotAvailable
 	}
-	if err := policy.checkRaw(ctx, resolved); err != nil {
+	if err := policy.checkRaw(ctx, opened.URL); err != nil {
 		return "", nil, err
 	}
-	for k, vals := range extra {
+	var renewAt time.Time
+	if !opened.ExpiresAt.IsZero() {
+		remaining := opened.ExpiresAt.Sub(s.o.Now())
+		if remaining <= 0 {
+			return "", nil, core.ErrNotAvailable
+		}
+		// Allow ordinary long sessions time to open the replacement while
+		// leaving most of a short-lived URL's useful time for playback.
+		renewAt = opened.ExpiresAt.Add(-min(30*time.Second, remaining/5))
+	}
+	for k, vals := range opened.Headers {
 		for _, v := range vals {
 			headers.Add(k, v)
 		}
 	}
 	src.resolvedPolicy = &policy
-	return resolved, headers, nil
+	src.streamOpenURL, src.streamRenewAt = reference, renewAt
+	return opened.URL, headers, nil
 }
 
 var errStreamDestination = fmt.Errorf("%w: stream destination is outside the plugin's network grants", core.ErrNotAvailable)

@@ -12,12 +12,6 @@ const (
 	nowAvailableLibraryID = "1073741824"
 )
 
-// rowSnapshotter reads the same authorized rows as Experience.Rows without
-// issuing interaction receipts that Silo does not transmit.
-type rowSnapshotter interface {
-	SnapshotRows(context.Context, frontend.RowRequest) ([]frontend.Row, error)
-}
-
 func nowAvailableExperienceRow(row frontend.Row) bool {
 	return frontend.WatchlistHubAvailable(row.ID)
 }
@@ -37,10 +31,7 @@ func (i *instance) snapshotHome(r *http.Request, v *frontend.Viewer, limit int) 
 }
 
 func (i *instance) snapshotRows(r *http.Request, req frontend.RowRequest) ([]frontend.Row, error) {
-	if snap, ok := i.host.Experience.(rowSnapshotter); ok {
-		return snap.SnapshotRows(r.Context(), req)
-	}
-	return i.host.Experience.Rows(r.Context(), req)
+	return frontend.ReadRowSnapshot(r.Context(), i.host.Experience, req)
 }
 
 // nowAvailableRows shares the authorized watchlist shelves with the virtual

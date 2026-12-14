@@ -140,12 +140,6 @@ type personalIdentityCache struct {
 // the save runs anyway.
 const personalSaveDeferLimit = 10 * time.Second
 
-// rowSnapshotter is the authorized home without minting receipts. Silo uses
-// the same split so a shelf read is not an impression.
-type rowSnapshotter interface {
-	SnapshotRows(context.Context, frontend.RowRequest) ([]frontend.Row, error)
-}
-
 var personalWarmDevice = frontend.Device{ID: "ether-personal-home-web", Client: "Ether", Platform: "Web"}
 
 type policyGeneration interface {
@@ -935,10 +929,7 @@ func titleTypeMatches(typ frontend.MediaType, types []frontend.MediaType) bool {
 func (i *instance) personalHomeRows(ctx context.Context, v *frontend.Viewer, dev frontend.Device) ([]frontend.Row, error) {
 	ctx = i.host.Experience.NoProviderWait(ctx)
 	req := frontend.RowRequest{Viewer: v, Device: dev, Placement: frontend.PlacementHome, Limit: personalRowFetch}
-	if snap, ok := i.host.Experience.(rowSnapshotter); ok {
-		return snap.SnapshotRows(ctx, req)
-	}
-	return i.host.Experience.Rows(ctx, req)
+	return frontend.ReadRowSnapshot(ctx, i.host.Experience, req)
 }
 
 func (i *instance) personalLibraryRows(ctx context.Context, v *frontend.Viewer, dev frontend.Device, viewID string) (rows []frontend.Row, plugin bool, err error) {
@@ -949,11 +940,7 @@ func (i *instance) personalLibraryRows(ctx context.Context, v *frontend.Viewer, 
 		}
 	}
 	req := frontend.RowRequest{Viewer: v, Device: dev, Placement: frontend.PlacementLibrary, ViewID: viewID, Limit: personalRowFetch}
-	if snap, ok := i.host.Experience.(rowSnapshotter); ok {
-		rows, err = snap.SnapshotRows(ctx, req)
-	} else {
-		rows, err = i.host.Experience.Rows(ctx, req)
-	}
+	rows, err = frontend.ReadRowSnapshot(ctx, i.host.Experience, req)
 	return rows, false, err
 }
 

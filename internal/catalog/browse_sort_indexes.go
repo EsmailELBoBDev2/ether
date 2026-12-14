@@ -2,8 +2,6 @@ package catalog
 
 import "github.com/braedonsaunders/ether/internal/store"
 
-const ratingKeyPageIndex = "catalog_titles_rating_key_page"
-
 func init() {
 	const component = "catalog_browse_sort"
 	store.RegisterAfter(component, "catalog")
@@ -16,7 +14,8 @@ CREATE INDEX catalog_season_number_asc ON catalog_titles(season,key) WHERE type=
 CREATE INDEX catalog_season_number_desc ON catalog_titles(season DESC,key) WHERE type='season' AND adult=0;
 CREATE INDEX catalog_browse_mixed_year ON catalog_titles(type,adult,year,sort_title,key);
 `)
-	store.Register(component, 2, `
-CREATE INDEX `+ratingKeyPageIndex+` ON catalog_titles(type,key,browsable,release_known,released_ts) WHERE adult=0;
-`)
+	// Revision 2 was shipped to the verification branch. Its index competed
+	// with primary-key lookups in unrelated reads.
+	store.Register(component, 2, "SELECT 1;")
+	store.Register(component, 3, "DROP INDEX IF EXISTS catalog_titles_rating_key_page;")
 }

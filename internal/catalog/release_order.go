@@ -46,6 +46,15 @@ func browseKeyOrder(alias string, q core.BrowseQuery) string {
 	return ", " + alias + ".key ASC"
 }
 
+// ratingKeyPageHint keeps SQLite on the rowid order for the page read.
+// PostgreSQL uses the primary-key index for the same order.
+func (c *Catalog) ratingKeyPageHint() string {
+	if store.DialectOf(c.db) == store.SQLite {
+		return " NOT INDEXED"
+	}
+	return ""
+}
+
 // ratingKeyPageSQL visits only keys before OFFSET and hydrates the selected page.
 func ratingKeyPageSQL(alias, from, where string, desc bool) string {
 	dir := " ASC"

@@ -271,10 +271,6 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	pageWhere = c.studioProbe(ctx, pageWhere, q.Filter)
 	keysetHint := c.browseIndexHint(q.Filter)
 	ratingKeyOrder := q.Sort == core.SortKey && len(q.SecondarySorts) == 0
-	if ratingKeyOrder && q.Filter.Type != "" && !consoleHasSparseCandidates(q.Filter) && q.Filter.CollectionMembers == 0 &&
-		!ownedLibrarySource(q.Filter) && keysetHint == "" {
-		keysetHint = c.indexedBy(ratingKeyPageIndex)
-	}
 	if q.Sort == core.SortKey && q.AfterKey > 0 {
 		op := ">"
 		if q.Desc {
@@ -282,6 +278,9 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		}
 		pageWhere += " AND t.key" + op + "?"
 		pageArgs = append(append([]any{}, args...), q.AfterKey)
+		if q.Filter.Topic == "" && q.Filter.Type != "" && !ownedLibrarySource(q.Filter) {
+			keysetHint = c.indexedBy(keysetIndex)
+		}
 	}
 	if q.Sort == core.SortUpdated && q.Filter.UpdatedAfter == 0 {
 		pageWhere += " AND t.fetched_at>=?"
@@ -296,6 +295,9 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	// computed expression sorted over the whole library.
 	query := `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere + ` ORDER BY ` + order + browseKeyOrder("t", q) + ` LIMIT ? OFFSET ?`
 	if ratingKeyOrder {
+		if keysetHint == "" {
+			keysetHint = c.ratingKeyPageHint()
+		}
 		query = ratingKeyPageSQL("t", "catalog_titles t"+keysetHint, pageWhere, q.Desc)
 	} else if !computedAdded && (ownedLibrarySource(q.Filter) || (q.Filter.LocalOnly && q.NoTotal && q.Filter.Type != "")) {
 		hint := keysetHint

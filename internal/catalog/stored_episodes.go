@@ -799,6 +799,8 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		if werr != nil {
 			return core.Page{}, werr
 		}
+		where += " AND e.key>? AND e.key<?"
+		args = append(args, episodeKeyStart, c.storedEpisodeKeyEnd())
 		items, err = c.storedRatingKeyPage(ctx, "e", where, args, q.Desc, afterKey, offset, limit)
 	case resumable:
 		where, args, werr := c.storedEpisodesWhere(q.Filter)
@@ -1021,11 +1023,7 @@ func storedChildOrder(alias string, q core.BrowseQuery) string {
 }
 
 func (c *Catalog) storedRatingKeyPage(ctx context.Context, alias, where string, args []any, desc bool, after core.RatingKey, offset, limit int) ([]core.Title, error) {
-	from := c.sortPageFrom(alias, ratingKeyPageIndex)
-	if alias == "e" {
-		// The episode predicate already probes the parent by primary key.
-		from = "catalog_titles e" + c.indexedBy(ratingKeyPageIndex)
-	}
+	from := "catalog_titles " + alias + c.ratingKeyPageHint()
 	if after != 0 {
 		op := ">"
 		if desc {
@@ -1041,7 +1039,7 @@ func (c *Catalog) storedRatingKeyPage(ctx context.Context, alias, where string, 
 // storedSeasonsWhere selects stored, non-adult seasons (s) whose series (t)
 // passes the browse filter f. The public catalogue uses the shared season
 // projection for listability. Owned libraries use their source membership.
-func (c *Catalog) storedSeasonsWhere(f core.Filter, _ bool) (string, []any, error) {
+func (c *Catalog) storedSeasonsWhere(f core.Filter, probeParent bool) (string, []any, error) {
 	show, childExclude := splitStoredFilter(f, core.KindSeason)
 	where, args, err := c.browseWhere(show)
 	if err != nil {
@@ -1062,17 +1060,18 @@ func (c *Catalog) storedSeasonsWhere(f core.Filter, _ bool) (string, []any, erro
 	cConds, cArgs := c.childFilterConds("s", f, childExclude)
 	conds = append(conds, cConds...)
 	outArgs = append(outArgs, cArgs...)
-	conds = append(conds, where)
-	outArgs = append(outArgs, args...)
 	if f.Group != nil {
 		clause, a, err := c.compileBrowseGroup(f.Group, "s", core.KindSeason, core.TypeShow)
 		if err != nil {
 			return "", nil, err
 		}
-		conds = append(conds, "("+clause+")")
-		outArgs = append(outArgs, a...)
+		where += " AND (" + clause + ")"
+		args = append(args, a...)
 	}
-	return strings.Join(conds, " AND "), outArgs, nil
+	if probeParent {
+		where = "EXISTS(SELECT 1 FROM catalog_titles t WHERE t.key=s.show_key AND " + where + " LIMIT 1 OFFSET 0)"
+	}
+	return strings.Join(append(conds, where), " AND "), append(outArgs, args...), nil
 }
 
 // StoredSeasonsByKey returns up to limit stored, listable seasons after the
@@ -1300,7 +1299,7 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 	var items []core.Title
 	switch {
 	case ratingKeyOrder:
-		where, args, werr := c.storedSeasonsWhere(q.Filter, false)
+		where, args, werr := c.storedSeasonsWhere(q.Filter, true)
 		if werr != nil {
 			return core.Page{}, werr
 		}

@@ -1202,6 +1202,9 @@ func (m *Manager) handleView(w http.ResponseWriter, r *http.Request) {
 		}
 		if route == "" {
 			for _, slot := range rec.Manifest.Ether.Contributes.Slots {
+				if slot.Slot == "title.detail" {
+					continue
+				}
 				if slot.Key == page {
 					route = slot.Route
 					break

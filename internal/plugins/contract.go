@@ -638,7 +638,7 @@ type PageMeta struct {
 
 // SlotMeta is one contributed console slot.
 type SlotMeta struct {
-	Slot   string `json:"slot"` // title.panel|viewer.tab|dashboard.panel|actionMenu.*
+	Slot   string `json:"slot"` // title.panel|title.detail|viewer.tab|dashboard.panel|actionMenu.*
 	Key    string `json:"key"`
 	Label  string `json:"label"`
 	Route  string `json:"route,omitempty"`
@@ -1428,6 +1428,10 @@ type Request struct {
 	// the two hint capabilities. Other POSTs to that route (setup tests,
 	// schedules, flow actions) are ordinary calls. Host-side only.
 	CacheHintPlay bool `json:"-"`
+	// TitleDetail marks a background title.detail slot lookup: Deadline uses
+	// the 8-second title-detail budget (within the granted deadline and the
+	// caller's context deadline) regardless of route prefix. Host-side only.
+	TitleDetail bool `json:"-"`
 	// CheckResponse validates a successful body before recording the call. Host-side only.
 	CheckResponse func(json.RawMessage) error `json:"-"`
 }

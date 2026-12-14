@@ -120,7 +120,7 @@ grid. Ether widgets: ether.posterGrid, ether.posterShelf, ether.titleCard
 ether.titleMatch, ether.healthStrip, ether.channelRow, ether.badge.
 Ether frames: ether.section, ether.tabs, ether.drawer.
 
-Slots a plugin can fill: page, title.panel, viewer.tab, dashboard.panel,
+Slots a plugin can fill: page, title.panel, title.detail, viewer.tab, dashboard.panel,
 actionMenu.title, actionMenu.viewer, actionMenu.collection,
 actionMenu.release, command. Actions post back to the plugin and return
 a toast, a refresh, an open, or a proposal for the owner to approve.

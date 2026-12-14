@@ -134,6 +134,10 @@ type Request struct {
 	// the unit budget follows it, and the call is refused as busy rather
 	// than wait for a lane or an instance. Host-side only.
 	CacheHintSearch bool `json:"-"`
+	// TitleDetail marks a background title.detail lookup: Deadline may extend
+	// a view-prefixed route deadline up to the 8-second title-detail budget
+	// (still capped by the plugin's granted deadline). Host-side only.
+	TitleDetail bool `json:"-"`
 }
 
 // Response is the plugin's answer. Body is the raw JSON the plugin produced
@@ -1464,7 +1468,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 	lim := limitsForRequest(p.lim, req.Path)
 	hintSearch := req.CacheHintSearch && OptionalCallPath(req.Path)
 	if req.Deadline > 0 {
-		if req.Deadline < lim.Deadline || ((req.AISearch || hintSearch) && req.Deadline <= p.lim.Deadline) {
+		if req.Deadline < lim.Deadline || ((req.AISearch || req.TitleDetail || hintSearch) && req.Deadline <= p.lim.Deadline) {
 			lim.Deadline = req.Deadline
 			if ViewerRequestPath(req.Path) {
 				lim.UnitBudget = min(p.lim.UnitBudget, UnitsForDeadline(lim.Deadline))

@@ -228,7 +228,7 @@ export default function Home() {
 
             {/* Size the grid from the scroll viewport minus the page padding.
                 The setup steps above can change when playback starts or stops. */}
-            <div className="grid items-start gap-4 @3xl:grid-cols-2 @5xl:h-[calc(100cqh-3rem)] @5xl:min-h-[38rem] @5xl:grid-cols-12 @5xl:grid-rows-[minmax(0,1fr)_minmax(0,1fr)] @5xl:items-stretch">
+            <div className="grid items-start gap-4 @3xl:grid-cols-2 @5xl:h-[calc(100cqh-3rem)] @5xl:min-h-[38rem] @5xl:grid-cols-12 @5xl:grid-rows-2 @5xl:items-stretch">
               <div className="flex min-h-0 min-w-0 flex-col gap-4 @3xl:col-span-2 @5xl:col-span-5 @5xl:row-span-2 @5xl:grid @5xl:grid-rows-subgrid">
                 <NowPlayingPanel
                   loading={!live.data && !live.error}
@@ -240,7 +240,10 @@ export default function Home() {
                 />
                 <ActivityPanel state={activity} />
               </div>
-              <ServerPanel hwaccel={hw?.hwaccel?.name} className="@5xl:col-span-4 @5xl:row-span-2" />
+              <ServerPanel
+                hwaccel={hw?.hwaccel?.name}
+                className="@5xl:col-span-4 @5xl:row-span-2"
+              />
               <div className="flex min-h-0 min-w-0 flex-col gap-4 @5xl:col-span-3 @5xl:row-span-2 @5xl:grid @5xl:grid-rows-subgrid">
                 <HealthPanel loading={!dashboard} items={health} verdict={verdict} />
                 <RowsPanel state={rows} />

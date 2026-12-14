@@ -33,21 +33,19 @@ function Instrument({
   value,
   context,
   chart,
-  className,
 }: {
   label: string;
   value: ReactNode;
   context?: ReactNode;
   chart?: ReactNode;
-  className?: string;
 }) {
   return (
     <div
       role="group"
       aria-label={label}
       className={cn(
-        "flex min-h-0 flex-col gap-1.5 py-3 first:pt-0 last:pb-0 @5xl:min-h-auto @5xl:flex-1",
-        className,
+        "flex min-h-0 flex-col gap-1.5 py-3 first:pt-0 last:pb-0 @5xl:min-h-auto",
+        !chart && "@5xl:justify-center",
       )}
     >
       <div className="flex items-end justify-between gap-3">
@@ -115,9 +113,9 @@ export function ServerPanel({ hwaccel, className }: { hwaccel?: string; classNam
       {data && (lastSample || !failed) ? (
         <Vitals data={data} />
       ) : !failed ? (
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-3 @5xl:flex-1">
           {Array.from({ length: 4 }, (_, i) => (
-            <Skeleton key={i} className="h-20 rounded-lg" />
+            <Skeleton key={i} className="h-20 rounded-lg @5xl:min-h-12 @5xl:flex-1" />
           ))}
         </div>
       ) : null}
@@ -190,7 +188,7 @@ function Vitals({ data }: { data: SystemLoad }) {
 
   return (
     <>
-      <div className="flex flex-col divide-y divide-border-subtle @5xl:min-h-auto @5xl:flex-1">
+      <div className="flex flex-col divide-y divide-border-subtle @5xl:grid @5xl:min-h-auto @5xl:flex-1 @5xl:auto-rows-[minmax(auto,1fr)]">
         <Instrument
           label="CPU"
           value={pct(current.cpu)}

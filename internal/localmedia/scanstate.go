@@ -19,6 +19,7 @@ import (
 // RootRecord is what the scanner remembers about a root.
 type RootRecord struct {
 	Device             string
+	Network            bool
 	FileCount          int64
 	DirTimesUnreliable bool
 }
@@ -158,7 +159,8 @@ func (s *Service) ScanStateRootRecord(ctx context.Context, rootID int64) (RootRe
 	if root.DeviceID == "" && root.FileCount == 0 {
 		return RootRecord{}, false, nil
 	}
-	return RootRecord{Device: root.DeviceID, FileCount: root.FileCount, DirTimesUnreliable: root.DirTimesUnreliable}, true, nil
+	return RootRecord{Device: root.DeviceID, Network: root.Network,
+		FileCount: root.FileCount, DirTimesUnreliable: root.DirTimesUnreliable}, true, nil
 }
 
 // ConfirmMissing removes struck rows whose strike predates the current

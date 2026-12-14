@@ -33,8 +33,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/braedonsaunders/ether/internal/datafs"
 )
 
 // FileKey is a stable file identity: dev+inode on unix, volume serial +
@@ -129,6 +127,8 @@ type RootStatus struct {
 	Reason  string
 	Device  string
 	Network bool
+	// PreviousDevice is the legacy identity this check verified for replacement.
+	PreviousDevice string
 	// DirTimesUnreliable is set when a full walk found changes inside a
 	// directory whose fingerprint had not moved (some FUSE, mergerfs,
 	// rclone and SMB mounts). The caller should persist it; that root is
@@ -154,6 +154,7 @@ type DirFingerprint struct {
 type RootRecord struct {
 	// Device is the recorded device identity, or "" on first scan.
 	Device             string
+	Network            bool
 	FileCount          int64
 	DirTimesUnreliable bool
 }
@@ -487,16 +488,12 @@ func (run *scanRun) checkOffline() (bool, error) {
 	}
 	rec := run.rec
 	haveRec := run.haveRec
-	if !haveRec && run.device != "" {
+	if run.device != "" {
 		rec.Device = run.device
+		rec.Network = run.sum.Status.Network
 		haveRec = true
 	}
 	st, online := run.s.rootOnline(run.root, rec, haveRec)
-	if online && run.device != "" && st.Device != run.device {
-		st.Online = false
-		st.Reason = "the folder is on a different device than before"
-		online = false
-	}
 	if online {
 		return false, nil
 	}
@@ -510,8 +507,8 @@ func (run *scanRun) checkOffline() (bool, error) {
 	return true, nil
 }
 
-// rootOnline applies the offline rules. It never guesses: uncertainty
-// means offline, and an offline root loses nothing.
+// rootOnline validates the same storage at scan start and before files
+// can be marked missing. An offline root loses nothing.
 func (s *Scanner) rootOnline(root Root, rec RootRecord, haveRec bool) (RootStatus, bool) {
 	st := RootStatus{RootID: root.ID}
 	info, err := os.Stat(root.Path)
@@ -524,8 +521,13 @@ func (s *Scanner) rootOnline(root Root, rec RootRecord, haveRec bool) (RootStatu
 		st.Reason = "the folder cannot be read"
 		return st, false
 	}
+	defer f.Close()
+	info, err = f.Stat()
+	if err != nil || !info.IsDir() {
+		st.Reason = "the folder cannot be read"
+		return st, false
+	}
 	names, rerr := f.Readdirnames(1)
-	_ = f.Close()
 	if rerr != nil && !errors.Is(rerr, io.EOF) {
 		st.Reason = "the folder cannot be read"
 		return st, false
@@ -534,13 +536,10 @@ func (s *Scanner) rootOnline(root Root, rec RootRecord, haveRec bool) (RootStatu
 		st.Reason = "the folder is empty but held files before"
 		return st, false
 	}
-	st.Device = deviceID(root.Path, info)
-	if haveRec && rec.Device != "" && rec.Device != st.Device {
-		st.Reason = "the folder is on a different device than before"
+	observed := storageFor(f)
+	if reason := s.checkStorage(root, f, info, len(names), rec, observed, &st); reason != "" {
+		st.Reason = reason
 		return st, false
-	}
-	if di, err := datafs.Inspect(root.Path); err == nil {
-		st.Network = di.Class == datafs.Network
 	}
 	st.Online = true
 	st.DirTimesUnreliable = rec.DirTimesUnreliable
@@ -655,7 +654,7 @@ func (run *scanRun) finish(ctx context.Context) (Summary, error) {
 	}
 	// Previously struck files may be confirmed even when this walk
 	// found no new missing files. Recheck the mount in both cases.
-	if run.moves.hasMissing() || run.haveRec {
+	if run.moves.hasMissing() || run.haveRec || run.device != "" {
 		if offline, oerr := run.checkOffline(); oerr != nil {
 			return run.sum, oerr
 		} else if offline {

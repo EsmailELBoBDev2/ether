@@ -85,6 +85,8 @@ type RootStatus struct {
 	Reason  string // plain words when offline ("folder missing", "drive offline")
 	Device  string
 	Network bool
+	// PreviousDevice is the verified legacy device allowed to be replaced.
+	PreviousDevice string
 	// DirTimesUnreliable means directory mtimes cannot be trusted here.
 	DirTimesUnreliable bool
 	// Watching: filesystem events drive rescans. Polling: the caller must

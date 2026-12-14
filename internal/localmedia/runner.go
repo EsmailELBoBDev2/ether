@@ -244,7 +244,8 @@ func identifyProposalToLocal(p identify.Proposal) Proposal {
 func scanStatusToLocal(st scan.RootStatus) RootStatus {
 	return RootStatus{
 		RootID: st.RootID, Online: st.Online, Reason: st.Reason, Device: st.Device,
-		Network: st.Network, DirTimesUnreliable: st.DirTimesUnreliable,
+		PreviousDevice: st.PreviousDevice,
+		Network:        st.Network, DirTimesUnreliable: st.DirTimesUnreliable,
 		Watching: st.Watching, Polling: st.Polling,
 	}
 }
@@ -324,8 +325,36 @@ func (a scanStateAdapter) RootRecord(rootID string) (scan.RootRecord, bool, erro
 	if err != nil || !ok {
 		return scan.RootRecord{}, ok, err
 	}
-	return scan.RootRecord{Device: rec.Device, FileCount: rec.FileCount,
+	return scan.RootRecord{Device: rec.Device, Network: rec.Network, FileCount: rec.FileCount,
 		DirTimesUnreliable: rec.DirTimesUnreliable}, true, nil
+}
+
+// RootIdentitySamples reads a bounded set of already indexed recordings.
+// The scanner uses their paths, sizes and mtimes to corroborate legacy mounts
+// when the root directory itself no longer has its recorded fingerprint.
+func (a scanStateAdapter) RootIdentitySamples(rootID string) ([]scan.Entry, error) {
+	ctx, id, err := a.ctx(rootID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath, size, mtime
+		FROM local_files WHERE root_id=? AND missing_since=0 AND kind IN (?,?)
+		ORDER BY dir, relpath LIMIT 16`, id, KindVideo, KindStrm)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var samples []scan.Entry
+	for rows.Next() {
+		var e scan.Entry
+		var mtime int64
+		if err := rows.Scan(&e.RelPath, &e.DiskRelPath, &e.Size, &mtime); err != nil {
+			return nil, err
+		}
+		e.ModTime = nanoOrZero(mtime)
+		samples = append(samples, e)
+	}
+	return samples, rows.Err()
 }
 
 // --- scanner Sink, writing through the Service ---

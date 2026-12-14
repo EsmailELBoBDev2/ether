@@ -534,9 +534,11 @@ func (s *Service) applyRootStatus(ctx context.Context, root Root, st RootStatus,
 			last_scan_started=CASE WHEN ?<>0 THEN ? ELSE last_scan_started END,
 			scan_interrupted=CASE WHEN ?<>0 THEN 0 ELSE scan_interrupted END,
 			scan_epoch=scan_epoch+?
-			WHERE id=? AND (?=0 OR scan_interrupted=0 OR ?<>0)`,
+			WHERE id=? AND (?=0 OR scan_interrupted=0 OR ?<>0)
+			AND (?='' OR device_id=? OR device_id=?)`,
 			st.Device, st.Device, b2i(st.Network), b2i(st.DirTimesUnreliable),
-			b2i(start), now, b2i(start), b2i(start), root.ID, epoch, b2i(start))
+			b2i(start), now, b2i(start), b2i(start), root.ID, epoch, b2i(start),
+			st.PreviousDevice, st.PreviousDevice, st.Device)
 		if err == nil {
 			if n, _ := res.RowsAffected(); n == 0 {
 				return 0, ErrRootOffline

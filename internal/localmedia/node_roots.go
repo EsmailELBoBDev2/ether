@@ -30,8 +30,9 @@ func (s *Service) applyNodeRootStatus(ctx context.Context, root Root, st RootSta
 	err = tx.QueryRowContext(ctx, `UPDATE local_roots SET scan_epoch=scan_epoch+?,
         device_id=CASE WHEN ?<>'' THEN ? ELSE device_id END
         WHERE id=? AND binding_generation=? AND binding_pending=0
-        AND (?='' OR device_id='' OR device_id=?)
-        RETURNING scan_epoch`, b2i(start), device, device, root.ID, root.generation, device, device).Scan(&allocated)
+        AND (?='' OR device_id=? OR device_id=?)
+        RETURNING scan_epoch`, b2i(start), device, device, root.ID, root.generation,
+		device, device, st.PreviousDevice).Scan(&allocated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrRootOffline
 	}

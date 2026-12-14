@@ -728,7 +728,7 @@ func (m *Manager) beginRuntimeReplacement(id string) bool {
 	return true
 }
 
-func (m *Manager) finishRuntimeReplacement(ctx context.Context, id string, committed bool) {
+func (m *Manager) finishRuntimeReplacement(ctx context.Context, id string, committed bool, previous *Manifest) {
 	m.mu.Lock()
 	if !committed {
 		delete(m.runtimeReplacing, id)
@@ -738,10 +738,11 @@ func (m *Manager) finishRuntimeReplacement(ctx context.Context, id string, commi
 	m.store.invalidateSettings()
 	runtimes := m.detachRuntimesLocked(id)
 	m.mu.Unlock()
+	m.stopActionJobs(id, previous)
 	if m.store.publishSettingsChange != nil {
 		m.store.publishSettingsChange(ctx)
 	}
-	m.finishRuntimeClose(id, runtimes)
+	m.closeDetachedRuntimes(id, runtimes)
 	m.mu.Lock()
 	delete(m.runtimeReplacing, id)
 	m.mu.Unlock()
@@ -770,6 +771,10 @@ func (m *Manager) detachRuntimesLocked(id string) [2]Runtime {
 
 func (m *Manager) finishRuntimeClose(id string, runtimes [2]Runtime) {
 	m.cancelActionJobs(id)
+	m.closeDetachedRuntimes(id, runtimes)
+}
+
+func (m *Manager) closeDetachedRuntimes(id string, runtimes [2]Runtime) {
 	m.cancelRemoteHashes(id)
 	for _, r := range runtimes {
 		if r != nil {

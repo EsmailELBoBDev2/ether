@@ -264,6 +264,7 @@ export function CatalogueTab({
     try {
       const check = await apiFetch<{
         updateAvailable: boolean;
+        applied?: boolean;
         version: string;
         addedPermissions?: string[];
       }>(`/plugins/${encodeURIComponent(id)}/update/check`, { method: "POST" });
@@ -273,6 +274,7 @@ export function CatalogueTab({
         return;
       }
       if (
+        !check.applied &&
         !(await applyPluginUpdate(
           { id, name, version: check.version },
           check.addedPermissions ?? [],

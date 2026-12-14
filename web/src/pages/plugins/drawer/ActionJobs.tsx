@@ -66,6 +66,7 @@ export function ActionJobs({ id, path }: { id: string; path?: string }) {
         {jobs.map((job) => {
           const isRunning = job.state === "running";
           const isQueued = job.state === "queued";
+          const stoppedForUpdate = job.code === "stopped_for_plugin_update";
           const isGuard = job.code === "delete_guard";
           const isCanceled = job.state === "canceled" || job.state === "cancelled";
           const isDone = job.state === "done";
@@ -77,8 +78,13 @@ export function ActionJobs({ id, path }: { id: string; path?: string }) {
             >
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium text-fg">
-                    {job.label || (path ? t("Action") : job.path)}
+                  <span className="font-medium text-fg" title={job.path}>
+                    {job.label ||
+                      job.path
+                        .replace(/^\/ether\/(job\/)?/, "")
+                        .replace(/[-_/]+/g, " ")
+                        .replace(/\b\p{L}/gu, (letter) => letter.toUpperCase()) ||
+                      t("Action")}
                   </span>
                   {isRunning ? (
                     <Badge variant="secondary" className="gap-1">
@@ -103,16 +109,15 @@ export function ActionJobs({ id, path }: { id: string; path?: string }) {
                     <span className="text-xs text-fg-muted">{relativeTime(timestamp)}</span>
                   ) : null}
                 </div>
-                {!path && !job.failure && job.label && job.path && job.label !== job.path ? (
-                  <p className="break-all font-mono text-[11px] text-fg-subtle">{job.path}</p>
-                ) : null}
                 {job.progress ? (
                   <p className="text-xs text-fg-muted" role="status">
                     {job.progress}
                   </p>
                 ) : null}
                 {job.outcome ? <p className="text-xs text-fg-muted">{job.outcome}</p> : null}
-                {job.failure ? (
+                {stoppedForUpdate ? (
+                  <p className="text-xs text-fg-muted">{t("Stopped for plugin update")}</p>
+                ) : job.failure ? (
                   <>
                     <p className="text-xs text-danger">{pluginFailureSentence(job.failure)}</p>
                     <PluginFailureDetails failure={job.failure} />

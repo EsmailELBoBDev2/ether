@@ -268,6 +268,7 @@ type HealthDecl struct {
 type ScheduleEntry struct {
 	Every string `json:"every"`
 	Call  string `json:"call"`
+	Name  string `json:"name,omitempty"` // optional display name or $t: key
 }
 
 // Permissions is what a plugin asks for; anything not declared is denied

@@ -228,6 +228,8 @@ export interface HealthDecl {
 export interface ScheduleEntry {
   every: string;
   call: string;
+  /** Optional display name or $t: key. */
+  name?: string;
 }
 
 export interface ViewerPermissions {

@@ -1038,7 +1038,11 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 		}
 		return nil
 	})
-	m.finishRuntimeReplacement(ctx, man.ID, err == nil)
+	var previous *Manifest
+	if existing {
+		previous = &cur.Manifest
+	}
+	m.finishRuntimeReplacement(ctx, man.ID, err == nil, previous)
 	if err != nil {
 		return Record{}, err
 	}
@@ -1327,7 +1331,7 @@ func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
 		return Record{}, ErrBusy
 	}
 	err = m.store.rollbackPackage(ctx, current, r, resolved)
-	m.finishRuntimeReplacement(ctx, id, err == nil)
+	m.finishRuntimeReplacement(ctx, id, err == nil, nil)
 	if err != nil {
 		return Record{}, err
 	}

@@ -1084,8 +1084,14 @@ func (m *Manager) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		m.fail(w, err)
 		return
 	}
+	applied := false
+	if available && (rec.AutoUpdate || rec.Manifest.IsStremioOnly()) {
+		if saved, err := m.store.record(ctx, rec.ID); err == nil {
+			applied = saved.Version == p.Manifest.Version && saved.UpdateVersion == ""
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"updateAvailable": available, "version": p.Manifest.Version,
+		"updateAvailable": available, "version": p.Manifest.Version, "applied": applied,
 		"addedPermissions":  p.AddedPermissions,
 		"cachedCatalogueAt": cachedCatalogueAt,
 	})

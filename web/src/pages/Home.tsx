@@ -215,7 +215,7 @@ export default function Home() {
     { hwaccel?: { name?: string }; ffmpeg?: string; error?: string } | undefined;
 
   return (
-    <Workspace title={t("Overview")}>
+    <Workspace title={t("Overview")} hideHeader>
       <div className="@container flex min-h-0 flex-1 flex-col">
         <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
           <div className="reveal mx-auto flex w-full max-w-(--breakpoint-2xl) flex-col gap-4 p-4 sm:p-6 @5xl:h-full @5xl:min-h-[41rem] @5xl:max-w-none">

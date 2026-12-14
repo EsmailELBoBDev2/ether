@@ -778,6 +778,7 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel) ([]stri
 					}
 				}
 				c.ProviderNumber = all[i].ProviderNumber
+				c.PlaylistIdentity = all[i].PlaylistIdentity
 				c.ProviderGuideID = all[i].ProviderGuideID
 				c.ProviderLogo = all[i].ProviderLogo
 			}

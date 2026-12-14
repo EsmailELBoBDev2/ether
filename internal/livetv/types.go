@@ -164,6 +164,7 @@ type Channel struct {
 
 	sweepKey      string
 	numberMissing bool
+	playlistFresh bool
 	numberKept    bool   // lineup-unique import: provider number was free and is kept
 	Health        string `json:"health,omitempty"`
 	Transcode     bool   `json:"transcode"`           // IPTV: normalize codecs through the transcoder
@@ -237,6 +238,8 @@ type Channel struct {
 	// the provider's guide id changes; an owner mapping (or explicit clear)
 	// makes them differ and sticks.
 	ProviderGuideID string `json:"providerGuideId,omitempty"`
+
+	PlaylistIdentity *playlistIdentity `json:"playlistIdentity,omitempty"`
 
 	// ProviderLogo is the logo the source (or logo index / guide fallback) gave
 	// this channel at the last import. While CustomLogo is false the channel

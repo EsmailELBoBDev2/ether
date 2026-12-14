@@ -2941,6 +2941,7 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 			oldByID[c.ID] = c
 		}
 	}
+	matchPlaylistChannels(cs, oldByID, nil)
 	keepNumber := map[string]Channel{}
 	for _, c := range cs {
 		if previous, ok := oldByID[c.ID]; ok && (c.numberMissing || c.ProviderNumber == "" || numberPinned(previous, fetched.ProviderNumbers)) {

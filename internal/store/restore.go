@@ -107,20 +107,20 @@ func beginRestoreHooks(ctx context.Context, tx *sql.Tx) (func(context.Context, *
 		hooks[i] = restoreHooks[name]
 	}
 	regMu.Unlock()
-	afters := make([]func(context.Context, *sql.Tx) error, 0, len(hooks))
+	afters := make([]func(context.Context, *sql.Tx) error, len(hooks))
 	for i, hook := range hooks {
 		after, err := hook(ctx, tx)
 		if err != nil {
 			return nil, fmt.Errorf("restore hook %s: %w", names[i], err)
 		}
-		if after != nil {
-			afters = append(afters, after)
-		}
+		afters[i] = after
 	}
 	return func(ctx context.Context, tx *sql.Tx) error {
-		for _, after := range afters {
-			if err := after(ctx, tx); err != nil {
-				return err
+		for i, after := range afters {
+			if after != nil {
+				if err := after(ctx, tx); err != nil {
+					return fmt.Errorf("restore hook %s: %w", names[i], err)
+				}
 			}
 		}
 		return nil

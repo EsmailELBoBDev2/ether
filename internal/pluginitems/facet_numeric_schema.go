@@ -169,28 +169,44 @@ func numericCountScopes(row string) string {
 		row + ".kind IN ('year','rating','release-second')"
 }
 
-func numericFacetBackfill(pg bool) string {
-	return numericFacetMemberInsert + numericItemSource(pg, "TRUE") + ";\n" +
-		numericFacetMemberInsert + numericFieldSource(pg, "TRUE") + ";\n" + numericFacetCountInsert + `
+func numericFacetMemberScopes(where string) string {
+	return `SELECT library_id,level,kind,field,bucket,search_label FROM plugin_facet_number_member WHERE ` + where + `
+	UNION ALL
+	SELECT library_id,'','all-'||kind,field,bucket,search_label FROM plugin_facet_number_member
+	WHERE kind IN ('year','rating','release-second') AND (` + where + ")"
+}
+
+func numericFacetBackfill(pg bool, where string) string {
+	return numericFacetMemberInsert + numericItemSource(pg, where) + ";\n" +
+		numericFacetMemberInsert + numericFieldSource(pg, strings.ReplaceAll(where, "library_id", "i.library_id")) + ";\n" +
+		numericFacetCountInsert + `
 	WITH scopes(library_id,level,kind,field,bucket,search_label) AS (
-		SELECT library_id,level,kind,field,bucket,search_label FROM plugin_facet_number_member
-		UNION ALL
-		SELECT library_id,'','all-'||kind,field,bucket,search_label FROM plugin_facet_number_member
-		WHERE kind IN ('year','rating','release-second')
+		` + numericFacetMemberScopes(where) + `
 	)
 	SELECT library_id,level,kind,field,bucket,COUNT(*),MIN(search_label)
 	FROM scopes GROUP BY library_id,level,kind,field,bucket;
-` + numericFacetBlockBackfill()
+` + numericFacetBlockBackfill(where)
 }
 
 func refillNumericFacets(ctx context.Context, tx *sql.Tx) error {
-	dialect := store.RestoreDialect(ctx)
+	return backfillNumericFacets(ctx, tx, store.RestoreDialect(ctx), "TRUE")
+}
+
+// BackfillFixtureNumericFacets builds the derived rows for a newly loaded
+// fixture library. The fixture must suspend the numeric source insert
+// triggers while loading that library.
+func BackfillFixtureNumericFacets(ctx context.Context, tx *sql.Tx, libraryID core.LibraryID) error {
+	return backfillNumericFacets(ctx, tx, store.SQLite, fmt.Sprintf("library_id=%d", libraryID))
+}
+
+func backfillNumericFacets(ctx context.Context, tx *sql.Tx, dialect store.Dialect, where string) error {
 	pg := dialect == store.Postgres
 	// Restore resumes triggers before calling hooks. The set-based backfill
 	// already builds every derived row, so suspend just its insert triggers.
 	ddl := dropNumericTrigger(pg, "plugin_facet_number_member_add", "plugin_facet_number_member") +
 		dropNumericTrigger(pg, "plugin_facet_number_count_number_blocks_add", "plugin_facet_number_count")
-	_, err := tx.ExecContext(ctx, ddl+numericFacetBackfill(pg)+numericFacetMemberTriggers(dialect)+numericFacetBlockTriggers(dialect))
+	batch := hasTableTx(ctx, tx, dialect, numericFacetBatchTable)
+	_, err := tx.ExecContext(ctx, ddl+numericFacetBackfill(pg, where)+numericFacetMemberTriggers(dialect, batch)+numericFacetBlockTriggers(dialect, batch))
 	return err
 }
 
@@ -212,31 +228,44 @@ ON CONFLICT(library_id,level,kind,field,bucket) DO UPDATE SET cnt=plugin_facet_n
 `
 }
 
-func numericFacetMemberTriggers(dialect store.Dialect) string {
+func numericFacetLockSQL(library string) string {
+	return "pg_advisory_xact_lock(hashtextextended('ether:plugin-numeric-facets:'||(" + library + ")::text,0))"
+}
+
+func numericFacetMemberTriggers(dialect store.Dialect, batch bool) string {
 	// PostgreSQL needs a stable block boundary between seeking and applying
 	// a delta. Hold the library lock before changing any counts. The SQLite
 	// writer transaction already serializes boundary changes.
 	lock := func(row string) string {
 		if dialect == store.Postgres {
 			return "IF " + row + ".kind IN ('int','float','rating','year') THEN " +
-				"PERFORM pg_advisory_xact_lock(hashtextextended('ether:plugin-numeric-facets:'||" + row + ".library_id::text,0)); END IF;"
+				"PERFORM " + numericFacetLockSQL(row+".library_id") + "; END IF;"
 		}
 		return ""
 	}
 	const member = "plugin_facet_number_member"
-	return collectionDerivedTrigger(dialect, member, "INSERT", "add", "", lock("NEW")+numericFacetDelta("NEW", 1)) +
-		collectionDerivedTrigger(dialect, member, "DELETE", "subtract", "", lock("OLD")+numericFacetDelta("OLD", -1))
+	pg := dialect == store.Postgres
+	addWhen, add := numericFacetBatchGuard(pg, batch, "", numericFacetPendingRef("NEW"), lock("NEW")+numericFacetDelta("NEW", 1))
+	subtractWhen, subtract := numericFacetBatchGuard(pg, batch, "", numericFacetPendingRef("OLD"), lock("OLD")+numericFacetDelta("OLD", -1))
+	return collectionDerivedTrigger(dialect, member, "INSERT", "add", addWhen, add) +
+		collectionDerivedTrigger(dialect, member, "DELETE", "subtract", subtractWhen, subtract)
 }
 
-func numericFacetTriggers(pg bool) string {
+func numericFacetTriggers(pg, batch bool) string {
 	var ddl strings.Builder
 	add := func(name, table, op, condition, body string) {
+		row := "NEW"
+		if op == "DELETE" {
+			row = "OLD"
+		}
+		condition, body = numericFacetBatchGuard(pg, batch, condition, numericFacetPendingRef(row), body)
+		ddl.WriteString(dropNumericTrigger(pg, name, table))
 		when := ""
 		if condition != "" {
 			when = "WHEN (" + condition + ")"
 		}
 		if pg {
-			fmt.Fprintf(&ddl, `CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
+			fmt.Fprintf(&ddl, `CREATE OR REPLACE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN %s RETURN NULL; END; $$;
 CREATE TRIGGER %s AFTER %s ON %s FOR EACH ROW %s EXECUTE FUNCTION %s();
 `, name, body, name, op, table, when, name)
@@ -390,7 +419,7 @@ func init() {
 		pg := dialect == store.Postgres
 		tables, indexes := numericFacetSchema(pg)
 		ddl := dropStagingNumericFacets(pg) + numericFacetFunctions(pg) + tables + numericFacetBlocksSchema +
-			numericFacetBackfill(pg) + indexes + numericFacetMemberTriggers(dialect) + numericFacetBlockTriggers(dialect) + numericFacetTriggers(pg)
+			numericFacetBackfill(pg, "TRUE") + indexes + numericFacetMemberTriggers(dialect, false) + numericFacetBlockTriggers(dialect, false) + numericFacetTriggers(pg, false)
 		if pg {
 			ddl += "ANALYZE plugin_facet_number_member; ANALYZE plugin_facet_number_count; ANALYZE plugin_facet_number_block;"
 		}

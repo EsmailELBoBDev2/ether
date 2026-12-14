@@ -567,6 +567,26 @@ func (s *Service) applyUpsertChunk(ctx context.Context, tx *sql.Tx, kind KindRec
 		}
 	}
 
+	var numericRefs []core.ItemRef
+	if plan.result.added+plan.result.updated > 1 {
+		for i, item := range chunk {
+			if !changed[i] {
+				continue
+			}
+			it := item.validated.Item
+			old, found := existing[it.Ref]
+			if !found || old.level != it.Level || old.year != int64(it.Year) || old.released != it.Released ||
+				old.rating != it.Rating || len(plan.fields[i].removed)+len(plan.fields[i].written) > 0 {
+				numericRefs = append(numericRefs, it.Ref)
+			}
+		}
+	}
+	if len(numericRefs) > 1 {
+		if err := stageNumericFacetBatch(ctx, tx, numericRefs); err != nil {
+			return 0, err
+		}
+	}
+
 	var sqliteCollectionRefs map[core.ItemRef]bool
 	if !isPG && plan.result.added+plan.result.updated > 0 {
 		var err error
@@ -772,6 +792,12 @@ INSERT INTO plugin_items(
 				string(it.Ref), a.Role, a.URL, a.Width, a.Height); err != nil {
 				return 0, fmt.Errorf("pluginitems: kind item %q art %q: %w", it.ID, a.Role, err)
 			}
+		}
+	}
+
+	if len(numericRefs) > 1 {
+		if err := flushNumericFacetBatch(ctx, tx, isPG, kind.LibraryID); err != nil {
+			return 0, err
 		}
 	}
 

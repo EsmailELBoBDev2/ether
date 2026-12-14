@@ -29,13 +29,13 @@ const numericFacetBlockColumns = "library_id,level,kind,field,frequency,start_ke
 const numericFacetBlockInsert = "INSERT INTO " + numericFacetBlockTable + "(" + numericFacetBlockColumns + ") "
 const numericFacetBlockMatch = "library_id=%[1]s.library_id AND level=%[1]s.level AND kind=%[1]s.kind AND field=%[1]s.field"
 
-func numericFacetBlockBackfill() string {
+func numericFacetBlockBackfill(where string) string {
 	return numericFacetBlockInsert + fmt.Sprintf(`
 WITH projected AS (
 	SELECT library_id,level,kind,field,bucket,cnt,CASE WHEN modes.mode=0 THEN 0 ELSE cnt END AS frequency
 	FROM plugin_facet_number_count
 	CROSS JOIN (SELECT 0 AS mode UNION ALL SELECT 1) modes
-	WHERE kind IN ('int','float','rating','year') AND (modes.mode=0 OR kind IN ('int','float'))
+	WHERE kind IN ('int','float','rating','year') AND (modes.mode=0 OR kind IN ('int','float')) AND (%[2]s)
 ), numbered AS (
 	SELECT projected.*,
 		(ROW_NUMBER() OVER (PARTITION BY library_id,level,kind,field,frequency ORDER BY bucket)-1)/%[1]d AS part
@@ -45,10 +45,10 @@ SELECT library_id,level,kind,field,frequency,
 	CASE WHEN part=0 THEN CAST('-9223372036854775808' AS BIGINT) ELSE MIN(bucket) END,
 	COUNT(*),SUM(CASE WHEN frequency=0 THEN cnt ELSE 0 END)
 FROM numbered GROUP BY library_id,level,kind,field,frequency,part;
-`, numericFacetBlockSize)
+`, numericFacetBlockSize, where)
 }
 
-func numericFacetBlockTriggers(dialect store.Dialect) string {
+func numericFacetBlockTriggers(dialect store.Dialect, batch bool) string {
 	const counts = "plugin_facet_number_count"
 	add := func(row, frequency, weight string) string {
 		match := fmt.Sprintf(numericFacetBlockMatch, row)
@@ -71,9 +71,13 @@ ON CONFLICT(library_id,level,kind,field,frequency,start_key) DO UPDATE
 	// The count maintenance turns the last member into a zero-count row
 	// before deleting it. Remove its ordinal here, while OLD has its count.
 	const covered = "NEW.kind IN ('int','float','year','rating')"
-	ddl := collectionDerivedTrigger(dialect, counts, "INSERT", "number_blocks_add", covered,
-		add("NEW", "0", "NEW.cnt")+add("NEW", "NEW.cnt", "0"))
-	ddl += collectionDerivedTrigger(dialect, counts, "UPDATE OF cnt", "number_blocks_change", covered+" AND NEW.cnt<>OLD.cnt",
+	pending := "SELECT 1 FROM " + numericFacetDeltaTable + " WHERE " + fmt.Sprintf(numericFacetBlockMatch, "NEW") + " AND bucket=NEW.bucket"
+	countTrigger := func(event, name, condition, body string) string {
+		condition, body = numericFacetBatchGuard(dialect == store.Postgres, batch, condition, pending, body)
+		return collectionDerivedTrigger(dialect, counts, event, name, condition, body)
+	}
+	ddl := countTrigger("INSERT", "number_blocks_add", covered, add("NEW", "0", "NEW.cnt")+add("NEW", "NEW.cnt", "0"))
+	ddl += countTrigger("UPDATE OF cnt", "number_blocks_change", covered+" AND NEW.cnt<>OLD.cnt",
 		"UPDATE plugin_facet_number_block SET n=n-CASE WHEN NEW.cnt=0 THEN 1 ELSE 0 END,weight=weight+NEW.cnt-OLD.cnt WHERE "+valueBlock+";"+
 			"UPDATE plugin_facet_number_block SET n=n-1 WHERE "+frequencyBlock+";"+
 			add("NEW", "NEW.cnt", "0"))
@@ -86,21 +90,32 @@ ON CONFLICT(library_id,level,kind,field,frequency,start_key) DO UPDATE
 		if byCount {
 			suffix, condition, onlyCount, weight = "split_ties", "NEW.frequency>0", " AND cnt=NEW.frequency", "0"
 		}
-		// The chosen block's upper half is exactly the next n-half keys.
-		// Splitting only reads this small slice of the matching count index.
+		// A chunk can grow a block by more than one key. Partition its
+		// final keys into 128-key blocks in one scan of the count index.
+		if byCount {
+			weight = "0"
+		}
 		split := numericFacetBlockInsert + fmt.Sprintf(`
+WITH keys AS (
+	SELECT bucket,cnt FROM plugin_facet_number_count WHERE %[2]s AND bucket>=NEW.start_key%[3]s AND cnt>0
+	ORDER BY bucket LIMIT NEW.n
+), parts AS (
+	SELECT bucket,cnt,(ROW_NUMBER() OVER (ORDER BY bucket)-1)/%[4]d AS part FROM keys
+)
 SELECT NEW.library_id,NEW.level,NEW.kind,NEW.field,NEW.frequency,MIN(bucket),COUNT(*),%[1]s
-FROM (
-	SELECT bucket,cnt FROM plugin_facet_number_count WHERE %[2]s AND bucket>=NEW.start_key%[3]s
-	ORDER BY bucket LIMIT (NEW.n-%[4]d) OFFSET %[4]d
-) upper_half;
-UPDATE plugin_facet_number_block SET n=%[4]d,weight=NEW.weight-(
-	SELECT weight FROM plugin_facet_number_block WHERE %[2]s AND frequency=NEW.frequency
-		AND start_key>NEW.start_key ORDER BY start_key LIMIT 1
+FROM parts WHERE part>0 GROUP BY part;
+UPDATE plugin_facet_number_block SET n=%[4]d,weight=(
+	SELECT %[1]s FROM (
+		SELECT cnt FROM plugin_facet_number_count WHERE %[2]s AND bucket>=NEW.start_key%[3]s AND cnt>0
+		ORDER BY bucket LIMIT %[4]d
+	) lower_part
 ) WHERE %[2]s AND frequency=NEW.frequency AND start_key=NEW.start_key;
 `, weight, match, onlyCount, numericFacetBlockSize)
-		ddl += collectionDerivedTrigger(dialect, numericFacetBlockTable, "UPDATE OF n", suffix,
-			fmt.Sprintf("NEW.n>%d AND %s", 2*numericFacetBlockSize, condition), split)
+		when := fmt.Sprintf("NEW.n>%d AND %s", 2*numericFacetBlockSize, condition)
+		ddl += collectionDerivedTrigger(dialect, numericFacetBlockTable, "UPDATE OF n", suffix, when, split)
+		if batch {
+			ddl += collectionDerivedTrigger(dialect, numericFacetBlockTable, "INSERT", suffix+"_insert", when, split)
+		}
 	}
 	return ddl
 }

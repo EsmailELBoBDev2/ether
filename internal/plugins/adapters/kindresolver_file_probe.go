@@ -83,10 +83,14 @@ func (r *KindResolver) StoredFileMedia(ctx context.Context, viewer *core.Viewer,
 			return nil
 		}
 	}
-	if src, ok, _, _ := r.savedWinnerForOpen(ctx, item, part); ok {
-		return r.cachedItemFileProbe(ctx, item.Ref, rec.PluginID, rec.KindKey, src)
+	// A resolution TTL controls /resolve refresh, independent of whether the
+	// last open's on-disk facts still match. Respect a source's own expiry.
+	if src, ok, _, err := r.items.GetPartResolutionForOpen(ctx, item.Ref, part); ok && err == nil {
+		if src.ExpiresAt == 0 || r.now().Unix() < src.ExpiresAt {
+			return r.cachedItemFileProbe(ctx, item.Ref, rec.PluginID, rec.KindKey, src)
+		}
 	}
-	candidates, _, _ := r.items.GetPartCandidates(ctx, item.Ref, part)
+	candidates, _, _ := r.items.GetPartCandidatesForMetadata(ctx, item.Ref, part)
 	for _, src := range candidates {
 		if src.ExpiresAt == 0 || r.now().Unix() < src.ExpiresAt {
 			if info := r.cachedItemFileProbe(ctx, item.Ref, rec.PluginID, rec.KindKey, src); info != nil {

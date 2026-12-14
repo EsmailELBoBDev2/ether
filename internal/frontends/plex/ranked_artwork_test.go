@@ -295,8 +295,8 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 
 	atv := &Request{Product: "Plex for Apple TV", Platform: "tvOS"}
 	wideHub := stableHomeHubs(atv, []model.Hub{{
-		Key: webHub.Key, HubKey: webHub.HubKey, RankedTop10: true, Layout: frontend.RowStyleWide,
-		Metadata: []model.Metadata{{Type: "movie", RatingKey: title.Key.String(), Thumb: items[0].Thumb}},
+		RankedTop10: true, Layout: frontend.RowStyleWide,
+		Metadata: []model.Metadata{{Type: "movie", RatingKey: title.Key.String(), Thumb: "/library/metadata/" + title.Key.String() + "/thumb"}},
 	}})[0]
 	coverArtURL := wideHub.Metadata[0].Art
 	widePhoto := "/photo/:/transcode?width=480&url=" + url.QueryEscape(coverArtURL)
@@ -312,17 +312,21 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 	if atvRaster.Bounds().Dx() <= atvRaster.Bounds().Dy() {
 		t.Fatalf("Apple TV ranked coverArt dimensions = %v, want wide", atvRaster.Bounds())
 	}
-	for _, path := range []string{wideHub.Key, wideHub.HubKey} {
-		for _, product := range []string{atv.Product, "Plex for iOS", "Plex for Android (Mobile)"} {
-			rec := f.get(t, path, "Accept", "application/json", "X-Plex-Product", product)
+	for _, tc := range []struct{ product, platform string }{
+		{atv.Product, atv.Platform}, {"Plex for iOS", "iOS"}, {"Plex for Android (Mobile)", "Android"},
+	} {
+		hub := fetchHub("/hubs/sections/1", tc.product, tc.platform)
+		for _, path := range []string{hub.Key, hub.HubKey} {
+			// Replay a wide hint on each client's own authorized shelf links.
+			rec := f.get(t, wideShelfURL(path), "Accept", "application/json", "X-Plex-Product", tc.product, "X-Plex-Platform", tc.platform)
 			var wire struct{ MediaContainer model.MediaContainer }
 			if err := json.Unmarshal(rec.Body.Bytes(), &wire); err != nil || len(wire.MediaContainer.Metadata) != 2 {
-				t.Fatalf("%s %s: status=%d decode=%v items=%d", product, path, rec.Code, err, len(wire.MediaContainer.Metadata))
+				t.Fatalf("%s %s: status=%d decode=%v items=%d", tc.product, path, rec.Code, err, len(wire.MediaContainer.Metadata))
 			}
 			item := wire.MediaContainer.Metadata[0]
-			if strings.Contains(item.Art, "rankshape=wide") != (product == atv.Product) ||
+			if strings.Contains(item.Art, "rankshape=wide") != (tc.product == atv.Product) ||
 				!strings.Contains(item.Thumb, "ranked=1") || strings.Contains(item.Thumb, "rankshape=") {
-				t.Fatalf("%s %s: unexpected artwork fields: art=%q thumb=%q", product, path, item.Art, item.Thumb)
+				t.Fatalf("%s %s: unexpected artwork fields: art=%q thumb=%q", tc.product, path, item.Art, item.Thumb)
 			}
 		}
 	}
@@ -365,7 +369,7 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 func TestRankedMixedHubUsesBothCardTypes(t *testing.T) {
 	items := []model.Metadata{{Type: "show", RatingKey: "1", Thumb: "/show"}, {Type: "movie", RatingKey: "2", Thumb: "/movie"}}
 	rows := stableHomeHubs(&Request{Product: "Plex for Apple TV"}, []model.Hub{{
-		Type: "mixed", HubIdentifier: "chart", Style: "hero", RankedTop10: true, Metadata: items,
+		Type: "mixed", HubIdentifier: "chart", Style: "hero", Layout: frontend.RowStyleHero, RankedTop10: true, Metadata: items,
 	}})
 	got := rows[0]
 	if !strings.Contains(got.Metadata[0].Thumb, "ranked=1") || !strings.Contains(got.Metadata[1].Thumb, "ranked=2") {
@@ -377,6 +381,21 @@ func TestRankedMixedHubUsesBothCardTypes(t *testing.T) {
 	}
 	if items[0].Thumb != "/show" || items[1].Thumb != "/movie" {
 		t.Fatal("ranked variants replaced canonical artwork")
+	}
+}
+
+func TestRankedArtworkFallsBackToAuthorizedPoster(t *testing.T) {
+	f := newFixture()
+	defer f.srv.Close()
+	path := "/library/metadata/" + fightClub.Key.String() + "/thumb"
+	headers := []string{"X-Plex-Product", "Plex for iOS", "X-Plex-Platform", "iOS"}
+	plain := f.get(t, path, headers...)
+	ranked := f.get(t, path+"?ranked=10", headers...)
+	if plain.Code != http.StatusOK || ranked.Code != http.StatusOK || !bytes.Equal(plain.Body.Bytes(), ranked.Body.Bytes()) {
+		t.Fatalf("plain poster fallback: plain status %d, ranked status %d", plain.Code, ranked.Code)
+	}
+	if rec := f.get(t, path+"?ranked=11", headers...); rec.Code != http.StatusNotFound {
+		t.Fatalf("invalid rank status = %d", rec.Code)
 	}
 }
 

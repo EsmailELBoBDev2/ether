@@ -96,17 +96,18 @@ func plainRankedArtwork(pr *Request) bool {
 	return pr != nil && frontend.InfuseJellyfin(pr.Product)
 }
 
-func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key frontend.RatingKey) {
+// A valid ranked request can fall back to the ordinary authorized poster.
+func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key frontend.RatingKey) bool {
 	rank, err := strconv.Atoi(r.URL.Query().Get("ranked"))
 	shape := r.URL.Query().Get("rankshape")
 	if err != nil || rank < 1 || rank > frontend.RankedRowSize || (shape != "" && shape != "wide") || (key.Kind() != frontend.KindMovie && key.Kind() != frontend.KindShow) {
 		writeHTTPError(w, 404)
-		return
+		return true
 	}
 	requestedWidth, requestedHeight := photoDimensions(r)
 	if requestedWidth > 4000 {
 		writeHTTPError(w, 404)
-		return
+		return true
 	}
 	// The image box is a direct signal of the requested shape. Honor it even
 	// for a previously issued URL, before minSize can center-crop the rank.
@@ -120,52 +121,61 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 		width = unsizedImageWidth(r, "poster", 500)
 	}
 	art := s.getHost().Artwork
-	if art == nil {
-		writeHTTPError(w, 404)
-		return
+	discovery := s.discovery()
+	if art == nil || discovery == nil || discovery.Overlays == nil {
+		return false
 	}
-	r = r.WithContext(kitimages.TrackCachePolicy(r.Context()))
+	overlays := discovery.Overlays
 	req := frontend.ArtworkRequest{Viewer: pr.User, Item: key, Device: frontend.Device{Language: pr.Language, Product: pr.Product, Platform: pr.Platform}}
 	images, complete, err := art.List(r.Context(), req)
 	if err != nil || !complete {
 		// Upcoming titles use collection authorization instead of the
 		// released-title artwork list, including canonical Home image URLs.
-		if s.serveRankedPlaceholder(w, r, key, rank, wide, width) {
-			return
-		}
-		writeHTTPError(w, 404)
-		return
+		return s.serveRankedPlaceholder(w, r, key, overlays, rank, wide, width)
 	}
 	// Wide cards use the authorized backdrop, never a stretched poster. A
 	// missing or unavailable backdrop uses the shared poster-based wide composite.
 	if wide {
-		if discovery := s.discovery(); discovery != nil && discovery.Overlays != nil {
-			for _, img := range images {
-				if img.Kind != frontend.ImageBackdrop {
-					continue
-				}
-				data, _, err := art.Read(r.Context(), req, img, frontend.ArtworkTransform{Width: kitimages.PosterWidthBucket(max(960, width))})
-				if err != nil || !rankedBackdrop(data) {
-					continue
-				}
-				data, ct, err := discovery.Overlays.Ranked(r.Context(), data, rank, true, width)
-				if err == nil && s.writeRankedImage(w, r, data, ct) {
-					return
-				}
+		for _, img := range images {
+			if img.Kind != frontend.ImageBackdrop {
+				continue
+			}
+			data, _, err := art.Read(r.Context(), req, img, frontend.ArtworkTransform{Width: kitimages.PosterWidthBucket(max(960, width))})
+			if err != nil || !rankedBackdrop(data) {
+				continue
+			}
+			data, ct, err := overlays.Ranked(r.Context(), data, rank, true, width)
+			if err == nil && s.writeRankedImage(w, r, data, ct) {
+				return true
 			}
 		}
+	}
+	source := frontend.ArtworkTransform{}
+	if width > 500 {
+		source = frontend.ArtworkTransform{Width: kitimages.PosterWidthBucket(width), Fit: true}
 	}
 	for _, img := range images {
 		if img.Kind != frontend.ImagePoster {
 			continue
 		}
-		data, ct, err := art.Read(r.Context(), req, frontend.RankedArtwork(img, rank, wide), frontend.ArtworkTransform{Width: width})
+		data, _, err := art.Read(r.Context(), req, img, source)
+		if err != nil {
+			continue
+		}
+		data, ct, err := rankPlexPoster(r, overlays, data, rank, wide, width)
 		if err == nil && len(data) > 0 && s.writeRankedImage(w, r, data, ct) {
-			return
+			return true
 		}
 	}
 
-	writeHTTPError(w, 404)
+	return false
+}
+
+func rankPlexPoster(r *http.Request, overlays frontend.DiscoveryOverlays, poster []byte, rank int, wide bool, width int) ([]byte, string, error) {
+	if wide {
+		return overlays.Ranked(r.Context(), poster, rank, true, width)
+	}
+	return overlays.RankedPoster(r.Context(), poster, rank, width)
 }
 
 const rankedNoCoverArtDisplayImageQuirk = "plex-no-coverart-display-image"
@@ -211,7 +221,7 @@ func paintRankedCollection(pr *Request, mc *model.MediaContainer, offset int, wi
 // flow. rv contributes only an optional collection proof, never a fetch URL.
 // Home uses canonical URLs: resolve those through the same bounded, viewer-
 // authorized membership lookup as ordinary artwork.
-func (s *Server) serveRankedPlaceholder(w http.ResponseWriter, r *http.Request, key frontend.RatingKey, rank int, wide bool, width int) bool {
+func (s *Server) serveRankedPlaceholder(w http.ResponseWriter, r *http.Request, key frontend.RatingKey, overlays frontend.DiscoveryOverlays, rank int, wide bool, width int) bool {
 	original, err := url.Parse(r.URL.Query().Get("rv"))
 	if err != nil {
 		return false
@@ -221,14 +231,10 @@ func (s *Server) serveRankedPlaceholder(w http.ResponseWriter, r *http.Request, 
 	if err != nil || title == nil {
 		return false
 	}
-	discovery := s.discovery()
-	if discovery == nil || discovery.Overlays == nil {
-		return false
-	}
 	if wide && title.BackdropPath != "" && s.svc().images != nil {
 		img, err := s.svc().images.Get(r.Context(), s.svc().imageURL(title.BackdropPath, tmdbSize(max(1280, width))), s.now())
 		if err == nil && rankedBackdrop(img.Data) {
-			data, ct, err := discovery.Overlays.Ranked(r.Context(), img.Data, rank, true, width)
+			data, ct, err := overlays.Ranked(r.Context(), img.Data, rank, true, width)
 			if err == nil && s.writeRankedImage(w, r, data, ct) {
 				return true
 			}
@@ -248,7 +254,7 @@ func (s *Server) serveRankedPlaceholder(w http.ResponseWriter, r *http.Request, 
 		}
 		data = generated
 	}
-	data, ct, err := discovery.Overlays.Ranked(r.Context(), data, rank, wide, width)
+	data, ct, err := rankPlexPoster(r, overlays, data, rank, wide, width)
 	if err != nil {
 		return false
 	}
@@ -266,8 +272,6 @@ func (s *Server) writeRankedImage(w http.ResponseWriter, r *http.Request, data [
 		return false
 	}
 	w.Header().Add("Vary", "X-Plex-Token")
-	w.Header().Add("Vary", "X-Plex-Product")
-	w.Header().Add("Vary", "X-Plex-Platform")
 	writeArtworkBytes(w, r, data, ct, kitimages.Revalidate)
 	return true
 }

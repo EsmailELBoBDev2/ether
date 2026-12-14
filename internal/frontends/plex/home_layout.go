@@ -483,7 +483,7 @@ func stableHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 		if h.RankedTop10 {
 			h = capHubCards(h, frontend.RankedRowSize)
 			h.Metadata = slices.Clone(h.Metadata)
-			wide := strings.EqualFold(h.Style, "hero") && rankedHeroArt(pr) ||
+			wide := h.Layout == frontend.RowStyleHero && strings.EqualFold(h.Style, "hero") && rankedHeroArt(pr) ||
 				h.Layout == frontend.RowStyleWide && rankedCoverArt(pr)
 			if plainRankedArtwork(pr) {
 				h.Style = "shelf"

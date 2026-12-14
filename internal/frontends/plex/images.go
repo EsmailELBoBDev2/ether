@@ -197,11 +197,10 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 		return
 	}
 	if r.URL.Query().Has("ranked") {
-		if !plainRankedArtwork(FromContext(r.Context())) {
-			s.serveRankedArtwork(w, r, key)
+		w.Header().Add("Vary", "X-Plex-Product, X-Plex-Platform")
+		if !plainRankedArtwork(FromContext(r.Context())) && s.serveRankedArtwork(w, r, key) {
 			return
 		}
-		w.Header().Add("Vary", "X-Plex-Product")
 		element, stamp = "thumb", ""
 		width = photoSourceWidth(r, false)
 		if original, err := url.Parse(r.URL.Query().Get("rv")); err == nil && original.Query().Has("collection") {

@@ -6,21 +6,13 @@ import type { SupportFinish } from "../lib/api";
  * belong to the backend; add more fixture rows to FIXTURES freely.
  */
 
-import { problemArea } from "../lib/problems";
+import { problemArea, type ProblemLogLine as LogLine, type TimelineEntry } from "../lib/problems";
 
 type Result = { status: number; body: unknown; download?: { name: string; text: string } };
 
 export type ProblemStatus = "open" | "resolved" | "muted";
 export type Severity = "critical" | "warning" | "info";
 
-export type LogLine = { at: string; level: string; msg: string; attrs: Record<string, string> };
-export type TimelineEntry = {
-  at: string;
-  kind: "occurrence" | "event" | "action" | "recovery";
-  text: string;
-  detail?: Record<string, string>;
-  logs?: LogLine[];
-};
 export type Params = Record<string, string | number>;
 export type Line = { label: string; labelKey?: string; labelParams?: Params };
 export type Fix = Line & { href: string; kind: "link" | "action"; action?: string };
@@ -1453,7 +1445,14 @@ export function createProblemsMock(
   };
 
   function seal(c: Capture) {
-    c.coverage = [{ collector: "server", status: "complete", detail: "Server logs saved" }];
+    c.coverage = [
+      { collector: "server", status: "complete", detail: "Server logs saved" },
+      {
+        collector: "protocols",
+        status: "partial",
+        detail: "Playback details may be limited when Ether cannot identify the device.",
+      },
+    ];
     c.preview = {
       files: ["summary.txt", "server.log", "timeline.json"],
       identity: {

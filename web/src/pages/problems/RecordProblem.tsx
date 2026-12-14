@@ -13,7 +13,12 @@ import {
   type SupportFinish,
 } from "../../lib/api";
 
-import { supportEvidenceText } from "./supportEvidence";
+import {
+  recordingCoverageText,
+  recordingIdentityText,
+  recordingRedactionText,
+  supportEvidenceText,
+} from "./supportEvidence";
 
 type ProblemCategory = "playback" | "picture" | "subtitles" | "library" | "other";
 
@@ -497,7 +502,9 @@ export function RecordProblem({
             )}
             {finished && capture.preview && (
               <div className="space-y-2 text-sm">
-                <p>{capture.preview.identity.explanation}</p>
+                {recordingIdentityText(capture.preview.identity).map((line) => (
+                  <p key={line}>{line}</p>
+                ))}
                 {(capture.preview.identity.usernames ?? []).length > 0 && (
                   <p>
                     {t("Usernames")}: {capture.preview.identity.usernames?.join(", ")}
@@ -508,21 +515,13 @@ export function RecordProblem({
                     {t("Addresses")}: {capture.preview.identity.addresses?.join(", ")}
                   </p>
                 )}
-                <p className="text-fg-muted">{capture.preview.redaction}</p>
+                <p className="text-fg-muted">{recordingRedactionText(capture.preview.redaction)}</p>
                 <ul className="text-fg-muted">
                   {capture.coverage
                     .filter((g) => g.collector !== "device")
-                    .map((g) => (
-                      <li key={`${g.collector}-${g.status}`}>
-                        {g.collector === "events" && g.status === "partial" ? (
-                          t(
-                            "Some earlier activity may be missing because the server received too many events before you chose a device.",
-                          )
-                        ) : (
-                          <>
-                            {g.collector}: {supportEvidenceText(g.detail)}
-                          </>
-                        )}
+                    .map((g, index) => (
+                      <li key={`${g.collector}-${g.status}-${index}`}>
+                        {recordingCoverageText(g)}
                       </li>
                     ))}
                 </ul>

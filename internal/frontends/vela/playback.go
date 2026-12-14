@@ -1558,7 +1558,8 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 	if !s.port(w, func() {
 		url, err = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{
 			Format: format, Position: origin, LazyStart: true, Continuous: true,
-			AdaptiveHLS: useAdaptive, AdaptiveMaxBitrate: adaptiveCap, PrimeAdaptiveBurnIn: true,
+			PrimeOpening: useAdaptive && pathID == adaptivePathID && !handoff,
+			AdaptiveHLS:  useAdaptive, AdaptiveMaxBitrate: adaptiveCap, PrimeAdaptiveBurnIn: true,
 			ReencodeVideo: handoff, StartupRetry: startupRetry, RestoreVideoCopy: copyVideo, SubtitleStream: subtitle, BurnImageSubtitles: burnImage,
 		})
 	}) {

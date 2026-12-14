@@ -38,7 +38,6 @@ import { qualityFallback, viewerConnectionFallback } from "../../lib/quality-fal
 import { useLiveSessionProgress } from "../../lib/sessions";
 import { useTitle } from "../../lib/titles";
 import { decisionReasonLabel, networkReasonLabel } from "./types";
-import { BadRelease } from "./BadRelease";
 import { LiveProvider } from "./LiveProvider";
 import { clockOf, Flow, PlayDrawer, progressLabel, usePlayParam } from "./PlayDrawer";
 
@@ -206,13 +205,6 @@ function StreamCard({
             )}
           </div>
           <div className="col-span-full flex flex-wrap justify-end gap-2 border-t border-white/15 pt-2.5">
-            {!s.isLive && s.releaseId && s.ratingKey > 0 ? (
-              <BadRelease
-                titleKey={String(s.ratingKey)}
-                releaseId={s.releaseId}
-                releaseName={s.release}
-              />
-            ) : null}
             <Button
               variant="outline"
               size="sm"
@@ -479,13 +471,6 @@ function StreamRow({
           )}
         </div>
         <div className="col-span-full flex flex-wrap justify-end gap-2 border-t border-border/60 pt-3 sm:col-span-1 sm:col-start-3 sm:row-start-1 sm:border-t-0 sm:pt-0 lg:col-auto lg:row-auto">
-          {!s.isLive && s.releaseId && s.ratingKey > 0 ? (
-            <BadRelease
-              titleKey={String(s.ratingKey)}
-              releaseId={s.releaseId}
-              releaseName={s.release}
-            />
-          ) : null}
           <Button
             variant="outline"
             size="sm"

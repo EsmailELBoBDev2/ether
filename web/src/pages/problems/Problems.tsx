@@ -11,12 +11,13 @@ import {
   useProblemCounts,
   type ProblemList as Counts,
 } from "../../lib/problems";
+import AuditLog from "../AuditLog";
 import Logs from "../Logs";
 import { ProblemList } from "./ProblemList";
 import { RecordProblem } from "./RecordProblem";
 import { ServerChecksDrawer, ServerChecksStatus } from "./ServerChecks";
 
-type ProblemsTab = "open" | "resolved" | "logs";
+type ProblemsTab = "open" | "resolved" | "logs" | "audit-log";
 
 /**
  * Problems: what Ether noticed going wrong, one entry per cause, open or
@@ -42,7 +43,12 @@ export default function Problems() {
           { key: "resolved", label: tc("problems tab", "Resolved") },
         ]
       : []),
-    ...(canReadLogs ? [{ key: "logs", label: t("Logs") }] : []),
+    ...(canReadLogs
+      ? [
+          { key: "logs", label: t("Logs") },
+          { key: "audit-log", label: t("Audit log") },
+        ]
+      : []),
   ];
   const tab = useRouteTab(tabs as { key: ProblemsTab }[]);
   const [params, setParams] = useSearchParams();
@@ -112,6 +118,7 @@ export default function Problems() {
         />
       ) : null}
       {tab === "logs" ? <Logs /> : null}
+      {tab === "audit-log" ? <AuditLog /> : null}
       {owner ? <ServerChecksDrawer open={checksOpen} onClose={() => setChecks(false)} /> : null}
       {canReadLogs ? (
         <RecordProblem

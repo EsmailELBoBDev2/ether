@@ -488,7 +488,11 @@ const BUILTIN_PAGES: Record<
   }
 > = {
   overview: { element: <Home /> },
-  activity: { element: <Activity />, suffix: "/:tab?" },
+  activity: {
+    element: <Activity />,
+    suffix: "/:tab?",
+    extra: [{ suffix: "/audit-log", element: <AuditLogRedirect /> }],
+  },
   viewers: {
     element: <ViewersList />,
     extra: [
@@ -525,7 +529,11 @@ const BUILTIN_PAGES: Record<
   apps: { element: <Apps />, suffix: "/:tab?/:section?" },
   integrations: { element: <ServicesPage />, suffix: "/:tab?" },
   cluster: { element: <ClusterPage /> },
-  maintenance: { element: <MaintenancePage />, suffix: "/:tab?/:backupTab?" },
+  maintenance: {
+    element: <MaintenancePage />,
+    suffix: "/:tab?/:backupTab?",
+    extra: [{ suffix: "/audit-log", element: <AuditLogRedirect /> }],
+  },
   problems: { element: <Problems />, suffix: "/:tab?" },
 };
 
@@ -870,6 +878,11 @@ function Shell() {
 }
 
 /** Viewer profiles are numeric ids. Anything else is the people list. */
+function AuditLogRedirect() {
+  const { search } = useLocation();
+  return <Navigate to={{ pathname: "/problems/audit-log", search }} replace />;
+}
+
 function ViewerById() {
   const { id } = useParams();
   if (!id || !/^[1-9]\d*$/.test(id)) return <Navigate to="/viewers" replace />;

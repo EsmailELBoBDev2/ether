@@ -132,7 +132,7 @@ export const ADMIN_ROUTES: AdminsGroup[] = [
   {
     key: "logs",
     permissions: ["logs.view"],
-    routes: ["/problems/logs", "/maintenance/audit-log"],
+    routes: ["/problems/logs", "/problems/audit-log"],
   },
   { key: "admins", permissions: ["admins.manage"], routes: ["/viewers/admins"] },
 ];

@@ -58,6 +58,12 @@ func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input
 				continue
 			}
 			eps := children[show.Key]
+			settled := noTVFeed && !show.Released.After(input.now.Add(-showEvidence))
+			if settled && ((!show.LastAirDate.IsZero() && !show.LastAirDate.After(input.now)) ||
+				(show.LastAirDate.IsZero() && len(eps) == 0 && show.LeafCount > 0)) {
+				allowed[show.Key] = true
+				continue
+			}
 			if !noTVFeed && len(eps) == 0 && !show.Key.Allocated() && show.IDs.TMDB > 0 && show.IDs.TMDB < 100_000_000 &&
 				(show.EpisodeOrder.Source == "" || show.EpisodeOrder.Source == core.MetadataTMDB && show.EpisodeOrder.Kind == core.OrderAired) {
 				// Feed-first premiere evidence: this is only an S01E01 matching
@@ -74,7 +80,7 @@ func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input
 				if !aired {
 					continue
 				}
-				if noTVFeed && !show.Released.After(input.now.Add(-showEvidence)) {
+				if settled {
 					allowed[show.Key] = true
 					break
 				}

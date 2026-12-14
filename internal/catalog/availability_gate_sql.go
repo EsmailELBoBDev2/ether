@@ -135,11 +135,20 @@ func airedShowEpisodesSQL(alias string) string {
 	return "SELECT 1 FROM catalog_titles ce WHERE ce.show_key=" + alias + ".key AND ce.type='episode' AND ce.season>0 AND ce.release_known=1 AND ce.adult=0 AND ce.released_ts<=?"
 }
 
-// showGateSQL builds the sticky release-gate clause for a show row aliased as
-// alias. Shows premiered at or before ShowGateCutoff bypass the episode check
-// immediately; first-day series require at least one released regular episode
-// that is either settled or present in availability_gate (or a synthetic S01E01
-// gate row when TMDB has not mirrored any regular episodes yet).
+// Sync can know a series has aired before any individual episode is mirrored.
+// Use episode counts only when there are no regular child rows to judge.
+func settledShowSummarySQL(alias string, cutoff, nowTS int64) (string, []any) {
+	children := "SELECT 1 FROM catalog_titles cs WHERE cs.show_key=" + alias + ".key AND cs.season>0"
+	clause := "(+" + alias + ".released_ts<=? AND ((" + alias + ".last_air_ts<>0 AND " + alias + ".last_air_ts<=?) OR " +
+		"EXISTS (" + children + " AND cs.type='season' AND cs.adult=0 AND cs.release_known=1 AND cs.released_ts<=? LIMIT 1 OFFSET 0) OR " +
+		"(" + alias + ".leaf_count>0 AND " + alias + ".last_air_ts=0 AND NOT EXISTS (" + children + " AND cs.type IN ('season','episode') LIMIT 1 OFFSET 0))))"
+	return clause, []any{cutoff, nowTS, nowTS}
+}
+
+// showGateSQL applies the premiere window to series discovery. With a feed,
+// older series bypass the episode check, and retained evidence can establish
+// a premiere before the first episode is mirrored. The date fallback uses
+// stored airing metadata for older series.
 func showGateSQL(alias string, f core.Filter, nowTS int64) (string, []any) {
 	if f.ShowGateCutoff == 0 || (f.GatePolicy == "" && !f.GateShowAired) {
 		return "", nil
@@ -148,15 +157,16 @@ func showGateSQL(alias string, f core.Filter, nowTS int64) (string, []any) {
 	episodeEvidence, episodeArgs := gateEvidenceSQL("ce.key", f)
 	airedEpisodes := airedShowEpisodesSQL(alias)
 	if f.GateShowAired {
-		// Without a feed, only a real aired child can establish the show.
-		// During the premiere window that child still needs evidence.
+		// A settled series can use the summary that sync already mirrored.
+		// During the premiere window an aired episode still needs evidence.
 		if f.GatePolicy == "" {
 			episodeEvidence = "EXISTS (SELECT 1 FROM availability_releases ar WHERE ar.rating_key=ce.key AND ar.state='verified' LIMIT 1 OFFSET 0)"
 			episodeArgs = nil
 		}
-		clause := "(" + alias + ".manual_type<>'' OR EXISTS (" + airedEpisodes +
+		summary, summaryArgs := settledShowSummarySQL(alias, f.ShowGateCutoff, gNow)
+		clause := "(" + alias + ".manual_type<>'' OR " + summary + " OR EXISTS (" + airedEpisodes +
 			" AND (+" + alias + ".released_ts<=? OR " + episodeEvidence + ") LIMIT 1 OFFSET 0))"
-		return clause, append([]any{gNow, f.ShowGateCutoff}, episodeArgs...)
+		return clause, append(append(summaryArgs, gNow, f.ShowGateCutoff), episodeArgs...)
 	}
 	epCutoff := f.EpisodeGateCutoff
 	if epCutoff == 0 {
@@ -173,13 +183,15 @@ func showGateSQL(alias string, f core.Filter, nowTS int64) (string, []any) {
 }
 
 // A playback pin can provide premiere evidence for a show that has aired.
-// Keep the aired-child requirement outside the pin bypass in discovery.
+// Keep the requirement for prior airing outside the pin bypass in discovery.
 func (c *Catalog) gateWithPlaybackPins(alias, predicate string, f core.Filter, nowTS int64, args []any) (string, []any) {
 	gate := c.orPlaybackPin(alias, predicate)
 	if gate != predicate && f.GateShowAired && (f.Type == "" || f.Type == core.TypeShow) {
-		gate = "(" + gate + " AND (" + alias + ".type<>'show' OR " + alias + ".manual_type<>'' OR EXISTS (" +
+		gNow := gateNowTS(f, nowTS)
+		summary, summaryArgs := settledShowSummarySQL(alias, f.ShowGateCutoff, gNow)
+		gate = "(" + gate + " AND (" + alias + ".type<>'show' OR " + alias + ".manual_type<>'' OR " + summary + " OR EXISTS (" +
 			airedShowEpisodesSQL(alias) + " LIMIT 1 OFFSET 0)))"
-		args = append(args, gateNowTS(f, nowTS))
+		args = append(append(args, summaryArgs...), gNow)
 	}
 	return gate, args
 }

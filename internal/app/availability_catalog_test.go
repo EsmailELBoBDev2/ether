@@ -142,31 +142,42 @@ func TestNoFeedSeriesRequiresAiredEpisodeAndPremiereEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, premiere := now.Add(-48*time.Hour), now.Add(-time.Hour)
+	old, premiere := time.Date(2008, 1, 20, 0, 0, 0, 0, time.UTC), now.Add(-time.Hour)
 	var shows []core.Title
 	for i, item := range []struct {
-		title    string
-		released time.Time
-		hasChild bool
-		childAir time.Time
+		title     string
+		released  time.Time
+		childType core.MediaType
+		childAir  time.Time
+		leafCount int
+		lastAir   time.Time
 	}{
-		{"A Empty", old, false, time.Time{}},
-		{"B Future Child", old, true, now.Add(72 * time.Hour)},
-		{"C Unknown Child", old, true, time.Time{}},
-		{"D Premiere", premiere, true, premiere},
-		{"E Classic", old, true, old},
-		{"F Recent", premiere, true, premiere},
+		{title: "A Empty", released: old},
+		{title: "B Future Child", released: old, childType: core.TypeEpisode, childAir: now.Add(72 * time.Hour)},
+		{title: "C Unknown Child", released: old, childType: core.TypeEpisode},
+		{title: "D Premiere", released: premiere, childType: core.TypeEpisode, childAir: premiere},
+		{title: "E Old Opened", released: old, childType: core.TypeEpisode, childAir: old},
+		{title: "F Recent", released: premiere, childType: core.TypeEpisode, childAir: premiere, leafCount: 1, lastAir: premiere},
+		{title: "G Old Unopened", released: old, leafCount: 62},
+		{title: "H Old With Season Row", released: old, childType: core.TypeSeason, childAir: old},
+		{title: "I Old With Last Air Date", released: old, lastAir: old.AddDate(0, 6, 0)},
+		{title: "J Future Season With Episode Count", released: old, childType: core.TypeSeason, childAir: now.Add(72 * time.Hour), leafCount: 10},
+		{title: "K Undated Season With Episode Count", released: old, childType: core.TypeSeason, leafCount: 10},
 	} {
 		id := int64(i + 1)
-		show := core.Title{Key: core.ShowKey(id), Type: core.TypeShow, Title: item.title, Released: item.released, Language: "en"}
+		show := core.Title{Key: core.ShowKey(id), Type: core.TypeShow, Title: item.title, Released: item.released,
+			Language: "en", LeafCount: item.leafCount, LastAirDate: item.lastAir}
 		shows = append(shows, show)
 		if err := c.UpsertTitle(ctx, show, true); err != nil {
 			t.Fatal(err)
 		}
-		if item.hasChild {
-			ep := core.Title{Key: core.EpisodeKey(id, 1, 1), Type: core.TypeEpisode, ShowKey: show.Key,
-				ShowTitle: show.Title, Season: 1, Episode: 1, Released: item.childAir}
-			if err := c.UpsertTitle(ctx, ep, false); err != nil {
+		if item.childType != "" {
+			child := core.Title{Key: core.SeasonKey(id, 1), Type: item.childType, ShowKey: show.Key,
+				ShowTitle: show.Title, Season: 1, Released: item.childAir}
+			if item.childType == core.TypeEpisode {
+				child.Key, child.Episode = core.EpisodeKey(id, 1, 1), 1
+			}
+			if err := c.UpsertTitle(ctx, child, false); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -177,6 +188,10 @@ func TestNoFeedSeriesRequiresAiredEpisodeAndPremiereEvidence(t *testing.T) {
 	}
 	r := resolver.New(nil, nil, db, cfg, resolver.Options{})
 	defer r.Close()
+	c.SetPlaybackPins(r.HasPlaybackPin)
+	if _, err := r.Pin(ctx, core.EpisodeKey(2, 1, 1), "", core.Release{ID: "owner-copy", Name: "Owner copy"}, ""); err != nil {
+		t.Fatal(err)
+	}
 	a, err := availability.New(availability.Deps{DB: db, Config: func() config.Config { return cfg },
 		Feeds: premiereNoNetwork{t: t, noFeed: true}, Catalog: c, Validator: r, Now: func() time.Time { return now }})
 	if err != nil {
@@ -186,6 +201,7 @@ func TestNoFeedSeriesRequiresAiredEpisodeAndPremiereEvidence(t *testing.T) {
 	wrapped := availabilityCatalog{Catalog: c, availability: a}
 	assertShows := func(want ...core.RatingKey) {
 		t.Helper()
+		want = append(want, core.ShowKey(7), core.ShowKey(8), core.ShowKey(9))
 		p, err := wrapped.Browse(ctx, core.BrowseQuery{Filter: core.Filter{Type: core.TypeShow}, Sort: core.SortTitle, Limit: 10})
 		if err != nil || p.Total != len(want) || len(p.Items) != len(want) {
 			t.Fatalf("browse shows: got %+v, %v, want %v", p, err, want)

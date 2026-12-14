@@ -1074,7 +1074,7 @@ func (s *Service) sanitizePluginLibraryQuery(ctx context.Context, lib core.Libra
 	if !ok {
 		return q
 	}
-	if !musicArtistListing(q) && q.Sort != "" && !q.Sort.IsLastViewed() && q.Sort != core.SortUpdated && !slices.Contains(p.Sorts, string(q.Sort)) {
+	if !musicArtistListing(q) && q.Sort != "" && !q.Sort.IsLastViewed() && q.Sort != core.SortKey && q.Sort != core.SortUpdated && !slices.Contains(p.Sorts, string(q.Sort)) {
 		q.Sort, q.Desc = "", false
 	}
 	declared := make(map[string]bool, len(p.Facets))

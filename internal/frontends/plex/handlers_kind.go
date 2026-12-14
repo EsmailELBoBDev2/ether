@@ -407,7 +407,7 @@ func sanitizePluginSectionQuery(sec Section, q url.Values, iq frontend.ItemQuery
 			iq.Desc = dir == "desc"
 		}
 	}
-	if iq.Sort != "" && slices.Contains(sec.PluginSorts, string(iq.Sort)) {
+	if iq.Sort == frontend.SortKey || iq.Sort != "" && slices.Contains(sec.PluginSorts, string(iq.Sort)) {
 		out.Sort = iq.Sort
 		out.Desc = iq.Desc
 	}

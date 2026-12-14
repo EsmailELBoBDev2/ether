@@ -121,7 +121,10 @@ func (e *spanExporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnl
 	if len(spans) == 0 {
 		return nil
 	}
-	body := encodeRepeated(exportRequestResourceSpansField, buildResourceSpans(spans))
+	body, err := encodeRepeated(exportRequestResourceSpansField, buildResourceSpans(spans))
+	if err != nil {
+		return fmt.Errorf("otlp traces request could not be encoded: %w", err)
+	}
 	return e.post(ctx, body)
 }
 
@@ -169,17 +172,17 @@ func (c *otlpClient) post(ctx context.Context, body []byte) error {
 // message field num, such as ExportTraceServiceRequest{resource_spans} or
 // ExportMetricsServiceRequest{resource_metrics}, by hand. Each element is
 // marshaled on its own, so the grpc-bearing collector package is not needed.
-func encodeRepeated[M proto.Message](num protowire.Number, msgs []M) []byte {
+func encodeRepeated[M proto.Message](num protowire.Number, msgs []M) ([]byte, error) {
 	var b []byte
 	for _, m := range msgs {
 		raw, err := proto.Marshal(m)
 		if err != nil {
-			continue
+			return nil, err
 		}
 		b = protowire.AppendTag(b, num, protowire.BytesType)
 		b = protowire.AppendBytes(b, raw)
 	}
-	return b
+	return b, nil
 }
 
 // scopeKey groups spans under one ResourceSpans by instrumentation scope.
@@ -199,7 +202,7 @@ func buildResourceSpans(spans []sdktrace.ReadOnlySpan) []*tracepb.ResourceSpans 
 		if rs == nil {
 			rs = &tracepb.ResourceSpans{
 				Resource:  &resourcepb.Resource{Attributes: toKeyValues(res.Attributes())},
-				SchemaUrl: res.SchemaURL(),
+				SchemaUrl: otlpString(res.SchemaURL()),
 			}
 			byRes[res] = rs
 			out = append(out, rs)
@@ -209,8 +212,8 @@ func buildResourceSpans(spans []sdktrace.ReadOnlySpan) []*tracepb.ResourceSpans 
 		ss := byScope[key]
 		if ss == nil {
 			ss = &tracepb.ScopeSpans{
-				Scope:     &commonpb.InstrumentationScope{Name: sc.Name, Version: sc.Version},
-				SchemaUrl: sc.SchemaURL,
+				Scope:     &commonpb.InstrumentationScope{Name: otlpString(sc.Name), Version: otlpString(sc.Version)},
+				SchemaUrl: otlpString(sc.SchemaURL),
 			}
 			byScope[key] = ss
 			rs.ScopeSpans = append(rs.ScopeSpans, ss)
@@ -233,7 +236,7 @@ func toSpan(s sdktrace.ReadOnlySpan) *tracepb.Span {
 		TraceId:                tid[:],
 		SpanId:                 sid[:],
 		Flags:                  flags,
-		Name:                   s.Name(),
+		Name:                   otlpString(s.Name()),
 		Kind:                   tracepb.Span_SpanKind(s.SpanKind()),
 		StartTimeUnixNano:      uint64(s.StartTime().UnixNano()),
 		EndTimeUnixNano:        uint64(s.EndTime().UnixNano()),
@@ -250,7 +253,7 @@ func toSpan(s sdktrace.ReadOnlySpan) *tracepb.Span {
 	for _, ev := range s.Events() {
 		sp.Events = append(sp.Events, &tracepb.Span_Event{
 			TimeUnixNano:           uint64(ev.Time.UnixNano()),
-			Name:                   ev.Name,
+			Name:                   otlpString(ev.Name),
 			Attributes:             toKeyValues(ev.Attributes),
 			DroppedAttributesCount: uint32(ev.DroppedAttributeCount),
 		})
@@ -269,7 +272,7 @@ func toSpan(s sdktrace.ReadOnlySpan) *tracepb.Span {
 }
 
 func toStatus(c codes.Code, desc string) *tracepb.Status {
-	st := &tracepb.Status{Message: desc}
+	st := &tracepb.Status{Message: otlpString(desc)}
 	switch c {
 	case codes.Ok:
 		st.Code = tracepb.Status_STATUS_CODE_OK
@@ -287,7 +290,7 @@ func toKeyValues(attrs []attribute.KeyValue) []*commonpb.KeyValue {
 	}
 	out := make([]*commonpb.KeyValue, 0, len(attrs))
 	for _, kv := range attrs {
-		out = append(out, &commonpb.KeyValue{Key: string(kv.Key), Value: toAnyValue(kv.Value)})
+		out = append(out, &commonpb.KeyValue{Key: otlpString(string(kv.Key)), Value: toAnyValue(kv.Value)})
 	}
 	return out
 }
@@ -301,7 +304,7 @@ func toAnyValue(v attribute.Value) *commonpb.AnyValue {
 	case attribute.FLOAT64:
 		return &commonpb.AnyValue{Value: &commonpb.AnyValue_DoubleValue{DoubleValue: v.AsFloat64()}}
 	case attribute.STRING:
-		return &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: v.AsString()}}
+		return &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: otlpString(v.AsString())}}
 	case attribute.BOOLSLICE:
 		var vals []*commonpb.AnyValue
 		for _, x := range v.AsBoolSlice() {
@@ -323,9 +326,15 @@ func toAnyValue(v attribute.Value) *commonpb.AnyValue {
 	case attribute.STRINGSLICE:
 		var vals []*commonpb.AnyValue
 		for _, x := range v.AsStringSlice() {
-			vals = append(vals, &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: x}})
+			vals = append(vals, &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: otlpString(x)}})
 		}
 		return &commonpb.AnyValue{Value: &commonpb.AnyValue_ArrayValue{ArrayValue: &commonpb.ArrayValue{Values: vals}}}
 	}
-	return &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: v.String()}}
+	return &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: otlpString(v.String())}}
+}
+
+// otlpString repairs malformed text at the protobuf boundary so one invalid
+// field cannot prevent export of the other records in the batch.
+func otlpString(s string) string {
+	return strings.ToValidUTF8(s, "\uFFFD")
 }

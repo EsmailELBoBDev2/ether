@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strconv"
 	"sync/atomic"
@@ -63,7 +64,10 @@ func (e *metricExporter) Export(ctx context.Context, rm *metricdata.ResourceMetr
 	if out == nil {
 		return nil
 	}
-	body := encodeRepeated(exportRequestResourceMetricsField, []*metricspb.ResourceMetrics{out})
+	body, err := encodeRepeated(exportRequestResourceMetricsField, []*metricspb.ResourceMetrics{out})
+	if err != nil {
+		return fmt.Errorf("otlp metrics request could not be encoded: %w", err)
+	}
 	return e.post(ctx, body)
 }
 
@@ -94,7 +98,7 @@ func buildResourceMetrics(rm *metricdata.ResourceMetrics) *metricspb.ResourceMet
 	out := &metricspb.ResourceMetrics{}
 	if rm.Resource != nil {
 		out.Resource = &resourcepb.Resource{Attributes: toKeyValues(rm.Resource.Attributes())}
-		out.SchemaUrl = rm.Resource.SchemaURL()
+		out.SchemaUrl = otlpString(rm.Resource.SchemaURL())
 	}
 	for _, sm := range rm.ScopeMetrics {
 		var ms []*metricspb.Metric
@@ -119,8 +123,8 @@ func buildResourceMetrics(rm *metricdata.ResourceMetrics) *metricspb.ResourceMet
 
 func toScope(sc instrumentation.Scope) *commonpb.InstrumentationScope {
 	return &commonpb.InstrumentationScope{
-		Name:       sc.Name,
-		Version:    sc.Version,
+		Name:       otlpString(sc.Name),
+		Version:    otlpString(sc.Version),
 		Attributes: toKeyValues(sc.Attributes.ToSlice()),
 	}
 }
@@ -129,7 +133,7 @@ func toScope(sc instrumentation.Scope) *commonpb.InstrumentationScope {
 // does not handle here (exponential histograms, which the default selector
 // never produces).
 func toMetric(m metricdata.Metrics) *metricspb.Metric {
-	pm := &metricspb.Metric{Name: m.Name, Description: m.Description, Unit: m.Unit}
+	pm := &metricspb.Metric{Name: otlpString(m.Name), Description: otlpString(m.Description), Unit: otlpString(m.Unit)}
 	switch d := m.Data.(type) {
 	case metricdata.Gauge[int64]:
 		pm.Data = &metricspb.Metric_Gauge{Gauge: &metricspb.Gauge{DataPoints: numberPoints(d.DataPoints)}}

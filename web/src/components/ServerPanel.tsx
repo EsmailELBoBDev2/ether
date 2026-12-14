@@ -165,7 +165,7 @@ function Vitals({ data }: { data: SystemLoad }) {
   );
   const one = (key: string, label: string) => [{ key, label, ...PRIMARY }];
   const rate = (value: number | null | undefined) => (value == null ? "—" : formatRate(value));
-  const net: LiveSeries[] = [
+  const net = [
     {
       key: "down",
       label: t("Down"),

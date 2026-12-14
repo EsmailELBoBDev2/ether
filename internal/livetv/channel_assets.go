@@ -20,11 +20,11 @@ func init() {
 			AND a.type='text' AND (length(a.value)=64 OR (length(a.value)=88 AND substr(a.value,1,24)='/ether/api/onair/assets/'));`
 	const sync = `INSERT INTO livetv_channel_assets(channel_id,digest)
 		SELECT id,digest FROM livetv_channel_asset_refs WHERE id=NEW.id;`
-	store.Register("livetv", 34, schema+sqlite+backfill+`
+	store.Register("livetv", 37, schema+sqlite+backfill+`
 		CREATE TRIGGER livetv_channel_assets_insert AFTER INSERT ON livetv_channels BEGIN `+sync+` END;
 		CREATE TRIGGER livetv_channel_assets_update AFTER UPDATE OF data ON livetv_channels BEGIN
 			DELETE FROM livetv_channel_assets WHERE channel_id=OLD.id;`+sync+` END;`)
-	store.RegisterDialect("livetv", 34, store.Postgres, schema+`
+	store.RegisterDialect("livetv", 37, store.Postgres, schema+`
 		CREATE VIEW livetv_channel_asset_refs AS
 			SELECT c.id, a.value #>> '{}' AS digest FROM livetv_channels c,
 				jsonb_path_query(c.data::jsonb,'$.look.momentAssets.*') a(value)

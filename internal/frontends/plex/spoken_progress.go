@@ -80,8 +80,8 @@ func (s *Server) spokenBookTracks(ctx context.Context, pr *Request, key frontend
 				return result, nil
 			}
 			start, end := cursor, cursor+track.Runtime
-			if track.AudioChapter != nil {
-				start, end = track.AudioChapter.Start, track.AudioChapter.End
+			if audio := track.Audio; audio != nil && audio.Chapter != nil {
+				start, end = audio.Chapter.Start, audio.Chapter.End
 			}
 			result.spans[track.Key] = spokenTrackSpan{start: start, end: end, last: i == len(tracks)-1}
 			cursor = end

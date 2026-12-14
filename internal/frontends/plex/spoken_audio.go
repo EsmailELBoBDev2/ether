@@ -334,12 +334,16 @@ func (s *Server) stampSpokenAudio(ctx context.Context, t *frontend.Title, m *mod
 }
 
 func addSpokenChapterMarkers(t *frontend.Title, m *model.Metadata) {
-	for i, c := range t.AudioChapters {
+	if t.Audio == nil || len(t.Audio.Chapters) == 0 {
+		return
+	}
+	chapters := t.Audio.Chapters
+	for i, c := range chapters {
 		end := max(c.End, c.Start)
-		if end == c.Start && i+1 < len(t.AudioChapters) {
-			end = max(end, t.AudioChapters[i+1].Start)
+		if end == c.Start && i+1 < len(chapters) {
+			end = max(end, chapters[i+1].Start)
 		}
-		if end == c.Start && i == len(t.AudioChapters)-1 {
+		if end == c.Start && i == len(chapters)-1 {
 			end = max(end, t.Runtime)
 		}
 		m.Chapter = append(m.Chapter, model.Chapter{

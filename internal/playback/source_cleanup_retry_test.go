@@ -57,6 +57,9 @@ func TestOwnedSourceCleanupLiveRetry(t *testing.T) {
 				repair = blockResumeOwnerCleanup(t, p.db)
 			case "commit":
 				p.afterRetireCommit = hook
+				// Startup recovery can also finish committed deletion markers.
+				// Keep that path under the same outage until repair.
+				p.afterRemove = hook
 			case "remove":
 				p.afterRemove = hook
 			}

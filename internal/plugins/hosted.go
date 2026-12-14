@@ -367,6 +367,16 @@ func (m *Manager) warmAsync(pluginID string) {
 	}()
 }
 
+// DecodeKVValue converts a kv.put argument to its stored string. JSON null
+// decodes to the empty string, and other non-string values keep their JSON text.
+func DecodeKVValue(raw json.RawMessage) string {
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return string(raw)
+	}
+	return value
+}
+
 // hostBridge maps the hosted runtime's dotted host calls (positional JSON
 // argument arrays) onto the Host interface. Grant checks, journalling and
 // shadow mode all live behind Host.
@@ -447,9 +457,7 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 	case "kv.put":
 		var value string
 		if len(args) > 1 {
-			if err := json.Unmarshal(args[1], &value); err != nil {
-				value = string(args[1]) // non-string values are stored as JSON text
-			}
+			value = DecodeKVValue(args[1])
 		}
 		return result(nil, b.h.KVPut(ctx, str(0), []byte(value)))
 	case "kv.delete":

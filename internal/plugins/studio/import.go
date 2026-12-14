@@ -153,15 +153,9 @@ func (s *Studio) createFromFiles(ctx context.Context, name, pluginID, template, 
 		merged[k] = v
 	}
 	comp := s.CompileFiles(merged, "")
-	defaultPage := ""
-	if man, err := plugins.ParseManifest([]byte(merged["manifest.json"])); err == nil && man.Ether != nil {
-		if pages := man.Ether.Contributes.Pages; len(pages) > 0 {
-			defaultPage = pages[0].Key
-		}
-	}
 	return s.createDraft(ctx, &Project{
 		Template: template, Name: name, PluginID: pluginID, AddonOf: addonOf,
-		Installed: installed, Files: merged, Diagnostics: comp.Diagnostics, DefaultPage: defaultPage,
+		Installed: installed, Files: merged, Diagnostics: comp.Diagnostics,
 	})
 }
 

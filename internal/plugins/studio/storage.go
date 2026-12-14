@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -43,6 +44,9 @@ func (s *Studio) OpenStorage(ctx context.Context, db *sql.DB) error {
 		}
 		if p.ID == "" || p.Files == nil {
 			return fmt.Errorf("restore Studio draft: missing identity or files")
+		}
+		if man, err := plugins.ParseManifest([]byte(p.Files["manifest.json"])); err == nil {
+			p.updatePageDefaults(man)
 		}
 		p.kv = map[string][]byte{}
 		p.collections = map[string]json.RawMessage{}

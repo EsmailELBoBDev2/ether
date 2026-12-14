@@ -311,6 +311,9 @@ func (s *Studio) createDraft(ctx context.Context, p *Project) (*Project, error) 
 	p.calls = []plugins.CallRecord{}
 	p.logs = []string{}
 	p.journal = []plugins.JournalEntry{}
+	if man, err := plugins.ParseManifest([]byte(p.Files["manifest.json"])); err == nil {
+		p.updatePageDefaults(man)
+	}
 	if err := s.commitDraftLocked(ctx, p); err != nil {
 		return nil, err
 	}
@@ -400,6 +403,27 @@ func (s *Studio) commitDraftLocked(ctx context.Context, p *Project) error {
 	return nil
 }
 
+// updatePageDefaults pairs the default page with its current route. A starter
+// may also have a separate Run route, such as the list starter's catalog.
+func (p *Project) updatePageDefaults(man plugins.Manifest) {
+	keepStarterRoute := false
+	if p.DefaultPath != "" && !strings.HasPrefix(p.DefaultPath, "/ether/view/") {
+		tpl, ok := LookupTemplate(p.Template)
+		keepStarterRoute = ok && tpl.DefaultRoute == p.DefaultPath
+	}
+	p.DefaultPage = ""
+	if !keepStarterRoute {
+		p.DefaultPath = ""
+	}
+	if man.Ether != nil && len(man.Ether.Contributes.Pages) > 0 {
+		page := man.Ether.Contributes.Pages[0]
+		p.DefaultPage = page.Key
+		if !keepStarterRoute {
+			p.DefaultPath = page.Route
+		}
+	}
+}
+
 func (s *Studio) setProjectLocked(p *Project) {
 	previous := s.projects[p.ID]
 	if previous == nil || previous.PluginID != p.PluginID {
@@ -477,6 +501,7 @@ func (s *Studio) saveFiles(ctx context.Context, id string, files map[string]stri
 	p.Files = merged
 	if manRaw, hasMan := merged["manifest.json"]; hasMan {
 		if man, err := plugins.ParseManifest([]byte(manRaw)); err == nil {
+			p.updatePageDefaults(man)
 			if man.ID != "" && man.ID != p.PluginID {
 				p.Installed = false
 				p.PluginID = man.ID
@@ -813,7 +838,7 @@ func (s *Studio) RunProject(ctx context.Context, id string, req RunRequest) (Run
 				"slow":      out.SlowCandidates,
 			})
 		}
-		return s.recordDevCall(projID, "POST", "hot:rank_key", status, ms, out.Units, facts, bodyBytes, errStr), nil
+		return s.recordDevCall(projID, "POST", "hot:rank_key", status, ms, out.Units, facts, bodyBytes, nil, errStr), nil
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(req.Method))
@@ -849,7 +874,10 @@ func (s *Studio) RunProject(ctx context.Context, id string, req RunRequest) (Run
 		Body:    req.Body,
 	})
 	ms := s.now().Sub(start).Milliseconds()
-	body := unwrapBody(resp.Body)
+	body := unwrapResponseBody(resp.Body)
+	if len(bytes.TrimSpace(body)) == 0 {
+		body = json.RawMessage("{}")
+	}
 	status := resp.Status
 	errStr := ""
 	if callErr != nil {
@@ -860,7 +888,7 @@ func (s *Studio) RunProject(ctx context.Context, id string, req RunRequest) (Run
 	} else if status == 0 {
 		status = http.StatusOK
 	}
-	return s.recordDevCall(projID, method, routePath, status, ms, outcome.Units, req.Body, body, errStr), nil
+	return s.recordDevCall(projID, method, routePath, status, ms, outcome.Units, req.Body, body, resp.Headers, errStr), nil
 }
 
 func (s *Studio) recordDevCall(
@@ -868,13 +896,14 @@ func (s *Studio) recordDevCall(
 	status int,
 	ms, units int64,
 	reqBody, respBody json.RawMessage,
+	headers map[string]string,
 	errStr string,
 ) RunResponse {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, ok := s.lookupLocked(projID)
 	if !ok {
-		return RunResponse{Status: status, Body: respBody, MS: ms, Units: units}
+		return RunResponse{Status: status, Headers: headers, Body: respBody, MS: ms, Units: units}
 	}
 	p.nextCallID++
 	call := plugins.CallRecord{
@@ -898,6 +927,7 @@ func (s *Studio) recordDevCall(
 	journal := append([]plugins.JournalEntry(nil), p.journal...)
 	return RunResponse{
 		Status:  status,
+		Headers: headers,
 		Body:    respBody,
 		MS:      ms,
 		Units:   units,
@@ -1229,6 +1259,13 @@ func (s *Studio) Journal(_ context.Context, id string, shadowOnly bool) ([]plugi
 	return out, nil
 }
 
+type collectionUpsertInverse struct {
+	ID       string          `json:"id"`
+	Existed  bool            `json:"existed"`
+	Previous json.RawMessage `json:"previous"`
+	Doc      json.RawMessage `json:"doc"`
+}
+
 // Undo reverts all non-undone entries in the dev instance's journal, newest first.
 func (s *Studio) Undo(_ context.Context, id string) (int, error) {
 	s.mu.Lock()
@@ -1246,12 +1283,9 @@ func (s *Studio) Undo(_ context.Context, id string) (int, error) {
 		if !e.Shadow {
 			switch e.Op {
 			case "collections.upsert":
-				var inv struct {
-					ID       string          `json:"id"`
-					Previous json.RawMessage `json:"previous"`
-				}
+				var inv collectionUpsertInverse
 				if json.Unmarshal(e.Inverse, &inv) == nil && inv.ID != "" {
-					if len(inv.Previous) > 0 {
+					if inv.Existed {
 						p.collections[inv.ID] = inv.Previous
 					} else {
 						delete(p.collections, inv.ID)
@@ -1413,9 +1447,9 @@ func (h *devHost) CallHost(ctx context.Context, name string, raw json.RawMessage
 
 	case "kv.put":
 		key := str(0)
-		val := str(1)
-		if val == "" && len(args) > 1 {
-			val = string(args[1])
+		var val string
+		if len(args) > 1 {
+			val = plugins.DecodeKVValue(args[1])
 		}
 		p.kv[key] = []byte(val)
 		h.s.mu.Unlock()
@@ -1568,14 +1602,15 @@ func (h *devHost) CallHost(ctx context.Context, name string, raw json.RawMessage
 		if colName == "" {
 			colName = colID
 		}
-		prev := p.collections[colID]
+		prev, existed := p.collections[colID]
 		if !p.Shadow && colID != "" {
 			p.collections[colID] = rawDoc
 		}
-		recordJournal("collections.upsert", colName, map[string]any{
-			"id":       colID,
-			"previous": prev,
-			"doc":      rawDoc,
+		recordJournal("collections.upsert", colName, collectionUpsertInverse{
+			ID:       colID,
+			Existed:  existed,
+			Previous: prev,
+			Doc:      rawDoc,
 		})
 		h.s.mu.Unlock()
 		return json.RawMessage("null"), nil
@@ -1802,23 +1837,6 @@ func (h *devHost) CallHost(ctx context.Context, name string, raw json.RawMessage
 		h.s.mu.Unlock()
 		return json.RawMessage("null"), nil
 	}
-}
-
-func unwrapBody(raw json.RawMessage) json.RawMessage {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
-		return json.RawMessage("{}")
-	}
-	if strings.HasPrefix(trimmed, `"`) {
-		var s string
-		if json.Unmarshal(raw, &s) == nil {
-			sTrim := strings.TrimSpace(s)
-			if strings.HasPrefix(sTrim, "{") || strings.HasPrefix(sTrim, "[") {
-				return json.RawMessage(sTrim)
-			}
-		}
-	}
-	return raw
 }
 
 func resolveStringsInJSON(raw json.RawMessage, files map[string]string, locale string) json.RawMessage {

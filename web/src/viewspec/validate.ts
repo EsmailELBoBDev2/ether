@@ -138,7 +138,7 @@ export function validatePluginSpec(raw: unknown): PluginSpecValidation {
   const errors: string[] = [];
   rejectClassFields(raw, errors);
   // AppKit measures string limits (including the 200-unit field path limit)
-  // in UTF-16 code units, the same unit as the Go validator.
+  // in Unicode code points, the same unit as the Go validator.
   const structural = validateSpec(normalize(raw));
   if (structural.ok) etherRules(raw, "", errors);
   if (!structural.ok) errors.push(...structural.errors);

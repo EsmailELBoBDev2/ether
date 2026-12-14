@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // validator walks a decoded document collecting every problem, mirroring the
@@ -89,18 +90,9 @@ func (v *validator) str(value any, path, what string, maxLen int) (string, bool)
 	return s, true
 }
 
-// AppKit's string schemas use JavaScript string length: UTF-16 code units.
+// AppKit's string schemas count Unicode code points.
 func exceedsStringLimit(s string, limit int) bool {
-	for _, r := range s {
-		limit--
-		if r > 0xffff {
-			limit--
-		}
-		if limit < 0 {
-			return true
-		}
-	}
-	return false
+	return len(s) > limit && utf8.RuneCountInString(s) > limit
 }
 
 func (v *validator) boolean(value any, path, what string) {

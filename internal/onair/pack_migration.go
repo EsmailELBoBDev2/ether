@@ -4,14 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-
-	"github.com/braedonsaunders/ether/internal/store"
 )
-
-func init() {
-	store.Register("onair", 7, "SELECT 1;")
-	store.RegisterApply("onair", 7, alignStylePackageIDs)
-}
 
 // Older saves removed the pack marker from the style but left its indexed ID
 // behind. Detach those styles and keep the most recent linked style per pack.

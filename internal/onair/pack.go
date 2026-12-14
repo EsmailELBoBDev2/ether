@@ -13,7 +13,6 @@ import (
 	"io"
 	"net/http"
 	"path"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -24,8 +23,6 @@ import (
 )
 
 const packLimit = 128 << 20
-
-var digestPattern = regexp.MustCompile(`[a-f0-9]{64}`)
 
 type packAsset struct {
 	Digest      string `json:"digest"`
@@ -57,14 +54,7 @@ func (s *Service) ExportStylePack(ctx context.Context, id string) ([]byte, []str
 	l.ChannelCount = 0
 	l.Render = nil
 	l.Pack = nil
-	b, e := json.Marshal(l)
-	if e != nil {
-		return nil, nil, e
-	}
-	refs := map[string]bool{}
-	for _, d := range digestPattern.FindAllString(string(b), -1) {
-		refs[d] = true
-	}
+	refs := lookAssetDigests(l)
 	files := map[string][]byte{}
 	warnings := []string{}
 	assets := []packAsset{}
@@ -77,7 +67,12 @@ func (s *Service) ExportStylePack(ctx context.Context, id string) ([]byte, []str
 		}
 		if a.Kind == "font" && !redistributable(a.License) {
 			warnings = append(warnings, fmt.Sprintf("Font %s excluded: its licence does not permit redistribution. Replaced with bundled Inter in this pack.", a.Name))
-			b = bytes.ReplaceAll(b, []byte(digest), []byte("inter"))
+			mapLookAssets(&l, func(value, kind string, _ *StyleScene) string {
+				if kind == "font" && value == digest {
+					return "inter"
+				}
+				return value
+			})
 			continue
 		}
 		// Source and attribution are held by the Library when available.
@@ -88,6 +83,10 @@ func (s *Service) ExportStylePack(ctx context.Context, id string) ([]byte, []str
 		}
 		files["assets/"+digest] = content
 		assets = append(assets, a)
+	}
+	b, e := json.Marshal(l)
+	if e != nil {
+		return nil, nil, e
 	}
 	files["looks/style.json"] = b
 	files["assets.json"], _ = json.Marshal(assets)
@@ -411,9 +410,5 @@ func (p *stagedStylePack) publish(ctx context.Context) {
 	if len(p.inserted) > 0 {
 		s.announceAssets(ctx)
 	}
-	if s.o.Changed != nil {
-		if err := s.o.Changed(ctx); err != nil {
-			s.o.Logger.Warn("onair: notify after updating style package", "err", err)
-		}
-	}
+	s.notifyLookChanged(ctx)
 }

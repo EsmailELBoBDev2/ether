@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"regexp"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/onair/scene"
@@ -46,20 +45,26 @@ func validateScenes(ctx context.Context, assets lookAssetQueryer, l Look) error 
 			return nil
 		}
 		var n int
-		query := "SELECT COUNT(*) FROM onair_assets WHERE digest=?"
-		args := []any{d}
-		if kind != "" {
-			query += " AND kind=?"
-			args = append(args, kind)
-		}
-		if err := assets.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+		if err := assets.QueryRowContext(ctx, "SELECT COUNT(*) FROM onair_assets WHERE digest=? AND kind=?", d, kind).Scan(&n); err != nil {
 			return err
 		}
 		if n == 0 {
-			return fmt.Errorf("%s: %s asset %q is missing", where, kind, d)
+			return fmt.Errorf("%s: choose an available %s", where, kind)
 		}
 		return nil
 	}
+	tokens := map[string]any{"brand.logo": l.Brand.Logo, "type.display": l.Brand.Type.Display, "type.body": l.Brand.Type.Body}
+	for _, c := range l.Controls {
+		tokens["control."+c.ID] = c.Value
+		value, _ := c.Value.(string)
+		if (c.Kind == "image" && value != "") || (c.Kind == "font" && assetDigest(value)) {
+			if err := asset(value, c.Kind, fmt.Sprintf("control %q", c.Label)); err != nil {
+				return err
+			}
+		}
+	}
+	bindings := scene.Bindings{Tokens: tokens}
+
 	for _, sc := range l.Scenes {
 		where := fmt.Sprintf("scene %q", sc.Name)
 		if sc.ID == "" || ids[sc.ID] {
@@ -164,44 +169,23 @@ func validateScenes(ctx context.Context, assets lookAssetQueryer, l Look) error 
 					}
 				}
 
-				for _, v := range []any{layer.Src, layer.Font} {
-					if d, ok := v.(string); ok {
-						if strings.HasPrefix(d, "{control.") {
-							c := controls[strings.TrimSuffix(strings.TrimPrefix(d, "{control."), "}")]
-							if x, ok := c.Value.(string); ok {
-								d = x
-							}
-						}
-						if d == "{brand.logo}" {
-							d = l.Brand.Logo
-						}
-						if len(d) == 64 {
-							if err := asset(d, "", at); err != nil {
-								return err
-							}
-						}
+				var assetErr error
+				mapLayerAssets(&layer, func(value, kind string) string {
+					resolved := bindings.Resolve(value)
+					switch {
+					case assetErr != nil, resolved == "":
+					case kind == "font" && !assetDigest(resolved):
+					case kind == "image" && showcaseBugImage(resolved) != nil:
+					case kind == "image" && resolved == l.Brand.Logo && utf8.RuneCountInString(resolved) <= 3:
+					default:
+						assetErr = asset(resolved, kind, at)
 					}
+					return value
+				})
+				if assetErr != nil {
+					return assetErr
 				}
 
-				tokens := map[string]any{"brand.logo": l.Brand.Logo, "type.display": l.Brand.Type.Display, "type.body": l.Brand.Type.Body}
-				for _, control := range l.Controls {
-					tokens["control."+control.ID] = control.Value
-				}
-				own := layer
-				own.Layers = nil
-				refs := map[string]string{}
-				collectSceneAssets([]scene.Layer{own}, scene.Bindings{Tokens: tokens, Slots: map[string]string{}}, refs)
-				for digest := range refs {
-					if digest == l.Brand.Logo && utf8.RuneCountInString(digest) <= 3 {
-						continue
-					}
-					if showcaseBugImage(digest) != nil {
-						continue
-					}
-					if err := asset(digest, "", at); err != nil {
-						return err
-					}
-				}
 				if err := walk(layer.Layers); err != nil {
 					return err
 				}

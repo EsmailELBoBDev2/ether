@@ -1,11 +1,11 @@
 package newznab
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"math"
-	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -138,7 +138,7 @@ func compactStoredSearchCache(ctx context.Context, tx *sql.Tx) error {
 			// Untokenized arrays may contain credentials. The existing
 			// legacy purge handles them. Never copy them to the parts table.
 			raw, err := store.UnpackJSONText(item.raw, maxSearchCacheDecoded)
-			if err != nil || !strings.HasPrefix(strings.TrimSpace(string(raw)), "{") {
+			if err != nil || !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
 				continue
 			}
 			var doc cachedResults

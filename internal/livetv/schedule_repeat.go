@@ -115,8 +115,35 @@ func (h programmeHistory) ready(key core.RatingKey, at time.Time, gap time.Durat
 func scheduleCalendar(c Channel, from, until time.Time, loc *time.Location) []Programme {
 	period := channelRepeatPeriod(c, loc)
 	first := civilDay(from, loc)
+	anchor := firstRecurringStripDay(c, loc)
+	if anchor.IsZero() {
+		return scheduleRepeatCalendar(c, from, until, loc, period)
+	}
+	// The cursor depends on the actual airings, including repeat limits and
+	// breaks. Replay saved programming on demand from the first strip's
+	// anchor. Use one continuous history so each window gets the same chain.
+	if period.days > 0 {
+		anchor = period.start(anchor)
+	}
+	start := broadcastDay(anchor, loc)
+	if !until.After(start) {
+		return scheduleRepeatCalendar(c, from, until, loc, period)
+	}
+	var out []Programme
+	if first.Before(anchor) {
+		before := c
+		if c.momentHistory != nil {
+			before.momentHistory = &momentHistory{last: map[string]time.Time{}}
+		}
+		out = scheduleRepeatCalendar(before, from, start, loc, period)
+	}
+	return scheduleDays(out, c, anchor, from, until, loc, programmeHistory{last: map[core.RatingKey]time.Time{}}, make(stripPositions))
+}
+
+func scheduleRepeatCalendar(c Channel, from, until time.Time, loc *time.Location, period repeatPeriod) []Programme {
+	first := civilDay(from, loc)
 	if period.days == 0 {
-		return scheduleDays(nil, c, first, from, until, loc, programmeHistory{last: map[core.RatingKey]time.Time{}})
+		return scheduleDays(nil, c, first, from, until, loc, programmeHistory{last: map[core.RatingKey]time.Time{}}, make(stripPositions))
 	}
 	var out []Programme
 	for day := period.start(first); len(out) < 20000; {
@@ -143,11 +170,11 @@ func scheduleCalendar(c Channel, from, until time.Time, loc *time.Location) []Pr
 				c.momentHistory.limits.before = moments
 			}
 			history := programmeHistory{last: map[core.RatingKey]time.Time{}, limits: repeatLimits[core.RatingKey]{reserve: items, seam: seam}}
-			scheduleDays(nil, preview, next, seam.Add(period.gap), seam.Add(period.gap), loc, history)
+			scheduleDays(nil, preview, next, seam.Add(period.gap), seam.Add(period.gap), loc, history, make(stripPositions))
 			recent.limits.before = items
 		}
 
-		out = scheduleDays(out, c, day, from, end, loc, recent)
+		out = scheduleDays(out, c, day, from, end, loc, recent, make(stripPositions))
 		if !seam.Before(until) {
 			break
 		}

@@ -800,33 +800,8 @@ func ItemFromTitle(t core.Title) Item {
 	return Item{Key: t.Key, Title: t.Title, DurationMS: t.Runtime.Milliseconds(), Summary: t.Summary, Rating: t.ContentRating, EnforcementRating: enf, Thumb: t.PosterPath, Art: t.BackdropPath, Genres: append([]string(nil), t.Genres...), MediaType: string(t.Type), Year: t.Year, ShowKey: t.ShowKey, Season: t.Season, Episode: t.Episode, ReleasedMS: released}
 }
 func (s *Service) expand(ctx context.Context, c *Channel) error {
-	var prepare func([]ProgramSource, string)
-	prepare = func(sources []ProgramSource, prefix string) {
-		for i := range sources {
-			source := &sources[i]
-			if source.ID == "" {
-				source.ID = fmt.Sprintf("%s-source-%d", prefix, i)
-			}
-			if (source.Strip || source.Kind == "lineup") && source.StartDate == "" {
-				source.StartDate = s.o.Now().In(zoneOf(c.Timezone)).Format("2006-01-02")
-			}
-			prepare(source.Sources, source.ID)
-		}
-	}
-	prepare(c.Sources, c.ID)
-	for i := range c.Blocks {
-		b := &c.Blocks[i]
-		if b.ID == "" {
-			b.ID = fmt.Sprintf("%s-block-%d", c.ID, i)
-		}
-		prepare(b.Sources, b.ID)
-	}
-	for i := range c.Pins {
-		p := &c.Pins[i]
-		if p.ID == "" {
-			p.ID = fmt.Sprintf("%s-pin-%d", c.ID, i)
-		}
-		prepare(p.Sources, p.ID)
+	if err := prepareProgramming(c, s.o.Now); err != nil {
+		return err
 	}
 	if c.Personal != nil {
 		return nil
@@ -1065,7 +1040,7 @@ func checkPlay(mode, align, fit string, repeat int, watched string) error {
 }
 
 func blocksOverlap(a, b Block) bool {
-	if a.End <= b.Start || b.End <= a.Start {
+	if !slotsOverlap(a.Start, a.End, b.Start, b.End) {
 		return false
 	}
 	if len(a.Days) == 0 || len(b.Days) == 0 {
@@ -1266,6 +1241,10 @@ func (s *Service) saveChannel(ctx context.Context, c Channel, revision *string) 
 	if c.ID == "" {
 		c.ID = randomID()
 	}
+	if err := validateSlotIDs(c); err != nil {
+		return c, err
+	}
+	restoreLegacyFilterSelectors(&c)
 	c.Logo = strings.TrimSpace(c.Logo)
 	var old Channel
 	var hasOld bool

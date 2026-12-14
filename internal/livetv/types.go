@@ -384,6 +384,7 @@ type EventStreamRef struct {
 }
 
 type Programme struct {
+	stripPosition      *int   // used while rendering a day; cleared before returning it
 	guideArtworkSource string // set from the stored guide row, never from feed data
 
 	xmltvFacts        *xmlProgrammeFacts

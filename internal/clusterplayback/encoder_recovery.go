@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nodewire"
 	"github.com/braedonsaunders/ether/internal/placement"
+	"github.com/braedonsaunders/ether/internal/playbackbuffer"
 	"github.com/braedonsaunders/ether/internal/remotetranscode"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
@@ -172,6 +173,7 @@ func (r *Runtime) finishSupersession(ctx context.Context, x *execution) error {
 	r.mu.Lock()
 	replacement := x.replacement
 	old := x.route
+	output := x.output
 	r.mu.Unlock()
 	if replacement == nil {
 		return nil
@@ -296,7 +298,9 @@ func (r *Runtime) finishSupersession(ctx context.Context, x *execution) error {
 	}
 	r.routeChanged(ctx, route.Fence.Session)
 	if snapshot.State.Generation != uint64(route.Fence.Generation) {
-		err = r.o.OutputBuffer.AdvanceGeneration(old.Fence.Session, snapshot.State, uint64(route.Fence.Generation))
+		var removed []playbackbuffer.Key
+		removed, err = r.o.OutputBuffer.AdvanceGeneration(old.Fence.Session, snapshot.State, uint64(route.Fence.Generation))
+		output.headers.remove(removed)
 	}
 	if err != nil {
 		return err
@@ -380,7 +384,7 @@ func (r *Runtime) startReplacement(ctx context.Context, x *execution) error {
 		return err
 	}
 	r.mu.Lock()
-	output := r.bufferedHandle(route, next.session, &bufferedOutput{headers: make(map[int64]http.Header), supersededAt: -1})
+	output := r.bufferedHandle(route, next.session, &bufferedOutput{headers: x.output.headers, supersededAt: -1})
 	x.previous = append(x.previous, x.output)
 	x.epoch = next.epoch
 	x.route = route

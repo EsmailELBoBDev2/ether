@@ -136,9 +136,9 @@ func reservation(k Key, n int64) Budget {
 
 // Retain reserves five times the declared size (bytes plus bounded parsing
 // workspace) before reading, reduced to exact retained bytes on success. It
-// requires EOF immediately after the declared bytes. Reader must honor ctx itself if its Read can block; no hidden reader
-// goroutine is created. All failed reads release their reservation. Successful
-// bytes are staged and cannot be acquired until Publish or PublishTransition.
+// requires EOF immediately after the declared bytes. A blocking reader must
+// honor ctx itself. Failed reads release their reservation. Successful bytes
+// are staged and cannot be acquired until Publish or PublishTransition.
 func (s *Store) Retain(ctx context.Context, k Key, f Format, n int64, r io.Reader) error {
 	if ctx == nil || r == nil || !validReservation(k, n) || f > FMP4 {
 		return errors.New("invalid retain")
@@ -367,7 +367,7 @@ func (s *Store) PublishTransition(t *FreezeToken, keys []Key) error {
 	}
 	ss.state = t.next
 	ss.frozen = nil
-	s.removeObsoleteStaging(ss)
+	s.removeStaging(ss, true)
 	return nil
 }
 
@@ -429,14 +429,9 @@ func (l *Lease) Close() error {
 // both budgets. Those segments are behind the restart watermark: recovery
 // resumes at floor+1 and never needs them, and the floor segment itself stays
 // as the transition boundary. It releases nothing and reports false when even
-// releasing every such segment would not make the reservation fit.
-func (s *Store) MakeRoom(k Key, n int64) bool {
-	_, ok := s.MakeRoomRemoving(k, n)
-	return ok
-}
-
-// MakeRoomRemoving also returns the evicted keys.
-func (s *Store) MakeRoomRemoving(k Key, n int64) ([]Key, bool) {
+// releasing every such segment would not make the reservation fit. On success,
+// it returns the keys removed.
+func (s *Store) MakeRoom(k Key, n int64) ([]Key, bool) {
 	if !validReservation(k, n) {
 		return nil, false
 	}
@@ -532,10 +527,6 @@ func (s *Store) DiscardStaged(id string) []Key {
 	return s.removeStaging(ss, false)
 }
 
-func (s *Store) removeObsoleteStaging(ss *session) []Key {
-	return s.removeStaging(ss, true)
-}
-
 func (s *Store) removeStaging(ss *session, obsoleteOnly bool) []Key {
 	var removed []Key
 	for k, e := range ss.entries {
@@ -588,16 +579,11 @@ func (ss *session) accepts(k Key) bool {
 
 // AdvanceGeneration is a controller-authorized fixed-grid ownership change.
 // The contiguous published prefix remains immutable and readable. Old staged
-// bytes cannot publish after this CAS; the next generation begins at floor+1.
+// bytes are removed and their keys returned; the next generation begins at
+// floor+1. Pending reservations release their own charges when the reads end.
 // This method does not certify media/audio continuity; the encoder resume
 // contract and independent playback acceptance must establish those facts.
-func (s *Store) AdvanceGeneration(id string, expected State, generation uint64) error {
-	_, err := s.AdvanceGenerationRemoving(id, expected, generation)
-	return err
-}
-
-// AdvanceGenerationRemoving also returns the obsolete staged keys.
-func (s *Store) AdvanceGenerationRemoving(id string, expected State, generation uint64) ([]Key, error) {
+func (s *Store) AdvanceGeneration(id string, expected State, generation uint64) ([]Key, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ss := s.sessions[id]
@@ -605,5 +591,5 @@ func (s *Store) AdvanceGenerationRemoving(id string, expected State, generation 
 		return nil, errors.New("generation CAS failed")
 	}
 	ss.state.Generation = generation
-	return s.removeObsoleteStaging(ss), nil
+	return s.removeStaging(ss, true), nil
 }

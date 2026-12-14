@@ -3,6 +3,7 @@ package onair
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -115,13 +116,18 @@ func (s *Service) lookupReelClipMeta(reelID, clipID string) (reelClipMeta, bool)
 	return m, ok
 }
 
+func (s *Service) indexReelClip(r Reel, c ReelClip) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reelClipIndex[r.ID] == nil {
+		s.reelClipIndex[r.ID] = map[string]reelClipMeta{}
+	}
+	s.reelClipIndex[r.ID][c.ID] = clipMeta(r, c)
+}
+
 // AddLinkClip stores a link-backed clip on reelID without downloading media.
 func (s *Service) AddLinkClip(ctx context.Context, reelID string, in LinkClipInput) (ReelClip, error) {
 	if err := s.o.OperatorPolicy.Require(operatorpolicy.VideoEncode); err != nil {
-		return ReelClip{}, err
-	}
-	r, err := s.Reel(ctx, reelID)
-	if err != nil {
 		return ReelClip{}, err
 	}
 	raw := strings.TrimSpace(in.Source)
@@ -158,6 +164,7 @@ func (s *Service) AddLinkClip(ctx context.Context, reelID string, in LinkClipInp
 		ID:           id,
 		Name:         name,
 		DurationMS:   in.DurationMS,
+		DurationHint: &in.DurationMS,
 		SourceDigest: srcDigest,
 		Status:       "ready",
 		Preview:      "/ether/api/onair/reels/" + reelID + "/clips/" + id + "/preview",
@@ -170,10 +177,20 @@ func (s *Service) AddLinkClip(ctx context.Context, reelID string, in LinkClipInp
 		return ReelClip{}, err
 	}
 
+	s.clipMu.Lock()
+	r, err := s.reelSettings(ctx, reelID)
+	if err != nil {
+		s.clipMu.Unlock()
+		if errors.Is(err, sql.ErrNoRows) {
+			err = ErrNotFound
+		}
+		return ReelClip{}, err
+	}
 	s.assetMu.Lock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		s.assetMu.Unlock()
+		s.clipMu.Unlock()
 		return ReelClip{}, err
 	}
 	_, err = tx.ExecContext(ctx,
@@ -193,15 +210,11 @@ func (s *Service) AddLinkClip(ctx context.Context, reelID string, in LinkClipInp
 	}
 	s.assetMu.Unlock()
 	if err != nil {
+		s.clipMu.Unlock()
 		return ReelClip{}, err
 	}
-
-	s.mu.Lock()
-	if s.reelClipIndex[reelID] == nil {
-		s.reelClipIndex[reelID] = map[string]reelClipMeta{}
-	}
-	s.reelClipIndex[reelID][c.ID] = clipMeta(r, c)
-	s.mu.Unlock()
+	s.indexReelClip(r, c)
+	s.clipMu.Unlock()
 	_, _, c.Cached = s.PeekCachedReelClip(reelID, c.ID)
 	s.notifyReelsChanged(ctx)
 	return c, nil
@@ -232,8 +245,19 @@ func (s *Service) PeekCachedReelClip(reelID, clipID string) (string, time.Durati
 // the in-memory LRU index and records its airing time. It never blocks or resolves.
 func (s *Service) CachedReelClip(reelID, clipID string) (string, bool) {
 	meta, ok := s.lookupReelClipMeta(reelID, clipID)
-	if !ok || !meta.Link {
+	if !ok {
 		return "", false
+	}
+	if !meta.Link {
+		path, ready := s.ReelClipPath(s.ctx, reelID, clipID)
+		if !ready {
+			return "", false
+		}
+		if _, err := nonemptyClipFile(path); err != nil {
+			_, _ = s.requestLocalClip(s.ctx, clipRef{reelID, clipID}, false)
+			return "", false
+		}
+		return path, true
 	}
 	s.clipMu.Lock()
 	defer s.clipMu.Unlock()
@@ -271,48 +295,14 @@ func (s *Service) checkedLinkCache(key string) (linkEntry, bool) {
 
 // ResolveReelClip triggers an on-demand background resolution for console preview.
 func (s *Service) ResolveReelClip(ctx context.Context, reelID, clipID string) (ReelClip, error) {
-	r, err := s.Reel(ctx, reelID)
+	c, err := s.reelClip(ctx, reelID, clipID)
 	if err != nil {
-		return ReelClip{}, err
+		return c, err
 	}
-	var found *ReelClip
-	for i := range r.Clips {
-		if r.Clips[i].ID == clipID {
-			found = &r.Clips[i]
-			break
-		}
-	}
-	if found == nil {
-		return ReelClip{}, ErrNotFound
-	}
-	c := *found
 	if !c.Link {
-		if c.Status == "ready" {
-			if _, err := os.Stat(filepath.Join(s.o.Dir, "reel-"+c.ID+".mp4")); err == nil {
-				c.Cached = true
-				return c, nil
-			}
-			if err := s.o.OperatorPolicy.Require(operatorpolicy.VideoEncode); err != nil {
-				return ReelClip{}, err
-			}
-			s.mu.Lock()
-			delete(s.reelReady, c.ID)
-			s.mu.Unlock()
-			clip := c
-			if !s.enqueue(renderJob{Hash: "reel-" + c.ID, convert: func(ctx context.Context) error {
-				return s.convertClip(ctx, reelID, clip)
-			}}) {
-				return ReelClip{}, fmt.Errorf("render queue full")
-			}
-			// The worker persists conversion progress. Do not write an
-			// older state back over its result.
-			c.Status = "queued"
-			c.Cached = false
-			c.Progress = 0
-		}
-		return c, nil
+		return s.requestLocalClip(ctx, clipRef{reelID, clipID}, true)
 	}
-	return s.resolveLinkClip(r, c)
+	return s.resolveLinkClip(ctx, reelID, c.ID)
 }
 
 type clipRef struct {
@@ -349,8 +339,9 @@ func (s *Service) applyLinkStateLocked(key string, ref clipRef, c *ReelClip) {
 	ent, cached := s.linkCache[key]
 	c.Cached = cached
 	if cached {
+		c.playablePath = ent.Path
 		c.Status, c.Error, c.Progress = "ready", "", 100
-		if c.DurationMS <= 0 {
+		if c.DurationHint == nil || *c.DurationHint == 0 {
 			c.DurationMS = ent.Duration.Milliseconds()
 		}
 		return
@@ -369,10 +360,14 @@ func (s *Service) applyLinkStateLocked(key string, ref clipRef, c *ReelClip) {
 	}
 }
 
-func (s *Service) resolveLinkClip(r Reel, c ReelClip) (ReelClip, error) {
+func (s *Service) resolveLinkClip(ctx context.Context, reelID, clipID string) (ReelClip, error) {
 	s.clipMu.Lock()
 	defer s.clipMu.Unlock()
-	ref := clipRef{r.ID, c.ID}
+	c, err := s.reelClip(ctx, reelID, clipID)
+	if err != nil {
+		return c, err
+	}
+	ref := clipRef{reelID, clipID}
 	meta, ok := s.lookupReelClipMeta(ref.reel, ref.clip)
 	if !ok || !meta.Link {
 		return ReelClip{}, ErrNotFound
@@ -383,6 +378,13 @@ func (s *Service) resolveLinkClip(r Reel, c ReelClip) (ReelClip, error) {
 		s.mu.Lock()
 		ent.LastAired = s.now()
 		s.linkCache[key] = ent
+		s.mu.Unlock()
+		if applyLinkResult(&c, ent, "") {
+			if err := s.setClip(ctx, reelID, c); err != nil {
+				return c, err
+			}
+		}
+		s.mu.Lock()
 		s.applyLinkStateLocked(key, ref, &c)
 		s.mu.Unlock()
 		return c, nil
@@ -603,15 +605,8 @@ func (s *Service) finishLinkJob(job *linkJob, ent linkEntry, problem string, err
 		if readErr != nil || !c.Link || c.Source != job.source {
 			continue
 		}
-		c.Status, c.Error, c.Progress = "error", problem, 0
-		if err == nil {
-			c.Status, c.Error, c.Progress = "ready", "", 100
-			if c.AutoName && ent.Title != "" {
-				c.Name, c.AutoName = ent.Title, false
-			}
-			if c.Attribution == "" {
-				c.Attribution = ent.Attribution
-			}
+		if !applyLinkResult(&c, ent, problem) {
+			continue
 		}
 		if writeErr := s.setClip(s.ctx, ref.reel, c); writeErr != nil && !errors.Is(writeErr, ErrNotFound) {
 			s.o.Logger.Warn("could not save reel clip result", "clip", ref.clip, "error", writeErr)
@@ -648,6 +643,47 @@ func (s *Service) finishLinkJob(job *linkJob, ent linkEntry, problem string, err
 		s.notifyReelsChanged(s.ctx)
 	} else {
 		s.linkFailLog.Fail(err, "source", job.source)
+	}
+}
+
+func applyLinkResult(c *ReelClip, ent linkEntry, problem string) bool {
+	if problem != "" {
+		c.Status, c.Error, c.Progress = "error", problem, 0
+		return true
+	}
+	changed := c.Status != "ready" || c.Progress != 100 || c.Error != ""
+	c.Status, c.Error, c.Progress = "ready", "", 100
+	if c.AutoName && ent.Title != "" {
+		c.Name, c.AutoName = ent.Title, false
+		changed = true
+	}
+	if c.Attribution == "" && ent.Attribution != "" {
+		c.Attribution = ent.Attribution
+		changed = true
+	}
+	return changed
+}
+
+// Older versions also wrote measured durations to the clip row. The source
+// asset still holds the original hint for the first clip using that URL.
+func (s *Service) upgradeLinkDuration(reelID, clipID string) {
+	c, err := s.reelClip(s.ctx, reelID, clipID)
+	if err != nil || c.DurationHint != nil {
+		return
+	}
+	var sourceHint int64
+	err = s.db.QueryRowContext(s.ctx, "SELECT duration_ms FROM onair_assets WHERE digest=?", c.SourceDigest).Scan(&sourceHint)
+	if err != nil {
+		return
+	}
+	hint := c.DurationMS
+	if c.Progress == 100 && sourceHint == 0 {
+		hint = 0
+	}
+	c.DurationHint = &hint
+	c.DurationMS = hint
+	if err := s.setClip(s.ctx, reelID, c); err != nil {
+		s.o.Logger.Warn("could not save reel clip duration hint", "clip", clipID, "error", err)
 	}
 }
 

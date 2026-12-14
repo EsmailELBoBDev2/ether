@@ -106,6 +106,7 @@ type renderJob struct {
 	prepare     func(context.Context) error
 	convert     func(context.Context) error
 	link        *linkJob
+	localClip   *clipRef
 }
 type Service struct {
 	liveJobs       []renderJob
@@ -126,7 +127,8 @@ type Service struct {
 	// channels that fall out of it are cancelled.
 	wantedChannels map[string]bool
 	resources      string
-	reelReady      map[string]bool
+	reelReady      map[string]string
+	clipBacklog    []renderJob
 	linkCache      map[string]linkEntry
 	reelClipIndex  map[string]map[string]reelClipMeta
 	linkJobs       map[string]*linkJob
@@ -205,7 +207,7 @@ func New(o Options) (*Service, error) {
 		linkFail.Now = o.Now
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{blobs: blobStore{dir: o.AssetDir}, nodeID: o.NodeID, assetPoke: make(chan struct{}, 1), upcomingWake: make(chan struct{}, 1), fetching: map[string]chan struct{}{}, reelReady: map[string]bool{}, linkCache: map[string]linkEntry{}, reelClipIndex: map[string]map[string]reelClipMeta{}, linkJobs: map[string]*linkJob{}, linkFailLog: linkFail, resources: fonts.Version(), o: o, db: o.DB, looks: map[string]Look{}, cache: map[string]entry{}, pending: map[string]bool{}, liveSaving: map[string]bool{}, liveSpeed: map[string]liveSpeedRecord{}, renderTimes: map[string]time.Duration{}, pins: map[string]time.Time{}, progress: map[string]*Progress{}, lookJobs: map[string][]string{}, importCancels: map[string]context.CancelFunc{}, liveReady: make(chan struct{}, 1), jobs: make(chan renderJob, 128), clipJobs: make(chan renderJob, 64), importJobs: make(chan renderJob, 64), ctx: ctx, cancel: cancel}
+	s := &Service{blobs: blobStore{dir: o.AssetDir}, nodeID: o.NodeID, assetPoke: make(chan struct{}, 1), upcomingWake: make(chan struct{}, 1), fetching: map[string]chan struct{}{}, reelReady: map[string]string{}, linkCache: map[string]linkEntry{}, reelClipIndex: map[string]map[string]reelClipMeta{}, linkJobs: map[string]*linkJob{}, linkFailLog: linkFail, resources: fonts.Version(), o: o, db: o.DB, looks: map[string]Look{}, cache: map[string]entry{}, pending: map[string]bool{}, liveSaving: map[string]bool{}, liveSpeed: map[string]liveSpeedRecord{}, renderTimes: map[string]time.Duration{}, pins: map[string]time.Time{}, progress: map[string]*Progress{}, lookJobs: map[string][]string{}, importCancels: map[string]context.CancelFunc{}, liveReady: make(chan struct{}, 1), jobs: make(chan renderJob, 128), clipJobs: make(chan renderJob, 64), importJobs: make(chan renderJob, 64), ctx: ctx, cancel: cancel}
 
 	if o.Enabled == nil || o.Enabled() {
 		if err := s.initialize(); err != nil {
@@ -302,9 +304,13 @@ func (s *Service) SetEnabled(enabled bool) {
 	}
 	if enabled {
 		s.ctx, s.cancel = context.WithCancel(context.Background())
+		wasInitialized := s.initialized
 		if err := s.initialize(); err != nil {
 			s.o.Logger.Error("onair initialization failed", "error", err)
 			return
+		}
+		if wasInitialized {
+			s.resumeConversions()
 		}
 		s.startOnce = sync.Once{}
 		s.Start()
@@ -719,7 +725,13 @@ func (s *Service) RenderLead(look, moment string) time.Duration {
 func (s *Service) Ensure(_ context.Context, r core.ClipRequest) {
 	s.WakeUpcoming()
 	if r.ReelClipID != "" {
-		s.ensureReelClip(r)
+		if m, ok := s.lookupReelClipMeta(r.ReelID, r.ReelClipID); ok {
+			if m.Link {
+				s.ensureReelClip(r)
+			} else if _, ready := s.ReelClipPath(s.ctx, r.ReelID, r.ReelClipID); !ready {
+				_, _ = s.requestLocalClip(s.ctx, clipRef{r.ReelID, r.ReelClipID}, false)
+			}
+		}
 		return
 	}
 	s.mu.Lock()
@@ -1147,6 +1159,10 @@ func (s *Service) unwantedChannel(j renderJob) bool {
 func (s *Service) process(j renderJob) {
 	if j.link != nil {
 		s.runLinkJob(j.link)
+		return
+	}
+	if j.localClip != nil {
+		s.processLocalClip(j)
 		return
 	}
 	// A cancelled channel's queued work leaves the lane without rendering.

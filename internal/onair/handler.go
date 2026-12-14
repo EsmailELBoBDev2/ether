@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -243,30 +242,8 @@ func (s *Service) Handler(resources ...func(chi.Router)) http.Handler {
 	r.Get("/reels/{id}/clips/{clip}/preview", func(w http.ResponseWriter, r *http.Request) {
 		reelID := chi.URLParam(r, "id")
 		clipID := chi.URLParam(r, "clip")
-		v, e := s.Reel(r.Context(), reelID)
-		if e == nil {
-			for _, c := range v.Clips {
-				if c.ID != clipID {
-					continue
-				}
-				if c.Link {
-					if p, _, ok := s.PeekCachedReelClip(reelID, clipID); ok {
-						if _, statErr := os.Stat(p); statErr == nil {
-							http.ServeFile(w, r, p)
-							return
-						}
-					}
-				} else if c.Status == "ready" {
-					p := filepath.Join(s.o.Dir, "reel-"+c.ID+".mp4")
-					if _, e = os.Stat(p); e == nil {
-						http.ServeFile(w, r, p)
-						return
-					}
-				}
-			}
-		}
-		if e != nil {
-			result(w, nil, e)
+		if path, ok := s.CachedReelClip(reelID, clipID); ok {
+			http.ServeFile(w, r, path)
 			return
 		}
 		result(w, nil, ErrNotFound)

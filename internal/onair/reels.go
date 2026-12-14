@@ -17,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/mediaproc"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 )
@@ -80,7 +79,6 @@ func (s *Service) Reel(ctx context.Context, id string) (Reel, error) {
 	}
 	r.Clips = sorted
 	rows.Close()
-	s.syncReelClipIndex(r)
 	for i := range r.Clips {
 		if r.Clips[i].Preview == "" {
 			r.Clips[i].Preview = "/ether/api/onair/reels/" + r.ID + "/clips/" + r.Clips[i].ID + "/preview"
@@ -89,8 +87,12 @@ func (s *Service) Reel(ctx context.Context, id string) (Reel, error) {
 			s.applyLinkState(r, &r.Clips[i])
 		} else {
 			s.mu.Lock()
-			r.Clips[i].Cached = s.reelReady[r.Clips[i].ID]
+			path := s.reelReady[r.Clips[i].ID]
 			s.mu.Unlock()
+			if path == s.localClipPath(r.Clips[i]) {
+				r.Clips[i].Cached = true
+				r.Clips[i].playablePath = path
+			}
 		}
 	}
 	if s.o.ReelChannels != nil {
@@ -148,8 +150,7 @@ func (s *Service) SaveReel(ctx context.Context, r Reel) (Reel, error) {
 	if e != nil {
 		return r, e
 	}
-	_, e = s.db.ExecContext(ctx, "INSERT INTO onair_reels(id,data,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at", r.ID, string(b), time.Now().Unix())
-	if e != nil {
+	if e = s.saveReelSettings(ctx, r, b); e != nil {
 		return r, e
 	}
 	saved, e := s.Reel(ctx, r.ID)
@@ -158,7 +159,91 @@ func (s *Service) SaveReel(ctx context.Context, r Reel) (Reel, error) {
 	}
 	return saved, e
 }
+func (s *Service) reelSettings(ctx context.Context, id string) (Reel, error) {
+	var r Reel
+	var data string
+	err := s.db.QueryRowContext(ctx, "SELECT data FROM onair_reels WHERE id=?", id).Scan(&data)
+	if err != nil {
+		return r, err
+	}
+	err = json.Unmarshal([]byte(data), &r)
+	return r, err
+}
+
+func (s *Service) saveReelSettings(ctx context.Context, r Reel, data []byte) error {
+	s.clipMu.Lock()
+	defer s.clipMu.Unlock()
+	old, err := s.reelSettings(ctx, r.ID)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	var changed []ReelClip
+	if err == nil && (old.TrimSilence != r.TrimSilence || old.LoudnessMatch != r.LoudnessMatch) {
+		rows, err := s.db.QueryContext(ctx, "SELECT data FROM onair_reel_clips WHERE reel_id=?", r.ID)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var raw string
+			var c ReelClip
+			if err = rows.Scan(&raw); err == nil {
+				err = json.Unmarshal([]byte(raw), &c)
+			}
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			if !c.Link {
+				c.Status, c.Error, c.Progress = "converting", "", 0
+				changed = append(changed, c)
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, "INSERT INTO onair_reels(id,data,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at", r.ID, string(data), time.Now().Unix())
+	if err != nil {
+		return err
+	}
+	for _, c := range changed {
+		if err := writeClip(ctx, tx, r.ID, c); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	for id, meta := range s.reelClipIndex[r.ID] {
+		meta.TrimSilence, meta.LoudnessMatch = r.TrimSilence, r.LoudnessMatch
+		s.reelClipIndex[r.ID][id] = meta
+	}
+	s.mu.Unlock()
+	for _, c := range changed {
+		s.queueLocalClip(clipRef{r.ID, c.ID})
+	}
+	return nil
+}
+
 func (s *Service) DeleteReel(ctx context.Context, id string) error {
+	err := s.deleteReel(ctx, id)
+	if err == nil {
+		s.notifyReelsChanged(ctx)
+	}
+	return err
+}
+
+func (s *Service) deleteReel(ctx context.Context, id string) error {
+	s.clipMu.Lock()
+	defer s.clipMu.Unlock()
 	r, e := s.Reel(ctx, id)
 	if e != nil {
 		return e
@@ -199,9 +284,8 @@ func (s *Service) DeleteReel(ctx context.Context, id string) error {
 			s.mu.Lock()
 			delete(s.reelReady, c.ID)
 			s.mu.Unlock()
-			os.Remove(filepath.Join(s.o.Dir, "reel-"+c.ID+".mp4"))
+			os.Remove(s.localClipPath(c))
 		}
-		s.notifyReelsChanged(ctx)
 	}
 	return e
 }
@@ -231,13 +315,19 @@ func (s *Service) renameClip(ctx context.Context, reel, id, name string) (ReelCl
 }
 
 func (s *Service) setClip(ctx context.Context, reel string, c ReelClip) error {
+	return writeClip(ctx, s.db, reel, c)
+}
+
+func writeClip(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, reel string, c ReelClip) error {
 	stored := c
 	stored.Cached = false
 	b, e := json.Marshal(stored)
 	if e != nil {
 		return e
 	}
-	res, e := s.db.ExecContext(ctx, "UPDATE onair_reel_clips SET name=?,duration_ms=?,status=?,error=?,data=? WHERE id=? AND reel_id=?", stored.Name, stored.DurationMS, stored.Status, stored.Error, string(b), stored.ID, reel)
+	res, e := db.ExecContext(ctx, "UPDATE onair_reel_clips SET name=?,duration_ms=?,status=?,error=?,data=? WHERE id=? AND reel_id=?", stored.Name, stored.DurationMS, stored.Status, stored.Error, string(b), stored.ID, reel)
 	if e != nil {
 		return e
 	}
@@ -298,75 +388,18 @@ func (s *Service) uploadClip(ctx context.Context, reel, name, source, attributio
 	}
 	c.Preview = "/ether/api/onair/reels/" + reel + "/clips/" + c.ID + "/preview"
 	data, _ := json.Marshal(c)
-	_, e = s.db.ExecContext(ctx, "INSERT INTO onair_reel_clips(id,reel_id,name,duration_ms,source_digest,status,created_at,data) VALUES(?,?,?,0,?,'converting',?,?) ON CONFLICT(id) DO NOTHING", c.ID, reel, c.Name, a.Digest, time.Now().UnixNano(), string(data))
+	s.clipMu.Lock()
+	defer s.clipMu.Unlock()
+	res, e := s.db.ExecContext(ctx, "INSERT INTO onair_reel_clips(id,reel_id,name,duration_ms,source_digest,status,created_at,data) VALUES(?,?,?,0,?,'converting',?,?) ON CONFLICT(id) DO NOTHING", c.ID, reel, c.Name, a.Digest, time.Now().UnixNano(), string(data))
 	if e != nil {
 		return c, e
 	}
-	job := renderJob{Hash: "reel-" + c.ID, convert: func(ctx context.Context) error { return s.convertClip(ctx, reel, c) }}
-	if !s.enqueue(job) {
-		c.Status = "error"
-		c.Error = "render queue full"
-		s.setClip(ctx, reel, c)
-		return c, fmt.Errorf("render queue full")
+	if count, _ := res.RowsAffected(); count == 0 {
+		return s.reelClip(ctx, reel, c.ID)
 	}
+	s.indexReelClip(Reel{ID: reel}, c)
+	s.queueLocalClip(clipRef{reel, c.ID})
 	return c, nil
-}
-func (s *Service) convertClip(ctx context.Context, reel string, c ReelClip) (err error) {
-	defer func() {
-		if err != nil && ctx.Err() == nil {
-			c.Status = "error"
-			c.Error = err.Error()
-			s.clipProgress(s.ctx, reel, c)
-		}
-	}()
-	c.Status = "converting"
-	c.Progress = 0
-	s.clipProgress(ctx, reel, c)
-	if s.o.Probe == nil || s.o.FFmpeg == nil {
-		return fmt.Errorf("media conversion unavailable")
-	}
-	source, err := s.assetPath(ctx, c.SourceDigest)
-	if err != nil {
-		return err
-	}
-	info, err := s.o.Probe(ctx, source)
-	if err != nil {
-		return err
-	}
-	if info.Duration <= 0 || info.Duration > 3*time.Minute {
-		return fmt.Errorf("reel clip maximum 3 minutes")
-	}
-	hasVideo, hasAudio := false, false
-	for _, st := range info.Streams {
-		hasVideo = hasVideo || st.Type == "video"
-		hasAudio = hasAudio || st.Type == "audio"
-	}
-	if !hasVideo {
-		return fmt.Errorf("clip has no video")
-	}
-	r, err := s.Reel(ctx, reel)
-	if err != nil {
-		return err
-	}
-	out := filepath.Join(s.o.Dir, "reel-"+c.ID+".mp4")
-	dur, err := s.encodeNormalizedClip(ctx, s.clipPlan(r.LoudnessMatch, r.TrimSilence), source, out, info.Duration, hasAudio, func(pct float64) {
-		c.Progress = pct
-		s.clipProgress(ctx, reel, c)
-	})
-	if err != nil {
-		return err
-	}
-	c.DurationMS = dur.Milliseconds()
-	s.mu.Lock()
-	s.reelReady[c.ID] = true
-	s.mu.Unlock()
-	c.Status = "ready"
-	c.Progress = 100
-	err = s.clipProgress(ctx, reel, c)
-	if err == nil {
-		s.notifyReelsChanged(ctx)
-	}
-	return err
 }
 
 type normalizationPlan struct {
@@ -395,12 +428,8 @@ func nonemptyClipFile(path string) (os.FileInfo, error) {
 }
 
 func (s *Service) normalizeClipFile(ctx context.Context, plan normalizationPlan, source, out string, progress func(float64)) (time.Duration, error) {
-	return s.normalizeClip(ctx, Reel{LoudnessMatch: plan.loudness, TrimSilence: plan.trimSilence}, plan, source, out, progress)
-}
-
-func (s *Service) normalizeClip(ctx context.Context, r Reel, plan normalizationPlan, source, out string, progress func(float64)) (time.Duration, error) {
 	if s.o.NormalizeClip != nil {
-		return s.o.NormalizeClip(ctx, r, source, out)
+		return s.o.NormalizeClip(ctx, Reel{LoudnessMatch: plan.loudness, TrimSilence: plan.trimSilence}, source, out)
 	}
 	if s.o.Probe == nil || s.o.FFmpeg == nil {
 		return 0, fmt.Errorf("media conversion unavailable")
@@ -439,11 +468,6 @@ func (s *Service) encodeNormalizedClip(ctx context.Context, plan normalizationPl
 			return 0, fmt.Errorf("clip is silent")
 		}
 	}
-	defer func() {
-		if err != nil {
-			os.Remove(out)
-		}
-	}()
 	w, h := plan.width, plan.height
 	if w < 2 || h < 2 || w > 1920 || h > 1080 || w%2 != 0 || h%2 != 0 {
 		return 0, fmt.Errorf("invalid working size")
@@ -510,6 +534,13 @@ func (s *Service) encodeNormalizedClip(ctx context.Context, plan normalizationPl
 	if encoded.Duration <= 0 {
 		return 0, fmt.Errorf("converted video has no duration")
 	}
+	hasVideo := false
+	for _, stream := range encoded.Streams {
+		hasVideo = hasVideo || stream.Type == "video"
+	}
+	if !hasVideo {
+		return 0, fmt.Errorf("converted file has no video")
+	}
 	if err = os.Rename(tmp, out); err != nil {
 		return 0, err
 	}
@@ -521,33 +552,6 @@ func (s *Service) workingSize() (int, int) {
 		return s.o.WorkingSize()
 	}
 	return 1920, 1080
-}
-
-var _ *core.MediaInfo
-
-// resumeConversions repairs jobs interrupted by a process restart.
-func (s *Service) resumeConversions() {
-	rs, e := s.Reels(s.ctx)
-	if e != nil {
-		return
-	}
-	for _, r := range rs {
-		for _, c := range r.Clips {
-			if c.Link {
-				continue
-			}
-			if c.Status == "converting" {
-				s.enqueue(renderJob{Hash: "reel-" + c.ID, convert: func(ctx context.Context) error { return s.convertClip(ctx, r.ID, c) }})
-			}
-		}
-	}
-}
-
-func (s *Service) clipProgress(ctx context.Context, reel string, c ReelClip) error {
-	if e := s.db.QueryRowContext(ctx, "SELECT name FROM onair_reel_clips WHERE id=? AND reel_id=?", c.ID, reel).Scan(&c.Name); e != nil {
-		return e
-	}
-	return s.setClip(ctx, reel, c)
 }
 
 // silenceEdges trims only edge silence, preserving video/audio alignment and
@@ -587,37 +591,42 @@ func (s *Service) silenceEdges(ctx context.Context, path string, duration time.D
 }
 
 func (s *Service) DeleteClip(ctx context.Context, reel, id string) error {
+	err := s.removeClip(ctx, reel, id)
+	if err == nil {
+		s.notifyReelsChanged(ctx)
+	}
+	return err
+}
+
+func (s *Service) removeClip(ctx context.Context, reel, id string) error {
 	s.cancelImport(id)
-	res, e := s.db.ExecContext(ctx, "DELETE FROM onair_imports WHERE id=? AND reel_id=?", id, reel)
-	if e != nil {
-		return e
+	s.clipMu.Lock()
+	defer s.clipMu.Unlock()
+	res, err := s.db.ExecContext(ctx, "DELETE FROM onair_imports WHERE id=? AND reel_id=?", id, reel)
+	if err != nil {
+		return err
 	}
 	removed, _ := res.RowsAffected()
-	r, e := s.Reel(ctx, reel)
-	if e != nil {
-		return e
-	}
-	for _, c := range r.Clips {
-		if c.ID == id {
-			e = s.deleteClipRow(ctx, reel, c)
-			if e == nil {
-				if c.Link {
-					s.cancelLinkClip(reel, c)
-				}
-				s.mu.Lock()
-				delete(s.reelReady, c.ID)
-				delete(s.reelClipIndex[reel], c.ID)
-				s.mu.Unlock()
-				os.Remove(filepath.Join(s.o.Dir, "reel-"+c.ID+".mp4"))
-				s.notifyReelsChanged(ctx)
-			}
-			return e
+	c, err := s.reelClip(ctx, reel, id)
+	if err != nil {
+		if err == ErrNotFound && removed > 0 {
+			return nil
 		}
+		return err
 	}
-	if removed > 0 {
-		return nil
+	if err := s.deleteClipRow(ctx, reel, c); err != nil {
+		return err
 	}
-	return ErrNotFound
+	if c.Link {
+		s.cancelLinkClip(reel, c)
+	} else {
+		_ = os.Remove(s.localClipPath(c))
+	}
+	s.mu.Lock()
+	delete(s.reelReady, c.ID)
+	delete(s.reelClipIndex[reel], c.ID)
+	s.mu.Unlock()
+	return nil
 }
 
 // deleteClipRow deletes one clip and, in the same transaction, its source
@@ -687,20 +696,16 @@ func (s *Service) loadReels() {
 		return
 	}
 	for _, r := range rs {
+		s.syncReelClipIndex(r)
 		for _, c := range r.Clips {
 			if c.Link {
-				if c.Status == "downloading" || c.Status == "converting" || c.Status == "queued" {
-					c.Status = "ready"
-					c.Progress = 0
-					_ = s.setClip(s.ctx, r.ID, c)
-				}
+				s.upgradeLinkDuration(r.ID, c.ID)
 				continue
 			}
-			if c.Status == "ready" {
-				if st, e := os.Stat(filepath.Join(s.o.Dir, "reel-"+c.ID+".mp4")); e == nil && st.Size() > 0 {
-					s.mu.Lock()
-					s.reelReady[c.ID] = true
-					s.mu.Unlock()
+			if c.DurationMS > 0 {
+				path := s.localClipPath(c)
+				if _, err := nonemptyClipFile(path); err == nil {
+					s.reelReady[c.ID] = path
 				}
 			}
 		}

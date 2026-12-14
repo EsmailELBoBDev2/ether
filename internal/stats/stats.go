@@ -880,7 +880,7 @@ func (s *Service) History(ctx context.Context, since, until time.Time, user int6
 	if err != nil || len(pending) == 0 {
 		return rows, err
 	}
-	return mergeHistory(rows, pending, since, until, user, limit), nil
+	return mergeHistory(rows, pendingHistoryRows(pending, since, until, user, ""), limit), nil
 }
 
 // History includes delivered plays, failed starts, and terminal refusals.
@@ -959,6 +959,7 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 		rows, err := s.History(ctx, since, until, user, limit)
 		return historyPage{Rows: rows}, err
 	}
+	pending := s.pendingPlays()
 	// Resolving labels, reading rows, and counting totals must see the same
 	// plays, including concurrent writes and viewer renames.
 	d := store.DialectOf(s.db)
@@ -972,8 +973,9 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 	}
 	defer tx.Rollback()
 	var filter historyFilter
+	var needle string
 	if query != "" {
-		needle := namematch.Fold(query)
+		needle = namematch.Fold(query)
 		if needle == "" || strings.ContainsRune(needle, 0) {
 			return historyPage{Rows: []Play{}}, nil
 		}
@@ -988,10 +990,19 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 		listArgs = append(slices.Clone(args), filter.args...)
 	}
 	page.Rows, err = historyRows(ctx, tx, listWhere, listArgs, limit)
-	if err != nil || !withTotals {
+	if err != nil {
 		return page, err
 	}
-	page.Totals, err = readHistoryTotals(ctx, tx, d, where, args, filter)
+	visible := pendingHistoryRows(pending, since, until, user, needle)
+	if len(visible) > 0 {
+		page.Rows = mergeHistory(page.Rows, visible, limit)
+	}
+	if withTotals {
+		page.Totals, err = readHistoryTotals(ctx, tx, d, where, args, filter)
+		if err == nil && len(visible) > 0 {
+			err = addPendingHistoryTotals(ctx, tx, &page.Totals, listWhere, listArgs, visible)
+		}
+	}
 	return page, err
 }
 

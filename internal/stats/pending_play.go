@@ -2,9 +2,14 @@ package stats
 
 import (
 	"cmp"
+	"context"
+	"database/sql"
+	"errors"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/namematch"
 )
 
 func (s *Service) playStillPending(q queuedPlay) bool {
@@ -69,11 +74,8 @@ func (r playSnapshot) historyPlay() Play {
 	return row
 }
 
-func mergeHistory(rows []Play, pending []playSnapshot, since, until time.Time, user int64, limit int) []Play {
-	positions := make(map[string]int, len(rows))
-	for i, row := range rows {
-		positions[row.ID] = i
-	}
+func pendingHistoryRows(pending []playSnapshot, since, until time.Time, user int64, needle string) []Play {
+	rows := make([]Play, 0, len(pending))
 	for _, r := range pending {
 		row := r.historyPlay()
 		if row.Started < since.Unix() || row.Started >= until.Unix() || user != 0 && user != row.UserID {
@@ -87,6 +89,32 @@ func mergeHistory(rows []Play, pending []playSnapshot, since, until time.Time, u
 		} else if r.measure.pictured == 0 && row.Bytes == 0 && row.WatchedMS == 0 && !row.Completed && !row.FailedStart && row.Error == "" {
 			continue
 		}
+		if needle != "" && !matchesPendingHistory(row, needle) {
+			continue
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func matchesPendingHistory(row Play, needle string) bool {
+	for _, label := range [...]string{
+		row.Username, row.Title, strings.Join([]string{row.Device, row.Platform, row.Decision}, " "),
+		strings.Join([]string{row.ChannelNumber, row.ChannelName, row.LiveSourceName, row.LiveLoginLabel}, " "),
+	} {
+		if strings.Contains(namematch.Fold(label), needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func mergeHistory(rows, pending []Play, limit int) []Play {
+	positions := make(map[string]int, len(rows))
+	for i, row := range rows {
+		positions[row.ID] = i
+	}
+	for _, row := range pending {
 		if i, ok := positions[row.ID]; ok {
 			old := rows[i]
 			if old.Updated > row.Updated {
@@ -108,6 +136,45 @@ func mergeHistory(rows []Play, pending []playSnapshot, since, until time.Time, u
 		limit = 100
 	}
 	return rows[:min(limit, len(rows))]
+}
+
+// The indexed totals remain authoritative for stored rows. Apply only the
+// pending deltas against the same read snapshot, including viewers who have
+// never had a stored play in this window.
+func addPendingHistoryTotals(ctx context.Context, tx *sql.Tx, totals *historyTotals, where string, args []any, pending []Play) error {
+	addedViewers := make(map[int64]bool)
+	for _, row := range pending {
+		var updated, watched int64
+		var completed bool
+		err := tx.QueryRowContext(ctx, `SELECT updated,watched_ms,completed FROM stats_plays
+WHERE id=? AND (`+historyRecorded+` OR `+historyRefused+`) AND `+where,
+			append([]any{row.ID}, args...)...).Scan(&updated, &watched, &completed)
+		if errors.Is(err, sql.ErrNoRows) {
+			totals.Plays++
+			if !addedViewers[row.UserID] {
+				var exists bool
+				err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM stats_plays
+WHERE user_id=? AND (`+historyRecorded+` OR `+historyRefused+`) AND `+where+`)`,
+					append([]any{row.UserID}, args...)...).Scan(&exists)
+				if err != nil {
+					return err
+				}
+				if !exists {
+					totals.UniqueViewers++
+				}
+				addedViewers[row.UserID] = true
+			}
+		} else if err != nil {
+			return err
+		}
+		if row.Updated >= updated {
+			totals.WatchedMS += max(0, row.WatchedMS-watched)
+			if row.Completed && !completed {
+				totals.Completed++
+			}
+		}
+	}
+	return nil
 }
 
 // PlaybackDeviceObservation is a recent playback's device as seen by the

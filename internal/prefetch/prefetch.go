@@ -396,7 +396,9 @@ func (p *Prefetcher) enqueue(j job) bool {
 	}
 	select {
 	case p.jobs <- j:
-		p.seen[j.id] = &entry{state: stateQueued, at: now, ttl: j.ttl}
+		if j.postplay == nil {
+			p.seen[j.id] = &entry{state: stateQueued, at: now, ttl: j.ttl}
+		}
 		p.pending++
 		p.mu.Unlock()
 		return true
@@ -445,7 +447,9 @@ func (p *Prefetcher) runJob(j job) {
 	ctx, cancel := context.WithTimeout(parent, p.opts.JobTimeout)
 	var err error
 	ran := false
-	if cfg := p.config(); !cfg.DisableSpeculation && cfg.Mode != "off" {
+	// Session jobs own their eligibility and settle their reservation even
+	// when warming is switched off while they are queued.
+	if cfg := p.config(); j.postplay != nil || (!cfg.DisableSpeculation && cfg.Mode != "off") {
 		ran = true
 		err = j.run(context.WithValue(core.WithUnattendedSearch(ctx), jobOutcomeKey{}, outcome))
 	}
@@ -455,17 +459,21 @@ func (p *Prefetcher) runJob(j job) {
 	p.mu.Lock()
 	p.running--
 	p.pending--
-	e := p.seen[j.id]
-	if e == nil {
-		e = &entry{ttl: j.ttl}
-		p.seen[j.id] = e
+	if j.postplay == nil {
+		e := p.seen[j.id]
+		if e == nil {
+			e = &entry{ttl: j.ttl}
+			p.seen[j.id] = e
+		}
+		e.at = p.now()
+		e.state = stateDone
+		if err != nil {
+			e.state = stateFailed
+		}
 	}
-	e.at = p.now()
 	if err != nil {
-		e.state = stateFailed
 		p.stats.Failed++
 	} else {
-		e.state = stateDone
 		p.stats.Completed++
 	}
 	p.idle.Broadcast()

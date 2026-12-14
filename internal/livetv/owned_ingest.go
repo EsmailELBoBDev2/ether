@@ -299,6 +299,10 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 			if ctx.Err() != nil {
 				return progress, ctx.Err()
 			}
+			var providerErr *TuneError
+			if in.hashSource && errors.As(err, &providerErr) && streamAccessExpired(providerErr.UpstreamStatus) {
+				return progress, &segmentError{err}
+			}
 			if in.failMSN == s.msn {
 				in.failures++
 			} else {

@@ -614,6 +614,16 @@ func (p *passthroughProducer) run(ctx context.Context) {
 		isSegErr := errors.As(err, &segErr)
 		var providerErr *TuneError
 		pluginDenied := p.src.streamOpenURL != "" && errors.As(err, &providerErr) && streamAccessExpired(providerErr.UpstreamStatus)
+		if pluginDenied && !p.reresolved {
+			p.reresolved = true
+			p.log.Info("owned passthrough renewing denied stream", "status", providerErr.UpstreamStatus)
+			if rerr := p.reresolve(ctx); rerr == nil {
+				p.errs, backoff = 0, 250*time.Millisecond
+				continue
+			} else {
+				p.log.Warn("owned passthrough stream renewal failed", Diagnose("source_resolve", rerr).LogAttrs()...)
+			}
+		}
 		if status, ok := expiredProviderStatus(err); ok && (!isSegErr || status == http.StatusForbidden) {
 			p.invalidateDirect(status)
 		}
@@ -664,6 +674,10 @@ func (p *passthroughProducer) run(ctx context.Context) {
 			// Every source failing fast must not become a request storm:
 			// rounds without progress back off up to ten seconds while
 			// slate holds the playlist.
+			if pluginDenied {
+				p.stalls++
+				p.churn(ctx, "stall")
+			}
 			p.s.recordSourceHealth(p.c.ID, p.src, firstErr(err, errOriginStalled), false)
 			p.failover(ctx)
 			sleepCtx(ctx, p.roundDelay())

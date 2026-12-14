@@ -535,10 +535,16 @@ func (s *Service) resolveStreamSource(ctx context.Context, c Channel, src *Strea
 	if opener == nil {
 		return "", nil, core.ErrNotAvailable
 	}
-	opened, err := opener(ctx, c, request)
+	// The same provider session can feed several output paths. A concurrent
+	// open for the same channel input can invalidate the first replacement.
+	key := c.ID + "\x00" + providerSourceID(c, request) + "\x00" + request.ID + "\x00" + request.URL
+	value, err, _ := s.pluginStreamOpen.Do(key, func() (any, error) {
+		return opener(ctx, c, request)
+	})
 	if err != nil {
 		return "", nil, err
 	}
+	opened := value.(OpenedStream)
 	if !validHTTP(opened.URL) {
 		return "", nil, core.ErrNotAvailable
 	}

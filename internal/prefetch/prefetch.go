@@ -636,12 +636,10 @@ func (p *Prefetcher) warmPass(ctx context.Context) error {
 			p.log.Warn("in-progress lookup failed", "user", u.ID, "err", err)
 			continue
 		}
-		// State returns most recent first. Old accounts cost no source IO.
-		if len(list) == 0 || p.now().Sub(maxTime(list[0].LastViewedAt, list[0].UpdatedAt)) > 7*24*time.Hour {
-			continue
-		}
+		// State sorts by last viewing. An older viewing can have a recent update.
+		cutoff := p.now().Add(-7 * 24 * time.Hour)
 		for _, st := range list {
-			if st.ViewOffset <= 0 || p.now().Sub(maxTime(st.LastViewedAt, st.UpdatedAt)) > 7*24*time.Hour {
+			if st.ViewOffset <= 0 || maxTime(st.LastViewedAt, st.UpdatedAt).Before(cutoff) {
 				continue
 			}
 			if k := st.Key.Kind(); k != core.KindMovie && k != core.KindEpisode {

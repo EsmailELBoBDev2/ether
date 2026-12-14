@@ -1987,8 +1987,9 @@ var (
 	ErrUnsupportedBody = errors.New("plugins: request body cannot be delivered to the plugin")
 	ErrJobsBusy        = core.ErrJobsBusy
 
-	ErrDigestMismatch = errors.New("plugins: artifact digest does not match")
-	ErrRevoked        = errors.New("plugins: plugin was revoked")
+	ErrDigestMismatch           = errors.New("plugins: artifact digest does not match")
+	ErrCatalogueVersionNotFound = errors.New("catalogue: version not found")
+	ErrRevoked                  = errors.New("plugins: plugin was revoked")
 )
 
 // RateLimitError reports a rate-limited host call together with when the

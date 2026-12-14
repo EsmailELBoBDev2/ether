@@ -242,8 +242,8 @@ func TestFileUpdateKeepsCatalogueVerification(t *testing.T) {
 	cat.artifact.Version, cat.artifact.SHA256 = "1.1.0", digestOf(v2)
 	m.SetCatalogue(cat)
 	other := buildTestEtherPkg(t, id, "1.1.0", []string{"example.com"})
-	if _, err := m.UpdateFromPackage(ctx, id, other, InstallOptions{}); !errors.Is(err, ErrDigestMismatch) {
-		t.Fatalf("expected digest mismatch, got %v", err)
+	if _, err := m.UpdateFromPackage(ctx, id, other, InstallOptions{}); !errors.Is(err, ErrMarketplaceFileUpdate) {
+		t.Fatalf("expected Marketplace file update refusal, got %v", err)
 	}
 	r, err := m.UpdateFromPackage(ctx, id, v2, InstallOptions{})
 	if err != nil || !r.Verified || r.SourceKind != "catalogue" || r.Version != "1.1.0" {

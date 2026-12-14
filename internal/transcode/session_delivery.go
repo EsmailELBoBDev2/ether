@@ -40,6 +40,19 @@ func (s *Session) ArchiveRangeComplete() bool {
 	return s.total > 0 && s.segmentPublishedLocked(0, s.total-1)
 }
 
+// Ladder requests can include encoder handoff as well as muxing. Allow
+// three target durations, with headroom for short-segment renditions.
+func (s *Session) mediaPublicationWaitLocked() time.Duration {
+	if s.isDASH() || s.liveInput || len(s.rungs) < 2 || s.m.opts.segmentTimeoutSet {
+		return s.m.opts.segmentTimeout
+	}
+	target := s.segDur
+	if s.plan != nil {
+		target = s.plan.TargetDuration()
+	}
+	return max(10*time.Second, 3*target)
+}
+
 // ServeSegment implements core.HLSSession. n == InitSegment serves the fMP4
 // init segment. For DASH sessions it serves the first representation.
 func (s *Session) ServeSegment(w http.ResponseWriter, r *http.Request, n int) {
@@ -96,6 +109,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 	if s.beginMediaReadLocked(r.Method) {
 		defer s.mediaReads.Add(-1)
 	}
+	wait := s.mediaPublicationWaitLocked()
 	s.mu.Unlock()
 	warm := s.resumeSession(n)
 	if r != nil && r.Method == http.MethodGet {
@@ -127,8 +141,8 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		padC = tick.C
 	}
 	waitStart := time.Now()
-	timeout := time.NewTimer(s.m.opts.segmentTimeout)
-	defer timeout.Stop()
+	waitCtx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
 	restarts := 0
 	s.mu.Lock()
 	s.reqSeq++
@@ -168,7 +182,8 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		s.mu.Unlock()
 	}()
 	for {
-		if r.Context().Err() != nil {
+		if err := waitCtx.Err(); err != nil {
+			s.writeMediaWaitError(w, "segment", t, n, err)
 			return
 		}
 		s.mu.Lock()
@@ -319,7 +334,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			}
 		}
 		if r.Method != http.MethodGet &&
-			(s.cur == nil || s.cur.track != t) {
+			(s.cur == nil || s.cur.track != t) && !s.pendingRunCoversLocked(t, dependency) {
 			s.mu.Unlock()
 			http.Error(w, "rendition not active", http.StatusServiceUnavailable)
 			return
@@ -371,13 +386,15 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 					s.log.Debug("restarting indexed Matroska copy for seek", "segment", seekSegment,
 						"producer_next", s.cur.next(), "request_ms", time.Since(waitStart).Milliseconds())
 				}
-				if err := s.tryStartRunWithDemandLocked(r.Context(), seekSegment, s.failures > 0, why); err != nil {
+				if err := s.tryStartRunWithDemandLocked(waitCtx, seekSegment, s.failures > 0, why); err != nil {
 					s.mu.Unlock()
-					if err == errStartSuperseded {
+					switch {
+					case waitCtx.Err() != nil:
+						s.writeMediaWaitError(w, "segment", t, n, waitCtx.Err())
+					case err == errStartSuperseded:
 						superseded = true
 						continue
-					}
-					if r.Context().Err() == nil {
+					default:
 						s.writeMediaStartError(w, "segment", t, n, err)
 					}
 					return
@@ -417,18 +434,28 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 					}
 				}
 				padded = true
-			case <-r.Context().Done():
+			case <-waitCtx.Done():
 				stopTimer(dwell)
-				return
-			case <-timeout.C:
-				stopTimer(dwell)
-				s.log.Warn("timed out waiting for segment", "segment", n)
-				http.Error(w, "timed out waiting for segment", http.StatusGatewayTimeout)
+				s.writeMediaWaitError(w, "segment", t, n, waitCtx.Err())
 				return
 			}
 		}
 		stopTimer(dwell)
 	}
+}
+
+func (s *Session) writeMediaWaitError(w http.ResponseWriter, resource string, track, n int, err error) {
+	if s.log != nil {
+		s.log.Debug("media publication wait ended", "resource", resource, "track", track,
+			"segment", n, "err", err)
+	}
+	// Even if a disconnect prevents the error reaching the caller, leave an
+	// explicit status instead of returning an unwritten implicit success.
+	status := http.StatusServiceUnavailable
+	if s.isDASH() && errors.Is(err, context.DeadlineExceeded) {
+		status = http.StatusGatewayTimeout
+	}
+	http.Error(w, http.StatusText(status), status)
 }
 
 // startupBufferDependencyLocked returns the first missing fragment of the
@@ -839,7 +866,7 @@ func (s *Session) needsRestartLocked(n int) bool {
 	if s.liveRecovering || s.headerRecovering || s.retryRecovering || s.skipProbing {
 		return false
 	}
-	if s.pendingStart && s.pendingSegment == n && s.pendingTrack == s.wantTrack {
+	if s.pendingRunCoversLocked(s.wantTrack, n) {
 		return false
 	}
 	r := s.cur
@@ -854,6 +881,16 @@ func (s *Session) needsRestartLocked(n int) bool {
 		return true
 	}
 	return n > r.next()+s.restartLimit() || s.indexedMKVSeekAheadLocked(n)
+}
+
+func (s *Session) pendingRunCoversLocked(track, n int) bool {
+	if !s.pendingStart || track != s.pendingTrack {
+		return false
+	}
+	// An HLS map can start a rendition at the last confirmed segment.
+	// A concurrent request just ahead can use that same launch.
+	return n == s.pendingSegment || !s.isDASH() && len(s.rungs) > 1 &&
+		n > s.pendingSegment && n-s.pendingSegment <= s.restartLimit()
 }
 
 // An indexed Plex Android Matroska copy can start at the requested GOP.
@@ -977,9 +1014,10 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 	if s.beginMediaReadLocked(r.Method) {
 		defer s.mediaReads.Add(-1)
 	}
+	wait := s.mediaPublicationWaitLocked()
 	s.mu.Unlock()
-	timeout := time.NewTimer(s.m.opts.segmentTimeout)
-	defer timeout.Stop()
+	waitCtx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
 	s.mu.Lock()
 	s.reqSeq++
 	seq := s.reqSeq
@@ -988,7 +1026,8 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 	superseded := false
 	waitingRun := 0
 	for {
-		if r.Context().Err() != nil {
+		if err := waitCtx.Err(); err != nil {
+			s.writeMediaWaitError(w, "init", t, InitSegment, err)
 			return
 		}
 		s.mu.Lock()
@@ -1046,7 +1085,7 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 					return
 				}
 			}
-			http.Error(w, "init segment missing", http.StatusInternalServerError)
+			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 			return
 		}
 		if errors.Is(s.failErr, errHardwareDevice) || errors.Is(s.failErr, errNoContinuation) {
@@ -1123,13 +1162,15 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 				if start < 0 {
 					start = 0
 				}
-				if err := s.tryStartRunWithDemandLocked(r.Context(), start, s.failures > 0, "rendition init"); err != nil {
+				if err := s.tryStartRunWithDemandLocked(waitCtx, start, s.failures > 0, "rendition init"); err != nil {
 					s.mu.Unlock()
-					if err == errStartSuperseded {
+					switch {
+					case waitCtx.Err() != nil:
+						s.writeMediaWaitError(w, "init", t, InitSegment, waitCtx.Err())
+					case err == errStartSuperseded:
 						superseded = true
 						continue
-					}
-					if r.Context().Err() == nil {
+					default:
 						s.writeMediaStartError(w, "init", t, start, err)
 					}
 					return
@@ -1149,12 +1190,9 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 		select {
 		case <-ch:
 		case <-dwellC:
-		case <-r.Context().Done():
+		case <-waitCtx.Done():
 			stopTimer(dwell)
-			return
-		case <-timeout.C:
-			stopTimer(dwell)
-			http.Error(w, "timed out waiting for init segment", http.StatusGatewayTimeout)
+			s.writeMediaWaitError(w, "init", t, InitSegment, waitCtx.Err())
 			return
 		}
 		stopTimer(dwell)
@@ -1300,6 +1338,10 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 	}
 	if err != nil {
 		http.ServeContent(w, contentRequest, name, mod, content)
+		return
+	}
+	if size == 0 {
+		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 		return
 	}
 	cw := &countingWriter{ResponseWriter: w}

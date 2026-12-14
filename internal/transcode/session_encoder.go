@@ -584,9 +584,13 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		select {
 		case <-barrier:
 		case <-canceled:
+		case <-ctx.Done():
 		}
 		s.mu.Lock()
 		if err := s.startOwnershipLocked(sequence, seg); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if s.reaping == barrier {

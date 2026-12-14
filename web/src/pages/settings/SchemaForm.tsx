@@ -8,6 +8,7 @@ import { explainEntry } from "../../lib/explain";
 import {
   Badge,
   Button,
+  cn,
   Input,
   Select,
   MultiSelect,
@@ -813,23 +814,6 @@ function SchemaFieldBody({
           />
         </SettingsRow>
       );
-    case "secret":
-      return (
-        <SettingsRow
-          stacked
-          title={<label htmlFor={id}>{def.label}</label>}
-          description={description}
-        >
-          <SecretInput
-            id={id}
-            ariaLabel={def.label}
-            value={String(value ?? "")}
-            onChange={onChange}
-            placeholder={def.placeholder}
-            invalid={Boolean(resolvedError)}
-          />
-        </SettingsRow>
-      );
     case "duration":
       return (
         <SettingsRow
@@ -860,36 +844,41 @@ function SchemaFieldBody({
           }
         />
       );
-    default: {
-      const input = (
-        <Input
-          id={id}
-          aria-label={def.label}
-          aria-invalid={resolvedError ? true : undefined}
-          value={String(value ?? "")}
-          placeholder={def.placeholder}
-          disabled={isDisabled}
-          onChange={(e) => onChange(e.currentTarget.value)}
-          className={def.wide ? undefined : "sm:w-72"}
-          spellCheck={false}
-        />
-      );
-      return def.wide ? (
+    case "secret":
+    case "text": {
+      const stacked = def.wide ?? def.kind === "secret";
+      const input =
+        def.kind === "secret" ? (
+          <SecretInput
+            id={id}
+            ariaLabel={def.label}
+            value={String(value ?? "")}
+            onChange={onChange}
+            placeholder={def.placeholder}
+            invalid={Boolean(resolvedError)}
+            disabled={isDisabled}
+          />
+        ) : (
+          <Input
+            id={id}
+            aria-label={def.label}
+            aria-invalid={resolvedError ? true : undefined}
+            value={String(value ?? "")}
+            placeholder={def.placeholder}
+            disabled={isDisabled}
+            onChange={(e) => onChange(e.currentTarget.value)}
+            spellCheck={false}
+          />
+        );
+      return (
         <SettingsRow
-          stacked
-          className={rowClassName}
+          stacked={stacked}
+          className={cn(rowClassName, def.wide === false && "max-sm:flex-col max-sm:items-stretch")}
           title={<label htmlFor={id}>{def.label}</label>}
           description={description}
         >
-          {input}
+          {stacked ? input : <div className="sm:w-72">{input}</div>}
         </SettingsRow>
-      ) : (
-        <SettingsRow
-          className={rowClassName}
-          title={<label htmlFor={id}>{def.label}</label>}
-          description={description}
-          control={input}
-        />
       );
     }
   }

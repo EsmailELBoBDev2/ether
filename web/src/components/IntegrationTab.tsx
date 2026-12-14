@@ -8,6 +8,7 @@ import { t } from "../i18n";
 export function IntegrationTab({
   id,
   name,
+  description,
   logo,
   enabled,
   ready = true,
@@ -24,6 +25,7 @@ export function IntegrationTab({
 }: {
   id: string;
   name: string;
+  description?: string;
   logo?: ReactNode;
   enabled: boolean;
   ready?: boolean;
@@ -46,6 +48,7 @@ export function IntegrationTab({
         </div>
         <div className="min-w-0 flex-1 space-y-1.5">
           <h2 className="text-lg font-semibold text-fg">{name}</h2>
+          {description?.trim() ? <p className="text-sm text-fg-muted">{description}</p> : null}
           <Badge
             variant={statusVariant ?? (!enabled ? "secondary" : ready ? "success" : "warning")}
           >

@@ -5,7 +5,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -463,15 +466,42 @@ func syncMergedDonorInput(donor Channel, donorSrc StreamSource, id string, prev 
 		existing, saved = prev[donorSrc.ID]
 	}
 	saved = saved && existing.MergedFrom == donor.ID
-	return StreamSource{
+	input := StreamSource{
 		ID:           id,
 		Name:         name,
 		URL:          donorSrc.URL,
-		Enabled:      !saved || existing.Enabled,
+		Enabled:      true,
 		AuthSourceID: donor.SourceID,
 		MergedFrom:   donor.ID,
 		Headers:      CleanInputHeaders(donorSrc.Headers),
-	}, saved
+	}
+	if saved {
+		input.Enabled = existing.Enabled
+		input.MergedName = existing.MergedName
+		if input.MergedName != "" {
+			input.Name = input.MergedName
+		}
+	}
+	return input, saved
+}
+
+func rememberMergedInputNames(c *Channel, old Channel) {
+	previous := make(map[string]StreamSource, len(old.StreamSources))
+	for _, src := range old.StreamSources {
+		if src.MergedFrom != "" {
+			previous[src.ID] = src
+		}
+	}
+	for i := range c.StreamSources {
+		src := &c.StreamSources[i]
+		src.MergedName = ""
+		if prev, ok := previous[src.ID]; ok && prev.MergedFrom == src.MergedFrom {
+			src.MergedName = prev.MergedName
+			if src.Name != prev.Name {
+				src.MergedName = src.Name
+			}
+		}
+	}
 }
 
 func needsMergeReconcile(cs []Channel) bool {
@@ -625,7 +655,7 @@ func (s *Service) reconcileImportedMerges(ctx context.Context, tx *sql.Tx, src S
 			written = map[string][]byte{}
 		}
 		written[updated.ID] = b
-		if prev, ok := otherOld[updated.ID]; ok && prev.StreamURL != updated.StreamURL {
+		if prev, ok := otherOld[updated.ID]; ok && mergePlaybackChanged(prev, updated) {
 			invalidated = append(invalidated, updated.ID)
 		}
 	}
@@ -633,8 +663,19 @@ func (s *Service) reconcileImportedMerges(ctx context.Context, tx *sql.Tx, src S
 	return crossChanged, invalidated, written, nil
 }
 
-// reconcileInputMergesTx reconciles all stored channels' merge rules inside tx,
-// returning the IDs of channels whose active StreamURL changed.
+// mergePlaybackChanged includes backup-only changes. Running sessions may
+// hold the previous fallback list even when their first URL still matches.
+func mergePlaybackChanged(before, after Channel) bool {
+	return before.StreamURL != after.StreamURL || before.MergedInto != after.MergedInto ||
+		!slices.EqualFunc(before.StreamSources, after.StreamSources, func(a, b StreamSource) bool {
+			return a.ID == b.ID && a.URL == b.URL && a.Enabled == b.Enabled &&
+				a.AuthSourceID == b.AuthSourceID && a.MergedFrom == b.MergedFrom &&
+				a.AutoFrom == b.AutoFrom && maps.Equal(a.Headers, b.Headers)
+		})
+}
+
+// reconcileInputMergesTx applies the plan to the revision visible in tx, which
+// includes the caller's edits. Results and channel edits commit together.
 func (s *Service) reconcileInputMergesTx(ctx context.Context, tx *sql.Tx) (changed bool, invalidated []string, err error) {
 	all, err := channels(ctx, tx)
 	if err != nil {
@@ -647,88 +688,87 @@ func (s *Service) reconcileInputMergesTx(ctx context.Context, tx *sql.Tx) (chang
 	if err != nil {
 		return false, nil, err
 	}
-	prevStreamURL := make(map[string]string, len(all))
-	for _, c := range all {
-		prevStreamURL[c.ID] = c.StreamURL
-	}
+	before := slices.Clone(all)
 	changedIdx := reconcileChannelInputMerges(all, srcs, nil)
 	for _, idx := range changedIdx {
 		updated := all[idx]
-		b, err := json.Marshal(updated)
-		if err != nil {
+		if err := writeMergeChannel(ctx, tx, updated); err != nil {
 			return false, nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO livetv_channels(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, updated.ID, b); err != nil {
-			return false, nil, err
-		}
-		if prevStreamURL[updated.ID] != updated.StreamURL {
+		if mergePlaybackChanged(before[idx], updated) {
 			invalidated = append(invalidated, updated.ID)
 		}
 	}
-	s.invalidateInputMergeIndex()
 	return len(changedIdx) > 0, invalidated, nil
 }
 
-// saveChannelWithMerges persists c and reconciles input merges across stored
-// channels atomically when merge rules or merged state are involved.
+func writeMergeChannel(ctx context.Context, tx *sql.Tx, c Channel) error {
+	b, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO livetv_channels(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, c.ID, b)
+	return err
+}
+
+func mergeInputsChanged(before, after Channel) bool {
+	if before.Kind != "iptv" && after.Kind != "iptv" {
+		return false
+	}
+	return before.Kind != after.Kind || before.Enabled != after.Enabled ||
+		targetFromChannel(before) != targetFromChannel(after) || before.TvgName != after.TvgName ||
+		before.MergedInto != after.MergedInto || before.OwnerStreamSources != after.OwnerStreamSources ||
+		before.StreamURL != after.StreamURL || !reflect.DeepEqual(before.StreamSources, after.StreamSources) ||
+		!reflect.DeepEqual(before.InputMerge, after.InputMerge)
+}
+
+// saveChannelWithMerges persists c and any derived merge changes atomically.
 func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel) ([]string, error) {
 	tx, err := s.o.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-
 	if err := s.lockChannelWriter(ctx, tx); err != nil {
 		return nil, err
 	}
 
-	all, err := channels(ctx, tx)
-	if err != nil {
+	var raw []byte
+	var old Channel
+	err = tx.QueryRowContext(ctx, `SELECT data FROM livetv_channels WHERE id=?`, c.ID).Scan(&raw)
+	if err == nil {
+		if err := json.Unmarshal(raw, &old); err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
+
 	c.Archive = nil
-	replaced := false
-	needReconcile := hasInputMergeRules(*c) || c.MergedInto != "" || hasMergedStreamSources(*c)
-	prevStreamURL := make(map[string]string, len(all)+1)
-	for i := range all {
-		prevStreamURL[all[i].ID] = all[i].StreamURL
-		if all[i].ID == c.ID {
-			if hasInputMergeRules(all[i]) || all[i].MergedInto != "" || hasMergedStreamSources(all[i]) {
-				needReconcile = true
-			}
-			if c.Kind == "iptv" && (c.SourceID == "" || c.SourceID == all[i].SourceID) {
-				if all[i].ProviderNumber != "" && all[i].Number == all[i].ProviderNumber && c.Number == c.ProviderNumber {
-					c.Number = all[i].Number
-				}
-				if all[i].ProviderGuideID != "" && all[i].GuideSourceID == "" && all[i].GuideID == all[i].ProviderGuideID && c.GuideSourceID == "" && c.GuideID == c.ProviderGuideID {
-					c.GuideID = all[i].GuideID
-				}
-				c.SourceID = all[i].SourceID
-				c.Archive = all[i].Archive
-				c.ProviderAdult = all[i].ProviderAdult
-				if all[i].SourceID != "" {
-					if !all[i].CustomLogo && all[i].Logo == all[i].ProviderLogo && !c.CustomLogo && c.ProviderLogo != "" && c.Logo == c.ProviderLogo {
-						c.Logo = all[i].Logo
-						c.LogoMatched = all[i].LogoMatched
-					} else if c.Logo != all[i].Logo {
-						c.LogoMatched = false
-						c.CustomLogo = all[i].ProviderLogo == "" || c.Logo != all[i].ProviderLogo
-					} else if all[i].CustomLogo {
-						c.CustomLogo = true
-					}
-				}
-				c.ProviderNumber = all[i].ProviderNumber
-				c.ProviderGuideID = all[i].ProviderGuideID
-				c.ProviderLogo = all[i].ProviderLogo
-			}
-			all[i] = *c
-			replaced = true
-		} else if hasInputMergeRules(all[i]) || all[i].MergedInto == c.ID {
-			needReconcile = true
+	if old.ID != "" && c.Kind == "iptv" && (c.SourceID == "" || c.SourceID == old.SourceID) {
+		if old.ProviderNumber != "" && old.Number == old.ProviderNumber && c.Number == c.ProviderNumber {
+			c.Number = old.Number
 		}
-	}
-	if !replaced {
-		all = append(all, *c)
+		if old.ProviderGuideID != "" && old.GuideSourceID == "" && old.GuideID == old.ProviderGuideID && c.GuideSourceID == "" && c.GuideID == c.ProviderGuideID {
+			c.GuideID = old.GuideID
+		}
+		c.SourceID = old.SourceID
+		c.Archive = old.Archive
+		c.ProviderAdult = old.ProviderAdult
+		if old.SourceID != "" {
+			if !old.CustomLogo && old.Logo == old.ProviderLogo && !c.CustomLogo && c.ProviderLogo != "" && c.Logo == c.ProviderLogo {
+				c.Logo = old.Logo
+				c.LogoMatched = old.LogoMatched
+			} else if c.Logo != old.Logo {
+				c.LogoMatched = false
+				c.CustomLogo = old.ProviderLogo == "" || c.Logo != old.ProviderLogo
+			} else if old.CustomLogo {
+				c.CustomLogo = true
+			}
+		}
+		c.ProviderNumber = old.ProviderNumber
+		c.ProviderGuideID = old.ProviderGuideID
+		c.ProviderLogo = old.ProviderLogo
 	}
 	if c.SourceID != "" {
 		if err := s.lockSourceEdits(ctx, tx, []string{c.SourceID}); err != nil {
@@ -736,66 +776,35 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel) ([]stri
 		}
 	}
 
-	if !needReconcile {
-		b, err := json.Marshal(*c)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO livetv_channels(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, c.ID, b); err != nil {
-			return nil, err
-		}
-		if err := tx.Commit(); err != nil {
-			return nil, err
-		}
-		return []string{c.ID}, nil
-	}
-
-	srcs, err := s.sourcesTx(ctx, tx)
-	if err != nil {
+	rememberMergedInputNames(c, old)
+	if err := writeMergeChannel(ctx, tx, *c); err != nil {
 		return nil, err
 	}
-	changedIdx := reconcileChannelInputMerges(all, srcs, nil)
-	writtenC := false
 	invalidated := []string{c.ID}
-	for _, idx := range changedIdx {
-		updated := all[idx]
-		if updated.ID == c.ID {
-			*c = updated
-			writtenC = true
-		}
-		b, err := json.Marshal(updated)
+	if mergeInputsChanged(old, *c) {
+		changed, affected, err := s.reconcileInputMergesTx(ctx, tx)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO livetv_channels(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, updated.ID, b); err != nil {
-			return nil, err
-		}
-		if updated.ID != c.ID && prevStreamURL[updated.ID] != updated.StreamURL {
-			invalidated = append(invalidated, updated.ID)
-		}
-	}
-	if !writtenC {
-		for i := range all {
-			if all[i].ID == c.ID {
-				*c = all[i]
-				break
+		for _, id := range affected {
+			if id != c.ID {
+				invalidated = append(invalidated, id)
 			}
 		}
-		b, err := json.Marshal(*c)
-		if err != nil {
-			return nil, err
+		if changed {
+			if err := tx.QueryRowContext(ctx, `SELECT data FROM livetv_channels WHERE id=?`, c.ID).Scan(&raw); err != nil {
+				return nil, err
+			}
+			var saved Channel
+			if err := json.Unmarshal(raw, &saved); err != nil {
+				return nil, err
+			}
+			*c = saved
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO livetv_channels(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, c.ID, b); err != nil {
-			return nil, err
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE livetv_channel_epoch SET generation=generation+1 WHERE id=1`); err != nil {
-		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	s.invalidateInputMergeIndex()
 	return invalidated, nil
 }
 

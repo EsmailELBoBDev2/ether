@@ -819,7 +819,7 @@ func (s *Server) projectDetailBlocks(ctx context.Context, pr *Request, t *fronte
 }
 
 func (s *Server) projectDetailExtras(ctx context.Context, pr *Request, title *frontend.Title, extraTypes string) *model.Extras {
-	ctx, cancel := frontend.WithDetailEnrichment(ctx)
+	ctx, pr, cancel := optionalDetailRequest(ctx, pr)
 	defer cancel()
 	result := &model.Extras{}
 	for _, e := range s.extrasFor(ctx, pr, title, extraTypes) {
@@ -829,7 +829,10 @@ func (s *Server) projectDetailExtras(ctx context.Context, pr *Request, title *fr
 		result.Metadata = append(result.Metadata, s.extraMetadata(ctx, e, title, true))
 	}
 	if ctx.Err() == nil && s.isExpKindKey(title.Key) {
-		result.Metadata = append(result.Metadata, s.artistMusicVideos(ctx, pr, title, 0, 200, requestedExtraTypes(extraTypes)).Items...)
+		page := s.artistMusicVideos(ctx, pr, title, 0, 200, requestedExtraTypes(extraTypes))
+		if pr.versionErr == nil {
+			result.Metadata = append(result.Metadata, page.Items...)
+		}
 	}
 	result.Size = len(result.Metadata)
 	return result

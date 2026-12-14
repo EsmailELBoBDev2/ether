@@ -1375,7 +1375,7 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	if (rawDir == "" || len(sections) > 0) && id != "" {
 		if q.Get("metadataID") != "" && rowHubID(id) != "tv.upnext" {
 			var cancel context.CancelFunc
-			ctx, cancel = frontend.WithDetailEnrichment(ctx)
+			ctx, pr, cancel = optionalDetailRequest(ctx, pr)
 			defer cancel()
 		}
 		hs, ok, err := s.findHub(ctx, pr, id, sections, q.Get("metadataID"), count)
@@ -1383,7 +1383,7 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 			writePluginShelfError(w, err)
 			return
 		}
-		if ok {
+		if ok && ctx.Err() == nil {
 			hc := hubCtx{pageItems: true}
 			if len(sections) == 1 {
 				hc.section = sections[0]
@@ -1401,8 +1401,10 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 			if hs.uncacheablePluginShelf {
 				w.Header().Set("Cache-Control", "no-store")
 			}
-			total = prepared.total
-			mc.Metadata = mh.Metadata
+			if ctx.Err() == nil && pr.versionErr == nil {
+				total = prepared.total
+				mc.Metadata = mh.Metadata
+			}
 			ranked = mh.RankedTop10
 			if override, ok := s.hubPresentationFor(ctx, pr, hc.section, id); ok {
 				ranked = override.ranked
@@ -1720,7 +1722,7 @@ func (s *Server) detailRelated(ctx context.Context, pr *Request) frontend.Detail
 
 func (s *Server) renderDetailRelated(ctx context.Context, pr *Request, key frontend.RatingKey, title *frontend.Title, count int) []model.Hub {
 	// The opened title's direct lookup must not waive browsing rules for its rows.
-	ctx, cancel := frontend.WithDetailEnrichment(frontend.WithoutDirectLookup(ctx))
+	ctx, pr, cancel := optionalDetailRequest(frontend.WithoutDirectLookup(ctx), pr)
 	defer cancel()
 	var out []model.Hub
 	if s.recommender() != nil {
@@ -1737,7 +1739,7 @@ func (s *Server) renderDetailRelated(ctx context.Context, pr *Request, key front
 			out = append(out, hub)
 		}
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || pr.versionErr != nil {
 		return nil
 	}
 	return out
@@ -1845,9 +1847,15 @@ func (s *Server) handlePostplay(w http.ResponseWriter, r *http.Request) {
 			}
 			return hub.Items[0].Key, s.renderHub(ctx, pr, hub, hubCtx{related: k}), true
 		}, func(ctx context.Context, row frontend.PostPlayRow) (model.Hub, bool) {
-			return s.postPlayHub(ctx, pr, k, row)
-		}, func(ctx context.Context, hub frontend.Hub) model.Hub {
-			return s.renderHub(ctx, pr, hubSpec{Hub: hub}, hubCtx{related: k})
+			ctx, pr, cancel := optionalDetailRequest(ctx, pr)
+			defer cancel()
+			hub, ok := s.postPlayHub(ctx, pr, k, row)
+			return hub, ok && pr.versionErr == nil
+		}, func(ctx context.Context, hub frontend.Hub) (model.Hub, bool) {
+			ctx, pr, cancel := optionalDetailRequest(ctx, pr)
+			defer cancel()
+			projected := s.renderHub(ctx, pr, hubSpec{Hub: hub}, hubCtx{related: k})
+			return projected, pr.versionErr == nil
 		})
 	if err != nil {
 		s.log.Debug("postplay related hubs", "key", k, "err", err)

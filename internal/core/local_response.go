@@ -8,6 +8,7 @@ import (
 )
 
 type localResponseKey struct{}
+type detailEnrichmentKey struct{}
 
 // WithLocalResponse requests an immediate answer from local snapshots and
 // caches. Optional enrichment may refresh behind the response.
@@ -30,7 +31,14 @@ func LocalResponse(ctx context.Context) bool {
 // WithDetailEnrichment limits optional shelves and clips to a short local read.
 // A detail's cold provider allowance belongs to the title itself.
 func WithDetailEnrichment(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(WithColdDetail(WithLocalResponse(ctx), 0), 40*time.Millisecond)
+	ctx = context.WithValue(WithColdDetail(WithLocalResponse(ctx), 0), detailEnrichmentKey{}, true)
+	return context.WithTimeout(ctx, 40*time.Millisecond)
+}
+
+// DetailEnrichment reports a best-effort read of optional detail blocks.
+func DetailEnrichment(ctx context.Context) bool {
+	optional, _ := ctx.Value(detailEnrichmentKey{}).(bool)
+	return optional
 }
 
 // WithColdDetail permits one bounded provider payload for this exact page's

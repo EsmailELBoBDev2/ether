@@ -1707,7 +1707,7 @@ func (a HomeAssembly[P]) Rows(hubs []core.Hub, includeContinue, promotedOnly, in
 // AssemblePostPlay retains next-up, personal picks and related row ordering.
 // Rendering runs at each original boundary, before fetching the next source.
 func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, viewer *core.User, key core.RatingKey, count int,
-	next func() (core.RatingKey, P, bool), picks func(context.Context, PostPlayRow) (P, bool), render func(context.Context, core.Hub) P) ([]P, error) {
+	next func() (core.RatingKey, P, bool), picks func(context.Context, PostPlayRow) (P, bool), render func(context.Context, core.Hub) (P, bool)) ([]P, error) {
 	var out []P
 	seen := map[core.RatingKey]bool{key: true}
 	if key, row, ok := next(); ok {
@@ -1732,8 +1732,7 @@ func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, v
 		if ctx.Err() != nil {
 			break
 		}
-		projected := render(ctx, row)
-		if ctx.Err() == nil {
+		if projected, ok := render(ctx, row); ok && ctx.Err() == nil {
 			out = append(out, projected)
 		}
 	}

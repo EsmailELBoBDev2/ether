@@ -278,8 +278,11 @@ func (r *KindResolver) requestPluginNZB(ctx context.Context, q core.SourceQuery)
 	if err != nil {
 		return nil, err
 	}
-	doc, err := nzb.Parse(data)
+	doc, err := nzb.ParseMedia(data)
 	if err != nil {
+		if errors.Is(err, core.ErrNotMediaFile) {
+			return nil, err
+		}
 		return nil, core.ErrReleaseRejected
 	}
 	files := make([]core.ReleaseFile, 0, min(len(doc.Files), 2000))

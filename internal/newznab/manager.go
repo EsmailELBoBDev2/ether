@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
@@ -664,6 +665,9 @@ func (m *Manager) RefreshAddonStream(ctx context.Context, ref core.AddonStreamRe
 // Events are emitted by the client at the point of cache hit, budget refusal
 // or HTTP download.
 func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
+	if r.ExecutablePayload || releaseparse.HasExecutableName(r) {
+		return nil, core.ErrNotMediaFile
+	}
 	// A library release is answered from the vault, never an indexer.
 	if key := vault.KeyOf(r); key != "" {
 		if m.opts.Vault == nil {

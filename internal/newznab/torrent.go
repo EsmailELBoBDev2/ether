@@ -522,6 +522,9 @@ func (c *Client) ResolveTorrent(ctx context.Context, r core.Release) (core.Relea
 }
 
 func (c *Client) resolveTorrentCached(ctx context.Context, r core.Release) (out core.Release, cached bool, err error) {
+	if releaseparse.HasExecutableName(r) {
+		return r, false, core.ErrNotMediaFile
+	}
 	defer func() {
 		if err == nil {
 			// A .torrent can show that a release is private.

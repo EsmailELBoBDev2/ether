@@ -8,8 +8,10 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,26 +40,53 @@ type privatePlayback interface {
 }
 
 type deploymentRuntime struct {
-	vaultHandler  http.Handler
-	sourceAdmin   http.Handler
-	publicReady   atomic.Bool
-	quotaOpen     atomic.Bool
-	quota         atomic.Pointer[runtimeQuotaSnapshot]
-	encoder       *transcode.Manager
-	placement     *placement.Service
-	settings      clusterconfig.Deployment
-	guard         *nodewire.Guard
-	playback      privatePlayback
-	telemetry     *hoststat.NodeResources
-	ready         atomic.Bool
-	started       atomic.Bool
-	protocol      atomic.Uint32
-	probes        *http.Server
-	probeListener net.Listener
-	probeDone     chan struct{}
-	errors        chan error
-	closeOnce     sync.Once
-	readinessLoss atomic.Pointer[privateReadinessSnapshot]
+	autoManaged       bool
+	boundInternalAddr atomic.Value
+	sharedEncoder     *sharedRemoteEncoder
+	reconcileWake     chan struct{}
+	vaultHandler      http.Handler
+	sourceAdmin       http.Handler
+	publicReady       atomic.Bool
+	quotaOpen         atomic.Bool
+	quota             atomic.Pointer[runtimeQuotaSnapshot]
+	encoder           *transcode.Manager
+	placement         *placement.Service
+	settings          clusterconfig.Deployment
+	guard             *nodewire.Guard
+	playback          privatePlayback
+	telemetry         *hoststat.NodeResources
+	ready             atomic.Bool
+	started           atomic.Bool
+	protocol          atomic.Uint32
+	probes            *http.Server
+	probeListener     net.Listener
+	probeDone         chan struct{}
+	errors            chan error
+	closeOnce         sync.Once
+	readinessLoss     atomic.Pointer[privateReadinessSnapshot]
+}
+
+func (p *deploymentRuntime) setBoundInternalAddr(addr string) {
+	if p != nil {
+		p.boundInternalAddr.Store(addr)
+	}
+}
+
+func (p *deploymentRuntime) getBoundInternalAddr() string {
+	if p == nil {
+		return ""
+	}
+	v, _ := p.boundInternalAddr.Load().(string)
+	return v
+}
+
+func (a *App) wakePrivateReconcile() {
+	if p := a.deployment; p != nil && p.reconcileWake != nil {
+		select {
+		case p.reconcileWake <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (a *App) prepareDeployment(ctx context.Context) error {
@@ -72,7 +101,7 @@ func (a *App) prepareDeployment(ctx context.Context) error {
 	if !d.Roles.FullServer() && !specialistSingletonRole(d.Roles) {
 		return errors.New("specialist runtime is not yet enabled for this role set")
 	}
-	p := &deploymentRuntime{settings: d, errors: make(chan error, 3), probeDone: make(chan struct{})}
+	p := &deploymentRuntime{settings: d, errors: make(chan error, 3), probeDone: make(chan struct{}), reconcileWake: make(chan struct{}, 1)}
 	a.deployment = p
 	mux := http.NewServeMux()
 	probe := func(healthy func() bool) http.HandlerFunc {
@@ -145,17 +174,40 @@ func (a *App) buildPrivateCredentials() error {
 	if p == nil {
 		return nil
 	}
-	n := a.cluster.Self()
-	self := nodewire.Identity{Cluster: a.cfg.Get().Server.MachineIdentifier, NodeID: n.ID, Boot: n.Incarnation}
-	snapshot, err := issuePrivateSnapshot(p.settings, self)
-	if err != nil {
-		return err
+	failAuto := func(err error) error {
+		if a.log != nil {
+			a.log.Warn("auto private credentials unavailable; continuing with local transcoding", "err", err)
+		}
+		a.deployment = nil
+		return nil
+	}
+	var (
+		snapshot *nodewire.Snapshot
+		err      error
+	)
+	if p.autoManaged {
+		snapCtx, snapCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		snapshot, err = a.issueAutoSnapshot(snapCtx)
+		snapCancel()
+		if err != nil {
+			return failAuto(err)
+		}
+	} else {
+		n := a.cluster.Self()
+		self := nodewire.Identity{Cluster: a.cfg.Get().Server.MachineIdentifier, NodeID: n.ID, Boot: n.Incarnation}
+		snapshot, err = issuePrivateSnapshot(p.settings, self)
+		if err != nil {
+			return err
+		}
 	}
 	p.guard, err = nodewire.NewGuard(snapshot, func(ctx context.Context, id nodewire.Identity, _ *x509.Certificate) error {
 		_, err := a.privateMember(ctx, id)
 		return err
 	}, time.Now)
 	if err != nil {
+		if p.autoManaged {
+			return failAuto(err)
+		}
 		return err
 	}
 	paths := []string{}
@@ -174,6 +226,9 @@ func (a *App) buildPrivateCredentials() error {
 		}
 	}
 	p.telemetry, err = hoststat.NewNodeResources(hoststat.NodeOptions{CgroupV2Path: p.settings.CgroupV2Path, ScratchPaths: paths})
+	if err != nil && p.autoManaged {
+		return failAuto(err)
+	}
 	return err
 }
 
@@ -184,11 +239,39 @@ func (a *App) startPrivate(ctx context.Context) (func(), error) {
 	}
 	if p.playback == nil || !p.playback.Ready() {
 		a.recordPrivateReadiness(privateReadinessSnapshot{reason: readinessRuntime})
+		if p.autoManaged {
+			if a.log != nil {
+				a.log.Warn("auto private runtime not ready; continuing with local transcoding")
+			}
+			return func() {}, nil
+		}
 		return nil, errors.New("deployment: compatible private playback services are not ready")
 	}
 	ln, err := net.Listen("tcp", p.settings.PrivateListen)
 	if err != nil {
+		if p.autoManaged {
+			a.recordPrivateReadiness(privateReadinessSnapshot{reason: readinessListener, errorClass: privateReadinessError(err)})
+			if a.log != nil {
+				a.log.Warn("auto private listener failed to bind; continuing with local transcoding", "listen", p.settings.PrivateListen, "err", err)
+			}
+			return func() {}, nil
+		}
 		return nil, errors.New("deployment: cannot bind private listener")
+	}
+	if p.autoManaged {
+		if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && tcpAddr.Port > 0 {
+			host := ""
+			if u, parseErr := url.Parse(p.settings.InternalAddress); parseErr == nil {
+				host = u.Hostname()
+			}
+			if host == "" {
+				host = pickPrivateHost(a.cfg.Read())
+			}
+			p.setBoundInternalAddr("https://" + net.JoinHostPort(host, strconv.Itoa(tcpAddr.Port)))
+			if beat, ok := a.cluster.(interface{ Beat() }); ok {
+				beat.Beat()
+			}
+		}
 	}
 	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		peer, err := p.guard.Request(r)
@@ -221,6 +304,12 @@ func (a *App) startPrivate(ctx context.Context) (func(), error) {
 			p.ready.Store(false)
 			p.protocol.Store(0)
 			a.recordPrivateReadiness(privateReadinessSnapshot{reason: readinessListener, errorClass: privateReadinessError(err)})
+			if p.autoManaged {
+				if a.log != nil {
+					a.log.Warn("auto private listener stopped; continuing with local transcoding", "err", err)
+				}
+				return
+			}
 			select {
 			case p.errors <- err:
 			default:
@@ -272,31 +361,51 @@ func (a *App) startPrivate(ctx context.Context) (func(), error) {
 		var readiness privateReadinessWindow
 		rotation := time.NewTicker(time.Hour)
 		defer rotation.Stop()
+		reconcile := func() {
+			op, c := context.WithTimeout(runCtx, 3*time.Second)
+			a.pollDrain(op)
+			_ = a.refreshPrivateQuota(op)
+			var observation privateReadinessSnapshot
+			err := a.reconcilePrivatePlacement(op, &observation)
+			c()
+			// A successful startup/public listener can precede this first tick.
+			if p.ready.Load() && readiness.failedAt.IsZero() {
+				readiness.established = true
+			}
+			var serviceObservation privateReadinessSnapshot
+			services := a.privateServicesReadyObserved(&serviceObservation)
+			if !services {
+				observation = serviceObservation
+			} else if err == nil {
+				observation = privateReadinessSnapshot{}
+			}
+			a.setPrivateReady(readiness.ready(time.Now(), err == nil, services, observation.reason), &observation)
+			a.recordPrivateReadiness(observation)
+		}
 		for {
 			select {
 			case <-runCtx.Done():
 				return
 			case <-tick.C:
-				op, c := context.WithTimeout(runCtx, 3*time.Second)
-				a.pollDrain(op)
-				_ = a.refreshPrivateQuota(op)
-				var observation privateReadinessSnapshot
-				err := a.reconcilePrivatePlacement(op, &observation)
-				c()
-				// A successful startup/public listener can precede this first tick.
-				if p.ready.Load() && readiness.failedAt.IsZero() {
-					readiness.established = true
-				}
-				var serviceObservation privateReadinessSnapshot
-				services := a.privateServicesReadyObserved(&serviceObservation)
-				if !services {
-					observation = serviceObservation
-				} else if err == nil {
-					observation = privateReadinessSnapshot{}
-				}
-				a.setPrivateReady(readiness.ready(time.Now(), err == nil, services, observation.reason), &observation)
-				a.recordPrivateReadiness(observation)
+				reconcile()
+			case <-p.reconcileWake:
+				reconcile()
 			case <-rotation.C:
+				if p.autoManaged {
+					rotCtx, rotCancel := context.WithTimeout(runCtx, 5*time.Second)
+					snap, err := a.issueAutoSnapshot(rotCtx)
+					rotCancel()
+					if err == nil {
+						err = p.guard.Replace(snap)
+					}
+					if err != nil {
+						if a.log != nil {
+							a.log.Warn("auto private credential rotation failed", "err", err)
+						}
+						a.recordPrivateReadiness(privateReadinessSnapshot{reason: readinessRotation, errorClass: privateReadinessError(err)})
+					}
+					continue
+				}
 				// Configuration/identity are immutable for this process. Only revalidated
 				// issuer/root contents rotate; no caller document is applied at renewal.
 				o, trustErr := p.settings.ProvisionOptions(a.opts.DataDir)
@@ -357,13 +466,23 @@ func (a *App) startPrivate(ctx context.Context) (func(), error) {
 		cancel()
 		_ = srv.Close()
 		workers.Wait()
+		if p.autoManaged {
+			p.ready.Store(false)
+			p.protocol.Store(0)
+			if a.log != nil {
+				a.log.Warn("auto private placement initialization failed; continuing with local transcoding", "err", err)
+			}
+			return func() {}, nil
+		}
 		return nil, err
 	}
-	if err := clusterconfig.WriteDrainControl(a.opts.DataDir, clusterconfig.DrainStatusFile, clusterconfig.DrainControl{Boot: a.cluster.Self().Incarnation, State: "running", Pending: -1}); err != nil {
-		cancel()
-		_ = srv.Close()
-		workers.Wait()
-		return nil, err
+	if !p.autoManaged {
+		if err := clusterconfig.WriteDrainControl(a.opts.DataDir, clusterconfig.DrainStatusFile, clusterconfig.DrainControl{Boot: a.cluster.Self().Incarnation, State: "running", Pending: -1}); err != nil {
+			cancel()
+			_ = srv.Close()
+			workers.Wait()
+			return nil, err
+		}
 	}
 	a.setPrivateReady(a.privateServicesReadyObserved(&observation), &observation)
 	a.recordPrivateReadiness(observation)
@@ -386,7 +505,7 @@ func (a *App) privateProtocol() uint32 {
 	return a.deployment.protocol.Load()
 }
 func (a *App) privateErrors() <-chan error {
-	if a.deployment == nil {
+	if a.deployment == nil || a.deployment.autoManaged {
 		return nil
 	}
 	return a.deployment.errors

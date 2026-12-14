@@ -1,0 +1,494 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"net"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/cluster"
+	"github.com/braedonsaunders/ether/internal/clusterconfig"
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/nodewire"
+	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/transcode"
+)
+
+func TestLoadOrCreateClusterCAIdempotent(t *testing.T) {
+	ctx := context.Background()
+	db := store.OpenTest(t)
+	cfg, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+
+	// Concurrent callers racing on an empty table must converge on one exact CA.
+	type caResult struct {
+		cert []byte
+		key  ed25519.PrivateKey
+		err  error
+	}
+	results := make([]caResult, 2)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range results {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			cert, key, err := loadOrCreateClusterCA(ctx, db, cfg)
+			results[idx] = caResult{cert: cert, key: key, err: err}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, res := range results {
+		if res.err != nil {
+			t.Fatalf("caller %d failed: %v", i, res.err)
+		}
+	}
+	if !bytes.Equal(results[0].cert, results[1].cert) {
+		t.Fatal("concurrent callers diverged on cluster CA certificate")
+	}
+	if !results[0].key.Equal(results[1].key) {
+		t.Fatal("concurrent callers diverged on cluster CA private key")
+	}
+
+	// Subsequent load returns the exact same CA cert and unsealed key.
+	cert3, key3, err := loadOrCreateClusterCA(ctx, db, cfg)
+	if err != nil {
+		t.Fatalf("third load failed: %v", err)
+	}
+	if !bytes.Equal(results[0].cert, cert3) || !results[0].key.Equal(key3) {
+		t.Fatal("subsequent loadOrCreateClusterCA did not match persisted CA")
+	}
+
+	// Verify certificate properties.
+	block, _ := pem.Decode(cert3)
+	if block == nil || block.Type != "CERTIFICATE" {
+		t.Fatal("expected PEM CERTIFICATE block")
+	}
+	caCert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatalf("parse CA cert: %v", err)
+	}
+	if !caCert.IsCA || !caCert.BasicConstraintsValid || caCert.KeyUsage&x509.KeyUsageCertSign == 0 {
+		t.Fatalf("invalid CA flags: isCA=%v basic=%v usage=%v", caCert.IsCA, caCert.BasicConstraintsValid, caCert.KeyUsage)
+	}
+	if caCert.NotAfter.Sub(caCert.NotBefore) < 9*365*24*time.Hour {
+		t.Fatalf("expected ~10-year CA validity, got %s", caCert.NotAfter.Sub(caCert.NotBefore))
+	}
+
+	// Verify issueAutoPrivateSnapshot produces a valid guard-ready mTLS snapshot.
+	self := nodewire.Identity{Cluster: cfg.Get().Server.MachineIdentifier, NodeID: "node-a", Boot: "boot-1"}
+	snap, err := issueAutoPrivateSnapshot(ctx, db, cfg, self, []string{"127.0.0.1"}, 2*time.Second)
+	if err != nil {
+		t.Fatalf("issueAutoPrivateSnapshot: %v", err)
+	}
+	guard, err := nodewire.NewGuard(snap, func(context.Context, nodewire.Identity, *x509.Certificate) error { return nil }, time.Now)
+	if err != nil {
+		t.Fatalf("NewGuard: %v", err)
+	}
+	tc, err := guard.ClientTLS(self, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("ClientTLS: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(tc.Certificates[0].Certificate[0])
+	if err != nil {
+		t.Fatalf("parse leaf: %v", err)
+	}
+	gotID, err := nodewire.CertificateIdentity(leaf)
+	if err != nil || gotID != self {
+		t.Fatalf("leaf identity=%+v err=%v; want %+v", gotID, err, self)
+	}
+}
+
+func TestPickPrivateHostPreference(t *testing.T) {
+	cfg := config.Defaults(t.TempDir())
+	cfg.Server.InternalAddress = "https://gpu-box.lan:32455"
+	if got := pickPrivateHost(cfg); got != "gpu-box.lan" {
+		t.Fatalf("explicit internalAddress host=%q; want gpu-box.lan", got)
+	}
+
+	addrs := []net.Addr{
+		&net.IPNet{IP: net.ParseIP("127.0.0.1"), Mask: net.CIDRMask(8, 32)},
+		&net.IPNet{IP: net.ParseIP("169.254.10.20"), Mask: net.CIDRMask(16, 32)},
+		&net.IPNet{IP: net.ParseIP("100.80.1.5"), Mask: net.CIDRMask(10, 32)},
+		&net.IPNet{IP: net.ParseIP("192.168.1.42"), Mask: net.CIDRMask(24, 32)},
+	}
+	if got := selectBestPrivateIPv4(addrs); got != "192.168.1.42" {
+		t.Fatalf("selectBestPrivateIPv4=%q; want 192.168.1.42", got)
+	}
+
+	tailscaleOnly := []net.Addr{
+		&net.IPNet{IP: net.ParseIP("127.0.0.1"), Mask: net.CIDRMask(8, 32)},
+		&net.IPNet{IP: net.ParseIP("169.254.10.20"), Mask: net.CIDRMask(16, 32)},
+		&net.IPNet{IP: net.ParseIP("100.80.1.5"), Mask: net.CIDRMask(10, 32)},
+	}
+	if got := selectBestPrivateIPv4(tailscaleOnly); got != "100.80.1.5" {
+		t.Fatalf("selectBestPrivateIPv4(tailscale)=%q; want 100.80.1.5", got)
+	}
+}
+
+type fakeRetirement struct {
+	done chan struct{}
+	once sync.Once
+	err  error
+}
+
+func newFakeRetirement() *fakeRetirement {
+	return &fakeRetirement{done: make(chan struct{})}
+}
+
+func (f *fakeRetirement) finish(err error) {
+	f.once.Do(func() {
+		f.err = err
+		close(f.done)
+	})
+}
+
+func (f *fakeRetirement) EncoderDone() <-chan struct{} { return f.done }
+func (f *fakeRetirement) EncoderErr() error            { return f.err }
+
+type fakeHLSSession struct{ core.HLSSession }
+
+type fakeRemoteWorker struct {
+	mu       sync.Mutex
+	hwEnc    string
+	startErr error
+	starts   int
+	stopped  []string
+	sessions map[string]*fakeRetirement
+	closed   bool
+}
+
+func newFakeRemoteWorker(hwEnc string) *fakeRemoteWorker {
+	return &fakeRemoteWorker{
+		hwEnc:    hwEnc,
+		sessions: map[string]*fakeRetirement{},
+	}
+}
+
+func (w *fakeRemoteWorker) StartHLSOwned(_ context.Context, req core.HLSRequest) (core.HLSSession, core.EncoderRetirement, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.starts++
+	if w.startErr != nil {
+		return nil, nil, w.startErr
+	}
+	ret := newFakeRetirement()
+	w.sessions[req.SessionID] = ret
+	return fakeHLSSession{}, ret, nil
+}
+
+func (w *fakeRemoteWorker) SupportsDistributedRequest(core.HLSRequest) bool { return true }
+func (w *fakeRemoteWorker) DistributedHardwareEncoder(core.HLSRequest) string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.hwEnc
+}
+func (w *fakeRemoteWorker) HWAccel() core.HWAccel {
+	return core.HWAccel{Name: "nvenc", Encoders: []string{"h264_nvenc"}}
+}
+func (w *fakeRemoteWorker) EncodingCount() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := 0
+	for _, r := range w.sessions {
+		select {
+		case <-r.done:
+		default:
+			n++
+		}
+	}
+	return n
+}
+func (w *fakeRemoteWorker) Stop(sessionID string) {
+	w.mu.Lock()
+	w.stopped = append(w.stopped, sessionID)
+	ret := w.sessions[sessionID]
+	w.mu.Unlock()
+	if ret != nil {
+		ret.finish(nil)
+	}
+}
+func (w *fakeRemoteWorker) UpdateConfig(config.Transcode)   {}
+func (w *fakeRemoteWorker) SetPauseRetention(time.Duration) {}
+func (w *fakeRemoteWorker) Close() error {
+	w.mu.Lock()
+	w.closed = true
+	w.mu.Unlock()
+	return nil
+}
+
+func TestSharedRemoteEncoderBudgetAndPreemption(t *testing.T) {
+	cfg := config.Defaults(t.TempDir())
+	cfg.Transcode.MaxTranscodes = 1
+	cfg.Transcode.AcceptRemoteTranscodes = false
+
+	var accepting atomic.Bool
+	var hwWorking atomic.Bool
+	hwWorking.Store(true)
+
+	var workerBuilds atomic.Int32
+	worker := newFakeRemoteWorker("h264_nvenc")
+
+	// Simulate Slice 1's single-budget AcquireRemoteSlot(ctx, onPreempt).
+	var slotMu sync.Mutex
+	activeSlots := 0
+	var lastPreempt func()
+	releaseCh := make(chan struct{}, 8)
+
+	acquireSlot := func(_ context.Context, onPreempt func()) (func(), error) {
+		slotMu.Lock()
+		defer slotMu.Unlock()
+		if activeSlots >= 1 {
+			return nil, transcode.ErrTooManyTranscodes
+		}
+		activeSlots++
+		lastPreempt = onPreempt
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				slotMu.Lock()
+				activeSlots--
+				slotMu.Unlock()
+				releaseCh <- struct{}{}
+			})
+		}, nil
+	}
+
+	enc := &sharedRemoteEncoder{
+		cfgFunc: func() config.Config {
+			c := cfg
+			c.Transcode.AcceptRemoteTranscodes = accepting.Load()
+			return c
+		},
+		hwWorkingFunc:   hwWorking.Load,
+		acquireSlotFunc: acquireSlot,
+		newWorkerFunc: func(config.Config) (remoteWorkerBackend, error) {
+			workerBuilds.Add(1)
+			return worker, nil
+		},
+	}
+	defer enc.Close()
+
+	videoReq := func(id string) core.HLSRequest {
+		return core.HLSRequest{
+			SessionID: id,
+			Info: core.MediaInfo{
+				Container: "mkv",
+				Streams:   []core.StreamInfo{{Index: 0, Type: "video", Codec: "hevc"}},
+			},
+			Decision: core.Decision{
+				Kind:       core.DecisionTranscode,
+				VideoCodec: "h264",
+				Container:  "mpegts",
+			},
+		}
+	}
+
+	// 1. Lazy init: while AcceptRemoteTranscodes is OFF, zero workers are built
+	// and all distributed calls refuse.
+	if enc.SupportsDistributedRequest(videoReq("off")) {
+		t.Fatal("SupportsDistributedRequest returned true while AcceptRemoteTranscodes=false")
+	}
+	if _, _, err := enc.StartHLSOwned(context.Background(), videoReq("off")); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("StartHLSOwned while OFF err=%v; want ErrNotAvailable", err)
+	}
+	if workerBuilds.Load() != 0 {
+		t.Fatalf("worker built %d times while OFF; want 0", workerBuilds.Load())
+	}
+
+	// 2. Enable switch: worker initializes lazily once; hardware-only gate
+	// rejects video requests when GPU encoder cannot encode them.
+	accepting.Store(true)
+	worker.mu.Lock()
+	worker.hwEnc = ""
+	worker.mu.Unlock()
+	if enc.SupportsDistributedRequest(videoReq("cpu-only")) {
+		t.Fatal("full server must not accept remote video transcode without hardware encoder")
+	}
+	worker.mu.Lock()
+	worker.hwEnc = "h264_nvenc"
+	worker.mu.Unlock()
+	if !enc.SupportsDistributedRequest(videoReq("gpu-ok")) {
+		t.Fatal("expected SupportsDistributedRequest=true with working hardware encoder")
+	}
+	if workerBuilds.Load() != 1 {
+		t.Fatalf("worker builds=%d; want 1", workerBuilds.Load())
+	}
+
+	// 3. Single MaxTranscodes=1 budget: first remote start succeeds, second is
+	// rejected immediately without launching FFmpeg on the worker.
+	_, tok1, err := enc.StartHLSOwned(context.Background(), videoReq("s1"))
+	if err != nil {
+		t.Fatalf("first remote start failed: %v", err)
+	}
+	if _, _, err := enc.StartHLSOwned(context.Background(), videoReq("s2")); !errors.Is(err, transcode.ErrTooManyTranscodes) {
+		t.Fatalf("second concurrent remote start err=%v; want ErrTooManyTranscodes", err)
+	}
+	worker.mu.Lock()
+	startsAfterReject := worker.starts
+	worker.mu.Unlock()
+	if startsAfterReject != 1 {
+		t.Fatalf("worker started %d times; rejected second request must not invoke worker", startsAfterReject)
+	}
+
+	// 4. Retiring s1 releases the remote slot cleanly.
+	worker.Stop("s1")
+	select {
+	case <-releaseCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("remote slot was not released after session retirement")
+	}
+	select {
+	case <-tok1.EncoderDone():
+	default:
+		t.Fatal("expected tok1 EncoderDone closed")
+	}
+
+	// 5. Local viewer preemption invokes onPreempt -> stops session -> releases slot.
+	_, tok3, err := enc.StartHLSOwned(context.Background(), videoReq("s3-preempt"))
+	if err != nil {
+		t.Fatalf("remote start after release failed: %v", err)
+	}
+	slotMu.Lock()
+	preemptFn := lastPreempt
+	slotMu.Unlock()
+	if preemptFn == nil {
+		t.Fatal("expected onPreempt callback")
+	}
+	preemptFn()
+	select {
+	case <-tok3.EncoderDone():
+	case <-time.After(2 * time.Second):
+		t.Fatal("preempted remote session did not retire")
+	}
+	select {
+	case <-releaseCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("preempted remote slot was not released")
+	}
+
+	// 6. Worker start error immediately releases the acquired slot.
+	worker.mu.Lock()
+	worker.startErr = errors.New("ffmpeg boom")
+	worker.mu.Unlock()
+	if _, _, err := enc.StartHLSOwned(context.Background(), videoReq("s4-fail")); err == nil {
+		t.Fatal("expected start failure")
+	}
+	select {
+	case <-releaseCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("failed remote start did not release slot")
+	}
+	slotMu.Lock()
+	remaining := activeSlots
+	slotMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("activeSlots=%d after all sessions ended; want 0", remaining)
+	}
+}
+
+func TestFullServerPrivateMemberAndEligibility(t *testing.T) {
+	cfg, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+
+	var caps atomic.Value
+	caps.Store(cluster.Caps{
+		Transcode:              true,
+		AcceptRemoteTranscodes: true,
+		HardwareEncoderWorking: true,
+	})
+
+	c := cluster.NewSolo(cluster.Local{
+		Identity: cluster.Identity{NodeID: "node-b"},
+		Caps:     func() cluster.Caps { return caps.Load().(cluster.Caps) },
+		Protocol: func() uint32 { return 1 },
+	}, nil)
+	a := &App{
+		cfg:     cfg,
+		cluster: c,
+		deployment: &deploymentRuntime{
+			autoManaged: true,
+			settings:    clusterconfig.Deployment{ClockSkewMillis: 2000, ClockBoundKnown: true},
+		},
+	}
+	self := c.Self()
+	id := nodewire.Identity{Cluster: cfg.Get().Server.MachineIdentifier, NodeID: self.ID, Boot: self.Incarnation}
+	ctx := context.Background()
+
+	// Opted in + working HW encoder -> both MemberRole and Eligible pass.
+	if err := a.privateMemberRole(ctx, id, config.RoleTranscode); err != nil {
+		t.Fatalf("privateMemberRole when accepting: %v", err)
+	}
+	if err := a.privateEligible(ctx, id, config.RoleTranscode); err != nil {
+		t.Fatalf("privateEligible when accepting: %v", err)
+	}
+
+	// Switch turned OFF: new admissions denied by privateEligible, while
+	// privateMemberRole keeps existing sessions alive/retirable.
+	caps.Store(cluster.Caps{
+		Transcode:              true,
+		AcceptRemoteTranscodes: false,
+		HardwareEncoderWorking: true,
+	})
+	if err := a.privateMemberRole(ctx, id, config.RoleTranscode); err != nil {
+		t.Fatalf("privateMemberRole should remain valid after switch OFF: %v", err)
+	}
+	if err := a.privateEligible(ctx, id, config.RoleTranscode); !errors.Is(err, nodewire.ErrDenied) {
+		t.Fatalf("privateEligible with switch OFF err=%v; want ErrDenied", err)
+	}
+
+	// Hardware encoder stopped working: new admissions denied, member role stays valid.
+	caps.Store(cluster.Caps{
+		Transcode:              true,
+		AcceptRemoteTranscodes: true,
+		HardwareEncoderWorking: false,
+	})
+	if err := a.privateMemberRole(ctx, id, config.RoleTranscode); err != nil {
+		t.Fatalf("privateMemberRole should remain valid when HW fails: %v", err)
+	}
+	if err := a.privateEligible(ctx, id, config.RoleTranscode); !errors.Is(err, nodewire.ErrDenied) {
+		t.Fatalf("privateEligible without working HW err=%v; want ErrDenied", err)
+	}
+
+	// VideoTranscoding == "off": denied.
+	caps.Store(cluster.Caps{
+		Transcode:              true,
+		AcceptRemoteTranscodes: true,
+		HardwareEncoderWorking: true,
+		VideoTranscoding:       "off",
+	})
+	if err := a.privateEligible(ctx, id, config.RoleTranscode); !errors.Is(err, nodewire.ErrDenied) {
+		t.Fatalf("privateEligible with videoTranscoding=off err=%v; want ErrDenied", err)
+	}
+
+	// Specialist transcode node does NOT require AcceptRemoteTranscodes or HardwareEncoderWorking.
+	specCluster := cluster.NewSolo(cluster.Local{
+		Identity: cluster.Identity{NodeID: "spec-tx"},
+		Roles:    config.NodeRoles{config.RoleTranscode},
+		Caps:     func() cluster.Caps { return cluster.Caps{Transcode: true} },
+		Protocol: func() uint32 { return 1 },
+	}, nil)
+	a.cluster = specCluster
+	specSelf := specCluster.Self()
+	specID := nodewire.Identity{Cluster: cfg.Get().Server.MachineIdentifier, NodeID: specSelf.ID, Boot: specSelf.Incarnation}
+	if err := a.privateEligible(ctx, specID, config.RoleTranscode); err != nil {
+		t.Fatalf("specialist transcode node should remain eligible without full-server flags: %v", err)
+	}
+}

@@ -17,6 +17,8 @@ const budgetLeaseGrace = 15 * time.Second
 const defaultBudgetLeaseTimeout = config.MaxIndexerTimeoutSeconds * time.Second
 
 func reapBudgetLeases(ctx context.Context, db *sql.DB, now time.Time) error {
+	// The matching provisional charges are excluded from completed usage.
+	// Dropping an expired lease is enough to stop it holding capacity.
 	_, err := db.ExecContext(ctx, `DELETE FROM newznab_budget_leases WHERE expires_at<=?`, now.UnixNano())
 	return err
 }
@@ -50,10 +52,13 @@ func (c *Client) reserveDBBudget(ctx context.Context, ep quotaEndpoint, day, kin
 		}
 		return nil, err
 	}
-	if timeout <= 0 {
-		if err := chargeBudget(ctx, tx, ep.id, day, kind, feed); err != nil {
-			return nil, err
-		}
+	pending := timeout > 0
+	// Save the charge before HTTP can start, along with its provisional
+	// offset. A failed counter update rolls back the whole admission.
+	if err := writeBudgetCharge(ctx, tx, ep.id, day, kind, feed, 1, store.BoolInt(pending)); err != nil {
+		return nil, err
+	}
+	if !pending {
 		return func(sent bool) (bool, error) { return sent, nil }, tx.Commit()
 	}
 	lease := rand.Text()
@@ -68,15 +73,11 @@ func (c *Client) reserveDBBudget(ctx context.Context, ep quotaEndpoint, day, kin
 	return func(sent bool) (bool, error) {
 		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
-		if !sent {
-			_, err := c.db.ExecContext(wctx, `DELETE FROM newznab_budget_leases WHERE id=?`, lease)
-			return false, err
-		}
-		return c.commitBudgetLease(wctx, lease, ep.id, day, kind, feed)
+		return c.settleBudgetLease(wctx, lease, ep.id, day, kind, feed, sent)
 	}, nil
 }
 
-func (c *Client) commitBudgetLease(ctx context.Context, lease, id, day, kind string, feed bool) (bool, error) {
+func (c *Client) settleBudgetLease(ctx context.Context, lease, id, day, kind string, feed, sent bool) (bool, error) {
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -94,24 +95,36 @@ func (c *Client) commitBudgetLease(ctx context.Context, lease, id, day, kind str
 	if err != nil {
 		return false, err
 	}
-	if err := chargeBudget(ctx, tx, id, day, kind, feed); err != nil {
+	// A sent request keeps the charge. An unsent request returns it along
+	// with its provisional offset.
+	if err := writeBudgetCharge(ctx, tx, id, day, kind, feed, -store.BoolInt(!sent), -1); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	return true, nil
+	return sent, nil
 }
 
-func chargeBudget(ctx context.Context, tx *sql.Tx, id, day, kind string, feed bool) error {
+func writeBudgetCharge(ctx context.Context, tx *sql.Tx, id, day, kind string, feed bool, usedDelta, pendingDelta int) error {
 	column := "hits"
 	if kind == "grab" {
 		column = "grabs"
 	}
-	q := `UPDATE newznab_budget SET ` + column + `=` + column + `+1`
+	pending := "pending_" + column
+	q := `UPDATE newznab_budget SET ` + column + `=` + column + `+?, ` + pending + `=` + pending + `+?`
+	args := []any{usedDelta, pendingDelta}
 	if feed {
-		q += `, feed_hits=feed_hits+1`
+		q += `, feed_hits=feed_hits+?, pending_feed_hits=pending_feed_hits+?`
+		args = append(args, usedDelta, pendingDelta)
 	}
-	_, err := tx.ExecContext(ctx, q+` WHERE indexer_id=? AND day=?`, id, day)
+	result, err := tx.ExecContext(ctx, q+` WHERE indexer_id=? AND day=?`, append(args, id, day)...)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err == nil && rows != 1 {
+		return sql.ErrNoRows
+	}
 	return err
 }

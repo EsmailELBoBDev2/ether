@@ -84,6 +84,12 @@ export type Play = {
   error: string;
 };
 
+export type HistoryTotals = Required<
+  Pick<Summary, "plays" | "uniqueViewers" | "watchedMs" | "completed">
+>;
+
+export type HistoryPage = { rows: Play[]; totals: HistoryTotals };
+
 /** Period, viewer and year filters shared by History and Stats. */
 export interface ViewingFilter {
   days: string;

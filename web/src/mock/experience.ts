@@ -584,16 +584,29 @@ export function createExperienceMock(
       const rows = window(days).filter((p) => !user || p.userId === user);
       if (seg[1] === "history") {
         const query = q.get("q")?.trim().toLowerCase();
-        if (!query) return { status: 200, body: rows.slice(0, 500).map(historyPlay) };
-        const matches = rows
-          .map(historyPlay)
-          .filter((p) =>
-            [p.title, p.username, p.device, p.platform, p.decision]
-              .join(" ")
-              .toLowerCase()
-              .includes(query),
-          );
-        return { status: 200, body: matches.slice(0, 500) };
+        const history = rows.map(historyPlay);
+        const matches = query
+          ? history.filter((p) =>
+              [p.title, p.username, p.device, p.platform, p.decision]
+                .join(" ")
+                .toLowerCase()
+                .includes(query),
+            )
+          : history;
+        const limited = matches.slice(0, 500);
+        if (q.get("include") !== "totals") return { status: 200, body: limited };
+        return {
+          status: 200,
+          body: {
+            rows: limited,
+            totals: {
+              plays: matches.length,
+              uniqueViewers: new Set(matches.map((p) => p.userId)).size,
+              watchedMs: matches.reduce((sum, p) => sum + p.watchedMs, 0),
+              completed: matches.filter((p) => p.completed).length,
+            },
+          },
+        };
       }
       const group = (key: (p: MockPlay) => string, label?: (p: MockPlay) => string) => {
         const m = new Map<

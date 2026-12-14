@@ -1,16 +1,6 @@
 import { screenLabel } from "../../lib/screen";
-import { Badge, EmptyState, Input, PagedTable, Select } from "@braedonsaunders/appkit-ui";
-import {
-  CheckCircle2,
-  Clock,
-  History as HistoryIcon,
-  PlayCircle,
-  Search,
-  Users,
-  X,
-} from "lucide-react";
-import { useRef } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Badge, Input, Select, cn } from "@braedonsaunders/appkit-ui";
+import { CheckCircle2, Clock, PlayCircle, Users } from "lucide-react";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Kpi, KpiRow } from "../../components/Kpi";
 import { LiveChannelArtwork } from "../../components/SessionArtwork";
@@ -29,72 +19,28 @@ import { pagedTableLabels } from "../../i18n/appkit-labels";
 import type { EtherUser } from "../../lib/types";
 import { PlayDrawer, usePlayParam } from "./PlayDrawer";
 import { viewerConnectionFallback } from "../../lib/quality-fallback";
-import { useUrlSearchDraft } from "../../lib/useUrlSearchDraft";
+import { ActivityTable } from "./ActivityTable";
 import { ToneValue } from "./ExperienceDrawer";
-import { viewerLabel, type Play, type Summary, type ViewingFilter } from "./types";
-
-export function HistorySearch() {
-  const [params, setParams] = useSearchParams();
-  const input = useRef<HTMLInputElement>(null);
-  const [draft, setDraft] = useUrlSearchDraft(
-    params.get("q") ?? "",
-    (value, options) => {
-      const next = new URLSearchParams(params);
-      if (value) next.set("q", value);
-      else next.delete("q");
-      setParams(next, options);
-    },
-    250,
-  );
-
-  return (
-    <div className="relative w-full max-w-xs">
-      <Search
-        className="pointer-events-none absolute start-2.5 top-2 text-fg-subtle"
-        size={16}
-        aria-hidden
-      />
-      <Input
-        ref={input}
-        type="search"
-        className="h-8 ps-9 pe-9 [&::-webkit-search-cancel-button]:hidden"
-        aria-label={t("Search play history")}
-        placeholder={t("Find a title, viewer or device…")}
-        value={draft}
-        onChange={(event) => {
-          const value = event.currentTarget.value;
-          setDraft(value, value === "");
-        }}
-      />
-      {draft && (
-        <button
-          type="button"
-          className="absolute end-0 top-0 grid size-8 place-items-center rounded text-fg-subtle hover:text-fg-muted"
-          aria-label={t("Clear search")}
-          onClick={() => {
-            setDraft("", true);
-            input.current?.focus();
-          }}
-        >
-          <X size={16} aria-hidden />
-        </button>
-      )}
-    </div>
-  );
-}
+import { viewerLabel, type HistoryTotals, type Play, type ViewingFilter } from "./types";
 
 /** Period, viewer and year-in-review filters shared by viewing reports. */
 export function ViewingFilters({
   value,
   onChange,
   viewers,
+  compact = false,
 }: {
   value: ViewingFilter;
   onChange: (next: ViewingFilter) => void;
   viewers: EtherUser[];
+  compact?: boolean;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t("Filters")}>
+    <div
+      className={cn("flex items-center gap-2", compact ? "shrink-0 flex-nowrap" : "flex-wrap")}
+      role="group"
+      aria-label={t("Filters")}
+    >
       <Select
         aria-label={t("Period")}
         className="h-8 w-40 text-sm"
@@ -124,7 +70,7 @@ export function ViewingFilters({
         {t("Year")}
         <Input
           aria-label={t("Year in review")}
-          className="h-8 w-24 text-sm"
+          className={cn("h-8 text-sm", compact ? "w-20" : "w-24")}
           type="number"
           min={2000}
           max={new Date().getFullYear()}
@@ -193,13 +139,13 @@ function statusCell(p: Play) {
 export function PlayHistory({
   history,
   query,
-  summary,
+  totals,
   error,
   onRetry,
 }: {
   history: Play[] | undefined;
   query: string;
-  summary: Summary | undefined;
+  totals: HistoryTotals | undefined;
   error: unknown;
   onRetry: () => void;
 }) {
@@ -217,17 +163,12 @@ export function PlayHistory({
       {!history ? (
         <LoadingRows rows={4} />
       ) : (
-        <PagedTable
+        <ActivityTable
           rows={history}
           rowKey={(p) => p.id}
           pageSize={20}
           onRowClick={(p) => openPlay(p.id)}
-          empty={
-            <EmptyState
-              icon={<HistoryIcon />}
-              title={query ? t("No matches for “{query}”", { query }) : t("No plays yet")}
-            />
-          }
+          empty={query ? t("No matches for “{query}”", { query }) : t("No plays yet")}
           defaultSort={{ key: "started", dir: "desc" }}
           labels={pagedTableLabels()}
           columns={[
@@ -333,20 +274,20 @@ export function PlayHistory({
       <KpiRow>
         <Kpi
           label={t("Plays")}
-          value={summary ? formatNumber(summary.plays, 0) : DASH}
+          value={totals ? formatNumber(totals.plays, 0) : DASH}
           icon={<PlayCircle size={18} />}
         />
         <Kpi
           label={t("Viewers")}
-          value={summary ? formatNumber(summary.uniqueViewers ?? summary.users.length, 0) : DASH}
+          value={totals ? formatNumber(totals.uniqueViewers, 0) : DASH}
           icon={<Users size={18} />}
           tone="info"
         />
         <Kpi
           label={t("Average session")}
           value={
-            summary && summary.plays
-              ? t("{minutes} min", { minutes: fixed(summary.watchedMs / summary.plays / 60000, 0) })
+            totals?.plays
+              ? t("{minutes} min", { minutes: fixed(totals.watchedMs / totals.plays / 60000, 0) })
               : DASH
           }
           icon={<Clock size={18} />}
@@ -354,7 +295,7 @@ export function PlayHistory({
         />
         <Kpi
           label={t("Completion rate")}
-          value={summary && summary.plays ? formatPercent(summary.completed / summary.plays) : DASH}
+          value={totals?.plays ? formatPercent(totals.completed / totals.plays) : DASH}
           icon={<CheckCircle2 size={18} />}
           tone="success"
         />

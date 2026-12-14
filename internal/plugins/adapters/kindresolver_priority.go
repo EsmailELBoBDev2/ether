@@ -1,0 +1,164 @@
+package adapters
+
+import (
+	"context"
+	"slices"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/kindstream"
+	"github.com/braedonsaunders/ether/internal/newznab"
+	"github.com/braedonsaunders/ether/internal/pluginitems"
+	"github.com/braedonsaunders/ether/internal/plugins"
+)
+
+// A preference probe has its own flight. Its misses and partial answers
+// must leave the saved winner available for the next play.
+type kindPriorityProbeKey struct{}
+
+func (r *KindResolver) playbackOrder(ctx context.Context, pluginID string) plugins.PlaybackOrder {
+	if r.mgr != nil {
+		order, _ := r.mgr.KindPlaybackOrder(ctx, pluginID)
+		return order
+	}
+	return plugins.PlaybackOrder{}
+}
+
+func releaseSourceFamily(src core.PlayableSource) string {
+	src = kindstream.NormalizeNZBSource(src)
+	if src.Release == nil {
+		return ""
+	}
+	if cand := src.Release.Candidate; cand != nil && cand.PluginRelease != nil {
+		return "plugin"
+	}
+	rel, err := releaseFromHint(*src.Release, "")
+	if err != nil {
+		return ""
+	}
+	switch rel.Protocol {
+	case core.ProtocolUsenet:
+		return "usenet"
+	case core.ProtocolTorrent:
+		return "debrid"
+	}
+	return ""
+}
+
+// The music plugin's WebDAV source IDs predate its playbackSources setting.
+// Other direct sources can use their source-family ID directly.
+func sourceRank(order plugins.PlaybackOrder, src core.PlayableSource) (int, int) {
+	family := src.ID
+	if family == "scene-ftp" || family == "scene-ftp-ftp" {
+		family = "webdav"
+	}
+	release := releaseSourceFamily(src)
+	if release != "" && !slices.Contains(order.Sources, family) {
+		family = "releases"
+	}
+	rank := 0
+	if order.Sources != nil {
+		rank = slices.Index(order.Sources, family)
+		if rank < 0 {
+			rank = len(order.Sources) + 1
+		}
+	}
+	subrank := 0
+	if family == "releases" && order.Releases != nil {
+		subrank = slices.Index(order.Releases, release)
+		if subrank < 0 {
+			subrank = len(order.Releases) + 1
+		}
+	}
+	return rank, subrank
+}
+
+func preferredToSaved(order plugins.PlaybackOrder, candidate, saved core.PlayableSource) bool {
+	rank, subrank := sourceRank(order, candidate)
+	oldRank, oldSubrank := sourceRank(order, saved)
+	return (order.Sources == nil || rank < len(order.Sources)) &&
+		(rank < oldRank || (rank == oldRank && subrank < oldSubrank))
+}
+
+func needsPriorityProbe(order plugins.PlaybackOrder, saved core.PlayableSource) bool {
+	rank, subrank := sourceRank(order, saved)
+	return rank > 0 || subrank > 0
+}
+
+type priorityOpen struct {
+	bytes kindstream.ByteSource
+	src   core.PlayableSource
+	parts []core.KindItemPart
+	err   error
+}
+
+func startPriorityOpen(ctx context.Context, open func() priorityOpen) <-chan priorityOpen {
+	done := make(chan priorityOpen)
+	go func() {
+		result := open()
+		select {
+		case done <- result:
+		case <-ctx.Done():
+			if result.bytes != nil {
+				_ = result.bytes.Close()
+			}
+		}
+	}()
+	return done
+}
+
+func (r *KindResolver) openWithSourcePriority(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, item core.KindItem, partIdx *int, accept, exclude, hostRefused []string, order plugins.PlaybackOrder, saved core.PlayableSource, expired bool) (result priorityOpen, upgraded bool) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	savedDone := startPriorityOpen(ctx, func() priorityOpen {
+		openCtx, stop := withHardTimeout(ctx, r.candidateOpenTimeout)
+		defer stop()
+		if expired {
+			openCtx = newznab.WithVaultedPluginNZB(openCtx)
+		}
+		bs, err := kindstream.Open(openCtx, saved, r.kindstreamDeps(ctx, rec, lib, item, partIdx, nil))
+		return priorityOpen{bytes: bs, src: saved, err: err}
+	})
+	budget := min(r.candidateOpenTimeout, plugins.ResolverTotal)
+	if dl, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(dl)-kindPreparingDeadlineMargin)
+	}
+	probeCtx, stopProbe := context.WithTimeout(ctx, budget)
+	defer stopProbe()
+	preferredDone := startPriorityOpen(probeCtx, func() priorityOpen {
+		resolveCtx := context.WithValue(withHostRefused(probeCtx, hostRefused), kindPriorityProbeKey{}, true)
+		answer, err := r.resolveSourcesFlight(resolveCtx, rec, lib, item, partIdx, "", accept, exclude)
+		if err != nil {
+			return priorityOpen{err: err}
+		}
+		candidates := r.filterAndOrderCandidates(rec.PluginID, answer.sources, item.Title, exclude)
+		candidates = slices.DeleteFunc(candidates, func(candidate core.PlayableSource) bool {
+			return r.isSourceBackingOff(candidate) || !preferredToSaved(order, candidate, saved)
+		})
+		bs, src, err := kindstream.OpenSources(probeCtx, candidates, r.kindstreamDeps(ctx, rec, lib, item, partIdx, nil))
+		return priorityOpen{bytes: bs, src: src, parts: answer.parts, err: err}
+	})
+	probeDeadline := probeCtx.Done()
+	for savedDone != nil || preferredDone != nil {
+		select {
+		case <-ctx.Done():
+			if result.bytes != nil {
+				_ = result.bytes.Close()
+			}
+			return priorityOpen{err: ctx.Err()}, false
+		case result = <-savedDone:
+			savedDone = nil
+		case preferred := <-preferredDone:
+			preferredDone, probeDeadline = nil, nil
+			if preferred.err == nil {
+				if result.bytes != nil {
+					_ = result.bytes.Close()
+				}
+				return preferred, true
+			}
+		case <-probeDeadline:
+			preferredDone, probeDeadline = nil, nil
+		}
+	}
+	return result, false
+}

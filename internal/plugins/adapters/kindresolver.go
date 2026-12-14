@@ -152,6 +152,7 @@ type resolveFlightKey struct {
 }
 
 type kindResolveResult struct {
+	parts           []core.KindItemPart
 	sources         []core.PlayableSource
 	pendingFallback func() error
 }
@@ -861,11 +862,11 @@ func (r *KindResolver) AwaitKindSource(ctx context.Context, viewer *core.Viewer,
 	if err != nil || !playable {
 		return ctx, err
 	}
-	// A replay reopens the saved winner instead of searching again (W415).
-	// Resolving first only revived the saved row and was then ignored by the
-	// open, so skip it; the open falls back to a fresh resolve if it fails.
+	// The opener checks source priority while it prepares the saved bytes.
+	// Preflight must not serialize those operations or reject a usable fallback.
 	if src, ok := r.reopenableSavedWinner(ctx, item, part); ok {
-		if r.log != nil {
+		order := r.playbackOrder(ctx, rec.PluginID)
+		if r.log != nil && !needsPriorityProbe(order, src) {
 			r.log.Debug("deferring kind resolve for saved winner",
 				"plugin", rec.PluginID,
 				"item", item.ID,
@@ -1560,13 +1561,13 @@ func (r *KindResolver) cachedPartParentSource(ctx context.Context, parent core.K
 	return baseSrc, vaultedOnly
 }
 
-func (r *KindResolver) tryOpenPartFromParentRelease(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, parent core.KindItem, partIndex int, part core.KindItemPart, accept, exclude []string) (*frontend.KindMedia, bool, error) {
+func (r *KindResolver) partSourceFromParent(ctx context.Context, parent core.KindItem, part core.KindItemPart) (core.PlayableSource, bool, bool) {
 	if part.FileIndex == nil || *part.FileIndex < 0 {
-		return nil, false, nil
+		return core.PlayableSource{}, false, false
 	}
 	baseSrc, vaultedOnly := r.cachedPartParentSource(ctx, parent)
 	if baseSrc == nil {
-		return nil, false, nil
+		return core.PlayableSource{}, false, false
 	}
 	relHint := *baseSrc.Release
 	fi := *part.FileIndex
@@ -1590,6 +1591,14 @@ func (r *KindResolver) tryOpenPartFromParentRelease(ctx context.Context, rec plu
 	}
 	if part.Name != "" {
 		partSrc.Label = part.Name
+	}
+	return partSrc, vaultedOnly, true
+}
+
+func (r *KindResolver) tryOpenPartFromParentRelease(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, parent core.KindItem, partIndex int, part core.KindItemPart, accept, exclude []string) (*frontend.KindMedia, bool, error) {
+	partSrc, vaultedOnly, ok := r.partSourceFromParent(ctx, parent, part)
+	if !ok || needsPriorityProbe(r.playbackOrder(ctx, rec.PluginID), partSrc) {
+		return nil, false, nil
 	}
 	rel := r.kindPlaybackRelease(ctx, rec.PluginID, partSrc, firstNonEmpty(part.Name, parent.Title))
 	if slices.Contains(exclude, rel.ID) {
@@ -3241,6 +3250,7 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 	}
 	ksDeps := r.kindstreamDeps(ctx, rec, lib, item, partIdx, skipped)
 	fk := flightKeyForItem(item.Ref, partIdx)
+	order := r.playbackOrder(ctx, rec.PluginID)
 
 	saveAndReturn := func(bs kindstream.ByteSource, winning core.PlayableSource) (kindstream.ByteSource, core.PlayableSource, error) {
 		r.savePluginAudiobookParts(ctx, item, partIdx, bs)
@@ -3269,7 +3279,7 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 				save = false
 			}
 		}
-		if save && r.items != nil {
+		if save && r.items != nil && order.Equal(r.playbackOrder(ctx, rec.PluginID)) {
 			_ = r.items.SavePartResolution(ctx, item.Ref, partIdx, winning)
 		}
 		return bs, winning, nil
@@ -3282,6 +3292,16 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 	var cachedBudgetErr error
 	var resolveAfterSavedFailure bool
 	cachedSrc, ok, expired, err := r.savedWinnerForOpen(ctx, item, partIdx)
+	fromParent := false
+	if !ok && partIdx != nil && (order.Sources != nil || order.Releases != nil) {
+		parts := r.itemParts(ctx, item)
+		if *partIdx >= 0 && *partIdx < len(parts) {
+			if src, vaulted, found := r.partSourceFromParent(ctx, item, parts[*partIdx]); found && needsPriorityProbe(order, src) {
+				cachedSrc, ok, expired, err = src, true, vaulted, nil
+				fromParent = true
+			}
+		}
+	}
 	if err != nil {
 		return nil, core.PlayableSource{}, err
 	}
@@ -3299,7 +3319,23 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 				openCtx = newznab.WithVaultedPluginNZB(openCtx)
 			}
 			cachedStart := time.Now()
-			bs, oerr := kindstream.Open(openCtx, cachedSrc, ksDeps)
+			var bs kindstream.ByteSource
+			var oerr error
+			if needsPriorityProbe(order, cachedSrc) {
+				// Keep the probe and fallback independent of either open's outcome.
+				attempt, upgraded := r.openWithSourcePriority(ctx, rec, lib, item, partIdx, accept, exclude, hostRefused, order, cachedSrc, expired)
+				if upgraded {
+					openCancel()
+					if len(attempt.parts) > 0 && partIdx == nil && r.items != nil {
+						_, _ = r.items.SaveParts(ctx, item.Ref, attempt.parts, "resolve")
+					}
+					candidates = []core.PlayableSource{attempt.src}
+					return saveAndReturn(attempt.bytes, attempt.src)
+				}
+				bs, oerr = attempt.bytes, attempt.err
+			} else {
+				bs, oerr = kindstream.Open(openCtx, cachedSrc, ksDeps)
+			}
 			openCancel()
 			if oerr == nil {
 				r.savePluginAudiobookParts(ctx, item, partIdx, bs)
@@ -3308,7 +3344,7 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 					if cachedSrc.MIME == "" {
 						cachedSrc.MIME = bs.MIME()
 					}
-					if !expired {
+					if !expired && !fromParent && order.Equal(r.playbackOrder(ctx, rec.PluginID)) {
 						_ = r.items.SavePartResolution(ctx, item.Ref, partIdx, cachedSrc)
 					}
 				}
@@ -4168,7 +4204,7 @@ func (r *KindResolver) callPluginResolve(ctx context.Context, rec pluginitems.Ki
 			}
 		}
 	}
-	if len(resolvedParts) > 0 && partIdx == nil && r.items != nil {
+	if len(resolvedParts) > 0 && partIdx == nil && r.items != nil && ctx.Value(kindPriorityProbeKey{}) == nil {
 		_, _ = r.items.SaveParts(ctx, item.Ref, resolvedParts, "resolve")
 	}
 	var rejectedFile error
@@ -4206,7 +4242,7 @@ func (r *KindResolver) callPluginResolve(ctx context.Context, rec pluginitems.Ki
 		}
 	}
 	r.clearResolveProgress(fk)
-	return kindResolveResult{sources: resolved.Sources, pendingFallback: fallback}, nil
+	return kindResolveResult{sources: resolved.Sources, parts: resolvedParts, pendingFallback: fallback}, nil
 }
 
 // validateNoRawSecretsInHeaders rejects resolver headers whose value equals or

@@ -362,7 +362,7 @@ func (r *KindResolver) emptyKindResolve(ctx context.Context, rec pluginitems.Kin
 		return kindResolveResult{}, state.searchError(cause, reason)
 	}
 	if key.source == "" && !excluded {
-		if !key.background && r.items != nil {
+		if !key.background && r.items != nil && ctx.Value(kindPriorityProbeKey{}) == nil {
 			if isKindTrack(rec, lib, item) {
 				_ = r.items.SaveTrackPartMiss(ctx, item.Ref, part)
 			} else {

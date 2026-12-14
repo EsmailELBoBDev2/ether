@@ -29,7 +29,7 @@ type ImportMatched struct {
 type ImportUnmatched struct {
 	Index      int
 	Source     core.ImportTrack
-	Reason     string // not_found | ambiguous
+	Reason     string // not_found | ambiguous | unavailable
 	Candidates []Title
 }
 
@@ -43,6 +43,7 @@ type PlaylistImport struct {
 	Matched     []ImportMatched
 	Unmatched   []ImportUnmatched
 	Error       string
+	Retryable   bool
 	// Truncated means the import included only part of the source playlist.
 	// SourceTotal is set when the exact original track count is known.
 	Truncated   bool
@@ -55,6 +56,11 @@ type PlaylistImports interface {
 	StartPlaylistImport(ctx context.Context, viewer *core.Viewer, req PlaylistImportRequest) (string, error)
 	PlaylistImport(ctx context.Context, viewer *core.Viewer, id string) (PlaylistImport, error)
 	SavePlaylistImport(ctx context.Context, viewer *core.Viewer, id, name string, exclude []int, choose map[int]core.RatingKey) (*core.Playlist, error)
+}
+
+// PlaylistImportRetries can retry the matching work left over from an import.
+type PlaylistImportRetries interface {
+	RetryPlaylistImport(ctx context.Context, viewer *core.Viewer, id string) error
 }
 
 // ErrUnsupportedImport means the link or file cannot be imported.

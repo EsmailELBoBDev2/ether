@@ -77,6 +77,8 @@ func (s *Service) NewReleases(ctx context.Context) ([]NewRelease, error) {
 		row.Reason = check.reason
 		src := evidence[t.Key]
 		switch {
+		case visible[t.Key] && src == searchEvidenceSource:
+			row.Code = "search"
 		case visible[t.Key] && src != "":
 			row.Code = "playable"
 			row.Source = src

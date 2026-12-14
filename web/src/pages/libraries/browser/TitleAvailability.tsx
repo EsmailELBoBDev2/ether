@@ -148,6 +148,11 @@ export function TitleAvailability({
       {isShow && code === "release_date" ? (
         <Notice icon={<Clock size={16} />}>{evidenceLine("release_date")}</Notice>
       ) : null}
+      {isShow && code === "search" ? (
+        <Notice tone="good" icon={<CircleCheck size={16} />}>
+          {evidenceLine(code)}
+        </Notice>
+      ) : null}
       {showEarlySearch ? (
         <Notice
           icon={<Clock size={16} />}
@@ -170,7 +175,7 @@ export function TitleAvailability({
           episode={picked}
           today={today}
           forceFresh={revision > 0}
-          onSearched={isShow ? undefined : evidence.reload}
+          onSearched={evidence.reload}
         />
       ) : null}
     </div>
@@ -203,6 +208,12 @@ function MovieVerdict({ code, title }: { code?: string; title: TitleDetail }) {
   if (!code || code === "unknown" || code === "outside") return null;
   if (code === "release_date")
     return <Notice icon={<Clock size={16} />}>{evidenceLine(code)}</Notice>;
+  if (code === "search")
+    return (
+      <Notice tone="good" icon={<CircleCheck size={16} />}>
+        {evidenceLine(code)}
+      </Notice>
+    );
   if (code === "playable" || code === "digital")
     return (
       <Notice tone="good" icon={<CircleCheck size={16} />}>

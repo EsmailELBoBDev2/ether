@@ -803,6 +803,8 @@ function MovieDates({
 
 function evidenceLine(code: string, date?: string) {
   if (code === "playable" || code === "digital") return t("Ready to play");
+  if (code === "search")
+    return t("Viewers can see this title because Ether found a matching release.");
   if (code === "theatrical") return t("In theatres only");
   if (code === "quality") return t("Hidden by your quality profile");
   if (code === "release_date")
@@ -819,16 +821,20 @@ function evidenceLine(code: string, date?: string) {
 }
 
 export function useReleaseEvidence(titleKey: string | null, type?: string) {
-  return useAsync(async () => {
-    if (!titleKey || (type && !["movie", "show", "episode"].includes(type))) return null;
-    try {
-      return await apiFetch<{ code: string; checkedAt?: number; nextCheck?: number }>(
-        `/availability/title/${encodeURIComponent(titleKey)}`,
-      );
-    } catch {
-      return null;
-    }
-  }, [titleKey, type]);
+  return useAsync(
+    async () => {
+      if (!titleKey || (type && !["movie", "show", "episode"].includes(type))) return null;
+      try {
+        return await apiFetch<{ code: string; checkedAt?: number; nextCheck?: number }>(
+          `/availability/title/${encodeURIComponent(titleKey)}`,
+        );
+      } catch {
+        return null;
+      }
+    },
+    [titleKey, type],
+    titleKey ?? undefined,
+  );
 }
 
 export { evidenceLine };

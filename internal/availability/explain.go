@@ -41,7 +41,14 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 		out.CheckedAt = check.checked.Unix()
 	}
 	if visible {
-		if check.state == "found" || s.isGateOpen(ctx, input.gatePolicy, key) || s.hasPlayableObservation(ctx, key) {
+		if s.isGateOpenFor(ctx, input.gatePolicy, key, true) || s.hasPlayableObservation(ctx, key) {
+			out.Code = "playable"
+			return out, nil
+		}
+		if s.isGateOpen(ctx, input.gatePolicy, key) {
+			return TitleEvidence{Code: "search"}, nil
+		}
+		if check.state == "found" {
 			out.Code = "playable"
 			return out, nil
 		}

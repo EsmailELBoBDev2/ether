@@ -32,14 +32,15 @@ import (
 
 // rung is one ladder variant.
 type rung struct {
-	id        string
-	decision  core.Decision
-	width     int
-	height    int
-	avgKbps   int // average total bitrate
-	peakKbps  int
-	codecs    string // RFC 6381, video,audio
-	hevcLevel int    // HEVC level_idc set in the adaptive encoder output
+	id            string
+	decision      core.Decision
+	width         int
+	height        int
+	avgKbps       int // average total bitrate
+	peakKbps      int
+	codecs        string // RFC 6381, video,audio
+	hevcLevel     int    // HEVC level_idc set in the adaptive encoder output
+	adaptiveAudio bool
 }
 
 // ladderSteps are the candidate rungs below the source (id, height,
@@ -420,7 +421,7 @@ func (s *Session) adaptiveRungsLocked() ([]core.HLSRung, string) {
 			continue
 		}
 		if t > 0 && (r.Bandwidth >= base.Bandwidth || r.Codec != base.Codec || r.DynamicRange != base.DynamicRange ||
-			r.FrameRate != base.FrameRate || !adaptiveTracksMatch(d, s.rungs[0].decision)) {
+			r.FrameRate != base.FrameRate || !adaptiveTracksMatch(s.rungs[t], s.rungs[0])) {
 			continue
 		}
 		if !s.rungWithinAdaptiveCapLocked(t) {
@@ -479,12 +480,21 @@ func AdaptiveOpeningRungs(rungs []core.HLSRung) []core.HLSRung {
 	return ordered
 }
 
-func adaptiveTracksMatch(d, base core.Decision) bool {
-	return d.Container == base.Container && d.AudioCodec == base.AudioCodec &&
-		d.AudioStream == base.AudioStream && d.AudioCopy == base.AudioCopy &&
+func adaptiveTracksMatch(variant, primary rung) bool {
+	d, base := variant.decision, primary.decision
+	if d.Container != base.Container || d.AudioStream != base.AudioStream ||
+		!slices.Equal(d.AudioFilters, base.AudioFilters) || d.SubtitleStream != base.SubtitleStream ||
+		d.BurnSubtitles != base.BurnSubtitles {
+		return false
+	}
+	// Vela's muxed variants carry their own audio headers and count audio
+	// in their own bandwidth budgets. The selected input track is shared.
+	if variant.adaptiveAudio && !d.AudioCopy {
+		return true
+	}
+	return d.AudioCodec == base.AudioCodec && d.AudioCopy == base.AudioCopy &&
 		d.AudioChannels == base.AudioChannels && d.AudioSampleRate == base.AudioSampleRate &&
-		d.AudioBitrateKbps == base.AudioBitrateKbps && slices.Equal(d.AudioFilters, base.AudioFilters) &&
-		d.SubtitleStream == base.SubtitleStream && d.BurnSubtitles == base.BurnSubtitles
+		d.AudioBitrateKbps == base.AudioBitrateKbps
 }
 
 // Use the best eligible encode as the base before authoring a new encode clock.
@@ -497,7 +507,7 @@ func adaptiveEncodedTop(info core.MediaInfo, rungs []rung, cap int) int {
 	_, _, codec, dr := qualityMetadata(info, base)
 	for n, r := range rungs[1:] {
 		_, _, family, videoRange := qualityMetadata(info, r)
-		if r.decision.VideoCopy || family != codec || videoRange != dr || !adaptiveTracksMatch(r.decision, base.decision) ||
+		if r.decision.VideoCopy || family != codec || videoRange != dr || !adaptiveTracksMatch(r, base) ||
 			(cap > 0 && r.peakKbps > cap) {
 			continue
 		}

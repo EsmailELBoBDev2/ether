@@ -41,7 +41,13 @@ func qualitySupportFor(st *hardwareState) QualitySupport {
 // heuristics in buildRungs. Same-resolution bitrate choices are intentional.
 // All bitrates here are video targets; audio is added exactly once.
 func VelaQualityVariants(info core.MediaInfo, base core.Decision, caps core.ClientCaps, maxWidth, maxHeight, maxKbps int, support QualitySupport) ([]core.QualityVariant, []core.QualityLimitation) {
-	return qualityVariants(info, base, caps, maxWidth, maxHeight, maxKbps, support, false)
+	return qualityVariants(info, base, caps, maxWidth, maxHeight, maxKbps, support, false, false)
+}
+
+// VelaAdaptiveSDRVariants plans the SDR alternative of an HDR master with
+// the same per-rendition audio budget as the switching set.
+func VelaAdaptiveSDRVariants(info core.MediaInfo, base core.Decision, caps core.ClientCaps, maxWidth, maxHeight, maxKbps int, support QualitySupport) ([]core.QualityVariant, []core.QualityLimitation) {
+	return qualityVariants(info, base, caps, maxWidth, maxHeight, maxKbps, support, false, true)
 }
 
 // AdaptiveQualitySupport includes software HEVC for the lower-resolution ladder.
@@ -60,7 +66,7 @@ func (m *Manager) AdaptiveQualitySupport(info core.MediaInfo, base core.Decision
 // AdaptiveQualityVariants stays within the decoder family and range of the
 // negotiated HLS output. The explicit quality menu can offer other formats.
 func AdaptiveQualityVariants(info core.MediaInfo, base core.Decision, caps core.ClientCaps, maxWidth, maxHeight, maxKbps int, support QualitySupport) ([]core.QualityVariant, []core.QualityLimitation) {
-	return qualityVariants(info, base, caps, maxWidth, maxHeight, maxKbps, support, true)
+	return qualityVariants(info, base, caps, maxWidth, maxHeight, maxKbps, support, true, caps.Protocol == "vela")
 }
 
 // AdaptiveAudio gives each muxed variant the same encoded audio and sample clock.
@@ -91,13 +97,81 @@ func AdaptiveAudio(info core.MediaInfo, base core.Decision, caps core.ClientCaps
 	return base, true
 }
 
-func qualityVariants(info core.MediaInfo, base core.Decision, caps core.ClientCaps, maxWidth, maxHeight, maxKbps int, support QualitySupport, adaptive bool) ([]core.QualityVariant, []core.QualityLimitation) {
+// VelaAdaptiveBaseAudio keeps permitted lossless audio on the top rendition
+// when its video has room for it. A low base uses the same budget as a low rung.
+func VelaAdaptiveBaseAudio(info core.MediaInfo, base core.Decision, caps core.ClientCaps, maxKbps int, preserveLossless bool) (core.Decision, bool) {
+	v, a := info.Video(), pickAudio(info, base.AudioStream)
+	if v == nil || a == nil {
+		return base, true
+	}
+	base.AudioStream = a.Index
+	video := videoBitrate(info, base)
+	height, budget := v.Height, video
+	if !base.VideoCopy {
+		_, height = decisionOutputSize(v, base)
+		if maxKbps > 0 {
+			budget = min(budget, qualityPeakVideoKbps(maxKbps, decisionAudioKbps(info, base)))
+		}
+	}
+	if preserveLossless && base.AudioCopy && losslessAudio(a) && height > 720 && budget >= 3000 {
+		return base, true
+	}
+	var output core.Decision
+	var ok bool
+	if height <= 720 || budget < 3000 {
+		output, ok = velaAdaptiveRungAudio(base, a, caps, height, budget)
+	} else {
+		output, ok = AdaptiveAudio(info, base, caps)
+	}
+	if ok && !output.VideoCopy {
+		output.BitrateKbps = video + decisionAudioKbps(info, output)
+	}
+	return output, ok
+}
+
+func velaAdaptiveRungAudio(d core.Decision, a *core.StreamInfo, caps core.ClientCaps, height, videoKbps int) (core.Decision, bool) {
+	if a == nil {
+		return d, true
+	}
+	low := height <= 720 || videoKbps < 3000
+	if !low && !d.AudioCopy {
+		switch d.AudioCodec {
+		case "aac", "ac3", "eac3", "opus", "mp3":
+			return d, true
+		}
+	}
+	if len(caps.TranscodeAudioCodecs) > 0 {
+		caps.AudioCodecs = caps.TranscodeAudioCodecs
+	}
+	if !caps.SupportsAudio("aac") {
+		// Some clients negotiate a compressed surround-only output.
+		// The 240p and 360p rungs require AAC and are unavailable there.
+		return d, height > 360 && !d.AudioCopy && (d.AudioCodec == "ac3" || d.AudioCodec == "eac3")
+	}
+	d.Kind = core.DecisionTranscode
+	d.AudioStream, d.AudioCodec, d.AudioCopy = a.Index, "aac", false
+	d.AudioChannels, d.AudioSampleRate, d.AudioBitrateKbps = targetAudioChannels("aac", a), 48000, 0
+	if low {
+		d.AudioChannels, d.AudioBitrateKbps = 2, 160
+		switch {
+		case height <= velaAdaptiveFloorHeight:
+			d.AudioBitrateKbps = 96
+		case height <= 360:
+			d.AudioBitrateKbps = 128
+		}
+	}
+	applyAudioLimits(&d, a, caps)
+	return d, d.AudioSampleRate != noCompatibleAudioRate
+}
+
+func qualityVariants(info core.MediaInfo, base core.Decision, caps core.ClientCaps, maxWidth, maxHeight, maxKbps int, support QualitySupport, adaptive, adaptiveAudio bool) ([]core.QualityVariant, []core.QualityLimitation) {
 	v := info.Video()
 	if v == nil || v.Width <= 0 || v.Height <= 0 {
 		return nil, nil
 	}
 	var out []core.QualityVariant
 	var limits []core.QualityLimitation
+	a := pickAudio(info, base.AudioStream)
 	codec := "h264"
 	sourceRange := encodedRange(v)
 	if support.HEVC && caps.SupportsVideo("hevc") &&
@@ -135,9 +209,10 @@ func qualityVariants(info core.MediaInfo, base core.Decision, caps core.ClientCa
 		}
 	}
 	var cappedVideo int
+	var cappedAverage int
 	if adaptive && maxKbps > 0 {
-		average := min(maxKbps*10/12, maxKbps-100)
-		cappedVideo = average - decisionAudioKbps(info, base)
+		cappedAverage = min(maxKbps*10/12, maxKbps-100)
+		cappedVideo = cappedAverage - decisionAudioKbps(info, base)
 	}
 	// The copy clock may be unavailable even on a fast link. Offer a
 	// source-size encode under the peak budget before the standard steps.
@@ -157,9 +232,6 @@ func qualityVariants(info core.MediaInfo, base core.Decision, caps core.ClientCa
 		}
 	}
 	for index, step := range steps {
-		if adaptive && maxKbps > 0 && step.height == 360 && cappedVideo >= minRungVideoKbps {
-			step.video = min(step.video, cappedVideo)
-		}
 		if adaptive && step.height > 720 && step.video > bitrateCeiling(step.height, codec) {
 			continue
 		}
@@ -217,7 +289,18 @@ func qualityVariants(info core.MediaInfo, base core.Decision, caps core.ClientCa
 			d.ToneMap = sourceRange != rangeSDR && dr == rangeSDR
 			d.StripDolbyVision = v.DolbyVision
 			d.ConvertDolbyVision = false
+			if adaptiveAudio {
+				var ok bool
+				d, ok = velaAdaptiveRungAudio(d, a, caps, h, videoKbps)
+				if !ok {
+					limits = append(limits, core.QualityLimitation{Height: step.height, Reason: "decoder_profile_limit"})
+					continue
+				}
+			}
 			audio := decisionAudioKbps(info, d)
+			if adaptive && step.height == 360 && cappedAverage-audio >= minRungVideoKbps {
+				videoKbps = min(videoKbps, cappedAverage-audio)
+			}
 			d.BitrateKbps = videoKbps + audio
 			peak := peakKbps(d.BitrateKbps)
 			if limit := caps.VideoLevels[stepCodec]; reason == "" && stepCodec == "hevc" && limit > 0 {
@@ -240,7 +323,7 @@ func qualityVariants(info core.MediaInfo, base core.Decision, caps core.ClientCa
 			}
 			d.Reason = "explicit Vela quality " + id
 			d.ReasonCode = ""
-			out = append(out, core.QualityVariant{StepHeight: step.height, Decision: d, Rung: core.HLSRung{ID: id, Width: w, Height: h, VideoBitrate: videoKbps * 1000, PeakVideoBitrate: qualityPeakVideoKbps(peak, audio) * 1000, Codec: stepCodec, DynamicRange: dr, AverageBandwidth: d.BitrateKbps * 1000, Bandwidth: peak * 1000}})
+			out = append(out, core.QualityVariant{StepHeight: step.height, Decision: d, AdaptiveAudio: adaptiveAudio, Rung: core.HLSRung{ID: id, Width: w, Height: h, VideoBitrate: videoKbps * 1000, PeakVideoBitrate: qualityPeakVideoKbps(peak, audio) * 1000, Codec: stepCodec, DynamicRange: dr, AverageBandwidth: d.BitrateKbps * 1000, Bandwidth: peak * 1000}})
 		}
 	}
 	if !adaptive && sourceRange != rangeSDR && !keepHDR {
@@ -281,7 +364,7 @@ func adaptiveQualityVariant(info core.MediaInfo, container string, q core.Qualit
 }
 
 func qualityRung(info core.MediaInfo, q core.QualityVariant) rung {
-	return rung{id: q.Rung.ID, decision: q.Decision, width: q.Rung.Width, height: q.Rung.Height, avgKbps: q.Rung.AverageBandwidth / 1000, peakKbps: q.Rung.Bandwidth / 1000, codecs: rungCodecs(info, q.Decision, q.Rung.Height)}
+	return rung{id: q.Rung.ID, decision: q.Decision, width: q.Rung.Width, height: q.Rung.Height, avgKbps: q.Rung.AverageBandwidth / 1000, peakKbps: q.Rung.Bandwidth / 1000, codecs: rungCodecs(info, q.Decision, q.Rung.Height), adaptiveAudio: q.AdaptiveAudio}
 }
 
 func qualityMetadata(info core.MediaInfo, r rung) (video, peak int, codec, dr string) {

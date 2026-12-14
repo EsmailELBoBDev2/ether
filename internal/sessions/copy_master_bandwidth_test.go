@@ -132,19 +132,19 @@ func TestSDRFallbackVariantSelection(t *testing.T) {
 		c.Platform = platform
 		return &brokerSession{public: frontend.Session{Protocol: "vela"}, caps: c, opts: core.DecideOptions{MaxHeight: 2160}}
 	}
-	q, ok := b.sdrFallbackVariant(info, dec, session("tvos", caps), 0)
+	q, ok := b.sdrFallbackVariant(info, dec, session("tvos", caps), 0, false)
 	if !ok || q.Rung.ID != "1080p8000k-h264-sdr" || !q.Decision.ToneMap || q.Decision.VideoCodec != "h264" || q.Decision.VideoCopy {
 		t.Fatalf("tvOS HDR copy fallback = %+v, %v", q, ok)
 	}
-	if _, ok := b.sdrFallbackVariant(info, dec, session("android", caps), 0); ok {
+	if _, ok := b.sdrFallbackVariant(info, dec, session("android", caps), 0, false); ok {
 		t.Fatal("non-AVPlayer client got an SDR fallback")
 	}
 	sdrInfo := info
 	sdrInfo.Streams = []core.StreamInfo{{Index: 0, Type: "video", Codec: "hevc", Width: 3840, Height: 2160}, info.Streams[1]}
-	if _, ok := b.sdrFallbackVariant(sdrInfo, dec, session("tvos", caps), 0); ok {
+	if _, ok := b.sdrFallbackVariant(sdrInfo, dec, session("tvos", caps), 0, false); ok {
 		t.Fatal("SDR source got an SDR fallback")
 	}
-	if q, ok := b.sdrFallbackVariant(info, dec, session("tvos", caps), 4000); !ok || q.Rung.Bandwidth > 4000000 || q.Rung.DynamicRange != "sdr" {
+	if q, ok := b.sdrFallbackVariant(info, dec, session("tvos", caps), 4000, false); !ok || q.Rung.Bandwidth > 4000000 || q.Rung.DynamicRange != "sdr" {
 		t.Fatalf("fallback under a 4 Mbps policy cap = %+v, %v", q.Rung, ok)
 	}
 	// A host whose measured tone-map speed rejects 2160->1080 (the lab's
@@ -155,7 +155,7 @@ func TestSDRFallbackVariantSelection(t *testing.T) {
 		}
 		return nil
 	}}
-	if q, ok := b.sdrFallbackVariant(info, dec, session("tvos", caps), 0); !ok || q.Rung.ID != "720p6000k-h264-sdr" {
+	if q, ok := b.sdrFallbackVariant(info, dec, session("tvos", caps), 0, false); !ok || q.Rung.ID != "720p6000k-h264-sdr" {
 		t.Fatalf("fallback on a 720p tone-map host = %+v, %v", q.Rung, ok)
 	}
 }

@@ -546,7 +546,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			if len(variants) == 0 && s.public.Protocol == "vela" && req.AdaptiveMaxBitrate > 0 && request.AdaptiveMaxKbps != hardCap {
 				// A client bandwidth estimate can fall below the encoder floor.
 				// Find the lowest rendition that still fits every policy cap.
-				allowed, _ := b.qualityVariants(ps.Info, base, s, s.caps, hardCap, true)
+				allowed, _ := b.qualityVariants(ps.Info, base, s, s.caps, hardCap, adaptiveQuality)
 				if len(allowed) > 0 {
 					lowest := slices.MinFunc(allowed, func(a, b core.QualityVariant) int {
 						return cmp.Compare(a.Rung.Bandwidth, b.Rung.Bandwidth)
@@ -1755,10 +1755,11 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 			rungs = slices.Clone(rungs)
 			slices.SortStableFunc(rungs, func(a, b core.HLSRung) int {
 				// Keep the existing handoff opening when it still fits the cap.
-				if transcode.IsVelaAdaptiveFloor(a) != transcode.IsVelaAdaptiveFloor(b) {
-					if transcode.IsVelaAdaptiveFloor(a) {
-						return 1
-					}
+				aFloor, bFloor := transcode.IsVelaAdaptiveFloor(a), transcode.IsVelaAdaptiveFloor(b)
+				switch {
+				case aFloor && !bFloor:
+					return 1
+				case bFloor && !aFloor:
 					return -1
 				}
 				return cmp.Compare(a.Bandwidth, b.Bandwidth)

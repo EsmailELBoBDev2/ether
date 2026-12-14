@@ -259,7 +259,7 @@ func TestAdaptiveQualityVariantsRespectsToneMapCeiling(t *testing.T) {
 		opts:     core.DecideOptions{MaxHeight: 2160, DirectPlay: true, DirectStream: true},
 		decision: dec,
 	}
-	variants, _ := b.qualityVariants(info, dec, s, caps, 0, true)
+	variants, _ := b.qualityVariants(info, dec, s, caps, 0, adaptiveQuality)
 	if len(variants) == 0 {
 		t.Fatal("expected adaptive tone-map variants up to 1080p")
 	}

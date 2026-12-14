@@ -1,9 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/segcache"
 	"github.com/braedonsaunders/ether/internal/stream"
 	"github.com/braedonsaunders/ether/internal/usenet"
@@ -51,6 +52,8 @@ type streamReport struct {
 }
 
 type streamsReport struct {
+	Failed          int            `json:"failed"`
+	TTFBSamples     int            `json:"ttfbSamples"`
 	Count           int            `json:"count"`
 	PaceMBPerSecond float64        `json:"paceMBPerSecond"`
 	BufferSeconds   float64        `json:"bufferSeconds"`
@@ -77,17 +80,26 @@ func streamFiles(m manifest) []streamFile {
 	return []streamFile{{File: m.File, NZB: m.NZB, Size: m.Size, SHA256: m.SHA256}}
 }
 
-func runStreams(ctx context.Context, m manifest, fetcher *usenet.Fetcher, logger *slog.Logger, cfg streamsConfig) (*streamsReport, error) {
+func runStreams(ctx context.Context, m manifest, expected [][sha256.Size]byte, fetcher *usenet.Fetcher, logger *slog.Logger, cfg streamsConfig) (*streamsReport, error) {
 	files := streamFiles(m)
 	if cfg.Streams > len(files) {
 		return nil, fmt.Errorf("-streams %d needs a fixture served with -files >= %d (it has %d)", cfg.Streams, cfg.Streams, len(files))
 	}
 	nzbs := make([][]byte, cfg.Streams)
+	identities := make(map[[sha256.Size]byte]int, cfg.Streams)
 	for i := range nzbs {
 		raw, err := os.ReadFile(files[i].NZB)
 		if err != nil {
 			return nil, err
 		}
+		identity, ok := nzb.ContentSumBytes(raw)
+		if !ok {
+			return nil, fmt.Errorf("stream %d has an invalid NZB", i+1)
+		}
+		if prior, exists := identities[identity]; exists {
+			return nil, fmt.Errorf("streams %d and %d use the same NZB articles", prior+1, i+1)
+		}
+		identities[identity] = i
 		nzbs[i] = raw
 	}
 	var segCache core.SegmentCache
@@ -117,7 +129,7 @@ func runStreams(ctx context.Context, m manifest, fetcher *usenet.Fetcher, logger
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			reports[i] = readStream(ctx, engine, i, files[i], nzbs[i], cfg)
+			reports[i] = readStream(ctx, engine, i, files[i], expected[i], nzbs[i], cfg)
 		}()
 	}
 	wg.Wait()
@@ -129,7 +141,7 @@ func runStreams(ctx context.Context, m manifest, fetcher *usenet.Fetcher, logger
 	return summarizeStreams(reports, wall, cfg, &stats), nil
 }
 
-func readStream(ctx context.Context, engine *stream.Engine, index int, f streamFile, nzb []byte, cfg streamsConfig) (r streamReport) {
+func readStream(ctx context.Context, engine *stream.Engine, index int, f streamFile, expected [sha256.Size]byte, nzb []byte, cfg streamsConfig) (r streamReport) {
 	r = streamReport{Index: index, File: f.File}
 	start := time.Now()
 	defer func() {
@@ -154,15 +166,19 @@ func readStream(ctx context.Context, engine *stream.Engine, index int, f streamF
 		hinter.SetPlaybackDuration(time.Duration(float64(size) / pace * float64(time.Second)))
 	}
 	hash := sha256.New()
-	buf := make([]byte, cfg.ReadSize)
 	var playStart time.Time // playhead origin; moves later on each rebuffer
 	bufferBytes := pace * cfg.Buffer.Seconds()
-	readSize := int64(len(buf))
+	unbuffered := pace > 0 && bufferBytes < 1
+	if unbuffered {
+		playStart = time.Now()
+	}
+	readSize := int64(cfg.ReadSize)
 	if pace > 0 && bufferBytes >= 1 {
 		// Refill at most half the window at once so filling the buffer
 		// leaves time for the next read before the playhead reaches it.
 		readSize = int64(min(float64(readSize), max(1, math.Floor(bufferBytes/2))))
 	}
+	buf := make([]byte, min(readSize, size))
 	for off := int64(0); off < size; {
 		if err := ctx.Err(); err != nil {
 			r.Error = err.Error()
@@ -170,17 +186,13 @@ func readStream(ctx context.Context, engine *stream.Engine, index int, f streamF
 		}
 		chunk := min(readSize, size-off)
 		dueOffset := off
-		if pace > 0 && bufferBytes < 1 {
-			// With no room to buffer a byte, deliver each read when its
-			// entire chunk is due. Start the clock with the first read.
+		if unbuffered {
+			// With no room to buffer a byte, wait until the entire chunk is due.
 			dueOffset += chunk
-			if playStart.IsZero() {
-				playStart = start
-			}
 		}
 		if pace > 0 && !playStart.IsZero() {
 			ready := max(0, float64(off+chunk)-bufferBytes)
-			if bufferBytes < 1 {
+			if unbuffered {
 				ready = float64(dueOffset)
 			}
 			waitSeconds := ready/pace - time.Since(playStart).Seconds()
@@ -210,13 +222,16 @@ func readStream(ctx context.Context, engine *stream.Engine, index int, f streamF
 			if off == 0 {
 				r.TTFBSeconds = done.Sub(start).Seconds()
 				playStart = done
+				if unbuffered {
+					playStart = done.Add(-time.Duration(float64(dueOffset) / pace * float64(time.Second)))
+				}
 			} else if pace > 0 {
 				// The read completed after the player needed it.
-				due := playStart.Add(time.Duration(float64(dueOffset) / pace * float64(time.Second)))
-				if late := done.Sub(due); late > 0 {
+				late := done.Sub(playStart).Seconds() - float64(dueOffset)/pace
+				if late > 0 {
 					r.Stalls++
-					r.StallSeconds += late.Seconds()
-					playStart = playStart.Add(late)
+					r.StallSeconds += late
+					playStart = playStart.Add(time.Duration(late * float64(time.Second)))
 				}
 			}
 			off += int64(n)
@@ -231,7 +246,7 @@ func readStream(ctx context.Context, engine *stream.Engine, index int, f streamF
 			return r
 		}
 	}
-	r.Verified = hex.EncodeToString(hash.Sum(nil)) == f.SHA256
+	r.Verified = bytes.Equal(hash.Sum(nil), expected[:])
 	if !r.Verified {
 		r.Error = "checksum mismatch"
 	}
@@ -247,13 +262,19 @@ func summarizeStreams(reports []streamReport, wall time.Duration, cfg streamsCon
 		s.StallSeconds += r.StallSeconds
 		s.SlowestMBps = min(s.SlowestMBps, r.MBPerSecond)
 		s.Verified = s.Verified && r.Verified
-		ttfb = append(ttfb, r.TTFBSeconds)
+		if !r.Verified {
+			s.Failed++
+		}
+		if r.Bytes > 0 {
+			ttfb = append(ttfb, r.TTFBSeconds)
+		}
 	}
 	if len(reports) == 0 {
 		s.SlowestMBps = 0
 	}
 	s.AggregateMBps = float64(s.Bytes) / 1e6 / max(s.WallSeconds, 1e-9)
 	s.P50TTFBSeconds, s.P95TTFBSeconds = percentile(ttfb, 0.50), percentile(ttfb, 0.95)
+	s.TTFBSamples = len(ttfb)
 	if len(ttfb) > 0 {
 		s.MaxTTFBSeconds = slices.Max(ttfb)
 	}

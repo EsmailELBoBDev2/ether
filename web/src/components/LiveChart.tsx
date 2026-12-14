@@ -12,7 +12,8 @@ interface SeriesStyle {
 }
 
 export interface LiveSeries extends SeriesStyle {
-  values: number[];
+  /** Null marks a missing observation at the corresponding time. */
+  values: (number | null)[];
 }
 
 export interface LivePoint {
@@ -90,7 +91,8 @@ export function LiveChart({
   const [hover, setHover] = useState<number | null>(null);
   const clip = useId();
   const { series } = data;
-  const count = "times" in data ? Math.max(0, ...data.series.map((s) => s.values.length)) : 0;
+  const count =
+    "times" in data ? Math.max(data.times.length, ...data.series.map((s) => s.values.length)) : 0;
   // Plugin widgets also accept indexed data with optional timestamp labels.
   const visible =
     "times" in data
@@ -103,7 +105,13 @@ export function LiveChart({
   const h = Math.max(1, Math.round(size.height));
   const top =
     max ??
-    niceMax(Math.max(0, ...visible.flatMap((p) => series.map((s) => p.values[s.key] ?? 0))) * 1.1);
+    niceMax(
+      visible.reduce(
+        (peak, point) =>
+          series.reduce((highest, s) => Math.max(highest, point.values[s.key] ?? 0), peak),
+        0,
+      ) * 1.1,
+    );
   const padT = 14;
   const plotH = Math.max(1, h - padT - 1);
   const x = (at: number) =>

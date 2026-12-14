@@ -21,7 +21,7 @@ import { TitleSearch } from "../components/pickers";
 import type { HealthLevel } from "../lib/health";
 import { SchemaGroups, type FieldDef, type FieldGroup } from "../pages/settings/SchemaForm";
 import { usePluginOptions } from "../pages/plugins/options";
-import { updateViewFilters, usePluginView } from "./context";
+import { hasMissingBinding, updateViewFilters, usePluginView } from "./context";
 import { validateFrameProps, validateWidgetProps } from "./registry";
 
 function WidgetError({ errors }: { errors: string[] }) {
@@ -166,15 +166,16 @@ function LiveChartWidget({ props }: { props: Record<string, unknown> }) {
     .map((s, i) => ({
       key: str(s.key) || `series-${i}`,
       label: str(s.label),
-      values: (Array.isArray(s.values) ? s.values : [])
-        .map((v) => (typeof v === "number" ? v : Number(v)))
-        .filter((v) => Number.isFinite(v)),
+      values: (Array.isArray(s.values) ? s.values : []).map((value) => {
+        const number = typeof value === "string" && value.trim() ? Number(value) : value;
+        return typeof number === "number" && Number.isFinite(number) ? number : null;
+      }),
       ...CHART_PALETTE[i % CHART_PALETTE.length]!,
     }))
     .filter((s) => s.values.length > 0);
   const times = (Array.isArray(props.times) ? props.times : []).map(str);
   const unit = str(props.unit);
-  if (series.length === 0) {
+  if (!series.some((s) => s.values.some((value) => value !== null))) {
     return <p className="text-sm text-fg-muted">{t("No data yet")}</p>;
   }
   return (
@@ -376,6 +377,9 @@ function SettingsFormWidget({ props }: { props: Record<string, unknown> }) {
 function ActionButtonWidget({ props }: { props: Record<string, unknown> }) {
   const view = usePluginView();
   const [busy, setBusy] = useState(false);
+  if (hasMissingBinding(props, "action", "params")) {
+    return <WidgetError errors={["Action data is missing"]} />;
+  }
   const variant =
     props.variant === "outline" ||
     props.variant === "destructive" ||
@@ -407,6 +411,9 @@ function TitleMatchWidget({ props }: { props: Record<string, unknown> }) {
   const params = isObj(props.params) ? props.params : {};
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
+  if (hasMissingBinding(props, "action", "params")) {
+    return <WidgetError errors={["Action data is missing"]} />;
+  }
   return (
     <div className="space-y-2">
       {label ? <p className="text-sm font-medium text-fg">{label}</p> : null}

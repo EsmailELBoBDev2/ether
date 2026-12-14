@@ -874,7 +874,7 @@ func (i *instance) liveChannelDetail(w http.ResponseWriter, r *http.Request, v *
 			}
 		}
 	}
-	i.finishDetailResponse(w, r, v, frontend.ItemDetail{}, map[string][]frontend.Marker{}, out)
+	i.finishDetailResponse(w, r, v, frontend.ItemDetail{}, nil, out)
 }
 
 func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
@@ -1008,7 +1008,7 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 	}
 	i.applyDetailFacts(r, v, d.Title, out)
 	var playedSource *frontend.PlaybackSourceHistory
-	fileMarkers := map[string][]frontend.Marker{}
+	fileTimelines := map[string]fileTimeline{}
 	if d.Title.Type == "movie" || d.Title.Type == "episode" {
 		played := d.UserData.ViewCount > 0
 		watched, unplayed, inProgress := 0, 1, 0
@@ -1048,7 +1048,13 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 			warmer.WarmDetail(i.identityContext(r), frontend.PlanRequest{Viewer: v, Device: dev, Protocol: "silo", Item: key, Caps: capability.Client})
 		}
 		if e == nil {
-			versions, offers, e := i.sourceVersions(r, frontend.VersionScope{Viewer: v, Device: dev, Protocol: "silo", Caps: capability.Client}, d)
+			scope := frontend.VersionScope{Viewer: v, Device: dev, Protocol: "silo", Caps: capability.Client}
+			listed, e := i.listedSourceVersions(r, scope, d)
+			if e != nil {
+				http.Error(w, "Unavailable", 503)
+				return
+			}
+			versions, offers, e := i.sourceVersions(r, scope, d, listed)
 			if e != nil {
 				if writePlaybackSourceProblem(w, e, r.Header.Get("Accept-Language")) {
 					return
@@ -1058,9 +1064,20 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 			}
 			items := make([]any, 0, len(versions))
 			groups := make([]any, 0, len(versions))
+			probedFiles := countProbedFiles(listed)
+			if len(listed) == 0 {
+				probedFiles = countProbedFiles(versions)
+			}
 			for n, version := range versions {
 				id := offers[n].ID
-				fileMarkers[id] = version.Markers
+				if strings.HasPrefix(r.URL.Path, "/api/v2/watch/") {
+					singleFile := probedFiles == 1
+					if offers[n].Target.DetailSource != "" {
+						// A probed fallback is a distinct file from any listed copies.
+						singleFile = countProbedFiles(listed) == 0
+					}
+					fileTimelines[id] = newFileTimeline(version, d.Markers, singleFile)
+				}
 				resolution, video, audio := "", "", ""
 				hdr := false
 				audioTracks := []any{}
@@ -1316,10 +1333,10 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	i.finishDetailResponse(w, r, v, d, fileMarkers, out)
+	i.finishDetailResponse(w, r, v, d, fileTimelines, out)
 }
 
-func (i *instance) finishDetailResponse(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, d frontend.ItemDetail, fileMarkers map[string][]frontend.Marker, out map[string]any) {
+func (i *instance) finishDetailResponse(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, d frontend.ItemDetail, fileTimelines map[string]fileTimeline, out map[string]any) {
 	if strings.HasPrefix(r.URL.Path, "/api/v2/watch/") {
 		watch := map[string]any{"content_id": r.PathValue("id"), "type": out["type"], "title": out["title"], "versions": []any{}, "subtitles": []any{}}
 		for _, name := range []string{"overview", "year", "poster_url", "backdrop_url", "series_id", "series_title", "season_number", "episode_number"} {
@@ -1327,11 +1344,9 @@ func (i *instance) finishDetailResponse(w http.ResponseWriter, r *http.Request, 
 				watch[name] = value
 			}
 		}
-		probedFiles := 0
-		for _, entry := range out["versions"].([]any) {
-			if sec, ok := entry.(map[string]any)["duration"].(int64); ok && sec > 0 {
-				probedFiles++
-			}
+		hideIntro := false
+		if len(fileTimelines) > 0 {
+			hideIntro = i.hideIntroMarker(r, v)
 		}
 		versions := []any{}
 		for _, entry := range out["versions"].([]any) {
@@ -1347,19 +1362,8 @@ func (i *instance) finishDetailResponse(w http.ResponseWriter, r *http.Request, 
 				item["bitrate"] = int64(kbps) * 1000
 			}
 			item["trickplay_available"] = false
-			// Each probed file carries the ranges for its own timeline.
-			// A single-file response can still use the detail marker set when
-			// that file has not been given its own ranges.
-			segments := []any{}
 			fileID, _ := source["file_id"].(string)
-			markers := fileMarkers[fileID]
-			if len(markers) == 0 && probedFiles == 1 {
-				markers = d.Markers
-			}
-			if sec, ok := source["duration"].(int64); ok && sec > 0 {
-				segments = fileMarkerSegments(markers, time.Duration(sec)*time.Second)
-			}
-			segments = i.withoutSkippedIntros(r, v, segments)
+			segments := fileTimelines[fileID].segments(hideIntro)
 			item["marker_segments"] = segments
 			attachWatchMarkers(item, segments)
 			versions = append(versions, item)
@@ -1410,22 +1414,6 @@ func (i *instance) finishDetailResponse(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	reply(w, 200, out)
-}
-
-func fileMarkerSegments(markers []frontend.Marker, duration time.Duration) []any {
-	out := make([]any, 0, len(markers))
-	for _, marker := range markers {
-		switch marker.Type {
-		case "intro", "credits", "recap", "preview":
-		default:
-			continue
-		}
-		if marker.Start < 0 || marker.End <= marker.Start || marker.End > duration {
-			continue
-		}
-		out = append(out, map[string]any{"kind": marker.Type, "start_seconds": marker.Start.Seconds(), "end_seconds": marker.End.Seconds()})
-	}
-	return out
 }
 
 // addLastPlayedFacts only exposes facts measured on the opened source. Missing

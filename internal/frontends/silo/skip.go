@@ -97,22 +97,71 @@ func (i *instance) effectiveSetting(r *http.Request, viewer *frontend.Viewer, ke
 	return fallback
 }
 
-func (i *instance) withoutSkippedIntros(r *http.Request, viewer *frontend.Viewer, segments []any) []any {
-	if !i.skipSettings(r, viewer).hideIntro() {
-		if segments == nil {
-			return []any{}
+type fileTimeline struct {
+	duration     time.Duration
+	fileMarkers  []frontend.Marker
+	titleMarkers []frontend.Marker
+}
+
+func countProbedFiles(versions []frontend.Version) int {
+	count := 0
+	for _, version := range versions {
+		if !version.Media.Estimated && version.Media.Duration > 0 {
+			count++
 		}
-		return segments
 	}
-	out := make([]any, 0, len(segments))
-	for _, raw := range segments {
-		segment, _ := raw.(map[string]any)
-		if segment["kind"] == "intro" {
+	return count
+}
+
+func newFileTimeline(version frontend.Version, titleMarkers []frontend.Marker, singleFile bool) fileTimeline {
+	if version.Media.Estimated || version.Media.Duration <= 0 {
+		return fileTimeline{}
+	}
+	timeline := fileTimeline{duration: version.Media.Duration}
+	if len(version.Markers) > 0 {
+		timeline.fileMarkers = timeline.validMarkers(version.Markers)
+	} else if singleFile {
+		timeline.titleMarkers = timeline.validMarkers(titleMarkers)
+	}
+	return timeline
+}
+
+func (f fileTimeline) validMarkers(markers []frontend.Marker) []frontend.Marker {
+	var valid []frontend.Marker
+	for _, marker := range markers {
+		switch marker.Type {
+		case "intro", "credits", "recap", "preview":
+		default:
 			continue
 		}
-		out = append(out, raw)
+		if marker.Start >= 0 && marker.End > marker.Start && marker.End <= f.duration {
+			valid = append(valid, marker)
+		}
+	}
+	return valid
+}
+
+func (f fileTimeline) markers() []frontend.Marker {
+	if f.fileMarkers != nil {
+		return f.fileMarkers
+	}
+	return f.titleMarkers
+}
+
+func (f fileTimeline) segments(hideIntro bool) []any {
+	markers := f.markers()
+	out := make([]any, 0, len(markers))
+	for _, marker := range markers {
+		if hideIntro && marker.Type == "intro" {
+			continue
+		}
+		out = append(out, map[string]any{"kind": marker.Type, "start_seconds": marker.Start.Seconds(), "end_seconds": marker.End.Seconds()})
 	}
 	return out
+}
+
+func (i *instance) hideIntroMarker(r *http.Request, viewer *frontend.Viewer) bool {
+	return i.skipSettings(r, viewer).hideIntro()
 }
 
 func attachWatchMarkers(item map[string]any, segments []any) {
@@ -140,20 +189,50 @@ func (i *instance) skipIntroAtStart(r *http.Request, viewer *frontend.Viewer, sc
 	if err != nil {
 		return position
 	}
-	markers := detail.Markers
-	if versionHandle != "" && i.host.VersionHandles != nil {
-		if target, err := i.host.VersionHandles.Resolve(r.Context(), scope, versionHandle); err == nil && target.Release != "" {
-			for _, version := range detail.Versions {
-				if version.ID == target.Release && len(version.Markers) > 0 {
-					markers = version.Markers
-					break
-				}
-			}
-		}
-	} else if len(detail.Versions) == 1 && len(detail.Versions[0].Markers) > 0 {
-		markers = detail.Versions[0].Markers
+	scope.Viewer, scope.Device = viewer, device(r)
+	versions, err := i.listedSourceVersions(r, scope, detail)
+	if err != nil {
+		return position
 	}
-	return settings.seekPastMarkers(position, markers)
+	if versionHandle == "" {
+		if len(versions) == 1 {
+			return settings.seekPastMarkers(position, newFileTimeline(versions[0], detail.Markers, true).markers())
+		}
+		return position
+	}
+	if i.host.VersionHandles == nil {
+		return position
+	}
+	target, err := i.host.VersionHandles.Resolve(r.Context(), scope, versionHandle)
+	if err != nil || target.Item != key || target.Release == "" {
+		return position
+	}
+	for _, version := range versions {
+		if version.ID == target.Release {
+			timeline := newFileTimeline(version, detail.Markers, countProbedFiles(versions) == 1)
+			return settings.seekPastMarkers(position, timeline.markers())
+		}
+	}
+	return position
+}
+
+// A detail-source offer has no version handle. Its measured duration is
+// available on the admitted plan, after the source has been matched.
+func (i *instance) skipDetailSourceAtStart(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, media frontend.MediaInfo, position time.Duration) time.Duration {
+	settings := i.skipSettings(r, scope.Viewer)
+	if (!settings.seekIntro() && !settings.autoCredits && !settings.autoRecap) || i.host.Experience == nil {
+		return position
+	}
+	detail, err := i.host.Experience.Item(r.Context(), frontend.ItemRequest{Viewer: scope.Viewer, Device: scope.Device, Key: key})
+	if err != nil {
+		return position
+	}
+	listed, err := i.listedSourceVersions(r, scope, detail)
+	if err != nil {
+		return position
+	}
+	timeline := newFileTimeline(frontend.Version{Media: media}, detail.Markers, countProbedFiles(listed) == 0)
+	return settings.seekPastMarkers(position, timeline.markers())
 }
 
 func (s skipSettings) seekPastMarkers(position time.Duration, markers []frontend.Marker) time.Duration {

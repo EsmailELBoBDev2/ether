@@ -10,23 +10,31 @@ import (
 )
 
 type lazyWrite struct {
-	surface          *lazyStreams
-	token, reference string
-	viewer           int64
-	request          frontend.PlanRequest
-	raw              string
-	at, expires      time.Time
+	surface             *lazyStreams
+	token, reference    string
+	viewer              int64
+	request             frontend.PlanRequest
+	raw                 string
+	at, expires         time.Time
+	stable, activeReuse bool
 }
 
 func persistQueuedLazy(ctx context.Context, _ string, w lazyWrite) error {
 	// Serving still rechecks the bound grant. Publication only records an
 	// already validated capability, with the exact lifetime it was issued.
-	return w.surface.persistLazy(ctx, w.token, w.reference, w.viewer, w.request, w.raw, w.at, w.expires, false, false, true)
+	return w.surface.persistLazy(ctx, w.token, w.reference, w.viewer, w.request, w.raw, w.at, w.expires, w.stable, w.activeReuse, true)
 }
 
-func (s *lazyStreams) queuesLazy(stable bool) bool {
-	return !stable && s.broker.lazyWrites != nil &&
-		(s.protocol == "stremio" || s.protocol == "jellyfin" || s.protocol == "emby")
+func (s *lazyStreams) queuesLazy() bool {
+	if s.broker.lazyWrites == nil {
+		return false
+	}
+	switch s.protocol {
+	case "stremio", "jellyfin", "emby", "dlna", "m3u", "xtream":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *lazyStreams) queueLazy(ctx context.Context, w lazyWrite) error {
@@ -36,6 +44,9 @@ func (s *lazyStreams) queueLazy(ctx context.Context, w lazyWrite) error {
 	defer b.lazyWriteMu.Unlock()
 	if existing, ok := b.lazyWrites.Pending(hash); ok {
 		if existing.viewer == w.viewer && existing.reference == w.reference && existing.surface.protocol == s.protocol {
+			if w.stable && !b.lazyWrites.Enqueue(hash, w) {
+				return core.ErrNotAvailable
+			}
 			return nil
 		}
 		return core.ErrUnauthorized
@@ -53,6 +64,18 @@ FROM capability_headers h WHERE h.namespace='lazy-stream' AND
 		w.viewer, now, capability.RetirementOwnerClaim).Scan(&total, &viewerUse)
 	if err != nil {
 		return err
+	}
+	if w.stable {
+		var exists bool
+		if err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions_lazy_streams WHERE hash=? AND protocol=? AND viewer_id=? AND grant_reference=? AND expires>?)`, hash, string(s.protocol), w.viewer, w.reference, now).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			if !b.lazyWrites.Enqueue(hash, w) {
+				return core.ErrNotAvailable
+			}
+			return nil
+		}
 	}
 	if viewerUse+pendingViewer >= maxLazyViewerCapabilities {
 		return &capability.CapacityError{Scope: "viewer", Domain: "lazy-stream"}

@@ -243,8 +243,8 @@ func (s *lazyStreams) issueOutput(ctx context.Context, credential string, req fr
 		}
 		return "/sessions/lazy/" + ticket + "/file", nil
 	}
-	if s.queuesLazy(stable) {
-		err = s.queueLazy(ctx, lazyWrite{s, token, ref, viewer.ID, req, string(data), now, expires})
+	if s.queuesLazy() {
+		err = s.queueLazy(ctx, lazyWrite{surface: s, token: token, reference: ref, viewer: viewer.ID, request: req, raw: string(data), at: now, expires: expires, stable: stable, activeReuse: activeReuse})
 	} else {
 		err = s.persistLazy(ctx, token, ref, viewer.ID, req, string(data), now, expires, stable, activeReuse, false)
 	}
@@ -730,8 +730,8 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "playback unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		if s.queuesLazy(false) {
-			err = s.queueLazy(ctx, lazyWrite{s, token, reference, viewerID, req, raw, now, time.UnixMilli(expires)})
+		if s.queuesLazy() {
+			err = s.queueLazy(ctx, lazyWrite{surface: s, token: token, reference: reference, viewer: viewerID, request: req, raw: raw, at: now, expires: time.UnixMilli(expires)})
 		} else {
 			err = s.persistLazy(ctx, token, reference, viewerID, req, raw, now, time.UnixMilli(expires), false, false, true)
 		}
@@ -916,7 +916,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	renewBinding := s.renewActiveBinding
-	if format == frontend.StreamHLS || s.queuesLazy(false) {
+	if format == frontend.StreamHLS || s.queuesLazy() {
 		renewBinding = s.renewBindingIfDue
 	}
 	renew := func(ctx context.Context) error {
@@ -948,6 +948,9 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	unregister, ok := s.broker.registerLazyTransfer(binding, id, cancelStream)
 	if !ok {
 		cancelStream()
+		if opened {
+			s.discardOpened(ctx, access, id)
+		}
 		http.NotFound(w, r)
 		return
 	}
@@ -962,8 +965,13 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	endFlight, flightErr := s.broker.beginLazyFlight(ctx, id, s.db, sourceHeader, targetHeader)
 	if flightErr != nil {
 		cancelStream()
-		if !errors.Is(flightErr, errTransferCommitUnknown) && s.broker.deps.OnEventError != nil {
-			s.broker.deps.OnEventError(flightErr)
+		if !errors.Is(flightErr, errTransferCommitUnknown) {
+			if opened {
+				s.discardOpened(ctx, access, id)
+			}
+			if s.broker.deps.OnEventError != nil {
+				s.broker.deps.OnEventError(flightErr)
+			}
 		}
 		http.Error(w, "playback unavailable", http.StatusServiceUnavailable)
 		return
@@ -1256,7 +1264,7 @@ func (s *lazyStreams) renewActiveBinding(ctx context.Context, hash, binding, ref
 	if !until.After(now) {
 		return core.ErrUnauthorized
 	}
-	if s.queuesLazy(false) {
+	if s.queuesLazy() {
 		if pending, ok := s.broker.lazyWrites.Pending(hash); ok && pending.reference == reference && pending.viewer == viewerID {
 			// The pending admission already carries its full initial lifetime.
 			return nil

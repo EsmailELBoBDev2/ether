@@ -43,6 +43,10 @@ type capabilityHold struct {
 // prepareFlightTransfer claims the existing source header and admits the target
 // header in one transaction. A commit error keeps both sides protected.
 func prepareFlightTransfer(ctx context.Context, db *sql.DB, source, target capability.Header, nowMillis int64) (transferSides, error) {
+	return prepareFlightTransferClaim(ctx, db, source, target, nowMillis, "")
+}
+
+func prepareFlightTransferClaim(ctx context.Context, db *sql.DB, source, target capability.Header, nowMillis int64, localClaim string) (transferSides, error) {
 	sides := transferSides{Source: source, Target: target}
 	if db == nil {
 		return transferSides{}, nil
@@ -52,6 +56,17 @@ func prepareFlightTransfer(ctx context.Context, db *sql.DB, source, target capab
 		return transferSides{}, err
 	}
 	defer tx.Rollback()
+	if localClaim != "" {
+		// A Commit error can be ambiguous. A retry of the same target is
+		// complete if the prior atomic transaction already installed it.
+		var exists bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM capability_headers WHERE namespace=? AND digest=?)`, target.Namespace, target.Digest).Scan(&exists); err != nil {
+			return transferSides{}, err
+		}
+		if exists {
+			return sides, nil
+		}
+	}
 	claimed, err := capability.ClaimHeaderInTx(ctx, db, tx, source, capability.RetirementOwnerClaim, nowMillis)
 	if err != nil {
 		return transferSides{}, err
@@ -69,6 +84,11 @@ func prepareFlightTransfer(ctx context.Context, db *sql.DB, source, target capab
 	// claim alone cannot distinguish responses served by different brokers.
 	if source.Namespace == "lazy-stream" && source.Surface == "webdav" {
 		if _, err = capability.ClaimHeaderInTx(ctx, db, tx, source, webDAVFlightClaim(target), nowMillis); err != nil {
+			return transferSides{}, err
+		}
+	}
+	if localClaim != "" {
+		if _, err = capability.ClaimHeaderInTx(ctx, db, tx, source, localClaim, nowMillis); err != nil {
 			return transferSides{}, err
 		}
 	}
@@ -235,8 +255,7 @@ type sessionBarrierWrite struct {
 }
 
 // Local SQLite sessions are published under b.mu. Count the same distinct
-// live tickets while their rows catch up. Lazy transfers still use their
-// existing transaction, since both sides must commit together before handoff.
+// live tickets while their rows catch up.
 func (b *Broker) localSessionBarrierLocked(s *brokerSession) (*capability.Header, error) {
 	session := s.public
 	viewer, surface, device := session.ViewerID, string(session.Protocol), session.Device.ID
@@ -417,6 +436,9 @@ func (b *Broker) evictIdleTransferTickets(ctx context.Context, tx *sql.Tx, viewe
 func (b *Broker) beginLazyFlight(ctx context.Context, id string, db *sql.DB, source, target capability.Header) (func(), error) {
 	if b == nil || db == nil {
 		return func() {}, nil
+	}
+	if b.lazyFlightWrites != nil && db == b.deps.DB {
+		return b.beginLocalLazyFlight(id, source, target)
 	}
 	b.mu.Lock()
 	if b.sessions[id] == nil {

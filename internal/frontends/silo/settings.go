@@ -455,6 +455,14 @@ func (i *instance) settingValues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := make([]any, 0, len(keys))
+	var (
+		tracks       frontend.TrackPreferences
+		bitrate      int
+		height       int
+		quality      string
+		trackSources map[string]string
+		tracksLoaded bool
+	)
 	seen := map[string]bool{}
 	for _, key := range keys {
 		d, ok := settingDefinitions[key]
@@ -534,15 +542,19 @@ func (i *instance) settingValues(w http.ResponseWriter, r *http.Request) {
 			delete(row, "library_id")
 			delete(row, "series_id")
 			row["source"] = "default"
-			svc, ok := i.host.TrackPreferences.(frontend.ScopedTrackPreferenceService)
-			if !ok {
-				http.Error(w, "Unavailable", 503)
-				return
-			}
-			tracks, bitrate, height, quality, sources, e := svc.GetScoped(r.Context(), v, settingTrackScope(r, i, v))
-			if e != nil {
-				http.Error(w, "Unavailable", 503)
-				return
+			// Every playback field must come from the same resolved rules and sources.
+			if !tracksLoaded {
+				svc, ok := i.host.TrackPreferences.(frontend.ScopedTrackPreferenceService)
+				if !ok {
+					http.Error(w, "Unavailable", 503)
+					return
+				}
+				tracks, bitrate, height, quality, trackSources, err = svc.GetScoped(r.Context(), v, settingTrackScope(r, i, v))
+				if err != nil {
+					http.Error(w, "Unavailable", 503)
+					return
+				}
+				tracksLoaded = true
 			}
 			switch key {
 			case "playback.audio_language":
@@ -579,7 +591,7 @@ func (i *instance) settingValues(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			field := map[string]string{"playback.audio_language": "audio", "playback.subtitle_language": "subtitle", "playback.subtitle_mode": "subtitle_mode", "playback.subtitle_appearance": "appearance", "playback.max_bitrate_kbps": "bitrate", "playback.preferred_quality": "height"}[key]
-			scope := map[string]string{"device": "profile_device", "series": "profile_series", "library": "profile_library", "profile": "profile"}[sources[field]]
+			scope := map[string]string{"device": "profile_device", "series": "profile_series", "library": "profile_library", "profile": "profile"}[trackSources[field]]
 			if scope != "" {
 				row["source"], row["scope"], row["profile_id"] = scope, scope, i.viewerWireID(r.Context(), v.ID)
 			}

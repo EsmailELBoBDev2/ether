@@ -250,7 +250,9 @@ func TestHomeDesignerWire(t *testing.T) {
 	}
 
 	t.Run("watchlist per library", func(t *testing.T) {
-		show := core.Title{Key: core.ShowKey(800), IDs: core.IDs{TMDB: 800}, Type: core.TypeShow, Title: "Saved show", Year: 2000, Released: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), PosterPath: "/poster.jpg"}
+		released := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+		show := core.Title{Key: core.ShowKey(800), IDs: core.IDs{TMDB: 800}, Type: core.TypeShow, Title: "Saved show", Year: 2000,
+			Released: released, LastAirDate: released.AddDate(0, 0, 63), LeafCount: 10, PosterPath: "/poster.jpg"}
 		if err := a.catalog.UpsertTitle(ctx, show, true); err != nil {
 			t.Fatal(err)
 		}

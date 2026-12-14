@@ -224,9 +224,20 @@ func blurWithScratch(pool *scratch, src *image.RGBA, radius int, bounds image.Re
 	return tmp
 }
 
-func (r *render) finish(dst *surface, src *image.RGBA, l scene.Layer, alpha float64, clip *image.Alpha) {
+func (r *render) finish(dst *surface, src *image.RGBA, l scene.Layer, inv matrix, revealWidth, alpha, energy float64, clip *image.Alpha) {
 	if src.Rect.Empty() {
 		return
+	}
+	if wipe := l.Reveal; wipe != nil {
+		u := scene.Ease(wipe.Ease, (r.t-wipe.From)/(wipe.To-wipe.From), energy)
+		if wipe.Out {
+			u = 1 - u
+		}
+		if wipe.Wipe == "rtl" {
+			reveal(src, inv, revealWidth*(1-u), true)
+		} else {
+			reveal(src, inv, revealWidth*u, false)
+		}
 	}
 	r.behaviours(src, l)
 	// Each of the three box passes grows support by one radius. Keep
@@ -264,7 +275,6 @@ func composite(dst, src *image.RGBA, alpha float64, clip *image.Alpha, mode stri
 }
 
 func compositeRows(dst, src *image.RGBA, alpha float64, clip *image.Alpha, mode string, bounds image.Rectangle, lo, hi int) {
-	blend := mode != "" && mode != "normal"
 	for y := bounds.Min.Y + lo; y < bounds.Min.Y+hi; y++ {
 		sp := src.Pix[src.PixOffset(bounds.Min.X, y):][:bounds.Dx()*4]
 		dp := dst.Pix[dst.PixOffset(bounds.Min.X, y):][:bounds.Dx()*4]
@@ -277,36 +287,49 @@ func compositeRows(dst, src *image.RGBA, alpha float64, clip *image.Alpha, mode 
 			if cp != nil {
 				op *= float64(cp[i/4]) / 255
 			}
-			sa := float64(sp[i+3]) / 255 * op
-			if sa == 0 {
-				continue
-			}
-			da := float64(dp[i+3]) / 255
-			for c := 0; c < 3; c++ {
-				s := float64(sp[i+c]) / 255 * op
-				d := float64(dp[i+c]) / 255
-				v := s + d*(1-sa)
-				if blend && da > 0 {
-					su, du := s/sa, d/da
-					b := su
-					switch mode {
-					case "multiply":
-						b = su * du
-					case "screen":
-						b = su + du - su*du
-					case "overlay":
-						if du <= .5 {
-							b = 2 * su * du
-						} else {
-							b = 1 - 2*(1-su)*(1-du)
-						}
-					}
-					v = s*(1-da) + d*(1-sa) + sa*da*b
-				}
-				dp[i+c] = uint8(max(0, min(255, v*255+.5)))
-			}
-			dp[i+3] = uint8((sa+da*(1-sa))*255 + .5)
+			compositePixel(dp[i:][:4], color.RGBA{R: sp[i], G: sp[i+1], B: sp[i+2], A: sp[i+3]}, op, mode)
 		}
+	}
+}
+
+func compositePixel(dst []byte, src color.RGBA, opacity float64, mode string) {
+	if src.A == 0 || opacity == 0 {
+		return
+	}
+	blend := mode != "" && mode != "normal"
+	if opacity == 1 && (dst[3] == 0 || src.A == 255 && !blend) {
+		dst[0], dst[1], dst[2], dst[3] = src.R, src.G, src.B, src.A
+		return
+	}
+	sa := float64(src.A) / 255 * opacity
+	da := float64(dst[3]) / 255
+	for c, channel := range [3]uint8{src.R, src.G, src.B} {
+		s := float64(channel) / 255 * opacity
+		d := float64(dst[c]) / 255
+		v := s + d*(1-sa)
+		if blend && da > 0 {
+			b := blendChannel(mode, s/sa, d/da)
+			v = s*(1-da) + d*(1-sa) + sa*da*b
+		}
+		dst[c] = uint8(max(0, min(255, v*255+.5)))
+	}
+	dst[3] = uint8((sa+da*(1-sa))*255 + .5)
+}
+
+// blendChannel works on straight RGB in [0, 1], with backdrop as the base.
+func blendChannel(mode string, src, backdrop float64) float64 {
+	switch mode {
+	case "multiply":
+		return src * backdrop
+	case "screen":
+		return src + backdrop - src*backdrop
+	case "overlay":
+		if backdrop <= .5 {
+			return 2 * src * backdrop
+		}
+		return 1 - 2*(1-src)*(1-backdrop)
+	default:
+		return src
 	}
 }
 

@@ -266,10 +266,16 @@ func BackfillFixtureNumericFacets(ctx context.Context, tx *sql.Tx, libraryID cor
 	return backfillNumericFacets(ctx, tx, store.SQLite, fmt.Sprintf("library_id=%d", libraryID))
 }
 
+// Take this lock before truncating facet tables or suspending restore triggers.
+// The search upgrade takes it before locking any item rows, one batch at a time.
+const postgresFacetRebuildLock = "plugin-numeric-facet-rebuild"
+
 func backfillNumericFacets(ctx context.Context, tx *sql.Tx, dialect store.Dialect, where string) error {
 	pg := dialect == store.Postgres
 	if pg {
-		if _, err := tx.ExecContext(ctx, pgItemBackfillStats); err != nil {
+		// The search upgrade can also build a people index concurrently.
+		// Avoid waiting for its table lock while it waits on older snapshots.
+		if _, err := tx.ExecContext(ctx, "ANALYZE (SKIP_LOCKED) plugin_items,plugin_item_fields,plugin_kinds;"); err != nil {
 			return err
 		}
 	}
@@ -573,7 +579,10 @@ UPDATE plugin_facet_number_count SET search_label='' WHERE kind IN ('rating','al
 		store.RegisterLocalTable(table)
 	}
 	store.RegisterLocalTable(numericFacetBlockTable)
-	store.RegisterRestore("plugin_facet_numbers", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+	store.RegisterRestore("plugin_facet_numbers", func(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		if err := store.LockKey(ctx, store.RestoreDialect(ctx), tx, postgresFacetRebuildLock); err != nil {
+			return nil, err
+		}
 		return refillNumericFacets, nil
 	}, "plugin_facet_number_member", "plugin_facet_number_count", numericFacetBlockTable,
 		// The PostgreSQL queue is empty after commit. Replaying memberships to

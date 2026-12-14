@@ -136,6 +136,9 @@ func (s *Service) backfillPostgresSearchBatch(ctx context.Context, cursor int64)
 		return cursor, err
 	}
 	defer tx.Rollback()
+	if err := store.LockKey(ctx, store.Postgres, tx, postgresFacetRebuildLock); err != nil {
+		return cursor, err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT i.seq,i.item_ref,i.title,i.fields,k.decl
 		FROM plugin_items i LEFT JOIN plugin_kinds k ON k.plugin_id=i.plugin_id AND k.kind_key=i.kind_key
 		WHERE i.seq>? AND i.title_fold IS NULL ORDER BY i.seq LIMIT ? FOR UPDATE OF i`, cursor, upsertChunkSize)

@@ -85,6 +85,9 @@ func TestPostgresNumericFacetsFromItemTransitionsMatchRebuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rebuild.Rollback()
+	if err := store.LockKey(ctx, store.Postgres, rebuild, postgresFacetRebuildLock); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := rebuild.ExecContext(ctx, `
 CREATE TEMP TABLE incremental_members AS TABLE plugin_facet_number_member;
 CREATE TEMP TABLE incremental_counts AS TABLE plugin_facet_number_count;

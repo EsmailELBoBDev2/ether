@@ -220,50 +220,25 @@ func (s *QualitySyncer) plan(ctx context.Context, imp core.ProfileImport, cfg co
 		if s.deps.Guides == nil {
 			return QualityImportPlan{}, errors.New("TRaSH Guides is not configured")
 		}
-		data, err := s.deps.Guides.Profile(ctx, app, profileID)
+		loaded, err := s.deps.Guides.loadTrashImport(ctx, app, profileID, imp.TrashID, nil)
 		if err != nil {
 			return QualityImportPlan{}, err
 		}
-		qimp, err := ImportQualityProfile(data)
-		if err != nil {
-			return QualityImportPlan{}, err
+		if loaded.parseErr != nil {
+			return QualityImportPlan{}, loaded.parseErr
 		}
-		qimp.Source, qimp.ProfileID = ImportSourceTrash, profileID
-		if qimp.TrashID == "" {
-			qimp.TrashID = imp.TrashID
+		if loaded.groupErr != nil {
+			return QualityImportPlan{}, fmt.Errorf("default format groups: %w", loaded.groupErr)
 		}
-		// Any group read failure would make the scores a partial snapshot;
-		// skip this profile rather than overwrite it with less.
-		extra, err := s.deps.Guides.ProfileGroupFormats(ctx, app, qimp.TrashID)
-		if errors.Is(err, ErrTrashPartial) || (err != nil && !errors.Is(err, ErrTrashNotFound)) {
-			return QualityImportPlan{}, fmt.Errorf("default format groups: %w", err)
+		if loaded.formatErr != nil {
+			return QualityImportPlan{}, fmt.Errorf("custom formats: %w", loaded.formatErr)
 		}
-		if err != nil {
-			extra = nil // the guide publishes no groups for this app
-		}
-		if len(extra) > 0 {
-			if qimp.FormatIDs == nil {
-				qimp.FormatIDs = map[string]string{}
-			}
-			for name, id := range extra {
-				if _, ok := qimp.FormatIDs[name]; !ok {
-					qimp.FormatIDs[name] = id
-				}
-			}
-		}
-		found, err := s.deps.Guides.CustomFormats(ctx, app, qimp.FormatIDs)
-		if err != nil {
-			return QualityImportPlan{}, fmt.Errorf("custom formats: %w", err)
-		}
-		for _, id := range qimp.FormatIDs {
-			if _, ok := found[id]; !ok {
+		for _, id := range loaded.profile.FormatIDs {
+			if _, ok := loaded.formats[id]; !ok {
 				return QualityImportPlan{}, fmt.Errorf("custom format %q is missing from the guide", id)
 			}
 		}
-		if qimp.App != "" {
-			app = qimp.App
-		}
-		plan := PlanQualityImport(qimp, app, found, cfg)
+		plan := PlanQualityImport(loaded.profile, loaded.app, loaded.formats, cfg)
 		plan.Database = strings.TrimSpace(imp.Database)
 		return plan, nil
 	case ImportSourceDictionarry, ImportSourceProfilarr:
@@ -294,9 +269,6 @@ func (s *QualitySyncer) plan(ctx context.Context, imp core.ProfileImport, cfg co
 			return QualityImportPlan{}, err
 		}
 		qimp.Source, qimp.ProfileID = ImportSourceDictionarry, profileID
-		if qimp.App != "" {
-			app = qimp.App
-		}
 		plan := PlanQualityImport(qimp, app, found, cfg)
 		plan.Database = dbID
 		return plan, nil

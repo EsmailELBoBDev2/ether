@@ -416,16 +416,20 @@ func TestSameFormatDefinitionIgnoresRawJSONWhitespace(t *testing.T) {
 func TestQualitySyncRespectsOwnership(t *testing.T) {
 	manual := format("shared", "Owner definition", map[string]int{"default": 42}, titleSpec)
 	c := config.Config{Quality: config.Quality{Profiles: []core.QualityProfile{trashImported("Imported", "hd")}}, Resolver: config.Resolver{CustomFormats: []core.CustomFormat{manual}}}
-	saved := *c.Quality.Profiles[0].Import
+	targets := []qualitySyncTarget{{name: "Imported", key: qualitySyncSource(c.Quality.Profiles[0].Import)}}
 	plan := QualityImportPlan{App: AppRadarr, Source: ImportSourceTrash, ProfileID: "hd", Definitions: []core.CustomFormat{format("shared", "Guide definition", nil, titleSpec)}}
 	s := NewQualitySyncer(QualitySyncDeps{})
 	report := QualitySyncReport{}
-	s.apply(&c, "Imported", saved, plan, time.Now(), &report)
+	matches, _, _ := matchSyncProfiles(targets, c.Quality.Profiles)
+	s.apply(&c, matches[0], plan, time.Time{}, &report)
 	if c.Resolver.CustomFormats[0].Name != manual.Name || c.Resolver.CustomFormats[0].ManagedBy != "" {
 		t.Fatal("manual format overwritten")
 	}
 	c.Quality.Profiles[0] = core.QualityProfile{Name: "Imported", MaxHeight: 720}
-	s.apply(&c, "Imported", saved, plan, time.Now(), &report)
+	matches, _, _ = matchSyncProfiles(targets, c.Quality.Profiles)
+	if matches[0] != -1 {
+		t.Fatal("manual replacement matched for refresh")
+	}
 	if c.Quality.Profiles[0].Import != nil || c.Quality.Profiles[0].MaxHeight != 720 {
 		t.Fatal("manual replacement overwritten")
 	}

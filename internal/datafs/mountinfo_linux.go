@@ -35,12 +35,14 @@ func InspectMount(dir *os.File) (Info, Mount, error) {
 	}
 	var mountID uint64
 	var sx unix.Statx_t
-	if err := unix.Statx(int(dir.Fd()), "", unix.AT_EMPTY_PATH, unix.STATX_MNT_ID, &sx); err == nil && sx.Mask&unix.STATX_MNT_ID != 0 {
+	if err := unix.Statx(int(dir.Fd()), "", unix.AT_EMPTY_PATH|unix.AT_STATX_DONT_SYNC, unix.STATX_MNT_ID, &sx); err == nil && sx.Mask&unix.STATX_MNT_ID != 0 {
 		mountID = sx.Mnt_id
 	}
 	mount := mountAt(dir.Name(), mountID)
 	magic := uint64(st.Type) & 0xffffffff
-	return Info{Path: dir.Name(), Type: displayName(mount.Type, magic), Class: classify(mount.Type, magic)}, mount, nil
+	info := Info{Path: dir.Name(), Type: displayName(mount.Type, magic), Class: classify(mount.Type, magic),
+		Kind: "0x" + strconv.FormatUint(magic, 16)}
+	return info, mount, nil
 }
 
 func mountAt(dir string, id uint64) Mount {

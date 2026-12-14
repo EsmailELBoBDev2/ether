@@ -398,6 +398,7 @@ export interface RunStep {
 export interface TestRunRequest {
   flowId?: string;
   graph?: Graph;
+  limits?: FlowLimits;
   dryRun: boolean;
   event?: {
     type: string;
@@ -406,11 +407,13 @@ export interface TestRunRequest {
   };
   inputs?: Record<string, unknown>;
   trigger?: NodeKind;
+  triggerNodeId?: string;
 }
 
 export interface TestRunResult {
   run: Run;
   steps: RunStep[];
+  noMatch?: boolean;
 }
 
 export interface FlowTemplate {

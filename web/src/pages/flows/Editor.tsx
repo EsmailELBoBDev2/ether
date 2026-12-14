@@ -1315,6 +1315,7 @@ export function FlowEditorDrawer({
             onClose={() => setTestOpen(false)}
             flowId={savedId}
             graph={graph}
+            limits={limits}
             catalogue={catalogue}
           />
           <DescribeFlowDialog

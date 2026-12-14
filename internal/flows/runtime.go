@@ -160,18 +160,21 @@ type RunFilter struct {
 
 // TestRunRequest configures POST /api/flows/{id}/test.
 type TestRunRequest struct {
-	FlowID  string          `json:"flowId,omitempty"`
-	Graph   *Graph          `json:"graph,omitempty"` // optional unsaved draft override
-	DryRun  bool            `json:"dryRun"`
-	Event   events.Envelope `json:"event,omitempty"`
-	Inputs  map[string]any  `json:"inputs,omitempty"`
-	Trigger NodeKind        `json:"trigger,omitempty"`
+	FlowID        string          `json:"flowId,omitempty"`
+	Graph         *Graph          `json:"graph,omitempty"`  // optional unsaved draft override
+	Limits        *FlowLimits     `json:"limits,omitempty"` // nil uses the saved or default limits
+	DryRun        bool            `json:"dryRun"`
+	Event         events.Envelope `json:"event,omitempty"`
+	Inputs        map[string]any  `json:"inputs,omitempty"`
+	Trigger       NodeKind        `json:"trigger,omitempty"`
+	TriggerNodeID string          `json:"triggerNodeId,omitempty"`
 }
 
 // TestRunResult returns the complete trace of a synchronous test run.
 type TestRunResult struct {
-	Run   Run       `json:"run"`
-	Steps []RunStep `json:"steps"`
+	Run     Run       `json:"run"`
+	Steps   []RunStep `json:"steps"`
+	NoMatch bool      `json:"noMatch,omitempty"`
 }
 
 // Store is the durable persistence contract shared by the Flow runtime and

@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/dburl"
+	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -47,20 +48,25 @@ func (s SetupRequest) Validate() error {
 	return nil
 }
 
+type setupNotice string
+
+func (notice setupNotice) Error() string { return string(notice) }
+
 var (
-	errSetupConnect     = errors.New("Ether could not reach PostgreSQL. Check the host, port, and database encryption settings from the machine running Ether.")
-	errSetupAuth        = errors.New("PostgreSQL rejected the login. Check the database user and password.")
-	errSetupDatabase    = errors.New("PostgreSQL could not find that database. Check the database name.")
-	errSetupReadOnly    = errors.New("This PostgreSQL connection is read-only. Use the database server that accepts writes.")
-	errSetupSchema      = errors.New("The PostgreSQL user cannot create tables in the selected schema. Give the database user permission to use and create in that schema.")
-	errSetupExtension   = errors.New("Ether needs the pg_trgm extension. Ask your PostgreSQL administrator to install it in this database and make it visible to the database user.")
-	errSetupMigration   = errors.New("Ether could not prepare the PostgreSQL database. Check the PostgreSQL logs for the failed update before trying again.")
-	errSetupSource      = errors.New("Ether could not open its SQLite database to copy your data. Check the data folder and the Ether logs.")
-	errSetupCopy        = errors.New("Ether could not copy your data to PostgreSQL. Check the Ether logs, then use a fresh empty database to try again.")
-	errSetupCopyTimeout = errors.New("Copying data to PostgreSQL took too long. Check for slow storage or another connection blocking writes, then try with a fresh empty database.")
-	errSetupSettings    = errors.New("Ether could not save the cluster settings. Check the Ether logs and the database connection before trying again.")
-	errSetupSave        = errors.New("Ether could not save the PostgreSQL connection in its data folder. Check that the folder is writable and has free space.")
-	ErrSetupLocalRead   = errors.New("Ether could not read the settings or credential key in its data folder. Check that both files are readable.")
+	errSetupConnect     = setupNotice(extend.T("Ether could not reach PostgreSQL. Check the host, port, and database encryption settings from the machine running Ether.").Source)
+	errSetupAuth        = setupNotice(extend.T("PostgreSQL rejected the login. Check the database user and password.").Source)
+	errSetupDatabase    = setupNotice(extend.T("PostgreSQL could not find that database. Check the database name.").Source)
+	errSetupReadOnly    = setupNotice(extend.T("This PostgreSQL connection is read-only. Use the database server that accepts writes.").Source)
+	errSetupSchema      = setupNotice(extend.T("The PostgreSQL user cannot create tables in the selected schema. Give the database user permission to use and create in that schema.").Source)
+	errSetupExtension   = setupNotice(extend.T("Ether needs the pg_trgm extension. Ask your PostgreSQL administrator to install it in this database and make it visible to the database user.").Source)
+	errSetupMigration   = setupNotice(extend.T("Ether could not prepare the PostgreSQL database. Check the PostgreSQL logs for the failed update before trying again.").Source)
+	errSetupSource      = setupNotice(extend.T("Ether could not open its SQLite database to copy your data. Check the data folder and the Ether logs.").Source)
+	errSetupCopy        = setupNotice(extend.T("Ether could not copy your data to PostgreSQL. Check the Ether logs, then use a fresh empty database to try again.").Source)
+	errSetupCopyTimeout = setupNotice(extend.T("Copying data to PostgreSQL took too long. Check for slow storage or another connection blocking writes, then try with a fresh empty database.").Source)
+	errSetupSettings    = setupNotice(extend.T("Ether could not save the cluster settings. Check the Ether logs and the database connection before trying again.").Source)
+	errSetupSave        = setupNotice(extend.T("Ether could not save the PostgreSQL connection in its data folder. Check that the folder is writable and has free space.").Source)
+	// ErrSetupLocalRead reports unreadable settings or credentials before setup.
+	ErrSetupLocalRead = setupNotice(extend.T("Ether could not read the settings or credential key in its data folder. Check that both files are readable.").Source)
 )
 
 // setupStage keeps the diagnostic for logs and a safe, actionable message for the console.
@@ -76,9 +82,17 @@ func setupPostgresError(err, fallback error) error {
 			return setupStage(errSetupAuth, err)
 		case "3D000":
 			return setupStage(errSetupDatabase, err)
+		case "42501":
+			if fallback == errSetupMigration {
+				return setupStage(errSetupSchema, err)
+			}
 		case "25006":
 			return setupStage(errSetupReadOnly, err)
 		}
+	}
+	var connectionError *pgconn.ConnectError
+	if errors.As(err, &connectionError) {
+		fallback = errSetupConnect
 	}
 	return setupStage(fallback, err)
 }
@@ -91,32 +105,32 @@ func CheckSetup(ctx context.Context, s SetupRequest) error {
 	}
 	db, err := sql.Open(store.PostgresDriverName, s.URL())
 	if err != nil {
-		return errors.New("invalid PostgreSQL connection details")
+		return setupNotice(extend.T("Check the PostgreSQL connection details and try again.").Source)
 	}
 	defer db.Close()
 	if err := db.PingContext(ctx); err != nil {
-		return errors.New(SetupError(setupPostgresError(err, errSetupConnect)))
+		return setupNotice(SetupError(setupPostgresError(err, errSetupConnect)))
 	}
 	var version string
 	if err := db.QueryRowContext(ctx, `SHOW server_version_num`).Scan(&version); err != nil {
-		return errors.New("could not read the PostgreSQL version")
+		return setupNotice(extend.T("Ether could not read the PostgreSQL version. Check the connection and try again.").Source)
 	}
 	v, _ := strconv.Atoi(version)
 	if v < 140000 {
-		return errors.New("PostgreSQL 14 or newer is required")
+		return setupNotice(extend.T("Use PostgreSQL 14 or newer for this cluster.").Source)
 	}
 	var tables int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_catalog.pg_class WHERE relnamespace = to_regnamespace(current_schema()) AND relkind IN ('r', 'p', 'v', 'm', 'f', 'S')`).Scan(&tables); err != nil {
-		return errors.New("could not inspect the database schema")
+		return setupNotice(extend.T("Ether could not inspect the PostgreSQL schema. Check the connection and permissions.").Source)
 	}
 	if s.Mode == "create" {
 		if tables != 0 {
-			return errors.New("the database schema is not empty; choose an empty database or join its existing cluster")
+			return setupNotice(extend.T("This database schema already contains data. Choose an empty database or join its existing cluster.").Source)
 		}
 		return checkCreatePermissions(ctx, db)
 	}
 	if tables == 0 {
-		return errors.New("this database has no Ether cluster; create the cluster on the first server")
+		return setupNotice(extend.T("This database has no Ether cluster. Create the cluster on the first server.").Source)
 	}
 	tok, _ := ParseJoinToken(s.Token)
 	return checkJoin(ctx, db, tok, time.Now())
@@ -131,7 +145,7 @@ func checkCreatePermissions(ctx context.Context, db *sql.DB) error {
 		EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_trgm' AND installed_version IS NULL)
 			AND has_database_privilege(current_database(), 'CREATE')`).Scan(
 		&writable, &schema, &extensionVisible, &extensionInstallable); err != nil {
-		return errors.New("could not check what the PostgreSQL user is allowed to change")
+		return setupNotice(extend.T("Ether could not check PostgreSQL permissions. Check the connection and try again.").Source)
 	}
 	switch {
 	case !writable:
@@ -175,16 +189,20 @@ func SetupError(err error) string {
 	if err == nil {
 		return ""
 	}
-	for _, known := range []error{ErrTokenInvalid, ErrTokenUsed, ErrTokenExpired, store.ErrNotEmpty, config.ErrKeyMismatch,
-		errSetupConnect, errSetupAuth, errSetupDatabase, errSetupReadOnly, errSetupSchema,
-		errSetupExtension, errSetupMigration, errSetupSource, errSetupCopyTimeout, errSetupCopy,
-		errSetupSettings, errSetupSave, ErrSetupLocalRead} {
+	var notice setupNotice
+	if errors.As(err, &notice) {
+		return notice.Error()
+	}
+	for _, known := range []error{ErrTokenInvalid, ErrTokenUsed, ErrTokenExpired, config.ErrKeyMismatch} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
 	}
-	if strings.Contains(err.Error(), "already holds an Ether cluster") {
-		return "This database already contains a cluster. Join it using a new token."
+	if errors.Is(err, store.ErrNotEmpty) {
+		return extend.T("This database already has data. Use a new, empty database for the cluster.").Source
 	}
-	return "Cluster setup could not finish. The previous local settings were restored. Check the database connection and permissions, then try again with an empty database or a new join token."
+	if strings.Contains(err.Error(), "already holds an Ether cluster") {
+		return extend.T("This database already contains a cluster. Join it using a new token.").Source
+	}
+	return extend.T("Cluster setup could not finish. Check the Ether logs before trying again.").Source
 }

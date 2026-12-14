@@ -383,11 +383,12 @@ func reportMarkdown(rows []reportRow, findings []Finding, extra []archived) []by
 			printed := 0
 			for i, line := range bytes.Split(file.body, []byte("\n")) {
 				var entry exportLog
-				if json.Unmarshal(line, &entry) != nil || (!strings.EqualFold(entry.Level, "WARN") && !strings.EqualFold(entry.Level, "ERROR")) {
+				if json.Unmarshal(line, &entry) != nil || (!serverLogSignal(entry.Msg) &&
+					!strings.EqualFold(entry.Level, "WARN") && !strings.EqualFold(entry.Level, "ERROR")) {
 					continue
 				}
 				if printed == 0 {
-					b.WriteString("\n## Server warnings and errors\n\n")
+					b.WriteString("\n## Server log highlights\n\n")
 				}
 				if printed == 64 {
 					b.WriteString("Additional log records are in logs/capture.log.\n")
@@ -396,6 +397,12 @@ func reportMarkdown(rows []reportRow, findings []Finding, extra []archived) []by
 				fmt.Fprintf(&b, "- %s: %s", entry.At.UTC().Format("15:04:05.000"), strconv.Quote(entry.Msg))
 				if entry.Route != "" {
 					fmt.Fprintf(&b, " on %s", strconv.Quote(entry.Route))
+				}
+				if entry.Phase != "" {
+					fmt.Fprintf(&b, " — %s", entry.Phase)
+				}
+				if entry.Outcome != "" {
+					fmt.Fprintf(&b, ": %s", entry.Outcome)
 				}
 				if entry.Dur != "" {
 					fmt.Fprintf(&b, " (%s)", strconv.Quote(entry.Dur))

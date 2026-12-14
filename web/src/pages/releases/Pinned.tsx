@@ -4,6 +4,7 @@ import {
   Button,
   EmptyState,
   PagedTable,
+  SettingsSection,
   confirmDialog,
   toast,
 } from "@braedonsaunders/appkit-ui";
@@ -11,6 +12,7 @@ import { HeartPulse, Pin as PinIcon, PinOff, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
+import { Section } from "../../components/layout";
 import { t } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import { formatBytes, formatDateTime, relativeTime } from "../../lib/format";
@@ -94,15 +96,15 @@ export function PinnedTab() {
     }
   };
 
-  const availability = useAvailabilityDraft();
-
   return (
-    <>
-      <div className="flex flex-wrap items-center justify-end gap-3">
+    <Section
+      title={t("Pinned releases")}
+      actions={
         <Button variant="outline" size="sm" onClick={() => void state.reload()}>
           <RefreshCw size={14} /> {t("Refresh")}
         </Button>
-      </div>
+      }
+    >
       {state.error ? (
         <ErrorPanel error={state.error} onRetry={() => void state.reload()} />
       ) : !state.data ? (
@@ -225,12 +227,19 @@ export function PinnedTab() {
           ]}
         />
       )}
-      {availability.draft ? (
-        <>
-          <PinUpkeepSetting availability={availability.draft} onChange={availability.setDraft} />
-          {availability.saveBar}
-        </>
-      ) : null}
-    </>
+    </Section>
+  );
+}
+
+export function PinnedSettings({ hidden }: { hidden: boolean }) {
+  const availability = useAvailabilityDraft();
+  if (!availability.draft) return null;
+  return (
+    <div hidden={hidden}>
+      <SettingsSection title={t("Pinned releases")}>
+        <PinUpkeepSetting availability={availability.draft} onChange={availability.setDraft} />
+      </SettingsSection>
+      {availability.saveBar}
+    </div>
   );
 }

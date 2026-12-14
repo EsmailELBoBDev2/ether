@@ -250,7 +250,7 @@ export function settingsIndex(): SettingHit[] {
       ],
       "daily-budgets",
     ),
-    ...rows("/releases/pinned", `${releases} › ${t("Pinned")}`, [
+    ...rows("/releases/pinned?section=settings", `${releases} › ${t("Pinned")}`, [
       ["check-preferred-pins", t("Check preferred pins")],
     ]),
     ...rows("/sources/indexers?section=definitions", t("Site definitions"), [
@@ -264,7 +264,7 @@ export function settingsIndex(): SettingHit[] {
     ...rows("/sources/usenet?section=release-health", t("Usenet release health"), [
       ["release-health", t("Usenet release health")],
     ]),
-    ...rows("/releases/blocklist", t("Blocklist"), [
+    ...rows("/releases/blocklist?section=settings", t("Blocklist"), [
       ["release-blocklist-urls", t("Release blocklist URLs")],
     ]),
     // Releases
@@ -281,7 +281,7 @@ export function settingsIndex(): SettingHit[] {
       "start-speed",
     ),
     ...groupHits(S.RELEASE_SEARCH, "/releases/searching", releases),
-    ...groupHits(S.RELEASE_BLOCKS, "/releases/blocklist", releases),
+    ...groupHits(S.RELEASE_BLOCKS, "/releases/blocklist?section=settings", releases),
     // Playback
     ...rows("/playback/audio", `${playback} › ${t("Audio")}`, [
       ["audio-languages", t("Audio languages")],

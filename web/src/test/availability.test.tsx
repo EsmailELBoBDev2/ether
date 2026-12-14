@@ -193,7 +193,7 @@ describe("New release modes", () => {
   });
 
   it("turns on the preferred-pin upkeep check on Pinned", async () => {
-    const { fake } = renderApp("/releases/pinned");
+    const { fake } = renderApp("/releases/pinned?section=settings");
     const toggle = await screen.findByRole("switch", { name: "Check preferred pins" });
     expect(toggle).not.toBeChecked();
     fireEvent.click(toggle);

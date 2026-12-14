@@ -113,6 +113,8 @@ type instance struct {
 	// sectionsGen counts each viewer's own changes (dropViewerSections).
 	sectionsGen map[int64]uint64
 
+	catchUpCommands catchUpCommandTable
+
 	plansMu sync.Mutex
 	plans   map[string]playbackPlan
 

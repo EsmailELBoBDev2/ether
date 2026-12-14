@@ -34,6 +34,11 @@ func applyCollectionUpdateTime(dialect store.Dialect, triggers string) func(cont
 				return err
 			}
 		}
+		if dialect == store.Postgres {
+			if err := analyzePostgresBackfill(ctx, tx, "plugin_items", "plugin_collection_items"); err != nil {
+				return err
+			}
+		}
 		_, err := tx.ExecContext(ctx, collectionUpdateTimeDDL+triggers)
 		return err
 	}

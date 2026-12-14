@@ -1638,6 +1638,7 @@ func (s *Service) Facets(ctx context.Context, libraryID core.LibraryID, level, f
 		query string
 		args  []any
 	)
+	isRating := fieldKey == "rating"
 	if envelopeFacet(fieldKey) {
 		kind := fieldKey
 		switch fieldKey {
@@ -1649,11 +1650,11 @@ func (s *Service) Facets(ctx context.Context, libraryID core.LibraryID, level, f
 			kind = "all-" + kind
 		}
 		value := "CAST(bucket AS TEXT)"
-		if fieldKey == "rating" {
-			value = "search_label"
+		if isRating {
+			value = "bucket"
 		}
 		query = "SELECT " + value + " AS value, cnt FROM plugin_facet_number_count WHERE " +
-			numericTallyScope + " AND shift=0 AND cnt>0 ORDER BY cnt DESC, bucket ASC LIMIT ?"
+			numericTallyScope + " ORDER BY cnt DESC, bucket ASC LIMIT ?"
 		args = []any{int64(libraryID), level, kind, "", fetch}
 	} else {
 		query = `
@@ -1674,7 +1675,13 @@ func (s *Service) Facets(ctx context.Context, libraryID core.LibraryID, level, f
 	var out []FacetCount
 	for rows.Next() {
 		var fc FacetCount
-		if err := rows.Scan(&fc.Value, &fc.Count); err != nil {
+		if isRating {
+			var key int64
+			if err := rows.Scan(&key, &fc.Count); err != nil {
+				return FacetPage{}, err
+			}
+			fc.Value = numericFacetLabel(facetKeyFloat(key))
+		} else if err := rows.Scan(&fc.Value, &fc.Count); err != nil {
 			return FacetPage{}, err
 		}
 		out = append(out, fc)

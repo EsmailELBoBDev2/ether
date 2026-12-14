@@ -79,6 +79,7 @@ func collectionRankMatch(table, row string) string {
 func collectionRankSchema(dialect store.Dialect, projected ...bool) string {
 	admission := len(projected) > 0 && projected[0]
 	trackOrder := len(projected) > 1 && projected[1]
+	splitUpdates := len(projected) > 2 && projected[2]
 	collation := "BINARY"
 	var fn string
 	if dialect == store.Postgres {
@@ -149,10 +150,12 @@ CREATE TABLE IF NOT EXISTS plugin_collection_rank_builds(collection_id BIGINT PR
 	}
 	// Remove rows before changing their indexed key; the counting triggers
 	// use the same key for insert, delete, and rebuild.
-	removeItem := `DELETE FROM plugin_collection_rank_rows WHERE collection_id=OLD.collection_id AND item_ref=OLD.item_ref;`
+	const removeItemRanks = `DELETE FROM plugin_collection_rank_rows WHERE collection_id=OLD.collection_id AND item_ref=OLD.item_ref`
+	const removeItem = removeItemRanks + ";"
 	const newItem = `SELECT * FROM plugin_collection_items WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref`
 	const oldFieldItem = `SELECT * FROM plugin_collection_items WHERE collection_id=OLD.collection_id AND item_ref=OLD.item_ref`
-	addItem := collectionRankEntries(dialect, newItem, admission, trackOrder) + collectionRankMissing(dialect, newItem, "", admission)
+	addMissingRanks := collectionRankMissing(dialect, newItem, "", admission)
+	addItem := collectionRankEntries(dialect, newItem, admission, trackOrder) + addMissingRanks
 	addNumeric := collectionRankNumeric(dialect, `SELECT * FROM plugin_collection_fields WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref AND field=NEW.field`, admission)
 	removeNumeric := `DELETE FROM plugin_collection_rank_rows WHERE collection_id=OLD.collection_id AND item_ref=OLD.item_ref AND ordering='field:'||OLD.field;`
 	removeMissing := `DELETE FROM plugin_collection_rank_rows WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref AND ordering='missing:'||NEW.field;`
@@ -162,13 +165,40 @@ CREATE TABLE IF NOT EXISTS plugin_collection_rank_builds(collection_id BIGINT PR
 	if trackOrder {
 		rankChange += " OR OLD.track_order<>NEW.track_order"
 	}
+	rankUpdateEvent := "UPDATE"
+	rankUpdateWhen := `OLD.live<>NEW.live OR (NEW.live=1 AND (OLD.library_id<>NEW.library_id OR OLD.level<>NEW.level OR OLD.parent_ref<>NEW.parent_ref OR OLD.sort_title<>NEW.sort_title OR OLD.added_at<>NEW.added_at OR OLD.released<>NEW.released OR OLD.year<>NEW.year OR OLD.rating<>NEW.rating OR OLD.idx<>NEW.idx` + rankChange + `))`
+	if splitUpdates {
+		rebuildColumns := "live,library_id,level,parent_ref,rating"
+		if admission {
+			rebuildColumns += ",rating_level,score_band"
+		}
+		rankUpdateEvent = "UPDATE OF " + rebuildColumns
+		rebuild := triggerColumnsChanged(false, rebuildColumns)
+		rankUpdateWhen = "OLD.live IS NOT NEW.live OR (NEW.live=1 AND (" + rebuild + "))"
+		for _, order := range collectionRankOrders(trackOrder) {
+			if order == "rating" {
+				// Rating also changes the score band on every ordering.
+				continue
+			}
+			change := "NEW.live=1 AND (" + triggerColumnsChanged(false, order) + ") AND NOT (" + rebuild + ")"
+			body := removeItemRanks + " AND ordering='" + order + "';" + collectionRankEntriesForOrders(dialect, newItem, admission, []string{order})
+			if order == "sort_title" {
+				// Missing numeric values sort by title. Present values use
+				// the numeric value and item ref, so their keys stay valid.
+				body += removeItemRanks + " AND ordering GLOB 'missing:*';" + addMissingRanks
+			}
+			ddl += collectionIncrementalTrigger(dialect, "plugin_collection_items", "UPDATE OF "+order,
+				"rank_change_"+order, change, body)
+		}
+	}
+
 	for _, t := range []struct{ table, event, name, when, body string }{
 		{"plugin_collection_rank_rows", "INSERT", "bucket_add", "", add},
 		{"plugin_collection_rank_rows", "DELETE", "bucket_remove", "", remove},
 		{"plugin_collection_rank_buckets", "UPDATE OF total", "split", fmt.Sprintf("NEW.total>%d AND NEW.split=0", collectionRankBucketSize), split},
 		{"plugin_collection_items", "INSERT", "rank_add", "NEW.live=1", addItem + readdNumeric},
 		{"plugin_collection_items", "DELETE", "rank_remove", "OLD.live=1", removeItem},
-		{"plugin_collection_items", "UPDATE", "rank_change", `OLD.live<>NEW.live OR (NEW.live=1 AND (OLD.library_id<>NEW.library_id OR OLD.level<>NEW.level OR OLD.parent_ref<>NEW.parent_ref OR OLD.sort_title<>NEW.sort_title OR OLD.added_at<>NEW.added_at OR OLD.released<>NEW.released OR OLD.year<>NEW.year OR OLD.rating<>NEW.rating OR OLD.idx<>NEW.idx` + rankChange + `))`, removeItem + addItem + readdNumeric},
+		{"plugin_collection_items", rankUpdateEvent, "rank_change", rankUpdateWhen, removeItem + addItem + readdNumeric},
 		{"plugin_collection_fields", "INSERT", "rank_add", "", removeMissing + addNumeric},
 		{"plugin_collection_fields", "DELETE", "rank_remove", "", removeNumeric + addMissing},
 		{"plugin_collection_fields", "UPDATE", "rank_change", "OLD.field<>NEW.field OR OLD.library_id<>NEW.library_id OR OLD.v_int<>NEW.v_int OR OLD.v_real<>NEW.v_real", removeNumeric + addMissing + removeMissing + addNumeric},
@@ -203,17 +233,25 @@ func collectionRankAdmissionChanged(admission bool) string {
 	return ""
 }
 
+func collectionRankOrders(trackOrder bool) []string {
+	orders := []string{"sort_title", "added_at", "released", "year", "rating", "idx"}
+	if trackOrder {
+		orders = append(orders, "track_order")
+	}
+	return orders
+}
+
 func collectionRankEntries(dialect store.Dialect, seed string, admission, trackOrder bool) string {
+	return collectionRankEntriesForOrders(dialect, seed, admission, collectionRankOrders(trackOrder))
+}
+
+func collectionRankEntriesForOrders(dialect store.Dialect, seed string, admission bool, orders []string) string {
 	cols, rating, join := collectionRankRowCols, "", ""
 	if admission {
 		cols += "," + rankRating
 		rating, join = collectionRankRatingCols("r"), collectionRankRatingJoin("r")
 	}
 	var statements []string
-	orders := []string{"sort_title", "added_at", "released", "year", "rating", "idx"}
-	if trackOrder {
-		orders = append(orders, "track_order")
-	}
 	for _, ord := range orders {
 		text, integer, real, key := "''", "0", "0", ""
 		switch ord {
@@ -287,7 +325,17 @@ func seedCollectionRanks(ctx context.Context, tx *sql.Tx, dialect store.Dialect,
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_rank_builds SELECT DISTINCT collection_id FROM plugin_collection_items WHERE TRUE ON CONFLICT DO NOTHING`); err != nil {
 		return err
 	}
-	return rebuildCollectionRankBuckets(ctx, tx, dialect, 0, len(projected) > 0 && projected[0])
+	admission := len(projected) > 0 && projected[0]
+	if dialect == store.Postgres {
+		tables := []string{"plugin_collection_items", "plugin_collection_fields", "plugin_collection_rank_builds", "plugin_kinds", "plugin_items", "plugin_item_fields"}
+		if admission {
+			tables = append(tables, "state_watch")
+		}
+		if err := analyzePostgresBackfill(ctx, tx, tables...); err != nil {
+			return err
+		}
+	}
+	return rebuildCollectionRankBuckets(ctx, tx, dialect, 0, admission)
 }
 
 func collectionRankScopeFor(q BrowseQuery) string {

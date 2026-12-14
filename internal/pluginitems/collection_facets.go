@@ -10,9 +10,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+const collectionFacetRawJoin = "JOIN plugin_item_fields f ON f.item_ref=r.source_ref"
+
 const collectionFacetInsert = `INSERT INTO plugin_collection_facets(collection_id,library_id,field,value,item_ref)
  SELECT r.collection_id,r.library_id,f.field,substr(f.v_text,1,384),r.item_ref
- FROM plugin_collection_items r JOIN plugin_item_fields f ON f.item_ref=r.source_ref
+ FROM plugin_collection_items r ` + collectionFacetRawJoin + `
  WHERE r.live=1 AND f.v_text<>''`
 
 func collectionFacetSchema(dialect store.Dialect, typed ...bool) string {
@@ -67,17 +69,33 @@ CREATE TABLE IF NOT EXISTS plugin_collection_rank_builds(collection_id BIGINT PR
 		addField = remove("NEW") + add("NEW")
 		doInsert, doDelete, doUpdate = "", "", "OLD.v_text<>NEW.v_text OR OLD.v_int<>NEW.v_int OR OLD.v_real<>NEW.v_real OR OLD.field<>NEW.field OR OLD.item_ref<>NEW.item_ref"
 	}
-	const changedPick = `OLD.live<>NEW.live OR OLD.library_id<>NEW.library_id OR OLD.source_ref<>NEW.source_ref`
+	const pickColumns = "live,library_id,source_ref"
+	changedPick := triggerColumnsChanged(dialect == store.Postgres, pickColumns)
+	fieldUpdateEvent := "UPDATE"
 	ddl := schema
+	if len(typed) > 1 && typed[1] {
+		const fieldShapeCols = "item_ref,field,v_text"
+		fieldUpdateEvent = "UPDATE OF " + fieldShapeCols
+		doUpdate = triggerColumnsChanged(false, fieldShapeCols)
+		for _, key := range []struct{ column, prefix string }{{"v_int", "@int:"}, {"v_real", "@float:"}} {
+			field := "'" + key.prefix + "'||NEW.field"
+			remove := `DELETE FROM plugin_collection_facets WHERE field=` + field + `
+AND (collection_id,item_ref) IN (SELECT collection_id,item_ref FROM plugin_collection_items WHERE source_ref=NEW.item_ref);`
+			add := insert + " AND r.source_ref=NEW.item_ref AND f.field=" + field + " ON CONFLICT DO NOTHING;"
+			when := "CASE WHEN (" + triggerColumnsChanged(false, key.column) + ") AND NOT (" + doUpdate + ") THEN " +
+				"EXISTS(SELECT 1 FROM plugin_collection_items WHERE source_ref=NEW.item_ref) ELSE 0 END"
+			ddl += collectionDerivedTrigger(dialect, "plugin_item_fields", "UPDATE OF "+key.column, "collection_facet_"+key.column, when, remove+add)
+		}
+	}
 	for _, trigger := range []struct{ table, event, name, when, body string }{
 		{"plugin_collection_facets", "INSERT", "count_add", "", inc},
 		{"plugin_collection_facets", "DELETE", "count_remove", "", dec},
 		{"plugin_collection_items", "INSERT", "facet_add", "NEW.live=1", addPick},
 		{"plugin_collection_items", "DELETE", "facet_remove", "", removePick},
-		{"plugin_collection_items", "UPDATE", "facet_change", changedPick, removePick + addPick},
+		{"plugin_collection_items", "UPDATE OF " + pickColumns, "facet_change", changedPick, removePick + addPick},
 		{"plugin_item_fields", "INSERT", "collection_facet_add", doInsert, addField},
 		{"plugin_item_fields", "DELETE", "collection_facet_remove", doDelete, removeField},
-		{"plugin_item_fields", "UPDATE", "collection_facet_change", doUpdate, removeField + addField},
+		{"plugin_item_fields", fieldUpdateEvent, "collection_facet_change", doUpdate, removeField + addField},
 	} {
 		if trigger.table == "plugin_item_fields" {
 			if postings != "plugin_item_fields" {
@@ -155,9 +173,19 @@ func init() {
 }
 
 func seedCollectionFacets(ctx context.Context, tx *sql.Tx, dialect store.Dialect, typed bool) error {
+	if dialect == store.Postgres {
+		if err := analyzePostgresBackfill(ctx, tx, "plugin_collection_items", "plugin_item_fields", "plugin_kinds"); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_rank_builds
 	SELECT collection_id FROM plugin_collection_items UNION SELECT collection_id FROM plugin_collection_facets WHERE TRUE ON CONFLICT DO NOTHING`); err != nil {
 		return err
+	}
+	if dialect == store.Postgres {
+		if err := analyzePostgresBackfill(ctx, tx, "plugin_collection_rank_builds"); err != nil {
+			return err
+		}
 	}
 	if err := rebuildCollectionFacets(ctx, tx, dialect, typed); err != nil {
 		return err
@@ -168,10 +196,17 @@ func seedCollectionFacets(ctx context.Context, tx *sql.Tx, dialect store.Dialect
 
 func rebuildCollectionFacets(ctx context.Context, tx *sql.Tx, dialect store.Dialect, typed bool) error {
 	const scope = "collection_id IN (SELECT collection_id FROM plugin_collection_rank_builds)"
-	insert := collectionFacetInsert + " AND r." + scope + " ON CONFLICT DO NOTHING;"
+	postings := "plugin_item_fields"
 	if typed {
-		insert = strings.Replace(insert, "JOIN plugin_item_fields", "JOIN plugin_collection_facet_values", 1) +
-			collectionMissingFacetInsert(dialect, " AND r."+scope, "")
+		postings = "plugin_collection_facet_values"
+	}
+	join := "JOIN " + postings + " f ON f.item_ref=r.source_ref"
+	if dialect == store.Postgres {
+		join = "CROSS JOIN LATERAL (SELECT field,v_text FROM " + postings + " WHERE item_ref=r.source_ref OFFSET 0) f"
+	}
+	insert := strings.Replace(collectionFacetInsert, collectionFacetRawJoin, join, 1) + " AND r." + scope + " ON CONFLICT DO NOTHING;"
+	if typed {
+		insert += collectionMissingFacetInsert(dialect, " AND r."+scope, "")
 	}
 	_, err := tx.ExecContext(ctx, `
  DELETE FROM plugin_collection_facets WHERE `+scope+`;

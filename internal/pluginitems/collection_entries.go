@@ -24,6 +24,11 @@ func applyCollectionEntries(dialect store.Dialect, ddl string) func(context.Cont
 				}
 			}
 		}
+		if dialect == store.Postgres {
+			if err := analyzePostgresBackfill(ctx, tx, "plugin_items", "plugin_collection_items"); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE plugin_collection_items AS r SET source_ref=r.item_ref,
 			rating_level=COALESCE((SELECT i.rating_level FROM plugin_items i WHERE i.item_ref=r.item_ref),0) WHERE r.source_ref=''`); err != nil {
 			return err
@@ -109,12 +114,7 @@ WHEN `+hasOldPick+` BEGIN `+collectionEntryTallySubtract+deleteCollectionEntry+`
 	store.RegisterLocalTable("plugin_collection_terms")
 	store.RegisterRestore("plugin_collection_terms", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
-			stmt := sqliteCollectionTermsInsert(`r.live=1`)
-			if store.RestoreDialect(ctx) == store.Postgres {
-				stmt = pgCollectionTermsInsert(`r.live=1`)
-			}
-			_, err := tx.ExecContext(ctx, stmt)
-			return err
+			return backfillCollectionTerms(ctx, tx, store.RestoreDialect(ctx))
 		}, nil
 	})
 }

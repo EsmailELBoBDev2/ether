@@ -444,7 +444,7 @@ func (s *Server) writeRemoteImage(w http.ResponseWriter, r *http.Request, u stri
 	if original, fit := largerPhotoSource(r, u, img.Data, img.ContentType); original != "" {
 		if larger, fetchErr := s.svc().images.Get(r.Context(), original, s.now()); fetchErr != nil {
 			smallerFallback = true
-		} else if fit.improves(larger.Data) {
+		} else if r.Context().Value(posterPhotoKey{}) != itemPosterPhoto || fit.improves(larger.Data) {
 			img = larger
 		}
 	}

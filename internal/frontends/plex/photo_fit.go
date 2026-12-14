@@ -39,7 +39,7 @@ func (s *Server) transformPhotoWith(r *http.Request, data []byte, contentType, f
 	q := r.URL.Query()
 	cover, upscale := photoQueryValue(q, "minSize") == "1", photoQueryValue(q, "upscale") == "1"
 	poster, _ := r.Context().Value(posterPhotoKey{}).(posterPhotoMode)
-	if widthLedPosterPhoto(r, poster, contentType, width) {
+	if widthLedPosterPhoto(r, q, poster, contentType, width) {
 		// A catalogue poster with no explicit fit mode uses the historical
 		// width-led resize. Keep nearby CDN widths to avoid re-encoding.
 		// The shared raster transform still bounds both output axes.
@@ -66,11 +66,10 @@ func (s *Server) transformPhotoWith(r *http.Request, data []byte, contentType, f
 	return out, ct, err
 }
 
-func widthLedPosterPhoto(r *http.Request, poster posterPhotoMode, contentType string, width int) bool {
+func widthLedPosterPhoto(r *http.Request, q url.Values, poster posterPhotoMode, contentType string, width int) bool {
 	if poster != itemPosterPhoto || r.URL.Path != "/photo/:/transcode" || contentType != "image/jpeg" || width == 0 {
 		return false
 	}
-	q := r.URL.Query()
 	return !q.Has("minSize") && photoQueryValue(q, "upscale") != "1"
 }
 
@@ -93,12 +92,16 @@ func photoSourceWidth(r *http.Request, wide bool) int {
 // fallback, so we cannot infer whether we already saw the original pixels.
 func largerPhotoSource(r *http.Request, rawURL string, data []byte, contentType string) (string, photoSourceFit) {
 	width, height := photoDimensions(r)
-	poster, _ := r.Context().Value(posterPhotoKey{}).(posterPhotoMode)
-	cover := width > 0 && height > 0 && photoQueryValue(r.URL.Query(), "minSize") == "1"
-	if width == 0 && height == 0 || (poster != itemPosterPhoto && !cover) {
+	if width == 0 && height == 0 {
 		return "", photoSourceFit{}
 	}
-	if widthLedPosterPhoto(r, poster, contentType, width) {
+	poster, _ := r.Context().Value(posterPhotoKey{}).(posterPhotoMode)
+	q := r.URL.Query()
+	cover := width > 0 && height > 0 && photoQueryValue(q, "minSize") == "1"
+	if poster != itemPosterPhoto && !cover {
+		return "", photoSourceFit{}
+	}
+	if widthLedPosterPhoto(r, q, poster, contentType, width) {
 		height = 0
 	}
 	u, err := url.Parse(rawURL)
@@ -115,11 +118,13 @@ func largerPhotoSource(r *http.Request, rawURL string, data []byte, contentType 
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	fit := photoSourceFit{width: min(width, 4000), height: min(height, 4000), cover: cover}
-	if err != nil || !kitimages.WithinRasterBudget(cfg) || fit.coverage(cfg) >= 1 ||
-		(poster != itemPosterPhoto && cfg.Width < bucket) {
+	if err != nil || (poster != itemPosterPhoto && cfg.Width < bucket) {
 		return "", photoSourceFit{}
 	}
 	fit.current = fit.coverage(cfg)
+	if fit.current >= 1 {
+		return "", photoSourceFit{}
+	}
 	u.Path = tmdbSizeRe.ReplaceAllString(u.Path, "/t/p/original/")
 	u.RawPath = ""
 	return u.String(), fit

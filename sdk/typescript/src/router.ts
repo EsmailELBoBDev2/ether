@@ -55,6 +55,7 @@ import type {
   FileCoverageRequest,
   FileCoverageResponse,
   SearchPurpose,
+  SourceNZBRequest,
   SourceSearchRequest,
   SourceSearchResponse,
   RankKeyFn,
@@ -154,6 +155,7 @@ export interface PluginRoutes<S = Record<string, unknown>> {
   openStream?: (req: OpenStreamRequest, ctx: PluginContext<S>) => MaybePromise<OpenStreamResponse>;
   fileCoverage?: (req: FileCoverageRequest, ctx: PluginContext<S>) => MaybePromise<FileCoverageResponse>;
   sourceSearch?: (req: SourceSearchRequest, ctx: PluginContext<S>) => MaybePromise<SourceSearchResponse>;
+  sourceNZB?: (req: SourceNZBRequest, ctx: PluginContext<S>) => MaybePromise<string>;
   releaseFiles?: (req: ReleaseFilesRequest, ctx: PluginContext<S>) => MaybePromise<ReleaseFilesResponse>;
   subtitles?: (req: SubtitlesRequest, ctx: PluginContext<S>) => MaybePromise<SubtitlesResponse>;
   subtitlesDownload?: (req: { id: string; lang: string; format: string }, ctx: PluginContext<S>) => MaybePromise<{ format: string; encoding: "utf8" | "base64"; data: string }>;
@@ -622,6 +624,16 @@ export function plugin<S = Record<string, unknown>>(
         return errorResponse(404, "not_found", "Source search handler is not registered.");
       }
       return mapResult(routes.sourceSearch(sourceSearchRequest(query), ctx));
+    }
+
+    if (method === "GET" && path.startsWith("/ether/nzb/")) {
+      if (!routes.sourceNZB) {
+        return errorResponse(404, "not_found", "The plugin does not supply NZB files by ID.");
+      }
+      const id = decodeURIComponent(path.slice("/ether/nzb/".length));
+      return mapResult(routes.sourceNZB({ id }, ctx), (xml) =>
+        okResponse(xml, { "Content-Type": "application/x-nzb" }),
+      );
     }
 
     if (method === "GET" && path.startsWith("/ether/files/")) {

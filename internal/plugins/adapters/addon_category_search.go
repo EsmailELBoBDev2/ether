@@ -280,7 +280,16 @@ func (b *addonBackend) fetchSearchNZB(ctx context.Context, mgr *plugins.Manager,
 		}
 		return nil, core.ErrSourceUnavailable
 	}
-	return newznab.PreparePluginSearchNZB(resp.Body, password)
+	body := []byte(resp.Body)
+	if rec.Manifest.RuntimeKind() == "hosted" {
+		// The hosted ABI wraps XML text in a JSON response envelope.
+		var xml string
+		if err := json.Unmarshal(body, &xml); err != nil {
+			return nil, core.ErrSourceUnavailable
+		}
+		body = []byte(xml)
+	}
+	return newznab.PreparePluginSearchNZB(body, password)
 }
 
 // maxPluginReleaseFileBytes bounds an owner-folder file path a caller can

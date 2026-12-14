@@ -1069,6 +1069,12 @@ type StreamEtherExt struct {
 	Languages   []string `json:"languages,omitempty"`
 	Lazy        bool     `json:"lazy,omitempty"`
 	File        string   `json:"file,omitempty"`
+	// Category search can supply one NZB by route ID, inline XML or permanent vault reference.
+	NZB    string `json:"nzb,omitempty"`
+	NZBXML string `json:"nzbXml,omitempty"`
+	NZBRef string `json:"nzbRef,omitempty"`
+	// Password is the optional archive password for the supplied NZB.
+	Password string `json:"password,omitempty"`
 }
 
 // StreamItem is one playable candidate returned by a Stream route handler.
@@ -1078,6 +1084,7 @@ type StreamItem struct {
 	Description string          `json:"description,omitempty"`
 	URL         string          `json:"url,omitempty"`
 	InfoHash    string          `json:"infoHash,omitempty"`
+	NZBURL      string          `json:"nzbUrl,omitempty"`
 	FileIdx     *int            `json:"fileIdx,omitempty"`
 	YtID        string          `json:"ytId,omitempty"`
 	ExternalURL string          `json:"externalUrl,omitempty"`
@@ -1145,8 +1152,15 @@ type SourceSearchRequest struct {
 // Ether.ReleaseName) that ReleaseFiles lists and OpenStream opens, as a
 // file inside an owner-granted folder (Ether.File, needs folders: read)
 // that Ether lists and opens itself, or as torrents (InfoHash) Ether opens
-// through debrid.
+// through debrid. Usenet releases use NZBURL or a supplied NZB in Ether
+// and are opened by Ether through the owner's Usenet provider.
 type SourceSearchResponse = StreamResponse
+
+// SourceNZBRequest names an NZB a category search supplied by route ID
+// (GET /ether/nzb/{id}). Answer with the XML document as text.
+type SourceNZBRequest struct {
+	ID string `json:"id"`
+}
 
 // ReleaseFilesRequest is passed to a ReleaseFiles route handler
 // (GET /ether/files/{id}) for a lazy release a search answered.

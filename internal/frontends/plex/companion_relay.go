@@ -65,6 +65,7 @@ type companionCommand struct {
 	id        int64
 	attrs     []model.Attr
 	reply     chan companionReply // nil when nobody waits for the answer
+	writing   bool
 	delivered bool
 	answered  bool
 }
@@ -329,28 +330,72 @@ func (s *Server) handleCompanionPoll(w http.ResponseWriter, r *http.Request) {
 		timer.Stop()
 	}
 
-	// A dropped or revoked poll must leave the queue for the next poll.
-	current := r.Context().Err() == nil && s.acceptanceCurrent(r)
+	// Keep the active poll and queue head reserved through the response write.
+	defer func() {
+		c.mu.Lock()
+		p.pollWake = nil
+		p.lastPoll = c.now()
+		c.mu.Unlock()
+	}()
+	if !s.companionRequestCurrent(w, r, s.acceptanceCurrent(r)) {
+		return
+	}
 	c.mu.Lock()
-	p.pollWake = nil
-	p.lastPoll = c.now()
 	var cmd *companionCommand
-	if current && c.players[key] == p && !s.Closed() && len(p.queue) != 0 {
+	if c.live(key) == p && len(p.queue) != 0 {
 		cmd = p.queue[0]
-		p.queue[0] = nil
-		p.queue = p.queue[1:]
+	}
+	c.mu.Unlock()
+	out := companionPollContainer{}
+	if cmd == nil {
+		s.write(w, r, &out)
+		return
+	}
+
+	out.Size = 1
+	out.Command = []companionCommandElement{{Attrs: cmd.attrs}}
+	writer := &companionPollWriter{ResponseWriter: w, start: func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		cmd.writing = r.Context().Err() == nil && !s.Closed() &&
+			c.live(key) == p && len(p.queue) != 0 && p.queue[0] == cmd
+		return cmd.writing
+	}}
+	s.write(writer, r, &out)
+	c.mu.Lock()
+	cmd.writing = false
+	// A positive byte count or an early reply means retrying could run the
+	// command twice. With zero progress, leave the head in place if pending.
+	if writer.wrote || cmd.answered {
+		p.dropLocked(cmd)
 		cmd.delivered = true
 	}
 	c.mu.Unlock()
-	if !s.companionRequestCurrent(w, r, current) {
-		return
+}
+
+type companionPollWriter struct {
+	http.ResponseWriter
+	start func() bool
+	ok    bool
+	wrote bool
+}
+
+func (w *companionPollWriter) WriteHeader(status int) {
+	w.ok = status == http.StatusOK
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *companionPollWriter) Write(body []byte) (int, error) {
+	if w.ok && w.start != nil {
+		start := w.start
+		w.start = nil
+		if !start() {
+			return 0, io.ErrClosedPipe
+		}
 	}
-	out := companionPollContainer{}
-	if cmd != nil {
-		out.Size = 1
-		out.Command = []companionCommandElement{{Attrs: cmd.attrs}}
-	}
-	s.write(w, r, &out)
+	n, err := w.ResponseWriter.Write(body)
+	w.wrote = w.wrote || (w.ok && n > 0)
+	return n, err
 }
 
 func (s *Server) companionRequestCurrent(w http.ResponseWriter, r *http.Request, accepted bool) bool {
@@ -430,7 +475,7 @@ func (s *Server) handleCompanionReport(w http.ResponseWriter, r *http.Request, i
 		if p.subscription != nil && p.subscription.id == id {
 			cmd = p.subscription
 		}
-		ok = cmd != nil && cmd.delivered && !cmd.answered
+		ok = cmd != nil && (cmd.writing || cmd.delivered) && !cmd.answered
 		if ok {
 			cmd.answered = true
 			if cmd.reply == nil {
@@ -465,16 +510,17 @@ func (s *Server) relayCompanionCommand(w http.ResponseWriter, r *http.Request, k
 		writeHTTPError(w, http.StatusServiceUnavailable)
 		return
 	}
-	defer func() {
+	finish := func() {
 		c.mu.Lock()
 		delete(p.waiting, cmd.id)
 		p.dropLocked(cmd)
 		c.mu.Unlock()
-	}()
+	}
 	timer := time.NewTimer(c.commandWait)
 	defer timer.Stop()
 	select {
 	case reply, ok := <-cmd.reply:
+		finish()
 		if !ok {
 			writeHTTPError(w, http.StatusNotFound)
 			return
@@ -483,13 +529,17 @@ func (s *Server) relayCompanionCommand(w http.ResponseWriter, r *http.Request, k
 			reply.write(w)
 		}
 	case <-timer.C:
+		finish()
 		if s.companionRequestCurrent(w, r, s.acceptanceCurrent(r)) {
 			writeHTTPError(w, http.StatusGatewayTimeout)
 		}
 	case <-r.Context().Done():
+		finish()
 	case <-c.stopping:
+		finish()
 		writeHTTPError(w, http.StatusServiceUnavailable)
 	case <-s.ctx.Done():
+		finish()
 		writeHTTPError(w, http.StatusServiceUnavailable)
 	}
 }

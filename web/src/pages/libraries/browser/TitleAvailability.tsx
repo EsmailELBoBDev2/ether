@@ -17,7 +17,6 @@ import {
   Pin as PinIcon,
   PinOff,
   Undo2,
-  CircleCheck,
   CircleDashed,
   Clock,
   RefreshCw,
@@ -53,7 +52,7 @@ import { ReleaseHealthBadge } from "../../releases/ReleaseHealthBadge";
 import { PinStatusBadge } from "../../releases/Pinned";
 import { PinModeField, pinModeLabel } from "../../releases/pinMode";
 import { RecordDrawer } from "../../sources/form";
-import { useReleaseEvidence } from "./TitleInspector";
+import { evidenceLine, useReleaseEvidence } from "./TitleInspector";
 import { airLabel, episodeState } from "./TitleEpisodes";
 import { shortCode, type ScheduleEpisode, type ShowSchedule } from "./titleSchedule";
 
@@ -98,15 +97,22 @@ export function TitleAvailability({
       ? `${title.title} ${shortCode(picked)}`
       : title.title
     : title.title;
-  const evidence = useReleaseEvidence(title.key, title.type);
+  const evidence = useReleaseEvidence(
+    isShow ? searchKey : title.key,
+    isShow ? "episode" : title.type,
+  );
   const movieUnreleased =
     title.type === "movie" && !arrDownloaded && !revision && !title.isReleased;
 
   const [searchEarly, setSearchEarly] = useState(false);
+  const code = evidence.data?.code;
+  const visible =
+    code === "release_date" || code === "search" || code === "playable" || code === "digital";
+  const showEarlySearch = movieUnreleased && !searchEarly && !visible;
 
   return (
     <div className="catalog-tab">
-      {!isShow && !arrDownloaded ? <MovieVerdict code={evidence.data?.code} title={title} /> : null}
+      {!isShow && !arrDownloaded ? <MovieVerdict code={code} title={title} /> : null}
       {isShow ? (
         <div className="catalog-avail-pick">
           <label htmlFor="catalog-avail-episode">{t("Episode")}</label>
@@ -136,14 +142,16 @@ export function TitleAvailability({
           )}
         </div>
       ) : null}
-      {movieUnreleased && !searchEarly ? (
-        <Notice icon={<Clock size={16} />}>
-          {t(
-            "This movie is not out yet, so there is nothing to play. Ether starts looking once it is released.",
-          )}
-          <Button size="sm" variant="outline" onClick={() => setSearchEarly(true)}>
-            {t("Search releases")}
-          </Button>
+      {showEarlySearch ? (
+        <Notice
+          icon={<Clock size={16} />}
+          actions={
+            <Button size="sm" variant="outline" onClick={() => setSearchEarly(true)}>
+              {t("Search releases")}
+            </Button>
+          }
+        >
+          {t("This movie hasn’t been released yet.")}
         </Notice>
       ) : searchKey ? (
         <Sources
@@ -154,7 +162,7 @@ export function TitleAvailability({
           episode={picked}
           today={today}
           forceFresh={revision > 0}
-          onSearched={isShow ? undefined : evidence.reload}
+          onSearched={evidence.reload}
         />
       ) : null}
     </div>
@@ -164,30 +172,26 @@ export function TitleAvailability({
 function Notice({
   icon,
   children,
+  actions,
   tone,
 }: {
-  icon: React.ReactNode;
-  children: React.ReactNode;
-  tone?: "good" | "warn";
+  icon: ReactNode;
+  children: ReactNode;
+  actions?: ReactNode;
+  tone?: "warn";
 }) {
   return (
     <div className={cn("catalog-notice", tone && `is-${tone}`)}>
       {icon}
-      <p>{children}</p>
+      <div className="catalog-notice-body">
+        <p>{children}</p>
+        {actions ? <div className="catalog-notice-actions">{actions}</div> : null}
+      </div>
     </div>
   );
 }
 
 function MovieVerdict({ code, title }: { code?: string; title: TitleDetail }) {
-  if (!code || code === "unknown" || code === "outside") return null;
-  if (code === "playable" || code === "digital")
-    return (
-      <Notice tone="good" icon={<CircleCheck size={16} />}>
-        {code === "playable"
-          ? t("Viewers see this movie, and Ether has already confirmed a playable release.")
-          : t("Viewers see this movie. Ether finds a release when someone presses play.")}
-      </Notice>
-    );
   if (code === "theatrical")
     return (
       <Notice icon={<Clock size={16} />}>
@@ -205,13 +209,9 @@ function MovieVerdict({ code, title }: { code?: string; title: TitleDetail }) {
         {t("Hidden from viewers: releases exist, but none meets your quality profile yet.")}
       </Notice>
     );
-  return (
-    <Notice icon={<CircleDashed size={16} />}>
-      {t(
-        "Hidden from viewers until Ether finds a playable release. It keeps checking in the background.",
-      )}
-    </Notice>
-  );
+  return code === "waiting" ? (
+    <Notice icon={<CircleDashed size={16} />}>{evidenceLine(code)}</Notice>
+  ) : null;
 }
 
 const releaseSort = {
@@ -419,7 +419,7 @@ function Sources({
   return (
     <section className="catalog-sources" aria-label={t("What Ether would play")}>
       <header>
-        <div>
+        <div className="catalog-sources-heading">
           <h3>{t("What Ether would play")}</h3>
           <p>
             {rows.length
@@ -441,7 +441,7 @@ function Sources({
                 : t("No releases found on your indexers.")}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="catalog-sources-actions">
           <Button
             size="sm"
             variant="outline"

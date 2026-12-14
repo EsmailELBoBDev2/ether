@@ -298,6 +298,17 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if err != nil && q.Get("collection") == "" {
+				if waiting := s.gatedEpisode(ctx, pr, t); waiting != nil {
+					if variants := s.svc().variants; variants != nil && pr.User != nil && s.detailSearchAllowed(pr) && !s.detailBurst(pr, k) {
+						variants.RefillSearchCache(waiting)
+					}
+					md = s.scheduledMetadata(ctx, pr, waiting)
+					if mc == nil {
+						mc = s.titleContainer(ctx, waiting)
+					}
+					mc.Metadata = append(mc.Metadata, md)
+					continue
+				}
 				if future, e := s.scheduledEpisode(ctx, pr, k); e == nil {
 					md = s.scheduledMetadata(ctx, pr, future)
 					mc = s.titleContainer(ctx, future)
@@ -1162,41 +1173,42 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	// Establish the visible collection before computing offsets and totals.
 	// Rendering must use that same set even if availability changes.
 	ctx = withStoredPolicy(ctx)
+	waiting := s.gatedSeasonEpisodes(ctx, pr, parent, kids)
 	kids = s.openableTitles(ctx, pr.User, kids, shelfContainsAll(ctx, kids))
 	opts := renderOpts{media: true, inSection: true, membershipChecked: true, skipLeafCounts: parent.Type == frontend.TypeShow}
-	future := s.scheduledEpisodes(ctx, pr, k)
-	kids = appendScheduled(kids, future)
+	kids, placeholders := appendEpisodePlaceholders(kids, waiting, s.scheduledEpisodes(ctx, pr, k))
 	lo, hi := pr.window(len(kids))
 	page := kids[lo:hi]
-	if parent.Type == frontend.TypeSeason {
-		if ep := s.seasonNextEpisode(ctx, pr, page); ep != nil {
-			s.scheduleDetailWarm(ctx, pr, ep)
-		}
-	}
-	if len(future) == 0 {
-		mc.Metadata = s.renderTitles(ctx, pr, page, opts)
-	} else {
-		// Batch ordinary rendering without ever passing placeholders to media
-		// generation, then restore the canonical episode order.
-		var aired []frontend.Title
+	playable := page
+	if len(placeholders) > 0 {
+		playable = make([]frontend.Title, 0, len(page))
 		now := s.now()
 		recorded := 0
 		for _, child := range page {
-			if !child.Released.After(now) {
-				aired = append(aired, child)
+			if !placeholders[child.Key] {
+				playable = append(playable, child)
 				if isPlayable(child.Type) && recorded < 50 {
 					s.recentClients.recordTitle(r, pr, child.Key, now)
 					recorded++
 				}
 			}
 		}
-		rendered := s.renderTitles(ctx, pr, aired, opts)
+	}
+	if parent.Type == frontend.TypeSeason {
+		if ep := s.seasonNextEpisode(ctx, pr, playable); ep != nil {
+			s.scheduleDetailWarm(ctx, pr, ep)
+		}
+	}
+	rendered := s.renderTitles(ctx, pr, playable, opts)
+	if len(placeholders) == 0 {
+		mc.Metadata = rendered
+	} else {
 		byKey := make(map[string]model.Metadata, len(rendered))
 		for _, md := range rendered {
 			byKey[md.RatingKey] = md
 		}
 		for _, child := range page {
-			if child.Released.After(s.now()) {
+			if placeholders[child.Key] {
 				mc.Metadata = append(mc.Metadata, s.scheduledMetadata(ctx, pr, &child))
 			} else if md, ok := byKey[child.Key.String()]; ok {
 				mc.Metadata = append(mc.Metadata, md)

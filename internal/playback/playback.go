@@ -422,6 +422,7 @@ type flightKey struct {
 	exact             bool
 	deferSupersession bool
 	detail            bool
+	unattended        bool
 	noVideoTranscode  bool
 	clientCopyOnly    bool
 	copyMaxHeight     int
@@ -440,7 +441,7 @@ func (m *Manager) activeFlightLocked(id identity) *flight {
 		if !id.replacement {
 			match.replacement = false
 		}
-		if match == id && !k.detail {
+		if match == id && !k.detail && !k.unattended {
 			return f
 		}
 	}
@@ -457,6 +458,7 @@ type flight struct {
 	sources   *sourceLifetime
 	addonPlay *core.OnDemandPlay
 	done      chan struct{}
+	sourced   chan struct{} // closed when Prepare starts opening a resolved release
 	cancel    context.CancelFunc
 	waiters   int
 	detached  bool
@@ -1308,7 +1310,8 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	// A chapter read can open an existing source but cannot trial-add one.
 	// Play must be able to resolve independently if the read found nothing.
 	detail := core.IndexerPurpose(ctx) == core.IndexerPurposeDetail
-	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, detail: detail, offerID: offerID, offerAudio: offer.AudioLanguage, noVideoTranscode: caps.NoVideoTranscode, clientCopyOnly: core.ClientConversionDisabled(ctx)}
+	unattended := core.UnattendedIndexerSearch(ctx)
+	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, detail: detail, unattended: unattended, offerID: offerID, offerAudio: offer.AudioLanguage, noVideoTranscode: caps.NoVideoTranscode, clientCopyOnly: core.ClientConversionDisabled(ctx)}
 	if fk.noVideoTranscode {
 		fk.copyMaxHeight, fk.copyMaxKbps = caps.MaxHeight, caps.MaxBitrateKbps
 	}
@@ -1376,18 +1379,18 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			}
 		}
 	}
-	warmForeground := recordRefusal && !detail && !core.PrerollPreparation(ctx)
+	warmForeground := recordRefusal && !detail && !unattended && !core.PrerollPreparation(ctx)
 	if warmForeground {
 		m.admitForegroundWarmLocked(id)
 	}
 	if f == nil {
 		parent := context.WithoutCancel(ctx)
-		if detail || core.IsBackgroundAnalysis(ctx) || caps.BroadcastBitrateKbps > 0 {
+		if detail || unattended || caps.BroadcastBitrateKbps > 0 {
 			parent = ctx
 		}
 		wctx, cancel := context.WithTimeout(parent, m.opts.PrepareTimeout)
 		wctx, play := core.WithExplicitPlayLatch(wctx)
-		f = &flight{addonPlay: &core.OnDemandPlay{}, sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), cancel: cancel, play: play}
+		f = &flight{addonPlay: &core.OnDemandPlay{}, sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), sourced: make(chan struct{}), cancel: cancel, play: play}
 		m.flights[fk] = f
 		u := *user
 		go m.runFlight(wctx, f, fk, &u, caps)
@@ -1404,7 +1407,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	}
 	f.waiters++
 	f.preroll = f.preroll || core.PrerollPreparation(ctx)
-	f.playRequest = f.playRequest || play
+	f.playRequest = f.playRequest || (recordRefusal && !detail && !unattended)
 	f.warmForeground = f.warmForeground || warmForeground
 	if play && f.playAt.IsZero() {
 		f.playAt = arrived
@@ -1451,9 +1454,6 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	case <-ctx.Done():
 		m.mu.Lock()
 		f.waiters--
-		if f.waiters == 0 {
-			f.addonPlay.Cancel()
-		}
 		if f.waiters == 0 && !f.detached {
 			f.noteCancellation(ctx.Err(), m.now())
 			if caps.BroadcastBitrateKbps > 0 {
@@ -1508,6 +1508,7 @@ func (m *Manager) cancelFlightLocked(fk flightKey, f *flight) {
 	if m.flights[fk] == f {
 		delete(m.flights, fk)
 	}
+	f.addonPlay.Cancel()
 	f.cancel()
 }
 
@@ -1802,6 +1803,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	if kind != nil {
 		g, err = m.openKindInitial(ctx, s, admit)
 	} else {
+		ctx = context.WithValue(ctx, prepareSourceReadyKey{}, sync.OnceFunc(func() { close(f.sourced) }))
 		if caps.Protocol == "vela" && core.ExplicitPlay(ctx) {
 			log.DebugContext(ctx, "Vela Play source preparation ready to resolve",
 				"prepare_to_resolve_ms", openStart.Sub(prepareAt).Milliseconds())

@@ -30,6 +30,12 @@ type CatalogSchedule interface {
 	ScheduledEpisodes(context.Context, RatingKey) ([]Title, error)
 }
 
+// GatedEpisodeCatalog identifies aired episodes that can be shown as metadata
+// while they wait for release evidence. Callers still authorize the viewer.
+type GatedEpisodeCatalog interface {
+	GatedEpisodes(context.Context, []Title) []Title
+}
+
 // CachedTitleSource is the optional capability reading titles already in
 // the local cache, without discovery.
 type CachedTitleSource interface {

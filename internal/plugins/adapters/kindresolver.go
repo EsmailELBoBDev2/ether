@@ -905,9 +905,9 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 	}
 	fk := flightKeyForItem(item.Ref, partIdx)
 	speculative := core.SpeculativeIndexerWork(ctx)
-	if allowResolve && core.CachedIndexerSearch(ctx) && !core.LocalResponse(ctx) {
+	if allowResolve && (speculative || core.CachedIndexerSearch(ctx)) && !core.LocalResponse(ctx) {
 		// A plugin can persist its own misses across tracks and requests.
-		// Cache-only indexer work cannot establish that a release is missing.
+		// A detail request cannot establish that a release is missing for Play.
 		if plugin, err := r.mgr.Get(ctx, rec.PluginID); err == nil {
 			switch plugin.Manifest.EffectiveEther().Permissions.Sources {
 			case "search", "acquire":

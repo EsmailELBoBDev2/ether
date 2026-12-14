@@ -26,12 +26,6 @@ func indexerLane(ctx context.Context) lane.Read {
 	return lane.Of(ctx)
 }
 
-// shadowed reports a yes/no answer a site already computed and returns it.
-func shadowed(ctx context.Context, site lane.Site, a lane.Action, today bool) bool {
-	lane.Shadow(site, indexerLane(ctx), a, lane.Indexer, lane.Bool(today))
-	return today
-}
-
 // paceLane is the lane the pacer class is read from. It reads the
 // request's own context, as the pacer always has: a caps fetch's fallback
 // request is paced as a caps request, not as its caller. It leaves out the
@@ -58,6 +52,17 @@ func liveSearchRefused(ctx context.Context, cacheOnly bool) bool {
 	r.CachedOnly = cacheOnly
 	lane.Shadow(lane.SiteCacheOnly, r, lane.LiveSearch, lane.Indexer, lane.Bool(!cacheOnly))
 	return cacheOnly
+}
+
+// rescueAllowed applies the same gate at fleet and client entry points.
+func rescueAllowed(ctx context.Context, site lane.Site) bool {
+	r := indexerLane(ctx)
+	r.CachedOnly = core.CachedIndexerSearch(ctx)
+	// The indexer does not use the next-episode account acquisition lane.
+	r.Lane = paceLane(ctx).Lane
+	allowed := lane.Decide(r, lane.Rescue, lane.Indexer)
+	lane.Shadow(site, r, lane.Rescue, lane.Indexer, allowed)
+	return allowed == lane.Yes
 }
 
 // grabPermitted is !backgroundSearch || SpeculativeGrabsAllowed; the grant

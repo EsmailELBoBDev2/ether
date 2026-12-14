@@ -898,7 +898,8 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 		conds = append(conds, c.orPlaybackPin("t", "(t.release_known=1 AND (t.released_ts<=? OR (t.type='movie' AND ?<>0)))"))
 		args = append(args, nowTS, flagInt(cfg.ShowUpcomingMovies))
 		if gc, ga := browseGateConds(f, nowTS); len(gc) > 0 {
-			conds = append(conds, c.orPlaybackPin("t", "("+strings.Join(gc, " AND ")+")"))
+			gate, ga := c.gateWithPlaybackPins("t", "("+strings.Join(gc, " AND ")+")", f, nowTS, ga)
+			conds = append(conds, gate)
 			args = append(args, ga...)
 		}
 	}

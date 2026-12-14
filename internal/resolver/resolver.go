@@ -290,6 +290,7 @@ type searchCacheEntry struct {
 	forgotten       bool
 	incomplete      bool
 	incompleteScope string
+	sharedSearch    bool
 	refreshed       time.Time
 	results         []core.Release
 	// private holds the private copies the search saw
@@ -304,6 +305,14 @@ type searchCacheEntry struct {
 	// without a request (core.NoteSearchGap): the earliest time one of
 	// them can be asked again, when the entry expires.
 	gapUntil time.Time
+}
+
+func (e searchCacheEntry) emptyFromSharedSearch() bool {
+	return e.sharedSearch && len(e.results) == 0
+}
+
+func (e searchCacheEntry) completeForVersionSlots() bool {
+	return !e.incomplete && !e.emptyFromSharedSearch()
 }
 
 // serves reports whether e answers req. Each part of the enrichment a
@@ -327,12 +336,13 @@ func (e searchCacheEntry) serves(req core.SearchRequest) bool {
 }
 
 type inflight struct {
-	done      chan struct{}
-	res       *core.Resolution
-	err       error
-	abandoned bool   // the leader's own context ended the resolution
-	play      func() // marks the shared resolution as an explicit Play
-	playback  bool   // the leader started under foreground playback rules
+	done     chan struct{}
+	res      *core.Resolution
+	err      error
+	play     func() // marks the shared resolution as an explicit Play
+	playback bool   // the leader started under foreground playback rules
+	cancel   context.CancelFunc
+	waiters  int // guarded by flightMu
 }
 
 // Service implements core.Resolver.
@@ -463,8 +473,8 @@ type Service struct {
 	versionRankings          map[[32]byte]versionRanking
 	detailVariants           map[[32]byte]*detailVariantSnapshot        // bgMu; lazy detail labels
 	detailVariantWorkers     int                                        // bgMu
-	refills                  map[string]searchRefill                    // search key -> in-flight discovery; guarded by bgMu
-	refillRetryAfter         map[string]refillMark                      // next detail discovery allowed; guarded by bgMu
+	refills                  map[string]chan struct{}                   // search key -> in-flight cache refill; guarded by bgMu
+	refillRetryAfter         map[string]time.Time                       // next cache refill allowed; guarded by bgMu
 	speculativeBudgetUntil   map[string]time.Time                       // purpose -> cooloff after discovery-share exhaustion; guarded by bgMu
 	seaDexQueue              []seaDexJob                                // guarded by bgMu
 	seaDexPending            map[string]bool                            // guarded by bgMu
@@ -1048,7 +1058,7 @@ func flightKey(req core.ResolveRequest, profile core.QualityProfile) string {
 
 func playbackSearch(ctx context.Context) bool {
 	return (core.IndexerPurpose(ctx) == core.IndexerPurposePlayback || core.ExplicitPlay(ctx)) &&
-		!core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
+		!core.SpeculativeIndexerWork(ctx) && !core.UnattendedIndexerSearch(ctx)
 }
 
 // A remembered miss must not delay an interactive lookup. Cached candidates
@@ -1074,8 +1084,16 @@ func (s *Service) logger() *slog.Logger {
 // Resolve implements core.Resolver. Concurrent calls for the same
 // title+profile share one search via a singleflight.
 func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
+	if core.IndexerPurpose(ctx) == core.IndexerPurposeDetail {
+		ctx = core.WithCachedIndexerSearch(ctx)
+	}
 	if req.Prefer == core.MoreVersionsSelector && (core.LocalResponse(ctx) || !playbackSearch(ctx)) {
 		return nil, core.ErrForegroundOnly
+	}
+	if playbackSearch(ctx) {
+		// A title's live search may share another Play's requests. Work
+		// admitted under an unattended or detail allowance can't lead it.
+		ctx = core.WithOwnSourceRequests(ctx)
 	}
 	ctx = catalog.WithEpisodeTitleReads(ctx)
 	if core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) {
@@ -1127,63 +1145,91 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 	if core.AutomaticVersion(ctx) {
 		key += "/automatic-version"
 	}
-	if core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) {
-		key += "/background"
+	if core.CachedIndexerSearch(ctx) {
+		key += "/cached"
+	} else if core.SpeculativeIndexerWork(ctx) {
+		// A detail lookup has a different allowance from a Play.
+		key += "/detail"
+	} else if core.IsPlaybackProbe(ctx) {
+		// A play-time metadata probe can share the indexer search with
+		// delivery while its release validation runs independently.
+		key += "/play-probe"
 	}
 	playback := playbackSearch(ctx)
-	if playback && core.IsAutoVersionSelector(req.Prefer) && s.MayHaveLocalFile(ctx, req) {
+	if !core.CachedIndexerSearch(ctx) && core.IsAutoVersionSelector(req.Prefer) && s.MayHaveLocalFile(ctx, req) {
 		key += "/local-file-admission"
 	}
-	if warmKey, ok := recentWarmKey(req); ok && (playback || core.IndexerPurpose(ctx) == core.IndexerPurposeWarmup) {
+	if warmKey, ok := recentWarmKey(req); ok {
 		key += fmt.Sprintf("/viewer:%d", warmKey.viewer)
 	}
 
-	for {
-		s.flightMu.Lock()
-		if f, ok := s.flights[key]; ok {
-			s.flightMu.Unlock()
-			if debuggate.Enabled(ctx, s.logger()) {
-				s.logger().Debug("resolver: joined inflight", "title_key", req.Title.Key, "playback", playback)
-			}
-			if core.ExplicitPlay(ctx) {
-				f.play() // a Play joined: what the search prepares from now on is for a Play
-			}
-			select {
-			case <-f.done:
-				if f.abandoned && ctx.Err() == nil {
-					// The leading caller went away (a client cancelling a
-					// duplicate request); its cancellation is not this
-					// caller's answer. Resolve again.
-					continue
-				}
-				if playback && !f.playback && !req.PreferredOnly && ctx.Err() == nil && errors.Is(f.err, core.ErrNotAvailable) {
-					// A passive leader can finish on a remembered miss
-					// before the Play mark reaches the search stage.
-					continue
-				}
-				if f.err != nil && errors.Is(f.err, core.ErrForegroundOnly) && ctx.Err() == nil && core.OnDemandStreamsAllowed(ctx) {
-					// A warm-up or background check stopped at a source
-					// only a Play may open; this caller may open it.
-					continue
-				}
-				return f.res, f.err
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
+	for retry := false; ; retry = true {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		f := &inflight{done: make(chan struct{}), playback: playback}
-		ctx, f.play = core.WithExplicitPlayLatch(ctx)
-		s.flights[key] = f
+		s.flightMu.Lock()
+		f := s.flights[key]
+		if f == nil {
+			s.bgMu.Lock()
+			if s.bgClosed {
+				s.bgMu.Unlock()
+				s.flightMu.Unlock()
+				return nil, context.Canceled
+			}
+			s.bgWG.Add(1)
+			s.bgMu.Unlock()
+			// One waiter leaving must not cancel another viewer's resolve.
+			// The last waiter and resolver shutdown both cancel the work.
+			work, cancel := context.WithCancel(context.WithoutCancel(ctx))
+			work, play := core.WithExplicitPlayLatch(work)
+			f = &inflight{done: make(chan struct{}), playback: playback, cancel: cancel, play: play}
+			s.flights[key] = f
+			stop := context.AfterFunc(s.bgCtx, cancel)
+			go func() {
+				defer s.bgWG.Done()
+				defer stop()
+				defer cancel()
+				f.res, f.err = s.resolve(context.WithValue(work, observationTitleKey{}, req.Title), req, profile, q, dec)
+				s.flightMu.Lock()
+				if s.flights[key] == f {
+					delete(s.flights, key)
+				}
+				close(f.done)
+				s.flightMu.Unlock()
+			}()
+		}
+		f.waiters++
+		if core.ExplicitPlay(ctx) {
+			f.play()
+		}
 		s.flightMu.Unlock()
 
-		ctx = context.WithValue(ctx, observationTitleKey{}, req.Title)
-		res, err := s.resolve(ctx, req, profile, q, dec)
-		f.res, f.err, f.abandoned = res, err, err != nil && ctx.Err() != nil
-		s.flightMu.Lock()
-		delete(s.flights, key)
-		s.flightMu.Unlock()
-		close(f.done)
-		return res, err
+		select {
+		case <-f.done:
+			if !retry && playback && !f.playback && !req.PreferredOnly && ctx.Err() == nil &&
+				(errors.Is(f.err, core.ErrNotAvailable) || errors.Is(f.err, core.ErrForegroundOnly)) {
+				// The passive leader may have returned a local miss before
+				// it saw the Play mark. Retry once with Play's own policy.
+				continue
+			}
+			return f.res, f.err
+		case <-ctx.Done():
+			s.flightMu.Lock()
+			f.waiters--
+			last := f.waiters == 0
+			if last && s.flights[key] == f {
+				delete(s.flights, key)
+				f.cancel()
+			}
+			s.flightMu.Unlock()
+			if last {
+				// The final waiter owns cancellation and waits for resolve
+				// to join preparation. With other waiters the work still
+				// belongs to them, including any Play that joined it.
+				<-f.done
+			}
+			return nil, ctx.Err()
+		}
 	}
 }
 
@@ -1269,7 +1315,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	trace := Trace{TitleKey: t.Key, TitleName: consoleTitleName(t), Profile: profile.Name,
 		ProfileSource: profSource, ProfileRuleID: profRuleID, LimitRuleIDs: limitRuleIDs,
 		preferredRelease: req.Prefer, At: s.now(), Failover: hasExclude,
-		ClientID: req.Client.ClientID, Speculative: core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx)}
+		ClientID: req.Client.ClientID, Speculative: warming || core.SpeculativeIndexerWork(ctx) || core.UnattendedIndexerSearch(ctx)}
 	if req.User != nil {
 		trace.UserID = req.User.ID
 	}
@@ -1364,7 +1410,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			}
 		}
 		s.addTrace(retained)
-		s.queueHistory(retained, nil)
+		if !trace.Speculative {
+			s.queueHistory(retained, nil)
+		}
 		s.emitResolveOutcome(req, profile, trace, resolved, resolveErr)
 	}()
 
@@ -1653,7 +1701,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			if req.Prefer != "" {
 				selector, slotRelease = req.Prefer, res.Release.ID
 			}
-			s.refillSearchCache(t, false, true)
+			s.startSearchRefill(t, sreq, core.IndexerPurposePlayback)
 			return res, nil
 		}
 	}
@@ -1860,10 +1908,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		results = nil
 	}
 	s.rememberReleases(t, results)
-	if s.searchObserved != nil {
-		observed := append([]core.Release(nil), results...)
-		s.persistBookkeeping(ctx, func(ctx context.Context) { s.searchObserved(ctx, t, observed) })
-	}
+	s.observeReleaseSearch(ctx, t, results)
 	results = append(results, novelReleases(results, previousResults)...)
 	if offer.ID != "" {
 		core.NotePrivate(ctx, []core.Release{offer})
@@ -1908,6 +1953,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		freshResults, _, freshErr := s.searchWithNumbering(searchCtx, &sreq, true)
 		if freshErr == nil && len(freshResults) > 0 {
 			s.rememberReleases(t, freshResults)
+			s.observeReleaseSearch(ctx, t, freshResults)
 			results = append(freshResults, novelReleases(freshResults, results)...)
 			core.NotePrivate(ctx, freshResults)
 			cands, clientRejected, err = s.rankCandidates(ctx, req, sreq, profile, results, &trace, pinID)
@@ -1919,7 +1965,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		cachedIncomplete = false
 	}
 	if cachedIncomplete && playbackSearch(ctx) && !core.CachedIndexerSearch(ctx) {
-		s.refillSearchCache(t, false, true)
+		s.startSearchRefill(t, sreq, core.IndexerPurposePlayback)
 	}
 	// Allow a failed early slate to follow the search past the startup
 	// target, with one shared wait budget under the caller's play deadline.
@@ -1949,6 +1995,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			results = append(results, extra...)
 			core.NotePrivate(ctx, extra)
 			s.rememberReleases(t, extra)
+			s.observeReleaseSearch(ctx, t, extra)
 			ranked, rejected, err := s.rankCandidates(ctx, req, sreq, profile, extra, &trace, pinID)
 			clientRejected = clientRejected || rejected
 			if autoVersion(early.req.Prefer) {
@@ -2252,12 +2299,10 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// version as the exact release the menu showed) reuses a check run
 	// ahead of its Play. Auto, a pin, a remembered choice, an automatic
 	// version and a warm-up never come here: they did not pick this release.
-	var pickedChecks candidateChecks
-	defer pickedChecks.close()
 	if pin == nil && req.Prefer != "" && req.Prefer == requestedPreference && !core.IsAutoVersionSelector(req.Prefer) &&
 		!core.IsExplicitVersionSlotSelector(req.Prefer) && !core.AutomaticVersion(ctx) &&
-		!core.IsSpeculative(ctx) && !core.SpeculativeIndexerWork(ctx) {
-		s.adoptPickedReleasePrecheck(ctx, t.Key, cands, req.Prefer, &pickedChecks)
+		!core.UnattendedIndexerSearch(ctx) && !core.SpeculativeIndexerWork(ctx) {
+		s.adoptPickedReleasePrecheck(t.Key, cands, req.Prefer)
 	}
 	// resolvePreferred drops the preferred release from cands in place.
 	var preferredCand *candidate
@@ -2821,6 +2866,10 @@ func (s *Service) searchRescue(ctx context.Context, req core.SearchRequest) ([]c
 		}
 		return results, "cache"
 	}
+	if core.CachedIndexerSearch(ctx) {
+		core.NoteSearchIncomplete(ctx)
+		return nil, ""
+	}
 	if ctx.Err() != nil {
 		core.NoteSearchIncomplete(ctx)
 		return nil, "budget-exhausted"
@@ -2983,14 +3032,12 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	ctx, private := core.WithPrivateHashes(ctx)
 	key := searchCacheKey(req)
 	ls, _ := ctx.Value(liveSearchContextKey{}).(*liveSearch)
-	refillOwnsLive := ctx.Value(refillSearchContextKey{}) != nil
-	finishLive := func(results []core.Release) {
-		if !refillOwnsLive {
-			s.finishLiveSearch(ls, results)
-		}
-	}
-	speculative := core.SpeculativeIndexerWork(ctx)
+	finishLive := func(results []core.Release) { s.finishLiveSearch(ls, results) }
 	early, _ := ctx.Value(searchPreparationKey{}).(*searchPreparation)
+	write, refill := ctx.Value(refillSearchContextKey{}).(*searchWrite)
+	if refill && ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
 	readCache := func() (searchCacheEntry, bool) {
 		if fresh {
 			return searchCacheEntry{}, false
@@ -3013,7 +3060,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		return cached
 	}
 	usableCache := func(entry searchCacheEntry, ok bool) bool {
-		if !ok {
+		if !ok || (refill && entry.emptyFromSharedSearch()) {
 			return false
 		}
 		if !entry.incomplete || core.CachedIndexerSearch(ctx) {
@@ -3036,6 +3083,40 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	if usableCache(entry, cacheHit) && len(entry.results) > 0 {
 		return fromCache(entry), true, nil
 	}
+	if core.CachedIndexerSearch(ctx) {
+		if usableCache(entry, cacheHit) {
+			return fromCache(entry), true, nil
+		}
+		if s.indexer == nil {
+			return nil, true, nil
+		}
+		// Search the per-source caches without registering a live search or
+		// joining one. A cache miss cannot establish source absence.
+		searchCtx, coverage := core.WithSearchCoverage(ctx)
+		results, err := s.indexer.Search(core.WithCachedIndexerSearch(searchCtx), req)
+		results = s.normalizeSearchResults(req, s.stripNativeLocalFiles(results))
+		incomplete, gapUntil := s.searchCoverage(coverage, results)
+		// A refill can publish a complete cached answer, including an
+		// empty one. Source cache misses report a gap or an error and
+		// leave the configured version placeholders in place.
+		if refill && err == nil {
+			err = ctx.Err()
+		}
+		if len(results) == 0 && err == nil && (!refill || incomplete) {
+			err = core.ErrForegroundOnly
+		}
+		if incomplete || err != nil {
+			core.NoteSearchIncomplete(ctx)
+			gather.MarkIncomplete()
+		}
+		if refill && err == nil && ctx.Err() == nil {
+			s.storeSearchCacheEntry(searchCacheEntry{
+				req: req, results: results, private: private.Hashes(),
+				incomplete: incomplete, gapUntil: gapUntil,
+			}, write)
+		}
+		return results, true, err
+	}
 	if early != nil &&
 		!early.disabled && !early.refreshingProfile && !fresh && playbackSearch(ctx) && core.IsAutoVersionSelector(early.req.Prefer) &&
 		(len(early.req.Exclude) > 0 || len(early.req.ExcludeReleases) > 0) {
@@ -3054,67 +3135,15 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		}
 	}
 
-	var mark refillMark
-	// A detail search starts before playback preparation. Join it rather
-	// than spending a second set of indexer requests for the same title.
-	if !fresh && !refillOwnsLive {
-		s.bgMu.Lock()
-		refill := s.refills[key]
-		mark = s.refillRetryAfter[key]
-		s.bgMu.Unlock()
-		if refill.done != nil {
-			// Source preparation can use live candidates from the refill.
-			// Keep the same bound on waiting before starting its own search.
-			var bound <-chan time.Time
-			var prep *searchPreparation
-			if !speculative {
-				t := time.NewTimer(playStartDeadline)
-				defer t.Stop()
-				bound = t.C
-				prep = early
-			}
-			joined := time.Now()
-			results, complete, err := refill.wait(ctx, req, prep, bound)
-			if playbackSearch(ctx) {
-				s.logJoinedSearch(refill, joined, results, complete, err)
-			}
-			if err != nil || len(results) > 0 {
-				core.NoteSearchIncomplete(ctx)
-				gather.MarkIncomplete()
-				return results, false, err
-			}
-			entry, cacheHit = readCache()
-			if complete && speculative {
-				s.bgMu.Lock()
-				mark = s.refillRetryAfter[key]
-				s.bgMu.Unlock()
-			}
-		}
-	}
 	if usableCache(entry, cacheHit) {
 		return fromCache(entry), true, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	if speculative && mark.emptyFor != nil && s.now().Before(mark.until) &&
-		(searchCacheEntry{req: *mark.emptyFor}).serves(req) {
-		return nil, false, errRecentEmptyRefill
-	}
 	if s.speculativeBudgetPaused(ctx) {
 		finishLive(nil)
 		return nil, false, errSpeculativePaused
-	}
-	// A fresh Play never waits on a detail page's search, but its early
-	// checks take that search's rows as they arrive, while Play's own
-	// requests share the same sources' requests (newznab searchFlights).
-	if fresh && early != nil && !early.refreshingProfile && playbackSearch(ctx) && !refillOwnsLive && !core.OwnSourceRequests(ctx) {
-		s.bgMu.Lock()
-		refill := s.refills[key]
-		s.bgMu.Unlock()
-		if refill.done != nil && refill.searchesFresh() {
-			defer early.feedFrom(s, refill, req)()
-		}
 	}
 	// Keep fleet coverage separate from other searches in this Resolve.
 	// An early handoff marks the caller incomplete while the fleet can
@@ -3128,7 +3157,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		}
 		for {
 			var joined bool
-			ls, joined = s.startLiveSearch(req, share, shareKey)
+			ls, joined = s.startLiveSearch(req, share, shareKey, core.ExplicitPlay(ctx))
 			if !joined {
 				break
 			}
@@ -3298,6 +3327,9 @@ func (s *Service) searchCoverage(coverage *core.SearchCoverage, results []core.R
 
 // publishSearchAnswer records the shared fleet answer before waking followers.
 func (s *Service) publishSearchAnswer(ctx context.Context, ls *liveSearch, entry searchCacheEntry) {
+	// Play callers can reuse the shared answer. A picker refill must confirm
+	// an empty answer against its own query before removing configured slots.
+	entry.sharedSearch = ls.sharePlay
 	// A drawer's episode search can include rows derived from a season
 	// answer. Keep those results out of the per-episode cache.
 	if core.SeasonLookupFrom(ctx) == nil || entry.req.Type != core.TypeEpisode || entry.req.Episode <= 0 {
@@ -3322,6 +3354,11 @@ func (s *Service) storeSearchCacheEntry(entry searchCacheEntry, write *searchWri
 	}
 	now := s.now()
 	old := s.searchCache[key]
+	// A shared Play search can finish after the refill confirmed the empty answer.
+	if entry.emptyFromSharedSearch() && old.completeForVersionSlots() && len(old.results) == 0 && now.Before(old.expires) && old.serves(entry.req) {
+		s.mu.Unlock()
+		return
+	}
 	if entry.incomplete && (old.forgotten || (!old.incomplete && len(old.results) > 0 && now.Before(old.expires) && old.serves(entry.req))) {
 		s.mu.Unlock()
 		return

@@ -63,7 +63,7 @@ func (m *Manager) ResumeInProgress(ctx context.Context, userID int64, key core.R
 
 // preparedResolution reuses a compatible warm or saved source. During
 // resume the saved source takes precedence over a new detail warm-up.
-func (m *Manager) preparedResolution(ctx context.Context, s *session, profile core.QualityProfile, original, prefer string, continuing bool) (*core.Resolution, *probeCache, bool) {
+func (m *Manager) preparedResolution(ctx context.Context, s *session, profile core.QualityProfile, original, prefer string, continuing bool, holds *[]func()) (*core.Resolution, *probeCache, bool) {
 	if s.caps.BroadcastReadyRelease != "" || s.offer.SameTier {
 		return nil, nil, false
 	}
@@ -71,7 +71,7 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 	var cached *probeCache
 	fromResume := false
 	takeWarm := func() {
-		if warm := m.takeWarmResolution(ctx, s.ident, profile, s.caps, prefer, original); warm != nil {
+		if warm := m.takeWarmResolution(ctx, s.ident, profile, s.caps, prefer, original, holds); warm != nil {
 			res, cached = warm.res, warm.probe
 			if m.titleReleaseRejected(ctx, s.ident.key, res.Release) {
 				res, cached = nil, nil
@@ -181,6 +181,8 @@ type preparedAutoRechecker interface {
 	RecheckPreparedAuto(context.Context, core.ResolveRequest, *core.Resolution) (*core.Resolution, error)
 }
 
+type prepareSourceReadyKey struct{}
+
 const maxMoreCandidatePasses = 8
 
 // openInitial finds and opens the first release of a session: the stored
@@ -190,7 +192,7 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 	return m.selectInitial(ctx, s, profile, nil)
 }
 
-func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
+func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
 	ctx = core.WithOnDemandPlay(releasehealth.WithPlayback(ctx), s.addonPlay)
 	// Health checks of this selection warm the open and probe of a release
 	// whose plan is ready while its sample still runs (early_warm.go).
@@ -232,14 +234,6 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			})
 		}
 	}
-	ctx, finishTrials := debrid.TrackPlayTrials(ctx)
-	defer func() {
-		if selected == nil {
-			finishTrials(nil, nil)
-			return
-		}
-		finishTrials(selected.res.NZB, selected.src)
-	}()
 	if pref, _ := m.preferredRelease(s); true {
 		s.mu.Lock()
 		if s.preference != pref {
@@ -249,13 +243,19 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	}
 	resuming := auto && !s.caps.Download && s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
 		m.resume != nil && m.ResumeInProgress(ctx, s.ident.userID, s.ident.key)
-	res, cached, fromResume := m.preparedResolution(ctx, s, profile, original, s.prefer, resuming)
+	var warmHolds []func()
+	defer func() {
+		for _, release := range warmHolds {
+			release()
+		}
+	}()
+	res, cached, fromResume := m.preparedResolution(ctx, s, profile, original, s.prefer, resuming, &warmHolds)
 	resumeRelease := ""
 	if resuming && fromResume {
 		resumeRelease = res.Release.ID
 	}
 	if res == nil && !hdrAuto && s.prefer != "" && !s.exact && !isSlot {
-		if auto, facts, remembered := m.preparedResolution(ctx, s, profile, original, "", false); auto != nil && !prefersFreshQualitySource(s, auto, facts) {
+		if auto, facts, remembered := m.preparedResolution(ctx, s, profile, original, "", false, &warmHolds); auto != nil && !prefersFreshQualitySource(s, auto, facts) {
 			// Resolve only the explicit pick. Resolving a fresh automatic
 			// fallback would health-check a source we then discard in favour
 			// of the already checked remembered source below.
@@ -279,12 +279,17 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	}
 	// Re-rank cache hits before opening their payload. Keep the prepared
 	// source as a fallback if the better known release cannot be opened.
+	// A raced warm source already has a selection. Open it under Play's
+	// admission rules before asking the resolver for any replacements.
+	race := warmRaceFrom(ctx)
+	racedWarm := res != nil && !fromResume && (ctx.Value(warmOpenWinnerKey{}) != nil ||
+		race != nil && race.resolution != nil && race.resolution.Release.ID == res.Release.ID)
 	var preparedFallback *core.Resolution
 	var preparedFacts *probeCache
 	var preparedResume bool
 	var recheckLocalFallback bool
 	var preparedTried []string
-	slowPrepared := auto && res != nil && s.offlineOriginal == nil && !s.caps.Download &&
+	slowPrepared := auto && res != nil && !racedWarm && s.offlineOriginal == nil && !s.caps.Download &&
 		s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
 		m.rememberedSourceSlow(s.ident.key, res.Release.ID) && !m.hasAuthoritativeAutoChoice(s, res.Release.ID)
 	if slowPrepared {
@@ -299,7 +304,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			preparedTried = append(preparedTried, id)
 		}
 	}
-	if auto && res != nil && resumeRelease == "" && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
+	if auto && res != nil && !racedWarm && resumeRelease == "" && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
 		s.caps.BroadcastBitrateKbps == 0 && !m.ownerChoiceCovers(s, res.Release.ID) &&
 		(!s.caps.Download || m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user})) {
 		if checker, ok := m.deps.Resolver.(preparedAutoRechecker); ok && !s.isKind() {
@@ -466,6 +471,13 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		}
 	}()
 	adoptInitial := func(g *generation, extraTried ...string) (*generation, error) {
+		if race := warmRaceFrom(ctx); race != nil {
+			race.winner.CompareAndSwap(warmRacePending, warmRacePlay)
+			if race.winner.Load() == warmRaceWarm {
+				m.dropGeneration(g)
+				return nil, context.Canceled
+			}
+		}
 		admitted := false
 		if s.offlineOriginal == nil && len(audioRejected) == 0 && g.releaseID() != resumeRelease {
 			if alt := m.preferVideoCopy(ctx, s, profile, g, tried); alt != nil {
@@ -1680,6 +1692,9 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		}
 		return nil, fmt.Errorf("%w: release does not match requested episode", core.ErrReleaseIdentity)
 	}
+	if sourced, ok := ctx.Value(prepareSourceReadyKey{}).(func()); ok {
+		sourced()
+	}
 	_, canDeferHealth := m.deps.Resolver.(deferredPlaybackHealthChecker)
 	deferHealth := canDeferHealth && res.DeferredPlaybackHealth && !res.HealthVerified && !pinned &&
 		core.ExplicitPlay(ctx) && !core.IsBackgroundCheck(ctx) && !core.DiscNavigation(ctx)
@@ -1702,12 +1717,21 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		defer cancel()
 	}
 	src, finish, err := m.openSource(openCtx, s.sources, res)
-	if err == nil && (deferHealth || res.StagedHealth != nil) && src.Size() > 0 {
-		if readErr := confirmPlaybackOpening(ctx, src); readErr != nil {
+	confirmWarm := len(cached) > 0 && cached[0] != nil && cached[0].confirmOpening &&
+		cached[0].releaseID == res.Release.ID && cached[0].nzbHash == nzbHash(res.NZB)
+	requireOpening := deferHealth || res.StagedHealth != nil
+	if err == nil && (requireOpening || confirmWarm) && src.Size() > 0 {
+		readErr := confirmPlaybackOpening(ctx, src)
+		switch {
+		case readErr == nil:
+			m.log.Info("playback opening confirmed before full health check", "session", s.id, "release_ref", logredact.Fingerprint(res.Release.ID))
+		case !requireOpening && errors.Is(readErr, core.ErrNotAvailable) && ctx.Err() == nil:
+			// Play already owns an open source and a matching probe. A
+			// pending optional prefetch (or a source without contextual
+			// reads) cannot veto playback of that source.
+		default:
 			finish(src.Close())
 			err = fmt.Errorf("read opening: %w", readErr)
-		} else {
-			m.log.Info("playback opening confirmed before full health check", "session", s.id, "release_ref", logredact.Fingerprint(res.Release.ID))
 		}
 	}
 	m.log.Debug("playback candidate open", "session", s.id, "release", res.Release.ID, "duration", time.Since(openStarted), "ok", err == nil)

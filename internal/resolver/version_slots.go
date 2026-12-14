@@ -110,7 +110,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		}
 		slots, err := s.versionSlots(ctx, req, limit, false)
 		search, complete := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title)))
-		if complete && !search.incomplete {
+		if complete && search.completeForVersionSlots() {
 			slots = slices.DeleteFunc(slots, func(slot core.ReleaseVariant) bool {
 				return !slot.Auto && !slices.ContainsFunc(cached, func(v core.ReleaseVariant) bool { return v.ID == slot.ID })
 			})
@@ -149,7 +149,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		versions = s.filterCachedLocalVariants(ctx, req, versions)
 		if core.ColdDetail(ctx, req.Title.Key) {
 			entry, found := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title)))
-			searchWarm := found && !entry.incomplete
+			searchWarm := found && entry.completeForVersionSlots()
 			if !fresh || len(versions) == 0 || versions[0].Release.ID == versions[0].ID {
 				// The already-cached search or a native local file can supply tracks
 				// before a background version snapshot exists. Plugin ranking remains
@@ -179,9 +179,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 						return versions, err
 					}
 				}
-				versions = slices.DeleteFunc(versions, func(v core.ReleaseVariant) bool {
-					return !v.Auto && core.IsExplicitVersionSlotSelector(v.ID) && v.Release.ID == v.ID
-				})
+				versions = withoutUnfilledVersionSlots(versions)
 			}
 		}
 		// Establish the configured selectors even when discovery has published
@@ -208,6 +206,12 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 	}
 	versions, _, err = s.evalVersionSlots(ctx, req, limit, labels, true)
 	return versions, err
+}
+
+func withoutUnfilledVersionSlots(versions []core.ReleaseVariant) []core.ReleaseVariant {
+	return slices.DeleteFunc(versions, func(v core.ReleaseVariant) bool {
+		return !v.Auto && core.IsExplicitVersionSlotSelector(v.ID) && v.Release.ID == v.ID
+	})
 }
 
 // presentResumeAuto binds the default action to the source playback will
@@ -401,6 +405,7 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 	}
 	var results []core.Release
 	searchWarm := false
+	completeEmpty := false
 	partialLive := false
 	var menuKey [32]byte
 	var keyErr error
@@ -413,7 +418,7 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 		key := searchCacheKey(search)
 		entry, ok := s.searchEntry(key)
 		var live []core.Release
-		if (!ok || entry.incomplete) && allowLive {
+		if (!ok || !entry.completeForVersionSlots()) && allowLive {
 			live = s.peekLiveSearch(key)
 			// The search publishes its cache entry before retiring the live
 			// search. Recheck after sampling live so that a refill finishing
@@ -422,11 +427,11 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 		}
 		if ok {
 			results = slices.Clone(entry.results)
-			searchWarm = !entry.incomplete
+			searchWarm = entry.completeForVersionSlots()
 			if searchWarm {
 				searchExpires = entry.expires
-			}
-			if entry.incomplete {
+				completeEmpty = len(entry.results) == 0
+			} else {
 				partialLive = true
 			}
 		}
@@ -443,6 +448,11 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 	versions, err := s.versionSlotsWithResults(ctx, req, limit, labels, results, searchWarm)
 	if allowLive && labels && keyErr == nil && err == nil && len(versions) > 0 && !partialLive {
 		versions = s.cacheDetailVariantsAt(menuKey, req, versions, searchExpires)
+		if completeEmpty {
+			// The retained menu may supply a concrete Auto or other releases.
+			// Placeholders still need to reflect this completed search.
+			versions = withoutUnfilledVersionSlots(versions)
+		}
 	}
 	return versions, partialLive, err
 }
@@ -1502,7 +1512,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		// A check of the pick run ahead of Play (a detail page with this
 		// slot, or the version's item read just before Play) is reused like
 		// discovery's own slot check.
-		s.adoptVersionPrecheck(ctx, t.Key, slotPrimary, &checks)
+		s.adoptVersionPrecheck(t.Key, slotPrimary)
 		prepareStart := time.Now()
 		if offeredFirst {
 			copy(slotPrimary[1:], s.prepareSources(ctx, slotPrimary[1:], t, p.trace, &checks))

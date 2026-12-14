@@ -263,6 +263,7 @@ func viewerBrowseFilter(filter core.Filter, v *core.User, ex LibraryPageExclusio
 	filter.GatePolicy = ex.Availability.GatePolicy
 	filter.MovieGateCutoff = ex.Availability.MovieGateCutoff
 	filter.ShowGateCutoff = ex.Availability.ShowGateCutoff
+	filter.GateShowAired = ex.Availability.GateShowAired
 	filter.EpisodeGateCutoff = ex.Availability.EpisodeGateCutoff
 	filter.GateNow = ex.Availability.GateNow
 	filter.GateUpcomingMovies = ex.Availability.GateUpcomingMovies

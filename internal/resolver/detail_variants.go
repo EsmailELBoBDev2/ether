@@ -252,7 +252,7 @@ func (s *Service) retainDetailMenu(req core.ResolveRequest, previous, next []cor
 }
 
 func (s *Service) detailSearchExpiry(req core.ResolveRequest) time.Time {
-	if entry, ok := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title))); ok && !entry.incomplete {
+	if entry, ok := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title))); ok && entry.completeForVersionSlots() {
 		return entry.expires
 	}
 	return time.Time{}

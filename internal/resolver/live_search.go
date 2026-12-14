@@ -31,6 +31,8 @@ type liveSearch struct {
 	changed     chan struct{}
 	sharePlay   bool
 	shareKey    string
+	explicit    bool
+	markPlay    func()
 	started     time.Time
 	followers   int
 	leaderLeft  bool
@@ -102,14 +104,6 @@ func (ls *liveSearch) add(s *Service, batch []core.Release) {
 	ls.mu.Unlock()
 }
 
-// retarget sets the request arriving batches are normalized for, before
-// the search that feeds ls starts.
-func (ls *liveSearch) retarget(req core.SearchRequest) {
-	ls.mu.Lock()
-	ls.req = req
-	ls.mu.Unlock()
-}
-
 func (ls *liveSearch) startedAt() time.Time {
 	ls.mu.Lock()
 	started := ls.started
@@ -136,6 +130,17 @@ func (ls *liveSearch) isCanceled() bool {
 	canceled := ls.canceled
 	ls.mu.Unlock()
 	return canceled
+}
+
+func (ls *liveSearch) withPlayPriority(ctx context.Context) context.Context {
+	ctx, mark := core.WithExplicitPlayLatch(ctx)
+	ls.mu.Lock()
+	ls.markPlay = mark
+	if ls.explicit {
+		mark()
+	}
+	ls.mu.Unlock()
+	return ctx
 }
 
 // detachLeader records that the leader stopped waiting. When no follower is
@@ -188,14 +193,14 @@ func (ls *liveSearch) snapshot() (results []core.Release, rev uint64, done bool,
 }
 
 func (s *Service) beginLiveSearch(req core.SearchRequest) *liveSearch {
-	ls, _ := s.startLiveSearch(req, false, "")
+	ls, _ := s.startLiveSearch(req, false, "", false)
 	return ls
 }
 
 // startLiveSearch atomically joins or registers a search for ordinary Play.
 // Only callers with a matching shareKey join an in-flight Play search so a
 // leader's private profile fallback cutoff never truncates a stricter viewer.
-func (s *Service) startLiveSearch(req core.SearchRequest, sharePlay bool, shareKey string) (*liveSearch, bool) {
+func (s *Service) startLiveSearch(req core.SearchRequest, sharePlay bool, shareKey string, explicit bool) (*liveSearch, bool) {
 	key := searchCacheKey(req)
 	ls := &liveSearch{
 		key:       key,
@@ -204,6 +209,7 @@ func (s *Service) startLiveSearch(req core.SearchRequest, sharePlay bool, shareK
 		changed:   make(chan struct{}),
 		sharePlay: sharePlay,
 		shareKey:  shareKey,
+		explicit:  explicit,
 		started:   s.now(),
 	}
 	s.mu.Lock()
@@ -214,6 +220,12 @@ func (s *Service) startLiveSearch(req core.SearchRequest, sharePlay bool, shareK
 		done := prev.done
 		if sharePlay && prev.sharePlay && prev.shareKey == shareKey && compatible && !done && !prev.canceled {
 			prev.followers++
+			if explicit && !prev.explicit {
+				prev.explicit = true
+				if prev.markPlay != nil {
+					prev.markPlay()
+				}
+			}
 			prev.mu.Unlock()
 			s.liveMu.Unlock()
 			s.mu.Unlock()
@@ -368,7 +380,7 @@ func (s *Service) WatchVersionSlots(
 	}
 
 	emitComplete := func() (bool, error) {
-		if entry, ok := s.searchEntry(key); ok && !entry.incomplete {
+		if entry, ok := s.searchEntry(key); ok && entry.completeForVersionSlots() {
 			return true, emitSlots(slices.Clone(entry.results), true)
 		}
 		return false, nil
@@ -381,7 +393,7 @@ func (s *Service) WatchVersionSlots(
 	emittedIncomplete := false
 	for ls == nil && waitForSearch != nil {
 		if !emittedIncomplete {
-			if entry, ok := s.searchEntry(key); ok && entry.incomplete {
+			if entry, ok := s.searchEntry(key); ok && !entry.completeForVersionSlots() {
 				if err := emitSlots(slices.Clone(entry.results), false); err != nil {
 					return err
 				}
@@ -416,8 +428,8 @@ func (s *Service) WatchVersionSlots(
 
 	if ls == nil {
 		if entry, ok := s.searchEntry(key); ok {
-			if !emittedIncomplete || !entry.incomplete {
-				return emitSlots(slices.Clone(entry.results), !entry.incomplete)
+			if complete := entry.completeForVersionSlots(); !emittedIncomplete || complete {
+				return emitSlots(slices.Clone(entry.results), complete)
 			}
 			return nil
 		}
@@ -430,7 +442,7 @@ func (s *Service) WatchVersionSlots(
 		snap, rev, done, ch := ls.snapshot()
 		if done {
 			if entry, ok := s.searchEntry(key); ok {
-				return emitSlots(slices.Clone(entry.results), !entry.incomplete)
+				return emitSlots(slices.Clone(entry.results), entry.completeForVersionSlots())
 			}
 			if !emitted || rev != lastRev {
 				return emitSlots(snap, false)

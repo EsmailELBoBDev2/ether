@@ -1,44 +1,101 @@
 package availability
 
 import (
+	"cmp"
 	"context"
+	"slices"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
-// RecordSearch retains descriptors from an actual search so background checks
-// and local candidate lookups can reuse them. It does not initiate searches,
-// grab media, claim health, or open availability_gate without verification.
+// RecordSearch retains descriptors for local reuse. An explicit search or a
+// cached answer to it can open the gate for a released title if a source
+// passes the owner's quality policy. Search evidence does not verify health.
 func (s *Service) RecordSearch(ctx context.Context, t *core.Title, rs []core.Release) {
-	s.recordSearch(ctx, t, rs)
+	purpose := core.IndexerPurpose(ctx)
+	interactive := !core.UnattendedIndexerSearch(ctx) && (core.ExplicitPlay(ctx) ||
+		purpose == core.IndexerPurposePlayback || purpose == core.IndexerPurposeConsole || purpose == core.IndexerPurposeDetail)
+	s.recordSearch(ctx, t, rs, interactive)
 }
 
-func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Release) {
-	if t == nil || !s.discoverySnapshot().needsEvidence(*t) || !t.IsReleased(s.now()) {
+func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Release, interactive bool) {
+	if t == nil || len(rs) == 0 {
 		return
 	}
-	feeds := snapshotSources(s.d.Feeds.FeedSources())
-	policy := s.policy()
-	recorded := false
+	input := s.discoverySnapshot()
+	if !input.evidenceEligible(*t) || !t.IsReleased(input.now) {
+		return
+	}
+	kind := hiddenShows
+	if t.Type == core.TypeMovie {
+		kind = hiddenMovies
+	}
+	// Keep the premiere window on the same stronger evidence as the show
+	// gate. A search listing alone should not launch a brand-new series.
+	premiereWaiting := t.Type == core.TypeEpisode && t.Season == 1 && t.Episode == 1 && input.now.Sub(t.Released) < showEvidence
+	canOpen := interactive && s.hasGateTable && !t.Adult &&
+		(t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindEpisode) && input.needsEvidence(*t) &&
+		input.availability.ModeFor(kind) == config.ModePlayable &&
+		!s.isGateOpen(ctx, input.gatePolicy, t.Key)
+	cacheOnlyDetail := interactive && core.IndexerPurpose(ctx) == core.IndexerPurposeDetail && core.CachedIndexerSearch(ctx)
+	if cacheOnlyDetail && !canOpen {
+		return
+	}
+	type observation struct {
+		release core.Release
+		source  core.ReleaseFeed
+	}
+	var observations []observation
+	var candidates []core.Release
+	var candidateRows []int
 	for _, r := range rs {
-		if ctx.Err() != nil {
-			return
-		}
 		if r.ID == "" {
 			continue
 		}
-		f := feeds.origin(r)
+		f := input.sources.origin(r)
 		if f.ID == "" {
-			if r.Indexer == "" || !feeds.canUseProbeOrigin(r) {
+			if r.Indexer == "" || !input.sources.canUseProbeOrigin(r) {
 				continue
 			}
 			f = core.ReleaseFeed{ID: "probe", Name: r.Indexer, Generation: "probe", Protocol: r.Protocol, Supported: true}
 		}
-		if err := s.remember(ctx, f, *t, r, policy); err != nil {
-			return
+		observations = append(observations, observation{r, f})
+		r.Protocol = cmp.Or(r.Protocol, f.Protocol)
+		if canOpen && s.searchReleaseReachable(input, r, premiereWaiting) {
+			if r.Info.Title == "" && r.Name != "" {
+				r.Info = releaseparse.Parse(r.Name)
+			}
+			candidates = append(candidates, r)
+			candidateRows = append(candidateRows, len(observations)-1)
 		}
-		recorded = true
+	}
+	recorded := false
+	if len(candidates) > 0 {
+		if i := s.firstSearchEvidence(core.WithLocalResponse(ctx), t, candidates); i >= 0 && s.currentGatePolicy() == input.gatePolicy {
+			row := candidateRows[i]
+			match := observations[row]
+			// Save the winning descriptor first so a timeout retaining
+			// alternatives cannot discard the positive evidence.
+			if err := s.remember(ctx, match.source, *t, match.release, input.policy); err == nil {
+				recorded = true
+				observations = slices.Delete(observations, row, row+1)
+				if err := s.openGate(ctx, input.gatePolicy, t.Key, searchEvidenceSource, input.now.Unix()); err != nil {
+					s.log.Debug("availability search evidence could not be saved", "error", err)
+				}
+			}
+		}
+	}
+	// Opening a detail page can reuse a positive cache hit without
+	// rewriting every candidate or queuing work on a cache miss.
+	if !cacheOnlyDetail {
+		for _, o := range observations {
+			if err := s.remember(ctx, o.source, *t, o.release, input.policy); err != nil {
+				break
+			}
+			recorded = true
+		}
 	}
 	if recorded {
 		select {
@@ -46,6 +103,37 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 		default:
 		}
 	}
+}
+
+func (s *Service) searchReleaseReachable(input discoverySnapshot, r core.Release, premiereWaiting bool) bool {
+	if !input.usable(r.Protocol) {
+		return false
+	}
+	switch r.Protocol {
+	case core.ProtocolTorrent:
+		return s.d.CachedRelease != nil && s.d.CachedRelease(r)
+	case "", "usenet":
+		return !premiereWaiting && (r.NZBURL != "" || r.NZBRef != "")
+	default:
+		return !premiereWaiting && r.StreamURL != "" && !r.StreamOnDemand && len(r.DebridUncached) == 0
+	}
+}
+
+func (s *Service) firstSearchEvidence(ctx context.Context, t *core.Title, releases []core.Release) int {
+	if v, ok := s.d.Validator.(interface {
+		SearchEvidenceCandidate(context.Context, *core.Title, []core.Release) int
+	}); ok {
+		return v.SearchEvidenceCandidate(ctx, t, releases)
+	}
+	for i, r := range releases {
+		if ctx.Err() != nil {
+			break
+		}
+		if _, reason, err := s.d.Validator.FeedCandidate(ctx, t, r); err == nil && reason == "" {
+			return i
+		}
+	}
+	return -1
 }
 
 func (s *Service) seedCached(ctx context.Context) error {
@@ -84,7 +172,7 @@ func (s *Service) seedCached(ctx context.Context) error {
 	// One local catalogue match pass, no search for the old library or missing items.
 	for i, r := range rs {
 		for _, t := range matches[i] {
-			s.recordSearch(ctx, &t, []core.Release{r})
+			s.recordSearch(ctx, &t, []core.Release{r}, false)
 		}
 	}
 	return ctx.Err()

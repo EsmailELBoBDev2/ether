@@ -88,7 +88,7 @@ func checkLibraryScopedHideRules(t *testing.T, membership bool) {
 	for _, title := range []core.Title{
 		{Key: bbKey, Type: core.TypeShow, IDs: core.IDs{TMDB: 1396}, Title: "Breaking Bad", Year: 2008, Genres: []string{"Drama"}, Countries: []string{"US"}, Keywords: []string{"crime"}, Released: rel, Popularity: 90, VoteCount: 10000},
 		{Key: narutoKey, Type: core.TypeShow, IDs: core.IDs{TMDB: 46260}, Title: "Naruto", Year: 2002, Genres: []string{"Animation", "Action"}, Countries: []string{"JP"}, Keywords: []string{"anime"}, Released: rel, Popularity: 85, VoteCount: 9000},
-		{Key: aotKey, Type: core.TypeShow, IDs: core.IDs{TMDB: 1429}, Title: "Attack on Titan", Year: 2013, Genres: []string{"Animation", "Drama"}, Countries: []string{"JP"}, Keywords: []string{"anime"}, Released: rel, Popularity: 88, VoteCount: 9500},
+		{Key: aotKey, Type: core.TypeShow, IDs: core.IDs{TMDB: 1429}, Title: "Attack on Titan", Year: 2013, Genres: []string{"Animation", "Drama"}, Countries: []string{"JP"}, Keywords: []string{"anime"}, Released: rel, LastAirDate: rel.AddDate(0, 6, 0), LeafCount: 25, Popularity: 88, VoteCount: 9500},
 		{Key: bbEp, Type: core.TypeEpisode, IDs: core.IDs{TMDB: 1396}, Title: "Pilot", ShowKey: bbKey, ShowTitle: "Breaking Bad", Season: 1, Episode: 1, Released: rel},
 		{Key: narutoEp, Type: core.TypeEpisode, IDs: core.IDs{TMDB: 46260}, Title: "Enter Naruto Uzumaki", ShowKey: narutoKey, ShowTitle: "Naruto", Season: 1, Episode: 1, Released: rel},
 	} {
@@ -698,9 +698,11 @@ func TestFilteredLibraryFillsRecentAndRatedRows(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now()
 	for i := range 432 {
+		released := now.AddDate(0, 0, -100-i)
 		title := core.Title{
 			Key: core.ShowKey(int64(90000 + i)), Type: core.TypeShow, Title: fmt.Sprintf("Show %d", i),
-			Released: now.AddDate(0, 0, -100-i), Rating: 8.5, VoteCount: 2000,
+			Released: released, LastAirDate: released.AddDate(0, 0, 77), LeafCount: 12,
+			Rating: 8.5, VoteCount: 2000,
 			Popularity: float64(500 - i), Language: "ja", Genres: []string{"Drama"},
 		}
 		if i >= 420 {

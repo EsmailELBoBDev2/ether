@@ -498,7 +498,7 @@ const BUILTIN_PAGES: Record<
     extra: [
       { suffix: "/access", element: <ViewersList tab="access" /> },
       { suffix: "/watchlists", element: <ViewersList tab="watchlists" /> },
-      { suffix: "/personal-touches", element: <ViewersList tab="personal-touches" /> },
+      { suffix: "/personal-touches", element: <Navigate to="/playback/extras" replace /> },
       { suffix: "/security", element: <ViewersList tab="security" /> },
       { suffix: "/admins/:tab?", element: <ViewersList tab="admins" /> },
       { suffix: "/:id/:tab?", element: <ViewerById /> },
@@ -877,12 +877,12 @@ function Shell() {
   );
 }
 
-/** Viewer profiles are numeric ids. Anything else is the people list. */
 function AuditLogRedirect() {
   const { search } = useLocation();
   return <Navigate to={{ pathname: "/problems/audit-log", search }} replace />;
 }
 
+/** Viewer profiles are numeric ids. Anything else is the people list. */
 function ViewerById() {
   const { id } = useParams();
   if (!id || !/^[1-9]\d*$/.test(id)) return <Navigate to="/viewers" replace />;

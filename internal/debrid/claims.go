@@ -521,26 +521,47 @@ func (a *claimAttempt) settle(outcome, selection string) {
 	a.write("settle", `UPDATE debrid_claims SET state=?, outcome=?, selection=?, site=?, revision=revision+1 WHERE claim_id=?`, nil, state, outcome, selection, site, a.id)
 }
 
-// Why today's code kept an item it wanted gone.
+// Why today's code kept an item it wanted gone, and what it did.
 const (
 	vetoConfig = "config" // removal of uncached adds is off
 	vetoInUse  = "in-use" // a node streams from it
+
+	todayRemoved = "removed"
+	todayFailed  = "remove-failed"
+	todayKept    = "kept"
 )
+
+func todayWord(veto string, removed bool) string {
+	switch {
+	case removed:
+		return todayRemoved
+	case veto != "":
+		return todayKept
+	}
+	return todayFailed
+}
 
 // removeTrial is today's removal of item id after an add, recorded on its
 // claim: the config switch, then active use (inUse nil: not asked), then
 // the delete. It sends exactly the requests the removal sent before claims.
 func (r AcquireRequest) removeTrial(ctx context.Context, att *claimAttempt, reason claimReason, id string, inUse func(context.Context, string) bool, remove func(context.Context, string) error) bool {
 	att.noteTrial(reason)
+	snap := snapshotRemoval(att)
+	veto := ""
 	removed := false
 	switch {
 	case !r.RemoveUncached:
+		veto = vetoConfig
 	case inUse != nil && !inUse(ctx, id):
+		veto = vetoInUse
 	default:
 		removed = remove(ctx, id) == nil
 	}
 	if removed {
 		att.removed(reason)
+	}
+	if r.claims != nil {
+		snap.report(r.claims.kind, reason, veto, todayWord(veto, removed))
 	}
 	return removed
 }
@@ -628,6 +649,7 @@ func (e *entry) accountFP() string {
 // no claim is in hand: a removal today's code made is recorded on the
 // item's claims.
 func (s *Service) claimRemoval(e *entry, itemID string, reason claimReason, veto string, removed bool) {
+	shadowRemoval(e.config().Kind, reason, claimFacts{}, false, veto, todayWord(veto, removed))
 	if !removed || s.claims == nil {
 		return
 	}

@@ -1,0 +1,305 @@
+package debrid
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// The removal shadow. At every place Ether removes an item from an account
+// today, it also asks what a gate keyed on claims would decide, and counts
+// both side by side by provider and reason. It authorizes nothing and
+// changes no removal: the counts are read before any gate is enforced.
+
+// claimFacts is the part of a claim the gate looks at.
+type claimFacts struct {
+	claimed      bool // an add answer named the item (state acked)
+	committed    bool // that row has committed
+	queued       bool // the answer named a queued entry (TorBox)
+	origin       string
+	proof        string
+	ownInstall   bool // written by this installation
+	withinWindow bool // still inside the cleanup window
+}
+
+// gateWouldRemove is the policy a claims gate would apply to one removal,
+// and why, before it asks whether the row committed and before today's
+// vetoes (the config switch, active use). It never looks at the provider:
+// what qualifies is what the provider's own answer proved, as each
+// provider records it. Only an uncached trial whose add's answer strongly
+// proved that the add created the item, inside the cleanup window, would be
+// removed. A TorBox queued entry is kept: that a queued id in an add's
+// answer is that add's own is not measured.
+func gateWouldRemove(reason claimReason, f claimFacts) (bool, string) {
+	switch {
+	case reason != reasonUncachedTrial && reason != reasonQueuedTrial:
+		return false, "reason keeps"
+	case !f.claimed:
+		return false, "no claim"
+	case !f.ownInstall:
+		return false, "other installation"
+	case reason == reasonQueuedTrial || f.queued:
+		return false, "queued entry unmeasured"
+	case f.origin != originCreated:
+		return false, "not created"
+	case f.proof != proofStrong:
+		return false, "proof not strong"
+	case !f.withinWindow:
+		return false, "window passed"
+	}
+	return true, "proven trial"
+}
+
+// facts is what the removal gate would look at, read from memory only.
+func (a *claimAttempt) facts() claimFacts {
+	if a == nil {
+		return claimFacts{}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	f := claimFacts{
+		claimed:    a.sent && a.state == claimAcked,
+		queued:     a.itemKind == itemQueued,
+		origin:     a.origin,
+		proof:      a.proof,
+		ownInstall: a.scope.installID != "",
+	}
+	if due := a.cleanupDueLocked(); due > 0 {
+		f.withinWindow = a.scope.now().UnixMilli() <= due
+	}
+	return f
+}
+
+// removalSnapshot is what an inline gate that never waits would know at
+// the moment of a removal decision, taken before today's removal runs:
+// the claim's facts, its window, and whether its ack row had committed. A
+// lost row never committed, so the gate would keep its item.
+type removalSnapshot struct {
+	att   *claimAttempt
+	facts claimFacts
+	known bool // the ack's fate was known at the decision
+}
+
+func snapshotRemoval(att *claimAttempt) removalSnapshot {
+	snap := removalSnapshot{att: att, facts: att.facts()}
+	snap.known, snap.facts.committed = att.ackState()
+	return snap
+}
+
+// report counts the removal with today's outcome. An ack still queued at
+// the decision counts as not committed; the removal stays pending until
+// the ack's fate is known and is then counted, with late set when the ack
+// committed after the decision.
+func (snap removalSnapshot) report(kind string, reason claimReason, veto, today string) {
+	if snap.known {
+		shadowRemoval(kind, reason, snap.facts, false, veto, today)
+		return
+	}
+	removalShadow.pending.Add(1)
+	snap.att.whenAckKnown(func(committed bool) {
+		removalShadow.pending.Add(-1)
+		shadowRemoval(kind, reason, snap.facts, committed, veto, today)
+	})
+}
+
+// shadowRemoval counts one removal: the gate's policy, whether the claim
+// committed, today's veto and what today's code did. It never blocks on
+// anything but a short in-memory lock.
+func shadowRemoval(kind string, reason claimReason, f claimFacts, late bool, veto, today string) {
+	policy, why := gateWouldRemove(reason, f)
+	removalShadow.note(ClaimShadowKey{Kind: shadowKind(kind), Reason: string(reason), Policy: policy, Why: why,
+		Committed: f.committed, Late: late, Veto: veto, Today: today})
+}
+
+func shadowKind(kind string) string {
+	if strings.HasPrefix(kind, "plugin:") {
+		return "plugin"
+	}
+	return kind
+}
+
+// ClaimShadowKey is one combination counted by the removal shadow.
+type ClaimShadowKey struct {
+	Kind      string // provider kind ("plugin" for every plugin provider)
+	Reason    string
+	Policy    bool   // the gate's policy would remove it
+	Why       string // the policy's reason
+	Committed bool   // the claim's ack row had committed at the decision
+	Late      bool   // it committed only after the decision
+	Veto      string // what kept it today before any delete: "config", "in-use" or ""
+	Today     string // what today's code did: removed, remove-failed or kept
+}
+
+// Would is the gate's whole answer: policy, a committed claim, no veto.
+func (k ClaimShadowKey) Would() bool { return k.Policy && k.Committed && k.Veto == "" }
+
+// WouldIfCommitted is the answer if the claim's row had committed.
+func (k ClaimShadowKey) WouldIfCommitted() bool { return k.Policy && k.Veto == "" }
+
+// Differs is a removal the gate would decide otherwise than today's code
+// tried to.
+func (k ClaimShadowKey) Differs() bool { return k.Would() != (k.Today != todayKept) }
+
+// ClaimShadowCount is how often one combination was seen.
+type ClaimShadowCount struct {
+	ClaimShadowKey
+	Count uint64
+}
+
+type removalRecorder struct {
+	mu      sync.Mutex
+	counts  map[ClaimShadowKey]uint64
+	quiet   map[ClaimShadowKey]time.Time // a difference's next line
+	lines   chan ClaimShadowCount
+	dropped uint64
+	running bool
+	pending atomic.Int64 // removals waiting for their claim's ack
+}
+
+var removalShadow = &removalRecorder{counts: map[ClaimShadowKey]uint64{}, quiet: map[ClaimShadowKey]time.Time{}, lines: make(chan ClaimShadowCount, 64)}
+
+// shadowNow is the clock behind the hourly line limit; tests replace it.
+var shadowNow = time.Now
+
+func (r *removalRecorder) note(k ClaimShadowKey) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.counts[k]++
+	if !k.Differs() {
+		return
+	}
+	now := shadowNow()
+	if now.Before(r.quiet[k]) {
+		return
+	}
+	r.quiet[k] = now.Add(time.Hour)
+	select {
+	case r.lines <- ClaimShadowCount{ClaimShadowKey: k, Count: r.counts[k]}:
+	default:
+		r.dropped++
+	}
+}
+
+// ClaimShadowCounts reports every combination the removal shadow counted
+// since start, sorted.
+func ClaimShadowCounts() []ClaimShadowCount {
+	return removalShadow.snapshot()
+}
+
+func (r *removalRecorder) snapshot() []ClaimShadowCount {
+	r.mu.Lock()
+	out := make([]ClaimShadowCount, 0, len(r.counts))
+	for k, n := range r.counts {
+		out = append(out, ClaimShadowCount{ClaimShadowKey: k, Count: n})
+	}
+	r.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
+	return out
+}
+
+func (c ClaimShadowCount) String() string {
+	veto := c.Veto
+	if veto == "" {
+		veto = "none"
+	}
+	return fmt.Sprintf("%s/%s today=%s veto=%s policy=%s (%s) committed=%t late=%t gate=%s", c.Kind, c.Reason, c.Today, veto,
+		removeWord(c.Policy), c.Why, c.Committed, c.Late, removeWord(c.Would()))
+}
+
+func removeWord(remove bool) string {
+	if remove {
+		return "remove"
+	}
+	return "keep"
+}
+
+// RunClaimShadow logs the removal shadow until ctx ends: a Debug line per
+// distinct difference at most hourly, and an hourly summary (Info when a
+// new difference appeared) that also carries the claim counters (adds by
+// provider, lane, site and outcome, provisioning without a claim,
+// statements dropped by kind, refused by the database, abandoned at
+// shutdown), and a last summary on the way out.
+// Only one runs at a time; a second returns at once.
+func RunClaimShadow(ctx context.Context, log *slog.Logger) {
+	r := removalShadow
+	r.mu.Lock()
+	if log == nil || r.running {
+		r.mu.Unlock()
+		return
+	}
+	r.running = true
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.running = false
+		r.mu.Unlock()
+	}()
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	r.run(ctx, log, t.C)
+}
+
+func (r *removalRecorder) run(ctx context.Context, log *slog.Logger, tick <-chan time.Time) {
+	var last map[ClaimShadowKey]uint64
+	for {
+		select {
+		case c := <-r.lines:
+			log.DebugContext(ctx, "debrid claims shadow: differs", "provider", c.Kind, "reason", c.Reason,
+				"today", c.Today, "veto", c.Veto, "policy", removeWord(c.Policy), "why", c.Why,
+				"committed", c.Committed, "late", c.Late, "gate", removeWord(c.Would()), "count", c.Count)
+		case <-tick:
+			last = r.summarize(ctx, log, last)
+		case <-ctx.Done():
+			r.summarize(context.WithoutCancel(ctx), log, last)
+			return
+		}
+	}
+}
+
+// summarize logs the hour's removals and the totals since start. It logs
+// at Info only when a combination that differs was seen for the first time
+// since the last summary; known differences (failed trials, say) stay at
+// Debug.
+func (r *removalRecorder) summarize(ctx context.Context, log *slog.Logger, last map[ClaimShadowKey]uint64) map[ClaimShadowKey]uint64 {
+	all := r.snapshot()
+	cur := make(map[ClaimShadowKey]uint64, len(all))
+	var total, differ, hourDiffer, ifCommitted, late uint64
+	fresh := false
+	parts := make([]string, 0, len(all))
+	for _, c := range all {
+		cur[c.ClaimShadowKey] = c.Count
+		total += c.Count
+		if c.WouldIfCommitted() && !c.Committed {
+			ifCommitted += c.Count
+			if c.Late {
+				late += c.Count
+			}
+		}
+		if c.Differs() {
+			differ += c.Count
+			hourDiffer += c.Count - last[c.ClaimShadowKey]
+			if last[c.ClaimShadowKey] == 0 {
+				fresh = true
+			}
+		}
+		parts = append(parts, fmt.Sprintf("%s=%d", c.String(), c.Count))
+	}
+	r.mu.Lock()
+	dropped := r.dropped
+	r.mu.Unlock()
+	level := slog.LevelDebug
+	if fresh {
+		level = slog.LevelInfo
+	}
+	log.Log(ctx, level, "debrid claims shadow: summary", "removals", total, "differ", differ, "differ_hour", hourDiffer,
+		"would_if_committed", ifCommitted, "would_if_committed_late", late, "pending", r.pending.Load(), "dropped", dropped, "counts", strings.Join(parts, "; "),
+		"adds", claimAdds.String(),
+		"claims_untracked", claimsUntracked.Load(), "claims_dropped", claimDrops.String(), "claims_failed", claimsFailed.Load(),
+		"claims_abandoned", claimsAbandoned.Load(), "claims_gate_busy", claimsGateBusy.Load())
+	return cur
+}

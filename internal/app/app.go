@@ -1126,6 +1126,7 @@ func (a *App) Run(ctx context.Context) error {
 		background.start(func() { a.monitorStandalonePostgres(ctx) })
 	}
 	background.start(func() { lane.Run(ctx, a.log.With("component", "lane")) })
+	background.start(func() { debrid.RunClaimShadow(ctx, a.log.With("component", "debrid")) })
 	background.start(func() { a.warmPlaybackPolicy(ctx) })
 	background.start(func() { a.catalog.FinishStartup(ctx) })
 	background.start(func() { a.playback.FinishStartup(ctx) })

@@ -77,7 +77,8 @@ func startPersonalPostgresBatch(ctx context.Context, tx *sql.Tx) (context.Contex
 			LIKE local_personal_rank_rows, delta INTEGER NOT NULL
 		) ON COMMIT DELETE ROWS;
 		CREATE TEMP TABLE IF NOT EXISTS personal_scan_paths(
-			LIKE personal_scan_changes, prefix TEXT COLLATE "C", parent TEXT COLLATE "C"
+			library_id BIGINT, scope TEXT, kind INTEGER, coverage INTEGER, ordering INTEGER,
+			entry_id BIGINT, delta INTEGER, prefix TEXT COLLATE "C", parent TEXT COLLATE "C"
 		) ON COMMIT DELETE ROWS;
 		CREATE TEMP TABLE IF NOT EXISTS personal_scan_rank_delta(
 			library_id BIGINT, scope TEXT, kind INTEGER, coverage INTEGER, ordering INTEGER,
@@ -170,10 +171,13 @@ const personalPostgresEntries = `
 	DELETE FROM local_personal_counts c USING personal_scan_count_delta d
 	WHERE c.library_id=d.library_id AND c.scope=d.scope AND c.kind=d.kind AND c.direct=d.direct AND c.total=0;
 
-	DELETE FROM local_personal_entries e USING personal_scan_ids i
-	WHERE e.kind=i.kind AND e.entry_id=i.entry_id AND NOT EXISTS (
-		SELECT 1 FROM personal_scan_entries n WHERE n.kind=e.kind AND n.entry_id=e.entry_id AND n.scope=e.scope
-	);
+	DELETE FROM local_personal_entries WHERE ctid=ANY(ARRAY(
+		SELECT e.ctid FROM personal_scan_ids i CROSS JOIN LATERAL (
+			SELECT ctid,scope FROM local_personal_entries WHERE kind=i.kind AND entry_id=i.entry_id OFFSET 0
+		) e WHERE NOT EXISTS (
+			SELECT 1 FROM personal_scan_entries n WHERE n.kind=i.kind AND n.entry_id=i.entry_id AND n.scope=e.scope
+		)
+	));
 	INSERT INTO local_personal_entries SELECT * FROM personal_scan_entries
 	ON CONFLICT(kind,entry_id,scope) DO UPDATE SET
 		library_id=excluded.library_id,direct=excluded.direct,title=excluded.title,mtime=excluded.mtime
@@ -259,7 +263,7 @@ var personalPostgresRankPaths = `
 			AND c.prefix=p.prefix AND c.split=1 OFFSET 0
 		)
 	)
-	SELECT * FROM path;
+	SELECT library_id,scope,kind,coverage,ordering,entry_id,delta,prefix,parent FROM path;
 
 	INSERT INTO personal_scan_rank_delta
 	SELECT library_id,scope,kind,coverage,ordering,prefix,parent,SUM(delta)
@@ -271,8 +275,12 @@ var personalPostgresRankPaths = `
 	ON ` + personalRankGroup("c", "d") + ` AND c.prefix=d.prefix
 	WHERE COALESCE(c.split,0)=0 AND COALESCE(c.total,0)+d.total>%d;
 
-	DELETE FROM local_personal_rank_rows r USING personal_scan_changes d
-	WHERE d.delta=-1 AND ` + personalRankGroup("r", "d") + ` AND r.sort_key=d.sort_key;
+	DELETE FROM local_personal_rank_rows WHERE ctid=ANY(ARRAY(
+		SELECT r.ctid FROM personal_scan_changes d CROSS JOIN LATERAL (
+			SELECT r.ctid FROM local_personal_rank_rows r WHERE ` + personalRankGroup("r", "d") + `
+				AND r.sort_key=d.sort_key OFFSET 0
+		) r WHERE d.delta=-1
+	));
 
 	INSERT INTO local_personal_rank_rows(library_id,scope,kind,coverage,ordering,sort_key,entry_id,ranked)
 	SELECT library_id,scope,kind,coverage,ordering,sort_key,entry_id,ranked
@@ -329,10 +337,13 @@ func updatePersonalPostgresMembership(ctx context.Context, tx *sql.Tx, table, so
 			FROM children c WHERE EXISTS (
 				SELECT 1 FROM local_personal_rank_counts p WHERE %[7]s AND p.prefix=c.prefix AND p.split=1 OFFSET 0
 			)
-		), delta AS MATERIALIZED (
-			SELECT %[2]s,r.prefix,m.user_id,r.delta
-			FROM personal_scan_paths r
+		), changed_members AS MATERIALIZED (
+			SELECT r.kind,r.entry_id,m.user_id
+			FROM (SELECT DISTINCT kind,entry_id FROM personal_scan_changes WHERE ordering<>2) r
 			CROSS JOIN LATERAL (SELECT w.%[3]s AS user_id FROM %[4]s w WHERE %[6]s OFFSET 0) m
+		), delta AS (
+			SELECT %[2]s,r.prefix,m.user_id,r.delta
+			FROM personal_scan_paths r JOIN changed_members m USING(kind,entry_id)
 			WHERE r.ordering<>2
 			UNION ALL SELECT %[8]s,prefix,user_id,1 FROM children
 		), totals AS (

@@ -215,7 +215,7 @@ export function BlocklistTab() {
       >
         {entry ? (
           <div className="space-y-3">
-            <p className="break-all font-mono text-sm">{entry.name || entry.releaseId}</p>
+            <ReleaseName name={entry.name || entry.releaseId} className="text-sm" />
             {entry.indexer ? <p className="text-sm text-fg-muted">{entry.indexer}</p> : null}
             {entry.reason ? <p className="text-sm">{entry.reason}</p> : null}
             {entry.health?.source === "check" ? <ReleaseHealthBadge health={entry.health} /> : null}

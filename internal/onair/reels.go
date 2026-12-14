@@ -86,11 +86,7 @@ func (s *Service) Reel(ctx context.Context, id string) (Reel, error) {
 			r.Clips[i].Preview = "/ether/api/onair/reels/" + r.ID + "/clips/" + r.Clips[i].ID + "/preview"
 		}
 		if r.Clips[i].Link {
-			_, dur, ok := s.PeekCachedReelClip(r.ID, r.Clips[i].ID)
-			r.Clips[i].Cached = ok
-			if ok && dur > 0 && r.Clips[i].DurationMS <= 0 {
-				r.Clips[i].DurationMS = dur.Milliseconds()
-			}
+			s.applyLinkState(r, &r.Clips[i])
 		} else {
 			s.mu.Lock()
 			r.Clips[i].Cached = s.reelReady[r.Clips[i].ID]
@@ -168,11 +164,6 @@ func (s *Service) DeleteReel(ctx context.Context, id string) error {
 		return e
 	}
 	s.cancelReelImports(ctx, id)
-	for _, c := range r.Clips {
-		if c.Link {
-			s.cancelLinkClip(id, c)
-		}
-	}
 	// assetMu before the write transaction, the order DeleteAsset uses.
 	s.assetMu.Lock()
 	defer s.assetMu.Unlock()
@@ -202,6 +193,9 @@ func (s *Service) DeleteReel(ctx context.Context, id string) error {
 		s.removeUnreferenced(ctx, digests...)
 		s.dropReelClipIndex(id)
 		for _, c := range r.Clips {
+			if c.Link {
+				s.cancelLinkClip(id, c)
+			}
 			s.mu.Lock()
 			delete(s.reelReady, c.ID)
 			s.mu.Unlock()
@@ -211,6 +205,31 @@ func (s *Service) DeleteReel(ctx context.Context, id string) error {
 	}
 	return e
 }
+func (s *Service) reelClip(ctx context.Context, reel, id string) (ReelClip, error) {
+	var data string
+	var clip ReelClip
+	err := s.db.QueryRowContext(ctx, "SELECT data FROM onair_reel_clips WHERE id=? AND reel_id=?", id, reel).Scan(&data)
+	if err == sql.ErrNoRows {
+		return clip, ErrNotFound
+	}
+	if err != nil {
+		return clip, err
+	}
+	err = json.Unmarshal([]byte(data), &clip)
+	return clip, err
+}
+
+func (s *Service) renameClip(ctx context.Context, reel, id, name string) (ReelClip, error) {
+	s.clipMu.Lock()
+	defer s.clipMu.Unlock()
+	c, err := s.reelClip(ctx, reel, id)
+	if err != nil {
+		return c, err
+	}
+	c.Name, c.AutoName = name, false
+	return c, s.setClip(ctx, reel, c)
+}
+
 func (s *Service) setClip(ctx context.Context, reel string, c ReelClip) error {
 	stored := c
 	stored.Cached = false
@@ -330,7 +349,7 @@ func (s *Service) convertClip(ctx context.Context, reel string, c ReelClip) (err
 		return err
 	}
 	out := filepath.Join(s.o.Dir, "reel-"+c.ID+".mp4")
-	dur, err := s.encodeNormalizedClip(ctx, r, source, out, info.Duration, hasAudio, func(pct float64) {
+	dur, err := s.encodeNormalizedClip(ctx, s.clipPlan(r.LoudnessMatch, r.TrimSilence), source, out, info.Duration, hasAudio, func(pct float64) {
 		c.Progress = pct
 		s.clipProgress(ctx, reel, c)
 	})
@@ -350,7 +369,36 @@ func (s *Service) convertClip(ctx context.Context, reel string, c ReelClip) (err
 	return err
 }
 
-func (s *Service) normalizeClipFile(ctx context.Context, r Reel, source, out string, progress func(float64)) (time.Duration, error) {
+type normalizationPlan struct {
+	width, height         int
+	loudness, trimSilence bool
+}
+
+func (s *Service) clipPlan(loudness, trim bool) normalizationPlan {
+	w, h := s.workingSize()
+	return normalizationPlan{width: w, height: h, loudness: loudness, trimSilence: trim}
+}
+
+func (p normalizationPlan) key(source string) string {
+	return linkCacheKey(source, p.width, p.height, p.loudness, p.trimSilence)
+}
+
+func nonemptyClipFile(path string) (os.FileInfo, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return nil, fmt.Errorf("video file is empty or unreadable")
+	}
+	return info, nil
+}
+
+func (s *Service) normalizeClipFile(ctx context.Context, plan normalizationPlan, source, out string, progress func(float64)) (time.Duration, error) {
+	return s.normalizeClip(ctx, Reel{LoudnessMatch: plan.loudness, TrimSilence: plan.trimSilence}, plan, source, out, progress)
+}
+
+func (s *Service) normalizeClip(ctx context.Context, r Reel, plan normalizationPlan, source, out string, progress func(float64)) (time.Duration, error) {
 	if s.o.NormalizeClip != nil {
 		return s.o.NormalizeClip(ctx, r, source, out)
 	}
@@ -372,15 +420,15 @@ func (s *Service) normalizeClipFile(ctx context.Context, r Reel, source, out str
 	if !hasVideo {
 		return 0, fmt.Errorf("clip has no video")
 	}
-	return s.encodeNormalizedClip(ctx, r, source, out, info.Duration, hasAudio, progress)
+	return s.encodeNormalizedClip(ctx, plan, source, out, info.Duration, hasAudio, progress)
 }
 
-func (s *Service) encodeNormalizedClip(ctx context.Context, r Reel, source, out string, duration time.Duration, hasAudio bool, progress func(float64)) (dur time.Duration, err error) {
+func (s *Service) encodeNormalizedClip(ctx context.Context, plan normalizationPlan, source, out string, duration time.Duration, hasAudio bool, progress func(float64)) (dur time.Duration, err error) {
 	if err := s.o.OperatorPolicy.Require(operatorpolicy.VideoEncode); err != nil {
 		return 0, err
 	}
 	trimStart := time.Duration(0)
-	if r.TrimSilence && hasAudio {
+	if plan.trimSilence && hasAudio {
 		var trimEnd time.Duration
 		trimStart, trimEnd, err = s.silenceEdges(ctx, source, duration)
 		if err != nil {
@@ -396,7 +444,7 @@ func (s *Service) encodeNormalizedClip(ctx context.Context, r Reel, source, out 
 			os.Remove(out)
 		}
 	}()
-	w, h := s.workingSize()
+	w, h := plan.width, plan.height
 	if w < 2 || h < 2 || w > 1920 || h > 1080 || w%2 != 0 || h%2 != 0 {
 		return 0, fmt.Errorf("invalid working size")
 	}
@@ -414,7 +462,7 @@ func (s *Service) encodeNormalizedClip(ctx context.Context, r Reel, source, out 
 		args = append(args, "-map", "1:a:0", "-shortest")
 	}
 	args = append(args, "-t", strconv.FormatFloat(duration.Seconds(), 'f', 3, 64), "-vf", scale, "-r", "30", "-c:v", "libx264", "-threads", "2", "-profile:v", "high", "-level:v", "4.1", "-preset", "medium", "-crf", "20", "-maxrate", "12M", "-bufsize", "24M", "-g", "120", "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "192k")
-	if r.LoudnessMatch {
+	if plan.loudness {
 		args = append(args, "-af", "loudnorm=I=-23:TP=-2:LRA=7")
 	}
 	args = append(args, "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", tmp)
@@ -452,10 +500,20 @@ func (s *Service) encodeNormalizedClip(ctx context.Context, r Reel, source, out 
 	if err = cmd.Wait(); err != nil {
 		return 0, err
 	}
+	if _, err = nonemptyClipFile(tmp); err != nil {
+		return 0, err
+	}
+	encoded, err := s.o.Probe(ctx, tmp)
+	if err != nil {
+		return 0, err
+	}
+	if encoded.Duration <= 0 {
+		return 0, fmt.Errorf("converted video has no duration")
+	}
 	if err = os.Rename(tmp, out); err != nil {
 		return 0, err
 	}
-	return duration, nil
+	return encoded.Duration, nil
 }
 
 func (s *Service) workingSize() (int, int) {
@@ -541,14 +599,14 @@ func (s *Service) DeleteClip(ctx context.Context, reel, id string) error {
 	}
 	for _, c := range r.Clips {
 		if c.ID == id {
-			if c.Link {
-				s.cancelLinkClip(reel, c)
-			}
 			e = s.deleteClipRow(ctx, reel, c)
 			if e == nil {
+				if c.Link {
+					s.cancelLinkClip(reel, c)
+				}
 				s.mu.Lock()
 				delete(s.reelReady, c.ID)
-				delete(s.reelClipIndex, reel+"\x00"+c.ID)
+				delete(s.reelClipIndex[reel], c.ID)
 				s.mu.Unlock()
 				os.Remove(filepath.Join(s.o.Dir, "reel-"+c.ID+".mp4"))
 				s.notifyReelsChanged(ctx)

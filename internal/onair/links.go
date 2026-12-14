@@ -38,6 +38,7 @@ type linkEntry struct {
 	Pin         time.Time
 	Title       string
 	Attribution string
+	channels    map[string]bool
 }
 
 type linkCacheMeta struct {
@@ -52,7 +53,6 @@ type reelClipMeta struct {
 	Link          bool
 	LoudnessMatch bool
 	TrimSilence   bool
-	DurationMS    int64
 }
 
 func linkAssetDigest(source string) string {
@@ -88,54 +88,30 @@ func (s *Service) notifyReelsChanged(ctx context.Context) {
 	}
 }
 
+func clipMeta(r Reel, c ReelClip) reelClipMeta {
+	return reelClipMeta{Source: c.Source, Link: c.Link, LoudnessMatch: r.LoudnessMatch, TrimSilence: r.TrimSilence}
+}
+
 func (s *Service) syncReelClipIndex(r Reel) {
-	prefix := r.ID + "\x00"
-	s.mu.Lock()
-	if s.reelClipIndex == nil {
-		s.reelClipIndex = map[string]reelClipMeta{}
-	}
-	for k := range s.reelClipIndex {
-		if strings.HasPrefix(k, prefix) {
-			delete(s.reelClipIndex, k)
-		}
-	}
+	index := make(map[string]reelClipMeta, len(r.Clips))
 	for _, c := range r.Clips {
-		s.reelClipIndex[prefix+c.ID] = reelClipMeta{
-			Source:        c.Source,
-			Link:          c.Link,
-			LoudnessMatch: r.LoudnessMatch,
-			TrimSilence:   r.TrimSilence,
-			DurationMS:    c.DurationMS,
-		}
+		index[c.ID] = clipMeta(r, c)
 	}
+	s.mu.Lock()
+	s.reelClipIndex[r.ID] = index
 	s.mu.Unlock()
 }
 
 func (s *Service) dropReelClipIndex(reelID string) {
-	prefix := reelID + "\x00"
 	s.mu.Lock()
-	for k := range s.reelClipIndex {
-		if strings.HasPrefix(k, prefix) {
-			delete(s.reelClipIndex, k)
-		}
-	}
+	delete(s.reelClipIndex, reelID)
 	s.mu.Unlock()
 }
 
 func (s *Service) lookupReelClipMeta(reelID, clipID string) (reelClipMeta, bool) {
-	key := reelID + "\x00" + clipID
 	s.mu.Lock()
-	m, ok := s.reelClipIndex[key]
-	s.mu.Unlock()
-	if ok {
-		return m, true
-	}
-	if _, err := s.Reel(s.ctx, reelID); err != nil {
-		return reelClipMeta{}, false
-	}
-	s.mu.Lock()
-	m, ok = s.reelClipIndex[key]
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	m, ok := s.reelClipIndex[reelID][clipID]
 	return m, ok
 }
 
@@ -221,16 +197,10 @@ func (s *Service) AddLinkClip(ctx context.Context, reelID string, in LinkClipInp
 	}
 
 	s.mu.Lock()
-	if s.reelClipIndex == nil {
-		s.reelClipIndex = map[string]reelClipMeta{}
+	if s.reelClipIndex[reelID] == nil {
+		s.reelClipIndex[reelID] = map[string]reelClipMeta{}
 	}
-	s.reelClipIndex[reelID+"\x00"+c.ID] = reelClipMeta{
-		Source:        c.Source,
-		Link:          true,
-		LoudnessMatch: r.LoudnessMatch,
-		TrimSilence:   r.TrimSilence,
-		DurationMS:    c.DurationMS,
-	}
+	s.reelClipIndex[reelID][c.ID] = clipMeta(r, c)
 	s.mu.Unlock()
 	_, _, c.Cached = s.PeekCachedReelClip(reelID, c.ID)
 	s.notifyReelsChanged(ctx)
@@ -246,7 +216,7 @@ func (s *Service) PeekCachedReelClip(reelID, clipID string) (string, time.Durati
 	w, h := s.workingSize()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m, ok := s.reelClipIndex[reelID+"\x00"+clipID]
+	m, ok := s.reelClipIndex[reelID][clipID]
 	if !ok || !m.Link || m.Source == "" {
 		return "", 0, false
 	}
@@ -261,25 +231,42 @@ func (s *Service) PeekCachedReelClip(reelID, clipID string) (string, time.Durati
 // CachedReelClip returns a resolved link clip's local normalized file path from
 // the in-memory LRU index and records its airing time. It never blocks or resolves.
 func (s *Service) CachedReelClip(reelID, clipID string) (string, bool) {
-	if s == nil || reelID == "" || clipID == "" {
+	meta, ok := s.lookupReelClipMeta(reelID, clipID)
+	if !ok || !meta.Link {
 		return "", false
 	}
-	w, h := s.workingSize()
-	now := s.now()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	m, ok := s.reelClipIndex[reelID+"\x00"+clipID]
-	if !ok || !m.Link || m.Source == "" {
-		return "", false
-	}
-	key := linkCacheKey(m.Source, w, h, m.LoudnessMatch, m.TrimSilence)
-	ent, ok := s.linkCache[key]
+	s.clipMu.Lock()
+	defer s.clipMu.Unlock()
+	key := s.linkKeyForMeta(meta)
+	ent, ok := s.checkedLinkCache(key)
 	if !ok {
 		return "", false
 	}
-	ent.LastAired = now
-	s.linkCache[key] = ent
+	s.mu.Lock()
+	if current, exists := s.linkCache[key]; exists {
+		current.LastAired = s.now()
+		s.linkCache[key] = current
+	}
+	s.mu.Unlock()
 	return ent.Path, true
+}
+
+// checkedLinkCache is called with clipMu held so a stale stat cannot drop a
+// replacement published while the file was checked.
+func (s *Service) checkedLinkCache(key string) (linkEntry, bool) {
+	s.mu.Lock()
+	ent, ok := s.linkCache[key]
+	s.mu.Unlock()
+	if !ok {
+		return linkEntry{}, false
+	}
+	if _, err := nonemptyClipFile(ent.Path); err != nil {
+		s.mu.Lock()
+		delete(s.linkCache, key)
+		s.mu.Unlock()
+		return linkEntry{}, false
+	}
+	return ent, true
 }
 
 // ResolveReelClip triggers an on-demand background resolution for console preview.
@@ -325,329 +312,343 @@ func (s *Service) ResolveReelClip(ctx context.Context, reelID, clipID string) (R
 		}
 		return c, nil
 	}
-	w, h := s.workingSize()
-	key := linkCacheKey(c.Source, w, h, r.LoudnessMatch, r.TrimSilence)
-	now := s.now()
+	return s.resolveLinkClip(r, c)
+}
+
+type clipRef struct {
+	reel string
+	clip string
+}
+
+type linkDemand struct {
+	clipRef
+	channel string
+	manual  bool
+}
+
+// linkJob owns all demand and progress for one source and normalization plan.
+// Progress is transient. Only terminal results are written to the clip rows.
+type linkJob struct {
+	key, source string
+	plan        normalizationPlan
+	demand      map[linkDemand]time.Time
+	status      string
+	progress    float64
+	cancel      context.CancelFunc
+	abandoned   bool
+}
+
+func (s *Service) applyLinkState(r Reel, c *ReelClip) {
+	key := s.linkKeyForMeta(clipMeta(r, *c))
 	s.mu.Lock()
-	if ent, ok := s.linkCache[key]; ok {
-		ent.LastAired = now
-		s.linkCache[key] = ent
-		s.mu.Unlock()
-		c.Cached = true
-		c.Status = "ready"
-		c.Error = ""
-		if ent.Duration > 0 && c.DurationMS <= 0 {
+	defer s.mu.Unlock()
+	s.applyLinkStateLocked(key, clipRef{r.ID, c.ID}, c)
+}
+
+func (s *Service) applyLinkStateLocked(key string, ref clipRef, c *ReelClip) {
+	ent, cached := s.linkCache[key]
+	c.Cached = cached
+	if cached {
+		c.Status, c.Error, c.Progress = "ready", "", 100
+		if c.DurationMS <= 0 {
 			c.DurationMS = ent.Duration.Milliseconds()
 		}
+		return
+	}
+	if job := s.linkJobs[key]; job != nil {
+		for demand := range job.demand {
+			if demand.clipRef == ref && job.status != "" {
+				c.Status, c.Error, c.Progress = job.status, "", job.progress
+				return
+			}
+		}
+	}
+	// Rows written before progress became transient may still contain it.
+	if c.Status == "downloading" || c.Status == "converting" || c.Status == "queued" {
+		c.Status, c.Error, c.Progress = "ready", "", 0
+	}
+}
+
+func (s *Service) resolveLinkClip(r Reel, c ReelClip) (ReelClip, error) {
+	s.clipMu.Lock()
+	defer s.clipMu.Unlock()
+	ref := clipRef{r.ID, c.ID}
+	meta, ok := s.lookupReelClipMeta(ref.reel, ref.clip)
+	if !ok || !meta.Link {
+		return ReelClip{}, ErrNotFound
+	}
+	plan := s.clipPlan(meta.LoudnessMatch, meta.TrimSilence)
+	key := plan.key(meta.Source)
+	if ent, ok := s.checkedLinkCache(key); ok {
+		s.mu.Lock()
+		ent.LastAired = s.now()
+		s.linkCache[key] = ent
+		s.applyLinkStateLocked(key, ref, &c)
+		s.mu.Unlock()
 		return c, nil
 	}
 	if err := s.o.OperatorPolicy.Require(operatorpolicy.VideoEncode); err != nil {
-		s.mu.Unlock()
 		return ReelClip{}, err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	delete(s.failed, "link-"+key)
-	if s.manualLink == nil {
-		s.manualLink = map[string]bool{}
+	if !s.wantLinkLocked(key, meta.Source, plan, linkDemand{clipRef: ref, manual: true}, time.Time{}) {
+		return ReelClip{}, fmt.Errorf("import queue full")
 	}
-	s.manualLink[key] = true
-	alreadyPending := s.pending["link-"+key]
-	s.mu.Unlock()
-
-	c.Status = "downloading"
-	c.Error = ""
-	c.Progress = 0
-	_ = s.setClip(ctx, reelID, c)
-	if alreadyPending {
-		return c, nil
-	}
-	job := renderJob{
-		download: true,
-		Hash:     "link-" + key,
-		prepare: func(jctx context.Context) error {
-			return s.runLinkJob(jctx, key, reelID, clipID, true)
-		},
-	}
-	if !s.enqueue(job) {
-		c.Status = "error"
-		c.Error = "import queue full"
-		_ = s.setClip(ctx, reelID, c)
-		return c, fmt.Errorf("import queue full")
-	}
+	s.applyLinkStateLocked(key, ref, &c)
 	return c, nil
 }
 
 func (s *Service) ensureReelClip(r core.ClipRequest) {
-	m, ok := s.lookupReelClipMeta(r.ReelID, r.ReelClipID)
-	if !ok || !m.Link || m.Source == "" {
+	s.clipMu.Lock()
+	defer s.clipMu.Unlock()
+	meta, ok := s.lookupReelClipMeta(r.ReelID, r.ReelClipID)
+	if !ok || !meta.Link || meta.Source == "" {
 		return
 	}
-	key := s.linkKeyForMeta(m)
+	plan := s.clipPlan(meta.LoudnessMatch, meta.TrimSilence)
+	key := plan.key(meta.Source)
 	now := s.now()
 	s.mu.Lock()
-	if r.ChannelID != "" {
-		delete(s.unwanted, r.ChannelID)
-		if s.linkChannels == nil {
-			s.linkChannels = map[string]map[string]bool{}
-		}
-		if s.linkChannels[key] == nil {
-			s.linkChannels[key] = map[string]bool{}
-		}
-		s.linkChannels[key][r.ChannelID] = true
-	}
-	if ent, cached := s.linkCache[key]; cached {
+	defer s.mu.Unlock()
+	if ent, ok := s.linkCache[key]; ok {
 		ent.Pin = now.Add(3 * time.Hour)
+		if ent.channels == nil {
+			ent.channels = map[string]bool{}
+		}
+		ent.channels[r.ChannelID] = true
 		s.linkCache[key] = ent
-		s.mu.Unlock()
 		return
 	}
-	if !s.o.OperatorPolicy.Allows(operatorpolicy.VideoEncode) || s.pending["link-"+key] {
-		s.mu.Unlock()
+	if !s.o.OperatorPolicy.Allows(operatorpolicy.VideoEncode) || now.Before(s.failed["link-"+key].retry) {
 		return
 	}
-	if f, backedOff := s.failed["link-"+key]; backedOff && now.Before(f.retry) {
-		s.mu.Unlock()
-		return
-	}
-	s.mu.Unlock()
+	s.wantLinkLocked(key, meta.Source, plan, linkDemand{clipRef: clipRef{r.ReelID, r.ReelClipID}, channel: r.ChannelID}, r.Boundary)
+}
 
-	s.enqueue(renderJob{
-		download: true,
-		Boundary: r.Boundary,
-		Hash:     "link-" + key,
-		Request:  r,
-		prepare: func(ctx context.Context) error {
-			return s.runLinkJob(ctx, key, r.ReelID, r.ReelClipID, false)
-		},
-	})
+func (s *Service) wantLinkLocked(key, source string, plan normalizationPlan, demand linkDemand, boundary time.Time) bool {
+	job := s.linkJobs[key]
+	if job == nil {
+		job = &linkJob{key: key, source: source, plan: plan, demand: map[linkDemand]time.Time{}}
+		if !s.queueLinkLocked(job) {
+			return false
+		}
+	}
+	if old, exists := job.demand[demand]; !exists || boundary.IsZero() || (!old.IsZero() && boundary.After(old)) {
+		job.demand[demand] = boundary
+	}
+	if demand.manual && job.status == "" {
+		job.status = "downloading"
+	}
+	return true
+}
+
+func (s *Service) queueLinkLocked(job *linkJob) bool {
+	if s.ctx.Err() != nil || (s.o.Enabled != nil && !s.o.Enabled()) {
+		return false
+	}
+	select {
+	case s.importJobs <- renderJob{Hash: "link-" + job.key, link: job, download: true}:
+		s.linkJobs[job.key] = job
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Service) cancelChannelLinksLocked(channelID string) []context.CancelFunc {
-	var cancels []context.CancelFunc
-	for key, chs := range s.linkChannels {
-		delete(chs, channelID)
-		if len(chs) > 0 {
-			continue
-		}
-		delete(s.linkChannels, key)
-		if ent, ok := s.linkCache[key]; ok {
+	for key, ent := range s.linkCache {
+		delete(ent.channels, channelID)
+		if len(ent.channels) == 0 {
 			ent.Pin = time.Time{}
 			s.linkCache[key] = ent
 		}
-		if s.manualLink[key] {
-			continue
+	}
+	return s.detachLinksLocked(func(d linkDemand) bool { return !d.manual && d.channel == channelID })
+}
+
+func (s *Service) cancelLinkClip(reelID string, c ReelClip) {
+	ref := clipRef{reelID, c.ID}
+	s.mu.Lock()
+	cancels := s.detachLinksLocked(func(d linkDemand) bool { return d.clipRef == ref })
+	s.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func (s *Service) detachLinksLocked(remove func(linkDemand) bool) []context.CancelFunc {
+	var cancels []context.CancelFunc
+	for _, job := range s.linkJobs {
+		for demand := range job.demand {
+			if remove(demand) {
+				delete(job.demand, demand)
+			}
 		}
-		delete(s.pending, "link-"+key)
-		if fn := s.linkCancels[key]; fn != nil {
-			cancels = append(cancels, fn)
+		if len(job.demand) == 0 && job.cancel != nil {
+			job.abandoned = true
+			cancels = append(cancels, job.cancel)
 		}
 	}
 	return cancels
 }
 
-func (s *Service) cancelLinkClip(reelID string, c ReelClip) {
-	m, ok := s.lookupReelClipMeta(reelID, c.ID)
-	if !ok || m.Source == "" {
+func (s *Service) runLinkJob(job *linkJob) {
+	s.mu.Lock()
+	now := s.now()
+	for demand, boundary := range job.demand {
+		if !demand.manual && !boundary.IsZero() && !boundary.After(now) {
+			delete(job.demand, demand)
+		}
+	}
+	if len(job.demand) == 0 {
+		delete(s.linkJobs, job.key)
+		s.mu.Unlock()
 		return
 	}
-	key := s.linkKeyForMeta(m)
-	s.mu.Lock()
-	cancel := s.linkCancels[key]
-	delete(s.linkCancels, key)
-	delete(s.manualLink, key)
-	delete(s.linkChannels, key)
-	delete(s.pending, "link-"+key)
+	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Minute)
+	job.cancel = cancel
+	job.status = "downloading"
 	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	defer cancel()
+
+	ent, problem, err := s.renderLink(ctx, job)
+	s.finishLinkJob(job, ent, problem, err)
 }
 
-func (s *Service) runLinkJob(parent context.Context, key, reelID, clipID string, manual bool) error {
-	if err := s.o.OperatorPolicy.Require(operatorpolicy.VideoEncode); err != nil {
-		return err
-	}
-	now := s.now()
+func (s *Service) linkProgress(job *linkJob, status string, progress float64) {
 	s.mu.Lock()
-	if ent, ok := s.linkCache[key]; ok {
-		if len(s.linkChannels[key]) > 0 {
-			ent.Pin = now.Add(3 * time.Hour)
-			s.linkCache[key] = ent
-		}
-		delete(s.manualLink, key)
-		s.mu.Unlock()
-		return nil
-	}
-	if !manual && !s.manualLink[key] && len(s.linkChannels[key]) == 0 {
-		s.mu.Unlock()
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
-	if s.linkCancels == nil {
-		s.linkCancels = map[string]context.CancelFunc{}
-	}
-	s.linkCancels[key] = cancel
+	job.status, job.progress = status, progress
 	s.mu.Unlock()
+}
 
-	defer func() {
-		s.mu.Lock()
-		delete(s.linkCancels, key)
-		delete(s.manualLink, key)
-		s.mu.Unlock()
-		cancel()
-	}()
-
-	r, err := s.Reel(ctx, reelID)
-	if err != nil {
-		return nil
+func (s *Service) renderLink(ctx context.Context, job *linkJob) (linkEntry, string, error) {
+	if err := s.o.OperatorPolicy.Require(operatorpolicy.VideoEncode); err != nil {
+		return linkEntry{}, err.Error(), err
 	}
-	var clip *ReelClip
-	for i := range r.Clips {
-		if r.Clips[i].ID == clipID {
-			clip = &r.Clips[i]
-			break
-		}
-	}
-	if clip == nil || !clip.Link || clip.Source == "" {
-		return nil
-	}
-	c := *clip
-	c.Status = "downloading"
-	c.Error = ""
-	c.Progress = 0
-	_ = s.clipProgress(ctx, reelID, c)
-
-	recordFail := func(e error) {
-		if errors.Is(e, context.Canceled) && (parent.Err() != nil || s.linkAbandoned(key)) {
-			c.Status = "ready"
-			c.Progress = 0
-			_ = s.clipProgress(s.ctx, reelID, c)
-			return
-		}
-		s.mu.Lock()
-		if s.failed == nil {
-			s.failed = map[string]failure{}
-		}
-		f := s.failed["link-"+key]
-		f.delay = min(max(2*f.delay, 5*time.Second), 5*time.Minute)
-		f.retry = s.now().Add(f.delay)
-		s.failed["link-"+key] = f
-		s.mu.Unlock()
-
-		s.linkFailLog.Fail(e, "reel", reelID, "clip", clipID, "source", c.Source)
-		c.Status = "error"
-		c.Error = e.Error()
-		c.Progress = 0
-		_ = s.clipProgress(s.ctx, reelID, c)
-	}
-
-	dl, err := s.downloadLinkMedia(ctx, c.Source, func(pct float64) {
-		c.Progress = min(49, pct*0.5)
-		_ = s.clipProgress(ctx, reelID, c)
+	dl, err := s.downloadLinkMedia(ctx, job.source, func(pct float64) {
+		s.linkProgress(job, "downloading", min(49, pct*0.5))
 	})
 	if err != nil {
-		recordFail(err)
-		return nil
+		return linkEntry{}, err.Error(), err
 	}
 	defer dl.cleanup()
 
+	const conversionError = "Could not prepare this video."
 	if err := os.MkdirAll(s.linkDir(), 0o750); err != nil {
-		recordFail(err)
-		return nil
+		return linkEntry{}, conversionError, err
 	}
-	c.Status = "converting"
-	c.Progress = 50
-	_ = s.clipProgress(ctx, reelID, c)
-
-	convCtx := ctx
-	release := func() {}
+	s.linkProgress(job, "converting", 50)
 	if s.o.Acquire != nil {
-		var acqErr error
-		convCtx, release, acqErr = s.o.Acquire(ctx)
-		if acqErr != nil {
-			recordFail(acqErr)
-			return nil
+		convCtx, release, err := s.o.Acquire(ctx)
+		if err != nil {
+			return linkEntry{}, conversionError, err
 		}
+		defer release()
+		ctx = convCtx
 	}
-	outPath := filepath.Join(s.linkDir(), key+".mp4")
-	dur, err := s.normalizeClipFile(convCtx, r, dl.path, outPath, func(pct float64) {
-		c.Progress = 50 + min(49, pct*0.5)
-		_ = s.clipProgress(ctx, reelID, c)
+	out := filepath.Join(s.linkDir(), job.key+".mp4")
+	dur, err := s.normalizeClipFile(ctx, job.plan, dl.path, out, func(pct float64) {
+		s.linkProgress(job, "converting", 50+min(49, pct*0.5))
 	})
-	release()
 	if err != nil {
-		recordFail(err)
-		return nil
+		return linkEntry{}, conversionError, err
 	}
-	st, err := os.Stat(outPath)
-	if err != nil || st.Size() <= 0 {
-		_ = os.Remove(outPath)
-		if err == nil {
-			err = fmt.Errorf("normalized link clip is empty")
-		}
-		recordFail(err)
-		return nil
+	st, err := nonemptyClipFile(out)
+	if err != nil {
+		_ = os.Remove(out)
+		return linkEntry{}, conversionError, err
 	}
-
-	airedAt := s.now()
-	metaBytes, _ := json.Marshal(linkCacheMeta{
-		DurationMS:    dur.Milliseconds(),
-		LastAiredUnix: airedAt.Unix(),
-		Title:         dl.title,
-		Attribution:   dl.attribution,
-	})
-	_ = os.WriteFile(filepath.Join(s.linkDir(), key+".json"), metaBytes, 0o640)
-
-	s.mu.Lock()
-	delete(s.failed, "link-"+key)
-	pin := time.Time{}
-	if len(s.linkChannels[key]) > 0 {
-		pin = airedAt.Add(3 * time.Hour)
-	}
-	s.linkCache[key] = linkEntry{
-		Path:        outPath,
-		Size:        st.Size(),
-		Duration:    dur,
-		LastAired:   airedAt,
-		Pin:         pin,
-		Title:       dl.title,
-		Attribution: dl.attribution,
-	}
-	s.evictLinksLocked(key)
-	s.mu.Unlock()
-
-	s.linkFailLog.OK()
-
-	if c.AutoName && dl.title != "" {
-		c.Name = dl.title
-		c.AutoName = false
-	} else {
-		_ = s.db.QueryRowContext(s.ctx, "SELECT name FROM onair_reel_clips WHERE id=? AND reel_id=?", c.ID, reelID).Scan(&c.Name)
-	}
-	if c.Attribution == "" && dl.attribution != "" {
-		c.Attribution = dl.attribution
-	}
-	if c.DurationMS <= 0 {
-		c.DurationMS = dur.Milliseconds()
-	}
-	c.Status = "ready"
-	c.Error = ""
-	c.Progress = 100
-	if err := s.setClip(s.ctx, reelID, c); err == nil {
-		s.mu.Lock()
-		if m, ok := s.reelClipIndex[reelID+"\x00"+c.ID]; ok {
-			m.DurationMS = c.DurationMS
-			s.reelClipIndex[reelID+"\x00"+c.ID] = m
-		}
-		s.mu.Unlock()
-		s.notifyReelsChanged(s.ctx)
-	}
-	return nil
+	return linkEntry{Path: out, Size: st.Size(), Duration: dur, LastAired: s.now(), Title: dl.title, Attribution: dl.attribution}, "", nil
 }
 
-func (s *Service) linkAbandoned(key string) bool {
+func (s *Service) finishLinkJob(job *linkJob, ent linkEntry, problem string, err error) {
+	s.clipMu.Lock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return !s.manualLink[key] && len(s.linkChannels[key]) == 0
+	if len(job.demand) == 0 || s.ctx.Err() != nil {
+		if ent.Path != "" {
+			_ = os.Remove(ent.Path)
+		}
+		delete(s.linkJobs, job.key)
+		s.mu.Unlock()
+		s.clipMu.Unlock()
+		return
+	}
+	if job.abandoned && errors.Is(err, context.Canceled) {
+		// A new request may have joined while an abandoned attempt stopped.
+		job.cancel, job.progress, job.abandoned = nil, 0, false
+		if s.queueLinkLocked(job) {
+			s.mu.Unlock()
+			s.clipMu.Unlock()
+			return
+		}
+	}
+	refs := map[clipRef]bool{}
+	ent.channels = map[string]bool{}
+	for demand := range job.demand {
+		refs[demand.clipRef] = true
+		if !demand.manual {
+			ent.channels[demand.channel] = true
+		}
+	}
+	s.mu.Unlock()
+
+	for ref := range refs {
+		meta, ok := s.lookupReelClipMeta(ref.reel, ref.clip)
+		if !ok || !meta.Link || s.linkKeyForMeta(meta) != job.key {
+			continue
+		}
+		c, readErr := s.reelClip(s.ctx, ref.reel, ref.clip)
+		if readErr != nil || !c.Link || c.Source != job.source {
+			continue
+		}
+		c.Status, c.Error, c.Progress = "error", problem, 0
+		if err == nil {
+			c.Status, c.Error, c.Progress = "ready", "", 100
+			if c.AutoName && ent.Title != "" {
+				c.Name, c.AutoName = ent.Title, false
+			}
+			if c.Attribution == "" {
+				c.Attribution = ent.Attribution
+			}
+		}
+		if writeErr := s.setClip(s.ctx, ref.reel, c); writeErr != nil && !errors.Is(writeErr, ErrNotFound) {
+			s.o.Logger.Warn("could not save reel clip result", "clip", ref.clip, "error", writeErr)
+		}
+	}
+
+	if err == nil {
+		b, _ := json.Marshal(linkCacheMeta{DurationMS: ent.Duration.Milliseconds(), LastAiredUnix: ent.LastAired.Unix(), Title: ent.Title, Attribution: ent.Attribution})
+		_ = os.WriteFile(filepath.Join(s.linkDir(), job.key+".json"), b, 0o640)
+	}
+	s.mu.Lock()
+	delete(s.linkJobs, job.key)
+	hash := "link-" + job.key
+	if err == nil {
+		delete(s.failed, hash)
+		if len(ent.channels) > 0 {
+			ent.Pin = ent.LastAired.Add(3 * time.Hour)
+		}
+		s.linkCache[job.key] = ent
+		s.evictLinksLocked(job.key)
+	} else {
+		if s.failed == nil {
+			s.failed = map[string]failure{}
+		}
+		f := s.failed[hash]
+		f.delay = min(max(2*f.delay, 5*time.Second), 5*time.Minute)
+		f.retry = s.now().Add(f.delay)
+		s.failed[hash] = f
+	}
+	s.mu.Unlock()
+	s.clipMu.Unlock()
+	if err == nil {
+		s.linkFailLog.OK()
+		s.notifyReelsChanged(s.ctx)
+	} else {
+		s.linkFailLog.Fail(err, "source", job.source)
+	}
 }
 
 func (s *Service) loadLinkCache() {

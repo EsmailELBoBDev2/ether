@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -60,6 +61,42 @@ func TestPrepareTextBurnReusesAuthoredSubtitleCache(t *testing.T) {
 	got, err := os.ReadFile(spec.TextBurnPath)
 	if err != nil || string(got) != string(subtitle) {
 		t.Fatalf("staged subtitle = %q, %v", got, err)
+	}
+}
+
+func TestColdHLSCancelStopsUnindexedTextBurnScan(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fr := newFakeRunner()
+	fr.runFunc = func(scanCtx context.Context, cmd Command) error {
+		if argValue(cmd.Args, "-c:s") != "copy" || argValue(cmd.Args, "-f") != "ass" {
+			return errUnhandled
+		}
+		if deadline, ok := scanCtx.Deadline(); !ok || time.Until(deadline) > burnSubtitleStageTimeout {
+			return errors.New("fallback scan has no staging deadline")
+		}
+		cancel()
+		if err := scanCtx.Err(); err != nil {
+			return err
+		}
+		return errors.New("fallback scan outlived its canceled start request")
+	}
+	m := newTestManager(t, fr, config.Transcode{})
+	input := filepath.Join(t.TempDir(), "uncued.mkv")
+	header := ebmlEl(mkvEBML, 0, ebmlS(0x4282, "matroska"))
+	cluster := ebmlEl(mkvCluster, 0, ebmlU(mkvTimestamp, 0))
+	file := append(header, ebmlEl(mkvSegment, 0, cluster)...)
+	if err := os.WriteFile(input, file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req := core.HLSRequest{
+		InputURL: input,
+		Info:     mustParse(t, "mkv_pgs.json"),
+		Decision: core.Decision{Kind: core.DecisionTranscode, Container: ContainerFMP4, VideoCodec: "h264",
+			AudioStream: 1, AudioCopy: true, SubtitleStream: 5, BurnSubtitles: true},
+	}
+	if _, err := m.StartHLS(ctx, req); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cold HLS start = %v, want scan cancellation", err)
 	}
 }
 

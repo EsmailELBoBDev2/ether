@@ -21,6 +21,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/subtitles"
 )
 
+// Bound preparation even if a source keeps sending bytes too slowly to
+// finish a full-track scan. The encoder watchdog starts after preparation.
+const burnSubtitleStageTimeout = 4 * time.Minute
+
 func (s runSpec) embeddedTextBurn() *core.StreamInfo {
 	if !s.Decision.BurnSubtitles || s.Decision.VideoCopy || s.Info.Video() == nil || !s.Features.hasFilter("subtitles") {
 		return nil
@@ -67,7 +71,7 @@ func (m *Manager) prepareTextBurn(ctx context.Context, spec *runSpec, ffmpeg, di
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(WithSubtitleSource(ctx, source), burnPreloadGrace)
+	ctx, cancel := context.WithTimeout(WithSubtitleSource(ctx, source), burnSubtitleStageTimeout)
 	defer cancel()
 	var reader io.ReaderAt
 	var size int64
@@ -94,6 +98,9 @@ func (m *Manager) prepareTextBurn(ctx context.Context, spec *runSpec, ffmpeg, di
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if len(data) == 0 {
 		// A selected track may be empty. The SRT demuxer cannot open an
 		// empty file, but a valid ASS header renders no cues.
@@ -113,6 +120,9 @@ func (m *Manager) prepareTextBurn(ctx context.Context, spec *runSpec, ffmpeg, di
 		if err := m.stageBurnFonts(ctx, *spec, ffmpeg, staging, reader, size, data); err != nil {
 			return err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := os.WriteFile(filepath.Join(staging, filepath.Base(path)), data, 0o600); err != nil {
 		return err
@@ -312,6 +322,8 @@ func (m *Manager) extractBurnSubtitle(ctx context.Context, spec runSpec, ffmpeg 
 	}
 	args = append(args, httpArgs...)
 	args = appendInputHeaders(args, spec.commandHeaders())
+	// The subtitles filter loads its script when it starts. Scan from the
+	// beginning so a cue that started before a seek is present in that script.
 	args = append(args, "-copyts", "-start_at_zero", "-i", spec.Input, "-map", fmt.Sprintf("0:%d", index),
 		"-c:s", codec, "-f", format, "pipe:1")
 	var data bytes.Buffer

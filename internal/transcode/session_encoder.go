@@ -450,7 +450,12 @@ func (s *Session) PrimedOpeningRenditionID() string {
 
 // startRunForLocked starts a run and, when playback tracing is on, records why.
 func (s *Session) startRunForLocked(seg int, bigProbe bool, reason string) error {
-	err := s.tryStartRunForLocked(seg, bigProbe, reason)
+	return s.startRunForContextLocked(context.Background(), seg, bigProbe, reason)
+}
+
+func (s *Session) startRunForContextLocked(ctx context.Context, seg int, bigProbe bool, reason string) error {
+	s.traceCause = reason
+	err := s.startRunWithDemandLocked(ctx, seg, bigProbe, false)
 	if err == errStartSuperseded {
 		return nil // The newer run owns this session's encoder.
 	}

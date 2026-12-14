@@ -2008,7 +2008,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	// A ladder has no selected rendition until the first media/init GET.
 	// Avoid encoding an expensive base only to discard it at that GET.
 	if !req.LazyStart && (len(rungs) <= 1 || len(warmAt) > 0) {
-		err = s.startRunForLocked(startSeg, false, "session start")
+		err = s.startRunForContextLocked(ctx, startSeg, false, "session start")
 	}
 	encodesVideo := s.decision.EncodesVideo(s.info)
 	s.mu.Unlock()

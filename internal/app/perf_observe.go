@@ -189,6 +189,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		var outcome catalogueOutcome
 		var catalogueTiming *perftrace.CatalogueTiming
 		if catalogueDeadlineRoute(surface, r) {
+			stats.TrackOpenStatements()
 			ctx = context.WithValue(ctx, catalogueOutcomeKey{}, &outcome)
 			ctx, catalogueTiming = perftrace.WithCatalogueTiming(ctx)
 		}
@@ -628,5 +629,9 @@ func summarizeStatement(st store.StatementStat) string {
 	if len(sql) > 160 {
 		sql = textclip.Bytes(sql, 160) + "…"
 	}
-	return sql + " ×" + strconv.FormatInt(st.Count, 10) + " rows=" + strconv.FormatInt(st.Rows, 10) + " " + st.Time.Round(time.Millisecond).String()
+	summary := sql + " ×" + strconv.FormatInt(st.Count, 10) + " rows=" + strconv.FormatInt(st.Rows, 10) + " " + st.Time.Round(time.Millisecond).String()
+	if st.Open != 0 {
+		summary += " in progress"
+	}
+	return summary
 }

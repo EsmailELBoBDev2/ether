@@ -130,6 +130,7 @@ func (c *pgConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx,
 	debug := storeDebugEnabled(ctx)
 	if rec != nil || debug {
 		start := time.Now()
+		open := trackStatement(rec, query, start)
 		defer func() {
 			d := time.Since(start)
 			if rec != nil {
@@ -167,7 +168,7 @@ func measurePGExec(ctx context.Context, query string, exec func() (driver.Result
 		defer func() {
 			d := time.Since(start)
 			if rec != nil {
-				rec.record(query, 0, d)
+				finishStatement(rec, open, query, 0, d)
 				if classifySQL(query, true)&mutates != 0 {
 					rec.wrote()
 				}
@@ -193,6 +194,7 @@ func measurePGQuery(ctx context.Context, query string, run func() (driver.Rows, 
 		return run()
 	}
 	start := time.Now()
+	open := trackStatement(rec, query, start)
 	rows, err := run()
 	d := time.Since(start)
 	if debug {
@@ -205,10 +207,10 @@ func measurePGQuery(ctx context.Context, query string, run func() (driver.Rows, 
 		rec.wrote()
 	}
 	if err != nil {
-		rec.record(query, 0, d)
+		finishStatement(rec, open, query, 0, d)
 		return nil, err
 	}
-	return countRows(rows, rec, query, d), nil
+	return countRows(rows, rec, query, d, open), nil
 }
 
 func (c *pgConn) Ping(ctx context.Context) error { return c.inner.Ping(ctx) }

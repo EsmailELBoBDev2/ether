@@ -386,10 +386,11 @@ func (s stmtHold) ExecContext(ctx context.Context, args []driver.NamedValue) (_ 
 		return s.exec(ctx, args)
 	}
 	start := time.Now()
+	open := trackStatement(rec, s.query, start)
 	res, err := s.exec(ctx, args)
 	d := time.Since(start)
 	if rec != nil {
-		rec.record(s.query, 0, d)
+		finishStatement(rec, open, s.query, 0, d)
 		if kind&mutates != 0 {
 			rec.wrote()
 		}
@@ -439,6 +440,7 @@ func (s stmtHold) queryRows(ctx context.Context, args []driver.NamedValue, kind 
 		return s.run(ctx, args)
 	}
 	start := time.Now()
+	open := trackStatement(rec, s.query, start)
 	rows, err := s.run(ctx, args)
 	d := time.Since(start)
 	if debug {
@@ -449,10 +451,10 @@ func (s stmtHold) queryRows(ctx context.Context, args []driver.NamedValue, kind 
 			rec.wrote()
 		}
 		if err != nil {
-			rec.record(s.query, 0, d)
+			finishStatement(rec, open, s.query, 0, d)
 			return nil, err
 		}
-		return countRows(rows, rec, s.query, d), nil
+		return countRows(rows, rec, s.query, d, open), nil
 	}
 	return rows, err
 }

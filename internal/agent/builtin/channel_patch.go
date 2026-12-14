@@ -8,7 +8,7 @@ import (
 )
 
 func channelChanged() error {
-	return tools.Userf("The channel changed. Review a fresh proposal.")
+	return tools.Userf("channel changed; review a fresh proposal")
 }
 
 func recordChannelRevision(input map[string]any, revision string) (string, error) {
@@ -24,7 +24,7 @@ func recordChannelRevision(input map[string]any, revision string) (string, error
 func patchChannelLook(before *livetv.ChannelLook, raw json.RawMessage) (*livetv.ChannelLook, error) {
 	var patch map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &patch); err != nil {
-		return nil, tools.Userf("Invalid channel look.")
+		return nil, tools.Userf("invalid channel look")
 	}
 	if patch == nil {
 		return nil, nil
@@ -40,7 +40,7 @@ func patchChannelLook(before *livetv.ChannelLook, raw json.RawMessage) (*livetv.
 	merged, _ := json.Marshal(fields)
 	var look livetv.ChannelLook
 	if err := json.Unmarshal(merged, &look); err != nil {
-		return nil, tools.Userf("Invalid channel look.")
+		return nil, tools.Userf("invalid channel look")
 	}
 	return &look, nil
 }

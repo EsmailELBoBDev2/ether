@@ -94,8 +94,16 @@ func (s *Service) SaveChannelLook(ctx context.Context, id, revision string, look
 	if err != nil {
 		return Channel{}, err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE livetv_channels SET data=? WHERE id=?", string(data), id); err != nil {
+	result, err := tx.ExecContext(ctx, "UPDATE livetv_channels SET data=? WHERE id=? AND CAST(data AS TEXT)=?", string(data), id, raw)
+	if err != nil {
 		return Channel{}, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return Channel{}, err
+	}
+	if changed != 1 {
+		return Channel{}, ErrChannelChanged
 	}
 	if err := tx.Commit(); err != nil {
 		return Channel{}, err
@@ -104,9 +112,7 @@ func (s *Service) SaveChannelLook(ctx context.Context, id, revision string, look
 	c.Look = look
 	s.captureBreakOwner(ctx, id)
 	s.invalidate(id, "")
-	if err := s.refreshVirtualGuideIfWarm(ctx); err != nil {
-		return c, err
-	}
+	s.RequestGuideRefresh()
 	s.wakeBreakLoop()
 	s.bumpLineup()
 	return c, nil

@@ -438,7 +438,7 @@ func saveReviewedChannel(ctx context.Context, writer channelLookWriter, draft li
 		saved, err := w.SaveChannelRevision(ctx, draft, revision)
 		if errors.Is(err, livetv.ErrChannelChanged) {
 			if creating {
-				return w.Channel(ctx, draft.ID)
+				return writer.Channel(ctx, draft.ID)
 			}
 			return livetv.Channel{}, channelChanged()
 		}

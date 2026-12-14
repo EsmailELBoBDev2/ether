@@ -56,7 +56,7 @@ func (i *instance) nowAvailablePage(r *http.Request, v *frontend.Viewer, query f
 		if err != nil {
 			return nil, false, err
 		}
-		titles, exact := readyShelfTitles(rows, fetch)
+		titles, exact := readyShelfTitles(rows)
 		return titles, exact, nil
 	}, query)
 	if err != nil {

@@ -68,12 +68,14 @@ func (i *instance) nowAvailableName(r *http.Request, v *frontend.Viewer) (string
 // readyShelfTitles interleaves configured shelves in layout order and emits
 // each title once. An expanded prefix of a shelf does not jump ahead of
 // titles already read from another shelf at the same depth.
-func readyShelfTitles(rows []frontend.Row, depth int) ([]frontend.Title, bool) {
+func readyShelfTitles(rows []frontend.Row) ([]frontend.Title, bool) {
 	shelves := make([][]frontend.Title, 0, len(rows))
+	depth := 0
 	exact := true
 	for _, row := range rows {
 		row = sectionTitleRow(row)
 		shelves = append(shelves, row.Items)
+		depth = max(depth, len(row.Items))
 		exact = exact && !row.ScanTruncated && (!row.More || row.RankedTop10)
 	}
 	seen := make(map[frontend.RatingKey]bool)

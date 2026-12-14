@@ -302,16 +302,19 @@ export function CatalogFilterBar({
           }
           action={
             aiEnabled ? (
-              <Button
-                size="icon"
-                type="button"
-                variant="ghost"
-                aria-label={t("Search with AI")}
-                disabled={aiBusy || !(params.get("q") || "").trim()}
-                onClick={() => onAISearch?.(latestParams.current.get("q") || "")}
-              >
-                <Sparkles size={15} className={aiBusy ? "animate-pulse" : ""} />
-              </Button>
+              <CatalogToolbarTooltip label={t("Search with AI")}>
+                <Button
+                  size="icon"
+                  type="button"
+                  variant="ghost"
+                  className="catalog-search-action"
+                  aria-label={t("Search with AI")}
+                  disabled={aiBusy || !(params.get("q") || "").trim()}
+                  onClick={() => onAISearch?.(latestParams.current.get("q") || "")}
+                >
+                  <Sparkles size={15} className={aiBusy ? "animate-pulse" : ""} aria-hidden />
+                </Button>
+              </CatalogToolbarTooltip>
             ) : null
           }
         />

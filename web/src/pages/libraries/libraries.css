@@ -290,7 +290,7 @@
   padding-inline: 0;
 }
 
-/* The English labeled row uses about 1101px with a 192px search and 4px gaps.
+/* The English labeled row uses about 1105px with a 192px search and 4px gaps.
    At 1440px the open sidebar and page gutters leave about 1142px. */
 @container library-list (width >= 70rem) {
   .catalog-query-unified .catalog-find-title > svg {

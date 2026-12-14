@@ -34,6 +34,9 @@ func (s *Server) timelineWatch(ctx context.Context, pr *Request, key frontend.Ra
 	}
 	queue := strconv.FormatInt(queueItem, 10)
 	if title != nil && spokenAudioClass(title.MediaClass) {
+		if frontend.WatchOriginFrom(ctx).TimelinePositionOmitted {
+			return frontend.WithTimelineStored(ctx), nil, nil
+		}
 		writer.SpokenAudio = true
 		if duration <= 0 {
 			duration = title.Runtime
@@ -46,7 +49,7 @@ func (s *Server) timelineWatch(ctx context.Context, pr *Request, key frontend.Ra
 			}
 			key, queue = book.book.Key, book.book.Key.String()
 			offset, duration = span.start+min(offset, span.end-span.start), span.total
-			writer.SuppressCompletion = !span.last
+			writer.SuppressCompletion, writer.TrackEnd = !span.last, span.end
 			ctx = frontend.WithHistoryTitle(ctx, book.book)
 			storedCtx, result, err := frontend.StoreTimeline(ctx, writer, s.now, restoreContinue, pr.User.ID, key, offset, duration, status, queue, offline)
 			if result != nil {

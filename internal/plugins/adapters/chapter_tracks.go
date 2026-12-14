@@ -6,6 +6,21 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+// Only chapter expansion and chapter-key lookup ask for cached probe facts.
+func (c *KindCatalog) withCachedAudioChapters(parent core.Title) core.Title {
+	if c.cachedAudioProbe == nil || len(parent.AudioChapters) > 0 || parent.ChildCount > 1 ||
+		parent.MediaClass != core.MediaClassAudiobook && parent.MediaClass != core.MediaClassPodcast {
+		return parent
+	}
+	if info, ok := c.cachedAudioProbe(parent.Key); ok && !info.Estimated && len(info.Chapters) > 0 {
+		parent.AudioChapters = info.Chapters
+		if info.Duration > 0 {
+			parent.Runtime = info.Duration
+		}
+	}
+	return parent
+}
+
 // chapterTracks only splits a single file when the declared chapter intervals
 // are usable. Otherwise its normal whole-file child retains the markers.
 func chapterTracks(parent core.Title) []core.Title {

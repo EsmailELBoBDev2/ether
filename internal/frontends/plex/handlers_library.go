@@ -125,6 +125,12 @@ func (s *Server) sectionPrefs(sec Section) []model.Setting {
 	collections := set("collectionMode", "Collections", "How to display collections on the Library tab.", "int", "2", "2",
 		"0:Hide collections but show their items|1:Hide items which are in collections|2:Show collections and their items")
 	original := set("originalTitles", "Use original titles", "Use the original titles for all items regardless of the library language.", "bool", "false", "false", "")
+	if sec.SpokenAudio {
+		// Plex music clients inspect this server preference before resuming.
+		progress := set("storeTrackOffset", "", "", "bool", "true", "true", "")
+		progress.Hidden = true
+		return []model.Setting{visibility, collections, progress}
+	}
 	if sec.Type == frontend.TypeShow {
 		return []model.Setting{
 			visibility,
@@ -238,6 +244,9 @@ func (s *Server) handleSections(w http.ResponseWriter, r *http.Request) {
 			Hidden:           model.Ptr(0),
 			Location:         []model.Location{{ID: sec.ID, Path: location}},
 		})
+		if sec.SpokenAudio {
+			mc.Directory[len(mc.Directory)-1].Extra = []model.Attr{model.A("storeTrackOffset", true)}
+		}
 	}
 	mc.Size = len(mc.Directory)
 	s.write(w, r, mc)

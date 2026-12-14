@@ -19,7 +19,7 @@ func (c *KindCatalog) readChildParts(ctx context.Context, rec pluginitems.KindRe
 	prefix := "part:"
 	var titles []core.Title
 	if q.SplitAudioChapters && (cursor == "" || strings.HasPrefix(cursor, "chapter:")) {
-		titles = chapterTracks(parent)
+		titles = chapterTracks(c.withCachedAudioChapters(parent))
 		if len(titles) > 0 {
 			prefix = "chapter:"
 		}

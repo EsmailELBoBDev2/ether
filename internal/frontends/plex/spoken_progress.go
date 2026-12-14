@@ -21,6 +21,11 @@ func (span spokenTrackSpan) trackOffset(bookOffset time.Duration) time.Duration 
 	return 0
 }
 
+type spokenTrackProgress struct {
+	book frontend.RatingKey
+	span spokenTrackSpan
+}
+
 type spokenBookTracks struct {
 	book  *frontend.Title
 	spans map[frontend.RatingKey]spokenTrackSpan

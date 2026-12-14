@@ -29,6 +29,7 @@ func SetResumeAfter(seconds int) {
 type Writer struct {
 	SpokenAudio        bool
 	SuppressCompletion bool
+	TrackEnd           time.Duration
 	frontend.State
 	Store *Store
 	Now   func() time.Time
@@ -135,6 +136,11 @@ func (s Writer) StoreTimeline(ctx context.Context, user int64, key frontend.Rati
 		return frontend.TimelinePersistenceResult{}, err
 	}
 	out := frontend.TimelinePersistenceResult{PlaybackState: "ignore", ViewOffset: cur.ViewOffset, ViewCount: cur.ViewCount}
+	if s.TrackEnd > 0 && status == "stopped" && cur.ViewOffset >= s.TrackEnd && offset < cur.ViewOffset {
+		// A late stop from the previous track cannot rewind the book after
+		// the following track has already reported its position.
+		return out, nil
+	}
 	if offline != nil {
 		if *offline < 0 {
 			return out, nil

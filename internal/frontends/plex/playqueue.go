@@ -157,13 +157,17 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if start == 0 && !shuffle && q.Get("type") != "video" && len(keys) > 1 &&
-		q.Get("resume") != "0" && q.Get("viewOffset") != "0" {
+	if q.Get("type") != "video" && len(keys) > 0 {
 		if path, err := uriPath(uri); err == nil {
 			key := keyFromPath(path)
-			if key.IsPluginKey() {
-				if book, err := s.kindItem(frontend.WithNoContainerExpand(ctx), pr, key); err == nil {
-					start = s.spokenResumeKey(ctx, pr, book, keys)
+			if key.IsPluginKey() && (start == 0 || start == key) {
+				if book, err := s.kindItem(frontend.WithNoContainerExpand(ctx), pr, key); err == nil && s.isSpokenAlbum(ctx, book) {
+					start = keys[0]
+					if !shuffle && q.Get("resume") != "0" && q.Get("viewOffset") != "0" {
+						if resumed := s.spokenResumeKey(ctx, pr, book, keys); resumed != 0 {
+							start = resumed
+						}
+					}
 				}
 			}
 		}
@@ -442,6 +446,20 @@ func (s *Server) expandQueueURIAt(ctx context.Context, pr *Request, uri string, 
 	}
 	if err != nil {
 		return nil, err
+	}
+	if continuous && len(keys) == 1 && keys[0].IsPluginKey() {
+		if track, err := s.kindItem(frontend.WithNoContainerExpand(ctx), pr, keys[0]); err == nil &&
+			track != nil && spokenAudioClass(track.MediaClass) && track.ParentKey != 0 && track.ParentKey != track.Key {
+			if book, err := s.kindItem(frontend.WithNoContainerExpand(ctx), pr, track.ParentKey); err == nil && s.isSpokenAlbum(ctx, book) {
+				if chapters, err := s.expandKey(ctx, pr, book.Key); err == nil {
+					for i, key := range chapters {
+						if key == track.Key {
+							return chapters[i:], nil
+						}
+					}
+				}
+			}
+		}
 	}
 	if !continuous || len(keys) != 1 || keys[0].Kind() != frontend.KindEpisode {
 		return keys, nil

@@ -469,6 +469,7 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 	}
 	// Unknown integer keys are accepted by this legacy writer but create no row.
 	known := false
+	var pluginTitle *frontend.Title
 	switch key.Kind() {
 	case frontend.KindPlaylist:
 		if s.playlists() != nil {
@@ -480,8 +481,9 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 		known = err == nil
 	default:
 		if s.isExpKindKey(key) {
-			title, e := s.metadataTitle(frontend.WithNoContainerExpand(ctx), pr, key)
-			known = e == nil && title != nil && s.canSeePluginTitle(ctx, pr.User, title)
+			var e error
+			pluginTitle, e = s.metadataTitle(frontend.WithNoContainerExpand(ctx), pr, key)
+			known = e == nil && pluginTitle != nil && s.canSeePluginTitle(ctx, pr.User, pluginTitle)
 		} else if s.catalog() != nil {
 			var title *frontend.Title
 			var e error
@@ -498,6 +500,22 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	offset := time.Duration(n) * time.Millisecond
+	if pluginTitle != nil && spokenAudioClass(pluginTitle.MediaClass) {
+		status := q.Get("state")
+		if status == "" {
+			status = "paused"
+		}
+		_, result, writeErr := s.timelineWatch(frontend.WithHistoryTitle(ctx, pluginTitle), pr, key, offset, pluginTitle.Runtime, status, 0, pluginTitle, r)
+		if writeErr != nil {
+			s.writeErr(w, r, writeErr)
+			return
+		}
+		if result != nil {
+			s.observePlaybackReported(pr)
+			writeStateMutationOK(w)
+			return
+		}
+	}
 	if legacy, ok := s.state().(frontend.LegacyProgressWriter); ok {
 		err = legacy.LegacyProgress(ctx, pr.User.ID, key, offset)
 	} else {
@@ -537,6 +555,17 @@ func (s *Server) scrobble(w http.ResponseWriter, r *http.Request, watched bool) 
 			// track can mark the whole book watched.
 			writeStateMutationOK(w)
 			return
+		}
+		if watched {
+			st, err := s.state().Get(ctx, pr.User.ID, book.book.Key)
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			if st.ViewCount > 0 && st.ViewOffset == 0 {
+				writeStateMutationOK(w)
+				return
+			}
 		}
 		key, title = book.book.Key, book.book
 		ctx = frontend.WithHistoryTitle(ctx, title)

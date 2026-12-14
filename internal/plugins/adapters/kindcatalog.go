@@ -50,10 +50,11 @@ const (
 
 // KindCatalogDeps configures a KindCatalog adapter.
 type KindCatalogDeps struct {
-	Background      *lifecycle.Group
-	ScheduleNow     func() time.Time
-	TitleInLibrary  func(context.Context, core.Library, core.RatingKey) (bool, error)
-	TitlesInLibrary func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
+	Background       *lifecycle.Group
+	ScheduleNow      func() time.Time
+	CachedAudioProbe func(core.RatingKey) (core.MediaInfo, bool)
+	TitleInLibrary   func(context.Context, core.Library, core.RatingKey) (bool, error)
+	TitlesInLibrary  func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
 
 	Manager           *plugins.Manager
 	Libraries         *libraries.Service
@@ -100,12 +101,13 @@ type liveSearchMemo struct {
 // experience.PluginLibraries so client surfaces read exclusively from the
 // local store on browse, detail, children and facet paths.
 type KindCatalog struct {
-	background      *lifecycle.Group
-	scheduleNow     func() time.Time
-	hostKindsMu     sync.RWMutex
-	hostKinds       map[string]*HostKind
-	titleInLibrary  func(context.Context, core.Library, core.RatingKey) (bool, error)
-	titlesInLibrary func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
+	background       *lifecycle.Group
+	scheduleNow      func() time.Time
+	cachedAudioProbe func(core.RatingKey) (core.MediaInfo, bool)
+	hostKindsMu      sync.RWMutex
+	hostKinds        map[string]*HostKind
+	titleInLibrary   func(context.Context, core.Library, core.RatingKey) (bool, error)
+	titlesInLibrary  func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
 
 	syncCtx           context.Context
 	mgr               *plugins.Manager
@@ -152,6 +154,7 @@ func AttachKindCatalog(syncCtx context.Context, deps KindCatalogDeps) *KindCatal
 	c := &KindCatalog{
 		background:        deps.Background,
 		scheduleNow:       deps.ScheduleNow,
+		cachedAudioProbe:  deps.CachedAudioProbe,
 		syncCtx:           syncCtx,
 		titleInLibrary:    deps.TitleInLibrary,
 		titlesInLibrary:   deps.TitlesInLibrary,
@@ -1088,7 +1091,7 @@ func (c *KindCatalog) Item(ctx context.Context, key core.RatingKey) (experience.
 		if err != nil {
 			return experience.PluginItemView{}, err
 		}
-		titles := chapterTracks(parent.Title)
+		titles := chapterTracks(c.withCachedAudioChapters(parent.Title))
 		if index >= len(titles) {
 			return experience.PluginItemView{}, core.ErrNotFound
 		}
@@ -1464,7 +1467,7 @@ func (c *KindCatalog) ItemsMany(ctx context.Context, keys []core.RatingKey) (map
 		if pr.chapter {
 			titles, built := chapterPages[pr.parentKey]
 			if !built {
-				titles = chapterTracks(pp.view.Title)
+				titles = chapterTracks(c.withCachedAudioChapters(pp.view.Title))
 				chapterPages[pr.parentKey] = titles
 			}
 			if pr.partIdx < len(titles) {
@@ -1954,7 +1957,11 @@ func (c *KindCatalog) Ancestors(ctx context.Context, key core.RatingKey) ([]core
 	if c == nil || c.items == nil || c.libs == nil || !key.IsPluginKey() {
 		return nil, core.Library{}, core.ErrNotFound
 	}
-	if parentKey, _, isPart := key.PluginPart(); isPart {
+	parentKey, _, chapter := key.PluginChapter()
+	if !chapter {
+		parentKey, _, _ = key.PluginPart()
+	}
+	if parentKey != 0 {
 		anc, lib, err := c.Ancestors(ctx, parentKey)
 		if err != nil {
 			return nil, core.Library{}, err

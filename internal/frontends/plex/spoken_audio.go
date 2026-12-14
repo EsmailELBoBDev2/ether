@@ -87,7 +87,7 @@ func (s *Server) spokenAuthorAlbums(ctx context.Context, pr *Request, key fronte
 	if !ok {
 		return nil, frontend.Page{}, frontend.ErrNotFound
 	}
-	for _, sec := range s.userSections(pr.User) {
+	for _, sec := range s.userSectionsCtx(ctx, pr.User) {
 		if !sec.SpokenAudio || sec.AuthorFacet == "" || lib != 0 && sec.LibraryID != lib {
 			continue
 		}

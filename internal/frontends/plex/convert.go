@@ -560,7 +560,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 	// Per-user state.
 	if st, ok := o.state[t.Key]; ok {
 		m.ViewCount = st.ViewCount
-		if st.ViewOffset > 0 && isPlayable(t.Type) {
+		if st.ViewOffset > 0 && (isPlayable(t.Type) || spokenAudioClass(t.MediaClass) && m.Type == plexBaseAlbum) {
 			m.ViewOffset = ms(st.ViewOffset)
 		} else if st.Reading != nil && st.Reading.Fraction > 0 && t.Runtime > 0 && isPlayable(t.Type) {
 			m.ViewOffset = ms(time.Duration(st.Reading.Fraction * float64(t.Runtime)))
@@ -2399,22 +2399,13 @@ func (s *Server) stateFor(ctx context.Context, pr *Request, ts []frontend.Title)
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
-	var spoken map[frontend.RatingKey]struct {
-		book frontend.RatingKey
-		span spokenTrackSpan
-	}
+	var spoken map[frontend.RatingKey]spokenTrackProgress
 	for i := range ts {
 		if book, span, ok := s.spokenPartState(ctx, pr, &ts[i]); ok {
 			if spoken == nil {
-				spoken = make(map[frontend.RatingKey]struct {
-					book frontend.RatingKey
-					span spokenTrackSpan
-				})
+				spoken = make(map[frontend.RatingKey]spokenTrackProgress)
 			}
-			spoken[ts[i].Key] = struct {
-				book frontend.RatingKey
-				span spokenTrackSpan
-			}{book.book.Key, span}
+			spoken[ts[i].Key] = spokenTrackProgress{book.book.Key, span}
 			if !seen[book.book.Key] {
 				seen[book.book.Key] = true
 				keys = append(keys, book.book.Key)

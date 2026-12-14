@@ -24,7 +24,7 @@ import {
   toast,
 } from "@braedonsaunders/appkit-ui";
 import { Copy, KeyRound, Plus } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
@@ -33,7 +33,7 @@ import { ClusterRecovery } from "./ClusterRecovery";
 import { ClusterSetup } from "./ClusterSetup";
 import { SettingsRow } from "../../components/SettingsRow";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
-import { localized, t, tn } from "../../i18n";
+import { localized, t, t as translateSetupMessage, tn } from "../../i18n";
 import { api, errorMessage, uuid } from "../../lib/api";
 import { fixed, formatDateTime, parseTime, relativeTime } from "../../lib/format";
 import { useAsync, useInterval, type AsyncState } from "../../lib/hooks";
@@ -265,6 +265,12 @@ export function ClusterOverview() {
   useInterval(() => tick((n) => n + 1), 1000);
   const [addingNode, setAddingNode] = useState(false);
   const setup = useAsync((signal) => api.clusterSetupStatus(signal), []);
+  const reloadStatus = status.reload;
+  const reloadSetup = setup.reload;
+  const refreshSetup = useCallback(() => {
+    void reloadStatus();
+    void reloadSetup();
+  }, [reloadStatus, reloadSetup]);
   const settings = useAsync(
     async (signal) => (clustered ? api.clusterSettings(signal) : null),
     [clustered],
@@ -272,6 +278,7 @@ export function ClusterOverview() {
   useInterval(() => {
     void status.reload();
     if (clustered) void settings.reload();
+    else void setup.reload();
   }, CLUSTER_POLL_MS);
 
   if (status.error && !status.data)
@@ -285,10 +292,7 @@ export function ClusterOverview() {
           status={s}
           available={setup.data?.available ?? false}
           message={setup.data?.state === "failed" ? setup.data.message : undefined}
-          onComplete={() => {
-            void status.reload();
-            void setup.reload();
-          }}
+          onComplete={refreshSetup}
         />
       </DomainPage>
     );
@@ -672,7 +676,7 @@ function Standalone({
       {message ? (
         <Alert variant="destructive" role="alert">
           <AlertTitle>{t("Cluster setup needs attention")}</AlertTitle>
-          <AlertDescription>{message}</AlertDescription>
+          <AlertDescription>{translateSetupMessage(message)}</AlertDescription>
         </Alert>
       ) : null}
       <SettingsSection title={t("This server")}>

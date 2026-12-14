@@ -8,13 +8,15 @@ import {
   Select,
 } from "@braedonsaunders/appkit-ui";
 import { Check, Database, Network, Server } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAppOptional } from "../../app-context";
 import { Drawer } from "../../components/Drawer";
 import { Field, SecretInput } from "../../components/fields";
-import { t, tx } from "../../i18n";
+import { t, t as translateSetupMessage, tx } from "../../i18n";
 import { api, ApiError, errorMessage } from "../../lib/api";
+import { startupStatus } from "../../lib/ops";
+import { phaseText } from "../../lib/startup-text";
 import type { ClusterSetupRequest } from "../../lib/types";
 
 export function ClusterSetup({
@@ -25,6 +27,7 @@ export function ClusterSetup({
   onComplete: () => void;
 }) {
   const [mode, setMode] = useState<"create" | "join" | null>(null);
+  const close = useCallback(() => setMode(null), []);
   const app = useAppOptional();
   const configured = app?.boot.setupComplete ?? true;
   return (
@@ -66,12 +69,7 @@ export function ClusterSetup({
         </Alert>
       ) : null}
       {mode ? (
-        <SetupWizard
-          mode={mode}
-          configured={configured}
-          onClose={() => setMode(null)}
-          onComplete={onComplete}
-        />
+        <SetupWizard mode={mode} configured={configured} onClose={close} onComplete={onComplete} />
       ) : null}
     </>
   );
@@ -123,12 +121,13 @@ function SetupWizard({
 
   useEffect(() => {
     if (!waiting) return;
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
-        const state = await api.clusterSetupStatus();
-        if (cancelled) return;
+        const state = await api.clusterSetupStatus(signal);
+        if (signal.aborted) return;
         if (state.state === "complete") {
           onComplete();
           onClose();
@@ -143,22 +142,34 @@ function SetupWizard({
         if (state.state === "failed") {
           setWaiting(false);
           setStep(0);
-          setError(state.message || t("Cluster setup failed. Try again."));
+          setError(
+            state.message
+              ? translateSetupMessage(state.message)
+              : t("Cluster setup failed. Try again."),
+          );
           return;
         }
-        if (state.message) setMessage(state.message);
+        if (state.message) setMessage(translateSetupMessage(state.message));
       } catch (e) {
         // A joined server now requires the cluster owner's credential.
-        if (!cancelled && e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+        if (!signal.aborted && e instanceof ApiError && (e.status === 401 || e.status === 403)) {
           window.location.reload();
           return;
         }
+        if (e instanceof ApiError && e.status === 503) {
+          try {
+            const status = await startupStatus(signal);
+            if (!signal.aborted && !status.ready) setMessage(phaseText(status).detail);
+          } catch {
+            // Keep the last reported step while the connection is unavailable.
+          }
+        }
       }
-      if (!cancelled) timer = setTimeout(poll, 2000);
+      if (!signal.aborted) timer = setTimeout(poll, 2000);
     };
     void poll();
     return () => {
-      cancelled = true;
+      controller.abort();
       clearTimeout(timer);
     };
   }, [waiting, onClose, onComplete]);
@@ -170,7 +181,7 @@ function SetupWizard({
       await api.checkClusterSetup(request);
       setStep(1);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(translateSetupMessage(errorMessage(e)));
     } finally {
       setBusy(false);
     }
@@ -190,7 +201,7 @@ function SetupWizard({
       if (e instanceof ApiError && e.status === 0) {
         setWaiting(true);
         setStep(2);
-      } else setError(errorMessage(e));
+      } else setError(translateSetupMessage(errorMessage(e)));
     } finally {
       setBusy(false);
     }

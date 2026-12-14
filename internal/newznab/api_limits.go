@@ -28,6 +28,19 @@ func init() {
 	// (<newznab:apilimits apimax="…" grabmax="…"/>), remembered across
 	// restarts so background work sizes itself before the first response.
 	store.RegisterAfter("newznab_limits", "newznab")
+	store.Register("newznab_limits", 3, `
+CREATE TABLE newznab_quota_usage (
+  indexer_id TEXT NOT NULL,
+  endpoint TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  day TEXT NOT NULL,
+  observed_at BIGINT NOT NULL,
+  used INTEGER NOT NULL,
+  local_used INTEGER NOT NULL,
+  PRIMARY KEY (indexer_id, endpoint, kind)
+);
+CREATE INDEX newznab_quota_usage_by_day ON newznab_quota_usage(day);
+`)
 	store.Register("newznab_limits", 2, `ALTER TABLE newznab_api_limits ADD COLUMN endpoint TEXT NOT NULL DEFAULT '';`)
 	store.Register("newznab_limits", 1, `CREATE TABLE newznab_api_limits (indexer_id TEXT PRIMARY KEY, api_max INTEGER NOT NULL, grab_max INTEGER NOT NULL DEFAULT 0);`)
 }
@@ -68,91 +81,114 @@ func noteSearchMiss(ctx context.Context, err error) {
 
 const limitObservationBytes = 8192
 
-// reportedLimits reads only structured account limits from the response prefix.
-// Zero means the response omitted a positive limit for that field.
-func reportedLimits(body []byte) (api, grabs int) {
+type reportedQuota struct {
+	api, grab         int
+	apiUsed, grabUsed *int
+}
+
+func (q reportedQuota) empty() bool {
+	return q.api == 0 && q.grab == 0 && q.apiUsed == nil && q.grabUsed == nil
+}
+
+func (q *reportedQuota) readField(name, value string) {
+	n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 31)
+	if err != nil {
+		return
+	}
+	count := int(n)
+	switch strings.ToLower(name) {
+	case "apimax":
+		q.api = count
+	case "grabmax":
+		q.grab = count
+	case "apicurrent":
+		q.apiUsed = &count
+	case "grabcurrent":
+		q.grabUsed = &count
+	}
+}
+
+// reportedLimits reads structured account limits and usage from the response prefix.
+func reportedLimits(body []byte) reportedQuota {
 	head := bytes.TrimSpace(body[:min(len(body), limitObservationBytes)])
 	if len(head) == 0 {
-		return 0, 0
+		return reportedQuota{}
 	}
 	if head[0] == '{' || head[0] == '[' {
 		dec := json.NewDecoder(bytes.NewReader(head))
-		api, grabs, _ = jsonReportedLimits(dec, 0)
-		return api, grabs
+		q, _ := jsonReportedLimits(dec, 0)
+		return q
 	}
 	if head[0] != '<' {
-		return 0, 0
+		return reportedQuota{}
 	}
 	dec := xml.NewDecoder(bytes.NewReader(head))
 	for {
 		token, err := dec.Token()
 		if err != nil {
-			return 0, 0
+			return reportedQuota{}
 		}
 		tag, ok := token.(xml.StartElement)
 		if !ok || !strings.EqualFold(tag.Name.Local, "apilimits") {
 			continue
 		}
+		var q reportedQuota
 		for _, attr := range tag.Attr {
-			switch {
-			case strings.EqualFold(attr.Name.Local, "apimax"):
-				api = parseReportedLimit(attr.Value)
-			case strings.EqualFold(attr.Name.Local, "grabmax"):
-				grabs = parseReportedLimit(attr.Value)
-			}
+			q.readField(attr.Name.Local, attr.Value)
 		}
-		if api > 0 || grabs > 0 {
-			return api, grabs
+		if !q.empty() {
+			return q
 		}
 	}
 }
 
-func jsonReportedLimits(dec *json.Decoder, depth int) (int, int, error) {
+func jsonReportedLimits(dec *json.Decoder, depth int) (reportedQuota, error) {
 	if depth >= 64 {
 		var skip json.RawMessage
-		return 0, 0, dec.Decode(&skip)
+		return reportedQuota{}, dec.Decode(&skip)
 	}
 	token, err := dec.Token()
 	if err != nil {
-		return 0, 0, err
+		return reportedQuota{}, err
 	}
 	switch token {
 	case json.Delim('{'):
 		for dec.More() {
 			key, err := dec.Token()
 			if err != nil {
-				return 0, 0, err
+				return reportedQuota{}, err
 			}
 			name, _ := key.(string)
 			if strings.EqualFold(name, "apilimits") || strings.EqualFold(name, "newznab:apilimits") {
 				var raw json.RawMessage
 				if err := dec.Decode(&raw); err != nil {
-					return 0, 0, err
+					return reportedQuota{}, err
 				}
-				if api, grabs := jsonLimitFields(raw); api > 0 || grabs > 0 {
-					return api, grabs, nil
+				if q := jsonLimitFields(raw); !q.empty() {
+					return q, nil
 				}
-			} else if api, grabs, err := jsonReportedLimits(dec, depth+1); api > 0 || grabs > 0 || err != nil {
-				return api, grabs, err
+			} else if q, err := jsonReportedLimits(dec, depth+1); !q.empty() || err != nil {
+				return q, err
 			}
 		}
 	case json.Delim('['):
 		for dec.More() {
-			if api, grabs, err := jsonReportedLimits(dec, depth+1); api > 0 || grabs > 0 || err != nil {
-				return api, grabs, err
+			if q, err := jsonReportedLimits(dec, depth+1); !q.empty() || err != nil {
+				return q, err
 			}
 		}
 	default:
-		return 0, 0, nil
+		return reportedQuota{}, nil
 	}
 	_, err = dec.Token()
-	return 0, 0, err
+	return reportedQuota{}, err
 }
 
-func jsonLimitFields(raw json.RawMessage) (api, grabs int) {
+func jsonLimitFields(raw json.RawMessage) reportedQuota {
+	var q reportedQuota
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil {
-		return 0, 0
+		return reportedQuota{}
 	}
 	for name, raw := range fields {
 		value := string(raw)
@@ -161,24 +197,9 @@ func jsonLimitFields(raw json.RawMessage) (api, grabs int) {
 				continue
 			}
 		}
-		switch {
-		case strings.EqualFold(name, "apimax"):
-			api = parseReportedLimit(value)
-		case strings.EqualFold(name, "grabmax"):
-			grabs = parseReportedLimit(value)
-		}
+		q.readField(name, value)
 	}
-	return api, grabs
-}
-
-func parseReportedLimit(s string) int {
-	// Fit the same range on every supported architecture. Reject a token
-	// outside that range or with a nondecimal suffix in its entirety.
-	n, err := strconv.ParseUint(strings.TrimSpace(s), 10, 31)
-	if err != nil {
-		return 0
-	}
-	return int(n)
+	return q
 }
 
 type quotaEndpointKey struct{}
@@ -189,9 +210,9 @@ type quotaEndpoint struct {
 }
 
 type quotaObservation struct {
-	endpoint  quotaEndpoint
-	at        time.Time
-	api, grab int
+	endpoint quotaEndpoint
+	at       time.Time
+	reportedQuota
 }
 
 func (c *Client) quotaEndpoint() quotaEndpoint {
@@ -217,8 +238,7 @@ func (c *Client) noteResponseLimits(ctx context.Context, req *http.Request, resp
 		(resp.Request != nil && !safefetch.SameOrigin(ep.url, resp.Request.URL.String())) {
 		return
 	}
-	api, grab := reportedLimits(body)
-	c.acceptQuotaObservation(ctx, quotaObservation{ep, c.now(), api, grab})
+	c.acceptQuotaObservation(ctx, quotaObservation{ep, c.now(), reportedLimits(body)})
 }
 
 const (
@@ -237,13 +257,11 @@ type apiLimitState struct {
 // noteAPILimit handles a limit report explicitly supplied for the current account.
 func (c *Client) noteAPILimit(ctx context.Context, body []byte) {
 	ep := c.quotaEndpoint()
-	api, grab := reportedLimits(body)
-	c.acceptQuotaObservation(ctx, quotaObservation{ep, c.now(), api, grab})
+	c.acceptQuotaObservation(ctx, quotaObservation{ep, c.now(), reportedLimits(body)})
 }
 
 func (c *Client) acceptQuotaObservation(ctx context.Context, report quotaObservation) {
-	api, grab := report.api, report.grab
-	if api == 0 && grab == 0 {
+	if report.empty() {
 		return
 	}
 	paceKey := c.requestPaceKey(ctx)
@@ -253,6 +271,11 @@ func (c *Client) acceptQuotaObservation(ctx context.Context, report quotaObserva
 		return
 	}
 	id, ep := report.endpoint.id, report.endpoint.fingerprint
+	c.rememberReportedUsage(ctx, report)
+	api, grab := report.api, report.grab
+	if api == 0 && grab == 0 {
+		return
+	}
 	s := &c.apiLimit
 	s.mu.Lock()
 	defer s.mu.Unlock()

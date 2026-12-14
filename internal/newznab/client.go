@@ -192,6 +192,8 @@ type Client struct {
 	searchMode      searchCatState
 	budgetMu        sync.Mutex
 	mem             memBudget
+	memAPIUsage     quotaUsage
+	memGrabUsage    quotaUsage
 	memIdentity     map[identityDayKey]int64
 	identityMu      sync.Mutex
 	identityPending map[identityDayKey]int64

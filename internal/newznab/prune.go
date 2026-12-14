@@ -27,11 +27,17 @@ func (m *Manager) Prune(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	total, _ := res.RowsAffected()
-	res, err = m.db.ExecContext(ctx, `DELETE FROM newznab_usage WHERE day<?`, cutoff)
+	res, err = m.db.ExecContext(ctx, `DELETE FROM newznab_quota_usage WHERE day<?`, cutoff)
 	if err != nil {
 		return total, err
 	}
 	n, _ := res.RowsAffected()
+	total += n
+	res, err = m.db.ExecContext(ctx, `DELETE FROM newznab_usage WHERE day<?`, cutoff)
+	if err != nil {
+		return total, err
+	}
+	n, _ = res.RowsAffected()
 	total += n
 	res, err = m.db.ExecContext(ctx, `DELETE FROM newznab_identity_usage WHERE day<?`, cutoff)
 	if err != nil {

@@ -54,7 +54,7 @@ func (w *runWatchdog) check(s *Session, r *run) {
 		stop = r.proc
 		return
 	}
-	liveVideoCopy := s.liveInput && !s.liveEndOnEOF && r.spec.Decision.VideoCopy && r.spec.Info.Video() != nil
+	liveVideoCopy := s.liveInput && !s.archiveInput && r.spec.Decision.VideoCopy && r.spec.Info.Video() != nil
 	if timeout <= 0 || (s.liveInput && !liveVideoCopy && r.decodeCorruption == nil) || s.closed || s.cur != r || r.finished || r.stopped || r.stalled {
 		return
 	}

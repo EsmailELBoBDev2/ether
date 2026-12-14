@@ -1693,7 +1693,7 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 	}
 	// A local player observation cannot remove pixels from an encoded stream.
 	// Keep the active burn-in selection until the tracks command replaces it.
-	if selected, _ := s.plan["selectedSubtitleTrackId"].(string); subtitleDelivery(s.plan, selected)["kind"] == "burn-in" && subtitleID != selected {
+	if selected, _ := s.plan["selectedSubtitleTrackId"].(string); subtitleIndex != nil && subtitleID != selected && subtitleDelivery(s.plan, selected)["kind"] == "burn-in" {
 		subtitleIndex = nil
 	}
 	var clientError *struct{ Class, Message string }

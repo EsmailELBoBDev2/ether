@@ -425,6 +425,14 @@ func (s *Server) serveDiscoveryPoster(w http.ResponseWriter, r *http.Request, k 
 		return
 	}
 	width, height := photoDimensions(r)
+	if kind == "poster" && t.Type != frontend.TypeEpisode {
+		if width > 0 || height > 0 {
+			// The photo transform owns the final fit. Give it the catalogue
+			// source instead of a JPEG already scaled to the render bucket.
+			ctx = kitimages.WithRasterFit(ctx)
+		}
+		r = r.WithContext(context.WithValue(ctx, posterPhotoKey{}, discoveryPosterPhoto))
+	}
 	var data []byte
 	var ct string
 	if kind == "backdrop" && (width > 1280 || width == 0 && height > 0) {

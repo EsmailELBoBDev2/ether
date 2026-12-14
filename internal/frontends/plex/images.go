@@ -211,10 +211,10 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 			r.URL.RawQuery = q.Encode()
 		}
 	}
-	if r.URL.Path == "/photo/:/transcode" && (element == "thumb" || element == "poster") {
+	if element == "thumb" || element == "poster" {
 		switch key.Kind() {
 		case frontend.KindMovie, frontend.KindShow, frontend.KindSeason:
-			r = r.WithContext(context.WithValue(r.Context(), posterPhotoKey{}, true))
+			r = r.WithContext(context.WithValue(r.Context(), posterPhotoKey{}, itemPosterPhoto))
 		}
 	}
 	catalog := &refreshingArtworkCatalog{Catalog: s.catalog(), key: key, element: element}
@@ -319,7 +319,7 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 		if width <= 0 && height == 0 {
 			r, width = unsizedRemoteImage(r, element, 500)
 		}
-		s.serveRemoteImage(w, r, s.svc().imageURL(path, tmdbSize(width)))
+		s.serveTitleArtwork(w, r, key, t, element, path, width)
 		return
 	}
 	if t := catalog.title; t != nil && t.Key == key && titleArtworkPath(t, element) == path {
@@ -328,7 +328,13 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 	if width <= 0 && height == 0 {
 		r, width = unsizedRemoteImage(r, element, defWidth)
 	}
-	if t := catalog.title; t != nil && t.Key == key && (element == "poster" || element == "thumb") &&
+	s.serveTitleArtwork(w, r, key, catalog.title, element, path, width)
+}
+
+// Both catalogue hits and authorized fallback titles can carry automatic
+// posters. Use the same quality-aware source in both cases.
+func (s *Server) serveTitleArtwork(w http.ResponseWriter, r *http.Request, key frontend.RatingKey, t *frontend.Title, element, path string, width int) {
+	if t != nil && t.Key == key && (element == "poster" || element == "thumb") &&
 		(t.Type == frontend.TypeMovie || t.Type == frontend.TypeShow) && t.PosterPath == path {
 		r = r.WithContext(context.WithValue(r.Context(), catalogPosterKey{}, catalogPoster{t, width}))
 	}
@@ -435,11 +441,11 @@ func (s *Server) writeRemoteImage(w http.ResponseWriter, r *http.Request, u stri
 	// freshness the URL or stamp would otherwise earn, so the sharper image
 	// shows up on a later request.
 	smallerFallback := false
-	if original := largerPhotoSource(r, u, img.Data); original != "" {
-		if larger, fetchErr := s.svc().images.Get(r.Context(), original, s.now()); fetchErr == nil {
-			img = larger
-		} else {
+	if original, fit := largerPhotoSource(r, u, img.Data, img.ContentType); original != "" {
+		if larger, fetchErr := s.svc().images.Get(r.Context(), original, s.now()); fetchErr != nil {
 			smallerFallback = true
+		} else if r.Context().Value(posterPhotoKey{}) != itemPosterPhoto || fit.improves(larger.Data) {
+			img = larger
 		}
 	}
 	data, ct, err := s.transformPhoto(r, img.Data, img.ContentType)

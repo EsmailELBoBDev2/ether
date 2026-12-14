@@ -311,79 +311,80 @@ type Broker struct {
 	timelineCancel   context.CancelFunc
 	timelineDone     chan struct{}
 
-	previews            map[string]previewSession
-	shortMediaMu        sync.Mutex
-	shortMedia          map[string]shortMediaDelivery
-	endedPreviews       map[string]endedPreview
-	previewPreparations map[previewSlot]*previewPreparation
-	previewWG           sync.WaitGroup
-	autoSubtitleWG      sync.WaitGroup
-	autoSubtitleRunning int
-	sampleLimit         int
-	deps                BrokerDeps
-	startSlots          chan struct{}
-	shutdownTimeout     time.Duration
-	mu                  sync.Mutex
-	plans               map[string]brokerPlan
-	sessions            map[string]*brokerSession
-	multiviewGroups     map[string]*multiviewGroup
-	nonGroupEpoch       map[string]uint64
-	adapterActivities   map[string]*PlaybackActivity
-	adapterActivityNext int
-	retired             map[string]retiredSession
-	lazySessions        map[string]lazySession
-	lazyCleanup         map[string]lazyCleanupEntry
-	lazyCleanupRunning  bool
-	lazyCleanupWait     time.Duration
-	lazyCleanupReserved int
-	lazyHeartbeatCount  int
-	lazyTransfers       map[string]map[*lazyTransfer]context.CancelFunc
-	lazyCleanupCancel   context.CancelFunc
-	lazyCleanupDone     chan struct{}
-	versionOffersShown  *lru.Cache[versionOfferScope, core.ReleaseVariant]
-	devices             map[deviceKey]frontend.SessionCapabilities
-	playCapsByDevice    map[deviceKey]rememberedPlayCaps
-	owners              *PlaybackOwners
-	gates               *Lifecycle
-	bindings            *BindingTable[frontend.PlayIntent]
-	closed              bool
-	pendingPlans        int
-	pendingByViewer     map[int64]int
-	sourceLeases        map[string]*sourceLease
-	planSweepStop       chan struct{}
-	planSweepDone       chan struct{}
-	planSweepEvery      time.Duration
-	detailPlans         map[string]*detailFlight
-	cluster             *brokerCluster
-	adapterStreams      *StreamTable
-	historyQueue        chan sourceHistorySample
-	historyPending      map[sourceHistoryKey]sourceHistorySample
-	historyCancel       context.CancelFunc
-	historyDone         chan struct{}
-	sessionBarriers     *store.Outbox[string, sessionBarrierWrite]
-	lazyWriteMu         sync.Mutex
-	subtitleIntentMu    sync.Mutex
-	lazyWrites          *store.Outbox[string, lazyWrite]
-	versionWrites       *store.Outbox[string, versionWrite]
-	deliveryWrites      *store.Outbox[string, func(context.Context) error]
-	sourceOfferMu       sync.Mutex
-	detailSourceMu      sync.Mutex
-	detailSourceWrites  *store.Outbox[string, detailSourceWrite]
-	sourceOfferWrites   *store.Outbox[string, sourceOfferWrite]
-	lazyFlightWrites    *store.Outbox[string, lazyFlightWrite]
-	localLazyFlights    map[string]capability.Header
-	xtreamWriteMu       sync.Mutex
-	xtreamWrites        *store.Outbox[xtreamLeaseKey, xtreamLeaseWrite]
-	deliveryOrder       uint64
-	holdMu              sync.Mutex
-	holds               map[string]*capabilityHold
-	discMenuStills      map[discMenuStillKey]discMenuStill
-	discMenuStillBytes  int
-	discMenuStillFlight map[discMenuStillKey]*discMenuStillCall
-	discCache           *disccache.Store
-	discPrewarms        map[int64]*discPrewarm
-	discPrewarmFailures *lru.Cache[versionOfferScope, time.Time]
-	deliveryHops        directDeliveryHopStore
+	previews             map[string]previewSession
+	shortMediaMu         sync.Mutex
+	shortMedia           map[string]shortMediaDelivery
+	endedPreviews        map[string]endedPreview
+	previewPreparations  map[previewSlot]*previewPreparation
+	previewWG            sync.WaitGroup
+	autoSubtitleWG       sync.WaitGroup
+	autoSubtitleRunning  int
+	sampleLimit          int
+	deps                 BrokerDeps
+	startSlots           chan struct{}
+	shutdownTimeout      time.Duration
+	mu                   sync.Mutex
+	plans                map[string]brokerPlan
+	sessions             map[string]*brokerSession
+	multiviewGroups      map[string]*multiviewGroup
+	nonGroupEpoch        map[string]uint64
+	adapterActivities    map[string]*PlaybackActivity
+	adapterActivityNext  int
+	retired              map[string]retiredSession
+	lazySessions         map[string]lazySession
+	lazyCleanup          map[string]lazyCleanupEntry
+	lazyCleanupRunning   bool
+	lazyCleanupWait      time.Duration
+	lazyCleanupReserved  int
+	lazyHeartbeatCount   int
+	lazyTransfers        map[string]map[*lazyTransfer]context.CancelFunc
+	lazyCleanupCancel    context.CancelFunc
+	lazyCleanupDone      chan struct{}
+	versionOffersShown   *lru.Cache[versionOfferScope, core.ReleaseVariant]
+	devices              map[deviceKey]frontend.SessionCapabilities
+	playCapsByDevice     map[deviceKey]rememberedPlayCaps
+	owners               *PlaybackOwners
+	gates                *Lifecycle
+	bindings             *BindingTable[frontend.PlayIntent]
+	closed               bool
+	pendingPlans         int
+	pendingByViewer      map[int64]int
+	sourceLeases         map[string]*sourceLease
+	planSweepStop        chan struct{}
+	planSweepDone        chan struct{}
+	planSweepEvery       time.Duration
+	detailPlans          map[string]*detailFlight
+	cluster              *brokerCluster
+	adapterStreams       *StreamTable
+	historyQueue         chan sourceHistorySample
+	historyPending       map[sourceHistoryKey]sourceHistorySample
+	historyCancel        context.CancelFunc
+	historyDone          chan struct{}
+	sessionBarriers      *store.Outbox[string, sessionBarrierWrite]
+	lazyWriteMu          sync.Mutex
+	subtitleIntentMu     sync.Mutex
+	lazyWrites           *store.Outbox[string, lazyWrite]
+	versionWrites        *store.Outbox[string, versionWrite]
+	deliveryWrites       *store.Outbox[string, func(context.Context) error]
+	sourceOfferMu        sync.Mutex
+	detailSourceMu       sync.Mutex
+	detailSourceWrites   *store.Outbox[string, detailSourceWrite]
+	sourceOfferWrites    *store.Outbox[string, sourceOfferWrite]
+	lazyFlightWrites     *store.Outbox[string, lazyFlightWrite]
+	localLazyFlights     map[string]capability.Header
+	localLazyFlightsDone chan struct{}
+	xtreamWriteMu        sync.Mutex
+	xtreamWrites         *store.Outbox[xtreamLeaseKey, xtreamLeaseWrite]
+	deliveryOrder        uint64
+	holdMu               sync.Mutex
+	holds                map[string]*capabilityHold
+	discMenuStills       map[discMenuStillKey]discMenuStill
+	discMenuStillBytes   int
+	discMenuStillFlight  map[discMenuStillKey]*discMenuStillCall
+	discCache            *disccache.Store
+	discPrewarms         map[int64]*discPrewarm
+	discPrewarmFailures  *lru.Cache[versionOfferScope, time.Time]
+	deliveryHops         directDeliveryHopStore
 }
 
 func NewBroker(d BrokerDeps) (*Broker, error) {
@@ -2969,6 +2970,7 @@ func (b *Broker) Close(ctx context.Context) {
 		// Stop and retire source owners first, then give queued admissions a
 		// separate budget before the application closes the database.
 		drainCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		b.waitLocalLazyFlights(drainCtx)
 		var drains sync.WaitGroup
 		for _, closeQueue := range []func(context.Context) error{
 			queueClose(b.deliveryWrites), queueClose(b.sessionBarriers), queueClose(b.lazyWrites), queueClose(b.versionWrites), queueClose(b.sourceOfferWrites), queueClose(b.lazyFlightWrites), queueClose(b.xtreamWrites), queueClose(b.detailSourceWrites),

@@ -934,10 +934,6 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if reserved {
-		s.broker.releaseLazyCleanup()
-		reserved = false
-	}
 	if fileHead && !req.Caps.StaticRead {
 		s.serveFileHead(w, r, path)
 		return
@@ -948,8 +944,8 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	unregister, ok := s.broker.registerLazyTransfer(binding, id, cancelStream)
 	if !ok {
 		cancelStream()
-		if opened {
-			s.discardOpened(ctx, access, id)
+		if opened && s.discardOpened(ctx, access, id) {
+			reserved = false // retry worker owns the reservation
 		}
 		http.NotFound(w, r)
 		return
@@ -966,8 +962,8 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if flightErr != nil {
 		cancelStream()
 		if !errors.Is(flightErr, errTransferCommitUnknown) {
-			if opened {
-				s.discardOpened(ctx, access, id)
+			if opened && s.discardOpened(ctx, access, id) {
+				reserved = false // retry worker owns the reservation
 			}
 			if s.broker.deps.OnEventError != nil {
 				s.broker.deps.OnEventError(flightErr)
@@ -977,6 +973,10 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer endFlight()
+	if reserved {
+		s.broker.releaseLazyCleanup()
+		reserved = false
+	}
 	done := make(chan struct{})
 	heartbeatOwned = false
 	go func() {

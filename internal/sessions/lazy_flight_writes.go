@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/handles/capability"
@@ -43,6 +44,9 @@ func (b *Broker) beginLocalLazyFlight(id string, source, target capability.Heade
 	if !b.lazyFlightWrites.Enqueue(target.Digest, write) {
 		return nil, core.ErrNotAvailable
 	}
+	if len(b.localLazyFlights) == 0 {
+		b.localLazyFlightsDone = make(chan struct{})
+	}
 	b.localLazyFlights[target.Digest] = target
 	return func() {
 		b.mu.Lock()
@@ -52,7 +56,30 @@ func (b *Broker) beginLocalLazyFlight(id string, source, target capability.Heade
 		if !b.lazyFlightWrites.Enqueue(target.Digest, write) && b.deps.OnEventError != nil {
 			b.deps.OnEventError(errors.New("sessions: lazy flight finished after queue closed"))
 		}
+		if len(b.localLazyFlights) == 0 {
+			close(b.localLazyFlightsDone)
+			b.localLazyFlightsDone = nil
+		}
 	}, nil
+}
+
+func (b *Broker) waitLocalLazyFlights(ctx context.Context) {
+	b.mu.Lock()
+	done := b.localLazyFlightsDone
+	b.mu.Unlock()
+	if done == nil {
+		return
+	}
+	// Leave most of the shutdown budget for the database replay itself.
+	wait, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	select {
+	case <-done:
+	case <-wait.Done():
+		if b.deps.OnEventError != nil {
+			b.deps.OnEventError(errors.New("sessions: lazy response still active during shutdown"))
+		}
+	}
 }
 
 func (b *Broker) saveLazyFlight(ctx context.Context, id string, w lazyFlightWrite) error {

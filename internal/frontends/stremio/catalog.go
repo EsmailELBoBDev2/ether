@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-
 	"net/http"
 	"net/url"
 	"strconv"
@@ -185,7 +184,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	q := frontend.ItemQuery{Limit: catalogWindow}
+	q := frontend.ItemQuery{Limit: catalogWindow, NoTotal: true}
 	if skip := extra.Get("skip"); skip != "" {
 		q.Offset, err = strconv.Atoi(skip)
 		if err != nil || q.Offset < 0 || q.Offset > maxCatalogSkip {
@@ -226,8 +225,8 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		}
 		err, titles = e, page.Items
 	} else if query := extra.Get("search"); query != "" {
-		scopedLib := false
-		if libID != "" {
+		scopedLib := libID != "" && (typ == "tv" || typ == "channel")
+		if libID != "" && !scopedLib {
 			if sr, ok := i.host.Experience.(frontend.LibraryScopeReader); ok {
 				if _, scoped, se := sr.LibraryBrowseFilter(r.Context(), viewer, libID, frontend.Filter{}); se == nil && scoped {
 					scopedLib = true
@@ -311,7 +310,11 @@ func (i *instance) catalogCards(r *http.Request, viewer *frontend.Viewer, titles
 	cards := make([]catalogCard, 0, len(titles))
 	for _, title := range titles {
 		if id := stremioMetaID(title, refs[title.Key]); id != "" {
-			cards = append(cards, catalogCard{id: id, title: title})
+			cards = append(cards, catalogCard{id: id, title: frontend.Title{
+				Key: title.Key, Type: title.Type, Title: title.Title, Summary: title.Summary, Year: title.Year,
+				PosterPath: title.PosterPath, BackdropPath: title.BackdropPath,
+				Released: title.Released, StoredReleaseTimestamp: title.StoredReleaseTimestamp, ItemRef: title.ItemRef,
+			}})
 		}
 	}
 	return cards, err
@@ -371,6 +374,7 @@ func (i *instance) libraryPage(r *http.Request, viewer *frontend.Viewer, device 
 	recent := q.Sort == core.SortReleased
 	query := q
 	query.NoTotal, query.SuppressExpand = true, true
+	ctx := frontend.WithStoredArtwork(r.Context())
 	collector := newCatalogCollector(q)
 	for prefix := 0; !collector.full(); {
 		best := -1
@@ -379,7 +383,7 @@ func (i *instance) libraryPage(r *http.Request, viewer *frontend.Viewer, device 
 			for len(cursor.cards) == 0 && !cursor.done && cursor.offset < maxCatalogCandidates {
 				query.Offset = cursor.offset
 				query.Limit = min(catalogWindow, maxCatalogCandidates-cursor.offset)
-				page, err := i.host.Experience.LibraryItems(r.Context(), viewer, device, cursor.id, query)
+				page, err := i.host.Experience.LibraryItems(ctx, viewer, device, cursor.id, query)
 				if err != nil {
 					return nil, err
 				}
@@ -419,6 +423,7 @@ func (i *instance) homePage(r *http.Request, viewer *frontend.Viewer, device fro
 	if purpose == frontend.RowRecommendation {
 		req.Purpose = ""
 	}
+	previousSize := make(map[string]int)
 	for {
 		rows, err := i.homeRows(r.Context(), req)
 		if err != nil {
@@ -427,21 +432,25 @@ func (i *instance) homePage(r *http.Request, viewer *frontend.Viewer, device fro
 		collector := newCatalogCollector(q)
 		var impressions []frontend.NeutralImpression
 		expand := false
+		rank := 0
 		for _, row := range rows {
 			if !catalogRow(purpose, row) {
 				continue
 			}
-			items := row.Items
+			items := row.Items[:min(len(row.Items), req.Limit)]
+			size := len(items)
 			if len(row.Entries) > 0 {
+				size = min(len(row.Entries), req.Limit)
 				items = nil
-				for _, entry := range row.Entries {
+				for _, entry := range row.Entries[:size] {
 					if entry.Kind == frontend.RowEntryTitle && entry.Title != nil {
 						items = append(items, *entry.Title)
 					}
 				}
 			}
 			impression := frontend.NeutralImpression{RowID: row.ID, Kind: row.Kind,
-				Title: row.Title, Purpose: row.Purpose, Rank: len(impressions), Situation: row.Situation}
+				Title: row.Title, Purpose: row.Purpose, Rank: rank, Situation: row.Situation}
+			rank++
 			for start := 0; start < len(items) && !collector.full(); start += catalogWindow {
 				window := items[start:min(start+catalogWindow, len(items))]
 				if typ == "series" {
@@ -476,13 +485,20 @@ func (i *instance) homePage(r *http.Request, viewer *frontend.Viewer, device fro
 			if collector.full() {
 				break
 			}
-			// A later row cannot fill a position ahead of this row's tail.
-			if row.More {
+			// A full prefix may have more even if the producer omitted More.
+			// Some rows have a producer-side cap and cannot grow when asked.
+			rowKey := row.Key
+			if rowKey == "" {
+				rowKey = row.ID
+			}
+			if previous, tried := previousSize[rowKey]; req.Limit < maxCatalogCandidates &&
+				(row.More || size == req.Limit) && (!tried || size > previous) {
+				previousSize[rowKey] = size
 				expand = true
 				break
 			}
 		}
-		if !expand || req.Limit == maxCatalogCandidates {
+		if !expand {
 			return collector.cards, impressions, nil
 		}
 		req.Limit = min(req.Limit*2, maxCatalogCandidates)

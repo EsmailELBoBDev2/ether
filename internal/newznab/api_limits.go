@@ -190,6 +190,13 @@ func jsonLimitFields(raw json.RawMessage) reportedQuota {
 	if json.Unmarshal(raw, &fields) != nil {
 		return reportedQuota{}
 	}
+	// Some JSON encoders put the XML attributes under a separate key.
+	if rawAttrs := fields["@attributes"]; rawAttrs != nil {
+		var attrs map[string]json.RawMessage
+		if json.Unmarshal(rawAttrs, &attrs) == nil {
+			fields = attrs
+		}
+	}
 	for name, raw := range fields {
 		value := string(raw)
 		if len(raw) > 0 && raw[0] == '"' {

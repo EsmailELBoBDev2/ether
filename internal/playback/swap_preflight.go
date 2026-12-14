@@ -29,7 +29,8 @@ func (m *Manager) sessionVideoOff(s *session) bool {
 }
 
 func (m *Manager) probedNeedsVideoTranscode(info core.MediaInfo, caps core.ClientCaps) (core.Decision, bool) {
-	if info.Estimated || info.Video() == nil {
+	video := info.Video()
+	if info.Estimated || video == nil {
 		return core.Decision{}, false
 	}
 	if len(caps.VideoCodecs) == 0 && len(caps.Containers) == 0 && caps.MaxHeight == 0 &&
@@ -41,6 +42,14 @@ func (m *Manager) probedNeedsVideoTranscode(info core.MediaInfo, caps core.Clien
 		caps.NoVideoTranscode = true
 	}
 	opts := core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1}
+	if caps.OriginalSourceVideoCandidate(info.Container, video.Codec) {
+		original := caps.OriginalPlayback
+		fallback, _ := m.deps.Transcoder.(interface{ AudioFallbackAvailable() bool })
+		if (original.Supports(info, -1) || (fallback != nil && fallback.AudioFallbackAvailable() && original.SupportsAudio("aac") && original.SupportsVideo(info))) &&
+			len(transcode.OriginalPlaybackBudgetRejection(info, caps, core.DecideOptions{MaxHeight: caps.MaxHeight}, m.config().Transcode.RemoteMaxBitrateKbps)) == 0 {
+			return core.Decision{Kind: core.DecisionDirectPlay, Container: info.Container, VideoCodec: video.Codec, VideoCopy: true, Reason: "original_runtime"}, false
+		}
+	}
 	var dec core.Decision
 	if m.deps.Transcoder != nil {
 		dec = m.deps.Transcoder.Decide(info, caps, opts)

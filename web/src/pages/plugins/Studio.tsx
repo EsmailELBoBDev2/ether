@@ -20,6 +20,7 @@ import { PermissionSheet, RuntimeLimitsCard } from "./PermissionSheet";
 import { StudioActions } from "./StudioActions";
 import { CodeStudio, ReferenceButton } from "./CodeStudio";
 import { CodeHome } from "./CodeHome";
+import { DraftsMenu } from "./DraftsMenu";
 import { Composer } from "./Composer";
 import { LiveStageView, NativePreview, momentsForTool, readAgentStream } from "./LiveStage";
 import type { Moment } from "./Stage";
@@ -172,6 +173,12 @@ export default function Studio() {
     }
   };
 
+  const openDraft = (id: string, nextMode: StudioMode = mode) => {
+    builtProject.current = id;
+    sessionStorage.removeItem("ether-studio-thread");
+    setMode(nextMode, id);
+    setPhase("editor");
+  };
   if (phase === "editor")
     return (
       <LiveWorkspace
@@ -179,6 +186,7 @@ export default function Studio() {
         mode={mode}
         onMode={(m) => setMode(m)}
         initialProject={opened ?? builtProject.current}
+        onOpenDraft={openDraft}
         onProject={(id) => {
           if (params.get("project") === id) return;
           const q = new URLSearchParams(params);
@@ -196,21 +204,13 @@ export default function Studio() {
         }}
       />
     );
-  const openDraft = (id: string) => {
-    builtProject.current = id;
-    sessionStorage.removeItem("ether-studio-thread");
-    setMode("code", id);
-    setPhase("editor");
-  };
   if (mode === "code" && phase === "home")
     return (
-      <Workspace
+      <CodeHome
         leading={<BackToPlugins />}
-        title={t("Studio")}
-        actions={<ModeSwitch mode={mode} onMode={(m) => setMode(m)} />}
-      >
-        <CodeHome onOpenProject={openDraft} />
-      </Workspace>
+        modeSwitch={<ModeSwitch mode={mode} onMode={(m) => setMode(m)} />}
+        onOpenProject={openDraft}
+      />
     );
   return (
     <Workspace leading={<BackToPlugins />} title={t("Studio")}>
@@ -379,18 +379,23 @@ function LiveWorkspace({
   onMode,
   initialProject,
   onProject,
+  onOpenDraft,
 }: {
   onNew: () => void;
   mode: StudioMode;
   onMode: (m: StudioMode) => void;
   initialProject?: string;
   onProject: (id: string) => void;
+  onOpenDraft: (id: string) => void;
 }) {
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const thread = useRef<string | undefined>(
     sessionStorage.getItem("ether-studio-thread") || undefined,
   );
   const [project, setProject] = useState<StudioProject | null>(null);
+  const [drafts, setDrafts] = useState<StudioProjectSummary[]>([]);
+  const [discarding, setDiscarding] = useState(false);
+  const discarded = useRef(new Set<string>());
   usePageTitle(project?.name ? [t("Plugins"), t("Studio"), project.name] : null);
   const [file, setFile] = useState("src/plugin.ts");
   const [edits, setEdits] = useState<Record<string, string>>({});
@@ -412,6 +417,7 @@ function LiveWorkspace({
     const r = await apiFetch<{ project: StudioProject }>(
       `/plugins/studio/projects/${encodeURIComponent(id)}`,
     );
+    if (discarded.current.has(r.project.id)) return;
     setProject(r.project);
     chosen.current = id;
     onProjectRef.current(id);
@@ -433,13 +439,13 @@ function LiveWorkspace({
       const r = await apiFetch<{ projects: StudioProjectSummary[] }>("/plugins/studio/projects");
       // Follow the draft the agent just created or changed; otherwise keep the
       // owner's pick. First load opens the most recently edited draft.
-      const latest = [...r.projects].sort(
-        (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
-      );
+      const listed = r.projects.filter((draft) => !discarded.current.has(draft.id));
+      setDrafts(listed);
+      const latest = [...listed].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
       const prevStamps = stamps.current;
       const changed = latest.find((p) => prevStamps[p.id] !== p.updatedAt);
       const first = Object.keys(prevStamps).length === 0;
-      stamps.current = Object.fromEntries(r.projects.map((p) => [p.id, p.updatedAt]));
+      stamps.current = Object.fromEntries(listed.map((p) => [p.id, p.updatedAt]));
       const follow = !dirtyRef.current && (first ? (initialProject ?? latest[0]?.id) : changed?.id);
       const id = chosen.current || follow || latest[0]?.id;
       const unchangedWhilePolling =
@@ -520,7 +526,7 @@ function LiveWorkspace({
   const [installBusy, setInstallBusy] = useState(false);
   const [installError, setInstallError] = useState("");
   const openInstall = async () => {
-    if (!project) return;
+    if (!project || discarding) return;
     setInstallError("");
     setGrantViewers([]);
     setGrantFolders([]);
@@ -566,7 +572,7 @@ function LiveWorkspace({
     }
   };
   const save = async () => {
-    if (!project || saving) return;
+    if (!project || saving || discarding) return;
     setSaving(true);
     setError("");
     try {
@@ -575,6 +581,7 @@ function LiveWorkspace({
         { method: "PUT", body: JSON.stringify({ files: edits }) },
       );
       setProject(r.project);
+      updateDraftSummary(r.project);
       setEdits({});
       setEpoch((e) => e + 1);
     } catch (e) {
@@ -585,7 +592,7 @@ function LiveWorkspace({
   };
   const saveLiveSearch = async (enabled: boolean) => {
     const manifest = project?.files["manifest.json"];
-    if (!project || !manifest || saving) return false;
+    if (!project || !manifest || saving || discarding) return false;
     setSaving(true);
     setError("");
     try {
@@ -603,6 +610,7 @@ function LiveWorkspace({
         { method: "PUT", body: JSON.stringify({ files: { "manifest.json": update(manifest) } }) },
       );
       setProject(r.project);
+      updateDraftSummary(r.project);
       setEdits((current) => {
         const draft = current["manifest.json"];
         if (draft === undefined) return current;
@@ -622,6 +630,11 @@ function LiveWorkspace({
       setSaving(false);
     }
   };
+  const updateDraftSummary = ({ id, name, updatedAt }: StudioProject) => {
+    setDrafts((list) =>
+      list.map((draft) => (draft.id === id ? { ...draft, name, updatedAt } : draft)),
+    );
+  };
   return (
     <Workspace
       leading={<BackToPlugins />}
@@ -629,7 +642,27 @@ function LiveWorkspace({
       actions={
         <>
           {mode === "code" && project ? <ReferenceButton template={project.template} /> : null}
-          <ModeSwitch mode={mode} onMode={onMode} />
+          <div className="flex items-center gap-2">
+            <DraftsMenu
+              drafts={drafts}
+              current={project?.id ?? initialProject}
+              disabled={saving || running || !!installing}
+              onOpen={(id) => {
+                if (id === (project?.id ?? initialProject)) return true;
+                if (dirty && !window.confirm(t("Discard unsaved changes?"))) return false;
+                onOpenDraft(id);
+                return true;
+              }}
+              onDiscarded={(ids) => {
+                for (const id of ids) discarded.current.add(id);
+                setDrafts((list) => list.filter((draft) => !discarded.current.has(draft.id)));
+                const current = project?.id ?? initialProject;
+                if (current && discarded.current.has(current)) onNew();
+              }}
+              onDiscarding={setDiscarding}
+            />
+            <ModeSwitch mode={mode} onMode={onMode} />
+          </div>
           {project ? (
             <StudioActions
               project={project}
@@ -659,7 +692,7 @@ function LiveWorkspace({
                     template={project.template}
                     manifest={project.files["manifest.json"]}
                     onLiveSearch={saveLiveSearch}
-                    saving={saving}
+                    saving={saving || discarding}
                     epoch={project.updatedAt ? Date.parse(project.updatedAt) : 0}
                   />
                   {project.defaultPage ? (
@@ -674,10 +707,10 @@ function LiveWorkspace({
             source={source}
             edits={edits}
             dirty={dirty}
-            saving={saving}
+            saving={saving || discarding}
             onFile={setFile}
             onChange={(value) => {
-              if (!saving) setEdits((current) => ({ ...current, [file]: value }));
+              if (!saving && !discarding) setEdits((current) => ({ ...current, [file]: value }));
             }}
             onSave={() => void save()}
           />
@@ -742,7 +775,7 @@ function LiveWorkspace({
                     template={project.template}
                     manifest={project.files["manifest.json"]}
                     onLiveSearch={saveLiveSearch}
-                    saving={saving}
+                    saving={saving || discarding}
                     epoch={project.updatedAt ? Date.parse(project.updatedAt) : 0}
                   />
                   {project.defaultPage ? (

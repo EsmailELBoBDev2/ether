@@ -207,8 +207,8 @@ it("offers saved drafts from Code home and reopens the chosen URL", async () => 
     return { project: path.endsWith("/priya") ? other : project };
   });
   mount("/plugins/studio?view=code");
-  expect(await screen.findByRole("region", { name: "Saved drafts" })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Viktor" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Drafts" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Viktor/ }));
   await waitFor(() =>
     expect(screen.getByTestId("location")).toHaveTextContent("view=code&project=viktor"),
   );

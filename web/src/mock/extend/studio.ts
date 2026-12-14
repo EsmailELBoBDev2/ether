@@ -407,6 +407,11 @@ export function createStudioMock(onInstallPlugin?: (project: StudioProject) => v
         return json({ project: sp.project });
       }
 
+      if (method === "DELETE" && action === "") {
+        projects.delete(sp.project.id);
+        return json({ deleted: true });
+      }
+
       if (method === "PUT" && (action === "" || action === "files")) {
         const req = (body ?? {}) as { files?: Record<string, string>; shadow?: boolean };
         if (req.files) {

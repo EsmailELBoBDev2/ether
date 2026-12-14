@@ -4515,8 +4515,23 @@ export function createFakeServer(opts: FakeOptions = {}) {
     return err(404, "not_found", "not found");
   }
 
-  let nextViewerGroup = 2;
-  const viewerGroups = [{ id: "group-1", name: "Downstairs", viewerIds: [2, 3], revision: 1 }];
+  let nextViewerGroup = 3;
+  const viewerGroups = [
+    {
+      id: "group-1",
+      name: "Downstairs",
+      viewerIds: [2, 3],
+      revision: 1,
+      updatedAt: Date.now() - 86400_000,
+    },
+    {
+      id: "group-2",
+      name: "Weekend movies",
+      viewerIds: [2],
+      revision: 1,
+      updatedAt: Date.now() - 3 * 86400_000,
+    },
+  ];
   const profilePINs = new Set([3]);
 
   let uploadedPosters = 24;
@@ -4539,9 +4554,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
           return err(409, "pin_required_for_group", "Set a PIN before adding this profile.");
         const saved = {
           id: existing?.id ?? `group-${nextViewerGroup++}`,
-          name: input.name,
+          name: input.name.trim(),
           viewerIds: input.viewerIds,
           revision: (existing?.revision ?? 0) + 1,
+          updatedAt: Date.now(),
         };
         if (existing) viewerGroups[index] = saved;
         else viewerGroups.push(saved);

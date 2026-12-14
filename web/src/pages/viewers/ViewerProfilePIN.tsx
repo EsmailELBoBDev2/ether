@@ -1,11 +1,19 @@
 import { Button, Input, Label, confirmDialog } from "@braedonsaunders/appkit-ui";
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { t } from "../../i18n";
 import { apiFetch } from "../../lib/api";
 import { profileError } from "./ViewerGroups";
 
-export function ViewerProfilePIN({ id, pinRequired }: { id: number; pinRequired: boolean }) {
-  const [required, setRequired] = useState(pinRequired);
+export function ViewerProfilePIN({
+  id,
+  pinRequired,
+  onChange,
+}: {
+  id: number;
+  pinRequired: boolean;
+  onChange: (required: boolean) => void;
+}) {
+  const inputId = useId();
   const [pin, setPIN] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -18,7 +26,7 @@ export function ViewerProfilePIN({ id, pinRequired }: { id: number; pinRequired:
         method: "PUT",
         body: JSON.stringify({ pin: value }),
       });
-      setRequired(result.pinRequired);
+      onChange(result.pinRequired);
       setPIN("");
     } catch (err) {
       setError(profileError(err));
@@ -48,10 +56,10 @@ export function ViewerProfilePIN({ id, pinRequired }: { id: number; pinRequired:
     <section className="space-y-3 rounded-xl border border-border bg-surface p-5">
       <h2 className="font-semibold">{t("Profile PIN")}</h2>
       <form className="space-y-2" onSubmit={submit}>
-        <Label htmlFor="viewer-profile-pin">{required ? t("New PIN") : t("PIN")}</Label>
+        <Label htmlFor={inputId}>{pinRequired ? t("New PIN") : t("PIN")}</Label>
         <div className="flex flex-wrap gap-2">
           <Input
-            id="viewer-profile-pin"
+            id={inputId}
             className="w-40"
             type="password"
             inputMode="numeric"
@@ -67,7 +75,7 @@ export function ViewerProfilePIN({ id, pinRequired }: { id: number; pinRequired:
           <Button type="submit" disabled={busy || !/^\d{4,12}$/.test(pin)}>
             {t("Save")}
           </Button>
-          {required && (
+          {pinRequired && (
             <Button variant="outline" disabled={busy} onClick={() => void clear()}>
               {t("Remove PIN")}
             </Button>

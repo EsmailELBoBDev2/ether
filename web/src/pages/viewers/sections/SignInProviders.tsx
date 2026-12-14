@@ -20,8 +20,14 @@ interface AccessSettings {
 
 const endpoint = "/viewers/sign-in-providers";
 
-export function SignInProviders() {
-  const settings = useAsync((signal) => apiFetch<AccessSettings>(endpoint, { signal }), []);
+export function useSignInProviders(enabled: boolean) {
+  return useAsync(
+    (signal) => (enabled ? apiFetch<AccessSettings>(endpoint, { signal }) : Promise.resolve(null)),
+    [enabled],
+  );
+}
+
+export function SignInProviders({ settings }: { settings: ReturnType<typeof useSignInProviders> }) {
   const [selection, setSelection] = useState("");
   const [draft, setDraft] = useState<Provider[]>();
   const [saving, setSaving] = useState(false);

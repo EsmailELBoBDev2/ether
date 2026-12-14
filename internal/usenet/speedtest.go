@@ -273,19 +273,23 @@ func speedConnectionRefused(err error) bool {
 	return errors.Is(err, ErrServiceUnavailable) || sockerr.IsConnRefused(err)
 }
 
-func (p *pool) readSpeedBody(ctx context.Context, c *Conn, a speedArticle) (int64, error) {
+func (p *pool) readSpeedBody(ctx context.Context, c *Conn, a speedArticle) (n int64, started time.Duration, err error) {
 	if p.o.UseGroup && len(a.groups) > 0 && !slices.Contains(a.groups, c.CurrentGroup()) {
 		if err := c.Group(ctx, a.groups[0]); err != nil && !errors.Is(err, ErrNoSuchGroup) {
-			return 0, err
+			return 0, 0, err
 		}
 	}
+	wire := newBodyWire(c)
+	span := beginBodySpan(ctx, p, core.PriorityLive, false)
+	defer func() { span.end(ctx, &wire, nil, 0, err) }()
 	reader, err := c.Body(ctx, a.id)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	n, err := io.Copy(io.Discard, reader)
+	started = speedTransferTime()
+	n, err = io.Copy(io.Discard, reader)
 	if closeErr := reader.Close(); err == nil {
 		err = closeErr
 	}
-	return n, err
+	return n, started, err
 }

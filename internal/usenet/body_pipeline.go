@@ -109,6 +109,7 @@ func (p *pool) bodyOnce(ctx context.Context, key bodyKey, speculative bool, prog
 	p.bodyMu.Lock()
 	if f := p.joinBodyLocked(key, speculative); f != nil {
 		p.bodyMu.Unlock()
+		noteJoinedBody(ctx)
 		return p.waitBody(ctx, key, f)
 	}
 	p.bodyMu.Unlock()
@@ -137,6 +138,7 @@ func (p *pool) bodyOnce(ctx context.Context, key bodyKey, speculative bool, prog
 		f = p.joinBodyLocked(key, speculative)
 	}
 	if f != nil {
+		noteJoinedBody(ctx)
 		p.bodyAdmission.Release(prio)
 	} else {
 		p.mu.Lock()
@@ -153,7 +155,7 @@ func (p *pool) bodyOnce(ctx context.Context, key bodyKey, speculative bool, prog
 		if until := burstUntil(ctx); time.Now().Before(until) {
 			base = context.WithValue(base, burstKey{}, until)
 		}
-		fctx, cancel := context.WithCancel(base)
+		fctx, cancel := context.WithCancel(bodyFlightTraceContext(base, ctx))
 		f = &bodyFlight{key: key, ctx: fctx, cancel: cancel, done: make(chan struct{}), waiters: 1}
 		f.yieldable = prio == core.PriorityPrefetch && core.InterruptiblePrefetch(ctx)
 		if progress != nil {
@@ -551,8 +553,15 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 	var replay []*bodyFlight
 	var timedOutTail bool
 	lastReplayed := false
-	beforeWire := c.wireBytes()
-	mark := beforeWire
+	wire := newBodyWire(c)
+	beforeWire := wire.mark
+	var spans []*bodySpan
+	if telemetry.Enabled() {
+		spans = make([]*bodySpan, len(batch))
+		for i, f := range batch {
+			spans[i] = beginBodySpan(f.ctx, p, prio, false)
+		}
+	}
 	batchStart := time.Now()
 	opt := &yenc.DecodeOptions{MaxSize: p.o.MaxArticleSize}
 	var report func(yenc.Header, []byte)
@@ -586,9 +595,11 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 			p.bodyMu.Unlock()
 		}
 		bodyStarted := c.bodyStarted
-		now := c.wireBytes()
-		f.wire += now - mark
-		mark = now
+		var span *bodySpan
+		if spans != nil {
+			span = spans[i]
+		}
+		f.wire += span.end(f.ctx, &wire, part, f.poolWait, err)
 		if err != nil && bodyStarted {
 			// An abandoned body's unread remainder is unknown.
 			f.wire += maxEncodedBody(p.o.MaxArticleSize)

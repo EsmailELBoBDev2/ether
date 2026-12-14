@@ -743,7 +743,7 @@ high-compatibility 1080p release or an extended cut. Right after the automatic
 choice, other releases of the same cut, resolution and HDR type are listed,
 named by quality, audio, size and release group, so you can switch if one
 fails. **Releases › Profiles › Version menu › Same-quality versions to offer** sets
-how many (0 to 3; 1 by default, 0 turns the extra versions off). Choose one with Plex's **Play Version**; otherwise Ether picks the
+how many (0 to 5; 1 by default, 0 turns the extra versions off). Choose one with Plex's **Play Version**; otherwise Ether picks the
 best version for the device. Turn on **Offer alternatives at every resolution**
 to distribute that count across the available resolutions instead. With one
 alternative, the menu can list a 4K, a 1080p and a 720p release, then one more

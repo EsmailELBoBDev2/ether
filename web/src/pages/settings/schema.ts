@@ -453,7 +453,7 @@ export const PLAY_VERSIONS: FieldGroup[] = localized(() => [
         label: t("Same-quality versions to offer"),
         kind: "number",
         min: 0,
-        max: 3,
+        max: 5,
         step: 1,
         help: t("Listed after Auto in the app's version menu."),
       },

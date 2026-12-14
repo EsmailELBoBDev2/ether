@@ -687,7 +687,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
                 },
                 kind: "number",
                 min: 0,
-                max: 3,
+                max: 5,
                 step: 1,
               },
               {

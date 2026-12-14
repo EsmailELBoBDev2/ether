@@ -22,7 +22,7 @@ var _ core.VariantResolver = (*Service)(nil)
 // distinct tiers and cuts.
 const (
 	maxVariants          = core.MaxVariants
-	maxAlternativesLimit = 3
+	maxAlternativesLimit = core.MaxSameQualityAlternatives
 	maxTierVariants      = 4 // Auto plus three tiers, the picker before alternatives
 )
 
@@ -321,7 +321,7 @@ func relaxedVariantProfile(profile core.QualityProfile, caps core.ClientCaps) (c
 	return p, true
 }
 
-// sameQualityAlternatives is the owner's setting, clamped to 0..3.
+// sameQualityAlternatives is the owner's setting, clamped to the supported range.
 func (s *Service) sameQualityAlternatives() int {
 	n := s.resolverCfg().SameQualityAlternatives
 	if n < 0 {

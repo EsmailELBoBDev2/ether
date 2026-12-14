@@ -106,6 +106,9 @@ func (v ReleaseVariant) DisplayBitrateKbps(runtime time.Duration) int {
 // alternatives across resolutions.
 const MaxVariants = 7
 
+// MaxSameQualityAlternatives is the maximum value of the owner’s alternatives setting.
+const MaxSameQualityAlternatives = 5
+
 // VariantResolver lists distinct candidate releases of a title for a client,
 // best first, without health-checking every one of them. Implemented by
 // internal/resolver.

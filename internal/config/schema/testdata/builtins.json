@@ -639,7 +639,7 @@
               "label": {
                 "source": "Same-quality versions to offer"
               },
-              "max": 3,
+              "max": 5,
               "min": 0,
               "step": 1
             },

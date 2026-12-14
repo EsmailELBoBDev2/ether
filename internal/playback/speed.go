@@ -460,6 +460,15 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		recovery = seekSource.RecoveryBuffer()
 		s.noteSpeedSeek(recovery.SeekAt, m.opts.SpeedGrace)
 	}
+	if !hasHLS && decision == core.DecisionDirectPlay && g.res != nil &&
+		(g.res.Release.Protocol == core.ProtocolTorrent || g.res.Release.Protocol == core.ProtocolHTTP) {
+		s.speedMu.Lock()
+		rate, known := s.speed.rateWindow(now, minObservationWindow(m.opts.SpeedGrace))
+		s.speedMu.Unlock()
+		if media := mediaBps(g.infoSnapshot(), g.src.Size()); known && media > 0 {
+			m.observeThroughput(s.ident.key, g.res.Release.Protocol, g.releaseID(), now, rate, media)
+		}
+	}
 	blocked := g.reads.longest(now)
 	if (tracksSeeks || (!hasHLS && decision == core.DecisionDirectPlay)) &&
 		m.checkStartupStarvation(s, g, recovery, blocked, now) {
@@ -499,15 +508,6 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 			followPlayer: true, preserveBuffer: true, strictDirect: !hasHLS, stillNeeded: stillNeeded,
 		})
 		return
-	}
-	if !hasHLS && decision == core.DecisionDirectPlay && g.res != nil &&
-		(g.res.Release.Protocol == core.ProtocolTorrent || g.res.Release.Protocol == core.ProtocolHTTP) {
-		s.speedMu.Lock()
-		rate, known := s.speed.rateWindow(now, minObservationWindow(m.opts.SpeedGrace))
-		s.speedMu.Unlock()
-		if media := mediaBps(g.infoSnapshot(), g.src.Size()); known && media > 0 {
-			m.observeThroughput(s.ident.key, g.res.Release.Protocol, g.releaseID(), now, rate, media)
-		}
 	}
 	if downs+misses >= m.opts.MaxDownFailovers {
 		return

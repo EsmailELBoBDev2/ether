@@ -441,7 +441,7 @@ func (e *Engine) Prefetch(ctx context.Context, releaseID string, payload []byte,
 	if offset == 0 && f.size > end {
 		ranges = append(ranges, [2]int64{max(end, f.size-tailPrefetchBytes), f.size})
 	}
-	return f.prefetch(ctx, ranges, false)
+	return f.prefetch(ctx, ranges)
 }
 
 // ListFiles forwards NZB release file listing (exact decoded sizes via PAR2/yEnc
@@ -2212,11 +2212,11 @@ func (f *remoteFile) isRateLimited() bool {
 }
 
 // prefetch warms byte ranges into the cache with bounded concurrency.
-func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64, playback bool) error {
+func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !playback && (f.playback.Load() > 0 || f.isRateLimited()) {
+	if f.playback.Load() > 0 || f.isRateLimited() {
 		return nil
 	}
 	maxRun, _, _ := f.e.tuning()
@@ -2246,7 +2246,7 @@ func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64, playback b
 				defer wg.Done()
 				// Wait for the whole run, not just its first block.
 				for i := idx; i < idx+n; i++ {
-					if !playback && f.playback.Load() > 0 {
+					if f.playback.Load() > 0 {
 						return // let a running range finish, but start no competing runs
 					}
 					f.bmu.Lock()
@@ -3867,6 +3867,9 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 	// Cached deliveries must keep a degraded route exploring too: a fully
 	// buffered reader may otherwise never complete another network fetch.
 	if n > 0 && live && !core.IsSpeculative(ctx) && !isAnalysisRead(ctx) {
+		if parallel != nil && foreground && lastBlock+1 == parallel.end {
+			s.readAhead(ctx, meterEpoch, lastBlock)
+		}
 		f.kickDiscovery()
 	}
 	if int64(n) < int64(len(p)) {

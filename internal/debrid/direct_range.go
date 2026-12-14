@@ -36,7 +36,8 @@ func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int
 	}
 	_, conns, _ := f.e.tuning()
 	lanes := int64(min(conns, cap(f.conns), defaultHostConnections))
-	group := min(r.end-first, max(1, int64(maxReadAheadBytes)/f.e.block), lanes*min(maxRun, int64(maxReadAheadBytes)/f.e.block))
+	window := max(1, int64(maxReadAheadBytes)/f.e.block)
+	group := min(r.end-first, window, lanes*min(maxRun, window))
 	stride := (group + lanes - 1) / lanes
 	r.groupEnd = first + group
 	r.flights = make(map[int64]*blockFlight)
@@ -62,6 +63,31 @@ func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int
 // It shares the file's background admission and never acquires a new link.
 func (s *httpSource) PrefetchPlaybackRange(ctx context.Context, offset, length int64) error {
 	f := s.f
-	return f.prefetch(core.WithReadOrigin(ctx, "playback.reserve", "playhead"),
-		[][2]int64{{offset, offset + min(length, f.size-offset)}}, true)
+	if f.e.passThrough() || offset < 0 || length <= 0 || offset >= f.size {
+		return core.ErrNotAvailable
+	}
+	end := offset + min(length, f.size-offset)
+	maxRun, _, _ := f.e.tuning()
+	maxRun = min(maxRun, max(1, int64(defaultMaxRunBytes)/f.e.block))
+	for idx := offset / f.e.block; idx*f.e.block < end; idx++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if f.diskHas(ctx, idx) {
+			continue
+		}
+		blocks := (end-1)/f.e.block - idx + 1
+		data, err := f.block(ctx, idx, fetchPrefetch, min(maxRun, blocks), ctx, nil)
+		if err != nil {
+			return err
+		}
+		if !f.diskHas(ctx, idx) {
+			// A previously cached foreground block may exist only in memory.
+			f.diskPut(idx, data)
+			if !f.diskHas(ctx, idx) {
+				return core.ErrNotAvailable
+			}
+		}
+	}
+	return ctx.Err()
 }

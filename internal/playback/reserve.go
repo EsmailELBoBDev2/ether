@@ -131,7 +131,13 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 	}
 	reserve := min(m.swapLatency.target(), cfg.PlaybackReadAhead())
 	tm := g.timeMapSnapshot()
+	source, playbackPrefetch := g.src.(interface {
+		PrefetchPlaybackRange(context.Context, int64, int64) error
+	})
 	lo := tm.WarmOffsetAt(position)
+	if playbackPrefetch {
+		lo = tm.OffsetAt(position)
+	}
 	// A small configured reserve must still reach the current position.
 	if current := tm.OffsetAt(position); current-lo >= maxBytes {
 		lo = current
@@ -202,9 +208,7 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 		m.log.Debug("source reserve planned", "session", s.id, "position", position, "offset", lo, "bytes", n, "indexPoints", len(tm.Points), "estimatedOffset", tm.OffsetAt(position))
 		started := time.Now()
 		var err error
-		if source, ok := g.src.(interface {
-			PrefetchPlaybackRange(context.Context, int64, int64) error
-		}); ok {
+		if playbackPrefetch {
 			err = source.PrefetchPlaybackRange(ctx, lo, n)
 		} else {
 			err = m.deps.Engine.Prefetch(ctx, g.releaseID(), g.res.NZB, lo, n)

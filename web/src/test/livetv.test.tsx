@@ -2005,9 +2005,8 @@ describe("Live TV channel drawers and responsive workspace polish", () => {
 it("opens a new recording rule from the recordings toolbar on every DVR subtab", async () => {
   renderAppWith("/livetv/recordings", () => undefined);
   const user = userEvent.setup();
-  const tabList = await screen.findByRole("tablist", { name: "Recordings" });
-  const tabs = within(tabList);
-  const toolbar = within(tabList.parentElement!);
+  const toolbar = within(await screen.findByRole("group", { name: "Recordings" }));
+  const tabs = within(toolbar.getByRole("tablist", { name: "Recordings" }));
   const add = toolbar.getByRole("button", { name: "Add rule" });
   expect(toolbar.getByRole("searchbox", { name: "Search recordings" })).toHaveAttribute(
     "placeholder",
@@ -2028,12 +2027,10 @@ it("opens a new recording rule from the recordings toolbar on every DVR subtab",
 it("searches DVR tabs, edits a retention rule and protects a recording on the next page", async () => {
   const { fake } = renderAppWith("/livetv/recordings", () => undefined);
   const user = userEvent.setup();
-  const tabList = await screen.findByRole("tablist", { name: "Recordings" });
-  const tabs = within(tabList);
+  const toolbar = within(await screen.findByRole("group", { name: "Recordings" }));
+  const tabs = within(toolbar.getByRole("tablist", { name: "Recordings" }));
   expect(tabs.getByRole("tab", { name: "Upcoming", selected: true })).toBeVisible();
-  const search = within(tabList.parentElement!).getByRole("searchbox", {
-    name: "Search recordings",
-  });
+  const search = toolbar.getByRole("searchbox", { name: "Search recordings" });
   await user.type(search, "TCM");
   const upcoming = within(screen.getByRole("region", { name: "Upcoming" }));
   expect(await upcoming.findByText("The Third Man")).toBeVisible();

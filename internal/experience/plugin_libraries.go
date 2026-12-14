@@ -931,7 +931,7 @@ func (s *Service) pluginItem(ctx context.Context, v *core.User, key core.RatingK
 	}
 	piv, err := s.d.PluginLibraries.Item(ctx, key)
 	if err != nil {
-		return PluginItemView{}, core.ErrNotFound
+		return PluginItemView{}, err
 	}
 	if !s.pluginItemAllowed(ctx, v, piv) {
 		return PluginItemView{}, core.ErrNotFound

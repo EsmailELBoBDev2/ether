@@ -355,6 +355,9 @@ func (s *Service) viewer(ctx context.Context, v *core.User) (*core.User, error) 
 	active, err := reqmemo.Do(ctx, "experience:active:"+strconv.FormatInt(v.ID, 10), func() (*core.User, error) {
 		return s.d.Active(ctx, v.ID)
 	})
+	if err != nil && !errors.Is(err, core.ErrUnauthorized) {
+		return nil, err
+	}
 	if err != nil || active == nil || active.ID != v.ID {
 		return nil, core.ErrNotFound
 	}
@@ -451,19 +454,25 @@ func (s *Service) playable(ctx context.Context, v *core.User, key core.RatingKey
 	if key.IsPluginKey() {
 		piv, err := s.pluginItem(core.WithNoContainerExpand(ctx), v, key)
 		if err != nil {
-			return nil, core.ErrNotFound
+			return nil, err
 		}
 		return &piv.Title, nil
 	}
 	if s.IsLocalPersonalKey(key) {
 		item, err := s.localPersonalItem(ctx, v, key)
-		if err != nil || !item.Playable {
-			return nil, core.ErrNotFound
+		if err != nil {
+			return nil, err
+		}
+		if !item.Playable {
+			return nil, err
 		}
 		return &item.Title, nil
 	}
 	t, err := s.d.Get(ctx, v, key)
-	if err != nil || t == nil || t.Key != key || s.d.Visibility.SectionFor == nil {
+	if err != nil {
+		return nil, err
+	}
+	if t == nil || t.Key != key || s.d.Visibility.SectionFor == nil {
 		return nil, core.ErrNotFound
 	}
 	if !s.sectionOrFilterAllowed(ctx, v, t, s.d.Visibility.SectionFor) || !withoutSectionCheck(s.d.Visibility).Playable(ctx, v, t) {
@@ -475,19 +484,22 @@ func (s *Service) item(ctx context.Context, v *core.User, key core.RatingKey) (*
 	if key.IsPluginKey() {
 		piv, err := s.pluginItem(core.WithNoContainerExpand(ctx), v, key)
 		if err != nil {
-			return nil, core.ErrNotFound
+			return nil, err
 		}
 		return &piv.Title, nil
 	}
 	if s.IsLocalPersonalKey(key) {
 		item, err := s.localPersonalItem(ctx, v, key)
 		if err != nil {
-			return nil, core.ErrNotFound
+			return nil, err
 		}
 		return &item.Title, nil
 	}
 	t, err := s.d.Get(ctx, v, key)
-	if err != nil || t == nil || t.Key != key {
+	if err != nil {
+		return nil, err
+	}
+	if t == nil || t.Key != key {
 		return nil, core.ErrNotFound
 	}
 	if s.visible(ctx, v, t) {
@@ -1522,7 +1534,11 @@ func (s *Service) BatchTitles(ctx context.Context, viewer *core.Viewer, keys []c
 		}
 		for _, k := range missed {
 			if s.d.Get != nil {
-				if t, e := s.item(ctx, v, k); e == nil && t != nil {
+				t, err := s.item(ctx, v, k)
+				if err != nil && !errors.Is(err, core.ErrNotFound) {
+					return nil, err
+				}
+				if err == nil {
 					allowed[k] = *t
 					continue
 				}
@@ -2805,6 +2821,8 @@ func (s *Service) UserData(ctx context.Context, viewer *core.Viewer, keys []core
 			for _, key := range tmdbKeys {
 				if _, err := s.item(ctx, v, key); err == nil {
 					tmdbAllowed[key] = true
+				} else if !errors.Is(err, core.ErrNotFound) {
+					return nil, err
 				}
 			}
 		}

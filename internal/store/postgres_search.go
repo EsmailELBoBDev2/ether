@@ -8,6 +8,38 @@ import (
 	"unicode"
 )
 
+const postgresTrigramClassSQL = `SELECT quote_ident(n.nspname)||'.gin_trgm_ops'
+	FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='pg_trgm'`
+
+// pg_trgm belongs to the database, even when its objects live in a different
+// schema. Serialize first installation across schema-specific migrations.
+const postgresTrigramInstall = `
+ IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname='pg_trgm') THEN
+  PERFORM pg_advisory_xact_lock(1165256818::bigint);
+  %s
+ END IF;`
+
+// PostgresTrigramDDL builds optional indexes used by the initial catalogue
+// migrations. Each statement uses %1$s for the extension's operator class.
+func PostgresTrigramDDL(indexes ...string) string {
+	var ddl strings.Builder
+	ddl.WriteString(`DO $$ DECLARE opclass text;
+BEGIN`)
+	ddl.WriteString(strings.Replace(postgresTrigramInstall, "%s", `CREATE EXTENSION IF NOT EXISTS pg_trgm;`, 1))
+	ddl.WriteString(`
+ SELECT (` + postgresTrigramClassSQL + `) INTO opclass;
+ IF opclass IS NOT NULL THEN`)
+	for _, index := range indexes {
+		ddl.WriteString("\n  EXECUTE format('" + strings.ReplaceAll(index, "'", "''") + "', opclass);")
+	}
+	ddl.WriteString(`
+ END IF;
+EXCEPTION WHEN OTHERS THEN
+ RAISE NOTICE 'catalog: pg_trgm indexes unavailable: %', SQLERRM;
+END $$;`)
+	return ddl.String()
+}
+
 func init() {
 	var upper, lower strings.Builder
 	for _, span := range unicode.CaseRanges {
@@ -44,8 +76,7 @@ func PostgresSearchPattern(folded string) string {
 // Its schema may differ from the application's search path.
 func PostgresTrigramClass(ctx context.Context, db *sql.DB) (string, error) {
 	var name string
-	err := db.QueryRowContext(ctx, `SELECT COALESCE((SELECT quote_ident(n.nspname)||'.gin_trgm_ops'
-		FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='pg_trgm'), '')`).Scan(&name)
+	err := db.QueryRowContext(ctx, `SELECT COALESCE((`+postgresTrigramClassSQL+`), '')`).Scan(&name)
 	return name, err
 }
 

@@ -47,16 +47,9 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
  )
 $$;
 CREATE INDEX IF NOT EXISTS catalog_person_names_folded_exact
- ON catalog_person_names ((catalog_fold_person_name(name) COLLATE "C"), credits DESC, person_tmdb);
-DO $$
-BEGIN
- CREATE EXTENSION IF NOT EXISTS pg_trgm;
- CREATE INDEX IF NOT EXISTS catalog_person_names_folded_trgm
-  ON catalog_person_names USING gin (catalog_fold_person_name(name) gin_trgm_ops);
-EXCEPTION WHEN OTHERS THEN
- RAISE NOTICE 'catalog: pg_trgm unavailable for folded person search: %', SQLERRM;
-END
-$$;`)
+ ON catalog_person_names ((catalog_fold_person_name(name) COLLATE "C"), credits DESC, person_tmdb);`+
+		store.PostgresTrigramDDL(`CREATE INDEX IF NOT EXISTS catalog_person_names_folded_trgm
+  ON catalog_person_names USING gin (catalog_fold_person_name(name) %1$s)`))
 }
 
 const (

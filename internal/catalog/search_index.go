@@ -40,16 +40,10 @@ CREATE TRIGGER catalog_alt_titles_fts_update AFTER UPDATE OF title ON catalog_al
  INSERT INTO catalog_alt_titles_fts(catalog_alt_titles_fts, rowid, title) VALUES ('delete', old.rowid, old.title);
  INSERT INTO catalog_alt_titles_fts(rowid, title) VALUES (new.rowid, new.title);
 END;`)
-	store.RegisterDialect("catalog", 16, store.Postgres, `
-DO $$
-BEGIN
- CREATE EXTENSION IF NOT EXISTS pg_trgm;
- CREATE INDEX IF NOT EXISTS catalog_titles_title_trgm ON catalog_titles USING gin (title gin_trgm_ops, original_title gin_trgm_ops);
- CREATE INDEX IF NOT EXISTS catalog_alt_titles_title_trgm ON catalog_alt_titles USING gin (title gin_trgm_ops);
-EXCEPTION WHEN OTHERS THEN
- RAISE NOTICE 'catalog: pg_trgm unavailable, title search scans: %', SQLERRM;
-END
-$$;`)
+	store.RegisterDialect("catalog", 16, store.Postgres, store.PostgresTrigramDDL(
+		`CREATE INDEX IF NOT EXISTS catalog_titles_title_trgm ON catalog_titles USING gin (title %1$s, original_title %1$s)`,
+		`CREATE INDEX IF NOT EXISTS catalog_alt_titles_title_trgm ON catalog_alt_titles USING gin (title %1$s)`,
+	))
 }
 
 // People search uses a word-prefix index over every credited person's name.
@@ -106,15 +100,8 @@ CREATE FUNCTION catalog_person_names_credit_fn() RETURNS trigger LANGUAGE plpgsq
  END IF;
  RETURN NULL;
 END $$;
-CREATE TRIGGER catalog_person_names_credit AFTER INSERT OR DELETE OR UPDATE OF name ON catalog_credits FOR EACH ROW EXECUTE FUNCTION catalog_person_names_credit_fn();
-DO $$
-BEGIN
- CREATE EXTENSION IF NOT EXISTS pg_trgm;
- CREATE INDEX IF NOT EXISTS catalog_person_names_trgm ON catalog_person_names USING gin (name gin_trgm_ops);
-EXCEPTION WHEN OTHERS THEN
- RAISE NOTICE 'catalog: pg_trgm unavailable, people search scans: %', SQLERRM;
-END
-$$;`)
+CREATE TRIGGER catalog_person_names_credit AFTER INSERT OR DELETE OR UPDATE OF name ON catalog_credits FOR EACH ROW EXECUTE FUNCTION catalog_person_names_credit_fn();`+
+		store.PostgresTrigramDDL(`CREATE INDEX IF NOT EXISTS catalog_person_names_trgm ON catalog_person_names USING gin (name %1$s)`))
 }
 
 // Browse totals count from an index alone: every browse filters on type,

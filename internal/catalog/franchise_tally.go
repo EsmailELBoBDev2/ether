@@ -158,15 +158,8 @@ BEGIN
  RETURN NULL;
 END $$;
 CREATE TRIGGER catalog_franchises_collection_name_trg AFTER INSERT OR UPDATE OF name ON catalog_collections
- FOR EACH ROW EXECUTE FUNCTION catalog_franchises_collection_name_fn();
-DO $$
-BEGIN
- CREATE EXTENSION IF NOT EXISTS pg_trgm;
- CREATE INDEX IF NOT EXISTS catalog_franchises_trgm ON catalog_franchises USING gin (LOWER(name) gin_trgm_ops);
-EXCEPTION WHEN OTHERS THEN
- RAISE NOTICE 'catalog: pg_trgm unavailable, franchise title filters scan catalog_franchises: %', SQLERRM;
-END
-$$;`)
+ FOR EACH ROW EXECUTE FUNCTION catalog_franchises_collection_name_fn();`+
+		store.PostgresTrigramDDL(`CREATE INDEX IF NOT EXISTS catalog_franchises_trgm ON catalog_franchises USING gin (LOWER(name) %1$s)`))
 
 	store.RegisterRestore("catalog_franchises", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error { return rebuildFranchiseTally(ctx, tx, false) }, nil

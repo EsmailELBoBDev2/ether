@@ -2938,7 +2938,7 @@ func (s *Service) writeDeleteChunk(ctx context.Context, kind KindRecord, chunk [
 			return 0, err
 		}
 	}
-	held, err := s.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	held, err := s.runWriteChunk(ctx, len(chunk) > 1, func(ctx context.Context, tx *sql.Tx) error {
 		if err := lockFieldPresence(ctx, tx, !isSQLite, kind.LibraryID); err != nil {
 			return err
 		}

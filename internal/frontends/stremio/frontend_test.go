@@ -438,7 +438,7 @@ func TestDeepAggregateCatalogDeduplicatesAcrossLibraryBoundary(t *testing.T) {
 		t.Fatalf("library reads = %q, want %q", reads, want)
 	}
 	body := rec.Body.String()
-	if rec.Code != http.StatusOK || strings.Count(body, `"id":"tmdb:`) != 2 || strings.Contains(body, `"id":"tmdb:1"`) || strings.Index(body, `"id":"tmdb:101"`) < 0 || strings.Index(body, `"id":"tmdb:102"`) <= strings.Index(body, `"id":"tmdb:101"`) {
+	if rec.Code != http.StatusOK || strings.Count(body, `"id":"tmdb:`) != 2 || strings.Contains(body, `"id":"tmdb:1"`) || !strings.Contains(body, `"id":"tmdb:101"`) || strings.Index(body, `"id":"tmdb:102"`) <= strings.Index(body, `"id":"tmdb:101"`) {
 		t.Fatalf("catalog: status=%d body=%s", rec.Code, body)
 	}
 }

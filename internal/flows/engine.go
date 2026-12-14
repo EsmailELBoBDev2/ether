@@ -1967,10 +1967,3 @@ func buildManualTriggerMap(nodeID string, inputs map[string]any) map[string]any 
 	out["inputs"] = inputs
 	return out
 }
-
-func firstNonEmpty(a, b string) string {
-	if strings.TrimSpace(a) != "" {
-		return a
-	}
-	return b
-}

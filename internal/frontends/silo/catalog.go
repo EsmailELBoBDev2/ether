@@ -229,7 +229,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	}
 	var page frontend.Page
 	var archive []frontend.CatchUpItem
-	exact := true
+	var exact bool
 	more := false
 	browseWindow := false
 	keyset := false

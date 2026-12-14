@@ -168,7 +168,6 @@ type Channel struct {
 	sweepKey      string
 	numberMissing bool
 	playlistFresh bool
-	numberKept    bool         // lineup-unique import: provider number was free and is kept
 	Health        string       `json:"health,omitempty"`
 	Transcode     bool         `json:"transcode"`              // IPTV: normalize codecs through the transcoder
 	PlaybackMode  PlaybackMode `json:"playbackMode,omitempty"` // empty inherits the source setting

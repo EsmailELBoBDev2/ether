@@ -410,7 +410,7 @@ func (s *Service) SyncKind(ctx context.Context, pluginID, kindKey string, opts S
 		if nextCursor == "" {
 			nextCursor = state.Cursor
 		}
-		_, syncErr = s.runWriteChunk(runCtx, func(ctx context.Context, tx *sql.Tx) error {
+		_, syncErr = s.runWriteChunk(runCtx, false, func(ctx context.Context, tx *sql.Tx) error {
 			var err error
 			totalAfter, err = countKindItems(ctx, tx, pluginID, kindKey)
 			if err != nil {
@@ -663,7 +663,7 @@ func (s *Service) syncViaChanges(ctx context.Context, caller Caller, rec KindRec
 			}
 			// Advance only after every upsert committed. An interruption before
 			// this write replays the page through the idempotent upsert path.
-			_, err := s.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			_, err := s.runWriteChunk(ctx, false, func(ctx context.Context, tx *sql.Tx) error {
 				_, err := tx.ExecContext(ctx, "UPDATE plugin_sync_state SET cursor=? WHERE plugin_id=? AND kind_key=?", page.NextCursor, rec.PluginID, rec.KindKey)
 				return err
 			})
@@ -1136,7 +1136,7 @@ func (s *Service) writeMissedWalks(ctx context.Context, pluginID, kindKey string
 			args = append(args, string(core.NewItemRef(pluginID, kindKey, id)))
 		}
 		query := update + ` AND item_ref IN (` + store.Placeholders(end-start) + `)`
-		return s.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return s.runWriteChunk(ctx, end-start > 1, func(ctx context.Context, tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, query, args...)
 			return err
 		})

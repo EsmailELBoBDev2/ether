@@ -47,15 +47,28 @@ func (s *Server) serveMusicCover(w http.ResponseWriter, r *http.Request, title *
 	}
 	// A track may have a cover of its own that has since become unavailable.
 	// Resolve its album and artist under the same outer viewer as the track.
+	var parents []frontend.RatingKey
 	if track, ok := title.MusicTrack(); ok {
-		for _, key := range []frontend.RatingKey{track.Album.Key, track.Artist.Key} {
-			if key == 0 || key == title.Key || ctx.Err() != nil {
-				continue
+		parents = []frontend.RatingKey{track.Album.Key, track.Artist.Key}
+	} else if s.plexTypeFor(ctx, title) == plexBaseAlbum {
+		// A track without its own cover can point directly at the album URL.
+		// Retain the artist fallback when the request starts there.
+		artist := title.ShowKey
+		for _, parent := range title.MediaParents {
+			if parent.Role == frontend.MediaRoleArtist && parent.Key != 0 {
+				artist = parent.Key
+				break
 			}
-			if parent, err := s.kindItem(ctx, pr, key); err == nil && s.canSeePluginTitle(ctx, pr.User, parent) &&
-				s.tryMusicCover(r, parent, "thumb", width, write) {
-				return
-			}
+		}
+		parents = []frontend.RatingKey{artist}
+	}
+	for _, key := range parents {
+		if key == 0 || key == title.Key || ctx.Err() != nil {
+			continue
+		}
+		if parent, err := s.kindItem(ctx, pr, key); err == nil && s.canSeePluginTitle(ctx, pr.User, parent) &&
+			s.tryMusicCover(r, parent, "thumb", width, write) {
+			return
 		}
 	}
 	// Keep a temporary failure retryable. No image bytes have been written.

@@ -954,7 +954,7 @@ func (c *Catalog) applyHydratedAdded(ctx context.Context, items []core.Title) er
 	if !needsAir {
 		return nil
 	}
-	return applyAirAddedTimes(ctx, c.db, items, now, generation)
+	return c.applyAirAddedTimes(ctx, items, now, generation)
 }
 
 // scanPairs applies each (key, value) row to every slice index registered

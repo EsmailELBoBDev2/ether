@@ -177,7 +177,7 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 		items = []core.Title{}
 	}
 	if q.Sort == core.SortAdded {
-		if err := applyAirAddedTimes(ctx, c.db, items, c.now()); err != nil {
+		if err := c.applyAirAddedTimes(ctx, items, c.now()); err != nil {
 			return core.Page{}, err
 		}
 	}

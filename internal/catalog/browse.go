@@ -249,7 +249,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 			return core.Page{}, err
 		}
 		if q.Sort == core.SortAdded {
-			if err := applyAirAddedTimes(ctx, c.db, items, c.now()); err != nil {
+			if err := c.applyAirAddedTimes(ctx, items, c.now()); err != nil {
 				return core.Page{}, err
 			}
 		}
@@ -317,7 +317,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 			dir = "DESC"
 		}
 		secOrder := browseSecondaryOrder("t", q.Filter.Type, q.SecondarySorts)
-		query = `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t JOIN (SELECT t.key AS page_key, COALESCE(` + airAddedSQL + `,0) AS page_added FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere +
+		query = `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t JOIN (SELECT t.key AS page_key, COALESCE(` + c.airAddedProjection() + `,0) AS page_added FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere +
 			` ORDER BY page_added ` + dir + secOrder + `, t.key ASC LIMIT ? OFFSET ?) p ON t.key=p.page_key ORDER BY p.page_added ` + dir + secOrder + `, p.page_key ASC`
 	}
 	queryArgs := append([]any{}, pageArgs...)
@@ -382,7 +382,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		}
 	}
 	if q.Sort == core.SortAdded {
-		if err := applyAirAddedTimes(ctx, c.db, items, asOf); err != nil {
+		if err := c.applyAirAddedTimes(ctx, items, asOf); err != nil {
 			return core.Page{}, err
 		}
 	}

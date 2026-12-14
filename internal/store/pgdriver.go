@@ -130,7 +130,6 @@ func (c *pgConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx,
 	debug := storeDebugEnabled(ctx)
 	if rec != nil || debug {
 		start := time.Now()
-		open := trackStatement(rec, query, start)
 		defer func() {
 			d := time.Since(start)
 			if rec != nil {
@@ -165,6 +164,7 @@ func measurePGExec(ctx context.Context, query string, exec func() (driver.Result
 	debug := storeDebugEnabled(ctx)
 	if rec != nil || debug {
 		start := time.Now()
+		open := trackStatement(rec, query, start)
 		defer func() {
 			d := time.Since(start)
 			if rec != nil {

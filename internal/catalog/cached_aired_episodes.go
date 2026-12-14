@@ -37,7 +37,7 @@ func (c *Catalog) CachedAiredEpisodes(ctx context.Context, show core.RatingKey, 
 	if err != nil {
 		return core.Page{}, err
 	}
-	if err := applyAirAddedTimes(ctx, c.db, items, asOf); err != nil {
+	if err := c.applyAirAddedTimes(ctx, items, asOf); err != nil {
 		return core.Page{}, err
 	}
 	return core.Page{Items: items, Total: total}, nil
@@ -118,7 +118,7 @@ func (c *Catalog) CachedAiredEpisodesMany(ctx context.Context, shows []core.Rati
 		if err != nil {
 			return nil, err
 		}
-		if err := applyAirAddedTimes(ctx, c.db, items, asOf); err != nil {
+		if err := c.applyAirAddedTimes(ctx, items, asOf); err != nil {
 			return nil, err
 		}
 		for _, item := range items {

@@ -63,10 +63,14 @@ type Options struct {
 // Service measures items after they are played through and answers the
 // measurements in batches.
 type Service struct {
-	o       Options
-	queue   chan job
-	mu      sync.Mutex
-	pending map[core.RatingKey]bool
+	o            Options
+	queue        chan job
+	mu           sync.Mutex
+	pending      map[core.RatingKey]bool
+	videoQueue   chan core.VideoLoudnessInput
+	videoMu      sync.RWMutex
+	video        map[videoTrackKey]core.Loudness
+	videoPending map[videoTrackKey]bool
 }
 
 type job struct {
@@ -85,7 +89,11 @@ func New(o Options) *Service {
 	if o.Timeout <= 0 {
 		o.Timeout = 3 * time.Minute
 	}
-	return &Service{o: o, queue: make(chan job, 256), pending: map[core.RatingKey]bool{}}
+	return &Service{o: o, queue: make(chan job, 256), pending: map[core.RatingKey]bool{},
+		videoQueue:   make(chan core.VideoLoudnessInput, 16),
+		video:        make(map[videoTrackKey]core.Loudness),
+		videoPending: make(map[videoTrackKey]bool),
+	}
 }
 
 // Completed is told when a viewer has played an item through. A plugin item
@@ -117,10 +125,15 @@ func (s *Service) done(key core.RatingKey) {
 
 // Run measures queued items one at a time until ctx ends.
 func (s *Service) Run(ctx context.Context) {
+	if err := s.loadVideo(ctx); err != nil {
+		s.o.Logger.Warn("loudness: video measurements unavailable", "err", err)
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case video := <-s.videoQueue:
+			s.runVideo(ctx, video)
 		case j := <-s.queue:
 			if err := s.measure(ctx, j); err != nil && !errors.Is(err, context.Canceled) {
 				s.o.Logger.Debug("loudness: not measured", "key", j.key, "err", err)

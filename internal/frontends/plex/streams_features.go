@@ -182,7 +182,10 @@ func parseAudioProcessing(q url.Values) frontend.AudioProcessing {
 	if err != nil {
 		volume = 0
 	}
-	return frontend.AudioProcessing{Dialogue: audioToggle(q.Get("boostDialog")), VolumePercent: int(max(0, volume))}
+	return frontend.AudioProcessing{
+		Dialogue: audioToggle(q.Get("boostDialog")), Loudness: audioToggle(q.Get("normalizeLoudness")),
+		VolumePercent: int(max(0, volume)),
+	}
 }
 
 func (s *Server) applyAudioProcessing(ctx context.Context, pr *Request, p *playRequest, info frontend.MediaInfo) {
@@ -193,7 +196,16 @@ func (s *Server) applyAudioProcessing(ctx context.Context, pr *Request, p *playR
 	if prefs == nil || p.audioSel < 0 {
 		return
 	}
-	filters, _ := prefs.AudioFilters(ctx, pr.User, info, frontend.TrackSelection{Audio: p.audioSel}, p.audioProcessing)
+	processing := p.audioProcessing
+	if processing.Loudness != nil && *processing.Loudness {
+		stream := info.Streams[p.audioSel]
+		measurement, ok := s.videoLoudness(info, p.key, stream)
+		processing.Loudness = &ok
+		if ok {
+			processing.Measurement = &measurement
+		}
+	}
+	filters, _ := prefs.AudioFilters(ctx, pr.User, info, frontend.TrackSelection{Audio: p.audioSel}, processing)
 	p.opts.AudioFilters = filters
 }
 

@@ -2590,6 +2590,9 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		if p.audioProcessing.Dialogue == nil {
 			p.audioProcessing.Dialogue = expected.audioProcessing.Dialogue
 		}
+		if p.audioProcessing.Loudness == nil {
+			p.audioProcessing.Loudness = expected.audioProcessing.Loudness
+		}
 		if p.audioProcessing.VolumePercent == 0 {
 			p.audioProcessing.VolumePercent = expected.audioProcessing.VolumePercent
 		}

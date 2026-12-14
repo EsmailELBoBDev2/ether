@@ -323,7 +323,8 @@ func finishServerSpan(ctx context.Context, span trace.Span, surface, method stri
 	}
 	perfServerDurationOnce.Do(func() {
 		h, err := telemetry.Meter("ether").Float64Histogram("ether.http.server.duration",
-			metric.WithUnit("s"), metric.WithDescription("Server-side duration of an HTTP request."))
+			metric.WithUnit("s"), metric.WithDescription("Server-side duration of an HTTP request."),
+			metric.WithExplicitBucketBoundaries(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 0.75, 1, perfSlowRequest.Seconds(), 2.5, 5, 10, 30, 60))
 		if err == nil {
 			perfServerDuration = h
 		}
@@ -379,6 +380,8 @@ func statusClass(status int) string {
 		return "4xx"
 	case status >= http.StatusMultipleChoices:
 		return "3xx"
+	case status >= http.StatusContinue && status < http.StatusOK:
+		return "1xx"
 	default:
 		return "2xx"
 	}

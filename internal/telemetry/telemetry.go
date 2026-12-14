@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/google/uuid"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -94,12 +95,21 @@ func Init(ctx context.Context, log *slog.Logger, version string, s Settings) (fu
 			return noop, fmt.Errorf("invalid OpenTelemetry %s endpoint", exporter.signal)
 		}
 	}
-	lifetime, cancel := context.WithCancel(context.Background())
-	spans.lifetime, metrics.lifetime = lifetime, lifetime
-	res := resource.NewSchemaless(
+	instanceID, err := uuid.NewRandom()
+	if err != nil {
+		return noop, fmt.Errorf("could not create an OpenTelemetry instance ID: %w", err)
+	}
+	attrs := []attribute.KeyValue{
 		attribute.String("service.name", instrumentationName),
 		attribute.String("service.version", version),
-	)
+		attribute.String("service.instance.id", instanceID.String()),
+	}
+	if host, err := os.Hostname(); err == nil && host != "" {
+		attrs = append(attrs, attribute.String("host.name", host))
+	}
+	res := resource.NewSchemaless(attrs...)
+	lifetime, cancel := context.WithCancel(context.Background())
+	spans.lifetime, metrics.lifetime = lifetime, lifetime
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(res),
 		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(ratio))),

@@ -2,15 +2,11 @@ package telemetry
 
 import (
 	"context"
-	"os"
-	"strconv"
-	"sync/atomic"
+	"fmt"
 	"time"
 
-	"go.opentelemetry.io/otel/sdk/instrumentation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -30,7 +26,6 @@ const (
 // default histogram buckets unless an instrument sets its own).
 type metricExporter struct {
 	*otlpClient
-	closed atomic.Bool
 }
 
 // newMetricExporter reads OTEL_EXPORTER_OTLP_METRICS_ENDPOINT (plus /v1/metrics
@@ -63,7 +58,10 @@ func (e *metricExporter) Export(ctx context.Context, rm *metricdata.ResourceMetr
 	if out == nil {
 		return nil
 	}
-	body := encodeRepeated(exportRequestResourceMetricsField, []*metricspb.ResourceMetrics{out})
+	body, err := encodeRepeated(exportRequestResourceMetricsField, []*metricspb.ResourceMetrics{out})
+	if err != nil {
+		return fmt.Errorf("otlp metrics request could not be encoded: %w", err)
+	}
 	return e.post(ctx, body)
 }
 
@@ -72,20 +70,10 @@ func (e *metricExporter) ForceFlush(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// Shutdown releases idle connections. The periodic reader exports once more before calling it.
-func (e *metricExporter) Shutdown(context.Context) error {
-	e.closed.Store(true)
-	e.client.CloseIdleConnections()
-	return nil
-}
-
 // metricInterval reads OTEL_METRIC_EXPORT_INTERVAL in milliseconds. Unset,
 // zero or invalid values mean the 30 second default.
 func metricInterval() time.Duration {
-	if ms, err := strconv.Atoi(os.Getenv(envMetricInterval)); err == nil && ms > 0 {
-		return time.Duration(ms) * time.Millisecond
-	}
-	return defaultMetricInterval
+	return envMilliseconds(envMetricInterval, defaultMetricInterval)
 }
 
 // buildResourceMetrics converts one collection to a single ResourceMetrics.
@@ -94,7 +82,7 @@ func buildResourceMetrics(rm *metricdata.ResourceMetrics) *metricspb.ResourceMet
 	out := &metricspb.ResourceMetrics{}
 	if rm.Resource != nil {
 		out.Resource = &resourcepb.Resource{Attributes: toKeyValues(rm.Resource.Attributes())}
-		out.SchemaUrl = rm.Resource.SchemaURL()
+		out.SchemaUrl = otlpString(rm.Resource.SchemaURL())
 	}
 	for _, sm := range rm.ScopeMetrics {
 		var ms []*metricspb.Metric
@@ -106,9 +94,11 @@ func buildResourceMetrics(rm *metricdata.ResourceMetrics) *metricspb.ResourceMet
 		if len(ms) == 0 {
 			continue
 		}
+		scope, schema := toScope(sm.Scope)
 		out.ScopeMetrics = append(out.ScopeMetrics, &metricspb.ScopeMetrics{
-			Scope:   toScope(sm.Scope),
-			Metrics: ms,
+			Scope:     scope,
+			SchemaUrl: schema,
+			Metrics:   ms,
 		})
 	}
 	if len(out.ScopeMetrics) == 0 {
@@ -117,19 +107,11 @@ func buildResourceMetrics(rm *metricdata.ResourceMetrics) *metricspb.ResourceMet
 	return out
 }
 
-func toScope(sc instrumentation.Scope) *commonpb.InstrumentationScope {
-	return &commonpb.InstrumentationScope{
-		Name:       sc.Name,
-		Version:    sc.Version,
-		Attributes: toKeyValues(sc.Attributes.ToSlice()),
-	}
-}
-
 // toMetric converts one metric. It returns nil for aggregations OTLP export
 // does not handle here (exponential histograms, which the default selector
 // never produces).
 func toMetric(m metricdata.Metrics) *metricspb.Metric {
-	pm := &metricspb.Metric{Name: m.Name, Description: m.Description, Unit: m.Unit}
+	pm := &metricspb.Metric{Name: otlpString(m.Name), Description: otlpString(m.Description), Unit: otlpString(m.Unit)}
 	switch d := m.Data.(type) {
 	case metricdata.Gauge[int64]:
 		pm.Data = &metricspb.Metric_Gauge{Gauge: &metricspb.Gauge{DataPoints: numberPoints(d.DataPoints)}}
@@ -182,6 +164,7 @@ func numberPoints[N int64 | float64](dps []metricdata.DataPoint[N]) []*metricspb
 			Attributes:        toKeyValues(dp.Attributes.ToSlice()),
 			StartTimeUnixNano: unixNano(dp.StartTime),
 			TimeUnixNano:      unixNano(dp.Time),
+			Exemplars:         toExemplars(dp.Exemplars),
 		}
 		switch v := any(dp.Value).(type) {
 		case int64:
@@ -205,6 +188,7 @@ func histogramPoints[N int64 | float64](dps []metricdata.HistogramDataPoint[N]) 
 			Attributes:        toKeyValues(dp.Attributes.ToSlice()),
 			StartTimeUnixNano: unixNano(dp.StartTime),
 			TimeUnixNano:      unixNano(dp.Time),
+			Exemplars:         toExemplars(dp.Exemplars),
 			Count:             dp.Count,
 			Sum:               &sum,
 			BucketCounts:      dp.BucketCounts,
@@ -219,6 +203,29 @@ func histogramPoints[N int64 | float64](dps []metricdata.HistogramDataPoint[N]) 
 			hp.Max = &f
 		}
 		out = append(out, hp)
+	}
+	return out
+}
+
+func toExemplars[N int64 | float64](samples []metricdata.Exemplar[N]) []*metricspb.Exemplar {
+	if len(samples) == 0 {
+		return nil
+	}
+	out := make([]*metricspb.Exemplar, 0, len(samples))
+	for _, sample := range samples {
+		ex := &metricspb.Exemplar{
+			FilteredAttributes: toKeyValues(sample.FilteredAttributes),
+			TimeUnixNano:       unixNano(sample.Time),
+			SpanId:             sample.SpanID,
+			TraceId:            sample.TraceID,
+		}
+		switch v := any(sample.Value).(type) {
+		case int64:
+			ex.Value = &metricspb.Exemplar_AsInt{AsInt: v}
+		case float64:
+			ex.Value = &metricspb.Exemplar_AsDouble{AsDouble: v}
+		}
+		out = append(out, ex)
 	}
 	return out
 }

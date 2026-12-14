@@ -225,9 +225,18 @@ func reduceWatchAction(cur *row, w progressWrite, now time.Time, resumeAfter tim
 	case watchScrobble:
 		applyWatchTransition(cur, completeWatch, 0, cur.ws.ViewCount+1)
 		cur.ws.LastViewedAt = now
+		cur.recordReadingAction(now)
+		if r := cur.ws.Reading; r != nil {
+			reading := *r
+			reading.Fraction = 1
+			reading.ObservedAt = now
+			reading.UpdatedAt = now
+			cur.ws.Reading = &reading
+		}
 	case watchUnscrobble:
 		applyWatchTransition(cur, unwatch, 0, 0)
 		cur.ws.Reading = nil
+		cur.recordReadingAction(now)
 	default:
 		if !w.explicit() && w.state != "progress" {
 			return reduceTimelineAction(cur, w, now, resumeAfter)

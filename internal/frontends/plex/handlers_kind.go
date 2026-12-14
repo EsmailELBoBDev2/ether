@@ -310,6 +310,7 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 		query.Recursive = true
 		query.Types = []frontend.MediaType{t}
 	}
+	query.Filter.LocalFileAdded = local && !query.Recursive && query.Sort == frontend.SortAdded
 
 	page, err := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), query)
 	if err != nil {

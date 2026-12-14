@@ -55,6 +55,14 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	case core.TypeSeason:
 		return c.BrowseStoredSeasons(ctx, q)
 	}
+	if q.Filter.LocalFileAdded && q.Sort == core.SortAdded && len(q.SortTerms) == 0 && !q.SortLastViewed {
+		if _, ok := parseLocalLibrarySource(localLibrarySource(q.Filter)); ok {
+			q.SortTerms = []core.BrowseSortTerm{{Sort: core.SortAdded, Desc: q.Desc}}
+			for _, secondary := range q.SecondarySorts {
+				q.SortTerms = append(q.SortTerms, core.BrowseSortTerm{Sort: secondary.Sort, Desc: secondary.Desc})
+			}
+		}
+	}
 	if !q.Filter.LocalOnly && q.Filter.Person > 0 {
 		c.ensurePersonCredits(ctx, q.Filter.Person)
 	}

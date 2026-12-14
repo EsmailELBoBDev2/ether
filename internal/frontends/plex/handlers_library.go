@@ -2581,6 +2581,10 @@ func (s *Server) handleRecentlyAdded(w http.ResponseWriter, r *http.Request) {
 			req.Recursive = true
 			req.Types = []frontend.MediaType{frontend.TypeEpisode}
 		}
+		if local && !req.Recursive {
+			req.Filter.KnownAddedDate = false
+			req.Filter.LocalFileAdded = true
+		}
 		page, err := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), req)
 		if err != nil {
 			s.writeErr(w, r, err)

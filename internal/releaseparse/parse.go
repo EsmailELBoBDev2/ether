@@ -44,6 +44,7 @@ var (
 	reSeasonCourDashEp    = regexp.MustCompile(`(?i)\b(?:S(\d{1,2})|(?:Season|Saison|Stagione|Temporada)\s*(\d{1,2})|([1-9]\d?)(?:st|nd|rd|th)\s+Season)\s+(?:Part|Cour)\s*(\d{1,2})(?:\s+-\s+|\s+E?)(\d{1,3})(?:v(\d))?\b`)
 	reCourToken           = regexp.MustCompile(`(?i)\bCour\s*(\d{1,2})\b`)
 	reSeasonPartToken     = regexp.MustCompile(`(?i)\b(?:S\d{1,2}|(?:Season|Saison|Stagione|Temporada)\s*\d{1,2}|[1-9]\d?(?:st|nd|rd|th)\s+Season)\s+(?:Part|Cour)\s*(\d{1,2})\b`)
+	reNumberedRepack      = regexp.MustCompile(`(?i)\brepack[0-9]+\b`)
 	reRevisionSuffix      = regexp.MustCompile(`(?i)(?:\bS\d{1,2}[\s-]*E\d{1,3}|\b\d{1,4})v([2-9])\b`)
 	reStandaloneRev       = regexp.MustCompile(`(?i)(?:^|\s)v([2-9])\b`)
 	reChannels            = regexp.MustCompile(`([257])[\s.]([01])\b`)
@@ -231,7 +232,7 @@ func parseName(name string) core.ReleaseInfo {
 	info.Edition = ParseEdition(name)
 	info.HardSubbed = HardSubbed(name)
 	info.Proper = strings.Contains(upper, " PROPER ") || strings.Contains(upper, " REAL PROPER ")
-	info.Repack = strings.Contains(upper, " REPACK ") || strings.Contains(upper, " RERIP ")
+	info.Repack = strings.Contains(upper, " REPACK ") || strings.Contains(upper, " RERIP ") || reNumberedRepack.MatchString(spaced)
 	info.Revision = parseRevision(spaced, floor)
 	if info.Revision >= 2 && !info.Repack {
 		info.Proper = true

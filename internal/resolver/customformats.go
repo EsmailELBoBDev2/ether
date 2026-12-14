@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
+	"regexp"
 	"strings"
 	"time"
 
@@ -271,6 +271,7 @@ func (s *FormatScorer) scoreFormats(r core.Release, scores map[string]int, origi
 	var matches []FormatMatch
 	// Each app's release-title form, built once per app.
 	byApp := map[string]*core.Release{}
+	withoutRevision := map[string]string{}
 	for _, f := range s.formats {
 		in := byApp[f.def.App]
 		if in == nil {
@@ -312,7 +313,19 @@ func (s *FormatScorer) scoreFormats(r core.Release, scores map[string]int, origi
 		}
 		score := scores[f.def.ID]
 		total += score
-		matches = append(matches, FormatMatch{ID: f.def.ID, Name: f.def.Name, Score: score, revision: f.revision})
+		revision := false
+		if score != 0 && (in.Info.Proper || in.Info.Repack) && groups["ReleaseTitleSpecification"] != nil {
+			plain, cached := withoutRevision[f.def.App]
+			if !cached {
+				plain = stripRevisionTags(in.Name)
+				withoutRevision[f.def.App] = plain
+			}
+			if plain != in.Name {
+				match, err := matchTitleSpecs(f.specs, plain)
+				revision = err == nil && !match
+			}
+		}
+		matches = append(matches, FormatMatch{ID: f.def.ID, Name: f.def.Name, Score: score, revision: revision})
 	}
 	return total, matches, nil
 }
@@ -337,19 +350,73 @@ func (s *FormatScorer) scoresRevision(scores map[string]int) bool {
 	return false
 }
 
-// recognisesRevision reports whether a format has a non-negated release-title
-// rule that matches a Repack or Proper tag (TRaSH's "Repack/Proper",
-// "Repack2", "Repack3").
+// recognisesRevision detects title rules that distinguish revision releases
+// from otherwise identical originals. Imported custom formats have no
+// revision flag, so compare representative titles at compilation.
 func recognisesRevision(specs []compiledSpec) bool {
+	hasTitleRule := false
 	for _, c := range specs {
-		if c.def.Implementation != "ReleaseTitleSpecification" || c.def.Negate || c.re == nil {
+		hasTitleRule = hasTitleRule || (c.def.Implementation == "ReleaseTitleSpecification" && !c.def.Negate)
+	}
+	if !hasTitleRule {
+		return false
+	}
+	for _, suffix := range []string{"1080p", "1080p.BluRay.x264-GRP", "2160p.WEB-DL.x265-GRP", "720p.HDTV.x264-GRP"} {
+		prefix := "Movie.2020."
+		control, err := matchTitleSpecs(specs, prefix+suffix)
+		if err != nil || control {
 			continue
 		}
-		for _, probe := range []string{"Movie.2020.REPACK.1080p", "Movie.2020.PROPER.1080p", "Movie.2020.REPACK2.1080p", "Movie.2020.REPACK3.1080p"} {
-			if ok, _ := c.re.MatchString(probe); ok {
+		for _, tag := range []string{"REPACK", "PROPER", "RERIP", "REPACK2", "REPACK3", "REAL.PROPER"} {
+			if ok, err := matchTitleSpecs(specs, prefix+tag+"."+suffix); err == nil && ok {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// matchTitleSpecs applies the same required/any semantics as the scoring
+// loop to the release-title group alone. Other specification inputs are
+// unchanged when comparing a release with its revision-free title.
+func matchTitleSpecs(specs []compiledSpec, title string) (bool, error) {
+	any := false
+	for _, c := range specs {
+		if c.def.Implementation != "ReleaseTitleSpecification" {
+			continue
+		}
+		match, err := c.re.MatchString(title)
+		if err != nil {
+			return false, err
+		}
+		match = match != c.def.Negate
+		if c.def.Required && !match {
+			return false, nil
+		}
+		any = any || match
+	}
+	return any, nil
+}
+
+var revisionTitleTag = regexp.MustCompile(`(?i)\b(?:real[ ._-]+)*(?:proper|rerip|repack[0-9]*)\b[ .-]?`)
+
+func stripRevisionTags(title string) string {
+	// Underscore is a scene separator. Keep offsets and preserve the
+	// original title's separators outside the removed tags.
+	locs := revisionTitleTag.FindAllStringIndex(strings.ReplaceAll(title, "_", "."), -1)
+	if len(locs) == 0 {
+		return title
+	}
+	var plain strings.Builder
+	end := 0
+	for _, loc := range locs {
+		start := loc[0]
+		if loc[1] == len(title) && start > end && strings.ContainsRune(" ._-", rune(title[start-1])) {
+			start--
+		}
+		plain.WriteString(title[end:start])
+		end = loc[1]
+	}
+	plain.WriteString(title[end:])
+	return plain.String()
 }

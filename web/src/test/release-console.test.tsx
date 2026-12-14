@@ -346,8 +346,9 @@ describe("Blocklist", () => {
       expect(calls(fake, "GET", "/releases/blocklist?source=owner")).toHaveLength(1),
     );
     await waitFor(() => expect(screen.queryByText("health: missing articles")).toBeNull());
-    const unblock = screen.getByRole("button", { name: /^Unblock / });
-    fireEvent.click(unblock);
+    fireEvent.click(screen.getByText("Wrong audio language"));
+    const release = await screen.findByRole("dialog");
+    fireEvent.click(within(release).getByRole("button", { name: "Unblock" }));
     await waitFor(() => expect(calls(fake, "DELETE", "/releases/blocklist/")).toHaveLength(1));
     expect(await screen.findByText("Nothing matches", {}, WAIT)).toBeInTheDocument();
   });

@@ -27,7 +27,16 @@ import {
   Upload,
   UserRound,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
@@ -45,8 +54,9 @@ import {
   type CollectionChoice,
   type StudioDraft,
 } from "./ChannelStudio";
-import { GuideMatchPanel } from "./GuideData";
+import { GuideMatchPanel, type MappingView } from "./GuideData";
 import { type ChannelPatch, patchChannel } from "./ChannelBulkBar";
+import { scopeFromValue, scopeValue, type ChannelScope } from "./guide-filter";
 import { ChannelDrawerBody } from "./ChannelDrawerBody";
 import { ChannelsWorkspace, type ChannelFilter, type ChannelSort } from "./ChannelsWorkspace";
 import type { ReorderPlan } from "./reorder";
@@ -161,6 +171,30 @@ function LiveTVBody() {
 
   const [allChannels, setAllChannels] = useState<ChannelSummary[] | null>(null);
   const [ownerGroups, setOwnerGroups] = useState<OwnerGroup[]>([]);
+  const [ownerGroupsLoaded, setOwnerGroupsLoaded] = useState(false);
+  const [scope, setScope] = useState<ChannelScope>(() => {
+    try {
+      return scopeFromValue(localStorage.getItem("ether:guide-group") ?? "");
+    } catch {
+      return { kind: "every" };
+    }
+  });
+  const [mapping, setMapping] = useState<{ sourceId: string | null; view: MappingView }>();
+  useEffect(() => {
+    if (
+      scope.kind === "ownerGroup" &&
+      ownerGroupsLoaded &&
+      !ownerGroups.some((group) => group.id === scope.id)
+    ) {
+      setScope({ kind: "every" });
+      return;
+    }
+    try {
+      localStorage.setItem("ether:guide-group", scopeValue(scope));
+    } catch {
+      // The selection still works for this visit without browser storage.
+    }
+  }, [scope, ownerGroups, ownerGroupsLoaded]);
   const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null);
   const [selectionLoading, setSelectionLoading] = useState(false);
   const [guideNonce, setGuideNonce] = useState(0);
@@ -268,7 +302,10 @@ function LiveTVBody() {
     void loadCoverage(ctl.signal);
     tv.groups(ctl.signal)
       .then((gs) => {
-        if (!ctl.signal.aborted) setOwnerGroups(gs);
+        if (!ctl.signal.aborted) {
+          setOwnerGroups(gs);
+          setOwnerGroupsLoaded(true);
+        }
       })
       .catch(() => {
         if (!ctl.signal.aborted) setOwnerGroups([]);
@@ -875,8 +912,8 @@ function LiveTVBody() {
   );
 
   const actions = (
-    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-      <div className="relative w-[min(15rem,calc(100vw-8rem))] shrink-0">
+    <div className="ms-auto flex min-w-0 max-w-full items-center gap-2">
+      <div className="relative w-[clamp(7rem,12vw,15rem)] min-w-0">
         <Search
           size={13}
           className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"
@@ -925,7 +962,7 @@ function LiveTVBody() {
       </div>
       {activeTab === "recordings" ? (
         <Button
-          className="min-w-28"
+          className="shrink-0"
           size="sm"
           disabled={!dvrStatus?.available || !!recordingsDVR.error}
           onClick={() => {
@@ -960,6 +997,12 @@ function LiveTVBody() {
       <ErrorPanel error={error} />
     </div>
   ) : null;
+
+  const pageToolbar = (content: ReactNode) => (
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2 sm:px-4">
+      {content}
+    </div>
+  );
 
   const aside =
     activeTab === "library" ? (
@@ -1098,9 +1141,11 @@ function LiveTVBody() {
                   { key: "library", label: t("Library") },
                   { key: "recordings", label: t("Recordings") },
                 ]}
-                actions={actions}
               />
               <SettingsViewBar inline />
+              {activeTab === "library" || activeTab === "looks" || activeTab === "recordings"
+                ? pageToolbar(actions)
+                : null}
             </>
           }
           asideLabel={t("Lineup")}
@@ -1134,15 +1179,21 @@ function LiveTVBody() {
                 channels={sorted}
                 sources={sources}
                 ownerGroups={ownerGroups}
+                scope={scope}
+                onScopeChange={setScope}
+                mappingView={mapping?.sourceId === guideSourceId ? mapping.view : undefined}
+                onMappingViewChange={(view) => setMapping({ sourceId: guideSourceId, view })}
+                toolbarActions={actions}
                 coverage={coverage}
                 query={search}
                 guideUntil={guideUntil}
                 missingCount={missingCount}
                 selectedChannelId={selectedID}
                 guideSourceId={guideSourceId}
-                onSelectGuideSource={(id) =>
-                  setParams(id ? new URLSearchParams({ gsrc: id }) : new URLSearchParams())
-                }
+                onSelectGuideSource={(id) => {
+                  if (id !== guideSourceId) setMapping(undefined);
+                  setParams(id ? new URLSearchParams({ gsrc: id }) : new URLSearchParams());
+                }}
                 onSelectChannel={selectChannel}
                 onInspect={inspectProgramme}
                 recordingJobs={jobsByProgramme}
@@ -1160,6 +1211,9 @@ function LiveTVBody() {
                 sources={sources}
                 coverage={coverage}
                 ownerGroups={ownerGroups}
+                scope={scope}
+                onScopeChange={setScope}
+                toolbarActions={actions}
                 query={search}
                 filter={filter}
                 onFilterChange={setFilter}
@@ -1479,7 +1533,7 @@ function AddMenu({
       trigger={
         <Button
           ref={trigger}
-          className="min-w-28"
+          className="shrink-0"
           size="sm"
           onClick={() => setOpen((o) => !o)}
           aria-haspopup="menu"

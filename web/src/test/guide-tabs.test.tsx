@@ -142,7 +142,7 @@ describe("Live TV › Guide tabs and Channel mapping layout", () => {
     expect(screen.getByTestId("loc")).toHaveTextContent("/livetv/guide-data?new=playlist");
   });
 
-  it("bounds Channel mapping columns with minmax(0, …), keeps controls inside the card, and adds title tooltips", async () => {
+  it("bounds Channel mapping columns with minmax(0, …), keeps controls in one toolbar, and adds title tooltips", async () => {
     const longChannelName =
       "Ultra Long Regional Sports Network High Definition Feed East Coast Primary Broadcast";
     const longGuideId = "ultra.long.xmltv.identifier.sports.east.primary.hd.broadcast.tv";
@@ -182,11 +182,9 @@ describe("Live TV › Guide tabs and Channel mapping layout", () => {
     expect(container.querySelectorAll("select")).toHaveLength(0);
     expect(container.querySelector(".max-w-5xl")).toBeNull();
 
-    // Controls live inside the Channel guide mapping card.
-    expect(within(mappingCard).getByRole("button", { name: "Auto-match" })).toBeInTheDocument();
-    expect(
-      within(mappingCard).getByRole("radiogroup", { name: "Show channels" }),
-    ).toBeInTheDocument();
+    const toolbar = screen.getByRole("toolbar", { name: "Channel mapping" });
+    expect(within(toolbar).getByRole("button", { name: "Auto-match" })).toBeInTheDocument();
+    expect(within(toolbar).getByRole("radiogroup", { name: "Show channels" })).toBeInTheDocument();
 
     // Truncated channel title and mapped guide identifier expose full text via title attributes.
     expect(mappingCard.querySelector(`[title="402 ${longChannelName}"]`)).toBeInTheDocument();

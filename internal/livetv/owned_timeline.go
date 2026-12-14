@@ -47,6 +47,8 @@ type ownedTimeline struct {
 	recoverySince  time.Time
 	recoveryFailed *TuneError // retained after the producer shuts down
 
+	passthroughOutputDeadline bool
+
 	mu                 sync.Mutex
 	changingProducer   bool
 	copyOutputDeadline bool
@@ -262,6 +264,12 @@ func (t *ownedTimeline) producerChanging() {
 func (t *ownedTimeline) setCopyOutputDeadline(copyVideo bool) {
 	t.mu.Lock()
 	t.copyOutputDeadline = copyVideo
+	t.mu.Unlock()
+}
+
+func (t *ownedTimeline) endPassthroughDeadline() {
+	t.mu.Lock()
+	t.passthroughOutputDeadline = false
 	t.mu.Unlock()
 }
 
@@ -597,11 +605,13 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 				quiet = liveInputOutage(health, t.target)
 			}
 		}
-		outputLate := (t.guardOutputDeadline || t.changingProducer) && (t.slating > 0 || now.Sub(t.lastAt) >= 5*t.target/4)
+		elapsed := now.Sub(t.lastAt)
+		outputLate := (t.guardOutputDeadline || t.changingProducer) && (t.slating > 0 || elapsed >= 5*t.target/4)
+		outputLate = outputLate || t.passthroughOutputDeadline && (t.slating > 0 || elapsed >= t.target+passthroughCutGrace)
 		// Copy cannot cut until another keyframe arrives. Transport health
 		// can stay green for the whole long GOP. Cover that wait from the
 		// last published cut, allowing a small poll/muxer scheduling margin.
-		outputLate = outputLate || t.copyOutputDeadline && (t.slating > 0 || now.Sub(t.lastAt) >= t.target+250*time.Millisecond)
+		outputLate = outputLate || t.copyOutputDeadline && (t.slating > 0 || elapsed >= t.target+250*time.Millisecond)
 		for (t.inputFailed || quiet || outputLate) && !now.Before(t.lastAt.Add(t.nextDueLocked())) {
 			if !t.publishSlateLocked() {
 				break

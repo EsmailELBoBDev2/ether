@@ -102,6 +102,7 @@ func (s *Service) acquirePassthrough(ss *session) *ownedLease {
 		ctx, cancel := context.WithCancel(s.serviceContext())
 		log := s.logger().With("channel", c.ID, "owned", "passthrough")
 		tl := newOwnedTimeline(c.ID, log, nil, reserve, slates)
+		tl.passthroughOutputDeadline = true
 		s.enableOwnedTimeshift(tl, c)
 		policy := s.latencyPolicy()
 		tl.windowSpan, tl.startBehind = policy.PlaylistWindow(), policy.TargetLatency()
@@ -535,7 +536,7 @@ func (p *passthroughProducer) run(ctx context.Context) {
 	backoff := 250 * time.Millisecond
 	defer p.reportHistory()
 	defer p.closeSteady()
-	var renewAfter time.Time
+	var renewAfter, overlongAttempt time.Time
 	for ctx.Err() == nil {
 		if p.takeSteady() {
 			continue
@@ -617,6 +618,16 @@ func (p *passthroughProducer) run(ctx context.Context) {
 			td = max(p.ingest.target, 2*time.Second)
 		}
 		stale := p.ingest.stale(now)
+		if err == nil && !progress && !p.ingest.renewing && p.ingest.position.valid &&
+			!p.ingest.lastNew.Equal(overlongAttempt) && now.Sub(p.ingest.lastNew) >= td+passthroughCutGrace {
+			// With a healthy playlist and no closed cut, the next one is
+			// already late. Prepare the encoder while the timeline holds;
+			// ordinary HLS cannot supply its bytes until the cut closes.
+			overlongAttempt = p.ingest.lastNew
+			if p.handoffOverlong(ctx) {
+				return
+			}
+		}
 		var segErr *segmentError
 		isSegErr := errors.As(err, &segErr)
 		var providerErr *TuneError
@@ -700,6 +711,9 @@ func (p *passthroughProducer) run(ctx context.Context) {
 			// The next segment is due one segment duration after this one
 			// was listed; poll just before then.
 			wait = max(p.ingest.lastDur*8/10, 250*time.Millisecond)
+		} else if p.ingest.position.valid && !p.ingest.lastNew.Equal(overlongAttempt) {
+			untilDeadline := p.ingest.lastNew.Add(td + passthroughCutGrace).Sub(now)
+			wait = min(wait, max(untilDeadline, 250*time.Millisecond))
 		}
 		sleepCtx(ctx, wait)
 	}

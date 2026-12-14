@@ -11,6 +11,8 @@ import (
 
 type passthroughOversize struct{ segment playlistSegment }
 
+const passthroughCutGrace = 750 * time.Millisecond
+
 func (*passthroughOversize) Error() string { return "live source segment exceeds the playlist target" }
 
 func (in *hlsIngest) skipOversize(s playlistSegment) {

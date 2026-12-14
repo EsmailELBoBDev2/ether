@@ -139,6 +139,7 @@ func (p *passthroughProducer) takeSteady() bool {
 	}
 	p.steadyMu.Unlock()
 	p.releaseInput()
+	p.tl.endPassthroughDeadline()
 	p.reportHistory()
 	p.s.noteSourceMode(p.c.ID, p.src, "passthrough", "escalated")
 	if p.ingest == nil {

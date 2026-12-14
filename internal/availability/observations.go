@@ -39,6 +39,10 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 		(t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindEpisode) && input.needsEvidence(*t) &&
 		input.availability.ModeFor(kind) == config.ModePlayable &&
 		!s.isGateOpen(ctx, input.gatePolicy, t.Key)
+	cacheOnlyDetail := interactive && core.IndexerPurpose(ctx) == core.IndexerPurposeDetail && core.CachedIndexerSearch(ctx)
+	if cacheOnlyDetail && !canOpen {
+		return
+	}
 	type observation struct {
 		release core.Release
 		source  core.ReleaseFeed
@@ -83,11 +87,15 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 			}
 		}
 	}
-	for _, o := range observations {
-		if err := s.remember(ctx, o.source, *t, o.release, input.policy); err != nil {
-			break
+	// Opening a detail page can reuse a positive cache hit without
+	// rewriting every candidate or queuing work on a cache miss.
+	if !cacheOnlyDetail {
+		for _, o := range observations {
+			if err := s.remember(ctx, o.source, *t, o.release, input.policy); err != nil {
+				break
+			}
+			recorded = true
 		}
-		recorded = true
 	}
 	if recorded {
 		select {

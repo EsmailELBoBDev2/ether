@@ -34,7 +34,8 @@ func (s *Service) RefillSearchCache(title *core.Title) <-chan struct{} {
 	if title.IsReleased(s.now()) {
 		if entry, ok := s.searchEntryFor(req); ok {
 			ctx := context.WithValue(s.bgCtx, requestBookkeepingKey{}, true)
-			s.observeReleaseSearch(core.WithIndexerPurpose(ctx, core.IndexerPurposeDetail), title, entry.results)
+			ctx = core.WithCachedIndexerSearch(core.WithIndexerPurpose(ctx, core.IndexerPurposeDetail))
+			s.observeReleaseSearch(ctx, title, entry.results)
 		}
 	}
 	return s.startSearchRefill(title, req, core.IndexerPurposeDetail)
@@ -101,6 +102,9 @@ func (s *Service) startSearchRefill(title *core.Title, req core.SearchRequest, p
 				// Keep its lookup cache-only where required, and record the
 				// answer with the intent that requested it.
 				observationCtx, cancelObservation := context.WithTimeout(requestCtx, 2*time.Second)
+				if !play {
+					observationCtx = core.WithCachedIndexerSearch(observationCtx)
+				}
 				s.observeReleaseSearch(observationCtx, title, results)
 				cancelObservation()
 			}

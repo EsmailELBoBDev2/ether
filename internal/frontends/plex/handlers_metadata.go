@@ -1499,15 +1499,22 @@ func (s *Server) handleSimilar(w http.ResponseWriter, r *http.Request) {
 	if n, _ := strconv.Atoi(r.URL.Query().Get("count")); n > 0 {
 		limit = min(n, 100)
 	}
+	ctx, pr, cancel := optionalDetailRequest(ctx, pr)
+	defer cancel()
 	items, err := s.recommendationCandidates(ctx, pr.User, limit, func(ctx context.Context, fetch int) ([]frontend.Title, error) {
 		return s.catalog().Similar(ctx, k, fetch)
 	})
-	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, frontend.ErrNotFound) {
 		s.writeErr(w, r, err)
 		return
 	}
 	mc := libraryContainer()
-	mc.Metadata = s.renderTitles(ctx, pr, s.filterAllowed(ctx, pr.User, items), renderOpts{media: true})
+	if ctx.Err() == nil {
+		rendered := s.renderTitles(ctx, pr, s.filterAllowed(ctx, pr.User, items), renderOpts{media: true})
+		if ctx.Err() == nil && pr.versionErr == nil {
+			mc.Metadata = rendered
+		}
+	}
 	lo, hi := pr.window(len(mc.Metadata))
 	mc.SetPage(lo, len(mc.Metadata))
 	mc.Metadata = mc.Metadata[lo:hi]

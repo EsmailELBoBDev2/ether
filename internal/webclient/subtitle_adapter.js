@@ -18,10 +18,14 @@
         if (!slots) players.set(player, slots = new Map());
         let reusable = tracks.get(video);
         if (!reusable) tracks.set(video, reusable = new Map());
-        let track = reusable.get(slot);
+        let entry = reusable.get(slot);
+        if (!entry) reusable.set(slot, entry = { tracks: new Map() });
+        if (entry.owner) stop(entry.owner.player, slot);
+        const language = stream.Language || 'und';
+        let track = entry.tracks.get(language);
         if (!track) {
-            track = video.addTextTrack('subtitles', '', stream.Language || 'und');
-            reusable.set(slot, track);
+            track = video.addTextTrack('subtitles', '', language);
+            entry.tracks.set(language, track);
         }
         track.mode = 'showing';
         let controller, timer, closed = false, generation = 0, requestedAt = 0;
@@ -37,10 +41,10 @@
         const add = (data) => {
             if (data.Error) throw new Error(data.Error);
             for (const event of data.TrackEvents || []) {
-                const begin = event.StartPositionTicks / 1e7 - offset();
+                const begin = Math.max(0, event.StartPositionTicks / 1e7 - offset());
                 const end = event.EndPositionTicks / 1e7 - offset();
-                if (end < video.currentTime - 30 || end <= begin) continue;
-                const cue = new VTTCue(Math.max(0, begin), end, event.Text.replace(/\\N/g, '\n'));
+                if (!(end > begin) || end < video.currentTime - 30) continue;
+                const cue = new VTTCue(begin, end, event.Text.replace(/\\N/g, '\n'));
                 // JSON text comes from the server's plain ASS parser. Native
                 // WebVTT interprets markup, so escape release-supplied text.
                 cue.text = cue.text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -73,14 +77,20 @@
                 for (;;) {
                     const { value, done } = await reader.read();
                     if (closed || current !== generation) return;
-                    if (done) break;
-                    pending += decoder.decode(value, { stream: true });
-                    if (pending.length > 1048576) throw new Error('subtitle line too large');
+                    pending += done ? decoder.decode() : decoder.decode(value, { stream: true });
+                    let start = 0;
                     let end;
-                    while ((end = pending.indexOf('\n')) >= 0) {
-                        const line = pending.slice(0, end);
-                        pending = pending.slice(end + 1);
+                    while ((end = pending.indexOf('\n', start)) >= 0) {
+                        if (end - start > 1048576) throw new Error('subtitle line too large');
+                        const line = pending.slice(start, end);
+                        start = end + 1;
                         if (line.trim()) add(JSON.parse(line));
+                    }
+                    pending = pending.slice(start);
+                    if (pending.length > 1048576) throw new Error('subtitle line too large');
+                    if (done) {
+                        if (pending.trim()) add(JSON.parse(pending));
+                        break;
                     }
                 }
             } catch (error) {
@@ -95,9 +105,14 @@
         const onSeek = () => load();
         const onEnd = () => stop(player, slot);
         const onTime = () => { if (Math.abs(video.currentTime - requestedAt) > 60) load(); };
-        const state = { close() {
+        const state = { player, close() {
             closed = true;
-            cancel(); clear(); track.mode = 'disabled';
+            cancel();
+            if (entry.owner === state) {
+                clear();
+                track.mode = 'disabled';
+                entry.owner = undefined;
+            }
             video.removeEventListener('pause', onPause);
             video.removeEventListener('play', onPlay);
             video.removeEventListener('seeking', onSeek);
@@ -105,6 +120,7 @@
             video.removeEventListener('emptied', onEnd);
             video.removeEventListener('timeupdate', onTime);
         } };
+        entry.owner = state;
         slots.set(slot, state);
         video.addEventListener('pause', onPause);
         video.addEventListener('play', onPlay);

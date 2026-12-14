@@ -97,12 +97,13 @@ func localAddedPairs(rows string) string {
 
 func postgresLocalAddedTrigger(table, event, suffix, references, pairs string) string {
 	name := "local_added_time_" + suffix
-	// Take the same locks for file and membership changes. A separate
-	// statement then sees the changes of a concurrent writer we waited for.
+	// Take one lock per affected library for both file and membership
+	// changes, even when the statement touches thousands of titles. A
+	// separate statement sees the changes of a writer we waited for.
 	return fmt.Sprintf(`CREATE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN
 			PERFORM pg_advisory_xact_lock(lock_id) FROM (
-				SELECT DISTINCT hashtextextended('ether.local-added:' || source_id, key) AS lock_id FROM (%[5]s) p
+				SELECT DISTINCT hashtextextended('ether.local-added:' || source_id, 0) AS lock_id FROM (%[5]s) p
 			) locks ORDER BY lock_id;
 			WITH dates AS (
 				SELECT p.source_id,p.key,MIN(NULLIF(f.created_at,0)) AS added_at

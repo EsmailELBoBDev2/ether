@@ -1,7 +1,8 @@
-import { Button, Label, Select, toast } from "@braedonsaunders/appkit-ui";
+import { Button, Label, Select, Spinner, toast } from "@braedonsaunders/appkit-ui";
 import { useId, useState, type ReactNode } from "react";
 import { ActionMenu } from "../../components/ActionMenu";
 import { Drawer } from "../../components/Drawer";
+import { ErrorPanel } from "../../components/feedback";
 import { SettingsRow } from "../../components/SettingsRow";
 import { t } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
@@ -119,19 +120,20 @@ function KidSection({ title, children }: { title: string; children: ReactNode })
 
 export function KidProfileSwitch({
   id,
-  details,
   onChanged,
   onClose,
 }: {
   id: number;
-  details: ViewerSafety;
   onClose: () => void;
   onChanged: (result: ViewerSafety) => void;
 }) {
+  const kid = useViewerKid(id, true);
   const ageId = useId();
-  const [age, setAge] = useState(details.kids.age || "family");
+  const [ageDraft, setAge] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const enabled = details.kids.state === "kids";
+  const savedAge = kid.data?.kids.age || "family";
+  const age = ageDraft ?? savedAge;
+  const enabled = kid.data?.kids.state === "kids";
   const save = async (enabled: boolean, undo = false) => {
     setBusy(true);
     try {
@@ -155,7 +157,9 @@ export function KidProfileSwitch({
     <Drawer
       open
       title={t("Kid profile")}
-      onClose={onClose}
+      onClose={() => {
+        if (!busy) onClose();
+      }}
       headerActions={
         enabled && (
           <ActionMenu
@@ -177,7 +181,7 @@ export function KidProfileSwitch({
             {t("Cancel")}
           </Button>
           <Button
-            disabled={busy || (enabled && age === details.kids.age)}
+            disabled={!kid.data || busy || (enabled && age === savedAge)}
             onClick={() => void save(true)}
           >
             {enabled ? t("Save") : t("Mark as kid profile")}
@@ -185,16 +189,27 @@ export function KidProfileSwitch({
         </div>
       }
     >
-      <div className="space-y-2">
-        <Label htmlFor={ageId}>{t("Age group")}</Label>
-        <Select id={ageId} value={age} onChange={(event) => setAge(event.target.value)}>
-          {KIDS_AGES.map((group) => (
-            <option key={group.value} value={group.value}>
-              {group.label}
-            </option>
-          ))}
-        </Select>
-      </div>
+      {kid.error ? (
+        <ErrorPanel error={kid.error} onRetry={() => void kid.reload()} />
+      ) : kid.data ? (
+        <div className="space-y-2">
+          <Label htmlFor={ageId}>{t("Age group")}</Label>
+          <Select
+            id={ageId}
+            value={age}
+            disabled={busy}
+            onChange={(event) => setAge(event.target.value)}
+          >
+            {KIDS_AGES.map((group) => (
+              <option key={group.value} value={group.value}>
+                {group.label}
+              </option>
+            ))}
+          </Select>
+        </div>
+      ) : (
+        <Spinner label={t("Loading")} />
+      )}
     </Drawer>
   );
 }

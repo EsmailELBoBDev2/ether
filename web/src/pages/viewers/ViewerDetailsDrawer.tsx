@@ -162,15 +162,14 @@ export function ViewerDetailsDrawer({
       </Drawer>
     );
   }
-  if (action === "kid" && kid.data) {
+  if (action === "kid") {
     return (
       <KidProfileSwitch
         id={id}
-        details={kid.data}
         onClose={() => setAction(undefined)}
         onChanged={(next) => {
           kid.setData(next);
-          if (isKid && next.kids.state === "kids") void policy.reload();
+          if (next.kids.state === "kids") void policy.reload();
           setDraft((current) => ({ pin: current.pin }));
           void onChanged();
           setAction(undefined);
@@ -178,7 +177,6 @@ export function ViewerDetailsDrawer({
       />
     );
   }
-
   return (
     <Drawer
       open
@@ -192,11 +190,11 @@ export function ViewerDetailsDrawer({
           disabled={saving}
           items={[
             { key: "edit", label: t("Edit profile"), onSelect: () => setAction("edit") },
-            ...(!isOwner && kid.data
+            ...(isKid
               ? [
                   {
                     key: "kid",
-                    label: isKid ? t("Kid profile settings") : t("Mark as kid profile"),
+                    label: t("Kid profile settings"),
                     onSelect: () => setAction("kid"),
                   },
                 ]
@@ -221,7 +219,7 @@ export function ViewerDetailsDrawer({
         </div>
       }
     >
-      <div className="space-y-5 divide-y divide-border">
+      <div className="space-y-5">
         {isKid &&
           (policy.error ? (
             <ErrorPanel error={policy.error} onRetry={() => void policy.reload()} />
@@ -242,11 +240,7 @@ export function ViewerDetailsDrawer({
           ) : (
             <Spinner label={t("Loading")} />
           ))}
-        <form
-          id={formId}
-          onSubmit={(event) => void save(event)}
-          className="[&:not(:first-child)]:pt-4"
-        >
+        <form id={formId} onSubmit={(event) => void save(event)}>
           <ProfilePINFields
             pin={draft.pin === undefined ? "" : draft.pin}
             pinRequired={pinRequired}
@@ -257,7 +251,7 @@ export function ViewerDetailsDrawer({
             }}
           />
         </form>
-        <section className="space-y-3 pt-4">
+        <section className="space-y-3">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="font-semibold">{t("Groups")}</h2>
             <Link to="/viewers/groups" className="text-sm text-primary hover:underline">

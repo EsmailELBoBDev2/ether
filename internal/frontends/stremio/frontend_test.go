@@ -353,6 +353,96 @@ func TestCatalogPaginatesAcrossLibraries(t *testing.T) {
 	}
 }
 
+func TestDeepAggregateCatalogUsesIndexedSkip(t *testing.T) {
+	identity := frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return &frontend.Viewer{ID: 7}, nil }}
+	calls := 0
+	experience := frontendtest.Experience{
+		ViewsFunc: func(context.Context, *frontend.Viewer) ([]frontend.View, error) {
+			return []frontend.View{
+				{ID: "movies", Type: frontend.TypeMovie, GeneratedCatalogue: true},
+				{ID: "custom", Type: frontend.TypeMovie},
+			}, nil
+		},
+		LibraryItemsFunc: func(ctx context.Context, _ *frontend.Viewer, _ frontend.Device, view string, q frontend.ItemQuery) (frontend.Page, error) {
+			calls++
+			if view != "movies" || !q.IndexedOnly || !q.NoTotal || !q.SuppressExpand || !frontend.StoredArtwork(ctx) || q.Offset != 10000 || q.Limit != 100 {
+				t.Fatalf("expected one indexed window at the requested offset, got %s %+v", view, q)
+			}
+			items := make([]frontend.Title, q.Limit)
+			for j := range items {
+				id := int64(q.Offset + j + 1)
+				items[j] = frontend.Title{Key: frontend.MovieKey(id), Type: frontend.TypeMovie, Title: "Movie"}
+				items[j].IDs.TMDB = id
+			}
+			return frontend.Page{Items: items}, nil
+		},
+	}
+	inst, err := (Frontend{}).Mount(context.Background(), frontend.Host{Identity: identity, Experience: experience, Sessions: frontendtest.Sessions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	inst.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/stremio/valid/catalog/movie/ether-movies/skip=10000.json", nil))
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || calls != 1 || strings.Count(body, `"id":"tmdb:`) != 100 || !strings.Contains(body, `"id":"tmdb:10001"`) || !strings.Contains(body, `"id":"tmdb:10100"`) {
+		t.Fatalf("catalog: status=%d calls=%d body=%s", rec.Code, calls, body)
+	}
+}
+
+func TestDeepAggregateCatalogDeduplicatesAcrossLibraryBoundary(t *testing.T) {
+	identity := frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return &frontend.Viewer{ID: 7}, nil }}
+	movie := func(id int64) frontend.Title {
+		title := frontend.Title{Key: frontend.MovieKey(id), Type: frontend.TypeMovie, Title: "Movie"}
+		title.IDs.TMDB = id
+		return title
+	}
+	var reads []string
+	experience := frontendtest.Experience{
+		ViewsFunc: func(context.Context, *frontend.Viewer) ([]frontend.View, error) {
+			return []frontend.View{
+				{ID: "movies", Type: frontend.TypeMovie, GeneratedCatalogue: true},
+				{ID: "custom", Type: frontend.TypeMovie},
+			}, nil
+		},
+		LibraryItemsFunc: func(_ context.Context, _ *frontend.Viewer, _ frontend.Device, view string, q frontend.ItemQuery) (frontend.Page, error) {
+			switch {
+			case view == "movies" && q.IndexedOnly && q.Offset == 100:
+				reads = append(reads, "indexed window")
+				return frontend.Page{Items: []frontend.Title{movie(101)}}, nil
+			case view == "movies" && !q.IndexedOnly && q.Offset == 0:
+				reads = append(reads, "first library prefix")
+				items := make([]frontend.Title, 100)
+				for j := range items {
+					items[j] = movie(int64(j + 1))
+				}
+				return frontend.Page{Items: items}, nil
+			case view == "movies" && !q.IndexedOnly && q.Offset == 100:
+				reads = append(reads, "first library tail")
+				return frontend.Page{Items: []frontend.Title{movie(101)}}, nil
+			case view == "custom" && !q.IndexedOnly && q.Offset == 0:
+				reads = append(reads, "second library")
+				return frontend.Page{Items: []frontend.Title{movie(1), movie(101), movie(102)}}, nil
+			default:
+				t.Fatalf("unexpected library window: %s %+v", view, q)
+				return frontend.Page{}, nil
+			}
+		},
+	}
+	inst, err := (Frontend{}).Mount(context.Background(), frontend.Host{Identity: identity, Experience: experience, Sessions: frontendtest.Sessions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	inst.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/stremio/valid/catalog/movie/ether-movies/skip=100.json", nil))
+	if want := []string{"indexed window", "first library prefix", "first library tail", "second library"}; !slices.Equal(reads, want) {
+		t.Fatalf("library reads = %q, want %q", reads, want)
+	}
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || strings.Count(body, `"id":"tmdb:`) != 2 || strings.Contains(body, `"id":"tmdb:1"`) || strings.Index(body, `"id":"tmdb:101"`) < 0 || strings.Index(body, `"id":"tmdb:102"`) <= strings.Index(body, `"id":"tmdb:101"`) {
+		t.Fatalf("catalog: status=%d body=%s", rec.Code, body)
+	}
+}
+
 func TestIMDbEpisodeUsesPolicyCheckedExternalResolution(t *testing.T) {
 	lazy := &lazyFixture{}
 	experience := frontendtest.Experience{ResolveExternalFunc: func(_ context.Context, viewer *frontend.Viewer, device frontend.Device, req frontend.ExternalRequest) (frontend.RatingKey, error) {

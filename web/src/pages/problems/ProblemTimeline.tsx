@@ -10,7 +10,8 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { getLocale, t, tn } from "../../i18n";
+import { getLocale, localized, t, tn } from "../../i18n";
+import { formatNumber } from "../../lib/format";
 import { problemReason, type ProblemLogLine, type TimelineEntry } from "../../lib/problems";
 
 import { supportEvidenceText } from "./supportEvidence";
@@ -21,6 +22,97 @@ const KIND_ICON = {
   action: { Icon: Wrench, tone: "text-info" },
   recovery: { Icon: CheckCircle2, tone: "text-success" },
 } as const;
+
+const DETAIL_LABELS = localized<Record<string, string>>(() => ({
+  activeConnections: t("Active connections"),
+  activeStreams: t("Active streams"),
+  activeTranscodes: t("Active transcodes"),
+  artwork: t("Artwork"),
+  backoffSec: t("Retry delay (seconds)"),
+  budgetBytes: t("Budget (bytes)"),
+  bufferMs: t("Time spent buffering (ms)"),
+  bytes: t("Bytes"),
+  channelId: t("Channel ID"),
+  client: t("App"),
+  "client.platform": t("Platform"),
+  "client.product": t("App"),
+  code: t("Code"),
+  component: t("Component"),
+  consecutiveFailures: t("Failures in a row"),
+  damagePerHour: t("Damaged frames per hour"),
+  dataAgeMs: t("Time since last data (ms)"),
+  device: t("Device"),
+  dialect: t("Database type"),
+  durationMs: t("Duration (ms)"),
+  error: t("Error"),
+  event: t("Event"),
+  exitReason: t("Why Ether stopped"),
+  freeBytes: t("Free space (bytes)"),
+  fromHWAccel: t("Previous hardware acceleration"),
+  fromIndexer: t("Previous indexer"),
+  fromStatus: t("Previous status"),
+  hasBackup: t("Backup available"),
+  indexer: t("Indexer"),
+  interruptedPlays: t("Interrupted plays"),
+  job: t("Job"),
+  kind: t("Type"),
+  lastError: t("Last error"),
+  lastSeenMs: t("Last seen (ms)"),
+  latencyMs: t("Response time (ms)"),
+  limit: t("Limit"),
+  maxConnections: t("Maximum connections"),
+  maxKeyframeGapMs: t("Longest gap between keyframes (ms)"),
+  memberCount: t("Members"),
+  message: t("Message"),
+  method: t("Method"),
+  metric: t("Metric"),
+  "network.location": t("Network"),
+  note: t("Note"),
+  path: t("Path"),
+  percentUsed: t("Used (%)"),
+  platform: t("Platform"),
+  positionMs: t("Playback position (ms)"),
+  reason: t("Reason"),
+  reasonCode: t("Reason code"),
+  reconnects: t("Reconnects"),
+  releaseId: t("Release ID"),
+  reportReason: t("Report reason"),
+  resetsAt: t("Resets at"),
+  restartedAt: t("Restarted at"),
+  restarts: t("Restarts"),
+  roles: t("Roles"),
+  route: t("Request"),
+  runId: t("Run ID"),
+  sourceId: t("Source ID"),
+  sourceKind: t("Source type"),
+  stage: t("Stage"),
+  staleHours: t("Hours since last update"),
+  stallCount: t("Playback stalls"),
+  stallsPerHour: t("Stalls per hour"),
+  startSeconds: t("Time to start (seconds)"),
+  status: t("Status"),
+  statusCode: t("Response code"),
+  "stream.bitrateKbps": t("Bitrate (kbps)"),
+  "stream.delivery": t("Playback method"),
+  summary: t("Summary"),
+  titleKey: t("Title ID"),
+  toEncoder: t("New encoder"),
+  toIndexer: t("New indexer"),
+  totalBytes: t("Total space (bytes)"),
+  toStatus: t("New status"),
+  transport: t("Transport"),
+  used: t("Used"),
+  version: t("Version"),
+  viewer: t("Viewer"),
+  waitedSeconds: t("Wait time (seconds)"),
+  waitingReaders: t("Readers waiting"),
+}));
+
+function detailLabel(key: string): string {
+  const play = /^Play (\d+)$/.exec(key)?.[1];
+  if (play) return t("Play {number}", { number: formatNumber(Number(play)) });
+  return Object.hasOwn(DETAIL_LABELS, key) ? DETAIL_LABELS[key]! : t("Detail");
+}
 
 function levelVariant(level: string): "destructive" | "warning" | "info" | "secondary" {
   const v = level.toLowerCase();
@@ -87,7 +179,8 @@ function TimelineStep({
   // A step about one Play links to it in Activity › History.
   const playId = entry.detail?.playId || entry.detail?.sessionId;
   const reason = entry.detail?.reportReason;
-  let message = supportEvidenceText(entry.text);
+  let message = entry.textKey ? t(entry.textKey) : supportEvidenceText(entry.text);
+  if (entry.count) message += ` ×${formatNumber(entry.count)}`;
   if (reason) message = reportReasonLabel(reason);
   else if (entry.detail?.reasonCode === "no_release" && entry.detail.reason) {
     const failure = entry.detail.reason;
@@ -135,11 +228,10 @@ function TimelineStep({
         {detail.length ? (
           <dl className="grid grid-cols-[minmax(0,8rem)_1fr] gap-x-3 gap-y-0.5 text-xs">
             {detail.map(([key, value]) => {
-              const label = reason ? (key === "viewer" ? t("Viewer") : t("Note")) : key;
               const unknownDevice = key === "device" && value === "Device not identified.";
               return (
                 <div key={key} className="contents">
-                  <dt className="truncate text-fg-muted">{unknownDevice ? t("Device") : label}</dt>
+                  <dt className="break-words text-fg-muted">{detailLabel(key)}</dt>
                   <dd className="min-w-0 break-words text-fg">
                     {unknownDevice ? t("Device not identified.") : value}
                   </dd>

@@ -41,13 +41,13 @@ func hypotheses(events []Event, confirmed bool) []Hypothesis {
 	}
 	var out []Hypothesis
 	if !confirmed {
-		out = append(out, Hypothesis{Code: "device_unconfirmed", Text: "Device not identified. Device-specific playback evidence was omitted."})
+		out = append(out, Hypothesis{Code: "device_unconfirmed", Text: unknownDeviceText})
 	}
 	if hasPoll && !hasPlay {
-		out = append(out, Hypothesis{Code: "companion_poll_only", Text: "No playback request was observed in this capture. Poll responses, including HTTP 404, are not a playback failure."})
+		out = append(out, Hypothesis{Code: "companion_poll_only", Text: pollOnlyText})
 	}
 	if hasEncoderFail {
-		out = append(out, Hypothesis{Code: "encoder_failed", Text: "The encoder reported a startup failure."})
+		out = append(out, Hypothesis{Code: "encoder_failed", Text: encoderFailedText})
 	}
 
 	// Put starts at receipt time so delivery recorded before completion can
@@ -87,7 +87,7 @@ func hypotheses(events []Event, confirmed bool) []Hypothesis {
 		if e.Kind == KindStreamRequested && !delivered[i] {
 			out = append(out, Hypothesis{
 				Code: "playlist_without_delivery",
-				Text: "Ether saw a playlist request but could not match it to any video or audio sent.",
+				Text: playlistWithoutDeliveryText,
 				At:   &e.Time,
 			})
 		}

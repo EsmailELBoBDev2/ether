@@ -3,14 +3,46 @@ package problems
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/extend"
 )
 
 // TypeRecorded is a problem the owner captured with Record a problem.
 const TypeRecorded = "recorded"
+
+var (
+	recordingStarted  = extend.T("You started recording").Source
+	recordingFinished = extend.T("You finished recording").Source
+)
+
+// Add catalogue keys on read so recordings saved by earlier versions
+// translate too, while the persisted text stays readable in support exports.
+func localizeRecordedTimeline(entries []TimelineEntry) {
+	for i := range entries {
+		e := &entries[i]
+		switch e.Kind {
+		case KindAction:
+			if e.Text == recordingStarted || e.Text == recordingFinished {
+				e.TextKey = e.Text
+			}
+		case KindEvent:
+			if diagnostics.IsRecordingText(e.Text) {
+				e.TextKey = e.Text
+			} else if text, suffix, found := strings.Cut(e.Text, " ("); found && diagnostics.IsRecordingText(text) {
+				if count, ok := strings.CutSuffix(suffix, " times)"); ok {
+					if n, err := strconv.Atoi(count); err == nil && n > 1 {
+						e.TextKey, e.Count = text, n
+					}
+				}
+			}
+		}
+	}
+}
 
 // Recorded is one finished recording.
 type Recorded struct {
@@ -62,11 +94,11 @@ func (s *Service) RecordOwner(ctx context.Context, rec Recorded) (string, error)
 	if room := MaxTimeline - 2; len(steps) > room {
 		steps = steps[len(steps)-room:]
 	}
-	first := TimelineEntry{At: rec.Started, Kind: KindAction, Text: "You started recording"}
+	first := TimelineEntry{At: rec.Started, Kind: KindAction, Text: recordingStarted}
 	if note := strings.TrimSpace(rec.Note); note != "" {
 		first.Detail = map[string]string{"note": clip(Scrub(note), 500)}
 	}
-	last := TimelineEntry{At: rec.Finished, Kind: KindAction, Text: "You finished recording"}
+	last := TimelineEntry{At: rec.Finished, Kind: KindAction, Text: recordingFinished}
 	if s.opts.Logs != nil {
 		last.Logs = s.opts.Logs(rec.Started.Add(-logsBefore), rec.Finished, MaxLogLines, nil)
 		for i := range last.Logs {

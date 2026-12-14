@@ -319,7 +319,7 @@ func (a *App) recordedProblem(ctx context.Context, v diagnostics.CaptureView) (s
 		if o.Uncorrelated {
 			detail["device"] = "Device not identified."
 		}
-		text := recordedStep(o.Kind)
+		text := diagnostics.ObservationText(o.Kind)
 		if o.Count > 1 {
 			text = fmt.Sprintf("%s (%d times)", text, o.Count)
 		}
@@ -336,39 +336,4 @@ func (a *App) recordedProblem(ctx context.Context, v diagnostics.CaptureView) (s
 		rec.Steps = append(rec.Steps, problems.TimelineEntry{At: at, Kind: problems.KindEvent, Text: h.Text})
 	}
 	return svc.RecordOwner(ctx, rec)
-}
-
-// recordedStep says in plain words what one recorded observation was.
-func recordedStep(k diagnostics.Kind) string {
-	switch k {
-	case diagnostics.KindDevice:
-		return "The device contacted Ether"
-	case diagnostics.KindPlaybackRequested:
-		return "Play was pressed"
-	case diagnostics.KindSourceChosen:
-		return "Ether picked a copy to play"
-	case diagnostics.KindSourceRejected:
-		return "Ether skipped a copy"
-	case diagnostics.KindStreamRequested:
-		return "The app asked for the video stream"
-	case diagnostics.KindEncoderStarted:
-		return "Video conversion started"
-	case diagnostics.KindEncoderFailed:
-		return "Video conversion failed to start"
-	case diagnostics.KindMediaRequest:
-		return "The app asked for video"
-	case diagnostics.KindMediaBytes:
-		return "Ether sent video"
-	case diagnostics.KindTimelineReceived, diagnostics.KindPlaybackReported:
-		return "The app reported where it was in the video"
-	case diagnostics.KindPoll:
-		return "The app checked in"
-	case diagnostics.KindTranscodeDecision:
-		return "Ether decided how to convert the video"
-	case diagnostics.KindPlaybackDecision:
-		return "Ether decided how to play it"
-	case diagnostics.KindClientCapabilities:
-		return "The app said what it can play"
-	}
-	return "The app made a request"
 }

@@ -1407,25 +1407,30 @@ export function createProblemsMock(
       timeline: [
         {
           at: c.startedAt,
-          kind: "event",
+          kind: "action",
           text: "You started recording",
+          textKey: "You started recording",
           ...(c.note ? { detail: { note: c.note } } : {}),
         },
         ...c.observations.map((o, i) => ({
           at: o.at,
           kind: "event" as const,
           text: `${STEPS[i]?.[1] ?? "The app made a request"}${o.count && o.count > 1 ? ` (${o.count} times)` : ""}`,
+          textKey: STEPS[i]?.[1] ?? "The app made a request",
+          count: o.count,
           ...(o.route ? { detail: { route: o.route } } : {}),
         })),
         ...c.hypotheses.map((h) => ({
           at: h.at ?? at,
           kind: "event" as const,
           text: h.text,
+          textKey: h.text,
         })),
         {
           at,
-          kind: "event",
+          kind: "action",
           text: "You finished recording",
+          textKey: "You finished recording",
           logs: [
             {
               at: c.startedAt,

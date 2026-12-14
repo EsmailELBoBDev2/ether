@@ -27,6 +27,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/handles/capability"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/state"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/transcode"
 	"github.com/braedonsaunders/ether/internal/trickplay"
 	"github.com/braedonsaunders/ether/internal/uploadbudget"
@@ -356,6 +357,7 @@ type Broker struct {
 	historyCancel       context.CancelFunc
 	historyDone         chan struct{}
 	historyOpenWG       sync.WaitGroup
+	sessionBarriers     *store.Outbox[string, sessionBarrierWrite]
 	holdMu              sync.Mutex
 	holds               map[string]*capabilityHold
 	discMenuStills      map[discMenuStillKey]discMenuStill
@@ -415,6 +417,21 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 	if remote, ok := b.deps.DistributedHLS.(neutralControl); ok {
 		if err := remote.BindNeutralControl(b.neutralControl); err != nil {
 			return nil, err
+		}
+	}
+	if d.DB != nil && d.Cluster == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		wal, err := store.SQLiteWAL(ctx, d.DB)
+		cancel()
+		if err != nil {
+			b.Close(context.Background())
+			return nil, err
+		}
+		if wal {
+			b.sessionBarriers = store.NewOutbox(store.OutboxOptions[string, sessionBarrierWrite]{
+				Name: "session admission", Cap: sessionBarrierLimit, MaxBackoff: 4 * time.Second,
+				Apply: b.applySessionBarrier,
+			})
 		}
 	}
 	return b, nil
@@ -1681,15 +1698,17 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if p.request.Intent.PlaybackInfoPlay {
 		s.playbackInfoAt = session.StartedAt
 	}
-	barrier, barrierErr := b.admitSessionBarrier(ctx, v.ID, string(req.Protocol), p.request.Device.ID, p.request.Item, ps.ID, id)
-	if barrierErr != nil {
-		if errors.Is(barrierErr, errTransferCommitUnknown) {
-			// The durable row may exist. Keep the prepared source; do not Stop it.
-			transferred = true
+	if b.sessionBarriers == nil {
+		barrier, barrierErr := b.admitSessionBarrier(ctx, v.ID, string(req.Protocol), p.request.Device.ID, p.request.Item, ps.ID, id)
+		if barrierErr != nil {
+			if errors.Is(barrierErr, errTransferCommitUnknown) {
+				// The durable row may exist. Keep the prepared source; do not Stop it.
+				transferred = true
+			}
+			return frontend.Session{}, barrierErr
 		}
-		return frontend.Session{}, barrierErr
+		s.transferBarrier = barrier
 	}
-	s.transferBarrier = barrier
 	s.queued = p.request.Intent.Queued && !p.live && p.request.Multiview == nil
 	if b.cluster != nil {
 		if err := b.cluster.store.putPlayback(ctx, session, ps.ID, *v, b.deps.Now(), s.queued); err != nil {
@@ -1706,6 +1725,14 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 			transferred = true
 		}
 		return frontend.Session{}, core.ErrNotAvailable
+	}
+	if b.sessionBarriers != nil {
+		barrier, err := b.localSessionBarrierLocked(s)
+		if err != nil {
+			b.mu.Unlock()
+			return frontend.Session{}, err
+		}
+		s.transferBarrier = barrier
 	}
 	if !p.external {
 		if scoped, ok := b.deps.Playback.(core.SurfaceScopedPlayback); !ok || !scoped.MarkSurfaceOpened(ps.ID) {
@@ -1738,6 +1765,9 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	s.uploadReservation = p.uploadReservation
 	s.uploadReservation.Update(plannedUploadDemand(ps.Info, p.decision), ps.ID, planLifetime)
 	b.sessions[id] = s
+	if b.sessionBarriers != nil && s.transferBarrier != nil {
+		b.sessionBarriers.Enqueue(s.transferBarrier.Digest, sessionBarrierWrite{header: *s.transferBarrier})
+	}
 	if !s.queued && !session.StaticRead {
 		b.bumpNonGroupEpochLocked(v.ID, s.clientID)
 	}
@@ -2885,6 +2915,11 @@ func (b *Broker) Close(ctx context.Context) {
 	}
 	for _, id := range planIDs {
 		b.dropPlan(cleanupCtx, id, true)
+	}
+	if firstClose && b.sessionBarriers != nil {
+		if err := b.sessionBarriers.Close(cleanupCtx); err != nil && b.deps.OnEventError != nil {
+			b.deps.OnEventError(err)
+		}
 	}
 	if firstClose && b.cluster != nil {
 		b.cluster.close()

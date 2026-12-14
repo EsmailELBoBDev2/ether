@@ -143,6 +143,22 @@ func NewOutbox[K comparable, V any](o OutboxOptions[K, V]) *Outbox[K, V] {
 	return ob
 }
 
+// Enqueue schedules a write without trying the database on the caller's
+// goroutine. It uses the same bounded queue and ordering as Write.
+func (ob *Outbox[K, V]) Enqueue(key K, v V) bool {
+	ob.mu.Lock()
+	if ob.closed {
+		ob.mu.Unlock()
+		return false
+	}
+	ob.seq++
+	discarded := ob.enqueueLocked(key, v, ob.seq)
+	ob.mu.Unlock()
+	ob.discard(discarded)
+	ob.wake()
+	return true
+}
+
 // Write applies v for key now, or queues it when the database is
 // unreachable. queued reports the latter; err is a non-outage failure of
 // an immediate write.
@@ -446,7 +462,7 @@ func (ob *Outbox[K, V]) flush(ctx context.Context) (result outboxFlush) {
 			// final attempt rather than dropping it as rejected.
 			return result
 		}
-		if err != nil && (IsUnavailable(err) || errors.Is(err, context.DeadlineExceeded)) {
+		if err != nil && (IsUnavailable(err) || IsDatabaseWriteContention(err)) {
 			if ctx.Err() == nil {
 				ob.avail.Fail(err)
 			}

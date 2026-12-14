@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/handles/capability"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // brokerTransferNamespace is the current capability-header primitive for a
@@ -171,14 +172,35 @@ func (b *Broker) admitSessionBarrier(ctx context.Context, viewer int64, protocol
 			return reused, err
 		}
 	}
+	h := b.newSessionBarrier(viewer, protocol, device, playID, sessionID)
+	return b.persistSessionBarrier(ctx, h, false)
+}
+
+func (b *Broker) newSessionBarrier(viewer int64, protocol, device, playID, sessionID string) capability.Header {
+	return capability.Header{HeaderScope: capability.HeaderScope{Namespace: brokerTransferNamespace, ViewerID: viewer, Surface: protocol, DeviceID: device}, Digest: lazyHash(playID + "\x00" + sessionID), ExpiresMillis: b.deps.Now().Add(2 * time.Hour).UnixMilli()}
+}
+
+func (b *Broker) persistSessionBarrier(ctx context.Context, h capability.Header, replay bool) (*capability.Header, error) {
 	now := b.deps.Now()
-	h := capability.Header{HeaderScope: capability.HeaderScope{Namespace: brokerTransferNamespace, ViewerID: viewer, Surface: protocol, DeviceID: device}, Digest: lazyHash(playID + "\x00" + sessionID), ExpiresMillis: now.Add(2 * time.Hour).UnixMilli()}
+	h.ExpiresMillis = now.Add(2 * time.Hour).UnixMilli()
 	tx, err := b.deps.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err = b.evictIdleTransferTickets(ctx, tx, viewer, protocol); err != nil {
+	if replay {
+		held, err := capability.RenewHeaderInTx(ctx, b.deps.DB, tx, h, now.UnixMilli())
+		if err != nil {
+			return nil, err
+		}
+		if held {
+			return &h, tx.Commit()
+		}
+		if err := capability.DropHeadersInTx(ctx, tx, h.HeaderScope, []string{h.Digest}); err != nil {
+			return nil, err
+		}
+	}
+	if err = b.evictIdleTransferTickets(ctx, tx, h.ViewerID, h.Surface); err != nil {
 		return nil, err
 	}
 	if err = capability.AdmitHeadersInTx(ctx, b.deps.DB, tx, []capability.Header{h}, capability.Limits{PerScope: transferViewerCap, PerShard: 4096}); err != nil {
@@ -200,6 +222,63 @@ func (b *Broker) admitSessionBarrier(ctx context.Context, viewer int64, protocol
 		return &h, fmt.Errorf("%w: %w", errTransferCommitUnknown, err)
 	}
 	return &h, nil
+}
+
+const sessionBarrierLimit = 4096
+
+type sessionBarrierWrite struct {
+	header capability.Header
+	drop   bool
+}
+
+// Local SQLite sessions are published under b.mu. Count the same distinct
+// live tickets while their rows catch up. Lazy transfers still use their
+// existing transaction, since both sides must commit together before handoff.
+func (b *Broker) localSessionBarrierLocked(s *brokerSession) (*capability.Header, error) {
+	session := s.public
+	viewer, surface, device := session.ViewerID, string(session.Protocol), session.Device.ID
+	if len(device) > 512 {
+		return nil, core.ErrNotAvailable
+	}
+	shard := viewer % capability.HeaderShardCount
+	seen := make(map[string]bool)
+	viewerCount := 0
+	for _, live := range b.sessions {
+		h := live.transferBarrier
+		if h == nil || h.ViewerID%capability.HeaderShardCount != shard {
+			continue
+		}
+		if h.ViewerID == viewer && h.Surface == surface && h.DeviceID == device && live.public.Item == session.Item {
+			return h, nil
+		}
+		if !seen[h.Digest] {
+			seen[h.Digest] = true
+			if h.ViewerID == viewer && h.Surface == surface {
+				viewerCount++
+			}
+		}
+	}
+	if viewerCount >= transferViewerCap {
+		return nil, &capability.CapacityError{Scope: "viewer", Domain: "transfer"}
+	}
+	if len(seen) >= sessionBarrierLimit || b.sessionBarriers.Depth() >= sessionBarrierLimit {
+		return nil, &capability.CapacityError{Scope: "shard", Domain: "transfer"}
+	}
+	h := b.newSessionBarrier(viewer, surface, device, s.playID, session.ID)
+	return &h, nil
+}
+
+func (b *Broker) applySessionBarrier(ctx context.Context, _ string, job sessionBarrierWrite) error {
+	done, err := store.BackgroundWrite(ctx, b.deps.DB)
+	if err != nil {
+		return err
+	}
+	defer done()
+	if job.drop {
+		return dropTransferHeader(ctx, b.deps.DB, job.header)
+	}
+	_, err = b.persistSessionBarrier(ctx, job.header, true)
+	return err
 }
 
 // liveTransferTicket is the admission ticket a live session already holds for
@@ -235,6 +314,10 @@ func (b *Broker) transferHeld(digest string) bool {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.transferHeldLocked(digest)
+}
+
+func (b *Broker) transferHeldLocked(digest string) bool {
 	for _, s := range b.sessions {
 		if s != nil && s.transferBarrier != nil && s.transferBarrier.Digest == digest {
 			return true
@@ -461,6 +544,15 @@ func (b *Broker) settleRetirement(ctx context.Context, s *brokerSession, ok bool
 		return
 	}
 	header := *s.transferBarrier
+	if b.sessionBarriers != nil {
+		b.mu.Lock()
+		pending := !b.transferHeldLocked(header.Digest)
+		queued := pending && b.sessionBarriers.Enqueue(header.Digest, sessionBarrierWrite{header: header, drop: true})
+		b.mu.Unlock()
+		if !pending || queued {
+			return
+		}
+	}
 	// A replacement session for this title already holds the ticket.
 	if b.transferHeld(header.Digest) {
 		return

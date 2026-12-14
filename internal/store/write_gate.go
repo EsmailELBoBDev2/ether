@@ -146,7 +146,7 @@ func IsDatabaseWriteContention(err error) bool {
 		return errors.Is(err, errWriterWait) || IsDatabaseWriteContention(e.Unwrap())
 	}
 	msg := err.Error()
-	return err == errWriteGateTimeout || strings.Contains(msg, "database is locked") || strings.Contains(msg, "SQLITE_BUSY")
+	return err == errWriteGateTimeout || strings.Contains(msg, "database is locked") || strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "SQLITE_LOCKED")
 }
 
 func writerWaitError(err error) error {
@@ -202,6 +202,16 @@ func gateFor(dsn string) *writeGate {
 // of it; with this limit at most this many background chunks, plus the one
 // running, are ever ahead of it.
 const backgroundWriters = 2
+
+// SQLiteWAL reports whether readers and a write transaction can run in parallel.
+func SQLiteWAL(ctx context.Context, db *sql.DB) (bool, error) {
+	if db == nil || DialectOf(db) != SQLite {
+		return false, nil
+	}
+	var mode string
+	err := db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode)
+	return strings.EqualFold(mode, "wal"), err
+}
 
 // BackgroundWrite admits a background batch writer (a chunked catalogue or
 // plugin-item transaction) to queue at db's write gate. Call it before

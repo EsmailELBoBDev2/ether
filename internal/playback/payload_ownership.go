@@ -157,14 +157,13 @@ func openPayloadStore(ctx context.Context, db *sql.DB, dir string) (*payloadStor
 	}
 	degraded := payloadTrust(info.Class, func() error { return datafs.Probe(dir) })
 	p := &payloadStore{gate: make(chan struct{}, 1), anchors: make(map[string]*payloadAnchor), parks: map[string]*payloadPark{}, releaseStop: make(chan struct{}), db: db, dir: dir, incarnation: randomID(32), fsKind: info.Kind, degraded: degraded}
-	if degraded == "" && store.DialectOf(db) == store.SQLite {
-		// WAL connections can keep playing while the database's writer is held.
-		// Keep the durable protocol on shared filesystems and non-WAL databases.
-		var mode string
-		if err := db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil {
+	if degraded == "" {
+		// Keep the durable protocol when readers cannot proceed alongside a
+		// writer, or this filesystem cannot prove lock ownership.
+		p.asyncReservations, err = store.SQLiteWAL(ctx, db)
+		if err != nil {
 			return nil, err
 		}
-		p.asyncReservations = strings.EqualFold(mode, "wal")
 	}
 	locks := filepath.Join(dir, ".owners")
 	if err := os.MkdirAll(locks, 0700); err != nil {

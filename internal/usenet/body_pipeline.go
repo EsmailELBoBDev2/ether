@@ -249,7 +249,10 @@ func (p *pool) findBodyLocked(key bodyKey, speculative bool) *bodyFlight {
 
 func (p *pool) waitBody(ctx context.Context, key bodyKey, f *bodyFlight) (*yenc.Part, int64, error) {
 	wait := ctx
-	if key.prio == core.PriorityLive && f.key.prio != core.PriorityLive && core.PlaybackReadFrom(ctx).PlayID != "" {
+	// Playback admission is also present for clients that opt out of
+	// playback telemetry. They need the same latency bound.
+	if key.prio == core.PriorityLive && f.key.prio != core.PriorityLive &&
+		(core.UsenetRead(ctx) != nil || core.PlaybackReadFrom(ctx).PlayID != "") {
 		p.bodyMu.Lock()
 		until := f.startedAt.Add(playbackBodyShare)
 		p.bodyMu.Unlock()

@@ -474,6 +474,7 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 		}
 		if s.liveInput && i < len(p.entries) {
 			s.noteLiveDurationLocked(t, n, p.entries[i].dur)
+			r.liveMedia += p.entries[i].dur
 		}
 		// Retained-clock edits replace bytes without changing segment size.
 		if t == 0 && size >= 0 {

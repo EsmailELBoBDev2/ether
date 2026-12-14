@@ -274,7 +274,7 @@ func TestOwnedCopyOutputDeadlineWithHealthyInput(t *testing.T) {
 	tl := newOwnedTimeline("copy-deadline", slog.New(slog.DiscardHandler), func() time.Time { return clock }, 0,
 		func(slateProfile) *slateClip { return &slateClip{ext: "ts", dur: 2 * time.Second, data: slateTS(0)} })
 	tl.inputHealth = func() (UpstreamHealth, bool) { return UpstreamHealth{Connected: true, Kind: "hls"}, true }
-	tl.setCopyOutputDeadline(true)
+	tl.setCopyOutputDeadline(true, false)
 	tl.expectStart(1, 6*time.Second)
 	tl.ingest(&ownedSegment{ext: "ts", dur: 5 * time.Second})
 	clock = clock.Add(6 * time.Second)

@@ -35,20 +35,11 @@ type relayCopyInput struct {
 func (in *relayCopyInput) serve(w http.ResponseWriter, r *http.Request, name string) {
 	if name == "index.m3u8" {
 		m := in.opening.playlist
-		if in.served.Swap(true) {
-			body, _, err := in.origin.media(r.Context())
-			if err != nil {
-				http.Error(w, "copy playlist unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			var ok bool
-			m, ok = parseMediaPlaylist(body, nil)
-			if !ok {
-				http.Error(w, "copy playlist unavailable", http.StatusServiceUnavailable)
-				return
-			}
+		if len(m.segments) > 0 && !in.served.Swap(true) {
+			in.writePlaylist(w, m)
+			return
 		}
-		in.writePlaylist(w, m)
+		in.servePlaylist(w, r)
 		return
 	}
 	n, ok := transcode.ParseSegmentName(name)
@@ -66,6 +57,34 @@ func (in *relayCopyInput) serve(w http.ResponseWriter, r *http.Request, name str
 		return
 	}
 	in.origin.hls.ServeSegment(w, r, n)
+}
+
+// The encoder can open this input while the exact first unaired cut is
+// still being written. Wait for the copy muxer to close it before serving.
+func (in *relayCopyInput) servePlaylist(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	for ctx.Err() == nil {
+		body, _, err := in.origin.media(ctx)
+		if err != nil {
+			break
+		}
+		m, ok := parseMediaPlaylist(body, nil)
+		if !ok {
+			break
+		}
+		if len(m.segments) > 0 && m.segments[len(m.segments)-1].msn >= in.opening.segment.msn {
+			if !in.served.Load() && m.segments[0].msn > in.opening.segment.msn {
+				break
+			}
+			in.served.Store(true)
+			in.writePlaylist(w, m)
+			return
+		}
+		if m.ended || !sleepCtx(ctx, 100*time.Millisecond) {
+			break
+		}
+	}
+	http.Error(w, "copy playlist unavailable", http.StatusServiceUnavailable)
 }
 
 func (in *relayCopyInput) writePlaylist(w http.ResponseWriter, m mediaPlaylist) {
@@ -100,6 +119,23 @@ func (in *relayCopyInput) writePlaylist(w http.ResponseWriter, m mediaPlaylist) 
 	}
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	_, _ = io.WriteString(w, out.String())
+}
+
+func (p *relayProducer) openCopyCut(target time.Duration) *overlongRelayCut {
+	p.mu.Lock()
+	hls, copyMode := p.hls, p.dec.VideoCopy
+	p.mu.Unlock()
+	open, ok := hls.(interface{ RelayOpenCopyCut() (int64, time.Duration) })
+	if !copyMode || !ok || p.ingest.lastMSN < 0 {
+		return nil
+	}
+	n, dur := open.RelayOpenCopyCut()
+	// The ingest must have queued every cut before the open one. Allow
+	// some slack for muxer timestamps and audio leading the video.
+	if n != p.ingest.lastMSN+1 || dur <= target+500*time.Millisecond {
+		return nil
+	}
+	return &overlongRelayCut{segment: playlistSegment{msn: n, dur: dur}}
 }
 
 func (p *relayProducer) reencodeFromCut(ctx context.Context, cut *overlongRelayCut) bool {

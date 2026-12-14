@@ -177,6 +177,7 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 	tl.rebaseMedia = true
 	tl.guardOutputDeadline = caps.Protocol == "vela" && dec.EncodesVideo(info) && !browserRelayStartup(caps)
 	tl.copyOutputDeadline = dec.VideoCopy
+	tl.holdCopyCut = dec.VideoCopy && dec.Container == transcode.ContainerFMP4 && !ss.copyFirst
 	output := liveRelayInfo(info, dec)
 	container := "ts"
 	if dec.Container == transcode.ContainerFMP4 {
@@ -395,7 +396,7 @@ func (p *relayProducer) adoptRelay(id string, hls core.HLSSession, cancel contex
 	p.openedMedia, p.droppedSkewed = false, 0
 	p.startedAt = time.Now()
 	p.tl.producerStarted(p.startedAt)
-	p.tl.setCopyOutputDeadline(dec.VideoCopy)
+	p.tl.setCopyOutputDeadline(dec.VideoCopy, dec.Container == transcode.ContainerFMP4 && !p.copyFirst && (dec.VideoCopy || retainCopyInput))
 	origin := &localRelayOrigin{hls: hls, name: id}
 	if p.ingest.origin == nil {
 		p.ingest.origin = origin
@@ -703,8 +704,23 @@ func (p *relayProducer) run(ctx context.Context) {
 		p.mu.Lock()
 		in := p.ingest
 		startedAt := p.startedAt
+		waitingForCut := p.retainingCopy && !p.openedMedia && time.Since(startedAt) < 15*time.Second
 		p.mu.Unlock()
-		progress, err := in.step(ctx)
+		var progress bool
+		var err error
+		if waitingForCut {
+			// Keep checking credential renewal while the replacement is
+			// waiting for the copy muxer to finish its first input cut.
+			poll, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+			progress, err = in.step(poll)
+			timedOut := poll.Err() == context.DeadlineExceeded
+			cancel()
+			if timedOut && !progress {
+				continue
+			}
+		} else {
+			progress, err = in.step(ctx)
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -738,6 +754,12 @@ func (p *relayProducer) run(ctx context.Context) {
 			// the copy muxer's playlist slides past its original position.
 			p.tl.producerChanging()
 			continue
+		}
+		if allowCopyFallback && err == nil && p.tl.started() {
+			if cut := p.openCopyCut(p.tl.targetDuration()); cut != nil && p.reencodeFromCut(ctx, cut) {
+				p.tl.producerChanging()
+				continue
+			}
 		}
 		if !warmed && p.tl.started() {
 			warmed = true

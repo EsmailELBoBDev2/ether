@@ -52,6 +52,7 @@ type ownedTimeline struct {
 	mu                 sync.Mutex
 	changingProducer   bool
 	copyOutputDeadline bool
+	holdCopyCut        bool          // pace holds while an exact fMP4 copy cut is carried into the encoder
 	target             time.Duration // fixed at the first publication
 	windowSpan         time.Duration
 	dvrWindow          time.Duration
@@ -261,9 +262,10 @@ func (t *ownedTimeline) producerChanging() {
 	t.warmSlate()
 }
 
-func (t *ownedTimeline) setCopyOutputDeadline(copyVideo bool) {
+func (t *ownedTimeline) setCopyOutputDeadline(copyVideo, holdCopyCut bool) {
 	t.mu.Lock()
 	t.copyOutputDeadline = copyVideo
+	t.holdCopyCut = holdCopyCut
 	t.mu.Unlock()
 }
 
@@ -330,6 +332,7 @@ func (t *ownedTimeline) ingestBatch(segments []*ownedSegment) {
 	t.lastIngestAt = now
 	t.inputFailed = false
 	t.changingProducer = false
+	t.holdCopyCut = t.holdCopyCut && t.copyOutputDeadline
 	if t.firstAt.IsZero() {
 		t.firstAt = now
 	}
@@ -612,6 +615,11 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 		// can stay green for the whole long GOP. Cover that wait from the
 		// last published cut, allowing a small poll/muxer scheduling margin.
 		outputLate = outputLate || t.copyOutputDeadline && (t.slating > 0 || elapsed >= t.target+250*time.Millisecond)
+		if t.holdCopyCut {
+			// A long GOP or its handoff can run past one short hold.
+			// Recheck at the playlist deadline before inserting another.
+			outputLate = elapsed >= t.target+250*time.Millisecond
+		}
 		for (t.inputFailed || quiet || outputLate) && !now.Before(t.lastAt.Add(t.nextDueLocked())) {
 			if !t.publishSlateLocked() {
 				break

@@ -104,7 +104,7 @@ func validFacetDate(expr string) string {
 
 // Narrow the source to the changed item or field before projecting it. A
 // declaration disambiguates zeroes, dates, durations, and empty text values.
-func numericFieldSource(pg bool, where string) string {
+func numericFieldSource(pg bool, where string, kinds ...string) string {
 	values := "CROSS JOIN json_each(k.decl,'$.fields') d"
 	key, kind := "json_extract(d.value,'$.key')", "json_extract(d.value,'$.type')"
 	if pg {
@@ -128,6 +128,9 @@ func numericFieldSource(pg bool, where string) string {
 			from = `plugin_item_fields f JOIN plugin_items i ON i.item_ref=f.item_ref
 	JOIN decls d ON d.plugin_id=i.plugin_id AND d.kind_key=i.kind_key AND d.field=f.field WHERE f.v_text=''`
 		}
+	}
+	if len(kinds) > 0 {
+		from += " AND " + kind + " IN ('" + strings.Join(kinds, "','") + "')"
 	}
 	year := "CASE WHEN " + validFacetDate("f.v_int") + " THEN " + facetDateYear(pg, "f.v_int") + " END"
 	return "WITH " + decls + `fields AS (
@@ -304,7 +307,8 @@ func numericFacetMemberTriggers(dialect store.Dialect, batch bool) string {
 		collectionDerivedTrigger(dialect, member, "DELETE", "subtract", subtractWhen, subtract)
 }
 
-func numericFacetTriggers(pg, batch bool) string {
+func numericFacetTriggers(pg, batch bool, split ...bool) string {
+	splitUpdates := len(split) > 0 && split[0]
 	var ddl strings.Builder
 	add := func(name, table, op, condition, body string) {
 		row := "NEW"
@@ -345,21 +349,29 @@ CREATE TRIGGER %s AFTER %s ON %s FOR EACH ROW %s EXECUTE FUNCTION %s();
 	add("plugin_facet_number_item_move", item, "UPDATE OF "+moveCols, moved,
 		remove+";"+numericFacetMemberInsert+numericItemSource(pg, newItem)+";"+
 			numericFacetMemberInsert+numericFieldSource(pg, newFields)+";")
-	add("plugin_facet_number_item_rating", item, "UPDATE OF rating", ratingChanged+" AND NOT ("+moved+" OR "+reordered+")",
-		remove+" AND field='' AND kind='rating';"+
-			numericFacetMemberInsert+"SELECT library_id,level,'rating','',ether_facet_float_key(rating),item_ref,released,added_at,year,CAST(rating AS TEXT)"+
-			" FROM plugin_items WHERE "+newItem+" AND rating>0;")
-	add("plugin_facet_number_item_update", item, "UPDATE OF "+orderCols, "("+reordered+") AND NOT ("+moved+")",
-		remove+` AND field='' AND (
-			(kind='year' AND OLD.year<>NEW.year) OR
-			(kind='decade' AND (OLD.year/10<>NEW.year/10 OR NEW.year NOT BETWEEN 1000 AND 9999)) OR
-			(kind IN ('released','release-second') AND OLD.released<>NEW.released) OR
-			(kind='rating' AND `+ratingChanged+`));`+
-			numericFacetMemberInsert+numericItemSource(pg, newItem)+
-			" ON CONFLICT(item_ref,field,kind,bucket) DO NOTHING;"+
-			"UPDATE plugin_facet_number_member SET released=NEW.released,added_at=NEW.added_at,year=NEW.year"+
-			" WHERE item_ref=NEW.item_ref AND kind<>'release-second' AND"+
-			" (released<>NEW.released OR added_at<>NEW.added_at OR year<>NEW.year);")
+	if splitUpdates {
+		ddl.WriteString(dropNumericTrigger(false, "plugin_facet_number_item_update", item))
+		for _, change := range sqliteNumericItemUpdates() {
+			add("plugin_facet_number_item_"+change.column, item, "UPDATE OF "+change.column,
+				triggerColumnsChanged(false, change.column)+" AND NOT ("+moved+")", change.body)
+		}
+	} else {
+		add("plugin_facet_number_item_rating", item, "UPDATE OF rating", ratingChanged+" AND NOT ("+moved+" OR "+reordered+")",
+			remove+" AND field='' AND kind='rating';"+
+				numericFacetMemberInsert+"SELECT library_id,level,'rating','',ether_facet_float_key(rating),item_ref,released,added_at,year,CAST(rating AS TEXT)"+
+				" FROM plugin_items WHERE "+newItem+" AND rating>0;")
+		add("plugin_facet_number_item_update", item, "UPDATE OF "+orderCols, "("+reordered+") AND NOT ("+moved+")",
+			remove+` AND field='' AND (
+				(kind='year' AND OLD.year<>NEW.year) OR
+				(kind='decade' AND (OLD.year/10<>NEW.year/10 OR NEW.year NOT BETWEEN 1000 AND 9999)) OR
+				(kind IN ('released','release-second') AND OLD.released<>NEW.released) OR
+				(kind='rating' AND `+ratingChanged+`));`+
+				numericFacetMemberInsert+numericItemSource(pg, newItem)+
+				" ON CONFLICT(item_ref,field,kind,bucket) DO NOTHING;"+
+				"UPDATE plugin_facet_number_member SET released=NEW.released,added_at=NEW.added_at,year=NEW.year"+
+				" WHERE item_ref=NEW.item_ref AND kind<>'release-second' AND"+
+				" (released<>NEW.released OR added_at<>NEW.added_at OR year<>NEW.year);")
+	}
 
 	const removeField = remove + " AND field=OLD.field"
 	removeNewField := strings.ReplaceAll(removeField, "OLD.", "NEW.")
@@ -372,9 +384,28 @@ CREATE TRIGGER %s AFTER %s ON %s FOR EACH ROW %s EXECUTE FUNCTION %s();
 	const numericField = "(OLD.v_text='' OR NEW.v_text='')"
 	fieldMoved := triggerColumnsChanged(pg, fieldMoveCols)
 	fieldChanged := triggerColumnsChanged(pg, fieldValueCols)
-	add("plugin_facet_number_field_update", fields, "UPDATE OF "+fieldValueCols,
-		numericField+" AND NOT ("+fieldMoved+") AND ("+fieldChanged+")",
-		removeNewField+";"+insertField)
+	updateField := removeNewField + ";" + insertField
+	if splitUpdates {
+		ddl.WriteString(dropNumericTrigger(false, "plugin_facet_number_field_update", fields))
+		exclude := "NOT (" + fieldMoved + ")"
+		for _, col := range strings.Split(fieldValueCols, ",") {
+			changed := triggerColumnsChanged(false, col)
+			body := updateField
+			if col == "v_real" {
+				// Calendar keys depend only on the integer timestamp.
+				body = removeNewField + " AND kind IN ('int','float','duration');" +
+					numericFacetMemberInsert + numericFieldSource(false, newFields+" AND f.field=NEW.field", "int", "float", "duration") + ";"
+			}
+			add("plugin_facet_number_field_"+col, fields, "UPDATE OF "+col,
+				numericField+" AND "+exclude+" AND ("+changed+")", body)
+			// Multi-column edits rebuild the field once. Text and integer
+			// changes take priority because they affect more projections.
+			exclude += " AND NOT (" + changed + ")"
+		}
+	} else {
+		add("plugin_facet_number_field_update", fields, "UPDATE OF "+fieldValueCols,
+			numericField+" AND NOT ("+fieldMoved+") AND ("+fieldChanged+")", updateField)
+	}
 	add("plugin_facet_number_field_move", fields, "UPDATE OF "+fieldMoveCols,
 		numericField+" AND ("+fieldMoved+")",
 		removeField+";"+insertOldField+removeNewField+";"+insertField)

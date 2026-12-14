@@ -69,17 +69,33 @@ CREATE TABLE IF NOT EXISTS plugin_collection_rank_builds(collection_id BIGINT PR
 		addField = remove("NEW") + add("NEW")
 		doInsert, doDelete, doUpdate = "", "", "OLD.v_text<>NEW.v_text OR OLD.v_int<>NEW.v_int OR OLD.v_real<>NEW.v_real OR OLD.field<>NEW.field OR OLD.item_ref<>NEW.item_ref"
 	}
-	const changedPick = `OLD.live<>NEW.live OR OLD.library_id<>NEW.library_id OR OLD.source_ref<>NEW.source_ref`
+	const pickColumns = "live,library_id,source_ref"
+	changedPick := triggerColumnsChanged(dialect == store.Postgres, pickColumns)
+	fieldUpdateEvent := "UPDATE"
 	ddl := schema
+	if len(typed) > 1 && typed[1] {
+		const fieldShapeCols = "item_ref,field,v_text"
+		fieldUpdateEvent = "UPDATE OF " + fieldShapeCols
+		doUpdate = triggerColumnsChanged(false, fieldShapeCols)
+		for _, key := range []struct{ column, prefix string }{{"v_int", "@int:"}, {"v_real", "@float:"}} {
+			field := "'" + key.prefix + "'||NEW.field"
+			remove := `DELETE FROM plugin_collection_facets WHERE field=` + field + `
+AND (collection_id,item_ref) IN (SELECT collection_id,item_ref FROM plugin_collection_items WHERE source_ref=NEW.item_ref);`
+			add := insert + " AND r.source_ref=NEW.item_ref AND f.field=" + field + " ON CONFLICT DO NOTHING;"
+			when := "CASE WHEN (" + triggerColumnsChanged(false, key.column) + ") AND NOT (" + doUpdate + ") THEN " +
+				"EXISTS(SELECT 1 FROM plugin_collection_items WHERE source_ref=NEW.item_ref) ELSE 0 END"
+			ddl += collectionDerivedTrigger(dialect, "plugin_item_fields", "UPDATE OF "+key.column, "collection_facet_"+key.column, when, remove+add)
+		}
+	}
 	for _, trigger := range []struct{ table, event, name, when, body string }{
 		{"plugin_collection_facets", "INSERT", "count_add", "", inc},
 		{"plugin_collection_facets", "DELETE", "count_remove", "", dec},
 		{"plugin_collection_items", "INSERT", "facet_add", "NEW.live=1", addPick},
 		{"plugin_collection_items", "DELETE", "facet_remove", "", removePick},
-		{"plugin_collection_items", "UPDATE", "facet_change", changedPick, removePick + addPick},
+		{"plugin_collection_items", "UPDATE OF " + pickColumns, "facet_change", changedPick, removePick + addPick},
 		{"plugin_item_fields", "INSERT", "collection_facet_add", doInsert, addField},
 		{"plugin_item_fields", "DELETE", "collection_facet_remove", doDelete, removeField},
-		{"plugin_item_fields", "UPDATE", "collection_facet_change", doUpdate, removeField + addField},
+		{"plugin_item_fields", fieldUpdateEvent, "collection_facet_change", doUpdate, removeField + addField},
 	} {
 		if trigger.table == "plugin_item_fields" {
 			if postings != "plugin_item_fields" {

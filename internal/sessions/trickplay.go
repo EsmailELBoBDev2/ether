@@ -58,6 +58,39 @@ func thumbnailCount(duration, interval time.Duration) int {
 	return count
 }
 
+func (b *Broker) localPreviewLifetime(input string) context.Context {
+	if p, ok := b.deps.Playback.(interface{ LocalPreviewLifetime(string) context.Context }); ok {
+		return p.LocalPreviewLifetime(input)
+	}
+	return nil
+}
+
+// Give an interactive local seek time to return the requested frame in the
+// same response. The queued extraction can still finish for a client retry.
+func (b *Broker) waitForLocalPreview(ctx context.Context, src core.TrickplaySource) {
+	if src.LocalLifetime == nil || src.Request == nil || src.Request.Coarse || src.Request.Slots != 1 {
+		return
+	}
+	timeout := time.NewTimer(3 * time.Second)
+	defer timeout.Stop()
+	tick := time.NewTicker(30 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, ok := b.deps.Trickplay.TrickplayFrame(src.ReleaseID, src.Request.Start); ok || b.trickplayFailed(src.ReleaseID, src.Request) {
+			return
+		}
+		select {
+		case <-src.LocalLifetime.Done():
+			return
+		case <-ctx.Done():
+			return
+		case <-timeout.C:
+			return
+		case <-tick.C:
+		}
+	}
+}
+
 // ensureTrickplay asks the borrowed provider to continue generation for the
 // session's current release while holding its shared job lease.
 func (b *Broker) ensureTrickplay(ctx context.Context, s *brokerSession, until time.Duration, requests ...core.TrickplayRequest) {
@@ -83,12 +116,13 @@ func (b *Broker) ensureTrickplay(ctx context.Context, s *brokerSession, until ti
 	if input == "" {
 		return
 	}
-	src := core.TrickplaySource{Current: currentSource, ReleaseID: cacheKey, InputURL: input, Info: ps.Info, AvailableUntil: until}
+	src := core.TrickplaySource{Current: currentSource, ReleaseID: cacheKey, InputURL: input, Info: ps.Info, AvailableUntil: until, LocalLifetime: b.localPreviewLifetime(input)}
 	if len(requests) > 0 {
 		src.Request = &requests[0]
 	}
 	if _, leased := b.deps.Trickplay.(core.TrickplayLeaser); !leased {
 		b.deps.Trickplay.EnsureTrickplay(ctx, src)
+		b.waitForLocalPreview(ctx, src)
 		return
 	}
 	b.mu.Lock()
@@ -112,7 +146,9 @@ func (b *Broker) ensureTrickplay(ctx context.Context, s *brokerSession, until ti
 		latest, ok := b.deps.Playback.Session(s.playID)
 		return ok && latest != nil && latest.Resolution != nil && core.TrickplayCacheKey(latest) == cacheKey && latest.Failovers == ps.Failovers && latest.DownFailovers == ps.DownFailovers && b.deps.Playback.InputURL(s.playID) == input
 	})
-	if err != nil && b.deps.OnEventError != nil {
+	if err == nil {
+		b.waitForLocalPreview(ctx, src)
+	} else if b.deps.OnEventError != nil {
 		b.deps.OnEventError(err)
 	}
 }
@@ -593,23 +629,28 @@ func (b *Broker) SourceTrickplay(ctx context.Context, ps *core.PlaySession, requ
 	if input == "" || frame != nil && (*frame < 0 || *frame >= ps.Info.Duration) {
 		return false
 	}
+	life := b.localPreviewLifetime(input)
 	req := core.TrickplayRequest{Coarse: frame == nil}
 	if frame != nil {
 		interval, _ := trickplayShape(b.deps.Trickplay)
-		if *frame%core.TrickplayCoarseInterval == 0 {
+		if life != nil {
+			req.Start, req.Slots = *frame-*frame%interval, 1
+		} else if *frame%core.TrickplayCoarseInterval == 0 {
 			req.Start, req.Slots = *frame, 1
 		} else {
 			req.Start, req.Slots = max(0, *frame-interval), 3
 		}
 	}
 	demand := b.deps.Trickplay.(core.TrickplayDemand)
-	demand.RequestTrickplay(ctx, core.TrickplaySource{
-		ReleaseID: key, InputURL: input, Info: ps.Info, Request: &req,
+	src := core.TrickplaySource{
+		ReleaseID: key, InputURL: input, Info: ps.Info, Request: &req, LocalLifetime: life,
 		Current: func() bool {
 			current, ok := b.deps.Playback.Session(ps.ID)
 			return ok && core.TrickplayCacheKey(current) == key && b.deps.Playback.InputURL(ps.ID) == input
 		},
-	})
+	}
+	demand.RequestTrickplay(ctx, src)
+	b.waitForLocalPreview(ctx, src)
 	return !b.trickplayFailed(key, &req)
 }
 

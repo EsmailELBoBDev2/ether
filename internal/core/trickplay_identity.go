@@ -21,6 +21,9 @@ func TrickplayCacheKey(s *PlaySession) string {
 	revision := "logical"
 	if s.Source != nil {
 		revision = SourceRevision(s)
+		if _, local := s.Source.(LocalFileSource); local && revision != "" {
+			revision += ":local-seek-v1"
+		}
 		if remote, ok := s.Source.(interface{ SourceRevision() string }); ok {
 			revision = remote.SourceRevision()
 		}

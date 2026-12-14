@@ -5198,6 +5198,9 @@ type kindLocalFile struct {
 	resolvedPath string
 }
 
+func (f *kindLocalFile) LocalFile() *os.File   { return f.File }
+func (f *kindLocalFile) LocalFilePath() string { return f.resolvedPath }
+
 func (f *kindLocalFile) Size() int64  { return f.size }
 func (f *kindLocalFile) Name() string { return filepath.Base(f.File.Name()) }
 func (f *kindLocalFile) MIME() string {

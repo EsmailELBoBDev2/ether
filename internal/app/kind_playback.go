@@ -3,11 +3,13 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/kindstream"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
@@ -279,6 +281,14 @@ func wrapKindMediaSource(media *frontend.KindMedia, releaseID string) core.Media
 		inner:     inner,
 		releaseID: releaseID,
 	}
+	localReader := media.ReaderAt
+	if wrapped, ok := localReader.(interface{ UnwrapByteSource() kindstream.ByteSource }); ok {
+		localReader = wrapped.UnwrapByteSource()
+	}
+	if local, ok := localReader.(kindFileIdentity); ok {
+		return &kindFileMediaSource{kindMediaSource: base, kindFileIdentity: local}
+	}
+
 	if avs, ok := inner.(core.ArchiveVolumeSource); ok {
 		arch := &kindMediaSourceArchive{kindMediaSource: base, avs: avs}
 		if sd, ok := inner.(core.SourceDeliveryReporter); ok {
@@ -306,6 +316,16 @@ func wrapKindMediaSource(media *frontend.KindMedia, releaseID string) core.Media
 	default:
 		return base
 	}
+}
+
+type kindFileIdentity interface {
+	LocalFile() *os.File
+	LocalFilePath() string
+}
+
+type kindFileMediaSource struct {
+	*kindMediaSource
+	kindFileIdentity
 }
 
 // kindMediaSource adapts a frontend.KindMedia (a byte-addressable plugin

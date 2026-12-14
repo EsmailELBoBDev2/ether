@@ -65,6 +65,9 @@ func MoreVersionsLabel(language string) string {
 // VariantLabel is the shared picker label. Configured slots and resolver
 // offers already have labels, including labels for sources not yet found.
 func VariantLabel(v core.ReleaseVariant) string {
+	if v.FixedLabel {
+		return v.Label
+	}
 	if v.Label == "" && (v.Release.Info.Height > 0 || !v.Info.Estimated && v.Info.Video() != nil) {
 		media := v.Info
 		if media.Estimated {
@@ -79,6 +82,9 @@ func VariantLabel(v core.ReleaseVariant) string {
 // VerifiedVariantLabel accepts an offered label when it matches structured
 // release or probe facts. Legacy labels can contain provider or uploader text.
 func VerifiedVariantLabel(v core.ReleaseVariant) string {
+	if v.FixedLabel {
+		return v.Label
+	}
 	if v.Label == "" || v.DiscFormat != "" {
 		return ""
 	}

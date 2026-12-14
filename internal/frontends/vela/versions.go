@@ -542,13 +542,20 @@ func (i *instance) titleVersionsProjection(ctx context.Context, v *frontend.View
 				auto["releaseName"] = playingLabel
 			}
 		}
+		if listed[autoIdx].FixedLabel {
+			label = listed[autoIdx].Label
+		}
 		auto["label"] = label
 	}
 
 	autoPlaying := autoID != "" && selectedID == autoID && activeReleaseID != ""
 	if playingID != nil {
-		selectedID = playingID
-		if !slices.ContainsFunc(items, func(row object) bool { return row["id"] == playingID }) {
+		if slices.ContainsFunc(items, func(row object) bool { return row["id"] == playingID }) {
+			if !autoPlaying || autoIdx < 0 || !listed[autoIdx].FixedLabel {
+				selectedID = playingID
+			}
+		} else if autoIdx < 0 || !listed[autoIdx].FixedLabel {
+			selectedID = playingID
 			// Keep the menu's slots and add the concrete release now playing.
 			current := maps.Clone(playingItem)
 			current["id"] = playingID

@@ -810,6 +810,7 @@ describe("Release selection", () => {
     await waitFor(() => expect(calls(fake, "PUT", "/config/resolver")).toHaveLength(1));
     // Only the fields the form shows, so other resolver settings are never undone.
     expect(calls(fake, "PUT", "/config/resolver")[0]!.body).toEqual({
+      oneVersionPerResolution: false,
       sameQualityAlternatives: 3,
       offerHigherVersions: false,
       languageVersions: false,

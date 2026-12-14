@@ -734,8 +734,10 @@ type Resolver struct {
 	MaxCandidates      int                 `json:"maxCandidates"`
 	// SameQualityAlternatives is how many other releases of the same cut,
 	// resolution and HDR type a detail page lists after Auto as Play
-	// Versions (0 = none, at most 3; default 1).
+	// Versions (0 = none, at most 5; default 1).
 	SameQualityAlternatives int `json:"sameQualityAlternatives"`
+	// OneVersionPerResolution replaces the extra menu choices with one per tier.
+	OneVersionPerResolution bool `json:"oneVersionPerResolution,omitempty"`
 	// AlternativesPerResolution distributes the alternative count across
 	// available resolutions while retaining Auto and the shared menu cap.
 	AlternativesPerResolution bool `json:"alternativesPerResolution,omitempty"`

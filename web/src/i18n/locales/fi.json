@@ -5962,6 +5962,7 @@
   "m_0f8d798a2e1e6b": "Vastaavuuksia ei löytynyt",
   "m_0f8edfd5434ec0": "Valintoja ei voitu ladata: {error}",
   "m_0f90618417a9de": "Esilämmitys ja esilataus",
+  "m_0f90d2841a41c9": "Yksi versio kutakin tarkkuutta kohti",
   "m_0f9117ecd1e50e": {
     "one": "{count} käsin valittu kanava mukana",
     "other": "{count} käsin valittua kanavaa mukana"
@@ -10659,6 +10660,7 @@
   "m_1badf2d75631ed": "Kaikki lähteiden sisältö on mukana.",
   "m_1bae0313b27b44": "Käytä näitä osoitteita muuttamatta niitä. Isäntänimen korvaaminen IP-osoitteella aiheuttaa varmenteen nimivirheen. Näkyvä osoite ei todista etäkäytön toimivuutta.",
   "m_1baee3b85aee1d": "Jätä arvoon 0 sisäänrakennettua toimintaa varten.",
+  "m_1baefff12ea10a": "Näytä Auto ja yksi kopio kullakin saatavilla olevalla tarkkuudella. Tämä korvaa lisäkopiot versiovalikossa.",
   "m_1bb017459816e7": "Kavereiden seurantalistojen RSS",
   "m_1bb01f194b811f": "Ei ohjelmaopasta seuraaville tunneille.",
   "m_1bb22174345ab2": "Poissa kotoa -profiilistasi",

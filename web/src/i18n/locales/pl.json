@@ -6250,6 +6250,7 @@
   "m_0f8d798a2e1e6b": "Nie znaleziono dopasowań",
   "m_0f8edfd5434ec0": "Nie udało się wczytać opcji: {error}",
   "m_0f90618417a9de": "Przygotowywanie i wstępne pobieranie",
+  "m_0f90d2841a41c9": "Jedna wersja na rozdzielczość",
   "m_0f9117ecd1e50e": {
     "few": "Uwzględniono {count} ręcznie wybrane kanały",
     "many": "Uwzględniono {count} ręcznie wybranych kanałów",
@@ -11176,6 +11177,7 @@
   "m_1badf2d75631ed": "Uwzględniono wszystko ze źródeł.",
   "m_1bae0313b27b44": "Używaj tych adresów bez zmian. Zastąpienie nazwy hosta adresem IP powoduje niezgodność nazwy certyfikatu. Wyświetlony adres nie potwierdza działania dostępu zdalnego.",
   "m_1baee3b85aee1d": "Pozostaw 0, aby użyć zachowania wbudowanego.",
+  "m_1baefff12ea10a": "Pokazuje opcję Auto i jedną kopię w każdej dostępnej rozdzielczości. Ta opcja zastępuje dodatkowe kopie w menu wersji.",
   "m_1bb017459816e7": "RSS list obserwowanych znajomych",
   "m_1bb01f194b811f": "Brak programu telewizyjnego na najbliższe godziny.",
   "m_1bb22174345ab2": "Z Twojego profilu poza domem",

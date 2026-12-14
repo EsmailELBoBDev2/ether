@@ -418,6 +418,7 @@ func (s *Session) adaptiveRungsLocked() ([]core.HLSRung, string) {
 	}
 	videoOff := s.videoTranscodingOff()
 	capped := false
+	var lowestEncode core.HLSRung
 	for t, r := range rungs {
 		d := s.rungs[t].decision
 		if r.Bandwidth <= 0 || (videoOff && d.EncodesVideo(s.info)) || (s.adaptiveExcludeCopy && d.VideoCopy) {
@@ -427,14 +428,22 @@ func (s *Session) adaptiveRungsLocked() ([]core.HLSRung, string) {
 			r.FrameRate != base.FrameRate || !adaptiveTracksMatch(s.rungs[t], s.rungs[0])) {
 			continue
 		}
-		if !s.rungWithinAdaptiveCapLocked(t) {
+		if s.adaptiveMaxKbps > 0 && r.Bandwidth/1000 > s.adaptiveMaxKbps {
 			capped = true
+			if !d.VideoCopy && (lowestEncode.Bandwidth == 0 || r.Bandwidth < lowestEncode.Bandwidth) {
+				lowestEncode = r
+			}
 			continue
 		}
 		out = append(out, r)
 		if reason != "" {
 			break
 		}
+	}
+	if len(out) == 0 && lowestEncode.Bandwidth > 0 {
+		// Keep one playable encode when audio and video together exceed the
+		// cap, preserving the published audio format and actual peak rate.
+		out = append(out, lowestEncode)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Bandwidth > out[j].Bandwidth })
 	switch {
@@ -517,7 +526,22 @@ func adaptiveEncodedTop(info core.MediaInfo, rungs []rung, cap int) int {
 }
 
 func (s *Session) rungWithinAdaptiveCapLocked(t int) bool {
-	return !s.adaptiveHLS || ((!s.adaptiveExcludeCopy || !s.rungs[t].decision.VideoCopy) && (s.adaptiveMaxKbps <= 0 || s.rungPeakKbpsLocked(t) <= s.adaptiveMaxKbps))
+	if !s.adaptiveHLS {
+		return true
+	}
+	r := s.rungs[t]
+	if s.adaptiveExcludeCopy && r.decision.VideoCopy {
+		return false
+	}
+	if s.adaptiveMaxKbps <= 0 || s.rungPeakKbpsLocked(t) <= s.adaptiveMaxKbps {
+		return true
+	}
+	if r.decision.VideoCopy {
+		return false
+	}
+	// Delivery must honor the same above-cap fallback as the master.
+	rungs, _ := s.adaptiveRungsLocked()
+	return len(rungs) == 1 && rungs[0].ID == r.id
 }
 
 // adaptiveCopyIndex requires a known opening cut and an index reaching the

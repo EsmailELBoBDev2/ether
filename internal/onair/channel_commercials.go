@@ -37,8 +37,8 @@ func (s *Service) ResumeChannelCommercials(ctx context.Context, reelID, name str
 		sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%d", reelID, i)))
 		clipID := hex.EncodeToString(sum[:16])
 		if clip, ok := stored[clipID]; ok {
-			if clip.Status == "error" && clip.Error == clipQueueFull {
-				if err := s.queueClipConversion(ctx, r.ID, clip); err != nil {
+			if clip.Status == "error" && clip.Error == "render queue full" {
+				if _, err := s.requestLocalClip(ctx, clipRef{r.ID, clip.ID}, true); err != nil {
 					return r, err
 				}
 			}
@@ -73,7 +73,7 @@ func (s *Service) importChannelCommercial(ctx context.Context, reelID, clipID, l
 			f, e = os.Open(dl.path)
 		}
 		if e == nil {
-			_, e = s.uploadClip(clipCtx, reelID, dl.title, link, dl.attribution, f, clipID)
+			_, e = s.stageClip(clipCtx, reelID, ReelClip{ID: clipID, Name: dl.title, Source: link, Attribution: dl.attribution}, f, false)
 			f.Close()
 		}
 		dl.cleanup()

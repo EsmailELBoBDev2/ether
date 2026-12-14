@@ -22,6 +22,7 @@ func triggerColumnsChanged(pg bool, columns string) string {
 }
 
 const numericFacetGuardMigrationVersion = 63
+const collectionMissingRankRepairVersion = 66
 
 func init() {
 	const columns = collectionItemSortColumns + ",rating_level"
@@ -51,6 +52,20 @@ func init() {
 		numericFacetTriggers(false, true, true)+sqliteCollectionItemUpdates()+
 			sqliteCollectionFieldUpdates()+sqliteCollectionTermUpdates()+collectionFacetSchema(store.SQLite, true, true)+
 			collectionRankSchema(store.SQLite, true, true, true))
+
+	// Repair keys left by the old split triggers, including picks whose
+	// previous title was too long to index. The rank row triggers maintain
+	// the buckets and viewer counts for each deleted or inserted key.
+	store.Register("pluginitems", collectionMissingRankRepairVersion, "SELECT 1;")
+	store.RegisterDialect("pluginitems", collectionMissingRankRepairVersion, store.SQLite,
+		sqliteCollectionFieldUpdates()+collectionRankSchema(store.SQLite, true, true, true)+`
+DELETE FROM plugin_collection_rank_rows
+WHERE ordering GLOB 'missing:*' AND v_text IS NOT (
+	SELECT r.sort_title FROM plugin_collection_items r
+	WHERE r.collection_id=plugin_collection_rank_rows.collection_id
+		AND r.item_ref=plugin_collection_rank_rows.item_ref AND r.live=1
+);
+`+collectionRankMissing(store.SQLite, "SELECT * FROM plugin_collection_items WHERE live=1", "", true))
 }
 
 func sqliteCollectionItemUpdates() string {
@@ -103,10 +118,8 @@ func sqliteCollectionFieldUpdates() string {
 			"(OLD.v_text='' OR NEW.v_text='') AND ("+keyChanged+")",
 			collectionFieldDelete+collectionFieldInsert) +
 		collectionDerivedTrigger(store.SQLite, fieldTable, "UPDATE OF v_real", "collection_numeric_real_update",
-			"NEW.v_text='' AND OLD.v_real IS NOT NEW.v_real AND NOT ("+keyChanged+")", `
-UPDATE plugin_collection_fields SET v_real=NEW.v_real
-WHERE collection_id IN (SELECT collection_id FROM plugin_collection_items WHERE item_ref=NEW.item_ref)
-	AND item_ref=NEW.item_ref AND field=NEW.field AND v_int=NEW.v_int;`)
+			"NEW.v_text='' AND OLD.v_real IS NOT NEW.v_real AND NOT ("+keyChanged+")",
+			collectionFieldInsert)
 }
 
 func sqliteCollectionTermUpdates() string {

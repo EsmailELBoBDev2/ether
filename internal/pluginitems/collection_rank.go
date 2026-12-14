@@ -150,10 +150,12 @@ CREATE TABLE IF NOT EXISTS plugin_collection_rank_builds(collection_id BIGINT PR
 	}
 	// Remove rows before changing their indexed key; the counting triggers
 	// use the same key for insert, delete, and rebuild.
-	removeItem := `DELETE FROM plugin_collection_rank_rows WHERE collection_id=OLD.collection_id AND item_ref=OLD.item_ref;`
+	const removeItemRanks = `DELETE FROM plugin_collection_rank_rows WHERE collection_id=OLD.collection_id AND item_ref=OLD.item_ref`
+	const removeItem = removeItemRanks + ";"
 	const newItem = `SELECT * FROM plugin_collection_items WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref`
 	const oldFieldItem = `SELECT * FROM plugin_collection_items WHERE collection_id=OLD.collection_id AND item_ref=OLD.item_ref`
-	addItem := collectionRankEntries(dialect, newItem, admission, trackOrder) + collectionRankMissing(dialect, newItem, "", admission)
+	addMissingRanks := collectionRankMissing(dialect, newItem, "", admission)
+	addItem := collectionRankEntries(dialect, newItem, admission, trackOrder) + addMissingRanks
 	addNumeric := collectionRankNumeric(dialect, `SELECT * FROM plugin_collection_fields WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref AND field=NEW.field`, admission)
 	removeNumeric := `DELETE FROM plugin_collection_rank_rows WHERE collection_id=OLD.collection_id AND item_ref=OLD.item_ref AND ordering='field:'||OLD.field;`
 	removeMissing := `DELETE FROM plugin_collection_rank_rows WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref AND ordering='missing:'||NEW.field;`
@@ -179,9 +181,14 @@ CREATE TABLE IF NOT EXISTS plugin_collection_rank_builds(collection_id BIGINT PR
 				continue
 			}
 			change := "NEW.live=1 AND (" + triggerColumnsChanged(false, order) + ") AND NOT (" + rebuild + ")"
-			removeOrder := strings.TrimSuffix(removeItem, ";") + " AND ordering='" + order + "';"
+			body := removeItemRanks + " AND ordering='" + order + "';" + collectionRankEntriesForOrders(dialect, newItem, admission, []string{order})
+			if order == "sort_title" {
+				// Missing numeric values sort by title. Present values use
+				// the numeric value and item ref, so their keys stay valid.
+				body += removeItemRanks + " AND ordering GLOB 'missing:*';" + addMissingRanks
+			}
 			ddl += collectionIncrementalTrigger(dialect, "plugin_collection_items", "UPDATE OF "+order,
-				"rank_change_"+order, change, removeOrder+collectionRankEntriesForOrders(dialect, newItem, admission, []string{order}))
+				"rank_change_"+order, change, body)
 		}
 	}
 

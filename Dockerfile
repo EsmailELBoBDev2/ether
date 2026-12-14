@@ -20,9 +20,10 @@ RUN npm install --global pnpm@10
 WORKDIR /src/web
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/.pnpmfile.cjs ./
 RUN pnpm install --frozen-lockfile
-# Style Studio/On Air and schema typechecks import shared data from internal/.
+# Style Studio/On Air, schema and ViewSpec typechecks import shared data from internal/.
 COPY internal/onair/ /src/internal/onair/
 COPY internal/config/schema/testdata/ /src/internal/config/schema/testdata/
+COPY internal/viewspec/testdata/conformance/plugin.json /src/internal/viewspec/testdata/conformance/plugin.json
 COPY testdata/config/ /src/testdata/config/
 COPY web/ ./
 RUN pnpm build && test -f /src/internal/admin/dist/index.html

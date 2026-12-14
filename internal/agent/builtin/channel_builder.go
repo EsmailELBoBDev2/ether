@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/agent/tools"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/onair"
 )
@@ -197,7 +198,7 @@ func channelBuilderTools(d Deps) []tools.Tool {
 		"collection": map[string]any{"type": "integer", "description": "Existing numeric collection key"},
 		"filter":     filterSchema,
 		"blocks":     map[string]any{"type": "array", "maxItems": 48, "items": blockSchema},
-	}}, "style": map[string]any{"type": "object", "additionalProperties": true}, "commercialLinks": map[string]any{"type": "array", "maxItems": 30, "items": pString("YouTube or Vimeo video URL", 2048)}}, "channel"), Execute: func(ctx context.Context, _ tools.Principal, in map[string]any) (tools.Result, error) {
+	}}, "style": map[string]any{"type": "object", "additionalProperties": true}, "commercialLinks": map[string]any{"type": "array", "maxItems": 30, "items": pString("YouTube or Vimeo video URL", 2048)}}, "channel"), Execute: func(ctx context.Context, principal tools.Principal, in map[string]any) (tools.Result, error) {
 		w, ok := d.LiveTV.(channelLookWriter)
 		if !ok {
 			return tools.Result{}, tools.Userf("Live TV is unavailable")
@@ -275,17 +276,6 @@ func channelBuilderTools(d Deps) []tools.Tool {
 			return tools.Result{}, tools.Userf("invalid channel proposal: %v", e)
 		}
 		normalizeChannelSelection(&c, base, input.Channel, patch)
-		if _, explicit := patch["items"]; explicit && len(c.Items) > 0 {
-			items, issue, err := resolveChannelItems(ctx, d.Catalog, c.Items, "channel")
-			if err != nil {
-				return tools.Result{}, err
-			}
-			if issue != "" {
-				return tools.Result{Data: map[string]any{"status": "not_proposed", "message": issue}}, nil
-			}
-			c.Items = items
-		}
-
 		resolve := func(items *[]livetv.Item, sources []livetv.ProgramSource, scope string) (tools.Result, error) {
 			var issue string
 			var err error
@@ -299,7 +289,7 @@ func channelBuilderTools(d Deps) []tools.Tool {
 			}
 			return tools.Result{}, err
 		}
-		if len(input.Sources) > 0 && len(c.Sources) > 0 {
+		if len(input.Items) > 0 || (len(input.Sources) > 0 && len(c.Sources) > 0) {
 			if rejected, err := resolve(&c.Items, c.Sources, "channel"); rejected.Data != nil || err != nil {
 				return rejected, err
 			}
@@ -337,12 +327,24 @@ func channelBuilderTools(d Deps) []tools.Tool {
 		if e = validateChannelDraft(c, input.Links); e != nil {
 			return tools.Result{}, e
 		}
+		preview, expanded := c, false
 		if checker, ok := d.LiveTV.(interface {
 			DraftChannel(context.Context, livetv.Channel) (livetv.Channel, error)
 		}); ok {
-			if _, err := checker.DraftChannel(ctx, c); err != nil {
+			// Expansion writes into nested sources and blocks, so give it its own copy.
+			draftBytes, err := json.Marshal(c)
+			if err != nil {
 				return tools.Result{}, err
 			}
+			var draft livetv.Channel
+			if err := json.Unmarshal(draftBytes, &draft); err != nil {
+				return tools.Result{}, err
+			}
+			preview, err = checker.DraftChannel(ctx, draft)
+			if err != nil {
+				return tools.Result{}, err
+			}
+			expanded = true
 		}
 		if stylePtr != nil {
 			if d.OnAir == nil {
@@ -362,34 +364,14 @@ func channelBuilderTools(d Deps) []tools.Tool {
 		if len(input.Links) > 0 && !ok {
 			return tools.Result{}, tools.Userf("commercial imports unavailable")
 		}
-		programming := func(items []livetv.Item, sources []livetv.ProgramSource, collection core.RatingKey, filter *core.Filter) string {
-			names := []string{}
-			for _, it := range items[:min(12, len(items))] {
-				names = append(names, it.Title)
-			}
-			for _, src := range sources {
-				names = append(names, src.Name)
-			}
-			if collection != 0 {
-				names = append(names, fmt.Sprintf("Collection %d", collection))
-			}
-			if filter != nil {
-				names = append(names, fmt.Sprintf("%s %s · %d–%d · rating %.1f+", filter.Type, strings.Join(filter.Genres, ", "), filter.YearFrom, filter.YearTo, filter.MinRating))
-			}
-			return fmt.Sprintf("%d titles; %s", len(items), strings.Join(names, ", "))
-		}
-		describe := func(v livetv.Channel) string {
-			blocks := []string{}
-			for _, b := range v.Blocks {
-				blocks = append(blocks, fmt.Sprintf("%s %02d:%02d–%02d:%02d (%s)", b.Name, b.Start/60, b.Start%60, b.End/60, b.End%60, b.Mode)+" "+programming(b.Items, b.Sources, b.Collection, b.Filter))
-			}
-			return fmt.Sprintf("%s · %s · %s\n%s", v.Number, v.Name, v.Mode, programming(v.Items, v.Sources, v.Collection, v.Filter)+"\n"+strings.Join(blocks, "\n"))
-		}
-		old := "New channel"
+		local := channelReviewText(principal.Locale)
+		old := local(extend.T("New channel"))
 		if before != nil {
-			old = describe(*before)
+			old = describeChannelProgramming(*before, editor == nil, local)
 		}
-		details := []tools.ProposalDetail{{Label: "Before", Value: old}, {Label: "After", Value: describe(c)}, {Label: "Commercial clips", Value: fmt.Sprint(len(input.Links))}}
+		review := describeChannelProgramming(preview, expanded, local)
+		details := []tools.ProposalDetail{{Label: "Before", Value: old}, {Label: "After", Value: review}, {Label: "Commercial clips", Value: fmt.Sprint(len(input.Links))}}
+
 		breaks := "Off"
 		if c.Look != nil && c.Look.Breaks != "" {
 			breaks = c.Look.Breaks
@@ -444,12 +426,19 @@ func channelBuilderTools(d Deps) []tools.Tool {
 				c.Look.Placement = "insert"
 			}
 			if editor != nil {
+				c.Items = preview.Items
+				for i := range c.Blocks {
+					c.Blocks[i].Items = preview.Blocks[i].Items
+				}
+				for i := range c.Pins {
+					c.Pins[i].Items = preview.Pins[i].Items
+				}
 				return tools.Result{Data: map[string]any{"channel": c}}, nil
 			}
 			saved, err := w.SaveChannel(ctx, c)
 			return tools.Result{Data: map[string]any{"channel": saved}}, err
 		})
-		result.Data = map[string]any{"channel": c, "style": stylePtr, "before": before, "status": "proposed"}
+		result.Data = map[string]any{"channel": c, "style": stylePtr, "before": before, "programming": review, "status": "proposed"}
 		return result, nil
 	}})}
 }

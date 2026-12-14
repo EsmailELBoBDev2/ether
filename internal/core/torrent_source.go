@@ -6,7 +6,7 @@ import (
 )
 
 // TorrentSource is the provider input that may include tracker credentials.
-// Its contents stay out of release JSON and formatted diagnostics.
+// Its contents stay out of serialized releases and formatted diagnostics.
 type TorrentSource struct {
 	magnet string
 	data   []byte
@@ -19,9 +19,9 @@ func (*TorrentSource) GoString() string { return "[redacted]" }
 // are read-only. A private release's public locator remains its bare magnet.
 func (r *Release) SetTorrentSource(magnet string, data []byte) {
 	if len(data) > 0 || (r.Private && HasTorrentTrackers(magnet)) {
-		r.TorrentSource = &TorrentSource{magnet: magnet, data: data}
+		r.torrentSource = &TorrentSource{magnet: magnet, data: data}
 	} else {
-		r.TorrentSource = nil
+		r.torrentSource = nil
 	}
 	if !r.Private {
 		r.MagnetURL = magnet
@@ -32,16 +32,22 @@ func (r *Release) SetTorrentSource(magnet string, data []byte) {
 	}
 }
 
+// TorrentSource returns the in-memory portion of the descriptor for caches
+// and copies of the same release.
+func (r Release) TorrentSource() *TorrentSource { return r.torrentSource }
+
+func (r *Release) UseTorrentSource(source *TorrentSource) { r.torrentSource = source }
+
 func (r Release) TorrentMagnet() string {
-	if r.TorrentSource != nil {
-		return r.TorrentSource.magnet
+	if r.torrentSource != nil {
+		return r.torrentSource.magnet
 	}
 	return r.MagnetURL
 }
 
 func (r Release) TorrentData() []byte {
-	if r.TorrentSource != nil {
-		return r.TorrentSource.data
+	if r.torrentSource != nil {
+		return r.torrentSource.data
 	}
 	return nil
 }

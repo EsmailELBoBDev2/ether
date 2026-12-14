@@ -568,7 +568,8 @@ func (x *Indexer) QueueDownload(ctx context.Context, r core.Release) ([]byte, er
 			// known identity on the fetch copy so the resolver uses the URL.
 			fetch := r
 			if r.Private {
-				fetch.InfoHash, fetch.MagnetURL, fetch.TorrentSource = "", "", nil
+				fetch.InfoHash, fetch.MagnetURL = "", ""
+				fetch.UseTorrentSource(nil)
 			}
 			resolved, err := tr.ResolveTorrent(ctx, fetch)
 			if hash := normalizeBareHash(r.InfoHash); err == nil && hash != "" && !strings.EqualFold(hash, resolved.InfoHash) {

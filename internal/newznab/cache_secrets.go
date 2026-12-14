@@ -178,7 +178,7 @@ func (c *Client) encodeCached(results []core.Release, private []string) (string,
 	for i, r := range results {
 		// Private magnet credentials may come from an indexer we cannot
 		// rehydrate from configured secrets. Keep those results live.
-		if r.Private && r.TorrentSource != nil {
+		if r.Private && r.TorrentSource() != nil {
 			return "", false
 		}
 		for _, p := range releaseLinks(&r) {

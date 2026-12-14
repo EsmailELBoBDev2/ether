@@ -707,7 +707,8 @@ func (m *Manager) ResolvePluginTorrent(ctx context.Context, rel core.Release) (c
 	}
 	fetch := rel
 	if fetch.NZBURL != "" {
-		fetch.InfoHash, fetch.MagnetURL, fetch.TorrentSource = "", "", nil
+		fetch.InfoHash, fetch.MagnetURL = "", ""
+		fetch.UseTorrentSource(nil)
 	}
 	result, err := m.ResolveTorrent(ctx, fetch)
 	if hash := NormalizeInfoHash(rel.InfoHash); err == nil && hash != "" && result.InfoHash != hash {

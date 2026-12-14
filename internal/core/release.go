@@ -141,10 +141,10 @@ type Release struct {
 	// Torrent releases (additive). Protocol is "" for Usenet and
 	// ProtocolTorrent for Torznab results; torrents are streamed through
 	// an owner-configured debrid service (internal/debrid).
-	Protocol      string         `json:"protocol,omitempty"`
-	InfoHash      string         `json:"infoHash,omitempty"` // lower-case hex BitTorrent v1 info hash
-	MagnetURL     string         `json:"magnetUrl,omitempty"`
-	TorrentSource *TorrentSource `json:"-"`
+	Protocol      string `json:"protocol,omitempty"`
+	InfoHash      string `json:"infoHash,omitempty"` // lower-case hex BitTorrent v1 info hash
+	MagnetURL     string `json:"magnetUrl,omitempty"`
+	torrentSource *TorrentSource
 	// TorrentFiles holds the file list parsed from a .torrent metainfo
 	// document during ResolveTorrent, when available. In-memory only.
 	TorrentFiles []ReleaseFile `json:"-"`

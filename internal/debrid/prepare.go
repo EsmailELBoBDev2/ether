@@ -39,7 +39,8 @@ func (x *Indexer) PrepareSources(ctx context.Context, releases []core.Release) [
 						// Keep ranking, identity and episode target unchanged.
 						out[i].InfoHash, out[i].MagnetURL = resolved.InfoHash, resolved.MagnetURL
 						out[i].Private = out[i].Private || resolved.Private
-						out[i].TorrentFiles, out[i].TorrentSource = resolved.TorrentFiles, resolved.TorrentSource
+						out[i].TorrentFiles = resolved.TorrentFiles
+						out[i].UseTorrentSource(resolved.TorrentSource())
 					}
 				}
 			}

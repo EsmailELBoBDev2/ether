@@ -81,6 +81,6 @@ func (c *torrentDescriptorCache) put(key [32]byte, r core.Release, now time.Time
 	}
 	c.entries.Add(key, torrentDescriptor{
 		hash: r.InfoHash, magnet: r.MagnetURL, private: r.Private, files: cachedFiles,
-		source: r.TorrentSource, cost: int64(magnetSize + len(r.TorrentData())), expires: now.Add(torrentDescriptorTTL),
+		source: r.TorrentSource(), cost: int64(magnetSize + len(r.TorrentData())), expires: now.Add(torrentDescriptorTTL),
 	})
 }

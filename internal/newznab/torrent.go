@@ -530,7 +530,7 @@ func (c *Client) resolveTorrentCached(ctx context.Context, r core.Release) (out 
 		if len(cached.files) > 0 {
 			r.TorrentFiles = cached.files
 		}
-		r.TorrentSource = cached.source
+		r.UseTorrentSource(cached.source)
 		r.MagnetURL = cached.magnet
 		if r.Private && !cached.private {
 			r.SetTorrentSource(r.TorrentMagnet(), r.TorrentData())

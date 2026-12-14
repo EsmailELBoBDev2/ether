@@ -676,6 +676,7 @@ type row struct {
 	skipSave                bool
 	readingActionAt         time.Time
 	readingClientObservedAt int64
+	restoreReadingContinue  bool
 }
 
 // errConflict means another writer changed the row since it was loaded.
@@ -1046,6 +1047,11 @@ func (s *State) updateTx(ctx context.Context, userID int64, keys []core.RatingKe
 		}
 		if err := saveTx(ctx, tx, userID, cur); err != nil {
 			return nil, err
+		}
+		if cur.restoreReadingContinue {
+			if err := restoreContinue(ctx, tx, userID, key); err != nil {
+				return nil, err
+			}
 		}
 		if err := s.reviseListingTx(ctx, tx, userID, loaded, cur); err != nil {
 			return nil, err

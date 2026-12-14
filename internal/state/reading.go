@@ -125,6 +125,9 @@ func (s *State) SetReadingProgress(ctx context.Context, userID int64, key core.R
 		return ErrInvalidReadingProgress
 	}
 	label := strings.TrimSpace(progress.Label)
+	if err := s.applyPendingReadingActions(ctx, userID, key); err != nil {
+		return err
+	}
 	return s.update(ctx, userID, []core.RatingKey{key}, func(cur *row, now time.Time) (bool, bool, []Event) {
 		effectiveObserved := now
 		var clientNS int64
@@ -164,6 +167,8 @@ func (s *State) SetReadingProgress(ctx context.Context, userID int64, key core.R
 				completed = true
 			}
 			cur.counted = true
+		} else if progress.Fraction > 0 {
+			cur.restoreReadingContinue = true
 		}
 
 		ev := Event{
@@ -182,4 +187,27 @@ func (s *State) SetReadingProgress(ctx context.Context, userID int64, key core.R
 		}
 		return completed, completed, evs
 	})
+}
+
+// Standalone manual watch actions may still be queued when the next page
+// arrives. Apply the retained chain for this key before ordering that page.
+func (s *State) applyPendingReadingActions(ctx context.Context, uid int64, key core.RatingKey) error {
+	if s.pending == nil {
+		return nil
+	}
+	k := progressKey{uid, key}
+	w, ok := s.pending.snapshot(uid, []core.RatingKey{key})[key]
+	if !ok {
+		return nil
+	}
+	for action := &w.progress; action != nil; action = action.before {
+		if action.kind == watchScrobble || action.kind == watchUnscrobble {
+			if err := s.pending.apply(ctx, k, w); err != nil {
+				return err
+			}
+			s.pending.acknowledge(k, w)
+			break
+		}
+	}
+	return nil
 }

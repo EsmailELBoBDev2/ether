@@ -122,11 +122,18 @@ func continueRemovals(ctx context.Context, tx *sql.Tx, uid int64, key core.Ratin
 }
 
 func (s *State) RestoreContinue(ctx context.Context, uid int64, key core.RatingKey) error {
-	identity, err := continueIdentity(ctx, s.db, key)
+	return restoreContinue(ctx, s.db, uid, key)
+}
+
+func restoreContinue(ctx context.Context, db interface {
+	ancestryReader
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, uid int64, key core.RatingKey) error {
+	identity, err := continueIdentity(ctx, db, key)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `DELETE FROM state_continue_hidden WHERE user_id=? AND item_key=?`, uid, identity)
+	_, err = db.ExecContext(ctx, `DELETE FROM state_continue_hidden WHERE user_id=? AND item_key=?`, uid, identity)
 	return err
 }
 

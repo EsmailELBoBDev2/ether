@@ -356,17 +356,21 @@ func (c *Client) backgroundBudgetRefusal(ctx context.Context, kind string) error
 
 // reserve spends a request for a backend that owns its transport.
 func (c *Client) reserve(ctx context.Context, kind string) error {
-	finish, err := c.reserveRequest(ctx, kind, 0)
+	finish, err := reserveBudget(c, ctx, kind, 0)
 	if err == nil {
 		finish(true)
 	}
 	return err
 }
 
-// reserveRequest claims a slot before sending, atomically across nodes. A
-// guarded HTTP request settles the slot after transport admission, returning
-// it if the request never went out.
 func (c *Client) reserveRequest(ctx context.Context, kind string, timeout time.Duration) (func(sent bool), error) {
+	return reserveBudget(c, ctx, kind, timeout)
+}
+
+// reserveBudget is the shared ceiling gate for backend and guarded HTTP
+// requests. It claims a slot atomically across nodes. Guarded HTTP returns
+// the slot if the request never went out.
+func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Duration) (func(sent bool), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

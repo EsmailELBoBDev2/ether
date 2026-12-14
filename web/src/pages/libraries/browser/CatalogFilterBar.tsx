@@ -310,7 +310,7 @@ export function CatalogFilterBar({
                   size="icon"
                   type="button"
                   variant="ghost"
-                  className="catalog-search-action"
+                  className="catalog-search-action catalog-ai-search-action"
                   aria-label={t("Search with AI")}
                   disabled={aiBusy || !(params.get("q") || "").trim()}
                   onClick={() => onAISearch?.(latestParams.current.get("q") || "")}

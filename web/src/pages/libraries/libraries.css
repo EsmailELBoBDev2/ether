@@ -281,6 +281,12 @@
   min-width: calc(var(--library-toolbar-search-min-rem) * 1rem);
 }
 
+.catalog-list-toolbar
+  .catalog-unified-search:not(:focus-within, [data-has-query])
+  > span:has(> .catalog-ai-search-action) {
+  display: none;
+}
+
 .catalog-query-unified .catalog-list-toolbar .catalog-query-controls,
 .catalog-query-unified .catalog-list-toolbar .catalog-view-tools {
   display: flex;
@@ -414,11 +420,27 @@
 /* An open sidebar leaves about 802px at a viewport width of 1100px. */
 @container library-list (width < 56rem) {
   .catalog-query-unified .catalog-list-toolbar {
+    --catalog-toolbar-default: 3;
     --library-toolbar-padding: 4px;
     --library-toolbar-font-size: 0.75rem;
     --library-toolbar-icon-width: 1.5rem;
-    /* Use some of the page gutter so the longest sort names still fit. */
-    margin-inline: -0.75rem;
+  }
+
+  .catalog-list-toolbar span:has(> [data-catalog-collapse="viewers"]) {
+    --catalog-action-tracks: 0 max-content;
+    --catalog-compact-tooltip-display: block;
+  }
+
+  .catalog-list-toolbar .catalog-sort-picker {
+    padding-inline: 5px;
+  }
+
+  .catalog-list-toolbar .catalog-sort-picker > svg {
+    width: 11px;
+  }
+
+  .catalog-list-toolbar .catalog-view-actions {
+    padding-inline: 0;
   }
 
   .catalog-list-toolbar .catalog-narrow-action {

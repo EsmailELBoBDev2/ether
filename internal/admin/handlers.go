@@ -1041,6 +1041,7 @@ func (h *Handler) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such user")
 		return
 	}
+	previousTitle := u.Title
 	// Languages belong to the viewer's Audio & subtitles rules, which mirror
 	// them onto the user record; this endpoint does not write them.
 	subtitles, audio := slices.Clone(u.SubtitleLanguages), slices.Clone(u.AudioLanguages)
@@ -1052,6 +1053,12 @@ func (h *Handler) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	u.SubtitleLanguages, u.AudioLanguages = subtitles, audio
 	u.MaxContentRating = strings.TrimSpace(u.MaxContentRating)
 	var invalid []FieldError
+	if u.Title != previousTitle {
+		u.Title = strings.TrimSpace(u.Title)
+		if !validProfileName(u.Title) {
+			invalid = append(invalid, FieldError{Field: "title", Message: "Enter a name between 1 and 80 characters."})
+		}
+	}
 	if u.StreamLimit < 0 {
 		invalid = append(invalid, FieldError{Field: "streamLimit", Message: "must be >= 0"})
 	}
@@ -1065,6 +1072,12 @@ func (h *Handler) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if err := h.deps.Users.UpdateUser(r.Context(), *u); err != nil {
 		writeError(w, http.StatusBadGateway, "users_failed", err.Error())
 		return
+	}
+	if h.deps.ProfileDetails != nil && u.Title != previousTitle {
+		if err := h.deps.ProfileDetails.SetProfileDetails(r.Context(), id, &u.Title, nil); err != nil {
+			writeError(w, http.StatusBadGateway, "users_failed", err.Error())
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": u})
 }

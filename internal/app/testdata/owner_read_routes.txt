@@ -33,10 +33,13 @@ admin/admin.go routes GET /api/me | read
 admin/admin.go routes GET /api/me/apps | read
 admin/admin.go routes GET /api/me/apps/{surface}/logo | derived
 admin/admin.go routes GET /api/me/contact-info | read
+admin/admin.go routes GET /api/me/content-guide | read
 admin/admin.go routes GET /api/me/devices | read
 admin/admin.go routes GET /api/me/favorite-episode-alert | read
 admin/admin.go routes GET /api/me/favorites-mirror | read
 admin/admin.go routes GET /api/me/identities | read
+admin/admin.go routes GET /api/me/kids | read
+admin/admin.go routes GET /api/me/kids/{id}/policy | read
 admin/admin.go routes GET /api/me/owner-contact | read
 admin/admin.go routes GET /api/me/reports | read
 admin/admin.go routes GET /api/me/season | derived
@@ -50,6 +53,7 @@ admin/admin.go routes GET /api/problems | read
 admin/admin.go routes GET /api/problems/summary | read
 admin/admin.go routes GET /api/problems/{id} | read
 admin/admin.go routes GET /api/problems/{id}/bundle | read
+admin/admin.go routes GET /api/profile-photo/{id}/{tag} | read
 admin/admin.go routes GET /api/season | derived
 admin/admin.go routes GET /api/server/console-listener | read
 admin/admin.go routes GET /api/server/proxy-hint | read
@@ -94,9 +98,9 @@ admin/collections_api.go collectionRoutes GET /api/collections/order | read
 admin/collections_api.go collectionRoutes GET /api/collections/template-bundles | read
 admin/collections_api.go collectionRoutes GET /api/collections/templates | read
 admin/collections_api.go collectionRoutes GET /api/collections/{id} | read
+admin/collections_api.go collectionRoutes GET /api/collections/{id}/artwork | read
 admin/collections_api.go collectionRoutes GET /api/collections/{id}/rebuild | read
 admin/collections_api.go collectionRoutes GET /api/collections/{id}/saved-build | read
-admin/collections_api.go collectionRoutes GET /api/collections/{id}/artwork | read
 admin/collections_api.go collectionRoutes GET /api/image | derived
 admin/collections_api.go collectionRoutes GET /api/image/generated | derived
 admin/collections_api.go collectionRoutes POST /api/catalog/retier | action
@@ -119,6 +123,8 @@ admin/manual_titles.go manualTitleRoutes POST /api/metadata/manual-files | actio
 admin/manual_titles.go manualTitleRoutes POST /api/metadata/manual-titles | action
 admin/manual_titles.go manualTitleRoutes POST /api/metadata/manual-titles/link-preview | action
 admin/manual_titles.go manualTitleRoutes PUT /api/metadata/manual-files/match | action
+admin/media_servers.go mediaServerRoutes GET /api/media-servers | read
+admin/media_servers.go mediaServerRoutes GET /api/media-servers/{id}/explain | read
 admin/pages_api.go pageRoutes GET /api/collections/{id}/usage | read
 admin/pages_api.go pageRoutes GET /api/pages | read
 admin/pages_api.go pageRoutes GET /api/pages/{key} | read
@@ -126,8 +132,6 @@ admin/pages_api.go pageRoutes GET /api/pages/{key}/sources | read
 admin/pages_api.go pageRoutes GET /api/pages/{key}/template | read
 admin/pages_api.go pageRoutes GET /api/row-sources/facets/{library}/{facet} | derived
 admin/pages_api.go pageRoutes POST /api/pages/{key}/rows/preview | derived
-admin/media_servers.go mediaServerRoutes GET /api/media-servers | read
-admin/media_servers.go mediaServerRoutes GET /api/media-servers/{id}/explain | read
 admin/plexservers_api.go plexServerRoutes GET /api/plex-servers | read
 admin/plexservers_api.go plexServerRoutes GET /api/plex-servers/step-aside/explain | read
 admin/plexservers_api.go plexServerRoutes GET /api/plex-servers/{id}/accounts | read
@@ -152,9 +156,9 @@ admin/viewers_api.go personalizationRoutes GET /api/viewers/{id} | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/catalog-rules | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/directory-account | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/plex-watch | read
+admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/recommendation-languages | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/taste | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/trakt/unmatched | read
-admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/recommendation-languages | read
 admin/viewers_api.go personalizationRoutes POST /api/viewers/{id}/trakt | action
 admin/viewers_api.go personalizationRoutes POST /api/viewers/{id}/trakt/check | action
 admin/viewers_api.go personalizationRoutes POST /api/viewers/{id}/trakt/device | action
@@ -219,6 +223,7 @@ app/extensions.go extensionHandlers mount "quality" | mount
 app/extensions.go extensionHandlers mount "releases" | mount
 app/extensions.go extensionHandlers mount "safety/diagnostics" | mount
 app/extensions.go extensionHandlers mount "safety/policies" | mount
+app/extensions.go extensionHandlers mount "safety/viewers" | mount
 app/extensions.go extensionHandlers mount "server/restart" | mount
 app/extensions.go extensionHandlers mount "simkl" | mount
 app/extensions.go extensionHandlers mount "stats" | mount
@@ -253,10 +258,10 @@ app/mcp.go mountMCP * /ether/mcp | protocol
 app/mcp.go mountMCP * /ether/oauth/authorize | protocol
 app/mcp.go mountMCP * /ether/oauth/register | protocol
 app/mcp.go mountMCP * /ether/oauth/token | protocol
+app/playback_policy.go playbackPolicyHandler GET /disc-menus | read
+app/playback_policy.go playbackPolicyHandler GET /disc-menus/java | read
 app/playback_policy.go playbackPolicyHandler GET /policy | read
 app/playback_policy.go playbackPolicyHandler GET /prowlarr | read
-app/playback_policy.go playbackPolicyHandler GET /disc-menus/java | read
-app/playback_policy.go playbackPolicyHandler GET /disc-menus | read
 app/plugins.go mountPlugins pattern "GET " + remote.TunnelPath | protocol
 app/plugins.go mountPlugins pattern remote.HostPath | protocol
 app/plugins.go mountPlugins pattern remote.PairExchangePath | protocol
@@ -290,6 +295,7 @@ app/vault_admin.go registerVaultAdmin GET /vault/import/{id} | read
 app/vault_admin.go registerVaultAdmin GET /vault/releases | read
 app/vault_admin.go registerVaultAdmin pattern pattern | mount
 app/vault_cluster.go clusterVault GET /private/vault/{key} | protocol
+app/viewer_safety_console.go viewerSafetyHandler GET /{id} | read
 availability/presentation.go Handler GET / | read
 availability/presentation.go Handler GET /summary | read
 availability/presentation.go Handler GET /title/{key} | read

@@ -75,6 +75,9 @@ func administratorStatus(role admins.Role, name string) bool {
 
 // Credential-bearing parts of opaque mounts retain the owner boundary.
 func mountedAdministratorAllowed(r *http.Request, pattern string) bool {
+	if pattern == "/api/safety/viewers" || pattern == "/api/safety/viewers/" {
+		return false
+	}
 	if pattern == "/api/livetv" || pattern == "/api/livetv/" {
 		tail := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/livetv"), "/")
 		first, rest, _ := strings.Cut(tail, "/")

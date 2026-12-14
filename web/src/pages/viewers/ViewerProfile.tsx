@@ -438,6 +438,13 @@ export default function ViewerProfile() {
           key={id}
           id={id}
           name={name}
+          isOwner={v.isOwner}
+          photo={v.thumb}
+          rating={v.ageLimit ?? ""}
+          onChanged={() => {
+            void viewer.reload();
+            setSettingsRev((n) => n + 1);
+          }}
           pinRequired={v.profilePinRequired}
           onPINChange={setProfilePINRequired}
           onClose={() => setDetailsViewer(undefined)}

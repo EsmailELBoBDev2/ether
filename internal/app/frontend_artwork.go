@@ -85,6 +85,11 @@ func (a *App) newSharedArtwork(ctx context.Context) (*artworkservice.Source, fun
 	}
 	source.PluginImage = pluginImages{app: a}.AuthorizePluginImage
 	source.ViewerAvatar = func(ctx context.Context, viewer *core.Viewer) ([]byte, string, error) {
+		if viewer != nil && strings.HasPrefix(viewer.Thumb, "/ether/api/profile-photo/") {
+			_, tag, _ := strings.Cut(strings.TrimPrefix(viewer.Thumb, "/ether/api/profile-photo/"), "/")
+			data, err := a.users.ProfilePhoto(ctx, viewer.ID, tag)
+			return data, "image/png", err
+		}
 		if viewer == nil || viewer.ID <= 0 || viewer.PlexID <= 0 || strings.TrimSpace(viewer.Thumb) == "" {
 			return nil, "", core.ErrNotFound
 		}

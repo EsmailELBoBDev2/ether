@@ -29,7 +29,10 @@ type plexCloudAvatarSource interface {
 // connected server's origin so the artwork works as a standalone image and
 // any Plex/Gravatar redirects and credentials stay on the server.
 func (s *Server) accountAvatarURL(r *http.Request, viewer *frontend.Viewer) string {
-	if !strings.EqualFold(FromContext(r.Context()).Product, "Plex Web") || s.getHost().Artwork == nil {
+	if viewer == nil {
+		return ""
+	}
+	if (!strings.HasPrefix(viewer.Thumb, "/ether/api/profile-photo/") && !strings.EqualFold(FromContext(r.Context()).Product, "Plex Web")) || s.getHost().Artwork == nil {
 		return viewer.Thumb
 	}
 	img, ok := frontend.ViewerAvatarImage(viewer)

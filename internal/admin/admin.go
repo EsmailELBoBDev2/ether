@@ -168,11 +168,13 @@ type Deps struct {
 	ViewerPortalURL    func(context.Context, *http.Request) (string, error)
 	StremioPortalURL   func(context.Context, *http.Request) (string, error)
 	// MyKids backs a parent's "My kids" section on /ether/me. Nil hides it.
-	MyKids          MyKids
-	CreateDLNAGuest func(context.Context) (*core.Viewer, error)
-	LocalIdentity   *identity.Local
-	IdentityGrants  *identity.Grants
-	IdentityLimiter *identity.LoginLimiter
+	ProfileDetails      ProfileDetails
+	ClearProfileHistory func(context.Context, int64) error
+	MyKids              MyKids
+	CreateDLNAGuest     func(context.Context) (*core.Viewer, error)
+	LocalIdentity       *identity.Local
+	IdentityGrants      *identity.Grants
+	IdentityLimiter     *identity.LoginLimiter
 	// OwnerCredentialChanged runs after an owner local sign-in, setup and
 	// any local password change (the app refreshes the owner's recovery
 	// sign-in from it). Nil does nothing.
@@ -631,6 +633,10 @@ func (h *Handler) routes() *route.Mux {
 	mux.HandleFunc("GET /api/me/apps", h.portalConnectApps)
 	mux.HandleFunc("GET /api/me/apps/{surface}/logo", h.portalConnectAppLogo)
 	mux.HandleFunc("GET /api/me/kids", h.handleMyKids)
+	mux.HandleFunc("PUT /api/me/profile", h.handleOwnProfile)
+	api("GET /api/profile-photo/{id}/{tag}", h.handleProfilePhoto)
+	api("PUT /api/users/{id}/profile", h.handleOwnerProfile)
+	api("DELETE /api/users/{id}/history", h.handleClearProfileHistory)
 	mux.HandleFunc("GET /api/me/content-guide", h.handleMyContentGuide)
 	mux.HandleFunc("PUT /api/me/content-guide", h.handleMyContentGuide)
 	mux.HandleFunc("GET /api/me/kids/{id}/policy", h.handleMyKidPolicy)

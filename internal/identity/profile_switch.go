@@ -37,7 +37,7 @@ WITH s AS (
   AND other.revoked=0 AND other.id<>f.id
  )
 )
-SELECT u.id,u.username,u.title,p.password_hash,p.revision,s.active_id,s.anchor_id,s.family_id,s.session_id,s.generation,s.absolute_expiry
+SELECT u.id,u.username,u.title,u.profile_name,p.password_hash,p.revision,s.active_id,s.anchor_id,s.family_id,s.session_id,s.generation,s.absolute_expiry
 FROM s JOIN auth_users u ON u.active=1 AND u.origin<>'dlna_guest'
 LEFT JOIN vela_profile_pins p ON p.viewer_id=u.id
 WHERE (u.id=s.active_id OR ((p.viewer_id IS NOT NULL OR NOT ` + profileRequiresPIN + ` )
@@ -57,7 +57,7 @@ type profileScanner interface{ Scan(...any) error }
 func scanProfileCandidate(row profileScanner) (profileCandidate, error) {
 	var c profileCandidate
 	var u core.Viewer
-	err := row.Scan(&u.ID, &u.Username, &u.Title, &c.pin, &c.pinRevision, &c.active, &c.anchor, &c.family, &c.session, &c.generation, &c.deadline)
+	err := row.Scan(&u.ID, &u.Username, &u.Title, &u.ProfileName, &c.pin, &c.pinRevision, &c.active, &c.anchor, &c.family, &c.session, &c.generation, &c.deadline)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = core.ErrNotFound
 	}
@@ -77,7 +77,7 @@ func (g *Grants) Profiles(ctx context.Context, credential string, device core.De
 		return frontend.Profile{}, nil, err
 	}
 	now := g.now().UnixMilli()
-	rows, err := g.db.QueryContext(ctx, profileCandidates+` ORDER BY LOWER(COALESCE(NULLIF(u.username,''),u.title)),u.id`, prior, device.ID, now, now, now)
+	rows, err := g.db.QueryContext(ctx, profileCandidates+` ORDER BY LOWER(COALESCE(NULLIF(u.profile_name,''),NULLIF(u.username,''),u.title)),u.id`, prior, device.ID, now, now, now)
 	if err != nil {
 		return frontend.Profile{}, nil, err
 	}

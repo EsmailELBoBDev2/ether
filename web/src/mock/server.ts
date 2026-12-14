@@ -2658,10 +2658,21 @@ export function createFakeServer(opts: FakeOptions = {}) {
 
   // ---- Cluster -----------------------------------------------------------------------
 
+  // Live-copy inventory of a freshly migrated queue/040-postgres-direct SQLite database.
+  const moveTableTotal = 546;
+  const moveCopyStarts = 1200;
+  const moveVerifyStarts = 4300;
   let standalonePostgres = opts.databaseMove === "success" || opts.databaseMove === "standalone";
   let databaseAttempt: DatabaseAttempt =
     opts.databaseMove === "progress"
-      ? { kind: "move", state: "running", stage: "copy", tables: 182, total: 291, rows: 48500 }
+      ? {
+          kind: "move",
+          state: "running",
+          stage: "copy",
+          tables: Math.floor(moveTableTotal * 0.625),
+          total: moveTableTotal,
+          rows: 48500,
+        }
       : opts.databaseMove === "failure"
         ? {
             kind: "move",
@@ -7675,18 +7686,38 @@ export function createFakeServer(opts: FakeOptions = {}) {
           const elapsed = Date.now() - mockMoveStarted;
           if (elapsed >= 7000) {
             standalonePostgres = true;
-            databaseAttempt = { kind: "move", state: "complete", stage: "restart" };
+            databaseAttempt = {
+              kind: "move",
+              state: "complete",
+              stage: "restart",
+              tables: moveTableTotal,
+              total: moveTableTotal,
+            };
           } else if (elapsed >= 5500) {
-            databaseAttempt = { kind: "move", state: "running", stage: "restart" };
-          } else if (elapsed >= 4300) {
-            databaseAttempt = { kind: "move", state: "running", stage: "verify" };
-          } else if (elapsed >= 1200) {
+            databaseAttempt = {
+              kind: "move",
+              state: "running",
+              stage: "restart",
+              tables: moveTableTotal,
+              total: moveTableTotal,
+            };
+          } else if (elapsed >= moveVerifyStarts) {
+            databaseAttempt = {
+              kind: "move",
+              state: "running",
+              stage: "verify",
+              tables: moveTableTotal,
+              total: moveTableTotal,
+            };
+          } else if (elapsed >= moveCopyStarts) {
             databaseAttempt = {
               kind: "move",
               state: "running",
               stage: "copy",
-              tables: Math.floor((elapsed - 1200) / 11),
-              total: 291,
+              tables: Math.floor(
+                ((elapsed - moveCopyStarts) * moveTableTotal) / (moveVerifyStarts - moveCopyStarts),
+              ),
+              total: moveTableTotal,
             };
           }
         }

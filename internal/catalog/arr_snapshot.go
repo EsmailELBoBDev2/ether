@@ -40,7 +40,9 @@ CREATE TABLE arr_local_roots (
 `
 	store.Register("arr_sync", 3, schema)
 	store.RegisterDialect("arr_sync", 3, store.Postgres, schema)
-	store.RegisterLocalTable("arr_local_roots")
+	// Manual paths belong to this machine and are still valid when it moves
+	// its live database to PostgreSQL.
+	store.RegisterBackupExcludedTable("arr_local_roots")
 }
 
 // The raw snapshot remains the playback source. These projections are rebuilt

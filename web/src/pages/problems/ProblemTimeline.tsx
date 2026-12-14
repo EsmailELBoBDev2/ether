@@ -39,7 +39,7 @@ const DETAIL_LABELS = localized<Record<string, string>>(() => ({
   code: t("Code"),
   component: t("Component"),
   consecutiveFailures: t("Failures in a row"),
-  damagePerHour: t("Damaged frames per hour"),
+  damagePerHour: t("Video errors per hour"),
   dataAgeMs: t("Time since last data (ms)"),
   device: t("Device"),
   dialect: t("Database type"),

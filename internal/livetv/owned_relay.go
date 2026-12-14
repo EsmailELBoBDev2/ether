@@ -713,7 +713,8 @@ func (p *relayProducer) run(ctx context.Context) {
 		}
 		ss := p.sess.Load()
 		var input *hlsInput
-		if g := p.s.sessionGrant(ss); g != nil && g.splitPrograms.Load() {
+		g := p.s.sessionGrant(ss)
+		if g != nil && g.splitPrograms.Load() {
 			input = g.hlsIfAny()
 		}
 		if err == errOriginEnded && input != nil {
@@ -819,6 +820,11 @@ func (p *relayProducer) run(ctx context.Context) {
 		}
 		ended := errors.Is(err, errOriginEnded) || failures >= 15
 		switch {
+		case g.copyInputFailingOver():
+			p.recover(ctx, "shared input switching to a backup")
+		case p.copyFirst && healthy && h.Failed && p.hasBackup():
+			g.notifyCopyInputFailover()
+			p.recover(ctx, "input failed")
 		case reformat != nil && now.Sub(reopened) > 10*time.Second:
 			p.reopen(ctx, *reformat)
 			if p.churn(now) {
@@ -841,6 +847,7 @@ func (p *relayProducer) run(ctx context.Context) {
 			// The tap's same-source reconnects already run; with a backup
 			// at hand the next rung starts now, while the client still
 			// plays its buffer, not after the deadline.
+			g.notifyCopyInputFailover()
 			p.recover(ctx, "input stalled, backup available")
 		case allowCopyFallback && copyMode && !escalated && p.damaged.Load():
 			// Re-encode at once (it conceals); Steady takes over when it
@@ -1413,7 +1420,20 @@ func (p *relayProducer) switchSource(ctx context.Context, ss *session, c Channel
 	p.launchMu.Lock()
 	p.retireForReplacement()
 	p.launchMu.Unlock()
+	previous := p.s.sessionGrant(ss)
 	p.s.revokeInput(ss)
+	if previous.copyInputFailingOver() && previous.source != "" && previous.source == providerSourceID(c, src) {
+		// Give the other renditions a chance to drop the failed grant so
+		// switching feeds on a one-slot account can acquire the same slot.
+		wait := time.NewTimer(time.Second)
+		defer wait.Stop()
+		select {
+		case <-previous.copyInput.retired:
+		case <-wait.C:
+		case <-sctx.Done():
+			return sctx.Err()
+		}
+	}
 	ss.setSniffedManifest(nil)
 	if err := p.s.grantInputForContext(sctx, ss, grantSrc, headers, true, p.s.latencyPolicy().TargetLatency()); err != nil {
 		return err

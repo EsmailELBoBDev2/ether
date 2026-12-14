@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,10 +29,13 @@ type copyInputKey struct {
 // Each grant still rewrites playlists and tracks its own reader position,
 // but all readers fetch the same upstream manifests and compressed objects.
 type sharedCopyInput struct {
-	key  copyInputKey
-	refs int // guarded by inputRelay.mu
+	key      copyInputKey
+	refs     int // guarded by inputRelay.mu
+	failover atomic.Uint64
+	retired  chan struct{}
 
 	mu         sync.Mutex
+	paceDone   chan struct{}
 	root       *cachedManifest
 	rootUntil  time.Time
 	objects    map[copyObjectKey]*copyObject
@@ -66,11 +70,12 @@ func (r *inputRelay) acquireCopyInputLocked(g *inputGrant, ss *session, raw stri
 				break
 			}
 		}
-		input = &sharedCopyInput{key: key, objects: make(map[copyObjectKey]*copyObject)}
+		input = &sharedCopyInput{key: key, retired: make(chan struct{}), objects: make(map[copyObjectKey]*copyObject)}
 		r.copyInputs[key] = input
 	}
 	input.refs++
 	g.copyInput = input
+	g.copyInputGeneration = input.failover.Load()
 }
 
 func (r *inputRelay) releaseCopyInput(input *sharedCopyInput) {
@@ -79,6 +84,50 @@ func (r *inputRelay) releaseCopyInput(input *sharedCopyInput) {
 	input.refs--
 	if input.refs == 0 {
 		delete(r.copyInputs, input.key)
+		close(input.retired)
+	}
+}
+
+// pace admits the shared input once, even when several viewers tune before
+// the tap or the first playlist is ready. A cancelled opener leaves it retryable.
+func (input *sharedCopyInput) pace(ctx context.Context, g *inputGrant, admit func() (time.Duration, error)) (time.Duration, error) {
+	started := time.Now()
+	input.mu.Lock()
+	for input.paceDone != nil {
+		done := input.paceDone
+		input.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return time.Since(started), ctx.Err()
+		case <-done:
+		}
+		input.mu.Lock()
+		if input.paceDone == done {
+			input.mu.Unlock()
+			g.paced.Store(true)
+			return time.Since(started), nil
+		}
+	}
+	done := make(chan struct{})
+	input.paceDone = done
+	input.mu.Unlock()
+	wait, err := admit()
+	input.mu.Lock()
+	if err != nil {
+		input.paceDone = nil
+	}
+	close(done)
+	input.mu.Unlock()
+	return wait, err
+}
+
+func (g *inputGrant) copyInputFailingOver() bool {
+	return g != nil && g.copyInput != nil && g.copyInput.failover.Load() != g.copyInputGeneration
+}
+
+func (g *inputGrant) notifyCopyInputFailover() {
+	if g != nil && g.copyInput != nil {
+		g.copyInput.failover.CompareAndSwap(g.copyInputGeneration, g.copyInputGeneration+1)
 	}
 }
 

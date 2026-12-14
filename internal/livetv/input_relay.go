@@ -83,7 +83,8 @@ type inputGrant struct {
 	policy              streamURLPolicy
 	finite              bool
 	copyInput           *sharedCopyInput
-	copyFallbackLogged  sync.Once
+	copyInputGeneration uint64
+	copyObjectFallback  sync.Once
 	variantCaps         core.ClientCaps // immutable input quality ceilings
 	variantLogged       sync.Once
 	networkDenialLogged sync.Once
@@ -434,6 +435,16 @@ func (s *Service) paceSessionInput(ctx context.Context, ss *session) (time.Durat
 	if g.source == "" || g.paced.Load() {
 		return 0, nil
 	}
+	if g.copyInput != nil {
+		return g.copyInput.pace(ctx, g, func() (time.Duration, error) {
+			return s.paceNewSessionInput(ctx, g)
+		})
+	}
+	return s.paceNewSessionInput(ctx, g)
+}
+
+func (s *Service) paceNewSessionInput(ctx context.Context, g *inputGrant) (time.Duration, error) {
+	r := &s.inputRelay
 	g.mu.Lock()
 	raw := g.resources["0"].url
 	headers := g.headers.Clone()
@@ -506,9 +517,6 @@ func (r *inputRelay) releaseGrant(g *inputGrant) {
 	}
 	// Synchronous: a retune that follows finds the old connection closed.
 	r.taps.release(g)
-	if g.copyInput != nil {
-		r.releaseCopyInput(g.copyInput)
-	}
 	if g.login != nil {
 		g.service.loginPool.mu.Lock()
 		delete(g.login.grants, g)
@@ -517,6 +525,9 @@ func (r *inputRelay) releaseGrant(g *inputGrant) {
 	}
 	if g.releaseSlot != nil {
 		g.releaseSlot()
+	}
+	if g.copyInput != nil {
+		r.releaseCopyInput(g.copyInput)
 	}
 }
 
@@ -1459,7 +1470,7 @@ func (s *Service) relayFetchAs(ctx context.Context, cancel context.CancelFunc, g
 			}
 			return res, err
 		}
-		g.copyFallbackLogged.Do(func() {
+		g.copyObjectFallback.Do(func() {
 			g.log.Warn("live copy input could not share an upstream object", "reason", "object exceeded the shared input cache limit")
 		})
 	}

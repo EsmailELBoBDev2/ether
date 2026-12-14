@@ -404,6 +404,9 @@ func (r *HTTPReaderAt) responseMode() httpResponseMode {
 // actual body before publishing it. All range plans have a known interval.
 func planHTTPResponse(resp *http.Response, knownSize, start, end int64, mode httpResponseMode) (httpResponsePlan, error) {
 	badRange := errors.New("incorrect response interval, size, or encoding")
+	if mode == headerRangeResponse {
+		badRange = errors.New("incorrect range interval, size, or encoding")
+	}
 	header := resp.Header.Get("Content-Range")
 	switch resp.StatusCode {
 	case http.StatusPartialContent:

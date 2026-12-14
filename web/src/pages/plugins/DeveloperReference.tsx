@@ -1,5 +1,6 @@
 import { copyText } from "../../components/CopyButton";
 import { useAsync } from "../../lib/hooks";
+import { useUrlSearchDraft } from "../../lib/useUrlSearchDraft";
 import {
   useEffect,
   useMemo,
@@ -223,18 +224,11 @@ export default function DeveloperReference() {
   const ownerAPI = topic === "owner-api";
   const spec = useOwnerApiSpec(ownerAPI);
   const [params, setParams] = useSearchParams();
-  const [query, setQuery] = useState(() => params.get("q") ?? "");
-  useEffect(() => {
-    setQuery(params.get("q") ?? "");
-  }, [location.pathname, location.search]);
-  useEffect(() => {
-    if (query === (params.get("q") ?? "")) return;
-    const timer = window.setTimeout(
-      () => setParams(query ? { q: query } : {}, { replace: true }),
-      150,
-    );
-    return () => window.clearTimeout(timer);
-  }, [query, location.pathname, params, setParams]);
+  const [query, setQuery] = useUrlSearchDraft(
+    params.get("q") ?? "",
+    (value, options) => setParams(value ? { q: value } : {}, options),
+    150,
+  );
   const input = useRef<HTMLInputElement>(null);
   const topics = useRef<HTMLElement>(null);
   const article = useRef<HTMLElement>(null);
@@ -295,14 +289,13 @@ export default function DeveloperReference() {
         input.current?.select();
       }
       if (e.key === "Escape" && document.activeElement === input.current) {
-        setQuery("");
-        setParams({}, { replace: true });
+        setQuery("", true);
         input.current?.blur();
       }
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
-  }, [setParams]);
+  }, [setQuery]);
   useEffect(() => {
     revealActiveTopic(topics.current);
     if (article.current) article.current.scrollTop = 0;

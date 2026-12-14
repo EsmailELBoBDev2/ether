@@ -36,6 +36,7 @@ import { Workspace } from "../../components/workspace";
 import { api, errorMessage } from "../../lib/api";
 import { t, tn } from "../../i18n";
 import { useAsync, useDebouncedValue, useInterval, useMediaQuery } from "../../lib/hooks";
+import { useUrlSearchDraft } from "../../lib/useUrlSearchDraft";
 import { useStreamEvent } from "../../lib/stream";
 import { formatNumber } from "../../lib/format";
 import type { EtherUser } from "../../lib/types";
@@ -898,7 +899,16 @@ function LiveTVBody() {
     });
   });
 
-  const libraryQuery = params.get("q");
+  const [libraryQuery, setLibraryQuery] = useUrlSearchDraft(
+    params.get("q") ?? "",
+    (value, options) =>
+      updateParams((previous) => {
+        const next = new URLSearchParams(previous);
+        if (value) next.set("q", value);
+        else next.delete("q");
+        return next;
+      }, options),
+  );
   const channelTools = activeTab === "channels" || activeTab === "guide";
   const openSettings = () => setSettingsOpen(true);
   const settingsButton = (
@@ -931,19 +941,14 @@ function LiveTVBody() {
             activeTab === "recordings"
               ? recordingsQuery
               : activeTab === "library"
-                ? (libraryQuery ?? "")
+                ? libraryQuery
                 : q
           }
           onChange={(e) => {
             const value = e.currentTarget.value;
             if (activeTab === "recordings") setRecordingsQuery(value);
             else if (activeTab !== "library") setQ(value);
-            else
-              updateParams((p) => {
-                if (value) p.set("q", value);
-                else p.delete("q");
-                return p;
-              });
+            else setLibraryQuery(value);
           }}
           placeholder={
             activeTab === "library"

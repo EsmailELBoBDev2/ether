@@ -8,6 +8,8 @@ import { useCatalogToolbarFit } from "./useCatalogToolbarFit";
 import { catalogValueLabel } from "./catalogValueLabel";
 import { api, apiFetch } from "../../../lib/api";
 import { useAsync, useDebouncedValue } from "../../../lib/hooks";
+import { useUrlSearchDraft } from "../../../lib/useUrlSearchDraft";
+import type { NavigateOptions } from "react-router-dom";
 import { compileQuery, emptyQuery, readQuery, type Chip, type QueryState } from "./catalogQuery";
 
 type Field = {
@@ -135,7 +137,7 @@ export function CatalogFilterBar({
   onAISearch,
 }: {
   params: URLSearchParams;
-  onChange: (params: URLSearchParams) => void;
+  onChange: (params: URLSearchParams, options?: NavigateOptions) => void;
   viewers: { id: number; title?: string; username?: string }[];
   collection?: boolean;
   leading?: ReactNode;
@@ -151,10 +153,18 @@ export function CatalogFilterBar({
   useLayoutEffect(() => {
     latestParams.current = params;
   }, [params]);
-  const publish = (next: URLSearchParams) => {
+  const publish = (next: URLSearchParams, options?: NavigateOptions) => {
     latestParams.current = next;
-    onChange(next);
+    onChange(next, options);
   };
+  const urlQuery = params.get("q") ?? "";
+  const [query, setQuery] = useUrlSearchDraft(urlQuery, (text, options) => {
+    const next = new URLSearchParams(latestParams.current);
+    next.delete("page");
+    if (text) next.set("q", text);
+    else next.delete("q");
+    publish(next, options);
+  });
   const raw = params.get("filters");
   const state = readQuery(raw);
   const [undo, setUndo] = useState<string | null>(null);
@@ -281,25 +291,16 @@ export function CatalogFilterBar({
                 : t("Search titles or describe what you want…")
               : t("Search catalog…")
           }
-          value={params.get("q") || ""}
-          onChange={(text) => {
-            const p = new URLSearchParams(latestParams.current);
-            p.delete("page");
-            text ? p.set("q", text) : p.delete("q");
-            publish(p);
-          }}
+          value={query}
+          onChange={setQuery}
           onClear={() => {
             setUndo(latestParams.current.toString());
-            const next = new URLSearchParams(latestParams.current);
-            next.delete("q");
-            next.delete("page");
-            publish(next);
+            setQuery("");
           }}
           onSubmit={
             aiEnabled
               ? () => {
-                  const text = latestParams.current.get("q") || "";
-                  if (text.trim()) onAISearch?.(text);
+                  if (query.trim()) onAISearch?.(query);
                 }
               : undefined
           }
@@ -312,8 +313,8 @@ export function CatalogFilterBar({
                   variant="ghost"
                   className="catalog-search-action catalog-ai-search-action"
                   aria-label={t("Search with AI")}
-                  disabled={aiBusy || !(params.get("q") || "").trim()}
-                  onClick={() => onAISearch?.(latestParams.current.get("q") || "")}
+                  disabled={aiBusy || !query.trim()}
+                  onClick={() => onAISearch?.(query)}
                 >
                   <Sparkles size={15} className={aiBusy ? "animate-pulse" : ""} aria-hidden />
                 </Button>

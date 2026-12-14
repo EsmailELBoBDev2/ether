@@ -21,7 +21,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, type NavigateOptions } from "react-router-dom";
 import { useApp } from "../../../app-context";
 import { Drawer } from "../../../components/Drawer";
 import { TitleSearch } from "../../../components/pickers";
@@ -236,7 +236,7 @@ export function CatalogBrowser({
   /** Browse one collection's titles, in its own order, instead of the catalogue. */
   collection?: CollectionSpec;
   params: URLSearchParams;
-  setParams: (p: URLSearchParams, options?: { replace?: boolean }) => void;
+  setParams: (p: URLSearchParams, options?: NavigateOptions) => void;
   refreshHealth: () => Promise<void>;
 }) {
   const { dashboard } = useApp();
@@ -478,9 +478,19 @@ export function CatalogBrowser({
   const regularBusy =
     regularResults.loading || query !== debouncedQuery || advancedRaw !== advanced;
   const ai = useCatalogAISearch(cursorIdentity, query, type);
+  const requestedAIQuery = useRef<string | null>(null);
+  const startAISearch = (text: string) => {
+    if (text === query) void ai.start();
+    else requestedAIQuery.current = text;
+  };
   const aiResult = !collection ? ai.result : null;
   const aiActive = !!aiResult;
   useEffect(() => {
+    if (requestedAIQuery.current === query) {
+      requestedAIQuery.current = null;
+      void ai.start();
+      return;
+    }
     if (
       !collection &&
       ai.enabled &&
@@ -733,10 +743,11 @@ export function CatalogBrowser({
         collection={!!collection}
         aiEnabled={!collection && ai.enabled}
         aiBusy={aiResult?.busy}
-        onAISearch={() => void ai.start()}
-        onChange={(next) => {
+        onAISearch={startAISearch}
+        onChange={(next, options) => {
+          if (requestedAIQuery.current !== next.get("q")) requestedAIQuery.current = null;
           latestParams.current = next;
-          setParams(next);
+          setParams(next, options);
         }}
       />
       {canAdd && unmatched ? (

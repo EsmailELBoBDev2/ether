@@ -5,7 +5,8 @@ import { t } from "../i18n";
 export interface LiveSeries {
   key: string;
   label: string;
-  values: number[];
+  /** Null marks a missing observation at the corresponding time. */
+  values: (number | null)[];
   /** Tailwind stroke/fill/background classes for this series' identity. */
   stroke: string;
   fill: string;
@@ -58,16 +59,44 @@ export function LiveChart({
   const [ref, size] = useElementSize<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
   const clip = useId();
-  const n = Math.max(...series.map((s) => s.values.length), 0);
+  const n = Math.max(times.length, ...series.map((s) => s.values.length));
   const w = Math.max(1, Math.round(size.width));
   const h = Math.max(1, Math.round(size.height));
-  const top = max ?? niceMax(Math.max(0, ...series.flatMap((s) => s.values)) * 1.1);
+  const top =
+    max ??
+    niceMax(
+      series.reduce(
+        (peak, s) =>
+          s.values.reduce<number>((highest, value) => Math.max(highest, value ?? 0), peak),
+        0,
+      ) * 1.1,
+    );
   const padT = 14;
   const plotH = Math.max(1, h - padT - 1);
   const x = (i: number) => (n <= 1 ? w : (i / (n - 1)) * w);
   const y = (v: number) => padT + plotH - (Math.min(v, top) / top) * plotH;
-  const path = (vals: number[]) =>
-    vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+  const paths = (values: LiveSeries["values"], fill: boolean) => {
+    const parts: string[] = [];
+    let start = 0;
+    let points: string[] = [];
+    const endSegment = () => {
+      if (points.length === 0) return;
+      const end = start + points.length - 1;
+      const line = points.length === 1 ? `M${points[0]}L${points[0]}` : `M${points.join("L")}`;
+      parts.push(fill ? `${line}L${x(end)},${h}L${x(start)},${h}Z` : line);
+      points = [];
+    };
+    values.forEach((value, i) => {
+      if (value == null) {
+        endSegment();
+        return;
+      }
+      if (points.length === 0) start = i;
+      points.push(`${x(i).toFixed(1)},${y(value).toFixed(1)}`);
+    });
+    endSegment();
+    return parts.join("");
+  };
 
   const onMove = (e: PointerEvent<SVGSVGElement>) => {
     if (n < 2) return;
@@ -110,14 +139,14 @@ export function LiveChart({
           <g clipPath={`url(#${clip})`}>
             {area && series.length === 1 ? (
               <path
-                d={`${path(series[0]!.values)}L${x(n - 1)},${h}L${x(0)},${h}Z`}
+                d={paths(series[0]!.values, true)}
                 className={cn(series[0]!.fill, "opacity-15")}
               />
             ) : null}
             {series.map((s) => (
               <path
                 key={s.key}
-                d={path(s.values)}
+                d={paths(s.values, false)}
                 fill="none"
                 strokeWidth={2}
                 strokeLinejoin="round"
@@ -136,16 +165,20 @@ export function LiveChart({
                 className="stroke-border-strong"
                 strokeWidth={1}
               />
-              {series.map((s) => (
-                <circle
-                  key={s.key}
-                  cx={hx}
-                  cy={y(s.values[hover] ?? 0)}
-                  r={4}
-                  strokeWidth={2}
-                  className={cn(s.fill, "stroke-surface")}
-                />
-              ))}
+              {series.map((s) => {
+                const value = s.values[hover];
+                if (value == null) return null;
+                return (
+                  <circle
+                    key={s.key}
+                    cx={hx}
+                    cy={y(value)}
+                    r={4}
+                    strokeWidth={2}
+                    className={cn(s.fill, "stroke-surface")}
+                  />
+                );
+              })}
             </g>
           ) : null}
         </svg>
@@ -166,7 +199,9 @@ export function LiveChart({
                 <span className={cn("size-2 rounded-full", s.swatch)} />
                 {s.label}
               </span>
-              <span className="font-medium tabular-nums">{format(s.values[hover] ?? 0)}</span>
+              <span className="font-medium tabular-nums">
+                {s.values[hover] == null ? "—" : format(s.values[hover])}
+              </span>
             </p>
           ))}
         </div>

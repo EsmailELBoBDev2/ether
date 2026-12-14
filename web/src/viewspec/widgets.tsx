@@ -162,15 +162,16 @@ function LiveChartWidget({ props }: { props: Record<string, unknown> }) {
     .map((s, i) => ({
       key: str(s.key) || `series-${i}`,
       label: str(s.label),
-      values: (Array.isArray(s.values) ? s.values : [])
-        .map((v) => (typeof v === "number" ? v : Number(v)))
-        .filter((v) => Number.isFinite(v)),
+      values: (Array.isArray(s.values) ? s.values : []).map((value) => {
+        const number = typeof value === "string" && value.trim() ? Number(value) : value;
+        return typeof number === "number" && Number.isFinite(number) ? number : null;
+      }),
       ...CHART_PALETTE[i % CHART_PALETTE.length]!,
     }))
     .filter((s) => s.values.length > 0);
   const times = (Array.isArray(props.times) ? props.times : []).map(str);
   const unit = str(props.unit);
-  if (series.length === 0) {
+  if (!series.some((s) => s.values.some((value) => value !== null))) {
     return <p className="text-sm text-fg-muted">{t("No data yet")}</p>;
   }
   return (

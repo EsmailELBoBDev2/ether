@@ -167,6 +167,7 @@ type Deps struct {
 	ConsoleListener    func() ConsoleListenerStatus
 	ViewerPortalURL    func(context.Context, *http.Request) (string, error)
 	StremioPortalURL   func(context.Context, *http.Request) (string, error)
+	WatchTogether      WatchTogetherRooms
 	CreateDLNAGuest    func(context.Context) (*core.Viewer, error)
 	LocalIdentity      *identity.Local
 	IdentityGrants     *identity.Grants
@@ -618,6 +619,7 @@ func (h *Handler) routes() *route.Mux {
 	mux.HandleFunc("PUT /api/me/contact-info", h.handleMeContactInfo)
 	mux.HandleFunc("GET /api/me/season", h.handleMeSeason)
 	mux.HandleFunc("GET /api/me/season/prefs", h.handleMeSeasonPrefs)
+	mux.HandleFunc("GET /api/me/watch-together", h.handleMeWatchTogether)
 	mux.HandleFunc("PUT /api/me/season/prefs", h.handleMeSeasonPrefs)
 	api("GET /api/season", h.handleSeason)
 	mux.HandleFunc("GET /api/me/favorite-episode-alert", h.portalFavoriteEpisodeAlert)

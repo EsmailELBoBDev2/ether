@@ -101,13 +101,13 @@ func TestFullServerClusterNodePublishesReadiness(t *testing.T) {
 		t.Fatalf("standalone server published cluster diagnostics: %+v", got)
 	}
 
-	now := time.Now().UTC()
+	clockSampledAt := time.Unix(1, 0).UTC()
 	// Without a deployment file, buildCluster leaves ClockBoundKnown=false and
 	// Bound=0, so cluster.Postgres.ClockStatus() always reports Ready=false
 	// even with small skew.
 	member := &clockedCluster{
 		Cluster: solo,
-		clock:   cluster.ClockStatus{Ready: false, Reason: "clock_skew", ClockSkew: 12 * time.Millisecond, SampledAt: now},
+		clock:   cluster.ClockStatus{Ready: false, Reason: "clock_skew", ClockSkew: 12 * time.Millisecond, SampledAt: clockSampledAt},
 	}
 	a := &App{cluster: member}
 	d := a.nodeDiagnostics()
@@ -126,8 +126,8 @@ func TestFullServerClusterNodePublishesReadiness(t *testing.T) {
 	if !d.ReadyExisting || !d.AcceptingNew || d.Draining || d.ReadinessReason != "" || d.Clock == nil || d.Clock.ClockSkew != 12*time.Millisecond {
 		t.Fatalf("serving node with normal skew not ready: %+v", d)
 	}
-	if time.Since(d.SampledAt) > time.Minute {
-		t.Fatal("diagnostics carry a stale sample time")
+	if !d.Clock.SampledAt.Equal(clockSampledAt) || d.SampledAt.IsZero() || d.SampledAt.Equal(clockSampledAt) {
+		t.Fatalf("diagnostics did not keep the observation and publication times separate: %+v", d)
 	}
 
 	// Unsampled clock omits d.Clock rather than emitting a zero timestamp.

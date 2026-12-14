@@ -322,7 +322,10 @@ func (p *relayProducer) servingProvider() *providerChange {
 // launch starts a relay session on the session's current input without
 // making it the producer.
 func (p *relayProducer) launch(ctx context.Context, info core.MediaInfo, dec core.Decision, cut time.Duration, newFormat bool) (string, core.HLSSession, context.CancelFunc, error) {
-	ss := p.sess.Load()
+	return p.launchFrom(ctx, p.sess.Load(), info, dec, cut, newFormat)
+}
+
+func (p *relayProducer) launchFrom(ctx context.Context, ss *session, info core.MediaInfo, dec core.Decision, cut time.Duration, newFormat bool) (string, core.HLSSession, context.CancelFunc, error) {
 	input, err := p.s.relayInput(ss)
 	if newFormat {
 		input, err = p.s.relayInputFormat(ss)
@@ -1474,9 +1477,14 @@ func (p *relayProducer) switchSource(ctx context.Context, ss *session, c Channel
 	renew := src.streamOpenURL != "" && !probe
 	previous := p.s.sessionGrant(ss)
 	if renew {
-		p.tl.producerChanging()
 		if previous != nil && previous.ownedRelay.Load() {
 			if h := previous.hlsIfAny(); h != nil {
+				if h.renewalPositions().video.valid {
+					err := p.overlapRenewal(sctx, ss, grantSrc, headers, h)
+					if !errors.Is(err, ErrProviderBusy) && !errors.Is(err, errRenewalChangedInputFormat) {
+						return err
+					}
+				}
 				p.renewalPositions = p.drainForRenewal(sctx, h)
 			}
 		}

@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -830,6 +831,16 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 			s.writeRelayManifest(w, g, end.base, end.body, true)
 			return
 		}
+		if g.refreshable && g.ownedRelay.Load() {
+			done, ok := h.trackRenewalRead(raw)
+			if !ok {
+				http.Error(w, "input rendition ended", http.StatusGone)
+				return
+			}
+			if done != nil {
+				defer done()
+			}
+		}
 	}
 	// The input itself is read through its shared provider connection.
 	if root && s.serveTapped(w, r, g, raw) {
@@ -859,6 +870,19 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 		segment = h.isSegment(raw)
 	}
 	res, err := s.relayFetchAs(ctx, cancel, g, raw, r, segment)
+	if !segment {
+		// A reload already in flight when a renewal seals this rendition
+		// must still see EOF, even if the old token has just expired.
+		if h := g.hlsIfAny(); h != nil {
+			if end, ok := h.endedManifest(raw); ok {
+				if res != nil {
+					res.Body.Close()
+				}
+				s.writeRelayManifest(w, g, end.base, end.body, true)
+				return
+			}
+		}
+	}
 	if root && g.sweepEvidence != nil {
 		if err != nil {
 			g.sweepEvidence.noteRootStatus(0)
@@ -944,11 +968,14 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 	var fingerprint hash.Hash
 	var rangeLen, rangeOff int64
 	if segment && g.refreshable && g.ownedRelay.Load() {
-		if res.StatusCode == http.StatusOK && r.Header.Get("Range") == "" {
+		if res.StatusCode == http.StatusOK {
 			fingerprint = sha256.New()
-		} else if span, _, _ := strings.Cut(res.Header.Get("Content-Range"), "/"); res.StatusCode == http.StatusPartialContent {
+		} else if span, size, _ := strings.Cut(res.Header.Get("Content-Range"), "/"); res.StatusCode == http.StatusPartialContent {
 			if _, err := fmt.Sscanf(span, "bytes %d-%d", &rangeOff, &rangeLen); err == nil && rangeLen >= rangeOff {
 				rangeLen = rangeLen - rangeOff + 1
+				if total, err := strconv.ParseInt(size, 10, 64); err == nil && r.Header.Get("Range") == "bytes=0-" && rangeLen == total {
+					rangeLen = 0 // FFmpeg requested bytes=0- for a whole segment.
+				}
 				fingerprint = sha256.New()
 			}
 		}

@@ -387,6 +387,9 @@ type hlsInput struct {
 	queue             []*hlsFetch // waiting, in playlist order
 	fetching, helping bool        // the own fetcher and the extra-slot helper are running
 	held              int
+	renewalClosing    bool
+	renewalReaders    int
+	renewalIdle       chan struct{}
 	// Media served but not yet reported to the source history.
 	pendMedia time.Duration
 }

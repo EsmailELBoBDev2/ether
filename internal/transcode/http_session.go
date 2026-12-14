@@ -692,7 +692,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			accel = core.HWAccel{Name: AccelNone}
 		}
 		spec := runSpec{SoftwareDecode: s.softwareDecode, SilenceAudio: silenceAudio, LiveInput: s.req.LiveInput, CopyTimestamps: s.req.CopyTimestamps, InputHeaders: s.req.InputHeaders, Input: s.req.InputURL, Info: s.req.Info, Decision: s.req.Decision, Start: s.req.StartOffset, Accel: accel, Features: hw.feat, Protocol: core.ProtocolHTTP, InputTimeout: s.m.opts.stallTimeout}
-		spec.TextBurnPath, spec.SubtitleDir = probe.TextBurnPath, s.dir
+		spec.TextBurnPath, spec.TextBurnFonts, spec.SubtitleDir = probe.TextBurnPath, probe.TextBurnFonts, s.dir
 		spec.Features.softwareToneMapOnly = s.softwareToneMapOnly
 		scopeHeaders, err := encoderScopeHeaders(s.req.InputLease, s.req.InputURL)
 		if err != nil {

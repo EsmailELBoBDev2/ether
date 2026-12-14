@@ -47,6 +47,7 @@ type runSpec struct {
 	KeepSourceRecord    bool
 	TextSubtitlePaths   map[int]string
 	TextBurnPath        string // standalone local track for the subtitles filter
+	TextBurnFonts       string // local directory containing the track's attached fonts
 	SubtitleDir         string // session directory holding normalized external subtitles
 	SoftSubtitlePath    string
 	SoftSubtitleIndex   int
@@ -2437,7 +2438,11 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		if shift {
 			chain = append(chain, "setpts=PTS+"+secs(s.Start)+"/TB")
 		}
-		chain = append(chain, "subtitles=filename="+escapeFilterValue(src))
+		filter := "subtitles=filename=" + escapeFilterValue(src)
+		if s.TextBurnFonts != "" && !sub.External {
+			filter += ":fontsdir=" + escapeFilterValue(s.TextBurnFonts)
+		}
+		chain = append(chain, filter)
 		if shift {
 			chain = append(chain, "setpts=PTS-STARTPTS")
 		}

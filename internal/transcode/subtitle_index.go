@@ -93,45 +93,15 @@ type indexedLine struct {
 // the Matroska index and returns it as WebVTT. codec is the probed codec of
 // that stream; a track that does not match it is not read.
 func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, streamIndex int, codec string) ([]byte, error) {
-	if size <= 0 || streamIndex < 0 || !IsTextSubtitle(codec) {
-		return nil, errNoSubtitleIndex
-	}
-	layout, err := readSubtitleIndex(ctx, src, size, subtitleIndexMaxCues)
+	track, cues, err := readIndexedTextTrack(ctx, src, size, streamIndex, codec, false)
 	if err != nil {
 		return nil, err
 	}
-	s, segStart := layout.source, layout.segmentStart
-	tracks, cues, scale := layout.tracks, layout.cues, layout.scale
-	track, frame, err := indexedSubtitleTrack(tracks, streamIndex, codec)
-	if err != nil {
-		return nil, err
-	}
-	lines, err := indexedLines(cues, track.number)
-	if err != nil {
-		return nil, err
-	}
-	verdict, err := layout.subtitleIndexVerdict(track.uid, len(lines))
-	if err != nil {
-		return nil, err
-	}
-	if verdict.Fallback != ebml.SubtitleIndexUsable {
-		return nil, errNoSubtitleIndex
-	}
-	r := &blockReader{ctx: ctx, src: src, size: size, head: s.head, segStart: segStart, track: track.number, frame: frame}
-	// Block reads share the budget already charged for header and index reads.
-	out, err := r.readAll(lines, int64(s.left), subtitleIndexDecodedBytes)
-	if err != nil {
-		return nil, err
-	}
-	cuesOut := make([]subtitles.Cue, 0, len(out))
 	ass := isASSCodecID(track.codecID)
+	cuesOut := cues[:0]
 	cleanedBytes := 0
-	for i, line := range lines {
-		text, ok := out[i], out[i] != nil
-		if !ok {
-			continue
-		}
-		body := strings.ReplaceAll(string(text), "\r\n", "\n")
+	for _, cue := range cues {
+		body := strings.ReplaceAll(cue.Text, "\r\n", "\n")
 		if ass {
 			body = assDialogueText(body)
 		} else {
@@ -145,25 +115,72 @@ func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, stream
 		if cleanedBytes > subtitleIndexDecodedBytes {
 			return nil, errNoSubtitleIndex
 		}
+		cue.Text = body
+		cuesOut = append(cuesOut, cue)
+	}
+	if len(cuesOut) == 0 {
+		return nil, errNoSubtitleIndex
+	}
+	vtt, ok := subtext.RenderVTTBounded(cuesOut, subtitleEntryMax)
+	if !ok {
+		return nil, errNoSubtitleIndex
+	}
+	return []byte(vtt), nil
+}
+
+// readIndexedTextTrack keeps authored packet text so the same range reader
+// can feed client WebVTT and burn-in without losing ASS overrides or SRT tags.
+func readIndexedTextTrack(ctx context.Context, src io.ReaderAt, size int64, streamIndex int, codec string, strict bool) (mkvTrack, []subtitles.Cue, error) {
+	if size <= 0 || streamIndex < 0 || !IsTextSubtitle(codec) {
+		return mkvTrack{}, nil, errNoSubtitleIndex
+	}
+	layout, err := readSubtitleIndex(ctx, src, size, subtitleIndexMaxCues)
+	if err != nil {
+		return mkvTrack{}, nil, err
+	}
+	s, segStart := layout.source, layout.segmentStart
+	tracks, cues, scale := layout.tracks, layout.cues, layout.scale
+	track, frame, err := indexedSubtitleTrack(tracks, streamIndex, codec)
+	if err != nil {
+		return mkvTrack{}, nil, err
+	}
+	lines, err := indexedLines(cues, track.number)
+	if err != nil {
+		return mkvTrack{}, nil, err
+	}
+	verdict, err := layout.subtitleIndexVerdict(track.uid, len(lines))
+	if err != nil {
+		return mkvTrack{}, nil, err
+	}
+	if verdict.Fallback != ebml.SubtitleIndexUsable {
+		return mkvTrack{}, nil, errNoSubtitleIndex
+	}
+	r := &blockReader{ctx: ctx, src: src, size: size, head: s.head, segStart: segStart, track: track.number, frame: frame}
+	// Block reads share the budget already charged for header and index reads.
+	out, err := r.readAll(lines, int64(s.left), subtitleIndexDecodedBytes)
+	if err != nil {
+		return mkvTrack{}, nil, err
+	}
+	cuesOut := make([]subtitles.Cue, 0, len(out))
+	for i, line := range lines {
+		if out[i] == nil {
+			continue
+		}
 		start := time.Duration(line.at * scale)
 		dur := time.Duration(r.durations[i] * scale)
 		if dur <= 0 {
 			dur = time.Duration(line.duration * scale)
 		}
 		if dur <= 0 {
+			if strict {
+				return mkvTrack{}, nil, errNoSubtitleIndex
+			}
 			dur = 2 * time.Second
 		}
-		cuesOut = append(cuesOut, subtitles.Cue{Start: start, End: start + dur, Text: body})
-	}
-	if len(cuesOut) == 0 {
-		return nil, errNoSubtitleIndex
+		cuesOut = append(cuesOut, subtitles.Cue{Start: start, End: start + dur, Text: string(out[i])})
 	}
 	sort.SliceStable(cuesOut, func(i, j int) bool { return cuesOut[i].Start < cuesOut[j].Start })
-	vtt, ok := subtext.RenderVTTBounded(cuesOut, subtitleEntryMax)
-	if !ok {
-		return nil, errNoSubtitleIndex
-	}
-	return []byte(vtt), nil
+	return track, cuesOut, nil
 }
 
 type subtitleIndexLayout struct {

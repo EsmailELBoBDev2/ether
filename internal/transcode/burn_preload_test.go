@@ -16,12 +16,14 @@ func TestTextBurnFilterUsesStandaloneTrack(t *testing.T) {
 	d := core.Decision{Kind: core.DecisionTranscode, Container: ContainerMatroska, VideoCodec: "h264", AudioStream: 1, AudioCopy: true, SubtitleStream: 5, BurnSubtitles: true}
 	spec := baseSpec(info, d)
 	spec.TextBurnPath = "/tmp/sess/burn-track.srt"
+	spec.TextBurnFonts = "/tmp/sess/fonts"
 	args := buildArgs(spec)
 	if got := argValue(args, "-i"); got != spec.Input {
 		t.Fatal("main FFmpeg input changed")
 	}
 	graph := filterGraph(args)
 	if !strings.Contains(graph, "subtitles=filename="+escapeFilterValue(spec.TextBurnPath)) ||
+		!strings.Contains(graph, ":fontsdir="+escapeFilterValue(spec.TextBurnFonts)) ||
 		strings.Contains(graph, spec.Input) || strings.Contains(graph, ":si=") {
 		t.Fatalf("the subtitles filter did not use only the standalone track: %s", graph)
 	}

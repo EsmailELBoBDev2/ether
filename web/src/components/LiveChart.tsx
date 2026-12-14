@@ -47,7 +47,8 @@ function niceMax(v: number): number {
   const w = Math.max(1, Math.round(size.width));
   const h = Math.max(1, Math.round(size.height));
   const top =
-    max ?? niceMax(Math.max(0, ...visible.flatMap((p) => series.map((s) => p.values[s.key] ?? 0))) * 1.1);
+    max ??
+    niceMax(Math.max(0, ...visible.flatMap((p) => series.map((s) => p.values[s.key] ?? 0))) * 1.1);
   const padT = 14;
   const plotH = Math.max(1, h - padT - 1);
   const x = (at: number) => ((at - (end - WINDOW_MS)) / WINDOW_MS) * w;
@@ -238,7 +239,11 @@ export function LiveChart({
                 <span className={cn("size-2 rounded-full", s.swatch)} />
                 {s.label}
               </span>
-              <span className="font-medium tabular-nums">{selected.values[s.key] == null ? t("Unavailable") : format(selected.values[s.key]!)}</span>
+              <span className="font-medium tabular-nums">
+                {selected.values[s.key] == null
+                  ? t("Unavailable")
+                  : format(selected.values[s.key]!)}
+              </span>
             </p>
           ))}
         </div>

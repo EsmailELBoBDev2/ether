@@ -91,13 +91,14 @@ export function ServerPanel({ hwaccel, className }: { hwaccel?: string; classNam
         <span className="flex items-center gap-2">
           {hwaccel ? <Badge variant="secondary">{hwaccel}</Badge> : null}
           <span className="flex items-center gap-1.5 text-xs text-fg-muted">
-            <span
-              className={cn(
-                "size-1.5 rounded-full",
-                live ? "bg-success" : "bg-fg-subtle",
-              )}
-            />
-            {live ? t("Live") : failed ? t("Unavailable") : t("Waiting")}
+            <span className={cn("size-1.5 rounded-full", live ? "bg-success" : "bg-fg-subtle")} />
+            {live
+              ? t("Live")
+              : failed
+                ? lastSample
+                  ? t("Out of date")
+                  : t("Unavailable")
+                : t("Waiting")}
           </span>
         </span>
       }
@@ -181,7 +182,9 @@ function Vitals({ data }: { data: SystemLoad }) {
     },
   ];
   const ether = [
-    cur ? t("{percent} CPU", { percent: pct(cur.procCpuValid === false ? null : cur.procCpu) }) : null,
+    cur
+      ? t("{percent} CPU", { percent: pct(cur.procCpuValid === false ? null : cur.procCpu) })
+      : null,
     cur ? formatBytes(cur.procRss) : null,
   ].filter(Boolean);
 

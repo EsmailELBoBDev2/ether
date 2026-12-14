@@ -420,7 +420,7 @@ func (e *Engine) Stop(_ context.Context, actor frontend.PartyActor, roomID, toke
 	if !r.canQueue(m) && !m.host {
 		return frontend.PartyView{}, frontend.ErrPartyForbidden
 	}
-	e.issueLocked(r, "stop", 0)
+	e.issueLocked(r, "stop", 0, r.rate)
 	return e.viewLocked(r, m), nil
 }
 
@@ -487,7 +487,7 @@ func (e *Engine) List(_ context.Context, actor frontend.PartyActor) []frontend.P
 	return out
 }
 
-func (e *Engine) Transport(ctx context.Context, actor frontend.PartyActor, roomID, token string, in frontend.PartyInput) error {
+func (e *Engine) Transport(_ context.Context, actor frontend.PartyActor, roomID, token string, in frontend.PartyInput) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	r, m, err := e.authLocked(actor, roomID, token)
@@ -497,31 +497,33 @@ func (e *Engine) Transport(ctx context.Context, actor frontend.PartyActor, roomI
 	if !r.canTransport(m) {
 		return frontend.ErrPartyForbidden
 	}
-	m.connected = true
-	if in.Rate > 0 && in.Rate != r.rate {
-		if !r.allowRate(in.Rate) {
-			e.emit(m, frontend.PartyEvent{Type: "error", ErrorCode: "rate_unsupported", ErrorMessage: "This party includes a player that cannot change speed."})
-			return frontend.ErrPartyForbidden
-		}
-		r.rate = in.Rate
-	}
 	switch in.Action {
 	case "play":
 		if r.active.item == 0 {
 			return frontend.ErrPartyForbidden
 		}
-		r.phase = "playing"
-		e.issueLocked(r, "play", r.anchor)
 	case "pause":
-		e.issueLocked(r, "pause", in.Position)
 	case "seek":
 		if in.Position < 0 {
 			return frontend.ErrPartyForbidden
 		}
-		e.issueLocked(r, "seek", in.Position)
 	default:
 		return frontend.ErrPartyForbidden
 	}
+	rate := r.rate
+	if in.Rate > 0 && in.Rate != rate {
+		if !r.allowRate(in.Rate) {
+			e.emit(m, frontend.PartyEvent{Type: "error", ErrorCode: "rate_unsupported", ErrorMessage: "This party includes a player that cannot change speed."})
+			return frontend.ErrPartyForbidden
+		}
+		rate = in.Rate
+	}
+	m.connected = true
+	if in.Action == "play" && r.play == "playing" && rate == r.rate {
+		return nil
+	}
+	e.issueLocked(r, in.Action, in.Position, rate)
+	e.resumeIfReadyLocked(r)
 	return nil
 }
 
@@ -566,7 +568,7 @@ func (e *Engine) Report(ctx context.Context, actor frontend.PartyActor, msg fron
 		m.buffering = true
 		m.ready = false
 		if r.play == "playing" && m.waitsForReady() {
-			e.issueLocked(r, "buffer", msg.Position)
+			e.issueLocked(r, "buffer", msg.Position, r.rate)
 			e.stateLocked(r, "Buffer")
 		} else {
 			e.readinessChangedLocked(r)
@@ -589,7 +591,7 @@ func (e *Engine) Report(ctx context.Context, actor frontend.PartyActor, msg fron
 				drift = -drift
 			}
 			if drift > driftSeek {
-				e.issueLocked(r, "seek", msg.Position)
+				e.issueLocked(r, "seek", msg.Position, r.rate)
 			}
 		}
 		e.resumeIfReadyLocked(r)
@@ -913,7 +915,7 @@ func (e *Engine) beginWaitLocked(r *room, pos time.Duration) {
 	}
 }
 
-func (e *Engine) issueLocked(r *room, action string, pos time.Duration) {
+func (e *Engine) issueLocked(r *room, action string, pos time.Duration, rate float64) {
 	now := e.now()
 	exec := now.Add(e.lead())
 	switch action {
@@ -933,11 +935,13 @@ func (e *Engine) issueLocked(r *room, action string, pos time.Duration) {
 		r.anchorAt = exec
 		r.paused = true
 	case "play":
+		// Sample the old clock at the scheduled transition before changing the rate.
+		pos = r.positionAt(exec)
+		r.anchor = pos
 		r.anchorAt = exec
 		r.paused = false
 		r.play = "playing"
 		r.phase = "playing"
-		pos = r.anchor
 	case "seek":
 		r.anchor = pos
 		r.anchorAt = exec
@@ -957,6 +961,7 @@ func (e *Engine) issueLocked(r *room, action string, pos time.Duration) {
 		pos = 0
 		r.resetReadiness()
 	}
+	r.rate = rate
 	r.generation++
 	r.updated = now
 	r.lastIssued = now
@@ -1014,7 +1019,7 @@ func (e *Engine) resumeIfReadyLocked(r *room) bool {
 	if r.play != "waiting" || !r.allReady() {
 		return false
 	}
-	e.issueLocked(r, "play", r.anchor)
+	e.issueLocked(r, "play", r.anchor, r.rate)
 	return true
 }
 
@@ -1183,7 +1188,7 @@ func (e *Engine) queueLocked(ctx context.Context, r *room, op frontend.PartyQueu
 			if r.repeat == "RepeatAll" {
 				next = (next + len(r.queue)) % len(r.queue)
 			} else {
-				e.issueLocked(r, "stop", 0)
+				e.issueLocked(r, "stop", 0, r.rate)
 				return nil
 			}
 		}
@@ -1250,7 +1255,7 @@ func (e *Engine) removeQueueItemsLocked(ctx context.Context, r *room, removed fu
 	changed := r.active.id != active.id
 	r.selectOccurrence(active)
 	if len(r.queue) == 0 {
-		e.issueLocked(r, "stop", 0)
+		e.issueLocked(r, "stop", 0, r.rate)
 	} else if changed && r.phase == "playing" {
 		e.beginWaitLocked(r, 0)
 	}

@@ -165,7 +165,7 @@ func (c *Catalog) OnDeckPageSince(ctx context.Context, uid int64, offset, limit 
 ), chosen AS MATERIALIZED (
  SELECT CASE WHEN entity<2000000000000000 OR resumable THEN rating_key ELSE (
  SELECT e.key FROM catalog_titles e CROSS JOIN catalog_titles t WHERE t.key=e.show_key AND e.show_key=ranked.entity AND e.type='episode' AND e.season>0 AND e.episode>0 AND e.key>ranked.rating_key
- AND (e.released_ts=0 OR e.released_ts<=?)
+ AND (e.release_known=0 OR e.released_ts<=?)
  AND NOT EXISTS(SELECT 1 FROM state_watch watched WHERE watched.user_id=? AND watched.rating_key=e.key AND ` + continueFinishedSQL("watched") + `)
  AND /*nextVisible*/ ORDER BY e.key LIMIT 1) END AS key,last_viewed_at AS stamp,updated_at AS updated,entity,latest
  FROM ranked WHERE n=1 AND (entity>=2000000000000000 OR resumable)

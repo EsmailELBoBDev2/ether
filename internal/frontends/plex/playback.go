@@ -741,6 +741,9 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	if sessionID == "" {
 		sessionID = newSessionID()
 	}
+	if pr.supportAttempt != "" {
+		pr.supportSession = sessionID
+	}
 	var entry *transcodeEntry
 	var hasEntry bool
 	capsPR := pr
@@ -1345,7 +1348,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 		// Tracks cached or picked since the session's media was enriched (a
 		// subtitle search pick mid-playback) join its streams for this
 		// decision; text sidecars never enter the transcoder's input.
-		if info := s.withCachedSidecars(ctx, pr.User, t, ps.Info); len(info.Streams) != len(ps.Info.Streams) {
+		if info := s.withCachedSidecars(ctx, pr.User, t, ps.Info, sidecarRelease(ps)); len(info.Streams) != len(ps.Info.Streams) {
 			cp := *ps
 			cp.Info = info
 			ps = &cp
@@ -2661,11 +2664,12 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	entry.localOnly = entry.localOnly || frontend.LocalPlayback(ctx)
 	s.transcodes.put(entry)
 
-	screenOpts := entry.opts
-	screenOpts.ScreenMaxHeight = ps.Screen.ReleaseCeiling()
-	dec := frontend.HLSDecision(entry.decision, p.opts.DirectPlay, func() frontend.Decision {
-		opts := screenOpts
+	dec := frontend.OutputDecision(entry.decision, func() frontend.Decision {
+		opts := entry.opts
+		opts.ScreenMaxHeight = ps.Screen.ReleaseCeiling()
+		opts.Protocol = frontend.ProtocolHLS
 		opts.DirectPlay = false
+		opts.DirectStream = opts.DirectStream || p.opts.DirectPlay
 		if androidImageSubtitle(startPR, ps.Info, opts) {
 			opts.BurnSubtitles = true
 		}
@@ -2674,37 +2678,9 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 			caps.NoVideoTranscode = true
 		}
 		return s.transcoder().Decide(ps.Info, caps, opts)
-	}, func(dec frontend.Decision) frontend.Decision {
-		// A client may request HLS after accepting an MDE direct-play
-		// decision (notably stable HTTP/debrid files). HLSDecision's legacy
-		// fallback is MPEG-TS, which cannot carry the selected text track.
-		// Use the negotiated Matroska/Android target even on this late handoff.
-		caps := entry.caps
-		if s.cfg().Transcode.VideoTranscodingOff() {
-			caps.NoVideoTranscode = true
-		}
-		if plexAndroidClient(startPR) || slices.Contains(caps.HLSContainers, frontend.ContainerMatroska) {
-			dec.Container = frontend.HLSContainer(caps, dec.VideoCodec, dec.AudioCodec)
-			if androidImageSubtitle(startPR, ps.Info, entry.opts) {
-				opts := screenOpts
-				opts.Protocol = frontend.ProtocolHLS
-				opts.DirectPlay, opts.BurnSubtitles = false, true
-				return s.transcoder().Decide(ps.Info, caps, opts)
-			}
-		}
-		videoOK := !(ps.Info.Video() != nil && caps.EffectiveAlwaysEncodeVideo()) && (dec.VideoCodec == "" || frontend.HLSVideoCopyOK(caps, dec.VideoCodec))
-		audioOK := dec.AudioCodec == "" || frontend.SegmentedAudioCopyOK(caps, dec.AudioCodec)
-		if !videoOK || !audioOK {
-			opts := screenOpts
-			opts.Protocol = frontend.ProtocolHLS
-			opts.DirectPlay = false
-			opts.DirectStream = videoOK
-			return s.transcoder().Decide(ps.Info, caps, opts)
-		}
-		return dec
 	})
 	if existing, ok := s.plexHLSSession(p.sessionID); ok && existing != nil {
-		if entry.started && !entry.requested.restartEncoder && entry.offset == p.offset {
+		if entry.started && !entry.requested.restartEncoder && entry.offset == p.offset && !frontend.OutputStopped(existing) {
 			dec = liveSessionDecision(existing, dec)
 			s.rebindSessionTranscode(entry)
 			s.notePlexEncoder(p.sessionID, frontend.StreamHLS, dec, p.offset)
@@ -3005,7 +2981,7 @@ func (s *Server) handleTranscodeSession(w http.ResponseWriter, r *http.Request) 
 				w, finish := frontend.TrackEncodedResponse(w, r, s.playback(), entry.playID)
 				defer finish()
 				cw := s.newCountWriter(w, r)
-				ls.ServeRungSegment(cw, r, rungID, n)
+				ls.ServeRungSegment(s.prerollEncodedBytes(cw, r, entry.key), r, rungID, n)
 				cw.finish()
 				return
 			}
@@ -3023,7 +2999,11 @@ func (s *Server) handleTranscodeSession(w http.ResponseWriter, r *http.Request) 
 	w, finish := frontend.TrackEncodedResponse(w, r, s.playback(), entry.playID)
 	defer finish()
 	cw := s.newCountWriter(w, r)
-	hs.ServeSegment(cw, r, n)
+	if n != frontend.InitSegment {
+		hs.ServeSegment(s.prerollEncodedBytes(cw, r, entry.key), r, n)
+	} else {
+		hs.ServeSegment(cw, r, n)
+	}
 	cw.finish()
 }
 
@@ -3930,9 +3910,10 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var (
-		dlPolicy         frontend.DownloadLimitPolicy
-		downloadReserved bool
-		downloadServed   bool
+		dlPolicy        frontend.DownloadLimitPolicy
+		downloadBooking frontend.DownloadBooking
+		downloadBytes   int64
+		downloadServed  bool
 	)
 	if download {
 		// Plex Web's Download button is a plain part read; only the viewer
@@ -3953,7 +3934,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 				if mh := p.DownloadAllowance(pr.User).MaxHeight; mh > 0 && (estCaps.MaxHeight == 0 || estCaps.MaxHeight > mh) {
 					estCaps.MaxHeight = mh
 				}
-				est := s.estimateDownloadBytes(ctx, title, estCaps)
+				est := s.estimateDownloadBytes(ctx, title, estCaps, frontend.DownloadSourceSize)
 				dec := p.AdmitDownload(ctx, pr.User, key, est)
 				if !dec.Allowed {
 					if wait := int(time.Until(dec.ResetAt).Seconds()); wait > 0 {
@@ -3962,10 +3943,10 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 					http.Error(w, frontend.DownloadLimitMessage(dec), http.StatusTooManyRequests)
 					return
 				}
-				downloadReserved = dec.Reserved
+				downloadBooking = dec.Booking
 				defer func() {
-					if downloadReserved && !downloadServed {
-						dlPolicy.ReleaseDownloadReservation(context.Background(), pr.User, key)
+					if downloadBooking.ID != "" && !downloadServed {
+						dlPolicy.ReleaseDownloadReservation(context.Background(), pr.User, key, downloadBooking)
 					}
 				}()
 			}
@@ -4219,8 +4200,9 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 	ctx = r.Context()
 	if download {
 		if dlPolicy != nil && pr.User != nil && r.Method != http.MethodHead {
-			if actual := preparedDownloadBytes(ps.Info, frontend.DecideOptions{}); actual > 0 {
-				if rec := dlPolicy.ReconcileDownloadBytes(ctx, pr.User, key, actual); !rec.Allowed {
+			downloadBytes = frontend.EstimateDownloadBytes(ps.Info, frontend.DownloadSourceSize, 0)
+			if actual := downloadBytes; actual > 0 {
+				if rec := dlPolicy.ReconcileDownloadBytes(ctx, pr.User, key, downloadBooking, actual); !rec.Allowed {
 					if wait := int(time.Until(rec.ResetAt).Seconds()); wait > 0 {
 						w.Header().Set("Retry-After", strconv.Itoa(wait))
 					}
@@ -4242,6 +4224,9 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 	// session that knows the container.
 	if !download && r.Method == http.MethodGet && s.partDirectDelivery(w, r, ps.ID) {
 		return
+	}
+	if dlPolicy != nil {
+		dlPolicy.RecordDownloadBytes(context.WithoutCancel(ctx), pr.User, key, downloadBooking, downloadBytes)
 	}
 	downloadServed = true
 	cw := s.newCountWriter(w, r)

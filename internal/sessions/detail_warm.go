@@ -33,7 +33,6 @@ func (b *Broker) playCaps(v *core.Viewer, protocol frontend.Protocol, device cor
 	caps = copyRequest(frontend.PlanRequest{Caps: caps}).Caps
 	caps.Protocol = protocol
 	caps.ClientID = clientKey(protocol, device)
-	applySubtitleProfiles(&caps)
 	// Source ranking and the no-encode preflight must see the same range
 	// declaration that delivery negotiation will use after probing.
 	if protocol == "jellyfin" || protocol == "emby" {

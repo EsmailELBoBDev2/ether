@@ -96,10 +96,52 @@ type TrickplayInspector interface {
 }
 
 const (
-	TrickplayPreviewHeight  = 180
-	TrickplayCoarseInterval = time.Minute
-	TrickplayMaxJPEGBytes   = 32 << 10
+	TrickplayPreviewHeight   = 180
+	TrickplayCoarseInterval  = time.Minute
+	TrickplayMaxJPEGBytes    = 32 << 10
+	TrickplayMaxDuration     = 24 * time.Hour
+	TrickplayMaxWindowSlots  = 100
+	TrickplayMaxCells        = 100000
+	TrickplayDefaultInterval = 10 * time.Second
+	TrickplayDefaultWidth    = 320
 )
+
+// TrickplayCellCount checks the bounds of the timestamp grid for a source.
+func TrickplayCellCount(duration, interval time.Duration) int {
+	if duration <= 0 || duration > TrickplayMaxDuration || interval <= 0 {
+		return 0
+	}
+	count := 1 + (duration-1)/interval
+	if count > TrickplayMaxCells {
+		return 0
+	}
+	return int(count)
+}
+
+// TrickplayGrid describes the playable cells and their packing into sheets.
+type TrickplayGrid struct {
+	CellCount  int
+	SheetCount int
+	perSheet   int
+}
+
+func NewTrickplayGrid(cells, columns, rows int) TrickplayGrid {
+	if cells <= 0 || cells > TrickplayMaxCells || columns <= 0 || rows <= 0 ||
+		columns > TrickplayMaxWindowSlots/rows {
+		return TrickplayGrid{}
+	}
+	per := columns * rows
+	return TrickplayGrid{CellCount: cells, SheetCount: 1 + (cells-1)/per, perSheet: per}
+}
+
+// Window returns the first cell and the playable cell count for a sheet.
+func (g TrickplayGrid) Window(index int) (start, slots int) {
+	if index < 0 || index >= g.SheetCount {
+		return 0, 0
+	}
+	start = index * g.perSheet
+	return start, min(g.perSheet, g.CellCount-start)
+}
 
 // TrickplayRequest selects either the whole-title coarse index or a bounded
 // set of fine slots in a requested sheet or around a scrub position.
@@ -108,6 +150,28 @@ type TrickplayRequest struct {
 	Start      time.Duration
 	Slots      int
 	EarlyFrame bool // seek directly to missing cells for an interactive sheet
+}
+
+// BoundTrickplayRequest checks source eligibility and clips the final window.
+func BoundTrickplayRequest(duration, interval time.Duration, request TrickplayRequest) (TrickplayRequest, bool) {
+	request.Slots = min(request.Slots, TrickplayMaxWindowSlots)
+	return ClipTrickplayRange(duration, interval, request)
+}
+
+// ClipTrickplayRange clips a range to the title, including coalesced queued windows.
+func ClipTrickplayRange(duration, interval time.Duration, request TrickplayRequest) (TrickplayRequest, bool) {
+	count := TrickplayCellCount(duration, interval)
+	if count == 0 {
+		return TrickplayRequest{}, false
+	}
+	if request.Coarse {
+		return TrickplayRequest{Coarse: true}, true
+	}
+	if request.Start < 0 || request.Start >= duration || request.Slots <= 0 {
+		return TrickplayRequest{}, false
+	}
+	request.Slots = min(request.Slots, count-int(request.Start/interval))
+	return request, true
 }
 
 // TrickplayDemand distinguishes live capability advertisement from readiness.

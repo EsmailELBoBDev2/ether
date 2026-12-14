@@ -410,6 +410,7 @@ func (i *instance) libraryLivePlay(w http.ResponseWriter, r *http.Request) {
 		cursor:       1,
 		signal:       make(chan struct{}),
 	}
+	ps.setSubtitleSelection(plan.Decision.SubtitleStream, selectedSub)
 	ps.noteActivity()
 	i.refreshTrackDelivery(r.Context(), i.access(r, v), s.ID, ps)
 	i.addQualityPaths(r.Context(), i.access(r, v), s.ID, ps)

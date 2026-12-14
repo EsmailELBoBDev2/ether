@@ -47,6 +47,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		q.Filter = normalizeConsoleFilter(q.Filter)
 	}
 	q.Filter = c.viewerPaging(ctx, q.Filter)
+	q = useIndexedSort(q)
 	switch q.Filter.Type {
 	case core.TypeEpisode:
 		return c.BrowseStoredEpisodes(ctx, q)
@@ -93,7 +94,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	// An export page holds partial titles (ListRows) and is read once per
 	// export: it neither serves from nor fills the page cache.
 	listRows := q.ListRows != nil && q.Sort == core.SortKey
-	pageCacheable := cacheable && !listRows
+	pageCacheable := cacheable && !listRows && len(q.SortTerms) == 0
 	// A ranking window (core.WithRankingCandidates) reads its titles
 	// partial and caches that page apart, under rkey; a full page serves it.
 	var rank *rankProjection
@@ -190,6 +191,13 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		}
 		return page, nil
 	}
+	if len(q.SortTerms) != 0 {
+		items, err := c.browseSortTermPage(ctx, q, "t", "catalog_titles t"+c.browseIndexHint(q.Filter), where, args, offset, limit)
+		if q.NoTotal && !totalExact {
+			total = offset + len(items)
+		}
+		return core.Page{Items: items, Total: total, TotalExact: totalExact}, err
+	}
 	if q.SortLastViewed {
 		items, err := c.browseHistoryPage(ctx, q, where, args, "t", offset, limit)
 		if err != nil {
@@ -216,18 +224,6 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		// the cached page keys cannot promise to follow a rebuild, and the
 		// count always comes from the predicates above.
 		order := browseOrder(q)
-		if q.Sort == core.SortAdded {
-			dir := "ASC"
-			if q.Desc {
-				dir = "DESC"
-			}
-			switch q.Filter.Type {
-			case core.TypeShow:
-				order = "t.show_added_ts " + dir + browseSecondaryOrder("t", q.SecondarySorts)
-			case "":
-				order = "CASE WHEN t.type='show' THEN t.show_added_ts ELSE t.released_ts END " + dir + browseSecondaryOrder("t", q.SecondarySorts)
-			}
-		}
 		items, err := c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t`+c.browseIndexHint(q.Filter)+` WHERE `+where+` ORDER BY `+order+", t.key ASC"+` LIMIT ? OFFSET ?`, append(append([]any{}, args...), limit, offset)...)
 		if err != nil {
 			return core.Page{}, err
@@ -266,24 +262,8 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		pageArgs = append(append([]any{}, args...), int64(0))
 	}
 	order := browseOrder(q)
-	orderArgs := []any{}
 	asOf := c.now()
 	computedAdded := q.Sort == core.SortAdded && q.Filter.Type != core.TypeMovie && q.Filter.Type != core.TypeShow
-	if q.Sort == core.SortAdded && q.Filter.Type == core.TypeShow {
-		dir := "ASC"
-		if q.Desc {
-			dir = "DESC"
-		}
-		order = "t.show_added_ts " + dir + browseSecondaryOrder("t", q.SecondarySorts)
-	}
-	if computedAdded {
-		dir := "ASC"
-		if q.Desc {
-			dir = "DESC"
-		}
-		order = airAddedSQL + " " + dir
-		orderArgs = airAddedArgs(asOf)
-	}
 	// A movie's date added is its release date, and browseWhere keeps only
 	// movies released by now, so browseOrder's t.released_ts gives the same
 	// order from the (type, browsable, released_ts) index instead of a
@@ -316,15 +296,14 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		if q.Desc {
 			dir = "DESC"
 		}
-		secOrder := browseSecondaryOrder("t", q.SecondarySorts)
-		outerSecOrder := browseSecondaryOrder("t", q.SecondarySorts)
-		query = `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t JOIN (SELECT t.key AS page_key, ` + airAddedSQL + ` AS page_added FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere +
-			` ORDER BY page_added ` + dir + secOrder + `, t.key ASC LIMIT ? OFFSET ?) p ON t.key=p.page_key ORDER BY p.page_added ` + dir + outerSecOrder + `, p.page_key ASC`
+		secOrder := browseSecondaryOrder("t", q.Filter.Type, q.SecondarySorts)
+		query = `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t JOIN (SELECT t.key AS page_key, COALESCE(` + airAddedSQL + `,0) AS page_added FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere +
+			` ORDER BY page_added ` + dir + secOrder + `, t.key ASC LIMIT ? OFFSET ?) p ON t.key=p.page_key ORDER BY p.page_added ` + dir + secOrder + `, p.page_key ASC`
 	}
-	queryArgs := append(append([]any{}, pageArgs...), orderArgs...)
+	queryArgs := append([]any{}, pageArgs...)
 	if computedAdded {
 		// The date expression comes before the filter in the narrow subquery.
-		queryArgs = append(append([]any{}, orderArgs...), pageArgs...)
+		queryArgs = append(airAddedArgs(asOf), pageArgs...)
 	}
 	if rank != nil {
 		ctx = withRankProjection(ctx, rank)
@@ -442,7 +421,21 @@ func sortColumn(alias string, so core.SortOrder) string {
 	}
 }
 
-func browseSecondaryOrder(alias string, specs []core.SortSpec) string {
+// browseSortColumn uses the same release/air-date projection for Added in
+// every sort position. Per-type walks can use the stored column directly.
+func browseSortColumn(alias string, typ core.MediaType, sort core.SortOrder) string {
+	if sort == core.SortAdded {
+		switch typ {
+		case core.TypeShow:
+			return alias + ".show_added_ts"
+		case "":
+			return "CASE WHEN " + alias + ".type='show' THEN " + alias + ".show_added_ts ELSE " + alias + ".released_ts END"
+		}
+	}
+	return sortColumn(alias, sort)
+}
+
+func browseSecondaryOrder(alias string, typ core.MediaType, specs []core.SortSpec) string {
 	if len(specs) == 0 {
 		return ""
 	}
@@ -453,7 +446,7 @@ func browseSecondaryOrder(alias string, specs []core.SortSpec) string {
 			dir = "DESC"
 		}
 		b.WriteString(", ")
-		b.WriteString(sortColumn(alias, s.Sort))
+		b.WriteString(browseSortColumn(alias, typ, s.Sort))
 		b.WriteString(" ")
 		b.WriteString(dir)
 	}
@@ -461,9 +454,9 @@ func browseSecondaryOrder(alias string, specs []core.SortSpec) string {
 }
 
 func browseOrder(q core.BrowseQuery) string {
-	col := sortColumn("t", q.Sort)
+	col := browseSortColumn("t", q.Filter.Type, q.Sort)
 	if q.Sort == core.SortReleased {
-		return core.ReleaseDateOrderSQL(col, q.Desc) + browseSecondaryOrder("t", q.SecondarySorts)
+		return core.ReleaseDateOrderSQL(col, q.Desc) + browseSecondaryOrder("t", q.Filter.Type, q.SecondarySorts)
 	}
 	dir := "ASC"
 	if q.Desc {
@@ -473,7 +466,7 @@ func browseOrder(q core.BrowseQuery) string {
 	if q.Sort == "" && !q.Desc {
 		dir = "DESC"
 	}
-	return col + " " + dir + browseSecondaryOrder("t", q.SecondarySorts)
+	return col + " " + dir + browseSecondaryOrder("t", q.Filter.Type, q.SecondarySorts)
 }
 
 // CountBrowsable is the library size behind a view list. The (type, browsable,
@@ -580,63 +573,12 @@ func (c *Catalog) policyKeyFilter(f core.Filter) core.Filter {
 	return f
 }
 
-// browseFilterKey distinguishes a nil IncludeKeys (no restriction) from an
-// empty list (match nothing). fmt %+v prints both as [].
 func (c *Catalog) browseCountKey(f core.Filter) string {
-	return c.consoleAvailabilityCacheKey(f) + "|" + browseFilterKey(c.policyKeyFilter(f)) + fmt.Sprintf("|rules:%s:%v:%#v:%s|extra:%#v:%s|tab:%#v:%s", f.RuleVisibility, f.ApplyCanonicalInPreview, f.PreviewRules, f.PreviewFallback, f.ExtraRules, f.ExtraFallback, f.TabRules, f.TabFallback)
+	return c.consoleAvailabilityCacheKey(f) + "|" + browseFilterKey(c.policyKeyFilter(f))
 }
 
 func browseFilterKey(f core.Filter) string {
-	f.MovieFilter, f.EpisodeFilter = nil, nil
-	f = normalizeGateCacheFilter(f)
-	group := f.Group
-	f.Group = nil
-	childVisibility := f.ChildVisibility
-	f.ChildVisibility = nil
-	// A large exclusion set (step aside holds tens of thousands of titles)
-	// keys by digest: formatting every key on each request would cost more
-	// than the page it caches.
-	excluded := ""
-	if len(f.ExcludeKeys) > inlineKeyLimit {
-		excluded = "|excluded:" + keySetDigest(f.ExcludeKeys)
-		f.ExcludeKeys = nil
-	}
-	key := fmt.Sprintf("%+v", f) + excluded
-	if childVisibility != nil {
-		key += "|child:" + browseFilterKey(*childVisibility)
-	}
-	var groupKey func(*core.FilterGroup) string
-	groupKey = func(g *core.FilterGroup) string {
-		if g == nil {
-			return ""
-		}
-		if groupHasOwnState(g) {
-			return fmt.Sprintf("state:%d:%v:%v:%v:%v:%v:%v:%d:%d:%v:%s:%s:%d", g.UserID, boolValue(g.Watched), boolValue(g.Unwatched), boolValue(g.InProgress), boolValue(g.History), boolValue(g.Favorite), boolValue(g.Watchlist), g.LastViewedAfter, g.LastViewedBefore, g.ParentOnly, g.StateField, g.StateOperator, g.StateValue) + fmt.Sprintf("|watchlist:%s", boolValue(g.OnWatchlist))
-		}
-		if g.Filter != nil {
-			return fmt.Sprintf("leaf:%v(", g.ParentOnly) + browseFilterKey(*g.Filter) + ")"
-		}
-		out := fmt.Sprintf("%s:%v(", g.Operator, g.ParentOnly)
-		for i := range g.Children {
-			out += groupKey(&g.Children[i]) + ";"
-		}
-		return out + ")"
-	}
-	key += "|group:" + groupKey(group)
-	if f.IncludeKeys != nil {
-		key += "|include"
-		for _, k := range f.IncludeKeys {
-			key += fmt.Sprintf(",%d", k)
-		}
-	}
-	return key
-}
-
-func boolValue(v *bool) string {
-	if v == nil {
-		return "nil"
-	}
-	return fmt.Sprint(*v)
+	return core.BrowseFilterKey(normalizeGateCacheFilter(f))
 }
 
 func groupHasOwnState(g *core.FilterGroup) bool {
@@ -821,6 +763,11 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 	dateConds, dateArgs := consoleAddedDateConditions(f, nowTS)
 	conds = append(conds, dateConds...)
 	args = append(args, dateArgs...)
+	resolution, resolutionArgs := c.playableResolutionSQL("t", f)
+	if resolution != "" {
+		conds = append(conds, resolution)
+		args = append(args, resolutionArgs...)
+	}
 	evidenceConds, evidenceArgs := c.consoleAvailabilityConditions(f)
 	conds = append(conds, evidenceConds...)
 	args = append(args, evidenceArgs...)
@@ -907,7 +854,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		}
 	}
 	if f.KnownAddedDate {
-		// Same membership as airAddedSQL<>0. Browse already requires the
+		// Same membership as airAddedSQL IS NOT NULL. Browse already requires the
 		// title's own premiere to be known and not in the future, and that
 		// premiere is the date-added fallback, so the filter does not walk
 		// episodes. The sort still uses airAddedSQL. released_ts>0 would drop
@@ -1055,7 +1002,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		args = append(args, a...)
 	}
 	switch {
-	case f.Type == core.TypeMovie || f.Type == core.TypeShow || (membershipOnly && owned && child):
+	case f.Type == core.TypeMovie || f.Type == core.TypeShow || (membershipOnly && child):
 		conds = append(conds, "t.type=?")
 		args = append(args, string(f.Type))
 	case f.Type == "":
@@ -1730,6 +1677,36 @@ func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) 
 	return slices.Clone(vals), err
 }
 
+// storedChildJumpSQL uses the same SQL membership as stored child browse.
+func (c *Catalog) storedChildJumpSQL(f core.Filter) (string, []any, error) {
+	alias := "e"
+	var where string
+	var args []any
+	var err error
+	if f.Type == core.TypeSeason {
+		alias = "s"
+		where, args, err = c.storedSeasonsWhere(f, false)
+	} else {
+		where, args, err = c.storedEpisodesProbeWhere(f)
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	from := " FROM catalog_titles " + alias
+	if f.Type == core.TypeSeason {
+		from += " JOIN catalog_titles t ON t.key=s.show_key"
+	}
+	return "SELECT " + c.firstCharacterBucket(alias) + ",COUNT(*)" + from + " WHERE " + where + " GROUP BY 1 ORDER BY 1", args, nil
+}
+
+func (c *Catalog) firstCharacterBucket(alias string) string {
+	bucket := jumpBucketSQL(alias + ".")
+	if store.DialectOf(c.db) == store.Postgres {
+		bucket = "(" + bucket + `) COLLATE "C"`
+	}
+	return bucket
+}
+
 func (c *Catalog) facetCacheKey(f core.Filter, facet string) string {
 	return browseFilterKey(f) + "|" + facet + c.consoleGateKey(f)
 }
@@ -1779,11 +1756,7 @@ func (c *Catalog) facetCountSQL(facet, base string) (string, error) {
 		// Titles per contentrating.Level ("0" is unrated), mildest first.
 		q = `SELECT CAST(t.content_rating_rank AS TEXT), COUNT(*) FROM catalog_titles t WHERE ` + base + ` GROUP BY t.content_rating_rank ORDER BY t.content_rating_rank ASC`
 	case "firstCharacter":
-		bucket := `CASE WHEN t.sort_title < 'a' THEN '#' WHEN t.sort_title >= 'a' AND t.sort_title < '{' THEN UPPER(SUBSTR(t.sort_title, 1, 1)) ELSE '~' END`
-		if store.DialectOf(c.db) == store.Postgres {
-			bucket = "(" + bucket + `) COLLATE "C"`
-		}
-		q = `SELECT ` + bucket + `, COUNT(*) FROM catalog_titles t WHERE ` + base + ` GROUP BY 1 ORDER BY 1 ASC`
+		q = `SELECT ` + c.firstCharacterBucket("t") + `, COUNT(*) FROM catalog_titles t WHERE ` + base + ` GROUP BY 1 ORDER BY 1 ASC`
 	default:
 		return "", fmt.Errorf("catalog: unknown facet %q", facet)
 	}
@@ -1799,22 +1772,31 @@ func (c *Catalog) countFacet(ctx context.Context, f core.Filter, facet string) (
 	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()
 	fkey := c.facetCacheKey(f, facet)
-	base, args, err := c.browseWhere(f)
-	if err != nil {
-		return nil, err
-	}
-	// The jump bar and the filter lists from their tallies: a few rows per
-	// value, not every title.
-	tallied, ok, err := c.facetFromTally(ctx, f, facet, base, args)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		tallied = nil
-	}
-	q, err := c.facetCountSQL(facet, base)
-	if err != nil {
-		return nil, err
+	var q string
+	var args []any
+	var tallied []core.FacetValue
+	if facet == "firstCharacter" && (f.Type == core.TypeSeason || f.Type == core.TypeEpisode) {
+		var err error
+		q, args, err = c.storedChildJumpSQL(f)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		base, values, err := c.browseWhere(f)
+		if err != nil {
+			return nil, err
+		}
+		args = values
+		// Use maintained bucket counts when the selection is tallied.
+		if values, ok, err := c.facetFromTally(ctx, f, facet, base, args); err != nil {
+			return nil, err
+		} else if ok {
+			tallied = values
+		}
+		q, err = c.facetCountSQL(facet, base)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var out []core.FacetValue
 	next := func() (core.FacetValue, bool, error) {

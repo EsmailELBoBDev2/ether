@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -115,6 +116,27 @@ func (s *sqlStore) savePage(ctx context.Context, p core.RowPage) error {
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO personalize_pages(page, document, revision) VALUES(?,?,?)
 ON CONFLICT(page) DO UPDATE SET document=excluded.document, revision=excluded.revision`, string(p.Key), string(b), p.Revision)
+	return err
+}
+
+func (s *sqlStore) savePageAtRevision(ctx context.Context, p core.RowPage, previous int64) error {
+	b, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	var res sql.Result
+	if previous == 0 {
+		res, err = s.db.ExecContext(ctx, `INSERT INTO personalize_pages(page, document, revision) VALUES(?,?,?) ON CONFLICT(page) DO NOTHING`, string(p.Key), string(b), p.Revision)
+	} else {
+		res, err = s.db.ExecContext(ctx, `UPDATE personalize_pages SET document=?, revision=? WHERE page=? AND revision=?`, string(b), p.Revision, string(p.Key), previous)
+	}
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n != 1 {
+		return ErrPageConflict
+	}
 	return err
 }
 
@@ -247,12 +269,15 @@ func (e *Engine) savePage(ctx context.Context, p core.RowPage, scope *int64) (co
 			}
 		}
 	}
-	if _, err := e.bindEtherCollections(ctx, &p); err != nil {
+	if err := e.rebindEtherOptionEdits(ctx, &p, cur, false); err != nil {
 		return p, err
 	}
-	p.Revision++
+	if _, err := e.bindEtherCollections(reqmemo.With(ctx), &p); err != nil {
+		return p, err
+	}
+	p.Revision = cur.Revision + 1
 	p.UpdatedAt = e.now()
-	if err := e.store.savePage(ctx, p); err != nil {
+	if err := e.store.savePageAtRevision(ctx, p, cur.Revision); err != nil {
 		return p, err
 	}
 	e.mu.Lock()

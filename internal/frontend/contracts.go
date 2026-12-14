@@ -201,23 +201,26 @@ type ViewFacet struct {
 
 // FacetBucket is one discrete filter bucket for a plugin library facet.
 type FacetBucket struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	Count int    `json:"count"`
+	ID              string `json:"id"`
+	Label           string `json:"label"`
+	Count           int    `json:"count"`
+	CountLowerBound bool   `json:"countLowerBound,omitempty"`
 }
 
 // FacetCollection is one facet-backed collection entry with its newest item.
 type FacetCollection struct {
-	ID         string      `json:"id"`
-	Name       string      `json:"name"`
-	ItemCount  int         `json:"itemCount"`
-	NewestItem *core.Title `json:"-"`
+	ID              string      `json:"id"`
+	Name            string      `json:"name"`
+	ItemCount       int         `json:"itemCount"`
+	NewestItem      *core.Title `json:"-"`
+	CountLowerBound bool        `json:"countLowerBound,omitempty"`
 }
 
 // FacetCollectionPage is one page of facet-backed collections.
 type FacetCollectionPage struct {
-	Items []FacetCollection
-	More  bool
+	Items      []FacetCollection
+	More       bool
+	Incomplete bool
 }
 
 // LibraryFacetBuckets is an optional Experience capability returning discrete
@@ -636,7 +639,17 @@ const (
 	ContinuationUnknown   Continuation = "unknown"
 )
 
+// SearchRank is an authorized match in the bounded search order.
+type SearchRank struct {
+	Key        core.RatingKey
+	ExactTitle bool
+}
+
 type SearchPage struct {
+	// Rank lists the bounded matches in order, before the page is hydrated.
+	// Page.Total counts this window. TotalExact is true when the source also
+	// establishes the count for the entire query.
+	Rank         []SearchRank
 	Descriptive  *DescriptiveSearchStatus
 	Page         core.Page
 	TotalExact   bool
@@ -824,13 +837,24 @@ type PrerollRequest = core.PrerollRequest
 type PrerollClip = core.PrerollClip
 type PrerollPlay = core.PrerollPlay
 
+// PrerollMediaInfo is the converted clip's media info (H.264 High, AAC stereo,
+// faststart MP4).
+func PrerollMediaInfo(clip PrerollClip) MediaInfo {
+	return MediaInfo{
+		Container: "mp4", Duration: clip.Duration, Size: clip.Size, BitrateKbps: clip.BitrateKbps,
+		Streams: []StreamInfo{
+			{Index: 0, Type: "video", Codec: "h264", Profile: "high", Width: clip.Width, Height: clip.Height, PixelFormat: "yuv420p", Default: true},
+			{Index: 1, Type: "audio", Codec: "aac", Profile: "lc", Channels: 2, SampleRate: 48000, Default: true},
+		},
+	}
+}
+
 // Prerolls are the owner's pre-rolls (#298), served as the first intro of
 // a fresh movie or episode play. Intro reports the pre-roll before an item
 // the front end already authorized (with its placement,
 // PrerollBeforeTrailers or PrerollAfterTrailers), or false. Lookup and
 // Open serve a ready pre-roll; it has no parent, and any signed-in viewer
-// may play it. Started records a play once per viewer, pre-roll and
-// feature.
+// may play it. Started records a play once per selected attempt.
 type Prerolls interface {
 	Intro(ctx context.Context, viewer *Viewer, device Device, item ItemDetail, away bool) (Extra, string, bool, error)
 	Lookup(ctx context.Context, key RatingKey) (Extra, bool)
@@ -896,6 +920,11 @@ type SubtitleSidecarCatalog interface {
 	CachedSidecars(ctx context.Context, t *Title, u *User, embedded []StreamInfo) []StreamInfo
 }
 
+// CachedReleaseSidecarCatalog tops up media already bound to a concrete release.
+type CachedReleaseSidecarCatalog interface {
+	CachedReleaseSidecars(context.Context, *Title, *User, MediaInfo, core.Release) []StreamInfo
+}
+
 // SubtitleSearchOffer is one subtitle search result.
 type SubtitleSearchOffer struct {
 	ID              int64  // provider file id, passed back to DownloadSubtitle
@@ -933,6 +962,7 @@ type Extra struct {
 	PublishedAt                             time.Time
 	Duration                                time.Duration
 	Height                                  int
+	Preroll                                 *PrerollClip
 	ClientOnly                              bool // playback requires the viewer's device
 	ActivePicture                           *ActivePicture
 }
@@ -988,6 +1018,10 @@ type ExternalRequest struct {
 // Limit defaults to 50; larger requests are capped at 500.
 type CollectionQuery struct {
 	Order core.CollectionOrderRequest
+	// MatchTitle applies the protocol's title predicate before counting and paging.
+	MatchTitle func(string) bool
+	// CountOnly returns the matching total without constructing an output page.
+	CountOnly bool
 	// AuthoredOnly omits catalogue franchises from this listing.
 	AuthoredOnly bool
 	// ServerOnly omits profile-owned collections before constructing a page.
@@ -1001,6 +1035,8 @@ type CollectionQuery struct {
 	NoTotal bool
 	// After seeks from the last visible collection for a cursor client.
 	// Offset remains available when the collection source cannot seek.
+	// Revision binds a continuation to its original collection order.
+	Revision      string
 	After         core.RatingKey
 	ViewID        string
 	Query         string
@@ -1008,17 +1044,20 @@ type CollectionQuery struct {
 	Offset, Limit int
 }
 type CollectionPage struct {
-	Items []core.Collection
-	Total int
+	Items    []core.Collection
+	Total    int
+	Revision string
 }
 
 // PageQuery defaults nonpositive Limit to 50 and caps it at 500.
 type PageQuery struct {
 	// NamesOnly skips sample-title reads on catalogue facet pages.
-	NamesOnly     bool
-	Offset, Limit int
-	Query         string
-	Level         string
+	NamesOnly           bool
+	Offset, Limit       int
+	Query               string
+	Level               string
+	Sort                core.SortSpec // Used by playlist header listings.
+	StoredPlaylistsOnly bool          // Excludes rule-based playlists before paging.
 }
 
 // PlaylistPage is one viewer's own playlists. Item keys are titles that
@@ -1055,10 +1094,11 @@ var (
 
 // PlaylistEntry pairs a stable entry identifier with a visible playlist title.
 type PlaylistEntry struct {
-	EntryID    string
-	StorageID  int64
-	Occurrence int // zero-based among visible entries with this title key
-	Title      core.Title
+	EntryID   string
+	StorageID int64
+	Title     core.Title
+	// Occurrence is the zero-based position among visible entries of this title.
+	Occurrence int
 	// AddedAt is when the entry was added; zero when unknown.
 	AddedAt time.Time
 }
@@ -1411,9 +1451,19 @@ const (
 	StreamHTTP   StreamFormat = "http"
 )
 
+const (
+	// SiloLiveRecoveryPrefix reserves a scoped HLS namespace for the replacement timeline.
+	SiloLiveRecoveryPrefix   = "segment/silo-recovery-"
+	SiloLiveRecoveryPlaylist = SiloLiveRecoveryPrefix + "index.m3u8"
+)
+
 // StreamRequest describes output, not an upstream URL or credential. The
 // broker owns the input, decision and stream grant.
 type StreamRequest struct {
+	// StartedDecision receives the actual output on successful conversion.
+	// Playback DTOs use it when the stream differs from the advisory plan.
+	StartedDecision *Decision
+
 	// AdaptiveHLS opts into rendition selection by the HLS player.
 	AdaptiveHLS bool
 	// AdaptiveMaxBitrate is the client-requested peak in bits per second.
@@ -1623,14 +1673,15 @@ type Session struct {
 	Protocol      Protocol
 	ViewerID      int64
 	// ClientSessionID is a non-secret protocol installation/session identifier.
-	ClientSessionID string
-	Device          core.Device
-	Item            core.RatingKey
-	Channel         string
-	Multiview       *MultiviewTarget
-	Media           *core.MediaInfo
-	StartedAt       time.Time
-	Capabilities    *SessionCapabilities
+	ClientSessionID        string
+	Device                 core.Device
+	Item                   core.RatingKey
+	Channel                string
+	Multiview              *MultiviewTarget
+	LiveQualityUnavailable bool `json:"-"` // the live source cannot be retuned at another quality
+	Media                  *core.MediaInfo
+	StartedAt              time.Time
+	Capabilities           *SessionCapabilities
 	// PlayMethod is the broker's live delivery decision for this session:
 	// "DirectPlay", "DirectStream" (remux) or "Transcode". Empty when the
 	// session is idle, live, or restored on another cluster node.
@@ -1702,8 +1753,23 @@ type Command struct {
 	Message             string
 	ControllerSessionID string
 }
+
+// EventCause identifies the committed mutation behind an invalidation.
+type EventCause uint8
+
+const (
+	EventCauseAvailable EventCause = iota + 1
+	EventCauseUnavailable
+	EventCauseWatched
+	EventCauseUnwatched
+	EventCauseFavorite
+	EventCauseWatchlist
+	EventCauseNotInterested
+)
+
 type Event struct {
 	Type     string
+	Cause    EventCause
 	ViewerID int64
 	// ActorViewerID is set from the authenticated actor for SessionCommand;
 	// zero denotes a system-originated stop without an authenticated actor.
@@ -1730,17 +1796,23 @@ type Event struct {
 // Width and Height are one thumbnail in pixels. Columns and Rows are the
 // grid inside each sheet. Interval is the time between thumbnails.
 type TrickplayOffer struct {
-	Width, Height int
-	Columns, Rows int
-	Count         int
-	Interval      time.Duration
-	Bandwidth     int
-	CoverageUntil time.Duration
-	Revision      uint64
-	Generating    bool
+	Width, Height  int
+	Columns, Rows  int
+	Count          int
+	Interval       time.Duration
+	Bandwidth      int
+	CoverageUntil  time.Duration
+	Revision       uint64
+	Generating     bool
+	SourceRevision string // internal identity of the offered playback source
 	// Failed suppresses a speculative pre-play offer for an active source.
 	// It is only set on an absent offer.
 	Failed bool
+}
+
+// SheetCount returns the number of sheets in the advertised preview grid.
+func (o TrickplayOffer) SheetCount() int {
+	return core.NewTrickplayGrid(o.Count, o.Columns, o.Rows).SheetCount
 }
 
 // TrickplaySheetResult is one rendered or revalidated trickplay sheet.
@@ -1798,6 +1870,11 @@ type ScopedMedia interface {
 type EventScope struct {
 	Viewer *core.Viewer
 	Owner  bool
+	// CommandsOnly keeps unrelated events out of a playback control socket.
+	CommandsOnly bool
+	// EchoDeviceID opts a Silo event listener into device-level echo
+	// suppression. It does not subscribe the device to playback commands.
+	EchoDeviceID string
 	// Protocol suppresses this surface's own user-data invalidations.
 	Protocol Protocol
 	// SessionID selects the authenticated client session for targeted commands.
@@ -1965,29 +2042,34 @@ type BackgroundSubtitlePick interface {
 }
 
 const (
-	TrickplayCoarseInterval = core.TrickplayCoarseInterval
-	TrickplayMaxJPEGBytes   = core.TrickplayMaxJPEGBytes
-	TrickplayMaxDuration    = 24 * time.Hour
-	TrickplayRows           = 2
-	TrickplayColumns        = 5
+	TrickplayCoarseInterval  = core.TrickplayCoarseInterval
+	TrickplayMaxJPEGBytes    = core.TrickplayMaxJPEGBytes
+	TrickplayMaxDuration     = core.TrickplayMaxDuration
+	TrickplayDefaultInterval = core.TrickplayDefaultInterval
+	TrickplayDefaultWidth    = core.TrickplayDefaultWidth
+	TrickplayRows            = 2
+	TrickplayColumns         = 5
+	FindroidTrickplayColumns = 10
+	FindroidTrickplayRows    = 10
 )
 
 // DescribeTrickplay gives clients a sheet shape before any JPEG has arrived.
 func DescribeTrickplay(duration, interval time.Duration, width int) (TrickplayOffer, bool) {
-	if duration <= 0 || duration > TrickplayMaxDuration || interval <= 0 || width <= 0 {
+	count := core.TrickplayCellCount(duration, interval)
+	if count == 0 || width <= 0 {
 		return TrickplayOffer{}, false
 	}
 	return TrickplayOffer{
 		Width: width, Height: core.TrickplayPreviewHeight,
 		Columns: TrickplayColumns, Rows: TrickplayRows,
-		Count: int((duration + interval - 1) / interval), Interval: interval,
+		Count: count, Interval: interval,
 	}, true
 }
 
 // FindroidSheetOffer keeps the full timestamp grid but packs more cells per
 // response. Findroid 1.2 fetches and crops every sheet before showing any image.
 func FindroidSheetOffer(offer TrickplayOffer) TrickplayOffer {
-	offer.Columns, offer.Rows = 10, 10
+	offer.Columns, offer.Rows = FindroidTrickplayColumns, FindroidTrickplayRows
 	offer.Height = core.TrickplayPreviewHeight
 	return offer
 }
@@ -1997,8 +2079,24 @@ type SourceTrickplay interface {
 	SourceTrickplay(context.Context, *PlaySession, bool, *time.Duration) bool
 }
 
-// ItemTrickplayBIF serves a coarse index for the authorized playing item.
+// ItemTrickplayBIF serves the provider’s coarse index for the authorized playing
+// item, at the single width used to generate that index.
 type ItemTrickplayBIF interface {
 	ItemTrickplayBIF(context.Context, SessionAccess, RatingKey) ([]byte, error)
 	ItemTrickplayFrame(context.Context, SessionAccess, RatingKey, time.Duration) ([]byte, error)
+}
+
+// MusicParentGroup contains alternative parents or credited people for one
+// filter dimension. An item must match at least one member of every group.
+type MusicParentGroup struct {
+	Keys      []core.RatingKey
+	PersonIDs []int64
+	Recursive bool
+}
+
+// MusicParentReader pages a stored music scope without projecting the full
+// matching subtree. Implementations can decline scopes that include virtual
+// children or policies the indexed reader cannot apply.
+type MusicParentReader interface {
+	MusicParentItems(context.Context, *Viewer, Device, string, []MusicParentGroup, ItemQuery) (Page, bool, error)
 }

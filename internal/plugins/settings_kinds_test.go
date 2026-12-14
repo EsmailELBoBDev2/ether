@@ -2,6 +2,10 @@ package plugins
 
 import (
 	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -64,4 +68,36 @@ func TestSettingKindsTextareaColorRows(t *testing.T) {
 	if err := validateSettingsValues(schema, map[string]any{"birthdays": many}); err == nil {
 		t.Error("too many rows accepted")
 	}
+
+	raw, err := os.ReadFile("../../sdk/typescript/testdata/settings-normalization.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Schema json.RawMessage
+		Cases  []struct {
+			Input, Settings map[string]any
+			Errors          map[string]string
+		}
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	for _, example := range fixture.Cases {
+		values := NonSecretSettings(example.Input, fixture.Schema, nil)
+		problems := map[string]string{}
+		if err := validateSettingsValues(fixture.Schema, values); err != nil {
+			var validation *ValidationError
+			if !errors.As(err, &validation) {
+				t.Fatal(err)
+			}
+			for _, field := range validation.Fields {
+				problems[field.Field] = field.Message
+			}
+		}
+		if !maps.Equal(problems, example.Errors) || !reflect.DeepEqual(values, example.Settings) {
+			t.Errorf("input %v: normalized %v, errors %v; want %v, %v", example.Input, values, problems, example.Settings, example.Errors)
+		}
+	}
+
 }

@@ -8,15 +8,15 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
-func (s *State) explicitProgressAt(ctx context.Context, user int64, key core.RatingKey, w progressWrite) error {
-	return s.updateAt(ctx, user, []core.RatingKey{key}, w.at, func(cur *row, now time.Time) (bool, bool, []Event) {
+func (s *State) explicitProgressChange(ctx context.Context, user int64, key core.RatingKey, w progressWrite) rowChange {
+	return func(cur *row, now time.Time) (bool, bool, []Event) {
 		if !w.at.IsZero() && watchWriteStale(ctx, now, cur.watchAt) {
 			cur.skipSave = true
 			return false, false, nil
 		}
 		before := cur.ws.ViewOffset
 		complete := reduceWatchAction(cur, w, now, s.ResumeAfter()).completed
-		ev := Event{Kind: EventProgress, UserID: user, Key: key, Offset: w.offset, HasOffset: !w.origin.TimelinePositionOmitted, Duration: cur.ws.Duration, Completed: complete, State: w.timelineState, At: now}
+		ev := Event{Kind: EventProgress, UserID: user, Key: key, Offset: w.offset, HasOffset: !w.origin.TimelinePositionOmitted, Duration: cur.ws.Duration, Completed: complete, Offline: w.state == "explicit-offline-complete" || w.state == "explicit-offline-clear", State: w.timelineState, At: now}
 		if complete {
 			ev.Fraction = 1
 			completion := ev
@@ -34,7 +34,7 @@ func (s *State) explicitProgressAt(ctx context.Context, user int64, key core.Rat
 		}
 		ev.ResumeSet, ev.Resume = !w.skipResume && cur.ws.ViewOffset != before, cur.ws.ViewOffset
 		return false, false, []Event{ev}
-	})
+	}
 }
 
 // ApplyWatchMutation persists a decision already made by the caller's policy.

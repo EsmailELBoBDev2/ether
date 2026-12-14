@@ -86,15 +86,20 @@ func (s *Service) storeRuntimeReview(ctx context.Context, root Root, f File, nee
 	const sameMatch = ` WHERE id=? AND match_state='matched' AND manual=0 AND match_source=?
 		AND title_key=? AND season=? AND probe=? AND missing_since=0 AND unreadable=0`
 	args := []any{f.ID, f.MatchSource, int64(f.TitleKey), f.Season, f.Probe}
-	if !needsLook {
-		_, err := s.db.ExecContext(ctx, `UPDATE local_files SET runtime_reviewed=1`+sameMatch, args...)
-		return err
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := s.fenceScan(ctx, tx, root.ID); err != nil {
+		return err
+	}
+	if !needsLook {
+		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET runtime_reviewed=1`+sameMatch, args...); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	result, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='needs_look', title_key=0,
 		tmdb=0, imdb='', tvdb=0, anidb=0, season=-1, runtime_reviewed=1, updated_at=?`+
 		sameMatch, append([]any{s.now().Unix()}, args...)...)

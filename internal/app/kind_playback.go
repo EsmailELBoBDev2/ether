@@ -68,7 +68,7 @@ func (a *App) pluginKindVersions(ctx context.Context, viewer *core.Viewer, key c
 	if a == nil || viewer == nil {
 		return nil, core.ErrNotFound
 	}
-	if fileID, ok := key.LocalFileID(); ok && a.spikeLibrary == nil {
+	if _, ok := key.LocalFileID(); ok && a.spikeLibrary == nil {
 		_, item, file, err := a.personalPlayableTitle(ctx, viewer, key, false)
 		if err != nil {
 			return nil, err
@@ -77,13 +77,12 @@ func (a *App) pluginKindVersions(ctx context.Context, viewer *core.Viewer, key c
 		if svc == nil {
 			return nil, core.ErrNotFound
 		}
-		rel := svc.PersonalRelease(ctx, item, file.Probe)
-		storedMedia, hasProbe, _ := svc.MediaInfoOf(ctx, fileID)
-		if hasProbe {
-			if rel.Size > storedMedia.Size {
-				storedMedia.Size = rel.Size
-				storedMedia.FileSize = rel.Size
-			}
+		playback, err := svc.PersonalRelease(ctx, item, file)
+		if err != nil {
+			return nil, core.ErrNotAvailable
+		}
+		rel, storedMedia := playback.Release, playback.Media
+		if !storedMedia.Estimated {
 			a.attachLocalReleaseSidecars(ctx, &core.Resolution{Release: rel}, &storedMedia)
 		}
 		label := releaseparse.VersionLabelFromMedia(rel, storedMedia)
@@ -145,18 +144,21 @@ func (a *App) kindSourceFunc() func(context.Context, *core.Viewer, core.RatingKe
 			if svc == nil {
 				return nil, core.ErrNotFound
 			}
-			rel := svc.PersonalRelease(ctx, item, file.Probe)
+			playback, err := svc.PersonalRelease(ctx, item, file)
+			if err != nil {
+				return nil, core.ErrNotAvailable
+			}
+			rel, storedMedia := playback.Release, playback.Media
 			var storedPtr *core.MediaInfo
-			if storedMedia, hasProbe, merr := svc.MediaInfoOf(ctx, fileID); merr == nil && hasProbe && storedMedia.HasPlayableMedia() {
-				if rel.Size > storedMedia.Size {
-					storedMedia.Size = rel.Size
-					storedMedia.FileSize = rel.Size
-				}
+			if storedMedia.HasPlayableMedia() {
 				a.attachLocalReleaseSidecars(ctx, &core.Resolution{Release: rel}, &storedMedia)
 				storedPtr = &storedMedia
 			}
 			liveApp := core.LiveApp(ctx)
 			titleCopy := *title
+			if playback.PartCount > 1 {
+				titleCopy.Runtime = storedMedia.Duration
+			}
 			in := &core.KindInput{
 				Title:       &titleCopy,
 				SourceID:    key.String(),
@@ -177,7 +179,7 @@ func (a *App) kindSourceFunc() func(context.Context, *core.Viewer, core.RatingKe
 						return nil, core.Release{}, core.ErrVersionUnavailable
 					}
 				}
-				src, err := svc.OpenSource(core.WithCatalogViewer(octx, viewer), fileID, rel.ID)
+				src, err := svc.OpenSourceGUID(core.WithCatalogViewer(octx, viewer), rel.GUID, rel.ID)
 				if err != nil {
 					return nil, core.Release{}, err
 				}
@@ -243,6 +245,9 @@ func (a *App) kindSourceFunc() func(context.Context, *core.Viewer, core.RatingKe
 				return nil, core.Release{}, err
 			}
 			source, release := kindMediaCandidate(media, key)
+			if a.loudness != nil {
+				a.loudness.ObserveSource(octx, key, media)
+			}
 			return source, release, nil
 		}
 		in.Open = func(octx context.Context) (core.MediaSource, error) {

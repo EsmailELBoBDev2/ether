@@ -1,10 +1,9 @@
 package vela
 
 import (
-	"cmp"
 	"crypto/rand"
 	"encoding/base64"
-	"io"
+	"errors"
 	"math"
 	"net/http"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/rangefile"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reading"
 )
 
@@ -28,20 +26,15 @@ const (
 var readingFormats = reading.Formats
 
 type readTicket struct {
-	mu        sync.RWMutex
-	closed    bool
-	media     *frontend.KindMedia
-	access    ticketAccess
-	format    string
-	mimeType  string
-	name      string
-	identity  string
-	modTime   time.Time
-	size      int64
-	createdAt time.Time
-	expiresAt time.Time
-	lastUsed  time.Time
-	expiry    *time.Timer
+	mu             sync.RWMutex
+	closed         bool
+	media          *frontend.KindMedia
+	access         ticketAccess
+	representation reading.Representation
+	createdAt      time.Time
+	expiresAt      time.Time
+	lastUsed       time.Time
+	expiry         *time.Timer
 }
 
 func (t *readTicket) close() {
@@ -102,13 +95,12 @@ func (i *instance) read(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	access := ticketAccess{viewerID: v.ID, scope: scope, device: dev, key: k}
-	detail, e := i.host.Experience.Item(r.Context(), access.itemRequest(v))
+	detail, e := i.host.Experience.Item(frontend.WithNoContainerExpand(r.Context()), access.itemRequest(v))
 	if e != nil {
 		fail(w, e, r)
 		return
 	}
-	if !k.IsPluginKey() || !reading.IsBookTitle(detail.Title) ||
-		detail.Unavailable != nil || (detail.CanRead != nil && !*detail.CanRead) {
+	if !reading.CanOpen(detail) {
 		problem(w, 400, "request", "not_readable")
 		return
 	}
@@ -117,11 +109,14 @@ func (i *instance) read(w http.ResponseWriter, r *http.Request) {
 		fail(w, e, r)
 		return
 	}
-	if media == nil {
+	if !reading.StreamReady(media) {
+		if media != nil && media.Closer != nil {
+			_ = media.Closer.Close()
+		}
 		fail(w, frontend.ErrNotAvailable, r)
 		return
 	}
-	format, mimeType, ok := reading.DetectFormat(media, detail.Title)
+	rep, ok := reading.Describe(r.Context(), media, detail.Title)
 	if !ok {
 		if media.Closer != nil {
 			_ = media.Closer.Close()
@@ -143,30 +138,20 @@ func (i *instance) read(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	expires := now.Add(readTicketTTL)
-	name := reading.Filename(media.Name, detail.Title.Title, format)
-	modTime := media.Release.PubDate
-	if modTime.IsZero() {
-		modTime = detail.Title.UpdatedAt
-	}
 	entry := &readTicket{
-		media:     media,
-		access:    access,
-		format:    format,
-		mimeType:  mimeType,
-		name:      name,
-		identity:  cmp.Or(media.Release.ID, "book:"+k.String()+":"+name),
-		modTime:   modTime,
-		size:      media.Size,
-		createdAt: now,
-		expiresAt: expires,
-		lastUsed:  now,
+		media:          media,
+		access:         access,
+		representation: rep,
+		createdAt:      now,
+		expiresAt:      expires,
+		lastUsed:       now,
 	}
 	i.storeReadTicket(token, entry, now)
 
 	out := object{
 		"titleId":   detail.Title.Key.String(),
-		"format":    format,
-		"mimeType":  mimeType,
+		"format":    rep.Format,
+		"mimeType":  rep.MIME,
 		"url":       "/vela/v0/read/" + token,
 		"expiresAt": expires.Format(time.RFC3339),
 	}
@@ -199,8 +184,8 @@ func (i *instance) readFile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	detail, err := i.host.Experience.Item(r.Context(), entry.access.itemRequest(viewer))
-	if err != nil || !reading.IsBookTitle(detail.Title) || detail.Unavailable != nil || (detail.CanRead != nil && !*detail.CanRead) {
+	detail, err := i.host.Experience.Item(frontend.WithNoContainerExpand(r.Context()), entry.access.itemRequest(viewer))
+	if err != nil || !reading.CanOpen(detail) {
 		http.NotFound(w, r)
 		return
 	}
@@ -210,16 +195,13 @@ func (i *instance) readFile(w http.ResponseWriter, r *http.Request) {
 	}
 	entry.mu.RLock()
 	defer entry.mu.RUnlock()
-	if entry.closed || entry.media == nil || entry.media.ReaderAt == nil || entry.size < 0 {
+	if entry.closed || entry.media == nil {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", entry.mimeType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "sandbox")
-	w.Header().Set("Cache-Control", "no-store")
-	sr := io.NewSectionReader(reading.ContextReaderAt(r.Context(), entry.media.ReaderAt), 0, entry.size)
-	rangefile.Serve(w, r, entry.name, entry.identity, entry.size, entry.modTime, sr)
+	entry.representation.Serve(w, r, entry.media.ReaderAt, nil)
 }
 
 func (i *instance) readingProgress(w http.ResponseWriter, r *http.Request) {
@@ -238,8 +220,13 @@ func (i *instance) readingProgress(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "not-found", "not_found")
 		return
 	}
-	if _, e := i.host.Experience.Item(r.Context(), frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: k}); e != nil {
+	detail, e := i.host.Experience.Item(frontend.WithNoContainerExpand(r.Context()), frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: k})
+	if e != nil {
 		fail(w, e, r)
+		return
+	}
+	if !reading.IsBookLeaf(detail.Title) {
+		problem(w, 400, "request", "not_readable")
 		return
 	}
 	var b struct {
@@ -282,6 +269,10 @@ func (i *instance) readingProgress(w http.ResponseWriter, r *http.Request) {
 		Label:      label,
 		ObservedAt: observedAt,
 	})
+	if errors.Is(err, reading.ErrNotReadable) {
+		problem(w, 400, "request", "not_readable")
+		return
+	}
 	if err != nil {
 		fail(w, err, r)
 		return

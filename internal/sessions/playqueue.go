@@ -178,25 +178,7 @@ func (s *PlayQueues) AddItems(q *PlayQueue, keys []core.RatingKey, pre []QueueIt
 	if items == nil {
 		items = s.newItemsLocked(keys)
 	}
-	if len(items) == 0 {
-		return // a no-op must not invalidate the client's queue version
-	}
-	items = append([]QueueItem(nil), items...)
-	for i := range items {
-		items[i].Added = true
-	}
-	at := min(q.Selected+1, len(q.Items))
-	if !next {
-		for at < len(q.Items) && q.Items[at].Added {
-			at++
-		}
-		q.LastAdded = items[len(items)-1].ID
-	}
-	q.Items = append(q.Items[:at], append(items, q.Items[at:]...)...)
-	if q.Shuffled {
-		q.Original = append(q.Original, items...)
-	}
-	q.Version++
+	q.InsertQueueItems(items, next)
 }
 
 // Forget drops a cached queue another node changed.
@@ -436,8 +418,8 @@ func QueueItemIndex(items []QueueItem, id int64) int {
 	return frontend.QueueItemIndex(items, id)
 }
 
-// Controls preserve the playing identity while every other slot receives a
-// newly allocated identity. This also applies when the requested state repeats.
+// Controls preserve the playing and explicitly added occurrences. Other
+// slots receive new Plex IDs even when the requested state repeats.
 func (s *PlayQueues) Reshuffle(q *PlayQueue, shuffled bool) {
 	oldVersion := q.Version
 	saved := *q // the slices are replaced, never edited in place
@@ -473,7 +455,7 @@ func (s *PlayQueues) Reshuffle(q *PlayQueue, shuffled bool) {
 	}
 	ids := map[int64]int64{}
 	for i := range q.Items {
-		if i != q.Selected {
+		if i != q.Selected && !q.Items[i].Added {
 			ids[q.Items[i].ID] = minted[i].ID
 			q.Items[i].ID = minted[i].ID
 		}

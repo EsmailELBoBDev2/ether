@@ -130,8 +130,8 @@ func TestPlexBranchingVideoChildUnderMusicArtist(t *testing.T) {
 		t.Fatalf("artist ?includeExtras=1 = %+v, want 1 extra clip", artistResp.MediaContainer.Metadata)
 	}
 	extra0 := artistResp.MediaContainer.Metadata[0].Extras.Metadata[0]
-	if extra0["type"] != "clip" || extra0["title"] != "Live at Newport 1958" || extra0["subtype"] != "musicVideo" || extra0["extraType"] != float64(4) {
-		t.Fatalf("artist extra[0] = %+v, want clip/musicVideo", extra0)
+	if extra0["type"] != "clip" || extra0["title"] != "Live at Newport 1958" || extra0["subtype"] != "concert" || extra0["extraType"] != float64(9) {
+		t.Fatalf("artist extra[0] = %+v, want clip/concert", extra0)
 	}
 
 	// 3. /library/metadata/{artist}/extras lists the concert clip.
@@ -147,7 +147,7 @@ func TestPlexBranchingVideoChildUnderMusicArtist(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &extrasResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(extrasResp.MediaContainer.Metadata) != 1 || extrasResp.MediaContainer.Metadata[0]["type"] != "clip" || extrasResp.MediaContainer.Metadata[0]["subtype"] != "musicVideo" {
+	if len(extrasResp.MediaContainer.Metadata) != 1 || extrasResp.MediaContainer.Metadata[0]["type"] != "clip" || extrasResp.MediaContainer.Metadata[0]["subtype"] != "concert" {
 		t.Fatalf("artist /extras = %+v, want 1 concert clip", extrasResp.MediaContainer.Metadata)
 	}
 
@@ -200,7 +200,7 @@ func TestPlexBranchingVideoChildUnderMusicArtist(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &conResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(conResp.MediaContainer.Metadata) != 1 || conResp.MediaContainer.Metadata[0]["type"] != "clip" || conResp.MediaContainer.Metadata[0]["subtype"] != "musicVideo" {
+	if len(conResp.MediaContainer.Metadata) != 1 || conResp.MediaContainer.Metadata[0]["type"] != "clip" || conResp.MediaContainer.Metadata[0]["subtype"] != "concert" {
 		t.Fatalf("concert metadata = %+v, want type=clip", conResp.MediaContainer.Metadata)
 	}
 

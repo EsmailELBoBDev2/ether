@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
@@ -24,12 +25,13 @@ const maxRemoteLookupsPerRun = 100
 // order (full titles when they came from TMDB, so they can be joined to the
 // catalogue), plus problems worth showing the owner.
 type sourceResult struct {
-	err        error
-	titles     []core.Title
-	keys       []core.RatingKey // keys known to be in the catalogue already
-	all        bool             // the whole catalogue
-	warnings   []string
-	incomplete bool
+	err         error
+	titles      []core.Title
+	keys        []core.RatingKey // keys known to be in the catalogue already
+	all         bool             // the whole catalogue
+	warnings    []string
+	incomplete  bool
+	partialList string
 	// assured lists, per title, the rules TMDB guaranteed when the rules
 	// were pushed into this source's discover query.
 	assured map[core.RatingKey][]*rule
@@ -102,7 +104,7 @@ func (s *Service) region(src string) string {
 // "all", the spec's rules are added to the query where TMDB can express
 // them, so the source returns the titles that match (not just the most
 // popular ones) and exact rules are guaranteed for what comes back.
-func (s *Service) discoverInto(ctx context.Context, sp *core.CollectionSpec, kind string, q url.Values, rules []*rule, want int, res *sourceResult, what string) {
+func (s *Service) discoverInto(ctx context.Context, sp *core.CollectionSpec, kind string, q url.Values, rules []*rule, want int, res *sourceResult, what string, now time.Time) {
 	var covered []*rule
 	if sp.Match == MatchAll {
 		for _, r := range rules {
@@ -110,7 +112,7 @@ func (s *Service) discoverInto(ctx context.Context, sp *core.CollectionSpec, kin
 				continue
 			}
 			extra := url.Values{}
-			if ok, exact := s.translateDiscover(ctx, r, kind, extra); ok && mergeParams(q, extra) && exact {
+			if ok, exact := s.translateDiscover(ctx, r, kind, extra, now); ok && mergeParams(q, extra) && exact {
 				covered = append(covered, r)
 			}
 		}
@@ -203,12 +205,12 @@ func stricter(k, a, b string) string {
 
 // gather runs one source through its registered kind. Unknown kinds are
 // skipped silently here; Validate rejects them before a spec is saved.
-func (s *Service) gather(ctx context.Context, sp *core.CollectionSpec, src core.CollectionSource, rules []*rule) sourceResult {
+func (s *Service) gather(ctx context.Context, sp *core.CollectionSpec, src core.CollectionSource, rules []*rule, now time.Time) sourceResult {
 	kinds := kindsFor(sp.MediaType)
 	if src.MediaType == MediaMovie || src.MediaType == MediaShow {
 		kinds = kindsFor(src.MediaType)
 	}
-	g := &Gather{Ctx: ctx, Svc: s, Spec: sp, Src: src, Rules: rules, Want: wantFor(sp), Kinds: kinds}
+	g := &Gather{Ctx: ctx, Svc: s, Spec: sp, Src: src, Rules: rules, Want: wantFor(sp), Kinds: kinds, now: now}
 	if k, ok := s.kindRegistry().Lookup(src.Kind); ok {
 		k.Gather(g)
 	} else if strings.HasPrefix(src.Kind, "plugin:") {

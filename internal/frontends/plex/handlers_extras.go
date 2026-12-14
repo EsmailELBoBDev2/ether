@@ -18,6 +18,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/plexextra"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rangefile"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
@@ -242,7 +243,7 @@ func (s *Server) extraMetadata(ctx context.Context, e frontend.ExtraClip, parent
 		Art:             s.artURL(parent),
 		ContentRating:   parent.ContentRating,
 		Duration:        ms(e.Duration),
-		Extra:           []model.Attr{model.A("extraType", e.ExtraType)},
+		Extra:           []model.Attr{model.A("extraType", plexextra.Number(e.Subtype, e.ExtraType))},
 	}
 	if !e.PublishedAt.IsZero() {
 		md.Year = e.PublishedAt.Year()
@@ -306,25 +307,25 @@ func (s *Server) handleExtras(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mc := s.titleContainer(ctx, parent)
-	for _, e := range s.extrasFor(ctx, pr, parent, r.URL.Query().Get("extraTypes")) {
+	extraTypes := r.URL.Query().Get("extraTypes")
+	clips := s.extrasFor(ctx, pr, parent, extraTypes)
+	offset, limit := pr.pageOf(0)
+	start := min(offset, len(clips))
+	end := start + min(limit, len(clips)-start)
+	for _, e := range clips[start:end] {
 		mc.Metadata = append(mc.Metadata, s.extraMetadata(ctx, e, parent, true))
 	}
-	want := requestedExtraTypes(r.URL.Query().Get("extraTypes"))
-	if len(want) == 0 || want[musicVideoExtraType] {
-		offset, limit := pr.pageOf(0)
-		providerCount := len(mc.Metadata)
-		providerStart := min(offset, providerCount)
-		providerEnd := min(providerStart+limit, providerCount)
-		videoLimit := limit - (providerEnd - providerStart)
-		page := s.artistMusicVideos(ctx, pr, parent, max(offset-providerCount, 0), max(videoLimit, 1))
-		if page.Total > 0 {
-			mc.Metadata = mc.Metadata[providerStart:providerEnd]
-			if videoLimit > 0 {
-				mc.Metadata = append(mc.Metadata, page.Items...)
-			}
-			mc.SetPage(offset, providerCount+page.Total)
+	total := len(clips)
+	want := requestedExtraTypes(extraTypes)
+	if len(want) == 0 || want[musicVideoExtraType] || want[concertExtraType] {
+		videoLimit := limit - (end - start)
+		page := s.artistMusicVideos(ctx, pr, parent, max(offset-len(clips), 0), max(videoLimit, 1), want)
+		total += page.Total
+		if videoLimit > 0 {
+			mc.Metadata = append(mc.Metadata, page.Items...)
 		}
 	}
+	mc.SetPage(offset, total)
 	mc.Size = len(mc.Metadata)
 	s.write(w, r, mc)
 }
@@ -674,7 +675,7 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 	}
 	entry, _ := s.transcodes.get(p.sessionID)
 	if existing, ok := s.transcoder().Session(p.sessionID); ok && existing != nil {
-		if sess.started && sess.offset == p.offset {
+		if sess.started && sess.offset == p.offset && !frontend.OutputStopped(existing) {
 			if dash {
 				if ds, isDASH := existing.(frontend.DASHSession); isDASH {
 					unlockEncoder()
@@ -686,7 +687,7 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 				if hs, ok := existing.(frontend.HTTPSession); ok {
 					unlockEncoder()
 					unlockOwner()
-					hs.ServeHTTP(w, r)
+					hs.ServeHTTP(s.prerollEncodedBytes(w, r, e.Key), r)
 					return
 				}
 			} else {
@@ -740,7 +741,6 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 	if s.extraPlay != nil {
 		s.extraPlay.put(sess)
 	}
-	s.prerollStarted(ctx, pr, e)
 	if entry != nil {
 		s.bindTranscodeStarted(entry, dec, p.offset)
 	}
@@ -765,7 +765,7 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 		}
 		unlockEncoder()
 		unlockOwner()
-		stream.ServeHTTP(w, r)
+		stream.ServeHTTP(s.prerollEncodedBytes(w, r, e.Key), r)
 		return
 	}
 	body := s.masterPlaylist(r, entry, hs, sess.info, dec)
@@ -942,9 +942,6 @@ func (s *Server) cinemaTrailerKeys(ctx context.Context, pr *Request, feature fro
 	if n <= 0 || !s.extrasEnabled() || s.catalog() == nil || feature.IsPluginKey() {
 		return nil
 	}
-	if n > frontend.MaxExtras {
-		n = frontend.MaxExtras
-	}
 	candidates, err := s.recommendationCandidates(ctx, pr.User, 24, func(ctx context.Context, fetch int) ([]frontend.Title, error) {
 		items, err := s.catalog().Similar(ctx, feature, fetch)
 		if err == nil && len(items) > 0 {
@@ -968,27 +965,24 @@ func (s *Server) cinemaTrailerKeys(ctx context.Context, pr *Request, feature fro
 	availability, _ := s.extrasSource().(frontend.CinemaReadiness)
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	var out []frontend.RatingKey
-	checked := 0
-	for i := range candidates {
-		c := candidates[i]
-		if len(out) >= n || checked >= 12 || ctx.Err() != nil {
-			break
-		}
-		if frontend.SameTrailerTitle(featureTitle, c) || c.Type != frontend.TypeMovie || state[c.Key].ViewCount > 0 {
-			continue
-		}
-		checked++
-		list, err := s.extrasList(ctx, &c, lang)
-		if err != nil {
-			continue
-		}
-		for _, e := range list {
-			if e.IsTrailer() && e.ParentKey != feature && (availability == nil || availability.CinemaReady(ctx, e.Key)) {
-				out = append(out, e.Key)
-				break
+	selected := frontend.SelectCinemaTrailers(ctx, featureTitle, candidates, n,
+		func(_ int, title frontend.Title) bool { return state[title.Key].ViewCount > 0 },
+		func(_ int, title frontend.Title) []frontend.Extra {
+			list, err := s.extrasList(ctx, &title, lang)
+			if err != nil {
+				return nil
 			}
-		}
+			clips := make([]frontend.Extra, 0, len(list))
+			for _, clip := range list {
+				clips = append(clips, frontend.Extra{Key: clip.Key, ParentKey: clip.ParentKey, Kind: clip.Subtype})
+			}
+			return clips
+		},
+		func(key frontend.RatingKey) bool { return availability == nil || availability.CinemaReady(ctx, key) },
+	)
+	var out []frontend.RatingKey
+	for _, clip := range selected {
+		out = append(out, clip.Key)
 	}
 	return out
 }

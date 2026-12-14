@@ -356,24 +356,25 @@ func (s *Service) WatchVersionSlots(
 	}
 	key := searchCacheKey(s.titleSearchRequest(req.Title))
 
-	emitSlots := func(results []core.Release, searchWarm bool) {
+	emitSlots := func(results []core.Release, searchWarm bool) error {
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
-		if vs, err := s.versionSlotsWithResults(ctx, req, limit, true, results, searchWarm); err == nil && len(vs) > 0 {
+		vs, err := s.versionSlotsWithResults(ctx, req, limit, true, results, searchWarm)
+		if err == nil && len(vs) > 0 {
 			emit(vs)
 		}
+		return err
 	}
 
-	emitComplete := func() bool {
+	emitComplete := func() (bool, error) {
 		if entry, ok := s.searchEntry(key); ok && !entry.incomplete {
-			emitSlots(slices.Clone(entry.results), true)
-			return true
+			return true, emitSlots(slices.Clone(entry.results), true)
 		}
-		return false
+		return false, nil
 	}
-	if emitComplete() {
-		return nil
+	if complete, err := emitComplete(); complete {
+		return err
 	}
 
 	ls := s.activeLiveSearch(key)
@@ -381,7 +382,9 @@ func (s *Service) WatchVersionSlots(
 	for ls == nil && waitForSearch != nil {
 		if !emittedIncomplete {
 			if entry, ok := s.searchEntry(key); ok && entry.incomplete {
-				emitSlots(slices.Clone(entry.results), false)
+				if err := emitSlots(slices.Clone(entry.results), false); err != nil {
+					return err
+				}
 				emittedIncomplete = true
 			}
 		}
@@ -391,14 +394,14 @@ func (s *Service) WatchVersionSlots(
 			break
 		}
 		// Recheck after registering to close the cache publication race.
-		if emitComplete() {
+		if complete, err := emitComplete(); complete {
 			s.removeLiveWaiter(key, w)
-			return nil
+			return err
 		}
 		select {
 		case <-w:
-			if emitComplete() {
-				return nil
+			if complete, err := emitComplete(); complete {
+				return err
 			}
 			ls = s.activeLiveSearch(key)
 		case <-waitForSearch:
@@ -414,12 +417,11 @@ func (s *Service) WatchVersionSlots(
 	if ls == nil {
 		if entry, ok := s.searchEntry(key); ok {
 			if !emittedIncomplete || !entry.incomplete {
-				emitSlots(slices.Clone(entry.results), !entry.incomplete)
+				return emitSlots(slices.Clone(entry.results), !entry.incomplete)
 			}
 			return nil
 		}
-		emitSlots(nil, false)
-		return nil
+		return emitSlots(nil, false)
 	}
 
 	var lastRev uint64
@@ -428,18 +430,19 @@ func (s *Service) WatchVersionSlots(
 		snap, rev, done, ch := ls.snapshot()
 		if done {
 			if entry, ok := s.searchEntry(key); ok {
-				emitSlots(slices.Clone(entry.results), !entry.incomplete)
-				return nil
+				return emitSlots(slices.Clone(entry.results), !entry.incomplete)
 			}
 			if !emitted || rev != lastRev {
-				emitSlots(snap, false)
+				return emitSlots(snap, false)
 			}
 			return nil
 		}
 		if len(snap) > 0 && (!emitted || rev != lastRev) {
 			lastRev = rev
 			emitted = true
-			emitSlots(snap, false)
+			if err := emitSlots(snap, false); err != nil {
+				return err
+			}
 		}
 		select {
 		case <-ch:

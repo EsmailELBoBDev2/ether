@@ -55,10 +55,7 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 	} else if q.AfterKey != 0 {
 		columns := make([]string, len(specs))
 		for i, s := range specs {
-			columns[i] = sortColumn("t", s.Sort)
-			if i == 0 && s.Sort == core.SortAdded {
-				columns[i] = "CASE WHEN t.type='show' THEN t.show_added_ts ELSE t.released_ts END"
-			}
+			columns[i] = browseSortColumn("t", q.Filter.Type, s.Sort)
 		}
 		after = make([]any, len(columns))
 		dest := make([]any, len(columns))
@@ -85,10 +82,7 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 		columns := make([]string, len(specs))
 		orders := make([]string, len(specs))
 		for i, s := range specs {
-			columns[i] = sortColumn("t", s.Sort)
-			if i == 0 && s.Sort == core.SortAdded && typ == core.TypeShow {
-				columns[i] = "t.show_added_ts"
-			}
+			columns[i] = browseSortColumn("t", typ, s.Sort)
 			dir := "ASC"
 			if s.Desc {
 				dir = "DESC"

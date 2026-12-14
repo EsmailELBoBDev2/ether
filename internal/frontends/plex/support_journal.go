@@ -39,7 +39,7 @@ type journalHub struct {
 	Title      string              `json:"title" xml:"title,attr"`
 	Style      string              `json:"style" xml:"style,attr"`
 	Type       string              `json:"type" xml:"type,attr"`
-	Size       int                 `json:"size" xml:"size,attr"`
+	Size       *int                `json:"size" xml:"size,attr"`
 	More       clientcaps.FlexBool `json:"more" xml:"more,attr"`
 	Metadata   []journalItem       `json:"Metadata" xml:"Metadata"`
 	Directory  []journalItem       `json:"Directory" xml:"Directory"`
@@ -47,7 +47,8 @@ type journalHub struct {
 	Tracks     []journalItem       `json:"-" xml:"Track"`
 }
 type journalContainer struct {
-	Size                int           `json:"size" xml:"size,attr"`
+	XMLName             xml.Name      `json:"-" xml:"MediaContainer"`
+	Size                *int          `json:"size" xml:"size,attr"`
 	TotalSize           *int          `json:"totalSize" xml:"totalSize,attr"`
 	Hubs                []journalHub  `json:"Hub" xml:"Hub"`
 	Metadata            []journalItem `json:"Metadata" xml:"Metadata"`
@@ -69,27 +70,30 @@ func journalTitles(a, b []journalItem) []string {
 }
 func summarizePlexResponse(raw []byte, truncated bool, encoding string) *frontend.DiagnosticResponseSummary {
 	if truncated {
-		return &frontend.DiagnosticResponseSummary{Truncated: true}
+		return &frontend.DiagnosticResponseSummary{BodyIncomplete: true, Truncated: true}
 	}
 	raw, ok := support.DecodeResponseBody(raw, encoding)
 	if !ok {
-		return &frontend.DiagnosticResponseSummary{Truncated: true}
+		return &frontend.DiagnosticResponseSummary{BodyIncomplete: true, Truncated: true}
 	}
 	if out := summarizeDASHResponse(raw); out != nil {
 		return out
 	}
 	var c journalContainer
 	var doc struct {
-		MediaContainer journalContainer `json:"MediaContainer"`
+		MediaContainer *journalContainer `json:"MediaContainer"`
 	}
 	if json.Unmarshal(raw, &doc) == nil {
-		c = doc.MediaContainer
+		if doc.MediaContainer == nil {
+			return nil
+		}
+		c = *doc.MediaContainer
 	} else if xml.Unmarshal(raw, &c) != nil {
 		return nil
 	}
 	c.Metadata = append(c.Metadata, c.Videos...)
 	c.Metadata = append(c.Metadata, c.Tracks...)
-	out := &frontend.DiagnosticResponseSummary{Size: c.Size, TotalSize: c.TotalSize, ItemCount: len(c.Metadata) + len(c.Directory), Items: journalTitles(c.Metadata, c.Directory)}
+	out := &frontend.DiagnosticResponseSummary{Size: c.Size, TotalSize: c.TotalSize, ItemCount: journalItemCount(c.Size, c.Metadata, c.Directory), Items: journalTitles(c.Metadata, c.Directory)}
 	if c.GeneralDecisionCode != nil {
 		code := *c.GeneralDecisionCode
 		switch {
@@ -106,7 +110,18 @@ func summarizePlexResponse(raw []byte, truncated bool, encoding string) *fronten
 	for _, h := range c.Hubs {
 		h.Metadata = append(h.Metadata, h.Videos...)
 		h.Metadata = append(h.Metadata, h.Tracks...)
-		out.Hubs = append(out.Hubs, frontend.DiagnosticHubSummary{Identifier: h.Identifier, Title: h.Title, Style: h.Style, Type: h.Type, Size: h.Size, More: bool(h.More), ItemCount: len(h.Metadata) + len(h.Directory), Items: journalTitles(h.Metadata, h.Directory)})
+		out.Hubs = append(out.Hubs, frontend.DiagnosticHubSummary{Identifier: h.Identifier, Title: h.Title, Style: h.Style, Type: h.Type, Size: h.Size, More: bool(h.More), ItemCount: journalItemCount(h.Size, h.Metadata, h.Directory), Items: journalTitles(h.Metadata, h.Directory)})
 	}
-	return out
+	if c.Hubs != nil {
+		out.HubCount = new(len(c.Hubs))
+	}
+	projected := out.LimitSamples()
+	return &projected
+}
+
+func journalItemCount(size *int, metadata, directories []journalItem) *int {
+	if metadata != nil || directories != nil || (size != nil && *size == 0) {
+		return new(len(metadata) + len(directories))
+	}
+	return nil
 }

@@ -130,6 +130,49 @@ CREATE INDEX local_files_probe_failed_recent ON local_files(updated_at DESC, id)
 	const v14 = `ALTER TABLE local_files ADD COLUMN arr_evidence TEXT NOT NULL DEFAULT '';`
 	store.Register("localmedia", 14, v14)
 	store.RegisterDialect("localmedia", 14, store.Postgres, v14)
+	store.Register("localmedia", sidecarIdentitySchemaVersion, sidecarIdentitySchema)
+	store.RegisterDialect("localmedia", sidecarIdentitySchemaVersion, store.Postgres, sidecarIdentitySchema)
+	store.RegisterRestore("localmedia_sidecar_ids", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return func(ctx context.Context, tx *sql.Tx) error {
+			if store.RestoreSourceVersion(ctx, "localmedia") < sidecarIdentitySchemaVersion {
+				_, err := tx.ExecContext(ctx, backfillSidecarIDs)
+				return err
+			}
+			return nil
+		}, nil
+	})
+	const nodeRoots = `
+CREATE TABLE local_node_roots (
+	root_id BIGINT NOT NULL REFERENCES local_roots(id) ON DELETE CASCADE,
+	node_id TEXT NOT NULL,
+	path TEXT NOT NULL,
+	online INTEGER NOT NULL,
+	offline_reason TEXT NOT NULL,
+	network INTEGER NOT NULL,
+	dir_times_unreliable INTEGER NOT NULL,
+	scan_interrupted INTEGER NOT NULL,
+	last_scan_started BIGINT NOT NULL,
+	last_scan_finished BIGINT NOT NULL DEFAULT 0,
+	PRIMARY KEY (root_id, node_id)
+);`
+	store.Register("localmedia", 17, nodeRoots)
+	store.RegisterDialect("localmedia", 17, store.Postgres, nodeRoots)
+	store.RegisterLocalTable("local_node_roots")
+	const bindingPending = `ALTER TABLE local_roots ADD COLUMN binding_pending INTEGER NOT NULL DEFAULT 0;`
+	store.Register("localmedia", 18, bindingPending)
+	store.RegisterDialect("localmedia", 18, store.Postgres, bindingPending)
+	const matchEvidenceSchema = `ALTER TABLE local_files ADD COLUMN match_evidence TEXT NOT NULL DEFAULT '';`
+	store.Register("localmedia", 19, matchEvidenceSchema)
+	store.RegisterDialect("localmedia", 19, store.Postgres, matchEvidenceSchema)
+	store.Register("localmedia", 20, catalogueWorkSchema)
+	store.RegisterDialect("localmedia", 20, store.Postgres, catalogueWorkSchema)
+	const rootEpochs = `
+    ALTER TABLE local_roots ADD COLUMN binding_generation BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE local_roots ADD COLUMN scan_epoch BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE local_node_roots ADD COLUMN scan_epoch BIGINT NOT NULL DEFAULT 0;
+    `
+	store.Register("localmedia", 21, rootEpochs)
+	store.RegisterDialect("localmedia", 21, store.Postgres, rootEpochs)
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

@@ -702,19 +702,15 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "transcode failed", http.StatusServiceUnavailable)
 			return
 		}
-		if spec.Features.softwareToneMapOnly {
-			if err := graphFailure(spec); err != nil {
-				s.mu.Unlock()
-				http.Error(w, "transcode failed", http.StatusServiceUnavailable)
-				return
-			}
-		}
 		pr, pw := io.Pipe()
 		stderr := newTailBuffer(40)
 		corruption := newDecodeCorruption()
 		var hwDecode bool
 		var hardwareInit hardwareInitCheck
 		start := func(spec runSpec) (Process, error) {
+			if err := graphFailure(spec); err != nil {
+				return nil, err
+			}
 			args := buildArgs(spec)
 			hwDecode = hasHardwareDecode(args)
 			hardwareInit = hardwareInitCheckFor(args)
@@ -864,8 +860,12 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		current := !s.closed && s.requestSeq == seq
 		streamFailed := current && r.Context().Err() == nil && !clientWriteFailed && (procErr != nil || copyErr != nil)
-		hardwareFailed := streamFailed && spec.usesHardwarePipeline() && procErr != nil && looksLikeEncoderFailure(stderr.String(), spec)
-		if streamFailed && procErr != nil && hardwareInit.failed(stderr.String()) {
+		diagnostics := stderr.String()
+		outputFailed := procErr != nil && outputWriteFailure(diagnostics)
+		hardwareFailed := streamFailed && spec.usesHardwarePipeline() && procErr != nil && looksLikeEncoderFailure(diagnostics, spec)
+		if outputFailed {
+			s.log.Warn("could not write stream output", "err", procErr)
+		} else if streamFailed && procErr != nil && hardwareInit.failed(diagnostics) {
 			spec.Features.rejectOpenCLIfNoPlatforms(stderr.String())
 			if spec.usesHardwarePipeline() {
 				s.gpuFailover.reject(spec.Accel, "hardware device failed")
@@ -915,6 +915,9 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.Context().Err() != nil || !current {
 			return
+		}
+		if outputFailed {
+			break
 		}
 		if attempt == 0 || hardwareFailed {
 			if spec.LiveInput && procErr != nil && missingLiveAudio(spec, stderr.String()) {

@@ -97,7 +97,12 @@ export const restartApi = {
 // ---- Guided restore ----------------------------------------------------------
 
 /** A validated backup waiting in a staging folder. */
-export interface StagedBackup {
+export interface BackupMediaCoverage {
+  onairSkipped?: boolean;
+  onairMissing?: number;
+}
+
+export interface StagedBackup extends BackupMediaCoverage {
   id: string;
   kind: "snapshot" | "upload" | "undo";
   source: string;
@@ -109,7 +114,7 @@ export interface StagedBackup {
   path: string;
 }
 
-export interface RestoreReport {
+export interface RestoreReport extends BackupMediaCoverage {
   status: "restored" | "failed";
   /** The backup was in place but couldn't start, so the original data was put back. */
   rolledBack?: boolean;
@@ -130,6 +135,9 @@ export interface RestoreState {
   /** False on a cluster node: its shared database is restored by a guided procedure. */
   oneClick: boolean;
   report: RestoreReport | null;
+  undoable: boolean;
+  undoRestoredAt?: string;
+  pendingUnreadable?: boolean;
   pending?: { staged: string; kind: string; source: string; requested: string } | null;
 }
 

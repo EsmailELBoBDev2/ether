@@ -186,7 +186,7 @@ func matrixRouteExceptions() map[perfharness.MatrixRouteKey]string {
 	add("vela", http.MethodPost, "requires a configured Plex account and working Plex Home upstream",
 		"/vela/v0/auth/plex", "/vela/v0/auth/plex/profile", "/vela/v0/auth/plex/profile/enroll", "/vela/v0/auth/plex/profiles/challenge")
 	add("vela", http.MethodPost, "requires a configured playlist import provider and an import job",
-		"/vela/v0/playlists/import", "/vela/v0/playlists/import/{id}/retry", "/vela/v0/playlists/import/{id}/save")
+		"/vela/v0/playlists/import", "/vela/v0/playlists/import/{id}/save", "/vela/v0/playlists/import/{id}/retry")
 	add("vela", http.MethodPost, "requires a configured AI search provider and a running job",
 		"/vela/v0/search/ai", "/vela/v0/search/ai/{id}/cancel")
 	add("vela", http.MethodPost, "requires a resolvable media source and open playback session",

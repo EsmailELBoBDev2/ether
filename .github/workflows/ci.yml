@@ -541,7 +541,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [store, cluster, clusterconfig, clusterbus, clusterplayback, state, livetv, artwork/service, auth, backup, debrid, experience, handles/capability, identity, migrate, playbackcontinuity, placement, plexwatch, pluginitems, sessions]
+        package: [store, cluster, clusterconfig, clusterbus, clusterplayback, state, artwork/service, auth, backup, debrid, experience, handles/capability, identity, migrate, playbackcontinuity, placement, plexwatch, pluginitems, sessions]
         include:
           # Each app shard has its own PostgreSQL service and keeps the
           # 20-minute package cap. These filters also partition app subpackages.
@@ -558,6 +558,14 @@ jobs:
           - package: app
             shard: app-3
             run: '^Test[^A-P]'
+          # Live TV combines real broadcast runs with fresh PostgreSQL schemas
+          # for database fixtures. Give each half its own package budget.
+          - package: livetv
+            shard: livetv-a-l
+            run: '^(Test[A-L]|Fuzz|Example)'
+          - package: livetv
+            shard: livetv-m-z
+            run: '^Test[^A-L]'
           # Playback spends much of the package budget migrating a fresh
           # PostgreSQL schema per fixture. Keep the 20-minute cap per shard.
           - package: playback

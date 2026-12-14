@@ -21,6 +21,7 @@ type relayOutputKey struct {
 type sharedRelay struct {
 	ready    chan struct{}
 	stopping chan struct{}
+	retiring bool
 	refs     int
 	p        *relayProducer
 	stop     func()
@@ -183,12 +184,12 @@ func (s *Service) stopSharedRelay(key relayOutputKey, sh *sharedRelay) {
 }
 
 func (s *Service) sharedRelayLease(key relayOutputKey, sh *sharedRelay) *ownedLease {
-	return &ownedLease{tl: sh.p.tl, relay: sh.p, provider: sh.p.servingProvider, release: func() {
+	return &ownedLease{tl: sh.p.tl, relay: sh.p, sharedRelay: sh, provider: sh.p.servingProvider, release: func() {
 		state := &s.direct
 		state.mu.Lock()
 		sh.refs--
-		stop := sh.refs == 0 && sh.stopping == nil
-		if stop {
+		stop := sh.refs == 0 && (sh.stopping == nil || sh.retiring)
+		if stop && sh.stopping == nil {
 			sh.stopping = make(chan struct{})
 		}
 		state.mu.Unlock()

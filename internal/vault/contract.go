@@ -144,7 +144,7 @@ type Entry struct {
 	Name       string
 	TitleKey   string // normalized title tokens
 	OwnerMatch bool   // title binding explicitly corrected by the owner
-	TMDB       int
+	Binding    TitleBinding
 	Year       int
 	Season     int
 	Episode    int
@@ -175,6 +175,7 @@ type PutRequest struct {
 	// OwnerMatch binds this record explicitly to a title or episode chosen by
 	// the owner (manual NZB upload), even when the NZB filename is obfuscated.
 	OwnerMatch bool
+	Binding    TitleBinding
 	TitleKey   string
 	Year       int
 	Season     int
@@ -322,10 +323,10 @@ type Chooser interface {
 }
 
 // Membership answers, in one batched query, which releases the vault holds,
-// keyed by core.Release.ID. A vault release matches by key, others by the
+// in input order. A vault release matches by key, others by the
 // (IndexerID, ID) alias, and rows without an indexer id by the legacy alias.
 type Membership interface {
-	Kept(ctx context.Context, releases []core.Release) (map[string]bool, error)
+	Kept(ctx context.Context, releases []core.Release) ([]bool, error)
 }
 
 // SearchCounter counts indexer searches the library made unnecessary (the

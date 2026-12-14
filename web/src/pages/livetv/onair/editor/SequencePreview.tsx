@@ -11,6 +11,7 @@ import { ErrorPanel } from "../../../../components/feedback";
 import { useAsync } from "../../../../lib/hooks";
 import { usePreviewBindings } from "../usePreviewBindings";
 import { useMediaURL } from "../useMediaURL";
+import { useStageClock } from "./clock";
 import { usePreviewAudio } from "./preview-audio";
 export function SequencePreview({
   style,
@@ -27,9 +28,7 @@ export function SequencePreview({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const open = true;
-  const [playing, setPlaying] = useState(true),
-    [muted, setMuted] = useState(false),
-    [time, setTime] = useState(0);
+  const [muted, setMuted] = useState(false);
   const preview = usePreviewBindings(channelId, at, viewer);
   const { bindings } = preview;
   const reels = useAsync(onair.reels, []);
@@ -60,6 +59,8 @@ export function SequencePreview({
       }));
   }, [style, reels.data, channelId, locale]);
   const total = chapters.reduce((n, c) => n + c.duration, 0);
+  const clock = useStageClock(total, { loop: false, playing: true });
+  const { time, playing, setPlaying, seek } = clock;
   let start = 0,
     index = 0;
   for (let i = 0; i < chapters.length; i++) {
@@ -69,26 +70,7 @@ export function SequencePreview({
   }
   const chapter = chapters[index],
     local = time - start;
-  useEffect(() => {
-    if (!open || !playing) return;
-    let frame = 0,
-      last = performance.now();
-    const tick = (now: number) => {
-      setTime((v) => {
-        const next = v + (now - last) / 1000;
-        if (next >= total) {
-          setPlaying(false);
-          return total;
-        }
-        return next;
-      });
-      last = now;
-      frame = requestAnimationFrame(tick);
-    };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [open, playing, total]);
-  usePreviewAudio(chapter?.scene, local, open && playing, muted);
+  usePreviewAudio(chapter?.scene, { ...clock, time: local }, muted);
   const video = useRef<HTMLVideoElement>(null);
   const videoDigest = open
     ? (chapter?.scene?.video?.assetDigest ??
@@ -241,7 +223,7 @@ export function SequencePreview({
                   key={i}
                   aria-current={active ? "step" : undefined}
                   className={`relative min-w-32 flex-1 overflow-hidden rounded-xl border px-4 py-3 text-left transition-colors ${active ? "border-white/60 bg-white/10" : "border-white/10 hover:border-white/40"}`}
-                  onClick={() => setTime(chapters.slice(0, i).reduce((n, x) => n + x.duration, 0))}
+                  onClick={() => seek(chapters.slice(0, i).reduce((n, x) => n + x.duration, 0))}
                 >
                   <span className="flex items-center justify-between gap-4 text-xs text-white/50">
                     <span>{String(i + 1).padStart(2, "0")}</span>
@@ -273,7 +255,7 @@ export function SequencePreview({
             <Button
               variant="secondary"
               onClick={() => {
-                setTime(0);
+                seek(0);
                 setPlaying(true);
               }}
             >
@@ -292,7 +274,7 @@ export function SequencePreview({
               step={0.1}
               value={time}
               className="min-w-24 flex-1 accent-white"
-              onChange={(e) => setTime(+e.target.value)}
+              onChange={(e) => seek(+e.target.value)}
             />
             <span className="text-xs tabular-nums text-white/60">
               {formatTime(time)} / {formatTime(total)}

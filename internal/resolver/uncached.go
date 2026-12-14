@@ -123,6 +123,9 @@ func (s *Service) uncachedOutcome(ctx context.Context, ranked []candidate, resul
 			break
 		}
 		rel := ranked[i].rel
+		if tr.TitleKey != 0 {
+			rel.QueueTitleKey = tr.TitleKey
+		}
 		b, qerr := q.QueueDownload(ctx, rel)
 		ct := &tr.Candidates[ranked[i].trace]
 		if qerr == nil {

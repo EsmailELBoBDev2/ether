@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"time"
@@ -44,24 +45,35 @@ type trendSnapshot struct {
 }
 
 func (c *Catalog) loadTrend(ctx context.Context, name string, typ core.MediaType) trendSnapshot {
+	s, err := c.readTrend(ctx, name, typ)
+	if err != nil {
+		return trendSnapshot{}
+	}
+	return s
+}
+
+func (c *Catalog) readTrend(ctx context.Context, name string, typ core.MediaType) (trendSnapshot, error) {
 	var raw string
 	var fetched, attempted int64
 	var failed int
-	if c.db.QueryRowContext(ctx, `SELECT items,fetched_at,attempted_at,failed FROM catalog_trends WHERE name=? AND media_type=?`, name, string(typ)).Scan(&raw, &fetched, &attempted, &failed) != nil {
-		return trendSnapshot{}
+	err := c.db.QueryRowContext(ctx, `SELECT items,fetched_at,attempted_at,failed FROM catalog_trends WHERE name=? AND media_type=?`, name, string(typ)).Scan(&raw, &fetched, &attempted, &failed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return trendSnapshot{}, nil
+	}
+	if err != nil {
+		return trendSnapshot{}, err
 	}
 	s := trendSnapshot{failed: failed != 0}
-	if json.Unmarshal([]byte(raw), &s.items) != nil {
-		return trendSnapshot{}
-	}
 	if fetched > 0 {
 		s.fetched = time.Unix(fetched, 0)
 	}
 	if attempted > 0 {
 		s.attempted = time.Unix(attempted, 0)
 	}
-	return s
+	err = json.Unmarshal([]byte(raw), &s.items)
+	return s, err
 }
+
 func (c *Catalog) trendDue(s trendSnapshot) bool {
 	if s.failed {
 		return schedule.Due(c.now(), s.attempted, trendRetry)

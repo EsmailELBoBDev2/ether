@@ -189,8 +189,8 @@ func TestVelaEpisodeHomeAndRowPayloadsCarryShowNameAndShowID(t *testing.T) {
 		ctx:     context.Background(),
 		seal:    seal,
 		replays: make(map[string]*replay),
-		rowMeta: map[string]frontend.RowView{},
-		mux:     http.NewServeMux(),
+
+		mux: http.NewServeMux(),
 		host: frontend.Host{
 			Identity: frontendtest.Identity{
 				ResolveDeviceFunc: func(_ context.Context, token string, _ core.Device) (*core.Viewer, time.Time, error) {

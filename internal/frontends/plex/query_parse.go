@@ -291,7 +291,7 @@ func queryParamIgnored(key string) bool {
 		return true
 	}
 	switch key {
-	case "limit", "group", "checkFiles", "asyncCheckFiles", "skipRefresh", "asyncRefreshLocalMediaAgent", "asyncRefreshAnalysis", "X-Plex-Container-Start", "X-Plex-Container-Size":
+	case "limit", "group", "sourceType", "checkFiles", "asyncCheckFiles", "skipRefresh", "asyncRefreshLocalMediaAgent", "asyncRefreshAnalysis", "X-Plex-Container-Start", "X-Plex-Container-Size":
 		return true
 	}
 	return false

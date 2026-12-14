@@ -110,12 +110,13 @@ func (a *App) openVaultResolution(ctx context.Context, res *core.Resolution) (sr
 			var evidence *core.ReleaseEvidence
 			ctx, evidence = core.WithReleaseEvidence(ctx)
 			defer func() {
-				a.releaseHealth.Observe(ctx, r, nil, observationData, evidence, resultErr, src != nil, true, !res.HealthVerified || resultErr != nil)
+				a.releaseHealth.ObserveOpen(ctx, r, observationData, evidence, resultErr, src != nil, res.HealthVerified, res.StagedHealth)
 			}()
 		}
 	}
 	backend := playbackEngine(a)
 	fallback := func() (core.MediaSource, error) {
+		observationData = res.NZB
 		src, err := backend.Open(ctx, res.Release.ID, res.NZB)
 		if err != nil {
 			return src, err
@@ -192,9 +193,18 @@ func (a *App) openVaultResolution(ctx context.Context, res *core.Resolution) (sr
 		}
 		if bytes.Equal(target, rec.XML) {
 			target = nil // a pack with one playable unit stays whole
+		} else {
+			selected := *res
+			selected.NZB = target
+			if err := a.checkReleaseResolution(ctx, &selected); err != nil {
+				return nil, err
+			}
 		}
 	} else if !bytes.Equal(res.NZB, rec.XML) {
 		target = res.NZB
+	}
+	if len(target) > 0 {
+		observationData = target
 	}
 	src, err = a.engine.OpenRecordAlias(ctx, r.ID, vaultStreamPrefix+string(key), &copyRec, target)
 	if errors.Is(err, stream.ErrInvalidNZB) && len(target) > 0 {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/plexprovider"
 	"github.com/braedonsaunders/ether/internal/retryafter"
 )
 
@@ -55,10 +55,8 @@ type providerPerson struct {
 	Thumb string `json:"thumb"`
 }
 
-type providerPage struct {
-	Size      int            `json:"size"`
-	TotalSize int            `json:"totalSize"`
-	Metadata  []providerItem `json:"Metadata"`
+func (it providerItem) ProviderIdentity() (string, string) {
+	return it.GUID, it.Type
 }
 
 func (s *Service) refresh(ctx context.Context, k core.RatingKey) error {
@@ -70,26 +68,19 @@ func (s *Service) refresh(ctx context.Context, k core.RatingKey) error {
 	if hex == "" {
 		return nil
 	}
-	items, _, err := s.getItems(ctx, "/library/metadata/"+url.PathEscape(hex), nil, 0)
+	items, total, err := s.getItems(ctx, "/library/metadata/"+url.PathEscape(hex))
 	if err != nil {
 		return err
 	}
-	now := s.o.Now()
+	item, selection := plexprovider.SelectTitle(items, total, guid, kind)
 	var found Overlay
-	for _, item := range items {
-		if item.GUID != "" && item.GUID != guid {
-			continue
-		}
-		if item.Type != "" && item.Type != kind {
-			continue
-		}
+	switch selection {
+	case plexprovider.TitleExact, plexprovider.TitleFallback:
 		found = overlayFrom(item, s.o.BaseURL)
-		break
+	case plexprovider.TitleInconsistent:
+		return plexprovider.ErrInvalidPage
 	}
-	if err := s.store(ctx, k, guid, found, now); err != nil {
-		return err
-	}
-	return nil
+	return s.store(ctx, k, guid, found, s.o.Now())
 }
 
 func overlayFrom(item providerItem, base string) Overlay {
@@ -174,11 +165,8 @@ func guidHex(guid string) (hex, kind string) {
 	return "", ""
 }
 
-func (s *Service) getItems(ctx context.Context, path string, q url.Values, start int) ([]providerItem, int, error) {
+func (s *Service) getItems(ctx context.Context, path string) ([]providerItem, int, error) {
 	u := strings.TrimRight(s.o.BaseURL, "/") + path
-	if len(q) > 0 {
-		u += "?" + q.Encode()
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, 0, fmt.Errorf("Plex metadata request invalid")
@@ -189,7 +177,7 @@ func (s *Service) getItems(ctx context.Context, path string, q url.Values, start
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Plex-Product", "Ether")
 	req.Header.Set("X-Plex-Client-Identifier", s.clientID())
-	req.Header.Set("X-Plex-Container-Start", strconv.Itoa(start))
+	req.Header.Set("X-Plex-Container-Start", "0")
 	req.Header.Set("X-Plex-Container-Size", strconv.Itoa(pageSize))
 	client := *s.o.HTTP
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -212,19 +200,13 @@ func (s *Service) getItems(ctx context.Context, path string, q url.Values, start
 		s.brk.Failure(0, false)
 		return nil, 0, fmt.Errorf("Plex metadata HTTP %d", resp.StatusCode)
 	}
-	var body struct {
-		Container providerPage `json:"MediaContainer"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&body); err != nil {
+	items, total, err := plexprovider.ReadPage[providerItem](resp.Body)
+	if err != nil {
 		s.brk.Failure(0, false)
-		return nil, 0, fmt.Errorf("Plex metadata response invalid")
+		return nil, 0, err
 	}
 	s.brk.Success()
-	total := body.Container.TotalSize
-	if total == 0 {
-		total = body.Container.Size
-	}
-	return body.Container.Metadata, total, nil
+	return items, total, nil
 }
 
 // ImageHost reports whether host is a Plex artwork CDN Ether may proxy.

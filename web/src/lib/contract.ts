@@ -39,6 +39,7 @@ export interface ShowOrderCard extends TitleCard {
 }
 
 export interface TitleDetail extends TitleCard {
+  isReleased: boolean;
   episodeOrder?: EpisodeOrderDetails;
   imdbId?: string;
   cast?: { id: number; name: string; role?: string; image?: string }[];
@@ -83,6 +84,7 @@ export interface TitleLibraryStatus {
 
 const RULE_FIELDS = [
   "title",
+  "titleText",
   "genre",
   "keyword",
   "person",
@@ -105,6 +107,8 @@ const RULE_FIELDS = [
   "watched",
   "inProgress",
   "addedAt",
+  "etherAdded",
+  "displayAddedAt",
 ] as const;
 export type RuleField =
   (typeof RULE_FIELDS)[number] | `browse:${string}` | "group" | "viewer" | "library" | "tag";

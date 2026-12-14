@@ -115,7 +115,6 @@ type Deps struct {
 	Busy                              func() bool
 	ReadRuntimeConfig                 func() config.Plugins
 	SaveRuntimeConfig                 func(string, config.PluginRuntimeLimits) error
-	ImportStylePack                   func(context.Context, string, map[string][]byte) error
 	StageStyleUpdate                  func(context.Context, string, map[string][]byte) (func(context.Context, *sql.Tx) error, func(), error)
 	OnAirContent                      *onair.PluginContentCache
 	DB                                *sql.DB
@@ -165,27 +164,30 @@ type Manager struct {
 	remoteHashMu       sync.Mutex
 	remoteHashes       map[string]*remoteHashWork
 	// relay holds the add-on settings pages open in the console.
-	relay        *addonRelay
-	relayOnce    sync.Once
-	iconRaster   *artwork.SVGRasterizer
-	store        *storage
-	deps         Deps
-	log          *slog.Logger
-	now          func() time.Time
-	client       *http.Client
-	fetchHosts   *fetchHostLimiter
-	mu           sync.Mutex
-	sidecarState SidecarState
-	catalogue    Catalogue
-	fatories     map[string]RuntimeFactory
-	busOrigin    string
-	runtimes     map[string]Runtime
-	installHooks []func(ctx context.Context, r Record)
-	removeHooks  []func(context.Context, string)
-	syncHooks    []func(ctx context.Context, r Record)
-	eventSubs    map[string]map[string]Record
-	feedLogs     sync.Map // feed key -> *faillog.Tracker
-	notifyLocks  sync.Map // plugin id -> *sync.Mutex
+	relay          *addonRelay
+	relayOnce      sync.Once
+	iconRaster     *artwork.SVGRasterizer
+	store          *storage
+	deps           Deps
+	log            *slog.Logger
+	now            func() time.Time
+	client         *http.Client
+	fetchHosts     *fetchHostLimiter
+	mu             sync.Mutex
+	sidecarState   SidecarState
+	catalogue      Catalogue
+	fatories       map[string]RuntimeFactory
+	busOrigin      string
+	runtimes       map[string]Runtime
+	runtimeRecords map[string]runtimeRecord
+	installed      installedState
+	installHooks   []func(ctx context.Context, r Record)
+	removeHooks    []func(context.Context, string)
+	uninstallHooks []func(context.Context, string)
+	syncHooks      []func(ctx context.Context, r Record)
+	eventSubs      map[string]map[string]Record
+	feedLogs       sync.Map // feed key -> *faillog.Tracker
+	notifyLocks    sync.Map // plugin id -> *sync.Mutex
 
 	connectionEndpoint func(Record) string
 
@@ -279,6 +281,14 @@ type Manager struct {
 	seasons seasonsState
 }
 
+// Serialize package changes and settings edits with notification delivery,
+// which temporarily configures the same runtime with channel credentials.
+func (m *Manager) lockPluginSettings(id string) func() {
+	lock := m.notificationLock(id)
+	lock.Lock()
+	return sync.OnceFunc(lock.Unlock)
+}
+
 func (m *Manager) notificationLock(id string) *sync.Mutex {
 	lock, _ := m.notifyLocks.LoadOrStore(id, &sync.Mutex{})
 	return lock.(*sync.Mutex)
@@ -311,7 +321,7 @@ func New(deps Deps) (*Manager, error) {
 		store:        &storage{db: deps.DB, sealer: deps.Sealer, now: now}, deps: deps,
 		log: log, now: now, client: client,
 		fetchHosts: newFetchHostLimiter(DefaultMaxFetchPerHost),
-		fatories:   map[string]RuntimeFactory{}, runtimes: map[string]Runtime{}, warming: map[string]bool{}, shadow: map[string]bool{},
+		fatories:   map[string]RuntimeFactory{}, runtimes: map[string]Runtime{}, runtimeRecords: map[string]runtimeRecord{}, warming: map[string]bool{}, shadow: map[string]bool{},
 		eventSubs:         map[string]map[string]Record{},
 		nextRun:           map[string]time.Time{},
 		scheduleInFlight:  map[string]*scheduleFlight{},
@@ -357,12 +367,8 @@ func (m *Manager) Start(ctx context.Context) error {
 	if err := m.PrepareSettings(ctx); err != nil {
 		return err
 	}
-	recs, err := m.store.list(ctx)
-	if err != nil {
+	if err := m.reconcileInstalled(ctx, installedRefresh{}); err != nil {
 		return err
-	}
-	for _, r := range recs {
-		m.syncDescriptors(ctx, r)
 	}
 	m.mu.Lock()
 	m.posterBadgesLoaded = true
@@ -433,116 +439,6 @@ func (m *Manager) isLeader() bool {
 
 const pluginSettingsInvalidation = "invalidate:plugin-settings"
 
-func (m *Manager) broadcast(ctx context.Context) {
-	m.store.invalidateSettings()
-	if m.deps.OnRecordsChanged != nil {
-		m.deps.OnRecordsChanged()
-	}
-	if m.deps.Bus != nil {
-		_ = m.deps.Bus.Publish(ctx, "invalidate:plugins", []byte(m.busOrigin))
-	}
-}
-
-// SubscribeInvalidations re-syncs descriptors when another node changes a
-// plugin. Returns an unsubscribe function (nil bus: no-op).
-func (m *Manager) SubscribeInvalidations() func() {
-	if m.deps.Bus == nil {
-		return func() {}
-	}
-	unsubscribeHostAccess := m.deps.Bus.Subscribe(pluginHostAccessInvalidation, func(origin []byte) {
-		if string(origin) != m.busOrigin {
-			m.store.invalidateHostAccess()
-		}
-	})
-	unsubscribeSettings := m.deps.Bus.Subscribe(pluginSettingsInvalidation, func(origin []byte) {
-		if string(origin) != m.busOrigin {
-			m.store.invalidateSettings()
-			m.store.invalidateHostAccess()
-			m.forgetAllSeasons()
-		}
-	})
-	unsubscribeResync := m.deps.Bus.Subscribe(clusterbus.TopicResync, func([]byte) {
-		m.store.invalidateSettings()
-		m.store.invalidateHostAccess()
-		m.forgetAllSeasons()
-	})
-	unsubscribePlugins := m.deps.Bus.Subscribe("invalidate:plugins", func(origin []byte) {
-		if m.busOrigin != "" && string(origin) == m.busOrigin {
-			return
-		}
-		m.store.invalidateSettings()
-		m.store.invalidateHostAccess()
-		m.forgetAllSeasons()
-		if m.deps.OnRecordsChanged != nil {
-			defer m.deps.OnRecordsChanged()
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		recs, err := m.store.list(ctx)
-		if err != nil {
-			return
-		}
-		seen := map[string]bool{}
-		for _, r := range recs {
-			seen[r.ID] = true
-			m.closeRuntime(r.ID)
-			if migrated, ok := m.retryPluginSettings(ctx, r.ID, false); ok {
-				r = migrated
-			}
-			m.syncDescriptors(ctx, r)
-		}
-		m.mu.Lock()
-		for _, subscribers := range m.eventSubs {
-			for id := range subscribers {
-				if !seen[id] {
-					delete(subscribers, id)
-				}
-			}
-		}
-		for id := range m.posterBadgeSets {
-			if !seen[id] {
-				delete(m.posterBadgeSets, id)
-			}
-		}
-		m.posterBadgesLoaded = true
-		for id := range m.liveFeeds {
-			if !seen[id] {
-				delete(m.liveFeeds, id)
-			}
-		}
-		m.liveFeedsLoaded = true
-		m.mu.Unlock()
-		if m.deps.Notifications != nil {
-			for _, kind := range m.deps.Notifications.Kinds().List() {
-				if kind.Owner != "" && kind.Owner != extend.Builtin && !seen[kind.Owner] {
-					m.deps.Notifications.Kinds().RemovePlugin(kind.ID, kind.Owner)
-				}
-			}
-		}
-		reg, actions := m.flowsRegistries()
-		if reg != nil {
-			for _, s := range reg.List() {
-				if s.Owner != "" && s.Owner != events.OwnerBuiltin && !seen[s.Owner] {
-					reg.RemovePlugin(s.Owner)
-				}
-			}
-		}
-		if actions != nil {
-			for _, spec := range actions.List() {
-				if spec.Owner != "" && spec.Owner != events.OwnerBuiltin && !seen[spec.Owner] {
-					actions.RemovePlugin(spec.Owner)
-				}
-			}
-		}
-	})
-	return func() {
-		unsubscribeHostAccess()
-		unsubscribePlugins()
-		unsubscribeSettings()
-		unsubscribeResync()
-	}
-}
-
 // List returns every installed plugin.
 func (m *Manager) List(ctx context.Context) ([]Record, error) {
 	records, err := reqmemo.Do(ctx, fmt.Sprintf("plugins:list:%p", m), func() ([]Record, error) {
@@ -612,13 +508,9 @@ func (m *Manager) SetGrants(ctx context.Context, id string, g Grants) error {
 	m.noteOutboxDrops(ctx, r, dropped)
 	m.pruneBlockedLocalHosts(id, g.LocalHosts)
 	m.pruneBlockedOperatorHosts(id, g.OperatorHosts)
-	m.syncPosterBadgeSets(ctx, r)
-	m.syncLiveFeeds(ctx, r)
-	m.syncSeasons(ctx, r)
-	m.syncFlowsPlugin(ctx, r)
 	m.clearAISearchCache(id)
 	m.closeRuntime(id)
-	m.broadcast(ctx)
+	m.broadcast(ctx, id)
 	return nil
 }
 
@@ -665,27 +557,13 @@ func (m *Manager) runtimeForWithEpoch(ctx context.Context, r Record) (Runtime, u
 	if m.settingsQuarantined(r.ID) {
 		return nil, 0, ErrDisabled
 	}
-	m.mu.Lock()
-	if m.runtimeReplacing[r.ID] {
-		m.mu.Unlock()
-		return nil, 0, ErrUnavailable
+	rt, epoch, err := m.runtimeAtRecord(ctx, r, r.ID)
+	if err != nil || rt != nil {
+		return rt, epoch, err
 	}
-	rt, ok := m.runtimes[r.ID]
-	epoch := m.runtimeEpoch[r.ID]
+	m.mu.Lock()
 	f, hasFactory := m.fatories[r.Manifest.RuntimeKind()]
 	m.mu.Unlock()
-	if ok {
-		return rt, epoch, nil
-	}
-	if len(r.ManifestRaw) != 0 {
-		current, err := m.store.record(ctx, r.ID)
-		if err != nil {
-			return nil, 0, err
-		}
-		if !current.Enabled || string(current.ManifestRaw) != string(r.ManifestRaw) {
-			return nil, 0, ErrUnavailable
-		}
-	}
 	if !hasFactory {
 		return nil, 0, ErrNoRuntime
 	}
@@ -698,7 +576,7 @@ func (m *Manager) runtimeForWithEpoch(ctx context.Context, r Record) (Runtime, u
 			return m.store.file(fctx, r.ID, r.Version, path)
 		},
 	}
-	rt, err := f(inst)
+	rt, err = f(inst)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -714,6 +592,7 @@ func (m *Manager) runtimeForWithEpoch(ctx context.Context, r Record) (Runtime, u
 		return existing, epoch, nil
 	}
 	m.runtimes[r.ID] = rt
+	m.runtimeRecords[r.ID] = runtimeRecordFor(r)
 	if m.runtimeManifests == nil {
 		m.runtimeManifests = map[string]Manifest{}
 	}
@@ -736,14 +615,22 @@ func (m *Manager) deliverSettings(ctx context.Context, pluginID string, rt Runti
 	if err != nil || len(settings) == 0 {
 		return
 	}
-	body, err := json.Marshal(settings)
+	req, err := settingsDeliveryRequest(pluginID, settings)
 	if err != nil {
 		return
 	}
-	cctx, cancel := context.WithTimeout(ctx, DeadlineFor("/ether/configure"))
+	cctx, cancel := context.WithTimeout(ctx, DeadlineFor(req.Path))
 	defer cancel()
-	if _, err := rt.Call(cctx, Request{PluginID: pluginID, Method: "POST", Path: "/ether/configure", Body: body}); err != nil {
-		m.log.Warn("plugins: deliver settings to new runtime", "plugin", pluginID, "err", err)
+	resp, err := rt.Call(cctx, req)
+	if err == nil {
+		var fields map[string]string
+		fields, err = configureResponse(resp)
+		if len(fields) != 0 {
+			err = errors.New("plugin rejected stored settings")
+		}
+	}
+	if err != nil {
+		m.log.Warn("plugins: deliver settings to new runtime", "plugin", pluginID)
 	}
 }
 
@@ -814,10 +701,50 @@ func (m *Manager) CallStream(ctx context.Context, pluginID string, req Request) 
 	return resp, &streamBody{ReadCloser: body, cancel: cleanup}, nil
 }
 
+// RuntimeEpoch identifies the current plugin runtime generation. Cache users
+// can reuse results across calls while the generation is stable.
+func (m *Manager) RuntimeEpoch(id string) (epoch uint64, stable bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.runtimeEpoch[id], !m.runtimeReplacing[id]
+}
+
 func (m *Manager) runtimeEpochMatches(id string, epoch uint64) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.runtimeEpoch[id] == epoch
+}
+
+func (m *Manager) beginRuntimeReplacement(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.runtimeReplacing[id] {
+		return false
+	}
+	if m.runtimeReplacing == nil {
+		m.runtimeReplacing = map[string]bool{}
+	}
+	m.runtimeReplacing[id] = true
+	return true
+}
+
+func (m *Manager) finishRuntimeReplacement(ctx context.Context, id string, committed bool) {
+	m.mu.Lock()
+	if !committed {
+		delete(m.runtimeReplacing, id)
+		m.mu.Unlock()
+		return
+	}
+	m.store.invalidateSettings()
+	runtimes := m.detachRuntimesLocked(id)
+	m.mu.Unlock()
+	if m.store.publishSettingsChange != nil {
+		m.store.publishSettingsChange(ctx)
+	}
+	m.finishRuntimeClose(id, runtimes)
+	m.mu.Lock()
+	delete(m.runtimeReplacing, id)
+	m.mu.Unlock()
 }
 
 func (m *Manager) closeRuntime(id string) {
@@ -836,6 +763,8 @@ func (m *Manager) detachRuntimesLocked(id string) [2]Runtime {
 	delete(m.runtimes, id)
 	delete(m.runtimes, id+addonRuntimeSuffix)
 	delete(m.runtimeManifests, id)
+	delete(m.runtimeRecords, id)
+	delete(m.runtimeRecords, id+addonRuntimeSuffix)
 	return runtimes
 }
 
@@ -1294,9 +1223,10 @@ func (m *Manager) recordUnhealthy(ctx context.Context, pluginID, reason string, 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	m.healthMu.Lock()
-	defer m.healthMu.Unlock()
+
 	h, err := m.store.health(ctx, pluginID)
 	if err != nil {
+		m.healthMu.Unlock()
 		return
 	}
 	now := m.now()
@@ -1310,6 +1240,7 @@ func (m *Manager) recordUnhealthy(ctx context.Context, pluginID, reason string, 
 	if upstreamDelay == 0 {
 		kept = append(kept, now.Unix())
 	} else if h.Status == "disabled" {
+		m.healthMu.Unlock()
 		return
 	}
 	h.Failures = kept
@@ -1345,9 +1276,6 @@ func (m *Manager) recordUnhealthy(ctx context.Context, pluginID, reason string, 
 			h.Status = "disabled"
 			h.Reason = "Disabled after repeated failures. Last error: " + reason
 			_ = m.store.putHealth(ctx, pluginID, h)
-			m.closeRuntime(pluginID)
-			m.syncDescriptors(ctx, r)
-			m.broadcast(ctx)
 			pluginName = r.Name
 			autoDisabled = true
 			msg := "Plugin " + r.Name + " was disabled after repeated failures."
@@ -1355,6 +1283,15 @@ func (m *Manager) recordUnhealthy(ctx context.Context, pluginID, reason string, 
 			if m.deps.Backends.Notice != nil {
 				m.deps.Backends.Notice(msg)
 			}
+		}
+	}
+	m.healthMu.Unlock()
+	if autoDisabled {
+		m.broadcast(ctx)
+		msg := "Plugin " + pluginName + " was disabled after repeated failures."
+		m.log.Warn(msg, "plugin", pluginID)
+		if m.deps.Backends.Notice != nil {
+			m.deps.Backends.Notice(msg)
 		}
 	}
 	m.emitBusEvent(events.EventPluginHealthDegraded, pluginID, events.PluginHealthDegradedPayload{
@@ -1656,8 +1593,6 @@ func (m *Manager) Revoke(ctx context.Context, id, reason string) (bool, error) {
 	h.Reason = healthReason
 	h.LastError = reason
 	_ = m.store.putHealth(ctx, id, h)
-	m.closeRuntime(id)
-	m.syncDescriptors(ctx, r)
 	m.broadcast(ctx)
 	msg := "Plugin " + r.Name + " was disabled because it was revoked: " + reason
 	m.log.Warn(msg, "plugin", id, "reason", reason)
@@ -1706,10 +1641,7 @@ func (m *Manager) SetEnabled(ctx context.Context, id string, enabled bool) error
 		}
 		m.failing[id] = h.Status == "error"
 		m.healthMu.Unlock()
-	} else {
-		m.closeRuntime(id)
 	}
-	m.syncDescriptors(ctx, r)
 	m.broadcast(ctx)
 	if enabled {
 		m.emitBusEvent(events.EventPluginStateEnabled, id, events.PluginStateEnabledPayload{
@@ -1764,8 +1696,6 @@ func (m *Manager) SetRoles(ctx context.Context, id string, off []Capability) (Re
 	if err != nil {
 		return Record{}, err
 	}
-	m.closeRuntime(id)
-	m.syncDescriptors(ctx, saved)
 	m.broadcast(ctx)
 	return saved, nil
 }
@@ -1780,12 +1710,6 @@ func (m *Manager) SetShadow(ctx context.Context, id string, shadow bool) error {
 	if err := m.store.upsert(ctx, r); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	m.shadow[id] = shadow
-	m.mu.Unlock()
-	m.syncPosterBadgeSets(ctx, r)
-	m.syncLiveFeeds(ctx, r)
-	m.syncSeasons(ctx, r)
 	m.broadcast(ctx)
 	return nil
 }
@@ -1794,6 +1718,8 @@ func (m *Manager) SetShadow(ctx context.Context, id string, shadow bool) error {
 // live journal inverse is replayed), then purges KV, secrets, grants,
 // artifacts, logs and its registry entries.
 func (m *Manager) Remove(ctx context.Context, id string, undoFirst bool) error {
+	unlock := m.lockPluginSettings(id)
+	defer unlock()
 	r, err := m.store.record(ctx, id)
 	if err != nil {
 		return err
@@ -1810,34 +1736,12 @@ func (m *Manager) Remove(ctx context.Context, id string, undoFirst bool) error {
 		return err
 	}
 	m.closeRuntime(id)
-	m.syncDescriptors(ctx, r)
-	m.indexEventSubscriptions(Record{ID: id})
-	if m.deps.Registry != nil {
-		m.deps.Registry.RemoveOwner(id)
-	}
-	if m.deps.Tools != nil {
-		_ = m.deps.Tools.ReplaceOwner(id, nil)
-	}
-	if m.deps.Notifications != nil {
-		m.deps.Notifications.Kinds().RemovePlugin(extend.PluginID(id, "notify"), id)
-	}
-	reg, actions := m.flowsRegistries()
-	if reg != nil {
-		reg.RemovePlugin(id)
-	}
-	if actions != nil {
-		actions.RemovePlugin(id)
-	}
-	m.jobs.Range(func(key, value any) bool {
-		if strings.HasPrefix(key.(string), id+"|") {
-			m.jobs.Delete(key)
-		}
-		return true
-	})
 	m.storageMu.Lock()
 	if m.deps.DurableStorage != nil {
 		if err := m.deps.DurableStorage.Purge(id); err != nil {
 			m.storageMu.Unlock()
+			unlock()
+			m.broadcast(ctx)
 			return ErrUnavailable
 		}
 	}
@@ -1852,47 +1756,18 @@ func (m *Manager) Remove(ctx context.Context, id string, undoFirst bool) error {
 	err = m.store.purge(ctx, id)
 	m.fetchTrafficFlushMu.Unlock()
 	m.storageMu.Unlock()
+	unlock()
 	if err != nil {
+		m.broadcast(ctx)
 		return err
 	}
-	m.settingsQuarantine.Delete(id)
-	m.globalSearch.Delete(id)
-	m.clearBlockedLocalHosts(id)
-	m.clearBlockedOperatorHosts(id)
-	m.clearAISearchCache(id)
 	m.mu.Lock()
-	delete(m.liveFeeds, id)
-	delete(m.eventPublishTimes, id)
-	delete(m.usenetCheckTimes, id)
-	delete(m.aiCompleteTimes, id)
-	delete(m.mediaProbeTimes, id)
-	delete(m.folderFrameTimes, id)
-	for key := range m.aiSearchTimes {
-		if strings.HasPrefix(key, id+"\x00") {
-			delete(m.aiSearchTimes, key)
-		}
-	}
-	for key := range m.nextRun {
-		if strings.HasPrefix(key, id+"|") {
-			delete(m.nextRun, key)
-		}
-	}
-	for key := range m.scheduleInFlight {
-		if strings.HasPrefix(key, id+"|") {
-			delete(m.scheduleInFlight, key)
-		}
-	}
-	for key := range m.scheduleJobs {
-		if strings.HasPrefix(key, id+"|") {
-			delete(m.scheduleJobs, key)
-		}
-	}
-	hooks := append([]func(context.Context, string){}, m.removeHooks...)
+	hooks := slices.Clone(m.uninstallHooks)
 	m.mu.Unlock()
 	for _, fn := range hooks {
 		fn(ctx, id)
 	}
-	m.broadcast(ctx)
+	m.broadcast(ctx, id)
 	m.emitBusEvent(events.EventPluginPackageRemoved, id, events.PluginPackageRemovedPayload{
 		PluginID: id,
 		Name:     r.Name,
@@ -1915,6 +1790,13 @@ func (m *Manager) OnInstall(fn func(ctx context.Context, r Record)) {
 func (m *Manager) OnRemove(fn func(ctx context.Context, id string)) {
 	m.mu.Lock()
 	m.removeHooks = append(m.removeHooks, fn)
+	m.mu.Unlock()
+}
+
+// OnUninstall registers durable cleanup for the node that committed an uninstall.
+func (m *Manager) OnUninstall(fn func(context.Context, string)) {
+	m.mu.Lock()
+	m.uninstallHooks = append(m.uninstallHooks, fn)
 	m.mu.Unlock()
 }
 

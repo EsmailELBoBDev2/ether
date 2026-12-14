@@ -25,7 +25,8 @@ import (
 
 func (a *App) transcodeCPUPercent() float64 {
 	if a.load != nil {
-		return a.load.CPUPercent()
+		cpu, _ := a.load.CurrentLoad()
+		return cpu.Percent
 	}
 	return 0
 }

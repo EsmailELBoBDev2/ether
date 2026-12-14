@@ -494,15 +494,6 @@ func guardRemoteWatch(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-func (s *State) remoteWatchClock(userID int64, key core.RatingKey, stored time.Time) time.Time {
-	if s.pending != nil {
-		if at := s.pending.latestAt(progressKey{userID, key}); at.After(stored) {
-			return at
-		}
-	}
-	return stored
-}
-
 // ApplyRemote writes a remote watched flag and/or rating without journaling
 // an upload. Each aspect is compared with its own clock: a newer local
 // rating does not block an older watch mark, and a newer watch mark does
@@ -540,7 +531,18 @@ func (s *State) applyRemote(ctx context.Context, userID int64, key core.RatingKe
 	if err := s.lockWrites(ctx); err != nil {
 		return err
 	}
-	defer s.unlockWrites()
+	var events []Event
+	defer func() {
+		s.unlockWrites()
+		s.publishWatchEvents(ctx, events, false)
+	}()
+	if watched != nil {
+		var err error
+		events, _, err = s.foldPendingWatchLocked(ctx, userID, []core.RatingKey{key})
+		if err != nil {
+			return err
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -554,7 +556,6 @@ func (s *State) applyRemote(ctx context.Context, userID int64, key core.RatingKe
 		return err
 	}
 	localWatch, localRating := observedClocks(cur)
-	localWatch = s.remoteWatchClock(userID, key, localWatch)
 	applyWatch := watched != nil && !remoteOlder(localWatch, watchAt) &&
 		(observed.IsZero() || cur.ws.ViewCount > 0 && !localWatch.After(observed))
 	applyRating := rating != nil && !remoteOlder(localRating, ratingAt)
@@ -599,26 +600,19 @@ func (s *State) applyRemote(ctx context.Context, userID int64, key core.RatingKe
 	if err := saveTx(ctx, tx, userID, cur); err != nil {
 		return err
 	}
-	if err := clearListingTx(ctx, tx, userID); err != nil {
-		return err
-	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	s.gen.Add(1)
 	if watchEv != nil {
-		for _, ev := range remoteEvents(userID, key, watchEv, nil, watchAt, now) {
-			s.emit(ev)
-		}
+		events = append(events, remoteEvents(userID, key, watchEv, nil, watchAt, now)...)
 		if resume > 0 {
-			s.emit(Event{Kind: EventProgress, UserID: userID, Key: key, Offset: resume, Duration: cur.ws.Duration,
+			events = append(events, Event{Kind: EventProgress, UserID: userID, Key: key, Offset: resume, Duration: cur.ws.Duration,
 				ResumeSet: true, Resume: resume, At: cur.watchAt, Imported: true, Account: true})
 		}
 	}
 	if rateEv != nil {
-		for _, ev := range remoteEvents(userID, key, nil, rateEv, ratingAt, now) {
-			s.emit(ev)
-		}
+		events = append(events, remoteEvents(userID, key, nil, rateEv, ratingAt, now)...)
 	}
 	return nil
 }
@@ -650,7 +644,15 @@ func (s *State) applyRemotePlayback(ctx context.Context, userID int64, key core.
 	if err := s.lockWrites(ctx); err != nil {
 		return err
 	}
-	defer s.unlockWrites()
+	var events []Event
+	defer func() {
+		s.unlockWrites()
+		s.publishWatchEvents(ctx, events, false)
+	}()
+	events, _, err := s.foldPendingWatchLocked(ctx, userID, []core.RatingKey{key})
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -663,7 +665,7 @@ func (s *State) applyRemotePlayback(ctx context.Context, userID int64, key core.
 	if err != nil {
 		return err
 	}
-	local := s.remoteWatchClock(userID, key, cur.watchAt)
+	local := cur.watchAt
 	if remoteOlder(local, at) || !observed.IsZero() && local.After(observed) {
 		return ErrLocalNewer
 	}
@@ -672,9 +674,7 @@ func (s *State) applyRemotePlayback(ctx context.Context, userID int64, key core.
 	if when.IsZero() {
 		when = now
 	}
-	if runtime > 0 {
-		cur.ws.Duration = runtime
-	}
+	cur.mergeDuration(runtime)
 	dur := cur.ws.Duration
 	complete := offset > 0 && dur > 0 && float64(offset) >= WatchedThreshold*float64(dur)
 	if !core.ResumeEligible(offset, dur, s.ResumeAfter(), true) || s.notStarted(offset, dur) {
@@ -705,9 +705,6 @@ func (s *State) applyRemotePlayback(ctx context.Context, userID int64, key core.
 	if err := saveTx(ctx, tx, userID, cur); err != nil {
 		return err
 	}
-	if err := clearListingTx(ctx, tx, userID); err != nil {
-		return err
-	}
 	if restore && offset > 0 && !complete {
 		identity, err := continueIdentity(ctx, tx, key)
 		if err != nil {
@@ -735,7 +732,7 @@ func (s *State) applyRemotePlayback(ctx context.Context, userID int64, key core.
 			ev.Fraction = float64(offset) / float64(dur)
 		}
 	}
-	s.emit(ev)
+	events = append(events, ev)
 	return nil
 }
 

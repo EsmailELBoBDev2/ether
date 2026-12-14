@@ -53,7 +53,7 @@ describe("calendar dates", () => {
     const e = { kind: "episode", date: "2026-11-10", state: "today" } as CalendarEntry;
     expect(stateOn(e, "2026-11-09")).toBe("upcoming");
     expect(stateOn(e, "2026-11-10")).toBe("today");
-    expect(stateOn(e, "2026-11-11")).toBe("unavailable");
+    expect(stateOn(e, "2026-11-11")).toBe("unknown");
     expect(stateOn({ ...e, state: "available" }, "2026-11-11")).toBe("available");
     expect(stateOn({ ...e, kind: "premiere" }, "2026-11-11")).toBe("unavailable");
     expect(stateOn({ ...e, state: "unavailable", date: "2026-11-01" }, "2026-11-11")).toBe(

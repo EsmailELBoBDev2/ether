@@ -232,6 +232,13 @@ func (s scorecardSessionWrapper) StopProtocol(ctx context.Context, protocol fron
 	}
 	return core.ErrNotAvailable
 }
+func (s scorecardSessionWrapper) BeginAuthorizedSubtitleDownload(ctx context.Context, viewer int64, key core.RatingKey) (frontend.CommitSubtitleDownload, error) {
+	if rt, ok := s.embeddedScorecardSessions.(frontend.SubtitleDownloadIntent); ok {
+		return rt.BeginAuthorizedSubtitleDownload(ctx, viewer, key)
+	}
+	return nil, core.ErrNotAvailable
+}
+
 func (s scorecardSessionWrapper) RecordAuthorizedSubtitleIntent(ctx context.Context, viewer int64, key core.RatingKey, manual bool) error {
 	if rt := s.runtime(); rt != nil {
 		return rt.RecordAuthorizedSubtitleIntent(ctx, viewer, key, manual)

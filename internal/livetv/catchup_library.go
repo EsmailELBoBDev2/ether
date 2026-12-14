@@ -25,11 +25,6 @@ const (
 	postgresArchiveChannel = `data::jsonb->>'kind'='iptv' AND (data::jsonb->'archive'->>'days')::integer>0`
 )
 
-func init() {
-	store.Register("livetv", 34, `CREATE INDEX livetv_archive_channels ON livetv_channels(id) WHERE `+sqliteArchiveChannel)
-	store.RegisterDialect("livetv", 34, store.Postgres, `CREATE INDEX livetv_archive_channels ON livetv_channels(id) WHERE `+postgresArchiveChannel)
-}
-
 func (s *Service) searchArchiveChannels(ctx context.Context) ([]Channel, error) {
 	predicate := sqliteArchiveChannel
 	if store.DialectOf(s.o.DB) == store.Postgres {
@@ -507,7 +502,9 @@ func (s *Service) catchUpTitleFacts(ctx context.Context, programmes []Programme)
 }
 
 func (h liveTVHost) FindCatchUp(ctx context.Context, viewer *frontend.Viewer, req CatchUpRequest, caps frontend.ClientCaps, clientSession string) (CatchUpInfo, bool) {
-	if viewer == nil || clientSession == "" {
+	// Explicit ranges can be clamped against the current archive window.
+	// StartCatchUp resolves that range and checks access to its programmes.
+	if viewer == nil || clientSession == "" || req.ProgrammeID == "" || req.StartOver {
 		return CatchUpInfo{}, false
 	}
 	h.s.mu.Lock()
@@ -550,7 +547,13 @@ func (h liveTVHost) LibraryCatchUpSession(access frontend.SessionAccess, id stri
 		(access.Device.ID != "" && ss.caps.ClientID != access.Device.ID) {
 		return CatchUpInfo{}, false
 	}
-	return ss.catchUp.info, true
+	info := ss.catchUp.info
+	if access.Protocol == "silo" && len(ss.catchUp.previous) > 0 {
+		// Silo's plan names the first range in the combined playlist.
+		info.MediaGeneration = ss.catchUp.previous[0].info.MediaGeneration
+		info.Origin = ss.catchUp.previous[0].info.Origin
+	}
+	return info, true
 }
 
 // catchUpSearchKey folds a title or query to lower-case letters and digits,

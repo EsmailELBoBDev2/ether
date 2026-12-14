@@ -143,6 +143,7 @@ type ChannelArchive struct {
 
 type Channel struct {
 	Pins                 []PinnedSlot `json:"pins,omitempty"`
+	stripPlan            *stripPlan
 	programmingFill      bool
 	programmingNotBefore time.Time
 	programmingReels     map[string]*ReelSnapshot
@@ -164,7 +165,7 @@ type Channel struct {
 
 	sweepKey      string
 	numberMissing bool
-	numberKept    bool   // lineup-unique import: provider number was free and is kept
+	playlistFresh bool
 	Health        string `json:"health,omitempty"`
 	Transcode     bool   `json:"transcode"`           // IPTV: normalize codecs through the transcoder
 	Stability     string `json:"stability,omitempty"` // fastest, balanced, rocksolid; "" inherits the server preset
@@ -229,7 +230,9 @@ type Channel struct {
 	// import (Xtream num, M3U tvg-chno, or the position in the owner's group
 	// order). While Number still equals it the channel follows the
 	// provider's renumbering; an owner edit makes Number differ and sticks.
-	ProviderNumber string `json:"providerNumber,omitempty"`
+	ProviderNumber string       `json:"providerNumber,omitempty"`
+	NumberOrigin   numberOrigin `json:"numberOrigin,omitempty"`
+	OwnerNumber    bool         `json:"ownerNumber,omitempty"`
 
 	// ProviderGuideID is the guide id the source gave this channel at the last
 	// import (Xtream epg_channel_id, M3U tvg-id, or a plugin's guideId). While
@@ -237,6 +240,8 @@ type Channel struct {
 	// the provider's guide id changes; an owner mapping (or explicit clear)
 	// makes them differ and sticks.
 	ProviderGuideID string `json:"providerGuideId,omitempty"`
+
+	PlaylistIdentity *playlistIdentity `json:"playlistIdentity,omitempty"`
 
 	// ProviderLogo is the logo the source (or logo index / guide fallback) gave
 	// this channel at the last import. While CustomLogo is false the channel
@@ -272,6 +277,10 @@ type Source struct {
 	Kind        string     `json:"kind,omitempty"` // a source kind id, e.g. plugin:<id>/channels
 	PlaylistURL string     `json:"playlistUrl,omitempty"`
 	GuideURL    string     `json:"guideUrl,omitempty"`
+
+	PlexDisabledCursor int      `json:"plexDisabledCursor,omitempty"`
+	PlexGridRetries    []string `json:"plexGridRetries,omitempty"`
+
 	// PlaylistGuide reports that the last import used a guide URL found in
 	// the playlist's #EXTM3U header (x-tvg-url / url-tvg) because the owner
 	// set no guide of their own.
@@ -380,9 +389,13 @@ type EventStreamRef struct {
 }
 
 type Programme struct {
+	stripPosition      *int   // used while rendering a day; cleared before returning it
 	guideArtworkSource string // set from the stored guide row, never from feed data
 
-	xmltvFacts       *xmlProgrammeFacts
+	xmltvFacts        *xmlProgrammeFacts
+	guideInferredStop bool
+	// GuideRepeat distinguishes an explicit repeat from unspecified premiere status.
+	GuideRepeat      bool   `json:"guideRepeat,omitempty"`
 	BlockID          string `json:"blockId,omitempty"`
 	SourceID         string `json:"sourceId,omitempty"`
 	Pinned           bool   `json:"pinned,omitempty"`

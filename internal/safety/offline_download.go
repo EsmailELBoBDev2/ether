@@ -73,7 +73,7 @@ func (s *Service) AdmitOfflineDownload(ctx context.Context, u *core.User, key co
 	}
 	day, _, _, _ := downloadPeriod("", now)
 	if !u.IsOwner {
-		decision, err := s.admitDownload(ctx, tx, u, key, bytes, true, now)
+		decision, err := s.checkDownloadUsage(ctx, tx, u, key, day, bytes, now)
 		if err != nil || !decision.Allowed {
 			return decision, err
 		}
@@ -108,21 +108,13 @@ func (s *Service) rebindOfflineDownload(ctx context.Context, tx *sql.Tx, u *core
 			return core.DownloadLimitDecision{}, err
 		}
 		if allowance := s.DownloadAllowance(u); bytes > rowBytes && allowance.LimitUnit == "gb" {
-			today, from, to, resetAt := downloadPeriod(allowance.LimitPeriod, now)
-			if old.Day < from || old.Day >= to {
-				decision, err := s.admitDownload(ctx, tx, u, key, bytes, true, now)
-				if err != nil || !decision.Allowed {
-					return decision, err
-				}
+			today, from, to, _ := downloadPeriod(allowance.LimitPeriod, now)
+			if day < from || day >= to {
 				day = today
-			} else {
-				_, usedBytes, _, previous, err := downloadQuotaUsage(ctx, tx, u.ID, from, to, old.Day, key, "")
-				if err != nil {
-					return core.DownloadLimitDecision{}, err
-				}
-				if limitBytes := int64(allowance.LimitAmount) << 30; usedBytes > limitBytes || max(0, bytes-previous) > limitBytes-usedBytes {
-					return core.DownloadLimitDecision{Unit: allowance.LimitUnit, Period: allowance.LimitPeriod, ResetAt: resetAt}, nil
-				}
+			}
+			decision, err := s.checkDownloadUsage(ctx, tx, u, key, day, bytes, now)
+			if err != nil || !decision.Allowed {
+				return decision, err
 			}
 		}
 		if _, err := tx.ExecContext(ctx, raiseOfflineUsage, u.ID, day, int64(key), bytes, bytes); err != nil {
@@ -155,6 +147,6 @@ func (s *Service) RemainingDailyDownloads(ctx context.Context, u *core.User) (in
 	day, _, to, _ := downloadPeriod("day", s.nowTime())
 	var used int
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+downloadUsageWithReservations+`) AS viewer_usage`,
-		u.ID, day, to, u.ID, day, to, "").Scan(&used)
+		u.ID, day, to, u.ID, day, to, u.ID, day, to, "").Scan(&used)
 	return allowance.LimitAmount, max(0, allowance.LimitAmount-used), err == nil
 }

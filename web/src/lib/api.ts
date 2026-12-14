@@ -69,8 +69,7 @@ import type {
   IndexerPreviewRequest,
   LLMModel,
   LLMProvider,
-  LogEntry,
-  LogFacets,
+  LogSnapshot,
   AuditLogPage,
   QualityAnswer,
   QualityDevices,
@@ -116,7 +115,7 @@ export interface SupportCapture {
   device?: SupportDevice;
   discovery?: SupportDevice[];
   observations: { at: string; kind: string; count?: number; status?: number; route?: string }[];
-  hypotheses: { code: string; text: string }[];
+  hypotheses: { code: string; text: string; at?: string }[];
   coverage: { collector: string; status: string; detail: string }[];
   preview?: {
     files?: string[];
@@ -700,11 +699,8 @@ export const api = {
     q?: string;
     category?: string;
     component?: string;
-  }) =>
-    apiFetch<LogFacets & { entries: LogEntry[]; total: number; components?: string[] }>(
-      `/logs${qs(params)}`,
-    ),
-  clearLogs: () => apiFetch<{ ok: boolean }>("/logs", { method: "DELETE" }),
+  }) => apiFetch<LogSnapshot>(`/logs${qs(params)}`),
+  clearLogs: () => apiFetch<{ ok: boolean; oldestId?: number }>("/logs", { method: "DELETE" }),
   admins: () => apiFetch<AdminsState>("/admins"),
   saveAdminsRole: (role: Partial<AdminsRole>) =>
     role.id
@@ -716,13 +712,17 @@ export const api = {
     put<{ ok: boolean }>(`/admins/members/${userId}`, { roleId }),
   removeAdminsMember: (userId: number) =>
     apiFetch<{ ok: boolean }>(`/admins/members/${userId}`, { method: "DELETE" }),
-  auditlog: (params: {
-    q?: string;
-    /** Comma-separated categories; empty keeps all. */
-    category?: string;
-    before?: number;
-    limit?: number;
-  }) => apiFetch<AuditLogPage>(`/audit-log${qs(params)}`),
+  auditlog: (
+    params: {
+      q?: string;
+      /** Comma-separated categories; empty keeps all. */
+      category?: string;
+      before?: number;
+      cursor?: string;
+      limit?: number;
+    },
+    signal?: AbortSignal,
+  ) => apiFetch<AuditLogPage>(`/audit-log${qs(params)}`, { signal }),
   supportDevices: () => apiFetch<{ devices: SupportDevice[] }>("/support/devices"),
   supportStart: (body: SupportStart) => post<SupportCapture>("/support/captures", body),
   supportGet: (id: string) =>
@@ -1051,6 +1051,8 @@ export function errorMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 401) return t("Your session has expired. Sign in again.");
     if (err.code === "collection_favorite_sign_in") return t("Sign in to save favorites.");
+    if (err.code === "ambiguous_profile")
+      return t("More than one guide profile matches. Choose the profile again.");
     if (err.code === "invalid_favorite")
       return t("Choose whether to save this collection as a favorite.");
     if (err.code === "cache_file_retained")

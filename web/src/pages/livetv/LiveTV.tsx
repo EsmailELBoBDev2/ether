@@ -62,7 +62,7 @@ import {
   MINUTE,
   TEMPLATES,
   browserTimeZone,
-  compileOwnerGroupMatcher,
+  inOwnerGroup,
   compileOwnerGroupRegExp,
   emptyChannel,
   plexLineupName,
@@ -726,12 +726,8 @@ export default function LiveTV() {
             return cs.map((c) => (ids.has(c.id) ? patchOne(c) : c));
           }
           if ("ownerGroup" in change) {
-            const g = ownerGroups.find((x) => x.id === change.ownerGroup);
-            if (!g) return cs;
-            const sourceNames = new Map(sources.map((s) => [s.id, s.name]));
-            const matchesGroup = compileOwnerGroupMatcher(g, sourceNames);
             return cs.map((c) =>
-              matchesGroup(c) ? patchChannel(c, { clearApps: [change.app] }) : c,
+              inOwnerGroup(c, change.ownerGroup) ? patchChannel(c, { clearApps: [change.app] }) : c,
             );
           }
           return cs.map((c) => {
@@ -760,6 +756,7 @@ export default function LiveTV() {
     try {
       const saved = await tv.saveGroups(next);
       setOwnerGroups(saved);
+      setCoverageNonce((n) => n + 1);
       return true;
     } catch (e) {
       toast.error(t("Couldn't save your groups"), { description: errorMessage(e) });
@@ -771,6 +768,7 @@ export default function LiveTV() {
     try {
       const { groups, added, skipped, autoAdd } = await tv.addGuideTabs(selection);
       setOwnerGroups(groups);
+      setCoverageNonce((n) => n + 1);
       const chosen = new Set(selection.names.map(normGroup));
       setSources((previous) =>
         previous.map((source) =>
@@ -811,6 +809,7 @@ export default function LiveTV() {
     try {
       const { groups } = await tv.updateGroups(batch);
       setOwnerGroups(groups);
+      setCoverageNonce((n) => n + 1);
       toast.success(t("Saved"));
       return true;
     } catch (e) {
@@ -827,7 +826,7 @@ export default function LiveTV() {
     [activeTab, sourceId, addingSource],
   );
   useStreamEvent("livetv.changed", () => {
-    if (activeTab !== "channels" || sourceId || addingSource) return;
+    if ((activeTab !== "channels" && activeTab !== "guide") || sourceId || addingSource) return;
     if (sourceChangeTimer.current) clearTimeout(sourceChangeTimer.current);
     sourceChangeTimer.current = setTimeout(() => void reloadAll(), 150);
   });

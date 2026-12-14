@@ -1482,7 +1482,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
             remote: true,
           },
         ]
-      : [{ name: stamp(2), size: 4_200_000, created: ago(2) }];
+      : [
+          {
+            name: stamp(2),
+            size: 222_034 + 65_564, // Archive and one vault companion pack.
+            created: ago(2),
+          },
+        ];
     state.joinTokens = state.clustered
       ? [
           {
@@ -1705,7 +1711,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
     });
   }
 
-  const levels = ["debug", "info", "info", "info", "warn", "error"];
+  const logSeverity: Record<string, number> = { DEBUG: -4, INFO: 0, WARN: 4, ERROR: 8 };
+  const levels = ["DEBUG", "INFO", "INFO", "INFO", "WARN", "ERROR"];
   const logExamples = [
     { category: "server", component: "ether", message: "server status checked" },
     { category: "apps", component: "plex", message: "served hubs" },
@@ -1714,12 +1721,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
     { category: "sources", component: "resolver", message: "indexer budget low" },
     { category: "playback", component: "stream", message: "segment fetch failed" },
   ];
+  let lastLogId = 0;
   for (let i = 0; i < 80; i++) {
     const example = logExamples[i % logExamples.length]!;
     state.logs.push({
-      id: i + 1,
+      id: ++lastLogId,
       time: new Date(Date.now() - (80 - i) * 45000).toISOString(),
-      level: levels[i % levels.length]!.toUpperCase(),
+      level: levels[i % levels.length]!,
+      severity: logSeverity[levels[i % levels.length]!],
       category: example.category,
       message: example.message,
       attrs: { component: example.component, user: "owner" },
@@ -1826,7 +1835,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "latestEpisode":
         return t.type === "show" && t.latestEpisode ? [t.latestEpisode] : [];
       case "addedAt":
+      case "etherAdded":
         return [t.addedAt.slice(0, 10)];
+      case "displayAddedAt":
+        return [t.type === "show" ? t.latestEpisode || t.released : t.released];
       case "watchProvider":
         return t.providers;
       case "collection":
@@ -1853,6 +1865,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
   }
 
   function matches(t: FakeTitle, r: Rule): boolean {
+    if (r.field === "titleText")
+      return typeof r.value === "string" && t.title.toLowerCase().includes(r.value.toLowerCase());
     if (r.field === "library") {
       if (r.value !== 10 || !arrDemoTitle) return false;
       return (t.key === arrDemoTitle.key) === (r.op === "is");
@@ -2439,6 +2453,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           },
         },
         indexers: (state.config.indexers ?? []).map((ix, i) => ({
+          id: ix.id,
           indexer: ix.name,
           day: new Date().toISOString().slice(0, 10),
           hitsUsed: 6 + i * 15,
@@ -3017,8 +3032,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     webhookBaseUrl?: string;
     arrPath?: string;
     etherPath?: string;
-    arrMountPath?: string;
-    etherMountPath?: string;
+    mountPairs?: { arrPath: string; etherPath: string }[];
     folderError?: string;
     rootFolder?: string;
     qualityProfileId?: number;
@@ -3047,8 +3061,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       webhookBaseUrl: "https://ether.example",
       arrPath: "/media",
       etherPath: "/mnt/media",
-      arrMountPath: "/debrid",
-      etherMountPath: "/mnt/zurg",
+      mountPairs: [{ arrPath: "/debrid", etherPath: "/mnt/zurg" }],
       rootFolder: "/media",
       qualityProfileId: 1,
     },
@@ -3072,8 +3085,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       webhookBaseUrl: "https://ether.example",
       arrPath: "/media",
       etherPath: "/mnt/media",
-      arrMountPath: "/debrid",
-      etherMountPath: "/mnt/zurg",
+      mountPairs: [{ arrPath: "/debrid", etherPath: "/mnt/zurg" }],
       rootFolder: "/media",
       qualityProfileId: 1,
     },
@@ -3673,7 +3685,16 @@ export function createFakeServer(opts: FakeOptions = {}) {
   }
 
   let mockRetier: { scanned: number; total: number } | undefined;
-  const mockCatalogSync = { running: false, titlesSeen: 0, failed: false, finished: false };
+  const mockCatalogSync = {
+    attemptId: "",
+    running: false,
+    titlesSeen: 0,
+    failed: false,
+    finished: false,
+    lastProgressAt: "",
+    phase: "",
+    result: "",
+  };
 
   function hydrateLib(lib: Record<string, unknown>) {
     if (lib.id === 9) {
@@ -3953,8 +3974,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
           webhookBaseUrl: String(b.webhookBaseUrl ?? ""),
           arrPath: String(b.arrPath ?? ""),
           etherPath: String(b.etherPath ?? ""),
-          arrMountPath: String(b.arrMountPath ?? ""),
-          etherMountPath: String(b.etherMountPath ?? ""),
+          mountPairs: Array.isArray(b.mountPairs)
+            ? b.mountPairs.filter((pair) => pair.arrPath.trim() || pair.etherPath.trim())
+            : [],
           rootFolder: String(b.rootFolder ?? ""),
           qualityProfileId: Number(b.qualityProfileId ?? 0),
           tagIds: Array.isArray(b.tagIds) ? b.tagIds.map(Number) : [],
@@ -5076,7 +5098,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       if (seg[3] === "catalog" && seg[4] && (method === "PUT" || method === "DELETE")) {
         watchlistChanges.set(`${viewer}:${decodeURIComponent(seg[4])}`, method === "PUT");
-        return json({ traktFailed: false });
+        return json({ traktFailed: false, traktPending: false });
       }
       return json([]);
     }
@@ -7825,8 +7847,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       case "GET /logs":
       case "GET /logs/stream": {
-        const lvl = q.get("level") ?? "";
-        const order = ["debug", "info", "warn", "error"];
+        const lvl = q.get("level")?.toUpperCase();
         const needle = (q.get("q") ?? "").trim().toLowerCase();
         const values = (key: string) =>
           q.getAll(key).flatMap((value) =>
@@ -7839,7 +7860,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
         const components = values("component");
         const matching = state.logs.filter(
           (e) =>
-            (!lvl || order.indexOf(e.level.toLowerCase()) >= order.indexOf(lvl)) &&
+            (!lvl ||
+              (e.severity ?? logSeverity[e.level.toUpperCase()] ?? 0) >= (logSeverity[lvl] ?? 0)) &&
             (!needle ||
               e.message.toLowerCase().includes(needle) ||
               Object.entries(e.attrs ?? {}).some(([key, value]) =>
@@ -7862,6 +7884,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
         const result = {
           entries: entries.slice(-Number(q.get("limit") ?? 1000)),
           total: state.logs.length,
+          oldestId: state.logs[0]?.id ?? lastLogId + 1,
+          newestId: state.logs.at(-1)?.id ?? lastLogId,
           components: [...new Set(state.logs.flatMap((e) => e.attrs?.component || []))].sort(),
           categoryCounts,
           componentCounts,
@@ -7874,8 +7898,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return json(result);
       }
       case "DELETE /logs":
+        lastLogId = Math.max(lastLogId, state.logs.at(-1)?.id ?? 0);
         state.logs = [];
-        return json({ ok: true });
+        return json({ ok: true, oldestId: lastLogId + 1 });
       case "GET /admins":
         return json({
           roles: administratorRoles.map((role) => ({
@@ -8380,9 +8405,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
         }
         if (mockCatalogSync.running) {
           mockCatalogSync.titlesSeen += 8400;
+          mockCatalogSync.lastProgressAt = new Date().toISOString();
           if (mockCatalogSync.titlesSeen >= 135000) {
             mockCatalogSync.running = false;
             mockCatalogSync.finished = true;
+            mockCatalogSync.phase = "saving";
+            mockCatalogSync.result = "completed";
           }
         }
         return json({
@@ -8395,7 +8423,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "POST /catalog/sync":
         if (mockCatalogSync.running)
           return err(409, "catalog_sync_running", "Sync already running");
-        Object.assign(mockCatalogSync, { running: true, titlesSeen: 0, finished: false });
+        Object.assign(mockCatalogSync, {
+          attemptId: crypto.randomUUID(),
+          running: true,
+          titlesSeen: 0,
+          finished: false,
+          phase: "movie/fill",
+          result: "",
+        });
         return new Response(null, { status: 202 });
       case "POST /catalog/retier":
         return new Response(null, { status: 202 });
@@ -9135,6 +9170,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       return json({
         ...card(t),
         releaseDate: t.released,
+        isReleased: t.released ? Date.parse(t.released) <= Date.now() : Boolean(t.manualType),
         episodeOrder: t.type === "show" ? episodeOrder(t.key) : undefined,
         tmdbId: t.manualType ? undefined : Number(t.key) % 1e15,
         cast: t.people.map((id) => PEOPLE.find((p) => p.id === id)).filter(Boolean),
@@ -10113,6 +10149,7 @@ function mockSystemLoad(now: number): SystemLoad {
     return {
       at: new Date(t).toISOString(),
       cpu: wave(t, 90_000, 8, 42),
+      memTotal: 24 * 2 ** 30,
       memUsed: wave(t, 240_000, 9.1, 10.4) * 2 ** 30,
       netRxBps: wave(t, 60_000, 1.5e6, 9e6),
       netTxBps: wave(t, 75_000, 0.8e6, 4.5e6),

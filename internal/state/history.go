@@ -88,6 +88,31 @@ func scanHistory(row interface{ Scan(...any) error }, extra ...any) (core.Histor
 
 const historyColumns = `id,user_id,rating_key,viewed_at,completed,view_type,device_id,snapshot`
 
+// LatestActivity returns the newest viewing event or resumable position
+// in the inclusive window. Applying the bounds before LIMIT lets an older
+// qualifying event win even if the viewer has newer activity.
+func (s *State) LatestActivity(ctx context.Context, userID int64, since, at time.Time) (time.Time, error) {
+	var latest int64
+	err := s.db.QueryRowContext(ctx, `SELECT viewed_at FROM state_history
+		WHERE user_id=? AND viewed_at>=? AND viewed_at<=?
+		ORDER BY viewed_at DESC LIMIT 1`, userID, since.UnixNano(), at.UnixNano()).Scan(&latest)
+	if err != nil && err != sql.ErrNoRows {
+		return time.Time{}, err
+	}
+	progress, err := s.inProgress(ctx, userID, 1, since, at)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var last time.Time
+	if latest != 0 {
+		last = time.Unix(0, latest)
+	}
+	if len(progress) > 0 && progress[0].LastViewedAt.After(last) {
+		last = progress[0].LastViewedAt
+	}
+	return last, nil
+}
+
 func (s *State) QueryHistory(ctx context.Context, q core.HistoryQuery) ([]core.HistoryEntry, error) {
 	return s.queryHistory(ctx, q, core.HistoryCursor{})
 }

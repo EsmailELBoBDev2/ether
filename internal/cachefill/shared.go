@@ -183,7 +183,7 @@ func (m *Manager) runPass(ctx context.Context) (err error) {
 	// Only an admitted pass can publish its outcome. The shared write must
 	// still hold the lease, even if the pass context has already expired.
 	defer func() {
-		if reportPassError(ctx, err) {
+		if reportPassError(ctx, err) && !errors.Is(err, errWatchlistCompletion) {
 			m.state("waiting", err.Error())
 		}
 	}()
@@ -194,12 +194,9 @@ func (m *Manager) runPass(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	if err = m.loadDocument(b); err != nil {
+	if err = m.initialize(b, st); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	m.status = st
-	m.mu.Unlock()
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{})

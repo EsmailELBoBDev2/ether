@@ -115,7 +115,6 @@ func TestProfileDecisionChoosesDeclaredFallbackAndSubtitle(t *testing.T) {
 	info := core.MediaInfo{Container: "mp4", Streams: []core.StreamInfo{{Index: 0, Type: "video", Codec: "hevc", Width: 1920, Height: 1080}, {Index: 1, Type: "audio", Codec: "aac"}, {Index: 2, Type: "subtitle", Codec: "hdmv_pgs_subtitle"}}}
 	profiles := &core.ClientCapabilityProfiles{DirectPlay: []core.ClientDirectPlayProfile{{MediaType: "video", Containers: []string{"mkv"}, VideoCodecs: []string{"hevc"}, AudioCodecs: []string{"aac"}}}, Transcoding: []core.ClientTranscodeProfile{{MediaType: "video", Delivery: "hls", Containers: []string{"mpegts"}, VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}}}, Subtitles: []core.ClientSubtitleProfile{}}
 	caps := core.ClientCaps{Profiles: profiles, Containers: []string{"mp4", "mkv"}, VideoCodecs: []string{"h264", "hevc"}, AudioCodecs: []string{"aac"}, Device: "NVIDIA Shield"}
-	applySubtitleProfiles(&caps)
 	req := frontend.PlanRequest{Caps: caps, Intent: frontend.PlayIntent{Options: core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: 1, SubtitleStream: 2}}}
 	b := &Broker{deps: BrokerDeps{SurfacePolicy: testSessionPolicy, Transcoder: profileTranscoder{}}}
 	d, err := b.decideProfile(&core.PlaySession{Info: info}, req)
@@ -1000,15 +999,13 @@ func TestSubtitleProfilesCoverProbedImageNames(t *testing.T) {
 		{"PGSSUB, dvd_subtitle", "vobsub"},
 	} {
 		caps := core.ClientCaps{Profiles: &core.ClientCapabilityProfiles{Subtitles: []core.ClientSubtitleProfile{{Format: tc.declared, Method: "Embed"}}}}
-		applySubtitleProfiles(&caps)
-		if !slices.Contains(caps.SubtitleCodecs, tc.probed) {
-			t.Errorf("Embed %q: subtitle codecs %v lack probed %q", tc.declared, caps.SubtitleCodecs, tc.probed)
+		if delivery := transcode.ResolveSubtitleDelivery(core.StreamInfo{Codec: tc.probed}, caps, transcode.SubtitleTarget{Original: true}); delivery != transcode.SubtitleEmbedded {
+			t.Errorf("Embed %q: probed %q resolves to %q", tc.declared, tc.probed, delivery)
 		}
 	}
 	caps := core.ClientCaps{Profiles: &core.ClientCapabilityProfiles{Subtitles: []core.ClientSubtitleProfile{{Format: "pgssub", Method: "Encode"}, {Format: "pgssub", Method: "External"}}}}
-	applySubtitleProfiles(&caps)
-	if slices.Contains(caps.SubtitleCodecs, "pgs") {
-		t.Fatalf("non-Embed PGS declarations must not count as native rendering: %v", caps.SubtitleCodecs)
+	if delivery := transcode.ResolveSubtitleDelivery(core.StreamInfo{Codec: "pgs"}, caps, transcode.SubtitleTarget{Original: true}); delivery != transcode.SubtitleBurn {
+		t.Fatalf("non-Embed PGS declarations resolve to %q", delivery)
 	}
 }
 
@@ -1023,7 +1020,6 @@ func TestDeclaredEmbeddedPGSDirectPlaysWithoutBurn(t *testing.T) {
 		Subtitles:   []core.ClientSubtitleProfile{{Format: "pgssub", Method: "Embed"}, {Format: "pgssub", Method: "Encode"}},
 	}
 	caps := core.ClientCaps{Profiles: profiles, Containers: []string{"mkv"}, VideoCodecs: []string{"h264", "hevc"}, AudioCodecs: []string{"ac3", "aac"}, Product: "Swiftfin tvOS"}
-	applySubtitleProfiles(&caps)
 	req := frontend.PlanRequest{Caps: caps, Intent: frontend.PlayIntent{Options: core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: 1, SubtitleStream: 2}}}
 	b := &Broker{deps: BrokerDeps{SurfacePolicy: testSessionPolicy, Transcoder: profileTranscoder{}}}
 	d, err := b.decideProfile(&core.PlaySession{Info: info}, req)

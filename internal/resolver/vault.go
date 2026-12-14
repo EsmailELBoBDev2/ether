@@ -57,7 +57,7 @@ func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest
 		if e.Health == vault.HealthDead {
 			continue
 		}
-		releases = append(releases, vaultSearchRelease(e, search))
+		releases = append(releases, vaultSearchRelease(e))
 		fingerprints[e.Key] = e.ProfileFP
 	}
 	core.NotePrivate(ctx, releases) // the library's private copies count after a restart
@@ -153,15 +153,11 @@ func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest
 	return nil, s.resolution(req.Title.Key, qualifying, 0, payload, tr), false, nil
 }
 
-func vaultSearchRelease(e vault.Entry, search core.SearchRequest) core.Release {
+func vaultSearchRelease(e vault.Entry) core.Release {
 	r := vault.ReleaseFor(e)
 	if e.OwnerMatch {
 		r.OwnerMatch = true
-		if search.IDs != (core.IDs{}) {
-			r.TitleIDs = search.IDs
-		} else if e.TMDB != 0 {
-			r.TitleIDs = core.IDs{TMDB: int64(e.TMDB)}
-		}
+		r.TitleIDs = e.Binding.IDs
 	}
 	r.Private = e.Private
 	r.PubDate = time.Time{}
@@ -182,7 +178,7 @@ func (s *Service) withVaultVersionSources(ctx context.Context, title *core.Title
 	var stored []core.Release
 	for _, e := range entries {
 		if e.Kind == vault.KindUsenet && e.Health == vault.HealthOK {
-			stored = append(stored, vaultSearchRelease(e, search))
+			stored = append(stored, vaultSearchRelease(e))
 		}
 	}
 	if len(stored) == 0 {
@@ -286,7 +282,8 @@ func (s *Service) markKept(ctx context.Context, page []HistoryRecord) {
 		return
 	}
 	releases := make([]core.Release, 0, len(page))
-	for _, h := range page {
+	positions := make([]int, 0, len(page))
+	for i, h := range page {
 		if !h.Played || h.ReleaseID == "" {
 			continue
 		}
@@ -295,6 +292,7 @@ func (s *Service) markKept(ctx context.Context, page []HistoryRecord) {
 			r.Target = &core.ReleaseTarget{PackID: h.packID}
 		}
 		releases = append(releases, r)
+		positions = append(positions, i)
 	}
 	if len(releases) == 0 {
 		return
@@ -303,7 +301,7 @@ func (s *Service) markKept(ctx context.Context, page []HistoryRecord) {
 	if err != nil {
 		return
 	}
-	for i := range page {
-		page[i].Kept = page[i].Played && kept[page[i].ReleaseID]
+	for i, pos := range positions {
+		page[pos].Kept = kept[i]
 	}
 }

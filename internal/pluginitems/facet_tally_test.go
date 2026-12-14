@@ -417,6 +417,11 @@ func TestMigration17BackfillFromPre17Schema(t *testing.T) {
 		`DROP INDEX IF EXISTS plugin_item_fields_exact`,
 		`ALTER TABLE plugin_items DROP COLUMN recording`,
 		`ALTER TABLE plugin_facet_expansions DROP COLUMN decl_hash`,
+		`ALTER TABLE plugin_facet_expansions DROP COLUMN attempt_id`,
+		`ALTER TABLE plugin_facet_expansions DROP COLUMN kind_revision`,
+		`ALTER TABLE plugin_facet_expansions DROP COLUMN resume`,
+		`ALTER TABLE plugin_facet_expansions DROP COLUMN declared_children`,
+		`ALTER TABLE plugin_facet_expansions DROP COLUMN stored_children`,
 		`DROP INDEX plugin_items_presence_pending`,
 		`DROP TABLE plugin_item_field_presence`,
 		`ALTER TABLE plugin_items DROP COLUMN presence_counted`,
@@ -428,7 +433,7 @@ func TestMigration17BackfillFromPre17Schema(t *testing.T) {
 		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_level`,
 		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_field`,
 		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_id`,
-		`DELETE FROM schema_migrations WHERE component = 'pluginitems' AND version >= 17`,
+		fmt.Sprintf(`DELETE FROM schema_migrations WHERE component = 'pluginitems' AND version >= 17 AND version <> %d`, numericFacetMigrationVersion),
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("rollback pre-17 (%s): %v", stmt, err)

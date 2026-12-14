@@ -37,6 +37,7 @@ type viewingKey struct {
 	protocol core.Protocol
 	key      core.RatingKey
 	channel  string
+	archive  core.PlaybackArchive
 	mvGroup  string
 	mvTile   int
 }
@@ -55,6 +56,12 @@ func makeViewingKey(p core.PlaySession) viewingKey {
 	if p.LiveChannel != nil {
 		k.key = 0
 		k.channel = cmp.Or(p.LiveChannel.ID, p.LiveChannel.Name, p.TitleName)
+	} else if p.Archive != nil {
+		k.archive = *p.Archive
+		// A start-over window grows while the programme is still airing.
+		if k.archive.ProgrammeID != "" {
+			k.archive.Start, k.archive.End = time.Time{}, time.Time{}
+		}
 	} else if k.key == 0 {
 		k.channel = p.TitleName
 	}
@@ -66,8 +73,13 @@ func liveWatchedMS(p core.PlaySession, end time.Time) int64 {
 		return 0
 	}
 	start := p.StartedAt
-	if e := p.Experience; e != nil && e.Pictured && !e.PicturedAt.IsZero() && (start.IsZero() || e.PicturedAt.After(start)) {
-		start = e.PicturedAt
+	if e := p.Experience; e != nil {
+		if !e.Pictured && e.StartFailure != "" {
+			return 0
+		}
+		if e.Pictured && e.PicturedAt.After(start) {
+			start = e.PicturedAt
+		}
 	}
 	if start.IsZero() {
 		return 0
@@ -119,6 +131,7 @@ func (p viewingPart) add(o viewingPart) viewingPart {
 type viewingStart struct {
 	requested   bool
 	requestedAt time.Time
+	pictured    bool
 	picturedAt  time.Time
 	startPaused time.Duration
 	failure     string
@@ -129,6 +142,7 @@ func (s *viewingStart) observe(e *core.PlayExperience) {
 		return
 	}
 	s.requested = s.requested || e.Requested
+	s.pictured = s.pictured || e.Pictured
 	if !e.RequestedAt.IsZero() && (s.requestedAt.IsZero() || e.RequestedAt.Before(s.requestedAt)) {
 		s.requestedAt = e.RequestedAt
 	}
@@ -136,7 +150,7 @@ func (s *viewingStart) observe(e *core.PlayExperience) {
 		s.picturedAt, s.startPaused = e.PicturedAt, e.StartPaused
 	}
 	if e.StartFailure != "" {
-		s.failure = e.StartFailure
+		s.failure = preferPlaybackCause(s.failure, e.StartFailure)
 	}
 }
 
@@ -144,13 +158,13 @@ func (s *viewingStart) observe(e *core.PlayExperience) {
 // to the first picture, a failed start only if no session ever pictured,
 // and buffering summed over the sessions.
 func (s viewingStart) experience(t viewingPart) *core.PlayExperience {
-	if !s.requested {
+	if !s.requested && !s.pictured && s.failure == "" {
 		return nil
 	}
-	e := &core.PlayExperience{Requested: true, StartTime: -1, RequestedAt: s.requestedAt, PicturedAt: s.picturedAt, BufferEvents: t.bufferEvents, Buffering: t.buffering}
-	if !s.picturedAt.IsZero() {
+	e := &core.PlayExperience{Requested: s.requested, StartTime: -1, RequestedAt: s.requestedAt, PicturedAt: s.picturedAt, BufferEvents: t.bufferEvents, Buffering: t.buffering}
+	if s.pictured {
 		e.Pictured = true
-		if !s.requestedAt.IsZero() {
+		if !s.requestedAt.IsZero() && !s.picturedAt.IsZero() {
 			e.StartTime = max(0, s.picturedAt.Sub(s.requestedAt)-s.startPaused)
 		}
 	} else {
@@ -304,9 +318,15 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 					return cur.refusalRecord(p, at, problem), cur.row, nil, true
 				}
 				if !cur.refusalOnly && cur.written {
-					if cur.start.failure != "" && cur.start.picturedAt.IsZero() &&
+					if cur.latest.measure.startFailed == 1 && !cur.start.pictured &&
 						!at.Before(cur.started) && !begin.After(cur.last.Add(refusalWindow)) {
-						return playSnapshot{}, cur.row, nil, false
+						cause := preferPlaybackCause(cur.latest.problem, problem)
+						if cause == cur.latest.problem {
+							return playSnapshot{}, cur.row, nil, false
+						}
+						cur.start.failure = cause
+						cur.latest.problem, cur.latest.measure.startFailure = cause, cause
+						return cur.latest, cur.row, nil, true
 					}
 					// A separate refusal must not detach an existing active viewing.
 					return attemptSnapshot(p, at, problem), p.ID, nil, true
@@ -345,7 +365,9 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	part := v.live[p.ID]
 	part.bytes = max(part.bytes, p.BytesServed)
 	if isLive {
-		part.watchedMS = max(part.watchedMS, liveWatchedMS(p, at))
+		if problem == "" || p.Experience != nil && p.Experience.Pictured {
+			part.watchedMS = max(part.watchedMS, liveWatchedMS(p, at))
+		}
 	} else {
 		part.watchedMS = max(part.watchedMS, vodWatchedMS(p))
 		part.completed = part.completed || vodCompleted(p)
@@ -357,6 +379,9 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		part.buffering = max(part.buffering, e.Buffering)
 	}
 	v.start.observe(p.Experience)
+	if problem != "" && !v.start.pictured {
+		v.start.failure = preferPlaybackCause(v.start.failure, problem)
+	}
 	if ended {
 		delete(v.live, p.ID)
 		delete(vs.bySession, p.ID)
@@ -414,11 +439,14 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	if p.PlaybackInfoRead && r.ended && row.BytesServed == 0 && r.measure.pictured == 0 {
 		r.measure.startFailed = 1
 	}
-	r.problem = cmp.Or(problem, clampTimelineText(r.measure.startFailure))
+	r.problem = clampTimelineText(r.measure.startFailure)
+	if r.measure.pictured == 1 {
+		r.problem = problem
+	}
 	if r.problem == "" && !(v.latest.measure.startFailed == 1 && r.measure.pictured == 1) {
 		r.problem = v.latest.problem
 	}
-	if r.delivery == nil && !isLive && row.Key.Valid() && t.bytes >= viewingMinBytes &&
+	if r.delivery == nil && r.measure.startFailed == 0 && !isLive && row.Key.Valid() && t.bytes >= viewingMinBytes &&
 		(row.Client.Protocol == "stremio" || row.Client.Protocol == "xtream") {
 		r.delivery = &viewingDelivery{id: row.ID, viewer: row.UserID, key: row.Key, protocol: row.Client.Protocol, started: row.StartedAt}
 	}
@@ -463,8 +491,9 @@ func (v *viewing) refusalRecord(p core.PlaySession, at time.Time, problem string
 	p.ID, p.StartedAt = v.row, v.started
 	// Keep the row anchored to the first request, including its timeline.
 	elapsed := max(0, at.Sub(v.started).Milliseconds())
-	p.Experience = &core.PlayExperience{AttemptMS: &elapsed, StartFailure: problem}
-	return attemptSnapshot(p, at, problem)
+	v.start.failure = preferPlaybackCause(v.start.failure, cmp.Or(problem, p.Experience.StartFailure))
+	p.Experience = &core.PlayExperience{AttemptMS: &elapsed, StartFailure: v.start.failure}
+	return attemptSnapshot(p, at, v.start.failure)
 }
 
 func (vs *viewings) forget(v *viewing) {

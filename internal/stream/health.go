@@ -649,7 +649,12 @@ func (e *Engine) healthProbes(files []*postedFile, maxSamples int) (probes []hea
 // every provider tier ends the check immediately.
 func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []healthProbe, repairs ...func(slotRef) bool) (out sampleOutcome) {
 	out.total = len(plan)
+	if err := parent.Err(); err != nil {
+		out.err = err
+		return out
+	}
 	if len(plan) == 0 {
+		out.err = core.ErrSourceUnavailable
 		return out
 	}
 	// The fetcher reports how the STAT sample ran (connections, depth,
@@ -708,10 +713,12 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 				events <- event{body: true, ref: ref, missing: isMissing(err), id: id, err: err, dur: time.Since(started)}
 			}(ref, id, full)
 		default:
-			statIDs = append(statIDs, id)
-			if _, exists := statRefs[id]; !exists {
-				statRefs[id] = ref
+			if _, exists := statRefs[id]; exists {
+				out.total-- // STAT observes each message ID once.
+				continue
 			}
+			statIDs = append(statIDs, id)
+			statRefs[id] = ref
 		}
 	}
 	if streamer, ok := e.fetcher.(statStreamer); ok && len(statIDs) > 0 {
@@ -759,7 +766,7 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 	needStat := len(statIDs)
 	statReceived, decided := 0, 0
 	var statErr error
-	for decided < len(plan) {
+	for decided < out.total {
 		select {
 		case <-parent.Done():
 			out.err = parent.Err()
@@ -773,9 +780,6 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 				continue
 			}
 			decided++
-			if ev.missing || ev.err == nil {
-				out.checked++
-			}
 			if ev.body {
 				out.bodyDuration = max(out.bodyDuration, ev.dur)
 				if ev.err == nil && !ev.missing {
@@ -794,6 +798,7 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 			if missingPrimary && ref.pf != nil && len(ref.pf.alternates(ref.slot)) > 0 {
 				present, err := e.alternatePresent(ctx, ref, ev.body)
 				if present {
+					out.checked++
 					continue
 				}
 				if parent.Err() != nil {
@@ -806,12 +811,16 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 			}
 			if (missingPrimary || repairErasure(ev.err)) && len(repairs) > 0 && e.repairOptions().Enabled {
 				if ref.pf != nil && repairs[0](ref) {
+					out.checked++
 					continue
 				}
 				if parent.Err() != nil {
 					out.err = parent.Err()
 					return out
 				}
+			}
+			if ev.missing || ev.err == nil {
+				out.checked++
 			}
 			if ev.missing {
 				out.err = nil // a confirmed miss takes precedence over another sample's timeout
@@ -820,7 +829,7 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 				if ref.pf != nil && len(ref.pf.alternates(ref.slot)) == 0 {
 					out.absentID = ev.id
 				}
-				out.failFast = decided < len(plan)
+				out.failFast = decided < out.total
 				kind := "STAT"
 				if ev.body {
 					kind = "BODY"
@@ -846,8 +855,13 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 			}
 		}
 	}
-	if statErr != nil && parent.Err() == nil {
+	switch {
+	case parent.Err() != nil:
+		out.err = parent.Err()
+	case statErr != nil:
 		out.err = statErr
+	case out.err == nil && core.ArticleSampleVerdict(parent, out.total, out.checked, out.missing) == "inconclusive":
+		out.err = core.ErrSourceUnavailable
 	}
 	return out
 }

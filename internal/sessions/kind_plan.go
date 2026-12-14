@@ -9,13 +9,14 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/uploadbudget"
 )
 
 // planKind resolves a plugin kind item into a plan through the shared
 // KindPlayback pipeline (spec §15.1). It mirrors the catalogue tail of Plan:
 // resolve version handle, reserve, gate, prepare, validate exact version,
 // decide, store.
-func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core.Viewer, clientCap clientCapPolicy, requested time.Time, play bool, failureTitle **core.Title) (frontend.PlayPlan, error) {
+func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core.Viewer, clientCap clientCapPolicy, requested time.Time, play bool, failureTitle **core.Title, uploadReservation *uploadbudget.Reservation) (frontend.PlayPlan, error) {
 	ctx = core.WithSearchClient(ctx, req.Caps.ClientID)
 	b.stampViewerTranscoding(v, &req.Caps)
 	in, err := b.deps.KindSource(ctx, v, req.Item)
@@ -269,7 +270,8 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 		b.mu.Unlock()
 		return frontend.PlayPlan{}, core.ErrNotAvailable
 	}
-	b.plans[id] = brokerPlan{versionAdmission: admission, request: req, source: ps, decision: dec, created: b.deps.Now(), requested: requested, etag: etag, exactRelease: exactRelease, versionHandle: versionHandle, pinned: pinned, clientCap: clientCap}
+	uploadReservation.Update(plannedUploadDemand(ps.Info, dec), "", planLifetime)
+	b.plans[id] = brokerPlan{uploadReservation: uploadReservation, versionAdmission: admission, request: req, source: ps, decision: dec, created: b.deps.Now(), requested: requested, etag: etag, exactRelease: exactRelease, versionHandle: versionHandle, pinned: pinned, clientCap: clientCap}
 	stored = true
 	b.mu.Unlock()
 	direct, remux, transcoding := b.planAlternatives(ps, req)

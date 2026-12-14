@@ -131,10 +131,12 @@ func (p *RemotePlayback) PlaybackProgress(viewer int64, client string, key core.
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, e := range p.entries {
-		if e.snapshot != nil && !e.retiring && !e.retired && e.snapshot.UserID == viewer && e.snapshot.ClientID == client && e.snapshot.Key == key {
-			p.recordSessionProgress(e, position, state)
-		}
+	selection := core.SessionSelection{
+		Purpose: core.ItemProgressSession,
+		Scope:   &core.SessionScope{Viewer: viewer, ClientID: client, Title: key, AnySurface: true},
+	}
+	if entry, _ := p.selectPreparationLocked(selection); entry != nil {
+		p.recordSessionProgress(entry, position, state)
 	}
 }
 
@@ -213,8 +215,8 @@ func (p *RemotePlayback) tickActivity(ctx context.Context) error {
 		if item.activity.After(item.entry.sentActivity) {
 			item.entry.sentActivity = item.activity
 		}
-		item.entry.uses--
 		p.mu.Unlock()
+		p.endUse(item.entry)
 	}
 	return result
 }

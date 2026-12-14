@@ -29,7 +29,7 @@ func emptyCandidateError(profile string, results []core.Release, candidates []Ca
 		switch c.Reason {
 		case ReasonAboveProfileMaxResolution, ReasonBelowProfileMinResolution,
 			"quality excluded by imported profile", "profile requires 3D",
-			"dolby vision not allowed for client", "size too small for runtime", "size too large for runtime",
+			reasonDolbyVision, reasonHDR, "size too small for runtime", "size too large for runtime",
 			"cam not allowed", "screener not allowed":
 			return &core.NoProfileReleaseError{Profile: profile}
 		}

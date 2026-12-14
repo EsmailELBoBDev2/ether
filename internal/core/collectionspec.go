@@ -41,6 +41,23 @@ func ParsePluginMediaType(raw string) (pluginID, kindKey string, ok bool) {
 	return pluginID, kindKey, true
 }
 
+// MatchesCollectionContentKind matches a movie, show or plugin kind selector.
+func MatchesCollectionContentKind(scope string, key RatingKey, typ, kind MediaType) bool {
+	switch scope {
+	case string(TypeMovie), string(TypeShow):
+		return !key.IsPluginKey() && string(typ) == scope
+	default:
+		pluginID, kindKey, ok := ParsePluginMediaType(scope)
+		return ok && kind == PluginMediaType(pluginID, kindKey)
+	}
+}
+
+// HasUnrestrictedRowContent reports whether a generated row keeps all of
+// the content returned by its source.
+func (s CollectionSpec) HasUnrestrictedRowContent() bool {
+	return s.MediaType == "mixed" && (len(s.ContentScope) == 0 || slices.Contains(s.ContentScope, "all"))
+}
+
 // CollectionSpec is an owner-designed collection: candidates gathered from
 // Sources, filtered by Rules, sorted and limited. A collection is content
 // only; any Recommendations page can show it as a row.

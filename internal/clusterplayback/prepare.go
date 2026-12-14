@@ -233,7 +233,11 @@ func (r *Runtime) samePreparationIdentity(a, b PrepareRequest) bool {
 		}
 		return value
 	}
-	return a.Viewer == b.Viewer && a.Caps.ClientID == b.Caps.ClientID && a.Key == b.Key && surface(string(a.Caps.Protocol)) == surface(string(b.Caps.Protocol)) && a.Exact == b.Exact && (!a.Exact || a.ReleaseID == b.ReleaseID)
+	// A soft preference may fall back after the requested copy was tried.
+	// Aliasing a different request would skip that attempt on the source.
+	return a.Viewer == b.Viewer && a.Caps.ClientID == b.Caps.ClientID && a.Key == b.Key &&
+		surface(string(a.Caps.Protocol)) == surface(string(b.Caps.Protocol)) &&
+		a.Exact == b.Exact && a.ReleaseID == b.ReleaseID
 }
 
 // RetirePreparedSource seals an exact frontend preparation even when no encoder

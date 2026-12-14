@@ -87,8 +87,16 @@ func TestDVRRecorderWritesSessionSegments(t *testing.T) {
 		if u.ID != owner.ID || caps.Product != "Ether DVR" || !strings.HasPrefix(client, "ether-dvr-") {
 			t.Errorf("tune for %+v with %+v", u, caps)
 		}
-		ss := &session{info: SessionInfo{ID: "dvr-fixture", UserID: owner.ID, Channel: Channel{ID: channel}}, user: *owner, ready: true}
-		ownedRelayFixture(t, s, ss, &growingLiveRelay{}, core.Decision{Container: "mpegts"}, relaySegment)
+		ss := &session{info: SessionInfo{ID: "dvr-fixture", UserID: owner.ID, Channel: Channel{ID: channel}}, user: *owner, ready: true, ctx: t.Context()}
+		dec := core.Decision{Container: "mpegts"}
+		producer := s.newRelayProducer(ss, core.MediaInfo{}, core.ClientCaps{}, dec, relaySegment)
+		// The relay and the scheduled programme must use the same clock.
+		producer.tl.now = nowFn
+		if err := producer.adopt("relay-fixture", &growingLiveRelay{}, func() {}, core.MediaInfo{}, dec, relaySegment, true); err != nil {
+			t.Fatal(err)
+		}
+		ss.owned = s.runRelay(ss, producer)
+		t.Cleanup(ss.owned.close)
 		if err := s.awaitOwnedStart(ctx, ss); err != nil {
 			return SessionInfo{}, err
 		}
@@ -216,7 +224,7 @@ func TestDVRShutdownKeepsRecording(t *testing.T) {
 	s.wg.Wait()
 
 	got, err := s.recorder.store.Job(ctx, job.ID)
-	if err != nil || got.Status != dvr.JobRecording {
+	if err != nil || got.Status != dvr.JobConflict {
 		t.Fatalf("job status = %q, reason = %q, error = %v", got.Status, got.Reason, err)
 	}
 	data, err := os.ReadFile(rec.Path + dvrPartialSuffix)
@@ -316,7 +324,7 @@ func TestDVRRecorderFailsWithoutMedia(t *testing.T) {
 	defer claimDVRFixture(t, rec)()
 	rec.run(t.Context())
 	got, _ := s.recorder.store.Job(t.Context(), job.ID)
-	if got.Status != dvr.JobFailed || !strings.Contains(got.Reason, "tuning failed") {
+	if got.Status != dvr.JobFailed || got.Reason != "could not tune the channel" {
 		t.Fatalf("job = %+v", got)
 	}
 	if recs, _ := s.recorder.store.Recordings(t.Context(), 0); len(recs) != 0 {
@@ -326,7 +334,7 @@ func TestDVRRecorderFailsWithoutMedia(t *testing.T) {
 
 func TestParseDVRPlaylist(t *testing.T) {
 	media := parseDVRPlaylist("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MAP:URI=\"/livetv/sessions/a/0/resource/init%2Emp4?g=1\"\n#EXTINF:5.5,\n/livetv/sessions/a/0/relay/7.ts?grant=x\n#EXTINF:6,\nrelay/8.ts\n")
-	if media.target != 6*time.Second || media.init != "init.mp4" || len(media.segments) != 2 || media.segments[0].n != 7 || media.segments[0].duration != 5500*time.Millisecond || media.segments[1].n != 8 {
+	if media.target != 6*time.Second || len(media.segments) != 2 || media.segments[0].init != "init.mp4" || media.segments[1].init != "init.mp4" || media.segments[0].n != 7 || media.segments[0].duration != 5500*time.Millisecond || media.segments[1].n != 8 {
 		t.Fatalf("media = %+v", media)
 	}
 	master := parseDVRPlaylist("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n/livetv/sessions/a/0/resource/video.m3u8?g=1\n#EXT-X-STREAM-INF:BANDWIDTH=2\n/livetv/sessions/a/0/resource/other.m3u8\n")

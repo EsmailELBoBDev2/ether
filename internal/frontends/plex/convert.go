@@ -364,14 +364,14 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		m.Duration = ms(t.Runtime)
 	}
 	if hasPlex && ov.AudienceRating > 0 {
-		m.AudienceRating = math.Round(ov.AudienceRating*10) / 10
+		m.AudienceRating = model.Ptr(math.Round(ov.AudienceRating*10) / 10)
 		m.AudienceRatingImage = ov.AudienceRatingImage
 	} else if tmdbRating > 0 {
-		m.AudienceRating = math.Round(tmdbRating*10) / 10
+		m.AudienceRating = model.Ptr(math.Round(tmdbRating*10) / 10)
 		m.AudienceRatingImage = "themoviedb://image.rating"
 	}
 	if hasPlex && ov.Rating > 0 {
-		m.Rating = ov.Rating
+		m.Rating = model.Ptr(ov.Rating)
 		m.RatingImage = ov.RatingImage
 	}
 	if len(t.Studios) > 0 {
@@ -464,7 +464,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		m.ViewedLeafCount = model.Ptr(0)
 		if !t.Key.IsPluginKey() {
 			m.Year, m.OriginallyAvailableAt, m.TitleSort = 0, "", ""
-			m.ContentRating, m.AudienceRating, m.AudienceRatingImage = "", 0, ""
+			m.ContentRating, m.AudienceRating, m.AudienceRatingImage = "", nil, ""
 			m.Studio = ""
 		}
 	case frontend.TypeEpisode:
@@ -472,12 +472,17 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		// show's slug and content rating are carried over.
 		m.Index = model.Ptr(t.Episode)
 		parentIdx := t.Season
-		if t.Key.IsPluginKey() && parentIdx == 0 && t.Disc > 0 {
+		season := titleParent(t)
+		showKey := titleShow(t)
+		track, isTrack := t.MusicTrack()
+		if isTrack {
+			m.Index = model.Ptr(track.Position)
+			parentIdx = track.Disc
+			season, showKey = track.Album.Key, track.Artist.Key
+		} else if t.Key.IsPluginKey() && parentIdx == 0 && t.Disc > 0 {
 			parentIdx = t.Disc
 		}
 		m.ParentIndex = model.Ptr(parentIdx)
-		season := titleParent(t)
-		showKey := titleShow(t)
 		if season != 0 {
 			m.ParentRatingKey = season.String()
 			m.ParentGUID = localAgentGUID(season)
@@ -486,7 +491,15 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 			}
 			m.ParentKey = "/library/metadata/" + season.String()
 			m.ParentThumb = "/library/metadata/" + season.String() + "/thumb/" + imageStamp(t)
-			if t.Key.IsPluginKey() && m.Thumb == "" {
+			if isTrack {
+				album := frontend.Title{Key: track.Album.Key, UpdatedAt: track.Album.UpdatedAt}
+				stamp := s.ownerArtworkVersion(&album, frontend.ImagePoster)
+				if stamp == "" {
+					stamp = imageStamp(&album)
+				}
+				m.ParentThumb = m.ParentKey + "/thumb/" + stamp
+			}
+			if m.Thumb == "" && (isTrack && track.CoverOwner == track.Album.Key || !isTrack && t.Key.IsPluginKey()) {
 				m.Thumb = m.ParentThumb
 			}
 		}
@@ -498,6 +511,9 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		} else {
 			m.ParentTitle = seasonTitle(t)
 		}
+		if isTrack {
+			m.ParentTitle = track.Album.Title
+		}
 		if showKey != 0 {
 			m.GrandparentRatingKey = showKey.String()
 			if t.Key.IsPluginKey() {
@@ -507,6 +523,9 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 			}
 			m.GrandparentKey = "/library/metadata/" + showKey.String()
 			m.GrandparentTitle = t.ShowTitle
+			if isTrack {
+				m.GrandparentTitle = track.Artist.Title
+			}
 			m.GrandparentThumb = "/library/metadata/" + showKey.String() + "/thumb/" + s.posterStamp(imageStamp(t))
 			m.GrandparentArt = "/library/metadata/" + showKey.String() + "/art/" + imageStamp(t)
 			if m.Art == "" {
@@ -533,7 +552,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 	if hasPlex {
 		applyPlexMetaDates(t, m, ov.Overlay)
 		if ov.Rating > 0 && t.Type != frontend.TypeSeason && t.Type != frontend.TypeEpisode {
-			m.Rating = ov.Rating
+			m.Rating = model.Ptr(ov.Rating)
 			m.RatingImage = ov.RatingImage
 		}
 	}
@@ -588,11 +607,14 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		}
 		m.Country = append(m.Country, tag)
 	}
-	m.Director = s.personTags(t.Key, t.Directors, "director", maxPeople, detail, false, creditsPtr, nil)
-	m.Writer = s.personTags(t.Key, t.Writers, "writer", maxTags, detail, false, creditsPtr, nil)
-	m.Role = s.personTags(t.Key, t.Cast, "actor", maxPeople, detail, true, creditsPtr, nil)
+	m.Director = s.personTags(t.Key, catalogueTitle.Directors, t.Directors, "director", maxPeople, detail, false, creditsPtr, nil)
+	m.Writer = s.personTags(t.Key, catalogueTitle.Writers, t.Writers, "writer", maxTags, detail, false, creditsPtr, nil)
+	m.Role = s.personTags(t.Key, catalogueTitle.Cast, t.Cast, "actor", maxPeople, detail, true, creditsPtr, nil)
 	if detail && t.Type != frontend.TypeSeason {
-		m.Producer = s.personTags(t.Key, detailProducers(t, creditsPtr), "producer", maxTags, detail, false, creditsPtr, nil)
+		m.Producer = s.personTags(t.Key, detailProducers(t, creditsPtr), nil, "producer", maxTags, detail, false, creditsPtr, nil)
+	}
+	if hasCredits {
+		clearConflictingPersonTags(m)
 	}
 	if t.Type == frontend.TypeMovie || t.Type == frontend.TypeShow {
 		if hasCredits && credits.ContentRatingAge > 0 {
@@ -618,6 +640,9 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 	// PMS sends Image (and, for movies and shows, UltraBlurColors) on
 	// every item, in listings and hubs as well as detail pages.
 	m.Image = s.imageTags(t, show, thumbStamp, artStamp)
+	if _, isTrack := t.MusicTrack(); isTrack && m.Thumb != "" {
+		m.Image = append([]model.Image{{Alt: t.Title, Type: "coverPoster", URL: m.Thumb}}, m.Image...)
+	}
 	if ultraBlurType(t.Type) {
 		m.UltraBlurColors = s.ultraBlurFor(t.Key, t.BackdropPath)
 	}
@@ -705,6 +730,15 @@ func (s *Server) imageTags(t *frontend.Title, show *frontend.Title, thumbStamp, 
 		artStamp = imageStamp(t)
 	}
 	var out []model.Image
+	if _, track := t.MusicTrack(); track {
+		if a := s.stampedArtURL(t, artStamp); a != "" {
+			out = append(out, img("background", a))
+		}
+		if t.LogoPath != "" {
+			out = append(out, img("clearLogo", "/library/metadata/"+t.Key.String()+"/clearLogo/"+imageStamp(t)))
+		}
+		return out
+	}
 	switch t.Type {
 	case frontend.TypeSeason, frontend.TypeEpisode:
 		showKey := t.ShowKey
@@ -750,7 +784,7 @@ func (s *Server) imageTags(t *frontend.Title, show *frontend.Title, thumbStamp, 
 	return out
 }
 
-func (s *Server) personTags(key frontend.RatingKey, ps []frontend.Person, kind string, max int, detail, withRole bool, credits *frontend.LibraryTitleCredits, mapped *[]frontend.LibraryPersonMapping) []model.Tag {
+func (s *Server) personTags(key frontend.RatingKey, ps, display []frontend.Person, kind string, max int, detail, withRole bool, credits *frontend.LibraryTitleCredits, mapped *[]frontend.LibraryPersonMapping) []model.Tag {
 	var out []model.Tag
 	for i, p := range ps {
 		if i >= max {
@@ -787,10 +821,25 @@ func (s *Server) personTags(key frontend.RatingKey, ps []frontend.Person, kind s
 					})
 				}
 			}
-			if withRole {
-				tag.Role = p.Role
+			shown := p
+			if display != nil {
+				shown = display[i]
+				// Prefer display fields from the same credit that supplied
+				// the link whenever the overlay enriched this person.
+				if hasMatch && (shown.Role != p.Role || shown.ThumbPath != p.ThumbPath) {
+					if matched.Role != "" && matched.Role != shown.Role {
+						shown.Role = matched.Role
+						shown.ThumbPath = p.ThumbPath
+					}
+					if plexImageURL(matched.Thumb) {
+						shown.ThumbPath = matched.Thumb
+					}
+				}
 			}
-			thumbPath := p.ThumbPath
+			if withRole {
+				tag.Role = shown.Role
+			}
+			thumbPath := shown.ThumbPath
 			if thumbPath == "" && hasMatch && plexImageURL(matched.Thumb) {
 				thumbPath = matched.Thumb
 			}
@@ -1107,7 +1156,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		// Before a session the info is an estimate without subtitle
 		// tracks: list the viewer's cached sidecars (OpenSubtitles) so
 		// detail pages and play queues offer them.
-		info = s.withCachedSidecars(ctx, pr.User, t, info)
+		info = s.withCachedSidecars(ctx, pr.User, t, info, sidecarRelease(ps))
 		var userID int64
 		if pr.User != nil {
 			userID = pr.User.ID
@@ -1493,7 +1542,8 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 		})
 		// Keep Plex's existing display of Matroska's language default.
 		// Selection and stream bindings above only use the observed language.
-		st.Language = cmp.Or(st.Language, st.ImplicitLanguage)
+		effective := frontend.DescribeTrack(st)
+		st.Language = cmp.Or(effective.Language(), st.Language, st.ImplicitLanguage)
 		ps := model.Stream{
 			ID:               id,
 			Codec:            plexCodec(st.Codec),
@@ -1501,7 +1551,7 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 			Title:            st.Title,
 			StreamIdentifier: st.StreamIdentifier,
 			Default:          boolPtrIf(st.Default),
-			Forced:           boolPtrIf(st.Forced),
+			Forced:           boolPtrIf(effective.Partial),
 			Original:         trueDisposition(st.Original),
 			Dub:              trueDisposition(st.Dub),
 			Language:         languageName(st.Language),

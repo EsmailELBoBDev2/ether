@@ -22,6 +22,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/namematch"
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/text/unicode/norm"
 )
@@ -828,22 +829,17 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	hc := s.hubContext(pr, 0)
 	mc := hubContainer()
 	var hubs []frontend.Hub
+	outcome := homeComplete
 	if s.recommender() != nil {
 		var err error
-		if hubs, err = s.recommendHome(ctx, pr, hc, s.saferFetchCount(pr.User, candidateCount)); err != nil {
+		hubs, err = s.recommendHome(ctx, pr, hc, s.saferFetchCount(pr.User, candidateCount))
+		if err != nil {
 			s.log.Warn("home hubs", "err", err)
 		}
+		outcome = homeRecommendationOutcome(hubs, err)
 	}
-	var selected map[string]bool
-	if ids := q["identifier"]; len(ids) > 0 {
-		selected = map[string]bool{}
-		for _, v := range ids {
-			for _, id := range strings.Split(v, ",") {
-				selected[id] = true
-			}
-		}
-	}
-	provisional := s.recommender() != nil && !hasRecommendedRows(hubs)
+	selection := selectHomeHubs(q)
+	selected := selection.identifiers
 	if source, ok := s.recommender().(collectionCardHubSource); ok {
 		hubs = append(hubs, source.CollectionCardHubs(ctx, pr.User, hc, count)...)
 	}
@@ -947,9 +943,6 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	if composed {
 		for i := range mc.Hub {
 			mc.Hub[i] = scopedHomeStyle(mc.Hub[i])
-			if suggestionSlots {
-				mc.Hub[i] = capHubCards(mc.Hub[i], count)
-			}
 			if promotedOnly {
 				mc.Hub[i].Promoted = model.Ptr(true)
 			}
@@ -957,32 +950,27 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		if promoteContinue {
 			projectMovedHomeRows(mc.Hub, served)
 		}
-		if selected != nil {
-			mc.Hub = slices.DeleteFunc(mc.Hub, func(row model.Hub) bool { return !homeHubSelected(selected, row.HubIdentifier) })
-		}
 	} else {
 		mc.Hub = heroReadyHomeHubs(pr, mc.Hub)
 	}
-	if pr.HasPage {
-		total := len(mc.Hub)
-		lo, hi := pr.window(total)
-		mc.TotalSize = model.Ptr(total)
-		mc.Offset = model.Ptr(lo)
-		mc.Hub = mc.Hub[lo:hi]
-	}
-	mc.Size = len(mc.Hub)
-	return homeBuild{mc: mc, served: served, provisional: provisional}
+	finalizeHomeHubs(pr, mc, count, func(row model.Hub) bool {
+		return selection.keep(row.HubIdentifier)
+	})
+	return homeBuild{mc: mc, served: served, outcome: outcome}
 }
 
-// hasRecommendedRows reports recommender rows beyond the Continue Watching
-// placeholder: without them the viewer's model was not ready yet.
-func hasRecommendedRows(hubs []frontend.Hub) bool {
+// homeRecommendationOutcome distinguishes a failed read from a model that
+// returned only its Continue Watching placeholder or has no rows ready yet.
+func homeRecommendationOutcome(hubs []frontend.Hub, err error) homeOutcome {
+	if err != nil {
+		return homeFailed
+	}
 	for _, h := range hubs {
 		if h.ID != "home.continue" {
-			return true
+			return homeComplete
 		}
 	}
-	return false
+	return homeProvisional
 }
 
 // hubContext is the personalization context of a hubs request: the
@@ -1947,8 +1935,8 @@ const (
 )
 
 // personSearchScore is a matching person's relevance to query.
-func personSearchScore(query, name string) float64 {
-	if searchFoldName(query) == searchFoldName(name) {
+func personSearchScore(query, name namematch.Terms) float64 {
+	if query.Exact(name) {
 		return searchPersonExactScore
 	}
 	return searchPersonScore
@@ -1979,59 +1967,6 @@ func titleSearchScore(t *frontend.Title, i, n int) float64 {
 
 // reportedScore is a relevance as PMS reports it, between 0 and 1.
 func reportedScore(score float64) float64 { return min(1, score) }
-
-func peopleQueryTerms(query string) []string {
-	var b strings.Builder
-	for _, r := range norm.NFD.String(strings.TrimSpace(query)) {
-		if unicode.Is(unicode.Mn, r) {
-			continue
-		}
-		r = unicode.ToLower(r)
-		switch r {
-		case 'ß':
-			b.WriteString("ss")
-			continue
-		case 'æ':
-			b.WriteString("ae")
-			continue
-		case 'œ':
-			b.WriteString("oe")
-			continue
-		case 'ø':
-			r = 'o'
-		case 'ł':
-			r = 'l'
-		case 'đ', 'ð':
-			r = 'd'
-		}
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte(' ')
-		}
-	}
-	return strings.Fields(b.String())
-}
-
-func personMatchesTerms(name string, terms []string) bool {
-	if len(terms) == 0 {
-		return false
-	}
-	words := peopleQueryTerms(name)
-	for _, term := range terms {
-		matched := false
-		for _, w := range words {
-			if strings.HasPrefix(w, term) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return false
-		}
-	}
-	return true
-}
 
 func personInList(people []frontend.Person, tmdb int64) (frontend.Person, bool) {
 	for _, p := range people {
@@ -2128,7 +2063,8 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 	if !ok {
 		return out
 	}
-	terms := peopleQueryTerms(query)
+	nameQuery := namematch.Parse(query)
+	terms := nameQuery.Split
 	if len(terms) == 0 {
 		return out
 	}
@@ -2197,9 +2133,18 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 	// A person whose whole name is the query leads, then the most credited.
 	// Each person costs a credit walk, so only as many are walked as a hub
 	// can show, with headroom for people with nothing visible.
-	sort.SliceStable(candidates, func(i, j int) bool {
-		return personSearchScore(query, candidates[i].Name) > personSearchScore(query, candidates[j].Name)
-	})
+	type scoredPerson struct {
+		frontend.Person
+		score float64
+	}
+	ranked := make([]scoredPerson, 0, len(candidates))
+	for _, cand := range candidates {
+		name := namematch.Parse(cand.Name)
+		if !frontend.IsPluginPersonID(cand.TMDB) && nameQuery.MatchesPrefix(name) {
+			ranked = append(ranked, scoredPerson{Person: cand, score: personSearchScore(nameQuery, name)})
+		}
+	}
+	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].score > ranked[j].score })
 	walkBudget, partialBudget := limit+limit/2, min(max(limit/2, 3), 15)
 	if len(terms) == 1 && utf8.RuneCountInString(terms[0]) == 1 {
 		// One letter can match a large fraction of the people index. Walk
@@ -2211,13 +2156,10 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 		walkBudget = min(walkBudget, 60)
 		partialBudget = min(partialBudget, 12)
 	}
-	var walked []frontend.Person
+	var walked []scoredPerson
 	budgetSpent := false
-	for _, cand := range candidates {
-		if frontend.IsPluginPersonID(cand.TMDB) || !personMatchesTerms(cand.Name, terms) {
-			continue
-		}
-		exactName := personSearchScore(query, cand.Name) == searchPersonExactScore
+	for _, cand := range ranked {
+		exactName := cand.score == searchPersonExactScore
 		if !exactName {
 			// Partial name matches ("Her" in Barbara Hershey) rank last and
 			// are only a few of the people a hub shows.
@@ -2399,7 +2341,7 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 				if len(out.actors) < limit {
 					person := frontend.Person{TMDB: cand.TMDB, Name: cand.Name, ThumbPath: h.thumbPath}
 					out.actors = append(out.actors, personSearchDirectory(sec, person, "actor", h.count, h.thumbKey, inHub, plexTagKey))
-					out.actorScores = append(out.actorScores, personSearchScore(query, cand.Name))
+					out.actorScores = append(out.actorScores, cand.score)
 				} else {
 					out.actorsMore = true
 				}
@@ -2408,7 +2350,7 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 				if len(out.directors) < limit {
 					person := frontend.Person{TMDB: cand.TMDB, Name: cand.Name, ThumbPath: h.thumbPath}
 					out.directors = append(out.directors, personSearchDirectory(sec, person, "director", h.count, h.thumbKey, inHub, plexTagKey))
-					out.directorScores = append(out.directorScores, personSearchScore(query, cand.Name))
+					out.directorScores = append(out.directorScores, cand.score)
 				} else {
 					out.directorsMore = true
 				}
@@ -2864,10 +2806,15 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	var tops []float64 // each hub's best score
 	var titlePages []hubRender
 	var titleHubIndices []int
-	for _, hd := range searchHubDefs {
+	defs := searchHubDefs
+	if len(byType[plexTypeClip]) > 0 {
+		allowed[plexTypeClip] = true
+		defs = append(slices.Clone(defs), searchHubDef{plexTypeClip, plexTypeClip, musicVideoTitle(pr)})
+	}
+	for _, hd := range defs {
 		top := 0.0
 		hubMediaType := frontend.MediaType(hd.typ)
-		isKindMediaHub := (hd.id == plexBaseArtist || hd.id == plexBaseAlbum || hd.id == plexBaseTrack || hd.id == plexBasePhoto) &&
+		isKindMediaHub := (hd.id == plexBaseArtist || hd.id == plexBaseAlbum || hd.id == plexBaseTrack || hd.id == plexBasePhoto || hd.id == plexTypeClip) &&
 			(len(byType[hubMediaType]) > 0 || len(people.titles[hubMediaType]) > 0)
 		switch {
 		case hd.id == string(frontend.TypeMovie) || hd.id == string(frontend.TypeShow) || hd.id == string(frontend.TypeEpisode) || isKindMediaHub:
@@ -3041,7 +2988,9 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		mc.Hub[titleHubIndices[j]] = hub
 	}
 	orderSearchHubs(mc.Hub, tops)
-	s.appendLiveSearchHubs(r, mc, query, limit)
+	if sectionID <= 0 {
+		s.appendLiveSearchHubs(r, mc, query, limit)
+	}
 	mc.Size = len(mc.Hub)
 	s.write(w, r, mc)
 }
@@ -3151,6 +3100,9 @@ func parseLibrarySearchTypes(q url.Values) librarySearchFilter {
 				f.allow[plexBaseArtist] = true
 				f.allow[plexBaseAlbum] = true
 				f.allow[plexBaseTrack] = true
+				f.allow[plexTypeClip] = true
+			case "clip", "clips", "musicvideo", "musicvideos":
+				f.allow[plexTypeClip] = true
 			case "artists", "artist":
 				f.allow[plexBaseArtist] = true
 			case "albums", "album":

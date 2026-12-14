@@ -11,7 +11,7 @@ INSERT INTO watchlist_revisions(user_id,revision,item_count)
  SELECT user_id,1,COUNT(*) FROM watchlist_items GROUP BY user_id;
 CREATE INDEX watchlist_added ON watchlist_items(user_id,added);
 `
-	store.Register("watchlist", 11, schema+`
+	store.Register("watchlist", 18, schema+`
 CREATE TRIGGER watchlist_revision_insert AFTER INSERT ON watchlist_items BEGIN
  INSERT INTO watchlist_revisions(user_id,revision,item_count) VALUES(NEW.user_id,1,1)
  ON CONFLICT(user_id) DO UPDATE SET revision=watchlist_revisions.revision+1,item_count=watchlist_revisions.item_count+1;
@@ -28,7 +28,7 @@ BEGIN
  INSERT INTO watchlist_revisions(user_id,revision,item_count) VALUES(NEW.user_id,1,OLD.user_id<>NEW.user_id)
  ON CONFLICT(user_id) DO UPDATE SET revision=watchlist_revisions.revision+1,item_count=watchlist_revisions.item_count+excluded.item_count;
 END;`)
-	store.RegisterDialect("watchlist", 11, store.Postgres, schema+`
+	store.RegisterDialect("watchlist", 18, store.Postgres, schema+`
 CREATE FUNCTION watchlist_bump_revision() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE item_delta BIGINT := 1;
 BEGIN

@@ -82,8 +82,8 @@ func TestArrDownloadGrab(t *testing.T) {
 		firstPin = false
 		c, _ := other.Connection(ctx, row.ID)
 		_, err := other.Add(ctx, c, Grab{Protocol: core.ProtocolTorrent, URL: "magnet:pack"})
-		if !errors.Is(err, errReleaseFolderExists) {
-			t.Errorf("second writer while publishing: %v", err)
+		if err != nil {
+			t.Errorf("second writer after commit: %v", err)
 		}
 	}}
 	server := httptest.NewServer(Handler{Backend: svc})
@@ -183,9 +183,9 @@ func TestArrDownloadGrab(t *testing.T) {
 	if _, err := os.Stat(file); err != nil {
 		t.Fatal(err)
 	}
-	formRequest(qb+"torrents/add", url.Values{"urls": {"magnet:outage"}}, http.StatusUnprocessableEntity)
+	formRequest(qb+"torrents/add", url.Values{"urls": {"magnet:outage"}}, http.StatusOK)
 	if _, err := svc.ResolveSTRM(ctx, row.ID, uri); err != nil {
-		t.Fatalf("failed retry broke the imported link: %v", err)
+		t.Fatalf("retry broke the imported link: %v", err)
 	}
 	formRequest(qb+"torrents/add", url.Values{"urls": {"magnet:pack"}}, http.StatusOK)
 	imported := filepath.Join(t.TempDir(), "imported.strm")

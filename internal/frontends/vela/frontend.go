@@ -248,7 +248,6 @@ func (f Frontend) Mount(ctx context.Context, host frontend.Host) (frontend.Insta
 		cancel()
 		return nil, err
 	}
-	i.rowMeta = map[string]frontend.RowView{}
 	i.db = f.DB
 	i.seal = seal
 	if len(f.ReplayKey) > 0 {
@@ -293,8 +292,6 @@ type instance struct {
 	seal             cipher.AEAD
 	nonceMu          sync.Mutex
 	nonceKey         []byte
-	rowMu            sync.Mutex
-	rowMeta          map[string]frontend.RowView
 
 	preferenceWrites [64]sync.Mutex
 
@@ -1261,8 +1258,8 @@ func (i *instance) routes() {
 	i.route("GET", "/titles/{id}/recording", i.titleRecording)
 	i.route("POST", "/playlists/import", i.startPlaylistImport)
 	i.route("GET", "/playlists/import/{id}", i.playlistImport)
-	i.route("POST", "/playlists/import/{id}/retry", i.retryPlaylistImport)
 	i.route("POST", "/playlists/import/{id}/save", i.savePlaylistImport)
+	i.route("POST", "/playlists/import/{id}/retry", i.retryPlaylistImport)
 	i.route("GET", "/recent", i.recentPlayContexts)
 	if i.host.ViewerReports != nil {
 		i.route("GET", "/reports", i.releaseReports)

@@ -42,11 +42,13 @@ import {
   type StagedBackup,
 } from "../../lib/ops";
 
+import { BackupMediaWarning } from "./RestoreReport";
+
 /** What the owner chose to restore. */
 export type RestoreSource =
   | { kind: "snapshot"; name: string }
   | { kind: "upload"; file: File; password?: string }
-  | { kind: "undo"; report: RestoreReport };
+  | { kind: "undo"; restoredAt: string };
 
 type Stage =
   | { name: "password" }
@@ -229,7 +231,7 @@ export function RestoreDrawer({
   const title = undo ? t("Undo the restore") : t("Restore a backup");
   const created =
     stage.name === "confirm" || stage.name === "guided"
-      ? (stage.staged?.created ?? (undo ? source.report.restoredAt : undefined))
+      ? (stage.staged?.created ?? (undo ? source.restoredAt : undefined))
       : undefined;
 
   let body: ReactNode;
@@ -338,7 +340,7 @@ export function RestoreDrawer({
           {undo ? (
             <BackupCard
               title={t("Your data from before the restore")}
-              created={source.report.restoredAt}
+              created={source.restoredAt}
               icon={<RotateCcw size={18} />}
             />
           ) : (
@@ -349,6 +351,7 @@ export function RestoreDrawer({
               logical={stage.staged?.logical}
             />
           )}
+          {stage.staged ? <BackupMediaWarning {...stage.staged} /> : null}
           <section aria-labelledby="restore-what" className="space-y-3">
             <h3 id="restore-what" className="text-sm font-medium text-fg">
               {t("What happens")}
@@ -507,6 +510,7 @@ function ReportSummary({ report }: { report: RestoreReport }) {
               })
             : t("Your server now runs on the restored backup.")}
       </DoneHero>
+      <BackupMediaWarning {...report} />
       {integrity && !integrity.ok ? (
         <Alert variant="warning" role="alert">
           <AlertDescription>
@@ -538,6 +542,7 @@ function GuidedRestore({ staged }: { staged: StagedBackup }) {
         size={staged.size}
         logical={staged.logical}
       />
+      <BackupMediaWarning {...staged} />
       <Alert variant="info">
         <AlertTitle>{t("This server is part of a cluster")}</AlertTitle>
         <AlertDescription>

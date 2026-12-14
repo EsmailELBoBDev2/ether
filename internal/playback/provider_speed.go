@@ -24,6 +24,9 @@ func (m *Manager) observeThroughput(key core.RatingKey, protocol, release string
 	set := &m.throughputSamples
 	for i, previous := range *set {
 		if previous.key == key && previous.protocol == protocol && previous.release == release {
+			if at.Before(previous.At) {
+				return
+			}
 			*set = slices.Delete(*set, i, i+1)
 			break
 		}

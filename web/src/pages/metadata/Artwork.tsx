@@ -38,6 +38,23 @@ import {
 import { PosterProviders } from "./PosterProviders";
 import { PosterCanvas } from "./PosterCanvas";
 
+function LayerExplanation({ layer }: { layer: ArtworkExplanation["layers"][number] }) {
+  return (
+    <>
+      {layer.state !== "overflow" && (
+        <p className={`metadata-layer-state is-${layer.state}`} title={layer.reason}>
+          {layer.state === "ready" ? layer.labels.join(" · ") : layer.reason}
+        </p>
+      )}
+      {layer.overflow?.length ? (
+        <p className="metadata-layer-state is-unavailable">
+          {t("No room on the poster for {badges}", { badges: layer.overflow.join(" · ") })}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 function displayLanguage(locale: string, code: string) {
   try {
     return new Intl.DisplayNames([locale], { type: "language" }).of(code) || code;
@@ -427,55 +444,52 @@ export function ArtworkSettings() {
                   </button>
                 </p>
               ) : null}
-              {OPTIONS.map((o) => (
-                <Fragment key={o.key}>
-                  <div className="metadata-toggle">
-                    <div>
-                      <label htmlFor={`overlay-${o.key}`}>{o.label}</label>
-                      <p>{o.hint}</p>
-                      {explanationData?.layers.find((l) => l.key === o.key && l.state !== "off") &&
-                        (() => {
-                          const layer = explanationData!.layers.find((l) => l.key === o.key)!;
-                          return (
-                            <p
-                              className={`metadata-layer-state is-${layer.state}`}
-                              title={layer.reason}
-                            >
-                              {layer.state === "ready" ? layer.labels.join(" · ") : layer.reason}
-                            </p>
-                          );
-                        })()}
-                    </div>
-                    <Switch
-                      id={`overlay-${o.key}`}
-                      aria-label={o.label}
-                      checked={draft[o.key]}
-                      disabled={appearanceDisabled}
-                      onChange={(e) => set({ [o.key]: e.currentTarget.checked })}
-                    />
-                  </div>
-                  {o.key === "ratings" && draft.ratings ? (
-                    <div className="metadata-field mt-1 mb-2">
-                      <label htmlFor="overlay-rating-style">{t("Rating style")}</label>
-                      <SearchSelect
-                        className="w-full"
-                        id="overlay-rating-style"
-                        ariaLabel={t("Rating style")}
+              {explanationData?.episodeBadgesOff ? (
+                <p className="text-xs text-fg-muted">{t("Episode badges are off")}</p>
+              ) : null}
+              {OPTIONS.map((o) => {
+                const layer = explanationData?.layers.find(
+                  (l) => l.key === o.key && l.state !== "off",
+                );
+                return (
+                  <Fragment key={o.key}>
+                    <div className="metadata-toggle">
+                      <div>
+                        <label htmlFor={`overlay-${o.key}`}>{o.label}</label>
+                        <p>{o.hint}</p>
+                        {layer ? <LayerExplanation layer={layer} /> : null}
+                      </div>
+                      <Switch
+                        id={`overlay-${o.key}`}
+                        aria-label={o.label}
+                        checked={draft[o.key]}
                         disabled={appearanceDisabled}
-                        value={draft.ratingStyle}
-                        options={[
-                          { value: "sources", label: t("Each source") },
-                          { value: "combined", label: t("One combined score") },
-                        ]}
-                        onChange={(ratingStyle) =>
-                          set({ ratingStyle: ratingStyle as Overlays["ratingStyle"] })
-                        }
-                        {...searchSelectLabels()}
+                        onChange={(e) => set({ [o.key]: e.currentTarget.checked })}
                       />
                     </div>
-                  ) : null}
-                </Fragment>
-              ))}
+                    {o.key === "ratings" && draft.ratings ? (
+                      <div className="metadata-field mt-1 mb-2">
+                        <label htmlFor="overlay-rating-style">{t("Rating style")}</label>
+                        <SearchSelect
+                          className="w-full"
+                          id="overlay-rating-style"
+                          ariaLabel={t("Rating style")}
+                          disabled={appearanceDisabled}
+                          value={draft.ratingStyle}
+                          options={[
+                            { value: "sources", label: t("Each source") },
+                            { value: "combined", label: t("One combined score") },
+                          ]}
+                          onChange={(ratingStyle) =>
+                            set({ ratingStyle: ratingStyle as Overlays["ratingStyle"] })
+                          }
+                          {...searchSelectLabels()}
+                        />
+                      </div>
+                    ) : null}
+                  </Fragment>
+                );
+              })}
               {pluginBadgeSets.length > 0 ? (
                 <div
                   role="group"
@@ -495,14 +509,7 @@ export function ArtworkSettings() {
                         <div>
                           <label htmlFor={inputId}>{b.fullLabel}</label>
                           {b.hint ? <p>{b.hint}</p> : null}
-                          {layer ? (
-                            <p
-                              className={`metadata-layer-state is-${layer.state}`}
-                              title={layer.reason}
-                            >
-                              {layer.state === "ready" ? layer.labels.join(" · ") : layer.reason}
-                            </p>
-                          ) : null}
+                          {layer ? <LayerExplanation layer={layer} /> : null}
                         </div>
                         <Switch
                           id={inputId}

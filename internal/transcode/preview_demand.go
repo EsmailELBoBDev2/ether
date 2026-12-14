@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"image"
 	"image/jpeg"
 	"io"
 	"os"
@@ -21,8 +22,8 @@ import (
 )
 
 const (
-	maxPreviewDuration    = 24 * time.Hour
-	maxPreviewWindowSlots = 100
+	maxPreviewWindowSlots = core.TrickplayMaxWindowSlots
+	maxSheetFailures      = 2
 )
 
 func (t *Thumbnails) TrickplayEnabled() bool {
@@ -45,7 +46,7 @@ func (t *Thumbnails) SetPreviewEnabled(enabled bool) {
 }
 
 func (t *Thumbnails) RequestTrickplay(ctx context.Context, src core.TrickplaySource) {
-	if src.Request != nil && src.Info.Duration > 0 && src.Info.Duration <= maxPreviewDuration {
+	if src.Request != nil {
 		t.EnsureTrickplay(ctx, src)
 	}
 }
@@ -56,7 +57,7 @@ func (job *thumbJob) enqueuePreview(src core.TrickplaySource, interval time.Dura
 	req := *src.Request
 	end := req.Start + time.Duration(req.Slots)*interval
 	contains := func(other core.TrickplaySource) bool {
-		if src.InputURL != other.InputURL {
+		if src.InputURL != other.InputURL || src.Info.Duration != other.Info.Duration {
 			return false
 		}
 		window := *other.Request
@@ -71,7 +72,7 @@ func (job *thumbJob) enqueuePreview(src core.TrickplaySource, interval time.Dura
 	if src.LocalLifetime == nil && req.EarlyFrame && len(job.pending) > 0 {
 		last := &job.pending[len(job.pending)-1]
 		window := *last.Request
-		if last.InputURL == src.InputURL && window.EarlyFrame && window.Slots+req.Slots <= maxPreviewWindowSlots &&
+		if last.InputURL == src.InputURL && last.Info.Duration == src.Info.Duration && window.EarlyFrame &&
 			window.Start+time.Duration(window.Slots)*interval == req.Start {
 			window.Slots += req.Slots
 			last.Request = &window
@@ -88,20 +89,41 @@ func (job *thumbJob) enqueuePreview(src core.TrickplaySource, interval time.Dura
 	}
 }
 
+// takePreviewWindow drains a coalesced range without increasing the number
+// of cells in one extraction or losing the remaining range.
+func takePreviewWindow(pending []core.TrickplaySource, interval time.Duration) (core.TrickplaySource, []core.TrickplaySource) {
+	next := pending[0]
+	if next.Request.Slots <= maxPreviewWindowSlots {
+		return next, pending[1:]
+	}
+	window, tail := *next.Request, *next.Request
+	window.Slots = maxPreviewWindowSlots
+	tail.Start += time.Duration(window.Slots) * interval
+	tail.Slots -= window.Slots
+	next.Request = &window
+	pending[0].Request = &tail
+	return next, pending
+}
+
 func (t *Thumbnails) previewSlots(duration time.Duration, req core.TrickplayRequest) []time.Duration {
-	var slots []time.Duration
+	req, ok := core.BoundTrickplayRequest(duration, t.interval, req)
+	if !ok {
+		return nil
+	}
 	if req.Coarse {
 		return intervalSlots(duration, core.TrickplayCoarseInterval)
 	}
-	start := max(0, req.Start)
-	start -= start % t.interval
+	start := req.Start - req.Start%t.interval
+	last := start + time.Duration(req.Slots-1)*t.interval
+	end := last + min(t.interval, duration-last)
 	// Publish one frame per coarse bucket first so a sheet can render
 	// while its fine cells fill in.
-	end := min(duration, start+time.Duration(min(req.Slots, maxPreviewWindowSlots))*t.interval)
+	var slots []time.Duration
 	for at := start - start%core.TrickplayCoarseInterval; at < end; at += core.TrickplayCoarseInterval {
 		slots = append(slots, at)
 	}
-	for at := start; at < end; at += t.interval {
+	for slot := range req.Slots {
+		at := start + time.Duration(slot)*t.interval
 		if at%core.TrickplayCoarseInterval != 0 {
 			slots = append(slots, at)
 		}
@@ -113,13 +135,11 @@ func (t *Thumbnails) requestedPreviewSlots(duration time.Duration, req core.Tric
 	if !local || req.Coarse {
 		return t.previewSlots(duration, req)
 	}
-	start := max(0, req.Start)
-	start -= start % t.interval
-	end := min(duration, start+time.Duration(min(req.Slots, maxPreviewWindowSlots))*t.interval)
-	if end <= start {
+	req, ok := core.BoundTrickplayRequest(duration, t.interval, req)
+	if !ok {
 		return nil
 	}
-	return seekSheetTargets(start, end, t.interval)
+	return seekSheetTargets(req.Start, t.interval, req.Slots)
 }
 
 func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySource) {
@@ -127,27 +147,17 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		return
 	}
 	toneMapped := keepsHDR(src.Info.Video())
+	t.restorePreview(src.ReleaseID, toneMapped)
 	if src.Request.EarlyFrame && src.LocalLifetime == nil {
-		t.restorePreview(src.ReleaseID, toneMapped)
 		t.generateSeekSheet(ctx, src, toneMapped)
 		return
 	}
 	if t.TrickplayFailed(src.ReleaseID, src.Request) {
 		return
 	}
-	t.restorePreview(src.ReleaseID, toneMapped)
 	local := src.LocalLifetime != nil
 	slots := t.requestedPreviewSlots(src.Info.Duration, *src.Request, local)
-	changed := false
 	extractionFailed := false
-	defer func() {
-		t.mu.Lock()
-		changed = changed || t.running[src.ReleaseID].tapPublished
-		t.mu.Unlock()
-		if changed {
-			t.persistPreview(src.ReleaseID, toneMapped)
-		}
-	}()
 	previewBatch := 4
 	indexed := t.previewInput != nil && indexedPreviewVideo(src.Info) != nil
 	if local {
@@ -155,6 +165,8 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 	} else if indexed {
 		previewBatch = 10
 	}
+	const maxPreemptionsPerBatch = 2
+	preemptions := 0
 	for start := 0; start < len(slots); {
 		if !previewSourceCurrent(ctx, src) {
 			return
@@ -181,7 +193,8 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 			return
 		}
 		t.log.Debug("seek preview extraction finished", "key", src.ReleaseID, "slots", targets, "elapsed", time.Since(started), "err", err)
-		preempted := errors.Is(err, context.Canceled)
+		preempted := errors.Is(err, context.Canceled) && !errors.Is(err, errPreviewSetup)
+		hardFailure := !retryablePreviewError(err)
 		t.mu.Lock()
 		entry := t.entries[src.ReleaseID]
 		if ctx.Err() != nil || t.disabled {
@@ -189,30 +202,27 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 			return
 		}
 		for i, at := range targets {
-			if len(entry.frames[at]) != 0 {
-				continue
-			}
-			if i >= len(jpegs) || !IsJPEG(jpegs[i]) {
-				if !preempted {
-					if entry.failedSlots == nil {
-						entry.failedSlots = make(map[time.Duration]bool)
-					}
-					entry.failedSlots[at] = true
-					extractionFailed = true
+			if i < len(jpegs) && len(jpegs[i]) > 0 {
+				t.publishPreviewLocked(src.ReleaseID, at, jpegs[i])
+			} else if hardFailure && len(entry.frames[at]) == 0 {
+				if entry.failedSlots == nil {
+					entry.failedSlots = make(map[time.Duration]bool)
 				}
-				continue
+				entry.failedSlots[at] = true
+				extractionFailed = true
 			}
-			jpeg := jpegs[i]
-			entry.frames[at] = jpeg
-			entry.bytes += int64(len(jpeg))
-			t.touchLocked(entry)
-			t.bumpRevisionLocked(entry)
-			changed = true
 		}
-		t.evictLocked(src.ReleaseID)
 		t.mu.Unlock()
 		if preempted {
-			continue // Playback preempted the permit. Retry the missing slots.
+			preemptions++
+			if preemptions >= maxPreemptionsPerBatch {
+				return // Leave missing slots eligible for the next request.
+			}
+			continue
+		}
+		preemptions = 0
+		if !hardFailure {
+			break // A later request can retry the remaining work.
 		}
 		if src.Request.Coarse && extractionFailed && start > 0 {
 			break // A complete index cannot be built from the remaining slots.
@@ -240,6 +250,57 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		}
 		t.mu.Unlock()
 	}
+}
+
+// All three producers hand validated frames to the active job.
+func (t *Thumbnails) publishPreviewLocked(key string, at time.Duration, frame []byte) bool {
+	job, entry := t.running[key], t.entries[key]
+	if t.disabled || job.canceled || job.previewDone || entry.dead || !t.mergePreviewFrameLocked(key, at, frame) {
+		return false
+	}
+	job.previewDirty = true
+	return true
+}
+
+// mergePreviewFrameLocked inserts a validated cell, keeping any newer resident frame.
+func (t *Thumbnails) mergePreviewFrameLocked(key string, at time.Duration, frame []byte) bool {
+	entry := t.entries[key]
+	if len(frame) == 0 || at < 0 || at >= entry.duration || len(entry.frames[at]) != 0 ||
+		!t.reservePreviewBytesLocked(key, int64(len(frame))) {
+		return false
+	}
+	delete(entry.failedSlots, at)
+	delete(entry.sheetFailures, at)
+	entry.frames[at] = frame
+	entry.bytes += int64(len(frame))
+	t.touchLocked(entry)
+	t.bumpRevisionLocked(entry)
+	return true
+}
+
+func (t *Thumbnails) finishPreviewJob(src core.TrickplaySource) {
+	key := src.ReleaseID
+	t.mu.Lock()
+	job := t.running[key]
+	// Seal publication before taking the disk snapshot. A late encoder may
+	// still clean up its output, but cannot insert a frame into this job.
+	job.previewDone = true
+	dirty := job.previewDirty
+	t.mu.Unlock()
+	if dirty {
+		toneMapped := keepsHDR(src.Info.Video())
+		// A tap can publish before the worker acquires its permit.
+		if t.restorePreview(key, toneMapped) {
+			t.persistPreview(key, toneMapped)
+		}
+	}
+}
+
+var errPreviewSetup = errors.New("preview extraction setup")
+
+func retryablePreviewError(err error) bool {
+	return errors.Is(err, errPreviewSetup) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errInvalidPreviewJPEG)
 }
 
 func (t *Thumbnails) previewFrameReady(ctx context.Context, key string, at time.Duration) bool {
@@ -358,7 +419,7 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 	if t.waitForPlayback != nil {
 		ready, release, err := t.waitForPlayback(ctx)
 		if err != nil {
-			return nil, err
+			return nil, errors.Join(errPreviewSetup, err)
 		}
 		defer release()
 		ctx = ready
@@ -367,7 +428,7 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 	defer cancel()
 	dir, err := os.MkdirTemp("", "ether-seek-preview-")
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(errPreviewSetup, err)
 	}
 	defer os.RemoveAll(dir)
 	const prefix = "keyframe-"
@@ -377,7 +438,7 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 		if t.previewInput != nil {
 			scoped, closeInput, err := t.previewInput(ctx, src.InputURL)
 			if err != nil {
-				return nil, err
+				return nil, errors.Join(errPreviewSetup, err)
 			}
 			defer closeInput()
 			input = scoped
@@ -387,7 +448,7 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 	if t.previewInput != nil {
 		jpegs, err := t.extractPreviewPackets(ctx, src.Info, targets, inputs, dir)
 		if jpegs != nil {
-			return jpegs, err
+			return jpegs, errors.Join(err, ctx.Err())
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -438,7 +499,7 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 	}
 	hardware := t.previewDecoder(src.Info.Video())
 	jpegs, err := t.decodePreviewClips(ctx, dir, prefix, len(targets), copied, hardware, headerSeek, largePacket, src.Info.Video())
-	return jpegs, errors.Join(copyErr, err)
+	return jpegs, errors.Join(copyErr, err, ctx.Err())
 }
 
 func previewCopyArgs(info core.MediaInfo, targets []time.Duration, inputs []string, dir, prefix string, ranged, headerSeek bool) []string {
@@ -587,7 +648,7 @@ func (t *Thumbnails) decodePreviewTimeline(ctx context.Context, dir, prefix stri
 		}
 		jpegs[i] = limitPreviewJPEG(raw)
 		if jpegs[i] == nil {
-			return nil, errors.New("seek preview batch produced an invalid JPEG")
+			return nil, errInvalidPreviewJPEG
 		}
 	}
 	return jpegs, nil
@@ -623,6 +684,8 @@ func (t *Thumbnails) decodePreviews(ctx context.Context, dir, prefix string, cou
 			}
 			jpegs[index] = frame
 			found++
+		} else {
+			err = errors.Join(err, errInvalidPreviewJPEG)
 		}
 	}
 	if jpegs == nil && err == nil {
@@ -633,12 +696,11 @@ func (t *Thumbnails) decodePreviews(ctx context.Context, dir, prefix string, cou
 	return jpegs, err
 }
 
-func limitPreviewJPEG(raw []byte) []byte {
+var errInvalidPreviewJPEG = errors.New("seek preview produced an invalid JPEG")
+
+func decodePreviewJPEG(raw []byte) image.Image {
 	if !IsJPEG(raw) {
 		return nil
-	}
-	if len(raw) <= core.TrickplayMaxJPEGBytes {
-		return raw
 	}
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(raw))
 	if err != nil || !kitimages.WithinRasterBudget(cfg) {
@@ -647,6 +709,17 @@ func limitPreviewJPEG(raw []byte) []byte {
 	img, err := jpeg.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil
+	}
+	return img
+}
+
+func limitPreviewJPEG(raw []byte) []byte {
+	img := decodePreviewJPEG(raw)
+	if img == nil {
+		return nil
+	}
+	if len(raw) <= core.TrickplayMaxJPEGBytes {
+		return raw
 	}
 	var smaller bytes.Buffer
 	for _, quality := range []int{65, 45, 25} {
@@ -679,47 +752,67 @@ func (t *Thumbnails) previewFile(key string, toneMapped bool) string {
 	return filepath.Join(t.cacheDir, fmt.Sprintf("%x.bif", sha256.Sum256([]byte(version+key))))
 }
 
-func (t *Thumbnails) restorePreview(key string, toneMapped bool) {
+// restorePreview reports whether it is safe to replace the file. A transient
+// read error leaves the file alone so the next job can attempt the merge.
+func (t *Thumbnails) restorePreview(key string, toneMapped bool) bool {
 	if t.cacheDir == "" {
-		return
+		return true
 	}
 	t.mu.Lock()
 	entry := t.entries[key]
-	have := len(entry.frames) != 0
+	restored := entry.previewRestored
 	t.mu.Unlock()
 	path := t.previewFile(key, toneMapped)
-	if have {
+	if restored {
 		_ = os.Chtimes(path, time.Now(), time.Now())
-		return
+		return true
 	}
-	file, err := os.Open(path)
+	bif, err := t.readPreview(path)
 	if err != nil {
-		return
+		t.log.Debug("read seek preview cache", "err", err)
+		return false
+	}
+	if bif != nil {
+		for i := 0; i < bif.Len(); i++ {
+			raw := bif.Frame(i)
+			if len(raw) > core.TrickplayMaxJPEGBytes || decodePreviewJPEG(raw) == nil {
+				continue
+			}
+			at := bif.Time(i)
+			t.mu.Lock()
+			// Copy each retained cell so it does not pin the file buffer.
+			t.mergePreviewFrameLocked(key, at, bytes.Clone(raw))
+			t.mu.Unlock()
+		}
+	}
+	t.mu.Lock()
+	entry.previewRestored = true
+	t.mu.Unlock()
+	return true
+}
+
+func (t *Thumbnails) readPreview(path string) (*BIF, error) {
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, t.maxBytes+1))
-	if err != nil || int64(len(data)) > t.maxBytes {
-		return
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > t.maxBytes {
+		return nil, nil
 	}
 	bif, err := ParseBIF(data)
 	if err != nil {
-		return
+		return nil, nil
 	}
-	if err := os.Chtimes(path, time.Now(), time.Now()); err != nil {
-		t.log.Debug("seek preview cache touch", "err", err)
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for i := 0; i < bif.Len(); i++ {
-		raw := bif.Frame(i)
-		at := bif.Time(i)
-		if len(entry.frames[at]) == 0 && IsJPEG(raw) {
-			entry.frames[at] = raw
-			entry.bytes += int64(len(raw))
-		}
-	}
-	t.bumpRevisionLocked(entry)
-	t.evictLocked(key)
+	_ = os.Chtimes(path, time.Now(), time.Now())
+	return bif, nil
 }
 
 func (t *Thumbnails) persistPreview(key string, toneMapped bool) {
@@ -744,6 +837,31 @@ func (t *Thumbnails) persistPreview(key string, toneMapped bool) {
 }
 
 func (t *Thumbnails) writePreview(path string, frames []BIFFrame) error {
+	// The file budget includes the BIF header and index. Keep coarse
+	// coverage first, then fill the remaining space with fine cells.
+	slices.SortFunc(frames, func(a, b BIFFrame) int {
+		aCoarse := a.Time%core.TrickplayCoarseInterval == 0
+		bCoarse := b.Time%core.TrickplayCoarseInterval == 0
+		if aCoarse != bCoarse {
+			if aCoarse {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.Time, b.Time)
+	})
+	remaining := t.maxBytes - bifHeaderSize - bifEntrySize
+	kept := frames[:0]
+	for _, frame := range frames {
+		size := int64(len(frame.JPEG)) + bifEntrySize
+		if size <= remaining {
+			kept = append(kept, frame)
+			remaining -= size
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
 	if err := os.MkdirAll(t.cacheDir, 0700); err != nil {
 		return err
 	}
@@ -752,7 +870,7 @@ func (t *Thumbnails) writePreview(path string, frames []BIFFrame) error {
 		return err
 	}
 	defer os.Remove(file.Name())
-	err = WriteBIF(file, frames)
+	err = WriteBIF(file, kept)
 	closeErr := file.Close()
 	if err != nil {
 		return err

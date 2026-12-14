@@ -79,7 +79,7 @@ func (b *Broker) subtitleURLForSession(s *brokerSession, ps *core.PlaySession, i
 	}
 	st, ok := subtitleStream(ps.Info, index)
 	if format == "pgs" || format == "vobsub" {
-		if ok && b.offersImageSubtitle(s, st, format) {
+		if ok && b.offersImageSubtitle(s, st, ps.Info.Container, format) {
 			if url := imageSubtitleURL(s, ps, st, format); url != "" {
 				return url, nil
 			}
@@ -190,7 +190,7 @@ func (b *Broker) serveSubtitle(w http.ResponseWriter, r *http.Request, s *broker
 	}
 	stream, ok := subtitleStream(ps.Info, index)
 	if format == "pgs" || format == "vobsub" {
-		if ok && b.offersImageSubtitle(s, stream, format) {
+		if ok && b.offersImageSubtitle(s, stream, ps.Info.Container, format) {
 			b.serveImageSubtitle(w, r, s, ps, stream, format)
 		} else {
 			http.NotFound(w, r)
@@ -311,16 +311,21 @@ func (b *Broker) serveSubtitle(w http.ResponseWriter, r *http.Request, s *broker
 			raw = []byte(subtitles.RenderSRT(cues))
 		}
 	}
-	raw = b.presentSubtitle(r, raw, sourceFormat)
 	contentType := "text/vtt; charset=utf-8"
 	switch format {
+	case "vtt":
+		raw = b.presentSubtitle(r, raw, sourceFormat)
 	case "srt":
+		raw = b.presentSubtitle(r, raw, sourceFormat)
 		contentType = "application/x-subrip; charset=utf-8"
 	case "js", "ass":
 		cues, err := subtitles.ParseCues(string(raw))
 		if err != nil {
 			unavailable()
 			return
+		}
+		if offset := subtitleOffset(r); offset != 0 {
+			cues = (subtitles.Timeline{Offset: offset, Rate: 1}).Cues(cues)
 		}
 		if format == "js" {
 			raw, err = jellyfinSubtitleJSON(cues)
@@ -367,22 +372,24 @@ func writeSubtitle(w http.ResponseWriter, r *http.Request, raw []byte, contentTy
 }
 
 func (b *Broker) presentSubtitle(r *http.Request, raw []byte, format string) []byte {
-	ms, ok := syncMS(r)
-	if !ok {
+	offset := subtitleOffset(r)
+	if offset == 0 {
 		return raw
 	}
 	cues, err := subtitles.ParseCues(string(raw))
 	if err != nil {
 		return raw
 	}
-	shifted, err := subtitles.Shift(cues, time.Duration(ms)*time.Millisecond, 1)
-	if err != nil {
-		return raw
-	}
+	shifted := (subtitles.Timeline{Offset: offset, Rate: 1}).Cues(cues)
 	if format == "srt" {
 		return []byte(subtitles.RenderSRT(shifted))
 	}
 	return []byte(subtitles.RenderVTT(shifted))
+}
+
+func subtitleOffset(r *http.Request) time.Duration {
+	ms, _ := syncMS(r)
+	return time.Duration(ms) * time.Millisecond
 }
 
 func syncMS(r *http.Request) (int, bool) {

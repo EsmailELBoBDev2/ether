@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -228,6 +229,7 @@ type Client struct {
 	nzbStoreFailures map[string]time.Time
 
 	cfgMu            sync.RWMutex
+	quotaGeneration  uint64 // guarded by cfgMu
 	prowlarrURL      string
 	eventMu          sync.RWMutex
 	onEvent          func(Event)
@@ -313,11 +315,11 @@ func New(cfg config.Indexer, db *sql.DB, opts Options) *Client {
 	return c
 }
 
-// isProwlarrIndexer reports whether cfg was imported from Prowlarr and
+// IsProwlarrIndexer reports whether cfg was imported from Prowlarr and
 // therefore proxies searches through a Prowlarr instance to an upstream
 // indexer.
-func isProwlarrIndexer(cfg config.Indexer) bool {
-	return cfg.ProwlarrImport != nil || strings.HasPrefix(cfg.ID, "prowlarr-")
+func IsProwlarrIndexer(cfg config.Indexer) bool {
+	return cfg.IsProwlarr()
 }
 
 // clampedTimeoutDuration converts TimeoutSeconds to a bounded time.Duration,
@@ -508,6 +510,9 @@ func (c *Client) Config() config.Indexer {
 func (c *Client) UpdateConfig(cfg config.Indexer) {
 	c.cfgMu.Lock()
 	changed := c.cfg.URL != cfg.URL || c.cfg.APIKey != cfg.APIKey
+	if changed || indexerIDFor(c.cfg) != indexerIDFor(cfg) {
+		c.quotaGeneration++
+	}
 	c.cfg = cfg
 	c.cfgMu.Unlock()
 	c.idMu.Lock()
@@ -583,7 +588,10 @@ func (c *Client) releaseMediaType(r core.Release) config.IdentityMediaType {
 
 // Name implements core.Indexer.
 func (c *Client) Name() string {
-	cfg := c.Config()
+	return indexerName(c.Config())
+}
+
+func indexerName(cfg config.Indexer) string {
 	if cfg.Name != "" {
 		return cfg.Name
 	}
@@ -846,6 +854,7 @@ func (c *Client) trustedCtx(ctx context.Context, rawURL string) context.Context 
 // get performs a GET and returns the body, mapping HTTP failures to
 // typed API errors. Responses are size-limited.
 func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, limit int64, id config.Identity) ([]byte, error) {
+	ctx = c.withQuotaEndpoint(ctx)
 	hctx, releaseHost, err := c.acquireHost(ctx, rawURL)
 	if err != nil {
 		return nil, err
@@ -869,11 +878,9 @@ func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, li
 	}
 	defer resp.Body.Close()
 	recordHTTPStatus(hctx, resp.StatusCode)
-	// Record throttling before reading the body: even a broken error response
-	// must not cause every new play request to hammer a throttled indexer.
-	retryAfter := c.observeRateHeaders(hctx, resp)
+	retryAfter, applyHint := c.responseRateHeaders(hctx, resp)
 	if rateLimitedHTTP(resp, c.now()) {
-		return nil, c.recordRateLimit(hctx, retryAfter, rateLimitResponse(resp, c.now()))
+		return nil, c.throttleResponse(hctx, resp, retryAfter)
 	}
 	decoded, derr := decodeBody(resp)
 	if derr != nil {
@@ -886,29 +893,17 @@ func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, li
 	if int64(len(body)) > limit {
 		return nil, fmt.Errorf("newznab: response exceeds %d bytes", limit)
 	}
-	c.noteAPILimit(hctx, body)
+	c.noteResponseLimits(hctx, req, resp, body)
 	// Error documents can arrive with HTTP 200 or with a failure status.
-	// A release-specific refusal takes precedence over account quota backoff.
 	hasErrorDocument := bytes.Contains(bytes.ToLower(body[:min(len(body), 4096)]), []byte("error"))
 	if resp.StatusCode != http.StatusOK || hasErrorDocument {
-		if _, perr := parseFeed(body, c.Name()); perr != nil {
-			var ae *APIError
-			if errors.As(perr, &ae) {
-				now := c.now()
-				if refusal := ClassifyGrabRefusal(ae, now); refusal != nil {
-					refusal.setRetryAfter(resp.Header.Get("Retry-After"), now)
-					return nil, refusal
-				}
-				if ae.Budget && hasErrorDocument {
-					return nil, c.recordRateLimit(hctx, retryAfter, perr)
-				}
-				return nil, perr
-			}
+		_, parseErr := parseFeed(body, c.Name())
+		var api *APIError
+		if resp.StatusCode != http.StatusOK || errors.As(parseErr, &api) {
+			return nil, c.responseRefusal(hctx, resp, retryAfter, parseErr)
 		}
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, apiError(resp.StatusCode, resp.Status)
-	}
+	applyHint()
 	return body, nil
 }
 
@@ -933,7 +928,10 @@ func searchIdentity(cfg config.Indexer) string {
 
 // capsEndpoint fingerprints the URL and API key caps are fetched from.
 func (c *Client) capsEndpoint() string {
-	cfg := c.Config()
+	return capsEndpointFor(c.Config())
+}
+
+func capsEndpointFor(cfg config.Indexer) string {
 	sum := sha256.Sum256([]byte(cfg.URL + "\x00" + cfg.APIKey))
 	return hex.EncodeToString(sum[:12])
 }
@@ -1002,7 +1000,10 @@ func (c *Client) capsForEndpoint(ctx context.Context) (*Caps, error) {
 	c.capsMu.Lock()
 	current := c.capsEndpoint() == ep // the config did not change meanwhile
 	if err != nil {
-		if current && !callerLeft(ctx) && !errors.Is(err, core.ErrBudgetExhausted) && !errors.Is(err, core.ErrIndexerHostBusy) {
+		// An invalid document can be a short maintenance response. Keep
+		// background backoff but let the next foreground request retry.
+		backoff := background || !errors.Is(err, errInvalidCaps)
+		if current && backoff && !callerLeft(ctx) && !errors.Is(err, core.ErrBudgetExhausted) && !errors.Is(err, core.ErrIndexerHostBusy) {
 			if background {
 				c.capsBackgroundFailAt = c.now()
 			} else {
@@ -1024,6 +1025,8 @@ func (c *Client) capsForEndpoint(ctx context.Context) (*Caps, error) {
 }
 
 func (c *Client) fetchCaps(ctx context.Context) (*Caps, error) {
+	endpoint := c.capsEndpoint()
+	ctx = c.withQuotaEndpoint(ctx)
 	id := c.clientIdentity()
 	usedNewznab := c.newznabPath.Load()
 	u, err := c.apiURLForPath(url.Values{"t": {"caps"}}, id, usedNewznab)
@@ -1050,26 +1053,17 @@ func (c *Client) fetchCaps(ctx context.Context) (*Caps, error) {
 		}
 		if body, err = c.get(pctx, c.searchClient(pctx), alt, 5<<20, id); err == nil {
 			usedNewznab = true
-			c.newznabPath.Store(true)
 		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	if trimmed := bytes.TrimSpace(body); len(trimmed) > 0 && trimmed[0] != '{' {
-		// Error documents reach here with HTTP 200.
-		if _, perr := parseFeed(body, c.Name()); perr != nil {
-			return nil, perr
-		}
-	}
 	caps, err := parseCaps(body)
 	if err != nil {
-		return nil, fmt.Errorf("newznab: parse caps: %w", err)
+		return nil, err
 	}
-	if api, _ := reportedLimits(body); api > 0 && !c.Config().UnlimitedDailyLimit {
-		if key := c.requestPaceKey(hctx); key != "" {
-			c.hosts.pacer(key).noteDailyLimit(api)
-		}
+	if usedNewznab && c.capsEndpoint() == endpoint {
+		c.newznabPath.Store(true)
 	}
 	caps.NewznabPath = usedNewznab
 	return caps, nil
@@ -1094,7 +1088,8 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 	// v6: anime absolute numbers followed by language/edition tags ("- 750 - ENG UNCUT 1080p").
 	// v7: Usenet poster and upload date preserved for cross-indexer content identity.
 	// v8: Brazilian/Portuguese release language variants (PT.BR, PTBR, Dublado/Legendado, slash/plus delimiters).
-	fmt.Fprint(h, "release-parse-v8|")
+	// v9: discard misses accepted from invalid feeds and separate typed lookup keys.
+	fmt.Fprint(h, "release-parse-v9|")
 	if mode := c.currentSearchCatMode(); mode != searchCatDefault {
 		fmt.Fprintf(h, "catmode:%d|", mode)
 	}
@@ -1103,16 +1098,10 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 		if req.Lookup != nil && c.Config().IsAddon() {
 			// Only plugin sources read a typed lookup; other indexers
 			// search the text alone and keep sharing its cache entry.
-			keys := make([]string, 0, len(req.Lookup.Fields))
-			for k := range req.Lookup.Fields {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			fmt.Fprintf(h, "lookup:%s", req.Lookup.Type)
-			for _, k := range keys {
-				fmt.Fprintf(h, ":%s=%s", k, req.Lookup.Fields[k])
-			}
-			fmt.Fprint(h, "|")
+			// SourceLookup is a type and a string map. JSON preserves their
+			// boundaries and sorts field names for a stable cache key.
+			encoded, _ := json.Marshal(req.Lookup)
+			fmt.Fprintf(h, "lookup:%q|", encoded)
 		}
 	}
 	if req.Type == core.TypeEpisode && req.Season == 0 && (c.Config().IsStremio() || c.Config().IsAddon()) {
@@ -1134,6 +1123,11 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 	// results (in memory, or persisted for a fresh client).
 	cfg := c.Config()
 	fmt.Fprintf(h, "routed:%s|", searchIdentity(cfg))
+	if cfg.IsBuiltin() {
+		fmt.Fprint(h, "builtin-attempts-v1|")
+	} else if !cfg.UsesBackend() && isTVRequest(req) && req.Season == 0 && req.Episode > 0 {
+		fmt.Fprint(h, "numbered-specials-v1|")
+	}
 	if !cfg.UsesBackend() && len(cfg.MovieCategories) > 0 && len(cfg.TVCategories) > 0 {
 		// Both category lists can now specialize a source with mixed caps.
 		fmt.Fprint(h, "anime-category-routing-v1|")
@@ -1152,6 +1146,9 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 		fmt.Fprintf(h, "|tvdb:%s:%s", order.Kind, req.Released.UTC().Format(time.DateOnly))
 	} else if order.Source != core.MetadataTMDB || order.Kind != core.OrderAired {
 		fmt.Fprintf(h, "|order:%s:%s", order.Source, order.Kind)
+	}
+	if date := rescueBroadcastDate(req); !date.IsZero() {
+		fmt.Fprintf(h, "|broadcast-date:%s", date.Format(time.DateOnly))
 	}
 	if orig := strings.ToLower(strings.TrimSpace(req.OriginalTitle)); orig != "" && orig != strings.ToLower(strings.TrimSpace(req.Title)) {
 		fmt.Fprintf(h, "|%s", orig)
@@ -1447,14 +1444,24 @@ func ordinalSeason(n int) string {
 	return fmt.Sprintf("%d%s Season", n, suffix)
 }
 
-func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps) ([]url.Values, []url.Values) {
+func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps) (primary, packs []url.Values) {
+	if caps != nil {
+		disabled := func(v url.Values) bool { return !caps.allowsMode(v.Get("t")) }
+		defer func() {
+			primary = slices.DeleteFunc(primary, disabled)
+			packs = slices.DeleteFunc(packs, disabled)
+		}()
+	}
 	cfg := c.Config()
 	if req.Category != "" {
+		if !caps.allowsMode("search") {
+			return nil, nil
+		}
 		cats, err := core.SearchCategories(req.Category)
 		if err != nil {
 			return nil, nil
 		}
-		v := url.Values{"extended": {"1"}, "limit": {strconv.Itoa(defaultSearchLimit)}, "t": {"search"}, "cat": {joinCats(cats)}}
+		v := url.Values{"extended": {"1"}, "limit": {strconv.Itoa(caps.maxResults(defaultSearchLimit))}, "t": {"search"}, "cat": {joinCats(cats)}}
 		if q := strings.TrimSpace(req.Title); q != "" {
 			v.Set("q", q)
 		}
@@ -1463,11 +1470,14 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 	isTV := isTVRequest(req)
 	catMode := c.currentSearchCatMode()
 	base := func() url.Values {
-		v := url.Values{"extended": {"1"}, "limit": {strconv.Itoa(defaultSearchLimit)}}
+		v := url.Values{"extended": {"1"}, "limit": {strconv.Itoa(caps.maxResults(defaultSearchLimit))}}
 		applyDefaultSearchCats(v, cfg, caps, isTV, catMode)
 		return v
 	}
 	if req.ManualQuery != "" {
+		if !caps.allowsMode("search") {
+			return nil, nil
+		}
 		v := base()
 		v.Set("t", "search")
 		v.Set("q", req.ManualQuery)
@@ -1484,7 +1494,7 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 			if idKey != "" {
 				v.Set(idKey, idVal)
 			}
-			if season > 0 || (tvdbOrder && episode > 0 && idKey == "tvdbid") {
+			if season > 0 || (season == 0 && episode > 0) {
 				v.Set("season", strconv.Itoa(season))
 			}
 			if episode > 0 {
@@ -1495,7 +1505,7 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 		mk := func(idKey, idVal string) url.Values {
 			return mkWith(idKey, idVal, req.Season, req.Episode)
 		}
-		if req.IDs.TVDB > 0 && (caps == nil || (!caps.TVAvail || hasParam(caps.TVParams, "tvdbid"))) {
+		if req.IDs.TVDB > 0 && caps.allowsTVParam("tvdbid") {
 			tvdbSeason, tvdbEp := req.Season, req.Episode
 			if req.CourTVDBSeason > 0 && req.Episode > 0 && req.CourTVDBEpisode > 0 {
 				tvdbSeason, tvdbEp = req.CourTVDBSeason, req.CourTVDBEpisode
@@ -1504,10 +1514,10 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 			}
 			attempts = append(attempts, mkWith("tvdbid", strconv.FormatInt(req.IDs.TVDB, 10), tvdbSeason, tvdbEp))
 		}
-		if !tvdbOrder && req.IDs.TMDB > 0 && (caps == nil || (!caps.TVAvail || hasParam(caps.TVParams, "tmdbid"))) {
+		if !tvdbOrder && req.IDs.TMDB > 0 && caps.allowsTVParam("tmdbid") {
 			attempts = append(attempts, mk("tmdbid", strconv.FormatInt(req.IDs.TMDB, 10)))
 		}
-		if !tvdbOrder && imdb != "" && (caps == nil || (!caps.TVAvail || hasParam(caps.TVParams, "imdbid"))) {
+		if !tvdbOrder && imdb != "" && caps.allowsTVParam("imdbid") {
 			attempts = append(attempts, mk("imdbid", imdb))
 		}
 		if tvdbOrder && req.Episode > 0 && !req.Released.IsZero() {
@@ -1522,7 +1532,7 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 		for _, title := range titles {
 			q := title
 			switch {
-			case (req.Season > 0 || tvdbOrder) && req.Episode > 0:
+			case req.Season >= 0 && req.Episode > 0:
 				q = fmt.Sprintf("%s S%02dE%02d", title, req.Season, req.Episode)
 			case req.Season > 0:
 				q = fmt.Sprintf("%s S%02d", title, req.Season)
@@ -1586,7 +1596,6 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 		// often exist only as full-season packs, which episode-specific queries
 		// (ep=N / SxxExx) miss. Usenet runs targeted ID and "Sxx" queries;
 		// Torznab also adds "tvsearch", "Season N" and "Complete" queries.
-		var packs []url.Values
 		if req.Season > 0 {
 			mkSeasonWith := func(idKey, idVal string, season int) url.Values {
 				v := base()
@@ -1601,17 +1610,17 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 				return mkSeasonWith(idKey, idVal, req.Season)
 			}
 			if req.Episode > 0 {
-				if req.IDs.TVDB > 0 && (caps == nil || (!caps.TVAvail || hasParam(caps.TVParams, "tvdbid"))) {
+				if req.IDs.TVDB > 0 && caps.allowsTVParam("tvdbid") {
 					tvdbSeason := req.Season
 					if req.CourTVDBSeason > 0 {
 						tvdbSeason = req.CourTVDBSeason
 					}
 					packs = append(packs, mkSeasonWith("tvdbid", strconv.FormatInt(req.IDs.TVDB, 10), tvdbSeason))
 				}
-				if !tvdbOrder && req.IDs.TMDB > 0 && (caps == nil || (!caps.TVAvail || hasParam(caps.TVParams, "tmdbid"))) {
+				if !tvdbOrder && req.IDs.TMDB > 0 && caps.allowsTVParam("tmdbid") {
 					packs = append(packs, mkSeason("tmdbid", strconv.FormatInt(req.IDs.TMDB, 10)))
 				}
-				if !tvdbOrder && imdb != "" && (caps == nil || (!caps.TVAvail || hasParam(caps.TVParams, "imdbid"))) {
+				if !tvdbOrder && imdb != "" && caps.allowsTVParam("imdbid") {
 					packs = append(packs, mkSeason("imdbid", imdb))
 				}
 				if req.CourTVDBSeason > 0 && req.CourTVDBSeason != req.Season {
@@ -1667,13 +1676,13 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 		}
 		return attempts, packs
 	}
-	if imdb != "" && (caps == nil || (!caps.MovieAvail || hasParam(caps.MovieParams, "imdbid"))) {
+	if imdb != "" && caps.allowsMovieParam("imdbid") {
 		v := base()
 		v.Set("t", "movie")
 		v.Set("imdbid", imdb)
 		attempts = append(attempts, v)
 	}
-	if req.IDs.TMDB > 0 && (caps == nil || (!caps.MovieAvail || hasParam(caps.MovieParams, "tmdbid"))) {
+	if req.IDs.TMDB > 0 && caps.allowsMovieParam("tmdbid") {
 		v := base()
 		v.Set("t", "movie")
 		v.Set("tmdbid", strconv.FormatInt(req.IDs.TMDB, 10))
@@ -1790,7 +1799,7 @@ func (c *Client) doSearch(ctx context.Context, params url.Values, id config.Iden
 	}
 	hash := sha256.New()
 	fmt.Fprintf(hash, "%s|%s|%s|%v|%s", c.indexerID(), searchIdentity(c.Config()), id.Fingerprint(), media, params.Encode())
-	key := "query:" + hex.EncodeToString(hash.Sum(nil))
+	key := "query:v2:" + hex.EncodeToString(hash.Sum(nil))
 	emit, _ := ctx.Value(searchArrivalKey{}).(func([]core.Release))
 	flight := key
 	fresh := ctx.Value(freshSearchKey{}) != nil
@@ -1822,6 +1831,7 @@ func (c *Client) doSearch(ctx context.Context, params url.Values, id config.Iden
 }
 
 func (c *Client) requestSearch(ctx context.Context, params url.Values, id config.Identity, media config.IdentityMediaType) ([]core.Release, error) {
+	ctx = c.withQuotaEndpoint(ctx)
 	if err := c.searchPaused(ctx); err != nil {
 		if debuggate.Enabled(ctx, c.logger()) {
 			c.logger().Debug("newznab search skipped", append([]any{"purpose", usagePurpose(ctx), "reason", "paused"}, safeSearchLogAttrs(params)...)...)
@@ -2095,6 +2105,9 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		if err != nil {
 			return nil, err
 		}
+		if ctx.Err() != nil {
+			return (AttemptResult{Releases: results}).Finish(ctx)
+		}
 		// Episode rows read from a season answer only cover the drawer.
 		if !incomplete && !(seasonRow && req.Episode > 0) {
 			c.cachePut(ctx, key, results)
@@ -2327,7 +2340,7 @@ func (c *Client) rescueAttempts(req core.SearchRequest, caps *Caps, packsFirst b
 	isTV := isTVRequest(req)
 	catMode := c.currentSearchCatMode()
 	base := func() url.Values {
-		v := url.Values{"extended": {"1"}, "limit": {strconv.Itoa(defaultSearchLimit)}}
+		v := url.Values{"extended": {"1"}, "limit": {strconv.Itoa(caps.maxResults(defaultSearchLimit))}}
 		applyDefaultSearchCats(v, cfg, caps, isTV, catMode)
 		return v
 	}
@@ -2342,6 +2355,9 @@ func (c *Client) rescueAttempts(req core.SearchRequest, caps *Caps, packsFirst b
 	}
 	var out []url.Values
 	add := func(v url.Values) {
+		if !caps.allowsMode(v.Get("t")) {
+			return
+		}
 		enc := v.Encode()
 		if enc == "" || seen[enc] {
 			return
@@ -2398,16 +2414,16 @@ func (c *Client) rescueAttempts(req core.SearchRequest, caps *Caps, packsFirst b
 					}
 				}
 			}
-			if !req.Released.IsZero() && (req.EpisodeSource == core.MetadataTVDB || nonLatinOriginal || (req.Season == 1 && req.Episode > 20)) {
+			if date := rescueBroadcastDate(req); !date.IsZero() {
 				// Every title's broadcast-style YYMMDD date before any
 				// YYYY.MM.DD form, so the capped rescue reaches the date
 				// form Korean releases use for each title.
 				for _, layout := range []string{"060102", "2006.01.02"} {
-					date := req.Released.UTC().Format(layout)
+					formatted := date.Format(layout)
 					for _, title := range append(slices.Clone(altTitles), titles...) {
 						v := base()
 						v.Set("t", "search")
-						v.Set("q", fmt.Sprintf("%s %s", title, date))
+						v.Set("q", fmt.Sprintf("%s %s", title, formatted))
 						add(v)
 					}
 				}
@@ -2466,6 +2482,15 @@ func (c *Client) rescueAttempts(req core.SearchRequest, caps *Caps, packsFirst b
 		add(v)
 	}
 	return out
+}
+
+// rescueBroadcastDate is the date used by the wire queries and their cache key.
+func rescueBroadcastDate(req core.SearchRequest) time.Time {
+	if isTVRequest(req) && req.Season > 0 && req.Episode > 0 &&
+		(req.EpisodeSource == core.MetadataTVDB || hasNonLatinRune(req.OriginalTitle) || (req.Season == 1 && req.Episode > 20)) {
+		return req.Released.UTC()
+	}
+	return time.Time{}
 }
 
 // rescueAttemptLimit bounds Play's second-pass queries per indexer. Weekly
@@ -2712,117 +2737,66 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	if limit := rescueAttemptLimit(req); len(attempts) > limit {
 		attempts = attempts[:limit]
 	}
-	var merged []core.Release
+	var outcome AttemptResult
 	seen := map[string]bool{}
-	var firstErr error
-	// As for Search: a capped indexer's rescue goes one query at a time.
-	if !backgroundSearch(ctx) && c.DailyAPILimit() == 0 {
-		for base := 0; base < len(attempts); {
-			if err := ctx.Err(); err != nil {
-				return merged, err
-			}
-			width := c.searchBreaker(ctx).burstLimit(len(attempts))
-			end := min(base+width, len(attempts))
-			batch := attempts[base:end]
-			base = end
-			type slot struct {
-				res []core.Release
-				err error
-			}
-			slots := make([]slot, len(batch))
+	run := func(p url.Values) AttemptResult {
+		res, err := c.doSearch(ctx, p, id, media)
+		if unfiltered {
+			res = filterVideoReleases(res)
+		}
+		return AttemptResult{Releases: res, Err: err}
+	}
+	// A capped indexer's rescue goes one query at a time.
+	burst := !backgroundSearch(ctx) && c.DailyAPILimit() == 0
+	for base := 0; base < len(attempts) && ctx.Err() == nil; {
+		width := 1
+		if burst {
+			width = c.searchBreaker(ctx).burstLimit(len(attempts))
+		}
+		end := min(base+width, len(attempts))
+		batch := attempts[base:end]
+		base = end
+		results := make([]AttemptResult, len(batch))
+		if len(batch) == 1 {
+			results[0] = run(batch[0])
+		} else {
 			var wg sync.WaitGroup
 			for i, p := range batch {
-				wg.Add(1)
-				go func(i int, p url.Values) {
-					defer wg.Done()
-					res, derr := c.doSearch(ctx, p, id, media)
-					if derr == nil && unfiltered {
-						res = filterVideoReleases(res)
-					}
-					slots[i].res, slots[i].err = res, derr
-				}(i, p)
+				wg.Go(func() {
+					results[i] = run(p)
+				})
 			}
 			wg.Wait()
-			var budgetErr error
-			down := false
-			for _, s := range slots {
-				if s.err != nil {
-					if errors.Is(s.err, core.ErrBudgetExhausted) && budgetErr == nil {
-						budgetErr = s.err
-					} else if firstErr == nil {
-						firstErr = s.err
-					}
-					down = down || transientFailure(s.err)
-					continue
-				}
-				for _, r := range s.res {
-					k := r.ID
-					if r.InfoHash != "" {
-						k = r.InfoHash
-					}
-					if !seen[k] {
-						seen[k] = true
-						merged = append(merged, r)
-					}
-				}
-			}
-			if budgetErr != nil || down {
-				if firstErr == nil {
-					firstErr = budgetErr
-				}
-				break
-			}
 		}
-	} else {
-		for _, p := range attempts {
-			if err := ctx.Err(); err != nil {
-				return merged, err
-			}
-			res, err := c.doSearch(ctx, p, id, media)
-			if err == nil && unfiltered {
-				res = filterVideoReleases(res)
-			}
-			if err != nil {
-				if errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrIndexerHostBusy) {
-					// A refused query proves nothing: never cache it as a miss.
-					firstErr = err
-					break
+		stop := false
+		for _, result := range results {
+			if result.Err != nil {
+				if outcome.Err == nil {
+					outcome.Err = result.Err
 				}
-				if firstErr == nil {
-					firstErr = err
-				}
-				if transientFailure(err) {
-					break
-				}
-				continue
+				stop = stop || errors.Is(result.Err, core.ErrBudgetExhausted) ||
+					transientFailure(result.Err) || (!burst && errors.Is(result.Err, core.ErrIndexerHostBusy))
 			}
-			for _, r := range res {
-				k := r.ID
+			for _, r := range result.Releases {
+				key := r.ID
 				if r.InfoHash != "" {
-					k = r.InfoHash
+					key = r.InfoHash
 				}
-				if !seen[k] {
-					seen[k] = true
-					merged = append(merged, r)
+				if !seen[key] {
+					seen[key] = true
+					outcome.Releases = append(outcome.Releases, r)
 				}
 			}
-			if len(merged) > 0 {
-				break
-			}
+		}
+		if stop || (!burst && len(outcome.Releases) > 0) {
+			break
 		}
 	}
-	if firstErr == nil {
-		firstErr = ctx.Err()
+	results, err := outcome.Finish(ctx)
+	if err == nil && outcome.Err == nil && ctx.Err() == nil {
+		c.cachePut(ctx, key, results)
 	}
-	if firstErr != nil {
-		if len(merged) == 0 {
-			return nil, firstErr
-		}
-		core.NoteSearchIncomplete(ctx)
-	} else {
-		c.cachePut(ctx, key, merged)
-	}
-	return merged, nil
+	return results, err
 }
 
 func nzbFlightKey(r core.Release) string {
@@ -3036,10 +3010,13 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 		f.body, reserved, f.err = c.fetchNZB(sentCtx, r)
 		c.emitGrab(fctx, started, reserved, f.err, true)
 		now := c.now()
-		refusal := ClassifyGrabRefusal(f.err, now)
-		var apiErr *APIError
-		if refusal == nil && isPluginNZB(fctx) && errors.As(f.err, &apiErr) && apiErr.Code == http.StatusConflict {
-			refusal = &GrabRefusal{RetryAt: now.Add(defaultRateLimitPause)}
+		var refusal *GrabRefusal
+		if core.SourceRetryAt(f.err).IsZero() {
+			refusal = ClassifyGrabRefusal(f.err, now)
+			var apiErr *APIError
+			if refusal == nil && isPluginNZB(fctx) && errors.As(f.err, &apiErr) && apiErr.Code == http.StatusConflict {
+				refusal = &GrabRefusal{RetryAt: now.Add(defaultRateLimitPause)}
+			}
 		}
 		if refusal != nil {
 			f.body, f.err = c.keptNZB(fctx, r)
@@ -3073,14 +3050,14 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 			}
 			fetchRel.NZBURL = authURL
 		}
-		hctx := ctx
+		hctx := c.withCooldownAccount(ctx)
 		if cfg.IsStremio() {
 			target := fetchRel.NZBURL
 			if target == "" {
 				target = cfg.URL
 			}
 			var releaseHost func()
-			hctx, releaseHost, err = c.acquireHost(ctx, target)
+			hctx, releaseHost, err = c.acquireHost(hctx, target)
 			if err != nil {
 				return nil, false, err
 			}
@@ -3109,6 +3086,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 	// on the owner-configured indexer origin (relative links resolve
 	// there) may reach a private address; absolute feed URLs to any
 	// other host, and redirects away from the indexer, must be public.
+	ctx = c.withQuotaEndpoint(ctx)
 	var id config.Identity
 	media := c.releaseMediaType(r)
 	rawURL := r.NZBURL
@@ -3358,8 +3336,12 @@ func (c *Client) stampBackend(ctx context.Context, kind string, seasonRow bool, 
 	admitted := false
 	hits := 0
 	var refused error
+	var reserveMu sync.Mutex
 	reserve := func(rctx context.Context, rkind string) error {
-		if err := c.reserve(rctx, rkind); err != nil {
+		err := c.reserve(rctx, rkind)
+		reserveMu.Lock()
+		defer reserveMu.Unlock()
+		if err != nil {
 			if errors.Is(err, core.ErrBudgetExhausted) && refused == nil {
 				refused = err
 			}
@@ -3376,6 +3358,7 @@ func (c *Client) stampBackend(ctx context.Context, kind string, seasonRow bool, 
 		hostURL = c.Config().URL
 	}
 	prl := &partialRateLimit{}
+	ctx = c.withCooldownAccount(ctx)
 	runCtx := context.WithValue(ctx, partialRateLimitKey{}, prl)
 	guard := func(ctx context.Context, do func(context.Context) ([]core.Release, error)) ([]core.Release, error) {
 		return c.guardSearch(ctx, hostURL, false, 0, func(ctx context.Context) ([]core.Release, error) {

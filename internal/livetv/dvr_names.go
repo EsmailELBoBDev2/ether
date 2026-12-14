@@ -10,6 +10,15 @@ import (
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 )
 
+const (
+	dvrFileExtension      = ".ts"
+	dvrFileIDLength       = 12
+	dvrFileComponentLimit = 255
+	// The final name adds " (", the ID, ")" and the extension. The working
+	// file appends .partial as well.
+	dvrFileStemLimit = dvrFileComponentLimit - (3 + dvrFileIDLength + len(dvrFileExtension) + len(dvrPartialSuffix))
+)
+
 // dvrRelPath names a recording inside the recordings folder, in the
 // layout media servers and people both read:
 //
@@ -17,28 +26,50 @@ import (
 //	TV/<Show>/<Show> - 2026-11-27 2100 - <Episode>.ts
 //	Movies/<Title> (<Year>)/<Title> (<Year>).ts
 func dvrRelPath(p dvr.Programme) string {
-	stamp := p.Start.Local().Format("2006-01-02 1504")
-	if p.IsMovie() {
-		title := dvrSafeName(p.Title, "Movie")
-		if y := p.Year(); y > 0 {
+	name := dvr.NameRecording(p)
+	stamp := name.AiredAt.Format("2006-01-02 1504")
+	if name.Movie {
+		title := dvrSafeName(name.Title, "Movie")
+		if y := name.Year; y > 0 {
 			title = fmt.Sprintf("%s (%d)", title, y)
 		}
-		return filepath.Join("Movies", title, title+".ts")
+		return filepath.Join("Movies", title, title+dvrFileExtension)
 	}
-	show := dvrSafeName(p.Show(), "Recording")
-	episode := dvrSafeName(p.EpisodeTitle, "")
-	if p.Episode > 0 {
-		name := fmt.Sprintf("%s - S%02dE%02d", show, p.Season, p.Episode)
-		if episode != "" {
-			name += " - " + episode
+	show := dvrSafeName(name.Title, "Recording")
+	episode := dvrSafeName(name.EpisodeTitle, "")
+	if name.Episode > 0 {
+		stem := fmt.Sprintf("%s - S%02dE%02d", show, name.Season, name.Episode)
+		suffix := " (" + stamp + ")"
+		stem = dvrAppendEpisodeName(stem, episode, dvrFileStemLimit-len(suffix))
+		return filepath.Join("TV", show, fmt.Sprintf("Season %02d", name.Season), stem+suffix+dvrFileExtension)
+	}
+	stem := show + " - " + stamp
+	if !strings.EqualFold(episode, show) {
+		stem = dvrAppendEpisodeName(stem, episode, dvrFileStemLimit)
+	}
+	return filepath.Join("TV", show, stem+dvrFileExtension)
+}
+
+func dvrAppendEpisodeName(stem, episode string, limit int) string {
+	const separator = " - "
+	episode = dvrTruncateName(episode, limit-len(stem)-len(separator))
+	if episode == "" {
+		return stem
+	}
+	return stem + separator + episode
+}
+
+func dvrTruncateName(name string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if len(name) > limit {
+		for !utf8.RuneStart(name[limit]) {
+			limit--
 		}
-		return filepath.Join("TV", show, fmt.Sprintf("Season %02d", p.Season), name+" ("+stamp+").ts")
+		name = strings.TrimRight(name[:limit], ". ")
 	}
-	name := show + " - " + stamp
-	if episode != "" && !strings.EqualFold(episode, show) {
-		name += " - " + episode
-	}
-	return filepath.Join("TV", show, name+".ts")
+	return name
 }
 
 // dvrSafeName keeps a title usable as one path element on Linux, macOS,
@@ -60,15 +91,7 @@ func dvrSafeName(s, fallback string) string {
 			b.WriteRune(r)
 		}
 	}
-	out := strings.Trim(b.String(), ". ")
-	const limit = 120
-	if len(out) > limit {
-		cut := limit
-		for cut > 0 && !utf8.RuneStart(out[cut]) {
-			cut--
-		}
-		out = strings.TrimRight(out[:cut], ". ")
-	}
+	out := dvrTruncateName(strings.Trim(b.String(), ". "), 120)
 	if out == "" {
 		return fallback
 	}
@@ -80,17 +103,4 @@ func dvrSafeName(s, fallback string) string {
 func dvrInside(dir, path string) bool {
 	rel, err := filepath.Rel(dir, path)
 	return err == nil && rel != "." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." && !filepath.IsAbs(rel)
-}
-
-// dvrSafeParent checks the actual parent directory as well as the stored path.
-func dvrSafeParent(dir, path string) bool {
-	if !dvrInside(dir, path) {
-		return false
-	}
-	root, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return false
-	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
-	return err == nil && (parent == root || dvrInside(root, parent))
 }

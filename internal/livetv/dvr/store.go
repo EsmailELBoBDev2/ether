@@ -132,10 +132,18 @@ func (s *Store) SaveRule(ctx context.Context, r *Rule) error {
 	}
 	now := s.now().UTC()
 	r.Updated = now
-	if r.ID == "" {
-		return insertRule(ctx, s.db, r, now)
+	tx, err := s.lockViewerRequests(ctx, r.UserID)
+	if err != nil {
+		return err
 	}
-	old, err := s.Rule(ctx, r.ID)
+	defer tx.Rollback()
+	if r.ID == "" {
+		if err := insertRule(ctx, tx, r, now); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	old, err := readRule(ctx, tx, r.ID)
 	if err != nil {
 		return err
 	}
@@ -147,8 +155,10 @@ func (s *Store) SaveRule(ctx context.Context, r *Rule) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE livetv_dvr_rules SET enabled=?,priority=?,data=?,updated_ms=? WHERE id=?`, boolInt(r.Enabled), r.Priority, string(data), now.UnixMilli(), r.ID)
-	return err
+	if _, err := tx.ExecContext(ctx, `UPDATE livetv_dvr_rules SET enabled=?,priority=?,data=?,updated_ms=? WHERE id=?`, boolInt(r.Enabled), r.Priority, string(data), now.UnixMilli(), r.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func insertRule(ctx context.Context, db execer, r *Rule, now time.Time) error {
@@ -199,8 +209,14 @@ func (s *Store) FindOrCreateRule(ctx context.Context, r Rule, matches func(Rule)
 }
 
 func (s *Store) Rule(ctx context.Context, id string) (Rule, error) {
+	return readRule(ctx, s.db, id)
+}
+
+func readRule(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, id string) (Rule, error) {
 	var data string
-	err := s.db.QueryRowContext(ctx, `SELECT data FROM livetv_dvr_rules WHERE id=?`, id).Scan(&data)
+	err := db.QueryRowContext(ctx, `SELECT data FROM livetv_dvr_rules WHERE id=?`, id).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Rule{}, core.ErrNotFound
 	}
@@ -253,7 +269,11 @@ func queryRules(ctx context.Context, db interface {
 // DeleteRule removes a rule and cancels its jobs that have not started.
 // Jobs already recording finish; finished jobs and recordings stay.
 func (s *Store) DeleteRule(ctx context.Context, id string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	rule, err := s.Rule(ctx, id)
+	if err != nil {
+		return err
+	}
+	tx, err := s.lockViewerRequests(ctx, rule.UserID)
 	if err != nil {
 		return err
 	}
@@ -265,7 +285,8 @@ func (s *Store) DeleteRule(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return core.ErrNotFound
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM livetv_dvr_jobs WHERE rule_id=? AND status IN (?,?,?)`, id, JobScheduled, JobConflict, JobSkipped); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM livetv_dvr_jobs WHERE rule_id=? AND status IN (?,?,?)
+AND NOT EXISTS (SELECT 1 FROM livetv_dvr_leases WHERE job_id=livetv_dvr_jobs.id AND until_ms>?)`, id, JobScheduled, JobConflict, JobSkipped, s.now().UnixMilli()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -284,6 +305,12 @@ type JobQuery struct {
 }
 
 func (s *Store) Jobs(ctx context.Context, q JobQuery) ([]Job, error) {
+	return queryJobs(ctx, s.db, q)
+}
+
+func queryJobs(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, q JobQuery) ([]Job, error) {
 	var where []string
 	var args []any
 	if q.UserID != 0 {
@@ -321,7 +348,27 @@ func (s *Store) Jobs(ctx context.Context, q JobQuery) ([]Job, error) {
 	if q.Limit > 0 {
 		query += fmt.Sprintf(` LIMIT %d`, q.Limit)
 	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	return queryJobRows(ctx, db, query, args...)
+}
+
+// DueJobs selects eligible starts before applying the dispatch limit. Active
+// leases are left to their current recorder, including on other nodes.
+func (s *Store) DueJobs(ctx context.Context, cutoff time.Time, limit int) ([]Job, error) {
+	dialect := store.DialectOf(s.db)
+	prePad := store.JSONInt(dialect, "data", "prePad")
+	priority := store.JSONInt(dialect, "data", "priority")
+	return queryJobRows(ctx, s.db, `SELECT data FROM livetv_dvr_jobs
+WHERE status IN ('scheduled','conflict','recording') AND start_ms<=?
+AND start_ms-COALESCE(`+prePad+`,0)/1000000<=?
+AND NOT EXISTS (SELECT 1 FROM livetv_dvr_leases WHERE job_id=livetv_dvr_jobs.id AND until_ms>?)
+ORDER BY COALESCE(`+priority+`,0) DESC, start_ms, id LIMIT ?`,
+		cutoff.Add(maxPad).UnixMilli(), cutoff.UnixMilli(), s.now().UnixMilli(), limit)
+}
+
+func queryJobRows(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, query string, args ...any) ([]Job, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -342,8 +389,14 @@ func (s *Store) Jobs(ctx context.Context, q JobQuery) ([]Job, error) {
 }
 
 func (s *Store) Job(ctx context.Context, id string) (Job, error) {
+	return readJob(ctx, s.db, id)
+}
+
+func readJob(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, id string) (Job, error) {
 	var data string
-	err := s.db.QueryRowContext(ctx, `SELECT data FROM livetv_dvr_jobs WHERE id=?`, id).Scan(&data)
+	err := db.QueryRowContext(ctx, `SELECT data FROM livetv_dvr_jobs WHERE id=?`, id).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Job{}, core.ErrNotFound
 	}
@@ -359,14 +412,14 @@ func (s *Store) Job(ctx context.Context, id string) (Job, error) {
 
 // InsertJob stores a new job. ID and times are filled in.
 func (s *Store) InsertJob(ctx context.Context, j *Job) error {
-	return insertJob(ctx, s.db, s.now(), j, false)
+	return insertJob(ctx, s.db, s.now(), j)
 }
 
 type execer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
-func insertJob(ctx context.Context, db execer, now time.Time, j *Job, planned bool) error {
+func insertJob(ctx context.Context, db execer, now time.Time, j *Job) error {
 	if j.UserID == 0 || j.Programme.ChannelID == "" || !j.Programme.End.After(j.Programme.Start) {
 		return fmt.Errorf("a job needs an owner, a channel and an airing")
 	}
@@ -386,9 +439,6 @@ func insertJob(ctx context.Context, db execer, now time.Time, j *Job, planned bo
 		return err
 	}
 	q := `INSERT INTO livetv_dvr_jobs(id,user_id,rule_id,match_key,channel_id,start_ms,end_ms,status,data,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?)`
-	if planned {
-		q += ` ON CONFLICT DO NOTHING`
-	}
 	_, err = db.ExecContext(ctx, q,
 		j.ID, j.UserID, j.RuleID, j.MatchKey, j.Programme.ChannelID, j.Programme.Start.UnixMilli(), j.Programme.End.UnixMilli(), string(j.Status), string(data), now.UnixMilli(), now.UnixMilli())
 	return err
@@ -396,10 +446,10 @@ func insertJob(ctx context.Context, db execer, now time.Time, j *Job, planned bo
 
 // UpdateJob replaces a stored job.
 func (s *Store) UpdateJob(ctx context.Context, j *Job) error {
-	return updateJob(ctx, s.db, s.now(), j, false, "")
+	return updateJob(ctx, s.db, s.now(), j, "", "")
 }
 
-func (s *Store) updateUnleasedJob(ctx context.Context, j *Job, expected JobStatus) error {
+func (s *Store) updateUnleasedJob(ctx context.Context, j *Job, expected Job) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -408,13 +458,20 @@ func (s *Store) updateUnleasedJob(ctx context.Context, j *Job, expected JobStatu
 	if err := s.lockJobLease(ctx, tx, j.ID); err != nil {
 		return err
 	}
-	if err := updateJob(ctx, tx, s.now(), j, true, expected); err != nil {
+	current, err := readJob(ctx, tx, j.ID)
+	if err != nil {
+		return err
+	}
+	if !sameScheduleRevision(current, expected) {
+		return core.ErrNotFound
+	}
+	if err := updateJob(ctx, tx, s.now(), j, store.ClockMillisSQL(store.DialectOf(s.db)), expected.Status); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func updateJob(ctx context.Context, db execer, now time.Time, j *Job, unleased bool, expected JobStatus) error {
+func updateJob(ctx context.Context, db execer, now time.Time, j *Job, leaseClockSQL string, expected JobStatus) error {
 	j.Updated = now.UTC()
 	data, err := json.Marshal(j)
 	if err != nil {
@@ -422,9 +479,9 @@ func updateJob(ctx context.Context, db execer, now time.Time, j *Job, unleased b
 	}
 	q := `UPDATE livetv_dvr_jobs SET rule_id=?,match_key=?,channel_id=?,start_ms=?,end_ms=?,status=?,data=?,updated_ms=? WHERE id=?`
 	args := []any{j.RuleID, j.MatchKey, j.Programme.ChannelID, j.Programme.Start.UnixMilli(), j.Programme.End.UnixMilli(), string(j.Status), string(data), j.Updated.UnixMilli(), j.ID}
-	if unleased {
-		q += ` AND status=? AND NOT EXISTS (SELECT 1 FROM livetv_dvr_leases WHERE job_id=livetv_dvr_jobs.id AND until_ms>?)`
-		args = append(args, expected, now.UnixMilli())
+	if leaseClockSQL != "" {
+		q += ` AND status=? AND NOT EXISTS (SELECT 1 FROM livetv_dvr_leases WHERE job_id=livetv_dvr_jobs.id AND until_ms>` + leaseClockSQL + `)`
+		args = append(args, expected)
 	}
 	res, err := db.ExecContext(ctx, q, args...)
 	if err != nil {
@@ -460,19 +517,15 @@ func (s *Store) ScheduleOnceResult(ctx context.Context, userID int64, p Programm
 		return Job{}, false, err
 	}
 	defer tx.Rollback()
-	var data string
-	err = tx.QueryRowContext(ctx, `SELECT data FROM livetv_dvr_jobs WHERE user_id=? AND channel_id=? AND start_ms=?
-AND status IN ('scheduled','conflict','recording') LIMIT 1`, userID, p.ChannelID, p.Start.UnixMilli()).Scan(&data)
-	if err == nil {
-		var existing Job
-		err := json.Unmarshal([]byte(data), &existing)
-		return existing, false, err
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	jobs, err := activeSlotJobs(ctx, tx, userID, scheduleSlot{p.ChannelID, p.Start.UnixMilli()})
+	if err != nil {
 		return Job{}, false, err
 	}
+	if len(jobs) > 0 {
+		return jobs[0], false, nil
+	}
 	j := Job{UserID: userID, Programme: p, MatchKey: EpisodeKey(p), PrePad: prePad, PostPad: postPad, Priority: priority}
-	if err := insertJob(ctx, tx, s.now(), &j, false); err != nil {
+	if err := insertJob(ctx, tx, s.now(), &j); err != nil {
 		return Job{}, false, err
 	}
 	return j, true, tx.Commit()
@@ -487,7 +540,7 @@ func (s *Store) CancelJob(ctx context.Context, id string) (Job, error) {
 		if err != nil {
 			return Job{}, err
 		}
-		previous := j.Status
+		previous := j
 		switch {
 		case j.Status == JobRecording:
 			return j, ErrRunning
@@ -504,7 +557,7 @@ func (s *Store) CancelJob(ctx context.Context, id string) (Job, error) {
 			return j, err
 		}
 		var leased int
-		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_dvr_leases WHERE job_id=? AND until_ms>?`, id, s.now().UnixMilli()).Scan(&leased)
+		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_dvr_leases WHERE job_id=? AND until_ms>`+store.ClockMillisSQL(store.DialectOf(s.db)), id).Scan(&leased)
 		if err != nil {
 			return Job{}, err
 		}
@@ -545,14 +598,14 @@ func (s *Store) SetOneOffPadding(ctx context.Context, j Job) error {
 		if cur.RuleID != "" || !cur.Status.Pending() {
 			return ErrRunning
 		}
-		previous := cur.Status
+		previous := cur
 		cur.PrePad, cur.PostPad = prePad, postPad
 		err = s.updateUnleasedJob(ctx, &cur, previous)
 		if !errors.Is(err, core.ErrNotFound) {
 			return err
 		}
 		var leased int
-		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_dvr_leases WHERE job_id=? AND until_ms>?`, j.ID, s.now().UnixMilli()).Scan(&leased)
+		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_dvr_leases WHERE job_id=? AND until_ms>`+store.ClockMillisSQL(store.DialectOf(s.db)), j.ID).Scan(&leased)
 		if err != nil {
 			return err
 		}

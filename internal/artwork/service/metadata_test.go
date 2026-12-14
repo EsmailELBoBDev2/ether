@@ -238,8 +238,8 @@ func TestArtworkMetadataUpgradesExistingBlurHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	metadata, err := q.load(ctx, key)
-	if err != nil || metadata.blurhash != "existing-blur" || metadata.thumbhash != "1fsrB38I9wiIh4hwj3CI+AiIgIAICIgA" {
-		t.Fatalf("upgrade lost old metadata or produced incorrect ThumbHash: %+v %v", metadata, err)
+	if err != nil || len(metadata.blurhash) != 28 || metadata.thumbhash != "1fsrB38I9wiIh4hwj3CI+AiIgIAICIgA" {
+		t.Fatalf("upgrade did not refresh both hashes: %+v %v", metadata, err)
 	}
 }
 

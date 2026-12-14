@@ -340,20 +340,18 @@ func TestLiveSearchRestoreDemand(t *testing.T) {
 		}
 	}
 	host := liveTVHost{s: target}
-	for deadline := time.Now().Add(5 * time.Second); ; {
-		hits, err := host.SearchLiveTV(ctx, &core.User{ID: 1, IsOwner: true}, "RestoreSearchNeedle", 5)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !hits.Partial {
-			if len(hits.Channels) != 1 || hits.Channels[0].ID != c.ID {
-				t.Fatalf("restored search: %+v", hits)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("restored search index not ready")
-		}
-		time.Sleep(10 * time.Millisecond)
+	owner := &core.User{ID: 1, IsOwner: true}
+	if _, err := host.SearchLiveTV(ctx, owner, "RestoreSearchNeedle", 5); err != nil {
+		t.Fatal(err)
+	}
+	target.searchMu.Lock()
+	done := target.searchDone
+	target.searchMu.Unlock()
+	if done != nil {
+		<-done
+	}
+	hits, err := host.SearchLiveTV(ctx, owner, "RestoreSearchNeedle", 5)
+	if err != nil || hits.Partial || len(hits.Channels) != 1 || hits.Channels[0].ID != c.ID {
+		t.Fatalf("restored search: %+v, %v", hits, err)
 	}
 }

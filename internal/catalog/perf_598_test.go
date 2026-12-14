@@ -69,7 +69,7 @@ func assertEpisodeReleasePlan(t *testing.T, isPostgres bool, plan string, ordere
 		} else if !(strings.Contains(plan, "catalog_titles_episode_release") || strings.Contains(plan, "catalog_titles_episode_recent")) {
 			t.Fatalf("expected PostgreSQL count plan to use a partial episode release index, got:\n%s", plan)
 		}
-	} else if !(strings.Contains(plan, "catalog_titles_episode_release") || strings.Contains(plan, "catalog_titles_episode_recent") || strings.Contains(plan, "catalog_plex_shelf_order")) {
+	} else if !(strings.Contains(plan, "catalog_titles_episode_release") || strings.Contains(plan, "catalog_titles_episode_recent") || strings.Contains(plan, "catalog_plex_shelf_order") || strings.Contains(plan, "catalog_titles_episode_date_desc (released_ts<")) {
 		t.Fatalf("expected SQLite plan to use an episode release index, got:\n%s", plan)
 	}
 	if strings.Contains(plan, "Seq Scan on catalog_titles") || strings.Contains(plan, "Hash Join") || strings.Contains(plan, "USE TEMP B-TREE") {

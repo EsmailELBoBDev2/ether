@@ -1041,6 +1041,7 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 					}
 				}
 			}
+			core.AddPrefetchBytes(rctx, len(seg.data))
 		}(j)
 	}
 	wg.Wait()

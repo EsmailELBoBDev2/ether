@@ -10,7 +10,7 @@ import (
 )
 
 func init() {
-	store.Register("safety", 7, `
+	store.Register("safety", 8, `
 		CREATE TABLE safety_prepared_download_reservations (
 			id TEXT PRIMARY KEY, user_id BIGINT NOT NULL, day TEXT NOT NULL,
 			item_key BIGINT NOT NULL, bytes BIGINT NOT NULL
@@ -23,6 +23,8 @@ func init() {
 const downloadUsageWithReservations = `
 	SELECT day,item_key,MAX(bytes) AS bytes FROM (
 		SELECT day,item_key,bytes FROM safety_download_usage WHERE user_id=? AND day>=? AND day<?
+		UNION ALL
+		SELECT day,item_key,bytes FROM safety_download_bookings WHERE user_id=? AND day>=? AND day<?
 		UNION ALL
 		SELECT day,item_key,bytes FROM safety_prepared_download_reservations WHERE user_id=? AND day>=? AND day<? AND id<>?
 	) AS usage_rows GROUP BY day,item_key`
@@ -73,7 +75,7 @@ func downloadQuotaUsage(ctx context.Context, tx *sql.Tx, viewer int64, from, unt
 		COALESCE(MAX(CASE WHEN day=? AND item_key=? THEN 1 ELSE 0 END),0),
 		COALESCE(MAX(CASE WHEN day=? AND item_key=? THEN bytes ELSE 0 END),0)
 		FROM (`+downloadUsageWithReservations+`) AS viewer_usage`,
-		day, int64(key), day, int64(key), viewer, from, until, viewer, from, until, except).
+		day, int64(key), day, int64(key), viewer, from, until, viewer, from, until, viewer, from, until, except).
 		Scan(&titles, &total, &matches, &previous)
 	return titles, total, matches != 0, previous, err
 }

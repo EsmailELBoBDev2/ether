@@ -21,10 +21,10 @@ func typeAheadImageKinds(title frontend.Title) []string {
 	return []string{frontend.ImagePoster}
 }
 
-func (i *instance) typeAheadArtwork(r *http.Request, v *frontend.Viewer, token string, titles []frontend.Title) (map[frontend.RatingKey][]object, error) {
+func (i *instance) typeAheadArtwork(r *http.Request, v *frontend.Viewer, token string, titles []frontend.Title, showKeys map[frontend.RatingKey]frontend.RatingKey) (map[frontend.RatingKey][]object, error) {
 	signer, ok := i.host.ImageGrants.(frontend.ImagePageSigner)
 	if !ok {
-		return i.titleArtworkBatch(r, v, token, titles)
+		return i.titleArtworkForShows(r, v, token, titles, showKeys)
 	}
 	kinds := []string{frontend.ImagePoster, frontend.ImageStill, frontend.ImageThumb}
 	// The experience just authorized these rows for this viewer. The page
@@ -85,19 +85,21 @@ func (i *instance) typeAheadCards(r *http.Request, v *frontend.Viewer, token str
 	if err != nil {
 		return nil, err
 	}
+	showKeys := pageShowKeys(titles)
 	doneArtwork := frontend.MeasureSearch(ctx, "artwork")
-	art, err := i.typeAheadArtwork(r, v, token, titles)
+	art, err := i.typeAheadArtwork(r, v, token, titles, showKeys)
 	doneArtwork()
 	if err != nil {
 		return nil, err
 	}
-	names := i.resolveShowNames(r, v, titles)
+	names := i.resolveShowNames(r, v, titles, showKeys)
 	regions := i.preferredRatingRegions(r)
 	for _, title := range titles {
-		if name := names[videoShowKey(title)]; name != "" && videoShowName(title) == "" {
+		showKey := showKeys[title.Key]
+		if name := names[showKey]; name != "" && videoShowName(title) == "" {
 			title.ShowTitle = name
 		}
-		card := i.titleWithRelease(r, title, regions)
+		card := i.titleWithRelease(r, title, regions, showKey)
 		if summary := card["summary"].(string); summary != title.Summary {
 			card["summary"], _, _ = strings.Cut(summary, "\n\n")
 		} else {

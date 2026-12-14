@@ -20,6 +20,9 @@ func TestNullablePlexIDMigrationPreservesCredentials(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO auth_delegations VALUES ('cast',41,99999)`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`ALTER TABLE auth_users DROP COLUMN plex_title_derived`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`ALTER TABLE auth_users DROP COLUMN hidden`); err != nil {
 		t.Fatal(err)
 	}

@@ -180,8 +180,11 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		if req.Format != frontend.StreamHLS {
 			return "", core.ErrNotAvailable
 		}
-		if req.MaxHeight != nil {
-			return b.replanLive(ctx, viewer, s, *req.MaxHeight)
+		if req.ReencodeVideo || req.MaxHeight != nil {
+			if req.ReencodeVideo && a.Protocol != "silo" {
+				return "", core.ErrNotAvailable
+			}
+			return b.replanLive(ctx, viewer, s, req.MaxHeight, req.ReencodeVideo)
 		}
 		return path + "live/index.m3u8", nil
 	}
@@ -281,7 +284,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		return "", core.ErrNotAvailable
 	}
 	if !tracksChanged && !reencode && s.adaptiveHLS == adaptive && s.adaptiveMaxBitrate == req.AdaptiveMaxBitrate && (s.format == req.Format || (s.public.Protocol == "vela" && s.format == frontend.StreamDirect && req.Format == frontend.StreamHLS)) && s.streamPosition == req.Position && s.segmentDuration == req.SegmentDuration {
-		if hs, ok := b.transcodeSession(id); ok && hs != nil {
+		if hs, ok := b.transcodeSession(id); ok && hs != nil && !core.OutputStopped(hs) {
 			var mediaPath string
 			if req.Format == frontend.StreamDASH {
 				if _, ok := hs.(core.DASHSession); ok {
@@ -441,8 +444,6 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			// assuming a direct-file codec can be copied into MPEG-TS.
 			options := s.opts
 			options.DirectPlay = false
-			options.SubtitleStream = -1
-			options.BurnSubtitles = false
 			dec = b.deps.Transcoder.Decide(ps.Info, s.caps, options)
 		}
 		var allowed bool
@@ -787,6 +788,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	if req.PrimeAdaptiveBurnIn && !s.live && request.AdaptiveHLS && request.AdaptiveUnavailable == "" && request.Decision.BurnSubtitles {
 		req.PrimeOpening = true
 	}
+	if req.StartedDecision != nil {
+		*req.StartedDecision = dec
+	}
 	// The encoder can replace an unproven adaptive copy base with an encode.
 	// Prime and signal the opening using the decision that actually started.
 	return primeOpening(req, s, hs, dec.EncodesVideo(request.Info), request.AdaptiveHLS, mediaPath), nil
@@ -875,14 +879,14 @@ func (b *Broker) httpOutputDecision(ps *core.PlaySession, caps core.ClientCaps, 
 		caps.NoVideoTranscode = true
 	}
 	target := cmp.Or(opts.HTTPContainer, transcode.ContainerMatroska)
-	if dec.Kind == core.DecisionDirectPlay || (dec.Container != target &&
+	if dec.Kind == core.DecisionDirectPlay || !selectedBitmapDelivered(ps.Info, caps, opts, dec) || (dec.Container != target &&
 		(caps.Profiles == nil || !profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "http"))) {
 		dec = b.deps.Transcoder.Decide(ps.Info, caps, opts)
 	}
 	matched := profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "http")
 	if !matched || (!dec.AudioCopy && androidMediaBrowser(caps)) {
 		if fallback, ok := b.mediaBrowserFallback(ps, caps, opts, allowTranscoding, "http"); ok {
-			return fallback, true
+			return fallback, selectedBitmapDelivered(ps.Info, caps, opts, fallback)
 		}
 	}
 	if caps.StartupAVC {
@@ -903,7 +907,7 @@ func (b *Broker) httpOutputDecision(ps *core.PlaySession, caps core.ClientCaps, 
 	if dec.Kind == core.DecisionRemux && !opts.DirectStream {
 		return dec, false
 	}
-	return dec, matched
+	return dec, matched && selectedBitmapDelivered(ps.Info, caps, opts, dec)
 }
 
 // hlsOutputDecision is shared by advisory planning and stream startup, so a
@@ -914,7 +918,7 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 		return core.Decision{}, false
 	}
 	if ps.Info.Video() == nil && ps.Info.HasPlayableMedia() {
-		if dec.Kind != core.DecisionDirectPlay &&
+		if opts.Protocol != core.ProtocolHTTP && opts.Protocol != core.ProtocolDASH && dec.Kind != core.DecisionDirectPlay &&
 			(dec.Container == transcode.ContainerFMP4 || dec.Container == transcode.ContainerMPEGTS || dec.Container == transcode.ContainerMatroska) &&
 			profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "hls") {
 			if allowTranscoding != nil && !*allowTranscoding && decisionEncodes(dec, ps.Info) {
@@ -930,36 +934,37 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 	if b.videoOff(caps) {
 		caps.NoVideoTranscode = true
 	}
-	if caps.Protocol == "vela" && dec.Kind == core.DecisionDirectPlay {
-		// The original player can decode codecs that the HLS player did not
-		// declare. Negotiate HLS before packaging any original tracks.
-		opts.DirectPlay = false
-		opts.Protocol = core.ProtocolHLS
-		output, err := b.decideProfile(ps, frontend.PlanRequest{Protocol: "vela", Caps: caps,
-			Intent: frontend.PlayIntent{Options: opts, AllowTranscoding: allowTranscoding}})
-		if err != nil {
-			return output, false
-		}
-		dec = output
-	} else {
-		dec = HLSDecision(dec, opts.DirectPlay, func() core.Decision {
-			retry := opts
-			retry.DirectPlay = false
-			return b.deps.Transcoder.Decide(ps.Info, caps, retry)
-		}, func(d core.Decision) core.Decision {
-			if ps.Info.Video() != nil && caps.EffectiveAlwaysEncodeVideo() {
-				retry := opts
-				retry.DirectPlay = false
-				retry.DirectStream = false
-				return b.deps.Transcoder.Decide(ps.Info, caps, retry)
+	hlsOpts := opts
+	hlsOpts.Protocol = core.ProtocolHLS
+	hlsOpts.DirectPlay = false
+	forceEncode := caps.EffectiveAlwaysEncodeVideo()
+	if forceEncode {
+		hlsOpts.DirectStream = false
+	}
+	// Rebuild decisions made for another container and decisions that would
+	// lose the selected bitmap subtitle in the HLS mux.
+	if dec.Kind == core.DecisionDirectPlay || opts.Protocol == core.ProtocolHTTP || opts.Protocol == core.ProtocolDASH ||
+		forceEncode && !dec.EncodesVideo(ps.Info) || !selectedBitmapDelivered(ps.Info, caps, hlsOpts, dec) {
+		if caps.Protocol == "vela" {
+			// The original-file player can declare codecs that its HLS
+			// player lacks. Rebuild against the actual HLS profile.
+			output, err := b.decideProfile(ps, frontend.PlanRequest{Protocol: "vela", Caps: caps,
+				Intent: frontend.PlayIntent{Options: hlsOpts, AllowTranscoding: allowTranscoding}})
+			if err != nil {
+				return output, false
 			}
-			return d
-		})
+			dec = output
+		} else {
+			dec = b.deps.Transcoder.Decide(ps.Info, caps, hlsOpts)
+		}
+	}
+	if dec.Kind != core.DecisionRemux && dec.Kind != core.DecisionTranscode {
+		return dec, false
 	}
 	matched := profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "hls")
 	if !matched || (!dec.AudioCopy && androidMediaBrowser(caps)) {
-		if fallback, ok := b.mediaBrowserFallback(ps, caps, opts, allowTranscoding, "hls"); ok {
-			return fallback, true
+		if fallback, ok := b.mediaBrowserFallback(ps, caps, hlsOpts, allowTranscoding, "hls"); ok {
+			return fallback, selectedBitmapDelivered(ps.Info, caps, hlsOpts, fallback)
 		}
 	}
 	if b.videoOff(caps) && decisionEncodesVideo(dec, ps.Info) {
@@ -971,7 +976,7 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 	if dec.Kind == core.DecisionRemux && !opts.DirectStream {
 		return dec, false
 	}
-	return dec, matched
+	return dec, matched && selectedBitmapDelivered(ps.Info, caps, hlsOpts, dec)
 }
 
 func (s *brokerSession) acceptsHLSMedia() bool {
@@ -1047,10 +1052,12 @@ func (b *Broker) ServeSessionMedia(w http.ResponseWriter, r *http.Request, a fro
 	live := b.sessions[sessionID]
 	grant := ""
 	tuned := false
+	recovery := false
 	replacementRevision := ""
 	if live != nil {
 		grant = live.grant
 		tuned = live.live
+		recovery = live.caps.LiveRecoveryEncode
 		if live.originalReplaced && resource == "file" && a.Viewer != nil && a.Viewer.ID == live.public.ViewerID && a.Protocol == live.public.Protocol && a.Device.ID != "" && a.Device.ID == live.public.Device.ID {
 			replacementRevision = live.sourceETag
 		}
@@ -1072,6 +1079,18 @@ func (b *Broker) ServeSessionMedia(w http.ResponseWriter, r *http.Request, a fro
 	// media grant and every URI satisfies PlaybackMediaAuthorization.Scope.
 	if tuned && a.Protocol == "silo" {
 		liveBase = "/api/v2/playback/transcode/" + sessionID + "/segment/"
+		if recovery {
+			name, ok := strings.CutPrefix(resource, frontend.SiloLiveRecoveryPrefix)
+			if !ok || strings.Contains(name, "/") || !sessionResource(sessionID, name) {
+				http.NotFound(w, r)
+				return
+			}
+			resource = "segment/" + name
+			liveBase = "/api/v2/playback/transcode/" + sessionID + "/" + frontend.SiloLiveRecoveryPrefix
+		} else if strings.HasPrefix(resource, frontend.SiloLiveRecoveryPrefix) {
+			http.NotFound(w, r)
+			return
+		}
 		switch {
 		case resource == "master.m3u8":
 			resourcePath = "live/index.m3u8"
@@ -1854,8 +1873,22 @@ func (b *Broker) PlayingRelease(ctx context.Context, a frontend.SessionAccess, i
 }
 
 func (b *Broker) StreamDecision(ctx context.Context, a frontend.SessionAccess, id string) (core.Decision, error) {
-	if _, _, err := b.access(ctx, a, id); err != nil {
+	s, _, err := b.access(ctx, a, id)
+	if err != nil {
 		return core.Decision{}, err
+	}
+	if s.live {
+		live, ok := b.deps.Live.(liveEncodingBackend)
+		if !ok {
+			return core.Decision{}, core.ErrNotAvailable
+		}
+		encoded, err := live.LiveVideoEncoded(s.playID)
+		decision := s.decision
+		decision.VideoCopy = !encoded
+		if encoded {
+			decision.Kind, decision.Reason = core.DecisionTranscode, "live_transcode_hls"
+		}
+		return decision, err
 	}
 	entry, ok := b.bindings.Get(id)
 	if !ok || !entry.Started {

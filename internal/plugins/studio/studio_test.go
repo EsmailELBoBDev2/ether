@@ -460,29 +460,22 @@ func TestProjectAliasAfterSaveAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.CreateProject(ctx, CreateProjectOptions{PluginID: first.PluginID})
-	if err != nil {
+	if _, err := s.CreateProject(ctx, CreateProjectOptions{PluginID: first.PluginID}); !errors.Is(err, errDraftIDInUse) {
+		t.Fatalf("duplicate plugin ID = %v", err)
+	}
+	const renamed = "test.renamed"
+	manifest := strings.Replace(first.Files["manifest.json"], first.PluginID, renamed, 1)
+	if _, _, err := s.SaveFiles(ctx, first.ID, map[string]string{"manifest.json": manifest}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	wantAlias := func(alias, id string) {
-		t.Helper()
-		got, err := s.GetProject(ctx, alias)
-		if err != nil || got.ID != id {
-			t.Fatalf("lookup %q = %v, %v, want %q", alias, got, err, id)
-		}
+	got, err := s.GetProject(ctx, renamed)
+	if err != nil || got.ID != first.ID {
+		t.Fatalf("lookup %q = %v, %v, want %q", renamed, got, err, first.ID)
 	}
-	wantAlias(first.PluginID, first.ID)
 	if err := s.DeleteProject(ctx, first.ID); err != nil {
 		t.Fatal(err)
 	}
-	wantAlias(first.PluginID, second.ID)
-	const renamed = "test.renamed"
-	manifest := strings.Replace(second.Files["manifest.json"], second.PluginID, renamed, 1)
-	if _, _, err := s.SaveFiles(ctx, second.ID, map[string]string{"manifest.json": manifest}, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	wantAlias(renamed, second.ID)
-	if _, err := s.GetProject(ctx, first.PluginID); !errors.Is(err, ErrProjectNotFound) {
-		t.Fatalf("old alias after rename = %v", err)
+	if _, err := s.GetProject(ctx, renamed); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("alias after delete = %v", err)
 	}
 }

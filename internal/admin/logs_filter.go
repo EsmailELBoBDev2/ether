@@ -41,6 +41,6 @@ func logFilterValues(values []string, normalize func(string) string) map[string]
 func (f logFilter) matches(entry LogEntry) bool {
 	return (len(f.categories) == 0 || f.categories[entry.Category]) &&
 		(len(f.components) == 0 || f.components[entry.Attrs["component"]]) &&
-		(f.minLevel == nil || levelRank(entry.Level) >= *f.minLevel) &&
+		(f.minLevel == nil || entry.Severity >= *f.minLevel) &&
 		(f.query == "" || entryMatches(entry, f.query))
 }

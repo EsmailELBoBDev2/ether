@@ -109,12 +109,17 @@ func TestCatalogPassesViewerPaginationAndGenreToExperience(t *testing.T) {
 			return []frontend.View{{ID: "movies", Type: "movie"}}, nil
 		},
 		LibraryItemsFunc: func(_ context.Context, viewer *frontend.Viewer, device frontend.Device, view string, q frontend.ItemQuery) (frontend.Page, error) {
-			if viewer.ID != 7 || device.ID == "" || view != "movies" || q.Offset != 20 || len(q.Filter.Genres) != 1 || q.Filter.Genres[0] != "Drama" {
+			if viewer.ID != 7 || device.ID == "" || view != "movies" || q.Offset != 0 || !q.NoTotal || len(q.Filter.Genres) != 1 || q.Filter.Genres[0] != "Drama" {
 				t.Fatalf("incorrect request: viewer=%+v device=%+v view=%s q=%+v", viewer, device, view, q)
 			}
 			item := frontend.Title{Title: "Fixture", Type: "movie"}
 			item.IDs.TMDB = 42
-			return frontend.Page{Items: []frontend.Title{item}}, nil
+			items := make([]frontend.Title, 21)
+			for j := range items {
+				items[j] = item
+				items[j].IDs.TMDB = int64(22 + j)
+			}
+			return frontend.Page{Items: items}, nil
 		},
 	}
 	inst, err := (Frontend{}).Mount(context.Background(), frontend.Host{Identity: identity, Experience: experience, Sessions: frontendtest.Sessions{}})
@@ -136,7 +141,7 @@ func TestMetaRejectsHiddenTitle(t *testing.T) {
 		if req.Viewer.ID != 7 || req.Key.TMDB() != 42 {
 			t.Fatalf("wrong request: %+v", req)
 		}
-		return frontend.ItemDetail{}, errors.New("hidden")
+		return frontend.ItemDetail{}, frontend.ErrNotFound
 	}}
 	inst, err := (Frontend{}).Mount(context.Background(), frontend.Host{Identity: identity, Experience: experience, Sessions: frontendtest.Sessions{}})
 	if err != nil {
@@ -156,12 +161,17 @@ func TestRecentCatalogPagesByReleaseDate(t *testing.T) {
 			return []frontend.View{{ID: "movies", Type: "movie"}}, nil
 		},
 		LibraryItemsFunc: func(_ context.Context, _ *frontend.Viewer, _ frontend.Device, view string, q frontend.ItemQuery) (frontend.Page, error) {
-			if view != "movies" || q.Sort != "released" || !q.Desc || q.Offset != 40 || q.Limit != 100 {
+			if view != "movies" || q.Sort != "released" || !q.Desc || q.Offset != 0 || q.Limit != 100 {
 				t.Fatalf("recent query view=%s %+v", view, q)
 			}
 			item := frontend.Title{Title: "New", Type: "movie"}
 			item.IDs.TMDB = 9
-			return frontend.Page{Items: []frontend.Title{item}, Total: 41}, nil
+			items := make([]frontend.Title, 41)
+			for j := range items[:40] {
+				items[j].IDs.TMDB = int64(100 + j)
+			}
+			items[40] = item
+			return frontend.Page{Items: items, Total: 41}, nil
 		},
 		RowsFunc: func(context.Context, frontend.RowRequest) ([]frontend.Row, error) {
 			t.Fatal("recent catalog built the home")
@@ -318,22 +328,18 @@ func TestCatalogPaginatesAcrossLibraries(t *testing.T) {
 			return []frontend.View{{ID: "first", Type: "movie"}, {ID: "second", Type: "movie"}}, nil
 		},
 		LibraryItemsFunc: func(_ context.Context, _ *frontend.Viewer, _ frontend.Device, view string, q frontend.ItemQuery) (frontend.Page, error) {
+			if q.Offset != 0 || !q.NoTotal {
+				t.Fatalf("unexpected window for %s: %+v", view, q)
+			}
+			title := frontend.Title{Type: "movie"}
+			title.IDs.TMDB = 40
 			if view == "first" {
-				if q.Offset != 2 {
-					t.Fatalf("first offset %d", q.Offset)
-				}
-				if q.NoTotal {
-					// A page without a total reports offset plus its items.
-					return frontend.Page{Total: q.Offset}, nil
-				}
-				return frontend.Page{Total: 1}, nil
+				return frontend.Page{Items: []frontend.Title{title}}, nil
 			}
-			if view != "second" || q.Offset != 1 || !q.NoTotal {
-				t.Fatalf("second: %s %+v", view, q)
-			}
-			title := frontend.Title{Title: "Second library", Type: "movie"}
-			title.IDs.TMDB = 42
-			return frontend.Page{Items: []frontend.Title{title}, Total: 1}, nil
+			title.IDs.TMDB = 41
+			wanted := frontend.Title{Title: "Second library", Type: "movie"}
+			wanted.IDs.TMDB = 42
+			return frontend.Page{Items: []frontend.Title{title, wanted}}, nil
 		},
 	}
 	inst, err := (Frontend{}).Mount(context.Background(), frontend.Host{Identity: identity, Experience: experience, Sessions: frontendtest.Sessions{}})

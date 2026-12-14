@@ -105,9 +105,17 @@ func (s *Session) readTextSubtitleWindow(ctx context.Context, input runSpec, lea
 		err := json.Unmarshal(raw[1:], &cues)
 		return cues, err
 	}
-	// ParseASS reports an error when every cue is empty or a drawing.
-	// A clean extractor exit proves coverage even for those windows.
-	cues, _ := subtitles.ParseASS(string(raw[1:]))
+	track := findStream(input.Info, index, "subtitle")
+	decoder := subtitles.ASSDecoder{Styled: track != nil && assCodec(track.Codec)}
+	var cues []subtitles.Cue
+	for line := range strings.SplitSeq(string(raw[1:]), "\n") {
+		if cue, ok := decoder.Line(line); ok {
+			cues = append(cues, cue)
+		}
+	}
+	if !decoder.HasFormat() {
+		return nil, errors.New("subtitle extraction omitted the track")
+	}
 	return cues, nil
 }
 

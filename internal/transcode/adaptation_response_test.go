@@ -70,7 +70,7 @@ func modelDelivery(s *Session, now *time.Time, track, n, kbps, rate int, pause t
 	req := httptest.NewRequest(http.MethodGet, "/segment.ts", nil)
 	req.RemoteAddr = "198.51.100.7:4321"
 	start := *now
-	s.serveCounted(w, req, "segment.ts", time.Time{}, bytes.NewReader(make([]byte, rate*1000*2/8)), track, n)
+	s.serveCounted(w, req, "segment.ts", time.Time{}, bytes.NewReader(make([]byte, rate*1000*2/8)), track, n, s.runSeq, outputRevision{})
 	return now.Sub(start)
 }
 
@@ -180,7 +180,7 @@ func TestDeliveryEvidenceRejectsProbesFailuresAndLocalSocketTiming(t *testing.T)
 			case "fast":
 				w.kbps = 1_000_000
 			}
-			s.serveCounted(w, req, "segment.ts", time.Unix(10, 0), bytes.NewReader(make([]byte, 128<<10)), 0, n)
+			s.serveCounted(w, req, "segment.ts", time.Unix(10, 0), bytes.NewReader(make([]byte, 128<<10)), 0, n, s.runSeq, outputRevision{})
 			wantDelivery := kind == "range" || kind == "loopback" || kind == "fast"
 			if s.PlaybackDelivered() != wantDelivery {
 				t.Fatalf("%s playback delivery = %v, want %v", kind, s.PlaybackDelivered(), wantDelivery)

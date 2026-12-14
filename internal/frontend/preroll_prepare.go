@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -55,4 +56,43 @@ func SameTrailerTitle(feature, candidate Title) bool {
 		(a.TMDB != 0 && a.TMDB == b.TMDB) ||
 		(a.IMDB != "" && a.IMDB == b.IMDB) ||
 		(a.TVDB != 0 && a.TVDB == b.TVDB)
+}
+
+// SelectCinemaTrailers picks ready clips from a bounded list of authorized
+// movies. The callbacks load extras on demand and keep playback policy in
+// the caller.
+func SelectCinemaTrailers(ctx context.Context, feature Title, titles []Title, limit int,
+	watched func(int, Title) bool, load func(int, Title) []Extra, ready func(RatingKey) bool,
+) []Extra {
+	limit = min(limit, MaxExtras)
+	if limit <= 0 {
+		return nil
+	}
+	var out []Extra
+	var selected []Title
+	checked := make(map[RatingKey]bool)
+	clips := make(map[RatingKey]bool)
+	for i, title := range titles {
+		if len(out) >= limit || len(checked) >= 12 || ctx.Err() != nil {
+			break
+		}
+		if title.Type != TypeMovie || checked[title.Key] || SameTrailerTitle(feature, title) || watched(i, title) {
+			continue
+		}
+		if slices.ContainsFunc(selected, func(movie Title) bool { return SameTrailerTitle(movie, title) }) {
+			continue
+		}
+		checked[title.Key] = true
+		for _, clip := range load(i, title) {
+			if clip.Key == 0 || clips[clip.Key] || clip.ClientOnly || clip.ParentKey == feature.Key ||
+				(clip.Kind != "trailer" && clip.Kind != "teaser") || !ready(clip.Key) {
+				continue
+			}
+			out = append(out, clip)
+			selected = append(selected, title)
+			clips[clip.Key] = true
+			break
+		}
+	}
+	return out
 }

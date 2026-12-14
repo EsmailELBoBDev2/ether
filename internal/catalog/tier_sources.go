@@ -66,11 +66,13 @@ var tierTouchSources = []touchSource{
 	{table: "personalize_discovery_hidden", column: "item_key", tierA: true},
 	{table: "state_last_source", column: "rating_key", tierA: true},
 	{table: "watchlist_items", column: "item_key", tierA: true},
+	{table: "watchlist_trakt_writes", column: "item_key", tierA: true},
 	{table: "watchlist_rss_authors", column: "item_key", tierA: true},
 	{table: "watchlist_warm_intents", column: "item_key", tierA: true},
 	{table: "watchlist_episodes", column: "item_key", tierA: true},
 	{table: "watchlist_episodes", column: "episode_key", tierA: true},
 	{table: "watchlist_episodes_alerts", column: "episode_key"},
+	{table: "watchlist_title_alerts", column: "item_key"},
 	{table: "favorites_items", column: "subject_id", form: touchKeyText, tierA: true},
 	{table: "notinterested_titles", column: "title_key", form: touchKeyText, tierA: true},
 	{table: "state_playlist_items", column: "rating_key", tierA: true},
@@ -110,11 +112,14 @@ var tierTouchSources = []touchSource{
 	{table: "personalize_item_impressions", column: "item_key"},
 	{table: "personalize_recommendation_entries", column: "item_key"},
 	{table: "personalize_recommendation_titles", column: "item_key"},
+	{table: "personalize_recommendation_observations", column: "item_key"},
 	{table: "personalize_serve_items", column: "item_key"},
 	{table: "personalize_serve_items", column: "taste_key"},
 	{table: "stats_plays", column: "rating_key"},
 	{table: "notify_playback_failure", column: "title_key", form: touchKeyText},
 	{table: "prerolls_plays", column: "rating_key"},
+	{table: "prerolls_seen_titles", column: "rating_key"},
+	{table: "preroll_attempts", column: "feature_key"},
 	{table: "resolver_history", column: "rating_key"},
 	{table: "state_sync_journal", column: "rating_key"},
 	{table: "state_sync_lock", column: "rating_key"},
@@ -182,15 +187,23 @@ var tierTouchSources = []touchSource{
 // the titles behind them would keep every title an Xtream client ever
 // listed, which is the whole mirror.
 var tierUntouchedTables = []string{
-	"arr_downloaded_", // Rebuilt from arr_titles, which already pins the parent keys.
+	"catalog_person_search_fold", // Unicode mapping, independent of titles.
+	"arr_downloaded_",            // Rebuilt from arr_titles, which already pins the parent keys.
 	// Pending favourite-episode alert totals carry their own show and episode
 	// text, so delivering them never reads the catalogue row.
 	"favorite_episode_outbox",
-	"maintenance_task",      // Maintenance task scheduling and status.
+	"maintenance_task", // Maintenance task scheduling and status.
+	// Sealed playback reservations name a session and generation, never a title.
+	"clusterplayback_unpublished",
+	"plexwatch_pms_export_clock",
 	"transcode_decode_caps", // Device capabilities hold no title references.
-	"state_watch_listing",   // Per-viewer Home revision clock: timestamps only, no titles.
-	"loudness_",             // Measured loudness, rebuilt on the next play-through.
-	"personalize_meta",      // One-time migration markers, no titles.
+	// Per-viewer Home generations hold no title references.
+	"state_watch_listing", "state_continue_hidden_revision", "state_playlists_revision", "watchlist_items_revision",
+	"loudness_",        // Measured loudness, rebuilt on the next play-through.
+	"personalize_meta", // One-time migration markers, no titles.
+	// Revision and sequencing rows scoped to a viewer, or aggregated globally.
+	"favorites_kind_revisions", "watchlist_snapshot_order", "personalize_ranker_outcomes",
+	"prerolls_cleanup", // Pending storage cleanup by pre-roll clip ID and sequence.
 	// Release identity memory (blocklist links, failed grabs) names releases, not titles.
 	"resolver_content_links",
 	"resolver_failed_grabs",
@@ -256,7 +269,7 @@ var tierUntouchedTables = []string{
 	"auth_", "identity_", "mcp_oauth_", "capability_", "credentials_format", "safety_policies",
 	// Download quota ledger: counts a viewer's downloads per day; a removed
 	// title only frees a quota entry and is never a reason to keep it.
-	"safety_download_usage", "safety_prepared_download_reservations",
+	"safety_download_usage", "safety_prepared_download_reservations", "safety_download_bookings",
 	// Offline download grants pin a file for one device's transfer; a removed
 	// title only ends the grant.
 	"safety_offline_download_grants",
@@ -264,12 +277,13 @@ var tierUntouchedTables = []string{
 	"collections_plugin_members", // durable plugin references, with no catalogue tier key
 	// Arr download jobs store release files. Connections, categories and
 	// webhook registrations store integration state.
-	"arr_download_categories", "arr_download_connections", "arr_download_jobs", "arr_download_streams", "arr_webhooks", "arr_local_roots",
+	"arr_download_categories", "arr_download_connections", "arr_download_jobs", "arr_download_streams", "arr_webhooks", "arr_local_roots", "arr_node_roots",
 	// Local candidates are rebuildable suggestions. The other local tables
 	// here record paths, file details, personal labels or scan bookkeeping.
 	"local_candidates", "local_dirs", "local_file_episodes", "local_file_parts", "local_import_state",
+	"local_node_roots", // Physical mount observations and scan epochs are node-local.
 	"local_personal", "local_personal_counts", "local_personal_entries", "local_personal_folders",
-	"local_personal_rank_counts", "local_personal_rank_favorite", "local_personal_rank_rows", "local_personal_rank_watch", "local_personal_scan_rank_guard", "local_personal_search", "local_personal_search_fts", "local_personal_search_fts_", "local_roots", "local_seq", "local_sidecars",
+	"local_personal_rank_counts", "local_personal_rank_favorite", "local_personal_rank_rows", "local_personal_rank_watch", "local_personal_scan_rank_guard", "local_personal_search", "local_personal_search_fts", "local_personal_search_fts_", "local_roots", "local_seq", "local_sidecars", "local_sidecar_ids",
 	// Expiring audio fallback verdicts are rebuilt on playback.
 	"playback_audio_fallback",
 	// Derived indexes of title references in collections_specs, already a touch source.

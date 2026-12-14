@@ -6,6 +6,8 @@ import type { SupportFinish } from "../lib/api";
  * belong to the backend; add more fixture rows to FIXTURES freely.
  */
 
+import { problemArea } from "../lib/problems";
+
 type Result = { status: number; body: unknown; download?: { name: string; text: string } };
 
 export type ProblemStatus = "open" | "resolved" | "muted";
@@ -1178,7 +1180,7 @@ export function createProblemsMock(
       const type = q.get("type") ?? "";
       const limit = Math.min(Number(q.get("limit")) || 50, 200);
       const offset = Number(q.get("cursor") ?? 0) || 0;
-      const items = [...problems.values()]
+      const matching = [...problems.values()]
         .filter((p) => (status === "open" ? p.status === "open" : p.status !== "open"))
         .filter((p) => !type || p.type === type)
         .filter(
@@ -1190,11 +1192,18 @@ export function createProblemsMock(
             (!ref && p.type.includes(text)),
         )
         .sort((a, b) => b.lastSeen.localeCompare(a.lastSeen));
+      const severity = q.get("severity");
+      const area = q.get("area");
+      const areas = [...new Set(matching.map((p) => problemArea(p.type)))];
+      const items = matching.filter(
+        (p) => (!severity || p.severity === severity) && (!area || problemArea(p.type) === area),
+      );
       const page = items.slice(offset, offset + limit).map(summaryOf);
       return {
         status: 200,
         body: {
           items: page,
+          areas: offset ? [] : areas,
           ...(offset + limit < items.length ? { nextCursor: String(offset + limit) } : {}),
           counts: counts(),
         },
@@ -1301,12 +1310,15 @@ export function createProblemsMock(
     device?: (typeof DEVICES)[number];
     discovery: (typeof DEVICES)[number][];
     observations: { at: string; kind: string; count?: number; status?: number; route?: string }[];
-    hypotheses: { code: string; text: string }[];
+    hypotheses: { code: string; text: string; at?: string }[];
     coverage: { collector: string; status: string; detail: string }[];
     preview?: unknown;
     problemId?: string;
   };
   const captures = new Map<string, Capture>();
+  const playlistWithoutDelivery =
+    "Ether saw a playlist request but could not match it to any video or audio sent.";
+
   let captureSeq = 0;
   const STEPS: [string, string, string?][] = [
     ["playback.requested", "Play was pressed", "/library/metadata/4821"],
@@ -1329,6 +1341,11 @@ export function createProblemsMock(
       ...(route ? { route } : {}),
       ...(kind === "timeline.received" ? { count: 4 } : {}),
     }));
+    const playlist = c.observations.find((o) => o.kind === "stream.requested");
+    c.hypotheses =
+      playlist && !c.observations.some((o) => o.kind === "media.bytes")
+        ? [{ code: "playlist_without_delivery", text: playlistWithoutDelivery, at: playlist.at }]
+        : [];
   };
   const recordProblem = (c: Capture): string => {
     const id = `prb_rec_${c.id}`;
@@ -1399,6 +1416,11 @@ export function createProblemsMock(
           kind: "event" as const,
           text: `${STEPS[i]?.[1] ?? "The app made a request"}${o.count && o.count > 1 ? ` (${o.count} times)` : ""}`,
           ...(o.route ? { detail: { route: o.route } } : {}),
+        })),
+        ...c.hypotheses.map((h) => ({
+          at: h.at ?? at,
+          kind: "event" as const,
+          text: h.text,
         })),
         {
           at,

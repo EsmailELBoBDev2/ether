@@ -140,7 +140,7 @@ func relayTargetFloor(cut time.Duration) time.Duration {
 
 // startOwnedRelay starts the first relay producer and its timeline.
 func (s *Service) startOwnedRelay(ctx context.Context, ss *session, info core.MediaInfo, caps core.ClientCaps, dec core.Decision, cut time.Duration) (*ownedLease, error) {
-	if !ss.ephemeral && ss.info.Channel.Kind == "iptv" {
+	if !ss.ephemeral && !ss.caps.LiveRecoveryEncode && ss.info.Channel.Kind == "iptv" {
 		return s.acquireOwnedRelay(ctx, ss, info, caps, dec, cut)
 	}
 	p := s.newRelayProducer(ss, info, caps, dec, cut)

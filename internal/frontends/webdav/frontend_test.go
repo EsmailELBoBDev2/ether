@@ -37,7 +37,7 @@ func TestOfflineClientBrowsesWithoutOpening(t *testing.T) {
 			if v.ID != 7 || id != "movies" {
 				t.Fatal("wrong viewer")
 			}
-			return frontend.Page{Items: []frontend.Title{movie}}, nil
+			return frontend.Page{Items: []frontend.Title{movie}, Total: 1}, nil
 		},
 	}
 	sessions := frontendtest.Sessions{PlanFunc: func(_ context.Context, request frontend.PlanRequest) (frontend.PlayPlan, error) {

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/trackmatch"
 )
 
 func init() {
@@ -105,6 +105,22 @@ func (s *Service) forgetRules() {
 	s.rulesCache = nil
 	s.rulesGeneration++
 	s.mu.Unlock()
+}
+
+// currentRulesGeneration must be called with s.mu held.
+func (s *Service) currentRulesGeneration() uint64 {
+	if s.options.ViewerGeneration != nil {
+		if gen := s.options.ViewerGeneration(); gen != s.viewerGeneration {
+			s.viewerGeneration = gen
+			s.rulesGeneration++
+			s.rulesCache = nil
+		}
+	}
+	return s.rulesGeneration
+}
+
+func (s *Service) rulesMemoKey(kind string, generation uint64, user int64) string {
+	return fmt.Sprintf("trackprefs:%s:%p:%d:%d", kind, s, generation, user)
 }
 
 func cloneRules(r Rules) Rules {
@@ -202,8 +218,8 @@ type storedValue struct {
 	found bool
 }
 
-func (s *Service) storedRules(ctx context.Context, user int64) (Rules, bool, error) {
-	row, err := reqmemo.Do(ctx, "trackprefs:stored:"+strconv.FormatInt(user, 10), func() (storedValue, error) {
+func (s *Service) storedRules(ctx context.Context, generation uint64, user int64) (Rules, bool, error) {
+	row, err := reqmemo.Do(ctx, s.rulesMemoKey("stored", generation, user), func() (storedValue, error) {
 		var v storedValue
 		err := s.db.QueryRowContext(ctx, `SELECT rules FROM trackprefs_rules WHERE user_id=?`, user).Scan(&v.raw)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -229,10 +245,38 @@ func (s *Service) storedRules(ctx context.Context, user int64) (Rules, bool, err
 }
 
 func (s *Service) GetRules(ctx context.Context, user int64) (Rules, error) {
-	r := Default()
-	r = s.fillAccountLayer(ctx, user, r)
+	s.mu.Lock()
+	generation := s.currentRulesGeneration()
+	s.mu.Unlock()
+	return s.getRules(ctx, generation, user)
+}
+
+// getRules layers the viewer's own rules over the inherited ones, reading
+// every stored layer at one rules generation.
+func (s *Service) getRules(ctx context.Context, generation uint64, user int64) (Rules, error) {
+	r, err := s.inheritedRulesAt(ctx, generation, user)
+	if err != nil {
+		return r, err
+	}
+	if own, ok, err := s.storedRules(ctx, generation, user); err != nil {
+		return r, err
+	} else if ok {
+		r = overlayRules(r, own)
+	}
+	return r, nil
+}
+
+func (s *Service) inheritedRules(ctx context.Context, user int64) (Rules, error) {
+	s.mu.Lock()
+	generation := s.currentRulesGeneration()
+	s.mu.Unlock()
+	return s.inheritedRulesAt(ctx, generation, user)
+}
+
+func (s *Service) inheritedRulesAt(ctx context.Context, generation uint64, user int64) (Rules, error) {
+	r := s.fillAccountLayer(ctx, user, Default())
 	if user > 0 {
-		if shared, ok, err := s.storedRules(ctx, 0); err != nil {
+		if shared, ok, err := s.storedRules(ctx, generation, 0); err != nil {
 			return r, err
 		} else if ok {
 			r = overlayRules(r, shared)
@@ -242,11 +286,6 @@ func (s *Service) GetRules(ctx context.Context, user int64) (Rules, error) {
 				r.AudioLanguages = langs
 			}
 		}
-	}
-	if own, ok, err := s.storedRules(ctx, user); err != nil {
-		return r, err
-	} else if ok {
-		r = overlayRules(r, own)
 	}
 	return r, nil
 }
@@ -295,19 +334,6 @@ func memoryTarget(key core.RatingKey) (int64, bool) {
 	}
 }
 
-func rememberedTrackLanguage(track core.StreamInfo) string {
-	if n := langtag.Normalize(track.Language); n != "" {
-		return n
-	}
-	if eff := langtag.EffectiveLanguages(track.Language, track.Title); len(eff) > 0 {
-		if n := langtag.Normalize(eff[0]); n != "" {
-			return n
-		}
-		return strings.ToLower(eff[0])
-	}
-	return ""
-}
-
 func (s *Service) Remember(ctx context.Context, user int64, key core.RatingKey, kind string, track *core.StreamInfo) error {
 	target, ok := memoryTarget(key)
 	if !ok {
@@ -324,9 +350,10 @@ func (s *Service) Remember(ctx context.Context, user int64, key core.RatingKey, 
 		if track.Type != kind {
 			return errors.New("stream type does not match")
 		}
-		c.Language = rememberedTrackLanguage(*track)
-		c.Forced = Forced(*track)
-		c.SDH = sdh(*track)
+		effective := trackmatch.Describe(*track)
+		c.Language = effective.Language()
+		c.Forced = effective.Partial
+		c.SDH = effective.SDH
 	}
 	b, _ := json.Marshal(c)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO trackprefs_memory VALUES(?,?,?,?,?) ON CONFLICT(user_id,show_id,kind) DO UPDATE SET choice=excluded.choice,updated_at=excluded.updated_at`, user, target, kind, string(b), time.Now().Unix())
@@ -440,19 +467,11 @@ func (s *Service) choice(ctx context.Context, user int64, key core.RatingKey, ki
 	return c, err == nil, err
 }
 
-// SDH reports whether a subtitle track is for the hearing impaired (by its
-// title, as pick ranks it).
-func SDH(t core.StreamInfo) bool { return sdh(t) }
+// SDH reports whether a subtitle track is for the hearing impaired.
+func SDH(t core.StreamInfo) bool { return trackmatch.SDH(t) }
 
 // Forced reports whether a track is marked forced or labeled as signs or songs.
-func Forced(t core.StreamInfo) bool {
-	return t.Forced || (t.Type == "subtitle" && langtag.ForcedSubtitleTitle(t.Title))
-}
-
-func sdh(t core.StreamInfo) bool {
-	v := strings.ToLower(t.Title)
-	return strings.Contains(v, "sdh") || strings.Contains(v, "hearing impaired") || strings.Contains(v, "[cc]") || v == "cc"
-}
+func Forced(t core.StreamInfo) bool { return trackmatch.Partial(t) }
 
 // rankLanguage orders configured language preferences first, extended BCP-47
 // match rank second, and leaves space for pick's style/default bonuses last.
@@ -467,9 +486,9 @@ func rankLanguage(code string, want []string) int {
 	return 0
 }
 
-func rankStreamLanguage(t core.StreamInfo, want []string) int {
+func rankStreamLanguage(t trackmatch.EffectiveTrack, want []string) int {
 	for i, v := range want {
-		if rank := langtag.BestStreamMatchRank(v, t.Language, t.Title); rank > 0 {
+		if rank := t.LanguageRank(v); rank > 0 {
 			return (len(want)-i)*300 + rank*40
 		}
 	}
@@ -480,30 +499,44 @@ func rankStreamLanguage(t core.StreamInfo, want []string) int {
 // default flag, remembered choice), so a main audio track always wins.
 const nonMainAudioPenalty = 1_000_000
 
-func matchesChoice(t core.StreamInfo, memory *Choice) bool {
-	return memory != nil && rememberedTrackLanguage(t) == langtag.Normalize(memory.Language) &&
-		Forced(t) == memory.Forced && sdh(t) == memory.SDH
+func memoryRank(t trackmatch.EffectiveTrack, memory *Choice) int {
+	if memory == nil || memory.Off || t.Partial != memory.Forced || t.SDH != memory.SDH {
+		return 0
+	}
+	if memory.Language == "" && t.Language() == "" {
+		return langtag.RankExact
+	}
+	rank := t.LanguageRank(memory.Language)
+	if tag, ok := langtag.ParseCompatible(memory.Language); ok && tag.Script == "" && tag.Region == "" && rank > 0 {
+		// Existing base-only memories express no preference among regions.
+		return langtag.RankExact
+	}
+	return rank
 }
 
 func pick(streams []core.StreamInfo, kind string, want []string, style string, forcedOnly bool, memory *Choice, original string) int {
 	best, score := -1, math.MinInt
 	for i, t := range streams {
-		if t.Type != kind || (forcedOnly && !Forced(t)) {
+		if t.Type != kind {
+			continue
+		}
+		effective := trackmatch.Describe(t)
+		if forcedOnly && !effective.Partial {
 			continue
 		}
 		matched := 0
 		// zxx identifies no dialogue language, even if requested by code.
-		if kind == "subtitle" && langtag.Normalize(t.Language) == "zxx" {
-			if !Forced(t) {
+		if kind == "subtitle" && effective.Language() == "zxx" {
+			if !effective.Partial {
 				continue
 			}
 		} else {
-			matched = rankStreamLanguage(t, want)
+			matched = rankStreamLanguage(effective, want)
 		}
 		// A release's default flag cannot make an unrelated language a
 		// viewer preference. Audio may fall back; unwanted subtitles stay off.
-		remembered := matchesChoice(t, memory)
-		if kind == "subtitle" && matched == 0 && !remembered {
+		remembered := memoryRank(effective, memory)
+		if kind == "subtitle" && matched == 0 && remembered == 0 {
 			continue
 		}
 		n := matched
@@ -514,7 +547,7 @@ func pick(streams []core.StreamInfo, kind string, want []string, style string, f
 		if isDefault {
 			n += 5
 		}
-		if kind == "audio" && matched == 0 && rankStreamLanguage(t, []string{original}) > 0 {
+		if kind == "audio" && matched == 0 && effective.LanguageRank(original) > 0 {
 			// No preference matched this stream: the title's original
 			// language outranks an arbitrary first stream. A viewer who
 			// asked for languages this file lacks gets the original over the
@@ -526,22 +559,22 @@ func pick(streams []core.StreamInfo, kind string, want []string, style string, f
 				n += 2
 			}
 		}
-		if kind == "audio" && langtag.TrackRole(t.Title, t.Commentary, t.VisualImpaired) != langtag.RoleMain {
+		if kind == "audio" && effective.Role != langtag.RoleMain {
 			// Commentary and audio description play only when the file
 			// has no main audio track: a wanted language, a remembered
 			// choice or the default flag never lifts them above one.
 			n -= nonMainAudioPenalty
 		}
 		if kind == "subtitle" {
-			if (style == "sdh") == sdh(t) {
+			if (style == "sdh") == effective.SDH {
 				n += 10
 			}
-			if (style == "forced") == Forced(t) {
+			if (style == "forced") == effective.Partial {
 				n += 10
 			}
 		}
-		if remembered {
-			n += 10000
+		if remembered > 0 {
+			n += 10000 + remembered*10000
 		}
 		if n > score {
 			best, score = i, n
@@ -557,13 +590,21 @@ func pick(streams []core.StreamInfo, kind string, want []string, style string, f
 func signsFallback(streams []core.StreamInfo, want []string) int {
 	fullByCodec := map[string]bool{}
 	for _, t := range streams {
-		if t.Type == "subtitle" && !Forced(t) && !nonSpecificSubtitleLanguage(t.Language) && rankStreamLanguage(t, want) > 0 {
+		if t.Type != "subtitle" {
+			continue
+		}
+		effective := trackmatch.Describe(t)
+		if !effective.Partial && !nonSpecificSubtitleLanguage(effective.Language()) && rankStreamLanguage(effective, want) > 0 {
 			fullByCodec[t.Codec] = true
 		}
 	}
 	best, score := -1, -1
 	for i, t := range streams {
-		if t.Type != "subtitle" || !Forced(t) || !nonSpecificSubtitleLanguage(t.Language) {
+		if t.Type != "subtitle" {
+			continue
+		}
+		effective := trackmatch.Describe(t)
+		if !effective.Partial || !nonSpecificSubtitleLanguage(effective.Language()) {
 			continue
 		}
 		n := 0
@@ -591,7 +632,7 @@ func nonSpecificSubtitleLanguage(code string) bool {
 
 func pickSubtitle(streams []core.StreamInfo, want []string, style string, forcedOnly bool, memory *Choice) int {
 	chosen := pick(streams, "subtitle", want, style, forcedOnly, memory, "")
-	if (!forcedOnly && style != "forced") || (chosen >= 0 && matchesChoice(streams[chosen], memory)) {
+	if (!forcedOnly && style != "forced") || (chosen >= 0 && memoryRank(trackmatch.Describe(streams[chosen]), memory) > 0) {
 		return chosen
 	}
 	fallback := signsFallback(streams, want)
@@ -664,7 +705,7 @@ func (s *Service) selectRules(ctx context.Context, user int64, key core.RatingKe
 		return out, nil
 	}
 	understood := viewerLanguages(r.AudioLanguages, server)
-	foreign := out.Audio >= 0 && len(understood) > 0 && rankStreamLanguage(info.Streams[out.Audio], understood) == 0
+	foreign := out.Audio >= 0 && len(understood) > 0 && rankStreamLanguage(trackmatch.Describe(info.Streams[out.Audio]), understood) == 0
 	if !hasB && r.SubtitleMode == "off" && !foreign {
 		return out, nil
 	}
@@ -674,7 +715,7 @@ func (s *Service) selectRules(ctx context.Context, user int64, key core.RatingKe
 		if len(known) == 0 {
 			return out, nil
 		}
-		foreignUnderstood = out.Audio >= 0 && rankStreamLanguage(info.Streams[out.Audio], known) > 0
+		foreignUnderstood = out.Audio >= 0 && rankStreamLanguage(trackmatch.Describe(info.Streams[out.Audio]), known) > 0
 	}
 	var bm *Choice
 	if hasB {
@@ -996,55 +1037,90 @@ func (s *Service) updateViewerRules(ctx context.Context, user int64, update func
 	if user <= 0 {
 		return errors.New("invalid user")
 	}
+	rules, err := updateViewerRules(ctx, s.db, user, func() (Rules, error) {
+		return s.GetRules(ctx, user)
+	}, update)
+	if err != nil {
+		return err
+	}
+	s.forgetRules()
+	return s.syncLanguages(ctx, user, rules)
+}
+
+// PrepareViewerRulesUpdate loads inherited defaults before the caller takes a
+// write lock. The returned operation reads and updates the viewer row on tx.
+func (s *Service) PrepareViewerRulesUpdate(ctx context.Context, user int64, update func(*Rules, Rules)) (func(*sql.Tx) (Rules, error), error) {
+	inherited, err := s.inheritedRules(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	return func(tx *sql.Tx) (Rules, error) {
+		return updateViewerRules(ctx, tx, user, func() (Rules, error) {
+			return inherited, nil
+		}, func(rules *Rules) {
+			update(rules, inherited)
+		})
+	}, nil
+}
+
+func (s *Service) ViewerRulesCommitted() {
+	s.forgetRules()
+}
+
+type viewerRulesWriter interface {
+	store.Querier
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func updateViewerRules(ctx context.Context, db viewerRulesWriter, user int64, defaults func() (Rules, error), update func(*Rules)) (Rules, error) {
 	for attempt := 0; attempt < 16; attempt++ {
 		var old string
-		err := s.db.QueryRowContext(ctx, `SELECT rules FROM trackprefs_rules WHERE user_id=?`, user).Scan(&old)
+		err := db.QueryRowContext(ctx, `SELECT rules FROM trackprefs_rules WHERE user_id=?`, user).Scan(&old)
 		exists := err == nil
 		var rules Rules
 		if errors.Is(err, sql.ErrNoRows) {
-			rules, err = s.GetRules(ctx, user)
+			rules, err = defaults()
 		} else if err == nil {
 			rules = Default()
 			err = json.Unmarshal([]byte(old), &rules)
 		}
 		if err != nil {
-			return err
+			return Rules{}, err
 		}
 		update(&rules)
 		rules.canonicalizeLanguages()
 		if err = rules.Validate(); err != nil {
-			return err
+			return Rules{}, err
 		}
 		data, err := json.Marshal(rules)
 		if err != nil {
-			return err
+			return Rules{}, err
 		}
 		var res sql.Result
 		if exists {
-			res, err = s.db.ExecContext(ctx, `UPDATE trackprefs_rules SET rules=? WHERE user_id=? AND rules=? AND EXISTS(SELECT 1 FROM auth_users WHERE id=? AND active=1)`, string(data), user, old, user)
+			res, err = db.ExecContext(ctx, `UPDATE trackprefs_rules SET rules=? WHERE user_id=? AND rules=? AND EXISTS(SELECT 1 FROM auth_users WHERE id=? AND active=1)`, string(data), user, old, user)
 		} else {
-			res, err = s.db.ExecContext(ctx, `INSERT INTO trackprefs_rules(user_id,rules) SELECT ?,? WHERE EXISTS(SELECT 1 FROM auth_users WHERE id=? AND active=1) ON CONFLICT(user_id) DO NOTHING`, user, string(data), user)
+			res, err = db.ExecContext(ctx, `INSERT INTO trackprefs_rules(user_id,rules) SELECT ?,? WHERE EXISTS(SELECT 1 FROM auth_users WHERE id=? AND active=1) ON CONFLICT(user_id) DO NOTHING`, user, string(data), user)
 		}
 		if err != nil {
-			return err
+			return Rules{}, err
 		}
 		n, err := res.RowsAffected()
 		if err != nil {
-			return err
+			return Rules{}, err
 		}
 		if n == 1 {
-			s.forgetRules()
-			return s.syncLanguages(ctx, user, rules)
+			return rules, nil
 		}
 		var active int
-		if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM auth_users WHERE id=? AND active=1`, user).Scan(&active); err != nil {
-			return err
+		if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM auth_users WHERE id=? AND active=1`, user).Scan(&active); err != nil {
+			return Rules{}, err
 		}
 		if active == 0 {
-			return core.ErrUnauthorized
+			return Rules{}, core.ErrUnauthorized
 		}
 	}
-	return errors.New("trackprefs: concurrent update retry limit")
+	return Rules{}, errors.New("trackprefs: concurrent update retry limit")
 }
 
 func (s *Service) syncLanguages(ctx context.Context, user int64, r Rules) error {

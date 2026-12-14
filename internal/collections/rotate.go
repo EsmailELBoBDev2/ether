@@ -12,6 +12,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/schedule"
 )
 
+func rotatingCollection(spec core.CollectionSpec) bool {
+	return spec.Rotate != nil && spec.Rotate.Size > 0
+}
+
 // rotate picks the subset of keys shown in the current period. Over one
 // cycle (ceil(n/size) periods) every member is shown exactly once; each
 // cycle uses a fresh deterministic shuffle, and within a window titles keep

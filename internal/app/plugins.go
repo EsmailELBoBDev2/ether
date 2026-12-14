@@ -171,8 +171,8 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 					}
 				}
 				if a.load != nil {
-					s := a.load.Snapshot()
-					if s.Current != nil && (s.Current.CPU > 85 || (s.Current.GPU != nil && *s.Current.GPU > 85)) {
+					cpu, gpu := a.load.CurrentLoad()
+					if cpu.Above(85) || gpu.Above(85) {
 						return true
 					}
 				}
@@ -182,13 +182,6 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 			return busyValue
 		},
 		OnAirContent: a.pluginContent,
-		ImportStylePack: func(ctx context.Context, id string, files map[string][]byte) error {
-			if a.onair == nil {
-				return fmt.Errorf("On Air is unavailable")
-			}
-			_, err := a.onair.ImportStyleFiles(ctx, id, files)
-			return err
-		},
 		StageStyleUpdate: func(ctx context.Context, id string, files map[string][]byte) (func(context.Context, *sql.Tx) error, func(), error) {
 			if a.onair == nil {
 				return nil, nil, fmt.Errorf("On Air is unavailable")
@@ -471,7 +464,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		}
 		return out, nil
 	})
-	mgr.OnRemove(func(ctx context.Context, id string) {
+	mgr.OnUninstall(func(ctx context.Context, id string) {
 		if err := a.collections.RemoveEtherRowPlugin(ctx, id); err != nil {
 			a.log.Warn("collections: remove plugin row collections", "err", err)
 		}
@@ -752,7 +745,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	})
 	// Removing a plugin removes the drafts it was installed from.
 	if studioSvc != nil {
-		mgr.OnRemove(func(ctx context.Context, id string) { studioSvc.ForgetPlugin(ctx, id) })
+		mgr.OnUninstall(func(ctx context.Context, id string) { studioSvc.ForgetPlugin(ctx, id) })
 	}
 
 	// Event sources (SPEC §5.7): playback, watch state and notifications.

@@ -30,15 +30,32 @@ type PreviewSource struct {
 
 var ErrPreviewPreparing = errors.New("preview preparing")
 
+type previewSlot struct {
+	viewer   int64
+	protocol frontend.Protocol
+	device   string
+	purpose  string
+}
+
+type previewIdentity struct {
+	slot        previewSlot
+	item, extra core.RatingKey
+	language    string
+	key         string
+}
+
+func trailerIdentity(viewer int64, req PreviewRequest, purpose string) previewIdentity {
+	return previewIdentity{
+		slot: previewSlot{viewer: viewer, protocol: req.Protocol, device: req.Device.ID, purpose: purpose},
+		item: req.Item, extra: req.Extra, key: req.IdempotencyKey,
+		language: strings.ToLower(strings.TrimSpace(req.Language)),
+	}
+}
+
 // A preparation has no media grant or playback session. At most four exist,
 // each starts on focus and stops on replacement, shutdown or its 90 second bound.
 type previewPreparation struct {
-	item     core.RatingKey
-	extra    core.RatingKey
-	device   string
-	protocol frontend.Protocol
-	language string
-	key      string
+	identity previewIdentity
 	done     chan struct{}
 	cancel   context.CancelFunc
 	load     func() (PreviewSource, error)
@@ -48,27 +65,30 @@ type previewPreparation struct {
 	finished time.Time
 }
 
-func (b *Broker) previewSource(ctx context.Context, req PreviewRequest, viewer *core.Viewer, title *core.Title, poll bool) (*previewPreparation, error) {
+func (b *Broker) previewSource(ctx context.Context, viewer *core.Viewer, title *core.Title, identity previewIdentity, poll bool) (*previewPreparation, error) {
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
 		return nil, core.ErrNotAvailable
 	}
-	if b.previewPreparations == nil {
-		b.previewPreparations = map[int64]*previewPreparation{}
-	}
-	for id, job := range b.previewPreparations {
-		if !job.finished.IsZero() && time.Since(job.finished) > time.Minute {
-			delete(b.previewPreparations, id)
+	slot := identity.slot
+	if !poll {
+		if b.previewPreparations == nil {
+			b.previewPreparations = make(map[previewSlot]*previewPreparation)
+		}
+		for slot, job := range b.previewPreparations {
+			if !job.finished.IsZero() && time.Since(job.finished) > time.Minute {
+				delete(b.previewPreparations, slot)
+			}
 		}
 	}
-	job := b.previewPreparations[viewer.ID]
-	if job == nil || job.key != req.IdempotencyKey || job.item != req.Item || job.extra != req.Extra || job.device != req.Device.ID || job.protocol != req.Protocol || job.language != req.Language {
+	job := b.previewPreparations[slot]
+	if job == nil || job.identity != identity {
 		if poll || job == nil && len(b.previewPreparations) >= 4 {
 			b.mu.Unlock()
 			return nil, core.ErrNotAvailable
 		}
-		// Reuse the viewer's worker slot. Rapid refocus replaces only the
+		// Reuse the device's worker slot. Rapid refocus replaces only the
 		// pending request, even if the running loader is still unwinding.
 		start := job == nil || !job.finished.IsZero()
 		if job != nil {
@@ -79,21 +99,38 @@ func (b *Broker) previewSource(ctx context.Context, req PreviewRequest, viewer *
 			}
 		}
 		workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
-		job = &previewPreparation{item: req.Item, extra: req.Extra, device: req.Device.ID, protocol: req.Protocol, language: req.Language, key: req.IdempotencyKey, done: make(chan struct{}), cancel: cancel}
+		job = &previewPreparation{identity: identity, done: make(chan struct{}), cancel: cancel}
 		job.load = func() (PreviewSource, error) {
-			if err := workCtx.Err(); err != nil {
-				return PreviewSource{}, err
+			for {
+				if err := workCtx.Err(); err != nil {
+					return PreviewSource{}, err
+				}
+				var source PreviewSource
+				var err error
+				if identity.extra != 0 {
+					source, err = b.deps.ExtraSource(workCtx, viewer, title, identity.extra, identity.language)
+				} else {
+					source, err = b.deps.PreviewSource(workCtx, viewer, title, identity.language)
+				}
+				if !errors.Is(err, ErrPreviewPreparing) {
+					return source, err
+				}
+				// Cache contention is transient. Keep the original focus job
+				// alive until it resolves, is replaced, or reaches its deadline.
+				timer := time.NewTimer(time.Second)
+				select {
+				case <-workCtx.Done():
+					timer.Stop()
+					return PreviewSource{}, workCtx.Err()
+				case <-timer.C:
+				}
 			}
-			if req.Extra != 0 {
-				return b.deps.ExtraSource(workCtx, viewer, title, req.Extra, req.Language)
-			}
-			return b.deps.PreviewSource(workCtx, viewer, title, req.Language)
 		}
-		b.previewPreparations[viewer.ID] = job
+		b.previewPreparations[slot] = job
 		if start {
 			job.started = true
 			b.previewWG.Add(1)
-			go b.runPreviewPreparation(viewer.ID, job)
+			go b.runPreviewPreparation(slot, job)
 		}
 	}
 	b.mu.Unlock()
@@ -114,7 +151,7 @@ func (b *Broker) previewSource(ctx context.Context, req PreviewRequest, viewer *
 		return nil, ctx.Err()
 	case <-timer.C:
 		b.mu.Lock()
-		current := b.previewPreparations[viewer.ID] == job
+		current := b.previewPreparations[slot] == job
 		b.mu.Unlock()
 		if !current {
 			return nil, core.ErrNotAvailable
@@ -123,7 +160,7 @@ func (b *Broker) previewSource(ctx context.Context, req PreviewRequest, viewer *
 	}
 }
 
-func (b *Broker) runPreviewPreparation(viewer int64, job *previewPreparation) {
+func (b *Broker) runPreviewPreparation(slot previewSlot, job *previewPreparation) {
 	defer b.previewWG.Done()
 	for {
 		source, err := job.load()
@@ -131,10 +168,10 @@ func (b *Broker) runPreviewPreparation(viewer int64, job *previewPreparation) {
 		b.mu.Lock()
 		job.source, job.err, job.finished, job.load = source, err, time.Now(), nil
 		close(job.done)
-		next := b.previewPreparations[viewer]
+		next := b.previewPreparations[slot]
 		if next == job || next == nil {
 			if next == job && err != nil {
-				delete(b.previewPreparations, viewer)
+				delete(b.previewPreparations, slot)
 			}
 			b.mu.Unlock()
 			return
@@ -156,8 +193,8 @@ type previewSession struct {
 	cancel        context.CancelFunc
 	public        frontend.Session
 	grant         frontend.TrailerPreviewGrant
-	token, key    string
-	extra         core.RatingKey
+	token         string
+	identity      previewIdentity
 	caps          core.ClientCaps
 	source        PreviewSource
 	idleUntil     time.Time
@@ -223,6 +260,7 @@ func (b *Broker) trailerSession(ctx context.Context, req PreviewRequest, purpose
 	if title == nil || title.Key != req.Item || b.titleUnreleased(ctx, title) || b.deps.PreviewSource == nil {
 		return unavailable, nil
 	}
+	identity := trailerIdentity(viewer.ID, req, purpose)
 	b.mu.Lock()
 	if b.previews == nil {
 		b.previews = make(map[string]previewSession)
@@ -232,18 +270,18 @@ func (b *Broker) trailerSession(ctx context.Context, req PreviewRequest, purpose
 		b.mu.Unlock()
 		return unavailable, core.ErrNotAvailable
 	}
-	if ready := b.previewGrantLocked(viewer.ID, req, purpose); ready != nil {
+	if ready := b.previewGrantLocked(identity); ready != nil {
 		b.mu.Unlock()
 		return PreviewResult{State: "ready", Grant: ready}, nil
 	}
 	// A new focus relinquishes the previous grant before any cold work.
 	for id, old := range b.previews {
-		if !poll && sameTrailerSlot(old, viewer.ID, req, purpose) {
+		if !poll && old.identity.slot == identity.slot {
 			b.retirePreviewLocked(id, old)
 		}
 	}
 	b.mu.Unlock()
-	job, err := b.previewSource(ctx, req, viewer, title, poll)
+	job, err := b.previewSource(ctx, viewer, title, identity, poll)
 	if errors.Is(err, ErrPreviewPreparing) {
 		return PreviewResult{State: "preparing", RetryAfterSeconds: 1}, nil
 	}
@@ -286,42 +324,35 @@ func (b *Broker) trailerSession(ctx context.Context, req PreviewRequest, purpose
 		return unavailable, core.ErrNotAvailable
 	}
 	b.prunePreviewsLocked()
-	if b.previewPreparations[viewer.ID] != job {
-		if ready := b.previewGrantLocked(viewer.ID, req, purpose); ready != nil {
+	if b.previewPreparations[identity.slot] != job {
+		if ready := b.previewGrantLocked(identity); ready != nil {
 			return PreviewResult{State: "ready", Grant: ready}, nil
 		}
 		return unavailable, nil
 	}
 	for sid, s := range b.previews {
-		if sameTrailerSlot(s, viewer.ID, req, purpose) {
+		if s.identity.slot == identity.slot {
 			b.retirePreviewLocked(sid, s)
 		}
 	}
 	if len(b.previews) >= 128 {
 		return unavailable, nil
 	}
-	delete(b.previewPreparations, viewer.ID)
+	delete(b.previewPreparations, identity.slot)
 	lifetime, cancel := context.WithCancel(context.Background())
 	var idleUntil time.Time
 	if purpose == "preview" {
 		idleUntil = now.Add(previewIdleTimeout)
 	}
-	b.previews[id] = previewSession{title: title.Title, viewer: viewer.Username, idleUntil: idleUntil, lifetime: lifetime, cancel: cancel, public: frontend.Session{ID: id, MediaPath: grant.URL, Protocol: req.Protocol, ViewerID: viewer.ID, Device: req.Device, Item: req.Item, StartedAt: now, PlayMethod: "DirectPlay", Purpose: purpose}, extra: req.Extra, grant: grant, token: token, key: req.IdempotencyKey, caps: req.Caps, source: source}
+	b.previews[id] = previewSession{title: title.Title, viewer: viewer.Username, idleUntil: idleUntil, lifetime: lifetime, cancel: cancel, public: frontend.Session{ID: id, MediaPath: grant.URL, Protocol: req.Protocol, ViewerID: viewer.ID, Device: req.Device, Item: req.Item, StartedAt: now, PlayMethod: "DirectPlay", Purpose: purpose}, identity: identity, grant: grant, token: token, caps: req.Caps, source: source}
 	return PreviewResult{State: "ready", Grant: previewGrantWithPicture(grant, source)}, nil
-}
-
-// Focus on one device must not retire a preview still playing on another.
-func sameTrailerSlot(s previewSession, viewer int64, req PreviewRequest, purpose string) bool {
-	return s.public.ViewerID == viewer && s.grant.Purpose == purpose &&
-		(purpose != "preview" || (s.public.Protocol == req.Protocol && s.public.Device.ID == req.Device.ID))
 }
 
 // previewGrantLocked reuses an authorized idempotent grant while its bytes
 // are still available, including when concurrent polls finish together.
-func (b *Broker) previewGrantLocked(viewer int64, req PreviewRequest, purpose string) *frontend.TrailerPreviewGrant {
+func (b *Broker) previewGrantLocked(identity previewIdentity) *frontend.TrailerPreviewGrant {
 	for _, s := range b.previews {
-		if s.public.ViewerID != viewer || s.public.Device.ID != req.Device.ID || s.public.Protocol != req.Protocol ||
-			s.public.Item != req.Item || s.extra != req.Extra || s.grant.Purpose != purpose || s.key != req.IdempotencyKey {
+		if s.identity != identity {
 			continue
 		}
 		if s.source.Serve != nil {

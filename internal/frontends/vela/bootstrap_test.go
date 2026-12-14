@@ -63,12 +63,14 @@ func (f *idleBootstrapExperience) HomeRevision(ctx context.Context, _ *frontend.
 	}
 	return frontend.HomeRevision{Viewer: viewer, Listing: listing, Policy: epoch}, true, err
 }
-func (f *idleBootstrapExperience) ResolveRowView(ctx context.Context, q frontend.RowViewPageRequest) (frontend.RowViewPage, error) {
-	if q.Offset > 0 && f.staleBackfill {
-		f.staleBackfill = false
-		return frontend.RowViewPage{}, frontend.ErrRowViewStale
+func (f *idleBootstrapExperience) ResolveRowViews(ctx context.Context, reqs []frontend.RowViewPageRequest) ([]frontend.RowViewPage, error) {
+	for _, req := range reqs {
+		if req.Offset > 0 && f.staleBackfill {
+			f.staleBackfill = false
+			return nil, frontend.ErrRowViewStale
+		}
 	}
-	return f.RowViewService.ResolveRowView(ctx, q)
+	return f.RowViewService.ResolveRowViews(ctx, reqs)
 }
 
 type idleBootstrapImages struct{ frontend.ImageGrants }

@@ -21,7 +21,7 @@ import { TitleSearch } from "../components/pickers";
 import type { HealthLevel } from "../lib/health";
 import { SchemaGroups, type FieldDef, type FieldGroup } from "../pages/settings/SchemaForm";
 import { usePluginOptions } from "../pages/plugins/options";
-import { usePluginView } from "./context";
+import { hasMissingBinding, updateViewFilters, usePluginView } from "./context";
 import { validateFrameProps, validateWidgetProps } from "./registry";
 
 function WidgetError({ errors }: { errors: string[] }) {
@@ -109,25 +109,29 @@ function TitleCardWidget({ props }: { props: Record<string, unknown> }) {
       : typeof props.tmdbId === "number"
         ? ratingKeyForTmdb(props.tmdbId, str(props.mediaType) || undefined)
         : "";
-  const [fetched, setFetched] = useState<TitleCard | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [lookup, setLookup] = useState<{ key: string; card: TitleCard | null } | null>(null);
+  const needsLookup = !inline && !!key;
   useEffect(() => {
-    if (inline || !key) return;
+    if (!needsLookup) {
+      setLookup(null);
+      return;
+    }
     let live = true;
-    setFailed(false);
+    setLookup(null);
     api
       .title(key)
-      .then((detail) => {
-        if (live) setFetched(detail);
+      .then((card) => {
+        if (live) setLookup({ key, card });
       })
       .catch(() => {
-        if (live) setFailed(true);
+        if (live) setLookup({ key, card: null });
       });
     return () => {
       live = false;
     };
-  }, [inline, key]);
-  const card = inline ?? fetched;
+  }, [needsLookup, key]);
+  const current = lookup?.key === key ? lookup : null;
+  const card = inline ?? current?.card;
   if (card) {
     return (
       <div className="w-32 max-w-full">
@@ -135,7 +139,7 @@ function TitleCardWidget({ props }: { props: Record<string, unknown> }) {
       </div>
     );
   }
-  if (failed || !key) {
+  if (current || !key) {
     return <p className="text-sm text-fg-muted">{t("Title not found")}</p>;
   }
   return (
@@ -162,15 +166,16 @@ function LiveChartWidget({ props }: { props: Record<string, unknown> }) {
     .map((s, i) => ({
       key: str(s.key) || `series-${i}`,
       label: str(s.label),
-      values: (Array.isArray(s.values) ? s.values : [])
-        .map((v) => (typeof v === "number" ? v : Number(v)))
-        .filter((v) => Number.isFinite(v)),
+      values: (Array.isArray(s.values) ? s.values : []).map((value) => {
+        const number = typeof value === "string" && value.trim() ? Number(value) : value;
+        return typeof number === "number" && Number.isFinite(number) ? number : null;
+      }),
       ...CHART_PALETTE[i % CHART_PALETTE.length]!,
     }))
     .filter((s) => s.values.length > 0);
   const times = (Array.isArray(props.times) ? props.times : []).map(str);
   const unit = str(props.unit);
-  if (series.length === 0) {
+  if (!series.some((s) => s.values.some((value) => value !== null))) {
     return <p className="text-sm text-fg-muted">{t("No data yet")}</p>;
   }
   return (
@@ -298,9 +303,27 @@ function toFieldDef(raw: unknown): { def?: FieldDef; error?: string } {
 function SettingsFormWidget({ props }: { props: Record<string, unknown> }) {
   const view = usePluginView();
   const options = usePluginOptions(view.plugin);
-  const [values, setValues] = useState<Record<string, unknown>>(() =>
-    isObj(props.values) ? { ...props.values } : {},
-  );
+  const incoming = isObj(props.values) ? props.values : {};
+  const [draft, setDraft] = useState<Record<string, unknown>>({});
+  const [snapshot, setSnapshot] = useState(props.values);
+  const sameValue = (a: unknown, b: unknown) =>
+    Object.is(a, b) || JSON.stringify(a) === JSON.stringify(b);
+  // Once the loader echoes an edit, later refreshes can replace that field.
+  if (snapshot !== props.values) {
+    setSnapshot(props.values);
+    setDraft(
+      Object.fromEntries(
+        Object.entries(draft).filter(([key, value]) => !sameValue(value, incoming[key])),
+      ),
+    );
+  }
+  const values = { ...incoming, ...draft };
+  const changeValues = (next: Record<string, unknown>) =>
+    setDraft(
+      Object.fromEntries(
+        Object.entries(next).filter(([key, value]) => !sameValue(value, incoming[key])),
+      ),
+    );
   const [busy, setBusy] = useState(false);
   const groups: FieldGroup[] = [];
   const errors: string[] = [];
@@ -336,7 +359,7 @@ function SettingsFormWidget({ props }: { props: Record<string, unknown> }) {
     <SchemaGroups
       groups={groups}
       value={values}
-      onChange={setValues}
+      onChange={changeValues}
       errors={{}}
       prefix="pluginSettings"
       showUnknownFields={false}
@@ -354,6 +377,9 @@ function SettingsFormWidget({ props }: { props: Record<string, unknown> }) {
 function ActionButtonWidget({ props }: { props: Record<string, unknown> }) {
   const view = usePluginView();
   const [busy, setBusy] = useState(false);
+  if (hasMissingBinding(props, "action", "params")) {
+    return <WidgetError errors={["Action data is missing"]} />;
+  }
   const variant =
     props.variant === "outline" ||
     props.variant === "destructive" ||
@@ -385,6 +411,9 @@ function TitleMatchWidget({ props }: { props: Record<string, unknown> }) {
   const params = isObj(props.params) ? props.params : {};
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
+  if (hasMissingBinding(props, "action", "params")) {
+    return <WidgetError errors={["Action data is missing"]} />;
+  }
   return (
     <div className="space-y-2">
       {label ? <p className="text-sm font-medium text-fg">{label}</p> : null}
@@ -519,7 +548,7 @@ export function EtherWidget({ name, props }: { name: string; props: Record<strin
     case "ether.liveChart":
       return <LiveChartWidget props={props} />;
     case "ether.settingsForm":
-      return <SettingsFormWidget props={props} />;
+      return <SettingsFormWidget key={str(props.action)} props={props} />;
     case "ether.actionButton":
       return <ActionButtonWidget props={props} />;
     case "ether.titleMatch":
@@ -551,10 +580,12 @@ export function EtherWidget({ name, props }: { name: string; props: Record<strin
 export function EtherFrame({
   name,
   props,
+  pageKey = "page",
   children,
 }: {
   name: string;
   props: Record<string, unknown>;
+  pageKey?: string | null;
   children: ReactNode;
 }) {
   const view = usePluginView();
@@ -585,7 +616,9 @@ export function EtherFrame({
               <SubtabNav
                 ariaLabel={t("Plugin sections")}
                 active={active}
-                onSelect={(key) => view.setParams({ [param]: key })}
+                onSelect={(key) => {
+                  if (key !== active) updateViewFilters(view, pageKey, { [param]: key });
+                }}
                 tabs={tabs}
               />
             </div>

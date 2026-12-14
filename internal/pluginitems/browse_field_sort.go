@@ -225,7 +225,7 @@ func (s *Service) browseIndexedField(ctx context.Context, q BrowseQuery, plan br
 		plan.driver.estCount <= 20_000 && plan.driver.estCount <= max(limit, tally.libTotal/8))
 	if cur.Phase == 0 && includeValued {
 		query, args := fieldSortPageSQL(isPG, plan, field, cur, parentRef, useDriver, desc, limit+1)
-		rows, err := s.db.QueryContext(ctx, query, args...)
+		rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, args...)
 		if err != nil {
 			return BrowsePage{}, err
 		}

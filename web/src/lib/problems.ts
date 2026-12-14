@@ -84,6 +84,7 @@ export interface Problem extends ProblemSummary {
 
 export interface ProblemList {
   items: ProblemSummary[];
+  areas: ProblemArea[];
   nextCursor?: string;
   counts: { open: number; resolved: number };
 }
@@ -101,6 +102,8 @@ export const problemsApi = {
       status: "open" | "resolved";
       q?: string;
       type?: string;
+      severity?: string;
+      area?: string;
       limit?: number;
       cursor?: string;
     },

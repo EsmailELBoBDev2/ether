@@ -95,6 +95,9 @@ func TestFlushMovieAndSkipAnime(t *testing.T) {
 	if _, err := db.Exec(`UPDATE simkl_tokens SET next_post=0 WHERE user_id=1`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`UPDATE simkl_post_pacing SET next_post=0 WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.FlushOne(ctx, 1); err != nil {
 		t.Fatal(err)
 	}

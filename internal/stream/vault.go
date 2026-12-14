@@ -64,6 +64,9 @@ func (e *Engine) openRecord(ctx context.Context, releaseID, feedbackID string, r
 		copyFile := *f
 		doc.Files[i] = &copyFile
 	}
+	// Older vault records may have been parsed before every layout had a
+	// representative. Rebuild their fallbacks while holding private File values.
+	nzb.MergeReposts(doc.Files, nzb.RepostRepresentatives(doc.Files))
 	rel := newRelease(e, id, &doc)
 	rel.saved = rec.Layout
 	rel.feedbackID = feedbackID
@@ -128,6 +131,7 @@ func (r *release) useTargetSlots(view *release) error {
 		selected[pf] = true
 		if pf.file.Obfuscated && !f.Obfuscated && f.Info.Kind != nzb.KindUnknown {
 			pf.file.Name, pf.file.Info, pf.file.Obfuscated = f.Name, f.Info, false
+			r.archives.Store(nil)
 			pf.setName(f.Name)
 		}
 		pf.segBase = v.segBase
@@ -201,9 +205,9 @@ func (p *plan) vaultLayout(ctx context.Context, cacheID string) *vault.Layout {
 		if n, err := readPlan(ctx, b.e, b.rel, q, prefix[:want], 0, b.prio, b.fo); err == nil && n == want {
 			m.PrefixHash = fmt.Sprintf("%x", sha256.Sum256(prefix[:n]))
 		}
-		info := releaseparse.Parse(path.Base(name))
-		if len(info.Seasons) > 0 && len(info.Episodes) > 0 {
-			m.Season, m.Episode = info.Seasons[0], info.Episodes[0]
+		_, episodes := releaseparse.ParseEpisodeMember(name)
+		if len(episodes) > 0 {
+			m.Season, m.Episode = episodes[0].Season, episodes[0].Episode
 		}
 		for _, x := range snapshot.ext {
 			m.Extents = append(m.Extents, vault.Extent{File: q.vols[x.vol].idx, Offset: x.off, Size: x.size})

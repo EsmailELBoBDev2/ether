@@ -331,7 +331,23 @@ var ErrNotEmpty = errors.New("store: restore target database is not empty")
 // hold no rows in any table the dump contains. It runs in one transaction.
 // The target's triggers are suspended while rows are written; see
 // restore.go.
-func ImportLogical(ctx context.Context, db *sql.DB, r io.Reader) (err error) {
+func ImportLogical(ctx context.Context, db *sql.DB, r io.Reader) error {
+	return importLogical(ctx, db, r, "")
+}
+
+// ImportLogicalOnce records a pending dump's SHA-256 in the same transaction
+// as its rows. A retry with that digest succeeds without importing again.
+func ImportLogicalOnce(ctx context.Context, db *sql.DB, r io.Reader, digest string) error {
+	return importLogical(ctx, db, r, digest)
+}
+
+const logicalImportReceipts = "logical_import_receipts"
+
+func init() {
+	RegisterLocalTable(logicalImportReceipts)
+}
+
+func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string) error {
 	d := DialectOf(db)
 	dec := newLogicalDecoder(r)
 	h, err := dec.header()
@@ -351,11 +367,23 @@ func ImportLogical(ctx context.Context, db *sql.DB, r io.Reader) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil {
-			tx.Rollback()
+	defer tx.Rollback()
+	if digest != "" {
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS `+logicalImportReceipts+` (digest TEXT PRIMARY KEY)`); err != nil {
+			return err
 		}
-	}()
+		receipt, err := tx.ExecContext(ctx, `INSERT INTO `+logicalImportReceipts+`(digest) VALUES (?) ON CONFLICT(digest) DO NOTHING`, digest)
+		if err != nil {
+			return err
+		}
+		n, err := receipt.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return nil
+		}
+	}
 	targetTables, err := listTables(ctx, tx, d)
 	if err != nil {
 		return err

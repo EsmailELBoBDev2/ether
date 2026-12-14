@@ -29,21 +29,14 @@ func (c *Catalog) CachedTitle(ctx context.Context, key core.RatingKey) (*core.Ti
 // RecentEpisodes returns only local, released episode identities for artwork
 // badges. Callers apply viewer state through core.State instead of a SQL join.
 func (c *Catalog) RecentEpisodes(ctx context.Context, show core.RatingKey, since time.Time) ([]core.Title, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT key,episode FROM catalog_titles WHERE show_key=? AND type='episode' AND release_known=1 AND adult=0 AND released_ts BETWEEN ? AND ?`, show, since.Unix(), c.now().Unix())
+	byShow, err := c.RecentEpisodesMany(ctx, []core.RatingKey{show}, since)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []core.Title{}
-	for rows.Next() {
-		var t core.Title
-		t.Type = core.TypeEpisode
-		if err := rows.Scan(&t.Key, &t.Episode); err != nil {
-			return nil, err
-		}
-		out = append(out, t)
+	if episodes := byShow[show]; episodes != nil {
+		return episodes, nil
 	}
-	return out, rows.Err()
+	return []core.Title{}, nil
 }
 
 // RecentEpisodesMany batches RecentEpisodes across shows so page-level status
@@ -74,21 +67,18 @@ func (c *Catalog) RecentEpisodesMany(ctx context.Context, shows []core.RatingKey
 		qArgs := make([]any, 0, 2+len(chunk))
 		qArgs = append(qArgs, sinceTS, nowTS)
 		qArgs = append(qArgs, chunk...)
-		rows, err := c.db.QueryContext(ctx, `SELECT show_key,key,episode FROM `+titles+` WHERE type='episode' AND release_known=1 AND adult=0 AND released_ts BETWEEN ? AND ? AND show_key IN (`+placeholders(len(chunk))+`)`, qArgs...)
+		rows, err := c.db.QueryContext(ctx, `SELECT show_key,key,season,episode FROM `+titles+` WHERE type='episode' AND release_known=1 AND adult=0 AND released_ts BETWEEN ? AND ? AND show_key IN (`+placeholders(len(chunk))+`)`, qArgs...)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
-			var showKey int64
 			var t core.Title
 			t.Type = core.TypeEpisode
-			if err := rows.Scan(&showKey, &t.Key, &t.Episode); err != nil {
+			if err := rows.Scan(&t.ShowKey, &t.Key, &t.Season, &t.Episode); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			sk := core.RatingKey(showKey)
-			t.ShowKey = sk
-			out[sk] = append(out[sk], t)
+			out[t.ShowKey] = append(out[t.ShowKey], t)
 		}
 		err = rows.Err()
 		rows.Close()

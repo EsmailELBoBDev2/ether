@@ -1,6 +1,6 @@
 import { copyText } from "../../components/CopyButton";
 import { t, tx } from "../../i18n";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button, Input, Label, toast } from "@braedonsaunders/appkit-ui";
 import { Copy, KeyRound, Link2, MessageSquareText, MonitorSmartphone } from "lucide-react";
 import { useAppOptional } from "../../app-context";
@@ -91,6 +91,7 @@ export function AddViewerDrawer({
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [link, setLink] = useState("");
+  const inviteKeys = useRef(new Map<string, string>());
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [frontends, setFrontends] = useState<FrontendInfo[]>([]);
@@ -126,6 +127,7 @@ export function AddViewerDrawer({
     setPassword("");
     setConfirmPassword("");
     setLink("");
+    inviteKeys.current.clear();
     setError("");
     onClose();
   }
@@ -157,8 +159,16 @@ export function AddViewerDrawer({
         });
         toast.success(t("Viewer added"));
       } else {
+        let key = inviteKeys.current.get(name);
+        if (key === undefined) {
+          key = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
+            byte.toString(16).padStart(2, "0"),
+          ).join("");
+          inviteKeys.current.set(name, key);
+        }
         const result = await apiFetch<{ url: string }>("/users/invite", {
           method: "POST",
+          headers: { "Idempotency-Key": key },
           body: JSON.stringify({ display: name }),
         });
         setLink(new URL(result.url, window.location.origin).href);

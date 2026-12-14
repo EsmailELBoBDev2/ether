@@ -34,6 +34,7 @@ type BlockEntry struct {
 	Manual    bool           `json:"manual"`
 	CreatedAt time.Time      `json:"createdAt"`
 	UpdatedAt time.Time      `json:"updatedAt"`
+	Health    *HealthResult  `json:"health,omitempty"`
 }
 
 // BlockFilter narrows Blocklist. Zero values match everything.
@@ -385,7 +386,7 @@ func (s *Service) Blocklist(ctx context.Context, f BlockFilter) ([]BlockEntry, i
 		f.Offset = 0
 	}
 	if s.db == nil {
-		return s.memBlocklist(f), s.memBlocklistTotal(f), nil
+		return s.annotateBlocklistHealth(ctx, s.memBlocklist(f)), s.memBlocklistTotal(f), nil
 	}
 	var where []string
 	var args []any
@@ -425,7 +426,15 @@ func (s *Service) Blocklist(ctx context.Context, f BlockFilter) ([]BlockEntry, i
 		}
 		out = append(out, e)
 	}
-	return out, total, rows.Err()
+	return s.annotateBlocklistHealth(ctx, out), total, rows.Err()
+}
+
+func (s *Service) annotateBlocklistHealth(ctx context.Context, entries []BlockEntry) []BlockEntry {
+	for i := range entries {
+		entry := &entries[i]
+		entry.Health = s.consoleHealth(ctx, core.Release{ID: entry.ReleaseID}, entry.Reason, true)
+	}
+	return entries
 }
 
 func (s *Service) memBlocklistAll(f BlockFilter) []BlockEntry {

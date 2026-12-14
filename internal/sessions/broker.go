@@ -29,6 +29,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/transcode"
 	"github.com/braedonsaunders/ether/internal/trickplay"
+	"github.com/braedonsaunders/ether/internal/uploadbudget"
 )
 
 // BrokerDeps are the explicit dependencies shared by all protocol surfaces.
@@ -116,6 +117,7 @@ type BrokerDeps struct {
 	StreamLimit         func(*core.Viewer) int
 	RemoteBitrateLimit  func() int
 	RemoteUploadCap     func(ctx context.Context, sessionID string, caps core.ClientCaps, allowTranscoding bool, existingCapKbps int, demandKbps int) (capKbps int, fromBudget bool)
+	ReserveUploadCap    func(ctx context.Context, sessionID string, caps core.ClientCaps, allowTranscoding bool, existingCapKbps, demandKbps int, ttl time.Duration) (int, bool, *uploadbudget.Reservation)
 	RecordUploadCap     func(sessionID string, capKbps int, fromBudget bool)
 	VideoTranscodingOff func() bool
 	// ViewerVideoTranscodingOff is the per-viewer form of VideoTranscodingOff.
@@ -154,11 +156,12 @@ type versionAdmission struct {
 }
 
 type brokerPlan struct {
-	versionAdmission versionAdmission
-	request          frontend.PlanRequest
-	source           *core.PlaySession
-	decision         core.Decision
-	created          time.Time
+	uploadReservation *uploadbudget.Reservation
+	versionAdmission  versionAdmission
+	request           frontend.PlanRequest
+	source            *core.PlaySession
+	decision          core.Decision
+	created           time.Time
 	// requested is when the play request that made this plan arrived.
 	requested     time.Time
 	etag          string
@@ -187,6 +190,7 @@ type clientCapPolicy struct {
 	ownerHeight int
 }
 type brokerSession struct {
+	uploadReservation       *uploadbudget.Reservation
 	firstRenditionRequested bool // guarded by Broker.mu
 	versionAdmission        versionAdmission
 	// queued is a prefetched next item (PlayIntent.Queued) not yet observed
@@ -304,7 +308,7 @@ type Broker struct {
 	shortMediaMu        sync.Mutex
 	shortMedia          map[string]shortMediaDelivery
 	endedPreviews       map[string]endedPreview
-	previewPreparations map[int64]*previewPreparation
+	previewPreparations map[previewSlot]*previewPreparation
 	previewWG           sync.WaitGroup
 	autoSubtitleWG      sync.WaitGroup
 	autoSubtitleRunning int
@@ -567,33 +571,42 @@ func copyRequest(r frontend.PlanRequest) frontend.PlanRequest {
 }
 func copyStream(stream core.StreamInfo) core.StreamInfo {
 	for _, field := range []**bool{&stream.DefaultDisposition, &stream.ForcedDisposition, &stream.HearingImpaired, &stream.Original, &stream.VisualImpaired, &stream.Commentary, &stream.Dub, &stream.HDR10Plus, &stream.DolbyVisionBLPresent, &stream.DolbyVisionELPresent, &stream.DolbyVisionRPUPresent, &stream.ProbedInterlaced, &stream.DolbyVisionConfigurationPresent, &stream.DolbyVisionBLCompatibilityIDPresent} {
-		if *field != nil {
-			value := **field
-			*field = &value
-		}
+		*field = clonePtr(*field)
 	}
 	for _, field := range []**int{&stream.NALLengthSize, &stream.ReferenceFrames, &stream.VideoDelay, &stream.BitsPerRawSample, &stream.ProbedLevel, &stream.ProbedDolbyVisionProfile, &stream.ProbedDolbyVisionLevel} {
-		if *field != nil {
-			value := **field
-			*field = &value
-		}
+		*field = clonePtr(*field)
 	}
-	for _, field := range []**float64{&stream.AverageFrameRate, &stream.ReferenceFrameRate} {
-		if *field != nil {
-			value := **field
-			*field = &value
-		}
-	}
+	stream.AverageFrameRate = clonePtr(stream.AverageFrameRate)
+	stream.ReferenceFrameRate = clonePtr(stream.ReferenceFrameRate)
+	stream.Rotation = clonePtr(stream.Rotation)
+	stream.AACConfigPTS = clonePtr(stream.AACConfigPTS)
+	stream.AACSourceStart = clonePtr(stream.AACSourceStart)
 	return stream
 }
-func publicMedia(info core.MediaInfo) core.MediaInfo {
+
+func cloneMedia(info core.MediaInfo) core.MediaInfo {
 	info.Streams = slices.Clone(info.Streams)
 	for i := range info.Streams {
 		info.Streams[i] = copyStream(info.Streams[i])
-		info.Streams[i].ExternalURL = ""
 	}
 	info.Chapters = slices.Clone(info.Chapters)
 	info.Keyframes = slices.Clone(info.Keyframes)
+	info.Has64bitOffsets = clonePtr(info.Has64bitOffsets)
+	info.OptimizedForStreaming = clonePtr(info.OptimizedForStreaming)
+	info.FormatStartTime = clonePtr(info.FormatStartTime)
+	info.CopyTimeline = clonePtr(info.CopyTimeline)
+	return info
+}
+
+func clearMediaURLs(info *core.MediaInfo) {
+	for i := range info.Streams {
+		info.Streams[i].ExternalURL = ""
+	}
+}
+
+func publicMedia(info core.MediaInfo) core.MediaInfo {
+	info = cloneMedia(info)
+	clearMediaURLs(&info)
 	return info
 }
 
@@ -736,11 +749,19 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		clientCap.ownerKbps = stricterLimit(clientCap.ownerKbps, b.deps.RemoteBitrateLimit())
 	}
 	budgetCapKbps := 0
-	if req.Caps.Remote && !req.Intent.Estimate && b.deps.RemoteUploadCap != nil {
+	var uploadReservation *uploadbudget.Reservation
+	defer func() {
+		if planErr != nil || planned.ID == "" {
+			uploadReservation.Release()
+		}
+	}()
+	if req.Caps.Remote && !req.Intent.Estimate {
 		allowTC := (req.Channel != "" || req.DirectLive != nil || !b.videoOff(req.Caps)) &&
 			(req.Intent.AllowTranscoding == nil || *req.Intent.AllowTranscoding)
 		existing := stricterLimit(stricterLimit(req.Caps.MaxBitrateKbps, req.Intent.Options.MaxBitrateKbps), clientCap.ownerKbps)
-		if capKbps, fromBudget := b.deps.RemoteUploadCap(ctx, req.Intent.ClientSessionID, req.Caps, allowTC, existing, 0); fromBudget && capKbps > 0 {
+		capKbps, fromBudget, reservation := b.planUploadCap(ctx, req.Intent.ClientSessionID, req.Caps, allowTC, existing, 0, play)
+		uploadReservation = reservation
+		if fromBudget && capKbps > 0 {
 			budgetCapKbps = capKbps
 			req.Caps.UploadBudgetCapKbps = capKbps
 			clientCap.ownerKbps = stricterLimit(clientCap.ownerKbps, capKbps)
@@ -759,7 +780,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if req.Version != "" || req.Intent.ExactVersion || req.ExpectedSourceETag != "" || req.DetailSource != "" {
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
-		return b.planLive(ctx, req, v)
+		return b.planLive(ctx, req, v, uploadReservation)
 	}
 	if b.isKindKey(req.Item) && b.deps.KindSource != nil {
 		// Detail sources and source ETags are catalogue-only; a rejected
@@ -768,7 +789,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if req.ExpectedSourceETag != "" || req.DetailSource != "" {
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
-		return b.planKind(core.WithLiveApp(ctx, string(req.Protocol)), req, v, clientCap, requested, play, &failureTitle)
+		return b.planKind(core.WithLiveApp(ctx, string(req.Protocol)), req, v, clientCap, requested, play, &failureTitle, uploadReservation)
 	}
 	title, err := b.deps.Lookup(core.WithLiveApp(ctx, string(req.Protocol)), v, req.Device, req.Item)
 	failureTitle = title
@@ -1360,7 +1381,8 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if detail != nil {
 		exactRelease = detail.release
 	}
-	b.plans[id] = brokerPlan{versionAdmission: admission, request: req, source: ps, decision: dec, created: b.deps.Now(), requested: requested, etag: etag, exactRelease: exactRelease, autoRelease: autoRelease, versionHandle: versionHandle, pinned: pinned, budgetCapKbps: budgetCapKbps, clientCap: planClientCap, discAuthored: selectedDisc}
+	uploadReservation.Update(plannedUploadDemand(ps.Info, dec), "", planLifetime)
+	b.plans[id] = brokerPlan{uploadReservation: uploadReservation, versionAdmission: admission, request: req, source: ps, decision: dec, created: b.deps.Now(), requested: requested, etag: etag, exactRelease: exactRelease, autoRelease: autoRelease, versionHandle: versionHandle, pinned: pinned, budgetCapKbps: budgetCapKbps, clientCap: planClientCap, discAuthored: selectedDisc}
 	if budgetCapKbps > 0 && b.deps.RecordUploadCap != nil && ps != nil && ps.ID != "" {
 		constrained := req.Caps.MaxBitrateKbps == budgetCapKbps && req.Intent.Options.MaxBitrateKbps == budgetCapKbps &&
 			(ps.Info.BitrateKbps <= 0 || ps.Info.BitrateKbps > budgetCapKbps)
@@ -1435,6 +1457,7 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 		// the owner gate before releasing a potentially shared source.
 		b.mu.Lock()
 		if current, exists := b.plans[req.PlanID]; exists && current.opening {
+			current.uploadReservation.Release()
 			current.opening = false
 			current.created = b.deps.Now().Add(-planLifetime - time.Nanosecond)
 			b.plans[req.PlanID] = current
@@ -1455,6 +1478,11 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if !exists || !current.opening {
 		return frontend.Session{}, core.ErrNotAvailable
 	}
+	defer func() {
+		if openErr != nil {
+			p.uploadReservation.Release()
+		}
+	}()
 	transferred := false
 	defer func() {
 		if !transferred && p.source != nil {
@@ -1655,6 +1683,8 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 		b.owners.BindFor(s.ownerSurface(), v.ID, s.clientID, session.Item, s.playbackID, ps.ID, true, b.deps.Now())
 		superseded = b.collectSupersededLocked(s)
 	}
+	s.uploadReservation = p.uploadReservation
+	s.uploadReservation.Update(plannedUploadDemand(ps.Info, p.decision), ps.ID, planLifetime)
 	b.sessions[id] = s
 	if !s.queued && !session.StaticRead {
 		b.bumpNonGroupEpochLocked(v.ID, s.clientID)
@@ -2106,9 +2136,13 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		rollbackSequence()
 		return err
 	}
-	if source, ok := b.deps.Playback.Session(s.playID); ok && source != nil && source.Info.Duration > 0 {
-		if t.Duration <= 0 || !source.Info.Estimated {
+	var audioSource frontend.AudioSource
+	if source, ok := b.deps.Playback.Session(s.playID); ok && source != nil {
+		if source.Info.Duration > 0 && (t.Duration <= 0 || !source.Info.Estimated) {
 			t.Duration = source.Info.Duration
+		}
+		if s.public.Item.IsPluginKey() && source.Info.AudioOnly() && source.Resolution != nil {
+			audioSource = frontend.AudioSourceForMedia(source.Info, source.Resolution.Release.ID)
 		}
 	}
 	// Keep active broker ownership alive when Plex's shared v39 history
@@ -2120,7 +2154,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	if b.policy(s.public.Protocol).ExternalAdmission && s.playbackID != "" {
 		originSession = s.playbackID
 	}
-	ctx = state.WithOrigin(ctx, state.Origin{Surface: s.public.Protocol, SessionID: originSession, ClientID: s.public.Device.ID})
+	ctx = state.WithOrigin(ctx, state.Origin{Surface: s.public.Protocol, SessionID: originSession, ClientID: s.public.Device.ID, AudioSource: audioSource})
 	if s.discAuthored {
 		ctx = core.WithDiscNavigation(ctx)
 	}
@@ -2715,6 +2749,10 @@ func (b *Broker) Close(ctx context.Context) {
 	b.discPrewarms = nil
 	for _, job := range b.previewPreparations {
 		job.cancel()
+		if !job.started {
+			job.err = core.ErrNotAvailable
+			close(job.done)
+		}
 	}
 	b.previewPreparations = nil
 	if b.historyCancel != nil {

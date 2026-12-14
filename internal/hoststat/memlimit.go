@@ -27,8 +27,8 @@ const (
 	containerSwapReserve = 512 << 20
 	// ramFloor keeps a tiny machine from GC-thrashing: the soft limit
 	// only paces collection, so a floor above half of a very small
-	// RAM is safe and avoids pathological collection when the live
-	// heap alone approaches it.
+	// RAM avoids pathological collection when the live heap alone
+	// approaches it. The physical bound still applies.
 	ramFloor = 1 << 30
 	// ramReserve is left for the OS and everything else on the box.
 	ramReserve = 1 << 30
@@ -51,7 +51,8 @@ func memoryLimit(goMemLimitEnv string, cgroupLimit, physicalRAM uint64, cgroupSo
 		// The runtime already applied it; env always wins.
 		return 0, LimitSourceEnv
 	}
-	if cgroupLimit > 0 && cgroupLimit < unlimitedSentinel {
+	capacity := MemoryCapacity{Physical: physicalRAM, Cgroup: cgroupLimit}
+	if cgroupLimit > 0 && capacity.Effective() == cgroupLimit && cgroupLimit < unlimitedSentinel {
 		if cgroupSource == "" {
 			cgroupSource = LimitSourceCgroupV2
 		}
@@ -70,7 +71,7 @@ func memoryLimit(goMemLimitEnv string, cgroupLimit, physicalRAM uint64, cgroupSo
 		if limit < ramFloor {
 			limit = ramFloor
 		}
-		return int64(limit), LimitSourceRAM
+		return int64(min(limit, physicalRAM)), LimitSourceRAM
 	}
 	return 0, LimitSourceNone
 }
@@ -173,36 +174,65 @@ func parseCgroupBytes(s string) (uint64, bool) {
 	return n, true
 }
 
-// CgroupLimit reads the tightest visible memory limit for the process
-// and its ancestors. A fixture root can be supplied in place of "/".
+// CgroupLimit returns the tightest finite limit in the process's memory
+// hierarchy under root. An empty root selects the live filesystem.
 func CgroupLimit(root string) (uint64, string) {
 	return cgroupLimit(memoryGroups(root))
 }
 
 func cgroupLimit(groups []cacheMemoryGroup) (uint64, string) {
-	var v2, v1 uint64
-	hasV2 := false
+	var v1, v2 uint64
+	var hasV2 bool
 	for _, group := range groups {
-		data, err := os.ReadFile(filepath.Join(group.dir, group.limit))
+		isV2 := group.limit == "memory.max"
+		hasV2 = hasV2 || isV2
+		b, err := os.ReadFile(filepath.Join(group.dir, group.limit))
 		if err != nil {
 			continue
 		}
-		if group.limit == "memory.max" {
-			hasV2 = true
-			if n, ok := ParseCgroupV2(string(data)); ok && (v2 == 0 || n < v2) {
-				v2 = n
+		if n, ok := parseCgroupBytes(strings.TrimSpace(string(b))); ok {
+			if isV2 {
+				v2 = smallerMemoryBound(v2, n)
+			} else {
+				v1 = smallerMemoryBound(v1, n)
 			}
-		} else if n, ok := ParseCgroupV1(string(data)); ok && (v1 == 0 || n < v1) {
-			v1 = n
 		}
 	}
-	if v2 > 0 {
+	switch {
+	case v2 > 0:
 		return v2, LimitSourceCgroupV2
-	}
-	if !hasV2 && v1 > 0 {
+	case !hasV2 && v1 > 0:
 		return v1, LimitSourceCgroupV1
+	default:
+		return 0, ""
 	}
-	return 0, ""
+}
+
+// MemoryCapacity describes the known bounds on process memory, in bytes.
+// Zero means unknown or unlimited.
+type MemoryCapacity struct {
+	Physical, Cgroup uint64
+	CgroupSource     string
+}
+
+// ResolveMemoryCapacity accepts a fixture root and a physical-memory reading.
+func ResolveMemoryCapacity(root string, physical uint64) MemoryCapacity {
+	cgroup, source := CgroupLimit(root)
+	return MemoryCapacity{Physical: physical, Cgroup: cgroup, CgroupSource: source}
+}
+
+func (c MemoryCapacity) Effective() uint64 {
+	if c.Cgroup >= unlimitedSentinel {
+		return c.Physical
+	}
+	return smallerMemoryBound(c.Cgroup, c.Physical)
+}
+
+func smallerMemoryBound(a, b uint64) uint64 {
+	if a == 0 || b == 0 {
+		return max(a, b)
+	}
+	return min(a, b)
 }
 
 // PhysicalMemory returns total physical RAM in bytes, or 0 when the
@@ -262,7 +292,7 @@ func ApplyMemoryLimit(log *slog.Logger) {
 			// Go targets less than this limit when returning unused heap
 			// pages and also scavenges on allocations that would exceed it.
 			debug.SetMemoryLimit(limit)
-			if cgroup > 0 {
+			if source == LimitSourceCgroupV1 || source == LimitSourceCgroupV2 {
 				log.Info("Go memory limit settled with room for video processing, the system, and file cache",
 					"limit_bytes", limit, "limit_mib", limit>>20, "source", source,
 					"cgroup_limit_bytes", cgroup, "swap", swap, "reserve_bytes", cgroup-uint64(limit))

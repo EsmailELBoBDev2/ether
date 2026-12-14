@@ -283,7 +283,7 @@ func (i *instance) syncQueue(w http.ResponseWriter, r *http.Request) {
 		PlayingItemPosition int
 		StartPositionTicks  int64
 	}
-	if decode(r, &body) != nil || len(body.PlayingQueue) == 0 || !validPositionTicks(body.StartPositionTicks) {
+	if decode(r, &body) != nil || body.PlayingItemPosition < 0 || body.PlayingItemPosition >= len(body.PlayingQueue) || !validPositionTicks(body.StartPositionTicks) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
@@ -324,7 +324,7 @@ func (i *instance) syncRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	op := frontend.PartyQueue{Kind: "remove", PlaylistItemIDs: body.PlaylistItemIds}
 	if body.ClearPlaylist {
-		op.Kind = "clear"
+		op = frontend.PartyQueue{Kind: "clear"}
 	} else if len(body.PlaylistItemIds) == 0 {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -540,7 +540,7 @@ func syncGroupData(ev frontend.PartyEvent) any {
 		for _, q := range v.Queue {
 			items = append(items, map[string]any{"ItemId": q.ContentID, "PlaylistItemId": q.PlaylistItemID})
 		}
-		return map[string]any{"Reason": ev.Reason, "LastUpdate": v.UpdatedAt.UTC().Format(time.RFC3339Nano), "Playlist": items, "PlayingItemIndex": v.QueueIndex, "StartPositionTicks": v.AnchorPosition.Nanoseconds() / 100, "IsPlaying": v.Playback == "playing", "ShuffleMode": v.Shuffle, "RepeatMode": v.Repeat}
+		return map[string]any{"Reason": ev.Reason, "LastUpdate": v.UpdatedAt.UTC().Format(time.RFC3339Nano), "Playlist": items, "PlayingItemIndex": v.QueueIndex, "StartPositionTicks": v.Position.Nanoseconds() / 100, "IsPlaying": v.Playback == "playing", "ShuffleMode": v.Shuffle, "RepeatMode": v.Repeat}
 	case "StateUpdate":
 		reason := ev.Reason
 		switch reason {

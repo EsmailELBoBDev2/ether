@@ -24,11 +24,11 @@ type imageSubtitleInput interface {
 	ImageSubtitleInput(context.Context, string) (string, func() bool, error)
 }
 
-func (b *Broker) offersImageSubtitle(s *brokerSession, track core.StreamInfo, format string) bool {
+func (b *Broker) offersImageSubtitle(s *brokerSession, track core.StreamInfo, container, format string) bool {
 	_, extractor := b.deps.Transcoder.(imageSubtitleExtractor)
 	_, scopedInput := b.deps.Playback.(imageSubtitleInput)
 	return extractor && scopedInput && s.public.Protocol == "vela" && !s.live &&
-		s.caps.SupportsImageSubtitleWindow(track) && core.ImageSubtitleWindowFormat(track.Codec) == format
+		s.caps.SupportsImageSubtitleWindowIn(track, container) && core.ImageSubtitleWindowFormat(track.Codec) == format
 }
 
 func imageSubtitleURL(s *brokerSession, ps *core.PlaySession, track core.StreamInfo, format string) string {

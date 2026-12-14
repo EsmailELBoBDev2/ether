@@ -1574,7 +1574,7 @@ func (s *Session) collectChunks(r *run, exited bool) {
 			// repeated GOP would run its clock backwards. An empty Cluster
 			// keeps the segment and the stream valid; a request that does
 			// not continue the stream (a seek) is served the GOP instead
-			// (Session.decodableMKVLocked).
+			// (Session.segmentFilesLocked).
 			if os.WriteFile(dst, s.emptyFragmentLocked(t, n), 0o644) != nil {
 				continue
 			}
@@ -1583,7 +1583,7 @@ func (s *Session) collectChunks(r *run, exited bool) {
 			// feed fragments into one continuous ISO BMFF stream: repeating
 			// the covering GOP's backward tfdt stalls playback in a resync
 			// loop. Serve an empty fragment in order and the covering GOP
-			// on a seek (Session.decodableMKVLocked).
+			// on a seek (Session.segmentFilesLocked).
 			if os.WriteFile(dst, s.emptyFragmentLocked(t, n), 0o644) != nil {
 				continue
 			}

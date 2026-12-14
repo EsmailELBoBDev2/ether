@@ -39,10 +39,9 @@ import (
 // or settings, so it needs no expiry: the triggers keep it exact in the same
 // transaction as the write.
 // tallyMemberSQL is a title's tally membership. alias is "NEW." or "OLD."
-// in triggers and "t." in queries. release_known is generated from
-// released_ts<>0; triggers test the stored column itself.
+// in triggers and "t." in queries.
 func tallyMemberSQL(a string) string {
-	return a + "type IN ('movie','show') AND " + a + "browsable=1 AND " + a + "adult=0 AND " + a + "released_ts<>0"
+	return a + "type IN ('movie','show') AND " + a + "browsable=1 AND " + a + "adult=0 AND " + a + "release_known=1"
 }
 
 var tallyBackfill = `
@@ -62,7 +61,7 @@ func init() {
 	genreDelta := func(alias, sign string) string {
 		return `INSERT INTO catalog_browse_tally_delta(type,genre,rating_rank,d) SELECT t.type,` + alias + `genre,t.content_rating_rank,` + sign + ` FROM catalog_titles t WHERE t.key=` + alias + `key AND ` + alias + `genre<>'' AND ` + member("t.") + `;`
 	}
-	changed := `OLD.key IS NOT NEW.key OR OLD.type IS NOT NEW.type OR OLD.browsable IS NOT NEW.browsable OR OLD.adult IS NOT NEW.adult OR (OLD.released_ts<>0) IS NOT (NEW.released_ts<>0) OR OLD.content_rating_rank IS NOT NEW.content_rating_rank`
+	changed := `OLD.key IS NOT NEW.key OR OLD.type IS NOT NEW.type OR OLD.browsable IS NOT NEW.browsable OR OLD.adult IS NOT NEW.adult OR OLD.release_known IS NOT NEW.release_known OR OLD.content_rating_rank IS NOT NEW.content_rating_rank`
 	schema := `CREATE TABLE catalog_browse_tally(type TEXT NOT NULL, genre TEXT NOT NULL, rating_rank INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(type,genre,rating_rank));
 CREATE TABLE catalog_browse_tally_delta(id INTEGER PRIMARY KEY, type TEXT NOT NULL, genre TEXT NOT NULL, rating_rank INTEGER NOT NULL, d INTEGER NOT NULL);
 CREATE INDEX catalog_browse_tally_delta_dims ON catalog_browse_tally_delta(type,genre,rating_rank);` + tallyBackfill
@@ -626,7 +625,7 @@ func unwatchedOnly(g core.FilterGroup) bool {
 	wantUnwatched := (g.Unwatched != nil && *g.Unwatched && g.Watched == nil) ||
 		(g.Watched != nil && !*g.Watched && g.Unwatched == nil)
 	return wantUnwatched && g.UserID > 0 && g.InProgress == nil && g.History == nil && g.Favorite == nil && g.Watchlist == nil && g.LastViewedAfter == 0 && g.LastViewedBefore == 0 &&
-		g.OnWatchlist == nil && g.StateField == "" && !g.ParentOnly && g.Operator == "" && g.Filter == nil && len(g.Children) == 0
+		g.OnWatchlist == nil && g.StateField == "" && !g.ParentOnly && g.Scope == "" && !g.MatchNone && g.Operator == "" && g.Filter == nil && len(g.Children) == 0
 }
 
 // watchedOnly reports whether g is a viewer's "watched" state filter and
@@ -635,7 +634,7 @@ func watchedOnly(g core.FilterGroup) bool {
 	wantWatched := (g.Watched != nil && *g.Watched && g.Unwatched == nil) ||
 		(g.Unwatched != nil && !*g.Unwatched && g.Watched == nil)
 	return wantWatched && g.UserID > 0 && g.InProgress == nil && g.History == nil && g.Favorite == nil && g.Watchlist == nil && g.LastViewedAfter == 0 && g.LastViewedBefore == 0 &&
-		g.OnWatchlist == nil && g.StateField == "" && !g.ParentOnly && g.Operator == "" && g.Filter == nil && len(g.Children) == 0
+		g.OnWatchlist == nil && g.StateField == "" && !g.ParentOnly && g.Scope == "" && !g.MatchNone && g.Operator == "" && g.Filter == nil && len(g.Children) == 0
 }
 
 // genreDims is the browse tally's WHERE for s, and the membership a title

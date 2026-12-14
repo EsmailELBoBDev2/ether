@@ -1,15 +1,14 @@
-import type {
-  CollectionSort,
-  CollectionSpec,
-  Rule,
-  RuleField,
-  RuleOp,
-  Source,
-} from "../../../lib/contract";
+import type { CollectionSort, CollectionSpec, Rule, Source } from "../../../lib/contract";
 import { blankSpec, normalizeSpec } from "../../../lib/rules";
 import { scopeForType } from "../../collections/ContentScope";
 import type { Library } from "../api";
-import { readQuery, type Chip } from "./catalogQuery";
+import {
+  filterExpression,
+  readQuery,
+  type Chip,
+  type FilterExpression,
+  type FilterGroup,
+} from "./catalogQuery";
 
 export function hasActiveBrowseFilter(params: URLSearchParams): boolean {
   return Boolean(
@@ -21,157 +20,144 @@ export function hasActiveBrowseFilter(params: URLSearchParams): boolean {
   );
 }
 
-function ruleFromBrowseChip(chip: Chip, mediaType: "movie" | "show"): Rule | null {
-  const not = chip.op === "not";
-  const setOp: RuleOp = not ? "notIn" : "in";
+function ruleFromBrowseChip(chip: Chip): Rule | null {
+  if (!chip.value.trim() || chip.op === "not") return null;
+  const n = Number(chip.value);
   switch (chip.field) {
+    case "title":
+      return chip.op === "is" && [...chip.value].length >= 3 && !/[%_\\]/.test(chip.value)
+        ? { field: "titleText", op: "is", value: chip.value }
+        : null;
     case "genre":
-      return { field: "genre", op: setOp, value: [chip.value] };
-    case "decade": {
-      const n = Number(chip.value.replace(/s$/i, ""));
-      if (chip.op === "min" && Number.isFinite(n)) return { field: "year", op: "gte", value: n };
-      if (chip.op === "max" && Number.isFinite(n))
-        return { field: "year", op: "lte", value: n + 9 };
-      return { field: "decade", op: setOp, value: [chip.value.replace(/s$/i, "")] };
-    }
-    case "year":
-    case "rating":
-    case "votes":
-    case "popularity":
-    case "runtime": {
-      const n = Number(chip.value);
-      if (!Number.isFinite(n)) return null;
-      const op: RuleOp =
-        chip.op === "min" ? "gte" : chip.op === "max" ? "lte" : not ? "isNot" : "is";
-      return { field: chip.field as RuleField, op, value: n };
-    }
     case "language":
     case "country":
       return {
         field: chip.field,
-        op: setOp,
+        op: "in",
         value: [chip.value],
         ...(chip.label ? { label: chip.label } : {}),
       };
+    case "decade":
+      return Number.isInteger(n) && n > 0
+        ? { field: "year", op: "between", value: [n, n + 9] }
+        : null;
+    case "year":
+    case "rating":
+    case "votes":
+    case "popularity":
+      if (!Number.isFinite(n) || n <= 0) return null;
+      return {
+        field: chip.field,
+        op: chip.op === "min" ? "gte" : chip.op === "max" ? "lte" : "is",
+        value: n,
+      };
     case "certification":
-      if (chip.op === "min" || chip.op === "max") {
-        return {
-          field: "contentRating",
-          op: chip.op === "min" ? "gte" : "lte",
-          value: chip.value,
-        };
-      }
-      return { field: "contentRating", op: setOp, value: [chip.value] };
-    case "keyword": {
-      const id = Number(chip.value);
-      const label = chip.label || chip.value;
-      return {
-        field: "keyword",
-        op: setOp,
-        value: Number.isInteger(id) && id > 0 ? [id] : [{ name: label }],
-        label,
-      };
-    }
-    case "studio": {
-      const label = chip.label || chip.value;
-      return {
-        field: mediaType === "show" ? "network" : "studio",
-        op: setOp,
-        value: [{ name: label }],
-        label,
-      };
-    }
-    case "collection": {
-      const id = Number(chip.value);
-      const label = chip.label || chip.value;
-      return {
-        field: "collection",
-        op: setOp,
-        value: Number.isInteger(id) && id > 0 ? [id] : [{ name: label }],
-        label,
-      };
-    }
+      return { field: "contentRating", op: "in", value: [chip.value] };
+    case "keyword":
+      return { field: "keyword", op: "in", value: [{ name: chip.value }], label: chip.value };
+    case "studio":
+      return { field: "studio", op: "in", value: [{ name: chip.value }], label: chip.value };
+    case "collection":
+      return Number.isSafeInteger(n) && n > 0
+        ? { field: "collection", op: "in", value: [n], label: chip.label }
+        : null;
     case "cast":
     case "director":
     case "writer":
-    case "composer": {
-      const id = Number(chip.value);
-      const label = chip.label || chip.value;
-      const role = chip.field === "composer" ? "crew" : chip.field;
-      return {
-        field: "person",
-        op: setOp,
-        value: [
-          {
-            ...(Number.isInteger(id) && id > 0 ? { id } : {}),
-            name: label,
-            role,
-          },
-        ],
-        label,
-      };
-    }
+      return Number.isSafeInteger(n) && n > 0
+        ? {
+            field: "person",
+            op: "in",
+            value: [{ id: n, role: chip.field }],
+            label: chip.label || chip.value,
+          }
+        : null;
     case "released":
     case "dateAdded": {
-      const date = chip.value.slice(0, 10);
-      if (!date) return null;
-      if (chip.op === "is") return { field: "released", op: "between", value: [date, date] };
-      return { field: "released", op: chip.op === "max" ? "lte" : "gte", value: date };
+      const date = chip.value;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date))) return null;
+      const field = chip.field === "released" ? "released" : "addedAt";
+      if (chip.op === "is") return { field, op: "between", value: [date, date] };
+      return { field, op: chip.op === "max" ? "lte" : "gte", value: date };
     }
     case "etherAdded": {
       const date = chip.value.slice(0, 10);
       if (!date) return null;
-      if (chip.op === "is") return { field: "addedAt", op: "between", value: [date, date] };
-      return { field: "addedAt", op: chip.op === "max" ? "lte" : "gte", value: date };
+      if (chip.op === "is") return { field: "etherAdded", op: "between", value: [date, date] };
+      return { field: "etherAdded", op: chip.op === "max" ? "lte" : "gte", value: date };
     }
     case "anime":
       return { field: "keyword", op: "in", value: [{ name: "anime" }], label: "anime" };
     case "kids":
-      return {
-        field: "genre",
-        op: "in",
-        value: [mediaType === "show" ? "Kids" : "Family"],
-      };
-    case "watched":
-      return {
-        field: "watched",
-        op: not ? "isNot" : "is",
-        value: chip.value === "watched",
-      };
-    case "progress":
-      return {
-        field: "inProgress",
-        op: not ? "isNot" : "is",
-        value: chip.value === "true",
-      };
+      return { field: "genre", op: "in", value: ["Kids"] };
     default:
       return null;
   }
+}
+
+type ConversionFailure =
+  { reason: "unsupported-filter"; field: string } | { reason: "unsupported-group" };
+type RuleConversion = { match: CollectionSpec["match"]; rules: Rule[] } | ConversionFailure;
+
+function groupRules(group: FilterGroup): RuleConversion {
+  const match = group.mode === "or" ? "any" : "all";
+  const rules: Rule[] = [];
+  for (const child of group.children) {
+    if (child.kind === "qualities") return { reason: "unsupported-filter", field: "quality" };
+    if (child.kind === "chip") {
+      const rule = ruleFromBrowseChip(child.chip);
+      if (!rule) return { reason: "unsupported-filter", field: child.chip.field };
+      rules.push(rule);
+      continue;
+    }
+
+    const result = groupRules(child);
+    if ("reason" in result) return result;
+    if (group.children.length === 1) return result;
+    if (result.match === match || result.rules.length <= 1) {
+      rules.push(...result.rules);
+    } else if (
+      result.match === "any" &&
+      result.rules.every((r) => r.field === "genre" && r.op === "in" && Array.isArray(r.value))
+    ) {
+      rules.push({ field: "genre", op: "in", value: result.rules.flatMap((r) => r.value) });
+    } else {
+      return { reason: "unsupported-group" };
+    }
+  }
+  return { match, rules };
 }
 
 export function collectionSpecFromBrowse(
   params: URLSearchParams,
   library: Pick<Library, "id" | "source" | "mediaType">,
   aiSpec?: CollectionSpec | null,
-): CollectionSpec {
+): { spec: CollectionSpec } | ConversionFailure {
   const mediaType: "movie" | "show" = library.mediaType === "show" ? "show" : "movie";
   const contentScope = [library.source === "builtin" ? mediaType : `library:${library.id}`];
-  const base = aiSpec ? normalizeSpec({ ...aiSpec, id: undefined }) : blankSpec(mediaType);
-  const rules: Rule[] = [...(aiSpec ? base.rules : [])];
-  const exclude: Rule[] = [...(aiSpec ? base.exclude : [])];
+  // AI browse displays a collection preview. Save that same draft.
+  if (aiSpec) return { spec: normalizeSpec({ ...aiSpec, id: undefined }) };
+  if (params.get("waiting") === "1") return { reason: "unsupported-filter", field: "waiting" };
 
-  if (!aiSpec) {
-    const genre = params.get("genre")?.trim();
-    if (genre) rules.push({ field: "genre", op: "in", value: [genre] });
-    const decade = params.get("decade")?.trim();
-    if (decade) rules.push({ field: "decade", op: "in", value: [decade.replace(/s$/i, "")] });
-  }
-
-  const queryState = readQuery(params.get("filters"));
-  for (const chip of queryState.chips) {
-    const rule = ruleFromBrowseChip(chip, mediaType);
-    if (rule) rules.push(rule);
-  }
+  const base = blankSpec(mediaType);
+  const advanced = filterExpression(readQuery(params.get("filters")));
+  const q = params.get("q")?.trim() ?? "";
+  const genre = params.get("genre");
+  const decade = params.get("decade");
+  const legacy: FilterExpression[] = [];
+  const addFilter = (field: string, value: string | null) => {
+    if (value) legacy.push({ kind: "chip", chip: { field, op: "is", value } });
+  };
+  addFilter("title", q);
+  addFilter("genre", genre);
+  addFilter("decade", decade);
+  const expression: FilterGroup = {
+    kind: "group",
+    mode: "and",
+    children: advanced.children.length ? [...legacy, advanced] : legacy,
+  };
+  const converted = groupRules(expression);
+  if ("reason" in converted) return converted;
 
   const rawSort = params.get("sort");
   const mappedSort: CollectionSort | undefined =
@@ -185,33 +171,19 @@ export function collectionSpecFromBrowse(
         ? "released"
         : undefined;
   const rawDesc = params.get("desc");
-  const sort = !aiSpec && mappedSort ? mappedSort : base.sort;
-  const sortDesc =
-    !aiSpec && (rawDesc === "0" || rawDesc === "1")
-      ? rawDesc === "1"
-      : !aiSpec && mappedSort === "title"
-        ? false
-        : base.sortDesc;
-
-  const waiting = params.get("waiting") === "1";
-  const q = params.get("q")?.trim() ?? "";
-
-  return normalizeSpec({
-    ...base,
-    id: undefined,
-    name: base.name || (!aiSpec ? q : ""),
-    mediaType,
-    contentScope,
-    sources: waiting ? [{ kind: "catalog" }] : base.sources,
-    localOnly: waiting ? false : base.localOnly,
-    releaseMode: waiting ? "upcoming" : base.releaseMode,
-    lookaheadDays: waiting ? (base.lookaheadDays ?? 90) : base.lookaheadDays,
-    match: queryState.chips.length > 0 ? (queryState.mode === "or" ? "any" : "all") : base.match,
-    rules,
-    exclude,
-    sort,
-    sortDesc,
-  });
+  return {
+    spec: normalizeSpec({
+      ...base,
+      name: q.slice(0, 120),
+      mediaType,
+      contentScope,
+      localOnly: true,
+      match: converted.match,
+      rules: converted.rules,
+      sort: mappedSort ?? base.sort,
+      sortDesc: rawDesc === "0" || rawDesc === "1" ? rawDesc === "1" : mappedSort !== "title",
+    }),
+  };
 }
 
 export function canTakeHandPickedTitles(

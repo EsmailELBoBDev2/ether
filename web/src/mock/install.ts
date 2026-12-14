@@ -458,13 +458,6 @@ export function installMockBackend(): void {
               ],
         );
       }
-      if (path.endsWith("/logs/stream"))
-        return new Response(
-          "event: snapshot\ndata: " +
-            JSON.stringify({ entries: fake.state.logs, total: fake.state.logs.length }) +
-            "\n\n",
-          { headers: { "Content-Type": "text/event-stream" } },
-        );
       if (path.endsWith("/poster-folders"))
         return json({
           breadcrumbs: [{ name: "Posters", path: "/media/posters" }],

@@ -96,10 +96,16 @@ func (a *App) buildDiscovery() {
 		ResumeSchedule: a.clustered(), // a new leader continues the schedule
 		OnAvailable: func(ctx context.Context, userID int64, key core.RatingKey) {
 			warmKey := key
-			if warmKey.Kind() == core.KindEpisode {
-				warmKey = core.ShowKey(warmKey.TMDB())
+			if key.Kind() == core.KindEpisode {
+				parents, err := a.catalog.ChildAncestry(ctx, []core.RatingKey{key})
+				if err != nil {
+					a.log.Warn("look up watchlist episode parent", "key", key, "err", err)
+				}
+				if parent := parents[key].ShowKey; parent != 0 {
+					warmKey = parent
+				}
 			}
-			_, err := a.db.ExecContext(ctx, `INSERT INTO watchlist_warm_intents(user_id,item_key,added) VALUES(?,?,?) ON CONFLICT(user_id,item_key) DO UPDATE SET added=excluded.added`, userID, warmKey, time.Now().Unix())
+			err := a.watchlist.RefreshWarmIntent(ctx, userID, warmKey, time.Now())
 			if err != nil {
 				a.log.Warn("queue watchlist warm intent", "err", err)
 			}
@@ -108,14 +114,14 @@ func (a *App) buildDiscovery() {
 			if a.personalize != nil {
 				a.personalize.InvalidateViewerOwnerRows(userID)
 			}
-			a.publishWatchlistChange(ctx, userID, key)
+			a.publishWatchlistChange(ctx, userID, key, frontend.EventCauseAvailable)
 		},
 		OnUnavailable: func(ctx context.Context, userID int64, title core.Title, reason string) {
 			a.onWatchlistUnavailable(ctx, userID, title, reason)
 			if a.personalize != nil {
 				a.personalize.InvalidateViewerOwnerRows(userID)
 			}
-			a.publishWatchlistChange(ctx, userID, title.Key)
+			a.publishWatchlistChange(ctx, userID, title.Key, frontend.EventCauseUnavailable)
 		},
 		OnSynced: a.onWatchlistSynced,
 		OnFriendsRSSChanged: func(ctx context.Context) {
@@ -176,23 +182,24 @@ func (a *App) buildDiscovery() {
 	}})
 	a.discoveryFeatures = &discovery.Features{Watchlist: a.watchlist, Ratings: a.ratings, Overlays: a.overlays, Personal: a.discoveryPersonal, LLM: a.llm, Localize: a.localizedMetadata}
 	a.lang = langfeat.New(langfeat.Options{
-		Dir:        filepath.Join(a.opts.DataDir, "cache", "langfeat"),
-		Gates:      a.languageGates,
-		Translate:  a.languageChat,
-		Transcribe: a.languageTranscribe,
-		Subtitles:  a.subtitles,
-		Audio:      a.languageAudio,
-		SourceText: a.languageSourceText,
+		Dir:           filepath.Join(a.opts.DataDir, "cache", "langfeat"),
+		Gates:         a.languageGates,
+		Translate:     a.languageChat,
+		Transcribe:    a.languageTranscribe,
+		Subtitles:     a.subtitles,
+		AudioSource:   a.languageAudioSource,
+		SourceRelease: a.languageSourceRelease,
+		SourceText:    a.languageSourceText,
 	})
 	a.closers = append(a.closers, a.lang.Close)
 	a.discoveryFeatures.OverviewTranslate = a.lang.Overview
 }
 
-func (a *App) publishWatchlistChange(ctx context.Context, userID int64, key core.RatingKey) {
+func (a *App) publishWatchlistChange(ctx context.Context, userID int64, key core.RatingKey, cause frontend.EventCause) {
 	if a.sessionEvents == nil {
 		return
 	}
-	event := frontend.Event{Type: "LibraryChanged", ViewerID: userID, Item: key}
+	event := frontend.Event{Type: "LibraryChanged", Cause: cause, ViewerID: userID, Item: key}
 	if userID > 0 {
 		if viewer, err := a.users.User(ctx, userID); err == nil && viewer != nil {
 			event.RowIDs = a.watchlist.HomeHubIDs(ctx, viewer)
@@ -211,6 +218,20 @@ type overlayPageFactsKey struct {
 type overlayShowStatus struct {
 	newEpisode bool
 	newSeason  bool
+}
+
+func recentEpisodeStatus(episodes []core.Title, watched map[core.RatingKey]core.WatchStatus) overlayShowStatus {
+	var status overlayShowStatus
+	for _, ep := range episodes {
+		if watched[ep.Key].ViewCount == 0 {
+			status.newEpisode = true
+			if ep.Season > 0 && ep.Episode == 1 {
+				status.newSeason = true
+				break
+			}
+		}
+	}
+	return status
 }
 
 type overlayPageFacts struct {
@@ -277,15 +298,7 @@ func (a *App) prepareOverlayPage(ctx context.Context, u *core.User, titles []cor
 				if err == nil {
 					for _, sk := range shows {
 						next.showChecked[sk] = true
-						var st overlayShowStatus
-						for _, ep := range epByShow[sk] {
-							if watched[ep.Key].ViewCount == 0 {
-								st.newEpisode = true
-								if ep.Episode == 1 {
-									st.newSeason = true
-								}
-							}
-						}
+						st := recentEpisodeStatus(epByShow[sk], watched)
 						if st.newEpisode || st.newSeason {
 							next.showStatus[sk] = st
 						}
@@ -362,14 +375,9 @@ func (a *App) overlayFacts(ctx context.Context, u *core.User, t *core.Title, sta
 					keys[i] = ep.Key
 				}
 				if watched, err := a.state.GetMany(ctx, u.ID, keys); err == nil {
-					for _, ep := range episodes {
-						if watched[ep.Key].ViewCount == 0 {
-							f.NewEpisode = true
-							if ep.Episode == 1 {
-								f.NewSeason = true
-							}
-						}
-					}
+					st := recentEpisodeStatus(episodes, watched)
+					f.NewEpisode = st.newEpisode
+					f.NewSeason = st.newSeason
 				}
 			}
 		}

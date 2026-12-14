@@ -472,6 +472,8 @@ func testDownFailoverSlowStart(t *testing.T, binding core.SourceBinding) {
 		t.Fatal("swapped on first slow check")
 	default:
 	}
+	h.clock.Advance(time.Second)
+	feedFetches(s, 1, 64<<10, 200*time.Millisecond, h.clock.Now())
 	h.m.checkSpeeds()
 	if binding == core.SourceBindingExplicit {
 		select {
@@ -591,6 +593,8 @@ func TestDownFailoverSkipsFastSourceAndGraceAndUnsafe(t *testing.T) {
 		h.clock.Advance(2 * time.Second)
 		feedFetches(h.m.lookup(ps.ID), 10, 64<<10, 200*time.Millisecond, h.clock.Now())
 		h.m.checkSpeeds()
+		h.clock.Advance(time.Second)
+		feedFetches(h.m.lookup(ps.ID), 1, 64<<10, 200*time.Millisecond, h.clock.Now())
 		h.m.checkSpeeds()
 		deadline := time.Now().Add(3 * time.Second)
 		for {
@@ -625,6 +629,9 @@ func TestDownFailoverFromThrottledReads(t *testing.T) {
 	}
 	h.clock.Advance(2 * time.Second)
 	h.m.checkSpeeds()
+	if _, _, err := get(t, srv.URL, map[string]string{"Range": "bytes=524288-1048575"}); err != nil {
+		t.Fatal(err)
+	}
 	h.m.checkSpeeds()
 	select {
 	case <-hls.swapC:
@@ -652,44 +659,31 @@ func TestKeyframesPublishedInBackground(t *testing.T) {
 	rel := &fakeRelease{ID: "K", Name: "K.mkv", Size: int64(len(b)), Duration: 10 * time.Second, Content: b}
 	h := newHarness(t, []*fakeRelease{rel}, []string{"K"})
 	ps := h.prepare(owner, movieKey, "c1")
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		st, _ := h.m.Session(ps.ID)
-		if st != nil && len(st.Info.Keyframes) == len(want) {
-			for i, p := range want {
-				if st.Info.Keyframes[i].Offset != p.Offset || st.Info.Keyframes[i].Time != p.Time {
-					t.Fatalf("keyframe %d = %+v, want %+v", i, st.Info.Keyframes[i], p)
-				}
-			}
-			break
+	s := h.m.lookup(ps.ID)
+	g := s.current()
+	<-g.indexReady
+	st, _ := h.m.Session(ps.ID)
+	if st == nil || len(st.Info.Keyframes) != len(want) {
+		t.Fatalf("keyframes were not published: %+v", st)
+	}
+	for i, p := range want {
+		if st.Info.Keyframes[i].Offset != p.Offset || st.Info.Keyframes[i].Time != p.Time {
+			t.Fatalf("keyframe %d = %+v, want %+v", i, st.Info.Keyframes[i], p)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("keyframes never published: %+v", st)
-		}
-		time.Sleep(5 * time.Millisecond)
 	}
 	// The virtual TimeMap uses them too.
-	s := h.m.lookup(ps.ID)
 	s.mu.Lock()
 	pts := s.virtual.Points
 	s.mu.Unlock()
 	if len(pts) != len(want) {
 		t.Fatalf("virtual points = %v", pts)
 	}
-	// Persistence follows publication and can still be in flight, especially
-	// on PostgreSQL. Wait for the same index the session already published.
-	var rp *ResumePoint
-	var err error
-	deadline = time.Now().Add(3 * time.Second)
-	for {
-		rp, err = h.m.ResumePoint(context.Background(), owner.ID, movieKey)
-		if err == nil && rp != nil && len(rp.Keyframes) == len(want) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("resume keyframe index = %+v, %v", rp, err)
-		}
-		time.Sleep(5 * time.Millisecond)
+	// The index fill and the initial resume save can finish in either order.
+	g.fills.Wait()
+	h.m.waitResumeSaves()
+	rp, err := h.m.ResumePoint(t.Context(), owner.ID, movieKey)
+	if err != nil || rp == nil || len(rp.Keyframes) != len(want) {
+		t.Fatalf("resume keyframe index = %+v, %v", rp, err)
 	}
 	for i, p := range want {
 		if rp.Keyframes[i].Offset != p.Offset || rp.Keyframes[i].Time != p.Time {
@@ -698,7 +692,7 @@ func TestKeyframesPublishedInBackground(t *testing.T) {
 	}
 	// Callers receive snapshots; mutating one must not corrupt the published
 	// index used by later timeline mapping or snapshots.
-	st, _ := h.m.Session(ps.ID)
+	st, _ = h.m.Session(ps.ID)
 	st.Info.Keyframes[0].Offset = -1
 	st2, _ := h.m.Session(ps.ID)
 	if st2.Info.Keyframes[0].Offset != want[0].Offset {

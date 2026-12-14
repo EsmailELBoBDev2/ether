@@ -23,6 +23,18 @@ import { personalRecipe } from "./onair/defaults";
 import { ChannelLook, OnAirAsset, Reel, onair } from "./onair/model";
 import { RundownOrderEditor } from "./onair/RundownOrderEditor";
 
+// Presets and older drafts can reach the editor before the server projects
+// their filter as a source. Expanded items are a preview of that filter.
+function editableBlock(block: Block): Block {
+  if (!block.filter || block.sources?.length) return block;
+  const { filter, collection, watched, ...fields } = block;
+  return {
+    ...fields,
+    sources: [{ kind: "filter", filter, collection, watched }],
+    items: [],
+  };
+}
+
 function detectedBreaks(channel: Channel): number {
   const counts = new Map<number, number>();
   const items = (list: Channel["items"] | undefined) => {
@@ -173,13 +185,18 @@ export function ProgrammingEditor({
       if (pin >= 0)
         setEditing({ kind: "pin", index: iPin(pin), value: structuredClone(pins[pin]!) });
       else if (block >= 0)
-        setEditing({ kind: "block", index: block, value: structuredClone(blocks[block]!) });
+        setEditing({
+          kind: "block",
+          index: block,
+          value: editableBlock(structuredClone(blocks[block]!)),
+        });
     }
     onEditHandled?.();
   }, [editRequest]);
 
   const openBlock = (i: number) => {
-    if (blocks[i]) setEditing({ kind: "block", index: i, value: structuredClone(blocks[i]!) });
+    if (blocks[i])
+      setEditing({ kind: "block", index: i, value: editableBlock(structuredClone(blocks[i]!)) });
   };
   const add = (kind: "block" | "daypart" | "pin" | "special") => {
     setAdding(false);
@@ -286,14 +303,14 @@ export function ProgrammingEditor({
           {
             <WeekGrid
               blocks={blocks}
-              onChange={(next) => {
-                onChange({ blocks: next });
-                if (next.length > blocks.length)
-                  setEditing({
-                    kind: "block",
-                    index: next.length - 1,
-                    value: structuredClone(next[next.length - 1]!),
-                  });
+              onChange={(next) => onChange({ blocks: next })}
+              onAdd={(block) => {
+                setError("");
+                setEditing({
+                  kind: "block",
+                  index: -1,
+                  value: editableBlock({ ...block, id: id() }),
+                });
               }}
               selected={editing?.kind === "block" ? editing.index : null}
               onSelect={(i) => {
@@ -1249,7 +1266,8 @@ function SmartFilter({
   onChange: (patch: Record<string, unknown>) => void;
 }) {
   const decade = typeof filter?.yearFrom === "number" ? String(filter.yearFrom) : "";
-  const keywords = Array.isArray(filter?.keywords) ? (filter.keywords as string[]).join(", ") : "";
+  const [keywordInput, setKeywordInput] = useState<string>();
+  const keywords = Array.isArray(filter?.keywords) ? filter.keywords.join(", ") : "";
   const minutes = (value: unknown) => {
     const n = Number(value);
     if (!n) return "";
@@ -1311,15 +1329,18 @@ function SmartFilter({
       >
         <Input
           id="smart-keyword"
-          value={keywords}
-          onChange={(e) =>
+          value={keywordInput ?? keywords}
+          onBlur={() => setKeywordInput(undefined)}
+          onChange={(e) => {
+            const raw = e.currentTarget.value;
+            setKeywordInput(raw);
             onChange({
-              keywords: e.currentTarget.value
+              keywords: raw
                 .split(",")
                 .map((s) => s.trim())
                 .filter(Boolean),
-            })
-          }
+            });
+          }}
           placeholder={t("space, heist")}
         />
       </Field>

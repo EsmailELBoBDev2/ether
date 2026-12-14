@@ -485,8 +485,8 @@ func (s *Service) insertSpecTx(ctx context.Context, tx *sql.Tx, sp core.Collecti
 	}
 	now := s.now().Unix()
 	args := append([]any{id, owner, now, now}, specDocumentArgs(js)...)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO collections_specs(id,slug,builtin,owner_user_id,created_at,updated_at,spec_json,browse_group,browse_rank,browse_type,browse_mode)
-		VALUES(?, '', 0, ?, ?, ?, ?, ?, ?, ?, ?)`, args...); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO collections_specs(id,slug,builtin,owner_user_id,created_at,updated_at,spec_json,browse_group,browse_rank,browse_type,browse_mode,card_name_folded)
+		VALUES(?, '', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, args...); err != nil {
 		return 0, err
 	}
 	return id, nil
@@ -587,13 +587,15 @@ func (s *Service) deleteRowTx(ctx context.Context, id int64, prunePages bool) er
 	return tx.Commit()
 }
 
+var errIncompleteBuild = upstreamError{core.ErrSourceUnavailable}
+
 // saveBuild persists a build's members and report.
 func (s *Service) saveBuild(ctx context.Context, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []string, hash string, at time.Time) (time.Time, error) {
-	changedAt, _, err := s.saveBuildWithRefs(ctx, id, expected, resolved, keys, unshared, itemCount, warnings, hash, at)
+	changedAt, _, err := s.saveBuildWithRefs(ctx, id, expected, resolved, keys, unshared, itemCount, warnings, hash, at, false)
 	return changedAt, err
 }
 
-func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []string, hash string, at time.Time) (time.Time, []string, error) {
+func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []string, hash string, at time.Time, incomplete bool) (time.Time, []string, error) {
 	wj, _ := json.Marshal(warnings)
 	if warnings == nil {
 		wj = []byte("[]")
@@ -619,13 +621,22 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 		q = `UPDATE collections_specs SET ` + specDocumentColumns
 		args = specDocumentArgs(resolved)
 	}
-	result, err := tx.ExecContext(ctx, q+` WHERE id=? AND spec_json=?`, append(args, id, expected)...)
+	q += ` WHERE id=? AND spec_json=?`
+	if incomplete {
+		// The row can acquire a build after it was read, including on another
+		// node. Check before changing the spec, member rows or report.
+		q += ` AND last_built_at=0`
+	}
+	result, err := tx.ExecContext(ctx, q, append(args, id, expected)...)
 	if err != nil {
 		return time.Time{}, nil, err
 	}
 	if n, err := result.RowsAffected(); err != nil {
 		return time.Time{}, nil, err
 	} else if n != 1 {
+		if incomplete {
+			return time.Time{}, nil, errIncompleteBuild
+		}
 		return time.Time{}, nil, errBuildSuperseded
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=? AND (pos<0 OR pos>=?)`, id, len(keys)); err != nil {
@@ -762,11 +773,6 @@ func (s *Service) loadMembersWithRefs(ctx context.Context, id int64) ([]core.Rat
 		}
 	}
 	return out, outRefs, unshared, nil
-}
-
-func (s *Service) loadMembersMany(ctx context.Context, ids []int64) (map[int64][]core.RatingKey, map[int64]map[core.RatingKey]bool, error) {
-	keysByID, _, unsharedByID, err := s.loadMembersManyWithRefs(ctx, ids)
-	return keysByID, unsharedByID, err
 }
 
 func (s *Service) loadMembersManyWithRefs(ctx context.Context, ids []int64) (map[int64][]core.RatingKey, map[int64][]string, map[int64]map[core.RatingKey]bool, error) {

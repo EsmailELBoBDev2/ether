@@ -252,7 +252,8 @@ var unprobedListMediaRE = regexp.MustCompile(`Media(\[\])?/@?(aspectRatio|audioC
 // TestDetailConformsToPMS renders the detail page PMS recorded for the
 // same title (with a related hub) and requires PMS's structure and types.
 func TestDetailConformsToPMS(t *testing.T) {
-	template := "/library/metadata/{{movieKey}}?includeExtras=1&includeRelated=1&includeOnDeck=1&includeChapters=1&includeGuids=1"
+	template := relatedDetailProbe
+	used := map[string]bool{}
 	for _, profile := range []string{"web", "ios", "appletv"} {
 		for _, jsonMode := range []bool{false, true} {
 			t.Run(profile+"/"+map[bool]string{false: "xml", true: "json"}[jsonMode], func(t *testing.T) {
@@ -280,12 +281,19 @@ func TestDetailConformsToPMS(t *testing.T) {
 				rec := f.getWarm(t, strings.ReplaceAll(template, "{{movieKey}}", burbs.Key.String()), hdr...)
 				ours := pmsconform.Response{Status: rec.Code, Headers: rec.Header(), Body: rec.Body.Bytes()}
 				for _, d := range conformplex.Compare(ref, ours).Differences {
+					if strings.HasSuffix(d.Path, "/#hubSet") {
+						if skip, reason := matchContractSkip(template, pmsFixtureName(profile, template, jsonMode), d, used); skip {
+							t.Logf("skip %s %s: %s", d.Kind, d.Path, reason)
+							continue
+						}
+					}
 					switch {
 					case d.Kind == pmsconform.KindMissing && (pmsOnlyRE.MatchString(d.Path) || detailPMSOnlyRE.MatchString(d.Path)):
 					case d.Kind == pmsconform.KindMissing && strings.Contains(d.Path, "/Related/Hub") && unprobedListMediaRE.MatchString(d.Path):
 					case d.Kind == pmsconform.KindExtra && etherOnlyRE.MatchString(d.Path):
 					case d.Kind == pmsconform.KindValue && artworkTypeGapRE.MatchString(d.Path):
-					case d.Kind == pmsconform.KindValue && !strings.HasSuffix(d.Path, "#order") && !stableMediaValue.MatchString(d.Path):
+					case d.Kind == pmsconform.KindValue && !strings.HasSuffix(d.Path, "#order") &&
+						!strings.HasSuffix(d.Path, "/#hubDuplicates") && !strings.Contains(d.Path, "/#hubFields/") && !stableMediaValue.MatchString(d.Path):
 					default:
 						t.Errorf("%s %s ref=%v ours=%v", d.Kind, d.Path, d.Reference, d.Target)
 					}

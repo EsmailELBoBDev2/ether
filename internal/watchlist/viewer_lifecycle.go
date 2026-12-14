@@ -11,6 +11,7 @@ import (
 // Per-viewer lifecycle for this component's tables: how a viewer's rows
 // are purged on removal and moved on merge. See store.RegisterViewerTable.
 func init() {
+	store.RegisterViewerTable("watchlist", "watchlist_title_alerts", "user_id", store.ViewerMergeDrop)
 	store.RegisterViewerTable("watchlist", "watchlist_items", "user_id", store.ViewerMergeMove, "item_key", "source")
 	// Runs after watchlist_items, whose triggers advance the destination's
 	// revision during a merge.

@@ -268,6 +268,28 @@ var accelCandidates = []accelCandidate{
 	{name: AccelAMF, h264: "h264_amf", hevc: "hevc_amf", av1: "av1_amf", platform: []string{"windows"}},
 }
 
+var softwareAccelModes = []string{AccelNone, "cpu", "software"}
+
+// AccelModes returns the configuration choices across all platforms.
+// Device detection determines which hardware choices are available locally.
+func AccelModes() []string {
+	modes := append([]string{"auto"}, softwareAccelModes...)
+	for _, candidate := range accelCandidates {
+		modes = append(modes, candidate.name)
+	}
+	return modes
+}
+
+// IsHardwareAccel reports whether mode explicitly selects a hardware encoder family.
+func IsHardwareAccel(mode string) bool {
+	for _, candidate := range accelCandidates {
+		if candidate.name == mode {
+			return true
+		}
+	}
+	return false
+}
+
 func nvencDevice(hw core.HWAccel) string {
 	if hw.Name != AccelNVENC {
 		return ""
@@ -479,7 +501,7 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 	if mode == "" {
 		mode = "auto"
 	}
-	if mode == AccelNone || mode == "cpu" || mode == "software" {
+	if slices.Contains(softwareAccelModes, mode) {
 		d.log.Info("hardware acceleration disabled by config")
 		return cpu, "Hardware acceleration is turned off in settings."
 	}

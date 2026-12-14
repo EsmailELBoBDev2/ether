@@ -345,6 +345,9 @@ func (c *Catalog) fetchMovieDetails(ctx context.Context, id int64) error {
 		c.emitMetadataError(core.MovieKey(id), core.TypeMovie, err)
 		return err
 	}
+	if core.MetadataRefreshRequested(ctx) && (d == nil || d.ID != id) {
+		return fmt.Errorf("catalog: invalid movie details for %d", id)
+	}
 	t := c.movieDetailsToTitle(ctx, d)
 	var crowd *detailExtra
 	if d.Recommendations != nil {
@@ -359,6 +362,9 @@ func (c *Catalog) fetchShowDetails(ctx context.Context, id int64) error {
 	if err != nil {
 		c.emitMetadataError(core.ShowKey(id), core.TypeShow, err)
 		return err
+	}
+	if core.MetadataRefreshRequested(ctx) && (d == nil || d.ID != id) {
+		return fmt.Errorf("catalog: invalid show details for %d", id)
 	}
 	t := c.tvDetailsToTitle(ctx, d)
 	var crowd *detailExtra
@@ -432,8 +438,9 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		}
 		return &st.t, nil
 	}
+	strict := scheduleRefresh(ctx)
 	if c.refreshMissed(showRefreshKey(id)) {
-		if err == nil {
+		if err == nil && !strict {
 			return &st.t, nil
 		}
 		return nil, core.ErrNotFound
@@ -453,8 +460,12 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		}
 		return c.storeShowDetails(ctx, t, d, crowd)
 	}
-	if ferr := c.hydrate(ctx, showRefreshKey(id), c.listReadWait(err == nil && st.detail, fromList), fetch); ferr != nil {
-		if err == nil {
+	wait := c.listReadWait(err == nil && st.detail, fromList)
+	if strict {
+		wait = hydrateWait
+	}
+	if ferr := c.hydrate(ctx, showRefreshKey(id), wait, fetch); ferr != nil {
+		if err == nil && !strict {
 			return &st.t, nil
 		}
 		return nil, ferr
@@ -535,8 +546,9 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 		}
 		return &stored.t, nil
 	}
+	strict := scheduleRefresh(ctx)
 	if c.refreshMissed(seasonRefreshKey(showID, season)) {
-		if lerr != nil {
+		if lerr != nil || strict {
 			return nil, core.ErrNotFound
 		}
 		return &stored.t, nil
@@ -551,6 +563,9 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 	// A forced refresh is synchronous; a mirrored season is served while it
 	// refreshes; a season with no episodes stored waits briefly.
 	wait := c.readWait(lerr == nil && stored.detail && mirrored)
+	if strict {
+		wait = hydrateWait
+	}
 	if deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool); deferred {
 		wait = hydrateBudget
 	}
@@ -558,7 +573,7 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 		wait = hydrateBudget
 	}
 	if err := c.hydrate(ctx, seasonRefreshKey(showID, season), wait, fetch); err != nil {
-		if lerr == nil {
+		if lerr == nil && !strict {
 			return &stored.t, nil
 		}
 		return nil, err
@@ -1342,7 +1357,7 @@ func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.Rating
 			anchor := byKey[w.from]
 			choice, known := choices[anchor.ShowKey]
 			if known && providerLayout(&choice.title, choice.order) {
-				cond := ` WHERE e.show_key=? AND e.provider=? AND e.order_kind=? AND e.season>0 AND ((e.provider<>'manual' AND d.key IS NULL AND e.air_date<>'' AND e.air_date<=?) OR ((e.provider='manual' OR d.key IS NOT NULL) AND t.released_ts<>0 AND t.released_ts<=?)) AND t.adult=0
+				cond := ` WHERE e.show_key=? AND e.provider=? AND e.order_kind=? AND e.season>0 AND ((e.provider<>'manual' AND d.key IS NULL AND e.air_date<>'' AND e.air_date<=?) OR ((e.provider='manual' OR d.key IS NOT NULL) AND t.release_known=1 AND t.released_ts<=?)) AND t.adult=0
  AND (a.episode_key IS NOT NULL AND (e.season>a.season OR (e.season=a.season AND e.episode>a.episode))
  OR (a.episode_key IS NULL AND (?=0 OR e.air_date>?)))`
 				bind := []any{w.from, anchor.ShowKey, choice.order.Source, choice.order.Kind, now.UTC().Format(time.DateOnly), now.Unix(), anchor.Season, anchor.Released.UTC().Format(time.DateOnly)}
@@ -1374,10 +1389,10 @@ func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.Rating
 				cond += ` AND NOT EXISTS(SELECT 1 FROM state_watch watched WHERE watched.user_id=? AND watched.rating_key=catalog_titles.key AND ` + continueFinishedSQL("watched") + ` LIMIT 1 OFFSET 0)`
 				wargs = append(wargs, *uid)
 			}
-			w.query = `FROM (SELECT key,season,episode,adult,released_ts FROM catalog_titles` +
+			w.query = `FROM (SELECT key,season,episode,adult,released_ts,release_known FROM catalog_titles` +
 				c.indexedBy("catalog_titles_show") + ` WHERE type='episode' AND show_key=? AND ` + cond +
 				` ORDER BY season,episode LIMIT 8) AS t
- WHERE t.adult=0 AND t.released_ts<>0 AND t.released_ts<=? ORDER BY t.season,t.episode LIMIT 1 OFFSET ?`
+ WHERE t.adult=0 AND t.release_known=1 AND t.released_ts<=? ORDER BY t.season,t.episode LIMIT 1 OFFSET ?`
 			w.args = append(wargs, now.Unix())
 		}
 	}

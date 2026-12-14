@@ -169,9 +169,9 @@ func TestMatchingAirDateShowsAndIndexPlan(t *testing.T) {
 				SELECT show_key, season FROM catalog_titles WHERE type = 'season' AND release_known = 1 AND adult = 0 AND season > 0 AND child_count > 0 AND released_ts >= ? AND released_ts <= ?
 				UNION ALL
 				SELECT e.show_key, e.season FROM catalog_titles e WHERE e.type = 'episode' AND e.release_known = 1 AND e.season > 0 AND e.episode = 1 AND e.released_ts >= ? AND e.released_ts <= ?
-					AND NOT EXISTS (SELECT 1 FROM catalog_titles sn WHERE sn.type = 'season' AND sn.show_key = e.show_key AND sn.season = e.season AND sn.child_count > 0 AND sn.release_known = 1 AND sn.released_ts < ?)
+					AND NOT EXISTS (SELECT 1 FROM catalog_titles sn WHERE sn.type = 'season' AND sn.show_key = e.show_key AND sn.season = e.season AND sn.child_count > 0 AND sn.release_known = 1 AND +sn.released_ts < ?)
 			) cand
-			WHERE NOT EXISTS (SELECT 1 FROM catalog_titles s2 WHERE s2.type = 'season' AND s2.show_key = cand.show_key AND s2.season > cand.season AND s2.child_count > 0 AND s2.release_known = 1 AND s2.released_ts < ?)
+			WHERE NOT EXISTS (SELECT 1 FROM catalog_titles s2 WHERE s2.type = 'season' AND s2.show_key = cand.show_key AND s2.season > cand.season AND s2.child_count > 0 AND s2.release_known = 1 AND +s2.released_ts < ?)
 			AND NOT EXISTS (SELECT 1 FROM catalog_titles e2 WHERE e2.type = 'episode' AND e2.show_key = cand.show_key AND e2.season > cand.season AND e2.episode > 0 AND e2.release_known = 1 AND e2.released_ts < ?)`,
 			args: []any{lo, cutoff - 1, lo, cutoff - 1, cutoff, cutoff, cutoff},
 			want: []string{"released_ts>? AND released_ts<?", "catalog_titles_show_seasons", "catalog_titles_season_episode_aired"},

@@ -185,11 +185,10 @@ export function CatalogBrowser({
   embedded = false,
   headerActions,
   libraryScope,
-  onAISpec,
 }: {
   embedded?: boolean;
   heading?: string;
-  headerActions?: ReactNode;
+  headerActions?: ReactNode | ((aiSpec: CollectionSpec | null | undefined) => ReactNode);
   ruleFilter?: { ruleVisibility: string; rules: string; ruleFallback: string };
   /** Pin the browser to one library: its id, media type, plus its saved filter ANDed in. */
   libraryScope?: {
@@ -202,7 +201,6 @@ export function CatalogBrowser({
   };
   /** Browse one collection's titles, in its own order, instead of the catalogue. */
   collection?: CollectionSpec;
-  onAISpec?: (spec: CollectionSpec | null) => void;
   params: URLSearchParams;
   setParams: (p: URLSearchParams, options?: { replace?: boolean }) => void;
   refreshHealth: () => Promise<void>;
@@ -449,9 +447,6 @@ export function CatalogBrowser({
   const aiResult = !collection ? ai.result : null;
   const aiActive = !!aiResult;
   useEffect(() => {
-    onAISpec?.(aiResult?.spec ?? null);
-  }, [aiResult?.spec, onAISpec]);
-  useEffect(() => {
     if (
       !collection &&
       ai.enabled &&
@@ -625,6 +620,15 @@ export function CatalogBrowser({
                 {t("Unmatched files")}
               </Button>
             ) : null}
+            {typeof headerActions === "function"
+              ? headerActions(
+                  aiResult
+                    ? aiResult.preview && !aiResult.busy
+                      ? aiResult.spec
+                      : undefined
+                    : null,
+                )
+              : headerActions}
             {canAdd ? (
               <Button
                 size="sm"

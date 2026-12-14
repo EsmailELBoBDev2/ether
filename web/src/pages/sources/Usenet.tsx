@@ -439,6 +439,7 @@ export function UsenetProviders({
     setError(null);
     try {
       await commit(list, index < providers.length ? t("Provider saved") : t("Provider added"));
+      if (saved?.password !== draft.password) speedTest.forget();
       setEditing(null);
     } catch (e) {
       setError(e);
@@ -513,7 +514,22 @@ export function UsenetProviders({
   }
 
   const savedProvider = editing ? providers.find((p) => p.id === editing.draft.id) : undefined;
-  const speedTest = useProviderSpeed("usenet", savedProvider?.id);
+  const speedTest = useProviderSpeed(
+    "usenet",
+    savedProvider?.id,
+    JSON.stringify([
+      savedProvider?.id,
+      savedProvider?.host,
+      savedProvider?.port,
+      savedProvider?.tls,
+      savedProvider?.username,
+      savedProvider?.connections,
+      savedProvider?.enabled,
+      savedProvider?.backfill,
+      savedProvider?.backbone,
+      savedProvider?.minIdle,
+    ]),
+  );
 
   if (config.error) return <ErrorPanel error={config.error} onRetry={() => void config.reload()} />;
   if (!cfg) return <LoadingRows rows={3} />;

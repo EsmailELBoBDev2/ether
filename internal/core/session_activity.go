@@ -40,6 +40,13 @@ const (
 // ownership-checked player timelines may renew it; playlist polls may not.
 type SessionActivity interface{ PlaybackState(state string) }
 
+// OutputStopped reports whether an output is waiting to be retired after a
+// player stop. Start handlers use it before reusing an existing output.
+func OutputStopped(output HLSSession) bool {
+	stopped, ok := output.(interface{ PlaybackStopped() bool })
+	return ok && stopped.PlaybackStopped()
+}
+
 // MediaAccessTracker is an optional output-session extension reporting when
 // client-facing media bytes (segments, init segments, or HTTP stream bytes —
 // never session creation, playlists, or paused timelines) were last served.

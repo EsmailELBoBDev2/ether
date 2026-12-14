@@ -799,8 +799,8 @@ func NormalizeCodec(c string) string {
 
 // IsImageSubtitle reports whether a subtitle codec is bitmap-based.
 func IsImageSubtitle(codec string) bool {
-	switch codec {
-	case "pgs", "vobsub", "dvbsub", "xsub", "hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle":
+	switch core.SubtitleCodecName(codec) {
+	case "pgs", "vobsub", "dvbsub", "xsub":
 		return true
 	}
 	return false

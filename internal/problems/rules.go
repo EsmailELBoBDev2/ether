@@ -39,7 +39,9 @@ type Occurrence struct {
 	// Scopes turn on extra detail logging for a repeated problem.
 	Scopes []string
 	// Count is how many signals this occurrence stands for (thresholds).
-	Count int
+	Count     int
+	threshold int
+	window    time.Duration
 	// Tally adds to the problem's running count of repeats (server errors
 	// read from the log, counted per scan).
 	Tally int

@@ -10,11 +10,11 @@ import (
 )
 
 func (s *Server) sectionCollectionOrder(ctx context.Context, sub, sort string) (frontend.CollectionOrderRequest, bool, error) {
-	if sub == "collections" {
+	if sub == "collections" || sub == "collection" {
 		mode, err := frontend.ConfiguredCollectionTabOrder(ctx, s.collections())
 		if err != nil || mode != "" {
 			// The collection reader applies the saved order before paging.
-			return frontend.CollectionOrderRequest{}, mode != "", err
+			return frontend.CollectionOrderRequest{Mode: mode}, mode != "", err
 		}
 	}
 	return plexCollectionOrder(sort), false, nil
@@ -31,9 +31,8 @@ func applySectionCollectionRank(rows []model.Metadata, offset int) {
 }
 
 func plexCollectionOrder(sort string) frontend.CollectionOrderRequest {
-	field, _, _ := strings.Cut(sort, ",")
-	name, direction, _ := strings.Cut(field, ":")
-	switch strings.ToLower(name) {
+	name, direction := parseSortParam(strings.ToLower(sort))
+	switch name {
 	case "title", "titlesort":
 		return frontend.CollectionOrderRequest{Mode: frontend.CollectionOrderAlphabetical, Reverse: strings.EqualFold(direction, "desc")}
 	case "addedat", "originallyavailableat":

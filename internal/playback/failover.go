@@ -1879,7 +1879,8 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	var perr error
 	var facts *probeCache
 	prober := "cache"
-	if len(cached) > 0 && cached[0] != nil && cached[0].releaseID == res.Release.ID && cached[0].info.Size == src.Size() && !cached[0].info.Estimated && !cached[0].info.StreamListIncomplete &&
+	if len(cached) > 0 && cached[0] != nil && cached[0].releaseID == res.Release.ID && cached[0].info.Size == src.Size() &&
+		(cached[0].fileScope == "" || cached[0].fileScope == encodeFileScope(res.Release.SelectedFileScope())) && !cached[0].info.Estimated && !cached[0].info.StreamListIncomplete &&
 		(s.caps.Protocol != "vela" || (cached[0].info.Duration > 0 && cached[0].info.HasPlayableMedia())) &&
 		(cached[0].nzbHash == "" || (len(res.NZB) > 0 && cached[0].nzbHash == nzbHash(res.NZB))) {
 		facts = cached[0]
@@ -2523,14 +2524,18 @@ func (m *Manager) startIndexFill(parent context.Context, g *generation) {
 		}
 		s.mu.Unlock()
 		g.markIndexReady()
-		if m.resume != nil {
-			m.resume.noteLiveIndex(s.ident.userID, s.ident.key, g.releaseID(), points, source)
+		if m.resume != nil && g.res != nil && len(g.res.NZB) > 0 {
+			m.resume.noteLiveIndex(s.ident.userID, s.ident.key, g.res.Release, g.res.NZB, g.src.Size(), points, source)
 			saveParent := m.ctx
 			if core.IsWarmExtras(parent) {
 				saveParent = parent
 			}
+			g.resumeWriteMu.Lock()
 			ctx, cancel := context.WithTimeout(saveParent, 5*time.Second)
-			if err := m.resume.saveIndex(ctx, s.ident.userID, s.ident.key, g.releaseID(), keyframesOf(points), source); err != nil {
+			err := m.resume.saveIndexForFile(ctx, s.ident.userID, s.ident.key, g.res.Release, g.res.NZB, g.src.Size(), keyframesOf(points), source)
+			cancel()
+			g.resumeWriteMu.Unlock()
+			if err != nil {
 				if store.IsUnavailable(err) {
 					// Only an optimisation for later resumes; the stream
 					// itself never needs it.
@@ -2539,7 +2544,6 @@ func (m *Manager) startIndexFill(parent context.Context, g *generation) {
 					m.log.Warn("save resume keyframe index failed", "key", s.ident.key, "err", err)
 				}
 			}
-			cancel()
 		}
 	}()
 }
@@ -3978,12 +3982,21 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 	go func() {
 		func() {
 			defer m.endResumeSave()
+			// If the background fill ran before this write, its UPDATE could
+			// find no selection yet. Read the index after taking the same lock
+			// so either this insert or the late write always carries it.
+			g.resumeWriteMu.Lock()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if err := m.resume.putWithProbe(ctx, rec, nzb, points, info); err != nil {
+			indexed := g.infoSnapshot()
+			savedInfo := info
+			savedInfo.Keyframes, savedInfo.KeyframesSource = indexed.Keyframes, indexed.KeyframesSource
+			err := m.resume.putWithProbe(ctx, rec, nzb, savedInfo.Keyframes, savedInfo)
+			g.resumeWriteMu.Unlock()
+			if err != nil {
 				m.log.Warn("save resume record failed", "key", rec.key, "err", err)
 			}
-			m.persistReleaseProbe(ctx, rec.release, nzb, info)
+			m.persistReleaseProbe(ctx, rec.release, nzb, savedInfo)
 			if rec.key.IsPluginKey() {
 				m.persistItemProbe(ctx, rec.key, info)
 			}
@@ -4018,7 +4031,12 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 			}
 			liveHash = nzbHash(next)
 			rec.previousHash = nzbHash(nzb)
-			info := g.infoSnapshot()
+			var info core.MediaInfo
+			scope := rec.release.SelectedFileScope()
+			if boundProbeSelection(scope, rec.size, liveHash, torrentProbeIdentity(next)).matches(
+				boundProbeSelection(scope, rec.size, rec.previousHash, torrentProbeIdentity(nzb))) {
+				info = g.infoSnapshot()
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			err := m.resume.putWithProbe(ctx, rec, next, info.Keyframes, info)
 			cancel()
@@ -4126,7 +4144,7 @@ func (m *Manager) resumePointForTitle(ctx context.Context, userID int64, key cor
 			return nil, nil
 		}
 		if payload {
-			if pts, err := m.resume.loadIndex(ctx, userID, key, live.Release.ID); err == nil {
+			if pts, _, err := m.resume.loadIndexWithSource(ctx, userID, key, live.Release.ID, indexBinding(live.payloadHash(), live.Release.SelectedFileScope())); err == nil {
 				live.Keyframes = pts
 			}
 		}
@@ -4158,7 +4176,7 @@ func (m *Manager) resumePointForTitle(ctx context.Context, userID int64, key cor
 	}
 	point := rec.point(nzb)
 	if payload {
-		point.Keyframes, err = m.resume.loadIndex(ctx, userID, key, rec.releaseID)
+		point.Keyframes, _, err = m.resume.loadIndexWithSource(ctx, userID, key, rec.releaseID, indexBinding(rec.nzbHash, rec.release.SelectedFileScope()))
 		if err != nil {
 			return nil, err
 		}

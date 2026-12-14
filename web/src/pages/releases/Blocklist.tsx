@@ -21,6 +21,7 @@ import { formatDateTime, relativeTime } from "../../lib/format";
 import { useAsync, useDebouncedValue } from "../../lib/hooks";
 import { releaseConsole, type BlockEntry } from "../../lib/releases";
 import { releaseTitleHref } from "../libraries/browser/releaseTitleHref";
+import { ReleaseHealthBadge } from "./ReleaseHealthBadge";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 
 /** Releases Ether will never pick: failed health checks and failovers, plus owner blocks. */
@@ -156,6 +157,12 @@ export function BlocklistTab() {
                   ) : (
                     <Badge variant="secondary">{t("Automatic")}</Badge>
                   ),
+              },
+              {
+                key: "health",
+                header: t("Health"),
+                cell: (e) =>
+                  e.health?.source === "check" ? <ReleaseHealthBadge health={e.health} /> : "—",
               },
               {
                 key: "at",

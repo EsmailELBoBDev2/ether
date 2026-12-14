@@ -268,12 +268,23 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 			continue
 		}
 		entries := make([]core.NeutralEntryRef, 0, len(snap.Entries))
-		seenEntries := map[core.NeutralEntryRef]bool{}
+		type entryIdentity struct{ kind, id string }
+		seenEntries := make(map[entryIdentity]int, len(snap.Entries))
 		for _, ref := range snap.Entries {
-			if ref.ID == "" || seenEntries[ref] {
+			if ref.ID == "" {
 				continue
 			}
-			seenEntries[ref] = true
+			identity := entryIdentity{ref.Kind, ref.ID}
+			if index, seen := seenEntries[identity]; seen {
+				// Keep the first position and first supplied badge.
+				entry := &entries[index]
+				if entry.Badge == "" {
+					entry.Badge = ref.Badge
+				}
+				entry.Watchlist = entry.Watchlist || ref.Watchlist
+				continue
+			}
+			seenEntries[identity] = len(entries)
 			entries = append(entries, ref)
 		}
 		snap.Entries = entries[:min(len(entries), 1000)]

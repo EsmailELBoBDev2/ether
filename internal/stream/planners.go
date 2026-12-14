@@ -1452,10 +1452,11 @@ func (b *builder) planZIP(ctx context.Context, vols []*postedFile) (*plan, error
 		verified[k] = true
 		av[k] = archive.Volume{R: b.reader(ctx, pf), Size: s}
 	}
-	members, err := archive.ListZIP(av)
+	entries, err := archive.ReadZIPDirectory(av)
 	if err != nil {
 		return nil, fmt.Errorf("stream: zip %s: %w", vols[0].Name(), err)
 	}
+	members := archive.ZIPDirectoryMembers(entries)
 	nvHint, nv := b.nonVideoArchiveHint()
 	var m *archive.Member
 	if nv {
@@ -1486,8 +1487,12 @@ func (b *builder) planZIP(ctx context.Context, vols []*postedFile) (*plan, error
 			}
 			return nil, fmt.Errorf("stream: zip %s: %s: %w", vols[0].Name(), m.Name, err)
 		}
+		resolved, _, err := m.ResolveStoredZIP(av)
+		if err != nil {
+			return nil, fmt.Errorf("stream: zip %s: %s: %w", vols[0].Name(), m.Name, err)
+		}
 		p := newPlan(b.rel, kindZIP, path.Base(m.Name), m.Size, vols, info, verified)
-		p.concatExt = m.Extents
+		p.concatExt = resolved.Extents
 		p.rawNonVideo = nv
 		p.resolvedMember = nv
 		return p, p.init()

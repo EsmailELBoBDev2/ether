@@ -5,10 +5,8 @@ package plexguid
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -23,6 +21,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/plexprovider"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -114,12 +113,11 @@ type Service struct {
 	// as a legacy namesake. repairMappings drains it before advancing its scan
 	// cursor so those rows are re-verified within seconds; a full queue drops
 	// the request and the background scan eventually reaches the row.
-	priority        chan core.RatingKey
-	prioQueued      map[core.RatingKey]bool
-	flights         map[core.RatingKey]*resolveFlight
-	creditFlights   map[core.RatingKey]*creditFlight
-	creditFails     map[core.RatingKey]time.Time
-	recordedPersons map[string]recordedPerson
+	priority      chan core.RatingKey
+	prioQueued    map[core.RatingKey]bool
+	flights       map[core.RatingKey]*resolveFlight
+	creditFlights map[creditRevision]*creditFlight
+	creditFails   map[core.RatingKey]creditFailure
 }
 
 type resolveFlight struct {
@@ -184,7 +182,10 @@ func (s *Service) ClientIdentifier() string {
 
 func (s *Service) Close() {
 	s.closeOne.Do(func() {
+		// Synchronize with request-driven lookups adding themselves to wg.
+		s.mu.Lock()
 		s.cancel()
+		s.mu.Unlock()
 		s.wg.Wait()
 	})
 }
@@ -546,6 +547,15 @@ func (s *Service) queueRepair(k core.RatingKey) bool {
 
 // Cached returns only current proofs and queues older ones without network I/O.
 func (s *Service) Cached(ctx context.Context, k core.RatingKey) string {
+	return s.cached(ctx, k, true)
+}
+
+// PeekCached reads the current verified mapping without queuing a refresh.
+func (s *Service) PeekCached(ctx context.Context, k core.RatingKey) string {
+	return s.cached(ctx, k, false)
+}
+
+func (s *Service) cached(ctx context.Context, k core.RatingKey, queueRefresh bool) string {
 	var guid string
 	var hasIdentity, staleCredits, collision bool
 	_ = s.db.QueryRowContext(ctx, `SELECT m.guid, `+identityExists+`, `+staleCreditsRule+`, `+childGUIDCollision+` FROM plexguid_mappings m WHERE m.rating_key=? AND m.checked_at>? AND `+identityVerified, int64(k), time.Now().Add(-cacheTTL).Unix()).Scan(&guid, &hasIdentity, &staleCredits, &collision)
@@ -553,7 +563,9 @@ func (s *Service) Cached(ctx context.Context, k core.RatingKey) string {
 		return ""
 	}
 	if !hasIdentity || staleCredits || collision {
-		s.enqueuePriority(k)
+		if queueRefresh {
+			s.enqueuePriority(k)
+		}
 		return ""
 	}
 	return guid
@@ -1005,16 +1017,7 @@ func (s *Service) getPage(ctx context.Context, path string, q url.Values) ([]pro
 	if resp.StatusCode != 200 {
 		return nil, 0, fmt.Errorf("Plex metadata HTTP %d", resp.StatusCode)
 	}
-	var body struct {
-		Container struct {
-			TotalSize int            `json:"totalSize"`
-			Metadata  []providerItem `json:"Metadata"`
-		} `json:"MediaContainer"`
-	}
-	if e = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&body); e != nil {
-		return nil, 0, fmt.Errorf("Plex metadata response invalid")
-	}
-	return body.Container.Metadata, body.Container.TotalSize, nil
+	return plexprovider.ReadPage[providerItem](resp.Body)
 }
 
 func (s *Service) getItems(ctx context.Context, path string, q url.Values) ([]providerItem, error) {
@@ -1022,9 +1025,16 @@ func (s *Service) getItems(ctx context.Context, path string, q url.Values) ([]pr
 	return items, err
 }
 
-func (s *Service) getChildren(ctx context.Context, hex string) ([]providerItem, error) {
+func (s *Service) getChildren(ctx context.Context, hex string, parent core.RatingKey, parentGUID string) ([]providerItem, error) {
 	path := "/library/metadata/" + url.PathEscape(hex) + "/children"
+	childKind := "season"
+	if parent.Kind() == core.KindSeason {
+		childKind = "episode"
+	}
 	var all []providerItem
+	var grandparentGUID string
+	var expectedTotal int
+	seen := make(map[string]struct{})
 	for start := 0; start < maxChildrenItems; {
 		q := url.Values{
 			"X-Plex-Container-Start": {strconv.Itoa(start)},
@@ -1035,21 +1045,52 @@ func (s *Service) getChildren(ctx context.Context, hex string) ([]providerItem, 
 		if err != nil {
 			return nil, err
 		}
-		all = append(all, page...)
-		n := len(page)
-		if n == 0 {
-			break
-		}
-		start += n
 		if totalSize > 0 {
-			if start >= totalSize {
-				break
+			if expectedTotal != 0 && totalSize != expectedTotal {
+				return nil, fmt.Errorf("Plex child count changed")
 			}
-		} else if n < childrenPageSize {
-			break
+			expectedTotal = totalSize
 		}
+		end := start + len(page)
+		if end > maxChildrenItems || expectedTotal > maxChildrenItems ||
+			(expectedTotal > 0 && (end > expectedTotal || (end < expectedTotal && len(page) == 0))) {
+			return nil, fmt.Errorf("Plex child list incomplete")
+		}
+		for _, item := range page {
+			if item.GUID != "" {
+				if _, duplicate := seen[item.GUID]; duplicate {
+					return nil, fmt.Errorf("Plex child list repeated a row")
+				}
+				seen[item.GUID] = struct{}{}
+			}
+			if item.Type != childKind {
+				continue
+			}
+			if item.ParentGUID != "" && item.ParentGUID != parentGUID {
+				return nil, fmt.Errorf("Plex child parent does not match")
+			}
+			if childKind == "episode" && item.GrandparentGUID != "" {
+				if grandparentGUID == "" {
+					err := s.db.QueryRowContext(ctx, `SELECT p.parent_guid FROM plexguid_parentage p
+						JOIN plexguid_mappings m ON m.rating_key=p.rating_key AND m.guid=?
+						JOIN plexguid_mappings g ON g.rating_key=p.parent_key AND g.guid=p.parent_guid
+						WHERE p.rating_key=?`, parentGUID, int64(parent)).Scan(&grandparentGUID)
+					if err != nil {
+						return nil, fmt.Errorf("Plex child ancestry unavailable")
+					}
+				}
+				if item.GrandparentGUID != grandparentGUID {
+					return nil, fmt.Errorf("Plex child grandparent does not match")
+				}
+			}
+		}
+		all = append(all, page...)
+		if (expectedTotal > 0 && end == expectedTotal) || (expectedTotal == 0 && len(page) < childrenPageSize) {
+			return all, nil
+		}
+		start = end
 	}
-	return all, nil
+	return nil, fmt.Errorf("Plex child list incomplete")
 }
 
 func (s *Service) clientIdentifier() string {
@@ -1446,7 +1487,7 @@ func (s *Service) resolveSeason(ctx context.Context, k core.RatingKey) (string, 
 		_ = s.storeMapping(ctx, k, identityRecord{}, time.Now().Unix())
 		return "", nil
 	}
-	children, err := s.getChildren(ctx, showHex)
+	children, err := s.getChildren(ctx, showHex, showKey, showGUID)
 	if err != nil {
 		return "", err
 	}
@@ -1495,7 +1536,7 @@ func (s *Service) resolveEpisode(ctx context.Context, k core.RatingKey) (string,
 		_ = s.storeMapping(ctx, k, identityRecord{}, time.Now().Unix())
 		return "", nil
 	}
-	children, err := s.getChildren(ctx, seasonHex)
+	children, err := s.getChildren(ctx, seasonHex, seasonKey, seasonGUID)
 	if err != nil {
 		return "", err
 	}
@@ -1529,7 +1570,7 @@ func (s *Service) resolveEpisode(ctx context.Context, k core.RatingKey) (string,
 }
 
 // A hierarchy proof requires a one-to-one correspondence between GUIDs and
-// positions. Identical rows can be repeated by the provider's pagination.
+// positions.
 func noteChildGUID(seen map[int]string, coordinates map[string]int, index int, guid string) error {
 	if prior := seen[index]; prior != "" && prior != guid {
 		return ErrAmbiguous

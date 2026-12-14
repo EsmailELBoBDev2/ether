@@ -210,6 +210,11 @@ func scoreCandidate(p parsedName, c Candidate) float64 {
 	return score
 }
 
+// TitleScore rates a search result before episode evidence is available.
+func TitleScore(title string, year int, kind string, c Candidate) float64 {
+	return scoreCandidate(parsedName{Title: title, Year: year, IsTV: kind == "tv"}, c)
+}
+
 func diff(a, b int) int {
 	if a < b {
 		return b - a
@@ -244,17 +249,11 @@ func (ix *index) applyEvidence(ctx context.Context, p parsedName, cands []Candid
 		if p.FileYear > 0 && cands[i].Year > p.FileYear+1 {
 			cands[i].Score -= filePredatesDrop
 		}
-		if !p.IsTV || ix.opts.EpisodeChecker == nil || p.Season < 0 || len(p.Episodes) == 0 {
+		if cands[i].Score < ConfidenceBar || !p.IsTV || ix.opts.EpisodeChecker == nil || p.Season < 0 || len(p.Episodes) == 0 {
 			continue
 		}
-		// A multi-episode file needs its first and last episode; the
-		// checker caches per season, so this stays one lookup.
-		eps := []int{p.Episodes[0]}
-		if last := p.Episodes[len(p.Episodes)-1]; last != eps[0] {
-			eps = append(eps, last)
-		}
 		allExist, anyMissing := true, false
-		for _, ep := range eps {
+		for _, ep := range p.Episodes {
 			exists, known := ix.opts.EpisodeChecker(ctx, cands[i].IDs, p.Season, ep)
 			if !known {
 				allExist = false

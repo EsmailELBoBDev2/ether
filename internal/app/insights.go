@@ -77,10 +77,9 @@ func (a *App) buildInsights() {
 		}
 		e := a.media.Stats()
 		return stats.StreamSample{MemoryHits: e.MemoryHits, DiskHits: e.DiskHits, BlocksFetched: e.BlocksFetched, BytesFetched: e.BytesFetched, Hedges: e.Hedges, HedgeWins: e.HedgeWins, LinkRefreshes: e.LinkRefreshes, Errors: e.Errors}, true
-	}, Newsletter: func(ctx context.Context, html string) error {
-		now := time.Now().UTC()
-		html = problems.AppendWeekly(html, a.problemsService().WeeklySection(ctx, now.Add(-7*24*time.Hour)))
-		a.emitDigestScheduled("weekly", now.Add(-7*24*time.Hour), now, 0, 0)
+	}, Newsletter: func(ctx context.Context, report stats.NewsletterReport) error {
+		html := problems.AppendWeekly(report.HTML, a.problemsService().WeeklySection(ctx, report.Since))
+		a.emitDigestScheduled("weekly", report.Since, report.Until, int(report.Completed), report.UniqueViewers)
 		return a.notifications.Emit(ctx, notify.Event{Kind: "newsletter.weekly", Title: "Your week on Ether", Message: "Weekly viewing summary", HTML: html})
 	}})
 	if a.playLogs != nil {

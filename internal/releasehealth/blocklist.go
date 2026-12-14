@@ -19,6 +19,7 @@ import (
 )
 
 const maxBlocklistBytes = 8 << 20
+const maxScopedEntriesPerKey = 32
 
 type listEntry struct {
 	scopes []string
@@ -58,6 +59,7 @@ func parseList(r io.Reader) (map[string][]listEntry, error) {
 	limited := &io.LimitedReader{R: r, N: maxBlocklistBytes + 1}
 	scanner := bufio.NewScanner(limited)
 	out := make(map[string][]listEntry)
+	overflow := make(map[string]struct{})
 	valid := false
 	header := false
 	invalid := 0
@@ -73,7 +75,11 @@ func parseList(r io.Reader) (map[string][]listEntry, error) {
 		if len(strings.TrimSpace(scanner.Text())) == 0 {
 			continue
 		}
-		if json.Unmarshal(scanner.Bytes(), &row) != nil {
+		if err := json.Unmarshal(scanner.Bytes(), &row); err != nil {
+			var syntax *json.SyntaxError
+			if errors.As(err, &syntax) {
+				return nil, err
+			}
 			invalid++
 			continue
 		}
@@ -99,13 +105,21 @@ func parseList(r io.Reader) (map[string][]listEntry, error) {
 			valid = true
 			entry := listEntry{}
 			if row.Verdict == "dead" {
-				entry.scopes = row.Scopes
-				for i, scope := range entry.scopes {
-					entry.scopes[i] = normalizeHost(scope)
-				}
+				entry.scopes = canonicalScopes(row.Scopes)
 			}
-			if len(out[row.Key]) < 32 {
-				out[row.Key] = append(out[row.Key], entry)
+			entries := out[row.Key]
+			switch {
+			case len(entry.scopes) == 0:
+				// An unconditional verdict covers every provider set.
+				out[row.Key] = []listEntry{entry}
+				delete(overflow, row.Key)
+			case slices.ContainsFunc(entries, func(prev listEntry) bool {
+				return len(prev.scopes) == 0 || slices.Equal(prev.scopes, entry.scopes)
+			}):
+			case len(entries) == maxScopedEntriesPerKey:
+				overflow[row.Key] = struct{}{}
+			default:
+				out[row.Key] = append(entries, entry)
 			}
 		default:
 			invalid++
@@ -116,6 +130,9 @@ func parseList(r io.Reader) (map[string][]listEntry, error) {
 	}
 	if (!valid && (!header || invalid > 0)) || limited.N == 0 || wire.N == 0 {
 		return nil, errors.New("invalid or oversized release blocklist")
+	}
+	if len(overflow) > 0 {
+		return nil, errors.New("too many distinct scoped verdicts for a release key")
 	}
 	return out, nil
 }
@@ -145,6 +162,31 @@ func canonicalBackbone(name string) string {
 		return alias
 	}
 	return name
+}
+
+func canonicalScopes(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var scopes []string
+	for _, scope := range raw {
+		host, hostOnly := strings.CutPrefix(normalizeHost(scope), "host:")
+		// Legacy bare scopes can match either a host or a backbone.
+		if host != "" {
+			scopes = append(scopes, "host:"+host)
+		}
+		if !hostOnly {
+			if backbone := canonicalBackbone(scope); backbone != "" {
+				scopes = append(scopes, "backbone:"+backbone)
+			}
+		}
+	}
+	if len(scopes) == 0 {
+		// A scoped row with no usable scopes covers no providers.
+		return []string{""}
+	}
+	slices.Sort(scopes)
+	return slices.Compact(scopes)
 }
 
 // These mappings are only for interpreting blocklist scopes. List only
@@ -188,9 +230,10 @@ func (e listEntry) covers(providers []config.UsenetProvider) bool {
 			backbone = inferredBlocklistBackbone(host)
 		}
 		if !slices.ContainsFunc(e.scopes, func(scope string) bool {
-			hostScope, hostOnly := strings.CutPrefix(scope, "host:")
-			return (hostScope != "" && (host == hostScope || strings.HasSuffix(host, "."+hostScope))) ||
-				(!hostOnly && backbone != "" && backbone == canonicalBackbone(scope))
+			if hostScope, ok := strings.CutPrefix(scope, "host:"); ok {
+				return host == hostScope || strings.HasSuffix(host, "."+hostScope)
+			}
+			return backbone != "" && scope == "backbone:"+backbone
 		}) {
 			return false
 		}

@@ -213,6 +213,7 @@ func (b *Broker) dropPlan(ctx context.Context, id string, force bool) bool {
 	}
 	delete(b.plans, id)
 	b.mu.Unlock()
+	current.uploadReservation.Release()
 	if current.source != nil {
 		b.releasePlanSource(current.source.ID, current.pinned)
 	}

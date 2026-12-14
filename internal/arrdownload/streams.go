@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/vault"
 )
 
 func init() {
+	store.Register("arr_download", 5, `ALTER TABLE arr_download_jobs ADD COLUMN pin_generation BIGINT NOT NULL DEFAULT -1;`)
 	const schema = `
 CREATE TABLE arr_download_streams (
  connection_id TEXT NOT NULL, protocol TEXT NOT NULL, id TEXT NOT NULL,
@@ -53,7 +56,11 @@ func (s *Service) saveCompleted(ctx context.Context, conn, protocol, root string
 		return err
 	}
 	defer tx.Rollback()
+	vaultRefs := map[vault.Key]struct{}{}
 	for i, file := range job.Files {
+		if key := vault.KeyOf(file.Release); key != "" {
+			vaultRefs[key] = struct{}{}
+		}
 		data, err := json.Marshal(file.Release)
 		if err != nil {
 			return err
@@ -63,10 +70,38 @@ func (s *Service) saveCompleted(ctx context.Context, conn, protocol, root string
 			return err
 		}
 	}
+	for key := range vaultRefs {
+		if err := vault.RetainArrStream(ctx, tx, key); err != nil {
+			return err
+		}
+	}
 	if err := saveJob(ctx, tx, conn, protocol, root, job); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE arr_download_jobs SET pin_generation=?
+ WHERE connection_id=? AND protocol=? AND id=?`, firstIndex, conn, protocol, job.ID); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// Apply pending pins only after the descriptor and history transaction commits.
+// A repeat grab can finish a pin operation interrupted after that commit.
+func (s *Service) applyPendingPin(ctx context.Context, conn, protocol string, job Job) {
+	var generation int
+	if err := s.DB.QueryRowContext(ctx, `SELECT pin_generation FROM arr_download_jobs
+ WHERE connection_id=? AND protocol=? AND id=? AND failure='' AND removed=0`,
+		conn, protocol, job.ID).Scan(&generation); err != nil || generation < 0 {
+		return
+	}
+	if err := s.Source.Pin(ctx, conn, job.Files); err != nil {
+		slog.Warn("Could not apply preferred release from Arr download", "connection", conn, "err", err)
+		return
+	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE arr_download_jobs SET pin_generation=-1
+ WHERE connection_id=? AND protocol=? AND id=? AND pin_generation=?`, conn, protocol, job.ID, generation); err != nil {
+		slog.Warn("Could not clear pending Arr preferred release", "connection", conn, "err", err)
+	}
 }
 
 func (s *Service) release(ctx context.Context, conn, id string, index int) (core.Release, error) {

@@ -43,6 +43,7 @@ type ChannelSummary struct {
 	MergedInto    string   `json:"mergedInto,omitempty"`
 	ArchiveDays   int      `json:"archiveDays,omitempty"`
 	Health        string   `json:"health,omitempty"`
+	OwnerGroupIDs []string `json:"ownerGroupIds,omitempty"`
 
 	rawHiddenApps []string
 	numberKey     numberKey
@@ -187,6 +188,11 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 	}
 	for i := range out {
 		out[i].HiddenApps = groupIdx.effectiveHiddenAppsFor(out[i].SourceID, out[i].Group, out[i].ID, out[i].rawHiddenApps, out[i].ShownApps)
+		if out[i].MergedInto == "" {
+			for _, group := range groupIdx.groupMemberships(out[i].SourceID, out[i].Group, out[i].ID, true) {
+				out[i].OwnerGroupIDs = append(out[i].OwnerGroupIDs, group.ID)
+			}
+		}
 	}
 
 	// Natural channel number order, matching AllowedChannels across every

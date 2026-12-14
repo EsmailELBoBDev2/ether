@@ -26,7 +26,7 @@ func TestTitleMatchPostgresUsesUnionForTrigrams(t *testing.T) {
 }
 
 func TestSearchLiteralPostgresQueryAndWalkCount(t *testing.T) {
-	q, args := searchLiteralPostgresQuery("gilded", "'season','episode'", "adult=0 AND ", "popularity", " AND 1=?", []any{1}, 2022, 5)
+	q, args := searchLiteralPostgresQuery("gilded", "'season','episode'", "adult=0 AND ", "popularity", " AND 1=?", []any{1}, 2022, 5, false)
 	if strings.Count(q, "UNION") != 1 || strings.Contains(q, "EXISTS") {
 		t.Fatalf("unexpected postgres searchLiteral SQL: %s", q)
 	}
@@ -34,7 +34,7 @@ func TestSearchLiteralPostgresQueryAndWalkCount(t *testing.T) {
 		t.Fatalf("placeholder count %d != args %d", strings.Count(q, "?"), len(args))
 	}
 
-	qNoGate, argsNoGate := searchLiteralPostgresQuery("gilded", "'season','episode'", "", "popularity", "", nil, 0, 5)
+	qNoGate, argsNoGate := searchLiteralPostgresQuery("gilded", "'season','episode'", "", "popularity", "", nil, 0, 5, false)
 	if strings.Count(qNoGate, "?") != len(argsNoGate) {
 		t.Fatalf("no-gate placeholder count %d != args %d", strings.Count(qNoGate, "?"), len(argsNoGate))
 	}

@@ -376,11 +376,17 @@ func TestBrowseAndMutationsUseViewer(t *testing.T) {
 		if v.ID != 5 {
 			t.Fatal("viewer")
 		}
+		if k != key {
+			return frontend.ErrNotFound
+		}
 		played = k
 		return nil
 	}, SetNotInterestedFunc: func(_ context.Context, v *frontend.Viewer, k frontend.RatingKey, on bool) error {
-		if v.ID != 5 || k != key {
-			t.Fatal("wrong exclusion owner or item")
+		if v.ID != 5 {
+			t.Fatal("wrong exclusion owner")
+		}
+		if k != key {
+			return frontend.ErrNotFound
 		}
 		excluded = on
 		return nil

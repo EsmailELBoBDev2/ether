@@ -403,6 +403,20 @@ func (s *Service) graphicsChannel(c Channel) Channel {
 			s.mu.Unlock()
 		}
 	}
+	// A Channel read can carry the raw guide plan. Keep a matching graphics
+	// plan from the published snapshot for the scheduler's direct callers.
+	if c.clipDuration != nil {
+		s.virtualGuide.mu.RLock()
+		entry := s.virtualGuide.entries[c.ID]
+		s.virtualGuide.mu.RUnlock()
+		if entry != nil && entry.playbackChannel.stripPlan != nil &&
+			entry.playbackChannel.stripPlan.recipe == s.stripRecipe(c) {
+			c.stripPlan = entry.playbackChannel.stripPlan
+		} else {
+			c.stripPlan = nil
+		}
+	}
+
 	return c
 }
 

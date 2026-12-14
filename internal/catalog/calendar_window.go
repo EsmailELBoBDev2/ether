@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"time"
@@ -11,33 +12,41 @@ import (
 
 // CalendarTrendingKeys reads the same persisted weekly TMDB charts as the
 // discovery rows. A calendar read never refreshes those charts synchronously.
-func (c *Catalog) CalendarTrendingKeys(ctx context.Context) []core.RatingKey {
+func (c *Catalog) CalendarTrendingKeys(ctx context.Context) ([]core.RatingKey, error) {
 	var keys []core.RatingKey
 	for _, typ := range []core.MediaType{core.TypeMovie, core.TypeShow} {
-		chart := c.loadTrend(ctx, "trending_week", typ)
-		if chart.fetched.IsZero() || c.now().Sub(chart.fetched) > trendMaxAge {
+		chart, err := c.readTrend(ctx, "trending_week", typ)
+		if !chart.fetched.IsZero() && c.now().Sub(chart.fetched) > trendMaxAge {
+			continue
+		}
+		if err != nil {
+			c.log.WarnContext(ctx, "calendar trend read failed", "type", typ, "error", err)
+			return nil, core.ErrNotAvailable
+		}
+		if chart.fetched.IsZero() {
 			continue
 		}
 		for _, title := range chart.items {
 			keys = append(keys, title.Key)
 		}
 	}
-	return keys
+	return keys, nil
 }
 
 // CalendarWindow reads dated mirror entries using indexed date cursors.
 // The limit is applied after interest and effective schedule selection.
 func (c *Catalog) CalendarWindow(ctx context.Context, from, until time.Time, limit int, movieFallback bool, selectTitles func([]core.Title) ([]core.Title, error)) ([]ScheduleEntry, error) {
+	return c.CalendarWindowSelected(ctx, from, until, limit, movieFallback, selectTitles, nil)
+}
+
+// CalendarWindowSelected also lets the caller filter hydrated, projected
+// entries before they count toward the merged window's limit.
+func (c *Catalog) CalendarWindowSelected(ctx context.Context, from, until time.Time, limit int, movieFallback bool, selectTitles func([]core.Title) ([]core.Title, error), selectEntries func([]ScheduleEntry) ([]ScheduleEntry, error)) ([]ScheduleEntry, error) {
 	if !until.After(from) || limit <= 0 {
 		return nil, nil
 	}
 
-	type dateScan struct {
-		sql      string
-		kind     core.MediaType
-		provider bool
-	}
-	scans := []dateScan{
+	scans := []calendarDateScan{
 		{calendarTitleWindow("episode", ""), core.TypeEpisode, false},
 		{`SELECT ` + prefixedCols("t") + `,p.air_ts FROM catalog_episode_provider_air p
 		  CROSS JOIN catalog_titles t WHERE t.key=p.key AND p.air_ts<>0
@@ -50,73 +59,147 @@ func (c *Catalog) CalendarWindow(ctx context.Context, from, until time.Time, lim
 		  ORDER BY h.earliest_ts,h.key LIMIT ?`, core.TypeMovie, false},
 	}
 	if movieFallback {
-		scans = append(scans, dateScan{calendarTitleWindow("movie", `
+		scans = append(scans, calendarDateScan{calendarTitleWindow("movie", `
 			AND NOT EXISTS (SELECT 1 FROM catalog_home_release h WHERE h.key=t.key AND h.checked=1 AND h.earliest_ts>0 LIMIT 1 OFFSET 0)`),
 			core.TypeMovie, false})
 	}
 	if c.canProjectAlternateOrders() {
 		scans = append(scans,
-			dateScan{calendarProviderWindow("catalog_order_episodes", "episode_key"), core.TypeEpisode, true},
-			dateScan{calendarProviderWindow("catalog_order_seasons", "season_key"), core.TypeSeason, true})
+			calendarDateScan{calendarProviderWindow("catalog_order_episodes", "episode_key"), core.TypeEpisode, true},
+			calendarDateScan{calendarProviderWindow("catalog_order_seasons", "season_key"), core.TypeSeason, true})
 	}
 
-	chosen := make(map[core.MediaType][]scheduledTitle, 3)
-	seen := make(map[core.RatingKey]bool)
-	for _, scan := range scans {
-		var low, high any = from.Unix(), until.Unix()
+	pageSize := min(limit, 500)
+	cursors := make([]calendarDateStream, len(scans))
+	for i, scan := range scans {
+		low, high := any(from.Unix()), any(until.Unix())
 		if scan.provider {
 			low, high = orderDateBound(from), orderDateBound(until)
 		}
-		cursor := calendarCursor{date: low}
-		accepted := 0
-		for accepted < limit {
-			pageSize := min(limit, 500)
-			done := core.MeasureSearch(ctx, "candidates")
-			page, err := c.calendarDatePage(ctx, scan.sql, high, cursor, pageSize, scan.provider)
-			done()
-			if err != nil {
-				return nil, err
-			}
-			if len(page) == 0 {
-				break
-			}
-			cursor = page[len(page)-1].cursor
-			var selected []core.Title
-			for _, row := range page {
-				if !seen[row.title.Key] {
-					selected = append(selected, row.title)
-				}
-			}
-			if selectTitles != nil && len(selected) > 0 {
-				selected, err = selectTitles(selected)
-				if err != nil {
-					return nil, err
-				}
-			}
-			matched, err := c.calendarDateMatches(ctx, scan.kind, page, selected, from, until)
-			if err != nil {
-				return nil, err
-			}
-			for _, row := range matched {
-				if !seen[row.title.Key] {
-					seen[row.title.Key] = true
-					chosen[scan.kind] = append(chosen[scan.kind], row)
-					accepted++
-					if accepted == limit {
-						break
-					}
-				}
-			}
-			if len(page) < pageSize {
-				break
-			}
-		}
+		cursors[i] = calendarDateStream{scan: scan, cursor: calendarCursor{date: low}, until: high}
 	}
 
-	episodes, premieres := chosen[core.TypeEpisode], chosen[core.TypeSeason]
-	slices.SortFunc(episodes, compareScheduledTitles)
-	slices.SortFunc(premieres, compareScheduledTitles)
-	candidates := slices.Concat(episodes, premieres, chosen[core.TypeMovie])
+	var out []ScheduleEntry
+	seen := make(map[core.RatingKey]bool)
+	for len(out) < limit {
+		pages := make(map[core.MediaType][]calendarCandidate)
+		titles := make([]core.Title, 0, pageSize)
+		inBatch := make(map[core.RatingKey]bool)
+		done := core.MeasureSearch(ctx, "candidates")
+		for count := 0; count < pageSize; {
+			i, err := c.firstCalendarStream(ctx, cursors, pageSize)
+			if err != nil {
+				done()
+				return nil, err
+			}
+			if i < 0 {
+				break
+			}
+			stream := &cursors[i]
+			row := stream.page[0]
+			stream.page = stream.page[1:]
+			if seen[row.title.Key] {
+				continue
+			}
+			count++
+			pages[stream.scan.kind] = append(pages[stream.scan.kind], row)
+			if !inBatch[row.title.Key] {
+				inBatch[row.title.Key] = true
+				titles = append(titles, row.title)
+			}
+		}
+		done()
+		if len(titles) == 0 {
+			break
+		}
+		entries, err := c.calendarWindowBatch(ctx, from, until, pages, titles, selectTitles)
+		if err != nil {
+			return nil, err
+		}
+		if selectEntries != nil && len(entries) > 0 {
+			entries, err = selectEntries(entries)
+			if err != nil {
+				return nil, err
+			}
+		}
+		for _, entry := range entries[:min(len(entries), limit-len(out))] {
+			seen[entry.Title.Key] = true
+			out = append(out, entry)
+		}
+	}
+	return out, nil
+}
+
+type calendarDateScan struct {
+	sql      string
+	kind     core.MediaType
+	provider bool
+}
+
+type calendarDateStream struct {
+	scan      calendarDateScan
+	cursor    calendarCursor
+	until     any
+	page      []calendarCandidate
+	exhausted bool
+}
+
+func (c *Catalog) firstCalendarStream(ctx context.Context, streams []calendarDateStream, pageSize int) (int, error) {
+	first := -1
+	for i := range streams {
+		s := &streams[i]
+		if len(s.page) == 0 && !s.exhausted {
+			page, err := c.calendarDatePage(ctx, s.scan.sql, s.until, s.cursor, pageSize, s.scan.provider)
+			if err != nil {
+				return -1, err
+			}
+			s.exhausted = len(page) < pageSize
+			if len(page) > 0 {
+				s.cursor = page[len(page)-1].cursor
+				s.page = page
+			}
+		}
+		if len(s.page) > 0 && (first < 0 || compareCalendarCandidates(s.page[0], streams[first].page[0]) < 0) {
+			first = i
+		}
+	}
+	return first, nil
+}
+
+func compareCalendarCandidates(a, b calendarCandidate) int {
+	if n := cmp.Compare(a.air, b.air); n != 0 {
+		return n
+	}
+	return cmp.Compare(a.title.Key, b.title.Key)
+}
+
+func (c *Catalog) calendarWindowBatch(ctx context.Context, from, until time.Time, pages map[core.MediaType][]calendarCandidate, titles []core.Title, selectTitles func([]core.Title) ([]core.Title, error)) ([]ScheduleEntry, error) {
+	var err error
+	if selectTitles != nil {
+		titles, err = selectTitles(titles)
+		if err != nil {
+			return nil, err
+		}
+	}
+	selected := make(map[core.MediaType][]core.Title)
+	for _, title := range titles {
+		selected[title.Type] = append(selected[title.Type], title)
+	}
+	var candidates []scheduledTitle
+	for kind, titles := range selected {
+		matched, err := c.calendarDateMatches(ctx, kind, pages[kind], titles, from, until)
+		if err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, matched...)
+	}
+	slices.SortFunc(candidates, compareScheduledTitles)
+	candidates = slices.CompactFunc(candidates, func(a, b scheduledTitle) bool {
+		return compareScheduledTitles(a, b) == 0
+	})
+	if len(candidates) == 0 {
+		return nil, nil
+	}
 	hydrateDone := core.MeasureSearch(ctx, "hydrate")
 	defer hydrateDone()
 	entries, err := c.scheduleEffectiveEntries(ctx, candidates)
@@ -149,7 +232,7 @@ func calendarProviderWindow(table, key string) string {
 		WHERE p.season>0 AND p.air_date<>'' AND p.air_date<? AND (p.air_date,p.` + key + `)>(?,?)
 		AND EXISTS (SELECT 1 FROM catalog_titles t WHERE t.key=p.` + key + ` AND t.adult=0 LIMIT 1 OFFSET 0)
 		ORDER BY p.air_date,p.` + key + ` LIMIT ?
-	) p CROSS JOIN catalog_titles t ON t.key=p.` + key + `
+	) p CROSS JOIN catalog_titles t WHERE t.key=p.` + key + `
 	ORDER BY p.air_date,p.` + key
 }
 

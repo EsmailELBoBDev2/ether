@@ -102,8 +102,8 @@ VALUES(?,?,?,?) ON CONFLICT DO NOTHING`, f.ViewerID, f.TitleKey, reasonKey, now.
 
 // pushMessage budgets room for the reason even when names are unusually long.
 func pushMessage(e Event) string {
-	if e.PlaybackFailure == nil || len([]rune(e.Message)) <= 450 {
-		return clip(e.Message, 450)
+	if e.PlaybackFailure == nil || len([]rune(e.Message)) <= pushMessageLimit {
+		return clip(e.Message, pushMessageLimit)
 	}
 	f := e.PlaybackFailure
 	episode := ""
@@ -115,5 +115,5 @@ func pushMessage(e Event) string {
 		device += " (" + clip(f.App, 34) + ")"
 	}
 	summary := fmt.Sprintf("%s couldn't play %s%s on %s: ", clip(f.Viewer, 65), clip(f.Title, 100), episode, device)
-	return summary + clip(f.Reason, 450-len([]rune(summary)))
+	return summary + clip(f.Reason, pushMessageLimit-len([]rune(summary)))
 }

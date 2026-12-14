@@ -325,8 +325,9 @@ func addMediaChapters(key frontend.RatingKey, info frontend.MediaInfo, m *model.
 			break
 		}
 	}
-	for i, c := range info.Chapters {
-		if c.Start < 0 || c.End <= c.Start || c.End > info.Duration {
+	for i, chapter := range info.Chapters {
+		c, ok := chapter.OnTimeline(info.Duration)
+		if !ok {
 			continue
 		}
 		m.Chapter = append(m.Chapter, model.Chapter{ID: tagID("chapter", strconv.FormatInt(partID, 10)+"/"+strconv.Itoa(i)+"/"+strconv.FormatInt(c.Start.Milliseconds(), 10)+"/"+strconv.FormatInt(c.End.Milliseconds(), 10)), Index: i + 1, Title: c.Title, StartTimeOffset: c.Start.Milliseconds(), EndTimeOffset: c.End.Milliseconds()})

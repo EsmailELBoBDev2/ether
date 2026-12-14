@@ -105,6 +105,9 @@ func (s *Service) pushKeys(ctx context.Context) (private, public string, err err
 	}
 	return s.readPushKeys(ctx)
 }
+
+const pushMessageLimit = 450
+
 func (s *Service) sendPush(ctx context.Context, c Channel, e Event) error {
 	sub, err := c.Subscription()
 	if err != nil {

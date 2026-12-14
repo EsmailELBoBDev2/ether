@@ -13,6 +13,7 @@ type WatchOrigin struct {
 	// TimelinePositionOmitted means the client sent a state without a playhead.
 	TimelinePositionOmitted bool
 	HistoryTitle            *Title
+	AudioSource             AudioSource
 	Surface                 Protocol
 	SessionID, ClientID     string
 	DeviceID                int64

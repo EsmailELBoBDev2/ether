@@ -172,7 +172,12 @@ func (d *DownloadRemuxer) ExplicitDownload(ctx context.Context, req core.Downloa
 		if progress != nil && req.Info.Duration > 0 {
 			cmd.Stdout = &progressWriter{dur: req.Info.Duration, fn: progress}
 		}
-		return d.runDownloadWatched(jobCtx, cmd)
+		return d.runDownloadWatched(jobCtx, cmd, path, func(size int64) error {
+			if size > maxBytes {
+				return core.ErrDownloadBudget
+			}
+			return nil
+		})
 	}
 	for _, spec := range routes {
 		err = run(spec)

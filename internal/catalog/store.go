@@ -23,9 +23,9 @@ import (
 )
 
 const titleCols = `key,type,tmdb_id,imdb,tvdb,show_key,show_tmdb,show_title,season_title,season,episode,
-title,original_title,english_title,sort_title,tagline,summary,year,released_ts,runtime_sec,status,language,
+title,original_title,english_title,sort_title,tagline,summary,year,released_ts,release_epoch,runtime_sec,status,language,
 content_rating,rating,vote_count,popularity,poster,backdrop,still,logo,collection_id,collection_name,
-child_count,leaf_count,browsable,added_at,fetched_at,detail,adult,last_air_ts,content_rating_source,enforcement_rating,certifications,manual_type,manual_search,attached_source,manual_artwork`
+child_count,leaf_count,browsable,added_at,fetched_at,detail,adult,last_air_ts,content_rating_source,enforcement_rating,certifications,manual_type,manual_search,attached_source,manual_artwork,summary_language,tagline_language`
 
 type storedTitle struct {
 	t         core.Title
@@ -200,13 +200,13 @@ func scanTitle(s scanner, extra ...any) (*storedTitle, error) {
 	var typ, imdb, showTitle, seasonTitle, title, orig, english, sortT, tagline, summary, status, lang, crating, csource, erating, certsRaw string
 	var tmdbID, tvdb, showTMDB int64
 	var season, episode, year, voteCount, collID, child, leaf, browsable, detail, adult int
-	var releasedTS, runtimeSec, addedAt, fetchedAt, lastAirTS int64
+	var releasedTS, releaseEpoch, runtimeSec, addedAt, fetchedAt, lastAirTS int64
 	var rating, pop float64
 	var collName, poster, backdrop, still, logo string
 	dest := []any{&key, &typ, &tmdbID, &imdb, &tvdb, &showKey, &showTMDB, &showTitle, &seasonTitle, &season, &episode,
-		&title, &orig, &english, &sortT, &tagline, &summary, &year, &releasedTS, &runtimeSec, &status, &lang,
+		&title, &orig, &english, &sortT, &tagline, &summary, &year, &releasedTS, &releaseEpoch, &runtimeSec, &status, &lang,
 		&crating, &rating, &voteCount, &pop, &poster, &backdrop, &still, &logo, &collID, &collName,
-		&child, &leaf, &browsable, &addedAt, &fetchedAt, &detail, &adult, &lastAirTS, &csource, &erating, &certsRaw, &st.t.ManualType, &st.t.ManualSearch, &attachedSource, &st.t.ManualArtwork}
+		&child, &leaf, &browsable, &addedAt, &fetchedAt, &detail, &adult, &lastAirTS, &csource, &erating, &certsRaw, &st.t.ManualType, &st.t.ManualSearch, &attachedSource, &st.t.ManualArtwork, &st.t.SummaryLanguage, &st.t.TaglineLanguage}
 	if err := s.Scan(append(dest, extra...)...); err != nil {
 		return nil, err
 	}
@@ -215,15 +215,15 @@ func scanTitle(s scanner, extra ...any) (*storedTitle, error) {
 		IDs:     core.IDs{TMDB: tmdbID, IMDB: imdb, TVDB: tvdb},
 		ShowKey: core.RatingKey(showKey), ShowTitle: showTitle, SeasonTitle: seasonTitle,
 		Season: season, Episode: episode, Title: title, OriginalTitle: orig, EnglishTitle: english, SortTitle: sortT,
-		Tagline: tagline, Summary: summary, Year: year, Runtime: time.Duration(runtimeSec) * time.Second,
+		Tagline: tagline, Summary: summary, SummaryLanguage: st.t.SummaryLanguage, TaglineLanguage: st.t.TaglineLanguage, Year: year, Runtime: time.Duration(runtimeSec) * time.Second,
 		Status: status, Language: lang, ContentRating: crating, ContentRatings: decodeCertifications(certsRaw), EnforcementRating: erating, ContentRatingSource: csource, Adult: adult != 0, Rating: rating, VoteCount: voteCount,
 		Popularity: pop, PosterPath: poster, BackdropPath: backdrop, StillPath: still, LogoPath: logo,
-		CollectionID: int64(collID), CollectionName: collName, ChildCount: child, LeafCount: leaf,
+		CatalogAddedAt: addedAt, CollectionID: int64(collID), CollectionName: collName, ChildCount: child, LeafCount: leaf,
 	}
 	if showTMDB != 0 {
 		t.ShowIDs.TMDB = showTMDB
 	}
-	if releasedTS != 0 {
+	if releasedTS != 0 || releaseEpoch == 1 {
 		t.Released = time.Unix(releasedTS, 0).UTC()
 		if t.Released.IsZero() {
 			t.StoredReleaseTimestamp = releasedTS
@@ -991,8 +991,9 @@ func placeholders(n int) string {
 }
 
 type upsertOpts struct {
-	ownerWrite bool
-	postgres   bool
+	checkIdentity bool // provider records must agree with existing standard IDs
+	ownerWrite    bool
+	postgres      bool
 	// preserveDetailed keeps a delayed source snapshot from overwriting details
 	// that completed after the snapshot was queued. Enforced by the UPSERT.
 	preserveDetailed bool
@@ -1018,6 +1019,10 @@ type upsertOpts struct {
 	// row; a key it lacks is inserted by this upsert, so the probes for
 	// what an existing row holds (ratings, release names) are skipped.
 	stored map[int64]bool
+	// rowWritten reports whether the main upsert wrote a row.
+	rowWritten *bool
+	// changed records a row or facet update for a tracked sync write.
+	changed *bool
 	// joins, set by upsertItems, collects the batch's facet and credit
 	// writes (join_batch.go).
 	joins *joinBatch
@@ -1030,6 +1035,11 @@ type upsertOpts struct {
 // Call for bounded source refreshes (collection workers or an opened
 // catalogue-source library), never a library-wide sweep on a serving path.
 func (c *Catalog) UpsertCollectionTitles(ctx context.Context, titles []core.Title) error {
+	return c.UpsertCollectionTitlesAt(ctx, titles, c.now())
+}
+
+// UpsertCollectionTitlesAt uses the collection evaluation clock for publication.
+func (c *Catalog) UpsertCollectionTitlesAt(ctx context.Context, titles []core.Title, now time.Time) error {
 	if len(titles) == 0 {
 		return nil
 	}
@@ -1041,7 +1051,7 @@ func (c *Catalog) UpsertCollectionTitles(ctx context.Context, titles []core.Titl
 	}
 	defer tx.Rollback()
 	for _, t := range titles {
-		if err := upsertOne(ctx, tx, t, upsertOpts{browsable: t.IsReleased(c.now()), preserveDetailed: true, postgres: store.DialectOf(c.db) == store.Postgres}, c.now().Unix()); err != nil {
+		if err := upsertOne(ctx, tx, t, upsertOpts{browsable: t.IsReleased(now), preserveDetailed: true, postgres: store.DialectOf(c.db) == store.Postgres}, now.Unix()); err != nil {
 			return err
 		}
 	}
@@ -1106,8 +1116,9 @@ func (c *Catalog) upsertSummaryChunks(ctx context.Context, items []upsertItem, b
 
 // upsertItem is one title and its write options.
 type upsertItem struct {
-	t core.Title
-	o upsertOpts
+	t         core.Title
+	o         upsertOpts
+	committed func(core.Title, refreshOutcome, bool)
 }
 
 // upsertItems stores items in one transaction, each with its own options,
@@ -1144,8 +1155,27 @@ func (c *Catalog) upsertTx(ctx context.Context, items []upsertItem, budget time.
 		anyCredits = anyCredits || hasCredits(&titles[i])
 	}
 	var fresh []int64
-	held, err := c.runWriteChunk(ctx, budget, func(ctx context.Context, tx *sql.Tx) error {
-		stored, err := storedKeys(ctx, tx, titles)
+	var visible map[int64]bool
+	var outcomes []refreshOutcome
+	var added []bool
+	var changed []bool
+	var txOpts *sql.TxOptions
+	for _, item := range items {
+		if item.committed != nil {
+			visible = make(map[int64]bool, len(items))
+			outcomes = make([]refreshOutcome, len(items))
+			added = make([]bool, len(items))
+			changed = make([]bool, len(items))
+			// If a concurrent insert or update wins, abort the tracked
+			// chunk rather than classify the write from an older snapshot.
+			if postgres {
+				txOpts = &sql.TxOptions{Isolation: sql.LevelRepeatableRead}
+			}
+			break
+		}
+	}
+	held, err := c.runWriteChunkWithOptions(ctx, budget, txOpts, func(ctx context.Context, tx *sql.Tx) error {
+		stored, err := storedKeys(ctx, tx, titles, visible)
 		if err != nil {
 			return err
 		}
@@ -1169,12 +1199,32 @@ func (c *Catalog) upsertTx(ctx context.Context, items []upsertItem, budget time.
 			}
 		}
 		joins := &joinBatch{personFold: c.personFold && anyCredits, bulk: bulk, postgres: postgres}
-		for _, it := range items {
+		for i, it := range items {
 			o := it.o
 			o.region, o.ratingCuts, o.stored, o.joins = region, &cuts, stored, joins
 			o.postgres = postgres
+			key := int64(it.t.Key)
+			existed, wasVisible := stored[key], visible[key]
+			var rowWritten bool
+			if it.committed != nil {
+				o.rowWritten, o.changed = &rowWritten, &changed[i]
+			}
 			if err := upsertOne(ctx, tx, it.t, o, now); err != nil {
 				return err
+			}
+			if it.committed != nil {
+				added[i] = rowWritten && o.browsable && !wasVisible
+				if added[i] {
+					visible[key] = true
+				}
+				switch {
+				case rowWritten && !existed:
+					outcomes[i] = refreshInserted
+				case added[i]:
+					outcomes[i] = refreshPromoted
+				default:
+					outcomes[i] = refreshUnchanged
+				}
 			}
 		}
 		if err := joins.flush(ctx, tx, now); err != nil {
@@ -1199,8 +1249,17 @@ func (c *Catalog) upsertTx(ctx context.Context, items []upsertItem, budget time.
 	if err != nil {
 		return held, err
 	}
+	for i, it := range items {
+		if it.committed != nil {
+			outcome := outcomes[i]
+			if outcome == refreshUnchanged && changed[i] {
+				outcome = refreshUpdated
+			}
+			it.committed(it.t, outcome, added[i])
+		}
+	}
 	c.writeGen.Add(1)
-	c.noteSearchWrites(titles)
+	c.noteSearchWrites(ctx, titles)
 	if len(fresh) > 0 {
 		c.notifyStatus(true)
 	}
@@ -1229,8 +1288,10 @@ const materialTitleChangeSQL = `(
  (excluded.sort_title<>'' AND catalog_titles.sort_title<>excluded.sort_title) OR
  (excluded.tagline<>'' AND catalog_titles.tagline<>excluded.tagline) OR
  (excluded.summary<>'' AND catalog_titles.summary<>excluded.summary) OR
+ (excluded.summary<>'' AND excluded.summary_language<>'' AND catalog_titles.summary_language<>excluded.summary_language) OR
+ (excluded.tagline<>'' AND excluded.tagline_language<>'' AND catalog_titles.tagline_language<>excluded.tagline_language) OR
  ((excluded.detail=1 OR (catalog_titles.detail=0 AND excluded.year<>0)) AND catalog_titles.year<>excluded.year) OR
- ((excluded.detail=1 OR (catalog_titles.detail=0 AND excluded.released_ts<>0)) AND catalog_titles.released_ts<>excluded.released_ts) OR
+ ((excluded.detail=1 OR (catalog_titles.detail=0 AND (excluded.released_ts<>0 OR excluded.release_epoch=1))) AND (catalog_titles.released_ts<>excluded.released_ts OR catalog_titles.release_epoch<>excluded.release_epoch)) OR
  (excluded.runtime_sec<>0 AND catalog_titles.runtime_sec<>excluded.runtime_sec) OR
  (excluded.status<>'' AND catalog_titles.status<>excluded.status) OR
  (excluded.last_air_ts<>0 AND catalog_titles.last_air_ts<>excluded.last_air_ts) OR
@@ -1254,7 +1315,7 @@ func (noRows) LastInsertId() (int64, error) { return 0, nil }
 func (noRows) RowsAffected() (int64, error) { return 0, nil }
 
 // storedKeys reads which of titles' keys already have a row, 500 a statement.
-func storedKeys(ctx context.Context, tx *sql.Tx, titles []core.Title) (map[int64]bool, error) {
+func storedKeys(ctx context.Context, tx *sql.Tx, titles []core.Title, visible map[int64]bool) (map[int64]bool, error) {
 	out := make(map[int64]bool, len(titles))
 	for start := 0; start < len(titles); start += 500 {
 		part := titles[start:min(start+500, len(titles))]
@@ -1262,17 +1323,29 @@ func storedKeys(ctx context.Context, tx *sql.Tx, titles []core.Title) (map[int64
 		for i, t := range part {
 			args[i] = int64(t.Key)
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT key FROM catalog_titles WHERE key IN (`+placeholders(len(part))+`)`, args...)
+		columns := "key"
+		if visible != nil {
+			columns += ", browsable"
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM catalog_titles WHERE key IN (`+placeholders(len(part))+`)`, args...)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
 			var k int64
-			if err := rows.Scan(&k); err != nil {
+			var browsable int
+			dest := []any{&k}
+			if visible != nil {
+				dest = append(dest, &browsable)
+			}
+			if err := rows.Scan(dest...); err != nil {
 				rows.Close()
 				return nil, err
 			}
 			out[k] = true
+			if browsable != 0 {
+				visible[k] = true
+			}
 		}
 		err = rows.Err()
 		rows.Close()
@@ -1286,6 +1359,7 @@ func storedKeys(ctx context.Context, tx *sql.Tx, titles []core.Title) (map[int64
 type preparedTitleUpsert struct {
 	t                      core.Title
 	releasedTS             int64
+	releaseEpoch           int
 	detailInt, preserveInt int
 	args                   []any
 }
@@ -1301,6 +1375,7 @@ func prepareTitleUpsert(t core.Title, o upsertOpts, now int64) (preparedTitleUps
 	}
 	// For episodes/seasons, IDs.TMDB is their own TMDB id. show_tmdb stored separately.
 	var releasedTS int64
+	var releaseEpoch int
 	if t.ManualType != "" && t.Released.IsZero() {
 		// The indexed release predicate admits owner-created videos with no release date.
 		releasedTS = t.Released.Unix()
@@ -1311,6 +1386,9 @@ func prepareTitleUpsert(t core.Title, o upsertOpts, now int64) (preparedTitleUps
 	}
 	if !t.Released.IsZero() {
 		releasedTS = t.Released.Unix()
+		if releasedTS == 0 {
+			releaseEpoch = 1
+		}
 		if t.Year == 0 {
 			t.Year = t.Released.Year()
 		}
@@ -1357,15 +1435,15 @@ func prepareTitleUpsert(t core.Title, o upsertOpts, now int64) (preparedTitleUps
 	// Keep richer existing fields when a summary upsert would blank them:
 	// handled per-field with CASE in ON CONFLICT for a few detail-only fields.
 	args := []any{int64(t.Key), string(t.Type), t.IDs.TMDB, t.IDs.IMDB, t.IDs.TVDB, int64(t.ShowKey), showTMDB, t.ShowTitle, t.SeasonTitle, t.Season, t.Episode,
-		t.Title, t.OriginalTitle, t.EnglishTitle, t.SortTitle, t.Tagline, t.Summary, t.Year, releasedTS, int64(t.Runtime.Seconds()), t.Status, t.Language,
+		t.Title, t.OriginalTitle, t.EnglishTitle, t.SortTitle, t.Tagline, t.Summary, t.Year, releasedTS, releaseEpoch, int64(t.Runtime.Seconds()), t.Status, t.Language,
 		t.ContentRating, rank, t.ContentRatingSource, t.EnforcementRating, certsJSON, t.Rating, t.VoteCount, t.Popularity, t.PosterPath, t.BackdropPath, t.StillPath, t.LogoPath,
 		t.CollectionID, t.CollectionName, t.ChildCount, t.LeafCount, browsableInt, addedAtFor(browsableInt, now), now, detailInt, t.Adult, detailAtFor(detailInt, now), lastAirTS,
-		insertYearSource, insertPrimary}
+		insertYearSource, insertPrimary, t.SummaryLanguage, t.TaglineLanguage}
 	if !o.postgres {
 		args = append(args, store.FoldColumnValue(t.Title), store.FoldColumnValue(t.OriginalTitle))
 	}
 	args = append(args, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, preserveInt)
-	return preparedTitleUpsert{t: t, releasedTS: releasedTS, detailInt: detailInt, preserveInt: preserveInt, args: args}, nil
+	return preparedTitleUpsert{t: t, releasedTS: releasedTS, releaseEpoch: releaseEpoch, detailInt: detailInt, preserveInt: preserveInt, args: args}, nil
 }
 
 func titleUpsertSQL(postgres bool) string {
@@ -1379,11 +1457,11 @@ func titleUpsertSQL(postgres bool) string {
 	}
 	return `
 INSERT INTO catalog_titles (key,type,tmdb_id,imdb,tvdb,show_key,show_tmdb,show_title,season_title,season,episode,
- title,original_title,english_title,sort_title,tagline,summary,year,released_ts,runtime_sec,status,language,
+ title,original_title,english_title,sort_title,tagline,summary,year,released_ts,release_epoch,runtime_sec,status,language,
  content_rating,content_rating_rank,content_rating_source,enforcement_rating,certifications,rating,vote_count,popularity,poster,backdrop,still,logo,
  collection_id,collection_name,child_count,leaf_count,browsable,added_at,fetched_at,detail,adult,detail_at,last_air_ts,
- year_source,primary_released_ts` + foldCols + `)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?` + foldVals + `)
+ year_source,primary_released_ts,summary_language,tagline_language` + foldCols + `)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?` + foldVals + `)
 ON CONFLICT(key) DO UPDATE SET
  type=excluded.type, tmdb_id=excluded.tmdb_id, adult=excluded.adult,
  imdb=CASE WHEN excluded.imdb<>'' THEN excluded.imdb ELSE catalog_titles.imdb END,
@@ -1396,8 +1474,11 @@ ON CONFLICT(key) DO UPDATE SET
  sort_title=CASE WHEN excluded.sort_title<>'' THEN excluded.sort_title ELSE catalog_titles.sort_title END,
  tagline=CASE WHEN excluded.tagline<>'' THEN excluded.tagline ELSE catalog_titles.tagline END,
  summary=CASE WHEN excluded.summary<>'' THEN excluded.summary ELSE catalog_titles.summary END,
+ summary_language=CASE WHEN excluded.summary<>'' AND (excluded.summary<>catalog_titles.summary OR excluded.summary_language<>'') THEN excluded.summary_language ELSE catalog_titles.summary_language END,
+ tagline_language=CASE WHEN excluded.tagline<>'' AND (excluded.tagline<>catalog_titles.tagline OR excluded.tagline_language<>'') THEN excluded.tagline_language ELSE catalog_titles.tagline_language END,
  year=CASE WHEN excluded.detail=1 OR (catalog_titles.detail=0 AND excluded.year<>0) THEN excluded.year ELSE catalog_titles.year END,
- released_ts=CASE WHEN excluded.detail=1 OR (catalog_titles.detail=0 AND excluded.released_ts<>0) THEN excluded.released_ts ELSE catalog_titles.released_ts END,
+ released_ts=CASE WHEN excluded.detail=1 OR (catalog_titles.detail=0 AND (excluded.released_ts<>0 OR excluded.release_epoch=1)) THEN excluded.released_ts ELSE catalog_titles.released_ts END,
+ release_epoch=CASE WHEN excluded.detail=1 OR (catalog_titles.detail=0 AND (excluded.released_ts<>0 OR excluded.release_epoch=1)) THEN excluded.release_epoch ELSE catalog_titles.release_epoch END,
  runtime_sec=CASE WHEN excluded.runtime_sec<>0 THEN excluded.runtime_sec ELSE catalog_titles.runtime_sec END,
  status=CASE WHEN excluded.status<>'' THEN excluded.status ELSE catalog_titles.status END,
  last_air_ts=CASE WHEN excluded.last_air_ts<>0 THEN excluded.last_air_ts ELSE catalog_titles.last_air_ts END,
@@ -1431,7 +1512,7 @@ ON CONFLICT(key) DO UPDATE SET
 }
 
 func upsertOne(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts, now int64) error {
-	if !o.ownerWrite && (t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindShow || t.Key.Kind() == core.KindEpisode) && (o.stored == nil || o.stored[int64(t.Key)]) {
+	if !o.ownerWrite && (t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindShow || t.Key.Kind() == core.KindEpisode) && (o.checkIdentity || o.stored == nil || o.stored[int64(t.Key)]) {
 		return upsertProviderTitle(ctx, tx, t, o, now)
 	}
 	return upsertTitleRow(ctx, tx, t, o, now)
@@ -1456,12 +1537,12 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 		if o.preserveCounts {
 			preserveCounts = 1
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE catalog_titles SET tagline=?, summary=?, poster=?, backdrop=?, still=?, logo=?,
+		_, err = tx.ExecContext(ctx, `UPDATE catalog_titles SET tagline=?, summary=?, tagline_language=?, summary_language=?, poster=?, backdrop=?, still=?, logo=?,
 		 child_count=CASE WHEN ?=0 OR ?<>0 THEN ? ELSE child_count END,
 		 leaf_count=CASE WHEN ?=0 OR ?<>0 THEN ? ELSE leaf_count END,
 		 collection_id=?, collection_name=?, fetched_at=?,
 		 detail_at=CASE WHEN ?=1 THEN ? ELSE detail_at END WHERE key=?`,
-			t.Tagline, t.Summary, t.PosterPath, t.BackdropPath, t.StillPath, t.LogoPath,
+			t.Tagline, t.Summary, t.TaglineLanguage, t.SummaryLanguage, t.PosterPath, t.BackdropPath, t.StillPath, t.LogoPath,
 			preserveCounts, t.ChildCount, t.ChildCount,
 			preserveCounts, t.LeafCount, t.LeafCount,
 			t.CollectionID, t.CollectionName, now, detailInt, now, int64(t.Key))
@@ -1494,6 +1575,17 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 		if err != nil {
 			return fmt.Errorf("catalog: upsert %d ratings: %w", t.Key, err)
 		}
+	}
+	if o.rowWritten != nil {
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		m, err := jitter.RowsAffected()
+		if err != nil {
+			return err
+		}
+		*o.rowWritten, *o.changed = n > 0, n+m > 0
 	}
 	if o.preserveDetailed {
 		n, err := result.RowsAffected()
@@ -1547,7 +1639,7 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 		}
 	}
 	if o.airDates && !o.detail {
-		if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET fetched_at=CASE WHEN released_ts<>? OR year<>? THEN ? ELSE fetched_at END, released_ts=?, year=? WHERE key=? AND (released_ts<>? OR year<>?)`, releasedTS, t.Year, now, releasedTS, t.Year, int64(t.Key), releasedTS, t.Year); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET fetched_at=CASE WHEN released_ts<>? OR release_epoch<>? OR year<>? THEN ? ELSE fetched_at END, released_ts=?, release_epoch=?, year=? WHERE key=? AND (released_ts<>? OR release_epoch<>? OR year<>?)`, releasedTS, prepared.releaseEpoch, t.Year, now, releasedTS, prepared.releaseEpoch, t.Year, int64(t.Key), releasedTS, prepared.releaseEpoch, t.Year); err != nil {
 			return fmt.Errorf("catalog: upsert %d air date: %w", t.Key, err)
 		}
 	}
@@ -1565,10 +1657,10 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 	// summary upserts don't wipe detail-fetched genres/credits. A batch
 	// writes them together after its titles (join_batch.go).
 	if o.joins != nil {
-		return o.joins.add(ctx, tx, t, now)
+		return o.joins.add(ctx, tx, t, now, o.changed)
 	}
 	one := &joinBatch{postgres: o.postgres}
-	if err := one.add(ctx, tx, t, now); err != nil {
+	if err := one.add(ctx, tx, t, now, o.changed); err != nil {
 		return err
 	}
 	return one.flush(ctx, tx, now)

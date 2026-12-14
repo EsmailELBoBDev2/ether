@@ -28,7 +28,7 @@ import { Field, Segmented } from "../../components/fields";
 import { errorMessage, isAbort } from "../../lib/api";
 import type { CollectionSpec } from "../../lib/contract";
 import type { EtherUser } from "../../lib/types";
-import { localized, t, tn, tx } from "../../i18n";
+import { getLocale, localized, t, tn, tx } from "../../i18n";
 import { relativeTime } from "../../lib/format";
 import { useDebouncedValue } from "../../lib/hooks";
 import { ChannelApps } from "./ChannelApps";
@@ -37,6 +37,7 @@ import { MapGuideButton } from "./GuideData";
 import { LivePreview } from "./LivePreview";
 import { STABILITY } from "./stability";
 import { ScheduleTimeline, type TimelineElement } from "./ScheduleTimeline";
+import { timeLabel } from "./schedule-layout";
 import { Drawer } from "../../components/Drawer";
 import { MatchRuleRows, extractRuleErrors } from "./OwnerGroupDrawer";
 import {
@@ -189,7 +190,9 @@ export function ChannelStudio({
   const virtual = c.kind === "virtual";
   const [tab, setTab] = useState(virtual ? "programming" : "stream");
   const [watching, setWatching] = useState(false);
-  const [selectedElement, setSelectedElement] = useState<TimelineElement | null>(null);
+  const [selectedElement, setSelectedElement] = useState<
+    (TimelineElement & { timezone: string }) | null
+  >(null);
   const [editRequest, setEditRequest] = useState<
     { start?: number; blockId?: string; pinId?: string } | undefined
   >();
@@ -250,6 +253,7 @@ export function ChannelStudio({
   }, [previewKey, horizon]);
 
   const [viewer, setViewer] = useState(String(users[0]?.id ?? "1"));
+  const timelineViewer = c.personal ? viewer : undefined;
   useEffect(() => {
     if (!c.personal || !c.id) {
       setRundown(null);
@@ -471,7 +475,10 @@ export function ChannelStudio({
                   <span className="text-xs text-fg-muted">{t("Preview as")}</span>
                   <ToolbarPicker
                     value={viewer}
-                    onChange={setViewer}
+                    onChange={(value) => {
+                      setViewer(value);
+                      setSelectedElement(null);
+                    }}
                     ariaLabel={t("Preview as")}
                     searchable
                     searchPlaceholder={t("Find a viewer…")}
@@ -507,9 +514,10 @@ export function ChannelStudio({
             </div>
             <ScheduleTimeline
               channelId={c.id}
+              viewer={timelineViewer}
               range={{ from: windowFrom, to: windowUntil }}
               selectedId={selectedElement?.id}
-              onSelect={setSelectedElement}
+              onSelect={(element, timezone) => setSelectedElement({ ...element, timezone })}
               onAdd={({ start, blockId }) => {
                 setEditRequest({ start, blockId });
                 setTab("programming");
@@ -529,10 +537,10 @@ export function ChannelStudio({
           <div className="space-y-4">
             <p className="text-sm text-fg-muted">{selectedElement.subtitle}</p>
             <Field label={t("Start time")}>
-              <p>{clock(new Date(selectedElement.start))}</p>
+              <p>{timeLabel(selectedElement.start, selectedElement.timezone, getLocale())}</p>
             </Field>
             <Field label={t("End time")}>
-              <p>{clock(new Date(selectedElement.end))}</p>
+              <p>{timeLabel(selectedElement.end, selectedElement.timezone, getLocale())}</p>
             </Field>
             <Field label={t("Rule")}>
               <p className="text-sm">{selectedElement.rule}</p>
@@ -587,6 +595,7 @@ export function ChannelStudio({
           c.id ? (
             <ScheduleTimeline
               channelId={c.id}
+              viewer={timelineViewer}
               range={{ from: windowFrom, to: now + 7 * 24 * 60 * MINUTE }}
               loadMore
             />

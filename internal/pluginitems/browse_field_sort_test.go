@@ -133,7 +133,7 @@ func TestBrowseIndexedFieldSort(t *testing.T) {
 		t.Fatalf("expected float cursor, got %v, %v", first, err)
 	}
 	_, err = s.Browse(ctx, BrowseQuery{LibraryID: libID, Level: "book", Sort: "field:performerCount", Cursor: first.NextCursor})
-	if err == nil || !strings.Contains(err.Error(), "invalid cursor") {
+	if !errors.Is(err, errInvalidPageCursor) {
 		t.Fatalf("used another field's cursor: %v", err)
 	}
 }
@@ -179,6 +179,21 @@ func TestBrowseIndexedFieldSortPlan(t *testing.T) {
 	if fileBacked {
 		batchSize = 10_000
 	}
+	// These rows exercise the browse indexes directly. The numeric facet
+	// display projection is maintained separately and isn't read by this
+	// sort or range-filter query. Skip its per-row maintenance during this
+	// synthetic load, where all rows share only two values.
+	disable := `ALTER TABLE plugin_item_fields DISABLE TRIGGER plugin_facet_number_field_insert`
+	enable := `ALTER TABLE plugin_item_fields ENABLE TRIGGER plugin_facet_number_field_insert`
+	if !isPG {
+		disable = `DROP TRIGGER plugin_facet_number_field_insert`
+		if err := db.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='plugin_facet_number_field_insert'`).Scan(&enable); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, disable); err != nil {
+		t.Fatal(err)
+	}
 	for start := 1; start <= count; start += batchSize {
 		end := min(start+batchSize-1, count)
 		lo, hi := fmt.Sprintf("pk:test.scale:book:%07d", start), fmt.Sprintf("pk:test.scale:book:%07d", end)
@@ -202,6 +217,9 @@ func TestBrowseIndexedFieldSortPlan(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+	if _, err := db.ExecContext(ctx, enable); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO plugin_item_field_presence (library_id, level, is_root, field, n, text_n) VALUES (84, 'book', 1, '', ?, 0), (84, 'book', 1, 'pages', ?, 0), (84, 'book', 1, 'score', ?, 0)`, count, count, count); err != nil {
 		t.Fatal(err)

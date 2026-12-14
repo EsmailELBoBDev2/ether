@@ -276,8 +276,8 @@ POST /subtitle-sync/
   404 Content-Type="text/plain; charset=utf-8" Cache-Control="no-store"
   body "Not found\n"
 POST /subtitle-sync/nope
-  200 Content-Type="application/json" Cache-Control="no-store"
-  body "{\"externalUrl\":\"ether-subtitle:nope\"}\n"
+  404 Content-Type="application/json" Cache-Control="no-store"
+  body "{\"code\":\"subtitle_not_found\",\"error\":\"Subtitles not found.\"}\n"
 POST /subtitle-sync
   404 Content-Type="text/plain; charset=utf-8" Cache-Control="no-store"
   body "Not found\n"

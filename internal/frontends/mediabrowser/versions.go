@@ -23,11 +23,7 @@ func (i *instance) versionScope(r *http.Request, viewer *frontend.Viewer) (front
 	return scope, err
 }
 
-func (i *instance) resolveSource(r *http.Request, scope frontend.VersionScope, handle string) (frontend.RatingKey, string, string, error) {
-	return i.resolveSourceStored(r, scope, handle, false)
-}
-
-// resolveSourceStored is resolveSource. notStored reports that a stored
+// In resolveSourceStored, notStored reports that a stored
 // lookup in this request already found no row for handle: Resolve reads
 // that same row first, so it is skipped and fails as it would have.
 func (i *instance) resolveSourceStored(r *http.Request, scope frontend.VersionScope, handle string, notStored bool) (frontend.RatingKey, string, string, error) {

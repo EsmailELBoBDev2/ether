@@ -14,7 +14,7 @@ import (
 // Reuse the ordinary upsert's column/rating precedence contract, but bind many
 // rows per statement and batch facet/credit maintenance instead of upsertOne's
 // per-title side work. The background enrichment path still uses small chunks.
-func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem) error {
+func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSnapshots bool) error {
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -52,7 +52,7 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem) error 
 			groups[key] = g
 		}
 		g.rows = append(g.rows, row)
-		if e := joins.add(ctx, tx, row.t, now); e != nil {
+		if e := joins.add(ctx, tx, row.t, now, nil); e != nil {
 			return e
 		}
 	}
@@ -85,7 +85,7 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem) error 
 	}
 	membership, args := c.keyMembership("catalog_titles.key", false, keys)
 	released := map[core.RatingKey]time.Time{}
-	rows, err := tx.QueryContext(ctx, `UPDATE catalog_titles SET released_ts=(SELECT earliest_ts FROM catalog_episode_release WHERE key=catalog_titles.key),browsable=1 WHERE `+membership+` AND EXISTS(SELECT 1 FROM catalog_episode_release e WHERE e.key=catalog_titles.key AND (catalog_titles.released_ts=0 OR e.earliest_ts<catalog_titles.released_ts)) RETURNING key,released_ts`, args...)
+	rows, err := tx.QueryContext(ctx, `UPDATE catalog_titles SET released_ts=(SELECT earliest_ts FROM catalog_episode_release WHERE key=catalog_titles.key),release_epoch=CASE WHEN (SELECT earliest_ts FROM catalog_episode_release WHERE key=catalog_titles.key)=0 THEN 1 ELSE 0 END,browsable=1 WHERE `+membership+` AND EXISTS(SELECT 1 FROM catalog_episode_release e WHERE e.key=catalog_titles.key AND (catalog_titles.release_known=0 OR e.earliest_ts<catalog_titles.released_ts)) RETURNING key,released_ts`, args...)
 	if err != nil {
 		return err
 	}
@@ -109,6 +109,11 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem) error 
 		return err
 	}
 	gen := c.writeGen.Add(1)
+	if !warmSnapshots {
+		// A season mirror contains only season and episode rows. The
+		// requesting page hydrates the episodes it actually returns.
+		return nil
+	}
 	titles := make([]core.Title, len(items))
 	for i, item := range items {
 		prepared, _ := prepareTitleUpsert(item.t, item.o, now)
@@ -117,6 +122,7 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem) error 
 			titles[i].Released = effective
 		}
 	}
+	c.noteSearchWrites(ctx, titles)
 	// Own the freshly stored payload rather than reading it all back on the
 	// same cold request. Parent numbering and date-added facts remain exact.
 	if err := c.hydrateShows(ctx, titles); err != nil {
@@ -125,7 +131,6 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem) error 
 	if err := c.applyHydratedAdded(ctx, titles); err != nil {
 		return err
 	}
-	c.noteSearchWrites(titles)
 	if c.writeGen.Load() == gen {
 		c.cacheMu.Lock()
 		for i, item := range items {

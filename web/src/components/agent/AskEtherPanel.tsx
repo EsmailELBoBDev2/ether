@@ -128,6 +128,7 @@ export default function AskEtherPanel({
         return response;
       }
       const decoder = new TextDecoder();
+      const encoder = new TextEncoder();
       let pending = "";
       const body = response.body.pipeThrough(
         new TransformStream<Uint8Array, Uint8Array>({
@@ -136,17 +137,28 @@ export default function AskEtherPanel({
             const lines = pending.split("\n");
             pending = lines.pop() ?? "";
             for (const line of lines) {
-              if (!line.startsWith("data: {")) continue;
-              try {
-                // The SDK may stop reading on an error chunk, so expose retry
-                // immediately instead of waiting for the stream to flush.
-                if (JSON.parse(line.slice(6)).type === "error" && !signal.aborted)
-                  setRetryPrompt(prompt);
-              } catch {
-                /* A non-JSON SSE line is not a turn error. */
+              let output = line;
+              if (line.startsWith("data: {")) {
+                try {
+                  const event = JSON.parse(line.slice(6));
+                  if (event.type === "error") {
+                    // The SDK may stop reading on an error chunk.
+                    if (!signal.aborted) setRetryPrompt(prompt);
+                    if (event.errorText === "Ether couldn't save this reply.") {
+                      event.errorText = t("Ether couldn't save this reply.");
+                      output = `data: ${JSON.stringify(event)}`;
+                    }
+                  }
+                } catch {
+                  /* Pass through a non-JSON SSE line. */
+                }
               }
+              controller.enqueue(encoder.encode(output + "\n"));
             }
-            controller.enqueue(chunk);
+          },
+          flush(controller) {
+            pending += decoder.decode();
+            if (pending) controller.enqueue(encoder.encode(pending));
           },
         }),
       );
@@ -186,7 +198,10 @@ export default function AskEtherPanel({
   // The Drawer already renders the 'Ask Ether' title bar and options menu,
   // and AppKit's AgentPanel has no prop to omit its own <header>.
   return (
-    <div ref={panel} className="flex min-h-0 flex-1 flex-col [&>div>header]:hidden">
+    <div
+      ref={panel}
+      className="flex min-h-0 flex-1 flex-col [&>div>header]:hidden [&_section[aria-label]_dl_dd]:whitespace-pre-line"
+    >
       <AgentPanel
         enabled
         initialMessages={messages}

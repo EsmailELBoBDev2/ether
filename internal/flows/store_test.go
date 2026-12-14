@@ -1,10 +1,12 @@
 package flows
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -58,6 +60,45 @@ func openTestSQLStore(t *testing.T, clk *fakeClock) *SQLStore {
 		opts = append(opts, WithStoreNow(clk.Now))
 	}
 	return NewSQLStore(db, opts...)
+}
+
+func TestLogicalRestorePreservesEnqueueOrder(t *testing.T) {
+	ctx := t.Context()
+	sourceDB, err := store.OpenPath(ctx, filepath.Join(t.TempDir(), "source.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sourceDB.Close()
+	source := NewSQLStore(sourceDB)
+	f, err := source.SaveFlow(ctx, Flow{Name: "Queue", Graph: Graph{SchemaVersion: SchemaVersion}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := Run{ID: "before", FlowID: f.ID, FlowVersion: 1, Status: RunPending, Attempt: 1}
+	if created, err := source.CreateRunIfAbsent(ctx, run); err != nil || !created {
+		t.Fatalf("create run before restore: created=%v err=%v", created, err)
+	}
+	var dump bytes.Buffer
+	if err := store.ExportLogical(ctx, sourceDB, &dump); err != nil {
+		t.Fatal(err)
+	}
+	targetDB := store.OpenTest(t)
+	if err := store.ImportLogical(ctx, targetDB, &dump); err != nil {
+		t.Fatal(err)
+	}
+	target := NewSQLStore(targetDB)
+	run.ID = "after"
+	if created, err := target.CreateRunIfAbsent(ctx, run); err != nil || !created {
+		t.Fatalf("create run after restore: created=%v err=%v", created, err)
+	}
+	var later bool
+	if err := targetDB.QueryRowContext(ctx, `SELECT a.enqueue_seq > b.enqueue_seq
+		FROM flows_runs a CROSS JOIN flows_runs b WHERE a.id='after' AND b.id='before'`).Scan(&later); err != nil {
+		t.Fatal(err)
+	}
+	if !later {
+		t.Fatal("a new run must be enqueued after the restored run")
+	}
 }
 
 func TestSQLStoreFlowCRUDWebhookAndSchedules(t *testing.T) {

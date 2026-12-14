@@ -1,7 +1,13 @@
 package scan
 
 import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
 	"path"
+	"path/filepath"
+	"slices"
 )
 
 // moveBuffer pairs Added with Missing entries across directories in O(1)
@@ -285,4 +291,143 @@ func (b *moveBuffer) drain() []Change {
 	}
 	b.clear()
 	return out
+}
+
+// moveIdentityState optionally provides a bounded lookup across directories.
+// Ambiguous keys (multiple recorded hardlinks) have no unique prior entry.
+type moveIdentityState interface {
+	FileByKey(rootID string, key FileKey) (Entry, bool, error)
+}
+
+// reconcileDirectory pairs the old and new identities, including both sides
+// of occupied-path changes, before classifying the remaining replacements.
+func (run *scanRun) reconcileDirectory(ctx context.Context, changed, missing []Entry, prior map[string]Entry) error {
+	var candidates []Entry
+	displaced := make(map[string]bool)
+	for _, e := range changed {
+		p, exists := prior[e.RelPath]
+		if !exists || p.Key.ReplacedBy(e.Key) {
+			candidates = append(candidates, e)
+		}
+		if exists && p.Key.ReplacedBy(e.Key) {
+			displaced[p.RelPath] = true
+			missing = append(missing, p)
+		}
+	}
+	var moves []Change
+	movedTo := make(map[string]bool)
+	paired := func(c Change) {
+		moves = append(moves, c)
+		movedTo[c.Entry.RelPath] = true
+	}
+	left, missing := pairMoves(candidates, missing, paired)
+	if state, ok := run.s.State.(moveIdentityState); ok {
+		used := make(map[string]bool)
+		for _, move := range moves {
+			used[move.FromRelPath] = true
+		}
+		for _, e := range left {
+			if movedTo[e.RelPath] || e.Key.IsZero() {
+				continue
+			}
+			chain, err := run.indexedMoves(state, e, used, movedTo, prior)
+			if err != nil {
+				return err
+			}
+			for _, move := range chain {
+				paired(move)
+				used[move.FromRelPath] = true
+			}
+		}
+		missing = slices.DeleteFunc(missing, func(e Entry) bool { return used[e.RelPath] })
+	}
+	// Keep a permutation together even when it crosses a scanner batch boundary.
+	run.batch = append(run.batch, moves...)
+	run.sum.Changes += int64(len(moves))
+	if len(moves) > 0 && len(run.batch) >= run.s.batchSize() {
+		if err := run.flush(ctx); err != nil {
+			return err
+		}
+	}
+	for _, e := range changed {
+		if movedTo[e.RelPath] {
+			continue
+		}
+		if _, exists := prior[e.RelPath]; exists {
+			if err := run.emit(ctx, Change{Op: Modified, Entry: e}); err != nil {
+				return err
+			}
+			continue
+		}
+		for _, c := range run.moves.addAdded(e) {
+			if err := run.emit(ctx, c); err != nil {
+				return err
+			}
+		}
+	}
+	for _, e := range missing {
+		if !displaced[e.RelPath] {
+			if err := run.movesMissing(ctx, e); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// indexedMoves follows the recorded paths for stable identities. A vacant
+// former path is a move; a closed permutation covers swaps between folders.
+// A still-present identity is a hardlink or an inconclusive observation.
+func (run *scanRun) indexedMoves(state moveIdentityState, first Entry, used, movedTo map[string]bool, prior map[string]Entry) ([]Change, error) {
+	var chain []Change
+	e := first
+	visited := map[string]bool{first.RelPath: true}
+	for len(chain) < run.moves.capacity {
+		old, ok, err := state.FileByKey(run.root.ID, e.Key)
+		if err != nil {
+			return nil, err
+		}
+		if !ok || old.RelPath == e.RelPath || used[old.RelPath] || movedTo[old.RelPath] {
+			return nil, nil
+		}
+		chain = append(chain, Change{Op: Moved, Entry: e, FromRelPath: old.RelPath})
+		if old.RelPath == first.RelPath {
+			return chain, nil
+		}
+		if visited[old.RelPath] {
+			return nil, nil
+		}
+		visited[old.RelPath] = true
+
+		diskRel := old.DiskRelPath
+		if diskRel == "" {
+			diskRel = old.RelPath
+		}
+		full := filepath.Join(run.root.Path, filepath.FromSlash(diskRel))
+		resolved, err := run.links.Resolve(full)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrLinkOutside) && absentPath(full) {
+			return chain, nil
+		}
+		if err != nil {
+			return nil, nil
+		}
+		// Changes already in this directory participate through pairMoves.
+		// Elsewhere, only follow observed, settled paths of the same kind.
+		if _, local := prior[old.RelPath]; local {
+			return nil, nil
+		}
+		if run.ignoresFor(slashClean(path.Dir(old.RelPath)), slashClean(path.Dir(diskRel))).ignored(old.RelPath, old.Kind == Disc) {
+			return nil, nil
+		}
+		e, err = run.entryFor(old.RelPath, diskRel, resolved, old.Kind)
+		if err != nil || !old.Key.ReplacedBy(e.Key) || !run.settled(e) {
+			return nil, nil
+		}
+	}
+	return nil, nil
+}
+
+func absentPath(full string) bool {
+	_, err := os.Lstat(full)
+	return errors.Is(err, fs.ErrNotExist)
 }

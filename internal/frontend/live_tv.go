@@ -51,6 +51,7 @@ type LiveChannel struct {
 	ID, Number, Name, Kind, Logo, Rating string
 	Group                                string
 	Favorite                             bool
+	LastPlayed                           time.Time
 	Images                               []Image
 }
 type LiveProgramme struct {
@@ -63,6 +64,7 @@ type LiveProgramme struct {
 	Title, Summary, Rating, Artwork string
 	ShowTitle, EpisodeTitle         string
 	Season, Episode                 int
+	Live, Premiere                  bool
 	Images                          []Image
 }
 
@@ -81,6 +83,7 @@ type LiveGuideQuery struct {
 	From, Until     time.Time
 	Limit           int
 	Device          core.Device
+	SkipImages      bool
 }
 
 // LiveGuidePageQuery selects a page of one immutable guide window. Snapshot
@@ -91,7 +94,7 @@ type LiveGuidePageQuery struct {
 	Snapshot string
 	// CountOnly skips page enrichment while still returning Total and Snapshot.
 	CountOnly bool
-	// StopAtLimit allows a single page to return without a total or snapshot.
+	// StopAtLimit allows a single page to return an observed count without a snapshot.
 	StopAtLimit bool
 	Filter      LiveGuideFilter
 }
@@ -108,6 +111,7 @@ type LiveGuideFilter struct {
 }
 
 func (f LiveGuideFilter) MatchesDates(start, end time.Time) bool {
+	// Jellyfin 10.10 treats IsAiring=false as future OR ended.
 	if f.IsAiring != nil && *f.IsAiring != (!start.After(f.AirTime) && !end.Before(f.AirTime)) {
 		return false
 	}
@@ -144,14 +148,14 @@ func (f LiveGuideFilter) MatchesGenres(genres []string) bool {
 	return matchedName && matchedID
 }
 
-func (f LiveGuideFilter) MatchesCategories(genres []string, mediaType string) bool {
+func (f LiveGuideFilter) MatchesCategories(p LiveProgramme) bool {
 	for _, category := range f.ExcludeCategories {
-		if LiveCategory(genres, category, mediaType) {
+		if p.InCategory(category) {
 			return false
 		}
 	}
 	for _, category := range f.IncludeCategories {
-		if LiveCategory(genres, category, mediaType) {
+		if p.InCategory(category) {
 			return true
 		}
 	}
@@ -431,10 +435,28 @@ type LiveRecording struct {
 	RuleID string
 }
 
-// LiveRecordingRule is a "record series" rule a viewer made.
+// LiveRecordingRuleKind describes what a rule can match.
+type LiveRecordingRuleKind string
+
+const (
+	LiveRecordingSeries  LiveRecordingRuleKind = "series"
+	LiveRecordingMovie   LiveRecordingRuleKind = "movie"
+	LiveRecordingKeyword LiveRecordingRuleKind = "keyword"
+)
+
+// LiveRecordingKeepMode carries policies with no signed count.
+type LiveRecordingKeepMode string
+
+const (
+	LiveRecordingUntilWatched LiveRecordingKeepMode = "watched"
+	LiveRecordingUntilSpace   LiveRecordingKeepMode = "space"
+)
+
+// LiveRecordingRule is a recording rule a viewer made.
 type LiveRecordingRule struct {
 	ID, Title, ChannelID, ProgrammeID string
 	ShowGUID                          string
+	Kind                              LiveRecordingRuleKind
 	Options                           LiveRecordingOptions
 }
 
@@ -467,8 +489,15 @@ type LiveRecordingOptions struct {
 	PrePad, PostPad *time.Duration
 	NewOnly         *bool
 	KeepLatest      *int
+	KeepMode        LiveRecordingKeepMode
 	ChannelID       *string
 	SlotMinute      *int
+}
+
+// LiveRecordingCatalogue locates the existing libraries for finished recordings.
+// The experience still checks library and item access when reading a page.
+type LiveRecordingCatalogue interface {
+	LiveRecordingLibrary(context.Context, *Viewer, bool) (View, error)
 }
 
 // LiveDVR extends recording for clients with editable subscription settings.

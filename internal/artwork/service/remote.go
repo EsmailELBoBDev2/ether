@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
@@ -158,21 +158,7 @@ func (c *RemoteCache) addLocked(img *RemoteImage) {
 	c.items.Add(img.URL, img)
 }
 
-// ---------------------------------------------------------------------------
-// TMDB size selection
-
-// tmdbWidths are the width variants the TMDB image CDN serves.
-var tmdbWidths = []int{92, 154, 185, 300, 342, 500, 780, 1280}
-
 // TMDBSize picks the smallest variant at least w wide, or "original".
 func TMDBSize(w int) string {
-	if w <= 0 {
-		return "original"
-	}
-	for _, s := range tmdbWidths {
-		if s >= w {
-			return "w" + strconv.Itoa(s)
-		}
-	}
-	return "original"
+	return kitimages.TMDBSize(w)
 }

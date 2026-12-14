@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	wirelanguage "github.com/braedonsaunders/ether/internal/frontend/kit/language"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/logredact"
@@ -429,7 +430,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			// A program plays by tuning the channel it is on. A channel id
 			// tunes that channel directly.
 			if _, e := ids.ParseGUID(ids.Programme, wireID); e == nil {
-				p, e := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), v, wireID, programmeLookupQuery(r))
+				p, e := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), v, wireID, i.programmeLookupQuery(r))
 				if e != nil || p.ChannelID == "" {
 					http.NotFound(w, r)
 					return
@@ -849,7 +850,8 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			// MediaBrowser clients seek within the HLS playlist to resume.
 			// Keep the entire title on the timeline even with StartTimeTicks.
 			fullTimeline := channel == "" && format == frontend.StreamHLS
-			url, err := i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, frontend.StreamRequest{Format: format, Position: intent.Position, FullTimeline: fullTimeline, AdaptiveHLS: adaptiveHLS})
+			output := plan.Decision
+			url, err := i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, frontend.StreamRequest{Format: format, Position: intent.Position, FullTimeline: fullTimeline, AdaptiveHLS: adaptiveHLS, StartedDecision: &output})
 			if err != nil && format == frontend.StreamHLS && staticPlayable {
 				url, err = i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, frontend.StreamRequest{Format: frontend.StreamDirect, Position: intent.Position})
 				if err == nil {
@@ -890,13 +892,14 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					type subSlot struct {
 						dtoIndex  int
 						stream    frontend.StreamInfo
-						embed     bool
+						delivery  frontend.SubtitleDelivery
 						hlsReqIdx int
 						vttReqIdx int
 					}
 					var slots []subSlot
 					var reqs []frontend.SubtitleURLRequest
 					n := -1
+					subCaps := body.DeviceProfile.WithSubtitleDeclarations(capability.Client)
 					for _, stream := range plan.Media.Streams {
 						if mediaStreamKind(stream.Type) == "" {
 							continue
@@ -905,24 +908,29 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 						if stream.Type != "subtitle" {
 							continue
 						}
-						// A direct-played file carries its embedded tracks: a
-						// player that declares it embeds this format renders it
-						// from the file, as Jellyfin answers. Delivering it as an
-						// external file instead extracts the whole track from a
-						// remote source first: Jellyfin for Android TV paused and
-						// Wholphin spun until it arrived, and the added side
-						// tracks broke Jellyfin for Android's track mapping.
-						if format == frontend.StreamDirect && !stream.External && stream.ExternalURL == "" && embedsSubtitle(body.DeviceProfile.SubtitleProfiles, stream.Codec) {
-							slots = append(slots, subSlot{dtoIndex: n, stream: stream, embed: true, hlsReqIdx: -1, vttReqIdx: -1})
-							continue
+						target := frontend.SubtitleTarget{
+							SourceContainer: plan.Media.Container, Container: output.Container,
+							Original:  format == frontend.StreamDirect,
+							Rendition: format == frontend.StreamHLS,
 						}
-						slot := subSlot{dtoIndex: n, stream: stream, hlsReqIdx: -1, vttReqIdx: -1}
-						if format == frontend.StreamHLS {
+						selected := !target.Original && stream.Index == output.SubtitleStream
+						target.Burn = selected && output.BurnSubtitles
+						target.BurnText = target.Burn
+						if !selected {
+							// The mux maps only the selected subtitle.
+							target.Container = ""
+						}
+						slot := subSlot{dtoIndex: n, stream: stream, hlsReqIdx: -1, vttReqIdx: -1,
+							delivery: frontend.ResolveSubtitleDelivery(stream, subCaps, target)}
+						switch slot.delivery {
+						case frontend.SubtitleRendition:
 							slot.hlsReqIdx = len(reqs)
 							reqs = append(reqs, frontend.SubtitleURLRequest{Index: stream.Index, Format: "hls"})
+							fallthrough // a rendition may be unavailable for this client
+						case frontend.SubtitleExternal:
+							slot.vttReqIdx = len(reqs)
+							reqs = append(reqs, frontend.SubtitleURLRequest{Index: stream.Index, Format: "vtt"})
 						}
-						slot.vttReqIdx = len(reqs)
-						reqs = append(reqs, frontend.SubtitleURLRequest{Index: stream.Index, Format: "vtt"})
 						slots = append(slots, slot)
 					}
 					var urls []string
@@ -952,10 +960,14 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 							dto["SupportsExternalStream"] = true
 							continue
 						}
-						if slot.embed {
+						if slot.delivery == frontend.SubtitleEmbedded {
 							dto["DeliveryMethod"] = "Embed"
 							delete(dto, "DeliveryUrl")
 							dto["IsTextSubtitleStream"] = frontend.IsTextSubtitle(slot.stream.Codec)
+							continue
+						}
+						if slot.delivery == frontend.SubtitleBurn && slot.stream.Index == output.SubtitleStream && output.BurnSubtitles && format != frontend.StreamDirect {
+							dto["DeliveryMethod"] = "Encode"
 							continue
 						}
 						if slot.vttReqIdx < 0 || slot.vttReqIdx >= len(urls) {
@@ -1113,7 +1125,7 @@ func (i *instance) liveStreamsOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	channel, channelName := "", ""
 	if _, e := ids.ParseGUID(ids.Programme, wireID); e == nil {
-		p, e := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), v, wireID, programmeLookupQuery(r))
+		p, e := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), v, wireID, i.programmeLookupQuery(r))
 		if e != nil || p.ChannelID == "" {
 			http.NotFound(w, r)
 			return
@@ -1374,11 +1386,12 @@ func (i *instance) mediaStreams(streams []frontend.StreamInfo) []any {
 		if mediaStreamKind(stream.Type) == "" {
 			continue
 		}
+		dto := out[n].(map[string]any)
 		if i.protocol == "emby" {
-			i.embyMediaStreamDTO(out[n].(map[string]any), stream)
+			i.embyMediaStreamDTO(dto, stream)
 		} else if i.protocol == "jellyfin" {
-			dto := out[n].(map[string]any)
-			if stream.Type == "audio" && (strings.TrimSpace(stream.Language) == "" || strings.EqualFold(stream.Language, "undetermined")) {
+			publishedLanguage, _ := dto["Language"].(string)
+			if stream.Type == "audio" && (strings.TrimSpace(publishedLanguage) == "" || strings.EqualFold(publishedLanguage, "undetermined")) {
 				stream.Language = "und"
 				dto["Language"] = stream.Language
 			}
@@ -1414,6 +1427,16 @@ func mediaStreams(streams []frontend.StreamInfo) []any {
 		}
 		if s.HearingImpaired != nil {
 			m["IsHearingImpaired"] = *s.HearingImpaired
+		}
+		if s.Type == "audio" || s.Type == "subtitle" {
+			effective := frontend.DescribeTrack(s)
+			if effective.Language() != "" && effective.Language() != wirelanguage.Canonical(s.Language) {
+				m["Language"] = effective.Language()
+			}
+			if s.Type == "subtitle" {
+				m["IsForced"] = effective.Partial
+				m["IsHearingImpaired"] = effective.SDH
+			}
 		}
 		if s.Original != nil {
 			m["IsOriginal"] = *s.Original
@@ -2194,44 +2217,4 @@ func (i *instance) liveTuneError(w http.ResponseWriter, r *http.Request, err err
 	}
 	w.Header().Set("X-Ether-LiveTV-Error", detail.Code)
 	jsonReply(w, map[string]any{"MediaSources": []any{}, "PlaySessionId": "", "ErrorCode": code, "Message": detail.Message, "LiveTVErrorCode": detail.Code})
-}
-
-// subtitleCodecAliases groups the names a declared subtitle profile and a
-// probed stream use for the same format.
-var subtitleCodecAliases = [][]string{
-	{"subrip", "srt"},
-	{"webvtt", "vtt"},
-	{"ass", "ssa"},
-	{"mov_text", "tx3g"},
-	{"hdmv_pgs_subtitle", "pgssub", "pgs"},
-	{"dvd_subtitle", "dvdsub", "vobsub"},
-	{"dvb_subtitle", "dvbsub"},
-	{"eia_608", "cea_608"},
-}
-
-// embedsSubtitle reports whether a declared device profile renders this
-// subtitle codec from the media file itself (Method "Embed").
-func embedsSubtitle(profiles []caps.SubtitleProfile, codec string) bool {
-	codec = strings.ToLower(strings.TrimSpace(codec))
-	if codec == "" {
-		return false
-	}
-	names := []string{codec}
-	for _, group := range subtitleCodecAliases {
-		if slices.Contains(group, codec) {
-			names = group
-			break
-		}
-	}
-	for _, p := range profiles {
-		if !strings.EqualFold(p.Method, "embed") {
-			continue
-		}
-		for _, format := range strings.Split(strings.ToLower(p.Format), ",") {
-			if slices.Contains(names, strings.TrimSpace(format)) {
-				return true
-			}
-		}
-	}
-	return false
 }

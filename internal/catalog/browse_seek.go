@@ -17,10 +17,7 @@ func seekableBrowse(q core.BrowseQuery) bool { return core.BrowseSeekable(q) }
 
 // seekColumn is the column Browse orders q by.
 func seekColumn(q core.BrowseQuery) string {
-	if q.Sort == core.SortAdded && q.Filter.Type == core.TypeShow {
-		return "t.show_added_ts"
-	}
-	return sortColumn("t", q.Sort)
+	return browseSortColumn("t", q.Filter.Type, q.Sort)
 }
 
 // seekPage reads the page that starts offset rows after AfterKey in the

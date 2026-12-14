@@ -30,7 +30,8 @@ export type PrerollInput = {
   priority: number;
   order: PrerollOrder;
 };
-export type VideoProblem = "" | "unreadable" | "too_long" | "convert_failed";
+export type VideoProblem =
+  "" | "unreadable" | "too_long" | "convert_failed" | "storage_full" | "converter_unavailable";
 export type Preroll = PrerollInput & {
   id: string;
   video: {

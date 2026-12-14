@@ -33,6 +33,8 @@ type Principal struct {
 	Surface string
 	// Route is set by the console turn before the catalogue is read.
 	Route string
+	// Locale is the requesting console language used for review text.
+	Locale string
 	// Scopes holds grant scopes ("read", "full") for MCP; empty for console.
 	Scopes []string
 	// Plugin is set when a plugin acts through the catalogue.

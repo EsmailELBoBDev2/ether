@@ -104,6 +104,7 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 	m.mu.Lock()
 	for _, alt := range alternates {
 		if alt.ID != "" && alt.ID != primary.releaseID() && !alt.OpensOnDemand() &&
+			core.SameReleaseCut(alt.Info, primary.res.Release.Info) &&
 			!slices.Contains(tried, alt.ID) && !m.openFailures[s.ident.key][alt.ID] {
 			pool = append(pool, alt)
 		}

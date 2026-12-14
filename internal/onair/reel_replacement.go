@@ -59,6 +59,7 @@ func (s *Service) finishReplacement(ctx context.Context, reel string, encoded Re
 		return fmt.Errorf("original clip was removed")
 	}
 	c.Replaces, c.Replacing = c.Replacing, ""
+	c.NormalizedKey = encoded.NormalizedKey
 	c.Status, c.Progress, c.DurationMS, c.Error = "ready", 100, encoded.DurationMS, ""
 	if err = writeClip(ctx, tx, reel, c); err != nil {
 		return err
@@ -98,11 +99,8 @@ func (s *Service) finishReplacement(ctx context.Context, reel string, encoded Re
 	}
 	s.cancelImport(c.Replaces)
 	if old.ID != "" {
-		if old.Link {
-			s.cancelLinkClip(reel, old)
-		}
 		s.removeUnreferenced(ctx, old.SourceDigest)
-		s.forgetReelClip(reel, old.ID)
+		s.forgetReelClip(reel, old)
 	}
 	return nil
 }

@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -235,34 +236,22 @@ func (s *Service) reelLocalMediaPath(ctx context.Context, a LibraryAsset) string
 	if a.Source != "" {
 		w, h := s.workingSize()
 		s.mu.Lock()
-		var candidate string
-		for _, m := range s.reelClipIndex {
-			if m.Link && m.Source == a.Source {
-				key := linkCacheKey(m.Source, w, h, m.LoudnessMatch, m.TrimSilence)
-				if ent, ok := s.linkCache[key]; ok && ent.Path != "" {
-					candidate = ent.Path
-					break
-				}
-			}
-		}
-		if candidate == "" {
-			for _, loudness := range []bool{true, false} {
-				for _, trim := range []bool{true, false} {
-					key := linkCacheKey(a.Source, w, h, loudness, trim)
-					if ent, ok := s.linkCache[key]; ok && ent.Path != "" {
-						candidate = ent.Path
-						break
-					}
-				}
-				if candidate != "" {
-					break
+		var candidates []linkEntry
+		for _, loudness := range []bool{true, false} {
+			for _, trim := range []bool{true, false} {
+				key := linkCacheKey(a.Source, w, h, loudness, trim)
+				if ent, ok := s.linkCache[key]; ok {
+					candidates = append(candidates, ent)
 				}
 			}
 		}
 		s.mu.Unlock()
-		if candidate != "" {
-			if st, err := os.Stat(candidate); err == nil && st.Size() > 0 {
-				return candidate
+		sort.SliceStable(candidates, func(i, j int) bool {
+			return candidates[i].LastAired.After(candidates[j].LastAired)
+		})
+		for _, ent := range candidates {
+			if _, err := nonemptyClipFile(ent.Path); err == nil {
+				return ent.Path
 			}
 		}
 	}
@@ -274,9 +263,11 @@ func (s *Service) reelLocalMediaPath(ctx context.Context, a LibraryAsset) string
 	for rows.Next() {
 		var clipID string
 		if rows.Scan(&clipID) == nil && clipID != "" {
-			p := filepath.Join(s.o.Dir, "reel-"+clipID+".mp4")
-			if st, err := os.Stat(p); err == nil && st.Size() > 0 {
-				return p
+			s.mu.Lock()
+			path := s.reelReady[clipID]
+			s.mu.Unlock()
+			if _, err := nonemptyClipFile(path); err == nil {
+				return path
 			}
 		}
 	}

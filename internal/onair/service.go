@@ -66,7 +66,7 @@ type Options struct {
 	Render func(context.Context, scene.Document, raster.Bindings, string) error
 	// RenderFrame is an optional seam for testing live frame rasterization speed gates.
 	RenderFrame func(scene.Document, raster.Bindings, float64, int, int) *image.RGBA
-	// NormalizeClip is a seam for normalizing downloaded link media in offline tests.
+	// NormalizeClip substitutes reel media normalization in offline tests.
 	NormalizeClip func(ctx context.Context, reel Reel, src, out string) (time.Duration, error)
 	// ValidateURL, ArchiveOrigin, HTTPClient and Now are seams for offline unit tests.
 	ValidateURL   func(context.Context, string) error
@@ -105,6 +105,8 @@ type renderJob struct {
 	Request     core.ClipRequest
 	prepare     func(context.Context) error
 	convert     func(context.Context) error
+	link        *linkJob
+	localClip   *clipRef
 }
 type Service struct {
 	liveJobs       []renderJob
@@ -125,12 +127,12 @@ type Service struct {
 	// channels that fall out of it are cancelled.
 	wantedChannels map[string]bool
 	resources      string
-	reelReady      map[string]bool
+	reelReady      map[string]string
+	clipBacklog    []renderJob
 	linkCache      map[string]linkEntry
-	reelClipIndex  map[string]reelClipMeta
-	linkChannels   map[string]map[string]bool
-	linkCancels    map[string]context.CancelFunc
-	manualLink     map[string]bool
+	reelClipIndex  map[string]map[string]reelClipMeta
+	linkJobs       map[string]*linkJob
+	clipMu         sync.Mutex // serializes clip edits with job publication
 	linkFailLog    *faillog.Tracker
 	o              Options
 	db             *sql.DB
@@ -206,7 +208,7 @@ func New(o Options) (*Service, error) {
 		linkFail.Now = o.Now
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{blobs: blobStore{dir: o.AssetDir}, nodeID: o.NodeID, assetPoke: make(chan struct{}, 1), upcomingWake: make(chan struct{}, 1), fetching: map[string]chan struct{}{}, reelReady: map[string]bool{}, linkCache: map[string]linkEntry{}, reelClipIndex: map[string]reelClipMeta{}, linkChannels: map[string]map[string]bool{}, linkCancels: map[string]context.CancelFunc{}, manualLink: map[string]bool{}, linkFailLog: linkFail, resources: fonts.Version(), o: o, db: o.DB, looks: map[string]Look{}, cache: map[string]entry{}, pending: map[string]bool{}, liveSaving: map[string]bool{}, liveSpeed: map[string]liveSpeedRecord{}, renderTimes: map[string]time.Duration{}, pins: map[string]time.Time{}, progress: map[string]*Progress{}, lookJobs: map[string][]string{}, importCancels: map[string]context.CancelFunc{}, liveReady: make(chan struct{}, 1), jobs: make(chan renderJob, 128), clipJobs: make(chan renderJob, 64), importJobs: make(chan renderJob, 64), ctx: ctx, cancel: cancel}
+	s := &Service{blobs: blobStore{dir: o.AssetDir}, nodeID: o.NodeID, assetPoke: make(chan struct{}, 1), upcomingWake: make(chan struct{}, 1), fetching: map[string]chan struct{}{}, reelReady: map[string]string{}, linkCache: map[string]linkEntry{}, reelClipIndex: map[string]map[string]reelClipMeta{}, linkJobs: map[string]*linkJob{}, linkFailLog: linkFail, resources: fonts.Version(), o: o, db: o.DB, looks: map[string]Look{}, cache: map[string]entry{}, pending: map[string]bool{}, liveSaving: map[string]bool{}, liveSpeed: map[string]liveSpeedRecord{}, renderTimes: map[string]time.Duration{}, pins: map[string]time.Time{}, progress: map[string]*Progress{}, lookJobs: map[string][]string{}, importCancels: map[string]context.CancelFunc{}, liveReady: make(chan struct{}, 1), jobs: make(chan renderJob, 128), clipJobs: make(chan renderJob, 64), importJobs: make(chan renderJob, 64), ctx: ctx, cancel: cancel}
 
 	if o.Enabled == nil || o.Enabled() {
 		if err := s.initialize(); err != nil {
@@ -303,9 +305,13 @@ func (s *Service) SetEnabled(enabled bool) {
 	}
 	if enabled {
 		s.ctx, s.cancel = context.WithCancel(context.Background())
+		wasInitialized := s.initialized
 		if err := s.initialize(); err != nil {
 			s.o.Logger.Error("onair initialization failed", "error", err)
 			return
+		}
+		if wasInitialized {
+			s.resumeConversions()
 		}
 		s.startOnce = sync.Once{}
 		s.Start()
@@ -720,7 +726,13 @@ func (s *Service) RenderLead(look, moment string) time.Duration {
 func (s *Service) Ensure(_ context.Context, r core.ClipRequest) {
 	s.WakeUpcoming()
 	if r.ReelClipID != "" {
-		s.ensureReelClip(r)
+		if m, ok := s.lookupReelClipMeta(r.ReelID, r.ReelClipID); ok {
+			if m.Link {
+				s.ensureReelClip(r)
+			} else if _, ready := s.ReelClipPath(s.ctx, r.ReelID, r.ReelClipID); !ready {
+				_, _ = s.requestLocalClip(s.ctx, clipRef{r.ReelID, r.ReelClipID}, false)
+			}
+		}
 		return
 	}
 	s.mu.Lock()
@@ -790,15 +802,12 @@ func (s *Service) CancelChannel(channelID string) {
 			}
 		}
 	}
-	linkCancels := s.cancelChannelLinksLocked(channelID)
+	s.cancelChannelLinksLocked(channelID)
 	cancel := s.activeCancel != nil && s.activeChannel == channelID
 	cancelFn := s.activeCancel
 	s.mu.Unlock()
 	if cancel {
 		cancelFn()
-	}
-	for _, fn := range linkCancels {
-		fn()
 	}
 }
 
@@ -1151,6 +1160,14 @@ func (s *Service) unwantedChannel(j renderJob) bool {
 }
 
 func (s *Service) process(j renderJob) {
+	if j.link != nil {
+		s.runLinkJob(j.link)
+		return
+	}
+	if j.localClip != nil {
+		s.processLocalClip(j)
+		return
+	}
 	// A cancelled channel's queued work leaves the lane without rendering.
 	if s.unwantedChannel(j) {
 		s.mu.Lock()
@@ -1245,7 +1262,9 @@ func (s *Service) process(j renderJob) {
 
 // scene reports whether j renders a scene master, as opposed to a planning,
 // import or reel conversion job; only scene renders are retried by boundaries.
-func (j renderJob) scene() bool { return j.prepare == nil && j.convert == nil && !j.download }
+func (j renderJob) scene() bool {
+	return j.prepare == nil && j.convert == nil && j.localClip == nil && !j.download
+}
 
 // failure is a render hash's retry backoff after an error.
 type failure struct {

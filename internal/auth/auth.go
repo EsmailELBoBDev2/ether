@@ -104,6 +104,10 @@ CREATE UNIQUE INDEX auth_users_one_owner ON auth_users(is_owner) WHERE is_owner=
 
 }
 
+// ViewerCascadeForeignKeySQL is the column constraint for rows that must be
+// deleted with their viewer. Migrations that use it must run after auth.
+const ViewerCascadeForeignKeySQL = `REFERENCES auth_users(id) ON DELETE CASCADE`
+
 // sqliteAuthV4 rebuilds auth_users so plex_id may be null. It copies the
 // dependents that version 3 always has. auth_sessions is not named here:
 // a fresh database does not have that table yet.

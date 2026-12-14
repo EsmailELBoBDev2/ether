@@ -6480,6 +6480,7 @@
     "other": "Dalších {count} zamítnutých vydání se neukládá."
   },
   "m_0fda9ca6f2c707": "Změnit kanál průvodce",
+  "m_0fdb3b769e9767": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent mezipaměť",
   "m_0fdbb0cb740e1a": "Sestavuje se jednou týdně",
   "m_0fdc020b18f9d4": "Pravidlo nahrávání uloženo",
   "m_0fdc13bce7974e": "Zobrazit zablokované kopie",
@@ -7895,6 +7896,7 @@
     "one": "Nalezen {count} seriál",
     "other": "Nalezeno {count} seriálů"
   },
+  "m_13248c350da0cb": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud debridge torrent mezipaměť",
   "m_132540b41302fb": "Nové seriály",
   "m_132584243e643f": "Číslování vydání je automatické a nezávislé na pořadí zobrazení.",
   "m_13260774b3499b": "Šířka",
@@ -9996,6 +9998,7 @@
     "other": "{count} snímků obrazovky"
   },
   "m_1845fd33959673": "Při příštím sestavení přibude {added} a ubude {removed}",
+  "m_18472cba97347e": "real-debrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent mezipaměť",
   "m_1847302132d27f": "Denis Villeneuve",
   "m_1848c1275dc6d4": "Redakční výběr",
   "m_1848e73fb61f63": "Typ indexeru",
@@ -10543,6 +10546,7 @@
   "m_197eb00efa3846": "Doporučené seriály",
   "m_197f395ae133e3": "Nové pořady jsou v průvodci.",
   "m_197f5f56b6f092": "{count} pravidel · shoda {op}",
+  "m_197f9f965cc0d7": "Streamuje torrenty, které už má Torrin.",
   "m_197fa1b5e8b47d": "Zatím žádné důkazy.",
   "m_197fef09772e0d": "Odkaz",
   "m_1982dc436baac0": "Nastavení webu",
@@ -12889,7 +12893,6 @@
   "m_1f69767390b86a": "Rok",
   "m_1f6b7fd2e10bc2": "Umístit řádky na domovské obrazovky",
   "m_1f6c206c676272": "Žádný hostitel",
-  "m_1f6cc6b956cb7f": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge torrent mezipaměť",
   "m_1f6d25e17a481d": "Přijmout vysokou jistotu",
   "m_1f6e5b60400f43": "{created} přidáno · {updated} aktualizováno · {removed} odebráno",
   "m_1f6e9a6fca8bf1": "Odkaz k instalaci",

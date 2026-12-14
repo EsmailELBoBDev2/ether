@@ -6186,6 +6186,7 @@
     "other": "{count} avviste utgivelser til er ikke lagret."
   },
   "m_0fda9ca6f2c707": "Bytt guidekanal",
+  "m_0fdb3b769e9767": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent bufret",
   "m_0fdbb0cb740e1a": "Bygges på nytt én gang i uken",
   "m_0fdc020b18f9d4": "Opptaksregel lagret",
   "m_0fdc13bce7974e": "Se blokkerte kopier",
@@ -7527,6 +7528,7 @@
     "one": "{count} serie funnet",
     "other": "{count} serier funnet"
   },
+  "m_13248c350da0cb": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud debridge torrent bufret",
   "m_132540b41302fb": "Nye serier",
   "m_132584243e643f": "Utgivelsesnummerering er automatisk og uavhengig av visningsrekkefølgen.",
   "m_13260774b3499b": "Bredde",
@@ -9534,6 +9536,7 @@
     "other": "{count} skjermbilder"
   },
   "m_1845fd33959673": "Neste oppdatering legger til {added} og fjerner {removed}",
+  "m_18472cba97347e": "real-debrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent bufret",
   "m_1847302132d27f": "Denis Villeneuve",
   "m_1848c1275dc6d4": "Redaksjonens utvalg",
   "m_1848e73fb61f63": "Indekserertype",
@@ -10048,6 +10051,7 @@
   "m_197eb00efa3846": "Utvalgte serier",
   "m_197f395ae133e3": "Nye programoppføringer er i programguiden.",
   "m_197f5f56b6f092": "{count} regler · samsvar {op}",
+  "m_197f9f965cc0d7": "Strømmer torrenter som Torrin allerede har.",
   "m_197fa1b5e8b47d": "Ingen bevis ennå.",
   "m_197fef09772e0d": "Lenke",
   "m_1982dc436baac0": "Nettstedsinnstillinger",
@@ -12308,7 +12312,6 @@
   "m_1f69767390b86a": "År",
   "m_1f6b7fd2e10bc2": "Plasser rader på startskjermene",
   "m_1f6c206c676272": "Ingen vert",
-  "m_1f6cc6b956cb7f": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge torrent bufret",
   "m_1f6d25e17a481d": "Godta høy sikkerhet",
   "m_1f6e5b60400f43": "{created} lagt til · {updated} oppdatert · {removed} fjernet",
   "m_1f6e9a6fca8bf1": "Installasjonslenke",

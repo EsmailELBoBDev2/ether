@@ -223,7 +223,7 @@ export const entries: Record<string, Explain> = {
     label: "Debrid services and streams",
     summary: "Send debrid service and stream traffic through the proxy.",
     tier: "more",
-    aliases: ["real-debrid", "alldebrid", "premiumize", "torbox"],
+    aliases: ["real-debrid", "alldebrid", "premiumize", "torbox", "torrin"],
     config: "outbound.debrid",
     what: "When on, debrid service and stream traffic goes through the proxy. It has an effect only while the proxy switch is on.",
     impact: "That traffic takes the proxy's speed and delay.",

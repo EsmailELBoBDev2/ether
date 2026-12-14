@@ -6042,6 +6042,7 @@
     "other": "保存されていない除外リリースがさらに{count}件あります。"
   },
   "m_0fda9ca6f2c707": "ガイド チャンネルを変更",
+  "m_0fdb3b769e9767": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud トレント キャッシュ済み",
   "m_0fdbb0cb740e1a": "週に1回再構築",
   "m_0fdc020b18f9d4": "録画ルールを保存しました",
   "m_0fdc13bce7974e": "ブロックしたコピーを表示",
@@ -7347,6 +7348,7 @@
   "m_132357d36a8f22": {
     "other": "シリーズが{count}件見つかりました"
   },
+  "m_13248c350da0cb": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud debridge トレント キャッシュ済み",
   "m_132540b41302fb": "新作ドラマ",
   "m_132584243e643f": "リリースの番号付けは自動で行われ、表示順とは独立しています。",
   "m_13260774b3499b": "幅",
@@ -9307,6 +9309,7 @@
     "other": "スクリーンショット{count}枚"
   },
   "m_1845fd33959673": "次回の更新で {added} 件を追加、{removed} 件を削除",
+  "m_18472cba97347e": "real-debrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud トレント キャッシュ済み",
   "m_1847302132d27f": "Denis Villeneuve",
   "m_1848c1275dc6d4": "編集部のおすすめ",
   "m_1848e73fb61f63": "インデクサーの種類",
@@ -9807,6 +9810,7 @@
   "m_197eb00efa3846": "注目のシリーズ",
   "m_197f395ae133e3": "最新の番組情報がガイドに反映されました。",
   "m_197f5f56b6f092": "{count} 件のルール · {op} に一致",
+  "m_197f9f965cc0d7": "Torrinがすでに持っているトレントをストリーミングします。",
   "m_197fa1b5e8b47d": "まだ証拠はありません。",
   "m_197fef09772e0d": "リンク",
   "m_1982dc436baac0": "サイト設定",
@@ -12024,7 +12028,6 @@
   "m_1f69767390b86a": "年",
   "m_1f6b7fd2e10bc2": "ホーム画面に列を配置",
   "m_1f6c206c676272": "ホストなし",
-  "m_1f6cc6b956cb7f": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge トレント キャッシュ済み",
   "m_1f6d25e17a481d": "高信頼度を承認",
   "m_1f6e5b60400f43": "{created} 件追加 · {updated} 件更新 · {removed} 件削除",
   "m_1f6e9a6fca8bf1": "インストールリンク",

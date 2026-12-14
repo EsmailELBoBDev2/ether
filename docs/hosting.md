@@ -637,7 +637,7 @@ or use an empty JSON list or an explicitly empty environment variable to allow
 no entries.
 
 The provider kind IDs for a policy that allows these six kinds are `debridge`,
-`torbox`, `premiumize`, `alldebrid`, `debridlink`, and `offcloud`. An existing
+`torbox`, `torrin`, `premiumize`, `alldebrid`, `debridlink`, and `offcloud`. An existing
 account whose kind is omitted, such as `realdebrid`, stays in the saved
 configuration and is inert. Ether skips construction and playback, including
 previously saved playback links for that kind.

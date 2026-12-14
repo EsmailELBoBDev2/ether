@@ -376,23 +376,15 @@ func (p *torrin) Remove(ctx context.Context, id string) error {
 
 func (p *torrin) Account(ctx context.Context) (Account, error) {
 	var reply struct {
-		Email   string          `json:"email"`
-		Plan    json.RawMessage `json:"plan"`
-		Expires time.Time       `json:"expires_at"`
-		Paused  bool            `json:"paused"`
+		Email   string    `json:"email"`
+		Expires time.Time `json:"expires_at"`
+		Paused  bool      `json:"paused"`
 	}
 	if _, err := p.do(ctx, apiRequest{method: http.MethodGet, path: "/api/me"}, &reply); err != nil {
 		return Account{}, err
 	}
-	// OpenAPI describes a plan ID. The hosted API sends a plan object.
-	var planID string
-	if err := json.Unmarshal(reply.Plan, &planID); err != nil {
-		var plan struct {
-			ID string `json:"id"`
-		}
-		_ = json.Unmarshal(reply.Plan, &plan)
-		planID = plan.ID
-	}
+	// Torrin's trial can use the API too. Like the compatibility endpoint,
+	// readiness depends on account expiry, independent of the plan name.
 	return Account{User: reply.Email, Expires: reply.Expires,
-		Premium: planID != "" && planID != "free" && !reply.Paused && (reply.Expires.IsZero() || reply.Expires.After(p.opts.Now()))}, nil
+		Premium: !reply.Paused && reply.Expires.After(p.opts.Now())}, nil
 }

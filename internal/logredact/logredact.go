@@ -72,7 +72,7 @@ var (
 	trackerPathBefore = regexp.MustCompile(`(?i)(/)[0-9a-z]{32,}(/(?:announce|scrape)(?:\.php)?(?:$|[/?#&"'\s;,)\]}]))`)
 
 	// Add-on settings and debrid download credentials can sit in the path.
-	addonSetting     = regexp.MustCompile(`(?i)(/(?:realdebrid|alldebrid|premiumize|torbox)(?:=|%3d)|/resolve/(?:realdebrid|alldebrid|premiumize|torbox)/)[^/\s?#"'<>\\]+`)
+	addonSetting     = regexp.MustCompile(`(?i)(/(?:realdebrid|alldebrid|premiumize|torbox|torrin)(?:=|%3d)|/resolve/(?:realdebrid|alldebrid|premiumize|torbox|torrin)/)[^/\s?#"'<>\\]+`)
 	addonConfig      = regexp.MustCompile(`(?i)(/)(?:[a-z0-9_+%-]{16,}={0,2})(/(?:manifest\.json|catalog|meta|stream|subtitles|playback)\b)`)
 	debridDownload   = regexp.MustCompile(`(?i)(https?://(?:[a-z0-9-]+\.)*(?:real-debrid\.com|realdebrid\.com|alldebrid\.com|premiumize\.me|torbox\.app|debrid-link\.com)/(?:d|dl|download)/)[^/\s?#"'<>\\]+`)
 	easynewsDownload = regexp.MustCompile(`(?i)(https?://(?:[a-z0-9-]+\.)*easynews\.com/dl/)[^/:\s?#"'<>\\]+:[^/@\s?#"'<>\\]+@`)

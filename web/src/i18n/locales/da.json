@@ -6186,6 +6186,7 @@
     "other": "{count} yderligere afviste udgivelser er ikke gemt."
   },
   "m_0fda9ca6f2c707": "Skift guidekanal",
+  "m_0fdb3b769e9767": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent cachet",
   "m_0fdbb0cb740e1a": "Genopbygges én gang om ugen",
   "m_0fdc020b18f9d4": "Optagelsesregel gemt",
   "m_0fdc13bce7974e": "Se blokerede kopier",
@@ -7527,6 +7528,7 @@
     "one": "{count} serie fundet",
     "other": "{count} serier fundet"
   },
+  "m_13248c350da0cb": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud debridge torrent cachet",
   "m_132540b41302fb": "Nye serier",
   "m_132584243e643f": "Udgivelsesnummerering er automatisk og uafhængig af visningsrækkefølgen.",
   "m_13260774b3499b": "Bredde",
@@ -9534,6 +9536,7 @@
     "other": "{count} skærmbilleder"
   },
   "m_1845fd33959673": "Næste opdatering tilføjer {added} og fjerner {removed}",
+  "m_18472cba97347e": "real-debrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent cachet",
   "m_1847302132d27f": "Denis Villeneuve",
   "m_1848c1275dc6d4": "Redaktionens udvalg",
   "m_1848e73fb61f63": "Indexertype",
@@ -10048,6 +10051,7 @@
   "m_197eb00efa3846": "Udvalgte serier",
   "m_197f395ae133e3": "Friske programmer er i guiden.",
   "m_197f5f56b6f092": "{count} regler · match {op}",
+  "m_197f9f965cc0d7": "Streamer torrents, som Torrin allerede har.",
   "m_197fa1b5e8b47d": "Ingen beviser endnu.",
   "m_197fef09772e0d": "Link",
   "m_1982dc436baac0": "Site-indstillinger",
@@ -12308,7 +12312,6 @@
   "m_1f69767390b86a": "År",
   "m_1f6b7fd2e10bc2": "Placer rækker på startskærmene",
   "m_1f6c206c676272": "Ingen vært",
-  "m_1f6cc6b956cb7f": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge torrent cachet",
   "m_1f6d25e17a481d": "Acceptér høj sikkerhed",
   "m_1f6e5b60400f43": "{created} tilføjet · {updated} opdateret · {removed} fjernet",
   "m_1f6e9a6fca8bf1": "Installationslink",

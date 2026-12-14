@@ -6332,6 +6332,7 @@
     "other": "{count} lanzamientos rechazados más sin guardar."
   },
   "m_0fda9ca6f2c707": "Cambiar el canal de guía",
+  "m_0fdb3b769e9767": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent en caché",
   "m_0fdbb0cb740e1a": "Se regenera una vez a la semana",
   "m_0fdc020b18f9d4": "Regla de grabación guardada",
   "m_0fdc13bce7974e": "Ver copias bloqueadas",
@@ -7710,6 +7711,7 @@
     "one": "{count} serie encontrada",
     "other": "{count} series encontradas"
   },
+  "m_13248c350da0cb": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud debridge torrent en caché",
   "m_132540b41302fb": "Series nuevas",
   "m_132584243e643f": "La numeración de versiones es automática e independiente del orden de visualización.",
   "m_13260774b3499b": "Ancho",
@@ -9764,6 +9766,7 @@
     "other": "{count} capturas de pantalla"
   },
   "m_1845fd33959673": "La próxima actualización añade {added} y quita {removed}",
+  "m_18472cba97347e": "real-debrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent en caché",
   "m_1847302132d27f": "Denis Villeneuve",
   "m_1848c1275dc6d4": "Selección editorial",
   "m_1848e73fb61f63": "Tipo de indexador",
@@ -10290,6 +10293,7 @@
   "m_197eb00efa3846": "Series destacadas",
   "m_197f395ae133e3": "La programación nueva ya está en la guía.",
   "m_197f5f56b6f092": "{count} reglas · coincidir {op}",
+  "m_197f9f965cc0d7": "Reproduce los torrents que Torrin ya tiene.",
   "m_197fa1b5e8b47d": "Aún no hay evidencia.",
   "m_197fef09772e0d": "Enlace",
   "m_1982dc436baac0": "Ajustes del sitio",
@@ -12593,7 +12597,6 @@
   "m_1f69767390b86a": "Año",
   "m_1f6b7fd2e10bc2": "Colocar filas en Pantallas de inicio",
   "m_1f6c206c676272": "Sin host",
-  "m_1f6cc6b956cb7f": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge torrent en caché",
   "m_1f6d25e17a481d": "Aceptar confianza alta",
   "m_1f6e5b60400f43": "{created} añadidas · {updated} actualizadas · {removed} eliminadas",
   "m_1f6e9a6fca8bf1": "Enlace de instalación",

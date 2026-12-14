@@ -6186,6 +6186,7 @@
     "other": "{count} weitere abgelehnte Releases nicht gespeichert."
   },
   "m_0fda9ca6f2c707": "Programmkanal ändern",
+  "m_0fdb3b769e9767": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent zwischengespeichert",
   "m_0fdbb0cb740e1a": "Wird einmal pro Woche neu erstellt",
   "m_0fdc020b18f9d4": "Aufnahmeregel gespeichert",
   "m_0fdc13bce7974e": "Gesperrte Kopien ansehen",
@@ -7527,6 +7528,7 @@
     "one": "{count} Serie gefunden",
     "other": "{count} Serien gefunden"
   },
+  "m_13248c350da0cb": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud debridge torrent zwischengespeichert",
   "m_132540b41302fb": "Neue Serien",
   "m_132584243e643f": "Die Release-Nummerierung erfolgt automatisch und unabhängig von der Anzeigereihenfolge.",
   "m_13260774b3499b": "Breite",
@@ -9534,6 +9536,7 @@
     "other": "{count} Screenshots"
   },
   "m_1845fd33959673": "Nächste Aktualisierung fügt {added} hinzu und entfernt {removed}",
+  "m_18472cba97347e": "real-debrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent zwischengespeichert",
   "m_1847302132d27f": "Denis Villeneuve",
   "m_1848c1275dc6d4": "Redaktionelle Auswahl",
   "m_1848e73fb61f63": "Indexer-Typ",
@@ -10048,6 +10051,7 @@
   "m_197eb00efa3846": "Empfohlene Serien",
   "m_197f395ae133e3": "Neue Programmeinträge sind im Programm.",
   "m_197f5f56b6f092": "{count} Regeln · Modus {op}",
+  "m_197f9f965cc0d7": "Streamt Torrents, die Torrin schon hat.",
   "m_197fa1b5e8b47d": "Noch keine Belege.",
   "m_197fef09772e0d": "Link",
   "m_1982dc436baac0": "Seiteneinstellungen",
@@ -12308,7 +12312,6 @@
   "m_1f69767390b86a": "Jahr",
   "m_1f6b7fd2e10bc2": "Zeilen auf Startbildschirmen platzieren",
   "m_1f6c206c676272": "Kein Host",
-  "m_1f6cc6b956cb7f": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge torrent zwischengespeichert",
   "m_1f6d25e17a481d": "Hohe Konfidenz akzeptieren",
   "m_1f6e5b60400f43": "{created} hinzugefügt · {updated} aktualisiert · {removed} entfernt",
   "m_1f6e9a6fca8bf1": "Installationslink",
